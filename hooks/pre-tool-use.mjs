@@ -105,6 +105,8 @@ export const DEFAULT_SHELL_DUMP_MAX_BYTES = 16384; // 16 KB — independent run_
 export const DEFAULT_MAX_LINE_RANGE = 800; // Clamped to Antigravity read_file host return cap
 export const HOST_READ_MAX_LINES = 800; // Antigravity read_file host return cap (lines)
 export const HOST_READ_MAX_BYTES = 46080; // Antigravity read_file host return cap (bytes)
+export const READ_GUARD_HEAD_OVERWRITE_MAX_BYTES = 120 * 1024; // 120 KiB opt-in head-overwrite ceiling
+export const READ_GUARD_HEAD_OVERWRITE_LINES = 250; // Bounded head slice size (StartLine .. StartLine + 249)
 export const LARGE_READ_CONFIRM_TTL_MS = 120 * 1000;
 export const LARGE_READ_CONFIRM_SHORT_TTL_MS = 30 * 1000;
 export const SENSITIVE_READ_CONFIRM_TTL_MS = 120 * 1000;
@@ -307,6 +309,13 @@ const NOISE_LOCK_BASENAMES = new Set([
 const NOISE_SUFFIXES = [".min.js", ".min.mjs", ".min.cjs", ".min.css", ".bundle.js", ".chunk.js"];
 
 const REVIEW_DIFF_EXTENSIONS = new Set([".patch", ".diff"]);
+
+// Opt-in `readGuardHeadOverwrite` allowlist for non-code docs/text/configs (Tier 1 noise like .log/lockfiles stays denied)
+const HEAD_OVERWRITE_DOC_CONFIG_EXTENSIONS = new Set([
+  ".md", ".markdown", ".mdown", ".mkd", ".mdx", ".rst", ".adoc",
+  ".txt", ".text",
+  ".json", ".jsonc", ".json5", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".xml", ".properties"
+]);
 
 /** Linear O(|str|*|pat|) single-segment wildcard matcher (* and ?); zero RegExp, zero ReDoS */
 function matchSegmentWildcard(str, pat) {
@@ -2195,7 +2204,7 @@ export async function evaluatePreToolPayload(rawPayload) {
     const rawStartLine = parseLineArg(args.StartLine ?? args.startLine ?? args.start_line);
     const startLine = rawStartLine !== null && rawStartLine >= 1 ? rawStartLine : 1;
     const rawEndLine = parseLineArg(args.EndLine ?? args.endLine ?? args.end_line);
-    const endLine = rawEndLine !== null && rawEndLine > 0 ? rawEndLine : null;
+    let endLine = rawEndLine !== null && rawEndLine > 0 ? rawEndLine : null;
     const byteOffset = Math.max(0, parseLineArg(args.ByteOffset ?? args.byteOffset ?? args.byte_offset) ?? 0);
     const maxReadBytes = getMaxReadBytes(sessionId);
     const readGuardMode = effectiveCfg.readGuardMode || "soft";
@@ -2329,10 +2338,10 @@ export async function evaluatePreToolPayload(rawPayload) {
         } catch {}
 
         const canUseReadCache = dedupEnabled && hasExplicitConvId && !subagentSharesParentContext;
-        const meetsDedupMinBytes =
+        let meetsDedupMinBytes =
           stat.size > 0 && (readDedupMinBytes <= 0 || estBytes >= readDedupMinBytes);
         const diffReadEnabled = canUseReadCache && diffReadCandidate;
-        const meetsDiffMinBytes = diffReadEnabled && stat.size > 0 && estBytes >= MIN_DIFF_READ_BYTES;
+        let meetsDiffMinBytes = diffReadEnabled && stat.size > 0 && estBytes >= MIN_DIFF_READ_BYTES;
         const diffReadMaxTurns = effectiveCfg.diffReadMaxTurns;
         const diffReadMaxAgeMs = effectiveCfg.diffReadMaxAgeMs;
         const readDedupMaxSteps = Number(effectiveCfg.readDedupMaxSteps ?? 40);
@@ -2356,6 +2365,7 @@ export async function evaluatePreToolPayload(rawPayload) {
         let currentSha256 = null;
         let currentRangeBytes = 0;
         let skipSizeGuardDueToCacheBypass = false;
+        let headOverwrite = null;
 
         const loadCurrentRange = async () => {
           if (currentRangeText !== null) return true;
@@ -2937,6 +2947,216 @@ export async function evaluatePreToolPayload(rawPayload) {
                 }
 
                 if (!softBypassAllowed) {
+                  let prefetchedOutlineData = null;
+                  if (
+                    effectiveCfg.readGuardHeadOverwrite === true &&
+                    toolName === "read_file" &&
+                    bridgeInput === undefined &&
+                    tier === "source" &&
+                    !isMinifiedContent &&
+                    !isMinifiedDenseSlice &&
+                    !isOversizedMultiLineSlice &&
+                    !skipSizeGuardDueToCacheBypass &&
+                    endLine === null &&
+                    byteOffset === 0 &&
+                    stat.size > tierCutoffBytes &&
+                    stat.size <= READ_GUARD_HEAD_OVERWRITE_MAX_BYTES
+                  ) {
+                    try {
+                      const sec = await ensureSecurityModule();
+                      const isSensitiveForOverwrite =
+                        sec.detectSensitiveFile(absPath).sensitive ||
+                        (realAbsForGuard !== absPath && sec.detectSensitiveFile(realAbsForGuard).sensitive);
+                      if (!isSensitiveForOverwrite) {
+                        const isDocConfigTarget =
+                          HEAD_OVERWRITE_DOC_CONFIG_EXTENSIONS.has(ext) &&
+                          (realAbsForGuard === absPath || HEAD_OVERWRITE_DOC_CONFIG_EXTENSIONS.has(realExtForGuard));
+                        let allowHeadOverwrite = isDocConfigTarget;
+                        if (!allowHeadOverwrite) {
+                          const source = readUtf8TextSafe(absPath, readCtx);
+                          if (source !== null) {
+                            const { extractSymbolsFromLines, renderOutlineWithinBudget } = await ensureCodeOutlineModule();
+                            const lines = source.split(/\r?\n/);
+                            const symbols = extractSymbolsFromLines(realAbsForGuard, lines);
+                            prefetchedOutlineData = { lines, symbols, renderOutlineWithinBudget };
+                            if (symbols.length === 0) {
+                              allowHeadOverwrite = true;
+                            }
+                          }
+                        }
+                        if (allowHeadOverwrite) {
+                          const windowLines =
+                            tierMaxLineRange > 0
+                              ? Math.min(READ_GUARD_HEAD_OVERWRITE_LINES, tierMaxLineRange)
+                              : READ_GUARD_HEAD_OVERWRITE_LINES;
+                          const requestedOverwriteEndLine = startLine + Math.max(1, windowLines) - 1;
+                          const headByteCap = Math.min(tierCutoffBytes, HOST_READ_MAX_BYTES);
+                          const boundedHead = computeEffectiveReadBounds(
+                            absPath,
+                            startLine,
+                            requestedOverwriteEndLine,
+                            stat.size,
+                            windowLines,
+                            headByteCap,
+                            readCtx
+                          );
+                          const overwriteEndLine =
+                            boundedHead.effectiveEndLine !== null
+                              ? Math.min(requestedOverwriteEndLine, boundedHead.effectiveEndLine)
+                              : requestedOverwriteEndLine;
+                          if (!boundedHead.skipCache && overwriteEndLine >= startLine) {
+                            const owMeasure = measureLineRangeDetailed(
+                              absPath,
+                              startLine,
+                              overwriteEndLine,
+                              stat.size,
+                              remainingBytes,
+                              readCtx
+                            );
+                            const owAvgLineBytes = owMeasure.bytes / Math.max(1, overwriteEndLine - startLine + 1);
+                            const owDense =
+                              owMeasure.kind !== "fallback" &&
+                              owMeasure.bytes > tierCutoffBytes &&
+                              owAvgLineBytes > 512;
+                            const owOversized =
+                              owMeasure.kind !== "fallback" && !owDense && owMeasure.bytes > headByteCap;
+                            if (!owDense && !owOversized) {
+                              const startLineKey =
+                                "StartLine" in args
+                                  ? "StartLine"
+                                  : "startLine" in args
+                                    ? "startLine"
+                                    : "start_line" in args
+                                      ? "start_line"
+                                      : "StartLine";
+                              const endLineKey =
+                                "EndLine" in args
+                                  ? "EndLine"
+                                  : "endLine" in args
+                                    ? "endLine"
+                                    : "end_line" in args
+                                      ? "end_line"
+                                      : startLineKey === "startLine"
+                                        ? "endLine"
+                                        : startLineKey === "start_line"
+                                          ? "end_line"
+                                          : "EndLine";
+                              headOverwrite = {
+                                [startLineKey]: startLine,
+                                [endLineKey]: overwriteEndLine
+                              };
+                              endLine = overwriteEndLine;
+                              estBytes =
+                                owMeasure.bytes > 0
+                                  ? owMeasure.bytes
+                                  : measureLineRangeBytes(absPath, startLine, endLine, stat.size, estBytes, readCtx);
+                              meetsDedupMinBytes =
+                                stat.size > 0 && (readDedupMinBytes <= 0 || estBytes >= readDedupMinBytes);
+                              meetsDiffMinBytes = diffReadEnabled && stat.size > 0 && estBytes >= MIN_DIFF_READ_BYTES;
+                              readBounds = computeEffectiveReadBounds(
+                                absPath,
+                                startLine,
+                                endLine,
+                                stat.size,
+                                HOST_READ_MAX_LINES,
+                                HOST_READ_MAX_BYTES,
+                                readCtx
+                              );
+                              effectiveEndLine = readBounds.effectiveEndLine;
+                              currentRangeText = null;
+                              currentSha256 = null;
+                              currentRangeBytes = 0;
+                            }
+                          }
+                        }
+                      }
+                    } catch {
+                      // Seamless fallback to existing deny + outline guard
+                      headOverwrite = null;
+                    }
+                  }
+
+                  // Enforce read-dedup on the rewritten head range so repeated unbounded read_file calls
+                  // cannot bypass 2-strike dedup when readGuardHeadOverwrite is enabled.
+                  if (headOverwrite && canUseReadCache && meetsDedupMinBytes && readBounds && !readBounds.skipCache) {
+                    try {
+                      const store = getSharedStore();
+                      if (!convTurnSeqLoaded) {
+                        convTurnSeq = store.getConversationTurnSeq(directConvId);
+                        convTurnSeqLoaded = true;
+                      }
+                      let owDup = store.findDuplicateRead({
+                        sessionId: directConvId,
+                        filePath: absPath,
+                        startLine,
+                        endLine: effectiveEndLine,
+                        mtimeMs: stat.mtimeMs,
+                        fileSize: stat.size,
+                        ctimeMs: stat.ctimeMs,
+                        ino: stat.ino,
+                        currentStepIdx,
+                        maxStepGap: readDedupMaxSteps,
+                        currentTurnSeq: convTurnSeq,
+                        maxTurnGap: readDedupMaxTurns
+                      });
+                      if (owDup && Number(owDup.bypass_armed) === 0) {
+                        const compCheck = await checkLazyCompactionOnSlowPath({ dupRow: owDup });
+                        if (compCheck?.invalidated) {
+                          owDup = null;
+                        }
+                      }
+                      if (owDup && Number(owDup.bypass_armed) === 0) {
+                        if (readGuardMode !== "strict" && (await isIndependentSubagentRead())) {
+                          owDup = null;
+                        } else {
+                          store.armReadBypass({
+                            sessionId: directConvId,
+                            filePath: absPath,
+                            startLine: owDup.start_line,
+                            endLine: owDup.end_line
+                          });
+                          const rangeLabel =
+                            effectiveEndLine !== null ? `lines ${startLine}-${effectiveEndLine}` : "full file";
+                          const dedupReason =
+                            `[agy-dart read-dedup] '${filePath}' (${rangeLabel}, ~${formatBytes(estBytes)}) was already allowed unchanged earlier in this session ` +
+                            `(mtime & size identical). Reuse the copy in context if it completed; if that earlier read was cancelled/failed or context was compacted, call ${toolName} once more to retry immediately.`;
+                          recordInterception({
+                            sessionId,
+                            agent: agentName,
+                            cwd,
+                            toolName,
+                            path: filePath,
+                            size: estBytes,
+                            reason: dedupReason,
+                            kind: "dedup",
+                            key: "unchanged_reread"
+                          });
+                          await touchWatchdogPreTool("deny");
+                          return done({ decision: "deny", reason: dedupReason });
+                        }
+                      }
+                      if (owDup && Number(owDup.bypass_armed) === 1) {
+                        const rangeLabel =
+                          effectiveEndLine !== null ? `lines ${startLine}-${effectiveEndLine}` : "full file";
+                        recordInterception({
+                          sessionId,
+                          agent: agentName,
+                          cwd,
+                          toolName,
+                          path: filePath,
+                          size: estBytes,
+                          returnedBytes: estBytes,
+                          reason: `[agy-dart read-dedup] 2-strike bypass allowed (${rangeLabel}, ~${formatBytes(estBytes)})`,
+                          kind: "dedup",
+                          key: "dedup_bypass"
+                        });
+                      }
+                    } catch {
+                      // Fail-open on DB errors
+                    }
+                  }
+
+                  if (!headOverwrite) {
                   if (!isHardDeny) {
                     try {
                       getSharedStore().setTimedMeta(confirmKey, fileSig);
@@ -3034,29 +3254,35 @@ export async function evaluatePreToolPayload(rawPayload) {
                   if ((tier === "source" || tier === "review") && !isMinifiedDenseSlice && !isOversizedMultiLineSlice &&
                       stat.size <= Math.min(524288, effectiveCfg.inlineOutlineMaxBytes) && effectiveCfg.inlineOutlineMaxBytes > 0) {
                     try {
-                      const source = readUtf8TextSafe(absPath, readCtx);
-                      if (source) {
-                        const { extractSymbolsFromLines, renderOutlineWithinBudget } = await ensureCodeOutlineModule();
-                        const lines = source.split(/\r?\n/);
-                        const symbols = extractSymbolsFromLines(absPath, lines);
-                        if (symbols.length) {
-                          const readHintName = bridgeToolName === "read" ? "read" : "Read";
-                          const next = bridgeInput ? `${readHintName}(file_path, offset, limit)` : `${toolName}(Path, StartLine, EndLine)`;
-                          const hint = "Use " + next + " for up to " + tierMaxLineRange + " lines" +
-                            (bridgeInput ? "." : " (allowed_tool, 0 cloud safety review).") +
-                            (isHardDeny ? "" : " Repeat this read once if necessary.");
-                          const block = renderOutlineWithinBudget(path.basename(absPath), lines.length, symbols, 3400, 1, { bracketLines: true });
-                          if (Buffer.byteLength(block) <= 3400) {
-                            outlineBlock = block;
-                            const compactDetail = isOutsideWorkspace
-                              ? `File is outside the active workspace; free inline outline attached below — use native ${toolName}(Path, StartLine, EndLine) (allowed_tool, 0 cloud safety review) instead of MCP tools.${softRetryHint}`
-                              : tier === "review"
-                                ? `Outline changed files & hunks is attached below — use native ${toolName}(Path, StartLine, EndLine) (allowed_tool, 0 cloud safety review) without extra read_slices MCP calls.${softRetryHint}`
-                                : `Free inline outline attached below — use native ${toolName}(Path, StartLine, EndLine) (allowed_tool, 0 cloud safety review) without extra read_slices MCP calls.${softRetryHint}`;
-                            const compactHeader = `[agy-dart protection] ${subjectLabel} is ${formatBytes(reportedBytes)} (~${Math.round(reportedBytes / 4).toLocaleString()} tokens${subjectMeta}), exceeding the ${formatBytes(tierCutoffBytes)} limit. ${compactDetail}\n`;
-                            const prefix = bridgeInput ? "" : compactHeader;
-                            reason = (Buffer.byteLength(prefix + hint + "\n" + block) <= 4500 ? prefix : "") + hint + "\n" + block;
-                          }
+                      let lines = prefetchedOutlineData?.lines ?? null;
+                      let symbols = prefetchedOutlineData?.symbols ?? null;
+                      let renderOutlineWithinBudget = prefetchedOutlineData?.renderOutlineWithinBudget ?? null;
+                      if (!lines || !symbols || !renderOutlineWithinBudget) {
+                        const source = readUtf8TextSafe(absPath, readCtx);
+                        if (source) {
+                          const outlineMod = await ensureCodeOutlineModule();
+                          lines = source.split(/\r?\n/);
+                          symbols = outlineMod.extractSymbolsFromLines(absPath, lines);
+                          renderOutlineWithinBudget = outlineMod.renderOutlineWithinBudget;
+                        }
+                      }
+                      if (lines && symbols && symbols.length && renderOutlineWithinBudget) {
+                        const readHintName = bridgeToolName === "read" ? "read" : "Read";
+                        const next = bridgeInput ? `${readHintName}(file_path, offset, limit)` : `${toolName}(Path, StartLine, EndLine)`;
+                        const hint = "Use " + next + " for up to " + tierMaxLineRange + " lines" +
+                          (bridgeInput ? "." : " (allowed_tool, 0 cloud safety review).") +
+                          (isHardDeny ? "" : " Repeat this read once if necessary.");
+                        const block = renderOutlineWithinBudget(path.basename(absPath), lines.length, symbols, 3400, 1, { bracketLines: true });
+                        if (Buffer.byteLength(block) <= 3400) {
+                          outlineBlock = block;
+                          const compactDetail = isOutsideWorkspace
+                            ? `File is outside the active workspace; free inline outline attached below — use native ${toolName}(Path, StartLine, EndLine) (allowed_tool, 0 cloud safety review) instead of MCP tools.${softRetryHint}`
+                            : tier === "review"
+                              ? `Outline changed files & hunks is attached below — use native ${toolName}(Path, StartLine, EndLine) (allowed_tool, 0 cloud safety review) without extra read_slices MCP calls.${softRetryHint}`
+                              : `Free inline outline attached below — use native ${toolName}(Path, StartLine, EndLine) (allowed_tool, 0 cloud safety review) without extra read_slices MCP calls.${softRetryHint}`;
+                          const compactHeader = `[agy-dart protection] ${subjectLabel} is ${formatBytes(reportedBytes)} (~${Math.round(reportedBytes / 4).toLocaleString()} tokens${subjectMeta}), exceeding the ${formatBytes(tierCutoffBytes)} limit. ${compactDetail}\n`;
+                          const prefix = bridgeInput ? "" : compactHeader;
+                          reason = (Buffer.byteLength(prefix + hint + "\n" + block) <= 4500 ? prefix : "") + hint + "\n" + block;
                         }
                       }
                     } catch { /* Preserve the original guard when outlining is unavailable. */ }
@@ -3083,6 +3309,7 @@ export async function evaluatePreToolPayload(rawPayload) {
 
                   await touchWatchdogPreTool("deny");
                   return done({ decision: "deny", reason });
+                  }
                 }
               } else if (
                 byteOffset === 0 &&
@@ -3173,6 +3400,11 @@ export async function evaluatePreToolPayload(rawPayload) {
               });
             }
           } catch {}
+        }
+
+        if (headOverwrite) {
+          await touchWatchdogPreTool("allow");
+          return done({ decision: "allow", overwrite: headOverwrite });
         }
       }
     } catch {}

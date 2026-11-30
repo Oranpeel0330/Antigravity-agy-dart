@@ -1348,6 +1348,13 @@ function classifySafetyStatus({
           id: "avoid_external_mcp_reads",
           labelEn: "Use native read_file for files outside the workspace (allowed_tool, 0 cloud checks)",
           labelZh: "读取工作区外文件/配置时优先使用原生 read_file（命中白名单，0 次云端审查）"
+        },
+        {
+          id: "avoid_high_risk_command_patterns",
+          labelEn:
+            "Reduce cloud safety re-review triggers: avoid shadowing $HOME/system env vars, exfiltrating credentials or sensitive outputs via curl/scripts, running unverified rm -rf on broad directories, or probing browser profiles/service logs for credentials",
+          labelZh:
+            "减少触发云端安全重审的高敏命令写法：避免遮蔽 $HOME 等系统变量、避免通过 curl/脚本外发含凭据或敏感衍生内容、避免对宽目录直接执行未预检的 rm -rf、避免读取浏览器 profile 或服务日志中的凭据"
         }
       ]
     };
@@ -1390,6 +1397,13 @@ function classifySafetyStatus({
           id: "avoid_external_mcp_reads",
           labelEn: "Use native read_file instead of MCP tools for outside-workspace configs/logs",
           labelZh: "读取工作区外配置/插件/日志时改用原生 read_file，避免 MCP 跨区触发 Signal E 误报"
+        },
+        {
+          id: "avoid_high_risk_command_patterns",
+          labelEn:
+            "Reduce cloud safety re-review triggers: avoid shadowing $HOME/system env vars, exfiltrating credentials or sensitive outputs via curl/scripts, running unverified rm -rf on broad directories, or probing browser profiles/service logs for credentials",
+          labelZh:
+            "减少触发云端安全重审的高敏命令写法：避免遮蔽 $HOME 等系统变量、避免通过 curl/脚本外发含凭据或敏感衍生内容、避免对宽目录直接执行未预检的 rm -rf、避免读取浏览器 profile 或服务日志中的凭据"
         }
       ]
     };

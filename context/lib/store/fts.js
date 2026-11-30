@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import {
   MAX_CHUNK_BYTES,
   RRF_K,
@@ -7,6 +9,36 @@ import {
   sanitizeTrigramQuery,
   truncateUtf8Bytes
 } from "./schema.js";
+
+function computeWorkspaceMemorySessionIds(worktree) {
+  if (typeof worktree !== "string" || !worktree.trim()) return [];
+  const raw = worktree.trim();
+  const candidates = new Set();
+  const addPath = (p) => {
+    if (!p) return;
+    const norm = process.platform === "win32" ? p.toLowerCase() : p;
+    const hash12 = createHash("sha256").update(norm, "utf8").digest("hex").slice(0, 12);
+    candidates.add(`memory:${hash12}`);
+  };
+  try {
+    const resolved = path.resolve(raw);
+    addPath(resolved);
+    try {
+      let real =
+        typeof fs.realpathSync.native === "function"
+          ? fs.realpathSync.native(resolved)
+          : fs.realpathSync(resolved);
+      if (process.platform === "win32") {
+        const m = real.match(/^\\\\\?\\([a-zA-Z]:\\.*)$/);
+        if (m) real = m[1];
+      }
+      addPath(real);
+    } catch {}
+  } catch {
+    addPath(raw);
+  }
+  return Array.from(candidates);
+}
 
 function parseMarkdownHeadingLinear(line) {
   if (!line || line.length > 1024 || line.charCodeAt(0) !== 0x23) return null;
@@ -369,7 +401,7 @@ export class FtsMethods {
   }
 
   /** Search indexed chunks using BM25 + Trigram Reciprocal Rank Fusion */
-  search({ queries, sourceId, sessionId, worktree, scope = "session", limit = 5, offset = 0 }) {
+  search({ queries, sourceId, sessionId, worktree, scope = "session", limit = 5, offset = 0, includeMemory = true }) {
     this.open();
     const queryList = Array.isArray(queries) ? queries : [queries];
     const maxHits = Math.min(Math.max(1, limit || 5), 20);
@@ -386,6 +418,16 @@ export class FtsMethods {
       effScope === "session" && !isAnonSid && typeof this.getSessionFamilyIds === "function"
         ? this.getSessionFamilyIds(rootSid)
         : [rootSid];
+    const allowMemory = includeMemory !== false;
+    const isMemSource = typeof sourceId === "string" && sourceId.startsWith("mem:");
+    const memorySessionIds =
+      allowMemory && (!sourceId || isMemSource) && effWorktree
+        ? computeWorkspaceMemorySessionIds(effWorktree)
+        : [];
+    const effectiveFamilyIds =
+      effScope === "session" && !isAnonSid && memorySessionIds.length > 0
+        ? Array.from(new Set([...familyIds, ...memorySessionIds]))
+        : familyIds;
 
     const scores = new Map();
 
@@ -403,25 +445,40 @@ export class FtsMethods {
         `;
         const params = [porterQ];
 
+        if (!allowMemory) {
+          sql += " AND session_id NOT LIKE 'memory:%'";
+        }
         if (sourceId) {
           sql += " AND source_id = ?";
           params.push(sourceId);
         }
         if (effScope === "session") {
           if (isAnonSid) {
-            sql += " AND (session_id = ? OR source_id IN (SELECT id FROM sources WHERE origin_session_id = ? AND (? = '' OR worktree = ?)))";
-            params.push(effSid, effSid, effWorktree, effWorktree);
-          } else if (familyIds.length > 1) {
-            sql += ` AND session_id IN (${familyIds.map(() => "?").join(",")})`;
-            params.push(...familyIds);
+            if (memorySessionIds.length > 0) {
+              const memPh = memorySessionIds.map(() => "?").join(",");
+              sql += ` AND (session_id = ? OR session_id IN (${memPh}) OR source_id IN (SELECT id FROM sources WHERE origin_session_id = ? AND (? = '' OR worktree = ?)))`;
+              params.push(effSid, ...memorySessionIds, effSid, effWorktree, effWorktree);
+            } else {
+              sql += " AND (session_id = ? OR source_id IN (SELECT id FROM sources WHERE origin_session_id = ? AND (? = '' OR worktree = ?)))";
+              params.push(effSid, effSid, effWorktree, effWorktree);
+            }
+          } else if (effectiveFamilyIds.length > 1) {
+            sql += ` AND session_id IN (${effectiveFamilyIds.map(() => "?").join(",")})`;
+            params.push(...effectiveFamilyIds);
           } else {
             sql += " AND session_id = ?";
             params.push(rootSid);
           }
         } else if (effScope === "worktree") {
           if (effWorktree) {
-            sql += " AND worktree = ?";
-            params.push(effWorktree);
+            if (memorySessionIds.length > 0) {
+              const memPh = memorySessionIds.map(() => "?").join(",");
+              sql += ` AND (worktree = ? OR session_id IN (${memPh}))`;
+              params.push(effWorktree, ...memorySessionIds);
+            } else {
+              sql += " AND worktree = ?";
+              params.push(effWorktree);
+            }
           } else {
             sql += " AND session_id = ?";
             params.push(effSid);
@@ -468,25 +525,40 @@ export class FtsMethods {
         `;
         const paramsTri = [trigramQ];
 
+        if (!allowMemory) {
+          sqlTri += " AND t.session_id NOT LIKE 'memory:%'";
+        }
         if (sourceId) {
           sqlTri += " AND t.source_id = ?";
           paramsTri.push(sourceId);
         }
         if (effScope === "session") {
           if (isAnonSid) {
-            sqlTri += " AND (t.session_id = ? OR (s.origin_session_id = ? AND (? = '' OR s.worktree = ?)))";
-            paramsTri.push(effSid, effSid, effWorktree, effWorktree);
-          } else if (familyIds.length > 1) {
-            sqlTri += ` AND t.session_id IN (${familyIds.map(() => "?").join(",")})`;
-            paramsTri.push(...familyIds);
+            if (memorySessionIds.length > 0) {
+              const memPh = memorySessionIds.map(() => "?").join(",");
+              sqlTri += ` AND (t.session_id = ? OR t.session_id IN (${memPh}) OR (s.origin_session_id = ? AND (? = '' OR s.worktree = ?)))`;
+              paramsTri.push(effSid, ...memorySessionIds, effSid, effWorktree, effWorktree);
+            } else {
+              sqlTri += " AND (t.session_id = ? OR (s.origin_session_id = ? AND (? = '' OR s.worktree = ?)))";
+              paramsTri.push(effSid, effSid, effWorktree, effWorktree);
+            }
+          } else if (effectiveFamilyIds.length > 1) {
+            sqlTri += ` AND t.session_id IN (${effectiveFamilyIds.map(() => "?").join(",")})`;
+            paramsTri.push(...effectiveFamilyIds);
           } else {
             sqlTri += " AND t.session_id = ?";
             paramsTri.push(rootSid);
           }
         } else if (effScope === "worktree") {
           if (effWorktree) {
-            sqlTri += " AND s.worktree = ?";
-            paramsTri.push(effWorktree);
+            if (memorySessionIds.length > 0) {
+              const memPh = memorySessionIds.map(() => "?").join(",");
+              sqlTri += ` AND (s.worktree = ? OR t.session_id IN (${memPh}))`;
+              paramsTri.push(effWorktree, ...memorySessionIds);
+            } else {
+              sqlTri += " AND s.worktree = ?";
+              paramsTri.push(effWorktree);
+            }
           } else {
             sqlTri += " AND t.session_id = ?";
             paramsTri.push(effSid);

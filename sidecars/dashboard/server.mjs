@@ -38,6 +38,12 @@ import {
 } from "../../context/lib/conversation-api.js";
 import { executionReceiptsFromSteps, fastToolClaimsFromSteps } from "../../context/lib/execution-receipts.js";
 import { buildHandoffBrief, inferWorkspaceFromStore } from "../../context/lib/handoff.js";
+import { distillSessionToMemory } from "../../context/lib/memory-bank.js";
+import {
+  maskRemoteNotifyConfigForUi,
+  resolveRemoteNotifyConfig,
+  saveRemoteNotifyConfigToStore
+} from "../../context/lib/remote-notify.js";
 import {
   auditSafetyMonitor,
   formatSafetyAuditMarkdown,
@@ -2065,6 +2071,73 @@ function maybeEmitSafetyDesktopAlert(report, store, options = {}) {
   }
 }
 
+function maybeEmitSafetyRemoteAlert(report, store, options = {}) {
+  if (!report || typeof report !== "object" || options.disableRemoteNotify === true) return false;
+  const status = String(report.status || "");
+  const w = report.window || {};
+  const recent5m = Number(w.recentHeavyBurst5m || 0);
+  const cfg = getEffectiveConfig(options.env ? { env: options.env } : {});
+  const burstThreshold = Math.max(2, Number(cfg.safetyHeavyBurstCount || 3));
+  const isActiveUrgent =
+    status === "429_avalanche" ||
+    (status === "heavy_burst_or_sticky" && recent5m >= burstThreshold);
+  if (!isActiveUrgent) return false;
+
+  const remoteCfg = resolveRemoteNotifyConfig(store, options.env ? { env: options.env } : {});
+  if (!remoteCfg.enabled || !remoteCfg.configured || !remoteCfg.events.includes("safety_monitor")) {
+    return false;
+  }
+  let uiLang = cfg.uiLang === "zh" ? "zh" : "en";
+  try {
+    const storedLang = store && typeof store.getMeta === "function" ? store.getMeta("ui_lang", "") : "";
+    if (storedLang === "zh" || storedLang === "en") uiLang = storedLang;
+  } catch {}
+
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const monitor = getWatchdogMonitor();
+  const alertObj = {
+    eventType: "safety_monitor",
+    severity: "critical",
+    workspaceLabel: "Antigravity",
+    convTitle: "Safety Monitor",
+    conversationId: "safety_monitor",
+    metrics: {
+      status,
+      heavyReviewCount: Number(w.heavyReviewCount || 0),
+      recentHeavyBurst5m: recent5m,
+      windowHours: Number(report.windowHours || 5)
+    },
+    uiLang
+  };
+  const emitOpts = {
+    store,
+    cfg,
+    ...(options.env ? { env: options.env } : {}),
+    nowWallMs: nowMs
+  };
+  if (typeof monitor.canEmitRemoteAlert === "function" && !monitor.canEmitRemoteAlert(alertObj, emitOpts)) {
+    return false;
+  }
+  void monitor.emitRemoteAlert(alertObj, emitOpts);
+  return true;
+}
+
+function runHeadlessSafetyRemoteTick(safetyAuditOptions = null) {
+  try {
+    const cfg = getEffectiveConfig();
+    if (cfg.safetyAudit === false) return false;
+    const store = getRuntimeStore();
+    const remoteCfg = resolveRemoteNotifyConfig(store);
+    if (!remoteCfg.enabled || !remoteCfg.configured || !Array.isArray(remoteCfg.events) || !remoteCfg.events.includes("safety_monitor")) {
+      return false;
+    }
+    const payload = getSafetyAuditPayload({ forceRefresh: false }, safetyAuditOptions);
+    return Boolean(payload?.remoteNotifiedNow);
+  } catch {
+    return false;
+  }
+}
+
 function getSafetyAuditPayload(data = {}, safetyAuditOptions = null) {
   const store = getRuntimeStore();
   if (typeof data?.setDesktopNotify === "boolean") {
@@ -2087,8 +2160,13 @@ function getSafetyAuditPayload(data = {}, safetyAuditOptions = null) {
   }
   const desktopNotify = getSafetyDesktopNotifyInfo(store, safetyAuditOptions || {});
   let desktopNotifiedNow = false;
+  let remoteNotifiedNow = false;
   if (ranFreshScan) {
     desktopNotifiedNow = maybeEmitSafetyDesktopAlert(report, store, {
+      ...(safetyAuditOptions || {}),
+      nowMs: now
+    });
+    remoteNotifiedNow = maybeEmitSafetyRemoteAlert(report, store, {
       ...(safetyAuditOptions || {}),
       nowMs: now
     });
@@ -2100,11 +2178,12 @@ function getSafetyAuditPayload(data = {}, safetyAuditOptions = null) {
       ...desktopNotify,
       notifiedNow: desktopNotifiedNow
     },
+    remoteNotifiedNow,
     ...(includeMarkdown ? { markdown: formatSafetyAuditMarkdown(report) } : {})
   };
 }
 
-function getHandoffPayload(data = {}, defaultConvId = "default", safetyAuditOptions = null) {
+function getHandoffPayload(data = {}, defaultConvId = "default", safetyAuditOptions = null, options = {}) {
   const store = getRuntimeStore();
   const appStartTime = getAppStartTime();
   const mode = data?.mode === "agent" ? "agent" : "full";
@@ -2240,6 +2319,32 @@ function getHandoffPayload(data = {}, defaultConvId = "default", safetyAuditOpti
     safetyContext,
     brainRoots: Array.isArray(monitor?.brainRoots) ? monitor.brainRoots : []
   });
+
+  const allowDistill = options?.allowDistill !== false;
+  if (
+    allowDistill &&
+    confirmed &&
+    confirmedConversationId &&
+    cwd &&
+    !monitor._isConversationSubagent(store, confirmedConversationId)
+  ) {
+    try {
+      const memCfg = getEffectiveConfig();
+      if (memCfg.memoryBank === true && memCfg.memoryAutoDistill !== false) {
+        distillSessionToMemory({
+          store,
+          workspaceDir: cwd,
+          sessionId: effectiveCheckpointSid,
+          conversationId: confirmedConversationId,
+          trigger: "handoff",
+          stallContext,
+          brainRoots: Array.isArray(monitor?.brainRoots) ? monitor.brainRoots : [],
+          cfg: memCfg,
+          hookMode: true
+        });
+      }
+    } catch {}
+  }
 
   const responseConvId = unboundHostTab
     ? typeof data?.conversationId === "string" && data.conversationId.trim() === "__unbound__"
@@ -2910,6 +3015,82 @@ function handleStarPromptMutation(data) {
   return { ok: true, starPrompt: store.evaluateStarPrompt({ markTriggered: false }) };
 }
 
+export async function handleRemoteNotifyMutation(data = {}) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { ok: false, status: 400, error: "Request body must be a JSON object" };
+  }
+  const store = getRuntimeStore();
+  const monitor = getWatchdogMonitor();
+  const action = typeof data.action === "string" && data.action.trim() ? data.action.trim() : "get";
+
+  if (action === "get") {
+    const resolved = resolveRemoteNotifyConfig(store);
+    return {
+      ok: true,
+      remoteNotify: maskRemoteNotifyConfigForUi(resolved, monitor.remoteDispatcher.getCircuitStatus())
+    };
+  }
+
+  if (action === "resetCircuit") {
+    monitor.remoteDispatcher.resetCircuit();
+    const resolved = resolveRemoteNotifyConfig(store);
+    return {
+      ok: true,
+      remoteNotify: maskRemoteNotifyConfigForUi(resolved, monitor.remoteDispatcher.getCircuitStatus())
+    };
+  }
+
+  if (action === "save") {
+    const saved = saveRemoteNotifyConfigToStore(store, data);
+    if (!saved.ok) {
+      return { ok: false, status: saved.status || 400, error: saved.error };
+    }
+    if (
+      data.channel !== undefined ||
+      data.url !== undefined ||
+      data.token !== undefined ||
+      data.target !== undefined ||
+      data.clearUrl === true ||
+      data.clearToken === true ||
+      data.clearTarget === true
+    ) {
+      monitor.remoteDispatcher.resetCircuit();
+    }
+    return {
+      ok: true,
+      remoteNotify: maskRemoteNotifyConfigForUi(saved.config, monitor.remoteDispatcher.getCircuitStatus())
+    };
+  }
+
+  if (action === "test") {
+    const uiLang = typeof store.getUiLang === "function" ? store.getUiLang() : "en";
+    const knownWorktrees = collectKnownWorktrees(store, "all");
+    const projectLabel = knownWorktrees.length > 0 ? path.basename(knownWorktrees[0]) : "agy-dart";
+    const testRes = await monitor.emitRemoteAlert(
+      {
+        eventType: "test",
+        severity: "info",
+        workspaceLabel: projectLabel,
+        convTitle: uiLang === "zh" ? "侧栏测试" : "Sidecar Test",
+        conversationId: "test",
+        uiLang
+      },
+      { store, isTest: true }
+    );
+    const resolved = resolveRemoteNotifyConfig(store);
+    return {
+      ...testRes,
+      remoteNotify: maskRemoteNotifyConfigForUi(resolved, monitor.remoteDispatcher.getCircuitStatus())
+    };
+  }
+
+  return {
+    ok: false,
+    status: 400,
+    error: "Invalid remote-notify action: expected 'get', 'save', 'test', or 'resetCircuit'"
+  };
+}
+
 const updateCoordinator = createUpdateCoordinator({
   sidecarDirectory: __dirname,
   getRuntimeStore,
@@ -2948,6 +3129,7 @@ const MUTATING_ENDPOINTS = new Set([
   "/api/cli-filter",
   "/api/read-dedup",
   "/api/watchdog/action",
+  "/api/remote-notify",
   "/api/star-prompt",
   AUTO_UPDATE_ROUTE,
   UPDATE_ROUTE
@@ -2958,6 +3140,7 @@ export function createStandaloneServer({
   maxBodyBytes = MAX_REQUEST_BODY_BYTES,
   watchdogOptions = null,
   safetyAuditOptions = null,
+  safetyRemotePollMs = 0,
   versionChecker = null,
   pluginUpdater = null,
   onAutoInstallEnabled = null
@@ -2965,6 +3148,13 @@ export function createStandaloneServer({
   getRuntimeStore();
   const monitor = getWatchdogMonitor(watchdogOptions || {});
   monitor.start();
+  let safetyRemoteTimer = null;
+  if (Number.isFinite(Number(safetyRemotePollMs)) && Number(safetyRemotePollMs) >= 20) {
+    safetyRemoteTimer = setInterval(() => {
+      runHeadlessSafetyRemoteTick(safetyAuditOptions);
+    }, Math.floor(Number(safetyRemotePollMs)));
+    safetyRemoteTimer.unref?.();
+  }
   const srv = http.createServer(async (req, res) => {
     try {
       // 1. Anti-DNS-rebinding Host validation & anti-CSRF Origin/Sec-Fetch-Site validation
@@ -3128,7 +3318,13 @@ export function createStandaloneServer({
             sendJson(res, 400, { error: modeCheck.error });
             return;
           }
-          sendJson(res, 200, getHandoffPayload({ ...data, mode: modeCheck.mode }, "default", safetyAuditOptions));
+          sendJson(
+            res,
+            200,
+            getHandoffPayload({ ...data, mode: modeCheck.mode }, "default", safetyAuditOptions, {
+              allowDistill: req.method === "POST"
+            })
+          );
           return;
         }
         if (url.pathname === "/api/watchdog") {
@@ -3250,6 +3446,13 @@ export function createStandaloneServer({
           } else {
             sendJson(res, 200, wdRes);
           }
+        } else if (url.pathname === "/api/remote-notify") {
+          const rnRes = await handleRemoteNotifyMutation(data);
+          if (rnRes.ok === false && rnRes.status) {
+            sendJson(res, rnRes.status, { error: rnRes.error });
+          } else {
+            sendJson(res, 200, rnRes);
+          }
         } else if (url.pathname === "/api/star-prompt") {
           const spRes = handleStarPromptMutation(data);
           if (spRes.ok === false && spRes.status) {
@@ -3286,6 +3489,10 @@ export function createStandaloneServer({
     }
   });
   srv.on("close", () => {
+    if (safetyRemoteTimer !== null) {
+      clearInterval(safetyRemoteTimer);
+      safetyRemoteTimer = null;
+    }
     closeRuntimeStore();
   });
   return srv;
@@ -3395,9 +3602,11 @@ if (isDirectRun) {
       path.resolve(__dirname, "update-archive.mjs"),
       path.resolve(__dirname, "version-update.mjs"),
       path.resolve(__dirname, "../../context/lib/handoff.js"),
+      path.resolve(__dirname, "../../context/lib/memory-bank.js"),
       path.resolve(__dirname, "../../context/lib/conversation-api.js"),
       path.resolve(__dirname, "../../context/lib/watchdog.js"),
       path.resolve(__dirname, "../../context/lib/watchdog-notify.js"),
+      path.resolve(__dirname, "../../context/lib/remote-notify.js"),
       path.resolve(__dirname, "../../context/lib/watchdog-keepalive.js"),
       path.resolve(__dirname, "../../context/lib/watchdog-lease.js"),
       path.resolve(__dirname, "../../context/lib/watchdog-lease-core.js"),
@@ -3549,9 +3758,15 @@ if (isDirectRun) {
     startupVacuumTimer.unref?.();
     const periodicVacuumTimer = setInterval(runIdleAutoVacuum, 12 * 60 * 60_000);
     periodicVacuumTimer.unref?.();
+    const safetyRemoteTimer = setInterval(() => {
+      if (shuttingDown) return;
+      runHeadlessSafetyRemoteTick(null);
+    }, 30_000);
+    safetyRemoteTimer.unref?.();
   } else {
     const port = resolveStandalonePort(process.env);
     const server = createStandaloneServer({
+      safetyRemotePollMs: 30_000,
       watchdogOptions: {
         keepaliveSendFn: ({ conversationId, message }) => sendSidecarKeepaliveMessage(conversationId, message)
       }
@@ -3737,6 +3952,15 @@ export function registerSidecarRoutes(
     if (!check.ok) return makeBadRequest(check.error);
     const res = handleWatchdogActionMutation(data, app.config?.conversationId);
     if (res.ok === false) return makeBadRequest(res.error);
+    return res;
+  }, "POST");
+  app.api("/api/remote-notify", async (rawData) => {
+    const data = normalizeSidecarBody(rawData);
+    if (!data) return makeBadRequest("Request body must be a JSON object");
+    const check = validateStringFields(data, ["action", "channel", "url", "token", "target"]);
+    if (!check.ok) return makeBadRequest(check.error);
+    const res = await handleRemoteNotifyMutation(data);
+    if (res.ok === false && res.status === 400) return makeBadRequest(res.error);
     return res;
   }, "POST");
   app.api("/api/star-prompt", (rawData) => {

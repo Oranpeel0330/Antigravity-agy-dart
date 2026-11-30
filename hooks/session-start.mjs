@@ -300,6 +300,14 @@ async function main() {
             source: "SessionStart"
           });
         }
+        if (workspaceDir && !isSubagent && effectiveCfg.memoryBank === true) {
+          try {
+            const { syncMemoryBankToFts } = await import("../context/lib/memory-bank.js");
+            syncMemoryBankToFts(store, { workspaceDir, cfg: effectiveCfg });
+          } catch {
+            // Non-blocking: never pollute or block SessionStart
+          }
+        }
         if (workspaceDir && effectiveCfg.repoHubs) {
           return getCachedRepoHotspots(workspaceDir, store, { maxFiles: 120, maxHubs: 5 }) || "";
         }

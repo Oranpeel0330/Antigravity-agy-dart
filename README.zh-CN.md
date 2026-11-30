@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.10.7/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.11.0/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.10.7/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.11.0/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.10.7 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.11.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.10.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.11.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -165,6 +165,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.11.0
+- **零 LLM、0 首轮开销跨窗口 Markdown 记忆库（默认关闭）**：新增 `context/lib/memory-bank.js`，复用现有 `Stop`、`POST /api/handoff` 与 Watchdog 归档生命周期及结构化账本（`session_checkpoints`、测试/构建失败根因、brain 计划/总结/任务与卡死归因），经强制密钥脱敏（`redactSecrets(..., { force: true })`）自动沉淀至纯文本 `MEMORY.md` + `topics/<topic>.md`；支持配置共享目录 `memoryDir`（兼容 Claude Code / Codex / DSH），内置回收互斥独占锁 `.memory.lock`（Windows NTFS 退避重试）+ `rev:N` SHA-256 乐观锁 CAS 保障 `/swarm` 并发安全、全链路符号链接逃逸拦截、代码栅栏感知裁剪与子代理隔离；增量索引进现有 SQLite FTS5（`kind = 'memory'`），直接复用 `ctx_search`（含 `sourceId: "mem:..."` 钻取）按需召回，Turn-0 前缀与统计口径零膨胀。
+- **看门狗单向远程推送告警（默认关闭、零第三方依赖）**：新增 `context/lib/remote-notify.js`，支持 `webhook`（可选 HMAC-SHA256）、`telegram`、`feishu`、`dingtalk`、`bark`、`ntfy`（UTF-8 JSON 根发布与反代子路径保留）6 种单向 HTTPS 推送通道，覆盖卡死超时（`stall`）、后台安全重检/429 雪崩（`safety_monitor`，含无头后台定时巡检）、上下文临近上限（`watermark_critical`）与自动续温耗尽（`keepalive_exhausted`，含固定间隔 + 长 TTL）；严守仅发脱敏元数据白名单（绝不外发代码、聊天正文或密钥）、DNS 固定 `node:https` 传输消除 DNS 重绑定 TOCTOU、禁止 `3xx` 重定向、校验飞书/钉钉/Telegram/Bark 的 HTTP 200 业务错误体、冷却/10 分钟突发上限/半开单探测熔断器、切通道自动清空旧凭据防跨通道泄露，并在右侧 Sidecar 面板提供折叠式配置与「发送测试通知」入口（POST-only `/api/remote-notify` + CSRF + `connect-src 'self'` 严格 CSP + 中英文 100% 对齐）。
+- **交接简报新增「中段用户安全/禁区约束原样保留」（`handoff.js`）**：新增 `extractUserConstraintsFromMessages`，在零额外磁盘 I/O 下扫描已验证的 `USER_INPUT`（严格隔离助手/工具伪造角色），以线性无 ReDoS 中英文禁令 + 同句具体对象线索提取硬约束（屏蔽常见复合词、故障描述与 `403 Forbidden` 误收），经密钥脱敏、与 `Initial Request` / `recentMessages` 标点归一化去重并受字节/围栏封顶保护，紧随 `Initial Request` 渲染为 `User Constraints (Verbatim)`（`> [transcript:constraint]`），防止长对话中段红线在 `/compact` 或换窗交接时丢失。
+- **中等非代码文件 `read_file` 原位 `PreToolUse.overwrite` 省轮次模式（`readGuardHeadOverwrite`，默认关闭）**：在 `context/lib/config.js` 与 `hooks/pre-tool-use.mjs` 新增可选开关（支持 `config.json` 与 `AGY_DART_READ_GUARD_HEAD_OVERWRITE`）；开启后对中等大小（`tierCutoffBytes < size <= 120 KiB`）的文档/文本/配置或无符号大纲文件的无界原生 `read_file` 原位重写为安全前段窗口（最多 250 行并按 `Math.min(tierCutoffBytes, 45 KiB)` 精确收缩、保留入参键名大小写、补齐重写后 2-strike `readDedup` 并同步记录截断 `effectiveEndLine` 避免误拦翻页）；有符号大纲的源码（含符号链接目标）、`>120 KiB` 文件、Tier 1 噪声/锁文件/日志、敏感文件（即使 `sensitiveFileGuard: "off"`）、`view_file` 与桥接宿主均无缝回落 `deny`。
+- **安全审查高敏命令避坑提示 & `batch_search` 省轮次建议**：在 `context/lib/safety-monitor-audit.js` 的 `429_avalanche` 与 `heavy_burst_or_sticky` 告警末尾补充中英文避坑建议（避免遮蔽 `$HOME`、避免凭据外发、避免宽目录未预检 `rm -rf`、避免读取浏览器 profile/服务日志凭据），并在 `skills/agy-dart/SKILL.md` 按需正文补充使用 `contextLines` 省去“先搜再读”往返轮次的提示（Turn-0 frontmatter 与 `rules/AGENTS.md` 零膨胀）。
 
 ### v1.10.7
 - **全链路接入 `.antigravityignore` 边界隔离**：新增零依赖线性规则模块 `context/lib/ignore-rules.js`（支持 `#` 注释、目录尾 `/`、根锚定、`*`/`**`/`?` 通配、`!` 反向放行与 64 KiB 有界缓存），同步接入 `fast/session-start.mjs` 启动布局与子目录清单扫描、`context/lib/repo-skeleton.js` 源码热点采集与 `repo_cache` 指纹自动失效、以及 `fast/mcp-server.mjs` 的 `batch_search` 四条路径（`rg --ignore-file`、Node 回退、`glob`、`fuzzy` 与工作树指纹缓存），并保留单文件隔离拷贝降级能力。

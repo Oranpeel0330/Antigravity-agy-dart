@@ -872,6 +872,11 @@
       updateScopeUiTexts();
       updateHandoffButtonStyle(cachedCompactAdvice);
       renderTelemetryBanner();
+      if (cachedRemoteNotify) {
+        renderRemoteNotifyPanel(cachedRemoteNotify, { forceLabelsOnly: true });
+      } else {
+        updateFeaturePill('rn-enable-btn', t('rnEnableLabel'), remoteNotifyDraftEnabled);
+      }
       if (cachedStats) {
         updateCutoffDropdown(cachedStats);
         updateExemptionsList(cachedStats);
@@ -5563,6 +5568,9 @@
 
       updateFeaturePill('wd-enable-btn', t('wdEnableLabel'), wd.enabled !== false);
       updateFeaturePill('wd-notify-btn', t('wdNotifyLabel'), wd.desktopNotifyEnabled === true);
+      if (wd.remoteNotify && typeof wd.remoteNotify === 'object') {
+        renderRemoteNotifyPanel(wd.remoteNotify);
+      }
       if (wd.ttlDesktopNotifyEnabled !== undefined) {
         updateFeaturePill('kv-ttl-notify-btn', t('kvTtlNotifyLabel'), wd.ttlDesktopNotifyEnabled === true);
       }
@@ -6613,6 +6621,346 @@
         await sendWatchdogAction({ action: 'setDesktopNotify', enabled: next });
       } catch (e) {
         console.error(e);
+      }
+    }
+
+    let cachedRemoteNotify = null;
+    let remoteNotifyDirty = false;
+    let remoteNotifyPendingClearToken = false;
+    let remoteNotifyPendingClearUrl = false;
+    let remoteNotifyDraftEnabled = false;
+    let remoteNotifyDraftEvents = ['stall', 'safety_monitor', 'watermark_critical', 'keepalive_exhausted'];
+    const REMOTE_NOTIFY_EVENT_KEYS = ['stall', 'safety_monitor', 'watermark_critical', 'keepalive_exhausted'];
+
+    function markRemoteNotifyDirty() {
+      remoteNotifyDirty = true;
+    }
+
+    function getRemoteChannelLabel(ch) {
+      const map = {
+        webhook: 'rnChannelWebhook',
+        telegram: 'rnChannelTelegram',
+        feishu: 'rnChannelFeishu',
+        dingtalk: 'rnChannelDingtalk',
+        bark: 'rnChannelBark',
+        ntfy: 'rnChannelNtfy'
+      };
+      return t(map[ch] || 'rnChannelWebhook');
+    }
+
+    function setClassFlag(el, cls, on) {
+      if (!el || !el.classList) return;
+      if (on) el.classList.add(cls);
+      else el.classList.remove(cls);
+    }
+
+    function syncRemoteChannelFields(channel) {
+      const ch = channel || 'webhook';
+      const urlRow = document.getElementById('rn-url-row');
+      const urlLabel = document.getElementById('rn-url-label');
+      const urlInput = document.getElementById('rn-url-input');
+      const tokenRow = document.getElementById('rn-token-row');
+      const tokenLabel = document.getElementById('rn-token-label');
+      const targetRow = document.getElementById('rn-target-row');
+      const targetLabel = document.getElementById('rn-target-label');
+      const targetInput = document.getElementById('rn-target-input');
+
+      setClassFlag(urlRow, 'hidden', ch === 'telegram');
+      if (urlLabel) {
+        urlLabel.textContent = ch === 'bark' || ch === 'ntfy' ? t('rnUrlServerLabel') : t('rnUrlLabel');
+      }
+      if (urlInput) {
+        urlInput.placeholder =
+          ch === 'bark' ? t('rnUrlBarkPlaceholder') : ch === 'ntfy' ? t('rnUrlNtfyPlaceholder') : t('rnUrlPlaceholder');
+      }
+
+      if (tokenRow && tokenRow.classList) tokenRow.classList.remove('hidden');
+      if (tokenLabel) {
+        tokenLabel.textContent =
+          ch === 'telegram'
+            ? t('rnTokenBotLabel')
+            : ch === 'bark'
+              ? t('rnTokenBarkLabel')
+              : ch === 'ntfy'
+                ? t('rnTokenBearerLabel')
+                : t('rnTokenSecretLabel');
+      }
+
+      const showTarget = ch === 'telegram' || ch === 'ntfy';
+      setClassFlag(targetRow, 'hidden', !showTarget);
+      if (targetLabel) {
+        targetLabel.textContent = ch === 'ntfy' ? t('rnTargetTopicLabel') : t('rnTargetChatLabel');
+      }
+      if (targetInput) {
+        targetInput.placeholder = ch === 'ntfy' ? t('rnTargetTopicPlaceholder') : t('rnTargetChatPlaceholder');
+      }
+    }
+
+    function renderRemoteNotifyEventChips() {
+      for (const evKey of REMOTE_NOTIFY_EVENT_KEYS) {
+        const btn = document.getElementById(`rn-ev-${evKey}`);
+        if (!btn) continue;
+        const on = remoteNotifyDraftEvents.includes(evKey);
+        if (btn.dataset) btn.dataset.enabled = on ? '1' : '0';
+        setClassFlag(btn, 'is-on', on);
+      }
+    }
+
+    function setRemoteNotifyStatusMessage(msg, kind = '') {
+      const el = document.getElementById('rn-status-msg');
+      if (!el) return;
+      if (!msg) {
+        el.textContent = '';
+        el.className = 'rn-status-msg hidden';
+        return;
+      }
+      el.textContent = msg;
+      el.className = `rn-status-msg${kind === 'ok' ? ' is-ok' : kind === 'err' ? ' is-err' : ''}`;
+    }
+
+    function renderRemoteNotifySavedHints(rn, activeChannel) {
+      const sameChannel = !rn || activeChannel === (rn.channel || 'webhook');
+      const envLocked = Boolean(rn?.envLocked);
+
+      const urlHint = document.getElementById('rn-url-hint');
+      const urlClearBtn = document.getElementById('rn-url-clear-btn');
+      const hasUrlVisible = Boolean(sameChannel && rn?.hasUrl && rn?.urlPreview && !remoteNotifyPendingClearUrl);
+      if (urlHint) {
+        urlHint.textContent = hasUrlVisible ? rn.urlPreview : '';
+        setClassFlag(urlHint, 'hidden', !hasUrlVisible);
+      }
+      setClassFlag(urlClearBtn, 'hidden', !hasUrlVisible || envLocked);
+
+      const tokenSaved = document.getElementById('rn-token-saved');
+      const tokenClearBtn = document.getElementById('rn-token-clear-btn');
+      const hasTokenVisible = Boolean(sameChannel && rn?.hasToken && !remoteNotifyPendingClearToken);
+      setClassFlag(tokenSaved, 'hidden', !hasTokenVisible);
+      setClassFlag(tokenClearBtn, 'hidden', !hasTokenVisible || envLocked);
+
+      const targetHint = document.getElementById('rn-target-hint');
+      const hasTargetVisible = Boolean(sameChannel && rn?.hasTarget && rn?.targetPreview);
+      if (targetHint) {
+        targetHint.textContent = hasTargetVisible ? rn.targetPreview : '';
+        setClassFlag(targetHint, 'hidden', !hasTargetVisible);
+      }
+    }
+
+    function applyRemoteNotifyLockState(envLocked) {
+      const locked = Boolean(envLocked);
+      const ids = [
+        'rn-enable-btn',
+        'rn-channel-select',
+        'rn-cooldown-input',
+        'rn-url-input',
+        'rn-token-input',
+        'rn-target-input',
+        'rn-save-btn'
+      ];
+      for (const id of ids) {
+        const el = document.getElementById(id);
+        if (el) el.disabled = locked;
+      }
+      for (const evKey of REMOTE_NOTIFY_EVENT_KEYS) {
+        const btn = document.getElementById(`rn-ev-${evKey}`);
+        if (btn) btn.disabled = locked;
+      }
+    }
+
+    function renderRemoteNotifyPanel(rn, { forceLabelsOnly = false } = {}) {
+      if (!rn || typeof rn !== 'object') return;
+      cachedRemoteNotify = rn;
+
+      const pill = document.getElementById('rn-status-pill');
+      const overrideBadge = document.getElementById('rn-override-badge');
+      const circuit = rn.circuit || null;
+      if (pill) {
+        if (!rn.enabled) {
+          pill.textContent = t('rnStatusOff');
+          pill.className = 'meta-tag';
+        } else if (circuit && circuit.state === 'open') {
+          pill.textContent = t('rnStatusCircuitOpen', { s: circuit.retryInSec || 60 });
+          pill.className = 'meta-tag is-warn';
+        } else if (!rn.configured) {
+          pill.textContent = t('rnStatusUnconfigured');
+          pill.className = 'meta-tag is-warn';
+        } else {
+          pill.textContent = t('rnStatusOn', { ch: getRemoteChannelLabel(rn.channel) });
+          pill.className = 'meta-tag is-ok';
+        }
+      }
+      if (overrideBadge) {
+        if (rn.envLocked) {
+          overrideBadge.textContent = t('rnEnvLockedBadge');
+          setClassFlag(overrideBadge, 'hidden', false);
+        } else {
+          overrideBadge.textContent = '';
+          setClassFlag(overrideBadge, 'hidden', true);
+        }
+      }
+
+      const details = document.getElementById('remote-notify-details');
+      const shouldSyncInputs = !forceLabelsOnly && !(details && details.open && remoteNotifyDirty);
+      if (shouldSyncInputs) {
+        remoteNotifyDirty = false;
+        remoteNotifyDraftEnabled = Boolean(rn.enabled);
+        remoteNotifyDraftEvents = Array.isArray(rn.events) ? [...rn.events] : [...REMOTE_NOTIFY_EVENT_KEYS];
+        remoteNotifyPendingClearToken = false;
+        remoteNotifyPendingClearUrl = false;
+        const chSel = document.getElementById('rn-channel-select');
+        if (chSel && rn.channel) chSel.value = rn.channel;
+        const cdInput = document.getElementById('rn-cooldown-input');
+        if (cdInput && Number.isFinite(Number(rn.cooldownSec))) cdInput.value = String(rn.cooldownSec);
+        const urlEl = document.getElementById('rn-url-input');
+        const tokEl = document.getElementById('rn-token-input');
+        const tgtEl = document.getElementById('rn-target-input');
+        if (urlEl) urlEl.value = '';
+        if (tokEl) tokEl.value = '';
+        if (tgtEl) tgtEl.value = '';
+      }
+
+      const activeChannel = document.getElementById('rn-channel-select')?.value || rn.channel || 'webhook';
+      renderRemoteNotifySavedHints(rn, activeChannel);
+      applyRemoteNotifyLockState(rn.envLocked);
+      updateFeaturePill('rn-enable-btn', t('rnEnableLabel'), remoteNotifyDraftEnabled);
+      renderRemoteNotifyEventChips();
+      syncRemoteChannelFields(activeChannel);
+    }
+
+    function onRemoteNotifyChannelChange() {
+      remoteNotifyDirty = true;
+      remoteNotifyPendingClearToken = false;
+      remoteNotifyPendingClearUrl = false;
+      const ch = document.getElementById('rn-channel-select')?.value || 'webhook';
+      syncRemoteChannelFields(ch);
+      renderRemoteNotifySavedHints(cachedRemoteNotify, ch);
+    }
+
+    function toggleRemoteNotifyEnabled() {
+      if (cachedRemoteNotify?.envLocked) return;
+      remoteNotifyDirty = true;
+      remoteNotifyDraftEnabled = !remoteNotifyDraftEnabled;
+      updateFeaturePill('rn-enable-btn', t('rnEnableLabel'), remoteNotifyDraftEnabled);
+    }
+
+    function toggleRemoteNotifyEvent(evKey) {
+      if (cachedRemoteNotify?.envLocked) return;
+      if (!REMOTE_NOTIFY_EVENT_KEYS.includes(evKey)) return;
+      remoteNotifyDirty = true;
+      const idx = remoteNotifyDraftEvents.indexOf(evKey);
+      if (idx >= 0) remoteNotifyDraftEvents.splice(idx, 1);
+      else remoteNotifyDraftEvents.push(evKey);
+      renderRemoteNotifyEventChips();
+    }
+
+    function clearRemoteNotifyUrl() {
+      if (cachedRemoteNotify?.envLocked) return;
+      remoteNotifyDirty = true;
+      remoteNotifyPendingClearUrl = true;
+      const urlInput = document.getElementById('rn-url-input');
+      if (urlInput) urlInput.value = '';
+      const urlHint = document.getElementById('rn-url-hint');
+      const urlClearBtn = document.getElementById('rn-url-clear-btn');
+      if (urlHint) urlHint.textContent = '';
+      setClassFlag(urlHint, 'hidden', true);
+      setClassFlag(urlClearBtn, 'hidden', true);
+    }
+
+    function clearRemoteNotifyToken() {
+      if (cachedRemoteNotify?.envLocked) return;
+      remoteNotifyDirty = true;
+      remoteNotifyPendingClearToken = true;
+      const tokenInput = document.getElementById('rn-token-input');
+      if (tokenInput) tokenInput.value = '';
+      const tokenSaved = document.getElementById('rn-token-saved');
+      const tokenClearBtn = document.getElementById('rn-token-clear-btn');
+      setClassFlag(tokenSaved, 'hidden', true);
+      setClassFlag(tokenClearBtn, 'hidden', true);
+    }
+
+    async function saveRemoteNotifyConfig() {
+      if (cachedRemoteNotify?.envLocked) {
+        setRemoteNotifyStatusMessage(t('rnEnvLockedNotice'), 'err');
+        return;
+      }
+      const ch = document.getElementById('rn-channel-select')?.value || 'webhook';
+      const urlVal = (document.getElementById('rn-url-input')?.value || '').trim();
+      const tokenVal = (document.getElementById('rn-token-input')?.value || '').trim();
+      const targetVal = (document.getElementById('rn-target-input')?.value || '').trim();
+      const cdRaw = Number(document.getElementById('rn-cooldown-input')?.value || 300);
+      const cooldownSec = Number.isFinite(cdRaw) ? Math.min(3600, Math.max(30, Math.floor(cdRaw))) : 300;
+      const payload = {
+        action: 'save',
+        enabled: remoteNotifyDraftEnabled,
+        channel: ch,
+        events: [...remoteNotifyDraftEvents],
+        cooldownSec
+      };
+      if (remoteNotifyPendingClearUrl && !urlVal) payload.clearUrl = true;
+      else if (urlVal) payload.url = urlVal;
+      if (remoteNotifyPendingClearToken && !tokenVal) payload.clearToken = true;
+      else if (tokenVal) payload.token = tokenVal;
+      if (targetVal) payload.target = targetVal;
+
+      setRemoteNotifyStatusMessage('');
+      try {
+        const res = await apiFetch('/api/remote-notify', {
+          method: 'POST',
+          body: JSON.stringify(payload)
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok || body.ok === false) {
+          setRemoteNotifyStatusMessage(t('rnSaveFailMsg', { err: body.error || `HTTP ${res.status}` }), 'err');
+          return;
+        }
+        remoteNotifyDirty = false;
+        remoteNotifyPendingClearToken = false;
+        remoteNotifyPendingClearUrl = false;
+        const urlEl = document.getElementById('rn-url-input');
+        const tokEl = document.getElementById('rn-token-input');
+        const tgtEl = document.getElementById('rn-target-input');
+        if (urlEl) urlEl.value = '';
+        if (tokEl) tokEl.value = '';
+        if (tgtEl) tgtEl.value = '';
+        if (body.remoteNotify) renderRemoteNotifyPanel(body.remoteNotify);
+        setRemoteNotifyStatusMessage(t('rnSavedMsg'), 'ok');
+      } catch (e) {
+        setRemoteNotifyStatusMessage(t('rnSaveFailMsg', { err: e?.message || 'network error' }), 'err');
+      }
+    }
+
+    async function sendTestRemoteNotify() {
+      const btn = document.getElementById('rn-test-btn');
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = t('rnTestingBtn');
+      }
+      setRemoteNotifyStatusMessage('');
+      try {
+        if (remoteNotifyDirty && !cachedRemoteNotify?.envLocked) {
+          await saveRemoteNotifyConfig();
+          if (remoteNotifyDirty) return;
+        }
+        const res = await apiFetch('/api/remote-notify', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'test' })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (body.remoteNotify) renderRemoteNotifyPanel(body.remoteNotify);
+        if (!res.ok || body.ok === false) {
+          setRemoteNotifyStatusMessage(t('rnTestFailMsg', { err: body.error || body.reason || `HTTP ${res.status}` }), 'err');
+          return;
+        }
+        setRemoteNotifyStatusMessage(
+          t('rnTestOkMsg', { ch: getRemoteChannelLabel(body.channel || cachedRemoteNotify?.channel), ms: Number(body.latencyMs || 0) }),
+          'ok'
+        );
+      } catch (e) {
+        setRemoteNotifyStatusMessage(t('rnTestFailMsg', { err: e?.message || 'network error' }), 'err');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = t('rnTestBtn');
+        }
       }
     }
 

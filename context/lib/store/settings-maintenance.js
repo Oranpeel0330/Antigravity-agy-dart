@@ -688,7 +688,7 @@ export class SettingsMaintenanceMethods {
       unrecordedSources = this.db.prepare(`
         SELECT COALESCE(SUM(bytes_total), 0) AS unrecorded_source_bytes
         FROM sources s
-        WHERE s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec')
+        WHERE s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory')
           AND NOT EXISTS (
             SELECT 1 FROM events e
             WHERE e.tool = 'ctx_index'
@@ -719,7 +719,7 @@ export class SettingsMaintenanceMethods {
         SELECT COALESCE(SUM(bytes_total), 0) AS unrecorded_source_bytes
         FROM sources s
         WHERE (created_at >= ? OR created_ts >= ?)
-          AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec')
+          AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory')
           AND NOT EXISTS (
             SELECT 1 FROM events e
             WHERE e.tool = 'ctx_index'
@@ -958,7 +958,7 @@ export class SettingsMaintenanceMethods {
           DELETE FROM outline_cache;
           DELETE FROM ghost_interceptions;
           DELETE FROM session_checkpoints;
-          DELETE FROM meta WHERE key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'watchdog_lease:%';
+          DELETE FROM meta WHERE key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%';
         `);
       });
       try {
@@ -1034,10 +1034,12 @@ export class SettingsMaintenanceMethods {
         const escSid = String(sid).replace(/[\\%_]/g, "\\$&");
         this.db
           .prepare(
-            "DELETE FROM meta WHERE key = ? OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\'"
+            "DELETE FROM meta WHERE key = ? OR key = ? OR key = ? OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\'"
           )
           .run(
             `watchdog_lease:${sid}`,
+            `memory_distill_fp:${sid}`,
+            `memory_archived:${sid}`,
             `large_read_confirm:conv:${escSid}:%`,
             `large_read_confirm:sub:${escSid}:%`,
             `sensitive_read_confirm:${escSid}:%`,
@@ -3521,6 +3523,8 @@ export class SettingsMaintenanceMethods {
           SELECT session_id AS sid FROM sources
           WHERE session_id IS NOT NULL AND TRIM(session_id) != ''
             AND session_id NOT IN ('all', 'lifetime', 'app')
+            AND session_id NOT LIKE 'memory:%'
+            AND COALESCE(kind, '') != 'memory'
         )
       `)
       .get();
@@ -3662,7 +3666,7 @@ export class SettingsMaintenanceMethods {
     const bytesBefore = getDiskSize();
     const txStats = this._withWriteTx(() => {
       const staleSources = this.db
-        .prepare("SELECT id FROM sources WHERE accessed_ts < ?")
+        .prepare("SELECT id FROM sources WHERE accessed_ts < ? AND kind != 'memory'")
         .all(cutoffTs)
         .map((r) => r.id);
 
@@ -3689,7 +3693,7 @@ export class SettingsMaintenanceMethods {
         const leaseCutoffTs = Math.min(cutoffTs, now - 24 * 3600 * 1000);
         const metaRows = this.db
           .prepare(
-            "SELECT key, value FROM meta WHERE key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'large_read_confirm:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'session_workspace:%' OR key LIKE 'ttl_calibration:%' OR key LIKE 'cache:ttl_keepalive_state:%'"
+            "SELECT key, value FROM meta WHERE key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'large_read_confirm:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'session_workspace:%' OR key LIKE 'ttl_calibration:%' OR key LIKE 'cache:ttl_keepalive_state:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%'"
           )
           .all();
         const delMetaStmt = this.db.prepare("DELETE FROM meta WHERE key = ?");
@@ -3864,13 +3868,15 @@ export class SettingsMaintenanceMethods {
         });
       };
 
-      // 1. Prune sources exceeding per-session cap (LRU by accessed_ts)
+      // 1. Prune sources exceeding per-session cap (LRU by accessed_ts; preserve cross-window memory bank sources)
       const excessSessionSources = this.db
         .prepare(`
           SELECT id FROM sources
-          WHERE id NOT IN (
+          WHERE kind != 'memory'
+            AND id NOT IN (
             SELECT id FROM sources s2
-            WHERE s2.session_id = sources.session_id
+            WHERE s2.kind != 'memory'
+              AND s2.session_id = sources.session_id
             ORDER BY s2.accessed_ts DESC, s2.created_ts DESC
             LIMIT ?
           )
@@ -3881,12 +3887,12 @@ export class SettingsMaintenanceMethods {
         deleteSourceIds(excessSessionSources.map((r) => r.id));
       }
 
-      // 2. Prune global total sources if over cap (LRU by accessed_ts)
-      const totalCountRow = this.db.prepare("SELECT count(*) as count FROM sources").get();
+      // 2. Prune global total sources if over cap (LRU by accessed_ts; preserve memory bank sources)
+      const totalCountRow = this.db.prepare("SELECT count(*) as count FROM sources WHERE kind != 'memory'").get();
       if (totalCountRow && totalCountRow.count > maxTotalSources) {
         const deleteCount = totalCountRow.count - maxTotalSources;
         const oldest = this.db
-          .prepare("SELECT id FROM sources ORDER BY accessed_ts ASC, created_ts ASC LIMIT ?")
+          .prepare("SELECT id FROM sources WHERE kind != 'memory' ORDER BY accessed_ts ASC, created_ts ASC LIMIT ?")
           .all(deleteCount);
 
         if (oldest.length > 0) {

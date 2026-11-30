@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.10.7/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.11.0/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.10.7/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.11.0/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 Send this to Antigravity:
 
 ```text
-Clone tag v1.10.7 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.11.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.10.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.11.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -165,6 +165,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.11.0
+- **Zero-LLM cross-window Markdown Memory Bank (default OFF, 0 Turn-0 overhead)**: Added `context/lib/memory-bank.js` to distill structured ledgers (`session_checkpoints`, test/build verification pass/fail root causes, brain `implementation_plan.md` / `task.md` / `walkthrough.md`, and stall diagnostics) into plain-text `MEMORY.md` + `topics/<topic>.md` across `Stop`, `POST /api/handoff`, and Watchdog archive nodes—with mandatory secret redaction (`redactSecrets(..., { force: true })`), configurable shared `memoryDir` (for Claude Code / Codex / DSH interoperability), full ancestor symlink confinement, reclaim-guarded exclusive `.memory.lock` + Windows NTFS retry + `rev:N` SHA-256 CAS for `/swarm` concurrency safety, fence-aware Markdown preservation, subagent isolation, and incremental SQLite FTS5 indexing (`kind = 'memory'`) searchable on demand via existing `ctx_search` (including `sourceId: "mem:..."` drill-down and zero Turn-0 prefix-budget or stats inflation).
+- **Watchdog one-way remote push alerts (default OFF, zero npm dependencies)**: Added `context/lib/remote-notify.js` supporting 6 one-way HTTPS channels (`webhook` with optional HMAC-SHA256, `telegram`, `feishu`, `dingtalk`, `bark`, and `ntfy` UTF-8 JSON publish + reverse-proxy subpath preservation) covering `stall`, `safety_monitor` (429 avalanche / heavy burst, including headless background polling), `watermark_critical`, and `keepalive_exhausted` (including fixed-interval + long-TTL sessions). Enforces metadata-only allowlisted payloads (never code, chat content, or secrets), DNS-pinned `node:https` transport eliminating DNS-rebinding TOCTOU, `3xx` redirect blocking, HTTP 200 channel-error body validation, per-(event,conv) cooldown, 10m global burst cap, single-probe half-open circuit breaker, automatic cross-channel credential clearing on channel switch, and a compact Sidecar Dashboard configuration + "Send Test Notification" drawer (`POST /api/remote-notify` with CSRF & strict `connect-src 'self'` CSP, full EN/ZH i18n parity).
+- **Verbatim mid-conversation user constraints in `handoff.js`**: Added `extractUserConstraintsFromMessages` (zero extra disk I/O over already-loaded `headSteps + tailSteps`, strict `USER_INPUT`-only anti-spoofing isolation, linear zero-ReDoS EN/ZH prohibition + concrete-target filters that reject casual chat/compound-word/HTTP-error false positives, secret redaction, punctuation-normalized dedup against `Initial Request` / `recentMessages`, and strict byte/fence bounds) rendered as `User Constraints (Verbatim)` (`> [transcript:constraint]`) immediately after `Initial Request` so mid-session hard guardrails survive `/compact` and window handoffs.
+- **Opt-in medium-file `read_file` head overwrite (`readGuardHeadOverwrite`, default OFF)**: Added `readGuardHeadOverwrite` (`config.json` / `AGY_DART_READ_GUARD_HEAD_OVERWRITE`) in `context/lib/config.js` and `hooks/pre-tool-use.mjs`. When enabled, unbounded native Antigravity `read_file` calls on medium (`tierCutoffBytes < size <= 120 KiB`) non-code docs/configs or symbol-less files are rewritten in-place via `PreToolUse.overwrite` to a byte-bounded head window (`<= 250` lines clamped to `Math.min(tierCutoffBytes, 45 KiB)` while preserving argument key casing, enforcing post-overwrite 2-strike `readDedup`, and recording exact truncated `effectiveEndLine` so subsequent pagination works cleanly); source code with outlines (including symlink targets), `>120 KiB` files, Tier 1 noise/lockfiles/logs, sensitive files (even with `sensitiveFileGuard: "off"`), `view_file`, and bridge hosts fall back seamlessly to `deny`.
+- **Safety Monitor command guidance & on-demand `batch_search` round-trip tip**: Appended bilingual high-risk command avoidance advice (`avoid_high_risk_command_patterns`, covering `$HOME` shadowing, credential exfiltration, unverified broad `rm -rf`, and browser-profile/service-log probing) to `429_avalanche` and `heavy_burst_or_sticky` alerts in `context/lib/safety-monitor-audit.js`, and added a one-sentence `contextLines` tip to the on-demand body of `skills/agy-dart/SKILL.md` (zero Turn-0 frontmatter or `rules/AGENTS.md` growth).
 
 ### v1.10.7
 - **End-to-end `.antigravityignore` boundary enforcement**: Added zero-dependency linear matcher `context/lib/ignore-rules.js` (supporting `#` comments, `\ ` / `\#` / `\!` escapes, trailing `/` directory-only rules, root-anchored `/` rules, `*`/`**`/`?` globs, `!` negations, and a 64 KiB bounded cache) and wired it into `fast/session-start.mjs` layout/manifest snapshots, `context/lib/repo-skeleton.js` hotspot collection + `repo_cache` fingerprint invalidation, and all 4 `batch_search` paths in `fast/mcp-server.mjs` (`rg --ignore-file`, Node fallback, `glob`, `fuzzy`, plus worktree fingerprint invalidation), with fail-open dynamic imports for standalone isolated copies.

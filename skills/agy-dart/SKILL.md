@@ -11,7 +11,7 @@ In Antigravity `call_mcp_tool`, set `ServerName: "agy-dart_fast"` and pass `cwd`
 
 | Tool | Common arguments |
 | --- | --- |
-| `batch_search` | `queries: [{type, pattern, ...}]` (`text`/`regex`/`glob`/`fuzzy`/read-only `git`). Options: `outputMode` (`content`/`files_with_matches`/`count`), `multiline`, `fileType`, `sortBy: "mtime"`, `path`, `glob`, `contextLines`, `maxResults`. |
+| `batch_search` | `queries: [{type, pattern, ...}]` (`text`/`regex`/`glob`/`fuzzy`/read-only `git`). Options: `outputMode` (`content`/`files_with_matches`/`count`), `multiline`, `fileType`, `sortBy: "mtime"`, `path`, `glob`, `contextLines`, `maxResults`. Pass `contextLines` when surrounding context is needed to confirm an edit location, avoiding an extra search-then-read round-trip. |
 | `read_slices` | `outlines` (10–20 files/batch for symbols or patch hunks); 1-based ranges via `slices: [{path, ranges: [[s, e]]}]` or `lineRanges: ["file:s-e"]`. |
 | `apply_edits` | `edits: [{path, hunks: [{target, replacement}]}]` or `create`. Use `dryRun` to preview, `verify` to check post-write, `bestEffort` only when partial commits are OK. |
 | `run_checks` | `commands: [{name, command, cwd?, timeoutSec?}]`. Route `>60s`/async jobs (`WaitMsBeforeAsync <= 2000`, `IsDaemon: true`) to native `run_command` + `manage_task`. |

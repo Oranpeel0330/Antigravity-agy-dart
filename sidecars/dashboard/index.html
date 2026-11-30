@@ -404,6 +404,89 @@
 
       <div id="wd-other-alerts" class="wd-other-alerts hidden"></div>
       <div id="wd-session-switcher" class="wd-session-switcher hidden"></div>
+
+      <details id="remote-notify-details" class="rn-details">
+        <summary class="rn-summary">
+          <span class="rn-summary-left">
+            <svg class="accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
+            </svg>
+            <span class="rn-title" data-i18n="rnDetailsTitle">Remote Push Alerts</span>
+          </span>
+          <span class="rn-summary-right">
+            <span id="rn-override-badge" class="meta-tag is-warn override-badge-inline hidden"></span>
+            <span id="rn-status-pill" class="meta-tag" data-i18n="rnStatusOff">OFF</span>
+          </span>
+        </summary>
+        <div class="rn-body">
+          <div class="rn-row rn-row-wrap">
+            <button id="rn-enable-btn" type="button" onclick="toggleRemoteNotifyEnabled()" class="toggle-chip" data-enabled="0">Remote Push: OFF</button>
+            <label class="rn-inline-field">
+              <span class="rn-field-label" data-i18n="rnChannelLabel">Channel</span>
+              <select id="rn-channel-select" class="cutoff-select" onchange="onRemoteNotifyChannelChange()">
+                <option value="webhook" data-i18n="rnChannelWebhook">Webhook</option>
+                <option value="telegram" data-i18n="rnChannelTelegram">Telegram</option>
+                <option value="feishu" data-i18n="rnChannelFeishu">Feishu / Lark</option>
+                <option value="dingtalk" data-i18n="rnChannelDingtalk">DingTalk</option>
+                <option value="bark" data-i18n="rnChannelBark">Bark</option>
+                <option value="ntfy" data-i18n="rnChannelNtfy">ntfy</option>
+              </select>
+            </label>
+            <label class="rn-inline-field">
+              <span class="rn-field-label" data-i18n="rnCooldownLabel">Cooldown(s)</span>
+              <input id="rn-cooldown-input" type="number" min="30" max="3600" step="10" value="300" class="cutoff-num-input rn-num-input" oninput="markRemoteNotifyDirty()" />
+            </label>
+          </div>
+
+          <div id="rn-url-row" class="rn-field-block">
+            <div class="rn-field-head">
+              <label for="rn-url-input" id="rn-url-label" class="rn-field-label" data-i18n="rnUrlLabel">HTTPS URL</label>
+              <span class="rn-field-head-right">
+                <span id="rn-url-hint" class="rn-saved-hint hidden"></span>
+                <button id="rn-url-clear-btn" type="button" onclick="clearRemoteNotifyUrl()" class="btn btn-ghost btn-xs hidden" data-i18n="rnClearBtn">Clear</button>
+              </span>
+            </div>
+            <input id="rn-url-input" type="url" autocomplete="off" spellcheck="false" class="text-input rn-input" data-i18n-placeholder="rnUrlPlaceholder" placeholder="https://example.com/webhook" oninput="markRemoteNotifyDirty()" />
+          </div>
+
+          <div id="rn-token-row" class="rn-field-block">
+            <div class="rn-field-head">
+              <label for="rn-token-input" id="rn-token-label" class="rn-field-label" data-i18n="rnTokenSecretLabel">Signing Secret (optional)</label>
+              <span class="rn-field-head-right">
+                <span id="rn-token-saved" class="rn-saved-hint hidden" data-i18n="rnTokenSavedHint">Saved (leave blank to keep)</span>
+                <button id="rn-token-clear-btn" type="button" onclick="clearRemoteNotifyToken()" class="btn btn-ghost btn-xs hidden" data-i18n="rnClearBtn">Clear</button>
+              </span>
+            </div>
+            <input id="rn-token-input" type="password" autocomplete="off" spellcheck="false" class="text-input rn-input" data-i18n-placeholder="rnTokenPlaceholder" placeholder="Enter secret / token..." oninput="markRemoteNotifyDirty()" />
+          </div>
+
+          <div id="rn-target-row" class="rn-field-block hidden">
+            <div class="rn-field-head">
+              <label for="rn-target-input" id="rn-target-label" class="rn-field-label" data-i18n="rnTargetChatLabel">Chat ID</label>
+              <span id="rn-target-hint" class="rn-saved-hint hidden"></span>
+            </div>
+            <input id="rn-target-input" type="text" autocomplete="off" spellcheck="false" class="text-input rn-input" data-i18n-placeholder="rnTargetChatPlaceholder" placeholder="-1001234567890" oninput="markRemoteNotifyDirty()" />
+          </div>
+
+          <div class="rn-field-block">
+            <span class="rn-field-label" data-i18n="rnEventsLabel">Alert Triggers</span>
+            <div class="chip-group rn-events-group">
+              <button id="rn-ev-stall" type="button" onclick="toggleRemoteNotifyEvent('stall')" class="toggle-chip is-on" data-enabled="1"><span class="toggle-chip-dot"></span><span data-i18n="rnEventStall">Stall</span></button>
+              <button id="rn-ev-safety_monitor" type="button" onclick="toggleRemoteNotifyEvent('safety_monitor')" class="toggle-chip is-on" data-enabled="1"><span class="toggle-chip-dot"></span><span data-i18n="rnEventSafety">Safety / 429</span></button>
+              <button id="rn-ev-watermark_critical" type="button" onclick="toggleRemoteNotifyEvent('watermark_critical')" class="toggle-chip is-on" data-enabled="1"><span class="toggle-chip-dot"></span><span data-i18n="rnEventWatermark">Context Full</span></button>
+              <button id="rn-ev-keepalive_exhausted" type="button" onclick="toggleRemoteNotifyEvent('keepalive_exhausted')" class="toggle-chip is-on" data-enabled="1"><span class="toggle-chip-dot"></span><span data-i18n="rnEventKeepalive">Keepalive Full</span></button>
+            </div>
+          </div>
+
+          <div class="rn-actions-row">
+            <button id="rn-save-btn" type="button" onclick="saveRemoteNotifyConfig()" class="btn btn-primary btn-sm" data-i18n="rnSaveBtn">Save</button>
+            <button id="rn-test-btn" type="button" onclick="sendTestRemoteNotify()" class="btn btn-secondary btn-sm" data-i18n="rnTestBtn">Send Test Notification</button>
+          </div>
+
+          <div id="rn-status-msg" class="rn-status-msg hidden" role="status"></div>
+          <div class="footnote" data-i18n="rnPrivacyHint">One-way HTTPS only · Sends sanitized metadata only (project + short title + alert status), never code or secrets.</div>
+        </div>
+      </details>
     </section>
 
     <!-- Band 2b: Context Savings Breakdown -->

@@ -4,12 +4,43 @@
  */
 import { spawn } from "node:child_process";
 import {
+  buildChannelRequest,
+  buildSanitizedRemoteAlertPayload,
+  createRemoteAlertDispatcher,
+  maskRemoteNotifyConfigForUi,
+  REMOTE_NOTIFY_CHANNELS,
+  REMOTE_NOTIFY_EVENTS,
+  REMOTE_NOTIFY_META_KEY,
+  RemoteAlertDispatcher,
+  resolveRemoteNotifyConfig,
+  saveRemoteNotifyConfigToStore,
+  sendRemoteNotification,
+  validateHttpsUrlSyntax,
+  validateRemoteNotifyUrl
+} from "./remote-notify.js";
+import {
   decodeFileUriOrPath,
   formatWorkspaceWindowLabel,
   sanitizeConversationId,
   sanitizeWatchdogText,
   truncateUtf8Safe
 } from "./watchdog-lease-core.js";
+
+export {
+  buildChannelRequest,
+  buildSanitizedRemoteAlertPayload,
+  createRemoteAlertDispatcher,
+  maskRemoteNotifyConfigForUi,
+  REMOTE_NOTIFY_CHANNELS,
+  REMOTE_NOTIFY_EVENTS,
+  REMOTE_NOTIFY_META_KEY,
+  RemoteAlertDispatcher,
+  resolveRemoteNotifyConfig,
+  saveRemoteNotifyConfigToStore,
+  sendRemoteNotification,
+  validateHttpsUrlSyntax,
+  validateRemoteNotifyUrl
+};
 
 export const NOTIFY_CLICK_EXIT_CODE = 42;
 export const NOTIFY_CLICK_STDOUT_TOKEN = "AGY_CLICKED";

@@ -19,6 +19,7 @@ export const CONFIG_DEFAULTS = Object.freeze({
   repoHubs: true,
   readHook: true,
   readGuardMode: "soft",
+  readGuardHeadOverwrite: false,
   readDedup: true,
   readDedupMaxSteps: 40,
   readDedupMaxTurns: 12,
@@ -91,6 +92,19 @@ export const CONFIG_DEFAULTS = Object.freeze({
   safetyHeavyBurstCount: 3,
   safetyHeavyBurstWindowMin: 5,
   safetyStickyCharThreshold: 150000,
+  memoryBank: false,
+  memoryDir: null,
+  memoryAutoDistill: true,
+  memoryMaxIndexLines: 200,
+  memoryMaxTopicBytes: 32768,
+  remoteNotifyEnabled: false,
+  remoteNotifyChannel: "webhook",
+  remoteNotifyUrl: "",
+  remoteNotifyToken: "",
+  remoteNotifyTarget: "",
+  remoteNotifyEvents: Object.freeze(["stall", "safety_monitor", "watermark_critical", "keepalive_exhausted"]),
+  remoteNotifyCooldownSec: 300,
+  remoteNotifyTimeoutMs: 5000,
   uiLang: "en"
 });
 
@@ -318,6 +332,46 @@ function parseEnvNameList(raw) {
   return out;
 }
 
+const VALID_REMOTE_NOTIFY_CHANNELS = new Set(["webhook", "telegram", "feishu", "dingtalk", "bark", "ntfy"]);
+const VALID_REMOTE_NOTIFY_EVENTS = new Set(["stall", "safety_monitor", "watermark_critical", "keepalive_exhausted"]);
+
+export function parseRemoteNotifyChannel(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return undefined;
+  if (s === "lark") return "feishu";
+  return VALID_REMOTE_NOTIFY_CHANNELS.has(s) ? s : undefined;
+}
+
+export function parseRemoteNotifyEvents(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  let items;
+  let fromString = false;
+  if (Array.isArray(raw)) {
+    items = raw;
+  } else if (typeof raw === "string") {
+    fromString = true;
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    items = trimmed.split(/[\s,;]+/);
+  } else {
+    return undefined;
+  }
+  const out = [];
+  const seen = new Set();
+  for (const item of items) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim().toLowerCase();
+    if (!VALID_REMOTE_NOTIFY_EVENTS.has(clean)) continue;
+    if (!seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  if (fromString && out.length === 0) return undefined;
+  return out;
+}
+
 export function loadConfigFile(configPath = getConfigPath()) {
   const resolved = path.resolve(configPath);
   let stat;
@@ -441,7 +495,8 @@ export function getConfigSnapshot(options = {}) {
     exemptExtensions: [],
     exemptPaths: [],
     execEnvAllowlist: [],
-    safetyLogPaths: []
+    safetyLogPaths: [],
+    remoteNotifyEvents: [...CONFIG_DEFAULTS.remoteNotifyEvents]
   };
   const sources = {};
   for (const k of Object.keys(CONFIG_DEFAULTS)) {
@@ -483,6 +538,15 @@ export function getConfigSnapshot(options = {}) {
   // 3. Read guards & three-state diff-read (default OFF)
   pick("readHook", parseDisableEnvFlag(env?.AGY_DART_DISABLE_READ_HOOK), cfgBool("readHook"));
   pick("readGuardMode", parseReadGuardMode(env?.AGY_DART_READ_GUARD_MODE), parseReadGuardMode(cfg.readGuardMode));
+  let readGuardHeadOverwriteEnv;
+  if (parseEnvBool(env?.AGY_DART_DISABLE_READ_GUARD_HEAD_OVERWRITE) === true) {
+    readGuardHeadOverwriteEnv = false;
+  } else {
+    readGuardHeadOverwriteEnv =
+      parseEnvBool(env?.AGY_DART_READ_GUARD_HEAD_OVERWRITE) ??
+      parseDisableEnvFlag(env?.AGY_DART_DISABLE_READ_GUARD_HEAD_OVERWRITE);
+  }
+  pick("readGuardHeadOverwrite", readGuardHeadOverwriteEnv, cfgBool("readGuardHeadOverwrite"));
   pick("readDedup", parseDisableEnvFlag(env?.AGY_DART_DISABLE_READ_DEDUP), cfgBool("readDedup"));
   pick(
     "readDedupMaxSteps",
@@ -852,6 +916,71 @@ export function getConfigSnapshot(options = {}) {
     clampInt(parsePositiveInt(env?.AGY_DART_SAFETY_STICKY_CHARS), 10000, 1000000),
     clampInt(parsePositiveInt(cfg.safetyStickyCharThreshold), 10000, 1000000)
   );
+
+  // 8. Cross-window zero-LLM Markdown Memory Bank (opt-in, default OFF)
+  let memoryBankEnv;
+  if (parseEnvBool(env?.AGY_DART_DISABLE_MEMORY_BANK) === true) {
+    memoryBankEnv = false;
+  } else {
+    memoryBankEnv =
+      parseEnvBool(env?.AGY_DART_MEMORY_BANK) ??
+      parseDisableEnvFlag(env?.AGY_DART_DISABLE_MEMORY_BANK);
+  }
+  pick("memoryBank", memoryBankEnv, cfgBool("memoryBank"));
+  pick("memoryDir", envStr("AGY_DART_MEMORY_DIR"), cfgStr("memoryDir"));
+  let memoryAutoDistillEnv;
+  if (parseEnvBool(env?.AGY_DART_DISABLE_MEMORY_AUTO_DISTILL) === true) {
+    memoryAutoDistillEnv = false;
+  } else {
+    memoryAutoDistillEnv =
+      parseEnvBool(env?.AGY_DART_MEMORY_AUTO_DISTILL) ??
+      parseDisableEnvFlag(env?.AGY_DART_DISABLE_MEMORY_AUTO_DISTILL);
+  }
+  pick("memoryAutoDistill", memoryAutoDistillEnv, cfgBool("memoryAutoDistill"));
+  pick(
+    "memoryMaxIndexLines",
+    clampInt(parsePositiveInt(env?.AGY_DART_MEMORY_MAX_INDEX_LINES), 20, 500),
+    clampInt(parsePositiveInt(cfg.memoryMaxIndexLines), 20, 500)
+  );
+  pick(
+    "memoryMaxTopicBytes",
+    clampInt(parsePositiveInt(env?.AGY_DART_MEMORY_MAX_TOPIC_BYTES), 4096, 262144),
+    clampInt(parsePositiveInt(cfg.memoryMaxTopicBytes), 4096, 262144)
+  );
+
+  // 9. Watchdog one-way remote push notifications (opt-in, default OFF)
+  let remoteNotifyEnv;
+  if (parseEnvBool(env?.AGY_DART_DISABLE_REMOTE_NOTIFY) === true) {
+    remoteNotifyEnv = false;
+  } else {
+    remoteNotifyEnv =
+      parseEnvBool(env?.AGY_DART_REMOTE_NOTIFY) ??
+      parseDisableEnvFlag(env?.AGY_DART_DISABLE_REMOTE_NOTIFY);
+  }
+  pick("remoteNotifyEnabled", remoteNotifyEnv, cfgBool("remoteNotifyEnabled"));
+  pick(
+    "remoteNotifyChannel",
+    parseRemoteNotifyChannel(env?.AGY_DART_REMOTE_NOTIFY_CHANNEL),
+    parseRemoteNotifyChannel(cfg.remoteNotifyChannel)
+  );
+  pick("remoteNotifyUrl", envStr("AGY_DART_REMOTE_NOTIFY_URL"), cfgStr("remoteNotifyUrl"));
+  pick("remoteNotifyToken", envStr("AGY_DART_REMOTE_NOTIFY_TOKEN"), cfgStr("remoteNotifyToken"));
+  pick("remoteNotifyTarget", envStr("AGY_DART_REMOTE_NOTIFY_TARGET"), cfgStr("remoteNotifyTarget"));
+  pick(
+    "remoteNotifyEvents",
+    parseRemoteNotifyEvents(env?.AGY_DART_REMOTE_NOTIFY_EVENTS),
+    parseRemoteNotifyEvents(cfg.remoteNotifyEvents)
+  );
+  pick(
+    "remoteNotifyCooldownSec",
+    clampInt(parsePositiveInt(env?.AGY_DART_REMOTE_NOTIFY_COOLDOWN_SEC), 30, 3600),
+    clampInt(parsePositiveInt(cfg.remoteNotifyCooldownSec), 30, 3600)
+  );
+  pick(
+    "remoteNotifyTimeoutMs",
+    clampInt(parsePositiveInt(env?.AGY_DART_REMOTE_NOTIFY_TIMEOUT_MS), 1000, 15000),
+    clampInt(parsePositiveInt(cfg.remoteNotifyTimeoutMs), 1000, 15000)
+  );
   pick("uiLang", parseUiLang(env?.AGY_DART_LANG), parseUiLang(cfg.uiLang));
 
   const snapshot = {
@@ -960,10 +1089,22 @@ export function formatEffectiveConfigLines(snapshot = getConfigSnapshot(), extra
       `minTokens=${values.thinkingBurnMinTokens} (${sources.thinkingBurnMinTokens}), ` +
       `minCostShare=${values.thinkingBurnMinCostSharePct}% (${sources.thinkingBurnMinCostSharePct})`
   );
+  lines.push(
+    `  - Memory bank   : enabled=${values.memoryBank} (${sources.memoryBank}), autoDistill=${values.memoryAutoDistill} (${sources.memoryAutoDistill}), ` +
+      `dir=${values.memoryDir || "default"} (${sources.memoryDir}), maxIndexLines=${values.memoryMaxIndexLines}, maxTopicBytes=${fmtKb(values.memoryMaxTopicBytes)}`
+  );
+  lines.push(
+    `  - Remote notify : enabled=${values.remoteNotifyEnabled} (${sources.remoteNotifyEnabled}), channel=${values.remoteNotifyChannel} (${sources.remoteNotifyChannel}), ` +
+      `cooldown=${values.remoteNotifyCooldownSec}s, timeout=${values.remoteNotifyTimeoutMs}ms, events=${Array.isArray(values.remoteNotifyEvents) ? values.remoteNotifyEvents.join(",") : ""}`
+  );
 
+  const MASKED_CONFIG_KEYS = new Set(["remoteNotifyToken", "remoteNotifyUrl", "remoteNotifyTarget"]);
   const overrides = Object.keys(sources)
     .filter((k) => sources[k] !== "default")
-    .map((k) => `${k}=${JSON.stringify(values[k])} (${sources[k]})`);
+    .map((k) => {
+      const displayVal = MASKED_CONFIG_KEYS.has(k) && values[k] ? '"[REDACTED]"' : JSON.stringify(values[k]);
+      return `${k}=${displayVal} (${sources[k]})`;
+    });
   if (overrides.length > 0) {
     lines.push(`  - Overrides     : ${overrides.join(", ")}`);
   }

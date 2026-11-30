@@ -174,6 +174,46 @@ export async function handleStopPayload(payload = {}, options = {}) {
       convKaState &&
         (convKaState.inKeepaliveTurn || convKaState.pendingAck || convKaState.pendingColdCheckId)
     );
+    const memoryDistillActive = Boolean(
+      effectiveCfg.memoryBank === true && effectiveCfg.memoryAutoDistill !== false && !detectedSubagent
+    );
+    let memoryDistilled = false;
+    let lastMemoryDistill = null;
+    const runMemoryDistillOnStop = async (workDirHint = "") => {
+      if (!memoryDistillActive) return null;
+      if (memoryDistilled) return lastMemoryDistill;
+      memoryDistilled = true;
+      let workDir =
+        workDirHint ||
+        safePayload.cwd ||
+        safePayload.common?.cwd ||
+        existing?.cwd ||
+        "";
+      if (!workDir && typeof store.resolveSessionWorkspace === "function") {
+        try {
+          workDir = store.resolveSessionWorkspace([directConvId, sessionId]) || "";
+        } catch {}
+      }
+      if (!workDir) return null;
+      try {
+        const { distillSessionToMemory } = await import("../context/lib/memory-bank.js");
+        lastMemoryDistill = distillSessionToMemory({
+          store,
+          workspaceDir: workDir,
+          sessionId: sessionId && sessionId !== "default" ? sessionId : directConvId,
+          conversationId: directConvId,
+          trigger: "stop",
+          cfg: effectiveCfg,
+          hookMode: true,
+          ...(Number.isFinite(safeOptions.nowMs) ? { nowFn: () => safeOptions.nowMs } : {}),
+          ...(Array.isArray(safeOptions.brainRoots) ? { brainRoots: safeOptions.brainRoots } : {}),
+          ...(safeOptions.homeDir ? { homeDir: safeOptions.homeDir } : {})
+        });
+        return lastMemoryDistill;
+      } catch {
+        return null;
+      }
+    };
     if (
       !watchdogActive &&
       !ttlNotifyActive &&
@@ -187,8 +227,9 @@ export async function handleStopPayload(payload = {}, options = {}) {
           store.markSessionWorkspaceIdle(directConvId, { nowMs: stopTs, source: "Stop" });
         } catch {}
       }
+      const memRes = await runMemoryDistillOnStop();
       if (!existing || existing.phase === WATCHDOG_PHASES.IDLE) {
-        return { updated: false, reason: "disabled" };
+        return { updated: false, reason: "disabled", ...(memRes ? { memoryDistill: memRes } : {}) };
       }
     }
     let stopModifiedPaths = [];
@@ -413,7 +454,12 @@ export async function handleStopPayload(payload = {}, options = {}) {
         store.markSessionWorkspaceIdle(directConvId, { nowMs: nowStopMs, source: "Stop" });
       } catch {}
     }
-    return { updated: Boolean(leaseCommit.lease), lease: leaseCommit.lease };
+    const memRes = await runMemoryDistillOnStop(leaseCommit.lease?.cwd || "");
+    return {
+      updated: Boolean(leaseCommit.lease),
+      lease: leaseCommit.lease,
+      ...(memRes ? { memoryDistill: memRes } : {})
+    };
   } catch {
     return { updated: false, reason: "fail_open" };
   } finally {

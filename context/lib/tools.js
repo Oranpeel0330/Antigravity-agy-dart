@@ -1050,6 +1050,16 @@ export function createTools({
       });
       const sessionId = scope === "all" || scope === "worktree" ? null : getSessionId(cwd);
 
+      const memCfg = getConfigSnapshot().values;
+      const memoryEnabled = memCfg.memoryBank === true;
+      const isMemSource = typeof sourceId === "string" && sourceId.startsWith("mem:");
+      if (memoryEnabled && cwd && (!sourceId || isMemSource)) {
+        try {
+          const { syncMemoryBankToFts } = await import("./memory-bank.js");
+          syncMemoryBankToFts(store, { workspaceDir: cwd, cfg: memCfg });
+        } catch {}
+      }
+
       const res = store.search({
         queries,
         sourceId,
@@ -1057,7 +1067,8 @@ export function createTools({
         worktree: cwd,
         scope,
         limit,
-        offset
+        offset,
+        includeMemory: memoryEnabled
       });
 
       // Enforce <= 8.8 KB total JSON response UTF-8 cap (prevents Antigravity disk spills on large/CJK hits)
@@ -1333,6 +1344,39 @@ export function createTools({
         });
         safetyMonitor = safetyMod.formatSafetyAuditCompactForDoctor(safetyReport);
       } catch {}
+      let memoryBank = {
+        enabled: Boolean(cfgSnap.values.memoryBank),
+        autoDistill: cfgSnap.values.memoryAutoDistill !== false,
+        dir: cfgSnap.values.memoryDir || null,
+        exists: false,
+        topicCount: 0,
+        indexedSources: 0
+      };
+      try {
+        const memMod = await import("./memory-bank.js");
+        if (typeof memMod.inspectMemoryBankStatus === "function") {
+          memoryBank = memMod.inspectMemoryBankStatus(store, { workspaceDir: cwd, cfg: cfgSnap.values });
+        }
+      } catch {}
+      let remoteNotify = {
+        enabled: Boolean(cfgSnap.values.remoteNotifyEnabled),
+        channel: cfgSnap.values.remoteNotifyChannel || "webhook",
+        configured: false,
+        source: cfgSnap.sources.remoteNotifyEnabled || "default"
+      };
+      try {
+        const rnMod = await import("./remote-notify.js");
+        if (typeof rnMod.resolveRemoteNotifyConfig === "function" && typeof rnMod.maskRemoteNotifyConfigForUi === "function") {
+          const masked = rnMod.maskRemoteNotifyConfigForUi(rnMod.resolveRemoteNotifyConfig(store, { cfgSnapshot: cfgSnap }));
+          remoteNotify = {
+            enabled: masked.enabled,
+            channel: masked.channel,
+            configured: masked.configured,
+            source: masked.source
+          };
+        }
+      } catch {}
+      const MASKED_DOCTOR_OVERRIDE_KEYS = new Set(["remoteNotifyToken", "remoteNotifyUrl", "remoteNotifyTarget"]);
       const out = {
         doctor: doc,
         features: {
@@ -1344,8 +1388,12 @@ export function createTools({
           sensitiveFileGuardMode: getSensitiveFileGuardMode(),
           readGuardMode: cfgSnap.values.readGuardMode,
           safetyAuditEnabled: cfgSnap.values.safetyAudit !== false,
-          thinkingBurnAlertEnabled: Boolean(cfgSnap.values.cacheWatch && cfgSnap.values.thinkingBurnAlert)
+          thinkingBurnAlertEnabled: Boolean(cfgSnap.values.cacheWatch && cfgSnap.values.thinkingBurnAlert),
+          memoryBankEnabled: Boolean(cfgSnap.values.memoryBank),
+          remoteNotifyEnabled: Boolean(remoteNotify.enabled)
         },
+        memoryBank,
+        remoteNotify,
         readGuard: {
           mode: cfgSnap.values.readGuardMode,
           modeSource: cfgSnap.sources.readGuardMode,
@@ -1377,7 +1425,13 @@ export function createTools({
           overrides: Object.fromEntries(
             Object.entries(cfgSnap.sources)
               .filter(([, src]) => src !== "default")
-              .map(([k, src]) => [k, { value: cfgSnap.values[k], source: src }])
+              .map(([k, src]) => [
+                k,
+                {
+                  value: MASKED_DOCTOR_OVERRIDE_KEYS.has(k) && cfgSnap.values[k] ? "[REDACTED]" : cfgSnap.values[k],
+                  source: src
+                }
+              ])
           )
         },
         projectFilters,
@@ -1411,6 +1465,9 @@ export function createTools({
       }
       if (Buffer.byteLength(JSON.stringify(out, null, 2), "utf8") > maxDoctorBytes && safetyReport && formatSafetyCompactFn) {
         out.safetyMonitor = formatSafetyCompactFn(safetyReport, { minimal: true });
+      }
+      if (Buffer.byteLength(JSON.stringify(out, null, 2), "utf8") > maxDoctorBytes && out.memoryBank?.dir) {
+        out.memoryBank = { ...out.memoryBank, dir: truncateUtf8(String(out.memoryBank.dir), 64) };
       }
       return out;
     },

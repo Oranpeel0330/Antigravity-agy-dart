@@ -37,6 +37,9 @@ const MAX_RECENT_COMMITS = 3;
 const MAX_RECENT_COMMITS_BYTES = 320;
 const MAX_INITIAL_USER_BYTES = 280;
 const MAX_RECENT_USER_BYTES = 220;
+const MAX_USER_CONSTRAINTS = 3;
+const MAX_USER_CONSTRAINT_ITEM_BYTES = 140;
+const MAX_USER_CONSTRAINT_TOTAL_BYTES = 320;
 const TASK_MD_MAX_READ_BYTES = 24 * 1024;
 const MAX_TASK_ITEMS = 8;
 const MAX_TASK_ITEM_BYTES = 140;
@@ -61,6 +64,12 @@ const SUBAGENT_MSG_WRAPPER_RE =
 const CONTROL_COMMAND_RE =
   /^\/(?:compact|clear|reset|help|status|model|exit|quit|new|undo|redo|branch|effort|resume|stop|cancel|continue|keepalive|grill-me|plan|goal|boost|run-workflow|swarm|browser|generative_ui)(?:\s|$)/i;
 const BARE_SLASH_CMD_RE = /^\/[a-z][a-z0-9_-]*$/i;
+const CONSTRAINT_PROHIBITION_ZH_RE =
+  /(?:不要动|不要(?!紧)|(?<![特分区识级类性告个差辨判甄鉴离永临送辞作])别(?![人的处家样名称字号墅针致扭具开离])|禁止|严禁|切勿|不得(?!不)|不可(?![思或避用])|保留原)/;
+const CONSTRAINT_PROHIBITION_EN_RE =
+  /\b(?:must\s+not|mustn't|(?:do\s+not|don't)(?!\s+(?:know|think|see|remember|understand|worry|mind|care|believe|mean)\b)|never|forbid(?:s|ding)?|prohibit(?:s|ed|ing)?|without\s+modifying|keep\s+\S+(?:\s+\S+){0,4}\s+untouched)\b/i;
+const CONSTRAINT_OBJECT_CLUE_RE =
+  /`[^`\r\n]{1,120}`|(?<![A-Za-z0-9_.-])(?:\.{0,2}[\\/]|[A-Za-z0-9_.-]+[\\/])[A-Za-z0-9_./\\-]*|(?<![A-Za-z0-9_.-])\.[a-z][a-z0-9_.-]{1,32}\b|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{1,64}\.(?:js|mjs|cjs|ts|tsx|jsx|json|jsonc|md|yml|yaml|toml|ini|env|sql|py|go|rs|java|sh|ps1|css|html|xml|lock|prod|cfg|conf|txt|log)\b|\b(?:git|push|force[\s-]?push|rebase|reset|checkout|branch|main|master|delete|rm|drop|truncate|prod|production|secret|secrets|token|tokens|key|keys|password|credential|credentials|api|schema|migration|migrations|database|db|table|test|tests|config|env|lockfile|public|interface|contract|hook|hooks|rule|rules|budget|default|defaults|path|file|dir|directory|folder|repo)\b|(?:分支|推送|强推|删除|删库|生产|线上|密钥|凭据|密码|接口|表结构|迁移|数据库|测试|配置|环境变量|锁文件|目录|文件|源码|默认值|预算|规则|公共|路径)/i;
 const BRAIN_ARTIFACT_NAMES = Object.freeze(["task.md", "implementation_plan.md", "walkthrough.md"]);
 
 function formatBytesCompact(bytes) {
@@ -1026,10 +1035,132 @@ function extractValidUserMessage(step, windowTag, orderIdx) {
   };
 }
 
+function splitConstraintSentences(text) {
+  if (!text || typeof text !== "string") return [];
+  const out = [];
+  const lines = text.split(/\r?\n+/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    // Split on CJK/semicolon boundaries first, then sentence-ending ASCII ./!/? (avoiding dotfiles/extensions/abbrevs)
+    const zhChunks = line.split(/[。！？；;]+/);
+    for (const chunk of zhChunks) {
+      const trimmedChunk = chunk.trim();
+      if (!trimmedChunk) continue;
+      const enSentences = trimmedChunk.split(/(?:(?<!\b[A-Za-z])\.|[!?])(?=\s+\S)/);
+      for (const s of enSentences) {
+        const clean = s.trim();
+        if (clean) out.push(clean);
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeConstraintDedupKey(text) {
+  return String(text || "")
+    .trim()
+    .replace(/[。！？；;.!?]+$/, "")
+    .trim();
+}
+
+/**
+ * Extract verbatim hard safety/scope constraints from validated user-role messages only.
+ * Newest-first, secret-redacted, deduplicated against initial/recent intent and byte-bounded.
+ */
+export function extractUserConstraintsFromMessages(
+  messages = [],
+  {
+    maxItems = MAX_USER_CONSTRAINTS,
+    maxItemBytes = MAX_USER_CONSTRAINT_ITEM_BYTES,
+    maxTotalBytes = MAX_USER_CONSTRAINT_TOTAL_BYTES,
+    excludeNormKeys = null,
+    excludeStepIndices = null
+  } = {}
+) {
+  if (!Array.isArray(messages) || messages.length === 0) return [];
+  const itemLimit = Math.max(0, Math.floor(Number(maxItems) || 0));
+  const perItemCap = Math.max(16, Math.floor(Number(maxItemBytes) || MAX_USER_CONSTRAINT_ITEM_BYTES));
+  const totalCap = Math.max(16, Math.floor(Number(maxTotalBytes) || MAX_USER_CONSTRAINT_TOTAL_BYTES));
+  if (itemLimit === 0) return [];
+
+  const results = [];
+  const seen = new Set();
+  const excludeDedupKeys = new Set();
+  if (excludeNormKeys instanceof Set) {
+    for (const key of excludeNormKeys) {
+      if (typeof key !== "string" || !key) continue;
+      excludeDedupKeys.add(key);
+      const stripped = normalizeConstraintDedupKey(key);
+      if (stripped) excludeDedupKeys.add(stripped);
+    }
+  }
+  let usedBytes = 0;
+
+  for (let i = messages.length - 1; i >= 0 && results.length < itemLimit && usedBytes < totalCap; i--) {
+    const entry = messages[i];
+    if (!entry) continue;
+    const isObj = typeof entry === "object";
+    const stepIndex = isObj ? toFiniteNumber(entry.stepIndex ?? entry.step_index) : null;
+    if (excludeStepIndices instanceof Set && stepIndex !== null && excludeStepIndices.has(stepIndex)) {
+      continue;
+    }
+    const rawText = typeof entry === "string" ? entry : String(entry.rawRedacted ?? entry.text ?? "");
+    if (!rawText || !rawText.trim()) continue;
+    const msgNormKey =
+      isObj && typeof entry.normKey === "string" && entry.normKey
+        ? entry.normKey
+        : redactSecrets(rawText.trim()).text.replace(/\s+/g, " ").trim();
+    if (!msgNormKey) continue;
+    const msgDedupKey = normalizeConstraintDedupKey(msgNormKey);
+    if (excludeDedupKeys.has(msgNormKey) || (msgDedupKey && excludeDedupKeys.has(msgDedupKey))) {
+      continue;
+    }
+
+    const sentences = splitConstraintSentences(rawText);
+    for (const seg of sentences) {
+      if (results.length >= itemLimit || usedBytes >= totalCap) break;
+      if (!CONSTRAINT_PROHIBITION_ZH_RE.test(seg) && !CONSTRAINT_PROHIBITION_EN_RE.test(seg)) {
+        continue;
+      }
+      if (!CONSTRAINT_OBJECT_CLUE_RE.test(seg)) {
+        continue;
+      }
+
+      const remaining = totalCap - usedBytes;
+      const capForItem = Math.min(perItemCap, remaining);
+      if (capForItem < 24 && results.length > 0) {
+        continue;
+      }
+      const flattened = redactAndFlatten(seg, capForItem);
+      if (!flattened) continue;
+      const segDedupKey = normalizeConstraintDedupKey(flattened) || flattened;
+      if (seen.has(segDedupKey)) continue;
+      if (excludeDedupKeys.has(flattened) || excludeDedupKeys.has(segDedupKey)) continue;
+
+      const bytes = Buffer.byteLength(flattened, "utf8");
+      if (usedBytes + bytes > totalCap) continue;
+
+      seen.add(segDedupKey);
+      usedBytes += bytes;
+      results.push({
+        text: flattened,
+        normKey: flattened,
+        stepIndex,
+        tsMs: isObj ? (entry.tsMs ?? null) : null,
+        source: "transcript:constraint"
+      });
+    }
+  }
+
+  return results;
+}
+
 function extractUserIntentForConversation(conversationId, brainRoots = [], convDirInfo = null) {
   const empty = {
     transcriptPath: null,
     initialRequest: null,
+    userConstraints: [],
     recentMessages: [],
     readStats: null
   };
@@ -1049,14 +1180,15 @@ function extractUserIntentForConversation(conversationId, brainRoots = [], convD
     overlapped: readRes.overlapped
   };
 
-  let initialRaw = null;
+  // v1: zero-extra-I/O scan over already-loaded headSteps (64 KiB) + tailSteps (128 KiB)
+  // to preserve the <5ms latency budget. For very large transcripts (>192 KiB) where head/tail
+  // do not overlap, middle turns outside those windows are intentionally skipped in v1.
+  const headValid = [];
   for (let i = 0; i < readRes.headSteps.length; i++) {
     const msg = extractValidUserMessage(readRes.headSteps[i], "head", i);
-    if (msg) {
-      initialRaw = msg;
-      break;
-    }
+    if (msg) headValid.push(msg);
   }
+  const initialRaw = headValid.length > 0 ? headValid[0] : null;
 
   const initialRequest = initialRaw
     ? {
@@ -1100,11 +1232,54 @@ function extractUserIntentForConversation(conversationId, brainRoots = [], convD
       source: "transcript:tail"
     });
   }
+  const recentMessages = pickedReverse.reverse();
+
+  // Merge head + tail validated USER_INPUT messages in chronological order (deduping overlap)
+  const mergedValid = [];
+  const mergedStepIds = new Set();
+  const mergedNoStepKeys = new Set();
+  for (const m of [...headValid, ...tailValid]) {
+    if (m.stepIndex !== null) {
+      if (mergedStepIds.has(m.stepIndex)) continue;
+      mergedStepIds.add(m.stepIndex);
+    } else {
+      const overlapKey = `${m.tsMs ?? ""}\u0000${m.normKey}`;
+      if (mergedNoStepKeys.has(overlapKey)) continue;
+      mergedNoStepKeys.add(overlapKey);
+    }
+    mergedValid.push(m);
+  }
+  mergedValid.sort((a, b) => {
+    if (a.tsMs !== null && b.tsMs !== null && a.tsMs !== b.tsMs) return a.tsMs - b.tsMs;
+    if (a.stepIndex !== null && b.stepIndex !== null && a.stepIndex !== b.stepIndex) return a.stepIndex - b.stepIndex;
+    const wA = a.windowTag === "head" ? 0 : 1;
+    const wB = b.windowTag === "head" ? 0 : 1;
+    if (wA !== wB) return wA - wB;
+    return a.orderIdx - b.orderIdx;
+  });
+
+  const excludeNormKeys = new Set();
+  const excludeStepIndices = new Set();
+  if (initialRequest) {
+    if (initialRequest.normKey) excludeNormKeys.add(initialRequest.normKey);
+    if (initialRequest.text) excludeNormKeys.add(initialRequest.text);
+    if (initialRequest.stepIndex !== null) excludeStepIndices.add(initialRequest.stepIndex);
+  }
+  for (const r of recentMessages) {
+    if (r.normKey) excludeNormKeys.add(r.normKey);
+    if (r.text) excludeNormKeys.add(r.text);
+    if (r.stepIndex !== null) excludeStepIndices.add(r.stepIndex);
+  }
+  const userConstraints = extractUserConstraintsFromMessages(mergedValid, {
+    excludeNormKeys,
+    excludeStepIndices
+  });
 
   return {
     transcriptPath: txPath,
     initialRequest,
-    recentMessages: pickedReverse.reverse(),
+    userConstraints,
+    recentMessages,
     readStats
   };
 }
@@ -1498,7 +1673,7 @@ function buildAgentHandoffBrief({
   const userIntent =
     confirmedConversation && sharedConvDirInfo
       ? extractUserIntentForConversation(confirmedConvId, brainRoots, sharedConvDirInfo)
-      : { transcriptPath: null, initialRequest: null, recentMessages: [], readStats: null };
+      : { transcriptPath: null, initialRequest: null, userConstraints: [], recentMessages: [], readStats: null };
   const brainInfo =
     confirmedConversation && sharedConvDirInfo
       ? inspectBrainArtifactsForConversation(confirmedConvId, brainRoots, sharedConvDirInfo)
@@ -1667,9 +1842,15 @@ function buildAgentHandoffBrief({
   // 2. User Intent (confirmed conversation only)
   if (confirmedConversation) {
     const recents = userIntent.recentMessages || [];
+    const constraints = userIntent.userConstraints || [];
     if (userIntent.initialRequest) {
       const prio = recents.length === 0 ? 10 : 28;
       pushItem("intent", prio, `> [transcript:head] **Initial Request**: ${userIntent.initialRequest.text}`);
+    }
+    if (constraints.length > 0) {
+      const constraintLines = constraints.map((c) => `> [transcript:constraint] ${c.text}`);
+      const prio = recents.length === 0 ? 11 : 27;
+      pushItem("intent", prio, `- **User Constraints (Verbatim)**:\n${constraintLines.join("\n")}`);
     }
     for (let i = 0; i < recents.length; i++) {
       const isLatest = i === recents.length - 1;

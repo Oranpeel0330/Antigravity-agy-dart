@@ -45,6 +45,12 @@ import {
   resolveConversationApiEndpointKey
 } from "./conversation-api.js";
 import { buildHandoffBrief, inferWorkspaceFromStore, isSafeWorkspaceDir } from "./handoff.js";
+import { distillSessionToMemory } from "./memory-bank.js";
+import {
+  createRemoteAlertDispatcher,
+  maskRemoteNotifyConfigForUi,
+  resolveRemoteNotifyConfig
+} from "./remote-notify.js";
 import { isSecretRedactionEnabled } from "./security.js";
 import {
   analyzeTranscriptCache,
@@ -1133,6 +1139,14 @@ export class WatchdogMonitor {
     this.fetchConversationFn =
       typeof options.fetchConversationFn === "function" ? options.fetchConversationFn : null;
     this.notifyFn = options.notifyFn || sendDesktopNotification;
+    this.remoteNotifyFn = typeof options.remoteNotifyFn === "function" ? options.remoteNotifyFn : null;
+    this.remoteDispatcher =
+      options.remoteDispatcher ||
+      createRemoteAlertDispatcher({
+        ...(typeof options.remoteFetchFn === "function" ? { fetchFn: options.remoteFetchFn } : {}),
+        ...(typeof options.remoteLookupFn === "function" ? { lookupFn: options.remoteLookupFn } : {}),
+        nowFn: this.nowFn
+      });
     this.keepaliveSendFn = typeof options.keepaliveSendFn === "function" ? options.keepaliveSendFn : null;
     this.focusWindowFn = options.focusWindowFn || focusDesktopConversationWindow;
     this.buildHandoffFn = options.buildHandoffFn || buildHandoffBrief;
@@ -1162,6 +1176,8 @@ export class WatchdogMonitor {
     this._convState = new Map();
     this._lastEvaluated = new Map();
     this._ttlNotifiedKeys = new Map();
+    this._remoteStallSent = new Map();
+    this._remoteKeepaliveExhaustedSent = new Map();
     this._turn0BackfillChecked = new Map();
     this._narrowMarginSkipped = new Map();
     this._shortCliffCache = new Map();
@@ -1170,6 +1186,7 @@ export class WatchdogMonitor {
     this._subagentIdentityCache = new Map();
     this._convApiCache = new Map();
     this._convApiInFlight = new Set();
+    this._archivedDistilled = new Set();
     this._convApiUnsupportedUntilTs = 0;
     this._lastIdleLeasePruneTs = 0;
     this._lastTtlNotifyGlobalTs = 0;
@@ -1184,6 +1201,7 @@ export class WatchdogMonitor {
     this.ttlKeepaliveNarrowSkippedCount = 0;
     this.manualKeepaliveCount = 0;
     this.watermarkNotificationCount = 0;
+    this.remoteNotificationCount = 0;
   }
 
   start() {
@@ -1389,6 +1407,61 @@ export class WatchdogMonitor {
     return cfg.stallWatchdog !== false;
   }
 
+  _resolveRemoteNotifyConfig(store, cfg, { env } = {}) {
+    return resolveRemoteNotifyConfig(store, {
+      ...(env ? { env } : {}),
+      ...(this._hasCustomConfig ? { cfgOverride: cfg } : {})
+    });
+  }
+
+  canEmitRemoteAlert(alertInput = {}, { store = null, cfg = null, env = undefined, nowWallMs = this.nowFn() } = {}) {
+    const activeStore = store || this.getStore?.() || null;
+    const activeCfg = cfg || this.getConfig() || {};
+    const remoteCfg = this._resolveRemoteNotifyConfig(activeStore, activeCfg, { env });
+    if (!remoteCfg.enabled || !remoteCfg.configured) return false;
+    if (!Array.isArray(remoteCfg.events) || !remoteCfg.events.includes(alertInput.eventType)) return false;
+    if (this.remoteNotifyFn) return true;
+    return this.remoteDispatcher.canSendNow(alertInput, remoteCfg, nowWallMs);
+  }
+
+  emitRemoteAlert(alertInput = {}, { store = null, cfg = null, env = undefined, nowWallMs = this.nowFn(), isTest = false } = {}) {
+    const activeStore = store || this.getStore?.() || null;
+    const activeCfg = cfg || this.getConfig() || {};
+    const remoteCfg = this._resolveRemoteNotifyConfig(activeStore, activeCfg, { env });
+    if (!isTest) {
+      if (!remoteCfg.enabled || !remoteCfg.configured) return Promise.resolve({ ok: false, skipped: true, reason: "disabled" });
+      if (!Array.isArray(remoteCfg.events) || !remoteCfg.events.includes(alertInput.eventType)) {
+        return Promise.resolve({ ok: false, skipped: true, reason: "event_unsubscribed" });
+      }
+    }
+    if (this.remoteNotifyFn) {
+      return Promise.resolve()
+        .then(() => this.remoteNotifyFn({ ...alertInput, config: remoteCfg, isTest }))
+        .then((res) => {
+          if (!res || res.ok !== false) {
+            this.remoteNotificationCount += 1;
+          }
+          return res || { ok: true, channel: remoteCfg.channel };
+        })
+        .catch((err) => ({ ok: false, channel: remoteCfg.channel, error: err?.message || "remote_notify_failed" }));
+    }
+    return this.remoteDispatcher
+      .send(alertInput, {
+        store: activeStore,
+        config: remoteCfg,
+        ...(env ? { env } : {}),
+        nowMs: nowWallMs,
+        isTest
+      })
+      .then((res) => {
+        if (res?.ok) {
+          this.remoteNotificationCount += 1;
+        }
+        return res;
+      })
+      .catch((err) => ({ ok: false, channel: remoteCfg.channel, error: err?.message || "remote_notify_failed" }));
+  }
+
   _resolveDesktopNotifyEnabled(store, cfg) {
     if (this._hasCustomConfig) {
       if (store && typeof store.getMeta === "function") {
@@ -1530,6 +1603,9 @@ export class WatchdogMonitor {
         this._rememberConversationApiRecord(cleanId, res, doneNow, 15_000);
         if (res.isSubagent) {
           this._rememberSubagentIdentity(cleanId, true, { definitive: true, nowMs: doneNow });
+        }
+        if (res.archived && !res.isSubagent && activeStore) {
+          this._maybeDistillArchivedConversation(activeStore, cleanId);
         }
         return res;
       }
@@ -1734,12 +1810,93 @@ export class WatchdogMonitor {
     return false;
   }
 
+  _maybeDistillArchivedConversation(store, conversationId, leaseInput = null, { summary = null } = {}) {
+    if (!store || !conversationId) return;
+    if (this._archivedDistilled.has(conversationId)) return;
+    const cfg = this.getConfig() || {};
+    if (!cfg.memoryBank || cfg.memoryAutoDistill === false) return;
+    const metaKey = `memory_archived:${conversationId}`;
+    try {
+      const seen =
+        typeof store.getTimedMeta === "function"
+          ? store.getTimedMeta(metaKey, "")
+          : typeof store.getMeta === "function"
+            ? store.getMeta(metaKey, "")
+            : "";
+      if (seen) {
+        this._archivedDistilled.add(conversationId);
+        return;
+      }
+    } catch {}
+
+    const markArchivedDistilled = (persistToStore = true) => {
+      this._archivedDistilled.add(conversationId);
+      if (!persistToStore) return;
+      try {
+        if (typeof store.setTimedMeta === "function") store.setTimedMeta(metaKey, "1");
+        else if (typeof store.setMeta === "function") store.setMeta(metaKey, "1");
+      } catch {}
+    };
+
+    try {
+      const lease =
+        leaseInput && leaseInput.conversationId === conversationId
+          ? leaseInput
+          : readWatchdogLease(store, conversationId);
+      const isSub =
+        Boolean(summary?.isSubagent) ||
+        Boolean(summary?.parentConversationId) ||
+        Boolean(lease?.isSubagent) ||
+        Boolean(lease?.parentConversationId) ||
+        Boolean(lease?.rootSessionId && lease.rootSessionId !== conversationId) ||
+        this._isConversationSubagent(store, conversationId, lease);
+      if (isSub) {
+        markArchivedDistilled(false);
+        return;
+      }
+      const cpSid =
+        resolveTrustedCheckpointSessionId(store, conversationId, "", { seedLease: lease }) || conversationId;
+      let rawCwd =
+        (lease?.cwd && isSafeWorkspaceDir(lease.cwd) ? lease.cwd : "") ||
+        (summary?.cwd && isSafeWorkspaceDir(summary.cwd) ? summary.cwd : "") ||
+        inferWorkspaceFromStore(store, cpSid);
+      if (!rawCwd && typeof store.resolveSessionWorkspace === "function") {
+        try {
+          const resolvedWs = store.resolveSessionWorkspace([conversationId, cpSid]) || "";
+          if (resolvedWs && isSafeWorkspaceDir(resolvedWs)) rawCwd = resolvedWs;
+        } catch {}
+      }
+      if (!rawCwd || !isSafeWorkspaceDir(rawCwd)) {
+        // Keep in-memory guard to avoid per-tick rescan without permanently poisoning SQLite
+        markArchivedDistilled(false);
+        return;
+      }
+      const res = distillSessionToMemory({
+        store,
+        workspaceDir: rawCwd,
+        sessionId: cpSid,
+        conversationId,
+        trigger: "archive",
+        brainRoots: this.brainRoots,
+        cfg,
+        hookMode: true,
+        nowFn: this.nowFn
+      });
+      if (res && res.ok) {
+        markArchivedDistilled(true);
+      }
+    } catch {}
+  }
+
   _isConversationArchived(store, conversationId, leaseInput = null) {
     const cleanId = sanitizeConversationId(conversationId);
     if (!cleanId || cleanId === "__unbound__") return false;
     const nowMs = this.nowFn();
     const apiRec = this._getCachedConversationApiRecord(cleanId, nowMs);
     if (apiRec && apiRec.found) {
+      if (apiRec.archived && !apiRec.isSubagent) {
+        this._maybeDistillArchivedConversation(store, cleanId, leaseInput);
+      }
       return Boolean(apiRec.archived);
     }
     this._scheduleConversationApiRefresh(store, cleanId, nowMs);
@@ -1759,6 +1916,9 @@ export class WatchdogMonitor {
         checkArchived: true
       });
       if (summary && summary.archived === true) {
+        if (!lease?.isSubagent && !summary.isSubagent && !summary.parentConversationId) {
+          this._maybeDistillArchivedConversation(store, cleanId, lease, { summary });
+        }
         return true;
       }
     } catch {}
@@ -3469,12 +3629,121 @@ export class WatchdogMonitor {
     }
   }
 
+  _evaluateRemoteKeepaliveExhausted(
+    store,
+    leases,
+    {
+      nowWallMs,
+      cfg,
+      remoteCfg,
+      uiLang = "en",
+      sleepJumpMs,
+      exhaustedConvMap = null,
+      updatedLeasesById = null,
+      activeChildParents = null
+    }
+  ) {
+    if (
+      !remoteCfg?.enabled ||
+      !remoteCfg?.configured ||
+      !Array.isArray(remoteCfg.events) ||
+      !remoteCfg.events.includes("keepalive_exhausted") ||
+      sleepJumpMs !== 0 ||
+      !Array.isArray(leases) ||
+      leases.length === 0
+    ) {
+      return;
+    }
+    const leadSec = Math.min(300, Math.max(15, Math.floor(Number(cfg.ttlNotifyLeadSec) || 60)));
+    const globalKaMax = this._resolveGlobalTtlKeepaliveMaxCount(store, cfg);
+    for (const rawLease of leases) {
+      const lease = (rawLease && updatedLeasesById?.get(rawLease.conversationId)) || rawLease;
+      if (!lease || lease.phase !== WATCHDOG_PHASES.IDLE || lease.subphase !== "stopped") continue;
+      if (this._isConversationSubagent(store, lease.conversationId, lease)) continue;
+      if (activeChildParents && activeChildParents.has(lease.conversationId)) continue;
+
+      const effectiveTtlSec = this._resolveLeaseEffectiveTtlSec(store, lease, cfg, nowWallMs);
+      if (!(effectiveTtlSec > leadSec)) continue;
+      const timing = computeLeaseTtlTiming(lease, { effectiveTtlSec, nowWallMs });
+      if (!timing.valid || !(timing.remSec > 0 && timing.remSec <= leadSec)) continue;
+
+      let exhaustedInfo = exhaustedConvMap?.get(lease.conversationId) || null;
+      if (!exhaustedInfo && store && typeof store.getTtlKeepaliveState === "function") {
+        // Direct fallback for fixed-interval keepalive + long TTL where idleSec > fixedMaxWindowSec
+        try {
+          const kaState = store.getTtlKeepaliveState(lease.conversationId);
+          if (kaState && kaState.enabled !== false) {
+            const effMax = kaState.isCustomOverride
+              ? Number(kaState.maxCount || 0)
+              : Math.max(Number(kaState.maxCount || 0), Number(globalKaMax || 0), Number(cfg.ttlKeepaliveMaxCount || 0));
+            const used = Number(kaState.usedCount || 0);
+            if (effMax > 0 && used >= effMax) {
+              exhaustedInfo = { usedCount: used, maxCount: effMax };
+            }
+          }
+        } catch {}
+      }
+      if (!exhaustedInfo) continue;
+
+      const dedupKey = `${lease.conversationId}:${timing.idleAnchorTs}`;
+      if (this._remoteKeepaliveExhaustedSent.get(lease.conversationId) === dedupKey) continue;
+      if (this._isConversationKilled(store, lease.conversationId, lease)) continue;
+      if (this._isConversationArchived(store, lease.conversationId, lease)) continue;
+
+      const metaKey = `cache_alert:${lease.conversationId}:ka_remote`;
+      try {
+        const prev =
+          typeof store.getTimedMeta === "function"
+            ? store.getTimedMeta(metaKey, "")
+            : typeof store.getMeta === "function"
+              ? store.getMeta(metaKey, "")
+              : "";
+        if (prev === dedupKey) {
+          this._remoteKeepaliveExhaustedSent.set(lease.conversationId, dedupKey);
+          continue;
+        }
+        if (typeof store.setTimedMeta === "function") store.setTimedMeta(metaKey, dedupKey);
+        else if (typeof store.setMeta === "function") store.setMeta(metaKey, dedupKey);
+      } catch {}
+
+      this._remoteKeepaliveExhaustedSent.set(lease.conversationId, dedupKey);
+      const notifyLease = this._enrichNotificationLeaseIdentity(lease);
+      const notifyWsLabel =
+        notifyLease.workspaceLabel ||
+        (notifyLease.cwd ? formatWorkspaceWindowLabel(notifyLease.cwd) : "");
+      void this.emitRemoteAlert(
+        {
+          eventType: "keepalive_exhausted",
+          severity: "warn",
+          workspaceLabel: notifyWsLabel,
+          cwd: notifyLease.cwd || "",
+          convTitle: notifyLease.convTitle || "",
+          conversationId: lease.conversationId,
+          metrics: {
+            usedCount: exhaustedInfo.usedCount,
+            maxCount: exhaustedInfo.maxCount,
+            remSec: timing.remSec
+          },
+          uiLang
+        },
+        { store, cfg, nowWallMs }
+      );
+    }
+  }
+
   _evaluateWatermarkNotifications(
     store,
     leases,
-    { nowWallMs, watermarkDesktopNotifyEnabled, uiLang = "en", sleepJumpMs }
+    { nowWallMs, watermarkDesktopNotifyEnabled, remoteCfg = null, cfg = null, uiLang = "en", sleepJumpMs }
   ) {
     if (!store || !Array.isArray(leases) || leases.length === 0) return;
+    const wantDesktop = Boolean(watermarkDesktopNotifyEnabled);
+    const wantRemote = Boolean(
+      remoteCfg?.enabled &&
+        remoteCfg?.configured &&
+        Array.isArray(remoteCfg.events) &&
+        remoteCfg.events.includes("watermark_critical")
+    );
 
     const getWmMeta = (k) => {
       try {
@@ -3498,14 +3767,18 @@ export class WatchdogMonitor {
     for (const lease of leases) {
       if (!lease || this._isConversationSubagent(store, lease.conversationId, lease)) continue;
       const wmKey = `cache_alert:${lease.conversationId}:wm_desktop`;
+      const wmRemoteKey = `cache_alert:${lease.conversationId}:wm_remote`;
       if (lease.watermark === "ok") {
         if (getWmMeta(wmKey)) {
           deleteWmMeta(wmKey);
         }
+        if (getWmMeta(wmRemoteKey)) {
+          deleteWmMeta(wmRemoteKey);
+        }
         continue;
       }
 
-      if (!watermarkDesktopNotifyEnabled || sleepJumpMs !== 0) continue;
+      if ((!wantDesktop && !wantRemote) || sleepJumpMs !== 0) continue;
       if (lease.watermark !== "critical") continue;
       if (lease.subphase === "stale_cleanup" || lease.subphase === "disabled") continue;
       if (lease.updatedTs <= 0 || nowWallMs < lease.updatedTs) continue;
@@ -3520,57 +3793,79 @@ export class WatchdogMonitor {
         continue;
       }
 
-      if (getWmMeta(wmKey) === "critical") continue;
+      const needDesktop = wantDesktop && getWmMeta(wmKey) !== "critical";
+      const needRemote = wantRemote && getWmMeta(wmRemoteKey) !== "critical";
+      if (!needDesktop && !needRemote) continue;
       if (this._isConversationKilled(store, lease.conversationId, lease)) continue;
       if (this._isConversationArchived(store, lease.conversationId, lease)) continue;
-      setWmMeta(wmKey, "critical");
 
       const isZh = uiLang === "zh";
       const notifyLease = this._enrichNotificationLeaseIdentity(lease);
-      const { titleTag, bodyPrefix } = buildWindowNotificationPrefix(notifyLease, { isZh });
+      const notifyWsLabel =
+        notifyLease.workspaceLabel ||
+        (notifyLease.cwd ? formatWorkspaceWindowLabel(notifyLease.cwd) : "");
       const ctxTokens = Math.max(0, Number(notifyLease.contextTokens || 0));
-      const ctxK = Math.round(ctxTokens / 1000);
       const winTokens = Number(notifyLease.windowTokens || 0);
-      const winPart =
-        winTokens > 0 && ctxTokens > 0
-          ? `/${Math.round(winTokens / 1000)}k (${Math.min(100, Math.round((ctxTokens / winTokens) * 100))}%)`
-          : "";
 
-      const title = isZh ? `agy-dart${titleTag}：上下文快满了` : `agy-dart${titleTag}: Context Almost Full`;
-      const body = sanitizeWatchdogText(
-        isZh
-          ? `${bodyPrefix}上下文已达 ${ctxK}k${winPart}，建议阶段收尾后复制面板「交接简报」并执行 /compact。`
-          : `${bodyPrefix}Context at ${ctxK}k${winPart}. Copy Sidecar Handoff Brief and /compact at next milestone.`,
-        220
-      );
+      if (needDesktop) {
+        setWmMeta(wmKey, "critical");
+        const { titleTag, bodyPrefix } = buildWindowNotificationPrefix(notifyLease, { isZh });
+        const ctxK = Math.round(ctxTokens / 1000);
+        const winPart =
+          winTokens > 0 && ctxTokens > 0
+            ? `/${Math.round(winTokens / 1000)}k (${Math.min(100, Math.round((ctxTokens / winTokens) * 100))}%)`
+            : "";
 
-      try {
-        const notifyWsLabel =
-          notifyLease.workspaceLabel ||
-          (notifyLease.cwd ? formatWorkspaceWindowLabel(notifyLease.cwd) : "");
-        const res = this.notifyFn({
-          title,
-          body,
-          platform: this.platform,
-          kind: "watermark_critical",
-          conversationId: lease.conversationId,
-          cwd: notifyLease.cwd || "",
-          workspaceLabel: notifyWsLabel,
-          convTitle: notifyLease.convTitle || "",
-          onClick: () => {
-            this.recordPendingConversationJump({
-              conversationId: lease.conversationId,
-              cwd: notifyLease.cwd || "",
-              workspaceLabel: notifyWsLabel,
-              convTitle: notifyLease.convTitle || "",
-              source: "watermark_desktop_notify"
-            });
+        const title = isZh ? `agy-dart${titleTag}：上下文快满了` : `agy-dart${titleTag}: Context Almost Full`;
+        const body = sanitizeWatchdogText(
+          isZh
+            ? `${bodyPrefix}上下文已达 ${ctxK}k${winPart}，建议阶段收尾后复制面板「交接简报」并执行 /compact。`
+            : `${bodyPrefix}Context at ${ctxK}k${winPart}. Copy Sidecar Handoff Brief and /compact at next milestone.`,
+          220
+        );
+
+        try {
+          const res = this.notifyFn({
+            title,
+            body,
+            platform: this.platform,
+            kind: "watermark_critical",
+            conversationId: lease.conversationId,
+            cwd: notifyLease.cwd || "",
+            workspaceLabel: notifyWsLabel,
+            convTitle: notifyLease.convTitle || "",
+            onClick: () => {
+              this.recordPendingConversationJump({
+                conversationId: lease.conversationId,
+                cwd: notifyLease.cwd || "",
+                workspaceLabel: notifyWsLabel,
+                convTitle: notifyLease.convTitle || "",
+                source: "watermark_desktop_notify"
+              });
+            }
+          });
+          if (!res || res.dispatched !== false) {
+            this.watermarkNotificationCount += 1;
           }
-        });
-        if (!res || res.dispatched !== false) {
-          this.watermarkNotificationCount += 1;
-        }
-      } catch {}
+        } catch {}
+      }
+
+      if (needRemote) {
+        setWmMeta(wmRemoteKey, "critical");
+        void this.emitRemoteAlert(
+          {
+            eventType: "watermark_critical",
+            severity: "warn",
+            workspaceLabel: notifyWsLabel,
+            cwd: notifyLease.cwd || "",
+            convTitle: notifyLease.convTitle || "",
+            conversationId: lease.conversationId,
+            metrics: { contextTokens: ctxTokens, windowTokens: winTokens },
+            uiLang
+          },
+          { store, cfg, nowWallMs }
+        );
+      }
     }
   }
 
@@ -3622,11 +3917,16 @@ export class WatchdogMonitor {
       desktopNotifyEnabled: enabled && desktopNotifyEnabled,
       ttlDesktopNotifyEnabled
     });
+    const remoteCfg = this._resolveRemoteNotifyConfig(store, cfg);
+    const remoteNotifyActive = Boolean(remoteCfg.enabled && remoteCfg.configured);
     const langInfo = this._resolveUiLangInfo(store, cfg);
     const uiLang = langInfo.lang;
     const sleepJumpMs = this._checkSleepDrift(nowWallMs, nowMonoNs, pollMs);
 
-    if (!store || (!enabled && !ttlDesktopNotifyEnabled && !ttlKeepaliveActive && !watermarkDesktopNotifyEnabled)) {
+    if (
+      !store ||
+      (!enabled && !ttlDesktopNotifyEnabled && !ttlKeepaliveActive && !watermarkDesktopNotifyEnabled && !remoteNotifyActive)
+    ) {
       this._convState.clear();
       this._lastEvaluated.clear();
       return {
@@ -3686,6 +3986,12 @@ export class WatchdogMonitor {
       for (const id of this._turn0BackfillChecked.keys()) {
         if (!liveIds.has(id)) this._turn0BackfillChecked.delete(id);
       }
+      for (const id of this._remoteStallSent.keys()) {
+        if (!liveIds.has(id)) this._remoteStallSent.delete(id);
+      }
+      for (const id of this._remoteKeepaliveExhaustedSent.keys()) {
+        if (!liveIds.has(id)) this._remoteKeepaliveExhaustedSent.delete(id);
+      }
       this._pruneNarrowMarginSkipped(leases);
       const { coveredConvIds, exhaustedConvMap, updatedLeasesById } = this._evaluateIdleTtlKeepalive(store, leases, {
         nowWallMs,
@@ -3706,9 +4012,21 @@ export class WatchdogMonitor {
         updatedLeasesById,
         activeChildParents: initialChildActivity.activeChildParents
       });
+      this._evaluateRemoteKeepaliveExhausted(store, leases, {
+        nowWallMs,
+        cfg,
+        remoteCfg,
+        uiLang,
+        sleepJumpMs,
+        exhaustedConvMap,
+        updatedLeasesById,
+        activeChildParents: initialChildActivity.activeChildParents
+      });
       this._evaluateWatermarkNotifications(store, leases, {
         nowWallMs,
         watermarkDesktopNotifyEnabled,
+        remoteCfg,
+        cfg,
         uiLang,
         sleepJumpMs
       });
@@ -3763,6 +4081,12 @@ export class WatchdogMonitor {
       for (const id of this._turn0BackfillChecked.keys()) {
         if (!liveIds.has(id)) this._turn0BackfillChecked.delete(id);
       }
+      for (const id of this._remoteStallSent.keys()) {
+        if (!liveIds.has(id)) this._remoteStallSent.delete(id);
+      }
+      for (const id of this._remoteKeepaliveExhaustedSent.keys()) {
+        if (!liveIds.has(id)) this._remoteKeepaliveExhaustedSent.delete(id);
+      }
       this._pruneNarrowMarginSkipped(leases);
       const { coveredConvIds, exhaustedConvMap, updatedLeasesById } = this._evaluateIdleTtlKeepalive(store, leases, {
         nowWallMs,
@@ -3788,9 +4112,21 @@ export class WatchdogMonitor {
         updatedLeasesById,
         activeChildParents: initialChildActivity.activeChildParents
       });
+      this._evaluateRemoteKeepaliveExhausted(store, leases, {
+        nowWallMs,
+        cfg,
+        remoteCfg,
+        uiLang,
+        sleepJumpMs,
+        exhaustedConvMap,
+        updatedLeasesById,
+        activeChildParents: initialChildActivity.activeChildParents
+      });
       this._evaluateWatermarkNotifications(store, leases, {
         nowWallMs,
         watermarkDesktopNotifyEnabled,
+        remoteCfg,
+        cfg,
         uiLang,
         sleepJumpMs
       });
@@ -3925,6 +4261,12 @@ export class WatchdogMonitor {
     for (const id of this._turn0BackfillChecked.keys()) {
       if (!seenIds.has(id)) this._turn0BackfillChecked.delete(id);
     }
+    for (const id of this._remoteStallSent.keys()) {
+      if (!seenIds.has(id)) this._remoteStallSent.delete(id);
+    }
+    for (const id of this._remoteKeepaliveExhaustedSent.keys()) {
+      if (!seenIds.has(id)) this._remoteKeepaliveExhaustedSent.delete(id);
+    }
     this._pruneNarrowMarginSkipped(leases);
 
     const idleLeases = leases.filter((l) => l.phase === WATCHDOG_PHASES.IDLE);
@@ -3941,7 +4283,7 @@ export class WatchdogMonitor {
         evaluatedById.set(cid, this._buildIdleEvaluation(enriched, nowWallMs));
       }
     }
-    this._evaluateIdleTtlNotifications(store, idleLeases, {
+      this._evaluateIdleTtlNotifications(store, idleLeases, {
       nowWallMs,
       cfg,
       ttlDesktopNotifyEnabled,
@@ -3952,9 +4294,21 @@ export class WatchdogMonitor {
       updatedLeasesById,
       activeChildParents: mergedChildActivity.activeChildParents
     });
+    this._evaluateRemoteKeepaliveExhausted(store, idleLeases, {
+      nowWallMs,
+      cfg,
+      remoteCfg,
+      uiLang,
+      sleepJumpMs,
+      exhaustedConvMap,
+      updatedLeasesById,
+      activeChildParents: mergedChildActivity.activeChildParents
+    });
     this._evaluateWatermarkNotifications(store, leases, {
       nowWallMs,
       watermarkDesktopNotifyEnabled,
+      remoteCfg,
+      cfg,
       uiLang,
       sleepJumpMs
     });
@@ -4557,6 +4911,34 @@ export class WatchdogMonitor {
           } catch {}
         }
       }
+
+      if (!isSnoozed && !lease.isSubagent && this._remoteStallSent.get(lease.conversationId) !== incidentKey) {
+        const remoteCfg = this._resolveRemoteNotifyConfig(store, cfg);
+        if (remoteCfg.enabled && remoteCfg.configured && remoteCfg.events.includes("stall")) {
+          this._remoteStallSent.set(lease.conversationId, incidentKey);
+          const notifyLease = this._enrichNotificationLeaseIdentity(lease);
+          const notifyWsLabel =
+            notifyLease.workspaceLabel ||
+            (notifyLease.cwd ? formatWorkspaceWindowLabel(notifyLease.cwd) : "");
+          void this.emitRemoteAlert(
+            {
+              eventType: "stall",
+              severity: "critical",
+              workspaceLabel: notifyWsLabel,
+              cwd: notifyLease.cwd || "",
+              convTitle: notifyLease.convTitle || "",
+              conversationId: lease.conversationId,
+              metrics: {
+                silentSec,
+                phase: lease.phase,
+                causeId: diagnosis?.causeId || ""
+              },
+              uiLang
+            },
+            { store, cfg, nowWallMs }
+          );
+        }
+      }
     }
 
     return {
@@ -4944,6 +5326,10 @@ export class WatchdogMonitor {
         lastError: kaState.lastError || ""
       },
       watermarkDesktopNotifyEnabled,
+      remoteNotify: maskRemoteNotifyConfigForUi(
+        this._resolveRemoteNotifyConfig(store, cfg),
+        this.remoteDispatcher.getCircuitStatus(nowWallMs)
+      ),
       uiLang: langInfo.lang,
       uiLangSource: langInfo.source,
       ttlNotifyLeadSec,
@@ -4983,7 +5369,8 @@ export class WatchdogMonitor {
         ttlKeepaliveCount: this.ttlKeepaliveCount,
         ttlKeepaliveNarrowSkippedCount: this.ttlKeepaliveNarrowSkippedCount,
         manualKeepaliveCount: this.manualKeepaliveCount,
-        watermarkNotificationCount: this.watermarkNotificationCount
+        watermarkNotificationCount: this.watermarkNotificationCount,
+        remoteNotificationCount: this.remoteNotificationCount
       }
     };
   }
