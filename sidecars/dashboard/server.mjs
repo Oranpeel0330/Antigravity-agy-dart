@@ -117,6 +117,7 @@ export const UI_STATIC_ASSETS = Object.freeze({
   "/ui/i18n.js": Object.freeze({ file: path.join(UI_DIR, "i18n.js"), contentType: "application/javascript; charset=utf-8" }),
   "/ui/search-state.js": Object.freeze({ file: path.join(UI_DIR, "search-state.js"), contentType: "application/javascript; charset=utf-8" }),
   "/ui/theme-nav.js": Object.freeze({ file: path.join(UI_DIR, "theme-nav.js"), contentType: "application/javascript; charset=utf-8" }),
+  "/ui/popout-worker.js": Object.freeze({ file: path.join(UI_DIR, "popout-worker.js"), contentType: "application/javascript; charset=utf-8" }),
   "/ui/app.js": Object.freeze({ file: path.join(UI_DIR, "app.js"), contentType: "application/javascript; charset=utf-8" })
 });
 const uiAssetCache = new Map();

@@ -10,11 +10,16 @@ import vm from "node:vm";
 import {
   DEFAULT_POPOUT_HEIGHT,
   DEFAULT_POPOUT_WIDTH,
+  POPOUT_ANTI_THROTTLE_ARGS,
   POPOUT_WINDOW_TITLE,
+  WIN32_WINDOW_HELPER_PS,
   buildPopoutLaunchSpec,
+  closeExistingPopoutWindows,
   focusExistingPopoutWindow,
   isSafeLoopbackPopoutUrl,
   openPopoutCompanionWindow,
+  preparePopoutProfileDir,
+  resolvePopoutProfileDir,
   setPopoutWindowAlwaysOnTop
 } from "../sidecars/dashboard/popout-window.mjs";
 import {
@@ -42,7 +47,8 @@ function createPopoutDashboardVm({
   hasSidecar = false,
   nativeConvId = "",
   locationSearch = "?popout=1",
-  fetchImpl = null
+  fetchImpl = null,
+  workerCtor = undefined
 } = {}) {
   const html = readDashboardHtml();
   const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
@@ -188,6 +194,20 @@ function createPopoutDashboardVm({
 
   const docElAttrs = {};
   const copiedTexts = [];
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const addListenerTo = (map, type, fn) => {
+    if (!map.has(type)) map.set(type, new Set());
+    map.get(type).add(fn);
+  };
+  const removeListenerFrom = (map, type, fn) => {
+    map.get(type)?.delete(fn);
+  };
+  const dispatchTo = (map, type, ev = {}) => {
+    for (const fn of Array.from(map.get(type) || [])) {
+      fn(ev);
+    }
+  };
   const doc = {
     title: "",
     documentElement: {
@@ -213,8 +233,12 @@ function createPopoutDashboardVm({
     querySelectorAll: () => [],
     createElement: () => ({ value: "", style: {}, setAttribute() {}, focus() {}, select() {} }),
     execCommand: () => false,
-    addEventListener() {},
-    removeEventListener() {}
+    addEventListener(type, fn) {
+      addListenerTo(docListeners, type, fn);
+    },
+    removeEventListener(type, fn) {
+      removeListenerFrom(docListeners, type, fn);
+    }
   };
 
   const sandbox = {
@@ -282,13 +306,18 @@ function createPopoutDashboardVm({
     },
     document: doc,
     fetch: defaultFetch,
+    ...(typeof workerCtor === "function" ? { Worker: workerCtor } : {}),
     window: null
   };
   sandbox.window = {
     location: { search: locationSearch },
     sidecar: sidecarObj,
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) {
+      addListenerTo(winListeners, type, fn);
+    },
+    removeEventListener(type, fn) {
+      removeListenerFrom(winListeners, type, fn);
+    },
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} })
   };
   sandbox.self = sandbox.window;
@@ -306,6 +335,8 @@ function createPopoutDashboardVm({
     intervals,
     timeouts,
     fetchCalls,
+    dispatchDocEvent: (type, ev) => dispatchTo(docListeners, type, ev),
+    dispatchWinEvent: (type, ev) => dispatchTo(winListeners, type, ev),
     evalExpr: (expr) => vm.runInContext(expr, ctx)
   };
 }
@@ -346,14 +377,24 @@ test("v1.13.0-1: isSafeLoopbackPopoutUrl & buildPopoutLaunchSpec enforce loopbac
     platform: "win32",
     width: 200,
     height: 9999,
-    env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+    env: {
+      "ProgramFiles(x86)": "C:\\Program Files (x86)",
+      USERPROFILE: "C:\\Users\\TestUser"
+    },
     existsSync: (p) => p === edgePath
   });
+  const expectedEdgeProfile = "C:\\Users\\TestUser\\.agy-dart\\popout-profile\\edge";
   assert.deepEqual(winAppSpec, {
     cmd: edgePath,
-    args: ["--app=http://127.0.0.1:51234/?popout=1", "--window-size=320,1200", "--new-window"],
+    args: [
+      "--app=http://127.0.0.1:51234/?popout=1",
+      "--window-size=320,1200",
+      `--user-data-dir=${expectedEdgeProfile}`,
+      ...POPOUT_ANTI_THROTTLE_ARGS
+    ],
     mode: "app",
-    browser: "edge"
+    browser: "edge",
+    profileDir: expectedEdgeProfile
   });
   const winMinHeightSpec = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
     platform: "win32",
@@ -363,6 +404,29 @@ test("v1.13.0-1: isSafeLoopbackPopoutUrl & buildPopoutLaunchSpec enforce loopbac
     existsSync: (p) => p === edgePath
   });
   assert.equal(winMinHeightSpec.args[1], "--window-size=320,150");
+  assert.ok(winMinHeightSpec.args.includes("--disable-background-timer-throttling"));
+  assert.ok(winMinHeightSpec.args.includes("--disable-renderer-backgrounding"));
+  assert.ok(winMinHeightSpec.args.includes("--disable-backgrounding-occluded-windows"));
+  assert.ok(winMinHeightSpec.args.includes("--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling"));
+  assert.ok(winMinHeightSpec.args.includes("--disable-background-mode"));
+  assert.ok(winMinHeightSpec.args.includes("--disable-session-crashed-bubble"));
+
+  // Explicit profileDir=null omits --user-data-dir while retaining anti-throttle flags; unsafe relative/flag-like profileDir is ignored
+  const noProfileSpec = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
+    platform: "win32",
+    profileDir: null,
+    env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+    existsSync: (p) => p === edgePath
+  });
+  assert.equal(noProfileSpec.args.some((a) => a.startsWith("--user-data-dir=")), false);
+  assert.equal(noProfileSpec.profileDir, undefined);
+  const badProfileSpec = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
+    platform: "win32",
+    profileDir: "--evil-flag",
+    env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+    existsSync: (p) => p === edgePath
+  });
+  assert.equal(badProfileSpec.args.some((a) => a.startsWith("--user-data-dir=")), false);
 
   const winFallback = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
     platform: "win32",
@@ -1971,4 +2035,563 @@ test("v1.13.0-14: pre-release edge fixes — concurrent open dedup, quick-copy f
   assert.equal(vmEnv.evalExpr("popoutFeedbackTipKey"), "");
   assert.equal(vmEnv.evalExpr("popoutFeedbackLabelKey"), "");
   assert.equal(vmEnv.evalExpr("popoutQuickHandoffBusyKind"), "");
+});
+
+test("v1.13.0-15: double-window prevention — closes stale exact-title companion windows on fresh port launch, excludes stubborn HWNDs, dedupes in configure, avoids windowsHide on Chromium app spawn, and raises cold PowerShell timeout", async () => {
+  const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+  const events = [];
+  const mockSpawn = (cmd, args, opts) => {
+    events.push({ kind: "spawn", cmd, args, opts });
+    return { on() {}, unref() {} };
+  };
+  const mockExec = (_file, _args, opts, cb) => {
+    const action = opts?.env?.AGY_DART_POPOUT_WIN_ACTION;
+    events.push({
+      kind: "exec",
+      action,
+      timeout: opts?.timeout,
+      windowsHide: opts?.windowsHide,
+      dedupe: opts?.env?.AGY_DART_POPOUT_DEDUPE,
+      exactOnly: opts?.env?.AGY_DART_POPOUT_EXACT_ONLY,
+      exclude: opts?.env?.AGY_DART_POPOUT_EXCLUDE_HWNDS || ""
+    });
+    if (action === "close") {
+      cb(null, "STILL_OPEN:11111,22222\r\n");
+      return;
+    }
+    if (action === "configure") {
+      cb(null, "CONFIG_OK_PINNED\r\n");
+      return;
+    }
+    cb(null, "NONE\r\n");
+  };
+
+  // 1. Fresh-port launch (focusExisting: false) closes stale exact-title companion windows BEFORE spawning
+  //    and passes any stubborn still-open HWNDs into configure's exclude list + dedupe=1.
+  const freshRes = await openPopoutCompanionWindow("http://127.0.0.1:54321/?popout=1", {
+    platform: "win32",
+    focusExisting: false,
+    env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+    existsSync: (p) => p === edgePath,
+    spawnFn: mockSpawn,
+    execFileFn: mockExec
+  });
+  assert.equal(freshRes.ok, true);
+  assert.equal(freshRes.launched, true);
+  assert.equal(freshRes.configured, true);
+  assert.equal(freshRes.alwaysOnTop, true);
+  assert.deepEqual(
+    events.map((e) => (e.kind === "exec" ? `exec:${e.action}` : "spawn")),
+    ["exec:close", "spawn", "exec:configure"],
+    "fresh-port launch must close stale companion windows before spawning, then configure the new window"
+  );
+  const spawnEvent = events.find((e) => e.kind === "spawn");
+  assert.equal(spawnEvent.cmd, edgePath);
+  assert.equal(spawnEvent.args.includes("--new-window"), false, "Chromium --app launch must omit redundant --new-window");
+  assert.equal(
+    spawnEvent.opts.windowsHide,
+    false,
+    "Chromium GUI --app spawn must not pass windowsHide:true (prevents hidden window on cold/background Edge)"
+  );
+  const cfgEvent = events.find((e) => e.kind === "exec" && e.action === "configure");
+  assert.equal(cfgEvent.windowsHide, true, "PowerShell helper must remain windowsHide:true");
+  assert.equal(cfgEvent.exclude, "11111,22222", "configure must exclude any stubborn stale HWNDs");
+  assert.equal(cfgEvent.dedupe, "1", "configure must enable exact-title duplicate cleanup");
+  assert.equal(cfgEvent.exactOnly, "1", "Chromium --app configure must require exact standalone app title so normal browser tabs are never shrunk");
+
+  // 1b. Reused-port open (focusExisting: true) in Chromium app mode passes exactOnly=1 to focus (never hijacks a normal multi-tab browser window)
+  const focusEnvSeen = [];
+  const focusAppRes = await openPopoutCompanionWindow("http://127.0.0.1:54321/?popout=1", {
+    platform: "win32",
+    focusExisting: true,
+    env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+    existsSync: (p) => p === edgePath,
+    spawnFn: mockSpawn,
+    execFileFn: (_f, _a, opts, cb) => {
+      focusEnvSeen.push({ action: opts?.env?.AGY_DART_POPOUT_WIN_ACTION, exactOnly: opts?.env?.AGY_DART_POPOUT_EXACT_ONLY });
+      cb(null, "WARNING: harmless banner\r\nFOCUSED\r\n");
+    }
+  });
+  assert.equal(focusAppRes.ok, true);
+  assert.equal(focusAppRes.focusedExisting, true, "multiline stdout with leading warning must still parse trailing FOCUSED token");
+  assert.deepEqual(focusEnvSeen, [{ action: "focus", exactOnly: "1" }]);
+
+  // 2. closeExistingPopoutWindows parses CLOSED/NONE/STILL_OPEN and handles unsupported platforms cleanly
+  const closedOk = await closeExistingPopoutWindows({
+    platform: "win32",
+    execFileFn: (_f, _a, _o, cb) => cb(null, "CLOSED:2\n")
+  });
+  assert.deepEqual(closedOk, { ok: true, supported: true, closedCount: 2, stillOpenHwnds: [] });
+  const closedNone = await closeExistingPopoutWindows({
+    platform: "win32",
+    execFileFn: (_f, _a, _o, cb) => cb(null, "NONE\n")
+  });
+  assert.deepEqual(closedNone, { ok: true, supported: true, closedCount: 0, stillOpenHwnds: [] });
+  const closeUnsupported = await closeExistingPopoutWindows({ platform: "darwin" });
+  assert.equal(closeUnsupported.supported, false);
+
+  // 3. focusExistingPopoutWindow uses >= 8000ms timeout to survive cold PowerShell Add-Type compile
+  let focusTimeout = 0;
+  await focusExistingPopoutWindow({
+    platform: "win32",
+    execFileFn: (_f, _a, opts, cb) => {
+      focusTimeout = opts.timeout;
+      cb(null, "FOCUSED\n");
+    }
+  });
+  assert.ok(focusTimeout >= 8000, `focusExistingPopoutWindow timeout should be >= 8000ms, got ${focusTimeout}`);
+
+  // 4. Win32 PowerShell helper safety invariants: exact-only close/dedupe, 64-bit IntPtr compare, non-topmost preference, and no reserved $matches var
+  assert.equal(/\$(?:matches)\b/i.test(WIN32_WINDOW_HELPER_PS), false, "PowerShell script must not overwrite automatic $matches variable");
+  assert.ok(WIN32_WINDOW_HELPER_PS.includes("FindCompanionWindows($targetTitle, $true, $excludeRaw)"), "close must strictly require exact standalone app title");
+  assert.ok(WIN32_WINDOW_HELPER_PS.includes("FindCompanionWindows($targetTitle, $true, '')"), "dedupe must scan all exact-title companion windows including stubborn stale HWNDs");
+  assert.ok(WIN32_WINDOW_HELPER_PS.includes("$dup.ToInt64() -ne $keepId"), "dedupe must compare 64-bit IntPtr values explicitly");
+  assert.ok(WIN32_WINDOW_HELPER_PS.includes("RequestClose"), "Win32 helper must cleanly post WM_CLOSE to stale/duplicate exact-title companion windows");
+});
+
+test("v1.13.0-16: background anti-freeze hardening — isolated profile seeding, /ui/popout-worker.js asset, hidden-doc polling, worker ticker, hung-fetch timeout preemption, resume self-heal & stale indicator", async () => {
+  // 1. resolvePopoutProfileDir & preparePopoutProfileDir seed First Run + non-sleeping Preferences without clobbering user keys
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-popout-prof-"));
+  try {
+    const resolvedDir = resolvePopoutProfileDir({
+      browser: "edge",
+      platform: process.platform,
+      env: { HOME: tmpBase, USERPROFILE: tmpBase }
+    });
+    assert.ok(resolvedDir.endsWith(path.join(".agy-dart", "popout-profile", "edge")));
+
+    // Pre-existing custom key must survive merge while sleeping_tabs/background_mode/efficiency_mode are forced off
+    fs.mkdirSync(path.join(resolvedDir, "Default"), { recursive: true });
+    fs.writeFileSync(
+      path.join(resolvedDir, "Default", "Preferences"),
+      JSON.stringify({ custom_keep: "yes", sleeping_tabs: { enabled: true, timeout_seconds: 300 } }),
+      "utf8"
+    );
+    const prep1 = preparePopoutProfileDir(resolvedDir);
+    assert.equal(prep1.ok, true);
+    assert.equal(prep1.wrotePrefs, true);
+    assert.equal(fs.existsSync(path.join(resolvedDir, "First Run")), true);
+    const prefs = JSON.parse(fs.readFileSync(path.join(resolvedDir, "Default", "Preferences"), "utf8"));
+    assert.equal(prefs.custom_keep, "yes");
+    assert.equal(prefs.sleeping_tabs.enabled, false);
+    assert.equal(prefs.sleeping_tabs.timeout_seconds, 300);
+    assert.equal(prefs.background_mode.enabled, false);
+    assert.equal(prefs.efficiency_mode.enabled, 0);
+    assert.equal(prefs.browser.has_seen_welcome_page, true);
+    assert.equal(prefs.profile.exit_type, "Normal");
+    assert.equal(prefs.profile.exited_cleanly, true);
+
+    // Second call is an idempotent no-op write
+    const prep2 = preparePopoutProfileDir(resolvedDir);
+    assert.equal(prep2.ok, true);
+    assert.equal(prep2.wrotePrefs, false);
+
+    // Unparseable / mid-flush Preferences file must NOT be clobbered
+    const partialRaw = "{\"sleeping_tabs\":";
+    fs.writeFileSync(path.join(resolvedDir, "Default", "Preferences"), partialRaw, "utf8");
+    const prepCorrupt = preparePopoutProfileDir(resolvedDir);
+    assert.equal(prepCorrupt.ok, true);
+    assert.equal(prepCorrupt.wrotePrefs, false);
+    assert.equal(
+      fs.readFileSync(path.join(resolvedDir, "Default", "Preferences"), "utf8"),
+      partialRaw,
+      "preparePopoutProfileDir must never overwrite an unparseable/mid-flush Preferences file"
+    );
+
+    // openPopoutCompanionWindow fail-open strips --user-data-dir if prepareProfileFn fails
+    const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+    let spawnedArgs = [];
+    const fallbackLaunch = await openPopoutCompanionWindow("http://127.0.0.1:54321/?popout=1", {
+      platform: "win32",
+      focusExisting: false,
+      env: { "ProgramFiles(x86)": "C:\\Program Files (x86)", USERPROFILE: "C:\\Users\\TestUser" },
+      existsSync: (p) => p === edgePath,
+      prepareProfileFn: () => ({ ok: false, error: "readonly" }),
+      spawnFn: (_cmd, args) => {
+        spawnedArgs = args;
+        return { on() {}, unref() {} };
+      },
+      execFileFn: (_f, _a, opts, cb) => {
+        const act = opts?.env?.AGY_DART_POPOUT_WIN_ACTION;
+        cb(null, act === "configure" ? "CONFIG_OK_PINNED\r\n" : "NONE\r\n");
+      }
+    });
+    assert.equal(fallbackLaunch.ok, true);
+    assert.equal(spawnedArgs.some((a) => a.startsWith("--user-data-dir=")), false);
+    assert.ok(spawnedArgs.includes("--disable-background-timer-throttling"));
+
+    // Under node --test, explicit profileDir without prepareProfileFn must still honor isPopoutTestSuppressed (zero disk writes)
+    const untouchedProf = path.join(tmpBase, "should-not-exist-under-test");
+    const testNoWrite = await openPopoutCompanionWindow("http://127.0.0.1:54321/?popout=1", {
+      platform: "win32",
+      focusExisting: false,
+      profileDir: untouchedProf,
+      env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+      existsSync: (p) => p === edgePath,
+      spawnFn: () => ({ on() {}, unref() {} }),
+      execFileFn: (_f, _a, opts, cb) => {
+        const act = opts?.env?.AGY_DART_POPOUT_WIN_ACTION;
+        cb(null, act === "configure" ? "CONFIG_OK_PINNED\r\n" : "NONE\r\n");
+      }
+    });
+    assert.equal(testNoWrite.ok, true);
+    assert.equal(fs.existsSync(untouchedProf), false, "isPopoutTestSuppressed must prevent disk profile creation even when profileDir is explicit");
+  } finally {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+
+  // 2. Standalone server serves same-origin /ui/popout-worker.js with strict no-store JS headers
+  const srv = createStandaloneServer({ reuseRuntime: true });
+  const { port } = await listenEphemeral(srv);
+  try {
+    const workerRes = await fetch(`http://127.0.0.1:${port}/ui/popout-worker.js`);
+    assert.equal(workerRes.status, 200);
+    assert.match(workerRes.headers.get("content-type") || "", /application\/javascript/i);
+    assert.equal(workerRes.headers.get("cache-control"), "no-store");
+    const workerSrc = await workerRes.text();
+    assert.ok(workerSrc.includes("postMessage({ type: 'tick'"), "popout-worker.js must emit tick messages");
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+
+  // 3. ?popout=1 keeps polling even when document.hidden === true; native sidecar still skips while hidden
+  const popHiddenVm = createPopoutDashboardVm({ hasSidecar: false, locationSearch: "?popout=1" });
+  await popHiddenVm.evalExpr("activeRefreshPromise");
+  await flushMicrotasks();
+  popHiddenVm.doc.hidden = true;
+  popHiddenVm.fetchCalls.length = 0;
+  const popPollEntry = Array.from(popHiddenVm.intervals.values()).find((x) => x.delayMs === 1200);
+  assert.ok(popPollEntry, "popout must register 1200ms poll interval");
+  popPollEntry.fn();
+  await popHiddenVm.evalExpr("autoRefreshPromise");
+  await flushMicrotasks();
+  assert.ok(
+    popHiddenVm.fetchCalls.some((c) => c.url === "/api/cache-diag"),
+    "popout companion must continue polling even if Windows occlusion marks document.hidden === true"
+  );
+
+  const sidecarHiddenVm = createPopoutDashboardVm({
+    hasSidecar: true,
+    nativeConvId: "conv-native-hidden",
+    locationSearch: ""
+  });
+  await sidecarHiddenVm.evalExpr("activeRefreshPromise");
+  await flushMicrotasks();
+  sidecarHiddenVm.doc.hidden = true;
+  sidecarHiddenVm.fetchCalls.length = 0;
+  const sidecarPollEntry = Array.from(sidecarHiddenVm.intervals.values()).find((x) => x.delayMs === 3000);
+  assert.ok(sidecarPollEntry, "native sidecar must register 3000ms poll interval");
+  sidecarPollEntry.fn();
+  await flushMicrotasks();
+  assert.equal(
+    sidecarHiddenVm.fetchCalls.length,
+    0,
+    "native sidecar must preserve document.hidden === true idle skip"
+  );
+
+  // 4. Dedicated Worker ticker in ?popout=1 drives TTL countdown + coalesced polling and terminates cleanly on teardown
+  const createdWorkers = [];
+  class MockWorker {
+    constructor(scriptUrl) {
+      this.scriptUrl = scriptUrl;
+      this.onmessage = null;
+      this.onerror = null;
+      this.posted = [];
+      this.terminated = false;
+      createdWorkers.push(this);
+    }
+    postMessage(msg) {
+      this.posted.push(msg);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+  const workerVm = createPopoutDashboardVm({
+    hasSidecar: false,
+    locationSearch: "?popout=1",
+    workerCtor: MockWorker,
+    fetchImpl: async (url) => {
+      if (url === "/api/cache-diag") {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              ok: true,
+              transcriptFound: true,
+              turnsWithUsage: 3,
+              currentContextTokens: 48000,
+              cacheTtlSec: 300,
+              lastPlannerAt: new Date(Date.now() - 45000).toISOString(),
+              serverNowMs: Date.now(),
+              ttlSource: "profile"
+            };
+          }
+        };
+      }
+      return { ok: true, status: 200, async json() { return { ok: true, sessions: [] }; } };
+    }
+  });
+  await workerVm.evalExpr("activeRefreshPromise");
+  await flushMicrotasks();
+  assert.equal(createdWorkers.length, 1);
+  assert.equal(createdWorkers[0].scriptUrl, "/ui/popout-worker.js");
+  workerVm.evalExpr("kvTtlState.lastPlannerMs = Date.now() - 65000;");
+  workerVm.getEl("kv-ttl-bar-text").textContent = "stale-placeholder";
+  workerVm.evalExpr("lastAutoPollTriggerMs = Date.now() - 2000;");
+  workerVm.fetchCalls.length = 0;
+  createdWorkers[0].onmessage({ data: { type: "tick", now: Date.now() } });
+  assert.notEqual(
+    workerVm.getEl("kv-ttl-bar-text").textContent,
+    "stale-placeholder",
+    "worker tick must immediately re-render local TTL countdown"
+  );
+  await flushMicrotasks();
+  assert.ok(workerVm.fetchCalls.some((c) => c.url === "/api/stats"), "worker tick must trigger refreshData when due");
+  // Immediate follow-up pollTimer tick within <950ms coalesces instead of double-fetching
+  workerVm.fetchCalls.length = 0;
+  const workerBackupPoll = Array.from(workerVm.intervals.values()).find((x) => x.delayMs === 1200);
+  workerBackupPoll.fn();
+  await flushMicrotasks();
+  assert.equal(workerVm.fetchCalls.length, 0, "pollTimer must coalesce when worker already refreshed within interval");
+  // Backward clock jump (NTP/VM step) must NOT freeze popout worker/poll ticks
+  workerVm.evalExpr("lastAutoPollTriggerMs = Date.now() + 60000;");
+  workerVm.fetchCalls.length = 0;
+  createdWorkers[0].onmessage({ data: { type: "tick", now: Date.now() } });
+  await flushMicrotasks();
+  assert.ok(workerVm.fetchCalls.some((c) => c.url === "/api/stats"), "backward clock jump must not freeze worker ticks");
+  workerVm.evalExpr("teardownDashboardLifecycle();");
+  assert.equal(createdWorkers[0].terminated, true, "teardown must terminate popout worker cleanly");
+
+  // 5. Hung fetch auto-aborts on 6500ms timeout & stale timestamp preemption recovers without manual Refresh click
+  let hangNext = false;
+  let abortedCount = 0;
+  const hungVm = createPopoutDashboardVm({
+    hasSidecar: false,
+    locationSearch: "?popout=1",
+    fetchImpl: async (url, opts) => {
+      if (hangNext && url === "/api/cache-diag") {
+        return new Promise((_resolve, reject) => {
+          if (opts?.signal) {
+            opts.signal.addEventListener("abort", () => {
+              abortedCount += 1;
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          }
+        });
+      }
+      return { ok: true, status: 200, async json() { return { ok: true, sessions: [] }; } };
+    }
+  });
+  await hungVm.evalExpr("activeRefreshPromise");
+  await flushMicrotasks();
+  hangNext = true;
+  hungVm.evalExpr("refreshData(false);");
+  await flushMicrotasks(2);
+  assert.equal(hungVm.evalExpr("autoRefreshInFlight"), true);
+  const timeoutEntry = Array.from(hungVm.timeouts.values()).find((t) => t.delayMs === 6500);
+  assert.ok(timeoutEntry, "auto-refresh must arm 6500ms timeout guard");
+  timeoutEntry.fn();
+  await flushMicrotasks();
+  assert.equal(abortedCount, 1, "timeout guard must abort hung fetch via AbortController");
+  assert.equal(hungVm.evalExpr("autoRefreshInFlight"), false, "timeout guard must clear autoRefreshInFlight immediately");
+
+  // Even if timeout timer itself was delayed by OS sleep, stale timestamp preemption unsticks on next automatic poll
+  hungVm.evalExpr("refreshData(false);");
+  await flushMicrotasks(2);
+  assert.equal(hungVm.evalExpr("autoRefreshInFlight"), true);
+  hangNext = false;
+  hungVm.evalExpr("autoRefreshStartedMs = Date.now() - 7000;");
+  hungVm.fetchCalls.length = 0;
+  hungVm.evalExpr("refreshData(false);");
+  await flushMicrotasks(12);
+  assert.ok(hungVm.fetchCalls.some((c) => c.url === "/api/cache-diag"), "stale auto-refresh must auto-preempt without manual click");
+  assert.equal(hungVm.evalExpr("autoRefreshInFlight"), false);
+
+  // 6. Page Lifecycle resume event self-heals cleared pollTimer + kvTtlTimer (synchronously & post-flush) and preempts hung in-flight requests
+  const resumeWorkers = [];
+  class ResumeMockWorker {
+    constructor(url) {
+      this.url = url;
+      this.terminated = false;
+      resumeWorkers.push(this);
+    }
+    postMessage() {}
+    terminate() {
+      this.terminated = true;
+    }
+  }
+  let resumeHangNext = false;
+  let resumeAbortedCount = 0;
+  const resumeVm = createPopoutDashboardVm({
+    hasSidecar: false,
+    locationSearch: "?popout=1",
+    workerCtor: ResumeMockWorker,
+    fetchImpl: async (url, opts) => {
+      if (resumeHangNext && url === "/api/cache-diag") {
+        return new Promise((_resolve, reject) => {
+          if (opts?.signal) {
+            opts.signal.addEventListener("abort", () => {
+              resumeAbortedCount += 1;
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            });
+          }
+        });
+      }
+      if (url === "/api/cache-diag") {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              ok: true,
+              transcriptFound: true,
+              turnsWithUsage: 2,
+              currentContextTokens: 42000,
+              cacheTtlSec: 300,
+              lastPlannerAt: new Date(Date.now() - 10000).toISOString(),
+              serverNowMs: Date.now(),
+              ttlSource: "profile"
+            };
+          }
+        };
+      }
+      return { ok: true, status: 200, async json() { return { ok: true, sessions: [] }; } };
+    }
+  });
+  await resumeVm.evalExpr("activeRefreshPromise");
+  await flushMicrotasks();
+  resumeVm.evalExpr("teardownDashboardLifecycle();");
+  assert.equal(resumeVm.evalExpr("pollTimer"), null);
+  assert.equal(resumeVm.evalExpr("kvTtlTimer"), null);
+  assert.equal(resumeWorkers[0].terminated, true);
+  resumeVm.fetchCalls.length = 0;
+  resumeVm.dispatchDocEvent("resume");
+  // Synchronous check BEFORE microtask flush proves ensureKvTtlTimerAlive() itself revived kvTtlTimer
+  assert.notEqual(resumeVm.evalExpr("pollTimer"), null, "resume event must synchronously restart pollTimer");
+  assert.notEqual(resumeVm.evalExpr("kvTtlTimer"), null, "resume event must synchronously restart kvTtlTimer when kvTtlState exists");
+  assert.equal(resumeWorkers.length, 2, "resume event must recreate popout worker ticker");
+  await resumeVm.evalExpr("autoRefreshPromise");
+  await flushMicrotasks();
+  assert.notEqual(resumeVm.evalExpr("kvTtlTimer"), null, "kvTtlTimer must remain active after warm /api/cache-diag flush");
+  assert.ok(resumeVm.fetchCalls.some((c) => c.url === "/api/stats"), "resume event must trigger immediate refresh");
+  // Resume also preempts a hung in-flight refresh immediately
+  resumeHangNext = true;
+  resumeVm.evalExpr("refreshData(false);");
+  await flushMicrotasks(2);
+  assert.equal(resumeVm.evalExpr("autoRefreshInFlight"), true);
+  resumeHangNext = false;
+  resumeVm.dispatchDocEvent("resume");
+  await resumeVm.evalExpr("autoRefreshPromise");
+  await flushMicrotasks();
+  assert.equal(resumeAbortedCount, 1, "resume event must force-preempt hung in-flight fetch");
+  assert.equal(resumeVm.evalExpr("autoRefreshInFlight"), false);
+
+  // Window focus self-heals cleared pollTimer + kvTtlTimer + worker, preserves fresh (<1500ms) in-flight requests, and preempts stale (>=1500ms) ones
+  resumeVm.evalExpr("teardownDashboardLifecycle();");
+  assert.equal(resumeVm.evalExpr("pollTimer"), null);
+  assert.equal(resumeVm.evalExpr("kvTtlTimer"), null);
+  resumeVm.dispatchWinEvent("focus");
+  assert.notEqual(resumeVm.evalExpr("pollTimer"), null, "focus wakeup must synchronously restart pollTimer");
+  assert.notEqual(resumeVm.evalExpr("kvTtlTimer"), null, "focus wakeup must synchronously restart kvTtlTimer");
+  assert.equal(resumeWorkers.length, 3, "focus wakeup must recreate popout worker ticker");
+  await resumeVm.evalExpr("autoRefreshPromise");
+  await flushMicrotasks();
+
+  // Focus wakeup on fresh (<1500ms) in-flight refresh does NOT abort it; stale (>=1500ms) in-flight refresh IS aborted
+  resumeHangNext = true;
+  resumeVm.evalExpr("refreshData(false);");
+  await flushMicrotasks(2);
+  const abortsBeforeFreshFocus = resumeAbortedCount;
+  resumeVm.dispatchWinEvent("focus");
+  await flushMicrotasks(2);
+  assert.equal(resumeAbortedCount, abortsBeforeFreshFocus, "focus wakeup must not abort a fresh (<1500ms) in-flight refresh");
+  resumeHangNext = false;
+  resumeVm.evalExpr("autoRefreshStartedMs = Date.now() - 2000;");
+  resumeVm.dispatchWinEvent("focus");
+  await resumeVm.evalExpr("autoRefreshPromise");
+  await flushMicrotasks();
+  assert.equal(resumeAbortedCount, abortsBeforeFreshFocus + 1, "focus wakeup must abort stale (>=1500ms) in-flight refresh");
+
+  // Manual refreshData(true) self-heals cleared timers & worker, and passive refreshData(false) must NOT abort a fresh in-flight manual refresh
+  resumeVm.evalExpr("teardownDashboardLifecycle();");
+  assert.equal(resumeVm.evalExpr("pollTimer"), null);
+  assert.equal(resumeVm.evalExpr("kvTtlTimer"), null);
+  resumeHangNext = true;
+  const manualPromise = resumeVm.evalExpr("refreshData(true);");
+  assert.notEqual(resumeVm.evalExpr("pollTimer"), null, "manual refreshData(true) must self-heal pollTimer");
+  assert.notEqual(resumeVm.evalExpr("kvTtlTimer"), null, "manual refreshData(true) must self-heal kvTtlTimer");
+  assert.equal(resumeWorkers.length, 4, "manual refreshData(true) must self-heal popout worker");
+  await flushMicrotasks(2);
+  const abortsBeforePassive = resumeAbortedCount;
+  const passiveDuringManual = resumeVm.evalExpr("refreshData(false);");
+  assert.equal(passiveDuringManual, manualPromise, "passive poll during fresh manual refresh must wait on the in-flight manual promise instead of aborting it");
+  await flushMicrotasks(2);
+  assert.equal(resumeAbortedCount, abortsBeforePassive, "passive poll must not abort a fresh in-flight manual refresh");
+  // Once manual refresh ages >= 6500ms (hung), passive poll preempts and recovers cleanly
+  resumeHangNext = false;
+  resumeVm.evalExpr("activeRefreshStartedMs = Date.now() - 7000;");
+  await resumeVm.evalExpr("refreshData(false);");
+  await flushMicrotasks();
+  assert.equal(resumeAbortedCount, abortsBeforePassive + 1, "stale (>=6500ms) hung manual refresh must be preempted by passive poll");
+
+  // 7. Consecutive refresh failures (>=2) in ?popout=1 — both /api/stats errors and partial /api/cache-diag timeouts — flag #refresh-btn.is-stale and clear on recovery
+  let failStats = true;
+  let hangCacheDiag = false;
+  const staleVm = createPopoutDashboardVm({
+    hasSidecar: false,
+    locationSearch: "?popout=1",
+    fetchImpl: async (url, opts) => {
+      if (url === "/api/stats" && failStats) {
+        throw new Error("ECONNREFUSED");
+      }
+      if (url === "/api/cache-diag" && hangCacheDiag) {
+        return new Promise((_resolve, reject) => {
+          opts?.signal?.addEventListener("abort", () => {
+            const err = new Error("Aborted");
+            err.name = "AbortError";
+            reject(err);
+          });
+        });
+      }
+      return { ok: true, status: 200, async json() { return { ok: true, sessions: [] }; } };
+    }
+  });
+  await staleVm.evalExpr("activeRefreshPromise");
+  await flushMicrotasks();
+  // 1st failure (startup) does not yet mark is-stale
+  assert.equal(staleVm.getEl("refresh-btn").classList.contains("is-stale"), false);
+  // 2nd consecutive failure marks is-stale with error tooltip
+  await staleVm.evalExpr("refreshData(false)");
+  await flushMicrotasks();
+  assert.equal(staleVm.getEl("refresh-btn").classList.contains("is-stale"), true);
+  assert.ok(staleVm.getEl("refresh-btn").title.includes("ECONNREFUSED"));
+  // Recovery clears is-stale immediately
+  failStats = false;
+  await staleVm.evalExpr("refreshData(false)");
+  await flushMicrotasks();
+  assert.equal(staleVm.getEl("refresh-btn").classList.contains("is-stale"), false);
+
+  // Partial hang (/api/stats OK while /api/cache-diag hangs across 2 timeouts) must also accumulate failures and light up is-stale
+  hangCacheDiag = true;
+  for (let round = 0; round < 2; round += 1) {
+    staleVm.evalExpr("refreshData(false);");
+    await flushMicrotasks(4);
+    const tEntries = Array.from(staleVm.timeouts.entries()).filter(([, t]) => t.delayMs === 6500);
+    assert.ok(tEntries.length > 0, `round ${round + 1}: expected 6500ms timeout guard`);
+    const [tId, tEntry] = tEntries[tEntries.length - 1];
+    staleVm.timeouts.delete(tId);
+    tEntry.fn();
+    await flushMicrotasks(4);
+  }
+  assert.equal(staleVm.getEl("refresh-btn").classList.contains("is-stale"), true, "two consecutive partial hangs must flag #refresh-btn.is-stale");
+  hangCacheDiag = false;
+  await staleVm.evalExpr("refreshData(false)");
+  await flushMicrotasks();
+  assert.equal(staleVm.getEl("refresh-btn").classList.contains("is-stale"), false, "full recovery after partial hang must clear #refresh-btn.is-stale");
 });

@@ -69,6 +69,7 @@
     "sidecars/dashboard/ui/i18n.js",
     "sidecars/dashboard/ui/search-state.js",
     "sidecars/dashboard/ui/theme-nav.js",
+    "sidecars/dashboard/ui/popout-worker.js",
     "sidecars/dashboard/ui/app.js",
     "sidecars/dashboard/host-liveness.mjs",
     "sidecars/dashboard/popout-window.mjs",

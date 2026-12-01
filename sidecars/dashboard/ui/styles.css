@@ -1009,6 +1009,12 @@
       pointer-events: none;
     }
 
+    .icon-btn.is-stale {
+      background: var(--danger-soft);
+      border-color: var(--danger-border);
+      color: var(--danger);
+    }
+
     .auto-follow-chip {
       max-width: 185px;
       overflow: hidden;

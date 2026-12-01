@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.1/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.1/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.13.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.13.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.13.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.13.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -165,6 +165,10 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.13.1
+- **切出 Antigravity 写文档时悬浮小窗不再假死**：彻底修复切到其他软件（如写 Markdown、看浏览器）后置顶小窗停止刷新的问题——为小窗启用独立防节流/防遮挡浏览器配置档并关闭休眠标签与效率模式，引入同源 Web Worker 1 秒心跳持续驱动数据轮询与缓存倒计时，移除小窗模式下的隐藏跳过，增加 6.5 秒挂起请求自动超时抢占与唤醒自愈，并在连续刷新失败时高亮刷新按钮提示。
+- **修复重开悬浮小窗偶发双窗与冷启动置顶超时**：切新端口启动时自动关闭残留旧小窗并在窗口定位阶段自动去重，屏蔽独立配置档异常退出后的恢复弹窗，同时放宽 Windows 冷启动定位超时以提升首次置顶成功率。
 
 ### v1.13.0
 - **一键呼出自动跟随的极简悬浮小窗**：点击面板顶栏「↗ 悬浮小窗」（或运行 `agy-dart popout`）即可弹出靠右置顶的迷你伴随窗口，跨窗口切换对话或发消息时自动跟随，一屏看清当前上下文水位、提示词缓存 TTL 进度条与快捷续温，并支持一键复制交接指令和实时简报，不用一直占着完整侧边栏。

@@ -141,6 +141,9 @@
     let kvTtlState = null;
     let kvTtlTimer = null;
     let pollTimer = null;
+    let popoutTickerWorker = null;
+    let lastAutoPollTriggerMs = 0;
+    let consecutiveRefreshFailures = 0;
     let hostSwitchWatchTimer = null;
     let containerRevealObserver = null;
     let lastContainerWasHidden = false;
@@ -195,6 +198,8 @@
     const POPOUT_WINDOW_TITLE = 'agy-dart Companion';
     const POPOUT_POLL_INTERVAL_MS = 1200;
     const POPOUT_HANDOFF_FRESH_MS = 5000;
+    const AUTO_REFRESH_TIMEOUT_MS = 6500;
+    const WAKEUP_PREEMPT_STALE_MS = 1500;
     const POPOUT_NEW_SEEN_STORAGE_KEY = 'agy-dart-popout-new-seen';
     const HOST_FOCUS_INTERACT_DEBOUNCE_MS = 800;
     function readPopoutNewSeen() {
@@ -1518,7 +1523,16 @@
       }
     }
 
+    function renderPopoutRefreshHealth() {
+      const refreshBtn = document.getElementById('refresh-btn');
+      if (!refreshBtn) return;
+      const isStale = Boolean(isPopoutCompanionMode() && consecutiveRefreshFailures >= 2 && cachedDisconnectedErr);
+      setElClass(refreshBtn, 'is-stale', isStale);
+      refreshBtn.title = isStale ? t('errorPrefix', { msg: cachedDisconnectedErr }) : t('refreshTip');
+    }
+
     function renderTelemetryBanner() {
+      renderPopoutRefreshHealth();
       const srcEl = document.getElementById('telemetry-source');
       const updEl = document.getElementById('last-updated-text');
       if (cachedDisconnectedErr) {
@@ -2560,6 +2574,10 @@
     let autoRefreshInFlight = false;
     let autoRefreshPromise = null;
     let autoRefreshTargetKey = '';
+    let autoRefreshStartedMs = 0;
+    let activeRefreshPromise = null;
+    let activeRefreshStartedMs = 0;
+    let autoRefreshTimeoutTimer = null;
     let activeRefreshTargetKey = '';
     let activeAutoRefreshAbortController = null;
     let pendingFollowUpAutoRefresh = false;
@@ -2572,12 +2590,22 @@
       return `${currentScope}|${convId}|${confirmed}|${hostSwitchEpoch}`;
     }
 
+    function clearAutoRefreshTimeout() {
+      if (autoRefreshTimeoutTimer !== null) {
+        clearTimeout(autoRefreshTimeoutTimer);
+        autoRefreshTimeoutTimer = null;
+      }
+    }
+
     function abortInFlightAutoRefresh() {
+      clearAutoRefreshTimeout();
       if (activeAutoRefreshAbortController) {
         try { activeAutoRefreshAbortController.abort(); } catch {}
         activeAutoRefreshAbortController = null;
       }
       activeRefreshTargetKey = '';
+      activeRefreshPromise = null;
+      activeRefreshStartedMs = 0;
     }
 
     function scheduleMicrotaskSafe(fn) {
@@ -2589,21 +2617,36 @@
     }
 
     function refreshData(manual = false, { queueIfInFlight = false, forceRestart = false, includeDoctor = false, fromStartup = false } = {}) {
+      if (manual && !fromStartup && (pollTimer === null || (isPopoutCompanionMode() && !popoutTickerWorker))) {
+        startDashboardPolling();
+      }
+      if (manual && !fromStartup && kvTtlState && kvTtlTimer === null) {
+        ensureKvTtlTimerAlive();
+      }
+      const nowMs = Date.now();
       const nextTargetKey = getCurrentRefreshTargetKey();
-      const hasAnyInFlight = Boolean(autoRefreshInFlight || activeAutoRefreshAbortController);
+      const hasAnyInFlight = Boolean(autoRefreshInFlight || activeRefreshPromise || activeAutoRefreshAbortController);
       const currentInFlightTarget = activeRefreshTargetKey || autoRefreshTargetKey;
       const targetChanged = Boolean(
         hasAnyInFlight &&
         currentInFlightTarget &&
         currentInFlightTarget !== nextTargetKey
       );
-      const shouldPreempt = Boolean(hasAnyInFlight && (manual || forceRestart || targetChanged));
+      const inFlightStartedMs = autoRefreshInFlight ? autoRefreshStartedMs : activeRefreshStartedMs;
+      const isStaleInFlight = Boolean(
+        !manual &&
+        hasAnyInFlight &&
+        inFlightStartedMs > 0 &&
+        nowMs - inFlightStartedMs >= AUTO_REFRESH_TIMEOUT_MS
+      );
+      const shouldPreempt = Boolean(hasAnyInFlight && (manual || forceRestart || targetChanged || isStaleInFlight));
       if (shouldPreempt) {
         abortInFlightAutoRefresh();
         if (autoRefreshInFlight) {
           autoRefreshInFlight = false;
           autoRefreshPromise = null;
           autoRefreshTargetKey = '';
+          autoRefreshStartedMs = 0;
           pendingFollowUpAutoRefresh = false;
         }
       } else if (!manual && autoRefreshInFlight && autoRefreshPromise) {
@@ -2611,17 +2654,28 @@
           pendingFollowUpAutoRefresh = true;
         }
         return autoRefreshPromise;
+      } else if (!manual && activeRefreshPromise) {
+        if (queueIfInFlight) {
+          pendingFollowUpAutoRefresh = true;
+        }
+        return activeRefreshPromise;
+      } else if (activeAutoRefreshAbortController) {
+        abortInFlightAutoRefresh();
       }
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
       activeRefreshTargetKey = nextTargetKey;
+      activeRefreshStartedMs = nowMs;
+      lastAutoPollTriggerMs = nowMs;
       if (!manual) {
         autoRefreshInFlight = true;
         autoRefreshTargetKey = nextTargetKey;
+        autoRefreshStartedMs = nowMs;
       }
       if (controller) {
         activeAutoRefreshAbortController = controller;
       }
       let followUpAutoRefresh = false;
+      let timeoutRef = null;
       const run = executeRefreshData(
         manual,
         () => {
@@ -2630,15 +2684,24 @@
         controller ? controller.signal : null,
         { includeDoctor, fromStartup }
       ).finally(() => {
+        if (timeoutRef !== null && autoRefreshTimeoutTimer === timeoutRef) {
+          clearTimeout(timeoutRef);
+          autoRefreshTimeoutTimer = null;
+        }
+        if (activeRefreshPromise === run) {
+          activeRefreshPromise = null;
+          activeRefreshStartedMs = 0;
+        }
         if (!manual && autoRefreshPromise === run) {
           autoRefreshInFlight = false;
           autoRefreshPromise = null;
           autoRefreshTargetKey = '';
+          autoRefreshStartedMs = 0;
         }
         if (controller && activeAutoRefreshAbortController === controller) {
           activeAutoRefreshAbortController = null;
           activeRefreshTargetKey = '';
-        } else if (!controller && activeRefreshTargetKey === nextTargetKey && !autoRefreshInFlight) {
+        } else if (!controller && activeRefreshTargetKey === nextTargetKey && !autoRefreshInFlight && !activeRefreshPromise) {
           activeRefreshTargetKey = '';
         }
         if (followUpAutoRefresh || pendingFollowUpAutoRefresh) {
@@ -2646,7 +2709,39 @@
           scheduleMicrotaskSafe(() => refreshData(false));
         }
       });
+      activeRefreshPromise = run;
       if (!manual) autoRefreshPromise = run;
+      if (typeof setTimeout === 'function') {
+        clearAutoRefreshTimeout();
+        timeoutRef = setTimeout(() => {
+          if (autoRefreshTimeoutTimer === timeoutRef) {
+            autoRefreshTimeoutTimer = null;
+          }
+          const stillSameAuto = !manual && autoRefreshPromise === run;
+          const stillSameActive = activeRefreshPromise === run;
+          const stillSameCtrl = Boolean(controller && activeAutoRefreshAbortController === controller);
+          if (!stillSameAuto && !stillSameActive && !stillSameCtrl) return;
+          if (stillSameActive) {
+            activeRefreshPromise = null;
+            activeRefreshStartedMs = 0;
+          }
+          if (stillSameAuto) {
+            autoRefreshInFlight = false;
+            autoRefreshPromise = null;
+            autoRefreshTargetKey = '';
+            autoRefreshStartedMs = 0;
+          }
+          if (stillSameCtrl) {
+            try { controller.abort(); } catch {}
+            activeAutoRefreshAbortController = null;
+            activeRefreshTargetKey = '';
+          }
+          consecutiveRefreshFailures += 1;
+          cachedDisconnectedErr = 'Request timed out';
+          renderTelemetryBanner();
+        }, AUTO_REFRESH_TIMEOUT_MS);
+        autoRefreshTimeoutTimer = timeoutRef;
+      }
       return run;
     }
 
@@ -2810,13 +2905,16 @@
               if (usedFillEl) usedFillEl.style.width = '0%';
             }
             renderSynthesizedContextSummary({ preserveCtxWhenMissing: !kvAppliedInRefresh });
-            cachedDisconnectedErr = null;
             cachedLastUpdatedDate = new Date();
-            renderTelemetryBanner();
+            if (consecutiveRefreshFailures === 0) {
+              cachedDisconnectedErr = null;
+              renderTelemetryBanner();
+            }
           } catch (err) {
             statsFailed = true;
             if (isStale()) return;
             console.error("Telemetry refresh failed:", err);
+            consecutiveRefreshFailures += 1;
             cachedDisconnectedErr = err.message;
             renderTelemetryBanner();
           }
@@ -2942,10 +3040,16 @@
             })();
 
         await Promise.all([statsP, docP, kvP, wdP, resumeP]);
+        if (!isStale() && !statsFailed) {
+          consecutiveRefreshFailures = 0;
+          cachedDisconnectedErr = null;
+          renderTelemetryBanner();
+        }
 
       } catch (err) {
         if (isStale()) return;
         console.error("Telemetry refresh failed:", err);
+        consecutiveRefreshFailures += 1;
         cachedDisconnectedErr = err.message;
         renderTelemetryBanner();
       } finally {
@@ -9216,14 +9320,25 @@
       return false;
     }
 
-    function triggerWakeupRefresh() {
+    function triggerWakeupRefresh({ forcePreempt = false } = {}) {
+      if (pollTimer === null || (isPopoutCompanionMode() && !popoutTickerWorker)) {
+        startDashboardPolling();
+      }
+      ensureKvTtlTimerAlive();
       const prevEpoch = hostSwitchEpoch;
       syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
       const switchedNow = hostSwitchEpoch !== prevEpoch;
       const targetKey = getCurrentRefreshTargetKey();
       const nowMs = Date.now();
+      const inFlightStartedMs = autoRefreshInFlight ? autoRefreshStartedMs : activeRefreshStartedMs;
+      const staleInFlight = Boolean(
+        (autoRefreshInFlight || activeRefreshPromise) &&
+        inFlightStartedMs > 0 &&
+        nowMs - inFlightStartedMs >= WAKEUP_PREEMPT_STALE_MS
+      );
+      const shouldForceRestart = Boolean(switchedNow || forcePreempt || staleInFlight);
       const duplicateBurstInFlight = Boolean(
-        !switchedNow &&
+        !shouldForceRestart &&
         autoRefreshInFlight &&
         autoRefreshTargetKey === targetKey &&
         lastWakeupTargetKey === targetKey &&
@@ -9233,12 +9348,12 @@
       if (!duplicateBurstInFlight) {
         lastWakeupStartedMs = nowMs;
         lastWakeupTargetKey = targetKey;
-        refreshData(false, { queueIfInFlight: true, forceRestart: switchedNow, includeDoctor: true });
+        refreshData(false, { queueIfInFlight: true, forceRestart: shouldForceRestart, includeDoctor: true });
       }
       if (focusFollowupTimer !== null) clearTimeout(focusFollowupTimer);
       focusFollowupTimer = setTimeout(() => {
         focusFollowupTimer = null;
-        if (typeof document !== 'undefined' && document.hidden === true) return;
+        if (!isPopoutCompanionMode() && typeof document !== 'undefined' && document.hidden === true) return;
         if (checkHostConversationSwitch()) return;
         if (refreshSeq === wakeupSeqAtStart) {
           refreshData(false, { queueIfInFlight: true });
@@ -9762,22 +9877,84 @@
       }, HOST_SWITCH_WATCH_MS);
     }
 
+    function ensureKvTtlTimerAlive() {
+      if (!kvTtlState) return;
+      renderLocalTtlCountdown();
+      if (kvTtlTimer === null && kvTtlState && computeLocalTtlSnapshot(kvTtlState) && typeof setInterval === 'function') {
+        kvTtlTimer = setInterval(renderLocalTtlCountdown, 1000);
+      }
+    }
+
+    function runAutoPollTick({ fromWorker = false } = {}) {
+      const popoutMode = isPopoutCompanionMode();
+      if (!popoutMode && typeof document !== 'undefined' && document.hidden === true) return;
+      const nowMs = Date.now();
+      if (popoutMode) {
+        if (fromWorker && kvTtlState) {
+          renderLocalTtlCountdown();
+        }
+        const minGapMs = Math.max(400, POPOUT_POLL_INTERVAL_MS - 250);
+        const shouldCoalesce = fromWorker || Boolean(popoutTickerWorker);
+        if (
+          shouldCoalesce &&
+          lastAutoPollTriggerMs > 0 &&
+          nowMs >= lastAutoPollTriggerMs &&
+          nowMs - lastAutoPollTriggerMs < minGapMs
+        ) {
+          return;
+        }
+      }
+      lastAutoPollTriggerMs = nowMs;
+      refreshData(false);
+      if (!popoutMode && nowMs - lastSafetyAuditFetchMs >= 15000) {
+        void refreshSafetyAudit(false);
+      }
+    }
+
+    function stopPopoutWorkerTicker() {
+      if (!popoutTickerWorker) return;
+      const worker = popoutTickerWorker;
+      popoutTickerWorker = null;
+      try { worker.postMessage?.({ type: 'stop' }); } catch {}
+      try { worker.terminate?.(); } catch {}
+    }
+
+    function startPopoutWorkerTicker() {
+      if (!isPopoutCompanionMode() || popoutTickerWorker || typeof Worker !== 'function') {
+        return false;
+      }
+      try {
+        const worker = new Worker('/ui/popout-worker.js');
+        worker.onmessage = (ev) => {
+          const msg = ev && ev.data && typeof ev.data === 'object' ? ev.data : null;
+          if (msg && msg.type && msg.type !== 'tick') return;
+          runAutoPollTick({ fromWorker: true });
+        };
+        worker.onerror = () => {
+          stopPopoutWorkerTicker();
+        };
+        popoutTickerWorker = worker;
+        return true;
+      } catch {
+        popoutTickerWorker = null;
+        return false;
+      }
+    }
+
     function startDashboardPolling() {
       startHostSwitchWatcher();
-      if (pollTimer === null) {
+      if (pollTimer === null && typeof setInterval === 'function') {
         const pollMs = isPopoutCompanionMode() ? POPOUT_POLL_INTERVAL_MS : 3000;
         pollTimer = setInterval(() => {
-          if (typeof document !== 'undefined' && document.hidden === true) return;
-          refreshData(false);
-          if (!isPopoutCompanionMode() && Date.now() - lastSafetyAuditFetchMs >= 15000) {
-            void refreshSafetyAudit(false);
-          }
+          runAutoPollTick({ fromWorker: false });
         }, pollMs);
       }
+      startPopoutWorkerTicker();
     }
 
     function teardownDashboardLifecycle() {
       abortInFlightAutoRefresh();
+      stopPopoutWorkerTicker();
       stopKvTtlTimer();
       stopWdLiveTimer();
       clearPendingJumpFallbackTimer();
@@ -9888,8 +10065,7 @@
       initSectionJumpSpy();
       initContainerRevealObserver();
       bindHostSwitchListeners();
-      startDashboardPolling();
-      triggerWakeupRefresh();
+      triggerWakeupRefresh({ forcePreempt: true });
     }
 
     initThemeSync();
@@ -9912,8 +10088,11 @@
           if (wasHidden) {
             markNativeHostFocusEvent({ force: false });
           }
-          triggerWakeupRefresh();
+          triggerWakeupRefresh({ forcePreempt: isPopoutCompanionMode() });
         }
+      });
+      document.addEventListener('resume', () => {
+        triggerWakeupRefresh({ forcePreempt: true });
       });
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
