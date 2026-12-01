@@ -190,54 +190,44 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 - **高推理烧额提醒**：当单场对话的思考 Token 和成本占比同时偏高时，在界面弹出一次温和提醒（不污染对话上下文）。
 
 ### v1.10.4
-- **修复检查引导栏长期卡红与耗时后缀污染**：在 `cache-analyzer.js`、`hooks/post-tool-use.mjs`、`checkpoints.js` 与 Sidecar 前端全链路统一剥离 `outputMode: "full"` 块名末尾的耗时后缀（如 `(136ms)` / `(1.2s)`，保留 `(v2)` 等非耗时括号），彻底解决重跑耗时变化后故障键无法消解的问题。
-- **过滤 `run_checks` 临时只读探测 & 支持复合 `&&` 与 PowerShell 5.1 失败即停链消解**：不再让纯只读信息查看与临时探测命令（如 `git status/show/log/remote -v/tag -l` 及串联内联探测）永久卡死在未解故障中，同时严格保留真校验工具（`agy plugin validate`、`node --check`、`npm run doctor`、`git diff --exit-code/--check`、写型 `git tag`/`branch`、管道下游/`xargs` 校验及正则过滤报错）；复合 `&&` 与 Windows PowerShell 5.1 失败即停链（`if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` / `if ($LASTEXITCODE -eq 0) { ... }`）通过时准确消解已过子句，阻断 `exit 0`/裸 `exit`/`||`/无护栏分号与过滤管道绕过，并修复 checkpoint 140 字符截断破坏长命令 `checkKey` 的问题。
-- **修复 Sidecar 跨窗口/跨工作区粘滞绑定与匿名工作区 Checkpoint 积灰**：`getNativeHostConversationId()` 优先读取 URL 参数，监听 `onWorkspaceChange` 与冷启动工作区路径变化自动解绑或跟随新工作区主会话，补齐 `/api/stats` 未绑定隔离、状态切换刷新排队及独立模式自动跟随；`resolveUniqueActivePrimarySessionForWorkspace` 支持子目录回落唯一活跃父工作区（同时阻断子代理跨根会话竞争与浅层系统目录误匹配）；匿名 `workspace:*` checkpoint 陈旧故障与 `previousFailure` 新增 6 小时自动过期清理。
+- **修好测试通过后状态栏仍卡红的问题**：重跑测试耗时变了、或者顺手跑了 `git status` 等查看类命令时，面板不再把旧失败挂着不消，只有真正的测试/构建失败才会继续提醒。
+- **切项目窗口时面板自动跟着走**：切换工作区或打开新对话后，右侧面板会自动解绑旧窗口并切到当前项目，不再停留在上个项目的旧数据上。
 
 ### v1.10.3
-- **轻量 CLI 扣额归因与 `#1890` 4× 哨兵（`node bin/agy-dart.mjs audit quota` / `npm run quota:audit`，仅 devtools，零 Turn-0 开销）**：离线同窗拆清三本账——（1）`#1890` 自定义 Agent 4× 调用及传递后代谱系越界检测（对齐官方 1× 内置与 `/boost` Worker 白名单 + 磁盘 `agents/*.md` 扫描）；（2）复用 `#1886` 后台安全审查归因；（3）全机多会话 1× 等效美元按 Antigravity 周额度池分桶（`gemini` vs `claude-gpt`，含 `CHECKPOINT` 模型继承）、双池打点（`--mark-gemini` / `--mark-claude-gpt`）及分池持久化个人 1× 基线定标（`--calibrate-baseline` / `--set-baseline-gemini` / `--set-baseline-claude-gpt`），消除跨档位/跨池硬编码 `$6/1%` 误报与漏报。
-- **Sidecar 宿主失联自退守卫（`#1663`）**：新增与 `agy-cmd` 逐字节一致的 `sidecars/dashboard/host-liveness.mjs`（PPID + 回环独占 bind 双信号、启动宽限期、首次存活门禁、支持 `AGY_DART_DISABLE_LIVENESS_GUARD=1` 禁用），升级 `shutdownCleanly` 在退出前每 500ms 轮询等待进行中的自更新或保活（最多 15s）后优雅关闭。
+- **新增额度查账工具（`agy-dart audit quota`）**：离线一眼查清最近花掉的额度去哪了——拆清 Gemini 和 Claude/GPT 两个额度池的消耗、是否误用自定义 Agent 触发了 4 倍扣费，以及后台安全审查占了多少。
+- **软件关掉后监控进程自动退出**：Antigravity 关闭或崩溃后，右侧面板后台进程会自动优雅退场，不再偷偷常驻占内存（升级或续温进行中会等完成再退）。
 
 ### v1.10.2
-- **短间隔缓存悬崖诊断（`#1665/#1720`）**：在 `cache-analyzer.js` 新增纯计算 `shortGapColdSummary`（支持多会话聚合及中英文 Markdown / 侧栏诊断提示），保持 `bustsByCause`、`driftBreakdown` 与 `ttlObservations` 结构与计数不变。
-- **自动保活前置短悬崖熔断**：通过现有 SQLite `meta` 表新增跨会话冷断记录（`recordKeepaliveColdTrip` / `getRecentKeepaliveColdTrip`，零 DDL 改动）；Watchdog 进入保活窗口时对近期短间隔全零抖动自动暂停（`short_cliff_churn`，不消耗 `usedCount`），手动续温 1× 不拦截并附带 `warning: "short_cliff_churn"`，侧栏同步展示暂停徽标。
+- **识别“短间隔缓存突然掉零”并暂停白续温**：如果服务端在很短时间内频繁把缓存清零，面板会直接标出提示，并自动暂停白花钱的自动续温（手动点「续温 1×」不受影响）。
 
 ### v1.10.1
-- **移除内置自定义 Agent（规避 `#1890` 4× 配额扣费）**：已移除 `agents/dart-coder.md` 与 `agents/dart-reviewer.md`（同步清理 `package-manifest.json`、`package.json` 与 `verify-package-graph.mjs`），防止在 Antigravity `1.5.17+` 中误触发自定义 Agent 的 4× 配额倍率；推荐直接使用默认主会话或官方内置 `self` / `research`（1× 原价），全部 `agy-dart_fast` 与 `agy-dart_context` 工具照常生效。
-- **`scripts/cache-audit.mjs` 新增 `#1890` 自定义 Agent 体检**：自动扫描工作区（`.agents/agents`、`.gemini/agents`、`.agent/agents`、`.agents/plugins/*/agents`）与全局/已启用插件的 `agents/*.md` 并标注 `workspace` / `global` 归属（支持 `--workspace-only`）；活跃自定义 Agent 触发 `warn`（`custom_agent_quota_multiplier`），frontmatter 标为 `DEPRECATED` 的过渡占位文件降级为 `info`（`deprecated_custom_agent_placeholder`）。
+- **移除内置自定义助手，彻底避开 4 倍扣费**：删掉自带的自定义子助手，防止在新版 Antigravity 中误触发 4 倍额度扣费；平时直接用主会话或官方内置助手即可，全部加速工具照常生效。
+- **体检工具新增 4 倍扣费风险扫描**：跑缓存体检时会自动扫出本机里还在启用、可能触发 4 倍扣费的自定义 Agent 并给出提醒。
 
 ### v1.10.0
-- **钩子更轻快、历史查询真 LRU 与本地库自动瘦身**：将 `watchdog-lease.js` 拆分为零磁盘/零 SQLite 的热路径核心（`watchdog-lease-core.js`）及按需加载的 `watchdog-transcript.js`、`watchdog-summaries.js`（升级 O(1) 真 LRU 缓存）；新增 SQLite 空洞碎片诊断（`getStorageHealth`，同步展示在 `ctx_doctor` 与右侧面板）、面板一键「**无损压缩库**」（不删记录仅回收空洞页）以及空闲自动瘦身（可回收 `>= 4 MB` 且占比 `>= 25%` 才触发，24 小时冷却）；Sidecar 后台空闲变更轮询由 3 秒放宽至 10 秒。
-- **核心后端大文件模块化拆解（100% 向后兼容）**：按职责拆分 `cache-analyzer.js`（`cache/transcript-locator.js`、`cache/usage-normalizer.js`）、`watchdog.js`（`watchdog-notify.js`、`watchdog-keepalive.js`）和 `sidecars/dashboard/server.mjs`（`http-helpers.mjs`、`http-security.mjs`、`update-coordinator.mjs`），消除跨文件重复的 `getHeader` 实现。
-- **右侧面板模块化拆分、CSP 加固与多项体验打磨**：将 1.3 万行 `sidecars/dashboard/index.html` 拆分为语义 HTML 骨架与 6 个原生 `/ui/*` 静态文件（独立 HTTP 与 SidecarApp 双模式统一托管，带 `nosniff`/`no-store`），收紧独立模式 CSP（`default-src 'self'; base-uri 'none'; frame-ancestors 'none'`）；修复拖拽侧边栏宽度时 1px 反复触发 3 次同步重排的卡顿；压缩 `<= 390px` 窄侧边栏顶栏高度；为所有核心开关（截断阈值、CLI 过滤、读去重、卡死守卫、全局续温）补齐 `env`/`config.json` 覆盖来源徽标；新增 `pagehide`/`pageshow` 页面挂起回收与恢复。
-- **开场预算与缓存体检更精准**：`scripts/prefix-budget.mjs` 新增统计 MCP 实时 `instructions` 与 `agents/*.md` 发现元数据开销（`estimatedTokensWithMetadata`）；`scripts/cache-audit.mjs` 为每条体检发现标注 `workspace` / `global` 归属并输出分组计数，新增 `--workspace-only` 参数支持单项目零干扰体检。
+- **整体更轻快、本地库支持一键瘦身**：优化了钩子和历史记录读取速度；右侧面板新增「无损压缩库」按钮，也能在空闲时自动回收数据库碎片，不删任何记录。
+- **面板体验打磨**：修复拉窄侧边栏时偶尔卡顿和顶栏太挤的问题，所有核心开关都会标明当前是配置文件还是环境变量生效，代码结构也拆得更清晰便于维护。
+- **缓存体检支持只看当前项目**：新增 `--workspace-only` 参数，单项目体检时不再被本机其他全局插件的提示刷屏。
 
 ### v1.9.4
-- **v1.9.3 全量审计 23 项发现全部闭环修复（2 P1 / 18 P2 / 3 P3）**：
-  - **多宿主安装完整性与并发锁**：Codex 安装前拦截至顶层封闭内联表 `mcp_servers = {}` 与冲突键，不再写坏合法 TOML；DSH 卸载保留用户追加/前插的 YAML 列表项并按多 profile 独立登记收据，避免提前清理共享运行时；多宿主互斥锁 `targets.lock` 升级为 token 元数据 + 新建宽限窗口 + `EPERM` 保护 + 并发安全 `.reclaim` 失效锁回收。
-  - **声明式打包清单与原子自更新**：抽取单一事实源 `scripts/package-manifest.json`（`schemaVersion: 1`）供安装、打包图校验与在线自更新共用，收紧旧版字面量解析并彻底消除 fallback 开发工具泄漏；自动更新全链路固定批准资产 URL 与 SHA-256（严禁降级源码包）；次宿主同步升级为同盘暂存 + 逆序回滚并保护用户自有文件。
-  - **协议线长、大日志根因、安全与缓存精度**：`agy-dart_context` 所有工具/错误/UI 响应强制外层 JSON-RPC 单行 `<= 8,800 B`；`cli-filter.mjs` 大输出截断将脱敏尾环并入预览、FTS5 索引与检查点，不再丢失末尾根因；Safety Monitor 改用原始字节偏移安全续读跨轮拆分行与 UTF-8 字符并暴露 `parseStatus`；多根历史查找与 URL DNS 解析统一受共享墙钟截止约束；执行器落地 OS/工具链环境白名单 + 敏感凭据硬过滤（支持 `execEnvAllowlist`）；Watchdog 单 tick 共享配置快照（40 轮空闲配置 `statSync` 从 `1,440` 降至 `<= 40`）；离线续温模拟器统一端点调度并计入 Gemini 4 2,050-token 尾部重算。
-  - **面板体验、无障碍与文档治理**：取消/失败读取自动失效待定读缓存；搜索与查看来源共用请求序号防乱序覆盖；内联诊断卡片内容收缩正确回缩高度并在销毁时取消 RAF；Mocha 输入框占位文字提升至 WCAG AA 对比度（`#7f849c`）；补齐中文区域 `aria-label` 与读阈值 `config.json`/`env` 覆盖来源徽标；`AI_REVIEW_BRIEF.md` 扩至 55/55 全仓源文件自动覆盖，`SECURITY.md` 更新支持 `1.9.x` / `1.8.x`。
+- **全面安全与稳定性加固**：修完一轮完整审计发现的 23 处细节隐患——多工具（Codex / DSH）安装卸载更稳妥、自动更新强制校验哈希且支持失败自动回滚、大日志截断后不再弄丢末尾报错原因，后台配置读取次数也大幅下降。
+- **面板与卡片细节修补**：修复取消读文件后缓存没清掉、快速搜索时旧结果盖掉新结果的问题，并提升了暗黑模式输入框文字的清晰度。
 
 ### v1.9.3
-- **右侧面板新增 Catppuccin Mocha 暗黑主题与首屏防白闪（感谢 `@Ansg2022` 贡献 #8）**：支持默认跟随系统深浅色、左键在浅色与 Mocha 深色间一键切换、右键或 `Shift+Click` / `Shift+Enter` 恢复跟随系统，并加入首屏防白闪（FOUC）初始化脚本，打开即暗黑不刺眼。
-- **卡片层次打磨与顶栏锚点快跳**：优化了面板卡片层次与边框对比度，顶栏新增分节快速跳转胶囊条与滚动位置高亮追踪；补齐窄侧边栏（实测 `300px–820px`）零裁切折行、防底部抢跳与页面卸载清理（新增 `tests/dashboard-theme.test.mjs` 回归用例）。
+- **右侧面板新增暗黑主题（感谢 `@Ansg2022` 贡献 #8）**：支持跟随系统深浅色、左键一键切暗黑/浅色、右键恢复自动，打开时直接呈现暗黑底色不会闪白屏。
+- **顶栏新增快速跳转**：面板顶部加了分节快跳标签，点一下就能直达对应区域，窄侧边栏下也能整齐折行不截断。
 
 ### v1.9.2
-- **内联诊断卡片安全与体验加固**：修复 `ctx_stats` 卡片点击刷新时不再重放 `reset: true`（强制只读刷新，避免二次清空当前会话数据）；修复 `ctx_doctor` 卡片 Safety Monitor 告警显示真实 `diagnosis` 与处置建议；加固 `event.source === window.parent` 校验、宿主 CSS 变量白名单与 `background-color`（阻断 `url(...)` 与内部变量覆盖）、补齐 `ui/resource-teardown` 清理响应，并收严 `context/server.js` 的 SEP-1865 `mimeTypes` 协商。
-- **`ConversationService` 回环边界与无上限历史 SQLite 加固**：为 `localhost` 补齐解析后回环 IP 校验、独立墙钟总超时（防慢速滴水绕过）、HTTP 200 响应契约/ID 一致性校验，以及 Sidecar 发送路径共享 60 秒退避；修复 `conversations_fts` 超过 32 行时的归档漏判、独占锁下的共享截止时间与不污染负缓存、原子 CAS 清理过期租约（`deleteWatchdogLeaseIfUnchanged`）、扫描缓存 WAL 失效、索引感知最近会话查询及 `opendirSync` 流式目录遍历。
-- **读守卫、批量编辑恢复点、模拟器与跨宿主升级修复**：大文件跨 2 MiB 探测边界不再误放行宽行读取；`apply_edits(verify)` 改传结构化验证结果，50 文件长路径触发 8.8 KB 截断时仍准确写入失败恢复点；`cache-simulator.js` 对齐 Gemini 4 的 2,050 token 尾部重算免误报；DSH/Claude/Codex 升级同步清理 8 个退役文档/SVG；自更新备用清单补齐 `dsh/` 并排除退役 SVG；恢复 `fast/session-start.mjs` 单文件独立运行能力、统一 `truncateUtf8Safe` 孤立代理项处理并修正 `cache-audit` Markdown 总数明细。_（看门狗策略说明：无档位后缀的 `gemini-4-carbon`/`neon` 刻意保留 600s 保护性高推理阈值以防长思考误报卡死，显式 `-low`/`-medium` 走常规阈值。）_
+- **聊天诊断卡片更安全好用**：修复点卡片刷新时误清空统计的问题，安全告警卡片会直接显示具体原因和建议。
+- **大文件与多会话稳定性修复**：补齐超长对话历史和本地接口的安全超时，修复批量改几十个文件时失败记录丢失，以及多宿主升级残留旧文件的问题。
 
 ### v1.9.1
-- **开场规则与排错文档进一步瘦身（零减功能）**：精简 `rules/AGENTS.md` 与 `agy-dart_context` 工具描述，默认首轮开场占用从 `~1,344` 降至 `~1,287` token（全量目录 `1,956 → 1,883` token）；压缩 `SKILL.md` 与排错手册冗余表述，按需读取排错文档一次直省约 **3,278 token（-36%）**。
-- **安装目录体积更轻**：不再把仅用于 GitHub 主页展示的双语 README 和 6 张宣传图 SVG 复制进本机插件运行目录（`RUNTIME_FILES` 从 `72` 降至 `64` 文件 / 省 `112 KB`，仓库主页、合规声明与图标 `logo.svg` 完整保留）。
-- **清理死代码并收口跨文件重复样板**：移除未引用的内部函数/常量与面板残留样式/词条，把 6 份重复的钩子基础逻辑直接并入必载的 `hooks/compile-cache.mjs`（零新增文件），把 5 份 `truncateUtf8Safe` 统一为 `context/lib/stable-json.js` 的完整 UTF-8 码点边界实现（核心代码净减 `429` 行，行为零漂移）。
+- **开场更省 Token、安装包更小**：精简了自带规则与排错手册的冗余字数（读排错文档一次直省约 36%），同时不再把仅用于 GitHub 展示的图文复制到本机插件目录，体积更轻巧。
 
 ### v1.9.0
-- **对齐 Gemini 4 95% 缓存折扣与分档计价**：更新了 Gemini 4（含 Carbon/Argon、Neon、Hydrogen 变体）的 95% 缓存折扣、4,096 token 起步门槛和 2,050 token 增量判断，账本和成本估算更准、不再误报缓存失效；同步识别 Carbon/Neon 默认高推理档位，并提高自动续温的划算门槛。
-- **聊天里直接看交互式诊断卡片，工具返回更省字数**：在 Antigravity `v2.34.0+` 桌面端运行 `ctx_stats` 或 `ctx_doctor` 时，聊天区会直接渲染一张自带刷新按钮、自动跟随深浅色的诊断卡片，同时只给模型传极简摘要；在命令行/IDE 端则保持零额外开销的紧凑 JSON 输出。`v2.35.1+` 还支持克制的 `sidecar://agy-dart/dashboard/` 一键直达右侧面板。
-- **历史对话再多也不卡（接入本地 `ConversationService` 接口）**：卡死监控和右侧面板优先通过本机回环接口直查对话的归档、子助手和运行状态，老版本自动平滑退回到带缓存和预算封顶的本地扫描，聊成百上千个窗口也不会拖慢速度。
-- **分段读文件更准、`/swarm` 协作不打架、钩子更轻快**：按行分段读大文件现在先算实际截取的大小再决定放行，顺带直接放行 `.heic`/`.avif`/`.amr`、PDF 按页读取和更多官方规则/技能文件；精准识别 `/swarm` 并行子工位（不误清主窗口状态）；精简 `PostToolUse` 去掉纯读取触发、`fast` 验证结果直写恢复点，并同步对齐了 `310s` MCP 超时、协议协商、内置子助手预载声明与新版 `cache-audit` 体检。
+- **全面适配 Gemini 4 缓存计价**：同步更新 Gemini 4 各档位的 95% 缓存折扣、起步门槛和成本算法，面板里的命中率和省钱估算更准确。
+- **聊天里直接显示交互式诊断卡片**：新版 Antigravity 中查看统计或健康状态时，直接在聊天框展示可刷新的小卡片，同时给模型传极简摘要省字数，还支持一键直达右侧面板。
+- **历史对话再多也不卡**：面板和卡死监控优先直连软件本地接口查询状态，聊上千个窗口依然流畅；同步优化了按行读大文件、多智能体 `/swarm` 隔离和钩子响应速度。
 
 ### v1.8.2
 - **读单个大文件彻底躲开后台云端审查，开场更省字数**：AI 看单个大文件时，插件先免费递上带行号的目录，再让 AI 直接用 Antigravity 自带的分段读文件功能（完全不触发后台云端审查，不再绕弯调插件工具）；只有同时读多个文件、批量搜代码或一次改多个文件时才合并打包，并顺手精简了自带规则，开场再省一点额度。
