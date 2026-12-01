@@ -167,27 +167,27 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ## 更新日志
 
 ### v1.12.0
-- **记忆库健康体检与并发安全整理（`agy-dart memory status|audit|apply`）**：在 `context/lib/memory-bank.js` 新增只读 0-Token 体检原语 `auditMemoryBank` 与 CAS 写回原语 `applyConsolidatedMemory`，配套新增 `scripts/memory-consolidate.mjs`（`npm run memory:audit`）与按需整理手册 `skills/agy-dart/references/memory-consolidate-playbook.md`（0 Turn-0 前缀增长、不新增 MCP 工具）。零磁盘改动精准检出 ≥75% 配额压力（`MEMORY.md` 200 行 / 25 KB 与单主题 32 KB）、反引号仓库失效路径、未锚定相对时间词、同主题近重复条目（Jaccard ≥0.55）与超 30 天一次性里程碑；写回强制经由 `updateMemoryFileWithCas`、强制密钥脱敏（`redactSecrets(..., { force: true })`）、冲突前置校验（零空目录副作用）、`withMemoryLock` 安全退役、`<=150` 字符 `MEMORY.md` 索引重建及容错 SQLite FTS5 同步。
-- **跨会话摩擦复盘引擎（`agy-dart audit retro` / `npm run retro:audit`）**：新增两段式本地离线复盘 CLI `scripts/retro-audit.mjs`（零外部依赖、≤3s 墙钟、≤6 KB UTF-8 硬事实摘要 + 底部 4 板块 Stage B 合成骨架，可直接生成 `AGENTS.md` / `/learn` 规则草稿）。全程严格只读三端近期 Transcript、工作区 `topics/pitfalls.md` 与可选 `safety-audit-state.json`，输出 `overview`、`working_well`、`hot_files`（不因读护栏软拒误归责）、严格限定 `USER_INPUT` 的脱敏 `user_corrections`（屏蔽助手/系统/子代理伪造及钩子名误匹配）、归一化去重 `recurring_errors`（剔除读文件源码行与通过测试行）、严格子仓库 `--workspace` 隔离，并支持零外链单文件 `--html` 离线复盘卡片（含符号链接/敏感路径拒写守卫与 `'Source Han Sans CN', sans-serif` 开源字体合规）。
+- **记忆库体检与安全整理（`agy-dart memory audit`）**：一键检查跨窗口记忆库是否快写满、有没有过期任务、失效文件路径或重复坑点，并提供带并发锁与自动脱敏的安全写回工具，不增加任何首轮 Token 开销。
+- **跨会话自动复盘（`agy-dart audit retro`）**：几秒内只读扫描最近多场对话，汇总哪些文件反复改错、用户高频纠偏点、常见报错和缓存表现，自动生成紧凑摘要、规则补丁建议，还支持导出零外链离线 HTML 报告。
 
 ### v1.11.0
-- **零 LLM、0 首轮开销跨窗口 Markdown 记忆库（默认关闭）**：新增 `context/lib/memory-bank.js`，复用现有 `Stop`、`POST /api/handoff` 与 Watchdog 归档生命周期及结构化账本（`session_checkpoints`、测试/构建失败根因、brain 计划/总结/任务与卡死归因），经强制密钥脱敏（`redactSecrets(..., { force: true })`）自动沉淀至纯文本 `MEMORY.md` + `topics/<topic>.md`；支持配置共享目录 `memoryDir`（兼容 Claude Code / Codex / DSH），内置回收互斥独占锁 `.memory.lock`（Windows NTFS 退避重试）+ `rev:N` SHA-256 乐观锁 CAS 保障 `/swarm` 并发安全、全链路符号链接逃逸拦截、代码栅栏感知裁剪与子代理隔离；增量索引进现有 SQLite FTS5（`kind = 'memory'`），直接复用 `ctx_search`（含 `sourceId: "mem:..."` 钻取）按需召回，Turn-0 前缀与统计口径零膨胀。
-- **看门狗单向远程推送告警（默认关闭、零第三方依赖）**：新增 `context/lib/remote-notify.js`，支持 `webhook`（可选 HMAC-SHA256）、`telegram`、`feishu`、`dingtalk`、`bark`、`ntfy`（UTF-8 JSON 根发布与反代子路径保留）6 种单向 HTTPS 推送通道，覆盖卡死超时（`stall`）、后台安全重检/429 雪崩（`safety_monitor`，含无头后台定时巡检）、上下文临近上限（`watermark_critical`）与自动续温耗尽（`keepalive_exhausted`，含固定间隔 + 长 TTL）；严守仅发脱敏元数据白名单（绝不外发代码、聊天正文或密钥）、DNS 固定 `node:https` 传输消除 DNS 重绑定 TOCTOU、禁止 `3xx` 重定向、校验飞书/钉钉/Telegram/Bark 的 HTTP 200 业务错误体、冷却/10 分钟突发上限/半开单探测熔断器、切通道自动清空旧凭据防跨通道泄露，并在右侧 Sidecar 面板提供折叠式配置与「发送测试通知」入口（POST-only `/api/remote-notify` + CSRF + `connect-src 'self'` 严格 CSP + 中英文 100% 对齐）。
-- **交接简报新增「中段用户安全/禁区约束原样保留」（`handoff.js`）**：新增 `extractUserConstraintsFromMessages`，在零额外磁盘 I/O 下扫描已验证的 `USER_INPUT`（严格隔离助手/工具伪造角色），以线性无 ReDoS 中英文禁令 + 同句具体对象线索提取硬约束（屏蔽常见复合词、故障描述与 `403 Forbidden` 误收），经密钥脱敏、与 `Initial Request` / `recentMessages` 标点归一化去重并受字节/围栏封顶保护，紧随 `Initial Request` 渲染为 `User Constraints (Verbatim)`（`> [transcript:constraint]`），防止长对话中段红线在 `/compact` 或换窗交接时丢失。
-- **中等非代码文件 `read_file` 原位 `PreToolUse.overwrite` 省轮次模式（`readGuardHeadOverwrite`，默认关闭）**：在 `context/lib/config.js` 与 `hooks/pre-tool-use.mjs` 新增可选开关（支持 `config.json` 与 `AGY_DART_READ_GUARD_HEAD_OVERWRITE`）；开启后对中等大小（`tierCutoffBytes < size <= 120 KiB`）的文档/文本/配置或无符号大纲文件的无界原生 `read_file` 原位重写为安全前段窗口（最多 250 行并按 `Math.min(tierCutoffBytes, 45 KiB)` 精确收缩、保留入参键名大小写、补齐重写后 2-strike `readDedup` 并同步记录截断 `effectiveEndLine` 避免误拦翻页）；有符号大纲的源码（含符号链接目标）、`>120 KiB` 文件、Tier 1 噪声/锁文件/日志、敏感文件（即使 `sensitiveFileGuard: "off"`）、`view_file` 与桥接宿主均无缝回落 `deny`。
-- **安全审查高敏命令避坑提示 & `batch_search` 省轮次建议**：在 `context/lib/safety-monitor-audit.js` 的 `429_avalanche` 与 `heavy_burst_or_sticky` 告警末尾补充中英文避坑建议（避免遮蔽 `$HOME`、避免凭据外发、避免宽目录未预检 `rm -rf`、避免读取浏览器 profile/服务日志凭据），并在 `skills/agy-dart/SKILL.md` 按需正文补充使用 `contextLines` 省去“先搜再读”往返轮次的提示（Turn-0 frontmatter 与 `rules/AGENTS.md` 零膨胀）。
+- **零大模型跨窗口记忆库（默认关闭）**：对话结束、换窗交接或归档时，自动把关键决策、踩坑根因和修改记录脱敏存成纯文本 Markdown，新窗口可直接按需搜索回忆，不占首轮提示词额度。
+- **看门狗远程消息推送（默认关闭）**：支持 Webhook、Telegram、飞书、钉钉、Bark、ntfy 六种单向推送，对话卡死、额度临警或续温耗尽时第一时间通知手机，只发脱敏摘要、绝不外发代码和聊天内容，可在右侧面板直接配置并测试。
+- **换窗交接保留中途红线要求**：你在对话中途强调过的禁令与约束会自动原样保留进交接简报，防止 `/compact` 压缩或新开窗口后 AI 忘掉之前的红线。
+- **中等文档直读自动截取前段（默认关闭）**：可选开启后，直接读取几十 KB 的普通文档/配置时会自动改读安全前段，省去一次“先被拦、再重读”的往返。
+- **安全审查避坑提示 & 省轮次小技巧**：在后台安全审查告警中补充了常见高敏命令避坑建议，并在技能说明里加入用 `contextLines` 减少“先搜再读”往返的提示。
 
 ### v1.10.7
-- **全链路接入 `.antigravityignore` 边界隔离**：新增零依赖线性规则模块 `context/lib/ignore-rules.js`（支持 `#` 注释、目录尾 `/`、根锚定、`*`/`**`/`?` 通配、`!` 反向放行与 64 KiB 有界缓存），同步接入 `fast/session-start.mjs` 启动布局与子目录清单扫描、`context/lib/repo-skeleton.js` 源码热点采集与 `repo_cache` 指纹自动失效、以及 `fast/mcp-server.mjs` 的 `batch_search` 四条路径（`rg --ignore-file`、Node 回退、`glob`、`fuzzy` 与工作树指纹缓存），并保留单文件隔离拷贝降级能力。
-- **修复 Windows `run_checks` 误走 `cmd.exe` 截断引号问题**：在 `fast/mcp-server.mjs` 新增按目录 `PATHEXT` 优先级解析原生 `.exe` 的直派通道（排除 `.cmd`/`.bat`/`.ps1` 包装脚本、内建命令与 0 字节 `WindowsApps` 占位符）；当单条命令含引号内 `\"`、单引号、`^`/`%` 或引号内换行时直接以 `shell: false` 原生 `argv` 拉起（并为 `python*.exe` 自动补充 UTF-8 输出环境变量），消除 `cmd.exe` 提前闭合引号导致的管道误解析与脏文件残留。
-- **消除 `PreToolUse` 对 PowerShell 统计管道与循环变量的误拦**：`hooks/pre-tool-use.mjs` 的 `checkShellDump` 限流白名单补齐 `Measure-Object`、`measure`、`Group-Object` 与括号后标量属性（`.Lines`/`.Count`/`.Length`），放行被变量赋值捕获或管道过滤包裹的 `$_.FullName`、`$f`、`$_` 动态循环变量，同时完整保留敏感文件守卫与无限制 `cat` / `Get-Content` 倾倒拦截。
+- **全面遵守 `.antigravityignore`**：启动快照、代码热点分析和批量搜索统一跳过忽略目录，不再把归档文件或无关目录扫进上下文。
+- **修复 Windows 检查命令引号截断**：含复杂引号或换行的检查命令不再经过 `cmd.exe` 二次拆解，避免命令报错或留下脏文件。
+- **减少 PowerShell 误拦截**：统计管道（如 `Measure-Object`）和常见循环变量不再被误判成刷屏日志拦截。
 
 ### v1.10.6
-- **瘦身默认运行期安装包（`quota-audit` 退回 `--with-devtools`）**：将 `scripts/quota-audit.mjs` 迁回 `devtoolsFiles`，移除运行期独立的 `context/lib/custom-agent-audit.js`（回归 `scripts/cache-audit.mjs`）并精简 `skills/agy-dart/SKILL.md` 中的冗余查账段落，保持默认安装包精简（`runtime=80`、`devtools=8`），同时完整保留 `v1.10.5` 的思考 Token 归因、`modelBreakdown` 与 `thinking_burn` 告警功能。
+- **精简默认安装包体积**：将离线配额查账工具放回 `--with-devtools` 可选开发工具组，默认安装更轻量，原有思考成本统计和烧额提醒全部保留。
 
 ### v1.10.5
-- **思考 Token 美元归因与按模型/档位单会话均价表（`scripts/quota-audit.mjs`）**：将 `resolveModelPricing`、`computeStepCostUsd`（新增返回 `thinkingUsd`，`totalUsd` 保持逐位兼容）与 `isHighReasoningModel` 统一收敛至零外部依赖的 `context/lib/cache/profiles.js`（并由 `quota-audit.mjs` 与 `watchdog-lease-core.js` 原样重导出）；`quota-audit.mjs` 的 JSON（兼容 `schemaVersion: "1.2"`）与 Markdown 报表为 `layer3Billing`、`buckets`、`pools`、`topConversations` 补齐 `thinkingTokens`、`thinkingUsd` 与 `thinkingCostSharePct`，并新增 `modelBreakdown` 表（含 `avgUsdPerConversation` 单会话均价与同会话切模型精确分摊），一眼定位是否因长期挂着 `XHigh` 导致配额泄漏。
-- **`hooks/pre-invocation.mjs` 新增第 6 类零前缀污染 UI-only 告警（`thinking_burn`）**：高推理/旗舰模型会话同时满足累计思考 `>= 30,000 tokens` 且思考估算成本占比 `>= 60%` 时，按会话单次防抖触发中英双语 UI-only 提示（严格保持 `systemMessage: ""` + `metadata.user_markdown` 及 `cacheWatchInlineAlerts: false` 默认防崩溃守卫）；支持通过 `config.json` 与 `AGY_DART_*` 环境变量开关与调阈值（`thinkingBurnAlert`、`thinkingBurnMinTokens`、`thinkingBurnMinCostSharePct`），同步接入 `npm run doctor`、`ctx_doctor`（严守 `<= 8,400 B`）与内联诊断卡片。
+- **思考成本明细与分模型均价表（`agy-dart audit quota`）**：单独拆出深度思考（Thinking）的 Token 和估算花费，并按模型汇总单次对话均价，一眼看出是否因一直挂着高推理档位在烧额度。
+- **高推理烧额提醒**：当单场对话的思考 Token 和成本占比同时偏高时，在界面弹出一次温和提醒（不污染对话上下文）。
 
 ### v1.10.4
 - **修复检查引导栏长期卡红与耗时后缀污染**：在 `cache-analyzer.js`、`hooks/post-tool-use.mjs`、`checkpoints.js` 与 Sidecar 前端全链路统一剥离 `outputMode: "full"` 块名末尾的耗时后缀（如 `(136ms)` / `(1.2s)`，保留 `(v2)` 等非耗时括号），彻底解决重跑耗时变化后故障键无法消解的问题。
