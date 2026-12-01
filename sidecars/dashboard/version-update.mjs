@@ -39,6 +39,8 @@ const FALLBACK_DEVTOOLS_FILES = new Set([
   "context/lib/cache-simulator.js",
   "scripts/cache-audit.mjs",
   "scripts/quota-audit.mjs",
+  "scripts/memory-consolidate.mjs",
+  "scripts/retro-audit.mjs",
   "scripts/prefix-budget.mjs",
   "scripts/verify-package-graph.mjs",
   "scripts/gen-review-brief.mjs"

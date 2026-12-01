@@ -267,13 +267,14 @@ test("3. prefix-budget reports progressive-disclosure aux files as excluded with
   const report = await auditPrefixBudget(ROOT);
   const { brake, reference, tools, startup } = report.blocks;
 
-  assert.equal(reference.auxFileCount, 3);
+  assert.equal(reference.auxFileCount, 4);
   assert.ok(reference.auxBytes > 0);
   assert.ok(reference.auxTokens > 0);
   assert.deepEqual(reference.auxFiles, [
     "examples/ctx_trace_summary.py",
     "examples/filters.json",
-    "references/error-playbook.md"
+    "references/error-playbook.md",
+    "references/memory-consolidate-playbook.md"
   ]);
 
   // Aux assets MUST NOT be counted into Turn-0 totals
@@ -287,12 +288,13 @@ test("3. prefix-budget reports progressive-disclosure aux files as excluded with
   // Human report explicitly shows excluded aux count
   const cli = spawnSync(process.execPath, [PREFIX_BUDGET_SCRIPT], { encoding: "utf8", timeout: 10000, windowsHide: true });
   assert.equal(cli.status, 0, cli.stderr);
-  assert.ok(cli.stdout.includes("on-demand aux (3 files):"));
+  assert.ok(cli.stdout.includes("on-demand aux (4 files):"));
   assert.ok(cli.stdout.includes("excluded"));
 
   // Runtime manifest & package graph verification
   for (const rel of [
     "skills/agy-dart/references/error-playbook.md",
+    "skills/agy-dart/references/memory-consolidate-playbook.md",
     "skills/agy-dart/examples/filters.json",
     "skills/agy-dart/examples/ctx_trace_summary.py"
   ]) {
@@ -536,13 +538,14 @@ test("6. Multi-host Claude Code & Codex install/doctor/uninstall cover progressi
     const expectedRelFiles = [
       "SKILL.md",
       path.join("references", "error-playbook.md"),
+      path.join("references", "memory-consolidate-playbook.md"),
       path.join("examples", "filters.json"),
       path.join("examples", "ctx_trace_summary.py")
     ];
 
-    // Verify skillSpecs enumerates all 4 files
-    assert.equal(skillSpecs(home, ".claude", ROOT).length, 4);
-    assert.equal(skillSpecs(home, ".codex", ROOT).length, 4);
+    // Verify skillSpecs enumerates all 5 files
+    assert.equal(skillSpecs(home, ".claude", ROOT).length, 5);
+    assert.equal(skillSpecs(home, ".codex", ROOT).length, 5);
 
     // Install both hosts
     await runTargets(ROOT, ["install", "--target", "claude,codex"], home);
@@ -815,11 +818,12 @@ test("8. Aux walkers ignore __pycache__, node_modules, and *.pyc/*.pyo (case-ins
     fs.writeFileSync(path.join(pbSkillDir, "scripts", "NODE_MODULES", "pkg", "index.js"), "export default 2;\n", "utf8");
 
     const dirtyBudget = await auditPrefixBudget(pbRoot);
-    assert.equal(dirtyBudget.blocks.reference.auxFileCount, 3);
+    assert.equal(dirtyBudget.blocks.reference.auxFileCount, 4);
     assert.deepEqual(dirtyBudget.blocks.reference.auxFiles, [
       "examples/ctx_trace_summary.py",
       "examples/filters.json",
-      "references/error-playbook.md"
+      "references/error-playbook.md",
+      "references/memory-consolidate-playbook.md"
     ]);
     assert.equal(dirtyBudget.blocks.reference.auxBytes, cleanBudget.blocks.reference.auxBytes);
     assert.equal(dirtyBudget.blocks.reference.auxTokens, cleanBudget.blocks.reference.auxTokens);

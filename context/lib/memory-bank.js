@@ -38,7 +38,9 @@ const HEADER_OVERHEAD_BYTES = 180;
 export const MAX_SYNC_TOPIC_FILES = 64;
 export const MAX_SYNC_FILE_BYTES = 256 * 1024;
 export const DEFAULT_MAX_INDEX_LINES = 200;
+export const DEFAULT_MAX_INDEX_BYTES = 25 * 1024;
 export const DEFAULT_MAX_TOPIC_BYTES = 32768;
+export const DEFAULT_CONSOLIDATION_WARN_RATIO = 0.75;
 export const DEFAULT_LOCK_TIMEOUT_MS = 2500;
 export const HOOK_LOCK_TIMEOUT_MS = 400;
 export const DEFAULT_STALE_LOCK_MS = 15000;
@@ -1414,7 +1416,18 @@ function buildMemoryIndexBody(topicsDir, { workspaceSlug = "workspace", maxIndex
     for (const item of items) {
       const countNote = item.entryCount > 0 ? `${item.entryCount} ${item.entryCount === 1 ? "entry" : "entries"}` : "custom note";
       const dateNote = item.updated ? `, updated ${item.updated}` : "";
-      lines.push(`- **[${item.topicName}](${item.rel})** — ${item.desc} (${countNote}${dateNote})`);
+      const linkPart = `- [${item.topicName}](${item.rel})`;
+      const suffix = ` (${countNote}${dateNote})`;
+      const sep = " — ";
+      const availDesc = 150 - linkPart.length - sep.length - suffix.length;
+      if (availDesc >= 4) {
+        const rawDesc = String(item.desc || item.topicName);
+        const desc = rawDesc.length > availDesc ? `${rawDesc.slice(0, availDesc - 1).trimEnd()}…` : rawDesc;
+        lines.push(`${linkPart}${sep}${desc}${suffix}`);
+      } else {
+        const compactLine = `${linkPart} (${countNote})`;
+        lines.push(compactLine.length <= 150 ? compactLine : linkPart.slice(0, 150));
+      }
     }
   }
   return `${lines.slice(0, bodyMaxLines).join("\n")}\n`;
@@ -1789,5 +1802,758 @@ export function inspectMemoryBankStatus(store, { workspaceDir = "", cfg = null, 
     exists,
     topicCount,
     indexedSources
+  };
+}
+
+const AUDIT_RELATIVE_TIME_RE =
+  /(明天|后天|昨天|下周|上周|本周|本月|下月|下个月|近期|临时|暂定)|\b(tomorrow|yesterday|next\s+week|this\s+week|last\s+week|this\s+month|next\s+month|this\s+quarter|next\s+quarter|by\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|temporar(?:y|ily))\b/gi;
+const AUDIT_ISO_DATE_RE = /\b20\d{2}-\d{2}-\d{2}\b/;
+const AUDIT_DATED_MILESTONE_RE =
+  /(?:trigger=|conv=|branch=|head=|Modified \(\d+\)|Tasks:\s*\d+\/\d+|\bdone\b|walkthrough|milestone|one-off|一次性|里程碑|已完结|已完成|已修复|已合并|阶段\d|Stage\s*\d|Wave\s*\d)/i;
+const AUDIT_REPO_PREFIX_RE =
+  /^(?:src|lib|bin|scripts|tests|test|hooks|context|fast|skills|rules|sidecars|docs|packages|apps|cmd|internal|pkg|config|\.agents|\.github)\//i;
+const AUDIT_FILE_EXT_RE = /\.[a-z0-9]{1,8}$/i;
+const AUDIT_URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+const AUDIT_SIMILARITY_STOPWORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "this",
+  "that",
+  "have",
+  "will",
+  "into",
+  "check",
+  "fail",
+  "pass",
+  "source",
+  "context",
+  "root",
+  "cause",
+  "anchor",
+  "touched",
+  "files",
+  "modified",
+  "error",
+  "test",
+  "build",
+  "entry",
+  "topic",
+  "updated",
+  "trigger",
+  "auto",
+  "distilled",
+  "entries"
+]);
+
+function parseTopicEntriesForAudit(body, topicName, fallbackDate = "") {
+  const normalized = String(body || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  const entries = [];
+  let fence = null;
+  let current = null;
+
+  const finalize = (item, idx) => {
+    if (!item) return;
+    const rawBlock = item.lines.join("\n").trim();
+    if (!rawBlock) return;
+    const fpMatch = rawBlock.match(/<!--\s*entry:([0-9a-f]{12})\s*-->/);
+    const fp = fpMatch ? fpMatch[1] : sha256Hex(`${topicName}|${idx}|${item.heading}`).slice(0, 12);
+    const dateMatch = item.heading.match(/^(\d{4}-\d{2}-\d{2})\b/);
+    const createdDate = dateMatch ? dateMatch[1] : fallbackDate;
+    const headingTitle = item.heading.replace(/^\d{4}-\d{2}-\d{2}\s*[·\-—:|]\s*/, "").trim() || item.heading;
+    const bodyLines = item.lines
+      .slice(1)
+      .filter((l) => !/^\s*<!--\s*entry:[0-9a-f]{12}\s*-->\s*$/.test(l));
+    entries.push({
+      fp,
+      heading: item.heading,
+      headingTitle,
+      createdDate,
+      bodyLines,
+      rawBlock
+    });
+  };
+
+  for (const line of lines) {
+    if (!fence && line.startsWith("### ")) {
+      if (current) finalize(current, entries.length);
+      current = { heading: line.slice(4).trim(), lines: [line] };
+    } else if (current) {
+      if (!fence && /^#{1,2}\s/.test(line) && !line.startsWith("### ")) {
+        finalize(current, entries.length);
+        current = null;
+      } else {
+        current.lines.push(line);
+      }
+    }
+    fence = updateFenceState(line, fence);
+  }
+  if (current) finalize(current, entries.length);
+
+  if (entries.length === 0 && normalized.trim()) {
+    const bodyLines = lines.filter((l) => !/^\s*#\s/.test(l) && l.trim().length > 0);
+    if (bodyLines.length > 0) {
+      entries.push({
+        fp: sha256Hex(`${topicName}|body|${normalized.slice(0, 256)}`).slice(0, 12),
+        heading: topicName,
+        headingTitle: topicName,
+        createdDate: fallbackDate,
+        bodyLines,
+        rawBlock: normalized.trim()
+      });
+    }
+  }
+
+  return entries;
+}
+
+function extractInlineCodeSpansOutsideFences(lines) {
+  const spans = [];
+  let fence = null;
+  for (const line of lines) {
+    const nextFence = updateFenceState(line, fence);
+    if (nextFence !== fence) {
+      fence = nextFence;
+      continue;
+    }
+    if (fence) continue;
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] !== "`") {
+        i += 1;
+        continue;
+      }
+      let tickLen = 0;
+      while (i + tickLen < line.length && line[i + tickLen] === "`") tickLen += 1;
+      const delim = "`".repeat(tickLen);
+      const closeIdx = line.indexOf(delim, i + tickLen);
+      if (closeIdx === -1) break;
+      const inner = line.slice(i + tickLen, closeIdx).trim();
+      if (inner) spans.push(inner);
+      i = closeIdx + tickLen;
+    }
+  }
+  return spans;
+}
+
+function normalizeCandidateRepoPath(rawSpan, memoryRoot) {
+  let s = String(rawSpan || "").trim();
+  if (!s || s.length < 3 || s.length > 180) return "";
+  if (/\s/.test(s) || s.startsWith("-") || AUDIT_URL_SCHEME_RE.test(s)) return "";
+  if (/[*?<>|$(){};=&"']/.test(s)) return "";
+  s = s.replace(/#L\d+(?:-L?\d+)?$/i, "").replace(/:L?\d+(?:[-:]L?\d+)?$/i, "");
+  s = s.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!s.includes("/") || s.startsWith("/") || s.startsWith("~") || /^[a-zA-Z]:\//.test(s)) return "";
+  const segments = s.split("/").filter(Boolean);
+  if (segments.length < 2 || segments.some((seg) => seg === "." || seg === "..")) return "";
+
+  // Ignore links to topics inside the memory bank itself when they exist under memoryRoot
+  if (segments[0] === MEMORY_TOPICS_DIRNAME && memoryRoot) {
+    const memCand = path.resolve(memoryRoot, s);
+    if (ensureSafeChildInRoot(memoryRoot, memCand) && fs.existsSync(memCand)) {
+      return "";
+    }
+  }
+
+  const lastSeg = segments[segments.length - 1];
+  const looksLikeFilePath =
+    AUDIT_FILE_EXT_RE.test(lastSeg) || s.endsWith("/") || AUDIT_REPO_PREFIX_RE.test(s);
+  if (!looksLikeFilePath) return "";
+  return s;
+}
+
+function extractSimilarityTokens(entry) {
+  const text = `${entry.headingTitle || ""}\n${(entry.bodyLines || []).join("\n")}`
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/\b20\d{2}-\d{2}-\d{2}\b/g, " ")
+    .toLowerCase();
+  const tokens = new Set();
+
+  const words = text.match(/[a-z0-9_]{2,}/g) || [];
+  for (const w of words) {
+    if (AUDIT_SIMILARITY_STOPWORDS.has(w) || /^\d+$/.test(w)) continue;
+    tokens.add(w);
+  }
+
+  const cjkRuns = text.match(/[\u4e00-\u9fff]+/g) || [];
+  for (const run of cjkRuns) {
+    if (run.length === 1) {
+      tokens.add(run);
+    } else {
+      for (let i = 0; i < run.length - 1; i++) {
+        tokens.add(run.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
+function jaccardSimilarity(setA, setB) {
+  if (!setA || !setB || setA.size === 0 || setB.size === 0) return 0;
+  const [small, large] = setA.size <= setB.size ? [setA, setB] : [setB, setA];
+  let inter = 0;
+  for (const tok of small) {
+    if (large.has(tok)) inter += 1;
+  }
+  const union = setA.size + setB.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+/**
+ * Strictly read-only, 0-Token health audit for a workspace's Markdown memory bank.
+ * Detects quota pressure (>=75%), stale workspace paths, unanchored relative time terms,
+ * near-duplicate entries (Jaccard >= 0.55), and dated one-off milestones (>30d).
+ */
+export function auditMemoryBank({
+  workspaceDir = "",
+  cfg = null,
+  homeDir = os.homedir(),
+  memoryDir = null,
+  nowFn = Date.now,
+  staleDays = 30,
+  dupThreshold = 0.55
+} = {}) {
+  const effectiveCfg = cfg || getEffectiveConfig();
+  const root = resolveMemoryRoot(workspaceDir, effectiveCfg, {
+    homeDir,
+    ...(memoryDir ? { memoryDir } : {})
+  });
+  if (!root) {
+    return {
+      ok: false,
+      reason: "invalid_memory_root",
+      needsConsolidation: false,
+      index: null,
+      topics: [],
+      stalePaths: [],
+      relativeTimeHits: [],
+      duplicateCandidates: [],
+      datedCandidates: [],
+      summary: {
+        topicCount: 0,
+        overQuotaTopics: 0,
+        stalePathCount: 0,
+        relativeTimeCount: 0,
+        duplicatePairCount: 0,
+        datedCandidateCount: 0
+      },
+      recommendations: []
+    };
+  }
+
+  const maxIndexLines = Math.max(
+    20,
+    Math.min(500, Math.floor(Number(effectiveCfg?.memoryMaxIndexLines) || DEFAULT_MAX_INDEX_LINES))
+  );
+  const maxIndexBytes = DEFAULT_MAX_INDEX_BYTES;
+  const maxTopicBytes = Math.max(
+    4096,
+    Math.min(262144, Math.floor(Number(effectiveCfg?.memoryMaxTopicBytes) || DEFAULT_MAX_TOPIC_BYTES))
+  );
+  const safeStaleDays = Number.isFinite(Number(staleDays)) && Number(staleDays) >= 1 ? Math.floor(Number(staleDays)) : 30;
+  const safeDupThreshold =
+    Number.isFinite(Number(dupThreshold)) && Number(dupThreshold) > 0 && Number(dupThreshold) <= 1
+      ? Number(dupThreshold)
+      : 0.55;
+  const nowMs = nowFn();
+
+  const rootExists = fs.existsSync(root.memoryRoot) && !hasSymlinkAtPath(root.memoryRoot);
+  const indexInfo = {
+    exists: false,
+    rev: 0,
+    updatedAt: "",
+    lines: 0,
+    maxLines: maxIndexLines,
+    linePct: 0,
+    bytes: 0,
+    maxBytes: maxIndexBytes,
+    bytePct: 0,
+    needsConsolidation: false
+  };
+
+  if (
+    rootExists &&
+    ensureSafeChildInRoot(root.memoryRoot, root.indexPath) &&
+    !detectSensitiveFile(root.indexPath).sensitive
+  ) {
+    let idxStat = null;
+    try {
+      idxStat = fs.lstatSync(root.indexPath);
+    } catch {}
+    if (idxStat && !idxStat.isSymbolicLink() && idxStat.isFile() && idxStat.size <= MAX_SYNC_FILE_BYTES) {
+      const idxState = readMemoryFileState(root.indexPath);
+      if (idxState.exists && !idxState.invalid) {
+        const bodyTrimmed = idxState.body.endsWith("\n") ? idxState.body.slice(0, -1) : idxState.body;
+        const bodyLines = bodyTrimmed ? bodyTrimmed.split("\n").length : 0;
+        const lineCount = (idxState.hasHeader ? 1 : 0) + bodyLines;
+        indexInfo.exists = true;
+        indexInfo.rev = idxState.rev;
+        indexInfo.updatedAt = idxState.updatedAt || "";
+        indexInfo.lines = lineCount;
+        indexInfo.bytes = idxState.size;
+        indexInfo.linePct = Number(((lineCount / maxIndexLines) * 100).toFixed(1));
+        indexInfo.bytePct = Number(((idxState.size / maxIndexBytes) * 100).toFixed(1));
+        indexInfo.needsConsolidation =
+          lineCount / maxIndexLines >= DEFAULT_CONSOLIDATION_WARN_RATIO ||
+          idxState.size / maxIndexBytes >= DEFAULT_CONSOLIDATION_WARN_RATIO;
+      }
+    }
+  }
+
+  const topics = [];
+  const stalePaths = [];
+  const relativeTimeHits = [];
+  const duplicateCandidates = [];
+  const datedCandidates = [];
+
+  if (
+    rootExists &&
+    fs.existsSync(root.topicsDir) &&
+    !hasSymlinkAtPath(root.topicsDir) &&
+    ensureSafeChildInRoot(root.memoryRoot, root.topicsDir)
+  ) {
+    let dirEntries = [];
+    try {
+      dirEntries = fs.readdirSync(root.topicsDir, { withFileTypes: true });
+    } catch {
+      dirEntries = [];
+    }
+    dirEntries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+    let scannedTopics = 0;
+    for (const ent of dirEntries) {
+      if (!/\.md$/i.test(ent.name) || ent.name.startsWith(".")) continue;
+      if (scannedTopics >= MAX_SYNC_TOPIC_FILES) break;
+      const fullPath = path.join(root.topicsDir, ent.name);
+      if (!ensureSafeChildInRoot(root.memoryRoot, fullPath) || detectSensitiveFile(fullPath).sensitive) {
+        continue;
+      }
+      let topicStat = null;
+      try {
+        topicStat = fs.lstatSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (topicStat.isSymbolicLink() || !topicStat.isFile() || topicStat.size > MAX_SYNC_FILE_BYTES) {
+        continue;
+      }
+      const state = readMemoryFileState(fullPath);
+      if (!state.exists || state.invalid || state.size > MAX_SYNC_FILE_BYTES) continue;
+      scannedTopics += 1;
+
+      const topicName = ent.name.slice(0, -3);
+      const fallbackDate = state.updatedAt
+        ? state.updatedAt.slice(0, 10)
+        : state.mtimeMs
+          ? new Date(state.mtimeMs).toISOString().slice(0, 10)
+          : "";
+      const entries = parseTopicEntriesForAudit(state.body, topicName, fallbackDate);
+      const usagePct = Number(((state.size / maxTopicBytes) * 100).toFixed(1));
+      const overQuota = state.size / maxTopicBytes >= DEFAULT_CONSOLIDATION_WARN_RATIO;
+
+      topics.push({
+        topic: topicName,
+        relPath: `${MEMORY_TOPICS_DIRNAME}/${ent.name}`,
+        rev: state.rev,
+        updatedAt: state.updatedAt || "",
+        bytes: state.size,
+        maxBytes: maxTopicBytes,
+        usagePct,
+        entryCount: entries.length,
+        needsConsolidation: overQuota
+      });
+
+      const entryTokenSets = [];
+      for (const entry of entries) {
+        // 1. Stale repo-relative paths inside backticks
+        const seenStaleForEntry = new Set();
+        const spans = extractInlineCodeSpansOutsideFences([entry.headingTitle, ...entry.bodyLines]);
+        for (const span of spans) {
+          const normRel = normalizeCandidateRepoPath(span, root.memoryRoot);
+          if (!normRel || seenStaleForEntry.has(normRel)) continue;
+          const absCand = path.resolve(root.workspacePath, normRel);
+          if (!isPathInsideOrEqual(absCand, root.workspacePath)) continue;
+          if (!fs.existsSync(absCand)) {
+            seenStaleForEntry.add(normRel);
+            stalePaths.push({
+              topic: topicName,
+              entryFp: entry.fp,
+              heading: flattenLine(entry.heading, 96),
+              path: normRel
+            });
+          }
+        }
+
+        // 2. Unanchored relative time terms
+        const matchedTerms = new Set();
+        let firstHitLine = "";
+        let fence = null;
+        for (const line of [entry.headingTitle, ...entry.bodyLines]) {
+          const nextFence = updateFenceState(line, fence);
+          if (nextFence !== fence) {
+            fence = nextFence;
+            continue;
+          }
+          if (fence) continue;
+          if (AUDIT_ISO_DATE_RE.test(line)) continue;
+          AUDIT_RELATIVE_TIME_RE.lastIndex = 0;
+          let m;
+          while ((m = AUDIT_RELATIVE_TIME_RE.exec(line)) !== null) {
+            matchedTerms.add(m[0]);
+            if (!firstHitLine) firstHitLine = line;
+          }
+        }
+        if (matchedTerms.size > 0) {
+          relativeTimeHits.push({
+            topic: topicName,
+            entryFp: entry.fp,
+            createdDate: entry.createdDate || "",
+            matchedTerms: Array.from(matchedTerms),
+            excerpt: flattenLine(firstHitLine, 120)
+          });
+        }
+
+        // 3. Tokenize for near-duplicate detection
+        entryTokenSets.push({
+          entry,
+          tokens: extractSimilarityTokens(entry)
+        });
+
+        // 4. Dated one-off milestone candidates (>30d in sessions.md / decisions.md)
+        if ((topicName === "sessions" || topicName === "decisions") && /^\d{4}-\d{2}-\d{2}$/.test(entry.createdDate)) {
+          const createdMs = Date.parse(`${entry.createdDate}T00:00:00Z`);
+          if (Number.isFinite(createdMs)) {
+            const ageDays = Math.floor((nowMs - createdMs) / 86_400_000);
+            if (ageDays > safeStaleDays && (topicName === "sessions" || AUDIT_DATED_MILESTONE_RE.test(entry.rawBlock))) {
+              datedCandidates.push({
+                topic: topicName,
+                entryFp: entry.fp,
+                createdDate: entry.createdDate,
+                ageDays,
+                heading: flattenLine(entry.heading, 96)
+              });
+            }
+          }
+        }
+      }
+
+      // Pairwise Jaccard similarity inside the same topic across distinct fingerprints
+      for (let i = 0; i < entryTokenSets.length; i++) {
+        const a = entryTokenSets[i];
+        if (a.tokens.size < 3) continue;
+        for (let j = i + 1; j < entryTokenSets.length; j++) {
+          const b = entryTokenSets[j];
+          if (b.tokens.size < 3 || a.entry.fp === b.entry.fp) continue;
+          const sim = jaccardSimilarity(a.tokens, b.tokens);
+          if (sim >= safeDupThreshold) {
+            duplicateCandidates.push({
+              topic: topicName,
+              similarity: Number(sim.toFixed(3)),
+              entryA: { fp: a.entry.fp, heading: flattenLine(a.entry.heading, 88) },
+              entryB: { fp: b.entry.fp, heading: flattenLine(b.entry.heading, 88) }
+            });
+          }
+        }
+      }
+    }
+  }
+
+  duplicateCandidates.sort((a, b) => b.similarity - a.similarity);
+  const cappedDuplicates = duplicateCandidates.slice(0, 30);
+  const overQuotaTopics = topics.filter((t) => t.needsConsolidation).length;
+  const needsConsolidation = Boolean(
+    indexInfo.needsConsolidation ||
+      overQuotaTopics > 0 ||
+      stalePaths.length > 0 ||
+      relativeTimeHits.length > 0 ||
+      cappedDuplicates.length > 0 ||
+      datedCandidates.length > 0
+  );
+
+  const recommendations = [];
+  if (overQuotaTopics > 0 || indexInfo.needsConsolidation) {
+    recommendations.push("Quota pressure >=75%: consolidate bulky topics and keep MEMORY.md concise (<=200 lines / <=25 KB).");
+  }
+  if (stalePaths.length > 0) {
+    recommendations.push(`Remove or update ${stalePaths.length} stale path reference(s) pointing to missing workspace files.`);
+  }
+  if (relativeTimeHits.length > 0) {
+    recommendations.push(`Anchor ${relativeTimeHits.length} relative-time note(s) to explicit YYYY-MM-DD dates.`);
+  }
+  if (cappedDuplicates.length > 0) {
+    recommendations.push(`Merge ${cappedDuplicates.length} near-duplicate entry pair(s) into distilled durable lessons.`);
+  }
+  if (datedCandidates.length > 0) {
+    recommendations.push(`Retire or distill ${datedCandidates.length} dated milestone entry(ies) older than ${safeStaleDays} days.`);
+  }
+
+  return {
+    ok: true,
+    enabled: Boolean(effectiveCfg?.memoryBank),
+    memoryRoot: root.memoryRoot,
+    workspacePath: root.workspacePath,
+    workspaceSlug: root.workspaceSlug,
+    exists: rootExists,
+    needsConsolidation,
+    index: indexInfo,
+    topics,
+    stalePaths,
+    relativeTimeHits,
+    duplicateCandidates: cappedDuplicates,
+    datedCandidates,
+    summary: {
+      topicCount: topics.length,
+      overQuotaTopics,
+      stalePathCount: stalePaths.length,
+      relativeTimeCount: relativeTimeHits.length,
+      duplicatePairCount: cappedDuplicates.length,
+      datedCandidateCount: datedCandidates.length
+    },
+    recommendations
+  };
+}
+
+/**
+ * Concurrency-safe writeback primitive for consolidated topic Markdown.
+ * Enforces topic slug & symlink validation, mandatory secret redaction, topic byte budget,
+ * revision CAS via `updateMemoryFileWithCas`, safe topic retirement under `withMemoryLock`,
+ * `MEMORY.md` index rebuild, and optional incremental FTS5 sync.
+ */
+export function applyConsolidatedMemory({
+  workspaceDir = "",
+  topic = "",
+  content = "",
+  expectedRev = null,
+  retireTopics = [],
+  store = null,
+  cfg = null,
+  homeDir = os.homedir(),
+  memoryDir = null,
+  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
+  nowFn = Date.now
+} = {}) {
+  const effectiveCfg = cfg || getEffectiveConfig();
+  const root = resolveMemoryRoot(workspaceDir, effectiveCfg, {
+    homeDir,
+    ...(memoryDir ? { memoryDir } : {})
+  });
+  if (!root) {
+    return { ok: false, reason: "invalid_memory_root" };
+  }
+
+  const rawTopic = typeof topic === "string" ? topic.trim() : "";
+  if (!rawTopic || !VALID_TOPIC_SLUG_RE.test(rawTopic)) {
+    return { ok: false, reason: "invalid_topic_slug", topic: rawTopic };
+  }
+
+  if (typeof content !== "string") {
+    return { ok: false, reason: "invalid_content" };
+  }
+  const strippedBody = parseMemoryFileHeader(content).body.trim();
+  if (!strippedBody) {
+    return { ok: false, reason: "empty_content" };
+  }
+
+  let normalizedExpectedRev = null;
+  if (expectedRev !== null && expectedRev !== undefined && expectedRev !== "") {
+    const parsedRev = Number(expectedRev);
+    if (!Number.isInteger(parsedRev) || parsedRev < 0) {
+      return { ok: false, reason: "invalid_expected_rev", expectedRev };
+    }
+    normalizedExpectedRev = parsedRev;
+  }
+
+  const cleanRetireList = [];
+  if (Array.isArray(retireTopics)) {
+    const seenRetire = new Set();
+    for (const rawRetire of retireTopics) {
+      const slug = typeof rawRetire === "string" ? rawRetire.trim() : "";
+      if (!slug) continue;
+      if (!VALID_TOPIC_SLUG_RE.test(slug)) {
+        return { ok: false, reason: "invalid_retire_topic", retireTopic: slug };
+      }
+      if (slug === rawTopic || seenRetire.has(slug)) continue;
+      seenRetire.add(slug);
+      cleanRetireList.push(slug);
+    }
+  }
+
+  const maxTopicBytes = Math.max(
+    4096,
+    Math.min(262144, Math.floor(Number(effectiveCfg?.memoryMaxTopicBytes) || DEFAULT_MAX_TOPIC_BYTES))
+  );
+  const bodyBudget = Math.max(1024, maxTopicBytes - HEADER_OVERHEAD_BYTES);
+  const redacted = redactSecrets(strippedBody, { force: true });
+  const bodyBytes = Buffer.byteLength(redacted.text, "utf8");
+  if (bodyBytes > bodyBudget) {
+    return {
+      ok: false,
+      reason: "topic_exceeds_budget",
+      bytes: bodyBytes,
+      maxBytes: bodyBudget
+    };
+  }
+
+  if (
+    hasSymlinkAtPath(root.memoryRoot) ||
+    hasSymlinkAtPath(root.topicsDir) ||
+    !ensureSafeChildInRoot(root.memoryRoot, root.topicsDir)
+  ) {
+    return { ok: false, reason: "unsafe_path" };
+  }
+
+  const topicPath = path.join(root.topicsDir, `${rawTopic}.md`);
+  if (!ensureSafeChildInRoot(root.memoryRoot, topicPath) || detectSensitiveFile(topicPath).sensitive) {
+    return { ok: false, reason: "unsafe_path" };
+  }
+
+  // Pre-check CAS revision before creating directories so failed CAS calls leave zero disk side effects.
+  if (normalizedExpectedRev !== null) {
+    const preState = readMemoryFileState(topicPath);
+    if (preState.invalid) {
+      return { ok: false, reason: "invalid_target_file", topic: rawTopic, memoryRoot: root.memoryRoot };
+    }
+    if (preState.rev !== normalizedExpectedRev) {
+      return {
+        ok: false,
+        conflict: true,
+        reason: "cas_revision_mismatch",
+        expectedRev: normalizedExpectedRev,
+        actualRev: preState.rev,
+        topic: rawTopic,
+        memoryRoot: root.memoryRoot
+      };
+    }
+  }
+
+  try {
+    fs.mkdirSync(root.topicsDir, { recursive: true });
+  } catch {
+    return { ok: false, reason: "mkdir_failed" };
+  }
+
+  // Note: updateMemoryFileWithCas acquires withMemoryLock internally; never nest inside an outer lock.
+  const writeRes = updateMemoryFileWithCas(
+    topicPath,
+    () => ({ changed: true, body: redacted.text }),
+    {
+      memoryRoot: root.memoryRoot,
+      workspaceSlug: root.workspaceSlug,
+      expectedRev: normalizedExpectedRev,
+      lockTimeoutMs,
+      nowFn
+    }
+  );
+  if (!writeRes.ok) {
+    return {
+      ...writeRes,
+      topic: rawTopic,
+      memoryRoot: root.memoryRoot
+    };
+  }
+
+  const retiredTopics = [];
+  if (cleanRetireList.length > 0) {
+    const retireLockRes = withMemoryLock(
+      root.memoryRoot,
+      () => {
+        for (const slug of cleanRetireList) {
+          const retirePath = path.join(root.topicsDir, `${slug}.md`);
+          if (!ensureSafeChildInRoot(root.topicsDir, retirePath) || detectSensitiveFile(retirePath).sensitive) {
+            continue;
+          }
+          try {
+            const st = fs.lstatSync(retirePath);
+            if (st.isSymbolicLink() || !st.isFile()) continue;
+            if (unlinkWithWinRetrySync(retirePath)) {
+              retiredTopics.push(slug);
+            }
+          } catch {}
+        }
+        return { ok: true };
+      },
+      { timeoutMs: lockTimeoutMs, nowFn }
+    );
+    if (!retireLockRes.ok) {
+      return {
+        ok: false,
+        reason: retireLockRes.reason || "lock_timeout",
+        topic: rawTopic,
+        rev: writeRes.rev,
+        retiredTopics,
+        memoryRoot: root.memoryRoot
+      };
+    }
+  }
+
+  const maxIndexLines = Math.max(
+    20,
+    Math.min(500, Math.floor(Number(effectiveCfg?.memoryMaxIndexLines) || DEFAULT_MAX_INDEX_LINES))
+  );
+  const indexRes = updateMemoryFileWithCas(
+    root.indexPath,
+    (currentBody) => {
+      const nextBody = buildMemoryIndexBody(root.topicsDir, {
+        workspaceSlug: root.workspaceSlug,
+        maxIndexLines
+      });
+      if (currentBody.trim() === nextBody.trim()) {
+        return { changed: false, body: currentBody };
+      }
+      return { changed: true, body: nextBody };
+    },
+    {
+      memoryRoot: root.memoryRoot,
+      workspaceSlug: root.workspaceSlug,
+      lockTimeoutMs,
+      nowFn
+    }
+  );
+  if (!indexRes.ok) {
+    return {
+      ok: false,
+      reason: indexRes.reason || "index_write_failed",
+      topic: rawTopic,
+      rev: writeRes.rev,
+      retiredTopics,
+      memoryRoot: root.memoryRoot
+    };
+  }
+
+  let ftsSync = null;
+  if (store) {
+    const syncCfg = {
+      ...effectiveCfg,
+      memoryBank: true,
+      ...(memoryDir ? { memoryDir } : {})
+    };
+    try {
+      ftsSync = syncMemoryBankToFts(store, { workspaceDir, cfg: syncCfg, homeDir });
+    } catch (err) {
+      ftsSync = {
+        ok: false,
+        skipped: false,
+        reason: "fts_sync_error",
+        error: err instanceof Error ? err.message : String(err)
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    topic: rawTopic,
+    filePath: writeRes.filePath,
+    rev: writeRes.rev,
+    updatedAt: writeRes.updatedAt,
+    bytes: writeRes.bytes,
+    redactedCount: Math.max(redacted.redactedCount || 0, writeRes.redactedCount || 0),
+    retiredTopics,
+    indexRev: indexRes.rev,
+    indexChanged: Boolean(indexRes.changed),
+    ftsSync,
+    memoryRoot: root.memoryRoot
   };
 }

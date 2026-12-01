@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.11.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.12.0/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.11.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.12.0/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 Send this to Antigravity:
 
 ```text
-Clone tag v1.11.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.12.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.11.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.12.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -165,6 +165,10 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.12.0
+- **Memory Bank health audit & concurrency-safe consolidation (`agy-dart memory status|audit|apply`)**: Added read-only 0-Token `auditMemoryBank` and CAS-protected `applyConsolidatedMemory` to `context/lib/memory-bank.js`, paired with `scripts/memory-consolidate.mjs` (`npm run memory:audit`) and on-demand `skills/agy-dart/references/memory-consolidate-playbook.md` (zero Turn-0 token overhead, zero new MCP tools). Detects >=75% quota pressure (`MEMORY.md` 200 lines / 25 KB & per-topic 32 KB), stale backtick-wrapped workspace paths, unanchored relative time terms, same-topic near-duplicate pairs (Jaccard >= 0.55), and >30d dated milestones without modifying disk; writes consolidated topics exclusively through `updateMemoryFileWithCas`, forced `redactSecrets(..., { force: true })`, pre-checked CAS revision (zero directory side effects on conflict), safe topic retirement under `withMemoryLock`, `<=150`-char `MEMORY.md` index rebuilds, and fail-safe SQLite FTS5 sync.
+- **Cross-session friction retrospective engine (`agy-dart audit retro` / `npm run retro:audit`)**: Added two-stage offline CLI `scripts/retro-audit.mjs` (zero external dependencies, <=3s wall-clock budget, <=6 KB UTF-8 hard-fact summary + 4-section Stage B synthesis prompt skeleton for `AGENTS.md` / `/learn`). Strictly read-only across recent Antigravity App/IDE/CLI transcripts, workspace `topics/pitfalls.md`, and optional `safety-audit-state.json`; extracts `overview`, `working_well`, `hot_files` (excluding read-guard nudges), strictly `USER_INPUT`-isolated redacted `user_corrections` (filtering assistant/system/subagent spoofing and hook-name false positives), normalized deduplicated `recurring_errors` (filtering read dumps and passing test lines), strict child-repo `--workspace` isolation, and optional single-file zero-external-link `--html` report cards (with symlink/sensitive-path write guards and `'Source Han Sans CN', sans-serif`).
 
 ### v1.11.0
 - **Zero-LLM cross-window Markdown Memory Bank (default OFF, 0 Turn-0 overhead)**: Added `context/lib/memory-bank.js` to distill structured ledgers (`session_checkpoints`, test/build verification pass/fail root causes, brain `implementation_plan.md` / `task.md` / `walkthrough.md`, and stall diagnostics) into plain-text `MEMORY.md` + `topics/<topic>.md` across `Stop`, `POST /api/handoff`, and Watchdog archive nodes—with mandatory secret redaction (`redactSecrets(..., { force: true })`), configurable shared `memoryDir` (for Claude Code / Codex / DSH interoperability), full ancestor symlink confinement, reclaim-guarded exclusive `.memory.lock` + Windows NTFS retry + `rev:N` SHA-256 CAS for `/swarm` concurrency safety, fence-aware Markdown preservation, subagent isolation, and incremental SQLite FTS5 indexing (`kind = 'memory'`) searchable on demand via existing `ctx_search` (including `sourceId: "mem:..."` drill-down and zero Turn-0 prefix-budget or stats inflation).

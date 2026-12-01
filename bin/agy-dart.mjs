@@ -33,6 +33,11 @@ try {
     process.exitCode=r.status??1;
   }
   else if(["install","uninstall","doctor","status","mode","tool-loading"].includes(cmd)) await runTargets(src,[cmd,...args]);
+  else if(cmd==="memory") {
+    const r=spawnSync(process.execPath,[path.join(src,"scripts/memory-consolidate.mjs"),...args],{stdio:"inherit",windowsHide:true});
+    if(r.error) throw r.error;
+    process.exitCode=r.status??1;
+  }
   else if(["compare","session","cache","audit"].includes(cmd)) {
     let script="fast/benchmark.mjs", pass=[cmd,...args];
     if(cmd==="audit" && args[0]!=="session"){
@@ -45,6 +50,9 @@ try {
       } else if(args[0]==="quota"){
         script="scripts/quota-audit.mjs";
         pass=args.slice(1);
+      } else if(args[0]==="retro"){
+        script="scripts/retro-audit.mjs";
+        pass=args.slice(1);
       } else {
         script=args[0]==="prefix"?"scripts/prefix-budget.mjs":"scripts/cache-audit.mjs";
         pass=["prefix","cache"].includes(args[0])?args.slice(1):args;
@@ -53,6 +61,6 @@ try {
     const r=spawnSync(process.execPath,[path.join(src,script),...pass],{stdio:"inherit",windowsHide:true});
     if(r.error) throw r.error;
     process.exitCode=r.status??1;
-  } else if(!cmd || cmd==="--help" || cmd==="-h") console.log("agy-dart install|uninstall|doctor|status|mode|tool-loading|dashboard|outline|compare|session|cache|audit");
+  } else if(!cmd || cmd==="--help" || cmd==="-h") console.log("agy-dart install|uninstall|doctor|status|mode|tool-loading|dashboard|outline|compare|session|cache|audit|memory");
   else throw Error("Unknown command: "+cmd);
 } catch(error) {console.error(error.message);process.exitCode=1;}
