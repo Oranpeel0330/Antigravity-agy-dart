@@ -141,6 +141,13 @@
     let kvTtlState = null;
     let kvTtlTimer = null;
     let pollTimer = null;
+    let hostSwitchWatchTimer = null;
+    let containerRevealObserver = null;
+    let lastContainerWasHidden = false;
+    let hostSwitchListenersBound = false;
+    let lastDoctorFetchMs = 0;
+    const DOCTOR_AUTO_POLL_INTERVAL_MS = 15000;
+    const HOST_SWITCH_WATCH_MS = 200;
     let handoffDrawerOpen = false;
     let lastHandoffMarkdown = '';
     let handoffCopyResetTimer = null;
@@ -153,6 +160,7 @@
     let rescueCopySeq = 0;
     let lastObservedWatchdogIncidentKey = '';
     let refreshSeq = 0;
+    let watchdogRenderSeq = 0;
     let watchdogActionSeq = 0;
     let inFlightWatchdogActionCount = 0;
     let latestStartedWatchdogActionSeq = 0;
@@ -184,9 +192,20 @@
       reloadPending: false
     };
 
+    let bridgedHostConvId = '';
+    let lastObservedLocationSearch = typeof window !== 'undefined' ? String(window.location?.search || '') : '';
+
     function getNativeHostConversationId() {
+      const curSearch = typeof window !== 'undefined' ? String(window.location?.search || '') : '';
+      if (curSearch !== lastObservedLocationSearch) {
+        lastObservedLocationSearch = curSearch;
+        bridgedHostConvId = '';
+      }
+      if (bridgedHostConvId) {
+        return bridgedHostConvId;
+      }
       try {
-        const params = new URLSearchParams(window.location?.search || '');
+        const params = new URLSearchParams(curSearch);
         const raw = params.get('conversationId') || window.sidecar?.conversationId || '';
         return typeof raw === 'string' ? raw.trim() : '';
       } catch {
@@ -406,7 +425,7 @@
 
     function reconcileActiveConversationWithWorkspace(
       wsList,
-      { triggerRefresh = false, wd = cachedWatchdog, workspaceChanged = false } = {}
+      { triggerRefresh = false, wd = cachedWatchdog, workspaceChanged = false, fromFreshWatchdog = false } = {}
     ) {
       if (!Array.isArray(wsList) || wsList.length === 0 || !wd || typeof wd !== 'object') {
         return false;
@@ -466,7 +485,9 @@
       }
 
       const changed = selectedConvOverride !== prevOverride || workspaceMismatchNativeId !== prevMismatch;
-      if (changed || (Array.isArray(wd.sessions) && wd.sessions.length > 0)) {
+      if (fromFreshWatchdog) {
+        pendingWorkspaceReconcile = false;
+      } else if (changed && !workspaceChanged && Array.isArray(wd.sessions) && wd.sessions.length > 0) {
         pendingWorkspaceReconcile = false;
       }
       if (!changed) return false;
@@ -485,7 +506,7 @@
       updateWatchdogIncidentButtons();
       renderSessionSwitcher(wd);
       if (triggerRefresh) {
-        refreshData(false, { queueIfInFlight: true });
+        refreshData(false, { queueIfInFlight: true, forceRestart: true });
       }
       return true;
     }
@@ -534,7 +555,7 @@
       resetPanelGuidanceState();
       updateWatchdogIncidentButtons();
       renderSessionSwitcher(wd);
-      queueMicrotask(() => refreshData(false, { queueIfInFlight: true }));
+      scheduleMicrotaskSafe(() => refreshData(false, { queueIfInFlight: true }));
       return true;
     }
 
@@ -561,11 +582,16 @@
                 const runReconcile = () => {
                   if (myWsSeq !== wsChangeSeq) return;
                   const livePaths = Array.isArray(cachedHostWorkspacePaths) ? cachedHostWorkspacePaths : [];
+                  let reconciled = false;
                   if (livePaths.length > 0 && (workspaceChanged || pendingWorkspaceReconcile || !selectedConvOverride)) {
-                    reconcileActiveConversationWithWorkspace(livePaths, {
+                    reconciled = reconcileActiveConversationWithWorkspace(livePaths, {
                       triggerRefresh: true,
-                      workspaceChanged
+                      workspaceChanged,
+                      fromFreshWatchdog: false
                     });
+                  }
+                  if (workspaceChanged && !reconciled) {
+                    refreshData(false, { queueIfInFlight: true, forceRestart: true });
                   }
                 };
                 if (cachedWatchdog && cachedWatchdog.pendingJump) {
@@ -1831,42 +1857,113 @@
 
     let autoRefreshInFlight = false;
     let autoRefreshPromise = null;
+    let autoRefreshTargetKey = '';
+    let activeRefreshTargetKey = '';
+    let activeAutoRefreshAbortController = null;
     let pendingFollowUpAutoRefresh = false;
+    let lastWakeupStartedMs = 0;
+    let lastWakeupTargetKey = '';
 
-    function refreshData(manual = false, { queueIfInFlight = false } = {}) {
-      if (!manual && autoRefreshInFlight && autoRefreshPromise) {
+    function getCurrentRefreshTargetKey() {
+      const convId = getActiveConversationId();
+      const confirmed = isCurrentConversationConfirmed() ? '1' : '0';
+      return `${currentScope}|${convId}|${confirmed}|${hostSwitchEpoch}`;
+    }
+
+    function abortInFlightAutoRefresh() {
+      if (activeAutoRefreshAbortController) {
+        try { activeAutoRefreshAbortController.abort(); } catch {}
+        activeAutoRefreshAbortController = null;
+      }
+      activeRefreshTargetKey = '';
+    }
+
+    function scheduleMicrotaskSafe(fn) {
+      if (typeof queueMicrotask === 'function') {
+        queueMicrotask(fn);
+      } else {
+        Promise.resolve().then(fn);
+      }
+    }
+
+    function refreshData(manual = false, { queueIfInFlight = false, forceRestart = false, includeDoctor = false } = {}) {
+      const nextTargetKey = getCurrentRefreshTargetKey();
+      const hasAnyInFlight = Boolean(autoRefreshInFlight || activeAutoRefreshAbortController);
+      const currentInFlightTarget = activeRefreshTargetKey || autoRefreshTargetKey;
+      const targetChanged = Boolean(
+        hasAnyInFlight &&
+        currentInFlightTarget &&
+        currentInFlightTarget !== nextTargetKey
+      );
+      const shouldPreempt = Boolean(hasAnyInFlight && (manual || forceRestart || targetChanged));
+      if (shouldPreempt) {
+        abortInFlightAutoRefresh();
+        if (autoRefreshInFlight) {
+          autoRefreshInFlight = false;
+          autoRefreshPromise = null;
+          autoRefreshTargetKey = '';
+          pendingFollowUpAutoRefresh = false;
+        }
+      } else if (!manual && autoRefreshInFlight && autoRefreshPromise) {
         if (queueIfInFlight) {
           pendingFollowUpAutoRefresh = true;
         }
         return autoRefreshPromise;
       }
-      if (!manual) autoRefreshInFlight = true;
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      activeRefreshTargetKey = nextTargetKey;
+      if (!manual) {
+        autoRefreshInFlight = true;
+        autoRefreshTargetKey = nextTargetKey;
+      }
+      if (controller) {
+        activeAutoRefreshAbortController = controller;
+      }
       let followUpAutoRefresh = false;
-      const run = executeRefreshData(manual, () => {
-        followUpAutoRefresh = true;
-      }).finally(() => {
-        if (!manual) {
+      const run = executeRefreshData(
+        manual,
+        () => {
+          followUpAutoRefresh = true;
+        },
+        controller ? controller.signal : null,
+        { includeDoctor }
+      ).finally(() => {
+        if (!manual && autoRefreshPromise === run) {
           autoRefreshInFlight = false;
-          if (autoRefreshPromise === run) autoRefreshPromise = null;
+          autoRefreshPromise = null;
+          autoRefreshTargetKey = '';
+        }
+        if (controller && activeAutoRefreshAbortController === controller) {
+          activeAutoRefreshAbortController = null;
+          activeRefreshTargetKey = '';
+        } else if (!controller && activeRefreshTargetKey === nextTargetKey && !autoRefreshInFlight) {
+          activeRefreshTargetKey = '';
         }
         if (followUpAutoRefresh || pendingFollowUpAutoRefresh) {
           pendingFollowUpAutoRefresh = false;
-          queueMicrotask(() => refreshData(false));
+          scheduleMicrotaskSafe(() => refreshData(false));
         }
       });
       if (!manual) autoRefreshPromise = run;
       return run;
     }
 
-    async function executeRefreshData(manual = false, scheduleFollowUpAutoRefresh = null) {
+    async function executeRefreshData(manual = false, scheduleFollowUpAutoRefresh = null, abortSignal = null, { includeDoctor = false } = {}) {
       const reqSeq = ++refreshSeq;
+      const reqWdRenderSeq = watchdogRenderSeq;
       const reqScope = currentScope;
       let reqNativeId = getNativeHostConversationId();
       let reqConfirmedConv = getConfirmedConversationId();
       let reqHostEpoch = hostSwitchEpoch;
       const isStale = () => {
+        if (abortSignal && abortSignal.aborted) {
+          return true;
+        }
         if (getNativeHostConversationId() !== reqNativeId) {
           syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
+          if (typeof scheduleFollowUpAutoRefresh === 'function') {
+            scheduleFollowUpAutoRefresh();
+          }
           return true;
         }
         return (
@@ -1891,180 +1988,230 @@
           ? JSON.stringify({ scope: reqScope, conversationId: convId, conversationConfirmed: confirmedConv, fromSidecarHost: true })
           : scopeBody;
 
-        const [statsRes, docRes, kvRes, wdRes, resumeRes] = await Promise.all([
-          apiFetch('/api/stats', { method: 'POST', body: kaScopeBody }),
-          apiFetch('/api/doctor', { method: 'POST', body: '{}' }).catch(() => null),
-          apiFetch('/api/cache-diag', { method: 'POST', body: kaScopeBody }).catch(() => null),
-          apiFetch('/api/watchdog', { method: 'POST', body: kaScopeBody }).catch(() => null),
-          apiFetch('/api/resume', { method: 'POST', body: kaScopeBody }).catch(() => null)
-        ]);
-        if (!statsRes.ok) throw new Error(`Stats HTTP ${statsRes.status}`);
-        const s = await statsRes.json();
-        if (isStale()) return;
-        cachedStats = s;
-        renderStarMilestoneBanner(s.starPrompt);
-        if (s.autoUpdateInstall && typeof s.autoUpdateInstall === 'object') {
-          versionCheckState.autoUpdateInstall = s.autoUpdateInstall;
-          updateAutoUpdateInstallBtn();
-        }
-        if (s.autoUpdateNotice && s.autoUpdateNotice.version) {
-          if (versionCheckState.dismissedAutoNoticeVersion !== s.autoUpdateNotice.version) {
-            versionCheckState.autoUpdatedNotice = s.autoUpdateNotice;
-            renderVersionUpdateUi();
-          }
-        } else if (versionCheckState.autoUpdatedNotice) {
-          versionCheckState.autoUpdatedNotice = null;
-          renderVersionUpdateUi();
-        }
+        const makePostOpts = (body) =>
+          abortSignal ? { method: 'POST', body, signal: abortSignal } : { method: 'POST', body };
 
-        updateCutoffDropdown(s);
-        updateExemptionsList(s);
-        if (s.isPaused !== undefined) {
-          updateActiveBadge(s.isPaused);
-        }
-        updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), s.cliFilterEnabled !== false);
-        updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), s.readDedupEnabled !== false);
-        renderCoreSettingsOverrides(s);
-        if (s.storageHealth) {
-          renderStorageHealth(s.storageHealth);
-        }
-        if (s.breakdown) {
-          const cdEl = document.getElementById('cli-dedup-counts');
-          if (cdEl) cdEl.innerText = `${Number(s.breakdown.cliFilters) || 0} / ${Number(s.breakdown.dedups) || 0}`;
-        }
-        renderGhostEfficiency(s.ghost);
-        if (s.version) {
-          const verEl = document.getElementById('dashboard-version');
-          if (verEl) verEl.innerText = s.version.startsWith('v') ? s.version : `v${s.version}`;
-        }
+        const shouldFetchDoctor =
+          manual ||
+          includeDoctor ||
+          !cachedDoctor ||
+          Date.now() - lastDoctorFetchMs >= DOCTOR_AUTO_POLL_INTERVAL_MS;
 
-        if (s.sandboxCapBytes) {
-          document.getElementById('sandbox-cap').innerText = t('capFormat', { size: formatBytes(s.sandboxCapBytes) });
-        }
+        let wdAppliedInRefresh = false;
+        let kvAppliedInRefresh = false;
+        let statsFailed = false;
 
-        const totalRaw = Number(s.totalRawBytes || 0);
-        const totalRet = Number(s.totalReturnedBytes || 0);
-        const keptOut = Number(s.keptOutBytes !== undefined ? s.keptOutBytes : Math.max(0, totalRaw - totalRet));
-        const rawRate = totalRaw > 0 ? ((keptOut / totalRaw) * 100) : Number(s.savingsPercent || 0);
-        const rateStr = rawRate.toFixed(1) + "%";
-        const tokensPreserved = Number(s.tokensKeptOut !== undefined ? s.tokensKeptOut : Math.round(keptOut / 4));
-        const chunks = Number(s.chunksCount || 0);
-        const sources = Number(s.sourcesCount || 0);
-
-        document.getElementById('reduction-rate').innerText = rateStr;
-        document.getElementById('tokens-preserved').innerText = "~" + tokensPreserved.toLocaleString();
-        document.getElementById('kept-out-kb').innerText = formatBytes(keptOut);
-        document.getElementById('total-raw').innerText = formatBytes(totalRaw);
-        document.getElementById('total-returned').innerText = formatBytes(totalRet);
-        document.getElementById('chunks-count').innerText = chunks;
-        document.getElementById('sources-count').innerText = sources === 1 ? t('inSourcesOne') : t('inSourcesMany', { n: sources });
-
-        const badgeEl = document.getElementById('comparison-badge');
-        const savedFillEl = document.getElementById('bar-saved-fill');
-        const usedFillEl = document.getElementById('bar-used-fill');
-
-        if (totalRaw > 0) {
-          const savedPct = Math.max(0, Math.min(100, rawRate));
-          const usedPct = Math.max(0, 100 - savedPct);
-
-          if (badgeEl) badgeEl.innerText = t('pctSaved', { rate: rateStr });
-          if (savedFillEl) savedFillEl.style.width = `${savedPct}%`;
-          if (usedFillEl) usedFillEl.style.width = `${usedPct}%`;
-        } else {
-          const savedPct = Math.max(0, Math.min(100, rawRate));
-          if (badgeEl) badgeEl.innerText = t('pctSaved', { rate: rawRate > 0 ? rateStr : '0.0%' });
-          if (savedFillEl) savedFillEl.style.width = `${savedPct}%`;
-          if (usedFillEl) usedFillEl.style.width = '0%';
-        }
-        renderSynthesizedContextSummary();
-
-        try {
-          if (docRes && docRes.ok) {
-            const d = await docRes.json();
+        const statsP = (async () => {
+          try {
+            const statsRes = await apiFetch('/api/stats', makePostOpts(kaScopeBody));
+            if (!statsRes.ok) throw new Error(`Stats HTTP ${statsRes.status}`);
+            const s = await statsRes.json();
             if (isStale()) return;
-            cachedDoctor = d;
-            if (d.status) {
-              document.getElementById('doctor-status').innerText = d.status === 'HEALTHY' ? t('statusHealthy') : d.status;
+            cachedStats = s;
+            renderStarMilestoneBanner(s.starPrompt);
+            if (s.autoUpdateInstall && typeof s.autoUpdateInstall === 'object') {
+              versionCheckState.autoUpdateInstall = s.autoUpdateInstall;
+              updateAutoUpdateInstallBtn();
             }
-            const dbSizeEl = document.getElementById('db-size-label');
-            if (dbSizeEl && d.dbSizeBytes !== undefined) {
-              const totalDb = Number(d.dbSizeBytes || 0) + Number(d.walSizeBytes || 0);
-              dbSizeEl.innerText = `SQLite (${formatBytes(totalDb)})`;
-            }
-            if (d.storageHealth || d.reclaimableBytes !== undefined) {
-              renderStorageHealth(d.storageHealth || d);
-            }
-          }
-        } catch {}
-
-        try {
-          if (kvRes && kvRes.ok) {
-            const kv = await kvRes.json();
-            if (isStale()) return;
-            cachedKv = kv;
-            const preferredFallbackConvId =
-              typeof kv.ttlKeepalive?.conversationId === 'string' &&
-              kv.ttlKeepalive.conversationId &&
-              kv.ttlKeepalive.conversationId !== '__unbound__'
-                ? kv.ttlKeepalive.conversationId
-                : !kv.ttlKeepalive?.isSubagent && typeof kv.resolvedConversationId === 'string'
-                  ? kv.resolvedConversationId
-                  : '';
-            if (
-              !window.sidecar &&
-              !convId &&
-              preferredFallbackConvId &&
-              preferredFallbackConvId !== 'default' &&
-              inferredFallbackConvId !== preferredFallbackConvId
-            ) {
-              inferredFallbackConvId = preferredFallbackConvId;
-              renderSessionSwitcher(cachedWatchdog);
-              if (typeof scheduleFollowUpAutoRefresh === 'function') {
-                scheduleFollowUpAutoRefresh();
-              } else {
-                queueMicrotask(() => refreshData(false));
+            if (s.autoUpdateNotice && s.autoUpdateNotice.version) {
+              if (versionCheckState.dismissedAutoNoticeVersion !== s.autoUpdateNotice.version) {
+                versionCheckState.autoUpdatedNotice = s.autoUpdateNotice;
+                renderVersionUpdateUi();
               }
+            } else if (versionCheckState.autoUpdatedNotice) {
+              versionCheckState.autoUpdatedNotice = null;
+              renderVersionUpdateUi();
             }
-            renderKvCacheCard(kv);
-          }
-        } catch {}
 
-        try {
-          if (wdRes && wdRes.ok) {
-            const wd = await wdRes.json();
+            updateCutoffDropdown(s);
+            updateExemptionsList(s);
+            if (s.isPaused !== undefined) {
+              updateActiveBadge(s.isPaused);
+            }
+            updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), s.cliFilterEnabled !== false);
+            updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), s.readDedupEnabled !== false);
+            renderCoreSettingsOverrides(s);
+            if (s.storageHealth) {
+              renderStorageHealth(s.storageHealth);
+            }
+            if (s.breakdown) {
+              const cdEl = document.getElementById('cli-dedup-counts');
+              if (cdEl) cdEl.innerText = `${Number(s.breakdown.cliFilters) || 0} / ${Number(s.breakdown.dedups) || 0}`;
+            }
+            renderGhostEfficiency(s.ghost);
+            if (s.version) {
+              const verEl = document.getElementById('dashboard-version');
+              if (verEl) verEl.innerText = s.version.startsWith('v') ? s.version : `v${s.version}`;
+            }
+
+            if (s.sandboxCapBytes) {
+              document.getElementById('sandbox-cap').innerText = t('capFormat', { size: formatBytes(s.sandboxCapBytes) });
+            }
+
+            const totalRaw = Number(s.totalRawBytes || 0);
+            const totalRet = Number(s.totalReturnedBytes || 0);
+            const keptOut = Number(s.keptOutBytes !== undefined ? s.keptOutBytes : Math.max(0, totalRaw - totalRet));
+            const rawRate = totalRaw > 0 ? ((keptOut / totalRaw) * 100) : Number(s.savingsPercent || 0);
+            const rateStr = rawRate.toFixed(1) + "%";
+            const tokensPreserved = Number(s.tokensKeptOut !== undefined ? s.tokensKeptOut : Math.round(keptOut / 4));
+            const chunks = Number(s.chunksCount || 0);
+            const sources = Number(s.sourcesCount || 0);
+
+            document.getElementById('reduction-rate').innerText = rateStr;
+            document.getElementById('tokens-preserved').innerText = "~" + tokensPreserved.toLocaleString();
+            document.getElementById('kept-out-kb').innerText = formatBytes(keptOut);
+            document.getElementById('total-raw').innerText = formatBytes(totalRaw);
+            document.getElementById('total-returned').innerText = formatBytes(totalRet);
+            document.getElementById('chunks-count').innerText = chunks;
+            document.getElementById('sources-count').innerText = sources === 1 ? t('inSourcesOne') : t('inSourcesMany', { n: sources });
+
+            const badgeEl = document.getElementById('comparison-badge');
+            const savedFillEl = document.getElementById('bar-saved-fill');
+            const usedFillEl = document.getElementById('bar-used-fill');
+
+            if (totalRaw > 0) {
+              const savedPct = Math.max(0, Math.min(100, rawRate));
+              const usedPct = Math.max(0, 100 - savedPct);
+
+              if (badgeEl) badgeEl.innerText = t('pctSaved', { rate: rateStr });
+              if (savedFillEl) savedFillEl.style.width = `${savedPct}%`;
+              if (usedFillEl) usedFillEl.style.width = `${usedPct}%`;
+            } else {
+              const savedPct = Math.max(0, Math.min(100, rawRate));
+              if (badgeEl) badgeEl.innerText = t('pctSaved', { rate: rawRate > 0 ? rateStr : '0.0%' });
+              if (savedFillEl) savedFillEl.style.width = `${savedPct}%`;
+              if (usedFillEl) usedFillEl.style.width = '0%';
+            }
+            renderSynthesizedContextSummary();
+            cachedDisconnectedErr = null;
+            cachedLastUpdatedDate = new Date();
+            renderTelemetryBanner();
+          } catch (err) {
+            statsFailed = true;
             if (isStale()) return;
-            if (wd.enabled === false) {
-              if (cachedKv) cachedKv.conversationActive = false;
-              if (kvTtlState) kvTtlState.conversationActive = false;
-            }
-            if (
-              cachedKv?.ttlKeepalive?.coldMissTripped === true &&
-              wd.ttlKeepalive &&
-              wd.ttlKeepalive.coldMissTripped === false &&
-              wd.ttlKeepalive.conversationId &&
-              wd.ttlKeepalive.conversationId === cachedKv.ttlKeepalive.conversationId &&
-              wd.ttlKeepalive.lastSentTs === cachedKv.ttlKeepalive.lastSentTs
-            ) {
-              wd.ttlKeepalive = { ...wd.ttlKeepalive, coldMissTripped: true };
-            }
-            wd._hostEpoch = reqHostEpoch;
-            renderWatchdogCard(wd, { expectedEpoch: reqHostEpoch });
+            console.error("Telemetry refresh failed:", err);
+            cachedDisconnectedErr = err.message;
+            renderTelemetryBanner();
           }
-        } catch {}
+        })();
 
-        try {
-          if (resumeRes && resumeRes.ok) {
-            const r = await resumeRes.json();
-            if (isStale()) return;
-            cachedResume = r;
-            renderRecentSourcesAndEvents(r);
-            renderPanelGuidance();
-          }
-        } catch {}
+        const docP = shouldFetchDoctor
+          ? (async () => {
+              try {
+                const docRes = await apiFetch('/api/doctor', makePostOpts('{}'));
+                if (docRes && docRes.ok) {
+                  const d = await docRes.json();
+                  if (isStale() || statsFailed) return;
+                  cachedDoctor = d;
+                  lastDoctorFetchMs = Date.now();
+                  if (d.status) {
+                    document.getElementById('doctor-status').innerText = d.status === 'HEALTHY' ? t('statusHealthy') : d.status;
+                  }
+                  const dbSizeEl = document.getElementById('db-size-label');
+                  if (dbSizeEl && d.dbSizeBytes !== undefined) {
+                    const totalDb = Number(d.dbSizeBytes || 0) + Number(d.walSizeBytes || 0);
+                    dbSizeEl.innerText = `SQLite (${formatBytes(totalDb)})`;
+                  }
+                  if (d.storageHealth || d.reclaimableBytes !== undefined) {
+                    renderStorageHealth(d.storageHealth || d);
+                  }
+                }
+              } catch {}
+            })()
+          : Promise.resolve();
 
-        cachedDisconnectedErr = null;
-        cachedLastUpdatedDate = new Date();
-        renderTelemetryBanner();
+        const kvP = (async () => {
+          try {
+            const kvRes = await apiFetch('/api/cache-diag', makePostOpts(kaScopeBody));
+            if (kvRes && kvRes.ok) {
+              const kv = await kvRes.json();
+              if (isStale() || statsFailed) return;
+              if (wdAppliedInRefresh && cachedWatchdog && cachedWatchdog.enabled === false) {
+                kv.conversationActive = false;
+              }
+              cachedKv = kv;
+              kvAppliedInRefresh = true;
+              if (
+                wdAppliedInRefresh &&
+                kv.ttlKeepalive?.coldMissTripped === true &&
+                cachedWatchdog?.ttlKeepalive &&
+                cachedWatchdog.ttlKeepalive.coldMissTripped === false &&
+                cachedWatchdog.ttlKeepalive.conversationId &&
+                cachedWatchdog.ttlKeepalive.conversationId === kv.ttlKeepalive.conversationId &&
+                cachedWatchdog.ttlKeepalive.lastSentTs === kv.ttlKeepalive.lastSentTs
+              ) {
+                cachedWatchdog.ttlKeepalive = { ...cachedWatchdog.ttlKeepalive, coldMissTripped: true };
+              }
+              const preferredFallbackConvId =
+                typeof kv.ttlKeepalive?.conversationId === 'string' &&
+                kv.ttlKeepalive.conversationId &&
+                kv.ttlKeepalive.conversationId !== '__unbound__'
+                  ? kv.ttlKeepalive.conversationId
+                  : !kv.ttlKeepalive?.isSubagent && typeof kv.resolvedConversationId === 'string'
+                    ? kv.resolvedConversationId
+                    : '';
+              if (
+                !window.sidecar &&
+                !convId &&
+                preferredFallbackConvId &&
+                preferredFallbackConvId !== 'default' &&
+                inferredFallbackConvId !== preferredFallbackConvId
+              ) {
+                inferredFallbackConvId = preferredFallbackConvId;
+                renderSessionSwitcher(cachedWatchdog);
+                if (typeof scheduleFollowUpAutoRefresh === 'function') {
+                  scheduleFollowUpAutoRefresh();
+                } else {
+                  scheduleMicrotaskSafe(() => refreshData(false));
+                }
+              }
+              renderKvCacheCard(kv);
+            }
+          } catch {}
+        })();
+
+        const wdP = (async () => {
+          try {
+            const wdRes = await apiFetch('/api/watchdog', makePostOpts(kaScopeBody));
+            if (wdRes && wdRes.ok) {
+              const wd = await wdRes.json();
+              if (isStale() || statsFailed || watchdogRenderSeq !== reqWdRenderSeq) return;
+              wdAppliedInRefresh = true;
+              if (wd.enabled === false) {
+                if (cachedKv) cachedKv.conversationActive = false;
+                if (kvTtlState) kvTtlState.conversationActive = false;
+              }
+              if (
+                kvAppliedInRefresh &&
+                cachedKv?.ttlKeepalive?.coldMissTripped === true &&
+                wd.ttlKeepalive &&
+                wd.ttlKeepalive.coldMissTripped === false &&
+                wd.ttlKeepalive.conversationId &&
+                wd.ttlKeepalive.conversationId === cachedKv.ttlKeepalive.conversationId &&
+                wd.ttlKeepalive.lastSentTs === cachedKv.ttlKeepalive.lastSentTs
+              ) {
+                wd.ttlKeepalive = { ...wd.ttlKeepalive, coldMissTripped: true };
+              }
+              wd._hostEpoch = reqHostEpoch;
+              renderWatchdogCard(wd, { expectedEpoch: reqHostEpoch });
+            }
+          } catch {}
+        })();
+
+        const resumeP = (async () => {
+          try {
+            const resumeRes = await apiFetch('/api/resume', makePostOpts(kaScopeBody));
+            if (resumeRes && resumeRes.ok) {
+              const r = await resumeRes.json();
+              if (isStale() || statsFailed) return;
+              cachedResume = r;
+              renderRecentSourcesAndEvents(r);
+              renderPanelGuidance();
+            }
+          } catch {}
+        })();
+
+        await Promise.all([statsP, docP, kvP, wdP, resumeP]);
 
       } catch (err) {
         if (isStale()) return;
@@ -5521,6 +5668,7 @@
         }
         wd._hostEpoch = hostSwitchEpoch;
         cachedWatchdog = wd;
+        ++watchdogRenderSeq;
       }
       const sevBadge = document.getElementById('wd-severity-badge');
       const statusHint = document.getElementById('wd-status-hint');
@@ -5547,7 +5695,8 @@
         return reconcileActiveConversationWithWorkspace(cachedHostWorkspacePaths, {
           triggerRefresh: true,
           wd,
-          workspaceChanged: pendingWorkspaceReconcile
+          workspaceChanged: pendingWorkspaceReconcile,
+          fromFreshWatchdog: true
         });
       };
       if (wd.pendingJump && !preserveEpoch) {
@@ -8302,14 +8451,45 @@
       }
     }
 
+    function checkHostConversationSwitch() {
+      if (typeof document !== 'undefined' && document.hidden === true) return false;
+      const prevEpoch = hostSwitchEpoch;
+      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
+      if (hostSwitchEpoch !== prevEpoch) {
+        refreshData(false, { queueIfInFlight: true, forceRestart: true });
+        return true;
+      }
+      return false;
+    }
+
     function triggerWakeupRefresh() {
-      refreshData(false);
+      const prevEpoch = hostSwitchEpoch;
+      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
+      const switchedNow = hostSwitchEpoch !== prevEpoch;
+      const targetKey = getCurrentRefreshTargetKey();
+      const nowMs = Date.now();
+      const duplicateBurstInFlight = Boolean(
+        !switchedNow &&
+        autoRefreshInFlight &&
+        autoRefreshTargetKey === targetKey &&
+        lastWakeupTargetKey === targetKey &&
+        nowMs - lastWakeupStartedMs < 250
+      );
+      const wakeupSeqAtStart = refreshSeq;
+      if (!duplicateBurstInFlight) {
+        lastWakeupStartedMs = nowMs;
+        lastWakeupTargetKey = targetKey;
+        refreshData(false, { queueIfInFlight: true, forceRestart: switchedNow, includeDoctor: true });
+      }
       if (focusFollowupTimer !== null) clearTimeout(focusFollowupTimer);
       focusFollowupTimer = setTimeout(() => {
         focusFollowupTimer = null;
         if (typeof document !== 'undefined' && document.hidden === true) return;
-        refreshData(false);
-      }, 350);
+        if (checkHostConversationSwitch()) return;
+        if (refreshSeq === wakeupSeqAtStart) {
+          refreshData(false, { queueIfInFlight: true });
+        }
+      }, 200);
     }
 
     function setElVisible(el, visible) {
@@ -8733,18 +8913,102 @@
     }
 
 
-    function startDashboardPolling() {
-      if (pollTimer !== null) return;
-      pollTimer = setInterval(() => {
-        if (typeof document !== 'undefined' && document.hidden === true) return;
-        refreshData(false);
-        if (Date.now() - lastSafetyAuditFetchMs >= 15000) {
-          void refreshSafetyAudit(false);
+    function handleHostRouteChange() {
+      checkHostConversationSwitch();
+    }
+
+    function handleHostBridgeMessage(ev) {
+      if (!window.sidecar || typeof window.sidecar !== 'object') return;
+      if (
+        typeof window !== 'undefined' &&
+        window.parent &&
+        window.parent !== window &&
+        ev &&
+        ev.source !== undefined &&
+        ev.source !== null &&
+        ev.source !== window.parent
+      ) {
+        return;
+      }
+      const msgType = ev && ev.data && typeof ev.data.type === 'string' ? ev.data.type : '';
+      if (msgType === 'conversation-change' || msgType === 'active-conversation-change') {
+        const nextId =
+          typeof ev.data?.payload?.conversationId === 'string'
+            ? ev.data.payload.conversationId.trim()
+            : typeof ev.data?.conversationId === 'string'
+              ? ev.data.conversationId.trim()
+              : '';
+        if (!isSpecificConversationId(nextId)) return;
+        bridgedHostConvId = nextId;
+        try {
+          window.sidecar.conversationId = nextId;
+        } catch {}
+        if (!checkHostConversationSwitch()) {
+          refreshData(false, { queueIfInFlight: true, forceRestart: true });
         }
-      }, 3000);
+      }
+    }
+
+    function initContainerRevealObserver() {
+      if (
+        containerRevealObserver ||
+        typeof IntersectionObserver !== 'function' ||
+        typeof document === 'undefined' ||
+        !document.body
+      ) {
+        return;
+      }
+      try {
+        containerRevealObserver = new IntersectionObserver((entries) => {
+          const entry = Array.isArray(entries) && entries.length > 0 ? entries[entries.length - 1] : null;
+          if (!entry) return;
+          const isVisible = Boolean(entry.isIntersecting || (entry.intersectionRatio && entry.intersectionRatio > 0));
+          if (!isVisible) {
+            lastContainerWasHidden = true;
+          } else if (lastContainerWasHidden) {
+            lastContainerWasHidden = false;
+            triggerWakeupRefresh();
+          }
+        }, { threshold: 0 });
+        containerRevealObserver.observe(document.body);
+      } catch {
+        containerRevealObserver = null;
+      }
+    }
+
+    function bindHostSwitchListeners() {
+      if (hostSwitchListenersBound) return;
+      hostSwitchListenersBound = true;
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('popstate', handleHostRouteChange);
+        window.addEventListener('hashchange', handleHostRouteChange);
+        window.addEventListener('message', handleHostBridgeMessage);
+      }
+    }
+
+    function startHostSwitchWatcher() {
+      if (hostSwitchWatchTimer !== null) return;
+      if (typeof setInterval !== 'function') return;
+      hostSwitchWatchTimer = setInterval(() => {
+        checkHostConversationSwitch();
+      }, HOST_SWITCH_WATCH_MS);
+    }
+
+    function startDashboardPolling() {
+      startHostSwitchWatcher();
+      if (pollTimer === null) {
+        pollTimer = setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden === true) return;
+          refreshData(false);
+          if (Date.now() - lastSafetyAuditFetchMs >= 15000) {
+            void refreshSafetyAudit(false);
+          }
+        }, 3000);
+      }
     }
 
     function teardownDashboardLifecycle() {
+      abortInFlightAutoRefresh();
       stopKvTtlTimer();
       stopWdLiveTimer();
       clearPendingJumpFallbackTimer();
@@ -8773,6 +9037,10 @@
         clearInterval(pollTimer);
         pollTimer = null;
       }
+      if (hostSwitchWatchTimer !== null) {
+        clearInterval(hostSwitchWatchTimer);
+        hostSwitchWatchTimer = null;
+      }
       if (handoffCopyResetTimer !== null) {
         clearTimeout(handoffCopyResetTimer);
         handoffCopyResetTimer = null;
@@ -8797,13 +9065,24 @@
         sectionJumpResizeObserver.disconnect();
         sectionJumpResizeObserver = null;
       }
+      if (containerRevealObserver && typeof containerRevealObserver.disconnect === 'function') {
+        containerRevealObserver.disconnect();
+        containerRevealObserver = null;
+      }
+      lastContainerWasHidden = false;
+      lastWakeupStartedMs = 0;
+      lastWakeupTargetKey = '';
       sectionJumpListenersBound = false;
+      hostSwitchListenersBound = false;
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('scroll', scheduleSectionSpy);
         window.removeEventListener('resize', scheduleSectionJumpLayout);
         window.removeEventListener('wheel', clearPinnedJumpSection);
         window.removeEventListener('touchstart', clearPinnedJumpSection);
         window.removeEventListener('keydown', handleSectionManualScrollKey);
+        window.removeEventListener('popstate', handleHostRouteChange);
+        window.removeEventListener('hashchange', handleHostRouteChange);
+        window.removeEventListener('message', handleHostBridgeMessage);
       }
       if (themeMediaQuery && themeMediaQueryHandler) {
         if (typeof themeMediaQuery.removeEventListener === 'function') {
@@ -8819,12 +9098,16 @@
     function resumeDashboardLifecycle() {
       initThemeSync();
       initSectionJumpSpy();
+      initContainerRevealObserver();
+      bindHostSwitchListeners();
       startDashboardPolling();
       triggerWakeupRefresh();
     }
 
     initThemeSync();
     initSectionJumpSpy();
+    initContainerRevealObserver();
+    bindHostSwitchListeners();
     bindWatchdogJumpListeners();
     resolveHostWorkspacePaths();
     applyLanguageUi();

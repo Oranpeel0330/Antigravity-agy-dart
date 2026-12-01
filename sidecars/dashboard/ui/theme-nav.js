@@ -510,6 +510,7 @@
           lastObservedBrandWidth = getBrandNaturalWidth(brand);
           lastObservedNarrow = typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth <= 390;
           sectionJumpResizeObserver = new ResizeObserver(() => {
+            const prevRowW = lastObservedRowWidth;
             const nextRowW = Math.floor(row.clientWidth || 0);
             const nextBrandW = getBrandNaturalWidth(brand);
             const nextNarrow = typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth <= 390;
@@ -521,6 +522,9 @@
               invalidateSectionJumpWidthCache();
             }
             scheduleSectionJumpLayout();
+            if (prevRowW <= 0 && nextRowW > 0 && typeof triggerWakeupRefresh === 'function') {
+              triggerWakeupRefresh();
+            }
           });
           sectionJumpResizeObserver.observe(row);
           if (brand) sectionJumpResizeObserver.observe(brand);

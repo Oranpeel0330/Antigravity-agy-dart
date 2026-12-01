@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.12.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.12.1/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.12.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.12.1/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.12.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.12.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.12.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.12.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -165,6 +165,10 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.12.1
+- **切换窗口秒级刷新，不再卡 2–3 秒**：消除了面板加载时同步查询造成的短暂卡顿，并加快了左侧栏切对话、跨项目切工作区以及切回应用时的刷新响应，切过去就能立刻看到当前窗口的最新数据。
+- **卡片先到先显，多窗口来回切更顺手**：不再等所有接口全回来才一起显示，切窗时立刻取消旧窗口还没跑完的请求，并扩大优化了多窗口缓存，反复切窗更丝滑、不串数据也不重复刷屏。
 
 ### v1.12.0
 - **记忆库体检与安全整理（`agy-dart memory audit`）**：一键检查跨窗口记忆库是否快写满、有没有过期任务、失效文件路径或重复坑点，并提供带并发锁与自动脱敏的安全写回工具，不增加任何首轮 Token 开销。

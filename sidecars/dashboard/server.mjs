@@ -131,6 +131,201 @@ let _hostStartTime = null;
 let _runtimeInitialized = false;
 let _watchdogMonitor = null;
 const _convProjectIdCache = new Map();
+let _activeFastMetadataHandler = null;
+const FAST_METADATA_ROUTE = "/_sidecar/get-conversation-metadata";
+const FAST_METADATA_CACHE_MAX_ENTRIES = 64;
+const FAST_METADATA_CACHE_TTL_MS = 60_000;
+const FAST_METADATA_NOT_FOUND_TTL_MS = 5_000;
+
+function setBoundedConvProjectId(conversationId, projectId) {
+  if (!conversationId || typeof projectId !== "string" || !projectId.trim()) return;
+  const cleanProjectId = projectId.trim();
+  if (_convProjectIdCache.has(conversationId)) {
+    _convProjectIdCache.delete(conversationId);
+  } else if (_convProjectIdCache.size >= 100) {
+    const oldest = _convProjectIdCache.keys().next().value;
+    if (oldest !== undefined) _convProjectIdCache.delete(oldest);
+  }
+  _convProjectIdCache.set(conversationId, cleanProjectId);
+}
+
+/**
+ * Non-blocking, HTTP-first, LRU-cached replacement for sidecar_sdk's default
+ * `/_sidecar/get-conversation-metadata` route.
+ *
+ * sidecar_sdk's preload.js fires POST /_sidecar/get-conversation-metadata on EVERY
+ * iframe load/reload (window switch). sidecar_sdk's default handler calls synchronous
+ * `execFileSync(agentapi)`, freezing the entire single-threaded Node.js sidecar server
+ * for 0.5-2.5s and stalling all /ui/* and /api/* requests.
+ */
+export function createFastConversationMetadataHandler({
+  getConversationFn = null,
+  execFn = runAgentApiAsync,
+  lsAddress = "",
+  csrfToken = "",
+  nowFn = () => Date.now(),
+  ttlMs = FAST_METADATA_CACHE_TTL_MS,
+  notFoundTtlMs = FAST_METADATA_NOT_FOUND_TTL_MS,
+  maxEntries = FAST_METADATA_CACHE_MAX_ENTRIES,
+  apiTimeoutMs = 1200,
+  cliTimeoutMs = 8000,
+  ResponseCtor = null,
+  env = process.env
+} = {}) {
+  const cache = new Map(); // convId -> { payload, expiresAt }
+  const inFlight = new Map(); // convId -> Promise<payload>
+
+  const makeInvalidResponse = (error) =>
+    ResponseCtor
+      ? new ResponseCtor(JSON.stringify({ error }), { contentType: "application/json", status: 400 })
+      : { error };
+
+  const readCache = (convId, nowMs) => {
+    const entry = cache.get(convId);
+    if (!entry) return null;
+    if (entry.expiresAt <= nowMs) {
+      cache.delete(convId);
+      return null;
+    }
+    // O(1) LRU refresh
+    cache.delete(convId);
+    cache.set(convId, entry);
+    return entry.payload;
+  };
+
+  const writeCache = (convId, payload, entryTtlMs, nowMs) => {
+    if (!(entryTtlMs > 0) || maxEntries <= 0) return;
+    if (cache.has(convId)) {
+      cache.delete(convId);
+    } else {
+      while (cache.size >= maxEntries) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        cache.delete(oldest);
+      }
+    }
+    cache.set(convId, { payload, expiresAt: nowMs + entryTtlMs });
+  };
+
+  const handler = async (rawData) => {
+    if (rawData !== undefined && (!rawData || typeof rawData !== "object" || Array.isArray(rawData))) {
+      return makeInvalidResponse("Request body must be a JSON object");
+    }
+    const conversationId = typeof rawData?.conversationId === "string" ? rawData.conversationId.trim() : "";
+    if (!isSafeConversationId(conversationId) || /^-/.test(conversationId) || conversationId === "__unbound__") {
+      return makeInvalidResponse("invalid_conversation_id");
+    }
+
+    const nowMs = nowFn();
+    const cached = readCache(conversationId, nowMs);
+    if (cached) return cached;
+
+    const existingPromise = inFlight.get(conversationId);
+    if (existingPromise) return existingPromise;
+
+    const resolvePromise = (async () => {
+      const shouldTryConvApi =
+        typeof getConversationFn === "function" ||
+        Boolean(lsAddress && csrfToken) ||
+        isConversationServiceConfigured(env);
+      const convApiEndpointKey = shouldTryConvApi
+        ? resolveConversationApiEndpointKey({ lsAddress, env, customFn: getConversationFn })
+        : null;
+
+      if (shouldTryConvApi && !isConversationApiUnsupportedBackedOff(convApiEndpointKey, nowFn())) {
+        try {
+          const apiRes =
+            typeof getConversationFn === "function"
+              ? await getConversationFn(conversationId)
+              : await getConversationViaApi(conversationId, { lsAddress, csrfToken, env, timeoutMs: apiTimeoutMs });
+          if (apiRes?.unsupported) {
+            markConversationApiUnsupported(convApiEndpointKey, { nowMs: nowFn() });
+          }
+          if (apiRes && apiRes.ok) {
+            if (apiRes.found) {
+              const fallbackProjectId =
+                _convProjectIdCache.get(conversationId) ||
+                (typeof env?.ANTIGRAVITY_PROJECT_ID === "string" ? env.ANTIGRAVITY_PROJECT_ID.trim() : "");
+              const resolvedProjectId =
+                (typeof apiRes.projectId === "string" && apiRes.projectId.trim()) || fallbackProjectId;
+              const metadata = {
+                ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+                ...(apiRes.parentConversationId ? { parentConversationId: apiRes.parentConversationId } : {}),
+                ...(apiRes.rootConversationId ? { rootConversationId: apiRes.rootConversationId } : {})
+              };
+              const payload = {
+                response: {
+                  conversationMetadata: {
+                    conversationId,
+                    metadata,
+                    annotations: {
+                      ...(apiRes.title ? { title: apiRes.title } : {}),
+                      archived: Boolean(apiRes.archived)
+                    },
+                    ...(apiRes.runState ? { runState: apiRes.runState } : {})
+                  }
+                }
+              };
+              setBoundedConvProjectId(conversationId, resolvedProjectId);
+              writeCache(conversationId, payload, ttlMs, nowFn());
+              return payload;
+            }
+            if (apiRes.found === false) {
+              const notFoundPayload = {
+                response: {
+                  conversationMetadata: {
+                    conversationId,
+                    metadata: {}
+                  }
+                }
+              };
+              writeCache(conversationId, notFoundPayload, notFoundTtlMs, nowFn());
+              return notFoundPayload;
+            }
+          }
+        } catch {
+          // Fail-open to non-blocking async agentapi fallback
+        }
+      }
+
+      try {
+        const metaRes = await execFn(["get-conversation-metadata", conversationId], { timeoutMs: cliTimeoutMs });
+        if (metaRes && typeof metaRes === "object" && !metaRes.error) {
+          const metaEvent = metaRes?.response?.conversationMetadata || metaRes?.response?.conversation_metadata;
+          const metaObj = metaEvent?.metadata && typeof metaEvent.metadata === "object" ? metaEvent.metadata : metaEvent || {};
+          const resolvedProjectId = metaObj?.projectId || metaObj?.project_id || "";
+          setBoundedConvProjectId(conversationId, resolvedProjectId);
+          writeCache(conversationId, metaRes, ttlMs, nowFn());
+        }
+        return metaRes && typeof metaRes === "object" ? metaRes : {};
+      } catch (err) {
+        return { error: String(err?.message || err || "get_conversation_metadata_failed") };
+      }
+    })().finally(() => {
+      if (inFlight.get(conversationId) === resolvePromise) {
+        inFlight.delete(conversationId);
+      }
+    });
+
+    inFlight.set(conversationId, resolvePromise);
+    return resolvePromise;
+  };
+
+  handler.clearCache = () => {
+    cache.clear();
+    inFlight.clear();
+  };
+  handler.getCacheSize = () => cache.size;
+  return handler;
+}
+
+export function installFastSidecarMetadataRoute(app, options = {}) {
+  if (!app || typeof app.api !== "function") return null;
+  const handler = createFastConversationMetadataHandler(options);
+  _activeFastMetadataHandler = handler;
+  app.api(FAST_METADATA_ROUTE, handler, "POST");
+  return handler;
+}
 
 function runAgentApiAsync(args, { projectId = "", timeoutMs = 12000 } = {}) {
   const exe = process.env.ANTIGRAVITY_AGENTAPI_EXE;
@@ -443,7 +638,10 @@ export function getWatchdogMonitor(options = {}) {
 export function closeRuntimeStore() {
   stopWatchdogMonitor();
   _convProjectIdCache.clear();
+  _activeFastMetadataHandler?.clearCache?.();
+  _activeFastMetadataHandler = null;
   claimedTranscriptStatCache.clear();
+  parsedDiagCache.clear();
   clearConversationSummaryCache();
   clearTranscriptScanCache();
   clearConversationApiBackoff();
@@ -822,7 +1020,38 @@ function getStatsPayload(data, defaultConvId = "default") {
 
 const LATEST_SCAN_TTL_MS = 10000;
 let cachedLatestScan = { ts: 0, path: null };
+export const PARSED_DIAG_CACHE_MAX_ENTRIES = 48;
 const parsedDiagCache = new Map(); // key -> { mtimeMs, size, ttlSec, diag }
+
+export function getParsedDiagCacheEntry(key) {
+  const entry = parsedDiagCache.get(key);
+  if (!entry) return undefined;
+  // O(1) LRU promotion
+  parsedDiagCache.delete(key);
+  parsedDiagCache.set(key, entry);
+  return entry;
+}
+
+export function setParsedDiagCacheEntry(key, value, maxEntries = PARSED_DIAG_CACHE_MAX_ENTRIES) {
+  if (parsedDiagCache.has(key)) {
+    parsedDiagCache.delete(key);
+  } else {
+    while (parsedDiagCache.size >= maxEntries) {
+      const oldest = parsedDiagCache.keys().next().value;
+      if (oldest === undefined) break;
+      parsedDiagCache.delete(oldest);
+    }
+  }
+  parsedDiagCache.set(key, value);
+}
+
+export function resetParsedDiagCache() {
+  parsedDiagCache.clear();
+}
+
+export function getParsedDiagCacheSize() {
+  return parsedDiagCache.size;
+}
 
 function parseSafeMaxAgeDays(raw, fallback = 14) {
   if (raw === undefined || raw === null) return fallback;
@@ -1409,7 +1638,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
     const calStamp = formatCalibrationCacheStamp(historicalTtlByProfile);
     const baseKeyPrefix = `${transcriptPath}:${explicitTtlSec ?? "auto"}:${envWindowTokens ?? ""}:${envWarnTokens ?? ""}:${envCritTokens ?? ""}:${obsWorkspaceCwd}`;
     const cacheKey = `${baseKeyPrefix}:${calStamp}`;
-    const cached = parsedDiagCache.get(cacheKey);
+    const cached = getParsedDiagCacheEntry(cacheKey);
     let diag;
     let parsedSteps = null;
     if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
@@ -1451,8 +1680,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
           finalCalStamp = formatCalibrationCacheStamp(store.getAllModelTtlCalibrations(nowMs));
         }
       }
-      if (parsedDiagCache.size > 16) parsedDiagCache.clear();
-      parsedDiagCache.set(`${baseKeyPrefix}:${finalCalStamp}`, {
+      setParsedDiagCacheEntry(`${baseKeyPrefix}:${finalCalStamp}`, {
         mtimeMs: st.mtimeMs,
         size: st.size,
         ttlSec: explicitTtlSec,
@@ -3735,6 +3963,9 @@ if (isDirectRun) {
     });
 
     await app.run();
+    // Replace sidecar_sdk's blocking execFileSync /_sidecar/get-conversation-metadata handler
+    // with an async HTTP-first + LRU-cached handler so iframe reloads never freeze the event loop.
+    installFastSidecarMetadataRoute(app, { ResponseCtor: SidecarResponse });
     console.log(`[agy-dart sidecar] registered and running`);
 
     const startupCheckTimer = setTimeout(() => {
