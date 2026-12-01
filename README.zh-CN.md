@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.12.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.0/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.12.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.0/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.12.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.13.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.12.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.13.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -165,6 +165,11 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.13.0
+- **一键呼出自动跟随的极简悬浮小窗**：点击面板顶栏「↗ 悬浮小窗」（或运行 `agy-dart popout`）即可弹出靠右置顶的迷你伴随窗口，跨窗口切换对话或发消息时自动跟随，一屏看清当前上下文水位、提示词缓存 TTL 进度条与快捷续温，并支持一键复制交接指令和实时简报，不用一直占着完整侧边栏。
+- **根治偶发“显示 0 上下文”抖动**：自动过滤后台 `agy` CLI 无头测试会话与延迟识别的子 Agent 抢占，增加 Windows 写入 transcript 瞬态文件锁/空读宽限，并消除切对话瞬间进度条闪现 `0%` 的现象。
+- **记忆库自动整理、日志模板折叠与多端加固**：新增 `agy-dart memory prune` 确定性清理与重复坑点合并，增强终端刷屏日志与堆栈模板折叠（稳守 8.8 KB 上限并保护关键报错行），为 1M 超大窗模型扣除预留输出水位，并完善 DeepSeek Harness 压缩缓存失效与面板事件循环耗时诊断。
 
 ### v1.12.1
 - **切换窗口秒级刷新，不再卡 2–3 秒**：消除了面板加载时同步查询造成的短暂卡顿，并加快了左侧栏切对话、跨项目切工作区以及切回应用时的刷新响应，切过去就能立刻看到当前窗口的最新数据。

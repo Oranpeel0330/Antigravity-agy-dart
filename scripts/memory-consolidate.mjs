@@ -4,6 +4,7 @@
  * Subcommands:
  *   status [--workspace <dir>] [--memory-dir <dir>] [--json]
  *   audit  [--workspace <dir>] [--memory-dir <dir>] [--stale-days N] [--dup-threshold 0.55] [--json]
+ *   prune  [--workspace <dir>] [--memory-dir <dir>] [--stale-days 30] [--dry-run] [--no-fts] [--json]
  *   apply  --topic <slug> --rev <N> (--file <path> | --stdin) [--workspace <dir>] [--memory-dir <dir>] [--retire a,b] [--no-fts] [--json]
  */
 import fs from "node:fs";
@@ -14,6 +15,7 @@ import { getEffectiveConfig } from "../context/lib/config.js";
 import {
   applyConsolidatedMemory,
   auditMemoryBank,
+  consolidateMemoryBankDeterministic,
   inspectMemoryBankStatus
 } from "../context/lib/memory-bank.js";
 import { ContextModeStore, getDefaultDbPath } from "../context/lib/store.js";
@@ -103,6 +105,15 @@ export function formatMemoryAuditMarkdown(report) {
     for (const rec of report.recommendations) {
       lines.push(`- ${rec}`);
     }
+    if (
+      report.stalePaths?.length > 0 ||
+      report.datedCandidates?.length > 0 ||
+      report.duplicateCandidates?.length > 0
+    ) {
+      lines.push(
+        "- Preview zero-LLM deterministic cleanup safely via `node bin/agy-dart.mjs memory prune --workspace . --dry-run` (omit `--dry-run` to apply)."
+      );
+    }
     lines.push(
       "- Read `skills/agy-dart/references/memory-consolidate-playbook.md`, then write consolidated topics safely via `node bin/agy-dart.mjs memory apply --workspace . --topic <slug> --rev <N> --file <temp_md>`."
     );
@@ -131,6 +142,7 @@ function parseCliArgs(argv) {
     retireTopics: [],
     staleDays: 30,
     dupThreshold: 0.55,
+    dryRun: false,
     noFts: false,
     dbPath: "",
     asJson: false,
@@ -163,6 +175,10 @@ function parseCliArgs(argv) {
     }
     if (raw === "--stdin") {
       opts.useStdin = true;
+      continue;
+    }
+    if (raw === "--dry-run") {
+      opts.dryRun = true;
       continue;
     }
     if (raw === "--no-fts") {
@@ -215,11 +231,12 @@ function parseCliArgs(argv) {
 function printHelp() {
   console.log(
     [
-      "Usage: agy-dart memory <status|audit|apply> [options]",
+      "Usage: agy-dart memory <status|audit|prune|apply> [options]",
       "",
       "Subcommands:",
       "  status [--workspace <dir>] [--memory-dir <dir>] [--json]",
       "  audit  [--workspace <dir>] [--memory-dir <dir>] [--stale-days 30] [--dup-threshold 0.55] [--json]",
+      "  prune  [--workspace <dir>] [--memory-dir <dir>] [--stale-days 30] [--dry-run] [--no-fts] [--json]  (alias: auto)",
       "  apply  --topic <slug> --rev <N> (--file <md> | --stdin) [--retire s1,s2] [--workspace <dir>] [--memory-dir <dir>] [--no-fts] [--json]"
     ].join("\n")
   );
@@ -290,6 +307,60 @@ export function runMemoryConsolidateCli(argv = process.argv.slice(2)) {
     return { exitCode: report.ok ? 0 : 1, payload: report };
   }
 
+  if (opts.subcmd === "prune" || opts.subcmd === "auto") {
+    const dbPath = opts.dbPath || cfg?.dbPath || getDefaultDbPath();
+    let store = null;
+    try {
+      if (!opts.dryRun && !opts.noFts && dbPath) {
+        store = new ContextModeStore({ dbPath });
+      }
+      const res = consolidateMemoryBankDeterministic({
+        workspaceDir: opts.workspace,
+        cfg,
+        homeDir,
+        memoryDir: opts.memoryDir,
+        staleDays: opts.staleDays,
+        dryRun: opts.dryRun,
+        store,
+        syncFts: !opts.noFts
+      });
+      if (opts.asJson) {
+        process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      } else if (!res.ok) {
+        console.error(`memory prune failed (${res.reason || "unknown_error"}).`);
+      } else {
+        const modeLabel = res.dryRun ? "dry-run" : "applied";
+        const changedTopics = (res.topics || []).filter((t) => t.changed);
+        if (changedTopics.length === 0) {
+          console.log(
+            `Memory Bank prune (${modeLabel}): no deterministic changes needed (${formatBytesCompact(res.totalBeforeBytes)}).`
+          );
+        } else {
+          console.log(
+            `Memory Bank prune (${modeLabel}): ${changedTopics.length} topic(s), removed=${res.removedCount}, merged=${res.mergedCount}, ${formatBytesCompact(res.totalBeforeBytes)} -> ${formatBytesCompact(res.totalAfterBytes)} (saved ${formatBytesCompact(res.savedBytes)}).`
+          );
+          for (const t of changedTopics) {
+            console.log(
+              `  - ${t.topic}: ${formatBytesCompact(t.beforeBytes)} -> ${formatBytesCompact(t.afterBytes)} (${t.actions.length} action(s))`
+            );
+          }
+        }
+        if (res.blockedTopics?.length > 0) {
+          for (const b of res.blockedTopics) {
+            console.error(
+              `  ! blocked '${b.topic}' by semantic gate: ${(b.violations || []).join(", ")}`
+            );
+          }
+        }
+      }
+      return { exitCode: res.ok ? 0 : 1, payload: res };
+    } finally {
+      try {
+        store?.close();
+      } catch {}
+    }
+  }
+
   if (opts.subcmd === "apply") {
     if (!opts.topic) {
       throw new Error("memory apply requires --topic <slug>.");
@@ -348,7 +419,7 @@ export function runMemoryConsolidateCli(argv = process.argv.slice(2)) {
     }
   }
 
-  throw new Error(`Unknown memory subcommand '${opts.subcmd}'. Expected status, audit, or apply.`);
+  throw new Error(`Unknown memory subcommand '${opts.subcmd}'. Expected status, audit, prune, or apply.`);
 }
 
 const selfPath = path.resolve(fileURLToPath(import.meta.url));

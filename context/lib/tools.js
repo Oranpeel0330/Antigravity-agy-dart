@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import https from "node:https";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { getConfigSnapshot } from "./config.js";
 import { executeCode, inferLanguageFromFile, resolveExecTimeoutMs, runProcess, OUTPUT_CAP } from "./executor.js";
@@ -24,6 +25,56 @@ const MAX_FETCH_REDIRECTS = 5;
 const MAX_FETCH_BODY_BYTES = 10 * 1024 * 1024;
 const MAX_INDEX_FILE_BYTES = 32 * 1024 * 1024;
 const RESERVED_SESSION_SENTINELS = new Set(["all", "lifetime", "app", "default"]);
+
+let _mcpElMonitor = null;
+let _mcpElEnabled = false;
+let _mcpElExitHooked = false;
+
+function ensureMcpEventLoopMonitor() {
+  if (_mcpElMonitor && _mcpElEnabled) return _mcpElMonitor;
+  try {
+    if (!_mcpElMonitor && typeof monitorEventLoopDelay === "function") {
+      _mcpElMonitor = monitorEventLoopDelay({ resolution: 20 });
+    }
+    if (_mcpElMonitor && !_mcpElEnabled) {
+      _mcpElMonitor.enable();
+      _mcpElEnabled = true;
+    }
+    if (!_mcpElExitHooked) {
+      _mcpElExitHooked = true;
+      process.once("exit", () => {
+        if (_mcpElMonitor && _mcpElEnabled) {
+          try {
+            _mcpElMonitor.disable();
+          } catch {}
+          _mcpElEnabled = false;
+        }
+      });
+    }
+  } catch {
+    _mcpElMonitor = null;
+    _mcpElEnabled = false;
+  }
+  return _mcpElMonitor;
+}
+
+function getCompactEventLoopSnapshot() {
+  const mon = ensureMcpEventLoopMonitor();
+  const toMs = (ns) => {
+    const n = Number(ns);
+    return Number.isFinite(n) && n > 0 ? Number((n / 1e6).toFixed(2)) : 0;
+  };
+  try {
+    if (mon && Number(mon.count) > 0) {
+      return {
+        p50Ms: toMs(mon.percentile(50)),
+        p95Ms: toMs(mon.percentile(95)),
+        maxMs: toMs(mon.max)
+      };
+    }
+  } catch {}
+  return { p50Ms: 0, p95Ms: 0, maxMs: 0 };
+}
 
 function isAnonymousSession(id) {
   return id === "default" || /^workspace:[a-f0-9]{64}$/.test(id);
@@ -584,6 +635,7 @@ export function createTools({
   getSessionId = () => "default",
   getDirectConversationId = null
 }) {
+  ensureMcpEventLoopMonitor();
   const resolveWs = () => {
     if (typeof getWorkspaceState === "function") {
       const st = getWorkspaceState();
@@ -1438,7 +1490,8 @@ export function createTools({
         runtimes: {
           node: process.version,
           platform: process.platform,
-          arch: process.arch
+          arch: process.arch,
+          eventLoop: getCompactEventLoopSnapshot()
         }
       };
 

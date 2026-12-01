@@ -73,6 +73,27 @@ export function extractStepMaxTokenLimit(step) {
   return null;
 }
 
+/** Extract real max output token reservation from transcript step metadata/config fields */
+export function extractStepMaxOutputTokens(step) {
+  if (!step || typeof step !== "object") return null;
+  const bags = [step, step.model_config, step.modelConfig, step.config, step.metadata];
+  for (const bag of bags) {
+    if (!bag || typeof bag !== "object") continue;
+    for (const raw of [
+      bag.max_output_tokens,
+      bag.maxOutputTokens,
+      bag.defaultMaxTokens,
+      bag.default_max_tokens
+    ]) {
+      const n = toNonNegNum(raw);
+      if (n !== null && n > 0) {
+        return Math.round(n);
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Extract normalized per-turn token usage across Antigravity, Anthropic, Gemini, and OpenAI schemas
  * without double-counting cached tokens when prompt_tokens/promptTokenCount is inclusive.

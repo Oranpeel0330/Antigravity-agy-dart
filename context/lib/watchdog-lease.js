@@ -20,6 +20,7 @@ export {
   getToolTimeoutTier,
   getWatchdogLeaseKey,
   HEADLESS_FINISH_PROMPT_RE,
+  isCliTranscriptPath,
   isHeadlessWorkerPrompt,
   isHighReasoningModel,
   isSameWorkspacePath,

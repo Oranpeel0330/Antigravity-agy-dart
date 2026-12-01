@@ -22,6 +22,7 @@ const isDirectRun = Boolean(process.argv[1] && isSameFilePath(process.argv[1], _
 // Dynamically loaded AFTER enableVersionedCompileCache() in CLI runs so Node's V8 compile cache
 // actually caches store.js & filter-rules.mjs AND 0-SQLite fast paths skip loading them entirely.
 let ContextModeStoreClass = null;
+let getDefaultDbPathFn = null;
 let matchFilterRuleFn = null;
 let unwrapSafeCompoundCommandFn = null;
 let resolveCdTargetCwdFn = null;
@@ -35,7 +36,7 @@ let watchdogTranscriptModule = null;
 
 async function ensureStoreClass() {
   if (!ContextModeStoreClass) {
-    ({ ContextModeStore: ContextModeStoreClass } = await import("../context/lib/store.js"));
+    ({ ContextModeStore: ContextModeStoreClass, getDefaultDbPath: getDefaultDbPathFn } = await import("../context/lib/store.js"));
   }
   return ContextModeStoreClass;
 }
@@ -138,6 +139,61 @@ function closeSharedStore() {
       sharedStore.close();
     } catch {}
     sharedStore = null;
+  }
+}
+
+/**
+ * Fail-open session read-cache invalidation for in-process host plugins (e.g. DSH compaction).
+ * Preserves 0-SQLite discipline: if the DB file does not exist yet, returns 0 without creating it.
+ */
+export function invalidateSessionReadCache(sessionId) {
+  try {
+    const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (!sid || sid === "default" || !ContextModeStoreClass || !getDefaultDbPathFn) {
+      return 0;
+    }
+    const dbPath = getDefaultDbPathFn();
+    if (!dbPath || !fs.existsSync(dbPath)) {
+      return 0;
+    }
+    const store = new ContextModeStoreClass({ dbPath, hookMode: true });
+    try {
+      return store.invalidateFileReads(sid, null) || 0;
+    } finally {
+      try {
+        store.close();
+      } catch {}
+    }
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Fail-open per-session turn sequence advance for in-process host plugins (e.g. DSH agent/pre-step)
+ * so `readDedupMaxTurns` / `diffReadMaxTurns` age accurately across turns.
+ * Pass `requireExistingDb: true` to preserve 0-SQLite discipline before any read has created the DB.
+ */
+export function bumpSessionTurnSeq(sessionId, { requireExistingDb = false } = {}) {
+  try {
+    const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (!sid || sid === "default" || !ContextModeStoreClass || !getDefaultDbPathFn) {
+      return 0;
+    }
+    const dbPath = getDefaultDbPathFn();
+    if (!dbPath || (requireExistingDb && !fs.existsSync(dbPath))) {
+      return 0;
+    }
+    const store = new ContextModeStoreClass({ dbPath, hookMode: true });
+    try {
+      return store.bumpConversationTurnSeq(sid) || 0;
+    } finally {
+      try {
+        store.close();
+      } catch {}
+    }
+  } catch {
+    return 0;
   }
 }
 

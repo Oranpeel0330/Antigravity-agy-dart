@@ -49,9 +49,14 @@ export const STALE_PID_GRACE_MS = 2000;
 const VALID_TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const MEMORY_HEADER_RE =
   /^<!--\s*agy-dart-memory\s+rev:(\d+)\s+sha256:([0-9a-f]{12})\s+updated:([^\s>]+)(?:\s+workspace:([^\s>]+))?\s*-->\r?\n?/;
-const ENTRY_FP_RE = /<!--\s*entry:([0-9a-f]{12})\s*-->/g;
+const ENTRY_FP_RE = /<!--\s*entry:([0-9a-f]{12})(?:\s+slot:([a-z0-9][a-z0-9:._-]{0,63}))?\s*-->/g;
+const ENTRY_META_SINGLE_RE = /<!--\s*entry:([0-9a-f]{12})(?:\s+slot:([a-z0-9][a-z0-9:._-]{0,63}))?\s*-->/;
+const ENTRY_META_LINE_RE = /^\s*<!--\s*entry:[0-9a-f]{12}(?:\s+slot:[a-z0-9][a-z0-9:._-]{0,63})?\s*-->\s*$/;
+const OCCURRENCES_LINE_RE =
+  /^-\s+\*\*Occurrences\*\*:\s*[×x](\d+)\s*\(first\s+(\d{4}-\d{2}-\d{2}|unknown),\s*last\s+(\d{4}-\d{2}-\d{2}|unknown)\)\s*$/i;
 const MAX_BRAIN_MD_READ_BYTES = 24 * 1024;
 const AUTO_SECTION_MARKER = "## Auto-Distilled Entries";
+const AUTO_SECTION_COMMENT_MARKER = "<!-- agy-dart:auto-entries -->";
 const RESERVED_CONV_IDS = new Set([
   "",
   "default",
@@ -1019,6 +1024,123 @@ function pickFailureAnchor(slot) {
   return flattenLine(firstLine, 180);
 }
 
+/**
+ * Normalize volatile tokens (line/col numbers, ISO timestamps, clock times, durations,
+ * UUIDs, hex addresses, temp directory paths) so recurring failure anchors map to a stable slot.
+ */
+export function normalizePitfallAnchor(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return "";
+  return raw
+    .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b/gi, "<ts>")
+    .replace(/\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b/g, "<time>")
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<uuid>")
+    .replace(/[A-Za-z]:[\\/](?:Users[\\/][^\\/\s]+[\\/]AppData[\\/]Local[\\/]Temp|Windows[\\/]Temp|tmp)[\\/][^\s:'")\]>`]+/gi, "<tmp>")
+    .replace(/\/(?:private\/tmp|tmp|var\/folders\/[^\s/]+\/[^\s/]+\/T)\/[^\s:'")\]>`]+/gi, "<tmp>")
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|µs|us|ns|secs?|seconds?)\b/gi, "<dur>")
+    .replace(/\b\d+(?:\.\d+)?s\b/g, "<dur>")
+    .replace(/#L\d+(?:-L?\d+)?\b/gi, "#L<line>")
+    .replace(/:\d+(?::\d+)+\b/g, ":<line>")
+    .replace(/([A-Za-z0-9_.\-/\\]+):\d+\b/g, "$1:<line>")
+    .replace(/\bline\s+\d+\b/gi, "line <line>")
+    .replace(/\b0x[0-9a-f]{4,}\b/gi, "<hex>")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function computePitfallSlot(kindLabel, cmd, anchor) {
+  const normKind = String(kindLabel || "pitfall").trim().toLowerCase();
+  const normCmd = normalizePitfallAnchor(String(cmd || ""));
+  const normAnchor = normalizePitfallAnchor(String(anchor || ""));
+  return `pitfall:${sha256Hex(`${normKind}|${normCmd}|${normAnchor}`).slice(0, 12)}`;
+}
+
+function isIsoDate(val) {
+  return typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val);
+}
+
+function earliestIsoDate(a, b) {
+  if (isIsoDate(a) && isIsoDate(b)) return a <= b ? a : b;
+  return isIsoDate(a) ? a : isIsoDate(b) ? b : "";
+}
+
+function latestIsoDate(a, b) {
+  if (isIsoDate(a) && isIsoDate(b)) return a >= b ? a : b;
+  return isIsoDate(a) ? a : isIsoDate(b) ? b : "";
+}
+
+function extractEntryMeta(entryBlock) {
+  const text = String(entryBlock || "").replace(/\r\n/g, "\n");
+  const lines = text.split("\n");
+  const headingLine = lines[0] || "";
+  const headingText = headingLine.startsWith("### ") ? headingLine.slice(4).trim() : headingLine.trim();
+  const dateMatch = headingText.match(/^(\d{4}-\d{2}-\d{2})\b/);
+  const date = dateMatch ? dateMatch[1] : "";
+  const headingTitle = headingText.replace(/^\d{4}-\d{2}-\d{2}\s*[·\-—:|]\s*/, "").trim() || headingText;
+  const metaMatch = text.match(ENTRY_META_SINGLE_RE);
+  const fp = metaMatch ? metaMatch[1] : "";
+  const slot = metaMatch && metaMatch[2] ? metaMatch[2] : "";
+
+  let occurrences = null;
+  for (let i = 1; i < lines.length; i++) {
+    const om = OCCURRENCES_LINE_RE.exec(lines[i].trim());
+    if (om) {
+      const count = Math.max(1, Number.parseInt(om[1], 10) || 1);
+      const firstDate = isIsoDate(om[2]) ? om[2] : "";
+      const lastDate = isIsoDate(om[3]) ? om[3] : "";
+      occurrences = { count, firstDate, lastDate };
+      break;
+    }
+  }
+  return { fp, slot, date, headingLine, headingText, headingTitle, occurrences };
+}
+
+function mergePitfallBlocks(existingBlock, incomingBlock, { fallbackSlot = "" } = {}) {
+  const prevMeta = extractEntryMeta(existingBlock);
+  const nextMeta = extractEntryMeta(incomingBlock);
+  const prevCount = prevMeta.occurrences ? prevMeta.occurrences.count : 1;
+  const nextCount = nextMeta.occurrences ? nextMeta.occurrences.count : 1;
+  const totalCount = prevCount + nextCount;
+
+  const firstDate =
+    earliestIsoDate(
+      prevMeta.occurrences?.firstDate || prevMeta.date,
+      nextMeta.occurrences?.firstDate || nextMeta.date
+    ) ||
+    prevMeta.date ||
+    nextMeta.date;
+  const lastDate =
+    latestIsoDate(
+      prevMeta.occurrences?.lastDate || prevMeta.date,
+      nextMeta.occurrences?.lastDate || nextMeta.date
+    ) ||
+    nextMeta.date ||
+    prevMeta.date;
+
+  const title = nextMeta.headingTitle || prevMeta.headingTitle || "pitfall";
+  const heading = firstDate ? `### ${firstDate} · ${title}` : `### ${title}`;
+  const slot = nextMeta.slot || prevMeta.slot || fallbackSlot;
+  const fp = nextMeta.fp || prevMeta.fp || sha256Hex(`${slot}|${title}|${totalCount}`).slice(0, 12);
+  const comment = slot ? `<!-- entry:${fp} slot:${slot} -->` : `<!-- entry:${fp} -->`;
+
+  const incomingLines = String(incomingBlock || "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .slice(1)
+    .filter((l) => {
+      const t = l.trim();
+      if (!t) return false;
+      if (ENTRY_META_LINE_RE.test(t)) return false;
+      if (OCCURRENCES_LINE_RE.test(t)) return false;
+      return true;
+    });
+
+  const occFirst = firstDate || "unknown";
+  const occLast = lastDate || occFirst;
+  const occLine = `- **Occurrences**: ×${totalCount} (first ${occFirst}, last ${occLast})`;
+  return [heading, comment, ...incomingLines, occLine].join("\n");
+}
+
 function isFiniteExplicitNumber(val) {
   if (val === null || val === undefined) return false;
   if (typeof val === "string" && val.trim() === "") return false;
@@ -1048,17 +1170,20 @@ function normalizeDistillEntries({
     sessions: []
   };
 
-  const makeEntry = (topic, heading, lines, fpSeed) => {
+  const makeEntry = (topic, heading, lines, fpSeed, slot = "") => {
     const cleanHeading = flattenLine(heading, 110);
     const cleanLines = lines.map((l) => flattenLine(l, 200)).filter(Boolean);
     if (!cleanHeading || cleanLines.length === 0) return;
     const fp = sha256Hex(`${topic}|${fpSeed}`).slice(0, 12);
+    const safeSlot =
+      typeof slot === "string" && /^[a-z0-9][a-z0-9:._-]{0,63}$/.test(slot) ? slot : "";
+    const metaComment = safeSlot ? `<!-- entry:${fp} slot:${safeSlot} -->` : `<!-- entry:${fp} -->`;
     const block = [
       `### ${dateTag} · ${cleanHeading}`,
-      `<!-- entry:${fp} -->`,
+      metaComment,
       ...cleanLines.map((l) => `- ${l}`)
     ].join("\n");
-    byTopic[topic].push({ fp, block });
+    byTopic[topic].push({ fp, slot: safeSlot, dateTag, block });
   };
 
   // 1. Decisions from approved plan / walkthrough artifacts
@@ -1075,7 +1200,8 @@ function normalizeDistillEntries({
       "decisions",
       brain.plan.title || "Implementation Plan",
       lines,
-      `plan|${brain.plan.title}|${brain.plan.sections.join("|")}|${brain.plan.bullets.join("|")}`
+      `plan|${brain.plan.title}|${brain.plan.sections.join("|")}|${brain.plan.bullets.join("|")}`,
+      convFpId ? `plan:${convFpId}` : ""
     );
   }
   if (brain?.walkthrough && (brain.walkthrough.title || brain.walkthrough.bullets.length > 0)) {
@@ -1091,7 +1217,8 @@ function normalizeDistillEntries({
       "decisions",
       brain.walkthrough.title || "Walkthrough Summary",
       lines,
-      `walkthrough|${brain.walkthrough.title}|${brain.walkthrough.bullets.join("|")}`
+      `walkthrough|${brain.walkthrough.title}|${brain.walkthrough.bullets.join("|")}`,
+      convFpId ? `walkthrough:${convFpId}` : ""
     );
   }
 
@@ -1117,7 +1244,8 @@ function normalizeDistillEntries({
         "pitfalls",
         `${kindLabel} failure: ${cmd}`,
         lines,
-        `fail|${kindLabel}|${cmd}|${isFiniteExplicitNumber(slot.exitCode) ? Number(slot.exitCode) : ""}|${anchor}`
+        `fail|${kindLabel}|${cmd}|${isFiniteExplicitNumber(slot.exitCode) ? Number(slot.exitCode) : ""}|${anchor}|${convFpId}|${dateTag}`,
+        computePitfallSlot(kindLabel, cmd, anchor)
       );
       coveredCmds.add(cmd.toLowerCase());
       if (typeof slot.checkKey === "string" && slot.checkKey.trim()) {
@@ -1134,7 +1262,13 @@ function normalizeDistillEntries({
         const uAnchor = pickFailureAnchor(uf);
         const uLines = [`**Unresolved ${kindLabel.toUpperCase()}**: ${wrapInlineCode(uCmd)}`];
         if (uAnchor) uLines.push(`**Error**: ${uAnchor}`);
-        makeEntry("pitfalls", `unresolved ${kindLabel}: ${uCmd}`, uLines, `unres|${kindLabel}|${uCmd}|${uAnchor}`);
+        makeEntry(
+          "pitfalls",
+          `unresolved ${kindLabel}: ${uCmd}`,
+          uLines,
+          `unres|${kindLabel}|${uCmd}|${uAnchor}|${convFpId}|${dateTag}`,
+          computePitfallSlot(`unres-${kindLabel}`, uCmd, uAnchor)
+        );
       }
     }
   }
@@ -1148,7 +1282,13 @@ function normalizeDistillEntries({
     if (isFiniteExplicitNumber(stallContext.silentSec)) {
       lines.push(`**Silent Duration**: ${Math.max(0, Math.floor(Number(stallContext.silentSec)))}s`);
     }
-    makeEntry("pitfalls", `stall: ${stallContext.causeId}`, lines, `stall|${phase}|${stallContext.causeId}|${convFpId}`);
+    makeEntry(
+      "pitfalls",
+      `stall: ${stallContext.causeId}`,
+      lines,
+      `stall|${phase}|${stallContext.causeId}|${convFpId}|${dateTag}`,
+      computePitfallSlot("stall", phase, stallContext.causeId)
+    );
   }
 
   // 3. Session milestones (modified files, git branch/HEAD, verification verdict, task ratio)
@@ -1193,7 +1333,8 @@ function normalizeDistillEntries({
       "sessions",
       titleSuffix,
       lines,
-      `session|${convFpId}|${modifiedFiles.slice(0, 8).join(",")}|${checkpoint?.lastTest?.ok ?? ""}|${checkpoint?.lastTest?.command ?? ""}|${checkpoint?.lastBuild?.ok ?? ""}|${checkpoint?.lastBuild?.command ?? ""}|${brain?.tasks?.doneCount ?? ""}|${brain?.tasks?.total ?? ""}`
+      `session|${convFpId}|${modifiedFiles.slice(0, 8).join(",")}|${checkpoint?.lastTest?.ok ?? ""}|${checkpoint?.lastTest?.command ?? ""}|${checkpoint?.lastBuild?.ok ?? ""}|${checkpoint?.lastBuild?.command ?? ""}|${brain?.tasks?.doneCount ?? ""}|${brain?.tasks?.total ?? ""}`,
+      convFpId ? `session:${convFpId}` : ""
     );
   }
 
@@ -1218,24 +1359,35 @@ function splitTopicAutoEntries(body, topicName) {
   const normalized = String(body || "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
   const lines = normalized.split("\n");
   let fence = null;
-  let markerLineIdx = -1;
+  let commentMarkerIdx = -1;
+  let headingMarkerIdx = -1;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (!fence && line.trim() === AUTO_SECTION_MARKER) {
-      markerLineIdx = i;
-      break;
+    if (!fence) {
+      const trimmedLine = line.trim();
+      if (commentMarkerIdx === -1 && trimmedLine === AUTO_SECTION_COMMENT_MARKER) {
+        commentMarkerIdx = i;
+        break;
+      }
+      if (headingMarkerIdx === -1 && trimmedLine === AUTO_SECTION_MARKER) {
+        headingMarkerIdx = i;
+      }
     }
     fence = updateFenceState(line, fence);
   }
+  const markerLineIdx = commentMarkerIdx !== -1 ? commentMarkerIdx : headingMarkerIdx;
   if (markerLineIdx === -1) {
     const trimmed = normalized.trim();
     const defaultTitle = `# Topic: ${topicName}\n\n${TOPIC_DESCRIPTIONS[topicName] || "Structured cross-window memory notes."}`;
     return {
+      hasAutoSection: false,
+      markerLine: AUTO_SECTION_MARKER,
       preamble: trimmed || defaultTitle,
       entries: [],
       postamble: ""
     };
   }
+  const markerLine = lines[markerLineIdx].trim();
   const preamble = lines.slice(0, markerLineIdx).join("\n").trimEnd();
   const tailLines = lines.slice(markerLineIdx + 1);
 
@@ -1265,7 +1417,16 @@ function splitTopicAutoEntries(body, topicName) {
     if (joined) entries.push(joined);
   }
   const postamble = postStartIdx >= 0 ? tailLines.slice(postStartIdx).join("\n").trim() : "";
-  return { preamble, entries, postamble };
+  return { hasAutoSection: true, markerLine, preamble, entries, postamble };
+}
+
+function renderTopicAutoBody({ preamble, markerLine = AUTO_SECTION_MARKER, entries = [], postamble = "" }) {
+  const parts = [];
+  if (preamble) parts.push(preamble);
+  parts.push(markerLine || AUTO_SECTION_MARKER);
+  if (entries.length > 0) parts.push(entries.join("\n\n"));
+  if (postamble) parts.push(postamble);
+  return `${parts.join("\n\n")}\n`;
 }
 
 function collectExistingFingerprints(text) {
@@ -1314,13 +1475,43 @@ function mergeEntriesIntoTopicBody(currentBody, topicName, incomingEntries, maxT
     return { changed: false, body: currentBody };
   }
 
-  const { preamble, entries, postamble } = splitTopicAutoEntries(currentBody, topicName);
-  const combined = [...entries, ...novel.map((e) => e.block)];
+  const { markerLine, preamble, entries, postamble } = splitTopicAutoEntries(currentBody, topicName);
+  const combined = [...entries];
+  let replacedCount = 0;
+  let mergedCount = 0;
+
+  for (const e of novel) {
+    let matchIdx = -1;
+    if (e.slot) {
+      for (let i = combined.length - 1; i >= 0; i--) {
+        const meta = extractEntryMeta(combined[i]);
+        if (meta.slot && meta.slot === e.slot) {
+          matchIdx = i;
+          break;
+        }
+      }
+    }
+    if (matchIdx >= 0) {
+      if (topicName === "pitfalls" || e.slot.startsWith("pitfall:")) {
+        combined[matchIdx] = mergePitfallBlocks(combined[matchIdx], e.block, { fallbackSlot: e.slot });
+        mergedCount += 1;
+      } else if (topicName === "sessions" || e.slot.startsWith("session:")) {
+        combined.splice(matchIdx, 1);
+        combined.push(e.block);
+        replacedCount += 1;
+      } else {
+        combined[matchIdx] = e.block;
+        replacedCount += 1;
+      }
+    } else {
+      combined.push(e.block);
+    }
+  }
+
   const rawBudget = Math.max(4096, Math.min(262144, Math.floor(Number(maxTopicBytes) || DEFAULT_MAX_TOPIC_BYTES)));
   const bodyBudget = Math.max(1024, rawBudget - HEADER_OVERHEAD_BYTES);
 
-  const render = (list) =>
-    `${preamble}\n\n${AUTO_SECTION_MARKER}\n\n${list.join("\n\n")}${postamble ? `\n\n${postamble}` : ""}\n`;
+  const render = (list) => renderTopicAutoBody({ preamble, markerLine, entries: list, postamble });
   while (combined.length > 1 && Buffer.byteLength(render(combined), "utf8") > bodyBudget) {
     combined.shift();
   }
@@ -1338,7 +1529,7 @@ function mergeEntriesIntoTopicBody(currentBody, topicName, incomingEntries, maxT
       return { changed: false, skipped: true, reason: "preamble_exceeds_budget", body: currentBody };
     }
   }
-  return { changed: true, body: finalBody, addedCount: novel.length };
+  return { changed: true, body: finalBody, addedCount: novel.length, replacedCount, mergedCount };
 }
 
 function summarizeTopicFile(filePath, topicName) {
@@ -1859,16 +2050,18 @@ function parseTopicEntriesForAudit(body, topicName, fallbackDate = "") {
     if (!item) return;
     const rawBlock = item.lines.join("\n").trim();
     if (!rawBlock) return;
-    const fpMatch = rawBlock.match(/<!--\s*entry:([0-9a-f]{12})\s*-->/);
+    const fpMatch = rawBlock.match(ENTRY_META_SINGLE_RE);
     const fp = fpMatch ? fpMatch[1] : sha256Hex(`${topicName}|${idx}|${item.heading}`).slice(0, 12);
+    const slot = fpMatch && fpMatch[2] ? fpMatch[2] : "";
     const dateMatch = item.heading.match(/^(\d{4}-\d{2}-\d{2})\b/);
     const createdDate = dateMatch ? dateMatch[1] : fallbackDate;
     const headingTitle = item.heading.replace(/^\d{4}-\d{2}-\d{2}\s*[·\-—:|]\s*/, "").trim() || item.heading;
     const bodyLines = item.lines
       .slice(1)
-      .filter((l) => !/^\s*<!--\s*entry:[0-9a-f]{12}\s*-->\s*$/.test(l));
+      .filter((l) => !ENTRY_META_LINE_RE.test(l));
     entries.push({
       fp,
+      slot,
       heading: item.heading,
       headingTitle,
       createdDate,
@@ -2397,6 +2590,17 @@ export function applyConsolidatedMemory({
     };
   }
 
+  const semanticCheck = checkConsolidatedContentSemantics(redacted.text);
+  if (!semanticCheck.ok) {
+    return {
+      ok: false,
+      reason: "semantic_gate_failed",
+      violations: semanticCheck.violations,
+      topic: rawTopic,
+      memoryRoot: root.memoryRoot
+    };
+  }
+
   if (
     hasSymlinkAtPath(root.memoryRoot) ||
     hasSymlinkAtPath(root.topicsDir) ||
@@ -2555,5 +2759,783 @@ export function applyConsolidatedMemory({
     indexChanged: Boolean(indexRes.changed),
     ftsSync,
     memoryRoot: root.memoryRoot
+  };
+}
+
+function isValidUtf8Text(text) {
+  if (typeof text !== "string" || text.includes("\0")) return false;
+  return Buffer.from(text, "utf8").toString("utf8") === text;
+}
+
+function isSubstantiveMarkdownLine(line) {
+  if (typeof line !== "string") return false;
+  let s = line.replace(/<!--[\s\S]*?-->/g, " ").trim();
+  if (!s) return false;
+  s = s.replace(/^(?:[-*+>]+|\d+[.)])\s*/, "").trim();
+  if (!s) return false;
+  if (/^[-*_]{3,}$/.test(s)) return false;
+  return /[\p{L}\p{N}]/u.test(s);
+}
+
+function inspectH3Entries(markdownBody) {
+  const lines = String(markdownBody || "").replace(/\r\n/g, "\n").split("\n");
+  const blocks = [];
+  let fence = null;
+  let current = null;
+  let totalSubstantiveLines = 0;
+
+  const closeCurrent = () => {
+    if (!current) return;
+    blocks.push(current);
+    current = null;
+  };
+
+  for (const line of lines) {
+    const nextFence = updateFenceState(line, fence);
+    const isFenceDelim = nextFence !== fence;
+    if (!fence && !isFenceDelim) {
+      if (line.startsWith("### ")) {
+        closeCurrent();
+        current = {
+          title: line.slice(4).trim(),
+          substantiveCount: 0
+        };
+        continue;
+      }
+      if (/^#{1,2}\s/.test(line)) {
+        closeCurrent();
+        continue;
+      }
+    }
+    if (!isFenceDelim) {
+      const hasSubstance = fence ? line.trim().length > 0 : isSubstantiveMarkdownLine(line);
+      if (hasSubstance) {
+        totalSubstantiveLines += 1;
+        if (current) current.substantiveCount += 1;
+      }
+    }
+    fence = nextFence;
+  }
+  closeCurrent();
+  return { blocks, totalSubstantiveLines };
+}
+
+/**
+ * Basic semantic sanity gate for consolidated topic Markdown (`applyConsolidatedMemory`).
+ * Rejects invalid UTF-8, hollowed-out `###` entries, or comment/heading-only payloads.
+ */
+export function checkConsolidatedContentSemantics(body) {
+  const violations = [];
+  if (typeof body !== "string" || !isValidUtf8Text(body)) {
+    return { ok: false, violations: ["invalid_utf8"] };
+  }
+  const clean = parseMemoryFileHeader(body).body;
+  if (!clean.trim()) {
+    return { ok: false, violations: ["empty_content"] };
+  }
+  const { blocks, totalSubstantiveLines } = inspectH3Entries(clean);
+  if (totalSubstantiveLines === 0) {
+    violations.push("empty_substantive_content");
+  }
+  if (blocks.length > 0) {
+    const hollowCount = blocks.filter((b) => !b.title || b.substantiveCount === 0).length;
+    if (hollowCount > 0) {
+      violations.push("hollow_entry");
+    }
+  }
+  return { ok: violations.length === 0, violations };
+}
+
+/**
+ * Independent fail-closed pre/post semantic invariant gate for deterministic memory transitions.
+ * Enforces byte-exact user preamble/postamble preservation, intact retained `###` entries,
+ * valid UTF-8, forced secret redaction, and non-bloat size bounds.
+ */
+export function verifyConsolidatedTopicTransition(
+  beforeBody,
+  afterBody,
+  {
+    topicName = "",
+    maxTopicBytes = DEFAULT_MAX_TOPIC_BYTES,
+    allowGrowthBytes = 0,
+    requireAutoSection = false
+  } = {}
+) {
+  const violations = [];
+  if (typeof beforeBody !== "string" || typeof afterBody !== "string") {
+    return { ok: false, violations: ["invalid_input_type"], beforeBytes: 0, afterBytes: 0 };
+  }
+  if (!isValidUtf8Text(afterBody)) {
+    return {
+      ok: false,
+      violations: ["invalid_utf8"],
+      beforeBytes: Buffer.byteLength(beforeBody, "utf8"),
+      afterBytes: Buffer.byteLength(afterBody, "utf8")
+    };
+  }
+
+  const beforeClean = parseMemoryFileHeader(beforeBody).body;
+  const afterClean = parseMemoryFileHeader(afterBody).body;
+  const beforeBytes = Buffer.byteLength(beforeClean, "utf8");
+  const afterBytes = Buffer.byteLength(afterClean, "utf8");
+
+  if (!afterClean.trim()) {
+    violations.push("empty_after_body");
+  }
+
+  const red = redactSecrets(afterClean, { force: true });
+  if (red.redactedCount > 0 || red.text !== afterClean) {
+    violations.push("unredacted_secret");
+  }
+
+  const beforeParts = splitTopicAutoEntries(beforeClean, topicName || "topic");
+  const afterParts = splitTopicAutoEntries(afterClean, topicName || "topic");
+  if (beforeParts.hasAutoSection) {
+    if (!afterParts.hasAutoSection) {
+      violations.push("missing_auto_section_marker");
+    } else {
+      if (afterParts.preamble !== beforeParts.preamble) {
+        violations.push("preamble_modified");
+      }
+      if (afterParts.postamble !== beforeParts.postamble) {
+        violations.push("postamble_modified");
+      }
+    }
+  } else if (requireAutoSection) {
+    violations.push("missing_auto_section_marker");
+  }
+
+  const { blocks, totalSubstantiveLines } = inspectH3Entries(afterClean);
+  const hollowEntries = blocks.filter((b) => !b.title || b.substantiveCount === 0);
+  if (hollowEntries.length > 0) {
+    violations.push("hollow_entry");
+  }
+  if (!beforeParts.hasAutoSection && totalSubstantiveLines === 0) {
+    violations.push("empty_substantive_content");
+  }
+
+  const safeGrowth = Number.isFinite(Number(allowGrowthBytes)) && Number(allowGrowthBytes) >= 0
+    ? Math.floor(Number(allowGrowthBytes))
+    : 0;
+  if (afterBytes > beforeBytes + safeGrowth) {
+    violations.push("size_bloat");
+  }
+
+  const rawMax = Math.max(4096, Math.min(262144, Math.floor(Number(maxTopicBytes) || DEFAULT_MAX_TOPIC_BYTES)));
+  const bodyBudget = Math.max(1024, rawMax - HEADER_OVERHEAD_BYTES);
+  if (afterBytes > bodyBudget) {
+    violations.push("exceeds_topic_budget");
+  }
+
+  return {
+    ok: violations.length === 0,
+    violations,
+    beforeBytes,
+    afterBytes
+  };
+}
+
+function extractSessionConvTag(entryBlock) {
+  const m = String(entryBlock || "").match(/\bconv=([a-z0-9_-]{6,32})\b/i);
+  return m ? m[1].toLowerCase() : "";
+}
+
+function unwrapInlineCodeValue(raw) {
+  const s = String(raw || "").trim();
+  const m = s.match(/^(`+)([\s\S]*?)\1$/);
+  return m ? m[2].trim() : s;
+}
+
+function deriveDeterministicPitfallKey(entryBlock) {
+  const meta = extractEntryMeta(entryBlock);
+  if (meta.slot && meta.slot.startsWith("pitfall:")) {
+    return meta.slot;
+  }
+  const lines = String(entryBlock || "").replace(/\r\n/g, "\n").split("\n");
+  let checkLine = "";
+  let anchorLine = "";
+  let firstContent = "";
+  let parsedKind = "";
+  let parsedCmd = "";
+  for (let i = 1; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (!t || ENTRY_META_LINE_RE.test(t) || OCCURRENCES_LINE_RE.test(t)) continue;
+    const cleanBullet = t.replace(/^[-*+]\s+/, "").trim();
+    if (!firstContent && cleanBullet) firstContent = cleanBullet;
+    if (/^\*\*Check\*\*:/i.test(cleanBullet)) {
+      checkLine = cleanBullet.replace(/^\*\*Check\*\*:\s*/i, "");
+      const cm = checkLine.match(/^([A-Za-z0-9_-]+)\s+FAIL(?:\s*\(exit\s+[^)]+\))?\s+(.+)$/i);
+      if (cm) {
+        parsedKind = cm[1].toLowerCase();
+        parsedCmd = unwrapInlineCodeValue(cm[2]);
+      }
+    } else if (/^\*\*Unresolved\s+([A-Za-z0-9_-]+)\*\*:/i.test(cleanBullet)) {
+      const um = cleanBullet.match(/^\*\*Unresolved\s+([A-Za-z0-9_-]+)\*\*:\s*(.+)$/i);
+      if (um) {
+        checkLine = um[2];
+        parsedKind = `unres-${um[1].toLowerCase()}`;
+        parsedCmd = unwrapInlineCodeValue(um[2]);
+      }
+    } else if (/^\*\*Stall Phase\*\*:/i.test(cleanBullet)) {
+      const sm = cleanBullet.match(/^\*\*Stall Phase\*\*:\s*(`+[^`]+`+|\S+)\s*\((`+[^`]+`+|[^)]+)\)/i);
+      if (sm) {
+        return computePitfallSlot("stall", unwrapInlineCodeValue(sm[1]), unwrapInlineCodeValue(sm[2]));
+      }
+      checkLine = cleanBullet.replace(/^\*\*Stall Phase\*\*:\s*/i, "");
+    } else if (/^\*\*(?:Root Cause Anchor|Error|Diagnosis)\*\*:/i.test(cleanBullet)) {
+      anchorLine = cleanBullet.replace(/^\*\*[^*]+\*\*:\s*/i, "");
+    }
+  }
+  if (parsedKind && parsedCmd) {
+    return computePitfallSlot(parsedKind, parsedCmd, anchorLine);
+  }
+  const seedAnchor = anchorLine || firstContent;
+  const normHeading = normalizePitfallAnchor(meta.headingTitle);
+  const normCheck = normalizePitfallAnchor(checkLine);
+  const normAnchor = normalizePitfallAnchor(seedAnchor);
+  const combined = `${normHeading}|${normCheck}|${normAnchor}`;
+  if (combined.replace(/\|/g, "").trim().length < 6) return "";
+  return `pitfall:${sha256Hex(combined).slice(0, 12)}`;
+}
+
+function transformTopicAutoSectionDeterministic(
+  rawBody,
+  { topicName, workspacePath, memoryRoot, staleDays = 30, nowMs = Date.now() }
+) {
+  const beforeClean = parseMemoryFileHeader(rawBody).body;
+  const parts = splitTopicAutoEntries(beforeClean, topicName);
+  if (!parts.hasAutoSection) {
+    return { changed: false, body: beforeClean, actions: [], removedCount: 0, mergedCount: 0 };
+  }
+
+  const nonH3Prefix = [];
+  const h3Blocks = [];
+  for (const item of parts.entries) {
+    if (item.startsWith("### ")) {
+      h3Blocks.push(item);
+    } else {
+      nonH3Prefix.push(item);
+    }
+  }
+
+  const actions = [];
+  let removedCount = 0;
+  let mergedCount = 0;
+
+  // 1. Deterministic deduplication & pitfall occurrence folding
+  let afterDedup = [];
+  if (topicName === "sessions") {
+    const grouped = [];
+    for (let i = 0; i < h3Blocks.length; i++) {
+      const block = h3Blocks[i];
+      const meta = extractEntryMeta(block);
+      const convTag = extractSessionConvTag(block);
+      let existingIdx = -1;
+      for (let j = grouped.length - 1; j >= 0; j--) {
+        const g = grouped[j];
+        if (meta.slot && g.meta.slot && meta.slot === g.meta.slot) {
+          existingIdx = j;
+          break;
+        }
+        if (
+          convTag &&
+          g.convTag &&
+          convTag === g.convTag &&
+          (!meta.slot || !g.meta.slot || meta.slot === g.meta.slot)
+        ) {
+          existingIdx = j;
+          break;
+        }
+      }
+      if (existingIdx >= 0) {
+        const prev = grouped[existingIdx];
+        const incomingIsNewer =
+          !prev.meta.date || !meta.date || meta.date >= prev.meta.date;
+        if (incomingIsNewer) {
+          actions.push({
+            kind: "dedup_session",
+            droppedFp: prev.meta.fp || "",
+            keptFp: meta.fp || "",
+            key: meta.slot || (convTag ? `conv:${convTag}` : "")
+          });
+          grouped.splice(existingIdx, 1);
+          grouped.push({ block, meta, convTag });
+        } else {
+          actions.push({
+            kind: "dedup_session",
+            droppedFp: meta.fp || "",
+            keptFp: prev.meta.fp || "",
+            key: prev.meta.slot || (convTag ? `conv:${convTag}` : "")
+          });
+        }
+        removedCount += 1;
+      } else {
+        grouped.push({ block, meta, convTag });
+      }
+    }
+    afterDedup = grouped.map((g) => g.block);
+  } else if (topicName === "pitfalls") {
+    const keyIndex = new Map();
+    for (const block of h3Blocks) {
+      const meta = extractEntryMeta(block);
+      const key = deriveDeterministicPitfallKey(block);
+      if (key && keyIndex.has(key)) {
+        const idx = keyIndex.get(key);
+        const existingMeta = extractEntryMeta(afterDedup[idx]);
+        afterDedup[idx] = mergePitfallBlocks(afterDedup[idx], block, { fallbackSlot: key });
+        actions.push({
+          kind: "merge_pitfall",
+          key,
+          mergedFp: meta.fp || "",
+          intoFp: existingMeta.fp || ""
+        });
+        mergedCount += 1;
+      } else {
+        if (key) keyIndex.set(key, afterDedup.length);
+        afterDedup.push(block);
+      }
+    }
+  } else {
+    const slotIndex = new Map();
+    for (const block of h3Blocks) {
+      const meta = extractEntryMeta(block);
+      if (meta.slot && slotIndex.has(meta.slot)) {
+        const prevIdx = slotIndex.get(meta.slot);
+        const prevMeta = extractEntryMeta(afterDedup[prevIdx]);
+        actions.push({
+          kind: "dedup_slot",
+          slot: meta.slot,
+          droppedFp: prevMeta.fp || "",
+          keptFp: meta.fp || ""
+        });
+        afterDedup[prevIdx] = block;
+        removedCount += 1;
+      } else {
+        if (meta.slot) slotIndex.set(meta.slot, afterDedup.length);
+        afterDedup.push(block);
+      }
+    }
+  }
+
+  // 2. Evict dated one-off `sessions` milestones older than `staleDays`
+  const afterStale = [];
+  for (const block of afterDedup) {
+    if (topicName === "sessions") {
+      const meta = extractEntryMeta(block);
+      if (isIsoDate(meta.date)) {
+        const createdMs = Date.parse(`${meta.date}T00:00:00Z`);
+        if (Number.isFinite(createdMs)) {
+          const ageDays = Math.floor((nowMs - createdMs) / 86_400_000);
+          if (ageDays > staleDays) {
+            actions.push({
+              kind: "evict_stale_session",
+              fp: meta.fp || "",
+              date: meta.date,
+              ageDays
+            });
+            removedCount += 1;
+            continue;
+          }
+        }
+      }
+    }
+    afterStale.push(block);
+  }
+
+  // 3. Evict auto-entries whose ALL referenced workspace file paths no longer exist on disk
+  //    (conservatively keep if >=1 referenced path still exists)
+  const afterDeadPaths = [];
+  for (const block of afterStale) {
+    const meta = extractEntryMeta(block);
+    const lines = block.split("\n");
+    const bodyLines = lines.slice(1).filter((l) => !ENTRY_META_LINE_RE.test(l));
+    const spans = extractInlineCodeSpansOutsideFences([meta.headingTitle, ...bodyLines]);
+    const refPaths = [];
+    const seen = new Set();
+    for (const span of spans) {
+      const normRel = normalizeCandidateRepoPath(span, memoryRoot);
+      if (!normRel || seen.has(normRel)) continue;
+      const absCand = path.resolve(workspacePath, normRel);
+      if (!isPathInsideOrEqual(absCand, workspacePath)) continue;
+      seen.add(normRel);
+      refPaths.push({ normRel, absCand });
+    }
+    if (refPaths.length > 0 && refPaths.every((p) => !fs.existsSync(p.absCand))) {
+      actions.push({
+        kind: "evict_dead_paths",
+        fp: meta.fp || "",
+        paths: refPaths.map((p) => p.normRel)
+      });
+      removedCount += 1;
+      continue;
+    }
+    afterDeadPaths.push(block);
+  }
+
+  if (actions.length === 0) {
+    return { changed: false, body: beforeClean, actions: [], removedCount: 0, mergedCount: 0 };
+  }
+
+  const rendered = renderTopicAutoBody({
+    preamble: parts.preamble,
+    markerLine: parts.markerLine,
+    entries: [...nonH3Prefix, ...afterDeadPaths],
+    postamble: parts.postamble
+  });
+  const redactedBody = redactSecrets(rendered, { force: true }).text;
+  const changed = redactedBody !== beforeClean;
+  return {
+    changed,
+    body: changed ? redactedBody : beforeClean,
+    actions: changed ? actions : [],
+    removedCount: changed ? removedCount : 0,
+    mergedCount: changed ? mergedCount : 0
+  };
+}
+
+/**
+ * Zero-LLM deterministic memory bank cleanup primitive.
+ * Strictly operates only on auto-distilled entries after `<!-- agy-dart:auto-entries -->` /
+ * `## Auto-Distilled Entries`, never mutates user-authored preamble/postamble, and enforces
+ * `verifyConsolidatedTopicTransition` fail-closed before every write.
+ */
+export function consolidateMemoryBankDeterministic({
+  workspaceDir = "",
+  cfg = null,
+  homeDir = os.homedir(),
+  memoryDir = null,
+  staleDays = 30,
+  dryRun = false,
+  store = null,
+  syncFts = true,
+  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
+  nowFn = Date.now
+} = {}) {
+  const effectiveCfg = cfg || getEffectiveConfig();
+  const root = resolveMemoryRoot(workspaceDir, effectiveCfg, {
+    homeDir,
+    ...(memoryDir ? { memoryDir } : {})
+  });
+  if (!root) {
+    return {
+      ok: false,
+      reason: "invalid_memory_root",
+      dryRun: Boolean(dryRun),
+      changed: false,
+      totalBeforeBytes: 0,
+      totalAfterBytes: 0,
+      savedBytes: 0,
+      removedCount: 0,
+      mergedCount: 0,
+      blockedTopics: [],
+      topics: []
+    };
+  }
+
+  const safeStaleDays =
+    Number.isFinite(Number(staleDays)) && Number(staleDays) >= 1 ? Math.floor(Number(staleDays)) : 30;
+  const maxTopicBytes = Math.max(
+    4096,
+    Math.min(262144, Math.floor(Number(effectiveCfg?.memoryMaxTopicBytes) || DEFAULT_MAX_TOPIC_BYTES))
+  );
+  const nowMs = nowFn();
+
+  const rootExists = fs.existsSync(root.memoryRoot) && !hasSymlinkAtPath(root.memoryRoot);
+  if (
+    !rootExists ||
+    !fs.existsSync(root.topicsDir) ||
+    hasSymlinkAtPath(root.topicsDir) ||
+    !ensureSafeChildInRoot(root.memoryRoot, root.topicsDir)
+  ) {
+    return {
+      ok: true,
+      dryRun: Boolean(dryRun),
+      changed: false,
+      memoryRoot: root.memoryRoot,
+      workspacePath: root.workspacePath,
+      staleDays: safeStaleDays,
+      totalBeforeBytes: 0,
+      totalAfterBytes: 0,
+      savedBytes: 0,
+      removedCount: 0,
+      mergedCount: 0,
+      blockedTopics: [],
+      topics: [],
+      indexRev: null,
+      ftsSync: null
+    };
+  }
+
+  let dirEntries = [];
+  try {
+    dirEntries = fs.readdirSync(root.topicsDir, { withFileTypes: true });
+  } catch {
+    dirEntries = [];
+  }
+  dirEntries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+  const topicPlans = [];
+  const blockedTopics = [];
+  let totalBeforeBytes = 0;
+  let totalAfterBytes = 0;
+  let totalRemoved = 0;
+  let totalMerged = 0;
+  let anyChanged = false;
+  let anyWritten = false;
+
+  let scanned = 0;
+  for (const ent of dirEntries) {
+    if (!/\.md$/i.test(ent.name) || ent.name.startsWith(".")) continue;
+    if (scanned >= MAX_SYNC_TOPIC_FILES) break;
+    const fullPath = path.join(root.topicsDir, ent.name);
+    if (!ensureSafeChildInRoot(root.memoryRoot, fullPath) || detectSensitiveFile(fullPath).sensitive) {
+      continue;
+    }
+    let st = null;
+    try {
+      st = fs.lstatSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_SYNC_FILE_BYTES) continue;
+
+    const state = readMemoryFileState(fullPath);
+    if (!state.exists || state.invalid || state.size > MAX_SYNC_FILE_BYTES) continue;
+    scanned += 1;
+
+    const topicName = ent.name.slice(0, -3);
+    const beforeBodyBytes = Buffer.byteLength(state.body, "utf8");
+    const plan = transformTopicAutoSectionDeterministic(state.body, {
+      topicName,
+      workspacePath: root.workspacePath,
+      memoryRoot: root.memoryRoot,
+      staleDays: safeStaleDays,
+      nowMs
+    });
+
+    if (!plan.changed) {
+      totalBeforeBytes += beforeBodyBytes;
+      totalAfterBytes += beforeBodyBytes;
+      topicPlans.push({
+        topic: topicName,
+        rev: state.rev,
+        changed: false,
+        applied: false,
+        blocked: false,
+        beforeBytes: beforeBodyBytes,
+        afterBytes: beforeBodyBytes,
+        savedBytes: 0,
+        removedCount: 0,
+        mergedCount: 0,
+        actions: []
+      });
+      continue;
+    }
+
+    const gate = verifyConsolidatedTopicTransition(state.body, plan.body, {
+      topicName,
+      maxTopicBytes,
+      requireAutoSection: true
+    });
+    if (!gate.ok) {
+      totalBeforeBytes += beforeBodyBytes;
+      totalAfterBytes += beforeBodyBytes;
+      blockedTopics.push({ topic: topicName, violations: gate.violations });
+      topicPlans.push({
+        topic: topicName,
+        rev: state.rev,
+        changed: false,
+        applied: false,
+        blocked: true,
+        gateViolations: gate.violations,
+        beforeBytes: gate.beforeBytes,
+        afterBytes: gate.afterBytes,
+        savedBytes: 0,
+        removedCount: 0,
+        mergedCount: 0,
+        actions: plan.actions
+      });
+      continue;
+    }
+
+    if (dryRun) {
+      anyChanged = true;
+      totalBeforeBytes += gate.beforeBytes;
+      totalAfterBytes += gate.afterBytes;
+      totalRemoved += plan.removedCount;
+      totalMerged += plan.mergedCount;
+      topicPlans.push({
+        topic: topicName,
+        rev: state.rev,
+        changed: true,
+        applied: false,
+        blocked: false,
+        beforeBytes: gate.beforeBytes,
+        afterBytes: gate.afterBytes,
+        savedBytes: gate.beforeBytes - gate.afterBytes,
+        removedCount: plan.removedCount,
+        mergedCount: plan.mergedCount,
+        actions: plan.actions
+      });
+      continue;
+    }
+
+    let appliedOutcome = null;
+    const writeRes = updateMemoryFileWithCas(
+      fullPath,
+      (freshBody) => {
+        const freshPlan = transformTopicAutoSectionDeterministic(freshBody, {
+          topicName,
+          workspacePath: root.workspacePath,
+          memoryRoot: root.memoryRoot,
+          staleDays: safeStaleDays,
+          nowMs
+        });
+        if (!freshPlan.changed) {
+          appliedOutcome = { changed: false, blocked: false, gate: null, plan: freshPlan };
+          return { changed: false, body: freshBody };
+        }
+        const freshGate = verifyConsolidatedTopicTransition(freshBody, freshPlan.body, {
+          topicName,
+          maxTopicBytes,
+          requireAutoSection: true
+        });
+        if (!freshGate.ok) {
+          appliedOutcome = { changed: false, blocked: true, gate: freshGate, plan: freshPlan };
+          return { changed: false, body: freshBody };
+        }
+        appliedOutcome = { changed: true, blocked: false, gate: freshGate, plan: freshPlan };
+        return { changed: true, body: freshPlan.body };
+      },
+      {
+        memoryRoot: root.memoryRoot,
+        workspaceSlug: root.workspaceSlug,
+        lockTimeoutMs,
+        nowFn
+      }
+    );
+
+    if (appliedOutcome?.blocked) {
+      totalBeforeBytes += beforeBodyBytes;
+      totalAfterBytes += beforeBodyBytes;
+      blockedTopics.push({ topic: topicName, violations: appliedOutcome.gate.violations });
+      topicPlans.push({
+        topic: topicName,
+        rev: state.rev,
+        changed: false,
+        applied: false,
+        blocked: true,
+        gateViolations: appliedOutcome.gate.violations,
+        beforeBytes: appliedOutcome.gate.beforeBytes,
+        afterBytes: appliedOutcome.gate.afterBytes,
+        savedBytes: 0,
+        removedCount: 0,
+        mergedCount: 0,
+        actions: appliedOutcome.plan.actions
+      });
+    } else if (writeRes.ok && writeRes.changed && appliedOutcome?.gate) {
+      anyChanged = true;
+      anyWritten = true;
+      totalBeforeBytes += appliedOutcome.gate.beforeBytes;
+      totalAfterBytes += appliedOutcome.gate.afterBytes;
+      totalRemoved += appliedOutcome.plan.removedCount;
+      totalMerged += appliedOutcome.plan.mergedCount;
+      topicPlans.push({
+        topic: topicName,
+        rev: writeRes.rev,
+        changed: true,
+        applied: true,
+        blocked: false,
+        beforeBytes: appliedOutcome.gate.beforeBytes,
+        afterBytes: appliedOutcome.gate.afterBytes,
+        savedBytes: appliedOutcome.gate.beforeBytes - appliedOutcome.gate.afterBytes,
+        removedCount: appliedOutcome.plan.removedCount,
+        mergedCount: appliedOutcome.plan.mergedCount,
+        actions: appliedOutcome.plan.actions
+      });
+    } else {
+      totalBeforeBytes += beforeBodyBytes;
+      totalAfterBytes += beforeBodyBytes;
+      topicPlans.push({
+        topic: topicName,
+        rev: writeRes.rev ?? state.rev,
+        changed: false,
+        applied: false,
+        blocked: !writeRes.ok,
+        ...(writeRes.ok ? {} : { reason: writeRes.reason || "write_failed" }),
+        beforeBytes: beforeBodyBytes,
+        afterBytes: beforeBodyBytes,
+        savedBytes: 0,
+        removedCount: 0,
+        mergedCount: 0,
+        actions: []
+      });
+    }
+  }
+
+  let indexRev = null;
+  let ftsSync = null;
+  if (!dryRun && anyWritten) {
+    const maxIndexLines = Math.max(
+      20,
+      Math.min(500, Math.floor(Number(effectiveCfg?.memoryMaxIndexLines) || DEFAULT_MAX_INDEX_LINES))
+    );
+    const indexRes = updateMemoryFileWithCas(
+      root.indexPath,
+      (currentBody) => {
+        const nextBody = buildMemoryIndexBody(root.topicsDir, {
+          workspaceSlug: root.workspaceSlug,
+          maxIndexLines
+        });
+        if (currentBody.trim() === nextBody.trim()) {
+          return { changed: false, body: currentBody };
+        }
+        return { changed: true, body: nextBody };
+      },
+      {
+        memoryRoot: root.memoryRoot,
+        workspaceSlug: root.workspaceSlug,
+        lockTimeoutMs,
+        nowFn
+      }
+    );
+    if (indexRes?.ok) {
+      indexRev = indexRes.rev;
+    }
+    if (syncFts && store) {
+      const syncCfg = {
+        ...effectiveCfg,
+        memoryBank: true,
+        ...(memoryDir ? { memoryDir } : {})
+      };
+      try {
+        ftsSync = syncMemoryBankToFts(store, { workspaceDir, cfg: syncCfg, homeDir });
+      } catch (err) {
+        ftsSync = {
+          ok: false,
+          skipped: false,
+          reason: "fts_sync_error",
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    dryRun: Boolean(dryRun),
+    changed: anyChanged,
+    memoryRoot: root.memoryRoot,
+    workspacePath: root.workspacePath,
+    staleDays: safeStaleDays,
+    totalBeforeBytes,
+    totalAfterBytes,
+    savedBytes: totalBeforeBytes - totalAfterBytes,
+    removedCount: totalRemoved,
+    mergedCount: totalMerged,
+    blockedTopics,
+    topics: topicPlans,
+    indexRev,
+    ftsSync
   };
 }

@@ -7,6 +7,12 @@
         if (root) {
           if (root.dataset) root.dataset.themeMode = mode;
           root.setAttribute('data-theme', dark ? 'mocha' : 'light');
+          if (typeof window !== 'undefined' && typeof URLSearchParams === 'function') {
+            var params = new URLSearchParams((window.location && window.location.search) || '');
+            if (params.get('popout') === '1') {
+              root.setAttribute('data-popout', '1');
+            }
+          }
         }
       } catch {}
     })();

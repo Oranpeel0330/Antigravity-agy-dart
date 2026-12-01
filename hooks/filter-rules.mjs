@@ -46,6 +46,8 @@ export function isFailureAnchorLine(line, { includeTimeout = false } = {}) {
   );
 }
 
+const TEST_TOTAL_LINE = /^\s*(?:[#ℹ]\s*)?(?:(?:tests?|suites?|pass|fail|cancelled|skipped|todo|duration_ms)\s+\d|(?:Tests|Test Suites|test result):|\d+ passed\b|Ran \d+ tests?\b)/i;
+
 const FAILURE_EXCERPT_PASS_NOISE_RE =
   /^\s*(?:PASS\b|---\s*PASS\b|ok(?:\s+\d+\b|\s+-)|[✓✔](?:\s|$)|-\s*\[PASS\b|##\s*\[PASS\b|\[PASS\b|\$\s+)/i;
 const FAILURE_EXCERPT_PASS_LINE_TAIL_RE = /(?:\bPASSED\b(?:\s*\[[^\]]*\])?|\.\.\.\s*ok)\s*$/i;
@@ -497,6 +499,344 @@ export function truncateHeadTailUtf8Safe(
   const head = truncateUtf8Safe(text.slice(0, headChars).replace(/[\uD800-\uDBFF]$/, ""), headBudget).trimEnd();
   const tail = tailWithin(tailBudget, availChars - headChars).trimStart();
   return `${head}${marker}${tail}`;
+}
+
+const TEMPLATE_ISO_TS_RE = /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b/g;
+const TEMPLATE_CLOCK_TS_RE = /\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b/g;
+const TEMPLATE_UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const TEMPLATE_HEX_ADDR_RE = /\b0x[0-9a-f]+\b/gi;
+const TEMPLATE_DURATION_RE = /\b\d+(?:\.\d+)?\s*(?:ms|µs|us|ns|s)\b/gi;
+const TEMPLATE_NUMBER_RE = /\b\d+(?:\.\d+)?\b/g;
+
+function normalizeLogTemplateLine(line, isAnchor = false) {
+  if (typeof line !== "string") return "";
+  const trimmed = line.trim();
+  if (!trimmed) return "";
+  let s = trimmed
+    .replace(TEMPLATE_ISO_TS_RE, "<TS>")
+    .replace(TEMPLATE_CLOCK_TS_RE, "<TIME>")
+    .replace(TEMPLATE_UUID_RE, "<UUID>")
+    .replace(TEMPLATE_HEX_ADDR_RE, "<HEX>")
+    .replace(TEMPLATE_DURATION_RE, "<DUR>");
+  if (!isAnchor) {
+    s = s.replace(TEMPLATE_NUMBER_RE, "<NUM>");
+  }
+  return s.replace(/\s+/g, " ");
+}
+
+function isRedundantPeriodicSlice(arr, start, len) {
+  const half = Math.floor(len / 2);
+  for (let p = 1; p < len; p++) {
+    let matchesPeriod = true;
+    for (let j = p; j < len; j++) {
+      if (arr[start + j] !== arr[start + (j % p)]) {
+        matchesPeriod = false;
+        break;
+      }
+    }
+    if (!matchesPeriod) continue;
+    // Full repeat inside window (p <= len / 2), OR truncated prefix of a repeating p-line cycle
+    // whose very next line continues the exact same period.
+    if (p <= half) return true;
+    if (start + len < arr.length && arr[start + len] === arr[start + (len % p)]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Linear-time, zero-dependency log template clustering & multi-line self-repeat folding.
+ *   1. Multi-line block folding (2..10 lines, contiguous or interleaved, occurrences >= 3):
+ *      keeps first block verbatim and folds repeats into `... [similar block repeated ×N total]`.
+ *   2. Non-contiguous single-line template clustering (occurrences >= 4):
+ *      keeps first verbatim + last verbatim (if distinct) + `... [×N similar lines folded]`.
+ *   3. Protects unique failure anchor lines (`isFailureAnchorLine` first hits) and test totals (`TEST_TOTAL_LINE`).
+ *   4. Anti-bloat guard: only applies when UTF-8 byte size strictly decreases AND saves >= 128 B
+ *      (or folds >= 3 redundant items); otherwise returns the input verbatim.
+ */
+export function collapseRepetitiveLogTemplates(
+  text,
+  {
+    minBlockLines = 2,
+    maxBlockLines = 10,
+    minBlockCount = 3,
+    minLineCount = 4,
+    minSavedBytes = 128,
+    minFoldedItems = 3
+  } = {}
+) {
+  if (!text || typeof text !== "string") {
+    return {
+      folded: false,
+      text: typeof text === "string" ? text : "",
+      rawBytes: 0,
+      foldedBytes: 0,
+      savedBytes: 0,
+      blockGroupsFolded: 0,
+      lineGroupsFolded: 0,
+      foldedLines: 0
+    };
+  }
+  const normalized = text.includes("\r") ? text.replace(/\r\n/g, "\n").replace(/\r/g, "\n") : text;
+  const rawBytes = Buffer.byteLength(normalized, "utf8");
+  const rawLines = normalized.split("\n");
+  const n = rawLines.length;
+  const safeMinBlock = Math.max(2, Math.min(10, Math.floor(minBlockLines)));
+  const safeMaxBlock = Math.max(safeMinBlock, Math.min(10, Math.floor(maxBlockLines)));
+  const safeMinBlockCount = Math.max(2, Math.floor(minBlockCount));
+  const safeMinLineCount = Math.max(3, Math.floor(minLineCount));
+  const safeMinSavedBytes = Math.max(1, Math.floor(minSavedBytes));
+  const safeMinFoldedItems = Math.max(1, Math.floor(minFoldedItems));
+
+  const emptyResult = {
+    folded: false,
+    text,
+    rawBytes,
+    foldedBytes: rawBytes,
+    savedBytes: 0,
+    blockGroupsFolded: 0,
+    lineGroupsFolded: 0,
+    foldedLines: 0
+  };
+  if (n < Math.min(safeMinLineCount, safeMinBlock * safeMinBlockCount)) {
+    return emptyResult;
+  }
+
+  const isAnchor = new Uint8Array(n);
+  const isTotal = new Uint8Array(n);
+  const normLines = new Array(n);
+  const lineFreq = new Map();
+
+  for (let i = 0; i < n; i++) {
+    const raw = rawLines[i];
+    const total = TEST_TOTAL_LINE.test(raw);
+    const anchor = !total && isFailureAnchorLine(raw);
+    isTotal[i] = total ? 1 : 0;
+    isAnchor[i] = anchor ? 1 : 0;
+    const norm = normalizeLogTemplateLine(raw, anchor);
+    normLines[i] = norm;
+    if (norm && !total) {
+      lineFreq.set(norm, (lineFreq.get(norm) || 0) + 1);
+    }
+  }
+
+  // Pass 1: Multi-line block self-repeat folding (longest non-periodic 2..10 line blocks first)
+  const blockAction = new Uint8Array(n); // 0 = normal, 1 = kept first block, 2 = suppressed repeat
+  const blockMarkerAfter = new Map(); // endIdx -> marker string
+  let blockGroupsFolded = 0;
+  let blockSuppressedOccurrences = 0;
+  let blockSuppressedLines = 0;
+
+  for (let L = safeMaxBlock; L >= safeMinBlock; L--) {
+    const buckets = new Map(); // sig -> { starts: number[], lastEnd: number }
+    for (let i = 0; i <= n - L; i++) {
+      if (blockAction[i] !== 0) continue;
+      const headNorm = normLines[i];
+      if (!headNorm || (lineFreq.get(headNorm) || 0) < safeMinBlockCount) continue;
+      if (!normLines[i + L - 1]) continue;
+
+      let valid = true;
+      let nonEmptyCount = 0;
+      for (let j = 0; j < L; j++) {
+        const idx = i + j;
+        if (blockAction[idx] !== 0 || isTotal[idx] === 1) {
+          valid = false;
+          break;
+        }
+        if (normLines[idx]) nonEmptyCount += 1;
+      }
+      if (!valid || nonEmptyCount < 2) continue;
+      if (isRedundantPeriodicSlice(normLines, i, L)) continue;
+
+      let sig = normLines[i];
+      for (let j = 1; j < L; j++) {
+        sig += "\n" + normLines[i + j];
+      }
+      let bucket = buckets.get(sig);
+      if (!bucket) {
+        bucket = { starts: [i], lastEnd: i + L };
+        buckets.set(sig, bucket);
+      } else if (i >= bucket.lastEnd) {
+        bucket.starts.push(i);
+        bucket.lastEnd = i + L;
+      }
+    }
+
+    const winners = [];
+    for (const bucket of buckets.values()) {
+      if (bucket.starts.length >= safeMinBlockCount) {
+        winners.push(bucket.starts);
+      }
+    }
+    if (winners.length === 0) continue;
+
+    winners.sort((a, b) => b.length - a.length || a[0] - b[0]);
+
+    for (const starts of winners) {
+      const validStarts = [];
+      for (const s of starts) {
+        let free = true;
+        for (let j = 0; j < L; j++) {
+          if (blockAction[s + j] !== 0) {
+            free = false;
+            break;
+          }
+        }
+        if (free) validStarts.push(s);
+      }
+      if (validStarts.length < safeMinBlockCount) continue;
+
+      const firstStart = validStarts[0];
+      const lastStart = validStarts[validStarts.length - 1];
+      for (let j = 0; j < L; j++) {
+        blockAction[firstStart + j] = 1;
+      }
+      for (let k = 1; k < validStarts.length; k++) {
+        const st = validStarts[k];
+        for (let j = 0; j < L; j++) {
+          blockAction[st + j] = 2;
+        }
+      }
+
+      let lastDiffHint = "";
+      for (let j = 0; j < L; j++) {
+        const aLine = rawLines[firstStart + j];
+        const bLine = rawLines[lastStart + j];
+        if (aLine !== bLine) {
+          const cleanDiff = bLine.trim().replace(/\s+/g, " ");
+          lastDiffHint = cleanDiff.length > 110 ? `${cleanDiff.slice(0, 107)}...` : cleanDiff;
+          break;
+        }
+      }
+      const marker = lastDiffHint
+        ? `... [similar block repeated ×${validStarts.length} total; last: ${lastDiffHint}]`
+        : `... [similar block repeated ×${validStarts.length} total]`;
+      blockMarkerAfter.set(firstStart + L - 1, marker);
+      blockGroupsFolded += 1;
+      blockSuppressedOccurrences += validStarts.length - 1;
+      blockSuppressedLines += (validStarts.length - 1) * L;
+    }
+  }
+
+  // Materialize Pass 1 lines (preserving first-hit blocks + markers; collapsing blank holes from suppressed blocks)
+  const stage1 = [];
+  let prevSuppressed = false;
+  for (let i = 0; i < n; i++) {
+    const act = blockAction[i];
+    if (act === 2) {
+      prevSuppressed = true;
+      continue;
+    }
+    if (prevSuppressed && !rawLines[i].trim()) {
+      prevSuppressed = false;
+      continue;
+    }
+    prevSuppressed = false;
+    stage1.push({
+      raw: rawLines[i],
+      norm: normLines[i],
+      isTotal: isTotal[i] === 1,
+      isAnchor: isAnchor[i] === 1,
+      locked: act === 1
+    });
+    const marker = blockMarkerAfter.get(i);
+    if (marker) {
+      stage1.push({
+        raw: marker,
+        norm: "",
+        isTotal: false,
+        isAnchor: false,
+        locked: true
+      });
+    }
+  }
+
+  // Pass 2: Non-contiguous single-line template clustering (occurrences >= minLineCount)
+  const tplBuckets = new Map();
+  for (let i = 0; i < stage1.length; i++) {
+    const item = stage1[i];
+    if (item.locked || item.isTotal || !item.norm) continue;
+    let idxs = tplBuckets.get(item.norm);
+    if (!idxs) {
+      idxs = [i];
+      tplBuckets.set(item.norm, idxs);
+    } else {
+      idxs.push(i);
+    }
+  }
+
+  const suppressIdx = new Uint8Array(stage1.length);
+  const insertAfter = new Map();
+  const insertBefore = new Map();
+  let lineGroupsFolded = 0;
+  let singleLinesSuppressed = 0;
+
+  for (const idxs of tplBuckets.values()) {
+    if (idxs.length < safeMinLineCount) continue;
+    const firstIdx = idxs[0];
+    const lastIdx = idxs[idxs.length - 1];
+    const keepLast = stage1[lastIdx].raw !== stage1[firstIdx].raw;
+    const keptCount = keepLast ? 2 : 1;
+    const foldedInGroup = idxs.length - keptCount;
+    if (foldedInGroup <= 0) continue;
+
+    for (let k = 1; k < idxs.length; k++) {
+      const idx = idxs[k];
+      if (keepLast && idx === lastIdx) continue;
+      suppressIdx[idx] = 1;
+    }
+    const marker = `... [×${foldedInGroup} similar lines folded]`;
+    if (keepLast) {
+      if (!insertBefore.has(lastIdx)) insertBefore.set(lastIdx, []);
+      insertBefore.get(lastIdx).push(marker);
+    } else {
+      if (!insertAfter.has(firstIdx)) insertAfter.set(firstIdx, []);
+      insertAfter.get(firstIdx).push(marker);
+    }
+    lineGroupsFolded += 1;
+    singleLinesSuppressed += foldedInGroup;
+  }
+
+  const totalFoldedItems = blockSuppressedOccurrences + singleLinesSuppressed;
+  const totalFoldedLines = blockSuppressedLines + singleLinesSuppressed;
+  if (totalFoldedItems === 0) {
+    return emptyResult;
+  }
+
+  const outLines = [];
+  for (let i = 0; i < stage1.length; i++) {
+    if (suppressIdx[i] === 1) continue;
+    const pre = insertBefore.get(i);
+    if (pre) {
+      for (const m of pre) outLines.push(m);
+    }
+    outLines.push(stage1[i].raw);
+    const post = insertAfter.get(i);
+    if (post) {
+      for (const m of post) outLines.push(m);
+    }
+  }
+
+  const candidate = outLines.join("\n");
+  const foldedBytes = Buffer.byteLength(candidate, "utf8");
+  const savedBytes = rawBytes - foldedBytes;
+  const meetsGuard =
+    foldedBytes < rawBytes && (savedBytes >= safeMinSavedBytes || totalFoldedItems >= safeMinFoldedItems);
+  if (!meetsGuard) {
+    return emptyResult;
+  }
+
+  return {
+    folded: true,
+    text: candidate,
+    rawBytes,
+    foldedBytes,
+    savedBytes,
+    blockGroupsFolded,
+    lineGroupsFolded,
+    foldedLines: totalFoldedLines
+  };
 }
 
 /**
@@ -2805,7 +3145,6 @@ function repeatedRunEnd(lines, start) {
 
 const PASS_REPORTER_LINE = /^\s*(?:TAP version \d+$|# Subtest: |ok \d+(?:\s+-\s|$)|[✔✓]\s+.*\([\d.]+\s*(?:ms|s)\)\s*$|--- PASS: |PASS\s+\S+\.(?:[cm]?[jt]sx?|py)\b|test \S+ \.\.\. ok$|---$|\.\.\.$|\d+\.\.\d+$)/;
 const TAP_TEST_METADATA = /^\s+(?:duration_ms:\s+[\d.]+|type:\s+['"]?(?:test|suite)['"]?)\s*$/;
-const TEST_TOTAL_LINE = /^\s*(?:[#ℹ]\s*)?(?:(?:tests?|suites?|pass|fail|cancelled|skipped|todo|duration_ms)\s+\d|(?:Tests|Test Suites|test result):|\d+ passed\b|Ran \d+ tests?\b)/i;
 
 export function compactPassingTestOutput(text, maxBytes, maxChars = maxBytes) {
   const fits = value => value.length <= maxChars && Buffer.byteLength(value, "utf8") <= maxBytes;
@@ -3744,14 +4083,34 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
   }
 
   const keepTail = exitCode !== 0 && (Boolean(rule?.preserveTailOnFail) || Boolean(rule?.custom));
-  const effectiveReserve = Math.max(
-    reserveFooter,
-    (exitCode !== 0 ? 200 : 180) +
-      Buffer.byteLength(String(ruleId || ""), "utf8") +
-      Buffer.byteLength(noteParts.join(", "), "utf8") +
-      Buffer.byteLength(sourceHint, "utf8")
-  );
-  const bodyBudget = Math.max(0, maxBytes - effectiveReserve);
+  const computeBodyBudget = () => {
+    const reserve = Math.max(
+      reserveFooter,
+      (exitCode !== 0 ? 200 : 180) +
+        Buffer.byteLength(String(ruleId || ""), "utf8") +
+        Buffer.byteLength(noteParts.join(", "), "utf8") +
+        Buffer.byteLength(sourceHint, "utf8")
+    );
+    return Math.max(0, maxBytes - reserve);
+  };
+  let bodyBudget = computeBodyBudget();
+  let templateFolded = false;
+  const skipTemplateFold = ruleId === "git-diff" || ruleId === "git-status";
+  if (
+    !crushedJson &&
+    !skipTemplateFold &&
+    Buffer.byteLength(filtered, "utf8") > bodyBudget &&
+    !(isJsonLikeFn && isJsonLikeFn(filtered))
+  ) {
+    const tpl = collapseRepetitiveLogTemplates(filtered);
+    if (tpl.folded) {
+      filtered = tpl.text;
+      templateFolded = true;
+      truncated = true;
+      noteParts.push("template-folded");
+      bodyBudget = computeBodyBudget();
+    }
+  }
   if (Buffer.byteLength(filtered, "utf8") > bodyBudget) {
     if (exitCode !== 0) {
       const anchored = compactFailureWithErrorAnchors(filtered, bodyBudget);
@@ -3775,6 +4134,7 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
   if (
     !truncated &&
     !crushedJson &&
+    !templateFolded &&
     !options.note &&
     !hasRuleNotes &&
     filteredBodyBytes >= rawBytes &&
@@ -3785,7 +4145,8 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
   }
 
   const savedBytes = Math.max(0, rawBytes - filteredBodyBytes);
-  const wasFiltered = truncated || crushedJson || savedBytes >= 256 || Boolean(options.note) || hasRuleNotes;
+  const wasFiltered =
+    truncated || crushedJson || templateFolded || savedBytes >= 256 || Boolean(options.note) || hasRuleNotes;
 
   if (wasFiltered) {
     const pct = rawBytes > 0 ? ((savedBytes / rawBytes) * 100).toFixed(0) : "0";

@@ -998,6 +998,30 @@
       height: 14px;
     }
 
+    .icon-btn.is-pinned {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+
+    .icon-btn.is-busy {
+      opacity: 0.65;
+      pointer-events: none;
+    }
+
+    .auto-follow-chip {
+      max-width: 185px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .auto-follow-chip.is-locked {
+      background: var(--warn-soft);
+      border-color: var(--warn-border);
+      color: var(--warn-text);
+    }
+
     .cutoff-control {
       display: inline-flex;
       align-items: center;
@@ -1275,6 +1299,56 @@
       color: var(--warn);
       font-size: 12px;
       line-height: 1;
+    }
+
+    .popout-launch-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 30px;
+      padding: 0 9px;
+      border-radius: var(--radius-md);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent-text);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
+    }
+
+    .popout-launch-btn:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .popout-launch-btn.is-busy {
+      opacity: 0.72;
+      pointer-events: none;
+    }
+
+    .popout-launch-icon {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+    }
+
+    .popout-new-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1px 4px;
+      border-radius: 999px;
+      background: var(--accent);
+      color: var(--accent-fg);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      line-height: 1.25;
+      flex-shrink: 0;
     }
 
     .star-banner {
@@ -2943,6 +3017,12 @@
       }
     }
 
+    @media (max-width: 440px) {
+      .popout-launch-btn .popout-new-badge {
+        display: none;
+      }
+    }
+
     .storage-health-actions {
       display: inline-flex;
       align-items: center;
@@ -3169,6 +3249,18 @@
         font-size: 11px;
       }
 
+      .topbar .popout-launch-btn {
+        height: 24px;
+        padding: 0 7px;
+        gap: 4px;
+        font-size: 11px;
+      }
+
+      .topbar .popout-launch-icon {
+        width: 12px;
+        height: 12px;
+      }
+
       .section-jump-strip {
         height: 22px;
         padding: 2px;
@@ -3243,4 +3335,251 @@
       .keepalive-reset-btn {
         padding: 2px 6px 2px 5px;
       }
+    }
+
+    /* Companion Popout Slim Mode (?popout=1 only; native sidecar untouched) */
+    .popout-handoff-bar {
+      display: none;
+    }
+
+    [data-popout="1"],
+    [data-popout="1"] body {
+      background-color: var(--shell-bg);
+      font-family: 'Source Han Sans CN', sans-serif;
+    }
+
+    [data-popout="1"] .mono,
+    [data-popout="1"] .ctx-hero-tokens,
+    [data-popout="1"] .ctx-hero-pct {
+      font-family: 'Source Han Sans CN', sans-serif;
+      font-variant-numeric: lining-nums tabular-nums;
+    }
+
+    [data-popout="1"] .keepalive-max-input {
+      font-variant-numeric: lining-nums tabular-nums;
+    }
+
+    [data-popout="1"] .shell {
+      max-width: none;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      border-left: none;
+      border-right: none;
+      padding-bottom: 0;
+    }
+
+    [data-popout="1"] .topbar {
+      padding: 4px 6px;
+      gap: 0;
+    }
+
+    [data-popout="1"] .topbar > .topbar-row:first-of-type,
+    [data-popout="1"] #toggle-active-btn,
+    [data-popout="1"] #github-star-link,
+    [data-popout="1"] #lang-toggle,
+    [data-popout="1"] #popout-window-btn,
+    [data-popout="1"] #scope-switcher-row,
+    [data-popout="1"] #telemetry-banner,
+    [data-popout="1"] #version-update-banner,
+    [data-popout="1"] #star-milestone-banner,
+    [data-popout="1"] #safety-audit-card,
+    [data-popout="1"] #watchdog-card,
+    [data-popout="1"] #savings-breakdown-card,
+    [data-popout="1"] #search-inspector-card,
+    [data-popout="1"] #exempt-accordion,
+    [data-popout="1"] #gates-health-accordion,
+    [data-popout="1"] #kv-cache-card .ctx-overview-box > .band-head,
+    [data-popout="1"] .ctx-meta-row,
+    [data-popout="1"] #kv-ctx-synth-note,
+    [data-popout="1"] #kv-safety-synergy-tip,
+    [data-popout="1"] #kv-cost-savings,
+    [data-popout="1"] #kv-guidance-bar,
+    [data-popout="1"] #kv-cache-card .kpi-strip,
+    [data-popout="1"] #kv-composition-row,
+    [data-popout="1"] #kv-turns-chart-row,
+    [data-popout="1"] #kv-loop-row,
+    [data-popout="1"] #kv-bust-causes,
+    [data-popout="1"] #kv-short-gap-row,
+    [data-popout="1"] #kv-ghost-row,
+    [data-popout="1"] #kv-keepalive-interval,
+    [data-popout="1"] #kv-keepalive-interval-custom-wrap,
+    [data-popout="1"] #kv-keepalive-follow-btn,
+    [data-popout="1"] .popout-handoff-footer,
+    [data-popout="1"] #kv-handoff-drawer {
+      display: none !important;
+    }
+
+    [data-popout="1"] .topbar > .topbar-row:nth-of-type(2) {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      flex-wrap: nowrap;
+    }
+
+    [data-popout="1"] .topbar-pills {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex: 1 1 auto;
+      min-width: 0;
+      flex-wrap: nowrap;
+    }
+
+    [data-popout="1"] #auto-follow-chip {
+      flex: 0 0 auto;
+      max-width: none;
+      padding: 2px 6px;
+      font-size: 11px;
+      line-height: 1.3;
+    }
+
+    [data-popout="1"] #kv-keepalive-group {
+      flex: 0 1 auto;
+      min-width: 0;
+      width: auto;
+      border-radius: var(--radius-md);
+      padding: 0;
+    }
+
+    [data-popout="1"] #kv-keepalive-group #kv-keepalive-btn {
+      padding: 2px 5px 2px 6px;
+      font-size: 11px;
+      line-height: 1.3;
+      white-space: nowrap;
+    }
+
+    [data-popout="1"] .keepalive-max-wrap {
+      padding: 0 3px;
+      font-size: 11px;
+    }
+
+    [data-popout="1"] .keepalive-max-input {
+      width: 24px;
+      font-size: 11px;
+      padding: 1px 0;
+    }
+
+    [data-popout="1"] .keepalive-reset-btn {
+      padding: 1px 4px;
+      font-size: 11px;
+    }
+
+    [data-popout="1"] .header-actions {
+      flex: 0 0 auto;
+      margin-left: auto;
+      gap: 3px;
+    }
+
+    [data-popout="1"] .topbar .icon-btn {
+      width: 22px;
+      height: 22px;
+      padding: 4px;
+    }
+
+    [data-popout="1"] .topbar .icon-btn svg {
+      width: 12px;
+      height: 12px;
+    }
+
+    [data-popout="1"] .band.band-context-first {
+      flex: 1 1 auto;
+      display: flex;
+      margin: 4px;
+    }
+
+    [data-popout="1"] .ctx-overview-box {
+      flex: 1 1 auto;
+      justify-content: space-between;
+      padding: 6px 8px;
+      gap: 5px;
+      border-radius: 8px;
+    }
+
+    [data-popout="1"] #ctx-spotlight-box {
+      order: 1;
+      padding: 5px 7px;
+      gap: 4px;
+    }
+
+    [data-popout="1"] .ctx-hero-label {
+      font-size: 11.5px;
+    }
+
+    [data-popout="1"] .ctx-hero-tokens {
+      font-size: 17px;
+    }
+
+    [data-popout="1"] .ctx-hero-pct {
+      padding: 1px 5px;
+      font-size: 11px;
+    }
+
+    [data-popout="1"] .ctx-usage-track {
+      height: 5px;
+    }
+
+    [data-popout="1"] #kv-ttl-bar-row {
+      order: 2;
+      gap: 3px;
+    }
+
+    [data-popout="1"] .ttl-head {
+      flex-wrap: nowrap;
+      gap: 4px;
+      font-size: 11px;
+    }
+
+    [data-popout="1"] #kv-ttl-bar-label {
+      white-space: nowrap;
+      flex-shrink: 0;
+      font-size: 11px;
+    }
+
+    [data-popout="1"] .ttl-head-right {
+      flex-wrap: nowrap;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    [data-popout="1"] #kv-ttl-bar-text {
+      white-space: nowrap;
+      font-size: 11px;
+    }
+
+    [data-popout="1"] .warm-now-btn {
+      padding: 1px 6px;
+      font-size: 10.5px;
+    }
+
+    [data-popout="1"] .popout-handoff-bar {
+      order: 3;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      padding-top: 0;
+    }
+
+    [data-popout="1"] .popout-handoff-actions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    [data-popout="1"] .popout-handoff-btn {
+      width: 100%;
+      min-height: 26px;
+      padding: 3px 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      justify-content: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    [data-popout="1"] .popout-handoff-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
     }

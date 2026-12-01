@@ -959,8 +959,26 @@ function parseIsoTimeMs(val) {
   return Number.isFinite(ms) ? ms : null;
 }
 
-function extractValidUserMessage(step, windowTag, orderIdx) {
+function isNonHumanSourceStep(step) {
+  const src = step?.source;
+  if (!src || typeof src !== "object" || Array.isArray(src)) return false;
+  if (typeof src.kind === "string" && src.kind.trim()) {
+    if (src.kind.trim().toLowerCase() !== "user") {
+      return true;
+    }
+  }
+  if (typeof src.form === "string" && src.form.trim()) {
+    const form = src.form.trim().toLowerCase();
+    if (form === "notice" || form === "relay") {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function extractValidUserMessage(step, windowTag, orderIdx) {
   if (!step || typeof step !== "object") return null;
+  if (isNonHumanSourceStep(step)) return null;
   const rawType = typeof step.type === "string" ? step.type.trim().toUpperCase() : "";
   if (
     rawType === "PLANNER_RESPONSE" ||

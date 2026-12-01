@@ -14,6 +14,7 @@ import {
 } from "./cache/transcript-locator.js";
 import {
   estimateCalibratedTtl,
+  extractStepMaxOutputTokens,
   extractStepMaxTokenLimit,
   extractStepTokenUsage,
   firstNonNeg,
@@ -71,6 +72,7 @@ export {
   resolveConversationBrainDir,
   resolveConversationOwnedFile,
   estimateCalibratedTtl,
+  extractStepMaxOutputTokens,
   extractStepMaxTokenLimit,
   extractStepTokenUsage,
   parseTranscriptLines,
@@ -3309,6 +3311,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
     Number.isFinite(options.windowTokens) && options.windowTokens > 0 ? options.windowTokens : null;
   const explicitMaxTokenLimit =
     parsePositiveTokenLimit(options.maxTokenLimit);
+  const rawExplicitMaxOutput = toNonNegNum(options.maxOutputTokens);
+  const explicitMaxOutputTokens =
+    rawExplicitMaxOutput !== null && rawExplicitMaxOutput > 0 ? Math.round(rawExplicitMaxOutput) : null;
   const explicitWarnTokens =
     Number.isFinite(options.warnTokens) && options.warnTokens > 0 ? options.warnTokens : null;
   const explicitCriticalTokens =
@@ -3374,6 +3379,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let currentContextTokens = 0;
   let currentModel = "";
   let transcriptMaxTokenLimit = null;
+  let transcriptMaxOutputTokens = null;
   let lastPlannerMs = null;
   let totalMediaCount = 0;
   let multimodalHighCtxTurns = 0;
@@ -3928,6 +3934,10 @@ export function analyzeTranscriptCache(steps, options = {}) {
     const stepLimit = extractStepMaxTokenLimit(step);
     if (stepLimit !== null) {
       transcriptMaxTokenLimit = stepLimit;
+    }
+    const stepMaxOut = extractStepMaxOutputTokens(step);
+    if (stepMaxOut !== null) {
+      transcriptMaxOutputTokens = stepMaxOut;
     }
 
     const stepIsSubagent = isSubagentStep(step);
@@ -5311,16 +5321,34 @@ export function analyzeTranscriptCache(steps, options = {}) {
   }
 
   const inputPricePer1M = explicitInputPricePer1M ?? matchedProfile.inputPer1M ?? DEFAULT_INPUT_PRICE_PER_1M;
-  const warnTokens = explicitWarnTokens ?? Math.round(windowTokens * WARN_WINDOW_RATIO);
-  const criticalTokens = explicitCriticalTokens ?? Math.round(windowTokens * CRITICAL_WINDOW_RATIO);
-  const coldCompactTokens = explicitColdCompactTokens ?? Math.round(windowTokens * COLD_COMPACT_WINDOW_RATIO);
-  const delayHotMinTokens = explicitDelayHotTokens ?? Math.round(windowTokens * DELAY_HOT_WINDOW_RATIO);
-  const contextUtilization = windowTokens > 0 ? Number((currentContextTokens / windowTokens).toFixed(4)) : 0;
+  const rawReservedOutput =
+    explicitMaxOutputTokens ??
+    transcriptMaxOutputTokens ??
+    (Number.isFinite(matchedProfile.reservedOutputTokens) && matchedProfile.reservedOutputTokens > 0
+      ? matchedProfile.reservedOutputTokens
+      : 0);
+  const maxAllowedReserved = Math.max(0, Math.floor(windowTokens * 0.5) - 1);
+  const effectiveReservedOutputTokens =
+    Number.isFinite(rawReservedOutput) && rawReservedOutput > 0
+      ? Math.min(Math.round(rawReservedOutput), maxAllowedReserved)
+      : 0;
+  const effectiveInputWindowTokens = Math.max(4096, windowTokens - effectiveReservedOutputTokens);
+
+  const warnTokens = explicitWarnTokens ?? Math.round(effectiveInputWindowTokens * WARN_WINDOW_RATIO);
+  const criticalTokens = explicitCriticalTokens ?? Math.round(effectiveInputWindowTokens * CRITICAL_WINDOW_RATIO);
+  const coldCompactTokens = explicitColdCompactTokens ?? Math.round(effectiveInputWindowTokens * COLD_COMPACT_WINDOW_RATIO);
+  const delayHotMinTokens = explicitDelayHotTokens ?? Math.round(effectiveInputWindowTokens * DELAY_HOT_WINDOW_RATIO);
+  const contextUtilization =
+    effectiveInputWindowTokens > 0
+      ? Number((currentContextTokens / effectiveInputWindowTokens).toFixed(4))
+      : 0;
 
   const matchedMinCacheable = matchedProfile.minCacheableTokens ?? MIN_CACHEABLE_CONTEXT_TOKENS;
   const modelProfile = {
     id: matchedProfile.id,
     windowTokens,
+    reservedOutputTokens: effectiveReservedOutputTokens,
+    effectiveInputWindowTokens,
     windowSource,
     defaultTtlSec: matchedProfile.ttlSec,
     cacheDiscountRate,
@@ -5962,8 +5990,14 @@ export function formatCacheDiagMarkdown(diag, options = {}) {
     const ttlSrc = diag.ttlSource;
     const winTag = winSrc ? `, ${winSrc}` : "";
     const ttlTag = ttlSrc ? ` [${ttlSrc}]` : "";
+    const reservedOut = Number(diag.modelProfile.reservedOutputTokens || 0);
+    const effInput = Number(diag.modelProfile.effectiveInputWindowTokens || diag.modelProfile.windowTokens || 0);
+    const effTag =
+      reservedOut > 0
+        ? `, eff ${Math.round(effInput / 1000)}k / -${Math.round(reservedOut / 1000)}k out`
+        : "";
     lines.push(
-      `| Model profile / window | ${diag.modelProfile.id} (${Math.round(diag.modelProfile.windowTokens / 1000)}k${winTag}, TTL ${diag.cacheTtlSec ?? diag.modelProfile.defaultTtlSec}s${ttlTag}) |`
+      `| Model profile / window | ${diag.modelProfile.id} (${Math.round(diag.modelProfile.windowTokens / 1000)}k${effTag}${winTag}, TTL ${diag.cacheTtlSec ?? diag.modelProfile.defaultTtlSec}s${ttlTag}) |`
     );
   } else if (diag.windowSource || diag.ttlSource) {
     const srcParts = [];

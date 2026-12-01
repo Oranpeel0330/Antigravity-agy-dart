@@ -5,7 +5,11 @@
  * `ctx.systemPrompt` directly to agy-dart's in-process read guard, CLI filter,
  * and file_reads cache invalidation with zero child-process spawn overhead.
  */
-import { evaluatePreToolPayload } from "../hooks/pre-tool-use.mjs";
+import {
+  bumpSessionTurnSeq,
+  evaluatePreToolPayload,
+  invalidateSessionReadCache
+} from "../hooks/pre-tool-use.mjs";
 import { processPostToolPayload } from "../hooks/post-tool-use.mjs";
 
 export const name = "agy-dart";
@@ -21,15 +25,180 @@ export const DSH_ROUTING_PROMPT = [
 const PRE_GUARD_TOOLS = new Set(["read", "bash", "pwsh"]);
 const POST_TRACK_RE =
   /^(?:edit|write|apply_patch|str_replace_editor|bash|pwsh|mcp_+agy[-_]dart_(?:fast|context)_+(?:apply_edits|run_checks|read_slices|batch_search|ctx_resume|ctx_execute|ctx_index|ctx_batch))$/i;
+const MAX_SESSION_WATERMARKS = 256;
+const SURFACE_PROBE_LIMIT = 4;
+const COMPACT_KIND_RE = /compact[-_]?checkpoint/i;
+const COMPACT_MARKER_RE = /<compacted-by-mbsf>|<compacted-summary>/i;
 
 function resolveSessionId(exec) {
   return (
     exec?.agent?.session?.id ||
+    exec?.session?.id ||
     exec?.agent?.sessionId ||
     exec?.agent?.id ||
     exec?.sessionId ||
     "dsh-default"
   );
+}
+
+function parseOptionalInt(val) {
+  if (val === undefined || val === null || val === "" || typeof val === "boolean") return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.floor(n) : null;
+}
+
+function extractCompactTextHead(val) {
+  if (!val) return "";
+  if (typeof val === "string") return val.slice(0, 256);
+  if (Array.isArray(val)) {
+    for (let i = 0; i < Math.min(2, val.length); i++) {
+      const part = val[i];
+      if (typeof part === "string" && part) return part.slice(0, 256);
+      if (part && typeof part === "object") {
+        const t = part.text ?? part.content;
+        if (typeof t === "string" && t) return t.slice(0, 256);
+      }
+    }
+    return "";
+  }
+  if (typeof val === "object") {
+    const t = val.text ?? val.content;
+    if (typeof t === "string") return t.slice(0, 256);
+  }
+  return "";
+}
+
+function isSystemSurfaceNode(node, ev) {
+  const candidates = [ev, node];
+  for (const obj of candidates) {
+    if (!obj || typeof obj !== "object") continue;
+    const type = typeof obj.type === "string" ? obj.type.trim().toLowerCase() : "";
+    const kind = typeof obj.kind === "string" ? obj.kind.trim().toLowerCase() : "";
+    const role = typeof obj.role === "string" ? obj.role.trim().toLowerCase() : "";
+    const srcKind = typeof obj.source?.kind === "string" ? obj.source.kind.trim().toLowerCase() : "";
+    if (
+      type === "system/message" ||
+      kind === "system/message" ||
+      role === "system" ||
+      srcKind === "system" ||
+      srcKind === "system/message"
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isCompactCheckpointNode(node, ev) {
+  const candidates = [ev, node];
+  for (const obj of candidates) {
+    if (!obj || typeof obj !== "object") continue;
+    for (const tag of [obj.type, obj.kind, obj.tag, obj.source?.kind, obj.source?.type]) {
+      if (typeof tag === "string" && COMPACT_KIND_RE.test(tag)) {
+        return true;
+      }
+    }
+    for (const field of [obj.content, obj.text, obj.message?.content, obj.payload?.content, obj.payload?.text]) {
+      const head = extractCompactTextHead(field);
+      if (head && COMPACT_MARKER_RE.test(head)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Pure O(1) DSH surface compaction watermark sampler (strictly avoids `snapshotEvents()`).
+ * Inspects at most the first 4 surface nodes via `session.surface.nodes` and `session.eventAt(seq)`.
+ */
+export function detectSurfaceCompaction(session, prevWatermark = null) {
+  try {
+    const nodes = session?.surface?.nodes;
+    if (!nodes || typeof nodes.length !== "number" || nodes.length < 0) {
+      return { compacted: false, watermark: null, reason: null };
+    }
+    const surfaceLen = nodes.length;
+    const limit = Math.min(SURFACE_PROBE_LIMIT, surfaceLen);
+    const hasEventAt = typeof session?.eventAt === "function";
+
+    let firstNonSystemSeq = null;
+    let lastCheckpointSeq = null;
+
+    for (let i = 0; i < limit; i++) {
+      const node = nodes[i];
+      let seq =
+        typeof node === "number"
+          ? parseOptionalInt(node)
+          : parseOptionalInt(node?.seq ?? node?.eventSeq ?? node?.id);
+      let ev = null;
+      if (hasEventAt && seq !== null) {
+        try {
+          ev = session.eventAt(seq);
+        } catch {
+          ev = null;
+        }
+      }
+      if (!ev && node && typeof node === "object" && node.event && typeof node.event === "object") {
+        ev = node.event;
+      }
+      if (seq === null && ev && typeof ev === "object") {
+        seq = parseOptionalInt(ev.seq ?? ev.eventSeq ?? ev.id);
+      }
+
+      if (firstNonSystemSeq === null && !isSystemSurfaceNode(node, ev)) {
+        firstNonSystemSeq = seq;
+      }
+      if (isCompactCheckpointNode(node, ev)) {
+        const cpSeq = seq !== null ? seq : i;
+        if (lastCheckpointSeq === null || cpSeq > lastCheckpointSeq) {
+          lastCheckpointSeq = cpSeq;
+        }
+      }
+    }
+
+    const watermark = { firstNonSystemSeq, lastCheckpointSeq, surfaceLen };
+    if (!prevWatermark || typeof prevWatermark !== "object") {
+      return { compacted: false, watermark, reason: null };
+    }
+
+    if (
+      watermark.firstNonSystemSeq !== null &&
+      prevWatermark.firstNonSystemSeq !== null &&
+      watermark.firstNonSystemSeq > prevWatermark.firstNonSystemSeq
+    ) {
+      return { compacted: true, watermark, reason: "first_non_system_advanced" };
+    }
+    if (
+      watermark.lastCheckpointSeq !== null &&
+      (prevWatermark.lastCheckpointSeq === null || watermark.lastCheckpointSeq > prevWatermark.lastCheckpointSeq)
+    ) {
+      return { compacted: true, watermark, reason: "checkpoint_advanced" };
+    }
+    if (
+      typeof prevWatermark.surfaceLen === "number" &&
+      prevWatermark.surfaceLen - watermark.surfaceLen >= 2
+    ) {
+      return { compacted: true, watermark, reason: "surface_shrunk" };
+    }
+
+    return { compacted: false, watermark, reason: null };
+  } catch {
+    return { compacted: false, watermark: null, reason: null };
+  }
+}
+
+function getOrCreateSessionState(cache, sessionId) {
+  let state = cache.get(sessionId);
+  if (!state) {
+    if (cache.size >= MAX_SESSION_WATERMARKS) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) cache.delete(oldestKey);
+    }
+    state = { watermark: null, lastTurn: null, lastStep: null };
+    cache.set(sessionId, state);
+  }
+  return state;
 }
 
 function resolveCwd(ctx, exec) {
@@ -60,6 +229,25 @@ function extractResultText(result) {
 
 export function apply(ctx, config = {}) {
   const pendingCommandRewrites = new WeakMap();
+  const sessionStates = new Map();
+
+  function checkAndHandleCompaction(sessionId, session) {
+    try {
+      if (!sessionId || !session) return false;
+      const state = getOrCreateSessionState(sessionStates, sessionId);
+      const { compacted, watermark } = detectSurfaceCompaction(session, state.watermark);
+      if (watermark) {
+        state.watermark = watermark;
+      }
+      if (compacted) {
+        invalidateSessionReadCache(sessionId);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
 
   if (config?.injectRoutingPrompt !== false && typeof ctx.inject === "function") {
     ctx.inject(["systemPrompt"], (inner) => {
@@ -73,15 +261,43 @@ export function apply(ctx, config = {}) {
     });
   }
 
+  ctx.on("agent/pre-step", async (stepCtx, next) => {
+    try {
+      const session = stepCtx?.agent?.session || stepCtx?.session || null;
+      const sessionId = resolveSessionId(stepCtx);
+      const state = getOrCreateSessionState(sessionStates, sessionId);
+      const step = parseOptionalInt(stepCtx?.step ?? stepCtx?.stepIndex ?? stepCtx?.stepNumber);
+      const turn = parseOptionalInt(
+        stepCtx?.turn ?? stepCtx?.turnIndex ?? stepCtx?.turnNumber ?? stepCtx?.agent?.turn
+      );
+      const shouldBumpTurn =
+        (step === 1 && (turn === null || state.lastTurn === null || turn > state.lastTurn)) ||
+        (turn !== null && (state.lastTurn === null || turn > state.lastTurn));
+
+      checkAndHandleCompaction(sessionId, session);
+
+      if (shouldBumpTurn) {
+        bumpSessionTurnSeq(sessionId, { requireExistingDb: true });
+      }
+      if (turn !== null) state.lastTurn = turn;
+      if (step !== null) state.lastStep = step;
+    } catch {
+      // Fail-open: never interfere with DSH step execution
+    }
+    return typeof next === "function" ? next() : undefined;
+  });
+
   ctx.on("tools/pre-execute", async (exec, next) => {
     const toolName = String(exec?.name || "");
     if (!PRE_GUARD_TOOLS.has(toolName.toLowerCase())) {
       return next();
     }
     try {
+      const sessionId = resolveSessionId(exec);
+      checkAndHandleCompaction(sessionId, exec?.agent?.session || exec?.session || null);
       const { verdict } = await evaluatePreToolPayload({
         hook_event_name: "PreToolUse",
-        session_id: resolveSessionId(exec),
+        session_id: sessionId,
         cwd: resolveCwd(ctx, exec),
         tool_name: toolName,
         tool_input: exec.arguments || {}

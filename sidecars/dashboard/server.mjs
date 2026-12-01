@@ -4,11 +4,19 @@ import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import os from "node:os";
+import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { execFile, execSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { VERSION_ROUTE, readLocalVersion } from "./version-check.mjs";
 import { UPDATE_MARKER_NAME, UPDATE_ROUTE, hasActiveUpdateMarker } from "./version-update.mjs";
 import { createHostLivenessGuard } from "./host-liveness.mjs";
+import {
+  DEFAULT_POPOUT_HEIGHT,
+  DEFAULT_POPOUT_WIDTH,
+  openPopoutCompanionWindow,
+  POPOUT_WINDOW_TITLE,
+  setPopoutWindowAlwaysOnTop
+} from "./popout-window.mjs";
 import {
   isAllowedHostHeader,
   isAllowedOriginHeader,
@@ -58,6 +66,7 @@ import {
   computeEffectiveKeepaliveMinRemainSec,
   hasPendingKeepaliveColdCheck,
   inspectLatestTurnInSteps,
+  isCliTranscriptPath,
   isHeadlessWorkerPrompt,
   isKeepalivePendingAckActive,
   isKeepaliveTurnFlushedForRound,
@@ -73,6 +82,7 @@ import {
   WATCHDOG_PHASES,
   writeWatchdogLeaseIfUnchanged
 } from "../../context/lib/watchdog.js";
+import { createAnnotationViewObserver } from "../../context/lib/watchdog-summaries.js";
 import {
   analyzeTranscriptCache,
   clearTranscriptScanCache,
@@ -132,6 +142,18 @@ let _runtimeInitialized = false;
 let _watchdogMonitor = null;
 const _convProjectIdCache = new Map();
 let _activeFastMetadataHandler = null;
+let _lastSidecarHostFocus = { conversationId: "", ts: 0, title: "" };
+let _annotationViewObserver = null;
+let _lastObservedAnnotationView = { conversationId: "", viewMs: 0 };
+let _popoutCompanionServer = null;
+let _popoutCompanionUrl = "";
+let _popoutCompanionStartPromise = null;
+let _popoutAlwaysOnTop = false;
+let _popoutOpenPromise = null;
+export const POPOUT_ROUTE = "/api/popout";
+const POPOUT_ALLOWED_KEYS = new Set(["action", "enabled", "width", "height", "focusExisting", "alwaysOnTop", "conversationId"]);
+const POPOUT_ALLOWED_ACTIONS = new Set(["open", "status", "setAlwaysOnTop"]);
+const HOST_FOCUS_SAME_CONV_COALESCE_MS = 300;
 const FAST_METADATA_ROUTE = "/_sidecar/get-conversation-metadata";
 const FAST_METADATA_CACHE_MAX_ENTRIES = 64;
 const FAST_METADATA_CACHE_TTL_MS = 60_000;
@@ -635,8 +657,429 @@ export function getWatchdogMonitor(options = {}) {
   return _watchdogMonitor;
 }
 
+function isRunningUnderNodeTest(env = process.env) {
+  return Boolean(
+    (typeof env?.NODE_TEST_CONTEXT === "string" && env.NODE_TEST_CONTEXT.trim() !== "") ||
+      (Array.isArray(process.execArgv) && process.execArgv.includes("--test"))
+  );
+}
+
+function shouldPollAnnotationViewObserver(store) {
+  const explicitAnnDir =
+    typeof process.env.AGY_DART_ANNOTATIONS_DIR === "string" && process.env.AGY_DART_ANNOTATIONS_DIR.trim() !== "";
+  const explicitSummaryDb =
+    typeof process.env.AGY_DART_SUMMARY_DB_PATH === "string" && process.env.AGY_DART_SUMMARY_DB_PATH.trim() !== "";
+  if (explicitAnnDir || explicitSummaryDb) return true;
+  if (isRunningUnderNodeTest()) return false;
+  return isDefaultRuntimeStoreDb(store);
+}
+
+function recordSidecarHostFocus(convId, nowMs = Date.now(), { title = "", force = false } = {}) {
+  const safeId = typeof convId === "string" ? convId.trim() : "";
+  if (
+    !safeId ||
+    safeId === "default" ||
+    safeId === "__unbound__" ||
+    safeId === "all" ||
+    safeId === "app" ||
+    !isSafeConversationId(safeId)
+  ) {
+    return false;
+  }
+  if (isSidecarConversationSubagent(safeId)) return false;
+  const ts = Number.isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Math.floor(Number(nowMs)) : Date.now();
+  const cleanTitle = typeof title === "string" ? title.trim().slice(0, 64) : "";
+  if (
+    !force &&
+    _lastSidecarHostFocus.conversationId === safeId &&
+    ts >= _lastSidecarHostFocus.ts &&
+    ts - _lastSidecarHostFocus.ts < HOST_FOCUS_SAME_CONV_COALESCE_MS
+  ) {
+    if (cleanTitle && !_lastSidecarHostFocus.title) {
+      _lastSidecarHostFocus = { ..._lastSidecarHostFocus, title: cleanTitle };
+    }
+    return false;
+  }
+  _lastSidecarHostFocus = {
+    conversationId: safeId,
+    ts,
+    title: cleanTitle || (_lastSidecarHostFocus.conversationId === safeId ? _lastSidecarHostFocus.title || "" : "")
+  };
+  return true;
+}
+
+function syncAnnotationViewHostFocus(store = null, nowMs = Date.now()) {
+  const activeStore = store || _runtimeStore;
+  if (!shouldPollAnnotationViewObserver(activeStore)) return null;
+  if (!_annotationViewObserver) {
+    const explicitAnnDir =
+      typeof process.env.AGY_DART_ANNOTATIONS_DIR === "string" ? process.env.AGY_DART_ANNOTATIONS_DIR.trim() : "";
+    _annotationViewObserver = createAnnotationViewObserver({
+      annotationsDir: explicitAnnDir,
+      allowDefaultDb: explicitAnnDir ? false : isDefaultRuntimeStoreDb(activeStore),
+      isSubagentFn: (cid) => isSidecarConversationSubagent(cid, { store: activeStore })
+    });
+  }
+  const prevConvId =
+    _lastObservedAnnotationView.conversationId || _lastSidecarHostFocus.conversationId || "";
+  const obs = _annotationViewObserver.poll({ prevConvId, nowMs });
+  if (!obs || !obs.conversationId || !obs.viewMs) return null;
+
+  const isFirstBaseline = _lastObservedAnnotationView.viewMs === 0;
+  const sameAsLastObserved =
+    obs.conversationId === _lastObservedAnnotationView.conversationId &&
+    obs.viewMs === _lastObservedAnnotationView.viewMs;
+  if (sameAsLastObserved) {
+    return obs;
+  }
+
+  const changedView =
+    obs.viewMs > _lastObservedAnnotationView.viewMs ||
+    (obs.conversationId !== _lastObservedAnnotationView.conversationId &&
+      obs.viewMs >= _lastObservedAnnotationView.viewMs);
+
+  if (isFirstBaseline) {
+    _lastObservedAnnotationView = { conversationId: obs.conversationId, viewMs: obs.viewMs };
+    if (!_lastSidecarHostFocus.conversationId || obs.viewMs > _lastSidecarHostFocus.ts) {
+      recordSidecarHostFocus(obs.conversationId, obs.viewMs, { title: obs.title || "" });
+    }
+  } else if (changedView) {
+    _lastObservedAnnotationView = { conversationId: obs.conversationId, viewMs: obs.viewMs };
+    const nextTs = Math.max(obs.viewMs, (_lastSidecarHostFocus.ts || 0) + 1);
+    recordSidecarHostFocus(obs.conversationId, nextTs, { title: obs.title || "", force: true });
+  }
+  return obs;
+}
+
+function maybeRecordSidecarHostFocus(data, convId, nowMs = Date.now()) {
+  // Only explicit user/host focus transitions (NOT passive 3s background polls from multiple open windows)
+  // may update `_lastSidecarHostFocus`, preventing multi-window poll ping-pong.
+  if (!data || data.fromSidecarHost !== true || data.hostFocusEvent !== true) return false;
+  return recordSidecarHostFocus(convId, nowMs);
+}
+
+export function getLastSidecarHostFocus() {
+  if (!_lastSidecarHostFocus.conversationId) return null;
+  const out = { conversationId: _lastSidecarHostFocus.conversationId, ts: _lastSidecarHostFocus.ts };
+  if (_lastSidecarHostFocus.title) out.title = _lastSidecarHostFocus.title;
+  return out;
+}
+
+export function closePopoutCompanionServer() {
+  const srv = _popoutCompanionServer;
+  _popoutCompanionServer = null;
+  _popoutCompanionUrl = "";
+  _popoutCompanionStartPromise = null;
+  if (srv) {
+    try {
+      srv.close();
+    } catch {}
+  }
+}
+
+export async function ensurePopoutCompanionServer({
+  versionChecker = null,
+  pluginUpdater = null,
+  onAutoInstallEnabled = null,
+  safetyAuditOptions = null,
+  popoutOptions = null
+} = {}) {
+  if (_popoutCompanionServer && _popoutCompanionUrl) {
+    return { ok: true, url: _popoutCompanionUrl, reused: true };
+  }
+  if (_popoutCompanionStartPromise) {
+    return _popoutCompanionStartPromise;
+  }
+  _popoutCompanionStartPromise = new Promise((resolve) => {
+    try {
+      const srv = createStandaloneServer({
+        reuseRuntime: true,
+        safetyRemotePollMs: 0,
+        safetyAuditOptions,
+        versionChecker,
+        pluginUpdater,
+        onAutoInstallEnabled,
+        popoutOptions
+      });
+      srv.once("error", (err) => {
+        _popoutCompanionStartPromise = null;
+        resolve({ ok: false, error: String(err?.message || err || "popout_server_bind_failed") });
+      });
+      srv.listen(0, "127.0.0.1", () => {
+        const addr = srv.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        if (!port) {
+          try { srv.close(); } catch {}
+          _popoutCompanionStartPromise = null;
+          resolve({ ok: false, error: "popout_server_port_unavailable" });
+          return;
+        }
+        _popoutCompanionServer = srv;
+        _popoutCompanionUrl = `http://127.0.0.1:${port}/?popout=1`;
+        _popoutCompanionStartPromise = null;
+        srv.once("close", () => {
+          if (_popoutCompanionServer === srv) {
+            _popoutCompanionServer = null;
+            _popoutCompanionUrl = "";
+          }
+        });
+        resolve({ ok: true, url: _popoutCompanionUrl, reused: false });
+      });
+    } catch (err) {
+      _popoutCompanionStartPromise = null;
+      resolve({ ok: false, error: String(err?.message || err || "popout_server_start_failed") });
+    }
+  });
+  return _popoutCompanionStartPromise;
+}
+
+export async function handlePopoutMutation(
+  data = {},
+  {
+    resolveUrl = null,
+    openWindowFn = openPopoutCompanionWindow,
+    setAlwaysOnTopFn = setPopoutWindowAlwaysOnTop,
+    platform = process.platform
+  } = {}
+) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { ok: false, status: 400, error: "Request body must be a JSON object" };
+  }
+  for (const key of Object.keys(data)) {
+    if (!POPOUT_ALLOWED_KEYS.has(key)) {
+      return { ok: false, status: 400, error: `Unexpected field '${key}' in request body` };
+    }
+  }
+  const action = typeof data.action === "string" && data.action.trim() ? data.action.trim() : "open";
+  if (!POPOUT_ALLOWED_ACTIONS.has(action)) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Invalid 'action' value: expected 'open', 'status', or 'setAlwaysOnTop'"
+    };
+  }
+  const alwaysOnTopSupported = platform === "win32";
+
+  if (action === "status") {
+    if (_popoutOpenPromise) {
+      await _popoutOpenPromise.catch(() => {});
+    }
+    syncAnnotationViewHostFocus();
+    return {
+      ok: true,
+      alwaysOnTop: _popoutAlwaysOnTop,
+      alwaysOnTopSupported,
+      popoutUrl: _popoutCompanionUrl || "",
+      windowTitle: POPOUT_WINDOW_TITLE,
+      lastHostFocused: getLastSidecarHostFocus()
+    };
+  }
+
+  if (action === "setAlwaysOnTop") {
+    if (typeof data.enabled !== "boolean") {
+      return { ok: false, status: 400, error: "Field 'enabled' must be a boolean" };
+    }
+    const pinRes = await setAlwaysOnTopFn(data.enabled, { title: POPOUT_WINDOW_TITLE, platform });
+    if (pinRes && pinRes.ok) {
+      _popoutAlwaysOnTop = Boolean(pinRes.pinned);
+    }
+    return {
+      ...pinRes,
+      alwaysOnTop: _popoutAlwaysOnTop,
+      alwaysOnTopSupported
+    };
+  }
+
+  if (data.width !== undefined && (!Number.isFinite(Number(data.width)) || Number(data.width) <= 0)) {
+    return { ok: false, status: 400, error: "Field 'width' must be a positive number" };
+  }
+  if (data.height !== undefined && (!Number.isFinite(Number(data.height)) || Number(data.height) <= 0)) {
+    return { ok: false, status: 400, error: "Field 'height' must be a positive number" };
+  }
+  if (data.focusExisting !== undefined && typeof data.focusExisting !== "boolean") {
+    return { ok: false, status: 400, error: "Field 'focusExisting' must be a boolean" };
+  }
+  if (data.alwaysOnTop !== undefined && typeof data.alwaysOnTop !== "boolean") {
+    return { ok: false, status: 400, error: "Field 'alwaysOnTop' must be a boolean" };
+  }
+  if (data.conversationId !== undefined && (typeof data.conversationId !== "string" || data.conversationId.length > 128)) {
+    return { ok: false, status: 400, error: "Field 'conversationId' must be a string (max 128 chars)" };
+  }
+  if (typeof data.conversationId === "string" && data.conversationId.trim()) {
+    recordSidecarHostFocus(data.conversationId);
+  }
+  if (typeof resolveUrl !== "function") {
+    return { ok: false, status: 500, error: "popout_url_resolver_unavailable" };
+  }
+  if (_popoutOpenPromise) {
+    const inflightRes = await _popoutOpenPromise.catch((err) => ({
+      ok: false,
+      error: String(err?.message || err || "popout_open_failed")
+    }));
+    return {
+      ...inflightRes,
+      alwaysOnTop: _popoutAlwaysOnTop,
+      alwaysOnTopSupported,
+      windowTitle: POPOUT_WINDOW_TITLE,
+      lastHostFocused: getLastSidecarHostFocus()
+    };
+  }
+  const runOpen = (async () => {
+    const resolved = await resolveUrl();
+    if (!resolved || !resolved.ok || !resolved.url) {
+      return {
+        ok: false,
+        status: 500,
+        error: resolved?.error || "popout_server_unavailable"
+      };
+    }
+    const effectiveFocusExisting =
+      data.focusExisting !== undefined ? data.focusExisting : resolved.reused !== false;
+    const wantAlwaysOnTop = data.alwaysOnTop !== undefined ? data.alwaysOnTop : alwaysOnTopSupported;
+    const openRes = await openWindowFn(resolved.url, {
+      width: data.width ?? DEFAULT_POPOUT_WIDTH,
+      height: data.height ?? DEFAULT_POPOUT_HEIGHT,
+      title: POPOUT_WINDOW_TITLE,
+      focusExisting: effectiveFocusExisting,
+      focusPin: data.alwaysOnTop !== undefined ? data.alwaysOnTop : _popoutAlwaysOnTop,
+      alwaysOnTop: wantAlwaysOnTop,
+      platform
+    });
+    if (openRes && openRes.ok && typeof openRes.alwaysOnTop === "boolean") {
+      _popoutAlwaysOnTop = openRes.alwaysOnTop;
+    }
+    return openRes;
+  })();
+  _popoutOpenPromise = runOpen;
+  let launchRes;
+  try {
+    launchRes = await runOpen;
+  } finally {
+    if (_popoutOpenPromise === runOpen) {
+      _popoutOpenPromise = null;
+    }
+  }
+  return {
+    ...launchRes,
+    alwaysOnTop: _popoutAlwaysOnTop,
+    alwaysOnTopSupported,
+    windowTitle: POPOUT_WINDOW_TITLE,
+    lastHostFocused: getLastSidecarHostFocus()
+  };
+}
+
+const SIDECAR_SLOW_PHASE_THRESHOLD_MS = 100;
+let _sidecarElMonitor = null;
+let _sidecarElEnabled = false;
+let _sidecarElExitHooked = false;
+let _sidecarLastSlowPhase = null;
+let _sidecarLastSlowMs = 0;
+let _sidecarLastSlowAt = null;
+
+function ensureSidecarEventLoopMonitor() {
+  if (_sidecarElMonitor && _sidecarElEnabled) return _sidecarElMonitor;
+  try {
+    if (!_sidecarElMonitor && typeof monitorEventLoopDelay === "function") {
+      _sidecarElMonitor = monitorEventLoopDelay({ resolution: 20 });
+    }
+    if (_sidecarElMonitor && !_sidecarElEnabled) {
+      _sidecarElMonitor.enable();
+      _sidecarElEnabled = true;
+    }
+    if (!_sidecarElExitHooked) {
+      _sidecarElExitHooked = true;
+      process.once("exit", disableSidecarEventLoopMonitor);
+    }
+  } catch {
+    _sidecarElMonitor = null;
+    _sidecarElEnabled = false;
+  }
+  return _sidecarElMonitor;
+}
+
+export function disableSidecarEventLoopMonitor() {
+  if (_sidecarElMonitor && _sidecarElEnabled) {
+    try {
+      _sidecarElMonitor.disable();
+    } catch {}
+    _sidecarElEnabled = false;
+  }
+}
+
+function nsToRoundedMs(ns) {
+  const n = Number(ns);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Number((n / 1e6).toFixed(2));
+}
+
+/**
+ * Lightweight Sidecar phase latency recorder.
+ * Call `const done = markSidecarPhase("api:stats"); try { ... } finally { done(); }`,
+ * or `markSidecarPhase("api:stats", () => ...)`, or `markSidecarPhase("api:stats", elapsedMs)`.
+ * Records `lastSlowPhase` / `lastSlowMs` / `lastSlowAt` whenever a phase exceeds 100 ms.
+ */
+export function markSidecarPhase(phase, fnOrElapsedMs) {
+  const label = typeof phase === "string" && phase.trim() ? phase.trim().slice(0, 64) : "unknown";
+  const recordElapsed = (elapsedMs) => {
+    const safeMs = Number(elapsedMs);
+    if (Number.isFinite(safeMs) && safeMs > SIDECAR_SLOW_PHASE_THRESHOLD_MS) {
+      _sidecarLastSlowPhase = label;
+      _sidecarLastSlowMs = Number(safeMs.toFixed(1));
+      _sidecarLastSlowAt = new Date().toISOString();
+    }
+    return Number.isFinite(safeMs) ? safeMs : 0;
+  };
+  if (typeof fnOrElapsedMs === "number") {
+    return recordElapsed(fnOrElapsedMs);
+  }
+  const start = performance.now();
+  if (typeof fnOrElapsedMs === "function") {
+    try {
+      return fnOrElapsedMs();
+    } finally {
+      recordElapsed(performance.now() - start);
+    }
+  }
+  let finished = false;
+  return () => {
+    if (finished) return 0;
+    finished = true;
+    return recordElapsed(performance.now() - start);
+  };
+}
+
+export function getSidecarEventLoopDiagnostics() {
+  const mon = ensureSidecarEventLoopMonitor();
+  let p50Ms = 0;
+  let p95Ms = 0;
+  let maxMs = 0;
+  try {
+    if (mon && Number(mon.count) > 0) {
+      p50Ms = nsToRoundedMs(mon.percentile(50));
+      p95Ms = nsToRoundedMs(mon.percentile(95));
+      maxMs = nsToRoundedMs(mon.max);
+    }
+  } catch {}
+  return {
+    p50Ms,
+    p95Ms,
+    maxMs,
+    lastSlowPhase: _sidecarLastSlowPhase,
+    lastSlowMs: _sidecarLastSlowMs,
+    ...(_sidecarLastSlowAt ? { lastSlowAt: _sidecarLastSlowAt } : {})
+  };
+}
+
 export function closeRuntimeStore() {
+  disableSidecarEventLoopMonitor();
   stopWatchdogMonitor();
+  closePopoutCompanionServer();
+  _lastSidecarHostFocus = { conversationId: "", ts: 0, title: "" };
+  _annotationViewObserver?.reset?.();
+  _annotationViewObserver = null;
+  _lastObservedAnnotationView = { conversationId: "", viewMs: 0 };
+  _popoutAlwaysOnTop = false;
+  _popoutOpenPromise = null;
   _convProjectIdCache.clear();
   _activeFastMetadataHandler?.clearCache?.();
   _activeFastMetadataHandler = null;
@@ -746,7 +1189,7 @@ function getPackageVersion() {
   return "1.6.0";
 }
 
-function getRenderedHtml(csrfToken = SIDECAR_CSRF_TOKEN) {
+function getRenderedHtml(csrfToken = SIDECAR_CSRF_TOKEN, { popout = false } = {}) {
   let withVer = cachedHtmlTemplate.withVer;
   try {
     const st = fs.statSync(HTML_FILE);
@@ -761,8 +1204,14 @@ function getRenderedHtml(csrfToken = SIDECAR_CSRF_TOKEN) {
     const ver = getPackageVersion();
     withVer = raw.replace('id="dashboard-version">--</span>', `id="dashboard-version">v${ver}</span>`);
   }
+  let html = withVer;
+  if (popout) {
+    html = html
+      .replace("<html lang=\"en\">", "<html lang=\"en\" data-popout=\"1\">")
+      .replace("<title>agy-dart Context Inspector</title>", `<title>${POPOUT_WINDOW_TITLE}</title>`);
+  }
   const tokenMeta = `  <meta name="agy-dart-token" content="${csrfToken}">\n</head>`;
-  return withVer.includes("</head>") ? withVer.replace("</head>", tokenMeta) : withVer;
+  return html.includes("</head>") ? html.replace("</head>", tokenMeta) : html;
 }
 
 // HTTP header/body/session validators imported from ./http-security.mjs
@@ -888,6 +1337,8 @@ function syncConversationFamilyTranscripts(store, convId) {
 }
 
 function getStatsPayload(data, defaultConvId = "default") {
+  const endPhase = markSidecarPhase("api:stats");
+  try {
   const store = getRuntimeStore();
   const appStartTime = getAppStartTime();
   const unboundHostTab = isUnboundSidecarHostRequest(data);
@@ -904,6 +1355,7 @@ function getStatsPayload(data, defaultConvId = "default") {
         ? "__unbound__"
         : convId;
   const statsTargetSid = isLifetimeScope ? "all" : isAppScope ? "app" : effectiveConvId;
+  maybeRecordSidecarHostFocus(data, convId);
   let stats;
   if (isLifetimeScope) {
     stats = store.getStats("all");
@@ -1015,13 +1467,63 @@ function getStatsPayload(data, defaultConvId = "default") {
     stats.autoUpdateNotice = null;
   }
 
+  stats.diagnostics = {
+    ...(stats.diagnostics && typeof stats.diagnostics === "object" ? stats.diagnostics : {}),
+    eventLoop: getSidecarEventLoopDiagnostics()
+  };
+
   return stats;
+  } finally {
+    endPhase();
+  }
+}
+
+function getDoctorPayload() {
+  const endPhase = markSidecarPhase("api:doctor");
+  try {
+    const base = getRuntimeStore().doctor();
+    return {
+      ...base,
+      eventLoop: getSidecarEventLoopDiagnostics()
+    };
+  } finally {
+    endPhase();
+  }
 }
 
 const LATEST_SCAN_TTL_MS = 10000;
 let cachedLatestScan = { ts: 0, path: null };
 export const PARSED_DIAG_CACHE_MAX_ENTRIES = 48;
+export const LAST_VALID_DIAG_GRACE_MS = 15_000;
 const parsedDiagCache = new Map(); // key -> { mtimeMs, size, ttlSec, diag }
+const lastValidDiagCache = new Map(); // key -> { ts, transcriptPath, resolvedConvId, diag }
+
+function getLastValidDiagEntry(key, nowMs = Date.now()) {
+  if (!key) return null;
+  const entry = lastValidDiagCache.get(key);
+  if (!entry) return null;
+  if (nowMs - entry.ts > LAST_VALID_DIAG_GRACE_MS) {
+    lastValidDiagCache.delete(key);
+    return null;
+  }
+  lastValidDiagCache.delete(key);
+  lastValidDiagCache.set(key, entry);
+  return entry;
+}
+
+function setLastValidDiagEntry(key, value, maxEntries = PARSED_DIAG_CACHE_MAX_ENTRIES) {
+  if (!key || !value) return;
+  if (lastValidDiagCache.has(key)) {
+    lastValidDiagCache.delete(key);
+  } else {
+    while (lastValidDiagCache.size >= maxEntries) {
+      const oldest = lastValidDiagCache.keys().next().value;
+      if (oldest === undefined) break;
+      lastValidDiagCache.delete(oldest);
+    }
+  }
+  lastValidDiagCache.set(key, value);
+}
 
 export function getParsedDiagCacheEntry(key) {
   const entry = parsedDiagCache.get(key);
@@ -1047,6 +1549,7 @@ export function setParsedDiagCacheEntry(key, value, maxEntries = PARSED_DIAG_CAC
 
 export function resetParsedDiagCache() {
   parsedDiagCache.clear();
+  lastValidDiagCache.clear();
 }
 
 export function getParsedDiagCacheSize() {
@@ -1405,6 +1908,63 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
   const envWarnTokens = parseOptionalPositiveNumber(cfg.warnTokens);
   const envCritTokens = parseOptionalPositiveNumber(cfg.criticalTokens);
   const isSpecificConv = scope === "conversation" && convId && convId !== "default" && convId !== "all" && convId !== "app";
+  const convDiagGraceKey =
+    !unboundHostTab && isSpecificConv
+      ? `conv:${convId}:${explicitTtlSec ?? "auto"}:${envWindowTokens ?? ""}:${envWarnTokens ?? ""}:${envCritTokens ?? ""}:${data.cwd || ""}`
+      : "";
+  const buildGraceDiagResponse = (prevEntry, kaBase = ttlKeepalive) => {
+    const graceDiag = refreshWallClockTtl(prevEntry.diag, explicitTtlSec);
+    const graceResolvedId = prevEntry.resolvedConvId || (isSpecificConv ? convId : "");
+    const resolvedWinTokens =
+      Number(graceDiag?.modelProfile?.windowTokens) > 0
+        ? Math.floor(Number(graceDiag.modelProfile.windowTokens))
+        : defaultWindowTokens;
+    const graceKeepalive = mergeWatchdogKeepaliveTelemetry({
+      ...kaBase,
+      windowTokens: resolvedWinTokens,
+      minContextTokens: kaBase.isCustomOverride
+        ? 0
+        : Math.round((resolvedWinTokens * globalTtlKeepaliveMinContextPct) / 100)
+    });
+    const conversationActive = isSidecarConversationActive(graceResolvedId || (isSpecificConv ? convId : ""), store);
+    const effectiveDiag =
+      conversationActive &&
+      graceDiag.watermark !== "critical" &&
+      graceDiag.compactAdvice === "opportunistic_cold_compact"
+        ? { ...graceDiag, compactAdvice: "none" }
+        : graceDiag;
+    const allowCheckExcerpts = Boolean(
+      scope === "conversation" &&
+        !unboundHostTab &&
+        data?.conversationConfirmed !== false &&
+        isSpecificConv
+    );
+    const scopedCheckStatus =
+      scope === "conversation"
+        ? sanitizeCheckStatusForScope(effectiveDiag.checkStatus, allowCheckExcerpts)
+        : createEmptyCheckStatus();
+    return {
+      ok: true,
+      transcriptFound: true,
+      scope,
+      conversationId: convId,
+      resolvedConversationId: graceResolvedId || convId,
+      conversationActive,
+      ttlDesktopNotifyEnabled,
+      globalTtlKeepaliveMaxCount,
+      fallbackTtlKeepaliveMaxCount,
+      globalTtlKeepaliveMinContextPct,
+      globalTtlKeepaliveIntervalSec,
+      ttlKeepalive: graceKeepalive,
+      ...effectiveDiag,
+      checkStatus: scopedCheckStatus,
+      driftBreakdown: effectiveDiag.driftBreakdown ?? createEmptyDriftBreakdown(),
+      shortGapColdSummary: effectiveDiag.shortGapColdSummary ?? createEmptyShortGapColdSummary(),
+      contextComposition: effectiveDiag.contextComposition ?? createEmptyContextComposition(),
+      subagentBreakdown: effectiveDiag.subagentBreakdown ?? createEmptySubagentBreakdown(),
+      serverNowMs: effectiveDiag.serverNowMs ?? Date.now()
+    };
+  };
   let transcriptPath = null;
   if (unboundHostTab && scope === "conversation") {
     transcriptPath = null;
@@ -1427,10 +1987,11 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       let leaseBestPath = null;
       let leaseBestMtime = 0;
       try {
-        const recentLeases = listWatchdogLeases(store)
+        const allRecentLeases = listWatchdogLeases(store)
           .filter((l) => l && !l.isSubagent && typeof l.transcriptPath === "string" && l.transcriptPath.trim())
-          .sort((a, b) => Number(b.updatedTs || 0) - Number(a.updatedTs || 0))
-          .slice(0, 12);
+          .sort((a, b) => Number(b.updatedTs || 0) - Number(a.updatedTs || 0));
+        const guiRecentLeases = allRecentLeases.filter((l) => !isCliTranscriptPath(l.transcriptPath));
+        const recentLeases = (guiRecentLeases.length > 0 ? guiRecentLeases : allRecentLeases).slice(0, 12);
         for (const l of recentLeases) {
           if (isUncPath(l.transcriptPath)) continue;
           try {
@@ -1447,6 +2008,10 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
     }
   }
   if (!transcriptPath || !fs.existsSync(transcriptPath)) {
+    const prevMissingValid = convDiagGraceKey ? getLastValidDiagEntry(convDiagGraceKey, Date.now()) : null;
+    if (prevMissingValid && prevMissingValid.diag?.turnsWithUsage > 0 && prevMissingValid.diag?.currentContextTokens > 0) {
+      return buildGraceDiagResponse(prevMissingValid);
+    }
     const defProfile = resolveModelProfile(null);
     const effectiveWindow = envWindowTokens ?? defProfile.windowTokens;
     const windowSource = envWindowTokens !== undefined ? "explicit" : "profile";
@@ -1546,6 +2111,8 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       recentBusts: []
     };
   }
+  let lastBaseKeyPrefix = "";
+  let lastEffectiveKeepalive = ttlKeepalive;
   try {
     const st = fs.statSync(transcriptPath);
     const resolvedObsConvId = inferConvIdFromTranscriptPath(transcriptPath, isSpecificConv ? convId : "");
@@ -1637,12 +2204,24 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
     const historicalTtlByProfile = store.getAllModelTtlCalibrations();
     const calStamp = formatCalibrationCacheStamp(historicalTtlByProfile);
     const baseKeyPrefix = `${transcriptPath}:${explicitTtlSec ?? "auto"}:${envWindowTokens ?? ""}:${envWarnTokens ?? ""}:${envCritTokens ?? ""}:${obsWorkspaceCwd}`;
+    lastBaseKeyPrefix = baseKeyPrefix;
+    lastEffectiveKeepalive = effectiveTtlKeepalive;
     const cacheKey = `${baseKeyPrefix}:${calStamp}`;
     const cached = getParsedDiagCacheEntry(cacheKey);
     let diag;
     let parsedSteps = null;
     if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
       diag = refreshWallClockTtl(cached.diag, explicitTtlSec);
+      if (diag?.turnsWithUsage > 0 && diag?.currentContextTokens > 0) {
+        const validRecord = {
+          ts: Date.now(),
+          transcriptPath,
+          resolvedConvId: resolvedObsConvId || (isSpecificConv ? convId : ""),
+          diag: cached.diag
+        };
+        setLastValidDiagEntry(baseKeyPrefix, validRecord);
+        if (convDiagGraceKey) setLastValidDiagEntry(convDiagGraceKey, validRecord);
+      }
     } else {
       const isFullTranscript = st.size <= 2 * 1024 * 1024;
       const steps = isFullTranscript
@@ -1672,21 +2251,45 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       if (envWindowTokens !== undefined) diagOpts.windowTokens = envWindowTokens;
       if (envWarnTokens !== undefined) diagOpts.warnTokens = envWarnTokens;
       if (envCritTokens !== undefined) diagOpts.criticalTokens = envCritTokens;
-      diag = analyzeTranscriptCache(steps, diagOpts);
-      let finalCalStamp = calStamp;
-      if (diag.ttlObservations && Object.keys(diag.ttlObservations).length > 0) {
-        const recRes = store.recordModelTtlObservations(diag.ttlObservations, obsConvId, nowMs);
-        if (recRes && recRes.updatedProfiles > 0) {
-          finalCalStamp = formatCalibrationCacheStamp(store.getAllModelTtlCalibrations(nowMs));
+      const prevValid =
+        steps.length === 0
+          ? getLastValidDiagEntry(baseKeyPrefix, nowMs) ||
+            (convDiagGraceKey ? getLastValidDiagEntry(convDiagGraceKey, nowMs) : null)
+          : null;
+      if (
+        steps.length === 0 &&
+        prevValid &&
+        prevValid.diag?.turnsWithUsage > 0 &&
+        prevValid.diag?.currentContextTokens > 0
+      ) {
+        diag = refreshWallClockTtl(prevValid.diag, explicitTtlSec);
+      } else {
+        diag = analyzeTranscriptCache(steps, diagOpts);
+        let finalCalStamp = calStamp;
+        if (diag.ttlObservations && Object.keys(diag.ttlObservations).length > 0) {
+          const recRes = store.recordModelTtlObservations(diag.ttlObservations, obsConvId, nowMs);
+          if (recRes && recRes.updatedProfiles > 0) {
+            finalCalStamp = formatCalibrationCacheStamp(store.getAllModelTtlCalibrations(nowMs));
+          }
         }
+        setParsedDiagCacheEntry(`${baseKeyPrefix}:${finalCalStamp}`, {
+          mtimeMs: st.mtimeMs,
+          size: st.size,
+          ttlSec: explicitTtlSec,
+          diag
+        });
+        if (diag?.turnsWithUsage > 0 && diag?.currentContextTokens > 0) {
+          const validRecord = {
+            ts: nowMs,
+            transcriptPath,
+            resolvedConvId: resolvedObsConvId || (isSpecificConv ? convId : ""),
+            diag
+          };
+          setLastValidDiagEntry(baseKeyPrefix, validRecord);
+          if (convDiagGraceKey) setLastValidDiagEntry(convDiagGraceKey, validRecord);
+        }
+        diag = { ...diag, serverNowMs: nowMs };
       }
-      setParsedDiagCacheEntry(`${baseKeyPrefix}:${finalCalStamp}`, {
-        mtimeMs: st.mtimeMs,
-        size: st.size,
-        ttlSec: explicitTtlSec,
-        diag
-      });
-      diag = { ...diag, serverNowMs: nowMs };
     }
 
     // Layer-2 post-flush cold-miss circuit breaker & live window-token threshold sync
@@ -1823,6 +2426,13 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       serverNowMs: diag.serverNowMs ?? Date.now()
     };
   } catch (err) {
+    const nowErrMs = Date.now();
+    const prevErrValid =
+      (lastBaseKeyPrefix ? getLastValidDiagEntry(lastBaseKeyPrefix, nowErrMs) : null) ||
+      (convDiagGraceKey ? getLastValidDiagEntry(convDiagGraceKey, nowErrMs) : null);
+    if (prevErrValid && prevErrValid.diag?.turnsWithUsage > 0 && prevErrValid.diag?.currentContextTokens > 0) {
+      return buildGraceDiagResponse(prevErrValid, lastEffectiveKeepalive);
+    }
     return {
       ok: false,
       transcriptFound: false,
@@ -2623,6 +3233,8 @@ function getWatchdogPayload(data = {}, defaultConvId = "default") {
         : convId && convId !== "default"
           ? convId
           : "";
+  maybeRecordSidecarHostFocus(data, targetConv);
+  syncAnnotationViewHostFocus();
   const status = monitor.getStatus({
     conversationId: targetConv,
     scope,
@@ -2631,6 +3243,7 @@ function getWatchdogPayload(data = {}, defaultConvId = "default") {
   });
   return {
     ...status,
+    lastHostFocused: getLastSidecarHostFocus(),
     scope,
     conversationId: unboundHostTab
       ? (typeof data?.conversationId === "string" && data.conversationId.trim() === "__unbound__" ? "__unbound__" : "")
@@ -2999,6 +3612,9 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
       skipOsFocus: data.skipOsFocus === true
     });
     if (!res.ok) return { ok: false, status: 400, error: res.error };
+    if (res.conversationId) {
+      recordSidecarHostFocus(res.conversationId);
+    }
     const focusRichAllowed = Boolean(
       scope === "conversation" &&
         !unboundHostTab &&
@@ -3359,6 +3975,7 @@ const MUTATING_ENDPOINTS = new Set([
   "/api/watchdog/action",
   "/api/remote-notify",
   "/api/star-prompt",
+  POPOUT_ROUTE,
   AUTO_UPDATE_ROUTE,
   UPDATE_ROUTE
 ]);
@@ -3371,11 +3988,15 @@ export function createStandaloneServer({
   safetyRemotePollMs = 0,
   versionChecker = null,
   pluginUpdater = null,
-  onAutoInstallEnabled = null
+  onAutoInstallEnabled = null,
+  reuseRuntime = false,
+  popoutOptions = null
 } = {}) {
   getRuntimeStore();
   const monitor = getWatchdogMonitor(watchdogOptions || {});
-  monitor.start();
+  if (!reuseRuntime) {
+    monitor.start();
+  }
   let safetyRemoteTimer = null;
   if (Number.isFinite(Number(safetyRemotePollMs)) && Number(safetyRemotePollMs) >= 20) {
     safetyRemoteTimer = setInterval(() => {
@@ -3446,7 +4067,7 @@ export function createStandaloneServer({
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
           "Cache-Control": "no-store"
         });
-        res.end(getRenderedHtml(csrfToken));
+        res.end(getRenderedHtml(csrfToken, { popout: url.searchParams.get("popout") === "1" }));
         return;
       }
 
@@ -3503,15 +4124,22 @@ export function createStandaloneServer({
           return;
         }
         if (url.pathname === "/api/stats") {
+          for (const bf of ["fromSidecarHost", "conversationConfirmed", "hostFocusEvent"]) {
+            const bCheck = validateOptionalBooleanField(data, bf);
+            if (!bCheck.ok) {
+              sendJson(res, 400, { error: bCheck.error });
+              return;
+            }
+          }
           sendJson(res, 200, getStatsPayload(data));
           return;
         }
         if (url.pathname === "/api/doctor") {
-          sendJson(res, 200, getRuntimeStore().doctor());
+          sendJson(res, 200, getDoctorPayload());
           return;
         }
         if (url.pathname === "/api/resume") {
-          for (const bf of ["fromSidecarHost", "conversationConfirmed"]) {
+          for (const bf of ["fromSidecarHost", "conversationConfirmed", "hostFocusEvent"]) {
             const bCheck = validateOptionalBooleanField(data, bf);
             if (!bCheck.ok) {
               sendJson(res, 400, { error: bCheck.error });
@@ -3526,9 +4154,12 @@ export function createStandaloneServer({
           return;
         }
         if (url.pathname === "/api/cache-diag") {
-          if (data.fromSidecarHost !== undefined && typeof data.fromSidecarHost !== "boolean") {
-            sendJson(res, 400, { error: "Field 'fromSidecarHost' must be a boolean" });
-            return;
+          for (const bf of ["fromSidecarHost", "conversationConfirmed", "hostFocusEvent"]) {
+            const bCheck = validateOptionalBooleanField(data, bf);
+            if (!bCheck.ok) {
+              sendJson(res, 400, { error: bCheck.error });
+              return;
+            }
           }
           sendJson(res, 200, getCacheDiagPayload(data));
           return;
@@ -3556,7 +4187,7 @@ export function createStandaloneServer({
           return;
         }
         if (url.pathname === "/api/watchdog") {
-          for (const bf of ["fromSidecarHost", "conversationConfirmed"]) {
+          for (const bf of ["fromSidecarHost", "conversationConfirmed", "hostFocusEvent"]) {
             const bCheck = validateOptionalBooleanField(data, bf);
             if (!bCheck.ok) {
               sendJson(res, 400, { error: bCheck.error });
@@ -3688,6 +4319,22 @@ export function createStandaloneServer({
           } else {
             sendJson(res, 200, spRes);
           }
+        } else if (url.pathname === POPOUT_ROUTE) {
+          const popRes = await handlePopoutMutation(data, {
+            resolveUrl: async () => {
+              const addr = srv.address();
+              const boundPort = typeof addr === "object" && addr ? addr.port : 0;
+              return boundPort > 0
+                ? { ok: true, url: `http://127.0.0.1:${boundPort}/?popout=1` }
+                : { ok: false, error: "standalone_port_unavailable" };
+            },
+            ...(popoutOptions || {})
+          });
+          if (popRes.ok === false && popRes.status === 400) {
+            sendJson(res, 400, { error: popRes.error });
+          } else {
+            sendJson(res, 200, popRes);
+          }
         } else if (url.pathname === AUTO_UPDATE_ROUTE) {
           const auRes = handleAutoUpdateMutation(data, { onAutoInstallEnabled });
           if (auRes.ok === false && auRes.status) {
@@ -3721,7 +4368,9 @@ export function createStandaloneServer({
       clearInterval(safetyRemoteTimer);
       safetyRemoteTimer = null;
     }
-    closeRuntimeStore();
+    if (!reuseRuntime) {
+      closeRuntimeStore();
+    }
   });
   return srv;
 }
@@ -3823,6 +4472,7 @@ if (isDirectRun) {
       __selfPath,
       path.resolve(__dirname, "../../plugin.json"),
       path.resolve(__dirname, "host-liveness.mjs"),
+      path.resolve(__dirname, "popout-window.mjs"),
       path.resolve(__dirname, "http-helpers.mjs"),
       path.resolve(__dirname, "http-security.mjs"),
       path.resolve(__dirname, "update-coordinator.mjs"),
@@ -3995,7 +4645,12 @@ if (isDirectRun) {
     }, 30_000);
     safetyRemoteTimer.unref?.();
   } else {
-    const port = resolveStandalonePort(process.env);
+    const cliArgs = process.argv.slice(2);
+    const wantsPopout = cliArgs.includes("--popout") || process.env.AGY_DART_AUTO_OPEN_POPOUT === "1";
+    const wantsPin = cliArgs.includes("--no-pin") ? false : true;
+    const explicitPort =
+      typeof process.env.AGY_DART_DASHBOARD_PORT === "string" && process.env.AGY_DART_DASHBOARD_PORT.trim() !== "";
+    const port = wantsPopout && !explicitPort ? 0 : resolveStandalonePort(process.env);
     const server = createStandaloneServer({
       safetyRemotePollMs: 30_000,
       watchdogOptions: {
@@ -4005,7 +4660,26 @@ if (isDirectRun) {
     server.listen(port, "127.0.0.1", () => {
       const addr = server.address();
       const boundPort = typeof addr === "object" && addr ? addr.port : port;
-      console.log(`[agy-dart dashboard] standalone server listening at http://127.0.0.1:${boundPort}`);
+      const baseUrl = `http://127.0.0.1:${boundPort}`;
+      console.log(`[agy-dart dashboard] standalone server listening at ${baseUrl}`);
+      if (wantsPopout && boundPort > 0) {
+        const popoutUrl = `${baseUrl}/?popout=1`;
+        const runCliOpen = openPopoutCompanionWindow(popoutUrl, {
+          focusExisting: false,
+          alwaysOnTop: wantsPin && process.platform === "win32"
+        }).then((res) => {
+          if (res?.ok && typeof res.alwaysOnTop === "boolean") {
+            _popoutAlwaysOnTop = res.alwaysOnTop;
+          }
+          return res;
+        });
+        _popoutOpenPromise = runCliOpen;
+        void runCliOpen.finally(() => {
+          if (_popoutOpenPromise === runCliOpen) {
+            _popoutOpenPromise = null;
+          }
+        });
+      }
     });
   }
 }
@@ -4017,9 +4691,11 @@ export function registerSidecarRoutes(
     pluginUpdater = null,
     onUpdated = null,
     onAutoInstallEnabled = null,
-    safetyAuditOptions = null
+    safetyAuditOptions = null,
+    popoutOptions = null
   } = {}
 ) {
+  ensureSidecarEventLoopMonitor();
   const makeBadRequest = (msg) => {
     const err = new Error(msg);
     err.statusCode = 400;
@@ -4038,7 +4714,7 @@ export function registerSidecarRoutes(
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const check = validateStringFields(data, ["scope", "conversationId", "sessionId"]);
     if (!check.ok) return makeBadRequest(check.error);
-    for (const bf of ["fromSidecarHost", "conversationConfirmed"]) {
+    for (const bf of ["fromSidecarHost", "conversationConfirmed", "hostFocusEvent"]) {
       const bCheck = validateOptionalBooleanField(data, bf);
       if (!bCheck.ok) return makeBadRequest(bCheck.error);
     }
@@ -4048,14 +4724,14 @@ export function registerSidecarRoutes(
     if (rawData !== undefined && normalizeSidecarBody(rawData) === null) {
       return makeBadRequest("Request body must be a JSON object");
     }
-    return getRuntimeStore().doctor();
+    return getDoctorPayload();
   }, "POST");
   app.api("/api/resume", (rawData) => {
     const data = normalizeSidecarBody(rawData);
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const check = validateStringFields(data, ["scope", "conversationId", "sessionId"]);
     if (!check.ok) return makeBadRequest(check.error);
-    for (const bf of ["fromSidecarHost", "conversationConfirmed"]) {
+    for (const bf of ["fromSidecarHost", "conversationConfirmed", "hostFocusEvent"]) {
       const bCheck = validateOptionalBooleanField(data, bf);
       if (!bCheck.ok) return makeBadRequest(bCheck.error);
     }
@@ -4073,8 +4749,9 @@ export function registerSidecarRoutes(
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const check = validateStringFields(data, ["scope", "conversationId", "sessionId", "cwd"]);
     if (!check.ok) return makeBadRequest(check.error);
-    if (data.fromSidecarHost !== undefined && typeof data.fromSidecarHost !== "boolean") {
-      return makeBadRequest("Field 'fromSidecarHost' must be a boolean");
+    for (const bf of ["fromSidecarHost", "conversationConfirmed", "hostFocusEvent"]) {
+      const bCheck = validateOptionalBooleanField(data, bf);
+      if (!bCheck.ok) return makeBadRequest(bCheck.error);
     }
     return getCacheDiagPayload(data, app.config?.conversationId);
   }, "POST");
@@ -4161,7 +4838,7 @@ export function registerSidecarRoutes(
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const check = validateStringFields(data, ["scope", "conversationId", "sessionId"]);
     if (!check.ok) return makeBadRequest(check.error);
-    for (const bf of ["fromSidecarHost", "conversationConfirmed"]) {
+    for (const bf of ["fromSidecarHost", "conversationConfirmed", "hostFocusEvent"]) {
       const bCheck = validateOptionalBooleanField(data, bf);
       if (!bCheck.ok) return makeBadRequest(bCheck.error);
     }
@@ -4199,6 +4876,23 @@ export function registerSidecarRoutes(
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const res = handleStarPromptMutation(data);
     if (res.ok === false) return makeBadRequest(res.error);
+    return res;
+  }, "POST");
+  app.api(POPOUT_ROUTE, async (rawData) => {
+    const data = normalizeSidecarBody(rawData);
+    if (!data) return makeBadRequest("Request body must be a JSON object");
+    const res = await handlePopoutMutation(data, {
+      resolveUrl: () =>
+        ensurePopoutCompanionServer({
+          versionChecker,
+          pluginUpdater,
+          onAutoInstallEnabled,
+          safetyAuditOptions,
+          popoutOptions
+        }),
+      ...(popoutOptions || {})
+    });
+    if (res.ok === false && res.status === 400) return makeBadRequest(res.error);
     return res;
   }, "POST");
   app.api(VERSION_ROUTE, async (rawData) => {

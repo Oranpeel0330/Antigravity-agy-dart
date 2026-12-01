@@ -42,6 +42,7 @@
             <span id="active-dot" class="status-dot is-active"></span>
             <span id="active-text">Active</span>
           </button>
+          <button id="auto-follow-chip" type="button" onclick="toggleStandaloneAutoFollow()" class="toggle-chip is-on auto-follow-chip hidden" data-mode="auto" data-i18n="autoFollowOnLabel" data-i18n-title="autoFollowOnTip" title="Auto-following latest active window — click to lock onto current conversation" aria-pressed="false">Auto-Follow: ON</button>
           <div id="kv-keepalive-group" class="keepalive-group">
             <button id="kv-keepalive-btn" onclick="toggleTtlKeepalive()" class="toggle-chip" data-enabled="0" data-used="0" data-max="1" data-interval="0" data-custom="0" data-cold="0" data-i18n-title="kvKeepaliveTip" title="Off by default. When enabled, sends a message requesting an OK reply about 60s before cache expiry. Each reply uses model input.">Auto-Keepalive: OFF</button>
             <label class="keepalive-max-wrap" data-i18n-title="kvKeepaliveMaxTip" title="Max auto-keepalive count for this conversation window (1–20; clear input to follow global)">
@@ -65,6 +66,13 @@
         </div>
 
         <div class="header-actions">
+          <button id="popout-window-btn" type="button" onclick="openPopoutCompanion()" class="popout-launch-btn" data-i18n-title="popoutOpenTip" title="Open Auto-Follow Companion Window (stays open across all conversations)" aria-label="Open Auto-Follow Companion Window">
+            <svg class="popout-launch-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M14 4h6m0 0v6m0-6L10 14M19 13v5a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h5" />
+            </svg>
+            <span id="popout-window-label" class="popout-launch-label" data-i18n="popoutOpenLabel">Mini Window</span>
+            <span id="popout-window-new-badge" class="popout-new-badge" data-i18n="popoutNewBadge">NEW</span>
+          </button>
           <a id="github-star-link" class="star-link-tag" href="https://github.com/zou172866/Antigravity-agy-dart" target="_blank" rel="noopener noreferrer" onclick="handleHeaderStarClick()" data-i18n-title="starHeaderTip" title="Star or Watch Releases on GitHub for Antigravity compatibility fixes">
             <span class="star-link-glyph" aria-hidden="true">★</span>
             <span data-i18n="starHeaderLabel">Star</span>
@@ -84,6 +92,11 @@
             </svg>
             <svg id="theme-icon-mocha" class="hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+          </button>
+          <button id="popout-pin-btn" type="button" onclick="togglePopoutAlwaysOnTop()" class="icon-btn hidden" data-pinned="0" data-i18n-title="popoutPinOffTip" title="Pin companion window on top" aria-label="Pin companion window on top" aria-pressed="false">
+            <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M12 17v5m-5-5h10l-1.5-4.5V6a1 1 0 00-1-1h-5a1 1 0 00-1 1v6.5L7 17z" />
             </svg>
           </button>
           <button id="refresh-btn" onclick="refreshData(true)" class="icon-btn" data-i18n-title="refreshTip" title="Refresh Telemetry">
@@ -236,6 +249,20 @@
             <div id="kv-ttl-bar-fill" class="ttl-fill" style="width: 0%;"></div>
           </div>
           <div id="kv-warm-now-note" class="warm-now-note hidden"></div>
+        </div>
+
+        <div id="popout-handoff-bar" class="popout-handoff-bar" aria-label="Quick Handoff Actions">
+          <div class="popout-handoff-actions">
+            <button id="popout-copy-prompt-btn" type="button" onclick="quickCopyPopoutHandoff('prompt')" class="btn btn-primary btn-sm popout-handoff-btn" data-i18n="popoutCopyPromptBtn" data-i18n-title="popoutCopyPromptTip" title="Generate latest anchors and copy handoff prompt for the active window">Copy Prompt</button>
+            <button id="popout-copy-brief-btn" type="button" onclick="quickCopyPopoutHandoff('brief')" class="btn btn-secondary btn-sm popout-handoff-btn" data-i18n="popoutCopyBriefBtn" data-i18n-title="popoutCopyBriefTip" title="Generate and copy real-time factual Markdown brief">Copy Live Brief</button>
+          </div>
+          <div class="popout-handoff-footer">
+            <button id="popout-preview-toggle-btn" type="button" onclick="toggleHandoffDrawer()" class="popout-preview-toggle" aria-expanded="false" aria-controls="kv-handoff-drawer">
+              <span id="popout-preview-toggle-arrow" class="popout-preview-arrow" aria-hidden="true">&#9656;</span>
+              <span id="popout-preview-toggle-label" data-i18n="popoutPreviewShow">Preview Live Brief</span>
+            </button>
+            <span id="popout-handoff-status" class="popout-handoff-status hidden" role="status" aria-live="polite"></span>
+          </div>
         </div>
 
         <div class="kpi-strip">

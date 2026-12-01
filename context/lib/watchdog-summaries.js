@@ -230,6 +230,212 @@ export function parseAnnotationArchivedStatus(rawText) {
   return result;
 }
 
+function unescapePbtxtString(raw) {
+  if (typeof raw !== "string" || !raw) return "";
+  const chunks = [];
+  let pendingBytes = [];
+  const flushBytes = () => {
+    if (pendingBytes.length > 0) {
+      chunks.push(Buffer.from(pendingBytes).toString("utf8"));
+      pendingBytes = [];
+    }
+  };
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch !== "\\" || i + 1 >= raw.length) {
+      flushBytes();
+      chunks.push(ch);
+      continue;
+    }
+    const next = raw[i + 1];
+    if (next >= "0" && next <= "7") {
+      let oct = next;
+      if (i + 2 < raw.length && raw[i + 2] >= "0" && raw[i + 2] <= "7") {
+        oct += raw[i + 2];
+        if (i + 3 < raw.length && raw[i + 3] >= "0" && raw[i + 3] <= "7") {
+          oct += raw[i + 3];
+        }
+      }
+      pendingBytes.push(parseInt(oct, 8) & 0xff);
+      i += oct.length;
+      continue;
+    }
+    if ((next === "x" || next === "X") && i + 3 < raw.length && /^[0-9a-fA-F]{2}$/.test(raw.slice(i + 2, i + 4))) {
+      pendingBytes.push(parseInt(raw.slice(i + 2, i + 4), 16) & 0xff);
+      i += 3;
+      continue;
+    }
+    flushBytes();
+    if (next === "n") chunks.push("\n");
+    else if (next === "r") chunks.push("\r");
+    else if (next === "t") chunks.push("\t");
+    else if (next === '"' || next === "'" || next === "\\") chunks.push(next);
+    else chunks.push(next);
+    i += 1;
+  }
+  flushBytes();
+  return chunks.join("");
+}
+
+const MIN_VALID_EPOCH_MS = 946684800000; // 2000-01-01T00:00:00Z
+
+export function parseSummaryTimestampMs(val) {
+  if (val === null || val === undefined) return 0;
+  if (typeof val === "number") {
+    if (!Number.isFinite(val) || val <= 0) return 0;
+    if (val >= MIN_VALID_EPOCH_MS) return Math.floor(val);
+    if (val >= MIN_VALID_EPOCH_MS / 1000 && val < 1e11) return Math.floor(val * 1000);
+    return 0;
+  }
+  if (typeof val !== "string") return 0;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.startsWith("0001-") || trimmed.startsWith("0000-")) return 0;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return parseSummaryTimestampMs(Number(trimmed));
+  }
+  const iso = trimmed
+    .replace(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})/, "$1T$2")
+    .replace(/(\.\d{1,3})\d+(?=(?:Z|[+-]\d{2}:?\d{2})?$)/i, "$1");
+  const parsed = Date.parse(iso);
+  return Number.isFinite(parsed) && parsed >= MIN_VALID_EPOCH_MS ? Math.floor(parsed) : 0;
+}
+
+/**
+ * Parse top-level `archived`, `title`, and `last_user_view_time` from an Antigravity `.pbtxt` file.
+ * Ignores nested submessages (such as `side_question_titles`) and comments.
+ */
+export function parseAnnotationViewMetadata(rawText) {
+  if (typeof rawText !== "string" || !rawText) {
+    return { archived: null, title: "", viewMs: 0 };
+  }
+  const archived = parseAnnotationArchivedStatus(rawText);
+  let title = "";
+  let viewMs = 0;
+
+  let depth = 0;
+  let quote = "";
+  let escaped = false;
+  let inComment = false;
+  let token = "";
+  let lastTopKey = "";
+  let expectColonForKey = false;
+  let captureTitleString = false;
+  let titleBuf = "";
+  let captureViewBlock = false;
+  let viewBlockBuf = "";
+
+  const flushToken = () => {
+    if (!token) return;
+    if (depth === 0) {
+      if (token === "title" || token === "last_user_view_time") {
+        lastTopKey = token;
+        expectColonForKey = true;
+      } else {
+        lastTopKey = "";
+        expectColonForKey = false;
+      }
+    }
+    token = "";
+  };
+
+  for (let i = 0; i < rawText.length; i += 1) {
+    const ch = rawText[i];
+    if (inComment) {
+      if (ch === "\n" || ch === "\r") inComment = false;
+      continue;
+    }
+    if (quote) {
+      if (escaped) {
+        if (captureTitleString) titleBuf += "\\" + ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === quote) {
+        quote = "";
+        if (captureTitleString) {
+          title = sanitizeWatchdogText(unescapePbtxtString(titleBuf), 64);
+          captureTitleString = false;
+          titleBuf = "";
+          lastTopKey = "";
+        }
+      } else if (captureTitleString) {
+        titleBuf += ch;
+      }
+      continue;
+    }
+    if (ch === "#") {
+      flushToken();
+      inComment = true;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      flushToken();
+      quote = ch;
+      if (depth === 0 && lastTopKey === "title" && !expectColonForKey) {
+        captureTitleString = true;
+        titleBuf = "";
+      } else if (depth === 0) {
+        lastTopKey = "";
+        expectColonForKey = false;
+      }
+      continue;
+    }
+    if (ch === "{" || ch === "<") {
+      flushToken();
+      if (depth === 0 && lastTopKey === "last_user_view_time") {
+        captureViewBlock = true;
+        viewBlockBuf = "";
+        lastTopKey = "";
+        expectColonForKey = false;
+      } else if (depth === 0) {
+        lastTopKey = "";
+        expectColonForKey = false;
+      }
+      depth += 1;
+      continue;
+    }
+    if (ch === "}" || ch === ">") {
+      flushToken();
+      if (depth > 0) depth -= 1;
+      if (depth === 0 && captureViewBlock) {
+        captureViewBlock = false;
+        const secMatch = viewBlockBuf.match(/(?:^|[\s;,])seconds\s*:\s*(-?\d+)(?=$|[\s;,])/i);
+        const nanoMatch = viewBlockBuf.match(/(?:^|[\s;,])nanos\s*:\s*(\d+)(?=$|[\s;,])/i);
+        const sec = secMatch ? Number(secMatch[1]) : 0;
+        const nanos = nanoMatch ? Number(nanoMatch[1]) : 0;
+        if (Number.isFinite(sec) && sec > 0) {
+          const safeNanos = Number.isFinite(nanos) && nanos >= 0 && nanos < 1_000_000_000 ? nanos : 0;
+          const ms = Math.floor(sec * 1000 + Math.floor(safeNanos / 1_000_000));
+          if (ms >= MIN_VALID_EPOCH_MS) {
+            viewMs = ms;
+          }
+        }
+        viewBlockBuf = "";
+      }
+      continue;
+    }
+    if (captureViewBlock && depth === 1) {
+      viewBlockBuf += ch;
+      continue;
+    }
+    if (depth === 0) {
+      if (/[A-Za-z0-9_]/.test(ch)) {
+        token += ch;
+      } else {
+        flushToken();
+        if (ch === ":" && expectColonForKey) {
+          expectColonForKey = false;
+        } else if (!/\s/.test(ch)) {
+          lastTopKey = "";
+          expectColonForKey = false;
+        }
+      }
+    }
+  }
+
+  return { archived, title, viewMs };
+}
+
 function readConversationAnnotationArchived(agRoot, conversationId) {
   const safeId = sanitizeConversationId(conversationId);
   if (!agRoot || !safeId) return null;
@@ -262,6 +468,275 @@ function readConversationAnnotationArchived(agRoot, conversationId) {
       } catch {}
     }
   }
+}
+
+export function resolveCandidateAnnotationDirs({ annotationsDir = "", summaryDbPath = "", allowDefaultDb = true } = {}) {
+  if (typeof annotationsDir === "string" && annotationsDir.trim()) {
+    return [path.resolve(annotationsDir.trim())];
+  }
+  const dbPaths = resolveCandidateSummaryDbPaths({ summaryDbPath, allowDefaultDb });
+  const out = [];
+  const seen = new Set();
+  for (const dbPath of dbPaths) {
+    const dir = path.resolve(path.dirname(dbPath), "annotations");
+    const key = process.platform === "win32" ? dir.toLowerCase() : dir;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(dir);
+    }
+  }
+  return out;
+}
+
+/**
+ * Incremental observer for Antigravity `annotations/<convId>.pbtxt` view timestamps.
+ *
+ * Idle fast path: single `statSync(annDir).mtimeMs` (~0.03ms).
+ * Active switch path: re-reads ONLY `.pbtxt` files whose `mtimeMs` changed (~1-2ms),
+ * filters archived & subagent conversations, and deterministically disambiguates
+ * Antigravity's departing+arriving `<= 250ms` `last_user_view_time` burst.
+ */
+export function createAnnotationViewObserver({
+  annotationsDir = "",
+  summaryDbPath = "",
+  allowDefaultDb = true,
+  resolveDirsFn = null,
+  isSubagentFn = null,
+  minCheckIntervalMs = 300,
+  fullRescanIntervalMs = 15_000,
+  burstWindowMs = 250
+} = {}) {
+  const dirMtimes = new Map();
+  const fileCache = new Map();
+  const subagentCache = new Map();
+  let lastPollCheckMs = 0;
+  let lastFullRescanMs = 0;
+  let lastSelected = null;
+  let hasPolled = false;
+
+  const checkIsSubagent = (convId, nowMs) => {
+    if (typeof isSubagentFn !== "function") return false;
+    const cached = subagentCache.get(convId);
+    if (cached && nowMs < cached.expiresAt) {
+      return cached.isSubagent;
+    }
+    let isSub = false;
+    try {
+      isSub = Boolean(isSubagentFn(convId));
+    } catch {
+      isSub = false;
+    }
+    if (subagentCache.size >= 512) {
+      const oldest = subagentCache.keys().next().value;
+      if (oldest !== undefined) subagentCache.delete(oldest);
+    }
+    subagentCache.set(convId, {
+      isSubagent: isSub,
+      expiresAt: nowMs + (isSub ? 600_000 : 60_000)
+    });
+    return isSub;
+  };
+
+  const readPbtxtBounded = (filePath) => {
+    let fd = null;
+    try {
+      fd = fs.openSync(filePath, "r");
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.size <= 0) return "";
+      const toRead = Math.min(MAX_ANNOTATION_FILE_BYTES, st.size);
+      const buf = Buffer.allocUnsafe(toRead);
+      const bytesRead = fs.readSync(fd, buf, 0, toRead, 0);
+      return bytesRead > 0 ? buf.subarray(0, bytesRead).toString("utf8") : "";
+    } catch {
+      return "";
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {}
+      }
+    }
+  };
+
+  const scanDirIncremental = (dir) => {
+    let names;
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      return;
+    }
+    const seenPaths = new Set();
+    for (const name of names) {
+      if (typeof name !== "string" || !name.endsWith(".pbtxt")) continue;
+      const rawId = name.slice(0, -6);
+      const convId = sanitizeConversationId(rawId);
+      if (!convId || convId !== rawId) continue;
+      const fullPath = path.join(dir, name);
+      seenPaths.add(fullPath);
+      let st;
+      try {
+        st = fs.statSync(fullPath);
+        if (!st.isFile() || st.size <= 0) continue;
+      } catch {
+        continue;
+      }
+      const mtimeMs = Number.isFinite(st.mtimeMs) ? st.mtimeMs : 0;
+      const existing = fileCache.get(fullPath);
+      if (existing && existing.mtimeMs === mtimeMs) {
+        continue;
+      }
+      const raw = readPbtxtBounded(fullPath);
+      const parsed = parseAnnotationViewMetadata(raw);
+      fileCache.set(fullPath, {
+        convId,
+        dir,
+        mtimeMs,
+        viewMs: parsed.viewMs,
+        title: parsed.title,
+        archived: parsed.archived === true
+      });
+    }
+    for (const [cachedPath, entry] of fileCache.entries()) {
+      if (entry.dir === dir && !seenPaths.has(cachedPath)) {
+        fileCache.delete(cachedPath);
+      }
+    }
+  };
+
+  const selectLatest = (prevConvId, nowMs) => {
+    const candidates = [];
+    for (const entry of fileCache.values()) {
+      if (!entry || entry.archived === true || !entry.viewMs || entry.viewMs <= 0) continue;
+      candidates.push(entry);
+    }
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => {
+      if (b.viewMs !== a.viewMs) return b.viewMs - a.viewMs;
+      return b.mtimeMs - a.mtimeMs;
+    });
+
+    let maxViewMs = 0;
+    const burst = [];
+    for (const entry of candidates) {
+      if (maxViewMs > 0 && maxViewMs - entry.viewMs > burstWindowMs) {
+        break;
+      }
+      if (checkIsSubagent(entry.convId, nowMs)) {
+        continue;
+      }
+      if (maxViewMs === 0) {
+        maxViewMs = entry.viewMs;
+      }
+      if (maxViewMs - entry.viewMs <= burstWindowMs) {
+        burst.push(entry);
+      } else {
+        break;
+      }
+    }
+    if (burst.length === 0) return null;
+
+    let pool = burst;
+    const cleanPrev = sanitizeConversationId(prevConvId);
+    const prevSelectedViewMs = lastSelected?.viewMs || 0;
+    const isNewBurst = maxViewMs > prevSelectedViewMs;
+    if (burst.length >= 2 && cleanPrev) {
+      if (isNewBurst) {
+        const arriving = burst.filter((e) => e.convId !== cleanPrev);
+        if (arriving.length > 0) {
+          pool = arriving;
+        }
+      } else {
+        const stay = burst.filter((e) => e.convId === cleanPrev);
+        if (stay.length > 0) {
+          pool = stay;
+        }
+      }
+    }
+    pool.sort((a, b) => {
+      if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+      return b.viewMs - a.viewMs;
+    });
+    const best = pool[0];
+    return {
+      conversationId: best.convId,
+      viewMs: best.viewMs,
+      mtimeMs: best.mtimeMs,
+      title: best.title || ""
+    };
+  };
+
+  const poll = ({ prevConvId = "", nowMs = Date.now(), force = false } = {}) => {
+    if (!force && hasPolled && minCheckIntervalMs > 0 && nowMs - lastPollCheckMs < minCheckIntervalMs) {
+      return lastSelected;
+    }
+    const dirs =
+      typeof resolveDirsFn === "function"
+        ? resolveDirsFn()
+        : resolveCandidateAnnotationDirs({ annotationsDir, summaryDbPath, allowDefaultDb });
+    const dirList = Array.isArray(dirs) ? dirs.filter((d) => typeof d === "string" && d.trim()) : [];
+    const periodicFullRescan =
+      force || !hasPolled || (fullRescanIntervalMs > 0 && nowMs - lastFullRescanMs >= fullRescanIntervalMs);
+    let anyChanged = false;
+    const activeDirs = new Set(dirList);
+
+    for (const [cachedDir] of dirMtimes.entries()) {
+      if (!activeDirs.has(cachedDir)) {
+        dirMtimes.delete(cachedDir);
+        for (const [p, entry] of fileCache.entries()) {
+          if (entry.dir === cachedDir) fileCache.delete(p);
+        }
+        anyChanged = true;
+      }
+    }
+
+    for (const dir of dirList) {
+      let dirSt = null;
+      try {
+        dirSt = fs.statSync(dir);
+      } catch {
+        dirSt = null;
+      }
+      if (!dirSt || !dirSt.isDirectory()) {
+        if (dirMtimes.has(dir)) {
+          dirMtimes.delete(dir);
+          for (const [p, entry] of fileCache.entries()) {
+            if (entry.dir === dir) fileCache.delete(p);
+          }
+          anyChanged = true;
+        }
+        continue;
+      }
+      const curDirMtime = Number.isFinite(dirSt.mtimeMs) ? dirSt.mtimeMs : 0;
+      const prevDirMtime = dirMtimes.get(dir);
+      if (periodicFullRescan || prevDirMtime === undefined || prevDirMtime !== curDirMtime) {
+        dirMtimes.set(dir, curDirMtime);
+        scanDirIncremental(dir);
+        anyChanged = true;
+      }
+    }
+
+    lastPollCheckMs = nowMs;
+    if (periodicFullRescan) {
+      lastFullRescanMs = nowMs;
+    }
+    hasPolled = true;
+    if (anyChanged || force) {
+      lastSelected = selectLatest(prevConvId, nowMs);
+    }
+    return lastSelected;
+  };
+
+  const reset = () => {
+    dirMtimes.clear();
+    fileCache.clear();
+    subagentCache.clear();
+    lastPollCheckMs = 0;
+    lastFullRescanMs = 0;
+    lastSelected = null;
+    hasPolled = false;
+  };
+
+  return { poll, reset };
 }
 
 function isSqliteMissingColumnError(err) {
@@ -400,10 +875,11 @@ export function lookupConversationSummary(conversationId, options = {}) {
       archived: false,
       parentConversationId: inlineParent,
       nestingDepth: 0,
-      agentName: ""
+      agentName: "",
+      lastUserInputMs: 0
     };
   }
-  if (inlineTitle && inlineCwd && !safeOpts.checkSubagent && !safeOpts.checkArchived) {
+  if (inlineTitle && inlineCwd && !safeOpts.checkSubagent && !safeOpts.checkArchived && !safeOpts.checkUserInputTime) {
     return {
       found: false,
       title: inlineTitle,
@@ -413,7 +889,8 @@ export function lookupConversationSummary(conversationId, options = {}) {
       archived: false,
       parentConversationId: inlineParent,
       nestingDepth: 0,
-      agentName: ""
+      agentName: "",
+      lastUserInputMs: 0
     };
   }
 
@@ -443,12 +920,15 @@ export function lookupConversationSummary(conversationId, options = {}) {
         archived: r.archived,
         parentConversationId: inlineParent || r.parentConversationId,
         nestingDepth: r.nestingDepth,
-        agentName: r.agentName
+        agentName: r.agentName,
+        lastUserInputMs: r.lastUserInputMs || 0
       };
     }
   }
 
   const SUMMARY_SELECT_VARIANTS = [
+    "SELECT title, workspace_uris, parent_conversation_id, nesting_depth, agent_name, killed, archived, last_user_input_time FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
+    "SELECT title, workspace_uris, parent_conversation_id, nesting_depth, agent_name, killed, last_user_input_time FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
     "SELECT title, workspace_uris, parent_conversation_id, nesting_depth, agent_name, killed, archived FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
     "SELECT title, workspace_uris, parent_conversation_id, nesting_depth, agent_name, killed FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
     "SELECT title, workspace_uris, parent_conversation_id, nesting_depth, agent_name FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
@@ -533,6 +1013,7 @@ export function lookupConversationSummary(conversationId, options = {}) {
           title: dbTitle,
           allowUntitledCustomAgent
         });
+        const dbLastUserInputMs = parseSummaryTimestampMs(row.last_user_input_time);
         const record = {
           found: true,
           title: dbTitle,
@@ -542,7 +1023,8 @@ export function lookupConversationSummary(conversationId, options = {}) {
           archived: dbArchived,
           parentConversationId: dbParent,
           nestingDepth: dbDepth,
-          agentName: dbAgent
+          agentName: dbAgent,
+          lastUserInputMs: dbLastUserInputMs
         };
         if (useCache && !hadDbError) {
           rememberSummaryLookupCache(cacheKey, {
@@ -560,7 +1042,8 @@ export function lookupConversationSummary(conversationId, options = {}) {
           archived: dbArchived,
           parentConversationId: inlineParent || dbParent,
           nestingDepth: dbDepth,
-          agentName: dbAgent
+          agentName: dbAgent,
+          lastUserInputMs: dbLastUserInputMs
         };
       }
       const ftsErrState = { hadError: false };
@@ -588,7 +1071,8 @@ export function lookupConversationSummary(conversationId, options = {}) {
     archived: fallbackArchived,
     parentConversationId: "",
     nestingDepth: 0,
-    agentName: ""
+    agentName: "",
+    lastUserInputMs: 0
   };
   if (useCache && !hadDbError) {
     rememberSummaryLookupCache(cacheKey, {
@@ -606,7 +1090,8 @@ export function lookupConversationSummary(conversationId, options = {}) {
     archived: fallbackArchived,
     parentConversationId: inlineParent,
     nestingDepth: 0,
-    agentName: ""
+    agentName: "",
+    lastUserInputMs: 0
   };
 }
 

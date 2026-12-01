@@ -26,6 +26,7 @@ const SLASH_COMPACT_RE = /^\s*\/compact(?:\s|$)/i;
 export const TTL_KEEPALIVE_PROMPT_RE = /\[agy-dart TTL(?:保活| Keepalive)(?:\s|\])/i;
 export const HEADLESS_FINISH_PROMPT_RE =
   /\bWhen you are done,\s*call the finish tool with your result\./i;
+export const CLI_TRANSCRIPT_PATH_RE = /(?:^|[\\/])\.gemini[\\/]antigravity-cli(?:[\\/]|$)/i;
 export const SUBAGENT_ROLE_RE =
   /(?:^|[-_\s/])(?:sub[-_]?agent|worker|monitor|swarm|research(?:er)?|verifier|review(?:er)?|explor(?:er|e)|audit(?:or)?|investigat(?:or)?|browser|image[-_]?generator)(?:$|[-_\s/])|^(?:DeepCoder|DeepInvestigator)[A-Za-z0-9_-]*$/i;
 export const PRIMARY_HOST_AGENT_NAME_RE =
@@ -67,6 +68,11 @@ export function isTtlKeepalivePrompt(rawText) {
 export function isHeadlessWorkerPrompt(rawText) {
   if (typeof rawText !== "string" || !rawText) return false;
   return HEADLESS_FINISH_PROMPT_RE.test(rawText);
+}
+
+export function isCliTranscriptPath(rawPath) {
+  if (typeof rawPath !== "string" || !rawPath) return false;
+  return CLI_TRANSCRIPT_PATH_RE.test(rawPath);
 }
 
 export function isSummaryMetadataSubagent({
@@ -833,6 +839,8 @@ export function normalizeWatchdogLease(raw, fallbackConvId = "") {
   const phase = validPhases.has(raw.phase) ? raw.phase : WATCHDOG_PHASES.IDLE;
   const updatedTs = toFiniteTs(raw.updatedTs, 0);
   const startedTs = toFiniteTs(raw.startedTs, updatedTs);
+  const lastUserTurnTs = toFiniteTs(raw.lastUserTurnTs, 0);
+  const lastTurnSynthetic = Boolean(raw.lastTurnSynthetic);
   const phaseChangedTs = toFiniteTs(raw.phaseChangedTs, updatedTs);
   const lastHeartbeatTs = Math.max(toFiniteTs(raw.lastHeartbeatTs, 0), updatedTs);
   return {
@@ -844,6 +852,8 @@ export function normalizeWatchdogLease(raw, fallbackConvId = "") {
     phase,
     subphase: typeof raw.subphase === "string" ? raw.subphase.slice(0, 48) : "",
     startedTs,
+    lastUserTurnTs,
+    lastTurnSynthetic,
     phaseChangedTs,
     updatedTs,
     lastHeartbeatTs,
@@ -1101,6 +1111,8 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
     phase: WATCHDOG_PHASES.IDLE,
     subphase: "",
     startedTs: now,
+    lastUserTurnTs: 0,
+    lastTurnSynthetic: false,
     phaseChangedTs: now,
     updatedTs: now,
     lastHeartbeatTs: now,
@@ -1295,6 +1307,14 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
     });
     if (!isMidTurn || !existing || existing.phase === WATCHDOG_PHASES.IDLE) {
       next.startedTs = now;
+      if (isSyntheticWake) {
+        next.lastTurnSynthetic = true;
+      } else {
+        next.lastTurnSynthetic = false;
+        next.lastUserTurnTs = now;
+      }
+    } else if (!isSyntheticWake && !next.lastUserTurnTs && !next.lastTurnSynthetic) {
+      next.lastUserTurnTs = next.startedTs || now;
     }
     next.phaseChangedTs = now;
     next.idleAnchorTs = now;
@@ -1409,6 +1429,10 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
       }
       if (!existing || existing.phase === WATCHDOG_PHASES.IDLE) {
         next.startedTs = now;
+        if (!existing && !next.isSubagent) {
+          next.lastTurnSynthetic = false;
+          next.lastUserTurnTs = now;
+        }
       }
       next.activeTool = cls.activeTool;
       next.activeToolKind = cls.activeToolKind;

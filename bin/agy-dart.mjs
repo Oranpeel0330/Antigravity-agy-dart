@@ -32,6 +32,11 @@ try {
     if(r.error) throw r.error;
     process.exitCode=r.status??1;
   }
+  else if(cmd==="popout") {
+    const r=spawnSync(process.execPath,[path.join(src,"sidecars/dashboard/server.mjs"),"--popout",...args],{stdio:"inherit",windowsHide:true});
+    if(r.error) throw r.error;
+    process.exitCode=r.status??1;
+  }
   else if(["install","uninstall","doctor","status","mode","tool-loading"].includes(cmd)) await runTargets(src,[cmd,...args]);
   else if(cmd==="memory") {
     const r=spawnSync(process.execPath,[path.join(src,"scripts/memory-consolidate.mjs"),...args],{stdio:"inherit",windowsHide:true});
@@ -61,6 +66,6 @@ try {
     const r=spawnSync(process.execPath,[path.join(src,script),...pass],{stdio:"inherit",windowsHide:true});
     if(r.error) throw r.error;
     process.exitCode=r.status??1;
-  } else if(!cmd || cmd==="--help" || cmd==="-h") console.log("agy-dart install|uninstall|doctor|status|mode|tool-loading|dashboard|outline|compare|session|cache|audit|memory");
+  } else if(!cmd || cmd==="--help" || cmd==="-h") console.log("agy-dart install|uninstall|doctor|status|mode|tool-loading|dashboard|popout|outline|compare|session|cache|audit|memory");
   else throw Error("Unknown command: "+cmd);
 } catch(error) {console.error(error.message);process.exitCode=1;}

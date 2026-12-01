@@ -89,6 +89,7 @@ import {
   getWatchdogLeaseKey,
   hasPendingKeepaliveColdCheck,
   inspectLatestTurnInSteps,
+  isCliTranscriptPath,
   isHeadlessWorkerPrompt,
   isHighReasoningModel,
   isKeepaliveTurnFlushedForRound,
@@ -138,6 +139,7 @@ export {
   formatWorkspaceWindowLabel,
   getToolTimeoutTier,
   getWatchdogLeaseKey,
+  isCliTranscriptPath,
   isHeadlessWorkerPrompt,
   isHighReasoningModel,
   isSameWorkspacePath,
@@ -4367,12 +4369,51 @@ export class WatchdogMonitor {
     return maxTs > 0 ? Math.min(maxTs, nowWallMs) : 0;
   }
 
+  _reconcileAuthoritativeUserTurnTs(entry, store, nowWallMs) {
+    if (!entry || entry.isSubagent) return entry;
+    const allowDefaultDb = this._shouldAllowDefaultSummaryDb(store);
+    const hasEnvSummary = Boolean(
+      typeof process.env.AGY_DART_SUMMARY_DB_PATH === "string" && process.env.AGY_DART_SUMMARY_DB_PATH.trim()
+    );
+    if (!allowDefaultDb && !hasEnvSummary && !this._hasCustomLookupSummary) {
+      return entry;
+    }
+    try {
+      const summary = this.lookupSummaryFn?.(entry.conversationId, {
+        allowDefaultDb,
+        checkUserInputTime: true
+      });
+      if (!summary || !summary.found) return entry;
+      const sumTs = Number(summary.lastUserInputMs || 0);
+      if (!Number.isFinite(sumTs) || sumTs <= 0) return entry;
+      const leaseTs = Number(entry.lastUserTurnTs || 0);
+      const freshHumanGrace =
+        entry.lastTurnSynthetic !== true &&
+        leaseTs > sumTs &&
+        nowWallMs >= leaseTs &&
+        nowWallMs - leaseTs < 5000;
+      const authoritativeTs = freshHumanGrace ? leaseTs : sumTs;
+      const nextTitle = entry.convTitle || summary.title || "";
+      if (authoritativeTs === leaseTs && nextTitle === (entry.convTitle || "")) {
+        return entry;
+      }
+      return {
+        ...entry,
+        lastUserTurnTs: authoritativeTs,
+        ...(nextTitle ? { convTitle: nextTitle } : {})
+      };
+    } catch {
+      return entry;
+    }
+  }
+
   _buildIdleEvaluation(lease, nowWallMs) {
     return {
       conversationId: lease.conversationId,
       rootSessionId: lease.rootSessionId,
       parentConversationId: lease.parentConversationId,
       isSubagent: lease.isSubagent,
+      isCliSession: isCliTranscriptPath(lease.transcriptPath),
       phase: WATCHDOG_PHASES.IDLE,
       subphase: lease.subphase || "idle",
       bucket: "idle",
@@ -4384,6 +4425,8 @@ export class WatchdogMonitor {
       progressPct: 0,
       lastActivityTs: lease.lastHeartbeatTs || lease.updatedTs || nowWallMs,
       startedTs: lease.startedTs || lease.updatedTs || nowWallMs,
+      lastUserTurnTs: lease.lastUserTurnTs || 0,
+      lastTurnSynthetic: Boolean(lease.lastTurnSynthetic),
       phaseChangedTs: lease.phaseChangedTs || lease.updatedTs || nowWallMs,
       activeTool: "",
       activeToolKind: "",
@@ -4946,6 +4989,7 @@ export class WatchdogMonitor {
       rootSessionId: lease.rootSessionId,
       parentConversationId: lease.parentConversationId,
       isSubagent: lease.isSubagent,
+      isCliSession: isCliTranscriptPath(lease.transcriptPath),
       phase: lease.phase,
       subphase: lease.subphase,
       bucket: thresholds.bucket,
@@ -4957,6 +5001,8 @@ export class WatchdogMonitor {
       progressPct,
       lastActivityTs,
       startedTs: lease.startedTs || lease.updatedTs || nowWallMs,
+      lastUserTurnTs: lease.lastUserTurnTs || 0,
+      lastTurnSynthetic: Boolean(lease.lastTurnSynthetic),
       phaseChangedTs: lease.phaseChangedTs || lease.updatedTs || nowWallMs,
       activeTool: lease.activeTool || "",
       activeToolKind: lease.activeToolKind || "",
@@ -5267,10 +5313,12 @@ export class WatchdogMonitor {
     );
     const projectedCurrent = current
       ? canIncludeRichRescue
-        ? { ...current }
-        : projectOverviewEntry(current)
+        ? this._reconcileAuthoritativeUserTurnTs({ ...current }, store, nowWallMs)
+        : this._reconcileAuthoritativeUserTurnTs(projectOverviewEntry(current), store, nowWallMs)
       : null;
-    const projectedSessions = sessions.slice(0, 20).map(projectOverviewEntry);
+    const projectedSessions = sessions
+      .slice(0, 20)
+      .map((entry) => this._reconcileAuthoritativeUserTurnTs(projectOverviewEntry(entry), store, nowWallMs));
     const projectedAlertingSessions = alertingSessions.slice(0, 10).map(projectOverviewEntry);
 
     const convKeepaliveIntervalSec = isKaTargetSubagent

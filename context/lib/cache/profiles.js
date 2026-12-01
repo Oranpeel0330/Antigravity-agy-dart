@@ -173,6 +173,17 @@ export const MODEL_CACHE_PROFILES = Object.freeze([
     cacheWrite1hMultiplier: 1.0
   },
   {
+    id: "deepseek-1m",
+    pattern: /deepseek.*(?:^|[-_/\s[(])(?:1m|1000k)\b/i,
+    windowTokens: 1000000,
+    reservedOutputTokens: 256000,
+    ttlSec: 600,
+    cacheDiscountRate: 0.90,
+    inputPer1M: 0.28,
+    cacheWriteMultiplier: 1.0,
+    cacheWrite1hMultiplier: 1.0
+  },
+  {
     id: "deepseek-128k",
     pattern: /deepseek/i,
     windowTokens: 128000,
@@ -207,6 +218,7 @@ export const MODEL_CACHE_PROFILES = Object.freeze([
 const DEFAULT_MODEL_PROFILE = Object.freeze({
   id: "default-200k",
   windowTokens: 200000,
+  reservedOutputTokens: 0,
   ttlSec: DEFAULT_CACHE_TTL_SEC,
   cacheDiscountRate: DEFAULT_CACHE_DISCOUNT_RATE,
   inputPer1M: DEFAULT_INPUT_PRICE_PER_1M,
@@ -244,7 +256,7 @@ function resolveMinCacheableTokens(matched, rawModelName) {
 }
 
 /** Match model name against lightweight model profile table and compute proportional watermarks */
-export function resolveModelProfile(modelName) {
+export function resolveModelProfile(modelName, { maxOutputTokens = null } = {}) {
   const raw = typeof modelName === "string" ? modelName.trim() : "";
   let matched = DEFAULT_MODEL_PROFILE;
   if (raw) {
@@ -258,9 +270,29 @@ export function resolveModelProfile(modelName) {
   const inputPer1M = resolveReferenceInputPrice(matched, raw);
   const minCacheableTokens = resolveMinCacheableTokens(matched, raw);
   const minTurnDeltaForFullCache = matched.minTurnDeltaForFullCache ?? 0;
+  const parsedMaxOut =
+    maxOutputTokens !== null &&
+    maxOutputTokens !== undefined &&
+    maxOutputTokens !== "" &&
+    typeof maxOutputTokens !== "boolean"
+      ? Number(maxOutputTokens)
+      : NaN;
+  const profileReserved =
+    Number.isFinite(matched.reservedOutputTokens) &&
+    matched.reservedOutputTokens > 0 &&
+    matched.reservedOutputTokens < matched.windowTokens * 0.5
+      ? Math.round(matched.reservedOutputTokens)
+      : 0;
+  const reservedOutputTokens =
+    Number.isFinite(parsedMaxOut) && parsedMaxOut > 0 && parsedMaxOut < matched.windowTokens * 0.5
+      ? Math.round(parsedMaxOut)
+      : profileReserved;
+  const effectiveInputWindowTokens = Math.max(4096, matched.windowTokens - reservedOutputTokens);
   return {
     id: matched.id,
     windowTokens: matched.windowTokens,
+    reservedOutputTokens,
+    effectiveInputWindowTokens,
     ttlSec: matched.ttlSec,
     cacheDiscountRate: matched.cacheDiscountRate,
     inputPer1M,
@@ -268,10 +300,10 @@ export function resolveModelProfile(modelName) {
     minTurnDeltaForFullCache,
     cacheWriteMultiplier: matched.cacheWriteMultiplier ?? DEFAULT_CACHE_WRITE_MULTIPLIER,
     cacheWrite1hMultiplier: matched.cacheWrite1hMultiplier ?? matched.cacheWriteMultiplier ?? DEFAULT_CACHE_WRITE_MULTIPLIER,
-    warnTokens: Math.round(matched.windowTokens * WARN_WINDOW_RATIO),
-    criticalTokens: Math.round(matched.windowTokens * CRITICAL_WINDOW_RATIO),
-    coldCompactTokens: Math.round(matched.windowTokens * COLD_COMPACT_WINDOW_RATIO),
-    delayHotMinTokens: Math.round(matched.windowTokens * DELAY_HOT_WINDOW_RATIO)
+    warnTokens: Math.round(effectiveInputWindowTokens * WARN_WINDOW_RATIO),
+    criticalTokens: Math.round(effectiveInputWindowTokens * CRITICAL_WINDOW_RATIO),
+    coldCompactTokens: Math.round(effectiveInputWindowTokens * COLD_COMPACT_WINDOW_RATIO),
+    delayHotMinTokens: Math.round(effectiveInputWindowTokens * DELAY_HOT_WINDOW_RATIO)
   };
 }
 

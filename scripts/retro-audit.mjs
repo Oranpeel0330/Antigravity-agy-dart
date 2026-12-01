@@ -289,12 +289,30 @@ function extractEditedPathsFromToolCall(tc) {
   return out;
 }
 
+function isNonHumanSourceStep(step) {
+  const src = step?.source;
+  if (!src || typeof src !== "object" || Array.isArray(src)) return false;
+  if (typeof src.kind === "string" && src.kind.trim()) {
+    if (src.kind.trim().toLowerCase() !== "user") {
+      return true;
+    }
+  }
+  if (typeof src.form === "string" && src.form.trim()) {
+    const form = src.form.trim().toLowerCase();
+    if (form === "notice" || form === "relay") {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Strictly validate that a transcript step is genuine human USER_INPUT (never assistant,
  * planner response, tool result, system message, or subagent wrapper).
  */
-function extractAuthenticUserInput(step) {
+export function extractAuthenticUserInput(step) {
   if (!step || typeof step !== "object") return "";
+  if (isNonHumanSourceStep(step)) return "";
   const rawType = typeof step.type === "string" ? step.type.trim().toUpperCase() : "";
   const rawRole = typeof step.role === "string" ? step.role.trim().toLowerCase() : "";
 

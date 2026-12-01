@@ -192,6 +192,70 @@
       reloadPending: false
     };
 
+    const POPOUT_WINDOW_TITLE = 'agy-dart Companion';
+    const POPOUT_POLL_INTERVAL_MS = 1200;
+    const POPOUT_HANDOFF_FRESH_MS = 5000;
+    const POPOUT_NEW_SEEN_STORAGE_KEY = 'agy-dart-popout-new-seen';
+    const HOST_FOCUS_INTERACT_DEBOUNCE_MS = 800;
+    function readPopoutNewSeen() {
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) {
+          return localStorage.getItem(POPOUT_NEW_SEEN_STORAGE_KEY) === '1';
+        }
+      } catch {}
+      return false;
+    }
+    function markPopoutNewSeen() {
+      popoutNewSeen = true;
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) {
+          localStorage.setItem(POPOUT_NEW_SEEN_STORAGE_KEY, '1');
+        }
+      } catch {}
+    }
+    let popoutNewSeen = readPopoutNewSeen();
+    let popoutOpening = false;
+    let popoutAlwaysOnTop = false;
+    let popoutAlwaysOnTopSupported = false;
+    let popoutPinBusy = false;
+    let popoutFeedbackTimer = null;
+    let popoutFeedbackTipKey = '';
+    let popoutFeedbackLabelKey = '';
+    let lastHandoffLoadedMs = 0;
+    let popoutQuickHandoffBusyKind = '';
+    let popoutQuickPromptResetTimer = null;
+    let popoutQuickBriefResetTimer = null;
+    let popoutQuickActionSeq = 0;
+    let lastAppliedHostFocusTs = 0;
+    let lastAutoFollowAnchorTs = 0;
+    let pendingHostFocusEvent = false;
+    let lastHostFocusInteractMs = 0;
+    let lastHostFocusInteractConvId = '';
+    let lastDocHiddenForFocus = typeof document !== 'undefined' ? Boolean(document.hidden) : false;
+    const knownHostFocusTitles = new Map();
+
+    function rememberHostFocusTitle(convId, title) {
+      const cid = typeof convId === 'string' ? convId.trim() : '';
+      const clean = typeof title === 'string' ? title.trim() : '';
+      if (!cid || !clean) return;
+      if (knownHostFocusTitles.has(cid)) {
+        knownHostFocusTitles.delete(cid);
+      } else if (knownHostFocusTitles.size >= 32) {
+        const oldest = knownHostFocusTitles.keys().next().value;
+        if (oldest !== undefined) knownHostFocusTitles.delete(oldest);
+      }
+      knownHostFocusTitles.set(cid, clean);
+    }
+
+    function isPopoutCompanionMode() {
+      try {
+        const params = new URLSearchParams(window.location?.search || '');
+        return params.get('popout') === '1';
+      } catch {
+        return false;
+      }
+    }
+
     let bridgedHostConvId = '';
     let lastObservedLocationSearch = typeof window !== 'undefined' ? String(window.location?.search || '') : '';
 
@@ -274,6 +338,9 @@
       if (isSpecificConversationId(nativeId)) {
         return nativeId;
       }
+      if (isPopoutCompanionMode() && isSpecificConversationId(inferredFallbackConvId)) {
+        return inferredFallbackConvId.trim();
+      }
       return '';
     }
 
@@ -289,6 +356,11 @@
         ++hostSwitchEpoch;
         selectedConvOverride = '';
         inferredFallbackConvId = '';
+        if (window.sidecar && isSpecificConversationId(nativeId)) {
+          pendingHostFocusEvent = true;
+          lastHostFocusInteractMs = Date.now();
+          lastHostFocusInteractConvId = nativeId;
+        }
         workspaceMismatchNativeId = '';
         workspaceMismatchNativeCwd = '';
         workspaceMismatchNativeWsLabel = '';
@@ -511,40 +583,174 @@
       return true;
     }
 
+    function markNativeHostFocusEvent({ triggerRefresh = false, force = false } = {}) {
+      if (!window.sidecar) return false;
+      const convId = getActiveConversationId();
+      if (!isSpecificConversationId(convId)) return false;
+      const nowMs = Date.now();
+      if (
+        !force &&
+        convId === lastHostFocusInteractConvId &&
+        nowMs - lastHostFocusInteractMs < HOST_FOCUS_INTERACT_DEBOUNCE_MS
+      ) {
+        return false;
+      }
+      lastHostFocusInteractMs = nowMs;
+      lastHostFocusInteractConvId = convId;
+      pendingHostFocusEvent = true;
+      if (triggerRefresh) {
+        refreshData(false, { queueIfInFlight: true });
+      }
+      return true;
+    }
+
+    function isStaleRetiredWatchdogSession(sess) {
+      if (!sess || typeof sess !== 'object') return false;
+      return sess.subphase === 'stale_cleanup' || sess.subphase === 'disabled';
+    }
+
+    function getSessionUserTurnTs(sess) {
+      if (!sess || typeof sess !== 'object') return 0;
+      const explicitUserTurn = Number(sess.lastUserTurnTs || 0);
+      if (sess.lastTurnSynthetic === true) {
+        return Number.isFinite(explicitUserTurn) && explicitUserTurn > 0 ? explicitUserTurn : 0;
+      }
+      if (Number.isFinite(explicitUserTurn) && explicitUserTurn > 0) return explicitUserTurn;
+      const started = Number(sess.startedTs || 0);
+      if (Number.isFinite(started) && started > 0) return started;
+      const act = Number(sess.lastActivityTs || 0);
+      return Number.isFinite(act) && act > 0 ? act : 0;
+    }
+
+    function getSessionDisplayLabel(sess, fallbackId = '') {
+      if (sess && typeof sess === 'object') {
+        const title = typeof sess.convTitle === 'string' ? sess.convTitle.trim() : '';
+        const ws = typeof sess.workspaceLabel === 'string' ? sess.workspaceLabel.trim() : '';
+        if (title) return title;
+        if (ws) return ws;
+      }
+      const cleanId = typeof fallbackId === 'string' ? fallbackId.trim() : '';
+      if (cleanId && knownHostFocusTitles.has(cleanId)) {
+        return knownHostFocusTitles.get(cleanId);
+      }
+      return cleanId ? cleanId.slice(0, 8) : '';
+    }
+
     function maybeAdvanceStandaloneFallbackConversation(wd) {
       if (
         window.sidecar ||
         selectedConvOverride ||
         getNativeHostConversationId() ||
         !wd ||
-        wd.enabled === false ||
-        !Array.isArray(wd.sessions)
+        typeof wd !== 'object'
       ) {
         return false;
       }
-      const primary = wd.sessions.filter((s) => s && !s.isSubagent && isValidSwitcherConvId(s.conversationId));
-      if (primary.length === 0) return false;
-      const active = primary
-        .filter((s) => s.phase && s.phase !== 'IDLE')
-        .sort((a, b) => (Number(b.lastActivityTs || 0) - Number(a.lastActivityTs || 0)));
-      const sortedAll = [...primary].sort(
-        (a, b) => (Number(b.lastActivityTs || 0) - Number(a.lastActivityTs || 0))
+      const allSessions = wd.enabled !== false && Array.isArray(wd.sessions) ? wd.sessions : [];
+      const popoutMode = isPopoutCompanionMode();
+      const nonSubagent = allSessions.filter((s) => s && !s.isSubagent && isValidSwitcherConvId(s.conversationId));
+      const nonCliPrimary = nonSubagent.filter((s) => !s.isCliSession);
+      const primary = popoutMode
+        ? nonCliPrimary
+        : (nonCliPrimary.length > 0 ? nonCliPrimary : nonSubagent);
+      const eligible = primary.filter((s) => !isStaleRetiredWatchdogSession(s));
+      const pool = eligible.length > 0 ? eligible : primary;
+
+      const sortedPool = [...pool].sort((a, b) => {
+        const turnDiff = getSessionUserTurnTs(b) - getSessionUserTurnTs(a);
+        if (turnDiff !== 0) return turnDiff;
+        const aActive = a.phase && a.phase !== 'IDLE' && a.lastTurnSynthetic !== true ? 1 : 0;
+        const bActive = b.phase && b.phase !== 'IDLE' && b.lastTurnSynthetic !== true ? 1 : 0;
+        if (bActive !== aActive) return bActive - aActive;
+        return Number(b.lastActivityTs || 0) - Number(a.lastActivityTs || 0);
+      });
+
+      const topTurnSess = sortedPool.find((s) => getSessionUserTurnTs(s) > 0) || sortedPool[0] || null;
+      const topTurnTs = topTurnSess ? getSessionUserTurnTs(topTurnSess) : 0;
+
+      const rawHostFocus = wd.lastHostFocused && typeof wd.lastHostFocused === 'object' ? wd.lastHostFocused : null;
+      const hostFocusId = rawHostFocus && isValidSwitcherConvId(rawHostFocus.conversationId)
+        ? rawHostFocus.conversationId.trim()
+        : '';
+      const hostFocusTs = hostFocusId ? Number(rawHostFocus.ts || 0) : 0;
+      const hostFocusTitle = rawHostFocus && typeof rawHostFocus.title === 'string' ? rawHostFocus.title.trim() : '';
+      if (hostFocusId && hostFocusTitle) {
+        rememberHostFocusTitle(hostFocusId, hostFocusTitle);
+      }
+      const hostFocusIsDisqualified = hostFocusId
+        ? allSessions.some(
+            (s) =>
+              s &&
+              s.conversationId === hostFocusId &&
+              (s.isSubagent || (popoutMode && s.isCliSession))
+          )
+        : false;
+      const validHostFocus = Boolean(
+        hostFocusId && Number.isFinite(hostFocusTs) && hostFocusTs > 0 && !hostFocusIsDisqualified
       );
-      const best = active[0] || (Number(sortedAll[0]?.lastActivityTs || 0) > 0 ? sortedAll[0] : null);
-      if (!best || best.conversationId === inferredFallbackConvId) return false;
-      const curSess = inferredFallbackConvId
-        ? primary.find((s) => s.conversationId === inferredFallbackConvId) || null
-        : null;
-      const bestActive = Boolean(best.phase && best.phase !== 'IDLE');
-      const curActive = Boolean(curSess && curSess.phase && curSess.phase !== 'IDLE');
-      const bestTs = Number(best.lastActivityTs || 0);
-      const curTs = Number(curSess?.lastActivityTs || 0);
-      const shouldSwitch =
-        !inferredFallbackConvId ||
-        (bestActive && (!curActive || bestTs > curTs)) ||
-        (!curActive && bestTs > curTs);
-      if (!shouldSwitch) return false;
-      inferredFallbackConvId = best.conversationId;
+      const currentIsDisqualified = Boolean(
+        inferredFallbackConvId &&
+          allSessions.some(
+            (s) =>
+              s &&
+              s.conversationId === inferredFallbackConvId &&
+              (s.isSubagent || (popoutMode && s.isCliSession))
+          )
+      );
+      if (currentIsDisqualified) {
+        lastAutoFollowAnchorTs = 0;
+      }
+
+      let targetConvId = '';
+      let nextAnchorTs = lastAutoFollowAnchorTs;
+      let switchedViaHostFocus = false;
+
+      const hostFocusBeatsTopTurn = inferredFallbackConvId && !currentIsDisqualified
+        ? hostFocusTs >= topTurnTs - 500 || topTurnTs <= lastAutoFollowAnchorTs
+        : hostFocusTs >= topTurnTs;
+      if (
+        validHostFocus &&
+        (currentIsDisqualified || (hostFocusTs > lastAppliedHostFocusTs && hostFocusBeatsTopTurn))
+      ) {
+        lastAppliedHostFocusTs = Math.max(lastAppliedHostFocusTs, hostFocusTs);
+        if (hostFocusTs > nextAnchorTs) nextAnchorTs = hostFocusTs;
+        if (hostFocusId !== inferredFallbackConvId) {
+          targetConvId = hostFocusId;
+          switchedViaHostFocus = true;
+        }
+      }
+
+      if (!targetConvId && topTurnSess) {
+        const curSess = inferredFallbackConvId && !currentIsDisqualified
+          ? primary.find((s) => s.conversationId === inferredFallbackConvId) || null
+          : null;
+        const curTurnTs = curSess ? getSessionUserTurnTs(curSess) : 0;
+        const effectiveAnchorTs = Math.max(lastAutoFollowAnchorTs, curTurnTs, lastAppliedHostFocusTs);
+
+        if (!inferredFallbackConvId || currentIsDisqualified) {
+          targetConvId = topTurnSess.conversationId;
+          nextAnchorTs = Math.max(nextAnchorTs, topTurnTs);
+        } else if (
+          topTurnSess.conversationId !== inferredFallbackConvId &&
+          !isStaleRetiredWatchdogSession(topTurnSess) &&
+          topTurnTs > effectiveAnchorTs
+        ) {
+          targetConvId = topTurnSess.conversationId;
+          nextAnchorTs = Math.max(nextAnchorTs, topTurnTs);
+        } else if (curTurnTs > lastAutoFollowAnchorTs) {
+          lastAutoFollowAnchorTs = curTurnTs;
+        }
+      }
+
+      if (!targetConvId || targetConvId === inferredFallbackConvId) {
+        return false;
+      }
+
+      inferredFallbackConvId = targetConvId;
+      lastAutoFollowAnchorTs = Math.max(lastAutoFollowAnchorTs, nextAnchorTs);
+      if (switchedViaHostFocus) {
+        lastAppliedHostFocusTs = Math.max(lastAppliedHostFocusTs, hostFocusTs);
+      }
       ++hostSwitchEpoch;
       ++watchdogActionSeq;
       ++searchRequestSeq;
@@ -555,8 +761,502 @@
       resetPanelGuidanceState();
       updateWatchdogIncidentButtons();
       renderSessionSwitcher(wd);
+      renderAutoFollowChip(wd);
       scheduleMicrotaskSafe(() => refreshData(false, { queueIfInFlight: true }));
       return true;
+    }
+
+    function renderAutoFollowChip(wd = cachedWatchdog) {
+      const chip = document.getElementById('auto-follow-chip');
+      if (!chip) return;
+      const inStandaloneAutoFollow = !window.sidecar && !getNativeHostConversationId();
+      if (!inStandaloneAutoFollow) {
+        chip.classList?.add?.('hidden');
+        return;
+      }
+      chip.classList?.remove?.('hidden');
+      const isLocked = Boolean(selectedConvOverride);
+      const activeConvId = isLocked ? selectedConvOverride : inferredFallbackConvId;
+      const sessions = wd && Array.isArray(wd.sessions) ? wd.sessions : [];
+      if (wd && wd.lastHostFocused && typeof wd.lastHostFocused === 'object') {
+        rememberHostFocusTitle(wd.lastHostFocused.conversationId, wd.lastHostFocused.title);
+      }
+      const activeSess = activeConvId ? sessions.find((s) => s && s.conversationId === activeConvId) || null : null;
+      const targetLabel = activeConvId ? getSessionDisplayLabel(activeSess, activeConvId) : '';
+      if (chip.dataset) {
+        chip.dataset.mode = isLocked ? 'locked' : 'auto';
+        chip.dataset.target = activeConvId || '';
+      }
+      const popoutCompact = isPopoutCompanionMode();
+      if (isLocked) {
+        chip.classList?.remove?.('is-on');
+        chip.classList?.add?.('is-locked');
+        chip.textContent = popoutCompact
+          ? t('popoutAutoFollowLockedShort')
+          : targetLabel
+            ? t('autoFollowLockedWithTargetLabel', { target: targetLabel })
+            : t('autoFollowLockedLabel');
+        const tip = targetLabel
+          ? t('autoFollowLockedWithTargetTip', { target: targetLabel })
+          : t('autoFollowLockedTip');
+        chip.title = tip;
+        if (typeof chip.setAttribute === 'function') {
+          chip.setAttribute('aria-label', tip);
+          chip.setAttribute('aria-pressed', 'true');
+        }
+      } else {
+        chip.classList?.add?.('is-on');
+        chip.classList?.remove?.('is-locked');
+        chip.textContent = popoutCompact
+          ? t('popoutAutoFollowOnShort')
+          : targetLabel
+            ? t('autoFollowOnWithTargetLabel', { target: targetLabel })
+            : t('autoFollowOnLabel');
+        const tip = targetLabel
+          ? t('autoFollowOnWithTargetTip', { target: targetLabel })
+          : t('autoFollowOnTip');
+        chip.title = tip;
+        if (typeof chip.setAttribute === 'function') {
+          chip.setAttribute('aria-label', tip);
+          chip.setAttribute('aria-pressed', 'false');
+        }
+      }
+      updatePopoutHandoffControls();
+    }
+
+    function setElClass(el, cls, active) {
+      if (!el || !el.classList) return;
+      if (active) {
+        el.classList.add?.(cls);
+      } else {
+        el.classList.remove?.(cls);
+      }
+    }
+
+    function renderPopoutControls() {
+      const popoutMode = isPopoutCompanionMode();
+      const rootEl = typeof document !== 'undefined' ? document.documentElement : null;
+      if (rootEl) {
+        if (popoutMode) {
+          if (typeof rootEl.setAttribute === 'function') rootEl.setAttribute('data-popout', '1');
+        } else if (typeof rootEl.removeAttribute === 'function') {
+          rootEl.removeAttribute('data-popout');
+        }
+      }
+      if (popoutMode) {
+        try {
+          document.title = POPOUT_WINDOW_TITLE;
+        } catch {}
+      }
+      const openBtn = document.getElementById('popout-window-btn');
+      const openLabel = document.getElementById('popout-window-label');
+      const newBadge = document.getElementById('popout-window-new-badge');
+      if (openBtn) {
+        if (popoutMode) {
+          setElClass(openBtn, 'hidden', true);
+        } else {
+          setElClass(openBtn, 'hidden', false);
+          setElClass(openBtn, 'is-busy', popoutOpening);
+          const tipKey = popoutOpening
+            ? 'popoutOpeningTip'
+            : (popoutFeedbackTipKey || 'popoutOpenTip');
+          const tip = t(tipKey);
+          openBtn.title = tip;
+          if (typeof openBtn.setAttribute === 'function') openBtn.setAttribute('aria-label', tip);
+          if (openLabel) {
+            const labelKey = popoutOpening
+              ? 'popoutOpeningLabel'
+              : (popoutFeedbackLabelKey || 'popoutOpenLabel');
+            openLabel.textContent = t(labelKey);
+          }
+          if (newBadge) {
+            newBadge.textContent = t('popoutNewBadge');
+            setElClass(newBadge, 'hidden', Boolean(popoutNewSeen || popoutOpening || popoutFeedbackLabelKey));
+          }
+        }
+      }
+      const pinBtn = document.getElementById('popout-pin-btn');
+      if (pinBtn) {
+        const showPin = popoutMode && popoutAlwaysOnTopSupported;
+        setElClass(pinBtn, 'hidden', !showPin);
+        setElClass(pinBtn, 'is-pinned', popoutAlwaysOnTop);
+        setElClass(pinBtn, 'is-busy', popoutPinBusy);
+        if (pinBtn.dataset) {
+          pinBtn.dataset.pinned = popoutAlwaysOnTop ? '1' : '0';
+        }
+        const tip = t(popoutAlwaysOnTop ? 'popoutPinOnTip' : 'popoutPinOffTip');
+        pinBtn.title = tip;
+        if (typeof pinBtn.setAttribute === 'function') {
+          pinBtn.setAttribute('aria-label', tip);
+          pinBtn.setAttribute('aria-pressed', popoutAlwaysOnTop ? 'true' : 'false');
+        }
+      }
+      updatePopoutHandoffControls();
+    }
+
+    function updatePopoutHandoffControls() {
+      const promptBtn = document.getElementById('popout-copy-prompt-btn');
+      const briefBtn = document.getElementById('popout-copy-brief-btn');
+      const toggleBtn = document.getElementById('popout-preview-toggle-btn');
+      const toggleLabel = document.getElementById('popout-preview-toggle-label');
+      const statusEl = document.getElementById('popout-handoff-status');
+      const confirmedConv = getConfirmedConversationId();
+      const isBusy = Boolean(popoutQuickHandoffBusyKind);
+
+      if (promptBtn) {
+        promptBtn.disabled = isBusy || !confirmedConv;
+        promptBtn.title = confirmedConv ? t('popoutCopyPromptTip') : t('popoutHandoffPromptUnavailable');
+        if (popoutQuickHandoffBusyKind === 'prompt') {
+          promptBtn.textContent = t('popoutHandoffBusy');
+        } else if (popoutQuickPromptResetTimer === null) {
+          promptBtn.textContent = t('popoutCopyPromptBtn');
+        }
+      }
+
+      if (briefBtn) {
+        briefBtn.disabled = isBusy || !confirmedConv;
+        briefBtn.title = confirmedConv ? t('popoutCopyBriefTip') : t('popoutHandoffNoTarget');
+        if (popoutQuickHandoffBusyKind === 'brief') {
+          briefBtn.textContent = t('popoutHandoffBusy');
+        } else if (popoutQuickBriefResetTimer === null) {
+          briefBtn.textContent = t('popoutCopyBriefBtn');
+        }
+      }
+
+      if (toggleBtn) {
+        if (typeof toggleBtn.setAttribute === 'function') {
+          toggleBtn.setAttribute('aria-expanded', handoffDrawerOpen ? 'true' : 'false');
+        }
+      }
+      if (toggleLabel) {
+        toggleLabel.textContent = handoffDrawerOpen ? t('popoutPreviewHide') : t('popoutPreviewShow');
+      }
+
+      if (statusEl) {
+        if (!confirmedConv) {
+          statusEl.className = 'popout-handoff-status';
+          statusEl.textContent = t('popoutHandoffNoTarget');
+        } else if (cachedCompactAdvice === 'critical_compact') {
+          statusEl.className = 'popout-handoff-status is-danger';
+          statusEl.textContent = t('handoffCueCompact');
+        } else if (cachedCompactAdvice === 'opportunistic_cold_compact') {
+          statusEl.className = 'popout-handoff-status is-warn';
+          statusEl.textContent = t('handoffCueCold');
+        } else {
+          statusEl.className = 'popout-handoff-status hidden';
+          statusEl.textContent = '';
+        }
+      }
+    }
+
+    async function quickCopyPopoutHandoff(kind) {
+      const normKind = kind === 'prompt' ? 'prompt' : 'brief';
+      if (popoutQuickHandoffBusyKind) {
+        return { ok: false, reason: 'busy' };
+      }
+      syncNativeHostConversation({ reloadIfOpen: false });
+      const reqSeq = ++popoutQuickActionSeq;
+      const reqHostEpoch = hostSwitchEpoch;
+      const reqScope = currentScope;
+      const reqConfirmedConv = getConfirmedConversationId();
+      if (!reqConfirmedConv) {
+        updatePopoutHandoffControls();
+        return { ok: false, reason: 'no_target' };
+      }
+
+      const snapFresh =
+        isHandoffSnapshotCurrent(cachedHandoffSnapshot) &&
+        lastHandoffLoadedMs > 0 &&
+        Date.now() - lastHandoffLoadedMs < POPOUT_HANDOFF_FRESH_MS;
+
+      const flashQuickCopyBtn = (labelKey) => {
+        const btn = document.getElementById(
+          normKind === 'prompt' ? 'popout-copy-prompt-btn' : 'popout-copy-brief-btn'
+        );
+        if (!btn) return;
+        btn.textContent = t(labelKey);
+        if (normKind === 'prompt') {
+          if (popoutQuickPromptResetTimer !== null) clearTimeout(popoutQuickPromptResetTimer);
+          popoutQuickPromptResetTimer = setTimeout(() => {
+            popoutQuickPromptResetTimer = null;
+            updatePopoutHandoffControls();
+          }, 2000);
+        } else {
+          if (popoutQuickBriefResetTimer !== null) clearTimeout(popoutQuickBriefResetTimer);
+          popoutQuickBriefResetTimer = setTimeout(() => {
+            popoutQuickBriefResetTimer = null;
+            updatePopoutHandoffControls();
+          }, 2000);
+        }
+      };
+
+      popoutQuickHandoffBusyKind = normKind;
+      updatePopoutHandoffControls();
+
+      try {
+        if (!snapFresh) {
+          await loadHandoffBrief({ forceRefresh: true });
+        }
+        syncNativeHostConversation({ reloadIfOpen: false });
+        if (
+          popoutQuickActionSeq !== reqSeq ||
+          hostSwitchEpoch !== reqHostEpoch ||
+          currentScope !== reqScope ||
+          getConfirmedConversationId() !== reqConfirmedConv
+        ) {
+          return { ok: false, reason: 'stale_target' };
+        }
+        if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) {
+          flashQuickCopyBtn('copyFailedBtn');
+          return { ok: false, reason: 'load_failed' };
+        }
+        const snap = cachedHandoffSnapshot;
+        let text = '';
+        if (normKind === 'prompt') {
+          const hasPrompt =
+            snap.confirmedConversation === true &&
+            Boolean(snap.anchors && snap.anchors.confirmed === true);
+          if (!hasPrompt) {
+            flashQuickCopyBtn('copyFailedBtn');
+            return { ok: false, reason: 'prompt_unavailable' };
+          }
+          text = buildSemanticHandoffPrompt(snap, currentLang);
+        } else {
+          text = snap?.markdown || '';
+        }
+        if (!text) {
+          flashQuickCopyBtn('copyFailedBtn');
+          return { ok: false, reason: 'empty' };
+        }
+        const copied = await copyTextToClipboard(text);
+        if (
+          popoutQuickActionSeq !== reqSeq ||
+          hostSwitchEpoch !== reqHostEpoch ||
+          getConfirmedConversationId() !== reqConfirmedConv
+        ) {
+          return { ok: false, reason: 'stale_target' };
+        }
+        flashQuickCopyBtn(
+          copied
+            ? (normKind === 'prompt' ? 'handoffPromptCopiedBtn' : 'copiedBtn')
+            : 'copyFailedBtn'
+        );
+        return {
+          ok: copied,
+          kind: normKind,
+          text,
+          conversationId: snap?.conversationId || reqConfirmedConv
+        };
+      } finally {
+        if (popoutQuickActionSeq === reqSeq) {
+          popoutQuickHandoffBusyKind = '';
+        }
+        updatePopoutHandoffControls();
+      }
+    }
+
+    function flashPopoutOpenTip(msgKey, durationMs = 2500, labelKey = '') {
+      const openBtn = document.getElementById('popout-window-btn');
+      if (!openBtn) return;
+      if (popoutFeedbackTimer !== null) {
+        clearTimeout(popoutFeedbackTimer);
+        popoutFeedbackTimer = null;
+      }
+      popoutFeedbackTipKey = msgKey || '';
+      popoutFeedbackLabelKey = labelKey || '';
+      renderPopoutControls();
+      popoutFeedbackTimer = setTimeout(() => {
+        popoutFeedbackTimer = null;
+        popoutFeedbackTipKey = '';
+        popoutFeedbackLabelKey = '';
+        renderPopoutControls();
+      }, durationMs);
+    }
+
+    async function initPopoutUi() {
+      renderPopoutControls();
+      renderAutoFollowChip(cachedWatchdog);
+      if (!isPopoutCompanionMode()) return;
+      try {
+        const res = await apiFetch('/api/popout', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'status' })
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data && data.ok) {
+          if (typeof data.alwaysOnTop === 'boolean') popoutAlwaysOnTop = data.alwaysOnTop;
+          if (typeof data.alwaysOnTopSupported === 'boolean') popoutAlwaysOnTopSupported = data.alwaysOnTopSupported;
+          const seededFocus = data.lastHostFocused && typeof data.lastHostFocused === 'object' ? data.lastHostFocused : null;
+          const seededId = seededFocus && isValidSwitcherConvId(seededFocus.conversationId)
+            ? seededFocus.conversationId.trim()
+            : '';
+          const seededTs = seededId ? Number(seededFocus.ts || 0) : 0;
+          if (seededId && typeof seededFocus.title === 'string' && seededFocus.title.trim()) {
+            rememberHostFocusTitle(seededId, seededFocus.title);
+          }
+          if (
+            seededId &&
+            Number.isFinite(seededTs) &&
+            seededTs > 0 &&
+            !window.sidecar &&
+            !selectedConvOverride &&
+            !getNativeHostConversationId() &&
+            !inferredFallbackConvId
+          ) {
+            inferredFallbackConvId = seededId;
+            lastAppliedHostFocusTs = Math.max(lastAppliedHostFocusTs, seededTs);
+            lastAutoFollowAnchorTs = Math.max(lastAutoFollowAnchorTs, seededTs);
+            ++hostSwitchEpoch;
+            renderAutoFollowChip(cachedWatchdog);
+            if (cachedConvId !== seededId) {
+              scheduleMicrotaskSafe(() => refreshData(false, { queueIfInFlight: true }));
+            }
+          }
+          renderPopoutControls();
+        }
+      } catch {}
+    }
+
+    async function openPopoutCompanion() {
+      if (popoutOpening) return;
+      markPopoutNewSeen();
+      popoutOpening = true;
+      popoutFeedbackTipKey = '';
+      popoutFeedbackLabelKey = '';
+      if (popoutFeedbackTimer !== null) {
+        clearTimeout(popoutFeedbackTimer);
+        popoutFeedbackTimer = null;
+      }
+      renderPopoutControls();
+      let feedbackKey = '';
+      let feedbackLabelKey = '';
+      let feedbackMs = 2500;
+      try {
+        const activeConv = getActiveConversationId();
+        const openBody = {
+          action: 'open',
+          ...(isValidSwitcherConvId(activeConv) ? { conversationId: activeConv.trim() } : {})
+        };
+        const res = await apiFetch('/api/popout', {
+          method: 'POST',
+          body: JSON.stringify(openBody)
+        });
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {}
+        if (res.ok && data && data.ok) {
+          if (typeof data.alwaysOnTop === 'boolean') popoutAlwaysOnTop = data.alwaysOnTop;
+          if (typeof data.alwaysOnTopSupported === 'boolean') popoutAlwaysOnTopSupported = data.alwaysOnTopSupported;
+          if (data.focusedExisting) {
+            feedbackKey = 'popoutFocusedTip';
+            feedbackLabelKey = 'popoutFocusedLabel';
+          } else {
+            feedbackKey = 'popoutOpenTip';
+            feedbackLabelKey = 'popoutOpenedLabel';
+            feedbackMs = 2000;
+          }
+        } else {
+          feedbackKey = 'popoutOpenFailed';
+          feedbackLabelKey = 'popoutFailedLabel';
+          feedbackMs = 3000;
+        }
+      } catch (e) {
+        console.error('Failed to open popout companion window', e);
+        feedbackKey = 'popoutOpenFailed';
+        feedbackLabelKey = 'popoutFailedLabel';
+        feedbackMs = 3000;
+      } finally {
+        popoutOpening = false;
+        if (feedbackKey || feedbackLabelKey) {
+          flashPopoutOpenTip(feedbackKey, feedbackMs, feedbackLabelKey);
+        } else {
+          renderPopoutControls();
+        }
+      }
+    }
+
+    async function togglePopoutAlwaysOnTop() {
+      if (popoutPinBusy || !isPopoutCompanionMode()) return;
+      popoutPinBusy = true;
+      const nextEnabled = !popoutAlwaysOnTop;
+      renderPopoutControls();
+      try {
+        const res = await apiFetch('/api/popout', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'setAlwaysOnTop', enabled: nextEnabled })
+        });
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {}
+        if (res.ok && data) {
+          if (typeof data.alwaysOnTopSupported === 'boolean') {
+            popoutAlwaysOnTopSupported = data.alwaysOnTopSupported;
+          }
+          if (data.ok) {
+            popoutAlwaysOnTop = typeof data.alwaysOnTop === 'boolean' ? data.alwaysOnTop : Boolean(data.pinned);
+          }
+        }
+      } catch (e) {
+        console.error('Failed to toggle popout always-on-top', e);
+      } finally {
+        popoutPinBusy = false;
+        renderPopoutControls();
+      }
+    }
+
+    function toggleStandaloneAutoFollow() {
+      if (window.sidecar || getNativeHostConversationId()) return;
+      if (selectedConvOverride) {
+        resumeStandaloneAutoFollow();
+        return;
+      }
+      const curTarget = getActiveConversationId();
+      if (isValidSwitcherConvId(curTarget)) {
+        selectedConvOverride = curTarget.trim();
+        ++hostSwitchEpoch;
+        renderSessionSwitcher(cachedWatchdog);
+        renderAutoFollowChip(cachedWatchdog);
+        refreshData(false, { queueIfInFlight: true });
+        return;
+      }
+      resumeStandaloneAutoFollow();
+    }
+
+    function resumeStandaloneAutoFollow() {
+      if (window.sidecar || getNativeHostConversationId()) return;
+      if (!selectedConvOverride) {
+        const switched = maybeAdvanceStandaloneFallbackConversation(cachedWatchdog);
+        if (!switched) {
+          refreshData(false, { queueIfInFlight: true });
+        }
+        return;
+      }
+      selectedConvOverride = '';
+      inferredFallbackConvId = '';
+      lastAppliedHostFocusTs = 0;
+      lastAutoFollowAnchorTs = 0;
+      ++hostSwitchEpoch;
+      ++refreshSeq;
+      ++watchdogActionSeq;
+      ++searchRequestSeq;
+      pendingCustomOverrideConvId = '';
+      windowCustomIntervalOpen = false;
+      sawOutOfOrderWatchdogAction = false;
+      lastObservedWatchdogIncidentKey = '';
+      resetManualWarmState();
+      resetHandoffDrawerTargetMode();
+      clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: handoffDrawerOpen });
+      resetPanelGuidanceState();
+      updateWatchdogIncidentButtons();
+      renderSessionSwitcher(cachedWatchdog);
+      renderAutoFollowChip(cachedWatchdog);
+      const switched = maybeAdvanceStandaloneFallbackConversation(cachedWatchdog);
+      if (!switched) {
+        refreshData(false, { queueIfInFlight: true, forceRestart: true });
+      }
     }
 
     async function resolveHostWorkspacePaths() {
@@ -755,7 +1455,7 @@
         if (document.documentElement) {
           document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
         }
-        document.title = t('pageTitle');
+        document.title = isPopoutCompanionMode() ? POPOUT_WINDOW_TITLE : t('pageTitle');
       } catch {}
       if (typeof document.querySelectorAll !== 'function') return;
       document.querySelectorAll('[data-i18n]').forEach((el) => {
@@ -893,6 +1593,8 @@
       updateLangButtons();
       applyStaticTranslations();
       updateThemeButton();
+      renderPopoutControls();
+      renderAutoFollowChip(cachedWatchdog);
       updateSectionJumpTooltips();
       updateActiveBadge(isProtectionPaused);
       updateScopeUiTexts();
@@ -1886,7 +2588,7 @@
       }
     }
 
-    function refreshData(manual = false, { queueIfInFlight = false, forceRestart = false, includeDoctor = false } = {}) {
+    function refreshData(manual = false, { queueIfInFlight = false, forceRestart = false, includeDoctor = false, fromStartup = false } = {}) {
       const nextTargetKey = getCurrentRefreshTargetKey();
       const hasAnyInFlight = Boolean(autoRefreshInFlight || activeAutoRefreshAbortController);
       const currentInFlightTarget = activeRefreshTargetKey || autoRefreshTargetKey;
@@ -1926,7 +2628,7 @@
           followUpAutoRefresh = true;
         },
         controller ? controller.signal : null,
-        { includeDoctor }
+        { includeDoctor, fromStartup }
       ).finally(() => {
         if (!manual && autoRefreshPromise === run) {
           autoRefreshInFlight = false;
@@ -1948,7 +2650,7 @@
       return run;
     }
 
-    async function executeRefreshData(manual = false, scheduleFollowUpAutoRefresh = null, abortSignal = null, { includeDoctor = false } = {}) {
+    async function executeRefreshData(manual = false, scheduleFollowUpAutoRefresh = null, abortSignal = null, { includeDoctor = false, fromStartup = false } = {}) {
       const reqSeq = ++refreshSeq;
       const reqWdRenderSeq = watchdogRenderSeq;
       const reqScope = currentScope;
@@ -1983,19 +2685,44 @@
         reqHostEpoch = hostSwitchEpoch;
         const confirmedConv = isCurrentConversationConfirmed();
         cachedConvId = convId;
+        let shouldSendHostFocus = false;
+        if (window.sidecar && isSpecificConversationId(convId)) {
+          if (pendingHostFocusEvent) {
+            pendingHostFocusEvent = false;
+            shouldSendHostFocus = true;
+          } else if (manual && !fromStartup) {
+            shouldSendHostFocus = true;
+          } else if (
+            fromStartup &&
+            typeof document !== 'undefined' &&
+            document.hidden !== true &&
+            typeof document.hasFocus === 'function' &&
+            document.hasFocus()
+          ) {
+            shouldSendHostFocus = true;
+          }
+        }
         const scopeBody = JSON.stringify({ scope: reqScope, conversationId: convId, conversationConfirmed: confirmedConv });
         const kaScopeBody = window.sidecar
-          ? JSON.stringify({ scope: reqScope, conversationId: convId, conversationConfirmed: confirmedConv, fromSidecarHost: true })
+          ? JSON.stringify({
+              scope: reqScope,
+              conversationId: convId,
+              conversationConfirmed: confirmedConv,
+              fromSidecarHost: true,
+              ...(shouldSendHostFocus ? { hostFocusEvent: true } : {})
+            })
           : scopeBody;
 
         const makePostOpts = (body) =>
           abortSignal ? { method: 'POST', body, signal: abortSignal } : { method: 'POST', body };
 
+        const popoutSlim = isPopoutCompanionMode();
         const shouldFetchDoctor =
-          manual ||
-          includeDoctor ||
-          !cachedDoctor ||
-          Date.now() - lastDoctorFetchMs >= DOCTOR_AUTO_POLL_INTERVAL_MS;
+          !popoutSlim &&
+          (manual ||
+            includeDoctor ||
+            !cachedDoctor ||
+            Date.now() - lastDoctorFetchMs >= DOCTOR_AUTO_POLL_INTERVAL_MS);
 
         let wdAppliedInRefresh = false;
         let kvAppliedInRefresh = false;
@@ -2082,7 +2809,7 @@
               if (savedFillEl) savedFillEl.style.width = `${savedPct}%`;
               if (usedFillEl) usedFillEl.style.width = '0%';
             }
-            renderSynthesizedContextSummary();
+            renderSynthesizedContextSummary({ preserveCtxWhenMissing: !kvAppliedInRefresh });
             cachedDisconnectedErr = null;
             cachedLastUpdatedDate = new Date();
             renderTelemetryBanner();
@@ -2125,7 +2852,7 @@
             const kvRes = await apiFetch('/api/cache-diag', makePostOpts(kaScopeBody));
             if (kvRes && kvRes.ok) {
               const kv = await kvRes.json();
-              if (isStale() || statsFailed) return;
+              if (isStale() || statsFailed || !kv || kv.ok === false) return;
               if (wdAppliedInRefresh && cachedWatchdog && cachedWatchdog.enabled === false) {
                 kv.conversationActive = false;
               }
@@ -2153,6 +2880,7 @@
               if (
                 !window.sidecar &&
                 !convId &&
+                (!isPopoutCompanionMode() || wdAppliedInRefresh) &&
                 preferredFallbackConvId &&
                 preferredFallbackConvId !== 'default' &&
                 inferredFallbackConvId !== preferredFallbackConvId
@@ -2198,18 +2926,20 @@
           } catch {}
         })();
 
-        const resumeP = (async () => {
-          try {
-            const resumeRes = await apiFetch('/api/resume', makePostOpts(kaScopeBody));
-            if (resumeRes && resumeRes.ok) {
-              const r = await resumeRes.json();
-              if (isStale() || statsFailed) return;
-              cachedResume = r;
-              renderRecentSourcesAndEvents(r);
-              renderPanelGuidance();
-            }
-          } catch {}
-        })();
+        const resumeP = popoutSlim
+          ? Promise.resolve()
+          : (async () => {
+              try {
+                const resumeRes = await apiFetch('/api/resume', makePostOpts(kaScopeBody));
+                if (resumeRes && resumeRes.ok) {
+                  const r = await resumeRes.json();
+                  if (isStale() || statsFailed) return;
+                  cachedResume = r;
+                  renderRecentSourcesAndEvents(r);
+                  renderPanelGuidance();
+                }
+              } catch {}
+            })();
 
         await Promise.all([statsP, docP, kvP, wdP, resumeP]);
 
@@ -2623,7 +3353,7 @@
     }
 
     function scheduleInitialSafetyAudit() {
-      if (safetyAuditInitDone) return;
+      if (safetyAuditInitDone || isPopoutCompanionMode()) return;
       safetyAuditInitDone = true;
       safetyAuditTimer = setTimeout(() => {
         safetyAuditTimer = null;
@@ -2842,6 +3572,7 @@
           cue.className = 'hidden';
         }
       }
+      updatePopoutHandoffControls();
     }
 
     function stopKvTtlTimer() {
@@ -2951,7 +3682,9 @@
       const ttlSrcLabel = hasCustomTtlSrc ? fmtSourceLabel(kvTtlState.ttlSource) : '';
       const ttlSrcTag = ttlSrcLabel ? (currentLang === 'zh' ? `（${ttlSrcLabel}）` : ` (${ttlSrcLabel})`) : '';
       if (labelEl) {
-        labelEl.textContent = `${t('ttlBarLabel')}${ttlSrcTag}`;
+        const fullTtlLabel = `${t('ttlBarLabel')}${ttlSrcTag}`;
+        labelEl.textContent = isPopoutCompanionMode() ? t('popoutTtlBarLabel') : fullTtlLabel;
+        labelEl.title = fullTtlLabel;
       }
 
       const turnActive = isCurrentConversationTurnActive();
@@ -3513,6 +4246,7 @@
           promptBtn.textContent = t('copyPromptBtn');
         }
       }
+      updatePopoutHandoffControls();
     }
 
     function isPendingServerAheadSyncMatch(nextIncidentKey, nextStallConvId = '') {
@@ -3566,6 +4300,9 @@
     function clearHandoffSnapshot({ resetPreview = true, reloadIfOpen = false } = {}) {
       ++handoffFetchSeq;
       ++rescueCopySeq;
+      ++popoutQuickActionSeq;
+      popoutQuickHandoffBusyKind = '';
+      lastHandoffLoadedMs = 0;
       handoffLoading = false;
       handoffInFlightRequest = null;
       pendingServerAheadSync = null;
@@ -3579,6 +4316,14 @@
       if (handoffPromptCopyResetTimer !== null) {
         clearTimeout(handoffPromptCopyResetTimer);
         handoffPromptCopyResetTimer = null;
+      }
+      if (popoutQuickPromptResetTimer !== null) {
+        clearTimeout(popoutQuickPromptResetTimer);
+        popoutQuickPromptResetTimer = null;
+      }
+      if (popoutQuickBriefResetTimer !== null) {
+        clearTimeout(popoutQuickBriefResetTimer);
+        popoutQuickBriefResetTimer = null;
       }
       const isTargetedAggregateDrawer = Boolean(
         handoffDrawerOpen && handoffDrawerTargetedAlert && currentScope !== 'conversation'
@@ -3709,6 +4454,7 @@
         source
       };
       handoffLoading = false;
+      lastHandoffLoadedMs = Date.now();
       cachedHandoffSnapshot = snap;
       cachedHandoffData = snap;
       lastHandoffMarkdown = md;
@@ -4261,6 +5007,7 @@
           updateHandoffActionButtons();
         }
       }
+      updatePopoutHandoffControls();
     }
 
     async function copyHandoffBrief() {
@@ -4456,7 +5203,7 @@
       }
     }
 
-    function renderSynthesizedContextSummary() {
+    function renderSynthesizedContextSummary({ preserveCtxWhenMissing = false } = {}) {
       const boxEl = document.getElementById('ctx-overview-box');
       const pctEl = document.getElementById('kv-ctx-pct');
       const barFillEl = document.getElementById('kv-ctx-bar-fill');
@@ -4484,6 +5231,9 @@
       }
       if (savedSubEl) {
         savedSubEl.innerText = t('guardSavedSub', { rate: rateStr });
+      }
+      if (preserveCtxWhenMissing && !cachedKv) {
+        return;
       }
 
       const hasKv = Boolean(cachedKv && cachedKv.transcriptFound && cachedKv.turnsWithUsage);
@@ -5549,6 +6299,7 @@
     }
 
     function renderSessionSwitcher(wd = cachedWatchdog) {
+      renderAutoFollowChip(wd);
       const sessionSwitcher = document.getElementById('wd-session-switcher');
       if (!sessionSwitcher) return;
       const MAX_SWITCHER_ENTRIES = 8;
@@ -5589,7 +6340,7 @@
         entries.push({
           conversationId: cid,
           workspaceLabel: '',
-          convTitle: '',
+          convTitle: knownHostFocusTitles.get(cid) || '',
           cwd: '',
           phase: 'IDLE',
           severity: 'idle',
@@ -7615,12 +8366,15 @@
           : 'keepalive-group';
         grp.className = isCustom ? `${baseCls} is-custom` : baseCls;
       }
-      const label = isSubagent
-        ? t('kvKeepaliveLabel')
-        : isCustom
-          ? t('kvKeepaliveCustomLabel')
-          : t('kvKeepaliveLabel');
-      const sep = currentLang === 'zh' ? '：' : ': ';
+      const popoutCompact = isPopoutCompanionMode();
+      const label = popoutCompact
+        ? t('popoutKeepaliveShortLabel')
+        : isSubagent
+          ? t('kvKeepaliveLabel')
+          : isCustom
+            ? t('kvKeepaliveCustomLabel')
+            : t('kvKeepaliveLabel');
+      const sep = popoutCompact ? ':' : currentLang === 'zh' ? '：' : ': ';
       btn.innerText = isSubagent
         ? `${label}${sep}${t('kvKeepaliveSubagentState')}`
         : enabled
@@ -8904,7 +9658,7 @@
     }
 
     function scheduleAutoVersionCheck() {
-      if (autoVersionCheckDone) return;
+      if (autoVersionCheckDone || isPopoutCompanionMode()) return;
       autoVersionCheckDone = true;
       autoVersionCheckTimer = setTimeout(() => {
         autoVersionCheckTimer = null;
@@ -8944,9 +9698,18 @@
           window.sidecar.conversationId = nextId;
         } catch {}
         if (!checkHostConversationSwitch()) {
+          markNativeHostFocusEvent({ force: true });
           refreshData(false, { queueIfInFlight: true, forceRestart: true });
         }
       }
+    }
+
+    function handleSidecarHostInteraction(ev) {
+      if (!window.sidecar) return;
+      if (ev?.target && typeof ev.target.closest === 'function' && ev.target.closest('#popout-window-btn')) {
+        return;
+      }
+      markNativeHostFocusEvent({ triggerRefresh: true, force: false });
     }
 
     function initContainerRevealObserver() {
@@ -8967,6 +9730,7 @@
             lastContainerWasHidden = true;
           } else if (lastContainerWasHidden) {
             lastContainerWasHidden = false;
+            markNativeHostFocusEvent({ force: false });
             triggerWakeupRefresh();
           }
         }, { threshold: 0 });
@@ -8984,6 +9748,10 @@
         window.addEventListener('hashchange', handleHostRouteChange);
         window.addEventListener('message', handleHostBridgeMessage);
       }
+      if (window.sidecar && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('pointerdown', handleSidecarHostInteraction, true);
+        document.addEventListener('keydown', handleSidecarHostInteraction, true);
+      }
     }
 
     function startHostSwitchWatcher() {
@@ -8997,13 +9765,14 @@
     function startDashboardPolling() {
       startHostSwitchWatcher();
       if (pollTimer === null) {
+        const pollMs = isPopoutCompanionMode() ? POPOUT_POLL_INTERVAL_MS : 3000;
         pollTimer = setInterval(() => {
           if (typeof document !== 'undefined' && document.hidden === true) return;
           refreshData(false);
-          if (Date.now() - lastSafetyAuditFetchMs >= 15000) {
+          if (!isPopoutCompanionMode() && Date.now() - lastSafetyAuditFetchMs >= 15000) {
             void refreshSafetyAudit(false);
           }
-        }, 3000);
+        }, pollMs);
       }
     }
 
@@ -9013,6 +9782,13 @@
       stopWdLiveTimer();
       clearPendingJumpFallbackTimer();
       clearManualWarmTimeoutTimer();
+      if (popoutFeedbackTimer !== null) {
+        clearTimeout(popoutFeedbackTimer);
+        popoutFeedbackTimer = null;
+      }
+      popoutFeedbackTipKey = '';
+      popoutFeedbackLabelKey = '';
+      popoutQuickHandoffBusyKind = '';
       if (autoVersionCheckTimer !== null) {
         clearTimeout(autoVersionCheckTimer);
         autoVersionCheckTimer = null;
@@ -9049,6 +9825,14 @@
         clearTimeout(handoffPromptCopyResetTimer);
         handoffPromptCopyResetTimer = null;
       }
+      if (popoutQuickPromptResetTimer !== null) {
+        clearTimeout(popoutQuickPromptResetTimer);
+        popoutQuickPromptResetTimer = null;
+      }
+      if (popoutQuickBriefResetTimer !== null) {
+        clearTimeout(popoutQuickBriefResetTimer);
+        popoutQuickBriefResetTimer = null;
+      }
       if (wdCopyResetTimer !== null) {
         clearTimeout(wdCopyResetTimer);
         wdCopyResetTimer = null;
@@ -9084,6 +9868,10 @@
         window.removeEventListener('hashchange', handleHostRouteChange);
         window.removeEventListener('message', handleHostBridgeMessage);
       }
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('pointerdown', handleSidecarHostInteraction, true);
+        document.removeEventListener('keydown', handleSidecarHostInteraction, true);
+      }
       if (themeMediaQuery && themeMediaQueryHandler) {
         if (typeof themeMediaQuery.removeEventListener === 'function') {
           themeMediaQuery.removeEventListener('change', themeMediaQueryHandler);
@@ -9111,19 +9899,26 @@
     bindWatchdogJumpListeners();
     resolveHostWorkspacePaths();
     applyLanguageUi();
-    refreshData(true);
+    void initPopoutUi();
+    refreshData(true, { fromStartup: true });
     scheduleAutoVersionCheck();
     scheduleInitialSafetyAudit();
     startDashboardPolling();
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', () => {
+        const wasHidden = lastDocHiddenForFocus;
+        lastDocHiddenForFocus = Boolean(document.hidden);
         if (document.hidden === false) {
+          if (wasHidden) {
+            markNativeHostFocusEvent({ force: false });
+          }
           triggerWakeupRefresh();
         }
       });
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('focus', () => {
+        markNativeHostFocusEvent({ force: false });
         triggerWakeupRefresh();
       });
       window.addEventListener('beforeunload', teardownDashboardLifecycle);
