@@ -5192,113 +5192,80 @@ function getSearchCacheTtlMs() {
   if (cfgVal <= 0) return 0;
   return Math.min(Math.trunc(cfgVal), 3e5);
 }
-async function statFingerprintPart(targetPath) {
+// A recursive search can gain matches in files outside the previous result set.
+// Cache only when the metadata for the whole search scope fits a bounded probe.
+async function computeWorktreeFingerprint(baseCwd, queries, useRg) {
+  const roots = new Map();
+  for (const query of queries) {
+    const root = typeof query?.path === "string" && query.path.trim() ? resolvePath(query.path, baseCwd) : baseCwd;
+    const usesIgnoreFiles = useRg && (query?.type === "text" || query?.type === "regex");
+    roots.set(root, roots.get(root) || usesIgnoreFiles);
+  }
+  if (roots.size > 4) return null;
+  const records = [];
+  const visitedParents = new Set();
+  let directories = 0;
+  let entries = 0;
+  function recordFile(file, stat) {
+    records.push(JSON.stringify([file, String(stat.ino), String(stat.size), String(stat.mtimeNs)]));
+  }
+  async function recordOptionalFile(file) {
+    try {
+      const stat = await fs3.lstat(file, { bigint: true });
+      if (!stat.isFile()) return false;
+      recordFile(file, stat);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    return true;
+  }
   try {
-    const st = await fs3.stat(targetPath);
-    return `${st.mtimeMs}:${st.size}`;
-  } catch {
-    return "-";
-  }
-}
-async function resolveGitDirFast(baseCwd) {
-  let dir = baseCwd;
-  for (let depth = 0; depth < 4; depth++) {
-    const dotGit = path3.join(dir, ".git");
-    try {
-      const st = await fs3.stat(dotGit);
-      if (st.isDirectory()) return dotGit;
-      if (st.isFile() && st.size < 4096) {
-        const raw = await fs3.readFile(dotGit, "utf8");
-        const m = /^gitdir:\s*(.+)$/im.exec(raw.trim());
-        if (m && m[1]) {
-          return path3.resolve(dir, m[1].trim());
-        }
+    if (!await recordOptionalFile(path3.join(baseCwd, ANTIGRAVITY_IGNORE_FILENAME))) return null;
+    for (const [root, usesIgnoreFiles] of roots) {
+      const stat = await fs3.lstat(root, { bigint: true });
+      if (stat.isFile()) {
+        recordFile(root, stat);
+        continue;
       }
-      return null;
-    } catch {
-      const parent = path3.dirname(dir);
-      if (!parent || parent === dir) break;
-      dir = parent;
-    }
-  }
-  return null;
-}
-async function computeSubtreeStatSummary(rootDir, maxDirs = 24, maxFiles = 160) {
-  let dirCount = 0;
-  let fileCount = 0;
-  let maxMtime = 0;
-  let totalSize = 0;
-  const queue = [{ dir: rootDir, depth: 0 }];
-  while (queue.length > 0 && dirCount < maxDirs && fileCount <= maxFiles) {
-    const { dir, depth } = queue.shift();
-    dirCount += 1;
-    let entries;
-    try {
-      entries = await fs3.readdir(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const e of entries) {
-      if (e.name.startsWith(".") || DEFAULT_IGNORE_DIRS.has(e.name)) continue;
-      const abs = path3.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (depth < 3 && queue.length + dirCount < maxDirs) {
-          queue.push({ dir: abs, depth: depth + 1 });
-        }
-        try {
-          const dst = await fs3.stat(abs);
-          if (dst.mtimeMs > maxMtime) maxMtime = dst.mtimeMs;
-        } catch {}
-      } else if (e.isFile()) {
-        fileCount += 1;
-        if (fileCount <= maxFiles) {
+      if (!stat.isDirectory()) return null;
+      if (usesIgnoreFiles) {
+        // Git can supply additional ignore rules from outside the workspace.
+        for (let dir = root; !visitedParents.has(dir); dir = path3.dirname(dir)) {
+          visitedParents.add(dir);
           try {
-            const fst = await fs3.stat(abs);
-            if (fst.mtimeMs > maxMtime) maxMtime = fst.mtimeMs;
-            totalSize += fst.size;
-          } catch {}
+            await fs3.lstat(path3.join(dir, ".git"));
+            return null;
+          } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+          }
+          for (const name of [".ignore", ".rgignore"]) {
+            if (!await recordOptionalFile(path3.join(dir, name))) return null;
+          }
+        }
+      }
+      const pending = [root];
+      for (let i = 0; i < pending.length; i++) {
+        if (++directories > 24) return null;
+        const dir = pending[i];
+        for await (const entry of await fs3.opendir(dir)) {
+          if (++entries > 160) return null;
+          const file = path3.join(dir, entry.name);
+          if (entry.name === ".git" && usesIgnoreFiles) return null;
+          if (entry.isDirectory()) {
+            if (!usesIgnoreFiles && DEFAULT_IGNORE_DIRS.has(entry.name)) continue;
+            pending.push(file);
+          } else if (entry.isFile()) {
+            recordFile(file, await fs3.stat(file, { bigint: true }));
+          } else {
+            return null;
+          }
         }
       }
     }
-  }
-  return `${dirCount}:${fileCount}:${maxMtime}:${totalSize}`;
-}
-async function computeWorktreeFingerprint(baseCwd, queries) {
-  try {
-    const targets = [baseCwd, path3.join(baseCwd, ANTIGRAVITY_IGNORE_FILENAME)];
-    const gitDir = await resolveGitDirFast(baseCwd);
-    if (gitDir) {
-      targets.push(path3.join(gitDir, "index"));
-      targets.push(path3.join(gitDir, "HEAD"));
-      targets.push(path3.join(gitDir, "logs", "HEAD"));
-    }
-    try {
-      const dbPath = resolveOutlineDbPath();
-      if (dbPath) {
-        targets.push(dbPath);
-        targets.push(`${dbPath}-wal`);
-      }
-    } catch {}
-    const extraPaths = /* @__PURE__ */ new Set();
-    const scanRoots = /* @__PURE__ */ new Set([baseCwd]);
-    for (const q of queries) {
-      if (q && typeof q.path === "string" && q.path.trim()) {
-        const rp = resolvePath(q.path, baseCwd);
-        extraPaths.add(rp);
-        scanRoots.add(rp);
-      }
-    }
-    const sortedExtra = [...extraPaths].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    for (const p of sortedExtra) {
-      targets.push(p);
-    }
-    const [parts, subtreeSummaries] = await Promise.all([
-      Promise.all(targets.map((t) => statFingerprintPart(t))),
-      Promise.all([...scanRoots].slice(0, 4).map((r) => computeSubtreeStatSummary(r)))
-    ]);
-    return `${parts.join("|")}#${subtreeSummaries.join(",")}`;
+    records.sort();
+    return createHashNode("sha256").update(JSON.stringify([getEffectiveConfig().sensitiveFileGuard, records])).digest("hex");
   } catch {
-    return "";
+    return null;
   }
 }
 async function areTrackedFilesFresh(trackedFiles) {
@@ -5558,6 +5525,8 @@ async function runBatchSearch(input, options = {}) {
   // Git state, fuzzy rankings and mtime ordering depend on candidates outside the tracked result set.
   const bypassCache = queriesList.some((q) => q?.type === "git" || q?.type === "fuzzy" || q?.sortBy === "mtime");
   const ttlMs = bypassCache ? 0 : getSearchCacheTtlMs();
+  const needsTextSearch = queriesList.some((q) => q?.type === "text" || q?.type === "regex");
+  const useRg = needsTextSearch && !options.forceNodeFallback && await isRipgrepAvailable();
   let cacheKey = null;
   const queryTypesKey = [...new Set(queriesList.map((q) => String(q?.type || "text")))].sort().join(",");
   const queryPathSummary = redactSecrets(
@@ -5567,10 +5536,12 @@ async function runBatchSearch(input, options = {}) {
       .join(", ")
   ).text.slice(0, 120);
   if (ttlMs > 0) {
-    const worktreeFp = await computeWorktreeFingerprint(baseCwd, queriesList);
-    const canonicalQueriesJson = JSON.stringify(stableSortObject(queriesList));
-    cacheKey = `${normalizeFileCacheKey(baseCwd)}|${maxChars}|${maxBytes}|${Boolean(options.forceNodeFallback)}|${canonicalQueriesJson}|${worktreeFp}`;
-    const cached = BATCH_SEARCH_CACHE.get(cacheKey);
+    const worktreeFp = await computeWorktreeFingerprint(baseCwd, queriesList, useRg);
+    if (worktreeFp !== null) {
+      const canonicalQueriesJson = JSON.stringify(stableSortObject(queriesList));
+      cacheKey = `${normalizeFileCacheKey(baseCwd)}|${maxChars}|${maxBytes}|${useRg}|${canonicalQueriesJson}|${worktreeFp}`;
+    }
+    const cached = cacheKey && BATCH_SEARCH_CACHE.get(cacheKey);
     if (cached) {
       const now = Date.now();
       if (now - cached.createdAt <= ttlMs && await areTrackedFilesFresh(cached.trackedFiles)) {
@@ -5592,12 +5563,8 @@ async function runBatchSearch(input, options = {}) {
       BATCH_SEARCH_CACHE.delete(cacheKey);
     }
   }
-  const needsTextSearch = queriesList.some(
-    (q) => q.type === "text" || q.type === "regex"
-  );
-  const useRg = needsTextSearch && !options.forceNodeFallback && await isRipgrepAvailable();
   const ignoreInfo = loadAntigravityIgnore(baseCwd);
-  const trackCtx = ttlMs > 0 ? { matchedAbsPaths: /* @__PURE__ */ new Set(), hasError: false } : null;
+  const trackCtx = cacheKey ? { matchedAbsPaths: /* @__PURE__ */ new Set(), hasError: false } : null;
   const statsCtx = { extraCompactedBytes: 0 };
   const sections = await Promise.all(
     queriesList.map((q, idx) => executeSingleQuery(q, idx, baseCwd, useRg, trackCtx, statsCtx, ignoreInfo))

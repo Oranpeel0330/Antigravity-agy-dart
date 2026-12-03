@@ -41,6 +41,24 @@ test("a project-local configuration protects its own file and permits adjacent s
   assert.match(config.text, /protected AGY_DART_CONFIG_PATH/);
 });
 
+test("repeating a batch search includes newly matching files beyond the cache probe depth", async t => {
+  const cwd = await workspace(t);
+  const nestedDir = path.join(cwd, "one", "two", "three", "four", "five");
+  await fs.mkdir(nestedDir, { recursive: true });
+  const deepFile = path.join(nestedDir, "feature.txt");
+  await fs.writeFile(path.join(cwd, "anchor.txt"), "behaviorMarker in anchor\n");
+  await fs.writeFile(deepFile, "nothing relevant\n");
+  const args = { cwd, queries: [{ type: "text", pattern: "behaviorMarker" }] };
+  const first = await runBatchSearch(args);
+  assert.match(first.text, /anchor\.txt/);
+  assert.doesNotMatch(first.text, /feature\.txt/);
+
+  await fs.writeFile(deepFile, "behaviorMarker in edited file\n");
+  const second = await runBatchSearch(args);
+  assert.match(second.text, /anchor\.txt/);
+  assert.match(second.text, /feature\.txt/);
+});
+
 test("deny mode preserves ordinary Git patches, scoped history, metadata and blame rendering", async t => {
   const cwd = await workspace(t);
   const git = (...args) => execFileSync("git", args, { cwd, stdio: "pipe", windowsHide: true });

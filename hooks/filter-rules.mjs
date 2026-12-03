@@ -3918,7 +3918,18 @@ export const FILTER_RULES = [
     pattern: /^git(?:\.exe)?\s+diff(?:\s|$)/i,
     match(cmd) {
       const parsed = parseGitSubcommand(cmd);
-      return parsed && parsed.subcommand === "diff" ? { matched: true, skipTarget: parsed.rest } : false;
+      if (parsed?.subcommand !== "diff") return false;
+      // Git encodes old/new words only in ANSI colors here. Let it render the
+      // requested regex and pathspecs unchanged, before the filter strips ANSI.
+      if (parsed.rest.includes("--color-words")) {
+        const tokens = tryParseSimpleCommand(`diff${parsed.rest}`);
+        if (!tokens) return false;
+        for (const arg of tokens.args) {
+          if (arg === "--") break;
+          if (arg === "--color-words" || arg.startsWith("--color-words=")) return false;
+        }
+      }
+      return { matched: true, skipTarget: parsed.rest };
     },
     prepareCommand(cmd) {
       if (/(?:^|\s)--word-diff=color(?=\s|$)/i.test(cmd)) {

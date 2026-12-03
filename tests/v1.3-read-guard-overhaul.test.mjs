@@ -621,6 +621,42 @@ test("v1.3-4: Decoupled exemptions (exemptPaths ReDoS-free, readDedup preserved,
   }
 });
 
+test("git diff --color-words keeps native change evidence and regex semantics", (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-color-words-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const git = (...args) => {
+    const res = spawnSync("git", ["-C", cwd, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(cwd, "no-global-config") }
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout;
+  };
+  git("init", "-q");
+  const file = "logic with spaces.js";
+  fs.writeFileSync(path.join(cwd, file), "export const timeoutMs = 1000;\n");
+  git("add", "--", file);
+  fs.writeFileSync(path.join(cwd, file), "export const timeoutMs = 9000;\n");
+
+  for (const [spelling, arg, oldWord, newWord] of [
+    ["--color-words", "--color-words", "1000;", "9000;"],
+    ['--color-words="[0-9]+"', "--color-words=[0-9]+", "1000", "9000"],
+    ['"--color-words=[0-9]"', "--color-words=[0-9]", "1", "9"]
+  ]) {
+    const command = `git diff ${spelling} -- "${file}"`;
+    const hook = runHook("hooks/pre-tool-use.mjs", {
+      conversationId: "word-diff", cwd, toolCall: { name: "run_command", args: { Cwd: cwd, CommandLine: command } }
+    }, path.join(cwd, "hook.db"));
+    assert.equal(hook.decision, "allow");
+    assert.equal(hook.overwrite, undefined, command);
+    const output = git("diff", arg, "--", file);
+    assert.ok(output.includes(`\x1b[31m${oldWord}\x1b[m`), output);
+    assert.ok(output.includes(`\x1b[32m${newWord}\x1b[m`), output);
+  }
+  const literalPath = 'git diff -- "--color-words"';
+  assert.equal(matchFilterRule(literalPath, { cwd })?.effectiveCommand, literalPath);
+});
+
 test("v1.3-5: Native .patch/.diff outlines (fast MCP), 3-stage context-preserving filterGitDiff, mailbox patches & filterGhCli pr view fix", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-v13-diff-"));
   try {
