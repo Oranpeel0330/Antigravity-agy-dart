@@ -22,6 +22,17 @@
             <span id="version-check-label" data-i18n="versionCheckBtn">Check Update</span>
           </button>
           <button id="auto-update-install-btn" type="button" onclick="toggleAutoUpdateInstall()" class="toggle-chip" data-enabled="0" data-i18n-title="autoUpdateInstallTip" title="Off by default. When enabled, silently installs same-major GitHub Releases with verified SHA-256 packages (skips active keepalives and trips a per-version circuit breaker on failure).">Auto-Update: OFF</button>
+          <details id="update-source-fold" class="update-source-fold" style="display:inline-flex;align-items:center;position:relative;font-size:11px;margin-left:2px;">
+            <summary style="cursor:pointer;list-style:none;display:inline-flex;align-items:center;gap:2px;padding:2px 6px;border-radius:999px;border:1px solid var(--border-subtle,rgba(127,127,127,0.25));user-select:none;color:var(--text-secondary);" title="更新源 / Update Source">
+              <span aria-hidden="true">▾</span>
+              <span id="update-source-label">Auto</span>
+            </summary>
+            <div class="update-source-menu" role="radiogroup" aria-label="Update Source" style="position:absolute;top:100%;left:0;margin-top:4px;z-index:40;display:flex;gap:4px;padding:4px 6px;border-radius:8px;background:var(--card-bg,#1e1e2e);border:1px solid var(--border-subtle,rgba(127,127,127,0.3));box-shadow:0 6px 18px rgba(0,0,0,0.22);white-space:nowrap;">
+              <button type="button" class="toggle-chip" data-update-source="auto" onclick="setUpdateSource('auto')" style="font-size:11px;padding:2px 8px;">Auto</button>
+              <button type="button" class="toggle-chip" data-update-source="official" onclick="setUpdateSource('official')" style="font-size:11px;padding:2px 8px;">Official</button>
+              <button type="button" class="toggle-chip" data-update-source="cn" onclick="setUpdateSource('cn')" style="font-size:11px;padding:2px 8px;">CN Mirror</button>
+            </div>
+          </details>
         </div>
 
         <span class="section-jump-strip" data-section-jump-strip data-density="medium" role="navigation" data-i18n-aria-label="sectionNavTip" aria-label="Jump to section">

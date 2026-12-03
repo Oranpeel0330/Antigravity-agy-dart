@@ -3,7 +3,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink,
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import { compareVersions, isValidReleaseAssetUrl, parseVersion, REPO } from "./version-check.mjs";
-import { downloadArchive, readReleaseArchive, UpdateError } from "./update-archive.mjs";
+import { downloadArchive, downloadArchiveWithFallback, readReleaseArchive, UpdateError } from "./update-archive.mjs";
 import { bindHookInstallRoot } from "../../scripts/hook-bootstrap.mjs";
 
 export const UPDATE_ROUTE = "/api/update";
@@ -1301,7 +1301,12 @@ export function createPluginUpdater({
       const installedUserConfig = await readOptionalJson(resolvedCfgPath);
 
       step = "verify-release";
-      const release = await checkVersion("manual", { fresh: true });
+      const checkOpts = {
+        fresh: true,
+        ...(typeof options?.source === "string" && options.source.trim() ? { source: options.source.trim() } : {}),
+        ...(typeof options?.lang === "string" && options.lang.trim() ? { lang: options.lang.trim() } : {})
+      };
+      const release = await checkVersion("manual", checkOpts);
       if (release?.reason === "rateLimit") {
         return { ...failure("rateLimit", step), retryAt: release.retryAt };
       }
@@ -1347,10 +1352,19 @@ export function createPluginUpdater({
       const downloadUrl = useVerifiedAsset
         ? new URL(freshAssetUrl).href
         : `https://api.github.com/repos/${REPO}/tarball/${encodeURIComponent(release.releaseTag)}`;
-      const archiveBuffer = await downloadArchive(downloadUrl, {
-        ...downloadOptions,
-        ...(useVerifiedAsset ? { expectedSha256: freshAssetSha256 } : {})
-      });
+      const useMirrorDownload =
+        useVerifiedAsset && (typeof options?.source === "string" || typeof options?.lang === "string");
+      const archiveBuffer = useMirrorDownload
+        ? await downloadArchiveWithFallback(downloadUrl, {
+            ...downloadOptions,
+            source: options?.source || "auto",
+            lang: options?.lang || "zh",
+            expectedSha256: freshAssetSha256
+          })
+        : await downloadArchive(downloadUrl, {
+            ...downloadOptions,
+            ...(useVerifiedAsset ? { expectedSha256: freshAssetSha256 } : {})
+          });
 
       step = "validate-archive";
       const archiveFiles = await readReleaseArchive(archiveBuffer);

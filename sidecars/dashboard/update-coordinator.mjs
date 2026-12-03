@@ -10,8 +10,8 @@ export const AUTO_UPDATE_ROUTE = "/api/auto-update";
 
 const NON_CIRCUIT_AUTO_FAIL_REASONS = new Set(["gitCheckout", "notInstalled", "busy", "releaseChanged"]);
 const AUTO_UPDATE_MUTATION_ALLOWED_KEYS = new Set(["enabled", "dismissNotice"]);
-const VERSION_CHECK_ALLOWED_KEYS = new Set(["mode", "fresh"]);
-const PLUGIN_UPDATE_ALLOWED_KEYS = new Set(["version"]);
+const VERSION_CHECK_ALLOWED_KEYS = new Set(["mode", "fresh", "source", "lang"]);
+const PLUGIN_UPDATE_ALLOWED_KEYS = new Set(["version", "source", "lang"]);
 
 export function createUpdateCoordinator({
   sidecarDirectory,
@@ -41,7 +41,8 @@ export function createUpdateCoordinator({
   function getDefaultVersionChecker() {
     if (!_defaultVersionChecker) {
       _defaultVersionChecker = createVersionChecker({
-        getCurrentVersion: () => readLocalVersion() || getPackageVersion()
+        getCurrentVersion: () => readLocalVersion() || getPackageVersion(),
+        useStaticManifest: true
       });
     }
     return _defaultVersionChecker;
@@ -86,7 +87,10 @@ export function createUpdateCoordinator({
         disabled: true
       };
     }
-    return checker(mode, { fresh: Boolean(data.fresh) });
+    const checkOpts = { fresh: Boolean(data.fresh) };
+    if (typeof data.source === "string" && data.source.trim()) checkOpts.source = data.source.trim();
+    if (typeof data.lang === "string" && data.lang.trim()) checkOpts.lang = data.lang.trim();
+    return checker(mode, checkOpts);
   }
 
   async function handlePluginUpdate(
@@ -107,6 +111,9 @@ export function createUpdateCoordinator({
     if (!parsed) {
       return { ok: false, status: 400, error: "Invalid or missing 'version' SemVer string" };
     }
+    const sourceOpts = {};
+    if (typeof data.source === "string" && data.source.trim()) sourceOpts.source = data.source.trim();
+    if (typeof data.lang === "string" && data.lang.trim()) sourceOpts.lang = data.lang.trim();
     let result;
     _updateInFlight = true;
     try {
@@ -114,9 +121,12 @@ export function createUpdateCoordinator({
         ? await updater(parsed.version, {
             automatic: true,
             requireVerifiedAsset: true,
-            ...(approvedAsset ? { expectedAsset: approvedAsset } : {})
+            ...(approvedAsset ? { expectedAsset: approvedAsset } : {}),
+            ...sourceOpts
           })
-        : await updater(parsed.version);
+        : Object.keys(sourceOpts).length > 0
+          ? await updater(parsed.version, sourceOpts)
+          : await updater(parsed.version);
     } finally {
       _updateInFlight = false;
     }

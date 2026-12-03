@@ -10046,6 +10046,42 @@
       }
     }
 
+    function getSavedUpdateSource() {
+      try {
+        const raw = localStorage.getItem('agyDartUpdateSource');
+        return raw === 'official' || raw === 'cn' ? raw : 'auto';
+      } catch {
+        return 'auto';
+      }
+    }
+
+    function renderUpdateSourceUi() {
+      const src = getSavedUpdateSource();
+      const isZh = typeof currentLang === 'string' && currentLang.toLowerCase().startsWith('zh');
+      const labels = isZh
+        ? { auto: '自动', official: '官方直连', cn: '国内镜像' }
+        : { auto: 'Auto', official: 'Official', cn: 'CN Mirror' };
+      const lbl = document.getElementById('update-source-label');
+      if (lbl) lbl.textContent = labels[src] || labels.auto;
+      document.querySelectorAll('#update-source-fold [data-update-source]').forEach((btn) => {
+        const key = btn.getAttribute('data-update-source');
+        btn.textContent = labels[key] || key;
+        const active = key === src;
+        btn.classList.toggle('is-on', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    }
+
+    function setUpdateSource(source) {
+      const next = source === 'official' || source === 'cn' ? source : 'auto';
+      try {
+        localStorage.setItem('agyDartUpdateSource', next);
+      } catch {}
+      renderUpdateSourceUi();
+      const fold = document.getElementById('update-source-fold');
+      if (fold) fold.open = false;
+    }
+
     async function checkForUpdates(manual = false, { fresh = false } = {}) {
       if (versionCheckState.checking || versionCheckState.updating) return null;
       versionCheckState.checking = true;
@@ -10059,6 +10095,10 @@
       try {
         const payload = { mode: manual ? 'manual' : 'auto' };
         if (fresh) payload.fresh = true;
+        const savedSource = getSavedUpdateSource();
+        if (savedSource !== 'auto') payload.source = savedSource;
+        const uiLang = typeof currentLang === 'string' && currentLang ? currentLang : (navigator.language || '');
+        if (uiLang && !uiLang.toLowerCase().startsWith('zh')) payload.lang = uiLang.slice(0, 16);
         const res = await apiFetch('/api/version', {
           method: 'POST',
           body: JSON.stringify(payload)
