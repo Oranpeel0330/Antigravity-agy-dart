@@ -6323,7 +6323,7 @@
       );
 
       if (!kv.transcriptFound || !kv.turnsWithUsage) {
-        if (hitEl) hitEl.innerText = '--%';
+        if (hitEl) { hitEl.innerText = '--%'; hitEl.title = ''; }
         if (ctxEl) { ctxEl.innerText = '0 tok'; ctxEl.title = ''; }
         if (bustEl) bustEl.innerText = '0';
         if (wasteEl) { wasteEl.innerText = '0'; wasteEl.title = ''; }
@@ -6374,7 +6374,43 @@
       const ttlSrcLabel = fmtSourceLabel(ttlSrc);
       const writeMult = Number(kv.cacheWriteMultiplier || kv.modelProfile?.cacheWriteMultiplier || 1);
 
-      if (hitEl) hitEl.innerText = `${(Number(kv.weightedHitRate || 0) * 100).toFixed(1)}%`;
+      const unreportedTurns = isNonNegFiniteCount(kv.unreportedCacheTurns) ? Math.floor(kv.unreportedCacheTurns) : 0;
+      const unreportedTok = isNonNegFiniteCount(kv.unreportedCacheInputTokensTotal) ? Math.floor(kv.unreportedCacheInputTokensTotal) : 0;
+      const reportedTurns = isNonNegFiniteCount(kv.reportedCacheTurns)
+        ? Math.floor(kv.reportedCacheTurns)
+        : Math.max(0, (Number(kv.turnsWithUsage) || 0) - unreportedTurns);
+      const allUnreported = unreportedTurns > 0 && reportedTurns === 0;
+      const samplingMode = String(kv.transcriptSampling?.mode || (kv.transcriptSampling?.isTailSampled ? 'tail' : 'full'));
+      const samplingLabel =
+        samplingMode === 'compact_full'
+          ? t('samplingCompactFull')
+          : samplingMode === 'stream_full'
+            ? t('samplingStreamFull')
+            : samplingMode === 'tail'
+              ? t('samplingTail')
+              : t('samplingFull');
+
+      if (hitEl) {
+        if (allUnreported) {
+          hitEl.innerText = '--%';
+          hitEl.title = t('hitRateTipAllUnreported', { sampling: samplingLabel, n: unreportedTurns });
+        } else {
+          hitEl.innerText = `${(Number(kv.weightedHitRate || 0) * 100).toFixed(1)}%`;
+          const cachedTok = Number(kv.cachedTokensTotal || 0);
+          const totalAllTok = cachedTok + Number(kv.uncachedInputTokensTotal || 0) + Number(kv.cacheCreationTokensTotal || 0);
+          const reportedPromptTok = isNonNegFiniteCount(kv.reportedInputTokensTotal)
+            ? Math.floor(kv.reportedInputTokensTotal)
+            : Math.max(0, totalAllTok - unreportedTok);
+          const unrepPart = unreportedTurns > 0 ? t('hitRateTipUnreportedPart', { n: unreportedTurns }) : '';
+          hitEl.title = t('hitRateTipSingle', {
+            sampling: samplingLabel,
+            cached: cachedTok.toLocaleString(),
+            total: reportedPromptTok.toLocaleString(),
+            turns: reportedTurns,
+            unreported: unrepPart
+          });
+        }
+      }
       if (ctxEl) {
         const curK = Math.round((kv.currentContextTokens || 0) / 1000);
         ctxEl.innerText = `${curK}k / ${winK}k`;
@@ -6555,6 +6591,19 @@
           turnsRowEl.classList.remove('hidden');
           if (turnsLabelEl) turnsLabelEl.innerText = t('recentTurnsLabel', { n: turns.length });
           turnsBarsEl.innerHTML = turns.map((turnItem, turnIdx) => {
+            const isUnreportedTurn = turnItem.cacheReadReported === false || turnItem.hitRate === null;
+            const deltaStr = Number(turnItem.deltaTokens || 0) >= 0 ? `+${Math.round((turnItem.deltaTokens || 0) / 1000)}k` : `${Math.round((turnItem.deltaTokens || 0) / 1000)}k`;
+            if (isUnreportedTurn) {
+              const tip = escapeHtml(
+                t('turnBarUnreportedTip', {
+                  turn: turnItem.turn,
+                  ctx: Math.round((turnItem.ctxTokens || 0) / 1000),
+                  delta: deltaStr,
+                  tool: turnItem.triggerTool ? ` | ${turnItem.triggerTool}` : ''
+                })
+              );
+              return `<div class="turn-bar-col" title="${tip}"><div class="turn-bar is-unreported" style="height:28%"></div></div>`;
+            }
             const pctVal = Math.max(0, Math.min(100, Math.round(Number(turnItem.hitRate || 0) * 100)));
             const hPct = Math.max(10, pctVal);
             const cls = turnItem.isBust
@@ -6564,7 +6613,6 @@
                 : pctVal >= 50
                   ? 'is-mid'
                   : 'is-low';
-            const deltaStr = Number(turnItem.deltaTokens || 0) >= 0 ? `+${Math.round((turnItem.deltaTokens || 0) / 1000)}k` : `${Math.round((turnItem.deltaTokens || 0) / 1000)}k`;
             const tip = escapeHtml(
               t('turnBarTip', {
                 turn: turnItem.turn,
@@ -6695,6 +6743,10 @@
                   .join(t('turnBustDetailSep'))
               )}">${escapeHtml(t('priorContextMatchChip'))} <strong>${priorMatches.length}</strong></span>`
             : '';
+        const unreportedChipHtml =
+          unreportedTurns > 0
+            ? `<span class="muted-note" title="${escapeHtml(t('bustUnreportedTip', { n: unreportedTurns, tok: unreportedTok.toLocaleString() }))}">${escapeHtml(t('bustUnreportedChip'))} <strong>${unreportedTurns}</strong></span>`
+            : '';
         causesEl.innerHTML = [
           `<span class="muted-note">${escapeHtml(t('bustsLabel'))}</span>`,
           `<span>${escapeHtml(t('bustTtl'))} <strong>${Number(c.ttl_idle_expiry) || 0}</strong></span>`,
@@ -6704,6 +6756,7 @@
           `<span>${escapeHtml(t('bustMedia'))} <strong>${Number(c.multimodal_media) || 0}</strong></span>`,
           driftSpanHtml,
           priorChipHtml,
+          unreportedChipHtml,
           dupCnt > 0 ? `<span class="val-warn">${escapeHtml(t('bustDupReads'))} <strong>${dupCnt}</strong></span>` : '',
           kv.cacheCreationTokensTotal ? `<span title="${escapeHtml(t('bustWritesTip', { mult: writeMult.toFixed(2) }))}">${escapeHtml(t('bustWrites'))} <strong>${Math.round(kv.cacheCreationTokensTotal / 1000)}k</strong></span>` : '',
           kv.thinkingTokensTotal ? `<span title="${escapeHtml(t('bustThinkTip'))}">${escapeHtml(t('bustThink'))} <strong>${Math.round(kv.thinkingTokensTotal / 1000)}k</strong></span>` : ''

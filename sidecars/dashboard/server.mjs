@@ -93,13 +93,20 @@ import {
   createEmptyDriftBreakdown,
   createEmptyShortGapColdSummary,
   createEmptySubagentBreakdown,
+  deduplicateTranscriptSteps,
   DEFAULT_CACHE_TTL_SEC,
+  doesPassResolveFailure,
+  extractCheckIdentity,
   findTranscriptForConversation,
   isSafeConversationId,
+  isSubagentStep,
   MIN_CACHEABLE_CONTEXT_TOKENS,
+  parseExplicitStepIndex,
   parseTranscriptLines,
+  readTranscriptFullLight,
   readTranscriptTail,
-  resolveModelProfile
+  resolveModelProfile,
+  resolveSiblingCompactTranscript
 } from "../../context/lib/cache-analyzer.js";
 
 // Dynamically load store.js AFTER suppressSqliteExperimentalWarning() runs so Node 22 does not emit
@@ -1794,6 +1801,349 @@ function createEmptyCheckStatus() {
   };
 }
 
+const CACHE_DIAG_FULL_READ_MAX_BYTES = 2 * 1024 * 1024;
+const CACHE_DIAG_COMPACT_SIBLING_MAX_BYTES = 4 * 1024 * 1024;
+const CACHE_DIAG_STREAM_FULL_MAX_BYTES = 32 * 1024 * 1024;
+const CACHE_DIAG_TAIL_BYTES = 524288;
+
+function getStepIndexBounds(steps) {
+  let minIdx = null;
+  let maxIdx = null;
+  let minTsMs = 0;
+  let maxTsMs = 0;
+  for (const s of steps || []) {
+    if (!s || typeof s !== "object") continue;
+    if (!isSubagentStep(s)) {
+      const idx = parseExplicitStepIndex(s);
+      if (idx !== null) {
+        if (minIdx === null || idx < minIdx) minIdx = idx;
+        if (maxIdx === null || idx > maxIdx) maxIdx = idx;
+      }
+    }
+    if (typeof s.created_at === "string") {
+      const ms = Date.parse(s.created_at);
+      if (Number.isFinite(ms) && ms > 0) {
+        if (minTsMs === 0 || ms < minTsMs) minTsMs = ms;
+        if (ms > maxTsMs) maxTsMs = ms;
+      }
+    }
+  }
+  return { minIdx, maxIdx, minTsMs, maxTsMs };
+}
+
+function stitchNewerTailSteps(baseSteps, tailSteps) {
+  if (!Array.isArray(tailSteps) || tailSteps.length === 0) return baseSteps;
+  const baseBounds = getStepIndexBounds(baseSteps);
+  const tailBounds = getStepIndexBounds(tailSteps);
+  const { maxIdx, maxTsMs } = baseBounds;
+  const out = baseSteps.slice();
+
+  // Pre-index primary boundary steps at `maxIdx` so in-place upgrades never duplicate steps
+  // or inflate `duplicateStepCount` on clean transcripts.
+  const boundaryNamedPos = new Map(); // `${typeUpper}` or `${typeUpper}|${callId}` -> out index
+  const boundaryUnidPositions = new Map(); // `${typeUpper}` -> number[] of out indices
+  if (maxIdx !== null) {
+    for (let i = 0; i < out.length; i++) {
+      const b = out[i];
+      if (!b || typeof b !== "object" || isSubagentStep(b)) continue;
+      if (parseExplicitStepIndex(b) !== maxIdx) continue;
+      const typeUpper = typeof b.type === "string" ? b.type.trim().toUpperCase() : "";
+      if (!typeUpper) continue;
+      if (typeUpper === "GENERIC" || typeUpper === "TOOL_RESULT") {
+        const rawId = b.tool_call_id ?? b.call_id ?? b.toolCallId ?? "";
+        const normId = typeof rawId === "string" || typeof rawId === "number" ? String(rawId).trim() : "";
+        if (normId) {
+          boundaryNamedPos.set(`${typeUpper}|${normId}`, i);
+        } else {
+          let arr = boundaryUnidPositions.get(typeUpper);
+          if (!arr) {
+            arr = [];
+            boundaryUnidPositions.set(typeUpper, arr);
+          }
+          arr.push(i);
+        }
+      } else {
+        boundaryNamedPos.set(typeUpper, i);
+      }
+    }
+  }
+
+  const entireTailIsStrictlyNewer =
+    (maxIdx !== null && tailBounds.minIdx !== null && tailBounds.minIdx > maxIdx) ||
+    (maxIdx === null && maxTsMs > 0 && tailBounds.minTsMs > 0 && tailBounds.minTsMs > maxTsMs);
+  let seenStrictlyNewerPrimary = entireTailIsStrictlyNewer;
+  const tailBoundaryUnidCursor = new Map();
+
+  for (const s of tailSteps) {
+    if (!s || typeof s !== "object") continue;
+    const isSub = isSubagentStep(s);
+    const idx = parseExplicitStepIndex(s);
+    const tsMs = typeof s.created_at === "string" ? Date.parse(s.created_at) : NaN;
+    const hasTs = Number.isFinite(tsMs) && tsMs > 0;
+
+    if (!isSub && maxIdx !== null && idx !== null) {
+      if (idx > maxIdx) {
+        seenStrictlyNewerPrimary = true;
+        out.push(s);
+      } else if (idx === maxIdx) {
+        const typeUpper = typeof s.type === "string" ? s.type.trim().toUpperCase() : "";
+        if (!typeUpper) continue;
+        if (typeUpper === "GENERIC" || typeUpper === "TOOL_RESULT") {
+          const rawId = s.tool_call_id ?? s.call_id ?? s.toolCallId ?? "";
+          const normId = typeof rawId === "string" || typeof rawId === "number" ? String(rawId).trim() : "";
+          if (normId) {
+            const key = `${typeUpper}|${normId}`;
+            if (boundaryNamedPos.has(key)) {
+              out[boundaryNamedPos.get(key)] = s;
+            } else {
+              boundaryNamedPos.set(key, out.length);
+              out.push(s);
+            }
+          } else {
+            const existingPositions = boundaryUnidPositions.get(typeUpper) || [];
+            const cursor = tailBoundaryUnidCursor.get(typeUpper) || 0;
+            tailBoundaryUnidCursor.set(typeUpper, cursor + 1);
+            if (cursor < existingPositions.length) {
+              // Upgrade compact boundary GENERIC/TOOL_RESULT in place without duplicating it.
+              out[existingPositions[cursor]] = s;
+            } else {
+              out.push(s);
+            }
+          }
+        } else if (boundaryNamedPos.has(typeUpper)) {
+          const pos = boundaryNamedPos.get(typeUpper);
+          const merged = deduplicateTranscriptSteps([out[pos], s]).steps[0];
+          if (merged) out[pos] = merged;
+        } else {
+          boundaryNamedPos.set(typeUpper, out.length);
+          out.push(s);
+        }
+      }
+      continue;
+    }
+
+    if (hasTs && maxTsMs > 0) {
+      if (tsMs > maxTsMs) {
+        if (!isSub) seenStrictlyNewerPrimary = true;
+        out.push(s);
+      }
+      continue;
+    }
+
+    if (seenStrictlyNewerPrimary) {
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+function parseCheckRecTsMs(rec) {
+  if (!rec || typeof rec.at !== "string") return NaN;
+  const ms = Date.parse(rec.at);
+  return Number.isFinite(ms) ? ms : NaN;
+}
+
+function mergeCheckStatusWithTail(fullStatus, tailStatus, tailMinTsMs = 0) {
+  if (!tailStatus || !tailStatus.hasConfirmedResult) return fullStatus;
+  if (!fullStatus || !fullStatus.hasConfirmedResult) return tailStatus;
+
+  const mergedByKind = { ...(fullStatus.checksByKind || {}) };
+  for (const [k, tailRec] of Object.entries(tailStatus.checksByKind || {})) {
+    if (!tailRec) continue;
+    const fullRec = mergedByKind[k];
+    if (!fullRec) {
+      mergedByKind[k] = tailRec;
+      continue;
+    }
+    const tailTs = parseCheckRecTsMs(tailRec);
+    const fullTs = parseCheckRecTsMs(fullRec);
+    if (!Number.isFinite(fullTs) || !Number.isFinite(tailTs) || tailTs >= fullTs) {
+      mergedByKind[k] = tailRec;
+    }
+  }
+
+  const tailPassKeys = new Set();
+  const tailPassKinds = new Set();
+  const tailPassEntries = [];
+  for (const rec of [...Object.values(tailStatus.checksByKind || {}), ...(tailStatus.history || [])]) {
+    if (!rec || rec.outcome !== "pass" || rec.stale) continue;
+    if (rec.checkKey) tailPassKeys.add(rec.checkKey);
+    if (rec.kind) tailPassKinds.add(rec.kind);
+    tailPassEntries.push({
+      id: extractCheckIdentity(rec.kind, rec.name, rec.command),
+      tsMs: parseCheckRecTsMs(rec)
+    });
+  }
+  const tailFailKeys = new Set(
+    (tailStatus.unresolvedFailures || []).map((r) => r && r.checkKey).filter(Boolean)
+  );
+  const tailUnresolved = Array.isArray(tailStatus.unresolvedFailures) ? tailStatus.unresolvedFailures : [];
+  const carriedPreTailFailures = [];
+  for (const fullFail of fullStatus.unresolvedFailures || []) {
+    if (!fullFail) continue;
+    if (fullFail.checkKey && (tailFailKeys.has(fullFail.checkKey) || tailPassKeys.has(fullFail.checkKey))) {
+      continue;
+    }
+    const failTs = parseCheckRecTsMs(fullFail);
+    const isInsideTailWindow =
+      tailMinTsMs > 0 && Number.isFinite(failTs) && failTs >= tailMinTsMs;
+    if (isInsideTailWindow) {
+      // Tail ran on untruncated transcript_full.jsonl and is authoritative inside the tail window.
+      continue;
+    }
+    if (fullFail.missingDetails && fullFail.kind && tailPassKinds.has(fullFail.kind)) {
+      continue;
+    }
+    if (tailPassEntries.length > 0) {
+      const failId = extractCheckIdentity(fullFail.kind, fullFail.name, fullFail.command, {
+        missingDetails: fullFail.missingDetails
+      });
+      const resolvedByBroadTailPass = tailPassEntries.some(
+        (p) =>
+          doesPassResolveFailure(p.id, failId) &&
+          (!Number.isFinite(failTs) || !Number.isFinite(p.tsMs) || p.tsMs >= failTs)
+      );
+      if (resolvedByBroadTailPass) {
+        continue;
+      }
+    }
+    carriedPreTailFailures.push(fullFail);
+  }
+
+  const unresolvedFailures = [...tailUnresolved, ...carriedPreTailFailures];
+  // Enforce fail-precedence in checksByKind consistent with analyzeTranscriptCache:
+  // an active unresolved failure of kind `k` must not be masked by a narrower passing check of kind `k`.
+  for (const failRec of unresolvedFailures) {
+    if (!failRec) continue;
+    const k = failRec.kind || "check";
+    const cur = mergedByKind[k];
+    if (!cur || cur.outcome !== "fail") {
+      mergedByKind[k] = failRec;
+    } else {
+      const curTs = parseCheckRecTsMs(cur);
+      const failTs = parseCheckRecTsMs(failRec);
+      if (Number.isFinite(failTs) && (!Number.isFinite(curTs) || failTs > curTs)) {
+        mergedByKind[k] = failRec;
+      }
+    }
+  }
+
+  const fullLatestTs = parseCheckRecTsMs(fullStatus.latestCheck);
+  const tailLatestTs = parseCheckRecTsMs(tailStatus.latestCheck);
+  const latestCheck =
+    tailStatus.latestCheck &&
+    (!fullStatus.latestCheck || !Number.isFinite(fullLatestTs) || !Number.isFinite(tailLatestTs) || tailLatestTs >= fullLatestTs)
+      ? tailStatus.latestCheck
+      : fullStatus.latestCheck;
+  const preTailHistory = (fullStatus.history || []).filter((h) => {
+    const ts = parseCheckRecTsMs(h);
+    return tailMinTsMs > 0 && Number.isFinite(ts) && ts < tailMinTsMs;
+  });
+  const history = [...preTailHistory, ...(tailStatus.history || [])].slice(-20);
+
+  return {
+    latestCheck,
+    latestRealFailure: unresolvedFailures[0] ? { ...unresolvedFailures[0] } : null,
+    unresolvedFailures,
+    checksByKind: mergedByKind,
+    history,
+    hasConfirmedResult: Boolean(latestCheck)
+  };
+}
+
+function loadTranscriptStepsForCacheDiag(transcriptPath, st, siblingCompact) {
+  const fileSize = Number(st?.size || 0);
+  if (fileSize <= CACHE_DIAG_FULL_READ_MAX_BYTES) {
+    const steps = parseTranscriptLines(fs.readFileSync(transcriptPath, "utf8"));
+    return {
+      steps,
+      claimsSteps: steps,
+      claimsIsFull: true,
+      tailStepsForOverlay: null,
+      tailMinTsMs: 0,
+      keepaliveTailSteps: steps,
+      sampling: {
+        mode: "full",
+        isTailSampled: false,
+        sourceFileBytes: fileSize
+      }
+    };
+  }
+
+  const tailSteps = readTranscriptTail(transcriptPath, CACHE_DIAG_TAIL_BYTES);
+  const tailBounds = getStepIndexBounds(tailSteps);
+
+  // Tier 1: sibling compact transcript.jsonl (same canonical directory, <= 4 MiB, verifiable continuity before tail)
+  if (siblingCompact && siblingCompact.stat.size <= CACHE_DIAG_COMPACT_SIBLING_MAX_BYTES) {
+    try {
+      const compactSteps = parseTranscriptLines(fs.readFileSync(siblingCompact.path, "utf8"));
+      if (compactSteps.length > 0) {
+        const compactBounds = getStepIndexBounds(compactSteps);
+        const hasIdxAnchor = compactBounds.maxIdx !== null && tailBounds.minIdx !== null;
+        const hasTsAnchor = compactBounds.maxTsMs > 0 && tailBounds.minTsMs > 0;
+        const hasStepGapBeforeTail = hasIdxAnchor
+          ? compactBounds.maxIdx + 1 < tailBounds.minIdx
+          : hasTsAnchor
+            ? compactBounds.maxTsMs < tailBounds.minTsMs
+            : true;
+        if (!hasStepGapBeforeTail) {
+          const mergedSteps = stitchNewerTailSteps(compactSteps, tailSteps);
+          return {
+            steps: mergedSteps,
+            claimsSteps: tailSteps,
+            claimsIsFull: false,
+            tailStepsForOverlay: tailSteps,
+            tailMinTsMs: tailBounds.minTsMs,
+            keepaliveTailSteps: tailSteps,
+            sampling: {
+              mode: "compact_full",
+              isTailSampled: false,
+              sourceFileBytes: fileSize
+            }
+          };
+        }
+      }
+    } catch {
+      // Fall through to Tier 2 streaming reader
+    }
+  }
+
+  // Tier 2: bounded-memory chunked streaming scan over transcript_full.jsonl (up to 32 MiB)
+  const streamRes = readTranscriptFullLight(transcriptPath, {
+    maxFileBytes: CACHE_DIAG_STREAM_FULL_MAX_BYTES
+  });
+  if (streamRes.ok && (streamRes.steps.length > 0 || tailSteps.length === 0)) {
+    return {
+      steps: streamRes.steps,
+      claimsSteps: tailSteps,
+      claimsIsFull: false,
+      tailStepsForOverlay: tailSteps,
+      tailMinTsMs: tailBounds.minTsMs,
+      keepaliveTailSteps: tailSteps,
+      sampling: {
+        mode: "stream_full",
+        isTailSampled: false,
+        sourceFileBytes: fileSize
+      }
+    };
+  }
+
+  // Tier 3: bounded tail fallback (> 32 MiB and no usable compact sibling)
+  return {
+    steps: tailSteps,
+    claimsSteps: tailSteps,
+    claimsIsFull: false,
+    tailStepsForOverlay: null,
+    tailMinTsMs: 0,
+    keepaliveTailSteps: tailSteps,
+    sampling: {
+      mode: "tail",
+      isTailSampled: true,
+      sourceFileBytes: fileSize
+    }
+  };
+}
+
 function sanitizeCheckRecord(rec, allowRawExcerpts = false) {
   if (!rec || typeof rec !== "object") return null;
   const copy = {
@@ -2242,6 +2592,16 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       },
       weightedHitRate: 0,
       avgTurnHitRate: 0,
+      reportedCacheTurns: 0,
+      unreportedCacheTurns: 0,
+      unreportedCacheInputTokensTotal: 0,
+      reportedInputTokensTotal: 0,
+      duplicateStepCount: 0,
+      transcriptSampling: {
+        mode: "none",
+        isTailSampled: false,
+        sourceFileBytes: 0
+      },
       currentContextTokens: 0,
       peakContextTokens: 0,
       bustCount: 0,
@@ -2370,11 +2730,21 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
     const baseKeyPrefix = `${transcriptPath}:${explicitTtlSec ?? "auto"}:${envWindowTokens ?? ""}:${envWarnTokens ?? ""}:${envCritTokens ?? ""}:${obsWorkspaceCwd}`;
     lastBaseKeyPrefix = baseKeyPrefix;
     lastEffectiveKeepalive = effectiveTtlKeepalive;
+    const siblingCompact =
+      st.size > CACHE_DIAG_FULL_READ_MAX_BYTES ? resolveSiblingCompactTranscript(transcriptPath) : null;
+    const compactSig = siblingCompact
+      ? `${siblingCompact.path}:${siblingCompact.stat.mtimeMs}:${siblingCompact.stat.size}`
+      : "";
     const cacheKey = `${baseKeyPrefix}:${calStamp}`;
     const cached = getParsedDiagCacheEntry(cacheKey);
     let diag;
     let parsedSteps = null;
-    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    if (
+      cached &&
+      cached.mtimeMs === st.mtimeMs &&
+      cached.size === st.size &&
+      (cached.compactSig || "") === compactSig
+    ) {
       diag = refreshWallClockTtl(cached.diag, explicitTtlSec);
       if (diag?.turnsWithUsage > 0 && diag?.currentContextTokens > 0) {
         const validRecord = {
@@ -2387,18 +2757,20 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
         if (convDiagGraceKey) setLastValidDiagEntry(convDiagGraceKey, validRecord);
       }
     } else {
-      const isFullTranscript = st.size <= 2 * 1024 * 1024;
-      const steps = isFullTranscript
-        ? parseTranscriptLines(fs.readFileSync(transcriptPath, "utf8"))
-        : readTranscriptTail(transcriptPath, 524288);
-      parsedSteps = steps;
+      const loaded = loadTranscriptStepsForCacheDiag(transcriptPath, st, siblingCompact);
+      const steps = loaded.steps;
+      parsedSteps = loaded.keepaliveTailSteps;
       const transcriptOwner = inferConvIdFromTranscriptPath(transcriptPath);
       if (transcriptOwner && transcriptOwner === resolvedObsConvId) {
         const rootOwner =
           typeof store.resolveRootSessionId === "function"
             ? store.resolveRootSessionId(transcriptOwner)
             : transcriptOwner;
-        if (syncTranscriptClaimsForSteps(store, transcriptOwner, steps, { isFullTranscript })) {
+        if (
+          syncTranscriptClaimsForSteps(store, transcriptOwner, loaded.claimsSteps, {
+            isFullTranscript: loaded.claimsIsFull
+          })
+        ) {
           setClaimedTranscriptCache(`${store.dbPath || ""}|${rootOwner}|${transcriptPath}`, `${st.mtimeMs}:${st.size}`);
         }
         syncConversationFamilyTranscripts(store, transcriptOwner);
@@ -2428,7 +2800,44 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       ) {
         diag = refreshWallClockTtl(prevValid.diag, explicitTtlSec);
       } else {
-        diag = analyzeTranscriptCache(steps, diagOpts);
+        diag = analyzeTranscriptCache(steps, {
+          ...diagOpts,
+          ...(loaded.sampling.isTailSampled ? { isTailSlice: true } : {})
+        });
+        // Preserve full-fidelity checkStatus excerpts from transcript_full.jsonl tail without
+        // wiping earlier unresolved failures or checksByKind entries recorded before the tail.
+        if (Array.isArray(loaded.tailStepsForOverlay) && loaded.tailStepsForOverlay.length > 0) {
+          try {
+            const tailDiag = analyzeTranscriptCache(loaded.tailStepsForOverlay, {
+              ...diagOpts,
+              isTailSlice: true
+            });
+            if (tailDiag?.checkStatus?.hasConfirmedResult) {
+              const mergedCheckStatus = mergeCheckStatusWithTail(
+                diag.checkStatus,
+                tailDiag.checkStatus,
+                loaded.tailMinTsMs || 0
+              );
+              const mergedHasActiveIssue = Boolean(
+                mergedCheckStatus?.latestCheck?.outcome === "timeout" ||
+                  mergedCheckStatus?.latestCheck?.outcome === "fail" ||
+                  (Array.isArray(mergedCheckStatus?.unresolvedFailures) &&
+                    mergedCheckStatus.unresolvedFailures.length > 0) ||
+                  (diag?.loopWatch?.editFailOscillations || 0) >= 2
+              );
+              diag = {
+                ...diag,
+                checkStatus: mergedCheckStatus,
+                compactAdvice:
+                  diag.compactAdvice === "delay_hot_cache" && mergedHasActiveIssue ? "none" : diag.compactAdvice
+              };
+            }
+          } catch {}
+        }
+        diag = {
+          ...diag,
+          transcriptSampling: loaded.sampling
+        };
         let finalCalStamp = calStamp;
         if (diag.ttlObservations && Object.keys(diag.ttlObservations).length > 0) {
           const recRes = store.recordModelTtlObservations(diag.ttlObservations, obsConvId, nowMs);
@@ -2439,6 +2848,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
         setParsedDiagCacheEntry(`${baseKeyPrefix}:${finalCalStamp}`, {
           mtimeMs: st.mtimeMs,
           size: st.size,
+          compactSig,
           ttlSec: explicitTtlSec,
           diag
         });

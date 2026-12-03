@@ -189,7 +189,7 @@ test("v1.7.3-3: bustReadState (zero / unreported / partial) across aliases and m
   assert.deepEqual(dZero.driftBreakdown, { zeroRead: 1, partialRead: 0, unreportedRead: 0 });
   assert.deepEqual(dZero.recentTurns[1].priorContextMatch, { referenceStepIndex: 1, recoveryStepIndex: 3 });
 
-  // (b) Omitted read field -> unreported + NOT a recovery candidate
+  // (b) Omitted read field -> unreported, excluded from bust counts & hit-rate denominator, NOT a recovery candidate
   const dOmitted = runCase({
     type: "PLANNER_RESPONSE",
     step_index: 2,
@@ -197,11 +197,18 @@ test("v1.7.3-3: bustReadState (zero / unreported / partial) across aliases and m
     model: "gemini-4-carbon-high",
     input_tokens: 106000
   });
-  assert.equal(dOmitted.recentTurns[1].bustReadState, "unreported");
-  assert.deepEqual(dOmitted.driftBreakdown, { zeroRead: 0, partialRead: 0, unreportedRead: 1 });
+  assert.equal(dOmitted.recentTurns[1].cacheReadReported, false);
+  assert.equal(dOmitted.recentTurns[1].hitRate, null);
+  assert.equal(dOmitted.recentTurns[1].isBust, false);
+  assert.equal(dOmitted.recentTurns[1].bustReadState, null);
+  assert.equal(dOmitted.bustsByCause.prefix_drift, 0);
+  assert.deepEqual(dOmitted.driftBreakdown, { zeroRead: 0, partialRead: 0, unreportedRead: 0 });
+  assert.equal(dOmitted.unreportedCacheTurns, 1);
+  assert.equal(dOmitted.unreportedCacheInputTokensTotal, 106000);
+  assert.equal(dOmitted.weightedHitRate, Number(((90000 + 100000) / (100000 + 110000)).toFixed(4)));
   assert.equal(dOmitted.recentTurns[1].priorContextMatch, undefined, "Unreported zero must NOT be a recovery candidate");
 
-  // (c) Only invalid values -> unreported + NOT a recovery candidate
+  // (c) Only invalid values -> unreported, excluded from bust counts & hit-rate denominator, NOT a recovery candidate
   const dInvalid = runCase({
     type: "PLANNER_RESPONSE",
     step_index: 2,
@@ -216,8 +223,14 @@ test("v1.7.3-3: bustReadState (zero / unreported / partial) across aliases and m
       prompt_cache_hit_tokens: false
     }
   });
-  assert.equal(dInvalid.recentTurns[1].bustReadState, "unreported");
-  assert.deepEqual(dInvalid.driftBreakdown, { zeroRead: 0, partialRead: 0, unreportedRead: 1 });
+  assert.equal(dInvalid.recentTurns[1].cacheReadReported, false);
+  assert.equal(dInvalid.recentTurns[1].hitRate, null);
+  assert.equal(dInvalid.recentTurns[1].isBust, false);
+  assert.equal(dInvalid.recentTurns[1].bustReadState, null);
+  assert.equal(dInvalid.bustsByCause.prefix_drift, 0);
+  assert.deepEqual(dInvalid.driftBreakdown, { zeroRead: 0, partialRead: 0, unreportedRead: 0 });
+  assert.equal(dInvalid.unreportedCacheTurns, 1);
+  assert.equal(dInvalid.unreportedCacheInputTokensTotal, 106000);
   assert.equal(dInvalid.recentTurns[1].priorContextMatch, undefined, "Invalid-only read field must NOT be a recovery candidate");
 
   // (d) Fallback alias reporting 40000 -> partial + NOT a recovery candidate
@@ -234,7 +247,7 @@ test("v1.7.3-3: bustReadState (zero / unreported / partial) across aliases and m
   assert.deepEqual(dPartial.driftBreakdown, { zeroRead: 0, partialRead: 1, unreportedRead: 0 });
   assert.equal(dPartial.recentTurns[1].priorContextMatch, undefined, "Partial read must NOT be a recovery candidate");
 
-  // Other backends cover all 3 read states AND never emit priorContextMatch (v1 enabled only on gemini-4-512k)
+  // Other backends cover zero/partial drift states + separate unreported tracking, and never emit priorContextMatch
   const backendCases = [
     {
       name: "claude-sonnet-4-6",
@@ -270,11 +283,15 @@ test("v1.7.3-3: bustReadState (zero / unreported / partial) across aliases and m
 
   for (const bc of backendCases) {
     const d = analyzeTranscriptCache(bc.steps, { nowMs: T0_MS + 90_000 });
-    assert.equal(d.bustsByCause.prefix_drift, 3, `${bc.name}: expected 3 prefix_drift busts`);
-    assert.deepEqual(d.driftBreakdown, { zeroRead: 1, partialRead: 1, unreportedRead: 1 }, `${bc.name}: expected 1/1/1 breakdown`);
+    assert.equal(d.bustsByCause.prefix_drift, 2, `${bc.name}: expected 2 prefix_drift busts (excluding unreported)`);
+    assert.deepEqual(d.driftBreakdown, { zeroRead: 1, partialRead: 1, unreportedRead: 0 }, `${bc.name}: expected 1/1/0 breakdown`);
+    assert.equal(d.unreportedCacheTurns, 1, `${bc.name}: expected 1 unreported turn tracked separately`);
+    assert.equal(d.unreportedCacheInputTokensTotal, 112000, `${bc.name}: expected 112k unreported input tokens`);
     assertDriftInvariant(d, bc.name);
     assert.equal(d.recentTurns[1].bustReadState, "zero", `${bc.name} turn 2`);
-    assert.equal(d.recentTurns[3].bustReadState, "unreported", `${bc.name} turn 4`);
+    assert.equal(d.recentTurns[3].cacheReadReported, false, `${bc.name} turn 4`);
+    assert.equal(d.recentTurns[3].isBust, false, `${bc.name} turn 4 must not count as bust`);
+    assert.equal(d.recentTurns[3].hitRate, null, `${bc.name} turn 4 hitRate must be null`);
     assert.equal(d.recentTurns[4].bustReadState, "partial", `${bc.name} turn 5`);
     assert.equal(
       d.recentTurns.some((t) => t.priorContextMatch),
@@ -612,10 +629,12 @@ test("v1.7.3-5: >15 turns & >10 busts single-session fullness + multi-session ag
 
   const dLong = analyzeTranscriptCache(longSteps, { nowMs: T0_MS + 450_000 });
   assert.equal(dLong.turnsWithUsage, 20);
+  assert.equal(dLong.reportedCacheTurns, 16);
+  assert.equal(dLong.unreportedCacheTurns, 4);
   assert.equal(dLong.recentTurns.length, 15);
-  assert.equal(dLong.recentBusts.length, 10);
-  assert.equal(dLong.bustsByCause.prefix_drift, 12);
-  assert.deepEqual(dLong.driftBreakdown, { zeroRead: 4, partialRead: 4, unreportedRead: 4 });
+  assert.equal(dLong.recentBusts.length, 8);
+  assert.equal(dLong.bustsByCause.prefix_drift, 8);
+  assert.deepEqual(dLong.driftBreakdown, { zeroRead: 4, partialRead: 4, unreportedRead: 0 });
   assertDriftInvariant(dLong, "longSession");
 
   // Session A ends on a cold turn (100000 -> 106000 zero), Session B starts with a turn reading 100000
@@ -632,13 +651,14 @@ test("v1.7.3-5: >15 turns & >10 busts single-session fullness + multi-session ag
   const agg = analyzeMultipleSessionsCache([longSteps, sessA, sessB], { nowMs: T0_MS + 700_000 });
 
   assert.equal(agg.sessions, 3);
-  assert.equal(agg.bustsByCause.prefix_drift, 14);
+  assert.equal(agg.bustsByCause.prefix_drift, 10);
+  assert.equal(agg.unreportedCacheTurns, 4);
   assert.deepEqual(agg.driftBreakdown, {
     zeroRead: dLong.driftBreakdown.zeroRead + dA.driftBreakdown.zeroRead + dB.driftBreakdown.zeroRead,
     partialRead: dLong.driftBreakdown.partialRead + dA.driftBreakdown.partialRead + dB.driftBreakdown.partialRead,
     unreportedRead: dLong.driftBreakdown.unreportedRead + dA.driftBreakdown.unreportedRead + dB.driftBreakdown.unreportedRead
   });
-  assert.deepEqual(agg.driftBreakdown, { zeroRead: 5, partialRead: 5, unreportedRead: 4 });
+  assert.deepEqual(agg.driftBreakdown, { zeroRead: 5, partialRead: 5, unreportedRead: 0 });
   assertDriftInvariant(agg, "multiSession");
   assert.equal(
     agg.recentBusts.some((b) => b.priorContextMatch),
@@ -796,12 +816,16 @@ test("v1.7.3-7: Sidecar /api/cache-diag (normal, missing, legacy), EN/ZH UI rend
     const kvLive = await postJson({ scope: "conversation", conversationId: convId });
     assert.equal(kvLive.ok, true);
     assert.equal(kvLive.transcriptFound, true);
-    assert.equal(kvLive.bustsByCause.prefix_drift, 3);
-    assert.deepEqual(kvLive.driftBreakdown, { zeroRead: 1, partialRead: 1, unreportedRead: 1 });
+    assert.equal(kvLive.bustsByCause.prefix_drift, 2);
+    assert.deepEqual(kvLive.driftBreakdown, { zeroRead: 1, partialRead: 1, unreportedRead: 0 });
+    assert.equal(kvLive.unreportedCacheTurns, 1);
+    assert.equal(kvLive.unreportedCacheInputTokensTotal, 290000);
     assert.deepEqual(kvLive.recentTurns[1].priorContextMatch, { referenceStepIndex: 75, recoveryStepIndex: 80 });
     assert.equal(kvLive.recentTurns[1].bustReadState, "zero");
     assert.equal(kvLive.recentTurns[3].bustReadState, "partial");
-    assert.equal(kvLive.recentTurns[4].bustReadState, "unreported");
+    assert.equal(kvLive.recentTurns[4].cacheReadReported, false);
+    assert.equal(kvLive.recentTurns[4].isBust, false);
+    assert.equal(kvLive.recentTurns[4].hitRate, null);
 
     // 2. Missing transcript POST /api/cache-diag fallback includes default driftBreakdown
     const kvMissing = await postJson({ scope: "conversation", conversationId: "missing-v173-conv" });
@@ -812,8 +836,12 @@ test("v1.7.3-7: Sidecar /api/cache-diag (normal, missing, legacy), EN/ZH UI rend
     // 3. Markdown report aligns with summary & tooltip vocabulary (both normal and legacy)
     const mdLive = formatCacheDiagMarkdown(kvLive);
     assert.ok(
-      mdLive.includes("| Bust cause: Unattributed | 3 (zero-read: 1, partial hit: 1, unreported: 1) |"),
+      mdLive.includes("| Bust cause: Unattributed | 2 (zero-read: 1, partial hit: 1, unreported: 0) |"),
       `Expected Unattributed breakdown row in Markdown, got:\n${mdLive}`
+    );
+    assert.ok(
+      mdLive.includes("| Unreported cache-read turns (excluded from hit rate) | 1 (290,000 tokens) |"),
+      `Expected separate unreported cache-read row in Markdown, got:\n${mdLive}`
     );
     assert.ok(
       mdLive.includes("| Prior-context read match (observation) | 1 (step 78: subsequent cache read near step 75 (recovered at step 80)) |"),
@@ -822,11 +850,16 @@ test("v1.7.3-7: Sidecar /api/cache-diag (normal, missing, legacy), EN/ZH UI rend
     const legacyDiag = {
       ...kvLive,
       driftBreakdown: undefined,
+      unreportedCacheTurns: undefined,
+      unreportedCacheInputTokensTotal: undefined,
       recentBusts: kvLive.recentBusts.map(({ bustReadState: _r, priorContextMatch: _p, ...rest }) => rest),
-      recentTurns: kvLive.recentTurns.map(({ bustReadState: _r, priorContextMatch: _p, ...rest }) => rest)
+      recentTurns: kvLive.recentTurns.map(({ bustReadState: _r, priorContextMatch: _p, cacheReadReported: _c, ...rest }) => ({
+        ...rest,
+        hitRate: rest.hitRate ?? 0
+      }))
     };
     const mdLegacy = formatCacheDiagMarkdown(legacyDiag);
-    assert.ok(mdLegacy.includes("| Bust cause: Unattributed | 3 |"), `Legacy Markdown must show plain count:\n${mdLegacy}`);
+    assert.ok(mdLegacy.includes("| Bust cause: Unattributed | 2 |"), `Legacy Markdown must show plain count:\n${mdLegacy}`);
     assert.equal(mdLegacy.includes("zero-read:"), false);
     assert.equal(mdLegacy.includes("Prior-context read match"), false);
 
@@ -889,22 +922,25 @@ test("v1.7.3-7: Sidecar /api/cache-diag (normal, missing, legacy), EN/ZH UI rend
     const causesEn = mockElements.get("kv-bust-causes").innerHTML;
     const barsEn = mockElements.get("kv-turns-bars").innerHTML;
     assert.ok(causesEn.includes("Unattributed"), `EN summary must show Unattributed: ${causesEn}`);
-    assert.ok(causesEn.includes("Zero-read 1 / Partial hit 1 / Unreported 1"), `EN summary must list breakdown: ${causesEn}`);
+    assert.ok(causesEn.includes("Zero-read 1 / Partial hit 1 / Unreported 0"), `EN summary must list breakdown: ${causesEn}`);
+    assert.ok(causesEn.includes("Unreported <strong>1</strong>"), `EN summary must show separate Unreported chip: ${causesEn}`);
     assert.ok(causesEn.includes("Prior-ctx read"), `EN summary must show prior-context chip: ${causesEn}`);
     assert.ok(barsEn.includes("BUST: Unattributed (Zero-read; subsequent cache read near T1)"), `EN turn tip: ${barsEn}`);
     assert.ok(barsEn.includes("BUST: Unattributed (Partial hit)"), `EN partial tip: ${barsEn}`);
-    assert.ok(barsEn.includes("BUST: Unattributed (Unreported)"), `EN unreported tip: ${barsEn}`);
+    assert.ok(barsEn.includes("cache read unreported (excluded from hit rate)"), `EN unreported tip: ${barsEn}`);
+    assert.ok(barsEn.includes("is-unreported"), `EN unreported bar must use muted class: ${barsEn}`);
 
     // 4b. Live payload in Chinese
     sandbox.setLanguage("zh");
     const causesZh = mockElements.get("kv-bust-causes").innerHTML;
     const barsZh = mockElements.get("kv-turns-bars").innerHTML;
     assert.ok(causesZh.includes("原因未定"), `ZH summary must show 原因未定: ${causesZh}`);
-    assert.ok(causesZh.includes("全零 1 / 部分命中 1 / 未上报 1"), `ZH summary must list breakdown: ${causesZh}`);
+    assert.ok(causesZh.includes("全零 1 / 部分命中 1 / 未上报 0"), `ZH summary must list breakdown: ${causesZh}`);
+    assert.ok(causesZh.includes("未上报 <strong>1</strong>"), `ZH summary must show separate 未上报 chip: ${causesZh}`);
     assert.equal(causesZh.includes("前缀漂移"), false, "ZH UI must not regress to 前缀漂移");
     assert.ok(barsZh.includes("失效：原因未定（全零；后续缓存读取量接近 T1）"), `ZH turn tip: ${barsZh}`);
     assert.ok(barsZh.includes("失效：原因未定（部分命中）"), `ZH partial tip: ${barsZh}`);
-    assert.ok(barsZh.includes("失效：原因未定（未上报）"), `ZH unreported tip: ${barsZh}`);
+    assert.ok(barsZh.includes("缓存读数未上报（不计入命中率）"), `ZH unreported tip: ${barsZh}`);
 
     // 4c. Scrolled-off reference turn uses explicit 'step N' label (never an unlabeled step index)
     const scrolledPayload = {
@@ -929,7 +965,7 @@ test("v1.7.3-7: Sidecar /api/cache-diag (normal, missing, legacy), EN/ZH UI rend
     sandbox.renderKvCacheCard(legacyDiag);
     const legacyCausesEn = mockElements.get("kv-bust-causes").innerHTML;
     const legacyBarsEn = mockElements.get("kv-turns-bars").innerHTML;
-    assert.ok(legacyCausesEn.includes("<span>Unattributed <strong>3</strong></span>"), `EN legacy summary: ${legacyCausesEn}`);
+    assert.ok(legacyCausesEn.includes("<span>Unattributed <strong>2</strong></span>"), `EN legacy summary: ${legacyCausesEn}`);
     assert.equal(legacyCausesEn.includes("Zero-read"), false);
     assert.equal(legacyCausesEn.includes("NaN"), false);
     assert.equal(legacyCausesEn.includes("undefined"), false);
@@ -938,7 +974,7 @@ test("v1.7.3-7: Sidecar /api/cache-diag (normal, missing, legacy), EN/ZH UI rend
     sandbox.setLanguage("zh");
     const legacyCausesZh = mockElements.get("kv-bust-causes").innerHTML;
     const legacyBarsZh = mockElements.get("kv-turns-bars").innerHTML;
-    assert.ok(legacyCausesZh.includes("<span>原因未定 <strong>3</strong></span>"), `ZH legacy summary: ${legacyCausesZh}`);
+    assert.ok(legacyCausesZh.includes("<span>原因未定 <strong>2</strong></span>"), `ZH legacy summary: ${legacyCausesZh}`);
     assert.equal(legacyCausesZh.includes("全零"), false);
     assert.equal(legacyCausesZh.includes("部分命中"), false);
     assert.equal(legacyCausesZh.includes("未上报"), false);

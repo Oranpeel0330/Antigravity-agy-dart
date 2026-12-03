@@ -592,6 +592,173 @@ export function parseTimeMs(iso) {
   return Number.isFinite(ms) ? ms : null;
 }
 
+const PRIMARY_AGENT_NAMES_LOCAL = new Set(["", "primary", "main", "antigravity", "default"]);
+
+export function parseExplicitStepIndex(step) {
+  if (!step || typeof step !== "object") return null;
+  const raw = step.step_index ?? step.stepIndex ?? step.step_idx ?? step.stepIdx;
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
+  }
+  return null;
+}
+
+function getStepDedupAgentScope(step) {
+  if (!step || typeof step !== "object") return "main";
+  const subId =
+    typeof step.subagent_id === "string" && step.subagent_id.trim()
+      ? step.subagent_id.trim().toLowerCase()
+      : typeof step.subagentId === "string" && step.subagentId.trim()
+        ? step.subagentId.trim().toLowerCase()
+        : "";
+  if (subId) return `sub:id:${subId}`;
+  const agentName = typeof step.agent_name === "string" ? step.agent_name.trim().toLowerCase() : "";
+  if (agentName && !PRIMARY_AGENT_NAMES_LOCAL.has(agentName)) {
+    return `sub:name:${agentName}`;
+  }
+  const agent = typeof step.agent === "string" ? step.agent.trim().toLowerCase() : "";
+  if (agent && !PRIMARY_AGENT_NAMES_LOCAL.has(agent)) {
+    return `sub:agent:${agent}`;
+  }
+  const source = typeof step.source === "string" ? step.source.trim().toUpperCase() : "";
+  const role = typeof step.role === "string" ? step.role.trim().toLowerCase() : "";
+  if (
+    step.subagent === true ||
+    step.is_subagent === true ||
+    step.isSubagent === true ||
+    source === "SUBAGENT" ||
+    source === "SUB_AGENT" ||
+    role === "subagent" ||
+    role === "sub_agent"
+  ) {
+    // Anonymous subagent without a distinguishing ID/name: do not deduplicate across runs.
+    return null;
+  }
+  return "main";
+}
+
+const PLANNER_USAGE_KEYS = Object.freeze([
+  "input_tokens",
+  "prompt_tokens",
+  "promptTokenCount",
+  "cache_read_tokens",
+  "cache_read_input_tokens",
+  "cache_creation_tokens",
+  "cache_creation_input_tokens",
+  "cache_creation_1h_tokens",
+  "output_tokens",
+  "thinking_tokens",
+  "reasoning_tokens",
+  "usage",
+  "usageMetadata",
+  "usage_metadata"
+]);
+
+/**
+ * Deduplicate transcript steps that share an explicit non-negative `step_index` within the same
+ * agent scope and step type (e.g. hosts that append a streaming draft line and later append the
+ * finalized record for the same step). Replaces in place so chronological step order relative to
+ * adjacent tool results is preserved.
+ */
+export function deduplicateTranscriptSteps(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) {
+    return { steps: [], duplicateStepCount: 0 };
+  }
+  const out = [];
+  const seenPos = new Map();
+  let duplicateStepCount = 0;
+  for (const step of steps) {
+    if (!step || typeof step !== "object") continue;
+    const explicitIdx = parseExplicitStepIndex(step);
+    const typeKey = typeof step.type === "string" ? step.type.trim().toUpperCase() : "";
+    if (explicitIdx === null || !typeKey) {
+      out.push(step);
+      continue;
+    }
+    const agentScope = getStepDedupAgentScope(step);
+    if (agentScope === null) {
+      out.push(step);
+      continue;
+    }
+    let key;
+    if (typeKey === "GENERIC" || typeKey === "TOOL_RESULT") {
+      const callId = step.tool_call_id ?? step.call_id ?? step.toolCallId ?? "";
+      const normCallId = typeof callId === "string" || typeof callId === "number" ? String(callId).trim() : "";
+      if (!normCallId) {
+        out.push(step);
+        continue;
+      }
+      key = `${agentScope}|${typeKey}|${explicitIdx}|${normCallId}`;
+    } else {
+      key = `${agentScope}|${typeKey}|${explicitIdx}`;
+    }
+    if (!seenPos.has(key)) {
+      seenPos.set(key, out.length);
+      out.push(step);
+      continue;
+    }
+    duplicateStepCount += 1;
+    const prevPos = seenPos.get(key);
+    const prevStep = out[prevPos];
+    let merged = step;
+    if (typeKey === "PLANNER_RESPONSE") {
+      const prevUsage = extractStepTokenUsage(prevStep);
+      const nextUsage = extractStepTokenUsage(step);
+      const preservePrevUsage =
+        (prevUsage.contextTokens > 0 && nextUsage.contextTokens === 0) ||
+        (prevUsage.contextTokens === 0 &&
+          nextUsage.contextTokens === 0 &&
+          prevUsage.outputTokens > 0 &&
+          nextUsage.outputTokens === 0);
+      const needsCreatedAt = !step.created_at && Boolean(prevStep.created_at);
+      const needsModel = !step.model && Boolean(prevStep.model);
+      const needsToolCalls =
+        (!Array.isArray(step.tool_calls) || step.tool_calls.length === 0) &&
+        Array.isArray(prevStep.tool_calls) &&
+        prevStep.tool_calls.length > 0;
+      if (preservePrevUsage) {
+        merged = {
+          ...prevStep,
+          ...step,
+          ...(needsCreatedAt ? { created_at: prevStep.created_at } : {}),
+          ...(needsModel ? { model: prevStep.model } : {}),
+          ...(needsToolCalls ? { tool_calls: prevStep.tool_calls } : {})
+        };
+        // Strip all usage keys from `step` first so zeroed duplicates (e.g. `cache_read_tokens: 0`)
+        // cannot convert a previously unreported turn into a reported 0% cache bust.
+        for (const k of PLANNER_USAGE_KEYS) {
+          delete merged[k];
+          if (prevStep[k] !== undefined) {
+            merged[k] = prevStep[k];
+          }
+        }
+        // Keep positive output/thinking counts from an output-only finalizer chunk.
+        if (nextUsage.outputTokens > 0) {
+          merged.output_tokens = nextUsage.outputTokens;
+        }
+        if (nextUsage.thinkingTokens > 0) {
+          merged.thinking_tokens = nextUsage.thinkingTokens;
+        }
+      } else if (needsCreatedAt || needsModel || needsToolCalls) {
+        merged = {
+          ...step,
+          ...(needsCreatedAt ? { created_at: prevStep.created_at } : {}),
+          ...(needsModel ? { model: prevStep.model } : {}),
+          ...(needsToolCalls ? { tool_calls: prevStep.tool_calls } : {})
+        };
+      }
+    }
+    out[prevPos] = merged;
+  }
+  return { steps: out, duplicateStepCount };
+}
+
 /** Parse JSONL transcript content into step objects (skips malformed lines) */
 export function parseTranscriptLines(content) {
   if (!content || typeof content !== "string") return [];

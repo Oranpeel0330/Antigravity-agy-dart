@@ -1826,6 +1826,7 @@
     .turn-bar.is-mid { background: var(--turn-bar-mid); }
     .turn-bar.is-low { background: var(--warn); }
     .turn-bar.is-bust { background: var(--danger); }
+    .turn-bar.is-unreported { background: var(--text-muted); opacity: 0.45; }
 
     .delta-list {
       display: flex;

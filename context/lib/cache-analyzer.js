@@ -10,15 +10,18 @@ import {
   getAntigravityBrainRoots,
   isSafeConversationId,
   resolveConversationBrainDir,
-  resolveConversationOwnedFile
+  resolveConversationOwnedFile,
+  resolveSiblingCompactTranscript
 } from "./cache/transcript-locator.js";
 import {
+  deduplicateTranscriptSteps,
   estimateCalibratedTtl,
   extractStepMaxOutputTokens,
   extractStepMaxTokenLimit,
   extractStepTokenUsage,
   firstNonNeg,
   firstPosOrNonNeg,
+  parseExplicitStepIndex,
   parsePositiveTokenLimit,
   parseTimeMs,
   parseTranscriptLines,
@@ -71,10 +74,13 @@ export {
   isSafeConversationId,
   resolveConversationBrainDir,
   resolveConversationOwnedFile,
+  resolveSiblingCompactTranscript,
+  deduplicateTranscriptSteps,
   estimateCalibratedTtl,
   extractStepMaxOutputTokens,
   extractStepMaxTokenLimit,
   extractStepTokenUsage,
+  parseExplicitStepIndex,
   parseTranscriptLines,
   TTL_CALIBRATION_MAX_AGE_MS
 };
@@ -170,6 +176,336 @@ export function readTranscriptTail(filePath, maxBytes = 131072, options = {}) {
     }
   } catch {
     return [];
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function sliceUtf16HeadTail(str, maxChars = 4096) {
+  if (typeof str !== "string" || str.length <= maxChars) return str;
+  const half = Math.max(256, Math.floor(maxChars / 2));
+  let headEnd = half;
+  if (headEnd > 0 && headEnd < str.length) {
+    const code = str.charCodeAt(headEnd - 1);
+    if (code >= 0xd800 && code <= 0xdbff) headEnd -= 1;
+  }
+  let tailStart = str.length - half;
+  if (tailStart > 0 && tailStart < str.length) {
+    const code = str.charCodeAt(tailStart);
+    if (code >= 0xdc00 && code <= 0xdfff) tailStart += 1;
+  }
+  return `${str.slice(0, headEnd)}\n...[truncated]...\n${str.slice(tailStart)}`;
+}
+
+function compactFieldPayloadForCache(val, maxFieldChars) {
+  if (typeof val === "string") {
+    if (val.length <= maxFieldChars) return { changed: false, value: val };
+    return { changed: true, value: sliceUtf16HeadTail(val, maxFieldChars) };
+  }
+  if (Array.isArray(val)) {
+    let anyChanged = false;
+    const compacted = val.map((item) => {
+      if (typeof item === "string" && item.length > maxFieldChars) {
+        anyChanged = true;
+        return sliceUtf16HeadTail(item, maxFieldChars);
+      }
+      if (item && typeof item === "object") {
+        if (typeof item.text === "string" && item.text.length > maxFieldChars) {
+          anyChanged = true;
+          return { ...item, text: sliceUtf16HeadTail(item.text, maxFieldChars) };
+        }
+        if (typeof item.data === "string" && item.data.length > 1024) {
+          anyChanged = true;
+          const { data, ...rest } = item;
+          return {
+            ...rest,
+            bytes: rest.bytes ?? rest.size ?? rest.byteSize ?? rest.byte_size ?? Buffer.byteLength(data, "utf8")
+          };
+        }
+      }
+      return item;
+    });
+    return anyChanged ? { changed: true, value: compacted } : { changed: false, value: val };
+  }
+  if (val && typeof val === "object") {
+    if (typeof val.text === "string" && val.text.length > maxFieldChars) {
+      return { changed: true, value: { ...val, text: sliceUtf16HeadTail(val.text, maxFieldChars) } };
+    }
+    try {
+      const serialized = JSON.stringify(val);
+      if (serialized.length > maxFieldChars) {
+        return { changed: true, value: sliceUtf16HeadTail(serialized, maxFieldChars) };
+      }
+    } catch {}
+  }
+  return { changed: false, value: val };
+}
+
+function compactOversizedStepForCache(step, maxFieldChars = 4096) {
+  if (!step || typeof step !== "object") return step;
+  const typeUpper = String(step.type || "").trim().toUpperCase();
+  let cloned = null;
+  const ensureClone = () => {
+    if (!cloned) cloned = { ...step };
+    return cloned;
+  };
+  if (typeUpper === "GENERIC" || typeUpper === "TOOL_RESULT") {
+    let anyPayloadCompacted = false;
+    let origMeasure = null;
+    let origContentBytes = null;
+    for (const k of ["content", "output", "result"]) {
+      if (step[k] === undefined || step[k] === null) continue;
+      const res = compactFieldPayloadForCache(step[k], maxFieldChars);
+      if (res.changed) {
+        if (!origMeasure) {
+          origMeasure = estimateTextTokens(extractStepText(step.content ?? step.output ?? step.result));
+          origContentBytes =
+            typeof step.content === "string"
+              ? Buffer.byteLength(step.content, "utf8")
+              : origMeasure.bytes;
+        }
+        ensureClone()[k] = res.value;
+        anyPayloadCompacted = true;
+      }
+    }
+    if (anyPayloadCompacted && origMeasure) {
+      const dst = ensureClone();
+      dst._origPayloadBytes = origMeasure.bytes;
+      dst._origPayloadEstTokens = origMeasure.estTokens;
+      dst._origContentBytes = origContentBytes;
+    }
+  }
+  if (Array.isArray(step.media) && step.media.length > 0) {
+    let anyHeavyMedia = false;
+    const compactMedia = step.media.map((item) => {
+      if (item && typeof item === "object" && typeof item.data === "string" && item.data.length > 1024) {
+        anyHeavyMedia = true;
+        const { data, ...rest } = item;
+        return {
+          ...rest,
+          bytes: rest.bytes ?? rest.size ?? rest.byteSize ?? rest.byte_size ?? Buffer.byteLength(data, "utf8")
+        };
+      }
+      return item;
+    });
+    if (anyHeavyMedia) {
+      ensureClone().media = compactMedia;
+    }
+  }
+  return cloned || step;
+}
+
+function buildOversizedToolResultStub(headBuf, totalLineBytes) {
+  if (!headBuf || headBuf.length === 0 || totalLineBytes <= 0) return null;
+  const headStr = headBuf.toString("utf8");
+  const typeMatch = headStr.match(/"type"\s*:\s*"(GENERIC|TOOL_RESULT)"/i);
+  if (!typeMatch) return null;
+  const stub = {
+    type: typeMatch[1].toUpperCase(),
+    content: "",
+    _origPayloadBytes: totalLineBytes,
+    _origPayloadEstTokens: Math.max(1, Math.ceil(totalLineBytes / 4)),
+    _origContentBytes: totalLineBytes,
+    _oversizedStub: true
+  };
+  const idxMatch = headStr.match(/"(?:step_index|stepIndex|step_idx|stepIdx)"\s*:\s*(\d+)/);
+  if (idxMatch) {
+    const idxNum = Number(idxMatch[1]);
+    if (Number.isSafeInteger(idxNum) && idxNum >= 0) stub.step_index = idxNum;
+  }
+  const callIdMatch = headStr.match(/"(?:tool_call_id|call_id|toolCallId)"\s*:\s*"([^"\\]{1,128})"/);
+  if (callIdMatch) stub.tool_call_id = callIdMatch[1];
+  const toolNameMatch = headStr.match(/"(?:tool_name|toolName|tool|name)"\s*:\s*"([^"\\]{1,128})"/);
+  if (toolNameMatch) stub.tool_name = toolNameMatch[1];
+  const createdMatch = headStr.match(/"created_at"\s*:\s*"([^"\\]{1,64})"/);
+  if (createdMatch) stub.created_at = createdMatch[1];
+  const subIdMatch = headStr.match(/"(?:subagent_id|subagentId)"\s*:\s*"([^"\\]{1,128})"/);
+  if (subIdMatch) stub.subagent_id = subIdMatch[1];
+  const agentNameMatch = headStr.match(/"agent_name"\s*:\s*"([^"\\]{1,128})"/);
+  if (agentNameMatch) stub.agent_name = agentNameMatch[1];
+  return stub;
+}
+
+/**
+ * Bounded-memory chunked full-file JSONL reader for large (>2 MiB) transcripts when no
+ * sibling compact `transcript.jsonl` is available. Scans raw 64 KiB Buffers along newline
+ * boundaries (preserving multi-byte UTF-8), retains full fidelity on all PLANNER_RESPONSE /
+ * control steps, and compacts oversized GENERIC/TOOL_RESULT bodies & media base64 payloads.
+ */
+export function readTranscriptFullLight(
+  filePath,
+  {
+    maxFileBytes = 32 * 1024 * 1024,
+    maxToolResultLineBytes = 32768,
+    maxSingleLineBytes = 2 * 1024 * 1024,
+    maxCompactedFieldChars = 4096
+  } = {}
+) {
+  const empty = {
+    ok: false,
+    reason: "invalid_path",
+    steps: [],
+    fileSize: 0,
+    linesRead: 0,
+    compactedLines: 0,
+    skippedOversizedLines: 0
+  };
+  if (!filePath || typeof filePath !== "string") return empty;
+  const fileCap =
+    Number.isFinite(Number(maxFileBytes)) && Number(maxFileBytes) >= 4096
+      ? Math.floor(Number(maxFileBytes))
+      : 32 * 1024 * 1024;
+  const toolLineCap =
+    Number.isFinite(Number(maxToolResultLineBytes)) && Number(maxToolResultLineBytes) >= 1024
+      ? Math.floor(Number(maxToolResultLineBytes))
+      : 32768;
+  const singleLineCap =
+    Number.isFinite(Number(maxSingleLineBytes)) && Number(maxSingleLineBytes) >= 8192
+      ? Math.floor(Number(maxSingleLineBytes))
+      : 2 * 1024 * 1024;
+  const fieldCharsCap =
+    Number.isFinite(Number(maxCompactedFieldChars)) && Number(maxCompactedFieldChars) >= 512
+      ? Math.floor(Number(maxCompactedFieldChars))
+      : 4096;
+
+  let fd = null;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return { ...empty, reason: "not_a_file" };
+    if (stat.size === 0) {
+      return {
+        ok: true,
+        reason: null,
+        steps: [],
+        fileSize: 0,
+        linesRead: 0,
+        compactedLines: 0,
+        skippedOversizedLines: 0
+      };
+    }
+    if (stat.size > fileCap) {
+      return { ...empty, reason: "exceeds_cap", fileSize: stat.size };
+    }
+
+    fd = fs.openSync(filePath, "r");
+    const CHUNK_SIZE = 65536;
+    const OVERSIZED_HEAD_SAMPLE_BYTES = 4096;
+    const chunkBuf = Buffer.allocUnsafe(CHUNK_SIZE);
+    const steps = [];
+    let linesRead = 0;
+    let compactedLines = 0;
+    let skippedOversizedLines = 0;
+    let lineParts = [];
+    let lineBytes = 0;
+    let lineOversized = false;
+    let oversizedHeadBuf = null;
+    let oversizedTotalBytes = 0;
+
+    const flushLine = () => {
+      if (lineOversized) {
+        linesRead += 1;
+        skippedOversizedLines += 1;
+        const stub = buildOversizedToolResultStub(oversizedHeadBuf, oversizedTotalBytes);
+        if (stub) {
+          compactedLines += 1;
+          steps.push(stub);
+        }
+        lineParts = [];
+        lineBytes = 0;
+        lineOversized = false;
+        oversizedHeadBuf = null;
+        oversizedTotalBytes = 0;
+        return;
+      }
+      if (lineBytes === 0) {
+        lineParts = [];
+        return;
+      }
+      linesRead += 1;
+      const rawBuf = lineParts.length === 1 ? lineParts[0] : Buffer.concat(lineParts, lineBytes);
+      lineParts = [];
+      lineBytes = 0;
+      let end = rawBuf.length;
+      if (end > 0 && rawBuf[end - 1] === 0x0d) end -= 1;
+      if (end === 0) return;
+      const lineStr = rawBuf.subarray(0, end).toString("utf8").trim();
+      if (!lineStr) return;
+      try {
+        const parsed = JSON.parse(lineStr);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+        if (end > toolLineCap) {
+          const compacted = compactOversizedStepForCache(parsed, fieldCharsCap);
+          if (compacted !== parsed) compactedLines += 1;
+          steps.push(compacted);
+        } else {
+          steps.push(parsed);
+        }
+      } catch {
+        // Ignore partial or malformed lines
+      }
+    };
+
+    let bytesOffset = 0;
+    while (bytesOffset < stat.size) {
+      const n = fs.readSync(fd, chunkBuf, 0, Math.min(CHUNK_SIZE, stat.size - bytesOffset), bytesOffset);
+      if (n <= 0) break;
+      bytesOffset += n;
+      let start = 0;
+      while (start < n) {
+        const nl = chunkBuf.indexOf(0x0a, start);
+        const segEnd = nl >= 0 && nl < n ? nl : n;
+        const segLen = segEnd - start;
+        if (segLen > 0) {
+          if (lineOversized) {
+            oversizedTotalBytes += segLen;
+          } else if (lineBytes + segLen > singleLineCap) {
+            const headParts = [];
+            let headRemain = OVERSIZED_HEAD_SAMPLE_BYTES;
+            for (const p of lineParts) {
+              if (headRemain <= 0) break;
+              const take = Math.min(p.length, headRemain);
+              headParts.push(p.subarray(0, take));
+              headRemain -= take;
+            }
+            if (headRemain > 0) {
+              const take = Math.min(segLen, headRemain);
+              headParts.push(Buffer.from(chunkBuf.subarray(start, start + take)));
+            }
+            oversizedHeadBuf = headParts.length === 1 ? headParts[0] : Buffer.concat(headParts);
+            oversizedTotalBytes = lineBytes + segLen;
+            lineOversized = true;
+            lineParts = [];
+            lineBytes = 0;
+          } else {
+            lineParts.push(Buffer.from(chunkBuf.subarray(start, segEnd)));
+            lineBytes += segLen;
+          }
+        }
+        if (nl >= 0 && nl < n) {
+          flushLine();
+          start = nl + 1;
+        } else {
+          break;
+        }
+      }
+    }
+    flushLine();
+
+    return {
+      ok: true,
+      reason: null,
+      steps,
+      fileSize: stat.size,
+      linesRead,
+      compactedLines,
+      skippedOversizedLines
+    };
+  } catch {
+    return { ...empty, reason: "read_error" };
   } finally {
     if (fd !== null) {
       try {
@@ -3166,14 +3502,6 @@ export function isSlashCompactText(text) {
   return typeof text === "string" && SLASH_COMPACT_RE.test(text);
 }
 
-function parseExplicitStepIndex(step) {
-  if (!step || typeof step !== "object") return null;
-  const raw = step.step_index ?? step.stepIndex ?? step.step_idx ?? step.stepIdx;
-  if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean") return null;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
-}
-
 function detectExplicitCompactionStep(step) {
   if (!step || typeof step !== "object") return false;
   const typeStr = String(step.type || "");
@@ -3257,14 +3585,15 @@ function buildCompactionEvent({
  */
 export function extractLatestCompactionEvent(steps) {
   if (!Array.isArray(steps) || steps.length === 0) return null;
+  const { steps: normalizedSteps } = deduplicateTranscriptSteps(steps);
   let latest = null;
   let prevPrimaryCtx = 0;
   let prevSubCtx = 0;
   let seenPrimaryTurn = false;
   let prevModel = "";
 
-  for (let i = 0; i < steps.length; i++) {
-    const step = steps[i];
+  for (let i = 0; i < normalizedSteps.length; i++) {
+    const step = normalizedSteps[i];
     if (!step || typeof step !== "object") continue;
 
     const stepIsSubagent = isSubagentStep(step);
@@ -3311,7 +3640,9 @@ export function extractLatestCompactionEvent(steps) {
           if (shrink.shrunk) {
             const isModelSwitch = Boolean(prevModel && model && model !== prevModel);
             const retainedRatio = refPrevCtx > 0 ? usage.cacheReadTokens / refPrevCtx : 1;
-            const isBust = retainedRatio < BUST_DROP_RATIO || (refPrevCtx >= 10000 && usage.cacheReadTokens === 0);
+            const isBust =
+              Boolean(usage.cacheReadReported) &&
+              (retainedRatio < BUST_DROP_RATIO || (refPrevCtx >= 10000 && usage.cacheReadTokens === 0));
             const kind = shrink.severe && isBust && !isModelSwitch ? "compaction_bust" : "context_shrink";
             latest = buildCompactionEvent({
               kind,
@@ -3417,6 +3748,10 @@ export function analyzeTranscriptCache(steps, options = {}) {
   const deltaAttributions = [];
 
   let turnsWithUsage = 0;
+  let reportedCacheTurns = 0;
+  let unreportedCacheTurns = 0;
+  let unreportedCacheInputTokensTotal = 0;
+  let unreportedCacheCreationTokensTotal = 0;
   let warmTurns = 0;
   let cachedTokensTotal = 0;
   let uncachedInputTokensTotal = 0;
@@ -3998,8 +4333,10 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let pendingCallCursor = 0;
   const pendingCallsById = new Map();
 
-  for (let i = 0; i < (steps?.length || 0); i++) {
-    const step = steps[i];
+  const { steps: normalizedSteps, duplicateStepCount } = deduplicateTranscriptSteps(steps);
+
+  for (let i = 0; i < normalizedSteps.length; i++) {
+    const step = normalizedSteps[i];
     if (!step || typeof step !== "object") continue;
 
     const stepIsSubagent = isSubagentStep(step);
@@ -4176,7 +4513,13 @@ export function analyzeTranscriptCache(steps, options = {}) {
       const isFromDelegation =
         Boolean(matchedCallMeta?.isDelegation) || isSubagentDelegationToolName(explicitToolName);
 
-      const resMeasure = estimateTextTokens(extractStepText(step.content ?? step.output ?? step.result));
+      const resMeasure =
+        Number.isFinite(step._origPayloadBytes) &&
+        step._origPayloadBytes >= 0 &&
+        Number.isFinite(step._origPayloadEstTokens) &&
+        step._origPayloadEstTokens >= 0
+          ? { bytes: step._origPayloadBytes, estTokens: step._origPayloadEstTokens }
+          : estimateTextTokens(extractStepText(step.content ?? step.output ?? step.result));
       if (isFileReadToolName(effectiveToolName)) {
         compRaw.fileReads.bytes += resMeasure.bytes;
         compRaw.fileReads.estTokens += resMeasure.estTokens;
@@ -4268,8 +4611,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
     // Collect immediately following tool result steps (GENERIC / TOOL_RESULT) before next PLANNER_RESPONSE / USER_INPUT
     const followingResults = [];
-    for (let j = i + 1; j < steps.length; j++) {
-      const nxt = steps[j];
+    for (let j = i + 1; j < normalizedSteps.length; j++) {
+      const nxt = normalizedSteps[j];
       if (!nxt || typeof nxt !== "object") continue;
       if (nxt.type === "PLANNER_RESPONSE" || nxt.type === "USER_INPUT") break;
       if (nxt.type === "GENERIC" || nxt.type === "TOOL_RESULT") {
@@ -4503,9 +4846,13 @@ export function analyzeTranscriptCache(steps, options = {}) {
               ? runChecksEval.outcome === "fail"
               : isStepFailureResult(matchedResult, desc.bareTool);
         const resultBytes =
-          matchedResult && typeof matchedResult.content === "string"
-            ? Buffer.byteLength(matchedResult.content, "utf8")
-            : 0;
+          matchedResult &&
+          Number.isFinite(matchedResult._origContentBytes) &&
+          matchedResult._origContentBytes >= 0
+            ? matchedResult._origContentBytes
+            : matchedResult && typeof matchedResult.content === "string"
+              ? Buffer.byteLength(matchedResult.content, "utf8")
+              : 0;
 
         if (desc.bareTool !== "finish") {
           currTurnTools.push({
@@ -4948,10 +5295,19 @@ export function analyzeTranscriptCache(steps, options = {}) {
         multimodalHighCtxTurns += 1;
       }
 
-      const turnHitRate = Number((safeCache / ctxTok).toFixed(4));
-      if (ctxTok >= activeMinCacheable) {
-        hitRateSum += safeCache / ctxTok;
-        hitRateCount += 1;
+      const isCacheReported = Boolean(turnUsage.cacheReadReported);
+      let turnHitRate = null;
+      if (isCacheReported) {
+        reportedCacheTurns += 1;
+        turnHitRate = Number((safeCache / ctxTok).toFixed(4));
+        if (ctxTok >= activeMinCacheable) {
+          hitRateSum += safeCache / ctxTok;
+          hitRateCount += 1;
+        }
+      } else {
+        unreportedCacheTurns += 1;
+        unreportedCacheInputTokensTotal += ctxTok;
+        unreportedCacheCreationTokensTotal += safeCacheCreate;
       }
 
       const deltaTokens = hasSeenPlanner ? ctxTok - prevCtxTokens : 0;
@@ -5008,8 +5364,10 @@ export function analyzeTranscriptCache(steps, options = {}) {
       let turnWastedTokens = 0;
       let turnWastedRewritten = 0;
 
-      // Check for cache bust relative to previous warm turn's prefix size
-      if (hasSeenPlanner && prevCtxTokens >= activeMinCacheable) {
+      // Check for cache bust relative to previous warm turn's prefix size.
+      // Turns whose upstream omitted cache-read telemetry (`cacheReadReported === false`)
+      // are surfaced separately rather than being misclassified as 0% cache busts.
+      if (hasSeenPlanner && prevCtxTokens >= activeMinCacheable && isCacheReported) {
         warmTurns += 1;
         const retainedRatio = prevCtxTokens > 0 ? safeCache / prevCtxTokens : 1;
         const gapSec =
@@ -5119,10 +5477,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
           turnBustCause = cause;
           if (cause === "prefix_drift") {
-            if (!turnUsage.cacheReadReported) {
-              turnBustReadState = "unreported";
-              driftBreakdown.unreportedRead += 1;
-            } else if (safeCache === 0) {
+            if (safeCache === 0) {
               turnBustReadState = "zero";
               driftBreakdown.zeroRead += 1;
             } else {
@@ -5188,6 +5543,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
       turnBillingItems.push({
         profile: activeTurnProfile,
+        cacheReadReported: isCacheReported,
         safeIn,
         safeCache,
         safeCacheCreate,
@@ -5202,6 +5558,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         at: step.created_at || null,
         ctxTokens: ctxTok,
         cacheReadTokens: safeCache,
+        cacheReadReported: isCacheReported,
         cacheCreationTokens: safeCacheCreate,
         uncachedTokens: safeIn,
         thinkingTokens: safeThinking,
@@ -5241,7 +5598,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
         seenReadSignatures.clear();
         const isCompactModelSwitch = Boolean(prevCompactModel && model && model !== prevCompactModel);
         const compactRetainedRatio = refPrevCompactCtx > 0 ? safeCache / refPrevCompactCtx : 1;
-        const isCompactBust = compactRetainedRatio < BUST_DROP_RATIO || (refPrevCompactCtx >= 10000 && safeCache === 0);
+        const isCompactBust =
+          isCacheReported && (compactRetainedRatio < BUST_DROP_RATIO || (refPrevCompactCtx >= 10000 && safeCache === 0));
         const compactKind =
           turnShrink.severe && isCompactBust && !isCompactModelSwitch ? "compaction_bust" : "context_shrink";
         latestCompactionEvent = buildCompactionEvent({
@@ -5330,7 +5688,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         Boolean(refModel) && PRIOR_CONTEXT_MATCH_ENABLED_PROFILES.has(resolveModelProfile(refModel).id);
       const refIsValid =
         !ref.isSubagent &&
-        !(ref.isBust && !ref.cacheReadReported) &&
+        Boolean(ref.cacheReadReported) &&
         !(isTailTruncated && refIdx === 0 && ref.cacheReadTokens === 0);
       if (
         isEnabledProfile &&
@@ -5482,7 +5840,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
   };
 
   const totalInputAll = cachedTokensTotal + uncachedInputTokensTotal + cacheCreationTokensTotal;
-  const weightedHitRate = totalInputAll > 0 ? cachedTokensTotal / totalInputAll : 0;
+  const reportedInputTokensTotal = Math.max(0, totalInputAll - unreportedCacheInputTokensTotal);
+  const weightedHitRate = reportedInputTokensTotal > 0 ? cachedTokensTotal / reportedInputTokensTotal : 0;
   const avgTurnHitRate = hitRateCount > 0 ? hitRateSum / hitRateCount : 0;
   const bustCount = Object.values(bustsByCause).reduce((a, b) => a + b, 0);
 
@@ -5515,6 +5874,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
   // Sum USD costs per-turn using each turn's active model profile (prevents 10x-50x skew across model_switch)
   let actualUsdRaw = 0;
   let baselineUncachedUsdRaw = 0;
+  let reportedActualUsdRaw = 0;
+  let reportedBaselineUncachedUsdRaw = 0;
   let wastedUsdRaw = 0;
   for (const item of turnBillingItems) {
     const p = item.profile;
@@ -5551,6 +5912,10 @@ export function analyzeTranscriptCache(steps, options = {}) {
     const tEquiv = item.safeIn + (1 - tDiscount) * item.safeCache + tWriteMult * item.safeCacheCreate;
     actualUsdRaw += tEquiv * tPricePerToken;
     baselineUncachedUsdRaw += tAll * tPricePerToken;
+    if (item.cacheReadReported !== false) {
+      reportedActualUsdRaw += tEquiv * tPricePerToken;
+      reportedBaselineUncachedUsdRaw += tAll * tPricePerToken;
+    }
     if (item.turnWastedTokens > 0) {
       const tUncachedWaste = Math.max(0, item.turnWastedTokens - item.turnWastedRewritten);
       wastedUsdRaw +=
@@ -5559,18 +5924,20 @@ export function analyzeTranscriptCache(steps, options = {}) {
   }
 
   const estimatedCostSavingsPct =
-    baselineUncachedUsdRaw > 0
-      ? Number((((baselineUncachedUsdRaw - actualUsdRaw) / baselineUncachedUsdRaw) * 100).toFixed(1))
-      : estimateCostSavingsPct(
-          cachedTokensTotal,
-          uncachedInputTokensTotal,
-          cacheDiscountRate,
-          cacheCreationTokensTotal,
-          cacheWriteMultiplier
-        );
+    reportedBaselineUncachedUsdRaw > 0
+      ? Number((((reportedBaselineUncachedUsdRaw - reportedActualUsdRaw) / reportedBaselineUncachedUsdRaw) * 100).toFixed(1))
+      : unreportedCacheTurns > 0 && reportedCacheTurns === 0
+        ? 0
+        : estimateCostSavingsPct(
+            cachedTokensTotal,
+            Math.max(0, uncachedInputTokensTotal - unreportedCacheInputTokensTotal),
+            cacheDiscountRate,
+            Math.max(0, cacheCreationTokensTotal - unreportedCacheCreationTokensTotal),
+            cacheWriteMultiplier
+          );
 
   const estimatedInputCostUsd = roundUsd(actualUsdRaw);
-  const estimatedSavedUsd = roundUsd(baselineUncachedUsdRaw - actualUsdRaw);
+  const estimatedSavedUsd = roundUsd(reportedBaselineUncachedUsdRaw - reportedActualUsdRaw);
   const estimatedWastedUsd = roundUsd(wastedUsdRaw);
 
   // Evaluate doom-loop / oscillation watch from trailing tool window
@@ -5675,6 +6042,12 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
   return {
     turnsWithUsage,
+    reportedCacheTurns,
+    unreportedCacheTurns,
+    unreportedCacheInputTokensTotal,
+    unreportedCacheCreationTokensTotal,
+    reportedInputTokensTotal,
+    duplicateStepCount,
     inToolLoop,
     warmTurns,
     cacheableTurns: hitRateCount,
@@ -5766,6 +6139,11 @@ export function analyzeMultipleSessionsCache(sessions, options = {}) {
   let anyShortGapUnknown = false;
   let sessionCount = 0;
   let turnsWithUsage = 0;
+  let reportedCacheTurns = 0;
+  let unreportedCacheTurns = 0;
+  let unreportedCacheInputTokensTotal = 0;
+  let unreportedCacheCreationTokensTotal = 0;
+  let duplicateStepCount = 0;
   let warmTurns = 0;
   let cachedTokensTotal = 0;
   let uncachedInputTokensTotal = 0;
@@ -5827,6 +6205,11 @@ export function analyzeMultipleSessionsCache(sessions, options = {}) {
     if (res.turnsWithUsage === 0) continue;
     sessionCount += 1;
     turnsWithUsage += res.turnsWithUsage;
+    reportedCacheTurns += Number.isFinite(res.reportedCacheTurns) ? res.reportedCacheTurns : res.turnsWithUsage;
+    unreportedCacheTurns += res.unreportedCacheTurns || 0;
+    unreportedCacheInputTokensTotal += res.unreportedCacheInputTokensTotal || 0;
+    unreportedCacheCreationTokensTotal += res.unreportedCacheCreationTokensTotal || 0;
+    duplicateStepCount += res.duplicateStepCount || 0;
     warmTurns += res.warmTurns;
     cachedTokensTotal += res.cachedTokensTotal;
     uncachedInputTokensTotal += res.uncachedInputTokensTotal;
@@ -5847,15 +6230,26 @@ export function analyzeMultipleSessionsCache(sessions, options = {}) {
     }
     const sessTokens =
       res.cachedTokensTotal + res.uncachedInputTokensTotal + (res.cacheCreationTokensTotal || 0);
-    discountWeightedSum += (res.cacheDiscountRate ?? DEFAULT_CACHE_DISCOUNT_RATE) * sessTokens;
-    discountTokenWeight += sessTokens;
-    const sessWriteMult = res.cacheWriteMultiplier ?? DEFAULT_CACHE_WRITE_MULTIPLIER;
-    if ((res.cacheCreationTokensTotal || 0) > 0) {
-      writeMultWeightedByCreateSum += sessWriteMult * res.cacheCreationTokensTotal;
-      writeMultCreateWeight += res.cacheCreationTokensTotal;
+    const sessReportedTokens = Number.isFinite(res.reportedInputTokensTotal)
+      ? res.reportedInputTokensTotal
+      : Math.max(0, sessTokens - (res.unreportedCacheInputTokensTotal || 0));
+    if (sessReportedTokens > 0) {
+      discountWeightedSum += (res.cacheDiscountRate ?? DEFAULT_CACHE_DISCOUNT_RATE) * sessReportedTokens;
+      discountTokenWeight += sessReportedTokens;
     }
-    writeMultWeightedByAllSum += sessWriteMult * sessTokens;
-    writeMultAllWeight += sessTokens;
+    const sessWriteMult = res.cacheWriteMultiplier ?? DEFAULT_CACHE_WRITE_MULTIPLIER;
+    const sessReportedCreate = Math.max(
+      0,
+      (res.cacheCreationTokensTotal || 0) - (res.unreportedCacheCreationTokensTotal || 0)
+    );
+    if (sessReportedCreate > 0) {
+      writeMultWeightedByCreateSum += sessWriteMult * sessReportedCreate;
+      writeMultCreateWeight += sessReportedCreate;
+    }
+    if (sessReportedTokens > 0) {
+      writeMultWeightedByAllSum += sessWriteMult * sessReportedTokens;
+      writeMultAllWeight += sessReportedTokens;
+    }
     if (res.ttlSource === "empirical") anyEmpiricalTtl = true;
     if (res.windowSource === "transcript") anyTranscriptWindow = true;
     if (res.maxWarmHitGapSec !== null && res.maxWarmHitGapSec !== undefined) {
@@ -5935,6 +6329,7 @@ export function analyzeMultipleSessionsCache(sessions, options = {}) {
   };
 
   const totalInputAll = cachedTokensTotal + uncachedInputTokensTotal + cacheCreationTokensTotal;
+  const reportedInputTokensTotal = Math.max(0, totalInputAll - unreportedCacheInputTokensTotal);
   const bustCount = Object.values(bustsByCause).reduce((a, b) => a + b, 0);
   const effectiveDiscountRate =
     discountTokenWeight > 0 ? Number((discountWeightedSum / discountTokenWeight).toFixed(4)) : DEFAULT_CACHE_DISCOUNT_RATE;
@@ -5944,13 +6339,28 @@ export function analyzeMultipleSessionsCache(sessions, options = {}) {
       : writeMultAllWeight > 0
         ? Number((writeMultWeightedByAllSum / writeMultAllWeight).toFixed(4))
         : DEFAULT_CACHE_WRITE_MULTIPLIER;
-  const estimatedCostSavingsPct = estimateCostSavingsPct(
-    cachedTokensTotal,
-    uncachedInputTokensTotal,
-    effectiveDiscountRate,
-    cacheCreationTokensTotal,
-    effectiveWriteMultiplier
+  const reportedCacheCreationTokensTotal = Math.max(
+    0,
+    cacheCreationTokensTotal - unreportedCacheCreationTokensTotal
   );
+  const unreportedUncachedInputTokensTotal = Math.max(
+    0,
+    unreportedCacheInputTokensTotal - unreportedCacheCreationTokensTotal
+  );
+  const reportedUncachedInputTokensTotal = Math.max(
+    0,
+    uncachedInputTokensTotal - unreportedUncachedInputTokensTotal
+  );
+  const estimatedCostSavingsPct =
+    reportedInputTokensTotal > 0
+      ? estimateCostSavingsPct(
+          cachedTokensTotal,
+          reportedUncachedInputTokensTotal,
+          effectiveDiscountRate,
+          reportedCacheCreationTokensTotal,
+          effectiveWriteMultiplier
+        )
+      : 0;
   const hasExplicitWindow =
     (Number.isFinite(options.windowTokens) && options.windowTokens > 0) ||
     parsePositiveTokenLimit(options.maxTokenLimit) !== null;
@@ -5974,13 +6384,18 @@ export function analyzeMultipleSessionsCache(sessions, options = {}) {
   return {
     sessions: sessionCount,
     turnsWithUsage,
+    reportedCacheTurns,
+    unreportedCacheTurns,
+    unreportedCacheInputTokensTotal,
+    reportedInputTokensTotal,
+    duplicateStepCount,
     warmTurns,
     cachedTokensTotal,
     uncachedInputTokensTotal,
     cacheCreationTokensTotal,
     outputTokensTotal,
     thinkingTokensTotal,
-    weightedHitRate: totalInputAll > 0 ? Number((cachedTokensTotal / totalInputAll).toFixed(4)) : 0,
+    weightedHitRate: reportedInputTokensTotal > 0 ? Number((cachedTokensTotal / reportedInputTokensTotal).toFixed(4)) : 0,
     avgTurnHitRate: hitRateTurnWeight > 0 ? Number((hitRateWeightedSum / hitRateTurnWeight).toFixed(4)) : 0,
     cacheDiscountRate: effectiveDiscountRate,
     cacheWriteMultiplier: effectiveWriteMultiplier,
@@ -6015,11 +6430,19 @@ export function renderHitRateAsciiTrend(recentTurns = []) {
     return null;
   }
   const chars = [];
-  let minRate = 1;
+  let minRate = Infinity;
+  let lastReportedRate = null;
   let bustCount = 0;
+  let hasUnreported = false;
   for (const t of recentTurns) {
+    if (t?.cacheReadReported === false || t?.hitRate === null) {
+      hasUnreported = true;
+      chars.push("?");
+      continue;
+    }
     const rate = Math.max(0, Math.min(1, Number(t?.hitRate || 0)));
     if (rate < minRate) minRate = rate;
+    lastReportedRate = rate;
     if (t?.isBust) {
       bustCount += 1;
       chars.push("!");
@@ -6035,12 +6458,15 @@ export function renderHitRateAsciiTrend(recentTurns = []) {
       chars.push(".");
     }
   }
-  const lastRate = Math.max(0, Math.min(1, Number(recentTurns[recentTurns.length - 1]?.hitRate || 0)));
+  const lastStr = lastReportedRate !== null ? `${(lastReportedRate * 100).toFixed(1)}%` : "N/A";
+  const minStr = Number.isFinite(minRate) ? `${(minRate * 100).toFixed(1)}%` : "N/A";
   const strip = `[${chars.join("")}]`;
   return {
     strip,
-    line: `Trend (last ${recentTurns.length} turns): ${strip} (last: ${(lastRate * 100).toFixed(1)}%, min: ${(minRate * 100).toFixed(1)}%, busts: ${bustCount})`,
-    legend: "Legend: # >=90% | * 75-89% | = 50-74% | - 20-49% | . <20% | ! cache bust"
+    line: `Trend (last ${recentTurns.length} turns): ${strip} (last: ${lastStr}, min: ${minStr}, busts: ${bustCount})`,
+    legend: hasUnreported
+      ? "Legend: # >=90% | * 75-89% | = 50-74% | - 20-49% | . <20% | ! cache bust | ? unreported"
+      : "Legend: # >=90% | * 75-89% | = 50-74% | - 20-49% | . <20% | ! cache bust"
   };
 }
 
@@ -6065,16 +6491,31 @@ export function formatCacheDiagMarkdown(diag, options = {}) {
     Number.isFinite(diag.cacheWriteMultiplier) && diag.cacheWriteMultiplier >= 1
       ? diag.cacheWriteMultiplier
       : DEFAULT_CACHE_WRITE_MULTIPLIER;
+  const unreportedTurns = Number.isFinite(Number(diag.unreportedCacheTurns))
+    ? Math.max(0, Math.floor(Number(diag.unreportedCacheTurns)))
+    : 0;
+  const unreportedTokens = Number.isFinite(Number(diag.unreportedCacheInputTokensTotal))
+    ? Math.max(0, Math.floor(Number(diag.unreportedCacheInputTokensTotal)))
+    : 0;
+  const unreportedCreateTokens = Number.isFinite(Number(diag.unreportedCacheCreationTokensTotal))
+    ? Math.max(0, Math.floor(Number(diag.unreportedCacheCreationTokensTotal)))
+    : 0;
+  const reportedTurns = Number.isFinite(Number(diag.reportedCacheTurns))
+    ? Math.max(0, Math.floor(Number(diag.reportedCacheTurns)))
+    : Math.max(0, (Number(diag.turnsWithUsage) || 0) - unreportedTurns);
+  const allUnreported = unreportedTurns > 0 && reportedTurns === 0;
   const savingsPct =
     diag.estimatedCostSavingsPct !== undefined
       ? Number(diag.estimatedCostSavingsPct || 0)
-      : estimateCostSavingsPct(
-          diag.cachedTokensTotal || 0,
-          diag.uncachedInputTokensTotal || 0,
-          discountRate,
-          diag.cacheCreationTokensTotal || 0,
-          writeMult
-        );
+      : allUnreported
+        ? 0
+        : estimateCostSavingsPct(
+            diag.cachedTokensTotal || 0,
+            Math.max(0, (diag.uncachedInputTokensTotal || 0) - unreportedTokens),
+            discountRate,
+            Math.max(0, (diag.cacheCreationTokensTotal || 0) - unreportedCreateTokens),
+            writeMult
+          );
   const savingsDetail =
     diag.estimatedSavedUsd !== undefined
       ? `${savingsPct.toFixed(1)}% (${formatUsdReport(diag.estimatedSavedUsd)} ${diag.estimatedSavedUsd >= 0 ? "saved" : "net"})`
@@ -6087,11 +6528,16 @@ export function formatCacheDiagMarkdown(diag, options = {}) {
     "| :--- | ---: |",
     `| Sessions analyzed | ${diag.sessions ?? 1} |`,
     `| Turns with token usage | ${diag.turnsWithUsage} (warm: ${diag.warmTurns}) |`,
-    `| Weighted Prompt Cache hit rate | ${pct(diag.weightedHitRate)} |`,
-    `| Average turn hit rate | ${pct(diag.avgTurnHitRate)} |`,
+    `| Weighted Prompt Cache hit rate | ${allUnreported ? "N/A (unreported)" : pct(diag.weightedHitRate)} |`,
+    `| Average turn hit rate | ${allUnreported ? "N/A (unreported)" : pct(diag.avgTurnHitRate)} |`,
     `| Est. input cost savings (at ${discountPct}% cache discount) | ${savingsDetail} |`,
     `| Peak context size (tokens) | ${(diag.peakContextTokens || 0).toLocaleString("en-US")} |`
   ];
+  if (unreportedTurns > 0) {
+    lines.push(
+      `| Unreported cache-read turns (excluded from hit rate) | ${unreportedTurns} (${unreportedTokens.toLocaleString("en-US")} tokens) |`
+    );
+  }
   if (diag.estimatedInputCostUsd !== undefined) {
     lines.push(
       `| Est. API-equivalent input cost | ${formatUsdReport(diag.estimatedInputCostUsd)} (wasted: ${formatUsdReport(diag.estimatedWastedUsd || 0)}) |`

@@ -241,6 +241,36 @@ export function findPreferredTranscriptForConversation(
 }
 
 /**
+ * Locate the sibling compact `transcript.jsonl` in the exact same canonical directory
+ * as a `transcript_full.jsonl` file. Rejects symlinks, UNC paths, and directory escapes.
+ */
+export function resolveSiblingCompactTranscript(transcriptPath) {
+  if (typeof transcriptPath !== "string") return null;
+  const trimmed = transcriptPath.trim();
+  if (!trimmed || trimmed.includes("\0") || isUncPathLocal(trimmed)) return null;
+  if (path.basename(trimmed).toLowerCase() !== "transcript_full.jsonl") return null;
+  const parentDir = path.dirname(trimmed);
+  const candPath = path.join(parentDir, "transcript.jsonl");
+  if (isUncPathLocal(candPath)) return null;
+  try {
+    const lst = fs.lstatSync(candPath);
+    if (lst.isSymbolicLink() || !lst.isFile()) return null;
+    const realParent = resolveCanonicalPathLocal(parentDir);
+    const realCand = resolveCanonicalPathLocal(candPath);
+    if (isUncPathLocal(realParent) || isUncPathLocal(realCand)) return null;
+    const candParent = path.dirname(realCand);
+    const cmpParent = process.platform === "win32" ? realParent.toLowerCase() : realParent;
+    const cmpCandParent = process.platform === "win32" ? candParent.toLowerCase() : candParent;
+    if (cmpParent !== cmpCandParent) return null;
+    const stat = fs.statSync(realCand);
+    if (!stat.isFile()) return null;
+    return { path: realCand, stat };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Strictly validate a conversationId before joining it onto local brain root paths.
  */
 export function isSafeConversationId(conversationId) {
