@@ -105,6 +105,34 @@ export function sanitizeTrigramQuery(query) {
   return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(" ");
 }
 
+const SHORT_CJK_EXACT_RE = /^[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]{2}$/;
+const SHORT_CJK_EXTRACT_RE =
+  /[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]+/g;
+
+/**
+ * Extract normalized lowercase substring terms when a query contains at least one
+ * 2-character CJK/Kana/Hangul token (which FTS5 trigram skips at <3 chars and
+ * unicode61 misses inside unspaced CJK sentences). Returns [] otherwise.
+ */
+export function extractShortCjkQueryTerms(query) {
+  if (!query || typeof query !== "string") return [];
+  const cleaned = query.trim().replace(/[\x00-\x1f]/g, " ");
+  if (!cleaned) return [];
+  const rawTokens = cleaned.match(SHORT_CJK_EXTRACT_RE);
+  if (!rawTokens || rawTokens.length === 0) return [];
+  if (!rawTokens.some((t) => SHORT_CJK_EXACT_RE.test(t))) return [];
+  const seen = new Set();
+  const terms = [];
+  for (const tok of rawTokens) {
+    const norm = tok.toLowerCase();
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    terms.push(norm);
+    if (terms.length >= 8) break;
+  }
+  return terms;
+}
+
 export class SchemaMethods {
   /** Initialize tables, FTS5 virtual tables, and indexes */
   initSchema() {

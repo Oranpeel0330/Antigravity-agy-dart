@@ -118,6 +118,114 @@ function matchAnchoredSegments(patSegs, pathSegs) {
   return dp[m] === 1;
 }
 
+const MAX_GLOB_BRACE_VARIANTS = 32;
+
+function expandBoundedGlobBraces(rawPattern) {
+  const variants = [rawPattern];
+  for (let pass = 0; pass < 4; pass++) {
+    let expandedAny = false;
+    const next = [];
+    for (const pat of variants) {
+      let openIdx = -1;
+      let closeIdx = -1;
+      let searchFrom = 0;
+      while (searchFrom < pat.length) {
+        const oi = pat.indexOf("{", searchFrom);
+        if (oi === -1) break;
+        const ci = pat.indexOf("}", oi + 1);
+        if (ci === -1) break;
+        const cand = pat.slice(oi + 1, ci);
+        if (!cand.includes("{") && cand.includes(",")) {
+          openIdx = oi;
+          closeIdx = ci;
+          break;
+        }
+        searchFrom = oi + 1;
+      }
+      if (openIdx === -1 || closeIdx === -1) {
+        next.push(pat);
+        continue;
+      }
+      const inner = pat.slice(openIdx + 1, closeIdx);
+      const alts = inner
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (alts.length === 0) {
+        next.push(pat);
+        continue;
+      }
+      const prefix = pat.slice(0, openIdx);
+      const suffix = pat.slice(closeIdx + 1);
+      expandedAny = true;
+      for (const alt of alts) {
+        if (next.length >= MAX_GLOB_BRACE_VARIANTS) break;
+        next.push(`${prefix}${alt}${suffix}`);
+      }
+      if (next.length >= MAX_GLOB_BRACE_VARIANTS) break;
+    }
+    variants.length = 0;
+    variants.push(...next);
+    if (!expandedAny || variants.length >= MAX_GLOB_BRACE_VARIANTS) break;
+  }
+  return variants;
+}
+
+/**
+ * Linear-time, ReDoS-free inclusion glob matcher for relative POSIX paths.
+ * Supports `*`, `**`, `?`, and bounded `{a,b}` brace groups.
+ * Patterns without `/` match the file basename at any depth (e.g. `*.md`).
+ */
+export function matchPathGlob(
+  pattern,
+  relPath,
+  { caseInsensitive = process.platform === "win32" } = {}
+) {
+  if (typeof pattern !== "string") return true;
+  const trimmed = pattern.trim();
+  if (!trimmed) return true;
+  if (typeof relPath !== "string" || !relPath) return false;
+
+  const normPath = relPath
+    .replace(/\\/g, "/")
+    .replace(/^(?:\.\/)+/, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "");
+  if (!normPath) return false;
+  const pathSegs = normPath
+    .split("/")
+    .filter((s) => s && s !== ".")
+    .map((s) => (caseInsensitive ? s.toLowerCase() : s));
+  if (pathSegs.length === 0) return false;
+  const baseName = pathSegs[pathSegs.length - 1];
+
+  const normPattern = trimmed.replace(/\\/g, "/");
+  const variants = expandBoundedGlobBraces(normPattern);
+  for (const variant of variants) {
+    let v = variant.trim().replace(/^(?:\.\/)+/, "");
+    if (!v) continue;
+    const anchored = v.includes("/");
+    v = v.replace(/^\/+/, "").replace(/\/+$/, "");
+    if (!v) continue;
+    if (!anchored) {
+      const seg = caseInsensitive ? v.toLowerCase() : v;
+      if (seg === "**" || matchGlobSegment(seg, baseName)) return true;
+      continue;
+    }
+    const rawSegs = v.split("/").filter(Boolean);
+    const patSegs = [];
+    for (const seg of rawSegs) {
+      const normSeg = seg === "**" ? "**" : caseInsensitive ? seg.toLowerCase() : seg;
+      if (normSeg === "**" && patSegs[patSegs.length - 1] === "**") continue;
+      patSegs.push(normSeg);
+    }
+    if (patSegs.length > 0 && matchAnchoredSegments(patSegs, pathSegs)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseRuleLine(rawLine, caseInsensitive) {
   const trimmed = trimUnescapedTrailingSpace(rawLine);
   if (!trimmed) return null;

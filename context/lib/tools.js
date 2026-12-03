@@ -10,7 +10,8 @@ import { compactFailureWithErrorAnchors, isFailureAnchorLine, truncateTailUtf8Sa
 import { truncateUtf8Safe as truncateUtf8 } from "./stable-json.js";
 import { getConfigSnapshot } from "./config.js";
 import { executeCode, inferLanguageFromFile, resolveExecTimeoutMs, runProcess, OUTPUT_CAP } from "./executor.js";
-import { SNIPPET_MAX_BYTES } from "./store.js";
+import { isWorkspacePathIgnored, loadAntigravityIgnore, matchPathGlob } from "./ignore-rules.js";
+import { DEFAULT_EXEMPT_EXTENSIONS, SNIPPET_MAX_BYTES } from "./store.js";
 import {
   detectSensitiveFile,
   getSensitiveFileGuardMode,
@@ -26,7 +27,301 @@ const MAX_MCP_JSON_BYTES = 8700;
 const MAX_FETCH_REDIRECTS = 5;
 const MAX_FETCH_BODY_BYTES = 10 * 1024 * 1024;
 const MAX_INDEX_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_INDEX_DIR_FILE_BYTES = 2 * 1024 * 1024;
+const DEFAULT_INDEX_DIR_MAX_FILES = 100;
+const HARD_INDEX_DIR_MAX_FILES = 500;
+const MAX_INDEX_DIR_DEPTH = 10;
+const INDEX_DIR_SKIP_NAMES = new Set([
+  ".git",
+  ".hg",
+  ".svn",
+  "node_modules",
+  ".next",
+  "dist",
+  "build",
+  "coverage",
+  "__pycache__",
+  ".venv",
+  "venv"
+]);
+const INDEX_BINARY_EXT_SET = new Set(DEFAULT_EXEMPT_EXTENSIONS.map((e) => String(e).toLowerCase()));
 const RESERVED_SESSION_SENTINELS = new Set(["all", "lifetime", "app", "default"]);
+
+function normalizePathForCompare(p) {
+  let resolved = path.resolve(String(p || ""));
+  try {
+    resolved = fs.realpathSync(resolved);
+  } catch {}
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isInsideOrEqualDir(candidatePath, rootPath) {
+  const rel = path.relative(rootPath, candidatePath);
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !rel.startsWith("../") && !path.isAbsolute(rel))
+  );
+}
+
+function isUnsafeBroadIndexDir(absDir) {
+  let realAbs = path.resolve(String(absDir || ""));
+  try {
+    realAbs = fs.realpathSync(realAbs);
+  } catch {}
+  const norm = process.platform === "win32" ? realAbs.toLowerCase() : realAbs;
+  const parsedRoot = path.parse(realAbs).root;
+  const normRoot = process.platform === "win32" ? parsedRoot.toLowerCase() : parsedRoot;
+  if (norm === normRoot) return true;
+  const homeDir = os.homedir();
+  if (homeDir && norm === normalizePathForCompare(homeDir)) return true;
+  return false;
+}
+
+function hasSkippedDirSegment(relPosix) {
+  if (!relPosix || typeof relPosix !== "string") return false;
+  const segs = relPosix.split("/");
+  for (const seg of segs) {
+    if (seg && INDEX_DIR_SKIP_NAMES.has(seg.toLowerCase())) return true;
+  }
+  return false;
+}
+
+function collectDirectoryDocuments(
+  absDir,
+  {
+    cwd = "",
+    glob = "",
+    maxFiles = DEFAULT_INDEX_DIR_MAX_FILES,
+    maxFileBytes = MAX_INDEX_DIR_FILE_BYTES,
+    maxTotalBytes = MAX_INDEX_FILE_BYTES,
+    maxDepth = MAX_INDEX_DIR_DEPTH
+  } = {}
+) {
+  if (isUnsafeBroadIndexDir(absDir)) {
+    throw new Error(
+      `Refused to index overly broad directory '${absDir}'. Pass a specific project or docs subdirectory.`
+    );
+  }
+
+  let realRoot;
+  try {
+    realRoot = fs.realpathSync(absDir);
+  } catch {
+    realRoot = path.resolve(absDir);
+  }
+  const realRootNorm = normalizePathForCompare(realRoot);
+  let realCwd = "";
+  if (cwd) {
+    try {
+      realCwd = fs.realpathSync(cwd);
+    } catch {
+      realCwd = path.resolve(cwd);
+    }
+  }
+  const hasExplicitMaxFiles =
+    maxFiles !== null &&
+    maxFiles !== undefined &&
+    maxFiles !== "" &&
+    typeof maxFiles !== "boolean" &&
+    Number.isFinite(Number(maxFiles));
+  const effMaxFiles = hasExplicitMaxFiles
+    ? Math.min(HARD_INDEX_DIR_MAX_FILES, Math.max(1, Math.trunc(Number(maxFiles))))
+    : DEFAULT_INDEX_DIR_MAX_FILES;
+  const globPattern = typeof glob === "string" ? glob.trim() : "";
+  const guardMode = getSensitiveFileGuardMode();
+  const redactionEnabled = isSecretRedactionEnabled();
+
+  const dirIgnore = loadAntigravityIgnore(realRoot);
+  const wsIgnore =
+    realCwd && normalizePathForCompare(realCwd) !== realRootNorm
+      ? loadAntigravityIgnore(realCwd)
+      : null;
+
+  const isIgnoredByRules = (relPosix, absCandidate, isDir) =>
+    dirIgnore.isIgnored(relPosix, isDir) ||
+    Boolean(wsIgnore && isWorkspacePathIgnored(wsIgnore, realCwd, absCandidate, isDir));
+
+  const documents = [];
+  const visitedDirs = new Set([realRootNorm]);
+  const skipped = {
+    ignored: 0,
+    binary: 0,
+    sensitive: 0,
+    tooLarge: 0,
+    symlink: 0,
+    glob: 0
+  };
+  let totalBytes = 0;
+  let redactedSecrets = 0;
+  let sensitiveFilesIncluded = 0;
+  let truncatedByMaxFiles = false;
+  let truncatedByBytes = false;
+
+  const walk = (curDir, relPrefix, depth) => {
+    if (truncatedByMaxFiles) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(curDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+    for (const ent of entries) {
+      if (truncatedByMaxFiles) return;
+      const full = path.join(curDir, ent.name);
+      const relPosix = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+
+      let lstat;
+      try {
+        lstat = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+
+      let targetReal = full;
+      let effectiveStat = lstat;
+      const isSymlink = lstat.isSymbolicLink();
+      if (isSymlink) {
+        try {
+          targetReal = fs.realpathSync(full);
+          if (!isInsideOrEqualDir(normalizePathForCompare(targetReal), realRootNorm)) {
+            skipped.symlink += 1;
+            continue;
+          }
+          effectiveStat = fs.statSync(targetReal);
+        } catch {
+          skipped.symlink += 1;
+          continue;
+        }
+      }
+      const targetRelPosix = path.relative(realRoot, targetReal).replace(/\\/g, "/");
+      const hasAliasRel = Boolean(targetRelPosix && targetRelPosix !== relPosix);
+
+      const isDir = effectiveStat.isDirectory();
+      if (isDir) {
+        if (
+          INDEX_DIR_SKIP_NAMES.has(ent.name.toLowerCase()) ||
+          (hasAliasRel && hasSkippedDirSegment(targetRelPosix))
+        ) {
+          skipped.ignored += 1;
+          continue;
+        }
+        if (
+          isIgnoredByRules(relPosix, full, true) ||
+          (hasAliasRel && isIgnoredByRules(targetRelPosix, targetReal, true))
+        ) {
+          skipped.ignored += 1;
+          continue;
+        }
+        if (depth >= maxDepth) {
+          skipped.ignored += 1;
+          continue;
+        }
+        const dirKey = normalizePathForCompare(targetReal);
+        if (visitedDirs.has(dirKey)) {
+          skipped.symlink += 1;
+          continue;
+        }
+        visitedDirs.add(dirKey);
+        walk(targetReal, relPosix, depth + 1);
+        continue;
+      }
+
+      if (!effectiveStat.isFile()) continue;
+
+      if (
+        (hasAliasRel && hasSkippedDirSegment(targetRelPosix)) ||
+        isIgnoredByRules(relPosix, full, false) ||
+        (hasAliasRel && isIgnoredByRules(targetRelPosix, targetReal, false))
+      ) {
+        skipped.ignored += 1;
+        continue;
+      }
+
+      if (globPattern && !matchPathGlob(globPattern, relPosix)) {
+        skipped.glob += 1;
+        continue;
+      }
+
+      const ext = path.extname(ent.name).toLowerCase();
+      if (ext && INDEX_BINARY_EXT_SET.has(ext)) {
+        skipped.binary += 1;
+        continue;
+      }
+
+      const sensDirect = detectSensitiveFile(full);
+      const sensReal =
+        targetReal !== full ? detectSensitiveFile(targetReal) : { sensitive: false, reason: null };
+      const sens = sensDirect.sensitive ? sensDirect : sensReal;
+      if (sens.sensitive && guardMode === "deny") {
+        skipped.sensitive += 1;
+        continue;
+      }
+
+      if (effectiveStat.size === 0) continue;
+      if (effectiveStat.size > maxFileBytes) {
+        skipped.tooLarge += 1;
+        continue;
+      }
+      if (documents.length >= effMaxFiles) {
+        truncatedByMaxFiles = true;
+        return;
+      }
+      if (totalBytes + effectiveStat.size > maxTotalBytes) {
+        skipped.tooLarge += 1;
+        truncatedByBytes = true;
+        continue;
+      }
+
+      let buf;
+      try {
+        buf = fs.readFileSync(targetReal);
+      } catch {
+        continue;
+      }
+      const probeLen = Math.min(buf.length, 4096);
+      if (buf.subarray(0, probeLen).includes(0)) {
+        skipped.binary += 1;
+        continue;
+      }
+
+      const decoded = buf.toString("utf8");
+      const redacted = redactSecrets(decoded);
+      redactedSecrets += redacted.redactedCount || 0;
+      if (sens.sensitive) sensitiveFilesIncluded += 1;
+
+      const textBytes = Buffer.byteLength(redacted.text, "utf8");
+      if (totalBytes + textBytes > maxTotalBytes) {
+        skipped.tooLarge += 1;
+        truncatedByBytes = true;
+        continue;
+      }
+
+      totalBytes += textBytes;
+      documents.push({ relPath: relPosix, content: redacted.text });
+    }
+  };
+
+  walk(realRoot, "", 0);
+
+  let sensitiveFileWarning = null;
+  if (sensitiveFilesIncluded > 0) {
+    sensitiveFileWarning = redactionEnabled
+      ? `Indexed ${sensitiveFilesIncluded} sensitive-pattern file(s); detected credentials were redacted before indexing.`
+      : `Indexed ${sensitiveFilesIncluded} sensitive-pattern file(s); warning: secret redaction is currently disabled.`;
+  }
+
+  return {
+    documents,
+    skipped,
+    totalBytes,
+    redactedSecrets,
+    sensitiveFileWarning,
+    truncatedByMaxFiles,
+    truncatedByBytes
+  };
+}
 
 let _mcpElMonitor = null;
 let _mcpElEnabled = false;
@@ -1355,11 +1650,28 @@ export function createTools({
     },
 
     // 3. ctx_index
-    async ctx_index({ path: filePath = "", url = "", content = "", label = "", cwd: argCwd = "" } = {}) {
+    async ctx_index({
+      path: filePath = "",
+      url = "",
+      content = "",
+      label = "",
+      glob = "",
+      maxFiles = DEFAULT_INDEX_DIR_MAX_FILES,
+      cwd: argCwd = ""
+    } = {}) {
       const ws = resolveWs();
       const expandedFilePath = filePath ? expandArgPath(filePath) : "";
       const needsWorkspaceForRelativeFile = Boolean(expandedFilePath && !path.isAbsolute(expandedFilePath));
-      const fileDir = !ws.confirmed && !argCwd && path.isAbsolute(expandedFilePath) ? path.dirname(expandedFilePath) : ws.cwd;
+      let fileDir = ws.cwd;
+      if (!ws.confirmed && !argCwd && path.isAbsolute(expandedFilePath)) {
+        try {
+          fileDir = fs.statSync(expandedFilePath).isDirectory()
+            ? expandedFilePath
+            : path.dirname(expandedFilePath);
+        } catch {
+          fileDir = path.dirname(expandedFilePath);
+        }
+      }
       const cwd = resolveCallCwd(argCwd, fileDir, {
         requireConfirmedWorkspace: needsWorkspaceForRelativeFile,
         workspaceConfirmed: ws.confirmed
@@ -1385,8 +1697,82 @@ export function createTools({
         } catch {
           throw new Error(`File not found: ${filePath}`);
         }
+        if (st.isDirectory()) {
+          if (resolvedLabel) {
+            resolvedLabel = redactSecrets(resolvedLabel).text;
+          }
+          const dirScan = collectDirectoryDocuments(absPath, {
+            cwd,
+            glob,
+            maxFiles
+          });
+          if (dirScan.documents.length === 0) {
+            const skipSummary = Object.entries(dirScan.skipped)
+              .filter(([, n]) => n > 0)
+              .map(([k, n]) => `${k}=${n}`)
+              .join(", ");
+            throw new Error(
+              `No indexable text files found in directory '${filePath}'${glob ? ` matching '${glob}'` : ""}${skipSummary ? ` (skipped: ${skipSummary})` : ""}`
+            );
+          }
+
+          const executionReceipt = isAnonymousSession(sessionId) ? randomBytes(16).toString("hex") : null;
+          const indexed = store.indexDocuments({
+            sessionId,
+            worktree: cwd,
+            agent: "antigravity",
+            kind: "directory",
+            label: resolvedLabel || path.basename(absPath) || "directory",
+            documents: dirScan.documents,
+            dedup: !isAnonymousSession(sessionId)
+          });
+
+          const deduplicated = Boolean(indexed.deduplicated);
+          const skippedNonZero = Object.fromEntries(
+            Object.entries(dirScan.skipped).filter(([, n]) => n > 0)
+          );
+          const returnObj = {
+            ...(executionReceipt ? { executionReceipt } : {}),
+            sourceId: indexed.sourceId,
+            kind: "directory",
+            label: indexed.label,
+            filesIndexed: indexed.fileCount,
+            bytesTotal: indexed.bytesTotal,
+            chunkCount: indexed.chunkCount,
+            deduplicated,
+            ...(glob ? { glob } : {}),
+            ...(Object.keys(skippedNonZero).length > 0 ? { skipped: skippedNonZero } : {}),
+            ...(dirScan.skipped.sensitive > 0 ? { skippedSensitive: dirScan.skipped.sensitive } : {}),
+            ...(dirScan.truncatedByMaxFiles ? { truncatedByMaxFiles: true } : {}),
+            ...(dirScan.truncatedByBytes ? { truncatedByBytes: true } : {}),
+            ...(dirScan.redactedSecrets > 0 ? { redactedSecrets: dirScan.redactedSecrets } : {}),
+            ...(dirScan.sensitiveFileWarning ? { sensitiveFileWarning: dirScan.sensitiveFileWarning } : {}),
+            message: deduplicated
+              ? `Reused existing directory collection ${indexed.sourceId} (${indexed.fileCount} files, ${formatBytes(indexed.bytesTotal)}, ${indexed.chunkCount} chunks, unchanged content). Query with ctx_search.`
+              : `Indexed directory (${indexed.fileCount} files, ${formatBytes(indexed.bytesTotal)}, ${indexed.chunkCount} chunks) into ${indexed.sourceId}. Query with ctx_search.`
+          };
+
+          const returnedBytes = Buffer.byteLength(JSON.stringify(returnObj), "utf8");
+          store.recordEvent({
+            sessionId,
+            worktree: cwd,
+            agent: "antigravity",
+            kind: "index",
+            tool: "ctx_index",
+            executionReceipt,
+            sourceId: indexed.sourceId,
+            path: filePath || null,
+            ok: 1,
+            bytes: deduplicated ? 0 : indexed.bytesTotal,
+            body: returnObj.message,
+            sandboxBytes: deduplicated ? 0 : indexed.bytesTotal,
+            returnedBytes
+          });
+
+          return returnObj;
+        }
         if (!st.isFile()) {
-          throw new Error(`Not a regular file: ${filePath}`);
+          throw new Error(`Not a regular file or directory: ${filePath}`);
         }
         if (st.size > MAX_INDEX_FILE_BYTES) {
           throw new Error(
@@ -1476,7 +1862,16 @@ export function createTools({
     },
 
     // 4. ctx_search
-    async ctx_search({ queries = [], sourceId = null, scope = "session", limit = 5, offset = 0, cwd: argCwd = "" } = {}) {
+    async ctx_search({
+      queries = [],
+      sourceId = null,
+      ord = null,
+      contextChunks = 0,
+      scope = "session",
+      limit = 5,
+      offset = 0,
+      cwd: argCwd = ""
+    } = {}) {
       const ws = resolveWs();
       const cwd = resolveCallCwd(argCwd, ws.cwd, {
         requireConfirmedWorkspace: scope === "worktree",
@@ -1494,8 +1889,123 @@ export function createTools({
         } catch {}
       }
 
+      // Chunk-window drill-down mode: ctx_search({ sourceId, ord, contextChunks? })
+      const hasOrd =
+        ord !== null && ord !== undefined && (typeof ord !== "string" || ord.trim() !== "");
+      if (hasOrd) {
+        const cleanSourceId = typeof sourceId === "string" ? sourceId.trim() : "";
+        if (!cleanSourceId) {
+          throw new Error("Parameter 'sourceId' is required when expanding chunks by 'ord'");
+        }
+        const parsedOrd = typeof ord === "boolean" ? NaN : Number(ord);
+        if (!Number.isInteger(parsedOrd) || parsedOrd < 0) {
+          throw new Error("Parameter 'ord' must be a non-negative integer");
+        }
+        const win = store.getChunkWindow({
+          sourceId: cleanSourceId,
+          ord: parsedOrd,
+          contextChunks,
+          sessionId,
+          worktree: cwd,
+          scope,
+          includeMemory: memoryEnabled
+        });
+        if (!win) {
+          return {
+            mode: "chunk_window",
+            sourceId: cleanSourceId,
+            ord: parsedOrd,
+            found: false,
+            chunkCount: 0,
+            returned: 0,
+            chunks: []
+          };
+        }
+
+        // Enforce <= 8.8 KB double-encoded MCP JSON-RPC wire cap while prioritizing target `ord` first
+        const MAX_WINDOW_WIRE_BYTES = MAX_MCP_JSON_BYTES - 150;
+        const capSuffix = "\n... [capped <=8.8KB]";
+        const orderedCandidates = [...win.chunks].sort(
+          (a, b) => Math.abs(a.ord - win.ord) - Math.abs(b.ord - win.ord) || a.ord - b.ord
+        );
+        const kept = [];
+        const payload = {
+          mode: "chunk_window",
+          sourceId: win.sourceId,
+          label: win.label,
+          kind: win.kind,
+          found: true,
+          ord: win.ord,
+          startOrd: win.startOrd,
+          endOrd: win.endOrd,
+          chunkCount: win.chunkCount,
+          hasPrev: win.hasPrev,
+          hasNext: win.hasNext,
+          returned: 0,
+          chunks: kept
+        };
+        const measureWindow = () => measureToolResult(payload);
+        for (const chunk of orderedCandidates) {
+          const entry = {
+            ord: chunk.ord,
+            title:
+              typeof chunk.title === "string" && Buffer.byteLength(chunk.title, "utf8") > 240
+                ? `${truncateUtf8(chunk.title, 236)}...`
+                : chunk.title,
+            body: typeof chunk.body === "string" ? chunk.body : ""
+          };
+          kept.push(entry);
+          payload.returned = kept.length;
+          if (measureWindow() <= MAX_WINDOW_WIRE_BYTES) {
+            continue;
+          }
+          // Account for `truncated: true` BEFORE binary-searching remaining wire budget
+          payload.truncated = true;
+          const origBody = entry.body;
+          let lo = 0;
+          let hi = Buffer.byteLength(origBody, "utf8");
+          let best = null;
+          while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const cand = executionPreview(origBody, mid);
+            entry.body = `${cand}${capSuffix}`;
+            if (measureWindow() <= MAX_WINDOW_WIRE_BYTES) {
+              best = cand;
+              lo = mid + 1;
+            } else {
+              hi = mid - 1;
+            }
+          }
+          if (best === null || (origBody.length > 0 && best.length === 0)) {
+            kept.pop();
+            payload.returned = kept.length;
+            break;
+          }
+          entry.body = `${best}${capSuffix}`;
+          break;
+        }
+        kept.sort((a, b) => a.ord - b.ord);
+        payload.returned = kept.length;
+        if (kept.length > 0) {
+          payload.startOrd = kept[0].ord;
+          payload.endOrd = kept[kept.length - 1].ord;
+          payload.hasPrev = payload.startOrd > 0;
+          payload.hasNext = payload.endOrd < win.chunkCount - 1;
+        }
+        return payload;
+      }
+
+      const normalizedQueries = Array.isArray(queries)
+        ? queries.filter((q) => typeof q === "string" && q.trim())
+        : typeof queries === "string" && queries.trim()
+          ? [queries]
+          : [];
+      if (normalizedQueries.length === 0) {
+        throw new Error("Provide non-empty 'queries' (or 'sourceId' + 'ord' to expand a chunk)");
+      }
+
       const res = store.search({
-        queries,
+        queries: normalizedQueries,
         sourceId,
         sessionId,
         worktree: cwd,

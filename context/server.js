@@ -334,12 +334,14 @@ const RAW_TOOL_DEFINITIONS = [
   },
   {
     name: "ctx_index",
-    description: "Index file, URL or text for ctx_search.",
+    description: "Index file, directory, URL or text for ctx_search.",
     inputSchema: {
       type: "object",
       properties: {
         cwd: { type: "string" },
         path: { type: "string" },
+        glob: { type: "string" },
+        maxFiles: { type: "integer", minimum: 1, maximum: 500 },
         url: { type: "string" },
         content: { type: "string" },
         label: { type: "string" }
@@ -374,18 +376,19 @@ const RAW_TOOL_DEFINITIONS = [
   },
   {
     name: "ctx_search",
-    description: "Search ranked snippets in indexed sources.",
+    description: "Search ranked snippets or expand chunk by sourceId+ord.",
     inputSchema: {
       type: "object",
       properties: {
         cwd: { type: "string" },
         queries: { type: "array", items: { type: "string" } },
         sourceId: { type: "string" },
+        ord: { type: "integer", minimum: 0 },
+        contextChunks: { type: "integer", minimum: 0, maximum: 3 },
         scope: { type: "string", enum: ["session", "worktree", "all"] },
         limit: { type: "integer" },
         offset: { type: "integer" }
-      },
-      required: ["queries"]
+      }
     }
   },
   {

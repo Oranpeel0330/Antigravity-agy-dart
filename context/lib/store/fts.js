@@ -5,10 +5,183 @@ import {
   MAX_CHUNK_BYTES,
   RRF_K,
   SNIPPET_MAX_BYTES,
+  extractShortCjkQueryTerms,
   sanitizeFtsQuery,
   sanitizeTrigramQuery,
   truncateUtf8Bytes
 } from "./schema.js";
+
+const SNIPPET_HEAD_ELLIPSIS = "... [excerpt]\n";
+const SNIPPET_TAIL_ELLIPSIS = "\n... [truncated; use ctx_search(sourceId, ord, contextChunks) to expand]";
+const SNIPPET_TOKEN_RE =
+  /[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]{2,}/g;
+
+function asciiLower(str) {
+  return str.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+}
+
+function alignUtf8Start(buf, pos) {
+  let i = Math.max(0, Math.min(buf.length, pos));
+  while (i < buf.length && (buf[i] & 0xc0) === 0x80) i += 1;
+  return i;
+}
+
+function alignUtf8End(buf, pos) {
+  let i = Math.max(0, Math.min(buf.length, pos));
+  if (i >= buf.length) return buf.length;
+  while (i > 0 && (buf[i] & 0xc0) === 0x80) i -= 1;
+  return i;
+}
+
+/**
+ * Extract a UTF-8-safe snippet centered around the densest query match in `body`
+ * instead of blindly head-truncating 4 KB chunks at byte 0.
+ */
+export function extractMatchCenteredSnippet(body, queryList, maxBytes = SNIPPET_MAX_BYTES) {
+  const raw = typeof body === "string" ? body : String(body || "");
+  if (!raw) return "";
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : SNIPPET_MAX_BYTES;
+  const buf = Buffer.from(raw, "utf8");
+  if (buf.length <= limit) return raw;
+
+  const headBytes = Buffer.byteLength(SNIPPET_HEAD_ELLIPSIS, "utf8");
+  const tailBytes = Buffer.byteLength(SNIPPET_TAIL_ELLIPSIS, "utf8");
+  if (limit <= tailBytes + 16) {
+    return truncateUtf8Bytes(raw, limit);
+  }
+  const queries = Array.isArray(queryList) ? queryList : typeof queryList === "string" ? [queryList] : [];
+
+  const exactSet = new Set();
+  const stemSet = new Set();
+  for (const q of queries) {
+    if (typeof q !== "string") continue;
+    const trimmed = q.trim();
+    if (!trimmed) continue;
+    const loweredPhrase = asciiLower(trimmed);
+    if (loweredPhrase.length >= 2) exactSet.add(loweredPhrase);
+    const toks = trimmed.match(SNIPPET_TOKEN_RE);
+    if (toks) {
+      for (const tok of toks) {
+        const lt = asciiLower(tok);
+        if (lt.length >= 2) exactSet.add(lt);
+        if (/^[a-z]{5,}$/.test(lt)) {
+          stemSet.add(lt.slice(0, Math.max(4, lt.length - 3)));
+        }
+      }
+    }
+  }
+
+  const exactTerms = Array.from(exactSet)
+    .sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
+    .slice(0, 32);
+  const stemTerms = Array.from(stemSet)
+    .filter((s) => !exactSet.has(s))
+    .sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
+    .slice(0, 16);
+
+  const haystack = asciiLower(raw);
+  const collectHits = (terms) => {
+    const hits = [];
+    for (let termIdx = 0; termIdx < terms.length; termIdx++) {
+      const term = terms[termIdx];
+      let from = 0;
+      let count = 0;
+      while (count < 6 && hits.length < 64) {
+        const idx = haystack.indexOf(term, from);
+        if (idx === -1) break;
+        hits.push({ pos: idx, len: term.length, termIdx });
+        from = idx + Math.max(1, term.length);
+        count += 1;
+      }
+    }
+    return hits;
+  };
+
+  let matches = collectHits(exactTerms);
+  if (matches.length === 0 && stemTerms.length > 0) {
+    matches = collectHits(stemTerms);
+  }
+
+  if (matches.length === 0) {
+    return truncateUtf8Bytes(raw, Math.max(0, limit - tailBytes)) + SNIPPET_TAIL_ELLIPSIS;
+  }
+
+  // Pick anchor position covering the most distinct matched terms inside ~limit chars
+  let best = matches[0];
+  let bestDistinct = 0;
+  const approxSpan = Math.max(200, Math.min(1200, limit));
+  const leadChars = Math.floor(approxSpan * 0.3);
+  const trailChars = approxSpan - leadChars;
+  for (const cand of matches) {
+    const lo = cand.pos - leadChars;
+    const hi = cand.pos + trailChars;
+    const distinct = new Set();
+    for (const m of matches) {
+      if (m.pos >= lo && m.pos <= hi) distinct.add(m.termIdx);
+    }
+    if (
+      distinct.size > bestDistinct ||
+      (distinct.size === bestDistinct && cand.len > best.len) ||
+      (distinct.size === bestDistinct && cand.len === best.len && cand.pos < best.pos)
+    ) {
+      bestDistinct = distinct.size;
+      best = cand;
+    }
+  }
+
+  const anchorByte = Buffer.byteLength(raw.slice(0, best.pos), "utf8");
+  const anchorEndByte = anchorByte + Buffer.byteLength(raw.slice(best.pos, best.pos + best.len), "utf8");
+  const headOnlyBudget = Math.max(1, limit - tailBytes);
+
+  let winStart = 0;
+  if (anchorByte > Math.floor(headOnlyBudget * 0.65) && limit > headBytes + tailBytes + 16) {
+    const innerBudget = Math.max(1, limit - headBytes - tailBytes);
+    const leadBytes = Math.floor(innerBudget * 0.3);
+    winStart = alignUtf8Start(buf, Math.max(0, anchorByte - leadBytes));
+    // Snap forward to a newline when close, without crossing anchorByte
+    const snapHi = Math.min(anchorByte, winStart + 80);
+    for (let i = winStart; i < snapHi; i++) {
+      if (buf[i] === 0x0a) {
+        const nextStart = alignUtf8Start(buf, i + 1);
+        if (nextStart <= anchorByte) winStart = nextStart;
+        break;
+      }
+    }
+  }
+
+  const hasHead = winStart > 0;
+  const maxWithoutTail = Math.max(1, limit - (hasHead ? headBytes : 0));
+  const maxWithTail = Math.max(1, limit - (hasHead ? headBytes : 0) - tailBytes);
+
+  let winEnd;
+  let hasTail;
+  if (buf.length - winStart <= maxWithoutTail) {
+    winEnd = buf.length;
+    hasTail = false;
+  } else {
+    hasTail = true;
+    winEnd = alignUtf8End(buf, Math.min(buf.length, winStart + maxWithTail));
+    // Snap backward to a newline when close, without cutting the matched term itself
+    const minEnd = Math.min(winEnd, Math.max(winStart + Math.min(64, maxWithTail), anchorEndByte));
+    const snapLo = Math.max(minEnd, winEnd - 80);
+    for (let i = winEnd - 1; i >= snapLo; i--) {
+      if (buf[i] === 0x0a) {
+        winEnd = i;
+        break;
+      }
+    }
+    if (winEnd <= winStart) {
+      winEnd = alignUtf8End(buf, Math.min(buf.length, winStart + maxWithTail));
+    }
+  }
+
+  const sliceText = buf.subarray(winStart, winEnd).toString("utf8");
+  const out = `${hasHead ? SNIPPET_HEAD_ELLIPSIS : ""}${sliceText}${hasTail ? SNIPPET_TAIL_ELLIPSIS : ""}`;
+  if (Buffer.byteLength(out, "utf8") <= limit) return out;
+  return limit > tailBytes
+    ? truncateUtf8Bytes(raw, limit - tailBytes) + SNIPPET_TAIL_ELLIPSIS
+    : truncateUtf8Bytes(raw, limit);
+}
 
 function computeWorkspaceMemorySessionIds(worktree) {
   if (typeof worktree !== "string" || !worktree.trim()) return [];
@@ -422,6 +595,136 @@ export class FtsMethods {
     };
   }
 
+  /**
+   * Index multiple files/documents into a single unified collection source.
+   * Preserves per-file relative paths & Markdown heading breadcrumbs while avoiding
+   * per-session source LRU cap exhaustion.
+   */
+  indexDocuments({
+    sessionId,
+    worktree,
+    agent,
+    kind = "directory",
+    label,
+    documents = [],
+    sourceId,
+    dedup = false
+  }) {
+    this.open();
+    const sid = sessionId || "default";
+    const wt = typeof worktree === "string" && worktree.trim() ? worktree.trim() : process.cwd();
+    const normWt = normalizeWorktreePathForMatch(wt);
+    const ag = agent || "antigravity";
+    const k = kind || "directory";
+    const lbl = label || "collection";
+    const docList = Array.isArray(documents)
+      ? documents
+          .filter((d) => d && typeof d === "object")
+          .map((d) => ({
+            relPath: String(d.relPath || d.label || "untitled"),
+            content: typeof d.content === "string" ? d.content : String(d.content || ""),
+            isMarkdown: d.isMarkdown ?? null
+          }))
+          .filter((d) => d.content.length > 0)
+      : [];
+    docList.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+
+    const hasher = createHash("sha256");
+    let totalBytes = 0;
+    for (const doc of docList) {
+      totalBytes += Buffer.byteLength(doc.content, "utf8");
+      hasher.update(doc.relPath, "utf8");
+      hasher.update("\0", "utf8");
+      hasher.update(doc.content, "utf8");
+      hasher.update("\0", "utf8");
+    }
+    const contentHash = hasher.digest("hex");
+    const now = Date.now();
+
+    if (dedup === true && !sourceId && totalBytes > 0) {
+      const wtMatch = worktreeMatchExpr("worktree");
+      const existing = this.db
+        .prepare(`
+          SELECT id, label, bytes_total, chunk_count
+          FROM sources
+          WHERE session_id = ? AND ${wtMatch} AND content_hash = ?
+          ORDER BY accessed_ts DESC
+          LIMIT 1
+        `)
+        .get(sid, normWt, contentHash);
+      if (existing) {
+        this._withBusyRetry(() => {
+          this.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(now, existing.id);
+        });
+        return {
+          sourceId: existing.id,
+          bytesTotal: existing.bytes_total,
+          chunkCount: existing.chunk_count,
+          fileCount: docList.length,
+          label: existing.label,
+          contentHash,
+          deduplicated: true
+        };
+      }
+    }
+
+    const id =
+      sourceId ||
+      `s_${now}_${process.pid.toString(36)}_${randomBytes(3).toString("hex")}_${(++this.sourceCounter).toString(36)}`;
+    const isoDate = new Date(now).toISOString();
+
+    const detailedChunks = [];
+    for (const doc of docList) {
+      const chunksForDoc = this.chunkContentDetailed(doc.content, MAX_CHUNK_BYTES, {
+        label: doc.relPath,
+        isMarkdown: doc.isMarkdown
+      });
+      for (const ch of chunksForDoc) {
+        detailedChunks.push(ch);
+      }
+    }
+    const chunkCount = detailedChunks.length;
+
+    const deleteOldChunks = this.db.prepare("DELETE FROM chunks WHERE source_id = ?");
+    const deleteOldChunksTri = this.db.prepare("DELETE FROM chunks_tri WHERE source_id = ?");
+    const insertSource = this.db.prepare(`
+      INSERT OR REPLACE INTO sources (
+        id, session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts, content_hash
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertChunk = this.db.prepare(`
+      INSERT INTO chunks (source_id, session_id, worktree, agent, ord, body, title)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertChunkTri = this.db.prepare(`
+      INSERT INTO chunks_tri (source_id, session_id, ord, body)
+      VALUES (?, ?, ?, ?)
+    `);
+
+    this._withWriteTx(() => {
+      deleteOldChunks.run(id);
+      deleteOldChunksTri.run(id);
+      insertSource.run(id, sid, wt, ag, k, lbl, totalBytes, chunkCount, now, isoDate, now, contentHash);
+      for (let ord = 0; ord < chunkCount; ord++) {
+        const ch = detailedChunks[ord];
+        insertChunk.run(id, sid, wt, ag, ord, ch.body, ch.title || lbl);
+        insertChunkTri.run(id, sid, ord, ch.body);
+      }
+    });
+
+    this.pruneStaleSources();
+
+    return {
+      sourceId: id,
+      bytesTotal: totalBytes,
+      chunkCount,
+      fileCount: docList.length,
+      label: lbl,
+      contentHash,
+      deduplicated: false
+    };
+  }
+
   /** Search indexed chunks using BM25 + Trigram Reciprocal Rank Fusion */
   search({
     queries,
@@ -523,6 +826,93 @@ export class FtsMethods {
         WHERE ${conditions.join(" AND ")}
       `);
     }
+
+    // Short 2-char CJK/Kana/Hangul fallback stream (skipped completely when no 2-char CJK token is queried;
+    // deduplicated and capped at 20 queries to stay far below SQLite's 500 compound-SELECT limit)
+    const seenShortCjkKeys = new Set();
+    const shortCjkQueries = [];
+    for (const q of queryList) {
+      const terms = extractShortCjkQueryTerms(q);
+      if (terms.length === 0) continue;
+      const key = terms.join("\0");
+      if (seenShortCjkKeys.has(key)) continue;
+      seenShortCjkKeys.add(key);
+      shortCjkQueries.push(terms);
+      if (shortCjkQueries.length >= 20) break;
+    }
+    for (const cjkTerms of shortCjkQueries) {
+      const streamConditions = [];
+      const streamBindings = [];
+      const primaryTerm =
+        cjkTerms.find((t) => /^[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]{2}$/.test(t)) ||
+        cjkTerms[0];
+
+      // ORDER BY bindings appear before WHERE bindings in SQL text
+      streamBindings.push(primaryTerm, primaryTerm);
+
+      if (!allowMemory) streamConditions.push("c.session_id NOT LIKE 'memory:%'");
+      if (sourceId) {
+        streamConditions.push("c.source_id = ?");
+        streamBindings.push(sourceId);
+      }
+      if (effSinceTs !== null) {
+        streamConditions.push("s.created_ts >= ?");
+        streamBindings.push(effSinceTs);
+      }
+
+      let joinSources = effSinceTs !== null;
+      const pushSessionCond = (ids) => {
+        streamBindings.push(...ids);
+        return `c.session_id IN (${ids.map(() => "?").join(",")})`;
+      };
+      if (effScope === "session") {
+        if (isAnonSid) {
+          joinSources = true;
+          const sessionMatch = pushSessionCond([effSid, ...memorySessionIds]);
+          streamConditions.push(
+            `(${sessionMatch} OR (s.origin_session_id = ? AND (? = '' OR ${wtMatchSources})))`
+          );
+          streamBindings.push(effSid, effWorktreeNorm, effWorktreeNorm);
+        } else {
+          streamConditions.push(pushSessionCond(effectiveFamilyIds));
+        }
+      } else if (effScope === "worktree") {
+        if (effWorktreeNorm) {
+          const matchWorkspace = worktreeMatchExpr("c.worktree");
+          streamBindings.push(effWorktreeNorm);
+          streamConditions.push(
+            memorySessionIds.length
+              ? `(${matchWorkspace} OR ${pushSessionCond(memorySessionIds)})`
+              : matchWorkspace
+          );
+        } else {
+          streamConditions.push(pushSessionCond([effSid]));
+        }
+      }
+
+      for (const term of cjkTerms) {
+        streamConditions.push(
+          "(instr(lower(coalesce(c.body, '')), ?) > 0 OR instr(lower(coalesce(c.title, '')), ?) > 0)"
+        );
+        streamBindings.push(term, term);
+      }
+
+      bindings.push(...streamBindings);
+      rankedStreams.push(`
+        SELECT c.source_id, c.ord, c.rowid AS porter_id, NULL AS tri_id,
+               row_number() OVER (
+                 ORDER BY
+                   CASE WHEN instr(lower(coalesce(c.title, '')), ?) > 0 THEN 0 ELSE 1 END ASC,
+                   (length(lower(coalesce(c.body, ''))) - length(replace(lower(coalesce(c.body, '')), ?, ''))) DESC,
+                   c.source_id ASC,
+                   c.ord ASC
+               ) AS position
+        FROM chunks c
+        ${joinSources ? "LEFT JOIN sources s ON s.id = c.source_id" : ""}
+        WHERE ${streamConditions.join(" AND ")}
+      `);
+    }
+
     if (rankedStreams.length === 0) {
       return { hits: [], totalMatches: 0, returned: 0, offset: skipHits, limit: maxHits };
     }
@@ -576,11 +966,7 @@ export class FtsMethods {
         touchedSources.add(hit.sourceId);
         try { touchSourceStmt.run(nowTs, hit.sourceId); } catch {}
       }
-      let snippet = hit.body;
-      if (Buffer.byteLength(snippet, "utf8") > SNIPPET_MAX_BYTES) {
-        const suffix = "\n... [truncated, use ctx_search or ctx_index to inspect full]";
-        snippet = truncateUtf8Bytes(snippet, Math.max(120, SNIPPET_MAX_BYTES - Buffer.byteLength(suffix, "utf8"))) + suffix;
-      }
+      const snippet = extractMatchCenteredSnippet(hit.body || "", queryList, SNIPPET_MAX_BYTES);
       return {
         sourceId: hit.sourceId,
         ord: hit.ord,
@@ -1055,5 +1441,121 @@ export class FtsMethods {
     return this.db
       .prepare("SELECT ord, body, title FROM chunks WHERE source_id = ? ORDER BY ord ASC")
       .all(sourceId);
+  }
+
+  /**
+   * Retrieve a target chunk and optional neighboring chunks by `sourceId + ord`,
+   * enforcing the same session / worktree / memory visibility boundary as `search()`.
+   */
+  getChunkWindow({
+    sourceId,
+    ord = 0,
+    contextChunks = 0,
+    sessionId = null,
+    worktree = "",
+    scope = "session",
+    includeMemory = true
+  } = {}) {
+    this.open();
+    const sidClean = typeof sourceId === "string" ? sourceId.trim() : "";
+    if (!sidClean) return null;
+    const rawOrd = Number(ord);
+    if (!Number.isInteger(rawOrd) || rawOrd < 0) return null;
+    const rawCtx = Number(contextChunks);
+    const effCtx = Number.isFinite(rawCtx) ? Math.min(3, Math.max(0, Math.trunc(rawCtx))) : 0;
+
+    const src = this.db
+      .prepare(
+        "SELECT id, session_id, origin_session_id, worktree, kind, label, bytes_total, chunk_count, created_at FROM sources WHERE id = ? LIMIT 1"
+      )
+      .get(sidClean);
+    if (!src) return null;
+
+    const allowMemory = includeMemory !== false;
+    const srcSid = String(src.session_id || "");
+    if (!allowMemory && srcSid.startsWith("memory:")) return null;
+
+    const effScope = scope === "all" ? "all" : scope === "worktree" ? "worktree" : "session";
+    const effSid = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : "default";
+    const effWorktree = typeof worktree === "string" && worktree.trim() ? worktree.trim() : "";
+    const effWorktreeNorm = effWorktree ? normalizeWorktreePathForMatch(effWorktree) : "";
+    const srcWorktreeNorm = normalizeWorktreePathForMatch(src.worktree || "");
+    const memorySessionIds =
+      allowMemory && effWorktree ? computeWorkspaceMemorySessionIds(effWorktree) : [];
+
+    if (effScope === "worktree") {
+      if (effWorktreeNorm) {
+        const visible =
+          srcWorktreeNorm === effWorktreeNorm || memorySessionIds.includes(srcSid);
+        if (!visible) return null;
+      } else if (srcSid !== effSid) {
+        return null;
+      }
+    } else if (effScope === "session") {
+      const isAnonSid = effSid === "default" || effSid.startsWith("workspace:");
+      if (isAnonSid) {
+        const directAllowed = [effSid, ...memorySessionIds].includes(srcSid);
+        const originAllowed =
+          src.origin_session_id === effSid &&
+          (!effWorktreeNorm || srcWorktreeNorm === effWorktreeNorm);
+        if (!directAllowed && !originAllowed) return null;
+      } else {
+        const rootSid =
+          typeof this.resolveRootSessionId === "function"
+            ? this.resolveRootSessionId(effSid)
+            : effSid;
+        const familyIds =
+          typeof this.getSessionFamilyIds === "function"
+            ? this.getSessionFamilyIds(rootSid)
+            : [rootSid];
+        const allowed = new Set([...familyIds, ...memorySessionIds]);
+        if (!allowed.has(srcSid)) return null;
+      }
+    }
+
+    const totalChunks = Number(src.chunk_count) || 0;
+    try {
+      this.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(Date.now(), src.id);
+    } catch {}
+
+    if (totalChunks <= 0 || rawOrd >= totalChunks) {
+      return {
+        sourceId: src.id,
+        label: src.label,
+        kind: src.kind,
+        chunkCount: totalChunks,
+        ord: rawOrd,
+        startOrd: rawOrd,
+        endOrd: rawOrd,
+        hasPrev: false,
+        hasNext: false,
+        chunks: []
+      };
+    }
+
+    const startOrd = Math.max(0, rawOrd - effCtx);
+    const endOrd = Math.min(totalChunks - 1, rawOrd + effCtx);
+    const rows = this.db
+      .prepare(
+        "SELECT ord, body, title FROM chunks WHERE source_id = ? AND ord >= ? AND ord <= ? ORDER BY ord ASC"
+      )
+      .all(src.id, startOrd, endOrd);
+
+    return {
+      sourceId: src.id,
+      label: src.label,
+      kind: src.kind,
+      chunkCount: totalChunks,
+      ord: rawOrd,
+      startOrd,
+      endOrd,
+      hasPrev: startOrd > 0,
+      hasNext: endOrd < totalChunks - 1,
+      chunks: rows.map((r) => ({
+        ord: r.ord,
+        title: r.title || src.label || src.id,
+        body: r.body || ""
+      }))
+    };
   }
 }

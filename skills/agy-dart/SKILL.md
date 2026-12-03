@@ -37,7 +37,7 @@ Return only needed counts/errors. Foreground commands filter to `<=8.8 KB` inlin
 
 ## Indexed retrieval and recovery
 
-Index docs/URLs once via `ctx_index({path|url, label})`, query via `ctx_search({queries, sourceId, limit, offset})`, or batch commands via `ctx_batch({commands, queries})`. Prefer `/compact <focus>` (and `/btw <question>` for isolated side queries); after compaction call `ctx_resume({})` (`sessionId` on shared hosts).
+Index docs, directories, or URLs once via `ctx_index({path|url, glob?, maxFiles?, label})` (directory collections respect `.antigravityignore`, skip binaries, apply the configured sensitive-file guard, and deduplicate by SHA-256), query via `ctx_search({queries, sourceId, limit, offset})` (pass multi-synonym `queries` arrays for RRF fusion across BM25, trigram, and 2-char CJK fallback with match-centered snippets), or expand a hit's full/adjacent chunks via `ctx_search({sourceId, ord, contextChunks})`. Batch commands via `ctx_batch({commands, queries})`. Division of labor: keep small hot files in context (CAG), search live repo code via `batch_search`, index large static docs/collections via `ctx_index` + `ctx_search`, and run whole-dataset counts/filters/sorts via `ctx_execute`. Prefer `/compact <focus>` (and `/btw <question>` for isolated side queries); after compaction call `ctx_resume({})` (`sessionId` on shared hosts).
 
 ## Diagnostics
 
