@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { resetConfigCache } from "../context/lib/config.js";
 import { ContextModeStore } from "../context/lib/store.js";
-import { runApplyEdits, runBatchSearch } from "../fast/mcp-server.mjs";
+import { createAgyFastServer, runApplyEdits, runBatchSearch } from "../fast/mcp-server.mjs";
 import { processPostToolPayload } from "../hooks/post-tool-use.mjs";
 
 async function workspace(t) {
@@ -71,8 +71,30 @@ test("deny mode preserves ordinary Git patches, scoped history, metadata and bla
   assert.match(await query("diff --cached --name-only"), /credentials\.json/);
 });
 
+test("Fast resolves Windows long and short names for one workspace as a single root", { skip: process.platform !== "win32" }, async t => {
+  const parent = await workspace(t);
+  const directory = path.join(parent, "fastworkspace");
+  await fs.mkdir(directory);
+  const short = path.join(parent, "FASTWO~1");
+  const shortTarget = await fs.realpath(short).catch(error => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!shortTarget) return t.skip("8.3 names unavailable on this volume");
+  const long = await fs.realpath(directory);
+  assert.equal(shortTarget, long);
+
+  const server = createAgyFastServer();
+  await server.handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
+    rootPath: long, workspaceFolders: [{ path: short }]
+  } });
+  const root = await server.resolveWorkspaceRoot();
+  assert.equal(root.confirmed, true);
+  assert.equal(await fs.realpath(root.dir), long);
+});
+
 test("a truncated partial rollback report invalidates and checkpoints only verified writes", async t => {
-  const cwd = await workspace(t);
+  const cwd = await fs.realpath(await workspace(t));
   const edits = ["one.txt", "two.txt"].map(name => ({ path: name, create: "updated", overwrite: true }));
   const paths = edits.map(edit => path.join(cwd, edit.path));
   await Promise.all(paths.map(file => fs.writeFile(file, "original")));

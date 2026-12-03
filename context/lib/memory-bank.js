@@ -344,7 +344,7 @@ export function resolveMemoryRoot(workspaceDir, cfg = null, options = {}) {
         : "";
 
   let memoryRoot = "";
-  let isCustomDir = false;
+  let isExternalCustomDir = false;
   if (rawDir) {
     if (rawDir.includes("\0") || isUncPath(rawDir)) return null;
     let expanded = rawDir;
@@ -362,6 +362,7 @@ export function resolveMemoryRoot(workspaceDir, cfg = null, options = {}) {
       const canonRoot = resolveDeepestExistingCanonical(memoryRoot);
       if (isUnsafeBroadDir(canonRoot, homeDir)) return null;
       if (detectSensitiveFile(canonRoot).sensitive) return null;
+      isExternalCustomDir = !isPathInsideOrEqual(canonRoot, ws.canonicalPath);
     } else {
       memoryRoot = path.resolve(ws.canonicalPath, expanded);
       if (!isPathInsideOrEqual(memoryRoot, ws.canonicalPath)) {
@@ -379,14 +380,11 @@ export function resolveMemoryRoot(workspaceDir, cfg = null, options = {}) {
     if (isUnsafeBroadDir(memoryRoot, homeDir)) return null;
     if (detectSensitiveFile(memoryRoot).sensitive) return null;
     if (hasSymlinkAtPath(memoryRoot)) return null;
-    isCustomDir = true;
   } else {
     memoryRoot = path.join(homeDir, ".agy-dart", "memory", `${ws.slug}-${ws.hash12}`);
     if (hasSymlinkInPathChain(memoryRoot, homeDir)) return null;
     if (hasSymlinkAtPath(memoryRoot)) return null;
   }
-
-  const isExternalCustomDir = isCustomDir && !isPathInsideOrEqual(memoryRoot, ws.canonicalPath);
 
   return {
     memoryRoot,
@@ -398,7 +396,7 @@ export function resolveMemoryRoot(workspaceDir, cfg = null, options = {}) {
     workspaceSlug: ws.slug,
     memorySessionId: ws.memorySessionId,
     sourcePrefix: ws.sourcePrefix,
-    isCustomDir,
+    isCustomDir: Boolean(rawDir),
     isExternalCustomDir
   };
 }
@@ -3718,6 +3716,8 @@ export function consolidateMemoryBankDeterministic({
   }
   dirEntries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
+  // Topic references are compared with the canonical workspace, including on NTFS with 8.3 aliases.
+  const canonicalMemoryRoot = resolveCanonicalIfExists(root.memoryRoot);
   const topicPlans = [];
   const blockedTopics = [];
   const failedTopics = [];
@@ -3753,7 +3753,7 @@ export function consolidateMemoryBankDeterministic({
     const plan = transformTopicAutoSectionDeterministic(state.body, {
       topicName,
       workspacePath: root.workspacePath,
-      memoryRoot: root.memoryRoot,
+      memoryRoot: canonicalMemoryRoot,
       workspaceHash: root.workspaceHash,
       workspaceSlug: root.workspaceSlug,
       isExternalCustomDir: root.isExternalCustomDir,
@@ -3836,7 +3836,7 @@ export function consolidateMemoryBankDeterministic({
         const freshPlan = transformTopicAutoSectionDeterministic(freshBody, {
           topicName,
           workspacePath: root.workspacePath,
-          memoryRoot: root.memoryRoot,
+          memoryRoot: canonicalMemoryRoot,
           workspaceHash: root.workspaceHash,
           workspaceSlug: root.workspaceSlug,
           isExternalCustomDir: root.isExternalCustomDir,

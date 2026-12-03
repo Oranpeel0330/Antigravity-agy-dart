@@ -280,7 +280,7 @@ test("C2 (fast-mcp#1): apply_edits enforces workspace boundary, blocks symlink/j
         const canonDangling = await resolveCanonicalTargetPath(path.join(danglingDirLink, "pwn.txt"));
         assert.equal(
           path.resolve(canonDangling).toLowerCase(),
-          path.resolve(path.join(danglingTargetDir, "pwn.txt")).toLowerCase()
+          path.join(fs.realpathSync.native(outsideDir), path.basename(danglingTargetDir), "pwn.txt").toLowerCase()
         );
         const danglingEsc = await runApplyEdits({
           cwd: ws,
@@ -672,8 +672,8 @@ test("H2 (fast-mcp#5 residual): dangling symlink fallback refusal, explicit part
     fs.writeFileSync(f1, "F1_ORIG\n", "utf8");
     fs.writeFileSync(f2, "F2_ORIG\n", "utf8");
 
-    const f1Norm = path.resolve(f1).toLowerCase();
-    const f2Norm = path.resolve(f2).toLowerCase();
+    const f1Norm = fs.realpathSync.native(f1).toLowerCase();
+    const f2Norm = fs.realpathSync.native(f2).toLowerCase();
     let f1Committed = false;
     const partialFailFs = {
       mkdir: (...a) => fsp.mkdir(...a),

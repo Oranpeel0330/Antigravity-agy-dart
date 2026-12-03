@@ -68,7 +68,7 @@ test("apply_edits coordinates independent MCP processes through planning and com
 });
 
 test("apply_edits preserves externally created and replaced files during commit and rollback", async () => {
-  const cwd = makeTmpDir();
+  const cwd = fs.realpathSync.native(makeTmpDir());
   try {
     const target = path.join(cwd, "created.txt");
     const oldFile = path.join(cwd, "existing.txt");
@@ -127,7 +127,7 @@ test("apply_edits preserves externally created and replaced files during commit 
 });
 
 test("rollback preserves editor saves to existing files and restores interrupted in-place writes", async () => {
-  const cwd = makeTmpDir();
+  const cwd = fs.realpathSync.native(makeTmpDir());
   const ops = fs.promises;
   const first = path.join(cwd, "first.txt");
   const second = path.join(cwd, "second.txt");

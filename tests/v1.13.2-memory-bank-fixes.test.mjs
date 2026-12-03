@@ -305,6 +305,31 @@ test("v1.13.2-OldP1-1: memory apply --dry-run (API & CLI) performs zero disk/loc
   assert.equal(fs.existsSync(oldPath), false);
 });
 
+test("memory ownership and default bank identity agree across Windows 8.3 paths", { skip: process.platform !== "win32" }, (t) => {
+  const tmp = makeTmpDir();
+  t.after(() => rmSafe(tmp));
+  const workspace = path.join(tmp, "memoryworkspace");
+  fs.mkdirSync(workspace);
+  const alias = path.join(tmp, "MEMORY~1");
+  if (!fs.existsSync(alias)) return t.skip("8.3 names unavailable on this volume");
+  const canonical = fs.realpathSync.native(workspace);
+  assert.equal(fs.realpathSync.native(alias), canonical);
+
+  const options = { homeDir: path.join(tmp, "home") };
+  const defaultBank = resolveMemoryRoot(canonical, {}, options);
+  const aliasBank = resolveMemoryRoot(alias, {}, options);
+  assert.equal(aliasBank.workspaceHash, defaultBank.workspaceHash);
+  assert.equal(aliasBank.memoryRoot, defaultBank.memoryRoot);
+
+  const local = { memoryDir: path.join(alias, "missing", "memory") };
+  const resolveLocal = () => resolveMemoryRoot(canonical, local, options);
+  assert.equal(resolveLocal().isExternalCustomDir, false);
+  fs.mkdirSync(local.memoryDir, { recursive: true });
+  assert.equal(resolveLocal().isExternalCustomDir, false);
+  const shared = { memoryDir: path.join(tmp, "shared") };
+  assert.equal(resolveMemoryRoot(alias, shared, options).isExternalCustomDir, true);
+});
+
 test("v1.13.2-OldP1-2: memory prune keeps valid root-level/absolute file refs and preserves foreign-project entries in shared memoryDir", (t) => {
   const tmp = makeTmpDir("agy-v1132-prune-scope-");
   t.after(() => rmSafe(tmp));
@@ -340,6 +365,7 @@ test("v1.13.2-OldP1-2: memory prune keeps valid root-level/absolute file refs an
   const fixedNow = () => Date.parse("2026-12-01T12:00:00Z");
 
   // --- Part A: Root-level files (`README.md`, `./Makefile:2`) + in-workspace absolute path + truly dead paths ---
+  const singleSessionsPath = path.join(memSingle, "topics", "sessions.md");
   const singleSessionsBody = [
     "# Topic: sessions",
     "",
@@ -375,9 +401,9 @@ test("v1.13.2-OldP1-2: memory prune keeps valid root-level/absolute file refs an
     "### 2026-11-29 · all referenced files truly dead",
     "<!-- entry:505050505050 -->",
     "- **Context**: trigger=stop | conv=dead0001",
-    "- **Modified (2)**: `src/removed.js`, `src/also-gone.js`"
+    "- **Modified (2)**: `src/removed.js`, `src/also-gone.js`",
+    `- Memory topic: \`${singleSessionsPath}\``
   ].join("\n");
-  const singleSessionsPath = path.join(memSingle, "topics", "sessions.md");
   fs.writeFileSync(
     singleSessionsPath,
     formatMemoryFileWithHeader(singleSessionsBody, { rev: 1, workspaceSlug: "proj-a" }),

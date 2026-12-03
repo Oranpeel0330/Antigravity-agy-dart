@@ -33,7 +33,8 @@ const MAX_MCP_CALL_BUDGET_MS = MAX_MCP_CALL_BUDGET_SEC * 1e3;
 function normalizeCompareDirFast(dirPath) {
   let resolved = pathNodeTop.resolve(String(dirPath || ""));
   try {
-    resolved = fsSyncNode.realpathSync(resolved);
+    // The JavaScript realpath keeps existing 8.3 aliases on Windows.
+    resolved = process.platform === "win32" ? fsSyncNode.realpathSync.native(resolved) : fsSyncNode.realpathSync(resolved);
   } catch {}
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
