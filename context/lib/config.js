@@ -106,6 +106,7 @@ export const CONFIG_DEFAULTS = Object.freeze({
   remoteNotifyCooldownSec: 300,
   remoteNotifyTimeoutMs: 5000,
   popoutBrowser: "auto",
+  popoutBrowserPath: "",
   uiLang: "en"
 });
 
@@ -207,6 +208,16 @@ export function parsePopoutBrowser(raw) {
   if (s === "chromium" || s === "chromium-browser") return "chromium";
   if (s === "default" || s === "system") return "default";
   return undefined;
+}
+
+export function parsePopoutBrowserPath(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  let s = String(raw).trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s || s.length > 360 || /[\0\r\n"'<>`]/.test(s)) return undefined;
+  return s;
 }
 
 export function parseToolLoading(raw) {
@@ -1000,6 +1011,11 @@ export function getConfigSnapshot(options = {}) {
     "popoutBrowser",
     parsePopoutBrowser(env?.AGY_DART_POPOUT_BROWSER),
     parsePopoutBrowser(cfg.popoutBrowser)
+  );
+  pick(
+    "popoutBrowserPath",
+    parsePopoutBrowserPath(env?.AGY_DART_POPOUT_BROWSER_PATH),
+    parsePopoutBrowserPath(cfg.popoutBrowserPath)
   );
   pick("uiLang", parseUiLang(env?.AGY_DART_LANG), parseUiLang(cfg.uiLang));
 

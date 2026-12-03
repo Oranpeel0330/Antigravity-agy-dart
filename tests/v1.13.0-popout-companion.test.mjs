@@ -24,9 +24,12 @@ import {
   focusExistingPopoutWindow,
   isFirefoxProfileLocked,
   isSafeLoopbackPopoutUrl,
+  lookupWindowsAppPath,
   openPopoutCompanionWindow,
+  parsePopoutBrowserPath,
   prepareFirefoxPopoutProfileDir,
   preparePopoutProfileDir,
+  resolveCustomPopoutBrowserPath,
   resolvePopoutProfileDir,
   setPopoutWindowAlwaysOnTop
 } from "../sidecars/dashboard/popout-window.mjs";
@@ -3246,6 +3249,112 @@ test("v1.13.0-20: Win32 helper recognizes Firefox processes/titles, and server /
       wantsPin: true,
       preferredBrowser: "firefox"
     });
+  } finally {
+    resetConfigCache();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("v1.13.3-21: Windows App Paths registry lookup and popoutBrowserPath detect non-C: browsers safely", async () => {
+  const dFirefox = "D:\\Programs\\Mozilla Firefox\\firefox.exe";
+  const eChrome = "E:\\Apps\\Chrome\\chrome.exe";
+  const fPortableFirefox = "F:\\Portable\\FirefoxPortable\\firefox.exe";
+
+  // 1. lookupWindowsAppPath resolves non-C: firefox.exe from HKLM App Paths registry
+  const fakeReg = (_cmd, args) => {
+    const key = args?.[1] || "";
+    if (key.includes("HKLM\\") && key.endsWith("\\firefox.exe")) {
+      return `\r\n${key}\r\n    (Default)    REG_SZ    "${dFirefox}"\r\n`;
+    }
+    if (key.includes("HKCU\\") && key.endsWith("\\chrome.exe")) {
+      return `\r\n${key}\r\n    (Default)    REG_SZ    ${eChrome}\r\n`;
+    }
+    throw new Error("not found");
+  };
+  assert.equal(
+    lookupWindowsAppPath("firefox.exe", {
+      existsSync: (p) => p === dFirefox,
+      execFileSyncFn: fakeReg
+    }),
+    dFirefox
+  );
+  assert.equal(
+    lookupWindowsAppPath("..\\bad.exe", {
+      existsSync: () => true,
+      execFileSyncFn: fakeReg
+    }),
+    ""
+  );
+
+  // 2. findFirefoxBrowser & findPopoutBrowser detect non-C: installs via App Paths when default C: paths are absent
+  const ffFromReg = findFirefoxBrowser({
+    platform: "win32",
+    env: { ProgramFiles: "C:\\Program Files" },
+    existsSync: (p) => p === dFirefox,
+    execFileSyncFn: fakeReg
+  });
+  assert.deepEqual(ffFromReg, { executable: dFirefox, kind: "firefox", engine: "firefox" });
+
+  const autoFromReg = findPopoutBrowser({
+    platform: "win32",
+    env: { ProgramFiles: "C:\\Program Files" },
+    existsSync: (p) => p === dFirefox,
+    execFileSyncFn: fakeReg
+  });
+  assert.deepEqual(autoFromReg, { executable: dFirefox, kind: "firefox", engine: "firefox" });
+
+  const chromeFromReg = findPopoutBrowser({
+    preferredBrowser: "chrome",
+    platform: "win32",
+    env: { ProgramFiles: "C:\\Program Files" },
+    existsSync: (p) => p === eChrome,
+    execFileSyncFn: fakeReg
+  });
+  assert.deepEqual(chromeFromReg, { executable: eChrome, kind: "chrome", engine: "chromium" });
+
+  // 3. parsePopoutBrowserPath & resolveCustomPopoutBrowserPath handle portable/custom paths and reject unsafe input
+  assert.equal(parsePopoutBrowserPath(`"${fPortableFirefox}"`), fPortableFirefox);
+  assert.equal(parsePopoutBrowserPath("D:\\bad\npath.exe"), undefined);
+  assert.equal(resolveCustomPopoutBrowserPath("relative\\firefox.exe", { platform: "win32", existsSync: () => true }), null);
+  assert.deepEqual(
+    resolveCustomPopoutBrowserPath(fPortableFirefox, { platform: "win32", existsSync: (p) => p === fPortableFirefox }),
+    { executable: fPortableFirefox, kind: "firefox", engine: "firefox" }
+  );
+
+  const customFromEnv = findPopoutBrowser({
+    platform: "win32",
+    env: { AGY_DART_POPOUT_BROWSER_PATH: fPortableFirefox },
+    existsSync: (p) => p === fPortableFirefox,
+    execFileSyncFn: fakeReg
+  });
+  assert.deepEqual(customFromEnv, { executable: fPortableFirefox, kind: "firefox", engine: "firefox" });
+
+  // 4. config.json popoutBrowserPath & AGY_DART_POPOUT_BROWSER_PATH env are loaded and forwarded by handlePopoutMutation
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-popout-path-"));
+  const cfgPath = path.join(tmpRoot, "config.json");
+  try {
+    assert.equal(CONFIG_DEFAULTS.popoutBrowserPath, "");
+    fs.writeFileSync(cfgPath, JSON.stringify({ popoutBrowserPath: fPortableFirefox }), "utf8");
+    resetConfigCache();
+    const snapCfg = getConfigSnapshot({ env: { AGY_DART_CONFIG_PATH: cfgPath }, fresh: true });
+    assert.equal(snapCfg.values.popoutBrowserPath, fPortableFirefox);
+    assert.equal(snapCfg.sources.popoutBrowserPath, "config");
+
+    const seenPaths = [];
+    const res = await handlePopoutMutation(
+      { action: "open" },
+      {
+        resolveUrl: async () => ({ ok: true, url: "http://127.0.0.1:47311/popout", reused: true }),
+        openWindowFn: async (url, opts) => {
+          seenPaths.push(opts.preferredBrowserPath);
+          return { ok: true, launched: true, url, mode: "app", browser: "firefox", alwaysOnTopSupported: true, alwaysOnTop: true };
+        },
+        env: { AGY_DART_CONFIG_PATH: cfgPath },
+        platform: "win32"
+      }
+    );
+    assert.equal(res.ok, true);
+    assert.deepEqual(seenPaths, [fPortableFirefox]);
   } finally {
     resetConfigCache();
     fs.rmSync(tmpRoot, { recursive: true, force: true });

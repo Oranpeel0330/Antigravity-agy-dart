@@ -14,7 +14,7 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parsePopoutBrowser } from "../../context/lib/config.js";
+import { parsePopoutBrowser, parsePopoutBrowserPath } from "../../context/lib/config.js";
 
 function sanitizeWindowsSystemRoot(rawRoot) {
   if (typeof rawRoot !== "string") return "";
@@ -137,7 +137,7 @@ export const FIREFOX_POPOUT_USER_CHROME_CSS = [
   FIREFOX_PROFILE_MANAGED_END
 ].join("\n");
 
-export { parsePopoutBrowser };
+export { parsePopoutBrowser, parsePopoutBrowserPath };
 
 export function isSafeLoopbackPopoutUrl(rawUrl) {
   if (typeof rawUrl !== "string") return false;
@@ -213,11 +213,97 @@ function listChromiumAppCandidates({ platform = process.platform, env = process.
   return candidates;
 }
 
+const WINDOWS_CHROMIUM_EXE_BY_KIND = Object.freeze({
+  edge: "msedge.exe",
+  chrome: "chrome.exe",
+  brave: "brave.exe"
+});
+
+export function lookupWindowsAppPath(
+  exeName,
+  {
+    env = process.env,
+    existsSync = fs.existsSync,
+    execFileSyncFn = execFileSync
+  } = {}
+) {
+  if (typeof exeName !== "string" || !/^[a-z0-9._-]+\.exe$/i.test(exeName.trim())) {
+    return "";
+  }
+  if (execFileSyncFn === execFileSync && isPopoutTestSuppressed(env)) {
+    return "";
+  }
+  const cleanExe = exeName.trim();
+  const regExe = resolveWindowsSystemExecutable("System32\\reg.exe", "reg.exe", { env });
+  const keys = [
+    `HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${cleanExe}`,
+    `HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${cleanExe}`
+  ];
+  for (const key of keys) {
+    try {
+      const stdout = execFileSyncFn(regExe, ["query", key, "/ve"], {
+        encoding: "utf8",
+        timeout: 1500,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"]
+      });
+      if (typeof stdout !== "string" || !stdout) continue;
+      for (const line of stdout.split(/\r?\n/)) {
+        const match = line.match(/REG_(?:EXPAND_)?SZ\s+(.+)$/i);
+        if (!match) continue;
+        const candidate = parsePopoutBrowserPath(match[1]);
+        if (candidate && path.win32.isAbsolute(candidate) && existsSync(candidate)) {
+          return candidate;
+        }
+      }
+    } catch {}
+  }
+  return "";
+}
+
+export function resolveCustomPopoutBrowserPath(
+  rawPath,
+  {
+    platform = process.platform,
+    existsSync = fs.existsSync
+  } = {}
+) {
+  const cleaned = parsePopoutBrowserPath(rawPath);
+  if (!cleaned) return null;
+  const pathMod = platform === "win32" ? path.win32 : path.posix;
+  if (!pathMod.isAbsolute(cleaned)) return null;
+  try {
+    if (!existsSync(cleaned)) return null;
+  } catch {
+    return null;
+  }
+  const base = pathMod.basename(cleaned).toLowerCase();
+  if (
+    base.includes("firefox") ||
+    base.includes("librewolf") ||
+    base.includes("waterfox") ||
+    base.includes("zen")
+  ) {
+    return { executable: cleaned, kind: "firefox", engine: "firefox" };
+  }
+  if (base.includes("msedge") || base.includes("edge")) {
+    return { executable: cleaned, kind: "edge", engine: "chromium" };
+  }
+  if (base.includes("brave")) {
+    return { executable: cleaned, kind: "brave", engine: "chromium" };
+  }
+  if (base.includes("chromium")) {
+    return { executable: cleaned, kind: "chromium", engine: "chromium" };
+  }
+  return { executable: cleaned, kind: "chrome", engine: "chromium" };
+}
+
 export function findChromiumAppBrowser({
   platform = process.platform,
   env = process.env,
   existsSync = fs.existsSync,
-  preferredKind = undefined
+  preferredKind = undefined,
+  execFileSyncFn = execFileSync
 } = {}) {
   const all = listChromiumAppCandidates({ platform, env });
   const normalizedKind =
@@ -234,13 +320,27 @@ export function findChromiumAppBrowser({
       }
     } catch {}
   }
+  if (platform === "win32") {
+    const seenKinds = new Set();
+    for (const item of ordered) {
+      if (seenKinds.has(item.kind)) continue;
+      seenKinds.add(item.kind);
+      const exeName = WINDOWS_CHROMIUM_EXE_BY_KIND[item.kind];
+      if (!exeName) continue;
+      const regPath = lookupWindowsAppPath(exeName, { env, existsSync, execFileSyncFn });
+      if (regPath) {
+        return { executable: regPath, kind: item.kind };
+      }
+    }
+  }
   return null;
 }
 
 export function findFirefoxBrowser({
   platform = process.platform,
   env = process.env,
-  existsSync = fs.existsSync
+  existsSync = fs.existsSync,
+  execFileSyncFn = execFileSync
 } = {}) {
   const candidates = [];
   if (platform === "win32") {
@@ -289,31 +389,44 @@ export function findFirefoxBrowser({
       }
     } catch {}
   }
+  if (platform === "win32") {
+    const regPath = lookupWindowsAppPath("firefox.exe", { env, existsSync, execFileSyncFn });
+    if (regPath) {
+      return { executable: regPath, kind: "firefox", engine: "firefox" };
+    }
+  }
   return null;
 }
 
 export function findPopoutBrowser({
   preferredBrowser = undefined,
+  preferredBrowserPath = undefined,
   platform = process.platform,
   env = process.env,
-  existsSync = fs.existsSync
+  existsSync = fs.existsSync,
+  execFileSyncFn = execFileSync
 } = {}) {
   const pref = parsePopoutBrowser(preferredBrowser) ?? parsePopoutBrowser(env?.AGY_DART_POPOUT_BROWSER) ?? "auto";
   if (pref === "default") {
     return null;
   }
+  const customPath = preferredBrowserPath ?? env?.AGY_DART_POPOUT_BROWSER_PATH;
+  if (customPath) {
+    const customBrowser = resolveCustomPopoutBrowserPath(customPath, { platform, existsSync });
+    if (customBrowser) return customBrowser;
+  }
   if (pref === "firefox") {
-    const ff = findFirefoxBrowser({ platform, env, existsSync });
+    const ff = findFirefoxBrowser({ platform, env, existsSync, execFileSyncFn });
     if (ff) return ff;
-    const chromium = findChromiumAppBrowser({ platform, env, existsSync });
+    const chromium = findChromiumAppBrowser({ platform, env, existsSync, execFileSyncFn });
     return chromium ? { ...chromium, engine: "chromium" } : null;
   }
   const preferredKind = pref === "auto" ? undefined : pref;
-  const chromium = findChromiumAppBrowser({ platform, env, existsSync, preferredKind });
+  const chromium = findChromiumAppBrowser({ platform, env, existsSync, preferredKind, execFileSyncFn });
   if (chromium) {
     return { ...chromium, engine: "chromium" };
   }
-  return findFirefoxBrowser({ platform, env, existsSync });
+  return findFirefoxBrowser({ platform, env, existsSync, execFileSyncFn });
 }
 
 function isSafeProfilePath(rawPath) {
@@ -635,6 +748,8 @@ export function buildPopoutLaunchSpec(
     existsSync = fs.existsSync,
     profileDir = undefined,
     preferredBrowser = undefined,
+    preferredBrowserPath = undefined,
+    execFileSyncFn = execFileSync,
     homedirFn = os.homedir
   } = {}
 ) {
@@ -642,7 +757,14 @@ export function buildPopoutLaunchSpec(
     return null;
   }
   const { width: safeW, height: safeH } = clampPopoutDimensions(width, height);
-  const browser = findPopoutBrowser({ preferredBrowser, platform, env, existsSync });
+  const browser = findPopoutBrowser({
+    preferredBrowser,
+    preferredBrowserPath,
+    platform,
+    env,
+    existsSync,
+    execFileSyncFn
+  });
   if (browser) {
     const pathMod = platform === "win32" ? path.win32 : path.posix;
     const explicitProfile = typeof profileDir === "string" ? profileDir.trim() : "";
@@ -1222,6 +1344,7 @@ export async function openPopoutCompanionWindow(
     configureAfterLaunch = true,
     profileDir = undefined,
     preferredBrowser = undefined,
+    preferredBrowserPath = undefined,
     prepareProfileFn = undefined,
     isFirefoxProfileLockedFn = undefined,
     sleepFn = undefined,
@@ -1229,7 +1352,8 @@ export async function openPopoutCompanionWindow(
     env = process.env,
     existsSync = fs.existsSync,
     spawnFn = spawn,
-    execFileFn = execFile
+    execFileFn = execFile,
+    execFileSyncFn = execFileSync
   } = {}
 ) {
   const { width: safeW, height: safeH } = clampPopoutDimensions(width, height);
@@ -1240,7 +1364,9 @@ export async function openPopoutCompanionWindow(
     env,
     existsSync,
     profileDir,
-    preferredBrowser
+    preferredBrowser,
+    preferredBrowserPath,
+    execFileSyncFn
   });
   if (!spec) {
     return { ok: false, launched: false, error: "invalid_loopback_popout_url" };

@@ -134,7 +134,7 @@ node scripts/install.mjs uninstall                   # 卸载
 - **一键更新 / 自动更新**：顶栏可直接点「检查更新 / 立即更新」原地升级；旁边的 **「自动更新：关/开」** 默认关闭，打开后同大版本新发布会在后台静默升级。
 - **其他开关**：暂停保护、清理旧记录、调整文件读取大小上限，都可以在面板里直接改。
 - **高推理思考烧额提醒（`~/.agy-dart/config.json` / `AGY_DART_*`）**：开启可选内联横幅 `cacheWatchInlineAlerts` 后，当高推理模型的思考 Token 与成本占比双达标时，`PreInvocation` 会单次触发零前缀污染提示（`thinkingBurnAlert` 默认 `true`，环境变量 `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`；`thinkingBurnMinTokens` 默认 `30000`，`AGY_DART_THINKING_BURN_MIN_TOKENS`；`thinkingBurnMinCostSharePct` 默认 `60`，`AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`）。
-- **悬浮小窗浏览器选择（支持 Firefox）**：默认优先使用 Edge / Chrome / Brave / Chromium，未安装时自动回退到 **Firefox**（采用独立配置档 `~/.agy-dart/popout-profile/firefox` + `user.js` 防节流 + `userChrome.css` 隐藏标签与地址栏，不影响日常 Firefox 数据）。若系统已装 Edge/Chrome 但想指定用 Firefox，可在 `~/.agy-dart/config.json` 设置 `"popoutBrowser": "firefox"`、设环境变量 `AGY_DART_POPOUT_BROWSER=firefox`，或命令行运行 `node bin/agy-dart.mjs popout --firefox`（可选值：`auto` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`）。
+- **悬浮小窗浏览器选择（支持 Firefox 与非 C 盘识别）**：默认优先使用 Edge / Chrome / Brave / Chromium，未安装时自动回退到 **Firefox**（采用独立配置档 `~/.agy-dart/popout-profile/firefox` + `user.js` 防节流 + `userChrome.css` 隐藏标签与地址栏，不影响日常 Firefox 数据）。Windows 下除默认目录外还会自动查询注册表 `App Paths` 识别安装到 D/E 盘等任意盘符的浏览器；绿色便携版或自定义路径可在 `~/.agy-dart/config.json` 设置 `"popoutBrowserPath": "D:\\...\\firefox.exe"` 或环境变量 `AGY_DART_POPOUT_BROWSER_PATH`。若系统已装 Edge/Chrome 但想指定用 Firefox，可在 `~/.agy-dart/config.json` 设置 `"popoutBrowser": "firefox"`、设环境变量 `AGY_DART_POPOUT_BROWSER=firefox`，或命令行运行 `node bin/agy-dart.mjs popout --firefox`（可选值：`auto` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`）。
 
 也可以用命令切拦截档位和工具加载方式：
 

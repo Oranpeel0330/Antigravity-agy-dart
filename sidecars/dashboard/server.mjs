@@ -929,6 +929,7 @@ export async function handlePopoutMutation(
     openWindowFn = openPopoutCompanionWindow,
     setAlwaysOnTopFn = setPopoutWindowAlwaysOnTop,
     preferredBrowser = undefined,
+    preferredBrowserPath = undefined,
     env = process.env,
     platform = process.platform
   } = {}
@@ -1031,10 +1032,13 @@ export async function handlePopoutMutation(
     const effectiveFocusExisting =
       data.focusExisting !== undefined ? data.focusExisting : resolved.reused !== false;
     const wantAlwaysOnTop = data.alwaysOnTop !== undefined ? data.alwaysOnTop : alwaysOnTopSupported;
+    const effectiveCfg = getEffectiveConfig({ env });
     const effectiveBrowser =
       preferredBrowser !== undefined
         ? parsePopoutBrowser(preferredBrowser) ?? "auto"
-        : getEffectiveConfig({ env }).popoutBrowser;
+        : effectiveCfg.popoutBrowser;
+    const effectiveBrowserPath =
+      preferredBrowserPath !== undefined ? preferredBrowserPath : effectiveCfg.popoutBrowserPath;
     const openRes = await openWindowFn(resolved.url, {
       width: data.width ?? DEFAULT_POPOUT_WIDTH,
       height: data.height ?? DEFAULT_POPOUT_HEIGHT,
@@ -1043,6 +1047,7 @@ export async function handlePopoutMutation(
       focusPin: data.alwaysOnTop !== undefined ? data.alwaysOnTop : _popoutAlwaysOnTop,
       alwaysOnTop: wantAlwaysOnTop,
       preferredBrowser: effectiveBrowser,
+      preferredBrowserPath: effectiveBrowserPath,
       env,
       platform
     });
