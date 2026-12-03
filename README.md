@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.0/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.0/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 Send this to Antigravity:
 
 ```text
-Clone tag v1.13.2 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.14.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.13.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.14.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -131,7 +131,7 @@ Everyday switches live right in the **agy-dart Context** side panel:
 - **Auto-Keepalive (off by default)**: Turn it on for the current chat in the panel, or click **Warm 1×** next to the countdown anytime for a single manual ping. Use **Global Warm** to set the default count and schedule (**Auto**, **Fixed 4 / 9 / 15 min**, or **Custom 1–60 min**). Turning warming off for a chat also silences its expiry and limit alerts.
   > Note: Each warm-up asks the model for a short `OK` reply and uses input tokens (or the full conversation if the cache already expired).
 - **Desktop alerts (off by default)**: Cache expiry, stalled-chat alerts, and background quota burn alerts (**Burn Alert: OFF/ON**) all start off and can be toggled individually.
-- **One-click & automatic updates**: Click **Check Update** / **Update Now** in the top bar anytime, or toggle **Auto-Update: OFF/ON** (off by default) for silent same-major upgrades.
+- **One-click & automatic updates (with multi-source / CN mirror fallback)**: Click **Check Update** / **Update Now** in the top bar anytime, toggle **Auto-Update: OFF/ON** (off by default) for silent same-major upgrades, or switch the top-bar update source (`Auto` / `Official` / `CN Mirror`) for static-manifest checks (`jsDelivr` / raw / mirrors before GitHub API) and SHA-256-verified mirror downloads.
 - **Other panel controls**: Pause protection, clear old local data, and adjust file-size limits directly in the panel.
 - **Thinking-token burn alert (`~/.agy-dart/config.json` / `AGY_DART_*`)**: When opt-in `cacheWatchInlineAlerts` is enabled, `PreInvocation` emits a single-shot zero-prefix-pollution notice if a high-reasoning model's thinking tokens and cost share exceed thresholds (`thinkingBurnAlert`: `true` via `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`, `thinkingBurnMinTokens`: `30000` via `AGY_DART_THINKING_BURN_MIN_TOKENS`, `thinkingBurnMinCostSharePct`: `60` via `AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`).
 - **Mini companion window browser (`popoutBrowser`, Firefox & non-C: drive support)**: Defaults to Edge / Chrome / Brave / Chromium and automatically falls back to **Firefox** (using an isolated profile at `~/.agy-dart/popout-profile/firefox` with anti-throttling `user.js` and toolbar-hiding `userChrome.css` without touching your daily Firefox profile). On Windows, it also queries `App Paths` in the registry to detect browsers installed on custom drives (D:/E:/etc.), and portable/custom executables can be configured via `"popoutBrowserPath"` in `~/.agy-dart/config.json` or `AGY_DART_POPOUT_BROWSER_PATH`. To prefer Firefox even when Edge/Chrome is installed, set `"popoutBrowser": "firefox"` in `~/.agy-dart/config.json`, set `AGY_DART_POPOUT_BROWSER=firefox`, or run `node bin/agy-dart.mjs popout --firefox` (values: `auto` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`).
@@ -166,6 +166,11 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.14.0
+- **Accurate KV-Cache hit rates on large (>2 MiB) transcripts & unreported-telemetry alignment**: Eliminates hit-rate distortion caused by tail-only sampling on transcripts over 2 MiB using a 3-tier full-session reader (same-directory compact `transcript.jsonl` ≤4 MiB with continuity anchoring and in-place tail stitching → 64 KiB UTF-8-safe streaming `readTranscriptFullLight` ≤32 MiB preserving true payload byte/token attribution → 512 KiB tail fallback), while retaining full-fidelity `checkStatus` excerpts via non-destructive tail overlay. Excludes turns with omitted cache-read telemetry (`cacheReadReported === false`) from hit-rate denominators, cost savings, and bust/waste counts—surfacing them separately across analyzer metrics, ASCII/Markdown reports, and EN/ZH dashboard tooltips/chips—and deduplicates repeated explicit `step_index` entries in place with subagent isolation and zeroed-duplicate safety.
+- **Multi-source static manifest (`latest.json`) & CN mirror update fallback**: Adds static-manifest update checks (`jsDelivr` / CN mirrors / GitHub raw before GitHub API) and SHA-256-verified multi-mirror tarball download fallback, paired with a compact `Auto` / `Official` / `CN Mirror` source switcher in the dashboard top bar.
+- **Non-C: Windows browser detection for the Mini Companion Window**: Automatically queries Windows Registry `App Paths` to detect Edge / Chrome / Brave / Chromium / Firefox installed on custom drives (D:/E:/etc.), and supports portable/custom executables via `popoutBrowserPath` (`~/.agy-dart/config.json`) or `AGY_DART_POPOUT_BROWSER_PATH`.
 
 ### v1.13.2
 - **Configurable Handoff Prompt greeting (Issue #10)**: Added a greeting selector inside the Handoff Brief drawer—keeping `Sweetie` / `宝宝` as the default while adding neutral encouraging presets (`Partner` / `伙伴`, `Wingman` / `战友`), `None` for team-friendly sharing, and `Custom...` (up to 24 characters, sanitized and empty-safe). Both the prompt opening and generated brief's first-sentence constraint follow the selection, persisted in SQLite and synced automatically to the Mini Companion Window.

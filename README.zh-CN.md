@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.0/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.0/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.13.2 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.14.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.13.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.14.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -131,7 +131,7 @@ node scripts/install.mjs uninstall                   # 卸载
 - **自动续温（默认关闭）**：需要时给当前对话打开「自动续温」，也可以随时点倒计时旁的 **「续温 1×」** 手动续一次；想统一设默认次数和间隔，点「全局续温」（支持 **动态估算**、**固定 4 / 9 / 15 分钟** 或 **自定义 1–60 分钟**）。关掉当前窗口的自动续温后，快过期和次数用完都不会再弹窗。
   > 说明：每次续温都会让模型回一个 `OK` 并消耗一点输入额度；如果缓存其实已经过期，会重新处理一遍整段历史。
 - **桌面弹窗提醒（默认关闭）**：缓存临期、任务卡死、后台偷烧额度（**偷烧弹窗提醒**）的桌面弹窗全默认关闭，按需在面板里单独打开。
-- **一键更新 / 自动更新**：顶栏可直接点「检查更新 / 立即更新」原地升级；旁边的 **「自动更新：关/开」** 默认关闭，打开后同大版本新发布会在后台静默升级。
+- **一键更新 / 自动更新（支持国内镜像与多源回退）**：顶栏可直接点「检查更新 / 立即更新」原地升级，或点「自动 / 官方直连 / 国内镜像」切换更新源（优先走 `jsDelivr` / 静态清单 `latest.json` 与 SHA-256 校验镜像下载，失败自动回退官方直连）；旁边的 **「自动更新：关/开」** 默认关闭，打开后同大版本新发布会在后台静默升级。
 - **其他开关**：暂停保护、清理旧记录、调整文件读取大小上限，都可以在面板里直接改。
 - **高推理思考烧额提醒（`~/.agy-dart/config.json` / `AGY_DART_*`）**：开启可选内联横幅 `cacheWatchInlineAlerts` 后，当高推理模型的思考 Token 与成本占比双达标时，`PreInvocation` 会单次触发零前缀污染提示（`thinkingBurnAlert` 默认 `true`，环境变量 `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`；`thinkingBurnMinTokens` 默认 `30000`，`AGY_DART_THINKING_BURN_MIN_TOKENS`；`thinkingBurnMinCostSharePct` 默认 `60`，`AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`）。
 - **悬浮小窗浏览器选择（支持 Firefox 与非 C 盘识别）**：默认优先使用 Edge / Chrome / Brave / Chromium，未安装时自动回退到 **Firefox**（采用独立配置档 `~/.agy-dart/popout-profile/firefox` + `user.js` 防节流 + `userChrome.css` 隐藏标签与地址栏，不影响日常 Firefox 数据）。Windows 下除默认目录外还会自动查询注册表 `App Paths` 识别安装到 D/E 盘等任意盘符的浏览器；绿色便携版或自定义路径可在 `~/.agy-dart/config.json` 设置 `"popoutBrowserPath": "D:\\...\\firefox.exe"` 或环境变量 `AGY_DART_POPOUT_BROWSER_PATH`。若系统已装 Edge/Chrome 但想指定用 Firefox，可在 `~/.agy-dart/config.json` 设置 `"popoutBrowser": "firefox"`、设环境变量 `AGY_DART_POPOUT_BROWSER=firefox`，或命令行运行 `node bin/agy-dart.mjs popout --firefox`（可选值：`auto` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`）。
@@ -166,6 +166,11 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.14.0
+- **缓存命中率口径对齐与 >2 MiB 全量防失真**：消除 `transcript_full.jsonl` 超过 2 MiB 仅尾读导致前半段高命中轮次被截掉的问题——按三档加载（优先同目录 ≤4 MiB 精简 `transcript.jsonl` + 锚点校验与边界就地拼接 → 无精简文件时走 64 KiB 分块流式 `readTranscriptFullLight` ≤32 MiB 且保留真实字节/token 归因 → 超 32 MiB 回退尾读），同时通过非破坏性尾覆盖保留完整 `checkStatus` 报错摘录与失败优先规则；将未上报缓存读数（`cacheReadReported === false`）从命中率分母、成本节省与失效计数中剔除并单独标出（支持单/多会话、ASCII/Markdown 与面板中英文悬浮详情和中性标识），并按主会话/子代理隔离就地去重重复 `step_index`。
+- **多源静态更新清单（`latest.json`）与国内镜像回退**：检查更新优先读取 `jsDelivr` / 国内镜像 / GitHub raw 静态清单（免受 GitHub API 限流），下载安装包支持多镜像自动回退与严格 SHA-256 校验，并在面板顶栏提供「自动 / 官方直连 / 国内镜像」一键切换。
+- **悬浮小窗支持非 C 盘浏览器自动识别**：Windows 下除默认安装目录外，自动查询注册表 `App Paths` 识别安装在 D/E 盘等任意盘符的 Edge / Chrome / Brave / Chromium / Firefox，并支持通过 `popoutBrowserPath` 或环境变量 `AGY_DART_POPOUT_BROWSER_PATH` 指定便携版/自定义路径。
 
 ### v1.13.2
 - **交接指令称呼可自由切换（回应 #10）**：在右侧面板「交接简报」抽屉新增称呼选项——默认保留「宝宝 / Sweetie」，同时新增中性鼓励称呼（「伙伴 / Partner」「战友 / Wingman」）、适合工作协作与截图分享的「无称呼」，以及最多 24 字的「自定义称呼」（自动清洗特殊符号与首尾标点，留空按无称呼处理）；指令开头与交接单首句约束同步联动，并经 SQLite 持久化自动同步到悬浮小窗。
