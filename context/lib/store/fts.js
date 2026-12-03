@@ -71,23 +71,43 @@ function parseMarkdownHeadingLinear(line) {
   return { level: hashes, text: line.slice(start, end) };
 }
 
+export function normalizeWorktreePathForMatch(p, platform = process.platform) {
+  if (typeof p !== "string") return "";
+  const trimmed = p.trim();
+  if (!trimmed) return "";
+  if (platform === "win32") {
+    const stripped = trimmed.replace(/[\\/]+$/, "").replace(/\\/g, "/");
+    return stripped.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+  }
+  const stripped = trimmed.replace(/\/+$/, "");
+  return !stripped && trimmed.startsWith("/") ? "/" : stripped;
+}
+
+function worktreeMatchExpr(column = "worktree", platform = process.platform) {
+  if (platform === "win32") {
+    return `lower(replace(rtrim(${column}, '/\\'), '\\', '/')) = ?`;
+  }
+  return `(CASE WHEN rtrim(${column}, '/') = '' AND ${column} != '' THEN '/' ELSE rtrim(${column}, '/') END) = ?`;
+}
+
 export class FtsMethods {
   // Older MCP clients stored anonymous data under one shared ID. Only these rows
   // carry a per-operation worktree; the shared checkpoint and caches can be mixed.
   adoptLegacyWorkspaceData(worktree, sessionId) {
     this.open();
-    const match = "session_id = 'default' AND worktree = ?";
+    const normWt = normalizeWorktreePathForMatch(worktree);
+    const match = `session_id = 'default' AND ${worktreeMatchExpr("worktree")}`;
     const sources = "SELECT id FROM sources WHERE " + match;
-    const hasSources = this.db.prepare(sources + " LIMIT 1").get(worktree);
-    const hasEvents = this.db.prepare("SELECT 1 FROM events WHERE " + match + " LIMIT 1").get(worktree);
+    const hasSources = this.db.prepare(sources + " LIMIT 1").get(normWt);
+    const hasEvents = this.db.prepare("SELECT 1 FROM events WHERE " + match + " LIMIT 1").get(normWt);
     if (!hasSources && !hasEvents) return;
     this._withWriteTx(() => {
       if (hasSources) {
-        this.db.prepare("UPDATE chunks SET session_id = ? WHERE " + match).run(sessionId, worktree);
-        this.db.prepare("UPDATE chunks_tri SET session_id = ? WHERE session_id = 'default' AND source_id IN (" + sources + ")").run(sessionId, worktree);
-        this.db.prepare("UPDATE sources SET session_id = ? WHERE " + match).run(sessionId, worktree);
+        this.db.prepare("UPDATE chunks SET session_id = ? WHERE " + match).run(sessionId, normWt);
+        this.db.prepare("UPDATE chunks_tri SET session_id = ? WHERE session_id = 'default' AND source_id IN (" + sources + ")").run(sessionId, normWt);
+        this.db.prepare("UPDATE sources SET session_id = ? WHERE " + match).run(sessionId, normWt);
       }
-      this.db.prepare("UPDATE events SET session_id = ? WHERE " + match).run(sessionId, worktree);
+      this.db.prepare("UPDATE events SET session_id = ? WHERE " + match).run(sessionId, normWt);
     });
   }
 
@@ -314,7 +334,8 @@ export class FtsMethods {
   indexContent({ sessionId, worktree, agent, kind, label, content, sourceId, isMarkdown = null, dedup = false }) {
     this.open();
     const sid = sessionId || "default";
-    const wt = worktree || process.cwd();
+    const wt = typeof worktree === "string" && worktree.trim() ? worktree.trim() : process.cwd();
+    const normWt = normalizeWorktreePathForMatch(wt);
     const ag = agent || "antigravity";
     const k = kind || "content";
     const lbl = label || "untitled";
@@ -324,15 +345,16 @@ export class FtsMethods {
     const now = Date.now();
 
     if (dedup === true && !sourceId && totalBytes > 0) {
+      const wtMatch = worktreeMatchExpr("worktree");
       const existing = this.db
         .prepare(`
           SELECT id, label, bytes_total, chunk_count
           FROM sources
-          WHERE session_id = ? AND worktree = ? AND content_hash = ?
+          WHERE session_id = ? AND ${wtMatch} AND content_hash = ?
           ORDER BY accessed_ts DESC
           LIMIT 1
         `)
-        .get(sid, wt, contentHash);
+        .get(sid, normWt, contentHash);
       if (existing) {
         this._withBusyRetry(() => {
           this.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(now, existing.id);
@@ -401,14 +423,31 @@ export class FtsMethods {
   }
 
   /** Search indexed chunks using BM25 + Trigram Reciprocal Rank Fusion */
-  search({ queries, sourceId, sessionId, worktree, scope = "session", limit = 5, offset = 0, includeMemory = true }) {
+  search({
+    queries,
+    sourceId,
+    sessionId,
+    worktree,
+    scope = "session",
+    limit = 5,
+    offset = 0,
+    includeMemory = true,
+    sinceTs = null
+  }) {
     this.open();
     const queryList = Array.isArray(queries) ? queries : [queries];
-    const maxHits = Math.min(Math.max(1, limit || 5), 20);
-    const skipHits = Math.max(0, offset || 0);
+    const maxHits = Math.min(Math.max(1, Math.trunc(Number(limit)) || 5), 20);
+    const skipHits = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(Number(offset)) || 0));
+    const parsedSinceTs =
+      sinceTs !== null && sinceTs !== undefined && sinceTs !== "" && typeof sinceTs !== "boolean"
+        ? Number(sinceTs)
+        : NaN;
+    const effSinceTs = Number.isFinite(parsedSinceTs) && parsedSinceTs > 0 ? parsedSinceTs : null;
     const effScope = scope === "all" ? "all" : scope === "worktree" ? "worktree" : "session";
     const effSid = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : "default";
     const effWorktree = typeof worktree === "string" && worktree.trim() ? worktree.trim() : "";
+    const effWorktreeNorm = effWorktree ? normalizeWorktreePathForMatch(effWorktree) : "";
+    const wtMatchSources = worktreeMatchExpr("s.worktree");
     const isAnonSid = effSid === "default" || effSid.startsWith("workspace:");
     const rootSid =
       effScope === "session" && !isAnonSid && typeof this.resolveRootSessionId === "function"
@@ -429,182 +468,104 @@ export class FtsMethods {
         ? Array.from(new Set([...familyIds, ...memorySessionIds]))
         : familyIds;
 
-    const scores = new Map();
-
-    for (const q of queryList) {
-      if (!q || typeof q !== "string") continue;
-      const porterQ = sanitizeFtsQuery(q);
-      const trigramQ = sanitizeTrigramQuery(q);
-
-      // 1. Porter FTS5 with BM25 ranking
-      if (porterQ) {
-        let sql = `
-          SELECT rowid, source_id, ord, body, title, session_id, worktree, bm25(chunks) AS rank
-          FROM chunks
-          WHERE chunks MATCH ?
-        `;
-        const params = [porterQ];
-
-        if (!allowMemory) {
-          sql += " AND session_id NOT LIKE 'memory:%'";
-        }
-        if (sourceId) {
-          sql += " AND source_id = ?";
-          params.push(sourceId);
-        }
-        if (effScope === "session") {
-          if (isAnonSid) {
-            if (memorySessionIds.length > 0) {
-              const memPh = memorySessionIds.map(() => "?").join(",");
-              sql += ` AND (session_id = ? OR session_id IN (${memPh}) OR source_id IN (SELECT id FROM sources WHERE origin_session_id = ? AND (? = '' OR worktree = ?)))`;
-              params.push(effSid, ...memorySessionIds, effSid, effWorktree, effWorktree);
-            } else {
-              sql += " AND (session_id = ? OR source_id IN (SELECT id FROM sources WHERE origin_session_id = ? AND (? = '' OR worktree = ?)))";
-              params.push(effSid, effSid, effWorktree, effWorktree);
-            }
-          } else if (effectiveFamilyIds.length > 1) {
-            sql += ` AND session_id IN (${effectiveFamilyIds.map(() => "?").join(",")})`;
-            params.push(...effectiveFamilyIds);
-          } else {
-            sql += " AND session_id = ?";
-            params.push(rootSid);
-          }
-        } else if (effScope === "worktree") {
-          if (effWorktree) {
-            if (memorySessionIds.length > 0) {
-              const memPh = memorySessionIds.map(() => "?").join(",");
-              sql += ` AND (worktree = ? OR session_id IN (${memPh}))`;
-              params.push(effWorktree, ...memorySessionIds);
-            } else {
-              sql += " AND worktree = ?";
-              params.push(effWorktree);
-            }
-          } else {
-            sql += " AND session_id = ?";
-            params.push(effSid);
-          }
-        }
-
-        sql += " ORDER BY rank LIMIT 30";
-
-        try {
-          const rows = this.db.prepare(sql).all(...params);
-          rows.forEach((row, rankIdx) => {
-            const key = `${row.source_id}:${row.ord}`;
-            const rrf = 1.0 / (RRF_K + rankIdx + 1);
-            const existing = scores.get(key);
-            if (existing) {
-              existing.rrfScore += rrf;
-              existing.matches.push({ query: q, type: "porter", rank: rankIdx + 1 });
-            } else {
-              scores.set(key, {
-                rowid: row.rowid,
-                sourceId: row.source_id,
-                ord: row.ord,
-                body: row.body,
-                title: row.title,
-                sessionId: row.session_id,
-                worktree: row.worktree,
-                rrfScore: rrf,
-                matches: [{ query: q, type: "porter", rank: rankIdx + 1 }]
-              });
-            }
-          });
-        } catch {
-          // Porter match error ignored
-        }
+    // Rank every matching chunk before paging. Keep the large intermediate result
+    // in SQLite, and fetch bodies only for the small page returned to the caller.
+    const rankedStreams = [];
+    const bindings = [];
+    for (const [table, sanitize] of [["chunks", sanitizeFtsQuery], ["chunks_tri", sanitizeTrigramQuery]]) {
+      const terms = queryList.map(sanitize).filter(Boolean);
+      if (terms.length === 0) continue;
+      const isPorter = table === "chunks";
+      const conditions = [`${table} MATCH q.value`];
+      bindings.push(JSON.stringify(terms));
+      if (!allowMemory) conditions.push("c.session_id NOT LIKE 'memory:%'");
+      if (sourceId) {
+        conditions.push("c.source_id = ?");
+        bindings.push(sourceId);
+      }
+      if (effSinceTs !== null) {
+        conditions.push("s.created_ts >= ?");
+        bindings.push(effSinceTs);
       }
 
-      // 2. Trigram FTS5
-      if (trigramQ) {
-        let sqlTri = `
-          SELECT t.rowid, t.source_id, t.ord, t.body, t.session_id, s.worktree
-          FROM chunks_tri t
-          LEFT JOIN sources s ON s.id = t.source_id
-          WHERE chunks_tri MATCH ?
-        `;
-        const paramsTri = [trigramQ];
-
-        if (!allowMemory) {
-          sqlTri += " AND t.session_id NOT LIKE 'memory:%'";
+      let joinSources = effSinceTs !== null;
+      const sessionCondition = (ids) => {
+        bindings.push(...ids);
+        return `c.session_id IN (${ids.map(() => "?").join(",")})`;
+      };
+      if (effScope === "session") {
+        if (isAnonSid) {
+          joinSources = true;
+          const sessionMatch = sessionCondition([effSid, ...memorySessionIds]);
+          conditions.push(`(${sessionMatch} OR (s.origin_session_id = ? AND (? = '' OR ${wtMatchSources})))`);
+          bindings.push(effSid, effWorktreeNorm, effWorktreeNorm);
+        } else {
+          conditions.push(sessionCondition(effectiveFamilyIds));
         }
-        if (sourceId) {
-          sqlTri += " AND t.source_id = ?";
-          paramsTri.push(sourceId);
-        }
-        if (effScope === "session") {
-          if (isAnonSid) {
-            if (memorySessionIds.length > 0) {
-              const memPh = memorySessionIds.map(() => "?").join(",");
-              sqlTri += ` AND (t.session_id = ? OR t.session_id IN (${memPh}) OR (s.origin_session_id = ? AND (? = '' OR s.worktree = ?)))`;
-              paramsTri.push(effSid, ...memorySessionIds, effSid, effWorktree, effWorktree);
-            } else {
-              sqlTri += " AND (t.session_id = ? OR (s.origin_session_id = ? AND (? = '' OR s.worktree = ?)))";
-              paramsTri.push(effSid, effSid, effWorktree, effWorktree);
-            }
-          } else if (effectiveFamilyIds.length > 1) {
-            sqlTri += ` AND t.session_id IN (${effectiveFamilyIds.map(() => "?").join(",")})`;
-            paramsTri.push(...effectiveFamilyIds);
-          } else {
-            sqlTri += " AND t.session_id = ?";
-            paramsTri.push(rootSid);
-          }
-        } else if (effScope === "worktree") {
-          if (effWorktree) {
-            if (memorySessionIds.length > 0) {
-              const memPh = memorySessionIds.map(() => "?").join(",");
-              sqlTri += ` AND (s.worktree = ? OR t.session_id IN (${memPh}))`;
-              paramsTri.push(effWorktree, ...memorySessionIds);
-            } else {
-              sqlTri += " AND s.worktree = ?";
-              paramsTri.push(effWorktree);
-            }
-          } else {
-            sqlTri += " AND t.session_id = ?";
-            paramsTri.push(effSid);
-          }
-        }
-
-        sqlTri += " LIMIT 30";
-
-        try {
-          const rowsTri = this.db.prepare(sqlTri).all(...paramsTri);
-          rowsTri.forEach((row, rankIdx) => {
-            const key = `${row.source_id}:${row.ord}`;
-            const rrf = 1.0 / (RRF_K + rankIdx + 1);
-            const existing = scores.get(key);
-            if (existing) {
-              existing.rrfScore += rrf;
-              existing.matches.push({ query: q, type: "trigram", rank: rankIdx + 1 });
-            } else {
-              scores.set(key, {
-                rowid: row.rowid,
-                sourceId: row.source_id,
-                ord: row.ord,
-                body: row.body,
-                title: "",
-                sessionId: row.session_id,
-                worktree: row.worktree || "",
-                rrfScore: rrf,
-                matches: [{ query: q, type: "trigram", rank: rankIdx + 1 }]
-              });
-            }
-          });
-        } catch {
-          // Trigram match error ignored
+      } else if (effScope === "worktree") {
+        if (effWorktreeNorm) {
+          if (!isPorter) joinSources = true;
+          const matchWorkspace = isPorter ? worktreeMatchExpr("c.worktree") : wtMatchSources;
+          bindings.push(effWorktreeNorm);
+          conditions.push(memorySessionIds.length
+            ? `(${matchWorkspace} OR ${sessionCondition(memorySessionIds)})`
+            : matchWorkspace);
+        } else {
+          conditions.push(sessionCondition([effSid]));
         }
       }
+      rankedStreams.push(`
+        SELECT c.source_id, c.ord, ${isPorter ? "c.rowid" : "NULL"} AS porter_id,
+               ${isPorter ? "NULL" : "c.rowid"} AS tri_id,
+               row_number() OVER (PARTITION BY q.key ORDER BY c.rank, c.source_id, c.ord) AS position
+        FROM json_each(?) q CROSS JOIN ${table} c
+        ${joinSources ? "LEFT JOIN sources s ON s.id = c.source_id" : ""}
+        WHERE ${conditions.join(" AND ")}
+      `);
     }
+    if (rankedStreams.length === 0) {
+      return { hits: [], totalMatches: 0, returned: 0, offset: skipHits, limit: maxHits };
+    }
+    const orderBy = "rrfScore DESC, sourceId, ord";
+    const pageRows = this.db.prepare(`
+      WITH ranked AS (${rankedStreams.join(" UNION ALL ")}),
+      fused AS MATERIALIZED (
+        SELECT source_id AS sourceId, ord, max(porter_id) AS porterRowid, max(tri_id) AS triRowid,
+               sum(1.0 / (? + position)) AS rrfScore, count(*) AS matches
+        FROM ranked GROUP BY source_id, ord
+      ),
+      page AS (SELECT * FROM fused ORDER BY ${orderBy} LIMIT ? OFFSET ?)
+      SELECT totals.totalMatches, page.*
+      FROM (SELECT count(*) AS totalMatches FROM fused) totals LEFT JOIN page ON 1
+      ORDER BY ${orderBy}
+    `).all(...bindings, RRF_K, maxHits, skipHits);
+    // LEFT JOIN keeps the total even for an empty or out-of-range page.
+    const totalMatches = pageRows[0].totalMatches;
+    const paginated = pageRows.filter((row) => row.sourceId !== null);
 
-    const allHits = Array.from(scores.values()).sort((a, b) => b.rrfScore - a.rrfScore);
-    const paginated = allHits.slice(skipHits, skipHits + maxHits);
-
+    const lookupChunkByRowidStmt = this.db.prepare("SELECT body, title FROM chunks WHERE rowid = ? LIMIT 1");
+    const lookupTriByRowidStmt = this.db.prepare("SELECT body FROM chunks_tri WHERE rowid = ? LIMIT 1");
     const lookupTitleStmt = this.db.prepare("SELECT title FROM chunks WHERE source_id = ? AND ord = ? LIMIT 1");
     const touchSourceStmt = this.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?");
     const nowTs = Date.now();
     const touchedSources = new Set();
 
     const formatted = paginated.map((hit) => {
+      if (hit.porterRowid !== null) {
+        try {
+          const row = lookupChunkByRowidStmt.get(hit.porterRowid);
+          if (row) {
+            hit.body = row.body || "";
+            if (row.title) hit.title = row.title;
+          }
+        } catch {}
+      }
+      if (!hit.body && hit.triRowid !== null) {
+        try {
+          const row = lookupTriByRowidStmt.get(hit.triRowid);
+          if (row && row.body) hit.body = row.body;
+        } catch {}
+      }
       if (!hit.title) {
         try {
           const row = lookupTitleStmt.get(hit.sourceId, hit.ord);
@@ -625,14 +586,14 @@ export class FtsMethods {
         ord: hit.ord,
         title: hit.title || hit.sourceId,
         rrfScore: parseFloat(hit.rrfScore.toFixed(5)),
-        matches: hit.matches.length,
+        matches: hit.matches,
         snippet
       };
     });
 
     return {
       hits: formatted,
-      totalMatches: allHits.length,
+      totalMatches,
       returned: formatted.length,
       offset: skipHits,
       limit: maxHits
@@ -769,7 +730,8 @@ export class FtsMethods {
       rawDirect && rawDirect.length <= 128 && !/[\x00-\x1f\x7f\\/]/.test(rawDirect) && !/^(?:default|all|app|lifetime|__unbound__)$/i.test(rawDirect)
         ? rawDirect
         : owner;
-    const normWt = typeof worktree === "string" ? worktree.trim() : "";
+    const normWt = normalizeWorktreePathForMatch(worktree);
+    const wtMatch = worktreeMatchExpr("worktree");
     const toolFilter = typeof tool === "string" && ["read_slices", "run_checks", "batch_search"].includes(tool) ? tool : "";
 
     let candidate;
@@ -778,7 +740,7 @@ export class FtsMethods {
         .prepare(
           "SELECT seq FROM events WHERE claim_fingerprint = ? AND tool = ? " +
           "AND (session_id = 'default' OR session_id GLOB 'workspace:*') " +
-          "ORDER BY CASE WHEN ? != '' AND lower(worktree) = lower(?) THEN 0 ELSE 1 END ASC, seq DESC LIMIT 1"
+          `ORDER BY CASE WHEN ? != '' AND ${wtMatch} THEN 0 ELSE 1 END ASC, seq DESC LIMIT 1`
         )
         .get(fingerprint, toolFilter, normWt, normWt);
     } else {
@@ -786,7 +748,7 @@ export class FtsMethods {
         .prepare(
           "SELECT seq FROM events WHERE claim_fingerprint = ? AND tool IN ('read_slices', 'run_checks', 'batch_search') " +
           "AND (session_id = 'default' OR session_id GLOB 'workspace:*') " +
-          "ORDER BY CASE WHEN ? != '' AND lower(worktree) = lower(?) THEN 0 ELSE 1 END ASC, seq DESC LIMIT 1"
+          `ORDER BY CASE WHEN ? != '' AND ${wtMatch} THEN 0 ELSE 1 END ASC, seq DESC LIMIT 1`
         )
         .get(fingerprint, normWt, normWt);
     }
@@ -1062,7 +1024,7 @@ export class FtsMethods {
       sessionId: sid,
       recentSources: sources,
       recentEvents: events,
-      sessionCheckpoint: this.getSessionCheckpoint(sid)
+      sessionCheckpoint: sinceTs ? this.getSessionCheckpoint(sid, { sinceTs }) : this.getSessionCheckpoint(sid)
     };
   }
 

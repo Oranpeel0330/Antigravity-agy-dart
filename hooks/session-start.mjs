@@ -7,6 +7,7 @@
  *   2. Semi-static workspace structure + git-HEAD-cached import hotspot hubs
  *   3. Volatile git branch / working-tree status last
  */
+import { battleBranchSessionId, isBattleModePayload } from "../context/lib/conversation-identity.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -93,9 +94,7 @@ export function isSubagentPayload(payload, env = process.env) {
     }
   }
 
-  const isBattle = Boolean(
-    p.isBattleMode || p.is_battle_mode || common?.isBattleMode || common?.is_battle_mode || meta?.isBattleModeFork
-  );
+  const isBattle = isBattleModePayload(p);
   const rootId =
     nonEmptyString(p.rootConversationId) ||
     nonEmptyString(p.root_conversation_id) ||
@@ -185,6 +184,7 @@ function resolveSessionIds(rawOrPayload, env = process.env) {
     nonEmptyString(p.session_id) ||
     nonEmptyString(e.ANTIGRAVITY_CONVERSATION_ID);
   const rootSessionId =
+    battleBranchSessionId(p, convId, e) ||
     nonEmptyString(p.rootConversationId) ||
     nonEmptyString(p.root_conversation_id) ||
     nonEmptyString(common?.rootConversationId) ||

@@ -289,6 +289,7 @@ export function resolveTrustedCheckpointSessionId(
   return resolvedRoot;
 }
 
+const REMOTE_ALERT_CLAIM_TTL_MS = 45_000;
 export const DEFAULT_ORPHAN_TURN0_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_IDLE_LEASE_RETENTION_MS = 24 * 60 * 60 * 1000; // 24 hours
 const TERMINAL_STOP_REASON_RE =
@@ -1166,6 +1167,12 @@ export class WatchdogMonitor {
         ? options.orphanTurn0Ms
         : DEFAULT_ORPHAN_TURN0_MS;
     this.platform = options.platform || process.platform;
+    this.remoteAlertRetryBackoffMs =
+      options.remoteAlertRetryBackoffMs !== undefined &&
+      Number.isFinite(Number(options.remoteAlertRetryBackoffMs)) &&
+      Number(options.remoteAlertRetryBackoffMs) >= 0
+        ? Math.floor(Number(options.remoteAlertRetryBackoffMs))
+        : 10_000;
 
     this._timer = null;
     this._startupCleaned = false;
@@ -1180,12 +1187,16 @@ export class WatchdogMonitor {
     this._ttlNotifiedKeys = new Map();
     this._remoteStallSent = new Map();
     this._remoteKeepaliveExhaustedSent = new Map();
+    this._remoteWatermarkSent = new Map();
+    this._remoteAlertInFlight = new Set();
+    this._remoteAlertRetryAfter = new Map();
     this._turn0BackfillChecked = new Map();
     this._narrowMarginSkipped = new Map();
     this._shortCliffCache = new Map();
     this._shortCliffSkips = new Map();
     this._keepaliveInFlight = new Map();
     this._subagentIdentityCache = new Map();
+    this._userTurnReconcileCache = new Map();
     this._convApiCache = new Map();
     this._convApiInFlight = new Set();
     this._archivedDistilled = new Set();
@@ -1464,6 +1475,134 @@ export class WatchdogMonitor {
       .catch((err) => ({ ok: false, channel: remoteCfg.channel, error: err?.message || "remote_notify_failed" }));
   }
 
+  _resolveRemoteAlertRetryBackoffMs() {
+    const raw = Number(this.remoteAlertRetryBackoffMs);
+    return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 10_000;
+  }
+
+  _canAttemptRemoteAlert(flightKey, nowWallMs) {
+    if (!flightKey) return false;
+    if (this._remoteAlertInFlight.has(flightKey)) return false;
+    const retryAfter = this._remoteAlertRetryAfter.get(flightKey) || 0;
+    if (retryAfter > 0) {
+      const maxWindow = Math.max(this._resolveRemoteAlertRetryBackoffMs() * 2, 60_000);
+      if (retryAfter > nowWallMs && retryAfter - nowWallMs <= maxWindow) {
+        return false;
+      }
+      this._remoteAlertRetryAfter.delete(flightKey);
+    }
+    return true;
+  }
+
+  _recordRemoteAlertRetryBackoff(flightKey, nowWallMs, res = null) {
+    if (!flightKey) return;
+    if (res && res.skipped && (res.reason === "disabled" || res.reason === "event_unsubscribed")) {
+      this._remoteAlertRetryAfter.delete(flightKey);
+      return;
+    }
+    const backoffMs = this._resolveRemoteAlertRetryBackoffMs();
+    if (backoffMs <= 0) {
+      this._remoteAlertRetryAfter.delete(flightKey);
+      return;
+    }
+    if (this._remoteAlertRetryAfter.size >= 256 && !this._remoteAlertRetryAfter.has(flightKey)) {
+      const oldest = this._remoteAlertRetryAfter.keys().next().value;
+      if (oldest !== undefined) this._remoteAlertRetryAfter.delete(oldest);
+    }
+    const curNow = Number(this.nowFn());
+    const baseNow = Number.isFinite(curNow) && curNow > nowWallMs ? curNow : nowWallMs;
+    this._remoteAlertRetryAfter.set(flightKey, baseNow + backoffMs);
+  }
+
+  _pruneRemoteAlertMaps(liveIds) {
+    for (const id of this._remoteStallSent.keys()) {
+      if (!liveIds.has(id)) this._remoteStallSent.delete(id);
+    }
+    for (const id of this._remoteKeepaliveExhaustedSent.keys()) {
+      if (!liveIds.has(id)) this._remoteKeepaliveExhaustedSent.delete(id);
+    }
+    for (const id of this._remoteWatermarkSent.keys()) {
+      if (!liveIds.has(id)) this._remoteWatermarkSent.delete(id);
+    }
+    for (const key of this._remoteAlertRetryAfter.keys()) {
+      const sep1 = key.indexOf(":");
+      const sep2 = sep1 >= 0 ? key.indexOf(":", sep1 + 1) : -1;
+      const cid = sep1 >= 0 && sep2 > sep1 ? key.slice(sep1 + 1, sep2) : "";
+      if (cid && !liveIds.has(cid)) {
+        this._remoteAlertRetryAfter.delete(key);
+      }
+    }
+  }
+
+  // Reserve before contacting the provider. The deadline lets other Sidecars recover
+  // when a sender exits during DNS validation or delivery (both bounded to 15s).
+  _reserveRemoteAlert(store, key, value, nowWallMs) {
+    const read = (store?.getTimedMeta || store?.getMeta)?.bind(store);
+    const write = (store?.setTimedMeta || store?.setMeta)?.bind(store);
+    if (!read || !write) return (delivered, isCurrent) => delivered && (!isCurrent || isCurrent());
+
+    const pendingKey = key + ":pending";
+    const owner = JSON.stringify({ id: crypto.randomUUID(), expiresAt: nowWallMs + REMOTE_ALERT_CLAIM_TTL_MS });
+    const inTransaction = (fn) => {
+      if (!store._withWriteTx) return fn();
+      store.open?.();
+      return store.db?.isTransaction ? fn() : store._withWriteTx(fn);
+    };
+    try {
+      const reserved = inTransaction(() => {
+        if (read(key, "") === value) return false;
+        const pending = read(pendingKey, "");
+        if (pending) {
+          let expiresAt = 0;
+          try { expiresAt = JSON.parse(pending).expiresAt; } catch {}
+          if (expiresAt > nowWallMs && expiresAt <= nowWallMs + REMOTE_ALERT_CLAIM_TTL_MS) return false;
+        }
+        write(pendingKey, owner);
+        return true;
+      });
+      if (!reserved) return null;
+      return (delivered, isCurrent) => inTransaction(() => {
+        if (read(pendingKey, "") !== owner) return false;
+        const confirmed = delivered && (!isCurrent || isCurrent());
+        if (confirmed) write(key, value);
+        if (store.deleteMeta) store.deleteMeta(pendingKey);
+        else write(pendingKey, "");
+        return confirmed;
+      });
+    } catch {
+      // Keep the event eligible for the next poll if the DB is busy.
+      return null;
+    }
+  }
+
+  _dispatchTrackedRemoteAlert(flightKey, alertInput, {
+    store, cfg, nowWallMs = this.nowFn(), dedupeKey, dedupeValue, isCurrent = null, onConfirmed
+  }) {
+    if (!this._canAttemptRemoteAlert(flightKey, nowWallMs)) return false;
+    const finish = this._reserveRemoteAlert(store, dedupeKey, dedupeValue, nowWallMs);
+    if (!finish) return false;
+    this._remoteAlertInFlight.add(flightKey);
+    void Promise.resolve()
+      .then(() => this.emitRemoteAlert(alertInput, { store, cfg, nowWallMs }))
+      .then((res) => {
+        if (res?.ok === true) {
+          this._remoteAlertRetryAfter.delete(flightKey);
+          if (finish(true, isCurrent)) onConfirmed();
+        } else {
+          finish(false);
+          this._recordRemoteAlertRetryBackoff(flightKey, nowWallMs, res);
+        }
+      })
+      .catch(() => {
+        try { finish(false); } catch {}
+        this._recordRemoteAlertRetryBackoff(flightKey, nowWallMs, null);
+      })
+      .finally(() => {
+        this._remoteAlertInFlight.delete(flightKey);
+      });
+    return true;
+  }
+
   _resolveDesktopNotifyEnabled(store, cfg) {
     if (this._hasCustomConfig) {
       if (store && typeof store.getMeta === "function") {
@@ -1522,11 +1661,30 @@ export class WatchdogMonitor {
     }
     const boolVal = Boolean(isSubagent);
     const isDefinitive = boolVal || Boolean(definitive);
-    const expiresTs = isDefinitive ? Number.POSITIVE_INFINITY : Number(nowMs || 0) + 15_000;
+    const safeNow = Number(nowMs || 0);
+    const expiresTs = isDefinitive ? Number.POSITIVE_INFINITY : safeNow + 15_000;
+    const definitiveFreshUntilTs = boolVal
+      ? Number.POSITIVE_INFINITY
+      : isDefinitive
+        ? safeNow + 5 * 60_000
+        : 0;
     this._subagentIdentityCache.set(conversationId, {
       isSubagent: boolVal,
-      expiresTs
+      definitive: isDefinitive,
+      expiresTs,
+      definitiveFreshUntilTs
     });
+  }
+
+  _rememberUserTurnReconcile(conversationId, entry) {
+    if (!conversationId) return;
+    if (this._userTurnReconcileCache.has(conversationId)) {
+      this._userTurnReconcileCache.delete(conversationId);
+    } else if (this._userTurnReconcileCache.size >= 256) {
+      const oldest = this._userTurnReconcileCache.keys().next().value;
+      if (oldest !== undefined) this._userTurnReconcileCache.delete(oldest);
+    }
+    this._userTurnReconcileCache.set(conversationId, entry);
   }
 
   _shouldAllowDefaultSummaryDb(store) {
@@ -1689,9 +1847,15 @@ export class WatchdogMonitor {
     this._scheduleConversationApiRefresh(store, cleanId, nowMs);
 
     const cached = this._subagentIdentityCache.get(cleanId);
-    // A child can gain its official parent link after its title and transcript exist.
-    // Only a positive worker identity may bypass the final pre-send check.
-    if (cached && nowMs < cached.expiresTs && (cached.isSubagent || !requireDefinitive)) {
+    // Reuse definitive main-session identity within its fresh TTL even for requireDefinitive:true;
+    // non-definitive entries still trigger a fresh disk/DB check before sending keepalives.
+    if (
+      cached &&
+      nowMs < cached.expiresTs &&
+      (cached.isSubagent ||
+        !requireDefinitive ||
+        (cached.definitive && nowMs < (cached.definitiveFreshUntilTs || 0)))
+    ) {
       return Boolean(cached.isSubagent);
     }
 
@@ -1716,7 +1880,16 @@ export class WatchdogMonitor {
         const summary = this.lookupSummaryFn?.(cleanId, {
           transcriptPath: txPath,
           allowDefaultDb,
-          checkSubagent: true
+          checkSubagent: true,
+          ...(requireDefinitive ? {} : { allowMemoryTtlMs: 15_000 }),
+          nowMs,
+          ...(!requireDefinitive
+            ? {
+                onStatSync: (n) => {
+                  if (Number.isFinite(n) && n > 0) this.statSyncCount += n;
+                }
+              }
+            : {})
         });
         if (summary) {
           summaryFound = Boolean(summary.found);
@@ -1737,6 +1910,7 @@ export class WatchdogMonitor {
 
     if (!detected && txPath) {
       try {
+        this.tailReadCount += 1;
         const genesisCls = classifyTranscriptGenesisFile(txPath);
         if (genesisCls === "subagent") {
           detected = true;
@@ -2291,6 +2465,7 @@ export class WatchdogMonitor {
       if (this._shortCliffCache.has(cacheKey)) {
         return this._shortCliffCache.get(cacheKey);
       }
+      this.tailReadCount += 1;
       const steps = this._hasCustomReadTail
         ? this.readTailFn(transcriptPath, 131072)
         : readTranscriptTail(transcriptPath);
@@ -3640,6 +3815,7 @@ export class WatchdogMonitor {
       remoteCfg,
       uiLang = "en",
       sleepJumpMs,
+      coveredConvIds = null,
       exhaustedConvMap = null,
       updatedLeasesById = null,
       activeChildParents = null
@@ -3657,12 +3833,14 @@ export class WatchdogMonitor {
       return;
     }
     const leadSec = Math.min(300, Math.max(15, Math.floor(Number(cfg.ttlNotifyLeadSec) || 60)));
-    const globalKaMax = this._resolveGlobalTtlKeepaliveMaxCount(store, cfg);
     for (const rawLease of leases) {
       const lease = (rawLease && updatedLeasesById?.get(rawLease.conversationId)) || rawLease;
       if (!lease || lease.phase !== WATCHDOG_PHASES.IDLE || lease.subphase !== "stopped") continue;
+      if (coveredConvIds && coveredConvIds.has(lease.conversationId)) continue;
       if (this._isConversationSubagent(store, lease.conversationId, lease)) continue;
       if (activeChildParents && activeChildParents.has(lease.conversationId)) continue;
+      const stopReason = String(lease.stopReason || "").trim();
+      if (INELIGIBLE_KEEPALIVE_STOP_REASON_RE.test(stopReason)) continue;
 
       const effectiveTtlSec = this._resolveLeaseEffectiveTtlSec(store, lease, cfg, nowWallMs);
       if (!(effectiveTtlSec > leadSec)) continue;
@@ -3673,14 +3851,22 @@ export class WatchdogMonitor {
       if (!exhaustedInfo && store && typeof store.getTtlKeepaliveState === "function") {
         // Direct fallback for fixed-interval keepalive + long TTL where idleSec > fixedMaxWindowSec
         try {
-          const kaState = store.getTtlKeepaliveState(lease.conversationId);
-          if (kaState && kaState.enabled !== false) {
-            const effMax = kaState.isCustomOverride
-              ? Number(kaState.maxCount || 0)
-              : Math.max(Number(kaState.maxCount || 0), Number(globalKaMax || 0), Number(cfg.ttlKeepaliveMaxCount || 0));
-            const used = Number(kaState.usedCount || 0);
-            if (effMax > 0 && used >= effMax) {
-              exhaustedInfo = { usedCount: used, maxCount: effMax };
+          if (this._resolveTtlKeepaliveEnabled(store, cfg, lease.conversationId, lease)) {
+            const kaState = store.getTtlKeepaliveState(lease.conversationId);
+            if (
+              kaState &&
+              kaState.enabled !== false &&
+              !kaState.coldMissTripped &&
+              !this._keepaliveInFlight.has(lease.conversationId) &&
+              !isKeepalivePendingAckActive(kaState, nowWallMs) &&
+              kaState.lastIdleAnchorTs > 0 &&
+              kaState.lastIdleAnchorTs !== timing.idleAnchorTs
+            ) {
+              const effMax = this._resolveTtlKeepaliveMaxCount(store, cfg, lease.conversationId);
+              const used = Number(kaState.usedCount || 0);
+              if (effMax > 0 && used >= effMax) {
+                exhaustedInfo = { usedCount: used, maxCount: effMax };
+              }
             }
           }
         } catch {}
@@ -3688,7 +3874,9 @@ export class WatchdogMonitor {
       if (!exhaustedInfo) continue;
 
       const dedupKey = `${lease.conversationId}:${timing.idleAnchorTs}`;
+      const flightKey = `ka:${lease.conversationId}:${dedupKey}`;
       if (this._remoteKeepaliveExhaustedSent.get(lease.conversationId) === dedupKey) continue;
+      if (!this._canAttemptRemoteAlert(flightKey, nowWallMs)) continue;
       if (this._isConversationKilled(store, lease.conversationId, lease)) continue;
       if (this._isConversationArchived(store, lease.conversationId, lease)) continue;
 
@@ -3704,16 +3892,14 @@ export class WatchdogMonitor {
           this._remoteKeepaliveExhaustedSent.set(lease.conversationId, dedupKey);
           continue;
         }
-        if (typeof store.setTimedMeta === "function") store.setTimedMeta(metaKey, dedupKey);
-        else if (typeof store.setMeta === "function") store.setMeta(metaKey, dedupKey);
       } catch {}
 
-      this._remoteKeepaliveExhaustedSent.set(lease.conversationId, dedupKey);
       const notifyLease = this._enrichNotificationLeaseIdentity(lease);
       const notifyWsLabel =
         notifyLease.workspaceLabel ||
         (notifyLease.cwd ? formatWorkspaceWindowLabel(notifyLease.cwd) : "");
-      void this.emitRemoteAlert(
+      this._dispatchTrackedRemoteAlert(
+        flightKey,
         {
           eventType: "keepalive_exhausted",
           severity: "warn",
@@ -3728,7 +3914,14 @@ export class WatchdogMonitor {
           },
           uiLang
         },
-        { store, cfg, nowWallMs }
+        {
+          store,
+          cfg,
+          nowWallMs,
+          dedupeKey: metaKey,
+          dedupeValue: dedupKey,
+          onConfirmed: () => this._remoteKeepaliveExhaustedSent.set(lease.conversationId, dedupKey)
+        }
       );
     }
   }
@@ -3770,6 +3963,7 @@ export class WatchdogMonitor {
       if (!lease || this._isConversationSubagent(store, lease.conversationId, lease)) continue;
       const wmKey = `cache_alert:${lease.conversationId}:wm_desktop`;
       const wmRemoteKey = `cache_alert:${lease.conversationId}:wm_remote`;
+      const wmFlightKey = `wm:${lease.conversationId}:critical`;
       if (lease.watermark === "ok") {
         if (getWmMeta(wmKey)) {
           deleteWmMeta(wmKey);
@@ -3777,6 +3971,8 @@ export class WatchdogMonitor {
         if (getWmMeta(wmRemoteKey)) {
           deleteWmMeta(wmRemoteKey);
         }
+        this._remoteWatermarkSent.delete(lease.conversationId);
+        this._remoteAlertRetryAfter.delete(wmFlightKey);
         continue;
       }
 
@@ -3796,7 +3992,12 @@ export class WatchdogMonitor {
       }
 
       const needDesktop = wantDesktop && getWmMeta(wmKey) !== "critical";
-      const needRemote = wantRemote && getWmMeta(wmRemoteKey) !== "critical";
+      const hasMetaWriter = typeof store.setTimedMeta === "function" || typeof store.setMeta === "function";
+      const alreadyRemoteSent = hasMetaWriter
+        ? getWmMeta(wmRemoteKey) === "critical"
+        : this._remoteWatermarkSent.get(lease.conversationId) === "critical";
+      const needRemote =
+        wantRemote && !alreadyRemoteSent && this._canAttemptRemoteAlert(wmFlightKey, nowWallMs);
       if (!needDesktop && !needRemote) continue;
       if (this._isConversationKilled(store, lease.conversationId, lease)) continue;
       if (this._isConversationArchived(store, lease.conversationId, lease)) continue;
@@ -3853,8 +4054,8 @@ export class WatchdogMonitor {
       }
 
       if (needRemote) {
-        setWmMeta(wmRemoteKey, "critical");
-        void this.emitRemoteAlert(
+        this._dispatchTrackedRemoteAlert(
+          wmFlightKey,
           {
             eventType: "watermark_critical",
             severity: "warn",
@@ -3865,7 +4066,15 @@ export class WatchdogMonitor {
             metrics: { contextTokens: ctxTokens, windowTokens: winTokens },
             uiLang
           },
-          { store, cfg, nowWallMs }
+          {
+            store,
+            cfg,
+            nowWallMs,
+            dedupeKey: wmRemoteKey,
+            dedupeValue: "critical",
+            isCurrent: () => readWatchdogLease(store, lease.conversationId)?.watermark !== "ok",
+            onConfirmed: () => this._remoteWatermarkSent.set(lease.conversationId, "critical")
+          }
         );
       }
     }
@@ -3988,12 +4197,10 @@ export class WatchdogMonitor {
       for (const id of this._turn0BackfillChecked.keys()) {
         if (!liveIds.has(id)) this._turn0BackfillChecked.delete(id);
       }
-      for (const id of this._remoteStallSent.keys()) {
-        if (!liveIds.has(id)) this._remoteStallSent.delete(id);
+      for (const id of this._userTurnReconcileCache.keys()) {
+        if (!liveIds.has(id)) this._userTurnReconcileCache.delete(id);
       }
-      for (const id of this._remoteKeepaliveExhaustedSent.keys()) {
-        if (!liveIds.has(id)) this._remoteKeepaliveExhaustedSent.delete(id);
-      }
+      this._pruneRemoteAlertMaps(liveIds);
       this._pruneNarrowMarginSkipped(leases);
       const { coveredConvIds, exhaustedConvMap, updatedLeasesById } = this._evaluateIdleTtlKeepalive(store, leases, {
         nowWallMs,
@@ -4020,6 +4227,7 @@ export class WatchdogMonitor {
         remoteCfg,
         uiLang,
         sleepJumpMs,
+        coveredConvIds,
         exhaustedConvMap,
         updatedLeasesById,
         activeChildParents: initialChildActivity.activeChildParents
@@ -4083,12 +4291,10 @@ export class WatchdogMonitor {
       for (const id of this._turn0BackfillChecked.keys()) {
         if (!liveIds.has(id)) this._turn0BackfillChecked.delete(id);
       }
-      for (const id of this._remoteStallSent.keys()) {
-        if (!liveIds.has(id)) this._remoteStallSent.delete(id);
+      for (const id of this._userTurnReconcileCache.keys()) {
+        if (!liveIds.has(id)) this._userTurnReconcileCache.delete(id);
       }
-      for (const id of this._remoteKeepaliveExhaustedSent.keys()) {
-        if (!liveIds.has(id)) this._remoteKeepaliveExhaustedSent.delete(id);
-      }
+      this._pruneRemoteAlertMaps(liveIds);
       this._pruneNarrowMarginSkipped(leases);
       const { coveredConvIds, exhaustedConvMap, updatedLeasesById } = this._evaluateIdleTtlKeepalive(store, leases, {
         nowWallMs,
@@ -4120,6 +4326,7 @@ export class WatchdogMonitor {
         remoteCfg,
         uiLang,
         sleepJumpMs,
+        coveredConvIds,
         exhaustedConvMap,
         updatedLeasesById,
         activeChildParents: initialChildActivity.activeChildParents
@@ -4263,12 +4470,10 @@ export class WatchdogMonitor {
     for (const id of this._turn0BackfillChecked.keys()) {
       if (!seenIds.has(id)) this._turn0BackfillChecked.delete(id);
     }
-    for (const id of this._remoteStallSent.keys()) {
-      if (!seenIds.has(id)) this._remoteStallSent.delete(id);
+    for (const id of this._userTurnReconcileCache.keys()) {
+      if (!seenIds.has(id)) this._userTurnReconcileCache.delete(id);
     }
-    for (const id of this._remoteKeepaliveExhaustedSent.keys()) {
-      if (!seenIds.has(id)) this._remoteKeepaliveExhaustedSent.delete(id);
-    }
+    this._pruneRemoteAlertMaps(seenIds);
     this._pruneNarrowMarginSkipped(leases);
 
     const idleLeases = leases.filter((l) => l.phase === WATCHDOG_PHASES.IDLE);
@@ -4302,6 +4507,7 @@ export class WatchdogMonitor {
       remoteCfg,
       uiLang,
       sleepJumpMs,
+      coveredConvIds,
       exhaustedConvMap,
       updatedLeasesById,
       activeChildParents: mergedChildActivity.activeChildParents
@@ -4369,7 +4575,7 @@ export class WatchdogMonitor {
     return maxTs > 0 ? Math.min(maxTs, nowWallMs) : 0;
   }
 
-  _reconcileAuthoritativeUserTurnTs(entry, store, nowWallMs) {
+  _reconcileAuthoritativeUserTurnTs(entry, store, nowWallMs, { isCurrent = false } = {}) {
     if (!entry || entry.isSubagent) return entry;
     const allowDefaultDb = this._shouldAllowDefaultSummaryDb(store);
     const hasEnvSummary = Boolean(
@@ -4378,22 +4584,64 @@ export class WatchdogMonitor {
     if (!allowDefaultDb && !hasEnvSummary && !this._hasCustomLookupSummary) {
       return entry;
     }
+    const convId = entry.conversationId;
+    const isStableIdle = entry.phase === WATCHDOG_PHASES.IDLE;
+    const leaseSig = `${entry.phase || ""}:${entry.updatedTs || 0}:${entry.lastUserTurnTs || 0}:${entry.lastTurnSynthetic ? 1 : 0}:${entry.convTitle || ""}`;
+    const cached = convId ? this._userTurnReconcileCache.get(convId) : null;
+    const cacheTtlMs = !isCurrent && isStableIdle ? 60_000 : 15_000;
+    if (
+      cached &&
+      cached.leaseSig === leaseSig &&
+      nowWallMs >= cached.checkedAt &&
+      nowWallMs - cached.checkedAt < cacheTtlMs
+    ) {
+      if (cached.lastUserTurnTs === (entry.lastUserTurnTs || 0) && cached.convTitle === (entry.convTitle || "")) {
+        return entry;
+      }
+      return {
+        ...entry,
+        lastUserTurnTs: cached.lastUserTurnTs,
+        ...(cached.convTitle ? { convTitle: cached.convTitle } : {})
+      };
+    }
     try {
-      const summary = this.lookupSummaryFn?.(entry.conversationId, {
+      const summary = this.lookupSummaryFn?.(convId, {
         allowDefaultDb,
-        checkUserInputTime: true
+        checkUserInputTime: true,
+        allowMemoryTtlMs: 15_000,
+        nowMs: nowWallMs,
+        onStatSync: (n) => {
+          if (Number.isFinite(n) && n > 0) this.statSyncCount += n;
+        }
       });
-      if (!summary || !summary.found) return entry;
+      if (!summary || !summary.found) {
+        this._rememberUserTurnReconcile(convId, {
+          leaseSig,
+          checkedAt: nowWallMs,
+          lastUserTurnTs: Number(entry.lastUserTurnTs || 0),
+          convTitle: entry.convTitle || ""
+        });
+        return entry;
+      }
       const sumTs = Number(summary.lastUserInputMs || 0);
-      if (!Number.isFinite(sumTs) || sumTs <= 0) return entry;
       const leaseTs = Number(entry.lastUserTurnTs || 0);
+      const hasValidSumTs = Number.isFinite(sumTs) && sumTs > 0;
       const freshHumanGrace =
+        hasValidSumTs &&
         entry.lastTurnSynthetic !== true &&
         leaseTs > sumTs &&
         nowWallMs >= leaseTs &&
         nowWallMs - leaseTs < 5000;
-      const authoritativeTs = freshHumanGrace ? leaseTs : sumTs;
+      const authoritativeTs = hasValidSumTs ? (freshHumanGrace ? leaseTs : sumTs) : leaseTs;
       const nextTitle = entry.convTitle || summary.title || "";
+      if (!freshHumanGrace) {
+        this._rememberUserTurnReconcile(convId, {
+          leaseSig,
+          checkedAt: nowWallMs,
+          lastUserTurnTs: authoritativeTs,
+          convTitle: nextTitle
+        });
+      }
       if (authoritativeTs === leaseTs && nextTitle === (entry.convTitle || "")) {
         return entry;
       }
@@ -4955,15 +5203,21 @@ export class WatchdogMonitor {
         }
       }
 
-      if (!isSnoozed && !lease.isSubagent && this._remoteStallSent.get(lease.conversationId) !== incidentKey) {
+      const stallFlightKey = `stall:${lease.conversationId}:${incidentKey}`;
+      if (
+        !isSnoozed &&
+        !lease.isSubagent &&
+        this._remoteStallSent.get(lease.conversationId) !== incidentKey &&
+        this._canAttemptRemoteAlert(stallFlightKey, nowWallMs)
+      ) {
         const remoteCfg = this._resolveRemoteNotifyConfig(store, cfg);
         if (remoteCfg.enabled && remoteCfg.configured && remoteCfg.events.includes("stall")) {
-          this._remoteStallSent.set(lease.conversationId, incidentKey);
           const notifyLease = this._enrichNotificationLeaseIdentity(lease);
           const notifyWsLabel =
             notifyLease.workspaceLabel ||
             (notifyLease.cwd ? formatWorkspaceWindowLabel(notifyLease.cwd) : "");
-          void this.emitRemoteAlert(
+          this._dispatchTrackedRemoteAlert(
+            stallFlightKey,
             {
               eventType: "stall",
               severity: "critical",
@@ -4978,7 +5232,14 @@ export class WatchdogMonitor {
               },
               uiLang
             },
-            { store, cfg, nowWallMs }
+            {
+              store,
+              cfg,
+              nowWallMs,
+              dedupeKey: `cache_alert:${lease.conversationId}:stall_remote`,
+              dedupeValue: incidentKey,
+              onConfirmed: () => this._remoteStallSent.set(lease.conversationId, incidentKey)
+            }
           );
         }
       }
@@ -5313,12 +5574,16 @@ export class WatchdogMonitor {
     );
     const projectedCurrent = current
       ? canIncludeRichRescue
-        ? this._reconcileAuthoritativeUserTurnTs({ ...current }, store, nowWallMs)
-        : this._reconcileAuthoritativeUserTurnTs(projectOverviewEntry(current), store, nowWallMs)
+        ? this._reconcileAuthoritativeUserTurnTs({ ...current }, store, nowWallMs, { isCurrent: true })
+        : this._reconcileAuthoritativeUserTurnTs(projectOverviewEntry(current), store, nowWallMs, { isCurrent: true })
       : null;
     const projectedSessions = sessions
       .slice(0, 20)
-      .map((entry) => this._reconcileAuthoritativeUserTurnTs(projectOverviewEntry(entry), store, nowWallMs));
+      .map((entry) =>
+        this._reconcileAuthoritativeUserTurnTs(projectOverviewEntry(entry), store, nowWallMs, {
+          isCurrent: Boolean(current && entry && entry.conversationId === current.conversationId)
+        })
+      );
     const projectedAlertingSessions = alertingSessions.slice(0, 10).map(projectOverviewEntry);
 
     const convKeepaliveIntervalSec = isKaTargetSubagent
@@ -5660,14 +5925,48 @@ export class WatchdogMonitor {
     const store = this.getStore?.();
     const safeId = sanitizeConversationId(conversationId);
     if (!store || !safeId) return { ok: false, error: "Valid conversationId is required" };
-    const lease = readWatchdogLease(store, safeId);
-    if (!lease) return { ok: false, error: "No watchdog lease found for conversation" };
     const now = this.nowFn();
     const sec = Math.min(3600, Math.max(30, Number(snoozeSec) || 300));
-    const updated = writeWatchdogLease(store, {
-      ...lease,
-      ackedUntilTs: now + sec * 1000
-    });
+    const nextAckedUntilTs = now + sec * 1000;
+
+    let updated = null;
+    if (typeof store._withWriteTx === "function") {
+      if (typeof store.open === "function") store.open();
+      updated = store._withWriteTx(() => {
+        const latest = readWatchdogLease(store, safeId);
+        if (!latest) return null;
+        return writeWatchdogLease(store, {
+          ...latest,
+          ackedUntilTs: nextAckedUntilTs
+        });
+      });
+      if (!updated) return { ok: false, error: "No watchdog lease found for conversation" };
+    } else {
+      let leaseMissing = false;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const latest = readWatchdogLease(store, safeId);
+        if (!latest) {
+          leaseMissing = true;
+          break;
+        }
+        const candidate = {
+          ...latest,
+          ackedUntilTs: nextAckedUntilTs
+        };
+        const cas = writeWatchdogLeaseIfUnchanged(store, latest.updatedTs, latest.phase, candidate);
+        if (cas && cas.written) {
+          updated = cas.lease || candidate;
+          break;
+        }
+        if (!cas?.current) {
+          leaseMissing = true;
+          break;
+        }
+      }
+      if (leaseMissing) return { ok: false, error: "No watchdog lease found for conversation" };
+      if (!updated) return { ok: false, error: "Watchdog lease changed concurrently; retry snooze" };
+    }
+
     this.tick();
     return { ok: true, conversationId: safeId, snoozedUntilTs: updated?.ackedUntilTs || 0 };
   }

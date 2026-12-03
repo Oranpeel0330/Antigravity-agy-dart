@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { getEffectiveConfig } from "../config.js";
+import { truncateUtf8Safe } from "../stable-json.js";
 
 export const MAX_CHUNK_BYTES = 4096;
 export const SNIPPET_MAX_BYTES = 800;
@@ -75,10 +76,7 @@ export const DEFAULT_EXEMPT_EXTENSIONS = Array.from(
 
 /** Truncate string strictly by UTF-8 byte length without splitting multi-byte chars */
 export function truncateUtf8Bytes(text, maxBytes) {
-  if (!text) return "";
-  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
-  const sliced = Buffer.from(text, "utf8").subarray(0, Math.max(0, maxBytes)).toString("utf8");
-  return sliced.replace(/\uFFFD+$/, "");
+  return truncateUtf8Safe(text, maxBytes);
 }
 
 

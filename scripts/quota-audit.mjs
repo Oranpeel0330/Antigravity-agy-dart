@@ -51,7 +51,10 @@ const MAX_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
 const PREFERRED_TRANSCRIPT_SUBPATHS = Object.freeze([
   [".system_generated", "logs", "transcript.jsonl"],
   [".system_generated", "transcript.jsonl"],
-  ["transcript.jsonl"]
+  ["transcript.jsonl"],
+  [".system_generated", "logs", "transcript_full.jsonl"],
+  [".system_generated", "transcript_full.jsonl"],
+  ["transcript_full.jsonl"]
 ]);
 
 function getHomeDir() {
@@ -229,17 +232,42 @@ function discoverCandidateTranscripts(brainRoots, windowStartMs) {
   return candidates;
 }
 
-function extractStepText(step) {
-  if (!step || typeof step !== "object") return "";
-  if (typeof step.content === "string") return step.content;
-  if (Array.isArray(step.content)) {
-    return step.content
-      .map((p) => (typeof p === "string" ? p : p && typeof p.text === "string" ? p.text : ""))
+function serializeStepField(val) {
+  if (typeof val === "string") return val;
+  if (Array.isArray(val)) {
+    return val
+      .map((p) => {
+        if (typeof p === "string") return p;
+        if (p && typeof p === "object") {
+          if (typeof p.text === "string") return p.text;
+          try {
+            return JSON.stringify(p);
+          } catch {
+            return "";
+          }
+        }
+        return "";
+      })
       .filter(Boolean)
       .join("\n");
   }
-  if (typeof step.tool_result === "string") return step.tool_result;
-  if (typeof step.output === "string") return step.output;
+  if (val && typeof val === "object") {
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+function extractStepText(step) {
+  if (!step || typeof step !== "object") return "";
+  for (const field of [step.content, step.tool_result, step.toolResult, step.output]) {
+    if (field === undefined || field === null) continue;
+    const text = serializeStepField(field);
+    if (text) return text;
+  }
   return "";
 }
 
@@ -248,6 +276,157 @@ function extractToolCalls(step) {
   if (Array.isArray(step.tool_calls)) return step.tool_calls;
   if (Array.isArray(step.toolCalls)) return step.toolCalls;
   return [];
+}
+
+function normalizeToolName(rawName) {
+  if (typeof rawName !== "string") return "";
+  const trimmed = rawName.trim();
+  if (!trimmed) return "";
+  return trimmed.replace(/^.*[:./]/, "").trim();
+}
+
+function extractToolCallName(tc) {
+  if (!tc || typeof tc !== "object") return "";
+  const raw =
+    typeof tc.name === "string" && tc.name.trim()
+      ? tc.name
+      : tc.function && typeof tc.function === "object" && typeof tc.function.name === "string"
+        ? tc.function.name
+        : "";
+  return normalizeToolName(raw);
+}
+
+function parseToolCallArgs(tc) {
+  if (!tc || typeof tc !== "object") return {};
+  const raw =
+    tc.args !== undefined
+      ? tc.args
+      : tc.arguments !== undefined
+        ? tc.arguments
+        : tc.input !== undefined
+          ? tc.input
+          : tc.function && typeof tc.function === "object"
+            ? (tc.function.arguments ?? tc.function.args)
+            : undefined;
+  if (!raw) return {};
+  if (typeof raw === "object" && !Array.isArray(raw)) return raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return {};
+}
+
+function extractToolCallId(tc) {
+  if (!tc || typeof tc !== "object") return "";
+  const raw = tc.id ?? tc.tool_call_id ?? tc.toolCallId ?? tc.call_id ?? "";
+  return typeof raw === "string" && raw.trim() ? raw.trim() : "";
+}
+
+function extractResultCallIds(step) {
+  if (!step || typeof step !== "object") return { explicit: [], all: [] };
+  const tr = step.tool_result && typeof step.tool_result === "object" ? step.tool_result : null;
+  const trCamel = step.toolResult && typeof step.toolResult === "object" ? step.toolResult : null;
+  const explicitRaw = [
+    step.tool_call_id,
+    step.toolCallId,
+    step.call_id,
+    step.tool_call?.id,
+    step.toolCall?.id,
+    tr?.tool_call_id,
+    tr?.toolCallId,
+    trCamel?.tool_call_id,
+    trCamel?.toolCallId
+  ];
+  const fallbackRaw = [tr?.id, trCamel?.id, step.id];
+  const explicit = [];
+  const all = [];
+  const seen = new Set();
+  for (const cand of explicitRaw) {
+    if (typeof cand === "string" && cand.trim() && !seen.has(cand.trim())) {
+      const s = cand.trim();
+      seen.add(s);
+      explicit.push(s);
+      all.push(s);
+    }
+  }
+  for (const cand of fallbackRaw) {
+    if (typeof cand === "string" && cand.trim() && !seen.has(cand.trim())) {
+      const s = cand.trim();
+      seen.add(s);
+      all.push(s);
+    }
+  }
+  return { explicit, all };
+}
+
+function extractResultToolName(step) {
+  if (!step || typeof step !== "object") return "";
+  const raw =
+    step.tool_name ??
+    step.toolName ??
+    step.name ??
+    step.tool_call?.name ??
+    step.toolCall?.name ??
+    "";
+  return normalizeToolName(raw);
+}
+
+function extractChildConversationId(step, text) {
+  const trObj =
+    step?.tool_result && typeof step.tool_result === "object"
+      ? step.tool_result
+      : step?.toolResult && typeof step.toolResult === "object"
+        ? step.toolResult
+        : null;
+  if (trObj) {
+    const direct = trObj.conversationId ?? trObj.conversation_id;
+    if (typeof direct === "string" && direct.trim()) return direct.trim();
+  }
+  const m = String(text || "").match(/"conversation(?:Id|_id)"\s*:\s*"([^"]+)"/);
+  return m && m[1] ? m[1] : "";
+}
+
+function isToolResultFailure(step, text = "") {
+  if (!step || typeof step !== "object") return false;
+  const statusUpper = typeof step.status === "string" ? step.status.trim().toUpperCase() : "";
+  if (
+    statusUpper === "ERROR" ||
+    statusUpper === "FAILED" ||
+    statusUpper === "FAILURE" ||
+    statusUpper === "DENIED" ||
+    statusUpper === "CANCELED" ||
+    statusUpper === "CANCELLED"
+  ) {
+    return true;
+  }
+  if (step.is_error === true || step.isError === true || Boolean(step.error)) {
+    return true;
+  }
+  for (const tr of [step.tool_result, step.toolResult]) {
+    if (!tr || typeof tr !== "object") continue;
+    const trStatus = typeof tr.status === "string" ? tr.status.trim().toUpperCase() : "";
+    if (
+      trStatus === "ERROR" ||
+      trStatus === "FAILED" ||
+      trStatus === "FAILURE" ||
+      trStatus === "DENIED" ||
+      tr.is_error === true ||
+      tr.isError === true ||
+      Boolean(tr.error) ||
+      tr.ok === false
+    ) {
+      return true;
+    }
+  }
+  if (/\b(?:encountered error in tool execution|tool call denied|failed to invoke|unknown subagent)\b/i.test(text)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -289,7 +468,8 @@ export function scanQuotaTranscripts({
     let hasUserInput = false;
     let firstSenderParentId = null;
     let lastKnownModel = null;
-    const pendingInvokes = []; // FIFO queue to pair invoke_subagent calls with subsequent GENERIC results
+    const pendingInvokes = []; // Paired by tool_call_id/id first, then FIFO fallback
+    let nonInvokePending = 0;
 
     const agg = {
       convId: cand.convId,
@@ -336,13 +516,20 @@ export function scanQuotaTranscripts({
 
       // Inspect invoke_subagent tool calls across full transcript (captures lineage even if spawned before window)
       for (const tc of extractToolCalls(step)) {
-        if (!tc || tc.name !== "invoke_subagent") continue;
-        const args = tc.args && typeof tc.args === "object" ? tc.args : {};
+        const bareName = extractToolCallName(tc);
+        if (!bareName) continue;
+        if (bareName !== "invoke_subagent") {
+          nonInvokePending += 1;
+          continue;
+        }
+        const args = parseToolCallArgs(tc);
+        const toolCallId = extractToolCallId(tc);
         const typeName = unquoteArgString(args.TypeName ?? args.typeName ?? args.type_name ?? "");
         const role = unquoteArgString(args.Role ?? args.role ?? "");
         const modelArg = unquoteArgString(args.Model ?? args.model ?? "");
         const isBuiltin = typeName ? isBuiltinSubagentType(typeName) : true;
         const rec = {
+          toolCallId,
           parentConvId: cand.convId,
           childConvId: null,
           typeName: typeName || "(unspecified)",
@@ -356,21 +543,75 @@ export function scanQuotaTranscripts({
         if (rec.inWindow) invocations.push(rec);
       }
 
-      // Match tool result carrying created subagent conversationId
+      // Match tool result carrying created subagent conversationId (or evict failed invoke_subagent cleanly)
       if (pendingInvokes.length > 0 && (stepType === "GENERIC" || stepType === "TOOL_RESULT")) {
         const text = extractStepText(step);
-        const childMatch = text.match(/"conversationId"\s*:\s*"([^"]+)"/);
-        if (childMatch) {
-          const matched = pendingInvokes.shift();
-          matched.childConvId = childMatch[1];
-          spawnedEdgeByChild.set(childMatch[1], {
-            parentConvId: cand.convId,
-            typeName: matched.typeName,
-            role: matched.role,
-            isCustom: matched.isCustom,
-            invokedAtMs: matched.invokedAtMs
-          });
+        const childConvId = extractChildConversationId(step, text);
+        const isFailure = isToolResultFailure(step, text);
+        const resToolName = extractResultToolName(step);
+        const resIds = extractResultCallIds(step);
+
+        const bindMatched = (matched) => {
+          if (!isFailure && childConvId) {
+            matched.childConvId = childConvId;
+            spawnedEdgeByChild.set(childConvId, {
+              parentConvId: cand.convId,
+              typeName: matched.typeName,
+              role: matched.role,
+              isCustom: matched.isCustom,
+              invokedAtMs: matched.invokedAtMs
+            });
+          } else {
+            matched.failed = true;
+          }
+        };
+
+        let exactIdx = -1;
+        for (const cid of resIds.all) {
+          const idx = pendingInvokes.findIndex((p) => p.toolCallId && p.toolCallId === cid);
+          if (idx >= 0) {
+            exactIdx = idx;
+            break;
+          }
         }
+
+        if (exactIdx >= 0) {
+          const [matched] = pendingInvokes.splice(exactIdx, 1);
+          bindMatched(matched);
+        } else if (resToolName && resToolName !== "invoke_subagent") {
+          if (nonInvokePending > 0) nonInvokePending -= 1;
+        } else if (resIds.explicit.length > 0 && pendingInvokes.every((p) => Boolean(p.toolCallId))) {
+          // Result carries an explicit tool_call_id belonging to a non-subagent call
+          if (nonInvokePending > 0) nonInvokePending -= 1;
+        } else {
+          const pickFallbackIdx = () => {
+            const unkeyed = pendingInvokes.findIndex((p) => !p.toolCallId);
+            return unkeyed >= 0 ? unkeyed : 0;
+          };
+          if (!isFailure && childConvId) {
+            const [matched] = pendingInvokes.splice(pickFallbackIdx(), 1);
+            bindMatched(matched);
+          } else if (resToolName === "invoke_subagent") {
+            const [matched] = pendingInvokes.splice(pickFallbackIdx(), 1);
+            bindMatched(matched);
+          } else if (isFailure) {
+            if (nonInvokePending > 0 && !/\b(?:subagent|invoke_subagent|agent\s+type)\b/i.test(text)) {
+              nonInvokePending -= 1;
+            } else {
+              const [matched] = pendingInvokes.splice(pickFallbackIdx(), 1);
+              bindMatched(matched);
+            }
+          } else if (stepType === "TOOL_RESULT") {
+            if (nonInvokePending > 0) {
+              nonInvokePending -= 1;
+            } else {
+              const [matched] = pendingInvokes.splice(pickFallbackIdx(), 1);
+              bindMatched(matched);
+            }
+          }
+        }
+      } else if (nonInvokePending > 0 && (stepType === "GENERIC" || stepType === "TOOL_RESULT")) {
+        nonInvokePending -= 1;
       }
 
       // Track latest explicit model across the conversation so model-less CHECKPOINT steps inherit it
@@ -791,44 +1032,315 @@ function normalizeBaselinesMap(rawBaselines) {
   return out;
 }
 
-export function loadQuotaMarks(statePath = getDefaultQuotaMarksPath()) {
+const QUOTA_LOCK_FRESH_GRACE_MS = 1500;
+const QUOTA_LOCK_DEFAULT_TIMEOUT_MS = 5000;
+const QUOTA_LOCK_DEFAULT_STALE_MS = 15000;
+const WINDOWS_TRANSIENT_IO_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+const QUOTA_SLEEP_I32 = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  const dur = Math.max(1, Math.min(250, Math.floor(ms)));
+  Atomics.wait(QUOTA_SLEEP_I32, 0, 0, dur);
+}
+
+function guardRegularOrMissingPath(filePath) {
   try {
-    if (!fs.existsSync(statePath)) return { schemaVersion: 1, baselines: {}, marks: [] };
-    const raw = JSON.parse(fs.readFileSync(statePath, "utf8").replace(/^\uFEFF/, ""));
-    const baselines = normalizeBaselinesMap(raw?.baselines);
-    const marks = Array.isArray(raw?.marks)
-      ? raw.marks
-          .filter(
-            (m) =>
-              m &&
-              typeof m === "object" &&
-              Number.isFinite(Number(m.tsMs)) &&
-              Number.isFinite(Number(m.remainingPct)) &&
-              Number(m.remainingPct) >= 0 &&
-              Number(m.remainingPct) <= 100
-          )
-          .map((m) => {
-            let pool = "all";
-            try {
-              pool = normalizeQuotaPool(m.pool || "all", { allowAll: true });
-            } catch {
-              pool = "all";
-            }
-            return {
-              id: typeof m.id === "string" && m.id ? m.id : `m_${m.tsMs}`,
-              ts: typeof m.ts === "string" ? m.ts : new Date(Number(m.tsMs)).toISOString(),
-              tsMs: Math.round(Number(m.tsMs)),
-              pool,
-              remainingPct: roundNum(Number(m.remainingPct), 4),
-              note: typeof m.note === "string" ? m.note : ""
-            };
-          })
-          .sort((a, b) => (a.tsMs !== b.tsMs ? a.tsMs - b.tsMs : compareAscii(a.pool, b.pool)))
-      : [];
-    return { schemaVersion: 1, baselines, marks };
-  } catch {
-    return { schemaVersion: 1, baselines: {}, marks: [] };
+    const st = fs.lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`Refusing non-regular quota state/lock path: ${filePath}`);
+    }
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
   }
+}
+
+function guardParentDirNotSymlink(dirPath) {
+  try {
+    const st = fs.lstatSync(dirPath);
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing symlink quota state directory: ${dirPath}`);
+    }
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+}
+
+function defaultProbeQuotaLockPid(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return "invalid";
+  try {
+    process.kill(pid, 0);
+    return "alive";
+  } catch (err) {
+    if (err?.code === "EPERM") return "eperm";
+    return "dead";
+  }
+}
+
+function parseQuotaLockPayload(raw) {
+  const trimmed = String(raw || "").replace(/^\uFEFF/, "").trim();
+  if (!trimmed) return { kind: "empty" };
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+      return {
+        kind: "valid",
+        pid: parsed.pid,
+        startedAt: Number.isFinite(parsed.startedAt) ? parsed.startedAt : null,
+        token: typeof parsed.token === "string" ? parsed.token : ""
+      };
+    }
+  } catch {}
+  return { kind: "corrupt" };
+}
+
+function inspectQuotaLock(
+  lockPath,
+  {
+    staleMs = QUOTA_LOCK_DEFAULT_STALE_MS,
+    freshGraceMs = QUOTA_LOCK_FRESH_GRACE_MS,
+    probePid = defaultProbeQuotaLockPid,
+    now = Date.now
+  } = {}
+) {
+  let st;
+  try {
+    st = fs.lstatSync(lockPath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return { status: "missing" };
+    if (WINDOWS_TRANSIENT_IO_CODES.has(err?.code)) return { status: "busy" };
+    throw err;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`Refusing non-regular quota state/lock path: ${lockPath}`);
+  }
+  let raw = "";
+  try {
+    raw = fs.readFileSync(lockPath, "utf8");
+  } catch (err) {
+    if (err?.code === "ENOENT") return { status: "missing" };
+    if (WINDOWS_TRANSIENT_IO_CODES.has(err?.code)) return { status: "busy" };
+    throw err;
+  }
+  const ageMs = Math.max(0, now() - st.mtimeMs);
+  const parsed = parseQuotaLockPayload(raw);
+  if (parsed.kind === "empty" || parsed.kind === "corrupt") {
+    if (ageMs < freshGraceMs) return { status: "initializing", ageMs };
+    return { status: "stale", reason: parsed.kind, ageMs };
+  }
+  const holderAgeMs = Number.isFinite(parsed.startedAt) ? Math.max(0, now() - parsed.startedAt) : ageMs;
+  if (parsed.pid === process.pid) {
+    if (holderAgeMs > staleMs) return { status: "stale", reason: "expired", pid: parsed.pid, ageMs: holderAgeMs };
+    return { status: "active", pid: parsed.pid, startedAt: parsed.startedAt };
+  }
+  const probe = probePid(parsed.pid);
+  if (probe === "eperm") {
+    return { status: "eperm", pid: parsed.pid, startedAt: parsed.startedAt };
+  }
+  if (probe === "alive") {
+    if (holderAgeMs > staleMs) return { status: "stale", reason: "expired", pid: parsed.pid, ageMs: holderAgeMs };
+    return { status: "active", pid: parsed.pid, startedAt: parsed.startedAt };
+  }
+  return { status: "stale", reason: "dead_pid", pid: parsed.pid, ageMs };
+}
+
+function createQuotaLockExclusive(lockPath, now = Date.now) {
+  const token = crypto.randomUUID();
+  const payload = JSON.stringify({ pid: process.pid, startedAt: now(), token }) + "\n";
+  const fd = fs.openSync(lockPath, "wx", 0o600);
+  try {
+    fs.writeFileSync(fd, payload, "utf8");
+  } catch (err) {
+    try { fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(lockPath); } catch {}
+    throw err;
+  }
+  try {
+    fs.closeSync(fd);
+  } catch {}
+  return { lockPath, token };
+}
+
+function releaseQuotaLock(handle) {
+  if (!handle || !handle.lockPath) return;
+  try {
+    const st = fs.lstatSync(handle.lockPath);
+    if (st.isSymbolicLink() || !st.isFile()) return;
+    if (handle.token) {
+      const raw = fs.readFileSync(handle.lockPath, "utf8");
+      const parsed = parseQuotaLockPayload(raw);
+      if (parsed.kind === "valid" && parsed.token && parsed.token !== handle.token) {
+        return;
+      }
+    }
+    fs.unlinkSync(handle.lockPath);
+  } catch (err) {
+    if (err?.code !== "ENOENT") {
+      // Best-effort cleanup
+    }
+  }
+}
+
+export function withQuotaStateLock(
+  statePath,
+  fn,
+  {
+    timeoutMs = QUOTA_LOCK_DEFAULT_TIMEOUT_MS,
+    staleMs = QUOTA_LOCK_DEFAULT_STALE_MS,
+    freshGraceMs = QUOTA_LOCK_FRESH_GRACE_MS,
+    probePid = defaultProbeQuotaLockPid,
+    now = Date.now
+  } = {}
+) {
+  const resolvedStatePath = path.resolve(statePath);
+  const dir = path.dirname(resolvedStatePath);
+  const lockPath = `${resolvedStatePath}.lock`;
+  const reclaimPath = `${lockPath}.reclaim`;
+
+  guardParentDirNotSymlink(dir);
+  guardRegularOrMissingPath(resolvedStatePath);
+  guardRegularOrMissingPath(lockPath);
+  guardRegularOrMissingPath(reclaimPath);
+  fs.mkdirSync(dir, { recursive: true });
+
+  const effTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) >= 0
+    ? Math.floor(Number(timeoutMs))
+    : QUOTA_LOCK_DEFAULT_TIMEOUT_MS;
+  const effStaleMs = Number.isFinite(Number(staleMs)) && Number(staleMs) >= 0
+    ? Math.floor(Number(staleMs))
+    : QUOTA_LOCK_DEFAULT_STALE_MS;
+  const inspectOpts = { staleMs: effStaleMs, freshGraceMs, probePid, now };
+  const deadline = now() + effTimeoutMs;
+
+  let lockHandle = null;
+  let attempt = 0;
+
+  while (!lockHandle) {
+    guardRegularOrMissingPath(lockPath);
+    try {
+      lockHandle = createQuotaLockExclusive(lockPath, now);
+      break;
+    } catch (err) {
+      if (err?.code !== "EEXIST" && !WINDOWS_TRANSIENT_IO_CODES.has(err?.code)) {
+        throw err;
+      }
+    }
+
+    const info = inspectQuotaLock(lockPath, inspectOpts);
+    if (info.status === "stale") {
+      guardRegularOrMissingPath(reclaimPath);
+      let reclaimHandle = null;
+      try {
+        reclaimHandle = createQuotaLockExclusive(reclaimPath, now);
+      } catch (reclaimErr) {
+        if (reclaimErr?.code === "EEXIST" || WINDOWS_TRANSIENT_IO_CODES.has(reclaimErr?.code)) {
+          const reclaimInfo = inspectQuotaLock(reclaimPath, inspectOpts);
+          if (reclaimInfo.status === "stale") {
+            try { fs.unlinkSync(reclaimPath); } catch {}
+          }
+        } else {
+          throw reclaimErr;
+        }
+      }
+
+      if (reclaimHandle) {
+        try {
+          const confirmed = inspectQuotaLock(lockPath, inspectOpts);
+          if (confirmed.status === "stale") {
+            try {
+              fs.unlinkSync(lockPath);
+            } catch (unlinkErr) {
+              if (unlinkErr?.code !== "ENOENT" && !WINDOWS_TRANSIENT_IO_CODES.has(unlinkErr?.code)) {
+                throw unlinkErr;
+              }
+            }
+            try {
+              lockHandle = createQuotaLockExclusive(lockPath, now);
+            } catch (createErr) {
+              if (createErr?.code !== "EEXIST" && !WINDOWS_TRANSIENT_IO_CODES.has(createErr?.code)) {
+                throw createErr;
+              }
+            }
+          }
+        } finally {
+          releaseQuotaLock(reclaimHandle);
+        }
+        if (lockHandle) break;
+      }
+    }
+
+    const remainingMs = deadline - now();
+    if (remainingMs <= 0) {
+      const holderHint = info.pid ? ` (held by PID ${info.pid})` : "";
+      throw new Error(
+        `Timed out waiting for quota state lock at ${lockPath}${holderHint} after ${effTimeoutMs}ms.`
+      );
+    }
+    const backoffMs = Math.min(50, 5 + attempt * 5) + Math.floor(Math.random() * 5);
+    attempt += 1;
+    sleepSync(Math.min(backoffMs, remainingMs));
+  }
+
+  try {
+    return fn();
+  } finally {
+    releaseQuotaLock(lockHandle);
+  }
+}
+
+export function loadQuotaMarks(statePath = getDefaultQuotaMarksPath()) {
+  const resolvedPath = path.resolve(statePath);
+  guardRegularOrMissingPath(resolvedPath);
+  let text = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      text = fs.readFileSync(resolvedPath, "utf8");
+      break;
+    } catch (err) {
+      if (err?.code === "ENOENT") {
+        return { schemaVersion: 1, baselines: {}, marks: [] };
+      }
+      if (WINDOWS_TRANSIENT_IO_CODES.has(err?.code) && attempt < 5) {
+        sleepSync(10 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+  const raw = JSON.parse(String(text || "").replace(/^\uFEFF/, ""));
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`Invalid quota state JSON object at ${resolvedPath}`);
+  }
+  const baselines = normalizeBaselinesMap(raw.baselines);
+  const marks = Array.isArray(raw.marks)
+    ? raw.marks
+        .filter(
+          (m) =>
+            m &&
+            typeof m === "object" &&
+            Number.isFinite(Number(m.tsMs)) &&
+            Number.isFinite(Number(m.remainingPct)) &&
+            Number(m.remainingPct) >= 0 &&
+            Number(m.remainingPct) <= 100
+        )
+        .map((m) => {
+          let pool = "all";
+          try {
+            pool = normalizeQuotaPool(m.pool || "all", { allowAll: true });
+          } catch {
+            pool = "all";
+          }
+          return {
+            id: typeof m.id === "string" && m.id ? m.id : `m_${m.tsMs}`,
+            ts: typeof m.ts === "string" ? m.ts : new Date(Number(m.tsMs)).toISOString(),
+            tsMs: Math.round(Number(m.tsMs)),
+            pool,
+            remainingPct: roundNum(Number(m.remainingPct), 4),
+            note: typeof m.note === "string" ? m.note : ""
+          };
+        })
+        .sort((a, b) => (a.tsMs !== b.tsMs ? a.tsMs - b.tsMs : compareAscii(a.pool, b.pool)))
+    : [];
+  return { schemaVersion: 1, baselines, marks };
 }
 
 function trimMarksPerPool(marks) {
@@ -848,9 +1360,12 @@ function trimMarksPerPool(marks) {
 }
 
 function saveQuotaMarksAtomic(statePath, data) {
-  const dir = path.dirname(statePath);
+  const resolvedPath = path.resolve(statePath);
+  const dir = path.dirname(resolvedPath);
+  guardParentDirNotSymlink(dir);
+  guardRegularOrMissingPath(resolvedPath);
   fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${statePath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
+  const tmp = `${resolvedPath}.tmp.${process.pid}.${crypto.randomBytes(4).toString("hex")}`;
   const baselines = normalizeBaselinesMap(data.baselines);
   const payload =
     JSON.stringify(
@@ -864,7 +1379,21 @@ function saveQuotaMarksAtomic(statePath, data) {
     ) + "\n";
   fs.writeFileSync(tmp, payload, "utf8");
   try {
-    fs.renameSync(tmp, statePath);
+    let lastErr = null;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        fs.renameSync(tmp, resolvedPath);
+        lastErr = null;
+        break;
+      } catch (err) {
+        if (!WINDOWS_TRANSIENT_IO_CODES.has(err?.code) || attempt === 7) {
+          lastErr = err;
+          break;
+        }
+        sleepSync(10 * (attempt + 1));
+      }
+    }
+    if (lastErr) throw lastErr;
   } catch (err) {
     try {
       fs.rmSync(tmp, { force: true });
@@ -876,7 +1405,7 @@ function saveQuotaMarksAtomic(statePath, data) {
 export function setQuotaBaseline(
   pool,
   usdPerPct,
-  { statePath = getDefaultQuotaMarksPath(), source = "manual", nowMs = Date.now() } = {}
+  { statePath = getDefaultQuotaMarksPath(), source = "manual", nowMs = Date.now(), lockTimeoutMs, lockStaleMs } = {}
 ) {
   const normPool = normalizeQuotaPool(pool, { allowAll: true });
   const val = Number(usdPerPct);
@@ -884,32 +1413,47 @@ export function setQuotaBaseline(
     throw new Error(`Invalid baseline USD/1% '${usdPerPct}' for pool '${normPool}'. Expected a positive number.`);
   }
   const tsMs = Math.round(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now());
-  const store = loadQuotaMarks(statePath);
-  const entry = {
-    usdPerPct: roundNum(val, 4),
-    updatedAt: new Date(tsMs).toISOString(),
-    source: String(source || "manual").trim() || "manual"
-  };
-  store.baselines[normPool] = entry;
-  saveQuotaMarksAtomic(statePath, store);
-  return { pool: normPool, baseline: entry, baselines: store.baselines, statePath };
+  return withQuotaStateLock(
+    statePath,
+    () => {
+      const store = loadQuotaMarks(statePath);
+      const entry = {
+        usdPerPct: roundNum(val, 4),
+        updatedAt: new Date(tsMs).toISOString(),
+        source: String(source || "manual").trim() || "manual"
+      };
+      store.baselines[normPool] = entry;
+      saveQuotaMarksAtomic(statePath, store);
+      return { pool: normPool, baseline: entry, baselines: store.baselines, statePath };
+    },
+    { timeoutMs: lockTimeoutMs, staleMs: lockStaleMs }
+  );
 }
 
-export function clearQuotaBaseline(statePath = getDefaultQuotaMarksPath(), { pool = "all" } = {}) {
+export function clearQuotaBaseline(
+  statePath = getDefaultQuotaMarksPath(),
+  { pool = "all", lockTimeoutMs, lockStaleMs } = {}
+) {
   const normPool = normalizeQuotaPool(pool, { allowAll: true });
-  const store = loadQuotaMarks(statePath);
-  if (normPool === "all") {
-    store.baselines = {};
-  } else {
-    delete store.baselines[normPool];
-  }
-  saveQuotaMarksAtomic(statePath, store);
-  return { statePath, cleared: true, pool: normPool, baselines: store.baselines };
+  return withQuotaStateLock(
+    statePath,
+    () => {
+      const store = loadQuotaMarks(statePath);
+      if (normPool === "all") {
+        store.baselines = {};
+      } else {
+        delete store.baselines[normPool];
+      }
+      saveQuotaMarksAtomic(statePath, store);
+      return { statePath, cleared: true, pool: normPool, baselines: store.baselines };
+    },
+    { timeoutMs: lockTimeoutMs, staleMs: lockStaleMs }
+  );
 }
 
 export function recordQuotaMark(
   remainingPct,
-  { statePath = getDefaultQuotaMarksPath(), note = "", nowMs = Date.now(), pool = "all" } = {}
+  { statePath = getDefaultQuotaMarksPath(), note = "", nowMs = Date.now(), pool = "all", lockTimeoutMs, lockStaleMs } = {}
 ) {
   const pct = Number(remainingPct);
   if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
@@ -917,37 +1461,49 @@ export function recordQuotaMark(
   }
   const normPool = normalizeQuotaPool(pool, { allowAll: true });
   const tsMs = Math.round(Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now());
-  const store = loadQuotaMarks(statePath);
-  const mark = {
-    id: `m_${tsMs}_${normPool}_${crypto.randomBytes(2).toString("hex")}`,
-    ts: new Date(tsMs).toISOString(),
-    tsMs,
-    pool: normPool,
-    remainingPct: roundNum(pct, 4),
-    note: String(note || "").trim()
-  };
-  store.marks.push(mark);
-  store.marks = trimMarksPerPool(store.marks);
-  saveQuotaMarksAtomic(statePath, store);
-  return { mark, marks: store.marks, baselines: store.baselines, statePath };
+  return withQuotaStateLock(
+    statePath,
+    () => {
+      const store = loadQuotaMarks(statePath);
+      const mark = {
+        id: `m_${tsMs}_${normPool}_${crypto.randomBytes(2).toString("hex")}`,
+        ts: new Date(tsMs).toISOString(),
+        tsMs,
+        pool: normPool,
+        remainingPct: roundNum(pct, 4),
+        note: String(note || "").trim()
+      };
+      store.marks.push(mark);
+      store.marks = trimMarksPerPool(store.marks);
+      saveQuotaMarksAtomic(statePath, store);
+      return { mark, marks: store.marks, baselines: store.baselines, statePath };
+    },
+    { timeoutMs: lockTimeoutMs, staleMs: lockStaleMs }
+  );
 }
 
 export function resetQuotaMarks(
   statePath = getDefaultQuotaMarksPath(),
-  { pool = "all", clearBaselines = false } = {}
+  { pool = "all", clearBaselines = false, lockTimeoutMs, lockStaleMs } = {}
 ) {
   const normPool = normalizeQuotaPool(pool, { allowAll: true });
-  const store = loadQuotaMarks(statePath);
-  if (normPool === "all") {
-    store.marks = [];
-    if (clearBaselines) store.baselines = {};
-    saveQuotaMarksAtomic(statePath, store);
-    return { statePath, cleared: true, pool: "all", baselinesCleared: Boolean(clearBaselines) };
-  }
-  store.marks = store.marks.filter((m) => (m.pool || "all") !== normPool);
-  if (clearBaselines) delete store.baselines[normPool];
-  saveQuotaMarksAtomic(statePath, store);
-  return { statePath, cleared: true, pool: normPool, baselinesCleared: Boolean(clearBaselines) };
+  return withQuotaStateLock(
+    statePath,
+    () => {
+      const store = loadQuotaMarks(statePath);
+      if (normPool === "all") {
+        store.marks = [];
+        if (clearBaselines) store.baselines = {};
+        saveQuotaMarksAtomic(statePath, store);
+        return { statePath, cleared: true, pool: "all", baselinesCleared: Boolean(clearBaselines) };
+      }
+      store.marks = store.marks.filter((m) => (m.pool || "all") !== normPool);
+      if (clearBaselines) delete store.baselines[normPool];
+      saveQuotaMarksAtomic(statePath, store);
+      return { statePath, cleared: true, pool: normPool, baselinesCleared: Boolean(clearBaselines) };
+    },
+    { timeoutMs: lockTimeoutMs, staleMs: lockStaleMs }
+  );
 }
 
 export function evaluateQuotaCalibration(

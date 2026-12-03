@@ -7,7 +7,7 @@ import * as codex from "./codex.mjs";
 import * as dsh from "./dsh.mjs";
 import * as agy from "./antigravity.mjs";
 import { cleanupRuntime, guardPath, manageFiles, read, serverCommands, syncSharedRuntime } from "./shared.mjs";
-import { RUNTIME_FILES, DEVTOOLS_FILES, FILES_TO_COPY, checkNodeAndSqlite, verifyMcpServer } from "../install.mjs";
+import { RUNTIME_FILES, DEVTOOLS_FILES, FILES_TO_COPY, checkNodeAndSqlite, isProjectPathArgument, verifyMcpServer } from "../install.mjs";
 
 const DEFAULT_FRESH_LOCK_GRACE_MS = 2000;
 const DEFAULT_STALE_LOCK_MS = 10 * 60_000;
@@ -225,23 +225,222 @@ export function releaseTargetsLock(handle) {
   }
 }
 
-export async function runTargets(src, argv, home = os.homedir(), options = {}) {
-  const args=[...argv], at=args.indexOf("--target");
-  const names=at<0?["agy"]:String(args.splice(at,2)[1]).split(",");
-  const profileAt=args.indexOf("--profile");
-  const profile=profileAt<0?undefined:String(args.splice(profileAt,2)[1] ?? "");
-  const mcpOnlyAt=args.indexOf("--mcp-only");
-  const mcpOnly=mcpOnlyAt<0?undefined:(args.splice(mcpOnlyAt,1),true);
-  const adapters={claude,codex,dsh};
-  const targets=new Set(names.flatMap(name=>name==="all"?["agy",...Object.keys(adapters).filter(k=>adapters[k].detect(home))]:[name]));
-  const action=args[0];
-  for(const name of targets) {
-    if(name!=="agy" && !Object.hasOwn(adapters,name)) throw Error("Unknown host: "+name);
-    if(name!=="agy" && !["install","uninstall","doctor","status"].includes(action)) throw Error("Unsupported "+action+" for "+name);
+const TARGET_ACTIONS = new Set(["install", "uninstall", "doctor", "status"]);
+const AGY_BOOL_FLAGS = new Set(["--json", "--install-rg", "--no-sync-hosts"]);
+const AGY_VALUE_FLAGS = new Set(["--mode", "--tool-loading"]);
+
+function printTargetsHelp() {
+  console.log(`agy-dart multi-host target CLI
+
+Usage:
+  agy-dart <install|uninstall|doctor|status> --target <hosts> [options]
+
+Targets (--target <hosts>, comma-separated; default: agy):
+  agy               Antigravity IDE plugin (default when --target is omitted)
+  claude            Claude Code (~/.claude.json, ~/.claude/settings.json, skills)
+  codex             OpenAI Codex (~/.codex/config.toml, skills)
+  dsh               DeepSeek Shell / DSH (~/.dsh/profiles/<profile>/cordis.patch.yml, skills)
+  all               Antigravity + every detected host (claude, codex, dsh)
+
+Target options:
+  --target <hosts>  Comma-separated host list (also accepts --target=<hosts>)
+  --profile <name>  DSH profile name, e.g. desktop | web (also accepts --profile=<name>)
+  --mcp-only        DSH: install MCP servers only without the native Cordis plugin
+  --with-devtools   Also install offline devtools into the shared runtime
+  --runtime-only    Install runtime files only (default)
+  -h, --help        Show this help without modifying any config or runtime files
+
+Note:
+  Antigravity-only commands ('mode', 'tool-loading') and flags ('--project', '--mode',
+  '--tool-loading', '--no-sync-hosts', '--install-rg', '--json') apply only when targeting 'agy'.
+  Run 'agy-dart install --help' (without --target) for Antigravity-specific installer options.`);
+}
+
+function parseTargetHostList(rawValue) {
+  if (rawValue === undefined || rawValue === null) {
+    throw Error("Missing value for --target (expected comma-separated hosts: agy, claude, codex, dsh, all)");
   }
-  if (action !== "uninstall" && [...targets].some(name => name !== "agy")) await checkNodeAndSqlite();
-  const modifyingShared = [...targets].some(name => name !== "agy") && ["install","uninstall"].includes(action);
-  const lock = path.join(home,".agy-dart","targets.lock");
+  const str = String(rawValue);
+  if (str.trim() === "") {
+    throw Error("Invalid --target: expected at least one host name (agy, claude, codex, dsh, all)");
+  }
+  const parts = str.split(",");
+  const parsed = [];
+  for (const part of parts) {
+    const host = part.trim();
+    if (!host) {
+      throw Error(`Invalid --target '${rawValue}': empty host segment`);
+    }
+    parsed.push(host);
+  }
+  return parsed;
+}
+
+export function parseTargetsArgs(argv) {
+  const args = Array.isArray(argv) ? [...argv] : [];
+  let hasExplicitTarget = false;
+  const names = [];
+  let profile;
+  let mcpOnly;
+  let withDevtools = false;
+  let showHelp = false;
+  const agyArgs = [];
+  const agyOnlyFlags = [];
+  const unknownFlags = [];
+  const positionals = [];
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "-h" || a === "--help") {
+      showHelp = true;
+      continue;
+    }
+    if (a === "--target" || a.startsWith("--target=")) {
+      let rawVal;
+      if (a === "--target") {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith("-")) {
+          throw Error("Missing value for --target (expected comma-separated hosts: agy, claude, codex, dsh, all)");
+        }
+        rawVal = args[++i];
+      } else {
+        rawVal = a.slice("--target=".length);
+      }
+      hasExplicitTarget = true;
+      names.push(...parseTargetHostList(rawVal));
+      continue;
+    }
+    if (a === "--profile" || a.startsWith("--profile=")) {
+      let rawVal;
+      if (a === "--profile") {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith("-")) {
+          throw Error("Missing value for --profile");
+        }
+        rawVal = args[++i];
+      } else {
+        rawVal = a.slice("--profile=".length);
+      }
+      if (!String(rawVal).trim()) {
+        throw Error("Missing value for --profile");
+      }
+      profile = String(rawVal);
+      continue;
+    }
+    if (a === "--mcp-only") {
+      mcpOnly = true;
+      continue;
+    }
+    if (a === "--with-devtools") {
+      withDevtools = true;
+      agyArgs.push(a);
+      continue;
+    }
+    if (a === "--runtime-only") {
+      withDevtools = false;
+      agyArgs.push(a);
+      continue;
+    }
+    if (AGY_BOOL_FLAGS.has(a)) {
+      agyOnlyFlags.push(a);
+      agyArgs.push(a);
+      continue;
+    }
+    if (a === "--project") {
+      agyOnlyFlags.push(a);
+      agyArgs.push(a);
+      const next = args[i + 1];
+      if (isProjectPathArgument(next, positionals)) {
+        agyArgs.push(args[++i]);
+      }
+      continue;
+    }
+    const eqIdx = a.indexOf("=");
+    const flagName = eqIdx >= 0 ? a.slice(0, eqIdx) : a;
+    if (AGY_VALUE_FLAGS.has(flagName)) {
+      agyOnlyFlags.push(flagName);
+      if (eqIdx >= 0) {
+        agyArgs.push(a);
+      } else {
+        const next = args[i + 1];
+        if (next === undefined || next.startsWith("-")) {
+          throw Error(`Missing value for ${flagName}`);
+        }
+        agyArgs.push(a, args[++i]);
+      }
+      continue;
+    }
+    if (a.startsWith("-")) {
+      unknownFlags.push(a);
+      agyArgs.push(a);
+      continue;
+    }
+    positionals.push(a);
+    agyArgs.push(a);
+  }
+
+  return {
+    hasExplicitTarget,
+    names: hasExplicitTarget ? names : ["agy"],
+    profile,
+    mcpOnly,
+    withDevtools,
+    showHelp,
+    action: positionals[0],
+    extraPositionals: positionals.slice(1),
+    agyArgs,
+    agyOnlyFlags,
+    unknownFlags
+  };
+}
+
+export async function runTargets(src, argv, home = os.homedir(), options = {}) {
+  const parsed = parseTargetsArgs(argv);
+  if (parsed.showHelp) {
+    if (!parsed.hasExplicitTarget) {
+      agy.run(src, ["--help"]);
+    } else {
+      printTargetsHelp();
+    }
+    return;
+  }
+
+  const adapters = { claude, codex, dsh };
+  const targets = new Set(
+    parsed.names.flatMap((name) =>
+      name === "all"
+        ? ["agy", ...Object.keys(adapters).filter((k) => adapters[k].detect(home))]
+        : [name]
+    )
+  );
+  const action = parsed.action;
+  const nonAgyTargets = [...targets].filter((name) => name !== "agy");
+  const hasAgyTarget = targets.has("agy");
+
+  for (const name of targets) {
+    if (name !== "agy" && !Object.hasOwn(adapters, name)) throw Error("Unknown host: " + name);
+    if (name !== "agy" && !TARGET_ACTIONS.has(action)) throw Error("Unsupported " + action + " for " + name);
+  }
+
+  if (nonAgyTargets.length > 0) {
+    if (parsed.unknownFlags.length > 0) {
+      throw Error(`Unknown option for target(s) ${nonAgyTargets.join(",")}: ${parsed.unknownFlags[0]}`);
+    }
+    if (!hasAgyTarget && parsed.agyOnlyFlags.length > 0) {
+      throw Error(
+        `Option ${parsed.agyOnlyFlags[0]} is only supported for target 'agy' (not ${nonAgyTargets.join(",")})`
+      );
+    }
+    if (parsed.extraPositionals.length > 0) {
+      throw Error(
+        `Unexpected positional argument for target(s) ${nonAgyTargets.join(",")}: ${parsed.extraPositionals[0]}`
+      );
+    }
+  }
+
+  if (action !== "uninstall" && nonAgyTargets.length > 0) await checkNodeAndSqlite();
+  const modifyingShared = nonAgyTargets.length > 0 && (action === "install" || action === "uninstall");
+  const lock = path.join(home, ".agy-dart", "targets.lock");
   let lockHandle = null;
   try {
     if (modifyingShared) {
@@ -251,29 +450,42 @@ export async function runTargets(src, argv, home = os.homedir(), options = {}) {
         options.lockOptions || {}
       );
     }
-    for(const name of targets) {
-    if(name==="agy"){agy.run(src,args);continue;}
-    const runtime=path.join(home,".agy-dart/runtime");
-    const specs=adapters[name].specs(home,src,runtime,{profile,mcpOnly,action});
-    if(action==="install") {
-      const withDevtools = args.includes("--with-devtools");
-      syncSharedRuntime(src,home,withDevtools?FILES_TO_COPY:RUNTIME_FILES,{preserveFiles:withDevtools?[]:DEVTOOLS_FILES});
-      manageFiles(home,name,specs,action);
-    } else if(action==="uninstall") {
-      manageFiles(home,name,specs,action);
-      cleanupRuntime(home);
-    } else {
-      for(const spec of specs) {
-        const raw=read(spec.file);
-        if(raw === null || !spec.verify(raw)) throw Error("Invalid installation: " + spec.file);
+    for (const name of targets) {
+      if (name === "agy") {
+        agy.run(src, parsed.agyArgs);
+        continue;
       }
-      const tmp=fs.mkdtempSync(path.join(os.tmpdir(),"agy-doctor-"));
-      try {
-        for(const entry of Object.values(serverCommands(runtime))) await verifyMcpServer(entry.args[0],{AGY_DART_DB_PATH:path.join(tmp,"check.db")});
-      } finally {fs.rmSync(tmp,{recursive:true,force:true});}
-      console.log(name+" OK");
+      const runtime = path.join(home, ".agy-dart/runtime");
+      const specs = adapters[name].specs(home, src, runtime, {
+        profile: parsed.profile,
+        mcpOnly: parsed.mcpOnly,
+        action
+      });
+      if (action === "install") {
+        const withDevtools = parsed.withDevtools;
+        syncSharedRuntime(src, home, withDevtools ? FILES_TO_COPY : RUNTIME_FILES, {
+          preserveFiles: withDevtools ? [] : DEVTOOLS_FILES
+        });
+        manageFiles(home, name, specs, action);
+      } else if (action === "uninstall") {
+        manageFiles(home, name, specs, action);
+        cleanupRuntime(home);
+      } else {
+        for (const spec of specs) {
+          const raw = read(spec.file);
+          if (raw === null || !spec.verify(raw)) throw Error("Invalid installation: " + spec.file);
+        }
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-doctor-"));
+        try {
+          for (const entry of Object.values(serverCommands(runtime))) {
+            await verifyMcpServer(entry.args[0], { AGY_DART_DB_PATH: path.join(tmp, "check.db") });
+          }
+        } finally {
+          fs.rmSync(tmp, { recursive: true, force: true });
+        }
+        console.log(name + " OK");
+      }
     }
-  }
   } finally {
     releaseTargetsLock(lockHandle);
   }

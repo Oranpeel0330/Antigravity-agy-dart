@@ -2,8 +2,9 @@ import { lstatSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, posix, resolve, win32 } from "node:path";
-import { compareVersions, parseVersion, REPO } from "./version-check.mjs";
+import { compareVersions, isValidReleaseAssetUrl, parseVersion, REPO } from "./version-check.mjs";
 import { downloadArchive, readReleaseArchive, UpdateError } from "./update-archive.mjs";
+import { bindHookInstallRoot } from "../../scripts/hook-bootstrap.mjs";
 
 export const UPDATE_ROUTE = "/api/update";
 export const UPDATE_MARKER_NAME = ".update-in-progress";
@@ -628,6 +629,22 @@ function preserveWindowsSidecarCommand(sidecarBuf, installedSidecar) {
   return sidecarBuf;
 }
 
+function bindReleaseHooks(bytes, targetDir) {
+  if (isSamePath(targetDir, join(homedir(), ".gemini", "config", "plugins", PLUGIN_NAME))) return bytes;
+  const hooks = JSON.parse(bytes.toString("utf8"));
+  const lifecycle = hooks["agy-dart-lifecycle"];
+  if (!lifecycle) return bytes;
+  for (const groups of Object.values(lifecycle)) {
+    if (!Array.isArray(groups)) continue;
+    for (const group of groups) {
+      for (const hook of group.hooks || [group]) {
+        if (typeof hook.command === "string") hook.command = bindHookInstallRoot(hook.command, targetDir);
+      }
+    }
+  }
+  return Buffer.from(JSON.stringify(hooks, null, 2) + "\n");
+}
+
 function applyPreservedConfigurations(
   selectedFiles,
   { installedMcp, installedHooks, installedSidecar, installedUserConfig, installScriptSource, packageManifest }
@@ -665,8 +682,23 @@ function applyPreservedConfigurations(
     const oldMatcher = Array.isArray(oldPre) ? oldPre[0]?.matcher : "";
     if (oldMatcher === "run_command") {
       const nextHooks = JSON.parse(selectedFiles.get("hooks.json").toString("utf8"));
+      let hooksUpdated = false;
       if (Array.isArray(nextHooks?.["agy-dart-lifecycle"]?.PreToolUse) && nextHooks["agy-dart-lifecycle"].PreToolUse[0]) {
         nextHooks["agy-dart-lifecycle"].PreToolUse[0].matcher = "run_command";
+        hooksUpdated = true;
+      }
+      if (
+        Array.isArray(nextHooks?.["agy-dart-lifecycle"]?.PostToolUse) &&
+        nextHooks["agy-dart-lifecycle"].PostToolUse[0] &&
+        typeof nextHooks["agy-dart-lifecycle"].PostToolUse[0].matcher === "string"
+      ) {
+        nextHooks["agy-dart-lifecycle"].PostToolUse[0].matcher = nextHooks["agy-dart-lifecycle"].PostToolUse[0].matcher
+          .split("|")
+          .filter((token) => token !== "read_file" && token !== "view_file")
+          .join("|");
+        hooksUpdated = true;
+      }
+      if (hooksUpdated) {
         selectedFiles.set("hooks.json", Buffer.from(JSON.stringify(nextHooks, null, 2) + "\n", "utf8"));
       }
     }
@@ -1057,7 +1089,9 @@ async function syncOwnedSecondaryHosts(
       await mkdir(secBackupDir, { recursive: true });
 
       for (const [rel, rawBytes] of selectedFiles) {
-        const bytes = rel === SIDECAR_MANIFEST ? preserveWindowsSidecarCommand(rawBytes, targetSidecar) : rawBytes;
+        let bytes = rawBytes;
+        if (rel === SIDECAR_MANIFEST) bytes = preserveWindowsSidecarCommand(rawBytes, targetSidecar);
+        if (rel === "hooks.json") bytes = bindReleaseHooks(rawBytes, target);
         const stagedDst = join(secStageDir, rel);
         await mkdir(dirname(stagedDst), { recursive: true });
         await writeFile(stagedDst, bytes, { flag: "wx" });
@@ -1180,8 +1214,7 @@ export function evaluateAutoInstallEligibility({ release, currentVersion, failed
     return { eligible: false, skipReason: "majorUpgrade", targetVersion: latest.version };
   }
   const hasVerifiedAsset = Boolean(
-    typeof release.assetUrl === "string" &&
-      release.assetUrl.trim() &&
+    isValidReleaseAssetUrl(release.assetUrl) &&
       typeof release.assetSha256 === "string" &&
       /^[0-9a-f]{64}$/i.test(release.assetSha256.trim())
   );
@@ -1246,7 +1279,7 @@ export function createPluginUpdater({
       if (
         requireVerifiedAsset &&
         expectedAsset &&
-        (!pinnedAssetUrl || !/^[0-9a-f]{64}$/.test(pinnedAssetSha256))
+        (!isValidReleaseAssetUrl(pinnedAssetUrl) || !/^[0-9a-f]{64}$/.test(pinnedAssetSha256))
       ) {
         throw new UpdateError("noVerifiedAsset");
       }
@@ -1292,7 +1325,11 @@ export function createPluginUpdater({
       const freshAssetSha256 = typeof release.assetSha256 === "string" ? release.assetSha256.trim().toLowerCase() : "";
       const freshAssetName = typeof release.assetName === "string" ? release.assetName.trim() : "";
       const freshReleaseTag = typeof release.releaseTag === "string" ? release.releaseTag.trim() : "";
-      const useVerifiedAsset = Boolean(freshAssetUrl && /^[0-9a-f]{64}$/.test(freshAssetSha256));
+      const hasValidFreshAssetUrl = isValidReleaseAssetUrl(freshAssetUrl);
+      if (freshAssetUrl && !hasValidFreshAssetUrl) {
+        throw new UpdateError(requireVerifiedAsset ? "noVerifiedAsset" : "redirect");
+      }
+      const useVerifiedAsset = Boolean(hasValidFreshAssetUrl && /^[0-9a-f]{64}$/.test(freshAssetSha256));
       if (requireVerifiedAsset && !useVerifiedAsset) {
         throw new UpdateError("noVerifiedAsset");
       }
@@ -1308,7 +1345,7 @@ export function createPluginUpdater({
         }
       }
       const downloadUrl = useVerifiedAsset
-        ? freshAssetUrl
+        ? new URL(freshAssetUrl).href
         : `https://api.github.com/repos/${REPO}/tarball/${encodeURIComponent(release.releaseTag)}`;
       const archiveBuffer = await downloadArchive(downloadUrl, {
         ...downloadOptions,
@@ -1332,7 +1369,7 @@ export function createPluginUpdater({
         stagedFile = relPath;
         const destination = join(stageDir, relPath);
         await mkdir(dirname(destination), { recursive: true });
-        await writeFile(destination, bytes, { flag: "wx" });
+        await writeFile(destination, relPath === "hooks.json" ? bindReleaseHooks(bytes, root) : bytes, { flag: "wx" });
       }
 
       step = "replace";

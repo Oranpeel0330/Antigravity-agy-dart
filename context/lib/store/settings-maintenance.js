@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getConfigSnapshot, getEffectiveConfig, parseUiLang } from "../config.js";
-import { readConversationParentId } from "../watchdog-lease.js";
+import { parseAnnotationArchivedStatus, readConversationParentId } from "../watchdog-lease.js";
 import {
   DEFAULT_ACTIVE_CATEGORIES,
   DEFAULT_CUTOFF_BYTES,
@@ -66,6 +66,7 @@ function resolveStoreCandidateTranscriptPath(cid, { transcriptPath = "", allowDe
 
 const MAX_MAINTENANCE_SUMMARY_LOOKUPS = 500;
 const MAX_MAINTENANCE_SCAN_MS = 200;
+const KEEPALIVE_ELIGIBILITY_CACHE_MS = 15_000;
 
 function collectSummaryDbCandidates({ transcriptPath = "", allowDefaultDb = false } = {}) {
   const candidates = [];
@@ -105,6 +106,7 @@ function collectSummaryDbCandidates({ transcriptPath = "", allowDefaultDb = fals
 }
 
 const SUMMARY_READER_SELECTS = [
+  "SELECT title, parent_conversation_id, nesting_depth, agent_name, killed, archived FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
   "SELECT title, parent_conversation_id, nesting_depth, agent_name, killed FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
   "SELECT title, parent_conversation_id, nesting_depth, agent_name FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
   "SELECT title FROM conversation_summaries WHERE conversation_id = ? LIMIT 1"
@@ -114,7 +116,70 @@ function isSummaryMissingColumnError(err) {
   return /no such column/i.test(String(err?.message || err || ""));
 }
 
-function querySummaryDbRow(sdb, cid, schemaState = null) {
+function parseStoreSummaryArchivedValue(val) {
+  if (val === null || val === undefined) return null;
+  if (val === true) return true;
+  if (val === false) return false;
+  const rawStr = typeof val === "string" ? val.trim().toLowerCase() : "";
+  if (rawStr === "true") return true;
+  if (rawStr === "false") return false;
+  const n = Number(val);
+  return Number.isFinite(n) ? n > 0 : null;
+}
+
+function readStoreAnnotationArchived(agRoot, cid) {
+  if (!agRoot || !cid || !/^[A-Za-z0-9._-]+$/.test(cid) || cid.includes("..")) return null;
+  const annDir = path.resolve(agRoot, "annotations");
+  const annPath = path.resolve(annDir, `${cid}.pbtxt`);
+  const rel = path.relative(
+    process.platform === "win32" ? annDir.toLowerCase() : annDir,
+    process.platform === "win32" ? annPath.toLowerCase() : annPath
+  );
+  if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || rel.startsWith("../") || path.isAbsolute(rel)) {
+    return null;
+  }
+  let fd = null;
+  try {
+    if (!fs.existsSync(annPath)) return null;
+    fd = fs.openSync(annPath, "r");
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size <= 0) return null;
+    const toRead = Math.min(65536, st.size);
+    const buf = Buffer.allocUnsafe(toRead);
+    const bytesRead = fs.readSync(fd, buf, 0, toRead, 0);
+    if (bytesRead <= 0) return null;
+    return parseAnnotationArchivedStatus(buf.subarray(0, bytesRead).toString("utf8"));
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function readStoreFtsArchived(sdb, cid) {
+  if (!sdb || !cid) return null;
+  try {
+    const archivedRow = sdb
+      .prepare(
+        "SELECT 1 AS archived FROM conversations_fts WHERE conversation_id = ? AND (archived = 1 OR archived = '1' OR lower(CAST(archived AS TEXT)) = 'true') LIMIT 1"
+      )
+      .get(cid);
+    if (archivedRow) return true;
+    const anyRow = sdb
+      .prepare("SELECT archived FROM conversations_fts WHERE conversation_id = ? LIMIT 1")
+      .get(cid);
+    if (!anyRow || anyRow.archived === null || anyRow.archived === undefined) return null;
+    return parseStoreSummaryArchivedValue(anyRow.archived);
+  } catch {
+    return null;
+  }
+}
+
+function querySummaryDbRow(sdb, cid, schemaState = null, { agRoot = "" } = {}) {
   let row = null;
   let startTier = Number.isInteger(schemaState?.tier) ? schemaState.tier : 0;
   let lastErr = null;
@@ -132,13 +197,26 @@ function querySummaryDbRow(sdb, cid, schemaState = null) {
     }
   }
   if (lastErr) throw lastErr;
+  const annArchived = agRoot ? readStoreAnnotationArchived(agRoot, cid) : null;
   const parentId = readConversationParentId(sdb, cid, row?.parent_conversation_id);
-  if (!row && !parentId) return null;
+  if (!row && !parentId) {
+    if (annArchived === true || (annArchived === null && readStoreFtsArchived(sdb, cid) === true)) {
+      return { isSubagent: false, killed: false, archived: true, parentId: "", title: "" };
+    }
+    return null;
+  }
   row ??= {};
   const title = typeof row.title === "string" ? row.title.trim() : "";
   const depth = Number(row.nesting_depth);
   const agent = typeof row.agent_name === "string" ? row.agent_name.trim() : "";
   const killed = Boolean(row.killed === true || (Number.isFinite(Number(row.killed)) && Number(row.killed) > 0));
+  const rowArchived = parseStoreSummaryArchivedValue(row.archived);
+  const archived =
+    annArchived !== null
+      ? annArchived
+      : rowArchived !== null
+        ? rowArchived
+        : readStoreFtsArchived(sdb, cid) === true;
   const isSubagent = Boolean(
     parentId ||
       (Number.isFinite(depth) && depth > 0) ||
@@ -146,7 +224,7 @@ function querySummaryDbRow(sdb, cid, schemaState = null) {
         !STORE_PRIMARY_HOST_AGENT_RE.test(agent) &&
         (agent.toLowerCase() === "self" || STORE_SUBAGENT_ROLE_RE.test(agent) || !title))
   );
-  return { isSubagent, killed, parentId, title };
+  return { isSubagent, killed, archived, parentId, title };
 }
 
 /**
@@ -203,11 +281,11 @@ export function createSummaryDbReader(
       return lookups >= maxLookups || Date.now() - startedAt >= maxScanMs;
     },
     lookup(cid, { transcriptPath = "" } = {}) {
-      if (!DatabaseSyncCtor || !cid) return { isSubagent: false, killed: false, parentId: "", title: "" };
+      if (!DatabaseSyncCtor || !cid) return { isSubagent: false, killed: false, archived: false, parentId: "", title: "" };
       const cacheKey = `${cid}\0${transcriptPath || ""}`;
       if (rowCache.has(cacheKey)) return rowCache.get(cacheKey);
       if (this.isBudgetExhausted()) {
-        return { isSubagent: false, killed: false, parentId: "", title: "", budgetExhausted: true };
+        return { isSubagent: false, killed: false, archived: false, parentId: "", title: "", budgetExhausted: true };
       }
       lookups += 1;
       let hadError = false;
@@ -215,10 +293,18 @@ export function createSummaryDbReader(
       for (const dbPath of candidates) {
         const remMs = remainingBudgetMs();
         if (remMs <= 0) {
-          return { isSubagent: false, killed: false, parentId: "", title: "", budgetExhausted: true };
+          return { isSubagent: false, killed: false, archived: false, parentId: "", title: "", budgetExhausted: true };
         }
         const sdb = getHandle(dbPath);
-        if (!sdb) continue;
+        if (!sdb) {
+          const annArchived = readStoreAnnotationArchived(path.dirname(dbPath), cid);
+          if (annArchived === true) {
+            const archivedHit = { isSubagent: false, killed: false, archived: true, parentId: "", title: "" };
+            rowCache.set(cacheKey, archivedHit);
+            return archivedHit;
+          }
+          continue;
+        }
         const key = process.platform === "win32" ? dbPath.toLowerCase() : dbPath;
         let st = schemaStates.get(key);
         if (!st) {
@@ -230,7 +316,7 @@ export function createSummaryDbReader(
           try {
             sdb.exec(`PRAGMA busy_timeout = ${perQueryTimeout};`);
           } catch {}
-          const hit = querySummaryDbRow(sdb, cid, st);
+          const hit = querySummaryDbRow(sdb, cid, st, { agRoot: path.dirname(dbPath) });
           if (hit) {
             rowCache.set(cacheKey, hit);
             return hit;
@@ -240,7 +326,7 @@ export function createSummaryDbReader(
           hadError = true;
         }
       }
-      const miss = { isSubagent: false, killed: false, parentId: "", title: "" };
+      const miss = { isSubagent: false, killed: false, archived: false, parentId: "", title: "" };
       if (!hadError) {
         rowCache.set(cacheKey, miss);
       }
@@ -334,7 +420,51 @@ export const STAR_PROMPT_META_KEY = "star_prompt";
 export const CACHE_AUDIT_PASSED_META_KEY = "cache_audit:passed_at";
 export const AUTO_UPDATE_INSTALL_META_KEY = "auto_update:install";
 export const AUTO_UPDATE_STATE_META_KEY = "auto_update:state";
+export const HANDOFF_GREETING_META_KEY = "ui:handoff_greeting";
+export const HANDOFF_GREETING_MODES = Object.freeze(["baby", "partner", "wingman", "none", "custom"]);
+export const HANDOFF_GREETING_CUSTOM_MAX_CHARS = 24;
 const AUTO_UPDATE_RELEASE_URL_PREFIX = "https://github.com/zou172866/Antigravity-agy-dart/releases/";
+
+const HANDOFF_GREETING_EDGE_PUNCT_RE = /^[\s,，、:：!！?？。.\-—~～]+|[\s,，、:：!！?？。.\-—~～]+$/g;
+
+export function sanitizeHandoffGreetingCustom(raw) {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw
+    .replace(/[\x00-\x1f\x7f]/g, " ")
+    .replace(/["'`「」『』<>]/g, "")
+    .replace(/\s+/g, " ")
+    .replace(HANDOFF_GREETING_EDGE_PUNCT_RE, "");
+  if (!cleaned) return "";
+  return Array.from(cleaned)
+    .slice(0, HANDOFF_GREETING_CUSTOM_MAX_CHARS)
+    .join("")
+    .replace(HANDOFF_GREETING_EDGE_PUNCT_RE, "");
+}
+
+export function normalizeHandoffGreetingPref(raw) {
+  const defaults = { mode: "baby", custom: "" };
+  let obj = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return { ...defaults };
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      const lower = trimmed.toLowerCase();
+      if (HANDOFF_GREETING_MODES.includes(lower)) {
+        return { mode: lower, custom: "" };
+      }
+      return { ...defaults };
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { ...defaults };
+  }
+  const rawMode = typeof obj.mode === "string" ? obj.mode.trim().toLowerCase() : "";
+  const mode = HANDOFF_GREETING_MODES.includes(rawMode) ? rawMode : "baby";
+  const custom = sanitizeHandoffGreetingCustom(obj.custom);
+  return { mode, custom };
+}
 
 export function normalizeAutoUpdateRuntimeState(raw) {
   const defaults = {
@@ -966,6 +1096,7 @@ export class SettingsMaintenanceMethods {
       } catch {
         // Best-effort VACUUM: ignore transient SQLITE_BUSY from concurrent readers
       }
+      this._invalidateExplicitKeepaliveCache();
       return { ok: true, purged: "all" };
     }
 
@@ -1047,6 +1178,7 @@ export class SettingsMaintenanceMethods {
             `sensitive_read_confirm:sub:${escSid}:%`
           );
       });
+      this._invalidateExplicitKeepaliveCache();
       return { ok: true, purged: "session", sessionId: sid };
     }
 
@@ -1219,6 +1351,17 @@ export class SettingsMaintenanceMethods {
     return row ? row.value : defaultValue;
   }
 
+  _invalidateExplicitKeepaliveCache() {
+    this._explicitKeepaliveCache = null;
+  }
+
+  _isExplicitKeepaliveRelevantKey(key) {
+    return (
+      typeof key === "string" &&
+      (key.startsWith("cache:ttl_keepalive_state:") || key.startsWith("watchdog_lease:"))
+    );
+  }
+
   /** Write a key-value pair to meta table */
   setMeta(key, value) {
     this.open();
@@ -1227,6 +1370,9 @@ export class SettingsMaintenanceMethods {
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
       )
       .run(key, String(value));
+    if (this._isExplicitKeepaliveRelevantKey(key)) {
+      this._invalidateExplicitKeepaliveCache();
+    }
   }
 
   /** Record a recent keepalive cold-miss circuit-breaker trip for a model profile (#1665/#1720) */
@@ -1266,6 +1412,9 @@ export class SettingsMaintenanceMethods {
   deleteMeta(key) {
     this.open();
     this.db.prepare("DELETE FROM meta WHERE key = ?").run(key);
+    if (this._isExplicitKeepaliveRelevantKey(key)) {
+      this._invalidateExplicitKeepaliveCache();
+    }
   }
 
   /** List meta rows matching an exact key prefix (safe LIKE escaping) */
@@ -1286,6 +1435,14 @@ export class SettingsMaintenanceMethods {
     const res = this.db
       .prepare("DELETE FROM meta WHERE key LIKE ? ESCAPE '\\'")
       .run(`${esc}%`);
+    if (
+      prefix.startsWith("cache:ttl_keepalive_state:") ||
+      "cache:ttl_keepalive_state:".startsWith(prefix) ||
+      prefix.startsWith("watchdog_lease:") ||
+      "watchdog_lease:".startsWith(prefix)
+    ) {
+      this._invalidateExplicitKeepaliveCache();
+    }
     return res.changes || 0;
   }
 
@@ -1330,6 +1487,7 @@ export class SettingsMaintenanceMethods {
   clearSessionOverrides() {
     this.open();
     this.db.prepare("DELETE FROM meta WHERE key LIKE '%:session:app' OR key LIKE '%:session:default'").run();
+    this._invalidateExplicitKeepaliveCache();
   }
 
   /** Record or refresh the workspace directory associated with a conversation */
@@ -2639,70 +2797,143 @@ export class SettingsMaintenanceMethods {
   }
 
   /** True iff ANY real conversation in SQLite meta has an explicit keepalive ON override */
-  hasAnyExplicitTtlKeepaliveEnabled({ globalOff = this.getGlobalTtlKeepaliveMaxCount() === 0 } = {}) {
+  hasAnyExplicitTtlKeepaliveEnabled({
+    globalOff = this.getGlobalTtlKeepaliveMaxCount() === 0,
+    bypassCache = false
+  } = {}) {
     this.open();
     try {
       const isGlobalOff = Boolean(globalOff);
+      const envSummaryDb =
+        typeof process.env.AGY_DART_SUMMARY_DB_PATH === "string" ? process.env.AGY_DART_SUMMARY_DB_PATH.trim() : "";
       const allowDefaultSummaryDb = Boolean(
-        (typeof process.env.AGY_DART_SUMMARY_DB_PATH === "string" && process.env.AGY_DART_SUMMARY_DB_PATH.trim()) ||
+        envSummaryDb ||
           (typeof this.dbPath === "string" &&
             isSameStorePath(this.dbPath, path.join(os.homedir(), ".agy-dart", "context.db")))
       );
+      let dataVersion = 0;
+      try {
+        const dvRow = this.db?.prepare("PRAGMA data_version").get();
+        dataVersion = Number(dvRow?.data_version || 0);
+      } catch {
+        dataVersion = 0;
+      }
+      const cached = this._explicitKeepaliveCache;
+      if (
+        !bypassCache &&
+        cached &&
+        Date.now() < cached.expiresAt &&
+        cached.db === this.db &&
+        cached.dataVersion === dataVersion &&
+        cached.isGlobalOff === isGlobalOff &&
+        cached.envSummaryDb === envSummaryDb &&
+        cached.allowDefaultSummaryDb === allowDefaultSummaryDb
+      ) {
+        return cached.value;
+      }
+
+      const rows = this.db
+        .prepare("SELECT key, value FROM meta WHERE key LIKE 'cache:ttl_keepalive_state:%'")
+        .all();
+      const candidates = [];
+      for (const row of rows || []) {
+        if (!row || typeof row.key !== "string" || row.key.endsWith(":__unbound__")) continue;
+        if (typeof row.value !== "string") continue;
+        const cid = this._sanitizeKeepaliveConvId(row.key.slice("cache:ttl_keepalive_state:".length));
+        if (!cid) continue;
+        try {
+          const parsed = JSON.parse(row.value);
+          const explicitlyOn =
+            parsed &&
+            (parsed.enabled === true ||
+              (isGlobalOff &&
+                parsed.enabled !== false &&
+                parsed.maxCount !== null &&
+                parsed.maxCount !== undefined &&
+                parsed.maxCount !== "" &&
+                typeof parsed.maxCount !== "boolean" &&
+                Number.isFinite(Number(parsed.maxCount)) &&
+                Number(parsed.maxCount) >= 1));
+          if (explicitlyOn) {
+            candidates.push(cid);
+          }
+        } catch {}
+      }
+
+      if (candidates.length === 0) {
+        this._explicitKeepaliveCache = {
+          expiresAt: Infinity, // Only context DB state can introduce a candidate.
+          db: this.db,
+          dataVersion,
+          isGlobalOff,
+          envSummaryDb,
+          allowDefaultSummaryDb,
+          value: false
+        };
+        return false;
+      }
+
       const DatabaseSyncCtor = this.db?.constructor || null;
       const summaryReader = DatabaseSyncCtor
         ? createSummaryDbReader(DatabaseSyncCtor, { allowDefaultDb: allowDefaultSummaryDb })
         : null;
+      let foundActive = false;
+      let budgetExhausted = false;
       try {
-        const rows = this.db
-          .prepare("SELECT key, value FROM meta WHERE key LIKE 'cache:ttl_keepalive_state:%'")
-          .all();
-        for (const row of rows || []) {
-          if (!row || typeof row.key !== "string" || row.key.endsWith(":__unbound__")) continue;
-          if (typeof row.value !== "string") continue;
-          const cid = this._sanitizeKeepaliveConvId(row.key.slice("cache:ttl_keepalive_state:".length));
-          if (!cid) continue;
-          try {
-            const parsed = JSON.parse(row.value);
-            const explicitlyOn =
-              parsed &&
-              (parsed.enabled === true ||
-                (isGlobalOff &&
-                  parsed.enabled !== false &&
-                  parsed.maxCount !== null &&
-                  parsed.maxCount !== undefined &&
-                  parsed.maxCount !== "" &&
-                  typeof parsed.maxCount !== "boolean" &&
-                  Number.isFinite(Number(parsed.maxCount)) &&
-                  Number(parsed.maxCount) >= 1));
-            if (!explicitlyOn) continue;
-            const leaseRaw = this.getMeta(`watchdog_lease:${cid}`, null);
-            let leaseObj = null;
-            if (leaseRaw && typeof leaseRaw === "string") {
+        for (const cid of candidates) {
+          const leaseRaw = this.getMeta(`watchdog_lease:${cid}`, null);
+          let leaseObj = null;
+          if (leaseRaw && typeof leaseRaw === "string") {
+            try {
               leaseObj = JSON.parse(leaseRaw);
-              if (
-                leaseObj &&
-                (leaseObj.isSubagent === true ||
-                  (leaseObj.parentConversationId && leaseObj.parentConversationId !== cid) ||
-                  (leaseObj.rootSessionId && leaseObj.rootSessionId !== cid))
-              ) {
-                continue;
-              }
+            } catch {
+              leaseObj = null;
             }
-            const txPath = resolveStoreCandidateTranscriptPath(cid, {
-              transcriptPath: typeof leaseObj?.transcriptPath === "string" ? leaseObj.transcriptPath : "",
-              allowDefaultDb: allowDefaultSummaryDb
-            });
-            if ((allowDefaultSummaryDb || txPath) && summaryReader) {
-              const summary = summaryReader.lookup(cid, { transcriptPath: txPath });
-              if (summary.isSubagent) continue;
+          }
+          if (
+            leaseObj &&
+            (leaseObj.isSubagent === true ||
+              (leaseObj.parentConversationId && leaseObj.parentConversationId !== cid) ||
+              (leaseObj.rootSessionId && leaseObj.rootSessionId !== cid))
+          ) {
+            continue;
+          }
+          if (summaryReader?.isBudgetExhausted()) {
+            budgetExhausted = true;
+            break;
+          }
+          const txPath = resolveStoreCandidateTranscriptPath(cid, {
+            transcriptPath: typeof leaseObj?.transcriptPath === "string" ? leaseObj.transcriptPath : "",
+            allowDefaultDb: allowDefaultSummaryDb
+          });
+          if ((allowDefaultSummaryDb || txPath) && summaryReader) {
+            const summary = summaryReader.lookup(cid, { transcriptPath: txPath });
+            if (summary.budgetExhausted) {
+              budgetExhausted = true;
+              break;
             }
-            if (txPath && inspectTranscriptGenesisFileForSubagent(txPath)) continue;
-            return true;
-          } catch {}
+            if (summary.isSubagent || summary.killed || summary.archived) continue;
+          }
+          if (txPath && inspectTranscriptGenesisFileForSubagent(txPath)) continue;
+          foundActive = true;
+          break;
         }
       } finally {
         summaryReader?.close();
       }
+
+      if (foundActive || !budgetExhausted) {
+        this._explicitKeepaliveCache = {
+          expiresAt: Date.now() + KEEPALIVE_ELIGIBILITY_CACHE_MS,
+          db: this.db,
+          dataVersion,
+          isGlobalOff,
+          envSummaryDb,
+          allowDefaultSummaryDb,
+          value: foundActive
+        };
+      }
+      return foundActive;
     } catch {}
     return false;
   }
@@ -2974,6 +3205,7 @@ export class SettingsMaintenanceMethods {
           )
           .run(`cache:ttl_keepalive_state:${cleanId}`, JSON.stringify(migrated));
         this.db.prepare("DELETE FROM meta WHERE key = 'cache:ttl_keepalive_state:__unbound__'").run();
+        this._invalidateExplicitKeepaliveCache();
         return migrated;
       });
     } catch {
@@ -3061,6 +3293,7 @@ export class SettingsMaintenanceMethods {
           : Date.now()
     };
     this.setMeta(`cache:ttl_keepalive_state:${cleanId}`, JSON.stringify(next));
+    this._invalidateExplicitKeepaliveCache();
     return next;
   }
 
@@ -3113,6 +3346,33 @@ export class SettingsMaintenanceMethods {
     this.open();
     this.setMeta("ui:lang", normalized);
     return normalized;
+  }
+
+  /** Read handoff prompt greeting preference ({ mode, custom, source }) from SQLite meta */
+  getHandoffGreetingPref() {
+    this.open();
+    const raw = this.getMeta(HANDOFF_GREETING_META_KEY, null);
+    if (raw === null || raw === undefined || String(raw).trim() === "") {
+      return { mode: "baby", custom: "", source: "default" };
+    }
+    const norm = normalizeHandoffGreetingPref(raw);
+    return { ...norm, source: "sqlite" };
+  }
+
+  /** Persist handoff prompt greeting preference in SQLite meta */
+  setHandoffGreetingPref(input = {}) {
+    this.open();
+    const prev = this.getHandoffGreetingPref();
+    const rawMode = typeof input?.mode === "string" ? input.mode.trim().toLowerCase() : prev.mode;
+    const mode = HANDOFF_GREETING_MODES.includes(rawMode) ? rawMode : "baby";
+    const hasCustom =
+      input &&
+      typeof input === "object" &&
+      Object.prototype.hasOwnProperty.call(input, "custom") &&
+      input.custom !== undefined;
+    const custom = hasCustom ? sanitizeHandoffGreetingCustom(input.custom) : prev.custom;
+    this.setMeta(HANDOFF_GREETING_META_KEY, JSON.stringify({ mode, custom }));
+    return { mode, custom, source: "sqlite" };
   }
 
   /** Read cross-session empirical TTL calibration ring buffer for a single model profile */
@@ -3499,6 +3759,7 @@ export class SettingsMaintenanceMethods {
           } catch {}
         }
       });
+      this._invalidateExplicitKeepaliveCache();
     } catch {}
     return { scrubbedCalibrations, clampedLeases, healedSubagentLeases, removedLegacyGlobalKeepalive };
   }
@@ -3693,7 +3954,7 @@ export class SettingsMaintenanceMethods {
         const leaseCutoffTs = Math.min(cutoffTs, now - 24 * 3600 * 1000);
         const metaRows = this.db
           .prepare(
-            "SELECT key, value FROM meta WHERE key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'large_read_confirm:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'session_workspace:%' OR key LIKE 'ttl_calibration:%' OR key LIKE 'cache:ttl_keepalive_state:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%'"
+            "SELECT key, value FROM meta WHERE key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'large_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'session_workspace:%' OR key LIKE 'ttl_calibration:%' OR key LIKE 'cache:ttl_keepalive_state:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%'"
           )
           .all();
         const delMetaStmt = this.db.prepare("DELETE FROM meta WHERE key = ?");
@@ -3715,7 +3976,7 @@ export class SettingsMaintenanceMethods {
             } catch {}
           }
           const isShortConfirm =
-            row.key.startsWith("large_read_confirm:") || row.key.startsWith("sensitive_read_confirm:");
+            row.key.startsWith("large_read_confirm:") || row.key.startsWith("sensitive_read_confirm:") || row.key.startsWith("claude_read_pending:");
           if (isShortConfirm) {
             if (entryTs <= 0 || entryTs < confirmCutoffTs) {
               delMetaStmt.run(row.key);
@@ -3802,6 +4063,7 @@ export class SettingsMaintenanceMethods {
         deletedOutlineCache: outlineRes.changes || 0
       };
     });
+    this._invalidateExplicitKeepaliveCache();
 
     try {
       this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");

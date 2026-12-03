@@ -1,5 +1,6 @@
 import path from "node:path";
 import { redactSecrets } from "../security.js";
+import { truncateUtf8Safe } from "../stable-json.js";
 import {
   MAX_OUTLINE_CACHE_DB_ENTRIES,
   MAX_OUTLINE_JSON_BYTES
@@ -157,9 +158,9 @@ export function classifyCheckKind(name = "", cmd = "") {
 
 export function formatCheckDisplayName(name = "", cmd = "") {
   const cleanName = stripCheckDurationSuffix(name);
-  if (cleanName) return cleanName.slice(0, 80);
+  if (cleanName) return truncateUtf8Safe(cleanName, 80);
   const cleanCmd = String(cmd || "").replace(/\s+/g, " ").trim();
-  if (cleanCmd) return cleanCmd.slice(0, 80);
+  if (cleanCmd) return truncateUtf8Safe(cleanCmd, 80);
   return "check";
 }
 
@@ -911,8 +912,8 @@ export function extractBatchCheckIdentities(commands = [], blockResults = []) {
     if (!seenCmdKey.has(id.checkKey) && batchCommands.length < 12) {
       seenCmdKey.add(id.checkKey);
       batchCommands.push({
-        name: name.slice(0, 60),
-        command: command.slice(0, 120)
+        name: truncateUtf8Safe(name, 60),
+        command: truncateUtf8Safe(command, 120)
       });
     }
   };
@@ -981,9 +982,9 @@ export function doesBatchPassResolveMissingFailure(passBatchIds = [], failSlot =
 function toCompactCheckpointFailure(entry, fallbackKind = "test") {
   if (!entry || typeof entry !== "object") return null;
   const fullCmd = String(entry.command || "").trim();
-  const cmd = fullCmd.slice(0, 512);
+  const cmd = truncateUtf8Safe(fullCmd, 512);
   const rawName = stripCheckDurationSuffix(entry.name || "");
-  const name = (rawName || cmd || (fallbackKind === "build" ? "build" : "test")).trim().slice(0, 80);
+  const name = truncateUtf8Safe((rawName || cmd || (fallbackKind === "build" ? "build" : "test")).trim(), 80);
   const missingDetails = Boolean(entry.missingDetails);
   const kind = entry.kind || fallbackKind || "test";
   const batchKeys = Array.isArray(entry.batchKeys)
@@ -1000,8 +1001,8 @@ function toCompactCheckpointFailure(entry, fallbackKind = "test") {
   const batchCommands = Array.isArray(entry.batchCommands)
     ? entry.batchCommands
         .map((c) => ({
-          name: stripCheckDurationSuffix(c?.name || "").slice(0, 60),
-          command: String(c?.command || "").trim().slice(0, 200)
+          name: truncateUtf8Safe(stripCheckDurationSuffix(c?.name || ""), 60),
+          command: truncateUtf8Safe(String(c?.command || "").trim(), 200)
         }))
         .filter((c) => c.name || c.command)
         .slice(0, 10)
@@ -1018,8 +1019,11 @@ function toCompactCheckpointFailure(entry, fallbackKind = "test") {
     kind,
     checkKey,
     exitCode: missingDetails ? null : (entry.exitCode ?? 1),
-    summary: String(entry.summary || "").trim().slice(0, 220),
-    failureExcerpt: typeof entry.failureExcerpt === "string" ? entry.failureExcerpt : "",
+    summary: truncateUtf8Safe(String(entry.summary || "").trim(), 220),
+    failureExcerpt:
+      typeof entry.failureExcerpt === "string"
+        ? truncateUtf8Safe(entry.failureExcerpt, MAX_FAILURE_EXCERPT_BYTES)
+        : "",
     missingDetails,
     missingFailureCount: missingDetails ? Math.max(1, Number(entry.missingFailureCount || 1)) : 0,
     ...(batchKeys.length > 0 ? { batchKeys } : {}),
@@ -1083,7 +1087,7 @@ function extractPriorUnresolvedFailures(prev, fallbackKind = "test", { isWorkspa
   return isWorkspaceAnon ? pruneWorkspaceUnresolvedFailures(out, nowMs, prev.at || null) : out;
 }
 
-function mergeCheckpointFailures(newItems = [], existingItems = []) {
+function mergeCheckpointFailures(newItems = [], existingItems = [], limit = MAX_CHECKPOINT_UNRESOLVED) {
   const byKey = new Map();
   const out = [];
   for (const item of [...newItems, ...existingItems]) {
@@ -1092,58 +1096,35 @@ function mergeCheckpointFailures(newItems = [], existingItems = []) {
     if (byKey.has(dedupKey)) continue;
     byKey.set(dedupKey, true);
     out.push(item);
-    if (out.length >= MAX_CHECKPOINT_UNRESOLVED) break;
+    if (out.length >= limit) break;
   }
   return out;
 }
 
-function truncateExcerptUtf8Safe(text, maxBytes) {
-  if (!text) return "";
-  const limit = Number.isFinite(Number(maxBytes)) ? Math.max(0, Math.floor(Number(maxBytes))) : 0;
-  if (limit === 0) return "";
-  const str = String(text);
-  const buf = Buffer.from(str, "utf8");
-  if (buf.length <= limit) return str;
-  let cut = limit;
-  while (cut > 0 && (buf[cut] & 0xc0) === 0x80) {
-    cut -= 1;
-  }
-  if (cut > 0) {
-    let lastLead = cut - 1;
-    while (lastLead > 0 && (buf[lastLead] & 0xc0) === 0x80) {
-      lastLead -= 1;
+function removeVerifiedFailures(failures, passIds, kind, { batch = false, total = 0 } = {}) {
+  return failures.filter((failure) => {
+    if (failure.missingDetails) {
+      return !batch || !doesBatchPassResolveMissingFailure(passIds, failure, { passTotalCount: total });
     }
-    const lead = buf[lastLead];
-    let expectedLen = 1;
-    if ((lead & 0xe0) === 0xc0) expectedLen = 2;
-    else if ((lead & 0xf0) === 0xe0) expectedLen = 3;
-    else if ((lead & 0xf8) === 0xf0) expectedLen = 4;
-    if (cut - lastLead < expectedLen) {
-      cut = lastLead;
-    }
-  }
-  let out = buf.subarray(0, cut).toString("utf8");
-  if (out.length > 0) {
-    const lastCode = out.charCodeAt(out.length - 1);
-    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
-      out = out.slice(0, -1);
-    }
-  }
-  return out;
+    const identity = extractCheckIdentity(failure.kind || kind, failure.name || "", failure.command || "");
+    return !passIds.some((pass) =>
+      pass.checkKey === failure.checkKey || doesPassResolveFailure(pass, identity)
+    );
+  });
 }
 
 function normalizeFailureExcerpt(rawExcerpt) {
   if (typeof rawExcerpt !== "string" || !rawExcerpt.trim()) return "";
-  const redacted = redactSecrets(rawExcerpt).text;
-  const lines = redacted
+  let raw = rawExcerpt;
+  if (typeof raw.toWellFormed === "function") raw = raw.toWellFormed();
+  const cleaned = raw
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
+    .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]+/g, " ");
+  const redacted = redactSecrets(cleaned).text;
+  const lines = redacted
     .split("\n")
-    .map((line) => {
-      let clean = line.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, " ").trim();
-      if (typeof clean.toWellFormed === "function") clean = clean.toWellFormed();
-      return clean;
-    })
+    .map((line) => line.trim())
     .filter(Boolean)
     .slice(0, MAX_FAILURE_EXCERPT_LINES);
   if (lines.length === 0) return "";
@@ -1151,7 +1132,7 @@ function normalizeFailureExcerpt(rawExcerpt) {
   if (Buffer.byteLength(joined, "utf8") <= MAX_FAILURE_EXCERPT_BYTES) {
     return joined;
   }
-  return truncateExcerptUtf8Safe(joined, MAX_FAILURE_EXCERPT_BYTES).trimEnd();
+  return truncateUtf8Safe(joined, MAX_FAILURE_EXCERPT_BYTES).trimEnd();
 }
 
 export class CheckpointMethods {
@@ -1282,6 +1263,7 @@ export class CheckpointMethods {
     const nowIso = new Date(now).toISOString();
     const isBuild = kind === "build";
     const slotKind = isBuild ? "build" : "test";
+    const otherSlotKind = isBuild ? "test" : "build";
     const parsedExitCode =
       exitCode !== null &&
       exitCode !== undefined &&
@@ -1299,8 +1281,8 @@ export class CheckpointMethods {
     const effectiveOutcome = isTimeout ? "timeout" : ok ? "pass" : "fail";
     const normalizedExcerpt = effectiveOutcome === "fail" ? normalizeFailureExcerpt(failureExcerpt) : "";
     const fullCommand = String(command || "").trim();
-    const cleanCommand = fullCommand.slice(0, 140);
-    const cleanSummary = String(summary || "").trim().slice(0, 220);
+    const cleanCommand = truncateUtf8Safe(fullCommand, 140);
+    const cleanSummary = truncateUtf8Safe(String(summary || "").trim(), 220);
     const isRunChecks = String(ruleId || "") === "run_checks";
     const batchMeta = isRunChecks
       ? extractBatchCheckIdentities(batchCommands || [], [
@@ -1331,7 +1313,7 @@ export class CheckpointMethods {
             )
           ).slice(0, 4)
         : [];
-    const payloadObj = {
+    let payloadObj = {
       command: cleanCommand,
       ruleId: String(ruleId || ""),
       checkKey: incomingIdentity.checkKey,
@@ -1359,38 +1341,81 @@ export class CheckpointMethods {
       payloadObj.failureExcerpt = normalizedExcerpt;
     }
 
-    const resolvePriorFailuresWithPassIds = (priorFailures, passIds, passBatchTotal = 0) =>
-      priorFailures.filter((f) => {
-        if (!f) return false;
-        if (f.missingDetails) {
-          if (!isRunChecks) return true;
-          return !doesBatchPassResolveMissingFailure(passIds, f, { passTotalCount: passBatchTotal });
+    const applySlotResolution = (prevObj, priorList, remainingList) => {
+      if (!prevObj || typeof prevObj !== "object") return null;
+      if (remainingList.length >= priorList.length) return null;
+      const copy = { ...prevObj };
+      const wasTimeout = copy.outcome === "timeout" || copy.timedOut === true;
+      if (remainingList.length > 0) {
+        copy.unresolvedFailures = remainingList.slice(0, MAX_CHECKPOINT_UNRESOLVED);
+        if (copy.previousFailure && typeof copy.previousFailure === "object") {
+          copy.previousFailure = remainingList[0];
         }
-        const failId = extractCheckIdentity(f.kind || slotKind, f.name || "", f.command || "", {
-          missingDetails: false
-        });
-        return !passIds.some((pid) => doesPassResolveFailure(pid, failId));
-      });
+        return copy;
+      }
+      delete copy.unresolvedFailures;
+      delete copy.previousFailure;
+      if (!copy.ok && !wasTimeout) {
+        copy.ok = true;
+        copy.outcome = "pass";
+        copy.exitCode = 0;
+        copy.at = nowIso;
+        delete copy.failureExcerpt;
+        delete copy.missingDetails;
+        delete copy.missingFailureCount;
+        delete copy.batchKeys;
+        delete copy.batchCommands;
+        delete copy.batchTotalCount;
+      }
+      return copy;
+    };
+
+    const routeKindToSlot = (checkKind) => {
+      if (checkKind === "build") return "build";
+      if (checkKind === "test") return "test";
+      return slotKind;
+    };
 
     this._withBusyRetry(() => {
       let inTx = false;
       try {
         this.db.exec("BEGIN IMMEDIATE;");
         inTx = true;
+        const isWorkspaceAnon = /^workspace:/i.test(sid);
+        let prevPrimaryObj = null;
+        let prevOtherObj = null;
         let priorUnresolved = [];
+        let otherPriorUnresolved = [];
         try {
           const existingRow = this.db
             .prepare("SELECT last_test_json, last_build_json FROM session_checkpoints WHERE session_id = ?")
             .get(sid);
-          const rawPrev = isBuild ? existingRow?.last_build_json : existingRow?.last_test_json;
-          if (rawPrev) {
-            const prev = JSON.parse(rawPrev);
-            priorUnresolved = extractPriorUnresolvedFailures(prev, slotKind, {
-              isWorkspaceAnon: /^workspace:/i.test(sid),
-              nowMs: now
-            });
+          const rawPrimary = isBuild ? existingRow?.last_build_json : existingRow?.last_test_json;
+          const rawOther = isBuild ? existingRow?.last_test_json : existingRow?.last_build_json;
+          if (rawPrimary) {
+            try {
+              prevPrimaryObj = JSON.parse(rawPrimary);
+              priorUnresolved = extractPriorUnresolvedFailures(prevPrimaryObj, slotKind, {
+                isWorkspaceAnon,
+                nowMs: now
+              });
+            } catch {}
+          }
+          if (rawOther) {
+            try {
+              prevOtherObj = JSON.parse(rawOther);
+              otherPriorUnresolved = extractPriorUnresolvedFailures(prevOtherObj, otherSlotKind, {
+                isWorkspaceAnon,
+                nowMs: now
+              });
+            } catch {}
           }
         } catch {}
+
+        let writePrimary = true;
+        let updatedOtherSlotObj = null;
+        let passIds = [];
+        const passEvidence = { batch: isRunChecks && ok, total: effectiveBatchTotal };
 
         if (isTimeout) {
           if (priorUnresolved.length > 0) {
@@ -1399,22 +1424,19 @@ export class CheckpointMethods {
           }
         } else if (effectiveOutcome === "fail") {
           let remainingPrior = priorUnresolved;
+          let remainingOtherPrior = otherPriorUnresolved;
           if (isRunChecks && Array.isArray(passedCommands) && passedCommands.length > 0) {
-            const passOnlyIds = expandPassIdentitiesFromList(
+            passIds = expandPassIdentitiesFromList(
               passedCommands,
               extractBatchCheckIdentities([], passedCommands).identities
             );
-            if (passOnlyIds.length > 0) {
-              remainingPrior = remainingPrior.filter((f) => {
-                if (!f || f.missingDetails) return true;
-                const failId = extractCheckIdentity(f.kind || slotKind, f.name || "", f.command || "", {
-                  missingDetails: false
-                });
-                return !passOnlyIds.some((pid) => doesPassResolveFailure(pid, failId));
-              });
+            if (passIds.length > 0) {
+              remainingPrior = removeVerifiedFailures(remainingPrior, passIds, slotKind);
+              remainingOtherPrior = removeVerifiedFailures(remainingOtherPrior, passIds, otherSlotKind);
             }
           }
-          const newFailures = [];
+          const primaryNewFailures = [];
+          const otherNewFailures = [];
           if (missingDetails) {
             const missItem = toCompactCheckpointFailure(
               {
@@ -1434,12 +1456,13 @@ export class CheckpointMethods {
               },
               slotKind
             );
-            if (missItem) newFailures.push(missItem);
+            if (missItem) primaryNewFailures.push(missItem);
           } else if (isRunChecks && Array.isArray(failedCommands) && failedCommands.length > 0) {
-            for (const fc of failedCommands.slice(0, MAX_CHECKPOINT_UNRESOLVED)) {
+            for (const fc of failedCommands.slice(0, MAX_CHECKPOINT_UNRESOLVED * 2)) {
               const fcName = stripCheckDurationSuffix(fc?.name || "");
               const fcCmd = String(fc?.command || "").trim();
               const fcKind = classifyCheckKind(fcName, fcCmd);
+              const fcSlot = routeKindToSlot(fcKind);
               const fcId = extractCheckIdentity(fcKind, fcName, fcCmd);
               const item = toCompactCheckpointFailure(
                 {
@@ -1453,9 +1476,14 @@ export class CheckpointMethods {
                   missingDetails: false,
                   at: nowIso
                 },
-                slotKind
+                fcSlot
               );
-              if (item) newFailures.push(item);
+              if (!item) continue;
+              if (fcSlot === otherSlotKind) {
+                otherNewFailures.push(item);
+              } else {
+                primaryNewFailures.push(item);
+              }
             }
           } else {
             const item = toCompactCheckpointFailure(
@@ -1472,16 +1500,77 @@ export class CheckpointMethods {
               },
               slotKind
             );
-            if (item) newFailures.push(item);
+            if (item) primaryNewFailures.push(item);
           }
-          const mergedFailures = mergeCheckpointFailures(newFailures, remainingPrior);
-          if (mergedFailures.length > 0) {
-            payloadObj.unresolvedFailures = mergedFailures;
+
+          if (otherNewFailures.length > 0) {
+            const otherMergedFailures = mergeCheckpointFailures(otherNewFailures, remainingOtherPrior);
+            const firstOther = otherNewFailures[0];
+            updatedOtherSlotObj = {
+              command: truncateUtf8Safe(firstOther.command || cleanCommand, 140),
+              ruleId: String(ruleId || ""),
+              checkKey: firstOther.checkKey,
+              ok: false,
+              outcome: "fail",
+              exitCode: parsedExitCode ?? 1,
+              summary: cleanSummary,
+              sourceId: sourceId || null,
+              at: nowIso,
+              ...(normalizedExcerpt ? { failureExcerpt: normalizedExcerpt } : {}),
+              ...(otherMergedFailures.length > 0 ? { unresolvedFailures: otherMergedFailures } : {})
+            };
+          } else if (remainingOtherPrior.length < otherPriorUnresolved.length) {
+            updatedOtherSlotObj = applySlotResolution(prevOtherObj, otherPriorUnresolved, remainingOtherPrior);
+          }
+
+          if (primaryNewFailures.length > 0) {
+            const mergedFailures = mergeCheckpointFailures(primaryNewFailures, remainingPrior);
+            if (mergedFailures.length > 0) {
+              payloadObj.unresolvedFailures = mergedFailures;
+            }
+          } else if (otherNewFailures.length > 0) {
+            const primaryPassedCommands = Array.isArray(passedCommands)
+              ? passedCommands.filter((pc) => {
+                  const pcName = stripCheckDurationSuffix(pc?.name || "");
+                  const pcCmd = String(pc?.command || pc?.cmd || "").trim();
+                  if (!pcName && !pcCmd) return false;
+                  return routeKindToSlot(classifyCheckKind(pcName, pcCmd)) === slotKind;
+                })
+              : [];
+            if (primaryPassedCommands.length > 0) {
+              const firstPass = primaryPassedCommands[0];
+              const passName = stripCheckDurationSuffix(firstPass?.name || "");
+              const passCmd = String(firstPass?.command || firstPass?.cmd || "").trim();
+              const passId = extractCheckIdentity(slotKind, passName, passCmd || cleanCommand);
+              payloadObj.command = truncateUtf8Safe(passCmd || passName || cleanCommand, 140);
+              payloadObj.checkKey = passId.checkKey;
+              payloadObj.ok = true;
+              payloadObj.outcome = "pass";
+              payloadObj.exitCode = 0;
+              delete payloadObj.failureExcerpt;
+              if (remainingPrior.length > 0) {
+                payloadObj.unresolvedFailures = remainingPrior.slice(0, MAX_CHECKPOINT_UNRESOLVED);
+              }
+            } else if (remainingPrior.length < priorUnresolved.length) {
+              const resolvedPrimary = applySlotResolution(prevPrimaryObj, priorUnresolved, remainingPrior);
+              if (resolvedPrimary) {
+                payloadObj = resolvedPrimary;
+              } else {
+                writePrimary = false;
+              }
+            } else {
+              writePrimary = false;
+            }
+          } else {
+            const mergedFailures = mergeCheckpointFailures([], remainingPrior);
+            if (mergedFailures.length > 0) {
+              payloadObj.unresolvedFailures = mergedFailures;
+            }
           }
         } else {
           // effectiveOutcome === "pass"
           const hasExplicitPassed = Array.isArray(passedCommands) && passedCommands.length > 0;
-          const passIds = isRunChecks
+          passIds = isRunChecks
             ? expandPassIdentitiesFromList(
                 hasExplicitPassed
                   ? passedCommands
@@ -1495,37 +1584,62 @@ export class CheckpointMethods {
                     : extractCompoundPassIdentities(slotKind, "", fullCommand || cleanCommand)
               )
             : extractCompoundPassIdentities(slotKind, "", fullCommand || cleanCommand);
-          const remaining = resolvePriorFailuresWithPassIds(priorUnresolved, passIds, effectiveBatchTotal);
+          const remaining = removeVerifiedFailures(priorUnresolved, passIds, slotKind, passEvidence);
           if (remaining.length > 0) {
             payloadObj.unresolvedFailures = remaining.slice(0, MAX_CHECKPOINT_UNRESOLVED);
           }
+          if (otherPriorUnresolved.length > 0 && passIds.length > 0) {
+            const remainingOther = removeVerifiedFailures(otherPriorUnresolved, passIds, otherSlotKind, passEvidence);
+            updatedOtherSlotObj = applySlotResolution(prevOtherObj, otherPriorUnresolved, remainingOther);
+          }
         }
 
-        const payload = JSON.stringify(payloadObj);
-        if (isBuild) {
+        const primaryPayload = writePrimary ? JSON.stringify(payloadObj) : null;
+        const otherPayload = updatedOtherSlotObj ? JSON.stringify(updatedOtherSlotObj) : null;
+        const nextTestJson = isBuild ? otherPayload : primaryPayload;
+        const nextBuildJson = isBuild ? primaryPayload : otherPayload;
+        if (nextTestJson !== null || nextBuildJson !== null) {
           this.db
             .prepare(`
               INSERT INTO session_checkpoints (session_id, worktree, modified_files_json, last_test_json, last_build_json, updated_ts, updated_at)
-              VALUES (?, ?, '[]', NULL, ?, ?, ?)
+              VALUES (?, ?, '[]', ?, ?, ?, ?)
               ON CONFLICT(session_id) DO UPDATE SET
                 worktree = CASE WHEN excluded.worktree != '' THEN excluded.worktree ELSE session_checkpoints.worktree END,
-                last_build_json = excluded.last_build_json,
+                last_test_json = CASE WHEN excluded.last_test_json IS NOT NULL THEN excluded.last_test_json ELSE session_checkpoints.last_test_json END,
+                last_build_json = CASE WHEN excluded.last_build_json IS NOT NULL THEN excluded.last_build_json ELSE session_checkpoints.last_build_json END,
                 updated_ts = excluded.updated_ts,
                 updated_at = excluded.updated_at
             `)
-            .run(sid, worktree || "", payload, now, nowIso);
-        } else {
-          this.db
-            .prepare(`
-              INSERT INTO session_checkpoints (session_id, worktree, modified_files_json, last_test_json, last_build_json, updated_ts, updated_at)
-              VALUES (?, ?, '[]', ?, NULL, ?, ?)
-              ON CONFLICT(session_id) DO UPDATE SET
-                worktree = CASE WHEN excluded.worktree != '' THEN excluded.worktree ELSE session_checkpoints.worktree END,
-                last_test_json = excluded.last_test_json,
-                updated_ts = excluded.updated_ts,
-                updated_at = excluded.updated_at
-            `)
-            .run(sid, worktree || "", payload, now, nowIso);
+            .run(sid, worktree || "", nextTestJson, nextBuildJson, now, nowIso);
+        }
+        // Resolve matching failures in the other ledger inside this write transaction.
+        // Otherwise an unrelated later pass would resurrect a previously cleared child failure.
+        if (passIds.length) {
+          const root = this.resolveRootSessionId(sid);
+          const related = root === sid ? this.getSessionFamilyIds(root).filter((id) => id !== sid) : [root];
+          if (related.length) {
+            const read = this.db.prepare("SELECT * FROM session_checkpoints WHERE session_id = ?");
+            for (const id of related) {
+              const row = read.get(id);
+              if (!row || (worktree && row.worktree && path.relative(row.worktree, worktree))) continue;
+              for (const [field, kind] of [["last_test_json", "test"], ["last_build_json", "build"]]) {
+                if (!row[field]) continue;
+                let previous;
+                try { previous = JSON.parse(row[field]); } catch { continue; }
+                const failures = extractPriorUnresolvedFailures(previous, kind);
+                if (!failures.length) continue;
+                const remaining = removeVerifiedFailures(failures, passIds, kind, passEvidence);
+                const resolved = applySlotResolution(previous, failures, remaining);
+                if (!resolved) continue;
+                if (!remaining.length && resolved.ok && !previous.ok) {
+                  resolved.summary = cleanSummary;
+                  resolved.sourceId = sourceId || null;
+                }
+                this.db.prepare(`UPDATE session_checkpoints SET ${field} = ? WHERE session_id = ?`)
+                  .run(JSON.stringify(resolved), id);
+              }
+            }
+          }
         }
         this.db.exec("COMMIT;");
         inTx = false;
@@ -1541,20 +1655,39 @@ export class CheckpointMethods {
   }
 
   /** Retrieve compact structured session checkpoint for compaction recovery */
-  getSessionCheckpoint(sessionId) {
+  getSessionCheckpoint(sessionId, options = {}) {
     this.open();
     const sid = sessionId || "default";
-    const row =
-      sid === "all" || sid === "lifetime" || sid === "app"
-        ? this.db
-            .prepare("SELECT * FROM session_checkpoints ORDER BY updated_ts DESC LIMIT 1")
-            .get()
-        : this.db
-            .prepare("SELECT * FROM session_checkpoints WHERE session_id = ?")
-            .get(sid);
+    const rawSinceTs = options && typeof options === "object" ? options.sinceTs : 0;
+    const parsedSinceTs =
+      rawSinceTs !== null && rawSinceTs !== undefined && rawSinceTs !== "" && typeof rawSinceTs !== "boolean"
+        ? Number(rawSinceTs)
+        : NaN;
+    const effSinceTs = Number.isFinite(parsedSinceTs) && parsedSinceTs > 0 ? parsedSinceTs : 0;
+    const isAggregateScope = sid === "all" || sid === "lifetime" || sid === "app";
+    const rows = [];
+    if (isAggregateScope) {
+      const aggRow =
+        sid === "app" && effSinceTs > 0
+          ? this.db
+              .prepare("SELECT * FROM session_checkpoints WHERE updated_ts >= ? ORDER BY updated_ts DESC LIMIT 1")
+              .get(effSinceTs)
+          : this.db
+              .prepare("SELECT * FROM session_checkpoints ORDER BY updated_ts DESC LIMIT 1")
+              .get();
+      if (aggRow) rows.push(aggRow);
+    } else {
+      const rootSid = typeof this.resolveRootSessionId === "function" ? this.resolveRootSessionId(sid) : sid;
+      const selectStmt = this.db.prepare("SELECT * FROM session_checkpoints WHERE session_id = ?");
+      const rootRow = rootSid && rootSid !== sid ? selectStmt.get(rootSid) : null;
+      const sidRow = selectStmt.get(sid);
+      if (rootRow) rows.push(rootRow);
+      if (sidRow) rows.push(sidRow);
+    }
 
-    if (!row) {
+    if (rows.length === 0) {
       return {
+        worktree: "",
         modifiedFiles: [],
         modifiedFileCount: 0,
         lastTest: null,
@@ -1563,21 +1696,16 @@ export class CheckpointMethods {
       };
     }
 
-    let rawFiles = [];
-    try {
-      const parsed = JSON.parse(row.modified_files_json || "[]");
-      if (Array.isArray(parsed)) rawFiles = parsed;
-    } catch {}
-
-    const modifiedFiles = rawFiles
-      .map((item) => (typeof item === "string" ? item : item?.path))
-      .filter(Boolean)
-      .reverse()
-      .slice(0, 20);
-
-    const isWorkspaceAnon = /^workspace:/i.test(String(row.session_id || sid || ""));
-    const pruneSlot = (slot) => {
-      if (!slot || typeof slot !== "object") return slot;
+    const decodeSlot = (row, rawJson) => {
+      if (!rawJson) return null;
+      let slot = null;
+      try {
+        slot = JSON.parse(rawJson);
+      } catch {
+        return null;
+      }
+      if (!slot || typeof slot !== "object") return null;
+      const isWorkspaceAnon = /^workspace:/i.test(String(row.session_id || sid || ""));
       if (!isWorkspaceAnon) return slot;
       const nowMs = Date.now();
       const copy = { ...slot };
@@ -1604,21 +1732,134 @@ export class CheckpointMethods {
       return copy;
     };
 
-    let lastTest = null;
-    if (row.last_test_json) {
-      try { lastTest = pruneSlot(JSON.parse(row.last_test_json)); } catch {}
+    const parseRawFiles = (row) => {
+      try {
+        const parsed = JSON.parse(row.modified_files_json || "[]");
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    };
+
+    if (rows.length === 1) {
+      const row = rows[0];
+      const rawFiles = parseRawFiles(row);
+      const modifiedFiles = rawFiles
+        .map((item) => (typeof item === "string" ? item : item?.path))
+        .filter(Boolean)
+        .reverse()
+        .slice(0, 20);
+
+      return {
+        worktree: typeof row.worktree === "string" ? row.worktree : "",
+        modifiedFiles,
+        modifiedFileCount: rawFiles.length,
+        lastTest: decodeSlot(row, row.last_test_json),
+        lastBuild: decodeSlot(row, row.last_build_json),
+        updatedAt: row.updated_at || null
+      };
     }
-    let lastBuild = null;
-    if (row.last_build_json) {
-      try { lastBuild = pruneSlot(JSON.parse(row.last_build_json)); } catch {}
+
+    const normKey = (p) => {
+      const posix = String(p).replace(/\\/g, "/");
+      return process.platform === "win32" ? posix.toLowerCase() : posix;
+    };
+    const fileEntries = [];
+    for (let rIdx = 0; rIdx < rows.length; rIdx += 1) {
+      const row = rows[rIdx];
+      const rowTs = Number.isFinite(Number(row.updated_ts)) ? Number(row.updated_ts) : 0;
+      const parsedFiles = parseRawFiles(row);
+      for (let i = 0; i < parsedFiles.length; i += 1) {
+        const item = parsedFiles[i];
+        const p = typeof item === "string" ? item : item?.path;
+        if (!p) continue;
+        const itemTs =
+          item && typeof item === "object" && typeof item.updatedAt === "string"
+            ? Date.parse(item.updatedAt)
+            : NaN;
+        fileEntries.push({
+          path: p,
+          key: normKey(p),
+          ts: Number.isFinite(itemTs) ? itemTs : rowTs,
+          rowIdx: rIdx,
+          orderIdx: i
+        });
+      }
+    }
+    fileEntries.sort((a, b) => {
+      if (a.ts !== b.ts) return a.ts - b.ts;
+      if (a.rowIdx !== b.rowIdx) return a.rowIdx - b.rowIdx;
+      return a.orderIdx - b.orderIdx;
+    });
+    const dedupFiles = new Map();
+    for (const entry of fileEntries) {
+      dedupFiles.delete(entry.key);
+      dedupFiles.set(entry.key, entry.path);
+    }
+    const mergedFileList = Array.from(dedupFiles.values());
+    const modifiedFiles = mergedFileList.slice().reverse().slice(0, 20);
+
+    const mergeSlots = (fieldName, kind) => {
+      const entries = [];
+      for (const row of rows) {
+        const slot = decodeSlot(row, row[fieldName]);
+        if (!slot) continue;
+        const at = Date.parse(slot.at);
+        const rowTs = Number(row.updated_ts) || 0;
+        entries.push({ slot, at: Number.isFinite(at) ? at : rowTs, rowTs, worktree: row.worktree });
+      }
+      entries.sort((a, b) => b.at - a.at || b.rowTs - a.rowTs);
+      if (entries.length < 2) return entries[0]?.slot ?? null;
+      const [newer, older] = entries;
+      let previous = extractPriorUnresolvedFailures(older.slot, kind);
+      if (!previous.length) return newer.slot;
+      // Pre-upgrade checkpoints may have recorded a later pass in a different row.
+      // Only clear failures covered by that command; preserve unrelated failures.
+      const sameWorkspace = !newer.worktree || !older.worktree || !path.relative(newer.worktree, older.worktree);
+      if (newer.slot.ok && newer.at > older.at && sameWorkspace && newer.slot.command) {
+        const commandKey = extractCheckIdentity(kind, "", newer.slot.command).checkKey;
+        if (newer.slot.checkKey && commandKey !== newer.slot.checkKey) {
+          // The stored display command may have been shortened and lost a target.
+          previous = previous.filter((failure) => failure.checkKey !== newer.slot.checkKey);
+        } else {
+          const passed = extractCompoundPassIdentities(kind, "", newer.slot.command);
+          previous = removeVerifiedFailures(previous, passed, kind);
+        }
+      }
+      if (!previous.length) return newer.slot;
+      return {
+        ...newer.slot,
+        unresolvedFailures: mergeCheckpointFailures(extractPriorUnresolvedFailures(newer.slot, kind), previous,
+          entries.length * MAX_CHECKPOINT_UNRESOLVED)
+      };
+    };
+
+    let bestWorktree = "";
+    let bestWorktreeTs = -Infinity;
+    let newestUpdatedAt = null;
+    let newestUpdatedTs = -Infinity;
+    for (const row of rows) {
+      const rawTs = Number(row.updated_ts);
+      const parsedAt = typeof row.updated_at === "string" ? Date.parse(row.updated_at) : NaN;
+      const effTs = Number.isFinite(rawTs) ? rawTs : Number.isFinite(parsedAt) ? parsedAt : 0;
+      if (row.updated_at && (newestUpdatedAt === null || effTs > newestUpdatedTs)) {
+        newestUpdatedAt = row.updated_at;
+        newestUpdatedTs = effTs;
+      }
+      const wt = typeof row.worktree === "string" ? row.worktree.trim() : "";
+      if (wt && (!bestWorktree || effTs >= bestWorktreeTs)) {
+        bestWorktree = row.worktree;
+        bestWorktreeTs = effTs;
+      }
     }
 
     return {
+      worktree: bestWorktree,
       modifiedFiles,
-      modifiedFileCount: rawFiles.length,
-      lastTest,
-      lastBuild,
-      updatedAt: row.updated_at || null
+      modifiedFileCount: mergedFileList.length,
+      lastTest: mergeSlots("last_test_json", "test"),
+      lastBuild: mergeSlots("last_build_json", "build"),
+      updatedAt: newestUpdatedAt
     };
   }
 

@@ -5,15 +5,62 @@
  * Security & portability invariants:
  *   - Accepts ONLY loopback HTTP URLs (`http://127.0.0.1:<port>/...`, `localhost`, `[::1]`).
  *   - Never invokes a shell (`shell: false`, `windowsHide: true`).
- *   - Win32 window focus / resize / topmost toggling targets ONLY Chromium browser windows
- *     whose title contains `agy-dart Companion` (zero host/CDP injection).
- *   - Suppresses real OS spawns under `node --test` unless custom `spawnFn`/`execFileFn`
- *     are injected for unit testing.
+ *   - Win32 window focus / resize / topmost toggling targets ONLY Chromium or Firefox browser
+ *     windows matching the companion title and launched with a dedicated profile.
+ *   - Suppresses real OS spawns and profile disk writes under `node --test` unless custom
+ *     hooks (`spawnFn`/`execFileFn`/`prepareProfileFn`/`isFirefoxProfileLockedFn`) are injected.
  */
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parsePopoutBrowser } from "../../context/lib/config.js";
+
+function sanitizeWindowsSystemRoot(rawRoot) {
+  if (typeof rawRoot !== "string") return "";
+  const trimmed = rawRoot.trim().replace(/[\\/]+$/, "");
+  if (!trimmed || trimmed.length > 260) return "";
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return "";
+  if (trimmed.startsWith("\\\\") || trimmed.includes("..")) return "";
+  if (!/^[A-Za-z]:\\/.test(trimmed)) return "";
+  return trimmed;
+}
+
+export function resolveWindowsSystemExecutable(
+  relPath,
+  fallbackName,
+  { env = process.env, existsSync = null } = {}
+) {
+  const roots = [];
+  const pushRoot = (r) => {
+    const clean = sanitizeWindowsSystemRoot(r);
+    if (clean && !roots.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      roots.push(clean);
+    }
+  };
+  pushRoot(env?.SystemRoot);
+  pushRoot(env?.SYSTEMROOT);
+  pushRoot(env?.WINDIR);
+  pushRoot(env?.windir);
+  pushRoot(process.env.SystemRoot);
+  pushRoot(process.env.WINDIR);
+  pushRoot("C:\\Windows");
+
+  const cleanRel = typeof relPath === "string" ? relPath.trim().replace(/^[\\/]+/, "") : "";
+  if (!cleanRel) return fallbackName;
+
+  for (const root of roots) {
+    const candidate = path.win32.join(root, cleanRel);
+    if (typeof existsSync === "function") {
+      try {
+        if (existsSync(candidate)) return candidate;
+      } catch {}
+    } else {
+      return candidate;
+    }
+  }
+  return fallbackName;
+}
 
 export const POPOUT_WINDOW_TITLE = "agy-dart Companion";
 export const DEFAULT_POPOUT_WIDTH = 320;
@@ -30,6 +77,67 @@ export const POPOUT_ANTI_THROTTLE_ARGS = Object.freeze([
   "--no-default-browser-check",
   "--disable-extensions"
 ]);
+
+export const FIREFOX_PROFILE_MANAGED_START = "/* agy-dart-popout-managed: start */";
+export const FIREFOX_PROFILE_MANAGED_END = "/* agy-dart-popout-managed: end */";
+
+export const FIREFOX_POPOUT_USER_JS = [
+  FIREFOX_PROFILE_MANAGED_START,
+  'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);',
+  'user_pref("browser.tabs.inTitlebar", 0);',
+  'user_pref("dom.min_background_timeout_value", 4);',
+  'user_pref("dom.min_background_timeout_value_without_budget_throttling", 4);',
+  'user_pref("dom.timeout.enable_budget_timer_throttling", false);',
+  'user_pref("dom.timeout.throttling_delay", 0);',
+  'user_pref("browser.tabs.unloadOnLowMemory", false);',
+  'user_pref("browser.shell.checkDefaultBrowser", false);',
+  'user_pref("browser.aboutwelcome.enabled", false);',
+  'user_pref("trailhead.firstrun.didSeeAboutWelcome", true);',
+  'user_pref("browser.startup.homepage_override.mstone", "ignore");',
+  'user_pref("browser.sessionstore.resume_from_crash", false);',
+  'user_pref("browser.sessionstore.max_resumed_crashes", 0);',
+  'user_pref("browser.tabs.warnOnClose", false);',
+  'user_pref("browser.warnOnQuit", false);',
+  'user_pref("browser.warnOnQuitShortcut", false);',
+  'user_pref("browser.toolbars.bookmarks.visibility", "never");',
+  'user_pref("datareporting.policy.firstRunURL", "");',
+  'user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);',
+  'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);',
+  'user_pref("sidebar.revamp", false);',
+  'user_pref("sidebar.verticalTabs", false);',
+  FIREFOX_PROFILE_MANAGED_END
+].join("\n");
+
+export const FIREFOX_POPOUT_USER_CHROME_CSS = [
+  FIREFOX_PROFILE_MANAGED_START,
+  "#TabsToolbar,",
+  "#nav-bar,",
+  "#PersonalToolbar,",
+  "#toolbar-menubar,",
+  "#sidebar-box,",
+  "#sidebar-splitter,",
+  "#sidebar-main,",
+  "#navigator-toolbox {",
+  "  visibility: collapse !important;",
+  "  min-height: 0 !important;",
+  "  max-height: 0 !important;",
+  "  height: 0 !important;",
+  "  overflow: hidden !important;",
+  "  border: none !important;",
+  "}",
+  "",
+  ":root,",
+  "#main-window,",
+  "#browser,",
+  "#tabbrowser-tabbox,",
+  "#appcontent {",
+  "  min-width: 280px !important;",
+  "  min-height: 140px !important;",
+  "}",
+  FIREFOX_PROFILE_MANAGED_END
+].join("\n");
+
+export { parsePopoutBrowser };
 
 export function isSafeLoopbackPopoutUrl(rawUrl) {
   if (typeof rawUrl !== "string") return false;
@@ -68,11 +176,7 @@ export function clampPopoutDimensions(width = DEFAULT_POPOUT_WIDTH, height = DEF
   return { width: safeW, height: safeH };
 }
 
-export function findChromiumAppBrowser({
-  platform = process.platform,
-  env = process.env,
-  existsSync = fs.existsSync
-} = {}) {
+function listChromiumAppCandidates({ platform = process.platform, env = process.env } = {}) {
   const candidates = [];
   if (platform === "win32") {
     const pf = env?.ProgramFiles || "C:\\Program Files";
@@ -84,7 +188,10 @@ export function findChromiumAppBrowser({
       ...(localApp ? [{ kind: "edge", file: path.win32.join(localApp, "Microsoft", "Edge", "Application", "msedge.exe") }] : []),
       { kind: "chrome", file: path.win32.join(pf, "Google", "Chrome", "Application", "chrome.exe") },
       { kind: "chrome", file: path.win32.join(pf86, "Google", "Chrome", "Application", "chrome.exe") },
-      ...(localApp ? [{ kind: "chrome", file: path.win32.join(localApp, "Google", "Chrome", "Application", "chrome.exe") }] : [])
+      ...(localApp ? [{ kind: "chrome", file: path.win32.join(localApp, "Google", "Chrome", "Application", "chrome.exe") }] : []),
+      { kind: "brave", file: path.win32.join(pf, "BraveSoftware", "Brave-Browser", "Application", "brave.exe") },
+      { kind: "brave", file: path.win32.join(pf86, "BraveSoftware", "Brave-Browser", "Application", "brave.exe") },
+      ...(localApp ? [{ kind: "brave", file: path.win32.join(localApp, "BraveSoftware", "Brave-Browser", "Application", "brave.exe") }] : [])
     );
   } else if (platform === "darwin") {
     candidates.push(
@@ -98,11 +205,29 @@ export function findChromiumAppBrowser({
       { kind: "chrome", file: "/usr/bin/google-chrome-stable" },
       { kind: "chromium", file: "/usr/bin/chromium" },
       { kind: "chromium", file: "/usr/bin/chromium-browser" },
-      { kind: "edge", file: "/usr/bin/microsoft-edge" }
+      { kind: "edge", file: "/usr/bin/microsoft-edge" },
+      { kind: "brave", file: "/usr/bin/brave-browser" },
+      { kind: "brave", file: "/usr/bin/brave" }
     );
   }
+  return candidates;
+}
 
-  for (const item of candidates) {
+export function findChromiumAppBrowser({
+  platform = process.platform,
+  env = process.env,
+  existsSync = fs.existsSync,
+  preferredKind = undefined
+} = {}) {
+  const all = listChromiumAppCandidates({ platform, env });
+  const normalizedKind =
+    typeof preferredKind === "string" && preferredKind.trim() ? preferredKind.trim().toLowerCase() : "";
+  const ordered =
+    normalizedKind && normalizedKind !== "auto"
+      ? [...all.filter((item) => item.kind === normalizedKind), ...all.filter((item) => item.kind !== normalizedKind)]
+      : all;
+
+  for (const item of ordered) {
     try {
       if (item.file && existsSync(item.file)) {
         return { executable: item.file, kind: item.kind };
@@ -110,6 +235,85 @@ export function findChromiumAppBrowser({
     } catch {}
   }
   return null;
+}
+
+export function findFirefoxBrowser({
+  platform = process.platform,
+  env = process.env,
+  existsSync = fs.existsSync
+} = {}) {
+  const candidates = [];
+  if (platform === "win32") {
+    const pf = env?.ProgramFiles || "C:\\Program Files";
+    const pf86 = env?.["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+    const localApp = env?.LOCALAPPDATA || "";
+    candidates.push(
+      path.win32.join(pf, "Mozilla Firefox", "firefox.exe"),
+      path.win32.join(pf86, "Mozilla Firefox", "firefox.exe"),
+      ...(localApp ? [path.win32.join(localApp, "Mozilla Firefox", "firefox.exe")] : []),
+      path.win32.join(pf, "Firefox Developer Edition", "firefox.exe"),
+      path.win32.join(pf86, "Firefox Developer Edition", "firefox.exe"),
+      ...(localApp ? [path.win32.join(localApp, "Firefox Developer Edition", "firefox.exe")] : []),
+      path.win32.join(pf, "Firefox Nightly", "firefox.exe"),
+      ...(localApp ? [path.win32.join(localApp, "Firefox Nightly", "firefox.exe")] : [])
+    );
+  } else if (platform === "darwin") {
+    const home = typeof env?.HOME === "string" ? env.HOME.trim() : "";
+    candidates.push(
+      "/Applications/Firefox.app/Contents/MacOS/firefox",
+      "/Applications/Firefox Developer Edition.app/Contents/MacOS/firefox",
+      "/Applications/Firefox Nightly.app/Contents/MacOS/firefox",
+      ...(home ? [path.posix.join(home, "Applications", "Firefox.app", "Contents", "MacOS", "firefox")] : []),
+      ...(home
+        ? [path.posix.join(home, "Applications", "Firefox Developer Edition.app", "Contents", "MacOS", "firefox")]
+        : [])
+    );
+  } else {
+    const home = typeof env?.HOME === "string" ? env.HOME.trim() : "";
+    candidates.push(
+      "/usr/bin/firefox",
+      "/usr/bin/firefox-esr",
+      "/usr/local/bin/firefox",
+      "/snap/bin/firefox",
+      "/var/lib/flatpak/exports/bin/org.mozilla.firefox",
+      ...(home
+        ? [path.posix.join(home, ".local", "share", "flatpak", "exports", "bin", "org.mozilla.firefox")]
+        : [])
+    );
+  }
+
+  for (const file of candidates) {
+    try {
+      if (file && existsSync(file)) {
+        return { executable: file, kind: "firefox", engine: "firefox" };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+export function findPopoutBrowser({
+  preferredBrowser = undefined,
+  platform = process.platform,
+  env = process.env,
+  existsSync = fs.existsSync
+} = {}) {
+  const pref = parsePopoutBrowser(preferredBrowser) ?? parsePopoutBrowser(env?.AGY_DART_POPOUT_BROWSER) ?? "auto";
+  if (pref === "default") {
+    return null;
+  }
+  if (pref === "firefox") {
+    const ff = findFirefoxBrowser({ platform, env, existsSync });
+    if (ff) return ff;
+    const chromium = findChromiumAppBrowser({ platform, env, existsSync });
+    return chromium ? { ...chromium, engine: "chromium" } : null;
+  }
+  const preferredKind = pref === "auto" ? undefined : pref;
+  const chromium = findChromiumAppBrowser({ platform, env, existsSync, preferredKind });
+  if (chromium) {
+    return { ...chromium, engine: "chromium" };
+  }
+  return findFirefoxBrowser({ platform, env, existsSync });
 }
 
 function isSafeProfilePath(rawPath) {
@@ -240,6 +444,187 @@ export function preparePopoutProfileDir(profileDir, { fsMod = fs } = {}) {
   }
 }
 
+function writeFileAtomic(filePath, payload, fsMod = fs) {
+  if (typeof fsMod.renameSync === "function") {
+    const dir = path.dirname(filePath);
+    const base = path.basename(filePath);
+    const tmpFile = path.join(dir, `.${base}.tmp.${process.pid}.${Date.now()}`);
+    try {
+      fsMod.writeFileSync(tmpFile, payload, "utf8");
+      fsMod.renameSync(tmpFile, filePath);
+    } catch (writeErr) {
+      try { fsMod.unlinkSync?.(tmpFile); } catch {}
+      throw writeErr;
+    }
+  } else {
+    fsMod.writeFileSync(filePath, payload, "utf8");
+  }
+}
+
+function upsertManagedBlock(existingContent, startMarker, endMarker, managedBlock) {
+  const existingNorm = String(existingContent || "").replace(/\r\n/g, "\n");
+  const startIdx = existingNorm.indexOf(startMarker);
+  const endIdx = startIdx >= 0 ? existingNorm.indexOf(endMarker, startIdx + startMarker.length) : -1;
+  let next;
+  if (startIdx >= 0 && endIdx > startIdx) {
+    const before = existingNorm.slice(0, startIdx);
+    const after = existingNorm.slice(endIdx + endMarker.length);
+    next = `${before}${managedBlock}${after}`;
+    if (!next.endsWith("\n")) next += "\n";
+  } else if (!existingNorm.trim()) {
+    next = `${managedBlock}\n`;
+  } else {
+    next = `${existingNorm.trimEnd()}\n\n${managedBlock}\n`;
+  }
+  return { content: next, changed: next !== existingNorm };
+}
+
+export function prepareFirefoxPopoutProfileDir(profileDir, { fsMod = fs } = {}) {
+  if (!isSafeProfilePath(profileDir)) {
+    return { ok: false, error: "invalid_profile_dir" };
+  }
+  try {
+    const chromeDir = path.join(profileDir, "chrome");
+    fsMod.mkdirSync(chromeDir, { recursive: true });
+
+    const userJsFile = path.join(profileDir, "user.js");
+    const existingUserJs = fsMod.existsSync(userJsFile) ? fsMod.readFileSync(userJsFile, "utf8") : "";
+    const nextUserJs = upsertManagedBlock(
+      existingUserJs,
+      FIREFOX_PROFILE_MANAGED_START,
+      FIREFOX_PROFILE_MANAGED_END,
+      FIREFOX_POPOUT_USER_JS
+    );
+    if (nextUserJs.changed) {
+      writeFileAtomic(userJsFile, nextUserJs.content, fsMod);
+    }
+
+    const userChromeFile = path.join(chromeDir, "userChrome.css");
+    const existingUserChrome = fsMod.existsSync(userChromeFile) ? fsMod.readFileSync(userChromeFile, "utf8") : "";
+    const nextUserChrome = upsertManagedBlock(
+      existingUserChrome,
+      FIREFOX_PROFILE_MANAGED_START,
+      FIREFOX_PROFILE_MANAGED_END,
+      FIREFOX_POPOUT_USER_CHROME_CSS
+    );
+    if (nextUserChrome.changed) {
+      writeFileAtomic(userChromeFile, nextUserChrome.content, fsMod);
+    }
+
+    return {
+      ok: true,
+      profileDir,
+      wrotePrefs: nextUserJs.changed || nextUserChrome.changed,
+      wroteUserJs: nextUserJs.changed,
+      wroteUserChrome: nextUserChrome.changed
+    };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err || "firefox_profile_prepare_failed") };
+  }
+}
+
+function isProfileDirActiveInPsOutput(psStdout, profileDir) {
+  const needle = String(profileDir || "").replace(/\/+$/, "");
+  if (!needle) return false;
+  for (const rawLine of String(psStdout || "").split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !/firefox/i.test(line)) continue;
+    let idx = line.indexOf(needle);
+    while (idx >= 0) {
+      const prev = idx > 0 ? line[idx - 1] : " ";
+      const next = idx + needle.length < line.length ? line[idx + needle.length] : "";
+      const prevOk = prev === " " || prev === "\t" || prev === "=" || prev === '"' || prev === "'";
+      const nextOk = next === "" || next === " " || next === "\t" || next === '"' || next === "'";
+      if (prevOk && nextOk) return true;
+      idx = line.indexOf(needle, idx + 1);
+    }
+  }
+  return false;
+}
+
+export function isFirefoxProfileLocked(
+  profileDir,
+  {
+    platform = process.platform,
+    fsMod = fs,
+    killFn = process.kill,
+    execFileSyncFn = execFileSync,
+    env = process.env
+  } = {}
+) {
+  if (!isSafeProfilePath(profileDir)) return false;
+  const pathMod = platform === "win32" ? path.win32 : path.posix;
+  if (platform === "win32") {
+    const lockFile = pathMod.join(profileDir, "parent.lock");
+    try {
+      if (!fsMod.existsSync(lockFile)) return false;
+      const fd = fsMod.openSync(lockFile, "r+");
+      try { fsMod.closeSync(fd); } catch {}
+      return false;
+    } catch (err) {
+      const code = err?.code;
+      return code === "EBUSY" || code === "EPERM" || code === "EACCES";
+    }
+  }
+  const lockSymlink = pathMod.join(profileDir, "lock");
+  try {
+    const target = String(fsMod.readlinkSync(lockSymlink) || "");
+    const match = target.match(/:\+(\d+)$/);
+    if (match) {
+      const pid = Number(match[1]);
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          killFn(pid, 0);
+          return true;
+        } catch (killErr) {
+          if (killErr?.code === "EPERM") return true;
+        }
+      }
+    }
+  } catch {}
+  if (platform === "darwin") {
+    const parentLockFile = pathMod.join(profileDir, ".parentlock");
+    try {
+      if (!fsMod.existsSync(parentLockFile)) return false;
+    } catch {
+      return false;
+    }
+    if (execFileSyncFn === execFileSync && isPopoutTestSuppressed(env)) {
+      return false;
+    }
+    try {
+      const psOut = execFileSyncFn("ps", ["-ax", "-o", "args="], {
+        encoding: "utf8",
+        timeout: 1500,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"]
+      });
+      return isProfileDirActiveInPsOutput(psOut, profileDir);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function replaceFirefoxProfileDirArg(args, newProfileDir) {
+  const out = [];
+  let replaced = false;
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "--profile" && i + 1 < args.length) {
+      out.push("--profile", newProfileDir);
+      i += 1;
+      replaced = true;
+      continue;
+    }
+    out.push(args[i]);
+  }
+  if (!replaced) {
+    return ["--no-remote", "--profile", newProfileDir, ...out];
+  }
+  return out;
+}
+
 export function buildPopoutLaunchSpec(
   url,
   {
@@ -249,6 +634,7 @@ export function buildPopoutLaunchSpec(
     env = process.env,
     existsSync = fs.existsSync,
     profileDir = undefined,
+    preferredBrowser = undefined,
     homedirFn = os.homedir
   } = {}
 ) {
@@ -256,7 +642,7 @@ export function buildPopoutLaunchSpec(
     return null;
   }
   const { width: safeW, height: safeH } = clampPopoutDimensions(width, height);
-  const browser = findChromiumAppBrowser({ platform, env, existsSync });
+  const browser = findPopoutBrowser({ preferredBrowser, platform, env, existsSync });
   if (browser) {
     const pathMod = platform === "win32" ? path.win32 : path.posix;
     const explicitProfile = typeof profileDir === "string" ? profileDir.trim() : "";
@@ -268,6 +654,24 @@ export function buildPopoutLaunchSpec(
               ? explicitProfile
               : "")
           : resolvePopoutProfileDir({ browser: browser.kind, platform, env, homedirFn });
+    if (browser.engine === "firefox") {
+      const args = [
+        ...(resolvedProfileDir ? ["--no-remote", "--profile", resolvedProfileDir] : []),
+        "-width",
+        String(safeW),
+        "-height",
+        String(safeH),
+        "--new-window",
+        url
+      ];
+      return {
+        cmd: browser.executable,
+        args,
+        mode: "app",
+        browser: "firefox",
+        ...(resolvedProfileDir ? { profileDir: resolvedProfileDir } : {})
+      };
+    }
     const args = [
       `--app=${url}`,
       `--window-size=${safeW},${safeH}`,
@@ -284,7 +688,7 @@ export function buildPopoutLaunchSpec(
   }
   if (platform === "win32") {
     return {
-      cmd: "explorer.exe",
+      cmd: resolveWindowsSystemExecutable("explorer.exe", "explorer.exe", { env, existsSync }),
       args: [url],
       mode: "browser",
       browser: "default"
@@ -386,6 +790,46 @@ export const WIN32_WINDOW_HELPER_PS = [
   "    }",
   "    return set;",
   "  }",
+  "  public static bool IsFirefoxExactTitle(string trimmedTitle, string cleanExpected) {",
+  "    if (string.IsNullOrEmpty(trimmedTitle) || string.IsNullOrEmpty(cleanExpected)) return false;",
+  "    if (string.Equals(trimmedTitle, cleanExpected, StringComparison.OrdinalIgnoreCase)) return true;",
+  "    if (!trimmedTitle.StartsWith(cleanExpected, StringComparison.OrdinalIgnoreCase)) return false;",
+  "    string suffix = trimmedTitle.Substring(cleanExpected.Length);",
+  "    return suffix.Equals(\" \\u2014 Mozilla Firefox\", StringComparison.OrdinalIgnoreCase) ||",
+  "           suffix.Equals(\" - Mozilla Firefox\", StringComparison.OrdinalIgnoreCase) ||",
+  "           suffix.Equals(\" \\u2014 Firefox\", StringComparison.OrdinalIgnoreCase) ||",
+  "           suffix.Equals(\" - Firefox\", StringComparison.OrdinalIgnoreCase) ||",
+  "           suffix.Equals(\" \\u2014 Firefox Developer Edition\", StringComparison.OrdinalIgnoreCase) ||",
+  "           suffix.Equals(\" - Firefox Developer Edition\", StringComparison.OrdinalIgnoreCase) ||",
+  "           suffix.Equals(\" \\u2014 Firefox Nightly\", StringComparison.OrdinalIgnoreCase) ||",
+  "           suffix.Equals(\" - Firefox Nightly\", StringComparison.OrdinalIgnoreCase) ||",
+  "           suffix.Equals(\" \\u2014 Mozilla Firefox (Private Browsing)\", StringComparison.OrdinalIgnoreCase);",
+  "  }",
+  "  public static readonly HashSet<uint> OwnedPids = new HashSet<uint>();",
+  "  [DllImport(\"shell32.dll\", CharSet = CharSet.Unicode)] static extern IntPtr CommandLineToArgvW(string cmd, out int count);",
+  "  [DllImport(\"kernel32.dll\")] static extern IntPtr LocalFree(IntPtr ptr);",
+  "  public static bool IsOwnedBrowserCommandLine(string cmd, bool firefox, string[] profiles) {",
+  "    if (string.IsNullOrEmpty(cmd) || profiles == null) return false;",
+  "    int count;",
+  "    IntPtr argv = CommandLineToArgvW(cmd, out count);",
+  "    if (argv == IntPtr.Zero) return false;",
+  "    try {",
+  "      string[] args = new string[count];",
+  "      for (int i = 0; i < count; i++) args[i] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size));",
+  "      string profile = null, url = null;",
+  "      bool noRemote = false;",
+  "      for (int i = 1; i < count; i++) {",
+  "        if (firefox && args[i] == \"--no-remote\") noRemote = true;",
+  "        else if (firefox && args[i] == \"--profile\" && i + 1 < count) profile = args[++i];",
+  "        else if (firefox && args[i] == \"--new-window\" && i + 1 < count) url = args[++i];",
+  "        else if (!firefox && args[i].StartsWith(\"--user-data-dir=\", StringComparison.Ordinal)) profile = args[i].Substring(16);",
+  "        else if (!firefox && args[i].StartsWith(\"--app=\", StringComparison.Ordinal)) url = args[i].Substring(6);",
+  "      }",
+  "      Uri page;",
+  "      if ((firefox && !noRemote) || string.IsNullOrEmpty(profile) || !Uri.TryCreate(url, UriKind.Absolute, out page) || page.Scheme != \"http\" || !page.IsLoopback) return false;",
+  "      return Array.Exists(profiles, p => string.Equals(p, profile, StringComparison.OrdinalIgnoreCase));",
+  "    } finally { LocalFree(argv); }",
+  "  }",
   "  public static IntPtr[] FindCompanionWindows(string expectedTitle, bool exactOnly, string excludeCsv) {",
   "    var excluded = ParseHwndSet(excludeCsv);",
   "    var exactMatches = new List<IntPtr>();",
@@ -398,17 +842,24 @@ export const WIN32_WINDOW_HELPER_PS = [
   "      int len = GetWindowText(hWnd, sb, sb.Capacity);",
   "      if (len <= 0) return true;",
   "      string title = sb.ToString();",
-  "      bool isExact = string.Equals(title.Trim(), cleanExpected, StringComparison.OrdinalIgnoreCase);",
-  "      if (!isExact) {",
-  "        if (exactOnly) return true;",
-  "        if (title.IndexOf(cleanExpected, StringComparison.OrdinalIgnoreCase) < 0) return true;",
-  "      }",
+  "      if (title.IndexOf(cleanExpected, StringComparison.OrdinalIgnoreCase) < 0) return true;",
   "      uint pid = 0;",
   "      GetWindowThreadProcessId(hWnd, out pid);",
+  "      if (!OwnedPids.Contains(pid)) return true;",
+  "      string proc = \"\";",
   "      try {",
-  "        string proc = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();",
-  "        if (proc != \"msedge\" && proc != \"chrome\" && proc != \"chromium\" && proc != \"brave\" && proc != \"vivaldi\" && proc != \"opera\" && proc != \"arc\") return true;",
+  "        using (var p = Process.GetProcessById((int)pid)) {",
+  "          proc = p.ProcessName.ToLowerInvariant();",
+  "        }",
   "      } catch { return true; }",
+  "      bool isChromium = (proc == \"msedge\" || proc == \"chrome\" || proc == \"chromium\" || proc == \"brave\" || proc == \"vivaldi\" || proc == \"opera\" || proc == \"arc\");",
+  "      bool isFirefox = (proc == \"firefox\" || proc == \"firefox-esr\" || proc == \"firefoxdeveloperedition\");",
+  "      if (!isChromium && !isFirefox) return true;",
+  "      string trimmedTitle = title.Trim();",
+  "      bool isExact = isFirefox",
+  "        ? IsFirefoxExactTitle(trimmedTitle, cleanExpected)",
+  "        : string.Equals(trimmedTitle, cleanExpected, StringComparison.OrdinalIgnoreCase);",
+  "      if (!isExact && exactOnly) return true;",
   "      if (isExact) exactMatches.Add(hWnd);",
   "      else fallbackMatches.Add(hWnd);",
   "      return true;",
@@ -426,6 +877,18 @@ export const WIN32_WINDOW_HELPER_PS = [
   "}",
   "'@",
   "[AgyDartPopoutWin32]::EnableDpiAwareness()",
+  "$profiles = $env:AGY_DART_POPOUT_OWNED_PROFILES -split \"\`n\"",
+  "function Update-OwnedBrowserPids {",
+  "  [AgyDartPopoutWin32]::OwnedPids.Clear()",
+  "  $browserProcesses = Get-CimInstance -ClassName Win32_Process -Filter \"Name = 'firefox.exe' OR Name = 'firefox-esr.exe' OR Name = 'firefoxdeveloperedition.exe' OR Name = 'msedge.exe' OR Name = 'chrome.exe' OR Name = 'brave.exe' OR Name = 'chromium.exe'\" -Property ProcessId,Name,CommandLine -ErrorAction SilentlyContinue",
+  "  foreach ($bp in $browserProcesses) {",
+  "    if ([AgyDartPopoutWin32]::IsOwnedBrowserCommandLine($bp.CommandLine, $bp.Name.StartsWith('firefox', [StringComparison]::OrdinalIgnoreCase), $profiles)) {",
+  "      [void][AgyDartPopoutWin32]::OwnedPids.Add([uint32]$bp.ProcessId)",
+  "    }",
+  "  }",
+  "}",
+  "Update-OwnedBrowserPids",
+  "$lastOwnershipCheck = [DateTime]::UtcNow",
   "if ($action -eq 'close') {",
   "  $targets = @([AgyDartPopoutWin32]::FindCompanionWindows($targetTitle, $true, $excludeRaw))",
   "  if ($targets.Length -eq 0) { Write-Output 'NONE'; exit 0 }",
@@ -444,6 +907,7 @@ export const WIN32_WINDOW_HELPER_PS = [
   "$foundWins = @([AgyDartPopoutWin32]::FindCompanionWindows($targetTitle, $exactOnly, $excludeRaw))",
   "while ($foundWins.Length -eq 0 -and [DateTime]::UtcNow -lt $deadline) {",
   "  Start-Sleep -Milliseconds 100",
+  "  if (([DateTime]::UtcNow - $lastOwnershipCheck).TotalMilliseconds -ge 1000) { Update-OwnedBrowserPids; $lastOwnershipCheck = [DateTime]::UtcNow }",
   "  $foundWins = @([AgyDartPopoutWin32]::FindCompanionWindows($targetTitle, $exactOnly, $excludeRaw))",
   "}",
   "if ($foundWins.Length -eq 0) { Write-Output 'NOT_FOUND'; exit 0 }",
@@ -528,6 +992,7 @@ function runWin32WindowAction(
     platform = process.platform,
     execFileFn = execFile,
     env = process.env,
+    profileDir = "",
     timeoutMs = 8000,
     extraEnv = null
   } = {}
@@ -539,18 +1004,29 @@ function runWin32WindowAction(
     return Promise.resolve({ ok: true, supported: true, suppressedInTest: true, output: "NOT_FOUND" });
   }
   const cleanTitle = typeof title === "string" && title.trim() ? title.trim().slice(0, 120) : POPOUT_WINDOW_TITLE;
+  const ownedProfiles = ["edge", "chrome", "brave", "chromium", "firefox", "firefox-2"].map(
+    (browser) => resolvePopoutProfileDir({ browser, platform, env })
+  );
+  if (isSafeProfilePath(profileDir) && path.win32.isAbsolute(profileDir)) ownedProfiles.push(profileDir);
+  const powershellExe = resolveWindowsSystemExecutable(
+    "System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    "powershell.exe",
+    { env }
+  );
   return new Promise((resolve) => {
     try {
       execFileFn(
-        "powershell.exe",
+        powershellExe,
         ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WIN32_WINDOW_HELPER_PS],
         {
+          cwd: os.tmpdir(),
           encoding: "utf8",
           timeout: timeoutMs,
           windowsHide: true,
           env: {
             ...env,
             ...(extraEnv || {}),
+            AGY_DART_POPOUT_OWNED_PROFILES: [...new Set(ownedProfiles.filter(Boolean))].join("\n"),
             AGY_DART_POPOUT_TITLE: cleanTitle,
             AGY_DART_POPOUT_WIN_ACTION: action
           }
@@ -593,6 +1069,7 @@ export async function focusExistingPopoutWindow(options = {}) {
 
 export async function closeExistingPopoutWindows({
   title = POPOUT_WINDOW_TITLE,
+  profileDir = "",
   waitMs = 1200,
   platform = process.platform,
   execFileFn = execFile,
@@ -601,6 +1078,7 @@ export async function closeExistingPopoutWindows({
   const safeWait = Number.isFinite(Number(waitMs)) ? Math.min(3000, Math.max(200, Math.floor(Number(waitMs)))) : 1200;
   const res = await runWin32WindowAction("close", {
     title,
+    profileDir,
     platform,
     execFileFn,
     env,
@@ -670,6 +1148,7 @@ export async function setPopoutWindowAlwaysOnTop(enabled, options = {}) {
 
 export async function configurePopoutWindow({
   title = POPOUT_WINDOW_TITLE,
+  profileDir = "",
   width = DEFAULT_POPOUT_WIDTH,
   height = DEFAULT_POPOUT_HEIGHT,
   alwaysOnTop = true,
@@ -692,6 +1171,7 @@ export async function configurePopoutWindow({
     : "";
   const res = await runWin32WindowAction("configure", {
     title,
+    profileDir,
     platform,
     execFileFn,
     env,
@@ -741,7 +1221,10 @@ export async function openPopoutCompanionWindow(
     alwaysOnTop = true,
     configureAfterLaunch = true,
     profileDir = undefined,
+    preferredBrowser = undefined,
     prepareProfileFn = undefined,
+    isFirefoxProfileLockedFn = undefined,
+    sleepFn = undefined,
     platform = process.platform,
     env = process.env,
     existsSync = fs.existsSync,
@@ -756,12 +1239,19 @@ export async function openPopoutCompanionWindow(
     platform,
     env,
     existsSync,
-    profileDir
+    profileDir,
+    preferredBrowser
   });
   if (!spec) {
     return { ok: false, launched: false, error: "invalid_loopback_popout_url" };
   }
-  const alwaysOnTopSupported = platform === "win32";
+  const firefoxProfileError = (error) => ({
+    ok: false, launched: false, browser: "firefox", alwaysOnTopSupported: false, error
+  });
+  if (spec.browser === "firefox" && !spec.profileDir) {
+    return firefoxProfileError("firefox_profile_unavailable");
+  }
+  const alwaysOnTopSupported = platform === "win32" && spec.mode === "app" && Boolean(spec.profileDir);
   const wantPin = alwaysOnTopSupported && Boolean(alwaysOnTop);
   const wantFocusPin = alwaysOnTopSupported && Boolean(focusPin !== undefined ? focusPin : alwaysOnTop);
   const wantCloseStale =
@@ -782,9 +1272,10 @@ export async function openPopoutCompanionWindow(
     };
   }
 
-  if (focusExisting && platform === "win32") {
+  if (focusExisting && alwaysOnTopSupported) {
     const focusRes = await focusExistingPopoutWindow({
       title,
+      profileDir: spec.profileDir,
       alwaysOnTop: wantFocusPin,
       exactTitleOnly: spec.mode === "app",
       platform,
@@ -806,53 +1297,182 @@ export async function openPopoutCompanionWindow(
   }
 
   let excludeHwnds = [];
+  let closedOldCount = 0;
   if (wantCloseStale) {
     const closeRes = await closeExistingPopoutWindows({
       title,
+      profileDir: spec.profileDir,
       platform,
       execFileFn,
       env
     });
+    if (Number.isFinite(closeRes?.closedCount) && closeRes.closedCount > 0) {
+      closedOldCount = closeRes.closedCount;
+    }
     if (Array.isArray(closeRes.stillOpenHwnds) && closeRes.stillOpenHwnds.length > 0) {
       excludeHwnds = closeRes.stillOpenHwnds;
     }
   }
 
   let spawnArgs = spec.args;
+  let launchedProfile = spec.profileDir;
   if (spec.mode === "app" && spec.profileDir) {
     const hasLiveStaleWindow = excludeHwnds.length > 0;
-    const shouldPrepareOnDisk =
-      typeof prepareProfileFn === "function" ||
-      (!hasLiveStaleWindow && spawnFn === spawn && !isPopoutTestSuppressed(env) && !isPopoutTestSuppressed(process.env));
-    if (shouldPrepareOnDisk) {
-      const prepFn = typeof prepareProfileFn === "function" ? prepareProfileFn : preparePopoutProfileDir;
-      let prepRes = { ok: false };
-      try {
-        prepRes = prepFn(spec.profileDir) || { ok: false };
-      } catch {
-        prepRes = { ok: false };
+    const isRealRun = spawnFn === spawn && !isPopoutTestSuppressed(env) && !isPopoutTestSuppressed(process.env);
+    if (spec.browser === "firefox") {
+      let activeProfileDir = spec.profileDir;
+      const shouldCheckLock = typeof isFirefoxProfileLockedFn === "function" || isRealRun;
+      if (shouldCheckLock) {
+        const lockCheck =
+          typeof isFirefoxProfileLockedFn === "function"
+            ? (dir) => Boolean(isFirefoxProfileLockedFn(dir))
+            : (dir) => isFirefoxProfileLocked(dir, { platform, env });
+        const waitStep =
+          typeof sleepFn === "function"
+            ? sleepFn
+            : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        if (closedOldCount > 0 && lockCheck(activeProfileDir)) {
+          for (let attempt = 0; attempt < 15; attempt += 1) {
+            await waitStep(100);
+            if (!lockCheck(activeProfileDir)) break;
+          }
+        }
+        if (hasLiveStaleWindow || lockCheck(activeProfileDir)) {
+          const fallbackSlot =
+            profileDir === undefined
+              ? resolvePopoutProfileDir({ browser: "firefox-2", platform, env })
+              : "";
+          if (fallbackSlot && fallbackSlot !== activeProfileDir && !lockCheck(fallbackSlot)) {
+            activeProfileDir = fallbackSlot;
+            spawnArgs = replaceFirefoxProfileDirArg(spawnArgs, activeProfileDir);
+          } else {
+            return firefoxProfileError("firefox_profile_in_use");
+          }
+        }
       }
-      if (!prepRes.ok) {
-        spawnArgs = spec.args.filter((arg) => !String(arg).startsWith("--user-data-dir="));
+      if (activeProfileDir) {
+        const shouldPrepareFirefoxOnDisk = typeof prepareProfileFn === "function" || isRealRun;
+        if (shouldPrepareFirefoxOnDisk) {
+          const prepFn = typeof prepareProfileFn === "function" ? prepareProfileFn : prepareFirefoxPopoutProfileDir;
+          let prepRes = { ok: false };
+          try {
+            prepRes = prepFn(activeProfileDir) || { ok: false };
+          } catch {
+            prepRes = { ok: false };
+          }
+          if (!prepRes.ok) {
+            return firefoxProfileError("firefox_profile_prepare_failed");
+          }
+        }
+      }
+      launchedProfile = activeProfileDir;
+    } else {
+      const shouldPrepareOnDisk = typeof prepareProfileFn === "function" || (!hasLiveStaleWindow && isRealRun);
+      if (shouldPrepareOnDisk) {
+        const prepFn = typeof prepareProfileFn === "function" ? prepareProfileFn : preparePopoutProfileDir;
+        let prepRes = { ok: false };
+        try {
+          prepRes = prepFn(spec.profileDir) || { ok: false };
+        } catch {
+          prepRes = { ok: false };
+        }
+        if (!prepRes.ok) {
+          spawnArgs = spec.args.filter((arg) => !String(arg).startsWith("--user-data-dir="));
+          launchedProfile = "";
+        }
       }
     }
   }
 
+  const awaitChildSpawn = (child) => {
+    if (!child || typeof child !== "object") {
+      return Promise.resolve({ ok: true });
+    }
+    const hasEmitterOnce =
+      typeof child.once === "function" &&
+      (typeof child.removeListener === "function" || typeof child.off === "function");
+
+    if (hasEmitterOnce) {
+      return new Promise((resolve) => {
+        let settled = false;
+        const removeListener = (event, fn) => {
+          try {
+            if (typeof child.off === "function") child.off(event, fn);
+            else if (typeof child.removeListener === "function") child.removeListener(event, fn);
+          } catch {}
+        };
+        const onSpawn = () => {
+          if (settled) return;
+          settled = true;
+          removeListener("error", onError);
+          try {
+            child.on?.("error", () => {});
+          } catch {}
+          resolve({ ok: true });
+        };
+        const onError = (err) => {
+          if (settled) return;
+          settled = true;
+          removeListener("spawn", onSpawn);
+          resolve({ ok: false, error: err });
+        };
+        child.once("spawn", onSpawn);
+        child.once("error", onError);
+      });
+    }
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let spawnErr = null;
+      const onError = (err) => {
+        spawnErr = err;
+        if (!settled) {
+          settled = true;
+          resolve({ ok: false, error: err });
+        }
+      };
+      try {
+        child.on?.("error", onError);
+      } catch {}
+      setImmediate(() => {
+        if (!settled) {
+          settled = true;
+          resolve(spawnErr ? { ok: false, error: spawnErr } : { ok: true });
+        }
+      });
+    });
+  };
+
   try {
     const child = spawnFn(spec.cmd, spawnArgs, {
+      cwd: os.tmpdir(),
       detached: true,
       stdio: "ignore",
       windowsHide: spec.mode !== "app",
       shell: false
     });
-    child?.on?.("error", () => {});
+    const spawnRes = await awaitChildSpawn(child);
+    if (!spawnRes.ok) {
+      return {
+        ok: false,
+        launched: false,
+        focusedExisting: false,
+        url,
+        mode: spec.mode,
+        browser: spec.browser,
+        alwaysOnTopSupported,
+        alwaysOnTop: false,
+        error: String(spawnRes.error?.message || spawnRes.error || "popout_launch_failed")
+      };
+    }
     child?.unref?.();
 
     let configured = false;
     let appliedAlwaysOnTop = false;
-    if (alwaysOnTopSupported && configureAfterLaunch) {
+    if (alwaysOnTopSupported && launchedProfile && configureAfterLaunch) {
       const cfg = await configurePopoutWindow({
         title,
+        profileDir: launchedProfile,
         width: safeW,
         height: safeH,
         alwaysOnTop: wantPin,
@@ -874,7 +1494,7 @@ export async function openPopoutCompanionWindow(
       url,
       mode: spec.mode,
       browser: spec.browser,
-      alwaysOnTopSupported,
+      alwaysOnTopSupported: Boolean(alwaysOnTopSupported && launchedProfile),
       alwaysOnTop: appliedAlwaysOnTop,
       configured
     };

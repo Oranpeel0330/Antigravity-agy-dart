@@ -7,6 +7,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { RUNTIME_FILES } from "../scripts/install.mjs";
 import { ContextModeStore } from "../context/lib/store.js";
 import { createTools } from "../context/lib/tools.js";
 import {
@@ -526,34 +527,9 @@ test("Fix 4: prefix-budget.mjs estimateTokens is CJK/UTF-8 aware with numeric fa
   // 5. End-to-end auditPrefixBudget detects a bloated CJK rules/AGENTS.md that naive chars/4 would undercount!
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-v12-cjkbudget-"));
   try {
-    // Copy minimal plugin runtime into isolated tmpRoot so auditPrefixBudget runs cleanly on CJK rules/AGENTS.md
-    for (const rel of [
-      "package.json",
-      "skills/agy-dart/SKILL.md",
-      "fast/mcp-server.mjs",
-      "fast/session-start.mjs",
-      "context/server.js",
-      "context/lib/code-outline.js",
-      "context/lib/config.js",
-      "context/lib/store.js",
-      "context/lib/store/schema.js",
-      "context/lib/store/fts.js",
-      "context/lib/store/checkpoints.js",
-      "context/lib/store/reads.js",
-      "context/lib/store/settings-maintenance.js",
-      "context/lib/cache/profiles.js",
-      "context/lib/watchdog-lease-core.js",
-      "context/lib/watchdog-transcript.js",
-      "context/lib/watchdog-summaries.js",
-      "context/lib/watchdog-lease.js",
-      "context/lib/executor.js",
-      "context/lib/tools.js",
-      "context/lib/repo-skeleton.js",
-      "context/lib/stable-json.js",
-      "context/lib/security.js",
-      "hooks/compile-cache.mjs",
-      "hooks/session-start.mjs"
-    ]) {
+    // Copy the packaged plugin runtime into isolated tmpRoot so auditPrefixBudget runs cleanly on CJK rules/AGENTS.md
+    for (const rel of RUNTIME_FILES) {
+      if (rel === "mcp_config.json") continue; // Exercise the audit's missing-manifest behavior.
       const src = path.join(ROOT, rel);
       const dst = path.join(tmpRoot, rel);
       fs.mkdirSync(path.dirname(dst), { recursive: true });

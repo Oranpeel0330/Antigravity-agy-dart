@@ -491,8 +491,8 @@ export function resolveCandidateAnnotationDirs({ annotationsDir = "", summaryDbP
 /**
  * Incremental observer for Antigravity `annotations/<convId>.pbtxt` view timestamps.
  *
- * Idle fast path: single `statSync(annDir).mtimeMs` (~0.03ms).
- * Active switch path: re-reads ONLY `.pbtxt` files whose `mtimeMs` changed (~1-2ms),
+ * Between periodic rescans, stat each directory and process file names reported by fs.watch.
+ * Active switch path: re-reads changed `.pbtxt` files,
  * filters archived & subagent conversations, and deterministically disambiguates
  * Antigravity's departing+arriving `<= 250ms` `last_user_view_time` burst.
  */
@@ -507,11 +507,13 @@ export function createAnnotationViewObserver({
   burstWindowMs = 250
 } = {}) {
   const dirMtimes = new Map();
+  const watches = new Map();
   const fileCache = new Map();
   const subagentCache = new Map();
   let lastPollCheckMs = 0;
   let lastFullRescanMs = 0;
   let lastSelected = null;
+  let lastProcessedBurstMaxViewMs = 0;
   let hasPolled = false;
 
   const checkIsSubagent = (convId, nowMs) => {
@@ -558,49 +560,79 @@ export function createAnnotationViewObserver({
     }
   };
 
+  const refreshFile = (dir, name, notified = false) => {
+    if (typeof name !== "string" || !name.endsWith(".pbtxt") || name !== path.basename(name)) return false;
+    const rawId = name.slice(0, -6);
+    const convId = sanitizeConversationId(rawId);
+    if (!convId || convId !== rawId) return false;
+    const fullPath = path.join(dir, name);
+    let st;
+    try {
+      st = fs.statSync(fullPath);
+    } catch (err) {
+      return (err?.code === "ENOENT" || err?.code === "ENOTDIR") && fileCache.delete(fullPath);
+    }
+    if (!st.isFile() || st.size <= 0) return fileCache.delete(fullPath);
+    const existing = fileCache.get(fullPath);
+    if (!notified && existing?.mtimeMs === st.mtimeMs && existing.size === st.size) return false;
+    const parsed = parseAnnotationViewMetadata(readPbtxtBounded(fullPath));
+    fileCache.set(fullPath, {
+      convId, dir, mtimeMs: st.mtimeMs, size: st.size,
+      viewMs: parsed.viewMs, title: parsed.title, archived: parsed.archived === true
+    });
+    return true;
+  };
+
   const scanDirIncremental = (dir) => {
     let names;
     try {
       names = fs.readdirSync(dir);
     } catch {
-      return;
+      return false;
     }
-    const seenPaths = new Set();
+    let changed = false;
+    const seen = new Set(names);
     for (const name of names) {
-      if (typeof name !== "string" || !name.endsWith(".pbtxt")) continue;
-      const rawId = name.slice(0, -6);
-      const convId = sanitizeConversationId(rawId);
-      if (!convId || convId !== rawId) continue;
-      const fullPath = path.join(dir, name);
-      seenPaths.add(fullPath);
-      let st;
-      try {
-        st = fs.statSync(fullPath);
-        if (!st.isFile() || st.size <= 0) continue;
-      } catch {
-        continue;
-      }
-      const mtimeMs = Number.isFinite(st.mtimeMs) ? st.mtimeMs : 0;
-      const existing = fileCache.get(fullPath);
-      if (existing && existing.mtimeMs === mtimeMs) {
-        continue;
-      }
-      const raw = readPbtxtBounded(fullPath);
-      const parsed = parseAnnotationViewMetadata(raw);
-      fileCache.set(fullPath, {
-        convId,
-        dir,
-        mtimeMs,
-        viewMs: parsed.viewMs,
-        title: parsed.title,
-        archived: parsed.archived === true
-      });
+      if (refreshFile(dir, name)) changed = true;
     }
     for (const [cachedPath, entry] of fileCache.entries()) {
-      if (entry.dir === dir && !seenPaths.has(cachedPath)) {
+      if (entry.dir === dir && !seen.has(path.basename(cachedPath))) {
         fileCache.delete(cachedPath);
+        changed = true;
       }
     }
+    return changed;
+  };
+
+  const closeWatch = (dir) => {
+    watches.get(dir)?.watcher?.close();
+    watches.delete(dir);
+  };
+
+  const watchDir = (dir, inode) => {
+    const state = { inode, watcher: null, dirty: new Set(), rescan: false };
+    watches.set(dir, state);
+    const invalidate = () => {
+      state.watcher?.close();
+      state.watcher = null;
+      state.rescan = true;
+    };
+    try {
+      state.watcher = fs.watch(dir, { persistent: false }, (event, name) => {
+        // Windows reports an absolute rename for the watched directory itself and
+        // can keep reporting it until the old watch handle is closed.
+        if (event === "rename" && name && (path.isAbsolute(name) || name === path.basename(dir))) {
+          invalidate();
+          return;
+        }
+        if (!name || state.dirty.size >= 512) state.rescan = true;
+        else if (name.endsWith(".pbtxt")) state.dirty.add(name);
+      });
+      state.watcher.on("error", invalidate);
+    } catch {
+      // Filesystems without directory events still get periodic full rescans.
+    }
+    return state;
   };
 
   const selectLatest = (prevConvId, nowMs) => {
@@ -637,8 +669,7 @@ export function createAnnotationViewObserver({
 
     let pool = burst;
     const cleanPrev = sanitizeConversationId(prevConvId);
-    const prevSelectedViewMs = lastSelected?.viewMs || 0;
-    const isNewBurst = maxViewMs > prevSelectedViewMs;
+    const isNewBurst = maxViewMs > lastProcessedBurstMaxViewMs;
     if (burst.length >= 2 && cleanPrev) {
       if (isNewBurst) {
         const arriving = burst.filter((e) => e.convId !== cleanPrev);
@@ -657,6 +688,7 @@ export function createAnnotationViewObserver({
       return b.viewMs - a.viewMs;
     });
     const best = pool[0];
+    lastProcessedBurstMaxViewMs = Math.max(lastProcessedBurstMaxViewMs, maxViewMs);
     return {
       conversationId: best.convId,
       viewMs: best.viewMs,
@@ -681,6 +713,7 @@ export function createAnnotationViewObserver({
 
     for (const [cachedDir] of dirMtimes.entries()) {
       if (!activeDirs.has(cachedDir)) {
+        closeWatch(cachedDir);
         dirMtimes.delete(cachedDir);
         for (const [p, entry] of fileCache.entries()) {
           if (entry.dir === cachedDir) fileCache.delete(p);
@@ -698,6 +731,7 @@ export function createAnnotationViewObserver({
       }
       if (!dirSt || !dirSt.isDirectory()) {
         if (dirMtimes.has(dir)) {
+          closeWatch(dir);
           dirMtimes.delete(dir);
           for (const [p, entry] of fileCache.entries()) {
             if (entry.dir === dir) fileCache.delete(p);
@@ -708,11 +742,23 @@ export function createAnnotationViewObserver({
       }
       const curDirMtime = Number.isFinite(dirSt.mtimeMs) ? dirSt.mtimeMs : 0;
       const prevDirMtime = dirMtimes.get(dir);
-      if (periodicFullRescan || prevDirMtime === undefined || prevDirMtime !== curDirMtime) {
-        dirMtimes.set(dir, curDirMtime);
-        scanDirIncremental(dir);
-        anyChanged = true;
+      let state = watches.get(dir);
+      if (!state || state.inode !== dirSt.ino || (!state.watcher && (periodicFullRescan || state.rescan))) {
+        closeWatch(dir);
+        state = watchDir(dir, dirSt.ino);
+        state.rescan = true;
       }
+      if (periodicFullRescan || state.rescan || prevDirMtime !== curDirMtime) {
+        dirMtimes.set(dir, curDirMtime);
+        if (scanDirIncremental(dir)) {
+          anyChanged = true;
+        }
+        state.rescan = false;
+      }
+      for (const name of state.dirty) {
+        if (refreshFile(dir, name, true)) anyChanged = true;
+      }
+      state.dirty.clear();
     }
 
     lastPollCheckMs = nowMs;
@@ -720,19 +766,21 @@ export function createAnnotationViewObserver({
       lastFullRescanMs = nowMs;
     }
     hasPolled = true;
-    if (anyChanged || force) {
+    if (anyChanged || periodicFullRescan) {
       lastSelected = selectLatest(prevConvId, nowMs);
     }
     return lastSelected;
   };
 
   const reset = () => {
+    for (const dir of watches.keys()) closeWatch(dir);
     dirMtimes.clear();
     fileCache.clear();
     subagentCache.clear();
     lastPollCheckMs = 0;
     lastFullRescanMs = 0;
     lastSelected = null;
+    lastProcessedBurstMaxViewMs = 0;
     hasPolled = false;
   };
 
@@ -802,8 +850,9 @@ export function getConversationSummaryCacheStats() {
   };
 }
 
-function statSignatureSafe(filePath) {
+function statSignatureSafe(filePath, statCounter = null) {
   if (!filePath) return "-";
+  if (statCounter) statCounter.statSyncs += 1;
   try {
     const st = fs.statSync(filePath);
     return `${Math.round(st.mtimeMs)}:${st.size}`;
@@ -812,13 +861,13 @@ function statSignatureSafe(filePath) {
   }
 }
 
-function buildSummaryDiskStamp(dbCandidates, safeId) {
+function buildSummaryDiskStamp(dbCandidates, safeId, statCounter = null) {
   const parts = [];
   for (const dbPath of dbCandidates) {
     const agRoot = path.dirname(dbPath);
     const annPath = path.resolve(agRoot, "annotations", `${safeId}.pbtxt`);
     parts.push(
-      `${statSignatureSafe(dbPath)}/${statSignatureSafe(`${dbPath}-wal`)}/${statSignatureSafe(annPath)}`
+      `${statSignatureSafe(dbPath, statCounter)}/${statSignatureSafe(`${dbPath}-wal`, statCounter)}/${statSignatureSafe(annPath, statCounter)}`
     );
   }
   return parts.join("|");
@@ -901,29 +950,62 @@ export function lookupConversationSummary(conversationId, options = {}) {
   });
   const allowUntitledCustomAgent = safeOpts.allowUntitledCustomAgent !== false;
   const useCache = safeOpts.bypassCache !== true;
+  const rawMemoryTtlMs = Number(safeOpts.allowMemoryTtlMs);
+  const allowMemoryTtlMs =
+    Number.isFinite(rawMemoryTtlMs) && rawMemoryTtlMs > 0 ? Math.min(300_000, Math.floor(rawMemoryTtlMs)) : 0;
   const cacheKey = useCache
     ? `${safeId}\0${allowUntitledCustomAgent ? "1" : "0"}\0${dbCandidates.join("\0")}`
     : "";
-  const nowMs = Date.now();
-  const diskStamp = useCache ? buildSummaryDiskStamp(dbCandidates, safeId) : "";
-  if (useCache) {
-    const cached = _summaryLookupCache.get(cacheKey);
-    if (cached && nowMs < cached.expiresAt && cached.diskStamp === diskStamp) {
-      touchSummaryLookupCache(cacheKey, cached);
-      const r = cached.record;
-      return {
-        found: r.found,
-        title: inlineTitle || r.title,
-        cwd: inlineCwd || r.cwd,
-        isSubagent: Boolean(inlineSubagent || r.isSubagent),
-        killed: r.killed,
-        archived: r.archived,
-        parentConversationId: inlineParent || r.parentConversationId,
-        nestingDepth: r.nestingDepth,
-        agentName: r.agentName,
-        lastUserInputMs: r.lastUserInputMs || 0
-      };
-    }
+  const nowMs =
+    Number.isFinite(Number(safeOpts.nowMs)) && Number(safeOpts.nowMs) > 0
+      ? Math.floor(Number(safeOpts.nowMs))
+      : Date.now();
+  const cached = useCache ? _summaryLookupCache.get(cacheKey) : null;
+  if (
+    cached &&
+    allowMemoryTtlMs > 0 &&
+    Number.isFinite(cached.cachedAt) &&
+    nowMs >= cached.cachedAt &&
+    nowMs - cached.cachedAt < allowMemoryTtlMs
+  ) {
+    touchSummaryLookupCache(cacheKey, cached);
+    const r = cached.record;
+    return {
+      found: r.found,
+      title: inlineTitle || r.title,
+      cwd: inlineCwd || r.cwd,
+      isSubagent: Boolean(inlineSubagent || r.isSubagent),
+      killed: r.killed,
+      archived: r.archived,
+      parentConversationId: inlineParent || r.parentConversationId,
+      nestingDepth: r.nestingDepth,
+      agentName: r.agentName,
+      lastUserInputMs: r.lastUserInputMs || 0
+    };
+  }
+  const statCounter = typeof safeOpts.onStatSync === "function" ? { statSyncs: 0 } : null;
+  const diskStamp = useCache && allowMemoryTtlMs === 0 ? buildSummaryDiskStamp(dbCandidates, safeId, statCounter) : null;
+  if (statCounter && statCounter.statSyncs > 0) {
+    try {
+      safeOpts.onStatSync(statCounter.statSyncs);
+    } catch {}
+  }
+  if (useCache && cached && diskStamp !== null && cached.diskStamp !== null && nowMs < cached.expiresAt && cached.diskStamp === diskStamp) {
+    cached.cachedAt = nowMs;
+    touchSummaryLookupCache(cacheKey, cached);
+    const r = cached.record;
+    return {
+      found: r.found,
+      title: inlineTitle || r.title,
+      cwd: inlineCwd || r.cwd,
+      isSubagent: Boolean(inlineSubagent || r.isSubagent),
+      killed: r.killed,
+      archived: r.archived,
+      parentConversationId: inlineParent || r.parentConversationId,
+      nestingDepth: r.nestingDepth,
+      agentName: r.agentName,
+      lastUserInputMs: r.lastUserInputMs || 0
+    };
   }
 
   const SUMMARY_SELECT_VARIANTS = [
@@ -1028,8 +1110,9 @@ export function lookupConversationSummary(conversationId, options = {}) {
         };
         if (useCache && !hadDbError) {
           rememberSummaryLookupCache(cacheKey, {
+            cachedAt: nowMs,
             diskStamp,
-            expiresAt: nowMs + SUMMARY_LOOKUP_CACHE_TTL_MS,
+            expiresAt: nowMs + Math.max(SUMMARY_LOOKUP_CACHE_TTL_MS, allowMemoryTtlMs),
             record
           });
         }
@@ -1076,8 +1159,9 @@ export function lookupConversationSummary(conversationId, options = {}) {
   };
   if (useCache && !hadDbError) {
     rememberSummaryLookupCache(cacheKey, {
+      cachedAt: nowMs,
       diskStamp,
-      expiresAt: nowMs + SUMMARY_LOOKUP_CACHE_TTL_MS,
+      expiresAt: nowMs + Math.max(SUMMARY_LOOKUP_CACHE_TTL_MS, allowMemoryTtlMs),
       record: missRecord
     });
   }

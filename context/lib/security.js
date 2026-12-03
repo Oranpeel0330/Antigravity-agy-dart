@@ -499,6 +499,12 @@ const SECRET_PATTERNS = [
       PLACEHOLDER_VALUE_RE.test(pass) ? `${prefix}${pass}${suffix}` : `${prefix}[REDACTED:DB_PASS]${suffix}`
   },
   {
+    kind: "URL_PASSWORD",
+    re: /(\b(?:https?|socks(?:4a?|5h?)?):\/\/[^:\s/@"'`]{0,64}:)([^@\s/"'`]+)(@(?=[^\s/"'`,;)\]]))/gi,
+    replace: (_m, prefix, pass, suffix) =>
+      PLACEHOLDER_VALUE_RE.test(pass) ? `${prefix}${pass}${suffix}` : `${prefix}[REDACTED:URL_PASS]${suffix}`
+  },
+  {
     kind: "ENV_SECRET",
     re: /((?:^|[\s,{])["']?(?:[A-Za-z][A-Za-z0-9_]{0,40}_)?(?:api_?key|secret_?key|access_?key|auth_?token|private_?key|client_?secret|db_?password|api_?secret|signing_?secret|access_?token|refresh_?token)["']?\s*[:=]\s*["']?)([^\s"'`,;}\r\n]{12,})(["']?)/gim,
     replace: (_m, prefix, val, suffix) => {

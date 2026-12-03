@@ -962,6 +962,7 @@ export class RemoteAlertDispatcher {
     this.maxInFlight = clampInt(options.maxInFlight, 1, 8, 2);
 
     this._cooldowns = new Map();
+    this._pendingEvents = new Set();
     this._burstTs = [];
     this._inFlight = 0;
     this._halfOpenProbeInFlight = false;
@@ -1003,8 +1004,7 @@ export class RemoteAlertDispatcher {
     const cooldownMs = Math.max(30, Number(resolvedCfg.cooldownSec) || DEFAULT_REMOTE_COOLDOWN_SEC) * 1000;
     const convKey = String(alertInput.conversationId || "global").slice(0, 64);
     const cdKey = `${evType}:${convKey}`;
-    const lastSent = this._cooldowns.get(cdKey) || 0;
-    if (lastSent > 0 && nowMs - lastSent < cooldownMs) return false;
+    if (this._isEventCoolingDown(cdKey, nowMs, cooldownMs)) return false;
     const recentBurst = this._burstTs.filter((ts) => nowMs - ts < GLOBAL_BURST_WINDOW_MS);
     if (recentBurst.length >= GLOBAL_BURST_MAX) return false;
     if (this._inFlight >= this.maxInFlight) return false;
@@ -1016,6 +1016,11 @@ export class RemoteAlertDispatcher {
     this._circuitOpenUntilTs = 0;
     this._halfOpenProbeInFlight = false;
     this._lastError = "";
+  }
+
+  _isEventCoolingDown(key, nowMs, cooldownMs) {
+    const lastSent = this._cooldowns.get(key);
+    return this._pendingEvents.has(key) || (lastSent !== undefined && nowMs - lastSent < cooldownMs);
   }
 
   _recordFailure(errMsg, nowMs) {
@@ -1096,8 +1101,7 @@ export class RemoteAlertDispatcher {
       }
 
       // Per-(eventType, conversationId) cooldown check (do not reserve before request/SSRF validation)
-      const lastSent = this._cooldowns.get(cdKey) || 0;
-      if (lastSent > 0 && nowMs - lastSent < cooldownMs) {
+      if (this._isEventCoolingDown(cdKey, nowMs, cooldownMs)) {
         this.droppedCount += 1;
         return { ok: false, skipped: true, reason: "cooldown" };
       }
@@ -1168,8 +1172,7 @@ export class RemoteAlertDispatcher {
     if (isTest) {
       this._lastTestTs = nowMs;
     } else {
-      const lastSentAfter = this._cooldowns.get(cdKey) || 0;
-      if (lastSentAfter > 0 && nowMs - lastSentAfter < cooldownMs) {
+      if (this._isEventCoolingDown(cdKey, nowMs, cooldownMs)) {
         if (isHalfOpenProbe) this._halfOpenProbeInFlight = false;
         this.droppedCount += 1;
         return { ok: false, skipped: true, reason: "cooldown" };
@@ -1185,11 +1188,7 @@ export class RemoteAlertDispatcher {
         this.droppedCount += 1;
         return { ok: false, skipped: true, reason: "in_flight_cap" };
       }
-      this._cooldowns.set(cdKey, nowMs);
-      if (this._cooldowns.size > 128) {
-        const oldestKey = this._cooldowns.keys().next().value;
-        if (oldestKey !== undefined) this._cooldowns.delete(oldestKey);
-      }
+      this._pendingEvents.add(cdKey);
       this._burstTs.push(nowMs);
     }
 
@@ -1234,6 +1233,11 @@ export class RemoteAlertDispatcher {
             circuit: this.getCircuitStatus(doneTs)
           };
         }
+        if (!isTest) {
+          this._cooldowns.delete(cdKey);
+          this._cooldowns.set(cdKey, doneTs);
+          if (this._cooldowns.size > 128) this._cooldowns.delete(this._cooldowns.keys().next().value);
+        }
         this._recordSuccess(doneTs);
         return {
           ok: true,
@@ -1269,6 +1273,7 @@ export class RemoteAlertDispatcher {
         circuit: this.getCircuitStatus(doneTs)
       };
     } finally {
+      if (!isTest) this._pendingEvents.delete(cdKey);
       this._inFlight = Math.max(0, this._inFlight - 1);
       if (isHalfOpenProbe) {
         this._halfOpenProbeInFlight = false;

@@ -466,11 +466,18 @@ test("P2-10.6: Live CLI benchmark.mjs cache simulate (JSON & Markdown) + existin
   const fixturePath = path.join(tmpDir, "idle_claude.jsonl");
   fs.writeFileSync(fixturePath, fixtureSteps.map((s) => JSON.stringify(s)).join("\n") + "\n", "utf8");
 
+  const isoEnv = {
+    ...process.env,
+    AGY_DART_DB_PATH: path.join(tmpDir, "sim-cli.db"),
+    AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json")
+  };
+
   try {
     // 1. --help documents cache simulate
     const helpRes = spawnSync(process.execPath, [path.join(ROOT, "fast", "benchmark.mjs"), "--help"], {
       encoding: "utf8",
-      windowsHide: true
+      windowsHide: true,
+      env: isoEnv
     });
     assert.equal(helpRes.status, 0, helpRes.stderr);
     assert.ok(helpRes.stdout.includes("cache simulate"), `Missing cache simulate in help:\n${helpRes.stdout}`);
@@ -479,7 +486,7 @@ test("P2-10.6: Live CLI benchmark.mjs cache simulate (JSON & Markdown) + existin
     const jsonRes = spawnSync(
       process.execPath,
       [path.join(ROOT, "fast", "benchmark.mjs"), "cache", "simulate", fixturePath, "--json"],
-      { encoding: "utf8", windowsHide: true }
+      { encoding: "utf8", windowsHide: true, env: isoEnv }
     );
     assert.equal(jsonRes.status, 0, jsonRes.stderr);
     const parsed = JSON.parse(jsonRes.stdout);
@@ -495,7 +502,7 @@ test("P2-10.6: Live CLI benchmark.mjs cache simulate (JSON & Markdown) + existin
     const mdRes = spawnSync(
       process.execPath,
       [path.join(ROOT, "fast", "benchmark.mjs"), "cache", "simulate", fixturePath],
-      { encoding: "utf8", windowsHide: true }
+      { encoding: "utf8", windowsHide: true, env: isoEnv }
     );
     assert.equal(mdRes.status, 0, mdRes.stderr);
     assert.ok(mdRes.stdout.includes("# agy-dart Offline KV-Cache Policy Replay Simulation"));
@@ -511,7 +518,7 @@ test("P2-10.6: Live CLI benchmark.mjs cache simulate (JSON & Markdown) + existin
     const diagRes = spawnSync(
       process.execPath,
       [path.join(ROOT, "fast", "benchmark.mjs"), "cache", fixturePath, "--json"],
-      { encoding: "utf8", windowsHide: true }
+      { encoding: "utf8", windowsHide: true, env: isoEnv }
     );
     assert.equal(diagRes.status, 0, diagRes.stderr);
     const diagJson = JSON.parse(diagRes.stdout);
@@ -547,14 +554,21 @@ test("P2-10.7: Isolated install.mjs install --target copies cache-simulator.js a
   ];
   fs.writeFileSync(fixturePath, steps.map((s) => JSON.stringify(s)).join("\n") + "\n", "utf8");
 
+  const isoEnv = {
+    ...process.env,
+    AGY_DART_DB_PATH: path.join(tmpRoot, "install.db"),
+    AGY_DART_CONFIG_PATH: path.join(tmpRoot, "config.json"),
+    AGY_DART_DISABLE_COMPILE_CACHE: "1"
+  };
+
   try {
     const instRes = spawnSync(
       process.execPath,
-      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir, "--mode", "balanced-16k", "--with-devtools"],
+      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir, "--with-devtools"],
       {
         encoding: "utf8",
         windowsHide: true,
-        env: { ...process.env, AGY_DART_DISABLE_COMPILE_CACHE: "1" }
+        env: isoEnv
       }
     );
     assert.equal(instRes.status, 0, `${instRes.stdout}\n${instRes.stderr}`);
@@ -566,7 +580,7 @@ test("P2-10.7: Isolated install.mjs install --target copies cache-simulator.js a
     const simRes = spawnSync(
       process.execPath,
       [path.join(installDir, "fast", "benchmark.mjs"), "cache", "simulate", fixturePath, "--json"],
-      { encoding: "utf8", windowsHide: true }
+      { encoding: "utf8", windowsHide: true, env: isoEnv }
     );
     assert.equal(simRes.status, 0, `Installed benchmark.mjs cache simulate failed: ${simRes.stderr}`);
     const parsed = JSON.parse(simRes.stdout);

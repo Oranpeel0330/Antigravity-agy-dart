@@ -759,7 +759,7 @@ test("P1-7.5: install.mjs packages runtime-only by default and all v1.2 devtools
     // 1a. Default runtime-only install omits devtools and passes doctor
     const instRt = spawnSync(
       process.execPath,
-      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", runtimeDir, "--mode", "balanced-16k"],
+      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", runtimeDir],
       {
         encoding: "utf8",
         windowsHide: true,
@@ -775,7 +775,7 @@ test("P1-7.5: install.mjs packages runtime-only by default and all v1.2 devtools
     // 1b. --with-devtools install + doctor to isolated target
     const inst = spawnSync(
       process.execPath,
-      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir, "--mode", "balanced-16k", "--with-devtools"],
+      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir, "--with-devtools"],
       {
         encoding: "utf8",
         windowsHide: true,

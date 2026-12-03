@@ -197,6 +197,7 @@ function countTests(rootDir) {
 }
 
 const CORE_LIB_ENTRIES = [
+  ["context/lib/conversation-identity.js", "钩子与看门狗共享的主会话、Battle Mode 分支和子代理身份判定"],
   ["context/lib/code-outline.js", "共享语言符号提取、紧凑签名和按字节预算的大纲"],
   ["context/lib/execution-receipts.js", "从当前对话的 ctx_execute 工具回执识别执行记录，用于归属节省统计"],
   ["context/lib/store.js", "`ContextModeStore` 门面类：统一导出与原型聚合（下拆 `context/lib/store/` 5 个职责子模块）"],
@@ -256,6 +257,7 @@ const ENGINE_ENTRIES = [
   ["scripts/quota-audit.mjs", "轻量 CLI 扣额归因与 `#1890` 4× 自定义 Agent 哨兵 `npm run quota:audit`（devtools）：全机多会话按模型池（`gemini`/`claude-gpt`）1× 等效账单与 `CHECKPOINT` 模型继承、思考 Token 成本归因与 `modelBreakdown` 分模型均价拆解、自定义 Agent 及其后代谱系越界检测、复用 `#1886` 后台安检归因、双池打点及分池持久化个人 1× 基线定标"],
   ["scripts/memory-consolidate.mjs", "跨会话记忆库只读体检、零 LLM 确定性清理与 CAS 安全写回 CLI `npm run memory:audit`（devtools）：派发 `status`/`audit`/`prune`（`auto`）/`apply`，复用 `auditMemoryBank`、`consolidateMemoryBankDeterministic` 与 `applyConsolidatedMemory`"],
   ["scripts/retro-audit.mjs", "跨会话摩擦复盘引擎 `npm run retro:audit`（devtools）：Stage A 本地 0-Token 只读扫描近期三端 Transcript、严格 `USER_INPUT` 纠偏隔离、强制脱敏、`<= 6 KB` 摘要与零外链离线 HTML 报告"],
+  ["scripts/hook-bootstrap.mjs", "安装和自更新共用的生命周期钩子启动命令生成器"],
   ["scripts/install.mjs", "跨平台安装/卸载/模式切换/`doctor` 健康自检：消费 `scripts/package-manifest.json` 导出 `RUNTIME_FILES`（默认）与 `DEVTOOLS_FILES`（`--with-devtools`），校验 5 大 Hook 与 Watchdog 并输出生效配置"],
   ["scripts/targets/index.mjs", "多宿主安装/卸载/`doctor` 路由器与并发安全安装互斥锁（token + 新建宽限窗口 + `.reclaim` 失效锁回收）"],
   ["scripts/targets/shared.mjs", "多宿主共享运行时同步、托管文件哈希、退役清理与安装收据管理"],
@@ -267,7 +269,7 @@ const ENGINE_ENTRIES = [
   ["scripts/prefix-budget.mjs", "Turn-0 前缀预算、双 MCP 指纹、MCP `instructions` 与 `agents/*.md` 发现元数据开销统计及 `--calibrate` 跨语种校准审计（devtools）"],
   ["scripts/gen-review-brief.mjs", "`AI_REVIEW_BRIEF.md` 全仓源文件覆盖校验、代码行数与测试基线自动生成及 `--check` 漂移守卫（devtools）"],
   ["sidecars/dashboard/host-liveness.mjs", "Sidecar 宿主失联双信号自退守卫（#1663，PPID + 回环独占 bind 探测，与 `agy-cmd` 逐字节一致）"],
-  ["sidecars/dashboard/popout-window.mjs", "跨平台自动跟随独立小窗拉起器与 Windows Win32 置顶/聚焦助手（Edge/Chrome `--app=` 无框窄窗 + 仅限 `127.0.0.1` 回环校验 + `node --test` 防误拉起）"],
+  ["sidecars/dashboard/popout-window.mjs", "跨平台自动跟随独立小窗拉起器与 Windows Win32 置顶/聚焦助手（Edge/Chrome `--app=` 无框窄窗 + Firefox 独立配置档 `user.js`/`userChrome.css` 无栏小窗与 `popoutBrowser` 选择 + 仅限 `127.0.0.1` 回环校验 + `node --test` 防误拉起）"],
   ["sidecars/dashboard/http-helpers.mjs", "Sidecar 共享 HTTP 响应头大小写无关读取工具（`getHeader`，供 `version-check` 与 `update-archive` 共用）"],
   ["sidecars/dashboard/http-security.mjs", "Sidecar HTTP 回环安全守卫：严格 `Host`/`Origin`/`Referer`/`Sec-Fetch-Site`、CSRF Token 常量时间比对、64 KB 有界 JSON 读取与参数校验"],
   ["sidecars/dashboard/update-coordinator.mjs", "Sidecar 版本检查、一键升级与静默自动更新编排器（单飞防并发、失败熔断与状态重置）"],

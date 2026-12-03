@@ -1131,7 +1131,7 @@ test("Opt 6: read_slices({ slices }) bounded 4MB/256KB cache + apply_edits inval
     const installDir = path.join(tmpDir, "installed-plugin");
     const inst = spawnSync(
       process.execPath,
-      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir, "--mode", "balanced-16k"],
+      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir],
       { encoding: "utf8", windowsHide: true, env: { ...process.env, AGY_DART_DISABLE_COMPILE_CACHE: "1" } }
     );
     assert.equal(inst.status, 0, `${inst.stdout}\n${inst.stderr}`);

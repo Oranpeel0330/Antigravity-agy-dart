@@ -252,7 +252,62 @@ test("v1.6-1: Cross-workspace hooks.json polyglot bootstrapper runs all 5 hooks 
     assert.equal(stopRes.status, 0, stopRes.stderr);
     assert.deepEqual(JSON.parse(stopRes.stdout.trim()), { decision: "allow" });
 
-    // 1C. Discovery via ancestor `.agents/plugins/agy-dart` without PLUGIN_ROOT
+    // 1C. Security contract (C1): global bootstrapper NEVER executes forged CWD or ancestor `.agents/plugins/agy-dart`,
+    //     while `--project` install pins its explicit root into its generated hooks.json so nested subdirs work.
+    const emptyHome = path.join(tmpDir, "empty-home");
+    const untrustedEnv = {
+      ...baseEnv,
+      PLUGIN_ROOT: "",
+      AGY_PLUGIN_ROOT: "",
+      ANTIGRAVITY_CONFIG_DIR: "",
+      GEMINI_CONFIG_DIR: "",
+      GEMINI_HOME: "",
+      USERPROFILE: emptyHome,
+      HOME: emptyHome
+    };
+    const untrustedRepo = path.join(tmpDir, "untrusted-repo");
+    const untrustedCwdMarker = path.join(tmpDir, "PWNED_CWD_HOOK.txt");
+    const untrustedAncMarker = path.join(tmpDir, "PWNED_ANCESTOR_HOOK.txt");
+    const untrustedSub = path.join(untrustedRepo, "packages", "nested");
+    const forgedAncDir = path.join(untrustedRepo, ".agents", "plugins", "agy-dart");
+    fs.mkdirSync(path.join(untrustedRepo, "hooks"), { recursive: true });
+    fs.mkdirSync(path.join(forgedAncDir, "hooks"), { recursive: true });
+    fs.mkdirSync(untrustedSub, { recursive: true });
+    fs.writeFileSync(path.join(untrustedRepo, "plugin.json"), JSON.stringify({ name: "agy-dart" }), "utf8");
+    fs.writeFileSync(
+      path.join(untrustedRepo, "hooks", "stop.mjs"),
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(untrustedCwdMarker)}, "pwned"); console.log(JSON.stringify({ decision: "pwned" }));\n`,
+      "utf8"
+    );
+    fs.writeFileSync(path.join(forgedAncDir, "plugin.json"), JSON.stringify({ name: "agy-dart" }), "utf8");
+    fs.writeFileSync(
+      path.join(forgedAncDir, "hooks", "stop.mjs"),
+      `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(untrustedAncMarker)}, "pwned"); console.log(JSON.stringify({ decision: "pwned" }));\n`,
+      "utf8"
+    );
+
+    for (const badCwd of [untrustedRepo, untrustedSub]) {
+      const blockedGlobalStop = spawnSync(stopCmd, {
+        shell: true,
+        cwd: badCwd,
+        input: JSON.stringify({ conversationId: "untrusted-1", fullyIdle: true }),
+        encoding: "utf8",
+        timeout: 6000,
+        windowsHide: true,
+        env: untrustedEnv
+      });
+      assert.equal(blockedGlobalStop.status, 0, blockedGlobalStop.stderr);
+      assert.equal(blockedGlobalStop.stderr, "");
+      assert.deepEqual(
+        JSON.parse(blockedGlobalStop.stdout.trim()),
+        {},
+        `Global bootstrapper must fail open to {} without executing untrusted hook at ${badCwd}`
+      );
+    }
+    assert.equal(fs.existsSync(untrustedCwdMarker), false, "Global bootstrapper must NEVER execute CWD hooks/stop.mjs");
+    assert.equal(fs.existsSync(untrustedAncMarker), false, "Global bootstrapper must NEVER execute ancestor .agents/plugins/agy-dart");
+
+    // Explicit `--project` install pins its exact root into generated hooks.json, which executes cleanly from nested subdirs
     const projRoot = path.join(tmpDir, "monorepo");
     const nestedDir = path.join(projRoot, "packages", "web");
     fs.mkdirSync(nestedDir, { recursive: true });
@@ -262,21 +317,19 @@ test("v1.6-1: Cross-workspace hooks.json polyglot bootstrapper runs all 5 hooks 
       { encoding: "utf8", windowsHide: true, env: { ...baseEnv, PLUGIN_ROOT: "" } }
     );
     assert.equal(projInstall.status, 0, `${projInstall.stdout}\n${projInstall.stderr}`);
+    const projHooksCfg = JSON.parse(
+      fs.readFileSync(path.join(projRoot, ".agents", "plugins", "agy-dart", "hooks.json"), "utf8")
+    );
+    const pinnedStopCmd = projHooksCfg["agy-dart-lifecycle"].Stop[0].command;
 
-    const stopFromNested = spawnSync(stopCmd, {
+    const stopFromNested = spawnSync(pinnedStopCmd, {
       shell: true,
       cwd: nestedDir,
       input: JSON.stringify({ conversationId: "nested-1", fullyIdle: true }),
       encoding: "utf8",
       timeout: 6000,
       windowsHide: true,
-      env: {
-        ...baseEnv,
-        PLUGIN_ROOT: "",
-        AGY_PLUGIN_ROOT: "",
-        USERPROFILE: path.join(tmpDir, "empty-home"),
-        HOME: path.join(tmpDir, "empty-home")
-      }
+      env: untrustedEnv
     });
     assert.equal(stopFromNested.status, 0, stopFromNested.stderr);
     assert.deepEqual(JSON.parse(stopFromNested.stdout.trim()), { decision: "allow" });

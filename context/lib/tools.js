@@ -303,6 +303,236 @@ function binarySearchWireUtf8(rawText, suffix, fitsFn) {
   return sBest;
 }
 
+function shortenTailPathForWire(p, maxBytes = 120) {
+  const s = String(p || "");
+  if (Buffer.byteLength(s, "utf8") <= maxBytes) return s;
+  const buf = Buffer.from(s, "utf8");
+  const keepBytes = Math.max(8, maxBytes - 3);
+  let start = Math.max(0, buf.length - keepBytes);
+  while (start < buf.length && (buf[start] & 0xc0) === 0x80) start += 1;
+  const tail = buf.subarray(start).toString("utf8").replace(/^\uFFFD+/, "");
+  return `...${tail}`;
+}
+
+function cloneCheckpointForBudget(cp) {
+  if (!cp || typeof cp !== "object") return null;
+  const cloneSlot = (slot) => {
+    if (!slot || typeof slot !== "object") return null;
+    const copy = { ...slot };
+    if (Array.isArray(slot.unresolvedFailures)) {
+      copy.unresolvedFailures = slot.unresolvedFailures.map((f) =>
+        f && typeof f === "object"
+          ? {
+              ...f,
+              ...(Array.isArray(f.batchKeys) ? { batchKeys: [...f.batchKeys] } : {}),
+              ...(Array.isArray(f.batchCommands) ? { batchCommands: [...f.batchCommands] } : {})
+            }
+          : f
+      );
+      if (copy.unresolvedFailures.length > 0) {
+        copy.unresolvedCount = Math.max(copy.unresolvedFailures.length, Number(copy.unresolvedCount) || 0);
+      }
+    }
+    if (Array.isArray(slot.batchKeys)) copy.batchKeys = [...slot.batchKeys];
+    if (Array.isArray(slot.batchCommands)) copy.batchCommands = [...slot.batchCommands];
+    if (Array.isArray(slot.batchNames)) copy.batchNames = [...slot.batchNames];
+    if (slot.previousFailure && typeof slot.previousFailure === "object") {
+      copy.previousFailure = { ...slot.previousFailure };
+    }
+    return copy;
+  };
+  return {
+    ...cp,
+    modifiedFiles: Array.isArray(cp.modifiedFiles) ? [...cp.modifiedFiles] : [],
+    lastTest: cloneSlot(cp.lastTest),
+    lastBuild: cloneSlot(cp.lastBuild)
+  };
+}
+
+function buildCompactCheckSlot(slot, { minimal = false } = {}) {
+  if (!slot || typeof slot !== "object") return null;
+  const count = Array.isArray(slot.unresolvedFailures)
+    ? Math.max(slot.unresolvedFailures.length, Number(slot.unresolvedCount) || 0)
+    : Number.isFinite(Number(slot.unresolvedCount))
+      ? Number(slot.unresolvedCount)
+      : 0;
+  return {
+    ...(slot.ok !== undefined ? { ok: Boolean(slot.ok) } : {}),
+    ...(slot.outcome ? { outcome: slot.outcome } : {}),
+    ...(slot.exitCode !== undefined ? { exitCode: slot.exitCode } : {}),
+    ...(slot.timedOut ? { timedOut: true } : {}),
+    ...(!minimal && typeof slot.command === "string" && slot.command
+      ? { command: truncateUtf8ForWire(slot.command, 64) }
+      : {}),
+    ...(count > 0 ? { unresolvedCount: count } : {}),
+    ...(!minimal && slot.at ? { at: slot.at } : {})
+  };
+}
+
+function buildCompactCheckpointSummary(cp, { maxFiles = 5, maxPathBytes = 80, minimalSlots = false } = {}) {
+  if (!cp || typeof cp !== "object") return undefined;
+  const rawFiles = Array.isArray(cp.modifiedFiles) ? cp.modifiedFiles : [];
+  const files = maxFiles > 0 ? rawFiles.slice(0, maxFiles).map((p) => shortenTailPathForWire(p, maxPathBytes)) : [];
+  const fileCount = Number.isFinite(Number(cp.modifiedFileCount)) ? Number(cp.modifiedFileCount) : rawFiles.length;
+  return {
+    modifiedFiles: files,
+    modifiedFileCount: fileCount,
+    ...(files.length < rawFiles.length ? { modifiedFilesTruncated: true } : {}),
+    lastTest: cp.lastTest ? buildCompactCheckSlot(cp.lastTest, { minimal: minimalSlots }) : null,
+    lastBuild: cp.lastBuild ? buildCompactCheckSlot(cp.lastBuild, { minimal: minimalSlots }) : null,
+    ...(cp.updatedAt ? { updatedAt: cp.updatedAt } : {})
+  };
+}
+
+/**
+ * Priority-ordered progressive compaction for sessionCheckpoint:
+ * preserves modifiedFiles/modifiedFileCount + lastTest/lastBuild status & unresolvedCount first,
+ * allocating remaining wire bytes to error details before ever trimming modifiedFiles.
+ */
+function compactSessionCheckpointForBudget(cp, isOverBudget) {
+  if (!cp || typeof cp !== "object") return;
+  const slotKeys = ["lastTest", "lastBuild"];
+  const slots = () => slotKeys.map((k) => cp[k]).filter((s) => s && typeof s === "object");
+
+  for (const slot of slots()) {
+    if (Array.isArray(slot.unresolvedFailures) && slot.unresolvedFailures.length > 0) {
+      slot.unresolvedCount = Math.max(slot.unresolvedFailures.length, Number(slot.unresolvedCount) || 0);
+    }
+  }
+  if (!isOverBudget()) return;
+
+  // Stage 2a: Strip heavy auxiliary batch/previousFailure metadata on slots and unresolvedFailures items
+  for (const slot of slots()) {
+    delete slot.batchCommands;
+    delete slot.batchKeys;
+    delete slot.batchNames;
+    delete slot.previousFailure;
+  }
+  if (!isOverBudget()) return;
+
+  for (const slot of slots()) {
+    if (!Array.isArray(slot.unresolvedFailures)) continue;
+    for (const item of slot.unresolvedFailures) {
+      if (!item || typeof item !== "object") continue;
+      delete item.batchCommands;
+      delete item.batchKeys;
+      delete item.batchNames;
+      delete item.checkKey;
+      delete item.ruleId;
+    }
+  }
+  if (!isOverBudget()) return;
+
+  // Stage 2b: Progressively shrink/drop unresolvedFailures[].failureExcerpt -> summary -> command
+  const shrinkUnresolvedField = (field, byteSteps, deleteAfter = true) => {
+    for (const cap of byteSteps) {
+      if (!isOverBudget()) return true;
+      let changed = false;
+      for (const slot of slots()) {
+        if (!Array.isArray(slot.unresolvedFailures)) continue;
+        for (const item of slot.unresolvedFailures) {
+          if (!item || typeof item !== "object" || typeof item[field] !== "string") continue;
+          const nextVal = truncateUtf8ForWire(item[field], cap);
+          if (nextVal !== item[field]) {
+            item[field] = nextVal;
+            changed = true;
+          }
+        }
+      }
+      if (changed && !isOverBudget()) return true;
+    }
+    if (deleteAfter && isOverBudget()) {
+      for (const slot of slots()) {
+        if (!Array.isArray(slot.unresolvedFailures)) continue;
+        for (const item of slot.unresolvedFailures) {
+          if (item && typeof item === "object" && field in item) {
+            delete item[field];
+          }
+        }
+      }
+      if (!isOverBudget()) return true;
+    }
+    return !isOverBudget();
+  };
+
+  if (shrinkUnresolvedField("failureExcerpt", [180, 80], true)) return;
+  if (shrinkUnresolvedField("summary", [120, 60], true)) return;
+  if (shrinkUnresolvedField("command", [96, 48], true)) return;
+  if (shrinkUnresolvedField("name", [80, 48], false)) return;
+
+  // Stage 2c: Pop oldest unresolvedFailures items fairly across lastTest & lastBuild (keeping unresolvedCount!)
+  while (isOverBudget()) {
+    let pick = null;
+    for (const slot of slots()) {
+      if (Array.isArray(slot.unresolvedFailures) && slot.unresolvedFailures.length > 0) {
+        if (!pick || slot.unresolvedFailures.length > pick.unresolvedFailures.length) {
+          pick = slot;
+        }
+      }
+    }
+    if (!pick) break;
+    pick.unresolvedFailures.pop();
+  }
+  if (!isOverBudget()) return;
+
+  for (const slot of slots()) {
+    if (Array.isArray(slot.unresolvedFailures) && slot.unresolvedFailures.length === 0) {
+      delete slot.unresolvedFailures;
+    }
+  }
+  if (!isOverBudget()) return;
+
+  // Stage 3: Shrink/drop top-level lastTest/lastBuild failureExcerpt -> summary -> command
+  const shrinkTopSlotField = (field, byteSteps, deleteAfter = true) => {
+    for (const cap of byteSteps) {
+      if (!isOverBudget()) return true;
+      let changed = false;
+      for (const slot of slots()) {
+        if (typeof slot[field] !== "string") continue;
+        const nextVal = truncateUtf8ForWire(slot[field], cap);
+        if (nextVal !== slot[field]) {
+          slot[field] = nextVal;
+          changed = true;
+        }
+      }
+      if (changed && !isOverBudget()) return true;
+    }
+    if (deleteAfter && isOverBudget()) {
+      for (const slot of slots()) {
+        if (field in slot) delete slot[field];
+      }
+      if (!isOverBudget()) return true;
+    }
+    return !isOverBudget();
+  };
+
+  if (shrinkTopSlotField("failureExcerpt", [240, 100], true)) return;
+  if (shrinkTopSlotField("summary", [180, 64], true)) return;
+  if (shrinkTopSlotField("command", [120, 64, 32], true)) return;
+
+  for (const slot of slots()) {
+    delete slot.checkKey;
+    delete slot.ruleId;
+    delete slot.sourceId;
+    delete slot.missingDetails;
+    delete slot.missingFailureCount;
+    delete slot.batchTotalCount;
+  }
+  if (!isOverBudget()) return;
+
+  // Stage 4: Shorten modifiedFiles paths; only as last resort trim oldest modifiedFiles while keeping modifiedFileCount
+  if (Array.isArray(cp.modifiedFiles) && cp.modifiedFiles.length > 0) {
+    for (const pathCap of [120, 64, 40]) {
+      if (!isOverBudget()) return;
+      cp.modifiedFiles = cp.modifiedFiles.map((p) => shortenTailPathForWire(p, pathCap));
+    }
+    while (cp.modifiedFiles.length > 0 && isOverBudget()) {
+      cp.modifiedFiles.pop();
+      cp.modifiedFilesTruncated = true;
+    }
+  }
+}
+
 /**
  * Enforce an absolute UTF-8 byte ceiling (default 8,800 B) on the complete outbound
  * JSON-RPC line (`JSON.stringify({ jsonrpc: "2.0", id, result }) + "\n"`), covering
@@ -360,9 +590,33 @@ export function enforceToolCallWireBudget(id, response, maxWireBytes = MAX_TOOL_
         ? `\n... [wire-capped <=8.8 KB; use ctx_search(sourceId: "${parsed.sourceId}")]`
         : "\n... [wire-capped <=8.8 KB]";
 
+      const origCheckpoint =
+        parsed.sessionCheckpoint && typeof parsed.sessionCheckpoint === "object"
+          ? cloneCheckpointForBudget(parsed.sessionCheckpoint)
+          : null;
+
+      // Preserve recovery checkpoint payloads cleanly before generic string/array fallback
+      if (parsed.sessionCheckpoint && typeof parsed.sessionCheckpoint === "object") {
+        parsed.wireTruncated = true;
+        for (const lowPriArr of ["recentEvents", "recentSources"]) {
+          if (Array.isArray(parsed[lowPriArr])) {
+            while (parsed[lowPriArr].length > 0 && !setJsonText(parsed)) {
+              parsed[lowPriArr].pop();
+            }
+          }
+        }
+        if (measureLine(next) > maxWireBytes) {
+          compactSessionCheckpointForBudget(parsed.sessionCheckpoint, () => !setJsonText(parsed));
+        }
+        if (setJsonText(parsed)) {
+          return next;
+        }
+      }
+
+      const protectedIdentityKeys = new Set(["sessionId", "sourceId", "executionReceipt"]);
       const preferredFields = ["output", "content", "summary", "brief", "snippet", "text", "error"];
       const stringKeys = Object.keys(parsed)
-        .filter((k) => typeof parsed[k] === "string" && parsed[k].length > 0)
+        .filter((k) => !protectedIdentityKeys.has(k) && typeof parsed[k] === "string" && parsed[k].length > 0)
         .sort((a, b) => {
           const ai = preferredFields.indexOf(a);
           const bi = preferredFields.indexOf(b);
@@ -401,12 +655,33 @@ export function enforceToolCallWireBudget(id, response, maxWireBytes = MAX_TOOL_
       }
 
       if (measureLine(next) > maxWireBytes) {
+        const cpSource = origCheckpoint || (parsed.sessionCheckpoint && typeof parsed.sessionCheckpoint === "object" ? parsed.sessionCheckpoint : null);
+        const hasCheckpoint = Boolean(cpSource);
         const minimal = {
+          ...(parsed.sessionId ? { sessionId: truncateUtf8ForWire(String(parsed.sessionId), 128) } : {}),
           ...(parsed.sourceId ? { sourceId: parsed.sourceId } : {}),
           ...(parsed.ok !== undefined ? { ok: parsed.ok } : {}),
           ...(parsed.exitCode !== undefined ? { exitCode: parsed.exitCode } : {}),
+          ...(parsed.stats && typeof parsed.stats === "object" ? { stats: parsed.stats } : {}),
+          ...(hasCheckpoint ? { sessionCheckpoint: buildCompactCheckpointSummary(cpSource) } : {}),
           wireTruncated: true
         };
+        if (!setJsonText(minimal) && hasCheckpoint) {
+          delete minimal.stats;
+          if (!setJsonText(minimal)) {
+            minimal.sessionCheckpoint = buildCompactCheckpointSummary(cpSource, {
+              maxFiles: 3,
+              maxPathBytes: 48,
+              minimalSlots: true
+            });
+          }
+          if (!setJsonText(minimal)) {
+            minimal.sessionCheckpoint = buildCompactCheckpointSummary(cpSource, {
+              maxFiles: 0,
+              minimalSlots: true
+            });
+          }
+        }
         if (!setJsonText(minimal)) {
           firstTextItem.text = binarySearchWireUtf8(JSON.stringify(minimal), "", (cand) => {
             firstTextItem.text = cand;
@@ -719,9 +994,19 @@ export function createTools({
         (result.stdout ? result.stdout : "") +
         (result.stderr ? "\n" + result.stderr : "") +
         timeoutHint;
+      const rawCombinedBytes = Buffer.byteLength(rawCombined, "utf8");
       const redacted = redactSecrets(rawCombined);
       const fullOutput = redacted.text;
       const fullBytes = Buffer.byteLength(fullOutput, "utf8");
+      const resultRawBytes = Number(result.rawBytes) || 0;
+      const resultCapturedBytes = Number.isFinite(Number(result.capturedBytes))
+        ? Number(result.capturedBytes)
+        : rawCombinedBytes;
+      const captureTruncated = Boolean(
+        result.truncated || resultRawBytes > Math.max(rawCombinedBytes, resultCapturedBytes)
+      );
+      const emittedRawBytes = captureTruncated ? Math.max(fullBytes, resultRawBytes) : fullBytes;
+      const retainedBytes = fullBytes;
       const executionReceipt = isAnonymousSession(sessionId) ? randomBytes(16).toString("hex") : null;
 
       let sourceId = null;
@@ -756,7 +1041,9 @@ export function createTools({
           const initialBudget = Math.min(previewCapBytes, 6800);
           let crushed = crusher.smartCrushJson(fullOutput, {
             maxBytes: initialBudget,
-            sourceId
+            sourceId,
+            captureTruncated,
+            emittedRawBytes
           });
           if (crushed.crushed) {
             // Check JSON-in-JSON escaping overhead so capSerializedJsonField doesn't chop valid crushed JSON
@@ -771,7 +1058,9 @@ export function createTools({
               sourceId,
               deduplicated,
               crushedJson: true,
-              rawBytes: fullBytes,
+              rawBytes: emittedRawBytes,
+              capturedBytes: retainedBytes,
+              captureTruncated,
               returnedBytes: crushed.crushedBytes,
               ...(redacted.redactedCount > 0 ? { redactedSecrets: redacted.redactedCount } : {}),
               output: crushed.text
@@ -784,7 +1073,9 @@ export function createTools({
               );
               const reCrushed = crusher.smartCrushJson(fullOutput, {
                 maxBytes: targetBudget,
-                sourceId
+                sourceId,
+                captureTruncated,
+                emittedRawBytes
               });
               if (reCrushed.crushed) crushed = reCrushed;
             }
@@ -798,9 +1089,13 @@ export function createTools({
         }
       }
 
-      const truncSuffix = sourceId
-        ? `\n\n... [truncated to protect context window; full output indexed into ${sourceId}. Use ctx_search(queries: [...], sourceId: "${sourceId}") to query it]`
-        : "\n\n... [truncated to protect context window]";
+      const truncSuffix = captureTruncated
+        ? sourceId
+          ? `\n\n... [output exceeded capture limit; only first ${retainedBytes} of ${emittedRawBytes} bytes captured and indexed into ${sourceId} (tail truncated). Use ctx_search(queries: [...], sourceId: "${sourceId}") to query the captured prefix]`
+          : `\n\n... [output exceeded capture limit; only first ${retainedBytes} of ${emittedRawBytes} bytes captured (tail truncated)]`
+        : sourceId
+          ? `\n\n... [truncated to protect context window; full output indexed into ${sourceId}. Use ctx_search(queries: [...], sourceId: "${sourceId}") to query it]`
+          : "\n\n... [truncated to protect context window]";
 
       const responseObj = {
         ...(executionReceipt ? { executionReceipt } : {}),
@@ -813,20 +1108,23 @@ export function createTools({
         sourceId,
         deduplicated,
         ...(crushedJson ? { crushedJson: true } : {}),
-        rawBytes: fullBytes,
+        rawBytes: emittedRawBytes,
+        capturedBytes: retainedBytes,
+        captureTruncated,
         returnedBytes: Buffer.byteLength(returnedText, "utf8"),
         ...(redacted.redactedCount > 0 ? { redactedSecrets: redacted.redactedCount } : {}),
         output: ""
       };
 
+      const needsSuffix = truncated || (captureTruncated && !crushedJson);
       const cappedExec = capSerializedJsonField(
         responseObj,
         "output",
         returnedText,
-        truncated ? truncSuffix : "",
+        needsSuffix ? truncSuffix : "",
         MAX_MCP_JSON_BYTES
       );
-      if (cappedExec.truncatedForJson && !truncated) {
+      if (cappedExec.truncatedForJson && !needsSuffix) {
         const reCapped = capSerializedJsonField(
           responseObj,
           "output",
@@ -855,9 +1153,9 @@ export function createTools({
         path: expandedFile || null,
         ok: result.ok ? 1 : 0,
         exitCode: result.exitCode,
-        bytes: fullBytes,
+        bytes: emittedRawBytes,
         body: returnedText,
-        sandboxBytes: fullBytes,
+        sandboxBytes: emittedRawBytes,
         returnedBytes
       });
 
@@ -1216,14 +1514,7 @@ export function createTools({
       const state = store.getResumeState(sessionId, 5);
       const stats = store.getStats(sessionId);
       const rawCp = state.sessionCheckpoint || store.getSessionCheckpoint(sessionId);
-      const checkpoint = rawCp
-        ? {
-            ...rawCp,
-            modifiedFiles: Array.isArray(rawCp.modifiedFiles) ? [...rawCp.modifiedFiles] : [],
-            lastTest: rawCp.lastTest ? { ...rawCp.lastTest } : null,
-            lastBuild: rawCp.lastBuild ? { ...rawCp.lastBuild } : null
-          }
-        : null;
+      const checkpoint = cloneCheckpointForBudget(rawCp);
 
       const isCheckpointEmpty =
         !checkpoint ||
@@ -1252,63 +1543,35 @@ export function createTools({
           "No host conversation ID was provided. Pass sessionId: '<your Conversation ID>' to recover this conversation's PostToolUse checkpoint and stats.";
       }
 
-      // Strictly guarantee <= 8.8 KB UTF-8 inline cap even with adversarial CJK paths/commands
+      // Strictly guarantee <= 8.8 KB actual JSON-RPC wire envelope AND <= 8500 B pretty JSON cap
       const MAX_RESUME_JSON_BYTES = 8500;
-      const jsonBytes = () => Buffer.byteLength(JSON.stringify(resumePayload, null, 2), "utf8");
-      const shortenTailPath = (p, maxBytes = 120) => {
-        const s = String(p || "");
-        if (Buffer.byteLength(s, "utf8") <= maxBytes) return s;
-        const buf = Buffer.from(s, "utf8");
-        const tail = buf.subarray(Math.max(0, buf.length - (maxBytes - 3))).toString("utf8").replace(/^\uFFFD+/, "");
-        return `...${tail}`;
-      };
+      const measureResumeWireBytes = (obj) =>
+        Buffer.byteLength(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: "0".repeat(80),
+            result: { content: [{ type: "text", text: JSON.stringify(obj) }], isError: false }
+          }) + "\n",
+          "utf8"
+        );
+      const overBudget = () =>
+        measureResumeWireBytes(resumePayload) > MAX_TOOL_CALL_WIRE_BYTES ||
+        Buffer.byteLength(JSON.stringify(resumePayload, null, 2), "utf8") > MAX_RESUME_JSON_BYTES;
 
-      while (jsonBytes() > MAX_RESUME_JSON_BYTES && resumePayload.recentEvents.length > 0) {
+      // Stage 1: Trim/drop low-priority recentEvents, then recentSources
+      while (overBudget() && resumePayload.recentEvents.length > 0) {
         resumePayload.recentEvents.pop();
       }
-      while (jsonBytes() > MAX_RESUME_JSON_BYTES && resumePayload.recentSources.length > 0) {
+      while (overBudget() && resumePayload.recentSources.length > 0) {
         resumePayload.recentSources.pop();
       }
-      if (jsonBytes() > MAX_RESUME_JSON_BYTES && Array.isArray(resumePayload.sessionCheckpoint?.modifiedFiles)) {
-        resumePayload.sessionCheckpoint.modifiedFiles = resumePayload.sessionCheckpoint.modifiedFiles.map((p) =>
-          shortenTailPath(p, 120)
-        );
+
+      // Stages 2-4: Priority-ordered checkpoint compaction (preserves modifiedFiles + status/unresolvedCount)
+      if (overBudget() && resumePayload.sessionCheckpoint) {
+        compactSessionCheckpointForBudget(resumePayload.sessionCheckpoint, overBudget);
       }
-      while (
-        jsonBytes() > MAX_RESUME_JSON_BYTES &&
-        Array.isArray(resumePayload.sessionCheckpoint?.modifiedFiles) &&
-        resumePayload.sessionCheckpoint.modifiedFiles.length > 0
-      ) {
-        resumePayload.sessionCheckpoint.modifiedFiles.pop();
-      }
-      if (jsonBytes() > MAX_RESUME_JSON_BYTES && resumePayload.sessionCheckpoint) {
-        for (const k of ["lastTest", "lastBuild"]) {
-          const item = resumePayload.sessionCheckpoint[k];
-          if (!item) continue;
-          if (typeof item.failureExcerpt === "string") {
-            item.failureExcerpt = truncateUtf8(item.failureExcerpt, 240);
-          }
-          if (typeof item.summary === "string") item.summary = truncateUtf8(item.summary, 180);
-          if (typeof item.command === "string") item.command = truncateUtf8(item.command, 120);
-        }
-      }
-      if (jsonBytes() > MAX_RESUME_JSON_BYTES && resumePayload.sessionCheckpoint) {
-        for (const k of ["lastTest", "lastBuild"]) {
-          const item = resumePayload.sessionCheckpoint[k];
-          if (!item) continue;
-          if (typeof item.failureExcerpt === "string") {
-            item.failureExcerpt = truncateUtf8(item.failureExcerpt, 100);
-          }
-          if (typeof item.summary === "string") item.summary = truncateUtf8(item.summary, 64);
-          if (typeof item.command === "string") item.command = truncateUtf8(item.command, 64);
-        }
-      }
-      if (jsonBytes() > MAX_RESUME_JSON_BYTES && resumePayload.sessionCheckpoint) {
-        for (const k of ["lastTest", "lastBuild"]) {
-          const item = resumePayload.sessionCheckpoint[k];
-          if (!item) continue;
-          if ("failureExcerpt" in item) delete item.failureExcerpt;
-        }
+      if (overBudget() && "hint" in resumePayload) {
+        delete resumePayload.hint;
       }
 
       return resumePayload;

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { hasLegacyBattleRoot, isBattleModePayload } from "../context/lib/conversation-identity.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -122,24 +123,27 @@ const MAX_SLICE_MEASURE_BYTES = 2 * 1024 * 1024;
 const CTX_SERVER = "agy-dart_context";
 const FAST_SERVER = "agy-dart_fast";
 
-let sharedStore = null;
-function getSharedStore() {
-  if (!sharedStore) {
-    if (!ContextModeStoreClass) {
-      throw new Error("ContextModeStore not initialized");
+function createCallStoreContext() {
+  return {
+    store: null,
+    getStore() {
+      if (!this.store) {
+        if (!ContextModeStoreClass) {
+          throw new Error("ContextModeStore not initialized");
+        }
+        this.store = new ContextModeStoreClass({ hookMode: true });
+      }
+      return this.store;
+    },
+    close() {
+      if (this.store) {
+        try {
+          this.store.close();
+        } catch {}
+        this.store = null;
+      }
     }
-    sharedStore = new ContextModeStoreClass({ hookMode: true });
-  }
-  return sharedStore;
-}
-
-function closeSharedStore() {
-  if (sharedStore) {
-    try {
-      sharedStore.close();
-    } catch {}
-    sharedStore = null;
-  }
+  };
 }
 
 /**
@@ -197,17 +201,17 @@ export function bumpSessionTurnSeq(sessionId, { requireExistingDb = false } = {}
   }
 }
 
-function isProtectionPaused(sessionId = null) {
+function isProtectionPaused(sessionId = null, storeCtx = null) {
   try {
-    return getSharedStore().isPaused(sessionId);
+    return storeCtx.getStore().isPaused(sessionId);
   } catch {
     return false;
   }
 }
 
-function getMaxReadBytes(sessionId = null) {
+function getMaxReadBytes(sessionId = null, storeCtx = null) {
   try {
-    return getSharedStore().getCutoff(sessionId);
+    return storeCtx.getStore().getCutoff(sessionId);
   } catch {
     const cfgMax = getEffectiveConfig().maxReadBytes;
     if (cfgMax !== null && cfgMax !== undefined) return cfgMax;
@@ -223,10 +227,10 @@ function getShellDumpMaxBytes() {
   return DEFAULT_SHELL_DUMP_MAX_BYTES;
 }
 
-function getExemptExtensions(sessionId = null) {
+function getExemptExtensions(sessionId = null, storeCtx = null) {
   const merged = new Set();
   try {
-    for (const ext of getSharedStore().getExemptExtensions(sessionId)) {
+    for (const ext of storeCtx.getStore().getExemptExtensions(sessionId)) {
       merged.add(ext);
     }
   } catch {
@@ -798,6 +802,7 @@ export function isSubagentReadPayload(payload = {}, env = process.env) {
       return true;
     }
   }
+  const isBattle = isBattleModePayload(payload);
   const rootId =
     payload.rootConversationId ||
     payload.root_conversation_id ||
@@ -814,7 +819,7 @@ export function isSubagentReadPayload(payload = {}, env = process.env) {
     payload.sessionId ||
     payload.session_id ||
     "";
-  if (rootId && convId && rootId !== convId) return true;
+  if (!isBattle && rootId && convId && rootId !== convId) return true;
   const roleCandidates = [
     payload.role,
     payload.agentRole,
@@ -949,10 +954,11 @@ function recordInterception({
   reason,
   kind = "interception",
   key = "blocked",
-  returnedBytes = 0
+  returnedBytes = 0,
+  storeCtx = null
 }) {
   try {
-    const st = getSharedStore();
+    const st = storeCtx.getStore();
     const effectiveSid =
       typeof st.resolveRootSessionId === "function"
         ? st.resolveRootSessionId(sessionId || "default")
@@ -2080,6 +2086,7 @@ export async function evaluatePreToolPayload(rawPayload) {
   const cwd = payload.cwd || process.cwd();
   const sessionId = resolveSharedSessionId(payload);
   const directConvId = resolveDirectConversationId(payload);
+  const isBattleModeCall = isBattleModePayload(payload);
   const isSubagentCall = isSubagentReadPayload(payload);
   const subagentId = resolveSubagentId(payload);
   const agentName = resolveAgentName(payload);
@@ -2124,6 +2131,7 @@ export async function evaluatePreToolPayload(rawPayload) {
     preParsedRead = { rawFilePath, filePath, absPath, ext, isViewFilePageRange };
   }
 
+  const storeCtx = createCallStoreContext();
   try {
 
   // Load ContextModeStore (and filter-rules for run_command) AFTER enableVersionedCompileCache()
@@ -2144,11 +2152,25 @@ export async function evaluatePreToolPayload(rawPayload) {
       independentSubagentResolved = false;
       return false;
     }
+    const explicitParentId = cleanStringArg(
+      payload.parentConversationId ||
+        payload.parent_conversation_id ||
+        payload.common?.parentConversationId ||
+        payload.common?.parent_conversation_id ||
+        payload.metadata?.parentConversationId ||
+        payload.metadata?.parent_conversation_id ||
+        payload.parentSessionId ||
+        payload.parent_session_id ||
+        payload.metadata?.parentSessionId ||
+        payload.metadata?.parent_session_id ||
+        ""
+    );
     const explicitDepth = Number(
       payload.nestingDepth ?? payload.nesting_depth ?? payload.metadata?.nestingDepth ?? payload.metadata?.nesting_depth
     );
     if (
-      (sessionId && sessionId !== "default" && directConvId !== sessionId) ||
+      (explicitParentId && explicitParentId !== directConvId) ||
+      (!isBattleModeCall && sessionId && sessionId !== "default" && directConvId !== sessionId) ||
       (Number.isFinite(explicitDepth) && explicitDepth > 0)
     ) {
       independentSubagentResolved = true;
@@ -2162,13 +2184,13 @@ export async function evaluatePreToolPayload(rawPayload) {
     }
     try {
       const wlCore = await ensureWatchdogLeaseCore();
-      const st = getSharedStore();
+      const st = storeCtx.getStore();
       const existingLease = typeof wlCore.readWatchdogLease === "function" ? wlCore.readWatchdogLease(st, directConvId) : null;
       if (existingLease) {
         if (
-          existingLease.isSubagent === true ||
+          (existingLease.isSubagent === true && !hasLegacyBattleRoot(existingLease, payload, directConvId)) ||
           (existingLease.parentConversationId && existingLease.parentConversationId !== directConvId) ||
-          (existingLease.rootSessionId && existingLease.rootSessionId !== directConvId)
+          (!isBattleModeCall && existingLease.rootSessionId && existingLease.rootSessionId !== directConvId)
         ) {
           discoveredParentConvId = existingLease.parentConversationId || "";
           independentSubagentResolved = true;
@@ -2221,7 +2243,7 @@ export async function evaluatePreToolPayload(rawPayload) {
   const touchWatchdogPreTool = async (decision = "allow") => {
     if (!effectiveCfg.stallWatchdog || !directConvId || directConvId === "default") return;
     try {
-      const st = getSharedStore();
+      const st = storeCtx.getStore();
       if (typeof st.isWatchdogEnabled === "function" && !st.isWatchdogEnabled()) return;
       const wl = await ensureWatchdogLeaseCore();
       if (isSubagentCall && directConvId === sessionId && !subagentId && independentSubagentResolved === null) {
@@ -2231,6 +2253,7 @@ export async function evaluatePreToolPayload(rawPayload) {
         isSubagentCall && directConvId === sessionId && independentSubagentResolved !== true
       );
       const effectiveSubagent = Boolean(!sharesParentLease && (isSubagentCall || independentSubagentResolved === true));
+      const suppressBattleSubagent = Boolean(isBattleModeCall && !effectiveSubagent);
       wl.recordHookLeaseTransition(st, "PreToolUse", payload, {
         directConvId,
         rootSessionId:
@@ -2239,7 +2262,7 @@ export async function evaluatePreToolPayload(rawPayload) {
             : discoveredParentConvId || sessionId,
         ...(discoveredParentConvId ? { parentConversationId: discoveredParentConvId } : {}),
         isSubagent: effectiveSubagent,
-        suppressPayloadSubagent: sharesParentLease,
+        suppressPayloadSubagent: sharesParentLease || suppressBattleSubagent,
         cwd,
         toolName,
         toolArgs: args,
@@ -2249,7 +2272,7 @@ export async function evaluatePreToolPayload(rawPayload) {
     } catch {}
   };
 
-  if (isProtectionPaused(sessionId)) {
+  if (isProtectionPaused(sessionId, storeCtx)) {
     await touchWatchdogPreTool("allow");
     return done({ decision: "allow" });
   }
@@ -2262,7 +2285,7 @@ export async function evaluatePreToolPayload(rawPayload) {
     const rawEndLine = parseLineArg(args.EndLine ?? args.endLine ?? args.end_line);
     let endLine = rawEndLine !== null && rawEndLine > 0 ? rawEndLine : null;
     const byteOffset = Math.max(0, parseLineArg(args.ByteOffset ?? args.byteOffset ?? args.byte_offset) ?? 0);
-    const maxReadBytes = getMaxReadBytes(sessionId);
+    const maxReadBytes = getMaxReadBytes(sessionId, storeCtx);
     const readGuardMode = effectiveCfg.readGuardMode || "soft";
     const normKey = process.platform === "win32" ? absPath.toLowerCase() : absPath;
 
@@ -2319,7 +2342,8 @@ export async function evaluatePreToolPayload(rawPayload) {
                   path: filePath,
                   size: stat.size,
                   reason,
-                  key: "sensitive_file"
+                  key: "sensitive_file",
+                  storeCtx
                 });
                 await touchWatchdogPreTool("deny");
                 return done({ decision: "deny", reason });
@@ -2328,26 +2352,43 @@ export async function evaluatePreToolPayload(rawPayload) {
                 confirmScope.ttlMs === LARGE_READ_CONFIRM_TTL_MS
                   ? SENSITIVE_READ_CONFIRM_TTL_MS
                   : SENSITIVE_READ_CONFIRM_SHORT_TTL_MS;
-              const confirmed = getSharedStore().getTimedMeta(confirmKey, "", sensTtlMs);
-              if (!confirmed) {
-                getSharedStore().setTimedMeta(confirmKey, "1");
-                const reason =
-                  `[agy-dart sensitive-file] '${filePath}' looks like a sensitive file (${sens.reason}). Avoid pulling raw credentials into LLM context (or use ctx_index which redacts common secrets). Call ${toolName} once more if you intentionally need to inspect it.`;
-                recordInterception({
-                  sessionId,
-                  agent: agentName,
-                  cwd,
-                  toolName,
-                  path: filePath,
-                  size: stat.size,
-                  reason,
-                  key: "sensitive_file_warn"
-                });
-                await touchWatchdogPreTool("deny");
-                return done({ decision: "deny", reason });
-              } else if (confirmScope.consumeOnAllow) {
+              let confirmed = false;
+              let sensMetaReadOk = false;
+              try {
+                confirmed = Boolean(storeCtx.getStore().getTimedMeta(confirmKey, "", sensTtlMs));
+                sensMetaReadOk = true;
+              } catch {
+                // Fail-open on DB lock/read-only error for warn confirmation state
+                // without skipping subsequent Section 1a large-file guards.
+              }
+              if (sensMetaReadOk && !confirmed) {
+                let sensTokenSaved = false;
                 try {
-                  getSharedStore().deleteMeta(confirmKey);
+                  storeCtx.getStore().setTimedMeta(confirmKey, "1");
+                  sensTokenSaved = true;
+                } catch {
+                  // Fail-open if 2-strike warn token cannot be persisted; continue to Section 1a.
+                }
+                if (sensTokenSaved) {
+                  const reason =
+                    `[agy-dart sensitive-file] '${filePath}' looks like a sensitive file (${sens.reason}). Avoid pulling raw credentials into LLM context (or use ctx_index which redacts common secrets). Call ${toolName} once more if you intentionally need to inspect it.`;
+                  recordInterception({
+                    sessionId,
+                    agent: agentName,
+                    cwd,
+                    toolName,
+                    path: filePath,
+                    size: stat.size,
+                    reason,
+                    key: "sensitive_file_warn",
+                    storeCtx
+                  });
+                  await touchWatchdogPreTool("deny");
+                  return done({ decision: "deny", reason });
+                }
+              } else if (sensMetaReadOk && confirmed && confirmScope.consumeOnAllow) {
+                try {
+                  storeCtx.getStore().deleteMeta(confirmKey);
                 } catch {}
               }
             }
@@ -2390,7 +2431,7 @@ export async function evaluatePreToolPayload(rawPayload) {
 
         let dedupEnabled = true;
         try {
-          dedupEnabled = getSharedStore().isReadDedupEnabled(sessionId);
+          dedupEnabled = storeCtx.getStore().isReadDedupEnabled(sessionId);
         } catch {}
 
         const canUseReadCache = dedupEnabled && hasExplicitConvId && !subagentSharesParentContext;
@@ -2442,7 +2483,7 @@ export async function evaluatePreToolPayload(rawPayload) {
           typeof rawLastUserInput === "string" && /^\s*\/compact(?:\s|$)/i.test(rawLastUserInput);
         if (canUseReadCache && typeof rawLastUserInput === "string" && rawLastUserInput.trim() && !isSlashCompactInput) {
           try {
-            const st = getSharedStore();
+            const st = storeCtx.getStore();
             const staleCmdKey = `compact_invalidated:cmd:${directConvId}`;
             if (st.getMeta(staleCmdKey, null) !== null) {
               st.deleteMeta(staleCmdKey);
@@ -2457,7 +2498,7 @@ export async function evaluatePreToolPayload(rawPayload) {
           if (lazyCompactionChecked) return lazyCompactionResult;
           lazyCompactionChecked = true;
           try {
-            const store = getSharedStore();
+            const store = storeCtx.getStore();
 
             // 1. Defensive stepIdx rollback check (covers both file_reads and file_snapshots)
             const trackedStep = dupRow ? dupRow.read_step : snapshotRow ? snapshotRow.read_step : null;
@@ -2637,7 +2678,7 @@ export async function evaluatePreToolPayload(rawPayload) {
           effectiveEndLine = readBounds.effectiveEndLine;
           if (!readBounds.skipCache) {
             try {
-              const store = getSharedStore();
+              const store = storeCtx.getStore();
               convTurnSeq = store.getConversationTurnSeq(directConvId);
               convTurnSeqLoaded = true;
               let dup = meetsDedupMinBytes
@@ -2690,7 +2731,8 @@ export async function evaluatePreToolPayload(rawPayload) {
                     size: estBytes,
                     reason: dedupReason,
                     kind: "dedup",
-                    key: "unchanged_reread"
+                    key: "unchanged_reread",
+                    storeCtx
                   });
 
                   await touchWatchdogPreTool("deny");
@@ -2711,7 +2753,8 @@ export async function evaluatePreToolPayload(rawPayload) {
                   returnedBytes: estBytes,
                   reason: `[agy-dart read-dedup] 2-strike bypass allowed (${rangeLabel}, ~${formatBytes(estBytes)})`,
                   kind: "dedup",
-                  key: "dedup_bypass"
+                  key: "dedup_bypass",
+                  storeCtx
                 });
               } else if (!dup && !compactionInvalidatedThisCall && meetsDiffMinBytes) {
                 const snapshot = store.findFileSnapshot({
@@ -2811,7 +2854,8 @@ export async function evaluatePreToolPayload(rawPayload) {
                             returnedBytes: diff.diffBytes,
                             reason: diffReason,
                             kind: "dedup",
-                            key: "modified_diff"
+                            key: "modified_diff",
+                            storeCtx
                           });
 
                           await touchWatchdogPreTool("deny");
@@ -2831,7 +2875,7 @@ export async function evaluatePreToolPayload(rawPayload) {
         // Section 1a: Tiered File Size Guard (exemptExtensions / exemptPaths / readGuardMode=off ONLY skip 1a, NEVER 1b readDedup!)
         const realAbsForGuard = readCtx.getRealPath();
         const realExtForGuard = realAbsForGuard !== absPath ? path.extname(realAbsForGuard).toLowerCase() : ext;
-        const exemptExtensions = getExemptExtensions(sessionId);
+        const exemptExtensions = getExemptExtensions(sessionId, storeCtx);
         const isExemptExt =
           Boolean(ext && exemptExtensions.includes(ext)) &&
           (realAbsForGuard === absPath || Boolean(realExtForGuard && exemptExtensions.includes(realExtForGuard)));
@@ -2887,7 +2931,7 @@ export async function evaluatePreToolPayload(rawPayload) {
               if (priorReadSummary !== null) return priorReadSummary;
               try {
                 if (hasExplicitConvId) {
-                  priorReadSummary = getSharedStore().getPriorReadSummary(directConvId, absPath);
+                  priorReadSummary = storeCtx.getStore().getPriorReadSummary(directConvId, absPath);
                   return priorReadSummary;
                 }
               } catch {}
@@ -2897,7 +2941,7 @@ export async function evaluatePreToolPayload(rawPayload) {
             const checkPriorFullConfirmOnly = () => {
               if (hasPriorFullConfirm) return true;
               try {
-                const st = getSharedStore();
+                const st = storeCtx.getStore();
                 const priorFull = st.getTimedMeta(fullConfirmKey, "", confirmScope.ttlMs);
                 if (priorFull === fileSig) {
                   hasPriorFullConfirm = true;
@@ -2939,7 +2983,7 @@ export async function evaluatePreToolPayload(rawPayload) {
             }
             if (isContinuationAllow && hasPriorFullConfirm && confirmScope.refreshOnAllow) {
               try {
-                getSharedStore().setTimedMeta(fullConfirmKey, fileSig);
+                storeCtx.getStore().setTimedMeta(fullConfirmKey, fileSig);
               } catch {}
             }
 
@@ -2987,19 +3031,24 @@ export async function evaluatePreToolPayload(rawPayload) {
                 const confirmKey = `large_read_confirm:${confirmScope.scopeKey}:${normKey}:${modeSig}`;
 
                 let softBypassAllowed = independentSubagent;
+                let confirmStoreReadOk = true;
                 if (!isHardDeny && !softBypassAllowed) {
                   try {
-                    const st = getSharedStore();
+                    const st = storeCtx.getStore();
                     const prevSig = st.getTimedMeta(confirmKey, "", confirmScope.ttlMs);
                     if (prevSig === fileSig) {
                       softBypassAllowed = true;
-                      if (confirmScope.consumeOnAllow) {
-                        st.deleteMeta(confirmKey);
-                      } else if (confirmScope.refreshOnAllow) {
-                        st.setTimedMeta(confirmKey, fileSig);
-                      }
+                      try {
+                        if (confirmScope.consumeOnAllow) {
+                          st.deleteMeta(confirmKey);
+                        } else if (confirmScope.refreshOnAllow) {
+                          st.setTimedMeta(confirmKey, fileSig);
+                        }
+                      } catch {}
                     }
-                  } catch {}
+                  } catch {
+                    confirmStoreReadOk = false;
+                  }
                 }
 
                 if (!softBypassAllowed) {
@@ -3136,7 +3185,7 @@ export async function evaluatePreToolPayload(rawPayload) {
                   // cannot bypass 2-strike dedup when readGuardHeadOverwrite is enabled.
                   if (headOverwrite && canUseReadCache && meetsDedupMinBytes && readBounds && !readBounds.skipCache) {
                     try {
-                      const store = getSharedStore();
+                      const store = storeCtx.getStore();
                       if (!convTurnSeqLoaded) {
                         convTurnSeq = store.getConversationTurnSeq(directConvId);
                         convTurnSeqLoaded = true;
@@ -3185,7 +3234,8 @@ export async function evaluatePreToolPayload(rawPayload) {
                             size: estBytes,
                             reason: dedupReason,
                             kind: "dedup",
-                            key: "unchanged_reread"
+                            key: "unchanged_reread",
+                            storeCtx
                           });
                           await touchWatchdogPreTool("deny");
                           return done({ decision: "deny", reason: dedupReason });
@@ -3204,7 +3254,8 @@ export async function evaluatePreToolPayload(rawPayload) {
                           returnedBytes: estBytes,
                           reason: `[agy-dart read-dedup] 2-strike bypass allowed (${rangeLabel}, ~${formatBytes(estBytes)})`,
                           kind: "dedup",
-                          key: "dedup_bypass"
+                          key: "dedup_bypass",
+                          storeCtx
                         });
                       }
                     } catch {
@@ -3214,9 +3265,20 @@ export async function evaluatePreToolPayload(rawPayload) {
 
                   if (!headOverwrite) {
                   if (!isHardDeny) {
-                    try {
-                      getSharedStore().setTimedMeta(confirmKey, fileSig);
-                    } catch {}
+                    let confirmTokenPersisted = false;
+                    if (confirmStoreReadOk) {
+                      try {
+                        storeCtx.getStore().setTimedMeta(confirmKey, fileSig);
+                        confirmTokenPersisted = true;
+                      } catch {}
+                    }
+                    if (!confirmTokenPersisted) {
+                      // Hard Invariant #7 Fail-Open: never issue a soft 2-strike deny when the
+                      // confirmation token could not be read/persisted (DB locked/read-only),
+                      // preventing infinite 2-strike denial loops.
+                      await touchWatchdogPreTool("allow");
+                      return done({ decision: "allow" });
+                    }
                   }
 
                   const lineInfo = countFileLinesApprox(absPath, stat.size, readCtx);
@@ -3351,11 +3413,12 @@ export async function evaluatePreToolPayload(rawPayload) {
                     path: filePath,
                     size: stat.size,
                     returnedBytes: Buffer.byteLength(outlineBlock),
-                    reason
+                    reason,
+                    storeCtx
                   });
 
                   try {
-                    getSharedStore().recordGhostInterception({
+                    storeCtx.getStore().recordGhostInterception({
                       sessionId,
                       filePath: absPath,
                       fileSize: stat.size,
@@ -3375,7 +3438,7 @@ export async function evaluatePreToolPayload(rawPayload) {
               ) {
                 // Agent obeyed Strike 1 with a compliant narrow slice: clear any stale :full confirm token
                 try {
-                  getSharedStore().deleteMeta(fullConfirmKey);
+                  storeCtx.getStore().deleteMeta(fullConfirmKey);
                 } catch {}
               }
             }
@@ -3399,43 +3462,38 @@ export async function evaluatePreToolPayload(rawPayload) {
           }
           if (!readBounds.skipCache) {
             try {
-              const store = getSharedStore();
+              const store = storeCtx.getStore();
               if (!convTurnSeqLoaded) {
                 convTurnSeq = store.getConversationTurnSeq(directConvId);
                 convTurnSeqLoaded = true;
               }
-              if (meetsDedupMinBytes) {
-                store.recordFileRead({
-                  sessionId: directConvId,
-                  filePath: absPath,
-                  startLine,
-                  endLine: effectiveEndLine,
-                  mtimeMs: stat.mtimeMs,
-                  fileSize: stat.size,
-                  ctimeMs: stat.ctimeMs,
-                  ino: stat.ino,
-                  byteEst: readBounds.hostTruncated ? Math.max(estBytes, HOST_READ_MAX_BYTES) : estBytes,
-                  stepIdx: currentStepIdx,
-                  turnSeq: convTurnSeq
-                });
-              }
-
-              if (meetsDiffMinBytes && (await loadCurrentRange())) {
-                store.saveFileSnapshot({
-                  sessionId: directConvId,
-                  filePath: absPath,
-                  startLine,
-                  endLine: effectiveEndLine,
-                  sha256: currentSha256,
-                  mtimeMs: stat.mtimeMs,
-                  fileSize: stat.size,
-                  ino: null,
-                  content: currentRangeText,
-                  bypassArmed: 0,
-                  fullReadTs: Date.now(),
-                  fullReadSeq: convTurnSeq,
-                  readStep: currentStepIdx
-                });
+              const read = {
+                sessionId: directConvId,
+                filePath: absPath,
+                startLine,
+                endLine: effectiveEndLine,
+                mtimeMs: stat.mtimeMs,
+                fileSize: stat.size,
+                ctimeMs: stat.ctimeMs,
+                ino: stat.ino,
+                byteEst: readBounds.hostTruncated ? Math.max(estBytes, HOST_READ_MAX_BYTES) : estBytes,
+                stepIdx: currentStepIdx,
+                turnSeq: convTurnSeq
+              };
+              const trackSnapshot = meetsDiffMinBytes && (await loadCurrentRange());
+              if (bridgeToolName === "Read" && (isDirectRun || payload.tool_use_id)) {
+                // Claude can cancel without a failure hook. Only PostToolUse confirms delivery.
+                if (payload.tool_use_id) {
+                  store.stageClaudeRead(payload.tool_use_id, bridgeInput, read, meetsDedupMinBytes, trackSnapshot ? currentSha256 : null);
+                }
+              } else {
+                if (meetsDedupMinBytes) store.recordFileRead(read);
+                if (trackSnapshot) {
+                  store.saveFileSnapshot({
+                    ...read, ino: null, sha256: currentSha256, content: currentRangeText,
+                    fullReadSeq: convTurnSeq, readStep: currentStepIdx
+                  });
+                }
               }
             } catch {
               // Fail-open on DB/diff errors
@@ -3446,7 +3504,7 @@ export async function evaluatePreToolPayload(rawPayload) {
         // 1c. Track allowed paged recalls against any prior Ghost Registry interception (even if dedup is off)
         if (endLine !== null) {
           try {
-            const store = getSharedStore();
+            const store = storeCtx.getStore();
             if (store.hasGhostInterception(sessionId, absPath)) {
               const actualBytes = measureLineRangeBytes(absPath, startLine, endLine, stat.size, estBytes, readCtx);
               store.recordGhostRecall({
@@ -3497,7 +3555,7 @@ export async function evaluatePreToolPayload(rawPayload) {
     let cliFilterEnabled = true;
     let cliSessionId = sessionId;
     try {
-      const st = getSharedStore();
+      const st = storeCtx.getStore();
       cliFilterEnabled = st.isCliFilterEnabled(sessionId);
       if (typeof st.resolveRootSessionId === "function") {
         cliSessionId = st.resolveRootSessionId(sessionId);
@@ -3547,7 +3605,8 @@ export async function evaluatePreToolPayload(rawPayload) {
         toolName,
         path: inspection.targetPath || cleanStringArg(rawCommandLine),
         size: inspection.size || 32768,
-        reason: inspection.reason
+        reason: inspection.reason,
+        storeCtx
       });
 
       await touchWatchdogPreTool("deny");
@@ -3573,7 +3632,7 @@ export async function evaluatePreToolPayload(rawPayload) {
   await touchWatchdogPreTool("allow");
   return done({ decision: "allow" });
   } finally {
-    closeSharedStore();
+    storeCtx.close();
   }
 }
 
@@ -3598,7 +3657,6 @@ async function main() {
 
 if (isDirectRun) {
   main().catch(() => {
-    closeSharedStore();
     process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
     process.exit(0);
   });

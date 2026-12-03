@@ -56,7 +56,7 @@ function drop(raw, entry) {
 }
 
 function jsonSpec(file, keys, entries) {
-  const array = keys.at(-1) === "PreToolUse";
+  const array = keys[0] === "hooks";
   function containerInfo(config) {
     let value = config;
     for (let i = 0; i < keys.length; i++) {
@@ -135,13 +135,44 @@ function jsonSpec(file, keys, entries) {
   };
 }
 
-export function specs(home, src, runtime) {
+function claudeHooksSpec(home, runtime) {
   const quote = value => process.platform === "win32" ? '"' + value.replaceAll("\\", "/") + '"' : "'" + value.replaceAll("'", "'\\''") + "'";
+  const file = path.join(home, ".claude/settings.json");
+  const hook = (event, matcher, script) => jsonSpec(file, ["hooks", event], executable =>
+    [{ matcher, hooks: [{ type: "command", command: quote(executable) + " " + quote(path.join(runtime, "hooks", script)) }] }]);
+  const events = [
+    hook("PreToolUse", "Read|Bash", "pre-tool-use.mjs"),
+    hook("PostToolUse", "Read", "post-tool-use.mjs"),
+    hook("PostToolUseFailure", "Read", "post-tool-use.mjs")
+  ];
+  return {
+    file,
+    install(original) {
+      const edits = [];
+      let text = original;
+      for (const event of events) {
+        const next = event.install(text);
+        text = next.text;
+        edits.push(next.undo);
+      }
+      return { text, undo: { edits } };
+    },
+    verify(raw) { return events.every(event => event.verify(raw)); },
+    legacyUndo(original, installed) { return events[0].legacyUndo(original, installed); },
+    remove(raw, undo) {
+      // A receipt from a pre-only installation owns only its original hook.
+      const edits = undo.edits ?? [undo];
+      for (let i = edits.length - 1; i >= 0; i--) raw = events[i].remove(raw, edits[i]);
+      return raw;
+    }
+  };
+}
+
+export function specs(home, src, runtime) {
   return [
     jsonSpec(path.join(home, ".claude.json"), ["mcpServers"], executable =>
       Object.fromEntries(Object.entries(serverCommands(runtime, executable)).map(([key, value]) => ["agy-dart_" + key, value]))),
-    jsonSpec(path.join(home, ".claude/settings.json"), ["hooks", "PreToolUse"], executable =>
-      [{ matcher: "Read|Bash", hooks: [{ type: "command", command: quote(executable) + " " + quote(path.join(runtime, "hooks/pre-tool-use.mjs")) }] }]),
+    claudeHooksSpec(home, runtime),
     ...skillSpecs(home, ".claude", src)
   ];
 }

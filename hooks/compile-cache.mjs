@@ -1,3 +1,4 @@
+import { battleBranchSessionId } from "../context/lib/conversation-identity.js";
 import fs from "node:fs";
 import * as nodeModule from "node:module";
 import os from "node:os";
@@ -259,6 +260,8 @@ export function isSameFilePath(a, b) {
 
 export function resolveSessionId(payload = {}, env = process.env) {
   const p = payload && typeof payload === "object" ? payload : {};
+  const battleId = battleBranchSessionId(p, resolveDirectConversationId(p, env), env);
+  if (battleId) return battleId;
   return (
     p.rootConversationId ||
     p.root_conversation_id ||

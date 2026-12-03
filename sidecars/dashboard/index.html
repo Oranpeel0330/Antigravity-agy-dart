@@ -229,6 +229,17 @@
             </div>
           </div>
           <div id="kv-handoff-warmth-hint" class="handoff-warmth-hint"></div>
+          <div id="kv-handoff-greeting-row" class="handoff-greeting-row">
+            <label for="kv-handoff-greeting-select" class="handoff-greeting-label" data-i18n="handoffGreetingLabel" data-i18n-title="handoffGreetingTip" title="Opening greeting used in the handoff prompt and the first sentence of the generated brief">Greeting:</label>
+            <select id="kv-handoff-greeting-select" class="handoff-greeting-select" onchange="changeHandoffGreetingMode(this.value)" data-i18n-title="handoffGreetingTip" title="Opening greeting used in the handoff prompt and the first sentence of the generated brief">
+              <option id="kv-handoff-greeting-opt-baby" value="baby" data-i18n="handoffGreetingBaby">Sweetie (Default)</option>
+              <option id="kv-handoff-greeting-opt-partner" value="partner" data-i18n="handoffGreetingPartner">Partner (Neutral)</option>
+              <option id="kv-handoff-greeting-opt-wingman" value="wingman" data-i18n="handoffGreetingWingman">Wingman (Encouraging)</option>
+              <option id="kv-handoff-greeting-opt-none" value="none" data-i18n="handoffGreetingNone">None (Neutral)</option>
+              <option id="kv-handoff-greeting-opt-custom" value="custom" data-i18n="handoffGreetingCustom">Custom...</option>
+            </select>
+            <input id="kv-handoff-greeting-custom" type="text" maxlength="24" class="handoff-greeting-custom-input hidden" oninput="handleHandoffGreetingCustomInput(this.value)" onchange="commitHandoffGreetingCustom(this.value)" onkeydown="if(event.key==='Enter'&&!event.isComposing&&event.keyCode!==229){event.preventDefault();commitHandoffGreetingCustom(this.value);this.blur();}" data-i18n-placeholder="handoffGreetingCustomPlaceholder" data-i18n-title="handoffGreetingCustomTip" placeholder="Custom greeting (empty = none)" title="Enter a custom greeting (up to 24 chars; leave empty for no greeting)" />
+          </div>
           <div class="handoff-dual-actions">
             <button id="kv-handoff-copy-btn" onclick="copyHandoffBrief()" class="btn btn-primary btn-sm handoff-action-btn" data-i18n="copyBriefBtn" data-i18n-title="handoffCopyTip" title="Copy deterministic factual Markdown handoff brief to clipboard" disabled>Copy Fact Brief</button>
             <button id="kv-handoff-prompt-btn" onclick="copyHandoffPrompt()" class="btn btn-secondary btn-sm handoff-action-btn" data-i18n="copyPromptBtn" data-i18n-title="handoffPromptTip" title="Copy semantic handoff instruction with factual anchors to send to the current window" disabled>Copy Handoff Prompt</button>

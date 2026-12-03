@@ -47,11 +47,40 @@ export const DEFAULT_STALE_LOCK_MS = 15000;
 export const STALE_PID_GRACE_MS = 2000;
 
 const VALID_TOPIC_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const VALID_WS_HASH_RE = /^[0-9a-f]{12}$/;
+const VALID_ENTRY_SLOT_RE = /^[a-z0-9][a-z0-9:._-]{0,63}$/;
 const MEMORY_HEADER_RE =
-  /^<!--\s*agy-dart-memory\s+rev:(\d+)\s+sha256:([0-9a-f]{12})\s+updated:([^\s>]+)(?:\s+workspace:([^\s>]+))?\s*-->\r?\n?/;
-const ENTRY_FP_RE = /<!--\s*entry:([0-9a-f]{12})(?:\s+slot:([a-z0-9][a-z0-9:._-]{0,63}))?\s*-->/g;
-const ENTRY_META_SINGLE_RE = /<!--\s*entry:([0-9a-f]{12})(?:\s+slot:([a-z0-9][a-z0-9:._-]{0,63}))?\s*-->/;
-const ENTRY_META_LINE_RE = /^\s*<!--\s*entry:[0-9a-f]{12}(?:\s+slot:[a-z0-9][a-z0-9:._-]{0,63})?\s*-->\s*$/;
+  /^<!--\s*agy-dart-memory\s+rev:(\d+)\s+sha256:([0-9a-f]{12})\s+updated:([^\s>]+)(?:\s+workspace:([^\s>]+))?(?:\s+ws:([0-9a-f]{12}))?\s*-->\r?\n?/;
+const ENTRY_FP_RE =
+  /<!--\s*entry:([0-9a-f]{12})(?:\s+(?:slot:[a-z0-9][a-z0-9:._-]{0,63}|ws:[0-9a-f]{12}))*\s*-->/g;
+const ENTRY_META_SINGLE_RE =
+  /<!--\s*entry:([0-9a-f]{12})((?:\s+(?:slot:[a-z0-9][a-z0-9:._-]{0,63}|ws:[0-9a-f]{12}))*)\s*-->/;
+const ENTRY_META_LINE_RE =
+  /^\s*<!--\s*entry:[0-9a-f]{12}(?:\s+(?:slot:[a-z0-9][a-z0-9:._-]{0,63}|ws:[0-9a-f]{12}))*\s*-->\s*$/;
+
+function parseEntryMetaComment(text) {
+  const m = String(text || "").match(ENTRY_META_SINGLE_RE);
+  if (!m) return null;
+  const attrs = m[2] || "";
+  const slotMatch = attrs.match(/\bslot:([a-z0-9][a-z0-9:._-]{0,63})\b/);
+  const wsMatch = attrs.match(/\bws:([0-9a-f]{12})\b/);
+  return {
+    fp: m[1],
+    slot: slotMatch ? slotMatch[1] : "",
+    ws: wsMatch ? wsMatch[1] : ""
+  };
+}
+
+function formatEntryMetaComment(fp, { slot = "", ws = "" } = {}) {
+  const parts = [`entry:${fp}`];
+  if (typeof slot === "string" && VALID_ENTRY_SLOT_RE.test(slot)) {
+    parts.push(`slot:${slot}`);
+  }
+  if (typeof ws === "string" && VALID_WS_HASH_RE.test(ws)) {
+    parts.push(`ws:${ws}`);
+  }
+  return `<!-- ${parts.join(" ")} -->`;
+}
 const OCCURRENCES_LINE_RE =
   /^-\s+\*\*Occurrences\*\*:\s*[×x](\d+)\s*\(first\s+(\d{4}-\d{2}-\d{2}|unknown),\s*last\s+(\d{4}-\d{2}-\d{2}|unknown)\)\s*$/i;
 const MAX_BRAIN_MD_READ_BYTES = 24 * 1024;
@@ -357,6 +386,8 @@ export function resolveMemoryRoot(workspaceDir, cfg = null, options = {}) {
     if (hasSymlinkAtPath(memoryRoot)) return null;
   }
 
+  const isExternalCustomDir = isCustomDir && !isPathInsideOrEqual(memoryRoot, ws.canonicalPath);
+
   return {
     memoryRoot,
     indexPath: path.join(memoryRoot, MEMORY_INDEX_FILENAME),
@@ -367,7 +398,8 @@ export function resolveMemoryRoot(workspaceDir, cfg = null, options = {}) {
     workspaceSlug: ws.slug,
     memorySessionId: ws.memorySessionId,
     sourcePrefix: ws.sourcePrefix,
-    isCustomDir
+    isCustomDir,
+    isExternalCustomDir
   };
 }
 
@@ -639,6 +671,7 @@ export function parseMemoryFileHeader(rawText) {
       headerSha: "",
       updatedAt: "",
       workspaceSlug: "",
+      workspaceHash: "",
       body: normalized,
       diskSha256
     };
@@ -649,18 +682,24 @@ export function parseMemoryFileHeader(rawText) {
     headerSha: match[2],
     updatedAt: match[3],
     workspaceSlug: match[4] || "",
+    workspaceHash: match[5] || "",
     body: normalized.slice(match[0].length),
     diskSha256
   };
 }
 
-export function formatMemoryFileWithHeader(body, { rev = 1, updatedAt = new Date().toISOString(), workspaceSlug = "" } = {}) {
+export function formatMemoryFileWithHeader(
+  body,
+  { rev = 1, updatedAt = new Date().toISOString(), workspaceSlug = "", workspaceHash = "" } = {}
+) {
   const cleanBody = String(body || "").replace(/\r\n/g, "\n").replace(/^\n+/, "");
   const bodyWithTrailingNl = cleanBody ? (cleanBody.endsWith("\n") ? cleanBody : `${cleanBody}\n`) : "";
   const bodySha12 = sha256Hex(bodyWithTrailingNl).slice(0, 12);
   const safeSlug = sanitizeSlug(workspaceSlug, "");
+  const safeWsHash = typeof workspaceHash === "string" && VALID_WS_HASH_RE.test(workspaceHash) ? workspaceHash : "";
   const wsPart = safeSlug ? ` workspace:${safeSlug}` : "";
-  const header = `<!-- agy-dart-memory rev:${Math.max(1, Math.floor(rev))} sha256:${bodySha12} updated:${updatedAt}${wsPart} -->`;
+  const wsHashPart = safeWsHash ? ` ws:${safeWsHash}` : "";
+  const header = `<!-- agy-dart-memory rev:${Math.max(1, Math.floor(rev))} sha256:${bodySha12} updated:${updatedAt}${wsPart}${wsHashPart} -->`;
   return bodyWithTrailingNl ? `${header}\n${bodyWithTrailingNl}` : `${header}\n`;
 }
 
@@ -668,7 +707,19 @@ export function readMemoryFileState(filePath) {
   try {
     const st = fs.lstatSync(filePath);
     if (st.isSymbolicLink() || !st.isFile()) {
-      return { exists: false, invalid: true, rev: 0, body: "", diskSha256: sha256Hex(""), updatedAt: "", size: 0, mtimeMs: 0 };
+      return {
+        exists: false,
+        invalid: true,
+        hasHeader: false,
+        rev: 0,
+        body: "",
+        diskSha256: sha256Hex(""),
+        updatedAt: "",
+        workspaceSlug: "",
+        workspaceHash: "",
+        size: 0,
+        mtimeMs: 0
+      };
     }
     const raw = fs.readFileSync(filePath, "utf8");
     const parsed = parseMemoryFileHeader(raw);
@@ -681,7 +732,19 @@ export function readMemoryFileState(filePath) {
     };
   } catch (err) {
     if (err?.code === "ENOENT") {
-      return { exists: false, invalid: false, rev: 0, body: "", diskSha256: sha256Hex(""), updatedAt: "", size: 0, mtimeMs: 0 };
+      return {
+        exists: false,
+        invalid: false,
+        hasHeader: false,
+        rev: 0,
+        body: "",
+        diskSha256: sha256Hex(""),
+        updatedAt: "",
+        workspaceSlug: "",
+        workspaceHash: "",
+        size: 0,
+        mtimeMs: 0
+      };
     }
     throw err;
   }
@@ -743,6 +806,8 @@ export function updateMemoryFileWithCas(
   {
     memoryRoot,
     workspaceSlug = "",
+    workspaceHash = "",
+    preserveForeignWorkspaceHeader = false,
     maxRetries = 4,
     expectedRev = null,
     lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
@@ -782,7 +847,10 @@ export function updateMemoryFileWithCas(
     const mutated = mutatorFn(before.body, {
       rev: before.rev,
       exists: before.exists,
-      updatedAt: before.updatedAt
+      updatedAt: before.updatedAt,
+      hasHeader: before.hasHeader,
+      workspaceSlug: before.workspaceSlug,
+      workspaceHash: before.workspaceHash
     });
     if (!mutated || mutated.changed === false) {
       return {
@@ -813,10 +881,15 @@ export function updateMemoryFileWithCas(
         }
         const nextRev = current.rev + 1;
         const updatedAt = new Date(nowFn()).toISOString();
+        // Rewriting a shared topic cannot establish the owner of its legacy entries.
+        const keepHeader = preserveForeignWorkspaceHeader && current.exists;
+        const headerSlug = keepHeader ? current.workspaceSlug : workspaceSlug;
+        const headerHash = keepHeader ? current.workspaceHash : workspaceHash;
         const fullText = formatMemoryFileWithHeader(redacted.text, {
           rev: nextRev,
           updatedAt,
-          workspaceSlug
+          workspaceSlug: headerSlug,
+          workspaceHash: headerHash
         });
         writeFileAtomicWithRetrySync(resolvedFile, fullText);
         return {
@@ -1077,9 +1150,10 @@ function extractEntryMeta(entryBlock) {
   const dateMatch = headingText.match(/^(\d{4}-\d{2}-\d{2})\b/);
   const date = dateMatch ? dateMatch[1] : "";
   const headingTitle = headingText.replace(/^\d{4}-\d{2}-\d{2}\s*[·\-—:|]\s*/, "").trim() || headingText;
-  const metaMatch = text.match(ENTRY_META_SINGLE_RE);
-  const fp = metaMatch ? metaMatch[1] : "";
-  const slot = metaMatch && metaMatch[2] ? metaMatch[2] : "";
+  const meta = parseEntryMetaComment(text);
+  const fp = meta ? meta.fp : "";
+  const slot = meta ? meta.slot : "";
+  const ws = meta ? meta.ws : "";
 
   let occurrences = null;
   for (let i = 1; i < lines.length; i++) {
@@ -1092,7 +1166,7 @@ function extractEntryMeta(entryBlock) {
       break;
     }
   }
-  return { fp, slot, date, headingLine, headingText, headingTitle, occurrences };
+  return { fp, slot, ws, date, headingLine, headingText, headingTitle, occurrences };
 }
 
 function mergePitfallBlocks(existingBlock, incomingBlock, { fallbackSlot = "" } = {}) {
@@ -1120,8 +1194,9 @@ function mergePitfallBlocks(existingBlock, incomingBlock, { fallbackSlot = "" } 
   const title = nextMeta.headingTitle || prevMeta.headingTitle || "pitfall";
   const heading = firstDate ? `### ${firstDate} · ${title}` : `### ${title}`;
   const slot = nextMeta.slot || prevMeta.slot || fallbackSlot;
+  const ws = nextMeta.ws || prevMeta.ws || "";
   const fp = nextMeta.fp || prevMeta.fp || sha256Hex(`${slot}|${title}|${totalCount}`).slice(0, 12);
-  const comment = slot ? `<!-- entry:${fp} slot:${slot} -->` : `<!-- entry:${fp} -->`;
+  const comment = formatEntryMetaComment(fp, { slot, ws });
 
   const incomingLines = String(incomingBlock || "")
     .replace(/\r\n/g, "\n")
@@ -1151,6 +1226,7 @@ function isFiniteExplicitNumber(val) {
 function normalizeDistillEntries({
   trigger = "stop",
   conversationId = "",
+  workspaceHash = "",
   checkpoint = null,
   brain = null,
   stallContext = null,
@@ -1164,6 +1240,8 @@ function normalizeDistillEntries({
       : "";
   const shortConv = validConv ? validConv.slice(0, 8) : "";
   const convFpId = validConv ? sha256Hex(validConv).slice(0, 12) : "";
+  const safeWsHash =
+    typeof workspaceHash === "string" && VALID_WS_HASH_RE.test(workspaceHash) ? workspaceHash : "";
   const byTopic = {
     decisions: [],
     pitfalls: [],
@@ -1174,16 +1252,16 @@ function normalizeDistillEntries({
     const cleanHeading = flattenLine(heading, 110);
     const cleanLines = lines.map((l) => flattenLine(l, 200)).filter(Boolean);
     if (!cleanHeading || cleanLines.length === 0) return;
-    const fp = sha256Hex(`${topic}|${fpSeed}`).slice(0, 12);
+    const fp = sha256Hex(`${topic}|${safeWsHash ? `${safeWsHash}|` : ""}${fpSeed}`).slice(0, 12);
     const safeSlot =
-      typeof slot === "string" && /^[a-z0-9][a-z0-9:._-]{0,63}$/.test(slot) ? slot : "";
-    const metaComment = safeSlot ? `<!-- entry:${fp} slot:${safeSlot} -->` : `<!-- entry:${fp} -->`;
+      typeof slot === "string" && VALID_ENTRY_SLOT_RE.test(slot) ? slot : "";
+    const metaComment = formatEntryMetaComment(fp, { slot: safeSlot, ws: safeWsHash });
     const block = [
       `### ${dateTag} · ${cleanHeading}`,
       metaComment,
       ...cleanLines.map((l) => `- ${l}`)
     ].join("\n");
-    byTopic[topic].push({ fp, slot: safeSlot, dateTag, block });
+    byTopic[topic].push({ fp, slot: safeSlot, ws: safeWsHash, dateTag, block });
   };
 
   // 1. Decisions from approved plan / walkthrough artifacts
@@ -1460,7 +1538,7 @@ function trimSingleEntryToBudget(entryBlock, maxBytes) {
   return kept.join("\n").trimEnd();
 }
 
-function mergeEntriesIntoTopicBody(currentBody, topicName, incomingEntries, maxTopicBytes = DEFAULT_MAX_TOPIC_BYTES) {
+function mergeEntriesIntoTopicBody(currentBody, topicName, incomingEntries, maxTopicBytes, root, fileHeader) {
   if (!Array.isArray(incomingEntries) || incomingEntries.length === 0) {
     return { changed: false, body: currentBody };
   }
@@ -1476,6 +1554,7 @@ function mergeEntriesIntoTopicBody(currentBody, topicName, incomingEntries, maxT
   }
 
   const { markerLine, preamble, entries, postamble } = splitTopicAutoEntries(currentBody, topicName);
+  const { canMerge } = topicEntryOwnership(entries, fileHeader, root);
   const combined = [...entries];
   let replacedCount = 0;
   let mergedCount = 0;
@@ -1485,7 +1564,7 @@ function mergeEntriesIntoTopicBody(currentBody, topicName, incomingEntries, maxT
     if (e.slot) {
       for (let i = combined.length - 1; i >= 0; i--) {
         const meta = extractEntryMeta(combined[i]);
-        if (meta.slot && meta.slot === e.slot) {
+        if (meta.slot === e.slot && canMerge(meta.ws, e.ws)) {
           matchIdx = i;
           break;
         }
@@ -1513,10 +1592,19 @@ function mergeEntriesIntoTopicBody(currentBody, topicName, incomingEntries, maxT
 
   const render = (list) => renderTopicAutoBody({ preamble, markerLine, entries: list, postamble });
   while (combined.length > 1 && Buffer.byteLength(render(combined), "utf8") > bodyBudget) {
-    combined.shift();
+    const oldestOwned = combined.findIndex((entry, idx) =>
+      idx < combined.length - 1 && canMerge(extractEntryMeta(entry).ws, root.workspaceHash)
+    );
+    if (oldestOwned < 0) {
+      return { changed: false, skipped: true, reason: "shared_topic_exceeds_budget", body: currentBody };
+    }
+    combined.splice(oldestOwned, 1);
   }
   let finalBody = render(combined);
   if (Buffer.byteLength(finalBody, "utf8") > bodyBudget) {
+    if (!canMerge(extractEntryMeta(combined[0]).ws, root.workspaceHash)) {
+      return { changed: false, skipped: true, reason: "shared_topic_exceeds_budget", body: currentBody };
+    }
     const shellBytes = Buffer.byteLength(render([""]), "utf8");
     const availForEntry = bodyBudget - shellBytes;
     if (availForEntry < 128) {
@@ -1532,8 +1620,7 @@ function mergeEntriesIntoTopicBody(currentBody, topicName, incomingEntries, maxT
   return { changed: true, body: finalBody, addedCount: novel.length, replacedCount, mergedCount };
 }
 
-function summarizeTopicFile(filePath, topicName) {
-  const raw = readBoundedUtf8File(filePath, MAX_SYNC_FILE_BYTES);
+function summarizeTopicContent(raw, topicName, fallbackUpdated = "") {
   const parsed = parseMemoryFileHeader(raw);
   const lines = parsed.body.split("\n");
   let title = topicName;
@@ -1550,14 +1637,7 @@ function summarizeTopicFile(filePath, topicName) {
     }
     fence = updateFenceState(line, fence);
   }
-  let updated = parsed.updatedAt ? parsed.updatedAt.slice(0, 10) : "";
-  if (!updated) {
-    try {
-      updated = new Date(fs.statSync(filePath).mtimeMs).toISOString().slice(0, 10);
-    } catch {
-      updated = "";
-    }
-  }
+  const updated = parsed.updatedAt ? parsed.updatedAt.slice(0, 10) : fallbackUpdated;
   const desc = TOPIC_DESCRIPTIONS[topicName] || title;
   return {
     topicName,
@@ -1567,16 +1647,43 @@ function summarizeTopicFile(filePath, topicName) {
   };
 }
 
-function buildMemoryIndexBody(topicsDir, { workspaceSlug = "workspace", maxIndexLines = DEFAULT_MAX_INDEX_LINES } = {}) {
+function summarizeTopicFile(filePath, topicName) {
+  const raw = readBoundedUtf8File(filePath, MAX_SYNC_FILE_BYTES);
+  const parsed = parseMemoryFileHeader(raw);
+  let fallbackUpdated = "";
+  if (!parsed.updatedAt) {
+    try {
+      fallbackUpdated = new Date(fs.statSync(filePath).mtimeMs).toISOString().slice(0, 10);
+    } catch {
+      fallbackUpdated = "";
+    }
+  }
+  return summarizeTopicContent(raw, topicName, fallbackUpdated);
+}
+
+function buildMemoryIndexBody(
+  topicsDir,
+  {
+    workspaceSlug = "workspace",
+    maxIndexLines = DEFAULT_MAX_INDEX_LINES,
+    virtualUpsert = null,
+    virtualRemove = null
+  } = {}
+) {
   const safeMaxLines = Math.max(20, Math.min(500, Math.floor(Number(maxIndexLines) || DEFAULT_MAX_INDEX_LINES)));
   const bodyMaxLines = Math.max(19, safeMaxLines - 1); // Reserve 1 line for <!-- agy-dart-memory ... --> header
-  const items = [];
+  const removeSet =
+    virtualRemove instanceof Set ? virtualRemove : new Set(Array.isArray(virtualRemove) ? virtualRemove : []);
+  const upsertName = virtualUpsert?.topicName ? String(virtualUpsert.topicName) : "";
+  const candidates = [];
   try {
     if (fs.existsSync(topicsDir) && !hasSymlinkAtPath(topicsDir)) {
       const dirEntries = fs.readdirSync(topicsDir, { withFileTypes: true });
       dirEntries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
       for (const ent of dirEntries) {
         if (!/\.md$/i.test(ent.name) || ent.name.startsWith(".")) continue;
+        const topicName = ent.name.slice(0, -3);
+        if (removeSet.has(topicName) || (upsertName && topicName === upsertName)) continue;
         const full = path.join(topicsDir, ent.name);
         if (hasSymlinkAtPath(full) || detectSensitiveFile(full).sensitive) continue;
         let st;
@@ -1586,12 +1693,30 @@ function buildMemoryIndexBody(topicsDir, { workspaceSlug = "workspace", maxIndex
           continue;
         }
         if (!st.isFile() || st.size > MAX_SYNC_FILE_BYTES) continue;
-        const topicName = ent.name.slice(0, -3);
-        items.push({ rel: `${MEMORY_TOPICS_DIRNAME}/${ent.name}`, ...summarizeTopicFile(full, topicName) });
-        if (items.length >= MAX_SYNC_TOPIC_FILES) break;
+        candidates.push({
+          sortKey: ent.name,
+          rel: `${MEMORY_TOPICS_DIRNAME}/${ent.name}`,
+          ...summarizeTopicFile(full, topicName)
+        });
       }
     }
   } catch {}
+
+  if (upsertName && typeof virtualUpsert?.rawText === "string") {
+    const fileName = `${upsertName}.md`;
+    candidates.push({
+      sortKey: fileName,
+      rel: `${MEMORY_TOPICS_DIRNAME}/${fileName}`,
+      ...summarizeTopicContent(
+        virtualUpsert.rawText,
+        upsertName,
+        virtualUpsert.updatedAt ? String(virtualUpsert.updatedAt).slice(0, 10) : ""
+      )
+    });
+  }
+
+  candidates.sort((a, b) => (a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0));
+  const items = candidates.slice(0, MAX_SYNC_TOPIC_FILES);
 
   const lines = [
     `# Workspace Memory Index (${wrapInlineCode(sanitizeSlug(workspaceSlug, "workspace"))})`,
@@ -1848,6 +1973,7 @@ export function distillSessionToMemory({
   const byTopic = normalizeDistillEntries({
     trigger,
     conversationId: effectiveConvId || effectiveSid,
+    workspaceHash: root.workspaceHash,
     checkpoint: cp,
     brain,
     stallContext,
@@ -1888,10 +2014,12 @@ export function distillSessionToMemory({
     const topicPath = path.join(root.topicsDir, `${slug}.md`);
     const res = updateMemoryFileWithCas(
       topicPath,
-      (currentBody) => mergeEntriesIntoTopicBody(currentBody, slug, entries, maxTopicBytes),
+      (currentBody, fileHeader) => mergeEntriesIntoTopicBody(currentBody, slug, entries, maxTopicBytes, root, fileHeader),
       {
         memoryRoot: root.memoryRoot,
         workspaceSlug: root.workspaceSlug,
+        workspaceHash: root.workspaceHash,
+        preserveForeignWorkspaceHeader: true,
         lockTimeoutMs: remainingLockBudget(),
         nowFn
       }
@@ -1923,6 +2051,8 @@ export function distillSessionToMemory({
       {
         memoryRoot: root.memoryRoot,
         workspaceSlug: root.workspaceSlug,
+        workspaceHash: root.workspaceHash,
+        preserveForeignWorkspaceHeader: true,
         lockTimeoutMs: remainingLockBudget(),
         nowFn
       }
@@ -2003,8 +2133,56 @@ const AUDIT_DATED_MILESTONE_RE =
   /(?:trigger=|conv=|branch=|head=|Modified \(\d+\)|Tasks:\s*\d+\/\d+|\bdone\b|walkthrough|milestone|one-off|一次性|里程碑|已完结|已完成|已修复|已合并|阶段\d|Stage\s*\d|Wave\s*\d)/i;
 const AUDIT_REPO_PREFIX_RE =
   /^(?:src|lib|bin|scripts|tests|test|hooks|context|fast|skills|rules|sidecars|docs|packages|apps|cmd|internal|pkg|config|\.agents|\.github)\//i;
-const AUDIT_FILE_EXT_RE = /\.[a-z0-9]{1,8}$/i;
+const AUDIT_FILE_EXT_RE = /\.[a-z][a-z0-9]{0,7}$/i;
 const AUDIT_URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
+const AUDIT_NON_REPO_FIRST_SEGS = new Set([
+  "http",
+  "https",
+  "tls",
+  "ssl",
+  "ssh",
+  "tcp",
+  "udp",
+  "dns",
+  "ws",
+  "wss",
+  "grpc",
+  "oauth",
+  "oidc",
+  "jwt",
+  "node",
+  "nodejs",
+  "python",
+  "python3",
+  "ruby",
+  "java",
+  "go",
+  "rust",
+  "chrome",
+  "chromium",
+  "firefox",
+  "safari",
+  "edge",
+  "webkit",
+  "mozilla",
+  "electron",
+  "sqlite",
+  "openssl",
+  "release",
+  "releases",
+  "origin",
+  "upstream",
+  "refs",
+  "heads",
+  "tags",
+  "remotes",
+  "hotfix",
+  "feature",
+  "bugfix"
+]);
+const AUDIT_VERSION_FIRST_SEG_RE = /^v\d+(?:\.\d+)*(?:-[a-z0-9.-]+)?$/i;
+const AUDIT_DOMAIN_FIRST_SEG_RE =
+  /^(?:localhost(?::\d{1,5})?|\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?){2,}(?::\d{1,5})?|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|org|net|io|dev|app|ai|edu|gov|co|me|gg|xyz|cloud|info|biz|cn|uk|de|jp|fr|au|ca|eu|local|internal|localhost|arpa|example|invalid)(?::\d{1,5})?)$/i;
 const AUDIT_SIMILARITY_STOPWORDS = new Set([
   "the",
   "and",
@@ -2050,9 +2228,10 @@ function parseTopicEntriesForAudit(body, topicName, fallbackDate = "") {
     if (!item) return;
     const rawBlock = item.lines.join("\n").trim();
     if (!rawBlock) return;
-    const fpMatch = rawBlock.match(ENTRY_META_SINGLE_RE);
-    const fp = fpMatch ? fpMatch[1] : sha256Hex(`${topicName}|${idx}|${item.heading}`).slice(0, 12);
-    const slot = fpMatch && fpMatch[2] ? fpMatch[2] : "";
+    const meta = parseEntryMetaComment(rawBlock);
+    const fp = meta ? meta.fp : sha256Hex(`${topicName}|${idx}|${item.heading}`).slice(0, 12);
+    const slot = meta ? meta.slot : "";
+    const ws = meta ? meta.ws : "";
     const dateMatch = item.heading.match(/^(\d{4}-\d{2}-\d{2})\b/);
     const createdDate = dateMatch ? dateMatch[1] : fallbackDate;
     const headingTitle = item.heading.replace(/^\d{4}-\d{2}-\d{2}\s*[·\-—:|]\s*/, "").trim() || item.heading;
@@ -2062,6 +2241,7 @@ function parseTopicEntriesForAudit(body, topicName, fallbackDate = "") {
     entries.push({
       fp,
       slot,
+      ws,
       heading: item.heading,
       headingTitle,
       createdDate,
@@ -2091,6 +2271,8 @@ function parseTopicEntriesForAudit(body, topicName, fallbackDate = "") {
     if (bodyLines.length > 0) {
       entries.push({
         fp: sha256Hex(`${topicName}|body|${normalized.slice(0, 256)}`).slice(0, 12),
+        slot: "",
+        ws: "",
         heading: topicName,
         headingTitle: topicName,
         createdDate: fallbackDate,
@@ -2143,6 +2325,15 @@ function normalizeCandidateRepoPath(rawSpan, memoryRoot) {
   const segments = s.split("/").filter(Boolean);
   if (segments.length < 2 || segments.some((seg) => seg === "." || seg === "..")) return "";
 
+  const firstSegLower = segments[0].toLowerCase();
+  if (
+    AUDIT_NON_REPO_FIRST_SEGS.has(firstSegLower) ||
+    AUDIT_VERSION_FIRST_SEG_RE.test(firstSegLower) ||
+    AUDIT_DOMAIN_FIRST_SEG_RE.test(firstSegLower)
+  ) {
+    return "";
+  }
+
   // Ignore links to topics inside the memory bank itself when they exist under memoryRoot
   if (segments[0] === MEMORY_TOPICS_DIRNAME && memoryRoot) {
     const memCand = path.resolve(memoryRoot, s);
@@ -2156,6 +2347,112 @@ function normalizeCandidateRepoPath(rawSpan, memoryRoot) {
     AUDIT_FILE_EXT_RE.test(lastSeg) || s.endsWith("/") || AUDIT_REPO_PREFIX_RE.test(s);
   if (!looksLikeFilePath) return "";
   return s;
+}
+
+function resolveExistingRootOrAbsWorkspaceFile(rawSpan, workspacePath, memoryRoot) {
+  if (!workspacePath) return null;
+  let s = String(rawSpan || "").trim();
+  if (!s || s.length > 512 || s.includes("\0")) return null;
+  if (s.startsWith("-") || AUDIT_URL_SCHEME_RE.test(s)) return null;
+  if (/[*?<>|$(){};=&"'\r\n\t]/.test(s)) return null;
+  s = s.replace(/#L\d+(?:-L?\d+)?$/i, "").replace(/:L?\d+(?:[-:]L?\d+)?$/i, "");
+  if (!s) return null;
+
+  const memoryRootIsWorkspace =
+    Boolean(memoryRoot) &&
+    isPathInsideOrEqual(memoryRoot, workspacePath) &&
+    isPathInsideOrEqual(workspacePath, memoryRoot);
+  const isInsideMemoryBank = (candPath) =>
+    Boolean(memoryRoot) && !memoryRootIsWorkspace && isPathInsideOrEqual(candPath, memoryRoot);
+
+  const isWinAbs = /^[a-zA-Z]:[\\/]/.test(s);
+  const isPosixAbs = s.startsWith("/") && !s.startsWith("//");
+  const isAbs = isWinAbs || isPosixAbs || path.isAbsolute(s);
+
+  if (isAbs) {
+    if (isUncPath(s)) return null;
+    const rawAbs = path.resolve(s);
+    const realCand = resolveCanonicalIfExists(rawAbs);
+    if (!isPathInsideOrEqual(realCand, workspacePath)) return null;
+    const effectiveAbs = isPathInsideOrEqual(rawAbs, workspacePath) ? rawAbs : realCand;
+    const rel = path.relative(workspacePath, effectiveAbs).replace(/\\/g, "/");
+    if (!rel || rel === "." || rel.startsWith("..")) return null;
+    if (isInsideMemoryBank(effectiveAbs) || isInsideMemoryBank(realCand)) return null;
+    try {
+      const st = fs.statSync(effectiveAbs);
+      if (!st.isFile()) return null;
+      return { normRel: rel, absCand: effectiveAbs };
+    } catch {
+      return null;
+    }
+  }
+
+  // Root-level single-segment (or existing workspace-relative) file reference, e.g. `README.md`, `./package.json`, `Makefile`
+  const relCand = s.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!relCand || relCand.startsWith("/") || relCand.startsWith("~") || /^[a-zA-Z]:/.test(relCand)) {
+    return null;
+  }
+  const segments = relCand.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.some((seg) => seg === "." || seg === "..")) {
+    return null;
+  }
+  const absCand = path.resolve(workspacePath, relCand);
+  if (!isPathInsideOrEqual(absCand, workspacePath)) return null;
+  if (isInsideMemoryBank(absCand)) return null;
+  try {
+    const st = fs.statSync(absCand);
+    if (!st.isFile()) return null;
+    const realCand = resolveCanonicalIfExists(absCand);
+    if (!isPathInsideOrEqual(realCand, workspacePath)) return null;
+    if (isInsideMemoryBank(realCand)) return null;
+    return { normRel: relCand, absCand };
+  } catch {
+    return null;
+  }
+}
+
+function resolveEntryWorkspaceOwnership(
+  entryWs,
+  {
+    fileHeader = null,
+    workspaceHash = "",
+    workspaceSlug = "",
+    isExternalCustomDir = false,
+    hasForeignWsEntries = false
+  } = {}
+) {
+  if (entryWs) {
+    return !workspaceHash || entryWs === workspaceHash;
+  }
+  const headerWsHash = fileHeader?.workspaceHash || "";
+  const headerWsSlug = fileHeader?.workspaceSlug || "";
+  const headerBelongsToOtherWorkspace = Boolean(
+    (headerWsHash && workspaceHash && headerWsHash !== workspaceHash) ||
+      (!headerWsHash && headerWsSlug && workspaceSlug && headerWsSlug !== workspaceSlug)
+  );
+  if (headerBelongsToOtherWorkspace) {
+    return false;
+  }
+  // Two projects may share a basename. A legacy slug alone cannot authorize
+  // cleanup of an entry stored outside the workspace.
+  if (isExternalCustomDir && (!headerWsHash || hasForeignWsEntries)) {
+    return false;
+  }
+  return true;
+}
+
+function topicEntryOwnership(entries, fileHeader, { workspaceHash, workspaceSlug, isExternalCustomDir }) {
+  const hasForeignWsEntries = isExternalCustomDir && entries.some((entry) => {
+    const ws = extractEntryMeta(entry).ws;
+    return ws && ws !== workspaceHash;
+  });
+  const ownsEntry = (ws) => resolveEntryWorkspaceOwnership(ws, {
+    fileHeader, workspaceHash, workspaceSlug, isExternalCustomDir, hasForeignWsEntries
+  });
+  const canMerge = (leftWs, rightWs) =>
+    ownsEntry(leftWs) && ownsEntry(rightWs) &&
+    (leftWs === rightWs || !isExternalCustomDir || fileHeader.workspaceHash === workspaceHash);
+  return { ownsEntry, canMerge };
 }
 
 function extractSimilarityTokens(entry) {
@@ -2359,11 +2656,25 @@ export function auditMemoryBank({
         needsConsolidation: overQuota
       });
 
+      const hasForeignWsEntries = Boolean(
+        root.workspaceHash &&
+          entries.some((e) => Boolean(e.ws && e.ws !== root.workspaceHash))
+      );
+
       const entryTokenSets = [];
       for (const entry of entries) {
-        // 1. Stale repo-relative paths inside backticks
+        // 1. Stale repo-relative paths inside backticks (only for entries owned by this workspace)
+        const checkWorkspacePaths = resolveEntryWorkspaceOwnership(entry.ws, {
+          fileHeader: state,
+          workspaceHash: root.workspaceHash,
+          workspaceSlug: root.workspaceSlug,
+          isExternalCustomDir: root.isExternalCustomDir,
+          hasForeignWsEntries
+        });
         const seenStaleForEntry = new Set();
-        const spans = extractInlineCodeSpansOutsideFences([entry.headingTitle, ...entry.bodyLines]);
+        const spans = checkWorkspacePaths
+          ? extractInlineCodeSpansOutsideFences([entry.headingTitle, ...entry.bodyLines])
+          : [];
         for (const span of spans) {
           const normRel = normalizeCandidateRepoPath(span, root.memoryRoot);
           if (!normRel || seenStaleForEntry.has(normRel)) continue;
@@ -2521,6 +2832,7 @@ export function applyConsolidatedMemory({
   content = "",
   expectedRev = null,
   retireTopics = [],
+  dryRun = false,
   store = null,
   cfg = null,
   homeDir = os.homedir(),
@@ -2614,23 +2926,94 @@ export function applyConsolidatedMemory({
     return { ok: false, reason: "unsafe_path" };
   }
 
-  // Pre-check CAS revision before creating directories so failed CAS calls leave zero disk side effects.
-  if (normalizedExpectedRev !== null) {
-    const preState = readMemoryFileState(topicPath);
-    if (preState.invalid) {
+  // Always read current topic state & pre-check CAS before any disk mutation (also powers dry-run preview).
+  const preState = readMemoryFileState(topicPath);
+  if (preState.invalid) {
+    return { ok: false, reason: "invalid_target_file", topic: rawTopic, memoryRoot: root.memoryRoot };
+  }
+  if (normalizedExpectedRev !== null && preState.rev !== normalizedExpectedRev) {
+    return {
+      ok: false,
+      conflict: true,
+      reason: "cas_revision_mismatch",
+      expectedRev: normalizedExpectedRev,
+      actualRev: preState.rev,
+      topic: rawTopic,
+      memoryRoot: root.memoryRoot
+    };
+  }
+
+  const maxIndexLines = Math.max(
+    20,
+    Math.min(500, Math.floor(Number(effectiveCfg?.memoryMaxIndexLines) || DEFAULT_MAX_INDEX_LINES))
+  );
+
+  if (dryRun) {
+    if (!ensureSafeChildInRoot(root.memoryRoot, root.indexPath) || detectSensitiveFile(root.indexPath).sensitive) {
+      return { ok: false, reason: "unsafe_path", topic: rawTopic, memoryRoot: root.memoryRoot };
+    }
+    const indexState = readMemoryFileState(root.indexPath);
+    if (indexState.invalid) {
       return { ok: false, reason: "invalid_target_file", topic: rawTopic, memoryRoot: root.memoryRoot };
     }
-    if (preState.rev !== normalizedExpectedRev) {
-      return {
-        ok: false,
-        conflict: true,
-        reason: "cas_revision_mismatch",
-        expectedRev: normalizedExpectedRev,
-        actualRev: preState.rev,
-        topic: rawTopic,
-        memoryRoot: root.memoryRoot
-      };
+
+    const plannedRetireTopics = [];
+    for (const slug of cleanRetireList) {
+      const retirePath = path.join(root.topicsDir, `${slug}.md`);
+      if (!ensureSafeChildInRoot(root.topicsDir, retirePath) || detectSensitiveFile(retirePath).sensitive) {
+        continue;
+      }
+      try {
+        const st = fs.lstatSync(retirePath);
+        if (!st.isSymbolicLink() && st.isFile()) {
+          plannedRetireTopics.push(slug);
+        }
+      } catch {}
     }
+
+    const plannedRev = preState.rev + 1;
+    const beforeBytes = preState.size;
+    const updatedAt = new Date(nowFn()).toISOString();
+    const plannedFullText = formatMemoryFileWithHeader(redacted.text, {
+      rev: plannedRev,
+      updatedAt,
+      workspaceSlug: root.workspaceSlug,
+      workspaceHash: root.workspaceHash
+    });
+    const plannedBytes = Buffer.byteLength(plannedFullText, "utf8");
+
+    const plannedIndexBody = buildMemoryIndexBody(root.topicsDir, {
+      workspaceSlug: root.workspaceSlug,
+      maxIndexLines,
+      virtualUpsert: {
+        topicName: rawTopic,
+        rawText: plannedFullText,
+        updatedAt
+      },
+      virtualRemove: new Set(plannedRetireTopics)
+    });
+    const indexChanged = !indexState.exists || indexState.body.trim() !== plannedIndexBody.trim();
+    const indexRev = indexChanged ? indexState.rev + 1 : indexState.rev;
+
+    return {
+      ok: true,
+      dryRun: true,
+      applied: false,
+      topic: rawTopic,
+      filePath: topicPath,
+      rev: plannedRev,
+      currentRev: preState.rev,
+      updatedAt,
+      beforeBytes,
+      bytes: plannedBytes,
+      redactedCount: redacted.redactedCount || 0,
+      retiredTopics: plannedRetireTopics,
+      plannedRetireTopics,
+      indexRev,
+      indexChanged,
+      ftsSync: null,
+      memoryRoot: root.memoryRoot
+    };
   }
 
   try {
@@ -2646,6 +3029,7 @@ export function applyConsolidatedMemory({
     {
       memoryRoot: root.memoryRoot,
       workspaceSlug: root.workspaceSlug,
+      workspaceHash: root.workspaceHash,
       expectedRev: normalizedExpectedRev,
       lockTimeoutMs,
       nowFn
@@ -2693,10 +3077,6 @@ export function applyConsolidatedMemory({
     }
   }
 
-  const maxIndexLines = Math.max(
-    20,
-    Math.min(500, Math.floor(Number(effectiveCfg?.memoryMaxIndexLines) || DEFAULT_MAX_INDEX_LINES))
-  );
   const indexRes = updateMemoryFileWithCas(
     root.indexPath,
     (currentBody) => {
@@ -2712,6 +3092,7 @@ export function applyConsolidatedMemory({
     {
       memoryRoot: root.memoryRoot,
       workspaceSlug: root.workspaceSlug,
+      workspaceHash: root.workspaceHash,
       lockTimeoutMs,
       nowFn
     }
@@ -2748,6 +3129,8 @@ export function applyConsolidatedMemory({
 
   return {
     ok: true,
+    dryRun: false,
+    applied: true,
     topic: rawTopic,
     filePath: writeRes.filePath,
     rev: writeRes.rev,
@@ -3000,9 +3383,20 @@ function deriveDeterministicPitfallKey(entryBlock) {
 
 function transformTopicAutoSectionDeterministic(
   rawBody,
-  { topicName, workspacePath, memoryRoot, staleDays = 30, nowMs = Date.now() }
+  {
+    topicName,
+    workspacePath,
+    memoryRoot,
+    workspaceHash = "",
+    workspaceSlug = "",
+    isExternalCustomDir = false,
+    fileHeader = null,
+    staleDays = 30,
+    nowMs = Date.now()
+  }
 ) {
-  const beforeClean = parseMemoryFileHeader(rawBody).body;
+  const parsedHeader = parseMemoryFileHeader(rawBody);
+  const beforeClean = parsedHeader.body;
   const parts = splitTopicAutoEntries(beforeClean, topicName);
   if (!parts.hasAutoSection) {
     return { changed: false, body: beforeClean, actions: [], removedCount: 0, mergedCount: 0 };
@@ -3021,6 +3415,9 @@ function transformTopicAutoSectionDeterministic(
   const actions = [];
   let removedCount = 0;
   let mergedCount = 0;
+  const { ownsEntry, canMerge } = topicEntryOwnership(h3Blocks, fileHeader || parsedHeader, {
+    workspaceHash, workspaceSlug, isExternalCustomDir
+  });
 
   // 1. Deterministic deduplication & pitfall occurrence folding
   let afterDedup = [];
@@ -3033,6 +3430,7 @@ function transformTopicAutoSectionDeterministic(
       let existingIdx = -1;
       for (let j = grouped.length - 1; j >= 0; j--) {
         const g = grouped[j];
+        if (!canMerge(meta.ws, g.meta.ws)) continue;
         if (meta.slot && g.meta.slot && meta.slot === g.meta.slot) {
           existingIdx = j;
           break;
@@ -3075,14 +3473,23 @@ function transformTopicAutoSectionDeterministic(
     }
     afterDedup = grouped.map((g) => g.block);
   } else if (topicName === "pitfalls") {
-    const keyIndex = new Map();
+    const keyIndices = new Map();
     for (const block of h3Blocks) {
       const meta = extractEntryMeta(block);
       const key = deriveDeterministicPitfallKey(block);
-      if (key && keyIndex.has(key)) {
-        const idx = keyIndex.get(key);
-        const existingMeta = extractEntryMeta(afterDedup[idx]);
-        afterDedup[idx] = mergePitfallBlocks(afterDedup[idx], block, { fallbackSlot: key });
+      let matchIdx = -1;
+      if (key && keyIndices.has(key)) {
+        for (const candidateIdx of keyIndices.get(key)) {
+          const existingMeta = extractEntryMeta(afterDedup[candidateIdx]);
+          if (canMerge(meta.ws, existingMeta.ws)) {
+            matchIdx = candidateIdx;
+            break;
+          }
+        }
+      }
+      if (matchIdx >= 0) {
+        const existingMeta = extractEntryMeta(afterDedup[matchIdx]);
+        afterDedup[matchIdx] = mergePitfallBlocks(afterDedup[matchIdx], block, { fallbackSlot: key });
         actions.push({
           kind: "merge_pitfall",
           key,
@@ -3091,16 +3498,29 @@ function transformTopicAutoSectionDeterministic(
         });
         mergedCount += 1;
       } else {
-        if (key) keyIndex.set(key, afterDedup.length);
+        if (key) {
+          const list = keyIndices.get(key) || [];
+          list.push(afterDedup.length);
+          keyIndices.set(key, list);
+        }
         afterDedup.push(block);
       }
     }
   } else {
-    const slotIndex = new Map();
+    const slotIndices = new Map();
     for (const block of h3Blocks) {
       const meta = extractEntryMeta(block);
-      if (meta.slot && slotIndex.has(meta.slot)) {
-        const prevIdx = slotIndex.get(meta.slot);
+      let prevIdx = -1;
+      if (meta.slot && slotIndices.has(meta.slot)) {
+        for (const candidateIdx of slotIndices.get(meta.slot)) {
+          const prevMeta = extractEntryMeta(afterDedup[candidateIdx]);
+          if (canMerge(meta.ws, prevMeta.ws)) {
+            prevIdx = candidateIdx;
+            break;
+          }
+        }
+      }
+      if (prevIdx >= 0) {
         const prevMeta = extractEntryMeta(afterDedup[prevIdx]);
         actions.push({
           kind: "dedup_slot",
@@ -3111,7 +3531,11 @@ function transformTopicAutoSectionDeterministic(
         afterDedup[prevIdx] = block;
         removedCount += 1;
       } else {
-        if (meta.slot) slotIndex.set(meta.slot, afterDedup.length);
+        if (meta.slot) {
+          const list = slotIndices.get(meta.slot) || [];
+          list.push(afterDedup.length);
+          slotIndices.set(meta.slot, list);
+        }
         afterDedup.push(block);
       }
     }
@@ -3122,7 +3546,7 @@ function transformTopicAutoSectionDeterministic(
   for (const block of afterDedup) {
     if (topicName === "sessions") {
       const meta = extractEntryMeta(block);
-      if (isIsoDate(meta.date)) {
+      if (ownsEntry(meta.ws) && isIsoDate(meta.date)) {
         const createdMs = Date.parse(`${meta.date}T00:00:00Z`);
         if (Number.isFinite(createdMs)) {
           const ageDays = Math.floor((nowMs - createdMs) / 86_400_000);
@@ -3143,10 +3567,16 @@ function transformTopicAutoSectionDeterministic(
   }
 
   // 3. Evict auto-entries whose ALL referenced workspace file paths no longer exist on disk
-  //    (conservatively keep if >=1 referenced path still exists)
+  //    (conservatively keep if >=1 referenced path still exists, including root-level files
+  //    and in-workspace absolute paths; skip foreign-workspace entries in shared memory dirs)
   const afterDeadPaths = [];
   for (const block of afterStale) {
     const meta = extractEntryMeta(block);
+    if (!ownsEntry(meta.ws)) {
+      afterDeadPaths.push(block);
+      continue;
+    }
+
     const lines = block.split("\n");
     const bodyLines = lines.slice(1).filter((l) => !ENTRY_META_LINE_RE.test(l));
     const spans = extractInlineCodeSpansOutsideFences([meta.headingTitle, ...bodyLines]);
@@ -3154,11 +3584,21 @@ function transformTopicAutoSectionDeterministic(
     const seen = new Set();
     for (const span of spans) {
       const normRel = normalizeCandidateRepoPath(span, memoryRoot);
-      if (!normRel || seen.has(normRel)) continue;
-      const absCand = path.resolve(workspacePath, normRel);
-      if (!isPathInsideOrEqual(absCand, workspacePath)) continue;
-      seen.add(normRel);
-      refPaths.push({ normRel, absCand });
+      if (normRel) {
+        if (!seen.has(normRel)) {
+          const absCand = path.resolve(workspacePath, normRel);
+          if (isPathInsideOrEqual(absCand, workspacePath)) {
+            seen.add(normRel);
+            refPaths.push({ normRel, absCand });
+          }
+        }
+        continue;
+      }
+      const liveRootOrAbs = resolveExistingRootOrAbsWorkspaceFile(span, workspacePath, memoryRoot);
+      if (liveRootOrAbs && !seen.has(liveRootOrAbs.normRel)) {
+        seen.add(liveRootOrAbs.normRel);
+        refPaths.push(liveRootOrAbs);
+      }
     }
     if (refPaths.length > 0 && refPaths.every((p) => !fs.existsSync(p.absCand))) {
       actions.push({
@@ -3222,12 +3662,14 @@ export function consolidateMemoryBankDeterministic({
       reason: "invalid_memory_root",
       dryRun: Boolean(dryRun),
       changed: false,
+      anyWritten: false,
       totalBeforeBytes: 0,
       totalAfterBytes: 0,
       savedBytes: 0,
       removedCount: 0,
       mergedCount: 0,
       blockedTopics: [],
+      failedTopics: [],
       topics: []
     };
   }
@@ -3251,6 +3693,7 @@ export function consolidateMemoryBankDeterministic({
       ok: true,
       dryRun: Boolean(dryRun),
       changed: false,
+      anyWritten: false,
       memoryRoot: root.memoryRoot,
       workspacePath: root.workspacePath,
       staleDays: safeStaleDays,
@@ -3260,6 +3703,7 @@ export function consolidateMemoryBankDeterministic({
       removedCount: 0,
       mergedCount: 0,
       blockedTopics: [],
+      failedTopics: [],
       topics: [],
       indexRev: null,
       ftsSync: null
@@ -3276,6 +3720,7 @@ export function consolidateMemoryBankDeterministic({
 
   const topicPlans = [];
   const blockedTopics = [];
+  const failedTopics = [];
   let totalBeforeBytes = 0;
   let totalAfterBytes = 0;
   let totalRemoved = 0;
@@ -3309,6 +3754,10 @@ export function consolidateMemoryBankDeterministic({
       topicName,
       workspacePath: root.workspacePath,
       memoryRoot: root.memoryRoot,
+      workspaceHash: root.workspaceHash,
+      workspaceSlug: root.workspaceSlug,
+      isExternalCustomDir: root.isExternalCustomDir,
+      fileHeader: state,
       staleDays: safeStaleDays,
       nowMs
     });
@@ -3383,11 +3832,15 @@ export function consolidateMemoryBankDeterministic({
     let appliedOutcome = null;
     const writeRes = updateMemoryFileWithCas(
       fullPath,
-      (freshBody) => {
+      (freshBody, freshMeta) => {
         const freshPlan = transformTopicAutoSectionDeterministic(freshBody, {
           topicName,
           workspacePath: root.workspacePath,
           memoryRoot: root.memoryRoot,
+          workspaceHash: root.workspaceHash,
+          workspaceSlug: root.workspaceSlug,
+          isExternalCustomDir: root.isExternalCustomDir,
+          fileHeader: freshMeta,
           staleDays: safeStaleDays,
           nowMs
         });
@@ -3410,6 +3863,8 @@ export function consolidateMemoryBankDeterministic({
       {
         memoryRoot: root.memoryRoot,
         workspaceSlug: root.workspaceSlug,
+        workspaceHash: root.workspaceHash,
+        preserveForeignWorkspaceHeader: true,
         lockTimeoutMs,
         nowFn
       }
@@ -3456,13 +3911,22 @@ export function consolidateMemoryBankDeterministic({
     } else {
       totalBeforeBytes += beforeBodyBytes;
       totalAfterBytes += beforeBodyBytes;
+      const failReason = writeRes.ok ? null : writeRes.reason || "write_failed";
+      if (!writeRes.ok) {
+        failedTopics.push({
+          topic: topicName,
+          filePath: fullPath,
+          reason: failReason
+        });
+      }
       topicPlans.push({
         topic: topicName,
         rev: writeRes.rev ?? state.rev,
         changed: false,
         applied: false,
         blocked: !writeRes.ok,
-        ...(writeRes.ok ? {} : { reason: writeRes.reason || "write_failed" }),
+        failed: !writeRes.ok,
+        ...(failReason ? { reason: failReason } : {}),
         beforeBytes: beforeBodyBytes,
         afterBytes: beforeBodyBytes,
         savedBytes: 0,
@@ -3474,6 +3938,7 @@ export function consolidateMemoryBankDeterministic({
   }
 
   let indexRev = null;
+  let indexError = null;
   let ftsSync = null;
   if (!dryRun && anyWritten) {
     const maxIndexLines = Math.max(
@@ -3495,12 +3960,16 @@ export function consolidateMemoryBankDeterministic({
       {
         memoryRoot: root.memoryRoot,
         workspaceSlug: root.workspaceSlug,
+        workspaceHash: root.workspaceHash,
+        preserveForeignWorkspaceHeader: true,
         lockTimeoutMs,
         nowFn
       }
     );
     if (indexRes?.ok) {
       indexRev = indexRes.rev;
+    } else if (indexRes && !indexRes.ok) {
+      indexError = indexRes.reason || "index_write_failed";
     }
     if (syncFts && store) {
       const syncCfg = {
@@ -3521,10 +3990,15 @@ export function consolidateMemoryBankDeterministic({
     }
   }
 
+  const ok = failedTopics.length === 0 && !indexError;
+  const reason = ok ? null : failedTopics[0]?.reason || indexError || "write_failed";
+
   return {
-    ok: true,
+    ok,
+    ...(reason ? { reason } : {}),
     dryRun: Boolean(dryRun),
     changed: anyChanged,
+    anyWritten,
     memoryRoot: root.memoryRoot,
     workspacePath: root.workspacePath,
     staleDays: safeStaleDays,
@@ -3534,6 +4008,8 @@ export function consolidateMemoryBankDeterministic({
     removedCount: totalRemoved,
     mergedCount: totalMerged,
     blockedTopics,
+    failedTopics,
+    ...(indexError ? { indexError } : {}),
     topics: topicPlans,
     indexRev,
     ftsSync

@@ -592,7 +592,7 @@ test("v1.9.2-4 (P2): unlimited-history SQLite hardening — 33-row FTS archive c
   }
 });
 
-test("v1.9.2-5 (P2): atomic CAS lease pruning protects concurrently resumed leases + WAL scan cache invalidation & streaming opendir cap", () => {
+test("v1.9.2-5 (P2): atomic CAS lease pruning protects concurrently resumed leases + WAL scan cache invalidation & streaming opendir cap", (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-v192-cas-wal-"));
   const store = new ContextModeStore({ dbPath: path.join(tmpDir, "context.db") });
   try {
@@ -668,13 +668,23 @@ test("v1.9.2-5 (P2): atomic CAS lease pruning protects concurrently resumed leas
     fs.mkdirSync(path.dirname(zLog), { recursive: true });
     fs.writeFileSync(zLog, '{"type":"USER_INPUT"}\n', "utf8");
     clearTranscriptScanCache();
-    const capped = findTranscriptForConversation(null, {
+    let entriesRead = 0;
+    const opendir = fs.opendirSync;
+    t.mock.method(fs, "opendirSync", (root, ...args) => {
+      const dir = opendir(root, ...args);
+      if (root === fileHeavyBrain) {
+        const read = dir.readSync.bind(dir);
+        dir.readSync = () => { entriesRead++; return read(); };
+      }
+      return dir;
+    });
+    findTranscriptForConversation(null, {
       extraRoots: [fileHeavyBrain],
       includeDefaultRoots: false,
       maxEntries: 5,
       noCache: true
     });
-    assert.equal(capped, null, "Streaming Tier-2 scan must count regular files toward maxEntries");
+    assert.equal(entriesRead, 5, "Streaming Tier-2 scan must count regular files toward maxEntries");
   } finally {
     clearTranscriptScanCache();
     store.close();

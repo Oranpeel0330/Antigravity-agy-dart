@@ -1615,6 +1615,7 @@ test("Audit P1/P2/P3 (H-2, H-26, M-31, M-32, M-33, P3-14, P3-15): install.mjs, c
         workspace: fakeWs,
         configDir: fakeCfgHome,
         live: true,
+        trustWorkspaceMcp: true,
         timeoutMs: 6000
       });
       const okSrv = liveRep.mcp.servers.find((s) => s.name === "win-shim-ok");
@@ -1785,7 +1786,8 @@ test("Audit Edge Cases (C-1 live rollback, M-1 no-timestamp idempotency, M-3 std
     assert.equal(rCli.status, 0, `H-22 cli-filter failed: ${rCli.stderr}`);
     assert.ok(rCli.stdout.includes('hi "quoted" *? 中文输出'), `H-22 cli-filter mangled quotes/glob/CJK: ${JSON.stringify(rCli.stdout)}`);
 
-    // 6. M-32: install.mjs --project sets skipDb=true and does NOT touch pre-existing DB cutoff
+    // 6. M-32 (updated for Option B): install.mjs --project rejects cutoff-changing --mode,
+    //    while default --project & --project --mode no-read-hook succeed and never touch global DB cutoff
     const projDir = path.join(tmpDir, "my-proj");
     fs.mkdirSync(projDir, { recursive: true });
     const isoDb = path.join(tmpDir, "global-iso.db");
@@ -1793,7 +1795,7 @@ test("Audit Edge Cases (C-1 live rollback, M-1 no-timestamp idempotency, M-3 std
     preDb.setCutoff(8192, null);
     preDb.close();
 
-    const rProj = spawnSync(
+    const rProjRejected = spawnSync(
       process.execPath,
       [path.join(ROOT, "scripts", "install.mjs"), "install", "--project", projDir, "--mode", "fast-32k"],
       {
@@ -1802,9 +1804,38 @@ test("Audit Edge Cases (C-1 live rollback, M-1 no-timestamp idempotency, M-3 std
         env: { ...process.env, AGY_DART_DB_PATH: isoDb }
       }
     );
-    assert.equal(rProj.status, 0, `M-32 --project install failed: ${rProj.stdout}\n${rProj.stderr}`);
-    const afterDb = openStore(isoDb);
-    assert.equal(afterDb.getCutoff(null), 8192, "M-32: --project install overwrote global DB cutoff!");
+    assert.notEqual(rProjRejected.status, 0, "M-32: --project --mode fast-32k must fail cleanly");
+    assert.match(rProjRejected.stderr, /global SQLite read cutoff|AGY_DART_MAX_READ_BYTES/i);
+    let afterDb = openStore(isoDb);
+    assert.equal(afterDb.getCutoff(null), 8192, "M-32: rejected --project install must not touch global DB cutoff");
+    afterDb.close();
+
+    const rProjDefault = spawnSync(
+      process.execPath,
+      [path.join(ROOT, "scripts", "install.mjs"), "install", "--project", projDir],
+      {
+        encoding: "utf8",
+        windowsHide: true,
+        env: { ...process.env, AGY_DART_DB_PATH: isoDb }
+      }
+    );
+    assert.equal(rProjDefault.status, 0, `M-32 default --project install failed: ${rProjDefault.stdout}\n${rProjDefault.stderr}`);
+    afterDb = openStore(isoDb);
+    assert.equal(afterDb.getCutoff(null), 8192, "M-32: default --project install overwrote global DB cutoff!");
+    afterDb.close();
+
+    const rProjNoRead = spawnSync(
+      process.execPath,
+      [path.join(ROOT, "scripts", "install.mjs"), "install", "--project", projDir, "--mode", "no-read-hook"],
+      {
+        encoding: "utf8",
+        windowsHide: true,
+        env: { ...process.env, AGY_DART_DB_PATH: isoDb }
+      }
+    );
+    assert.equal(rProjNoRead.status, 0, `M-32 --project --mode no-read-hook failed: ${rProjNoRead.stdout}\n${rProjNoRead.stderr}`);
+    afterDb = openStore(isoDb);
+    assert.equal(afterDb.getCutoff(null), 8192, "M-32: --project --mode no-read-hook overwrote global DB cutoff!");
     afterDb.close();
   } finally {
     for (const s of openStores) {

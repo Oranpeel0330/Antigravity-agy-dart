@@ -7,7 +7,58 @@ export const REPO = "zou172866/Antigravity-agy-dart";
 export const RELEASES_URL = `https://github.com/${REPO}/releases`;
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${REPO}/releases/latest`;
 export const VERSION_ROUTE = "/api/version";
-const RELEASE_DOWNLOAD_PREFIX = `https://github.com/${REPO}/releases/download/`;
+export const RELEASE_DOWNLOAD_PATH_PREFIX = `/${REPO}/releases/download/`;
+
+/**
+ * Validate that a release asset URL is a canonical HTTPS URL under this repo's GitHub Releases
+ * download prefix, rejecting backslashes, userinfo, custom ports, and raw/encoded path traversal.
+ */
+export function isValidReleaseAssetUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 1024) return false;
+  if (/[\\\s\x00-\x1f\x7f]/.test(trimmed)) return false;
+  if (/(?:%2e|%2f|%5c)/i.test(trimmed)) return false;
+  if (/(?:^|[/?#])\.\.?(?=$|[/?#])/.test(trimmed)) return false;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    parsed.origin !== "https://github.com" ||
+    parsed.port ||
+    parsed.username ||
+    parsed.password
+  ) {
+    return false;
+  }
+  if (!parsed.pathname.startsWith(RELEASE_DOWNLOAD_PATH_PREFIX)) return false;
+  const rest = parsed.pathname.slice(RELEASE_DOWNLOAD_PATH_PREFIX.length);
+  if (!rest || rest.startsWith("/")) return false;
+  const segments = rest.split("/");
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === "..") return false;
+    let cur = seg;
+    for (let round = 0; round < 3; round += 1) {
+      if (/(?:%2e|%2f|%5c)/i.test(cur)) return false;
+      let next;
+      try {
+        next = decodeURIComponent(cur);
+      } catch {
+        return false;
+      }
+      if (!next || next === "." || next === ".." || next.includes("/") || next.includes("\\")) {
+        return false;
+      }
+      if (next === cur) break;
+      cur = next;
+    }
+  }
+  return true;
+}
 
 const MAX_UNSPECIFIED_RATE_LIMITS = 4;
 const MANUAL_DEDUPE_MS = 5000;
@@ -100,13 +151,13 @@ export function selectReleasePackageAsset(assets, version) {
   for (const asset of assets) {
     if (!asset || asset.name !== expectedName) continue;
     const url = typeof asset.browser_download_url === "string" ? asset.browser_download_url.trim() : "";
-    if (!url.startsWith(RELEASE_DOWNLOAD_PREFIX)) continue;
+    if (!isValidReleaseAssetUrl(url)) continue;
     const digest = typeof asset.digest === "string" ? asset.digest.trim() : "";
     const match = /^sha256:([0-9a-f]{64})$/i.exec(digest);
     if (!match) continue;
     return {
       assetName: expectedName,
-      assetUrl: url,
+      assetUrl: new URL(url).href,
       assetSha256: match[1].toLowerCase()
     };
   }

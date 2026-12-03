@@ -6,6 +6,11 @@
  * and `./stable-json.js` (zero `node:fs`, zero `node:sqlite`, zero transcript/summary
  * scanning) so per-tool-call hooks pay minimal parse/link cost.
  */
+import {
+  hasLegacyBattleRoot, isBattleModePayload, isSubagentLeasePayload, sanitizeConversationId,
+  SUBAGENT_ROLE_RE, PRIMARY_HOST_AGENT_NAME_RE
+} from "./conversation-identity.js";
+export { isSubagentLeasePayload, sanitizeConversationId, SUBAGENT_ROLE_RE, PRIMARY_HOST_AGENT_NAME_RE };
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isHighReasoningModel } from "./cache/profiles.js";
@@ -21,16 +26,11 @@ export const WATCHDOG_PHASES = Object.freeze({
   SUBAGENT_BG: "SUBAGENT_BG"
 });
 
-const RESERVED_CONV_IDS = new Set(["default", "all", "lifetime", "app"]);
 const SLASH_COMPACT_RE = /^\s*\/compact(?:\s|$)/i;
 export const TTL_KEEPALIVE_PROMPT_RE = /\[agy-dart TTL(?:保活| Keepalive)(?:\s|\])/i;
 export const HEADLESS_FINISH_PROMPT_RE =
   /\bWhen you are done,\s*call the finish tool with your result\./i;
 export const CLI_TRANSCRIPT_PATH_RE = /(?:^|[\\/])\.gemini[\\/]antigravity-cli(?:[\\/]|$)/i;
-export const SUBAGENT_ROLE_RE =
-  /(?:^|[-_\s/])(?:sub[-_]?agent|worker|monitor|swarm|research(?:er)?|verifier|review(?:er)?|explor(?:er|e)|audit(?:or)?|investigat(?:or)?|browser|image[-_]?generator)(?:$|[-_\s/])|^(?:DeepCoder|DeepInvestigator)[A-Za-z0-9_-]*$/i;
-export const PRIMARY_HOST_AGENT_NAME_RE =
-  /^(?:antigravity|main|default|primary|chat|user|assistant|cascade|coordinator)$/i;
 export const SUBAGENT_GENESIS_SYS_MSG_RE =
   /\[Message\]\s+timestamp=\S+\s+sender=[0-9a-f-]{8,}|<original_task>|<subagent_reminder>|\brunning as a subagent,\s*invoked by a caller agent\b|<swarm_(?:brief|board|assignment)>|\[Swarm\s+(?:Brief|Assignment|Worker)\b|\bYou are a swarm worker\b|\bswarm_monitor\s+SKILL\.md\b/i;
 export const SUBAGENT_TOOL_RE =
@@ -40,7 +40,9 @@ export const SLOW_GEN_TOOL_RE = /^(?:generate_image|image_generator)$/i;
 export const KNOWN_MCP_TOOL_RE =
   /^(?:ctx_execute|ctx_batch|ctx_index|ctx_search|ctx_resume|ctx_stats|ctx_doctor|ctx_purge|batch_search|apply_edits|read_slices|run_checks|list_resources|read_resource)$/i;
 const HOST_NAMESPACE_RE = /^(?:default_api|builtin|host|antigravity|core|native)$/i;
-const BG_RESPONSE_RE = /\b(?:running as a background task|background task with task id|scheduled|running in the background)\b/i;
+const BG_CAPABLE_TOOL_RE = /^(?:run_command|schedule|manage_task|invoke_subagent|run_workflow|swarm)$/i;
+const BG_RESPONSE_RE =
+  /\b(?:tool is running as a background task|running as a background task|background task with task id|running in the background as (?:a )?task|running in the background|background task id\s*:|task id\s*:\s*[A-Za-z0-9._-]+)\b/i;
 const MAX_PENDING_SLOW_CALLS = 8;
 
 const AMBIGUOUS_LEAF_DIR_RE =
@@ -124,162 +126,12 @@ export function computeCausalTurnLlmFloorTs(lease, nowMs) {
   return floor;
 }
 
-export function isSubagentLeasePayload(payload = {}, env = process.env) {
-  const envSub = String(env?.ANTIGRAVITY_SUBAGENT || "").trim().toLowerCase();
-  if (envSub === "1" || envSub === "true") return true;
-  const envSwarmWorker = String(env?.ANTIGRAVITY_SWARM_WORKER || "").trim().toLowerCase();
-  if (envSwarmWorker === "1" || envSwarmWorker === "true") return true;
-  if (env?.ANTIGRAVITY_PARENT_CONVERSATION_ID) return true;
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
-  const common =
-    payload.common && typeof payload.common === "object" && !Array.isArray(payload.common) ? payload.common : null;
-  const meta =
-    payload.metadata && typeof payload.metadata === "object" && !Array.isArray(payload.metadata)
-      ? payload.metadata
-      : null;
-
-  for (const bag of [payload, common, meta]) {
-    if (!bag) continue;
-    if (
-      bag.subagent === true ||
-      bag.isSubagent === true ||
-      bag.is_subagent === true ||
-      bag.swarmWorker === true ||
-      bag.isSwarmWorker === true ||
-      bag.is_swarm_worker === true
-    ) {
-      return true;
-    }
-    if (
-      (typeof bag.subagentId === "string" && bag.subagentId.trim()) ||
-      (typeof bag.subagent_id === "string" && bag.subagent_id.trim())
-    ) {
-      return true;
-    }
-    const workerName = [bag.workerName, bag.worker_name, bag.rosterName, bag.roster_name]
-      .find((v) => typeof v === "string" && v.trim());
-    if (workerName && !PRIMARY_HOST_AGENT_NAME_RE.test(workerName.trim())) {
-      return true;
-    }
-    const swarmObj = bag.swarm && typeof bag.swarm === "object" && !Array.isArray(bag.swarm) ? bag.swarm : null;
-    if (swarmObj) {
-      if (swarmObj.isWorker === true || swarmObj.is_worker === true) return true;
-      const swRole = typeof swarmObj.role === "string" ? swarmObj.role.trim() : "";
-      if (swRole && !PRIMARY_HOST_AGENT_NAME_RE.test(swRole) && SUBAGENT_ROLE_RE.test(swRole)) return true;
-      const swName = [swarmObj.workerName, swarmObj.worker_name, swarmObj.name]
-        .find((v) => typeof v === "string" && v.trim());
-      if (swName && !PRIMARY_HOST_AGENT_NAME_RE.test(swName.trim()) && swRole.toLowerCase() !== "coordinator") {
-        return true;
-      }
-    }
-    const spec = bag.subagentSpec ?? bag.subagent_spec ?? null;
-    if (spec && typeof spec === "object" && !Array.isArray(spec) && Object.keys(spec).length > 0) {
-      return true;
-    }
-    const depth = Number(bag.nestingDepth ?? bag.nesting_depth);
-    if (Number.isFinite(depth) && depth > 0) return true;
-  }
-
-  const convId = sanitizeConversationId(
-    payload.conversationId ||
-      payload.conversation_id ||
-      common?.conversationId ||
-      common?.conversation_id ||
-      payload.sessionId ||
-      payload.session_id ||
-      ""
-  );
-  const directParent = sanitizeConversationId(
-    payload.parentConversationId ||
-      payload.parent_conversation_id ||
-      common?.parentConversationId ||
-      common?.parent_conversation_id ||
-      meta?.parentConversationId ||
-      meta?.parent_conversation_id ||
-      payload.parentSessionId ||
-      payload.parent_session_id ||
-      meta?.parentSessionId ||
-      meta?.parent_session_id ||
-      ""
-  );
-  if (directParent && directParent !== convId) return true;
-
-  const isBattle = Boolean(
-    payload.isBattleMode ||
-      payload.is_battle_mode ||
-      common?.isBattleMode ||
-      common?.is_battle_mode ||
-      meta?.isBattleModeFork ||
-      meta?.is_battle_mode_fork
-  );
-  const rootId = sanitizeConversationId(
-    payload.rootConversationId ||
-      payload.root_conversation_id ||
-      common?.rootConversationId ||
-      common?.root_conversation_id ||
-      meta?.rootConversationId ||
-      meta?.root_conversation_id ||
-      env?.ANTIGRAVITY_ROOT_CONVERSATION_ID ||
-      ""
-  );
-  if (!isBattle && convId && rootId && rootId !== convId) return true;
-
-  const roleCandidates = [
-    payload.role,
-    payload.agentRole,
-    payload.agent_role,
-    payload.agentType,
-    payload.agent_type,
-    payload.agentName,
-    payload.agent_name,
-    payload.swarmRole,
-    payload.swarm_role,
-    payload.sessionType,
-    payload.session_type,
-    payload.sessionKind,
-    payload.session_kind,
-    common?.agentName,
-    common?.agent_name,
-    common?.role,
-    common?.swarmRole,
-    common?.swarm_role,
-    meta?.role,
-    meta?.agentRole,
-    meta?.agent_role,
-    meta?.agentType,
-    meta?.agent_type,
-    meta?.agentName,
-    meta?.agent_name,
-    meta?.swarmRole,
-    meta?.swarm_role
-  ];
-  for (const candidate of roleCandidates) {
-    if (typeof candidate === "string" && candidate.trim()) {
-      const clean = candidate.trim();
-      if (!PRIMARY_HOST_AGENT_NAME_RE.test(clean) && (clean.toLowerCase() === "self" || SUBAGENT_ROLE_RE.test(clean))) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 export function getToolTimeoutTier(toolKind = "", phase = "") {
   if (phase === WATCHDOG_PHASES.SUBAGENT_BG || toolKind === "subagent" || toolKind === "async_cmd") return 4;
   if (toolKind === "sync_cmd" || toolKind === "mcp_long") return 3;
   if (toolKind === "mcp") return 2;
   if (toolKind === "read" || toolKind === "host") return 1;
   return 0;
-}
-
-export function sanitizeConversationId(raw) {
-  if (typeof raw !== "string") return "";
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 128) return "";
-  if (trimmed === "." || trimmed === ".." || trimmed.includes("..")) return "";
-  if (!/^[A-Za-z0-9._-]+$/.test(trimmed)) return "";
-  if (RESERVED_CONV_IDS.has(trimmed.toLowerCase())) return "";
-  return trimmed;
 }
 
 export function getWatchdogLeaseKey(conversationId) {
@@ -849,6 +701,7 @@ export function normalizeWatchdogLease(raw, fallbackConvId = "") {
     rootSessionId: sanitizeConversationId(raw.rootSessionId) || conversationId,
     parentConversationId: sanitizeConversationId(raw.parentConversationId) || "",
     isSubagent: Boolean(raw.isSubagent),
+    ...(raw.isSubagent && raw.battleWorkerConfirmed === true ? { battleWorkerConfirmed: true } : {}),
     phase,
     subphase: typeof raw.subphase === "string" ? raw.subphase.slice(0, 48) : "",
     startedTs,
@@ -1069,24 +922,32 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
   );
   if (!directConvId) return null;
 
-  const rootSessionId =
-    sanitizeConversationId(
-      safeOptions.rootSessionId ||
-        safePayload.rootConversationId ||
-        safePayload.root_conversation_id ||
-        safePayload.parentConversationId ||
-        safePayload.parent_conversation_id ||
-        process.env.ANTIGRAVITY_ROOT_CONVERSATION_ID ||
-        process.env.ANTIGRAVITY_PARENT_CONVERSATION_ID ||
-        ""
-    ) || directConvId;
+  const isBattleMode = isBattleModePayload(safePayload, safeOptions);
   let parentConversationId = sanitizeConversationId(
     safeOptions.parentConversationId ||
       safePayload.parentConversationId ||
       safePayload.parent_conversation_id ||
+      safePayload.common?.parentConversationId || safePayload.common?.parent_conversation_id ||
+      safePayload.metadata?.parentConversationId || safePayload.metadata?.parent_conversation_id ||
+      safePayload.parentSessionId || safePayload.parent_session_id ||
+      safePayload.common?.parentSessionId || safePayload.common?.parent_session_id ||
+      safePayload.metadata?.parentSessionId || safePayload.metadata?.parent_session_id ||
       process.env.ANTIGRAVITY_PARENT_CONVERSATION_ID ||
       ""
   );
+  const rawRootSessionId = sanitizeConversationId(
+    safeOptions.rootSessionId ||
+      safePayload.rootConversationId ||
+      safePayload.root_conversation_id ||
+      safePayload.parentConversationId ||
+      safePayload.parent_conversation_id ||
+      process.env.ANTIGRAVITY_ROOT_CONVERSATION_ID ||
+      process.env.ANTIGRAVITY_PARENT_CONVERSATION_ID ||
+      ""
+  );
+  const payloadIsSubagent = isSubagentLeasePayload(safePayload);
+  const isPrimaryBattleBranch = isBattleMode && !parentConversationId && !payloadIsSubagent && !safeOptions.isSubagent;
+  const rootSessionId = isPrimaryBattleBranch ? directConvId : rawRootSessionId || directConvId;
   const rawPromptForHeadlessCheck =
     typeof (safePayload.lastUserInput ?? safePayload.last_user_input) === "string"
       ? String(safePayload.lastUserInput ?? safePayload.last_user_input)
@@ -1096,11 +957,61 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
     : Boolean(
         safeOptions.isSubagent ||
           (parentConversationId && parentConversationId !== directConvId) ||
-          (rootSessionId && rootSessionId !== directConvId) ||
-          isSubagentLeasePayload(safePayload) ||
+          (!isBattleMode && rootSessionId && rootSessionId !== directConvId) ||
+          payloadIsSubagent ||
           isHeadlessWorkerPrompt(rawPromptForHeadlessCheck)
       );
 
+  // Execute any external read-only summary lookup BEFORE entering SQLite BEGIN IMMEDIATE write tx.
+  const preExisting = readWatchdogLease(store, directConvId);
+  const preTranscriptPath =
+    (typeof safeOptions.transcriptPath === "string" && safeOptions.transcriptPath.trim()) ||
+    (typeof safePayload.transcriptPath === "string" && safePayload.transcriptPath.trim()) ||
+    (typeof safePayload.transcript_path === "string" && safePayload.transcript_path.trim()) ||
+    preExisting?.transcriptPath ||
+    "";
+  const preCwd =
+    sanitizeCwd(safeOptions.cwd || extractPayloadWorkspaceRoot(safePayload) || "") || preExisting?.cwd || "";
+  let preTitle = "";
+  if (typeof safeOptions.convTitle === "string" && safeOptions.convTitle.trim()) {
+    preTitle = sanitizeWatchdogText(safeOptions.convTitle, 36);
+  } else {
+    preTitle = extractInlinePayloadTitle(safePayload);
+  }
+  const summaryLookupFn =
+    typeof safeOptions.lookupSummaryFn === "function" ? safeOptions.lookupSummaryFn : _registeredSummaryLookup;
+  let summaryResult = null;
+  if (
+    summaryLookupFn &&
+    (!preTitle || !preCwd || (!isSubagent && !preExisting?.isSubagent && !preExisting?.convTitle)) &&
+    (safeOptions.summaryDbPath || safeOptions.lookupSummary === true)
+  ) {
+    summaryResult = summaryLookupFn(directConvId, {
+      payload: safePayload,
+      cwd: preCwd,
+      transcriptPath: preTranscriptPath,
+      summaryDbPath: safeOptions.summaryDbPath || "",
+      allowDefaultDb: safeOptions.allowDefaultDb !== false,
+      checkSubagent: !isSubagent && !preExisting?.isSubagent
+    });
+    if (summaryResult?.isSubagent) isSubagent = true;
+    if (!parentConversationId && summaryResult?.parentConversationId && summaryResult.parentConversationId !== directConvId) {
+      parentConversationId = summaryResult.parentConversationId;
+    }
+  }
+
+  const runInWriteTx = (fn) => {
+    if (typeof store._withWriteTx === "function") {
+      if (typeof store.open === "function") store.open();
+      if (store.db?.isTransaction) {
+        return fn();
+      }
+      return store._withWriteTx(fn);
+    }
+    return fn();
+  };
+
+  return runInWriteTx(() => {
   const existing = readWatchdogLease(store, directConvId);
   const base = existing || {
     v: 1,
@@ -1165,27 +1076,9 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
   } else {
     resolvedTitle = extractInlinePayloadTitle(safePayload);
   }
-  const summaryLookupFn =
-    typeof safeOptions.lookupSummaryFn === "function" ? safeOptions.lookupSummaryFn : _registeredSummaryLookup;
-  if (
-    summaryLookupFn &&
-    (!resolvedTitle || !resolvedCwd || (!isSubagent && !base.isSubagent && !base.convTitle)) &&
-    (safeOptions.summaryDbPath || safeOptions.lookupSummary === true)
-  ) {
-    const summary = summaryLookupFn(directConvId, {
-      payload: safePayload,
-      cwd: resolvedCwd,
-      transcriptPath: resolvedTranscriptPath,
-      summaryDbPath: safeOptions.summaryDbPath || "",
-      allowDefaultDb: safeOptions.allowDefaultDb !== false,
-      checkSubagent: !isSubagent && !base.isSubagent
-    });
-    if (!resolvedTitle && summary.title) resolvedTitle = summary.title;
-    if (!resolvedCwd && summary.cwd) resolvedCwd = summary.cwd;
-    if (summary.isSubagent) isSubagent = true;
-    if (!parentConversationId && summary.parentConversationId && summary.parentConversationId !== directConvId) {
-      parentConversationId = summary.parentConversationId;
-    }
+  if (summaryResult) {
+    if (!resolvedTitle && summaryResult.title) resolvedTitle = summaryResult.title;
+    if (!resolvedCwd && summaryResult.cwd) resolvedCwd = summaryResult.cwd;
   }
 
   let resolvedWorkspaceLabel = base.workspaceLabel || "";
@@ -1206,10 +1099,11 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
     }
   }
 
+  const legacyBattleRoot = hasLegacyBattleRoot(existing, safePayload, directConvId);
   const effectiveRootSessionId =
     rootSessionId && rootSessionId !== directConvId
       ? rootSessionId
-      : base.rootSessionId && base.rootSessionId !== directConvId
+      : !legacyBattleRoot && base.rootSessionId && base.rootSessionId !== directConvId
         ? base.rootSessionId
         : parentConversationId && parentConversationId !== directConvId
           ? parentConversationId
@@ -1223,7 +1117,8 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
       parentConversationId && parentConversationId !== directConvId
         ? parentConversationId
         : base.parentConversationId || "",
-    isSubagent: isSubagent || base.isSubagent,
+    isSubagent: isSubagent || (!legacyBattleRoot && base.isSubagent),
+    ...(isBattleMode && isSubagent ? { battleWorkerConfirmed: true } : {}),
     cwd: resolvedCwd,
     workspaceLabel: resolvedWorkspaceLabel,
     convTitle: resolvedTitle || base.convTitle || "",
@@ -1442,6 +1337,18 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
       next.stopReason = "";
     }
   } else if (eventName === "PostToolUse") {
+    const existingStopTs = Math.max(
+      existing?.updatedTs || 0,
+      existing?.phaseChangedTs || 0,
+      existing?.idleAnchorTs || 0
+    );
+    if (
+      existing &&
+      existing.phase === WATCHDOG_PHASES.IDLE &&
+      (existing.updatedTs >= now || (existing.hookEvent === "Stop" && existingStopTs >= now))
+    ) {
+      return existing;
+    }
     const toolCall = safePayload.toolCall && typeof safePayload.toolCall === "object" ? safePayload.toolCall : {};
     const toolName = safeOptions.toolName || toolCall.name || "";
     const toolArgs = safeOptions.toolArgs || toolCall.args || {};
@@ -1456,7 +1363,11 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
     const cls = classifyToolExecutionKind(toolName, toolArgs, {
       asyncBypassMs: safeOptions.asyncBypassMs
     });
-    const launchedBg = cls.isBackground || (responseText && BG_RESPONSE_RE.test(responseText));
+    const canCheckBgResponse = Boolean(
+      !cls.isBackground && cls.activeToolKind !== "mcp" && BG_CAPABLE_TOOL_RE.test(cls.activeTool || "")
+    );
+    const launchedBg =
+      cls.isBackground || Boolean(canCheckBgResponse && responseText && BG_RESPONSE_RE.test(responseText));
     const existingTier = existing ? getToolTimeoutTier(existing.activeToolKind, existing.phase) : 0;
     const completedTier = getToolTimeoutTier(cls.activeToolKind, WATCHDOG_PHASES.TOOL_RUNNING);
     const livePendingSlow = extractLivePendingSlowCalls(existing, now, 600_000);
@@ -1610,4 +1521,5 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
   }
 
   return writeWatchdogLease(store, next);
+  });
 }

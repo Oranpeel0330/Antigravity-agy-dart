@@ -508,19 +508,89 @@ export function isEphemeralScratchOrTempPathOutsideWorkspace(absPath, workspaceC
   );
 }
 
-function extractResponseIsError(payload = {}) {
-  if (payload.isError === true || payload.is_error === true || Boolean(payload.error)) return true;
-  const candidates = [
+const CANCELLED_OR_FAILED_STATUS_RE =
+  /^(?:cancell?ed|user_cancell?ed|aborted|error|failed|rejected|denied|interrupted)$/i;
+
+function getResponseContainers(payload = {}) {
+  return [
+    payload,
     payload.toolResponse,
     payload.tool_response,
     payload.response,
     payload.result,
-    payload.toolCall?.result
-  ];
-  for (const c of candidates) {
-    if (c && typeof c === "object" && (c.isError === true || c.is_error === true)) return true;
+    payload.toolOutput,
+    payload.tool_output,
+    payload.toolCall,
+    payload.toolCall?.result,
+    payload.toolCall?.output,
+    payload.toolResponse?.result,
+    payload.tool_response?.result,
+    payload.response?.result
+  ].filter((c) => c && typeof c === "object");
+}
+
+function extractResponseIsError(payload = {}) {
+  for (const c of getResponseContainers(payload)) {
+    if (c.isError === true || c.is_error === true || Boolean(c.error)) return true;
   }
   return false;
+}
+
+function hasCancelledOrFailedSignal(payload = {}) {
+  for (const c of getResponseContainers(payload)) {
+    if (
+      c.cancelled === true ||
+      c.canceled === true ||
+      c.aborted === true ||
+      c.isCancelled === true ||
+      c.is_cancelled === true ||
+      c.isCanceled === true ||
+      c.is_canceled === true ||
+      c.rejected === true ||
+      c.denied === true ||
+      c.interrupted === true ||
+      c.failed === true
+    ) {
+      return true;
+    }
+    for (const rawStatus of [c.status, c.state, c.outcome, c.reason, c.code]) {
+      if (typeof rawStatus === "string" && CANCELLED_OR_FAILED_STATUS_RE.test(rawStatus.trim())) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function parsePositiveLineNumber(raw) {
+  if (raw === null || raw === undefined || typeof raw === "boolean") return null;
+  if (typeof raw === "number") {
+    return Number.isInteger(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+function readRollbackReceipt(responseText, paths, editArgs) {
+  const firstLine = responseText.trimStart().split(/\r?\n/, 1)[0];
+  if (!/^(?:Partial rollback\b|Write failed \(partial rollback failed for:)/i.test(firstLine)) return null;
+  const receipt = parseMaybeJson(firstLine.slice("Partial rollback ".length));
+  const cwd = typeof receipt?.cwd === "string" && path.isAbsolute(receipt.cwd) ? receipt.cwd : null;
+  // An omitted tool cwd can resolve to a different MCP workspace than the host hook cwd.
+  if (cwd) paths = extractInvalidationTargets("apply_edits", { ...editArgs, cwd }, cwd).paths;
+  const validIndexes = indexes => Array.isArray(indexes) &&
+    indexes.every(i => Number.isInteger(i) && i >= 0 && i < paths.length);
+  if (!validIndexes(receipt?.changed) || !validIndexes(receipt?.unknown)) {
+    // Older servers and clipped receipts cannot identify which files survived.
+    return { invalidate: paths, changed: [] };
+  }
+  const changed = receipt.changed.map(i => paths[i]);
+  return { cwd, invalidate: [...new Set([...changed, ...receipt.unknown.map(i => paths[i])])], changed };
 }
 
 function extractPartialAppliedPaths(responseText, toolName, args = {}, cwd = process.cwd(), candidatePaths = []) {
@@ -1437,31 +1507,35 @@ export async function processPostToolPayload(rawPayload) {
   const fastFingerprint = fastToolName ? fastToolFingerprint(fastToolName, responseText) : null;
   const responseIsError = extractResponseIsError(payload);
   const bareToolName = stripHostNamespace(toolName);
-  const isReadTool = bareToolName === "read_file" || bareToolName === "view_file" || bareToolName === "read";
-  const readWasCancelledOrFailed =
-    isReadTool &&
-    (responseIsError ||
-      payload.cancelled === true ||
-      payload.aborted === true ||
-      payload.isCancelled === true ||
-      payload.is_cancelled === true ||
-      String(payload.status || "").toLowerCase() === "cancelled" ||
-      String(payload.status || "").toLowerCase() === "aborted" ||
-      String(payload.status || "").toLowerCase() === "error");
+  const bareToolLower = bareToolName.toLowerCase();
+  const isReadTool = bareToolLower === "read_file" || bareToolLower === "view_file" || bareToolLower === "read";
+  const claudeReadResult = payload.tool_name === "Read" && (isDirectRun || payload.tool_use_id) &&
+    (payload.hook_event_name === "PostToolUse" || payload.hook_event_name === "PostToolUseFailure");
+  const readWasCancelledOrFailed = isReadTool && (responseIsError || hasCancelledOrFailedSignal(payload) ||
+    payload.hook_event_name === "PostToolUseFailure" || payload.is_interrupt === true);
   let failedReadTarget = null;
-  if (readWasCancelledOrFailed) {
-    const rawReadPath = cleanPath(
-      args.Path || args.path || args.AbsolutePath || args.absolute_path || args.file_path || args.filePath || args.TargetFile
+  if (readWasCancelledOrFailed && !claudeReadResult) {
+    const rawReadPath = expandHookPath(
+      args.Path ||
+        args.path ||
+        args.AbsolutePath ||
+        args.absolutePath ||
+        args.absolute_path ||
+        args.file_path ||
+        args.filePath ||
+        args.TargetFile ||
+        args.targetFile
     );
     if (rawReadPath) {
       const absReadPath = path.isAbsolute(rawReadPath) ? path.normalize(rawReadPath) : path.resolve(cwd, rawReadPath);
       const rawStart = args.StartLine ?? args.startLine ?? args.start_line ?? args.offset;
       const rawEnd = args.EndLine ?? args.endLine ?? args.end_line;
       const rawLimit = args.limit ?? args.Limit;
-      const startLine = Number.isFinite(Number(rawStart)) && Number(rawStart) > 0 ? Math.floor(Number(rawStart)) : null;
-      let endLine = Number.isFinite(Number(rawEnd)) && Number(rawEnd) > 0 ? Math.floor(Number(rawEnd)) : null;
-      if (endLine === null && startLine !== null && Number.isFinite(Number(rawLimit)) && Number(rawLimit) > 0) {
-        endLine = startLine + Math.floor(Number(rawLimit)) - 1;
+      const startLine = parsePositiveLineNumber(rawStart);
+      let endLine = parsePositiveLineNumber(rawEnd);
+      const limitNum = parsePositiveLineNumber(rawLimit);
+      if (endLine === null && startLine !== null && limitNum !== null) {
+        endLine = startLine + limitNum - 1;
       }
       failedReadTarget = { absPath: absReadPath, startLine, endLine };
     }
@@ -1475,7 +1549,8 @@ export async function processPostToolPayload(rawPayload) {
     Boolean(directConvId && directConvId !== "default") &&
     (clearAllSession || paths.length > 0 || Boolean(failedReadTarget) || Boolean(verifySignal) || fs.existsSync(resolvedDbPath));
 
-  if (clearAllSession || paths.length > 0 || failedReadTarget || verifySignal || shouldTouchWatchdog || receipt || fastFingerprint) {
+  const finishClaudeRead = claudeReadResult && payload.tool_use_id && fs.existsSync(resolvedDbPath);
+  if (clearAllSession || paths.length > 0 || failedReadTarget || finishClaudeRead || verifySignal || shouldTouchWatchdog || receipt || fastFingerprint) {
     let store = null;
     try {
       const [{ ContextModeStore }, { redactSecrets }, watchdogLeaseMod, filterRulesMod] = await Promise.all([
@@ -1500,6 +1575,11 @@ export async function processPostToolPayload(rawPayload) {
           worktree: cwd,
           directConvId
         });
+      }
+      if (finishClaudeRead) {
+        const rawPath = expandHookPath(args.file_path || args.path);
+        store.finishClaudeRead(directConvId, payload.tool_use_id, args, rawPath ? path.resolve(cwd, rawPath) : "",
+          !readWasCancelledOrFailed && payload.tool_response != null);
       }
       if (failedReadTarget && typeof store.invalidatePendingFileRead === "function") {
         const invalidateCancelledRead = (targetPath) => {
@@ -1546,10 +1626,8 @@ export async function processPostToolPayload(rawPayload) {
           bareToolForWrite === "call_mcp_tool"
             ? parseMaybeJson(args.Arguments ?? args.arguments) || {}
             : args;
-        const isBestEffortApply =
-          (effectiveApplyTool === "apply_edits" || /(?:^|_)apply_edits$/.test(effectiveApplyTool)) &&
-          Boolean(effectiveApplyArgs?.bestEffort) &&
-          !effectiveApplyArgs?.dryRun;
+        const isApply = effectiveApplyTool === "apply_edits" || /(?:^|_)apply_edits$/.test(effectiveApplyTool);
+        const rollback = isApply && !effectiveApplyArgs?.dryRun ? readRollbackReceipt(responseText, paths, effectiveApplyArgs) : null;
         const abortedNoWrite =
           partialApplied === null &&
           !explicitlyApplied &&
@@ -1557,19 +1635,19 @@ export async function processPostToolPayload(rawPayload) {
             /^\s*(?:(?:Atomic edit aborted|Edit aborted|Validation failed)\s*\(0 files modified\)|Write failed \(changes rolled back\)|Dry run validated|Encountered error in step execution|Tool error \(|Error(?:\s*\[[A-Z0-9_]+\])?:)/i.test(
               responseText
             ));
-        // When bestEffort apply_edits returns isError with an empty toolResponse (e.g. host omits
-        // PostToolUse response payload), some files may still have been written on disk: fail safe
-        // by invalidating read-dedup/ghost caches for all candidate paths without polluting modifiedFiles.
-        const isUnconfirmedBestEffortError = isBestEffortApply && !responseText && responseIsError;
-        const invalidationPaths =
+        // Without a receipt, an atomic error preserves prior reads. A best-effort
+        // batch may already have published a subset even if the host omits its result.
+        const unconfirmedEdit = isApply && effectiveApplyArgs?.bestEffort &&
+          !effectiveApplyArgs.dryRun && !responseText && responseIsError;
+        const invalidationPaths = rollback ? rollback.invalidate :
           partialApplied !== null
             ? partialApplied
-            : isUnconfirmedBestEffortError
+            : unconfirmedEdit
               ? paths
               : abortedNoWrite
                 ? []
                 : paths;
-        const checkpointSourcePaths =
+        const checkpointSourcePaths = rollback ? rollback.changed :
           partialApplied !== null ? partialApplied : abortedNoWrite ? [] : paths;
         if (invalidationPaths.length > 0) {
           const invalidateSinglePath = (target) => {
@@ -1601,14 +1679,15 @@ export async function processPostToolPayload(rawPayload) {
           }
         }
         if (checkpointSourcePaths.length > 0) {
+          const checkpointCwd = rollback?.cwd || cwd;
           const wsLogicalForm =
-            cwd && typeof cwd === "string" && cwd.trim()
-              ? (process.platform === "win32" ? path.resolve(cwd).toLowerCase() : path.resolve(cwd))
+            checkpointCwd && typeof checkpointCwd === "string" && checkpointCwd.trim()
+              ? (process.platform === "win32" ? path.resolve(checkpointCwd).toLowerCase() : path.resolve(checkpointCwd))
               : "";
           const checkpointPaths = checkpointSourcePaths
             .filter(
               (absPath) =>
-                !isEphemeralScratchOrTempPathOutsideWorkspace(absPath, cwd, {
+                !isEphemeralScratchOrTempPathOutsideWorkspace(absPath, checkpointCwd, {
                   conversationIds: payloadConvIds,
                   transcriptPath: rawTranscriptPath
                 })
@@ -1622,9 +1701,9 @@ export async function processPostToolPayload(rawPayload) {
               return realTarget || absPath;
             });
           if (checkpointPaths.length > 0) {
-            const realCwd = resolveRealPathBestEffort(cwd) || cwd;
+            const realCwd = resolveRealPathBestEffort(checkpointCwd) || checkpointCwd;
             store.recordModifiedFiles(effectiveRootSessionId, checkpointPaths, {
-              worktree: wsLogicalForm ? cwd : realCwd,
+              worktree: wsLogicalForm ? checkpointCwd : realCwd,
               tool: toolName
             });
           }

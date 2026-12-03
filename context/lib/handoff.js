@@ -147,7 +147,12 @@ function flattenPreRedacted(val, maxBytes = 240) {
 
 function redactAndFlatten(val, maxBytes = 240) {
   if (val === null || val === undefined) return "";
-  const redacted = redactSecrets(String(val)).text;
+  let s = String(val);
+  if (typeof s.toWellFormed === "function") {
+    s = s.toWellFormed();
+  }
+  const normalized = s.replace(/[\x00-\x1f\x7f-\x9f]+/g, " ");
+  const redacted = redactSecrets(normalized).text;
   return flattenPreRedacted(redacted, maxBytes);
 }
 
@@ -1082,9 +1087,55 @@ function normalizeConstraintDedupKey(text) {
     .trim();
 }
 
+function isConstraintAlreadyDisplayed(flattened, segDedupKey, displayedEntries) {
+  if (!Array.isArray(displayedEntries) || displayedEntries.length === 0) return false;
+  const needles = [];
+  if (flattened) needles.push(flattened);
+  if (segDedupKey && segDedupKey !== flattened) needles.push(segDedupKey);
+  if (needles.length === 0) return false;
+
+  for (const disp of displayedEntries) {
+    if (!disp) continue;
+    const rawDisp = typeof disp === "string" ? disp : String(disp.text || "");
+    if (!rawDisp) continue;
+    const isTrunc =
+      typeof disp === "object" && typeof disp.truncated === "boolean"
+        ? disp.truncated
+        : rawDisp.endsWith("...");
+    const visible = isTrunc && rawDisp.endsWith("...") ? rawDisp.slice(0, -3) : rawDisp;
+    if (!visible) continue;
+    for (const needle of needles) {
+      let fromIdx = 0;
+      while (fromIdx <= visible.length - needle.length) {
+        const idx = visible.indexOf(needle, fromIdx);
+        if (idx < 0) break;
+        const endIdx = idx + needle.length;
+        fromIdx = idx + 1;
+        if (isTrunc && endIdx >= visible.length && needle !== flattened) {
+          continue;
+        }
+        if (idx > 0 && /[A-Za-z0-9_/\\-]/.test(visible[idx - 1])) {
+          continue;
+        }
+        if (endIdx < visible.length) {
+          const nextCh = visible[endIdx];
+          if (/[A-Za-z0-9_/\\-]/.test(nextCh)) {
+            continue;
+          }
+          if (nextCh === "." && endIdx + 1 < visible.length && /[A-Za-z0-9_-]/.test(visible[endIdx + 1])) {
+            continue;
+          }
+        }
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Extract verbatim hard safety/scope constraints from validated user-role messages only.
- * Newest-first, secret-redacted, deduplicated against initial/recent intent and byte-bounded.
+ * Newest-first, secret-redacted, deduplicated against visibly displayed initial/recent intent and byte-bounded.
  */
 export function extractUserConstraintsFromMessages(
   messages = [],
@@ -1093,7 +1144,8 @@ export function extractUserConstraintsFromMessages(
     maxItemBytes = MAX_USER_CONSTRAINT_ITEM_BYTES,
     maxTotalBytes = MAX_USER_CONSTRAINT_TOTAL_BYTES,
     excludeNormKeys = null,
-    excludeStepIndices = null
+    excludeStepIndices = null,
+    displayedTexts = null
   } = {}
 ) {
   if (!Array.isArray(messages) || messages.length === 0) return [];
@@ -1113,6 +1165,7 @@ export function extractUserConstraintsFromMessages(
       if (stripped) excludeDedupKeys.add(stripped);
     }
   }
+  const displayedEntries = Array.isArray(displayedTexts) ? displayedTexts : [];
   let usedBytes = 0;
 
   for (let i = messages.length - 1; i >= 0 && results.length < itemLimit && usedBytes < totalCap; i--) {
@@ -1155,6 +1208,7 @@ export function extractUserConstraintsFromMessages(
       const segDedupKey = normalizeConstraintDedupKey(flattened) || flattened;
       if (seen.has(segDedupKey)) continue;
       if (excludeDedupKeys.has(flattened) || excludeDedupKeys.has(segDedupKey)) continue;
+      if (isConstraintAlreadyDisplayed(flattened, segDedupKey, displayedEntries)) continue;
 
       const bytes = Buffer.byteLength(flattened, "utf8");
       if (usedBytes + bytes > totalCap) continue;
@@ -1208,14 +1262,22 @@ function extractUserIntentForConversation(conversationId, brainRoots = [], convD
   }
   const initialRaw = headValid.length > 0 ? headValid[0] : null;
 
+  const formatDisplayedIntent = (rawMsg, maxBytes, source) => {
+    const fullFlat = redactAndFlatten(rawMsg.rawRedacted, Number.MAX_SAFE_INTEGER);
+    const text = redactAndFlatten(rawMsg.rawRedacted, maxBytes);
+    const truncated = text !== fullFlat;
+    return {
+      text,
+      truncated,
+      normKey: rawMsg.normKey,
+      stepIndex: rawMsg.stepIndex,
+      tsMs: rawMsg.tsMs,
+      source
+    };
+  };
+
   const initialRequest = initialRaw
-    ? {
-        text: redactAndFlatten(initialRaw.rawRedacted, MAX_INITIAL_USER_BYTES),
-        normKey: initialRaw.normKey,
-        stepIndex: initialRaw.stepIndex,
-        tsMs: initialRaw.tsMs,
-        source: "transcript:head"
-      }
+    ? formatDisplayedIntent(initialRaw, MAX_INITIAL_USER_BYTES, "transcript:head")
     : null;
 
   const tailValid = [];
@@ -1242,13 +1304,7 @@ function extractUserIntentForConversation(conversationId, brainRoots = [], convD
       continue;
     }
     seenNorm.add(m.normKey);
-    pickedReverse.push({
-      text: redactAndFlatten(m.rawRedacted, MAX_RECENT_USER_BYTES),
-      normKey: m.normKey,
-      stepIndex: m.stepIndex,
-      tsMs: m.tsMs,
-      source: "transcript:tail"
-    });
+    pickedReverse.push(formatDisplayedIntent(m, MAX_RECENT_USER_BYTES, "transcript:tail"));
   }
   const recentMessages = pickedReverse.reverse();
 
@@ -1278,19 +1334,26 @@ function extractUserIntentForConversation(conversationId, brainRoots = [], convD
 
   const excludeNormKeys = new Set();
   const excludeStepIndices = new Set();
-  if (initialRequest) {
-    if (initialRequest.normKey) excludeNormKeys.add(initialRequest.normKey);
-    if (initialRequest.text) excludeNormKeys.add(initialRequest.text);
-    if (initialRequest.stepIndex !== null) excludeStepIndices.add(initialRequest.stepIndex);
-  }
+  const displayedTexts = [];
+  const registerDisplayed = (disp) => {
+    if (!disp) return;
+    if (disp.text) {
+      displayedTexts.push({ text: disp.text, truncated: Boolean(disp.truncated) });
+    }
+    if (!disp.truncated) {
+      if (disp.normKey) excludeNormKeys.add(disp.normKey);
+      if (disp.text) excludeNormKeys.add(disp.text);
+      if (disp.stepIndex !== null) excludeStepIndices.add(disp.stepIndex);
+    }
+  };
+  registerDisplayed(initialRequest);
   for (const r of recentMessages) {
-    if (r.normKey) excludeNormKeys.add(r.normKey);
-    if (r.text) excludeNormKeys.add(r.text);
-    if (r.stepIndex !== null) excludeStepIndices.add(r.stepIndex);
+    registerDisplayed(r);
   }
   const userConstraints = extractUserConstraintsFromMessages(mergedValid, {
     excludeNormKeys,
-    excludeStepIndices
+    excludeStepIndices,
+    displayedTexts
   });
 
   return {
@@ -1358,7 +1421,11 @@ function readTaskMdPartial(filePath) {
     } else {
       rawSliceText = sliceBuf.toString("utf8");
     }
-    const rawText = redactSecrets(rawSliceText).text;
+    const normalizedSliceText = rawSliceText
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n")
+      .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]+/g, " ");
+    const rawText = redactSecrets(normalizedSliceText).text;
     let doneCount = 0;
     let inProgressCount = 0;
     let pendingCount = 0;
@@ -1462,12 +1529,18 @@ function inspectBrainArtifactsForConversation(conversationId, brainRoots = [], s
 
 function normalizeFailureExcerptForBrief(rawExcerpt) {
   if (typeof rawExcerpt !== "string" || !rawExcerpt.trim()) return "";
-  const redacted = redactSecrets(rawExcerpt).text;
-  const lines = redacted
+  let s = rawExcerpt;
+  if (typeof s.toWellFormed === "function") {
+    s = s.toWellFormed();
+  }
+  const cleaned = s
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")
+    .replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]+/g, " ");
+  const redacted = redactSecrets(cleaned).text;
+  const lines = redacted
     .split("\n")
-    .map((l) => l.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, " ").trim())
+    .map((l) => l.trim())
     .filter(Boolean)
     .slice(0, MAX_FAILURE_EXCERPT_LINES);
   if (lines.length === 0) return "";
@@ -1662,7 +1735,11 @@ function buildAgentHandoffBrief({
 
   if (store && typeof store.getSessionCheckpoint === "function") {
     try {
-      checkpoint = store.getSessionCheckpoint(effectiveSid);
+      const cpSince = toFiniteNumber(sinceTs);
+      checkpoint =
+        cpSince !== null && cpSince > 0
+          ? store.getSessionCheckpoint(effectiveSid, { sinceTs: cpSince })
+          : store.getSessionCheckpoint(effectiveSid);
     } catch {
       checkpoint = null;
     }
@@ -2123,8 +2200,14 @@ function buildAgentHandoffBrief({
     }
   }
 
+  // Final whole-document secret redaction backstop before final budget/fence guard
+  markdown = redactSecrets(markdown).text;
+
   // Final hard guard: strict <= budget, valid UTF-8, closed fences
   if (Buffer.byteLength(markdown, "utf8") > budget || hasUnclosedFence(markdown)) {
+    if (Buffer.byteLength(markdown, "utf8") > budget) {
+      truncated = true;
+    }
     markdown = ensureClosedFencesWithinBudget(markdown, budget);
   }
 
@@ -2270,7 +2353,11 @@ export function buildHandoffBrief({
 
   if (store && typeof store.getSessionCheckpoint === "function") {
     try {
-      checkpoint = store.getSessionCheckpoint(sid);
+      const cpSince = toFiniteNumber(sinceTs);
+      checkpoint =
+        cpSince !== null && cpSince > 0
+          ? store.getSessionCheckpoint(sid, { sinceTs: cpSince })
+          : store.getSessionCheckpoint(sid);
     } catch {
       checkpoint = null;
     }

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { getEffectiveConfig } from "./config.js";
+import { redactSecrets } from "./security.js";
 
 export const OUTPUT_CAP = 16384; // 16 KB default preview cap
 export const DEFAULT_TIMEOUT_MS = 120000; // 120s default exec timeout
@@ -88,6 +89,28 @@ const SAFE_CHILD_ENV_ALLOWLIST = new Set([
   "ALL_PROXY"
 ]);
 
+const PROXY_CREDENTIAL_GUARD_KEYS = new Set(["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]);
+
+/** Detect embedded credentials (e.g. `user:pass@host`) in proxy environment variable values. */
+export function hasEmbeddedProxyCredentials(rawValue) {
+  if (typeof rawValue !== "string") return false;
+  const trimmed = rawValue.trim();
+  if (!trimmed) return false;
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.username || parsed.password) {
+      return true;
+    }
+  } catch {
+    // Fall back to authority inspection for malformed URLs (e.g. unencoded `@` in password)
+  }
+  const withoutScheme = trimmed.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
+  const authority = withoutScheme.split(/[/?#]/, 1)[0];
+  const lastAt = authority.lastIndexOf("@");
+  return lastAt > 0 && authority.slice(0, lastAt).includes(":");
+}
+
 const SENSITIVE_ENV_KEY_RE =
   /(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASS(?:WORD|WD)?|CREDENTIAL|CREDENTIALS|AUTH|PRIVATE_?KEY|ACCESS_?KEY|SESSION_?ID|COOKIE|SIGNING_?KEY|BEARER|JWT|OAUTH|WEBHOOK)(?:$|_)|^(?:AWS_(?:ACCESS|SECRET|SESSION|SECURITY|WEB_IDENTITY)|ANTHROPIC_|OPENAI_|GEMINI_|GOOGLE_API_|GOOGLE_APPLICATION_CREDENTIALS|AZURE_(?:CLIENT_SECRET|STORAGE_KEY|API_KEY)|GH_TOKEN|GITHUB_TOKEN|GITLAB_TOKEN|NPM_TOKEN|NODE_AUTH_TOKEN|PYPI_TOKEN|DOCKER_PASSWORD|HF_TOKEN|HUGGING_?FACE_HUB_TOKEN|SLACK_TOKEN|DISCORD_TOKEN|STRIPE_|TWILIO_|SENDGRID_|DATABASE_URL|POSTGRES_PASSWORD|MYSQL_PWD|REDIS_PASSWORD|PGPASSWORD|SSH_AUTH_SOCK|AGY_DART_UI_TOKEN|AGY_SIDECAR_TOKEN|ANTIGRAVITY_(?:TOKEN|SECRET|API_KEY|AUTH|COOKIE))/i;
 
@@ -122,10 +145,14 @@ export function buildSafeChildEnv(baseEnv = process.env, { allowlist = null, ext
       if (v === undefined || v === null) continue;
       if (isSensitiveEnvKey(k)) continue;
       const upper = k.toUpperCase();
-      const allowedByDefault = SAFE_CHILD_ENV_ALLOWLIST.has(upper) || upper.startsWith("LC_");
+      const strVal = String(v);
+      let allowedByDefault = SAFE_CHILD_ENV_ALLOWLIST.has(upper) || upper.startsWith("LC_");
+      if (allowedByDefault && PROXY_CREDENTIAL_GUARD_KEYS.has(upper) && hasEmbeddedProxyCredentials(strVal)) {
+        allowedByDefault = false;
+      }
       const allowedByConfig = isWin ? extraAllowedUpper.has(upper) : extraAllowedExact.has(k);
       if (allowedByDefault || allowedByConfig) {
-        out[k] = String(v);
+        out[k] = strVal;
       }
     }
   }
@@ -380,6 +407,10 @@ export function runProcess({
   windowsVerbatimArguments = false
 }) {
   return new Promise((resolve) => {
+    const effMaxBytes =
+      Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+        ? Math.floor(Number(maxBytes))
+        : 10 * 1024 * 1024;
     const stdoutBuffer = [];
     const stderrBuffer = [];
     let stdoutBytes = 0;
@@ -423,9 +454,13 @@ export function runProcess({
 
       const rawStdout = Buffer.concat(stdoutBuffer);
       const rawStderr = Buffer.concat(stderrBuffer);
-      const stdout = (stdoutTruncated ? trimIncompleteUtf8Tail(rawStdout) : rawStdout).toString("utf8");
-      const stderr = (stderrTruncated ? trimIncompleteUtf8Tail(rawStderr) : rawStderr).toString("utf8");
+      const keptStdoutBuf = stdoutTruncated ? trimIncompleteUtf8Tail(rawStdout) : rawStdout;
+      const keptStderrBuf = stderrTruncated ? trimIncompleteUtf8Tail(rawStderr) : rawStderr;
+      const stdout = keptStdoutBuf.toString("utf8");
+      const stderr = keptStderrBuf.toString("utf8");
       const rawBytes = stdoutBytes + stderrBytes;
+      const capturedBytes = keptStdoutBuf.length + keptStderrBuf.length;
+      const truncated = Boolean(stdoutTruncated || stderrTruncated);
 
       resolve({
         ok: exitCode === 0 && !timedOut,
@@ -434,7 +469,14 @@ export function runProcess({
         timedOut,
         stdout,
         stderr,
-        rawBytes
+        stdoutBytes,
+        stderrBytes,
+        rawBytes,
+        capturedBytes,
+        stdoutTruncated,
+        stderrTruncated,
+        truncated,
+        maxBytes: effMaxBytes
       });
     };
 
@@ -502,14 +544,14 @@ export function runProcess({
 
     child.stdout.on("data", (chunk) => {
       stdoutBytes += chunk.byteLength;
-      if (stdoutStoredBytes < maxBytes) {
-        const remain = maxBytes - stdoutStoredBytes;
+      if (stdoutStoredBytes < effMaxBytes) {
+        const remain = effMaxBytes - stdoutStoredBytes;
         if (chunk.byteLength <= remain) {
           stdoutBuffer.push(chunk);
           stdoutStoredBytes += chunk.byteLength;
         } else {
           stdoutBuffer.push(chunk.subarray(0, remain));
-          stdoutStoredBytes = maxBytes;
+          stdoutStoredBytes = effMaxBytes;
           stdoutTruncated = true;
         }
       } else {
@@ -519,14 +561,14 @@ export function runProcess({
 
     child.stderr.on("data", (chunk) => {
       stderrBytes += chunk.byteLength;
-      if (stderrStoredBytes < maxBytes) {
-        const remain = maxBytes - stderrStoredBytes;
+      if (stderrStoredBytes < effMaxBytes) {
+        const remain = effMaxBytes - stderrStoredBytes;
         if (chunk.byteLength <= remain) {
           stderrBuffer.push(chunk);
           stderrStoredBytes += chunk.byteLength;
         } else {
           stderrBuffer.push(chunk.subarray(0, remain));
-          stderrStoredBytes = maxBytes;
+          stderrStoredBytes = effMaxBytes;
           stderrTruncated = true;
         }
       } else {
@@ -549,8 +591,15 @@ export function runProcess({
         signal: null,
         timedOut: false,
         stdout: "",
-        stderr: String(err && err.message ? err.message : err),
-        rawBytes: 0
+        stderr: redactSecrets(String(err && err.message ? err.message : err)).text,
+        stdoutBytes: 0,
+        stderrBytes: 0,
+        rawBytes: 0,
+        capturedBytes: 0,
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        truncated: false,
+        maxBytes: effMaxBytes
       });
     });
 
@@ -676,8 +725,13 @@ export async function executeCode({
   args = [],
   cwd,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxBytes = 10 * 1024 * 1024,
   env = undefined
 }) {
+  const effMaxBytes =
+    Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+      ? Math.floor(Number(maxBytes))
+      : 10 * 1024 * 1024;
   const rawLang = typeof language === "string" ? language.trim() : "";
   const trimmedFile = typeof file === "string" ? file.trim() : "";
   const safeCode = typeof code === "string" ? code : "";
@@ -697,6 +751,7 @@ export async function executeCode({
         args: buildNodeFileExecArgs(scriptPath, safeArgs),
         cwd: workdir,
         timeoutMs,
+        maxBytes: effMaxBytes,
         env: childEnv
       });
     }
@@ -709,6 +764,7 @@ export async function executeCode({
       args: nodeFlags,
       cwd: workdir,
       timeoutMs,
+      maxBytes: effMaxBytes,
       env: childEnv
     });
   }
@@ -728,6 +784,7 @@ export async function executeCode({
         args: [scriptPath, ...safeArgs],
         cwd: workdir,
         timeoutMs,
+        maxBytes: effMaxBytes,
         env: pyEnv
       });
     }
@@ -736,9 +793,27 @@ export async function executeCode({
       args: ["-c", effectiveCode, ...safeArgs],
       cwd: workdir,
       timeoutMs,
+      maxBytes: effMaxBytes,
       env: pyEnv
     });
   }
+
+  const makeCmdError = (msg) => ({
+    ok: false,
+    exitCode: 1,
+    signal: null,
+    timedOut: false,
+    stdout: "",
+    stderr: redactSecrets(String(msg || "cmd execution failed")).text,
+    stdoutBytes: 0,
+    stderrBytes: 0,
+    rawBytes: 0,
+    capturedBytes: 0,
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    truncated: false,
+    maxBytes: effMaxBytes
+  });
 
   // Helper for safe Windows .bat / .cmd script execution with literal args
   const runCmdBatchFile = (scriptPath) => {
@@ -747,15 +822,7 @@ export async function executeCode({
       /[\r\n\0]/.test(scriptPath) ||
       safeArgs.some((a) => a.includes('"') || /[\r\n\0]/.test(a))
     ) {
-      return {
-        ok: false,
-        exitCode: 1,
-        signal: null,
-        timedOut: false,
-        stdout: "",
-        stderr: "Invalid script file path or argument for cmd execution",
-        rawBytes: 0
-      };
+      return makeCmdError("Invalid script file path or argument for cmd execution");
     }
     const cmdEnv = { ...childEnv, __AGY_CMD_FILE: scriptPath };
     const argRefs = safeArgs.map((arg, idx) => {
@@ -769,6 +836,7 @@ export async function executeCode({
       args: ["/d", "/s", "/c", cmdLine],
       cwd: workdir,
       timeoutMs,
+      maxBytes: effMaxBytes,
       env: cmdEnv,
       windowsVerbatimArguments: true
     });
@@ -801,6 +869,7 @@ export async function executeCode({
       args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapper],
       cwd: workdir,
       timeoutMs,
+      maxBytes: effMaxBytes,
       env: psEnv
     });
   };
@@ -846,6 +915,7 @@ export async function executeCode({
         args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", withPsUtf8Prelude(psScript)],
         cwd: workdir,
         timeoutMs,
+        maxBytes: effMaxBytes,
         env: childEnv
       });
     }
@@ -871,6 +941,7 @@ export async function executeCode({
         args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapper],
         cwd: workdir,
         timeoutMs,
+        maxBytes: effMaxBytes,
         env: psEnv
       });
     } finally {
@@ -900,11 +971,50 @@ export async function executeCode({
       const scriptPath = path.isAbsolute(trimmedFile) ? trimmedFile : path.resolve(workdir, trimmedFile);
       return runCmdBatchFile(scriptPath);
     }
+    if (effectiveCode.includes("\0")) {
+      return makeCmdError("Invalid inline cmd script: NUL byte is not allowed");
+    }
+    if (safeArgs.some((a) => a.includes('"') || /[\r\n\0]/.test(a))) {
+      return makeCmdError("Invalid script file path or argument for cmd execution");
+    }
+    if (process.platform === "win32") {
+      // A single CMD command uses interactive percent expansion. Batch arguments
+      // and multiline scripts use the .cmd parser below.
+      const commandLine = effectiveCode.replace(/[\r\n]+$/, "");
+      if (normLang === "cmd" && safeArgs.length === 0 && !/[\r\n]/.test(commandLine)) {
+        return runProcess({
+          cmd: "cmd.exe",
+          args: ["/d", "/s", "/c", `"${commandLine}"`],
+          cwd: workdir,
+          timeoutMs,
+          maxBytes: effMaxBytes,
+          env: childEnv,
+          windowsVerbatimArguments: true
+        });
+      }
+      let tmpCmd = "";
+      try {
+        tmpCmd = path.join(os.tmpdir(), `agy-dart-cmd-${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}.cmd`);
+        const normalizedBody = (effectiveCode || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, "\r\n");
+        const scriptContent = normalizedBody ? `@echo off\r\n${normalizedBody}\r\n` : "@echo off\r\n";
+        fs.writeFileSync(tmpCmd, scriptContent, { encoding: "utf8", mode: 0o600 });
+        return await runCmdBatchFile(tmpCmd);
+      } catch (err) {
+        return makeCmdError(err && err.message ? err.message : err);
+      } finally {
+        if (tmpCmd) {
+          try {
+            fs.rmSync(tmpCmd, { force: true });
+          } catch {}
+        }
+      }
+    }
     return runProcess({
       cmd: "cmd.exe",
       args: ["/d", "/s", "/c", effectiveCode || ""],
       cwd: workdir,
       timeoutMs,
+      maxBytes: effMaxBytes,
       env: childEnv
     });
   }
@@ -928,6 +1038,7 @@ export async function executeCode({
         args: [scriptPath, ...safeArgs],
         cwd: workdir,
         timeoutMs,
+        maxBytes: effMaxBytes,
         env: childEnv
       });
     }
@@ -936,6 +1047,7 @@ export async function executeCode({
       args: safeArgs.length > 0 ? ["-c", effectiveCode || "", "--", ...safeArgs] : ["-c", effectiveCode || ""],
       cwd: workdir,
       timeoutMs,
+      maxBytes: effMaxBytes,
       env: childEnv
     });
   }

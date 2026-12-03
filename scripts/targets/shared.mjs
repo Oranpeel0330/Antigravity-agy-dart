@@ -97,8 +97,10 @@ function beforeInstall(spec, current, previous) {
   if (currentHash === previous.before || current === null) return current;
   if (currentHash === previous.after) {
     if (previous.before === null) return null;
-    const { offset, length, replaced = "" } = previous.undo;
-    const restored = current.slice(0, offset) + replaced + current.slice(offset + length);
+    let restored = current;
+    for (const { offset, length, replaced = "" } of (previous.undo.edits ?? [previous.undo]).slice().reverse()) {
+      restored = restored.slice(0, offset) + replaced + restored.slice(offset + length);
+    }
     if (digest(restored) !== previous.before) throw Error("Invalid install record: " + spec.file);
     return restored;
   }

@@ -1823,7 +1823,18 @@ async function runWithConcurrency(items, limit, worker) {
   return results;
 }
 
-async function auditMcpServers(configDir, workspaceDir, activePlugins, { live, timeoutMs, workspaceOnly = false }, findings) {
+function isWorkspaceMcpScope(scope) {
+  const s = String(scope || "");
+  return s === "workspace" || s.startsWith("workspace-plugin");
+}
+
+async function auditMcpServers(
+  configDir,
+  workspaceDir,
+  activePlugins,
+  { live, timeoutMs, workspaceOnly = false, trustWorkspaceMcp = false },
+  findings
+) {
   const configSources = [];
   const seenConfigs = new Set();
 
@@ -1879,7 +1890,13 @@ async function auditMcpServers(configDir, workspaceDir, activePlugins, { live, t
   }
 
   let tmpProbeDir = "";
-  const stdioCount = discovered.filter((d) => !d.entry.disabled && !isRemoteMcpEntry(d.entry) && Boolean(d.entry.command)).length;
+  const stdioCount = discovered.filter(
+    (d) =>
+      !d.entry.disabled &&
+      !isRemoteMcpEntry(d.entry) &&
+      Boolean(d.entry.command) &&
+      (trustWorkspaceMcp || !isWorkspaceMcpScope(d.scope))
+  ).length;
   if (live && stdioCount > 0) {
     tmpProbeDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-cache-audit-"));
   }
@@ -1962,11 +1979,6 @@ async function auditMcpServers(configDir, workspaceDir, activePlugins, { live, t
       }
 
       const pluginDataDir = tmpProbeDir ? path.join(tmpProbeDir, `data-${idx}`) : os.tmpdir();
-      if (tmpProbeDir && live) {
-        try {
-          fs.mkdirSync(pluginDataDir, { recursive: true });
-        } catch {}
-      }
       const vars = {
         PLUGIN_ROOT: pluginRoot,
         PLUGIN_DATA: pluginDataDir,
@@ -2006,6 +2018,38 @@ async function auditMcpServers(configDir, workspaceDir, activePlugins, { live, t
           durationMs: 0,
           error: null
         };
+      }
+
+      if (!trustWorkspaceMcp && isWorkspaceMcpScope(scope)) {
+        return {
+          id,
+          name,
+          scope,
+          configPath,
+          transport: "stdio",
+          command,
+          status: "skipped_untrusted_workspace",
+          probeStatus: "skipped_untrusted_workspace",
+          toolCount: 0,
+          bytes: 0,
+          tokens: 0,
+          rawSha256: null,
+          rawSha256Run2: null,
+          canonicalSha256: null,
+          canonicalSha256Run2: null,
+          deterministic: null,
+          sortedByName: null,
+          canonicalKeys: null,
+          canonical: null,
+          durationMs: 0,
+          error: null
+        };
+      }
+
+      if (tmpProbeDir && live) {
+        try {
+          fs.mkdirSync(pluginDataDir, { recursive: true });
+        } catch {}
       }
 
       const childEnv = { ...process.env };
@@ -2152,6 +2196,7 @@ async function auditMcpServers(configDir, workspaceDir, activePlugins, { live, t
     let nonDeterministicCount = 0;
     let skippedRemoteCount = 0;
     let skippedDisabledCount = 0;
+    let skippedUntrustedWorkspaceCount = 0;
     let errorCount = 0;
     let totalSchemaTokens = 0;
     let totalEagerSchemaTokens = 0;
@@ -2165,6 +2210,18 @@ async function auditMcpServers(configDir, workspaceDir, activePlugins, { live, t
       }
       if (s.status === "skipped_disabled") {
         skippedDisabledCount += 1;
+        continue;
+      }
+      if (s.status === "skipped_untrusted_workspace") {
+        skippedUntrustedWorkspaceCount += 1;
+        findings.push({
+          severity: "info",
+          code: "untrusted_workspace_mcp_skipped",
+          category: "mcp",
+          target: s.id,
+          message: `Skipped live MCP probing for workspace-scoped server '${s.id}' (${s.scope}) to prevent executing untrusted workspace commands by default.`,
+          recommendation: `Inspect '${toPosixDisplay(s.configPath)}' first; if you trust this workspace, re-run with --trust-workspace-mcp to enable live tools/list verification.`
+        });
         continue;
       }
       if (s.status === "skipped_no_live" || s.status === "skipped_invalid") {
@@ -2237,12 +2294,14 @@ async function auditMcpServers(configDir, workspaceDir, activePlugins, { live, t
         serverSchemaWarnTokens: MCP_SCHEMA_WARN_TOKENS
       },
       liveProbed: Boolean(live),
+      trustWorkspaceMcp: Boolean(trustWorkspaceMcp),
       serverCount: servers.length,
       probedCount,
       deterministicCount,
       nonDeterministicCount,
       skippedRemoteCount,
       skippedDisabledCount,
+      skippedUntrustedWorkspaceCount,
       errorCount,
       totalSchemaTokens,
       totalEagerSchemaTokens,
@@ -3910,6 +3969,7 @@ export async function auditEnvironmentCache(options = {}) {
   const workspace = path.resolve(options.workspace || process.cwd());
   const configDir = path.resolve(options.configDir || path.join(getHomeDir(), ".gemini", "config"));
   const live = options.live !== undefined ? Boolean(options.live) : true;
+  const trustWorkspaceMcp = Boolean(options.trustWorkspaceMcp);
   const workspaceOnly = Boolean(options.workspaceOnly);
   const rawTimeout = options.timeoutMs ?? options.timeout ?? DEFAULT_TIMEOUT_MS;
   const timeoutMs = Number.isFinite(Number(rawTimeout)) && Number(rawTimeout) > 0 ? Math.round(Number(rawTimeout)) : DEFAULT_TIMEOUT_MS;
@@ -3919,7 +3979,13 @@ export async function auditEnvironmentCache(options = {}) {
   const { activePlugins, disabledPlugins } = discoverPlugins(configDir, workspace, { workspaceOnly });
 
   const prefix = auditTurn0Prefix(configDir, workspace, activePlugins, findings, { workspaceOnly });
-  const mcp = await auditMcpServers(configDir, workspace, activePlugins, { live, timeoutMs, workspaceOnly }, findings);
+  const mcp = await auditMcpServers(
+    configDir,
+    workspace,
+    activePlugins,
+    { live, timeoutMs, workspaceOnly, trustWorkspaceMcp },
+    findings
+  );
   const hooks = auditHooksAndPlugins(configDir, workspace, activePlugins, disabledPlugins, findings, { workspaceOnly });
   const customAgents = auditCustomAgents(configDir, workspace, activePlugins, findings, { workspaceOnly });
   let safety = null;
@@ -3968,6 +4034,7 @@ export async function auditEnvironmentCache(options = {}) {
       configDir,
       live,
       timeoutMs,
+      ...(trustWorkspaceMcp ? { trustWorkspaceMcp: true } : {}),
       ...(workspaceOnly ? { workspaceOnly: true } : {}),
       ...(includeSafety ? { includeSafety: true } : {})
     },
@@ -4125,6 +4192,7 @@ export function parseCliArgs(argv) {
     workspace: process.cwd(),
     configDir: path.join(getHomeDir(), ".gemini", "config"),
     live: true,
+    trustWorkspaceMcp: false,
     workspaceOnly: false,
     timeoutMs: DEFAULT_TIMEOUT_MS,
     skillsOnly: false,
@@ -4168,6 +4236,8 @@ export function parseCliArgs(argv) {
       opts.live = true;
     } else if (a === "--no-live") {
       opts.live = false;
+    } else if (a === "--trust-workspace-mcp") {
+      opts.trustWorkspaceMcp = true;
     } else if (a === "--workspace" || a.startsWith("--workspace=")) {
       const next = a.includes("=") ? a.slice("--workspace=".length) : args[++i];
       if (!next || (!a.includes("=") && next.startsWith("-"))) throw new Error("Missing path after --workspace");
@@ -4209,6 +4279,7 @@ Options:
   --no-state                Stateless Safety Monitor scan (do not read/write persisted rolling state)
   --live                    Probe configured stdio MCP servers live twice (default)
   --no-live                 Skip live MCP server probing
+  --trust-workspace-mcp     Opt in to live stdio probing of workspace-scoped MCP servers (skipped by default)
   --timeout <ms>            Per-server MCP probe timeout in ms (default: ${DEFAULT_TIMEOUT_MS})
   --json                    Output machine-readable JSON report
   -h, --help                Show this help
@@ -4243,7 +4314,7 @@ async function main() {
   if (report?.scoreBreakdown?.criticalCount === 0) {
     const hasCustomDbEnv = Boolean(process.env.AGY_DART_DB_PATH && process.env.AGY_DART_DB_PATH.trim());
     const defaultCfgDir = path.resolve(path.join(getHomeDir(), ".gemini", "config"));
-    if (hasCustomDbEnv || path.resolve(opts.configDir) === defaultCfgDir) {
+    if (hasCustomDbEnv || (!process.env.NODE_TEST_CONTEXT && path.resolve(opts.configDir) === defaultCfgDir)) {
       try {
         const { suppressSqliteExperimentalWarning } = await import("../hooks/compile-cache.mjs");
         suppressSqliteExperimentalWarning();

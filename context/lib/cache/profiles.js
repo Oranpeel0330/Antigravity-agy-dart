@@ -13,6 +13,7 @@ export const DEFAULT_CACHE_WRITE_MULTIPLIER = 1.0;
 export const DEFAULT_MEDIA_EST_TOKENS = 1600;
 
 const GEMINI4_CARBON_PHASE2_MS = Date.parse("2026-12-01T00:00:00Z");
+const LOW_TIER_WORD_RE = /(?:^|[-_/\s(])low(?:$|[-_/\s)])/i;
 const LOW_OR_MEDIUM_EFFORT_RE = /(?:^|[-_/\s(])(?:low|medium|med|minimal)(?:$|[-_/\s)])/i;
 const HIGH_REASONING_MODEL_RE =
   /(?:^|[-_/\s(])(?:high|xhigh)(?:$|[-_/\s)])|thinking|(?:^|[-_/\s(])o[134](?:$|[-_/\s.)])|deepseek[-_/\s]?r1|(?:^|[-_/\s(])(?:opus|fable)(?:$|[-_/\s).\d])|gemini[-_/\s]?4(?:[-_/\s.])?(?:carbon|argon|neon)(?:$|[-_/\s.\d])|orchestrator[-_/\s._]*neon/i;
@@ -29,10 +30,10 @@ const DELAY_HOT_WINDOW_RATIO = 0.15;
  * Unknown/generic models safely fall back to the 200k / 300s / 90% profile (130k warn / 160k critical).
  */
 export const MODEL_CACHE_PROFILES = Object.freeze([
-  // Claude 4 / 4.5 / 4.6 (explicit cache write surcharge: 1.25x for 5m TTL, 2.0x for 1h TTL)
+  // Claude 4 / 4.5 / 4.6 / 5 & Orchestrator Opus (explicit cache write surcharge: 1.25x for 5m TTL, 2.0x for 1h TTL)
   {
     id: "claude-1m",
-    pattern: /claude.*(?:^|[-_/\s[(])(?:1m|1000k)\b/i,
+    pattern: /(?:claude|orchestrator[-_/\s]?opus).*(?:^|[-_/\s[(])(?:1m|1000k)\b/i,
     windowTokens: 1000000,
     ttlSec: 300,
     cacheDiscountRate: 0.90,
@@ -42,7 +43,7 @@ export const MODEL_CACHE_PROFILES = Object.freeze([
   },
   {
     id: "claude-200k",
-    pattern: /claude/i,
+    pattern: /claude|orchestrator[-_/\s]?opus/i,
     windowTokens: 200000,
     ttlSec: 300,
     cacheDiscountRate: 0.90,
@@ -50,10 +51,11 @@ export const MODEL_CACHE_PROFILES = Object.freeze([
     cacheWriteMultiplier: 1.25,
     cacheWrite1hMultiplier: 2.0
   },
-  // Gemini Flash family (matched before generic versioned Gemini profiles for accurate Flash reference pricing)
+  // Gemini Flash family (matched before generic versioned Gemini profiles for accurate Flash reference pricing,
+  // excluding Antigravity Gemini 4 worker codename `gemini-flash-worker-agy`)
   {
     id: "gemini-flash-1m",
-    pattern: /gemini.*flash/i,
+    pattern: /gemini(?!.*flash[-_/\s]?worker[-_/\s]?agy(?:$|[-_/\s.\d])).*flash/i,
     windowTokens: 1000000,
     ttlSec: 300,
     cacheDiscountRate: 0.90,
@@ -61,13 +63,14 @@ export const MODEL_CACHE_PROFILES = Object.freeze([
     cacheWriteMultiplier: 1.0,
     cacheWrite1hMultiplier: 1.0
   },
-  // Gemini 4 & Antigravity next-gen codenames (Neon / Carbon / Argon / Hydrogen)
+  // Gemini 4 & Antigravity next-gen codenames (Neon / Carbon / Argon / Hydrogen / Helix / Orchestrator / Flash Worker)
   // Antigravity host enforces auto-compaction at 512k by default; honor explicit 1m/1000k tags first.
   // Gemini 4 uses implicit caching only: 95% cache read discount, 4,096-token minimum, and 2,050-token
   // multi-turn delta threshold (smaller additions re-process the trailing 2,050 tokens at standard rate).
   {
     id: "gemini-4-1m",
-    pattern: /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen)(?=$|[-_/\s.\d])).*(?:[-_/\s[(])(?:1m|1000k)\b/i,
+    pattern:
+      /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?=$|[-_/\s.\d])).*(?:[-_/\s[(])(?:1m|1000k)\b/i,
     windowTokens: 1000000,
     ttlSec: 300,
     cacheDiscountRate: 0.95,
@@ -79,7 +82,8 @@ export const MODEL_CACHE_PROFILES = Object.freeze([
   },
   {
     id: "gemini-4-512k",
-    pattern: /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen)(?:$|[-_/\s.\d]))/i,
+    pattern:
+      /(?:gemini[-_/\s]?4(?:\.\d+)?\b|(?:^|[-_/\s.])(?:neon|carbon|argon|hydrogen|helix|gemini[-_/\s]?pro[-_/\s]?orchestrator|gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy)(?:$|[-_/\s.\d]))/i,
     windowTokens: 512000,
     ttlSec: 300,
     cacheDiscountRate: 0.95,
@@ -228,23 +232,220 @@ const DEFAULT_MODEL_PROFILE = Object.freeze({
   cacheWrite1hMultiplier: DEFAULT_CACHE_WRITE_MULTIPLIER
 });
 
-function resolveReferenceInputPrice(matched, rawModelName) {
-  if (!rawModelName) return matched.inputPer1M ?? DEFAULT_INPUT_PRICE_PER_1M;
-  if (matched.id === "claude-1m" || matched.id === "claude-200k") {
-    if (/haiku/i.test(rawModelName)) return 1.00;
-    if (/opus/i.test(rawModelName)) {
-      if (/(?:^|[^0-9])4[._-][56](?:$|[^0-9])/i.test(rawModelName)) return 5.00;
-      return 15.00;
+function matchModelProfile(rawModelName) {
+  if (!rawModelName) return DEFAULT_MODEL_PROFILE;
+  for (const p of MODEL_CACHE_PROFILES) {
+    if (p.pattern.test(rawModelName)) {
+      return p;
     }
-    return matched.inputPer1M;
   }
-  if (matched.id === "gemini-4-1m" || matched.id === "gemini-4-512k") {
-    if (/(?:^|[-_/\s.])(?:carbon|argon)(?:$|[-_/\s.\d])/i.test(rawModelName)) return 4.00;
-    if (/(?:^|[-_/\s.])neon(?:$|[-_/\s.\d])/i.test(rawModelName)) return 3.00;
-    if (/(?:^|[-_/\s.])hydrogen(?:$|[-_/\s.\d])/i.test(rawModelName)) return 1.50;
-    return matched.inputPer1M;
+  return DEFAULT_MODEL_PROFILE;
+}
+
+/**
+ * Single source of truth for per-model reference pricing, cache read discount, and cache-write multipliers.
+ * Drives both `resolveModelProfile()` and `resolveModelPricing()` to eliminate rate drift.
+ */
+function resolveCanonicalModelRates(rawModelName, matchedProfile, atMs = null) {
+  const matched = matchedProfile || DEFAULT_MODEL_PROFILE;
+  const lower = typeof rawModelName === "string" ? rawModelName.trim().toLowerCase() : "";
+  const phase2 = Number.isFinite(atMs) ? atMs >= GEMINI4_CARBON_PHASE2_MS : true;
+
+  let inputPer1M = matched.inputPer1M ?? DEFAULT_INPUT_PRICE_PER_1M;
+  let cacheDiscountRate = matched.cacheDiscountRate ?? DEFAULT_CACHE_DISCOUNT_RATE;
+  let cacheReadPer1M = Number((inputPer1M * (1 - cacheDiscountRate)).toFixed(6));
+  let outputPer1M = Number((inputPer1M * 5).toFixed(6));
+  let cacheWriteMultiplier = matched.cacheWriteMultiplier ?? DEFAULT_CACHE_WRITE_MULTIPLIER;
+  let cacheWrite1hMultiplier = matched.cacheWrite1hMultiplier ?? cacheWriteMultiplier;
+
+  if (lower) {
+    if (/(?:^|[-_/\s.])neon(?:$|[-_/\s.\d])/.test(lower)) {
+      inputPer1M = 3.0;
+      cacheDiscountRate = 0.95;
+      cacheReadPer1M = 0.15;
+      outputPer1M = 15.0;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (
+      /(?:^|[-_/\s.])(?:carbon|argon)(?:$|[-_/\s.\d])/.test(lower) ||
+      /(?:^|[-_/\s.])gemini[-_/\s]?pro[-_/\s]?orchestrator(?:$|[-_/\s.\d])/.test(lower)
+    ) {
+      inputPer1M = phase2 ? 4.0 : 2.0;
+      cacheDiscountRate = 0.95;
+      cacheReadPer1M = phase2 ? 0.2 : 0.1;
+      outputPer1M = phase2 ? 20.0 : 10.0;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (
+      /(?:^|[-_/\s.])hydrogen(?:$|[-_/\s.\d])/.test(lower) ||
+      /(?:^|[-_/\s.])gemini[-_/\s]?flash[-_/\s]?worker[-_/\s]?agy(?:$|[-_/\s.\d])/.test(lower)
+    ) {
+      inputPer1M = 1.5;
+      cacheDiscountRate = 0.95;
+      cacheReadPer1M = 0.075;
+      outputPer1M = 7.5;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/(?:^|[-_/\s.])helix(?:$|[-_/\s.\d])/.test(lower)) {
+      inputPer1M = 0.3;
+      cacheDiscountRate = 0.95;
+      cacheReadPer1M = 0.015;
+      outputPer1M = 2.5;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/gemini[-_/\s]?3\.[678][-_/\s]?flash/.test(lower)) {
+      cacheDiscountRate = 0.90;
+      if (LOW_TIER_WORD_RE.test(lower)) {
+        inputPer1M = 0.3;
+        cacheReadPer1M = 0.03;
+        outputPer1M = 2.5;
+      } else {
+        inputPer1M = 0.75;
+        cacheReadPer1M = 0.075;
+        outputPer1M = 3.75;
+      }
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/gemini[-_/\s]?3\.5[-_/\s]?flash[-_/\s]?lite/.test(lower)) {
+      inputPer1M = 0.3;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 0.03;
+      outputPer1M = 2.5;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/gemini[-_/\s]?3\.5[-_/\s]?flash/.test(lower)) {
+      inputPer1M = 1.5;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 0.15;
+      outputPer1M = 9.0;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/gemini[-_/\s]?3\.1[-_/\s]?pro|gemini[-_/\s]?pro[-_/\s]?(?:default|agent|b)\b/.test(lower)) {
+      inputPer1M = 2.0;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 0.2;
+      outputPer1M = 12.0;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/gemini[-_/\s]?2\.5[-_/\s]?pro/.test(lower)) {
+      inputPer1M = 1.25;
+      cacheDiscountRate = 0.75;
+      cacheReadPer1M = 0.3125;
+      outputPer1M = 10.0;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/gemini[-_/\s]?2\.5[-_/\s]?flash[-_/\s]?lite/.test(lower)) {
+      inputPer1M = 0.1;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 0.01;
+      outputPer1M = 0.4;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/gemini[-_/\s]?2\.5[-_/\s]?flash/.test(lower)) {
+      inputPer1M = 0.3;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 0.03;
+      outputPer1M = 2.5;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/claude[-_/\s]?fable[-_/\s]?5[-_.]?2/.test(lower)) {
+      inputPer1M = 8.0;
+      cacheDiscountRate = 0.975;
+      cacheReadPer1M = 0.2;
+      outputPer1M = 40.0;
+      cacheWriteMultiplier = 1.25;
+      cacheWrite1hMultiplier = 2.0;
+    } else if (/claude[-_/\s]?opus[-_/\s]?5[-_.]?5|orchestrator[-_/\s]?opus[-_/\s]?5[-_.]?5/.test(lower)) {
+      inputPer1M = 4.0;
+      cacheDiscountRate = 0.95;
+      cacheReadPer1M = 0.2;
+      outputPer1M = 20.0;
+      cacheWriteMultiplier = 1.25;
+      cacheWrite1hMultiplier = 2.0;
+    } else if (
+      /claude[-_/\s]?opus[-_/\s]?(?:4[-_.]?[5678]|5\b)/.test(lower) ||
+      (/claude/.test(lower) && /opus/.test(lower) && /(?:^|[^0-9])4[._-][5678](?:$|[^0-9])/.test(lower))
+    ) {
+      inputPer1M = 5.0;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 0.5;
+      outputPer1M = 25.0;
+      cacheWriteMultiplier = 1.25;
+      cacheWrite1hMultiplier = 2.0;
+    } else if (/claude[-_/\s]?sonnet[-_/\s]?5[-_.]?5/.test(lower)) {
+      inputPer1M = 2.0;
+      cacheDiscountRate = 0.95;
+      cacheReadPer1M = 0.1;
+      outputPer1M = 10.0;
+      cacheWriteMultiplier = 1.25;
+      cacheWrite1hMultiplier = 2.0;
+    } else if (/claude[-_/\s]?haiku[-_/\s]?5[-_.]?5/.test(lower)) {
+      inputPer1M = 0.1;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 0.01;
+      outputPer1M = 0.5;
+      cacheWriteMultiplier = 1.25;
+      cacheWrite1hMultiplier = 2.0;
+    } else if (/claude/.test(lower) && /haiku/.test(lower)) {
+      inputPer1M = 1.0;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 0.1;
+      outputPer1M = 5.0;
+      cacheWriteMultiplier = 1.25;
+      cacheWrite1hMultiplier = 2.0;
+    } else if (/claude/.test(lower) && /sonnet/.test(lower)) {
+      inputPer1M = 3.0;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 0.3;
+      outputPer1M = 15.0;
+      cacheWriteMultiplier = 1.25;
+      cacheWrite1hMultiplier = 2.0;
+    } else if (/(?:claude|orchestrator[-_/\s]?opus)/.test(lower) && /opus/.test(lower)) {
+      inputPer1M = 15.0;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 1.5;
+      outputPer1M = 75.0;
+      cacheWriteMultiplier = 1.25;
+      cacheWrite1hMultiplier = 2.0;
+    } else if (/gpt[-_/\s]?5\.4\b/.test(lower)) {
+      inputPer1M = 2.5;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 0.25;
+      outputPer1M = 15.0;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/gpt[-_/\s]?5(?:\.\d+)?\b/.test(lower)) {
+      inputPer1M = 1.25;
+      cacheDiscountRate = 0.90;
+      cacheReadPer1M = 0.125;
+      outputPer1M = 10.0;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/gpt[-_/\s]?4\.1\b/.test(lower)) {
+      inputPer1M = 2.0;
+      cacheDiscountRate = 0.75;
+      cacheReadPer1M = 0.5;
+      outputPer1M = 8.0;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    } else if (/gpt[-_/\s]?4o\b/.test(lower)) {
+      inputPer1M = 2.5;
+      cacheDiscountRate = 0.50;
+      cacheReadPer1M = 1.25;
+      outputPer1M = 10.0;
+      cacheWriteMultiplier = 1.0;
+      cacheWrite1hMultiplier = 1.0;
+    }
   }
-  return matched.inputPer1M ?? DEFAULT_INPUT_PRICE_PER_1M;
+
+  return {
+    inputPer1M,
+    cacheDiscountRate,
+    cacheReadPer1M,
+    outputPer1M,
+    cacheWriteMultiplier,
+    cacheWrite1hMultiplier
+  };
 }
 
 function resolveMinCacheableTokens(matched, rawModelName) {
@@ -256,18 +457,10 @@ function resolveMinCacheableTokens(matched, rawModelName) {
 }
 
 /** Match model name against lightweight model profile table and compute proportional watermarks */
-export function resolveModelProfile(modelName, { maxOutputTokens = null } = {}) {
+export function resolveModelProfile(modelName, { maxOutputTokens = null, atMs = null } = {}) {
   const raw = typeof modelName === "string" ? modelName.trim() : "";
-  let matched = DEFAULT_MODEL_PROFILE;
-  if (raw) {
-    for (const p of MODEL_CACHE_PROFILES) {
-      if (p.pattern.test(raw)) {
-        matched = p;
-        break;
-      }
-    }
-  }
-  const inputPer1M = resolveReferenceInputPrice(matched, raw);
+  const matched = matchModelProfile(raw);
+  const rates = resolveCanonicalModelRates(raw, matched, atMs);
   const minCacheableTokens = resolveMinCacheableTokens(matched, raw);
   const minTurnDeltaForFullCache = matched.minTurnDeltaForFullCache ?? 0;
   const parsedMaxOut =
@@ -294,12 +487,12 @@ export function resolveModelProfile(modelName, { maxOutputTokens = null } = {}) 
     reservedOutputTokens,
     effectiveInputWindowTokens,
     ttlSec: matched.ttlSec,
-    cacheDiscountRate: matched.cacheDiscountRate,
-    inputPer1M,
+    cacheDiscountRate: rates.cacheDiscountRate,
+    inputPer1M: rates.inputPer1M,
     minCacheableTokens,
     minTurnDeltaForFullCache,
-    cacheWriteMultiplier: matched.cacheWriteMultiplier ?? DEFAULT_CACHE_WRITE_MULTIPLIER,
-    cacheWrite1hMultiplier: matched.cacheWrite1hMultiplier ?? matched.cacheWriteMultiplier ?? DEFAULT_CACHE_WRITE_MULTIPLIER,
+    cacheWriteMultiplier: rates.cacheWriteMultiplier,
+    cacheWrite1hMultiplier: rates.cacheWrite1hMultiplier,
     warnTokens: Math.round(effectiveInputWindowTokens * WARN_WINDOW_RATIO),
     criticalTokens: Math.round(effectiveInputWindowTokens * CRITICAL_WINDOW_RATIO),
     coldCompactTokens: Math.round(effectiveInputWindowTokens * COLD_COMPACT_WINDOW_RATIO),
@@ -443,138 +636,21 @@ export function isHighReasoningModel(model) {
 
 /**
  * Resolve exact reference API pricing (USD per 1M tokens) for input, cache read, cache write, and output.
- * Covers Antigravity Gemini 4 (Neon/Carbon/Argon/Hydrogen/Helix), Gemini 3.x/2.5, Claude 4/5, and GPT families,
- * falling back cleanly to `resolveModelProfile()`.
+ * Shares the canonical rate table with `resolveModelProfile()`.
  */
 export function resolveModelPricing(modelName, atMs = Date.now()) {
   const raw = typeof modelName === "string" ? modelName.trim() : "";
-  const lower = raw.toLowerCase();
-  const profile = resolveModelProfile(raw);
   const ts = Number.isFinite(atMs) ? atMs : Date.now();
-
-  let inputPer1M = profile.inputPer1M;
-  let cacheReadPer1M = profile.inputPer1M * (1 - profile.cacheDiscountRate);
-  let outputPer1M = profile.inputPer1M * 5;
-  let cacheWriteMultiplier = profile.cacheWriteMultiplier ?? 1.0;
-  let cacheWrite1hMultiplier = profile.cacheWrite1hMultiplier ?? cacheWriteMultiplier;
-
-  if (lower) {
-    if (/(?:^|[-_/\s.])neon(?:$|[-_/\s.\d])/.test(lower)) {
-      inputPer1M = 3.0;
-      cacheReadPer1M = 0.15;
-      outputPer1M = 15.0;
-      cacheWriteMultiplier = 1.0;
-      cacheWrite1hMultiplier = 1.0;
-    } else if (
-      /(?:^|[-_/\s.])(?:carbon|argon)(?:$|[-_/\s.\d])/.test(lower) ||
-      lower === "gemini-pro-orchestrator"
-    ) {
-      const phase2 = ts >= GEMINI4_CARBON_PHASE2_MS;
-      inputPer1M = phase2 ? 4.0 : 2.0;
-      cacheReadPer1M = phase2 ? 0.2 : 0.1;
-      outputPer1M = phase2 ? 20.0 : 10.0;
-      cacheWriteMultiplier = 1.0;
-      cacheWrite1hMultiplier = 1.0;
-    } else if (/(?:^|[-_/\s.])hydrogen(?:$|[-_/\s.\d])/.test(lower) || lower === "gemini-flash-worker-agy") {
-      inputPer1M = 1.5;
-      cacheReadPer1M = 0.075;
-      outputPer1M = 7.5;
-      cacheWriteMultiplier = 1.0;
-      cacheWrite1hMultiplier = 1.0;
-    } else if (/(?:^|[-_/\s.])helix(?:$|[-_/\s.\d])/.test(lower)) {
-      inputPer1M = 0.3;
-      cacheReadPer1M = 0.015;
-      outputPer1M = 2.5;
-      cacheWriteMultiplier = 1.0;
-      cacheWrite1hMultiplier = 1.0;
-    } else if (/gemini[-_]?3\.[678][-_]?flash/.test(lower)) {
-      if (lower.includes("low")) {
-        inputPer1M = 0.3;
-        cacheReadPer1M = 0.03;
-        outputPer1M = 2.5;
-      } else {
-        inputPer1M = 0.75;
-        cacheReadPer1M = 0.075;
-        outputPer1M = 3.75;
-      }
-    } else if (/gemini[-_]?3\.5[-_]?flash[-_]?lite/.test(lower)) {
-      inputPer1M = 0.3;
-      cacheReadPer1M = 0.03;
-      outputPer1M = 2.5;
-    } else if (/gemini[-_]?3\.5[-_]?flash/.test(lower)) {
-      inputPer1M = 1.5;
-      cacheReadPer1M = 0.15;
-      outputPer1M = 9.0;
-    } else if (/gemini[-_]?3\.1[-_]?pro|gemini[-_]?pro[-_]?(?:default|agent|b)\b/.test(lower)) {
-      inputPer1M = 2.0;
-      cacheReadPer1M = 0.2;
-      outputPer1M = 12.0;
-    } else if (/gemini[-_]?2\.5[-_]?pro/.test(lower)) {
-      inputPer1M = 1.25;
-      cacheReadPer1M = 0.125;
-      outputPer1M = 10.0;
-    } else if (/gemini[-_]?2\.5[-_]?flash[-_]?lite/.test(lower)) {
-      inputPer1M = 0.1;
-      cacheReadPer1M = 0.01;
-      outputPer1M = 0.4;
-    } else if (/gemini[-_]?2\.5[-_]?flash/.test(lower)) {
-      inputPer1M = 0.3;
-      cacheReadPer1M = 0.03;
-      outputPer1M = 2.5;
-    } else if (/claude[-_]?fable[-_]?5[-_.]?2/.test(lower)) {
-      inputPer1M = 8.0;
-      cacheReadPer1M = 0.2;
-      outputPer1M = 40.0;
-    } else if (/claude[-_]?opus[-_]?5[-_.]?5|orchestrator[-_]?opus[-_]?5[-_.]?5/.test(lower)) {
-      inputPer1M = 4.0;
-      cacheReadPer1M = 0.2;
-      outputPer1M = 20.0;
-    } else if (/claude[-_]?opus[-_]?(?:4[-_.]?[5678]|5\b)/.test(lower)) {
-      inputPer1M = 5.0;
-      cacheReadPer1M = 0.5;
-      outputPer1M = 25.0;
-    } else if (/claude[-_]?sonnet[-_]?5[-_.]?5/.test(lower)) {
-      inputPer1M = 2.0;
-      cacheReadPer1M = 0.1;
-      outputPer1M = 10.0;
-    } else if (/claude[-_]?sonnet/.test(lower)) {
-      inputPer1M = 3.0;
-      cacheReadPer1M = 0.3;
-      outputPer1M = 15.0;
-    } else if (/claude[-_]?haiku[-_]?5[-_.]?5/.test(lower)) {
-      inputPer1M = 0.1;
-      cacheReadPer1M = 0.01;
-      outputPer1M = 0.5;
-    } else if (/claude[-_]?haiku/.test(lower)) {
-      inputPer1M = 1.0;
-      cacheReadPer1M = 0.1;
-      outputPer1M = 5.0;
-    } else if (/gpt[-_]?5\.4/.test(lower)) {
-      inputPer1M = 2.5;
-      cacheReadPer1M = 0.25;
-      outputPer1M = 15.0;
-    } else if (/gpt[-_]?5/.test(lower)) {
-      inputPer1M = 1.25;
-      cacheReadPer1M = 0.125;
-      outputPer1M = 10.0;
-    } else if (/gpt[-_]?4\.1/.test(lower)) {
-      inputPer1M = 2.0;
-      cacheReadPer1M = 0.5;
-      outputPer1M = 8.0;
-    } else if (/gpt[-_]?4o/.test(lower)) {
-      inputPer1M = 2.5;
-      cacheReadPer1M = 1.25;
-      outputPer1M = 10.0;
-    }
-  }
+  const matched = matchModelProfile(raw);
+  const rates = resolveCanonicalModelRates(raw, matched, ts);
 
   return {
     model: raw || "unknown",
-    inputPer1M,
-    cacheReadPer1M,
-    outputPer1M,
-    cacheWriteMultiplier,
-    cacheWrite1hMultiplier
+    inputPer1M: rates.inputPer1M,
+    cacheReadPer1M: rates.cacheReadPer1M,
+    outputPer1M: rates.outputPer1M,
+    cacheWriteMultiplier: rates.cacheWriteMultiplier,
+    cacheWrite1hMultiplier: rates.cacheWrite1hMultiplier
   };
 }
 

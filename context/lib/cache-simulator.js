@@ -570,18 +570,6 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
   let maxWriteMultUsed = 1.0;
 
   for (const trace of traces) {
-    const rawPolicyWriteMult =
-      tier === "1h"
-        ? (parsedOpts.explicitWrite1hMultiplier ?? trace.longWriteMult)
-        : (parsedOpts.explicitWriteMultiplier ?? trace.baseWriteMult);
-    // When transcripts omit cache_creation_tokens, observed baseline bills uncached tokens at 1.0x.
-    // Measure incremental tier surcharge relative to `obsWriteMult` so replaying the already-calibrated
-    // observed TTL (whether 5m or empirically-calibrated 1h) yields 0% phantom cost bias.
-    if (rawPolicyWriteMult > maxWriteMultUsed) maxWriteMultUsed = rawPolicyWriteMult;
-
-    const isExplicitWriteModel =
-      trace.baseWriteMult > 1.0 || trace.longWriteMult > 1.0 || rawPolicyWriteMult > 1.0;
-
     let sessCached = 0;
     let sessUncached = 0;
     let sessWrite = 0;
@@ -592,6 +580,17 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
       const turn = trace.turns[idx];
       const simCtx = turn.ctxTokens;
       const turnMinCacheable = turn.minCacheableTokens ?? trace.minCacheableTokens ?? MIN_CACHEABLE_CONTEXT_TOKENS;
+      const turnBaseWriteMult = turn.baseWriteMult ?? trace.baseWriteMult;
+      const turnLongWriteMult = turn.longWriteMult ?? trace.longWriteMult;
+      const tRawPolicyWrite =
+        tier === "1h"
+          ? (parsedOpts.explicitWrite1hMultiplier ?? turnLongWriteMult)
+          : (parsedOpts.explicitWriteMultiplier ?? turnBaseWriteMult);
+      const tObsWrite = turn.obsWriteMult ?? trace.obsWriteMult;
+      const turnIsExplicitWriteModel =
+        turnBaseWriteMult > 1.0 || turnLongWriteMult > 1.0 || tRawPolicyWrite > 1.0;
+      if (tRawPolicyWrite > maxWriteMultUsed) maxWriteMultUsed = tRawPolicyWrite;
+
       let simRead = 0;
       let simWrite = 0;
       let simUncached = 0;
@@ -602,10 +601,10 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
           // Mid-conversation snippet or small-prefix warm read
           simRead = Math.min(turn.cacheReadTokens, simCtx);
           const newTokens = Math.max(0, simCtx - simRead);
-          if (isExplicitWriteModel && trace.hasExplicitCacheCreation) {
+          if (turnIsExplicitWriteModel && trace.hasExplicitCacheCreation) {
             simWrite = Math.min(turn.cacheCreationTokens, newTokens);
             simUncached = Math.max(0, newTokens - simWrite);
-          } else if (isExplicitWriteModel && newTokens > 0) {
+          } else if (turnIsExplicitWriteModel && newTokens > 0) {
             simWrite = newTokens;
             simUncached = 0;
           } else {
@@ -615,7 +614,7 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
           // Cold start
           simRead = 0;
           const newTokens = simCtx;
-          if (isExplicitWriteModel && simCtx >= turnMinCacheable) {
+          if (turnIsExplicitWriteModel && simCtx >= turnMinCacheable) {
             if (trace.hasExplicitCacheCreation && turn.cacheCreationTokens > 0) {
               const tail = Math.min(turn.uncachedTokens, newTokens);
               simWrite = Math.max(0, newTokens - tail);
@@ -656,7 +655,7 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
           totalWasted += Math.max(0, expectedReusable - simRead);
 
           const newTokens = Math.max(0, simCtx - simRead);
-          if (isExplicitWriteModel && simCtx >= turnMinCacheable) {
+          if (turnIsExplicitWriteModel && simCtx >= turnMinCacheable) {
             if (turn.obsWasBust && turn.cacheCreationTokens > 0) {
               const tail = Math.min(turn.uncachedTokens, newTokens);
               simWrite = Math.max(0, newTokens - tail);
@@ -679,7 +678,7 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
             avoidedIdleBusts += 1;
             simRead = Math.min(prevSimCtx, simCtx);
             const newTokens = Math.max(0, simCtx - simRead);
-            if (isExplicitWriteModel) {
+            if (turnIsExplicitWriteModel) {
               if (trace.hasExplicitCacheCreation) {
                 const tail = Math.min(turn.uncachedTokens, newTokens);
                 simWrite = Math.max(0, newTokens - tail);
@@ -697,7 +696,7 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
             }
             simRead = Math.min(turn.cacheReadTokens, simCtx);
             const newTokens = Math.max(0, simCtx - simRead);
-            if (isExplicitWriteModel) {
+            if (turnIsExplicitWriteModel) {
               if (trace.hasExplicitCacheCreation) {
                 simWrite = Math.min(turn.cacheCreationTokens, newTokens);
                 simUncached = Math.max(0, newTokens - simWrite);
@@ -715,14 +714,15 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
       sessCached += simRead;
       sessWrite += simWrite;
       sessUncached += simUncached;
-      const tRawPolicyWrite =
-        tier === "1h"
-          ? (parsedOpts.explicitWrite1hMultiplier ?? turn.longWriteMult ?? trace.longWriteMult)
-          : (parsedOpts.explicitWriteMultiplier ?? turn.baseWriteMult ?? trace.baseWriteMult);
-      const tObsWrite = turn.obsWriteMult ?? trace.obsWriteMult;
+      // When transcripts omit cache_creation_tokens, observed baseline bills uncached tokens at 1.0x.
+      // Use the relative multiplier ratio `tRawPolicyWrite / tObsWrite` whenever `tObsWrite > 1.0` so
+      // replaying the observed tier stays 0% bias while preserving the real 5m (1.25x) vs 1h (2.0x)
+      // write fee differential in both directions (1.25/2.0 = 0.625x and 2.0/1.25 = 1.6x).
       const tPolicyWriteMult = trace.hasExplicitCacheCreation
         ? tRawPolicyWrite
-        : Math.max(1.0, 1.0 + (tRawPolicyWrite - tObsWrite));
+        : tObsWrite > 1.0
+          ? tRawPolicyWrite / tObsWrite
+          : Math.max(1.0, tRawPolicyWrite);
       sessCostRaw += computeTokenCostUsd(
         simRead,
         simUncached,
@@ -1301,7 +1301,11 @@ function selectRecommendation(policies, observedDiag, traces = []) {
     );
   }
 
-  const hasExtendedWriteSurcharge = traces.some((t) => t.longWriteMult > t.baseWriteMult);
+  const hasExtendedWriteSurcharge = traces.some(
+    (t) =>
+      t.longWriteMult > t.baseWriteMult ||
+      (Array.isArray(t.turns) && t.turns.some((turn) => (turn.longWriteMult ?? 1) > (turn.baseWriteMult ?? 1)))
+  );
   if (ttl5m && ttl1h) {
     const ttlDiff = roundUsd(ttl1h.projectedInputCostUsd - ttl5m.projectedInputCostUsd);
     if (ttlDiff < -0.0005) {

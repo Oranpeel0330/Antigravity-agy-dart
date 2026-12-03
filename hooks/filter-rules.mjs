@@ -111,6 +111,34 @@ function skipTapYamlBlock(entries, resultIdx) {
   return entries.length - 1;
 }
 
+function collectSkippedTapEntries(entries, raw) {
+  const skipped = new Set();
+  if (!/#\s*(?:TODO|SKIP)\b/i.test(raw)) return skipped;
+  const openSubtests = [];
+  const ranges = [];
+  for (let i = 0; i < entries.length; i++) {
+    const { text, indent } = entries[i];
+    if (FAILURE_EXCERPT_NON_ANCHOR_RE.test(text)) {
+      while (openSubtests.length && openSubtests.at(-1).indent >= indent) openSubtests.pop();
+      openSubtests.push({ indent, start: i });
+      continue;
+    }
+    if (!/^(?:not\s+)?ok(?:\s|#|$)/i.test(text)) continue;
+    while (openSubtests.length && openSubtests.at(-1).indent > indent) openSubtests.pop();
+    const start = openSubtests.at(-1)?.indent === indent ? openSubtests.pop().start : i;
+    if (!isTapDirectiveResultLine(text)) continue;
+    // Node may print every child result before the parent's trailing TODO/SKIP.
+    // Collapse contained ranges so nested suites still take linear time to mark.
+    while (ranges.length && ranges.at(-1).start >= start) ranges.pop();
+    i = skipTapYamlBlock(entries, i);
+    ranges.push({ start, end: i });
+  }
+  for (const { start, end } of ranges) {
+    for (let i = start; i <= end; i++) skipped.add(i);
+  }
+  return skipped;
+}
+
 export function stripTapDirectiveBlocks(text) {
   if (!text || typeof text !== "string") return "";
   const rawLines = text.split(/\r?\n/);
@@ -123,15 +151,8 @@ export function stripTapDirectiveBlocks(text) {
     entries.push({ text: trimmed, raw: rawLine, indent });
   }
   if (entries.length === 0) return "";
-  const kept = [];
-  for (let i = 0; i < entries.length; i++) {
-    if (isTapDirectiveResultLine(entries[i].text)) {
-      i = skipTapYamlBlock(entries, i);
-      continue;
-    }
-    kept.push(entries[i].raw);
-  }
-  return kept.join("\n");
+  const skipped = collectSkippedTapEntries(entries, text);
+  return entries.filter((_, i) => !skipped.has(i)).map((entry) => entry.raw).join("\n");
 }
 
 function unquoteSimpleYamlScalar(val) {
@@ -323,16 +344,11 @@ export function extractFailureExcerpt(text, { maxLines = 5, maxBytes = 500 } = {
   if (entries.length === 0) return "";
   const lines = entries.map((e) => e.text);
 
-  const skippedTapIndices = new Set();
+  const skippedTapIndices = collectSkippedTapEntries(entries, cleanedText);
   let firstAnchorIdx = -1;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (isTapDirectiveResultLine(line)) {
-      const skipEnd = skipTapYamlBlock(entries, i);
-      for (let s = i; s <= skipEnd; s++) skippedTapIndices.add(s);
-      i = skipEnd;
-      continue;
-    }
+    if (skippedTapIndices.has(i)) continue;
     if (
       isPassingNoiseLine(line) ||
       FAILURE_EXCERPT_NON_ANCHOR_RE.test(line) ||
@@ -372,10 +388,7 @@ export function extractFailureExcerpt(text, { maxLines = 5, maxBytes = 500 } = {
     const seenLineTexts = new Set(chosenIndices.map((idx) => lines[idx]));
     const specSummaryCounterRe = /^ℹ\s+(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b/i;
     for (let i = firstAnchorIdx + 1; i < lines.length && chosenIndices.length < lineCap; i++) {
-      if (isTapDirectiveResultLine(lines[i])) {
-        i = skipTapYamlBlock(entries, i);
-        continue;
-      }
+      if (skippedTapIndices.has(i)) continue;
       if (
         isPassingNoiseLine(lines[i]) ||
         specSummaryCounterRe.test(lines[i]) ||
@@ -1820,10 +1833,21 @@ function compactLinesBudget(lines, maxBytes) {
  * Rejects nested quantifiers (e.g. (a+)+, ([a-z]+)*, (.*a){10}), ambiguous
  * quantified alternations (e.g. (a|aa)+), backreferences, huge bounds, and invalid syntax.
  */
-export function isSafeRegex(source) {
+export function isSafeRegex(source, flags = "i") {
   if (typeof source !== "string" || source.length === 0 || source.length > MAX_CUSTOM_REGEX_LENGTH) {
     return false;
   }
+  if (typeof flags !== "string" || !/^[dgimsuvy]*$/.test(flags)) {
+    return false;
+  }
+  const flagSet = new Set(flags);
+  if (flagSet.size !== flags.length) return false;
+  if (flagSet.has("u") && flagSet.has("v")) return false;
+  const rootIgnoreCase = flagSet.has("i");
+  const rootMultiline = flagSet.has("m");
+  const rootDotAll = flagSet.has("s");
+  const rootUnicode = flagSet.has("u") || flagSet.has("v");
+  const inUnicodeSets = flagSet.has("v");
 
   const readQuantifier = (str, pos) => {
     if (pos >= str.length) return null;
@@ -1892,12 +1916,17 @@ export function isSafeRegex(source) {
     }
   };
 
-  const csAddCode = (cs, code, ignoreCase = true) => {
+  const csAddCode = (cs, code, ignoreCase = true, unicode = false) => {
     if (code >= 0 && code < 128) {
       csAddBitRaw(cs, code);
       if (ignoreCase) {
         if (code >= 65 && code <= 90) csAddBitRaw(cs, code + 32);
         else if (code >= 97 && code <= 122) csAddBitRaw(cs, code - 32);
+        if (unicode) {
+          // Under /iu & /iv, U+017F (ſ) folds with S/s and U+212A (K) folds with K/k
+          if (code === 83 || code === 115) csAddNonAsciiCode(cs, 0x017f);
+          else if (code === 75 || code === 107) csAddNonAsciiCode(cs, 0x212a);
+        }
       }
     } else if (code >= 128) {
       const ch = String.fromCodePoint(code);
@@ -1906,26 +1935,54 @@ export function isSafeRegex(source) {
       } else {
         csAddNonAsciiCode(cs, code);
         if (ignoreCase) {
-          const lo = ch.toLowerCase();
           const hi = ch.toUpperCase();
-          if (lo.length === 1) {
-            const lc = lo.codePointAt(0);
-            if (lc >= 128) csAddNonAsciiCode(cs, lc);
-          }
           if (hi.length === 1) {
             const hc = hi.codePointAt(0);
-            if (hc >= 128) csAddNonAsciiCode(cs, hc);
+            if (hc >= 128) {
+              csAddNonAsciiCode(cs, hc);
+            } else if (unicode) {
+              // Under /iu & /iv, non-ASCII code points may fold to ASCII (e.g. U+017F -> 'S')
+              csAddBitRaw(cs, hc);
+              if (hc >= 65 && hc <= 90) csAddBitRaw(cs, hc + 32);
+              else if (hc >= 97 && hc <= 122) csAddBitRaw(cs, hc - 32);
+            }
+          }
+          if (unicode) {
+            const lo = ch.toLowerCase();
+            if (lo.length === 1) {
+              const lc = lo.codePointAt(0);
+              if (lc >= 128) {
+                csAddNonAsciiCode(cs, lc);
+              } else {
+                // Under /iu & /iv, non-ASCII code points may fold to ASCII (e.g. U+212A -> 'k')
+                csAddBitRaw(cs, lc);
+                if (lc >= 65 && lc <= 90) csAddBitRaw(cs, lc + 32);
+                else if (lc >= 97 && lc <= 122) csAddBitRaw(cs, lc - 32);
+              }
+            }
+          } else {
+            // Non-/u ECMA-262 /i folds via single-unit toUpperCase() (non-ASCII never folds to ASCII);
+            // also include symmetric lowercase non-ASCII partner sharing the same uppercase canonical form.
+            const lo = ch.toLowerCase();
+            if (lo.length === 1) {
+              const lc = lo.codePointAt(0);
+              if (lc >= 128 && String.fromCodePoint(lc).toUpperCase() === hi) {
+                csAddNonAsciiCode(cs, lc);
+              }
+            }
           }
         }
       }
     }
   };
 
-  const csFromCode = (code, ignoreCase = true) => {
+  const csFromCode = (code, ignoreCase = true, unicode = false) => {
     const cs = csEmpty();
-    csAddCode(cs, code, ignoreCase);
+    csAddCode(cs, code, ignoreCase, unicode);
     return cs;
   };
+
+  const csHasNonAscii = (cs) => Boolean(cs && (cs[4] || cs[5] || (cs[6] && cs[6].size > 0)));
 
   const csUnionInto = (dst, src) => {
     dst[0] = (dst[0] | src[0]) >>> 0;
@@ -1994,6 +2051,12 @@ export function isSafeRegex(source) {
   const CS_DIGIT = buildRangeCs([[48, 57]], false, false);
   const CS_NON_DIGIT = [~CS_DIGIT[0] >>> 0, ~CS_DIGIT[1] >>> 0, ~CS_DIGIT[2] >>> 0, ~CS_DIGIT[3] >>> 0, true, true, null];
   const CS_WORD = buildRangeCs([[48, 57], [65, 90], [95, 95], [97, 122]], false, false);
+  const CS_WORD_IU = (() => {
+    const cs = csClone(CS_WORD);
+    csAddNonAsciiCode(cs, 0x017f);
+    csAddNonAsciiCode(cs, 0x212a);
+    return cs;
+  })();
   const CS_NON_WORD = [~CS_WORD[0] >>> 0, ~CS_WORD[1] >>> 0, ~CS_WORD[2] >>> 0, ~CS_WORD[3] >>> 0, true, true, null];
   const CS_SPACE = buildRangeCs([[9, 13], [32, 32]], true, false);
   const CS_NON_SPACE = [~CS_SPACE[0] >>> 0, ~CS_SPACE[1] >>> 0, ~CS_SPACE[2] >>> 0, ~CS_SPACE[3] >>> 0, false, true, null];
@@ -2005,11 +2068,15 @@ export function isSafeRegex(source) {
     return cs;
   })();
 
-  const parseEscape = (pos, inClass, ignoreCase = true) => {
+  const parseEscape = (pos, inClass, ignoreCase = true, inUnicode = false) => {
     if (pos + 1 >= source.length) return null;
     const c = source[pos + 1];
     if (!inClass && ((c >= "1" && c <= "9") || (c === "k" && source[pos + 2] === "<"))) {
       // Numbered or named backreferences can trigger exponential backtracking
+      return null;
+    }
+    if (inUnicodeSets && inClass && c === "q") {
+      // Reject /v string-literal class escapes (\q{a|aa}) which can introduce alternation ambiguity
       return null;
     }
     if (!inClass && (c === "b" || c === "B")) {
@@ -2017,29 +2084,90 @@ export function isSafeRegex(source) {
     }
     if (c === "d") return { end: pos + 2, kind: "set", cs: CS_DIGIT, coversSpace: false, coversNonSpace: false };
     if (c === "D") return { end: pos + 2, kind: "set", cs: CS_NON_DIGIT, coversSpace: true, coversNonSpace: true };
-    if (c === "w") return { end: pos + 2, kind: "set", cs: CS_WORD, coversSpace: false, coversNonSpace: false };
+    if (c === "w") {
+      return {
+        end: pos + 2,
+        kind: "set",
+        cs: ignoreCase && inUnicode ? CS_WORD_IU : CS_WORD,
+        coversSpace: false,
+        coversNonSpace: false
+      };
+    }
     if (c === "W") return { end: pos + 2, kind: "set", cs: CS_NON_WORD, coversSpace: true, coversNonSpace: true };
     if (c === "s") return { end: pos + 2, kind: "set", cs: CS_SPACE, coversSpace: true, coversNonSpace: false };
     if (c === "S") return { end: pos + 2, kind: "set", cs: CS_NON_SPACE, coversSpace: false, coversNonSpace: true };
-    if (c === "n") return { end: pos + 2, kind: "char", code: 10, cs: csFromCode(10, ignoreCase) };
-    if (c === "r") return { end: pos + 2, kind: "char", code: 13, cs: csFromCode(13, ignoreCase) };
-    if (c === "t") return { end: pos + 2, kind: "char", code: 9, cs: csFromCode(9, ignoreCase) };
-    if (c === "f") return { end: pos + 2, kind: "char", code: 12, cs: csFromCode(12, ignoreCase) };
-    if (c === "v") return { end: pos + 2, kind: "char", code: 11, cs: csFromCode(11, ignoreCase) };
-    if (inClass && c === "b") return { end: pos + 2, kind: "char", code: 8, cs: csFromCode(8, ignoreCase) };
+    if (c === "n") return { end: pos + 2, kind: "char", code: 10, cs: csFromCode(10, ignoreCase, inUnicode) };
+    if (c === "r") return { end: pos + 2, kind: "char", code: 13, cs: csFromCode(13, ignoreCase, inUnicode) };
+    if (c === "t") return { end: pos + 2, kind: "char", code: 9, cs: csFromCode(9, ignoreCase, inUnicode) };
+    if (c === "f") return { end: pos + 2, kind: "char", code: 12, cs: csFromCode(12, ignoreCase, inUnicode) };
+    if (c === "v") return { end: pos + 2, kind: "char", code: 11, cs: csFromCode(11, ignoreCase, inUnicode) };
+    if (inClass && c === "b") return { end: pos + 2, kind: "char", code: 8, cs: csFromCode(8, ignoreCase, inUnicode) };
 
     if (c === "x" && pos + 3 < source.length && /^[0-9a-fA-F]{2}$/.test(source.slice(pos + 2, pos + 4))) {
       const code = parseInt(source.slice(pos + 2, pos + 4), 16);
-      return { end: pos + 4, kind: "char", code, cs: csFromCode(code, ignoreCase) };
+      return { end: pos + 4, kind: "char", code, cs: csFromCode(code, ignoreCase, inUnicode) };
+    }
+    if (inUnicode && c === "u" && source[pos + 2] === "{") {
+      const um = /^\{([0-9a-fA-F]+)\}/.exec(source.slice(pos + 2));
+      if (!um) return null;
+      const code = parseInt(um[1], 16);
+      if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return null;
+      return {
+        end: pos + 2 + um[0].length,
+        kind: "char",
+        code,
+        cs: csFromCode(code, ignoreCase, inUnicode)
+      };
     }
     if (c === "u" && pos + 5 < source.length && /^[0-9a-fA-F]{4}$/.test(source.slice(pos + 2, pos + 6))) {
-      const code = parseInt(source.slice(pos + 2, pos + 6), 16);
-      return { end: pos + 6, kind: "char", code, cs: csFromCode(code, ignoreCase) };
+      let code = parseInt(source.slice(pos + 2, pos + 6), 16);
+      let end = pos + 6;
+      if (
+        inUnicode &&
+        code >= 0xd800 &&
+        code <= 0xdbff &&
+        pos + 11 < source.length &&
+        source[pos + 6] === "\\" &&
+        source[pos + 7] === "u" &&
+        /^[0-9a-fA-F]{4}$/.test(source.slice(pos + 8, pos + 12))
+      ) {
+        const low = parseInt(source.slice(pos + 8, pos + 12), 16);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          code = 0x10000 + ((code - 0xd800) << 10) + (low - 0xdc00);
+          end = pos + 12;
+        }
+      }
+      return { end, kind: "char", code, cs: csFromCode(code, ignoreCase, inUnicode) };
+    }
+    if (inUnicode && c === "u") {
+      return null;
+    }
+    if (inUnicode && (c === "p" || c === "P")) {
+      const pm = /^\{([A-Za-z0-9_=]+)\}/.exec(source.slice(pos + 2));
+      if (!pm) return null;
+      if (inUnicodeSets) {
+        // Under /v (unicodeSets), properties of strings (e.g. \p{RGI_Emoji}, \p{Basic_Emoji})
+        // match multi-codepoint sequences that can introduce prefix ambiguity when quantified.
+        // Only single-codepoint Unicode properties are valid under /u; reject /v-only string properties.
+        try {
+          new RegExp(`\\${c}{${pm[1]}}`, "u");
+        } catch {
+          return null;
+        }
+      }
+      return {
+        end: pos + 2 + pm[0].length,
+        kind: "set",
+        cs: CS_ALL,
+        coversSpace: false,
+        coversNonSpace: false,
+        approx: true
+      };
     }
     if (c === "c") {
       if (pos + 2 < source.length && (inClass ? /[0-9A-Za-z_]/.test(source[pos + 2]) : /[A-Za-z]/.test(source[pos + 2]))) {
         const code = source.charCodeAt(pos + 2) % 32;
-        return { end: pos + 3, kind: "char", code, cs: csFromCode(code, ignoreCase) };
+        return { end: pos + 3, kind: "char", code, cs: csFromCode(code, ignoreCase, inUnicode) };
       }
       // Reject malformed/bare `\c` rather than over-approximating with CS_ALL (which collapses under `[^...]`)
       return null;
@@ -2053,15 +2181,15 @@ export function isSafeRegex(source) {
         val = nextVal;
         end++;
       }
-      return { end, kind: "char", code: val, cs: csFromCode(val, ignoreCase) };
+      return { end, kind: "char", code: val, cs: csFromCode(val, ignoreCase, inUnicode) };
     }
-    // Note: custom rules compile with `/i` (no `/u`), so `\p`/`\P` are identity escapes for literal `p`/`P`
+    // Without /u or /v, `\p`/`\P` are identity escapes for literal `p`/`P`
     // and any trailing `{m,n}` is a quantifier — never swallow `\p{...}` as a non-quantified atom.
     const litCode = c.charCodeAt(0);
-    return { end: pos + 2, kind: "char", code: litCode, cs: csFromCode(litCode, ignoreCase) };
+    return { end: pos + 2, kind: "char", code: litCode, cs: csFromCode(litCode, ignoreCase, inUnicode) };
   };
 
-  const parseCharClass = (startPos, ignoreCase = true) => {
+  const parseCharClass = (startPos, ignoreCase = true, inUnicode = false) => {
     let p = startPos + 1;
     if (p >= source.length) return null;
     let negated = false;
@@ -2076,10 +2204,18 @@ export function isSafeRegex(source) {
 
     const readClassItem = (idx) => {
       if (source[idx] === "\\") {
-        return parseEscape(idx, true, ignoreCase);
+        return parseEscape(idx, true, ignoreCase, inUnicode);
       }
-      const code = source.charCodeAt(idx);
-      return { end: idx + 1, kind: "char", code, cs: csFromCode(code, ignoreCase) };
+      let code = source.charCodeAt(idx);
+      let len = 1;
+      if (inUnicode && code >= 0xd800 && code <= 0xdbff && idx + 1 < source.length) {
+        const nextCode = source.charCodeAt(idx + 1);
+        if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+          code = source.codePointAt(idx);
+          len = 2;
+        }
+      }
+      return { end: idx + len, kind: "char", code, cs: csFromCode(code, ignoreCase, inUnicode) };
     };
 
     const mergeItem = (item) => {
@@ -2090,29 +2226,43 @@ export function isSafeRegex(source) {
     };
 
     while (p < source.length && source[p] !== "]") {
+      if (
+        inUnicodeSets &&
+        (source[p] === "[" ||
+          (source[p] === "&" && source[p + 1] === "&") ||
+          (source[p] === "-" && source[p + 1] === "-"))
+      ) {
+        // Conservatively reject nested /v set operations to prevent flat-class misparsing
+        return null;
+      }
       const first = readClassItem(p);
       if (!first) return null;
       p = first.end;
       if (first.kind === "char" && p < source.length && source[p] === "-" && p + 1 < source.length && source[p + 1] !== "]") {
+        if (inUnicodeSets && source[p + 1] === "-") return null;
         const second = readClassItem(p + 1);
         if (!second) return null;
         if (second.kind === "char") {
           if (second.code < first.code) return null;
           const asciiEnd = Math.min(second.code, 127);
           for (let code = first.code; code <= asciiEnd; code++) {
-            csAddCode(cs, code, ignoreCase);
+            csAddCode(cs, code, ignoreCase, inUnicode);
           }
           if (second.code >= 128) {
             cs[4] = true;
             cs[5] = true;
             cs[6] = null;
+            if (ignoreCase && inUnicode) {
+              if (first.code <= 0x017f && second.code >= 0x017f) csAddCode(cs, 0x017f, true, true);
+              if (first.code <= 0x212a && second.code >= 0x212a) csAddCode(cs, 0x212a, true, true);
+            }
           }
           p = second.end;
           continue;
         }
         // Range against shorthand (Annex B): conservatively include endpoints, '-' and shorthand
         mergeItem(first);
-        csAddCode(cs, 45, ignoreCase);
+        csAddCode(cs, 45, ignoreCase, inUnicode);
         mergeItem(second);
         p = second.end;
         continue;
@@ -2235,19 +2385,67 @@ export function isSafeRegex(source) {
     return kept;
   };
 
-  const hasAmbiguousAlternation = (branches, ignoreCase = true) => {
+  const foldAltBranch = (raw, ignoreCase = true, unicode = false) => {
+    if (!ignoreCase) return raw;
+    if (!unicode) {
+      // ECMA-262 non-/u /i Canonicalize: single-UTF16-unit toUpperCase(), never folding non-ASCII to ASCII
+      let out = "";
+      for (let idx = 0; idx < raw.length; idx++) {
+        const ch = raw[idx];
+        const code = raw.charCodeAt(idx);
+        const hi = ch.toUpperCase();
+        if (hi.length === 1 && !(code >= 128 && hi.charCodeAt(0) < 128)) {
+          out += hi;
+        } else {
+          out += ch;
+        }
+      }
+      return out;
+    }
+    // ECMA-262 /u & /v Unicode Simple CaseFolding (canonicalize via upper->lower + special ASCII folds)
+    let out = "";
+    for (const ch of raw) {
+      const cp = ch.codePointAt(0);
+      if (cp === 0x017f) {
+        out += "s";
+      } else if (cp === 0x212a) {
+        out += "k";
+      } else {
+        const hi = ch.toUpperCase();
+        const lo = ch.toLowerCase();
+        if (hi.length === 1) {
+          const hiLo = hi.toLowerCase();
+          out += hiLo.length === 1 ? hiLo : hi;
+        } else if (lo.length === 1) {
+          out += lo;
+        } else {
+          out += ch;
+        }
+      }
+    }
+    return out;
+  };
+
+  const hasAmbiguousAlternation = (branches, ignoreCase = true, unicode = false) => {
     if (branches.length < 2) return false;
     const seen = new Set();
+    const seenFirstCs = [];
     for (const raw of branches) {
-      const b = ignoreCase ? raw.toLowerCase() : raw;
-      if (!b) return true;
+      if (!raw) return true;
       // Wildcards / character classes / escapes / anchors / nested groups in quantified alternation risk exponential overlap
-      if (/[.[\\+*?{(^$]/.test(b)) return true;
+      if (/[.[\\+*?{(^$]/.test(raw)) return true;
+      const b = foldAltBranch(raw, ignoreCase, unicode);
       if (seen.has(b)) return true;
       for (const prev of seen) {
         if (prev.startsWith(b) || b.startsWith(prev)) return true;
       }
+      const firstCode = unicode ? raw.codePointAt(0) : raw.charCodeAt(0);
+      const firstCs = csFromCode(firstCode, ignoreCase, unicode);
+      for (const prevCs of seenFirstCs) {
+        if (csOverlaps(prevCs, firstCs)) return true;
+      }
       seen.add(b);
+      seenFirstCs.push(firstCs);
     }
     return false;
   };
@@ -2294,12 +2492,14 @@ export function isSafeRegex(source) {
     inMultiline = false,
     inDotAll = false,
     incomingAnchoredStart = false,
-    inIgnoreCase = true
+    inIgnoreCase = true,
+    inUnicode = false
   ) => ({
     isLookaround,
     inMultiline,
     inDotAll,
     inIgnoreCase,
+    inUnicode,
     incomingAnchoredStart,
     curAnchoredStart: incomingAnchoredStart,
     allBranchesAnchored: true,
@@ -2334,7 +2534,7 @@ export function isSafeRegex(source) {
     branchMergedPreOptionalChoices: clonePreOpt(preOptionalChoices)
   });
 
-  const stack = [makeFrame(null, false, false, false, false, true)];
+  const stack = [makeFrame(null, false, rootMultiline, rootDotAll, false, rootIgnoreCase, rootUnicode)];
 
   const consumeNonDetBits = (bits) => {
     nonDetChoiceBits += bits;
@@ -2489,7 +2689,7 @@ export function isSafeRegex(source) {
     const top = stack[stack.length - 1];
 
     if (ch === "\\") {
-      const esc = parseEscape(i, false, top.inIgnoreCase);
+      const esc = parseEscape(i, false, top.inIgnoreCase, top.inUnicode);
       if (!esc) return false;
       const q = readQuantifier(source, esc.end);
       if (q?.invalid) return false;
@@ -2502,7 +2702,7 @@ export function isSafeRegex(source) {
     }
 
     if (ch === "[") {
-      const cc = parseCharClass(i, top.inIgnoreCase);
+      const cc = parseCharClass(i, top.inIgnoreCase, top.inUnicode);
       if (!cc) return false;
       const q = readQuantifier(source, cc.end);
       if (q?.invalid) return false;
@@ -2555,7 +2755,15 @@ export function isSafeRegex(source) {
       }
       // Inherit active `top.curPrev` into lookarounds too so `\w+(?=\w+...)` cannot bypass overlap checks
       stack.push(
-        makeFrame(top.curPrev, isLookaround, childMultiline, childDotAll, top.curAnchoredStart, childIgnoreCase)
+        makeFrame(
+          top.curPrev,
+          isLookaround,
+          childMultiline,
+          childDotAll,
+          top.curAnchoredStart,
+          childIgnoreCase,
+          top.inUnicode
+        )
       );
       continue;
     }
@@ -2606,7 +2814,8 @@ export function isSafeRegex(source) {
         preOptionalChoices = frame.branchMergedPreOptionalChoices;
       }
 
-      const selfAmbiguous = frame.hasAlternation && hasAmbiguousAlternation(frame.branches, frame.inIgnoreCase);
+      const selfAmbiguous =
+        frame.hasAlternation && hasAmbiguousAlternation(frame.branches, frame.inIgnoreCase, frame.inUnicode);
       const groupHasAmbiguousAlt = frame.hasAmbiguousAlt || selfAmbiguous;
 
       let outgoingPrev = null;
@@ -2622,6 +2831,13 @@ export function isSafeRegex(source) {
       if (q && q.isRepeating) {
         if (frame.isLookaround) return false;
         if (groupHasAmbiguousAlt) return false;
+        if (
+          frame.hasAlternation &&
+          (frame.branches.some((b) => /[^\x00-\x7f]/.test(b)) || csHasNonAscii(frame.allChars))
+        ) {
+          // Conservatively reject quantified alternations containing non-ASCII characters
+          return false;
+        }
         if (frame.canMatchEmpty) return false;
         if (frame.hasQuantifier) {
           // Allow safe small bounded repeating groups with disjoint inter-iteration boundaries
@@ -2768,10 +2984,12 @@ export function isSafeRegex(source) {
       const anchorQ = readQuantifier(source, i + 1);
       if (anchorQ?.invalid || (anchorQ && anchorQ.isRepeating)) return false;
       if (stack.length > 1) top.curBranch += ch;
-      // Only reset overlap tracking when NOT in inline multiline mode (?m:...), where ^/$ match every newline
-      if (!top.inMultiline) {
+      // Only reset overlap tracking when NOT in multiline mode (where ^/$ match every newline)
+      // and NOT inside a lookaround (where ^/$ do not stop outer variable repeats from re-running lookarounds).
+      const insideLookaround = top.isLookaround || stack.some((f) => f.isLookaround);
+      if (!top.inMultiline && !insideLookaround) {
         top.curPrev = null;
-        if (ch === "^" && top.curEmpty && !top.isLookaround) {
+        if (ch === "^" && top.curEmpty) {
           top.curAnchoredStart = true;
         }
       }
@@ -2779,24 +2997,35 @@ export function isSafeRegex(source) {
       continue;
     }
 
-    if (stack.length > 1) {
-      top.curBranch += ch;
+    let litCode = ch.charCodeAt(0);
+    let litLen = 1;
+    if (top.inUnicode && litCode >= 0xd800 && litCode <= 0xdbff && i + 1 < source.length) {
+      const nextCode = source.charCodeAt(i + 1);
+      if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+        litCode = source.codePointAt(i);
+        litLen = 2;
+      }
     }
-    const litQ = readQuantifier(source, i + 1);
+    if (stack.length > 1) {
+      top.curBranch += source.slice(i, i + litLen);
+    }
+    const litQ = readQuantifier(source, i + litLen);
     if (litQ?.invalid) return false;
-    if (!consumeAtom(csFromCode(ch.charCodeAt(0), top.inIgnoreCase), litQ, false)) return false;
+    if (!consumeAtom(csFromCode(litCode, top.inIgnoreCase, top.inUnicode), litQ, false)) return false;
     if (litQ) {
       if (stack.length > 1) {
-        top.curBranch += source.slice(i + 1, litQ.end);
+        top.curBranch += source.slice(i + litLen, litQ.end);
       }
       i = litQ.end - 1;
+    } else if (litLen === 2) {
+      i += 1;
     }
   }
 
   if (stack.length !== 1) return false;
 
   try {
-    new RegExp(source, "i");
+    new RegExp(source, flags);
     return true;
   } catch {
     return false;

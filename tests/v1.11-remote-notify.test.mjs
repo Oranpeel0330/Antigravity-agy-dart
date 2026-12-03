@@ -42,6 +42,42 @@ function makeTmpDir(prefix = "agy-v111-rn-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+test("keepalive_exhausted can retry a failed delivery inside its notification window", async () => {
+  let clock = 1_700_000_000_000;
+  let finishFirst;
+  let announceFirst;
+  const firstStarted = new Promise((resolve) => { announceFirst = resolve; });
+  let attempts = 0;
+  const dispatcher = createRemoteAlertDispatcher({
+    nowFn: () => clock,
+    lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+    fetchFn: async () => {
+      attempts++;
+      if (attempts > 1) return { ok: true, status: 200 };
+      announceFirst();
+      await new Promise((resolve) => { finishFirst = resolve; });
+      return { ok: false, status: 503 };
+    }
+  });
+  const config = {
+    enabled: true, configured: true, channel: "webhook", url: "https://hooks.example.com/test",
+    events: ["keepalive_exhausted"], cooldownSec: 300
+  };
+  const alert = { eventType: "keepalive_exhausted", conversationId: "retry-test" };
+  const first = dispatcher.send(alert, { config });
+  await firstStarted;
+  assert.equal(dispatcher.canSendNow(alert, config), false);
+  assert.equal((await dispatcher.send(alert, { config })).reason, "cooldown");
+  finishFirst();
+  assert.equal((await first).statusCode, 503);
+  clock += 10_000;
+  assert.equal(dispatcher.canSendNow(alert, config), true);
+  assert.equal((await dispatcher.send(alert, { config })).ok, true);
+  clock += 10_000;
+  assert.equal((await dispatcher.send(alert, { config })).reason, "cooldown");
+  assert.equal(attempts, 2);
+});
+
 function rmSafe(dir) {
   try {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 });
@@ -969,7 +1005,7 @@ test("Stage2-8: Fixed-interval long-TTL keepalive_exhausted, headless background
       usedCount: 1,
       intervalSec: 240,
       isCustomOverride: true,
-      lastIdleAnchorTs: nowWall - 560_000,
+      lastIdleAnchorTs: nowWall - 800_000,
       updatedTs: nowWall - 320_000
     });
     mon.tick();

@@ -5,12 +5,13 @@
  *   status [--workspace <dir>] [--memory-dir <dir>] [--json]
  *   audit  [--workspace <dir>] [--memory-dir <dir>] [--stale-days N] [--dup-threshold 0.55] [--json]
  *   prune  [--workspace <dir>] [--memory-dir <dir>] [--stale-days 30] [--dry-run] [--no-fts] [--json]
- *   apply  --topic <slug> --rev <N> (--file <path> | --stdin) [--workspace <dir>] [--memory-dir <dir>] [--retire a,b] [--no-fts] [--json]
+ *   apply  --topic <slug> --rev <N> (--file <path> | --stdin) [--workspace <dir>] [--memory-dir <dir>] [--retire a,b] [--dry-run] [--no-fts] [--json]
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { suppressSqliteExperimentalWarning } from "../hooks/compile-cache.mjs";
 import { getEffectiveConfig } from "../context/lib/config.js";
 import {
   applyConsolidatedMemory,
@@ -18,7 +19,10 @@ import {
   consolidateMemoryBankDeterministic,
   inspectMemoryBankStatus
 } from "../context/lib/memory-bank.js";
-import { ContextModeStore, getDefaultDbPath } from "../context/lib/store.js";
+
+// Node 22 emits its SQLite warning when the store's ESM dependency is linked.
+suppressSqliteExperimentalWarning();
+const { ContextModeStore, getDefaultDbPath } = await import("../context/lib/store.js");
 
 function formatBytesCompact(bytes) {
   const n = Number(bytes || 0);
@@ -237,7 +241,7 @@ function printHelp() {
       "  status [--workspace <dir>] [--memory-dir <dir>] [--json]",
       "  audit  [--workspace <dir>] [--memory-dir <dir>] [--stale-days 30] [--dup-threshold 0.55] [--json]",
       "  prune  [--workspace <dir>] [--memory-dir <dir>] [--stale-days 30] [--dry-run] [--no-fts] [--json]  (alias: auto)",
-      "  apply  --topic <slug> --rev <N> (--file <md> | --stdin) [--retire s1,s2] [--workspace <dir>] [--memory-dir <dir>] [--no-fts] [--json]"
+      "  apply  --topic <slug> --rev <N> (--file <md> | --stdin) [--retire s1,s2] [--workspace <dir>] [--memory-dir <dir>] [--dry-run] [--no-fts] [--json]"
     ].join("\n")
   );
 }
@@ -328,6 +332,29 @@ export function runMemoryConsolidateCli(argv = process.argv.slice(2)) {
         process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
       } else if (!res.ok) {
         console.error(`memory prune failed (${res.reason || "unknown_error"}).`);
+        if (res.failedTopics?.length > 0) {
+          for (const f of res.failedTopics) {
+            console.error(`  ! failed '${f.topic}': ${f.reason || "write_failed"}`);
+          }
+        }
+        if (res.indexError) {
+          console.error(`  ! failed 'MEMORY.md': ${res.indexError}`);
+        }
+        if (res.anyWritten) {
+          const appliedTopics = (res.topics || []).filter((t) => t.applied);
+          if (appliedTopics.length > 0) {
+            console.error(
+              `  ~ partially applied ${appliedTopics.length} topic(s): ${appliedTopics.map((t) => `${t.topic} (rev:${t.rev})`).join(", ")}`
+            );
+          }
+        }
+        if (res.blockedTopics?.length > 0) {
+          for (const b of res.blockedTopics) {
+            console.error(
+              `  ! blocked '${b.topic}' by semantic gate: ${(b.violations || []).join(", ")}`
+            );
+          }
+        }
       } else {
         const modeLabel = res.dryRun ? "dry-run" : "applied";
         const changedTopics = (res.topics || []).filter((t) => t.changed);
@@ -382,7 +409,7 @@ export function runMemoryConsolidateCli(argv = process.argv.slice(2)) {
     const dbPath = opts.dbPath || cfg?.dbPath || getDefaultDbPath();
     let store = null;
     try {
-      if (!opts.noFts) {
+      if (!opts.dryRun && !opts.noFts && dbPath) {
         store = new ContextModeStore({ dbPath });
       }
       const res = applyConsolidatedMemory({
@@ -391,6 +418,7 @@ export function runMemoryConsolidateCli(argv = process.argv.slice(2)) {
         content,
         expectedRev: opts.rev,
         retireTopics: opts.retireTopics,
+        dryRun: opts.dryRun,
         store,
         cfg,
         homeDir,
@@ -398,6 +426,21 @@ export function runMemoryConsolidateCli(argv = process.argv.slice(2)) {
       });
       if (opts.asJson) {
         process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      } else if (res.ok && res.dryRun) {
+        const retiredList = res.plannedRetireTopics || res.retiredTopics || [];
+        const retiredNote = retiredList.length ? `, retire=[${retiredList.join(", ")}]` : "";
+        const redactNote = res.redactedCount > 0 ? `, redacted=${res.redactedCount}` : "";
+        const revNote = `rev:${res.currentRev ?? Math.max(0, (res.rev || 1) - 1)}->${res.rev}`;
+        const sizeNote =
+          res.beforeBytes > 0
+            ? `${formatBytesCompact(res.beforeBytes)} -> ${formatBytesCompact(res.bytes)}`
+            : formatBytesCompact(res.bytes);
+        const idxNote = res.indexChanged
+          ? `MEMORY.md -> rev:${res.indexRev ?? "-"}`
+          : `MEMORY.md unchanged (rev:${res.indexRev ?? "-"})`;
+        console.log(
+          `[DRY-RUN] Would apply consolidated topic '${res.topic}' (${revNote}, ${sizeNote}${redactNote}${retiredNote}); ${idxNote}. No files modified.`
+        );
       } else if (res.ok) {
         const retiredNote = res.retiredTopics?.length ? `, retired=[${res.retiredTopics.join(", ")}]` : "";
         const redactNote = res.redactedCount > 0 ? `, redacted=${res.redactedCount}` : "";

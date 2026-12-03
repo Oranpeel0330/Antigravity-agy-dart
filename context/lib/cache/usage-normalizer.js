@@ -230,6 +230,10 @@ function ceilTo60(sec) {
   return Math.max(60, Math.ceil(sec / 60) * 60);
 }
 
+function floorTo60(sec) {
+  return Math.max(60, Math.floor(sec / 60) * 60);
+}
+
 function clampNum(val, min, max) {
   return Math.min(max, Math.max(min, val));
 }
@@ -459,6 +463,9 @@ export function estimateCalibratedTtl(
         estimated = clampNum(rawTarget, L, Math.max(L, U - 60));
         estimated = roundTo60(estimated);
         estimated = clampNum(estimated, floorL, Math.max(floorL, U - 60));
+        if (!isExtended1h) {
+          estimated = Math.min(TTL_IMPLICIT_MAX_CAP_SEC, estimated);
+        }
         confidence = allWarm.length >= 2 && coldAboveFloor.length >= 1 ? "high" : "medium";
       }
     } else {
@@ -467,6 +474,7 @@ export function estimateCalibratedTtl(
       let recentCold = coldAboveFloor.filter((s) => s.atMs <= 0 || s.atMs >= recentCutoff);
       let lRec = computeWarmLowerBound(recentWarm);
       let uRec = computeColdUpperBound(recentCold);
+      const lRec7d = lRec;
 
       if (lRec !== null && uRec !== null && uRec <= lRec) {
         const tagged = [
@@ -489,14 +497,31 @@ export function estimateCalibratedTtl(
           const floorRec = Math.max(profileTtl, roundTo60(lRec));
           const rawTarget = roundTo60(lRec + 0.35 * (uRec - lRec));
           estimated = clampNum(rawTarget, floorRec, Math.max(floorRec, uRec - 60));
+          if (!isExtended1h) {
+            estimated = Math.min(TTL_IMPLICIT_MAX_CAP_SEC, estimated);
+          }
           confidence = "medium";
         }
       } else {
         const capU = uRec ?? U;
-        if (capU > profileTtl) {
-          estimated = clampNum(roundTo60(capU - 60), profileTtl, capU);
-          confidence = estimated > profileTtl ? "medium" : "low";
-          if (estimated === profileTtl) {
+        const effectiveWarmBound = lRec !== null ? lRec : lRec7d;
+        const hasDownwardConvergence =
+          lRec7d !== null && lRec7d > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO && capU < lRec7d;
+        if (
+          L > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO &&
+          effectiveWarmBound !== null &&
+          effectiveWarmBound > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO &&
+          capU > profileTtl &&
+          (lRec !== null || hasDownwardConvergence)
+        ) {
+          const warmCeil = Math.min(ceilTo60(L), ceilTo60(effectiveWarmBound));
+          const implicitCap = isExtended1h ? Infinity : TTL_IMPLICIT_MAX_CAP_SEC;
+          const upperBound = Math.min(capU - 60, warmCeil, implicitCap);
+          if (upperBound > profileTtl) {
+            estimated = clampNum(floorTo60(upperBound), profileTtl, upperBound);
+            confidence = estimated > profileTtl ? "medium" : "low";
+          }
+          if (estimated === null || estimated <= profileTtl) {
             return {
               ttlSec: profileTtl,
               ttlSource: "profile",
@@ -521,6 +546,10 @@ export function estimateCalibratedTtl(
       estimated = isExtended1h ? (L <= 3600 ? 3600 : roundedFloor) : Math.min(TTL_IMPLICIT_MAX_CAP_SEC, roundedFloor);
       confidence = allWarm.length >= 3 ? "high" : "medium";
     }
+  }
+
+  if (estimated !== null && !isExtended1h) {
+    estimated = Math.min(TTL_IMPLICIT_MAX_CAP_SEC, estimated);
   }
 
   if (estimated !== null && estimated !== profileTtl) {

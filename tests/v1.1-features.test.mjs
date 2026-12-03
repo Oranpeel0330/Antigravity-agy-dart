@@ -705,7 +705,7 @@ test("End-to-end real git repo CLI filtering (git status/diff/unbounded log) + i
     // 3. Installer install + mode no-read-hook preserves PostToolUse & PreInvocation
     const ins = spawnSync(
       process.execPath,
-      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir, "--mode", "balanced-16k"],
+      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir],
       { encoding: "utf8", windowsHide: true }
     );
     assert.equal(ins.status, 0, `${ins.stdout}\n${ins.stderr}`);

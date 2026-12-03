@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.2/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.13.2/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.13.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.13.2 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.13.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.13.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -134,6 +134,7 @@ node scripts/install.mjs uninstall                   # 卸载
 - **一键更新 / 自动更新**：顶栏可直接点「检查更新 / 立即更新」原地升级；旁边的 **「自动更新：关/开」** 默认关闭，打开后同大版本新发布会在后台静默升级。
 - **其他开关**：暂停保护、清理旧记录、调整文件读取大小上限，都可以在面板里直接改。
 - **高推理思考烧额提醒（`~/.agy-dart/config.json` / `AGY_DART_*`）**：开启可选内联横幅 `cacheWatchInlineAlerts` 后，当高推理模型的思考 Token 与成本占比双达标时，`PreInvocation` 会单次触发零前缀污染提示（`thinkingBurnAlert` 默认 `true`，环境变量 `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`；`thinkingBurnMinTokens` 默认 `30000`，`AGY_DART_THINKING_BURN_MIN_TOKENS`；`thinkingBurnMinCostSharePct` 默认 `60`，`AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`）。
+- **悬浮小窗浏览器选择（支持 Firefox）**：默认优先使用 Edge / Chrome / Brave / Chromium，未安装时自动回退到 **Firefox**（采用独立配置档 `~/.agy-dart/popout-profile/firefox` + `user.js` 防节流 + `userChrome.css` 隐藏标签与地址栏，不影响日常 Firefox 数据）。若系统已装 Edge/Chrome 但想指定用 Firefox，可在 `~/.agy-dart/config.json` 设置 `"popoutBrowser": "firefox"`、设环境变量 `AGY_DART_POPOUT_BROWSER=firefox`，或命令行运行 `node bin/agy-dart.mjs popout --firefox`（可选值：`auto` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`）。
 
 也可以用命令切拦截档位和工具加载方式：
 
@@ -165,6 +166,12 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.13.2
+- **交接指令称呼可自由切换（回应 #10）**：在右侧面板「交接简报」抽屉新增称呼选项——默认保留「宝宝 / Sweetie」，同时新增中性鼓励称呼（「伙伴 / Partner」「战友 / Wingman」）、适合工作协作与截图分享的「无称呼」，以及最多 24 字的「自定义称呼」（自动清洗特殊符号与首尾标点，留空按无称呼处理）；指令开头与交接单首句约束同步联动，并经 SQLite 持久化自动同步到悬浮小窗。
+- **悬浮小窗支持 Firefox 浏览器**：未安装 Edge / Chrome / Brave / Chromium 时自动回退到 Firefox，也可通过 `popoutBrowser: "firefox"`、环境变量 `AGY_DART_POPOUT_BROWSER=firefox` 或 `agy-dart popout --firefox` 指定，全程使用独立防节流与无工具栏配置档，不影响日常浏览器。
+- **全链路安全边界与防误改加固**：加固 `apply_edits` 工作区边界与符号链接逃逸拦截、跨进程并发写协调、CAS 冲突保护、非 UTF-8 文件防损与安全回滚；补强 `batch_search(git)` 选项绕过防护、Hook 引导防目录/符号链接劫持、`cache-audit` 默认跳过未受信任工作区 MCP 探测、`install.mjs` 固定 ripgrep 14.1.1 + SHA-256 校验、自更新路径穿越检查以及凭据/代理 URL 脱敏。
+- **缓存、上下文、看门狗与记忆库稳定性升级**：统一模型计价与 TTL 校准口径、消除 ReDoS 隐患、修复 Battle Mode 主对话被误判为子 Agent、加固 `ctx_resume` 8.8 KB 预算与子会话回溯、将时间范围推入 SQL 搜索过滤、完善远程告警去重与重试、实现看门狗空闲轮询零磁盘 `statSync`，并补齐 `memory apply --dry-run` 与 `memory prune` 路径保护。
 
 ### v1.13.1
 - **切出 Antigravity 写文档时悬浮小窗不再假死**：彻底修复切到其他软件（如写 Markdown、看浏览器）后置顶小窗停止刷新的问题——为小窗启用独立防节流/防遮挡浏览器配置档并关闭休眠标签与效率模式，引入同源 Web Worker 1 秒心跳持续驱动数据轮询与缓存倒计时，移除小窗模式下的隐藏跳过，增加 6.5 秒挂起请求自动超时抢占与唤醒自愈，并在连续刷新失败时高亮刷新按钮提示。

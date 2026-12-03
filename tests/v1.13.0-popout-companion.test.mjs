@@ -10,14 +10,22 @@ import vm from "node:vm";
 import {
   DEFAULT_POPOUT_HEIGHT,
   DEFAULT_POPOUT_WIDTH,
+  FIREFOX_POPOUT_USER_CHROME_CSS,
+  FIREFOX_POPOUT_USER_JS,
+  FIREFOX_PROFILE_MANAGED_END,
+  FIREFOX_PROFILE_MANAGED_START,
   POPOUT_ANTI_THROTTLE_ARGS,
   POPOUT_WINDOW_TITLE,
   WIN32_WINDOW_HELPER_PS,
   buildPopoutLaunchSpec,
   closeExistingPopoutWindows,
+  findFirefoxBrowser,
+  findPopoutBrowser,
   focusExistingPopoutWindow,
+  isFirefoxProfileLocked,
   isSafeLoopbackPopoutUrl,
   openPopoutCompanionWindow,
+  prepareFirefoxPopoutProfileDir,
   preparePopoutProfileDir,
   resolvePopoutProfileDir,
   setPopoutWindowAlwaysOnTop
@@ -28,9 +36,16 @@ import {
   createStandaloneServer,
   getLastSidecarHostFocus,
   handlePopoutMutation,
+  parsePopoutCliArgs,
   registerSidecarRoutes,
   resetParsedDiagCache
 } from "../sidecars/dashboard/server.mjs";
+import {
+  CONFIG_DEFAULTS,
+  getConfigSnapshot,
+  parsePopoutBrowser,
+  resetConfigCache
+} from "../context/lib/config.js";
 import { isCliTranscriptPath, recordHookLeaseTransition, WATCHDOG_PHASES } from "../context/lib/watchdog-lease-core.js";
 import { WatchdogMonitor } from "../context/lib/watchdog.js";
 import {
@@ -357,6 +372,27 @@ async function listenEphemeral(server) {
   return { port: addr.port, baseUrl: `http://127.0.0.1:${addr.port}` };
 }
 
+async function withIsolatedRuntimeEnv(fn, prefix = "agy-dart-popout-iso-") {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const prevDbPath = process.env.AGY_DART_DB_PATH;
+  const prevCfgPath = process.env.AGY_DART_CONFIG_PATH;
+  process.env.AGY_DART_DB_PATH = path.join(tmpDir, "context.db");
+  process.env.AGY_DART_CONFIG_PATH = path.join(tmpDir, "config.json");
+  resetConfigCache();
+  closeRuntimeStore();
+  try {
+    return await fn(tmpDir);
+  } finally {
+    closeRuntimeStore();
+    resetConfigCache();
+    if (prevDbPath === undefined) delete process.env.AGY_DART_DB_PATH;
+    else process.env.AGY_DART_DB_PATH = prevDbPath;
+    if (prevCfgPath === undefined) delete process.env.AGY_DART_CONFIG_PATH;
+    else process.env.AGY_DART_CONFIG_PATH = prevCfgPath;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 test("v1.13.0-1: isSafeLoopbackPopoutUrl & buildPopoutLaunchSpec enforce loopback-only URLs and Chromium --app args", () => {
   assert.equal(isSafeLoopbackPopoutUrl("http://127.0.0.1:43210/?popout=1"), true);
   assert.equal(isSafeLoopbackPopoutUrl("http://localhost:8080/"), true);
@@ -475,7 +511,7 @@ test("v1.13.0-2: openPopoutCompanionWindow & setPopoutWindowAlwaysOnTop suppress
   const focusedRes = await openPopoutCompanionWindow("http://127.0.0.1:43210/?popout=1", {
     platform: "win32",
     focusExisting: true,
-    existsSync: () => false,
+    existsSync: (file) => file.endsWith("msedge.exe"),
     spawnFn: mockSpawn,
     execFileFn: mockExecFocused
   });
@@ -508,7 +544,7 @@ test("v1.13.0-2: openPopoutCompanionWindow & setPopoutWindowAlwaysOnTop suppress
   const launchedRes = await openPopoutCompanionWindow("http://127.0.0.1:43210/?popout=1", {
     platform: "win32",
     focusExisting: true,
-    existsSync: () => false,
+    existsSync: (file) => file.endsWith("msedge.exe"),
     spawnFn: mockSpawn,
     execFileFn: mockExecLaunchAndConfigure
   });
@@ -519,13 +555,23 @@ test("v1.13.0-2: openPopoutCompanionWindow & setPopoutWindowAlwaysOnTop suppress
   assert.equal(launchedRes.alwaysOnTop, true);
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].opts.shell, false);
-  assert.equal(spawned[0].opts.windowsHide, true);
+  assert.equal(spawned[0].opts.windowsHide, false);
   assert.equal(spawned[0].opts.detached, true);
   const cfgCall = execCalls.find((c) => c.action === "configure");
   assert.ok(cfgCall, "must run Win32 configure after launch to apply compact bounds and auto-pin");
   assert.equal(cfgCall.width, String(DEFAULT_POPOUT_WIDTH));
   assert.equal(cfgCall.height, String(DEFAULT_POPOUT_HEIGHT));
   assert.equal(cfgCall.pin, "1");
+
+  const callsBeforeDefault = execCalls.length;
+  const regularBrowser = await openPopoutCompanionWindow("http://127.0.0.1:43210/?popout=1", {
+    platform: "win32", focusExisting: false, preferredBrowser: "default",
+    spawnFn: mockSpawn, execFileFn: mockExecLaunchAndConfigure
+  });
+  assert.equal(regularBrowser.launched, true);
+  assert.equal(regularBrowser.alwaysOnTopSupported, false);
+  assert.equal(regularBrowser.configured, false);
+  assert.equal(execCalls.length, callsBeforeDefault, "system browser tabs must never be closed, resized or pinned");
 
   const pinOk = await setPopoutWindowAlwaysOnTop(true, {
     platform: "win32",
@@ -559,9 +605,10 @@ test("v1.13.0-2: openPopoutCompanionWindow & setPopoutWindowAlwaysOnTop suppress
 });
 
 test("v1.13.0-3: standalone /api/popout enforces POST+CSRF+schema validation and persists alwaysOnTop state", async () => {
-  closeRuntimeStore();
+  await withIsolatedRuntimeEnv(async () => {
   const opened = [];
   const pinned = [];
+  let managedLaunch = true;
   const server = createStandaloneServer({
     safetyRemotePollMs: 0,
     popoutOptions: {
@@ -572,7 +619,8 @@ test("v1.13.0-3: standalone /api/popout enforces POST+CSRF+schema validation and
           ok: true,
           launched: true,
           focusedExisting: false,
-          alwaysOnTop: Boolean(opts.alwaysOnTop),
+          alwaysOnTop: managedLaunch && Boolean(opts.alwaysOnTop),
+          alwaysOnTopSupported: managedLaunch,
           configured: true,
           url,
           mode: "app",
@@ -658,14 +706,19 @@ test("v1.13.0-3: standalone /api/popout enforces POST+CSRF+schema validation and
     assert.equal(statusJson.ok, true);
     assert.equal(statusJson.alwaysOnTop, true);
     assert.equal(statusJson.alwaysOnTopSupported, true);
+    managedLaunch = false;
+    assert.equal((await (await postPopout({ action: "open" })).json()).alwaysOnTopSupported, false);
+    assert.equal((await (await postPopout({ action: "status" })).json()).alwaysOnTopSupported, false);
+    assert.equal((await (await postPopout({ action: "setAlwaysOnTop", enabled: true })).json()).ok, false);
+    assert.equal(pinned.length, 2);
   } finally {
     await new Promise((resolve) => server.close(resolve));
-    closeRuntimeStore();
   }
+  });
 });
 
 test("v1.13.0-4: SidecarApp /api/popout lazily starts ONE shared loopback companion server, reuses it, and closes it on closeRuntimeStore", async () => {
-  closeRuntimeStore();
+  await withIsolatedRuntimeEnv(async () => {
   const routes = new Map();
   const mockApp = {
     api(route, handler, method) {
@@ -743,10 +796,11 @@ test("v1.13.0-4: SidecarApp /api/popout lazily starts ONE shared loopback compan
   const afterClose = await handlePopoutMutation({ action: "status" }, { platform: "win32" });
   assert.equal(afterClose.popoutUrl, "");
   assert.equal(afterClose.alwaysOnTop, false);
+  });
 });
 
 test("v1.13.0-5: sidecar host focus ignores passive multi-window 3s polls and records only explicit hostFocusEvent or popout open", async () => {
-  closeRuntimeStore();
+  await withIsolatedRuntimeEnv(async () => {
   const routes = new Map();
   registerSidecarRoutes(
     {
@@ -833,6 +887,7 @@ test("v1.13.0-5: sidecar host focus ignores passive multi-window 3s polls and re
   } finally {
     closeRuntimeStore();
   }
+  });
 });
 
 test("v1.13.0-6: dashboard ?popout=1 UI sets Companion title across lang switches, polls at 1200ms, supports pin toggle & auto-follow arbitration", async () => {
@@ -1275,48 +1330,72 @@ test("v1.13.0-10: annotations/*.pbtxt incremental observer handles view switches
     const p4 = obs.poll({ prevConvId: "conv-d", nowMs: 1796100222000, force: true });
     assert.equal(p4?.conversationId, "conv-d");
     assert.equal(p4?.viewMs, 1796100200100);
+    obs.reset();
 
     // 3. End-to-end server.mjs wiring via AGY_DART_ANNOTATIONS_DIR (zero sidecar panels open!)
     const prevEnvDir = process.env.AGY_DART_ANNOTATIONS_DIR;
     process.env.AGY_DART_ANNOTATIONS_DIR = annDir;
-    closeRuntimeStore();
     try {
-      const routes = new Map();
-      registerSidecarRoutes(
-        {
-          api(route, handler, method) {
-            routes.set(`${method}:${route}`, handler);
+      await withIsolatedRuntimeEnv(async () => {
+        const routes = new Map();
+        registerSidecarRoutes(
+          {
+            api(route, handler, method) {
+              routes.set(`${method}:${route}`, handler);
+            }
+          },
+          {
+            popoutOptions: {
+              platform: "win32",
+              openWindowFn: async (url) => ({ ok: true, launched: true, focusedExisting: false, url, mode: "app", browser: "edge" }),
+              setAlwaysOnTopFn: async (enabled) => ({ ok: true, supported: true, pinned: Boolean(enabled), found: true })
+            }
           }
-        },
-        {
-          popoutOptions: {
-            platform: "win32",
-            openWindowFn: async (url) => ({ ok: true, launched: true, focusedExisting: false, url, mode: "app", browser: "edge" }),
-            setAlwaysOnTopFn: async (enabled) => ({ ok: true, supported: true, pinned: Boolean(enabled), found: true })
+        );
+        const popoutHandler = routes.get(`POST:${POPOUT_ROUTE}`);
+        const watchdogHandler = routes.get("POST:/api/watchdog");
+
+        const st0 = await popoutHandler({ action: "status" });
+        assert.equal(st0.ok, true);
+        assert.equal(st0.lastHostFocused?.conversationId, "conv-d");
+        assert.equal(st0.lastHostFocused?.title, "Window D");
+
+        // Simulate user clicking conv-e in Antigravity (NO sidecar open, NO message sent!)
+        writePb("conv-d", { title: "Window D", sec: 1796100300, nanos: 0, mtimeMs: 1796100300001 });
+        writePb("conv-e", { title: "Fresh Clicked E", sec: 1796100300, nanos: 0, mtimeMs: 1796100300003 });
+        // Bump directory mtime cleanly
+        const dirNow = new Date(Date.now() + 2000);
+        fs.utimesSync(annDir, dirNow, dirNow);
+        await new Promise((r) => setTimeout(r, 320));
+
+        const wdNext = await watchdogHandler({ scope: "conversation", conversationId: "" });
+        assert.equal(wdNext.lastHostFocused?.conversationId, "conv-e");
+        assert.equal(wdNext.lastHostFocused?.title, "Fresh Clicked E");
+
+        // Only the lease identities change; the annotations retain their original timestamps.
+        const { ContextModeStore } = await import("../context/lib/store.js");
+        const seed = new ContextModeStore(process.env.AGY_DART_DB_PATH);
+        const realNow = Date.now;
+        let simulatedNow = realNow() + 65_000;
+        Date.now = () => simulatedNow;
+        try {
+          for (const id of ["conv-e", "conv-d"]) {
+            seed.setMeta(`watchdog_lease:${id}`, JSON.stringify({ conversationId: id, phase: "IDLE", isSubagent: true }));
           }
+          const rebound = await popoutHandler({ action: "status" });
+          assert.equal(rebound.lastHostFocused?.conversationId, "conv-c");
+          assert.ok(rebound.lastHostFocused.ts > wdNext.lastHostFocused.ts);
+          for (const id of ["conv-c", "conv-b", "conv-a", "conv-subagent-1"]) {
+            seed.setMeta(`watchdog_lease:${id}`, JSON.stringify({ conversationId: id, phase: "IDLE", isSubagent: true }));
+          }
+          simulatedNow += 65_000;
+          assert.equal((await popoutHandler({ action: "status" })).lastHostFocused, null);
+        } finally {
+          Date.now = realNow;
+          seed.close();
         }
-      );
-      const popoutHandler = routes.get(`POST:${POPOUT_ROUTE}`);
-      const watchdogHandler = routes.get("POST:/api/watchdog");
-
-      const st0 = await popoutHandler({ action: "status" });
-      assert.equal(st0.ok, true);
-      assert.equal(st0.lastHostFocused?.conversationId, "conv-d");
-      assert.equal(st0.lastHostFocused?.title, "Window D");
-
-      // Simulate user clicking conv-e in Antigravity (NO sidecar open, NO message sent!)
-      writePb("conv-d", { title: "Window D", sec: 1796100300, nanos: 0, mtimeMs: 1796100300001 });
-      writePb("conv-e", { title: "Fresh Clicked E", sec: 1796100300, nanos: 0, mtimeMs: 1796100300003 });
-      // Bump directory mtime cleanly
-      const dirNow = new Date(Date.now() + 2000);
-      fs.utimesSync(annDir, dirNow, dirNow);
-      await new Promise((r) => setTimeout(r, 320));
-
-      const wdNext = await watchdogHandler({ scope: "conversation", conversationId: "" });
-      assert.equal(wdNext.lastHostFocused?.conversationId, "conv-e");
-      assert.equal(wdNext.lastHostFocused?.title, "Fresh Clicked E");
+      });
     } finally {
-      closeRuntimeStore();
       if (prevEnvDir === undefined) delete process.env.AGY_DART_ANNOTATIONS_DIR;
       else process.env.AGY_DART_ANNOTATIONS_DIR = prevEnvDir;
     }
@@ -1894,6 +1973,7 @@ test("v1.13.0-13: 0-context immunity — CLI hijack filtering, delayed subagent 
   // 7. Server /api/cache-diag transient empty-file / missing-file grace preserves valid context within 15s
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-cache-grace-"));
   const prevDbPath = process.env.AGY_DART_DB_PATH;
+  const prevCfgPath = process.env.AGY_DART_CONFIG_PATH;
   const testConvId = "conv-grace-test-1234";
   const txDir = path.join(tmpRoot, testConvId, ".system_generated", "logs");
   fs.mkdirSync(txDir, { recursive: true });
@@ -1913,6 +1993,8 @@ test("v1.13.0-13: 0-context immunity — CLI hijack filtering, delayed subagent 
   fs.writeFileSync(txPath, `${validLine}\n`, "utf8");
 
   process.env.AGY_DART_DB_PATH = path.join(tmpRoot, "ctx.db");
+  process.env.AGY_DART_CONFIG_PATH = path.join(tmpRoot, "config.json");
+  resetConfigCache();
   closeRuntimeStore();
   resetParsedDiagCache();
   try {
@@ -1961,8 +2043,11 @@ test("v1.13.0-13: 0-context immunity — CLI hijack filtering, delayed subagent 
   } finally {
     resetParsedDiagCache();
     closeRuntimeStore();
+    resetConfigCache();
     if (prevDbPath === undefined) delete process.env.AGY_DART_DB_PATH;
     else process.env.AGY_DART_DB_PATH = prevDbPath;
+    if (prevCfgPath === undefined) delete process.env.AGY_DART_CONFIG_PATH;
+    else process.env.AGY_DART_CONFIG_PATH = prevCfgPath;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
@@ -2241,18 +2326,20 @@ test("v1.13.0-16: background anti-freeze hardening — isolated profile seeding,
   }
 
   // 2. Standalone server serves same-origin /ui/popout-worker.js with strict no-store JS headers
-  const srv = createStandaloneServer({ reuseRuntime: true });
-  const { port } = await listenEphemeral(srv);
-  try {
-    const workerRes = await fetch(`http://127.0.0.1:${port}/ui/popout-worker.js`);
-    assert.equal(workerRes.status, 200);
-    assert.match(workerRes.headers.get("content-type") || "", /application\/javascript/i);
-    assert.equal(workerRes.headers.get("cache-control"), "no-store");
-    const workerSrc = await workerRes.text();
-    assert.ok(workerSrc.includes("postMessage({ type: 'tick'"), "popout-worker.js must emit tick messages");
-  } finally {
-    await new Promise((resolve) => srv.close(resolve));
-  }
+  await withIsolatedRuntimeEnv(async () => {
+    const srv = createStandaloneServer({ reuseRuntime: true });
+    const { port } = await listenEphemeral(srv);
+    try {
+      const workerRes = await fetch(`http://127.0.0.1:${port}/ui/popout-worker.js`);
+      assert.equal(workerRes.status, 200);
+      assert.match(workerRes.headers.get("content-type") || "", /application\/javascript/i);
+      assert.equal(workerRes.headers.get("cache-control"), "no-store");
+      const workerSrc = await workerRes.text();
+      assert.ok(workerSrc.includes("postMessage({ type: 'tick'"), "popout-worker.js must emit tick messages");
+    } finally {
+      await new Promise((resolve) => srv.close(resolve));
+    }
+  });
 
   // 3. ?popout=1 keeps polling even when document.hidden === true; native sidecar still skips while hidden
   const popHiddenVm = createPopoutDashboardVm({ hasSidecar: false, locationSearch: "?popout=1" });
@@ -2594,4 +2681,573 @@ test("v1.13.0-16: background anti-freeze hardening — isolated profile seeding,
   await staleVm.evalExpr("refreshData(false)");
   await flushMicrotasks();
   assert.equal(staleVm.getEl("refresh-btn").classList.contains("is-stale"), false, "full recovery after partial hang must clear #refresh-btn.is-stale");
+});
+
+test("v1.13.0-17: popoutBrowser config default, alias parsing, config.json loading & AGY_DART_POPOUT_BROWSER env override", () => {
+  assert.equal(CONFIG_DEFAULTS.popoutBrowser, "auto");
+  assert.equal(parsePopoutBrowser("auto"), "auto");
+  assert.equal(parsePopoutBrowser("Firefox"), "firefox");
+  assert.equal(parsePopoutBrowser("ff"), "firefox");
+  assert.equal(parsePopoutBrowser("firefox-esr"), "firefox");
+  assert.equal(parsePopoutBrowser("msedge"), "edge");
+  assert.equal(parsePopoutBrowser("google-chrome"), "chrome");
+  assert.equal(parsePopoutBrowser("brave-browser"), "brave");
+  assert.equal(parsePopoutBrowser("chromium-browser"), "chromium");
+  assert.equal(parsePopoutBrowser("system"), "default");
+  assert.equal(parsePopoutBrowser("safari-invalid"), undefined);
+  assert.equal(parsePopoutBrowser(""), undefined);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-popout-cfg-"));
+  const cfgPath = path.join(tmpRoot, "config.json");
+  try {
+    resetConfigCache();
+    fs.writeFileSync(cfgPath, JSON.stringify({ popoutBrowser: "firefox" }), "utf8");
+    const snapCfg = getConfigSnapshot({ fresh: true, configPath: cfgPath, env: {} });
+    assert.equal(snapCfg.values.popoutBrowser, "firefox");
+    assert.equal(snapCfg.sources.popoutBrowser, "config");
+
+    const snapEnv = getConfigSnapshot({
+      fresh: true,
+      configPath: cfgPath,
+      env: { AGY_DART_POPOUT_BROWSER: "msedge" }
+    });
+    assert.equal(snapEnv.values.popoutBrowser, "edge");
+    assert.equal(snapEnv.sources.popoutBrowser, "env");
+
+    // Invalid env value falls back cleanly to valid config.json value
+    const snapBadEnv = getConfigSnapshot({
+      fresh: true,
+      configPath: cfgPath,
+      env: { AGY_DART_POPOUT_BROWSER: "not-a-browser" }
+    });
+    assert.equal(snapBadEnv.values.popoutBrowser, "firefox");
+    assert.equal(snapBadEnv.sources.popoutBrowser, "config");
+  } finally {
+    resetConfigCache();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("v1.13.0-18: Firefox cross-platform discovery, auto-fallback, manual preference priority & safe launch specs", () => {
+  const winEdge = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
+  const winChrome = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+  const winFirefox = "C:\\Program Files\\Mozilla Firefox\\firefox.exe";
+  const winFirefoxDev = "C:\\Program Files\\Firefox Developer Edition\\firefox.exe";
+  const macFirefox = "/Applications/Firefox.app/Contents/MacOS/firefox";
+  const linuxFirefoxSnap = "/snap/bin/firefox";
+  const linuxFlatpakFirefox = "/home/tester/.local/share/flatpak/exports/bin/org.mozilla.firefox";
+
+  // 1. Cross-platform Firefox path detection
+  assert.deepEqual(
+    findFirefoxBrowser({ platform: "win32", env: { ProgramFiles: "C:\\Program Files" }, existsSync: (p) => p === winFirefoxDev }),
+    { executable: winFirefoxDev, kind: "firefox", engine: "firefox" }
+  );
+  assert.deepEqual(
+    findFirefoxBrowser({ platform: "darwin", env: { HOME: "/Users/tester" }, existsSync: (p) => p === macFirefox }),
+    { executable: macFirefox, kind: "firefox", engine: "firefox" }
+  );
+  assert.deepEqual(
+    findFirefoxBrowser({ platform: "linux", env: { HOME: "/home/tester" }, existsSync: (p) => p === linuxFirefoxSnap }),
+    { executable: linuxFirefoxSnap, kind: "firefox", engine: "firefox" }
+  );
+  assert.deepEqual(
+    findFirefoxBrowser({ platform: "linux", env: { HOME: "/home/tester" }, existsSync: (p) => p === linuxFlatpakFirefox }),
+    { executable: linuxFlatpakFirefox, kind: "firefox", engine: "firefox" }
+  );
+
+  // 2. auto: Chromium preferred when both exist; automatically falls back to Firefox when no Chromium is installed
+  const autoBoth = findPopoutBrowser({
+    platform: "win32",
+    env: { ProgramFiles: "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+    existsSync: (p) => p === winEdge || p === winFirefox
+  });
+  assert.equal(autoBoth?.kind, "edge");
+
+  const autoFirefoxOnly = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
+    platform: "win32",
+    env: { ProgramFiles: "C:\\Program Files", USERPROFILE: "C:\\Users\\TestUser" },
+    existsSync: (p) => p === winFirefox
+  });
+  const expectedWinFfProfile = "C:\\Users\\TestUser\\.agy-dart\\popout-profile\\firefox";
+  assert.deepEqual(autoFirefoxOnly, {
+    cmd: winFirefox,
+    args: [
+      "--no-remote",
+      "--profile",
+      expectedWinFfProfile,
+      "-width",
+      String(DEFAULT_POPOUT_WIDTH),
+      "-height",
+      String(DEFAULT_POPOUT_HEIGHT),
+      "--new-window",
+      "http://127.0.0.1:51234/?popout=1"
+    ],
+    mode: "app",
+    browser: "firefox",
+    profileDir: expectedWinFfProfile
+  });
+
+  // 3. Explicit preferredBrowser='firefox' or AGY_DART_POPOUT_BROWSER='firefox' overrides installed Edge/Chrome
+  const forcedFf = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
+    platform: "win32",
+    preferredBrowser: "firefox",
+    env: { ProgramFiles: "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)", USERPROFILE: "C:\\Users\\TestUser" },
+    existsSync: (p) => p === winEdge || p === winChrome || p === winFirefox
+  });
+  assert.equal(forcedFf?.browser, "firefox");
+  assert.equal(forcedFf?.cmd, winFirefox);
+
+  const envForcedFf = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
+    platform: "win32",
+    env: {
+      ProgramFiles: "C:\\Program Files",
+      "ProgramFiles(x86)": "C:\\Program Files (x86)",
+      USERPROFILE: "C:\\Users\\TestUser",
+      AGY_DART_POPOUT_BROWSER: "firefox"
+    },
+    existsSync: (p) => p === winEdge || p === winFirefox
+  });
+  assert.equal(envForcedFf?.browser, "firefox");
+
+  // 4. Preferred Firefox falls back to Chromium if Firefox is absent; preferred Chrome beats Edge when both exist
+  const ffMissingFallback = findPopoutBrowser({
+    platform: "win32",
+    preferredBrowser: "firefox",
+    env: { "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+    existsSync: (p) => p === winEdge
+  });
+  assert.equal(ffMissingFallback?.kind, "edge");
+
+  const chromePreferred = findPopoutBrowser({
+    platform: "win32",
+    preferredBrowser: "chrome",
+    env: { ProgramFiles: "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+    existsSync: (p) => p === winEdge || p === winChrome
+  });
+  assert.equal(chromePreferred?.kind, "chrome");
+
+  // 5. preferredBrowser='default' skips both Chromium and Firefox and opens via OS default browser
+  const forcedDefault = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
+    platform: "win32",
+    preferredBrowser: "default",
+    env: { ProgramFiles: "C:\\Program Files", "ProgramFiles(x86)": "C:\\Program Files (x86)" },
+    existsSync: (p) => p === winEdge || p === winFirefox
+  });
+  assert.deepEqual(forcedDefault, {
+    cmd: "explorer.exe",
+    args: ["http://127.0.0.1:51234/?popout=1"],
+    mode: "browser",
+    browser: "default"
+  });
+
+  // 6. Firefox with profileDir=null or unsafe flag-like path strips BOTH --profile and --no-remote (prevents default-profile lock error)
+  const ffNoProfile = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
+    platform: "win32",
+    preferredBrowser: "firefox",
+    profileDir: null,
+    env: { ProgramFiles: "C:\\Program Files" },
+    existsSync: (p) => p === winFirefox
+  });
+  assert.equal(ffNoProfile?.args.includes("--no-remote"), false);
+  assert.equal(ffNoProfile?.args.includes("--profile"), false);
+  assert.deepEqual(ffNoProfile?.args, ["-width", "320", "-height", "182", "--new-window", "http://127.0.0.1:51234/?popout=1"]);
+
+  const ffBadProfile = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
+    platform: "linux",
+    preferredBrowser: "firefox",
+    profileDir: "--evil",
+    env: { HOME: "/home/tester" },
+    existsSync: (p) => p === "/usr/bin/firefox"
+  });
+  assert.equal(ffBadProfile?.args.includes("--no-remote"), false);
+  assert.equal(ffBadProfile?.args.includes("--profile"), false);
+});
+
+test("v1.13.0-19: Firefox isolated profile (user.js + userChrome.css), lock wait/slot fallback, isolation on failure & test disk-write suppression", async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-ff-prof-"));
+  const winFirefox = "C:\\Program Files\\Mozilla Firefox\\firefox.exe";
+  try {
+    // 1. prepareFirefoxPopoutProfileDir writes user.js + chrome/userChrome.css idempotently while preserving user customizations
+    const ffDir = path.join(tmpBase, "firefox");
+    fs.mkdirSync(path.join(ffDir, "chrome"), { recursive: true });
+    fs.writeFileSync(path.join(ffDir, "user.js"), 'user_pref("user.custom.keep", true);\n', "utf8");
+    fs.writeFileSync(path.join(ffDir, "chrome", "userChrome.css"), "/* keep-user-css */\n#custom { opacity: 1; }\n", "utf8");
+
+    const prep1 = prepareFirefoxPopoutProfileDir(ffDir);
+    assert.equal(prep1.ok, true);
+    assert.equal(prep1.wrotePrefs, true);
+    assert.equal(prep1.wroteUserJs, true);
+    assert.equal(prep1.wroteUserChrome, true);
+
+    const userJs = fs.readFileSync(path.join(ffDir, "user.js"), "utf8");
+    assert.ok(userJs.includes('user_pref("user.custom.keep", true);'), "existing user.js custom lines must be preserved");
+    assert.ok(userJs.includes('user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);'));
+    assert.ok(userJs.includes('user_pref("browser.tabs.inTitlebar", 0);'), "must keep native titlebar for drag/close");
+    assert.ok(userJs.includes('user_pref("dom.timeout.enable_budget_timer_throttling", false);'));
+    assert.ok(userJs.includes('user_pref("browser.tabs.unloadOnLowMemory", false);'));
+    assert.ok(userJs.includes('user_pref("sidebar.revamp", false);'));
+
+    const userChrome = fs.readFileSync(path.join(ffDir, "chrome", "userChrome.css"), "utf8");
+    assert.ok(userChrome.includes("/* keep-user-css */"), "existing userChrome.css custom rules must be preserved");
+    assert.ok(userChrome.includes("#navigator-toolbox"));
+    assert.ok(userChrome.includes("#TabsToolbar"));
+    assert.ok(userChrome.includes("#nav-bar"));
+    assert.ok(userChrome.includes("min-width: 280px !important;"));
+    assert.ok(userChrome.includes(FIREFOX_PROFILE_MANAGED_START) && userChrome.includes(FIREFOX_PROFILE_MANAGED_END));
+    assert.ok(FIREFOX_POPOUT_USER_JS.includes("toolkit.legacyUserProfileCustomizations.stylesheets"));
+    assert.ok(FIREFOX_POPOUT_USER_CHROME_CSS.includes("#navigator-toolbox"));
+
+    // Idempotent second call performs zero writes
+    const prep2 = prepareFirefoxPopoutProfileDir(ffDir);
+    assert.equal(prep2.ok, true);
+    assert.equal(prep2.wrotePrefs, false);
+    assert.equal(prep2.wroteUserJs, false);
+    assert.equal(prep2.wroteUserChrome, false);
+
+    // 2. isFirefoxProfileLocked handles Windows parent.lock and POSIX symlink locks
+    assert.equal(
+      isFirefoxProfileLocked("C:\\Users\\Test\\.agy-dart\\popout-profile\\firefox", {
+        platform: "win32",
+        fsMod: {
+          existsSync: () => true,
+          openSync: () => {
+            const e = new Error("busy");
+            e.code = "EBUSY";
+            throw e;
+          }
+        }
+      }),
+      true
+    );
+    assert.equal(
+      isFirefoxProfileLocked("C:\\Users\\Test\\.agy-dart\\popout-profile\\firefox", {
+        platform: "win32",
+        fsMod: { existsSync: () => true, openSync: () => 42, closeSync: () => {} }
+      }),
+      false
+    );
+    assert.equal(
+      isFirefoxProfileLocked("/home/test/.agy-dart/popout-profile/firefox", {
+        platform: "linux",
+        fsMod: { readlinkSync: () => "127.0.1.1:+12345" },
+        killFn: () => true
+      }),
+      true
+    );
+    assert.equal(
+      isFirefoxProfileLocked("/home/test/.agy-dart/popout-profile/firefox", {
+        platform: "linux",
+        fsMod: { readlinkSync: () => "127.0.1.1:+99999" },
+        killFn: () => {
+          const e = new Error("gone");
+          e.code = "ESRCH";
+          throw e;
+        }
+      }),
+      false
+    );
+
+    // 2b. macOS (darwin) checks .parentlock + ps args boundary match (never confuses firefox with firefox-2, skips ps when .parentlock absent)
+    let macPsCalls = 0;
+    assert.equal(
+      isFirefoxProfileLocked("/Users/test/.agy-dart/popout-profile/firefox", {
+        platform: "darwin",
+        fsMod: {
+          readlinkSync: () => { const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+          existsSync: () => false
+        },
+        execFileSyncFn: () => { macPsCalls += 1; return ""; }
+      }),
+      false
+    );
+    assert.equal(macPsCalls, 0, "darwin must skip ps probe when .parentlock does not exist");
+
+    const macPsOutputSlot1 = "/Applications/Firefox.app/Contents/MacOS/firefox --no-remote --profile /Users/test/.agy-dart/popout-profile/firefox -width 320 -height 182 --new-window http://127.0.0.1:51234/?popout=1\n";
+    const macPsOutputSlot2Only = "/Applications/Firefox.app/Contents/MacOS/firefox --no-remote --profile /Users/test/.agy-dart/popout-profile/firefox-2 -width 320 -height 182 --new-window http://127.0.0.1:51234/?popout=1\n";
+    assert.equal(
+      isFirefoxProfileLocked("/Users/test/.agy-dart/popout-profile/firefox", {
+        platform: "darwin",
+        fsMod: {
+          readlinkSync: () => { const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+          existsSync: (p) => p === "/Users/test/.agy-dart/popout-profile/firefox/.parentlock"
+        },
+        execFileSyncFn: () => macPsOutputSlot1
+      }),
+      true
+    );
+    assert.equal(
+      isFirefoxProfileLocked("/Users/test/.agy-dart/popout-profile/firefox", {
+        platform: "darwin",
+        fsMod: {
+          readlinkSync: () => { const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+          existsSync: (p) => p === "/Users/test/.agy-dart/popout-profile/firefox/.parentlock"
+        },
+        execFileSyncFn: () => macPsOutputSlot2Only
+      }),
+      false,
+      "darwin ps match must respect path boundary so firefox-2 never falsely locks firefox"
+    );
+    assert.equal(
+      isFirefoxProfileLocked("/Users/test/.agy-dart/popout-profile/firefox-2", {
+        platform: "darwin",
+        fsMod: {
+          readlinkSync: () => { const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+          existsSync: (p) => p === "/Users/test/.agy-dart/popout-profile/firefox-2/.parentlock"
+        },
+        execFileSyncFn: () => macPsOutputSlot2Only
+      }),
+      true
+    );
+    // macOS under node --test without custom execFileSyncFn returns false without spawning ps
+    assert.equal(
+      isFirefoxProfileLocked("/Users/test/.agy-dart/popout-profile/firefox", {
+        platform: "darwin",
+        fsMod: {
+          readlinkSync: () => { const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+          existsSync: () => true
+        }
+      }),
+      false
+    );
+
+    // 3. A profile preparation failure must never start Firefox with the ordinary user profile.
+    let capturedSpawn = null;
+    const failOpenRes = await openPopoutCompanionWindow("http://127.0.0.1:54321/?popout=1", {
+      platform: "win32",
+      focusExisting: false,
+      preferredBrowser: "firefox",
+      env: { ProgramFiles: "C:\\Program Files", USERPROFILE: "C:\\Users\\TestUser" },
+      existsSync: (p) => p === winFirefox,
+      prepareProfileFn: () => ({ ok: false, error: "readonly" }),
+      spawnFn: (cmd, args, opts) => {
+        capturedSpawn = { cmd, args, opts };
+        return { on() {}, unref() {} };
+      },
+      execFileFn: (_f, _a, opts, cb) => {
+        const act = opts?.env?.AGY_DART_POPOUT_WIN_ACTION;
+        cb(null, act === "configure" ? "CONFIG_OK_PINNED\r\n" : "NONE\r\n");
+      }
+    });
+    assert.equal(failOpenRes.ok, false);
+    assert.equal(failOpenRes.error, "firefox_profile_prepare_failed");
+    assert.equal(capturedSpawn, null);
+
+    // 4. After closing stale window (CLOSED:1), waits briefly for parent.lock to unlock and reuses primary firefox profile
+    let lockChecks = 0;
+    let sleepCount = 0;
+    let reusedSpawnArgs = [];
+    const preparedDirs = [];
+    const waitUnlockRes = await openPopoutCompanionWindow("http://127.0.0.1:54321/?popout=1", {
+      platform: "win32",
+      focusExisting: false,
+      preferredBrowser: "firefox",
+      env: { ProgramFiles: "C:\\Program Files", USERPROFILE: "C:\\Users\\TestUser" },
+      existsSync: (p) => p === winFirefox,
+      isFirefoxProfileLockedFn: () => {
+        lockChecks += 1;
+        return lockChecks <= 2; // locked initially and on 1st poll, unlocked on 2nd poll
+      },
+      sleepFn: async () => {
+        sleepCount += 1;
+      },
+      prepareProfileFn: (dir) => {
+        preparedDirs.push(dir);
+        return { ok: true, profileDir: dir, wrotePrefs: false };
+      },
+      spawnFn: (_cmd, args) => {
+        reusedSpawnArgs = args;
+        return { on() {}, unref() {} };
+      },
+      execFileFn: (_f, _a, opts, cb) => {
+        const act = opts?.env?.AGY_DART_POPOUT_WIN_ACTION;
+        if (act === "close") return cb(null, "CLOSED:1\r\n");
+        if (act === "configure") return cb(null, "CONFIG_OK_PINNED\r\n");
+        return cb(null, "NONE\r\n");
+      }
+    });
+    assert.equal(waitUnlockRes.ok, true);
+    assert.ok(sleepCount >= 1, "must wait briefly for Firefox parent.lock release after closing stale window");
+    assert.ok(reusedSpawnArgs.includes("C:\\Users\\TestUser\\.agy-dart\\popout-profile\\firefox"));
+    assert.deepEqual(preparedDirs, ["C:\\Users\\TestUser\\.agy-dart\\popout-profile\\firefox"]);
+
+    // 5. When primary firefox profile stays locked (e.g. macOS/Linux existing window), switches to bounded firefox-2 slot;
+    //    when BOTH slots are locked, stops without opening the ordinary profile
+    let slot2Args = [];
+    const slot2Prepared = [];
+    const slot2Res = await openPopoutCompanionWindow("http://127.0.0.1:54321/?popout=1", {
+      platform: "linux",
+      focusExisting: false,
+      preferredBrowser: "firefox",
+      env: { HOME: "/home/tester" },
+      existsSync: (p) => p === "/usr/bin/firefox",
+      isFirefoxProfileLockedFn: (dir) => dir.endsWith("/firefox"),
+      prepareProfileFn: (dir) => {
+        slot2Prepared.push(dir);
+        return { ok: true, profileDir: dir, wrotePrefs: true };
+      },
+      spawnFn: (_cmd, args) => {
+        slot2Args = args;
+        return { on() {}, unref() {} };
+      }
+    });
+    assert.equal(slot2Res.ok, true);
+    assert.ok(slot2Args.includes("--no-remote"));
+    assert.ok(slot2Args.includes("/home/tester/.agy-dart/popout-profile/firefox-2"));
+    assert.deepEqual(slot2Prepared, ["/home/tester/.agy-dart/popout-profile/firefox-2"]);
+
+    let bothLockedArgs = [];
+    const bothLockedRes = await openPopoutCompanionWindow("http://127.0.0.1:54321/?popout=1", {
+      platform: "linux",
+      focusExisting: false,
+      preferredBrowser: "firefox",
+      env: { HOME: "/home/tester" },
+      existsSync: (p) => p === "/usr/bin/firefox",
+      isFirefoxProfileLockedFn: () => true,
+      spawnFn: (_cmd, args) => {
+        bothLockedArgs = args;
+        return { on() {}, unref() {} };
+      }
+    });
+    assert.equal(bothLockedRes.ok, false);
+    assert.equal(bothLockedRes.error, "firefox_profile_in_use");
+    assert.deepEqual(bothLockedArgs, []);
+
+    // 6. Under node --test, explicit Firefox profileDir without prepareProfileFn creates zero files on disk
+    const untouchedFfDir = path.join(tmpBase, "should-not-create-ff");
+    const noDiskRes = await openPopoutCompanionWindow("http://127.0.0.1:54321/?popout=1", {
+      platform: "win32",
+      focusExisting: false,
+      preferredBrowser: "firefox",
+      profileDir: untouchedFfDir,
+      env: { ProgramFiles: "C:\\Program Files" },
+      existsSync: (p) => p === winFirefox,
+      spawnFn: () => ({ on() {}, unref() {} }),
+      execFileFn: (_f, _a, opts, cb) => {
+        const act = opts?.env?.AGY_DART_POPOUT_WIN_ACTION;
+        cb(null, act === "configure" ? "CONFIG_OK_PINNED\r\n" : "NONE\r\n");
+      }
+    });
+    assert.equal(noDiskRes.ok, true);
+    assert.equal(fs.existsSync(untouchedFfDir), false, "isPopoutTestSuppressed must prevent Firefox profile disk writes");
+  } finally {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test("v1.13.0-20: Win32 helper recognizes Firefox processes/titles, and server /api/popout & CLI parsePopoutCliArgs forward popoutBrowser", async () => {
+  // 1. Static safety & Firefox matching invariants in WIN32_WINDOW_HELPER_PS
+  assert.ok(WIN32_WINDOW_HELPER_PS.includes('proc == "firefox"'), "Win32 helper must allowlist firefox process");
+  assert.ok(WIN32_WINDOW_HELPER_PS.includes("IsFirefoxExactTitle"), "Win32 helper must match Firefox companion title suffixes");
+  assert.ok(WIN32_WINDOW_HELPER_PS.includes("\\u2014 Mozilla Firefox"));
+  assert.ok(WIN32_WINDOW_HELPER_PS.includes(" - Mozilla Firefox"));
+  assert.equal(/\$(?:matches)\b/i.test(WIN32_WINDOW_HELPER_PS), false);
+
+  // On Windows, compile-check the C# type in WIN32_WINDOW_HELPER_PS and verify IsFirefoxExactTitle directly
+  if (process.platform === "win32") {
+    const csMatch = WIN32_WINDOW_HELPER_PS.match(/Add-Type -TypeDefinition @'\n([\s\S]*?)\n'@/);
+    assert.ok(csMatch, "WIN32_WINDOW_HELPER_PS must contain Add-Type C# block");
+    const probePs = [
+      "Add-Type -TypeDefinition @'",
+      csMatch[1],
+      "'@",
+      "$results = @(",
+      "  [AgyDartPopoutWin32]::IsFirefoxExactTitle('agy-dart Companion', 'agy-dart Companion'),",
+      "  [AgyDartPopoutWin32]::IsFirefoxExactTitle(\"agy-dart Companion $([char]0x2014) Mozilla Firefox\", 'agy-dart Companion'),",
+      "  [AgyDartPopoutWin32]::IsFirefoxExactTitle('agy-dart Companion - Mozilla Firefox', 'agy-dart Companion'),",
+      "  [AgyDartPopoutWin32]::IsFirefoxExactTitle(\"agy-dart Companion $([char]0x2014) Firefox Developer Edition\", 'agy-dart Companion'),",
+      "  [AgyDartPopoutWin32]::IsFirefoxExactTitle(\"agy-dart Context Inspector $([char]0x2014) Mozilla Firefox\", 'agy-dart Companion'),",
+      "  [AgyDartPopoutWin32]::IsFirefoxExactTitle(\"GitHub $([char]0x2014) Mozilla Firefox\", 'agy-dart Companion')",
+      ")",
+      "Write-Output ($results -join ',')",
+      "$url = 'http://127.0.0.1:4321/?popout=1'",
+      "$profile = 'C:\\Users\\Test User\\profile'",
+      "$ff = 'firefox.exe --no-remote --profile \"' + $profile + '\" --new-window ' + $url",
+      "$chrome = 'msedge.exe --app=' + $url + ' \"--user-data-dir=' + $profile + '\"'",
+      "$owned = @(",
+      "  [AgyDartPopoutWin32]::IsOwnedBrowserCommandLine($ff, $true, @($profile)),",
+      "  [AgyDartPopoutWin32]::IsOwnedBrowserCommandLine($chrome, $false, @($profile)),",
+      "  [AgyDartPopoutWin32]::IsOwnedBrowserCommandLine('firefox.exe', $true, @($profile)),",
+      "  [AgyDartPopoutWin32]::IsOwnedBrowserCommandLine($ff, $true, @($profile + '-2')),",
+      "  [AgyDartPopoutWin32]::IsOwnedBrowserCommandLine($ff.Replace('--no-remote', ''), $true, @($profile)),",
+      "  [AgyDartPopoutWin32]::IsOwnedBrowserCommandLine($chrome.Replace('--app=', '--new-window '), $false, @($profile))",
+      ")",
+      "Write-Output ($owned -join ',')"
+    ].join("\n");
+    const out = execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", probePs],
+      { encoding: "utf8", timeout: 15000, windowsHide: true }
+    ).trim();
+    assert.deepEqual(out.split(/\r?\n/), ["True,True,True,True,False,False", "True,True,False,False,False,False"]);
+  }
+
+  // 2. handlePopoutMutation forwards popoutBrowser from config.json, AGY_DART_POPOUT_BROWSER env, or explicit popoutOptions
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-popout-srv-"));
+  const cfgPath = path.join(tmpRoot, "config.json");
+  try {
+    resetConfigCache();
+    fs.writeFileSync(cfgPath, JSON.stringify({ popoutBrowser: "firefox" }), "utf8");
+
+    const seenBrowsers = [];
+    const seenEnvs = [];
+    const commonOpts = {
+      platform: "win32",
+      resolveUrl: async () => ({ ok: true, url: "http://127.0.0.1:43210/?popout=1", reused: false }),
+      openWindowFn: async (url, opts) => {
+        seenBrowsers.push(opts.preferredBrowser);
+        seenEnvs.push(opts.env);
+        return { ok: true, launched: true, focusedExisting: false, url, alwaysOnTop: true, mode: "app", browser: opts.preferredBrowser || "edge" };
+      }
+    };
+
+    const resFromCfg = await handlePopoutMutation(
+      { action: "open" },
+      { ...commonOpts, env: { AGY_DART_CONFIG_PATH: cfgPath } }
+    );
+    assert.equal(resFromCfg.ok, true);
+
+    const resFromEnv = await handlePopoutMutation(
+      { action: "open" },
+      { ...commonOpts, env: { AGY_DART_CONFIG_PATH: cfgPath, AGY_DART_POPOUT_BROWSER: "chrome" } }
+    );
+    assert.equal(resFromEnv.ok, true);
+
+    const resExplicit = await handlePopoutMutation(
+      { action: "open" },
+      { ...commonOpts, env: { AGY_DART_CONFIG_PATH: cfgPath }, preferredBrowser: "default" }
+    );
+    assert.equal(resExplicit.ok, true);
+    assert.deepEqual(seenBrowsers, ["firefox", "chrome", "default"]);
+    assert.equal(seenEnvs[1]?.AGY_DART_POPOUT_BROWSER, "chrome", "handlePopoutMutation must forward custom env to openWindowFn");
+
+    // 3. parsePopoutCliArgs handles --firefox, --browser <name>, --browser=<name>, incomplete --browser before --firefox, and config/env fallback
+    assert.deepEqual(parsePopoutCliArgs(["--popout", "--firefox"], { AGY_DART_CONFIG_PATH: cfgPath }), {
+      wantsPopout: true,
+      wantsPin: true,
+      preferredBrowser: "firefox"
+    });
+    assert.deepEqual(parsePopoutCliArgs(["--popout", "--browser", "--firefox"], { AGY_DART_CONFIG_PATH: cfgPath }), {
+      wantsPopout: true,
+      wantsPin: true,
+      preferredBrowser: "firefox"
+    });
+    assert.deepEqual(parsePopoutCliArgs(["--popout", "--no-pin", "--browser", "chrome"], { AGY_DART_CONFIG_PATH: cfgPath }), {
+      wantsPopout: true,
+      wantsPin: false,
+      preferredBrowser: "chrome"
+    });
+    assert.deepEqual(parsePopoutCliArgs(["--popout", "--browser=ff"], { AGY_DART_CONFIG_PATH: cfgPath }), {
+      wantsPopout: true,
+      wantsPin: true,
+      preferredBrowser: "firefox"
+    });
+    assert.deepEqual(parsePopoutCliArgs(["--popout"], { AGY_DART_CONFIG_PATH: cfgPath }), {
+      wantsPopout: true,
+      wantsPin: true,
+      preferredBrowser: "firefox"
+    });
+  } finally {
+    resetConfigCache();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

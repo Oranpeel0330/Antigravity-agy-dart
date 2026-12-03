@@ -1,21 +1,24 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
   createHostLivenessGuard,
+  defaultProbePortFree,
   HOST_LIVENESS_VERSION,
-  parseLoopbackPort
+  parseLoopbackPort,
+  probeLoopbackPortFree
 } from "../sidecars/dashboard/host-liveness.mjs";
 import {
   createCleanShutdown,
   maybeStartHostLivenessGuard
 } from "../sidecars/dashboard/server.mjs";
 
-const EXPECTED_HOST_LIVENESS_SHA256 = "9ef4eecfd3b20e50f13752ef1cb8bb81270aa7314ab9884bff9b6e5ebf2165f4";
+const EXPECTED_HOST_LIVENESS_SHA256 = "e8e720c4ff234211c122577ffb69ee2be5f0c29320f6bb71ce7f045437d98f09";
 
 function createFakeClock(startMs = 1_000_000) {
   let nowMs = startMs;
@@ -94,7 +97,7 @@ test("v1.10.3 (#1663): host-liveness guard state machine, parseLoopbackPort, env
   const __dir = path.dirname(fileURLToPath(import.meta.url));
   const livenessFile = path.resolve(__dir, "../sidecars/dashboard/host-liveness.mjs");
   const actualSha = crypto.createHash("sha256").update(fs.readFileSync(livenessFile)).digest("hex");
-  assert.equal(HOST_LIVENESS_VERSION, 1);
+  assert.equal(HOST_LIVENESS_VERSION, 2);
   assert.equal(actualSha, EXPECTED_HOST_LIVENESS_SHA256);
 
   // 2. parseLoopbackPort rejects non-loopback hosts and parses valid loopback addresses
@@ -340,5 +343,97 @@ test("v1.10.3 (#1663): host-liveness guard state machine, parseLoopbackPort, env
     assert.equal(closed, 1);
     assert.equal(exits.length, 1);
     assert.deepEqual(exits[0], { code: 0, atMs: 15_000 });
+  }
+
+  // 12. Independent seenPpidAlive vs seenPortBusy: PPID alive + port never busy must NOT trigger ls_port_free,
+  //     and port busy + PPID never alive must NOT trigger ppid_gone.
+  {
+    const clock = createFakeClock(0);
+    const reasons = [];
+    const probeArgs = [];
+    const g = createHostLivenessGuard({
+      ppid: 7212,
+      lsAddress: "localhost:13412",
+      graceMs: 60_000,
+      ppidIntervalMs: 60_000,
+      probeIntervalMs: 300_000,
+      confirmCount: 2,
+      isPidAlive: () => true,
+      probePortFree: (arg) => {
+        probeArgs.push(arg);
+        return true; // port never observed busy
+      },
+      onHostGone: (r) => reasons.push(r),
+      now: clock.now,
+      setIntervalFn: clock.setIntervalFn,
+      clearIntervalFn: clock.clearIntervalFn
+    });
+    g.start();
+    await clock.advance(900_000);
+    assert.deepEqual(reasons, [], "PPID alive alone must NOT arm ls_port_free trigger");
+    assert.equal(g.state().seenAlive, true);
+    assert.equal(g.state().seenPpidAlive, true);
+    assert.equal(g.state().seenPortBusy, false);
+    assert.equal(g.state().dualStack, true);
+    assert.ok(probeArgs.length > 0 && probeArgs[0].dualStack === true, "localhost target must pass dualStack:true to probePortFree");
+    g.stop();
+  }
+  {
+    const clock = createFakeClock(0);
+    const reasons = [];
+    const g = createHostLivenessGuard({
+      ppid: 7212,
+      lsAddress: "127.0.0.1:13412",
+      graceMs: 60_000,
+      ppidIntervalMs: 60_000,
+      probeIntervalMs: 300_000,
+      confirmCount: 2,
+      isPidAlive: () => false, // PPID never observed alive
+      probePortFree: () => false, // port busy
+      onHostGone: (r) => reasons.push(r),
+      now: clock.now,
+      setIntervalFn: clock.setIntervalFn,
+      clearIntervalFn: clock.clearIntervalFn
+    });
+    g.start();
+    await clock.advance(300_000);
+    assert.deepEqual(reasons, [], "port busy alone must NOT arm ppid_gone trigger");
+    assert.equal(g.state().seenAlive, true);
+    assert.equal(g.state().seenPpidAlive, false);
+    assert.equal(g.state().seenPortBusy, true);
+    g.stop();
+  }
+
+  // 13. Dual-stack localhost probe detects IPv6-only (::1) listener as busy (false) and free (true) after close
+  {
+    assert.equal(probeLoopbackPortFree, defaultProbePortFree);
+    const v6Srv = net.createServer();
+    let v6Port = 0;
+    let v6Available = false;
+    try {
+      await new Promise((resolve, reject) => {
+        v6Srv.once("error", reject);
+        v6Srv.listen({ port: 0, host: "::1", exclusive: true }, () => {
+          const addr = v6Srv.address();
+          v6Port = typeof addr === "object" && addr ? addr.port : 0;
+          v6Available = v6Port > 0;
+          resolve();
+        });
+      });
+    } catch {
+      v6Available = false;
+    }
+    if (v6Available) {
+      try {
+        const busy = await probeLoopbackPortFree({ host: "127.0.0.1", port: v6Port, dualStack: true });
+        assert.equal(busy, false, "dual-stack localhost probe must detect ::1-only listener as busy");
+        const busyByStr = await probeLoopbackPortFree(`localhost:${v6Port}`);
+        assert.equal(busyByStr, false, "localhost:<port> probe must detect ::1-only listener as busy");
+      } finally {
+        await new Promise((resolve) => v6Srv.close(resolve));
+      }
+      const released = await probeLoopbackPortFree({ host: "127.0.0.1", port: v6Port, dualStack: true });
+      assert.equal(released, true, "dual-stack localhost probe must report free once both 127.0.0.1 and ::1 are free");
+    }
   }
 });

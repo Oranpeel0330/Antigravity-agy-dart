@@ -5,7 +5,7 @@ import path from "node:path";
 import http from "node:http";
 import os from "node:os";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
-import { execFile, execSync } from "node:child_process";
+import { execFile, execFileSync, execSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { VERSION_ROUTE, readLocalVersion } from "./version-check.mjs";
 import { UPDATE_MARKER_NAME, UPDATE_ROUTE, hasActiveUpdateMarker } from "./version-update.mjs";
@@ -35,7 +35,7 @@ import {
   validateStringFields
 } from "./http-security.mjs";
 import { AUTO_UPDATE_ROUTE, createUpdateCoordinator } from "./update-coordinator.mjs";
-import { getConfigSnapshot, getEffectiveConfig } from "../../context/lib/config.js";
+import { getConfigSnapshot, getEffectiveConfig, parsePopoutBrowser } from "../../context/lib/config.js";
 import {
   clearConversationApiBackoff,
   getConversationViaApi,
@@ -105,7 +105,7 @@ import {
 // Dynamically load store.js AFTER suppressSqliteExperimentalWarning() runs so Node 22 does not emit
 // `ExperimentalWarning: SQLite` during static ESM builtin linking before compile-cache.mjs executes.
 suppressSqliteExperimentalWarning();
-const { ContextModeStore, FILE_CATEGORIES } = await import("../../context/lib/store.js");
+const { ContextModeStore, FILE_CATEGORIES, HANDOFF_GREETING_MODES } = await import("../../context/lib/store.js");
 
 const __selfPath = path.resolve(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__selfPath);
@@ -137,8 +137,11 @@ export {
 };
 
 let _runtimeStore = null;
+let _testFallbackDbDir = "";
+let _testFallbackExitHookInstalled = false;
 let _appStartTime = null;
 let _hostStartTime = null;
+let _hostSessionId = "";
 let _runtimeInitialized = false;
 let _watchdogMonitor = null;
 const _convProjectIdCache = new Map();
@@ -150,6 +153,7 @@ let _popoutCompanionServer = null;
 let _popoutCompanionUrl = "";
 let _popoutCompanionStartPromise = null;
 let _popoutAlwaysOnTop = false;
+let _popoutSupportsPin = null;
 let _popoutOpenPromise = null;
 export const POPOUT_ROUTE = "/api/popout";
 const POPOUT_ALLOWED_KEYS = new Set(["action", "enabled", "width", "height", "focusExisting", "alwaysOnTop", "conversationId"]);
@@ -617,6 +621,39 @@ export async function sendSidecarKeepaliveMessage(
   }
 }
 
+export function findPosixHostSession(processTable, parentPid) {
+  const processes = new Map();
+  let oldestApp = null;
+  for (const line of processTable.split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const [, rawPid, rawParent, start, command] = match;
+    const startedAt = Date.parse(start + " GMT");
+    if (!Number.isFinite(startedAt)) continue;
+    const name = path.posix.basename(command);
+    const proc = { pid: Number(rawPid), parent: Number(rawParent), startedAt, name };
+    processes.set(proc.pid, proc);
+    const isApp = /^antigravity(?: ide)?$/i.test(name) ||
+      /\/Antigravity(?: IDE)?\.app\/Contents\/MacOS\/Electron$/i.test(command);
+    if (isApp && (!oldestApp || startedAt < oldestApp.startedAt ||
+        (startedAt === oldestApp.startedAt && proc.pid < oldestApp.pid))) {
+      oldestApp = proc;
+    }
+  }
+  // All windows sharing the app DB use the same desktop lifetime, including a standalone dashboard.
+  if (oldestApp) return { pid: oldestApp.pid, startedAt: oldestApp.startedAt };
+  // A headless host may expose only its CLI or language server. Use our own ancestry in that case.
+  let host = null;
+  const visited = new Set();
+  for (let proc = processes.get(parentPid); proc && !visited.has(proc.pid); proc = processes.get(proc.parent)) {
+    visited.add(proc.pid);
+    if (/^(?:agy|antigravity-cli|language_server(?:_(?:linux|macos|darwin)(?:_[a-z0-9]+)*)?)$/i.test(proc.name)) {
+      host = proc;
+    }
+  }
+  return host ? { pid: host.pid, startedAt: host.startedAt } : null;
+}
+
 function getHostStartTime() {
   if (_hostStartTime !== null) return _hostStartTime;
   _hostStartTime = 0;
@@ -628,6 +665,17 @@ function getHostStartTime() {
       );
       const parsed = new Date(out.trim()).getTime();
       if (Number.isFinite(parsed) && parsed > 0) _hostStartTime = parsed;
+    } catch {}
+  } else if (process.platform === "linux" || process.platform === "darwin") {
+    try {
+      const listing = execFileSync("/bin/ps", [
+        "-ww", "-U", String(process.getuid()), "-o", "pid=", "-o", "ppid=", "-o", "lstart=", "-o", "comm="
+      ], { encoding: "utf8", timeout: 2000, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+      const host = findPosixHostSession(listing, process.ppid);
+      if (host) {
+        _hostStartTime = host.startedAt;
+        _hostSessionId = String(host.pid) + ":" + host.startedAt;
+      }
     } catch {}
   }
   return _hostStartTime;
@@ -724,6 +772,17 @@ function syncAnnotationViewHostFocus(store = null, nowMs = Date.now()) {
   const prevConvId =
     _lastObservedAnnotationView.conversationId || _lastSidecarHostFocus.conversationId || "";
   const obs = _annotationViewObserver.poll({ prevConvId, nowMs });
+  const previousId = _lastObservedAnnotationView.conversationId;
+  if (previousId && previousId !== obs?.conversationId && isSidecarConversationSubagent(previousId, { store: activeStore })) {
+    _lastObservedAnnotationView = { conversationId: "", viewMs: 0 };
+    if (_lastSidecarHostFocus.conversationId === previousId) {
+      const nextTs = Math.max(obs?.viewMs || 0, _lastSidecarHostFocus.ts + 1);
+      _lastSidecarHostFocus = { conversationId: "", ts: 0, title: "" };
+      if (obs?.conversationId) {
+        recordSidecarHostFocus(obs.conversationId, nextTs, { title: obs.title || "", force: true });
+      }
+    }
+  }
   if (!obs || !obs.conversationId || !obs.viewMs) return null;
 
   const isFirstBaseline = _lastObservedAnnotationView.viewMs === 0;
@@ -834,12 +893,43 @@ export async function ensurePopoutCompanionServer({
   return _popoutCompanionStartPromise;
 }
 
+export function parsePopoutCliArgs(cliArgs = [], env = process.env) {
+  const args = Array.isArray(cliArgs) ? cliArgs : [];
+  const wantsPopout = args.includes("--popout") || env?.AGY_DART_AUTO_OPEN_POPOUT === "1";
+  const wantsPin = args.includes("--no-pin") ? false : true;
+  let cliBrowser;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = String(args[i] ?? "");
+    if (arg === "--firefox") {
+      cliBrowser = "firefox";
+      continue;
+    }
+    if (arg.startsWith("--browser=")) {
+      const parsed = parsePopoutBrowser(arg.slice("--browser=".length));
+      if (parsed) cliBrowser = parsed;
+      continue;
+    }
+    if (arg === "--browser" && i + 1 < args.length) {
+      const nextArg = String(args[i + 1] ?? "");
+      if (!nextArg.startsWith("-")) {
+        const parsed = parsePopoutBrowser(nextArg);
+        if (parsed) cliBrowser = parsed;
+        i += 1;
+      }
+    }
+  }
+  const preferredBrowser = cliBrowser ?? getEffectiveConfig({ env }).popoutBrowser;
+  return { wantsPopout, wantsPin, preferredBrowser };
+}
+
 export async function handlePopoutMutation(
   data = {},
   {
     resolveUrl = null,
     openWindowFn = openPopoutCompanionWindow,
     setAlwaysOnTopFn = setPopoutWindowAlwaysOnTop,
+    preferredBrowser = undefined,
+    env = process.env,
     platform = process.platform
   } = {}
 ) {
@@ -860,6 +950,7 @@ export async function handlePopoutMutation(
     };
   }
   const alwaysOnTopSupported = platform === "win32";
+  const canPinCurrent = () => alwaysOnTopSupported && _popoutSupportsPin !== false;
 
   if (action === "status") {
     if (_popoutOpenPromise) {
@@ -869,7 +960,7 @@ export async function handlePopoutMutation(
     return {
       ok: true,
       alwaysOnTop: _popoutAlwaysOnTop,
-      alwaysOnTopSupported,
+      alwaysOnTopSupported: canPinCurrent(),
       popoutUrl: _popoutCompanionUrl || "",
       windowTitle: POPOUT_WINDOW_TITLE,
       lastHostFocused: getLastSidecarHostFocus()
@@ -880,6 +971,9 @@ export async function handlePopoutMutation(
     if (typeof data.enabled !== "boolean") {
       return { ok: false, status: 400, error: "Field 'enabled' must be a boolean" };
     }
+    if (_popoutSupportsPin === false) {
+      return { ok: false, supported: false, pinned: false, alwaysOnTop: false, alwaysOnTopSupported: false, error: "always_on_top_unsupported" };
+    }
     const pinRes = await setAlwaysOnTopFn(data.enabled, { title: POPOUT_WINDOW_TITLE, platform });
     if (pinRes && pinRes.ok) {
       _popoutAlwaysOnTop = Boolean(pinRes.pinned);
@@ -887,7 +981,7 @@ export async function handlePopoutMutation(
     return {
       ...pinRes,
       alwaysOnTop: _popoutAlwaysOnTop,
-      alwaysOnTopSupported
+      alwaysOnTopSupported: canPinCurrent()
     };
   }
 
@@ -920,7 +1014,7 @@ export async function handlePopoutMutation(
     return {
       ...inflightRes,
       alwaysOnTop: _popoutAlwaysOnTop,
-      alwaysOnTopSupported,
+      alwaysOnTopSupported: canPinCurrent(),
       windowTitle: POPOUT_WINDOW_TITLE,
       lastHostFocused: getLastSidecarHostFocus()
     };
@@ -937,6 +1031,10 @@ export async function handlePopoutMutation(
     const effectiveFocusExisting =
       data.focusExisting !== undefined ? data.focusExisting : resolved.reused !== false;
     const wantAlwaysOnTop = data.alwaysOnTop !== undefined ? data.alwaysOnTop : alwaysOnTopSupported;
+    const effectiveBrowser =
+      preferredBrowser !== undefined
+        ? parsePopoutBrowser(preferredBrowser) ?? "auto"
+        : getEffectiveConfig({ env }).popoutBrowser;
     const openRes = await openWindowFn(resolved.url, {
       width: data.width ?? DEFAULT_POPOUT_WIDTH,
       height: data.height ?? DEFAULT_POPOUT_HEIGHT,
@@ -944,11 +1042,14 @@ export async function handlePopoutMutation(
       focusExisting: effectiveFocusExisting,
       focusPin: data.alwaysOnTop !== undefined ? data.alwaysOnTop : _popoutAlwaysOnTop,
       alwaysOnTop: wantAlwaysOnTop,
+      preferredBrowser: effectiveBrowser,
+      env,
       platform
     });
     if (openRes && openRes.ok && typeof openRes.alwaysOnTop === "boolean") {
       _popoutAlwaysOnTop = openRes.alwaysOnTop;
     }
+    if (openRes?.ok) _popoutSupportsPin = openRes.alwaysOnTopSupported ?? alwaysOnTopSupported;
     return openRes;
   })();
   _popoutOpenPromise = runOpen;
@@ -963,7 +1064,7 @@ export async function handlePopoutMutation(
   return {
     ...launchRes,
     alwaysOnTop: _popoutAlwaysOnTop,
-    alwaysOnTopSupported,
+    alwaysOnTopSupported: canPinCurrent(),
     windowTitle: POPOUT_WINDOW_TITLE,
     lastHostFocused: getLastSidecarHostFocus()
   };
@@ -1080,6 +1181,7 @@ export function closeRuntimeStore() {
   _annotationViewObserver = null;
   _lastObservedAnnotationView = { conversationId: "", viewMs: 0 };
   _popoutAlwaysOnTop = false;
+  _popoutSupportsPin = null;
   _popoutOpenPromise = null;
   _convProjectIdCache.clear();
   _activeFastMetadataHandler?.clearCache?.();
@@ -1098,24 +1200,80 @@ export function closeRuntimeStore() {
     } catch {}
     _runtimeStore = null;
   }
+  if (_testFallbackDbDir) {
+    try {
+      fs.rmSync(_testFallbackDbDir, { recursive: true, force: true });
+    } catch {}
+    _testFallbackDbDir = "";
+  }
   _runtimeInitialized = false;
+  _hostStartTime = null;
+  _hostSessionId = "";
+  _appStartTime = null;
+}
+
+export function reconcileAppSessionOverrides(store, hostStartTs, hostSessionId = "") {
+  if (!store || typeof store.getMeta !== "function") return { cleared: false, updated: false };
+  const hostStart = Number(hostStartTs);
+  if (!Number.isFinite(hostStart) || hostStart <= 0) {
+    return { cleared: false, updated: false };
+  }
+  const recordedRaw = store.getMeta("app_session_start_time", null);
+  const storedStart =
+    recordedRaw !== null && recordedRaw !== undefined && String(recordedRaw).trim() !== ""
+      ? Number(recordedRaw)
+      : NaN;
+  const recordedId = hostSessionId && store.getMeta("app_session_host_id", "");
+  const hasStart = Number.isFinite(storedStart) && storedStart > 0;
+  // Before POSIX host detection, older installs could persist a dashboard's own start time.
+  const restarted = hostSessionId
+    ? Boolean(recordedId && hostSessionId !== recordedId)
+    : hasStart && Math.abs(hostStart - storedStart) > 5000;
+  if (restarted) store.clearSessionOverrides?.();
+  const saveId = Boolean(hostSessionId && hostSessionId !== recordedId);
+  if (!hasStart || restarted || saveId) {
+    store.setMeta?.("app_session_start_time", String(Math.floor(hostStart)));
+    if (saveId) store.setMeta?.("app_session_host_id", hostSessionId);
+    return { cleared: restarted, updated: true };
+  }
+  return { cleared: false, updated: false };
 }
 
 function getRuntimeStore() {
   if (!_runtimeStore) {
-    _runtimeStore = new ContextModeStore();
+    const hasExplicitDb =
+      typeof process.env.AGY_DART_DB_PATH === "string" && process.env.AGY_DART_DB_PATH.trim() !== "";
+    if (!hasExplicitDb && process.env.NODE_TEST_CONTEXT) {
+      // Never fall back to mutating the user's real ~/.agy-dart/context.db under node --test
+      if (!_testFallbackDbDir) {
+        _testFallbackDbDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-test-runtime-"));
+      }
+      if (!_testFallbackExitHookInstalled) {
+        _testFallbackExitHookInstalled = true;
+        process.once("exit", () => {
+          if (_testFallbackDbDir) {
+            try {
+              fs.rmSync(_testFallbackDbDir, { recursive: true, force: true });
+            } catch {}
+            _testFallbackDbDir = "";
+          }
+        });
+      }
+      _runtimeStore = new ContextModeStore(path.join(_testFallbackDbDir, "context.db"));
+    } else {
+      _runtimeStore = new ContextModeStore();
+    }
   }
   if (!_runtimeInitialized) {
-    _runtimeInitialized = true;
-    const startTs = getAppStartTime();
-    // Clear session-level overrides on app session restart & scrub legacy global keepalive keys
+    // Clear session-level overrides only on a confirmed host restart & scrub legacy global keepalive keys
     try {
-      const recordedSessionTime = _runtimeStore.getMeta("app_session_start_time");
-      if (!recordedSessionTime || recordedSessionTime !== String(startTs)) {
-        _runtimeStore.clearSessionOverrides();
-        _runtimeStore.setMeta("app_session_start_time", String(startTs));
+      const hostStart = getHostStartTime();
+      if (hostStart > 0) {
+        _runtimeStore.open();
+        _runtimeStore._withWriteTx(() => reconcileAppSessionOverrides(_runtimeStore, hostStart, _hostSessionId));
       }
       _runtimeStore.sanitizeModelTtlState?.();
+      _runtimeInitialized = true;
     } catch {}
   }
   return _runtimeStore;
@@ -3222,9 +3380,30 @@ function getHandoffPayload(data = {}, defaultConvId = "default", safetyAuditOpti
   return payload;
 }
 
+// A checkpoint sessionId does not identify a window. These callers can see a
+// natively bound window, if any, and the global counts, without receiving the
+// other windows' routing details. Normal dashboard polls request an overview
+// using conversationId (or an explicit app/lifetime scope).
+function scopeCheckpointWatchdogStatus(status, data, windowId) {
+  if (status.scope !== "conversation" || typeof data?.sessionId !== "string" || !data.sessionId.trim() ||
+      (typeof data.conversationId === "string" && data.conversationId.trim())) return status;
+  const isBoundWindow = (entry) => Boolean(entry && windowId && entry.conversationId === windowId);
+  return {
+    ...status,
+    current: isBoundWindow(status.current) ? status.current : null,
+    sessions: status.sessions.filter(isBoundWindow),
+    alertingSessions: status.alertingSessions.filter(isBoundWindow),
+    pendingJump: isBoundWindow(status.pendingJump) ? status.pendingJump : null,
+    ...(Object.hasOwn(status, "lastHostFocused") && !isBoundWindow(status.lastHostFocused)
+      ? { lastHostFocused: null }
+      : {})
+  };
+}
+
 function getWatchdogPayload(data = {}, defaultConvId = "default") {
   const { scope, convId, unboundHostTab, confirmed, hasExplicitSessionOnly, hasExplicitReservedOrUnsafeConv } =
     resolveConfirmedConversation(data, defaultConvId);
+  const store = getRuntimeStore();
   const monitor = getWatchdogMonitor();
   const targetConv =
     unboundHostTab || hasExplicitSessionOnly
@@ -3242,8 +3421,13 @@ function getWatchdogPayload(data = {}, defaultConvId = "default") {
     refresh: true,
     includeRichRescue: confirmed
   });
-  return {
+  const handoffGreeting =
+    store && typeof store.getHandoffGreetingPref === "function"
+      ? store.getHandoffGreetingPref()
+      : { mode: "baby", custom: "", source: "default" };
+  return scopeCheckpointWatchdogStatus({
     ...status,
+    handoffGreeting,
     lastHostFocused: getLastSidecarHostFocus(),
     scope,
     conversationId: unboundHostTab
@@ -3251,7 +3435,7 @@ function getWatchdogPayload(data = {}, defaultConvId = "default") {
       : hasExplicitSessionOnly || hasExplicitReservedOrUnsafeConv
         ? ""
         : convId
-  };
+  }, data, targetConv);
 }
 
 function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
@@ -3275,7 +3459,16 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
       : hasExplicitReservedOrUnsafeConv
         ? (scope === "conversation" ? "__unbound__" : "")
         : targetConv;
-  const getScopedStatus = (opts) => ({ ...monitor.getStatus(opts), scope });
+  const readHandoffGreeting = () =>
+    store && typeof store.getHandoffGreetingPref === "function"
+      ? store.getHandoffGreetingPref()
+      : { mode: "baby", custom: "", source: "default" };
+  const getScopedStatus = (opts) =>
+    scopeCheckpointWatchdogStatus(
+      { ...monitor.getStatus(opts), handoffGreeting: readHandoffGreeting(), scope },
+      data,
+      opts.conversationId
+    );
   const action = typeof data.action === "string" && data.action.trim() ? data.action.trim() : "";
 
   if (action === "ack" || action === "snooze") {
@@ -3602,6 +3795,33 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
       status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: false, includeRichRescue: confirmed })
     };
   }
+  if (action === "setHandoffGreeting") {
+    const requestedMode = typeof data.mode === "string" ? data.mode.trim().toLowerCase() : "";
+    if (!HANDOFF_GREETING_MODES.includes(requestedMode)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Invalid 'mode' value: expected one of ${HANDOFF_GREETING_MODES.join(", ")}`
+      };
+    }
+    const hasCustom = Object.prototype.hasOwnProperty.call(data, "custom") && data.custom !== undefined;
+    if (hasCustom && (typeof data.custom !== "string" || data.custom.length > 120)) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Invalid 'custom' value: expected string of at most 120 characters"
+      };
+    }
+    const pref = store.setHandoffGreetingPref({
+      mode: requestedMode,
+      ...(hasCustom ? { custom: data.custom } : {})
+    });
+    return {
+      ok: true,
+      handoffGreeting: pref,
+      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: false, includeRichRescue: confirmed })
+    };
+  }
   if (action === "focusConversation") {
     if (data.skipOsFocus !== undefined && typeof data.skipOsFocus !== "boolean") {
       return { ok: false, status: 400, error: "Field 'skipOsFocus' must be a boolean" };
@@ -3644,7 +3864,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     ok: false,
     status: 400,
     error:
-      "Invalid watchdog action: expected 'ack', 'snooze', 'clear', 'markIdle', 'setEnabled', 'setDesktopNotify', 'setTtlDesktopNotify', 'setTtlKeepalive', 'manualTtlKeepalive', 'setGlobalTtlKeepalive', 'setTtlKeepaliveMinContextPct', 'resetTtlKeepalive', 'resetTtlKeepaliveOverride', 'setUiLang', 'focusConversation', 'ackJump', or 'tick'"
+      "Invalid watchdog action: expected 'ack', 'snooze', 'clear', 'markIdle', 'setEnabled', 'setDesktopNotify', 'setTtlDesktopNotify', 'setTtlKeepalive', 'manualTtlKeepalive', 'setGlobalTtlKeepalive', 'setTtlKeepaliveMinContextPct', 'resetTtlKeepalive', 'resetTtlKeepaliveOverride', 'setUiLang', 'setHandoffGreeting', 'focusConversation', 'ackJump', or 'tick'"
   };
 }
 
@@ -3710,7 +3930,7 @@ export function handleCutoffMutation(data, defaultConvId = "default") {
   };
 }
 
-function handleSearchPayload(data, queries, defaultConvId = "default") {
+export function handleSearchPayload(data, queries, defaultConvId = "default") {
   const store = getRuntimeStore();
   const rawSourceId = typeof data?.sourceId === "string" && data.sourceId.trim() ? data.sourceId.trim() : null;
   const { scope, convId } = resolveTargetSession(data, defaultConvId);
@@ -3719,33 +3939,7 @@ function handleSearchPayload(data, queries, defaultConvId = "default") {
   }
   if (scope === "app" || scope === "session") {
     const appStart = getAppStartTime();
-    const res = store.search({ queries, sourceId: rawSourceId, scope: "all", limit: 20 });
-    if (!Array.isArray(res.hits) || res.hits.length === 0) return res;
-    const uniqueIds = Array.from(new Set(res.hits.map((h) => h && h.sourceId).filter(Boolean)));
-    const createdMap = new Map();
-    if (uniqueIds.length > 0) {
-      try {
-        const placeholders = uniqueIds.map(() => "?").join(",");
-        const rows = store.db
-          .prepare(`SELECT id, created_ts FROM sources WHERE id IN (${placeholders})`)
-          .all(...uniqueIds);
-        for (const row of rows) {
-          createdMap.set(row.id, Number(row.created_ts));
-        }
-      } catch {}
-    }
-    const allowedHits = res.hits.filter((h) => {
-      const ts = createdMap.get(h.sourceId);
-      return ts === undefined || ts >= appStart;
-    });
-    const sliced = allowedHits.slice(0, 5);
-    return {
-      ...res,
-      hits: sliced,
-      totalMatches: allowedHits.length,
-      returned: sliced.length,
-      limit: 5
-    };
+    return store.search({ queries, sourceId: rawSourceId, scope: "all", limit: 5, sinceTs: appStart });
   }
   return store.search({
     queries,
@@ -4567,11 +4761,6 @@ if (isDirectRun) {
       reloadTimer.unref?.();
     }
 
-    const makeBadRequest = (error) =>
-      SidecarResponse
-        ? new SidecarResponse(JSON.stringify({ error }), { contentType: "application/json", status: 400 })
-        : { ok: false, error };
-
     app.page("/", () => {
       const html = getRenderedHtml(SIDECAR_CSRF_TOKEN);
       if (SidecarResponse) {
@@ -4610,7 +4799,8 @@ if (isDirectRun) {
 
     registerSidecarRoutes(app, {
       onUpdated: scheduleUpdatedRestart,
-      onAutoInstallEnabled: triggerBackgroundAutoUpdate
+      onAutoInstallEnabled: triggerBackgroundAutoUpdate,
+      ResponseCtor: SidecarResponse
     });
 
     await app.run();
@@ -4647,8 +4837,7 @@ if (isDirectRun) {
     safetyRemoteTimer.unref?.();
   } else {
     const cliArgs = process.argv.slice(2);
-    const wantsPopout = cliArgs.includes("--popout") || process.env.AGY_DART_AUTO_OPEN_POPOUT === "1";
-    const wantsPin = cliArgs.includes("--no-pin") ? false : true;
+    const { wantsPopout, wantsPin, preferredBrowser } = parsePopoutCliArgs(cliArgs, process.env);
     const explicitPort =
       typeof process.env.AGY_DART_DASHBOARD_PORT === "string" && process.env.AGY_DART_DASHBOARD_PORT.trim() !== "";
     const port = wantsPopout && !explicitPort ? 0 : resolveStandalonePort(process.env);
@@ -4667,10 +4856,14 @@ if (isDirectRun) {
         const popoutUrl = `${baseUrl}/?popout=1`;
         const runCliOpen = openPopoutCompanionWindow(popoutUrl, {
           focusExisting: false,
-          alwaysOnTop: wantsPin && process.platform === "win32"
+          alwaysOnTop: wantsPin && process.platform === "win32",
+          preferredBrowser
         }).then((res) => {
           if (res?.ok && typeof res.alwaysOnTop === "boolean") {
             _popoutAlwaysOnTop = res.alwaysOnTop;
+            _popoutSupportsPin = res.alwaysOnTopSupported;
+          } else if (res?.ok === false) {
+            console.error(`[agy-dart dashboard] Could not open companion window: ${res.error}`);
           }
           return res;
         });
@@ -4693,14 +4886,21 @@ export function registerSidecarRoutes(
     onUpdated = null,
     onAutoInstallEnabled = null,
     safetyAuditOptions = null,
-    popoutOptions = null
+    popoutOptions = null,
+    ResponseCtor = null
   } = {}
 ) {
   ensureSidecarEventLoopMonitor();
-  const makeBadRequest = (msg) => {
-    const err = new Error(msg);
-    err.statusCode = 400;
-    return { ok: false, status: 400, error: msg };
+  const makeBadRequest = (msg, status = 400) => {
+    const code = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 400;
+    const body = { ok: false, status: code, error: msg };
+    if (typeof ResponseCtor === "function") {
+      return new ResponseCtor(JSON.stringify(body), {
+        contentType: "application/json",
+        status: code
+      });
+    }
+    return body;
   };
   const normalizeSidecarBody = (raw) => {
     if (raw === undefined) return {};
@@ -4784,7 +4984,7 @@ export function registerSidecarRoutes(
     const check = validateStringFields(data, ["scope", "conversationId", "sessionId"]);
     if (!check.ok) return makeBadRequest(check.error);
     const res = handleCutoffMutation(data, app.config?.conversationId);
-    if (res.ok === false) return makeBadRequest(res.error);
+    if (res.ok === false) return makeBadRequest(res.error, res.status || 400);
     return res;
   }, "POST");
   app.api("/api/exemptions", (rawData) => {
@@ -4860,7 +5060,7 @@ export function registerSidecarRoutes(
     const check = validateStringFields(data, ["scope", "conversationId", "sessionId", "action", "jumpId"]);
     if (!check.ok) return makeBadRequest(check.error);
     const res = handleWatchdogActionMutation(data, app.config?.conversationId);
-    if (res.ok === false) return makeBadRequest(res.error);
+    if (res.ok === false) return makeBadRequest(res.error, res.status || 400);
     return res;
   }, "POST");
   app.api("/api/remote-notify", async (rawData) => {
@@ -4869,14 +5069,16 @@ export function registerSidecarRoutes(
     const check = validateStringFields(data, ["action", "channel", "url", "token", "target"]);
     if (!check.ok) return makeBadRequest(check.error);
     const res = await handleRemoteNotifyMutation(data);
-    if (res.ok === false && res.status === 400) return makeBadRequest(res.error);
+    if (res.ok === false && Number.isInteger(res.status) && res.status >= 400) {
+      return makeBadRequest(res.error, res.status);
+    }
     return res;
   }, "POST");
   app.api("/api/star-prompt", (rawData) => {
     const data = normalizeSidecarBody(rawData);
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const res = handleStarPromptMutation(data);
-    if (res.ok === false) return makeBadRequest(res.error);
+    if (res.ok === false) return makeBadRequest(res.error, res.status || 400);
     return res;
   }, "POST");
   app.api(POPOUT_ROUTE, async (rawData) => {
@@ -4893,28 +5095,34 @@ export function registerSidecarRoutes(
         }),
       ...(popoutOptions || {})
     });
-    if (res.ok === false && res.status === 400) return makeBadRequest(res.error);
+    if (res.ok === false && Number.isInteger(res.status) && res.status >= 400) {
+      return makeBadRequest(res.error, res.status);
+    }
     return res;
   }, "POST");
   app.api(VERSION_ROUTE, async (rawData) => {
     const data = normalizeSidecarBody(rawData);
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const res = await handleVersionCheck(data, versionChecker || getDefaultVersionChecker());
-    if (res.ok === false && res.status === 400) return makeBadRequest(res.error);
+    if (res.ok === false && Number.isInteger(res.status) && res.status >= 400) {
+      return makeBadRequest(res.error, res.status);
+    }
     return res;
   }, "POST");
   app.api(AUTO_UPDATE_ROUTE, (rawData) => {
     const data = normalizeSidecarBody(rawData);
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const res = handleAutoUpdateMutation(data, { onAutoInstallEnabled });
-    if (res.ok === false) return makeBadRequest(res.error);
+    if (res.ok === false) return makeBadRequest(res.error, res.status || 400);
     return res;
   }, "POST");
   app.api(UPDATE_ROUTE, async (rawData) => {
     const data = normalizeSidecarBody(rawData);
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const res = await handlePluginUpdate(data, pluginUpdater || getDefaultPluginUpdater(), onUpdated);
-    if (res.ok === false && res.status === 400) return makeBadRequest(res.error);
+    if (res.ok === false && Number.isInteger(res.status) && res.status >= 400) {
+      return makeBadRequest(res.error, res.status);
+    }
     return res;
   }, "POST");
 }

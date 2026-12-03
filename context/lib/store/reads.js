@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
@@ -7,9 +8,14 @@ import {
   MAX_SNAPSHOTS_PER_SESSION,
   MAX_SNAPSHOT_BYTES
 } from "./schema.js";
+import { extractLineSlice } from "../text-diff.js";
 
 /** Only immediate paged slices within 10 minutes of an un-paged block count toward ghost recalls */
 export const GHOST_RECALL_WINDOW_MS = 10 * 60 * 1000;
+
+function claudeReadKey(sessionId, callId) {
+  return "claude_read_pending:" + createHash("sha256").update(JSON.stringify([sessionId, callId])).digest("hex");
+}
 
 export class ReadMethods {
   /** Normalize absolute file paths consistently across OSes for dedup/invalidation */
@@ -209,6 +215,43 @@ export class ReadMethods {
         `)
         .run(sid, norm, reqStart, reqEnd);
     });
+  }
+
+  stageClaudeRead(callId, input, read, trackDedup, snapshotHash) {
+    this.setMeta(claudeReadKey(read.sessionId, callId), JSON.stringify({
+      ts: Date.now(), read, trackDedup, snapshotHash, offset: input.offset ?? 1, limit: input.limit ?? null
+    }));
+  }
+
+  finishClaudeRead(sessionId, callId, input, filePath, succeeded) {
+    this.open();
+    const row = this.db.prepare("DELETE FROM meta WHERE key = ? RETURNING value").get(claudeReadKey(sessionId, callId));
+    if (!row || !succeeded) return;
+    const { ts, read, trackDedup, snapshotHash, offset, limit } = JSON.parse(row.value);
+    if (Date.now() - ts > 10 * 60_000 || offset !== (input.offset ?? 1) || limit !== (input.limit ?? null) ||
+        this._normalizeTrackPath(filePath) !== this._normalizeTrackPath(read.filePath)) return;
+    // Another hook may have rewritten the input, or the file may have changed during permission approval.
+    const fd = fs.openSync(read.filePath, "r");
+    try {
+      const st = fs.fstatSync(fd, { bigint: true });
+      if (!st.isFile() || Number(st.size) !== read.fileSize || String(st.ino) !== read.ino ||
+          Number(st.mtimeNs / 1000n) / 1000 !== read.mtimeMs ||
+          Number(st.ctimeNs / 1000n) / 1000 !== read.ctimeMs) return;
+      if (trackDedup) this.recordFileRead(read);
+      if (snapshotHash && read.fileSize <= MAX_SNAPSHOT_BYTES) {
+        const buf = Buffer.alloc(read.fileSize);
+        if (fs.readSync(fd, buf, 0, buf.length, 0) !== buf.length) return;
+        const content = extractLineSlice(buf.toString("utf8"), read.startLine, read.endLine);
+        if (createHash("sha256").update(content).digest("hex") === snapshotHash) {
+          this.saveFileSnapshot({
+            ...read, ino: null, content, sha256: snapshotHash, fullReadTs: ts,
+            fullReadSeq: read.turnSeq, readStep: read.stepIdx
+          });
+        }
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
   }
 
   /** Record an allowed file read in the session read tracker */

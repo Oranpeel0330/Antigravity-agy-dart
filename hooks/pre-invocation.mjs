@@ -10,6 +10,7 @@
  * while keeping all non-banner bookkeeping (compaction invalidation, TTL calibration,
  * receipt claims, turn sequence, and Sidecar/desktop watchdog leases) active.
  */
+import { hasLegacyBattleRoot } from "../context/lib/conversation-identity.js";
 import { executionReceiptsFromSteps, fastToolClaimsFromSteps } from "../context/lib/execution-receipts.js";
 import fs from "node:fs";
 import os from "node:os";
@@ -791,7 +792,7 @@ async function main() {
             : (dbExists || store.db) && typeof watchdogLeaseMod.readWatchdogLease === "function"
               ? watchdogLeaseMod.readWatchdogLease(store, targetConvId)
               : null;
-          if (existingLease?.isSubagent) {
+          if (existingLease?.isSubagent && !hasLegacyBattleRoot(existingLease, payload, targetConvId)) {
             detectedSubagent = true;
           }
           if (existingLease?.parentConversationId && existingLease.parentConversationId !== targetConvId) {

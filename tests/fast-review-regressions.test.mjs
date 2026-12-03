@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { resetConfigCache } from "../context/lib/config.js";
+import { ContextModeStore } from "../context/lib/store.js";
+import { runApplyEdits, runBatchSearch } from "../fast/mcp-server.mjs";
+import { processPostToolPayload } from "../hooks/post-tool-use.mjs";
+
+async function workspace(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "agy-review-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const settings = {
+    AGY_DART_CONFIG_PATH: path.join(dir, "project-settings.json"),
+    AGY_DART_DB_PATH: path.join(dir, "test-state.db"),
+    AGY_DART_SENSITIVE_FILE_GUARD: "deny"
+  };
+  for (const [key, value] of Object.entries(settings)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+      resetConfigCache();
+    });
+  }
+  await fs.writeFile(settings.AGY_DART_CONFIG_PATH, "{}");
+  resetConfigCache();
+  return dir;
+}
+
+test("a project-local configuration protects its own file and permits adjacent source edits", async t => {
+  const cwd = await workspace(t);
+  const edit = path => runApplyEdits({ cwd, dryRun: true, edits: [{ path, create: "example", overwrite: true }] });
+  const ordinary = await edit("source.txt");
+  assert.equal(ordinary.isError, false, ordinary.text);
+  const config = await edit("project-settings.json");
+  assert.equal(config.isError, true);
+  assert.match(config.text, /protected AGY_DART_CONFIG_PATH/);
+});
+
+test("deny mode preserves ordinary Git patches, scoped history, metadata and blame rendering", async t => {
+  const cwd = await workspace(t);
+  const git = (...args) => execFileSync("git", args, { cwd, stdio: "pipe", windowsHide: true });
+  git("init", "-q");
+  git("config", "user.name", "Fixture");
+  git("config", "user.email", "fixture@example.invalid");
+  await fs.mkdir(path.join(cwd, "src"));
+  const file = path.join(cwd, "src", "example.txt");
+  await fs.writeFile(file, "first line\n");
+  git("add", "src");
+  git("-c", "commit.gpgSign=false", "commit", "-qm", "first example");
+  await fs.writeFile(file, "updated line\n");
+  const query = async (pattern, dir = cwd) =>
+    (await runBatchSearch({ cwd: dir, queries: [{ type: "git", pattern }] })).text;
+  assert.match(await query("diff"), /\+updated line/);
+  assert.match(await query("diff -- example.txt", path.dirname(file)), /\+updated line/);
+  assert.match(await query("show HEAD"), /\+first line/);
+  assert.match(await query("log -p -1"), /\+first line/);
+  assert.match(await query("show HEAD:src/example.txt"), /first line/);
+  assert.match(await query("diff --name-only"), /\nsrc\/example.txt/);
+  assert.match(await query("log -1 --oneline"), /first example/);
+  assert.match(await query("blame --color-lines src/example.txt"), /updated line/);
+  // A policy-classified filename needs no contents to exercise the range decision.
+  await fs.writeFile(path.join(cwd, "credentials.json"), "");
+  git("add", "credentials.json", "src");
+  assert.match(await query("diff --cached"), /ERROR:.*protected file/);
+  assert.match(await query("diff --cached -- src"), /\+updated line/);
+  assert.match(await query("diff --cached --name-only"), /credentials\.json/);
+});
+
+test("a truncated partial rollback report invalidates and checkpoints only verified writes", async t => {
+  const cwd = await workspace(t);
+  const edits = ["one.txt", "two.txt"].map(name => ({ path: name, create: "updated", overwrite: true }));
+  const paths = edits.map(edit => path.join(cwd, edit.path));
+  await Promise.all(paths.map(file => fs.writeFile(file, "original")));
+  let published = false;
+  const fsOps = {
+    ...fs,
+    async rename(src, dst) {
+      if (dst === paths[1]) throw Object.assign(new Error("test write failed"), { code: "ENOSPC" });
+      await fs.rename(src, dst);
+      if (dst === paths[0]) published = true;
+    },
+    async writeFile(file, data, ...args) {
+      if (published && file === paths[0]) throw new Error("rollback unavailable");
+      return fs.writeFile(file, data, ...args);
+    }
+  };
+  const result = await runApplyEdits({ edits }, {
+    server: { resolveWorkspaceRoot: async () => ({ dir: cwd, confirmed: true }) }, _fs: fsOps
+  });
+  assert.equal(result.isError, true);
+  assert.deepEqual(JSON.parse(result.text.split("\n")[0].slice("Partial rollback ".length)), {
+    changed: [0], unknown: [], cwd
+  });
+  assert.deepEqual(await Promise.all(paths.map(file => fs.readFile(file, "utf8"))), ["updated", "original"]);
+  const store = new ContextModeStore({ dbPath: process.env.AGY_DART_DB_PATH });
+  try {
+    const id = "rollback-review";
+    for (const file of paths) store.recordFileRead({ sessionId: id, filePath: file, mtimeMs: 1, fileSize: 8 });
+    const receipt = result.text.split("\n")[0];
+    await processPostToolPayload({
+      cwd: path.dirname(cwd), conversationId: id, toolCall: { name: "call_mcp_tool", args: {
+        ToolName: "mcp_agy-dart_fast_apply_edits", Arguments: JSON.stringify({ edits })
+      } },
+      toolResponse: { result: { isError: true, content: [{ type: "text", text: receipt + "\n... [truncated]" }] } }
+    });
+    assert.deepEqual(store.getSessionCheckpoint(id).modifiedFiles, ["one.txt"]);
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS n FROM file_reads WHERE session_id = ?").get(id).n, 1);
+    assert.equal(store.getPriorReadSummary(id, paths[0]).hasPrior, false);
+    assert.equal(store.getPriorReadSummary(id, paths[1]).hasPrior, true);
+  } finally {
+    store.close();
+  }
+});

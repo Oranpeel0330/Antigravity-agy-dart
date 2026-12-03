@@ -339,6 +339,12 @@ test("v1.7.3-4: Double-cold match, triple-cold suppression, boundary events, tai
     false,
     "Unknown/missing model on cold turn must suppress priorContextMatch"
   );
+  const configuredOnlyMid = missingModelMid.map((step, index) => index === 1
+    ? { ...step, model_config: { model: "gemini-4-carbon-high", maxTokenLimit: 250000 } }
+    : step);
+  const configuredOnly = analyzeTranscriptCache(configuredOnlyMid, { nowMs: T0_MS + 70_000 });
+  assert.equal(configuredOnly.modelProfile.windowTokens, 250000);
+  assert.equal(configuredOnly.recentTurns.some((t) => t.priorContextMatch), false);
 
   // 4. Inserted subagent step (with/without explicit subagent:true, usage subagent PLANNER_RESPONSE, and subagent ref)
   const withSubagent = [

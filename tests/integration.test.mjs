@@ -49,7 +49,12 @@ function runPreHook(payload, dbPath, extraEnv = {}) {
     input: JSON.stringify(payload),
     encoding: "utf8",
     windowsHide: true,
-    env: { ...process.env, AGY_DART_DB_PATH: dbPath, ...extraEnv }
+    env: {
+      ...process.env,
+      AGY_DART_DB_PATH: dbPath,
+      AGY_DART_CONFIG_PATH: path.join(path.dirname(dbPath), "config.json"),
+      ...extraEnv
+    }
   });
   assert.equal(res.status, 0, `Hook failed: ${res.stderr}`);
   return JSON.parse(res.stdout.trim());
@@ -58,12 +63,19 @@ function runPreHook(payload, dbPath, extraEnv = {}) {
 test("MCP servers: fast (4 tools) and context (8 tools) both pass live JSON-RPC handshake", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-mcp-"));
   const tmpDb = path.join(tmpDir, "context.db");
+  const tmpCfg = path.join(tmpDir, "config.json");
   try {
-    const fast = await mcpHandshake(path.join(ROOT, "fast", "mcp-server.mjs"));
+    const fast = await mcpHandshake(path.join(ROOT, "fast", "mcp-server.mjs"), {
+      AGY_DART_DB_PATH: tmpDb,
+      AGY_DART_CONFIG_PATH: tmpCfg
+    });
     const fastTools = fast.lines.find((l) => l.id === 2)?.result?.tools?.map((t) => t.name) || [];
     assert.deepEqual(fastTools.sort(), ["apply_edits", "batch_search", "read_slices", "run_checks"]);
 
-    const ctx = await mcpHandshake(path.join(ROOT, "context", "server.js"), { AGY_DART_DB_PATH: tmpDb });
+    const ctx = await mcpHandshake(path.join(ROOT, "context", "server.js"), {
+      AGY_DART_DB_PATH: tmpDb,
+      AGY_DART_CONFIG_PATH: tmpCfg
+    });
     const ctxInit = ctx.lines.find((l) => l.id === 1)?.result?.serverInfo;
     const ctxTools = ctx.lines.find((l) => l.id === 2)?.result?.tools?.map((t) => t.name) || [];
     assert.equal(ctxInit.name, "agy-dart-context");
@@ -149,12 +161,13 @@ test("ctx_execute enforces <= 8800 UTF-8 bytes inline cap even on 84 KB CJK outp
 test("SessionStart unified hook merges workspace snapshot and agy-dart status in one step", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-ss-"));
   const tmpDb = path.join(tmpDir, "context.db");
+  const tmpCfg = path.join(tmpDir, "config.json");
   try {
     const res = spawnSync(process.execPath, [path.join(ROOT, "hooks", "session-start.mjs")], {
       input: JSON.stringify({ cwd: ROOT, workspacePaths: [ROOT], hookEventName: "SessionStart" }),
       encoding: "utf8",
       windowsHide: true,
-      env: { ...process.env, AGY_DART_DB_PATH: tmpDb }
+      env: { ...process.env, AGY_DART_DB_PATH: tmpDb, AGY_DART_CONFIG_PATH: tmpCfg }
     });
     assert.equal(res.status, 0, res.stderr);
     const parsed = JSON.parse(res.stdout.trim());
@@ -167,7 +180,7 @@ test("SessionStart unified hook merges workspace snapshot and agy-dart status in
       input: JSON.stringify({ hookEventName: "SessionStart", workspacePaths: [] }),
       encoding: "utf8",
       windowsHide: true,
-      env: { ...process.env, AGY_DART_DB_PATH: tmpDb }
+      env: { ...process.env, AGY_DART_DB_PATH: tmpDb, AGY_DART_CONFIG_PATH: tmpCfg }
     });
     assert.equal(empty.status, 0, empty.stderr);
     assert.deepEqual(JSON.parse(empty.stdout), {}, "no standalone tool recommendation without workspace context");
@@ -182,8 +195,16 @@ test("Installer dry-run to custom target copies sidecars and passes doctor", () 
   try {
     const res = spawnSync(
       process.execPath,
-      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir, "--mode", "balanced-16k"],
-      { encoding: "utf8", windowsHide: true }
+      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir],
+      {
+        encoding: "utf8",
+        windowsHide: true,
+        env: {
+          ...process.env,
+          AGY_DART_DB_PATH: path.join(tmpTarget, "install.db"),
+          AGY_DART_CONFIG_PATH: path.join(tmpTarget, "config.json")
+        }
+      }
     );
     assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
     assert.ok(fs.existsSync(path.join(installDir, "sidecars", "dashboard", "sidecar.json")));

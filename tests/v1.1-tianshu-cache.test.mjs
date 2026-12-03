@@ -32,6 +32,7 @@ function runHook(relPath, payload, dbPath, extraEnv = {}) {
     env: {
       ...process.env,
       AGY_DART_DB_PATH: dbPath,
+      AGY_DART_CONFIG_PATH: path.join(path.dirname(dbPath), "config.json"),
       AGY_DART_DISABLE_COMPILE_CACHE: "1",
       ...extraEnv
     }
@@ -327,7 +328,10 @@ test("T2: read_slices({ outlines }) cross-call LRU cache hits on unchanged (mtim
   fs.utimesSync(targetFile, fixedSec, fixedSec);
   const origStat = fs.statSync(targetFile);
 
-  const client = createPersistentMcpClient(path.join(ROOT, "fast", "mcp-server.mjs"), { AGY_DART_DB_PATH: path.join(tmpDir, "fast-lru.db") });
+  const client = createPersistentMcpClient(path.join(ROOT, "fast", "mcp-server.mjs"), {
+    AGY_DART_DB_PATH: path.join(tmpDir, "fast-lru.db"),
+    AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json")
+  });
   try {
     const initResp = await client.request("initialize", {
       protocolVersion: "2024-11-05",
@@ -400,9 +404,18 @@ test("T3: Dual MCP tools/list deterministic sorting & recursive keys + prefix-bu
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-det-"));
   const tmpDb = path.join(tmpDir, "context.db");
+  const tmpCfg = path.join(tmpDir, "config.json");
   try {
-    const fast1 = await mcpSession(path.join(ROOT, "fast", "mcp-server.mjs"), [{ jsonrpc: "2.0", id: 2, method: "tools/list" }]);
-    const fast2 = await mcpSession(path.join(ROOT, "fast", "mcp-server.mjs"), [{ jsonrpc: "2.0", id: 2, method: "tools/list" }]);
+    const fast1 = await mcpSession(
+      path.join(ROOT, "fast", "mcp-server.mjs"),
+      [{ jsonrpc: "2.0", id: 2, method: "tools/list" }],
+      { AGY_DART_DB_PATH: tmpDb, AGY_DART_CONFIG_PATH: tmpCfg }
+    );
+    const fast2 = await mcpSession(
+      path.join(ROOT, "fast", "mcp-server.mjs"),
+      [{ jsonrpc: "2.0", id: 2, method: "tools/list" }],
+      { AGY_DART_DB_PATH: tmpDb, AGY_DART_CONFIG_PATH: tmpCfg }
+    );
     assert.equal(fast1.rawLines[1], fast2.rawLines[1], "fast tools/list must be byte-identical across processes");
     const fastTools = fast1.responses[1].result.tools;
     assert.deepEqual(
@@ -414,12 +427,12 @@ test("T3: Dual MCP tools/list deterministic sorting & recursive keys + prefix-bu
     const ctx1 = await mcpSession(
       path.join(ROOT, "context", "server.js"),
       [{ jsonrpc: "2.0", id: 2, method: "tools/list" }],
-      { AGY_DART_DB_PATH: tmpDb }
+      { AGY_DART_DB_PATH: tmpDb, AGY_DART_CONFIG_PATH: tmpCfg }
     );
     const ctx2 = await mcpSession(
       path.join(ROOT, "context", "server.js"),
       [{ jsonrpc: "2.0", id: 2, method: "tools/list" }],
-      { AGY_DART_DB_PATH: tmpDb }
+      { AGY_DART_DB_PATH: tmpDb, AGY_DART_CONFIG_PATH: tmpCfg }
     );
     assert.equal(ctx1.rawLines[1], ctx2.rawLines[1], "context tools/list must be byte-identical across processes");
     const ctxTools = ctx1.responses[1].result.tools;
@@ -434,7 +447,12 @@ test("T3: Dual MCP tools/list deterministic sorting & recursive keys + prefix-bu
       const res = spawnSync(process.execPath, [path.join(ROOT, "scripts", "prefix-budget.mjs"), "--json"], {
         encoding: "utf8",
         windowsHide: true,
-        env: { ...process.env, AGY_DART_DISABLE_COMPILE_CACHE: "1" }
+        env: {
+          ...process.env,
+          AGY_DART_DB_PATH: tmpDb,
+          AGY_DART_CONFIG_PATH: tmpCfg,
+          AGY_DART_DISABLE_COMPILE_CACHE: "1"
+        }
       });
       assert.equal(res.status, 0, res.stderr);
       return JSON.parse(res.stdout);
@@ -648,7 +666,10 @@ test("T5 & T6: SessionWarmth / compactAdvice / cost savings, PreInvocation hot-c
           }
         }
       }
-    ], { AGY_DART_DB_PATH: path.join(tmpDir, "fast-warmth.db") });
+    ], {
+      AGY_DART_DB_PATH: path.join(tmpDir, "fast-warmth.db"),
+      AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json")
+    });
     const checkText = checkRes.responses[1].result.content[0].text;
     assert.ok(!checkText.includes("unit test alpha passes"), "Pure ✔ passing line should be stripped");
     assert.ok(!checkText.includes("unit test beta passes"), "Pure ✓ passing line should be stripped");
@@ -670,15 +691,22 @@ test("T6: Installer copies runtime-only by default and devtools with --with-devt
   const tmpTarget = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-t6-install-"));
   const installDir = path.join(tmpTarget, "agy-dart");
   const fullDir = path.join(tmpTarget, "agy-dart-full");
+  const isoDb = path.join(tmpTarget, "install.db");
+  const isoCfg = path.join(tmpTarget, "config.json");
   try {
     // 1. Default runtime-only install omits offline devtools CLIs
     const res = spawnSync(
       process.execPath,
-      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir, "--mode", "balanced-16k"],
+      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", installDir],
       {
         encoding: "utf8",
         windowsHide: true,
-        env: { ...process.env, AGY_DART_DISABLE_COMPILE_CACHE: "1" }
+        env: {
+          ...process.env,
+          AGY_DART_DB_PATH: isoDb,
+          AGY_DART_CONFIG_PATH: isoCfg,
+          AGY_DART_DISABLE_COMPILE_CACHE: "1"
+        }
       }
     );
     assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
@@ -694,11 +722,16 @@ test("T6: Installer copies runtime-only by default and devtools with --with-devt
     // 2. --with-devtools includes offline audit/benchmark/prefix-budget CLIs
     const resFull = spawnSync(
       process.execPath,
-      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", fullDir, "--mode", "balanced-16k", "--with-devtools"],
+      [path.join(ROOT, "scripts", "install.mjs"), "install", "--target", fullDir, "--with-devtools"],
       {
         encoding: "utf8",
         windowsHide: true,
-        env: { ...process.env, AGY_DART_DISABLE_COMPILE_CACHE: "1" }
+        env: {
+          ...process.env,
+          AGY_DART_DB_PATH: isoDb,
+          AGY_DART_CONFIG_PATH: isoCfg,
+          AGY_DART_DISABLE_COMPILE_CACHE: "1"
+        }
       }
     );
     assert.equal(resFull.status, 0, `${resFull.stdout}\n${resFull.stderr}`);
@@ -768,12 +801,22 @@ test("Hardening: Ghost recall still tracks when read-dedup is off, pruneByTtl cl
     const c1 = spawnSync(process.execPath, cliArgs, {
       encoding: "utf8",
       windowsHide: true,
-      env: { ...process.env, AGY_DART_DB_PATH: tmpDb, AGY_DART_DISABLE_COMPILE_CACHE: "1" }
+      env: {
+        ...process.env,
+        AGY_DART_DB_PATH: tmpDb,
+        AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json"),
+        AGY_DART_DISABLE_COMPILE_CACHE: "1"
+      }
     });
     const c2 = spawnSync(process.execPath, cliArgs, {
       encoding: "utf8",
       windowsHide: true,
-      env: { ...process.env, AGY_DART_DB_PATH: tmpDb, AGY_DART_DISABLE_COMPILE_CACHE: "1" }
+      env: {
+        ...process.env,
+        AGY_DART_DB_PATH: tmpDb,
+        AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json"),
+        AGY_DART_DISABLE_COMPILE_CACHE: "1"
+      }
     });
     assert.equal(c1.status, 0, c1.stderr);
     assert.equal(c2.status, 0, c2.stderr);
@@ -794,6 +837,7 @@ test("Hardening: Ghost recall still tracks when read-dedup is off, pruneByTtl cl
       env: {
         ...process.env,
         AGY_DART_DB_PATH: tmpDb,
+        AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json"),
         AGY_DART_DISABLE_COMPILE_CACHE: "1",
         SIDECAR_FORCE_HTTP: "1",
         PORT: String(port)
@@ -874,6 +918,7 @@ test("Review hardening: live V8 compile-cache artifacts, Windows case-safe pruni
       env: {
         ...process.env,
         AGY_DART_DB_PATH: tmpDb,
+        AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json"),
         AGY_DART_COMPILE_CACHE_DIR: ccDir,
         AGY_DART_DISABLE_COMPILE_CACHE: ""
       }
@@ -1000,7 +1045,10 @@ test("Review hardening: live V8 compile-cache artifacts, Windows case-safe pruni
     fs.writeFileSync(caseFile, "export function origAlpha() { return 1; }\n", "utf8");
     fs.utimesSync(caseFile, fixedSec, fixedSec);
 
-    const client = createPersistentMcpClient(path.join(ROOT, "fast", "mcp-server.mjs"), { AGY_DART_DB_PATH: path.join(tmpDir, "fast-lru129.db") });
+    const client = createPersistentMcpClient(path.join(ROOT, "fast", "mcp-server.mjs"), {
+      AGY_DART_DB_PATH: path.join(tmpDir, "fast-lru129.db"),
+      AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json")
+    });
     try {
       await client.request("initialize", {
         protocolVersion: "2024-11-05",
@@ -1101,6 +1149,7 @@ test("Review hardening: live V8 compile-cache artifacts, Windows case-safe pruni
         USERPROFILE: fakeHome,
         HOME: fakeHome,
         AGY_DART_DB_PATH: tmpDb,
+        AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json"),
         AGY_DART_DISABLE_COMPILE_CACHE: "1",
         SIDECAR_FORCE_HTTP: "1",
         PORT: String(port)

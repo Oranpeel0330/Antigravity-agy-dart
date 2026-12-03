@@ -660,7 +660,9 @@ export function smartCrushJson(
     sourceId = null,
     headItems = 3,
     tailItems = 2,
-    maxAnomalyItems = 5
+    maxAnomalyItems = 5,
+    captureTruncated = false,
+    emittedRawBytes = null
   } = {}
 ) {
   const input = typeof text === "string" ? text : "";
@@ -704,8 +706,14 @@ export function smartCrushJson(
   const safeTail = Math.max(0, Number.isFinite(tailItems) ? Math.floor(tailItems) : 2);
   const safeAnom = Math.max(0, Number.isFinite(maxAnomalyItems) ? Math.floor(maxAnomalyItems) : 5);
 
+  const totalEmittedBytes =
+    Number.isFinite(Number(emittedRawBytes)) && Number(emittedRawBytes) > rawBytes
+      ? Math.floor(Number(emittedRawBytes))
+      : rawBytes;
   const hint = sourceId
-    ? `Full raw ${parsed.format.toUpperCase()} (${rawBytes}B) indexed as ${sourceId}. Query via ctx_search(queries: [...], sourceId: "${sourceId}").`
+    ? captureTruncated
+      ? `Output exceeded capture limit; only first ${rawBytes}B of ${totalEmittedBytes}B captured/indexed as ${sourceId} (tail truncated). Query captured prefix via ctx_search(queries: [...], sourceId: "${sourceId}").`
+      : `Full raw ${parsed.format.toUpperCase()} (${rawBytes}B) indexed as ${sourceId}. Query via ctx_search(queries: [...], sourceId: "${sourceId}").`
     : null;
 
   const profiles = [

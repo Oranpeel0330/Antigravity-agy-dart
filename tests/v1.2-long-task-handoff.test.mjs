@@ -40,6 +40,7 @@ function runHook(relHookPath, payload, dbPath, extraEnv = {}) {
     env: {
       ...process.env,
       AGY_DART_DB_PATH: dbPath,
+      AGY_DART_CONFIG_PATH: path.join(path.dirname(dbPath), "config.json"),
       ...extraEnv
     }
   });
@@ -168,7 +169,10 @@ test("Long-Task 1: AGENTS.md & SKILL.md remove mid-task /compact prompt and expo
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-lt-schema-"));
   const client = createNdjsonMcpClient(path.join(ROOT, "context", "server.js"), {
-    env: { AGY_DART_DB_PATH: path.join(tmpDir, "context.db") }
+    env: {
+      AGY_DART_DB_PATH: path.join(tmpDir, "context.db"),
+      AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json")
+    }
   });
   try {
     await client.request("initialize", { protocolVersion: "2024-11-05", capabilities: {} });
@@ -200,11 +204,13 @@ test("Long-Task 2: ctx_execute 120s default, timeoutSec 1..300 clamping, timedOu
   fs.mkdirSync(path.join(workspaceDir, "docs"), { recursive: true });
   fs.writeFileSync(path.join(workspaceDir, "docs", "guide.md"), "# Architecture\nWorkspace relative resolution works.\n", "utf8");
   const dbPath = path.join(tmpDir, "context.db");
+  const cfgPath = path.join(tmpDir, "config.json");
 
   const client = createNdjsonMcpClient(path.join(ROOT, "context", "server.js"), {
     cwd: pluginFakeCwd,
     env: {
       AGY_DART_DB_PATH: dbPath,
+      AGY_DART_CONFIG_PATH: cfgPath,
       ANTIGRAVITY_WORKSPACE_ROOT: "",
       VSCODE_CWD: ""
     }
@@ -263,7 +269,7 @@ test("Long-Task 2: ctx_execute 120s default, timeoutSec 1..300 clamping, timedOu
     const pipeRes = await new Promise((resolve, reject) => {
       const p = spawn(process.execPath, [path.join(ROOT, "context", "server.js")], {
         cwd: workspaceDir,
-        env: { ...process.env, AGY_DART_DB_PATH: dbPath },
+        env: { ...process.env, AGY_DART_DB_PATH: dbPath, AGY_DART_CONFIG_PATH: cfgPath },
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true
       });
@@ -483,7 +489,11 @@ test("Long-Task 3: PreToolUse skips cli-filter on WaitMsBeforeAsync <= 2000, att
       [path.join(ROOT, "hooks", "cli-filter.mjs"), "--rule", "test", "--session", sessB64, "--b64", cmdB64],
       {
         cwd: tmpDir,
-        env: { ...process.env, AGY_DART_DB_PATH: dbPath },
+        env: {
+          ...process.env,
+          AGY_DART_DB_PATH: dbPath,
+          AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json")
+        },
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true
       }
@@ -823,7 +833,11 @@ test("Audit Red-Team 6: Sensitive-file guard across symlinks/.envrc/*.env/ADS, g
 
   const fastClient = createNdjsonMcpClient(path.join(ROOT, "fast", "mcp-server.mjs"), {
     cwd: tmpDir,
-    env: { AGY_DART_DB_PATH: dbPath, AGY_DART_SENSITIVE_FILE_GUARD: "deny" }
+    env: {
+      AGY_DART_DB_PATH: dbPath,
+      AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json"),
+      AGY_DART_SENSITIVE_FILE_GUARD: "deny"
+    }
   });
 
   try {
@@ -966,7 +980,9 @@ test("Audit Red-Team 7: Cross-session isolation in MCP (ctx_search scope:null, s
   fs.mkdirSync(wsB, { recursive: true });
 
   const prevDbEnv = process.env.AGY_DART_DB_PATH;
+  const prevCfgEnv = process.env.AGY_DART_CONFIG_PATH;
   process.env.AGY_DART_DB_PATH = dbPath;
+  process.env.AGY_DART_CONFIG_PATH = path.join(tmpDir, "config.json");
   const store = new ContextModeStore({ dbPath });
   let standaloneSrv = null;
   try {
@@ -1270,6 +1286,8 @@ test("Audit Red-Team 7: Cross-session isolation in MCP (ctx_search scope:null, s
     store.close();
     if (prevDbEnv === undefined) delete process.env.AGY_DART_DB_PATH;
     else process.env.AGY_DART_DB_PATH = prevDbEnv;
+    if (prevCfgEnv === undefined) delete process.env.AGY_DART_CONFIG_PATH;
+    else process.env.AGY_DART_CONFIG_PATH = prevCfgEnv;
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
@@ -1288,7 +1306,7 @@ test("Audit Red-Team 8: fast/mcp-server.mjs <= 8,800 B escaped JSON-RPC cap, mix
 
   const client = createNdjsonMcpClient(path.join(ROOT, "fast", "mcp-server.mjs"), {
     cwd: tmpDir,
-    env: { AGY_DART_DB_PATH: dbPath }
+    env: { AGY_DART_DB_PATH: dbPath, AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json") }
   });
 
   try {
@@ -1376,7 +1394,7 @@ test("Audit Red-Team 8: fast/mcp-server.mjs <= 8,800 B escaped JSON-RPC cap, mix
   // 4. P1-12: Mixed Content-Length framing (\n\n followed immediately by \r\n\r\n in single chunk)
   const rawProc = spawn(process.execPath, [path.join(ROOT, "fast", "mcp-server.mjs")], {
     cwd: tmpDir,
-    env: { ...process.env, AGY_DART_DB_PATH: dbPath },
+    env: { ...process.env, AGY_DART_DB_PATH: dbPath, AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json") },
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true
   });
@@ -1428,6 +1446,11 @@ test("Audit Red-Team 8: fast/mcp-server.mjs <= 8,800 B escaped JSON-RPC cap, mix
 
 test("Audit Red-Team 9: Windows PATH shim precedence, .cmd grandchild teardown, adversarial install.mjs, negative verify:pkg & simulator parity", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-audit-sys-"));
+  const isoSysEnv = {
+    ...process.env,
+    AGY_DART_DB_PATH: path.join(tmpDir, "audit-sys.db"),
+    AGY_DART_CONFIG_PATH: path.join(tmpDir, "config.json")
+  };
 
   try {
     // 1. P1-07: tryParseSimpleCommand & Windows PATH shim precedence + cross-shell hazard bailout
@@ -1481,7 +1504,7 @@ test("Audit Red-Team 9: Windows PATH shim precedence, .cmd grandchild teardown, 
       const auditRun = spawnSync(
         process.execPath,
         [path.join(ROOT, "scripts", "cache-audit.mjs"), "--workspace", auditWs, "--config-dir", fakeCfgDir, "--timeout", "600", "--json"],
-        { encoding: "utf8", windowsHide: true }
+        { encoding: "utf8", windowsHide: true, env: isoSysEnv }
       );
       const auditElapsedMs = Number(process.hrtime.bigint() - auditStartNs) / 1e6;
       const grandExistsImmediately = fs.existsSync(grandPidPath);
@@ -1517,7 +1540,8 @@ test("Audit Red-Team 9: Windows PATH shim precedence, .cmd grandchild teardown, 
     const customPluginDir = path.join(tmpDir, "installed-plugin");
     const firstInstall = spawnSync(process.execPath, [installScript, "install", "--target", customPluginDir], {
       encoding: "utf8",
-      windowsHide: true
+      windowsHide: true,
+      env: isoSysEnv
     });
     assert.equal(firstInstall.status, 0, firstInstall.stderr);
 
@@ -1527,7 +1551,8 @@ test("Audit Red-Team 9: Windows PATH shim precedence, .cmd grandchild teardown, 
 
     const secondInstall = spawnSync(process.execPath, [installScript, "install", "--target", customPluginDir], {
       encoding: "utf8",
-      windowsHide: true
+      windowsHide: true,
+      env: isoSysEnv
     });
     assert.equal(secondInstall.status, 0, secondInstall.stderr);
     assert.equal(fs.existsSync(path.join(externalVictim, "AGENTS.md")), false, "Install must NOT write through junction into external dir");
@@ -1542,7 +1567,7 @@ test("Audit Red-Team 9: Windows PATH shim precedence, .cmd grandchild teardown, 
       const rClone = spawnSync(
         process.execPath,
         [installScript, subcmd, ...(subcmd === "mode" ? ["strict-8k"] : []), "--target", fakeSecondaryClone],
-        { encoding: "utf8", windowsHide: true }
+        { encoding: "utf8", windowsHide: true, env: isoSysEnv }
       );
       assert.notEqual(rClone.status, 0, `${subcmd} must refuse directory containing .git`);
     }
@@ -1553,7 +1578,8 @@ test("Audit Red-Team 9: Windows PATH shim precedence, .cmd grandchild teardown, 
     const projDoctor = spawnSync(process.execPath, [installScript, "--project", "doctor"], {
       cwd: emptyProj,
       encoding: "utf8",
-      windowsHide: true
+      windowsHide: true,
+      env: isoSysEnv
     });
     assert.notEqual(projDoctor.status, 0);
     assert.equal(fs.existsSync(path.join(emptyProj, "doctor")), false, "--project doctor must NOT create ./doctor directory");
@@ -1562,7 +1588,7 @@ test("Audit Red-Team 9: Windows PATH shim precedence, .cmd grandchild teardown, 
     const selfUninstall = spawnSync(
       process.execPath,
       [path.join(customPluginDir, "scripts", "install.mjs"), "uninstall", "--target", customPluginDir],
-      { cwd: customPluginDir, encoding: "utf8", windowsHide: true }
+      { cwd: customPluginDir, encoding: "utf8", windowsHide: true, env: isoSysEnv }
     );
     assert.equal(selfUninstall.status, 0, `Installed copy self-uninstall failed: ${selfUninstall.stderr}`);
     assert.equal(fs.existsSync(customPluginDir), false);
@@ -1689,13 +1715,15 @@ test("Audit Red-Team 9: Windows PATH shim precedence, .cmd grandchild teardown, 
 
     const badPrefixFlag = spawnSync(process.execPath, [path.join(ROOT, "scripts", "prefix-budget.mjs"), "--bogus-flag"], {
       encoding: "utf8",
-      windowsHide: true
+      windowsHide: true,
+      env: isoSysEnv
     });
     assert.notEqual(badPrefixFlag.status, 0);
 
     const badBriefFlag = spawnSync(process.execPath, [path.join(ROOT, "scripts", "gen-review-brief.mjs"), "--bogus-flag"], {
       encoding: "utf8",
-      windowsHide: true
+      windowsHide: true,
+      env: isoSysEnv
     });
     assert.notEqual(badBriefFlag.status, 0);
 

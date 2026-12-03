@@ -160,6 +160,7 @@ test("Wave2-1 (P0-4): cache-audit discovers .agents/ & .antigravity-plugin, eval
       workspace: workspaceDir,
       configDir,
       live: true,
+      trustWorkspaceMcp: true,
       timeoutMs: 6000
     });
 

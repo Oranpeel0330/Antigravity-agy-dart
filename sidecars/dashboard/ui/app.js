@@ -144,6 +144,12 @@
     let popoutTickerWorker = null;
     let lastAutoPollTriggerMs = 0;
     let consecutiveRefreshFailures = 0;
+    let statsLastSuccessAt = 0;
+    let statsConsecutiveFailures = 0;
+    let statsLastError = null;
+    let kvLastSuccessAt = 0;
+    let kvConsecutiveFailures = 0;
+    let kvLastError = null;
     let hostSwitchWatchTimer = null;
     let containerRevealObserver = null;
     let lastContainerWasHidden = false;
@@ -156,6 +162,80 @@
     let handoffCopyResetTimer = null;
     let handoffPromptCopyResetTimer = null;
     let guidanceHandoffCopyResetTimer = null;
+    const HANDOFF_GREETING_MODES = ['baby', 'partner', 'wingman', 'none', 'custom'];
+    const HANDOFF_GREETING_CUSTOM_MAX_CHARS = 24;
+    const HANDOFF_GREETING_PRESETS = {
+      baby: { zh: '宝宝', en: 'Sweetie' },
+      partner: { zh: '伙伴', en: 'Partner' },
+      wingman: { zh: '战友', en: 'Wingman' }
+    };
+
+    const HANDOFF_GREETING_EDGE_PUNCT_RE = /^[\s,，、:：!！?？。.\-—~～]+|[\s,，、:：!！?？。.\-—~～]+$/g;
+
+    function sanitizeHandoffGreetingCustomClient(raw) {
+      if (typeof raw !== 'string') return '';
+      const cleaned = raw
+        .replace(/[\x00-\x1f\x7f]/g, ' ')
+        .replace(/["'`「」『』<>]/g, '')
+        .replace(/\s+/g, ' ')
+        .replace(HANDOFF_GREETING_EDGE_PUNCT_RE, '');
+      if (!cleaned) return '';
+      return Array.from(cleaned)
+        .slice(0, HANDOFF_GREETING_CUSTOM_MAX_CHARS)
+        .join('')
+        .replace(HANDOFF_GREETING_EDGE_PUNCT_RE, '');
+    }
+
+    function normalizeHandoffGreetingPrefClient(raw) {
+      const defaults = { mode: 'baby', custom: '' };
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        if (typeof raw === 'string') {
+          const trimmed = raw.trim();
+          if (!trimmed) return { ...defaults };
+          try {
+            return normalizeHandoffGreetingPrefClient(JSON.parse(trimmed));
+          } catch {
+            const lower = trimmed.toLowerCase();
+            if (HANDOFF_GREETING_MODES.includes(lower)) {
+              return { mode: lower, custom: '' };
+            }
+            return { ...defaults };
+          }
+        }
+        return { ...defaults };
+      }
+      const rawMode = typeof raw.mode === 'string' ? raw.mode.trim().toLowerCase() : '';
+      const mode = HANDOFF_GREETING_MODES.includes(rawMode) ? rawMode : 'baby';
+      const custom = sanitizeHandoffGreetingCustomClient(raw.custom);
+      return { mode, custom };
+    }
+
+    function readStoredHandoffGreetingPref() {
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) {
+          const raw = localStorage.getItem(HANDOFF_GREETING_STORAGE_KEY);
+          if (raw) return normalizeHandoffGreetingPrefClient(raw);
+        }
+      } catch {}
+      return { mode: 'baby', custom: '' };
+    }
+
+    function persistHandoffGreetingPrefLocal(pref) {
+      const norm = normalizeHandoffGreetingPrefClient(pref);
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) {
+          localStorage.setItem(HANDOFF_GREETING_STORAGE_KEY, JSON.stringify(norm));
+        }
+      } catch {}
+      return norm;
+    }
+
+    let cachedHandoffGreeting = readStoredHandoffGreetingPref();
+    let lastSyncedHandoffGreeting = null;
+    let handoffGreetingActionSeq = 0;
+    let inFlightHandoffGreetingCount = 0;
+    let handoffGreetingCustomDirty = false;
+    let handoffGreetingCustomDebounceTimer = null;
     let errorViewerOpen = false;
     let currentGuidanceErrorDetail = null;
     let currentGuidanceErrorIsPrevious = false;
@@ -335,16 +415,35 @@
       return isSpecificConversationId(id);
     }
 
-    function getConfirmedConversationId() {
+    function isDisqualifiedSession(convId, wd = cachedWatchdog) {
+      const cid = typeof convId === 'string' ? convId.trim() : '';
+      if (!cid || !wd || typeof wd !== 'object') return false;
+      const popoutMode = isPopoutCompanionMode();
+      const matchesDisqualified = (s) =>
+        Boolean(s && s.conversationId === cid && (s.isSubagent || (popoutMode && s.isCliSession)));
+      if (Array.isArray(wd.sessions) && wd.sessions.some(matchesDisqualified)) return true;
+      if (wd.current && matchesDisqualified(wd.current)) return true;
+      return false;
+    }
+
+    function getConfirmedConversationId(wd = cachedWatchdog) {
       if (isSpecificConversationId(selectedConvOverride)) {
-        return selectedConvOverride.trim();
+        const id = selectedConvOverride.trim();
+        if (!isDisqualifiedSession(id, wd)) {
+          return id;
+        }
       }
       const nativeId = getEffectiveNativeConversationId();
       if (isSpecificConversationId(nativeId)) {
-        return nativeId;
+        if (!isDisqualifiedSession(nativeId, wd)) {
+          return nativeId;
+        }
       }
       if (isPopoutCompanionMode() && isSpecificConversationId(inferredFallbackConvId)) {
-        return inferredFallbackConvId.trim();
+        const id = inferredFallbackConvId.trim();
+        if (!isDisqualifiedSession(id, wd)) {
+          return id;
+        }
       }
       return '';
     }
@@ -644,7 +743,6 @@
     function maybeAdvanceStandaloneFallbackConversation(wd) {
       if (
         window.sidecar ||
-        selectedConvOverride ||
         getNativeHostConversationId() ||
         !wd ||
         typeof wd !== 'object'
@@ -653,6 +751,20 @@
       }
       const allSessions = wd.enabled !== false && Array.isArray(wd.sessions) ? wd.sessions : [];
       const popoutMode = isPopoutCompanionMode();
+      let clearedDisqualifiedOverride = false;
+      if (selectedConvOverride) {
+        const overrideIsDisqualified = allSessions.some(
+          (s) =>
+            s &&
+            s.conversationId === selectedConvOverride &&
+            (s.isSubagent || (popoutMode && s.isCliSession))
+        );
+        if (!overrideIsDisqualified) {
+          return false;
+        }
+        selectedConvOverride = '';
+        clearedDisqualifiedOverride = true;
+      }
       const nonSubagent = allSessions.filter((s) => s && !s.isSubagent && isValidSwitcherConvId(s.conversationId));
       const nonCliPrimary = nonSubagent.filter((s) => !s.isCliSession);
       const primary = popoutMode
@@ -702,7 +814,7 @@
               (s.isSubagent || (popoutMode && s.isCliSession))
           )
       );
-      if (currentIsDisqualified) {
+      if (currentIsDisqualified || clearedDisqualifiedOverride) {
         lastAutoFollowAnchorTs = 0;
       }
 
@@ -715,11 +827,11 @@
         : hostFocusTs >= topTurnTs;
       if (
         validHostFocus &&
-        (currentIsDisqualified || (hostFocusTs > lastAppliedHostFocusTs && hostFocusBeatsTopTurn))
+        (currentIsDisqualified || clearedDisqualifiedOverride || (hostFocusTs > lastAppliedHostFocusTs && hostFocusBeatsTopTurn))
       ) {
         lastAppliedHostFocusTs = Math.max(lastAppliedHostFocusTs, hostFocusTs);
         if (hostFocusTs > nextAnchorTs) nextAnchorTs = hostFocusTs;
-        if (hostFocusId !== inferredFallbackConvId) {
+        if (hostFocusId !== inferredFallbackConvId || clearedDisqualifiedOverride) {
           targetConvId = hostFocusId;
           switchedViaHostFocus = true;
         }
@@ -732,7 +844,7 @@
         const curTurnTs = curSess ? getSessionUserTurnTs(curSess) : 0;
         const effectiveAnchorTs = Math.max(lastAutoFollowAnchorTs, curTurnTs, lastAppliedHostFocusTs);
 
-        if (!inferredFallbackConvId || currentIsDisqualified) {
+        if (!inferredFallbackConvId || currentIsDisqualified || clearedDisqualifiedOverride) {
           targetConvId = topTurnSess.conversationId;
           nextAnchorTs = Math.max(nextAnchorTs, topTurnTs);
         } else if (
@@ -747,7 +859,28 @@
         }
       }
 
-      if (!targetConvId || targetConvId === inferredFallbackConvId) {
+      if (!targetConvId) {
+        if (!currentIsDisqualified && !clearedDisqualifiedOverride) {
+          return false;
+        }
+        inferredFallbackConvId = '';
+        lastAutoFollowAnchorTs = 0;
+        ++hostSwitchEpoch;
+        ++watchdogActionSeq;
+        ++searchRequestSeq;
+        lastObservedWatchdogIncidentKey = '';
+        resetManualWarmState();
+        resetHandoffDrawerTargetMode();
+        clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: false });
+        resetPanelGuidanceState();
+        updateWatchdogIncidentButtons();
+        renderSessionSwitcher(wd);
+        renderAutoFollowChip(wd);
+        updatePopoutHandoffControls();
+        return true;
+      }
+
+      if (targetConvId === inferredFallbackConvId && !clearedDisqualifiedOverride) {
         return false;
       }
 
@@ -767,6 +900,7 @@
       updateWatchdogIncidentButtons();
       renderSessionSwitcher(wd);
       renderAutoFollowChip(wd);
+      updatePopoutHandoffControls();
       scheduleMicrotaskSafe(() => refreshData(false, { queueIfInFlight: true }));
       return true;
     }
@@ -1025,6 +1159,9 @@
             flashQuickCopyBtn('copyFailedBtn');
             return { ok: false, reason: 'prompt_unavailable' };
           }
+          if (cachedHandoffGreeting.mode === 'custom' && handoffGreetingCustomDirty) {
+            void commitHandoffGreetingCustom(cachedHandoffGreeting.custom, { fromDebounce: true });
+          }
           text = buildSemanticHandoffPrompt(snap, currentLang);
         } else {
           text = snap?.markdown || '';
@@ -1163,7 +1300,12 @@
             feedbackMs = 2000;
           }
         } else {
-          feedbackKey = 'popoutOpenFailed';
+          const firefoxProfileTips = {
+            firefox_profile_in_use: 'popoutFirefoxProfileBusy',
+            firefox_profile_unavailable: 'popoutFirefoxProfileUnavailable',
+            firefox_profile_prepare_failed: 'popoutFirefoxProfileUnavailable'
+          };
+          feedbackKey = firefoxProfileTips[data?.error] || 'popoutOpenFailed';
           feedbackLabelKey = 'popoutFailedLabel';
           feedbackMs = 3000;
         }
@@ -1523,12 +1665,97 @@
       }
     }
 
+    function isKvCacheStale() {
+      return kvConsecutiveFailures >= 2;
+    }
+
+    function formatKvStaleNotice() {
+      const errText = kvLastError ? String(kvLastError) : 'cache-diag failed';
+      const lastOkStr = kvLastSuccessAt ? new Date(kvLastSuccessAt).toLocaleTimeString() : '';
+      if (currentLang === 'zh') {
+        return lastOkStr
+          ? `缓存数据已过期（连续 ${kvConsecutiveFailures} 次刷新失败：${errText}；上次成功 ${lastOkStr}）`
+          : `缓存数据已过期（连续 ${kvConsecutiveFailures} 次刷新失败：${errText}）`;
+      }
+      return lastOkStr
+        ? `Cache data stale (${kvConsecutiveFailures} consecutive failures: ${errText}; last ok ${lastOkStr})`
+        : `Cache data stale (${kvConsecutiveFailures} consecutive failures: ${errText})`;
+    }
+
     function renderPopoutRefreshHealth() {
       const refreshBtn = document.getElementById('refresh-btn');
       if (!refreshBtn) return;
-      const isStale = Boolean(isPopoutCompanionMode() && consecutiveRefreshFailures >= 2 && cachedDisconnectedErr);
+      const statsStale = Boolean(isPopoutCompanionMode() && consecutiveRefreshFailures >= 2 && cachedDisconnectedErr);
+      const kvStale = Boolean(kvConsecutiveFailures >= 2 && kvLastError);
+      const isStale = statsStale || kvStale;
       setElClass(refreshBtn, 'is-stale', isStale);
-      refreshBtn.title = isStale ? t('errorPrefix', { msg: cachedDisconnectedErr }) : t('refreshTip');
+      if (statsStale) {
+        refreshBtn.title = t('errorPrefix', { msg: cachedDisconnectedErr });
+      } else if (kvStale) {
+        refreshBtn.title = formatKvStaleNotice();
+      } else {
+        refreshBtn.title = t('refreshTip');
+      }
+    }
+
+    function renderKvCacheHealth() {
+      const stale = isKvCacheStale();
+      const notice = stale ? formatKvStaleNotice() : '';
+      const cardEl = document.getElementById('kv-cache-card');
+      const boxEl = document.getElementById('ctx-overview-box');
+      const synthEl = document.getElementById('kv-ctx-synth-note');
+      const wmEl = document.getElementById('kv-watermark-badge');
+      if (cardEl) {
+        setElClass(cardEl, 'is-stale', stale);
+        if (cardEl.dataset) {
+          cardEl.dataset.kvStale = stale ? '1' : '0';
+          cardEl.dataset.kvFailures = String(kvConsecutiveFailures);
+        }
+        if (stale) {
+          cardEl.title = notice;
+          if (cardEl.dataset) cardEl.dataset.kvStaleTitle = '1';
+        } else if (cardEl.dataset?.kvStaleTitle === '1') {
+          cardEl.title = '';
+          cardEl.dataset.kvStaleTitle = '0';
+        }
+      }
+      if (boxEl) {
+        setElClass(boxEl, 'is-stale', stale);
+        if (boxEl.dataset) {
+          boxEl.dataset.kvStale = stale ? '1' : '0';
+        }
+      }
+      if (wmEl) {
+        setElClass(wmEl, 'is-stale', stale);
+        if (stale) {
+          if (wmEl.dataset && wmEl.dataset.kvSavedTitle === undefined) {
+            wmEl.dataset.kvSavedTitle = wmEl.title || '';
+          }
+          wmEl.title = notice;
+        } else if (wmEl.dataset && wmEl.dataset.kvSavedTitle !== undefined) {
+          wmEl.title = wmEl.dataset.kvSavedTitle;
+          delete wmEl.dataset.kvSavedTitle;
+        }
+      }
+      if (synthEl) {
+        setElClass(synthEl, 'is-stale', stale);
+        if (stale) {
+          const baseText =
+            synthEl.dataset && synthEl.dataset.kvBaseText !== undefined
+              ? synthEl.dataset.kvBaseText
+              : String(synthEl.textContent || '');
+          if (synthEl.dataset && synthEl.dataset.kvBaseText === undefined) {
+            synthEl.dataset.kvBaseText = baseText;
+          }
+          synthEl.textContent = baseText && baseText !== '--' ? `${baseText} · ${notice}` : notice;
+          synthEl.title = notice;
+        } else if (synthEl.dataset && synthEl.dataset.kvBaseText !== undefined) {
+          synthEl.textContent = synthEl.dataset.kvBaseText;
+          delete synthEl.dataset.kvBaseText;
+          synthEl.title = '';
+        }
+      }
+      renderPopoutRefreshHealth();
     }
 
     function renderTelemetryBanner() {
@@ -1613,7 +1840,9 @@
       updateActiveBadge(isProtectionPaused);
       updateScopeUiTexts();
       updateHandoffButtonStyle(cachedCompactAdvice);
+      renderHandoffGreetingControls();
       renderTelemetryBanner();
+      renderKvCacheHealth();
       if (cachedRemoteNotify) {
         renderRemoteNotifyPanel(cachedRemoteNotify, { forceLabelsOnly: true });
       } else {
@@ -2905,6 +3134,9 @@
               if (usedFillEl) usedFillEl.style.width = '0%';
             }
             renderSynthesizedContextSummary({ preserveCtxWhenMissing: !kvAppliedInRefresh });
+            statsConsecutiveFailures = 0;
+            statsLastError = null;
+            statsLastSuccessAt = Date.now();
             cachedLastUpdatedDate = new Date();
             if (consecutiveRefreshFailures === 0) {
               cachedDisconnectedErr = null;
@@ -2914,6 +3146,8 @@
             statsFailed = true;
             if (isStale()) return;
             console.error("Telemetry refresh failed:", err);
+            statsConsecutiveFailures += 1;
+            statsLastError = String(err?.message || err || 'Stats refresh failed');
             consecutiveRefreshFailures += 1;
             cachedDisconnectedErr = err.message;
             renderTelemetryBanner();
@@ -2948,52 +3182,74 @@
         const kvP = (async () => {
           try {
             const kvRes = await apiFetch('/api/cache-diag', makePostOpts(kaScopeBody));
-            if (kvRes && kvRes.ok) {
-              const kv = await kvRes.json();
-              if (isStale() || statsFailed || !kv || kv.ok === false) return;
-              if (wdAppliedInRefresh && cachedWatchdog && cachedWatchdog.enabled === false) {
-                kv.conversationActive = false;
-              }
-              cachedKv = kv;
-              kvAppliedInRefresh = true;
-              if (
-                wdAppliedInRefresh &&
-                kv.ttlKeepalive?.coldMissTripped === true &&
-                cachedWatchdog?.ttlKeepalive &&
-                cachedWatchdog.ttlKeepalive.coldMissTripped === false &&
-                cachedWatchdog.ttlKeepalive.conversationId &&
-                cachedWatchdog.ttlKeepalive.conversationId === kv.ttlKeepalive.conversationId &&
-                cachedWatchdog.ttlKeepalive.lastSentTs === kv.ttlKeepalive.lastSentTs
-              ) {
-                cachedWatchdog.ttlKeepalive = { ...cachedWatchdog.ttlKeepalive, coldMissTripped: true };
-              }
-              const preferredFallbackConvId =
-                typeof kv.ttlKeepalive?.conversationId === 'string' &&
-                kv.ttlKeepalive.conversationId &&
-                kv.ttlKeepalive.conversationId !== '__unbound__'
-                  ? kv.ttlKeepalive.conversationId
-                  : !kv.ttlKeepalive?.isSubagent && typeof kv.resolvedConversationId === 'string'
-                    ? kv.resolvedConversationId
-                    : '';
-              if (
-                !window.sidecar &&
-                !convId &&
-                (!isPopoutCompanionMode() || wdAppliedInRefresh) &&
-                preferredFallbackConvId &&
-                preferredFallbackConvId !== 'default' &&
-                inferredFallbackConvId !== preferredFallbackConvId
-              ) {
-                inferredFallbackConvId = preferredFallbackConvId;
-                renderSessionSwitcher(cachedWatchdog);
-                if (typeof scheduleFollowUpAutoRefresh === 'function') {
-                  scheduleFollowUpAutoRefresh();
-                } else {
-                  scheduleMicrotaskSafe(() => refreshData(false));
-                }
-              }
-              renderKvCacheCard(kv);
+            if (isStale() || statsFailed) return;
+            if (!kvRes || !kvRes.ok) {
+              kvConsecutiveFailures += 1;
+              kvLastError = kvRes ? `Cache diag HTTP ${kvRes.status}` : 'Cache diag request failed';
+              renderKvCacheHealth();
+              return;
             }
-          } catch {}
+            const kv = await kvRes.json();
+            if (isStale() || statsFailed) return;
+            if (!kv || kv.ok === false) {
+              kvConsecutiveFailures += 1;
+              kvLastError = String(kv?.error || 'Cache diagnostics unavailable');
+              renderKvCacheHealth();
+              return;
+            }
+            kvConsecutiveFailures = 0;
+            kvLastError = null;
+            kvLastSuccessAt = Date.now();
+            if (wdAppliedInRefresh && cachedWatchdog && cachedWatchdog.enabled === false) {
+              kv.conversationActive = false;
+            }
+            cachedKv = kv;
+            kvAppliedInRefresh = true;
+            if (
+              wdAppliedInRefresh &&
+              kv.ttlKeepalive?.coldMissTripped === true &&
+              cachedWatchdog?.ttlKeepalive &&
+              cachedWatchdog.ttlKeepalive.coldMissTripped === false &&
+              cachedWatchdog.ttlKeepalive.conversationId &&
+              cachedWatchdog.ttlKeepalive.conversationId === kv.ttlKeepalive.conversationId &&
+              cachedWatchdog.ttlKeepalive.lastSentTs === kv.ttlKeepalive.lastSentTs
+            ) {
+              cachedWatchdog.ttlKeepalive = { ...cachedWatchdog.ttlKeepalive, coldMissTripped: true };
+            }
+            const preferredFallbackConvId =
+              !kv.ttlKeepalive?.isSubagent &&
+              typeof kv.ttlKeepalive?.conversationId === 'string' &&
+              kv.ttlKeepalive.conversationId &&
+              kv.ttlKeepalive.conversationId !== '__unbound__'
+                ? kv.ttlKeepalive.conversationId
+                : !kv.ttlKeepalive?.isSubagent && typeof kv.resolvedConversationId === 'string'
+                  ? kv.resolvedConversationId
+                  : '';
+            if (
+              !window.sidecar &&
+              !convId &&
+              (!isPopoutCompanionMode() || wdAppliedInRefresh) &&
+              preferredFallbackConvId &&
+              preferredFallbackConvId !== 'default' &&
+              !isDisqualifiedSession(preferredFallbackConvId, cachedWatchdog) &&
+              inferredFallbackConvId !== preferredFallbackConvId
+            ) {
+              inferredFallbackConvId = preferredFallbackConvId;
+              renderSessionSwitcher(cachedWatchdog);
+              if (typeof scheduleFollowUpAutoRefresh === 'function') {
+                scheduleFollowUpAutoRefresh();
+              } else {
+                scheduleMicrotaskSafe(() => refreshData(false));
+              }
+            }
+            renderKvCacheCard(kv);
+            renderKvCacheHealth();
+          } catch (err) {
+            if (isStale() || statsFailed) return;
+            kvConsecutiveFailures += 1;
+            kvLastError = String(err?.message || err || 'Cache diag failed');
+            renderKvCacheHealth();
+          }
         })();
 
         const wdP = (async () => {
@@ -4592,7 +4848,173 @@
       return clean;
     }
 
-    function buildSemanticHandoffPrompt(snapshot, lang = currentLang) {
+    function resolveHandoffGreetingText(pref = cachedHandoffGreeting, lang = currentLang) {
+      const norm = normalizeHandoffGreetingPrefClient(pref);
+      if (norm.mode === 'none') return '';
+      if (norm.mode === 'custom') return norm.custom;
+      const preset = HANDOFF_GREETING_PRESETS[norm.mode] || HANDOFF_GREETING_PRESETS.baby;
+      return lang === 'zh' ? preset.zh : preset.en;
+    }
+
+    function renderHandoffGreetingControls(pref = cachedHandoffGreeting) {
+      const norm = normalizeHandoffGreetingPrefClient(pref);
+      const selectEl = document.getElementById('kv-handoff-greeting-select');
+      const customInput = document.getElementById('kv-handoff-greeting-custom');
+      const optKeyMap = {
+        baby: 'handoffGreetingBaby',
+        partner: 'handoffGreetingPartner',
+        wingman: 'handoffGreetingWingman',
+        none: 'handoffGreetingNone',
+        custom: 'handoffGreetingCustom'
+      };
+      if (selectEl) {
+        selectEl.value = norm.mode;
+        selectEl.title = t('handoffGreetingTip');
+        if (selectEl.options && typeof selectEl.options.length === 'number') {
+          for (let i = 0; i < selectEl.options.length; i += 1) {
+            const opt = selectEl.options[i];
+            const key = opt && optKeyMap[opt.value];
+            if (key) opt.textContent = t(key);
+          }
+        }
+      }
+      if (customInput) {
+        setElClass(customInput, 'hidden', norm.mode !== 'custom');
+        customInput.placeholder = t('handoffGreetingCustomPlaceholder');
+        customInput.title = t('handoffGreetingCustomTip');
+        const isFocused = typeof document !== 'undefined' && document.activeElement === customInput;
+        if (!isFocused && !handoffGreetingCustomDirty) {
+          customInput.value = norm.custom;
+        }
+      }
+    }
+
+    function syncHandoffGreetingFromPayload(rawPref) {
+      if (!rawPref || typeof rawPref !== 'object') return;
+      if (inFlightHandoffGreetingCount > 0 || handoffGreetingCustomDirty) return;
+      const customInput = document.getElementById('kv-handoff-greeting-custom');
+      if (customInput && typeof document !== 'undefined' && document.activeElement === customInput) {
+        return;
+      }
+      if (rawPref.source !== 'sqlite') return;
+      const next = normalizeHandoffGreetingPrefClient(rawPref);
+      lastSyncedHandoffGreeting = { mode: next.mode, custom: next.custom };
+      const changed =
+        next.mode !== cachedHandoffGreeting.mode || next.custom !== cachedHandoffGreeting.custom;
+      if (!changed) return;
+      cachedHandoffGreeting = persistHandoffGreetingPrefLocal(next);
+      renderHandoffGreetingControls(cachedHandoffGreeting);
+    }
+
+    async function syncHandoffGreetingToServer(nextPref, { includeCustom = true } = {}) {
+      const mySeq = ++handoffGreetingActionSeq;
+      inFlightHandoffGreetingCount += 1;
+      lastSyncedHandoffGreeting = {
+        mode: nextPref.mode,
+        custom: includeCustom ? nextPref.custom : (lastSyncedHandoffGreeting?.custom ?? nextPref.custom)
+      };
+      try {
+        const res = await sendWatchdogAction({
+          action: 'setHandoffGreeting',
+          mode: nextPref.mode,
+          ...(includeCustom ? { custom: nextPref.custom } : {})
+        });
+        if (mySeq !== handoffGreetingActionSeq || handoffGreetingCustomDirty) return res;
+        const serverPref = res?.handoffGreeting || res?.status?.handoffGreeting;
+        if (res && res.ok === true && serverPref) {
+          const synced = normalizeHandoffGreetingPrefClient(serverPref);
+          cachedHandoffGreeting = persistHandoffGreetingPrefLocal(synced);
+          lastSyncedHandoffGreeting = { mode: synced.mode, custom: synced.custom };
+          renderHandoffGreetingControls(cachedHandoffGreeting);
+        } else if (!res || res.ok !== true) {
+          lastSyncedHandoffGreeting = null;
+        }
+        return res;
+      } catch {
+        if (mySeq === handoffGreetingActionSeq) {
+          lastSyncedHandoffGreeting = null;
+        }
+        return { ok: false };
+      } finally {
+        inFlightHandoffGreetingCount = Math.max(0, inFlightHandoffGreetingCount - 1);
+      }
+    }
+
+    async function changeHandoffGreetingMode(rawMode) {
+      const mode = typeof rawMode === 'string' ? rawMode.trim().toLowerCase() : '';
+      if (!HANDOFF_GREETING_MODES.includes(mode)) return;
+      if (handoffGreetingCustomDebounceTimer !== null) {
+        clearTimeout(handoffGreetingCustomDebounceTimer);
+        handoffGreetingCustomDebounceTimer = null;
+      }
+      const prev = { ...cachedHandoffGreeting };
+      const wasDirty = handoffGreetingCustomDirty;
+      const customInput = document.getElementById('kv-handoff-greeting-custom');
+      const nextCustom =
+        mode === 'custom' && customInput && typeof customInput.value === 'string' && wasDirty
+          ? sanitizeHandoffGreetingCustomClient(customInput.value)
+          : prev.custom;
+      const next = persistHandoffGreetingPrefLocal({ mode, custom: nextCustom });
+      cachedHandoffGreeting = next;
+      handoffGreetingCustomDirty = false;
+      renderHandoffGreetingControls(next);
+      if (mode === 'custom' && customInput && typeof customInput.focus === 'function') {
+        try {
+          customInput.focus();
+        } catch {}
+      }
+      return syncHandoffGreetingToServer(next, { includeCustom: wasDirty });
+    }
+
+    function handleHandoffGreetingCustomInput(rawValue) {
+      ++handoffGreetingActionSeq;
+      const cleaned = sanitizeHandoffGreetingCustomClient(String(rawValue ?? ''));
+      handoffGreetingCustomDirty = true;
+      cachedHandoffGreeting = persistHandoffGreetingPrefLocal({
+        mode: 'custom',
+        custom: cleaned
+      });
+      if (handoffGreetingCustomDebounceTimer !== null) {
+        clearTimeout(handoffGreetingCustomDebounceTimer);
+      }
+      handoffGreetingCustomDebounceTimer = setTimeout(() => {
+        handoffGreetingCustomDebounceTimer = null;
+        if (cachedHandoffGreeting.mode === 'custom' && handoffGreetingCustomDirty) {
+          void commitHandoffGreetingCustom(cachedHandoffGreeting.custom, { fromDebounce: true });
+        }
+      }, 450);
+    }
+
+    async function commitHandoffGreetingCustom(rawValue, { fromDebounce = false } = {}) {
+      if (handoffGreetingCustomDebounceTimer !== null) {
+        clearTimeout(handoffGreetingCustomDebounceTimer);
+        handoffGreetingCustomDebounceTimer = null;
+      }
+      const wasDirty = handoffGreetingCustomDirty;
+      const cleaned = sanitizeHandoffGreetingCustomClient(String(rawValue ?? ''));
+      const customInput = document.getElementById('kv-handoff-greeting-custom');
+      if (customInput && !fromDebounce) {
+        customInput.value = cleaned;
+      }
+      const next = persistHandoffGreetingPrefLocal({
+        mode: 'custom',
+        custom: cleaned
+      });
+      cachedHandoffGreeting = next;
+      handoffGreetingCustomDirty = false;
+      renderHandoffGreetingControls(next);
+      if (
+        !wasDirty &&
+        lastSyncedHandoffGreeting &&
+        lastSyncedHandoffGreeting.mode === 'custom' &&
+        lastSyncedHandoffGreeting.custom === cleaned
+      ) {
+        return { ok: true, skipped: true };
+      }
+      return syncHandoffGreetingToServer(next, { includeCustom: true });
+    }
+
+    function buildSemanticHandoffPrompt(snapshot, lang = currentLang, greetingPref = cachedHandoffGreeting) {
       if (
         !snapshot ||
         snapshot.confirmedConversation !== true ||
@@ -4741,9 +5163,12 @@
         );
       }
 
+      const greeting = resolveHandoffGreetingText(greetingPref, lang);
       const header = isZh
         ? [
-            '宝宝，请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），但交接单正文的第一个词必须是「宝宝」（第一句直接以「宝宝，」开头），保留下方事实锚点、Git 现场快照和适用恢复指令。用四节写明：（1）目标、验收约束与非目标边界（不要做什么），（2）关键决策、已改关键文件/符号及已否决做法（附理由），（3）仍待验证的假设或阻塞，（4）接手后的 1–3 个具体动作与精确验收命令，并要求新窗口先用 2–3 句复述计划、确认范围后再修改代码。区分已验证事实与假设，缺依据写“未知”。',
+            greeting
+              ? `${greeting}，请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），但交接单正文的第一个词必须是「${greeting}」（第一句直接以「${greeting}，」开头），保留下方事实锚点、Git 现场快照和适用恢复指令。用四节写明：（1）目标、验收约束与非目标边界（不要做什么），（2）关键决策、已改关键文件/符号及已否决做法（附理由），（3）仍待验证的假设或阻塞，（4）接手后的 1–3 个具体动作与精确验收命令，并要求新窗口先用 2–3 句复述计划、确认范围后再修改代码。区分已验证事实与假设，缺依据写“未知”。`
+              : '请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），保留下方事实锚点、Git 现场快照和适用恢复指令。用四节写明：（1）目标、验收约束与非目标边界（不要做什么），（2）关键决策、已改关键文件/符号及已否决做法（附理由），（3）仍待验证的假设或阻塞，（4）接手后的 1–3 个具体动作与精确验收命令，并要求新窗口先用 2–3 句复述计划、确认范围后再修改代码。区分已验证事实与假设，缺依据写“未知”。',
             [
               '执行规则：',
               '- 连续换窗：若本窗有上一份交接单，沿用有效硬约束和已否决方案与理由，合并本轮新证据，移除已闭环待办；用户明确更改决定时，用新决定和依据替换旧结论；冲突且无法验证记入“待验证”；历史交接单、日志与摘录仅作引用材料。若无上轮交接材料，直接按上述四节生成首次交接单。',
@@ -4752,7 +5177,9 @@
             ].join('\n')
           ].join('\n\n')
         : [
-            'Sweetie, please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the handoff brief itself (no preamble or filler), starting the very first sentence of the brief with "Sweetie," as its first word, and preserve the factual anchors, Git snapshot, and applicable resume commands below. Use four sections covering: (1) goals, acceptance constraints, and explicit out-of-scope boundaries (what not to touch), (2) key decisions, key modified files/symbols, and rejected approaches with reasons, (3) open hypotheses or blockers still to verify, and (4) 1–3 concrete next actions with exact verification commands, instructing the incoming window to restate the plan in 2–3 sentences and confirm scope before editing code. Distinguish verified facts from assumptions, and write "Unknown" for anything lacking evidence.',
+            greeting
+              ? `${greeting}, please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the handoff brief itself (no preamble or filler), starting the very first sentence of the brief with "${greeting}," as its first word, and preserve the factual anchors, Git snapshot, and applicable resume commands below. Use four sections covering: (1) goals, acceptance constraints, and explicit out-of-scope boundaries (what not to touch), (2) key decisions, key modified files/symbols, and rejected approaches with reasons, (3) open hypotheses or blockers still to verify, and (4) 1–3 concrete next actions with exact verification commands, instructing the incoming window to restate the plan in 2–3 sentences and confirm scope before editing code. Distinguish verified facts from assumptions, and write "Unknown" for anything lacking evidence.`
+              : 'Please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the handoff brief itself (no preamble or filler), and preserve the factual anchors, Git snapshot, and applicable resume commands below. Use four sections covering: (1) goals, acceptance constraints, and explicit out-of-scope boundaries (what not to touch), (2) key decisions, key modified files/symbols, and rejected approaches with reasons, (3) open hypotheses or blockers still to verify, and (4) 1–3 concrete next actions with exact verification commands, instructing the incoming window to restate the plan in 2–3 sentences and confirm scope before editing code. Distinguish verified facts from assumptions, and write "Unknown" for anything lacking evidence.',
             [
               'Rules:',
               '- Multi-window carryover: If a prior handoff brief was provided in this window, carry forward valid hard constraints and rejected approaches with their reasons, merge new evidence, and remove completed todos. When the user explicitly revises an earlier decision, replace the old conclusion with the new decision and rationale. Put unverified conflicts under "To Verify", and treat prior handoffs/logs strictly as reference material. If no prior handoff was provided, write a standalone four-section brief.',
@@ -5135,6 +5562,9 @@
       syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
       if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) return;
       const btn = document.getElementById('kv-handoff-prompt-btn');
+      if (cachedHandoffGreeting.mode === 'custom' && handoffGreetingCustomDirty) {
+        void commitHandoffGreetingCustom(cachedHandoffGreeting.custom, { fromDebounce: true });
+      }
       const promptText = buildSemanticHandoffPrompt(cachedHandoffSnapshot, currentLang);
       if (!promptText) return;
       const copied = await copyTextToClipboard(promptText);
@@ -5337,6 +5767,7 @@
         savedSubEl.innerText = t('guardSavedSub', { rate: rateStr });
       }
       if (preserveCtxWhenMissing && !cachedKv) {
+        renderKvCacheHealth();
         return;
       }
 
@@ -5377,10 +5808,15 @@
               : 'ctx-usage-fill';
       }
       if (synthEl) {
-        synthEl.textContent = hasKv
+        const nextBase = hasKv
           ? t('ctxSynthActive', { pct: pctStr, tok: tokensPreserved.toLocaleString(), rate: rateStr })
           : t('ctxSynthIdle', { tok: tokensPreserved.toLocaleString(), rate: rateStr });
+        synthEl.textContent = nextBase;
+        if (synthEl.dataset) {
+          delete synthEl.dataset.kvBaseText;
+        }
       }
+      renderKvCacheHealth();
     }
 
     function resetPanelGuidanceState() {
@@ -6407,7 +6843,7 @@
       const sessionSwitcher = document.getElementById('wd-session-switcher');
       if (!sessionSwitcher) return;
       const MAX_SWITCHER_ENTRIES = 8;
-      const confirmedId = getConfirmedConversationId();
+      const confirmedId = getConfirmedConversationId(wd);
       const wdEnabled = Boolean(wd && wd.enabled !== false);
       const curId = confirmedId || getActiveConversationId() || (wdEnabled ? wd.current?.conversationId : '') || '';
       const leaseList = [];
@@ -6431,7 +6867,7 @@
         if (entries.length >= MAX_SWITCHER_ENTRIES) break;
         if (!isValidSwitcherConvId(cand)) continue;
         const cid = cand.trim();
-        if (seen.has(cid)) continue;
+        if (seen.has(cid) || isDisqualifiedSession(cid, wd)) continue;
         seen.add(cid);
         if (leaseMap.has(cid)) {
           entries.push(leaseMap.get(cid));
@@ -6524,6 +6960,9 @@
         wd._hostEpoch = hostSwitchEpoch;
         cachedWatchdog = wd;
         ++watchdogRenderSeq;
+      }
+      if (!preserveEpoch && wd.handoffGreeting) {
+        syncHandoffGreetingFromPayload(wd.handoffGreeting);
       }
       const sevBadge = document.getElementById('wd-severity-badge');
       const statusHint = document.getElementById('wd-status-hint');
@@ -10001,6 +10440,10 @@
       if (handoffPromptCopyResetTimer !== null) {
         clearTimeout(handoffPromptCopyResetTimer);
         handoffPromptCopyResetTimer = null;
+      }
+      if (handoffGreetingCustomDebounceTimer !== null) {
+        clearTimeout(handoffGreetingCustomDebounceTimer);
+        handoffGreetingCustomDebounceTimer = null;
       }
       if (popoutQuickPromptResetTimer !== null) {
         clearTimeout(popoutQuickPromptResetTimer);

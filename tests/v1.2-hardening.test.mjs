@@ -13,6 +13,7 @@ import {
   getEffectiveConfig,
   resetConfigCache
 } from "../context/lib/config.js";
+import { RUNTIME_FILES } from "../scripts/install.mjs";
 import { ContextModeStore } from "../context/lib/store.js";
 import { inferWorkspaceFromStore } from "../context/lib/handoff.js";
 import { createTools } from "../context/lib/tools.js";
@@ -1655,36 +1656,10 @@ test("P1-Hardening 7: Token estimator empirical calibration + per-feature ROI te
       "auditPrefixBudget must forward options.env into runSessionStartHook"
     );
 
-    // Copy minimal plugin runtime into fakeRoot to test CI exit code 1 on:
+    // Copy the packaged plugin runtime into fakeRoot to test CI exit code 1 on:
     // (a) upper-bound / budget violation, and (b) non-canonical MCP tools/list violation
-    for (const rel of [
-      "package.json",
-      "rules/AGENTS.md",
-      "skills/agy-dart/SKILL.md",
-      "fast/mcp-server.mjs",
-      "fast/session-start.mjs",
-      "context/server.js",
-      "context/lib/code-outline.js",
-      "context/lib/config.js",
-      "context/lib/store.js",
-      "context/lib/store/schema.js",
-      "context/lib/store/fts.js",
-      "context/lib/store/checkpoints.js",
-      "context/lib/store/reads.js",
-      "context/lib/store/settings-maintenance.js",
-      "context/lib/cache/profiles.js",
-      "context/lib/watchdog-lease-core.js",
-      "context/lib/watchdog-transcript.js",
-      "context/lib/watchdog-summaries.js",
-      "context/lib/watchdog-lease.js",
-      "context/lib/executor.js",
-      "context/lib/tools.js",
-      "context/lib/repo-skeleton.js",
-      "context/lib/stable-json.js",
-      "context/lib/security.js",
-      "hooks/compile-cache.mjs",
-      "hooks/session-start.mjs"
-    ]) {
+    for (const rel of RUNTIME_FILES) {
+      if (rel === "mcp_config.json") continue; // Exercise the audit's missing-manifest behavior.
       const dst = path.join(fakeRoot, rel);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
       fs.copyFileSync(path.join(ROOT, rel), dst);

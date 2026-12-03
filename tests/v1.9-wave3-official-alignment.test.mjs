@@ -616,7 +616,15 @@ test("Wave3-6 (P1-6): findTranscriptForConversation(null) uses sibling conversat
     for (let i = 0; i < 60; i += 1) {
       fs.mkdirSync(path.join(plainBrain, `dir-${String(i).padStart(3, "0")}`), { recursive: true });
     }
-    const lateLog = path.join(plainBrain, "dir-059", ".system_generated", "logs", "transcript.jsonl");
+    // opendir uses the filesystem's enumeration order, which may differ from lexical order.
+    const dir = fs.opendirSync(plainBrain);
+    let lastName;
+    try {
+      for (let entry; (entry = dir.readSync()) !== null;) lastName = entry.name;
+    } finally {
+      dir.closeSync();
+    }
+    const lateLog = path.join(plainBrain, lastName, ".system_generated", "logs", "transcript.jsonl");
     fs.mkdirSync(path.dirname(lateLog), { recursive: true });
     fs.writeFileSync(lateLog, '{"type":"USER_INPUT","step_index":0}\n', "utf8");
 

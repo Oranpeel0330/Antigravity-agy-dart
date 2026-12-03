@@ -25,6 +25,7 @@ import {
   distillSessionToMemory,
   formatMemoryFileWithHeader,
   normalizePitfallAnchor,
+  resolveMemoryRoot,
   verifyConsolidatedTopicTransition
 } from "../context/lib/memory-bank.js";
 import {
@@ -327,7 +328,7 @@ test("v1.13.1-P1-Memory: slot upsert (sessions/decisions), pitfall ×N folding, 
   t.after(() => rmSafe(tmp));
 
   const ws = path.join(tmp, "repo");
-  const memDir = path.join(tmp, "memory");
+  const memDir = path.join(ws, "memory");
   const brainRoot = path.join(tmp, "brain");
   const dbPath = path.join(tmp, "context.db");
   fs.mkdirSync(path.join(ws, "src"), { recursive: true });
@@ -655,7 +656,9 @@ test("v1.13.1-P1-Memory: slot upsert (sessions/decisions), pitfall ×N folding, 
     "- **Check**: TEST FAIL (exit 1) `npm test -- auth.test.mjs`",
     "- **Root Cause Anchor**: AssertionError: token expired at src/auth.js:12:4 after 45ms"
   ].join("\n");
-  fs.writeFileSync(pitfallsPath, formatMemoryFileWithHeader(mixedPitfalls, { rev: 1, workspaceSlug: "repo" }), "utf8");
+  fs.writeFileSync(pitfallsPath, formatMemoryFileWithHeader(mixedPitfalls, {
+    rev: 1, workspaceSlug: "repo", workspaceHash: resolveMemoryRoot(ws, cfg).workspaceHash
+  }), "utf8");
   distillSessionToMemory({
     workspaceDir: ws,
     sessionId: "conv-post-upgrade",

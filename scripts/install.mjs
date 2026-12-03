@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import "../hooks/compile-cache.mjs";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import fsSync, { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildHookBootstrapCommand } from "./hook-bootstrap.mjs";
+export { buildHookBootstrapCommand };
 import { guardPath, read, writeFileAtomicSync } from "./targets/shared.mjs";
 
 const __selfPath = path.resolve(fileURLToPath(import.meta.url));
@@ -69,6 +71,33 @@ const MODES = {
   "no-read-hook": { cutoffBytes: 46080, readHook: false, label: "Ultra-fast Scheme B (command guard only, no read_file hook)" }
 };
 
+const CUTOFF_CHANGING_MODES = new Set(["strict-8k", "balanced-16k", "fast-32k"]);
+
+function assertScopedModeSupported(opts) {
+  if (opts.explicitMode && (opts.isProject || opts.isCustomTarget) && CUTOFF_CHANGING_MODES.has(opts.mode)) {
+    const scopeFlag = opts.isProject ? "--project" : "--target";
+    throw new Error(
+      `Cannot apply cutoff-changing mode '${opts.mode}' with ${scopeFlag}: project/custom-target installs share the global SQLite read cutoff and cannot persist per-project cutoffs. ` +
+        `Use --mode no-read-hook or --mode host-45k for hook-only toggling, run global 'mode ${opts.mode}' without ${scopeFlag}, or set AGY_DART_MAX_READ_BYTES for a single workspace.`
+    );
+  }
+}
+
+async function detectInstalledNoReadHook(dstRoot) {
+  const hooksPath = path.join(dstRoot, "hooks.json");
+  try {
+    const st = await fs.lstat(hooksPath);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+    const raw = (await fs.readFile(hooksPath, "utf8")).replace(/^\uFEFF/, "");
+    const parsed = JSON.parse(raw);
+    const pre = parsed?.["agy-dart-lifecycle"]?.PreToolUse;
+    const matcher = Array.isArray(pre) ? pre[0]?.matcher : "";
+    return matcher === "run_command";
+  } catch {
+    return false;
+  }
+}
+
 const PACKAGE_MANIFEST_URL = new URL("./package-manifest.json", import.meta.url);
 const PACKAGE_MANIFEST = JSON.parse(fsSync.readFileSync(PACKAGE_MANIFEST_URL, "utf8"));
 if (PACKAGE_MANIFEST?.schemaVersion !== 1) {
@@ -131,51 +160,6 @@ export function buildMcpConfigObject(toolLoading = "fast-eager") {
   };
 }
 
-export function buildHookBootstrapCommand(pluginName = PLUGIN_NAME, relScriptPath = "") {
-  const safePlugin = String(pluginName || "").trim();
-  if (!/^[A-Za-z0-9._-]+$/.test(safePlugin)) {
-    throw new Error(`Invalid plugin name for hook bootstrap: '${pluginName}'`);
-  }
-  const cleanRel = String(relScriptPath || "")
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\.\/+/, "")
-    .replace(/^\/+/, "");
-  const parts = cleanRel.split("/").filter(Boolean);
-  if (
-    parts.length !== 2 ||
-    !/^[A-Za-z0-9_.-]+$/.test(parts[0]) ||
-    !/^[A-Za-z0-9_.-]+\.(?:m?js|cjs)$/.test(parts[1]) ||
-    cleanRel.includes("..")
-  ) {
-    throw new Error(`Invalid relative hook script path: '${relScriptPath}'`);
-  }
-  // Universal polyglot JS bootstrapper (`node -e /\''/;...;//'`):
-  // - Zero double quotes, zero spaces, zero &, |, <, >, $, `, %, !
-  // - Executes identically under POSIX `sh -c`, Windows `cmd /d /s /c` (`shell: true`),
-  //   AND non-verbatim `spawnSync("cmd", ["/c", cmd])` without `windowsVerbatimArguments`.
-  // - Injects `process.argv[1] = targetScript` BEFORE dynamic `import()` so all hooks'
-  //   `isDirectRun` guards execute `main()`, failing open to `{}` on missing/broken files.
-  const js =
-    `Promise.all([import(/node:fs/.source),import(/node:path/.source),import(/node:os/.source),import(/node:url/.source)])` +
-    `.then(function(a,f,p,o,u,e,n,s0,s1,g,cg,pl,ag,h,cs,w,tg){` +
-    `f=a[0];p=a[1];o=a[2];u=a[3];e=process.env;n=/${safePlugin}/.source;s0=/${parts[0]}/.source;s1=/${parts[1]}/.source;` +
-    `g=/.gemini/.source;cg=/config/.source;pl=/plugins/.source;ag=/.agents/.source;` +
-    `h=e.USERPROFILE?e.USERPROFILE:e.HOME?e.HOME:o.homedir();` +
-    `cs=[e.PLUGIN_ROOT,e.AGY_PLUGIN_ROOT,/./.source];w=process.cwd();` +
-    `[0,1,2,3,4,5,6,7].forEach(function(x,up){if(w){cs.push(p.join(w,ag,pl,n));up=p.dirname(w);w=up===w?0:up}});` +
-    `cs.push(e.ANTIGRAVITY_CONFIG_DIR?p.join(e.ANTIGRAVITY_CONFIG_DIR,pl,n):0,` +
-    `e.GEMINI_CONFIG_DIR?p.join(e.GEMINI_CONFIG_DIR,pl,n):0,` +
-    `e.GEMINI_HOME?p.join(e.GEMINI_HOME,g,cg,pl,n):0,` +
-    `e.GEMINI_HOME?p.join(e.GEMINI_HOME,cg,pl,n):0,` +
-    `h?p.join(h,g,cg,pl,n):0);` +
-    `cs.forEach(function(c,d,s,m){if(tg){}else{if(c){d=p.resolve(c);s=p.join(d,s0,s1);m=p.join(d,/plugin.json/.source);` +
-    `try{if(f.existsSync(s)){if(f.existsSync(m)){if(JSON.parse(f.readFileSync(m,/utf8/.source).trim()).name===n){tg=s}}}}catch{}}}});` +
-    `tg?(process.argv[1]=tg,import(u.pathToFileURL(tg).href).catch(function(){console.log(JSON.stringify({}))})):console.log(JSON.stringify({}))` +
-    `}).catch(function(){console.log(JSON.stringify({}))})`;
-  return `node -e /\\''/;${js};//'`;
-}
-
 export const RUNTIME_FILES = Object.freeze([...PACKAGE_MANIFEST.runtimeFiles]);
 
 export const DEVTOOLS_FILES = Object.freeze([...PACKAGE_MANIFEST.devtoolsFiles]);
@@ -222,6 +206,14 @@ async function pathExists(p) {
 
 const KNOWN_COMMANDS = new Set(["install", "doctor", "status", "mode", "tool-loading", "uninstall"]);
 
+export function isProjectPathArgument(next, positionals) {
+  if (!next || next.startsWith("-")) return false;
+  if (positionals.length === 0) return !KNOWN_COMMANDS.has(next);
+  if (positionals.length === 1 && positionals[0] === "mode") return !Object.hasOwn(MODES, next);
+  if (positionals.length === 1 && positionals[0] === "tool-loading") return !normalizeToolLoadingMode(next);
+  return true;
+}
+
 function parseArgs(argv) {
   const args = argv.slice(2);
   let command = "install";
@@ -260,20 +252,20 @@ function parseArgs(argv) {
       }
       toolLoading = parsed;
       explicitToolLoading = true;
-    } else if (a === "--mode") {
-      const next = args[++i];
-      if (!next || !MODES[next]) {
+    } else if (a === "--mode" || a.startsWith("--mode=")) {
+      const next = a === "--mode" ? args[++i] : a.slice("--mode=".length);
+      if (!next || !Object.hasOwn(MODES, next)) {
         throw new Error(`Invalid --mode '${next}'. Expected one of: ${Object.keys(MODES).join(", ")}`);
       }
       mode = next;
       explicitMode = true;
-    } else if (a === "--target") {
-      const next = args[++i];
+    } else if (a === "--target" || a.startsWith("--target=")) {
+      const next = a === "--target" ? args[++i] : a.slice("--target=".length);
       if (!next || next.startsWith("-")) throw new Error("Missing path after --target");
       targetDir = path.resolve(next);
     } else if (a === "--project") {
       const next = args[i + 1];
-      if (next && !next.startsWith("-") && !KNOWN_COMMANDS.has(next)) {
+      if (isProjectPathArgument(next, positional)) {
         projectDir = path.resolve(args[++i]);
       } else {
         projectDir = process.cwd();
@@ -287,7 +279,7 @@ function parseArgs(argv) {
 
   if (positional.length >= 1) command = positional[0];
   if (command === "mode" && positional.length >= 2) {
-    if (!MODES[positional[1]]) {
+    if (!Object.hasOwn(MODES, positional[1])) {
       throw new Error(`Unknown mode '${positional[1]}'. Expected one of: ${Object.keys(MODES).join(", ")}`);
     }
     mode = positional[1];
@@ -418,12 +410,16 @@ async function applyToolLoading(targetDir, toolLoadingMode = "fast-eager") {
 async function applyMode(targetDir, modeKey, skipDb = false, { explicitMode = true } = {}) {
   const cfg = MODES[modeKey];
   const hooksPath = path.join(targetDir, "hooks.json");
+  const defaultGlobalTarget = path.join(getGlobalPluginsRoot(), PLUGIN_NAME);
+  const isDefaultGlobalTarget =
+    normalizeComparePath(targetDir) === normalizeComparePath(defaultGlobalTarget);
+  const hookBootstrapOpts = isDefaultGlobalTarget ? {} : { pinnedRoot: path.resolve(targetDir) };
   const hooksJson = {
     "agy-dart-lifecycle": {
       SessionStart: [
         {
           type: "command",
-          command: buildHookBootstrapCommand(PLUGIN_NAME, "./hooks/session-start.mjs"),
+          command: buildHookBootstrapCommand(PLUGIN_NAME, "./hooks/session-start.mjs", hookBootstrapOpts),
           timeout: 8
         }
       ],
@@ -433,7 +429,7 @@ async function applyMode(targetDir, modeKey, skipDb = false, { explicitMode = tr
           hooks: [
             {
               type: "command",
-              command: buildHookBootstrapCommand(PLUGIN_NAME, "./hooks/pre-tool-use.mjs"),
+              command: buildHookBootstrapCommand(PLUGIN_NAME, "./hooks/pre-tool-use.mjs", hookBootstrapOpts),
               timeout: 10
             }
           ]
@@ -441,11 +437,13 @@ async function applyMode(targetDir, modeKey, skipDb = false, { explicitMode = tr
       ],
       PostToolUse: [
         {
-          matcher: "run_command|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|.*apply_edits|.*run_checks|.*ctx_resume|.*ctx_execute|.*ctx_index|.*ctx_batch|call_mcp_tool",
+          matcher: cfg.readHook
+            ? "run_command|read_file|view_file|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|.*apply_edits|.*run_checks|.*ctx_resume|.*ctx_execute|.*ctx_index|.*ctx_batch|call_mcp_tool"
+            : "run_command|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|.*apply_edits|.*run_checks|.*ctx_resume|.*ctx_execute|.*ctx_index|.*ctx_batch|call_mcp_tool",
           hooks: [
             {
               type: "command",
-              command: buildHookBootstrapCommand(PLUGIN_NAME, "./hooks/post-tool-use.mjs"),
+              command: buildHookBootstrapCommand(PLUGIN_NAME, "./hooks/post-tool-use.mjs", hookBootstrapOpts),
               timeout: 5
             }
           ]
@@ -454,14 +452,14 @@ async function applyMode(targetDir, modeKey, skipDb = false, { explicitMode = tr
       PreInvocation: [
         {
           type: "command",
-          command: buildHookBootstrapCommand(PLUGIN_NAME, "./hooks/pre-invocation.mjs"),
+          command: buildHookBootstrapCommand(PLUGIN_NAME, "./hooks/pre-invocation.mjs", hookBootstrapOpts),
           timeout: 5
         }
       ],
       Stop: [
         {
           type: "command",
-          command: buildHookBootstrapCommand(PLUGIN_NAME, "./hooks/stop.mjs"),
+          command: buildHookBootstrapCommand(PLUGIN_NAME, "./hooks/stop.mjs", hookBootstrapOpts),
           timeout: 5
         }
       ]
@@ -511,6 +509,288 @@ async function applyMode(targetDir, modeKey, skipDb = false, { explicitMode = tr
   return cfg;
 }
 
+export const RG_PINNED_VERSION = "14.1.1";
+export const RG_WINDOWS_X64_URL =
+  "https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep-14.1.1-x86_64-pc-windows-msvc.zip";
+export const RG_WINDOWS_X64_SHA256 =
+  "d0f534024c42afd6cb4d38907c25cd2b249b79bbe6cc1dbee8e3e37c2b6e25a1";
+
+export function verifyBufferSha256(buf, expectedHex) {
+  const expected = String(expectedHex || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(expected)) {
+    return { ok: false, actual: "", expected, reason: "invalid_expected_sha256" };
+  }
+  if (!Buffer.isBuffer(buf) && !(buf instanceof Uint8Array)) {
+    return { ok: false, actual: "", expected, reason: "invalid_buffer" };
+  }
+  const actualBuf = createHash("sha256").update(buf).digest();
+  const expectedBuf = Buffer.from(expected, "hex");
+  const actual = actualBuf.toString("hex");
+  const ok = actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
+  return { ok, actual, expected, ...(ok ? {} : { reason: "sha256_mismatch" }) };
+}
+
+export function verifyFileSha256(filePath, expectedHex) {
+  const buf = fsSync.readFileSync(filePath);
+  return verifyBufferSha256(buf, expectedHex);
+}
+
+export function listZipEntryNames(zipBuf) {
+  if (!Buffer.isBuffer(zipBuf) || zipBuf.length < 22) {
+    throw new Error("Invalid ZIP archive: file too small");
+  }
+  const minEocd = Math.max(0, zipBuf.length - 65557);
+  let eocdOffset = -1;
+  for (let i = zipBuf.length - 22; i >= minEocd; i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      const commentLen = zipBuf.readUInt16LE(i + 20);
+      if (i + 22 + commentLen === zipBuf.length) {
+        eocdOffset = i;
+        break;
+      }
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error("Invalid ZIP archive: End of Central Directory record not found");
+  }
+  const totalEntries = zipBuf.readUInt16LE(eocdOffset + 10);
+  const cdSize = zipBuf.readUInt32LE(eocdOffset + 12);
+  const cdOffset = zipBuf.readUInt32LE(eocdOffset + 16);
+  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new Error("Unsupported ZIP64 archive");
+  }
+  if (totalEntries === 0 || cdOffset + cdSize > eocdOffset) {
+    throw new Error("Invalid ZIP archive: corrupted Central Directory bounds");
+  }
+  const names = [];
+  let pos = cdOffset;
+  const cdEnd = cdOffset + cdSize;
+  for (let idx = 0; idx < totalEntries; idx++) {
+    if (pos + 46 > cdEnd || zipBuf.readUInt32LE(pos) !== 0x02014b50) {
+      throw new Error("Invalid ZIP archive: malformed Central Directory entry");
+    }
+    const nameLen = zipBuf.readUInt16LE(pos + 28);
+    const extraLen = zipBuf.readUInt16LE(pos + 30);
+    const commentLen = zipBuf.readUInt16LE(pos + 32);
+    const localHeaderOffset = zipBuf.readUInt32LE(pos + 42);
+    if (pos + 46 + nameLen + extraLen + commentLen > cdEnd) {
+      throw new Error("Invalid ZIP archive: truncated Central Directory entry");
+    }
+    const cdName = zipBuf.subarray(pos + 46, pos + 46 + nameLen).toString("utf8");
+    if (localHeaderOffset + 30 > cdOffset || zipBuf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error("Invalid ZIP archive: malformed Local File Header");
+    }
+    const lfhNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26);
+    if (localHeaderOffset + 30 + lfhNameLen > cdOffset) {
+      throw new Error("Invalid ZIP archive: truncated Local File Header");
+    }
+    const lfhName = zipBuf.subarray(localHeaderOffset + 30, localHeaderOffset + 30 + lfhNameLen).toString("utf8");
+    if (lfhName !== cdName) {
+      throw new Error(`Invalid ZIP archive: mismatched Local/Central entry names ('${lfhName}' vs '${cdName}')`);
+    }
+    names.push(cdName);
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+  return names;
+}
+
+export function assertSafeZipEntryPaths(entryNames, destRoot = "") {
+  if (!Array.isArray(entryNames) || entryNames.length === 0) {
+    throw new Error("ZIP archive contains no entries");
+  }
+  const resolvedDest = destRoot ? path.resolve(destRoot) : "";
+  for (const raw of entryNames) {
+    if (typeof raw !== "string" || !raw || /[\0\r\n]/.test(raw)) {
+      throw new Error(`Unsafe ZIP entry name: ${JSON.stringify(raw)}`);
+    }
+    if (raw.startsWith("/") || raw.startsWith("\\") || /^[A-Za-z]:/.test(raw)) {
+      throw new Error(`Refusing ZIP entry with absolute or drive-prefixed path: '${raw}'`);
+    }
+    const segments = raw.split(/[\\/]+/);
+    if (segments.some((seg) => seg === ".." || /^[A-Za-z]:/.test(seg))) {
+      throw new Error(`Refusing ZIP entry with path traversal: '${raw}'`);
+    }
+    if (resolvedDest) {
+      const normalized = raw.replace(/\\/g, "/").replace(/\/+$/, "");
+      if (normalized) {
+        const candidate = path.resolve(resolvedDest, normalized);
+        const rel = path.relative(resolvedDest, candidate);
+        if (rel === ".." || rel.startsWith(`..${path.sep}`) || rel.startsWith("../") || path.isAbsolute(rel)) {
+          throw new Error(`Refusing ZIP entry escaping destination directory: '${raw}'`);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+export function assertSafeLocalBinDir(binDir) {
+  if (typeof binDir !== "string" || !binDir.trim() || binDir.includes("\0") || isUncOrDevicePath(binDir)) {
+    throw new Error(`Refusing unsafe local bin directory: ${binDir}`);
+  }
+  const resolvedBin = path.resolve(binDir);
+  const dirsToCheck = [resolvedBin];
+  const parentDir = path.dirname(resolvedBin);
+  if (parentDir && parentDir !== resolvedBin && path.basename(parentDir) === ".local") {
+    dirsToCheck.unshift(parentDir);
+  }
+  for (const dir of dirsToCheck) {
+    try {
+      const st = fsSync.lstatSync(dir);
+      if (st.isSymbolicLink()) {
+        throw new Error(`Refusing to install rg.exe through symlink directory: ${dir}`);
+      }
+      if (!st.isDirectory()) {
+        throw new Error(`Refusing to install rg.exe into non-directory path: ${dir}`);
+      }
+    } catch (err) {
+      if (err && err.code !== "ENOENT") throw err;
+    }
+  }
+  const targetExe = path.join(resolvedBin, "rg.exe");
+  try {
+    const exeStat = fsSync.lstatSync(targetExe);
+    if (exeStat.isSymbolicLink()) {
+      throw new Error(`Refusing to overwrite symlink rg.exe: ${targetExe}`);
+    }
+    if (!exeStat.isFile()) {
+      throw new Error(`Refusing to overwrite non-regular rg.exe path: ${targetExe}`);
+    }
+  } catch (err) {
+    if (err && err.code !== "ENOENT") throw err;
+  }
+  return resolvedBin;
+}
+
+export function validateExtractedRgBinary(exePath, extractRoot = "") {
+  if (typeof exePath !== "string" || !exePath.trim()) {
+    throw new Error("Extracted ripgrep archive did not contain rg.exe");
+  }
+  const lstat = fsSync.lstatSync(exePath);
+  if (lstat.isSymbolicLink() || !lstat.isFile()) {
+    throw new Error(`Refusing non-regular or symlinked rg.exe: ${exePath}`);
+  }
+  if (!Number.isFinite(lstat.size) || lstat.size <= 0) {
+    throw new Error(`Refusing empty rg.exe binary: ${exePath}`);
+  }
+  if (extractRoot) {
+    const realRoot = realpathCanonicalSync(extractRoot);
+    const realExe = realpathCanonicalSync(exePath);
+    const rel = path.relative(
+      process.platform === "win32" ? realRoot.toLowerCase() : realRoot,
+      process.platform === "win32" ? realExe.toLowerCase() : realExe
+    );
+    if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || rel.startsWith("../") || path.isAbsolute(rel)) {
+      throw new Error(`Refusing extracted rg.exe outside staging directory: ${exePath}`);
+    }
+  }
+  return { path: exePath, size: lstat.size };
+}
+
+function findExtractedFileSafe(rootDir, targetFileName) {
+  const expectedLower = String(targetFileName || "").toLowerCase();
+  const walk = (cur, depth) => {
+    if (depth > 8) return "";
+    let entries;
+    try {
+      entries = fsSync.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return "";
+    }
+    for (const ent of entries) {
+      const full = path.join(cur, ent.name);
+      let st;
+      try {
+        st = fsSync.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isFile() && ent.name.toLowerCase() === expectedLower) {
+        return full;
+      }
+      if (st.isDirectory()) {
+        const hit = walk(full, depth + 1);
+        if (hit) return hit;
+      }
+    }
+    return "";
+  };
+  return walk(rootDir, 0);
+}
+
+function resolveWindowsSystemBin(relPath, fallback) {
+  const sysRoot = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+  const candidate = path.join(sysRoot, relPath);
+  try {
+    if (fsSync.statSync(candidate).isFile()) return candidate;
+  } catch {}
+  return fallback;
+}
+
+export function installRipgrepFromZip({
+  zipPath,
+  destBinDir,
+  expectedSha256 = RG_WINDOWS_X64_SHA256,
+  extractZip = null
+} = {}) {
+  const safeBinDir = assertSafeLocalBinDir(destBinDir);
+  const shaRes = verifyFileSha256(zipPath, expectedSha256);
+  if (!shaRes.ok) {
+    throw new Error(
+      `SHA-256 verification failed for ripgrep ${RG_PINNED_VERSION} (${shaRes.reason}): expected ${shaRes.expected}, got ${shaRes.actual || "none"}`
+    );
+  }
+  const zipBuf = fsSync.readFileSync(zipPath);
+  const entryNames = listZipEntryNames(zipBuf);
+  const stageDir = fsSync.mkdtempSync(path.join(os.tmpdir(), "agy-dart-rg-stage-"));
+  const outDir = path.join(stageDir, "out");
+  fsSync.mkdirSync(outDir, { recursive: true });
+  try {
+    assertSafeZipEntryPaths(entryNames, outDir);
+    if (typeof extractZip === "function") {
+      extractZip(zipPath, outDir);
+    } else {
+      const psBin = resolveWindowsSystemBin(
+        path.join("System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+        "powershell.exe"
+      );
+      const extRes = spawnSync(
+        psBin,
+        [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-Command",
+          '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:__AGY_RG_ZIP -DestinationPath $env:__AGY_RG_OUT -Force'
+        ],
+        {
+          encoding: "utf8",
+          timeout: 60000,
+          windowsHide: true,
+          cwd: stageDir,
+          env: { ...process.env, __AGY_RG_ZIP: zipPath, __AGY_RG_OUT: outDir }
+        }
+      );
+      if (extRes.error || extRes.status !== 0) {
+        throw new Error(extRes.stderr?.trim() || extRes.error?.message || "Expand-Archive failed");
+      }
+    }
+    const foundExe = findExtractedFileSafe(outDir, "rg.exe");
+    const validated = validateExtractedRgBinary(foundExe, outDir);
+    fsSync.mkdirSync(safeBinDir, { recursive: true });
+    assertSafeLocalBinDir(safeBinDir);
+    const dstExe = path.join(safeBinDir, "rg.exe");
+    fsSync.copyFileSync(validated.path, dstExe);
+    validateExtractedRgBinary(dstExe, safeBinDir);
+    return { installedPath: dstExe, size: validated.size, version: RG_PINNED_VERSION, sha256: shaRes.actual };
+  } finally {
+    try {
+      fsSync.rmSync(stageDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {}
+  }
+}
+
 function installRipgrepWindows() {
   if (hasCommand("rg", ["--version"])) {
     console.log("  - ripgrep (rg): already installed on PATH");
@@ -520,50 +800,70 @@ function installRipgrepWindows() {
     console.log("  - ripgrep (rg): please install via your package manager (brew install ripgrep / apt install ripgrep)");
     return false;
   }
-  console.log("  - Installing official ripgrep (rg.exe) to ~/.local/bin ...");
-  const psScript = `
-$ErrorActionPreference = "Stop"
-$tags = git ls-remote --tags --refs https://github.com/BurntSushi/ripgrep.git | ForEach-Object { ($_ -split "\`t")[1] -replace '^refs/tags/', '' } | Where-Object { $_ -match '^\\d+\\.\\d+\\.\\d+$' }
-$ver = ($tags | Sort-Object { [version]$_ } | Select-Object -Last 1)
-if (-not $ver) { $ver = "15.2.0" }
-$url = "https://github.com/BurntSushi/ripgrep/releases/download/$ver/ripgrep-$ver-x86_64-pc-windows-msvc.zip"
-$tmp = Join-Path $env:TEMP ("agy-dart-rg-" + [guid]::NewGuid().ToString("N"))
-$bin = Join-Path $env:USERPROFILE ".local\\bin"
-New-Item -ItemType Directory -Force -Path $tmp, $bin | Out-Null
-try {
-  curl.exe -fsSL -o (Join-Path $tmp "rg.zip") $url
-  Expand-Archive -Path (Join-Path $tmp "rg.zip") -DestinationPath (Join-Path $tmp "out") -Force
-  $exe = Get-ChildItem (Join-Path $tmp "out") -Filter "rg.exe" -Recurse | Select-Object -First 1
-  Copy-Item $exe.FullName (Join-Path $bin "rg.exe") -Force
-  $up = [Environment]::GetEnvironmentVariable("Path", "User")
-  $parts = @($up -split ";" | Where-Object { $_ -and $_.Trim() -ne "" })
-  if (-not ($parts | Where-Object { $_.TrimEnd("\\") -ieq $bin.TrimEnd("\\") })) {
-    [Environment]::SetEnvironmentVariable("Path", (($parts + $bin) -join ";"), "User")
-  }
-  Write-Output "Installed rg $ver to $bin\\rg.exe"
-} finally {
-  Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
-}
-`;
-  const res = spawnSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", psScript], {
-    encoding: "utf8",
-    timeout: 60000,
-    windowsHide: true
-  });
-  if (res.error || res.status !== 0) {
-    console.log(`  - Warning: automatic ripgrep install failed (${res.stderr?.trim() || res.error?.message || "unknown"}). Node.js fallback remains active.`);
+  console.log(`  - Installing official ripgrep ${RG_PINNED_VERSION} (rg.exe) to ~/.local/bin ...`);
+  const tmpDir = fsSync.mkdtempSync(path.join(os.tmpdir(), "agy-dart-rg-"));
+  const zipPath = path.join(tmpDir, "rg.zip");
+  const localBin = path.join(getHomeDir(), ".local", "bin");
+  try {
+    assertSafeLocalBinDir(localBin);
+    const curlBin = resolveWindowsSystemBin(path.join("System32", "curl.exe"), "curl.exe");
+    const dlRes = spawnSync(curlBin, ["-fsSL", "--proto", "=https", "--tlsv1.2", "-o", zipPath, RG_WINDOWS_X64_URL], {
+      encoding: "utf8",
+      timeout: 60000,
+      windowsHide: true,
+      cwd: tmpDir
+    });
+    if (dlRes.error || dlRes.status !== 0) {
+      throw new Error(dlRes.stderr?.trim() || dlRes.error?.message || "curl.exe download failed");
+    }
+    const installed = installRipgrepFromZip({
+      zipPath,
+      destBinDir: localBin,
+      expectedSha256: RG_WINDOWS_X64_SHA256
+    });
+    const psBin = resolveWindowsSystemBin(
+      path.join("System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      "powershell.exe"
+    );
+    const pathRes = spawnSync(
+      psBin,
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        '$ErrorActionPreference = "Stop"; $bin = $env:__AGY_RG_BIN; $up = [Environment]::GetEnvironmentVariable("Path", "User"); $parts = @($up -split ";" | Where-Object { $_ -and $_.Trim() -ne "" }); if (-not ($parts | Where-Object { $_.TrimEnd("\\") -ieq $bin.TrimEnd("\\") })) { [Environment]::SetEnvironmentVariable("Path", (($parts + $bin) -join ";"), "User") }'
+      ],
+      {
+        encoding: "utf8",
+        timeout: 15000,
+        windowsHide: true,
+        cwd: tmpDir,
+        env: { ...process.env, __AGY_RG_BIN: localBin }
+      }
+    );
+    if (pathRes.error || pathRes.status !== 0) {
+      console.log(`  - Warning: rg.exe installed, but updating User PATH failed (${pathRes.stderr?.trim() || pathRes.error?.message || "unknown"}).`);
+    }
+    console.log(`  - Installed rg ${installed.version} (SHA-256 verified) to ${installed.installedPath}`);
+    const curPath = process.env.PATH || process.env.Path || "";
+    const hasBin = curPath
+      .split(";")
+      .some((p) => p.trim().replace(/[\\/]+$/, "").toLowerCase() === localBin.replace(/[\\/]+$/, "").toLowerCase());
+    if (!hasBin) {
+      process.env.PATH = curPath ? `${curPath};${localBin}` : localBin;
+    }
+    return true;
+  } catch (err) {
+    console.log(
+      `  - Warning: automatic ripgrep install failed (${err instanceof Error ? err.message : String(err)}). Node.js fallback remains active.`
+    );
     return false;
+  } finally {
+    try {
+      fsSync.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {}
   }
-  console.log(`  - ${res.stdout.trim()}`);
-  const localBin = path.join(os.homedir(), ".local", "bin");
-  const curPath = process.env.PATH || process.env.Path || "";
-  const hasBin = curPath
-    .split(";")
-    .some((p) => p.trim().replace(/[\\/]+$/, "").toLowerCase() === localBin.replace(/[\\/]+$/, "").toLowerCase());
-  if (!hasBin) {
-    process.env.PATH = curPath ? `${curPath};${localBin}` : localBin;
-  }
-  return true;
 }
 
 export async function verifyMcpServer(scriptPath, extraEnv = {}) {
@@ -680,7 +980,7 @@ async function runDoctor(targetDir, { json = false, showStarHint = true } = {}) 
   const tmpDb = path.join(tmpDir, "doctor.db");
 
   try {
-    const fastCheck = await verifyMcpServer(path.join(targetDir, "fast", "mcp-server.mjs"));
+    const fastCheck = await verifyMcpServer(path.join(targetDir, "fast", "mcp-server.mjs"), { AGY_DART_DB_PATH: tmpDb });
     const ctxCheck = await verifyMcpServer(path.join(targetDir, "context", "server.js"), { AGY_DART_DB_PATH: tmpDb });
     const hookCheck = await verifySessionStart(path.join(targetDir, "hooks", "session-start.mjs"), targetDir, tmpDb, {
       hooksJsonPath: path.join(targetDir, "hooks.json"),
@@ -712,19 +1012,23 @@ async function runDoctor(targetDir, { json = false, showStarHint = true } = {}) 
       const cfgModPath = path.join(targetDir, "context", "lib", "config.js");
       const cfgMod = await import(pathToFileURL((await pathExists(cfgModPath)) ? cfgModPath : path.join(REPO_ROOT, "context", "lib", "config.js")).href);
       let extraReadGuard = {};
-      try {
-        const storeModPath = path.join(targetDir, "context", "lib", "store.js");
-        const storeMod = await import(pathToFileURL((await pathExists(storeModPath)) ? storeModPath : path.join(REPO_ROOT, "context", "lib", "store.js")).href);
-        const liveStore = new storeMod.ContextModeStore({ hookMode: true });
+      const explicitDbPath = typeof process.env.AGY_DART_DB_PATH === "string" ? process.env.AGY_DART_DB_PATH.trim() : "";
+      const skipHostLiveDb = Boolean(process.env.NODE_TEST_CONTEXT) && !explicitDbPath;
+      if (!skipHostLiveDb) {
         try {
-          const info = typeof liveStore.getCutoffInfo === "function" ? liveStore.getCutoffInfo(null) : null;
-          if (info) {
-            extraReadGuard = { sourceCutoffBytes: info.cutoffBytes, sourceCutoffSource: info.source };
+          const storeModPath = path.join(targetDir, "context", "lib", "store.js");
+          const storeMod = await import(pathToFileURL((await pathExists(storeModPath)) ? storeModPath : path.join(REPO_ROOT, "context", "lib", "store.js")).href);
+          const liveStore = new storeMod.ContextModeStore({ hookMode: true });
+          try {
+            const info = typeof liveStore.getCutoffInfo === "function" ? liveStore.getCutoffInfo(null) : null;
+            if (info) {
+              extraReadGuard = { sourceCutoffBytes: info.cutoffBytes, sourceCutoffSource: info.source };
+            }
+          } finally {
+            liveStore.close();
           }
-        } finally {
-          liveStore.close();
-        }
-      } catch {}
+        } catch {}
+      }
       const snapshot = cfgMod.getConfigSnapshot();
       configLines = cfgMod.formatEffectiveConfigLines(snapshot, extraReadGuard);
       configSnapshotSummary = {
@@ -1369,6 +1673,7 @@ async function runInstall(opts) {
     throw new Error(`Refusing to install into protected directory: ${dstRoot}`);
   }
   await assertNotSymlinkTarget(dstRoot, opts.projectDir);
+  assertScopedModeSupported(opts);
 
   // Pre-validate all manifest source files BEFORE modifying destination so partial broken installs never occur
   const missingSources = [];
@@ -1381,6 +1686,10 @@ async function runInstall(opts) {
   if (missingSources.length > 0) {
     throw new Error(`Missing required source file(s): ${missingSources.join(", ")}`);
   }
+
+  // Inspect existing hooks.json BEFORE copying manifest so plain reinstall preserves `no-read-hook`.
+  const preservedNoReadHook = !opts.explicitMode && (await detectInstalledNoReadHook(dstRoot));
+  const effectiveMode = preservedNoReadHook ? "no-read-hook" : opts.mode;
 
   // Copy/overwrite all manifest files in-place FIRST, then prune stale entries (preserving rules/*.local.md).
   const locked = await copyManifestToTargetDir(srcRoot, dstRoot, manifest);
@@ -1395,8 +1704,10 @@ async function runInstall(opts) {
     persist: !skipDb
   });
   await applyToolLoading(dstRoot, effectiveToolLoading);
-  const modeCfg = await applyMode(dstRoot, opts.mode, skipDb, { explicitMode: opts.explicitMode });
-  console.log(`Configured mode: ${opts.mode} — ${modeCfg.label} (tool-loading: ${effectiveToolLoading})`);
+  const modeCfg = await applyMode(dstRoot, effectiveMode, skipDb, { explicitMode: opts.explicitMode });
+  const scopeNote = skipDb ? "; global SQLite cutoff unchanged" : "";
+  const preservedNote = preservedNoReadHook ? "; preserved existing no-read-hook setting" : "";
+  console.log(`Configured mode: ${effectiveMode} — ${modeCfg.label} (tool-loading: ${effectiveToolLoading}${scopeNote}${preservedNote})`);
 
   if (!opts.isCustomTarget && !opts.isProject && opts.syncHosts !== false) {
     const extraTargets = discoverExtraHostPluginTargets({ primaryTargetDir: dstRoot });
@@ -1409,7 +1720,7 @@ async function runInstall(opts) {
         if (!marker) continue;
         await copyManifestToTargetDir(srcRoot, extraDst, manifest, marker);
         await applyToolLoading(extraDst, effectiveToolLoading);
-        await applyMode(extraDst, opts.mode, true, { explicitMode: opts.explicitMode });
+        await applyMode(extraDst, effectiveMode, true, { explicitMode: opts.explicitMode });
         console.log(`  - Synced secondary host plugin dir: ${extraDst}`);
       } catch (syncErr) {
         failures.push(`${discovered}: ${syncErr instanceof Error ? syncErr.message : String(syncErr)}`);
@@ -1444,6 +1755,7 @@ async function main() {
       if (isProtectedTargetDir(targetResolved, REPO_ROOT, { allowInstalledSelf: true })) {
         throw new Error(`Refusing to modify protected directory: ${targetResolved}`);
       }
+      assertScopedModeSupported(opts);
       await assertNotSymlinkTarget(targetResolved, opts.projectDir);
       if (!(await pathExists(targetResolved))) {
         throw new Error(`agy-dart is not installed at ${targetResolved}. Run 'install' first.`);
@@ -1463,7 +1775,8 @@ async function main() {
           } catch {}
         }
       }
-      console.log(`Switched agy-dart mode at ${targetResolved} -> ${opts.mode} (${cfg.label})`);
+      const scopeNote = skipDb ? " (hooks.json only; global SQLite cutoff unchanged)" : "";
+      console.log(`Switched agy-dart mode at ${targetResolved} -> ${opts.mode} (${cfg.label})${scopeNote}`);
       break;
     }
     case "tool-loading": {

@@ -8,6 +8,7 @@
  * Strictly zero-prefix-pollution (emits `{"decision":"allow"}\n`, 0 bytes stderr)
  * and never creates a brand-new SQLite DB when none exists.
  */
+import { hasLegacyBattleRoot } from "../context/lib/conversation-identity.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -81,7 +82,7 @@ export async function handleStopPayload(payload = {}, options = {}) {
         : "";
     let detectedSubagent = Boolean(
       safeOptions.isSubagent ||
-        existing?.isSubagent ||
+        (existing?.isSubagent && !hasLegacyBattleRoot(existing, safePayload, directConvId)) ||
         (sessionId && sessionId !== "default" && sessionId !== directConvId) ||
         isSubagentLeasePayload(safePayload) ||
         isHeadlessWorkerPrompt(rawLastInput)

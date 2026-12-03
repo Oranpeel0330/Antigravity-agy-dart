@@ -9,7 +9,13 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { resetConfigCache } from "../context/lib/config.js";
-import { ContextModeStore } from "../context/lib/store.js";
+import {
+  ContextModeStore,
+  HANDOFF_GREETING_CUSTOM_MAX_CHARS,
+  HANDOFF_GREETING_MODES,
+  normalizeHandoffGreetingPref,
+  sanitizeHandoffGreetingCustom
+} from "../context/lib/store.js";
 import { createTools } from "../context/lib/tools.js";
 import {
   extractFailureExcerpt,
@@ -3113,7 +3119,7 @@ test("v1.7.3-8: P2-04/P2-05/P2-06/P2-07/P2-08/P3-01 persistence evidence, strict
             `const chunk = "normal output line 0123456789abcdefghijklmnopqrstuvwxyz\\n".repeat(1000);`,
             `for (let i = 0; i < 45; i++) process.${streamName}.write(chunk);`,
             `process.${streamName}.write("AssertionError: ${marker} token=${secret}\\n");`,
-            `process.exit(1);`
+            `process.exitCode = 1;`
           ].join("\n"),
           "utf8"
         );
@@ -3163,7 +3169,7 @@ test("v1.7.3-8: P2-04/P2-05/P2-06/P2-07/P2-08/P3-01 persistence evidence, strict
           `process.stdout.write("Err");`,
           `setTimeout(() => {`,
           `  process.stdout.write("or: BOUNDARY_2MIB_SPLIT_99\\n");`,
-          `  process.exit(1);`,
+          `  process.exitCode = 1;`,
           `}, 15);`
         ].join("\n"),
         "utf8"
@@ -3198,7 +3204,7 @@ test("v1.7.3-8: P2-04/P2-05/P2-06/P2-07/P2-08/P3-01 persistence evidence, strict
           `const uChunk = ("中🚀" + "normal_utf8_pad_").repeat(500) + "\\n";`,
           `for (let i = 0; i < 260; i++) process.stdout.write(uChunk);`,
           `process.stdout.write("AssertionError: UTF8_TAIL_OK_中文🎯\\n");`,
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n"),
         "utf8"
       );
@@ -3638,6 +3644,9 @@ test("v1.7.3-9: Round-2 P1-02 (4 attribution states across HTTP & SDK + full com
       });
       assert.equal(httpWdOnly.status, 200);
       assert.equal(httpWdOnly.json.current, null);
+      assert.deepEqual(httpWdOnly.json.sessions, []);
+      assert.deepEqual(httpWdOnly.json.alertingSessions, []);
+      assert.ok(httpWdOnly.json.stats.totalTracked >= 2, "Global counts remain available without a bound window");
       assertNone(httpWdOnly.raw, betaSecrets, "HTTP sessionId-only /api/watchdog");
 
       const httpActOnly = await httpJsonRequest(port, "/api/watchdog/action", {
@@ -3662,7 +3671,11 @@ test("v1.7.3-9: Round-2 P1-02 (4 attribution states across HTTP & SDK + full com
 
       const sdkBoundWd = getSdk(boundRoutes, "/api/watchdog")({ sessionId: convB });
       assert.equal(sdkBoundWd.current?.conversationId, convA, "Native-bound SDK /api/watchdog must stay on convA");
+      assert.deepEqual(sdkBoundWd.sessions.map((entry) => entry.conversationId), [convA]);
+      assert.ok(sdkBoundWd.alertingSessions.every((entry) => entry.conversationId === convA));
       assertNone(JSON.stringify(sdkBoundWd), betaSecrets, "Native-bound SDK /api/watchdog");
+      const sdkAppOverview = getSdk(boundRoutes, "/api/watchdog")({ scope: "app", sessionId: convB });
+      assert.ok(sdkAppOverview.sessions.some((entry) => entry.conversationId === convB));
 
       // === State 3: Explicitly unbound host tab (even when SDK has defaultConvId = convA AND sessionId = convB) ===
       const sdkUnboundTab = getSdk(boundRoutes, "/api/handoff")({
@@ -4557,7 +4570,7 @@ test("v1.7.3-11: Round-2 P2-07 (real CLI >2 MiB stdout/stderr Err / Error: / mid
             `process.${streamName}.write(${JSON.stringify(part1)});`,
             `setTimeout(() => {`,
             `  process.${streamName}.write(${JSON.stringify(part2)});`,
-            `  process.exit(1);`,
+            `  process.exitCode = 1;`,
             `}, 10);`
           ].join("\n"),
           "utf8"
@@ -4608,7 +4621,7 @@ test("v1.7.3-11: Round-2 P2-07 (real CLI >2 MiB stdout/stderr Err / Error: / mid
           `if (rem > 0) process.stdout.write("a".repeat(rem - 1) + "\\n");`,
           `process.stdout.write(${JSON.stringify(anchorLine)});`,
           `process.stdout.write("  ---\\n  error: |-\\n    BOUNDARY_CONTINUATION_DIAG_42\\n  ...\\n");`,
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n"),
         "utf8"
       );
@@ -4652,7 +4665,7 @@ test("v1.7.3-11: Round-2 P2-07 (real CLI >2 MiB stdout/stderr Err / Error: / mid
           `if (rem > 0) process.stdout.write("a".repeat(rem - 1) + "\\n");`,
           `process.stdout.write(${JSON.stringify(ansiHeader)});`,
           `process.stdout.write("\\x1b[31mAssertionError: ANSI_BOUNDARY_DETAIL_99\\x1b[0m\\n");`,
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n"),
         "utf8"
       );
@@ -6865,7 +6878,7 @@ test("v1.7.3-15: Review fixes Item 5 (CLI >2 MiB half-line eviction on stdout/st
           `for (let i = 0; i < count; i++) process.${streamName}.write(okLine);`,
           `if (rem > 0) process.${streamName}.write("p".repeat(rem - 1) + "\\n");`,
           `process.${streamName}.write(${JSON.stringify(fullErrLine)});`,
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n"),
         "utf8"
       );
@@ -6917,7 +6930,7 @@ test("v1.7.3-15: Review fixes Item 5 (CLI >2 MiB half-line eviction on stdout/st
           `if (rem > 0) process.${streamName}.write("p".repeat(rem - 1) + "\\n");`,
           `process.${streamName}.write(${JSON.stringify(fullErrLine)});`,
           `for (let j = 0; j < 1300; j++) process.${streamName}.write("normal_post_log_0123456789abcdef0123456789abcdef0123456789abc\\n");`,
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n"),
         "utf8"
       );
@@ -6991,7 +7004,7 @@ test("v1.7.3-15: Review fixes Item 5 (CLI >2 MiB half-line eviction on stdout/st
           `if (rem > 0) process.stdout.write("p".repeat(rem - 1) + "\\n");`,
           `process.stdout.write(${JSON.stringify(fullErrLine)});`,
           `for (let j = 0; j < 1300; j++) process.stdout.write("\\x1b[90mnormal_post_log_0123456789abcdef0123456789abcdef0123456789\\x1b[0m\\n");`,
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n"),
         "utf8"
       );
@@ -7024,7 +7037,7 @@ test("v1.7.3-15: Review fixes Item 5 (CLI >2 MiB half-line eviction on stdout/st
           `process.stdout.write(${JSON.stringify(fullErrLine)});`,
           `for (let j = 0; j < 1300; j++) process.stdout.write("normal_post_0123456789abcdef0123456789abcdef0123456789abcdef\\n");`,
           `process.stderr.write("TypeError: untruncated_stderr_no_newline");`,
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n"),
         "utf8"
       );
@@ -10426,7 +10439,7 @@ test("v1.7.3-17: Wrap-up Items 2, 3, 4 & 5 — CLI 64 KiB exact newline boundary
           makePadChunkCode(streamExpr, 2 * 1024 * 1024 + 128, true),
           `${streamExpr}.write(${JSON.stringify(exactFffdLine)});`,
           makePadChunkCode(streamExpr, exactFffdPostBytes, true),
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n")
       );
       assert.ok(
@@ -10450,7 +10463,7 @@ test("v1.7.3-17: Wrap-up Items 2, 3, 4 & 5 — CLI 64 KiB exact newline boundary
           `${streamExpr}.write(${JSON.stringify(midLinePrefix)});`,
           `${streamExpr}.write(${JSON.stringify(midLineTail)});`,
           makePadChunkCode(streamExpr, postMidTailBytes, true),
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n")
       );
       assert.equal(
@@ -10469,7 +10482,7 @@ test("v1.7.3-17: Wrap-up Items 2, 3, 4 & 5 — CLI 64 KiB exact newline boundary
           makePadChunkCode(streamExpr, 2 * 1024 * 1024 + 128, true),
           `${streamExpr}.write("Error: evicted_past_64kib_cap\\n");`,
           makePadChunkCode(streamExpr, 65536 + 64, true),
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n")
       );
       assert.equal(
@@ -10495,7 +10508,7 @@ test("v1.7.3-17: Wrap-up Items 2, 3, 4 & 5 — CLI 64 KiB exact newline boundary
           `process.stdout.write("\\n");`,
           `process.stdout.write(${JSON.stringify(crlfErr)});`,
           `process.stdout.write(Buffer.alloc(${crlfPost}, 0x70));`,
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n")
       );
       assert.ok(
@@ -10514,7 +10527,7 @@ test("v1.7.3-17: Wrap-up Items 2, 3, 4 & 5 — CLI 64 KiB exact newline boundary
           `process.stdout.write("\\n");`,
           `process.stdout.write(${JSON.stringify(armErr)});`,
           `process.stdout.write(Buffer.alloc(${armPost}, 0x70));`,
-          `process.exit(1);`
+          `process.exitCode = 1;`
         ].join("\n")
       );
       assert.ok(
@@ -10705,7 +10718,7 @@ test("v1.7.3-17: Wrap-up Items 2, 3, 4 & 5 — CLI 64 KiB exact newline boundary
           'console.log("  error: \'TRAILING_TODO_NOFOOTER_MUST_NOT_POLLUTE\'");',
           'console.log("  ...");',
           'console.log("1..2");',
-          "process.exit(1);"
+          "process.exitCode = 1;"
         ].join("\n"),
         "utf8"
       );
@@ -11060,4 +11073,486 @@ test("v1.7.3-18: focusDesktopConversationWindow suppresses real OS spawn under n
   assert.equal(injectedRes.dispatched, true, "Explicitly injected spawnFn must still dispatch");
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].cmd, "powershell.exe");
+});
+
+test("v1.7.3-19: Handoff greeting store persistence, sanitization, and custom-value preservation", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-v173-greeting-store-"));
+  const dbPath = path.join(tmpDir, "context.db");
+  try {
+    assert.deepEqual([...HANDOFF_GREETING_MODES], ["baby", "partner", "wingman", "none", "custom"]);
+    assert.equal(HANDOFF_GREETING_CUSTOM_MAX_CHARS, 24);
+    assert.equal(sanitizeHandoffGreetingCustom('  "队长"，\n  '), "队长");
+    assert.equal(sanitizeHandoffGreetingCustom("「搭档」"), "搭档");
+    assert.equal(sanitizeHandoffGreetingCustom("Partner,,,"), "Partner");
+    assert.equal(sanitizeHandoffGreetingCustom("伙伴, ,"), "伙伴");
+    assert.equal(sanitizeHandoffGreetingCustom(", , 伙伴 , ,"), "伙伴");
+    assert.equal(sanitizeHandoffGreetingCustom("a".repeat(23) + ",extra"), "a".repeat(23));
+    assert.equal(sanitizeHandoffGreetingCustom("\x07Hi\t\nTeam!"), "Hi Team");
+    assert.equal(sanitizeHandoffGreetingCustom('"""，，!'), "");
+    const longEmoji = "🚀".repeat(30);
+    const capped = sanitizeHandoffGreetingCustom(longEmoji);
+    assert.equal(Array.from(capped).length, 24);
+    assert.equal(hasLoneSurrogate(capped), false);
+
+    assert.deepEqual(normalizeHandoffGreetingPref(null), { mode: "baby", custom: "" });
+    assert.deepEqual(normalizeHandoffGreetingPref("wingman"), { mode: "wingman", custom: "" });
+    assert.deepEqual(normalizeHandoffGreetingPref({ mode: "UNKNOWN", custom: "伙伴" }), {
+      mode: "baby",
+      custom: "伙伴"
+    });
+
+    const st1 = new ContextModeStore({ dbPath });
+    try {
+      assert.deepEqual(st1.getHandoffGreetingPref(), {
+        mode: "baby",
+        custom: "",
+        source: "default"
+      });
+
+      const savedPartner = st1.setHandoffGreetingPref({ mode: "partner" });
+      assert.deepEqual(savedPartner, { mode: "partner", custom: "", source: "sqlite" });
+
+      const savedCustom = st1.setHandoffGreetingPref({ mode: "custom", custom: '  "大牛"，\n ' });
+      assert.deepEqual(savedCustom, { mode: "custom", custom: "大牛", source: "sqlite" });
+
+      // Switching away from custom without passing `custom` must preserve the previous custom value
+      const savedWingman = st1.setHandoffGreetingPref({ mode: "wingman" });
+      assert.deepEqual(savedWingman, { mode: "wingman", custom: "大牛", source: "sqlite" });
+
+      // Switching back to default `baby` still stores source='sqlite' so other windows sync back
+      const savedBaby = st1.setHandoffGreetingPref({ mode: "baby" });
+      assert.deepEqual(savedBaby, { mode: "baby", custom: "大牛", source: "sqlite" });
+    } finally {
+      st1.close();
+    }
+
+    // Reopen SQLite DB to verify durability
+    const st2 = new ContextModeStore({ dbPath });
+    try {
+      assert.deepEqual(st2.getHandoffGreetingPref(), {
+        mode: "baby",
+        custom: "大牛",
+        source: "sqlite"
+      });
+    } finally {
+      st2.close();
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("v1.7.3-20: Dashboard HTTP and SidecarApp /api/watchdog + setHandoffGreeting validation and persistence", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-v173-greeting-api-"));
+  const tmpDb = path.join(tmpDir, "context.db");
+  const prevDbEnv = process.env.AGY_DART_DB_PATH;
+  process.env.AGY_DART_DB_PATH = tmpDb;
+  closeRuntimeStore();
+  const token = "v173-greeting-csrf-token-0123456789abcdef";
+  const srv = createStandaloneServer({
+    csrfToken: token,
+    watchdogOptions: {
+      findTranscriptFn: () => null,
+      notifyFn: () => {},
+      focusFn: () => ({ dispatched: false })
+    }
+  });
+  let port = 0;
+  try {
+    await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    port = srv.address().port;
+    const authHeaders = { "X-Agy-Dart-Token": token };
+
+    // 1. Initial /api/watchdog exposes default baby greeting
+    const initWd = await httpJsonRequest(port, "/api/watchdog", {
+      method: "POST",
+      headers: authHeaders,
+      body: { scope: "conversation" }
+    });
+    assert.equal(initWd.status, 200);
+    assert.deepEqual(initWd.json.handoffGreeting, {
+      mode: "baby",
+      custom: "",
+      source: "default"
+    });
+
+    // 2. Reject invalid mode / invalid custom values with 400
+    for (const badBody of [
+      { action: "setHandoffGreeting", mode: "invalid_mode" },
+      { action: "setHandoffGreeting" },
+      { action: "setHandoffGreeting", mode: "custom", custom: 123 },
+      { action: "setHandoffGreeting", mode: "custom", custom: null },
+      { action: "setHandoffGreeting", mode: "custom", custom: "x".repeat(121) }
+    ]) {
+      const badRes = await httpJsonRequest(port, "/api/watchdog/action", {
+        method: "POST",
+        headers: authHeaders,
+        body: badBody
+      });
+      assert.equal(badRes.status, 400, `Expected 400 for ${JSON.stringify(badBody)}, got ${badRes.status}`);
+    }
+
+    // 3. Persist partner preset and confirm /api/watchdog returns it
+    const setPartner = await httpJsonRequest(port, "/api/watchdog/action", {
+      method: "POST",
+      headers: authHeaders,
+      body: { action: "setHandoffGreeting", mode: "partner" }
+    });
+    assert.equal(setPartner.status, 200);
+    assert.deepEqual(setPartner.json.handoffGreeting, {
+      mode: "partner",
+      custom: "",
+      source: "sqlite"
+    });
+    assert.deepEqual(setPartner.json.status.handoffGreeting, {
+      mode: "partner",
+      custom: "",
+      source: "sqlite"
+    });
+
+    // 4. Persist sanitized custom greeting
+    const setCustom = await httpJsonRequest(port, "/api/watchdog/action", {
+      method: "POST",
+      headers: authHeaders,
+      body: { action: "setHandoffGreeting", mode: "custom", custom: '  "大师"， ' }
+    });
+    assert.equal(setCustom.status, 200);
+    assert.deepEqual(setCustom.json.handoffGreeting, {
+      mode: "custom",
+      custom: "大师",
+      source: "sqlite"
+    });
+
+    // 5. Switch to none without custom -> preserves custom text in SQLite & visible on /api/watchdog
+    const setNone = await httpJsonRequest(port, "/api/watchdog/action", {
+      method: "POST",
+      headers: authHeaders,
+      body: { action: "setHandoffGreeting", mode: "none" }
+    });
+    assert.equal(setNone.status, 200);
+    assert.deepEqual(setNone.json.handoffGreeting, {
+      mode: "none",
+      custom: "大师",
+      source: "sqlite"
+    });
+
+    const afterWd = await httpJsonRequest(port, "/api/watchdog", {
+      method: "POST",
+      headers: authHeaders,
+      body: { scope: "conversation" }
+    });
+    assert.equal(afterWd.status, 200);
+    assert.deepEqual(afterWd.json.handoffGreeting, {
+      mode: "none",
+      custom: "大师",
+      source: "sqlite"
+    });
+
+    // 6. SidecarApp route handler parity
+    const routes = new Map();
+    const fakeSidecarApp = {
+      config: { conversationId: "conv-sidecar-greeting" },
+      api(routePath, handler) {
+        routes.set(routePath, handler);
+      },
+      view() {},
+      register() {}
+    };
+    registerSidecarRoutes(fakeSidecarApp);
+    const sidecarAct = routes.get("/api/watchdog/action");
+    assert.equal(typeof sidecarAct, "function");
+    const scRes = sidecarAct({ action: "setHandoffGreeting", mode: "wingman" });
+    assert.equal(scRes.ok, true);
+    assert.deepEqual(scRes.handoffGreeting, {
+      mode: "wingman",
+      custom: "大师",
+      source: "sqlite"
+    });
+    const scWd = routes.get("/api/watchdog")({ scope: "conversation" });
+    assert.deepEqual(scWd.handoffGreeting, {
+      mode: "wingman",
+      custom: "大师",
+      source: "sqlite"
+    });
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+    closeRuntimeStore();
+    if (prevDbEnv === undefined) delete process.env.AGY_DART_DB_PATH;
+    else process.env.AGY_DART_DB_PATH = prevDbEnv;
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("v1.7.3-21: Dashboard UI greeting presets, custom fallback, focus guard, and Popout Companion cross-window sync", async () => {
+  const sid = "conv-greeting-ui-sync";
+  const sampleAnchors = {
+    confirmed: true,
+    conversationId: sid,
+    sessionId: sid,
+    workspace: "/tmp/ws",
+    branch: "feat/greeting-opt",
+    resumeSameWindow: "ctx_resume({})",
+    resumeCrossWindow: `ctx_resume({ sessionId: "${sid}" })`
+  };
+  const sampleSnap = {
+    ok: true,
+    scope: "conversation",
+    mode: "agent",
+    confirmedConversation: true,
+    conversationId: sid,
+    markdown: "# Fact Brief",
+    summary: "branch=feat/greeting-opt",
+    bytes: 12,
+    truncated: false,
+    anchors: sampleAnchors
+  };
+
+  let serverPref = { mode: "baby", custom: "", source: "default" };
+  const dispatchedActions = [];
+  const copiedMain = [];
+  const mainStorage = new Map();
+
+  const { html, ctx, elements, sandbox } = createDashboardVmSandbox({
+    copiedOut: copiedMain,
+    fetchImpl: async (url, opts) => {
+      const body = opts?.body ? JSON.parse(opts.body) : {};
+      if (url === "/api/watchdog/action" && body.action === "setHandoffGreeting") {
+        dispatchedActions.push(body);
+        serverPref = {
+          mode: body.mode,
+          custom: typeof body.custom === "string" ? body.custom : serverPref.custom,
+          source: "sqlite"
+        };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            handoffGreeting: serverPref,
+            status: { enabled: true, sessions: [], alertingSessions: [], handoffGreeting: serverPref }
+          })
+        };
+      }
+      if (url === "/api/handoff") {
+        return { ok: true, status: 200, json: async () => sampleSnap };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+  });
+  sandbox.localStorage = {
+    getItem: (k) => (mainStorage.has(k) ? mainStorage.get(k) : null),
+    setItem: (k, v) => mainStorage.set(k, String(v))
+  };
+
+  // HTML + CSS presence checks
+  assert.ok(html.includes('id="kv-handoff-greeting-row"'));
+  assert.ok(html.includes('id="kv-handoff-greeting-select"'));
+  assert.ok(html.includes('id="kv-handoff-greeting-custom"'));
+  for (const mode of ["baby", "partner", "wingman", "none", "custom"]) {
+    assert.ok(html.includes(`id="kv-handoff-greeting-opt-${mode}"`), `Missing greeting option ${mode}`);
+  }
+  assert.ok(html.includes(".handoff-greeting-row"));
+
+  // Open drawer and load snapshot
+  vm.runInContext(
+    `selectedConvOverride = ${JSON.stringify(sid)}; cachedKv = { cacheTemperature: 'warm' }; setLanguage('zh'); toggleHandoffDrawer(true);`,
+    ctx
+  );
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 1. Default baby preset (ZH & EN)
+  assert.equal(elements.get("kv-handoff-greeting-select").value, "baby");
+  assert.equal(elements.get("kv-handoff-greeting-custom").classList.contains("hidden"), true);
+  await vm.runInContext("copyHandoffPrompt();", ctx);
+  assert.ok(copiedMain.at(-1).startsWith("宝宝，请为新窗口写一份可直接使用的 Markdown 交接单"));
+  assert.ok(copiedMain.at(-1).includes("但交接单正文的第一个词必须是「宝宝」（第一句直接以「宝宝，」开头）"));
+
+  vm.runInContext("setLanguage('en');", ctx);
+  await vm.runInContext("copyHandoffPrompt();", ctx);
+  assert.ok(copiedMain.at(-1).startsWith("Sweetie, please write a ready-to-use Markdown handoff brief"));
+  assert.ok(copiedMain.at(-1).includes('starting the very first sentence of the brief with "Sweetie," as its first word'));
+
+  // 2. Partner & Wingman presets (ZH & EN)
+  await vm.runInContext("changeHandoffGreetingMode('partner');", ctx);
+  assert.equal(dispatchedActions.at(-1).mode, "partner");
+  await vm.runInContext("copyHandoffPrompt();", ctx);
+  assert.ok(copiedMain.at(-1).startsWith("Partner, please write a ready-to-use Markdown handoff brief"));
+  assert.ok(copiedMain.at(-1).includes('starting the very first sentence of the brief with "Partner," as its first word'));
+
+  vm.runInContext("setLanguage('zh');", ctx);
+  await vm.runInContext("copyHandoffPrompt();", ctx);
+  assert.ok(copiedMain.at(-1).startsWith("伙伴，请为新窗口写一份可直接使用的 Markdown 交接单"));
+  assert.ok(copiedMain.at(-1).includes("但交接单正文的第一个词必须是「伙伴」（第一句直接以「伙伴，」开头）"));
+
+  await vm.runInContext("changeHandoffGreetingMode('wingman');", ctx);
+  await vm.runInContext("copyHandoffPrompt();", ctx);
+  assert.ok(copiedMain.at(-1).startsWith("战友，请为新窗口写一份可直接使用的 Markdown 交接单"));
+  assert.ok(copiedMain.at(-1).includes("但交接单正文的第一个词必须是「战友」（第一句直接以「战友，」开头）"));
+
+  vm.runInContext("setLanguage('en');", ctx);
+  await vm.runInContext("copyHandoffPrompt();", ctx);
+  assert.ok(copiedMain.at(-1).startsWith("Wingman, please write a ready-to-use Markdown handoff brief"));
+  assert.ok(copiedMain.at(-1).includes('starting the very first sentence of the brief with "Wingman," as its first word'));
+
+  // 3. None removes greeting prefix and first-word constraint in both ZH & EN
+  await vm.runInContext("changeHandoffGreetingMode('none');", ctx);
+  await vm.runInContext("copyHandoffPrompt();", ctx);
+  assert.ok(copiedMain.at(-1).startsWith("Please write a ready-to-use Markdown handoff brief"));
+  assert.ok(!copiedMain.at(-1).includes("as its first word"));
+  assert.ok(!copiedMain.at(-1).includes("Sweetie"));
+
+  vm.runInContext("setLanguage('zh');", ctx);
+  await vm.runInContext("copyHandoffPrompt();", ctx);
+  assert.ok(copiedMain.at(-1).startsWith("请为新窗口写一份可直接使用的 Markdown 交接单"));
+  assert.ok(!copiedMain.at(-1).includes("第一个词必须是"));
+  assert.ok(!copiedMain.at(-1).includes("宝宝"));
+
+  // 4. Custom greeting: immediate copy on oninput (before Enter/blur), empty fallback to none, and mode switch preservation
+  await vm.runInContext("changeHandoffGreetingMode('custom');", ctx);
+  assert.equal(elements.get("kv-handoff-greeting-custom").classList.contains("hidden"), false);
+  await vm.runInContext("copyHandoffPrompt();", ctx);
+  assert.ok(copiedMain.at(-1).startsWith("请为新窗口写一份可直接使用的 Markdown 交接单"), "Empty custom greeting must fall back to no greeting");
+
+  vm.runInContext("handleHandoffGreetingCustomInput('  搭档， ');", ctx);
+  await vm.runInContext("copyHandoffPrompt();", ctx);
+  assert.ok(copiedMain.at(-1).startsWith("搭档，请为新窗口写一份可直接使用的 Markdown 交接单"));
+  assert.ok(copiedMain.at(-1).includes("但交接单正文的第一个词必须是「搭档」（第一句直接以「搭档，」开头）"));
+  assert.equal(dispatchedActions.at(-1).mode, "custom");
+  assert.equal(dispatchedActions.at(-1).custom, "搭档");
+
+  // 4b. IME guard on custom input onkeydown, Enter+blur dedup, preset switch omits `custom`, and client edge-punct parity
+  assert.ok(
+    html.includes("!event.isComposing&&event.keyCode!==229"),
+    "Custom greeting onkeydown must guard IME composition"
+  );
+  assert.equal(vm.runInContext("sanitizeHandoffGreetingCustomClient('伙伴, ,');", ctx), "伙伴");
+  assert.equal(
+    vm.runInContext(`sanitizeHandoffGreetingCustomClient(${JSON.stringify("a".repeat(23) + ",extra")});`, ctx),
+    "a".repeat(23)
+  );
+  const beforeCommitCount = dispatchedActions.length;
+  await vm.runInContext("commitHandoffGreetingCustom('大队长');", ctx);
+  const dupRes = await vm.runInContext("commitHandoffGreetingCustom('大队长');", ctx);
+  assert.equal(dispatchedActions.length, beforeCommitCount + 1, "Enter + blur onchange must not double-POST identical custom greeting");
+  assert.equal(dupRes.skipped, true);
+
+  // Switch away to partner (clean -> must omit `custom` so SQLite keeps other windows' custom text) and back to custom
+  await vm.runInContext("changeHandoffGreetingMode('partner');", ctx);
+  assert.equal(Object.prototype.hasOwnProperty.call(dispatchedActions.at(-1), "custom"), false, "Clean preset switch must omit custom field");
+  await vm.runInContext("changeHandoffGreetingMode('custom');", ctx);
+  assert.equal(elements.get("kv-handoff-greeting-custom").value, "大队长");
+
+  // 4c. Race guard: typing while changeHandoffGreetingMode('custom') POST is still in-flight must NOT be clobbered when old POST resolves, and 450ms debounce must still persist
+  const raceActions = [];
+  const raceTimers = [];
+  let releaseFirstModePost = null;
+  const firstModePostStarted = new Promise((r) => {
+    releaseFirstModePost = r;
+  });
+  let resolveSlowModePost = null;
+  const slowModePostPromise = new Promise((r) => {
+    resolveSlowModePost = r;
+  });
+  let modePostCalls = 0;
+  const { ctx: raceCtx, elements: raceEls, sandbox: raceSandbox } = createDashboardVmSandbox({
+    fetchImpl: async (url, opts) => {
+      const body = opts?.body ? JSON.parse(opts.body) : {};
+      if (url === "/api/watchdog/action" && body.action === "setHandoffGreeting") {
+        raceActions.push(body);
+        modePostCalls += 1;
+        if (modePostCalls === 1) {
+          releaseFirstModePost();
+          await slowModePostPromise;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              handoffGreeting: { mode: "custom", custom: "", source: "sqlite" },
+              status: { enabled: true, sessions: [], alertingSessions: [], handoffGreeting: { mode: "custom", custom: "", source: "sqlite" } }
+            })
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            handoffGreeting: { mode: body.mode, custom: body.custom || "", source: "sqlite" },
+            status: { enabled: true, sessions: [], alertingSessions: [], handoffGreeting: { mode: body.mode, custom: body.custom || "", source: "sqlite" } }
+          })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+  });
+  raceSandbox.setTimeout = (fn, ms) => {
+    const id = raceTimers.length + 1;
+    raceTimers.push({ id, fn, ms, cleared: false });
+    return id;
+  };
+  raceSandbox.clearTimeout = (id) => {
+    const hit = raceTimers.find((x) => x.id === id);
+    if (hit) hit.cleared = true;
+  };
+  const inFlightSwitch = vm.runInContext("changeHandoffGreetingMode('custom');", raceCtx);
+  await firstModePostStarted;
+  raceSandbox.document.activeElement = raceEls.get("kv-handoff-greeting-custom");
+  vm.runInContext("handleHandoffGreetingCustomInput('队长');", raceCtx);
+  resolveSlowModePost();
+  await inFlightSwitch;
+  assert.deepEqual(
+    { ...vm.runInContext("({ ...cachedHandoffGreeting, dirty: handoffGreetingCustomDirty })", raceCtx) },
+    { mode: "custom", custom: "队长", dirty: true },
+    "Stale in-flight mode-switch response must not clobber user's mid-typing custom greeting or clear dirty flag"
+  );
+  const debounceTimer = raceTimers.find((x) => x.ms === 450 && !x.cleared);
+  assert.ok(debounceTimer, "450ms custom debounce timer must still be pending");
+  debounceTimer.fn();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(raceActions.length, 2, "450ms debounce must persist the custom greeting");
+  assert.equal(raceActions[1].mode, "custom");
+  assert.equal(raceActions[1].custom, "队长");
+
+  // 5. Focused-input guard: background poll must NOT overwrite while custom input has focus
+  const customInputEl = elements.get("kv-handoff-greeting-custom");
+  sandbox.document.activeElement = customInputEl;
+  vm.runInContext(
+    `renderWatchdogCard({ enabled: true, sessions: [], alertingSessions: [], handoffGreeting: { mode: 'wingman', custom: '', source: 'sqlite' } });`,
+    ctx
+  );
+  assert.equal(elements.get("kv-handoff-greeting-select").value, "custom", "Focused custom input must not be clobbered by background poll");
+  sandbox.document.activeElement = null;
+  vm.runInContext(
+    `renderWatchdogCard({ enabled: true, sessions: [], alertingSessions: [], handoffGreeting: { mode: 'wingman', custom: '', source: 'sqlite' } });`,
+    ctx
+  );
+  assert.equal(elements.get("kv-handoff-greeting-select").value, "wingman", "Unfocused state must sync from sqlite poll");
+
+  // 6. Popout Companion window (separate profile / empty localStorage) auto-syncs via /api/watchdog poll
+  const copiedPopout = [];
+  const { ctx: popCtx } = createDashboardVmSandbox({
+    initialSearch: "?popout=1",
+    copiedOut: copiedPopout,
+    fetchImpl: async (url) => {
+      if (url === "/api/handoff") {
+        return { ok: true, status: 200, json: async () => sampleSnap };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+  });
+  vm.runInContext(
+    `setLanguage('zh'); renderWatchdogCard({
+      enabled: true,
+      sessions: [{ conversationId: ${JSON.stringify(sid)}, phase: 'IDLE', lastUserTurnTs: 1000 }],
+      alertingSessions: [],
+      handoffGreeting: { mode: 'wingman', custom: '搭档', source: 'sqlite' }
+    });`,
+    popCtx
+  );
+  const popRes = await vm.runInContext("quickCopyPopoutHandoff('prompt');", popCtx);
+  assert.equal(popRes.ok, true);
+  assert.equal(copiedPopout.length, 1);
+  assert.ok(copiedPopout[0].startsWith("战友，请为新窗口写一份可直接使用的 Markdown 交接单"));
+  assert.ok(copiedPopout[0].includes("但交接单正文的第一个词必须是「战友」（第一句直接以「战友，」开头）"));
 });

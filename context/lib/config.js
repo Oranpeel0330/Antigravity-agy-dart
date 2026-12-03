@@ -105,6 +105,7 @@ export const CONFIG_DEFAULTS = Object.freeze({
   remoteNotifyEvents: Object.freeze(["stall", "safety_monitor", "watermark_critical", "keepalive_exhausted"]),
   remoteNotifyCooldownSec: 300,
   remoteNotifyTimeoutMs: 5000,
+  popoutBrowser: "auto",
   uiLang: "en"
 });
 
@@ -191,6 +192,20 @@ export function parseUiLang(raw) {
   if (!s) return undefined;
   if (s === "zh" || s === "cn" || s.startsWith("zh-") || s.startsWith("zh_")) return "zh";
   if (s === "en" || s.startsWith("en-") || s.startsWith("en_")) return "en";
+  return undefined;
+}
+
+export function parsePopoutBrowser(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return undefined;
+  if (s === "auto") return "auto";
+  if (s === "firefox" || s === "ff" || s === "mozilla" || s === "firefox-esr") return "firefox";
+  if (s === "edge" || s === "msedge") return "edge";
+  if (s === "chrome" || s === "google-chrome" || s === "googlechrome") return "chrome";
+  if (s === "brave" || s === "brave-browser") return "brave";
+  if (s === "chromium" || s === "chromium-browser") return "chromium";
+  if (s === "default" || s === "system") return "default";
   return undefined;
 }
 
@@ -980,6 +995,11 @@ export function getConfigSnapshot(options = {}) {
     "remoteNotifyTimeoutMs",
     clampInt(parsePositiveInt(env?.AGY_DART_REMOTE_NOTIFY_TIMEOUT_MS), 1000, 15000),
     clampInt(parsePositiveInt(cfg.remoteNotifyTimeoutMs), 1000, 15000)
+  );
+  pick(
+    "popoutBrowser",
+    parsePopoutBrowser(env?.AGY_DART_POPOUT_BROWSER),
+    parsePopoutBrowser(cfg.popoutBrowser)
   );
   pick("uiLang", parseUiLang(env?.AGY_DART_LANG), parseUiLang(cfg.uiLang));
 

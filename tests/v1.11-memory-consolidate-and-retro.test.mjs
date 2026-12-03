@@ -47,7 +47,7 @@ function writeTranscript(brainRoot, convId, steps, mtimeMs = null) {
 test("v1.11-MR-1: auditMemoryBank detects quota pressure, stale paths, relative time, near-duplicates, and dated milestones without modifying disk", () => {
   const tmp = makeTmpDir("agy-mem-audit-");
   const ws = path.join(tmp, "repo");
-  const memDir = path.join(tmp, "mem");
+  const memDir = path.join(ws, "mem");
   const topicsDir = path.join(memDir, "topics");
   fs.mkdirSync(path.join(ws, "src"), { recursive: true });
   fs.mkdirSync(topicsDir, { recursive: true });

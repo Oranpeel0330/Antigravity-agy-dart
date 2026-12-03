@@ -1330,6 +1330,7 @@ export function renderRetroHtml(report) {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;">
 <title>agy-dart 跨会话复盘报告 (${escapeHtml(ov.timeRange?.from || "")} .. ${escapeHtml(ov.timeRange?.to || "")})</title>
 <style>
   :root {
@@ -1498,7 +1499,11 @@ function parseCliArgs(argv) {
       opts.format = fmt;
       opts.asJson = fmt === "json";
     } else if (flag === "--html") {
-      opts.htmlPath = path.resolve(readVal(flag, inlineVal));
+      const rawHtml = readVal(flag, inlineVal);
+      if (isUncPath(rawHtml)) {
+        throw new Error(`Refusing to write HTML report to UNC path: ${rawHtml}`);
+      }
+      opts.htmlPath = path.resolve(rawHtml);
     } else {
       throw new Error(`Unknown option '${raw}'. Run with --help for usage.`);
     }
@@ -1524,6 +1529,121 @@ function printHelp() {
   );
 }
 
+const SENSITIVE_HTML_DIR_RE = /(?:^|\/)\.(?:aws|ssh|kube|gnupg)(?:\/|$)/i;
+
+function isSensitiveHtmlTarget(p) {
+  if (!p) return false;
+  if (detectSensitiveFile(p).sensitive) return true;
+  return SENSITIVE_HTML_DIR_RE.test(String(p).replace(/\\/g, "/"));
+}
+
+function collectSystemAncestorKeys() {
+  const keys = new Set();
+  const addAncestors = (p) => {
+    if (!p) return;
+    let cur = path.resolve(p);
+    for (let i = 0; i < 32 && cur; i++) {
+      keys.add(process.platform === "win32" ? cur.toLowerCase() : cur);
+      const next = path.dirname(cur);
+      if (!next || next === cur) break;
+      cur = next;
+    }
+  };
+  addAncestors(os.tmpdir());
+  addAncestors(os.homedir());
+  return keys;
+}
+
+export function resolveSafeHtmlOutputPath(rawHtmlPath) {
+  if (typeof rawHtmlPath !== "string" || !rawHtmlPath.trim()) {
+    throw new Error("HTML output path must be a non-empty string.");
+  }
+  const trimmed = rawHtmlPath.trim();
+  if (trimmed.includes("\0")) {
+    throw new Error("Refusing HTML output path containing NUL byte.");
+  }
+  if (isUncPath(trimmed)) {
+    throw new Error(`Refusing to write HTML report to UNC path: ${trimmed}`);
+  }
+  const absTarget = path.resolve(trimmed);
+  if (isUncPath(absTarget)) {
+    throw new Error(`Refusing to write HTML report to UNC path: ${absTarget}`);
+  }
+  if (isSensitiveHtmlTarget(absTarget)) {
+    throw new Error(`Refusing to write HTML report to sensitive path: ${absTarget}`);
+  }
+  try {
+    const lst = fs.lstatSync(absTarget);
+    if (lst.isSymbolicLink() || !lst.isFile()) {
+      throw new Error(`Refusing to overwrite symlink or non-regular file: ${absTarget}`);
+    }
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+
+  // Locate nearest existing ancestor of parentDir and reject symlinks along the ancestor chain
+  const systemAncestors = collectSystemAncestorKeys();
+  const parentDir = path.dirname(absTarget);
+  const missingTail = [];
+  let cur = parentDir;
+  let existingAncestor = "";
+  for (let depth = 0; depth < 64; depth++) {
+    try {
+      const lst = fs.lstatSync(cur);
+      const curKey = process.platform === "win32" ? cur.toLowerCase() : cur;
+      if (lst.isSymbolicLink() && !systemAncestors.has(curKey)) {
+        throw new Error(`Refusing to write HTML report through symlinked parent directory: ${cur}`);
+      }
+      const st = lst.isSymbolicLink() ? fs.statSync(cur) : lst;
+      if (!st.isDirectory()) {
+        throw new Error(`Refusing to write HTML report: parent path is not a directory: ${cur}`);
+      }
+      existingAncestor = cur;
+      break;
+    } catch (err) {
+      if (err?.code !== "ENOENT") throw err;
+      const next = path.dirname(cur);
+      if (!next || next === cur) {
+        throw new Error(`Refusing to write HTML report: no existing parent directory for ${absTarget}`);
+      }
+      missingTail.unshift(path.basename(cur));
+      cur = next;
+    }
+  }
+  if (!existingAncestor) {
+    throw new Error(`Refusing to write HTML report: parent directory resolution exceeded depth limit for ${absTarget}`);
+  }
+
+  let walk = existingAncestor;
+  for (let depth = 0; depth < 64; depth++) {
+    const walkKey = process.platform === "win32" ? walk.toLowerCase() : walk;
+    if (!systemAncestors.has(walkKey)) {
+      const lst = fs.lstatSync(walk);
+      if (lst.isSymbolicLink()) {
+        throw new Error(`Refusing to write HTML report through symlinked parent directory: ${walk}`);
+      }
+    }
+    const next = path.dirname(walk);
+    if (!next || next === walk) break;
+    walk = next;
+  }
+
+  const realAncestor = resolveCanonicalLocal(existingAncestor);
+  if (isUncPath(realAncestor)) {
+    throw new Error(`Refusing to write HTML report to UNC realpath: ${realAncestor}`);
+  }
+  const canonicalParent = missingTail.length > 0 ? path.join(realAncestor, ...missingTail) : realAncestor;
+  const canonicalTarget = path.join(canonicalParent, path.basename(absTarget));
+  if (isUncPath(canonicalTarget)) {
+    throw new Error(`Refusing to write HTML report to UNC realpath: ${canonicalTarget}`);
+  }
+  if (isSensitiveHtmlTarget(canonicalTarget)) {
+    throw new Error(`Refusing to write HTML report to sensitive canonical path: ${canonicalTarget}`);
+  }
+
+  return { absTarget, canonicalTarget, parentDir: canonicalParent };
+}
+
 export function runRetroAuditCli(argv = process.argv.slice(2)) {
   const opts = parseCliArgs(argv);
   if (opts.help) {
@@ -1541,21 +1661,28 @@ export function runRetroAuditCli(argv = process.argv.slice(2)) {
   });
 
   if (opts.htmlPath) {
-    if (detectSensitiveFile(opts.htmlPath).sensitive) {
-      throw new Error(`Refusing to write HTML report to sensitive path: ${opts.htmlPath}`);
+    const safeHtml = resolveSafeHtmlOutputPath(opts.htmlPath);
+    const html = renderRetroHtml(report);
+    fs.mkdirSync(safeHtml.parentDir, { recursive: true });
+    // Re-verify canonical target & parent after mkdir to close TOCTOU window
+    const finalRealParent = resolveCanonicalLocal(safeHtml.parentDir);
+    const norm = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+    if (isUncPath(finalRealParent) || norm(finalRealParent) !== norm(safeHtml.parentDir)) {
+      throw new Error(`Refusing to write HTML report: parent directory changed to symlink/unexpected realpath: ${finalRealParent}`);
+    }
+    const finalTarget = path.join(finalRealParent, path.basename(safeHtml.canonicalTarget));
+    if (isSensitiveHtmlTarget(finalTarget)) {
+      throw new Error(`Refusing to write HTML report to sensitive path: ${finalTarget}`);
     }
     try {
-      const lst = fs.lstatSync(opts.htmlPath);
+      const lst = fs.lstatSync(finalTarget);
       if (lst.isSymbolicLink() || !lst.isFile()) {
-        throw new Error(`Refusing to overwrite symlink or non-regular file: ${opts.htmlPath}`);
+        throw new Error(`Refusing to overwrite symlink or non-regular file: ${finalTarget}`);
       }
     } catch (err) {
       if (err?.code !== "ENOENT") throw err;
     }
-    const html = renderRetroHtml(report);
-    const parentDir = path.dirname(opts.htmlPath);
-    fs.mkdirSync(parentDir, { recursive: true });
-    fs.writeFileSync(opts.htmlPath, html, "utf8");
+    fs.writeFileSync(finalTarget, html, "utf8");
   }
 
   if (opts.asJson) {

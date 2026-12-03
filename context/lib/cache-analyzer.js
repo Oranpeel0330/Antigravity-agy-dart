@@ -558,6 +558,9 @@ const READ_ONLY_INSPECT_TOOLS = new Set([
 const STEP_CANCELED_TEXT_RE =
   /(?:tool execution was cancel(?:ed|led)|user cancel(?:ed|led)|operation (?:was )?cancel(?:ed|led)|command (?:was )?cancel(?:ed|led)|request (?:was )?(?:cancel(?:ed|led)|aborted)|execution (?:was )?(?:cancel(?:ed|led)|aborted))/i;
 
+const HARNESS_CANCELED_LINE_RE =
+  /^\s*(?:(?:the\s+)?(?:tool\s+execution|operation|command|request|execution)\s+(?:was\s+)?(?:cancel(?:ed|led)|aborted)|user\s+cancel(?:ed|led))\b/i;
+
 const STEP_PURE_TIMEOUT_TEXT_RE =
   /(?:^|\n)\s*(?:(?:error:\s*)?(?:(?:command|execution|operation|process|request|task)\s+)?timed\s*out\b|(?:error:\s*)?(?:context\s+)?deadline\s+exceeded\b|TIMED\s*OUT\b|Status:\s*(?:TIMED_OUT|TIMEOUT)\b|(?:(?:命令|执行|操作|进程|任务|检查)(?:已|在\s*\d+\s*[秒sS]后)?超时|(?:\d+\s*(?:秒|s|ms)\s*)?超时(?:\s*[（(][^)\n]*[）)])?)\s*[.。!！]?\s*(?:\n|$))/i;
 
@@ -683,7 +686,7 @@ const DIAG_PROSE_PREFIX_RE =
 const DIAG_UNATTRIBUTED_TOP_ERROR_RE =
   /^(?:error\s+TS\d{4}\s*:|[^\s].*?(?:\(\d+,\d+\)|:\d+(?::\d+)?)\s*[-:]?\s*error\b)/i;
 
-function isStepCanceledResult(step) {
+export function isStepCanceledResult(step, bareTool = "") {
   if (!step || typeof step !== "object") return false;
   if (step.aborted === true || step.cancelled === true || step.canceled === true) return true;
   if (
@@ -693,8 +696,16 @@ function isStepCanceledResult(step) {
   ) {
     return true;
   }
+  if (bareTool && READ_ONLY_INSPECT_TOOLS.has(bareTool)) return false;
+  const rawCode = step.exit_code ?? step.exitCode;
+  if (typeof rawCode === "number" && Number.isFinite(rawCode) && rawCode !== 0) return false;
   const text = typeof step.content === "string" ? step.content : "";
-  return Boolean(text && STEP_CANCELED_TEXT_RE.test(text));
+  if (!text) return false;
+  const { trustedHeader, bodyText } = splitTrustedHarnessMetadataAndBody(text);
+  const headerExitCode = extractHarnessExitCode(trustedHeader);
+  if (typeof headerExitCode === "number" && headerExitCode !== 0) return false;
+  if (hasRealCodeErrorOutput(bodyText) || hasRealCodeErrorOutput(trustedHeader)) return false;
+  return Boolean(trustedHeader && STEP_CANCELED_TEXT_RE.test(trustedHeader));
 }
 
 const BG_TASK_LAUNCH_LINE_RE =
@@ -1145,7 +1156,7 @@ function isSafeDownstreamInspectionStage(stage) {
   if (!head) return false;
   if (FILTER_STAGE_CMD_RE.test(head)) return false;
   const unwrapped = stripRunnerPrefix(head.replace(XARGS_PREFIX_RE, "").trim());
-  if (REAL_VERIFY_STAGE_RE.test(unwrapped)) return false;
+  if (matchesRealVerifyStage(unwrapped)) return false;
   return SAFE_INSPECTION_PIPE_STAGE_RE.test(head);
 }
 
@@ -2418,6 +2429,12 @@ function stripHarnessMetaLinesForErrorScan(rawText) {
 }
 
 function splitTrustedHarnessMetadataAndBody(rawText, hasOutputSection, headerPart, outputPart) {
+  if (hasOutputSection === undefined) {
+    const split = splitHarnessHeaderAndOutput(rawText);
+    hasOutputSection = split.hasOutputSection;
+    headerPart = split.headerPart;
+    outputPart = split.outputPart;
+  }
   if (hasOutputSection) {
     return {
       trustedHeader: String(headerPart || ""),
@@ -2442,7 +2459,7 @@ function splitTrustedHarnessMetadataAndBody(rawText, hasOutputSection, headerPar
         /^(?:Command\s+)?exited with code\s+\d+\.?$/i.test(trimmed) ||
         /^Log:\s+(?:file:\/\/\/?\S.*|\[[^\]]+\]\(file:\/\/[^)]+\)|(?:[a-zA-Z]:[\\/]|\/)[^\n]*\.(?:log|txt))$/i.test(trimmed) ||
         HARNESS_TIMEOUT_LINE_RE.test(trimmed) ||
-        STEP_CANCELED_TEXT_RE.test(trimmed) ||
+        HARNESS_CANCELED_LINE_RE.test(trimmed) ||
         /\b(?:was killed|killed by user|terminated by user)\b/i.test(trimmed)
       ) {
         headerLines.push(trimmed);
@@ -2708,7 +2725,7 @@ function extractFailureProfile(failedResults) {
 
 function isStepFailureResult(step, bareTool = "") {
   if (!step || typeof step !== "object") return false;
-  if (isStepCanceledResult(step)) return false;
+  if (isStepCanceledResult(step, bareTool)) return false;
   if (isStepBackgroundLaunchResult(step, bareTool)) return false;
   if (isStepTimeoutOnlyResult(step, bareTool)) return false;
   if (step.status === "ERROR" || step.is_error === true || step.isError === true) return true;
@@ -2774,10 +2791,46 @@ function extractCallEditPaths(call, options = {}) {
   return paths;
 }
 
-const REAL_VERIFY_STAGE_RE =
-  /^(?:(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|ctest|tsc|vue-tsc|svelte-check|typecheck|type-check|eslint|oxlint|biome|ruff|flake8|mypy|pyright|basedpyright|pylint|stylelint|shellcheck|webpack|rollup|tsup|esbuild|swc|gradle|gradlew|mvn|mvnw|make|cmake|doc-health-check|health-check|healthcheck)(?:\.(?:exe|cmd|bat|ps1|sh))?(?:\s|$)|prettier(?:\.(?:exe|cmd))?\s+(?:.*\s)?--check(?:\s|$)|agy(?:\.(?:exe|cmd|bat))?\s+plugin\s+(?:validate|check|verify|test)(?:\s|$)|node(?:\.exe)?\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:--test|--check|-c)(?:\s|$)|deno(?:\.exe)?\s+(?:test|check|lint)(?:\s|$)|cargo(?:\.exe)?\s+(?:test|check|build|clippy)(?:\s|$)|go(?:\.exe)?\s+(?:test|build|vet)(?:\s|$)|dotnet(?:\.exe)?\s+(?:test|build)(?:\s|$)|(?:electron-)?vite(?:\.(?:exe|cmd))?\s+build(?:\s|$)|(?:next|nuxt|astro|svelte-kit|remix|rsbuild|parcel|turbo|nx)(?:\.(?:exe|cmd))?\s+(?:build|typecheck|lint|check|test)(?:\s|$)|npm(?:\.cmd)?\s+(?:(?:--(?:prefix|cwd|dir|filter|workspace)(?:=|\s+)\S+|-(?:w|C)\s+\S+)\s+)*(?:t|test|run(?:-script)?\s+[a-z0-9_.:/-]*(?:build|check|verify|lint|test|typecheck|type-check|validate|audit|smoke|e2e|health|doctor|prefix:budget)[a-z0-9_.:/-]*)(?:\s|$)|(?:pnpm|yarn|bun)(?:\.cmd)?\s+(?:(?:--(?:prefix|cwd|dir|filter|workspace)(?:=|\s+)\S+|-w|-(?:C|F)\s+\S+)\s+)*(?:t|test|(?:run\s+)?[a-z0-9_.:/-]*(?:build|check|verify|lint|test|typecheck|type-check|validate|audit|smoke|e2e|health|doctor|prefix:budget)[a-z0-9_.:/-]*)(?:\s|$)|(?:(?:node|tsx|ts-node|bun|deno|python3?|py|bash|sh|zsh|pwsh|powershell|ruby|perl)(?:\.exe)?(?:\s+(?:-ExecutionPolicy\s+\S+|-[a-zA-Z0-9-]+))*\s+)?(?:"[^"]*[\\/]scripts[\\/]|'[^']*[\\/]scripts[\\/]|["']?(?:(?:[a-z]:[\\/][^"'\s]*[\\/]|[\\/][^"'\s]*[\\/]|\.\.?[\\/])?)scripts[\\/])[a-z0-9_.-]*(?:check|verify|lint|test|validate|build|audit|doctor)[a-z0-9_.-]*)/i;
+const MAX_REAL_VERIFY_STAGE_LEN = 2048;
 
-function isRealVerifyCommand(cmdStr) {
+const REAL_VERIFY_STAGE_RE =
+  /^(?:(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|ctest|tsc|vue-tsc|svelte-check|typecheck|type-check|eslint|oxlint|biome|ruff|flake8|mypy|pyright|basedpyright|pylint|stylelint|shellcheck|webpack|rollup|tsup|esbuild|swc|gradle|gradlew|mvn|mvnw|make|cmake|doc-health-check|health-check|healthcheck)(?:\.(?:exe|cmd|bat|ps1|sh))?(?:\s|$)|prettier(?:\.(?:exe|cmd))?\s+(?:.*\s)?--check(?:\s|$)|agy(?:\.(?:exe|cmd|bat))?\s+plugin\s+(?:validate|check|verify|test)(?:\s|$)|node(?:\.exe)?\s+(?:--[a-z0-9-]+(?:=\S+)?\s+)*(?:--test|--check|-c)(?:\s|$)|deno(?:\.exe)?\s+(?:test|check|lint)(?:\s|$)|cargo(?:\.exe)?\s+(?:test|check|build|clippy)(?:\s|$)|go(?:\.exe)?\s+(?:test|build|vet)(?:\s|$)|dotnet(?:\.exe)?\s+(?:test|build)(?:\s|$)|(?:electron-)?vite(?:\.(?:exe|cmd))?\s+build(?:\s|$)|(?:next|nuxt|astro|svelte-kit|remix|rsbuild|parcel|turbo|nx)(?:\.(?:exe|cmd))?\s+(?:build|typecheck|lint|check|test)(?:\s|$)|npm(?:\.cmd)?\s+(?:(?:--(?:prefix|cwd|dir|filter|workspace)(?:=|\s+)\S+|-(?:w|C)\s+\S+)\s+)*(?:t|test|run(?:-script)?\s+[a-z0-9_.:/-]*(?:build|check|verify|lint|test|typecheck|type-check|validate|audit|smoke|e2e|health|doctor|prefix:budget)[a-z0-9_.:/-]*)(?:\s|$)|(?:pnpm|yarn|bun)(?:\.cmd)?\s+(?:(?:--(?:prefix|cwd|dir|filter|workspace)(?:=|\s+)\S+|-w|-(?:C|F)\s+\S+)\s+)*(?:t|test|(?:run\s+)?[a-z0-9_.:/-]*(?:build|check|verify|lint|test|typecheck|type-check|validate|audit|smoke|e2e|health|doctor|prefix:budget)[a-z0-9_.:/-]*)(?:\s|$))/i;
+
+const VERIFY_SCRIPT_INTERPRETER_RE =
+  /^(?:node|tsx|ts-node|bun|deno|python3?|py|bash|sh|zsh|pwsh|powershell|ruby|perl)(?:\.exe)?$/i;
+
+const VERIFY_SCRIPT_PATH_RE =
+  /(?:^|[\\/])scripts[\\/][a-z0-9_.-]*(?:check|verify|lint|test|validate|build|audit|doctor)[a-z0-9_.-]*$/i;
+
+function matchesVerifyScriptStage(boundedStage) {
+  const tokens = splitShellArgsSimple(boundedStage);
+  if (tokens.length === 0) return false;
+  let idx = 0;
+  if (VERIFY_SCRIPT_INTERPRETER_RE.test(tokens[0])) {
+    idx = 1;
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      if (/^-ExecutionPolicy$/i.test(tok)) {
+        idx += 2;
+      } else if (/^-[a-zA-Z0-9-]+$/.test(tok)) {
+        idx += 1;
+      } else {
+        break;
+      }
+    }
+  }
+  if (idx >= tokens.length) return false;
+  return VERIFY_SCRIPT_PATH_RE.test(tokens[idx]);
+}
+
+function matchesRealVerifyStage(strippedStage) {
+  if (!strippedStage) return false;
+  const bounded = String(strippedStage).slice(0, MAX_REAL_VERIFY_STAGE_LEN);
+  if (REAL_VERIFY_STAGE_RE.test(bounded)) return true;
+  return matchesVerifyScriptStage(bounded);
+}
+
+export function isRealVerifyCommand(cmdStr) {
   const { clauses } = splitShellClauses(cmdStr);
   if (clauses.length === 0) return false;
   for (const rawClause of clauses) {
@@ -2792,7 +2845,7 @@ function isRealVerifyCommand(cmdStr) {
         const head = cleanPipeStageHead(rawStage);
         if (!head) continue;
         const stripped = stripRunnerPrefix(head.replace(XARGS_PREFIX_RE, "").trim());
-        if (REAL_VERIFY_STAGE_RE.test(stripped)) return true;
+        if (matchesRealVerifyStage(stripped)) return true;
       }
     }
   }
@@ -2809,7 +2862,7 @@ function isConvergingVerifyCommand(cmdStr) {
       const head = cleanPipeStageHead(rawStage);
       if (!head) continue;
       const stripped = stripRunnerPrefix(head.replace(XARGS_PREFIX_RE, "").trim());
-      if (REAL_VERIFY_STAGE_RE.test(stripped)) return true;
+      if (matchesRealVerifyStage(stripped)) return true;
     }
   }
   return false;
@@ -3378,8 +3431,26 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let peakContextTokens = 0;
   let currentContextTokens = 0;
   let currentModel = "";
-  let transcriptMaxTokenLimit = null;
-  let transcriptMaxOutputTokens = null;
+  const normalizeModelConfigKey = (m) => (typeof m === "string" ? m.trim().toLowerCase() : "");
+  const extractStepModel = (step) => {
+    if (!step || typeof step !== "object") return "";
+    for (const cand of [
+      step.model,
+      step.model_config?.model,
+      step.modelConfig?.model,
+      step.config?.model,
+      step.metadata?.model
+    ]) {
+      if (typeof cand === "string" && cand.trim()) return cand.trim();
+    }
+    return "";
+  };
+  const transcriptMaxTokenLimitByModel = new Map();
+  const transcriptMaxOutputTokensByModel = new Map();
+  let pendingTranscriptMaxTokenLimit = null;
+  let pendingTranscriptMaxOutputTokens = null;
+  let seenAnyModelKey = false;
+  let activeConfigModel = "";
   let lastPlannerMs = null;
   let totalMediaCount = 0;
   let multimodalHighCtxTurns = 0;
@@ -3931,16 +4002,39 @@ export function analyzeTranscriptCache(steps, options = {}) {
     const step = steps[i];
     if (!step || typeof step !== "object") continue;
 
-    const stepLimit = extractStepMaxTokenLimit(step);
-    if (stepLimit !== null) {
-      transcriptMaxTokenLimit = stepLimit;
-    }
-    const stepMaxOut = extractStepMaxOutputTokens(step);
-    if (stepMaxOut !== null) {
-      transcriptMaxOutputTokens = stepMaxOut;
+    const stepIsSubagent = isSubagentStep(step);
+    const stepModel = extractStepModel(step);
+    const stepModelKey = normalizeModelConfigKey(stepModel);
+    if (stepModelKey) {
+      if (!seenAnyModelKey) {
+        seenAnyModelKey = true;
+        if (pendingTranscriptMaxTokenLimit !== null && !transcriptMaxTokenLimitByModel.has(stepModelKey)) {
+          transcriptMaxTokenLimitByModel.set(stepModelKey, pendingTranscriptMaxTokenLimit);
+        }
+        if (pendingTranscriptMaxOutputTokens !== null && !transcriptMaxOutputTokensByModel.has(stepModelKey)) {
+          transcriptMaxOutputTokensByModel.set(stepModelKey, pendingTranscriptMaxOutputTokens);
+        }
+        pendingTranscriptMaxTokenLimit = null;
+        pendingTranscriptMaxOutputTokens = null;
+      }
+      if (!stepIsSubagent) {
+        activeConfigModel = stepModel;
+      }
     }
 
-    const stepIsSubagent = isSubagentStep(step);
+    const stepLimit = extractStepMaxTokenLimit(step);
+    const stepMaxOut = extractStepMaxOutputTokens(step);
+    if (stepLimit !== null || stepMaxOut !== null) {
+      const targetModelKey = stepModelKey || (!stepIsSubagent ? normalizeModelConfigKey(activeConfigModel) : "");
+      if (targetModelKey) {
+        if (stepLimit !== null) transcriptMaxTokenLimitByModel.set(targetModelKey, stepLimit);
+        if (stepMaxOut !== null) transcriptMaxOutputTokensByModel.set(targetModelKey, stepMaxOut);
+      } else if (!seenAnyModelKey) {
+        if (stepLimit !== null) pendingTranscriptMaxTokenLimit = stepLimit;
+        if (stepMaxOut !== null) pendingTranscriptMaxOutputTokens = stepMaxOut;
+      }
+    }
+
     const stepIsSubagentType = SUBAGENT_STEP_TYPE_RE.test(String(step.type || ""));
     if ((stepIsSubagent || stepIsSubagentType) && turnMeta.length > 0 && step.type !== "PLANNER_RESPONSE") {
       subagentSincePrevUsage = true;
@@ -4192,10 +4286,22 @@ export function analyzeTranscriptCache(steps, options = {}) {
     const turnLaunchedBgChecks = [];
     const resultByCallId = new Map();
     const bareToolByCallId = new Map();
+    const precomputedBareTools = [];
     for (const r of followingResults) {
       const rid = r?.tool_call_id ?? r?.call_id ?? r?.toolCallId ?? null;
       if (rid !== null && rid !== undefined && String(rid).trim() !== "") {
         resultByCallId.set(String(rid), r);
+      }
+    }
+    if (Array.isArray(step.tool_calls)) {
+      for (let callIdx = 0; callIdx < step.tool_calls.length; callIdx++) {
+        const call = step.tool_calls[callIdx];
+        const desc = describeToolCall(call);
+        precomputedBareTools.push(desc.bareTool);
+        const callId = call?.id ?? call?.tool_call_id ?? call?.call_id ?? null;
+        if (callId !== null && callId !== undefined && String(callId).trim() !== "") {
+          bareToolByCallId.set(String(callId), desc.bareTool);
+        }
       }
     }
     const isStepLevelAborted =
@@ -4206,7 +4312,15 @@ export function analyzeTranscriptCache(steps, options = {}) {
         String(step.stop_reason ?? step.stopReason ?? step.status ?? "")
       );
     const allFollowingCanceled =
-      followingResults.length > 0 && followingResults.every((r) => isStepCanceledResult(r));
+      followingResults.length > 0 &&
+      followingResults.every((r, rIdx) => {
+        const rid = r?.tool_call_id ?? r?.call_id ?? r?.toolCallId ?? null;
+        const rBareTool =
+          (rid !== null && rid !== undefined && bareToolByCallId.get(String(rid))) ||
+          precomputedBareTools[rIdx] ||
+          "";
+        return isStepCanceledResult(r, rBareTool);
+      });
     const isTurnAborted = isStepLevelAborted || allFollowingCanceled;
 
     // Pre-collect non-canceled edited project paths & metadata for this turn so parallel tool_calls
@@ -4238,7 +4352,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
             : "";
         const isDaemon = isTruthyBooleanArg(eff.args?.IsDaemon ?? eff.args?.isDaemon);
         const matchedResult = (callIdKey && resultByCallId.get(callIdKey)) || followingResults[callIdx];
-        const callCanceled = matchedResult ? isStepCanceledResult(matchedResult) : false;
+        const callCanceled = matchedResult ? isStepCanceledResult(matchedResult, desc.bareTool) : false;
         const callIsBgLaunch = matchedResult ? isStepBackgroundLaunchResult(matchedResult, desc.bareTool) : false;
         const callIsZeroMatchFilter =
           !callIsBgLaunch &&
@@ -4534,7 +4648,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
             info?.bareTool ||
             callBareTools[rIdx] ||
             "";
-          if (isStepCanceledResult(r) || isStepBackgroundLaunchResult(r, bareTool)) {
+          if (isStepCanceledResult(r, bareTool) || isStepBackgroundLaunchResult(r, bareTool)) {
             continue;
           }
           const rText = typeof r?.content === "string" ? r.content : "";
@@ -4790,7 +4904,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     const safeThinking = turnUsage.thinkingTokens;
     const ctxTok = turnUsage.contextTokens;
     const tMs = parseTimeMs(step.created_at);
-    const model = typeof step.model === "string" ? step.model : "";
+    const model = stepModel || (!stepIsSubagent ? activeConfigModel : "");
 
     if (safeOut > 0) outputTokensTotal += safeOut;
     if (safeThinking > 0) thinkingTokensTotal += safeThinking;
@@ -5106,7 +5220,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
       turnMeta.push({
         turnIndex: allTurns.length - 1,
         stepIndex: step.step_index ?? i,
-        rawModel: model.trim(),
+        // A cross-turn cache match requires the actual model reported on every turn.
+        rawModel: typeof step.model === "string" ? step.model.trim() : "",
         ctxTokens: ctxTok,
         cacheReadTokens: safeCache,
         cacheReadReported: turnUsage.cacheReadReported,
@@ -5250,6 +5365,13 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
   // Resolve model-aware profile, per-conversation maxTokenLimit, empirical TTL, and API cost model
   const matchedProfile = resolveModelProfile(currentModel);
+  const currentModelKey = normalizeModelConfigKey(currentModel);
+  const resolvedTranscriptMaxTokenLimit = currentModelKey
+    ? (transcriptMaxTokenLimitByModel.get(currentModelKey) ?? null)
+    : pendingTranscriptMaxTokenLimit;
+  const resolvedTranscriptMaxOutputTokens = currentModelKey
+    ? (transcriptMaxOutputTokensByModel.get(currentModelKey) ?? null)
+    : pendingTranscriptMaxOutputTokens;
   let windowTokens;
   let windowSource;
   if (explicitWindowTokens !== null) {
@@ -5258,8 +5380,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
   } else if (explicitMaxTokenLimit !== null) {
     windowTokens = explicitMaxTokenLimit;
     windowSource = "explicit";
-  } else if (transcriptMaxTokenLimit !== null) {
-    windowTokens = transcriptMaxTokenLimit;
+  } else if (resolvedTranscriptMaxTokenLimit !== null) {
+    windowTokens = resolvedTranscriptMaxTokenLimit;
     windowSource = "transcript";
   } else {
     windowTokens = matchedProfile.windowTokens;
@@ -5323,7 +5445,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
   const inputPricePer1M = explicitInputPricePer1M ?? matchedProfile.inputPer1M ?? DEFAULT_INPUT_PRICE_PER_1M;
   const rawReservedOutput =
     explicitMaxOutputTokens ??
-    transcriptMaxOutputTokens ??
+    resolvedTranscriptMaxOutputTokens ??
     (Number.isFinite(matchedProfile.reservedOutputTokens) && matchedProfile.reservedOutputTokens > 0
       ? matchedProfile.reservedOutputTokens
       : 0);

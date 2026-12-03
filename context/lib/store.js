@@ -26,6 +26,9 @@ import { CheckpointMethods } from "./store/checkpoints.js";
 import { ReadMethods } from "./store/reads.js";
 import {
   CACHE_AUDIT_PASSED_META_KEY,
+  HANDOFF_GREETING_CUSTOM_MAX_CHARS,
+  HANDOFF_GREETING_META_KEY,
+  HANDOFF_GREETING_MODES,
   SESSION_WORKSPACE_PREFIX,
   STAR_PROMPT_META_KEY,
   STAR_PROMPT_MIN_SAVED_BYTES,
@@ -33,7 +36,9 @@ import {
   STAR_PROMPT_STATES,
   STAR_PROMPT_TERMINAL_STATES,
   SettingsMaintenanceMethods,
-  normalizeStarPromptState
+  normalizeHandoffGreetingPref,
+  normalizeStarPromptState,
+  sanitizeHandoffGreetingCustom
 } from "./store/settings-maintenance.js";
 
 export {
@@ -43,6 +48,9 @@ export {
   DEFAULT_EXEMPT_EXTENSIONS,
   DEFAULT_FILE_READ_MAX_AGE_MS,
   FILE_CATEGORIES,
+  HANDOFF_GREETING_CUSTOM_MAX_CHARS,
+  HANDOFF_GREETING_META_KEY,
+  HANDOFF_GREETING_MODES,
   MAX_CHUNK_BYTES,
   MAX_OUTLINE_CACHE_DB_ENTRIES,
   MAX_OUTLINE_JSON_BYTES,
@@ -58,8 +66,10 @@ export {
   STAR_PROMPT_TERMINAL_STATES,
   STATE_BUDGET,
   getDefaultDbPath,
+  normalizeHandoffGreetingPref,
   normalizeStarPromptState,
   sanitizeFtsQuery,
+  sanitizeHandoffGreetingCustom,
   sanitizeTrigramQuery,
   truncateUtf8Bytes
 };
