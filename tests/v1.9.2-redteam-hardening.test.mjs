@@ -714,7 +714,7 @@ test("v1.9.2-6 (P2): read-guard blocks 2 MiB boundary-crossing wide slices & app
     });
     assert.equal(resMid.verdict.decision, "deny", "Wide slice crossing 2 MiB streaming cap must NOT be falsely treated as an exact small slice");
 
-    // 2. apply_edits(verify) across 50 long-path files with failing verify -> 8.8 KB display truncates BEFORE Verify:, yet checkpoint MUST record failure!
+    // The bounded reply must show verification; the checkpoint must also retain evidence beyond that preview.
     const editWork = path.join(tmpDir, "many-edits");
     const edits = [];
     for (let i = 0; i < 50; i += 1) {
@@ -725,6 +725,10 @@ test("v1.9.2-6 (P2): read-guard blocks 2 MiB boundary-crossing wide slices & app
       fs.writeFileSync(abs, `line-${i}\n`, "utf8");
       edits.push({ path: rel, hunks: [{ target: `line-${i}`, replacement: `updated-${i}` }] });
     }
+    fs.writeFileSync(path.join(editWork, "verify.cjs"), [
+      'console.error("AssertionError: codec " + "x".repeat(305) + "ASSERTION_BOOM_50" + "y".repeat(800));',
+      'process.exitCode = 1;'
+    ].join("\n"));
     const rpcResps = sendMcpStdio(
       "fast/mcp-server.mjs",
       [
@@ -739,7 +743,8 @@ test("v1.9.2-6 (P2): read-guard blocks 2 MiB boundary-crossing wide slices & app
             arguments: {
               cwd: editWork,
               edits,
-              verify: "node -e \"console.error('AssertionError: ASSERTION_BOOM_50'); process.exit(1)\""
+              verify: "node verify.cjs",
+              maxVerifyChars: 300
             }
           }
         }
@@ -748,15 +753,15 @@ test("v1.9.2-6 (P2): read-guard blocks 2 MiB boundary-crossing wide slices & app
     );
     const applyResp = rpcResps.find((r) => r.id === 2)?.result;
     assert.equal(applyResp?.isError, false);
-    assert.equal(
-      applyResp?.content?.[0]?.text.includes("Verify ["),
-      false,
-      "8.8 KB display output must truncate before the Verify: banner to prove structured checkpoint persistence"
-    );
+    const preview = applyResp.content[0].text;
+    assert.match(preview, /Verify \[FAIL/);
+    assert.match(preview, /AssertionError: codec/);
+    assert.doesNotMatch(preview, /ASSERTION_BOOM_50/);
+    assert.ok(Buffer.byteLength(JSON.stringify(rpcResps.find(r => r.id === 2)) + "\n") <= 8800);
     const store = new ContextModeStore({ dbPath });
     try {
       const cp = store.getSessionCheckpoint("conv-50-fail");
-      assert.ok(cp?.lastTest, "Failing apply_edits(verify) must record checkpoint even when display text truncates before Verify:");
+      assert.ok(cp?.lastTest, "Failing apply_edits(verify) must persist the full diagnostic independently of its preview");
       assert.equal(cp.lastTest.ok, false);
       assert.equal(cp.lastTest.outcome, "fail");
       assert.ok(String(cp.lastTest.failureExcerpt || "").includes("ASSERTION_BOOM_50"));

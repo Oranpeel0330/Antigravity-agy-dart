@@ -6,6 +6,8 @@ import http from "node:http";
 import https from "node:https";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { compactFailureWithErrorAnchors, isFailureAnchorLine, truncateTailUtf8Safe } from "../../hooks/filter-rules.mjs";
+import { truncateUtf8Safe as truncateUtf8 } from "./stable-json.js";
 import { getConfigSnapshot } from "./config.js";
 import { executeCode, inferLanguageFromFile, resolveExecTimeoutMs, runProcess, OUTPUT_CAP } from "./executor.js";
 import { SNIPPET_MAX_BYTES } from "./store.js";
@@ -200,34 +202,82 @@ async function getJsonCrusher() {
   return jsonCrusherMod;
 }
 
-/** Truncate string strictly by UTF-8 byte length without breaking surrogate/multi-byte chars */
-function truncateUtf8(text, maxBytes) {
-  if (maxBytes <= 0) return "";
-  if (!text || Buffer.byteLength(text, "utf8") <= maxBytes) return text;
-  const sliced = Buffer.from(text, "utf8").subarray(0, maxBytes).toString("utf8");
-  return sliced.replace(/\uFFFD+$/, "");
+const OUTPUT_GAP = "\n... [middle output omitted] ...\n";
+const CAPTURE_GAP = "\n... [capture limit: middle bytes not retained] ...\n";
+
+function executionPreview(text, budget) {
+  if (budget <= 0) return "";
+  if (Buffer.byteLength(text) <= budget) return text;
+  const gap = budget >= 240 ? OUTPUT_GAP : "...";
+  if (budget < gap.length + 2) return truncateUtf8(text, budget);
+  const frame = (middle) => {
+    const available = budget - Buffer.byteLength(middle);
+    const headBytes = Math.ceil(available / 2);
+    return truncateUtf8(text, headBytes) + middle + truncateTailUtf8Safe(text, available - headBytes);
+  };
+  // A tight per-command share still needs its opening and exit status.
+  if (budget < 240) return frame(gap);
+  const anchored = text.length <= 1024 * 1024 ? compactFailureWithErrorAnchors(text, budget) : null;
+  const preview = anchored ?? frame(gap);
+  // Scan without splitting the complete capture into potentially millions of
+  // lines. Keep the earliest and latest warnings and failures in source order.
+  const signal = /\b(?:warn(?:ings?)?|error|err|failed|failure|fatal|panic|traceback|exception|not ok|timed out|[A-Z]\w*(?:Error|Exception))\b/gi;
+  const first = new Map();
+  const last = new Map();
+  for (let match; (match = signal.exec(text));) {
+    const newline = text.indexOf("\n", signal.lastIndex);
+    const end = newline < 0 ? text.length : newline;
+    const start = Math.max(text.lastIndexOf("\n", match.index) + 1, match.index - 80);
+    const line = text.slice(start, Math.min(end, match.index + 240)).trim();
+    signal.lastIndex = end + 1;
+    const kind = isFailureAnchorLine(line, { includeTimeout: true }) ? "error" : /^warn/i.test(match[0]) ? "warn" : "";
+    if (!kind) continue;
+    const evidence = { start, line };
+    if (!first.has(kind)) first.set(kind, evidence);
+    last.set(kind, evidence);
+  }
+  const selected = [...new Set([...first.values(), ...last.values()])].sort((a, b) => a.start - b.start);
+  if (selected.every(({ line }) => preview.includes(line))) return preview;
+  const lineBudget = Math.floor((budget / 2 - selected.length) / selected.length);
+  const details = selected.map(({ line }) => truncateUtf8(line, lineBudget)).join("\n");
+  return frame(gap + details + gap);
 }
 
-/**
- * Guarantee that BOTH `JSON.stringify(obj, null, 2)` AND its double-encoded MCP JSON-RPC
- * wire envelope (`{ jsonrpc:"2.0", id, result:{ content:[{ type:"text", text: JSON.stringify(obj) }], isError:false } }\n`)
- * stay strictly <= maxJsonBytes UTF-8 bytes even after JSON-in-JSON escaping (quotes/newlines) expands string fields.
- */
-export function capSerializedJsonField(obj, fieldName, rawBody, suffix = "", maxJsonBytes = MAX_MCP_JSON_BYTES) {
+function capturedStream(prefix, tail, budget) {
+  if (!tail) return prefix || "";
+  return truncateUtf8(prefix, budget - Buffer.byteLength(tail)) + CAPTURE_GAP + tail;
+}
+
+function batchPreview(sections, budget, separator) {
+  const joinedBytes = sections.reduce((sum, part) => sum + Buffer.byteLength(part), 0)
+    + Math.max(0, sections.length - 1) * separator.length;
+  if (joinedBytes <= budget) return sections.join(separator);
+  let available = budget - Math.max(0, sections.length - 1) * separator.length;
+  if (available < sections.length) return executionPreview(sections.join(separator), budget);
+  const ordered = sections.map((text, i) => ({ i, bytes: Buffer.byteLength(text) })).sort((a, b) => a.bytes - b.bytes);
+  const rendered = new Array(sections.length);
+  for (const [rank, { i, bytes }] of ordered.entries()) {
+    const share = Math.min(bytes, Math.floor(available / (ordered.length - rank)));
+    rendered[i] = executionPreview(sections[i], share);
+    available -= Buffer.byteLength(rendered[i]);
+  }
+  return rendered.join(separator);
+}
+
+function measureToolResult(obj) {
+  const prettyBytes = Buffer.byteLength(JSON.stringify(obj, null, 2));
+  const wireEnvelope = JSON.stringify({
+    jsonrpc: "2.0",
+    id: "00000000-0000-0000-0000-000000000000",
+    result: { content: [{ type: "text", text: JSON.stringify(obj) }], isError: false }
+  });
+  return Math.max(prettyBytes, Buffer.byteLength(wireEnvelope) + 1);
+}
+
+/** Bound both pretty-printed JSON and its double-encoded wire envelope. */
+export function capSerializedJsonField(obj, fieldName, rawBody, suffix = "", maxJsonBytes = MAX_MCP_JSON_BYTES, preview = truncateUtf8) {
   obj[fieldName] = `${rawBody}${suffix}`;
-  const measure = () => {
-    const prettyBytes = Buffer.byteLength(JSON.stringify(obj, null, 2), "utf8");
-    const wireEnvelope = JSON.stringify({
-      jsonrpc: "2.0",
-      id: "00000000-0000-0000-0000-000000000000",
-      result: {
-        content: [{ type: "text", text: JSON.stringify(obj) }],
-        isError: false
-      }
-    });
-    const wireBytes = Buffer.byteLength(wireEnvelope, "utf8") + 1; // +1 for trailing \n
-    return Math.max(prettyBytes, wireBytes);
-  };
+  const measure = () => measureToolResult(obj);
   if (measure() <= maxJsonBytes) {
     return { truncatedForJson: false, keptBody: rawBody };
   }
@@ -237,7 +287,7 @@ export function capSerializedJsonField(obj, fieldName, rawBody, suffix = "", max
   let best = "";
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    const candidate = truncateUtf8(rawBody, mid);
+    const candidate = preview(rawBody, mid);
     obj[fieldName] = `${candidate}${suffix}`;
     if (measure() <= maxJsonBytes) {
       best = candidate;
@@ -271,14 +321,14 @@ function truncateUtf8ForWire(text, maxBytes) {
   return buf.subarray(0, end).toString("utf8");
 }
 
-function binarySearchWireUtf8(rawText, suffix, fitsFn) {
+function binarySearchWireUtf8(rawText, suffix, fitsFn, preview = truncateUtf8ForWire) {
   const totalBytes = Buffer.byteLength(rawText, "utf8");
   let lo = 0;
   let hi = totalBytes;
   let best = "";
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    const candidate = truncateUtf8ForWire(rawText, mid);
+    const candidate = preview(rawText, mid);
     if (fitsFn(`${candidate}${suffix}`)) {
       best = candidate;
       lo = mid + 1;
@@ -627,6 +677,22 @@ export function enforceToolCallWireBudget(id, response, maxWireBytes = MAX_TOOL_
       for (const key of stringKeys) {
         if (measureLine(next) <= maxWireBytes) break;
         const origVal = parsed[key];
+        if (key === "output" && parsed.crushedJson) {
+          // A large JSON-RPC id can consume more space than the tool's probe
+          // reserved. Keep the output parseable for its advertised format.
+          try {
+            const obj = JSON.parse(origVal);
+            parsed.output = JSON.stringify(obj);
+            parsed.returnedBytes = Buffer.byteLength(parsed.output);
+            parsed.wireTruncated = true;
+            if (!setJsonText(parsed)) {
+              parsed.output = JSON.stringify({ _crushed: true, rawBytes: parsed.rawBytes, sourceId: parsed.sourceId });
+              parsed.returnedBytes = Buffer.byteLength(parsed.output);
+              setJsonText(parsed);
+            }
+            continue;
+          } catch {}
+        }
         parsed[key] = binarySearchWireUtf8(origVal, truncSuffix, (cand) => {
           parsed[key] = cand;
           if (Object.prototype.hasOwnProperty.call(parsed, "returnedBytes")) {
@@ -634,7 +700,7 @@ export function enforceToolCallWireBudget(id, response, maxWireBytes = MAX_TOOL_
           }
           parsed.wireTruncated = true;
           return setJsonText(parsed);
-        });
+        }, key === "output" || key === "content" ? executionPreview : truncateUtf8ForWire);
         if (Object.prototype.hasOwnProperty.call(parsed, "returnedBytes")) {
           parsed.returnedBytes = Buffer.byteLength(parsed[key], "utf8");
         }
@@ -651,6 +717,9 @@ export function enforceToolCallWireBudget(id, response, maxWireBytes = MAX_TOOL_
         parsed.wireTruncated = true;
         while (origArr.length > 0 && !setJsonText(parsed)) {
           origArr.pop();
+          if ((arrKey === "hits" || arrKey === "chunks") && typeof parsed.returned === "number") {
+            parsed.returned = origArr.length;
+          }
         }
       }
 
@@ -990,10 +1059,9 @@ export function createTools({
       const timeoutHint = result.timedOut
         ? `\n[ctx_execute timed out after ${Math.round(effTimeoutMs / 1000)}s. For >60s builds/tests or background servers/watchers, use native run_command (WaitMsBeforeAsync <= 2000) instead of synchronous MCP.]`
         : "";
-      const rawCombined =
-        (result.stdout ? result.stdout : "") +
-        (result.stderr ? "\n" + result.stderr : "") +
-        timeoutHint;
+      const stdout = capturedStream(result.stdout, result.stdoutTail, result.maxBytes);
+      const stderr = capturedStream(result.stderr, result.stderrTail, result.maxBytes);
+      const rawCombined = stdout + (stderr ? "\n" + stderr : "") + timeoutHint;
       const rawCombinedBytes = Buffer.byteLength(rawCombined, "utf8");
       const redacted = redactSecrets(rawCombined);
       const fullOutput = redacted.text;
@@ -1005,8 +1073,11 @@ export function createTools({
       const captureTruncated = Boolean(
         result.truncated || resultRawBytes > Math.max(rawCombinedBytes, resultCapturedBytes)
       );
-      const emittedRawBytes = captureTruncated ? Math.max(fullBytes, resultRawBytes) : fullBytes;
-      const retainedBytes = fullBytes;
+      const emittedRawBytes = captureTruncated ? resultRawBytes : fullBytes;
+      const markerCount = Number(Boolean(result.stdoutTail)) + Number(Boolean(result.stderrTail));
+      const retainedBytes = captureTruncated
+        ? Math.min(resultCapturedBytes, Buffer.byteLength(stdout) + Buffer.byteLength(stderr) - markerCount * CAPTURE_GAP.length)
+        : fullBytes;
       const executionReceipt = isAnonymousSession(sessionId) ? randomBytes(16).toString("hex") : null;
 
       let sourceId = null;
@@ -1037,7 +1108,7 @@ export function createTools({
       let crushedJson = false;
       if (fullBytes > previewCapBytes) {
         const crusher = await getJsonCrusher();
-        if (crusher && crusher.isJsonLike(fullOutput)) {
+        if (!captureTruncated && crusher && crusher.isJsonLike(fullOutput)) {
           const initialBudget = Math.min(previewCapBytes, 6800);
           let crushed = crusher.smartCrushJson(fullOutput, {
             maxBytes: initialBudget,
@@ -1065,34 +1136,29 @@ export function createTools({
               ...(redacted.redactedCount > 0 ? { redactedSecrets: redacted.redactedCount } : {}),
               output: crushed.text
             };
-            const probeBytes = Buffer.byteLength(JSON.stringify(probeObj, null, 2), "utf8");
-            if (probeBytes > MAX_MCP_JSON_BYTES) {
-              const targetBudget = Math.max(
-                512,
-                Math.floor((initialBudget * (MAX_MCP_JSON_BYTES - 450)) / probeBytes)
-              );
-              const reCrushed = crusher.smartCrushJson(fullOutput, {
-                maxBytes: targetBudget,
-                sourceId,
-                captureTruncated,
-                emittedRawBytes
-              });
-              if (reCrushed.crushed) crushed = reCrushed;
+            let budget = initialBudget;
+            let probeBytes = measureToolResult(probeObj);
+            while (probeBytes > MAX_MCP_JSON_BYTES && budget > 512) {
+              budget = Math.max(512, Math.floor(budget * (MAX_MCP_JSON_BYTES - 450) / probeBytes));
+              crushed = crusher.smartCrushJson(fullOutput, { maxBytes: budget, sourceId });
+              probeObj.output = crushed.text;
+              probeObj.returnedBytes = crushed.crushedBytes;
+              probeBytes = measureToolResult(probeObj);
             }
             returnedText = crushed.text;
             crushedJson = true;
           }
         }
         if (!crushedJson) {
-          returnedText = truncateUtf8(fullOutput, previewCapBytes);
+          returnedText = executionPreview(fullOutput, previewCapBytes);
           truncated = true;
         }
       }
 
       const truncSuffix = captureTruncated
         ? sourceId
-          ? `\n\n... [output exceeded capture limit; only first ${retainedBytes} of ${emittedRawBytes} bytes captured and indexed into ${sourceId} (tail truncated). Use ctx_search(queries: [...], sourceId: "${sourceId}") to query the captured prefix]`
-          : `\n\n... [output exceeded capture limit; only first ${retainedBytes} of ${emittedRawBytes} bytes captured (tail truncated)]`
+          ? `\n\n... [output exceeded capture limit; captured head and tail indexed into ${sourceId}. Use ctx_search(queries: [...], sourceId: "${sourceId}") to query them]`
+          : "\n\n... [output exceeded capture limit; captured head and tail only]"
         : sourceId
           ? `\n\n... [truncated to protect context window; full output indexed into ${sourceId}. Use ctx_search(queries: [...], sourceId: "${sourceId}") to query it]`
           : "\n\n... [truncated to protect context window]";
@@ -1122,7 +1188,7 @@ export function createTools({
         "output",
         returnedText,
         needsSuffix ? truncSuffix : "",
-        MAX_MCP_JSON_BYTES
+        MAX_MCP_JSON_BYTES, executionPreview
       );
       if (cappedExec.truncatedForJson && !needsSuffix) {
         const reCapped = capSerializedJsonField(
@@ -1130,7 +1196,7 @@ export function createTools({
           "output",
           returnedText,
           truncSuffix,
-          MAX_MCP_JSON_BYTES
+          MAX_MCP_JSON_BYTES, executionPreview
         );
         returnedText = reCapped.keptBody;
         truncated = true;
@@ -1172,20 +1238,26 @@ export function createTools({
       const sessionId = getSessionId(cwd);
       const cmdList = Array.isArray(commands) ? commands : [commands];
       const outputs = [];
-      let totalRawBytes = 0;
+      let captureByteDelta = 0;
       const effTimeoutMs = resolveExecTimeoutMs(undefined, getConfigSnapshot().values.execTimeoutMs);
 
       for (const cmd of cmdList) {
         if (!cmd) continue;
         const res = await executeCode({ language: "shell", code: cmd, cwd, timeoutMs: effTimeoutMs });
-        const text = `=== Command: ${cmd} (exit: ${res.exitCode}) ===\n${res.stdout || ""}${res.stderr ? "\n[stderr]\n" + res.stderr : ""}\n`;
-        totalRawBytes += Buffer.byteLength(text, "utf8");
+        const stdout = capturedStream(res.stdout, res.stdoutTail, res.maxBytes);
+        const stderr = capturedStream(res.stderr, res.stderrTail, res.maxBytes);
+        const text = `=== Command: ${cmd} (exit: ${res.exitCode}) ===\n${stdout}${stderr ? "\n[stderr]\n" + stderr : ""}\n`;
+        if (res.truncated) captureByteDelta += res.rawBytes - Buffer.byteLength(stdout) - Buffer.byteLength(stderr);
         outputs.push(text);
       }
 
-      const redactedBatch = redactSecrets(outputs.join("\n"));
-      const combined = redactedBatch.text;
-      totalRawBytes = Buffer.byteLength(combined, "utf8");
+      // Keep command boundaries through batch-wide redaction, even if command
+      // output itself contains a line resembling one of our headers.
+      const boundary = "\n" + randomBytes(16).toString("hex") + "\n";
+      const redactedBatch = redactSecrets(outputs.join(boundary));
+      const sections = redactedBatch.text.split(boundary);
+      const combined = sections.join("\n");
+      const totalRawBytes = Buffer.byteLength(combined, "utf8") + captureByteDelta;
       const executionReceipt = isAnonymousSession(sessionId) ? randomBytes(16).toString("hex") : null;
       const indexed = store.indexContent({
         sessionId,
@@ -1198,28 +1270,40 @@ export function createTools({
       });
       const deduplicated = Boolean(indexed.deduplicated);
 
-      let returnedContent = "";
-      let batchTruncated = false;
-      if (queries && queries.length > 0) {
+      const queryPreview = Boolean(queries && queries.length > 0);
+      let previewSections = sections;
+      let sectionSeparator = "\n";
+      let previewBudget = EXEC_PREVIEW_BYTES;
+      if (queryPreview) {
         const searchRes = store.search({
           queries,
           sourceId: indexed.sourceId,
           sessionId,
           limit: 10
         });
-        returnedContent = searchRes.hits.map((h) => `[ord ${h.ord}] ${h.snippet}`).join("\n\n---\n\n");
-        if (Buffer.byteLength(returnedContent, "utf8") > MAX_INLINE_PREVIEW_BYTES) {
-          returnedContent = truncateUtf8(returnedContent, MAX_INLINE_PREVIEW_BYTES - 160);
-          batchTruncated = true;
-        }
-      } else {
-        returnedContent = truncateUtf8(combined, EXEC_PREVIEW_BYTES);
-        if (totalRawBytes > EXEC_PREVIEW_BYTES) {
-          batchTruncated = true;
-        }
+        previewSections = searchRes.hits.map((h) => `[ord ${h.ord}] ${h.snippet}`);
+        sectionSeparator = "\n\n---\n\n";
+        previewBudget = MAX_INLINE_PREVIEW_BYTES;
       }
+      const previewParts = previewSections.map(part => executionPreview(part, previewBudget));
+      const renderBatch = (_, limit) => {
+        if (!queryPreview) return batchPreview(previewParts, limit, sectionSeparator);
+        // A prefix or head/tail sample of a search excerpt can remove the
+        // very match it was selected for. Page further hits via ctx_search.
+        const wholeHits = [];
+        let remaining = limit;
+        for (const part of previewParts) {
+          const bytes = Buffer.byteLength(part) + (wholeHits.length ? sectionSeparator.length : 0);
+          if (bytes > remaining) break;
+          wholeHits.push(part);
+          remaining -= bytes;
+        }
+        return wholeHits.join(sectionSeparator);
+      };
+      let returnedContent = renderBatch("", previewBudget);
+      const batchTruncated = Buffer.byteLength(previewSections.join(sectionSeparator)) > previewBudget;
 
-      const batchSuffix = `\n\n... [truncated to stay <=8.8 KB inline; use ctx_search(queries: [...], sourceId: "${indexed.sourceId}")]`;
+      const batchSuffix = `\n\n... [truncated to stay <=8.8 KB inline; use ctx_search(queries: [...], sourceId: "${indexed.sourceId}") to query captured output]`;
       const batchResp = {
         ...(executionReceipt ? { executionReceipt } : {}),
         commandsRun: cmdList.length,
@@ -1235,7 +1319,7 @@ export function createTools({
         "content",
         returnedContent,
         batchTruncated ? batchSuffix : "",
-        MAX_MCP_JSON_BYTES
+        MAX_MCP_JSON_BYTES, renderBatch
       );
       if (cappedBatch.truncatedForJson && !batchTruncated) {
         const reCapped = capSerializedJsonField(
@@ -1243,7 +1327,7 @@ export function createTools({
           "content",
           returnedContent,
           batchSuffix,
-          MAX_MCP_JSON_BYTES
+          MAX_MCP_JSON_BYTES, renderBatch
         );
         returnedContent = reCapped.keptBody;
       } else {
@@ -1436,8 +1520,7 @@ export function createTools({
         offset: res.offset,
         hits: boundedHits
       };
-      const measurePayload = () => Buffer.byteLength(JSON.stringify(payload, null, 2), "utf8");
-      const snipSuffix = "\n... [capped <=8.8KB]";
+      const measurePayload = () => measureToolResult(payload);
       for (const hit of res.hits) {
         const entry = { ...hit };
         if (typeof entry.title === "string" && Buffer.byteLength(entry.title, "utf8") > 240) {
@@ -1445,31 +1528,16 @@ export function createTools({
         }
         boundedHits.push(entry);
         payload.returned = boundedHits.length;
-        if (measurePayload() <= MAX_SEARCH_JSON_BYTES) {
-          continue;
+        // The next page must start at the first undelivered hit. Keep its
+        // whole match-centered snippet for that page instead of clipping the match.
+        while (boundedHits.length === 1 && echoedQueries.length && measurePayload() > MAX_SEARCH_JSON_BYTES) {
+          echoedQueries.pop();
         }
-        // Binary-search snippet length to fit exact outer JSON byte cap
-        const origSnippet = typeof entry.snippet === "string" ? entry.snippet : "";
-        let lo = 0;
-        let hi = Buffer.byteLength(origSnippet, "utf8");
-        let best = null;
-        while (lo <= hi) {
-          const mid = (lo + hi) >> 1;
-          const cand = truncateUtf8(origSnippet, mid);
-          entry.snippet = `${cand}${snipSuffix}`;
-          if (measurePayload() <= MAX_SEARCH_JSON_BYTES) {
-            best = cand;
-            lo = mid + 1;
-          } else {
-            hi = mid - 1;
-          }
-        }
-        if (best === null || (origSnippet.length > 0 && best.length === 0)) {
+        if (measurePayload() > MAX_SEARCH_JSON_BYTES) {
           boundedHits.pop();
           payload.returned = boundedHits.length;
           break;
         }
-        entry.snippet = `${best}${snipSuffix}`;
       }
 
       return payload;

@@ -730,8 +730,9 @@ export function readWatchdogTranscriptTail(transcriptPath, maxBytes = 32768) {
     let windowBytes = Math.min(initialCap, fstat.size);
     while (true) {
       const offset = Math.max(0, fstat.size - windowBytes);
-      const buf = Buffer.allocUnsafe(windowBytes);
-      const bytesRead = fs.readSync(fd, buf, 0, windowBytes, offset);
+      const start = Math.max(0, offset - 1);
+      const buf = Buffer.allocUnsafe(fstat.size - start);
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, start);
       if (bytesRead <= 0) {
         return { steps: [], mtimeMs: fstat.mtimeMs || 0, size: fstat.size };
       }

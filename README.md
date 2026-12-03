@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.1/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.1/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 Send this to Antigravity:
 
 ```text
-Clone tag v1.14.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.14.1 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.14.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.14.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -166,6 +166,11 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.14.1
+- Short build logs retain the first warning, including a decoder fallback or a timeout printed on a progress line. Long previews keep diagnostic context, and partial captures mark the missing span.
+- Batched reads and searches share their output budget. A failed check keeps its command and cause in the preview and checkpoint, even when nine other checks succeed.
+- Context previews retain early and late output. Search pagination follows the hits actually sent. Handoff briefs prioritize failed checks, and bounded transcript reads keep the first complete record at the window boundary.
 
 ### v1.14.0
 - **Accurate KV-Cache hit rates on large (>2 MiB) transcripts & unreported-telemetry alignment**: Eliminates hit-rate distortion caused by tail-only sampling on transcripts over 2 MiB using a 3-tier full-session reader (same-directory compact `transcript.jsonl` ≤4 MiB with continuity anchoring and in-place tail stitching → 64 KiB UTF-8-safe streaming `readTranscriptFullLight` ≤32 MiB preserving true payload byte/token attribution → 512 KiB tail fallback), while retaining full-fidelity `checkStatus` excerpts via non-destructive tail overlay. Excludes turns with omitted cache-read telemetry (`cacheReadReported === false`) from hit-rate denominators, cost savings, and bust/waste counts—surfacing them separately across analyzer metrics, ASCII/Markdown reports, and EN/ZH dashboard tooltips/chips—and deduplicates repeated explicit `step_index` entries in place with subagent isolation and zeroed-duplicate safety.

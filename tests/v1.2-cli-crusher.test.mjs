@@ -401,6 +401,160 @@ test("filter-rules: project .agy-dart/filters.json declarative rules (match/keep
   }
 });
 
+test("filter-rules: successful builds keep the complete log when it fits the byte budget", () => {
+  const log = [
+    "warning: optional codec unavailable; using software decoding",
+    "preparing assets",
+    ...Array.from({ length: 31 }, (_, i) => `warning: unused asset icon-${i}`),
+    "Build succeeded"
+  ].join("\n");
+  for (const raw of [log, log.padEnd(7900, " ")]) {
+    const result = applyFilterRule("build-lint", raw, "", 0);
+    assert.equal(result.filteredText, raw);
+    assert.equal(result.wasFiltered, false);
+  }
+});
+
+test("built-in command summaries retain short diagnostics and bounded evidence on success and failure", () => {
+  const cases = [
+    ["npm install", "added package", "installation complete"],
+    ["docker build .", "#1 [4/8] build", "Successfully built image"],
+    ["gh run view 123", "SUCCESS: job", "conclusion: done"],
+    ["kubectl logs api", "Status: ready", "logs complete"],
+    ["terraform plan", "# aws_s3_bucket.logs will be created", "Plan: 1 to add."],
+    ["git log -n 150 --oneline", "abc123 change", "900000 oldest relevant commit"]
+  ];
+  for (const [command, progress, verdict] of cases) {
+    const { id } = matchFilterRule(command).rule;
+    const first = "WARNING: codec unavailable";
+    const detail = "using the software decoder";
+    const lines = Array.from({ length: 125 }, (_, i) => progress + " " + i);
+    lines.splice(23, 0, first, detail);
+    lines.push(verdict);
+    const raw = lines.join("\n");
+    for (const code of [0, 1]) {
+      const res = applyFilterRule(id, raw, "", code, { command });
+      for (const needle of [first, detail, verdict]) assert.ok(res.filteredText.includes(needle), command + ": " + needle);
+    }
+    if (id === "git-log") continue;
+    const oversized = [lines[0], ...lines.map((line, i) => i === 23 || i === 24 ? line : line.padEnd(200, "x")), verdict].join("\n");
+    const result = applyFilterRule(id, oversized, "", 0, { command, maxBytes: 1000, sourceId: "full-log" });
+    for (const needle of [first, detail, verdict, "full-log"]) assert.ok(result.filteredText.includes(needle), command + ": " + needle);
+    assert.ok(result.filteredBytes <= 1000);
+  }
+});
+
+test("git diff and gh pr diff retain early and late changes and unprefixed git warnings", () => {
+  for (const command of ["git diff -U10", "git diff", "gh pr diff 42"]) {
+    const { id } = matchFilterRule(command).rule;
+    const raw = [
+      "diff --git a/a.ts b/a.ts", "--- a/a.ts", "+++ b/a.ts", "@@ -0,0 +1,201 @@",
+      "+first change", ...Array.from({ length: 199 }, (_, i) => "+" + String(i).padEnd(75, "a")), "+last change"
+    ].join("\n");
+    const result = applyFilterRule(id, raw, "warning: skipped rename detection", 0, { command, maxBytes: 2000 });
+    for (const needle of ["+first change", "+last change", "skipped rename detection", "omitted"]) {
+      assert.ok(result.filteredText.includes(needle), command + ": " + needle);
+    }
+    assert.ok(result.filteredBytes <= 2000);
+  }
+});
+
+test("success and failure diagnostics retain a timeout, fallback reason, and source location", () => {
+  const timeout = "Downloading crates for Windows: DNS lookup timed out";
+  const small = timeout + "\nBuild stopped";
+  const budget = { maxBytes: 1100 };
+  assert.equal(applyFilterRule("build-lint", small, "", 1, budget).filteredText, small);
+  const progress = Array.from({ length: 220 }, (_, i) => "compiled asset " + String.fromCharCode(0x4e00 + i).repeat(20));
+  const failed = applyFilterRule("build-lint", [...progress, timeout, ...progress, "Build stopped"].join("\n"), "", 1, budget);
+  assert.ok(failed.filteredText.includes(timeout), failed.filteredText);
+  assert.match(failed.filteredText, /Build stopped/);
+  const evidence = ["Optional module failed to load; using fallback", "warning: old manifest detected", "    at src/manifest.ts:31"];
+  const success = applyFilterRule("build-lint", [...progress, ...evidence, ...progress, "Build succeeded"].join("\n"), "", 0, budget);
+  for (const line of [...evidence, "Build succeeded"]) assert.ok(success.filteredText.includes(line), line);
+  assert.ok(success.filteredBytes <= budget.maxBytes);
+  assert.ok(failed.filteredBytes <= budget.maxBytes);
+});
+
+test("git log keeps interleaved warnings without moving dates or subjects to another commit", () => {
+  const raw = [
+    "commit " + "a".repeat(40), "warning: cannot display notes", "Author: Alice <a@example.com>",
+    "Date:  Thu Dec 3 12:00", "    First change", "", "    " + "x".repeat(9000),
+    "commit " + "b".repeat(40), "Author: Bob <b@example.com>", "    Next change"
+  ].join("\n");
+  const result = applyFilterRule("git-log", raw, "", 0, { command: "git log -n 2" });
+  assert.match(result.filteredText, /aaaaaaaa \[Thu Dec 3 12:00\] <Alice> First change\nwarning: cannot display notes\nbbbbbbbb <Bob> Next change/);
+});
+
+test("live CLI capture rejoins the overlapping UTF-8 windows once and indexes merged stderr once", t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-capture-overlap-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(cwd, ".agy-dart"));
+  fs.writeFileSync(path.join(cwd, ".agy-dart", "filters.json"), JSON.stringify({
+    rules: [{ id: "evidence", match: "^node emit", keep: "^EVIDENCE", maxLines: 10 }]
+  }));
+  fs.writeFileSync(path.join(cwd, "emit.cjs"), [
+    'const cap = 2 * 1024 * 1024;',
+    'const cross = "EVIDENCE boundary 雪🌱";',
+    'const seen = "EVIDENCE before the boundary\\n";',
+    'const before = cap - Buffer.byteLength(seen) - Buffer.byteLength("EVIDENCE boundary ") - 1;',
+    'process.stderr.write("p".repeat(before - 1) + "\\n" + seen + cross + "\\n");',
+    'if (process.argv[2] === "gap") process.stderr.write("padding\\n".repeat(16000));',
+    'if (process.argv[2] === "no-tail") process.stderr.write("j".repeat(150000));',
+    'process.stderr.write("EVIDENCE end\\n");'
+  ].join("\n"));
+  for (const mode of ["overlap", "gap", "no-tail"]) {
+    const cmd = "node emit.cjs " + mode + " 2>&1";
+    const res = spawnSync(process.execPath, [path.join(ROOT, "hooks", "cli-filter.mjs"),
+      "--rule", "custom:evidence", "--b64", Buffer.from(cmd).toString("base64")], {
+      cwd, encoding: "utf8", windowsHide: true,
+      env: { ...process.env, HOME: cwd, USERPROFILE: cwd, AGY_DART_DB_PATH: path.join(cwd, mode + ".db") }
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const endCount = mode === "no-tail" ? 0 : 1;
+    assert.equal((res.stdout.match(/EVIDENCE end/g) || []).length, endCount, res.stdout);
+    assert.equal(res.stdout.match(/EVIDENCE before the boundary/g)?.length, 1, res.stdout);
+    if (mode === "overlap") {
+      assert.ok(res.stdout.includes("EVIDENCE boundary 雪🌱"), res.stdout);
+      assert.doesNotMatch(res.stdout, /middle omitted|head\+tail output indexed/);
+    } else if (mode === "gap") {
+      assert.match(res.stdout, /head\+tail output indexed/);
+    } else {
+      assert.match(res.stdout, /capture incomplete.*partial output indexed/);
+    }
+    const store = new ContextModeStore({ dbPath: path.join(cwd, mode + ".db") });
+    try {
+      store.open();
+      const records = store.db.prepare("SELECT body FROM chunks WHERE body LIKE '%EVIDENCE%' ORDER BY ord").all();
+      const indexed = records.map(row => row.body).join("\n");
+      assert.equal(indexed.match(/EVIDENCE before the boundary/g)?.length, 1, mode);
+      assert.equal((indexed.match(/EVIDENCE end/g) || []).length, endCount, mode);
+      if (mode === "overlap") assert.ok(indexed.includes("EVIDENCE boundary 雪🌱"));
+    } finally {
+      store.close();
+    }
+  }
+});
+
+test("filter-rules: oversized successful builds prioritize diagnostics and retain the outcome", () => {
+  const warning = "warning: optional codec unavailable; using software decoding";
+  const progress = Array.from({ length: 400 }, (_, i) => `compiled asset icon-${i}`);
+  const raw = [warning, ...progress, "Build succeeded"].join("\n");
+  const stderr = "warning: 未使用的图标";
+  const options = { maxBytes: 1200, sourceId: "build-output" };
+  const result = applyFilterRule("build-lint", raw, stderr, 0, options);
+  for (const line of [warning, "Build succeeded", stderr, "build-output"]) {
+    assert.ok(result.filteredText.includes(line), line);
+  }
+
+  const warnings = Array.from({ length: 100 }, (_, i) => `warning: ${String.fromCharCode(0x4e00 + i).repeat(9)}`);
+  const overflow = applyFilterRule("build-lint", [warning, ...warnings, "Build succeeded"].join("\n"), "", 0, options);
+  assert.ok(overflow.filteredText.includes(warning));
+  assert.ok(overflow.filteredText.includes("Build succeeded"));
+  assert.match(overflow.filteredText, /omitted/);
+  assert.ok(overflow.filteredBytes <= options.maxBytes);
+  assert.ok(!overflow.filteredText.includes("\uFFFD"));
+});
+
 test("filter-rules: a passing test keeps all business diagnostics that fit", () => {
   const diagnostics = [
     "INFO freightlane=ZEPHYR",

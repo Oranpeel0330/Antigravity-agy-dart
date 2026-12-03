@@ -164,13 +164,14 @@ function readTranscriptStepsBounded(filePath) {
     if (!truncated) {
       text = fs.readFileSync(filePath, "utf8");
     } else {
-      const start = stat.size - MAX_TRANSCRIPT_BYTES;
-      const buf = Buffer.allocUnsafe(MAX_TRANSCRIPT_BYTES);
+      // Inspect the preceding delimiter without dropping the first complete record.
+      const start = stat.size - MAX_TRANSCRIPT_BYTES - 1;
+      const buf = Buffer.allocUnsafe(MAX_TRANSCRIPT_BYTES + 1);
       fd = fs.openSync(filePath, "r");
-      const nRead = fs.readSync(fd, buf, 0, MAX_TRANSCRIPT_BYTES, start);
+      const nRead = fs.readSync(fd, buf, 0, buf.length, start);
       text = buf.subarray(0, nRead).toString("utf8");
       const nl = text.indexOf("\n");
-      if (nl >= 0) text = text.slice(nl + 1);
+      text = nl >= 0 ? text.slice(nl + 1) : "";
     }
   } catch {
     return { steps: [], mtimeMs: stat.mtimeMs, bytes: stat.size, truncated };

@@ -139,8 +139,10 @@ export function readTranscriptTail(filePath, maxBytes = 131072, options = {}) {
     let windowBytes = Math.min(stat.size, Math.max(4096, maxBytes));
     while (true) {
       const offset = stat.size - windowBytes;
-      const buf = Buffer.allocUnsafe(windowBytes);
-      const bytesRead = fs.readSync(fd, buf, 0, windowBytes, offset);
+      // Include the preceding byte so a record beginning exactly at offset survives.
+      const start = Math.max(0, offset - 1);
+      const buf = Buffer.allocUnsafe(stat.size - start);
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, start);
       let text = buf.subarray(0, bytesRead).toString("utf8");
       if (offset > 0) {
         const firstNl = text.indexOf("\n");

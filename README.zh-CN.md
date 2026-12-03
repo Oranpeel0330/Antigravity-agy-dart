@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.1/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.14.1/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.14.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.14.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.14.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.14.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -166,6 +166,11 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.14.1
+- 短构建日志会保留第一条警告，包括解码回退和进度行里的超时原因。长日志预览优先保留诊断上下文，采集不完整时会标明缺口。
+- 批量读取和搜索会给各项结果分配空间。即使十条检查里九条成功，预览和检查点也能保留失败命令及原因。
+- 上下文执行预览会保留首尾线索，搜索按实际返回的命中分页。交接简报优先列出失败检查，限长读取会保留恰好落在窗口起点的完整记录。
 
 ### v1.14.0
 - **缓存命中率口径对齐与 >2 MiB 全量防失真**：消除 `transcript_full.jsonl` 超过 2 MiB 仅尾读导致前半段高命中轮次被截掉的问题——按三档加载（优先同目录 ≤4 MiB 精简 `transcript.jsonl` + 锚点校验与边界就地拼接 → 无精简文件时走 64 KiB 分块流式 `readTranscriptFullLight` ≤32 MiB 且保留真实字节/token 归因 → 超 32 MiB 回退尾读），同时通过非破坏性尾覆盖保留完整 `checkStatus` 报错摘录与失败优先规则；将未上报缓存读数（`cacheReadReported === false`）从命中率分母、成本节省与失效计数中剔除并单独标出（支持单/多会话、ASCII/Markdown 与面板中英文悬浮详情和中性标识），并按主会话/子代理隔离就地去重重复 `step_index`。

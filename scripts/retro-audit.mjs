@@ -672,13 +672,13 @@ function readTranscriptStepsBounded(filePath, maxBytes = MAX_TRANSCRIPT_READ_BYT
     if (st.size <= maxBytes) {
       return { steps: parseTranscriptLines(fs.readFileSync(filePath, "utf8")), truncated: false };
     }
-    const start = st.size - maxBytes;
-    const buf = Buffer.allocUnsafe(maxBytes);
+    const start = st.size - maxBytes - 1;
+    const buf = Buffer.allocUnsafe(maxBytes + 1);
     fd = fs.openSync(filePath, "r");
-    const nRead = fs.readSync(fd, buf, 0, maxBytes, start);
+    const nRead = fs.readSync(fd, buf, 0, buf.length, start);
     let text = buf.subarray(0, nRead).toString("utf8");
     const nl = text.indexOf("\n");
-    if (nl >= 0) text = text.slice(nl + 1);
+    text = nl >= 0 ? text.slice(nl + 1) : "";
     return { steps: parseTranscriptLines(text), truncated: true };
   } catch {
     return { steps: [], truncated: false };

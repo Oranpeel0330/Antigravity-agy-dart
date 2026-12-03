@@ -20,6 +20,7 @@ import {
   validateReadonlyGitArgs
 } from "../fast/mcp-server.mjs";
 import { buildWorkspaceSnapshot } from "../fast/session-start.mjs";
+import { extractVerificationSignal } from "../hooks/post-tool-use.mjs";
 import {
   buildHookBootstrapCommand,
   buildMcpConfigObject,
@@ -1050,6 +1051,162 @@ test("successful compact test checks retain diagnostics within their batch budge
     if (nestedTestContext !== undefined) process.env.NODE_TEST_CONTEXT = nestedTestContext;
     cleanTmpDir(cwd);
   }
+});
+
+test("successful build diagnostics reach compact run_checks and apply_edits verification", async (t) => {
+  const cwd = makeTmpDir("agy-build-diagnostics-");
+  t.after(() => cleanTmpDir(cwd));
+  const detail = "The optional codec manifest lives under 资产/青岛.";
+  const warning = "warning: optional codec unavailable; using software decoding";
+  fs.writeFileSync(path.join(cwd, "package.json"), JSON.stringify({
+    scripts: { build: "node fixture.cjs", lint: "node fixture.cjs large" }
+  }));
+  fs.writeFileSync(path.join(cwd, "fixture.cjs"), [
+    'if (process.argv[2] === "large") {',
+    `  console.log(${JSON.stringify(warning)});`,
+    '  for (let i = 0; i < 200; i++) console.log("compiled asset dist/assets/entry-" + i + ".js");',
+    '} else {',
+    `  console.log(${JSON.stringify(detail)});`,
+    '}',
+    'console.log("compiled application");',
+    'console.log("Build succeeded");'
+  ].join("\n"));
+
+  const shortBuild = "npm run build";
+  const longBuild = "npm run lint";
+  const batch = await runChecks({
+    cwd, outputMode: "compact", commands: [shortBuild, longBuild], maxChars: 1200
+  });
+  assert.match(batch.text, /Checks: 2\/2 passed/);
+  assert.ok(batch.text.includes(detail), batch.text);
+  assert.ok(batch.text.includes(warning), batch.text);
+  assert.ok(batch.text.length <= 1200);
+
+  for (const [command, expected, target] of [[shortBuild, detail, "one.txt"], [longBuild, warning, "two.txt"]]) {
+    const edit = await runApplyEdits({
+      cwd, edits: [{ path: target, create: "ok" }],
+      verify: command, maxVerifyChars: 500
+    });
+    assert.match(edit.text, /Verify \[PASS/);
+    assert.ok(edit.text.includes(expected), edit.text);
+    const verifyOutput = edit.text.split(`\`${command}\`:\n`)[1];
+    assert.ok(verifyOutput.length <= 500);
+  }
+});
+
+test("four compact build checks keep the first warning and verdict in a 500-character batch", async (t) => {
+  const cwd = makeTmpDir("agy-build-batch-");
+  t.after(() => cleanTmpDir(cwd));
+  const firstWarning = "warning: FIRST_DIAG";
+  const verdict = "Build succeeded";
+  const log = [firstWarning, "warning: " + "漢🌟".repeat(90), "warning: LAST_DIAG", verdict].join("\n");
+  fs.writeFileSync(path.join(cwd, "fixture.cjs"), `console.log(${JSON.stringify(log)});`);
+  fs.writeFileSync(path.join(cwd, "package.json"), JSON.stringify({ scripts: { build: "node fixture.cjs" } }));
+
+  const batch = await runChecks({ cwd, commands: Array(4).fill("npm run build"), maxChars: 500 });
+  assert.match(batch.text, /Checks: 4\/4 passed/);
+  assert.ok(batch.text.length <= 500);
+  const blocks = batch.text.split(/^- \[PASS /m).slice(1);
+  assert.equal(blocks.length, 4);
+  for (const block of blocks) {
+    assert.ok(block.includes(firstWarning), block);
+    assert.ok(block.includes(verdict), block);
+    assert.ok(block.includes("..."), block);
+    assert.ok(block.isWellFormed());
+  }
+});
+
+test("a mixed 500-character batch returns parseable failure evidence in compact and full modes", async (t) => {
+  const cwd = makeTmpDir("agy-batch-failure-");
+  t.after(() => cleanTmpDir(cwd));
+  fs.writeFileSync(path.join(cwd, "check.cjs"), 'console.log("a fallback is in use");');
+  fs.writeFileSync(path.join(cwd, "verify.cjs"), 'console.error("Error: missing value"); process.exitCode = 1;');
+  const commands = Array.from({ length: 10 }, (_, i) => ({
+    name: "CI " + i, command: i === 4 ? "node verify.cjs" : "node check.cjs"
+  }));
+  for (const outputMode of ["compact", "full"]) {
+    const args = { cwd, commands, outputMode, maxChars: 500 };
+    const result = await runChecks(args, { rpcId: 45 });
+    const signal = extractVerificationSignal("run_checks", args, result.text);
+    assert.match(signal?.failureSection || "", /Error: missing value/, result.text);
+    assert.doesNotMatch(signal.failureSection, /fallback is in use/);
+    assert.deepEqual(signal.failedCommands, [commands[4]]);
+    assert.ok(result.text.length <= 500);
+  }
+});
+
+test("fast evidence survives capture and escaped JSON-RPC budgets", async (t) => {
+  const cwd = makeTmpDir("agy-fast-evidence-");
+  const client = createBidirectionalMcpClient(path.join(ROOT, "fast", "mcp-server.mjs"), {
+    cwd, env: { HOME: cwd, USERPROFILE: cwd, AGY_DART_DB_PATH: path.join(cwd, "checks.db") }
+  });
+  t.after(async () => { await client.close(); cleanTmpDir(cwd); });
+  async function call(name, args) {
+    const response = await client.request("tools/call", { name, arguments: { cwd, ...args } }, 15000);
+    assert.ok(Buffer.byteLength(JSON.stringify(response) + "\n") <= 8800);
+    assert.equal(response.result?.isError, false, JSON.stringify(response));
+    return response.result.content[0].text;
+  }
+
+  await t.test("a successful custom check keeps early and post-capture diagnostics", async () => {
+    fs.writeFileSync(path.join(cwd, "check.cjs"), [
+      'console.log("warning: EARLY_CODEC_FALLBACK");',
+      'process.stdout.write("compiled asset manifest\\n".repeat(60000));',
+      'console.log("warning: LATE_SCHEMA_MISMATCH");',
+      'console.log("audit finished");'
+    ].join("\n"));
+    const text = await call("run_checks", { commands: ["node check.cjs"] });
+    assert.match(text, /Checks: 1\/1 passed/);
+    assert.match(text, /EARLY_CODEC_FALLBACK/);
+    assert.match(text, /LATE_SCHEMA_MISMATCH/);
+    assert.match(text, /audit finished/);
+    assert.match(text, /process output omitted/);
+  });
+
+  await t.test("long edit receipts leave room for the verification failure", async () => {
+    const folder = "工".repeat(65);
+    fs.mkdirSync(path.join(cwd, folder));
+    const edits = Array.from({ length: 24 }, (_, i) => ({
+      path: `${folder}/${"材".repeat(55)}-${i}.txt`, create: "ok"
+    }));
+    fs.writeFileSync(path.join(cwd, "verify.cjs"), 'console.error("Error: REQUIRED_FIELD_MISSING"); process.exitCode = 1;');
+    const text = await call("apply_edits", { edits, verify: "node verify.cjs" });
+    assert.match(text, /Applied edits to 24 file\(s\)/);
+    assert.match(text, /Verify \[FAIL \(exit 1\)/);
+    assert.match(text, /REQUIRED_FIELD_MISSING/);
+    const args = {
+      edits: edits.map(({ path }) => ({ path, hunks: [{ target: "ok", replacement: "updated" }] })),
+      verify: "node verify.cjs " + "文".repeat(2200)
+    };
+    const longCommandText = await call("apply_edits", args);
+    const signal = extractVerificationSignal("apply_edits", args, longCommandText);
+    assert.ok(signal?.failureSection.includes("REQUIRED_FIELD_MISSING"));
+  });
+
+  const repeatedMatch = "row " + '"\\'.repeat(80);
+  fs.writeFileSync(path.join(cwd, "many.txt"), Array(42).fill(repeatedMatch).join("\n"));
+  fs.writeFileSync(path.join(cwd, "one.txt"), "LAST_REQUESTED_RESULT");
+  await t.test("read_slices retains the short final file after quote-heavy content", async () => {
+    const text = await call("read_slices", { lineRanges: ["many.txt:1-42", "one.txt:1-1"] });
+    assert.match(text, /## Slice: many\.txt/);
+    assert.match(text, /LAST_REQUESTED_RESULT/);
+  });
+  await t.test("read_slices gives a short explicit middle range room between long ranges", async () => {
+    fs.writeFileSync(path.join(cwd, "ranges.txt"), [
+      "x".repeat(3000), "skip", "MIDDLE_REQUESTED_LINE", "skip", "y".repeat(3000)
+    ].join("\n"));
+    const text = await call("read_slices", { lineRanges: ["ranges.txt:1-1,3-3,5-5"], maxChars: 1000 });
+    assert.ok(text.includes("3: MIDDLE_REQUESTED_LINE"));
+    assert.ok(text.length <= 1000);
+  });
+  await t.test("batch_search retains the final query after quote-heavy hits", async () => {
+    const text = await call("batch_search", { queries: [
+      { type: "text", pattern: "row", path: "many.txt", maxResults: 42 },
+      { type: "text", pattern: "REQUESTED", path: "one.txt" }
+    ] });
+    assert.match(text, /many\.txt/);
+    assert.match(text, /LAST_REQUESTED_RESULT/);
+  });
 });
 
 test("v1.6-5: Phase 3 installer --tool-loading persistence, rules/*.local.md preservation, GEMINI_HOME & T3 ACP multi-host sync, and OSS metadata", () => {

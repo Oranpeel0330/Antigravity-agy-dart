@@ -17,12 +17,56 @@ import {
   readTranscriptTail
 } from "../context/lib/cache-analyzer.js";
 import { fetchDashboardHtml } from "./helpers/dashboard-html.mjs";
+import { readWatchdogTranscriptTail } from "../context/lib/watchdog-transcript.js";
+import { scanQuotaTranscripts } from "../scripts/quota-audit.mjs";
+import { auditRetro } from "../scripts/retro-audit.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 
 const T0_MS = Date.parse("2026-11-24T14:00:00Z");
 const isoAt = (sec) => new Date(T0_MS + sec * 1000).toISOString();
+
+test("cache and watchdog tail windows retain an aligned first record and skip a partial record", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dart-aligned-usage-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "transcript.jsonl");
+  const records = [1, 2, 3].map(i => JSON.stringify(makeTurn(i, i, 200, 0))).join("\n") + "\n";
+  for (const offset of [0, 1]) {
+    fs.writeFileSync(file, "{}\n" + records.padEnd(4096 + offset, " "));
+    const expected = offset ? [2, 3] : [1, 2, 3];
+    for (const steps of [readTranscriptTail(file, 4096), readWatchdogTranscriptTail(file, 4096).steps]) {
+      assert.deepEqual(steps.map(step => step.step_index), expected);
+    }
+  }
+});
+
+test("quota and retrospective reports include the first complete record of a bounded transcript", t => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "dart-audit-window-"));
+  t.after(() => fs.rmSync(homeDir, { recursive: true, force: true }));
+  const nowMs = Date.now();
+  const created_at = new Date(nowMs - 1000).toISOString();
+  const usage = { ...makeTurn(2, 0, 100, 0), created_at };
+  for (const [name, limit, step] of [
+    ["quota", 32 * 1024 * 1024, { ...usage, step_index: 1, input_tokens: 1000 }],
+    ["retro", 2 * 1024 * 1024, { type: "USER_INPUT", content: "Do not modify codec-boundary.", created_at }]
+  ]) {
+    const root = path.join(homeDir, name);
+    const dir = path.join(root, "codec-session", ".system_generated", "logs");
+    fs.mkdirSync(dir, { recursive: true });
+    const tail = JSON.stringify(step) + "\n" + JSON.stringify(usage) + "\n";
+    const file = path.join(dir, "transcript.jsonl");
+    fs.writeFileSync(file, "{}\n" + tail);
+    fs.appendFileSync(file, Buffer.alloc(limit - Buffer.byteLength(tail), 0x20));
+    const brainRoots = [root];
+    if (name === "quota") {
+      assert.equal(scanQuotaTranscripts({ brainRoots, windowEndMs: nowMs }).totalInputTokens, 1100);
+    } else {
+      const report = auditRetro({ brainRoots, homeDir, nowMs });
+      assert.deepEqual(report.friction_signals.user_corrections, [step.content]);
+    }
+  }
+});
 
 function makeTurn(stepIndex, sec, ctxTokens, cacheReadTokens, extra = {}) {
   const safeCache = typeof cacheReadTokens === "number" && Number.isFinite(cacheReadTokens) ? cacheReadTokens : 0;

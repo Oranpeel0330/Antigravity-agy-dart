@@ -69,6 +69,32 @@ function hasLoneSurrogate(str) {
   return false;
 }
 
+test("a bounded handoff keeps Git totals and failing checks visible with many long file names", t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "dart-handoff-evidence-"));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const files = Array.from({ length: 24 }, (_, i) => `${"编解码".repeat(10)}-${i}.txt`);
+  runGit(cwd, ["init"]);
+  for (const file of files) fs.writeFileSync(path.join(cwd, file), "one\n");
+  runGit(cwd, ["add", "."]);
+  runGit(cwd, ["commit", "-m", "fixture"]);
+  for (const file of files) fs.appendFileSync(path.join(cwd, file), "two\n");
+  const checkpoint = {
+    modifiedFiles: files,
+    lastTest: { ok: false, command: "npm test", exitCode: 1, summary: "codec mismatch" },
+    lastBuild: { ok: false, command: "npm run build", exitCode: 2, summary: "missing decoder" }
+  };
+  const store = { getSessionCheckpoint: () => checkpoint };
+  const short = buildHandoffBrief({ store, cwd, maxBytes: 640 });
+  assert.ok(short.truncated);
+  assert.ok(short.bytes <= 640);
+  assert.match(short.markdown, /Last Test\*\*: FAIL.*codec mismatch/);
+  assert.match(short.markdown, /Last Build\*\*: FAIL.*missing decoder/);
+  assert.match(short.markdown, /ctx_resume/);
+
+  const full = buildHandoffBrief({ store, cwd, maxBytes: 8192 });
+  assert.match(full.markdown, /24 files changed, 24 insertions/);
+});
+
 test("P1-7.1: buildHandoffBrief gathers git branch, diff --stat, checkpoint, FTS5 handles, cacheDiag & redacts secrets", () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-handoff-git-"));
   const repoDir = path.join(tmpDir, "repo");

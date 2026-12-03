@@ -117,6 +117,9 @@ function createBoundedTailBuffer(maxBytes = MAX_OVERFLOW_TAIL_BYTES) {
     hasData() {
       return totalBytes > 0;
     },
+    lastBytes(count) {
+      return Buffer.concat(chunks, totalBytes).subarray(totalBytes - count);
+    },
     markDroppedLeading(prevByte = -1) {
       droppedLeadingBytes = true;
       lastDroppedByte = Number.isInteger(prevByte) && prevByte >= 0 && prevByte <= 0xff ? prevByte : -1;
@@ -141,6 +144,16 @@ function createBoundedTailBuffer(maxBytes = MAX_OVERFLOW_TAIL_BYTES) {
       return buf.toString("utf8");
     }
   };
+}
+
+function decodeCapturedStream(headChunks, tailBuffer, total) {
+  const overflow = total - MAX_CAPTURE_BYTES;
+  // The head and ring overlap until more than 64 KiB has overflowed. Join raw
+  // bytes at the exact boundary once, before UTF-8 decoding or secret redaction.
+  if (overflow > 0 && overflow <= MAX_OVERFLOW_TAIL_BYTES) {
+    return decodeUtf8TrimIncomplete([...headChunks, tailBuffer.lastBytes(overflow)]);
+  }
+  return decodeUtf8TrimIncomplete(headChunks, overflow > MAX_OVERFLOW_TAIL_BYTES);
 }
 
 function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
@@ -247,7 +260,6 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
     let lastErrByte = -1;
     let outTruncated = false;
     let errTruncated = false;
-    let truncatedCapture = false;
 
     const appendOut = (chunk) => {
       if (!chunk || chunk.length === 0) return;
@@ -260,11 +272,9 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
         outLen += take;
         if (take < chunk.length) {
           outTruncated = true;
-          truncatedCapture = true;
         }
       } else {
         outTruncated = true;
-        truncatedCapture = true;
       }
       if (outTruncated || prevLen + chunk.length > overflowTailArmBytes) {
         if (!outTailBuf.hasData() && prevLen > 0) {
@@ -291,11 +301,9 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
         errLen += take;
         if (take < chunk.length) {
           errTruncated = true;
-          if (!mergeStderrToStdout) truncatedCapture = true;
         }
       } else {
         errTruncated = true;
-        if (!mergeStderrToStdout) truncatedCapture = true;
       }
       if (errTruncated || prevLen + chunk.length > overflowTailArmBytes) {
         if (!errTailBuf.hasData() && prevLen > 0) {
@@ -389,19 +397,22 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
       childClosed = true;
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
-      const stderrText = decodeUtf8TrimIncomplete(errChunks, errTruncated);
+      const outHasGap = outTotalBytes > MAX_CAPTURE_BYTES + MAX_OVERFLOW_TAIL_BYTES;
+      const errHasGap = errTotalBytes > MAX_CAPTURE_BYTES + MAX_OVERFLOW_TAIL_BYTES;
+      const stderrText = decodeCapturedStream(errChunks, errTailBuf, errTotalBytes);
       resolve({
-        stdout: decodeUtf8TrimIncomplete(outChunks, outTruncated),
+        stdout: decodeCapturedStream(outChunks, outTailBuf, outTotalBytes),
         stderr: mergeStderrToStdout ? "" : stderrText,
         capturedStderr: mergeStderrToStdout ? stderrText : "",
-        stdoutOverflowTail: outTruncated && outTailBuf.hasData() ? outTailBuf.decodeUtf8() : "",
-        stderrOverflowTail: errTruncated && errTailBuf.hasData() ? errTailBuf.decodeUtf8() : "",
-        outTruncated,
-        errTruncated,
+        mergedStderr: mergeStderrToStdout,
+        stdoutOverflowTail: outHasGap ? outTailBuf.decodeUtf8() : "",
+        stderrOverflowTail: errHasGap ? errTailBuf.decodeUtf8() : "",
+        outTruncated: outHasGap,
+        errTruncated: errHasGap,
         outTotalBytes,
         errTotalBytes,
         exitCode: code !== null && code !== undefined ? code : signal ? 1 : 0,
-        truncatedCapture,
+        truncatedCapture: outHasGap || (!mergeStderrToStdout && errHasGap),
         execCwd,
         innerCommand: execCmd
       });
@@ -410,7 +421,8 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
 }
 
 function assembleStreamWithOverflowTail(headText, tailText, wasTruncated, totalBytes = 0) {
-  if (!wasTruncated || !tailText) return headText || "";
+  if (!wasTruncated) return headText || "";
+  if (!tailText) return (headText || "") + "\n[... capture incomplete; trailing window contained no complete line ...]\n";
   const completeHead = stripTrailingTruncatedLine(headText || "", true);
   const headBytes = Buffer.byteLength(completeHead, "utf8");
   const tailBytes = Buffer.byteLength(tailText, "utf8");
@@ -561,7 +573,7 @@ async function main() {
     Boolean(res.outTruncated),
     res.outTotalBytes
   );
-  const effectiveStderr = assembleStreamWithOverflowTail(
+  const effectiveStderr = res.mergedStderr ? "" : assembleStreamWithOverflowTail(
     safeStderr,
     safeErrTail,
     Boolean(res.errTruncated),
@@ -604,9 +616,10 @@ async function main() {
   }
 
   const totalRedacted = redOut.redactedCount + redErr.redactedCount + redOutTail.redactedCount + redErrTail.redactedCount;
+  const missingTail = (res.outTruncated && !safeOutTail) || (!res.mergedStderr && res.errTruncated && !safeErrTail);
   const effectiveNote = [
     note,
-    res.truncatedCapture ? "raw stream capped at 2MB (middle omitted; tail preserved)" : "",
+    res.truncatedCapture ? "capture incomplete; rerun with output to a file for the omitted bytes" : "",
     totalRedacted > 0 ? `redacted ${totalRedacted} secret(s)` : ""
   ]
     .filter(Boolean)
@@ -620,6 +633,7 @@ async function main() {
     maxBytes: MAX_FILTERED_OUTPUT_BYTES,
     note: effectiveNote || null,
     truncatedCapture: Boolean(res.truncatedCapture),
+    missingTail: Boolean(missingTail),
     sourceId
   });
 

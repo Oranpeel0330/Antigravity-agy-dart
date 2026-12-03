@@ -395,6 +395,41 @@ export function isLikelyEsmCode(src) {
   return false;
 }
 
+// Keep the original prefix for programmatic callers and a bounded rolling tail
+// for diagnostic previews when a process outgrows its capture limit.
+function captureStream(stream, maxBytes) {
+  const chunks = [];
+  const tailLimit = Math.min(32768, Math.ceil(maxBytes / 2));
+  let total = 0;
+  let tail;
+  let cursor = 0;
+  stream.on("data", chunk => {
+    const remaining = maxBytes - total;
+    if (remaining > 0) chunks.push(chunk.subarray(0, remaining));
+    total += chunk.length;
+    if (total <= maxBytes - tailLimit) return;
+    tail ??= Buffer.alloc(tailLimit);
+    const part = chunk.subarray(Math.max(0, chunk.length - tailLimit));
+    const first = Math.min(part.length, tailLimit - cursor);
+    part.copy(tail, cursor, 0, first);
+    part.copy(tail, 0, first);
+    cursor = (cursor + part.length) % tailLimit;
+  });
+  return () => {
+    const truncated = total > maxBytes;
+    const raw = Buffer.concat(chunks);
+    const prefix = truncated ? trimIncompleteUtf8Tail(raw) : raw;
+    let suffix = "";
+    if (truncated) {
+      const end = Buffer.concat([tail.subarray(cursor), tail.subarray(0, cursor)]);
+      let start = 0;
+      while (start < end.length && (end[start] & 0xc0) === 0x80) start++;
+      suffix = end.subarray(start).toString("utf8");
+    }
+    return { text: prefix.toString("utf8"), captured: prefix.length, total, truncated, suffix };
+  };
+}
+
 /** Run a process and capture stdout / stderr with time and byte bounding */
 export function runProcess({
   cmd,
@@ -409,16 +444,8 @@ export function runProcess({
   return new Promise((resolve) => {
     const effMaxBytes =
       Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
-        ? Math.floor(Number(maxBytes))
+        ? Math.max(1, Math.floor(Number(maxBytes)))
         : 10 * 1024 * 1024;
-    const stdoutBuffer = [];
-    const stderrBuffer = [];
-    let stdoutBytes = 0;
-    let stderrBytes = 0;
-    let stdoutStoredBytes = 0;
-    let stderrStoredBytes = 0;
-    let stdoutTruncated = false;
-    let stderrTruncated = false;
     let timedOut = false;
     let finished = false;
     let childExited = false;
@@ -442,6 +469,8 @@ export function runProcess({
     child.stdin?.on("error", () => {});
     child.stdout?.on("error", () => {});
     child.stderr?.on("error", () => {});
+    const readStdout = captureStream(child.stdout, effMaxBytes);
+    const readStderr = captureStream(child.stderr, effMaxBytes);
 
     const onFinish = (exitCode, signal) => {
       if (finished) return;
@@ -452,30 +481,25 @@ export function runProcess({
         forceCloseTimer = null;
       }
 
-      const rawStdout = Buffer.concat(stdoutBuffer);
-      const rawStderr = Buffer.concat(stderrBuffer);
-      const keptStdoutBuf = stdoutTruncated ? trimIncompleteUtf8Tail(rawStdout) : rawStdout;
-      const keptStderrBuf = stderrTruncated ? trimIncompleteUtf8Tail(rawStderr) : rawStderr;
-      const stdout = keptStdoutBuf.toString("utf8");
-      const stderr = keptStderrBuf.toString("utf8");
-      const rawBytes = stdoutBytes + stderrBytes;
-      const capturedBytes = keptStdoutBuf.length + keptStderrBuf.length;
-      const truncated = Boolean(stdoutTruncated || stderrTruncated);
+      const out = readStdout();
+      const err = readStderr();
 
       resolve({
         ok: exitCode === 0 && !timedOut,
         exitCode: timedOut ? 124 : (exitCode ?? (signal ? 1 : 0)),
         signal,
         timedOut,
-        stdout,
-        stderr,
-        stdoutBytes,
-        stderrBytes,
-        rawBytes,
-        capturedBytes,
-        stdoutTruncated,
-        stderrTruncated,
-        truncated,
+        stdout: out.text,
+        stderr: err.text,
+        stdoutTail: out.suffix,
+        stderrTail: err.suffix,
+        stdoutBytes: out.total,
+        stderrBytes: err.total,
+        rawBytes: out.total + err.total,
+        capturedBytes: out.captured + err.captured,
+        stdoutTruncated: out.truncated,
+        stderrTruncated: err.truncated,
+        truncated: out.truncated || err.truncated,
         maxBytes: effMaxBytes
       });
     };
@@ -541,40 +565,6 @@ export function runProcess({
         // ignore
       }
     }
-
-    child.stdout.on("data", (chunk) => {
-      stdoutBytes += chunk.byteLength;
-      if (stdoutStoredBytes < effMaxBytes) {
-        const remain = effMaxBytes - stdoutStoredBytes;
-        if (chunk.byteLength <= remain) {
-          stdoutBuffer.push(chunk);
-          stdoutStoredBytes += chunk.byteLength;
-        } else {
-          stdoutBuffer.push(chunk.subarray(0, remain));
-          stdoutStoredBytes = effMaxBytes;
-          stdoutTruncated = true;
-        }
-      } else {
-        stdoutTruncated = true;
-      }
-    });
-
-    child.stderr.on("data", (chunk) => {
-      stderrBytes += chunk.byteLength;
-      if (stderrStoredBytes < effMaxBytes) {
-        const remain = effMaxBytes - stderrStoredBytes;
-        if (chunk.byteLength <= remain) {
-          stderrBuffer.push(chunk);
-          stderrStoredBytes += chunk.byteLength;
-        } else {
-          stderrBuffer.push(chunk.subarray(0, remain));
-          stderrStoredBytes = effMaxBytes;
-          stderrTruncated = true;
-        }
-      } else {
-        stderrTruncated = true;
-      }
-    });
 
     child.on("error", (err) => {
       childExited = true;
@@ -730,7 +720,7 @@ export async function executeCode({
 }) {
   const effMaxBytes =
     Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
-      ? Math.floor(Number(maxBytes))
+      ? Math.max(1, Math.floor(Number(maxBytes)))
       : 10 * 1024 * 1024;
   const rawLang = typeof language === "string" ? language.trim() : "";
   const trimmedFile = typeof file === "string" ? file.trim() : "";

@@ -489,17 +489,16 @@ function boundDiffStat(rawStat) {
     .filter((l) => l.trim().length > 0);
   if (lines.length === 0) return "";
 
-  let selected = lines;
-  if (lines.length > MAX_DIFF_STAT_LINES) {
-    const summaryLine = lines[lines.length - 1];
-    const headCount = MAX_DIFF_STAT_LINES - 2;
-    const omitted = lines.length - 1 - headCount;
-    selected = [...lines.slice(0, headCount), `... (+${omitted} more file(s))`, summaryLine];
-  }
+  const joined = lines.join("\n");
+  if (lines.length <= MAX_DIFF_STAT_LINES && Buffer.byteLength(joined, "utf8") <= MAX_DIFF_STAT_BYTES) return joined;
 
-  const joined = selected.join("\n");
-  if (Buffer.byteLength(joined, "utf8") <= MAX_DIFF_STAT_BYTES) return joined;
-  return `${truncateUtf8Safe(joined, MAX_DIFF_STAT_BYTES - 16)}\n... [truncated]`;
+  const total = lines.pop();
+  for (let count = Math.min(lines.length - 1, MAX_DIFF_STAT_LINES - 2); count >= 0; count--) {
+    const notice = `... (+${lines.length - count} more file(s))`;
+    const excerpt = [...lines.slice(0, count), notice, total].join("\n");
+    if (Buffer.byteLength(excerpt, "utf8") <= MAX_DIFF_STAT_BYTES) return excerpt;
+  }
+  return truncateUtf8Safe(total, MAX_DIFF_STAT_BYTES);
 }
 
 const VALID_PORCELAIN_STATUS_CODES = new Set([" ", "M", "T", "A", "D", "R", "C", "U", "?", "!"]);
@@ -2162,7 +2161,10 @@ function buildAgentHandoffBrief({
           const rawLines = it.shrinkFenced.content.split("\n");
           let fitted = null;
           for (let keep = rawLines.length - 1; keep >= 1; keep--) {
-            const subContent = rawLines.slice(0, keep).join("\n");
+            // git diff --stat ends with the change totals; keep that line in every smaller sample.
+            const subContent = (it.sectionId === "git"
+              ? [...rawLines.slice(0, keep - 1), rawLines.at(-1)]
+              : rawLines.slice(0, keep)).join("\n");
             const cand = `${it.shrinkFenced.prefix}\n${wrapSafeFence(subContent, it.shrinkFenced.lang)}`;
             const attempt = tryMeasureWith(it.sectionId, it.order, cand);
             if (attempt.bytes <= budget) {
@@ -2171,15 +2173,16 @@ function buildAgentHandoffBrief({
             }
           }
           if (!fitted && rawLines.length > 0) {
-            // Try clipping single first line inside closed fence accounting for exact backtick run width
-            const lineRuns = rawLines[0].match(/`+/g) || [];
+            // Measure the actual line that will remain inside the closed fence.
+            const retainedLine = it.sectionId === "git" ? rawLines.at(-1) : rawLines[0];
+            const lineRuns = retainedLine.match(/`+/g) || [];
             const maxFenceLen = Math.max(3, lineRuns.reduce((m, r) => Math.max(m, r.length), 0) + 1);
             const dummyFence = "`".repeat(maxFenceLen);
             const emptyTemplate = `${it.shrinkFenced.prefix}\n${dummyFence}${it.shrinkFenced.lang}\n\n${dummyFence}`;
             const baseEmpty = tryMeasureWith(it.sectionId, it.order, emptyTemplate);
             const availForLine = budget - baseEmpty.bytes;
             if (availForLine >= 16) {
-              const clippedLine = truncateUtf8Safe(rawLines[0], availForLine);
+              const clippedLine = truncateUtf8Safe(retainedLine, availForLine);
               if (clippedLine) {
                 const cand = `${it.shrinkFenced.prefix}\n${wrapSafeFence(clippedLine, it.shrinkFenced.lang)}`;
                 const attempt = tryMeasureWith(it.sectionId, it.order, cand);
@@ -2475,9 +2478,8 @@ export function buildHandoffBrief({
     cpLines.push(buildLine);
     summaryParts.push(`build=${lastBuild.ok ? "PASS" : "FAIL"}`);
   }
-  if (cpLines.length > 0) {
-    sections.push(`## Session Checkpoint\n${cpLines.join("\n")}`);
-  }
+  const checkpointSection = `## Session Checkpoint\n${cpLines.join("\n")}`;
+  if (cpLines.length > 0) sections.push(checkpointSection);
 
   // 4. Recent indexed FTS5 handles
   if (recentSources.length > 0) {
@@ -2560,7 +2562,18 @@ export function buildHandoffBrief({
 
     if (budget > footerBytes + 32) {
       const bodyBudget = budget - footerBytes;
-      let cutBody = truncateUtf8Safe(redactedBody, bodyBudget);
+      let body = redactedBody;
+      const failedChecks = [!lastTest?.ok && testLine, !lastBuild?.ok && buildLine].filter(Boolean);
+      if (failedChecks.length) {
+        // The detailed file list can fill the preview before the actionable failure is reached.
+        const rest = cpLines.filter(line => !failedChecks.includes(line));
+        const remainingSections = sections.slice(1).map(section =>
+          section === checkpointSection ? (rest.length ? `## Session Checkpoint\n${rest.join("\n")}` : "") : section
+        );
+        body = redactSecrets([sections[0], `## Failing Checks\n${failedChecks.join("\n")}`, ...remainingSections]
+          .filter(Boolean).join("\n\n")).text;
+      }
+      let cutBody = truncateUtf8Safe(body, bodyBudget);
       // Prefer breaking cleanly on a newline if it preserves at least 60% of available body budget
       const lastNl = cutBody.lastIndexOf("\n");
       if (lastNl > 0 && Buffer.byteLength(cutBody.slice(0, lastNl), "utf8") >= Math.floor(bodyBudget * 0.6)) {

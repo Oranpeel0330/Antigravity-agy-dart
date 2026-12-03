@@ -177,24 +177,8 @@ function buildBoundedToolRpcResponse(id, rawText, isError, maxRpcBytes = 8799) {
   if (Buffer.byteLength(JSON.stringify(initialEnv), "utf8") <= maxRpcBytes) {
     return initialEnv;
   }
-  const suffix = "\n... [truncated to stay <=8.8KB UTF-8]";
-  let lo = 0;
-  let hi = Buffer.byteLength(wellFormed, "utf8");
-  let best = "";
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const cand = `${sliceUtf8Bytes(wellFormed, mid)}${suffix}`;
-    if (Buffer.byteLength(JSON.stringify(makeEnv(cand)), "utf8") <= maxRpcBytes) {
-      best = cand;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  if (!best) {
-    best = sliceUtf8Bytes(wellFormed, Math.max(0, maxRpcBytes - 160));
-  }
-  return makeEnv(best);
+  const available = maxRpcBytes - Buffer.byteLength(JSON.stringify(makeEnv("")));
+  return makeEnv(fitToolText(wellFormed, wellFormed.length, available, true));
 }
 var McpStdioServer = class {
   tools = /* @__PURE__ */ new Map();
@@ -1477,7 +1461,7 @@ async function runShellCommandAsync(command, options) {
   }
   return spawnAndCollect(command, [], true, options);
 }
-function captureProcessStream(stream, limit, keepFailureTail) {
+function captureProcessStream(stream, limit, keepTail) {
   const chunks = [];
   let captured = 0;
   let overflow = 0;
@@ -1492,7 +1476,7 @@ function captureProcessStream(stream, limit, keepFailureTail) {
     }
     const excess = chunk.length - take;
     if (!excess) return;
-    if (keepFailureTail && tailCapacity) {
+    if (keepTail && tailCapacity) {
       ring ??= Buffer.allocUnsafe(tailCapacity);
       const length = Math.min(excess, tailCapacity);
       const offset = (overflow + excess - length) % tailCapacity;
@@ -1504,9 +1488,9 @@ function captureProcessStream(stream, limit, keepFailureTail) {
   });
   return {
     get truncated() { return overflow > 0; },
-    text(failed) {
+    text() {
       const head = Buffer.concat(chunks, captured);
-      if (!failed || !ring) return decodeProcessOutput(head, overflow > 0);
+      if (!ring) return decodeProcessOutput(head, overflow > 0);
       const cursor = overflow % tailCapacity;
       const tail = overflow >= tailCapacity
         ? Buffer.concat([ring.subarray(cursor), ring.subarray(0, cursor)])
@@ -1553,8 +1537,8 @@ function spawnAndCollect(commandOrBin, args, shell, options) {
       });
       return;
     }
-    const stdout = captureProcessStream(child.stdout, maxOutputBytes, options.keepFailureTail);
-    const stderr = captureProcessStream(child.stderr, maxOutputBytes, options.keepFailureTail);
+    const stdout = captureProcessStream(child.stdout, maxOutputBytes, options.keepOutputTail);
+    const stderr = captureProcessStream(child.stderr, maxOutputBytes, options.keepOutputTail);
     let settleFallbackTimer = null;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -1577,8 +1561,8 @@ function spawnAndCollect(commandOrBin, args, shell, options) {
         signal,
         timedOut,
         durationMs: Date.now() - startMs,
-        stdout: stdout.text(exitCode !== 0 || timedOut),
-        stderr: stderr.text(exitCode !== 0 || timedOut),
+        stdout: stdout.text(),
+        stderr: stderr.text(),
         truncated: stdout.truncated || stderr.truncated,
         error
       });
@@ -2189,71 +2173,20 @@ function truncateWithNotice(text, maxChars) {
 ... [truncated: showed ${slice.length} of ${text.length} chars]`;
   return result.length <= maxChars ? result : sliceSafeChars(result, maxChars);
 }
-function fitSectionsToBudget(sections, maxChars, separator = "\n\n") {
-  if (sections.length === 0 || maxChars <= 0) return "";
-  const joined = sections.join(separator);
-  if (joined.length <= maxChars) return joined;
-  const sepTotal = separator.length * (sections.length - 1);
-  if (sepTotal >= maxChars) {
-    return truncateWithNotice(joined, maxChars);
-  }
-  let remainingBudget = maxChars - sepTotal;
-  const budgets = new Array(sections.length).fill(0);
-  const order = sections.map((s, idx) => ({ idx, len: s.length })).sort((a, b) => a.len - b.len);
-  for (let i = 0; i < order.length; i++) {
-    const remainingCount = order.length - i;
-    const share = Math.floor(remainingBudget / remainingCount);
-    const item = order[i];
-    if (item.len <= share) {
-      budgets[item.idx] = item.len;
-      remainingBudget -= item.len;
-    } else {
-      for (let j = i; j < order.length; j++) {
-        const rem = order.length - j;
-        const alloc = Math.floor(remainingBudget / rem);
-        budgets[order[j].idx] = alloc;
-        remainingBudget -= alloc;
-      }
-      break;
-    }
-  }
-  const fitted = sections.map((sec, idx) => truncateWithNotice(sec, budgets[idx] ?? 0)).join(separator);
-  return fitted.length <= maxChars ? fitted : truncateWithNotice(fitted, maxChars);
+function toolTextByteBudget(rpcId, isError = false) {
+  return rpcId === undefined ? DEFAULT_INLINE_MAX_BYTES :
+    DEFAULT_INLINE_MAX_BYTES - 1 - Buffer.byteLength(JSON.stringify(makeToolRpcResponse(rpcId, "", isError)));
 }
+
 function fitSectionsToByteBudget(sections, maxChars, maxBytes, separator = "\n\n") {
-  const charFitted = fitSectionsToBudget(sections, maxChars, separator);
-  if (maxBytes === void 0 || Buffer.byteLength(charFitted, "utf8") <= maxBytes) {
-    return charFitted;
+  if (!sections.length) return "";
+  const separators = sections.length - 1;
+  if (separator.length * separators >= maxChars || escapedTextBytes(separator) * separators >= maxBytes) {
+    return fitToolText(sections.join(separator), maxChars, maxBytes, true);
   }
-  const sepBytes = Buffer.byteLength(separator, "utf8") * (sections.length - 1);
-  if (sepBytes >= maxBytes) {
-    return truncateWithByteNotice(charFitted, maxBytes);
-  }
-  let remainingBytes = maxBytes - sepBytes;
-  const byteBudgets = new Array(sections.length).fill(0);
-  const order = sections.map((s, idx) => ({ idx, bytes: Buffer.byteLength(s, "utf8") })).sort((a, b) => a.bytes - b.bytes);
-  for (let i = 0; i < order.length; i++) {
-    const remainingCount = order.length - i;
-    const share = Math.floor(remainingBytes / remainingCount);
-    const item = order[i];
-    if (item.bytes <= share) {
-      byteBudgets[item.idx] = item.bytes;
-      remainingBytes -= item.bytes;
-    } else {
-      for (let j = i; j < order.length; j++) {
-        const rem = order.length - j;
-        const alloc = Math.floor(remainingBytes / rem);
-        byteBudgets[order[j].idx] = alloc;
-        remainingBytes -= alloc;
-      }
-      break;
-    }
-  }
-  let fitted = sections.map((sec, idx) => truncateWithByteNotice(sec, byteBudgets[idx] ?? 0)).join(separator);
-  if (fitted.length > maxChars) {
-    fitted = truncateWithNotice(fitted, maxChars);
-  }
-  return Buffer.byteLength(fitted, "utf8") <= maxBytes ? fitted : truncateWithByteNotice(fitted, maxBytes);
+  const charBudgets = computeWaterFillBudgets(sections.map(s => s.length), maxChars - separator.length * separators);
+  const byteBudgets = computeWaterFillBudgets(sections.map(escapedTextBytes), maxBytes - escapedTextBytes(separator) * separators);
+  return sections.map((section, i) => fitToolText(section, charBudgets[i], byteBudgets[i], true)).join(separator);
 }
 var ERROR_LINE_PATTERN = /(?:\berr!|\b(?:error|fail|failed|failing|exception|traceback|panic|fatal|assertion|syntaxerror|typeerror|referenceerror|zoderror|validationerror|ts\d{4}|e\d{4}|cannot find|not found|unexpected|undefined)\b|caused by:|application failed to start|compilation error|<<<\s*(?:failure|error)|找不到符号|符号:|位置:)/i;
 var ROOT_CAUSE_HEADER_PATTERN = /(?:^\s*(?:description|action):|caused by:|application failed to start|⎯+\s*failed tests|compilation error)/i;
@@ -2284,10 +2217,25 @@ function isFailureNoiseLine(line) {
   return false;
 }
 var SUMMARY_LINE_PATTERN = /\b(passed|tests?|specs?|suites?|ok|warnings?|errors?|built in|compiled|done in|finished)\b/i;
-function isRecognizedTestCheck(command, cwd) {
-  if (typeof filterRulesMod?.compactPassingTestOutput !== "function") return false;
-  const id = filterRulesMod.matchFilterRule(command, { cwd, builtinOnly: true })?.rule.id;
-  return id === "test-runner" || id === "playwright";
+function getPassingOutputFormatter(command, cwd) {
+  const id = filterRulesMod?.matchFilterRule(command, { cwd, builtinOnly: true })?.rule.id;
+  if (id === "test-runner" || id === "playwright") return filterRulesMod.compactPassingTestOutput;
+  if (id === "build-lint") return filterRulesMod.compactPassingBuildOutput;
+  return formatGenericPassingOutput;
+}
+function formatGenericPassingOutput(output, maxBytes, maxChars) {
+  const lines = output.split("\n").map(line => line.trim()).filter(Boolean);
+  const diagnostics = lines.filter(line =>
+    /\bwarn(?:ing)?\b|\bdeprecated\b|警告|错误/i.test(line) || filterRulesMod?.isFailureAnchorLine(line)
+  );
+  if (diagnostics.length) {
+    const last = lines.at(-1);
+    if (last !== diagnostics.at(-1)) diagnostics.push(last);
+    return fitToolText(diagnostics.join("\n"), maxChars, maxBytes, true);
+  }
+  const summaries = lines.filter(line => SUMMARY_LINE_PATTERN.test(line));
+  const picked = summaries.length ? summaries.slice(-2) : lines.length <= 2 ? lines : lines.slice(-1);
+  return truncateWithNotice(picked.join(" | "), Math.min(maxChars, 320));
 }
 function formatCompactCommandOutput(params) {
   const out = normalizeTerminalOutput(params.stdout);
@@ -2308,11 +2256,7 @@ ${tail}` : "TIMED OUT (no output)",
   }
   if (params.exitCode === 0) {
     if (!combined) return "OK";
-    if (params.passingTest) return filterRulesMod.compactPassingTestOutput(combined, params.maxBytes, params.maxChars);
-    const lines2 = combined.split("\n").map((l) => l.trim()).filter(Boolean);
-    const summaryLines = lines2.filter((l) => SUMMARY_LINE_PATTERN.test(l));
-    const picked = summaryLines.length > 0 ? summaryLines.slice(-2) : lines2.length <= 2 ? lines2 : [lines2[lines2.length - 1]];
-    return truncateWithNotice(picked.join(" | "), Math.min(params.maxChars, 320));
+    return (params.formatPassingOutput || formatGenericPassingOutput)(combined, params.maxBytes, params.maxChars);
   }
   const rawLines = combined.split("\n");
   const filteredLines = rawLines.filter((line) => !isFailureNoiseLine(line));
@@ -3593,10 +3537,7 @@ ${summaryLines.join("\n")}`,
       );
     }
     return {
-      text: truncateWithByteNotice(
-        partialParts.join("\n\n"),
-        DEFAULT_INLINE_MAX_BYTES
-      ),
+      text: fitSectionsToByteBudget(partialParts, DEFAULT_INLINE_MAX_BYTES, toolTextByteBudget(options.rpcId, true)),
       isError: true
     };
   }
@@ -3628,12 +3569,12 @@ ${summaryLines.join("\n")}`];
       );
       const res = await runShellCommandAsync(verifySpec.command, {
         cwd: verifyCwd,
+        keepOutputTail: true,
         timeoutMs
       });
       BATCH_SEARCH_CACHE.clear();
       const status = res.timedOut ? "TIMEOUT" : res.exitCode === 0 ? "PASS" : `FAIL (exit ${res.exitCode ?? "err"})`;
-      const verifyHeader = `\nVerify [${status} in ${res.durationMs}ms] \`${verifySpec.command}\`:\n`;
-      const verifyBytes = DEFAULT_INLINE_MAX_BYTES - Buffer.byteLength(parts.join("\n")) - 1 - Buffer.byteLength(verifyHeader);
+      const textBytes = toolTextByteBudget(options.rpcId);
       const formatted = formatCompactCommandOutput({
         stdout: res.stdout,
         stderr: res.stderr,
@@ -3641,8 +3582,9 @@ ${summaryLines.join("\n")}`];
         timedOut: res.timedOut,
         error: res.error,
         maxChars: maxVerifyChars,
-        maxBytes: Math.max(0, verifyBytes),
-        passingTest: res.exitCode === 0 && isRecognizedTestCheck(verifySpec.command, verifyCwd)
+        maxBytes: textBytes,
+        retainFailureEnds: true,
+        formatPassingOutput: res.exitCode === 0 && getPassingOutputFormatter(verifySpec.command, verifyCwd)
       });
       const combinedVerifyOutput = [
         normalizeTerminalOutput(res.stdout),
@@ -3661,11 +3603,20 @@ ${summaryLines.join("\n")}`];
         summaryLine: `Verify [${status} in ${res.durationMs}ms] \`${verifySpec.command}\`:`,
         output: combinedVerifyOutput || formatted
       };
-      parts.push(verifyHeader + formatted);
+      const prefix = `\nVerify [${status} in ${res.durationMs}ms] \``;
+      const suffix = "\`:\n" + (res.truncated ? "[middle process output omitted]\n" : "");
+      const command = verifySpec.command.replace(/[\r\n]+/g, " ");
+      const verifyBody = fitToolText(formatted, maxVerifyChars, textBytes, true);
+      const verifyBytes = computeWaterFillBudgets([
+        escapedTextBytes(parts[0]), escapedTextBytes(prefix + command + suffix + verifyBody)
+      ], textBytes - escapedTextBytes("\n"))[1];
+      const available = verifyBytes - escapedTextBytes(prefix + suffix);
+      const commandBytes = available - Math.min(escapedTextBytes(verifyBody), Math.floor(available / 2));
+      const echo = fitToolText(command, commandBytes, commandBytes, true, true);
+      parts.push(prefix + echo + suffix + fitToolText(verifyBody, maxVerifyChars, available - escapedTextBytes(echo), true));
     }
   }
-  const outText = parts.join("\n");
-  const finalText = truncateWithByteNotice(outText, DEFAULT_INLINE_MAX_BYTES);
+  const finalText = fitSectionsToByteBudget(parts, DEFAULT_INLINE_MAX_BYTES, toolTextByteBudget(options.rpcId), "\n");
   return {
     text: finalText,
     isError: false,
@@ -5602,7 +5553,7 @@ async function runBatchSearch(input, options = {}) {
     return { text: `Error: cwd does not exist: ${baseCwd}`, isError: true };
   }
   const maxChars = clampInt(input.maxChars ?? 8500, 500, DEFAULT_INLINE_MAX_BYTES);
-  const maxBytes = DEFAULT_INLINE_MAX_BYTES;
+  const maxBytes = toolTextByteBudget(options.rpcId);
   // Git state, fuzzy rankings and mtime ordering depend on candidates outside the tracked result set.
   const bypassCache = queriesList.some((q) => q?.type === "git" || q?.type === "fuzzy" || q?.sortBy === "mtime");
   const ttlMs = bypassCache ? 0 : getSearchCacheTtlMs();
@@ -5617,7 +5568,7 @@ async function runBatchSearch(input, options = {}) {
   if (ttlMs > 0) {
     const worktreeFp = await computeWorktreeFingerprint(baseCwd, queriesList);
     const canonicalQueriesJson = JSON.stringify(stableSortObject(queriesList));
-    cacheKey = `${normalizeFileCacheKey(baseCwd)}|${maxChars}|${Boolean(options.forceNodeFallback)}|${canonicalQueriesJson}|${worktreeFp}`;
+    cacheKey = `${normalizeFileCacheKey(baseCwd)}|${maxChars}|${maxBytes}|${Boolean(options.forceNodeFallback)}|${canonicalQueriesJson}|${worktreeFp}`;
     const cached = BATCH_SEARCH_CACHE.get(cacheKey);
     if (cached) {
       const now = Date.now();
@@ -6186,7 +6137,7 @@ async function runReadSlices(input, options = {}) {
     1e3,
     DEFAULT_INLINE_MAX_BYTES
   );
-  const maxBytes = DEFAULT_INLINE_MAX_BYTES;
+  const maxBytes = toolTextByteBudget(options.rpcId);
   const fileCache = /* @__PURE__ */ new Map();
   const normalizeCacheKey = normalizeFileCacheKey;
   async function loadLines(absPath, { useSliceCache = false, existingStat = null } = {}) {
@@ -6221,7 +6172,7 @@ async function runReadSlices(input, options = {}) {
     }
     return entry;
   }
-  const sections = [];
+  let sections = [];
   const measuredFiles = /* @__PURE__ */ new Map();
   const measuredRelPaths = [];
   const recordMeasuredFile = (cacheKey, size, relPath) => {
@@ -6396,8 +6347,9 @@ ERROR: 'ranges' must be a non-empty array of [startLine, endLine] pairs`;
           if (validRanges > 0) {
             recordMeasuredFile(cacheKey, size, relPath);
           }
-          return `## Slice: ${relPath} (${totalLines} lines)
-${blocks.join("\n")}`;
+          // Each explicitly requested range competes for space independently.
+          blocks[0] = `## Slice: ${relPath} (${totalLines} lines)\n${blocks[0]}`;
+          return blocks;
         } catch (err) {
           if (err && err.code === "ENOENT") {
             OUTLINE_SYMBOL_CACHE.delete(cacheKey);
@@ -6414,7 +6366,7 @@ ERROR: ${err instanceof Error ? err.message : String(err)}`;
         }
       })
     );
-    sections.push(...sliceResults);
+    sections = sections.concat(...sliceResults);
   }
   let fullFileRawBytes = 0;
   for (const sz of measuredFiles.values()) {
@@ -6430,11 +6382,10 @@ ERROR: ${err instanceof Error ? err.message : String(err)}`;
     ok: 1
   };
   const rawJoined = sections.join("\n\n");
-  const rawBytes = Buffer.byteLength(rawJoined, "utf8");
-  const isOverBudget = rawJoined.length > maxChars || rawBytes > maxBytes;
+  const isOverBudget = rawJoined.length > maxChars || escapedTextBytes(rawJoined) > maxBytes;
   const activeTip = isOverBudget && slices.length > 0 ? SLICE_TRUNCATION_TIP : isOverBudget && outlines.length > 20 ? OUTLINE_BATCH_TIP : null;
   if (activeTip && maxChars > activeTip.length + 200) {
-    const tipBytes = Buffer.byteLength(activeTip, "utf8");
+    const tipBytes = escapedTextBytes(activeTip);
     const body = fitSectionsToByteBudget(
       sections,
       maxChars - activeTip.length,
@@ -6459,10 +6410,10 @@ import { promises as fs4 } from "node:fs";
 function escapedTextBytes(text) {
   return Buffer.byteLength(JSON.stringify(text)) - 2;
 }
-function fitCheckText(text, maxChars, maxBytes, keepTail = false) {
+function fitToolText(text, maxChars, maxBytes, keepTail = false, inline = false) {
   if (text.length <= maxChars && escapedTextBytes(text) <= maxBytes) return text;
   const limit = Math.max(0, Math.min(maxChars, maxBytes));
-  const marker = limit >= 64 ? "\n... [truncated] ...\n" : limit >= 6 ? "..." : "";
+  const marker = !inline && limit >= 64 ? "\n... [truncated] ...\n" : limit >= 6 ? "..." : "";
   let lo = 0;
   let hi = Math.min(text.length, limit - marker.length);
   let fitted = marker;
@@ -6481,6 +6432,34 @@ function fitCheckText(text, maxChars, maxBytes, keepTail = false) {
     }
   }
   return fitted;
+}
+
+function allocateCheckBudgets(blocks, sizes, total) {
+  // First give failed checks room for their status, echoed command and cause.
+  // Reserve at most half the batch, then share all remaining space as usual.
+  const priority = computeWaterFillBudgets(sizes.map((size, i) =>
+    blocks[i].passed || blocks[i].skippedForBudget ? 0 : Math.min(size, 256)
+  ), Math.floor(total / 2));
+  const remaining = total - priority.reduce((sum, n) => sum + n, 0);
+  const extra = computeWaterFillBudgets(sizes.map((size, i) => size - priority[i]), remaining);
+  return extra.map((n, i) => n + priority[i]);
+}
+
+function fitRunCheckHeading(block, spec, chars, bytes, reservedChars, reservedBytes) {
+  if (block.headerPrefix.length <= chars - reservedChars && escapedTextBytes(block.headerPrefix) <= bytes - reservedBytes) {
+    return block.headerPrefix;
+  }
+  const command = spec.command.replace(/[\r\n]+/g, " ");
+  const named = `## [${block.badge}] ${spec.name}\n$ ${command}\n`;
+  if (named.length < chars && escapedTextBytes(named) < bytes) return named;
+  // Preserve the parser's delimiters. Clipping the heading and appending a
+  // diagnostic to that same line turns the diagnostic into part of the name.
+  const heading = `## [${block.badge}]\n`;
+  if (heading.length > chars || escapedTextBytes(heading) > bytes) return "";
+  const echo = `${heading}$ \n`;
+  const clipped = fitToolText(command, chars - reservedChars - echo.length,
+    bytes - reservedBytes - escapedTextBytes(echo), false, true);
+  return clipped ? `${heading}$ ${clipped}\n` : heading;
 }
 async function mapWithConcurrency(items, concurrency, worker) {
   const results = new Array(items.length);
@@ -6600,7 +6579,7 @@ async function runChecks(input, options = {}) {
       const effectiveTimeoutMs = Math.max(100, Math.min(spec.timeoutMs, Math.floor(remainingMs)));
       const result = await runShellCommandAsync(spec.command, {
         cwd: spec.cwd,
-        keepFailureTail: true,
+        keepOutputTail: true,
         timeoutMs: effectiveTimeoutMs
       });
       const passed = !result.error && !result.timedOut && result.exitCode === 0;
@@ -6620,13 +6599,14 @@ async function runChecks(input, options = {}) {
       return { skippedForBudget: true, passed: false, naturalLen: block.length, fixedBlock: block };
     }
     const badge = result.error ? "ERROR" : result.timedOut ? "TIMEOUT" : passed ? "PASS" : `FAIL (exit ${result.exitCode ?? "err"})`;
+    const captureNotice = result.truncated ? "[middle process output omitted] " : "";
     if (outputMode === "full") {
       const combined = [
         normalizeTerminalOutput(result.stdout),
         normalizeTerminalOutput(result.stderr)
       ].filter(Boolean).join("\n");
       const rawBody = result.error ? `spawn error: ${result.error}` : combined || "(no output)";
-      const headerPrefix = `## [${badge}] ${spec.name} (${result.durationMs}ms)\n$ ${spec.command}\n`;
+      const headerPrefix = `## [${badge}] ${spec.name} (${result.durationMs}ms)\n$ ${spec.command}\n` + captureNotice;
       return {
         skippedForBudget: false,
         passed,
@@ -6636,29 +6616,28 @@ async function runChecks(input, options = {}) {
         naturalLen: headerPrefix.length + rawBody.length
       };
     }
-    const passingTest = passed && isRecognizedTestCheck(spec.command, spec.cwd);
-    const maxProbe = passed && !passingTest ? 300 : usableChars;
+    const formatPassingOutput = passed && getPassingOutputFormatter(spec.command, spec.cwd);
     const rawCompact = formatCompactCommandOutput({
       stdout: result.stdout,
       stderr: result.stderr,
       exitCode: result.exitCode,
       timedOut: result.timedOut,
       error: result.error,
-      maxChars: maxProbe,
+      maxChars: usableChars,
       maxBytes,
       retainFailureEnds: !passed,
-      passingTest
+      formatPassingOutput
     });
-    const headerPrefix = passed
+    const headerPrefix = (passed
       ? `- [PASS ${result.durationMs}ms] ${spec.name} (\`${spec.command}\`): `
-      : `## [${badge} ${result.durationMs}ms] ${spec.name}\n$ ${spec.command}\n`;
+      : `## [${badge} ${result.durationMs}ms] ${spec.name}\n$ ${spec.command}\n`) + captureNotice;
     return {
       skippedForBudget: false,
       passed,
       badge,
       headerPrefix,
       rawBody: rawCompact,
-      passingTest,
+      formatPassingOutput,
       naturalLen: headerPrefix.length + rawCompact.length
     };
   });
@@ -6668,27 +6647,27 @@ async function runChecks(input, options = {}) {
   const rpcOverhead = options.rpcId === undefined ? 0 :
     Buffer.byteLength(JSON.stringify(makeToolRpcResponse(options.rpcId, "", false))) + 1;
   const bodyBytes = maxBytes - rpcOverhead - escapedTextBytes(summaryHeader) - escapedTextBytes(separator) * outcomes.length;
-  const charBudgets = computeWaterFillBudgets(preFormatted.map((p) => p.naturalLen), bodyChars);
-  const byteBudgets = computeWaterFillBudgets(
-    preFormatted.map((p) => escapedTextBytes(p.fixedBlock ?? p.headerPrefix + p.rawBody)), bodyBytes
+  const charBudgets = allocateCheckBudgets(preFormatted, preFormatted.map((p) => p.naturalLen), bodyChars);
+  const byteBudgets = allocateCheckBudgets(
+    preFormatted, preFormatted.map((p) => escapedTextBytes(p.fixedBlock ?? p.headerPrefix + p.rawBody)), bodyBytes
   );
   const blocks = preFormatted.map((pre, idx) => {
     const chars = charBudgets[idx];
     const bytes = byteBudgets[idx];
-    if (pre.skippedForBudget) return fitCheckText(pre.fixedBlock, chars, bytes, true);
+    if (pre.skippedForBudget) return fitToolText(pre.fixedBlock, chars, bytes, true);
     if (pre.naturalLen <= chars && escapedTextBytes(pre.headerPrefix + pre.rawBody) <= bytes) {
       return pre.headerPrefix + pre.rawBody;
     }
-    // A long command line should not consume the entire allowance of a failed check.
-    const reservedChars = pre.passed ? 0 : Math.min(Math.floor(chars / 2), pre.rawBody.length);
-    const reservedBytes = pre.passed ? 0 : Math.min(Math.floor(bytes / 2), escapedTextBytes(pre.rawBody));
-    const prefix = fitCheckText(pre.headerPrefix, chars - reservedChars, bytes - reservedBytes);
+    // A long command line must leave room for the actual result, even on exit 0.
+    const reservedChars = Math.min(Math.floor(chars / 2), pre.rawBody.length);
+    const reservedBytes = Math.min(Math.floor(bytes / 2), escapedTextBytes(pre.rawBody));
+    const prefix = fitRunCheckHeading(pre, outcomes[idx].spec, chars, bytes, reservedChars, reservedBytes);
     const bodyCharLimit = chars - prefix.length;
     const bodyByteLimit = bytes - escapedTextBytes(prefix);
-    const body = pre.passingTest ? formatCompactCommandOutput({
-      ...outcomes[idx].result, passingTest: true, maxChars: bodyCharLimit, maxBytes: bodyByteLimit
+    const body = pre.formatPassingOutput ? formatCompactCommandOutput({
+      ...outcomes[idx].result, formatPassingOutput: pre.formatPassingOutput, maxChars: bodyCharLimit, maxBytes: bodyByteLimit
     }) : pre.rawBody;
-    return prefix + fitCheckText(body, bodyCharLimit, bodyByteLimit, !pre.passed);
+    return prefix + fitToolText(body, bodyCharLimit, bodyByteLimit, true);
   });
   let totalCheckRawBytes = 0;
   for (const { skippedForBudget, result } of outcomes) {

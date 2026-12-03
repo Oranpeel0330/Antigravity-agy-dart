@@ -493,6 +493,19 @@ export function truncateTailUtf8Safe(text, maxBytes) {
   return out;
 }
 
+function boundedTail(text, maxBytes, maxChars) {
+  if (maxChars <= 0) return "";
+  return truncateTailUtf8Safe(text.slice(-maxChars).replace(/^[\uDC00-\uDFFF]/, ""), maxBytes);
+}
+
+function joinUtf8Ends(text, contentBytes, contentChars, marker, headShare) {
+  const headBytes = Math.floor(contentBytes * headShare);
+  const headChars = Math.floor(contentChars * headShare);
+  const head = truncateUtf8Safe(text.slice(0, headChars).replace(/[\uD800-\uDBFF]$/, ""), headBytes).trimEnd();
+  const tail = boundedTail(text, contentBytes - headBytes, contentChars - headChars).trimStart();
+  return head + marker + tail;
+}
+
 /** Preserve both head context (~35%) and failure tail/summary (~65%) within <= maxBytes UTF-8 */
 export function truncateHeadTailUtf8Safe(
   text, maxBytes,
@@ -504,14 +517,8 @@ export function truncateHeadTailUtf8Safe(
   const markerBytes = Buffer.byteLength(marker, "utf8");
   const avail = maxBytes - markerBytes;
   const availChars = maxChars - marker.length;
-  const tailWithin = (bytes, chars) => truncateTailUtf8Safe(text.slice(-chars).replace(/^[\uDC00-\uDFFF]/, ""), bytes);
-  if (avail < 200 || availChars < 64) return tailWithin(maxBytes, maxChars);
-  const headBudget = Math.floor(avail * 0.35);
-  const tailBudget = avail - headBudget;
-  const headChars = Math.floor(availChars * 0.35);
-  const head = truncateUtf8Safe(text.slice(0, headChars).replace(/[\uD800-\uDBFF]$/, ""), headBudget).trimEnd();
-  const tail = tailWithin(tailBudget, availChars - headChars).trimStart();
-  return `${head}${marker}${tail}`;
+  if (avail < 200 || availChars < 64) return boundedTail(text, maxBytes, maxChars);
+  return joinUtf8Ends(text, avail, availChars, marker, 0.35);
 }
 
 const TEMPLATE_ISO_TS_RE = /\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b/g;
@@ -624,7 +631,7 @@ export function collapseRepetitiveLogTemplates(
   for (let i = 0; i < n; i++) {
     const raw = rawLines[i];
     const total = TEST_TOTAL_LINE.test(raw);
-    const anchor = !total && isFailureAnchorLine(raw);
+    const anchor = !total && isFailureAnchorLine(raw, { includeTimeout: true });
     isTotal[i] = total ? 1 : 0;
     isAnchor[i] = anchor ? 1 : 0;
     const norm = normalizeLogTemplateLine(raw, anchor);
@@ -879,7 +886,7 @@ export function compactFailureWithErrorAnchors(text, maxBytes) {
   const anchors = [];
   const anchorSet = new Set();
   for (let i = 0; i < lines.length; i++) {
-    if (isFailureAnchorLine(lines[i])) {
+    if (isFailureAnchorLine(lines[i], { includeTimeout: true })) {
       anchors.push(i);
       anchorSet.add(i);
     }
@@ -1810,23 +1817,6 @@ export function unwrapSafeCompoundCommand(commandLine) {
 
 const SKIP_FLAGS_RE =
   /(?:^|\s)(?:--help|-h|--version|-V|--watch|-w|--ui|--interactive|-i|--json|--porcelain(?:=\S+)?|--short|-s|--stat|--numstat|--shortstat|--name-only|--name-status|--format(?:=\S+)?|--pretty(?:=\S+)?|--reporter(?:=|\s+)json|(?:--output|-o)(?:=|\s+)(?:json|yaml|jsonpath\S*|go-template\S*)|-o(?:json|yaml))(?=\s|$)/;
-
-function compactLinesBudget(lines, maxBytes) {
-  const out = [];
-  let used = 0;
-  let omitted = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const b = Buffer.byteLength(line, "utf8") + 1;
-    if (used + b > maxBytes) {
-      omitted = lines.length - i;
-      break;
-    }
-    out.push(line);
-    used += b;
-  }
-  return { text: out.join("\n"), omitted };
-}
 
 /**
  * Defensive zero-dep ReDoS validator for user-provided project filter regexes.
@@ -3127,6 +3117,11 @@ function filterGitDiff(combined, exitCode, ctx = {}) {
 
   for (let idx = 0; idx < lines.length; idx++) {
     const line = lines[idx];
+    // Git can warn about line endings or a missing object even on a successful diff.
+    if ((!isWordDiffCmd || !inHunk) && /^(?:warning|error|fatal):/i.test(line)) {
+      entries.push({ text: line, kind: "meta" });
+      continue;
+    }
     const fromMatch = /^From ([0-9a-f]{40})\s/.exec(line);
     if (fromMatch) {
       inHunk = false;
@@ -3235,6 +3230,7 @@ function filterGitDiff(combined, exitCode, ctx = {}) {
   const headerBytes = Buffer.byteLength(summaryHeader, "utf8");
   const hunkBudget = Math.max(800, effectiveMaxBytes - headerBytes - 180);
   const ctxHint = ctx?.sourceId ? `ctx_search(sourceId:"${ctx.sourceId}")` : "ctx_search";
+  const omitted = `\n... [middle diff lines omitted; narrow with 'git diff -- <file>' or ${ctxHint}] ...\n`;
 
   // Stage 1: Lossless within budget (100% of context lines preserved)
   const allLines = entries.map((e) => e.text);
@@ -3245,13 +3241,8 @@ function filterGitDiff(combined, exitCode, ctx = {}) {
 
   // Stage 2: Over budget + explicit context flag (-U/--unified/-W/--word-diff) -> preserve context, cap to budget
   if (hasExplicitContextFlag) {
-    const { text: hunkText, omitted } = compactLinesBudget(allLines, hunkBudget);
     if (Array.isArray(ctx?.notes)) ctx.notes.push("context-preserved, capped");
-    const tail =
-      omitted > 0
-        ? `\n... [+${omitted} diff lines omitted; narrow with 'git diff -- <file>' or ${ctxHint}]`
-        : "";
-    return `${summaryHeader}${hunkText}${tail}`;
+    return summaryHeader + truncateHeadTailUtf8Safe(allText, hunkBudget, omitted);
   }
 
   // Stage 3a: Ordinary over-budget diff -> keep 1 line of context before/after every changed line
@@ -3279,31 +3270,25 @@ function filterGitDiff(combined, exitCode, ctx = {}) {
 
   // Stage 3b: Still over budget -> compact +/- hunks only
   const compactLines = entries.filter((e) => e.kind !== "context").map((e) => e.text);
-  const { text: hunkText, omitted } = compactLinesBudget(compactLines, hunkBudget);
   if (Array.isArray(ctx?.notes)) ctx.notes.push("context compacted");
-  const tail =
-    omitted > 0
-      ? `\n... [+${omitted} diff lines omitted; narrow with 'git diff -- <file>' or ${ctxHint}]`
-      : "";
-  return `${summaryHeader}${hunkText}${tail}`;
+  return summaryHeader + truncateHeadTailUtf8Safe(compactLines.join("\n"), hunkBudget, omitted);
 }
 
 /** Rule 3: git log */
-function filterGitLog(combined, exitCode) {
+function filterGitLog(combined, exitCode, ctx) {
   if (exitCode !== 0) return combined;
+  if (Buffer.byteLength(combined, "utf8") <= ctx.inputBudget) return combined;
   const lines = combined.split("\n").map((l) => l.trimEnd()).filter(Boolean);
-  if (lines.length <= 40 && Buffer.byteLength(combined, "utf8") <= 3500) {
-    return lines.join("\n");
-  }
   // Compact full multi-line commit blocks into concise single-line entries when default format was used
   const commits = [];
+  let commitIndex = -1;
   let curHash = "";
   let curAuthor = "";
   let curDate = "";
   let curMsg = "";
   const flush = () => {
     if (!curHash) return;
-    commits.push(`${curHash.slice(0, 8)} ${curDate ? `[${curDate}] ` : ""}${curAuthor ? `<${curAuthor}> ` : ""}${curMsg}`.trim());
+    commits[commitIndex] = `${curHash.slice(0, 8)} ${curDate ? `[${curDate}] ` : ""}${curAuthor ? `<${curAuthor}> ` : ""}${curMsg}`.trim();
     curHash = "";
     curAuthor = "";
     curDate = "";
@@ -3311,11 +3296,19 @@ function filterGitLog(combined, exitCode) {
   };
   let sawCommitHeader = false;
   for (const line of lines) {
+    if (/^(?:warning|error|fatal):/i.test(line)) {
+      commits.push(line);
+      continue;
+    }
     const cm = /^commit\s+([0-9a-f]{7,40})/i.exec(line);
     if (cm) {
       sawCommitHeader = true;
       flush();
       curHash = cm[1];
+      // A Git diagnostic can arrive between the SHA and any metadata line.
+      // Reserve the summary's position so later warnings stay in stream order.
+      commitIndex = commits.length;
+      commits.push("");
       continue;
     }
     if (sawCommitHeader) {
@@ -3329,18 +3322,7 @@ function filterGitLog(combined, exitCode) {
     }
   }
   flush();
-  if (sawCommitHeader && commits.length > 0) {
-    const shown = commits.slice(0, 35);
-    if (commits.length > shown.length) {
-      shown.push(`... [+${commits.length - shown.length} more commits omitted]`);
-    }
-    return shown.join("\n");
-  }
-  const shownLines = lines.slice(0, 45);
-  if (lines.length > shownLines.length) {
-    shownLines.push(`... [+${lines.length - shownLines.length} more lines omitted]`);
-  }
-  return shownLines.join("\n");
+  return sawCommitHeader ? commits.join("\n") : combined;
 }
 
 // Find a run of identical lines, or lines with one consecutive numeric counter.
@@ -3440,24 +3422,77 @@ function filterTestRunner(combined, exitCode, ctx) {
   return collapsed || combined;
 }
 
-/** Rule 5: build / lint / typecheck */
-function filterBuildLint(combined, exitCode) {
-  const lines = combined.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
-  if (exitCode === 0) {
-    const important = lines.filter((l) =>
-      /(?:warn(?:ing)?|error|built in|compiled|finished|done in|0 errors|succeeded|bundle|dist\/)/i.test(l)
-    );
-    if (important.length > 0 && important.length < lines.length) {
-      return `OK (exit 0) — ${lines.length} raw lines compacted:\n${important.slice(-30).join("\n")}`;
-    }
-    return lines.slice(-25).join("\n");
+const BUILD_MILESTONE = /built in|compiled|finished|done in|succeeded|bundle|dist\//i;
+const BUILD_OMISSION = "\n... [middle build output omitted] ...\n";
+
+function isCommandDiagnostic(line) {
+  return /\b(?:warn(?:ing)?s?|deprecated|fallback|falling back|vulnerabilit(?:y|ies)|CrashLoopBackOff|OOMKilled|ImagePullBackOff|Unhealthy)\b/i.test(line) ||
+    isFailureAnchorLine(line, { includeTimeout: true });
+}
+
+// An exit-zero command can still report operational problems. Keep both ends,
+// the diagnostic's following detail, and tool-specific summaries in their original order.
+function selectCommandEvidence(text, exitCode, ctx, summaryLine) {
+  if (exitCode !== 0 || Buffer.byteLength(text, "utf8") <= ctx.inputBudget) return text;
+  const lines = text.split("\n").filter(line => line.trim());
+  const diagnostics = lines.map(isCommandDiagnostic);
+  const essential = (line, i) => i === 0 || i === lines.length - 1 || diagnostics[i] || diagnostics[i - 1];
+  const highlights = lines.filter((line, i) => essential(line, i) || summaryLine.test(line)).join("\n");
+  if (highlights === [lines[0], lines.at(-1)].join("\n")) return text;
+  if (Buffer.byteLength(highlights, "utf8") <= ctx.maxBytes) return highlights;
+  return diagnostics.includes(true) ? lines.filter(essential).join("\n") : highlights;
+}
+
+function selectPassingBuildOutput(text, maxBytes, maxChars = maxBytes) {
+  const fits = value => value.length <= maxChars && Buffer.byteLength(value, "utf8") <= maxBytes;
+  if (fits(text)) return text;
+
+  const lines = text.split("\n").filter(line => line.trim());
+  const last = lines.length - 1;
+  const lastMilestone = lines.findLastIndex(line => BUILD_MILESTONE.test(line));
+  const diagnostic = lines.map(isCommandDiagnostic);
+  const keepDetail = i => diagnostic[i] || diagnostic[i - 1];
+  const highlights = lines.filter((line, i) => keepDetail(i) || BUILD_MILESTONE.test(line) || i === last);
+  const header = `OK (exit 0) — ${lines.length} raw lines compacted:\n`;
+  const summary = header + highlights.join("\n");
+  if (highlights.length > 1 && fits(summary)) return summary;
+
+  // A flood of compiled assets must not crowd out a warning. Keep the build
+  // verdict even when stderr warnings are appended after the final stdout line.
+  if (!diagnostic.includes(true)) return lastMilestone >= 0 ? highlights.join("\n") : text;
+  const diagnostics = lines.filter((line, i) => keepDetail(i) || i === lastMilestone || i === last);
+  const body = diagnostics.join("\n");
+  return fits(header + body) ? header + body : body;
+}
+
+function fitBuildOutputEnds(text, maxBytes, maxChars = maxBytes) {
+  if (maxBytes <= 0 || maxChars <= 0) return "";
+  if (text.length <= maxChars && Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  // In a batch, a successful check may have only a single line's worth of space.
+  // Spend it on the first diagnostic and the verdict, including a visible gap.
+  const marker = Math.min(maxBytes, maxChars) >= 240 ? BUILD_OMISSION : "...";
+  if (Math.min(maxBytes, maxChars) < marker.length + 2) {
+    return truncateUtf8Safe(text.slice(0, maxChars).replace(/[\uD800-\uDBFF]$/, ""), maxBytes);
   }
+  return joinUtf8Ends(text, maxBytes - marker.length, maxChars - marker.length, marker, 0.5);
+}
+
+export function compactPassingBuildOutput(text, maxBytes, maxChars = maxBytes) {
+  const selected = selectPassingBuildOutput(text, maxBytes, maxChars);
+  return fitBuildOutputEnds(selected, maxBytes, maxChars);
+}
+
+/** Rule 5: build / lint / typecheck */
+function filterBuildLint(combined, exitCode, ctx) {
+  if (exitCode === 0) return selectPassingBuildOutput(combined, ctx.maxBytes);
+  if (Buffer.byteLength(combined, "utf8") <= ctx.inputBudget) return combined;
+  const lines = combined.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
 
   // On failure: deduplicate repeated lines & strip progress noise while preserving all errors + context
   const progressRe = /^\s*(?:Compiling\s+|Downloading\s+|Updating\s+|Checking\s+|Fetching\s+|transforming\s*\(|rendering chunks|computing gzip)/i;
   const kept = [];
   for (const l of lines) {
-    if (progressRe.test(l)) continue;
+    if (progressRe.test(l) && !isCommandDiagnostic(l)) continue;
     if (kept[kept.length - 1] === l) continue;
     kept.push(l);
   }
@@ -3465,30 +3500,14 @@ function filterBuildLint(combined, exitCode) {
 }
 
 /** Rule 6: package install */
-function filterPkgInstall(combined, exitCode) {
-  const lines = combined.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
-  if (exitCode === 0) {
-    const kept = lines.filter((l) =>
-      /(?:added|removed|changed|audited|up to date|vulnerabilit|done in|installed|successfully|resolved|packages|warn|error)/i.test(l) &&
-      !/npm warn deprecated/i.test(l) &&
-      !/looking for funding/i.test(l)
-    );
-    return kept.length > 0 ? kept.slice(-25).join("\n") : lines.slice(-15).join("\n");
-  }
-  return lines.filter((l) => !/looking for funding/i.test(l)).slice(-80).join("\n");
+function filterPkgInstall(combined, exitCode, ctx) {
+  const withoutFunding = combined.split("\n").filter(line => !/^\s*\d+ packages? (?:are|is) looking for funding\s*$/i.test(line)).join("\n");
+  return selectCommandEvidence(withoutFunding, exitCode, ctx, /added|removed|changed|audited|up to date|done in|installed|successfully|resolved|packages/i);
 }
 
 /** Rule 7: docker build */
-function filterDockerBuild(combined, exitCode) {
-  const lines = combined.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim().length > 0);
-  if (exitCode === 0) {
-    const kept = lines.filter((l) =>
-      /(?:^#\d+\s+\[|naming to|exporting to image|FINISHED|ERROR|WARN|Successfully built|Successfully tagged)/i.test(l)
-    );
-    return kept.length > 0 ? kept.slice(-35).join("\n") : lines.slice(-20).join("\n");
-  }
-  // Keep error tail
-  return lines.slice(-100).join("\n");
+function filterDockerBuild(combined, exitCode, ctx) {
+  return selectCommandEvidence(combined, exitCode, ctx, /^#\d+\s+\[|naming to|exporting to image|FINISHED|Successfully built|Successfully tagged/i);
 }
 
 /** Rule 8: GitHub CLI (gh pr view/diff/checks, gh run view, gh issue view) */
@@ -3504,33 +3523,16 @@ function filterGhCli(combined, exitCode, ctx = {}) {
   if (isPrDiffCmd || startsLikeDiff) {
     return filterGitDiff(combined, exitCode, ctx);
   }
-  const lines = combined.split("\n").map((l) => l.trimEnd());
-  const nonEmpty = lines.filter((l) => l.trim().length > 0);
-  if (nonEmpty.length <= 45 && Buffer.byteLength(combined, "utf8") <= 4500) {
-    return combined.replace(/\n{3,}/g, "\n\n").trim();
-  }
   const importantRe =
     /(?:^(?:title|state|author|labels|assignees|reviewers|projects|milestone|number|url|branch|head|base|status|conclusion|workflow|job|step|checks?):|\b(?:FAIL|FAILED|ERROR|WARN|WARNING|CANCELLED|TIMED_OUT|SKIPPED|PENDING|PASS|PASSED|SUCCESS)\b|[✓✔✘×✗])/i;
-  const head = nonEmpty.slice(0, 20);
-  const tailImportant = nonEmpty.slice(20).filter((l) => importantRe.test(l));
-  const merged = [...head];
-  if (tailImportant.length > 0) {
-    const omitted = nonEmpty.length - head.length - tailImportant.length;
-    if (omitted > 0) merged.push(`... [+${omitted} body/log lines omitted]`);
-    merged.push(...tailImportant.slice(-45));
-  } else {
-    merged.push(`... [+${nonEmpty.length - head.length - 15} middle lines omitted]`, ...nonEmpty.slice(-15));
-  }
-  return merged.join("\n");
+  return selectCommandEvidence(combined, exitCode, ctx, importantRe);
 }
 
 /** Rule 9: Kubernetes CLI (kubectl logs/describe/get) */
-function filterKubectl(combined, exitCode) {
+function filterKubectl(combined, exitCode, ctx) {
+  if (Buffer.byteLength(combined, "utf8") <= ctx.inputBudget) return combined;
   const lines = combined.split("\n").map((l) => l.trimEnd());
   const nonEmpty = lines.filter((l) => l.trim().length > 0);
-  if (nonEmpty.length <= 45 && Buffer.byteLength(combined, "utf8") <= 4500) {
-    return nonEmpty.join("\n");
-  }
 
   // Collapse consecutive identical lines first
   const deduped = [];
@@ -3550,52 +3552,24 @@ function filterKubectl(combined, exitCode) {
   if (repeatCount > 0) deduped.push(`  ... [repeated ${repeatCount}x]`);
 
   if (exitCode !== 0) {
-    return deduped.slice(-100).join("\n");
+    return deduped.join("\n");
   }
 
-  const probeNoiseRe = /(?:kube-probe|GET\s+\/(?:healthz|livez|readyz|metrics)\b.*\s200\b)/i;
-  const cleaned = deduped.filter((l) => !probeNoiseRe.test(l));
-  if (cleaned.length <= 60) return cleaned.join("\n");
-
-  const anomalyRe =
-    /(?:error|err\b|warn(?:ing)?|fatal|panic|exception|fail(?:ed|ure)?|CrashLoopBackOff|OOMKilled|ImagePullBackOff|ErrImagePull|Evicted|Unhealthy|BackOff|Pending|Terminating|Events:|Conditions:|Status:|State:|Last State:|Restart Count:)/i;
-  const header = cleaned.slice(0, 15);
-  const middle = cleaned.slice(15, -20).filter((l) => anomalyRe.test(l));
-  const tail = cleaned.slice(-20);
-  const out = [...header];
-  if (middle.length > 0) {
-    out.push(`... [filtered ${cleaned.length - 35} lines -> ${middle.length} alert/status lines]`);
-    out.push(...middle.slice(-30));
-  } else {
-    out.push(`... [+${cleaned.length - 35} middle lines omitted]`);
-  }
-  out.push(...tail);
-  return out.join("\n");
+  const probeNoiseRe = /(?:kube-probe|GET\s+\/(?:healthz|livez|readyz|metrics)\b).*\s200\b/i;
+  const cleaned = deduped.filter(l => !probeNoiseRe.test(l) || isCommandDiagnostic(l));
+  return selectCommandEvidence(cleaned.join("\n"), 0, ctx, /(?:kube-probe|ErrImagePull|Evicted|BackOff|Pending|Terminating|Events:|Conditions:|Status:|State:|Restart Count:)/i);
 }
 
 /** Rule 10: Terraform (terraform plan/apply/validate) */
-function filterTerraform(combined, exitCode) {
+function filterTerraform(combined, exitCode, ctx) {
   const lines = combined.split("\n").map((l) => l.trimEnd());
   const refreshNoiseRe =
     /^\s*\S+:\s+(?:Refreshing state|Reading\.\.\.|Read complete after|Still reading|Still creating|Still modifying|Still destroying)\b/i;
 
-  const withoutRefresh = lines.filter((l) => !refreshNoiseRe.test(l));
-  if (exitCode !== 0) {
-    return withoutRefresh.join("\n").replace(/\n{3,}/g, "\n\n").trim() || combined;
-  }
-
-  const nonEmpty = withoutRefresh.filter((l) => l.trim().length > 0);
-  if (nonEmpty.length <= 50 && Buffer.byteLength(withoutRefresh.join("\n"), "utf8") <= 4500) {
-    return withoutRefresh.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-  }
-
+  const withoutRefresh = lines.filter(l => !refreshNoiseRe.test(l) || isCommandDiagnostic(l)).join("\n");
   const keepRe =
     /(?:^\s*#\s+\S+\s+(?:will be|must be|has changed|is tainted)|^\s*[+\-~!]\s+(?:resource|module|data)|^Plan:|^Apply complete!|^Destroy complete!|^No changes\.|^Success!|^Outputs:|^(?:│\s*)?(?:Error|Warning):|^[╷╵])/i;
-  const kept = nonEmpty.filter((l) => keepRe.test(l));
-  if (kept.length > 0) {
-    return `Terraform OK (exit 0) — ${lines.length} raw lines compacted:\n${kept.slice(-70).join("\n")}`;
-  }
-  return nonEmpty.slice(-35).join("\n");
+  return selectCommandEvidence(withoutRefresh, exitCode, ctx, keepRe);
 }
 
 /** Rule 11: Playwright test runner */
@@ -4182,7 +4156,10 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
   const rawBytes = Buffer.byteLength(rawCombined, "utf8");
   const cleaned = stripAnsiAndProgress(rawCombined);
   // A complete passing log needs no footer. Don't withhold its last few hundred bytes to reserve one.
-  if (ruleId === "test-runner" && exitCode === 0 && !options.note && rawBytes <= maxBytes && !isJsonLikeFn?.(cleaned)) {
+  const completePassingLog = ruleId === "build-lint"
+    ? Buffer.byteLength(cleaned, "utf8") <= maxBytes
+    : ruleId === "test-runner" && rawBytes <= maxBytes && !isJsonLikeFn?.(cleaned);
+  if (exitCode === 0 && !options.note && completePassingLog) {
     return {
       filteredText: cleaned,
       rawBytes,
@@ -4234,7 +4211,7 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
   if (options.note) noteParts.push(options.note);
   const passingTest = exitCode === 0 && (ruleId === "test-runner" || ruleId === "playwright");
   const queryHint = passingTest ? "use ctx_search for details missing from this preview" : "query via agy-dart_context ctx_search";
-  const indexLabel = options.truncatedCapture ? "head+tail output indexed" : "full output indexed";
+  const indexLabel = options.missingTail ? "partial output indexed" : options.truncatedCapture ? "head+tail output indexed" : "full output indexed";
   const sourceHint = options.sourceId
     ? ` ${indexLabel} as ${options.sourceId} (${queryHint})`
     : "";
@@ -4283,6 +4260,7 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
           cleanedStderr,
           command: typeof options.command === "string" ? options.command : "",
           maxBytes: crushBudget,
+          inputBudget: options.note ? crushBudget : maxBytes,
           sourceId: options.sourceId || null,
           notes: ruleNotes
         })
@@ -4311,7 +4289,11 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
     }
   }
 
-  const keepTail = exitCode !== 0 && (Boolean(rule?.preserveTailOnFail) || Boolean(rule?.custom));
+  // When a rule preserves its complete input, the preview itself needs no footer.
+  if (!options.note && !noteParts.length && !crushedJson && filtered === cleaned && Buffer.byteLength(cleaned, "utf8") <= maxBytes) {
+    return { filteredText: cleaned, rawBytes, filteredBytes: Buffer.byteLength(cleaned, "utf8"), wasFiltered: false, truncated: false, crushedJson: false };
+  }
+  const keepTail = exitCode !== 0 && Boolean(rule);
   const computeBodyBudget = () => {
     const reserve = Math.max(
       reserveFooter,
@@ -4351,6 +4333,10 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
           ? truncateHeadTailUtf8Safe(filtered, bodyBudget)
           : truncateUtf8Safe(filtered, bodyBudget);
       }
+    } else if (ruleId === "build-lint" && !crushedJson) {
+      filtered = fitBuildOutputEnds(filtered, bodyBudget);
+    } else if (rule && !rule.custom && !crushedJson) {
+      filtered = truncateHeadTailUtf8Safe(filtered, bodyBudget, "\n... [middle output omitted] ...\n");
     } else {
       filtered = truncateUtf8Safe(filtered, bodyBudget);
     }
