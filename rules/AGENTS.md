@@ -1,6 +1,6 @@
 # agy-dart tool routing
 
-Follow workspace rules first; get `/plan` approval before edits. Use startup snapshot; call exposed tools or `call_mcp_tool`:
+Follow workspace rules first. Use startup snapshot; call exposed tools or `call_mcp_tool`:
 
 - `agy-dart_fast` (in-workspace; pass `cwd`): batch >=2 searches (`batch_search`), edits+`verify` (`apply_edits`), or short checks (`run_checks`); use `run_command` for >60s/async (`WaitMsBeforeAsync <= 2000`).
 - Reads: native `read_file` (ranged <=45 KiB/800 lines; `allowed_tool`, 0 cloud review) for single-file/outside-workspace reads; `read_slices({ outlines })` only to batch in-workspace files. Delegate huge reviews.

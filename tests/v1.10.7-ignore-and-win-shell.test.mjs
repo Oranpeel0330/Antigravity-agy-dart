@@ -312,3 +312,117 @@ test("pre-tool-use inspectCommand allows PowerShell Measure-Object & captured lo
   });
   assert.equal(sensRes.shouldDeny, true);
 });
+
+test("multi-project SessionStart snapshot compacts scripts without alphabetical first-repo truncation and respects workspace approval ownership", async (t) => {
+  const wsDir = makeTempDir(t, "agy-multi-proj-snap-");
+
+  // Retired project (ignored via .antigravityignore) + non-manifest folders + 5 active sibling repos
+  fs.mkdirSync(path.join(wsDir, "agy-allow"), { recursive: true });
+  fs.writeFileSync(
+    path.join(wsDir, "agy-allow", "package.json"),
+    JSON.stringify({
+      name: "agy-allow",
+      scripts: {
+        test: "node --test",
+        audit: "node audit.mjs",
+        check: "node check.mjs",
+        "self-check": "node self.mjs",
+        "install:local": "node install.mjs",
+        "check:local": "node install.mjs --check",
+        "uninstall:local": "node install.mjs --uninstall"
+      }
+    }),
+    "utf8"
+  );
+
+  for (const filler of ["aa-notes", "ab-drafts", "ac-media", "ad-corpus"]) {
+    fs.mkdirSync(path.join(wsDir, filler), { recursive: true });
+  }
+  for (let i = 1; i <= 10; i++) {
+    fs.writeFileSync(path.join(wsDir, `loose-note-${String(i).padStart(2, "0")}-long-filename.md`), "# note\n", "utf8");
+  }
+
+  const activeRepos = [
+    {
+      dir: "agy-cmd",
+      scripts: {
+        "install:local": "node i.mjs",
+        "uninstall:local": "node u.mjs",
+        "version:sync": "node vs.mjs",
+        "pack:release": "node p.mjs",
+        test: "node --test",
+        "version:check": "node vc.mjs"
+      }
+    },
+    {
+      dir: "agy-dart",
+      scripts: {
+        "install:plugin": "node install.mjs install",
+        "uninstall:plugin": "node install.mjs uninstall",
+        doctor: "node install.mjs doctor",
+        "cache:diag": "node bench.mjs",
+        "prefix:budget": "node prefix.mjs",
+        "verify:pkg": "node verify.mjs",
+        "brief:check": "node brief.mjs --check",
+        test: "node --test"
+      }
+    },
+    {
+      dir: "agy-ignore",
+      scripts: {
+        "install:local": "node i.mjs",
+        test: "node --test",
+        audit: "node audit.mjs"
+      }
+    },
+    {
+      dir: "agy-learn",
+      scripts: {
+        dev: "node dev.mjs",
+        test: "node --test",
+        check: "node check.mjs"
+      }
+    },
+    {
+      dir: "repo-traffic-archive",
+      scripts: {
+        test: "node --test"
+      }
+    }
+  ];
+
+  for (const repo of activeRepos) {
+    fs.mkdirSync(path.join(wsDir, repo.dir), { recursive: true });
+    fs.writeFileSync(
+      path.join(wsDir, repo.dir, "package.json"),
+      JSON.stringify({ name: repo.dir, scripts: repo.scripts }),
+      "utf8"
+    );
+  }
+
+  fs.writeFileSync(path.join(wsDir, ".antigravityignore"), "agy-allow/\n", "utf8");
+
+  const snap = await buildWorkspaceSnapshot(wsDir, {
+    maxChars: 800,
+    topLevelOnly: true,
+    omitGit: true
+  });
+
+  assert.ok(snap, "Expected non-empty snapshot");
+  assert.ok(snap.length <= 800, `Expected <= 800 chars, got ${snap.length}:\n${snap}`);
+  assert.equal(snap.includes("agy-allow"), false, `Expected ignored agy-allow omitted:\n${snap}`);
+  assert.equal(snap.includes("[project capped]"), false, `Expected all active repos visible without cap:\n${snap}`);
+
+  for (const repo of activeRepos) {
+    assert.ok(snap.includes(`${repo.dir}/package.json (${repo.dir})`), `Missing ${repo.dir} in:\n${snap}`);
+  }
+  assert.ok(snap.includes("version:check"), snap);
+  assert.ok(snap.includes("verify:pkg"), snap);
+  assert.equal(snap.includes("install:local"), false, snap);
+  assert.equal(snap.includes("uninstall:plugin"), false, snap);
+
+  const rulesPath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "../rules/AGENTS.md");
+  const rulesText = fs.readFileSync(rulesPath, "utf8");
+  assert.ok(rulesText.includes("Follow workspace rules first."), rulesText);
+  assert.equal(rulesText.includes("approval before edits"), false, rulesText);
+});
