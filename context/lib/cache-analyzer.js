@@ -3341,7 +3341,14 @@ function isSubagentDelegationCall(call) {
 
 export function isSubagentStep(step) {
   if (!step || typeof step !== "object") return false;
-  if (step.subagent === true || step.is_subagent === true || step.isSubagent === true) return true;
+  if (
+    step.subagent === true ||
+    step.is_subagent === true ||
+    step.isSubagent === true ||
+    step.isSidechain === true
+  ) {
+    return true;
+  }
   const source = typeof step.source === "string" ? step.source.trim().toUpperCase() : "";
   if (source === "SUBAGENT" || source === "SUB_AGENT") return true;
   const role = typeof step.role === "string" ? step.role.trim().toLowerCase() : "";
@@ -3581,18 +3588,27 @@ function buildCompactionEvent({
 }
 
 /**
- * Lightweight linear scan over transcript steps extracting the latest compaction/pruning event
- * across all 4 signals (compaction bust, decoupled context shrink / mild prune, explicit
- * compaction/summary step, and `/compact` user input). Matches `analyzeTranscriptCache().latestCompactionEvent`.
+ * Single-pass linear scan over transcript steps extracting both:
+ * - `compactionEvent`: latest compaction/pruning event across all 4 signals
+ *   (matching `analyzeTranscriptCache().latestCompactionEvent`), and
+ * - `latestContextTokens`: latest post-compaction positive context token count
+ *   across Antigravity `PLANNER_RESPONSE` and Claude Code `assistant` turns
+ *   (reset on `slash_compact` and usage-less `explicit_compaction_step` so stale
+ *   pre-compaction token totals never cross a compaction boundary).
  */
-export function extractLatestCompactionEvent(steps) {
-  if (!Array.isArray(steps) || steps.length === 0) return null;
+export function extractTranscriptReadState(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) {
+    return { compactionEvent: null, latestContextTokens: 0 };
+  }
   const { steps: normalizedSteps } = deduplicateTranscriptSteps(steps);
   let latest = null;
   let prevPrimaryCtx = 0;
   let prevSubCtx = 0;
   let seenPrimaryTurn = false;
   let prevModel = "";
+  let hasAnyPrimaryCtx = false;
+  let latestPrimaryCtxTokens = 0;
+  let latestSubCtxTokens = 0;
 
   for (let i = 0; i < normalizedSteps.length; i++) {
     const step = normalizedSteps[i];
@@ -3613,6 +3629,12 @@ export function extractLatestCompactionEvent(steps) {
           prevCtxTokens: refPrevCtx,
           detailText: userText
         });
+        if (!stepIsSubagent) {
+          latestPrimaryCtxTokens = 0;
+          latestSubCtxTokens = 0;
+        } else if (!hasAnyPrimaryCtx) {
+          latestSubCtxTokens = 0;
+        }
       }
       continue;
     }
@@ -3620,14 +3642,37 @@ export function extractLatestCompactionEvent(steps) {
     const isExplicitCompact = detectExplicitCompactionStep(step);
     if (isExplicitCompact && (!stepIsSubagent || !seenPrimaryTurn)) {
       const explicitUsage = step.type === "PLANNER_RESPONSE" ? extractStepTokenUsage(step) : null;
+      const explicitCurrCtx = explicitUsage && explicitUsage.contextTokens > 0 ? explicitUsage.contextTokens : null;
       latest = buildCompactionEvent({
         kind: "explicit_compaction_step",
         step,
         index: i,
         prevCtxTokens: refPrevCtx,
-        currCtxTokens: explicitUsage && explicitUsage.contextTokens > 0 ? explicitUsage.contextTokens : null,
+        currCtxTokens: explicitCurrCtx,
         detailText: extractStepText(step.content ?? step.text)
       });
+      if (!explicitCurrCtx) {
+        if (!stepIsSubagent) {
+          latestPrimaryCtxTokens = 0;
+          latestSubCtxTokens = 0;
+        } else if (!hasAnyPrimaryCtx) {
+          latestSubCtxTokens = 0;
+        }
+      }
+    }
+
+    if (step.type === "assistant") {
+      const assistantUsage = extractStepTokenUsage(step);
+      const assistantCtxTok = assistantUsage.contextTokens;
+      if (assistantCtxTok > 0) {
+        if (!stepIsSubagent) {
+          hasAnyPrimaryCtx = true;
+          latestPrimaryCtxTokens = assistantCtxTok;
+        } else if (!hasAnyPrimaryCtx) {
+          latestSubCtxTokens = assistantCtxTok;
+        }
+      }
+      continue;
     }
 
     if (step.type !== "PLANNER_RESPONSE") continue;
@@ -3636,6 +3681,12 @@ export function extractLatestCompactionEvent(steps) {
     const ctxTok = usage.contextTokens;
     const model = typeof step.model === "string" ? step.model : "";
     if (ctxTok > 0) {
+      if (!stepIsSubagent) {
+        hasAnyPrimaryCtx = true;
+        latestPrimaryCtxTokens = ctxTok;
+      } else if (!hasAnyPrimaryCtx) {
+        latestSubCtxTokens = ctxTok;
+      }
       if (!stepIsSubagent || !seenPrimaryTurn) {
         if (refPrevCtx > 0) {
           const shrink = detectContextShrink(refPrevCtx, ctxTok);
@@ -3666,22 +3717,46 @@ export function extractLatestCompactionEvent(steps) {
     }
   }
 
-  return latest;
+  return {
+    compactionEvent: latest,
+    latestContextTokens: hasAnyPrimaryCtx ? latestPrimaryCtxTokens : latestSubCtxTokens
+  };
+}
+
+/**
+ * Lightweight linear scan over transcript steps extracting the latest compaction/pruning event
+ * across all 4 signals (compaction bust, decoupled context shrink / mild prune, explicit
+ * compaction/summary step, and `/compact` user input). Matches `analyzeTranscriptCache().latestCompactionEvent`.
+ */
+export function extractLatestCompactionEvent(steps) {
+  return extractTranscriptReadState(steps).compactionEvent;
+}
+
+/**
+ * Fast tail-only compaction & post-compaction context-token scanner for transcript.jsonl
+ * (shared by PreInvocation & PreToolUse).
+ */
+export function inspectTranscriptReadState(transcriptPath, options = {}) {
+  const maxBytes = Number.isFinite(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : 131072;
+  const minUsageSteps =
+    Number.isFinite(Number(options.minUsageSteps)) && Number(options.minUsageSteps) >= 1
+      ? Math.floor(Number(options.minUsageSteps))
+      : 2;
+  if (!transcriptPath || typeof transcriptPath !== "string") {
+    return { compactionEvent: null, latestContextTokens: 0 };
+  }
+  const steps = readTranscriptTail(transcriptPath, maxBytes, { minUsageSteps });
+  if (steps.length === 0) {
+    return { compactionEvent: null, latestContextTokens: 0 };
+  }
+  return extractTranscriptReadState(steps);
 }
 
 /**
  * Fast tail-only compaction scanner for transcript.jsonl (shared by PreInvocation & PreToolUse).
  */
 export function inspectTranscriptCompaction(transcriptPath, options = {}) {
-  const maxBytes = Number.isFinite(options.maxBytes) && options.maxBytes > 0 ? options.maxBytes : 131072;
-  const minUsageSteps =
-    Number.isFinite(Number(options.minUsageSteps)) && Number(options.minUsageSteps) >= 1
-      ? Math.floor(Number(options.minUsageSteps))
-      : 2;
-  if (!transcriptPath || typeof transcriptPath !== "string") return null;
-  const steps = readTranscriptTail(transcriptPath, maxBytes, { minUsageSteps });
-  if (steps.length === 0) return null;
-  return extractLatestCompactionEvent(steps);
+  return inspectTranscriptReadState(transcriptPath, options).compactionEvent;
 }
 
 /**

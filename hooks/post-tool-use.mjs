@@ -182,6 +182,32 @@ export function extractInvalidationTargets(toolName, args = {}, cwd = process.cw
   return { paths, clearAllSession };
 }
 
+export function isInPlaceEditTool(toolName, args = {}) {
+  const bareTool = stripHostNamespace(toolName);
+  const lowerBare = bareTool.toLowerCase();
+  if (
+    bareTool === "edit_file" ||
+    bareTool === "replace_file_content" ||
+    bareTool === "multi_replace_file_content" ||
+    lowerBare === "edit" ||
+    lowerBare === "apply_patch" ||
+    (lowerBare === "str_replace_editor" && String(args.command || "").toLowerCase() !== "view")
+  ) {
+    return true;
+  }
+  if (bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(bareTool)) {
+    return !args.dryRun;
+  }
+  if (bareTool === "call_mcp_tool") {
+    const mcpTool = stripHostNamespace(cleanPath(args.ToolName || args.toolName || ""));
+    const mcpArgs = parseMaybeJson(args.Arguments ?? args.arguments) || {};
+    if (mcpTool === "apply_edits" || /(?:^|_)apply_edits$/.test(mcpTool)) {
+      return !mcpArgs.dryRun;
+    }
+  }
+  return false;
+}
+
 const UUID_SEGMENT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GENERIC_NON_CONV_SEGMENTS = new Set([
   "default",
@@ -626,6 +652,206 @@ function extractPartialAppliedPaths(responseText, toolName, args = {}, cwd = pro
     out.push(path.isAbsolute(cleaned) ? path.normalize(cleaned) : path.resolve(baseCwd, cleaned));
   }
   return out;
+}
+
+const EDIT_CANCEL_OR_POLICY_STATUS_RE =
+  /^(?:cancell?ed|user_cancell?ed|rejected|denied|interrupted|permission_denied|eacces|eperm|erofs)$/i;
+const EDIT_CANCEL_OR_POLICY_TEXT_RE =
+  /(?:\b(?:denied by pre-tool hook|tool call denied|user_cancell?ed|cancell?ed by user|rejected by user|operation interrupted|EACCES|EPERM|EROFS)\b|target path escapes workspace root|target path must stay within workspace root|writes to protected\b|blocked sensitive file|permission denied)/i;
+const EDIT_NON_MISMATCH_ABORT_RE =
+  /^\s*(?:Dry run validated\b|Validation failed\s*\(0 files modified\)|Write failed \(changes rolled back\)|Edit aborted \(0 files modified\):\s*could not lock edit targets)/i;
+const EDIT_MATCH_FAILURE_RE =
+  /(?:target(?:[\s_-]*(?:text|content|string))?\s+(?:(?:was\s+)?not found|did not match|does not match|matched\s+\d+\s+times)|(?:old_?str(?:ing)?|search\s+block|string\s+to\s+replace|expected\s+lines?|context)\s+(?:(?:was\s+)?not found|did not match|does not match|matched|found\s+\d+\s+times)|not found(?:\s+verbatim)?\s+in\s+(?:file|range|lines)|no\s+match(?:es)?\s+found|multiple\s+(?:matches|occurrences)|found\s+\d+\s+matches|not\s+unique|appears\s+multiple\s+times|ambiguous\s+match|(?:hunk\s+#\d+.*?\boverlap(?:s|ping)?\b|\boverlapping\s+(?:hunks?|edits?|spans?|ranges?)\b)|(?:content|line|target)\s+mismatch|\bmismatch\b|(?:startLine|endLine)\b[^.\n]*(?:exceeds|out of range|past end of file|beyond\s+(?:end|file|last))|file\s+has\s+been\s+(?:unexpectedly\s+)?modified|edit\s+target\s+changed|(?:(?:failed|unable)\s+to|could\s+not)\s+find\s+(?:the\s+)?(?:expected|context|target|match)|no\s+replacement\s+was\s+performed|patch\s+(?:failed|does not apply|could not be applied))/i;
+const APPLY_EDITS_HINT_LINE_RE =
+  /^\s{2,}(?:Closest match near line\s+\d+|Nearby lines\s*\(\d+-\d+\):|\d+:\s|\d+:$|\.\.\.\s*\(\d+\s+more lines\b)/;
+
+function stripApplyEditsCodeHintLines(text) {
+  return String(text || "")
+    .split(/\r?\n/)
+    .filter((line) => !APPLY_EDITS_HINT_LINE_RE.test(line))
+    .join("\n");
+}
+
+function extractEditFailureText(payload = {}, responseText = "") {
+  const parts = [];
+  if (typeof responseText === "string" && responseText.trim()) {
+    parts.push(responseText.trim());
+  }
+  for (const c of getResponseContainers(payload)) {
+    if (typeof c.error === "string" && c.error.trim()) {
+      parts.push(c.error.trim());
+    } else if (c.error && typeof c.error.message === "string" && c.error.message.trim()) {
+      parts.push(c.error.message.trim());
+    } else if (typeof c.message === "string" && c.message.trim() && (c.isError || c.is_error || c.failed)) {
+      parts.push(c.message.trim());
+    }
+  }
+  return parts.join("\n");
+}
+
+function isPayloadUserCancelledOrPolicyDenied(payload = {}) {
+  for (const c of getResponseContainers(payload)) {
+    if (
+      c.cancelled === true ||
+      c.canceled === true ||
+      c.isCancelled === true ||
+      c.is_cancelled === true ||
+      c.isCanceled === true ||
+      c.is_canceled === true ||
+      c.rejected === true ||
+      c.denied === true ||
+      c.interrupted === true ||
+      c.is_interrupt === true
+    ) {
+      return true;
+    }
+    for (const rawStatus of [c.status, c.state, c.outcome, c.reason, c.code]) {
+      if (typeof rawStatus === "string" && EDIT_CANCEL_OR_POLICY_STATUS_RE.test(rawStatus.trim())) {
+        return true;
+      }
+    }
+    if (typeof c.error === "string" && EDIT_CANCEL_OR_POLICY_TEXT_RE.test(c.error)) {
+      return true;
+    }
+    if (c.error && typeof c.error === "object") {
+      for (const rawErrStatus of [c.error.code, c.error.status, c.error.reason]) {
+        if (typeof rawErrStatus === "string" && EDIT_CANCEL_OR_POLICY_STATUS_RE.test(rawErrStatus.trim())) {
+          return true;
+        }
+      }
+      if (typeof c.error.message === "string" && EDIT_CANCEL_OR_POLICY_TEXT_RE.test(c.error.message)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isUserCancelledOrPolicyDeniedEdit(payload = {}, responseText = "") {
+  if (isPayloadUserCancelledOrPolicyDenied(payload)) return true;
+  return typeof responseText === "string" && EDIT_CANCEL_OR_POLICY_TEXT_RE.test(responseText);
+}
+
+function normalizePathSetKey(p) {
+  const norm = path.normalize(String(p || ""));
+  return process.platform === "win32" ? norm.toLowerCase() : norm;
+}
+
+function resolveEditBaseCwd(toolName, args = {}, cwd = process.cwd()) {
+  const resolveBase = (rawCwd) => {
+    const cleaned = expandHookPath(rawCwd);
+    if (!cleaned) return cwd;
+    return path.isAbsolute(cleaned) ? path.normalize(cleaned) : path.resolve(cwd, cleaned);
+  };
+  const bareTool = stripHostNamespace(toolName);
+  if (bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(bareTool)) {
+    return resolveBase(args.cwd);
+  }
+  if (bareTool === "call_mcp_tool") {
+    const mcpArgs = parseMaybeJson(args.Arguments ?? args.arguments) || {};
+    return resolveBase(mcpArgs.cwd);
+  }
+  return cwd;
+}
+
+export function extractFailedEditUnlockPaths({
+  toolName,
+  args = {},
+  cwd = process.cwd(),
+  payload = {},
+  responseText = "",
+  candidatePaths = [],
+  partialApplied = null,
+  abortedNoWrite = false,
+  invalidationPaths = []
+}) {
+  if (!Array.isArray(candidatePaths) || candidatePaths.length === 0) return [];
+  if (!isInPlaceEditTool(toolName, args)) return [];
+  if (isPayloadUserCancelledOrPolicyDenied(payload)) return [];
+
+  const effectiveErrorText = extractEditFailureText(payload, responseText);
+  if (!effectiveErrorText) return [];
+  const sanitizedErrorText = stripApplyEditsCodeHintLines(effectiveErrorText);
+  const isTruncatedOutput = /\.\.\.\s*\[truncated/i.test(effectiveErrorText);
+
+  const invalidatedSet = new Set();
+  for (const p of invalidationPaths) {
+    invalidatedSet.add(normalizePathSetKey(p));
+    const rp = resolveRealPathBestEffort(p);
+    if (rp) invalidatedSet.add(normalizePathSetKey(rp));
+  }
+
+  const eligible = [];
+  const seenEligible = new Set();
+  for (const p of candidatePaths) {
+    const key = normalizePathSetKey(p);
+    if (seenEligible.has(key) || invalidatedSet.has(key)) continue;
+    const rp = resolveRealPathBestEffort(p);
+    if (rp && invalidatedSet.has(normalizePathSetKey(rp))) continue;
+    seenEligible.add(key);
+    eligible.push(p);
+  }
+  if (eligible.length === 0) return [];
+
+  const keyToCandidate = new Map();
+  for (const p of eligible) {
+    keyToCandidate.set(normalizePathSetKey(p), p);
+    const rp = resolveRealPathBestEffort(p);
+    if (rp) keyToCandidate.set(normalizePathSetKey(rp), p);
+  }
+
+  const baseCwd = resolveEditBaseCwd(toolName, args, cwd);
+  const parseFailedBulletSection = (sectionText) => {
+    const unlocked = [];
+    const unlockedKeys = new Set();
+    let sawAnyCandidatePath = false;
+    for (const line of String(sectionText || "").split(/\r?\n/)) {
+      const m = line.match(/^\s*-\s+(.+)$/);
+      if (!m) continue;
+      const body = m[1].trim();
+      const hunkMatch = body.match(/^(.+?)\s+hunk\s+#\d+\s*:(.*)$/i);
+      const colonMatch = !hunkMatch ? body.match(/^([A-Za-z]:[\\/][^:]+|[^:]+?)\s*:(.*)$/) : null;
+      const rawPathPart = hunkMatch ? hunkMatch[1] : colonMatch ? colonMatch[1] : "";
+      const errDetail = hunkMatch ? hunkMatch[2] : colonMatch ? colonMatch[2] : body;
+      if (!rawPathPart) continue;
+      const cleaned = expandHookPath(rawPathPart);
+      if (!cleaned) continue;
+      const absCand = path.isAbsolute(cleaned) ? path.normalize(cleaned) : path.resolve(baseCwd, cleaned);
+      const realCand = resolveRealPathBestEffort(absCand);
+      const matched =
+        keyToCandidate.get(normalizePathSetKey(absCand)) ||
+        (realCand ? keyToCandidate.get(normalizePathSetKey(realCand)) : null);
+      if (!matched) continue;
+      sawAnyCandidatePath = true;
+      if (EDIT_CANCEL_OR_POLICY_TEXT_RE.test(errDetail) || !EDIT_MATCH_FAILURE_RE.test(errDetail)) continue;
+      const mk = normalizePathSetKey(matched);
+      if (!unlockedKeys.has(mk)) {
+        unlockedKeys.add(mk);
+        unlocked.push(matched);
+      }
+    }
+    return { unlocked, sawAnyCandidatePath };
+  };
+
+  if (partialApplied !== null) {
+    const failedSectionMatch = sanitizedErrorText.match(/Failed(?:\s*\([^)]*\))?:\r?\n([\s\S]*)$/i);
+    if (failedSectionMatch && !isTruncatedOutput) {
+      const { unlocked, sawAnyCandidatePath } = parseFailedBulletSection(failedSectionMatch[1]);
+      if (sawAnyCandidatePath) return unlocked;
+    }
+    if (isUserCancelledOrPolicyDeniedEdit(payload, sanitizedErrorText)) return [];
+    return EDIT_MATCH_FAILURE_RE.test(sanitizedErrorText) ? eligible : [];
+  }
+
+  if (!abortedNoWrite) return [];
+  if (EDIT_NON_MISMATCH_ABORT_RE.test(sanitizedErrorText)) return [];
+
+  if (!isTruncatedOutput) {
+    const { unlocked, sawAnyCandidatePath } = parseFailedBulletSection(sanitizedErrorText);
+    if (sawAnyCandidatePath) return unlocked;
+  }
+  if (isUserCancelledOrPolicyDeniedEdit(payload, sanitizedErrorText)) return [];
+  return EDIT_MATCH_FAILURE_RE.test(sanitizedErrorText) ? eligible : [];
 }
 
 function extractToolResponseText(payload = {}) {
@@ -1632,13 +1858,16 @@ export async function processPostToolPayload(rawPayload) {
           partialApplied === null &&
           !explicitlyApplied &&
           (responseIsError ||
+            payload.hook_event_name === "PostToolUseFailure" ||
+            hasCancelledOrFailedSignal(payload) ||
             /^\s*(?:(?:Atomic edit aborted|Edit aborted|Validation failed)\s*\(0 files modified\)|Write failed \(changes rolled back\)|Dry run validated|Encountered error in step execution|Tool error \(|Error(?:\s*\[[A-Z0-9_]+\])?:)/i.test(
               responseText
             ));
         // Without a receipt, an atomic error preserves prior reads. A best-effort
         // batch may already have published a subset even if the host omits its result.
         const unconfirmedEdit = isApply && effectiveApplyArgs?.bestEffort &&
-          !effectiveApplyArgs.dryRun && !responseText && responseIsError;
+          !effectiveApplyArgs.dryRun && !responseText && abortedNoWrite &&
+          !isPayloadUserCancelledOrPolicyDenied(payload);
         const invalidationPaths = rollback ? rollback.invalidate :
           partialApplied !== null
             ? partialApplied
@@ -1649,6 +1878,19 @@ export async function processPostToolPayload(rawPayload) {
                 : paths;
         const checkpointSourcePaths = rollback ? rollback.changed :
           partialApplied !== null ? partialApplied : abortedNoWrite ? [] : paths;
+        const failedEditUnlockPaths = rollback || unconfirmedEdit
+          ? []
+          : extractFailedEditUnlockPaths({
+              toolName,
+              args,
+              cwd,
+              payload,
+              responseText,
+              candidatePaths: paths,
+              partialApplied,
+              abortedNoWrite,
+              invalidationPaths
+            });
         if (invalidationPaths.length > 0) {
           const invalidateSinglePath = (target) => {
             store.invalidateFileReads(sessionId, target);
@@ -1675,6 +1917,26 @@ export async function processPostToolPayload(rawPayload) {
                 : realTarget !== absPath)
             ) {
               invalidateSinglePath(realTarget);
+            }
+          }
+        }
+        if (failedEditUnlockPaths.length > 0 && typeof store.armReadBypassForPath === "function") {
+          const armBypassSinglePath = (target) => {
+            store.armReadBypassForPath({ sessionId, filePath: target });
+            if (directConvId && directConvId !== sessionId) {
+              store.armReadBypassForPath({ sessionId: directConvId, filePath: target });
+            }
+          };
+          for (const absPath of failedEditUnlockPaths) {
+            armBypassSinglePath(absPath);
+            const realTarget = resolveRealPathBestEffort(absPath);
+            if (
+              realTarget &&
+              (process.platform === "win32"
+                ? realTarget.toLowerCase() !== absPath.toLowerCase()
+                : realTarget !== absPath)
+            ) {
+              armBypassSinglePath(realTarget);
             }
           }
         }

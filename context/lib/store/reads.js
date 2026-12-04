@@ -77,9 +77,65 @@ export class ReadMethods {
     }, 12);
   }
 
+  /** Return latest persisted per-conversation context token count (0 if absent/unset) */
+  getConversationContextTokens(sessionId) {
+    this.open();
+    const sid = sessionId || "default";
+    const raw = this.getTimedMeta(`conv_ctx_tokens:${sid}`, "0");
+    if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean") return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  /**
+   * Persist latest per-conversation context token count and optionally backfill recent
+   * `file_reads` rows recorded before the first post-read token usage arrived (e.g. Turn 0).
+   */
+  setConversationContextTokens(sessionId, contextTokens, { backfillMinTurnSeq = null } = {}) {
+    if (
+      contextTokens === null ||
+      contextTokens === undefined ||
+      contextTokens === "" ||
+      typeof contextTokens === "boolean"
+    ) {
+      return 0;
+    }
+    const parsed = Number(contextTokens);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+    const normTokens = Math.floor(parsed);
+    const hasBackfill =
+      backfillMinTurnSeq !== null &&
+      backfillMinTurnSeq !== undefined &&
+      backfillMinTurnSeq !== "" &&
+      typeof backfillMinTurnSeq !== "boolean" &&
+      Number.isFinite(Number(backfillMinTurnSeq)) &&
+      Number(backfillMinTurnSeq) >= 0;
+    const minTurn = hasBackfill ? Math.floor(Number(backfillMinTurnSeq)) : null;
+
+    this.open();
+    const sid = sessionId || "default";
+    const key = `conv_ctx_tokens:${sid}`;
+    const serialized = JSON.stringify({ v: String(normTokens), ts: Date.now() });
+    this._withWriteTx(() => {
+      this.db
+        .prepare("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .run(key, serialized);
+      if (minTurn !== null) {
+        this.db
+          .prepare(`
+            UPDATE file_reads
+            SET read_context_tokens = ?
+            WHERE session_id = ? AND read_context_tokens IS NULL AND (read_turn_seq IS NULL OR read_turn_seq >= ?)
+          `)
+          .run(normTokens, sid, minTurn);
+      }
+    });
+    return normTokens;
+  }
+
   /**
    * Look up whether an unchanged file range was already read in this session.
-   * Returns the covering row ({ start_line, end_line, byte_est, read_ts, bypass_armed }) or null.
+   * Returns the covering row ({ start_line, end_line, byte_est, read_ts, bypass_armed, read_context_tokens }) or null.
    */
   findDuplicateRead({
     sessionId,
@@ -94,7 +150,10 @@ export class ReadMethods {
     currentStepIdx = null,
     maxStepGap = 0,
     currentTurnSeq = null,
-    maxTurnGap = 0
+    maxTurnGap = 0,
+    currentContextTokens = null,
+    maxDeltaTokens = 0,
+    onStepRollback = null
   }) {
     this.open();
     const sid = sessionId || "default";
@@ -130,9 +189,27 @@ export class ReadMethods {
     const normMaxTurnGap =
       Number.isFinite(Number(maxTurnGap)) && Number(maxTurnGap) > 0 ? Math.floor(Number(maxTurnGap)) : 0;
 
+    const hasCurrCtxTokens =
+      currentContextTokens !== null &&
+      currentContextTokens !== undefined &&
+      currentContextTokens !== "" &&
+      typeof currentContextTokens !== "boolean" &&
+      Number.isFinite(Number(currentContextTokens)) &&
+      Number(currentContextTokens) > 0;
+    const normCurrCtxTokens = hasCurrCtxTokens ? Math.floor(Number(currentContextTokens)) : null;
+    const normMaxDeltaTokens =
+      maxDeltaTokens !== null &&
+      maxDeltaTokens !== undefined &&
+      maxDeltaTokens !== "" &&
+      typeof maxDeltaTokens !== "boolean" &&
+      Number.isFinite(Number(maxDeltaTokens)) &&
+      Number(maxDeltaTokens) > 0
+        ? Math.floor(Number(maxDeltaTokens))
+        : 0;
+
     const rows = this.db
       .prepare(`
-        SELECT start_line, end_line, mtime_ms, file_size, ctime_ms, ino, byte_est, read_ts, bypass_armed, read_step, read_turn_seq
+        SELECT start_line, end_line, mtime_ms, file_size, ctime_ms, ino, byte_est, read_ts, bypass_armed, read_step, read_turn_seq, read_context_tokens
         FROM file_reads
         WHERE session_id = ? AND file_path = ?
       `)
@@ -154,6 +231,9 @@ export class ReadMethods {
         }
       }
       if (hasCutoff && Number(row.read_ts) < minTs) continue;
+      const coversStart = Number(row.start_line) <= reqStart;
+      const coversEnd = Number(row.end_line) === -1 || (reqEnd !== -1 && Number(row.end_line) >= reqEnd);
+      if (!coversStart || !coversEnd) continue;
       if (
         hasCurrStep &&
         row.read_step !== null &&
@@ -162,7 +242,8 @@ export class ReadMethods {
       ) {
         const readStep = Number(row.read_step);
         if (normCurrStep < readStep) {
-          // Step rolled back / trajectory rewound -> allow fresh read immediately
+          // Step rolled back / trajectory rewound on a covering row -> allow fresh read immediately
+          if (typeof onStepRollback === "function") onStepRollback(row);
           continue;
         }
         if (normMaxGap > 0 && Number(row.bypass_armed) !== 1 && normCurrStep - readStep > normMaxGap) {
@@ -184,16 +265,26 @@ export class ReadMethods {
           continue;
         }
       }
-      const coversStart = Number(row.start_line) <= reqStart;
-      const coversEnd = Number(row.end_line) === -1 || (reqEnd !== -1 && Number(row.end_line) >= reqEnd);
-      if (coversStart && coversEnd) {
-        // Prioritize any armed covering row so a 2-strike retry ALWAYS succeeds even when multiple covering rows exist
-        if (Number(row.bypass_armed) === 1) {
-          return row;
+      if (
+        normCurrCtxTokens !== null &&
+        normMaxDeltaTokens > 0 &&
+        Number(row.bypass_armed) !== 1 &&
+        row.read_context_tokens !== null &&
+        row.read_context_tokens !== undefined &&
+        Number.isFinite(Number(row.read_context_tokens)) &&
+        Number(row.read_context_tokens) > 0
+      ) {
+        const readCtxTokens = Number(row.read_context_tokens);
+        if (normCurrCtxTokens - readCtxTokens > normMaxDeltaTokens) {
+          continue;
         }
-        if (!fallbackMatch || (Number(row.start_line) === reqStart && Number(row.end_line) === reqEnd)) {
-          fallbackMatch = row;
-        }
+      }
+      // Prioritize any armed covering row so a 2-strike retry ALWAYS succeeds even when multiple covering rows exist
+      if (Number(row.bypass_armed) === 1) {
+        return row;
+      }
+      if (!fallbackMatch || (Number(row.start_line) === reqStart && Number(row.end_line) === reqEnd)) {
+        fallbackMatch = row;
       }
     }
     return fallbackMatch;
@@ -214,6 +305,37 @@ export class ReadMethods {
           WHERE session_id = ? AND file_path = ? AND start_line = ? AND end_line = ?
         `)
         .run(sid, norm, reqStart, reqEnd);
+    });
+  }
+
+  /**
+   * Arm the one-shot read bypass flag for all cached reads (and optionally snapshots) of a file
+   * in the current session, e.g. after an in-place edit tool fails to match the target text.
+   * Returns `{ reads, snapshots }` counts of updated rows.
+   */
+  armReadBypassForPath({ sessionId, filePath, includeSnapshots = true }) {
+    this.open();
+    const sid = sessionId || "default";
+    const norm = this._normalizeTrackPath(filePath);
+    if (!norm) return { reads: 0, snapshots: 0 };
+    return this._withWriteTx(() => {
+      const readRes = this.db
+        .prepare(`
+          UPDATE file_reads SET bypass_armed = 1
+          WHERE session_id = ? AND file_path = ? AND bypass_armed = 0
+        `)
+        .run(sid, norm);
+      let snapChanges = 0;
+      if (includeSnapshots) {
+        const snapRes = this.db
+          .prepare(`
+            UPDATE file_snapshots SET bypass_armed = 1
+            WHERE session_id = ? AND file_path = ? AND bypass_armed = 0
+          `)
+          .run(sid, norm);
+        snapChanges = snapRes.changes || 0;
+      }
+      return { reads: readRes.changes || 0, snapshots: snapChanges };
     });
   }
 
@@ -266,7 +388,8 @@ export class ReadMethods {
     ino = null,
     byteEst = 0,
     stepIdx = null,
-    turnSeq = null
+    turnSeq = null,
+    contextTokens = null
   }) {
     this.open();
     const sid = sessionId || "default";
@@ -284,6 +407,15 @@ export class ReadMethods {
     const normTurnSeq =
       turnSeq !== null && turnSeq !== undefined && turnSeq !== "" && typeof turnSeq !== "boolean" && Number.isFinite(Number(turnSeq)) && Number(turnSeq) >= 0
         ? Math.floor(Number(turnSeq))
+        : null;
+    const normContextTokens =
+      contextTokens !== null &&
+      contextTokens !== undefined &&
+      contextTokens !== "" &&
+      typeof contextTokens !== "boolean" &&
+      Number.isFinite(Number(contextTokens)) &&
+      Number(contextTokens) > 0
+        ? Math.floor(Number(contextTokens))
         : null;
     const now = Date.now();
 
@@ -339,8 +471,8 @@ export class ReadMethods {
 
       this.db
         .prepare(`
-          INSERT INTO file_reads (session_id, file_path, start_line, end_line, mtime_ms, file_size, ctime_ms, ino, byte_est, read_ts, bypass_armed, read_step, read_turn_seq)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+          INSERT INTO file_reads (session_id, file_path, start_line, end_line, mtime_ms, file_size, ctime_ms, ino, byte_est, read_ts, bypass_armed, read_step, read_turn_seq, read_context_tokens)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
           ON CONFLICT(session_id, file_path, start_line, end_line) DO UPDATE SET
             mtime_ms = excluded.mtime_ms,
             file_size = excluded.file_size,
@@ -350,9 +482,10 @@ export class ReadMethods {
             read_ts = excluded.read_ts,
             bypass_armed = 0,
             read_step = excluded.read_step,
-            read_turn_seq = excluded.read_turn_seq
+            read_turn_seq = excluded.read_turn_seq,
+            read_context_tokens = excluded.read_context_tokens
         `)
-        .run(sid, norm, reqStart, reqEnd, mtimeMs, fileSize, normCtime, normIno, byteEst, now, normStep, normTurnSeq);
+        .run(sid, norm, reqStart, reqEnd, mtimeMs, fileSize, normCtime, normIno, byteEst, now, normStep, normTurnSeq, normContextTokens);
     });
   }
 
@@ -443,6 +576,7 @@ export class ReadMethods {
       }
       const res = this.db.prepare("DELETE FROM file_reads WHERE session_id = ?").run(sid);
       this.db.prepare("DELETE FROM file_snapshots WHERE session_id = ?").run(sid);
+      this.db.prepare("DELETE FROM meta WHERE key = ?").run(`conv_ctx_tokens:${sid}`);
       return res.changes || 0;
     });
   }
@@ -534,6 +668,16 @@ export class ReadMethods {
       : MAX_SNAPSHOTS_PER_SESSION;
 
     this._withWriteTx(() => {
+      // Consume any prior armed bypass on other ranges of this file (mirrors recordFileRead one-shot reset)
+      if (armed === 0) {
+        this.db
+          .prepare(`
+            UPDATE file_snapshots SET bypass_armed = 0
+            WHERE session_id = ? AND file_path = ? AND bypass_armed != 0
+          `)
+          .run(sid, norm);
+      }
+
       // Evict strictly covered older subset snapshots (same inode when known) so a newer superset read is never shadowed
       this.db
         .prepare(`

@@ -201,6 +201,51 @@ export function bumpSessionTurnSeq(sessionId, { requireExistingDb = false } = {}
   }
 }
 
+/**
+ * Fail-open per-session context-token update for in-process host plugins
+ * so `readDedupMaxDeltaTokens` ages accurately when PreInvocation is unavailable.
+ * Pass `requireExistingDb: true` to preserve 0-SQLite discipline before any read creates the DB.
+ */
+export function updateSessionContextTokens(
+  sessionId,
+  contextTokens,
+  { requireExistingDb = false, backfillMinTurnSeq = null } = {}
+) {
+  try {
+    const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (
+      !sid ||
+      sid === "default" ||
+      !ContextModeStoreClass ||
+      !getDefaultDbPathFn ||
+      contextTokens === null ||
+      contextTokens === undefined ||
+      contextTokens === "" ||
+      typeof contextTokens === "boolean"
+    ) {
+      return 0;
+    }
+    const parsed = Number(contextTokens);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      return 0;
+    }
+    const dbPath = getDefaultDbPathFn();
+    if (!dbPath || (requireExistingDb && !fs.existsSync(dbPath))) {
+      return 0;
+    }
+    const store = new ContextModeStoreClass({ dbPath, hookMode: true });
+    try {
+      return store.setConversationContextTokens(sid, Math.floor(parsed), { backfillMinTurnSeq }) || 0;
+    } finally {
+      try {
+        store.close();
+      } catch {}
+    }
+  } catch {
+    return 0;
+  }
+}
+
 function isProtectionPaused(sessionId = null, storeCtx = null) {
   try {
     return storeCtx.getStore().isPaused(sessionId);
@@ -2443,6 +2488,21 @@ export async function evaluatePreToolPayload(rawPayload) {
         const diffReadMaxAgeMs = effectiveCfg.diffReadMaxAgeMs;
         const readDedupMaxSteps = Number(effectiveCfg.readDedupMaxSteps ?? 40);
         const readDedupMaxTurns = Number(effectiveCfg.readDedupMaxTurns ?? 12);
+        const readDedupMaxDeltaTokens = Number(effectiveCfg.readDedupMaxDeltaTokens ?? 50000);
+        const rawPayloadCtxTokens =
+          payload.contextTokens ??
+          payload.context_tokens ??
+          payload.common?.contextTokens ??
+          payload.common?.context_tokens;
+        const payloadCtxTokens =
+          rawPayloadCtxTokens !== undefined &&
+          rawPayloadCtxTokens !== null &&
+          rawPayloadCtxTokens !== "" &&
+          typeof rawPayloadCtxTokens !== "boolean" &&
+          Number.isFinite(Number(rawPayloadCtxTokens)) &&
+          Number(rawPayloadCtxTokens) > 0
+            ? Math.floor(Number(rawPayloadCtxTokens))
+            : null;
         const rawStepIdx = payload.stepIdx ?? payload.step_idx ?? payload.stepIndex ?? payload.step_index;
         const currentStepIdx =
           rawStepIdx !== undefined &&
@@ -2458,6 +2518,17 @@ export async function evaluatePreToolPayload(rawPayload) {
         let effectiveEndLine = endLine;
         let convTurnSeq = 0;
         let convTurnSeqLoaded = false;
+        let convCtxTokens = payloadCtxTokens ?? 0;
+        let convCtxTokensLoaded = payloadCtxTokens !== null || readDedupMaxDeltaTokens <= 0;
+        let transcriptReadStateScanned = false;
+        const ensureConvCtxTokens = (store) => {
+          if (convCtxTokensLoaded) return convCtxTokens;
+          convCtxTokensLoaded = true;
+          if (readDedupMaxDeltaTokens > 0 && typeof store.getConversationContextTokens === "function") {
+            convCtxTokens = store.getConversationContextTokens(directConvId) || 0;
+          }
+          return convCtxTokens;
+        };
         let currentRangeText = null;
         let currentSha256 = null;
         let currentRangeBytes = 0;
@@ -2510,6 +2581,10 @@ export async function evaluatePreToolPayload(rawPayload) {
               currentStepIdx < Number(trackedStep)
             ) {
               store.invalidateFileReads(directConvId, null);
+              if (payloadCtxTokens === null) {
+                convCtxTokens = 0;
+                convCtxTokensLoaded = true;
+              }
               lazyCompactionResult = { invalidated: true, reason: "step_rollback" };
               return lazyCompactionResult;
             }
@@ -2578,6 +2653,10 @@ export async function evaluatePreToolPayload(rawPayload) {
 
               if (!alreadyHandled) {
                 store.invalidateFileReads(directConvId, null);
+                if (payloadCtxTokens === null) {
+                  convCtxTokens = 0;
+                  convCtxTokensLoaded = true;
+                }
                 store.setTimedMeta(
                   cmdKey,
                   JSON.stringify({
@@ -2609,11 +2688,54 @@ export async function evaluatePreToolPayload(rawPayload) {
               const txStat = fs.statSync(txPath);
               if (txStat.isFile() && txStat.size > 0) {
                 const txStatKey = `compact_invalidated:tx_stat:${directConvId}`;
+                const ctxTxStatKey = `ctx_tx_stat:${directConvId}`;
                 const statSig = `${txStat.size}:${Math.round(txStat.mtimeMs)}:${txPath}`;
-                if (store.getTimedMeta(txStatKey, "") !== statSig) {
+                const needsTokenRefreshScan = Boolean(
+                  readDedupMaxDeltaTokens > 0 &&
+                    dupRow &&
+                    dupRow.read_context_tokens !== null &&
+                    dupRow.read_context_tokens !== undefined &&
+                    Number.isFinite(Number(dupRow.read_context_tokens)) &&
+                    Number(dupRow.read_context_tokens) > 0 &&
+                    !isSlashCompactInput &&
+                    ensureConvCtxTokens(store) <= 0
+                );
+                if (store.getTimedMeta(txStatKey, "") !== statSig || needsTokenRefreshScan) {
                   if (!caMod) caMod = await ensureCacheAnalyzer();
-                  const event = caMod.inspectTranscriptCompaction(txPath, { maxBytes: 131072 });
+                  const readState =
+                    typeof caMod.inspectTranscriptReadState === "function"
+                      ? caMod.inspectTranscriptReadState(txPath, { maxBytes: 131072 })
+                      : { compactionEvent: caMod.inspectTranscriptCompaction(txPath, { maxBytes: 131072 }), latestContextTokens: 0 };
+                  const event = readState?.compactionEvent || null;
+                  const latestCtxTok =
+                    Number.isFinite(readState?.latestContextTokens) && readState.latestContextTokens > 0
+                      ? Math.floor(readState.latestContextTokens)
+                      : 0;
+                  transcriptReadStateScanned = true;
                   store.setTimedMeta(txStatKey, statSig);
+                  if (readDedupMaxDeltaTokens > 0) {
+                    store.setTimedMeta(ctxTxStatKey, statSig);
+                  }
+                  let syncedCtxTokens = false;
+                  const syncPostScanCtxTokens = (clearIfZero = false) => {
+                    if (syncedCtxTokens || readDedupMaxDeltaTokens <= 0) return;
+                    syncedCtxTokens = true;
+                    if (!isSlashCompactInput && latestCtxTok > 0) {
+                      if (payloadCtxTokens === null) {
+                        convCtxTokens = latestCtxTok;
+                        convCtxTokensLoaded = true;
+                      }
+                      if (typeof store.setConversationContextTokens === "function") {
+                        store.setConversationContextTokens(directConvId, latestCtxTok);
+                      }
+                    } else if (clearIfZero || isSlashCompactInput) {
+                      if (payloadCtxTokens === null) {
+                        convCtxTokens = 0;
+                        convCtxTokensLoaded = true;
+                      }
+                      store.deleteMeta(`conv_ctx_tokens:${directConvId}`);
+                    }
+                  };
                   if (event && event.stamp) {
                     const lastCompactKey = `compact_invalidated:${directConvId}`;
                     if (store.getTimedMeta(lastCompactKey, "") !== event.stamp) {
@@ -2623,6 +2745,7 @@ export async function evaluatePreToolPayload(rawPayload) {
                         store.invalidateFileReads(directConvId, null);
                       }
                       store.setTimedMeta(lastCompactKey, event.stamp);
+                      syncPostScanCtxTokens(true);
 
                       if (dupRow) {
                         const dupPreservedAfterCompact =
@@ -2654,6 +2777,21 @@ export async function evaluatePreToolPayload(rawPayload) {
                       }
                     }
                   }
+                  syncPostScanCtxTokens(Boolean(event));
+                  const effectiveLatestCtx = payloadCtxTokens !== null ? payloadCtxTokens : latestCtxTok;
+                  if (
+                    dupRow &&
+                    readDedupMaxDeltaTokens > 0 &&
+                    effectiveLatestCtx > 0 &&
+                    dupRow.read_context_tokens !== null &&
+                    dupRow.read_context_tokens !== undefined &&
+                    Number.isFinite(Number(dupRow.read_context_tokens)) &&
+                    Number(dupRow.read_context_tokens) > 0 &&
+                    effectiveLatestCtx - Number(dupRow.read_context_tokens) > readDedupMaxDeltaTokens
+                  ) {
+                    lazyCompactionResult = { invalidated: true, reason: "token_delta_expired" };
+                    return lazyCompactionResult;
+                  }
                 }
               }
             }
@@ -2679,8 +2817,11 @@ export async function evaluatePreToolPayload(rawPayload) {
           if (!readBounds.skipCache) {
             try {
               const store = storeCtx.getStore();
+              let compactionInvalidatedThisCall = false;
+              let readStepRolledBack = false;
               convTurnSeq = store.getConversationTurnSeq(directConvId);
               convTurnSeqLoaded = true;
+              ensureConvCtxTokens(store);
               let dup = meetsDedupMinBytes
                 ? store.findDuplicateRead({
                     sessionId: directConvId,
@@ -2694,11 +2835,24 @@ export async function evaluatePreToolPayload(rawPayload) {
                     currentStepIdx,
                     maxStepGap: readDedupMaxSteps,
                     currentTurnSeq: convTurnSeq,
-                    maxTurnGap: readDedupMaxTurns
+                    maxTurnGap: readDedupMaxTurns,
+                    currentContextTokens: convCtxTokens > 0 ? convCtxTokens : null,
+                    maxDeltaTokens: readDedupMaxDeltaTokens,
+                    onStepRollback: () => {
+                      readStepRolledBack = true;
+                    }
                   })
                 : null;
 
-              let compactionInvalidatedThisCall = false;
+              if (!dup && readStepRolledBack) {
+                store.invalidateFileReads(directConvId, null);
+                if (payloadCtxTokens === null) {
+                  convCtxTokens = 0;
+                  convCtxTokensLoaded = true;
+                }
+                compactionInvalidatedThisCall = true;
+              }
+
               if (dup && Number(dup.bypass_armed) === 0) {
                 const compCheck = await checkLazyCompactionOnSlowPath({ dupRow: dup });
                 if (compCheck?.invalidated) {
@@ -2789,6 +2943,10 @@ export async function evaluatePreToolPayload(rawPayload) {
                   try {
                     store.invalidateFileReads(directConvId, null);
                   } catch {}
+                  if (payloadCtxTokens === null) {
+                    convCtxTokens = 0;
+                    convCtxTokensLoaded = true;
+                  }
                 } else if (snapshot && bypassArmed) {
                   skipSizeGuardDueToCacheBypass = true;
                 } else if (snapshot && !bypassArmed && ageFresh && turnsFresh) {
@@ -3190,6 +3348,8 @@ export async function evaluatePreToolPayload(rawPayload) {
                         convTurnSeq = store.getConversationTurnSeq(directConvId);
                         convTurnSeqLoaded = true;
                       }
+                      ensureConvCtxTokens(store);
+                      let owStepRolledBack = false;
                       let owDup = store.findDuplicateRead({
                         sessionId: directConvId,
                         filePath: absPath,
@@ -3202,8 +3362,20 @@ export async function evaluatePreToolPayload(rawPayload) {
                         currentStepIdx,
                         maxStepGap: readDedupMaxSteps,
                         currentTurnSeq: convTurnSeq,
-                        maxTurnGap: readDedupMaxTurns
+                        maxTurnGap: readDedupMaxTurns,
+                        currentContextTokens: convCtxTokens > 0 ? convCtxTokens : null,
+                        maxDeltaTokens: readDedupMaxDeltaTokens,
+                        onStepRollback: () => {
+                          owStepRolledBack = true;
+                        }
                       });
+                      if (!owDup && owStepRolledBack) {
+                        store.invalidateFileReads(directConvId, null);
+                        if (payloadCtxTokens === null) {
+                          convCtxTokens = 0;
+                          convCtxTokensLoaded = true;
+                        }
+                      }
                       if (owDup && Number(owDup.bypass_armed) === 0) {
                         const compCheck = await checkLazyCompactionOnSlowPath({ dupRow: owDup });
                         if (compCheck?.invalidated) {
@@ -3467,6 +3639,53 @@ export async function evaluatePreToolPayload(rawPayload) {
                 convTurnSeq = store.getConversationTurnSeq(directConvId);
                 convTurnSeqLoaded = true;
               }
+              ensureConvCtxTokens(store);
+              // Claude Code (`Read` bridge) has no PreInvocation hook: refresh baseline from explicit
+              // transcript_path only when its stat signature changed and not already scanned this call.
+              // Antigravity relies on PreInvocation backfill + slow-path refresh (0 cache-analyzer import on allow).
+              if (
+                bridgeToolName === "Read" &&
+                readDedupMaxDeltaTokens > 0 &&
+                payloadCtxTokens === null &&
+                !isSlashCompactInput &&
+                !transcriptReadStateScanned
+              ) {
+                const explicitTxPath =
+                  typeof payload.transcriptPath === "string" && payload.transcriptPath.trim()
+                    ? payload.transcriptPath.trim()
+                    : typeof payload.transcript_path === "string" && payload.transcript_path.trim()
+                      ? payload.transcript_path.trim()
+                      : "";
+                if (explicitTxPath && fs.existsSync(explicitTxPath)) {
+                  try {
+                    const txStat = fs.statSync(explicitTxPath);
+                    if (txStat.isFile() && txStat.size > 0) {
+                      const ctxTxStatKey = `ctx_tx_stat:${directConvId}`;
+                      const statSig = `${txStat.size}:${Math.round(txStat.mtimeMs)}:${explicitTxPath}`;
+                      if (store.getTimedMeta(ctxTxStatKey, "") !== statSig) {
+                        const caMod = await ensureCacheAnalyzer();
+                        const readState =
+                          typeof caMod.inspectTranscriptReadState === "function"
+                            ? caMod.inspectTranscriptReadState(explicitTxPath, { maxBytes: 131072 })
+                            : { latestContextTokens: 0 };
+                        transcriptReadStateScanned = true;
+                        store.setTimedMeta(ctxTxStatKey, statSig);
+                        const latestCtxTok =
+                          Number.isFinite(readState?.latestContextTokens) && readState.latestContextTokens > 0
+                            ? Math.floor(readState.latestContextTokens)
+                            : 0;
+                        if (latestCtxTok > 0) {
+                          convCtxTokens = latestCtxTok;
+                          convCtxTokensLoaded = true;
+                          if (typeof store.setConversationContextTokens === "function") {
+                            store.setConversationContextTokens(directConvId, latestCtxTok);
+                          }
+                        }
+                      }
+                    }
+                  } catch {}
+                }
+              }
               const read = {
                 sessionId: directConvId,
                 filePath: absPath,
@@ -3478,7 +3697,8 @@ export async function evaluatePreToolPayload(rawPayload) {
                 ino: stat.ino,
                 byteEst: readBounds.hostTruncated ? Math.max(estBytes, HOST_READ_MAX_BYTES) : estBytes,
                 stepIdx: currentStepIdx,
-                turnSeq: convTurnSeq
+                turnSeq: convTurnSeq,
+                contextTokens: convCtxTokens > 0 ? convCtxTokens : null
               };
               const trackSnapshot = meetsDiffMinBytes && (await loadCurrentRange());
               if (bridgeToolName === "Read" && (isDirectRun || payload.tool_use_id)) {

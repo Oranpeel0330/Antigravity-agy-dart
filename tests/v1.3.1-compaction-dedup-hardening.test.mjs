@@ -774,7 +774,8 @@ test("v1.3.1-4: readDedupMinBytes (4 KB default, narrow 15-line slice pass-throu
         enabled: true,
         minBytes: 4096,
         maxSteps: 40,
-        maxTurns: 12
+        maxTurns: 12,
+        maxDeltaTokens: 50000
       });
     } finally {
       if (prevCfgEnv === undefined) delete process.env.AGY_DART_CONFIG_PATH;

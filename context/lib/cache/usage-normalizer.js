@@ -115,6 +115,7 @@ export function extractStepTokenUsage(step) {
     (step.usage && typeof step.usage === "object" ? step.usage : null) ||
     (step.usageMetadata && typeof step.usageMetadata === "object" ? step.usageMetadata : null) ||
     (step.usage_metadata && typeof step.usage_metadata === "object" ? step.usage_metadata : null) ||
+    (step.message?.usage && typeof step.message.usage === "object" ? step.message.usage : null) ||
     {};
 
   const hasAnthropicCacheFields =
@@ -632,6 +633,7 @@ function getStepDedupAgentScope(step) {
     step.subagent === true ||
     step.is_subagent === true ||
     step.isSubagent === true ||
+    step.isSidechain === true ||
     source === "SUBAGENT" ||
     source === "SUB_AGENT" ||
     role === "subagent" ||

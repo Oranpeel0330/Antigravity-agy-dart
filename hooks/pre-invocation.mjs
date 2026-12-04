@@ -565,6 +565,7 @@ async function main() {
     const {
       analyzeTranscriptCache,
       extractStepText,
+      extractTranscriptReadState,
       findTranscriptForConversation,
       isSlashCompactText,
       readTranscriptTail
@@ -700,6 +701,7 @@ async function main() {
 
     let diag = null;
     let loadedSteps = [];
+    let postCompactLatestCtxTokens = 0;
     let txStatMtimeMs = 0;
     let txStatSize = 0;
     if (transcriptPath && fs.existsSync(transcriptPath)) {
@@ -731,6 +733,12 @@ async function main() {
           } catch {}
         }
         diag = analyzeTranscriptCache(steps, diagOpts);
+        const txReadState =
+          typeof extractTranscriptReadState === "function" ? extractTranscriptReadState(steps) : null;
+        postCompactLatestCtxTokens =
+          txReadState && Number.isFinite(txReadState.latestContextTokens) && txReadState.latestContextTokens > 0
+            ? Math.floor(txReadState.latestContextTokens)
+            : 0;
 
         if (
           diag.ttlObservations &&
@@ -755,6 +763,9 @@ async function main() {
           if (store.getTimedMeta(lastCompactKey, "") !== compactEvent.stamp) {
             if (compactEvent.hasExplicitStepIndex && Number.isFinite(compactEvent.stepIndex)) {
               store.invalidateFileReadsBefore(targetConvId, { maxStep: compactEvent.stepIndex });
+              if (postCompactLatestCtxTokens === 0) {
+                store.deleteMeta(`conv_ctx_tokens:${targetConvId}`);
+              }
             } else {
               store.invalidateFileReads(targetConvId, null);
             }
@@ -1204,8 +1215,33 @@ async function main() {
       } catch {}
     }
 
+    const isPendingSlashCompact = Boolean(
+      !isKeepaliveTurn &&
+        !isBackgroundWakeup &&
+        !isMidTurnContinuation &&
+        typeof rawLastUserInput === "string" &&
+        rawLastUserInput.trim() &&
+        isSlashCompactText(rawLastUserInput)
+    );
+
     if (!isKeepaliveTurn) {
       ensureTurnSeqBumped();
+      if (
+        !isPendingSlashCompact &&
+        effectiveCfg.readDedup &&
+        Number(effectiveCfg.readDedupMaxDeltaTokens ?? 50000) > 0 &&
+        directConvId &&
+        directConvId !== "default" &&
+        (dbExists || store.db) &&
+        postCompactLatestCtxTokens > 0 &&
+        typeof store.setConversationContextTokens === "function"
+      ) {
+        try {
+          store.setConversationContextTokens(directConvId, postCompactLatestCtxTokens, {
+            backfillMinTurnSeq: Math.max(0, currentTurnSeq - 1)
+          });
+        } catch {}
+      }
     }
 
     const preInvWorkspaceCwd = resolvedCwd || extractPreInvocationPayloadCwd(payload);

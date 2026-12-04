@@ -13,7 +13,7 @@ export const MAX_OUTLINE_CACHE_DB_ENTRIES = 512;
 export const MAX_OUTLINE_JSON_BYTES = 128 * 1024;
 export const DEFAULT_FILE_READ_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_CUTOFF_BYTES = 46080; // 45 KiB — aligns with Antigravity read_file host return cap
-export const CURRENT_SCHEMA_USER_VERSION = 155;
+export const CURRENT_SCHEMA_USER_VERSION = 156;
 const REQUIRED_CORE_TABLES = Object.freeze([
   "meta",
   "sources",
@@ -168,7 +168,7 @@ export class SchemaMethods {
                 name IN ('meta', 'repo_cache', 'session_checkpoints', 'outline_cache', 'chunks', 'chunks_tri')
                 OR (name = 'events' AND sql LIKE '%execution_receipt%' AND sql LIKE '%source_id%' AND sql LIKE '%claim_fingerprint%' AND sql LIKE '%claimed_conv%')
                 OR (name = 'sources' AND sql LIKE '%content_hash%' AND sql LIKE '%origin_session_id%')
-                OR (name = 'file_reads' AND sql LIKE '%ctime_ms%' AND sql LIKE '%ino%' AND sql LIKE '%read_step%' AND sql LIKE '%read_turn_seq%')
+                OR (name = 'file_reads' AND sql LIKE '%ctime_ms%' AND sql LIKE '%ino%' AND sql LIKE '%read_step%' AND sql LIKE '%read_turn_seq%' AND sql LIKE '%read_context_tokens%')
                 OR (name = 'file_snapshots' AND sql LIKE '%full_read_ts%' AND sql LIKE '%full_read_seq%' AND sql LIKE '%ino%' AND sql LIKE '%read_step%')
                 OR (name = 'ghost_interceptions' AND sql LIKE '%recall_closed%')
               )
@@ -251,6 +251,7 @@ export class SchemaMethods {
         bypass_armed INTEGER NOT NULL DEFAULT 0,
         read_step INTEGER,
         read_turn_seq INTEGER,
+        read_context_tokens INTEGER,
         PRIMARY KEY (session_id, file_path, start_line, end_line)
       );
 
@@ -367,7 +368,8 @@ export class SchemaMethods {
         { name: "ctime_ms", sql: "ALTER TABLE file_reads ADD COLUMN ctime_ms REAL;" },
         { name: "ino", sql: "ALTER TABLE file_reads ADD COLUMN ino TEXT;" },
         { name: "read_step", sql: "ALTER TABLE file_reads ADD COLUMN read_step INTEGER;" },
-        { name: "read_turn_seq", sql: "ALTER TABLE file_reads ADD COLUMN read_turn_seq INTEGER;" }
+        { name: "read_turn_seq", sql: "ALTER TABLE file_reads ADD COLUMN read_turn_seq INTEGER;" },
+        { name: "read_context_tokens", sql: "ALTER TABLE file_reads ADD COLUMN read_context_tokens INTEGER;" }
       ]) {
         if (!readCols.some((c) => c.name === colDef.name)) {
           try {

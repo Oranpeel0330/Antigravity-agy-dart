@@ -4,6 +4,8 @@
 
 | Version | Supported |
 | :--- | :---: |
+| `1.16.x` | Yes |
+| `1.15.x` | Yes |
 | `1.14.x` | Yes |
 | `1.13.x` | Yes |
 | `1.12.x` | Yes |

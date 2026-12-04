@@ -2302,7 +2302,8 @@ export function createTools({
           enabled: store.isReadDedupEnabled(sessionId),
           minBytes: cfgSnap.values.readDedupMinBytes,
           maxSteps: cfgSnap.values.readDedupMaxSteps,
-          maxTurns: cfgSnap.values.readDedupMaxTurns
+          maxTurns: cfgSnap.values.readDedupMaxTurns,
+          maxDeltaTokens: cfgSnap.values.readDedupMaxDeltaTokens
         },
         thinkingBurn: {
           enabled: Boolean(cfgSnap.values.cacheWatch && cfgSnap.values.thinkingBurnAlert),

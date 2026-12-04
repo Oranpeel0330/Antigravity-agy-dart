@@ -23,6 +23,7 @@ export const CONFIG_DEFAULTS = Object.freeze({
   readDedup: true,
   readDedupMaxSteps: 40,
   readDedupMaxTurns: 12,
+  readDedupMaxDeltaTokens: 50000,
   readDedupMinBytes: 4096,
   diffRead: false, // Opt-in until multi-turn/fork baseline freshness is battle-tested
   diffReadMaxTurns: 12,
@@ -585,6 +586,11 @@ export function getConfigSnapshot(options = {}) {
     clampInt(parseNonNegativeInt(cfg.readDedupMaxTurns), 0, 10000)
   );
   pick(
+    "readDedupMaxDeltaTokens",
+    clampInt(parseNonNegativeInt(env?.AGY_DART_READ_DEDUP_MAX_DELTA_TOKENS), 0, 2000000),
+    clampInt(parseNonNegativeInt(cfg.readDedupMaxDeltaTokens), 0, 2000000)
+  );
+  pick(
     "readDedupMinBytes",
     clampInt(parseNonNegativeInt(env?.AGY_DART_READ_DEDUP_MIN_BYTES), 0, 10 * 1024 * 1024),
     clampInt(parseNonNegativeInt(cfg.readDedupMinBytes), 0, 10 * 1024 * 1024)
@@ -1102,7 +1108,8 @@ export function formatEffectiveConfigLines(snapshot = getConfigSnapshot(), extra
   );
   lines.push(
     `  - Read dedup    : enabled=${values.readDedup} (${sources.readDedup}), minBytes=${fmtKb(values.readDedupMinBytes)}, ` +
-      `maxSteps=${values.readDedupMaxSteps || "off"}, maxTurns=${values.readDedupMaxTurns || "off"}`
+      `maxSteps=${values.readDedupMaxSteps || "off"}, maxTurns=${values.readDedupMaxTurns || "off"}, ` +
+      `maxDeltaTokens=${values.readDedupMaxDeltaTokens || "off"}`
   );
   lines.push(
     `  - Stall watchdog: enabled=${values.stallWatchdog} (${sources.stallWatchdog}), ` +

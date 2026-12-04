@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.15.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.0/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.15.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.0/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.15.2 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.16.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.15.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.16.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -166,6 +166,11 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.16.0
+
+- 为 `read_file` 读去重热记忆衰减窗口新增第三维——**距上次读取后累计新增 Token 数**（`readDedupMaxDeltaTokens`，默认 `50000`，环境变量 `AGY_DART_READ_DEDUP_MAX_DELTA_TOKENS`，设 `0` 关闭）：兼容 Antigravity（`PLANNER_RESPONSE`）与 Claude Code（`assistant` / `message.usage`，隔离 `isSidechain`），支持 Turn-0 自动回填、压缩边界自动重置、Antigravity 放行热路径零额外开销与 SQLite Schema v156 幂等升级，并在 `ctx_doctor` 与诊断卡片同步展示。
+- 新增原地编辑失败自动预解锁单次重读（`armReadBypassForPath`）：当 `edit_file` / `replace_file_content` / `apply_edits` 等因文本漂移匹配失败时，自动为失败文件预置一次即时重读放行，避免多撞一次 2-strike 拦截，同时严格排除 `dryRun`、用户取消与策略/校验中止场景。
 
 ### v1.15.2
 
