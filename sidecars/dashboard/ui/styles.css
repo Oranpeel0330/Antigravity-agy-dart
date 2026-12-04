@@ -3415,12 +3415,13 @@
 
     [data-popout="1"] .mono,
     [data-popout="1"] .ctx-hero-tokens,
-    [data-popout="1"] .ctx-hero-pct {
-      font-family: 'Source Han Sans CN', sans-serif;
-      font-variant-numeric: lining-nums tabular-nums;
-    }
-
+    [data-popout="1"] .ctx-hero-pct,
+    [data-popout="1"] .ttl-text-ok,
+    [data-popout="1"] .ttl-text-info,
+    [data-popout="1"] .ttl-text-warn,
+    [data-popout="1"] .ttl-text-danger,
     [data-popout="1"] .keepalive-max-input {
+      font-family: 'Source Han Sans CN', sans-serif;
       font-variant-numeric: lining-nums tabular-nums;
     }
 
@@ -3435,7 +3436,7 @@
     }
 
     [data-popout="1"] .topbar {
-      padding: 4px 6px;
+      padding: 3px 6px;
       gap: 0;
     }
 
@@ -3521,9 +3522,17 @@
     }
 
     [data-popout="1"] .keepalive-max-input {
-      width: 24px;
+      width: 22px;
       font-size: 11px;
       padding: 1px 0;
+      appearance: textfield;
+      -moz-appearance: textfield;
+    }
+
+    [data-popout="1"] .keepalive-max-input::-webkit-inner-spin-button,
+    [data-popout="1"] .keepalive-max-input::-webkit-outer-spin-button {
+      -webkit-appearance: none;
+      margin: 0;
     }
 
     [data-popout="1"] .keepalive-reset-btn {
@@ -3551,34 +3560,68 @@
     [data-popout="1"] .band.band-context-first {
       flex: 1 1 auto;
       display: flex;
-      margin: 4px;
+      margin: 3px 4px;
     }
 
     [data-popout="1"] .ctx-overview-box {
       flex: 1 1 auto;
       justify-content: space-between;
-      padding: 6px 8px;
-      gap: 5px;
+      padding: 5px 6px;
+      gap: 4px;
       border-radius: 8px;
+      min-width: 0;
     }
 
     [data-popout="1"] #ctx-spotlight-box {
       order: 1;
-      padding: 5px 7px;
+      padding: 4px 6px;
       gap: 4px;
+      min-width: 0;
+    }
+
+    [data-popout="1"] .ctx-hero-top {
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    [data-popout="1"] .ctx-hero-main {
+      flex-wrap: nowrap;
+      align-items: baseline;
+      gap: 4px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    [data-popout="1"] .ctx-hero-status {
+      flex-wrap: nowrap;
+      gap: 4px;
+      flex-shrink: 0;
     }
 
     [data-popout="1"] .ctx-hero-label {
-      font-size: 11.5px;
+      font-size: 11px;
+      flex-shrink: 0;
     }
 
     [data-popout="1"] .ctx-hero-tokens {
-      font-size: 17px;
+      font-size: 15.5px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     [data-popout="1"] .ctx-hero-pct {
       padding: 1px 5px;
-      font-size: 11px;
+      font-size: 10.5px;
+      white-space: nowrap;
+    }
+
+    [data-popout="1"] #kv-watermark-badge {
+      padding: 1px 5px;
+      font-size: 10.5px;
+      white-space: nowrap;
     }
 
     [data-popout="1"] .ctx-usage-track {
@@ -3588,32 +3631,56 @@
     [data-popout="1"] #kv-ttl-bar-row {
       order: 2;
       gap: 3px;
+      min-width: 0;
     }
 
     [data-popout="1"] .ttl-head {
       flex-wrap: nowrap;
-      gap: 4px;
+      gap: 6px;
+      min-width: 0;
       font-size: 11px;
     }
 
     [data-popout="1"] #kv-ttl-bar-label {
       white-space: nowrap;
-      flex-shrink: 0;
+      flex: 0 0 auto;
       font-size: 11px;
     }
 
     [data-popout="1"] .ttl-head-right {
+      display: flex;
+      flex: 1 1 auto;
       flex-wrap: nowrap;
+      justify-content: flex-end;
       gap: 4px;
       min-width: 0;
+      overflow: hidden;
     }
 
     [data-popout="1"] #kv-ttl-bar-text {
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
       white-space: nowrap;
       font-size: 11px;
     }
 
+    [data-popout="1"] #kv-ttl-auto-skip-badge {
+      flex: 0 0 auto;
+      max-width: 36%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 1px 5px;
+      font-size: 10px;
+    }
+
     [data-popout="1"] .warm-now-btn {
+      flex: 0 0 auto;
+      max-width: 52%;
+      overflow: hidden;
+      text-overflow: ellipsis;
       padding: 1px 6px;
       font-size: 10.5px;
     }
@@ -3634,8 +3701,8 @@
 
     [data-popout="1"] .popout-handoff-btn {
       width: 100%;
-      min-height: 26px;
-      padding: 3px 6px;
+      min-height: 24px;
+      padding: 2px 6px;
       font-size: 11.5px;
       font-weight: 600;
       justify-content: center;

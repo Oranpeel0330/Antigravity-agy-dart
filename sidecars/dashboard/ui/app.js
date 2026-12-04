@@ -4038,12 +4038,13 @@
       }
 
       if (rowEl) rowEl.classList.remove('hidden');
+      const popoutCompact = isPopoutCompanionMode();
       const hasCustomTtlSrc = Boolean(kvTtlState.ttlSource && kvTtlState.ttlSource !== 'profile');
       const ttlSrcLabel = hasCustomTtlSrc ? fmtSourceLabel(kvTtlState.ttlSource) : '';
       const ttlSrcTag = ttlSrcLabel ? (currentLang === 'zh' ? `（${ttlSrcLabel}）` : ` (${ttlSrcLabel})`) : '';
       if (labelEl) {
         const fullTtlLabel = `${t('ttlBarLabel')}${ttlSrcTag}`;
-        labelEl.textContent = isPopoutCompanionMode() ? t('popoutTtlBarLabel') : fullTtlLabel;
+        labelEl.textContent = popoutCompact ? t('popoutTtlBarLabel') : fullTtlLabel;
         labelEl.title = fullTtlLabel;
       }
 
@@ -4055,8 +4056,10 @@
         }
         if (trackEl) trackEl.className = 'ttl-track is-active';
         if (textEl) {
+          const fullActiveText = t('ttlActiveBar');
           textEl.className = 'ttl-text-info';
-          textEl.textContent = t('ttlActiveBar');
+          textEl.textContent = popoutCompact ? t('popoutTtlActiveBar') : fullActiveText;
+          textEl.title = popoutCompact ? fullActiveText : '';
         }
         if (ttlEl) {
           ttlEl.className = 'meta-tag is-info';
@@ -4080,8 +4083,12 @@
         }
         if (trackEl) trackEl.className = 'ttl-track is-expired';
         if (textEl) {
+          const fullExpiredText = t('ttlExpiredBar', { total: fmtSec(snap.cacheTtlSec), idle: fmtSec(snap.idleSeconds) });
           textEl.className = 'ttl-text-danger';
-          textEl.textContent = t('ttlExpiredBar', { total: fmtSec(snap.cacheTtlSec), idle: fmtSec(snap.idleSeconds) });
+          textEl.textContent = popoutCompact
+            ? t('popoutTtlExpiredBar', { idle: fmtSec(snap.idleSeconds) })
+            : fullExpiredText;
+          textEl.title = popoutCompact ? fullExpiredText : '';
         }
         if (ttlEl) {
           ttlEl.className = 'meta-tag is-danger';
@@ -4094,8 +4101,12 @@
         }
         if (trackEl) trackEl.className = 'ttl-track is-expiring';
         if (textEl) {
+          const fullExpiringText = t('ttlExpiringBar', { rem: fmtSec(snap.remainingSec), total: fmtSec(snap.cacheTtlSec) });
           textEl.className = 'ttl-text-warn';
-          textEl.textContent = t('ttlExpiringBar', { rem: fmtSec(snap.remainingSec), total: fmtSec(snap.cacheTtlSec) });
+          textEl.textContent = popoutCompact
+            ? t('popoutTtlExpiringBar', { rem: fmtSec(snap.remainingSec) })
+            : fullExpiringText;
+          textEl.title = popoutCompact ? fullExpiringText : '';
         }
         if (ttlEl) {
           ttlEl.className = 'meta-tag is-warn';
@@ -4108,8 +4119,12 @@
         }
         if (trackEl) trackEl.className = 'ttl-track';
         if (textEl) {
+          const fullWarmText = t('ttlWarmBar', { rem: fmtSec(snap.remainingSec), total: fmtSec(snap.cacheTtlSec) });
           textEl.className = 'ttl-text-ok';
-          textEl.textContent = t('ttlWarmBar', { rem: fmtSec(snap.remainingSec), total: fmtSec(snap.cacheTtlSec) });
+          textEl.textContent = popoutCompact
+            ? t('popoutTtlWarmBar', { rem: fmtSec(snap.remainingSec), total: fmtSec(snap.cacheTtlSec) })
+            : fullWarmText;
+          textEl.title = popoutCompact ? fullWarmText : '';
         }
         if (ttlEl) {
           ttlEl.className = 'meta-tag is-info';
@@ -6430,12 +6445,13 @@
       }
 
       if (wmEl) {
+        const popoutCompact = isPopoutCompanionMode();
         if (kv.watermark === 'critical') {
           wmEl.className = 'meta-tag is-danger';
-          wmEl.innerText = t('wmCritical', { k: critK });
+          wmEl.innerText = popoutCompact ? t('popoutWmCritical') : t('wmCritical', { k: critK });
         } else if (kv.watermark === 'warn') {
           wmEl.className = 'meta-tag is-warn';
-          wmEl.innerText = t('wmHigh', { k: warnK });
+          wmEl.innerText = popoutCompact ? t('popoutWmHigh') : t('wmHigh', { k: warnK });
         } else {
           wmEl.className = 'meta-tag is-ok';
           wmEl.innerText = t('wmOk');
@@ -9278,6 +9294,7 @@
           ? Math.max(0, Math.floor(Number(ka.effectiveMinRemainSec)))
           : 15;
 
+      const popoutCompact = isPopoutCompanionMode();
       if (skipBadge) {
         const cliffSkip = ka?.shortCliffSkip && typeof ka.shortCliffSkip === 'object' ? ka.shortCliffSkip : null;
         if (cliffSkip && !st.turnActive) {
@@ -9286,11 +9303,11 @@
           const cliffMinRaw = Number(cliffSkip.minGapSec);
           const cliffMin = Number.isFinite(cliffMinRaw) && cliffMinRaw >= 0 ? Math.round(cliffMinRaw) : 0;
           skipBadge.className = 'meta-tag is-warn';
-          skipBadge.textContent = t('ttlShortCliffSkippedBadge');
+          skipBadge.textContent = popoutCompact ? t('popoutTtlShortCliffBadge') : t('ttlShortCliffSkippedBadge');
           skipBadge.title = t('ttlShortCliffSkippedTip', { count: cliffCnt, minGap: cliffMin });
         } else if (ka?.narrowMarginSkipped === true && !st.turnActive && snap.remainingSec > 0) {
           skipBadge.className = 'meta-tag is-warn';
-          skipBadge.textContent = t('ttlAutoSkippedBadge');
+          skipBadge.textContent = popoutCompact ? t('popoutTtlAutoSkippedBadge') : t('ttlAutoSkippedBadge');
           skipBadge.title = t('ttlAutoSkippedTip', { minRem: fmtSec(effMinRem) });
         } else {
           skipBadge.className = 'meta-tag is-warn hidden';
@@ -9324,11 +9341,11 @@
           btn.title = t('kvWarmIneligibleTip');
         } else if (st.mode === 'expired') {
           btn.className = 'warm-now-btn is-expired';
-          btn.textContent = t('kvWarmExpiredBtn');
+          btn.textContent = popoutCompact ? t('popoutKvWarmExpiredBtn') : t('kvWarmExpiredBtn');
           btn.title = t('kvWarmExpiredTip', { ttl: ttlFmt });
         } else if (st.mode === 'tight') {
           btn.className = 'warm-now-btn is-tight';
-          btn.textContent = t('kvWarmTightBtn');
+          btn.textContent = popoutCompact ? t('popoutKvWarmTightBtn') : t('kvWarmTightBtn');
           btn.title = t('kvWarmTightTip', {
             rem: remFmt,
             minRem: fmtSec(effMinRem),

@@ -64,7 +64,7 @@ export function resolveWindowsSystemExecutable(
 
 export const POPOUT_WINDOW_TITLE = "agy-dart Companion";
 export const DEFAULT_POPOUT_WIDTH = 320;
-export const DEFAULT_POPOUT_HEIGHT = 182;
+export const DEFAULT_POPOUT_HEIGHT = 200;
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 export const POPOUT_ANTI_THROTTLE_ARGS = Object.freeze([
   "--disable-background-timer-throttling",
@@ -841,10 +841,10 @@ export const WIN32_WINDOW_HELPER_PS = [
   "$exactOnly = $env:AGY_DART_POPOUT_EXACT_ONLY -eq '1'",
   "$excludeRaw = $env:AGY_DART_POPOUT_EXCLUDE_HWNDS",
   "$reqW = 320; [void][int]::TryParse($env:AGY_DART_POPOUT_WIDTH, [ref]$reqW)",
-  "$reqH = 182; [void][int]::TryParse($env:AGY_DART_POPOUT_HEIGHT, [ref]$reqH)",
+  "$reqH = 200; [void][int]::TryParse($env:AGY_DART_POPOUT_HEIGHT, [ref]$reqH)",
   "$waitMs = 0; [void][int]::TryParse($env:AGY_DART_POPOUT_WAIT_MS, [ref]$waitMs)",
   "if ($reqW -lt 320) { $reqW = 320 }",
-  "if ($reqH -lt 150) { $reqH = 182 }",
+  "if ($reqH -lt 150) { $reqH = 200 }",
   "if ($waitMs -lt 0) { $waitMs = 0 }",
   "if ($waitMs -gt 10000) { $waitMs = 10000 }",
   "if ([string]::IsNullOrWhiteSpace($targetTitle)) { Write-Output 'NOT_FOUND'; exit 0 }",

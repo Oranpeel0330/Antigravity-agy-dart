@@ -411,7 +411,7 @@ test("v1.13.0-1: isSafeLoopbackPopoutUrl & buildPopoutLaunchSpec enforce loopbac
 
   const edgePath = "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe";
   assert.equal(DEFAULT_POPOUT_WIDTH, 320);
-  assert.equal(DEFAULT_POPOUT_HEIGHT, 182);
+  assert.equal(DEFAULT_POPOUT_HEIGHT, 200);
   const winAppSpec = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
     platform: "win32",
     width: 200,
@@ -2853,7 +2853,7 @@ test("v1.13.0-18: Firefox cross-platform discovery, auto-fallback, manual prefer
   });
   assert.equal(ffNoProfile?.args.includes("--no-remote"), false);
   assert.equal(ffNoProfile?.args.includes("--profile"), false);
-  assert.deepEqual(ffNoProfile?.args, ["-width", "320", "-height", "182", "--new-window", "http://127.0.0.1:51234/?popout=1"]);
+  assert.deepEqual(ffNoProfile?.args, ["-width", "320", "-height", "200", "--new-window", "http://127.0.0.1:51234/?popout=1"]);
 
   const ffBadProfile = buildPopoutLaunchSpec("http://127.0.0.1:51234/?popout=1", {
     platform: "linux",
@@ -3359,4 +3359,188 @@ test("v1.13.3-21: Windows App Paths registry lookup and popoutBrowserPath detect
     resetConfigCache();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test("v1.15.2: Popout companion TTL overlap guard — compact ZH/EN TTL & warm copy, tooltip preservation, single-line hero/spinner CSS & non-popout isolation", async () => {
+  const popoutVm = createPopoutDashboardVm({
+    hasSidecar: false,
+    locationSearch: "?popout=1"
+  });
+  await flushMicrotasks();
+  assert.equal(popoutVm.docElAttrs["data-popout"], "1");
+
+  // Configure active followed conversation with manual warm capability
+  popoutVm.evalExpr(`
+    inferredFallbackConvId = 'conv-popout-ttl';
+    cachedWatchdog = {
+      enabled: true,
+      sessions: [{ conversationId: 'conv-popout-ttl', phase: 'IDLE', subphase: 'stopped', isSubagent: false }],
+      lastHostFocused: { conversationId: 'conv-popout-ttl', ts: Date.now(), title: 'Overlap Repro' },
+      ttlKeepalive: {
+        conversationId: 'conv-popout-ttl',
+        hasLease: true,
+        leasePhase: 'IDLE',
+        leaseSubphase: 'stopped',
+        canSendKeepalive: true,
+        effectiveMinRemainSec: 30,
+        narrowMarginSkipped: false
+      }
+    };
+    cachedKv = {
+      ok: true,
+      conversationId: 'conv-popout-ttl',
+      transcriptFound: true,
+      turnsWithUsage: 4,
+      currentContextTokens: 313000,
+      windowTokens: 512000,
+      watermark: 'warn',
+      warnTokens: 250000,
+      criticalTokens: 400000,
+      cacheTtlSec: 300,
+      ttlSource: 'empirical'
+    };
+  `);
+
+  // 1. Expired state in ZH (exact user screenshot scenario: 12h 29m idle) -> compact non-redundant text + full hover tooltips
+  const expiredIdleMs = (12 * 3600 + 29 * 60 + 5) * 1000;
+  popoutVm.evalExpr(`
+    setLanguage('zh', false);
+    cachedKv.lastPlannerAt = new Date(Date.now() - ${expiredIdleMs}).toISOString();
+    cachedKv.serverNowMs = Date.now();
+    renderKvCacheCard(cachedKv);
+  `);
+  assert.equal(popoutVm.getEl("kv-ttl-bar-label").textContent, "缓存 TTL");
+  assert.equal(popoutVm.getEl("kv-ttl-bar-text").textContent, "已过期（空闲 12h 29m）");
+  assert.ok(
+    popoutVm.getEl("kv-ttl-bar-text").title.includes("0s / 5m 0s · 预计已过期（空闲 12h 29m）"),
+    `full expired tier/detail string must remain available in hover tooltip, got: ${popoutVm.getEl("kv-ttl-bar-text").title}`
+  );
+  assert.equal(popoutVm.getEl("kv-warm-now-btn").textContent, "窗口已过");
+  assert.ok(popoutVm.getEl("kv-warm-now-btn").title.includes("预计缓存窗口已过"));
+  assert.equal(popoutVm.getEl("kv-watermark-badge").innerText, "偏高");
+
+  // Critical watermark in popout mode uses compact label while preserving threshold tooltip
+  popoutVm.evalExpr(`
+    cachedKv.watermark = 'critical';
+    renderKvCacheCard(cachedKv);
+  `);
+  assert.equal(popoutVm.getEl("kv-watermark-badge").innerText, "告急");
+  assert.ok(popoutVm.getEl("kv-watermark-badge").title.includes("400k"));
+
+  // 2. Tight/expiring + auto-skip & short-cliff badges in ZH and EN
+  popoutVm.evalExpr(`
+    cachedWatchdog.ttlKeepalive.narrowMarginSkipped = true;
+    kvTtlState = {
+      lastPlannerMs: Date.now() - 287600,
+      cacheTtlSec: 300,
+      clockOffsetMs: 0,
+      ttlSource: 'empirical',
+      currentContextTokens: 313000,
+      coldCompactTokens: 150000
+    };
+    renderLocalTtlCountdown();
+  `);
+  assert.equal(popoutVm.getEl("kv-ttl-bar-text").textContent, "剩 12s · 即将过期");
+  assert.ok(popoutVm.getEl("kv-ttl-bar-text").title.includes("预计 12s / 5m 0s · 即将过期"));
+  assert.equal(popoutVm.getEl("kv-ttl-auto-skip-badge").textContent, "已跳过");
+  assert.equal(popoutVm.getEl("kv-warm-now-btn").textContent, "冷读风险·续温");
+
+  popoutVm.evalExpr(`
+    cachedWatchdog.ttlKeepalive.shortCliffSkip = { count: 2, minGapSec: 18 };
+    renderLocalTtlCountdown();
+  `);
+  assert.equal(popoutVm.getEl("kv-ttl-auto-skip-badge").textContent, "暂停保活");
+  assert.ok(popoutVm.getEl("kv-ttl-auto-skip-badge").title.includes("18s"));
+
+  // Switch to EN -> compact EN strings update immediately
+  popoutVm.evalExpr(`
+    cachedKv = null;
+    setLanguage('en', false);
+  `);
+  assert.equal(popoutVm.getEl("kv-ttl-bar-label").textContent, "Cache TTL");
+  assert.equal(popoutVm.getEl("kv-ttl-bar-text").textContent, "12s · Expiring");
+  assert.equal(popoutVm.getEl("kv-ttl-auto-skip-badge").textContent, "Auto paused");
+  assert.equal(popoutVm.getEl("kv-warm-now-btn").textContent, "Risk · Warm 1×");
+
+  popoutVm.evalExpr(`
+    renderKvCacheCard({
+      ok: true,
+      conversationId: 'conv-popout-ttl',
+      transcriptFound: true,
+      turnsWithUsage: 4,
+      currentContextTokens: 420000,
+      windowTokens: 512000,
+      watermark: 'critical',
+      warnTokens: 250000,
+      criticalTokens: 400000,
+      cacheTtlSec: 300,
+      lastPlannerAt: new Date(Date.now() - 60000).toISOString(),
+      serverNowMs: Date.now()
+    });
+  `);
+  assert.equal(popoutVm.getEl("kv-watermark-badge").innerText, "CRIT");
+
+  // Warm & active states in popout mode
+  popoutVm.evalExpr(`
+    delete cachedWatchdog.ttlKeepalive.shortCliffSkip;
+    cachedWatchdog.ttlKeepalive.narrowMarginSkipped = false;
+    kvTtlState.lastPlannerMs = Date.now() - 59600;
+    renderLocalTtlCountdown();
+  `);
+  assert.equal(popoutVm.getEl("kv-ttl-bar-text").textContent, "4m 0s / 5m 0s left");
+  assert.ok(popoutVm.getEl("kv-ttl-bar-text").title.includes("Est. 4m 0s / 5m 0s"));
+
+  popoutVm.evalExpr(`
+    cachedWatchdog.sessions[0].phase = 'RUNNING';
+    renderLocalTtlCountdown();
+  `);
+  assert.equal(popoutVm.getEl("kv-ttl-bar-text").textContent, "Active · refreshes");
+  assert.equal(popoutVm.getEl("kv-ttl-bar-text").title, "Turn active · refreshes on completion");
+
+  // 3. Regular non-popout sidecar mode keeps full verbose labels unchanged
+  const fullSidecarVm = createPopoutDashboardVm({
+    hasSidecar: true,
+    nativeConvId: "conv-sidecar-full",
+    locationSearch: ""
+  });
+  await flushMicrotasks();
+  fullSidecarVm.evalExpr(`
+    setLanguage('zh', false);
+    cachedWatchdog = {
+      enabled: true,
+      sessions: [{ conversationId: 'conv-sidecar-full', phase: 'IDLE', subphase: 'stopped', isSubagent: false }],
+      ttlKeepalive: {
+        conversationId: 'conv-sidecar-full',
+        hasLease: true,
+        leasePhase: 'IDLE',
+        leaseSubphase: 'stopped',
+        canSendKeepalive: true,
+        effectiveMinRemainSec: 30
+      }
+    };
+    kvTtlState = {
+      lastPlannerMs: Date.now() - ${expiredIdleMs},
+      cacheTtlSec: 300,
+      clockOffsetMs: 0,
+      ttlSource: 'empirical',
+      currentContextTokens: 313000,
+      coldCompactTokens: 150000
+    };
+    renderLocalTtlCountdown();
+  `);
+  assert.equal(fullSidecarVm.getEl("kv-ttl-bar-label").textContent, "提示词缓存 TTL（实证校准）");
+  assert.equal(fullSidecarVm.getEl("kv-ttl-bar-text").textContent, "0s / 5m 0s · 预计已过期（空闲 12h 29m）");
+  assert.equal(fullSidecarVm.getEl("kv-warm-now-btn").textContent, "预计缓存窗口已过");
+
+  // 4. CSS hard guards against Flexbox left-overflow overlap, Firefox number spinners & non-compliant fonts
+  const cssSrc = fs.readFileSync(path.join(REPO_ROOT, "sidecars/dashboard/ui/styles.css"), "utf8");
+  const popoutSlice = cssSrc.slice(cssSrc.indexOf("/* Companion Popout Slim Mode"));
+  assert.match(popoutSlice, /\[data-popout="1"\]\s*\.ttl-head-right\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;/s);
+  assert.match(popoutSlice, /\[data-popout="1"\]\s*#kv-ttl-bar-text\s*\{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;/s);
+  assert.match(popoutSlice, /\[data-popout="1"\]\s*\.ttl-text-danger[\s\S]*?font-family:\s*'Source Han Sans CN',\s*sans-serif;/);
+  assert.match(popoutSlice, /\[data-popout="1"\]\s*\.keepalive-max-input\s*\{[^}]*-moz-appearance:\s*textfield;/s);
+  assert.match(popoutSlice, /\[data-popout="1"\]\s*\.ctx-hero-top\s*\{[^}]*flex-wrap:\s*nowrap;/s);
+
+  popoutVm.evalExpr("teardownDashboardLifecycle();");
+  fullSidecarVm.evalExpr("teardownDashboardLifecycle();");
 });
