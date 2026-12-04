@@ -7,7 +7,7 @@ description: Batch code work, filter logs, search indexed docs and diagnose cont
 
 ## Search, read, edit and verify
 
-In Antigravity `call_mcp_tool`, set `ServerName: "agy-dart_fast"` and pass `cwd`.
+In Antigravity, pass `cwd` and `toolSummary` when calling directly exposed `mcp_agy-dart_fast_*` tools (`fast-eager`), or set `ServerName: "agy-dart_fast"` and `cwd` via `call_mcp_tool` (`lazy`; run `node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy` and restart if a host/model repeatedly omits `toolSummary`).
 
 | Tool | Common arguments |
 | --- | --- |
@@ -15,6 +15,8 @@ In Antigravity `call_mcp_tool`, set `ServerName: "agy-dart_fast"` and pass `cwd`
 | `read_slices` | `outlines` (10–20 files/batch for symbols or patch hunks); 1-based ranges via `slices: [{path, ranges: [[s, e]]}]` or `lineRanges: ["file:s-e"]`. |
 | `apply_edits` | `edits: [{path, hunks: [{target, replacement}]}]` or `create`. Use `dryRun` to preview, `verify` to check post-write, `bestEffort` only when partial commits are OK. |
 | `run_checks` | `commands: [{name, command, cwd?, timeoutSec?}]`. Route `>60s`/async jobs (`WaitMsBeforeAsync <= 2000`, `IsDaemon: true`) to native `run_command` + `manage_task`. |
+
+Inline wire cap for `agy-dart_fast` is `<=8.8 KB` UTF-8: `maxChars` (soft-clamped to `<=8800`) and `apply_edits.maxVerifyChars` (soft-clamped to `<=7500`) automatically clamp oversized values instead of rejecting the call.
 
 Read guard defaults: 45 KiB source, 128 KiB patches, 16 KB noisy/minified (soft mode allows one retry; prefer ranged reads).
 

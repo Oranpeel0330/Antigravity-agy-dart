@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.1/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.1/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 Send this to Antigravity:
 
 ```text
-Clone tag v1.16.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.16.1 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.16.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.16.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -166,6 +166,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.16.1
+
+- Switched `agy-dart_fast` `maxChars` / `maxVerifyChars` JSON Schemas to `{ type: "integer", minimum: 1 }` (removing hard `maximum` rejections before runtime soft-clamping runs), aligned `batch_search` and `run_checks` non-numeric fallbacks to `clampIntWithDefault`, and documented the `<=8800` / `<=7500` (`<=8.8 KB`) soft limits in tool descriptions, `rules/AGENTS.md`, and `skills/agy-dart/SKILL.md` (#12).
+- Documented Antigravity's host-required `toolSummary` parameter for directly exposed `mcp_agy-dart_fast_*` tools (`fast-eager`) and the `tool-loading lazy` fallback across `rules/AGENTS.md`, `skills/agy-dart/SKILL.md`, and `skills/agy-dart/references/error-playbook.md` without modifying MCP `inputSchema.required` (#11).
+- Updated `rules/AGENTS.md` to defer explicitly to both workspace and user global rules, narrowed `agy-dart_fast` preference over `&&`-chained shell to in-workspace read-only searches/short checks (keeping external worktrees and build/test chains on `run_command`), and added an independent verify/review exemption for re-running passing checks/diffs (#13).
+- Replaced literal string matching in `scripts/targets/dsh.mjs` `ownedRange()` with a zero-dependency YAML 1.2 semantic comparison fallback so DSH host re-serialization (e.g. `args: [ '...' ]`, blank lines, block/flow/quote/key-order variants) no longer triggers false `Conflicting agy-dart DSH patch block` errors on reinstall, `doctor`, or `uninstall`, while continuing to reject semantic edits, comments, duplicate keys, tabs, anchors/tags, or malformed markers (#14).
 
 ### v1.16.0
 

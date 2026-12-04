@@ -11,6 +11,7 @@ Read on demand when hitting guard blocks, edit rollbacks, rejected filter rules,
 | `apply_edits` aborted or rolled back | Stale/ambiguous `target` or write error | Re-read slice, add `startLine`/`endLine` or wider context, preview with `dryRun: true` |
 | KV-cache drop or prefix bloat | Large rules/frontmatter, non-deterministic MCP `tools/list`, legacy plugin, dynamic hook | Run `npm run cache:audit -- --workspace . --no-live` and `node bin/agy-dart.mjs audit skills --workspace .` |
 | Slow search, Windows garble, or timeout | Missing `rg`, shell quoting, or `>60s` job in `run_checks` | Install `rg` (`--install-rg`), use `ctx_execute` script file, route `>60s`/daemons to `run_command` (`WaitMsBeforeAsync <= 2000`) |
+| `missing property 'toolSummary'` on `mcp_agy-dart_fast_*` | In `fast-eager` mode, Antigravity injects `toolSummary` as a required argument on exposed `fast` tools | Include `toolSummary` on direct `mcp_agy-dart_fast_*` calls, or run `node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy` and restart Antigravity |
 | `mcp_ide-tools_mcp_agy-dart_fast_apply_edits ... at '/required': items at 1 and 2 are equal` | `ide-tools` bridge appends duplicate `toolSummary` to `/required` on eager `fast` tools | Run `node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy` and restart Antigravity |
 | Quota cliff, 3–6s tool stalls, or Safety Monitor `heavy_burst_or_sticky` / `429_avalanche` | Background safety pipeline (`sir_flash_lite` -> `gemini-4-hydrogen-sonar`, Issue #1886) sending up to 300K-char reviews | Do NOT restart first (truncates `language_server.log`); run `agy-dart audit safety`, switch via **Handoff Brief**, use native `read_file` outside workspace |
 | `Workspace root could not be determined ...` | MCP launched in `${PLUGIN_ROOT}` without `roots/list`, or multiple active workspaces | Pass workspace path in `cwd` (or set `AGY_DART_WORKSPACE` / `defaultCwd` in `~/.agy-dart/config.json`) |
@@ -56,9 +57,10 @@ Project CLI filters live in `<workspace>/.agy-dart/filters.json` (fail-open). In
 - **Enterprise policy (`cliFilter: false`)**: if admin policy blocks `PreToolUse.overwrite` wrappers, set `"cliFilter": false` in `~/.agy-dart/config.json` (or `AGY_DART_DISABLE_CLI_FILTER=1`) while keeping read guards and MCP tools active.
 - **Timeouts**: `run_checks` for `<=60s` foreground checks; native `run_command` (`WaitMsBeforeAsync <= 2000`, `IsDaemon: true` for servers) + `manage_task` for `>60s`/async jobs (`cliFilterAsyncBypassMs: 2000`).
 
-## 6. `ide-tools` Duplicate `/required` Schema Error
+## 6. `fast-eager` `toolSummary` & `ide-tools` Duplicate `/required` Schema Errors
 
-- **Cause**: in `fast-eager` mode, Antigravity injects `toolSummary` into `/required` (`["edits", "toolSummary"]`), and the `ide-tools` bridge appends `toolSummary` a second time without deduplicating (`items at 1 and 2 are equal`), violating Draft 2020-12 `uniqueItems`.
+- **Missing `toolSummary` (`fast-eager`)**: Antigravity injects a host-required `toolSummary` parameter on directly exposed `mcp_agy-dart_fast_*` tools (`batch_search`, `apply_edits`, `read_slices`, `run_checks`). Always include `toolSummary` on direct calls; if an environment or model repeatedly drops it, switch to `lazy` loading below (`call_mcp_tool` does not require `toolSummary`).
+- **Duplicate `/required` (`ide-tools` bridge)**: in `fast-eager` mode, Antigravity injects `toolSummary` into `/required` (`["edits", "toolSummary"]`), and the `ide-tools` bridge appends `toolSummary` a second time without deduplicating (`items at 1 and 2 are equal`), violating Draft 2020-12 `uniqueItems`.
 - **Fix**: switch to lazy loading and restart Antigravity: `node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy` (or remove `"tools"` / `"eager": true` under `mcpServers.fast` in `mcp_config.json`). Raw schemas can be verified under `~/.gemini/antigravity*/mcp/agy-dart_fast/`.
 
 ## 7. Background Safety Monitor Quota Burn (Issue #1886)

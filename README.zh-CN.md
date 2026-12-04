@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.1/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.1/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.16.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.16.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.16.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.16.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -166,6 +166,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.16.1
+
+- 将 `agy-dart_fast` 全部 4 个工具的 `maxChars` / `maxVerifyChars` Schema 统一改为 `{ type: "integer", minimum: 1 }`（移除前置 `maximum` 硬拒绝，改由运行期软夹紧与 `<=8.8 KB` 线缆封顶兜底），将 `batch_search` / `run_checks` 的非数值回退统一对齐为 `clampIntWithDefault`，并在工具描述、`rules/AGENTS.md` 与 `skills/agy-dart/SKILL.md` 补齐 `<=8800` / `<=7500` 上限说明（#12）。
+- 在 `rules/AGENTS.md`、`skills/agy-dart/SKILL.md` 与 `skills/agy-dart/references/error-playbook.md` 补齐 Antigravity `fast-eager` 模式下直调 `mcp_agy-dart_fast_*` 需携带宿主必填参数 `toolSummary` 的提示与 `tool-loading lazy` 切换建议，不污染 MCP `inputSchema.required`（#11）。
+- 更新 `rules/AGENTS.md` 显式向工作区规则与用户全局规则让渡优先级，将 `agy-dart_fast` 相对 `&&` 命令链的优先范围收口至工作区内只读搜索与短检查（外部 worktree 与构建测试链交由 `run_command`），并为独立验证/评审复跑已通过检查或 diff 补充显式豁免（#13）。
+- 为 `scripts/targets/dsh.mjs` 的 `ownedRange()` 增加零依赖 YAML 1.2 语义等价比对回退，修复 DSH 宿主重序列化 `cordis.patch.yml`（如 `args: [ '...' ]`、结束标记前空行、块/流/引号/键序差异）导致后续 `install` / `doctor` / `uninstall` 误报 `Conflicting agy-dart DSH patch block` 的问题，同时继续严格拦截语义篡改、受管块内注释、重复键、Tab 缩进、锚点/标签及损坏标记（#14）。
 
 ### v1.16.0
 

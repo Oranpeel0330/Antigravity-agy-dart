@@ -423,6 +423,13 @@ test("multi-project SessionStart snapshot compacts scripts without alphabetical 
 
   const rulesPath = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "../rules/AGENTS.md");
   const rulesText = fs.readFileSync(rulesPath, "utf8");
-  assert.ok(rulesText.includes("Follow workspace rules first."), rulesText);
+  assert.ok(rulesText.includes("Follow workspace and user global rules first."), rulesText);
+  assert.ok(rulesText.includes("call exposed tools (pass `toolSummary`)"), rulesText);
+  assert.ok(rulesText.includes("<=8.8 KB"), rulesText);
+  assert.ok(rulesText.includes("only for in-workspace read-only searches/short checks"), rulesText);
+  assert.ok(rulesText.includes("external worktrees"), rulesText);
+  assert.ok(rulesText.includes("build-test chains"), rulesText);
+  assert.ok(rulesText.includes("except independent verify/review"), rulesText);
+  assert.ok(rulesText.includes("never skip checks"), rulesText);
   assert.equal(rulesText.includes("approval before edits"), false, rulesText);
 });

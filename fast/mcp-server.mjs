@@ -5520,7 +5520,7 @@ async function runBatchSearch(input, options = {}) {
   } catch {
     return { text: `Error: cwd does not exist: ${baseCwd}`, isError: true };
   }
-  const maxChars = clampInt(input.maxChars ?? 8500, 500, DEFAULT_INLINE_MAX_BYTES);
+  const maxChars = clampIntWithDefault(input.maxChars, 8500, 500, DEFAULT_INLINE_MAX_BYTES);
   const maxBytes = toolTextByteBudget(options.rpcId);
   // Git state, fuzzy rankings and mtime ordering depend on candidates outside the tracked result set.
   const bypassCache = queriesList.some((q) => q?.type === "git" || q?.type === "fuzzy" || q?.sortBy === "mtime");
@@ -6475,7 +6475,7 @@ async function runChecks(input, options = {}) {
   const concurrency = clampInt2(input.concurrency ?? 4, 1, 8);
   const defaultTimeoutSec = clampInt2(input.timeoutSec ?? 60, 1, MAX_MCP_CALL_BUDGET_SEC);
   const outputMode = input.outputMode === "full" ? "full" : "compact";
-  const maxChars = clampInt2(input.maxChars ?? 8e3, 500, DEFAULT_INLINE_MAX_BYTES);
+  const maxChars = clampIntWithDefault(input.maxChars, 8e3, 500, DEFAULT_INLINE_MAX_BYTES);
   const maxBytes = DEFAULT_INLINE_MAX_BYTES;
   const budgetSecDisplay =
     options.budgetMs !== void 0
@@ -6680,7 +6680,7 @@ function createAgyFastServer() {
   server.registerTool(
     {
       name: "batch_search",
-      description: "Batch file or read-only git searches (pass cwd).",
+      description: "Batch file or read-only git searches (pass cwd; maxChars<=8800).",
       inputSchema: {
         type: "object",
         properties: {
@@ -6707,7 +6707,7 @@ function createAgyFastServer() {
               required: ["type", "pattern"]
             }
           },
-          maxChars: { type: "integer", minimum: 500, maximum: 8800 }
+          maxChars: { type: "integer", minimum: 1 }
         },
         required: ["queries"]
       }
@@ -6717,7 +6717,7 @@ function createAgyFastServer() {
   server.registerTool(
     {
       name: "apply_edits",
-      description: "Atomic edits (pass cwd). Group hunks by path; bestEffort skips bad files; verify runs after write.",
+      description: "Atomic edits (pass cwd). Group hunks by path; bestEffort skips bad files; verify runs after write (maxVerifyChars<=7500).",
       inputSchema: {
         type: "object",
         properties: {
@@ -6754,7 +6754,7 @@ function createAgyFastServer() {
           bestEffort: { type: "boolean" },
           verify: { type: "string" },
           verifyTimeoutSec: { type: "integer", minimum: 1, maximum: 170 },
-          maxVerifyChars: { type: "integer", minimum: 300, maximum: 7500 }
+          maxVerifyChars: { type: "integer", minimum: 1 }
         },
         required: ["edits"]
       }
@@ -6764,7 +6764,7 @@ function createAgyFastServer() {
   server.registerTool(
     {
       name: "read_slices",
-      description: "Outline files or read lineRanges like 'path:1-5,9-12' (pass cwd).",
+      description: "Outline files or read lineRanges like 'path:1-5,9-12' (pass cwd; maxChars<=8800).",
       inputSchema: {
         type: "object",
         properties: {
@@ -6800,7 +6800,7 @@ function createAgyFastServer() {
             maxItems: 30,
             items: { type: "string" }
           },
-          maxChars: { type: "integer", minimum: 1e3, maximum: 8800 }
+          maxChars: { type: "integer", minimum: 1 }
         }
       }
     },
@@ -6809,7 +6809,7 @@ function createAgyFastServer() {
   server.registerTool(
     {
       name: "run_checks",
-      description: "Run independent shell checks concurrently (pass cwd).",
+      description: "Run independent shell checks concurrently (pass cwd; maxChars<=8800).",
       inputSchema: {
         type: "object",
         properties: {
@@ -6835,7 +6835,7 @@ function createAgyFastServer() {
             type: "string",
             enum: ["compact", "full"]
           },
-          maxChars: { type: "integer", minimum: 500, maximum: 8800 }
+          maxChars: { type: "integer", minimum: 1 }
         },
         required: ["commands"]
       }

@@ -124,7 +124,10 @@ test("Opt 1: fast/mcp-server.mjs schema slimming cuts Turn-0 budget while preser
       Object.keys(bs.properties.queries.items.properties).sort(),
       ["caseSensitive", "contextLines", "fileType", "glob", "maxResults", "multiline", "outputMode", "path", "pattern", "sortBy", "type"]
     );
-    assert.equal(bs.properties.maxChars.maximum, 8800);
+    assert.equal(bs.properties.maxChars.type, "integer");
+    assert.equal(bs.properties.maxChars.minimum, 1);
+    assert.equal(bs.properties.maxChars.maximum, undefined);
+    assert.match(byName.get("batch_search").description, /maxChars<=8800/);
 
     // apply_edits
     const ae = byName.get("apply_edits").inputSchema;
@@ -133,6 +136,10 @@ test("Opt 1: fast/mcp-server.mjs schema slimming cuts Turn-0 budget while preser
       Object.keys(ae.properties).sort(),
       ["bestEffort", "cwd", "dryRun", "edits", "maxVerifyChars", "verify", "verifyTimeoutSec"]
     );
+    assert.equal(ae.properties.maxVerifyChars.type, "integer");
+    assert.equal(ae.properties.maxVerifyChars.minimum, 1);
+    assert.equal(ae.properties.maxVerifyChars.maximum, undefined);
+    assert.match(byName.get("apply_edits").description, /maxVerifyChars<=7500/);
     assert.deepEqual(
       Object.keys(ae.properties.edits.items.properties).sort(),
       ["create", "hunks", "overwrite", "path"]
@@ -148,6 +155,10 @@ test("Opt 1: fast/mcp-server.mjs schema slimming cuts Turn-0 budget while preser
     assert.equal(rs.properties.outlines.maxItems, 40);
     assert.equal(rs.properties.slices.maxItems, 30);
     assert.equal(rs.properties.lineRanges.maxItems, 30);
+    assert.equal(rs.properties.maxChars.type, "integer");
+    assert.equal(rs.properties.maxChars.minimum, 1);
+    assert.equal(rs.properties.maxChars.maximum, undefined);
+    assert.match(byName.get("read_slices").description, /maxChars<=8800/);
 
     // run_checks
     const rc = byName.get("run_checks").inputSchema;
@@ -157,6 +168,10 @@ test("Opt 1: fast/mcp-server.mjs schema slimming cuts Turn-0 budget while preser
       ["commands", "concurrency", "cwd", "maxChars", "outputMode", "timeoutSec"]
     );
     assert.deepEqual(rc.properties.outputMode.enum, ["compact", "full"]);
+    assert.equal(rc.properties.maxChars.type, "integer");
+    assert.equal(rc.properties.maxChars.minimum, 1);
+    assert.equal(rc.properties.maxChars.maximum, undefined);
+    assert.match(byName.get("run_checks").description, /maxChars<=8800/);
   } finally {
     await client.close();
   }
