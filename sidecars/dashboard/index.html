@@ -4,6 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>agy-dart Context Inspector</title>
+  <link rel="icon" type="image/svg+xml" href="/ui/favicon.svg">
+  <meta id="theme-color-meta" name="theme-color" content="#F4F4F0">
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/ui/styles.css" />
   <script data-theme-init src="/ui/theme-init.js"></script>
@@ -27,7 +29,7 @@
               <span aria-hidden="true">▾</span>
               <span id="update-source-label">Auto</span>
             </summary>
-            <div class="update-source-menu" role="radiogroup" aria-label="Update Source" style="position:absolute;top:100%;left:0;margin-top:4px;z-index:40;display:flex;gap:4px;padding:4px 6px;border-radius:8px;background:var(--card-bg,#1e1e2e);border:1px solid var(--border-subtle,rgba(127,127,127,0.3));box-shadow:0 6px 18px rgba(0,0,0,0.22);white-space:nowrap;">
+            <div class="update-source-menu" role="radiogroup" aria-label="Update Source" style="position:absolute;top:100%;left:0;margin-top:4px;z-index:40;display:flex;gap:4px;padding:4px 6px;border-radius:8px;background:var(--bg-panel);border:1px solid var(--border-subtle,rgba(127,127,127,0.3));box-shadow:0 6px 18px rgba(0,0,0,0.22);white-space:nowrap;">
               <button type="button" class="toggle-chip" data-update-source="auto" onclick="setUpdateSource('auto')" style="font-size:11px;padding:2px 8px;">Auto</button>
               <button type="button" class="toggle-chip" data-update-source="official" onclick="setUpdateSource('official')" style="font-size:11px;padding:2px 8px;">Official</button>
               <button type="button" class="toggle-chip" data-update-source="cn" onclick="setUpdateSource('cn')" style="font-size:11px;padding:2px 8px;">CN Mirror</button>
@@ -92,6 +94,26 @@
             <button id="lang-zh-btn" onclick="setLanguage('zh', true)" class="seg-btn" title="切换界面、桌面弹窗与聊天缓存提示为中文">中文</button>
             <button id="lang-en-btn" onclick="setLanguage('en', true)" class="seg-btn is-active" title="Switch UI, desktop alerts &amp; chat banners to English">EN</button>
           </div>
+          <button id="palette-toggle-btn" type="button" onclick="togglePaletteMode()" class="icon-btn palette-btn is-macaron" data-palette="macaron" title="Palette: Macaron (click for Sakura Snow)" aria-label="Palette: Macaron (click for Sakura Snow)" aria-pressed="true">
+            <svg id="palette-icon-macaron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect x="3" y="3" width="8" height="8" rx="2" fill="#FFC900" stroke="#141414" stroke-width="1.8" />
+              <rect x="13" y="3" width="8" height="8" rx="2" fill="#FF90E8" stroke="#141414" stroke-width="1.8" />
+              <rect x="3" y="13" width="8" height="8" rx="2" fill="#98F5FF" stroke="#141414" stroke-width="1.8" />
+              <rect x="13" y="13" width="8" height="8" rx="2" fill="#B1FF6B" stroke="#141414" stroke-width="1.8" />
+            </svg>
+            <svg id="palette-icon-sakura" class="hidden" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" fill="#FFE5EC" stroke="#FF8FAB" stroke-width="1.8" />
+              <circle cx="9.2" cy="9.6" r="2.2" fill="#FF8FAB" />
+              <circle cx="14.9" cy="9.9" r="1.9" fill="#FFC2D1" />
+              <circle cx="12.2" cy="15.0" r="2.0" fill="#733146" />
+            </svg>
+            <svg id="palette-icon-classic" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="3.5" y="3.5" width="7" height="7" rx="1.8" />
+              <rect x="13.5" y="3.5" width="7" height="7" rx="1.8" />
+              <rect x="3.5" y="13.5" width="7" height="7" rx="1.8" />
+              <rect x="13.5" y="13.5" width="7" height="7" rx="1.8" />
+            </svg>
+          </button>
           <button id="theme-toggle-btn" type="button" onclick="cycleThemeMode(event)" onkeydown="handleThemeToggleKeydown(event)" oncontextmenu="resetThemeAuto(event)" class="icon-btn" title="Theme: Auto (click to toggle)" aria-label="Theme: Auto">
             <svg id="theme-icon-auto" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <circle cx="12" cy="12" r="9" />
@@ -319,7 +341,7 @@
         <div id="kv-turns-chart-row" class="sub-block hidden">
           <div class="sub-head">
             <span id="kv-turns-chart-label">Recent turns hit rate</span>
-            <span class="muted-note" data-i18n="turnsLegend">green &ge;85% &middot; cyan &ge;50% &middot; rose bust</span>
+            <span id="kv-turns-legend" class="muted-note" data-i18n="turnsLegend">green &ge;85% &middot; cyan &ge;50% &middot; rose bust</span>
           </div>
           <div id="kv-turns-bars" class="turns-bars"></div>
           <div id="kv-top-deltas-row" class="delta-list hidden"></div>

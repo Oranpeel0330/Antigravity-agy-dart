@@ -74,6 +74,8 @@
     "sidecars/dashboard/ui/app.js",
     "sidecars/dashboard/host-liveness.mjs",
     "sidecars/dashboard/popout-window.mjs",
+    "sidecars/dashboard/popout-island-win.ps1",
+    "sidecars/dashboard/popout-island-mac.js",
     "sidecars/dashboard/http-helpers.mjs",
     "sidecars/dashboard/http-security.mjs",
     "sidecars/dashboard/update-coordinator.mjs",

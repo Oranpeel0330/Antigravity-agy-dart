@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.17.0/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.17.0/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 Send this to Antigravity:
 
 ```text
-Clone tag v1.16.1 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.17.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.16.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.17.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -134,7 +134,7 @@ Everyday switches live right in the **agy-dart Context** side panel:
 - **One-click & automatic updates (with multi-source / CN mirror fallback)**: Click **Check Update** / **Update Now** in the top bar anytime, toggle **Auto-Update: OFF/ON** (off by default) for silent same-major upgrades, or switch the top-bar update source (`Auto` / `Official` / `CN Mirror`) for static-manifest checks (`jsDelivr` / raw / mirrors before GitHub API) and SHA-256-verified mirror downloads.
 - **Other panel controls**: Pause protection, clear old local data, and adjust file-size limits directly in the panel.
 - **Thinking-token burn alert (`~/.agy-dart/config.json` / `AGY_DART_*`)**: When opt-in `cacheWatchInlineAlerts` is enabled, `PreInvocation` emits a single-shot zero-prefix-pollution notice if a high-reasoning model's thinking tokens and cost share exceed thresholds (`thinkingBurnAlert`: `true` via `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`, `thinkingBurnMinTokens`: `30000` via `AGY_DART_THINKING_BURN_MIN_TOKENS`, `thinkingBurnMinCostSharePct`: `60` via `AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`).
-- **Mini companion window browser (`popoutBrowser`, Firefox & non-C: drive support)**: Defaults to Edge / Chrome / Brave / Chromium and automatically falls back to **Firefox** (using an isolated profile at `~/.agy-dart/popout-profile/firefox` with anti-throttling `user.js` and toolbar-hiding `userChrome.css` without touching your daily Firefox profile). On Windows, it also queries `App Paths` in the registry to detect browsers installed on custom drives (D:/E:/etc.), and portable/custom executables can be configured via `"popoutBrowserPath"` in `~/.agy-dart/config.json` or `AGY_DART_POPOUT_BROWSER_PATH`. To prefer Firefox even when Edge/Chrome is installed, set `"popoutBrowser": "firefox"` in `~/.agy-dart/config.json`, set `AGY_DART_POPOUT_BROWSER=firefox`, or run `node bin/agy-dart.mjs popout --firefox` (values: `auto` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`).
+- **Mini companion window (`popoutBrowser`, Frameless Dynamic Island & browser fallback)**: In `auto` mode, Windows now launches a zero-dependency native WPF frameless Dynamic Island (`popout-island-win.ps1`, hovering pill ↔ concentric rounded card with a horizontal context thermometer gauge and 6 synced themes) and macOS launches a native borderless `NSPanel + WKWebView` floating panel (`popout-island-mac.js`), automatically falling back to Edge / Chrome / Brave / Chromium `--app=` or **Firefox** (isolated profile at `~/.agy-dart/popout-profile/firefox`) on Linux or when an explicit browser is chosen. On Windows, it also queries `App Paths` in the registry to detect browsers installed on custom drives (D:/E:/etc.), and portable/custom executables can be configured via `"popoutBrowserPath"` in `~/.agy-dart/config.json` or `AGY_DART_POPOUT_BROWSER_PATH`. Values for `popoutBrowser` / `AGY_DART_POPOUT_BROWSER`: `auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default` (or `node bin/agy-dart.mjs popout --firefox`).
 
 Preset read limits & tool-loading modes via CLI:
 
@@ -166,6 +166,11 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.17.0
+
+- Added a **Route A zero-dependency Frameless Dynamic Island** companion window eliminating the OS/browser titlebar frame: Windows launches a native WPF floating capsule (`sidecars/dashboard/popout-island-win.ps1`) that smoothly expands on hover/click into a concentric rounded card with a **horizontal glass thermometer context gauge**, live loopback API sync (CSRF token passed strictly via environment variable, never argv), 1-click keepalive/auto-follow/handoff actions, and auto-calibrated zero-clipping DPI layout; macOS launches a native borderless `NSPanel + WKWebView` panel (`sidecars/dashboard/popout-island-mac.js`); Linux and explicit browser preferences fall back seamlessly to Chromium `--app=` / Firefox with matching thermometer CSS.
+- Added 3-way orthogonal dashboard & companion themes cycling **Macaron (default) → Sakura Snow (S19 zero-green pink-berry light & dark) → Classic**, orthogonal to Light/Mocha modes, with anti-FOUC initialization, `Source Han Sans CN` tabular numerals, WCAG AA >= 4.5:1 contrast, Sakura-specific hit-rate turn legend, and synchronized companion chrome/island palettes (6 combinations total).
 
 ### v1.16.1
 

@@ -1,4 +1,178 @@
     let currentThemeMode = 'auto';
+    let currentPaletteMode = 'macaron';
+    let lastSyncedPopoutChromeKey = '';
+
+    function resolveThemeColorHex(palette, effectiveTheme, isPopout) {
+      const safePalette = normalizePaletteMode(palette);
+      const isDark = effectiveTheme === 'mocha';
+      if (safePalette === 'classic') {
+        return isDark ? '#09090f' : (isPopout ? '#eef2f6' : '#ffffff');
+      }
+      if (safePalette === 'sakura') {
+        return isDark ? '#1A0E14' : '#FFF5F8';
+      }
+      return isDark ? '#0F1116' : '#F4F4F0';
+    }
+
+    function syncThemeColorMeta() {
+      const effective = resolveEffectiveTheme(currentThemeMode);
+      const popoutMode = typeof isPopoutCompanionMode === 'function'
+        ? isPopoutCompanionMode()
+        : Boolean(
+            document &&
+            document.documentElement &&
+            typeof document.documentElement.getAttribute === 'function' &&
+            document.documentElement.getAttribute('data-popout') === '1'
+          );
+      const hex = resolveThemeColorHex(currentPaletteMode, effective, popoutMode);
+      try {
+        let meta =
+          (typeof document.getElementById === 'function' && document.getElementById('theme-color-meta')) ||
+          (typeof document.querySelector === 'function' && document.querySelector('meta[name="theme-color"]')) ||
+          null;
+        if (!meta && typeof document.createElement === 'function' && document.head && typeof document.head.appendChild === 'function') {
+          meta = document.createElement('meta');
+          meta.id = 'theme-color-meta';
+          meta.setAttribute('name', 'theme-color');
+          document.head.appendChild(meta);
+        }
+        if (meta && typeof meta.setAttribute === 'function') {
+          meta.setAttribute('content', hex);
+        }
+      } catch {}
+      return { theme: effective, palette: currentPaletteMode, hex, popoutMode };
+    }
+
+    function syncPopoutWindowChromeTheme(force = false) {
+      const state = syncThemeColorMeta();
+      if (!state.popoutMode) return;
+      if (typeof popoutAlwaysOnTopSupported === 'undefined' || !popoutAlwaysOnTopSupported) return;
+      if (typeof apiFetch !== 'function') return;
+      const key = `${state.palette}:${state.theme}`;
+      if (!force && key === lastSyncedPopoutChromeKey) return;
+      lastSyncedPopoutChromeKey = key;
+      try {
+        void apiFetch('/api/popout', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'setTheme',
+            theme: state.theme,
+            palette: state.palette
+          })
+        }).catch(() => {});
+      } catch {}
+    }
+
+    function normalizePaletteMode(raw) {
+      const val = String(raw || '').trim().toLowerCase();
+      return val === 'classic' || val === 'sakura' || val === 'macaron' ? val : 'macaron';
+    }
+
+    function readSavedPaletteMode() {
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) {
+          return normalizePaletteMode(localStorage.getItem(PALETTE_STORAGE_KEY));
+        }
+      } catch {}
+      return 'macaron';
+    }
+
+    function updateTurnsLegend() {
+      const el = document.getElementById('kv-turns-legend');
+      if (!el) return;
+      el.textContent = currentPaletteMode === 'sakura' ? t('turnsLegendSakura') : t('turnsLegend');
+    }
+
+    function updatePaletteButton() {
+      const btn = document.getElementById('palette-toggle-btn');
+      const iconMacaron = document.getElementById('palette-icon-macaron');
+      const iconSakura = document.getElementById('palette-icon-sakura');
+      const iconClassic = document.getElementById('palette-icon-classic');
+      const isMacaron = currentPaletteMode === 'macaron';
+      const isSakura = currentPaletteMode === 'sakura';
+      const isClassic = currentPaletteMode === 'classic';
+      toggleHiddenClass(iconMacaron, !isMacaron);
+      toggleHiddenClass(iconSakura, !isSakura);
+      toggleHiddenClass(iconClassic, !isClassic);
+      if (btn) {
+        const modeLabel = isMacaron
+          ? t('paletteMacaron')
+          : isSakura
+            ? t('paletteSakura')
+            : t('paletteClassic');
+        const nextLabel = isMacaron
+          ? t('paletteSakura')
+          : isSakura
+            ? t('paletteClassic')
+            : t('paletteMacaron');
+        const tip = t('paletteToggleTip', { mode: modeLabel, next: nextLabel });
+        btn.title = tip;
+        if (typeof btn.setAttribute === 'function') {
+          btn.setAttribute('aria-label', tip);
+          btn.setAttribute('aria-pressed', isClassic ? 'false' : 'true');
+        }
+        if (btn.classList) {
+          if (isMacaron) btn.classList.add('is-macaron');
+          else btn.classList.remove('is-macaron');
+          if (isSakura) btn.classList.add('is-sakura');
+          else btn.classList.remove('is-sakura');
+        }
+        if (btn.dataset) {
+          btn.dataset.palette = currentPaletteMode;
+        }
+      }
+    }
+
+    function applyPaletteMode(palette, persist = false) {
+      const next = normalizePaletteMode(palette);
+      currentPaletteMode = next;
+      try {
+        const root = document.documentElement;
+        if (root) {
+          const disableTransitions = persist && root.classList && typeof root.classList.add === 'function';
+          if (disableTransitions) root.classList.add('theme-switching');
+          if (typeof root.setAttribute === 'function') {
+            root.setAttribute('data-palette', next);
+          }
+          if (disableTransitions) {
+            void root.offsetHeight;
+            const release = () => {
+              if (root.classList && typeof root.classList.remove === 'function') {
+                root.classList.remove('theme-switching');
+              }
+            };
+            if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+              window.requestAnimationFrame(release);
+            } else {
+              setTimeout(release, 0);
+            }
+          }
+        }
+      } catch {}
+      if (persist) {
+        try {
+          if (typeof localStorage !== 'undefined' && localStorage) {
+            localStorage.setItem(PALETTE_STORAGE_KEY, next);
+          }
+        } catch {}
+      }
+      updatePaletteButton();
+      updateTurnsLegend();
+      syncPopoutWindowChromeTheme();
+      if (persist) {
+        invalidateSectionJumpWidthCache();
+        scheduleSectionJumpLayout();
+      }
+    }
+
+    function togglePaletteMode() {
+      const next = currentPaletteMode === 'macaron'
+        ? 'sakura'
+        : currentPaletteMode === 'sakura'
+          ? 'classic'
+          : 'macaron';
+      applyPaletteMode(next, true);
+    }
 
     function normalizeThemeMode(raw) {
       const val = String(raw || '').trim().toLowerCase();
@@ -55,6 +229,8 @@
           btn.dataset.themeMode = currentThemeMode;
         }
       }
+      updatePaletteButton();
+      updateTurnsLegend();
     }
 
     function applyThemeMode(mode, persist = false) {
@@ -95,6 +271,7 @@
         } catch {}
       }
       updateThemeButton();
+      syncPopoutWindowChromeTheme();
     }
 
     let themeMediaQuery = null;
@@ -123,8 +300,21 @@
       applyThemeMode('auto', true);
     }
 
+    let paletteStorageSyncBound = false;
+
     function initThemeSync() {
       applyThemeMode(readSavedThemeMode(), false);
+      applyPaletteMode(readSavedPaletteMode(), false);
+      if (!paletteStorageSyncBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        paletteStorageSyncBound = true;
+        window.addEventListener('storage', (ev) => {
+          if (ev && ev.key === PALETTE_STORAGE_KEY) {
+            applyPaletteMode(ev.newValue, false);
+          } else if (ev && ev.key === THEME_STORAGE_KEY) {
+            applyThemeMode(ev.newValue, false);
+          }
+        });
+      }
       if (themeMediaQuery && themeMediaQueryHandler) return;
       try {
         if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {

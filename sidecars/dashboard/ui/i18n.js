@@ -1,5 +1,6 @@
     const LANG_STORAGE_KEY = 'agy-dart-ui-lang';
     const THEME_STORAGE_KEY = 'agy-dart-ui-theme';
+    const PALETTE_STORAGE_KEY = 'agy-dart-ui-palette';
     const HANDOFF_GREETING_STORAGE_KEY = 'agy-dart-handoff-greeting';
     const I18N = {
       en: {
@@ -80,6 +81,10 @@
         themeModeLight: 'Light',
         themeModeMocha: 'Mocha Dark',
         themeToggleTip: 'Theme: {mode} — click to switch Light/Dark (right-click or Shift+Enter for Auto)',
+        paletteMacaron: 'Macaron',
+        paletteSakura: 'Sakura Snow',
+        paletteClassic: 'Classic',
+        paletteToggleTip: 'Palette: {mode} (click for {next})',
         sectionNavTip: 'Jump to section',
         navCtxShort: 'Ctx',
         navSafetyShort: 'Safe',
@@ -139,6 +144,7 @@
         ctxSynthIdle: 'Guard saved ~{tok} tok ({rate}) in this conversation',
         ctxSynthActive: 'Window {pct}% used · Guard saved ~{tok} tok ({rate})',
         turnsLegend: 'green ≥85% · blue ≥50% · red bust',
+        turnsLegendSakura: 'pink ≥85% · peach ≥50% · berry bust',
         recentTurnsLabel: 'Recent {n} turns hit rate',
         bustAwaiting: 'Bust attribution: awaiting transcript...',
         noTranscriptUsage: 'No transcript token usage recorded yet.',
@@ -766,6 +772,10 @@
         themeModeLight: '浅色',
         themeModeMocha: 'Mocha 暗黑',
         themeToggleTip: '当前主题：{mode} — 点击瞬切浅色/暗黑（右键或 Shift+Enter 恢复跟随系统）',
+        paletteMacaron: '马卡龙',
+        paletteSakura: '樱花粉雪',
+        paletteClassic: '经典',
+        paletteToggleTip: '配色：{mode}（点此切换为{next}）',
         sectionNavTip: '快速跳转板块',
         navCtxShort: '总览',
         navSafetyShort: '安检',
@@ -825,6 +835,7 @@
         ctxSynthIdle: '本次对话护栏已挡住 ~{tok} tok 冗余（节省 {rate}）',
         ctxSynthActive: '窗口已用 {pct}% · 护栏已挡住 ~{tok} tok 冗余（节省 {rate}）',
         turnsLegend: '绿 ≥85% · 蓝 ≥50% · 红 失效',
+        turnsLegendSakura: '粉 ≥85% · 桃 ≥50% · 莓 失效',
         recentTurnsLabel: '近 {n} 轮缓存命中率',
         bustAwaiting: '失效归因：等待会话轨迹...',
         noTranscriptUsage: '暂未记录到会话 Token 用量。',

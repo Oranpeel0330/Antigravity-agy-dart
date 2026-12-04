@@ -1256,6 +1256,9 @@
             }
           }
           renderPopoutControls();
+          if (popoutAlwaysOnTopSupported && typeof syncPopoutWindowChromeTheme === 'function') {
+            syncPopoutWindowChromeTheme(true);
+          }
         }
       } catch {}
     }
@@ -1276,8 +1279,12 @@
       let feedbackMs = 2500;
       try {
         const activeConv = getActiveConversationId();
+        const effectiveTheme = typeof resolveEffectiveTheme === 'function' ? resolveEffectiveTheme(currentThemeMode) : 'light';
+        const effectivePalette = typeof normalizePaletteMode === 'function' ? normalizePaletteMode(currentPaletteMode) : 'macaron';
         const openBody = {
           action: 'open',
+          theme: effectiveTheme,
+          palette: effectivePalette,
           ...(isValidSwitcherConvId(activeConv) ? { conversationId: activeConv.trim() } : {})
         };
         const res = await apiFetch('/api/popout', {

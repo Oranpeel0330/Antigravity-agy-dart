@@ -15,7 +15,9 @@ import {
   DEFAULT_POPOUT_WIDTH,
   openPopoutCompanionWindow,
   POPOUT_WINDOW_TITLE,
-  setPopoutWindowAlwaysOnTop
+  resolvePopoutChromeColors,
+  setPopoutWindowAlwaysOnTop,
+  setPopoutWindowTheme
 } from "./popout-window.mjs";
 import {
   isAllowedHostHeader,
@@ -125,7 +127,8 @@ export const UI_STATIC_ASSETS = Object.freeze({
   "/ui/search-state.js": Object.freeze({ file: path.join(UI_DIR, "search-state.js"), contentType: "application/javascript; charset=utf-8" }),
   "/ui/theme-nav.js": Object.freeze({ file: path.join(UI_DIR, "theme-nav.js"), contentType: "application/javascript; charset=utf-8" }),
   "/ui/popout-worker.js": Object.freeze({ file: path.join(UI_DIR, "popout-worker.js"), contentType: "application/javascript; charset=utf-8" }),
-  "/ui/app.js": Object.freeze({ file: path.join(UI_DIR, "app.js"), contentType: "application/javascript; charset=utf-8" })
+  "/ui/app.js": Object.freeze({ file: path.join(UI_DIR, "app.js"), contentType: "application/javascript; charset=utf-8" }),
+  "/ui/favicon.svg": Object.freeze({ file: path.join(__dirname, "../../assets/logo.svg"), contentType: "image/svg+xml; charset=utf-8" })
 });
 const uiAssetCache = new Map();
 const SIDECAR_CSRF_TOKEN = crypto.randomBytes(24).toString("hex");
@@ -158,13 +161,60 @@ let _annotationViewObserver = null;
 let _lastObservedAnnotationView = { conversationId: "", viewMs: 0 };
 let _popoutCompanionServer = null;
 let _popoutCompanionUrl = "";
+let _popoutCompanionToken = "";
 let _popoutCompanionStartPromise = null;
 let _popoutAlwaysOnTop = false;
 let _popoutSupportsPin = null;
 let _popoutOpenPromise = null;
+let _popoutMode = "";
+let _popoutBrowser = "";
+let _popoutIslandChild = null;
+let _popoutLivePrefs = { theme: "light", palette: "macaron", prefsSeq: 0, focusSeq: 0 };
+
+function isLiveIslandChild() {
+  return Boolean(
+    _popoutIslandChild &&
+      _popoutIslandChild.exitCode === null &&
+      !_popoutIslandChild.killed &&
+      _popoutMode === "island"
+  );
+}
+
+function attachIslandChild(child, spec) {
+  _popoutIslandChild = child || null;
+  _popoutMode = spec?.mode || "island";
+  _popoutBrowser = spec?.browser || "";
+  if (child && typeof child.once === "function") {
+    const clearIfSame = () => {
+      if (_popoutIslandChild === child) {
+        _popoutIslandChild = null;
+        if (_popoutMode === "island") {
+          _popoutMode = "";
+          _popoutBrowser = "";
+        }
+      }
+    };
+    child.once("exit", clearIfSame);
+    child.once("close", clearIfSame);
+  }
+}
+
+function terminateLiveIslandChild() {
+  const child = _popoutIslandChild;
+  _popoutIslandChild = null;
+  _popoutMode = "";
+  _popoutBrowser = "";
+  if (child && child.exitCode === null && !child.killed) {
+    try {
+      child.kill();
+    } catch {}
+  }
+}
 export const POPOUT_ROUTE = "/api/popout";
-const POPOUT_ALLOWED_KEYS = new Set(["action", "enabled", "width", "height", "focusExisting", "alwaysOnTop", "conversationId"]);
-const POPOUT_ALLOWED_ACTIONS = new Set(["open", "status", "setAlwaysOnTop"]);
+const POPOUT_ALLOWED_KEYS = new Set(["action", "enabled", "width", "height", "focusExisting", "alwaysOnTop", "conversationId", "theme", "palette"]);
+const POPOUT_ALLOWED_ACTIONS = new Set(["open", "status", "setAlwaysOnTop", "setTheme"]);
+const POPOUT_ALLOWED_THEMES = new Set(["light", "mocha"]);
+const POPOUT_ALLOWED_PALETTES = new Set(["macaron", "sakura", "classic"]);
 const HOST_FOCUS_SAME_CONV_COALESCE_MS = 300;
 const FAST_METADATA_ROUTE = "/_sidecar/get-conversation-metadata";
 const FAST_METADATA_CACHE_MAX_ENTRIES = 64;
@@ -833,10 +883,13 @@ export function getLastSidecarHostFocus() {
 }
 
 export function closePopoutCompanionServer() {
+  terminateLiveIslandChild();
   const srv = _popoutCompanionServer;
   _popoutCompanionServer = null;
   _popoutCompanionUrl = "";
+  _popoutCompanionToken = "";
   _popoutCompanionStartPromise = null;
+  _popoutLivePrefs = { theme: "light", palette: "macaron", prefsSeq: 0, focusSeq: 0 };
   if (srv) {
     try {
       srv.close();
@@ -852,7 +905,7 @@ export async function ensurePopoutCompanionServer({
   popoutOptions = null
 } = {}) {
   if (_popoutCompanionServer && _popoutCompanionUrl) {
-    return { ok: true, url: _popoutCompanionUrl, reused: true };
+    return { ok: true, url: _popoutCompanionUrl, token: _popoutCompanionToken, reused: true };
   }
   if (_popoutCompanionStartPromise) {
     return _popoutCompanionStartPromise;
@@ -883,14 +936,16 @@ export async function ensurePopoutCompanionServer({
         }
         _popoutCompanionServer = srv;
         _popoutCompanionUrl = `http://127.0.0.1:${port}/?popout=1`;
+        _popoutCompanionToken = typeof srv._agyDartCsrfToken === "string" ? srv._agyDartCsrfToken : "";
         _popoutCompanionStartPromise = null;
         srv.once("close", () => {
           if (_popoutCompanionServer === srv) {
             _popoutCompanionServer = null;
             _popoutCompanionUrl = "";
+            _popoutCompanionToken = "";
           }
         });
-        resolve({ ok: true, url: _popoutCompanionUrl, reused: false });
+        resolve({ ok: true, url: _popoutCompanionUrl, token: _popoutCompanionToken, reused: false });
       });
     } catch (err) {
       _popoutCompanionStartPromise = null;
@@ -935,6 +990,7 @@ export async function handlePopoutMutation(
     resolveUrl = null,
     openWindowFn = openPopoutCompanionWindow,
     setAlwaysOnTopFn = setPopoutWindowAlwaysOnTop,
+    setWindowThemeFn = setPopoutWindowTheme,
     preferredBrowser = undefined,
     preferredBrowserPath = undefined,
     env = process.env,
@@ -954,8 +1010,26 @@ export async function handlePopoutMutation(
     return {
       ok: false,
       status: 400,
-      error: "Invalid 'action' value: expected 'open', 'status', or 'setAlwaysOnTop'"
+      error: "Invalid 'action' value: expected 'open', 'status', 'setAlwaysOnTop', or 'setTheme'"
     };
+  }
+  const normalizedTheme =
+    data.theme === undefined
+      ? undefined
+      : typeof data.theme === "string" && POPOUT_ALLOWED_THEMES.has(data.theme.trim().toLowerCase())
+        ? data.theme.trim().toLowerCase()
+        : null;
+  if (normalizedTheme === null) {
+    return { ok: false, status: 400, error: "Field 'theme' must be 'light' or 'mocha'" };
+  }
+  const normalizedPalette =
+    data.palette === undefined
+      ? undefined
+      : typeof data.palette === "string" && POPOUT_ALLOWED_PALETTES.has(data.palette.trim().toLowerCase())
+        ? data.palette.trim().toLowerCase()
+        : null;
+  if (normalizedPalette === null) {
+    return { ok: false, status: 400, error: "Field 'palette' must be 'macaron', 'sakura', or 'classic'" };
   }
   const alwaysOnTopSupported = platform === "win32";
   const canPinCurrent = () => alwaysOnTopSupported && _popoutSupportsPin !== false;
@@ -968,16 +1042,34 @@ export async function handlePopoutMutation(
     return {
       ok: true,
       alwaysOnTop: _popoutAlwaysOnTop,
-      alwaysOnTopSupported: canPinCurrent(),
+      alwaysOnTopSupported: isLiveIslandChild() ? true : canPinCurrent(),
       popoutUrl: _popoutCompanionUrl || "",
       windowTitle: POPOUT_WINDOW_TITLE,
-      lastHostFocused: getLastSidecarHostFocus()
+      lastHostFocused: getLastSidecarHostFocus(),
+      theme: _popoutLivePrefs.theme,
+      palette: _popoutLivePrefs.palette,
+      prefsSeq: _popoutLivePrefs.prefsSeq,
+      focusSeq: _popoutLivePrefs.focusSeq,
+      ...(_popoutMode ? { mode: _popoutMode } : {})
     };
   }
 
   if (action === "setAlwaysOnTop") {
     if (typeof data.enabled !== "boolean") {
       return { ok: false, status: 400, error: "Field 'enabled' must be a boolean" };
+    }
+    if (isLiveIslandChild()) {
+      _popoutAlwaysOnTop = Boolean(data.enabled);
+      _popoutLivePrefs.prefsSeq += 1;
+      return {
+        ok: true,
+        supported: true,
+        pinned: _popoutAlwaysOnTop,
+        found: true,
+        mode: "island",
+        alwaysOnTop: _popoutAlwaysOnTop,
+        alwaysOnTopSupported: true
+      };
     }
     if (_popoutSupportsPin === false) {
       return { ok: false, supported: false, pinned: false, alwaysOnTop: false, alwaysOnTopSupported: false, error: "always_on_top_unsupported" };
@@ -991,6 +1083,37 @@ export async function handlePopoutMutation(
       alwaysOnTop: _popoutAlwaysOnTop,
       alwaysOnTopSupported: canPinCurrent()
     };
+  }
+
+  if (action === "setTheme") {
+    if (normalizedTheme === undefined) {
+      return { ok: false, status: 400, error: "Field 'theme' must be 'light' or 'mocha'" };
+    }
+    const targetPalette = normalizedPalette ?? _popoutLivePrefs.palette ?? "macaron";
+    _popoutLivePrefs = {
+      ..._popoutLivePrefs,
+      theme: normalizedTheme,
+      palette: targetPalette,
+      prefsSeq: _popoutLivePrefs.prefsSeq + 1
+    };
+    if (isLiveIslandChild()) {
+      return {
+        ok: true,
+        supported: true,
+        applied: true,
+        found: true,
+        mode: "island",
+        chrome: resolvePopoutChromeColors({ theme: normalizedTheme, palette: targetPalette })
+      };
+    }
+    if (_popoutSupportsPin === false) {
+      return { ok: false, supported: false, applied: false, error: "window_theme_unsupported" };
+    }
+    const themeRes = await setWindowThemeFn(
+      { theme: normalizedTheme, palette: normalizedPalette ?? "macaron" },
+      { title: POPOUT_WINDOW_TITLE, platform, env }
+    );
+    return themeRes;
   }
 
   if (data.width !== undefined && (!Number.isFinite(Number(data.width)) || Number(data.width) <= 0)) {
@@ -1038,7 +1161,28 @@ export async function handlePopoutMutation(
     }
     const effectiveFocusExisting =
       data.focusExisting !== undefined ? data.focusExisting : resolved.reused !== false;
-    const wantAlwaysOnTop = data.alwaysOnTop !== undefined ? data.alwaysOnTop : alwaysOnTopSupported;
+    const wantAlwaysOnTop = data.alwaysOnTop !== undefined ? data.alwaysOnTop : (alwaysOnTopSupported || platform === "darwin");
+    if (normalizedTheme !== undefined || normalizedPalette !== undefined) {
+      _popoutLivePrefs = {
+        ..._popoutLivePrefs,
+        theme: normalizedTheme ?? _popoutLivePrefs.theme,
+        palette: normalizedPalette ?? _popoutLivePrefs.palette,
+        prefsSeq: _popoutLivePrefs.prefsSeq + 1
+      };
+    }
+    if (effectiveFocusExisting && isLiveIslandChild() && openWindowFn === openPopoutCompanionWindow) {
+      _popoutLivePrefs.focusSeq += 1;
+      return {
+        ok: true,
+        launched: false,
+        focusedExisting: true,
+        url: resolved.url,
+        mode: "island",
+        browser: _popoutBrowser || (platform === "darwin" ? "macos-wkwebview" : "wpf-island"),
+        alwaysOnTopSupported: true,
+        alwaysOnTop: _popoutAlwaysOnTop
+      };
+    }
     const effectiveCfg = getEffectiveConfig({ env });
     const effectiveBrowser =
       preferredBrowser !== undefined
@@ -1053,6 +1197,12 @@ export async function handlePopoutMutation(
       focusExisting: effectiveFocusExisting,
       focusPin: data.alwaysOnTop !== undefined ? data.alwaysOnTop : _popoutAlwaysOnTop,
       alwaysOnTop: wantAlwaysOnTop,
+      ...(normalizedTheme !== undefined ? { theme: normalizedTheme } : {}),
+      ...(normalizedPalette !== undefined ? { palette: normalizedPalette } : {}),
+      ...(typeof resolved.token === "string" && resolved.token ? { apiToken: resolved.token } : {}),
+      ...(effectiveCfg.uiLang ? { lang: effectiveCfg.uiLang } : {}),
+      ...(typeof data.conversationId === "string" && data.conversationId.trim() ? { conversationId: data.conversationId.trim() } : {}),
+      ...(openWindowFn === openPopoutCompanionWindow ? { onIslandSpawned: attachIslandChild } : {}),
       preferredBrowser: effectiveBrowser,
       preferredBrowserPath: effectiveBrowserPath,
       env,
@@ -1061,7 +1211,11 @@ export async function handlePopoutMutation(
     if (openRes && openRes.ok && typeof openRes.alwaysOnTop === "boolean") {
       _popoutAlwaysOnTop = openRes.alwaysOnTop;
     }
-    if (openRes?.ok) _popoutSupportsPin = openRes.alwaysOnTopSupported ?? alwaysOnTopSupported;
+    if (openRes?.ok) {
+      _popoutSupportsPin = openRes.alwaysOnTopSupported ?? alwaysOnTopSupported;
+      if (typeof openRes.mode === "string") _popoutMode = openRes.mode;
+      if (typeof openRes.browser === "string") _popoutBrowser = openRes.browser;
+    }
     return openRes;
   })();
   _popoutOpenPromise = runOpen;
@@ -4935,7 +5089,7 @@ export function createStandaloneServer({
               const addr = srv.address();
               const boundPort = typeof addr === "object" && addr ? addr.port : 0;
               return boundPort > 0
-                ? { ok: true, url: `http://127.0.0.1:${boundPort}/?popout=1` }
+                ? { ok: true, url: `http://127.0.0.1:${boundPort}/?popout=1`, token: csrfToken }
                 : { ok: false, error: "standalone_port_unavailable" };
             },
             ...(popoutOptions || {})
@@ -4981,6 +5135,12 @@ export function createStandaloneServer({
     if (!reuseRuntime) {
       closeRuntimeStore();
     }
+  });
+  Object.defineProperty(srv, "_agyDartCsrfToken", {
+    value: csrfToken,
+    enumerable: false,
+    configurable: false,
+    writable: false
   });
   return srv;
 }
@@ -5271,7 +5431,10 @@ if (isDirectRun) {
         const popoutUrl = `${baseUrl}/?popout=1`;
         const runCliOpen = openPopoutCompanionWindow(popoutUrl, {
           focusExisting: false,
-          alwaysOnTop: wantsPin && process.platform === "win32",
+          alwaysOnTop: wantsPin && (process.platform === "win32" || process.platform === "darwin"),
+          apiToken: typeof server._agyDartCsrfToken === "string" ? server._agyDartCsrfToken : "",
+          lang: getEffectiveConfig({ env: process.env }).uiLang,
+          onIslandSpawned: attachIslandChild,
           preferredBrowser
         }).then((res) => {
           if (res?.ok && typeof res.alwaysOnTop === "boolean") {

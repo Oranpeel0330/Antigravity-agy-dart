@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.17.0/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.16.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.17.0/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.16.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.17.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.16.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.17.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -134,7 +134,7 @@ node scripts/install.mjs uninstall                   # 卸载
 - **一键更新 / 自动更新（支持国内镜像与多源回退）**：顶栏可直接点「检查更新 / 立即更新」原地升级，或点「自动 / 官方直连 / 国内镜像」切换更新源（优先走 `jsDelivr` / 静态清单 `latest.json` 与 SHA-256 校验镜像下载，失败自动回退官方直连）；旁边的 **「自动更新：关/开」** 默认关闭，打开后同大版本新发布会在后台静默升级。
 - **其他开关**：暂停保护、清理旧记录、调整文件读取大小上限，都可以在面板里直接改。
 - **高推理思考烧额提醒（`~/.agy-dart/config.json` / `AGY_DART_*`）**：开启可选内联横幅 `cacheWatchInlineAlerts` 后，当高推理模型的思考 Token 与成本占比双达标时，`PreInvocation` 会单次触发零前缀污染提示（`thinkingBurnAlert` 默认 `true`，环境变量 `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`；`thinkingBurnMinTokens` 默认 `30000`，`AGY_DART_THINKING_BURN_MIN_TOKENS`；`thinkingBurnMinCostSharePct` 默认 `60`，`AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`）。
-- **悬浮小窗浏览器选择（支持 Firefox 与非 C 盘识别）**：默认优先使用 Edge / Chrome / Brave / Chromium，未安装时自动回退到 **Firefox**（采用独立配置档 `~/.agy-dart/popout-profile/firefox` + `user.js` 防节流 + `userChrome.css` 隐藏标签与地址栏，不影响日常 Firefox 数据）。Windows 下除默认目录外还会自动查询注册表 `App Paths` 识别安装到 D/E 盘等任意盘符的浏览器；绿色便携版或自定义路径可在 `~/.agy-dart/config.json` 设置 `"popoutBrowserPath": "D:\\...\\firefox.exe"` 或环境变量 `AGY_DART_POPOUT_BROWSER_PATH`。若系统已装 Edge/Chrome 但想指定用 Firefox，可在 `~/.agy-dart/config.json` 设置 `"popoutBrowser": "firefox"`、设环境变量 `AGY_DART_POPOUT_BROWSER=firefox`，或命令行运行 `node bin/agy-dart.mjs popout --firefox`（可选值：`auto` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`）。
+- **悬浮小窗形态与浏览器兜底（无框灵动岛 / Firefox 与非 C 盘识别）**：`auto` 模式下 Windows 默认拉起**零依赖原生 WPF 无边框灵动岛**（`popout-island-win.ps1`，平时收起成极简胶囊、悬停或点击平滑展开同心圆角卡片，内置横向玻璃温度计进度条与 6 套配色同步），macOS 默认拉起系统原生 `NSPanel + WKWebView` 无框悬浮窗（`popout-island-mac.js`）；Linux、原生启动失败或手动指定浏览器时自动无缝回退至 Edge / Chrome / Brave / Chromium `--app=` 或 **Firefox**（独立配置档 `~/.agy-dart/popout-profile/firefox`）。Windows 同时支持注册表 `App Paths` 识别非 C 盘浏览器及 `popoutBrowserPath` 自定义路径；`popoutBrowser` / `AGY_DART_POPOUT_BROWSER` 可选值：`auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`（命令行支持 `node bin/agy-dart.mjs popout --firefox`）。
 
 也可以用命令切拦截档位和工具加载方式：
 
@@ -166,6 +166,11 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.17.0
+
+- 新增**路线 A 零依赖无框灵动岛独立小窗**，彻底去掉浏览器/系统顶部标题栏：Windows 默认启动原生 WPF 灵动岛（`sidecars/dashboard/popout-island-win.ps1`），平时自动收起为精致圆角胶囊，悬停或点击平滑展开为同心圆角监控卡片，配备**横向玻璃温度计上下文水位条**、高分屏动态高度校准（零按钮裁切）、环境变量直传鉴权 Token（绝不进命令行参数）、实时自动跟随/保活调控与一键复制交接单；macOS 启动原生无框 `NSPanel + WKWebView` 浮窗（`sidecars/dashboard/popout-island-mac.js`）；Linux 或指定浏览器无缝回退 `--app=` / Firefox（同步温度计样式）。
+- 仪表盘与独立小窗全面升级为**三档正交主题循环**：**马卡龙（默认）→ S19 樱花粉雪奶昔 / 深莓暗夜樱花（全粉莓蜜桃零绿）→ 经典**，与浅色/深色（Mocha）正交组合共 6 套配色；支持防白闪初始化、思源黑体等宽数字、WCAG AA ≥ 4.5:1 对比度、樱花粉雪专属近 N 轮命中图例及 Win11/灵动岛实时同步。
 
 ### v1.16.1
 

@@ -202,6 +202,7 @@ export function parsePopoutBrowser(raw) {
   const s = String(raw).trim().toLowerCase();
   if (!s) return undefined;
   if (s === "auto") return "auto";
+  if (s === "island" || s === "native" || s === "wpf" || s === "wpf-island") return "island";
   if (s === "firefox" || s === "ff" || s === "mozilla" || s === "firefox-esr") return "firefox";
   if (s === "edge" || s === "msedge") return "edge";
   if (s === "chrome" || s === "google-chrome" || s === "googlechrome") return "chrome";

@@ -483,3 +483,472 @@ test("3. Anti-FOUC head script and scroll-spy nearBottom guards prevent white fl
   sandbox.syncSectionJumpVisibilityAndSpy(false);
   assert.equal(chips[2].classList.contains("is-active"), true, "Manual scroll at bottom should highlight last section");
 });
+
+function parseHexRgb(hex) {
+  const clean = hex.trim().replace(/^#/, "");
+  return [
+    parseInt(clean.slice(0, 2), 16) / 255,
+    parseInt(clean.slice(2, 4), 16) / 255,
+    parseInt(clean.slice(4, 6), 16) / 255
+  ];
+}
+
+function wcagContrast(fgHex, bgHex) {
+  const lum = (hex) => {
+    const [r, g, b] = parseHexRgb(hex).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const l1 = lum(fgHex);
+  const l2 = lum(bgHex);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function rgbToHueSat(hex) {
+  const [r, g, b] = parseHexRgb(hex);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  if (max === min) return { hue: 0, sat: 0 };
+  const d = max - min;
+  const l = (max + min) / 2;
+  const sat = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let hue = 0;
+  if (max === r) hue = (g - b) / d + (g < b ? 6 : 0);
+  else if (max === g) hue = (b - r) / d + 2;
+  else hue = (r - g) / d + 4;
+  return { hue: hue * 60, sat };
+}
+
+test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC init, 3-mode togglePaletteMode, turnsLegend sync, and WCAG AA contrast", () => {
+  const html = readDashboardHtml();
+  const css = html.match(/<style>([\s\S]*?)<\/style>/i)[1];
+
+  // 1. Both Macaron and Sakura Light & Dark blocks exist AFTER :root[data-theme="mocha"] and BEFORE @media (max-width: 390px)
+  const mochaIdx = css.indexOf(':root[data-theme="mocha"]');
+  const macLightMatch = css.match(/:root\[data-palette="macaron"\]\[data-theme="light"\]\s*\{([\s\S]*?)\}/);
+  const macDarkMatch = css.match(/:root\[data-palette="macaron"\]\[data-theme="mocha"\]\s*\{([\s\S]*?)\}/);
+  const sakLightMatch = css.match(/:root\[data-palette="sakura"\]\[data-theme="light"\]\s*\{([\s\S]*?)\}/);
+  const sakDarkMatch = css.match(/:root\[data-palette="sakura"\]\[data-theme="mocha"\]\s*\{([\s\S]*?)\}/);
+  const media390Idx = css.indexOf("@media (max-width: 390px)");
+  assert.ok(macLightMatch && macDarkMatch, "CSS must define Macaron Light and Dark token blocks");
+  assert.ok(sakLightMatch && sakDarkMatch, "CSS must define Sakura Light and Dark token blocks");
+  assert.ok(
+    macLightMatch.index > mochaIdx && macDarkMatch.index > macLightMatch.index && media390Idx > macDarkMatch.index,
+    "Macaron token blocks must cascade after Mocha and before narrow @media (max-width: 390px)"
+  );
+  assert.ok(
+    sakLightMatch.index > macDarkMatch.index && sakDarkMatch.index > sakLightMatch.index && media390Idx > sakDarkMatch.index,
+    "Sakura token blocks must cascade after Macaron Dark and before narrow @media (max-width: 390px)"
+  );
+
+  // Every token overridden in Macaron & Sakura Light/Dark must exist in :root and lock font tokens strictly to Source Han Sans CN
+  const rootVars = new Set([...css.match(/:root\s*\{([\s\S]*?)\}/)[1].matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]));
+  for (const [label, block] of [
+    ["Macaron Light", macLightMatch[1]],
+    ["Macaron Dark", macDarkMatch[1]],
+    ["Sakura Light", sakLightMatch[1]],
+    ["Sakura Dark", sakDarkMatch[1]]
+  ]) {
+    assert.match(block, /--font-sans:\s*'Source Han Sans CN',\s*sans-serif;/, `${label} must lock --font-sans to Source Han Sans CN`);
+    assert.match(block, /--font-mono:\s*'Source Han Sans CN',\s*sans-serif;/, `${label} must lock --font-mono to Source Han Sans CN`);
+    const fontDecls = [...block.matchAll(/(?:--font-[a-z-]+|font-family)\s*:\s*([^;]+);/gi)].map((m) => m[1].trim());
+    assert.ok(fontDecls.length === 2 && fontDecls.every((val) => val === "'Source Han Sans CN', sans-serif"), `${label} font declarations must allowlist only Source Han Sans CN`);
+    const overridden = [...block.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]);
+    assert.ok(overridden.length >= 80, `${label} must map full dashboard token surface`);
+    for (const v of overridden) {
+      assert.ok(rootVars.has(v), `${label} variable ${v} must exist in :root`);
+    }
+  }
+
+  // Sakura blocks must have zero green and zero cool cyan/blue hexes, and .seg-bg-toolCalls must override cool teal #0d9488 for Sakura
+  assert.match(
+    css,
+    /:is\(\[data-theme="mocha"\],\s*\[data-palette="macaron"\],\s*\[data-palette="sakura"\]\)\s*\.seg-bg-toolCalls\s*\{\s*background:\s*var\(--seg-tool-calls\);\s*\}/,
+    ".seg-bg-toolCalls must override #0d9488 with var(--seg-tool-calls) for Sakura"
+  );
+  for (const [label, block] of [["Sakura Light", sakLightMatch[1]], ["Sakura Dark", sakDarkMatch[1]]]) {
+    assert.doesNotMatch(block, /#0d9488/i, `${label} must never contain cool teal #0d9488`);
+    const hexes = [...new Set(block.match(/#[0-9a-fA-F]{6}\b/g) || [])];
+    assert.ok(hexes.length >= 20, `${label} must define full sakura/berry palette`);
+    for (const hex of hexes) {
+      const { hue, sat } = rgbToHueSat(hex);
+      assert.ok(
+        sat <= 0.05 || hue < 60 || hue > 265,
+        `${label} must stay pure sakura/berry/peach (zero green/cool-cyan), got ${hex} (hue=${hue.toFixed(1)}°)`
+      );
+    }
+  }
+
+  // Update-source dropdown uses standard --bg-panel (no stale --card-bg fallback) and popout hides #palette-toggle-btn
+  assert.doesNotMatch(html, /var\(--card-bg/, "Update-source menu must use var(--bg-panel) instead of undefined --card-bg");
+  assert.match(html, /class="update-source-menu"[^>]*background:var\(--bg-panel\)/);
+  assert.match(
+    html,
+    /id="palette-toggle-btn"(?:(?!<\/button>)[\s\S])*id="palette-icon-sakura"(?:(?!<\/button>)[\s\S])*<\/button>\s*<button\s+id="theme-toggle-btn"/,
+    "#palette-toggle-btn must contain #palette-icon-sakura and sit immediately beside #theme-toggle-btn"
+  );
+  assert.match(html, /id="kv-turns-legend"[^>]*data-i18n="turnsLegend"/, "turnsLegend element must expose #kv-turns-legend");
+  assert.match(css, /\[data-popout="1"\]\s+#palette-toggle-btn/, "Popout slim mode must hide #palette-toggle-btn");
+
+  // 2. WCAG AA (>= 4.5:1) contrast checks for Macaron & Sakura Light/Dark placeholders, body text, semantic text, and primary buttons
+  const readHex = (block, token) => {
+    const m = block.match(new RegExp(`${token}:\\s*(#[0-9a-fA-F]{6})`));
+    assert.ok(m, `Expected hex token ${token}`);
+    return m[1];
+  };
+  const buildLightChecks = (name, block) => [
+    [`${name} placeholder on input`, readHex(block, "--placeholder-color"), readHex(block, "--input-bg")],
+    [`${name} primary text on panel`, readHex(block, "--text-primary"), readHex(block, "--bg-panel")],
+    [`${name} secondary text on panel`, readHex(block, "--text-secondary"), readHex(block, "--bg-panel")],
+    [`${name} muted text on panel`, readHex(block, "--text-muted"), readHex(block, "--bg-panel")],
+    [`${name} primary button fg on accent`, readHex(block, "--accent-fg"), readHex(block, "--accent")],
+    [`${name} primary button fg on accent-hover`, readHex(block, "--accent-fg"), readHex(block, "--accent-hover")],
+    [`${name} accent-text on accent-soft`, readHex(block, "--accent-text"), readHex(block, "--accent-soft")],
+    [`${name} ok-text on ok-soft`, readHex(block, "--ok-text"), readHex(block, "--ok-soft")],
+    [`${name} warn-text on warn-soft`, readHex(block, "--warn-text"), readHex(block, "--warn-soft")],
+    [`${name} danger-text on danger-soft`, readHex(block, "--danger-text"), readHex(block, "--danger-soft")]
+  ];
+  const buildDarkChecks = (name, block) => [
+    [`${name} placeholder on input`, readHex(block, "--placeholder-color"), readHex(block, "--input-bg")],
+    [`${name} primary text on panel`, readHex(block, "--text-primary"), readHex(block, "--bg-panel")],
+    [`${name} secondary text on panel`, readHex(block, "--text-secondary"), readHex(block, "--bg-panel")],
+    [`${name} muted text on panel`, readHex(block, "--text-muted"), readHex(block, "--bg-panel")],
+    [`${name} primary button fg on accent`, readHex(block, "--accent-fg"), readHex(block, "--accent")],
+    [`${name} primary button fg on accent-hover`, readHex(block, "--accent-fg"), readHex(block, "--accent-hover")],
+    [`${name} accent-text on panel`, readHex(block, "--accent-text"), readHex(block, "--bg-panel")],
+    [`${name} ok-text on panel`, readHex(block, "--ok-text"), readHex(block, "--bg-panel")],
+    [`${name} warn-text on panel`, readHex(block, "--warn-text"), readHex(block, "--bg-panel")],
+    [`${name} danger-text on panel`, readHex(block, "--danger-text"), readHex(block, "--bg-panel")]
+  ];
+  const allContrastChecks = [
+    ...buildLightChecks("Macaron Light", macLightMatch[1]),
+    ...buildDarkChecks("Macaron Dark", macDarkMatch[1]),
+    ...buildLightChecks("Sakura Light", sakLightMatch[1]),
+    ...buildDarkChecks("Sakura Dark", sakDarkMatch[1])
+  ];
+  for (const [label, fg, bg] of allContrastChecks) {
+    const ratio = wcagContrast(fg, bg);
+    assert.ok(ratio >= 4.5, `${label} must meet WCAG AA >= 4.5:1, got ${ratio.toFixed(2)}:1 (${fg} on ${bg})`);
+  }
+
+  // 3. Anti-FOUC <script data-theme-init> sets data-palette before <body> renders without disturbing data-theme
+  const headInitCode = html.match(/<script\s+data-theme-init>([\s\S]*?)<\/script>/i)[1];
+  function runHeadInitWithMap(kv, prefersDark) {
+    const attrs = new Map();
+    const root = { dataset: {}, setAttribute: (k, v) => attrs.set(k, String(v)) };
+    const ctx = {
+      localStorage: { getItem: (k) => (Object.prototype.hasOwnProperty.call(kv, k) ? kv[k] : null) },
+      window: { matchMedia: () => ({ matches: prefersDark }) },
+      document: { documentElement: root }
+    };
+    vm.createContext(ctx);
+    vm.runInContext(headInitCode, ctx);
+    return { mode: root.dataset.themeMode, theme: attrs.get("data-theme"), palette: attrs.get("data-palette") };
+  }
+  assert.deepEqual(runHeadInitWithMap({}, false), { mode: "auto", theme: "light", palette: "macaron" });
+  assert.deepEqual(runHeadInitWithMap({}, true), { mode: "auto", theme: "mocha", palette: "macaron" });
+  assert.deepEqual(
+    runHeadInitWithMap({ "agy-dart-ui-theme": "light", "agy-dart-ui-palette": "sakura" }, false),
+    { mode: "light", theme: "light", palette: "sakura" }
+  );
+  assert.deepEqual(
+    runHeadInitWithMap({ "agy-dart-ui-theme": "mocha", "agy-dart-ui-palette": "sakura" }, false),
+    { mode: "mocha", theme: "mocha", palette: "sakura" }
+  );
+  assert.deepEqual(
+    runHeadInitWithMap({ "agy-dart-ui-theme": "mocha", "agy-dart-ui-palette": "classic" }, false),
+    { mode: "mocha", theme: "mocha", palette: "classic" }
+  );
+  assert.deepEqual(
+    runHeadInitWithMap({ "agy-dart-ui-theme": "light", "agy-dart-ui-palette": "bogus" }, true),
+    { mode: "light", theme: "light", palette: "macaron" }
+  );
+
+  // 4. Runtime 3-mode togglePaletteMode() persistence (macaron -> sakura -> classic -> macaron), turnsLegend sync, orthogonality with theme, and bilingual ZH/EN tooltip sync
+  const mainScript = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const storage = new Map();
+  const docElAttrs = new Map();
+  const docEl = {
+    lang: "en",
+    dataset: {},
+    setAttribute: (k, v) => docElAttrs.set(k, String(v)),
+    getAttribute: (k) => docElAttrs.get(k) || null,
+    removeAttribute: (k) => docElAttrs.delete(k)
+  };
+  const turnsLegendEl = makeEl("kv-turns-legend");
+  turnsLegendEl.setAttribute("data-i18n", "turnsLegend");
+  const els = new Map([
+    ["theme-toggle-btn", makeEl("theme-toggle-btn")],
+    ["theme-icon-auto", makeEl("theme-icon-auto")],
+    ["theme-icon-light", makeEl("theme-icon-light", ["hidden"])],
+    ["theme-icon-mocha", makeEl("theme-icon-mocha", ["hidden"])],
+    ["palette-toggle-btn", makeEl("palette-toggle-btn", ["is-macaron"])],
+    ["palette-icon-macaron", makeEl("palette-icon-macaron")],
+    ["palette-icon-sakura", makeEl("palette-icon-sakura", ["hidden"])],
+    ["palette-icon-classic", makeEl("palette-icon-classic", ["hidden"])],
+    ["kv-turns-legend", turnsLegendEl],
+    ["lang-zh-btn", makeEl("lang-zh-btn")],
+    ["lang-en-btn", makeEl("lang-en-btn", ["is-active"])],
+    ["cutoff-select", makeEl("cutoff-select")]
+  ]);
+  const sandbox = {
+    console, Date, Math, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, URL, URLSearchParams, Headers, Promise,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    fetch: () => new Promise(() => {}),
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k)
+    },
+    navigator: { language: "en-US", clipboard: { writeText: async () => {} } },
+    document: {
+      hidden: false,
+      title: "",
+      documentElement: docEl,
+      getElementById: (id) => els.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel === "[data-i18n]" ? [turnsLegendEl] : []),
+      addEventListener: () => {}
+    },
+    window: {
+      innerWidth: 820,
+      innerHeight: 900,
+      scrollY: 0,
+      scrollTo: () => {},
+      location: { origin: "http://127.0.0.1:18765", pathname: "/", search: "" },
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    }
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(mainScript, sandbox);
+
+  const palBtn = els.get("palette-toggle-btn");
+  const icoMac = els.get("palette-icon-macaron");
+  const icoSak = els.get("palette-icon-sakura");
+  const icoCls = els.get("palette-icon-classic");
+
+  // Default state: Macaron active + Light theme
+  assert.equal(docEl.getAttribute("data-palette"), "macaron");
+  assert.equal(docEl.getAttribute("data-theme"), "light");
+  assert.equal(palBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(palBtn.classList.contains("is-macaron"), true);
+  assert.equal(palBtn.classList.contains("is-sakura"), false);
+  assert.equal(icoMac.classList.contains("hidden"), false);
+  assert.equal(icoSak.classList.contains("hidden"), true);
+  assert.equal(icoCls.classList.contains("hidden"), true);
+  assert.ok(palBtn.title.includes("Macaron") && palBtn.title.includes("Sakura Snow"), `Unexpected EN macaron tip: ${palBtn.title}`);
+  assert.equal(turnsLegendEl.textContent, "green ≥85% · blue ≥50% · red bust");
+
+  // 1st toggle: Macaron -> Sakura (persists, flips icons/classes, switches turnsLegend to sakura EN/ZH)
+  sandbox.togglePaletteMode();
+  assert.equal(docEl.getAttribute("data-palette"), "sakura");
+  assert.equal(docEl.getAttribute("data-theme"), "light");
+  assert.equal(storage.get("agy-dart-ui-palette"), "sakura");
+  assert.equal(palBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(palBtn.classList.contains("is-macaron"), false);
+  assert.equal(palBtn.classList.contains("is-sakura"), true);
+  assert.equal(icoMac.classList.contains("hidden"), true);
+  assert.equal(icoSak.classList.contains("hidden"), false);
+  assert.equal(icoCls.classList.contains("hidden"), true);
+  assert.ok(palBtn.title.includes("Sakura Snow") && palBtn.title.includes("Classic"), `Unexpected EN sakura tip: ${palBtn.title}`);
+  assert.equal(turnsLegendEl.textContent, "pink ≥85% · peach ≥50% · berry bust");
+
+  // Bilingual ZH/EN switch while in Sakura preserves sakura-exclusive turnsLegend after applyStaticTranslations()
+  sandbox.setLanguage("zh", false);
+  assert.ok(palBtn.title.includes("配色：樱花粉雪") && palBtn.title.includes("经典"), `Unexpected ZH sakura tip: ${palBtn.title}`);
+  assert.equal(palBtn.getAttribute("aria-label"), palBtn.title);
+  assert.equal(turnsLegendEl.textContent, "粉 ≥85% · 桃 ≥50% · 莓 失效");
+  sandbox.setLanguage("en", false);
+  assert.equal(turnsLegendEl.textContent, "pink ≥85% · peach ≥50% · berry bust");
+
+  // 2nd toggle: Sakura -> Classic (persists, flips icons & aria-pressed, restores standard turnsLegend)
+  sandbox.togglePaletteMode();
+  assert.equal(docEl.getAttribute("data-palette"), "classic");
+  assert.equal(docEl.getAttribute("data-theme"), "light");
+  assert.equal(storage.get("agy-dart-ui-palette"), "classic");
+  assert.equal(palBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(palBtn.classList.contains("is-macaron"), false);
+  assert.equal(palBtn.classList.contains("is-sakura"), false);
+  assert.equal(icoMac.classList.contains("hidden"), true);
+  assert.equal(icoSak.classList.contains("hidden"), true);
+  assert.equal(icoCls.classList.contains("hidden"), false);
+  assert.equal(turnsLegendEl.textContent, "green ≥85% · blue ≥50% · red bust");
+
+  // Flip theme to Mocha -> palette remains Classic (orthogonal!)
+  sandbox.cycleThemeMode();
+  assert.equal(docEl.getAttribute("data-theme"), "mocha");
+  assert.equal(docEl.getAttribute("data-palette"), "classic");
+
+  // Bilingual ZH tooltip check while Classic, then 3rd toggle Classic -> Macaron
+  sandbox.setLanguage("zh", false);
+  assert.ok(palBtn.title.includes("配色：经典") && palBtn.title.includes("马卡龙"), `Unexpected ZH classic tip: ${palBtn.title}`);
+  assert.equal(palBtn.getAttribute("aria-label"), palBtn.title);
+  assert.equal(turnsLegendEl.textContent, "绿 ≥85% · 蓝 ≥50% · 红 失效");
+
+  sandbox.togglePaletteMode();
+  assert.equal(docEl.getAttribute("data-palette"), "macaron");
+  assert.equal(docEl.getAttribute("data-theme"), "mocha");
+  assert.equal(storage.get("agy-dart-ui-palette"), "macaron");
+  assert.equal(palBtn.getAttribute("aria-pressed"), "true");
+  assert.ok(palBtn.title.includes("配色：马卡龙") && palBtn.title.includes("樱花粉雪"), `Unexpected ZH macaron tip: ${palBtn.title}`);
+  assert.equal(turnsLegendEl.textContent, "绿 ≥85% · 蓝 ≥50% · 红 失效");
+
+  sandbox.setLanguage("en", false);
+  assert.ok(palBtn.title.includes("Palette: Macaron") && palBtn.title.includes("Sakura Snow"), `Unexpected EN macaron tip: ${palBtn.title}`);
+  assert.equal(turnsLegendEl.textContent, "green ≥85% · blue ≥50% · red bust");
+});
+
+test("5. Companion chrome fusion: SVG favicon, anti-FOUC theme-color meta, live theme/palette/storage updates, and seamless popout topbar", () => {
+  const rawHtml = fs.readFileSync(HTML_PATH, "utf8");
+  const iconIdx = rawHtml.indexOf('<link rel="icon" type="image/svg+xml" href="/ui/favicon.svg">');
+  const metaIdx = rawHtml.indexOf('<meta id="theme-color-meta" name="theme-color" content="#F4F4F0">');
+  const initIdx = rawHtml.indexOf('data-theme-init');
+  assert.ok(iconIdx > 0, "index.html must declare /ui/favicon.svg icon");
+  assert.ok(metaIdx > iconIdx, "index.html must declare #theme-color-meta");
+  assert.ok(initIdx > metaIdx, "favicon and theme-color meta must appear before <script data-theme-init>");
+
+  const html = readDashboardHtml();
+  const css = html.match(/<style>([\s\S]*?)<\/style>/i)[1];
+  const popoutCss = css.slice(css.indexOf("/* Companion Popout Slim Mode"));
+  assert.match(popoutCss, /\[data-popout="1"\]\s*\.topbar\s*\{[^}]*background:\s*var\(--shell-bg\);[^}]*border-bottom:\s*none;/s);
+  assert.match(popoutCss, /\[data-palette="macaron"\]\[data-popout="1"\]\s*\.topbar\s*\{[^}]*border-bottom:\s*none;/s);
+  assert.match(popoutCss, /\[data-palette="sakura"\]\[data-popout="1"\]\s*\.topbar\s*\{[^}]*background:\s*var\(--shell-bg\);[^}]*border-bottom:\s*none;/s);
+
+  // Anti-FOUC head script updates #theme-color-meta across all 6 (palette x theme) x (normal vs popout) combos
+  const headInitCode = html.match(/<script\s+data-theme-init>([\s\S]*?)<\/script>/i)[1];
+  function runHeadThemeColor(kv, prefersDark, search = "", ssrPopout = false) {
+    const attrs = new Map(ssrPopout ? [["data-popout", "1"]] : []);
+    const metaEl = makeEl("theme-color-meta");
+    metaEl.setAttribute("content", "#F4F4F0");
+    const root = {
+      dataset: {},
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) || null
+    };
+    const ctx = {
+      URLSearchParams,
+      localStorage: { getItem: (k) => (Object.prototype.hasOwnProperty.call(kv, k) ? kv[k] : null) },
+      window: { location: { search }, matchMedia: () => ({ matches: prefersDark }) },
+      document: {
+        documentElement: root,
+        getElementById: (id) => (id === "theme-color-meta" ? metaEl : null),
+        querySelector: (sel) => (sel === 'meta[name="theme-color"]' ? metaEl : null)
+      }
+    };
+    vm.createContext(ctx);
+    vm.runInContext(headInitCode, ctx);
+    return metaEl.getAttribute("content");
+  }
+  assert.equal(runHeadThemeColor({}, false, ""), "#F4F4F0");
+  assert.equal(runHeadThemeColor({}, true, ""), "#0F1116");
+  assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "sakura", "agy-dart-ui-theme": "light" }, false, ""), "#FFF5F8");
+  assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "sakura", "agy-dart-ui-theme": "light" }, false, "?popout=1"), "#FFF5F8");
+  assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "sakura", "agy-dart-ui-theme": "mocha" }, false, "?popout=1"), "#1A0E14");
+  assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "classic", "agy-dart-ui-theme": "light" }, false, ""), "#ffffff");
+  assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "classic", "agy-dart-ui-theme": "light" }, false, "?popout=1"), "#eef2f6");
+  assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "classic", "agy-dart-ui-theme": "light" }, false, "", true), "#eef2f6");
+  assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "classic", "agy-dart-ui-theme": "mocha" }, false, "?popout=1"), "#09090f");
+
+  // Runtime live updates via cycleThemeMode, togglePaletteMode, and cross-tab storage sync
+  const mainScript = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const storage = new Map();
+  const docElAttrs = new Map([["data-popout", "1"]]);
+  const docEl = {
+    lang: "en",
+    dataset: {},
+    setAttribute: (k, v) => docElAttrs.set(k, String(v)),
+    getAttribute: (k) => docElAttrs.get(k) || null,
+    removeAttribute: (k) => docElAttrs.delete(k)
+  };
+  const metaEl = makeEl("theme-color-meta");
+  metaEl.setAttribute("content", "#F4F4F0");
+  const els = new Map([
+    ["theme-color-meta", metaEl],
+    ["theme-toggle-btn", makeEl("theme-toggle-btn")],
+    ["theme-icon-auto", makeEl("theme-icon-auto")],
+    ["theme-icon-light", makeEl("theme-icon-light", ["hidden"])],
+    ["theme-icon-mocha", makeEl("theme-icon-mocha", ["hidden"])],
+    ["palette-toggle-btn", makeEl("palette-toggle-btn", ["is-macaron"])],
+    ["palette-icon-macaron", makeEl("palette-icon-macaron")],
+    ["palette-icon-sakura", makeEl("palette-icon-sakura", ["hidden"])],
+    ["palette-icon-classic", makeEl("palette-icon-classic", ["hidden"])],
+    ["lang-zh-btn", makeEl("lang-zh-btn")],
+    ["lang-en-btn", makeEl("lang-en-btn", ["is-active"])],
+    ["cutoff-select", makeEl("cutoff-select")]
+  ]);
+  const winListeners = new Map();
+  const sandbox = {
+    console, Date, Math, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, URL, URLSearchParams, Headers, Promise,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    fetch: () => new Promise(() => {}),
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k)
+    },
+    navigator: { language: "en-US", clipboard: { writeText: async () => {} } },
+    document: {
+      hidden: false,
+      title: "",
+      documentElement: docEl,
+      getElementById: (id) => els.get(id) || null,
+      querySelector: (sel) => (sel === 'meta[name="theme-color"]' ? metaEl : null),
+      querySelectorAll: () => [],
+      addEventListener: () => {}
+    },
+    window: {
+      innerWidth: 320,
+      innerHeight: 200,
+      scrollY: 0,
+      scrollTo: () => {},
+      location: { origin: "http://127.0.0.1:18765", pathname: "/", search: "?popout=1" },
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      addEventListener: (ev, fn) => {
+        if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+        winListeners.get(ev).add(fn);
+      },
+      removeEventListener: (ev, fn) => winListeners.get(ev)?.delete(fn)
+    }
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(mainScript, sandbox);
+
+  assert.equal(metaEl.getAttribute("content"), "#F4F4F0");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#0F1116");
+  sandbox.togglePaletteMode();
+  assert.equal(metaEl.getAttribute("content"), "#1A0E14");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#FFF5F8");
+  sandbox.togglePaletteMode();
+  assert.equal(metaEl.getAttribute("content"), "#eef2f6");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#09090f");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#eef2f6");
+
+  // Cross-tab storage event updates both palette and theme meta live (including sakura)
+  for (const fn of winListeners.get("storage") || []) {
+    fn({ key: "agy-dart-ui-palette", newValue: "sakura" });
+  }
+  assert.equal(metaEl.getAttribute("content"), "#FFF5F8");
+  for (const fn of winListeners.get("storage") || []) {
+    fn({ key: "agy-dart-ui-theme", newValue: "mocha" });
+  }
+  assert.equal(metaEl.getAttribute("content"), "#1A0E14");
+  for (const fn of winListeners.get("storage") || []) {
+    fn({ key: "agy-dart-ui-palette", newValue: "macaron" });
+  }
+  assert.equal(metaEl.getAttribute("content"), "#0F1116");
+  for (const fn of winListeners.get("storage") || []) {
+    fn({ key: "agy-dart-ui-theme", newValue: "light" });
+  }
+  assert.equal(metaEl.getAttribute("content"), "#F4F4F0");
+  for (const fn of winListeners.get("storage") || []) {
+    fn({ key: "agy-dart-ui-theme", newValue: "mocha" });
+  }
+  assert.equal(metaEl.getAttribute("content"), "#0F1116");
+});
