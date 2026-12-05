@@ -15,6 +15,32 @@ $initShowQuota = if ($env:AGY_DART_ISLAND_SHOW_QUOTA -eq "0") { $false } else { 
 $initHostOnly = if ($env:AGY_DART_ISLAND_HOST_ONLY -eq "0") { $false } else { $true }
 $initConvId = if ($env:AGY_DART_ISLAND_CONV_ID) { $env:AGY_DART_ISLAND_CONV_ID.Trim() } else { "" }
 $isDemoMode = ($env:AGY_DART_ISLAND_DEMO -eq "1")
+$parentPid = 0
+if ($env:AGY_DART_ISLAND_PARENT_PID) {
+  $parsedParentPid = 0
+  if ([int]::TryParse($env:AGY_DART_ISLAND_PARENT_PID.Trim(), [ref]$parsedParentPid) -and $parsedParentPid -gt 1) {
+    $parentPid = $parsedParentPid
+  }
+}
+
+function Resolve-SafeCrashLogPath([string]$raw) {
+  $fallback = Join-Path ([System.IO.Path]::GetTempPath()) "agy-dart-island-crash.log"
+  if ([string]::IsNullOrWhiteSpace($raw)) { return $fallback }
+  $p = $raw.Trim()
+  if ($p.Length -gt 512) { return $fallback }
+  if ($p -match '[\x00-\x1f\x7f]') { return $fallback }
+  if ($p.StartsWith("\\") -or $p.StartsWith("//")) { return $fallback }
+  foreach ($seg in ($p -split '[\\/]')) {
+    if ($seg -eq "..") { return $fallback }
+  }
+  try {
+    if (-not [System.IO.Path]::IsPathRooted($p)) { return $fallback }
+  } catch {
+    return $fallback
+  }
+  return $p
+}
+$crashLogPath = Resolve-SafeCrashLogPath $env:AGY_DART_ISLAND_LOG_PATH
 
 # Strict loopback-only guard
 function Test-SafeLoopbackBase([string]$raw) {
@@ -35,18 +61,38 @@ if (-not $isDemoMode -and -not (Test-SafeLoopbackBase $apiBase)) {
 }
 
 if ($initTheme -ne "mocha") { $initTheme = "light" }
-if ($initPalette -ne "sakura" -and $initPalette -ne "unit00" -and $initPalette -ne "classic") { $initPalette = "macaron" }
+if ($initPalette -notin @("macaron", "sakura", "unit00", "kairos", "pandora", "echo3", "classic")) { $initPalette = "macaron" }
 if ($initLang -ne "en") { $initLang = "zh" }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Xaml
 
 # Ensure only one Dynamic Island instance runs per API base (prevents accidental duplicate overlays)
 $mutexCreated = $false
+$script:ownsSingleMutex = $false
 $mutexKey = if ($isDemoMode) { "Local\AgyDartCompanionIslandDemo" } else { "Local\AgyDartCompanionIsland" }
 $singleMutex = New-Object System.Threading.Mutex($true, $mutexKey, [ref]$mutexCreated)
-if (-not $mutexCreated) {
-  try { $singleMutex.Dispose() } catch {}
-  exit 0
+if ($mutexCreated) {
+  $script:ownsSingleMutex = $true
+} else {
+  $acquired = $false
+  try {
+    $acquired = [bool]$singleMutex.WaitOne(4500)
+  } catch {
+    $ex = $_.Exception
+    if (($ex -is [System.Threading.AbandonedMutexException]) -or ($ex -and $ex.InnerException -is [System.Threading.AbandonedMutexException])) {
+      $acquired = $true
+    } else {
+      $acquired = $false
+    }
+  }
+  if ($acquired) {
+    $script:ownsSingleMutex = $true
+  } else {
+    try { $singleMutex.Dispose() } catch {}
+    [System.Environment]::ExitCode = 11
+    try { $host.SetShouldExit(11) } catch {}
+    exit 11
+  }
 }
 
 # Compiled C# 5.0 runtime: Win32 non-activating overlay + multi-monitor bounds, non-blocking HTTP/SSE client,
@@ -67,6 +113,71 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 
 namespace AgyDartIsland {
+  public static class IslandCrashLog {
+    private static readonly object _logLock = new object();
+    private static volatile string _logPath = "";
+    private const long MaxBytes = 131072L;
+
+    public static void Configure(string path) {
+      if (!string.IsNullOrWhiteSpace(path)) {
+        _logPath = path.Trim();
+      }
+    }
+
+    public static void Log(string source, string detail) {
+      try {
+        string target = _logPath;
+        if (string.IsNullOrEmpty(target)) return;
+        string safeSource = string.IsNullOrEmpty(source) ? "unknown" : source;
+        string safeDetail = detail ?? "";
+        string line = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+          + " [" + safeSource + "] " + safeDetail + Environment.NewLine;
+        lock (_logLock) {
+          string dir = System.IO.Path.GetDirectoryName(target);
+          if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) {
+            Directory.CreateDirectory(dir);
+          }
+          bool truncate = false;
+          try {
+            FileInfo fi = new FileInfo(target);
+            if (fi.Exists && fi.Length >= MaxBytes) {
+              truncate = true;
+            }
+          } catch {}
+          if (truncate) {
+            File.WriteAllText(target, line, Encoding.UTF8);
+          } else {
+            File.AppendAllText(target, line, Encoding.UTF8);
+          }
+        }
+      } catch {}
+    }
+
+    public static void LogException(string source, Exception ex) {
+      try {
+        if (ex == null) {
+          Log(source, "(null exception)");
+          return;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.Append(ex.GetType().FullName);
+        sb.Append(": ");
+        sb.Append(ex.Message ?? "");
+        if (!string.IsNullOrEmpty(ex.StackTrace)) {
+          sb.Append(" | ");
+          sb.Append(ex.StackTrace.Replace("\r", " ").Replace("\n", " "));
+        }
+        if (ex.InnerException != null) {
+          sb.Append(" | Inner: ");
+          sb.Append(ex.InnerException.GetType().FullName);
+          sb.Append(": ");
+          sb.Append(ex.InnerException.Message ?? "");
+        }
+        Log(source, sb.ToString());
+      } catch {}
+    }
+  }
+
   [StructLayout(LayoutKind.Sequential)]
   public struct NativeRect {
     public int Left;
@@ -183,6 +294,39 @@ namespace AgyDartIsland {
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+    public static bool IsProcessAlive(int pid) {
+      if (pid <= 1) return true;
+      try {
+        IntPtr hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+        if (hProc != IntPtr.Zero) {
+          try {
+            uint code = 0;
+            if (!GetExitCodeProcess(hProc, out code)) return true;
+            return code == 259u;
+          } finally {
+            CloseHandle(hProc);
+          }
+        }
+        int err = Marshal.GetLastWin32Error();
+        if (err == 5) return true;
+        if (err == 87) return false;
+        try {
+          using (Process p = Process.GetProcessById(pid)) {
+            return !p.HasExited;
+          }
+        } catch (ArgumentException) {
+          return false;
+        } catch {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+    }
 
     private static long GetWindowLongAuto(IntPtr hWnd, int nIndex) {
       if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, nIndex).ToInt64();
@@ -578,6 +722,143 @@ namespace AgyDartIsland {
     }
   }
 
+  public sealed class ComicTextVisual : FrameworkElement {
+    public static readonly DependencyProperty TextProperty = DependencyProperty.Register(
+      "Text", typeof(string), typeof(ComicTextVisual),
+      new FrameworkPropertyMetadata(string.Empty, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty FontSizeProperty = DependencyProperty.Register(
+      "FontSize", typeof(double), typeof(ComicTextVisual),
+      new FrameworkPropertyMetadata(11.0, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty FillProperty = DependencyProperty.Register(
+      "Fill", typeof(Brush), typeof(ComicTextVisual),
+      new FrameworkPropertyMetadata(Brushes.White, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty StrokeProperty = DependencyProperty.Register(
+      "Stroke", typeof(Brush), typeof(ComicTextVisual),
+      new FrameworkPropertyMetadata(Brushes.Black, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty StrokeThicknessProperty = DependencyProperty.Register(
+      "StrokeThickness", typeof(double), typeof(ComicTextVisual),
+      new FrameworkPropertyMetadata(2.2, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty ShadowOffsetProperty = DependencyProperty.Register(
+      "ShadowOffset", typeof(double), typeof(ComicTextVisual),
+      new FrameworkPropertyMetadata(1.1, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+
+    private static readonly Typeface s_comicTypeface = new Typeface(
+      new FontFamily("Source Han Sans CN"),
+      FontStyles.Normal,
+      FontWeights.Black,
+      FontStretches.Normal);
+
+    public ComicTextVisual() {
+      IsHitTestVisible = false;
+    }
+
+    public string Text { get { return (string)GetValue(TextProperty); } set { SetValue(TextProperty, value); } }
+    public double FontSize { get { return (double)GetValue(FontSizeProperty); } set { SetValue(FontSizeProperty, value); } }
+    public Brush Fill { get { return (Brush)GetValue(FillProperty); } set { SetValue(FillProperty, value); } }
+    public Brush Stroke { get { return (Brush)GetValue(StrokeProperty); } set { SetValue(StrokeProperty, value); } }
+    public double StrokeThickness { get { return (double)GetValue(StrokeThicknessProperty); } set { SetValue(StrokeThicknessProperty, value); } }
+    public double ShadowOffset { get { return (double)GetValue(ShadowOffsetProperty); } set { SetValue(ShadowOffsetProperty, value); } }
+
+    private FormattedText CreateFormattedText() {
+      string txt = Text ?? string.Empty;
+      double sz = Math.Max(6.0, FontSize);
+      #pragma warning disable 0618
+      return new FormattedText(
+        txt,
+        System.Globalization.CultureInfo.CurrentUICulture,
+        FlowDirection.LeftToRight,
+        s_comicTypeface,
+        sz,
+        Brushes.Black);
+      #pragma warning restore 0618
+    }
+
+    protected override Size MeasureOverride(Size availableSize) {
+      if (string.IsNullOrEmpty(Text)) return new Size(0.0, 0.0);
+      FormattedText ft = CreateFormattedText();
+      double pad = Math.Max(0.0, StrokeThickness * 0.5);
+      double sh = Math.Max(0.0, ShadowOffset);
+      return new Size(Math.Ceiling(ft.WidthIncludingTrailingWhitespace + pad * 2.0 + sh), Math.Ceiling(ft.Height + pad * 2.0 + sh));
+    }
+
+    protected override void OnRender(DrawingContext dc) {
+      if (string.IsNullOrEmpty(Text)) return;
+      FormattedText ft = CreateFormattedText();
+      double pad = Math.Max(0.0, StrokeThickness * 0.5);
+      Geometry geo = ft.BuildGeometry(new Point(pad, pad));
+      if (geo == null || geo.IsEmpty()) return;
+      Brush strokeBrush = Stroke ?? Brushes.Black;
+      Brush fillBrush = Fill ?? Brushes.White;
+      double st = Math.Max(0.5, StrokeThickness);
+      Pen pen = new Pen(strokeBrush, st);
+      pen.LineJoin = PenLineJoin.Round;
+      pen.Freeze();
+      double sh = Math.Max(0.0, ShadowOffset);
+      if (sh > 0.0) {
+        dc.PushTransform(new TranslateTransform(sh, sh));
+        dc.DrawGeometry(strokeBrush, pen, geo);
+        dc.Pop();
+      }
+      dc.DrawGeometry(null, pen, geo);
+      dc.DrawGeometry(fillBrush, null, geo);
+    }
+
+    public static DataTemplate CreateButtonTemplate(double fontSize, Brush fill, Brush stroke, double strokeThickness, double shadowOffset) {
+      DataTemplate tpl = new DataTemplate();
+      FrameworkElementFactory fef = new FrameworkElementFactory(typeof(ComicTextVisual));
+      fef.SetBinding(ComicTextVisual.TextProperty, new System.Windows.Data.Binding());
+      fef.SetValue(ComicTextVisual.FontSizeProperty, fontSize);
+      fef.SetValue(ComicTextVisual.FillProperty, fill);
+      fef.SetValue(ComicTextVisual.StrokeProperty, stroke);
+      fef.SetValue(ComicTextVisual.StrokeThicknessProperty, strokeThickness);
+      fef.SetValue(ComicTextVisual.ShadowOffsetProperty, shadowOffset);
+      fef.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+      fef.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+      tpl.VisualTree = fef;
+      tpl.Seal();
+      return tpl;
+    }
+
+    public static ComicTextVisual MountMirror(TextBlock source, Brush fill, Brush stroke, double strokeThickness, double shadowOffset) {
+      ComicTextVisual vis = new ComicTextVisual();
+      vis.FontSize = source.FontSize;
+      vis.Fill = fill;
+      vis.Stroke = stroke;
+      vis.StrokeThickness = strokeThickness;
+      vis.ShadowOffset = shadowOffset;
+      vis.VerticalAlignment = source.VerticalAlignment;
+      vis.HorizontalAlignment = source.HorizontalAlignment;
+      vis.Margin = source.Margin;
+      vis.Visibility = Visibility.Collapsed;
+      System.Windows.Data.Binding b = new System.Windows.Data.Binding("Text");
+      b.Source = source;
+      vis.SetBinding(ComicTextVisual.TextProperty, b);
+
+      DependencyObject parent = VisualTreeHelper.GetParent(source);
+      if (parent == null) parent = LogicalTreeHelper.GetParent(source);
+      Panel panel = parent as Panel;
+      if (panel != null) {
+        int idx = panel.Children.IndexOf(source);
+        panel.Children.Insert(idx >= 0 ? idx + 1 : panel.Children.Count, vis);
+      } else {
+        Border border = parent as Border;
+        if (border != null && object.ReferenceEquals(border.Child, source)) {
+          border.Child = null;
+          Grid host = new Grid();
+          host.Children.Add(source);
+          host.Children.Add(vis);
+          border.Child = host;
+        }
+      }
+      return vis;
+    }
+  }
+
   public sealed class IslandSpringEngine {
     private readonly Window _window;
     private readonly IslandShadowVisual _shadowVisual;
@@ -843,81 +1124,87 @@ namespace AgyDartIsland {
     }
 
     private void OnRendering(object sender, EventArgs e) {
-      if (_disposed) {
-        UnhookLoop();
-        return;
-      }
-      RenderingEventArgs re = e as RenderingEventArgs;
-      if (re != null) {
-        if (re.RenderingTime == _lastRenderTime) return; // dedupe same-frame WPF VSync callbacks
-        _lastRenderTime = re.RenderingTime;
-      }
-      double now = _clock.Elapsed.TotalSeconds;
-      double dt = now - _lastTimeSec;
-      _lastTimeSec = now;
-      if (dt <= 0.0005) return;
-      if (dt > 0.033) dt = 0.033;
+      try {
+        if (_disposed) {
+          UnhookLoop();
+          return;
+        }
+        RenderingEventArgs re = e as RenderingEventArgs;
+        if (re != null) {
+          if (re.RenderingTime == _lastRenderTime) return; // dedupe same-frame WPF VSync callbacks
+          _lastRenderTime = re.RenderingTime;
+        }
+        double now = _clock.Elapsed.TotalSeconds;
+        double dt = now - _lastTimeSec;
+        _lastTimeSec = now;
+        if (dt <= 0.0005) return;
+        if (dt > 0.033) dt = 0.033;
 
-      bool shellMoved = false;
-      if (_w.Step(dt)) shellMoved = true;
-      if (_h.Step(dt)) shellMoved = true;
-      if (_r.Step(dt)) shellMoved = true;
-      if (shellMoved || _w.Active || _h.Active || _r.Active) {
-        ApplyShellFrame();
-        ApplyContentMorph();
-      }
-      if (!_w.Active && !_h.Active && !_r.Active) {
-        SetMorphCaching(false);
-      }
+        bool shellMoved = false;
+        if (_w.Step(dt)) shellMoved = true;
+        if (_h.Step(dt)) shellMoved = true;
+        if (_r.Step(dt)) shellMoved = true;
+        if (shellMoved || _w.Active || _h.Active || _r.Active) {
+          ApplyShellFrame();
+          ApplyContentMorph();
+        }
+        if (!_w.Active && !_h.Active && !_r.Active) {
+          SetMorphCaching(false);
+        }
 
-      bool gaugesMoved = false;
-      if (_pillFillW.Step(dt)) {
-        _pillFill.Width = Math.Max(0.0, _pillFillW.Value);
-        gaugesMoved = true;
-      }
-      if (_heroFillW.Step(dt)) {
-        _heroFill.Width = Math.Max(0.0, _heroFillW.Value);
-        gaugesMoved = true;
-      }
-      if (_ttlFillW.Step(dt)) {
-        _ttlFill.Width = Math.Max(0.0, _ttlFillW.Value);
-        gaugesMoved = true;
-      }
+        bool gaugesMoved = false;
+        if (_pillFillW.Step(dt)) {
+          _pillFill.Width = Math.Max(0.0, _pillFillW.Value);
+          gaugesMoved = true;
+        }
+        if (_heroFillW.Step(dt)) {
+          _heroFill.Width = Math.Max(0.0, _heroFillW.Value);
+          gaugesMoved = true;
+        }
+        if (_ttlFillW.Step(dt)) {
+          _ttlFill.Width = Math.Max(0.0, _ttlFillW.Value);
+          gaugesMoved = true;
+        }
 
-      bool winMoved = false;
-      if (_winLeft.Step(dt)) {
-        _window.Left = _winLeft.Value;
-        winMoved = true;
-      }
-      if (_winTop.Step(dt)) {
-        _window.Top = _winTop.Value;
-        winMoved = true;
-      }
+        bool winMoved = false;
+        if (_winLeft.Step(dt)) {
+          _window.Left = _winLeft.Value;
+          winMoved = true;
+        }
+        if (_winTop.Step(dt)) {
+          _window.Top = _winTop.Value;
+          winMoved = true;
+        }
 
-      bool pulseActive = false;
-      if (_busyPulse && _pillView.Opacity > 0.25 && _statusHalo != null && _haloScale != null) {
-        _pulsePhase += dt * 3.8;
-        if (_pulsePhase > Math.PI * 2.0) _pulsePhase -= Math.PI * 2.0;
-        double wave = 0.5 - 0.5 * Math.Cos(_pulsePhase);
-        double sc = 0.90 + wave * 0.72;
-        _haloScale.ScaleX = sc;
-        _haloScale.ScaleY = sc;
-        _statusHalo.Opacity = 0.44 * (1.0 - wave * 0.80);
-        pulseActive = true;
-      } else if (_statusHalo != null && _statusHalo.Opacity > 0.0) {
-        _statusHalo.Opacity = 0.0;
-      }
+        bool pulseActive = false;
+        if (_busyPulse && _pillView.Opacity > 0.25 && _statusHalo != null && _haloScale != null) {
+          _pulsePhase += dt * 3.8;
+          if (_pulsePhase > Math.PI * 2.0) _pulsePhase -= Math.PI * 2.0;
+          double wave = 0.5 - 0.5 * Math.Cos(_pulsePhase);
+          double sc = 0.90 + wave * 0.72;
+          _haloScale.ScaleX = sc;
+          _haloScale.ScaleY = sc;
+          _statusHalo.Opacity = 0.44 * (1.0 - wave * 0.80);
+          pulseActive = true;
+        } else if (_statusHalo != null && _statusHalo.Opacity > 0.0) {
+          _statusHalo.Opacity = 0.0;
+        }
 
-      bool anyActive = shellMoved || gaugesMoved || winMoved || pulseActive ||
-        _w.Active || _h.Active || _r.Active ||
-        _pillFillW.Active || _heroFillW.Active || _ttlFillW.Active ||
-        _winLeft.Active || _winTop.Active;
+        bool anyActive = shellMoved || gaugesMoved || winMoved || pulseActive ||
+          _w.Active || _h.Active || _r.Active ||
+          _pillFillW.Active || _heroFillW.Active || _ttlFillW.Active ||
+          _winLeft.Active || _winTop.Active;
 
-      if (!anyActive) {
-        SetMorphCaching(false);
-        ApplyShellFrame();
-        ApplyContentMorph();
-        UnhookLoop();
+        if (!anyActive) {
+          SetMorphCaching(false);
+          ApplyShellFrame();
+          ApplyContentMorph();
+          UnhookLoop();
+        }
+      } catch (Exception ex) {
+        IslandCrashLog.LogException("Spring.OnRendering", ex);
+        try { SetMorphCaching(false); } catch {}
+        try { UnhookLoop(); } catch {}
       }
     }
 
@@ -1050,6 +1337,23 @@ namespace AgyDartIsland {
       return req;
     }
 
+    private void InvokeOnUi(string tag, Action action) {
+      if (_stopped || action == null || _dispatcher == null) return;
+      try {
+        if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished) return;
+        _dispatcher.BeginInvoke(new Action(delegate {
+          if (_stopped) return;
+          try {
+            action();
+          } catch (Exception ex) {
+            IslandCrashLog.LogException(tag, ex);
+          }
+        }));
+      } catch (Exception ex) {
+        IslandCrashLog.LogException(tag + ".BeginInvoke", ex);
+      }
+    }
+
     public void PostJsonTaggedAsync(int reqId, string route, string jsonBody) {
       PostJsonTaggedAsync(reqId, route, jsonBody, 2500);
     }
@@ -1057,9 +1361,9 @@ namespace AgyDartIsland {
     public void PostJsonTaggedAsync(int reqId, string route, string jsonBody, int timeoutMs) {
       if (_stopped || string.IsNullOrEmpty(_apiBase)) {
         if (reqId > 0 && _onPostResult != null && !_stopped) {
-          _dispatcher.BeginInvoke(new Action(() => {
+          InvokeOnUi("Net.PostEmpty", delegate {
             if (!_stopped && _onPostResult != null) _onPostResult(reqId, null);
-          }));
+          });
         }
         return;
       }
@@ -1067,30 +1371,35 @@ namespace AgyDartIsland {
       string body = string.IsNullOrEmpty(jsonBody) ? "{}" : jsonBody;
       int effTimeout = timeoutMs >= 500 ? timeoutMs : 2500;
       ThreadPool.QueueUserWorkItem(delegate {
-        string result = null;
         try {
-          HttpWebRequest req = CreateRequest(url, "POST", effTimeout);
-          req.ContentType = "application/json; charset=utf-8";
-          byte[] bytes = Encoding.UTF8.GetBytes(body);
-          req.ContentLength = bytes.Length;
-          using (Stream reqStream = req.GetRequestStream()) {
-            reqStream.Write(bytes, 0, bytes.Length);
+          string result = null;
+          try {
+            HttpWebRequest req = CreateRequest(url, "POST", effTimeout);
+            req.ContentType = "application/json; charset=utf-8";
+            byte[] bytes = Encoding.UTF8.GetBytes(body);
+            req.ContentLength = bytes.Length;
+            using (Stream reqStream = req.GetRequestStream()) {
+              reqStream.Write(bytes, 0, bytes.Length);
+            }
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream respStream = resp.GetResponseStream())
+            using (StreamReader sr = new StreamReader(respStream, Encoding.UTF8)) {
+              result = sr.ReadToEnd();
+            }
+          } catch (WebException wex) {
+            CloseWebExceptionResponseAndGetStatus(wex);
+            result = null;
+          } catch {
+            result = null;
           }
-          using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-          using (Stream respStream = resp.GetResponseStream())
-          using (StreamReader sr = new StreamReader(respStream, Encoding.UTF8)) {
-            result = sr.ReadToEnd();
+          if (reqId > 0 && !_stopped && _onPostResult != null) {
+            string capturedResult = result;
+            InvokeOnUi("Net.PostResult", delegate {
+              if (!_stopped && _onPostResult != null) _onPostResult(reqId, capturedResult);
+            });
           }
-        } catch (WebException wex) {
-          CloseWebExceptionResponseAndGetStatus(wex);
-          result = null;
-        } catch {
-          result = null;
-        }
-        if (reqId > 0 && !_stopped && _onPostResult != null) {
-          _dispatcher.BeginInvoke(new Action(() => {
-            if (!_stopped && _onPostResult != null) _onPostResult(reqId, result);
-          }));
+        } catch (Exception ex) {
+          IslandCrashLog.LogException("NetThread.Post", ex);
         }
       });
     }
@@ -1099,37 +1408,42 @@ namespace AgyDartIsland {
       if (_stopped || string.IsNullOrEmpty(_apiBase)) return;
       string url = BuildStateUrl("/api/island-state");
       ThreadPool.QueueUserWorkItem(delegate {
-        string payload = null;
-        bool stateUnsupported = false;
         try {
-          HttpWebRequest req = CreateRequest(url, "GET", 2500);
-          using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-          using (Stream rs = resp.GetResponseStream())
-          using (StreamReader sr = new StreamReader(rs, Encoding.UTF8)) {
-            payload = sr.ReadToEnd();
+          string payload = null;
+          bool stateUnsupported = false;
+          try {
+            HttpWebRequest req = CreateRequest(url, "GET", 2500);
+            using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+            using (Stream rs = resp.GetResponseStream())
+            using (StreamReader sr = new StreamReader(rs, Encoding.UTF8)) {
+              payload = sr.ReadToEnd();
+            }
+          } catch (WebException wex) {
+            int statusCode = CloseWebExceptionResponseAndGetStatus(wex);
+            if (statusCode == 404 || statusCode == 405) {
+              stateUnsupported = true;
+            }
+            payload = null;
+          } catch {
+            payload = null;
           }
-        } catch (WebException wex) {
-          int statusCode = CloseWebExceptionResponseAndGetStatus(wex);
-          if (statusCode == 404 || statusCode == 405) {
-            stateUnsupported = true;
+          if (_stopped) return;
+          if (!string.IsNullOrEmpty(payload)) {
+            string capturedPayload = payload;
+            InvokeOnUi("Net.Snapshot", delegate {
+              if (!_stopped && _onSnapshot != null) _onSnapshot(capturedPayload);
+            });
+          } else if (stateUnsupported) {
+            InvokeOnUi("Net.LegacyFallback", delegate {
+              if (!_stopped && _onLegacyFallback != null) _onLegacyFallback();
+            });
+          } else {
+            InvokeOnUi("Net.FetchError", delegate {
+              if (!_stopped && _onError != null) _onError();
+            });
           }
-          payload = null;
-        } catch {
-          payload = null;
-        }
-        if (_stopped) return;
-        if (!string.IsNullOrEmpty(payload)) {
-          _dispatcher.BeginInvoke(new Action(() => {
-            if (!_stopped && _onSnapshot != null) _onSnapshot(payload);
-          }));
-        } else if (stateUnsupported) {
-          _dispatcher.BeginInvoke(new Action(() => {
-            if (!_stopped && _onLegacyFallback != null) _onLegacyFallback();
-          }));
-        } else {
-          _dispatcher.BeginInvoke(new Action(() => {
-            if (!_stopped && _onError != null) _onError();
-          }));
+        } catch (Exception ex) {
+          IslandCrashLog.LogException("NetThread.Fetch", ex);
         }
       });
     }
@@ -1168,7 +1482,11 @@ namespace AgyDartIsland {
       int myGen = Interlocked.Increment(ref _streamGen);
       AbortActiveStream();
       Thread t = new Thread(new ThreadStart(delegate {
-        StreamLoop(myGen);
+        try {
+          StreamLoop(myGen);
+        } catch (Exception ex) {
+          IslandCrashLog.LogException("NetThread.Stream", ex);
+        }
       }));
       t.IsBackground = true;
       t.Start();
@@ -1211,9 +1529,9 @@ namespace AgyDartIsland {
                 if (dataBuf.Length > 0) {
                   string json = dataBuf.ToString();
                   dataBuf.Length = 0;
-                  _dispatcher.BeginInvoke(new Action(() => {
+                  InvokeOnUi("Net.StreamSnapshot", delegate {
                     if (!_stopped && _onSnapshot != null) _onSnapshot(json);
-                  }));
+                  });
                 }
                 continue;
               }
@@ -1231,15 +1549,16 @@ namespace AgyDartIsland {
             streamSupported = false;
           }
           if (streamSupported && !_stopped && ReadStreamGen() == myGen) {
-            _dispatcher.BeginInvoke(new Action(() => {
+            InvokeOnUi("Net.StreamWebError", delegate {
               if (!_stopped && _onError != null) _onError();
-            }));
+            });
           }
-        } catch {
+        } catch (Exception ex) {
+          IslandCrashLog.LogException("Net.StreamLoop", ex);
           if (!_stopped && ReadStreamGen() == myGen) {
-            _dispatcher.BeginInvoke(new Action(() => {
+            InvokeOnUi("Net.StreamError", delegate {
               if (!_stopped && _onError != null) _onError();
-            }));
+            });
           }
         } finally {
           lock (_sync) {
@@ -1259,7 +1578,7 @@ namespace AgyDartIsland {
           return;
         } else {
           Thread.Sleep(backoffMs);
-          backoffMs = Math.Min(3000, backoffMs + 400);
+          backoffMs = Math.Min(5000, backoffMs + 400);
         }
       }
     }
@@ -1280,6 +1599,7 @@ $refAssemblies = @(
   "System.Xaml"
 )
 Add-Type -TypeDefinition $islandCsCode -ReferencedAssemblies $refAssemblies
+[AgyDartIsland.IslandCrashLog]::Configure($crashLogPath)
 
 $xamlString = @'
 <Window
@@ -1835,11 +2155,14 @@ $xamlString = @'
           <Grid Grid.Row="4">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="7"/>
+              <ColumnDefinition Width="6"/>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="6"/>
               <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <Button x:Name="CopyPromptBtn" Grid.Column="0" Style="{StaticResource ActionBtn}" BorderThickness="1.3" FontSize="11" FontWeight="Bold" Content="复制交接提示词"/>
-            <Button x:Name="CopyBriefBtn" Grid.Column="2" Style="{StaticResource ActionBtn}" BorderThickness="1.3" FontSize="11" FontWeight="Bold" Content="复制实时简报"/>
+            <Button x:Name="CopyPromptBtn" Grid.Column="0" Style="{StaticResource ActionBtn}" BorderThickness="1.3" FontSize="11" FontWeight="Bold" Content="交接提示"/>
+            <Button x:Name="CopyBriefBtn" Grid.Column="2" Style="{StaticResource ActionBtn}" BorderThickness="1.3" FontSize="11" FontWeight="Bold" Content="实时简报"/>
+            <Button x:Name="CopyCompactBtn" Grid.Column="4" Style="{StaticResource ActionBtn}" BorderThickness="1.3" FontSize="11" FontWeight="Bold" Content="/compact"/>
           </Grid>
         </Grid>
     </Canvas>
@@ -1869,7 +2192,7 @@ $el = @{}
   "TtlLabel", "TtlValueText", "TtlTrack", "TtlFill",
   "QuotaRow", "Quota5hCol", "Quota5hLabel", "Quota5hValue", "Quota5hTrack", "Quota5hFill",
   "QuotaWkCol", "QuotaWkLabel", "QuotaWkValue", "QuotaWkTrack", "QuotaWkFill",
-  "CopyPromptBtn", "CopyBriefBtn"
+  "CopyPromptBtn", "CopyBriefBtn", "CopyCompactBtn"
 ) | ForEach-Object { $el[$_] = $window.FindName($_) }
 
 $shadowVisual = New-Object AgyDartIsland.IslandShadowVisual
@@ -1885,6 +2208,20 @@ function Get-CachedBrush([string]$hex) {
   $b.Freeze()
   $brushMemo[$hex] = $b
   return $b
+}
+
+# Borderlands comic-ink outlined text mirrors & button templates (activated only for kairos / pandora / echo3)
+$comicInkStrokeBrush = Get-CachedBrush "#07090D"
+$comicPrimaryFillBrush = Get-CachedBrush "#FFFDF2"
+$comicBtnFillBrush = Get-CachedBrush "#F6FAFF"
+$comicBtnTplPrimary = [AgyDartIsland.ComicTextVisual]::CreateButtonTemplate(11.0, $comicPrimaryFillBrush, $comicInkStrokeBrush, 2.4, 1.2)
+$comicBtnTplSecondary = [AgyDartIsland.ComicTextVisual]::CreateButtonTemplate(11.0, $comicBtnFillBrush, $comicInkStrokeBrush, 2.2, 1.1)
+$comicBtnTplMicro = [AgyDartIsland.ComicTextVisual]::CreateButtonTemplate(10.5, $comicBtnFillBrush, $comicInkStrokeBrush, 2.0, 1.0)
+$comicMirrors = @{
+  PillTokensText = [AgyDartIsland.ComicTextVisual]::MountMirror($el["PillTokensText"], $comicBtnFillBrush, $comicInkStrokeBrush, 2.2, 1.0)
+  HeroTokens     = [AgyDartIsland.ComicTextVisual]::MountMirror($el["HeroTokens"], $comicBtnFillBrush, $comicInkStrokeBrush, 2.8, 1.4)
+  HeroPct        = [AgyDartIsland.ComicTextVisual]::MountMirror($el["HeroPct"], $comicPrimaryFillBrush, $comicInkStrokeBrush, 2.1, 1.0)
+  HeroWatermark  = [AgyDartIsland.ComicTextVisual]::MountMirror($el["HeroWatermark"], $comicPrimaryFillBrush, $comicInkStrokeBrush, 2.0, 0.9)
 }
 
 $gradMemo = @{}
@@ -2060,6 +2397,150 @@ $themes = [ordered]@{
     TtlBarOk = "#66BDF2"; TtlBarWarn = "#F0A45C"; TtlBarCrit = "#F06482"
     BorderThick = 1.4
   }
+  "kairos:light" = @{
+    Palette = "kairos"; Theme = "light"
+    ShellBg = "#FAE9EDF3"; ShellBorder = "#12161E"; ShadowColor = "#12161E"; ShadowOpacity = 0.28
+    HeroBg = "#FFFFFF"; HeroBorderOk = "#12161E"; HeroBorderWarn = "#C97A00"; HeroBorderCrit = "#D42626"
+    TextPrimary = "#12161E"; TextMuted = "#475569"; Divider = "#5E708C"
+    TrackBg = "#23262E"; TrackBorder = "#12161E"
+    TickNormal = "#88007DA8"; TickWarn = "#CCC97A00"; TickCrit = "#CCD42626"
+    FillOk1 = "#0099CC"; FillOk2 = "#007DA8"
+    FillWarn1 = "#F4D03F"; FillWarn2 = "#C97A00"
+    FillCrit1 = "#FF4D4D"; FillCrit2 = "#D42626"
+    OkColor = "#13661E"; OkBg = "#E7F8E8"; OkBorder = "#239618"
+    WarnColor = "#7C4A00"; WarnBg = "#FFF6DB"; WarnBorder = "#C97A00"
+    CritColor = "#9E1414"; CritBg = "#FDEAEA"; CritBorder = "#D42626"
+    AccentBg = "#FFB900"; AccentFg = "#12161E"; AccentBorder = "#12161E"
+    ChipOnBg = "#E0F4FA"; ChipOnFg = "#005C7D"; ChipOnBorder = "#12161E"
+    ChipLockBg = "#FFF6DB"; ChipLockFg = "#7C4A00"; ChipLockBorder = "#12161E"
+    KeepOnBg = "#E0F4FA"; KeepOnFg = "#005C7D"; KeepOnBorder = "#12161E"
+    KeepOffBg = "#E4EAF2"; KeepOffFg = "#475569"; KeepOffBorder = "#12161E"
+    IconBg = "#E4EAF2"; IconFg = "#12161E"; IconBorder = "#12161E"
+    SecBtnBg = "#FFFFFF"; SecBtnFg = "#12161E"; SecBtnBorder = "#12161E"
+    TtlOk = "#005C7D"; TtlWarn = "#7C4A00"; TtlCrit = "#9E1414"
+    TtlBarOk = "#007DA8"; TtlBarWarn = "#C97A00"; TtlBarCrit = "#D42626"
+    BorderThick = 2.0
+  }
+  "kairos:mocha" = @{
+    Palette = "kairos"; Theme = "mocha"
+    ShellBg = "#F40E1117"; ShellBorder = "#FFB900"; ShadowColor = "#000000"; ShadowOpacity = 0.56
+    HeroBg = "#191F2B"; HeroBorderOk = "#00D2FF"; HeroBorderWarn = "#F4D03F"; HeroBorderCrit = "#FF4D4D"
+    TextPrimary = "#E8EEF5"; TextMuted = "#8D9DB5"; Divider = "#3B4C69"
+    TrackBg = "#07090D"; TrackBorder = "#3B4C69"
+    TickNormal = "#8800D2FF"; TickWarn = "#CCF4D03F"; TickCrit = "#CCFF4D4D"
+    FillOk1 = "#4CE8FF"; FillOk2 = "#00D2FF"
+    FillWarn1 = "#F7DC6F"; FillWarn2 = "#F4D03F"
+    FillCrit1 = "#FF8585"; FillCrit2 = "#FF4D4D"
+    OkColor = "#6BE858"; OkBg = "#263EC427"; OkBorder = "#883EC427"
+    WarnColor = "#F7DC6F"; WarnBg = "#26F4D03F"; WarnBorder = "#88F4D03F"
+    CritColor = "#FF8585"; CritBg = "#2CFF4D4D"; CritBorder = "#88FF4D4D"
+    AccentBg = "#FFB900"; AccentFg = "#121214"; AccentBorder = "#07090D"
+    ChipOnBg = "#2600D2FF"; ChipOnFg = "#7BE8FF"; ChipOnBorder = "#00D2FF"
+    ChipLockBg = "#26F4D03F"; ChipLockFg = "#F7DC6F"; ChipLockBorder = "#F4D03F"
+    KeepOnBg = "#2600D2FF"; KeepOnFg = "#7BE8FF"; KeepOnBorder = "#00D2FF"
+    KeepOffBg = "#232C3D"; KeepOffFg = "#8D9DB5"; KeepOffBorder = "#3B4C69"
+    IconBg = "#232C3D"; IconFg = "#E8EEF5"; IconBorder = "#3B4C69"
+    SecBtnBg = "#232C3D"; SecBtnFg = "#E8EEF5"; SecBtnBorder = "#3B4C69"
+    TtlOk = "#7BE8FF"; TtlWarn = "#F7DC6F"; TtlCrit = "#FF8585"
+    TtlBarOk = "#00D2FF"; TtlBarWarn = "#F4D03F"; TtlBarCrit = "#FF4D4D"
+    BorderThick = 2.0
+  }
+  "pandora:light" = @{
+    Palette = "pandora"; Theme = "light"
+    ShellBg = "#FAEDE1C5"; ShellBorder = "#141414"; ShadowColor = "#141414"; ShadowOpacity = 0.28
+    HeroBg = "#FCF7EC"; HeroBorderOk = "#141414"; HeroBorderWarn = "#C97A00"; HeroBorderCrit = "#D42626"
+    TextPrimary = "#161412"; TextMuted = "#594B3B"; Divider = "#87674A"
+    TrackBg = "#23262E"; TrackBorder = "#141414"
+    TickNormal = "#880E7E8A"; TickWarn = "#CCC97A00"; TickCrit = "#CCD42626"
+    FillOk1 = "#14A3B2"; FillOk2 = "#0E7E8A"
+    FillWarn1 = "#F4D03F"; FillWarn2 = "#C97A00"
+    FillCrit1 = "#FF4D4D"; FillCrit2 = "#D42626"
+    OkColor = "#166B10"; OkBg = "#E7F6E3"; OkBorder = "#239618"
+    WarnColor = "#7E4700"; WarnBg = "#FFF1CC"; WarnBorder = "#C97A00"
+    CritColor = "#9B1515"; CritBg = "#FCE6E2"; CritBorder = "#D42626"
+    AccentBg = "#FFCC00"; AccentFg = "#141414"; AccentBorder = "#141414"
+    ChipOnBg = "#DDF4F5"; ChipOnFg = "#0A5B64"; ChipOnBorder = "#141414"
+    ChipLockBg = "#FFF1CC"; ChipLockFg = "#7E4700"; ChipLockBorder = "#141414"
+    KeepOnBg = "#DDF4F5"; KeepOnFg = "#0A5B64"; KeepOnBorder = "#141414"
+    KeepOffBg = "#E7D6B1"; KeepOffFg = "#594B3B"; KeepOffBorder = "#141414"
+    IconBg = "#E7D6B1"; IconFg = "#161412"; IconBorder = "#141414"
+    SecBtnBg = "#FCF7EC"; SecBtnFg = "#161412"; SecBtnBorder = "#141414"
+    TtlOk = "#0A5B64"; TtlWarn = "#7E4700"; TtlCrit = "#9B1515"
+    TtlBarOk = "#0E7E8A"; TtlBarWarn = "#C97A00"; TtlBarCrit = "#D42626"
+    BorderThick = 2.0
+  }
+  "pandora:mocha" = @{
+    Palette = "pandora"; Theme = "mocha"
+    ShellBg = "#F414171D"; ShellBorder = "#FFCC00"; ShadowColor = "#000000"; ShadowOpacity = 0.56
+    HeroBg = "#222933"; HeroBorderOk = "#FFCC00"; HeroBorderWarn = "#F4D03F"; HeroBorderCrit = "#FF4D4D"
+    TextPrimary = "#E1E8ED"; TextMuted = "#94A6B5"; Divider = "#3B4C66"
+    TrackBg = "#0A0B0E"; TrackBorder = "#3B4C66"
+    TickNormal = "#8811CCCF"; TickWarn = "#CCF4D03F"; TickCrit = "#CCFF4D4D"
+    FillOk1 = "#42E8EB"; FillOk2 = "#11CCCF"
+    FillWarn1 = "#F7DC6F"; FillWarn2 = "#F4D03F"
+    FillCrit1 = "#FF8F8F"; FillCrit2 = "#FF4D4D"
+    OkColor = "#6BE858"; OkBg = "#263EC427"; OkBorder = "#883EC427"
+    WarnColor = "#F7DC6F"; WarnBg = "#26F4D03F"; WarnBorder = "#88F4D03F"
+    CritColor = "#FF8F8F"; CritBg = "#2CFF4D4D"; CritBorder = "#88FF4D4D"
+    AccentBg = "#FFCC00"; AccentFg = "#141414"; AccentBorder = "#0A0B0E"
+    ChipOnBg = "#2611CCCF"; ChipOnFg = "#74ECF0"; ChipOnBorder = "#11CCCF"
+    ChipLockBg = "#26F4D03F"; ChipLockFg = "#F7DC6F"; ChipLockBorder = "#F4D03F"
+    KeepOnBg = "#2611CCCF"; KeepOnFg = "#74ECF0"; KeepOnBorder = "#11CCCF"
+    KeepOffBg = "#2B3442"; KeepOffFg = "#94A6B5"; KeepOffBorder = "#3B4C66"
+    IconBg = "#2B3442"; IconFg = "#E1E8ED"; IconBorder = "#3B4C66"
+    SecBtnBg = "#2B3442"; SecBtnFg = "#E1E8ED"; SecBtnBorder = "#3B4C66"
+    TtlOk = "#74ECF0"; TtlWarn = "#F7DC6F"; TtlCrit = "#FF8F8F"
+    TtlBarOk = "#11CCCF"; TtlBarWarn = "#F4D03F"; TtlBarCrit = "#FF4D4D"
+    BorderThick = 2.0
+  }
+  "echo3:light" = @{
+    Palette = "echo3"; Theme = "light"
+    ShellBg = "#FAE4EEF6"; ShellBorder = "#101929"; ShadowColor = "#101929"; ShadowOpacity = 0.28
+    HeroBg = "#FFFFFF"; HeroBorderOk = "#101929"; HeroBorderWarn = "#C97A00"; HeroBorderCrit = "#D42626"
+    TextPrimary = "#101929"; TextMuted = "#47607E"; Divider = "#235789"
+    TrackBg = "#1B2433"; TrackBorder = "#101929"
+    TickNormal = "#880FB6BD"; TickWarn = "#CCC97A00"; TickCrit = "#CCD42626"
+    FillOk1 = "#1AD0D8"; FillOk2 = "#0FB6BD"
+    FillWarn1 = "#F4D03F"; FillWarn2 = "#C97A00"
+    FillCrit1 = "#FF4D4D"; FillCrit2 = "#D42626"
+    OkColor = "#13661E"; OkBg = "#E6F7E8"; OkBorder = "#239618"
+    WarnColor = "#824900"; WarnBg = "#FFF4D6"; WarnBorder = "#C97A00"
+    CritColor = "#9E1414"; CritBg = "#FDEAEA"; CritBorder = "#D42626"
+    AccentBg = "#0FB6BD"; AccentFg = "#07191C"; AccentBorder = "#101929"
+    ChipOnBg = "#DCF7F8"; ChipOnFg = "#085E63"; ChipOnBorder = "#101929"
+    ChipLockBg = "#FFF4D6"; ChipLockFg = "#824900"; ChipLockBorder = "#101929"
+    KeepOnBg = "#DCF7F8"; KeepOnFg = "#085E63"; KeepOnBorder = "#101929"
+    KeepOffBg = "#DCEAF5"; KeepOffFg = "#47607E"; KeepOffBorder = "#101929"
+    IconBg = "#DCEAF5"; IconFg = "#101929"; IconBorder = "#101929"
+    SecBtnBg = "#FFFFFF"; SecBtnFg = "#101929"; SecBtnBorder = "#101929"
+    TtlOk = "#085E63"; TtlWarn = "#824900"; TtlCrit = "#9E1414"
+    TtlBarOk = "#0FB6BD"; TtlBarWarn = "#C97A00"; TtlBarCrit = "#D42626"
+    BorderThick = 2.0
+  }
+  "echo3:mocha" = @{
+    Palette = "echo3"; Theme = "mocha"
+    ShellBg = "#F40A0B1E"; ShellBorder = "#11CCCF"; ShadowColor = "#000000"; ShadowOpacity = 0.58
+    HeroBg = "#151C36"; HeroBorderOk = "#11CCCF"; HeroBorderWarn = "#FCB100"; HeroBorderCrit = "#FF4D4D"
+    TextPrimary = "#E6F2FA"; TextMuted = "#8CA9C4"; Divider = "#36716B"
+    TrackBg = "#060712"; TrackBorder = "#36716B"
+    TickNormal = "#8811CCCF"; TickWarn = "#CCFCB100"; TickCrit = "#CCFF4D4D"
+    FillOk1 = "#42E8EB"; FillOk2 = "#11CCCF"
+    FillWarn1 = "#FFD04D"; FillWarn2 = "#FCB100"
+    FillCrit1 = "#FF8585"; FillCrit2 = "#FF4D4D"
+    OkColor = "#6BE858"; OkBg = "#263EC427"; OkBorder = "#883EC427"
+    WarnColor = "#FFD04D"; WarnBg = "#26FCB100"; WarnBorder = "#88FCB100"
+    CritColor = "#FF8585"; CritBg = "#2CFF4D4D"; CritBorder = "#88FF4D4D"
+    AccentBg = "#11CCCF"; AccentFg = "#07161B"; AccentBorder = "#060712"
+    ChipOnBg = "#2611CCCF"; ChipOnFg = "#7CF4F6"; ChipOnBorder = "#11CCCF"
+    ChipLockBg = "#26FCB100"; ChipLockFg = "#FFD04D"; ChipLockBorder = "#FCB100"
+    KeepOnBg = "#2611CCCF"; KeepOnFg = "#7CF4F6"; KeepOnBorder = "#11CCCF"
+    KeepOffBg = "#1E2A4D"; KeepOffFg = "#8CA9C4"; KeepOffBorder = "#36716B"
+    IconBg = "#1E2A4D"; IconFg = "#E6F2FA"; IconBorder = "#36716B"
+    SecBtnBg = "#1E2A4D"; SecBtnFg = "#E6F2FA"; SecBtnBorder = "#36716B"
+    TtlOk = "#7CF4F6"; TtlWarn = "#FFD04D"; TtlCrit = "#FF8585"
+    TtlBarOk = "#11CCCF"; TtlBarWarn = "#FCB100"; TtlBarCrit = "#FF4D4D"
+    BorderThick = 2.0
+  }
   "classic:light" = @{
     Palette = "classic"; Theme = "light"
     ShellBg = "#FAFFFFFF"; ShellBorder = "#CBD2DC"; ShadowColor = "#0F172A"; ShadowOpacity = 0.16
@@ -2110,7 +2591,7 @@ $themes = [ordered]@{
   }
 }
 
-$themeOrder = @("macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "unit00:light", "unit00:mocha", "classic:light", "classic:mocha")
+$themeOrder = @("macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "unit00:light", "unit00:mocha", "kairos:light", "kairos:mocha", "pandora:light", "pandora:mocha", "echo3:light", "echo3:mocha", "classic:light", "classic:mocha")
 $initThemeKey = "$initPalette`:$initTheme"
 if (-not $themes.Contains($initThemeKey)) { $initThemeKey = "macaron:light" }
 
@@ -2170,6 +2651,9 @@ $state = @{
   ContextOpen              = $false
   FocusHoldUntil           = [DateTime]::MinValue
   ConsecutiveErrors        = 0
+  CloseReason              = "user"
+  ParentDeadStreak         = 0
+  UnhandledCrashTimes      = (New-Object System.Collections.Generic.List[DateTime])
   AppliedThemeKey          = ""
   AppliedLang              = ""
   AppliedWatermark         = ""
@@ -2179,6 +2663,35 @@ $state = @{
   ExpandedDirty            = $true
   HasGaugeRendered         = $false
 }
+
+$window.Dispatcher.Add_UnhandledException({
+  param($sender, $e)
+  try {
+    [AgyDartIsland.IslandCrashLog]::LogException("Dispatcher", $e.Exception)
+  } catch {}
+  $nowUtc = [DateTime]::UtcNow
+  $cutoff = $nowUtc.AddSeconds(-10)
+  try {
+    while ($state.UnhandledCrashTimes.Count -gt 0 -and $state.UnhandledCrashTimes[0] -lt $cutoff) {
+      $state.UnhandledCrashTimes.RemoveAt(0)
+    }
+    [void]$state.UnhandledCrashTimes.Add($nowUtc)
+  } catch {}
+  if ($state.UnhandledCrashTimes.Count -le 5) {
+    $e.Handled = $true
+  } else {
+    $state.CloseReason = "fatal"
+    $e.Handled = $true
+    try {
+      $window.Close()
+    } catch {
+      try {
+        [System.Environment]::ExitCode = 1
+        $host.SetShouldExit(1)
+      } catch {}
+    }
+  }
+})
 
 if ($isDemoMode) {
   $demoNowMs = [int64][Math]::Floor(([DateTime]::UtcNow - $script:UnixEpochUtc).TotalMilliseconds)
@@ -2243,8 +2756,10 @@ function Get-Text([string]$key) {
     "ttlTitle"     { return $(if ($isZh) { "提示词缓存 TTL" } else { "Prompt Cache TTL" }) }
     "ttlExpired"   { return $(if ($isZh) { "已过期" } else { "Expired" }) }
     "ttlCold"      { return $(if ($isZh) { "等待会话" } else { "Waiting" }) }
-    "copyPrompt"   { return $(if ($isZh) { "复制交接提示词" } else { "Copy Prompt" }) }
-    "copyBrief"    { return $(if ($isZh) { "复制实时简报" } else { "Copy Live Brief" }) }
+    "copyPrompt"   { return $(if ($isZh) { "交接提示" } else { "Prompt" }) }
+    "copyBrief"    { return $(if ($isZh) { "实时简报" } else { "Live Brief" }) }
+    "copyCompact"  { return "/compact" }
+    "tipCopyCompact" { return $(if ($isZh) { "复制单行 /compact 焦点压缩指令（保留约束、已改文件、失败报错与待办）" } else { "Copy single-line /compact command with key session anchors" }) }
     "copied"       { return $(if ($isZh) { "✓ 已复制" } else { "✓ Copied" }) }
     "copyFail"     { return $(if ($isZh) { "暂无会话" } else { "No Session" }) }
     "wmOk"         { return "OK" }
@@ -2253,7 +2768,7 @@ function Get-Text([string]$key) {
     "tipAuto"      { return $(if ($isZh) { "点击切换：自动跟随最新会话 / 锁定当前会话" } else { "Toggle Auto-Follow / Lock current conversation" }) }
     "tipKeep"      { return $(if ($isZh) { "开关当前会话提示词缓存自动保活" } else { "Toggle automatic cache keepalive for current session" }) }
     "tipLock"      { return $(if ($isZh) { "切换：悬停自动收起 / 锁定展开卡片" } else { "Toggle hover auto-collapse / pin expanded card" }) }
-    "tipTheme"     { return $(if ($isZh) { "切换配色（马卡龙 / 樱花粉雪 / 经典 · 浅/深）" } else { "Cycle themes (Macaron / Sakura / Classic)" }) }
+    "tipTheme"     { return $(if ($isZh) { "选择配色与明暗模式（点击展开菜单）" } else { "Choose palette & light/dark mode" }) }
     "tipRefresh"   { return $(if ($isZh) { "立即刷新上下文与缓存数据" } else { "Refresh telemetry now" }) }
     "tipClose"     { return $(if ($isZh) { "关闭灵动岛小窗" } else { "Close companion island" }) }
     "quota5h"      { return "5h" }
@@ -2435,8 +2950,12 @@ function Set-IslandShowQuota([bool]$enabled, [bool]$persist = $true) {
 $hostHideTimer = New-Object System.Windows.Threading.DispatcherTimer
 $hostHideTimer.Interval = [TimeSpan]::FromMilliseconds(90)
 $hostHideTimer.Add_Tick({
-  $hostHideTimer.Stop()
-  Hide-IslandForBackground
+  try {
+    $hostHideTimer.Stop()
+    Hide-IslandForBackground
+  } catch {
+    [AgyDartIsland.IslandCrashLog]::Log("PS.HostHideTimer", [string]$_)
+  }
 })
 
 function Hide-IslandForBackground {
@@ -2664,14 +3183,20 @@ function Try-MagneticEdgeSnap {
 $btnFeedbackTimer = New-Object System.Windows.Threading.DispatcherTimer
 $btnFeedbackTimer.Interval = [TimeSpan]::FromMilliseconds(1600)
 $btnFeedbackTimer.Add_Tick({
-  $btnFeedbackTimer.Stop()
-  $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
-  $el["CopyBriefBtn"].Content = Get-Text "copyBrief"
+  try {
+    $btnFeedbackTimer.Stop()
+    $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
+    $el["CopyBriefBtn"].Content = Get-Text "copyBrief"
+    $el["CopyCompactBtn"].Content = Get-Text "copyCompact"
+  } catch {
+    [AgyDartIsland.IslandCrashLog]::Log("PS.BtnFeedbackTimer", [string]$_)
+  }
 })
 
 function Flash-ButtonText([string]$btnKey, [string]$tempText) {
   $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
   $el["CopyBriefBtn"].Content = Get-Text "copyBrief"
+  $el["CopyCompactBtn"].Content = Get-Text "copyCompact"
   $el[$btnKey].Content = $tempText
   $btnFeedbackTimer.Stop()
   $btnFeedbackTimer.Start()
@@ -2697,9 +3222,11 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
     $el["QuotaRow"].ToolTip = Get-Text "tipQuota"
     if ($script:miShowQuota) { $script:miShowQuota.Header = Get-Text "menuShowQuota" }
     if ($script:miHostOnly) { $script:miHostOnly.Header = Get-Text "menuHostOnly" }
+    $el["CopyCompactBtn"].ToolTip = Get-Text "tipCopyCompact"
     if (-not $btnFeedbackTimer.IsEnabled) {
       $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
       $el["CopyBriefBtn"].Content = Get-Text "copyBrief"
+      $el["CopyCompactBtn"].Content = Get-Text "copyCompact"
     }
     $state.AppliedLang = $state.Lang
     # Force chip text/watermark re-sync on language switch
@@ -2785,6 +3312,63 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
     $el["CopyBriefBtn"].Background = Get-CachedBrush $t.SecBtnBg
     $el["CopyBriefBtn"].Foreground = Get-CachedBrush $t.SecBtnFg
     $el["CopyBriefBtn"].BorderBrush = Get-CachedBrush $t.SecBtnBorder
+    $el["CopyCompactBtn"].Background = Get-CachedBrush $t.SecBtnBg
+    $el["CopyCompactBtn"].Foreground = Get-CachedBrush $t.SecBtnFg
+    $el["CopyCompactBtn"].BorderBrush = Get-CachedBrush $t.SecBtnBorder
+
+    $isComicPalette = $t.Palette -in @("kairos", "pandora", "echo3")
+    if ($isComicPalette) {
+      $heroComicFill = if ($t.Theme -eq "light") { Get-CachedBrush $t.AccentBg } else { $comicBtnFillBrush }
+      $comicMirrors["PillTokensText"].Fill = $heroComicFill
+      $comicMirrors["HeroTokens"].Fill = $heroComicFill
+      foreach ($k in $comicMirrors.Keys) {
+        $el[$k].Visibility = [System.Windows.Visibility]::Collapsed
+        $comicMirrors[$k].Visibility = [System.Windows.Visibility]::Visible
+      }
+      $el["CopyPromptBtn"].ContentTemplate = $comicBtnTplPrimary
+      $el["CopyBriefBtn"].ContentTemplate = $comicBtnTplSecondary
+      $el["CopyCompactBtn"].ContentTemplate = $comicBtnTplSecondary
+      $el["AutoFollowBtn"].ContentTemplate = $comicBtnTplMicro
+      $el["KeepaliveToggleBtn"].ContentTemplate = $comicBtnTplMicro
+      $el["HeroBox"].BorderThickness = New-Object System.Windows.Thickness(1.8, 3.2, 1.8, 1.8)
+      $el["HeroBox"].CornerRadius = New-Object System.Windows.CornerRadius(5)
+      $el["CopyPromptBtn"].BorderThickness = New-Object System.Windows.Thickness(1.8)
+      $el["CopyBriefBtn"].BorderThickness = New-Object System.Windows.Thickness(1.8)
+      $el["CopyCompactBtn"].BorderThickness = New-Object System.Windows.Thickness(1.8)
+      $el["AutoFollowBtn"].BorderThickness = New-Object System.Windows.Thickness(1.6)
+      $el["KeepaliveGroup"].BorderThickness = New-Object System.Windows.Thickness(1.6)
+      $el["HeroLabel"].FontWeight = [System.Windows.FontWeights]::Black
+      $el["TtlLabel"].FontWeight = [System.Windows.FontWeights]::Black
+      $el["PillPctText"].FontWeight = [System.Windows.FontWeights]::Black
+      $el["PillTtlText"].FontWeight = [System.Windows.FontWeights]::Black
+      $el["TtlValueText"].FontWeight = [System.Windows.FontWeights]::Black
+      $el["Quota5hValue"].FontWeight = [System.Windows.FontWeights]::Black
+      $el["QuotaWkValue"].FontWeight = [System.Windows.FontWeights]::Black
+    } else {
+      foreach ($k in $comicMirrors.Keys) {
+        $comicMirrors[$k].Visibility = [System.Windows.Visibility]::Collapsed
+        $el[$k].Visibility = [System.Windows.Visibility]::Visible
+      }
+      $el["CopyPromptBtn"].ContentTemplate = $null
+      $el["CopyBriefBtn"].ContentTemplate = $null
+      $el["CopyCompactBtn"].ContentTemplate = $null
+      $el["AutoFollowBtn"].ContentTemplate = $null
+      $el["KeepaliveToggleBtn"].ContentTemplate = $null
+      $el["HeroBox"].BorderThickness = New-Object System.Windows.Thickness(1.3)
+      $el["HeroBox"].CornerRadius = New-Object System.Windows.CornerRadius(14)
+      $el["CopyPromptBtn"].BorderThickness = New-Object System.Windows.Thickness(1.3)
+      $el["CopyBriefBtn"].BorderThickness = New-Object System.Windows.Thickness(1.3)
+      $el["CopyCompactBtn"].BorderThickness = New-Object System.Windows.Thickness(1.3)
+      $el["AutoFollowBtn"].BorderThickness = New-Object System.Windows.Thickness(1.2)
+      $el["KeepaliveGroup"].BorderThickness = New-Object System.Windows.Thickness(1.2)
+      $el["HeroLabel"].FontWeight = [System.Windows.FontWeights]::Bold
+      $el["TtlLabel"].FontWeight = [System.Windows.FontWeights]::Bold
+      $el["PillPctText"].FontWeight = [System.Windows.FontWeights]::Medium
+      $el["PillTtlText"].FontWeight = [System.Windows.FontWeights]::Bold
+      $el["TtlValueText"].FontWeight = [System.Windows.FontWeights]::Bold
+      $el["Quota5hValue"].FontWeight = [System.Windows.FontWeights]::Bold
+      $el["QuotaWkValue"].FontWeight = [System.Windows.FontWeights]::Bold
+    }
 
     $state.AppliedThemeKey = $state.ThemeKey
     # Invalidate dependent dynamic brush caches
@@ -2850,6 +3434,7 @@ function Update-TtlVisuals([bool]$snapGauge = $false) {
 }
 
 function Apply-VisualState([bool]$snapGauge = $false) {
+  try {
   Apply-StaticThemeAndLang $false
   $t = $themes[$state.ThemeKey]
   $pct = [Math]::Max(0, [Math]::Min(100, [int]$state.ContextPct))
@@ -2969,9 +3554,13 @@ function Apply-VisualState([bool]$snapGauge = $false) {
   Update-TtlVisuals $snapGauge
   Update-QuotaVisuals $snapGauge
   Update-HostOnlyBtn $snapGauge
+  } catch {
+    [AgyDartIsland.IslandCrashLog]::Log("PS.ApplyVisualState", [string]$_)
+  }
 }
 
 function Apply-IslandSnapshotJson([string]$rawJson) {
+  try {
   if ([string]::IsNullOrWhiteSpace($rawJson)) { return }
   try {
     $snap = $rawJson | ConvertFrom-Json
@@ -3107,13 +3696,31 @@ function Apply-IslandSnapshotJson([string]$rawJson) {
   }
 
   Apply-VisualState $false
+  } catch {
+    [AgyDartIsland.IslandCrashLog]::Log("PS.ApplyIslandSnapshotJson", [string]$_)
+  }
 }
 
 function Handle-NetError {
-  $state.ConsecutiveErrors++
-  if ($state.ConsecutiveErrors -ge 12) {
-    # Companion server shut down; exit cleanly so no orphan overlay remains
-    $window.Close()
+  try {
+    $state.ConsecutiveErrors++
+    if ($parentPid -gt 1) {
+      if (-not [AgyDartIsland.IslandWin32]::IsProcessAlive($parentPid)) {
+        $state.ParentDeadStreak++
+        if ($state.ParentDeadStreak -ge 2) {
+          $state.CloseReason = "parent_gone"
+          $window.Close()
+        }
+      } else {
+        $state.ParentDeadStreak = 0
+      }
+    } elseif ($state.ConsecutiveErrors -ge 12) {
+      # Companion server shut down (standalone/test mode without parent PID); exit cleanly so no orphan overlay remains
+      $state.CloseReason = "net_gone"
+      $window.Close()
+    }
+  } catch {
+    [AgyDartIsland.IslandCrashLog]::Log("PS.HandleNetError", [string]$_)
   }
 }
 
@@ -3302,11 +3909,15 @@ function Test-PointerInsideShell {
 $expandedGuardTimer = New-Object System.Windows.Threading.DispatcherTimer
 $expandedGuardTimer.Interval = [TimeSpan]::FromMilliseconds(120)
 $expandedGuardTimer.Add_Tick({
-  if (-not $state.Expanded -or $state.LockedOpen) {
-    $expandedGuardTimer.Stop()
-    return
+  try {
+    if (-not $state.Expanded -or $state.LockedOpen) {
+      $expandedGuardTimer.Stop()
+      return
+    }
+    Schedule-CollapseIfPointerOutside
+  } catch {
+    [AgyDartIsland.IslandCrashLog]::Log("PS.ExpandedGuardTimer", [string]$_)
   }
-  Schedule-CollapseIfPointerOutside
 })
 
 function Schedule-CollapseIfPointerOutside {
@@ -3343,21 +3954,29 @@ function Set-IslandExpanded([bool]$expand) {
 $expandTimer = New-Object System.Windows.Threading.DispatcherTimer
 $expandTimer.Interval = [TimeSpan]::FromMilliseconds(115)
 $expandTimer.Add_Tick({
-  $expandTimer.Stop()
-  if ((Test-PointerInsideShell) -and -not $state.PillOnly) {
-    Set-IslandExpanded $true
-  } elseif ($state.Peeking -and -not $state.Expanded) {
-    $state.Peeking = $false
-    $spring.SetPeek($false)
+  try {
+    $expandTimer.Stop()
+    if ((Test-PointerInsideShell) -and -not $state.PillOnly) {
+      Set-IslandExpanded $true
+    } elseif ($state.Peeking -and -not $state.Expanded) {
+      $state.Peeking = $false
+      $spring.SetPeek($false)
+    }
+  } catch {
+    [AgyDartIsland.IslandCrashLog]::Log("PS.ExpandTimer", [string]$_)
   }
 })
 
 $collapseTimer = New-Object System.Windows.Threading.DispatcherTimer
 $collapseTimer.Interval = [TimeSpan]::FromMilliseconds(260)
 $collapseTimer.Add_Tick({
-  $collapseTimer.Stop()
-  if (-not $state.LockedOpen -and -not $state.ContextOpen -and -not (Test-PointerInsideShell)) {
-    Set-IslandExpanded $false
+  try {
+    $collapseTimer.Stop()
+    if (-not $state.LockedOpen -and -not $state.ContextOpen -and -not (Test-PointerInsideShell)) {
+      Set-IslandExpanded $false
+    }
+  } catch {
+    [AgyDartIsland.IslandCrashLog]::Log("PS.CollapseTimer", [string]$_)
   }
 })
 
@@ -3508,12 +4127,134 @@ $el["LockExpandBtn"].Add_Click({
   Apply-VisualState $false
 })
 
-$el["ThemeBtn"].Add_Click({
-  $idx = [Array]::IndexOf($themeOrder, $state.ThemeKey)
-  $state.ThemeKey = $themeOrder[($idx + 1) % $themeOrder.Count]
-  $t = $themes[$state.ThemeKey]
+$paletteMenuDefs = @(
+  @{ Id = "macaron"; Zh = "马卡龙";      En = "Macaron";       Fill = "#FFC900"; Stroke = "#141414" }
+  @{ Id = "sakura";  Zh = "樱花粉雪";    En = "Sakura Snow";   Fill = "#FF8FAB"; Stroke = "#733146" }
+  @{ Id = "unit00";  Zh = "零号机";      En = "Unit-00";       Fill = "#66BDF2"; Stroke = "#246EA8" }
+  @{ Id = "kairos";  Zh = "凯罗斯 BL4";  En = "Kairos (BL4)";  Fill = "#FFB900"; Stroke = "#07090D" }
+  @{ Id = "pandora"; Zh = "潘多拉 BL2";  En = "Pandora (BL2)"; Fill = "#FFCC00"; Stroke = "#141414" }
+  @{ Id = "echo3";   Zh = "ECHO-3 全息"; En = "ECHO-3 (BL3)";  Fill = "#11CCCF"; Stroke = "#0E0B26" }
+  @{ Id = "classic"; Zh = "经典";        En = "Classic";       Fill = "#2563EB"; Stroke = "#64748B" }
+)
+$modeMenuDefs = @(
+  @{ Id = "light"; Zh = "浅色 (Light)"; En = "Light" }
+  @{ Id = "mocha"; Zh = "深色 (Mocha)"; En = "Dark (Mocha)" }
+)
+
+function Select-IslandPalette([string]$paletteId) {
+  $cur = $themes[$state.ThemeKey]
+  $mode = if ($cur -and $cur.Theme -eq "mocha") { "mocha" } else { "light" }
+  $nextKey = "$paletteId`:$mode"
+  if (-not $themes.Contains($nextKey)) { return }
+  $state.ThemeKey = $nextKey
   Apply-VisualState $false
-  Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = $t.Theme; palette = $t.Palette }
+  Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = $mode; palette = $paletteId }
+}
+
+function Select-IslandMode([string]$modeId) {
+  $safeMode = if ($modeId -eq "mocha") { "mocha" } else { "light" }
+  $cur = $themes[$state.ThemeKey]
+  $pal = if ($cur -and $cur.Palette) { [string]$cur.Palette } else { "macaron" }
+  $nextKey = "$pal`:$safeMode"
+  if (-not $themes.Contains($nextKey)) { return }
+  $state.ThemeKey = $nextKey
+  Apply-VisualState $false
+  Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = $safeMode; palette = $pal }
+}
+
+$script:themePaletteItems = @()
+$script:themeModeItems = @()
+
+function Populate-ThemeMenuContainer($container) {
+  foreach ($p in $paletteMenuDefs) {
+    $mi = New-Object System.Windows.Controls.MenuItem
+    $mi.IsCheckable = $true
+    $mi.Tag = [string]$p.Id
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $sp.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+    $dot = New-Object System.Windows.Shapes.Ellipse
+    $dot.Width = 9
+    $dot.Height = 9
+    $dot.Fill = Get-CachedBrush $p.Fill
+    $dot.Stroke = Get-CachedBrush $p.Stroke
+    $dot.StrokeThickness = 1.4
+    $dot.Margin = New-Object System.Windows.Thickness(0, 0, 7, 0)
+    $dot.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = $p.Zh
+    $tb.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+    [void]$sp.Children.Add($dot)
+    [void]$sp.Children.Add($tb)
+    $mi.Header = $sp
+    $mi.Add_Click({
+      param($sender, $e)
+      Select-IslandPalette ([string]$sender.Tag)
+    })
+    [void]$container.Items.Add($mi)
+    $script:themePaletteItems += @{ MenuItem = $mi; Label = $tb; Def = $p }
+  }
+  [void]$container.Items.Add((New-Object System.Windows.Controls.Separator))
+  foreach ($m in $modeMenuDefs) {
+    $mi = New-Object System.Windows.Controls.MenuItem
+    $mi.IsCheckable = $true
+    $mi.Tag = [string]$m.Id
+    $mi.Header = $m.Zh
+    $mi.Add_Click({
+      param($sender, $e)
+      Select-IslandMode ([string]$sender.Tag)
+    })
+    [void]$container.Items.Add($mi)
+    $script:themeModeItems += @{ MenuItem = $mi; Def = $m }
+  }
+}
+
+function Sync-ThemeMenus {
+  $cur = $themes[$state.ThemeKey]
+  $curPal = if ($cur) { [string]$cur.Palette } else { "macaron" }
+  $curMode = if ($cur) { [string]$cur.Theme } else { "light" }
+  $isZh = ($state.Lang -ne "en")
+  foreach ($entry in $script:themePaletteItems) {
+    $entry.MenuItem.IsChecked = ($entry.Def.Id -eq $curPal)
+    $entry.Label.Text = if ($isZh) { $entry.Def.Zh } else { $entry.Def.En }
+  }
+  foreach ($entry in $script:themeModeItems) {
+    $entry.MenuItem.IsChecked = ($entry.Def.Id -eq $curMode)
+    $entry.MenuItem.Header = if ($isZh) { $entry.Def.Zh } else { $entry.Def.En }
+  }
+  if ($script:miThemeSub) {
+    $script:miThemeSub.Header = if ($isZh) { "切换配色与明暗" } else { "Palette & Theme" }
+  }
+}
+
+# Dropdown menu anchored to ThemeBtn (7 palettes + Light/Mocha mode, 1-click pick)
+$themeMenu = New-Object System.Windows.Controls.ContextMenu
+$themeMenu.FontFamily = New-Object System.Windows.Media.FontFamily("Source Han Sans CN")
+$themeMenu.PlacementTarget = $el["ThemeBtn"]
+$themeMenu.Placement = [System.Windows.Controls.Primitives.PlacementMode]::Bottom
+$themeMenu.VerticalOffset = 4
+Populate-ThemeMenuContainer $themeMenu
+$themeMenu.Add_Opened({
+  Sync-ThemeMenus
+  $state.ContextOpen = $true
+  $collapseTimer.Stop()
+  $hostHideTimer.Stop()
+  [AgyDartIsland.IslandWin32]::SetAllowActivation($true)
+})
+$themeMenu.Add_Closed({
+  $state.ContextOpen = $false
+  [AgyDartIsland.IslandWin32]::SetAllowActivation($false)
+  Schedule-CollapseIfPointerOutside
+  Sync-HostVisibility $false
+})
+
+$el["ThemeBtn"].Add_Click({
+  if ($themeMenu.IsOpen) {
+    $themeMenu.IsOpen = $false
+    return
+  }
+  Sync-ThemeMenus
+  $themeMenu.PlacementTarget = $el["ThemeBtn"]
+  $themeMenu.IsOpen = $true
 })
 
 $el["RefreshBtn"].Add_Click({
@@ -3577,12 +4318,52 @@ $el["CopyBriefBtn"].Add_Click({
   }
 })
 
+$el["CopyCompactBtn"].Add_Click({
+  $isZh = ($state.Lang -eq "zh")
+  $fallbackCmd = if ($isZh) {
+    "/compact 保留当前任务目标、用户红线约束、已修改文件与未通过测试；丢弃中间翻文件与旧试错日志；压缩后调用 ctx_resume({}) 继续当前任务。"
+  } else {
+    "/compact Preserve current task goal, user constraints, modified files, and failing checks; Drop exploratory reads and stale logs; call ctx_resume({}) after compacting and continue."
+  }
+  if ($isDemoMode) {
+    try { [System.Windows.Clipboard]::SetText($fallbackCmd) } catch {}
+    Flash-ButtonText "CopyCompactBtn" (Get-Text "copied")
+    return
+  }
+  $body = @{ scope = "conversation"; mode = "agent" }
+  $cid = Resolve-TargetConvId
+  if ($cid) {
+    $body["conversationId"] = $cid
+    $body["conversationConfirmed"] = $true
+  }
+  Invoke-ApiPostAsync "/api/handoff" $body {
+    param($snap, $cbCtx)
+    $langKey = if ($state.Lang -eq "en") { "en" } else { "zh" }
+    $cmd = ""
+    if ($snap -and $snap.PSObject.Properties["compactCommand"] -and $snap.compactCommand) {
+      if ($snap.compactCommand.PSObject.Properties[$langKey] -and $snap.compactCommand.$langKey) {
+        $cmd = [string]$snap.compactCommand.$langKey
+      } elseif ($snap.compactCommand.PSObject.Properties["zh"] -and $snap.compactCommand.zh) {
+        $cmd = [string]$snap.compactCommand.zh
+      } elseif ($snap.compactCommand.PSObject.Properties["en"] -and $snap.compactCommand.en) {
+        $cmd = [string]$snap.compactCommand.en
+      }
+    }
+    if ([string]::IsNullOrWhiteSpace($cmd)) {
+      $cmd = [string]$cbCtx
+    }
+    try { [System.Windows.Clipboard]::SetText($cmd) } catch {}
+    Flash-ButtonText "CopyCompactBtn" (Get-Text "copied")
+  } $fallbackCmd
+})
+
 $el["CloseBtn"].Add_Click({ $window.Close() })
 
 # Right-click context menu
 $ctx = New-Object System.Windows.Controls.ContextMenu
 $ctx.FontFamily = New-Object System.Windows.Media.FontFamily("Source Han Sans CN")
 $ctx.Add_Opened({
+  Sync-ThemeMenus
   $state.ContextOpen = $true
   $collapseTimer.Stop()
   $hostHideTimer.Stop()
@@ -3636,14 +4417,10 @@ Add-MenuItem "切换语言：中文 / EN" {
   Invoke-ApiPostAsync "/api/watchdog/action" @{ action = "setUiLang"; lang = $state.Lang }
 }
 [void]$ctx.Items.Add((New-Object System.Windows.Controls.Separator))
-Add-MenuItem "主题：马卡龙浅色 (Macaron Light)" { $state.ThemeKey = "macaron:light"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "macaron" } }
-Add-MenuItem "主题：马卡龙深色 (Macaron Mocha)" { $state.ThemeKey = "macaron:mocha"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "macaron" } }
-Add-MenuItem "主题：樱花粉雪浅色 (Sakura Light)" { $state.ThemeKey = "sakura:light"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "sakura" } }
-Add-MenuItem "主题：深莓暗夜樱花 (Sakura Mocha)" { $state.ThemeKey = "sakura:mocha"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "sakura" } }
-Add-MenuItem "主题：零号机白蓝浅色 (Unit-00 Light)" { $state.ThemeKey = "unit00:light"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "unit00" } }
-Add-MenuItem "主题：零号机深海暗夜 (Unit-00 Mocha)" { $state.ThemeKey = "unit00:mocha"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "unit00" } }
-Add-MenuItem "主题：经典浅色 (Classic Light)" { $state.ThemeKey = "classic:light"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "classic" } }
-Add-MenuItem "主题：经典深色 (Classic Mocha)" { $state.ThemeKey = "classic:mocha"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "classic" } }
+$script:miThemeSub = New-Object System.Windows.Controls.MenuItem
+$script:miThemeSub.Header = "切换配色与明暗"
+Populate-ThemeMenuContainer $script:miThemeSub
+[void]$ctx.Items.Add($script:miThemeSub)
 [void]$ctx.Items.Add((New-Object System.Windows.Controls.Separator))
 Add-MenuItem "归位：屏幕顶部居中" { Position-Window "top-center" $true }
 Add-MenuItem "归位：屏幕右上角" { Position-Window "top-right" $true }
@@ -3656,16 +4433,32 @@ $el["IslandShell"].ContextMenu = $ctx
 $uiTickTimer = New-Object System.Windows.Threading.DispatcherTimer
 $uiTickTimer.Interval = [TimeSpan]::FromSeconds(1)
 $uiTickTimer.Add_Tick({
-  if ($isDemoMode -and $state.TtlRem -gt 0) {
-    $state.TtlRem--
-    if ($state.TtlRem -le 0) { $state.TtlRem = $state.TtlMax }
+  try {
+    if (-not $isDemoMode -and $parentPid -gt 1) {
+      if (-not [AgyDartIsland.IslandWin32]::IsProcessAlive($parentPid)) {
+        $state.ParentDeadStreak++
+        if ($state.ParentDeadStreak -ge 2) {
+          $state.CloseReason = "parent_gone"
+          $window.Close()
+          return
+        }
+      } else {
+        $state.ParentDeadStreak = 0
+      }
+    }
+    if ($isDemoMode -and $state.TtlRem -gt 0) {
+      $state.TtlRem--
+      if ($state.TtlRem -le 0) { $state.TtlRem = $state.TtlMax }
+    }
+    Update-TtlVisuals $false
+    if ($state.Expanded -and $state.ShowQuota -and $state.QuotaAvailable) {
+      Update-QuotaVisuals $false
+    }
+    Schedule-CollapseIfPointerOutside
+    Sync-HostVisibility $false
+  } catch {
+    [AgyDartIsland.IslandCrashLog]::Log("PS.UiTickTimer", [string]$_)
   }
-  Update-TtlVisuals $false
-  if ($state.Expanded -and $state.ShowQuota -and $state.QuotaAvailable) {
-    Update-QuotaVisuals $false
-  }
-  Schedule-CollapseIfPointerOutside
-  Sync-HostVisibility $false
 })
 
 $window.Add_Loaded({
@@ -3692,8 +4485,18 @@ $window.Add_Closed({
   try { [AgyDartIsland.IslandWin32]::DetachWindow() } catch {}
   try { $netClient.Stop() } catch {}
   try { $spring.Dispose() } catch {}
-  try { $singleMutex.ReleaseMutex() } catch {}
+  if ($script:ownsSingleMutex) {
+    try { $singleMutex.ReleaseMutex() } catch {}
+    $script:ownsSingleMutex = $false
+  }
   try { $singleMutex.Dispose() } catch {}
+  if ($state.CloseReason -eq "parent_gone") {
+    [System.Environment]::ExitCode = 10
+    try { $host.SetShouldExit(10) } catch {}
+  } elseif ($state.CloseReason -eq "fatal") {
+    [System.Environment]::ExitCode = 1
+    try { $host.SetShouldExit(1) } catch {}
+  }
 })
 
 [void]$window.ShowDialog()

@@ -568,11 +568,11 @@ test("4. Macaron, Sakura & Unit-00 palettes: defaults, cascade, zero-green, anti
     }
   }
 
-  // Sakura blocks must have zero green and zero cool cyan/blue hexes, and .seg-bg-toolCalls must override cool teal #0d9488 for Sakura
+  // Sakura blocks must have zero green and zero cool cyan/blue hexes, and .seg-bg-toolCalls must override cool teal #0d9488 for all custom palettes
   assert.match(
     css,
-    /:is\(\[data-theme="mocha"\],\s*\[data-palette="macaron"\],\s*\[data-palette="sakura"\],\s*\[data-palette="unit00"\]\)\s*\.seg-bg-toolCalls\s*\{\s*background:\s*var\(--seg-tool-calls\);\s*\}/,
-    ".seg-bg-toolCalls must override #0d9488 with var(--seg-tool-calls) for Sakura and Unit-00"
+    /:is\(\[data-theme="mocha"\],\s*\[data-palette="macaron"\],\s*\[data-palette="sakura"\],\s*\[data-palette="unit00"\],\s*\[data-palette="kairos"\],\s*\[data-palette="pandora"\],\s*\[data-palette="echo3"\]\)\s*\.seg-bg-toolCalls\s*\{\s*background:\s*var\(--seg-tool-calls\);\s*\}/,
+    ".seg-bg-toolCalls must override #0d9488 with var(--seg-tool-calls) for Sakura, Unit-00, and Borderlands palettes"
   );
   for (const [label, block] of [["Sakura Light", sakLightMatch[1]], ["Sakura Dark", sakDarkMatch[1]]]) {
     assert.doesNotMatch(block, /#0d9488/i, `${label} must never contain cool teal #0d9488`);
@@ -708,6 +708,9 @@ test("4. Macaron, Sakura & Unit-00 palettes: defaults, cascade, zero-green, anti
     ["palette-icon-macaron", makeEl("palette-icon-macaron")],
     ["palette-icon-sakura", makeEl("palette-icon-sakura", ["hidden"])],
     ["palette-icon-unit00", makeEl("palette-icon-unit00", ["hidden"])],
+    ["palette-icon-kairos", makeEl("palette-icon-kairos", ["hidden"])],
+    ["palette-icon-pandora", makeEl("palette-icon-pandora", ["hidden"])],
+    ["palette-icon-echo3", makeEl("palette-icon-echo3", ["hidden"])],
     ["palette-icon-classic", makeEl("palette-icon-classic", ["hidden"])],
     ["kv-turns-legend", turnsLegendEl],
     ["lang-zh-btn", makeEl("lang-zh-btn")],
@@ -805,13 +808,31 @@ test("4. Macaron, Sakura & Unit-00 palettes: defaults, cascade, zero-green, anti
   assert.equal(icoSak.classList.contains("hidden"), true);
   assert.equal(icoU00.classList.contains("hidden"), false);
   assert.equal(icoCls.classList.contains("hidden"), true);
-  assert.ok(palBtn.title.includes("Unit-00") && palBtn.title.includes("Classic"), `Unexpected EN unit00 tip: ${palBtn.title}`);
+  assert.ok(palBtn.title.includes("Unit-00") && palBtn.title.includes("Kairos (BL4)"), `Unexpected EN unit00 tip: ${palBtn.title}`);
   assert.equal(turnsLegendEl.textContent, "green ≥85% · blue ≥50% · red bust");
   sandbox.setLanguage("zh", false);
-  assert.ok(palBtn.title.includes("配色：零号机") && palBtn.title.includes("经典"), `Unexpected ZH unit00 tip: ${palBtn.title}`);
+  assert.ok(palBtn.title.includes("配色：零号机") && palBtn.title.includes("凯罗斯 BL4"), `Unexpected ZH unit00 tip: ${palBtn.title}`);
   sandbox.setLanguage("en", false);
 
-  // 3rd toggle: Unit-00 -> Classic (persists, flips icons & aria-pressed, restores standard turnsLegend)
+  // 3rd..5th toggles: Unit-00 -> Kairos -> Pandora -> ECHO-3
+  for (const [pal, nextEn, zhName, nextZh] of [
+    ["kairos", "Pandora (BL2)", "凯罗斯 BL4", "潘多拉 BL2"],
+    ["pandora", "ECHO-3 (BL3)", "潘多拉 BL2", "ECHO-3 全息"],
+    ["echo3", "Classic", "ECHO-3 全息", "经典"]
+  ]) {
+    sandbox.togglePaletteMode();
+    assert.equal(docEl.getAttribute("data-palette"), pal);
+    assert.equal(storage.get("agy-dart-ui-palette"), pal);
+    assert.equal(palBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(palBtn.classList.contains(`is-${pal}`), true);
+    assert.equal(els.get(`palette-icon-${pal}`).classList.contains("hidden"), false);
+    assert.ok(palBtn.title.includes(nextEn), `Unexpected EN ${pal} tip: ${palBtn.title}`);
+    sandbox.setLanguage("zh", false);
+    assert.ok(palBtn.title.includes(`配色：${zhName}`) && palBtn.title.includes(nextZh), `Unexpected ZH ${pal} tip: ${palBtn.title}`);
+    sandbox.setLanguage("en", false);
+  }
+
+  // 6th toggle: ECHO-3 -> Classic (persists, flips icons & aria-pressed, restores standard turnsLegend)
   sandbox.togglePaletteMode();
   assert.equal(docEl.getAttribute("data-palette"), "classic");
   assert.equal(docEl.getAttribute("data-theme"), "light");
@@ -927,6 +948,9 @@ test("5. Companion chrome fusion: SVG favicon, anti-FOUC theme-color meta, live 
     ["palette-icon-macaron", makeEl("palette-icon-macaron")],
     ["palette-icon-sakura", makeEl("palette-icon-sakura", ["hidden"])],
     ["palette-icon-unit00", makeEl("palette-icon-unit00", ["hidden"])],
+    ["palette-icon-kairos", makeEl("palette-icon-kairos", ["hidden"])],
+    ["palette-icon-pandora", makeEl("palette-icon-pandora", ["hidden"])],
+    ["palette-icon-echo3", makeEl("palette-icon-echo3", ["hidden"])],
     ["palette-icon-classic", makeEl("palette-icon-classic", ["hidden"])],
     ["lang-zh-btn", makeEl("lang-zh-btn")],
     ["lang-en-btn", makeEl("lang-en-btn", ["is-active"])],
@@ -983,6 +1007,24 @@ test("5. Companion chrome fusion: SVG favicon, anti-FOUC theme-color meta, live 
   assert.equal(metaEl.getAttribute("content"), "#0A141E");
   sandbox.cycleThemeMode();
   assert.equal(metaEl.getAttribute("content"), "#F8FCFF");
+  sandbox.togglePaletteMode();
+  assert.equal(metaEl.getAttribute("content"), "#E9EDF3");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#0E1117");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#E9EDF3");
+  sandbox.togglePaletteMode();
+  assert.equal(metaEl.getAttribute("content"), "#EDE1C5");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#14171D");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#EDE1C5");
+  sandbox.togglePaletteMode();
+  assert.equal(metaEl.getAttribute("content"), "#E4EEF6");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#0A0B1E");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#E4EEF6");
   sandbox.togglePaletteMode();
   assert.equal(metaEl.getAttribute("content"), "#eef2f6");
   sandbox.cycleThemeMode();
@@ -1078,7 +1120,7 @@ test("7. Topbar removes status/refresh buttons, shrinks topbar keepalive capsule
   assert.equal(headerHtml.includes('id="palette-toggle-btn"'), false, "#palette-toggle-btn must be merged into #appearance-menu-fold");
   assert.equal(headerHtml.includes('id="theme-toggle-btn"'), false, "#theme-toggle-btn must be merged into #appearance-menu-fold");
 
-  // Merged appearance dropdown exposes all 4 palettes and 3 theme modes
+  // Merged appearance dropdown exposes all 7 palettes and 3 theme modes
   for (const id of [
     "appearance-menu-fold",
     "appearance-menu-btn",
@@ -1086,6 +1128,9 @@ test("7. Topbar removes status/refresh buttons, shrinks topbar keepalive capsule
     "appearance-palette-macaron",
     "appearance-palette-sakura",
     "appearance-palette-unit00",
+    "appearance-palette-kairos",
+    "appearance-palette-pandora",
+    "appearance-palette-echo3",
     "appearance-palette-classic",
     "appearance-theme-auto",
     "appearance-theme-light",
@@ -1213,6 +1258,9 @@ test("7. Topbar removes status/refresh buttons, shrinks topbar keepalive capsule
     ["palette-icon-macaron", makeEl("palette-icon-macaron")],
     ["palette-icon-sakura", makeEl("palette-icon-sakura", ["hidden"])],
     ["palette-icon-unit00", makeEl("palette-icon-unit00", ["hidden"])],
+    ["palette-icon-kairos", makeEl("palette-icon-kairos", ["hidden"])],
+    ["palette-icon-pandora", makeEl("palette-icon-pandora", ["hidden"])],
+    ["palette-icon-echo3", makeEl("palette-icon-echo3", ["hidden"])],
     ["palette-icon-classic", makeEl("palette-icon-classic", ["hidden"])],
     ["theme-icon-auto", makeEl("theme-icon-auto")],
     ["theme-icon-light", makeEl("theme-icon-light", ["hidden"])],
@@ -1320,4 +1368,103 @@ test("7. Topbar removes status/refresh buttons, shrinks topbar keepalive capsule
   assert.equal(foldEl.open, false, "Escape key must close appearance menu");
   assert.equal(menuBtn.getAttribute("aria-expanded"), "false");
   assert.equal(triggerFocused, true, "Escape key must restore focus to #appearance-menu-btn");
+});
+
+test("8. Borderlands comic-ink palettes (Kairos BL4, Pandora BL2, ECHO-3 BL3): tokens, font lock, WCAG AA contrast, anti-FOUC, comic linework & inked button text", () => {
+  const html = readDashboardHtml();
+  const css = html.match(/<style>([\s\S]*?)<\/style>/i)[1];
+  const rootVars = new Set([...css.match(/:root\s*\{([\s\S]*?)\}/)[1].matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]));
+  const u00DarkEnd = css.indexOf(':root[data-palette="unit00"][data-theme="mocha"]');
+  const media390Idx = css.indexOf("@media (max-width: 390px)");
+
+  const readHex = (block, token) => {
+    const m = block.match(new RegExp(`${token}:\\s*(#[0-9a-fA-F]{6})`));
+    assert.ok(m, `Expected hex token ${token}`);
+    return m[1];
+  };
+
+  let prevIdx = u00DarkEnd;
+  for (const [pal, label] of [["kairos", "Kairos BL4"], ["pandora", "Pandora BL2"], ["echo3", "ECHO-3 BL3"]]) {
+    for (const [mode, isDark] of [["light", false], ["mocha", true]]) {
+      const match = css.match(new RegExp(`:root\\[data-palette="${pal}"\\]\\[data-theme="${mode}"\\]\\s*\\{([\\s\\S]*?)\\}`));
+      assert.ok(match, `CSS must define ${label} ${mode} token block`);
+      assert.ok(match.index > prevIdx && match.index < media390Idx, `${label} ${mode} must cascade after Unit-00 and before @media (max-width: 390px)`);
+      prevIdx = match.index;
+
+      const block = match[1];
+      assert.match(block, /--font-sans:\s*'Source Han Sans CN',\s*sans-serif;/, `${label} ${mode} must lock --font-sans to Source Han Sans CN`);
+      assert.match(block, /--font-mono:\s*'Source Han Sans CN',\s*sans-serif;/, `${label} ${mode} must lock --font-mono to Source Han Sans CN`);
+      const fontDecls = [...block.matchAll(/(?:--font-[a-z-]+|font-family)\s*:\s*([^;]+);/gi)].map((m) => m[1].trim());
+      assert.ok(fontDecls.length === 2 && fontDecls.every((val) => val === "'Source Han Sans CN', sans-serif"), `${label} ${mode} must allowlist only Source Han Sans CN`);
+      const overridden = [...block.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]);
+      assert.ok(overridden.length >= 80, `${label} ${mode} must map full dashboard token surface`);
+      for (const v of overridden) {
+        assert.ok(rootVars.has(v), `${label} ${mode} variable ${v} must exist in :root`);
+      }
+
+      const checks = isDark
+        ? [
+            [`${label} dark placeholder`, readHex(block, "--placeholder-color"), readHex(block, "--input-bg")],
+            [`${label} dark primary`, readHex(block, "--text-primary"), readHex(block, "--bg-panel")],
+            [`${label} dark secondary`, readHex(block, "--text-secondary"), readHex(block, "--bg-panel")],
+            [`${label} dark muted`, readHex(block, "--text-muted"), readHex(block, "--bg-panel")],
+            [`${label} dark btn fg/accent`, readHex(block, "--accent-fg"), readHex(block, "--accent")],
+            [`${label} dark btn fg/hover`, readHex(block, "--accent-fg"), readHex(block, "--accent-hover")],
+            [`${label} dark accent-text`, readHex(block, "--accent-text"), readHex(block, "--bg-panel")],
+            [`${label} dark ok-text`, readHex(block, "--ok-text"), readHex(block, "--bg-panel")],
+            [`${label} dark warn-text`, readHex(block, "--warn-text"), readHex(block, "--bg-panel")],
+            [`${label} dark danger-text`, readHex(block, "--danger-text"), readHex(block, "--bg-panel")]
+          ]
+        : [
+            [`${label} light placeholder`, readHex(block, "--placeholder-color"), readHex(block, "--input-bg")],
+            [`${label} light primary`, readHex(block, "--text-primary"), readHex(block, "--bg-panel")],
+            [`${label} light secondary`, readHex(block, "--text-secondary"), readHex(block, "--bg-panel")],
+            [`${label} light muted`, readHex(block, "--text-muted"), readHex(block, "--bg-panel")],
+            [`${label} light btn fg/accent`, readHex(block, "--accent-fg"), readHex(block, "--accent")],
+            [`${label} light btn fg/hover`, readHex(block, "--accent-fg"), readHex(block, "--accent-hover")],
+            [`${label} light accent-text`, readHex(block, "--accent-text"), readHex(block, "--accent-soft")],
+            [`${label} light ok-text`, readHex(block, "--ok-text"), readHex(block, "--ok-soft")],
+            [`${label} light warn-text`, readHex(block, "--warn-text"), readHex(block, "--warn-soft")],
+            [`${label} light danger-text`, readHex(block, "--danger-text"), readHex(block, "--danger-soft")]
+          ];
+      for (const [desc, fg, bg] of checks) {
+        const ratio = wcagContrast(fg, bg);
+        assert.ok(ratio >= 4.5, `${desc} must meet WCAG AA >= 4.5:1, got ${ratio.toFixed(2)}:1 (${fg} on ${bg})`);
+      }
+    }
+  }
+
+  // Comic-ink linework, cross-hatching shadow, hazard stripe, and paint-order stroke-fill inked button typography
+  assert.match(css, /:is\(\[data-palette="kairos"\],\s*\[data-palette="pandora"\],\s*\[data-palette="echo3"\]\)\s*\.btn-primary\s*\{[^}]*-webkit-text-stroke:[^;]+;[^}]*paint-order:\s*stroke\s+fill;/s);
+  assert.match(css, /:is\(\[data-palette="kairos"\],\s*\[data-palette="pandora"\],\s*\[data-palette="echo3"\]\):not\(\[data-popout="1"\]\)\s*\.ctx-overview-box::after/);
+  assert.match(css, /:is\(\[data-palette="kairos"\],\s*\[data-palette="pandora"\],\s*\[data-palette="echo3"\]\):not\(\[data-popout="1"\]\)\s*\.topbar::after/);
+  assert.match(css, /:is\(\[data-palette="kairos"\],\s*\[data-palette="pandora"\],\s*\[data-palette="echo3"\]\)\[data-popout="1"\]\s*\.topbar/);
+
+  // Anti-FOUC head script restores all 3 Borderlands palettes & updates theme-color meta
+  const headInitCode = html.match(/<script\s+data-theme-init>([\s\S]*?)<\/script>/i)[1];
+  for (const [pal, mode, expectedHex] of [
+    ["kairos", "light", "#E9EDF3"],
+    ["kairos", "mocha", "#0E1117"],
+    ["pandora", "light", "#EDE1C5"],
+    ["pandora", "mocha", "#14171D"],
+    ["echo3", "light", "#E4EEF6"],
+    ["echo3", "mocha", "#0A0B1E"]
+  ]) {
+    const attrs = new Map();
+    let metaContent = "";
+    const root = { dataset: {}, setAttribute: (k, v) => attrs.set(k, String(v)) };
+    const ctx = {
+      localStorage: { getItem: (k) => (k === "agy-dart-ui-theme" ? mode : k === "agy-dart-ui-palette" ? pal : null) },
+      window: { matchMedia: () => ({ matches: false }) },
+      document: {
+        documentElement: root,
+        getElementById: (id) => (id === "theme-color-meta" ? { setAttribute: (_k, v) => { metaContent = v; } } : null)
+      }
+    };
+    vm.createContext(ctx);
+    vm.runInContext(headInitCode, ctx);
+    assert.equal(attrs.get("data-palette"), pal);
+    assert.equal(attrs.get("data-theme"), mode);
+    assert.equal(metaContent, expectedHex);
+  }
 });

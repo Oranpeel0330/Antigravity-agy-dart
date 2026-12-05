@@ -3035,13 +3035,27 @@ export function inspectHookSource(source, ext = ".mjs") {
   }
 
   // 3. Check whether an identifier assigned to `systemMessage` is purely an empty string literal
+  //    or a one-shot post-compaction anchor (fires only once right after compaction, never mid-session).
   const symbolTable = buildLocalSymbolTable(stripped, langGroup);
+  const hasPostCompactOnceGuard =
+    /\bpostCompactAutoInject\b/.test(stripped) &&
+    /\bcompactionEpisodeKey\b/.test(stripped) &&
+    /\bcompact_anchor_injected\b/.test(String(source || ""));
   const filteredNonEmptyExprs = [];
+  const postCompactAnchorExprs = [];
   for (const expr of nonEmptyExprs) {
     if (/^[A-Za-z_$][\w$]*$/.test(expr) && symbolTable.has(expr)) {
       const defs = symbolTable.get(expr);
       if (defs.length > 0 && defs.every((d) => /^(?:""|''|``)$/.test(d.trim()))) {
         hasEmptySystemMessage = true;
+        continue;
+      }
+      if (
+        hasPostCompactOnceGuard &&
+        defs.length > 0 &&
+        defs.every((d) => /\bbuildPostCompactAnchorText\s*\(/.test(d))
+      ) {
+        postCompactAnchorExprs.push(expr);
         continue;
       }
     }
@@ -3053,8 +3067,9 @@ export function inspectHookSource(source, ext = ".mjs") {
 
   // 4. Bounded 3-hop dataflow taint analysis from non-empty systemMessage expressions -> volatile patterns
   const matchedDynamic = new Set();
-  if (writesNonEmptySystemMessage) {
-    const queue = filteredNonEmptyExprs.map((text) => ({ text, depth: 0 }));
+  const taintCandidates = [...filteredNonEmptyExprs, ...postCompactAnchorExprs];
+  if (taintCandidates.length > 0) {
+    const queue = taintCandidates.map((text) => ({ text, depth: 0 }));
     const visitedIds = new Set();
 
     while (queue.length > 0) {

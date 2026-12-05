@@ -1374,7 +1374,7 @@ test("v1.6.1-4: Suppress false-idle TTL alerts during stopped_bg_pending, active
       await vmCtx.refreshData(true);
       assert.ok(getEl("kv-ttl-bar-text").textContent.includes("已过期"), `Expected expired TTL bar after Stop, got: ${getEl("kv-ttl-bar-text").textContent}`);
       assert.equal(getEl("kv-ttl-bar-fill").className, "ttl-fill is-expired");
-      assert.equal(getEl("kv-handoff-cue").textContent, "冷态可压");
+      assert.equal(getEl("kv-handoff-cue").textContent, "建议提纯");
 
       // Orphaned `stopped_bg_pending` lease older than `DEFAULT_STALE_LEASE_MS` (>2h) must NOT freeze Sidecar TTL bar blue!
       {

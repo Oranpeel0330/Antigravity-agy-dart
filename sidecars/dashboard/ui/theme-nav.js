@@ -2,6 +2,8 @@
     let currentPaletteMode = 'macaron';
     let lastSyncedPopoutChromeKey = '';
 
+    const PALETTE_ORDER = ['macaron', 'sakura', 'unit00', 'kairos', 'pandora', 'echo3', 'classic'];
+
     function resolveThemeColorHex(palette, effectiveTheme, isPopout) {
       const safePalette = normalizePaletteMode(palette);
       const isDark = effectiveTheme === 'mocha';
@@ -13,6 +15,15 @@
       }
       if (safePalette === 'unit00') {
         return isDark ? '#0A141E' : '#F8FCFF';
+      }
+      if (safePalette === 'kairos') {
+        return isDark ? '#0E1117' : '#E9EDF3';
+      }
+      if (safePalette === 'pandora') {
+        return isDark ? '#14171D' : '#EDE1C5';
+      }
+      if (safePalette === 'echo3') {
+        return isDark ? '#0A0B1E' : '#E4EEF6';
       }
       return isDark ? '#0F1116' : '#F4F4F0';
     }
@@ -68,7 +79,7 @@
 
     function normalizePaletteMode(raw) {
       const val = String(raw || '').trim().toLowerCase();
-      return val === 'classic' || val === 'sakura' || val === 'unit00' || val === 'macaron' ? val : 'macaron';
+      return PALETTE_ORDER.includes(val) ? val : 'macaron';
     }
 
     function readSavedPaletteMode() {
@@ -94,7 +105,13 @@
             ? t('paletteSakura')
             : palette === 'unit00'
               ? t('paletteUnit00')
-              : t('paletteClassic');
+              : palette === 'kairos'
+                ? t('paletteKairos')
+                : palette === 'pandora'
+                  ? t('palettePandora')
+                  : palette === 'echo3'
+                    ? t('paletteEcho3')
+                    : t('paletteClassic');
       },
       modeLabel(mode) {
         return mode === 'mocha'
@@ -139,6 +156,9 @@
         const isMacaron = currentPaletteMode === 'macaron';
         const isSakura = currentPaletteMode === 'sakura';
         const isUnit00 = currentPaletteMode === 'unit00';
+        const isKairos = currentPaletteMode === 'kairos';
+        const isPandora = currentPaletteMode === 'pandora';
+        const isEcho3 = currentPaletteMode === 'echo3';
         const paletteLabel = appearanceMenu.paletteLabel(currentPaletteMode);
         const modeLabel = appearanceMenu.modeLabel(currentThemeMode);
 
@@ -155,6 +175,12 @@
             else trigger.classList.remove('is-sakura');
             if (isUnit00) trigger.classList.add('is-unit00');
             else trigger.classList.remove('is-unit00');
+            if (isKairos) trigger.classList.add('is-kairos');
+            else trigger.classList.remove('is-kairos');
+            if (isPandora) trigger.classList.add('is-pandora');
+            else trigger.classList.remove('is-pandora');
+            if (isEcho3) trigger.classList.add('is-echo3');
+            else trigger.classList.remove('is-echo3');
           }
           if (trigger.dataset) {
             trigger.dataset.palette = currentPaletteMode;
@@ -173,7 +199,7 @@
           } catch {}
         }
         if (typeof document.getElementById === 'function') {
-          for (const key of ['macaron', 'sakura', 'unit00', 'classic']) {
+          for (const key of PALETTE_ORDER) {
             if (!paletteOpts.has(key)) {
               const el = document.getElementById(`appearance-palette-${key}`);
               if (el) paletteOpts.set(key, el);
@@ -248,27 +274,15 @@
 
     function updatePaletteButton() {
       const btn = document.getElementById('palette-toggle-btn');
-      const iconMacaron = document.getElementById('palette-icon-macaron');
-      const iconSakura = document.getElementById('palette-icon-sakura');
-      const iconUnit00 = document.getElementById('palette-icon-unit00');
-      const iconClassic = document.getElementById('palette-icon-classic');
-      const isMacaron = currentPaletteMode === 'macaron';
-      const isSakura = currentPaletteMode === 'sakura';
-      const isUnit00 = currentPaletteMode === 'unit00';
       const isClassic = currentPaletteMode === 'classic';
-      toggleHiddenClass(iconMacaron, !isMacaron);
-      toggleHiddenClass(iconSakura, !isSakura);
-      toggleHiddenClass(iconUnit00, !isUnit00);
-      toggleHiddenClass(iconClassic, !isClassic);
+      for (const key of PALETTE_ORDER) {
+        toggleHiddenClass(document.getElementById(`palette-icon-${key}`), currentPaletteMode !== key);
+      }
       if (btn) {
+        const idx = PALETTE_ORDER.indexOf(currentPaletteMode);
+        const nextPalette = PALETTE_ORDER[(idx >= 0 ? idx + 1 : 0) % PALETTE_ORDER.length];
         const modeLabel = appearanceMenu.paletteLabel(currentPaletteMode);
-        const nextLabel = isMacaron
-          ? t('paletteSakura')
-          : isSakura
-            ? t('paletteUnit00')
-            : isUnit00
-              ? t('paletteClassic')
-              : t('paletteMacaron');
+        const nextLabel = appearanceMenu.paletteLabel(nextPalette);
         const tip = t('paletteToggleTip', { mode: modeLabel, next: nextLabel });
         btn.title = tip;
         if (typeof btn.setAttribute === 'function') {
@@ -276,12 +290,10 @@
           btn.setAttribute('aria-pressed', isClassic ? 'false' : 'true');
         }
         if (btn.classList) {
-          if (isMacaron) btn.classList.add('is-macaron');
-          else btn.classList.remove('is-macaron');
-          if (isSakura) btn.classList.add('is-sakura');
-          else btn.classList.remove('is-sakura');
-          if (isUnit00) btn.classList.add('is-unit00');
-          else btn.classList.remove('is-unit00');
+          for (const key of ['macaron', 'sakura', 'unit00', 'kairos', 'pandora', 'echo3']) {
+            if (currentPaletteMode === key) btn.classList.add(`is-${key}`);
+            else btn.classList.remove(`is-${key}`);
+          }
         }
         if (btn.dataset) {
           btn.dataset.palette = currentPaletteMode;
@@ -333,13 +345,8 @@
     }
 
     function togglePaletteMode() {
-      const next = currentPaletteMode === 'macaron'
-        ? 'sakura'
-        : currentPaletteMode === 'sakura'
-          ? 'unit00'
-          : currentPaletteMode === 'unit00'
-            ? 'classic'
-            : 'macaron';
+      const idx = PALETTE_ORDER.indexOf(currentPaletteMode);
+      const next = PALETTE_ORDER[(idx >= 0 ? idx + 1 : 0) % PALETTE_ORDER.length];
       applyPaletteMode(next, true);
     }
 

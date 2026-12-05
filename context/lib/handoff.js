@@ -1227,18 +1227,25 @@ export function extractUserConstraintsFromMessages(
   return results;
 }
 
-function extractUserIntentForConversation(conversationId, brainRoots = [], convDirInfo = null) {
+function extractUserIntentForConversation(
+  conversationId,
+  brainRoots = [],
+  convDirInfo = null,
+  { includeDefaultRoots = true } = {}
+) {
   const empty = {
     transcriptPath: null,
     initialRequest: null,
     userConstraints: [],
+    allUserConstraints: [],
     recentMessages: [],
     readStats: null
   };
   if (!isConfirmedSpecificId(conversationId)) return empty;
   const txPath = findPreferredTranscriptForConversation(conversationId, {
     extraRoots: brainRoots,
-    convDirInfo
+    convDirInfo,
+    includeDefaultRoots
   });
   if (!txPath) return empty;
 
@@ -1354,11 +1361,14 @@ function extractUserIntentForConversation(conversationId, brainRoots = [], convD
     excludeStepIndices,
     displayedTexts
   });
+  // Unfiltered extraction guarantees constraints stated in Turn 1 or the last 2 turns are never missed
+  const allUserConstraints = extractUserConstraintsFromMessages(mergedValid);
 
   return {
     transcriptPath: txPath,
     initialRequest,
     userConstraints,
+    allUserConstraints,
     recentMessages,
     readStats
   };
@@ -1495,10 +1505,16 @@ function readTaskMdPartial(filePath) {
   }
 }
 
-function inspectBrainArtifactsForConversation(conversationId, brainRoots = [], sharedConvDirInfo = null) {
+function inspectBrainArtifactsForConversation(
+  conversationId,
+  brainRoots = [],
+  sharedConvDirInfo = null,
+  { includeDefaultRoots = true } = {}
+) {
   const empty = { artifacts: [], tasks: null };
   if (!isConfirmedSpecificId(conversationId)) return empty;
-  const convDirInfo = sharedConvDirInfo || resolveConversationBrainDir(conversationId, brainRoots);
+  const convDirInfo =
+    sharedConvDirInfo || resolveConversationBrainDir(conversationId, brainRoots, { includeDefaultRoots });
   if (!convDirInfo) return empty;
 
   const artifacts = [];
@@ -1524,6 +1540,211 @@ function inspectBrainArtifactsForConversation(conversationId, brainRoots = [], s
   }
 
   return { artifacts, tasks };
+}
+
+/**
+ * Extract bounded, redacted recovery anchors (`userConstraints` + open `task.md` items)
+ * for a single confirmed conversation. Fail-open on invalid/reserved IDs or missing files.
+ */
+export function extractSessionRecoveryAnchors(
+  conversationId,
+  { brainRoots = [], includeDefaultRoots = true } = {}
+) {
+  const empty = { userConstraints: [], openTasks: [] };
+  try {
+    if (!isConfirmedSpecificId(conversationId)) return empty;
+    const convDirInfo = resolveConversationBrainDir(conversationId, brainRoots, { includeDefaultRoots });
+    if (!convDirInfo) return empty;
+
+    const userIntent = extractUserIntentForConversation(conversationId, brainRoots, convDirInfo, {
+      includeDefaultRoots
+    });
+    const brainInfo = inspectBrainArtifactsForConversation(conversationId, brainRoots, convDirInfo, {
+      includeDefaultRoots
+    });
+
+    const userConstraints = [];
+    let cBytes = 0;
+    const MAX_CONSTRAINTS_COUNT = 3;
+    const MAX_CONSTRAINTS_TOTAL_BYTES = 320;
+    const rawConstraints = Array.isArray(userIntent.allUserConstraints) ? userIntent.allUserConstraints : [];
+    for (const item of rawConstraints) {
+      if (userConstraints.length >= MAX_CONSTRAINTS_COUNT) break;
+      const raw = typeof item === "string" ? item : String(item?.text || "");
+      const remaining = MAX_CONSTRAINTS_TOTAL_BYTES - cBytes;
+      if (remaining < 24) break;
+      const clean = redactAndFlatten(raw, remaining);
+      if (!clean) continue;
+      const b = Buffer.byteLength(clean, "utf8");
+      if (cBytes + b > MAX_CONSTRAINTS_TOTAL_BYTES) continue;
+      cBytes += b;
+      userConstraints.push(clean);
+    }
+
+    const openTasks = [];
+    let tBytes = 0;
+    const MAX_OPEN_TASKS_COUNT = 5;
+    const MAX_OPEN_TASKS_TOTAL_BYTES = 400;
+    const rawTasks = Array.isArray(brainInfo.tasks?.openItems) ? brainInfo.tasks.openItems : [];
+    for (const item of rawTasks) {
+      if (openTasks.length >= MAX_OPEN_TASKS_COUNT) break;
+      if (!item || typeof item !== "object" || !item.text) continue;
+      const marker = item.marker === "/" ? "/" : " ";
+      const formatted = `[${marker}] ${item.text}`;
+      const remaining = MAX_OPEN_TASKS_TOTAL_BYTES - tBytes;
+      if (remaining < 16) break;
+      const clean = redactAndFlatten(formatted, remaining);
+      if (!clean) continue;
+      const b = Buffer.byteLength(clean, "utf8");
+      if (tBytes + b > MAX_OPEN_TASKS_TOTAL_BYTES) continue;
+      tBytes += b;
+      openTasks.push(clean);
+    }
+
+    return { userConstraints, openTasks };
+  } catch {
+    return empty;
+  }
+}
+
+function flattenSingleLineChars(raw, maxChars) {
+  if (typeof raw !== "string" || !raw) return "";
+  let s = raw;
+  if (typeof s.toWellFormed === "function") s = s.toWellFormed();
+  const clean = redactSecrets(s)
+    .text.replace(/[\r\n\t\x00-\x1f\x7f-\x9f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  if (clean.length <= maxChars) return clean;
+  if (maxChars <= 3) return clean.slice(0, Math.max(0, maxChars));
+  return `${clean.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+/**
+ * Build a deterministic, secret-redacted, strict single-line `/compact <focus>` command
+ * bounded to `<= maxChars` characters, ending with the `ctx_resume({})` recovery cue.
+ */
+export function buildCompactCommand(anchors, { lang = "zh", maxChars = 600 } = {}) {
+  const isEn = String(lang || "").trim().toLowerCase() === "en";
+  const parsedCap = Number(maxChars);
+  const cap = Number.isFinite(parsedCap) && parsedCap >= 120 ? Math.floor(parsedCap) : 600;
+  const tail = isEn
+    ? "Drop exploratory reads and stale logs; call ctx_resume({}) after compacting and continue."
+    : "丢弃中间翻文件与旧试错日志；压缩后调用 ctx_resume({}) 继续当前任务。";
+  const genericFallback = isEn
+    ? `/compact Preserve current task goal, user constraints, modified files, and failing checks; ${tail}`
+    : `/compact 保留当前任务目标、用户红线约束、已修改文件与未通过测试；${tail}`;
+
+  const a = anchors && typeof anchors === "object" ? anchors : null;
+  if (!a || a.confirmed === false) {
+    return flattenSingleLineChars(genericFallback, cap);
+  }
+
+  const sep = isEn ? "; " : "；";
+  const itemSep = isEn ? " | " : "；";
+  const prefix = isEn ? "/compact Preserve: " : "/compact 保留：";
+  const suffix = `${sep}${tail}`;
+  const bodyBudget = cap - prefix.length - suffix.length;
+  if (bodyBudget < 24) {
+    return flattenSingleLineChars(genericFallback, cap);
+  }
+
+  const segments = [];
+
+  const rawConstraints = Array.isArray(a.userConstraints) ? a.userConstraints : [];
+  const cleanConstraints = rawConstraints
+    .map((c) => flattenSingleLineChars(typeof c === "string" ? c : String(c?.text || ""), 88))
+    .filter(Boolean)
+    .slice(0, 3);
+  if (cleanConstraints.length > 0) {
+    segments.push(
+      isEn
+        ? `Constraints: ${cleanConstraints.join(itemSep)}`
+        : `硬约束：${cleanConstraints.join(itemSep)}`
+    );
+  }
+
+  const rawFiles = Array.isArray(a.modifiedFiles) ? a.modifiedFiles : [];
+  const cleanFiles = rawFiles
+    .map((f) => flattenSingleLineChars(String(f || ""), 64))
+    .filter(Boolean);
+  if (cleanFiles.length > 0) {
+    const shown = cleanFiles.slice(0, 6);
+    const totalCount = Math.max(
+      cleanFiles.length,
+      Number.isFinite(Number(a.modifiedFileCount)) ? Number(a.modifiedFileCount) : 0
+    );
+    const extra = totalCount > shown.length ? ` (+${totalCount - shown.length} more)` : "";
+    segments.push(
+      isEn
+        ? `Modified: ${shown.join(", ")}${extra}`
+        : `已改文件：${shown.join(", ")}${extra}`
+    );
+  }
+
+  const rawFailing = Array.isArray(a.failingChecks) ? a.failingChecks : [];
+  const cleanFailing = rawFailing
+    .map((fc) => {
+      if (typeof fc === "string") return flattenSingleLineChars(fc, 96);
+      if (!fc || typeof fc !== "object") return "";
+      const cmd = flattenSingleLineChars(String(fc.command || fc.kind || "check"), 48);
+      const err = flattenSingleLineChars(String(fc.firstErrorLine || fc.summary || ""), 72);
+      return err ? `${cmd}: ${err}` : cmd;
+    })
+    .filter(Boolean)
+    .slice(0, 2);
+  if (cleanFailing.length > 0) {
+    segments.push(
+      isEn
+        ? `Failing: ${cleanFailing.join(itemSep)}`
+        : `未通过检查：${cleanFailing.join(itemSep)}`
+    );
+  }
+
+  const rawTasks = Array.isArray(a.nextTasks) ? a.nextTasks : [];
+  const cleanTasks = rawTasks
+    .map((t) => flattenSingleLineChars(typeof t === "string" ? t : String(t?.text || ""), 72))
+    .filter(Boolean)
+    .slice(0, 3);
+  if (cleanTasks.length > 0) {
+    segments.push(
+      isEn
+        ? `Next: ${cleanTasks.join(itemSep)}`
+        : `当前待办：${cleanTasks.join(itemSep)}`
+    );
+  }
+
+  if (segments.length === 0) {
+    return flattenSingleLineChars(genericFallback, cap);
+  }
+
+  const kept = [];
+  let usedLen = 0;
+  for (const seg of segments) {
+    const joinCost = kept.length > 0 ? sep.length : 0;
+    const rem = bodyBudget - usedLen - joinCost;
+    if (rem <= 0) break;
+    if (seg.length <= rem) {
+      kept.push(seg);
+      usedLen += joinCost + seg.length;
+    } else if (rem >= 18) {
+      const clipped = flattenSingleLineChars(seg, rem);
+      if (clipped) {
+        kept.push(clipped);
+        usedLen += joinCost + clipped.length;
+      }
+      break;
+    } else {
+      break;
+    }
+  }
+
+  if (kept.length === 0) {
+    return flattenSingleLineChars(genericFallback, cap);
+  }
+  const combined = `${prefix}${kept.join(sep)}${suffix}`;
+  return flattenSingleLineChars(combined, cap);
 }
 
 function normalizeFailureExcerptForBrief(rawExcerpt) {
@@ -1679,6 +1900,7 @@ function buildAgentHandoffBrief({
   conversationConfirmed = false,
   scope = "conversation",
   brainRoots = [],
+  includeDefaultRoots = true,
   gitExecFn = null,
   gitBudgetMs = GIT_TOTAL_BUDGET_MS,
   monoNsFn = process.hrtime.bigint,
@@ -1762,15 +1984,22 @@ function buildAgentHandoffBrief({
   // Strictly gate transcript user intent & brain artifacts to confirmed conversations only;
   // resolve brain dir ONCE so transcript and artifacts always share the exact same root.
   const sharedConvDirInfo = confirmedConversation
-    ? resolveConversationBrainDir(confirmedConvId, brainRoots)
+    ? resolveConversationBrainDir(confirmedConvId, brainRoots, { includeDefaultRoots })
     : null;
   const userIntent =
     confirmedConversation && sharedConvDirInfo
-      ? extractUserIntentForConversation(confirmedConvId, brainRoots, sharedConvDirInfo)
-      : { transcriptPath: null, initialRequest: null, userConstraints: [], recentMessages: [], readStats: null };
+      ? extractUserIntentForConversation(confirmedConvId, brainRoots, sharedConvDirInfo, { includeDefaultRoots })
+      : {
+          transcriptPath: null,
+          initialRequest: null,
+          userConstraints: [],
+          allUserConstraints: [],
+          recentMessages: [],
+          readStats: null
+        };
   const brainInfo =
     confirmedConversation && sharedConvDirInfo
-      ? inspectBrainArtifactsForConversation(confirmedConvId, brainRoots, sharedConvDirInfo)
+      ? inspectBrainArtifactsForConversation(confirmedConvId, brainRoots, sharedConvDirInfo, { includeDefaultRoots })
       : { artifacts: [], tasks: null };
 
   const modifiedFiles = Array.isArray(checkpoint?.modifiedFiles) ? checkpoint.modifiedFiles.filter(Boolean) : [];
@@ -2240,6 +2469,7 @@ function buildAgentHandoffBrief({
           path: a.path,
           mtime: a.mtime
         })),
+        userConstraints: (userIntent.allUserConstraints || []).slice(0, 3).map((c) => c.text),
         nextTasks: openTasks.slice(0, 3).map((t) => `[${t.marker}] ${t.text}`),
         modifiedFiles: modifiedFileAnchors,
         modifiedFileCount: modifiedFileAnchors.length > 0 ? Math.max(modifiedFileCount, modifiedFileAnchors.length) : 0,
@@ -2264,6 +2494,7 @@ function buildAgentHandoffBrief({
         gitHeadStatus: "",
         gitDirtyEntries: null,
         artifacts: [],
+        userConstraints: [],
         nextTasks: [],
         modifiedFiles: [],
         modifiedFileCount: 0,
@@ -2274,6 +2505,11 @@ function buildAgentHandoffBrief({
         resumeSameWindow,
         resumeCrossWindow: ""
       };
+
+  const compactCommand = {
+    zh: buildCompactCommand(anchors, { lang: "zh" }),
+    en: buildCompactCommand(anchors, { lang: "en" })
+  };
 
   return {
     mode: "agent",
@@ -2287,6 +2523,7 @@ function buildAgentHandoffBrief({
     bytes,
     truncated,
     anchors,
+    compactCommand,
     resumeCommand: resumeCrossWindow || resumeSameWindow,
     readStats: userIntent.readStats,
     gitTimedOut: gitInfo.timedOut
@@ -2311,6 +2548,7 @@ export function buildHandoffBrief({
   conversationConfirmed = undefined,
   scope = "conversation",
   brainRoots = [],
+  includeDefaultRoots = true,
   gitExecFn = null,
   gitBudgetMs = GIT_TOTAL_BUDGET_MS,
   monoNsFn = process.hrtime.bigint,
@@ -2329,6 +2567,7 @@ export function buildHandoffBrief({
       conversationConfirmed: conversationConfirmed === true,
       scope,
       brainRoots,
+      includeDefaultRoots,
       gitExecFn,
       gitBudgetMs,
       monoNsFn,
@@ -2606,10 +2845,39 @@ export function buildHandoffBrief({
   const rawSummary = summaryParts.length > 0 ? summaryParts.join(" | ") : `session=${sanitizeInline(sid, 48)}`;
   const summary = redactSecrets(rawSummary).text;
 
+  const fullFailingChecks = [];
+  if (lastTest && lastTest.ok === false) {
+    fullFailingChecks.push({
+      kind: "test",
+      command: lastTest.command || "test",
+      firstErrorLine: lastTest.summary || ""
+    });
+  }
+  if (lastBuild && lastBuild.ok === false) {
+    fullFailingChecks.push({
+      kind: "build",
+      command: lastBuild.command || "build",
+      firstErrorLine: lastBuild.summary || ""
+    });
+  }
+  const fullCompactAnchors = {
+    confirmed: !isOverviewFull,
+    userConstraints: [],
+    modifiedFiles: modifiedFiles.slice(0, 6),
+    modifiedFileCount,
+    failingChecks: fullFailingChecks,
+    nextTasks: []
+  };
+  const compactCommand = {
+    zh: buildCompactCommand(fullCompactAnchors, { lang: "zh" }),
+    en: buildCompactCommand(fullCompactAnchors, { lang: "en" })
+  };
+
   return {
     markdown,
     summary,
     bytes,
-    truncated
+    truncated,
+    compactCommand
   };
 }

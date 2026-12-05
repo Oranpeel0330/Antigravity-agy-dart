@@ -70,21 +70,25 @@ function resolveEnvGeminiDirLocal() {
 /**
  * Return allowed Antigravity brain root directories (extra roots first, then default user roots).
  */
-export function getAntigravityBrainRoots(extraRoots = []) {
-  const envGeminiDir = resolveEnvGeminiDirLocal();
-  const home = os.homedir();
+export function getAntigravityBrainRoots(extraRoots = [], { includeDefaultRoots = true } = {}) {
+  const envGeminiDir = includeDefaultRoots ? resolveEnvGeminiDirLocal() : "";
+  const home = includeDefaultRoots ? os.homedir() : "";
   const rawList = [
     ...(Array.isArray(extraRoots) ? extraRoots : []),
-    ...(envGeminiDir
+    ...(includeDefaultRoots && envGeminiDir
       ? [
           path.join(envGeminiDir, "antigravity", "brain"),
           path.join(envGeminiDir, "antigravity-ide", "brain"),
           path.join(envGeminiDir, "antigravity-cli", "brain")
         ]
       : []),
-    path.join(home, ".gemini", "antigravity", "brain"),
-    path.join(home, ".gemini", "antigravity-ide", "brain"),
-    path.join(home, ".gemini", "antigravity-cli", "brain")
+    ...(includeDefaultRoots && home
+      ? [
+          path.join(home, ".gemini", "antigravity", "brain"),
+          path.join(home, ".gemini", "antigravity-ide", "brain"),
+          path.join(home, ".gemini", "antigravity-cli", "brain")
+        ]
+      : [])
   ];
   const seen = new Set();
   const out = [];
@@ -161,13 +165,17 @@ function inspectConversationDirOwnership(convDirInfo) {
 /**
  * Resolve and canonically validate a single conversation's owned brain directory.
  */
-export function resolveConversationBrainDir(conversationId, extraRoots = []) {
+export function resolveConversationBrainDir(
+  conversationId,
+  extraRoots = [],
+  { includeDefaultRoots = true } = {}
+) {
   if (typeof conversationId !== "string") return null;
   const safeId = conversationId.trim();
   if (!safeId || RESERVED_BRAIN_CONV_IDS.has(safeId.toLowerCase()) || !isSafeConversationId(safeId)) {
     return null;
   }
-  const roots = getAntigravityBrainRoots(extraRoots);
+  const roots = getAntigravityBrainRoots(extraRoots, { includeDefaultRoots });
   let firstEmptyValid = null;
   for (const resolvedRoot of roots) {
     let realRoot;
@@ -252,9 +260,16 @@ export function resolveConversationOwnedFile(convDirInfo, relativeSegments = [])
  */
 export function findPreferredTranscriptForConversation(
   conversationId,
-  { extraRoots = [], convDirInfo = null } = {}
+  optionsOrRoots = {},
+  maybeOpts = undefined
 ) {
-  const dirInfo = convDirInfo || resolveConversationBrainDir(conversationId, extraRoots);
+  const opts = Array.isArray(optionsOrRoots)
+    ? { extraRoots: optionsOrRoots, ...(maybeOpts && typeof maybeOpts === "object" ? maybeOpts : {}) }
+    : optionsOrRoots && typeof optionsOrRoots === "object"
+      ? optionsOrRoots
+      : {};
+  const { extraRoots = [], convDirInfo = null, includeDefaultRoots = true } = opts;
+  const dirInfo = convDirInfo || resolveConversationBrainDir(conversationId, extraRoots, { includeDefaultRoots });
   if (!dirInfo) return null;
   for (const segs of PREFERRED_TRANSCRIPT_REL_PATHS) {
     const owned = resolveConversationOwnedFile(dirInfo, segs);

@@ -14,6 +14,7 @@ import { createHostLivenessGuard } from "./host-liveness.mjs";
 import {
   DEFAULT_POPOUT_HEIGHT,
   DEFAULT_POPOUT_WIDTH,
+  isPopoutTestSuppressed,
   openPopoutCompanionWindow,
   POPOUT_WINDOW_TITLE,
   resolvePopoutChromeColors,
@@ -102,6 +103,7 @@ import {
   doesPassResolveFailure,
   extractCheckIdentity,
   findTranscriptForConversation,
+  isHighReasoningModel,
   isSafeConversationId,
   isSubagentStep,
   MIN_CACHEABLE_CONTEXT_TOKENS,
@@ -174,6 +176,186 @@ let _popoutIslandChild = null;
 let _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", showQuota: null, hostOnly: null, prefsSeq: 0, focusSeq: 0 };
 const ISLAND_SHOW_QUOTA_META_KEY = "island_show_quota";
 const ISLAND_HOST_ONLY_META_KEY = "island_host_only";
+const ISLAND_RESTORE_META_KEY = "island_restore_state:session:app";
+const _shuttingDownIslandChildren = new WeakSet();
+
+export function saveIslandRestoreState(
+  prefs = {},
+  { store = null, hostStartTs = undefined, hostSessionId = undefined, nowMs = Date.now() } = {}
+) {
+  try {
+    const targetStore = store || getRuntimeStore();
+    if (!targetStore || typeof targetStore.setMeta !== "function") return null;
+    const rawTheme = typeof prefs?.theme === "string" ? prefs.theme.trim().toLowerCase() : "";
+    const theme = POPOUT_ALLOWED_THEMES.has(rawTheme)
+      ? rawTheme
+      : POPOUT_ALLOWED_THEMES.has(_popoutLivePrefs.theme)
+        ? _popoutLivePrefs.theme
+        : "light";
+    const rawPalette = typeof prefs?.palette === "string" ? prefs.palette.trim().toLowerCase() : "";
+    const palette = POPOUT_ALLOWED_PALETTES.has(rawPalette)
+      ? rawPalette
+      : POPOUT_ALLOWED_PALETTES.has(_popoutLivePrefs.palette)
+        ? _popoutLivePrefs.palette
+        : "macaron";
+    const rawLang = typeof prefs?.lang === "string" ? prefs.lang.trim().toLowerCase() : "";
+    const lang = POPOUT_ALLOWED_LANGS.has(rawLang) ? rawLang : resolvePopoutLiveLang();
+    const alwaysOnTop = typeof prefs?.alwaysOnTop === "boolean" ? prefs.alwaysOnTop : Boolean(_popoutAlwaysOnTop);
+    const resolvedHostStartTs =
+      hostStartTs !== undefined
+        ? Number.isFinite(Number(hostStartTs)) && Number(hostStartTs) > 0
+          ? Math.floor(Number(hostStartTs))
+          : 0
+        : getHostStartTime();
+    const resolvedHostSessionId =
+      hostSessionId !== undefined ? String(hostSessionId || "").trim() : String(_hostSessionId || "").trim();
+    const savedAt = Number.isFinite(Number(nowMs)) ? Math.floor(Number(nowMs)) : Date.now();
+    const payload = {
+      v: 1,
+      open: true,
+      mode: "island",
+      theme,
+      palette,
+      lang,
+      alwaysOnTop,
+      hostStartTs: resolvedHostStartTs,
+      hostSessionId: resolvedHostSessionId,
+      savedAt
+    };
+    targetStore.setMeta(ISLAND_RESTORE_META_KEY, JSON.stringify(payload));
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function clearIslandRestoreState({ store = null } = {}) {
+  const targetStore = store || _runtimeStore;
+  if (!targetStore || typeof targetStore.setMeta !== "function") return false;
+  try {
+    targetStore.setMeta(ISLAND_RESTORE_META_KEY, "");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readIslandRestoreState({
+  store = null,
+  hostStartTs = undefined,
+  hostSessionId = undefined,
+  nowMs = Date.now(),
+  maxFallbackAgeMs = 5 * 60_000
+} = {}) {
+  try {
+    const targetStore = store || getRuntimeStore();
+    if (!targetStore || typeof targetStore.getMeta !== "function") return null;
+    const raw = targetStore.getMeta(ISLAND_RESTORE_META_KEY, "");
+    if (typeof raw !== "string" || !raw.trim()) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || parsed.open !== true || parsed.mode !== "island") {
+      return null;
+    }
+    if (typeof parsed.theme !== "string" || !POPOUT_ALLOWED_THEMES.has(parsed.theme)) return null;
+    if (typeof parsed.palette !== "string" || !POPOUT_ALLOWED_PALETTES.has(parsed.palette)) return null;
+    if (typeof parsed.lang !== "string" || !POPOUT_ALLOWED_LANGS.has(parsed.lang)) return null;
+    if (typeof parsed.alwaysOnTop !== "boolean") return null;
+
+    const savedHostSessionId = typeof parsed.hostSessionId === "string" ? parsed.hostSessionId.trim() : "";
+    const curHostStartTs =
+      hostStartTs !== undefined
+        ? Number.isFinite(Number(hostStartTs)) && Number(hostStartTs) > 0
+          ? Math.floor(Number(hostStartTs))
+          : 0
+        : getHostStartTime();
+    const curHostSessionId =
+      hostSessionId !== undefined ? String(hostSessionId || "").trim() : String(_hostSessionId || "").trim();
+    const savedHostStartTs =
+      Number.isFinite(Number(parsed.hostStartTs)) && Number(parsed.hostStartTs) > 0
+        ? Math.floor(Number(parsed.hostStartTs))
+        : 0;
+    const savedAt = Number.isFinite(Number(parsed.savedAt)) ? Math.floor(Number(parsed.savedAt)) : 0;
+    const curNowMs = Number.isFinite(Number(nowMs)) ? Math.floor(Number(nowMs)) : Date.now();
+    const safeMaxAge =
+      Number.isFinite(Number(maxFallbackAgeMs)) && Number(maxFallbackAgeMs) > 0
+        ? Number(maxFallbackAgeMs)
+        : 5 * 60_000;
+
+    if (savedHostSessionId && curHostSessionId) {
+      if (savedHostSessionId !== curHostSessionId) return null;
+    } else if (savedHostStartTs > 0 && curHostStartTs > 0) {
+      if (Math.abs(savedHostStartTs - curHostStartTs) > 5000) return null;
+    } else {
+      if (savedAt <= 0) return null;
+      const age = curNowMs - savedAt;
+      if (age < -60_000 || age > safeMaxAge) return null;
+    }
+
+    return {
+      v: 1,
+      open: true,
+      mode: "island",
+      theme: parsed.theme,
+      palette: parsed.palette,
+      lang: parsed.lang,
+      alwaysOnTop: parsed.alwaysOnTop,
+      hostStartTs: savedHostStartTs,
+      hostSessionId: savedHostSessionId,
+      savedAt
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function maybeRestorePersistedIsland({
+  store = null,
+  env = process.env,
+  platform = process.platform,
+  hostStartTs = undefined,
+  hostSessionId = undefined,
+  nowMs = Date.now(),
+  isShuttingDown = () => false,
+  openPopoutFn = null
+} = {}) {
+  const hasExplicitSuppressEnv = Boolean(
+    env?.AGY_DART_DISABLE_ISLAND_AUTORESTORE === "1" ||
+      env?.AGY_DART_TEST_SUPPRESS_POPOUT === "1" ||
+      env?.AGY_DART_DISABLE_OS_POPOUT === "1" ||
+      (typeof env?.NODE_TEST_CONTEXT === "string" && env.NODE_TEST_CONTEXT.trim() !== "")
+  );
+  const testSuppressed =
+    hasExplicitSuppressEnv ||
+    (typeof openPopoutFn !== "function" && (isRunningUnderNodeTest(env) || isPopoutTestSuppressed(env)));
+  if ((typeof isShuttingDown === "function" && isShuttingDown()) || isLiveIslandChild() || testSuppressed) {
+    return { attempted: false, reason: "suppressed" };
+  }
+  const saved = readIslandRestoreState({ store, hostStartTs, hostSessionId, nowMs });
+  if (!saved) {
+    return { attempted: false, reason: "none" };
+  }
+  const runner =
+    typeof openPopoutFn === "function"
+      ? openPopoutFn
+      : (prefs) =>
+          handlePopoutMutation(
+            {
+              action: "open",
+              focusExisting: false,
+              theme: prefs.theme,
+              palette: prefs.palette,
+              lang: prefs.lang,
+              alwaysOnTop: prefs.alwaysOnTop
+            },
+            {
+              resolveUrl: () => ensurePopoutCompanionServer(),
+              env,
+              platform
+            }
+          );
+  const result = await runner(saved);
+  return { attempted: true, reason: "restored", state: saved, result };
+}
 
 function resolvePopoutShowQuota({ store = null } = {}) {
   if (typeof _popoutLivePrefs.showQuota === "boolean") {
@@ -242,22 +424,45 @@ function isLiveIslandChild() {
   );
 }
 
-function attachIslandChild(child, spec) {
+export function attachIslandChild(child, spec) {
   _popoutIslandChild = child || null;
   _popoutMode = spec?.mode || "island";
   _popoutBrowser = spec?.browser || "";
   if (child && typeof child.once === "function") {
-    const clearIfSame = () => {
-      if (_popoutIslandChild === child) {
+    let exitHandled = false;
+    const clearActiveRef = () => {
+      const wasActive = _popoutIslandChild === child;
+      if (wasActive) {
         _popoutIslandChild = null;
         if (_popoutMode === "island") {
           _popoutMode = "";
           _popoutBrowser = "";
         }
       }
+      return wasActive;
     };
-    child.once("exit", clearIfSame);
-    child.once("close", clearIfSame);
+    child.once("exit", (code, signal) => {
+      if (exitHandled) return;
+      exitHandled = true;
+      const wasActive = clearActiveRef();
+      if (_shuttingDownIslandChildren.has(child) || !wasActive) {
+        return;
+      }
+      if (code === 11) {
+        return;
+      }
+      if (code === 0) {
+        clearIslandRestoreState();
+        return;
+      }
+      console.error(
+        `[agy-dart popout] island exited unexpectedly (code=${code ?? "null"}, signal=${signal || "none"})`
+      );
+      clearIslandRestoreState();
+    });
+    child.once("close", () => {
+      clearActiveRef();
+    });
   }
 }
 
@@ -266,6 +471,9 @@ function terminateLiveIslandChild() {
   _popoutIslandChild = null;
   _popoutMode = "";
   _popoutBrowser = "";
+  if (child) {
+    _shuttingDownIslandChildren.add(child);
+  }
   if (child && child.exitCode === null && !child.killed) {
     try {
       child.kill();
@@ -291,7 +499,7 @@ function notifyIslandSubscribers(reason = "mutation") {
 const POPOUT_ALLOWED_KEYS = new Set(["action", "enabled", "width", "height", "focusExisting", "alwaysOnTop", "conversationId", "theme", "palette", "lang"]);
 const POPOUT_ALLOWED_ACTIONS = new Set(["open", "status", "setAlwaysOnTop", "setTheme", "setShowQuota", "setHostOnly"]);
 const POPOUT_ALLOWED_THEMES = new Set(["light", "mocha"]);
-const POPOUT_ALLOWED_PALETTES = new Set(["macaron", "sakura", "unit00", "classic"]);
+const POPOUT_ALLOWED_PALETTES = new Set(["macaron", "sakura", "unit00", "kairos", "pandora", "echo3", "classic"]);
 const POPOUT_ALLOWED_LANGS = new Set(["zh", "en"]);
 const HOST_FOCUS_SAME_CONV_COALESCE_MS = 300;
 const FAST_METADATA_ROUTE = "/_sidecar/get-conversation-metadata";
@@ -1110,7 +1318,7 @@ export async function handlePopoutMutation(
         ? data.palette.trim().toLowerCase()
         : null;
   if (normalizedPalette === null) {
-    return { ok: false, status: 400, error: "Field 'palette' must be 'macaron', 'sakura', 'unit00', or 'classic'" };
+    return { ok: false, status: 400, error: "Field 'palette' must be 'macaron', 'sakura', 'unit00', 'kairos', 'pandora', 'echo3', or 'classic'" };
   }
   const normalizedLang =
     data.lang === undefined
@@ -1154,6 +1362,7 @@ export async function handlePopoutMutation(
     if (isLiveIslandChild()) {
       _popoutAlwaysOnTop = Boolean(data.enabled);
       _popoutLivePrefs.prefsSeq += 1;
+      saveIslandRestoreState({ alwaysOnTop: _popoutAlwaysOnTop });
       notifyIslandSubscribers("setAlwaysOnTop");
       return {
         ok: true,
@@ -1241,6 +1450,7 @@ export async function handlePopoutMutation(
     };
     notifyIslandSubscribers("setTheme");
     if (isLiveIslandChild()) {
+      saveIslandRestoreState({ theme: normalizedTheme, palette: targetPalette });
       return {
         ok: true,
         supported: true,
@@ -1319,6 +1529,14 @@ export async function handlePopoutMutation(
     }
     if (effectiveFocusExisting && isLiveIslandChild() && openWindowFn === openPopoutCompanionWindow) {
       _popoutLivePrefs.focusSeq += 1;
+      if (normalizedTheme !== undefined || normalizedPalette !== undefined || normalizedLang !== undefined) {
+        saveIslandRestoreState({
+          theme: _popoutLivePrefs.theme,
+          palette: _popoutLivePrefs.palette,
+          lang: effectiveLang,
+          alwaysOnTop: _popoutAlwaysOnTop
+        });
+      }
       notifyIslandSubscribers("focus");
       return {
         ok: true,
@@ -1351,6 +1569,7 @@ export async function handlePopoutMutation(
       ...(effectiveLang ? { lang: effectiveLang } : {}),
       showQuota: resolvePopoutShowQuota(),
       hostOnly: resolvePopoutHostOnly(),
+      parentPid: process.pid,
       ...(typeof data.conversationId === "string" && data.conversationId.trim() ? { conversationId: data.conversationId.trim() } : {}),
       ...(openWindowFn === openPopoutCompanionWindow ? { onIslandSpawned: attachIslandChild } : {}),
       preferredBrowser: effectiveBrowser,
@@ -1365,6 +1584,20 @@ export async function handlePopoutMutation(
       _popoutSupportsPin = openRes.alwaysOnTopSupported ?? alwaysOnTopSupported;
       if (typeof openRes.mode === "string") _popoutMode = openRes.mode;
       if (typeof openRes.browser === "string") _popoutBrowser = openRes.browser;
+      if (
+        openRes.mode === "island" &&
+        !openRes.suppressedInTest &&
+        (openRes.launched || openRes.focusedExisting)
+      ) {
+        saveIslandRestoreState({
+          theme: _popoutLivePrefs.theme,
+          palette: _popoutLivePrefs.palette,
+          lang: effectiveLang,
+          alwaysOnTop: typeof openRes.alwaysOnTop === "boolean" ? openRes.alwaysOnTop : _popoutAlwaysOnTop
+        });
+      } else if (openRes.mode && openRes.mode !== "island") {
+        clearIslandRestoreState();
+      }
     }
     return openRes;
   })();
@@ -2062,7 +2295,7 @@ function parseOptionalPositiveNumber(raw) {
   return Number.isFinite(n) && n > 0 ? n : undefined;
 }
 
-function refreshWallClockTtl(diag, explicitTtlSec) {
+function refreshWallClockTtl(diag, explicitTtlSec, highReasoningSoftCompactRatio = undefined) {
   const nowMs = Date.now();
   if (!diag || !diag.lastPlannerAt) return diag ? { ...diag, serverNowMs: nowMs } : diag;
   const safeTtl =
@@ -2085,9 +2318,18 @@ function refreshWallClockTtl(diag, explicitTtlSec) {
     idleSeconds,
     ttlSec: safeTtl,
     weightedHitRate: diag.weightedHitRate || 0,
+    warnTokens: diag.warnTokens || CONTEXT_WARN_TOKENS,
     criticalTokens: diag.criticalTokens || CONTEXT_CRITICAL_TOKENS,
     coldCompactTokens: diag.coldCompactTokens || 60000,
-    delayHotMinTokens: diag.delayHotMinTokens || 30000
+    delayHotMinTokens: diag.delayHotMinTokens || 30000,
+    compactionCount: diag.compactionCount || 0,
+    postCompactRetentionRatio: diag.postCompactRetentionRatio ?? null,
+    loopCritical: diag?.loopWatch?.status === "critical",
+    highReasoning: isHighReasoningModel(diag.currentModel || diag.modelProfile?.id || ""),
+    thinkingCostSharePct: diag.thinkingCostSharePct || 0,
+    effectiveInputWindowTokens:
+      diag.modelProfile?.effectiveInputWindowTokens || diag.modelProfile?.windowTokens || 0,
+    ...(highReasoningSoftCompactRatio !== undefined ? { highReasoningSoftCompactRatio } : {})
   });
   const hasActiveCheckIssue = Boolean(
     diag?.checkStatus?.latestCheck?.outcome === "timeout" ||
@@ -2741,13 +2983,14 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
   const envWindowTokens = parseOptionalPositiveNumber(cfg.windowTokens);
   const envWarnTokens = parseOptionalPositiveNumber(cfg.warnTokens);
   const envCritTokens = parseOptionalPositiveNumber(cfg.criticalTokens);
+  const softCompactRatio = cfg.highReasoningSoftCompactRatio;
   const isSpecificConv = scope === "conversation" && convId && convId !== "default" && convId !== "all" && convId !== "app";
   const convDiagGraceKey =
     !unboundHostTab && isSpecificConv
-      ? `conv:${convId}:${explicitTtlSec ?? "auto"}:${envWindowTokens ?? ""}:${envWarnTokens ?? ""}:${envCritTokens ?? ""}:${data.cwd || ""}`
+      ? `conv:${convId}:${explicitTtlSec ?? "auto"}:${envWindowTokens ?? ""}:${envWarnTokens ?? ""}:${envCritTokens ?? ""}:${softCompactRatio ?? ""}:${data.cwd || ""}`
       : "";
   const buildGraceDiagResponse = (prevEntry, kaBase = ttlKeepalive) => {
-    const graceDiag = refreshWallClockTtl(prevEntry.diag, explicitTtlSec);
+    const graceDiag = refreshWallClockTtl(prevEntry.diag, explicitTtlSec, softCompactRatio);
     const graceResolvedId = prevEntry.resolvedConvId || (isSpecificConv ? convId : "");
     const resolvedWinTokens =
       Number(graceDiag?.modelProfile?.windowTokens) > 0
@@ -2764,7 +3007,8 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
     const effectiveDiag =
       conversationActive &&
       graceDiag.watermark !== "critical" &&
-      graceDiag.compactAdvice === "opportunistic_cold_compact"
+      (graceDiag.compactAdvice === "opportunistic_cold_compact" ||
+        graceDiag.compactAdvice === "high_reasoning_purify")
         ? { ...graceDiag, compactAdvice: "none" }
         : graceDiag;
     const allowCheckExcerpts = Boolean(
@@ -3050,7 +3294,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
     const obsWorkspaceCwd = resolveObsWorkspaceCwd();
     const historicalTtlByProfile = store.getAllModelTtlCalibrations();
     const calStamp = formatCalibrationCacheStamp(historicalTtlByProfile);
-    const baseKeyPrefix = `${transcriptPath}:${explicitTtlSec ?? "auto"}:${envWindowTokens ?? ""}:${envWarnTokens ?? ""}:${envCritTokens ?? ""}:${obsWorkspaceCwd}`;
+    const baseKeyPrefix = `${transcriptPath}:${explicitTtlSec ?? "auto"}:${envWindowTokens ?? ""}:${envWarnTokens ?? ""}:${envCritTokens ?? ""}:${softCompactRatio ?? ""}:${obsWorkspaceCwd}`;
     lastBaseKeyPrefix = baseKeyPrefix;
     lastEffectiveKeepalive = effectiveTtlKeepalive;
     const siblingCompact =
@@ -3068,7 +3312,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       cached.size === st.size &&
       (cached.compactSig || "") === compactSig
     ) {
-      diag = refreshWallClockTtl(cached.diag, explicitTtlSec);
+      diag = refreshWallClockTtl(cached.diag, explicitTtlSec, softCompactRatio);
       if (diag?.turnsWithUsage > 0 && diag?.currentContextTokens > 0) {
         const validRecord = {
           ts: Date.now(),
@@ -3110,6 +3354,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       if (envWindowTokens !== undefined) diagOpts.windowTokens = envWindowTokens;
       if (envWarnTokens !== undefined) diagOpts.warnTokens = envWarnTokens;
       if (envCritTokens !== undefined) diagOpts.criticalTokens = envCritTokens;
+      if (softCompactRatio !== undefined) diagOpts.highReasoningSoftCompactRatio = softCompactRatio;
       const prevValid =
         steps.length === 0
           ? getLastValidDiagEntry(baseKeyPrefix, nowMs) ||
@@ -3121,7 +3366,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
         prevValid.diag?.turnsWithUsage > 0 &&
         prevValid.diag?.currentContextTokens > 0
       ) {
-        diag = refreshWallClockTtl(prevValid.diag, explicitTtlSec);
+        diag = refreshWallClockTtl(prevValid.diag, explicitTtlSec, softCompactRatio);
       } else {
         diag = analyzeTranscriptCache(steps, {
           ...diagOpts,
@@ -3287,7 +3532,8 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
     if (
       conversationActive &&
       diag.watermark !== "critical" &&
-      diag.compactAdvice === "opportunistic_cold_compact"
+      (diag.compactAdvice === "opportunistic_cold_compact" ||
+        diag.compactAdvice === "high_reasoning_purify")
     ) {
       diag = { ...diag, compactAdvice: "none" };
     }
@@ -4100,7 +4346,8 @@ function getHandoffPayload(data = {}, defaultConvId = "default", safetyAuditOpti
     markdown: brief.markdown,
     summary: brief.summary,
     bytes: brief.bytes,
-    truncated: brief.truncated
+    truncated: brief.truncated,
+    compactCommand: brief.compactCommand
   };
 
   if (mode === "agent") {
@@ -4538,6 +4785,9 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
         lang: info.lang,
         prefsSeq: _popoutLivePrefs.prefsSeq + 1
       };
+      if (isLiveIslandChild()) {
+        saveIslandRestoreState({ lang: info.lang }, { store });
+      }
       notifyIslandSubscribers("setUiLang");
     }
     return {
@@ -5943,6 +6193,7 @@ if (isDirectRun) {
     livenessGuard = maybeStartHostLivenessGuard({
       env: process.env,
       onHostGone: () => {
+        clearIslandRestoreState();
         void shutdownCleanly(0);
       }
     });
@@ -6024,6 +6275,35 @@ if (isDirectRun) {
     }, 1500);
     startupCheckTimer.unref?.();
 
+    const startupIslandRestoreTimer = setTimeout(() => {
+      void maybeRestorePersistedIsland({
+        env: process.env,
+        platform: process.platform,
+        isShuttingDown: () => shuttingDown,
+        openPopoutFn: (saved) =>
+          handlePopoutMutation(
+            {
+              action: "open",
+              focusExisting: false,
+              theme: saved.theme,
+              palette: saved.palette,
+              lang: saved.lang,
+              alwaysOnTop: saved.alwaysOnTop
+            },
+            {
+              resolveUrl: () =>
+                ensurePopoutCompanionServer({
+                  quotaCoordinator: defaultQuotaCoordinator,
+                  onAutoInstallEnabled: triggerBackgroundAutoUpdate
+                }),
+              env: process.env,
+              platform: process.platform
+            }
+          )
+      }).catch(() => {});
+    }, 1500);
+    startupIslandRestoreTimer.unref?.();
+
     const periodicAutoCheckTimer = setInterval(() => {
       void triggerBackgroundAutoUpdate();
     }, 6 * 60 * 60_000);
@@ -6072,6 +6352,7 @@ if (isDirectRun) {
           lang: resolvePopoutLiveLang({ env: process.env }),
           showQuota: resolvePopoutShowQuota(),
           hostOnly: resolvePopoutHostOnly(),
+          parentPid: process.pid,
           onIslandSpawned: attachIslandChild,
           preferredBrowser
         }).then((res) => {

@@ -22,6 +22,7 @@ const WARN_WINDOW_RATIO = 0.65;
 const CRITICAL_WINDOW_RATIO = 0.80;
 const COLD_COMPACT_WINDOW_RATIO = 0.30;
 const DELAY_HOT_WINDOW_RATIO = 0.15;
+export const HIGH_REASONING_SOFT_COMPACT_RATIO = 0.50;
 
 /**
  * Lightweight model-aware KV-cache profile table (ordered most-specific first).
@@ -506,18 +507,50 @@ export function computeCacheWarmth({
   idleSeconds = null,
   ttlSec = DEFAULT_CACHE_TTL_SEC,
   weightedHitRate = 0,
+  warnTokens = CONTEXT_WARN_TOKENS,
   criticalTokens = CONTEXT_CRITICAL_TOKENS,
   coldCompactTokens = 60000,
   delayHotMinTokens = 30000,
-  minCacheableTokens = MIN_CACHEABLE_CONTEXT_TOKENS
+  minCacheableTokens = MIN_CACHEABLE_CONTEXT_TOKENS,
+  compactionCount = 0,
+  postCompactRetentionRatio = null,
+  loopCritical = false,
+  highReasoning = false,
+  thinkingCostSharePct = 0,
+  effectiveInputWindowTokens = 0,
+  highReasoningSoftCompactRatio = HIGH_REASONING_SOFT_COMPACT_RATIO
 } = {}) {
   const safeTtl = Number.isFinite(ttlSec) && ttlSec > 0 ? ttlSec : DEFAULT_CACHE_TTL_SEC;
+  const safeWarn = Number.isFinite(warnTokens) && warnTokens > 0 ? warnTokens : CONTEXT_WARN_TOKENS;
   const safeColdMin = Number.isFinite(coldCompactTokens) && coldCompactTokens > 0 ? coldCompactTokens : 60000;
   const safeDelayMin = Number.isFinite(delayHotMinTokens) && delayHotMinTokens > 0 ? delayHotMinTokens : 30000;
   const safeMinCacheable =
     Number.isFinite(minCacheableTokens) && minCacheableTokens > 0
       ? minCacheableTokens
       : MIN_CACHEABLE_CONTEXT_TOKENS;
+  const safeCompactionCount =
+    Number.isFinite(Number(compactionCount)) && Number(compactionCount) > 0
+      ? Math.floor(Number(compactionCount))
+      : 0;
+  const safeRetention =
+    postCompactRetentionRatio !== null &&
+    postCompactRetentionRatio !== undefined &&
+    Number.isFinite(Number(postCompactRetentionRatio))
+      ? Number(postCompactRetentionRatio)
+      : null;
+  const safeThinkingShare =
+    Number.isFinite(Number(thinkingCostSharePct)) && Number(thinkingCostSharePct) > 0
+      ? Number(thinkingCostSharePct)
+      : 0;
+  const safeWindow =
+    Number.isFinite(Number(effectiveInputWindowTokens)) && Number(effectiveInputWindowTokens) > 0
+      ? Number(effectiveInputWindowTokens)
+      : 0;
+  const safeSoftRatio =
+    Number.isFinite(Number(highReasoningSoftCompactRatio)) && Number(highReasoningSoftCompactRatio) > 0
+      ? Number(highReasoningSoftCompactRatio)
+      : 0;
+
   let cacheTemperature = "cold";
   if (currentContextTokens >= safeMinCacheable && Number.isFinite(idleSeconds)) {
     if (idleSeconds < Math.min(60, safeTtl)) cacheTemperature = "hot";
@@ -525,9 +558,30 @@ export function computeCacheWarmth({
     else cacheTemperature = "cold";
   }
 
+  const softThreshold =
+    Boolean(highReasoning) && safeWindow > 0 && safeSoftRatio > 0
+      ? Math.round(safeWindow * safeSoftRatio)
+      : Infinity;
+  const isHighReasoningSoftZone =
+    currentContextTokens >= softThreshold &&
+    (cacheTemperature === "cold" || safeThinkingShare >= 60);
+  const preferFreshWindow =
+    safeCompactionCount >= 2 ||
+    (safeRetention !== null && safeRetention >= 0.45 && safeCompactionCount >= 1) ||
+    Boolean(loopCritical);
+
   let compactAdvice = "none";
-  if (currentContextTokens >= criticalTokens) {
+  if (
+    (currentContextTokens >= criticalTokens ||
+      (currentContextTokens >= safeWarn && cacheTemperature === "cold") ||
+      isHighReasoningSoftZone) &&
+    preferFreshWindow
+  ) {
+    compactAdvice = "handoff_fresh_window";
+  } else if (currentContextTokens >= criticalTokens) {
     compactAdvice = "critical_compact";
+  } else if (isHighReasoningSoftZone) {
+    compactAdvice = "high_reasoning_purify";
   } else if (cacheTemperature === "cold" && currentContextTokens >= safeColdMin) {
     compactAdvice = "opportunistic_cold_compact";
   } else if (cacheTemperature !== "cold" && weightedHitRate >= 0.85 && currentContextTokens >= safeDelayMin) {

@@ -3556,12 +3556,18 @@ test("v1.15.2: Popout companion TTL overlap guard — compact ZH/EN TTL & warm c
 });
 
 test("v1.16.2: Popout companion Win11 DWM titlebar tinting, /api/popout setTheme validation, favicon route & live VM sync", async () => {
-  // 1. Chrome color table & Win32 helper DWM wiring (8 combos: macaron/sakura/unit00/classic x light/mocha)
+  // 1. Chrome color table & Win32 helper DWM wiring (14 combos: macaron/sakura/unit00/kairos/pandora/echo3/classic x light/mocha)
   assert.deepEqual(Object.keys(POPOUT_CHROME_THEMES).sort(), [
     "classic:light",
     "classic:mocha",
+    "echo3:light",
+    "echo3:mocha",
+    "kairos:light",
+    "kairos:mocha",
     "macaron:light",
     "macaron:mocha",
+    "pandora:light",
+    "pandora:mocha",
     "sakura:light",
     "sakura:mocha",
     "unit00:light",
@@ -3596,6 +3602,42 @@ test("v1.16.2: Popout companion Win11 DWM titlebar tinting, /api/popout setTheme
     captionColor: "#0A141E",
     textColor: "#82B0D2",
     borderColor: "#264866"
+  });
+  assert.deepEqual(resolvePopoutChromeColors({ theme: "light", palette: "kairos" }), {
+    dark: false,
+    captionColor: "#E9EDF3",
+    textColor: "#475569",
+    borderColor: "#12161E"
+  });
+  assert.deepEqual(resolvePopoutChromeColors({ theme: "mocha", palette: "kairos" }), {
+    dark: true,
+    captionColor: "#0E1117",
+    textColor: "#8D9DB5",
+    borderColor: "#3B4C69"
+  });
+  assert.deepEqual(resolvePopoutChromeColors({ theme: "light", palette: "pandora" }), {
+    dark: false,
+    captionColor: "#EDE1C5",
+    textColor: "#594B3B",
+    borderColor: "#141414"
+  });
+  assert.deepEqual(resolvePopoutChromeColors({ theme: "mocha", palette: "pandora" }), {
+    dark: true,
+    captionColor: "#14171D",
+    textColor: "#94A6B5",
+    borderColor: "#3B4C66"
+  });
+  assert.deepEqual(resolvePopoutChromeColors({ theme: "light", palette: "echo3" }), {
+    dark: false,
+    captionColor: "#E4EEF6",
+    textColor: "#47607E",
+    borderColor: "#101929"
+  });
+  assert.deepEqual(resolvePopoutChromeColors({ theme: "mocha", palette: "echo3" }), {
+    dark: true,
+    captionColor: "#0A0B1E",
+    textColor: "#8CA9C4",
+    borderColor: "#36716B"
   });
   assert.deepEqual(resolvePopoutChromeColors({ theme: "mocha", palette: "classic" }), {
     dark: true,
@@ -4087,9 +4129,24 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
   for (const forbidden of ["Microsoft YaHei", "Segoe UI", "Consolas", "Arial", "Helvetica", "PingFang", "SimSun", "SimHei"]) {
     assert.equal(winSrc.includes(forbidden), false, `WPF island must not reference forbidden font: ${forbidden}`);
   }
-  for (const tk of ["macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "unit00:light", "unit00:mocha", "classic:light", "classic:mocha"]) {
+  for (const tk of ["macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "unit00:light", "unit00:mocha", "kairos:light", "kairos:mocha", "pandora:light", "pandora:mocha", "echo3:light", "echo3:mocha", "classic:light", "classic:mocha"]) {
     assert.ok(winSrc.includes(`"${tk}"`), `WPF island must define theme key ${tk}`);
   }
+  assert.ok(
+    winSrc.includes("class ComicTextVisual") &&
+      winSrc.includes("CreateButtonTemplate") &&
+      winSrc.includes("MountMirror") &&
+      winSrc.includes('new FontFamily("Source Han Sans CN")'),
+    "WPF island must render Borderlands comic-ink outlined text strictly using Source Han Sans CN"
+  );
+  assert.ok(
+    winSrc.includes("Select-IslandPalette") &&
+      winSrc.includes("Select-IslandMode") &&
+      winSrc.includes("Populate-ThemeMenuContainer") &&
+      winSrc.includes('$themeMenu.PlacementTarget = $el["ThemeBtn"]') &&
+      winSrc.includes("$script:miThemeSub"),
+    "WPF island must expose a palette + light/dark dropdown menu on ThemeBtn and folded theme submenu in ContextMenu"
+  );
   assert.ok(winSrc.includes("ThermBulbOuter") && winSrc.includes("ThermBulbFill") && winSrc.includes("PillThermBulbFill"));
   assert.ok(winSrc.includes("Recalibrate-CardHeight"), "WPF island must auto-calibrate expanded card height to prevent button clipping");
   assert.ok(winSrc.includes('$status.lang') && winSrc.includes('setUiLang'), "WPF island must live-sync language with side panel");

@@ -9,7 +9,7 @@
           }
         } catch {}
         var mode = saved === 'light' || saved === 'mocha' || saved === 'auto' ? saved : 'auto';
-        var palette = savedPalette === 'classic' || savedPalette === 'sakura' || savedPalette === 'unit00' || savedPalette === 'macaron' ? savedPalette : 'macaron';
+        var palette = savedPalette === 'classic' || savedPalette === 'sakura' || savedPalette === 'unit00' || savedPalette === 'kairos' || savedPalette === 'pandora' || savedPalette === 'echo3' || savedPalette === 'macaron' ? savedPalette : 'macaron';
         var dark = mode === 'mocha' || (mode === 'auto' && typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches);
         var root = document.documentElement;
         var isPopout = false;
@@ -34,7 +34,13 @@
             ? (dark ? '#1A0E14' : '#FFF5F8')
             : palette === 'unit00'
               ? (dark ? '#0A141E' : '#F8FCFF')
-              : (dark ? '#0F1116' : '#F4F4F0');
+              : palette === 'kairos'
+                ? (dark ? '#0E1117' : '#E9EDF3')
+                : palette === 'pandora'
+                  ? (dark ? '#14171D' : '#EDE1C5')
+                  : palette === 'echo3'
+                    ? (dark ? '#0A0B1E' : '#E4EEF6')
+                    : (dark ? '#0F1116' : '#F4F4F0');
         var meta =
           (typeof document.getElementById === 'function' && document.getElementById('theme-color-meta')) ||
           (typeof document.querySelector === 'function' && document.querySelector('meta[name="theme-color"]')) ||

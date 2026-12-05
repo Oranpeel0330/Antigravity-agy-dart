@@ -145,6 +145,7 @@
     let lastHandoffMarkdown = '';
     let handoffCopyResetTimer = null;
     let handoffPromptCopyResetTimer = null;
+    let handoffCompactCopyResetTimer = null;
     let guidanceHandoffCopyResetTimer = null;
     const HANDOFF_GREETING_MODES = ['baby', 'partner', 'wingman', 'none', 'custom'];
     const HANDOFF_GREETING_CUSTOM_MAX_CHARS = 24;
@@ -295,6 +296,7 @@
     let popoutQuickHandoffBusyKind = '';
     let popoutQuickPromptResetTimer = null;
     let popoutQuickBriefResetTimer = null;
+    let popoutQuickCompactResetTimer = null;
     let popoutQuickActionSeq = 0;
     let lastAppliedHostFocusTs = 0;
     let lastAutoFollowAnchorTs = 0;
@@ -1018,9 +1020,26 @@
       updatePopoutHandoffControls();
     }
 
+    function resolveCompactCommandText(snap, lang) {
+      const safeLang = lang === 'en' ? 'en' : 'zh';
+      const cmdObj = snap && snap.compactCommand && typeof snap.compactCommand === 'object' ? snap.compactCommand : null;
+      const direct = cmdObj && typeof cmdObj[safeLang] === 'string' && cmdObj[safeLang].trim()
+        ? cmdObj[safeLang].trim()
+        : cmdObj && typeof cmdObj.zh === 'string' && cmdObj.zh.trim()
+          ? cmdObj.zh.trim()
+          : cmdObj && typeof cmdObj.en === 'string' && cmdObj.en.trim()
+            ? cmdObj.en.trim()
+            : '';
+      if (direct) return direct.replace(/[\r\n]+/g, ' ');
+      return safeLang === 'en'
+        ? '/compact Preserve current task goal, user constraints, modified files, and failing checks; Drop exploratory reads and stale logs; call ctx_resume({}) after compacting and continue.'
+        : '/compact 保留当前任务目标、用户红线约束、已修改文件与未通过测试；丢弃中间翻文件与旧试错日志；压缩后调用 ctx_resume({}) 继续当前任务。';
+    }
+
     function updatePopoutHandoffControls() {
       const promptBtn = document.getElementById('popout-copy-prompt-btn');
       const briefBtn = document.getElementById('popout-copy-brief-btn');
+      const compactBtn = document.getElementById('popout-copy-compact-btn');
       const toggleBtn = document.getElementById('popout-preview-toggle-btn');
       const toggleLabel = document.getElementById('popout-preview-toggle-label');
       const statusEl = document.getElementById('popout-handoff-status');
@@ -1047,6 +1066,16 @@
         }
       }
 
+      if (compactBtn) {
+        compactBtn.disabled = isBusy || !confirmedConv;
+        compactBtn.title = confirmedConv ? t('popoutCopyCompactTip') : t('popoutHandoffNoTarget');
+        if (popoutQuickHandoffBusyKind === 'compact') {
+          compactBtn.textContent = t('popoutHandoffBusy');
+        } else if (popoutQuickCompactResetTimer === null) {
+          compactBtn.textContent = t('popoutCopyCompactBtn');
+        }
+      }
+
       if (toggleBtn) {
         if (typeof toggleBtn.setAttribute === 'function') {
           toggleBtn.setAttribute('aria-expanded', handoffDrawerOpen ? 'true' : 'false');
@@ -1060,9 +1089,15 @@
         if (!confirmedConv) {
           statusEl.className = 'popout-handoff-status';
           statusEl.textContent = t('popoutHandoffNoTarget');
+        } else if (cachedCompactAdvice === 'handoff_fresh_window') {
+          statusEl.className = 'popout-handoff-status is-danger';
+          statusEl.textContent = t('handoffCueFreshWindow');
         } else if (cachedCompactAdvice === 'critical_compact') {
           statusEl.className = 'popout-handoff-status is-danger';
           statusEl.textContent = t('handoffCueCompact');
+        } else if (cachedCompactAdvice === 'high_reasoning_purify') {
+          statusEl.className = 'popout-handoff-status is-warn';
+          statusEl.textContent = t('handoffCuePurify');
         } else if (cachedCompactAdvice === 'opportunistic_cold_compact') {
           statusEl.className = 'popout-handoff-status is-warn';
           statusEl.textContent = t('handoffCueCold');
@@ -1074,7 +1109,7 @@
     }
 
     async function quickCopyPopoutHandoff(kind) {
-      const normKind = kind === 'prompt' ? 'prompt' : 'brief';
+      const normKind = kind === 'prompt' ? 'prompt' : kind === 'compact' ? 'compact' : 'brief';
       if (popoutQuickHandoffBusyKind) {
         return { ok: false, reason: 'busy' };
       }
@@ -1095,7 +1130,11 @@
 
       const flashQuickCopyBtn = (labelKey) => {
         const btn = document.getElementById(
-          normKind === 'prompt' ? 'popout-copy-prompt-btn' : 'popout-copy-brief-btn'
+          normKind === 'prompt'
+            ? 'popout-copy-prompt-btn'
+            : normKind === 'compact'
+              ? 'popout-copy-compact-btn'
+              : 'popout-copy-brief-btn'
         );
         if (!btn) return;
         btn.textContent = t(labelKey);
@@ -1103,6 +1142,12 @@
           if (popoutQuickPromptResetTimer !== null) clearTimeout(popoutQuickPromptResetTimer);
           popoutQuickPromptResetTimer = setTimeout(() => {
             popoutQuickPromptResetTimer = null;
+            updatePopoutHandoffControls();
+          }, 2000);
+        } else if (normKind === 'compact') {
+          if (popoutQuickCompactResetTimer !== null) clearTimeout(popoutQuickCompactResetTimer);
+          popoutQuickCompactResetTimer = setTimeout(() => {
+            popoutQuickCompactResetTimer = null;
             updatePopoutHandoffControls();
           }, 2000);
         } else {
@@ -1148,6 +1193,8 @@
             void commitHandoffGreetingCustom(cachedHandoffGreeting.custom, { fromDebounce: true });
           }
           text = buildSemanticHandoffPrompt(snap, currentLang);
+        } else if (normKind === 'compact') {
+          text = resolveCompactCommandText(snap, currentLang);
         } else {
           text = snap?.markdown || '';
         }
@@ -1165,7 +1212,11 @@
         }
         flashQuickCopyBtn(
           copied
-            ? (normKind === 'prompt' ? 'handoffPromptCopiedBtn' : 'copiedBtn')
+            ? (normKind === 'prompt'
+                ? 'handoffPromptCopiedBtn'
+                : normKind === 'compact'
+                  ? 'handoffCompactCopiedBtn'
+                  : 'copiedBtn')
             : 'copyFailedBtn'
         );
         return {
@@ -3939,11 +3990,25 @@
       const cue = document.getElementById('kv-handoff-cue');
       if (!btn) return;
       const advice = cachedCompactAdvice;
-      if (advice === 'critical_compact') {
+      if (advice === 'handoff_fresh_window') {
+        btn.className = 'btn btn-secondary btn-sm is-danger';
+        btn.title = t('handoffTipFreshWindow');
+        if (cue) {
+          cue.textContent = t('handoffCueFreshWindow');
+          cue.className = 'cue-tag';
+        }
+      } else if (advice === 'critical_compact') {
         btn.className = 'btn btn-secondary btn-sm is-warn';
         btn.title = t('handoffTipCritical');
         if (cue) {
           cue.textContent = t('handoffCueCompact');
+          cue.className = 'cue-tag';
+        }
+      } else if (advice === 'high_reasoning_purify') {
+        btn.className = 'btn btn-secondary btn-sm is-warn';
+        btn.title = t('handoffTipPurify');
+        if (cue) {
+          cue.textContent = t('handoffCuePurify');
           cue.className = 'cue-tag';
         }
       } else if (advice === 'opportunistic_cold_compact') {
@@ -4098,7 +4163,7 @@
           tempEl.className = 'meta-tag is-info';
           tempEl.textContent = t('tempWarm');
         }
-        if (cachedCompactAdvice === 'opportunistic_cold_compact') {
+        if (cachedCompactAdvice === 'opportunistic_cold_compact' || cachedCompactAdvice === 'high_reasoning_purify') {
           updateHandoffButtonStyle('none');
         }
         renderManualWarmControls(snap, true);
@@ -4174,8 +4239,20 @@
         }
       }
 
-      if (snap.ttlStatus === 'expired' && kvTtlState.compactAdvice !== 'critical_compact' && kvTtlState.currentContextTokens >= kvTtlState.coldCompactTokens) {
-        updateHandoffButtonStyle('opportunistic_cold_compact');
+      if (snap.ttlStatus === 'expired') {
+        if (
+          kvTtlState.compactAdvice === 'handoff_fresh_window' ||
+          kvTtlState.compactAdvice === 'high_reasoning_purify'
+        ) {
+          if (cachedCompactAdvice !== kvTtlState.compactAdvice) {
+            updateHandoffButtonStyle(kvTtlState.compactAdvice);
+          }
+        } else if (
+          kvTtlState.compactAdvice !== 'critical_compact' &&
+          kvTtlState.currentContextTokens >= kvTtlState.coldCompactTokens
+        ) {
+          updateHandoffButtonStyle('opportunistic_cold_compact');
+        }
       }
       renderManualWarmControls(snap, false);
     }
@@ -4630,6 +4707,7 @@
     function updateHandoffActionButtons() {
       const copyBtn = document.getElementById('kv-handoff-copy-btn');
       const promptBtn = document.getElementById('kv-handoff-prompt-btn');
+      const compactBtn = document.getElementById('kv-handoff-compact-btn');
       const snap = cachedHandoffSnapshot;
       const hasFact = isHandoffSnapshotCurrent(snap);
       const hasPrompt =
@@ -4648,6 +4726,13 @@
         promptBtn.title = hasPrompt ? t('handoffPromptTip') : t('handoffPromptDisabledOverview');
         if (handoffPromptCopyResetTimer === null) {
           promptBtn.textContent = t('copyPromptBtn');
+        }
+      }
+      if (compactBtn) {
+        compactBtn.disabled = !hasFact;
+        compactBtn.title = t('handoffCompactTip');
+        if (handoffCompactCopyResetTimer === null) {
+          compactBtn.textContent = t('copyCompactBtn');
         }
       }
       updatePopoutHandoffControls();
@@ -4696,6 +4781,10 @@
         clearTimeout(handoffPromptCopyResetTimer);
         handoffPromptCopyResetTimer = null;
       }
+      if (handoffCompactCopyResetTimer !== null) {
+        clearTimeout(handoffCompactCopyResetTimer);
+        handoffCompactCopyResetTimer = null;
+      }
       handoffDrawerTargetedAlert = true;
       handoffDrawerTargetedEnded = true;
       renderTargetedHandoffAlertEndedUi();
@@ -4721,6 +4810,10 @@
         clearTimeout(handoffPromptCopyResetTimer);
         handoffPromptCopyResetTimer = null;
       }
+      if (handoffCompactCopyResetTimer !== null) {
+        clearTimeout(handoffCompactCopyResetTimer);
+        handoffCompactCopyResetTimer = null;
+      }
       if (popoutQuickPromptResetTimer !== null) {
         clearTimeout(popoutQuickPromptResetTimer);
         popoutQuickPromptResetTimer = null;
@@ -4728,6 +4821,10 @@
       if (popoutQuickBriefResetTimer !== null) {
         clearTimeout(popoutQuickBriefResetTimer);
         popoutQuickBriefResetTimer = null;
+      }
+      if (popoutQuickCompactResetTimer !== null) {
+        clearTimeout(popoutQuickCompactResetTimer);
+        popoutQuickCompactResetTimer = null;
       }
       const isTargetedAggregateDrawer = Boolean(
         handoffDrawerOpen && handoffDrawerTargetedAlert && currentScope !== 'conversation'
@@ -5622,6 +5719,23 @@
       }
     }
 
+    async function copyCompactCommand() {
+      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
+      if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) return;
+      const btn = document.getElementById('kv-handoff-compact-btn');
+      const cmdText = resolveCompactCommandText(cachedHandoffSnapshot, currentLang);
+      if (!cmdText) return;
+      const copied = await copyTextToClipboard(cmdText);
+      if (btn) {
+        btn.textContent = copied ? t('handoffCompactCopiedBtn') : t('copyFailedBtn');
+        if (handoffCompactCopyResetTimer !== null) clearTimeout(handoffCompactCopyResetTimer);
+        handoffCompactCopyResetTimer = setTimeout(() => {
+          btn.textContent = t('copyCompactBtn');
+          handoffCompactCopyResetTimer = null;
+        }, 2000);
+      }
+    }
+
     const KV_COMPOSITION_SEGMENTS = [
       { key: 'thinking', label: 'Thinking', bgClass: 'seg-bg-thinking' },
       { key: 'fileReads', label: 'File Reads', bgClass: 'seg-bg-fileReads' },
@@ -6041,9 +6155,9 @@
       if (isCritical) {
         const failDetail = latestRealFailure || (latestCheck?.outcome === 'fail' ? latestCheck : null);
         return {
-          kind: 'critical',
+          kind: kv.compactAdvice === 'handoff_fresh_window' ? 'fresh_window' : 'critical',
           tone: 'is-danger',
-          text: t('guidanceCritical'),
+          text: kv.compactAdvice === 'handoff_fresh_window' ? t('guidanceFreshWindow') : t('guidanceCritical'),
           showHandoffBtn: true,
           errorDetail: failDetail,
           errorIsPrevious: Boolean(failDetail && latestCheck?.outcome === 'timeout')
@@ -6121,6 +6235,30 @@
           errorDetail: failDetail,
           errorIsPrevious: false
         };
+      }
+
+      // Priority 3.5: Warn/Ok watermark fresh-window or high-reasoning purify guidance (never masks active check failures)
+      if (hasTx && (kv.watermark === 'warn' || kv.watermark === 'ok')) {
+        if (kv.compactAdvice === 'handoff_fresh_window') {
+          return {
+            kind: 'fresh_window',
+            tone: 'is-danger',
+            text: t('guidanceFreshWindow'),
+            showHandoffBtn: true,
+            errorDetail: null,
+            errorIsPrevious: false
+          };
+        }
+        if (kv.compactAdvice === 'high_reasoning_purify') {
+          return {
+            kind: 'purify',
+            tone: 'is-warn',
+            text: t('guidancePurify'),
+            showHandoffBtn: true,
+            errorDetail: null,
+            errorIsPrevious: false
+          };
+        }
       }
 
       // Priority 4: Latest related check passed (and no unresolved failures)
@@ -6588,7 +6726,10 @@
 
       renderSynthesizedContextSummary();
       updateHandoffButtonStyle(
-        kvTurnActive && kv.compactAdvice === 'opportunistic_cold_compact' ? 'none' : kv.compactAdvice
+        kvTurnActive &&
+          (kv.compactAdvice === 'opportunistic_cold_compact' || kv.compactAdvice === 'high_reasoning_purify')
+          ? 'none'
+          : kv.compactAdvice
       );
       syncKvTtlState(kv);
       const isMultiSessionKv = Number(kv.sessions) > 1;
@@ -10838,6 +10979,10 @@
         clearTimeout(handoffPromptCopyResetTimer);
         handoffPromptCopyResetTimer = null;
       }
+      if (handoffCompactCopyResetTimer !== null) {
+        clearTimeout(handoffCompactCopyResetTimer);
+        handoffCompactCopyResetTimer = null;
+      }
       if (handoffGreetingCustomDebounceTimer !== null) {
         clearTimeout(handoffGreetingCustomDebounceTimer);
         handoffGreetingCustomDebounceTimer = null;
@@ -10849,6 +10994,10 @@
       if (popoutQuickBriefResetTimer !== null) {
         clearTimeout(popoutQuickBriefResetTimer);
         popoutQuickBriefResetTimer = null;
+      }
+      if (popoutQuickCompactResetTimer !== null) {
+        clearTimeout(popoutQuickCompactResetTimer);
+        popoutQuickCompactResetTimer = null;
       }
       if (wdCopyResetTimer !== null) {
         clearTimeout(wdCopyResetTimer);

@@ -4019,11 +4019,22 @@ export class WatchdogMonitor {
             ? `/${Math.round(winTokens / 1000)}k (${Math.min(100, Math.round((ctxTokens / winTokens) * 100))}%)`
             : "";
 
-        const title = isZh ? `agy-dart${titleTag}：上下文快满了` : `agy-dart${titleTag}: Context Almost Full`;
+        const preferFreshWin = lease.compactAdvice === "handoff_fresh_window";
+        const title = preferFreshWin
+          ? isZh
+            ? `agy-dart${titleTag}：建议换新窗继续`
+            : `agy-dart${titleTag}: Start a Fresh Window`
+          : isZh
+            ? `agy-dart${titleTag}：上下文快满了`
+            : `agy-dart${titleTag}: Context Almost Full`;
         const body = sanitizeWatchdogText(
-          isZh
-            ? `${bodyPrefix}上下文已达 ${ctxK}k${winPart}，建议阶段收尾后复制面板「交接简报」并执行 /compact。`
-            : `${bodyPrefix}Context at ${ctxK}k${winPart}. Copy Sidecar Handoff Brief and /compact at next milestone.`,
+          preferFreshWin
+            ? isZh
+              ? `${bodyPrefix}上下文已达 ${ctxK}k${winPart}，建议复制面板「交接简报」并新开对话继续。`
+              : `${bodyPrefix}Context at ${ctxK}k${winPart}. Copy Sidecar Handoff Brief and open a fresh conversation.`
+            : isZh
+              ? `${bodyPrefix}上下文已达 ${ctxK}k${winPart}，建议阶段收尾后复制面板「交接简报」并执行 /compact。`
+              : `${bodyPrefix}Context at ${ctxK}k${winPart}. Copy Sidecar Handoff Brief and /compact at next milestone.`,
           220
         );
 

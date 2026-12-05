@@ -1289,7 +1289,9 @@ export function createTools({
   getCwd = () => process.cwd(),
   getWorkspaceState = null,
   getSessionId = () => "default",
-  getDirectConversationId = null
+  getDirectConversationId = null,
+  recoveryBrainRoots = undefined,
+  includeDefaultBrainRoots = true
 }) {
   ensureMcpEventLoopMonitor();
   const resolveWs = () => {
@@ -2128,6 +2130,37 @@ export function createTools({
         recentEvents: Array.isArray(state.recentEvents) ? [...state.recentEvents] : []
       };
 
+      // Enrich ctx_resume with verified conversation user constraints & open task.md items (fail-open, lazy import)
+      const confirmedConvCandidate = String(
+        explicitSid ||
+          (typeof getDirectConversationId === "function" ? getDirectConversationId() : "") ||
+          process.env.ANTIGRAVITY_CONVERSATION_ID ||
+          ""
+      ).trim();
+      if (
+        confirmedConvCandidate &&
+        !RESERVED_SESSION_SENTINELS.has(confirmedConvCandidate.toLowerCase()) &&
+        confirmedConvCandidate.length <= 128 &&
+        confirmedConvCandidate !== "." &&
+        confirmedConvCandidate !== ".." &&
+        !confirmedConvCandidate.includes("..") &&
+        /^[A-Za-z0-9._-]+$/.test(confirmedConvCandidate)
+      ) {
+        try {
+          const { extractSessionRecoveryAnchors } = await import("./handoff.js");
+          const anchors = extractSessionRecoveryAnchors(confirmedConvCandidate, {
+            brainRoots: Array.isArray(recoveryBrainRoots) ? recoveryBrainRoots : [],
+            includeDefaultRoots: includeDefaultBrainRoots !== false
+          });
+          if (Array.isArray(anchors?.userConstraints) && anchors.userConstraints.length > 0) {
+            resumePayload.userConstraints = [...anchors.userConstraints];
+          }
+          if (Array.isArray(anchors?.openTasks) && anchors.openTasks.length > 0) {
+            resumePayload.openTasks = [...anchors.openTasks];
+          }
+        } catch {}
+      }
+
       if (
         isAnonymousSession(sessionId) &&
         isCheckpointEmpty &&
@@ -2161,12 +2194,32 @@ export function createTools({
         resumePayload.recentSources.pop();
       }
 
-      // Stages 2-4: Priority-ordered checkpoint compaction (preserves modifiedFiles + status/unresolvedCount)
+      // Stage 2: Trim trailing openTasks while preserving the first open task when possible
+      if (overBudget() && Array.isArray(resumePayload.openTasks)) {
+        while (overBudget() && resumePayload.openTasks.length > 1) {
+          resumePayload.openTasks.pop();
+        }
+      }
+
+      // Stage 3: Priority-ordered checkpoint compaction (preserves modifiedFiles + status/unresolvedCount)
       if (overBudget() && resumePayload.sessionCheckpoint) {
         compactSessionCheckpointForBudget(resumePayload.sessionCheckpoint, overBudget);
       }
       if (overBudget() && "hint" in resumePayload) {
         delete resumePayload.hint;
+      }
+
+      // Stage 4: Last-resort drops: remaining openTasks first, userConstraints very last
+      if (overBudget() && Array.isArray(resumePayload.openTasks)) {
+        delete resumePayload.openTasks;
+      }
+      if (overBudget() && Array.isArray(resumePayload.userConstraints)) {
+        while (overBudget() && resumePayload.userConstraints.length > 0) {
+          resumePayload.userConstraints.pop();
+        }
+        if (resumePayload.userConstraints.length === 0) {
+          delete resumePayload.userConstraints;
+        }
       }
 
       return resumePayload;

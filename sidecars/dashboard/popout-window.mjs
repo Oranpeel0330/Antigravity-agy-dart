@@ -108,6 +108,42 @@ export const POPOUT_CHROME_THEMES = Object.freeze({
     textColor: "#82B0D2",
     borderColor: "#264866"
   }),
+  "kairos:light": Object.freeze({
+    dark: false,
+    captionColor: "#E9EDF3",
+    textColor: "#475569",
+    borderColor: "#12161E"
+  }),
+  "kairos:mocha": Object.freeze({
+    dark: true,
+    captionColor: "#0E1117",
+    textColor: "#8D9DB5",
+    borderColor: "#3B4C69"
+  }),
+  "pandora:light": Object.freeze({
+    dark: false,
+    captionColor: "#EDE1C5",
+    textColor: "#594B3B",
+    borderColor: "#141414"
+  }),
+  "pandora:mocha": Object.freeze({
+    dark: true,
+    captionColor: "#14171D",
+    textColor: "#94A6B5",
+    borderColor: "#3B4C66"
+  }),
+  "echo3:light": Object.freeze({
+    dark: false,
+    captionColor: "#E4EEF6",
+    textColor: "#47607E",
+    borderColor: "#101929"
+  }),
+  "echo3:mocha": Object.freeze({
+    dark: true,
+    captionColor: "#0A0B1E",
+    textColor: "#8CA9C4",
+    borderColor: "#36716B"
+  }),
   "classic:light": Object.freeze({
     dark: false,
     captionColor: "#EEF2F6",
@@ -134,10 +170,12 @@ export function hexToChromiumArgbInt32(hex) {
   return unsigned > 0x7fffffff ? unsigned - 0x100000000 : unsigned;
 }
 
+const VALID_POPOUT_PALETTES = new Set(["macaron", "sakura", "unit00", "kairos", "pandora", "echo3", "classic"]);
+
 export function resolvePopoutChromeColors({ theme = "light", palette = "macaron" } = {}) {
   const safeTheme = String(theme || "").trim().toLowerCase() === "mocha" ? "mocha" : "light";
   const rawPalette = String(palette || "").trim().toLowerCase();
-  const safePalette = rawPalette === "classic" || rawPalette === "sakura" || rawPalette === "unit00" ? rawPalette : "macaron";
+  const safePalette = VALID_POPOUT_PALETTES.has(rawPalette) ? rawPalette : "macaron";
   return POPOUT_CHROME_THEMES[`${safePalette}:${safeTheme}`];
 }
 
@@ -1618,6 +1656,19 @@ export async function configurePopoutWindow({
   return { ok: false, supported: true, pinned: false, found: false, error: "win32_configure_unexpected_output" };
 }
 
+export function sanitizeIslandLogPath(rawPath, platform = process.platform) {
+  if (typeof rawPath !== "string") return "";
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.length > 512) return "";
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return "";
+  if (trimmed.startsWith("\\\\") || trimmed.startsWith("//")) return "";
+  const segments = trimmed.split(/[\\/]+/);
+  if (segments.some((seg) => seg === "..")) return "";
+  const pathMod = platform === "win32" ? path.win32 : path.posix;
+  if (!pathMod.isAbsolute(trimmed)) return "";
+  return trimmed;
+}
+
 export async function openPopoutCompanionWindow(
   url,
   {
@@ -1635,6 +1686,8 @@ export async function openPopoutCompanionWindow(
     hostOnly = true,
     apiToken = "",
     conversationId = undefined,
+    parentPid = undefined,
+    crashLogPath = undefined,
     allowNativeIsland = true,
     onIslandSpawned = null,
     configureAfterLaunch = true,
@@ -1689,8 +1742,10 @@ export async function openPopoutCompanionWindow(
     framelessUrl.searchParams.set("frameless", "1");
     const safeTheme = String(theme || "").trim().toLowerCase() === "mocha" ? "mocha" : "light";
     const rawPal = String(palette || "").trim().toLowerCase();
-    const safePalette = rawPal === "sakura" || rawPal === "unit00" || rawPal === "classic" ? rawPal : "macaron";
+    const safePalette = VALID_POPOUT_PALETTES.has(rawPal) ? rawPal : "macaron";
     const safeLang = String(lang || "").trim().toLowerCase() === "en" ? "en" : "zh";
+    const safeParentPid = Number.isInteger(parentPid) && parentPid > 1 ? String(parentPid) : "";
+    const safeLogPath = sanitizeIslandLogPath(crashLogPath, platform);
     framelessUrl.searchParams.set("lang", safeLang);
     const islandEnv = {
       ...env,
@@ -1705,10 +1760,14 @@ export async function openPopoutCompanionWindow(
       AGY_DART_ISLAND_HOST_ONLY: hostOnly === false ? "0" : "1",
       AGY_DART_ISLAND_WIDTH: String(safeW),
       AGY_DART_ISLAND_HEIGHT: String(safeH),
+      ...(safeParentPid ? { AGY_DART_ISLAND_PARENT_PID: safeParentPid } : {}),
+      ...(safeLogPath ? { AGY_DART_ISLAND_LOG_PATH: safeLogPath } : {}),
       ...(typeof conversationId === "string" && conversationId.trim()
         ? { AGY_DART_ISLAND_CONV_ID: conversationId.trim().slice(0, 128) }
         : {})
     };
+    if (!safeParentPid) delete islandEnv.AGY_DART_ISLAND_PARENT_PID;
+    if (!safeLogPath) delete islandEnv.AGY_DART_ISLAND_LOG_PATH;
     try {
       // On Windows, `detached: true` + `windowsHide: true` makes libuv pass `DETACHED_PROCESS`
       // instead of `CREATE_NO_WINDOW`, causing console-subsystem `powershell.exe` to exit silently

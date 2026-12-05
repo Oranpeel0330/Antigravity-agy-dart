@@ -683,6 +683,15 @@ function extractLivePendingSlowCalls(existing, now, maxAgeMs) {
   return Array.from(map.values()).slice(-MAX_PENDING_SLOW_CALLS);
 }
 
+const VALID_WATCHDOG_COMPACT_ADVICES = new Set([
+  "none",
+  "delay_hot_cache",
+  "opportunistic_cold_compact",
+  "high_reasoning_purify",
+  "critical_compact",
+  "handoff_fresh_window"
+]);
+
 export function normalizeWatchdogLease(raw, fallbackConvId = "") {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const conversationId = sanitizeConversationId(raw.conversationId || fallbackConvId);
@@ -764,6 +773,10 @@ export function normalizeWatchdogLease(raw, fallbackConvId = "") {
       typeof raw.watermark === "string" &&
       (raw.watermark === "ok" || raw.watermark === "warn" || raw.watermark === "critical")
         ? raw.watermark
+        : "",
+    compactAdvice:
+      typeof raw.compactAdvice === "string" && VALID_WATCHDOG_COMPACT_ADVICES.has(raw.compactAdvice)
+        ? raw.compactAdvice
         : "",
     mediaCount:
       Number.isFinite(Number(raw.mediaCount)) && Number(raw.mediaCount) >= 0
@@ -1050,6 +1063,7 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
     warnTokens: 0,
     criticalTokens: 0,
     watermark: "",
+    compactAdvice: "",
     mediaCount: 0,
     model: "",
     cacheTtlSec: 0,
@@ -1155,6 +1169,12 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
     (safeOptions.watermark === "ok" || safeOptions.watermark === "warn" || safeOptions.watermark === "critical")
   ) {
     next.watermark = safeOptions.watermark;
+  }
+  if (
+    typeof safeOptions.compactAdvice === "string" &&
+    VALID_WATCHDOG_COMPACT_ADVICES.has(safeOptions.compactAdvice)
+  ) {
+    next.compactAdvice = safeOptions.compactAdvice;
   }
   if (Number.isFinite(safeOptions.mediaCount) && safeOptions.mediaCount >= 0) {
     next.mediaCount = Math.floor(safeOptions.mediaCount);

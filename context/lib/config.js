@@ -50,6 +50,9 @@ export const CONFIG_DEFAULTS = Object.freeze({
   thinkingBurnAlert: true,
   thinkingBurnMinTokens: 30000,
   thinkingBurnMinCostSharePct: 60,
+  postCompactAutoInject: true,
+  postCompactAnchorMaxBytes: 1500,
+  highReasoningSoftCompactRatio: 0.50,
   cacheTtlSec: null,
   windowTokens: null,
   warnTokens: null,
@@ -181,6 +184,15 @@ function clampInt(n, min, max) {
 function parseRatio(raw, min = 0.25, max = 0.95) {
   const n = parsePositiveNumber(raw);
   if (n === undefined) return undefined;
+  return Math.min(max, Math.max(min, Number(n.toFixed(3))));
+}
+
+function parseRatioOrZero(raw, min = 0.25, max = 0.75) {
+  if (raw === undefined || raw === null || typeof raw === "boolean") return undefined;
+  if (typeof raw === "string" && raw.trim() === "") return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return undefined;
+  if (n === 0) return 0;
   return Math.min(max, Math.max(min, Number(n.toFixed(3))));
 }
 
@@ -723,6 +735,25 @@ export function getConfigSnapshot(options = {}) {
     clampInt(parsePositiveInt(env?.AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT), 1, 100),
     clampInt(parsePositiveInt(cfg.thinkingBurnMinCostSharePct), 1, 100)
   );
+  let postCompactAutoInjectEnv;
+  if (parseEnvBool(env?.AGY_DART_DISABLE_POST_COMPACT_AUTO_INJECT) === true) {
+    postCompactAutoInjectEnv = false;
+  } else {
+    postCompactAutoInjectEnv =
+      parseEnvBool(env?.AGY_DART_POST_COMPACT_AUTO_INJECT) ??
+      parseDisableEnvFlag(env?.AGY_DART_DISABLE_POST_COMPACT_AUTO_INJECT);
+  }
+  pick("postCompactAutoInject", postCompactAutoInjectEnv, cfgBool("postCompactAutoInject"));
+  pick(
+    "postCompactAnchorMaxBytes",
+    clampInt(parsePositiveInt(env?.AGY_DART_POST_COMPACT_ANCHOR_MAX_BYTES), 400, 3000),
+    clampInt(parsePositiveInt(cfg.postCompactAnchorMaxBytes), 400, 3000)
+  );
+  pick(
+    "highReasoningSoftCompactRatio",
+    parseRatioOrZero(env?.AGY_DART_HIGH_REASONING_SOFT_COMPACT_RATIO, 0.25, 0.75),
+    parseRatioOrZero(cfg.highReasoningSoftCompactRatio, 0.25, 0.75)
+  );
   pick("cacheTtlSec", parsePositiveNumber(env?.AGY_DART_CACHE_TTL_SEC), parsePositiveNumber(cfg.cacheTtlSec));
   pick("windowTokens", parsePositiveNumber(env?.AGY_DART_WINDOW_TOKENS), parsePositiveNumber(cfg.windowTokens));
   pick("warnTokens", parsePositiveNumber(env?.AGY_DART_WARN_TOKENS), parsePositiveNumber(cfg.warnTokens));
@@ -1158,6 +1189,11 @@ export function formatEffectiveConfigLines(snapshot = getConfigSnapshot(), extra
     `  - Thinking burn : enabled=${Boolean(values.cacheWatch && values.thinkingBurnAlert)} (flag=${values.thinkingBurnAlert} [${sources.thinkingBurnAlert}], cacheWatch=${values.cacheWatch}), ` +
       `minTokens=${values.thinkingBurnMinTokens} (${sources.thinkingBurnMinTokens}), ` +
       `minCostShare=${values.thinkingBurnMinCostSharePct}% (${sources.thinkingBurnMinCostSharePct})`
+  );
+  lines.push(
+    `  - Post-compact  : autoInject=${values.postCompactAutoInject} (${sources.postCompactAutoInject}), ` +
+      `anchorMaxBytes=${values.postCompactAnchorMaxBytes} (${sources.postCompactAnchorMaxBytes}), ` +
+      `highReasoningSoftRatio=${values.highReasoningSoftCompactRatio === 0 ? "off" : values.highReasoningSoftCompactRatio} (${sources.highReasoningSoftCompactRatio})`
   );
   lines.push(
     `  - Memory bank   : enabled=${values.memoryBank} (${sources.memoryBank}), autoDistill=${values.memoryAutoDistill} (${sources.memoryAutoDistill}), ` +

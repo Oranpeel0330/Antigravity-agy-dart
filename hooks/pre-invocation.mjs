@@ -47,6 +47,122 @@ function extractPreInvocationPayloadCwd(payload = {}) {
   return "";
 }
 
+function inferBrainRootsFromTranscriptPath(transcriptPath, convId) {
+  const roots = [];
+  const envRaw =
+    typeof process.env.AGY_DART_TEST_BRAIN_ROOTS === "string"
+      ? process.env.AGY_DART_TEST_BRAIN_ROOTS.trim()
+      : "";
+  if (envRaw) {
+    for (const part of envRaw.split(path.delimiter)) {
+      const t = part.trim();
+      if (t) roots.push(t);
+    }
+  }
+  if (typeof transcriptPath === "string" && transcriptPath.trim() && typeof convId === "string" && convId.trim()) {
+    try {
+      const targetName = convId.trim().toLowerCase();
+      let cur = path.dirname(path.resolve(transcriptPath.trim()));
+      for (let depth = 0; depth < 5 && cur; depth++) {
+        if (path.basename(cur).toLowerCase() === targetName) {
+          const parentRoot = path.dirname(cur);
+          if (parentRoot && parentRoot !== cur) {
+            roots.push(parentRoot);
+          }
+          break;
+        }
+        const up = path.dirname(cur);
+        if (up === cur) break;
+        cur = up;
+      }
+    } catch {}
+  }
+  return roots;
+}
+
+export function buildPostCompactAnchorText({
+  userConstraints = [],
+  openTasks = [],
+  checkpoint = null,
+  maxBytes = 1500,
+  redactFn = (s) => s,
+  truncateUtf8Fn = (s, cap) => s.slice(0, cap)
+} = {}) {
+  const safeMax = Number.isFinite(Number(maxBytes)) ? Math.min(3000, Math.max(400, Math.floor(Number(maxBytes)))) : 1500;
+  const flatten = (raw, capChars = 180) => {
+    if (typeof raw !== "string" || !raw) return "";
+    const flat = raw.replace(/[\r\n\t\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
+    if (!flat) return "";
+    return flat.length <= capChars ? flat : `${flat.slice(0, capChars - 1).trimEnd()}…`;
+  };
+
+  const bodyLines = [];
+  const constraints = Array.isArray(userConstraints)
+    ? userConstraints.map((c) => flatten(typeof c === "string" ? c : String(c?.text || ""), 160)).filter(Boolean).slice(0, 3)
+    : [];
+  if (constraints.length > 0) {
+    bodyLines.push(`- Redlines: ${constraints.join(" | ")}`);
+  }
+
+  const modFiles = Array.isArray(checkpoint?.modifiedFiles)
+    ? checkpoint.modifiedFiles.map((f) => flatten(String(f || ""), 96)).filter(Boolean)
+    : [];
+  if (modFiles.length > 0) {
+    const shown = modFiles.slice(0, 8);
+    const totalMod = Math.max(
+      modFiles.length,
+      Number.isFinite(Number(checkpoint?.modifiedFileCount)) ? Number(checkpoint.modifiedFileCount) : 0
+    );
+    const extra = totalMod > shown.length ? ` (+${totalMod - shown.length} more)` : "";
+    bodyLines.push(`- Modified files: ${shown.join(", ")}${extra}`);
+  }
+
+  const failingLines = [];
+  for (const [label, rec] of [
+    ["test", checkpoint?.lastTest],
+    ["build", checkpoint?.lastBuild]
+  ]) {
+    if (rec && typeof rec === "object" && rec.ok === false) {
+      const cmd = flatten(String(rec.command || label), 80);
+      const rawErr =
+        typeof rec.summary === "string" && rec.summary.trim()
+          ? rec.summary
+          : typeof rec.errorExcerpt === "string"
+            ? rec.errorExcerpt
+            : "";
+      const firstLine = flatten(rawErr.split(/\r?\n/).find((l) => l.trim()) || "", 140);
+      failingLines.push(firstLine ? `${label} (${cmd}): ${firstLine}` : `${label} (${cmd})`);
+    }
+  }
+  if (failingLines.length > 0) {
+    bodyLines.push(`- Failing checks: ${failingLines.join(" | ")}`);
+  }
+
+  const tasks = Array.isArray(openTasks)
+    ? openTasks.map((t) => flatten(typeof t === "string" ? t : String(t?.text || ""), 120)).filter(Boolean).slice(0, 3)
+    : [];
+  if (tasks.length > 0) {
+    bodyLines.push(`- Open tasks: ${tasks.join(" | ")}`);
+  }
+
+  if (bodyLines.length === 0) return "";
+
+  const header = "[agy-dart post-compact anchor]";
+  const footer = "Call ctx_resume({}) if full checkpoint/FTS5 handles are needed.";
+  const redactedBody = String(redactFn(bodyLines.join("\n")) || "").trim();
+  if (!redactedBody) return "";
+
+  const full = `${header}\n${redactedBody}\n${footer}`;
+  if (Buffer.byteLength(full, "utf8") <= safeMax) return full;
+
+  const overhead = Buffer.byteLength(`${header}\n\n${footer}`, "utf8");
+  const bodyBudget = Math.max(32, safeMax - overhead - 4);
+  const clippedBody = String(truncateUtf8Fn(redactedBody, bodyBudget) || "").trimEnd();
+  if (!clippedBody) return "";
+  const bounded = `${header}\n${clippedBody}…\n${footer}`;
+  return Buffer.byteLength(bounded, "utf8") <= safeMax ? bounded : String(truncateUtf8Fn(bounded, safeMax));
+}
+
 function formatDuration(sec) {
   const sAll = Math.max(0, Math.round(Number(sec || 0)));
   if (sAll < 60) return `${sAll}s`;
@@ -206,7 +322,29 @@ export function evaluateCacheAlerts(
   const savedUsdStr = diag.estimatedSavedUsd >= 0.01 ? formatUsdShort(diag.estimatedSavedUsd) : "";
   const wastedUsdStr = diag.estimatedWastedUsd >= 0.01 ? formatUsdShort(diag.estimatedWastedUsd) : "";
   const needsHandoffCue =
-    diag.compactAdvice === "critical_compact" || diag.compactAdvice === "opportunistic_cold_compact";
+    diag.compactAdvice === "critical_compact" ||
+    diag.compactAdvice === "opportunistic_cold_compact" ||
+    diag.compactAdvice === "handoff_fresh_window";
+  const purifyKey = `cache_alert:${sessionId}:purify`;
+  const compactCount = Number.isFinite(Number(diag.compactionCount)) ? Math.max(0, Math.floor(Number(diag.compactionCount))) : 0;
+  const retentionPct =
+    diag.postCompactRetentionRatio !== null &&
+    diag.postCompactRetentionRatio !== undefined &&
+    Number.isFinite(Number(diag.postCompactRetentionRatio))
+      ? Math.round(Number(diag.postCompactRetentionRatio) * 100)
+      : null;
+  const freshWinReasonZh =
+    compactCount >= 2
+      ? `本会话已连续压缩 ×${compactCount}`
+      : retentionPct !== null && retentionPct >= 45
+        ? `上次压缩后上下文残留达 ${retentionPct}%`
+        : "当前会话已出现多次重试振荡";
+  const freshWinReasonEn =
+    compactCount >= 2
+      ? `compacted ×${compactCount} already`
+      : retentionPct !== null && retentionPct >= 45
+        ? `post-compact retention stayed at ${retentionPct}%`
+        : "repeated failure/loop detected";
 
   const checkStatus = diag.checkStatus && typeof diag.checkStatus === "object" ? diag.checkStatus : null;
   const latestCheck = checkStatus?.latestCheck || null;
@@ -227,7 +365,17 @@ export function evaluateCacheAlerts(
     emittedCriticalWatermark = true;
     setAlertMeta(wmKey, "critical");
     const hitPct = (diag.weightedHitRate * 100).toFixed(0);
-    if (isZh) {
+    if (diag.compactAdvice === "handoff_fresh_window") {
+      if (isZh) {
+        alerts.push(
+          `这段对话快满了（当前 **${formatK(diag.currentContextTokens)} tokens**，告急水位 >= ${formatK(effectiveCrit)}${windowLabel}），且${freshWinReasonZh}。建议直接复制右侧面板「**交接简报**」并**新开对话窗口**继续，避免继续 \`/compact\` 导致上下文失真。`
+        );
+      } else {
+        alerts.push(
+          `This conversation is nearly full (**${formatK(diag.currentContextTokens)} tokens**, critical >= ${formatK(effectiveCrit)}${windowLabel}, ${freshWinReasonEn}). Copy Sidecar **Handoff Brief** and open a **fresh window** instead of compacting again.`
+        );
+      }
+    } else if (isZh) {
       const wasteHint = wastedUsdStr ? `，重填浪费约 ${wastedUsdStr}` : "";
       const handoffHint = needsHandoffCue ? "先复制右侧面板「**交接简报**」，记下做到哪儿，再执行 `/compact <focus>`" : "建议在当前任务阶段收尾后执行 `/compact <focus>`";
       alerts.push(
@@ -241,14 +389,29 @@ export function evaluateCacheAlerts(
       );
     }
   } else if (diag.watermark === "warn" && prevWm !== "warn" && prevWm !== "critical") {
-    if (diag.compactAdvice === "opportunistic_cold_compact" && (isMidTurnContinuation || isBackgroundWakeup)) {
-      // Suppress cold-compact handoff banner during mid-turn tool execution loops or background subagent wakeups
+    if (
+      (diag.compactAdvice === "opportunistic_cold_compact" || diag.compactAdvice === "high_reasoning_purify") &&
+      (isMidTurnContinuation || isBackgroundWakeup)
+    ) {
+      // Suppress soft-compact handoff banner during mid-turn tool execution loops or background subagent wakeups
     } else if (diag.compactAdvice === "delay_hot_cache" && suppressDelayHotCache) {
       // Never emit "delay /compact, keep going" alongside a failing or timed-out check even when hit rate is high
     } else {
       setAlertMeta(wmKey, "warn");
       const hitPct = (diag.weightedHitRate * 100).toFixed(0);
-      if (diag.compactAdvice === "delay_hot_cache" && !suppressDelayHotCache) {
+      if (diag.compactAdvice === "handoff_fresh_window") {
+        alerts.push(
+          isZh
+            ? `当前上下文已达 **${formatK(diag.currentContextTokens)} tokens**（偏高水位 >= ${formatK(effectiveWarn)}${windowLabel}），且${freshWinReasonZh}。建议直接复制右侧面板「**交接简报**」并**新开对话窗口**继续。`
+            : `Context reached **${formatK(diag.currentContextTokens)} tokens** (high >= ${formatK(effectiveWarn)}${windowLabel}, ${freshWinReasonEn}). Copy Sidecar **Handoff Brief** and continue in a **fresh window**.`
+        );
+      } else if (diag.compactAdvice === "high_reasoning_purify") {
+        alerts.push(
+          isZh
+            ? `高推理模型当前上下文已达 **${formatK(diag.currentContextTokens)} tokens**（${windowLabel.replace(/^，/, "") || `>= ${formatK(effectiveWarn)}`}）。建议在阶段收尾后复制面板 \`/compact\` 焦点指令提纯上下文，随后调用 \`ctx_resume\`。`
+            : `High-reasoning context reached **${formatK(diag.currentContextTokens)} tokens** (${windowLabel.replace(/^,\s*/, "") || `>= ${formatK(effectiveWarn)}`}). Copy the Sidecar \`/compact\` command at the next milestone to purify context, then call \`ctx_resume\`.`
+        );
+      } else if (diag.compactAdvice === "delay_hot_cache" && !suppressDelayHotCache) {
         const tempRaw = String(diag.cacheTemperature || "warm").toLowerCase();
         if (isZh) {
           const tempZh = tempRaw === "hot" ? "热缓存" : "温缓存";
@@ -285,6 +448,35 @@ export function evaluateCacheAlerts(
     const wmDesktopKey = `cache_alert:${sessionId}:wm_desktop`;
     if (getAlertMeta(wmDesktopKey, "")) {
       store.deleteMeta(wmDesktopKey);
+    }
+    // Bridge the 50%-65% blind spot for high-reasoning purify / fresh-window advice while watermark is still "ok"
+    if (
+      !isMidTurnContinuation &&
+      !isBackgroundWakeup &&
+      (diag.compactAdvice === "high_reasoning_purify" || diag.compactAdvice === "handoff_fresh_window")
+    ) {
+      const purifySig = `${diag.compactAdvice}:${diag.compactionEpisodeKey || "0"}`;
+      if (getAlertMeta(purifyKey, "") !== purifySig) {
+        setAlertMeta(purifyKey, purifySig);
+        if (diag.compactAdvice === "handoff_fresh_window") {
+          alerts.push(
+            isZh
+              ? `当前上下文已达 **${formatK(diag.currentContextTokens)} tokens**（${windowLabel.replace(/^，/, "") || "高推理软阈值"}），且${freshWinReasonZh}。建议直接复制右侧面板「**交接简报**」并**新开对话窗口**继续。`
+              : `Context reached **${formatK(diag.currentContextTokens)} tokens** (${windowLabel.replace(/^,\s*/, "") || "high-reasoning soft threshold"}, ${freshWinReasonEn}). Copy Sidecar **Handoff Brief** and continue in a **fresh window**.`
+          );
+        } else {
+          alerts.push(
+            isZh
+              ? `高推理模型当前上下文已达 **${formatK(diag.currentContextTokens)} tokens**（${windowLabel.replace(/^，/, "") || "已过软阈值"}）。建议在阶段收尾后复制面板 \`/compact\` 焦点指令提纯上下文，随后调用 \`ctx_resume\`。`
+              : `High-reasoning context reached **${formatK(diag.currentContextTokens)} tokens** (${windowLabel.replace(/^,\s*/, "") || "soft threshold reached"}). Copy the Sidecar \`/compact\` command at the next milestone to purify context, then call \`ctx_resume\`.`
+          );
+        }
+      }
+    } else if (
+      (diag.compactAdvice === "none" || diag.compactAdvice === "delay_hot_cache") &&
+      getAlertMeta(purifyKey, "")
+    ) {
+      store.deleteMeta(purifyKey);
     }
   }
 
@@ -500,12 +692,15 @@ async function main() {
           Number(effectiveCfg.ttlKeepaliveMaxCount ?? 1) >= 1);
   const watermarkNotifyExplicit =
     effectiveCfg.watermarkDesktopNotify === true && cfgSnapshot.sources.watermarkDesktopNotify !== "default";
+  const postCompactAutoInjectExplicit =
+    effectiveCfg.postCompactAutoInject === true && cfgSnapshot.sources.postCompactAutoInject !== "default";
   const dbExists = fs.existsSync(resolvedDbPath);
   const needExistingDbWork =
     !effectiveCfg.cacheWatch &&
     !effectiveCfg.diffRead &&
     (effectiveCfg.readDedup ||
       effectiveCfg.stallWatchdog ||
+      effectiveCfg.postCompactAutoInject ||
       effectiveCfg.ttlDesktopNotify ||
       effectiveCfg.ttlKeepalive ||
       effectiveCfg.watermarkDesktopNotify === true ||
@@ -514,6 +709,7 @@ async function main() {
   const guardOnly =
     !effectiveCfg.cacheWatch &&
     !effectiveCfg.diffRead &&
+    !postCompactAutoInjectExplicit &&
     !watchdogExplicit &&
     !ttlNotifyExplicit &&
     !ttlKeepaliveCfgExplicit &&
@@ -710,6 +906,9 @@ async function main() {
     };
 
     let diag = null;
+    let compactEvent = null;
+    let compactionEpisodeKey = "";
+    let ctxResumeCalledAfterCompact = false;
     let loadedSteps = [];
     let idleCandidate = false;
     let postCompactLatestCtxTokens = 0;
@@ -746,12 +945,18 @@ async function main() {
         if (effectiveCfg.windowTokens !== null) diagOpts.windowTokens = effectiveCfg.windowTokens;
         if (effectiveCfg.warnTokens !== null) diagOpts.warnTokens = effectiveCfg.warnTokens;
         if (effectiveCfg.criticalTokens !== null) diagOpts.criticalTokens = effectiveCfg.criticalTokens;
+        if (effectiveCfg.highReasoningSoftCompactRatio !== undefined) {
+          diagOpts.highReasoningSoftCompactRatio = effectiveCfg.highReasoningSoftCompactRatio;
+        }
         if (dbExists || store.db) {
           try {
             diagOpts.historicalTtlByProfile = store.getAllModelTtlCalibrations();
           } catch {}
         }
         diag = analyzeTranscriptCache(steps, diagOpts);
+        compactEvent = diag.latestCompactionEvent || null;
+        compactionEpisodeKey = typeof diag.compactionEpisodeKey === "string" ? diag.compactionEpisodeKey : "";
+        ctxResumeCalledAfterCompact = Boolean(diag.ctxResumeCalledAfterCompact);
         const txReadState =
           typeof extractTranscriptReadState === "function" ? extractTranscriptReadState(steps) : null;
         postCompactLatestCtxTokens =
@@ -776,7 +981,6 @@ async function main() {
         // Auto-invalidate file_reads & file_snapshots on any compaction/pruning event even when cacheWatch is off or paused.
         // Uses unified latestCompactionEvent (compaction bust, decoupled shrink / mild prune, explicit compact step, `/compact`)
         // and preserves any post-compaction reads when explicit stepIndex is known.
-        const compactEvent = diag.latestCompactionEvent;
         if (compactEvent && compactEvent.stamp) {
           const lastCompactKey = `compact_invalidated:${targetConvId}`;
           if (store.getTimedMeta(lastCompactKey, "") !== compactEvent.stamp) {
@@ -1342,6 +1546,7 @@ async function main() {
           warnTokens: diag?.warnTokens || 0,
           criticalTokens: diag?.criticalTokens || 0,
           watermark: diag?.watermark || "",
+          compactAdvice: diag?.compactAdvice || "",
           mediaCount: diag?.totalMediaCount || 0,
           model: diag?.currentModel || "",
           cacheTtlSec: diag?.cacheTtlSec || 0,
@@ -1370,62 +1575,138 @@ async function main() {
       } catch {}
     }
 
+    const injectSteps = [];
+
+    // D5: One-shot post-compact hard-anchor re-injection (independent of cacheWatchInlineAlerts, strictly NO `metadata` key)
+    if (
+      effectiveCfg.postCompactAutoInject !== false &&
+      !detectedSubagent &&
+      !isKeepaliveTurn &&
+      !isBackgroundWakeup &&
+      !isPendingSlashCompact &&
+      isExplicitTurnEntry &&
+      targetConvId &&
+      targetConvId !== "default" &&
+      !store.isPaused(sessionId) &&
+      !store.isPaused(targetConvId) &&
+      Boolean(compactionEpisodeKey)
+    ) {
+      try {
+        const anchorDedupKey = `compact_anchor_injected:${targetConvId}`;
+        const prevInjectedEpisode = store.getTimedMeta(anchorDedupKey, "");
+        if (prevInjectedEpisode !== compactionEpisodeKey) {
+          if (ctxResumeCalledAfterCompact) {
+            store.setTimedMeta(anchorDedupKey, compactionEpisodeKey);
+          } else {
+            const [{ extractSessionRecoveryAnchors }, { redactSecrets }, { truncateUtf8Safe }] = await Promise.all([
+              import("../context/lib/handoff.js"),
+              import("../context/lib/security.js"),
+              import("../context/lib/stable-json.js")
+            ]);
+            const inferredRoots = inferBrainRootsFromTranscriptPath(transcriptPath, targetConvId);
+            const includeDefaultRoots =
+              process.env.AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS !== "1" && !process.env.NODE_TEST_CONTEXT;
+            const recovery = extractSessionRecoveryAnchors(targetConvId, {
+              brainRoots: inferredRoots,
+              includeDefaultRoots
+            });
+
+            // Follow L683-689 checkpoint lookup order (targetConvId first, then sessionId fallback)
+            let cp = null;
+            if (typeof store.getSessionCheckpoint === "function") {
+              const candidateSids = [targetConvId];
+              if (sessionId && sessionId !== "default" && sessionId !== targetConvId) {
+                candidateSids.push(sessionId);
+              }
+              for (const sid of candidateSids) {
+                try {
+                  const cand = store.getSessionCheckpoint(sid);
+                  if (
+                    cand &&
+                    ((Array.isArray(cand.modifiedFiles) && cand.modifiedFiles.length > 0) ||
+                      (cand.lastTest && cand.lastTest.ok === false) ||
+                      (cand.lastBuild && cand.lastBuild.ok === false))
+                  ) {
+                    cp = cand;
+                    break;
+                  }
+                } catch {}
+              }
+            }
+
+            const anchorText = buildPostCompactAnchorText({
+              userConstraints: recovery?.userConstraints || [],
+              openTasks: recovery?.openTasks || [],
+              checkpoint: cp,
+              maxBytes: effectiveCfg.postCompactAnchorMaxBytes ?? 1500,
+              redactFn: (s) => redactSecrets(s).text,
+              truncateUtf8Fn: truncateUtf8Safe
+            });
+            // Persist dedupe key BEFORE emitting step to prevent duplicate injection on crash/retry
+            store.setTimedMeta(anchorDedupKey, compactionEpisodeKey);
+            if (anchorText) {
+              injectSteps.push({
+                systemMessage: {
+                  systemMessage: anchorText
+                }
+              });
+            }
+          }
+        }
+      } catch {}
+    }
+
     // Inherit parent pause state for subagents, while isolating alert suppression keys per direct conversation.
     // Inline `metadata.user_markdown` step emission is gated behind explicit opt-in (`cacheWatchInlineAlerts`)
     // to prevent host-side `proto_utils.go:34` panics on Antigravity builds affected by upstream #1394/#1845.
-    if (
-      isKeepaliveTurn ||
-      !effectiveCfg.cacheWatch ||
-      !effectiveCfg.cacheWatchInlineAlerts ||
-      store.isPaused(sessionId) ||
-      (isSubagentConv && store.isPaused(targetConvId)) ||
-      !diag
-    ) {
-      store.close();
-      store = null;
-      process.stdout.write("{}\n");
-      return;
+    const allowInlineCacheAlerts = Boolean(
+      !isKeepaliveTurn &&
+        effectiveCfg.cacheWatch &&
+        effectiveCfg.cacheWatchInlineAlerts &&
+        !store.isPaused(sessionId) &&
+        !(isSubagentConv && store.isPaused(targetConvId)) &&
+        diag
+    );
+
+    if (allowInlineCacheAlerts) {
+      const uiLang =
+        typeof store.getUiLang === "function" ? store.getUiLang() : effectiveCfg.uiLang || "en";
+      const alerts = evaluateCacheAlerts(diag, {
+        sessionId: targetConvId,
+        store,
+        invocationNum: payload?.invocationNum ?? payload?.invocation_num ?? null,
+        lang: uiLang,
+        isBackgroundWakeup,
+        thinkingBurnAlert: effectiveCfg.thinkingBurnAlert,
+        thinkingBurnMinTokens: effectiveCfg.thinkingBurnMinTokens,
+        thinkingBurnMinCostSharePct: effectiveCfg.thinkingBurnMinCostSharePct
+      });
+      if (alerts.length > 0) {
+        const isZhUi = uiLang === "zh";
+        const prefixBadge = isZhUi ? "[agy-dart 缓存守卫]" : "[agy-dart KV-Cache Watch]";
+        const windowBadge = formatChatWindowBadge(resolvedWorkspaceLabel, resolvedConvTitle, isZhUi);
+        const markdown = alerts.map((a) => `> **${prefixBadge}**${windowBadge} ${a}`).join("\n");
+        // Zero-prefix-pollution UI-only step: systemMessage is "" so the model receives 0 tokens!
+        injectSteps.push({
+          systemMessage: {
+            systemMessage: "",
+            metadata: {
+              user_markdown: markdown
+            }
+          }
+        });
+      }
     }
 
-    const uiLang =
-      typeof store.getUiLang === "function" ? store.getUiLang() : effectiveCfg.uiLang || "en";
-    const alerts = evaluateCacheAlerts(diag, {
-      sessionId: targetConvId,
-      store,
-      invocationNum: payload?.invocationNum ?? payload?.invocation_num ?? null,
-      lang: uiLang,
-      isBackgroundWakeup,
-      thinkingBurnAlert: effectiveCfg.thinkingBurnAlert,
-      thinkingBurnMinTokens: effectiveCfg.thinkingBurnMinTokens,
-      thinkingBurnMinCostSharePct: effectiveCfg.thinkingBurnMinCostSharePct
-    });
     store.close();
     store = null;
 
-    if (alerts.length === 0) {
+    if (injectSteps.length === 0) {
       process.stdout.write("{}\n");
       return;
     }
 
-    const isZhUi = uiLang === "zh";
-    const prefixBadge = isZhUi ? "[agy-dart 缓存守卫]" : "[agy-dart KV-Cache Watch]";
-    const windowBadge = formatChatWindowBadge(resolvedWorkspaceLabel, resolvedConvTitle, isZhUi);
-    const markdown = alerts.map((a) => `> **${prefixBadge}**${windowBadge} ${a}`).join("\n");
-    // Zero-prefix-pollution UI-only step: systemMessage is "" so the model receives 0 tokens!
-    process.stdout.write(
-      JSON.stringify({
-        injectSteps: [
-          {
-            systemMessage: {
-              systemMessage: "",
-              metadata: {
-                user_markdown: markdown
-              }
-            }
-          }
-        ]
-      }) + "\n"
-    );
+    process.stdout.write(JSON.stringify({ injectSteps }) + "\n");
   } catch {
     if (store) {
       try {

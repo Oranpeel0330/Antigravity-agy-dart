@@ -44,11 +44,13 @@ import {
   DEFAULT_INPUT_PRICE_PER_1M,
   DEFAULT_CACHE_WRITE_MULTIPLIER,
   DEFAULT_MEDIA_EST_TOKENS,
+  HIGH_REASONING_SOFT_COMPACT_RATIO,
   MODEL_CACHE_PROFILES,
   resolveModelProfile,
   computeCacheWarmth,
   computeKeepalivePingTokenSplit,
   scheduleKeepAlivePings,
+  isHighReasoningModel,
   roundUsd,
   estimateCostSavingsPct
 } from "./cache/profiles.js";
@@ -63,11 +65,13 @@ export {
   DEFAULT_INPUT_PRICE_PER_1M,
   DEFAULT_CACHE_WRITE_MULTIPLIER,
   DEFAULT_MEDIA_EST_TOKENS,
+  HIGH_REASONING_SOFT_COMPACT_RATIO,
   MODEL_CACHE_PROFILES,
   resolveModelProfile,
   computeCacheWarmth,
   computeKeepalivePingTokenSplit,
   scheduleKeepAlivePings,
+  isHighReasoningModel,
   estimateCostSavingsPct,
   clearTranscriptScanCache,
   findPreferredTranscriptForConversation,
@@ -3797,6 +3801,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
     Number.isFinite(options.inputPricePer1M) && options.inputPricePer1M > 0
       ? options.inputPricePer1M
       : null;
+  const explicitHighReasoningSoftCompactRatio =
+    options.highReasoningSoftCompactRatio !== undefined &&
+    options.highReasoningSoftCompactRatio !== null &&
+    typeof options.highReasoningSoftCompactRatio !== "boolean" &&
+    Number.isFinite(Number(options.highReasoningSoftCompactRatio)) &&
+    Number(options.highReasoningSoftCompactRatio) >= 0
+      ? Number(options.highReasoningSoftCompactRatio)
+      : HIGH_REASONING_SOFT_COMPACT_RATIO;
   const historicalTtlByProfile =
     options.historicalTtlByProfile && typeof options.historicalTtlByProfile === "object"
       ? options.historicalTtlByProfile
@@ -3899,6 +3911,12 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let inToolLoop = false;
   let prevTurnTools = [];
   let latestCompactionEvent = null;
+  let compactionCount = 0;
+  let compactionEpisodeKey = "";
+  let pendingCompactEpisodeOpen = false;
+  let pendingCompactPreCtx = 0;
+  let postCompactRetentionRatio = null;
+  let ctxResumeCalledAfterCompact = false;
   let prevCompactPrimaryCtx = 0;
   let prevCompactSubCtx = 0;
   let prevCompactModel = "";
@@ -4524,6 +4542,12 @@ export function analyzeTranscriptCache(steps, options = {}) {
           prevCtxTokens: refPrevUserCompact,
           detailText: userText
         });
+        compactionCount += 1;
+        compactionEpisodeKey = latestCompactionEvent.stamp || `ep:${compactionCount}`;
+        pendingCompactEpisodeOpen = true;
+        pendingCompactPreCtx = refPrevUserCompact > 0 ? refPrevUserCompact : 0;
+        postCompactRetentionRatio = null;
+        ctxResumeCalledAfterCompact = false;
       }
       prevTurnTools = [];
       pendingToolCalls = [];
@@ -4548,6 +4572,26 @@ export function analyzeTranscriptCache(steps, options = {}) {
         currCtxTokens: explicitUsage && explicitUsage.contextTokens > 0 ? explicitUsage.contextTokens : null,
         detailText: extractStepText(step.content ?? step.text)
       });
+      if (pendingCompactEpisodeOpen) {
+        if (explicitUsage && explicitUsage.contextTokens > 0) {
+          pendingCompactEpisodeOpen = false;
+          const preCtx = pendingCompactPreCtx > 0 ? pendingCompactPreCtx : refPrevCompactCtx;
+          postCompactRetentionRatio = preCtx > 0 ? Number((explicitUsage.contextTokens / preCtx).toFixed(4)) : null;
+        }
+      } else {
+        compactionCount += 1;
+        compactionEpisodeKey = latestCompactionEvent.stamp || `ep:${compactionCount}`;
+        pendingCompactPreCtx = refPrevCompactCtx > 0 ? refPrevCompactCtx : 0;
+        ctxResumeCalledAfterCompact = false;
+        if (explicitUsage && explicitUsage.contextTokens > 0) {
+          pendingCompactEpisodeOpen = false;
+          postCompactRetentionRatio =
+            pendingCompactPreCtx > 0 ? Number((explicitUsage.contextTokens / pendingCompactPreCtx).toFixed(4)) : null;
+        } else {
+          pendingCompactEpisodeOpen = true;
+          postCompactRetentionRatio = null;
+        }
+      }
     }
 
     if (step.type === "SYSTEM_MESSAGE") {
@@ -4768,6 +4812,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     // Pre-collect non-canceled edited project paths & metadata for this turn so parallel tool_calls
     // (e.g. run_checks ordered before edit_file) share one consistent candidate set and editEpoch.
     const preparedCalls = [];
+    let turnCalledCtxResume = false;
     if (Array.isArray(step.tool_calls)) {
       for (let callIdx = 0; callIdx < step.tool_calls.length; callIdx++) {
         const call = step.tool_calls[callIdx];
@@ -4795,6 +4840,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
         const isDaemon = isTruthyBooleanArg(eff.args?.IsDaemon ?? eff.args?.isDaemon);
         const matchedResult = (callIdKey && resultByCallId.get(callIdKey)) || followingResults[callIdx];
         const callCanceled = matchedResult ? isStepCanceledResult(matchedResult, desc.bareTool) : false;
+        if (
+          !stepIsSubagent &&
+          !isTurnAborted &&
+          !callCanceled &&
+          (desc.bareTool === "ctx_resume" || /(?:^|_)ctx_resume$/.test(desc.bareTool))
+        ) {
+          turnCalledCtxResume = true;
+        }
         const callIsBgLaunch = matchedResult ? isStepBackgroundLaunchResult(matchedResult, desc.bareTool) : false;
         const callIsZeroMatchFilter =
           !callIsBgLaunch &&
@@ -5708,6 +5761,26 @@ export function analyzeTranscriptCache(steps, options = {}) {
           prevCtxTokens: refPrevCompactCtx,
           currCtxTokens: ctxTok
         });
+        if (pendingCompactEpisodeOpen) {
+          // Cluster the immediate post-/compact shrink with its triggering episode (zero double count / double inject)
+          pendingCompactEpisodeOpen = false;
+          const preCtx = pendingCompactPreCtx > 0 ? pendingCompactPreCtx : refPrevCompactCtx;
+          postCompactRetentionRatio = preCtx > 0 ? Number((ctxTok / preCtx).toFixed(4)) : null;
+        } else {
+          compactionCount += 1;
+          compactionEpisodeKey = latestCompactionEvent.stamp || `ep:${compactionCount}`;
+          pendingCompactEpisodeOpen = false;
+          pendingCompactPreCtx = refPrevCompactCtx > 0 ? refPrevCompactCtx : 0;
+          postCompactRetentionRatio = pendingCompactPreCtx > 0 ? Number((ctxTok / pendingCompactPreCtx).toFixed(4)) : null;
+          ctxResumeCalledAfterCompact = false;
+        }
+      } else if (pendingCompactEpisodeOpen && (!stepIsSubagent || !seenPrimaryCompactTurn)) {
+        pendingCompactEpisodeOpen = false;
+        postCompactRetentionRatio = pendingCompactPreCtx > 0 ? Number((ctxTok / pendingCompactPreCtx).toFixed(4)) : null;
+      }
+
+      if (compactionCount > 0 && turnCalledCtxResume) {
+        ctxResumeCalledAfterCompact = true;
       }
 
       if (!stepIsSubagent) {
@@ -5737,6 +5810,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
       if (tMs !== null) {
         lastPlannerMs = tMs;
         if (!hasSeenPlanner) hasSeenPlanner = true;
+      }
+      if (compactionCount > 0 && turnCalledCtxResume) {
+        ctxResumeCalledAfterCompact = true;
       }
     }
 
@@ -5960,16 +6036,6 @@ export function analyzeTranscriptCache(steps, options = {}) {
   if (currentContextTokens >= criticalTokens) watermark = "critical";
   else if (currentContextTokens >= warnTokens) watermark = "warn";
 
-  const { cacheTemperature, compactAdvice } = computeCacheWarmth({
-    currentContextTokens,
-    idleSeconds,
-    ttlSec,
-    weightedHitRate,
-    criticalTokens,
-    coldCompactTokens,
-    delayHotMinTokens,
-    minCacheableTokens: matchedMinCacheable
-  });
   // Sum USD costs per-turn using each turn's active model profile (prevents 10x-50x skew across model_switch)
   let actualUsdRaw = 0;
   let baselineUncachedUsdRaw = 0;
@@ -6091,6 +6157,44 @@ export function analyzeTranscriptCache(steps, options = {}) {
     oscillatingFiles,
     reason: loopReason
   };
+
+  const sessionCostSummary = computeStepCostUsd(
+    {
+      inputTokens: uncachedInputTokensTotal,
+      cacheReadTokens: cachedTokensTotal,
+      cacheCreationTokens: cacheCreationTokensTotal,
+      cacheCreation1hTokens: cacheCreation1hTokensTotal,
+      outputTokens: outputTokensTotal,
+      thinkingTokens: thinkingTokensTotal
+    },
+    currentModel || modelProfile.id,
+    nowMs
+  );
+  const thinkingCostSharePct =
+    sessionCostSummary.totalUsd > 0
+      ? Number(
+          Math.min(100, Math.max(0, (sessionCostSummary.thinkingUsd / sessionCostSummary.totalUsd) * 100)).toFixed(1)
+        )
+      : 0;
+  const highReasoning = isHighReasoningModel(currentModel || modelProfile.id || "");
+  const { cacheTemperature, compactAdvice } = computeCacheWarmth({
+    currentContextTokens,
+    idleSeconds,
+    ttlSec,
+    weightedHitRate,
+    warnTokens,
+    criticalTokens,
+    coldCompactTokens,
+    delayHotMinTokens,
+    minCacheableTokens: matchedMinCacheable,
+    compactionCount,
+    postCompactRetentionRatio,
+    loopCritical: loopWatch.status === "critical",
+    highReasoning,
+    thinkingCostSharePct,
+    effectiveInputWindowTokens,
+    highReasoningSoftCompactRatio: explicitHighReasoningSoftCompactRatio
+  });
 
   const stripInternalCheckFields = (rec) => {
     if (!rec || typeof rec !== "object") return null;
@@ -6219,7 +6323,12 @@ export function analyzeTranscriptCache(steps, options = {}) {
     recentTurns,
     topContextDeltas,
     recentBusts: recentBusts.slice(-10),
-    latestCompactionEvent
+    latestCompactionEvent,
+    compactionCount,
+    compactionEpisodeKey,
+    postCompactRetentionRatio,
+    thinkingCostSharePct,
+    ctxResumeCalledAfterCompact
   };
 }
 
