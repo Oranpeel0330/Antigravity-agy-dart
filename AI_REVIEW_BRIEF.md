@@ -1,11 +1,11 @@
 # `agy-dart` — AI 审阅技术简报（AI Review Brief）
 
 <!-- AUTO:INTRO:START -->
-> **本文档用途**：面向代码审阅 AI / 架构审计 AI / 安全审查 AI 的高密度项目总览与审阅路线图。对应当前版本 `v1.19.0`。代码行数、模块映射与测试数量由 `scripts/gen-review-brief.mjs` 自动同步并受 `--check` 漂移守卫保护。
+> **本文档用途**：面向代码审阅 AI / 架构审计 AI / 安全审查 AI 的高密度项目总览与审阅路线图。对应当前版本 `v1.19.1`。代码行数、模块映射与测试数量由 `scripts/gen-review-brief.mjs` 自动同步并受 `--check` 漂移守卫保护。
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.19.0` · 核心追踪文件 84 个（合计 120,506 行） · 测试套件 96 个 / 675 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.19.1` · 核心追踪文件 84 个（合计 120,683 行） · 测试套件 96 个 / 677 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -118,7 +118,7 @@ flowchart TB
 | `context/lib/config.js` | 1,183 | 统一配置加载器（`~/.agy-dart/config.json` + `AGY_DART_*` 环境变量覆盖 + 生效来源追踪） |
 | `context/lib/conversation-api.js` | 432 | 官方 Connect HTTP+JSON `product.v1.ConversationService` 只读客户端（严格 loopback 校验、`GetConversation` 归档/子代理/运行态判定，供 Sidecar 与 Watchdog 优先查询并平滑降级至 `conversation_summaries.db`） |
 | `context/lib/cache/profiles.js` | 683 | `MODEL_CACHE_PROFILES`（含 Gemini 4/Neon/Carbon/Argon/Hydrogen、Claude 4 系列）、`resolveModelProfile`、`resolveModelPricing`、`computeStepCostUsd`、`isHighReasoningModel`、`computeCacheWarmth` 与写溢价/思考成本数学 |
-| `context/lib/cache/transcript-locator.js` | 536 | Transcript 定位与读取子模块（0-SQLite、WAL 感知 LRU 扫描缓存、`opendirSync` 有界目录遍历与尾部读取） |
+| `context/lib/cache/transcript-locator.js` | 579 | Transcript 定位与读取子模块（0-SQLite、WAL 感知 LRU 扫描缓存、`opendirSync` 有界目录遍历与尾部读取） |
 | `context/lib/cache/usage-normalizer.js` | 782 | 多厂商 Token 归一化、单对话窗口上限解析与跨会话实证 TTL 区间估计子模块 |
 | `context/lib/idle-wakeup-guard.js` | 145 | 宿主后台空闲通知识别、尾部步骤校验与有界重读 |
 | `context/lib/cache-analyzer.js` | 6,856 | Transcript KV-Cache 诊断引擎门面：7 桶 `contextComposition`、`subagentBreakdown`、死循环 `loopWatch`、6 类 Bust 归因（下拆 `context/lib/cache/` 子模块） |
@@ -130,10 +130,10 @@ flowchart TB
 | `context/lib/security.js` | 679 | `validateFetchTarget`（SSRF 逐跳 DNS + IPv4/IPv6 + IP Pinning）、`redactSecrets`、`detectSensitiveFile` |
 | `context/lib/handoff.js` | 2,616 | 缓存友好交接摘要与卡死抢救简报生成器：`buildHandoffBrief`（含 `stallContext` 抢救快照、分支 + `git diff --stat`、`sessionCheckpoint`、FTS5 句柄、脱敏与 UTF-8 封顶） |
 | `context/lib/memory-bank.js` | 4,018 | 零 LLM 跨窗口 Markdown 记忆库引擎：`MEMORY.md` 索引 + `topics/*.md` 分层、独占文件锁 + 修订号 CAS 原子写、强制密钥脱敏与增量 SQLite FTS5 同步 |
-| `context/lib/safety-monitor-audit.js` | 1,840 | Antigravity 后台安检日志增量监测（原始字节偏移安全续读、超长行保护、`parseStatus`/`recognizedLines` 可辨识状态与脱敏报告） |
+| `context/lib/safety-monitor-audit.js` | 1,919 | Antigravity 后台安检日志增量监测（原始字节偏移安全续读、超长行保护、`parseStatus`/`recognizedLines` 可辨识状态与脱敏报告） |
 | `context/lib/watchdog-lease-core.js` | 1,526 | 极速纯租约核心（零 `node:fs`/`node:sqlite`）：供钩子热路径读写 `watchdog_lease:<convId>`、命令/用户输入脱敏与工具分类 |
 | `context/lib/watchdog-transcript.js` | 778 | Watchdog Transcript 首步身份判定（subagent/headless/human）与尾步状态检视子模块 |
-| `context/lib/watchdog-summaries.js` | 1,352 | 多根 `conversation_summaries.db` / `.pbtxt` 历史摘要查询、共享墙钟截止与 O(1) 真 LRU 查找缓存 |
+| `context/lib/watchdog-summaries.js` | 1,379 | 多根 `conversation_summaries.db` / `.pbtxt` 历史摘要查询、共享墙钟截止与 O(1) 真 LRU 查找缓存 |
 | `context/lib/watchdog-lease.js` | 78 | 看门狗租约兼容门面：聚合导出 `watchdog-lease-core`、`watchdog-transcript` 与 `watchdog-summaries` 全部符号 |
 | `context/lib/watchdog-notify.js` | 557 | 跨平台桌面弹窗提醒（Windows Toast / macOS / Linux）、原生窗口聚焦与单向远程推送统一导出子模块 |
 | `context/lib/remote-notify.js` | 1,293 | 看门狗单向远程推送引擎（Node 22 原生 `fetch`）：6 通道（Webhook/Telegram/飞书/钉钉/Bark/ntfy）、仅脱敏元数据、HTTPS-only + SSRF 守卫、限频冷却与 3 连败指数退避熔断器 |
@@ -150,7 +150,7 @@ flowchart TB
 | `hooks/filter-rules.mjs` | 4,404 | CLI 降噪规则库：安全拆解单层 `cd [/d] <path> && <cmd>` + `2>&1`、拦截 cmd/PS 危险语法（`%`/`!`/`{}`/`@`/非 git `^`）、11 类内置规则（含三阶段上下文保真 `filterGitDiff`、报错锚点保真 `compactFailureWithErrorAnchors` 与 `gh pr view` 防误伤）、`.agy-dart/filters.json` ReDoS 防护与大 JSON 粉碎 |
 | `hooks/pre-tool-use.mjs` | 3,898 | 统一 `PreToolUse` 网关：0-SQLite 快路径 → 敏感文件守卫（TTL + 5 分支隔离）→ 读缓存优先防三连拒（含静默压缩首轮兜底）→ 四层读分级（噪声/压缩 16 KB、常规源码 45 KiB / 800 行 2-strike、`.patch`/`.diff` 128 KB + `ByteOffset` 续读 + 线性 `exemptPaths`）→ 独立 `shellDumpMaxBytes` `run_command` 守卫、透明 `overwrite` 与看门狗 `TOOL_RUNNING`/`SUBAGENT_BG` 租约更新 |
 | `hooks/pre-invocation.mjs` | 1,446 | 零前缀污染 `PreInvocation` 守卫：尾读 `transcript.jsonl`，输出水位/热缓存延迟/TTL 预警/多模态悬崖/死循环/思考烧额（`thinking_burn`）6 类告警（全部 `systemMessage: ""`），推进 `diffRead`/`readDedup` 轮次与 `/compact` 即时失效，并写入 `LLM_INFLIGHT` 看门狗租约 |
-| `hooks/post-tool-use.mjs` | 2,066 | 编辑触发单文件 `file_reads` 失效（保快照）并记录 `modifiedFiles`；`ctx_resume` 同时清共享与直接对话快照；写入测试/构建结论到 `sessionCheckpoint`；工具完成后刷新看门狗租约回到 `LLM_INFLIGHT`/`SUBAGENT_BG` |
+| `hooks/post-tool-use.mjs` | 2,079 | 编辑触发单文件 `file_reads` 失效（保快照）并记录 `modifiedFiles`；`ctx_resume` 同时清共享与直接对话快照；写入测试/构建结论到 `sessionCheckpoint`；工具完成后刷新看门狗租约回到 `LLM_INFLIGHT`/`SUBAGENT_BG` |
 | `hooks/stop.mjs` | 524 | 轻量 `Stop` 钩子（<5ms、零 stderr、Fail-Open，遵循官方 `{"decision":"allow"}` 与 `terminationReason`/`fullyIdle`/`error` 契约）：对话轮次结束时将 `watchdog_lease:<convId>` 切换为 `IDLE` |
 | `hooks/cli-filter.mjs` | 773 | `PreToolUse.overwrite` 执行代理：Windows `cmd.exe`/`powershell.exe` 精确透传退出码、密钥脱敏、原输出入 FTS5、降噪并死守 `<= 8.8 KB` |
 | `hooks/session-start.mjs` | 383 | 前缀稳定启动钩子：支持 `stablePrefixOnly` 与子 Agent 自动省略易变 Git 尾段（并在子进程隔离禁用 Git） |
@@ -188,7 +188,7 @@ flowchart TB
 | `sidecars/dashboard/http-helpers.mjs` | 13 | Sidecar 共享 HTTP 响应头大小写无关读取工具（`getHeader`，供 `version-check` 与 `update-archive` 共用） |
 | `sidecars/dashboard/http-security.mjs` | 266 | Sidecar HTTP 回环安全守卫：严格 `Host`/`Origin`/`Referer`/`Sec-Fetch-Site`、CSRF Token 常量时间比对、64 KB 有界 JSON 读取与参数校验 |
 | `sidecars/dashboard/update-coordinator.mjs` | 332 | Sidecar 版本检查、一键升级与静默自动更新编排器（单飞防并发、失败熔断与状态重置） |
-| `sidecars/dashboard/quota-fetcher.mjs` | 697 | 官方 `agy` CLI 只读额度采集与单飞编排器（`execFile` 零壳安全调用、`gemini`/`3p` 解析、3 分钟活动/跨重置点节流与 SQLite `meta` 缓存） |
+| `sidecars/dashboard/quota-fetcher.mjs` | 712 | 官方 `agy` CLI 只读额度采集与单飞编排器（`execFile` 零壳安全调用、`gemini`/`3p` 解析、3 分钟活动/跨重置点节流与 SQLite `meta` 缓存） |
 | `sidecars/dashboard/server.mjs` | 6,359 | Sidecar HTTP / SidecarApp 服务 + 常驻 Stall Watchdog 巡检与空闲自动 SQLite `VACUUM`：严格收紧 CSP 并统一托管 `/ui/*` 静态资源、提供 `/api/stats` 统一覆盖来源与碎片健康、`/api/maintenance` 无损压缩动作 |
 | `sidecars/dashboard/index.html` | 818 | 实时仪表盘语义 HTML 骨架（引用 `/ui/styles.css` 与 5 个原生静态脚本模块），含核心设置覆盖来源徽标与存储碎片无损压缩按钮 |
 | `sidecars/dashboard/ui/theme-init.js` | 47 | 仪表盘首屏防白闪（FOUC）极简主题初始化脚本 |
@@ -278,7 +278,7 @@ WAL 模式 + `busy_timeout = 5000` + `synchronous = NORMAL` + `_withBusyRetry` �
 ```bash
 # 1. 全量 96 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
 npm test
-# 预期基线：675/675 PASS, 0 fail
+# 预期基线：677/677 PASS, 0 fail
 
 # 2. 静态 Import 图打包完整性与 runtime/devtools 隔离校验
 npm run verify:pkg

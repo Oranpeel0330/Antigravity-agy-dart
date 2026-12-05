@@ -437,6 +437,7 @@ export function isAntigravityBrainPathOutsideWorkspace(absPath, workspaceCwd = "
   for (const appDir of [
     options?.appDataDir,
     process.env.ANTIGRAVITY_APP_DATA_DIR,
+    process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR,
     process.env.ANTIGRAVITY_DATA_DIR,
     process.env.AGY_APP_DATA_DIR
   ]) {
@@ -463,6 +464,18 @@ export function isAntigravityBrainPathOutsideWorkspace(absPath, workspaceCwd = "
       if (!next || next === cur) break;
       cur = next;
     }
+  }
+  const cleanedGeminiDir = expandHookPath(process.env.ANTIGRAVITY_GEMINI_DIR);
+  if (
+    cleanedGeminiDir &&
+    !cleanedGeminiDir.includes("\0") &&
+    !/^[\\/]{2}/.test(cleanedGeminiDir) &&
+    (path.posix.isAbsolute(cleanedGeminiDir) || /^[A-Za-z]:[\\/]/.test(cleanedGeminiDir))
+  ) {
+    const pm = pathModFor(cleanedGeminiDir);
+    pushBrainDir(pm.join(cleanedGeminiDir, "antigravity", "brain"));
+    pushBrainDir(pm.join(cleanedGeminiDir, "antigravity-ide", "brain"));
+    pushBrainDir(pm.join(cleanedGeminiDir, "antigravity-cli", "brain"));
   }
   for (const homeCand of [os.homedir(), process.env.USERPROFILE, process.env.HOME]) {
     const cleanedHome = expandHookPath(homeCand);

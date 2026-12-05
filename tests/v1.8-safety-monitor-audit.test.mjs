@@ -29,6 +29,16 @@ import {
   resetSidecarSafetyAuditCache
 } from "../sidecars/dashboard/server.mjs";
 import { auditEnvironmentCache, auditSafetyMonitorOnly } from "../scripts/cache-audit.mjs";
+import { isAntigravityBrainPathOutsideWorkspace } from "../hooks/post-tool-use.mjs";
+import {
+  resolveCandidateAnnotationDirs,
+  resolveCandidateTranscriptPath
+} from "../context/lib/watchdog-summaries.js";
+import {
+  clearTranscriptScanCache,
+  findTranscriptForConversation,
+  getAntigravityBrainRoots
+} from "../context/lib/cache/transcript-locator.js";
 import { fetchDashboardHtml, readDashboardHtml } from "./helpers/dashboard-html.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1194,6 +1204,249 @@ test("8. v1.8.2 quota-saving optimizations: in-workspace zero-check inline outli
     resetSidecarSafetyAuditCache();
     if (prevDbEnv === undefined) delete process.env.AGY_DART_DB_PATH;
     else process.env.AGY_DART_DB_PATH = prevDbEnv;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("9. Windows NTFS stale-lstatSync fstatSync live scanning (no false truncatedRestart, zero fd leaks) & ANTIGRAVITY_GEMINI_DIR discovery", () => {
+  const tmpDir = makeTempDir("agy-safety-ntfs-");
+  const origLstatSync = fs.lstatSync;
+  const origOpenSync = fs.openSync;
+  const origCloseSync = fs.closeSync;
+  try {
+    resetSafetyAuditCache();
+    const nowMs = new Date(2026, 10, 27, 15, 0, 0, 0).getTime();
+    const statePath = path.join(tmpDir, "safety-state.json");
+    const logPath = path.join(tmpDir, "language_server.log");
+    const resolvedLogPath = path.resolve(logPath);
+
+    const line1 = `ERROR: logging before google.Init: I${formatGlogTs(nowMs - 60_000)}   501 llm_monitor.go:712] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)\n`;
+    const line2 = `ERROR: logging before google.Init: I${formatGlogTs(nowMs - 30_000)}   502 llm_monitor.go:712] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)\n`;
+    const line3 = `ERROR: logging before google.Init: I${formatGlogTs(nowMs - 10_000)}   503 llm_monitor.go:712] LLM Monitor sir_flash_lite: Calling LLM (model: MODEL_TIER_FLASH_LITE)\n`;
+
+    fs.writeFileSync(logPath, line1, "utf8");
+    fs.utimesSync(logPath, nowMs / 1000, nowMs / 1000);
+    const size1 = Buffer.byteLength(line1, "utf8");
+
+    let staleLstatOverride = { size: 0, mtimeMs: nowMs - 10_000 };
+    const openLogFds = new Set();
+    let totalLogOpens = 0;
+
+    fs.lstatSync = (targetPath, ...rest) => {
+      const real = origLstatSync.call(fs, targetPath, ...rest);
+      if (staleLstatOverride && path.resolve(String(targetPath)) === resolvedLogPath) {
+        return {
+          isFile: () => real.isFile(),
+          isDirectory: () => real.isDirectory(),
+          isSymbolicLink: () => real.isSymbolicLink(),
+          size: staleLstatOverride.size,
+          mtimeMs: staleLstatOverride.mtimeMs,
+          ino: real.ino
+        };
+      }
+      return real;
+    };
+    fs.openSync = (targetPath, ...rest) => {
+      const fd = origOpenSync.call(fs, targetPath, ...rest);
+      if (path.resolve(String(targetPath)) === resolvedLogPath) {
+        openLogFds.add(fd);
+        totalLogOpens += 1;
+      }
+      return fd;
+    };
+    fs.closeSync = (fd) => {
+      openLogFds.delete(fd);
+      return origCloseSync.call(fs, fd);
+    };
+
+    // 9a. Cold scan: lstatSync reports stale size=0 while live fstatSync(fd) sees size1
+    const r1 = auditSafetyMonitor({ logPaths: [logPath], disableDefaultDiscovery: true, statePath, nowMs });
+    assert.equal(r1.window.precheckCount, 1, "Must scan live bytes via fstatSync even when lstatSync reports stale size 0");
+    assert.equal(r1.sources.bytesScanned, size1);
+    assert.equal(r1.sources.restartTruncationsDetected, 0);
+    assert.equal(r1.sources.paths[0]?.sizeBytes, size1);
+    assert.equal(openLogFds.size, 0, "fd must be closed after cold scan");
+
+    // 9b. Live append while lstatSync still reports stale smaller size=0 (must NOT trigger false truncatedRestart!)
+    fs.appendFileSync(logPath, line2, "utf8");
+    const poll2Ms = nowMs + 5000;
+    fs.utimesSync(logPath, poll2Ms / 1000, poll2Ms / 1000);
+    const size2 = size1 + Buffer.byteLength(line2, "utf8");
+    staleLstatOverride = { size: 0, mtimeMs: nowMs - 10_000 };
+
+    const r2 = auditSafetyMonitor({ logPaths: [logPath], disableDefaultDiscovery: true, statePath, nowMs: poll2Ms });
+    assert.equal(r2.window.precheckCount, 2, "Must scan only newly appended event without double-counting");
+    assert.equal(r2.sources.bytesScanned, size2 - size1);
+    assert.equal(r2.sources.restartTruncationsDetected, 0, "Stale lstatSync size < cursor.offset must NOT trigger false truncatedRestart");
+    assert.equal(r2.sources.paths[0]?.sizeBytes, size2);
+    assert.equal(openLogFds.size, 0, "fd must be closed after incremental scan");
+
+    // 9c. Live append while lstatSync stays stuck at previous size2/mtime (would falsely cache-hit without fstatSync!)
+    fs.appendFileSync(logPath, line3, "utf8");
+    const poll3Ms = nowMs + 10_000;
+    fs.utimesSync(logPath, poll3Ms / 1000, poll3Ms / 1000);
+    const size3 = size2 + Buffer.byteLength(line3, "utf8");
+    staleLstatOverride = { size: size2, mtimeMs: poll2Ms };
+
+    const r3 = auditSafetyMonitor({ logPaths: [logPath], disableDefaultDiscovery: true, statePath, nowMs: poll3Ms });
+    assert.equal(r3.window.precheckCount, 3, "Must detect live append via fstatSync when lstatSync stays stale at prior size");
+    assert.equal(r3.sources.cacheHits, 0);
+    assert.equal(r3.sources.bytesScanned, size3 - size2);
+    assert.equal(r3.sources.restartTruncationsDetected, 0);
+    assert.equal(openLogFds.size, 0, "fd must be closed after stale-unchanged append scan");
+
+    // 9d. True unchanged re-scan still hits cache and closes fd cleanly even with stale lstatSync size=0
+    staleLstatOverride = { size: 0, mtimeMs: nowMs - 10_000 };
+    const r4 = auditSafetyMonitor({ logPaths: [logPath], disableDefaultDiscovery: true, statePath, nowMs: poll3Ms });
+    assert.equal(r4.sources.cacheHits, 1, "True unchanged file must hit cache via live fstatSync");
+    assert.equal(r4.sources.bytesScanned, 0);
+    assert.equal(r4.sources.restartTruncationsDetected, 0);
+    assert.equal(r4.window.precheckCount, 3);
+    assert.equal(openLogFds.size, 0, "fd must be closed on early cache-hit return");
+    assert.ok(totalLogOpens >= 4);
+
+    // Restore fs methods before discovery checks
+    fs.lstatSync = origLstatSync;
+    fs.openSync = origOpenSync;
+    fs.closeSync = origCloseSync;
+
+    // 9e. discoverSafetyLogSources honors env.ANTIGRAVITY_GEMINI_DIR for CLI logs & Windows extra logs
+    const fakeHome = path.join(tmpDir, "empty-home");
+    const customGemini = path.join(tmpDir, "custom-gemini");
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(path.join(customGemini, "antigravity-cli", "log"), { recursive: true });
+    fs.mkdirSync(path.join(customGemini, "antigravity", "logs"), { recursive: true });
+    const cliLog = path.join(customGemini, "antigravity-cli", "log", "cli-20261127_150000.log");
+    const cliDup = path.join(customGemini, "antigravity-cli", "cli.log");
+    const extraLog = path.join(customGemini, "antigravity", "logs", "extra.log");
+    fs.writeFileSync(cliLog, line1, "utf8");
+    fs.writeFileSync(cliDup, line1, "utf8");
+    fs.writeFileSync(extraLog, line1, "utf8");
+    fs.utimesSync(cliLog, nowMs / 1000, nowMs / 1000);
+    fs.utimesSync(cliDup, nowMs / 1000, nowMs / 1000);
+    fs.utimesSync(extraLog, nowMs / 1000, nowMs / 1000);
+
+    const winDisc = discoverSafetyLogSources({
+      platform: "win32",
+      homeDir: fakeHome,
+      env: { USERPROFILE: fakeHome, ANTIGRAVITY_GEMINI_DIR: customGemini },
+      nowMs
+    });
+    assert.deepEqual(
+      winDisc.files.map((f) => path.basename(f.path)).sort(),
+      ["cli-20261127_150000.log", "extra.log"],
+      "Windows discovery must honor ANTIGRAVITY_GEMINI_DIR for CLI & extra logs and skip duplicate cli.log"
+    );
+
+    const linuxDisc = discoverSafetyLogSources({
+      platform: "linux",
+      homeDir: fakeHome,
+      env: { HOME: fakeHome, ANTIGRAVITY_GEMINI_DIR: customGemini },
+      nowMs
+    });
+    assert.deepEqual(
+      linuxDisc.files.map((f) => path.basename(f.path)),
+      ["cli-20261127_150000.log"],
+      "POSIX discovery must honor ANTIGRAVITY_GEMINI_DIR for CLI logs"
+    );
+
+    // Invalid relative or UNC ANTIGRAVITY_GEMINI_DIR must be ignored safely
+    const fallbackHome = path.join(tmpDir, "fallback-home");
+    fs.mkdirSync(path.join(fallbackHome, ".gemini", "antigravity-cli", "log"), { recursive: true });
+    const fbCliLog = path.join(fallbackHome, ".gemini", "antigravity-cli", "log", "cli-20261127_145500.log");
+    fs.writeFileSync(fbCliLog, line1, "utf8");
+    fs.utimesSync(fbCliLog, nowMs / 1000, nowMs / 1000);
+    const badEnvDisc = discoverSafetyLogSources({
+      platform: "win32",
+      homeDir: fallbackHome,
+      env: { USERPROFILE: fallbackHome, ANTIGRAVITY_GEMINI_DIR: "\\\\evil-host\\share\\gemini" },
+      nowMs
+    });
+    assert.deepEqual(
+      badEnvDisc.files.map((f) => path.basename(f.path)),
+      ["cli-20261127_145500.log"],
+      "UNC ANTIGRAVITY_GEMINI_DIR must be rejected in favor of homeDir/.gemini"
+    );
+  } finally {
+    fs.lstatSync = origLstatSync;
+    fs.openSync = origOpenSync;
+    fs.closeSync = origCloseSync;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("10. 2.36.0 env parity: ANTIGRAVITY_GEMINI_DIR & ANTIGRAVITY_EXECUTABLE_DATA_DIR across hooks, watchdog-summaries, and transcript-locator", () => {
+  const tmpDir = makeTempDir("agy-env-parity-");
+  const prevGeminiDir = process.env.ANTIGRAVITY_GEMINI_DIR;
+  const prevExecDataDir = process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+  try {
+    clearTranscriptScanCache();
+    const wsDir = path.join(tmpDir, "workspace");
+    const customGemini = path.join(tmpDir, "custom-gemini");
+    const execDataDir = path.join(tmpDir, "exec-data");
+    fs.mkdirSync(wsDir, { recursive: true });
+
+    const convId = "conv-env-2360";
+    const cliTxDir = path.join(customGemini, "antigravity-cli", "brain", convId, ".system_generated", "logs");
+    const cliTxFile = path.join(cliTxDir, "transcript.jsonl");
+    const cliScratchFile = path.join(customGemini, "antigravity-cli", "brain", convId, "scratch", "note.md");
+    const execScratchFile = path.join(execDataDir, "brain", "conv-exec-1", "scratch", "tmp.txt");
+    fs.mkdirSync(cliTxDir, { recursive: true });
+    fs.mkdirSync(path.dirname(cliScratchFile), { recursive: true });
+    fs.mkdirSync(path.dirname(execScratchFile), { recursive: true });
+    fs.writeFileSync(cliTxFile, '{"role":"user","text":"hi"}\n', "utf8");
+    fs.writeFileSync(cliScratchFile, "scratch", "utf8");
+    fs.writeFileSync(execScratchFile, "exec scratch", "utf8");
+
+    process.env.ANTIGRAVITY_GEMINI_DIR = customGemini;
+    process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = execDataDir;
+
+    // 10a. hooks/post-tool-use.mjs recognizes ANTIGRAVITY_EXECUTABLE_DATA_DIR and ANTIGRAVITY_GEMINI_DIR brain dirs
+    assert.equal(isAntigravityBrainPathOutsideWorkspace(execScratchFile, wsDir), true);
+    assert.equal(isAntigravityBrainPathOutsideWorkspace(cliScratchFile, wsDir), true);
+
+    // 10b. watchdog-summaries.js prepends ANTIGRAVITY_GEMINI_DIR annotation/db & transcript roots
+    const annDirs = resolveCandidateAnnotationDirs({ allowDefaultDb: true });
+    assert.equal(annDirs[0], path.resolve(customGemini, "antigravity", "annotations"));
+    assert.equal(annDirs[1], path.resolve(customGemini, "antigravity-ide", "annotations"));
+    assert.equal(annDirs[2], path.resolve(customGemini, "antigravity-cli", "annotations"));
+    assert.equal(
+      path.normalize(resolveCandidateTranscriptPath(convId, { allowDefaultDb: true })),
+      path.normalize(cliTxFile)
+    );
+
+    // 10c. transcript-locator.js prepends ANTIGRAVITY_GEMINI_DIR brain roots & locates transcript
+    const brainRoots = getAntigravityBrainRoots();
+    assert.equal(brainRoots[0], path.resolve(customGemini, "antigravity", "brain"));
+    assert.equal(brainRoots[1], path.resolve(customGemini, "antigravity-ide", "brain"));
+    assert.equal(brainRoots[2], path.resolve(customGemini, "antigravity-cli", "brain"));
+    assert.equal(
+      path.normalize(findTranscriptForConversation(convId, { exactOnly: true, noCache: true }) || ""),
+      path.normalize(fs.realpathSync(cliTxFile))
+    );
+    assert.equal(
+      findTranscriptForConversation(convId, { includeDefaultRoots: false, exactOnly: true, noCache: true }),
+      null,
+      "includeDefaultRoots: false must not scan ANTIGRAVITY_GEMINI_DIR"
+    );
+
+    // 10d. Relative and UNC ANTIGRAVITY_GEMINI_DIR values are ignored cleanly
+    process.env.ANTIGRAVITY_GEMINI_DIR = "\\\\evil-host\\share\\gemini";
+    assert.equal(
+      getAntigravityBrainRoots().some((r) => r.toLowerCase().includes("evil-host")),
+      false
+    );
+    process.env.ANTIGRAVITY_GEMINI_DIR = "relative/gemini";
+    assert.equal(
+      resolveCandidateAnnotationDirs({ allowDefaultDb: true }).some((d) => d.includes("relative")),
+      false
+    );
+  } finally {
+    clearTranscriptScanCache();
+    if (prevGeminiDir === undefined) delete process.env.ANTIGRAVITY_GEMINI_DIR;
+    else process.env.ANTIGRAVITY_GEMINI_DIR = prevGeminiDir;
+    if (prevExecDataDir === undefined) delete process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
+    else process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR = prevExecDataDir;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

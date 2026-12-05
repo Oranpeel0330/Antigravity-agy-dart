@@ -52,13 +52,36 @@ function isStrictPathInside(childPath, parentPath) {
   );
 }
 
+function resolveEnvGeminiDirLocal() {
+  const raw = process.env.ANTIGRAVITY_GEMINI_DIR;
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\0") || isUncPathLocal(trimmed)) return "";
+  if (process.platform === "win32") {
+    if (!/^[A-Za-z]:[\\/]/.test(trimmed)) return "";
+  } else if (!path.isAbsolute(trimmed)) {
+    return "";
+  }
+  const resolved = path.resolve(trimmed);
+  if (isUncPathLocal(resolved)) return "";
+  return resolved;
+}
+
 /**
  * Return allowed Antigravity brain root directories (extra roots first, then default user roots).
  */
 export function getAntigravityBrainRoots(extraRoots = []) {
+  const envGeminiDir = resolveEnvGeminiDirLocal();
   const home = os.homedir();
   const rawList = [
     ...(Array.isArray(extraRoots) ? extraRoots : []),
+    ...(envGeminiDir
+      ? [
+          path.join(envGeminiDir, "antigravity", "brain"),
+          path.join(envGeminiDir, "antigravity-ide", "brain"),
+          path.join(envGeminiDir, "antigravity-cli", "brain")
+        ]
+      : []),
     path.join(home, ".gemini", "antigravity", "brain"),
     path.join(home, ".gemini", "antigravity-ide", "brain"),
     path.join(home, ".gemini", "antigravity-cli", "brain")
@@ -350,15 +373,35 @@ export function findTranscriptForConversation(conversationId = null, optionsOrEx
   const noCache = Boolean(opts.noCache);
   const includeDefaultRoots = opts.includeDefaultRoots !== false;
 
-  const home = os.homedir();
-  const roots = includeDefaultRoots
-    ? [
-        ...extraRoots,
+  const rawRoots = [...extraRoots];
+  if (includeDefaultRoots) {
+    const envGeminiDir = resolveEnvGeminiDirLocal();
+    if (envGeminiDir) {
+      rawRoots.push(
+        path.join(envGeminiDir, "antigravity", "brain"),
+        path.join(envGeminiDir, "antigravity-ide", "brain"),
+        path.join(envGeminiDir, "antigravity-cli", "brain")
+      );
+    }
+    const home = os.homedir();
+    if (home) {
+      rawRoots.push(
         path.join(home, ".gemini", "antigravity", "brain"),
         path.join(home, ".gemini", "antigravity-ide", "brain"),
         path.join(home, ".gemini", "antigravity-cli", "brain")
-      ]
-    : [...extraRoots];
+      );
+    }
+  }
+  const seenRoots = new Set();
+  const roots = [];
+  for (const r of rawRoots) {
+    if (typeof r !== "string" || !r.trim()) continue;
+    const resolved = path.resolve(r.trim());
+    const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+    if (seenRoots.has(key)) continue;
+    seenRoots.add(key);
+    roots.push(resolved);
+  }
 
   const isSpecific =
     conversationId &&

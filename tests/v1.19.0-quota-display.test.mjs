@@ -243,6 +243,82 @@ test("2. resolveAgyBinary resolves explicit override, PATH, and Windows/Posix st
     });
     assert.equal(path.normalize(fromOverride), path.normalize(fakeWinExe));
 
+    // %LOCALAPPDATA%\Programs\agy\agy.exe fallback
+    const programsLocalApp = path.join(tmpDir, "ProgramsLocalApp");
+    const programsDir = path.join(programsLocalApp, "Programs", "agy");
+    fs.mkdirSync(programsDir, { recursive: true });
+    const fakeProgramsExe = path.join(programsDir, "agy.exe");
+    fs.writeFileSync(fakeProgramsExe, "stub", "utf8");
+    const fromPrograms = resolveAgyBinary({
+      env: { PATH: "", LOCALAPPDATA: programsLocalApp },
+      platform: "win32",
+      homedir: path.join(tmpDir, "EmptyHome1")
+    });
+    assert.equal(path.normalize(fromPrograms), path.normalize(fakeProgramsExe));
+
+    // ~/.gemini/bin/agy.exe fallback
+    const geminiHome = path.join(tmpDir, "GeminiHome");
+    const geminiBinDir = path.join(geminiHome, ".gemini", "bin");
+    fs.mkdirSync(geminiBinDir, { recursive: true });
+    const fakeGeminiExe = path.join(geminiBinDir, "agy.exe");
+    fs.writeFileSync(fakeGeminiExe, "stub", "utf8");
+    const fromGeminiBin = resolveAgyBinary({
+      env: { PATH: "", LOCALAPPDATA: path.join(tmpDir, "NoLocalApp") },
+      platform: "win32",
+      homedir: geminiHome
+    });
+    assert.equal(path.normalize(fromGeminiBin), path.normalize(fakeGeminiExe));
+
+    // ~/.local/bin/agy.exe fallback
+    const localBinHome = path.join(tmpDir, "LocalBinHome");
+    const localBinDir = path.join(localBinHome, ".local", "bin");
+    fs.mkdirSync(localBinDir, { recursive: true });
+    const fakeLocalBinExe = path.join(localBinDir, "agy.exe");
+    fs.writeFileSync(fakeLocalBinExe, "stub", "utf8");
+    const fromLocalBin = resolveAgyBinary({
+      env: { PATH: "", LOCALAPPDATA: path.join(tmpDir, "NoLocalApp") },
+      platform: "win32",
+      homedir: localBinHome
+    });
+    assert.equal(path.normalize(fromLocalBin), path.normalize(fakeLocalBinExe));
+
+    // Lowercase env.path support (and strict win32 agy.exe-only — NEVER .cmd!)
+    const lowerPathDir = path.join(tmpDir, "LowerPathBin");
+    fs.mkdirSync(lowerPathDir, { recursive: true });
+    const fakeLowerPathExe = path.join(lowerPathDir, "agy.exe");
+    fs.writeFileSync(fakeLowerPathExe, "stub", "utf8");
+    const fromLowerPath = resolveAgyBinary({
+      env: { path: lowerPathDir },
+      platform: "win32",
+      homedir: path.join(tmpDir, "NoHome")
+    });
+    assert.equal(path.normalize(fromLowerPath), path.normalize(fakeLowerPathExe));
+
+    const cmdOnlyDir = path.join(tmpDir, "CmdOnlyBin");
+    fs.mkdirSync(cmdOnlyDir, { recursive: true });
+    fs.writeFileSync(path.join(cmdOnlyDir, "agy.cmd"), "@echo off\r\n", "utf8");
+    const cmdIgnored = resolveAgyBinary({
+      env: { path: cmdOnlyDir, LOCALAPPDATA: path.join(tmpDir, "NoLocalApp") },
+      platform: "win32",
+      homedir: path.join(tmpDir, "NoHome")
+    });
+    assert.equal(cmdIgnored, "", "win32 resolveAgyBinary must NEVER resolve .cmd shims");
+
+    // Posix ~/.gemini/bin/agy fallback
+    const posixHome = "/fake-posix-home";
+    const expectedPosixBin = path.join(posixHome, ".gemini", "bin", "agy");
+    const fromPosixGemini = resolveAgyBinary({
+      env: { path: "" },
+      platform: "linux",
+      homedir: posixHome,
+      statSync: (p) => {
+        if (p === expectedPosixBin) return { isFile: () => true };
+        throw new Error("ENOENT");
+      },
+      accessSync: () => {}
+    });
+    assert.equal(fromPosixGemini, expectedPosixBin);
+
     const missing = resolveAgyBinary({
       env: { PATH: "", LOCALAPPDATA: path.join(tmpDir, "NonExistent") },
       platform: "win32",

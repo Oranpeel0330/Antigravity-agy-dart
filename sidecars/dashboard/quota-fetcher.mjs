@@ -71,6 +71,7 @@ export function resolveAgyBinary({
   const rawPath =
     (typeof env?.PATH === "string" && env.PATH) ||
     (typeof env?.Path === "string" && env.Path) ||
+    (typeof env?.path === "string" && env.path) ||
     "";
   const sep = platform === "win32" ? ";" : ":";
   const seenDirs = new Set();
@@ -93,12 +94,26 @@ export function resolveAgyBinary({
   if (platform === "win32") {
     const localAppData = typeof env?.LOCALAPPDATA === "string" ? env.LOCALAPPDATA.trim() : "";
     const userProfile = typeof env?.USERPROFILE === "string" ? env.USERPROFILE.trim() : "";
-    if (localAppData) fallbacks.push(path.join(localAppData, "agy", "bin", "agy.exe"));
-    if (userProfile) fallbacks.push(path.join(userProfile, "AppData", "Local", "agy", "bin", "agy.exe"));
-    if (homedir) fallbacks.push(path.join(homedir, "AppData", "Local", "agy", "bin", "agy.exe"));
+    if (localAppData) {
+      fallbacks.push(path.join(localAppData, "agy", "bin", "agy.exe"));
+      fallbacks.push(path.join(localAppData, "Programs", "agy", "agy.exe"));
+    }
+    if (userProfile) {
+      fallbacks.push(path.join(userProfile, "AppData", "Local", "agy", "bin", "agy.exe"));
+      fallbacks.push(path.join(userProfile, "AppData", "Local", "Programs", "agy", "agy.exe"));
+      fallbacks.push(path.join(userProfile, ".local", "bin", "agy.exe"));
+      fallbacks.push(path.join(userProfile, ".gemini", "bin", "agy.exe"));
+    }
+    if (homedir) {
+      fallbacks.push(path.join(homedir, "AppData", "Local", "agy", "bin", "agy.exe"));
+      fallbacks.push(path.join(homedir, "AppData", "Local", "Programs", "agy", "agy.exe"));
+      fallbacks.push(path.join(homedir, ".local", "bin", "agy.exe"));
+      fallbacks.push(path.join(homedir, ".gemini", "bin", "agy.exe"));
+    }
   } else {
     if (homedir) {
       fallbacks.push(path.join(homedir, ".local", "bin", "agy"));
+      fallbacks.push(path.join(homedir, ".gemini", "bin", "agy"));
       fallbacks.push(path.join(homedir, ".agy", "bin", "agy"));
     }
     fallbacks.push("/opt/homebrew/bin/agy", "/usr/local/bin/agy");

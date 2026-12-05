@@ -378,6 +378,20 @@ function readMainLogLastRestart(mainLogPath, env = process.env) {
   }
 }
 
+function resolveStrictAbsoluteDir(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\0") || /^[\\/]{2}/.test(trimmed)) return "";
+  if (process.platform === "win32") {
+    if (!/^[A-Za-z]:[\\/]/.test(trimmed)) return "";
+  } else if (!path.isAbsolute(trimmed)) {
+    return "";
+  }
+  const resolved = path.resolve(trimmed);
+  if (/^[\\/]{2}/.test(resolved)) return "";
+  return resolved;
+}
+
 /**
  * Discover candidate Antigravity Desktop and CLI log files across Windows, macOS, and Linux.
  * Deduplicates `antigravity-cli/cli.log` whenever `antigravity-cli/log/cli-*.log` is present.
@@ -407,6 +421,14 @@ export function discoverSafetyLogSources(options = {}) {
   let mainLogCandidate = null;
 
   if (!disableDefaults && explicitPaths.length === 0) {
+    const defaultGeminiRoot = path.join(homeDir, ".gemini");
+    const envGeminiRoot = resolveStrictAbsoluteDir(env?.ANTIGRAVITY_GEMINI_DIR);
+    const geminiRoot = envGeminiRoot || defaultGeminiRoot;
+    const geminiRoots = [geminiRoot];
+    if (safeCanonicalKey(defaultGeminiRoot, platform) !== safeCanonicalKey(geminiRoot, platform)) {
+      geminiRoots.push(defaultGeminiRoot);
+    }
+
     if (platform === "win32") {
       const appData = typeof env?.APPDATA === "string" && env.APPDATA.trim() ? env.APPDATA.trim() : "";
       const localAppData = typeof env?.LOCALAPPDATA === "string" && env.LOCALAPPDATA.trim() ? env.LOCALAPPDATA.trim() : "";
@@ -421,16 +443,20 @@ export function discoverSafetyLogSources(options = {}) {
         candidateSpecs.push({ path: path.join(dir, "language_server.log"), kind: "desktop_language_server" });
         if (!mainLogCandidate) mainLogCandidate = path.join(dir, "main.log");
       }
-      candidateSpecs.push({ path: path.join(homeDir, ".gemini", "antigravity-cli", "log"), kind: "cli_logs_dir" });
-      candidateSpecs.push({ path: path.join(homeDir, ".gemini", "antigravity-cli", "cli.log"), kind: "cli_single_fallback" });
-      candidateSpecs.push({ path: path.join(homeDir, ".gemini", "antigravity", "logs"), kind: "desktop_extra_dir" });
+      for (const gRoot of geminiRoots) {
+        candidateSpecs.push({ path: path.join(gRoot, "antigravity-cli", "log"), kind: "cli_logs_dir" });
+        candidateSpecs.push({ path: path.join(gRoot, "antigravity-cli", "cli.log"), kind: "cli_single_fallback" });
+        candidateSpecs.push({ path: path.join(gRoot, "antigravity", "logs"), kind: "desktop_extra_dir" });
+      }
     } else if (platform === "darwin") {
       const appSuppLogs = path.join(homeDir, "Library", "Application Support", "Antigravity", "logs");
       mainLogCandidate = path.join(appSuppLogs, "main.log");
       candidateSpecs.push({ path: path.join(appSuppLogs, "language_server.log"), kind: "desktop_language_server" });
       candidateSpecs.push({ path: path.join(homeDir, "Library", "Logs", "Antigravity"), kind: "desktop_extra_dir" });
-      candidateSpecs.push({ path: path.join(homeDir, ".gemini", "antigravity-cli", "log"), kind: "cli_logs_dir" });
-      candidateSpecs.push({ path: path.join(homeDir, ".gemini", "antigravity-cli", "cli.log"), kind: "cli_single_fallback" });
+      for (const gRoot of geminiRoots) {
+        candidateSpecs.push({ path: path.join(gRoot, "antigravity-cli", "log"), kind: "cli_logs_dir" });
+        candidateSpecs.push({ path: path.join(gRoot, "antigravity-cli", "cli.log"), kind: "cli_single_fallback" });
+      }
     } else {
       const xdgConfig = typeof env?.XDG_CONFIG_HOME === "string" && env.XDG_CONFIG_HOME.trim()
         ? env.XDG_CONFIG_HOME.trim()
@@ -442,14 +468,16 @@ export function discoverSafetyLogSources(options = {}) {
       mainLogCandidate = path.join(cfgLogs, "main.log");
       candidateSpecs.push({ path: path.join(cfgLogs, "language_server.log"), kind: "desktop_language_server" });
       candidateSpecs.push({ path: path.join(xdgState, "Antigravity", "logs"), kind: "desktop_extra_dir" });
-      candidateSpecs.push({ path: path.join(homeDir, ".gemini", "antigravity-cli", "log"), kind: "cli_logs_dir" });
-      candidateSpecs.push({ path: path.join(homeDir, ".gemini", "antigravity-cli", "cli.log"), kind: "cli_single_fallback" });
+      for (const gRoot of geminiRoots) {
+        candidateSpecs.push({ path: path.join(gRoot, "antigravity-cli", "log"), kind: "cli_logs_dir" });
+        candidateSpecs.push({ path: path.join(gRoot, "antigravity-cli", "cli.log"), kind: "cli_single_fallback" });
+      }
     }
   }
 
   const seenPaths = new Set();
   const discovered = [];
-  let foundCliDirLogs = false;
+  const foundCliDirLogsRoots = new Set();
 
   const tryAddFile = (filePath, kind) => {
     const key = safeCanonicalKey(filePath, platform);
@@ -473,7 +501,8 @@ export function discoverSafetyLogSources(options = {}) {
   };
 
   for (const spec of candidateSpecs) {
-    if (spec.kind === "cli_single_fallback" && foundCliDirLogs) {
+    const cliParentKey = safeCanonicalKey(path.dirname(spec.path), platform);
+    if (spec.kind === "cli_single_fallback" && foundCliDirLogsRoots.has(cliParentKey)) {
       // antigravity-cli/cli.log is a byte-for-byte duplicate of the newest log/cli-*.log
       continue;
     }
@@ -519,7 +548,7 @@ export function discoverSafetyLogSources(options = {}) {
         if (hasTimestampedCli && f.name.toLowerCase() === "cli.log") continue;
         if (spec.kind !== "custom" && nowMs - f.mtimeMs > lookbackMs) continue;
         tryAddFile(f.full, spec.kind);
-        if (spec.kind === "cli_logs_dir") foundCliDirLogs = true;
+        if (spec.kind === "cli_logs_dir") foundCliDirLogsRoots.add(cliParentKey);
       }
     }
   }
@@ -852,149 +881,189 @@ function scanFileIncremental(fileMeta, state, options) {
       : MAX_PENDING_LINE_BYTES;
   const flushEof = Boolean(options.flushEof);
 
-  if (
-    !flushEof &&
-    cursor &&
-    cursor.size === fileMeta.size &&
-    cursor.mtimeMs === fileMeta.mtimeMs &&
-    (cursor.ino === 0 || fileMeta.ino === 0 || cursor.ino === fileMeta.ino)
-  ) {
-    return {
-      bytesScanned: 0,
-      cacheHit: true,
-      truncatedRestart: false,
-      recognizedLines: Number(cursor.recognizedLines || 0),
-      oversizedLinesSkipped: Number(cursor.oversizedLinesSkipped || 0)
-    };
-  }
-
-  let startOffset = 0;
-  let truncatedRestart = false;
-  let prevInFlight = null;
-  let oversizedSkipActive = false;
-  let recognizedLines = 0;
-  let oversizedLinesSkipped = 0;
-
-  if (cursor) {
-    const inodeChanged = cursor.ino > 0 && fileMeta.ino > 0 && cursor.ino !== fileMeta.ino;
-    const sizeShrank = fileMeta.size < cursor.offset;
-    if (inodeChanged || sizeShrank) {
-      truncatedRestart = true;
-      startOffset = 0;
-      prevInFlight = null;
-      oversizedSkipActive = false;
-      recognizedLines = 0;
-      oversizedLinesSkipped = 0;
-      state.restartTruncationsDetected = (state.restartTruncationsDetected || 0) + 1;
-    } else {
-      startOffset = cursor.offset;
-      prevInFlight = cursor.inFlight && typeof cursor.inFlight === "object" ? cursor.inFlight : null;
-      oversizedSkipActive = Boolean(cursor.oversizedSkipActive);
-      recognizedLines = Number(cursor.recognizedLines || 0);
-      oversizedLinesSkipped = Number(cursor.oversizedLinesSkipped || 0);
-    }
-  }
-
-  let skipFirstPartial = false;
-  if (startOffset === 0 && fileMeta.size > maxColdScanBytes) {
-    startOffset = fileMeta.size - maxColdScanBytes;
-    skipFirstPartial = true;
-    prevInFlight = null;
-    oversizedSkipActive = false;
-  }
-
-  const totalToRead = Math.max(0, fileMeta.size - startOffset);
-  if (totalToRead === 0) {
-    state.files[fileMeta.key] = {
-      offset: startOffset,
-      size: fileMeta.size,
-      mtimeMs: fileMeta.mtimeMs,
-      ino: fileMeta.ino,
-      recognizedLines,
-      oversizedLinesSkipped,
-      ...(oversizedSkipActive ? { oversizedSkipActive: true } : {}),
-      ...(prevInFlight ? { inFlight: prevInFlight } : {})
-    };
-    return { bytesScanned: 0, cacheHit: false, truncatedRestart, recognizedLines, oversizedLinesSkipped };
-  }
-
-  const refNowMs = Math.max(Number(options.nowMs) || 0, Number(fileMeta.mtimeMs) || 0);
-  const tidStaleMs = DEFAULT_SAFETY_CONFIG.tidStaleMs;
-  const activeMonitorByTid = new Map();
-  const pendingByTid = new Map();
-  let lastTrigger = null;
-
-  if (prevInFlight) {
-    if (
-      prevInFlight.lastTrigger &&
-      typeof prevInFlight.lastTrigger === "object" &&
-      Number.isFinite(prevInFlight.lastTrigger.ts) &&
-      refNowMs - prevInFlight.lastTrigger.ts <= tidStaleMs
-    ) {
-      lastTrigger = {
-        reason: String(prevInFlight.lastTrigger.reason || "unknown"),
-        ts: prevInFlight.lastTrigger.ts
-      };
-    }
-    if (Array.isArray(prevInFlight.activeMonitorByTid)) {
-      for (const item of prevInFlight.activeMonitorByTid) {
-        if (!item || typeof item.tid !== "string" || !Number.isFinite(item.ts)) continue;
-        if (refNowMs - item.ts <= tidStaleMs) {
-          activeMonitorByTid.set(item.tid, {
-            monitor: String(item.monitor || ""),
-            ts: item.ts
-          });
-        }
-      }
-    }
-    if (Array.isArray(prevInFlight.pendingByTid)) {
-      for (const item of prevInFlight.pendingByTid) {
-        if (!item || typeof item.tid !== "string" || !Number.isFinite(item.ts)) continue;
-        if (refNowMs - item.ts <= tidStaleMs) {
-          pendingByTid.set(item.tid, {
-            monitor: String(item.monitor || ""),
-            chars: Number(item.chars) || 0,
-            ts: item.ts,
-            model: typeof item.model === "string" ? item.model : ""
-          });
-        }
-      }
-    }
-  }
-
-  const ctx = {
-    fileMtimeMs: fileMeta.mtimeMs,
-    nowMs: options.nowMs,
-    lastTsMs: Number.isFinite(prevInFlight?.lastTsMs) ? prevInFlight.lastTsMs : null,
-    lastTrigger,
-    activeMonitorByTid,
-    pendingByTid,
-    stickyCharThreshold: options.stickyCharThreshold,
-    maxRecentHeavyEvents: DEFAULT_SAFETY_CONFIG.maxRecentHeavyEvents,
-    tidStaleMs
-  };
-
-  const processCompleteLineBuffer = (lineBuf) => {
-    let trimmedBuf = lineBuf;
-    if (trimmedBuf.length > 0 && trimmedBuf[trimmedBuf.length - 1] === 0x0d) {
-      trimmedBuf = trimmedBuf.subarray(0, trimmedBuf.length - 1);
-    }
-    if (trimmedBuf.length === 0) return;
-    const line = trimmedBuf.toString("utf8");
-    if (isRecognizedSafetyLogLine(line)) {
-      recognizedLines += 1;
-    }
-    if (!fastMatchesSafetyPrefilter(line)) return;
-    const records = splitInterleavedGlogLine(line);
-    for (let j = 0; j < records.length; j++) {
-      processNormalizedRecord(records[j], state, ctx);
-    }
-  };
-
   let fd = null;
   let bytesReadTotal = 0;
+  let truncatedRestart = false;
+  let recognizedLines = Number(cursor?.recognizedLines || 0);
+  let oversizedLinesSkipped = Number(cursor?.oversizedLinesSkipped || 0);
+  let liveSize = Number.isFinite(fileMeta.size) ? fileMeta.size : 0;
+  let liveMtimeMs = Number.isFinite(fileMeta.mtimeMs) ? fileMeta.mtimeMs : 0;
+  let liveIno = Number.isFinite(fileMeta.ino) ? fileMeta.ino : 0;
+
   try {
+    // Open early and read live file-handle metadata via fstatSync so stale Windows NTFS
+    // directory-entry stats from pre-open lstatSync cannot trigger missed appends or false
+    // truncatedRestart detections.
     fd = fs.openSync(fileMeta.path, "r");
+    if (typeof fs.fstatSync === "function") {
+      try {
+        const fst = fs.fstatSync(fd);
+        if (fst) {
+          if (typeof fst.isFile === "function" && !fst.isFile()) {
+            return {
+              bytesScanned: 0,
+              cacheHit: false,
+              truncatedRestart: false,
+              recognizedLines,
+              oversizedLinesSkipped,
+              liveSize
+            };
+          }
+          if (Number.isFinite(fst.size) && fst.size >= 0) liveSize = fst.size;
+          if (Number.isFinite(fst.mtimeMs)) liveMtimeMs = fst.mtimeMs;
+          if (Number.isFinite(fst.ino)) liveIno = fst.ino;
+        }
+      } catch {
+        // Fall back safely to pre-open lstat metadata in fileMeta
+      }
+    }
+
+    if (
+      !flushEof &&
+      cursor &&
+      cursor.size === liveSize &&
+      cursor.mtimeMs === liveMtimeMs &&
+      (cursor.ino === 0 || liveIno === 0 || cursor.ino === liveIno)
+    ) {
+      return {
+        bytesScanned: 0,
+        cacheHit: true,
+        truncatedRestart: false,
+        recognizedLines: Number(cursor.recognizedLines || 0),
+        oversizedLinesSkipped: Number(cursor.oversizedLinesSkipped || 0),
+        liveSize
+      };
+    }
+
+    let startOffset = 0;
+    let prevInFlight = null;
+    let oversizedSkipActive = false;
+    recognizedLines = 0;
+    oversizedLinesSkipped = 0;
+
+    if (cursor) {
+      const inodeChanged = cursor.ino > 0 && liveIno > 0 && cursor.ino !== liveIno;
+      const sizeShrank = liveSize < cursor.offset;
+      if (inodeChanged || sizeShrank) {
+        truncatedRestart = true;
+        startOffset = 0;
+        prevInFlight = null;
+        oversizedSkipActive = false;
+        recognizedLines = 0;
+        oversizedLinesSkipped = 0;
+        state.restartTruncationsDetected = (state.restartTruncationsDetected || 0) + 1;
+      } else {
+        startOffset = cursor.offset;
+        prevInFlight = cursor.inFlight && typeof cursor.inFlight === "object" ? cursor.inFlight : null;
+        oversizedSkipActive = Boolean(cursor.oversizedSkipActive);
+        recognizedLines = Number(cursor.recognizedLines || 0);
+        oversizedLinesSkipped = Number(cursor.oversizedLinesSkipped || 0);
+      }
+    }
+
+    let skipFirstPartial = false;
+    if (startOffset === 0 && liveSize > maxColdScanBytes) {
+      startOffset = liveSize - maxColdScanBytes;
+      skipFirstPartial = true;
+      prevInFlight = null;
+      oversizedSkipActive = false;
+    }
+
+    const totalToRead = Math.max(0, liveSize - startOffset);
+    if (totalToRead === 0) {
+      state.files[fileMeta.key] = {
+        offset: startOffset,
+        size: liveSize,
+        mtimeMs: liveMtimeMs,
+        ino: liveIno,
+        recognizedLines,
+        oversizedLinesSkipped,
+        ...(oversizedSkipActive ? { oversizedSkipActive: true } : {}),
+        ...(prevInFlight ? { inFlight: prevInFlight } : {})
+      };
+      return {
+        bytesScanned: 0,
+        cacheHit: false,
+        truncatedRestart,
+        recognizedLines,
+        oversizedLinesSkipped,
+        liveSize
+      };
+    }
+
+    const refNowMs = Math.max(Number(options.nowMs) || 0, Number(liveMtimeMs) || 0);
+    const tidStaleMs = DEFAULT_SAFETY_CONFIG.tidStaleMs;
+    const activeMonitorByTid = new Map();
+    const pendingByTid = new Map();
+    let lastTrigger = null;
+
+    if (prevInFlight) {
+      if (
+        prevInFlight.lastTrigger &&
+        typeof prevInFlight.lastTrigger === "object" &&
+        Number.isFinite(prevInFlight.lastTrigger.ts) &&
+        refNowMs - prevInFlight.lastTrigger.ts <= tidStaleMs
+      ) {
+        lastTrigger = {
+          reason: String(prevInFlight.lastTrigger.reason || "unknown"),
+          ts: prevInFlight.lastTrigger.ts
+        };
+      }
+      if (Array.isArray(prevInFlight.activeMonitorByTid)) {
+        for (const item of prevInFlight.activeMonitorByTid) {
+          if (!item || typeof item.tid !== "string" || !Number.isFinite(item.ts)) continue;
+          if (refNowMs - item.ts <= tidStaleMs) {
+            activeMonitorByTid.set(item.tid, {
+              monitor: String(item.monitor || ""),
+              ts: item.ts
+            });
+          }
+        }
+      }
+      if (Array.isArray(prevInFlight.pendingByTid)) {
+        for (const item of prevInFlight.pendingByTid) {
+          if (!item || typeof item.tid !== "string" || !Number.isFinite(item.ts)) continue;
+          if (refNowMs - item.ts <= tidStaleMs) {
+            pendingByTid.set(item.tid, {
+              monitor: String(item.monitor || ""),
+              chars: Number(item.chars) || 0,
+              ts: item.ts,
+              model: typeof item.model === "string" ? item.model : ""
+            });
+          }
+        }
+      }
+    }
+
+    const ctx = {
+      fileMtimeMs: liveMtimeMs,
+      nowMs: options.nowMs,
+      lastTsMs: Number.isFinite(prevInFlight?.lastTsMs) ? prevInFlight.lastTsMs : null,
+      lastTrigger,
+      activeMonitorByTid,
+      pendingByTid,
+      stickyCharThreshold: options.stickyCharThreshold,
+      maxRecentHeavyEvents: DEFAULT_SAFETY_CONFIG.maxRecentHeavyEvents,
+      tidStaleMs
+    };
+
+    const processCompleteLineBuffer = (lineBuf) => {
+      let trimmedBuf = lineBuf;
+      if (trimmedBuf.length > 0 && trimmedBuf[trimmedBuf.length - 1] === 0x0d) {
+        trimmedBuf = trimmedBuf.subarray(0, trimmedBuf.length - 1);
+      }
+      if (trimmedBuf.length === 0) return;
+      const line = trimmedBuf.toString("utf8");
+      if (isRecognizedSafetyLogLine(line)) {
+        recognizedLines += 1;
+      }
+      if (!fastMatchesSafetyPrefilter(line)) return;
+      const records = splitInterleavedGlogLine(line);
+      for (let j = 0; j < records.length; j++) {
+        processNormalizedRecord(records[j], state, ctx);
+      }
+    };
+
     const buf = Buffer.allocUnsafe(Math.min(chunkBytes, Math.max(4096, totalToRead)));
     let pos = startOffset;
     let committedOffset = startOffset;
@@ -1103,9 +1172,9 @@ function scanFileIncremental(fileMeta, state, options) {
 
     state.files[fileMeta.key] = {
       offset: committedOffset,
-      size: fileMeta.size,
-      mtimeMs: fileMeta.mtimeMs,
-      ino: fileMeta.ino,
+      size: liveSize,
+      mtimeMs: liveMtimeMs,
+      ino: liveIno,
       recognizedLines,
       oversizedLinesSkipped,
       ...(oversizedSkipActive ? { oversizedSkipActive: true } : {}),
@@ -1121,7 +1190,14 @@ function scanFileIncremental(fileMeta, state, options) {
     }
   }
 
-  return { bytesScanned: bytesReadTotal, cacheHit: false, truncatedRestart, recognizedLines, oversizedLinesSkipped };
+  return {
+    bytesScanned: bytesReadTotal,
+    cacheHit: false,
+    truncatedRestart,
+    recognizedLines,
+    oversizedLinesSkipped,
+    liveSize
+  };
 }
 
 function resolveDefaultStatePath(cfg, env = process.env, homeDir = os.homedir()) {
@@ -1535,7 +1611,6 @@ export function auditSafetyMonitor(options = {}) {
   let mutated = false;
 
   for (const fileMeta of discovery.files) {
-    totalDiscoveredBytes += Number(fileMeta.size || 0);
     const res = scanFileIncremental(fileMeta, state, {
       nowMs,
       stickyCharThreshold,
@@ -1544,6 +1619,10 @@ export function auditSafetyMonitor(options = {}) {
       maxPendingLineBytes: options.maxPendingLineBytes,
       flushEof: !persistState
     });
+    if (Number.isFinite(res.liveSize)) {
+      fileMeta.size = res.liveSize;
+    }
+    totalDiscoveredBytes += Number(fileMeta.size || 0);
     filesScanned += 1;
     bytesScanned += res.bytesScanned;
     totalRecognizedLines += Number(res.recognizedLines || 0);

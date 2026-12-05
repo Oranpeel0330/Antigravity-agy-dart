@@ -43,6 +43,21 @@ function getLazyDatabaseSync() {
   return lazyDatabaseSync;
 }
 
+function resolveEnvGeminiDir() {
+  const raw = process.env.ANTIGRAVITY_GEMINI_DIR;
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\0") || /^[\\/]{2}/.test(trimmed)) return "";
+  if (process.platform === "win32") {
+    if (!/^[A-Za-z]:[\\/]/.test(trimmed)) return "";
+  } else if (!path.isAbsolute(trimmed)) {
+    return "";
+  }
+  const resolved = path.resolve(trimmed);
+  if (/^[\\/]{2}/.test(resolved)) return "";
+  return resolved;
+}
+
 function resolveCandidateSummaryDbPaths({ transcriptPath = "", summaryDbPath = "", allowDefaultDb = true } = {}) {
   const out = [];
   const seen = new Set();
@@ -78,6 +93,12 @@ function resolveCandidateSummaryDbPaths({ transcriptPath = "", summaryDbPath = "
   }
 
   if (allowDefaultDb) {
+    const envGeminiDir = resolveEnvGeminiDir();
+    if (envGeminiDir) {
+      pushUnique(path.join(envGeminiDir, "antigravity", "conversation_summaries.db"));
+      pushUnique(path.join(envGeminiDir, "antigravity-ide", "conversation_summaries.db"));
+      pushUnique(path.join(envGeminiDir, "antigravity-cli", "conversation_summaries.db"));
+    }
     const home = os.homedir();
     if (home) {
       pushUnique(path.join(home, ".gemini", "antigravity", "conversation_summaries.db"));
@@ -121,6 +142,12 @@ export function resolveCandidateTranscriptPath(
     pushBrainRoot(path.join(path.dirname(path.resolve(process.env.AGY_DART_SUMMARY_DB_PATH.trim())), "brain"));
   }
   if (allowDefaultDb !== false) {
+    const envGeminiDir = resolveEnvGeminiDir();
+    if (envGeminiDir) {
+      pushBrainRoot(path.join(envGeminiDir, "antigravity", "brain"));
+      pushBrainRoot(path.join(envGeminiDir, "antigravity-ide", "brain"));
+      pushBrainRoot(path.join(envGeminiDir, "antigravity-cli", "brain"));
+    }
     const home = os.homedir();
     if (home) {
       pushBrainRoot(path.join(home, ".gemini", "antigravity", "brain"));

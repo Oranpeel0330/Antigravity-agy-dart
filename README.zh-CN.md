@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.19.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.19.1/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.19.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.19.1/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.19.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.19.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.19.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.19.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,15 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.19.1
+
+- **Windows NTFS `fstatSync(fd)` 安全审查增量读修复**（`context/lib/safety-monitor-audit.js`、`tests/v1.8-safety-monitor-audit.test.mjs`）：
+  - 增量扫描活跃 `language_server.log` 时改为先 `openSync` 再调用 `fs.fstatSync(fd)` 读取实时文件体积、`mtimeMs` 与 `ino`（所有返回路径统一 `finally` 关闭 `fd`），彻底消除 Windows NTFS 目录项缓存导致的漏扫与误判 `truncatedRestart`。
+- **Antigravity 2.36.0 宿主路径兼容（`ANTIGRAVITY_GEMINI_DIR` 与 `ANTIGRAVITY_EXECUTABLE_DATA_DIR`）**（`context/lib/safety-monitor-audit.js`、`hooks/post-tool-use.mjs`、`context/lib/watchdog-summaries.js`、`context/lib/cache/transcript-locator.js`）：
+  - 在安全审查日志发现、brain 路径识别、`conversation_summaries.db` 与逐字稿定位中优先读取严格绝对非 UNC 的 `ANTIGRAVITY_GEMINI_DIR` / `ANTIGRAVITY_EXECUTABLE_DATA_DIR`，兼容自定义宿主数据目录。
+- **额度查询 `agy` CLI 路径探测增强**（`sidecars/dashboard/quota-fetcher.mjs`、`tests/v1.19.0-quota-display.test.mjs`）：
+  - 兼容小写 `env.path` 并补齐 `%LOCALAPPDATA%\Programs\agy\agy.exe`、`~/.local/bin/agy.exe`、`~/.gemini/bin/agy(.exe)` 候选目录，同时保持 Windows 仅直调 `agy.exe`（零 shell 执行风险）。
 
 ### v1.19.0
 
