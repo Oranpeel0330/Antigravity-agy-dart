@@ -7,3 +7,4 @@ Thumbs.db
 *.db-shm
 __pycache__/
 *.py[cod]
+docs/

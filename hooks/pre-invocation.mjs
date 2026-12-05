@@ -127,9 +127,11 @@ export function buildPostCompactAnchorText({
       const rawErr =
         typeof rec.summary === "string" && rec.summary.trim()
           ? rec.summary
-          : typeof rec.errorExcerpt === "string"
-            ? rec.errorExcerpt
-            : "";
+          : typeof rec.failureExcerpt === "string" && rec.failureExcerpt.trim()
+            ? rec.failureExcerpt
+            : typeof rec.errorExcerpt === "string"
+              ? rec.errorExcerpt
+              : "";
       const firstLine = flatten(rawErr.split(/\r?\n/).find((l) => l.trim()) || "", 140);
       failingLines.push(firstLine ? `${label} (${cmd}): ${firstLine}` : `${label} (${cmd})`);
     }

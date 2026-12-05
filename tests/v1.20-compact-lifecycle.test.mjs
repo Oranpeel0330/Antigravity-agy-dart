@@ -813,3 +813,25 @@ test("D5: config parseRatioOrZero(0), doctor output, and PreInvocation one-shot 
     safeRmDir(root);
   }
 });
+
+test("D5 hotfix: buildPostCompactAnchorText falls back to checkpoint failureExcerpt when summary is empty", () => {
+  const text = buildPostCompactAnchorText({
+    checkpoint: {
+      lastTest: {
+        ok: false,
+        command: "npm test",
+        summary: "",
+        failureExcerpt: "AssertionError: expected 2 to equal 1\n    at test.mjs:10:5"
+      },
+      lastBuild: {
+        ok: false,
+        command: "npm run build",
+        summary: "",
+        failureExcerpt: "TS2322: Type 'string' is not assignable to type 'number'"
+      }
+    }
+  });
+  assert.ok(text.startsWith("[agy-dart post-compact anchor]"));
+  assert.ok(text.includes("AssertionError: expected 2 to equal 1"), "must include lastTest.failureExcerpt first line");
+  assert.ok(text.includes("TS2322: Type 'string' is not assignable to type 'number'"), "must include lastBuild.failureExcerpt first line");
+});
