@@ -4076,6 +4076,13 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
   assert.ok(winSrc.includes("ThermBulbOuter") && winSrc.includes("ThermBulbFill") && winSrc.includes("PillThermBulbFill"));
   assert.ok(winSrc.includes("Recalibrate-CardHeight"), "WPF island must auto-calibrate expanded card height to prevent button clipping");
   assert.ok(winSrc.includes('$status.lang') && winSrc.includes('setUiLang'), "WPF island must live-sync language with side panel");
+  assert.ok(
+    winSrc.includes("Test-PointerInsideShell") &&
+      winSrc.includes("Schedule-CollapseIfPointerOutside") &&
+      winSrc.includes("Add_Deactivated") &&
+      winSrc.includes("FocusHoldUntil"),
+    "WPF island must guard auto-collapse against missed MouseLeave after DragMove, focusSeq, or deactivation"
+  );
   assert.equal(winSrc.includes("FooterStatusText"), false, "bottom hint row must stay removed");
 
   const macSrc = fs.readFileSync(POPOUT_ISLAND_MAC_SCRIPT, "utf8");

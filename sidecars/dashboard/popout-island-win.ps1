@@ -36,7 +36,7 @@ if ($initTheme -ne "mocha") { $initTheme = "light" }
 if ($initPalette -ne "sakura" -and $initPalette -ne "classic") { $initPalette = "macaron" }
 if ($initLang -ne "en") { $initLang = "zh" }
 
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 
 # Ensure only one Dynamic Island instance runs per API base (prevents accidental duplicate overlays)
 $mutexCreated = $false
@@ -743,6 +743,7 @@ $state = @{
   TtlSyncedAt       = [DateTime]::UtcNow
   TtlStatus         = "cold"
   ContextOpen       = $false
+  FocusHoldUntil    = [DateTime]::MinValue
   ConsecutiveErrors = 0
 }
 
@@ -827,6 +828,11 @@ function Recalibrate-CardHeight {
   $needed = [Math]::Ceiling($el["ExpandedView"].DesiredSize.Height + $bt + 2.0)
   if ($needed -gt 160.0) {
     $script:CARD_H = $needed
+    if ($state.Expanded) {
+      $el["IslandShell"].BeginAnimation([System.Windows.FrameworkElement]::HeightProperty, $null)
+      $el["IslandShell"].Height = $script:CARD_H
+      Update-RoundedClip
+    }
   }
   $el["ExpandedView"].Visibility = $prevVis
 }
@@ -1130,6 +1136,7 @@ function Poll-Telemetry {
       $window.Topmost = $true
       $window.Activate() | Out-Null
       $window.Topmost = $state.Topmost
+      $state.FocusHoldUntil = [DateTime]::UtcNow.AddSeconds(2.5)
       Set-IslandExpanded $true
     }
     $state.LastFocusSeq = $fSeq
@@ -1242,10 +1249,39 @@ function Build-PromptFromHandoff($snap) {
 
 $el["IslandInnerGrid"].Add_SizeChanged({ Update-RoundedClip })
 
+function Test-PointerInsideShell {
+  try {
+    if (-not $window.IsVisible) { return $false }
+    $shell = $el["IslandShell"]
+    $w = $shell.ActualWidth
+    $h = $shell.ActualHeight
+    if ($w -le 2 -or $h -le 2) { return [bool]$shell.IsMouseOver }
+    $pt = [System.Windows.Forms.Cursor]::Position
+    $local = $shell.PointFromScreen((New-Object System.Windows.Point($pt.X, $pt.Y)))
+    return ($local.X -ge -6.0 -and $local.X -le ($w + 6.0) -and $local.Y -ge -6.0 -and $local.Y -le ($h + 6.0))
+  } catch {
+    return [bool]$el["IslandShell"].IsMouseOver
+  }
+}
+
+function Schedule-CollapseIfPointerOutside {
+  if (-not $state.Expanded -or $state.LockedOpen -or $state.ContextOpen) { return }
+  if ([DateTime]::UtcNow -lt $state.FocusHoldUntil) { return }
+  if (-not (Test-PointerInsideShell)) {
+    if (-not $collapseTimer.IsEnabled) {
+      $collapseTimer.Start()
+    }
+  }
+}
+
 function Set-IslandExpanded([bool]$expand) {
   if ($expand -and $state.PillOnly -and -not $state.LockedOpen) { return }
   if ($state.Expanded -eq $expand) { return }
   $state.Expanded = $expand
+  if (-not $expand) {
+    $state.FocusHoldUntil = [DateTime]::MinValue
+    $collapseTimer.Stop()
+  }
 
   $ease = New-Object System.Windows.Media.Animation.CubicEase
   $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
@@ -1293,13 +1329,14 @@ $collapseTimer = New-Object System.Windows.Threading.DispatcherTimer
 $collapseTimer.Interval = [TimeSpan]::FromMilliseconds(320)
 $collapseTimer.Add_Tick({
   $collapseTimer.Stop()
-  if (-not $el["IslandShell"].IsMouseOver -and -not $state.LockedOpen -and -not $state.ContextOpen) {
+  if (-not $state.LockedOpen -and -not $state.ContextOpen -and -not (Test-PointerInsideShell)) {
     Set-IslandExpanded $false
   }
 })
 
 $el["IslandShell"].Add_MouseEnter({
   $collapseTimer.Stop()
+  $state.FocusHoldUntil = [DateTime]::MinValue
   if (-not $state.Expanded -and -not $state.PillOnly) {
     $expandTimer.Stop()
     $expandTimer.Start()
@@ -1314,6 +1351,11 @@ $el["IslandShell"].Add_MouseLeave({
   }
 })
 
+$window.Add_Deactivated({
+  $expandTimer.Stop()
+  Schedule-CollapseIfPointerOutside
+})
+
 $el["IslandShell"].Add_MouseLeftButtonDown({
   param($sender, $e)
   if ($e.Handled) { return }
@@ -1325,6 +1367,8 @@ $el["IslandShell"].Add_MouseLeftButtonDown({
     if ($state.LockedOpen) {
       $state.PillOnly = $false
       Set-IslandExpanded $true
+    } else {
+      Schedule-CollapseIfPointerOutside
     }
     Apply-VisualState
     return
@@ -1338,6 +1382,8 @@ $el["IslandShell"].Add_MouseLeftButtonDown({
   if (-not $moved -and -not $state.Expanded) {
     $state.PillOnly = $false
     Set-IslandExpanded $true
+  } elseif ($state.Expanded) {
+    Schedule-CollapseIfPointerOutside
   }
 })
 
@@ -1390,7 +1436,11 @@ $el["KeepalivePlusBtn"].Add_Click({
 
 $el["LockExpandBtn"].Add_Click({
   $state.LockedOpen = -not $state.LockedOpen
-  if ($state.LockedOpen) { $state.PillOnly = $false }
+  if ($state.LockedOpen) {
+    $state.PillOnly = $false
+  } else {
+    Schedule-CollapseIfPointerOutside
+  }
   Apply-VisualState
 })
 
@@ -1453,7 +1503,7 @@ $ctx.FontFamily = New-Object System.Windows.Media.FontFamily("Source Han Sans CN
 $ctx.Add_Opened({ $state.ContextOpen = $true; $collapseTimer.Stop() })
 $ctx.Add_Closed({
   $state.ContextOpen = $false
-  if (-not $el["IslandShell"].IsMouseOver -and -not $state.LockedOpen) { $collapseTimer.Start() }
+  Schedule-CollapseIfPointerOutside
 })
 
 function Add-MenuItem([string]$header, [scriptblock]$action) {
@@ -1502,6 +1552,7 @@ $uiTickTimer.Add_Tick({
     if ($state.TtlRem -le 0) { $state.TtlRem = $state.TtlMax }
   }
   Apply-VisualState
+  Schedule-CollapseIfPointerOutside
 })
 
 # 1.5-second backend telemetry sync

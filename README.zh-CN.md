@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.3/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.4/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.3/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.4/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.18.3 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.18.4 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.18.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.18.4 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.18.4
+
+- 修复 **Windows 原生 WPF 无框灵动岛偶发卡在展开卡片、无法自动收起回胶囊** 的问题（`sidecars/dashboard/popout-island-win.ps1`）：
+  - 新增零闲置开销的鼠标边界兜底（`Test-PointerInsideShell` 通过内置 `System.Windows.Forms.Cursor.Position` + WPF `PointFromScreen` 全 DPI 判定，配合 `Schedule-CollapseIfPointerOutside`）：收起成胶囊、已锁定展开或右键菜单打开时完全跳过（0 额外开销），仅在展开且未锁定时复用现有 1 秒定时器兜底检查；
+  - 精准补齐 4 条漏触发 `MouseLeave` 的路径：拖拽移动（`DragMove()`）松手后、窗口失焦（`Deactivated`）、侧边面板重复点击「独立小窗」（`focusSeq` 展开后保留 2.5 秒 `FocusHoldUntil`，若鼠标未移入则自动缩回胶囊）、以及取消图钉/双击锁定后自动触发收起；
+  - 同步修正 `Recalibrate-CardHeight`，在展开状态下切换中/英文时立即重设可见卡片高度。
 
 ### v1.18.3
 
