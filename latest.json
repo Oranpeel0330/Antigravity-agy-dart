@@ -1,9 +1,9 @@
 {
-  "version": "1.20.0",
-  "tag": "v1.20.0",
-  "publishedAt": "2026-12-05T18:25:01Z",
-  "assetName": "agy-dart-1.20.0.tgz",
-  "assetUrl": "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v1.20.0/agy-dart-1.20.0.tgz",
-  "assetSha256": "19eb7c7df56dd1a53eb246d985f6427354c5b01a66047d6a95740e07fd26585e",
+  "version": "1.20.1",
+  "tag": "v1.20.1",
+  "publishedAt": "2026-12-05T18:59:28Z",
+  "assetName": "agy-dart-1.20.1.tgz",
+  "assetUrl": "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v1.20.1/agy-dart-1.20.1.tgz",
+  "assetSha256": "7deee7e07012fd1c22dd4dbe8d23ca040f27c81c61eff09aefd49a73c6ae127c",
   "assetFormat": "tgz"
 }
