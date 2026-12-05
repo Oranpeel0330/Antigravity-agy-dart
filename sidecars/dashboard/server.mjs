@@ -228,6 +228,21 @@ function terminateLiveIslandChild() {
   }
 }
 export const POPOUT_ROUTE = "/api/popout";
+export const ISLAND_STATE_ROUTE = "/api/island-state";
+export const ISLAND_STREAM_ROUTE = "/api/island-stream";
+const ISLAND_STREAM_MAX_CLIENTS = 8;
+const ISLAND_STREAM_POLL_MS = 1200;
+const ISLAND_STREAM_KEEPALIVE_MS = 15_000;
+const _islandStreamListeners = new Set();
+
+function notifyIslandSubscribers(reason = "mutation") {
+  if (_islandStreamListeners.size === 0) return;
+  for (const listener of [..._islandStreamListeners]) {
+    try {
+      listener(reason);
+    } catch {}
+  }
+}
 const POPOUT_ALLOWED_KEYS = new Set(["action", "enabled", "width", "height", "focusExisting", "alwaysOnTop", "conversationId", "theme", "palette", "lang"]);
 const POPOUT_ALLOWED_ACTIONS = new Set(["open", "status", "setAlwaysOnTop", "setTheme"]);
 const POPOUT_ALLOWED_THEMES = new Set(["light", "mocha"]);
@@ -829,6 +844,7 @@ function recordSidecarHostFocus(convId, nowMs = Date.now(), { title = "", force 
     ts,
     title: cleanTitle || (_lastSidecarHostFocus.conversationId === safeId ? _lastSidecarHostFocus.title || "" : "")
   };
+  notifyIslandSubscribers("hostFocus");
   return true;
 }
 
@@ -1089,6 +1105,7 @@ export async function handlePopoutMutation(
     if (isLiveIslandChild()) {
       _popoutAlwaysOnTop = Boolean(data.enabled);
       _popoutLivePrefs.prefsSeq += 1;
+      notifyIslandSubscribers("setAlwaysOnTop");
       return {
         ok: true,
         supported: true,
@@ -1105,6 +1122,7 @@ export async function handlePopoutMutation(
     const pinRes = await setAlwaysOnTopFn(data.enabled, { title: POPOUT_WINDOW_TITLE, platform });
     if (pinRes && pinRes.ok) {
       _popoutAlwaysOnTop = Boolean(pinRes.pinned);
+      notifyIslandSubscribers("setAlwaysOnTop");
     }
     return {
       ...pinRes,
@@ -1124,6 +1142,7 @@ export async function handlePopoutMutation(
       palette: targetPalette,
       prefsSeq: _popoutLivePrefs.prefsSeq + 1
     };
+    notifyIslandSubscribers("setTheme");
     if (isLiveIslandChild()) {
       return {
         ok: true,
@@ -1199,9 +1218,11 @@ export async function handlePopoutMutation(
         lang: normalizedLang ?? _popoutLivePrefs.lang,
         prefsSeq: _popoutLivePrefs.prefsSeq + 1
       };
+      notifyIslandSubscribers("openPrefs");
     }
     if (effectiveFocusExisting && isLiveIslandChild() && openWindowFn === openPopoutCompanionWindow) {
       _popoutLivePrefs.focusSeq += 1;
+      notifyIslandSubscribers("focus");
       return {
         ok: true,
         launched: false,
@@ -4165,6 +4186,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
       store.setGlobalTtlKeepaliveIntervalSec(iv.value);
     }
     store.setGlobalTtlKeepaliveMaxCount(parsedMax);
+    notifyIslandSubscribers("setGlobalTtlKeepalive");
     const effectiveGlobal = store.getGlobalTtlKeepaliveMaxCount();
     const fallbackMax = store.getFallbackNonZeroKeepaliveMaxCount();
     const effectiveInterval = store.getGlobalTtlKeepaliveIntervalSec();
@@ -4257,6 +4279,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
 
     if (action === "resetTtlKeepaliveOverride" || (action === "setTtlKeepalive" && data.followGlobal === true)) {
       store.clearTtlKeepaliveOverride(kaConv);
+      notifyIslandSubscribers("resetTtlKeepaliveOverride");
       return {
         ok: true,
         conversationId: kaConv,
@@ -4319,6 +4342,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
       if (data.resetCount === true && kaConv) {
         store.resetTtlKeepaliveState(kaConv);
       }
+      notifyIslandSubscribers("setTtlKeepalive");
       return {
         ok: true,
         conversationId: kaConv,
@@ -4331,6 +4355,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     }
 
     store.resetTtlKeepaliveState(kaConv);
+    notifyIslandSubscribers("resetTtlKeepalive");
     return {
       ok: true,
       conversationId: kaConv,
@@ -4375,6 +4400,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
       };
     }
     const manualRichAllowed = Boolean(confirmed && rawExplicitConv === targetConv);
+    notifyIslandSubscribers("manualTtlKeepalive");
     return {
       ...res,
       status: getScopedStatus({
@@ -4398,6 +4424,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
         lang: info.lang,
         prefsSeq: _popoutLivePrefs.prefsSeq + 1
       };
+      notifyIslandSubscribers("setUiLang");
     }
     return {
       ok: true,
@@ -4767,8 +4794,142 @@ const READ_ENDPOINTS = new Set([
   "/api/kv",
   "/api/handoff",
   "/api/watchdog",
-  "/api/safety-audit"
+  "/api/safety-audit",
+  ISLAND_STATE_ROUTE
 ]);
+
+function parseIslandAutoFollowFlag(raw) {
+  if (raw === undefined || raw === null || raw === "") return true;
+  if (typeof raw === "boolean") return raw;
+  const normalized = String(raw).trim().toLowerCase();
+  return !(normalized === "0" || normalized === "false" || normalized === "no");
+}
+
+function isIslandBusyPhase(phase) {
+  return phase === "LLM_INFLIGHT" || phase === "TOOL_RUNNING" || phase === "THINKING";
+}
+
+export function getIslandStatePayload(
+  data = {},
+  { env = process.env, platform = process.platform } = {}
+) {
+  syncAnnotationViewHostFocus();
+  const autoFollow = parseIslandAutoFollowFlag(data?.autoFollow);
+  const requestedConvId =
+    typeof data?.conversationId === "string" && data.conversationId.trim()
+      ? data.conversationId.trim()
+      : "";
+  const alwaysOnTopSupported = platform === "win32";
+  const status = {
+    ok: true,
+    alwaysOnTop: _popoutAlwaysOnTop,
+    alwaysOnTopSupported: isLiveIslandChild()
+      ? true
+      : alwaysOnTopSupported && _popoutSupportsPin !== false,
+    popoutUrl: _popoutCompanionUrl || "",
+    windowTitle: POPOUT_WINDOW_TITLE,
+    lastHostFocused: getLastSidecarHostFocus(),
+    theme: _popoutLivePrefs.theme,
+    palette: _popoutLivePrefs.palette,
+    lang: resolvePopoutLiveLang({ env }),
+    prefsSeq: _popoutLivePrefs.prefsSeq,
+    focusSeq: _popoutLivePrefs.focusSeq,
+    ...(_popoutMode ? { mode: _popoutMode } : {})
+  };
+
+  const wd = getWatchdogPayload({
+    scope: "conversation",
+    ...(requestedConvId ? { conversationId: requestedConvId } : {})
+  });
+  const sessions = Array.isArray(wd?.sessions) ? wd.sessions : [];
+
+  let resolvedConvId = requestedConvId;
+  if (autoFollow) {
+    let bestId = "";
+    let bestTs = 0;
+    const hf = wd?.lastHostFocused || status.lastHostFocused || null;
+    if (hf && typeof hf.conversationId === "string" && hf.conversationId.trim()) {
+      const hfTs = Number.isFinite(Number(hf.ts)) ? Math.floor(Number(hf.ts)) : 0;
+      if (hfTs >= bestTs) {
+        bestTs = hfTs;
+        bestId = hf.conversationId.trim();
+      }
+    }
+    for (const s of sessions) {
+      if (!s || s.isSubagent === true || typeof s.conversationId !== "string" || !s.conversationId.trim()) {
+        continue;
+      }
+      const sTs = Number.isFinite(Number(s.lastActivityTs)) ? Math.floor(Number(s.lastActivityTs)) : 0;
+      const busy = isIslandBusyPhase(s.phase);
+      if (busy && sTs > bestTs) {
+        bestTs = sTs;
+        bestId = s.conversationId.trim();
+      } else if (!bestId && sTs > bestTs) {
+        bestTs = sTs;
+        bestId = s.conversationId.trim();
+      }
+    }
+    if (bestId) {
+      resolvedConvId = bestId;
+    }
+  }
+
+  let activePhase = "IDLE";
+  if (resolvedConvId) {
+    const matched = sessions.find(
+      (s) => s && s.isSubagent !== true && s.conversationId === resolvedConvId
+    );
+    if (matched && typeof matched.phase === "string" && matched.phase.trim()) {
+      activePhase = matched.phase.trim();
+    }
+  }
+  const isBusy = isIslandBusyPhase(activePhase);
+
+  const kv = getCacheDiagPayload({
+    scope: "conversation",
+    ...(resolvedConvId ? { conversationId: resolvedConvId } : {})
+  });
+  const rawWinTok = Number(kv?.modelProfile?.windowTokens);
+  const windowTokens = Number.isFinite(rawWinTok) && rawWinTok > 0 ? Math.floor(rawWinTok) : 200000;
+  const hasUsage = Boolean(kv?.transcriptFound && kv?.turnsWithUsage);
+  const curTokNum = Number(kv?.currentContextTokens);
+  const contextTokens = hasUsage && Number.isFinite(curTokNum) ? Math.max(0, Math.floor(curTokNum)) : 0;
+  const contextPct = hasUsage
+    ? Math.max(0, Math.min(100, Math.round((contextTokens * 100) / windowTokens)))
+    : 0;
+  const rawWm = typeof kv?.watermark === "string" ? kv.watermark.trim().toLowerCase() : "ok";
+  const watermark = hasUsage && (rawWm === "critical" || rawWm === "warn") ? rawWm : "ok";
+  const rawTtlMax = Number(kv?.cacheTtlSec || kv?.estimatedTtlSec || 300);
+  const ttlMaxSec = Number.isFinite(rawTtlMax) && rawTtlMax >= 30 ? Math.floor(rawTtlMax) : 300;
+  const rawTtlRem = kv?.ttlRemainingSec;
+  const ttlRemainingSec =
+    hasUsage && rawTtlRem !== null && rawTtlRem !== undefined && Number.isFinite(Number(rawTtlRem))
+      ? Math.max(0, Math.floor(Number(rawTtlRem)))
+      : -1;
+  const rawKaMax = Number(kv?.ttlKeepalive?.maxCount);
+  const keepalive = {
+    enabled: Boolean(kv?.ttlKeepalive?.enabled),
+    usedCount: Math.max(0, Math.floor(Number(kv?.ttlKeepalive?.usedCount) || 0)),
+    maxCount: Number.isFinite(rawKaMax) ? Math.max(1, Math.min(20, Math.floor(rawKaMax))) : 1
+  };
+
+  return {
+    ok: true,
+    status,
+    autoFollow,
+    activeConversationId: resolvedConvId,
+    activePhase,
+    isBusy,
+    hasUsage,
+    contextTokens,
+    windowTokens,
+    contextPct,
+    watermark,
+    ttlRemainingSec,
+    ttlMaxSec,
+    keepalive
+  };
+}
 
 const MUTATING_ENDPOINTS = new Set([
   "/api/cutoff",
@@ -4810,6 +4971,166 @@ export function createStandaloneServer({
       runHeadlessSafetyRemoteTick(safetyAuditOptions);
     }, Math.floor(Number(safetyRemotePollMs)));
     safetyRemoteTimer.unref?.();
+  }
+  const sseClients = new Set();
+  let islandPollTimer = null;
+  let islandKeepaliveTimer = null;
+  let broadcastingIsland = false;
+  let islandListenerAttached = false;
+
+  function buildIslandDiffSignature(payload) {
+    return JSON.stringify({
+      s: payload.status
+        ? {
+            aot: payload.status.alwaysOnTop,
+            t: payload.status.theme,
+            p: payload.status.palette,
+            l: payload.status.lang,
+            ps: payload.status.prefsSeq,
+            fs: payload.status.focusSeq,
+            hf: payload.status.lastHostFocused?.conversationId || "",
+            hft: payload.status.lastHostFocused?.ts || 0
+          }
+        : null,
+      af: payload.autoFollow,
+      cid: payload.activeConversationId,
+      ph: payload.activePhase,
+      b: payload.isBusy,
+      u: payload.hasUsage,
+      ct: payload.contextTokens,
+      wt: payload.windowTokens,
+      cp: payload.contextPct,
+      wm: payload.watermark,
+      tm: payload.ttlMaxSec,
+      ka: payload.keepalive
+    });
+  }
+
+  function pushIslandSnapshotToClient(client, { force = false } = {}) {
+    if (!client || client.closed || client.res.writableEnded || client.res.destroyed) {
+      return false;
+    }
+    try {
+      const payload = getIslandStatePayload({
+        autoFollow: client.autoFollow,
+        ...(client.conversationId ? { conversationId: client.conversationId } : {})
+      });
+      const sig = buildIslandDiffSignature(payload);
+      const nowMs = Date.now();
+      let ttlDrifted = false;
+      if (!force && client.lastSig === sig) {
+        const prevTtl = client.lastTtlRem;
+        const curTtl = payload.ttlRemainingSec;
+        if ((prevTtl < 0) !== (curTtl < 0) || (prevTtl === 0) !== (curTtl === 0)) {
+          ttlDrifted = true;
+        } else if (prevTtl > 0 && curTtl > 0) {
+          const elapsedSec = Math.floor((nowMs - client.lastSentAt) / 1000);
+          const expected = Math.max(0, prevTtl - elapsedSec);
+          if (Math.abs(curTtl - expected) >= 2 || nowMs - client.lastSentAt >= 5000) {
+            ttlDrifted = true;
+          }
+        }
+        if (!ttlDrifted) return true;
+      }
+      client.res.write(`event: snapshot\ndata: ${JSON.stringify(payload)}\n\n`);
+      client.lastSig = sig;
+      client.lastTtlRem = payload.ttlRemainingSec;
+      client.lastSentAt = nowMs;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function stopIslandStreamTimersIfEmpty() {
+    if (sseClients.size > 0) return;
+    if (islandListenerAttached) {
+      _islandStreamListeners.delete(serverIslandListener);
+      islandListenerAttached = false;
+    }
+    if (islandPollTimer !== null) {
+      clearInterval(islandPollTimer);
+      islandPollTimer = null;
+    }
+    if (islandKeepaliveTimer !== null) {
+      clearInterval(islandKeepaliveTimer);
+      islandKeepaliveTimer = null;
+    }
+  }
+
+  function removeIslandSseClient(client) {
+    if (!client) return;
+    client.closed = true;
+    sseClients.delete(client);
+    stopIslandStreamTimersIfEmpty();
+  }
+
+  function broadcastIslandSnapshots(force = false) {
+    if (sseClients.size === 0 || broadcastingIsland) return;
+    broadcastingIsland = true;
+    try {
+      for (const client of [...sseClients]) {
+        const ok = pushIslandSnapshotToClient(client, { force });
+        if (!ok) {
+          removeIslandSseClient(client);
+          try {
+            if (!client.res.writableEnded && !client.res.destroyed) client.res.end();
+          } catch {}
+        }
+      }
+    } finally {
+      broadcastingIsland = false;
+    }
+  }
+
+  const serverIslandListener = () => {
+    broadcastIslandSnapshots(true);
+  };
+
+  function ensureIslandStreamTimers() {
+    if (!islandListenerAttached) {
+      _islandStreamListeners.add(serverIslandListener);
+      islandListenerAttached = true;
+    }
+    if (islandPollTimer === null) {
+      islandPollTimer = setInterval(() => {
+        broadcastIslandSnapshots(false);
+      }, ISLAND_STREAM_POLL_MS);
+      islandPollTimer.unref?.();
+    }
+    if (islandKeepaliveTimer === null) {
+      islandKeepaliveTimer = setInterval(() => {
+        for (const client of [...sseClients]) {
+          if (client.closed || client.res.writableEnded || client.res.destroyed) {
+            removeIslandSseClient(client);
+            continue;
+          }
+          try {
+            client.res.write(": ping\n\n");
+          } catch {
+            removeIslandSseClient(client);
+          }
+        }
+      }, ISLAND_STREAM_KEEPALIVE_MS);
+      islandKeepaliveTimer.unref?.();
+    }
+  }
+
+  function closeAllIslandSseClients() {
+    if (islandListenerAttached) {
+      _islandStreamListeners.delete(serverIslandListener);
+      islandListenerAttached = false;
+    }
+    for (const client of [...sseClients]) {
+      client.closed = true;
+      sseClients.delete(client);
+      try {
+        if (!client.res.writableEnded && !client.res.destroyed) {
+          client.res.end();
+        }
+      } catch {}
+    }
+    stopIslandStreamTimersIfEmpty();
   }
   const srv = http.createServer(async (req, res) => {
     try {
@@ -4904,6 +5225,71 @@ export function createStandaloneServer({
           sendJson(res, 403, { error: "Invalid or missing X-Agy-Dart-Token" });
           return;
         }
+      }
+
+      // 3b. Authenticated real-time SSE stream for native Dynamic Island (/api/island-stream)
+      if (url.pathname === ISLAND_STREAM_ROUTE) {
+        if (req.method !== "GET") {
+          sendJson(res, 405, { error: "Method Not Allowed: use GET with X-Agy-Dart-Token" }, { Allow: "GET" });
+          return;
+        }
+        const streamQuery = Object.fromEntries(url.searchParams.entries());
+        const streamFieldCheck = validateStringFields(streamQuery, ["conversationId"]);
+        if (!streamFieldCheck.ok) {
+          sendJson(res, 400, { error: streamFieldCheck.error });
+          return;
+        }
+        if (sseClients.size >= ISLAND_STREAM_MAX_CLIENTS) {
+          const oldest = sseClients.values().next().value;
+          if (oldest) {
+            removeIslandSseClient(oldest);
+            try {
+              if (!oldest.res.writableEnded && !oldest.res.destroyed) oldest.res.end();
+            } catch {}
+          }
+        }
+        try {
+          req.socket?.setNoDelay?.(true);
+        } catch {}
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-store",
+          Connection: "keep-alive",
+          "X-Content-Type-Options": "nosniff",
+          "X-Accel-Buffering": "no"
+        });
+        res.flushHeaders?.();
+        const client = {
+          res,
+          autoFollow: parseIslandAutoFollowFlag(streamQuery.autoFollow),
+          conversationId:
+            typeof streamQuery.conversationId === "string" ? streamQuery.conversationId.trim() : "",
+          lastSig: "",
+          lastTtlRem: -2,
+          lastSentAt: 0,
+          closed: false
+        };
+        sseClients.add(client);
+        const onDisconnect = () => removeIslandSseClient(client);
+        req.once("close", onDisconnect);
+        res.once("close", onDisconnect);
+        res.once("error", onDisconnect);
+        broadcastingIsland = true;
+        let sentInitial = false;
+        try {
+          sentInitial = pushIslandSnapshotToClient(client, { force: true });
+        } finally {
+          broadcastingIsland = false;
+        }
+        if (!sentInitial) {
+          removeIslandSseClient(client);
+          try {
+            if (!res.writableEnded && !res.destroyed) res.end();
+          } catch {}
+          return;
+        }
+        ensureIslandStreamTimers();
+        return;
       }
 
       // 4. Authenticated read-only API endpoints (POST JSON used by UI + authenticated GET with X-Agy-Dart-Token)
@@ -5013,6 +5399,10 @@ export function createStandaloneServer({
             }
           }
           sendJson(res, 200, getSafetyAuditPayload(data, safetyAuditOptions));
+          return;
+        }
+        if (url.pathname === ISLAND_STATE_ROUTE) {
+          sendJson(res, 200, getIslandStatePayload(data));
           return;
         }
       }
@@ -5170,7 +5560,13 @@ export function createStandaloneServer({
       }
     }
   });
+  const origClose = srv.close.bind(srv);
+  srv.close = (...args) => {
+    closeAllIslandSseClients();
+    return origClose(...args);
+  };
   srv.on("close", () => {
+    closeAllIslandSseClients();
     if (safetyRemoteTimer !== null) {
       clearInterval(safetyRemoteTimer);
       safetyRemoteTimer = null;

@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.5/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.6/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.5/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.6/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 Send this to Antigravity:
 
 ```text
-Clone tag v1.18.5 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.18.6 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.18.5 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.18.6 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +174,13 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.18.6
+
+- Overhauled **Windows WPF Frameless Dynamic Island** responsiveness, fluidity, and backend sync (`sidecars/dashboard/popout-island-win.ps1`, `sidecars/dashboard/server.mjs`, `tests/v1.13.0-popout-companion.test.mjs`):
+  - **Real-time SSE push & aggregated telemetry**: Added authenticated loopback endpoints `GET/POST /api/island-state` and `GET /api/island-stream` (`X-Agy-Dart-Token` + Host/Origin guarded, `setNoDelay(true)`, instant mutation broadcast on theme/language/pin/focus/keepalive/host-focus changes, zero idle timers when disconnected, and deadlock-free teardown on `server.close()`), collapsing 3 sequential blocking polls into a single real-time stream with graceful async fallback for older servers;
+  - **Zero-layout sub-pixel vector rendering & VSync velvet spring physics**: Replaced UI-thread `Invoke-RestMethod` polling, CPU-bound `DropShadowEffect`, and per-frame layout-thrashing `Border` resizing with compiled inline C# 5.0 (`IslandNetClient`, `IslandShadowVisual`, `IslandShellVisual`, `IslandSpringEngine`, `IslandWin32`) featuring sub-pixel antialiased shell/3-layer shadow drawing, pre-measured fixed-anchor `PillView`/`ExpandedView` (eliminating horizontal 1px jitter and mid-expand gauge shifts), VSync `RenderingTime`-deduped near-critically damped springs (0% idle CPU when settled), transient morph `BitmapCache`, 0ms hover peek, active breathing halo, magnetic top-edge snap, multi-monitor work area support, and non-activating `WS_EX_NOACTIVATE` + `WS_EX_TOOLWINDOW` overlay behavior;
+  - **Regression coverage**: Added automated SSE push, auth guard, clean shutdown, and live Windows PowerShell 5.1 C# 5.0 compilation + WPF `DispatcherFrame` async callback / 3-stage legacy fallback verification.
 
 ### v1.18.5
 

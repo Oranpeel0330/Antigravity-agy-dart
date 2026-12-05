@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -41,6 +42,8 @@ import {
   setPopoutWindowTheme
 } from "../sidecars/dashboard/popout-window.mjs";
 import {
+  ISLAND_STATE_ROUTE,
+  ISLAND_STREAM_ROUTE,
   POPOUT_ROUTE,
   closeRuntimeStore,
   createStandaloneServer,
@@ -4104,5 +4107,383 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
       { encoding: "utf8", windowsHide: true, env: { ...process.env, TARGET_PS1: POPOUT_ISLAND_WIN_SCRIPT } }
     );
     assert.ok(parseOut.includes("AST_OK"), "popout-island-win.ps1 must pass PowerShell 5.1 AST parser with 0 errors");
+  }
+});
+
+test("Dynamic Island performance overhaul: /api/island-state aggregation, /api/island-stream SSE instant push, and C# 5.0 spring compile", async () => {
+  await withIsolatedRuntimeEnv(async () => {
+    const server = createStandaloneServer({
+      safetyRemotePollMs: 0,
+      popoutOptions: {
+        platform: "win32",
+        setAlwaysOnTopFn: async (enabled) => ({ ok: true, supported: true, pinned: Boolean(enabled), found: true }),
+        setWindowThemeFn: async ({ theme, palette }) => ({
+          ok: true,
+          supported: true,
+          applied: true,
+          found: true,
+          chrome: resolvePopoutChromeColors({ theme, palette })
+        })
+      }
+    });
+    let sseReq = null;
+    try {
+      const { baseUrl } = await listenEphemeral(server);
+      const html = await (await fetch(`${baseUrl}/`)).text();
+      const csrfToken = html.match(/<meta name="agy-dart-token" content="([^"]+)"/)[1];
+      const headers = { "Content-Type": "application/json", "X-Agy-Dart-Token": csrfToken };
+
+      // 1. Auth guards on /api/island-state and /api/island-stream
+      const noTokState = await fetch(`${baseUrl}${ISLAND_STATE_ROUTE}`);
+      assert.equal(noTokState.status, 403, "/api/island-state must require X-Agy-Dart-Token");
+      const noTokStream = await fetch(`${baseUrl}${ISLAND_STREAM_ROUTE}`);
+      assert.equal(noTokStream.status, 403, "/api/island-stream must require X-Agy-Dart-Token");
+      const postStream = await fetch(`${baseUrl}${ISLAND_STREAM_ROUTE}`, {
+        method: "POST",
+        headers,
+        body: "{}"
+      });
+      assert.equal(postStream.status, 405, "/api/island-stream must reject non-GET methods with 405");
+      assert.equal(postStream.headers.get("allow"), "GET");
+
+      // 2. Aggregated /api/island-state (autoFollow vs locked conversationId)
+      const stateAuto = await (
+        await fetch(`${baseUrl}${ISLAND_STATE_ROUTE}?autoFollow=1`, {
+          headers: { "X-Agy-Dart-Token": csrfToken }
+        })
+      ).json();
+      assert.equal(stateAuto.ok, true);
+      assert.equal(stateAuto.autoFollow, true);
+      assert.equal(typeof stateAuto.activePhase, "string");
+      assert.equal(typeof stateAuto.isBusy, "boolean");
+      assert.equal(typeof stateAuto.windowTokens, "number");
+      assert.ok(stateAuto.status && typeof stateAuto.status.lang === "string" && Number.isInteger(stateAuto.status.prefsSeq));
+      assert.ok(stateAuto.keepalive && typeof stateAuto.keepalive.enabled === "boolean");
+
+      const stateLocked = await (
+        await fetch(`${baseUrl}${ISLAND_STATE_ROUTE}?autoFollow=0&conversationId=conv-locked-1`, {
+          headers: { "X-Agy-Dart-Token": csrfToken }
+        })
+      ).json();
+      assert.equal(stateLocked.ok, true);
+      assert.equal(stateLocked.autoFollow, false);
+      assert.equal(stateLocked.activeConversationId, "conv-locked-1");
+
+      const statePost = await (
+        await fetch(`${baseUrl}${ISLAND_STATE_ROUTE}`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ autoFollow: false, conversationId: "conv-post-1" })
+        })
+      ).json();
+      assert.equal(statePost.ok, true);
+      assert.equal(statePost.autoFollow, false);
+      assert.equal(statePost.activeConversationId, "conv-post-1");
+
+      // 3. Real-time SSE /api/island-stream initial snapshot + instant mutation pushes
+      const parsedUrl = new URL(`${baseUrl}${ISLAND_STREAM_ROUTE}?autoFollow=0&conversationId=conv-sse-1`);
+      const events = [];
+      const waiters = [];
+      const waitForEvent = (predicate, timeoutMs = 2500) => {
+        const existing = events.find(predicate);
+        if (existing) return Promise.resolve(existing);
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            reject(new Error(`Timed out waiting for SSE event (received ${events.length})`));
+          }, timeoutMs);
+          waiters.push({
+            predicate,
+            resolve: (ev) => {
+              clearTimeout(timer);
+              resolve(ev);
+            }
+          });
+        });
+      };
+
+      await new Promise((resolve, reject) => {
+        sseReq = http.request(
+          {
+            hostname: parsedUrl.hostname,
+            port: parsedUrl.port,
+            path: `${parsedUrl.pathname}${parsedUrl.search}`,
+            method: "GET",
+            headers: {
+              "X-Agy-Dart-Token": csrfToken,
+              Accept: "text/event-stream"
+            }
+          },
+          (res) => {
+            try {
+              assert.equal(res.statusCode, 200);
+              assert.ok(String(res.headers["content-type"] || "").includes("text/event-stream"));
+            } catch (err) {
+              reject(err);
+              return;
+            }
+            let buf = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => {
+              buf += chunk;
+              let idx;
+              while ((idx = buf.indexOf("\n\n")) >= 0) {
+                const rawBlock = buf.slice(0, idx);
+                buf = buf.slice(idx + 2);
+                const dataLines = rawBlock
+                  .split(/\r?\n/)
+                  .filter((l) => l.startsWith("data:"))
+                  .map((l) => l.slice(5).trimStart());
+                if (dataLines.length === 0) continue;
+                const parsed = JSON.parse(dataLines.join("\n"));
+                events.push(parsed);
+                for (let i = waiters.length - 1; i >= 0; i -= 1) {
+                  if (waiters[i].predicate(parsed)) {
+                    const w = waiters.splice(i, 1)[0];
+                    w.resolve(parsed);
+                  }
+                }
+              }
+            });
+            resolve();
+          }
+        );
+        sseReq.on("error", () => {});
+        sseReq.end();
+      });
+
+      const initialEv = await waitForEvent((ev) => ev.ok === true && ev.activeConversationId === "conv-sse-1");
+      assert.equal(initialEv.ok, true);
+
+      // Push 1: theme switch
+      await fetch(`${baseUrl}${POPOUT_ROUTE}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "setTheme", theme: "mocha", palette: "sakura" })
+      });
+      const themeEv = await waitForEvent((ev) => ev.status?.theme === "mocha" && ev.status?.palette === "sakura");
+      assert.ok(themeEv.status.prefsSeq > initialEv.status.prefsSeq);
+
+      // Push 2: UI language switch
+      await fetch(`${baseUrl}/api/watchdog/action`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "setUiLang", lang: "en" })
+      });
+      const langEv = await waitForEvent((ev) => ev.status?.lang === "en");
+      assert.equal(langEv.status.lang, "en");
+
+      // Push 3: Always-on-top toggle
+      await fetch(`${baseUrl}${POPOUT_ROUTE}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "setAlwaysOnTop", enabled: true })
+      });
+      const pinEv = await waitForEvent((ev) => ev.status?.alwaysOnTop === true);
+      assert.equal(pinEv.status.alwaysOnTop, true);
+
+      // Push 4: Keepalive toggle + maxCount, then resetTtlKeepaliveOverride
+      await fetch(`${baseUrl}/api/watchdog/action`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "setTtlKeepalive", conversationId: "conv-sse-1", enabled: true, maxCount: 4 })
+      });
+      const kaEv = await waitForEvent((ev) => ev.keepalive?.enabled === true && ev.keepalive?.maxCount === 4);
+      assert.equal(kaEv.keepalive.maxCount, 4);
+
+      await fetch(`${baseUrl}/api/watchdog/action`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "setTtlKeepalive", conversationId: "conv-sse-1", enabled: false })
+      });
+      const kaOffEv = await waitForEvent((ev) => ev.keepalive?.enabled === false && ev.keepalive?.maxCount === 4);
+      assert.equal(kaOffEv.keepalive.enabled, false);
+
+      // Verify server.close() completes cleanly even while SSE socket is open (no test hang)
+      await new Promise((resolve, reject) => {
+        const guard = setTimeout(() => reject(new Error("server.close hung with active SSE client")), 2500);
+        server.close(() => {
+          clearTimeout(guard);
+          resolve();
+        });
+      });
+    } finally {
+      try {
+        sseReq?.destroy();
+      } catch {}
+      if (server.listening) {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    }
+  });
+
+  // 4. Windows WPF Dynamic Island performance & physics invariants + live C# 5.0 compilation
+  const winSrc = fs.readFileSync(POPOUT_ISLAND_WIN_SCRIPT, "utf8");
+  assert.equal(winSrc.includes("DropShadowEffect"), false, "must replace DropShadowEffect with pure vector shadow stack");
+  assert.ok(winSrc.includes("ShadowLayer1") && winSrc.includes("ShadowLayer2") && winSrc.includes("ShadowLayer3"));
+  assert.ok(winSrc.includes("IslandWin32") && winSrc.includes("WS_EX_NOACTIVATE") && winSrc.includes("WS_EX_TOOLWINDOW"));
+  assert.ok(winSrc.includes("IslandSpringEngine") && winSrc.includes("CompositionTarget.Rendering"));
+  assert.ok(winSrc.includes("IslandNetClient") && winSrc.includes("/api/island-stream") && winSrc.includes("/api/island-state"));
+  assert.ok(winSrc.includes("PostJsonTaggedAsync") && winSrc.includes("CloseWebExceptionResponseAndGetStatus"));
+  assert.ok(winSrc.includes("Poll-LegacyTelemetryAsync") && winSrc.includes("Handle-PostResult") && winSrc.includes("Get-CachedBrush"));
+  assert.ok(winSrc.includes("SetPeek") && winSrc.includes("PulseNudge") && winSrc.includes("Try-MagneticEdgeSnap"));
+
+  if (process.platform === "win32") {
+    // Live PowerShell 5.1 runtime verification against an ephemeral legacy HTTP mock server:
+    // proves (1) C# 5.0 compile + XAML load + spring init, (2) Invoke-ApiPostAsync($onDone) executes
+    // cleanly on WPF Dispatcher without dynamic-scope crash, and (3) 404 fallback runs full 3-stage
+    // Poll-LegacyTelemetryAsync merging status + watchdog + cache-diag without leaking WebException responses.
+    let streamHits = 0;
+    let stateHits = 0;
+    let handoffHits = 0;
+    const legacyMockServer = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+      if (req.headers["x-agy-dart-token"] !== "tok-ps-test") {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "bad_token" }));
+        return;
+      }
+      if (reqUrl.pathname === ISLAND_STREAM_ROUTE) {
+        streamHits += 1;
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "not_found" }));
+        return;
+      }
+      if (reqUrl.pathname === ISLAND_STATE_ROUTE) {
+        stateHits += 1;
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: "not_found" }));
+        return;
+      }
+      const chunks = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (reqUrl.pathname === POPOUT_ROUTE) {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              alwaysOnTop: true,
+              theme: "mocha",
+              palette: "sakura",
+              lang: "en",
+              prefsSeq: 3,
+              focusSeq: 0,
+              lastHostFocused: { conversationId: "conv-legacy-42", ts: 1700000000 }
+            })
+          );
+          return;
+        }
+        if (reqUrl.pathname === "/api/watchdog") {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              lastHostFocused: { conversationId: "conv-legacy-42", ts: 1700000000 },
+              sessions: [{ conversationId: "conv-legacy-42", isSubagent: false, phase: "LLM_INFLIGHT", lastActivityTs: 1700000005 }]
+            })
+          );
+          return;
+        }
+        if (reqUrl.pathname === "/api/cache-diag") {
+          res.end(
+            JSON.stringify({
+              ok: true,
+              transcriptFound: true,
+              turnsWithUsage: 4,
+              currentContextTokens: 64000,
+              modelProfile: { windowTokens: 200000 },
+              watermark: "warn",
+              cacheTtlSec: 300,
+              ttlRemainingSec: 185,
+              ttlKeepalive: { enabled: true, usedCount: 2, maxCount: 5 }
+            })
+          );
+          return;
+        }
+        if (reqUrl.pathname === "/api/handoff") {
+          handoffHits += 1;
+          res.end(JSON.stringify({ ok: true, markdown: "# Handoff Live Brief OK" }));
+          return;
+        }
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+
+    const { baseUrl: mockBase } = await listenEphemeral(legacyMockServer);
+    try {
+      const runtimeHarness = [
+        "$ErrorActionPreference = 'Stop'",
+        "$src = [System.IO.File]::ReadAllText($env:TARGET_PS1, [System.Text.Encoding]::UTF8)",
+        "$idx = $src.LastIndexOf('[void]$window.ShowDialog()')",
+        "if ($idx -lt 0) { throw 'SHOWDIALOG_NOT_FOUND' }",
+        "$headless = $src.Substring(0, $idx) -replace 'Local\\\\AgyDartCompanionIsland', ('Local\\AgyDartCompanionIslandTest' + [Guid]::NewGuid().ToString('N').Substring(0,8))",
+        "$testTail = @'",
+        "$script:handoffOut = ''",
+        "$script:frame = New-Object System.Windows.Threading.DispatcherFrame",
+        "$script:doneTimer = New-Object System.Windows.Threading.DispatcherTimer",
+        "$script:doneTimer.Interval = [TimeSpan]::FromMilliseconds(80)",
+        "$script:doneTimer.Add_Tick({",
+        "  if ($script:handoffOut -eq '# Handoff Live Brief OK' -and $state.ActiveConvId -eq 'conv-legacy-42' -and $state.ActivePhase -eq 'LLM_INFLIGHT' -and $state.ContextTokens -eq 64000 -and $state.KeepaliveMax -eq 5 -and $state.KeepaliveOn) {",
+        "    $script:doneTimer.Stop()",
+        "    $script:frame.Continue = $false",
+        "  }",
+        "})",
+        "$script:failTimer = New-Object System.Windows.Threading.DispatcherTimer",
+        "$script:failTimer.Interval = [TimeSpan]::FromMilliseconds(4500)",
+        "$script:failTimer.Add_Tick({",
+        "  $script:failTimer.Stop()",
+        "  $script:doneTimer.Stop()",
+        "  $script:frame.Continue = $false",
+        "})",
+        "$spring.SetPeek($true); $spring.SetExpanded($true); $spring.PulseNudge(200.0); $spring.SetExpanded($false)",
+        "Invoke-ApiPostAsync '/api/handoff' @{ scope = 'conversation' } { param($snap, $cbCtx) if ($snap -and $snap.markdown) { $script:handoffOut = [string]$snap.markdown } }",
+        "$netClient.StartStream($true, '')",
+        "$script:doneTimer.Start()",
+        "$script:failTimer.Start()",
+        "[System.Windows.Threading.Dispatcher]::PushFrame($script:frame)",
+        "$netClient.Stop()",
+        "$spring.Dispose()",
+        "try { $singleMutex.ReleaseMutex() } catch {}",
+        "try { $singleMutex.Dispose() } catch {}",
+        "Write-Output ('RUNTIME_OK|handoff=' + $script:handoffOut + '|conv=' + $state.ActiveConvId + '|phase=' + $state.ActivePhase + '|tok=' + $state.ContextTokens + '|ka=' + $state.KeepaliveOn + '/' + $state.KeepaliveMax + '|wm=' + $state.Watermark)",
+        "'@",
+        "$tmpPs = Join-Path ([System.IO.Path]::GetTempPath()) ('agy-island-rt-' + [Guid]::NewGuid().ToString('N') + '.ps1')",
+        "try {",
+        "  [System.IO.File]::WriteAllText($tmpPs, ($headless + \"`r`n\" + $testTail), (New-Object System.Text.UTF8Encoding($true)))",
+        "  & $tmpPs",
+        "} finally { Remove-Item -Force -ErrorAction SilentlyContinue $tmpPs }"
+      ].join("\n");
+      const out = await new Promise((resolve, reject) => {
+        execFile(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", runtimeHarness],
+          {
+            encoding: "utf8",
+            windowsHide: true,
+            timeout: 15000,
+            env: {
+              ...process.env,
+              TARGET_PS1: POPOUT_ISLAND_WIN_SCRIPT,
+              AGY_DART_ISLAND_API_BASE: mockBase,
+              AGY_DART_ISLAND_TOKEN: "tok-ps-test",
+              AGY_DART_ISLAND_DEMO: "0"
+            }
+          },
+          (err, stdout, stderr) => {
+            if (err) {
+              reject(new Error(`${err.message}\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`));
+              return;
+            }
+            resolve(String(stdout || ""));
+          }
+        );
+      });
+      assert.ok(
+        out.includes("RUNTIME_OK|handoff=# Handoff Live Brief OK|conv=conv-legacy-42|phase=LLM_INFLIGHT|tok=64000|ka=True/5|wm=warn"),
+        `live PS 5.1 runtime test failed, got: ${out}`
+      );
+      assert.ok(streamHits >= 1 && stateHits >= 1 && handoffHits >= 1, "mock must observe SSE 404 -> state 404 -> legacy 3-step fallback + handoff POST");
+    } finally {
+      await new Promise((resolve) => legacyMockServer.close(resolve));
+    }
   }
 });

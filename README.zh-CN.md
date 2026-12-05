@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.5/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.6/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.5/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.6/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.18.5 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.18.6 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.18.5 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.18.6 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.18.6
+
+- 全面重构 **Windows 原生 WPF 无框灵动岛** 的响应速度、动效帧率与前后端同步链路（`sidecars/dashboard/popout-island-win.ps1`、`sidecars/dashboard/server.mjs`、`tests/v1.13.0-popout-companion.test.mjs`）：
+  - **后端聚合接口与毫秒级 SSE 实时推送**：新增鉴权回环接口 `GET/POST /api/island-state` 与 `GET /api/island-stream`（强制 `X-Agy-Dart-Token` 与 Host/Origin 校验、`setNoDelay(true)` 零 Nagle 延迟，切主题/中英文/置顶/保活/焦点变更即时推帧，无客户端 0 定时器开销，`server.close()` 优雅关流防死锁），将原先每 1.5 秒 3 次串行主线程阻塞轮询升级为单路后台实时推送，并兼容旧版服务端 404 自动降级；
+  - **零布局重排亚像素矢量渲染 + VSync 天鹅绒弹簧引擎**：将网络、渲染与物理热路径沉入内联编译 C# 5.0（`IslandNetClient`、`IslandShadowVisual`、`IslandShellVisual`、`IslandSpringEngine`、`IslandWin32`），彻底移除 `DropShadowEffect` CPU 软渲与每帧布局抖动，改为亚像素浮点矢量壳体 + 3 层矢量阴影、预排版固定锚点 `PillView`/`ExpandedView`（消除 1px 居中晃动与展开中途水位条收缩）、`RenderingTime` VSync 去重近临界阻尼弹簧（静止自动解绑 0% 闲置 CPU）、过渡期瞬态 `BitmapCache`、0ms 悬停微扩 Peek、忙碌呼吸光晕、顶部边缘磁吸、多屏工作区感知以及 `WS_EX_NOACTIVATE` + `WS_EX_TOOLWINDOW` 不抢编辑器焦点悬浮；
+  - **完整回归测试**：新增 `/api/island-state` 与 `/api/island-stream` 鉴权/即时推送/无死锁关服单测，以及 Windows 本机 PowerShell 5.1 C# 5.0 实编译 + WPF `DispatcherFrame` 异步回调与 3 步旧版降级实跑校验。
 
 ### v1.18.5
 

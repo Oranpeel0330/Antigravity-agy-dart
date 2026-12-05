@@ -36,7 +36,7 @@ if ($initTheme -ne "mocha") { $initTheme = "light" }
 if ($initPalette -ne "sakura" -and $initPalette -ne "classic") { $initPalette = "macaron" }
 if ($initLang -ne "en") { $initLang = "zh" }
 
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Xaml
 
 # Ensure only one Dynamic Island instance runs per API base (prevents accidental duplicate overlays)
 $mutexCreated = $false
@@ -46,6 +46,992 @@ if (-not $mutexCreated) {
   try { $singleMutex.Dispose() } catch {}
   exit 0
 }
+
+# Compiled C# 5.0 runtime: Win32 non-activating overlay + multi-monitor bounds, non-blocking HTTP/SSE client,
+# and 60/120Hz velocity-preserving damped spring physics engine (zero idle CPU, zero per-frame PowerShell callbacks).
+$islandCsCode = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+
+namespace AgyDartIsland {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct NativeRect {
+    public int Left;
+    public int Top;
+    public int Right;
+    public int Bottom;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct NativeMonitorInfo {
+    public int cbSize;
+    public NativeRect rcMonitor;
+    public NativeRect rcWork;
+    public uint dwFlags;
+  }
+
+  public static class IslandWin32 {
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const int WM_MOUSEACTIVATE = 0x0021;
+    private const int WM_RBUTTONDOWN = 0x0204;
+    private const int WM_RBUTTONUP = 0x0205;
+    private const int MA_NOACTIVATE = 3;
+    private const uint MONITOR_DEFAULTTONEAREST = 2;
+
+    private static volatile bool _allowActivation = false;
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLong")]
+    private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint dwFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref NativeMonitorInfo lpmi);
+
+    private static long GetWindowLongAuto(IntPtr hWnd, int nIndex) {
+      if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, nIndex).ToInt64();
+      return (long)GetWindowLong32(hWnd, nIndex);
+    }
+
+    private static void SetWindowLongAuto(IntPtr hWnd, int nIndex, long value) {
+      if (IntPtr.Size == 8) SetWindowLongPtr64(hWnd, nIndex, new IntPtr(value));
+      else SetWindowLong32(hWnd, nIndex, (int)value);
+    }
+
+    public static void SetAllowActivation(bool allow) {
+      _allowActivation = allow;
+    }
+
+    public static void AttachWindow(Window window) {
+      if (window == null) return;
+      WindowInteropHelper helper = new WindowInteropHelper(window);
+      IntPtr hwnd = helper.Handle;
+      if (hwnd == IntPtr.Zero) return;
+      try {
+        long ex = GetWindowLongAuto(hwnd, GWL_EXSTYLE);
+        ex |= WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        SetWindowLongAuto(hwnd, GWL_EXSTYLE, ex);
+      } catch {}
+      HwndSource src = HwndSource.FromHwnd(hwnd);
+      if (src != null) {
+        src.AddHook(new HwndSourceHook(WndProc));
+      }
+    }
+
+    private static IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) {
+      if (msg == WM_MOUSEACTIVATE && !_allowActivation) {
+        int mouseMsg = (int)((lParam.ToInt64() >> 16) & 0xFFFF);
+        if (mouseMsg != WM_RBUTTONDOWN && mouseMsg != WM_RBUTTONUP) {
+          handled = true;
+          return new IntPtr(MA_NOACTIVATE);
+        }
+      }
+      return IntPtr.Zero;
+    }
+
+    public static Rect GetWorkAreaDip(Window window) {
+      try {
+        if (window != null) {
+          IntPtr hwnd = new WindowInteropHelper(window).Handle;
+          if (hwnd != IntPtr.Zero) {
+            IntPtr mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if (mon != IntPtr.Zero) {
+              NativeMonitorInfo mi = new NativeMonitorInfo();
+              mi.cbSize = Marshal.SizeOf(typeof(NativeMonitorInfo));
+              if (GetMonitorInfo(mon, ref mi)) {
+                PresentationSource ps = PresentationSource.FromVisual(window);
+                if (ps != null && ps.CompositionTarget != null) {
+                  Matrix m = ps.CompositionTarget.TransformFromDevice;
+                  Point tl = m.Transform(new Point(mi.rcWork.Left, mi.rcWork.Top));
+                  Point br = m.Transform(new Point(mi.rcWork.Right, mi.rcWork.Bottom));
+                  double w = br.X - tl.X;
+                  double h = br.Y - tl.Y;
+                  if (w > 200.0 && h > 150.0) {
+                    return new Rect(tl.X, tl.Y, w, h);
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch {}
+      return SystemParameters.WorkArea;
+    }
+  }
+
+  public sealed class SpringChannel {
+    public double Value;
+    public double Target;
+    public double Velocity;
+    public double Stiffness;
+    public double Damping;
+    public double Precision;
+    public bool Active;
+
+    public SpringChannel(double initial, double stiffness, double damping, double precision) {
+      Value = initial;
+      Target = initial;
+      Velocity = 0.0;
+      Stiffness = stiffness;
+      Damping = damping;
+      Precision = precision;
+      Active = false;
+    }
+
+    public void Snap(double val) {
+      Value = val;
+      Target = val;
+      Velocity = 0.0;
+      Active = false;
+    }
+
+    public void Retarget(double target, double stiffness, double damping) {
+      Target = target;
+      Stiffness = stiffness;
+      Damping = damping;
+      if (Math.Abs(Value - Target) >= Precision || Math.Abs(Velocity) >= Precision * 4.0) {
+        Active = true;
+      } else {
+        Value = Target;
+        Velocity = 0.0;
+        Active = false;
+      }
+    }
+
+    public void AddImpulse(double dv) {
+      Velocity += dv;
+      Active = true;
+    }
+
+    public bool Step(double dt) {
+      if (!Active) return false;
+      int steps = dt > 0.012 ? 2 : 1;
+      double h = dt / (double)steps;
+      for (int i = 0; i < steps; i++) {
+        double disp = Value - Target;
+        double acc = -Stiffness * disp - Damping * Velocity;
+        Velocity += acc * h;
+        Value += Velocity * h;
+      }
+      if (Math.Abs(Velocity) < Precision * 6.0 && Math.Abs(Value - Target) < Precision) {
+        Value = Target;
+        Velocity = 0.0;
+        Active = false;
+        return true; // emit final exact-target frame so UI settles with 0 sub-pixel residual
+      }
+      return true;
+    }
+  }
+
+  public sealed class IslandShadowVisual : FrameworkElement {
+    private Brush _sh1;
+    private Brush _sh2;
+    private Brush _sh3;
+    private double _x;
+    private double _y;
+    private double _w;
+    private double _h;
+    private double _r;
+
+    public IslandShadowVisual() {
+      IsHitTestVisible = false;
+      UseLayoutRounding = false;
+      SnapsToDevicePixels = false;
+    }
+
+    public Brush ShadowLayer1 { get { return _sh1; } set { _sh1 = value; InvalidateVisual(); } }
+    public Brush ShadowLayer2 { get { return _sh2; } set { _sh2 = value; InvalidateVisual(); } }
+    public Brush ShadowLayer3 { get { return _sh3; } set { _sh3 = value; InvalidateVisual(); } }
+
+    public void UpdateBounds(double x, double y, double w, double h, double r) {
+      _x = x; _y = y; _w = w; _h = h; _r = r;
+      InvalidateVisual();
+    }
+
+    protected override void OnRender(DrawingContext dc) {
+      if (_w <= 2.0 || _h <= 2.0) return;
+      if (_sh3 != null) {
+        dc.DrawRoundedRectangle(_sh3, null, new Rect(_x - 7.0, _y - 2.0, _w + 14.0, _h + 14.0), _r + 7.0, _r + 7.0);
+      }
+      if (_sh2 != null) {
+        dc.DrawRoundedRectangle(_sh2, null, new Rect(_x - 4.0, _y - 0.5, _w + 8.0, _h + 8.0), _r + 4.0, _r + 4.0);
+      }
+      if (_sh1 != null) {
+        dc.DrawRoundedRectangle(_sh1, null, new Rect(_x - 1.5, _y + 0.5, _w + 3.0, _h + 3.0), _r + 1.5, _r + 1.5);
+      }
+    }
+  }
+
+  public sealed class IslandShellVisual : FrameworkElement {
+    private Brush _fill;
+    private Pen _borderPen;
+    private double _borderThick = 1.5;
+    private double _x;
+    private double _y;
+    private double _w = 276.0;
+    private double _h = 36.0;
+    private double _r = 18.0;
+
+    public IslandShellVisual() {
+      IsHitTestVisible = true;
+      UseLayoutRounding = false;
+      SnapsToDevicePixels = false;
+      Cursor = System.Windows.Input.Cursors.SizeAll;
+    }
+
+    public double BorderWidth { get { return _borderThick; } }
+
+    public void SetAppearance(Brush fill, Brush borderBrush, double borderThick) {
+      _fill = fill;
+      _borderThick = Math.Max(0.5, borderThick);
+      Pen p = new Pen(borderBrush, _borderThick);
+      p.Freeze();
+      _borderPen = p;
+      InvalidateVisual();
+    }
+
+    public void UpdateBounds(double x, double y, double w, double h, double r) {
+      _x = x; _y = y; _w = w; _h = h; _r = r;
+      InvalidateVisual();
+    }
+
+    protected override void OnRender(DrawingContext dc) {
+      if (_w <= 2.0 || _h <= 2.0 || _fill == null) return;
+      double half = _borderThick * 0.5;
+      Rect rect = new Rect(_x + half, _y + half, Math.Max(1.0, _w - _borderThick), Math.Max(1.0, _h - _borderThick));
+      double rr = Math.Max(0.0, _r - half);
+      dc.DrawRoundedRectangle(_fill, _borderPen, rect, rr, rr);
+    }
+
+    protected override HitTestResult HitTestCore(PointHitTestParameters hitTestParameters) {
+      Point pt = hitTestParameters.HitPoint;
+      if (pt.X >= _x && pt.X <= (_x + _w) && pt.Y >= _y && pt.Y <= (_y + _h)) {
+        return new PointHitTestResult(this, pt);
+      }
+      return null;
+    }
+  }
+
+  public sealed class IslandSpringEngine {
+    private readonly Window _window;
+    private readonly IslandShadowVisual _shadowVisual;
+    private readonly IslandShellVisual _shellVisual;
+    private readonly Canvas _contentHost;
+    private readonly FrameworkElement _pillView;
+    private readonly FrameworkElement _expandedView;
+    private readonly ScaleTransform _pillScale;
+    private readonly ScaleTransform _expScale;
+    private readonly TranslateTransform _expTranslate;
+    private readonly FrameworkElement _pillFill;
+    private readonly FrameworkElement _heroFill;
+    private readonly FrameworkElement _ttlFill;
+    private readonly Ellipse _statusHalo;
+    private readonly ScaleTransform _haloScale;
+    private readonly RectangleGeometry _clipGeo;
+    private readonly BitmapCache _morphCache;
+    private readonly Stopwatch _clock;
+
+    private readonly SpringChannel _w;
+    private readonly SpringChannel _h;
+    private readonly SpringChannel _r;
+    private readonly SpringChannel _pillFillW;
+    private readonly SpringChannel _heroFillW;
+    private readonly SpringChannel _ttlFillW;
+    private readonly SpringChannel _winLeft;
+    private readonly SpringChannel _winTop;
+
+    private double _stageW;
+    private double _pillW;
+    private double _pillH;
+    private double _cardW;
+    private double _cardH;
+    private double _baseTopMargin;
+    private bool _targetExpanded;
+    private bool _busyPulse;
+    private bool _cachingMorph;
+    private double _pulsePhase;
+    private double _lastTimeSec;
+    private TimeSpan _lastRenderTime = TimeSpan.MinValue;
+    private bool _subscribed;
+    private bool _disposed;
+
+    public IslandSpringEngine(
+      Window window,
+      IslandShadowVisual shadowVisual,
+      IslandShellVisual shellVisual,
+      Canvas contentHost,
+      FrameworkElement pillView,
+      FrameworkElement expandedView,
+      ScaleTransform pillScale,
+      ScaleTransform expScale,
+      TranslateTransform expTranslate,
+      FrameworkElement pillFill,
+      FrameworkElement heroFill,
+      FrameworkElement ttlFill,
+      Ellipse statusHalo,
+      ScaleTransform haloScale,
+      double stageW,
+      double pillW,
+      double pillH,
+      double cardW,
+      double cardH,
+      double baseTopMargin
+    ) {
+      _window = window;
+      _shadowVisual = shadowVisual;
+      _shellVisual = shellVisual;
+      _contentHost = contentHost;
+      _pillView = pillView;
+      _expandedView = expandedView;
+      _pillScale = pillScale;
+      _expScale = expScale;
+      _expTranslate = expTranslate;
+      _pillFill = pillFill;
+      _heroFill = heroFill;
+      _ttlFill = ttlFill;
+      _statusHalo = statusHalo;
+      _haloScale = haloScale;
+
+      _stageW = stageW;
+      _pillW = pillW;
+      _pillH = pillH;
+      _cardW = cardW;
+      _cardH = cardH;
+      _baseTopMargin = baseTopMargin;
+
+      _w = new SpringChannel(pillW, 290.0, 32.5, 0.08);
+      _h = new SpringChannel(pillH, 290.0, 32.5, 0.08);
+      _r = new SpringChannel(18.0, 290.0, 32.5, 0.04);
+      _pillFillW = new SpringChannel(4.0, 190.0, 26.0, 0.15);
+      _heroFillW = new SpringChannel(8.0, 190.0, 26.0, 0.15);
+      _ttlFillW = new SpringChannel(4.0, 190.0, 26.0, 0.15);
+      _winLeft = new SpringChannel(0.0, 290.0, 32.0, 0.20);
+      _winTop = new SpringChannel(0.0, 290.0, 32.0, 0.20);
+
+      _morphCache = new BitmapCache(1.5);
+      _morphCache.EnableClearType = true;
+      _morphCache.Freeze();
+
+      _clipGeo = new RectangleGeometry(new Rect(0, 0, pillW - 3.0, pillH - 3.0), 16.5, 16.5);
+      _contentHost.Clip = _clipGeo;
+      _clock = Stopwatch.StartNew();
+      _lastTimeSec = _clock.Elapsed.TotalSeconds;
+      ApplyShellFrame();
+      ApplyContentMorph();
+    }
+
+    public bool IsLocalPointInside(double x, double y, double pad) {
+      double cw = Math.Max(140.0, _w.Value);
+      double ch = Math.Max(28.0, _h.Value);
+      double left = (_stageW - cw) * 0.5;
+      double top = _baseTopMargin;
+      return x >= (left - pad) && x <= (left + cw + pad) && y >= (top - pad) && y <= (top + ch + pad);
+    }
+
+    public void SetDimensions(double pillW, double pillH, double cardW, double cardH) {
+      _pillW = pillW;
+      _pillH = pillH;
+      _cardW = cardW;
+      _cardH = cardH;
+    }
+
+    public void SnapShell(bool expanded) {
+      _targetExpanded = expanded;
+      double tw = expanded ? _cardW : _pillW;
+      double th = expanded ? _cardH : _pillH;
+      double tr = expanded ? 22.0 : 18.0;
+      _w.Snap(tw);
+      _h.Snap(th);
+      _r.Snap(tr);
+      SetMorphCaching(false);
+      ApplyShellFrame();
+      ApplyContentMorph();
+    }
+
+    public void SetExpanded(bool expanded) {
+      _targetExpanded = expanded;
+      if (expanded) {
+        // Velvet near-critically damped spring (zeta ~ 0.954): silky fluid glide, zero shaking
+        _w.Retarget(_cardW, 290.0, 32.5);
+        _h.Retarget(_cardH, 290.0, 32.5);
+        _r.Retarget(22.0, 290.0, 32.5);
+      } else {
+        // Crisp critically damped tuck-in (zeta ~ 0.975): fast, clean settle, zero wobble
+        _w.Retarget(_pillW, 360.0, 37.0);
+        _h.Retarget(_pillH, 360.0, 37.0);
+        _r.Retarget(18.0, 360.0, 37.0);
+      }
+      SetMorphCaching(true);
+      EnsureLoop();
+    }
+
+    public void SetPeek(bool peek) {
+      if (_targetExpanded) return;
+      if (peek) {
+        // Calm horizontal-only micro-breath (no vertical jolt before expanding)
+        _w.Retarget(_pillW + 8.0, 400.0, 39.0);
+        _h.Retarget(_pillH, 400.0, 39.0);
+        _r.Retarget(18.0, 400.0, 39.0);
+      } else {
+        _w.Retarget(_pillW, 400.0, 39.0);
+        _h.Retarget(_pillH, 400.0, 39.0);
+        _r.Retarget(18.0, 400.0, 39.0);
+      }
+      EnsureLoop();
+    }
+
+    public void PulseNudge(double impulseVel) {
+      _w.AddImpulse(impulseVel);
+      EnsureLoop();
+    }
+
+    public void SetGaugeTargets(double pillW, double heroW, double ttlW, bool snap) {
+      if (snap) {
+        _pillFillW.Snap(pillW);
+        _heroFillW.Snap(heroW);
+        _ttlFillW.Snap(ttlW);
+        _pillFill.Width = pillW;
+        _heroFill.Width = heroW;
+        _ttlFill.Width = ttlW;
+        return;
+      }
+      _pillFillW.Retarget(pillW, 190.0, 26.0);
+      _heroFillW.Retarget(heroW, 190.0, 26.0);
+      _ttlFillW.Retarget(ttlW, 190.0, 26.0);
+      if (_pillFillW.Active || _heroFillW.Active || _ttlFillW.Active) {
+        EnsureLoop();
+      }
+    }
+
+    public void SnapWindowTo(double left, double top, bool animate) {
+      if (!animate) {
+        _winLeft.Snap(left);
+        _winTop.Snap(top);
+        _window.Left = left;
+        _window.Top = top;
+        return;
+      }
+      _winLeft.Value = _window.Left;
+      _winTop.Value = _window.Top;
+      _winLeft.Retarget(left, 290.0, 32.0);
+      _winTop.Retarget(top, 290.0, 32.0);
+      if (_winLeft.Active || _winTop.Active) {
+        EnsureLoop();
+      }
+    }
+
+    public void CancelWindowSnap() {
+      _winLeft.Active = false;
+      _winTop.Active = false;
+      _winLeft.Velocity = 0.0;
+      _winTop.Velocity = 0.0;
+    }
+
+    public void SetBusyPulse(bool busy) {
+      if (_busyPulse == busy) return;
+      _busyPulse = busy;
+      if (!busy) {
+        _pulsePhase = 0.0;
+        if (_statusHalo != null) {
+          _statusHalo.Opacity = 0.0;
+        }
+        if (_haloScale != null) {
+          _haloScale.ScaleX = 1.0;
+          _haloScale.ScaleY = 1.0;
+        }
+      } else {
+        EnsureLoop();
+      }
+    }
+
+    public void RefreshClipNow() {
+      ApplyShellFrame();
+    }
+
+    public void Dispose() {
+      _disposed = true;
+      SetMorphCaching(false);
+      UnhookLoop();
+    }
+
+    private void SetMorphCaching(bool enable) {
+      if (_cachingMorph == enable) return;
+      _cachingMorph = enable;
+      CacheMode mode = enable ? (CacheMode)_morphCache : null;
+      _pillView.CacheMode = mode;
+      _expandedView.CacheMode = mode;
+    }
+
+    private void EnsureLoop() {
+      if (_disposed || _subscribed) return;
+      _lastTimeSec = _clock.Elapsed.TotalSeconds;
+      _lastRenderTime = TimeSpan.MinValue;
+      CompositionTarget.Rendering += OnRendering;
+      _subscribed = true;
+    }
+
+    private void UnhookLoop() {
+      if (!_subscribed) return;
+      CompositionTarget.Rendering -= OnRendering;
+      _subscribed = false;
+    }
+
+    private void OnRendering(object sender, EventArgs e) {
+      if (_disposed) {
+        UnhookLoop();
+        return;
+      }
+      RenderingEventArgs re = e as RenderingEventArgs;
+      if (re != null) {
+        if (re.RenderingTime == _lastRenderTime) return; // dedupe same-frame WPF VSync callbacks
+        _lastRenderTime = re.RenderingTime;
+      }
+      double now = _clock.Elapsed.TotalSeconds;
+      double dt = now - _lastTimeSec;
+      _lastTimeSec = now;
+      if (dt <= 0.0005) return;
+      if (dt > 0.033) dt = 0.033;
+
+      bool shellMoved = false;
+      if (_w.Step(dt)) shellMoved = true;
+      if (_h.Step(dt)) shellMoved = true;
+      if (_r.Step(dt)) shellMoved = true;
+      if (shellMoved || _w.Active || _h.Active || _r.Active) {
+        ApplyShellFrame();
+        ApplyContentMorph();
+      }
+      if (!_w.Active && !_h.Active && !_r.Active) {
+        SetMorphCaching(false);
+      }
+
+      bool gaugesMoved = false;
+      if (_pillFillW.Step(dt)) {
+        _pillFill.Width = Math.Max(0.0, _pillFillW.Value);
+        gaugesMoved = true;
+      }
+      if (_heroFillW.Step(dt)) {
+        _heroFill.Width = Math.Max(0.0, _heroFillW.Value);
+        gaugesMoved = true;
+      }
+      if (_ttlFillW.Step(dt)) {
+        _ttlFill.Width = Math.Max(0.0, _ttlFillW.Value);
+        gaugesMoved = true;
+      }
+
+      bool winMoved = false;
+      if (_winLeft.Step(dt)) {
+        _window.Left = _winLeft.Value;
+        winMoved = true;
+      }
+      if (_winTop.Step(dt)) {
+        _window.Top = _winTop.Value;
+        winMoved = true;
+      }
+
+      bool pulseActive = false;
+      if (_busyPulse && _pillView.Opacity > 0.25 && _statusHalo != null && _haloScale != null) {
+        _pulsePhase += dt * 3.8;
+        if (_pulsePhase > Math.PI * 2.0) _pulsePhase -= Math.PI * 2.0;
+        double wave = 0.5 - 0.5 * Math.Cos(_pulsePhase);
+        double sc = 0.90 + wave * 0.72;
+        _haloScale.ScaleX = sc;
+        _haloScale.ScaleY = sc;
+        _statusHalo.Opacity = 0.44 * (1.0 - wave * 0.80);
+        pulseActive = true;
+      } else if (_statusHalo != null && _statusHalo.Opacity > 0.0) {
+        _statusHalo.Opacity = 0.0;
+      }
+
+      bool anyActive = shellMoved || gaugesMoved || winMoved || pulseActive ||
+        _w.Active || _h.Active || _r.Active ||
+        _pillFillW.Active || _heroFillW.Active || _ttlFillW.Active ||
+        _winLeft.Active || _winTop.Active;
+
+      if (!anyActive) {
+        SetMorphCaching(false);
+        ApplyShellFrame();
+        ApplyContentMorph();
+        UnhookLoop();
+      }
+    }
+
+    private void ApplyShellFrame() {
+      double cw = Math.Max(140.0, _w.Value);
+      double ch = Math.Max(28.0, _h.Value);
+      double cr = Math.Max(8.0, Math.Min(_r.Value, ch * 0.5));
+      double left = (_stageW - cw) * 0.5;
+      double top = _baseTopMargin;
+
+      _shadowVisual.UpdateBounds(left, top, cw, ch, cr);
+      _shellVisual.UpdateBounds(left, top, cw, ch, cr);
+
+      double bw = _shellVisual.BorderWidth;
+      double innerW = Math.Max(1.0, cw - bw * 2.0);
+      double innerH = Math.Max(1.0, ch - bw * 2.0);
+      double innerR = Math.Max(0.0, cr - bw);
+      _clipGeo.Rect = new Rect(left + bw, top + bw, innerW, innerH);
+      _clipGeo.RadiusX = innerR;
+      _clipGeo.RadiusY = innerR;
+    }
+
+    private void ApplyContentMorph() {
+      double span = Math.Max(1.0, _cardH - _pillH);
+      double t = (_h.Value - _pillH) / span;
+      if (t < 0.0) t = 0.0;
+      if (t > 1.0) t = 1.0;
+
+      // Two-stage asymmetric opacity + gentle vertical glide (zero Visibility toggling -> zero layout freeze)
+      double pillOp;
+      double expOp;
+      if (_targetExpanded) {
+        pillOp = t >= 0.26 ? 0.0 : (1.0 - t / 0.26);
+        expOp = t <= 0.20 ? 0.0 : Math.Min(1.0, (t - 0.20) / 0.68);
+      } else {
+        expOp = t <= 0.58 ? 0.0 : Math.Min(1.0, (t - 0.58) / 0.42);
+        pillOp = t >= 0.64 ? 0.0 : Math.Min(1.0, (0.64 - t) / 0.54);
+      }
+
+      _pillView.Opacity = pillOp;
+      bool pillHit = pillOp > 0.35;
+      if (_pillView.IsHitTestVisible != pillHit) _pillView.IsHitTestVisible = pillHit;
+      double ps = 0.98 + 0.02 * pillOp;
+      _pillScale.ScaleX = ps;
+      _pillScale.ScaleY = ps;
+
+      _expandedView.Opacity = expOp;
+      bool expHit = expOp > 0.35;
+      if (_expandedView.IsHitTestVisible != expHit) _expandedView.IsHitTestVisible = expHit;
+      double es = 0.985 + 0.015 * expOp;
+      _expScale.ScaleX = es;
+      _expScale.ScaleY = es;
+      _expTranslate.X = 0.0;
+      _expTranslate.Y = -4.0 * (1.0 - expOp);
+    }
+  }
+
+  public sealed class IslandNetClient {
+    private readonly string _apiBase;
+    private readonly string _token;
+    private readonly Dispatcher _dispatcher;
+    private readonly Action<string> _onSnapshot;
+    private readonly Action _onLegacyFallback;
+    private readonly Action _onError;
+    private readonly Action<int, string> _onPostResult;
+    private readonly object _sync = new object();
+
+    private volatile bool _stopped;
+    private volatile bool _autoFollow = true;
+    private volatile string _lockedConvId = "";
+    private int _streamGen = 0;
+    private HttpWebRequest _activeStreamReq;
+
+    private int ReadStreamGen() {
+      return Interlocked.CompareExchange(ref _streamGen, 0, 0);
+    }
+
+    static IslandNetClient() {
+      try {
+        ServicePointManager.Expect100Continue = false;
+        ServicePointManager.UseNagleAlgorithm = false;
+        if (ServicePointManager.DefaultConnectionLimit < 12) {
+          ServicePointManager.DefaultConnectionLimit = 12;
+        }
+      } catch {}
+    }
+
+    public IslandNetClient(
+      string apiBase,
+      string token,
+      Dispatcher dispatcher,
+      Action<string> onSnapshot,
+      Action onLegacyFallback,
+      Action onError,
+      Action<int, string> onPostResult
+    ) {
+      _apiBase = apiBase ?? "";
+      _token = token ?? "";
+      _dispatcher = dispatcher;
+      _onSnapshot = onSnapshot;
+      _onLegacyFallback = onLegacyFallback;
+      _onError = onError;
+      _onPostResult = onPostResult;
+    }
+
+    private static int CloseWebExceptionResponseAndGetStatus(WebException wex) {
+      if (wex == null || wex.Response == null) return 0;
+      try {
+        HttpWebResponse httpResp = wex.Response as HttpWebResponse;
+        if (httpResp != null) {
+          using (httpResp) {
+            return (int)httpResp.StatusCode;
+          }
+        }
+        wex.Response.Close();
+      } catch {}
+      return 0;
+    }
+
+    private HttpWebRequest CreateRequest(string url, string method, int timeoutMs) {
+      HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+      req.Method = method;
+      req.Proxy = null; // Skip WPAD/WinINET proxy lookup for sub-millisecond loopback I/O
+      req.KeepAlive = true;
+      req.Timeout = timeoutMs;
+      req.ReadWriteTimeout = timeoutMs;
+      if (!string.IsNullOrEmpty(_token)) {
+        req.Headers["X-Agy-Dart-Token"] = _token;
+      }
+      return req;
+    }
+
+    public void PostJsonTaggedAsync(int reqId, string route, string jsonBody) {
+      if (_stopped || string.IsNullOrEmpty(_apiBase)) {
+        if (reqId > 0 && _onPostResult != null && !_stopped) {
+          _dispatcher.BeginInvoke(new Action(() => {
+            if (!_stopped && _onPostResult != null) _onPostResult(reqId, null);
+          }));
+        }
+        return;
+      }
+      string url = _apiBase + route;
+      string body = string.IsNullOrEmpty(jsonBody) ? "{}" : jsonBody;
+      ThreadPool.QueueUserWorkItem(delegate {
+        string result = null;
+        try {
+          HttpWebRequest req = CreateRequest(url, "POST", 2500);
+          req.ContentType = "application/json; charset=utf-8";
+          byte[] bytes = Encoding.UTF8.GetBytes(body);
+          req.ContentLength = bytes.Length;
+          using (Stream reqStream = req.GetRequestStream()) {
+            reqStream.Write(bytes, 0, bytes.Length);
+          }
+          using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+          using (Stream respStream = resp.GetResponseStream())
+          using (StreamReader sr = new StreamReader(respStream, Encoding.UTF8)) {
+            result = sr.ReadToEnd();
+          }
+        } catch (WebException wex) {
+          CloseWebExceptionResponseAndGetStatus(wex);
+          result = null;
+        } catch {
+          result = null;
+        }
+        if (reqId > 0 && !_stopped && _onPostResult != null) {
+          _dispatcher.BeginInvoke(new Action(() => {
+            if (!_stopped && _onPostResult != null) _onPostResult(reqId, result);
+          }));
+        }
+      });
+    }
+
+    public void FetchSnapshotNowAsync() {
+      if (_stopped || string.IsNullOrEmpty(_apiBase)) return;
+      string url = BuildStateUrl("/api/island-state");
+      ThreadPool.QueueUserWorkItem(delegate {
+        string payload = null;
+        bool stateUnsupported = false;
+        try {
+          HttpWebRequest req = CreateRequest(url, "GET", 2500);
+          using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+          using (Stream rs = resp.GetResponseStream())
+          using (StreamReader sr = new StreamReader(rs, Encoding.UTF8)) {
+            payload = sr.ReadToEnd();
+          }
+        } catch (WebException wex) {
+          int statusCode = CloseWebExceptionResponseAndGetStatus(wex);
+          if (statusCode == 404 || statusCode == 405) {
+            stateUnsupported = true;
+          }
+          payload = null;
+        } catch {
+          payload = null;
+        }
+        if (_stopped) return;
+        if (!string.IsNullOrEmpty(payload)) {
+          _dispatcher.BeginInvoke(new Action(() => {
+            if (!_stopped && _onSnapshot != null) _onSnapshot(payload);
+          }));
+        } else if (stateUnsupported) {
+          _dispatcher.BeginInvoke(new Action(() => {
+            if (!_stopped && _onLegacyFallback != null) _onLegacyFallback();
+          }));
+        } else {
+          _dispatcher.BeginInvoke(new Action(() => {
+            if (!_stopped && _onError != null) _onError();
+          }));
+        }
+      });
+    }
+
+    public void UpdateStreamTarget(bool autoFollow, string lockedConvId) {
+      string nextConv = lockedConvId ?? "";
+      bool changed = (_autoFollow != autoFollow) || !string.Equals(_lockedConvId, nextConv, StringComparison.Ordinal);
+      _autoFollow = autoFollow;
+      _lockedConvId = nextConv;
+      if (changed) {
+        RestartStream();
+      }
+    }
+
+    public void StartStream(bool autoFollow, string lockedConvId) {
+      _autoFollow = autoFollow;
+      _lockedConvId = lockedConvId ?? "";
+      RestartStream();
+    }
+
+    private string BuildStateUrl(string route) {
+      StringBuilder sb = new StringBuilder();
+      sb.Append(_apiBase);
+      sb.Append(route);
+      sb.Append("?autoFollow=");
+      sb.Append(_autoFollow ? "1" : "0");
+      if (!_autoFollow && !string.IsNullOrEmpty(_lockedConvId)) {
+        sb.Append("&conversationId=");
+        sb.Append(Uri.EscapeDataString(_lockedConvId));
+      }
+      return sb.ToString();
+    }
+
+    private void RestartStream() {
+      if (_stopped || string.IsNullOrEmpty(_apiBase)) return;
+      int myGen = Interlocked.Increment(ref _streamGen);
+      AbortActiveStream();
+      Thread t = new Thread(new ThreadStart(delegate {
+        StreamLoop(myGen);
+      }));
+      t.IsBackground = true;
+      t.Start();
+    }
+
+    private void AbortActiveStream() {
+      HttpWebRequest req = null;
+      lock (_sync) {
+        req = _activeStreamReq;
+        _activeStreamReq = null;
+      }
+      if (req != null) {
+        try { req.Abort(); } catch {}
+      }
+    }
+
+    private void StreamLoop(int myGen) {
+      int backoffMs = 350;
+      while (!_stopped && ReadStreamGen() == myGen) {
+        bool streamSupported = true;
+        HttpWebRequest req = null;
+        try {
+          string url = BuildStateUrl("/api/island-stream");
+          req = CreateRequest(url, "GET", 5000);
+          req.Accept = "text/event-stream";
+          req.ReadWriteTimeout = 35000;
+          lock (_sync) {
+            if (_stopped || ReadStreamGen() != myGen) return;
+            _activeStreamReq = req;
+          }
+          using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+          using (Stream rs = resp.GetResponseStream())
+          using (StreamReader sr = new StreamReader(rs, Encoding.UTF8)) {
+            backoffMs = 350;
+            StringBuilder dataBuf = new StringBuilder();
+            while (!_stopped && ReadStreamGen() == myGen) {
+              string line = sr.ReadLine();
+              if (line == null) break;
+              if (line.Length == 0) {
+                if (dataBuf.Length > 0) {
+                  string json = dataBuf.ToString();
+                  dataBuf.Length = 0;
+                  _dispatcher.BeginInvoke(new Action(() => {
+                    if (!_stopped && _onSnapshot != null) _onSnapshot(json);
+                  }));
+                }
+                continue;
+              }
+              if (line.StartsWith("data:", StringComparison.Ordinal)) {
+                string part = line.Substring(5);
+                if (part.Length > 0 && part[0] == ' ') part = part.Substring(1);
+                if (dataBuf.Length > 0) dataBuf.Append('\n');
+                dataBuf.Append(part);
+              }
+            }
+          }
+        } catch (WebException wex) {
+          int statusCode = CloseWebExceptionResponseAndGetStatus(wex);
+          if (statusCode == 404 || statusCode == 405) {
+            streamSupported = false;
+          }
+          if (streamSupported && !_stopped && ReadStreamGen() == myGen) {
+            _dispatcher.BeginInvoke(new Action(() => {
+              if (!_stopped && _onError != null) _onError();
+            }));
+          }
+        } catch {
+          if (!_stopped && ReadStreamGen() == myGen) {
+            _dispatcher.BeginInvoke(new Action(() => {
+              if (!_stopped && _onError != null) _onError();
+            }));
+          }
+        } finally {
+          lock (_sync) {
+            if (_activeStreamReq == req) {
+              _activeStreamReq = null;
+            }
+          }
+        }
+
+        if (_stopped || ReadStreamGen() != myGen) return;
+        if (!streamSupported) {
+          // Graceful async polling loop for older server versions without /api/island-stream
+          while (!_stopped && ReadStreamGen() == myGen) {
+            FetchSnapshotNowAsync();
+            Thread.Sleep(1500);
+          }
+          return;
+        } else {
+          Thread.Sleep(backoffMs);
+          backoffMs = Math.Min(3000, backoffMs + 400);
+        }
+      }
+    }
+
+    public void Stop() {
+      _stopped = true;
+      Interlocked.Increment(ref _streamGen);
+      AbortActiveStream();
+    }
+  }
+}
+'@
+
+$refAssemblies = @(
+  "PresentationFramework",
+  "PresentationCore",
+  "WindowsBase",
+  "System.Xaml"
+)
+Add-Type -TypeDefinition $islandCsCode -ReferencedAssemblies $refAssemblies
 
 $xamlString = @'
 <Window
@@ -60,8 +1046,8 @@ $xamlString = @'
   Topmost="True"
   ShowInTaskbar="False"
   ResizeMode="NoResize"
-  UseLayoutRounding="True"
-  SnapsToDevicePixels="True"
+  UseLayoutRounding="False"
+  SnapsToDevicePixels="False"
   TextOptions.TextFormattingMode="Ideal"
   TextOptions.TextRenderingMode="ClearType"
   FontFamily="Source Han Sans CN">
@@ -183,25 +1169,14 @@ $xamlString = @'
     </Style>
   </Window.Resources>
 
-  <!-- Outer grid has null Background so transparent perimeter passes mouse clicks through -->
-  <Grid>
-    <Border
-      x:Name="IslandShell"
-      HorizontalAlignment="Center"
-      VerticalAlignment="Top"
-      Margin="0,12,0,0"
-      Width="276"
-      Height="36"
-      CornerRadius="18"
-      BorderThickness="1.5"
-      Cursor="SizeAll">
-      <Border.Effect>
-        <DropShadowEffect x:Name="IslandShadow" BlurRadius="20" ShadowDepth="5" Direction="270" Opacity="0.22" Color="#000000"/>
-      </Border.Effect>
-
-      <Grid x:Name="IslandInnerGrid">
-        <!-- ================= PILL (COLLAPSED DYNAMIC ISLAND) ================= -->
-        <Grid x:Name="PillView" Margin="12,0,12,0" VerticalAlignment="Center" Visibility="Visible" Opacity="1">
+  <!-- Zero-layout sub-pixel vector backdrop stage; transparent perimeter passes mouse clicks through -->
+  <Grid x:Name="IslandShell" Width="410" Height="256" Background="{x:Null}" UseLayoutRounding="False" SnapsToDevicePixels="False">
+    <Canvas x:Name="ContentClipHost" Width="410" Height="256" Background="{x:Null}">
+      <!-- ================= PILL (COLLAPSED DYNAMIC ISLAND, FIXED PIXEL ANCHOR) ================= -->
+      <Grid x:Name="PillView" Width="248" Height="36" Canvas.Left="81" Canvas.Top="12" UseLayoutRounding="True" SnapsToDevicePixels="True" Visibility="Visible" Opacity="1" RenderTransformOrigin="0.5,0.5">
+          <Grid.RenderTransform>
+            <ScaleTransform x:Name="PillScale" ScaleX="1" ScaleY="1"/>
+          </Grid.RenderTransform>
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
@@ -211,7 +1186,14 @@ $xamlString = @'
             <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
 
-          <Ellipse x:Name="PillStatusDot" Grid.Column="0" Width="7.5" Height="7.5" VerticalAlignment="Center" Margin="0,0,6,0"/>
+          <Grid Grid.Column="0" Width="13" Height="13" VerticalAlignment="Center" Margin="-2,0,4,0">
+            <Ellipse x:Name="PillStatusHalo" Width="11" Height="11" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
+              <Ellipse.RenderTransform>
+                <ScaleTransform x:Name="PillStatusHaloScale" ScaleX="1" ScaleY="1"/>
+              </Ellipse.RenderTransform>
+            </Ellipse>
+            <Ellipse x:Name="PillStatusDot" Width="7.5" Height="7.5" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Grid>
 
           <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
             <TextBlock
@@ -298,8 +1280,14 @@ $xamlString = @'
           </Viewbox>
         </Grid>
 
-        <!-- ================= EXPANDED FRAMELESS ROUNDED CARD ================= -->
-        <Grid x:Name="ExpandedView" Margin="12,10,12,12" Visibility="Collapsed" Opacity="0">
+      <!-- ================= EXPANDED FRAMELESS ROUNDED CARD (FIXED PIXEL ANCHOR, PRE-MEASURED) ================= -->
+      <Grid x:Name="ExpandedView" Width="322" Canvas.Left="44" Canvas.Top="22" UseLayoutRounding="True" SnapsToDevicePixels="True" Visibility="Visible" Opacity="0" IsHitTestVisible="False" RenderTransformOrigin="0.5,0.0">
+          <Grid.RenderTransform>
+            <TransformGroup>
+              <ScaleTransform x:Name="ExpandedScale" ScaleX="1" ScaleY="1"/>
+              <TranslateTransform x:Name="ExpandedTranslate" X="0" Y="0"/>
+            </TransformGroup>
+          </Grid.RenderTransform>
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -522,8 +1510,7 @@ $xamlString = @'
             <Button x:Name="CopyBriefBtn" Grid.Column="2" Style="{StaticResource ActionBtn}" BorderThickness="1.3" FontSize="11" FontWeight="Bold" Content="复制实时简报"/>
           </Grid>
         </Grid>
-      </Grid>
-    </Border>
+    </Canvas>
   </Grid>
 </Window>
 '@
@@ -534,11 +1521,13 @@ $window.Topmost = $initPin
 
 $el = @{}
 @(
-  "IslandShell", "IslandShadow", "IslandInnerGrid",
-  "PillView", "PillStatusDot", "PillTokensText", "PillPctText", "PillTrack", "PillTrackInner", "PillFill",
+  "IslandShell", "ContentClipHost",
+  "PillView", "PillScale", "PillStatusHalo", "PillStatusHaloScale", "PillStatusDot",
+  "PillTokensText", "PillPctText", "PillTrack", "PillTrackInner", "PillFill",
   "PillThermBulbOuter", "PillThermBulbFill", "PillThermNeck", "PillTick1", "PillTick2", "PillTick3",
   "PillDivider", "PillTtlPrefix", "PillTtlText", "PillKeepaliveIcon",
-  "ExpandedView", "AutoFollowBtn", "KeepaliveGroup", "KeepaliveToggleBtn", "KeepaliveSep", "KeepaliveMinusBtn", "KeepaliveMaxText", "KeepalivePlusBtn",
+  "ExpandedView", "ExpandedScale", "ExpandedTranslate",
+  "AutoFollowBtn", "KeepaliveGroup", "KeepaliveToggleBtn", "KeepaliveSep", "KeepaliveMinusBtn", "KeepaliveMaxText", "KeepalivePlusBtn",
   "LockExpandBtn", "LockExpandIcon", "ThemeBtn", "ThemeIconRing", "ThemeIconHalf", "RefreshBtn", "RefreshIcon", "CloseBtn", "CloseIcon",
   "HeroBox", "HeroLabel", "HeroTokens", "PctPill", "HeroPct", "WatermarkPill", "HeroWatermark",
   "HeroTrack", "HeroTrackInner", "HeroFill", "ThermBulbOuter", "ThermBulbFill", "ThermNeckBridge",
@@ -547,13 +1536,25 @@ $el = @{}
   "CopyPromptBtn", "CopyBriefBtn"
 ) | ForEach-Object { $el[$_] = $window.FindName($_) }
 
-function New-Brush([string]$hex) {
-  $b = (New-Object System.Windows.Media.BrushConverter).ConvertFromString($hex)
+$shadowVisual = New-Object AgyDartIsland.IslandShadowVisual
+$shellVisual = New-Object AgyDartIsland.IslandShellVisual
+$el["IslandShell"].Children.Insert(0, $shadowVisual)
+$el["IslandShell"].Children.Insert(1, $shellVisual)
+
+$brushConverter = New-Object System.Windows.Media.BrushConverter
+$brushMemo = @{}
+function Get-CachedBrush([string]$hex) {
+  if ($brushMemo.ContainsKey($hex)) { return $brushMemo[$hex] }
+  $b = $brushConverter.ConvertFromString($hex)
   $b.Freeze()
+  $brushMemo[$hex] = $b
   return $b
 }
 
-function New-HGrad([string]$hex1, [string]$hex2) {
+$gradMemo = @{}
+function Get-CachedHGrad([string]$hex1, [string]$hex2) {
+  $key = "$hex1|$hex2"
+  if ($gradMemo.ContainsKey($key)) { return $gradMemo[$key] }
   $g = New-Object System.Windows.Media.LinearGradientBrush
   $g.StartPoint = New-Object System.Windows.Point(0, 0.5)
   $g.EndPoint = New-Object System.Windows.Point(1, 0.5)
@@ -562,7 +1563,19 @@ function New-HGrad([string]$hex1, [string]$hex2) {
   $g.GradientStops.Add((New-Object System.Windows.Media.GradientStop($c1, 0.0)))
   $g.GradientStops.Add((New-Object System.Windows.Media.GradientStop($c2, 1.0)))
   $g.Freeze()
+  $gradMemo[$key] = $g
   return $g
+}
+
+function Get-AlphaShadowBrush([string]$hexRgb, [byte]$alpha) {
+  $key = "sh:$hexRgb`:$alpha"
+  if ($brushMemo.ContainsKey($key)) { return $brushMemo[$key] }
+  $c = [System.Windows.Media.ColorConverter]::ConvertFromString($hexRgb)
+  $sc = [System.Windows.Media.Color]::FromArgb($alpha, $c.R, $c.G, $c.B)
+  $b = New-Object System.Windows.Media.SolidColorBrush($sc)
+  $b.Freeze()
+  $brushMemo[$key] = $b
+  return $b
 }
 
 # 6 authentic agy-dart theme palettes: macaron | sakura (S19 zero-green pink-berry) | classic x light | mocha
@@ -718,33 +1731,42 @@ $initThemeKey = "$initPalette`:$initTheme"
 if (-not $themes.Contains($initThemeKey)) { $initThemeKey = "macaron:light" }
 
 $state = @{
-  ThemeKey          = $initThemeKey
-  Lang              = $initLang
-  Expanded          = $false
-  LockedOpen        = $false
-  PillOnly          = $false
-  Topmost           = $initPin
-  AutoFollow        = $true
-  ActiveConvId      = $initConvId
-  LockedConvId      = ""
-  LastHostFocusTs   = [int64]0
-  LastPrefsSeq      = [int64]-1
-  LastFocusSeq      = [int64]-1
-  KeepaliveOn       = $false
-  KeepaliveUsed     = 0
-  KeepaliveMax      = 1
-  HasUsage          = $false
-  ContextTokens     = 0
-  WindowTokens      = 200000
-  ContextPct        = 0
-  Watermark         = "ok"
-  TtlRem            = -1
-  TtlMax            = 300
-  TtlSyncedAt       = [DateTime]::UtcNow
-  TtlStatus         = "cold"
-  ContextOpen       = $false
-  FocusHoldUntil    = [DateTime]::MinValue
-  ConsecutiveErrors = 0
+  ThemeKey           = $initThemeKey
+  Lang               = $initLang
+  Expanded           = $false
+  Peeking            = $false
+  LockedOpen         = $false
+  PillOnly           = $false
+  Topmost            = $initPin
+  AutoFollow         = $true
+  ActiveConvId       = $initConvId
+  LockedConvId       = ""
+  ActivePhase        = "IDLE"
+  IsBusy             = $false
+  LastPrefsSeq       = [int64]-1
+  LastFocusSeq       = [int64]-1
+  KeepaliveOn        = $false
+  KeepaliveUsed      = 0
+  KeepaliveMax       = 1
+  HasUsage           = $false
+  ContextTokens      = 0
+  WindowTokens       = 200000
+  ContextPct         = 0
+  Watermark          = "ok"
+  TtlRem             = -1
+  TtlMax             = 300
+  TtlSyncedAt        = [DateTime]::UtcNow
+  ContextOpen        = $false
+  FocusHoldUntil     = [DateTime]::MinValue
+  ConsecutiveErrors  = 0
+  AppliedThemeKey    = ""
+  AppliedLang        = ""
+  AppliedWatermark   = ""
+  AppliedAutoFollow  = $null
+  AppliedKeepaliveOn = $null
+  AppliedLockedOpen  = $null
+  ExpandedDirty      = $true
+  HasGaugeRendered   = $false
 }
 
 if ($isDemoMode) {
@@ -753,18 +1775,43 @@ if ($isDemoMode) {
   $state.WindowTokens = 200000
   $state.ContextPct = 43
   $state.Watermark = "ok"
+  $state.ActivePhase = "LLM_INFLIGHT"
+  $state.IsBusy = $true
   $state.TtlRem = 222
   $state.TtlMax = 300
-  $state.TtlStatus = "warm"
   $state.KeepaliveOn = $true
   $state.KeepaliveUsed = 1
   $state.KeepaliveMax = 3
 }
 
+$STAGE_W = 410.0
 $PILL_W = 276.0
 $PILL_H = 36.0
 $CARD_W = 350.0
 $CARD_H = 196.0
+
+$spring = New-Object AgyDartIsland.IslandSpringEngine(
+  $window,
+  $shadowVisual,
+  $shellVisual,
+  $el["ContentClipHost"],
+  $el["PillView"],
+  $el["ExpandedView"],
+  $el["PillScale"],
+  $el["ExpandedScale"],
+  $el["ExpandedTranslate"],
+  $el["PillFill"],
+  $el["HeroFill"],
+  $el["TtlFill"],
+  $el["PillStatusHalo"],
+  $el["PillStatusHaloScale"],
+  $STAGE_W,
+  $PILL_W,
+  $PILL_H,
+  $CARD_W,
+  $CARD_H,
+  12.0
+)
 
 function Get-Text([string]$key) {
   $isZh = ($state.Lang -eq "zh")
@@ -807,56 +1854,52 @@ function Format-Ttl([int]$sec) {
   return ("{0:00}:{1:00}" -f $m, $s)
 }
 
-function Invoke-ApiPost([string]$route, [hashtable]$payload = @{}) {
-  if ($isDemoMode -or -not $apiBase) { return $null }
-  $uri = "$apiBase$route"
-  $headers = @{ "Content-Type" = "application/json" }
-  if ($apiToken) { $headers["X-Agy-Dart-Token"] = $apiToken }
-  $json = $payload | ConvertTo-Json -Compress -Depth 6
-  try {
-    return Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) -TimeoutSec 2
-  } catch {
-    return $null
-  }
+function Resolve-TargetConvId {
+  if (-not $state.AutoFollow -and $state.LockedConvId) { return $state.LockedConvId }
+  return $state.ActiveConvId
 }
 
 function Recalibrate-CardHeight {
-  $prevVis = $el["ExpandedView"].Visibility
-  $el["ExpandedView"].Visibility = "Visible"
-  $bt = $el["IslandShell"].BorderThickness.Top + $el["IslandShell"].BorderThickness.Bottom
-  $el["ExpandedView"].Measure((New-Object System.Windows.Size(($CARD_W - $bt), [double]::PositiveInfinity)))
-  $needed = [Math]::Ceiling($el["ExpandedView"].DesiredSize.Height + $bt + 2.0)
+  $bt = $shellVisual.BorderWidth * 2.0
+  $el["ExpandedView"].Measure((New-Object System.Windows.Size(322.0, [double]::PositiveInfinity)))
+  $needed = [Math]::Ceiling($el["ExpandedView"].DesiredSize.Height + 22.0 + $bt + 2.0)
   if ($needed -gt 160.0) {
     $script:CARD_H = $needed
+    $minWinH = [Math]::Ceiling($needed + 44.0)
+    if ($window.Height -lt $minWinH) {
+      $window.Height = $minWinH
+      $el["IslandShell"].Height = $minWinH
+      $el["ContentClipHost"].Height = $minWinH
+    }
+    $spring.SetDimensions($PILL_W, $PILL_H, $CARD_W, $script:CARD_H)
     if ($state.Expanded) {
-      $el["IslandShell"].BeginAnimation([System.Windows.FrameworkElement]::HeightProperty, $null)
-      $el["IslandShell"].Height = $script:CARD_H
-      Update-RoundedClip
+      $spring.SetExpanded($true)
     }
   }
-  $el["ExpandedView"].Visibility = $prevVis
 }
 
-function Update-RoundedClip {
-  $w = $el["IslandInnerGrid"].ActualWidth
-  $h = $el["IslandInnerGrid"].ActualHeight
-  if ($w -le 2 -or $h -le 2) { return }
-  $r = [Math]::Max(0.0, $el["IslandShell"].CornerRadius.TopLeft - $el["IslandShell"].BorderThickness.Left)
-  $geo = New-Object System.Windows.Media.RectangleGeometry
-  $geo.Rect = New-Object System.Windows.Rect(0, 0, $w, $h)
-  $geo.RadiusX = $r
-  $geo.RadiusY = $r
-  $el["IslandInnerGrid"].Clip = $geo
-}
-
-function Position-Window([string]$pos) {
-  $wa = [System.Windows.SystemParameters]::WorkArea
+function Position-Window([string]$pos, [bool]$animate = $false) {
+  $wa = [AgyDartIsland.IslandWin32]::GetWorkAreaDip($window)
   if ($pos -eq "top-right") {
-    $window.Left = [Math]::Max($wa.Left, $wa.Right - $window.Width - 6)
-    $window.Top  = $wa.Top + 4
+    $tx = [Math]::Max($wa.Left, $wa.Right - $window.Width - 6.0)
+    $ty = $wa.Top + 4.0
   } else {
-    $window.Left = $wa.Left + (($wa.Width - $window.Width) / 2.0)
-    $window.Top  = $wa.Top + 2
+    $tx = $wa.Left + (($wa.Width - $window.Width) / 2.0)
+    $ty = $wa.Top + 2.0
+  }
+  $spring.SnapWindowTo($tx, $ty, $animate)
+}
+
+function Try-MagneticEdgeSnap {
+  $wa = [AgyDartIsland.IslandWin32]::GetWorkAreaDip($window)
+  $topDist = [Math]::Abs($window.Top - ($wa.Top + 2.0))
+  if ($topDist -gt 54.0) { return }
+  $centerLeft = $wa.Left + (($wa.Width - $window.Width) / 2.0)
+  $rightLeft = [Math]::Max($wa.Left, $wa.Right - $window.Width - 6.0)
+  if ([Math]::Abs($window.Left - $centerLeft) -le 76.0) {
+    $spring.SnapWindowTo($centerLeft, ($wa.Top + 2.0), $true)
+  } elseif ([Math]::Abs($window.Left - $rightLeft) -le 76.0) {
+    $spring.SnapWindowTo($rightLeft, ($wa.Top + 4.0), $true)
   }
 }
 
@@ -876,346 +1919,540 @@ function Flash-ButtonText([string]$btnKey, [string]$tempText) {
   $btnFeedbackTimer.Start()
 }
 
-function Apply-VisualState {
-  $t = $themes[$state.ThemeKey]
-  $pct = [Math]::Max(0, [Math]::Min(100, [int]$state.ContextPct))
+function Apply-StaticThemeAndLang([bool]$force = $false) {
+  $themeChanged = $force -or ($state.AppliedThemeKey -ne $state.ThemeKey)
+  $langChanged = $force -or ($state.AppliedLang -ne $state.Lang)
+  if (-not $themeChanged -and -not $langChanged) { return }
 
-  # Live wall-clock TTL interpolation between polls
+  $t = $themes[$state.ThemeKey]
+
+  if ($langChanged) {
+    $el["AutoFollowBtn"].ToolTip = Get-Text "tipAuto"
+    $el["KeepaliveToggleBtn"].ToolTip = Get-Text "tipKeep"
+    $el["LockExpandBtn"].ToolTip = Get-Text "tipLock"
+    $el["ThemeBtn"].ToolTip = Get-Text "tipTheme"
+    $el["RefreshBtn"].ToolTip = Get-Text "tipRefresh"
+    $el["CloseBtn"].ToolTip = Get-Text "tipClose"
+    $el["TtlLabel"].Text = Get-Text "ttlTitle"
+    if (-not $btnFeedbackTimer.IsEnabled) {
+      $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
+      $el["CopyBriefBtn"].Content = Get-Text "copyBrief"
+    }
+    $state.AppliedLang = $state.Lang
+    # Force chip text/watermark re-sync on language switch
+    $state.AppliedAutoFollow = $null
+    $state.AppliedKeepaliveOn = $null
+    $state.AppliedWatermark = ""
+  }
+
+  if ($themeChanged) {
+    $shellVisual.SetAppearance((Get-CachedBrush $t.ShellBg), (Get-CachedBrush $t.ShellBorder), ([double]$t.BorderThick))
+
+    # 3-layer pure vector shadow tints adapted to light/mocha opacity
+    $baseOp = [double]$t.ShadowOpacity
+    $a1 = [byte][Math]::Min(120, [Math]::Max(14, [Math]::Round($baseOp * 155.0)))
+    $a2 = [byte][Math]::Min(80,  [Math]::Max(9,  [Math]::Round($baseOp * 92.0)))
+    $a3 = [byte][Math]::Min(46,  [Math]::Max(5,  [Math]::Round($baseOp * 48.0)))
+    $shadowVisual.ShadowLayer1 = Get-AlphaShadowBrush $t.ShadowColor $a1
+    $shadowVisual.ShadowLayer2 = Get-AlphaShadowBrush $t.ShadowColor $a2
+    $shadowVisual.ShadowLayer3 = Get-AlphaShadowBrush $t.ShadowColor $a3
+
+    $trackBgBrush = Get-CachedBrush $t.TrackBg
+    $trackBorderBrush = Get-CachedBrush $t.TrackBorder
+    $tickNorm = Get-CachedBrush $t.TickNormal
+    $tickWarn = Get-CachedBrush $t.TickWarn
+    $tickCrit = Get-CachedBrush $t.TickCrit
+
+    $el["PillTokensText"].Foreground = Get-CachedBrush $t.TextPrimary
+    $el["PillPctText"].Foreground = Get-CachedBrush $t.TextMuted
+    $el["PillTrack"].Background = $trackBgBrush
+    $el["PillTrack"].BorderBrush = $trackBorderBrush
+    $el["PillThermBulbOuter"].Fill = $trackBgBrush
+    $el["PillThermBulbOuter"].Stroke = $trackBorderBrush
+    $el["PillTick1"].Background = $tickNorm
+    $el["PillTick2"].Background = $tickNorm
+    $el["PillTick3"].Background = $tickWarn
+    $el["PillDivider"].Background = Get-CachedBrush $t.Divider
+    $el["PillTtlPrefix"].Foreground = Get-CachedBrush $t.TextMuted
+
+    $iconBg = Get-CachedBrush $t.IconBg
+    $iconFg = Get-CachedBrush $t.IconFg
+    $iconBorder = Get-CachedBrush $t.IconBorder
+    foreach ($bName in @("ThemeBtn", "RefreshBtn", "CloseBtn")) {
+      $el[$bName].Background = $iconBg
+      $el[$bName].BorderBrush = $iconBorder
+    }
+    $el["ThemeIconRing"].Stroke = $iconFg
+    $el["ThemeIconHalf"].Fill = $iconFg
+    $el["RefreshIcon"].Stroke = $iconFg
+    $el["CloseIcon"].Stroke = $iconFg
+
+    $el["HeroBox"].Background = Get-CachedBrush $t.HeroBg
+    $el["HeroLabel"].Foreground = Get-CachedBrush $t.TextMuted
+    $el["HeroTokens"].Foreground = Get-CachedBrush $t.TextPrimary
+    $el["PctPill"].Background = $iconBg
+    $el["PctPill"].BorderBrush = Get-CachedBrush $t.Divider
+    $el["HeroPct"].Foreground = Get-CachedBrush $t.TextPrimary
+    $el["HeroTrack"].Background = $trackBgBrush
+    $el["HeroTrack"].BorderBrush = $trackBorderBrush
+    $el["ThermBulbOuter"].Fill = $trackBgBrush
+    $el["ThermBulbOuter"].Stroke = $trackBorderBrush
+    foreach ($tk in @("Tick1", "Tick2", "Tick3", "Tick4", "Tick5")) { $el[$tk].Background = $tickNorm }
+    $el["Tick6"].Background = $tickWarn
+    $el["Tick7"].Background = $tickCrit
+
+    $el["TtlLabel"].Foreground = Get-CachedBrush $t.TextMuted
+    $el["TtlTrack"].Background = $trackBgBrush
+    $el["TtlTrack"].BorderBrush = $trackBorderBrush
+
+    $el["CopyPromptBtn"].Background = Get-CachedBrush $t.AccentBg
+    $el["CopyPromptBtn"].Foreground = Get-CachedBrush $t.AccentFg
+    $el["CopyPromptBtn"].BorderBrush = Get-CachedBrush $t.AccentBorder
+    $el["CopyBriefBtn"].Background = Get-CachedBrush $t.SecBtnBg
+    $el["CopyBriefBtn"].Foreground = Get-CachedBrush $t.SecBtnFg
+    $el["CopyBriefBtn"].BorderBrush = Get-CachedBrush $t.SecBtnBorder
+
+    $state.AppliedThemeKey = $state.ThemeKey
+    # Invalidate dependent dynamic brush caches
+    $state.AppliedWatermark = ""
+    $state.AppliedAutoFollow = $null
+    $state.AppliedKeepaliveOn = $null
+    $state.AppliedLockedOpen = $null
+    $spring.RefreshClipNow()
+  }
+}
+
+function Update-TtlVisuals([bool]$snapGauge = $false) {
+  $t = $themes[$state.ThemeKey]
   $liveTtl = $state.TtlRem
   if ($liveTtl -gt 0 -and -not $isDemoMode) {
     $elapsed = [int][Math]::Floor(([DateTime]::UtcNow - $state.TtlSyncedAt).TotalSeconds)
     $liveTtl = [Math]::Max(0, $liveTtl - $elapsed)
   }
 
-  # Tooltips & localized static labels
-  $el["AutoFollowBtn"].ToolTip = Get-Text "tipAuto"
-  $el["KeepaliveToggleBtn"].ToolTip = Get-Text "tipKeep"
-  $el["LockExpandBtn"].ToolTip = Get-Text "tipLock"
-  $el["ThemeBtn"].ToolTip = Get-Text "tipTheme"
-  $el["RefreshBtn"].ToolTip = Get-Text "tipRefresh"
-  $el["CloseBtn"].ToolTip = Get-Text "tipClose"
-  $el["TtlLabel"].Text = Get-Text "ttlTitle"
-  if (-not $btnFeedbackTimer.IsEnabled) {
-    $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
-    $el["CopyBriefBtn"].Content = Get-Text "copyBrief"
-  }
-
-  # Shell & shadow
-  $el["IslandShell"].Background = New-Brush $t.ShellBg
-  $el["IslandShell"].BorderBrush = New-Brush $t.ShellBorder
-  $el["IslandShell"].BorderThickness = New-Object System.Windows.Thickness($t.BorderThick)
-  $el["IslandShadow"].Color = [System.Windows.Media.ColorConverter]::ConvertFromString($t.ShadowColor)
-  $el["IslandShadow"].Opacity = $t.ShadowOpacity
-
-  # Level-dependent thermometer liquid & badge colors
-  if ($state.Watermark -eq "critical") {
-    $dotColor = $t.CritColor; $badgeBg = $t.CritBg; $badgeBorder = $t.CritBorder; $heroBorder = $t.HeroBorderCrit
-    $liquidStart = $t.FillCrit1
-    $fillGrad = New-HGrad $t.FillCrit1 $t.FillCrit2
-    $wmLabel = Get-Text "wmCrit"
-  } elseif ($state.Watermark -eq "warn") {
-    $dotColor = $t.WarnColor; $badgeBg = $t.WarnBg; $badgeBorder = $t.WarnBorder; $heroBorder = $t.HeroBorderWarn
-    $liquidStart = $t.FillWarn1
-    $fillGrad = New-HGrad $t.FillWarn1 $t.FillWarn2
-    $wmLabel = Get-Text "wmWarn"
-  } else {
-    $dotColor = $t.OkColor; $badgeBg = $t.OkBg; $badgeBorder = $t.OkBorder; $heroBorder = $t.HeroBorderOk
-    $liquidStart = $t.FillOk1
-    $fillGrad = New-HGrad $t.FillOk1 $t.FillOk2
-    $wmLabel = Get-Text "wmOk"
-  }
-
-  $bulbBrush = New-Brush $liquidStart
-  $trackBgBrush = New-Brush $t.TrackBg
-  $trackBorderBrush = New-Brush $t.TrackBorder
-  $tickNorm = New-Brush $t.TickNormal
-  $tickWarn = New-Brush $t.TickWarn
-  $tickCrit = New-Brush $t.TickCrit
-
-  # Pill visuals
-  $el["PillStatusDot"].Fill = New-Brush $dotColor
-  $el["PillTokensText"].Text = if ($state.HasUsage) { Format-CompactTokens $state.ContextTokens } else { "--" }
-  $el["PillTokensText"].Foreground = New-Brush $t.TextPrimary
-  $el["PillPctText"].Text = if ($state.HasUsage) { "$pct%" } else { "" }
-  $el["PillPctText"].Foreground = New-Brush $t.TextMuted
-
-  $el["PillTrack"].Background = $trackBgBrush
-  $el["PillTrack"].BorderBrush = $trackBorderBrush
-  $el["PillThermBulbOuter"].Fill = $trackBgBrush
-  $el["PillThermBulbOuter"].Stroke = $trackBorderBrush
-  $el["PillThermBulbFill"].Fill = $bulbBrush
-  $el["PillThermNeck"].Fill = $bulbBrush
-  $el["PillFill"].Background = $fillGrad
-  $pillTubeW = if ($el["PillTrackInner"].ActualWidth -gt 10) { $el["PillTrackInner"].ActualWidth } else { 52.0 }
-  $el["PillFill"].Width = if ($state.HasUsage) { [Math]::Max(4.0, [Math]::Round($pillTubeW * $pct / 100.0)) } else { 4.0 }
-  $el["PillTick1"].Background = $tickNorm
-  $el["PillTick2"].Background = $tickNorm
-  $el["PillTick3"].Background = $tickWarn
-
-  $el["PillDivider"].Background = New-Brush $t.Divider
-  $el["PillTtlPrefix"].Foreground = New-Brush $t.TextMuted
-
   $ttlRatio = if ($liveTtl -gt 0 -and $state.TtlMax -gt 0) { [Math]::Max(0.0, [Math]::Min(1.0, $liveTtl / [double]$state.TtlMax)) } else { 0.0 }
   $ttlHex = if ($liveTtl -lt 0) { $t.TextMuted } elseif ($liveTtl -le 45) { $t.TtlCrit } elseif ($liveTtl -le 90) { $t.TtlWarn } else { $t.TtlOk }
-  $ttlBarHex = if ($liveTtl -le 0) { $t.TtlBarCrit } elseif ($liveTtl -le 45) { $t.TtlBarCrit } elseif ($liveTtl -le 90) { $t.TtlBarWarn } else { $t.TtlBarOk }
-  $el["PillTtlText"].Text = if ($liveTtl -lt 0) { "--:--" } elseif ($liveTtl -eq 0) { "00:00" } else { Format-Ttl $liveTtl }
-  $el["PillTtlText"].Foreground = New-Brush $ttlHex
-  $el["PillKeepaliveIcon"].Fill = if ($state.KeepaliveOn) { New-Brush $t.KeepOnFg } else { New-Brush $t.TextMuted }
+  $ttlBarHex = if ($liveTtl -le 45) { $t.TtlBarCrit } elseif ($liveTtl -le 90) { $t.TtlBarWarn } else { $t.TtlBarOk }
 
-  # Top micro chips
-  if ($state.AutoFollow) {
-    $el["AutoFollowBtn"].Content = Get-Text "autoFollow"
-    $el["AutoFollowBtn"].Background = New-Brush $t.ChipOnBg
-    $el["AutoFollowBtn"].Foreground = New-Brush $t.ChipOnFg
-    $el["AutoFollowBtn"].BorderBrush = New-Brush $t.ChipOnBorder
-  } else {
-    $el["AutoFollowBtn"].Content = Get-Text "locked"
-    $el["AutoFollowBtn"].Background = New-Brush $t.ChipLockBg
-    $el["AutoFollowBtn"].Foreground = New-Brush $t.ChipLockFg
-    $el["AutoFollowBtn"].BorderBrush = New-Brush $t.ChipLockBorder
-  }
+  $pillTtlStr = if ($liveTtl -lt 0) { "--:--" } elseif ($liveTtl -eq 0) { "00:00" } else { Format-Ttl $liveTtl }
+  if ($el["PillTtlText"].Text -ne $pillTtlStr) { $el["PillTtlText"].Text = $pillTtlStr }
+  $el["PillTtlText"].Foreground = Get-CachedBrush $ttlHex
 
-  if ($state.KeepaliveOn) {
-    $el["KeepaliveGroup"].Background = New-Brush $t.KeepOnBg
-    $el["KeepaliveGroup"].BorderBrush = New-Brush $t.KeepOnBorder
-    $el["KeepaliveToggleBtn"].Content = Get-Text "keepOn"
-    $el["KeepaliveToggleBtn"].Foreground = New-Brush $t.KeepOnFg
-    $el["KeepaliveMaxText"].Foreground = New-Brush $t.KeepOnFg
-    $el["KeepaliveMinusBtn"].Foreground = New-Brush $t.KeepOnFg
-    $el["KeepalivePlusBtn"].Foreground = New-Brush $t.KeepOnFg
-    $el["KeepaliveSep"].Background = New-Brush $t.KeepOnBorder
-  } else {
-    $el["KeepaliveGroup"].Background = New-Brush $t.KeepOffBg
-    $el["KeepaliveGroup"].BorderBrush = New-Brush $t.KeepOffBorder
-    $el["KeepaliveToggleBtn"].Content = Get-Text "keepOff"
-    $el["KeepaliveToggleBtn"].Foreground = New-Brush $t.KeepOffFg
-    $el["KeepaliveMaxText"].Foreground = New-Brush $t.KeepOffFg
-    $el["KeepaliveMinusBtn"].Foreground = New-Brush $t.KeepOffFg
-    $el["KeepalivePlusBtn"].Foreground = New-Brush $t.KeepOffFg
-    $el["KeepaliveSep"].Background = New-Brush $t.KeepOffBorder
-  }
-  $el["KeepaliveMaxText"].Text = "×$($state.KeepaliveMax)"
+  $pct = [Math]::Max(0, [Math]::Min(100, [int]$state.ContextPct))
+  $pillTubeW = if ($el["PillTrackInner"].ActualWidth -gt 10) { $el["PillTrackInner"].ActualWidth } else { 52.0 }
+  $pillTargetW = if ($state.HasUsage) { [Math]::Max(4.0, [Math]::Round($pillTubeW * $pct / 100.0)) } else { 4.0 }
+  $heroTubeW = if ($el["HeroTrackInner"].ActualWidth -gt 240) { $el["HeroTrackInner"].ActualWidth } else { 286.1 }
+  $heroTargetW = if ($state.HasUsage) { [Math]::Max(8.0, [Math]::Round($heroTubeW * $pct / 100.0)) } else { 6.0 }
+  $ttlTrackW = if ($el["TtlTrack"].ActualWidth -gt 280) { $el["TtlTrack"].ActualWidth - 2.0 } else { 316.0 }
+  $ttlTargetW = if ($liveTtl -gt 0) { [Math]::Max(4.0, [Math]::Round($ttlTrackW * $ttlRatio)) } else { 0.0 }
 
-  # Micro icon buttons
-  $iconBg = New-Brush $t.IconBg
-  $iconFg = New-Brush $t.IconFg
-  $iconBorder = New-Brush $t.IconBorder
-
-  foreach ($bName in @("ThemeBtn", "RefreshBtn", "CloseBtn")) {
-    $el[$bName].Background = $iconBg
-    $el[$bName].BorderBrush = $iconBorder
-  }
-  $el["ThemeIconRing"].Stroke = $iconFg
-  $el["ThemeIconHalf"].Fill = $iconFg
-  $el["RefreshIcon"].Stroke = $iconFg
-  $el["CloseIcon"].Stroke = $iconFg
-
-  if ($state.LockedOpen) {
-    $el["LockExpandBtn"].Background = New-Brush $t.AccentBg
-    $el["LockExpandBtn"].BorderBrush = New-Brush $t.AccentBorder
-    $el["LockExpandIcon"].Stroke = New-Brush $t.AccentFg
-  } else {
-    $el["LockExpandBtn"].Background = $iconBg
-    $el["LockExpandBtn"].BorderBrush = $iconBorder
-    $el["LockExpandIcon"].Stroke = $iconFg
-  }
-
-  # Hero box + Thermometer Gauge
-  $el["HeroBox"].Background = New-Brush $t.HeroBg
-  $el["HeroBox"].BorderBrush = New-Brush $heroBorder
-  $el["HeroLabel"].Foreground = New-Brush $t.TextMuted
-  $winK = [Math]::Max(1, [Math]::Round($state.WindowTokens / 1000.0))
-  $el["HeroTokens"].Text = if ($state.HasUsage) { "$(Format-CompactTokens $state.ContextTokens) / ${winK}k" } else { "0 / ${winK}k" }
-  $el["HeroTokens"].Foreground = New-Brush $t.TextPrimary
-
-  $el["PctPill"].Background = New-Brush $t.IconBg
-  $el["PctPill"].BorderBrush = New-Brush $t.Divider
-  $el["HeroPct"].Text = "$pct%"
-  $el["HeroPct"].Foreground = New-Brush $t.TextPrimary
-
-  $el["WatermarkPill"].Background = New-Brush $badgeBg
-  $el["WatermarkPill"].BorderBrush = New-Brush $badgeBorder
-  $el["HeroWatermark"].Text = $wmLabel
-  $el["HeroWatermark"].Foreground = New-Brush $dotColor
-
-  $el["HeroTrack"].Background = $trackBgBrush
-  $el["HeroTrack"].BorderBrush = $trackBorderBrush
-  $el["ThermBulbOuter"].Fill = $trackBgBrush
-  $el["ThermBulbOuter"].Stroke = $trackBorderBrush
-  $el["ThermBulbFill"].Fill = $bulbBrush
-  $el["ThermNeckBridge"].Fill = $bulbBrush
-  $el["HeroFill"].Background = $fillGrad
-  $heroTubeW = if ($el["HeroTrackInner"].ActualWidth -gt 40) { $el["HeroTrackInner"].ActualWidth } else { 286.0 }
-  $el["HeroFill"].Width = if ($state.HasUsage) { [Math]::Max(8.0, [Math]::Round($heroTubeW * $pct / 100.0)) } else { 6.0 }
-
-  foreach ($tk in @("Tick1", "Tick2", "Tick3", "Tick4", "Tick5")) { $el[$tk].Background = $tickNorm }
-  $el["Tick6"].Background = $tickWarn
-  $el["Tick7"].Background = $tickCrit
-
-  # TTL bar
-  $el["TtlLabel"].Foreground = New-Brush $t.TextMuted
-  $isZh = ($state.Lang -eq "zh")
-  $kaDesc = if ($state.KeepaliveOn) {
-    if ($isZh) { "保活 $($state.KeepaliveUsed)/$($state.KeepaliveMax)" } else { "Warm $($state.KeepaliveUsed)/$($state.KeepaliveMax)" }
-  } else {
-    if ($isZh) { "保活关" } else { "Warm OFF" }
-  }
-  if ($liveTtl -lt 0) {
-    $el["TtlValueText"].Text = "$(Get-Text 'ttlCold') · $kaDesc"
-  } elseif ($liveTtl -eq 0) {
-    $el["TtlValueText"].Text = "$(Get-Text 'ttlExpired') · $kaDesc"
-  } else {
-    $remLabel = if ($isZh) { "剩 $(Format-Ttl $liveTtl)" } else { "$(Format-Ttl $liveTtl) left" }
-    $el["TtlValueText"].Text = "$remLabel · $kaDesc"
-  }
-  $el["TtlValueText"].Foreground = New-Brush $ttlHex
-  $el["TtlTrack"].Background = $trackBgBrush
-  $el["TtlTrack"].BorderBrush = $trackBorderBrush
-  $el["TtlFill"].Background = New-Brush $ttlBarHex
-  $ttlTrackW = if ($el["TtlTrack"].ActualWidth -gt 40) { $el["TtlTrack"].ActualWidth - 2.0 } else { 318.0 }
-  $el["TtlFill"].Width = if ($liveTtl -gt 0) { [Math]::Max(4.0, [Math]::Round($ttlTrackW * $ttlRatio)) } else { 0.0 }
-
-  # Handoff buttons
-  $el["CopyPromptBtn"].Background = New-Brush $t.AccentBg
-  $el["CopyPromptBtn"].Foreground = New-Brush $t.AccentFg
-  $el["CopyPromptBtn"].BorderBrush = New-Brush $t.AccentBorder
-
-  $el["CopyBriefBtn"].Background = New-Brush $t.SecBtnBg
-  $el["CopyBriefBtn"].Foreground = New-Brush $t.SecBtnFg
-  $el["CopyBriefBtn"].BorderBrush = New-Brush $t.SecBtnBorder
-}
-
-function Resolve-TargetConvId {
-  if (-not $state.AutoFollow -and $state.LockedConvId) { return $state.LockedConvId }
-  return $state.ActiveConvId
-}
-
-function Poll-Telemetry {
-  if ($isDemoMode) { return }
-
-  # 1. Sync popout status (theme, palette, alwaysOnTop, focus pulse, lastHostFocused)
-  $status = Invoke-ApiPost "/api/popout" @{ action = "status" }
-  if (-not $status -or -not $status.ok) {
-    $state.ConsecutiveErrors++
-    if ($state.ConsecutiveErrors -ge 12) {
-      # Companion server shut down; exit cleanly so no orphan overlay remains
-      $window.Close()
+  if ($state.Expanded -or $snapGauge) {
+    $isZh = ($state.Lang -eq "zh")
+    $kaDesc = if ($state.KeepaliveOn) {
+      if ($isZh) { "保活 $($state.KeepaliveUsed)/$($state.KeepaliveMax)" } else { "Warm $($state.KeepaliveUsed)/$($state.KeepaliveMax)" }
+    } else {
+      if ($isZh) { "保活关" } else { "Warm OFF" }
     }
+    $ttlFullStr = if ($liveTtl -lt 0) {
+      "$(Get-Text 'ttlCold') · $kaDesc"
+    } elseif ($liveTtl -eq 0) {
+      "$(Get-Text 'ttlExpired') · $kaDesc"
+    } else {
+      $remLabel = if ($isZh) { "剩 $(Format-Ttl $liveTtl)" } else { "$(Format-Ttl $liveTtl) left" }
+      "$remLabel · $kaDesc"
+    }
+    if ($el["TtlValueText"].Text -ne $ttlFullStr) { $el["TtlValueText"].Text = $ttlFullStr }
+    $el["TtlValueText"].Foreground = Get-CachedBrush $ttlHex
+    $el["TtlFill"].Background = Get-CachedBrush $ttlBarHex
+  } else {
+    $state.ExpandedDirty = $true
+  }
+
+  $doSnap = $snapGauge -or (-not $state.HasGaugeRendered)
+  $spring.SetGaugeTargets($pillTargetW, $heroTargetW, $ttlTargetW, $doSnap)
+  $state.HasGaugeRendered = $true
+}
+
+function Apply-VisualState([bool]$snapGauge = $false) {
+  Apply-StaticThemeAndLang $false
+  $t = $themes[$state.ThemeKey]
+  $pct = [Math]::Max(0, [Math]::Min(100, [int]$state.ContextPct))
+
+  # Level-dependent thermometer liquid & badge colors (dirty-checked)
+  if ($state.AppliedWatermark -ne $state.Watermark) {
+    if ($state.Watermark -eq "critical") {
+      $dotColor = $t.CritColor; $badgeBg = $t.CritBg; $badgeBorder = $t.CritBorder; $heroBorder = $t.HeroBorderCrit
+      $liquidStart = $t.FillCrit1
+      $fillGrad = Get-CachedHGrad $t.FillCrit1 $t.FillCrit2
+      $wmLabel = Get-Text "wmCrit"
+    } elseif ($state.Watermark -eq "warn") {
+      $dotColor = $t.WarnColor; $badgeBg = $t.WarnBg; $badgeBorder = $t.WarnBorder; $heroBorder = $t.HeroBorderWarn
+      $liquidStart = $t.FillWarn1
+      $fillGrad = Get-CachedHGrad $t.FillWarn1 $t.FillWarn2
+      $wmLabel = Get-Text "wmWarn"
+    } else {
+      $dotColor = $t.OkColor; $badgeBg = $t.OkBg; $badgeBorder = $t.OkBorder; $heroBorder = $t.HeroBorderOk
+      $liquidStart = $t.FillOk1
+      $fillGrad = Get-CachedHGrad $t.FillOk1 $t.FillOk2
+      $wmLabel = Get-Text "wmOk"
+    }
+
+    $dotBrush = Get-CachedBrush $dotColor
+    $bulbBrush = Get-CachedBrush $liquidStart
+    $el["PillStatusDot"].Fill = $dotBrush
+    $el["PillStatusHalo"].Fill = $dotBrush
+    $el["PillThermBulbFill"].Fill = $bulbBrush
+    $el["PillThermNeck"].Fill = $bulbBrush
+    $el["PillFill"].Background = $fillGrad
+    $el["HeroBox"].BorderBrush = Get-CachedBrush $heroBorder
+    $el["WatermarkPill"].Background = Get-CachedBrush $badgeBg
+    $el["WatermarkPill"].BorderBrush = Get-CachedBrush $badgeBorder
+    $el["HeroWatermark"].Text = $wmLabel
+    $el["HeroWatermark"].Foreground = $dotBrush
+    $el["ThermBulbFill"].Fill = $bulbBrush
+    $el["ThermNeckBridge"].Fill = $bulbBrush
+    $el["HeroFill"].Background = $fillGrad
+    $state.AppliedWatermark = $state.Watermark
+  }
+
+  # Pill numeric texts (always visible when collapsed)
+  $pillTokStr = if ($state.HasUsage) { Format-CompactTokens $state.ContextTokens } else { "--" }
+  if ($el["PillTokensText"].Text -ne $pillTokStr) { $el["PillTokensText"].Text = $pillTokStr }
+  $pillPctStr = if ($state.HasUsage) { "$pct%" } else { "" }
+  if ($el["PillPctText"].Text -ne $pillPctStr) { $el["PillPctText"].Text = $pillPctStr }
+  $el["PillKeepaliveIcon"].Fill = if ($state.KeepaliveOn) { Get-CachedBrush $t.KeepOnFg } else { Get-CachedBrush $t.TextMuted }
+
+  # Defer hidden ExpandedView control updates while collapsed to minimize layout/GC overhead
+  if ($state.Expanded -or $snapGauge) {
+    $winK = [Math]::Max(1, [Math]::Round($state.WindowTokens / 1000.0))
+    $heroTokStr = if ($state.HasUsage) { "$(Format-CompactTokens $state.ContextTokens) / ${winK}k" } else { "0 / ${winK}k" }
+    if ($el["HeroTokens"].Text -ne $heroTokStr) { $el["HeroTokens"].Text = $heroTokStr }
+    $heroPctStr = "$pct%"
+    if ($el["HeroPct"].Text -ne $heroPctStr) { $el["HeroPct"].Text = $heroPctStr }
+
+    if ($state.AppliedAutoFollow -ne $state.AutoFollow) {
+      if ($state.AutoFollow) {
+        $el["AutoFollowBtn"].Content = Get-Text "autoFollow"
+        $el["AutoFollowBtn"].Background = Get-CachedBrush $t.ChipOnBg
+        $el["AutoFollowBtn"].Foreground = Get-CachedBrush $t.ChipOnFg
+        $el["AutoFollowBtn"].BorderBrush = Get-CachedBrush $t.ChipOnBorder
+      } else {
+        $el["AutoFollowBtn"].Content = Get-Text "locked"
+        $el["AutoFollowBtn"].Background = Get-CachedBrush $t.ChipLockBg
+        $el["AutoFollowBtn"].Foreground = Get-CachedBrush $t.ChipLockFg
+        $el["AutoFollowBtn"].BorderBrush = Get-CachedBrush $t.ChipLockBorder
+      }
+      $state.AppliedAutoFollow = $state.AutoFollow
+    }
+
+    if ($state.AppliedKeepaliveOn -ne $state.KeepaliveOn) {
+      if ($state.KeepaliveOn) {
+        $el["KeepaliveGroup"].Background = Get-CachedBrush $t.KeepOnBg
+        $el["KeepaliveGroup"].BorderBrush = Get-CachedBrush $t.KeepOnBorder
+        $el["KeepaliveToggleBtn"].Content = Get-Text "keepOn"
+        $fg = Get-CachedBrush $t.KeepOnFg
+        $el["KeepaliveToggleBtn"].Foreground = $fg
+        $el["KeepaliveMaxText"].Foreground = $fg
+        $el["KeepaliveMinusBtn"].Foreground = $fg
+        $el["KeepalivePlusBtn"].Foreground = $fg
+        $el["KeepaliveSep"].Background = Get-CachedBrush $t.KeepOnBorder
+      } else {
+        $el["KeepaliveGroup"].Background = Get-CachedBrush $t.KeepOffBg
+        $el["KeepaliveGroup"].BorderBrush = Get-CachedBrush $t.KeepOffBorder
+        $el["KeepaliveToggleBtn"].Content = Get-Text "keepOff"
+        $fg = Get-CachedBrush $t.KeepOffFg
+        $el["KeepaliveToggleBtn"].Foreground = $fg
+        $el["KeepaliveMaxText"].Foreground = $fg
+        $el["KeepaliveMinusBtn"].Foreground = $fg
+        $el["KeepalivePlusBtn"].Foreground = $fg
+        $el["KeepaliveSep"].Background = Get-CachedBrush $t.KeepOffBorder
+      }
+      $state.AppliedKeepaliveOn = $state.KeepaliveOn
+    }
+    $kaMaxStr = "×$($state.KeepaliveMax)"
+    if ($el["KeepaliveMaxText"].Text -ne $kaMaxStr) { $el["KeepaliveMaxText"].Text = $kaMaxStr }
+
+    if ($state.AppliedLockedOpen -ne $state.LockedOpen) {
+      if ($state.LockedOpen) {
+        $el["LockExpandBtn"].Background = Get-CachedBrush $t.AccentBg
+        $el["LockExpandBtn"].BorderBrush = Get-CachedBrush $t.AccentBorder
+        $el["LockExpandIcon"].Stroke = Get-CachedBrush $t.AccentFg
+      } else {
+        $el["LockExpandBtn"].Background = Get-CachedBrush $t.IconBg
+        $el["LockExpandBtn"].BorderBrush = Get-CachedBrush $t.IconBorder
+        $el["LockExpandIcon"].Stroke = Get-CachedBrush $t.IconFg
+      }
+      $state.AppliedLockedOpen = $state.LockedOpen
+    }
+    $state.ExpandedDirty = $false
+  } else {
+    $state.ExpandedDirty = $true
+  }
+
+  $spring.SetBusyPulse([bool]$state.IsBusy)
+  Update-TtlVisuals $snapGauge
+}
+
+function Apply-IslandSnapshotJson([string]$rawJson) {
+  if ([string]::IsNullOrWhiteSpace($rawJson)) { return }
+  try {
+    $snap = $rawJson | ConvertFrom-Json
+  } catch {
     return
   }
+  if (-not $snap -or -not $snap.ok) { return }
   $state.ConsecutiveErrors = 0
 
-  if ($status.PSObject.Properties["alwaysOnTop"] -and ($null -ne $status.alwaysOnTop)) {
-    $nextPin = [bool]$status.alwaysOnTop
-    if ($state.Topmost -ne $nextPin) {
-      $state.Topmost = $nextPin
-      $window.Topmost = $nextPin
+  $status = if ($snap.PSObject.Properties["status"]) { $snap.status } else { $null }
+  if ($status) {
+    if ($status.PSObject.Properties["alwaysOnTop"] -and ($null -ne $status.alwaysOnTop)) {
+      $nextPin = [bool]$status.alwaysOnTop
+      if ($state.Topmost -ne $nextPin) {
+        $state.Topmost = $nextPin
+        $window.Topmost = $nextPin
+      }
     }
-  }
-  if ($status.PSObject.Properties["prefsSeq"] -and ($null -ne $status.prefsSeq)) {
-    $pSeq = [int64]$status.prefsSeq
-    if ($state.LastPrefsSeq -ge 0 -and $pSeq -gt $state.LastPrefsSeq) {
-      $sPal = if ($status.palette) { [string]$status.palette } else { $themes[$state.ThemeKey].Palette }
-      $sThm = if ($status.theme) { [string]$status.theme } else { $themes[$state.ThemeKey].Theme }
-      $k = "$($sPal.ToLowerInvariant()):$($sThm.ToLowerInvariant())"
-      if ($themes.Contains($k)) { $state.ThemeKey = $k }
-      if ($status.PSObject.Properties["lang"] -and $status.lang) {
-        $sLang = ([string]$status.lang).Trim().ToLowerInvariant()
-        if (($sLang -eq "zh" -or $sLang -eq "en") -and $state.Lang -ne $sLang) {
-          $state.Lang = $sLang
-          Apply-VisualState
-          Recalibrate-CardHeight
+    if ($status.PSObject.Properties["prefsSeq"] -and ($null -ne $status.prefsSeq)) {
+      $pSeq = [int64]$status.prefsSeq
+      if ($state.LastPrefsSeq -ge 0 -and $pSeq -gt $state.LastPrefsSeq) {
+        $sPal = if ($status.palette) { [string]$status.palette } else { $themes[$state.ThemeKey].Palette }
+        $sThm = if ($status.theme) { [string]$status.theme } else { $themes[$state.ThemeKey].Theme }
+        $k = "$($sPal.ToLowerInvariant()):$($sThm.ToLowerInvariant())"
+        if ($themes.Contains($k)) { $state.ThemeKey = $k }
+        if ($status.PSObject.Properties["lang"] -and $status.lang) {
+          $sLang = ([string]$status.lang).Trim().ToLowerInvariant()
+          if (($sLang -eq "zh" -or $sLang -eq "en") -and $state.Lang -ne $sLang) {
+            $state.Lang = $sLang
+            Apply-VisualState $true
+            Recalibrate-CardHeight
+          }
         }
       }
+      $state.LastPrefsSeq = $pSeq
     }
-    $state.LastPrefsSeq = $pSeq
-  }
-  if ($status.PSObject.Properties["focusSeq"] -and ($null -ne $status.focusSeq)) {
-    $fSeq = [int64]$status.focusSeq
-    if ($state.LastFocusSeq -ge 0 -and $fSeq -gt $state.LastFocusSeq) {
-      $window.Topmost = $true
-      $window.Activate() | Out-Null
-      $window.Topmost = $state.Topmost
-      $state.FocusHoldUntil = [DateTime]::UtcNow.AddSeconds(2.5)
-      Set-IslandExpanded $true
+    if ($status.PSObject.Properties["focusSeq"] -and ($null -ne $status.focusSeq)) {
+      $fSeq = [int64]$status.focusSeq
+      if ($state.LastFocusSeq -ge 0 -and $fSeq -gt $state.LastFocusSeq) {
+        [AgyDartIsland.IslandWin32]::SetAllowActivation($true)
+        $window.Topmost = $true
+        $window.Activate() | Out-Null
+        $window.Topmost = $state.Topmost
+        [AgyDartIsland.IslandWin32]::SetAllowActivation($false)
+        $state.FocusHoldUntil = [DateTime]::UtcNow.AddSeconds(2.5)
+        Set-IslandExpanded $true
+      }
+      $state.LastFocusSeq = $fSeq
     }
-    $state.LastFocusSeq = $fSeq
   }
 
-  # 2. Watchdog session discovery for Auto-Follow arbitration
-  $wdBody = @{ scope = "conversation" }
-  $curTarget = Resolve-TargetConvId
-  if ($curTarget) { $wdBody["conversationId"] = $curTarget }
-  $wd = Invoke-ApiPost "/api/watchdog" $wdBody
+  $prevWatermark = $state.Watermark
+  $prevKeepUsed = $state.KeepaliveUsed
+
+  if ($snap.PSObject.Properties["activeConversationId"] -and $snap.activeConversationId) {
+    $cid = [string]$snap.activeConversationId
+    if ($state.AutoFollow) { $state.ActiveConvId = $cid }
+  }
+  if ($snap.PSObject.Properties["activePhase"] -and $snap.activePhase) {
+    $state.ActivePhase = [string]$snap.activePhase
+  }
+  if ($snap.PSObject.Properties["isBusy"] -and ($null -ne $snap.isBusy)) {
+    $state.IsBusy = [bool]$snap.isBusy
+  } else {
+    $state.IsBusy = ($state.ActivePhase -eq "LLM_INFLIGHT" -or $state.ActivePhase -eq "TOOL_RUNNING" -or $state.ActivePhase -eq "THINKING")
+  }
+
+  if ($snap.PSObject.Properties["keepalive"] -and $snap.keepalive) {
+    $state.KeepaliveOn = [bool]$snap.keepalive.enabled
+    $state.KeepaliveUsed = if ($null -ne $snap.keepalive.usedCount) { [int]$snap.keepalive.usedCount } else { 0 }
+    $m = if ($null -ne $snap.keepalive.maxCount) { [int]$snap.keepalive.maxCount } else { 1 }
+    $state.KeepaliveMax = [Math]::Max(1, [Math]::Min(20, $m))
+  }
+
+  $winTok = if ($snap.PSObject.Properties["windowTokens"] -and [int]$snap.windowTokens -gt 0) { [int]$snap.windowTokens } else { 200000 }
+  $state.WindowTokens = $winTok
+
+  if ($snap.PSObject.Properties["hasUsage"] -and [bool]$snap.hasUsage) {
+    $state.HasUsage = $true
+    $state.ContextTokens = [Math]::Max(0, [int]$snap.contextTokens)
+    $state.ContextPct = [Math]::Max(0, [Math]::Min(100, [int]$snap.contextPct))
+    $wm = if ($snap.watermark) { ([string]$snap.watermark).ToLowerInvariant() } else { "ok" }
+    $state.Watermark = if ($wm -eq "critical" -or $wm -eq "warn") { $wm } else { "ok" }
+    $ttlMax = if ($snap.PSObject.Properties["ttlMaxSec"] -and [int]$snap.ttlMaxSec -ge 30) { [int]$snap.ttlMaxSec } else { 300 }
+    $state.TtlMax = $ttlMax
+    if ($snap.PSObject.Properties["ttlRemainingSec"] -and $null -ne $snap.ttlRemainingSec -and [int]$snap.ttlRemainingSec -ge 0) {
+      $state.TtlRem = [int]$snap.ttlRemainingSec
+      $state.TtlSyncedAt = [DateTime]::UtcNow
+    } else {
+      $state.TtlRem = -1
+    }
+  } else {
+    $state.HasUsage = $false
+    $state.ContextTokens = 0
+    $state.ContextPct = 0
+    $state.Watermark = "ok"
+    $state.TtlRem = -1
+  }
+
+  # Tactile peripheral nudge when watermark escalates or keepalive fires
+  $wmRank = @{ "ok" = 0; "warn" = 1; "critical" = 2 }
+  if ($state.HasGaugeRendered) {
+    if ($wmRank[$state.Watermark] -gt $wmRank[$prevWatermark]) {
+      $spring.PulseNudge($(if ($state.Expanded) { 170.0 } else { 260.0 }))
+    } elseif ($state.KeepaliveUsed -gt $prevKeepUsed) {
+      $spring.PulseNudge($(if ($state.Expanded) { 140.0 } else { 220.0 }))
+    }
+  }
+
+  Apply-VisualState $false
+}
+
+function Handle-NetError {
+  $state.ConsecutiveErrors++
+  if ($state.ConsecutiveErrors -ge 12) {
+    # Companion server shut down; exit cleanly so no orphan overlay remains
+    $window.Close()
+  }
+}
+
+$script:pendingPostCallbacks = @{}
+$script:nextPostId = 0
+$script:legacyPollGen = 0
+
+function Handle-PostResult([int]$reqId, [string]$respText) {
+  if ($reqId -le 0 -or -not $script:pendingPostCallbacks.ContainsKey($reqId)) { return }
+  $entry = $script:pendingPostCallbacks[$reqId]
+  $script:pendingPostCallbacks.Remove($reqId)
+  $parsed = $null
+  if (-not [string]::IsNullOrWhiteSpace($respText)) {
+    try { $parsed = $respText | ConvertFrom-Json } catch {}
+  }
+  if ($entry -and $entry.Callback) {
+    try {
+      & $entry.Callback $parsed $entry.Context
+    } catch {}
+  }
+}
+
+$script:legacyStep3Cb = {
+  param($kv, $ctx)
+  if (-not $ctx -or $ctx.Gen -ne $script:legacyPollGen) { return }
+  $winTok = if ($kv -and $kv.modelProfile -and $kv.modelProfile.windowTokens -gt 0) { [int]$kv.modelProfile.windowTokens } else { 200000 }
+  $hasU = [bool]($kv -and $kv.transcriptFound -and $kv.turnsWithUsage)
+  $curTok = if ($hasU -and $null -ne $kv.currentContextTokens) { [Math]::Max(0, [int]$kv.currentContextTokens) } else { 0 }
+  $pctVal = if ($hasU) { [Math]::Max(0, [Math]::Min(100, [int][Math]::Round(($curTok * 100.0) / $winTok))) } else { 0 }
+  $wmVal = if ($hasU -and $kv.watermark) { ([string]$kv.watermark).ToLowerInvariant() } else { "ok" }
+  $ttlMaxVal = if ($kv -and $kv.cacheTtlSec) { [int]$kv.cacheTtlSec } elseif ($kv -and $kv.estimatedTtlSec) { [int]$kv.estimatedTtlSec } else { 300 }
+  $ttlRemVal = if ($hasU -and $null -ne $kv.ttlRemainingSec) { [Math]::Max(0, [int][Math]::Floor([double]$kv.ttlRemainingSec)) } else { -1 }
+  $kaObj = @{
+    enabled   = [bool]($kv -and $kv.ttlKeepalive -and $kv.ttlKeepalive.enabled)
+    usedCount = if ($kv -and $kv.ttlKeepalive -and $null -ne $kv.ttlKeepalive.usedCount) { [int]$kv.ttlKeepalive.usedCount } else { 0 }
+    maxCount  = if ($kv -and $kv.ttlKeepalive -and $null -ne $kv.ttlKeepalive.maxCount) { [int]$kv.ttlKeepalive.maxCount } else { 1 }
+  }
+  $merged = @{
+    ok                   = $true
+    status               = $ctx.Status
+    autoFollow           = $state.AutoFollow
+    activeConversationId = $ctx.BestId
+    activePhase          = $ctx.ActivePhase
+    isBusy               = ($ctx.ActivePhase -eq "LLM_INFLIGHT" -or $ctx.ActivePhase -eq "TOOL_RUNNING" -or $ctx.ActivePhase -eq "THINKING")
+    hasUsage             = $hasU
+    contextTokens        = $curTok
+    windowTokens         = $winTok
+    contextPct           = $pctVal
+    watermark            = $wmVal
+    ttlRemainingSec      = $ttlRemVal
+    ttlMaxSec            = [Math]::Max(30, $ttlMaxVal)
+    keepalive            = $kaObj
+  }
+  Apply-IslandSnapshotJson ($merged | ConvertTo-Json -Compress -Depth 6)
+}
+
+$script:legacyStep2Cb = {
+  param($wd, $ctx)
+  if (-not $ctx -or $ctx.Gen -ne $script:legacyPollGen) { return }
+  $bestId = Resolve-TargetConvId
+  $activePhase = "IDLE"
   if ($wd -and $state.AutoFollow) {
-    $bestId = ""
+    $candId = ""
     $bestTs = [int64]0
-    $hf = if ($wd.lastHostFocused) { $wd.lastHostFocused } elseif ($status.lastHostFocused) { $status.lastHostFocused } else { $null }
+    $hf = if ($wd.lastHostFocused) { $wd.lastHostFocused } elseif ($ctx.Status -and $ctx.Status.lastHostFocused) { $ctx.Status.lastHostFocused } else { $null }
     if ($hf -and $hf.conversationId) {
       $hfTs = if ($hf.ts) { [int64]$hf.ts } else { 0 }
-      if ($hfTs -ge $bestTs) {
-        $bestTs = $hfTs
-        $bestId = [string]$hf.conversationId
-      }
+      if ($hfTs -ge $bestTs) { $bestTs = $hfTs; $candId = [string]$hf.conversationId }
     }
     if ($wd.sessions) {
       foreach ($s in @($wd.sessions)) {
         if (-not $s -or $s.isSubagent -eq $true -or -not $s.conversationId) { continue }
         $sTs = if ($s.lastActivityTs) { [int64]$s.lastActivityTs } else { 0 }
-        $isActivePhase = ($s.phase -eq "LLM_INFLIGHT" -or $s.phase -eq "TOOL_RUNNING" -or $s.phase -eq "THINKING")
-        if ($isActivePhase -and $sTs -gt $bestTs) {
-          $bestTs = $sTs
-          $bestId = [string]$s.conversationId
-        } elseif (-not $bestId -and $sTs -gt $bestTs) {
-          $bestTs = $sTs
-          $bestId = [string]$s.conversationId
-        }
+        $isAct = ($s.phase -eq "LLM_INFLIGHT" -or $s.phase -eq "TOOL_RUNNING" -or $s.phase -eq "THINKING")
+        if ($isAct -and $sTs -gt $bestTs) { $bestTs = $sTs; $candId = [string]$s.conversationId }
+        elseif (-not $candId -and $sTs -gt $bestTs) { $bestTs = $sTs; $candId = [string]$s.conversationId }
       }
     }
-    if ($bestId) { $state.ActiveConvId = $bestId }
+    if ($candId) { $bestId = $candId }
   }
-
-  # 3. Cache-diag telemetry for context thermometer + TTL + keepalive
+  if ($wd -and $wd.sessions -and $bestId) {
+    foreach ($s in @($wd.sessions)) {
+      if ($s -and $s.isSubagent -ne $true -and $s.conversationId -eq $bestId -and $s.phase) {
+        $activePhase = [string]$s.phase
+        break
+      }
+    }
+  }
+  $ctx.BestId = $bestId
+  $ctx.ActivePhase = $activePhase
   $diagBody = @{ scope = "conversation" }
-  $diagTarget = Resolve-TargetConvId
-  if ($diagTarget) { $diagBody["conversationId"] = $diagTarget }
-  $kv = Invoke-ApiPost "/api/cache-diag" $diagBody
-  if ($kv) {
-    if ($kv.ttlKeepalive) {
-      $state.KeepaliveOn = [bool]$kv.ttlKeepalive.enabled
-      $state.KeepaliveUsed = if ($null -ne $kv.ttlKeepalive.usedCount) { [int]$kv.ttlKeepalive.usedCount } else { 0 }
-      $m = if ($null -ne $kv.ttlKeepalive.maxCount) { [int]$kv.ttlKeepalive.maxCount } else { 1 }
-      $state.KeepaliveMax = [Math]::Max(1, [Math]::Min(20, $m))
-    }
-    $winTok = if ($kv.modelProfile -and $kv.modelProfile.windowTokens) { [int]$kv.modelProfile.windowTokens } else { 200000 }
-    if ($winTok -le 0) { $winTok = 200000 }
-    $state.WindowTokens = $winTok
+  if ($bestId) { $diagBody["conversationId"] = $bestId }
+  Invoke-ApiPostAsync "/api/cache-diag" $diagBody $script:legacyStep3Cb $ctx
+}
 
-    if ($kv.transcriptFound -and $kv.turnsWithUsage) {
-      $state.HasUsage = $true
-      $curTok = if ($null -ne $kv.currentContextTokens) { [int]$kv.currentContextTokens } else { 0 }
-      $state.ContextTokens = [Math]::Max(0, $curTok)
-      $state.ContextPct = [Math]::Max(0, [Math]::Min(100, [int][Math]::Round(($state.ContextTokens * 100.0) / $winTok)))
-      $wm = if ($kv.watermark) { ([string]$kv.watermark).ToLowerInvariant() } else { "ok" }
-      $state.Watermark = if ($wm -eq "critical" -or $wm -eq "warn") { $wm } else { "ok" }
-      $ttlMax = if ($kv.cacheTtlSec) { [int]$kv.cacheTtlSec } elseif ($kv.estimatedTtlSec) { [int]$kv.estimatedTtlSec } else { 300 }
-      $state.TtlMax = [Math]::Max(30, $ttlMax)
-      if ($null -ne $kv.ttlRemainingSec) {
-        $state.TtlRem = [Math]::Max(0, [int][Math]::Floor([double]$kv.ttlRemainingSec))
-        $state.TtlSyncedAt = [DateTime]::UtcNow
-      } else {
-        $state.TtlRem = -1
-      }
-    } else {
-      $state.HasUsage = $false
-      $state.ContextTokens = 0
-      $state.ContextPct = 0
-      $state.Watermark = "ok"
-      $state.TtlRem = -1
-    }
+$script:legacyStep1Cb = {
+  param($status, $ctx)
+  if (-not $ctx -or $ctx.Gen -ne $script:legacyPollGen) { return }
+  if (-not $status -or -not $status.ok) {
+    Handle-NetError
+    return
   }
+  $ctx.Status = $status
+  $wdBody = @{ scope = "conversation" }
+  $curTarget = Resolve-TargetConvId
+  if ($curTarget) { $wdBody["conversationId"] = $curTarget }
+  Invoke-ApiPostAsync "/api/watchdog" $wdBody $script:legacyStep2Cb $ctx
+}
 
-  Apply-VisualState
+function Poll-LegacyTelemetryAsync {
+  if ($isDemoMode -or -not $apiBase) { return }
+  $script:legacyPollGen++
+  $ctx = @{
+    Gen         = $script:legacyPollGen
+    Status      = $null
+    BestId      = ""
+    ActivePhase = "IDLE"
+  }
+  Invoke-ApiPostAsync "/api/popout" @{ action = "status" } $script:legacyStep1Cb $ctx
+}
+
+$netClient = New-Object AgyDartIsland.IslandNetClient(
+  $apiBase,
+  $apiToken,
+  $window.Dispatcher,
+  [System.Action[string]]{ param($json) Apply-IslandSnapshotJson $json },
+  [System.Action]{ Poll-LegacyTelemetryAsync },
+  [System.Action]{ Handle-NetError },
+  [System.Action[int, string]]{ param($reqId, $respText) Handle-PostResult $reqId $respText }
+)
+
+function Invoke-ApiPostAsync([string]$route, [hashtable]$payload = @{}, [scriptblock]$onDone = $null, $cbContext = $null) {
+  if ($isDemoMode -or -not $apiBase) { return }
+  $json = $payload | ConvertTo-Json -Compress -Depth 6
+  if ($null -ne $onDone) {
+    $script:nextPostId++
+    $reqId = $script:nextPostId
+    $script:pendingPostCallbacks[$reqId] = @{ Callback = $onDone; Context = $cbContext }
+    $netClient.PostJsonTaggedAsync($reqId, $route, $json)
+  } else {
+    $netClient.PostJsonTaggedAsync(0, $route, $json)
+  }
 }
 
 function Build-PromptFromHandoff($snap) {
@@ -1247,22 +2484,27 @@ function Build-PromptFromHandoff($snap) {
   return ($lines -join "`n")
 }
 
-$el["IslandInnerGrid"].Add_SizeChanged({ Update-RoundedClip })
-
 function Test-PointerInsideShell {
   try {
     if (-not $window.IsVisible) { return $false }
-    $shell = $el["IslandShell"]
-    $w = $shell.ActualWidth
-    $h = $shell.ActualHeight
-    if ($w -le 2 -or $h -le 2) { return [bool]$shell.IsMouseOver }
     $pt = [System.Windows.Forms.Cursor]::Position
-    $local = $shell.PointFromScreen((New-Object System.Windows.Point($pt.X, $pt.Y)))
-    return ($local.X -ge -6.0 -and $local.X -le ($w + 6.0) -and $local.Y -ge -6.0 -and $local.Y -le ($h + 6.0))
+    $local = $el["IslandShell"].PointFromScreen((New-Object System.Windows.Point($pt.X, $pt.Y)))
+    return $spring.IsLocalPointInside($local.X, $local.Y, 8.0)
   } catch {
     return [bool]$el["IslandShell"].IsMouseOver
   }
 }
+
+# Fast outside-pointer guard: runs ONLY while expanded & unlocked (0% idle CPU when collapsed)
+$expandedGuardTimer = New-Object System.Windows.Threading.DispatcherTimer
+$expandedGuardTimer.Interval = [TimeSpan]::FromMilliseconds(120)
+$expandedGuardTimer.Add_Tick({
+  if (-not $state.Expanded -or $state.LockedOpen) {
+    $expandedGuardTimer.Stop()
+    return
+  }
+  Schedule-CollapseIfPointerOutside
+})
 
 function Schedule-CollapseIfPointerOutside {
   if (-not $state.Expanded -or $state.LockedOpen -or $state.ContextOpen) { return }
@@ -1278,55 +2520,37 @@ function Set-IslandExpanded([bool]$expand) {
   if ($expand -and $state.PillOnly -and -not $state.LockedOpen) { return }
   if ($state.Expanded -eq $expand) { return }
   $state.Expanded = $expand
+  $state.Peeking = $false
   if (-not $expand) {
     $state.FocusHoldUntil = [DateTime]::MinValue
     $collapseTimer.Stop()
-  }
-
-  $ease = New-Object System.Windows.Media.Animation.CubicEase
-  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
-  $dur = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(200))
-  $fadeDur = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(140))
-
-  $targetW = if ($expand) { $CARD_W } else { $PILL_W }
-  $targetH = if ($expand) { $CARD_H } else { $PILL_H }
-  $el["IslandShell"].CornerRadius = if ($expand) { New-Object System.Windows.CornerRadius(22) } else { New-Object System.Windows.CornerRadius(18) }
-
-  $animW = New-Object System.Windows.Media.Animation.DoubleAnimation($targetW, $dur)
-  $animW.EasingFunction = $ease
-  $animH = New-Object System.Windows.Media.Animation.DoubleAnimation($targetH, $dur)
-  $animH.EasingFunction = $ease
-
-  $el["IslandShell"].BeginAnimation([System.Windows.FrameworkElement]::WidthProperty, $animW)
-  $el["IslandShell"].BeginAnimation([System.Windows.FrameworkElement]::HeightProperty, $animH)
-
-  if ($expand) {
-    $el["PillView"].Visibility = "Collapsed"
-    $el["PillView"].Opacity = 0
-    $el["ExpandedView"].Visibility = "Visible"
-    $fadeIn = New-Object System.Windows.Media.Animation.DoubleAnimation(0.0, 1.0, $fadeDur)
-    $el["ExpandedView"].BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fadeIn)
+    $expandedGuardTimer.Stop()
   } else {
-    $el["ExpandedView"].Visibility = "Collapsed"
-    $el["ExpandedView"].Opacity = 0
-    $el["PillView"].Visibility = "Visible"
-    $fadeIn = New-Object System.Windows.Media.Animation.DoubleAnimation(0.0, 1.0, $fadeDur)
-    $el["PillView"].BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fadeIn)
+    if (-not $state.LockedOpen) {
+      $expandedGuardTimer.Start()
+    }
   }
-  Update-RoundedClip
+  if ($expand -and $state.ExpandedDirty) {
+    Apply-VisualState $false
+  }
+  $spring.SetExpanded($expand)
 }
 
+# Two-stage hover: 0ms instant Peek anticipation -> 115ms intent confirmation -> full spring expand
 $expandTimer = New-Object System.Windows.Threading.DispatcherTimer
-$expandTimer.Interval = [TimeSpan]::FromMilliseconds(95)
+$expandTimer.Interval = [TimeSpan]::FromMilliseconds(115)
 $expandTimer.Add_Tick({
   $expandTimer.Stop()
-  if ($el["IslandShell"].IsMouseOver -and -not $state.PillOnly) {
+  if ((Test-PointerInsideShell) -and -not $state.PillOnly) {
     Set-IslandExpanded $true
+  } elseif ($state.Peeking -and -not $state.Expanded) {
+    $state.Peeking = $false
+    $spring.SetPeek($false)
   }
 })
 
 $collapseTimer = New-Object System.Windows.Threading.DispatcherTimer
-$collapseTimer.Interval = [TimeSpan]::FromMilliseconds(320)
+$collapseTimer.Interval = [TimeSpan]::FromMilliseconds(260)
 $collapseTimer.Add_Tick({
   $collapseTimer.Stop()
   if (-not $state.LockedOpen -and -not $state.ContextOpen -and -not (Test-PointerInsideShell)) {
@@ -1338,6 +2562,8 @@ $el["IslandShell"].Add_MouseEnter({
   $collapseTimer.Stop()
   $state.FocusHoldUntil = [DateTime]::MinValue
   if (-not $state.Expanded -and -not $state.PillOnly) {
+    $state.Peeking = $true
+    $spring.SetPeek($true)
     $expandTimer.Stop()
     $expandTimer.Start()
   }
@@ -1345,6 +2571,10 @@ $el["IslandShell"].Add_MouseEnter({
 
 $el["IslandShell"].Add_MouseLeave({
   $expandTimer.Stop()
+  if (-not $state.Expanded -and $state.Peeking) {
+    $state.Peeking = $false
+    $spring.SetPeek($false)
+  }
   if ($state.Expanded -and -not $state.LockedOpen -and -not $state.ContextOpen) {
     $collapseTimer.Stop()
     $collapseTimer.Start()
@@ -1353,7 +2583,15 @@ $el["IslandShell"].Add_MouseLeave({
 
 $window.Add_Deactivated({
   $expandTimer.Stop()
+  if (-not $state.Expanded -and $state.Peeking) {
+    $state.Peeking = $false
+    $spring.SetPeek($false)
+  }
   Schedule-CollapseIfPointerOutside
+})
+
+$window.Add_SourceInitialized({
+  [AgyDartIsland.IslandWin32]::AttachWindow($window)
 })
 
 $el["IslandShell"].Add_MouseLeftButtonDown({
@@ -1366,19 +2604,29 @@ $el["IslandShell"].Add_MouseLeftButtonDown({
     $state.LockedOpen = -not $state.LockedOpen
     if ($state.LockedOpen) {
       $state.PillOnly = $false
+      $expandedGuardTimer.Stop()
       Set-IslandExpanded $true
     } else {
+      $expandedGuardTimer.Start()
       Schedule-CollapseIfPointerOutside
     }
-    Apply-VisualState
+    Apply-VisualState $false
     return
   }
   $startL = $window.Left
   $startT = $window.Top
   $expandTimer.Stop()
   $collapseTimer.Stop()
+  if (-not $state.Expanded -and $state.Peeking) {
+    $state.Peeking = $false
+    $spring.SetPeek($false)
+  }
+  $spring.CancelWindowSnap()
   try { $window.DragMove() } catch {}
   $moved = ([Math]::Abs($window.Left - $startL) -gt 3) -or ([Math]::Abs($window.Top - $startT) -gt 3)
+  if ($moved) {
+    Try-MagneticEdgeSnap
+  }
   if (-not $moved -and -not $state.Expanded) {
     $state.PillOnly = $false
     Set-IslandExpanded $true
@@ -1395,30 +2643,31 @@ $el["AutoFollowBtn"].Add_Click({
     $state.AutoFollow = $true
     $state.LockedConvId = ""
   }
-  Apply-VisualState
-  Poll-Telemetry
+  Apply-VisualState $false
+  if (-not $isDemoMode) {
+    $netClient.UpdateStreamTarget($state.AutoFollow, $state.LockedConvId)
+  }
 })
 
 $el["KeepaliveToggleBtn"].Add_Click({
   $nextEnabled = -not $state.KeepaliveOn
   $state.KeepaliveOn = $nextEnabled
-  Apply-VisualState
+  Apply-VisualState $false
   $body = @{ action = "setTtlKeepalive"; enabled = $nextEnabled }
   $cid = Resolve-TargetConvId
   if ($cid) { $body["conversationId"] = $cid }
-  [void](Invoke-ApiPost "/api/watchdog/action" $body)
-  Poll-Telemetry
+  Invoke-ApiPostAsync "/api/watchdog/action" $body
 })
 
 $el["KeepaliveMinusBtn"].Add_Click({
   if ($state.KeepaliveMax -gt 1) {
     $state.KeepaliveMax--
     $state.KeepaliveOn = $true
-    Apply-VisualState
+    Apply-VisualState $false
     $body = @{ action = "setTtlKeepalive"; maxCount = $state.KeepaliveMax }
     $cid = Resolve-TargetConvId
     if ($cid) { $body["conversationId"] = $cid }
-    [void](Invoke-ApiPost "/api/watchdog/action" $body)
+    Invoke-ApiPostAsync "/api/watchdog/action" $body
   }
 })
 
@@ -1426,11 +2675,11 @@ $el["KeepalivePlusBtn"].Add_Click({
   if ($state.KeepaliveMax -lt 20) {
     $state.KeepaliveMax++
     $state.KeepaliveOn = $true
-    Apply-VisualState
+    Apply-VisualState $false
     $body = @{ action = "setTtlKeepalive"; maxCount = $state.KeepaliveMax }
     $cid = Resolve-TargetConvId
     if ($cid) { $body["conversationId"] = $cid }
-    [void](Invoke-ApiPost "/api/watchdog/action" $body)
+    Invoke-ApiPostAsync "/api/watchdog/action" $body
   }
 })
 
@@ -1438,23 +2687,27 @@ $el["LockExpandBtn"].Add_Click({
   $state.LockedOpen = -not $state.LockedOpen
   if ($state.LockedOpen) {
     $state.PillOnly = $false
+    $expandedGuardTimer.Stop()
   } else {
+    if ($state.Expanded) { $expandedGuardTimer.Start() }
     Schedule-CollapseIfPointerOutside
   }
-  Apply-VisualState
+  Apply-VisualState $false
 })
 
 $el["ThemeBtn"].Add_Click({
   $idx = [Array]::IndexOf($themeOrder, $state.ThemeKey)
   $state.ThemeKey = $themeOrder[($idx + 1) % $themeOrder.Count]
   $t = $themes[$state.ThemeKey]
-  Apply-VisualState
-  [void](Invoke-ApiPost "/api/popout" @{ action = "setTheme"; theme = $t.Theme; palette = $t.Palette })
+  Apply-VisualState $false
+  Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = $t.Theme; palette = $t.Palette }
 })
 
 $el["RefreshBtn"].Add_Click({
-  Poll-Telemetry
-  Apply-VisualState
+  if (-not $isDemoMode) {
+    $netClient.FetchSnapshotNowAsync()
+  }
+  $spring.PulseNudge(120.0)
 })
 
 $el["CopyPromptBtn"].Add_Click({
@@ -1466,13 +2719,15 @@ $el["CopyPromptBtn"].Add_Click({
   $body = @{ scope = "conversation" }
   $cid = Resolve-TargetConvId
   if ($cid) { $body["conversationId"] = $cid }
-  $snap = Invoke-ApiPost "/api/handoff" $body
-  $text = Build-PromptFromHandoff $snap
-  if ($text) {
-    try { [System.Windows.Clipboard]::SetText($text) } catch {}
-    Flash-ButtonText "CopyPromptBtn" (Get-Text "copied")
-  } else {
-    Flash-ButtonText "CopyPromptBtn" (Get-Text "copyFail")
+  Invoke-ApiPostAsync "/api/handoff" $body {
+    param($snap, $cbCtx)
+    $text = Build-PromptFromHandoff $snap
+    if ($text) {
+      try { [System.Windows.Clipboard]::SetText($text) } catch {}
+      Flash-ButtonText "CopyPromptBtn" (Get-Text "copied")
+    } else {
+      Flash-ButtonText "CopyPromptBtn" (Get-Text "copyFail")
+    }
   }
 })
 
@@ -1485,13 +2740,15 @@ $el["CopyBriefBtn"].Add_Click({
   $body = @{ scope = "conversation" }
   $cid = Resolve-TargetConvId
   if ($cid) { $body["conversationId"] = $cid }
-  $snap = Invoke-ApiPost "/api/handoff" $body
-  $text = if ($snap -and $snap.markdown) { [string]$snap.markdown } else { "" }
-  if ($text) {
-    try { [System.Windows.Clipboard]::SetText($text) } catch {}
-    Flash-ButtonText "CopyBriefBtn" (Get-Text "copied")
-  } else {
-    Flash-ButtonText "CopyBriefBtn" (Get-Text "copyFail")
+  Invoke-ApiPostAsync "/api/handoff" $body {
+    param($snap, $cbCtx)
+    $text = if ($snap -and $snap.markdown) { [string]$snap.markdown } else { "" }
+    if ($text) {
+      try { [System.Windows.Clipboard]::SetText($text) } catch {}
+      Flash-ButtonText "CopyBriefBtn" (Get-Text "copied")
+    } else {
+      Flash-ButtonText "CopyBriefBtn" (Get-Text "copyFail")
+    }
   }
 })
 
@@ -1500,9 +2757,14 @@ $el["CloseBtn"].Add_Click({ $window.Close() })
 # Right-click context menu
 $ctx = New-Object System.Windows.Controls.ContextMenu
 $ctx.FontFamily = New-Object System.Windows.Media.FontFamily("Source Han Sans CN")
-$ctx.Add_Opened({ $state.ContextOpen = $true; $collapseTimer.Stop() })
+$ctx.Add_Opened({
+  $state.ContextOpen = $true
+  $collapseTimer.Stop()
+  [AgyDartIsland.IslandWin32]::SetAllowActivation($true)
+})
 $ctx.Add_Closed({
   $state.ContextOpen = $false
+  [AgyDartIsland.IslandWin32]::SetAllowActivation($false)
   Schedule-CollapseIfPointerOutside
 })
 
@@ -1513,37 +2775,37 @@ function Add-MenuItem([string]$header, [scriptblock]$action) {
   [void]$ctx.Items.Add($mi)
 }
 
-Add-MenuItem "灵动岛模式（悬停展开 / 移开收起）" { $state.LockedOpen = $false; $state.PillOnly = $false; Set-IslandExpanded $false; Apply-VisualState }
-Add-MenuItem "固定展开卡片（不自动收起）" { $state.LockedOpen = $true; $state.PillOnly = $false; Set-IslandExpanded $true; Apply-VisualState }
-Add-MenuItem "仅显示极简胶囊（悬停不展开）" { $state.LockedOpen = $false; $state.PillOnly = $true; Set-IslandExpanded $false; Apply-VisualState }
+Add-MenuItem "灵动岛模式（悬停展开 / 移开收起）" { $state.LockedOpen = $false; $state.PillOnly = $false; Set-IslandExpanded $false; Apply-VisualState $false }
+Add-MenuItem "固定展开卡片（不自动收起）" { $state.LockedOpen = $true; $state.PillOnly = $false; Set-IslandExpanded $true; Apply-VisualState $false }
+Add-MenuItem "仅显示极简胶囊（悬停不展开）" { $state.LockedOpen = $false; $state.PillOnly = $true; Set-IslandExpanded $false; Apply-VisualState $false }
 [void]$ctx.Items.Add((New-Object System.Windows.Controls.Separator))
 Add-MenuItem "切换置顶显示 (Always on Top)" {
   $state.Topmost = -not $state.Topmost
   $window.Topmost = $state.Topmost
-  [void](Invoke-ApiPost "/api/popout" @{ action = "setAlwaysOnTop"; enabled = $state.Topmost })
+  Invoke-ApiPostAsync "/api/popout" @{ action = "setAlwaysOnTop"; enabled = $state.Topmost }
 }
 Add-MenuItem "切换语言：中文 / EN" {
   $state.Lang = if ($state.Lang -eq "zh") { "en" } else { "zh" }
-  Apply-VisualState
+  Apply-VisualState $true
   Recalibrate-CardHeight
-  [void](Invoke-ApiPost "/api/watchdog/action" @{ action = "setUiLang"; lang = $state.Lang })
+  Invoke-ApiPostAsync "/api/watchdog/action" @{ action = "setUiLang"; lang = $state.Lang }
 }
 [void]$ctx.Items.Add((New-Object System.Windows.Controls.Separator))
-Add-MenuItem "主题：马卡龙浅色 (Macaron Light)" { $state.ThemeKey = "macaron:light"; Apply-VisualState; [void](Invoke-ApiPost "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "macaron" }) }
-Add-MenuItem "主题：马卡龙深色 (Macaron Mocha)" { $state.ThemeKey = "macaron:mocha"; Apply-VisualState; [void](Invoke-ApiPost "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "macaron" }) }
-Add-MenuItem "主题：樱花粉雪浅色 (Sakura Light)" { $state.ThemeKey = "sakura:light"; Apply-VisualState; [void](Invoke-ApiPost "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "sakura" }) }
-Add-MenuItem "主题：深莓暗夜樱花 (Sakura Mocha)" { $state.ThemeKey = "sakura:mocha"; Apply-VisualState; [void](Invoke-ApiPost "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "sakura" }) }
-Add-MenuItem "主题：经典浅色 (Classic Light)" { $state.ThemeKey = "classic:light"; Apply-VisualState; [void](Invoke-ApiPost "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "classic" }) }
-Add-MenuItem "主题：经典深色 (Classic Mocha)" { $state.ThemeKey = "classic:mocha"; Apply-VisualState; [void](Invoke-ApiPost "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "classic" }) }
+Add-MenuItem "主题：马卡龙浅色 (Macaron Light)" { $state.ThemeKey = "macaron:light"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "macaron" } }
+Add-MenuItem "主题：马卡龙深色 (Macaron Mocha)" { $state.ThemeKey = "macaron:mocha"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "macaron" } }
+Add-MenuItem "主题：樱花粉雪浅色 (Sakura Light)" { $state.ThemeKey = "sakura:light"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "sakura" } }
+Add-MenuItem "主题：深莓暗夜樱花 (Sakura Mocha)" { $state.ThemeKey = "sakura:mocha"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "sakura" } }
+Add-MenuItem "主题：经典浅色 (Classic Light)" { $state.ThemeKey = "classic:light"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "classic" } }
+Add-MenuItem "主题：经典深色 (Classic Mocha)" { $state.ThemeKey = "classic:mocha"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "classic" } }
 [void]$ctx.Items.Add((New-Object System.Windows.Controls.Separator))
-Add-MenuItem "归位：屏幕顶部居中" { Position-Window "top-center" }
-Add-MenuItem "归位：屏幕右上角" { Position-Window "top-right" }
+Add-MenuItem "归位：屏幕顶部居中" { Position-Window "top-center" $true }
+Add-MenuItem "归位：屏幕右上角" { Position-Window "top-right" $true }
 [void]$ctx.Items.Add((New-Object System.Windows.Controls.Separator))
 Add-MenuItem "关闭灵动岛小窗" { $window.Close() }
 
 $el["IslandShell"].ContextMenu = $ctx
 
-# 1-second smooth TTL countdown refresh
+# Lightweight 1-second TTL countdown tick (zero brush allocations, zero HTTP I/O)
 $uiTickTimer = New-Object System.Windows.Threading.DispatcherTimer
 $uiTickTimer.Interval = [TimeSpan]::FromSeconds(1)
 $uiTickTimer.Add_Tick({
@@ -1551,31 +2813,30 @@ $uiTickTimer.Add_Tick({
     $state.TtlRem--
     if ($state.TtlRem -le 0) { $state.TtlRem = $state.TtlMax }
   }
-  Apply-VisualState
+  Update-TtlVisuals $false
   Schedule-CollapseIfPointerOutside
 })
 
-# 1.5-second backend telemetry sync
-$pollTimer = New-Object System.Windows.Threading.DispatcherTimer
-$pollTimer.Interval = [TimeSpan]::FromMilliseconds(1500)
-$pollTimer.Add_Tick({ Poll-Telemetry })
-
 $window.Add_Loaded({
-  Position-Window $DockPosition
-  Apply-VisualState
+  Position-Window $DockPosition $false
+  Apply-StaticThemeAndLang $true
+  Apply-VisualState $true
   Recalibrate-CardHeight
-  Update-RoundedClip
-  Poll-Telemetry
+  $spring.SnapShell($false)
+  if (-not $isDemoMode) {
+    $netClient.StartStream($state.AutoFollow, $state.LockedConvId)
+  }
   $uiTickTimer.Start()
-  $pollTimer.Start()
 })
 
 $window.Add_Closed({
   $uiTickTimer.Stop()
-  $pollTimer.Stop()
+  $expandedGuardTimer.Stop()
   $expandTimer.Stop()
   $collapseTimer.Stop()
   $btnFeedbackTimer.Stop()
+  try { $netClient.Stop() } catch {}
+  try { $spring.Dispose() } catch {}
   try { $singleMutex.ReleaseMutex() } catch {}
   try { $singleMutex.Dispose() } catch {}
 })
