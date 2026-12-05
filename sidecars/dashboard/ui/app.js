@@ -1281,10 +1281,12 @@
         const activeConv = getActiveConversationId();
         const effectiveTheme = typeof resolveEffectiveTheme === 'function' ? resolveEffectiveTheme(currentThemeMode) : 'light';
         const effectivePalette = typeof normalizePaletteMode === 'function' ? normalizePaletteMode(currentPaletteMode) : 'macaron';
+        const effectiveLang = currentLang === 'zh' ? 'zh' : 'en';
         const openBody = {
           action: 'open',
           theme: effectiveTheme,
           palette: effectivePalette,
+          lang: effectiveLang,
           ...(isValidSwitcherConvId(activeConv) ? { conversationId: activeConv.trim() } : {})
         };
         const res = await apiFetch('/api/popout', {

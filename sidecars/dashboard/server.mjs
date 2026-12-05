@@ -170,7 +170,23 @@ let _popoutOpenPromise = null;
 let _popoutMode = "";
 let _popoutBrowser = "";
 let _popoutIslandChild = null;
-let _popoutLivePrefs = { theme: "light", palette: "macaron", prefsSeq: 0, focusSeq: 0 };
+let _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", prefsSeq: 0, focusSeq: 0 };
+
+function resolvePopoutLiveLang({ explicitLang = undefined, env = process.env } = {}) {
+  if (explicitLang === "zh" || explicitLang === "en") return explicitLang;
+  if (_popoutLivePrefs.lang === "zh" || _popoutLivePrefs.lang === "en") return _popoutLivePrefs.lang;
+  const envLang = typeof env?.AGY_DART_UI_LANG === "string" ? env.AGY_DART_UI_LANG.trim().toLowerCase() : "";
+  if (envLang === "zh" || envLang === "en") return envLang;
+  try {
+    if (_runtimeStore && typeof _runtimeStore.getUiLangInfo === "function") {
+      const info = _runtimeStore.getUiLangInfo();
+      if (info && info.source !== "default" && (info.lang === "zh" || info.lang === "en")) {
+        return info.lang;
+      }
+    }
+  } catch {}
+  return getEffectiveConfig({ env }).uiLang === "zh" ? "zh" : "en";
+}
 
 function isLiveIslandChild() {
   return Boolean(
@@ -212,10 +228,11 @@ function terminateLiveIslandChild() {
   }
 }
 export const POPOUT_ROUTE = "/api/popout";
-const POPOUT_ALLOWED_KEYS = new Set(["action", "enabled", "width", "height", "focusExisting", "alwaysOnTop", "conversationId", "theme", "palette"]);
+const POPOUT_ALLOWED_KEYS = new Set(["action", "enabled", "width", "height", "focusExisting", "alwaysOnTop", "conversationId", "theme", "palette", "lang"]);
 const POPOUT_ALLOWED_ACTIONS = new Set(["open", "status", "setAlwaysOnTop", "setTheme"]);
 const POPOUT_ALLOWED_THEMES = new Set(["light", "mocha"]);
 const POPOUT_ALLOWED_PALETTES = new Set(["macaron", "sakura", "classic"]);
+const POPOUT_ALLOWED_LANGS = new Set(["zh", "en"]);
 const HOST_FOCUS_SAME_CONV_COALESCE_MS = 300;
 const FAST_METADATA_ROUTE = "/_sidecar/get-conversation-metadata";
 const FAST_METADATA_CACHE_MAX_ENTRIES = 64;
@@ -890,7 +907,7 @@ export function closePopoutCompanionServer() {
   _popoutCompanionUrl = "";
   _popoutCompanionToken = "";
   _popoutCompanionStartPromise = null;
-  _popoutLivePrefs = { theme: "light", palette: "macaron", prefsSeq: 0, focusSeq: 0 };
+  _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", prefsSeq: 0, focusSeq: 0 };
   if (srv) {
     try {
       srv.close();
@@ -1032,6 +1049,15 @@ export async function handlePopoutMutation(
   if (normalizedPalette === null) {
     return { ok: false, status: 400, error: "Field 'palette' must be 'macaron', 'sakura', or 'classic'" };
   }
+  const normalizedLang =
+    data.lang === undefined
+      ? undefined
+      : typeof data.lang === "string" && POPOUT_ALLOWED_LANGS.has(data.lang.trim().toLowerCase())
+        ? data.lang.trim().toLowerCase()
+        : null;
+  if (normalizedLang === null) {
+    return { ok: false, status: 400, error: "Field 'lang' must be 'zh' or 'en'" };
+  }
   const alwaysOnTopSupported = platform === "win32";
   const canPinCurrent = () => alwaysOnTopSupported && _popoutSupportsPin !== false;
 
@@ -1049,6 +1075,7 @@ export async function handlePopoutMutation(
       lastHostFocused: getLastSidecarHostFocus(),
       theme: _popoutLivePrefs.theme,
       palette: _popoutLivePrefs.palette,
+      lang: resolvePopoutLiveLang({ env }),
       prefsSeq: _popoutLivePrefs.prefsSeq,
       focusSeq: _popoutLivePrefs.focusSeq,
       ...(_popoutMode ? { mode: _popoutMode } : {})
@@ -1163,11 +1190,13 @@ export async function handlePopoutMutation(
     const effectiveFocusExisting =
       data.focusExisting !== undefined ? data.focusExisting : resolved.reused !== false;
     const wantAlwaysOnTop = data.alwaysOnTop !== undefined ? data.alwaysOnTop : (alwaysOnTopSupported || platform === "darwin");
-    if (normalizedTheme !== undefined || normalizedPalette !== undefined) {
+    const effectiveLang = resolvePopoutLiveLang({ explicitLang: normalizedLang, env });
+    if (normalizedTheme !== undefined || normalizedPalette !== undefined || normalizedLang !== undefined) {
       _popoutLivePrefs = {
         ..._popoutLivePrefs,
         theme: normalizedTheme ?? _popoutLivePrefs.theme,
         palette: normalizedPalette ?? _popoutLivePrefs.palette,
+        lang: normalizedLang ?? _popoutLivePrefs.lang,
         prefsSeq: _popoutLivePrefs.prefsSeq + 1
       };
     }
@@ -1201,7 +1230,7 @@ export async function handlePopoutMutation(
       ...(normalizedTheme !== undefined ? { theme: normalizedTheme } : {}),
       ...(normalizedPalette !== undefined ? { palette: normalizedPalette } : {}),
       ...(typeof resolved.token === "string" && resolved.token ? { apiToken: resolved.token } : {}),
-      ...(effectiveCfg.uiLang ? { lang: effectiveCfg.uiLang } : {}),
+      ...(effectiveLang ? { lang: effectiveLang } : {}),
       ...(typeof data.conversationId === "string" && data.conversationId.trim() ? { conversationId: data.conversationId.trim() } : {}),
       ...(openWindowFn === openPopoutCompanionWindow ? { onIslandSpawned: attachIslandChild } : {}),
       preferredBrowser: effectiveBrowser,
@@ -4363,6 +4392,13 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     }
     store.setUiLang(requested);
     const info = store.getUiLangInfo();
+    if (_popoutLivePrefs.lang !== info.lang) {
+      _popoutLivePrefs = {
+        ..._popoutLivePrefs,
+        lang: info.lang,
+        prefsSeq: _popoutLivePrefs.prefsSeq + 1
+      };
+    }
     return {
       ok: true,
       uiLang: info.lang,
@@ -5440,7 +5476,7 @@ if (isDirectRun) {
           focusExisting: false,
           alwaysOnTop: wantsPin && (process.platform === "win32" || process.platform === "darwin"),
           apiToken: typeof server._agyDartCsrfToken === "string" ? server._agyDartCsrfToken : "",
-          lang: getEffectiveConfig({ env: process.env }).uiLang,
+          lang: resolvePopoutLiveLang({ env: process.env }),
           onIslandSpawned: attachIslandChild,
           preferredBrowser
         }).then((res) => {

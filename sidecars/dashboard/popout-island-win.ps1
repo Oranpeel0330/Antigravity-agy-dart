@@ -1113,6 +1113,14 @@ function Poll-Telemetry {
       $sThm = if ($status.theme) { [string]$status.theme } else { $themes[$state.ThemeKey].Theme }
       $k = "$($sPal.ToLowerInvariant()):$($sThm.ToLowerInvariant())"
       if ($themes.Contains($k)) { $state.ThemeKey = $k }
+      if ($status.PSObject.Properties["lang"] -and $status.lang) {
+        $sLang = ([string]$status.lang).Trim().ToLowerInvariant()
+        if (($sLang -eq "zh" -or $sLang -eq "en") -and $state.Lang -ne $sLang) {
+          $state.Lang = $sLang
+          Apply-VisualState
+          Recalibrate-CardHeight
+        }
+      }
     }
     $state.LastPrefsSeq = $pSeq
   }
@@ -1467,6 +1475,8 @@ Add-MenuItem "切换置顶显示 (Always on Top)" {
 Add-MenuItem "切换语言：中文 / EN" {
   $state.Lang = if ($state.Lang -eq "zh") { "en" } else { "zh" }
   Apply-VisualState
+  Recalibrate-CardHeight
+  [void](Invoke-ApiPost "/api/watchdog/action" @{ action = "setUiLang"; lang = $state.Lang })
 }
 [void]$ctx.Items.Add((New-Object System.Windows.Controls.Separator))
 Add-MenuItem "主题：马卡龙浅色 (Macaron Light)" { $state.ThemeKey = "macaron:light"; Apply-VisualState; [void](Invoke-ApiPost "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "macaron" }) }

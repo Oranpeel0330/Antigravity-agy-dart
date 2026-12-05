@@ -3931,7 +3931,7 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
   assert.equal(islandSpawns[0].args.join(" ").includes("secret-loopback-token-xyz"), false, "token must NEVER appear in argv");
   assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_TOKEN, "secret-loopback-token-xyz");
   assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_API_BASE, "http://127.0.0.1:52345");
-  assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_URL, "http://127.0.0.1:52345/?popout=1&frameless=1");
+  assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_URL, "http://127.0.0.1:52345/?popout=1&frameless=1&lang=zh");
   assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_THEME, "mocha");
   assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_PALETTE, "sakura");
   assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_LANG, "zh");
@@ -3987,15 +3987,17 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
   assert.equal(fbRes.browser, "edge");
   assert.equal(fallbackSpawns.length, 2, "must attempt native island first then fall back to Edge app mode");
 
-  // 4. Server /api/popout status exposes live prefsSeq/theme/palette and keeps csrfToken out of HTTP responses
+  // 4. Server /api/popout status exposes live prefsSeq/theme/palette/lang and keeps csrfToken out of HTTP responses
   await withIsolatedRuntimeEnv(async () => {
     let receivedToken = "";
+    let receivedLang = "";
     const server = createStandaloneServer({
       safetyRemotePollMs: 0,
       popoutOptions: {
         platform: "win32",
         openWindowFn: async (url, opts) => {
           receivedToken = opts.apiToken || "";
+          receivedLang = opts.lang || "";
           return { ok: true, launched: true, focusedExisting: false, url, mode: "island", browser: "wpf-island", alwaysOnTopSupported: true, alwaysOnTop: true };
         },
         setWindowThemeFn: async ({ theme, palette }) => ({ ok: true, supported: true, applied: true, found: true, chrome: resolvePopoutChromeColors({ theme, palette }) })
@@ -4011,23 +4013,48 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
           headers: { "Content-Type": "application/json", "X-Agy-Dart-Token": csrfToken },
           body: JSON.stringify(body)
         });
+      const postWatchdogAction = (body) =>
+        fetch(`${baseUrl}/api/watchdog/action`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Agy-Dart-Token": csrfToken },
+          body: JSON.stringify(body)
+        });
 
-      const openJson = await (await postPopout({ action: "open", theme: "mocha", palette: "sakura" })).json();
+      const badLangRes = await postPopout({ action: "open", lang: "fr" });
+      assert.equal(badLangRes.status, 400, "invalid lang must be rejected with HTTP 400");
+
+      const openJson = await (await postPopout({ action: "open", theme: "mocha", palette: "sakura", lang: "zh" })).json();
       assert.equal(openJson.ok, true);
       assert.equal(openJson.mode, "island");
       assert.equal(receivedToken, csrfToken, "server must inject csrfToken internally into openWindowFn");
+      assert.equal(receivedLang, "zh", "server must forward dashboard lang into native island launch");
       assert.equal(JSON.stringify(openJson).includes(csrfToken), false, "HTTP response must never echo csrfToken");
 
       const status1 = await (await postPopout({ action: "status" })).json();
       assert.equal(status1.theme, "mocha");
       assert.equal(status1.palette, "sakura");
+      assert.equal(status1.lang, "zh");
       assert.ok(Number.isInteger(status1.prefsSeq) && status1.prefsSeq >= 1);
 
       await postPopout({ action: "setTheme", theme: "light", palette: "macaron" });
       const status2 = await (await postPopout({ action: "status" })).json();
       assert.equal(status2.theme, "light");
       assert.equal(status2.palette, "macaron");
+      assert.equal(status2.lang, "zh");
       assert.ok(status2.prefsSeq > status1.prefsSeq, "setTheme must increment prefsSeq for live island polling");
+
+      const langSwitchRes = await (await postWatchdogAction({ action: "setUiLang", lang: "en" })).json();
+      assert.equal(langSwitchRes.ok, true);
+      assert.equal(langSwitchRes.uiLang, "en");
+      const status3 = await (await postPopout({ action: "status" })).json();
+      assert.equal(status3.lang, "en", "setUiLang must sync live popout status lang");
+      assert.ok(status3.prefsSeq > status2.prefsSeq, "setUiLang must increment prefsSeq for live island polling");
+
+      // Re-open without explicit lang must honor persisted SQLite UI lang ("zh")
+      await postWatchdogAction({ action: "setUiLang", lang: "zh" });
+      receivedLang = "";
+      await postPopout({ action: "open", focusExisting: false });
+      assert.equal(receivedLang, "zh", "open without explicit lang must inherit persisted panel language");
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -4048,6 +4075,7 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
   }
   assert.ok(winSrc.includes("ThermBulbOuter") && winSrc.includes("ThermBulbFill") && winSrc.includes("PillThermBulbFill"));
   assert.ok(winSrc.includes("Recalibrate-CardHeight"), "WPF island must auto-calibrate expanded card height to prevent button clipping");
+  assert.ok(winSrc.includes('$status.lang') && winSrc.includes('setUiLang'), "WPF island must live-sync language with side panel");
   assert.equal(winSrc.includes("FooterStatusText"), false, "bottom hint row must stay removed");
 
   const macSrc = fs.readFileSync(POPOUT_ISLAND_MAC_SCRIPT, "utf8");

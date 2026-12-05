@@ -1677,6 +1677,7 @@ export async function openPopoutCompanionWindow(
     const rawPal = String(palette || "").trim().toLowerCase();
     const safePalette = rawPal === "sakura" || rawPal === "classic" ? rawPal : "macaron";
     const safeLang = String(lang || "").trim().toLowerCase() === "en" ? "en" : "zh";
+    framelessUrl.searchParams.set("lang", safeLang);
     const islandEnv = {
       ...env,
       AGY_DART_ISLAND_API_BASE: apiBase,
