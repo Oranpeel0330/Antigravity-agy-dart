@@ -43,25 +43,6 @@
       unreported: 'bustReadUnreported'
     };
 
-    function detectInitialLang() {
-      try {
-        const params = new URLSearchParams(window.location?.search || '');
-        const qp = String(params.get('lang') || '').toLowerCase();
-        if (qp === 'zh' || qp === 'en') return qp;
-      } catch {}
-      try {
-        if (typeof localStorage !== 'undefined' && localStorage) {
-          const saved = String(localStorage.getItem(LANG_STORAGE_KEY) || '').toLowerCase();
-          if (saved === 'zh' || saved === 'en') return saved;
-        }
-      } catch {}
-      try {
-        const navLang = String(navigator?.language || '').toLowerCase();
-        if (navLang.startsWith('zh')) return 'zh';
-      } catch {}
-      return 'en';
-    }
-
     let currentLang = detectInitialLang();
     let currentScope = 'conversation';
     let cachedStats = null;
@@ -134,6 +115,9 @@
     let cachedHandoffSnapshot = null;
     let handoffLoading = false;
     let cachedWatchdog = null;
+    let cachedQuotaState = null;
+    let quotaManualRefreshing = false;
+    let lastQuotaResetAutoTriggerMs = 0;
     let wdLiveState = null;
     let wdLiveTimer = null;
     let wdCopyResetTimer = null;
@@ -302,6 +286,7 @@
     let popoutOpening = false;
     let popoutAlwaysOnTop = false;
     let popoutAlwaysOnTopSupported = false;
+    let popoutShowQuota = true;
     let popoutPinBusy = false;
     let popoutFeedbackTimer = null;
     let popoutFeedbackTipKey = '';
@@ -1229,6 +1214,10 @@
         if (data && data.ok) {
           if (typeof data.alwaysOnTop === 'boolean') popoutAlwaysOnTop = data.alwaysOnTop;
           if (typeof data.alwaysOnTopSupported === 'boolean') popoutAlwaysOnTopSupported = data.alwaysOnTopSupported;
+          if (typeof data.showQuota === 'boolean') {
+            popoutShowQuota = data.showQuota;
+            if (typeof renderQuotaUi === 'function') renderQuotaUi();
+          }
           const seededFocus = data.lastHostFocused && typeof data.lastHostFocused === 'object' ? data.lastHostFocused : null;
           const seededId = seededFocus && isValidSwitcherConvId(seededFocus.conversationId)
             ? seededFocus.conversationId.trim()
@@ -1300,6 +1289,10 @@
         if (res.ok && data && data.ok) {
           if (typeof data.alwaysOnTop === 'boolean') popoutAlwaysOnTop = data.alwaysOnTop;
           if (typeof data.alwaysOnTopSupported === 'boolean') popoutAlwaysOnTopSupported = data.alwaysOnTopSupported;
+          if (typeof data.showQuota === 'boolean') {
+            popoutShowQuota = data.showQuota;
+            if (typeof renderQuotaUi === 'function') renderQuotaUi();
+          }
           if (data.focusedExisting) {
             feedbackKey = 'popoutFocusedTip';
             feedbackLabelKey = 'popoutFocusedLabel';
@@ -1857,6 +1850,9 @@
       } else {
         updateFeaturePill('rn-enable-btn', t('rnEnableLabel'), remoteNotifyDraftEnabled);
       }
+      if (cachedQuotaState) {
+        renderQuotaUi(cachedQuotaState);
+      }
       if (cachedStats) {
         updateCutoffDropdown(cachedStats);
         updateExemptionsList(cachedStats);
@@ -2162,6 +2158,9 @@
 
       updateScopeUiTexts();
 
+      if (cachedQuotaState) {
+        renderQuotaUi(cachedQuotaState);
+      }
       if (cachedStats) {
         updateCutoffDropdown(cachedStats);
         updateExemptionsList(cachedStats);
@@ -2861,6 +2860,14 @@
       if (manual && !fromStartup && kvTtlState && kvTtlTimer === null) {
         ensureKvTtlTimerAlive();
       }
+      if (
+        manual &&
+        !fromStartup &&
+        cachedQuotaState &&
+        (cachedQuotaState.available || cachedQuotaState.status === 'error' || cachedQuotaState.status === 'idle')
+      ) {
+        void refreshQuotaData(true);
+      }
       const nowMs = Date.now();
       const nextTargetKey = getCurrentRefreshTargetKey();
       const hasAnyInFlight = Boolean(autoRefreshInFlight || activeRefreshPromise || activeAutoRefreshAbortController);
@@ -3068,6 +3075,19 @@
             const s = await statsRes.json();
             if (isStale()) return;
             cachedStats = s;
+            if (Object.prototype.hasOwnProperty.call(s, 'quota')) {
+              const incomingQ = s.quota;
+              const prevQ = cachedQuotaState;
+              const isNewerOrStateChange =
+                !prevQ ||
+                !incomingQ ||
+                Boolean(incomingQ.available) !== Boolean(prevQ.available) ||
+                Number(incomingQ.fetchedAt || 0) >= Number(prevQ.fetchedAt || 0);
+              if (isNewerOrStateChange) {
+                cachedQuotaState = incomingQ;
+                renderQuotaUi(cachedQuotaState);
+              }
+            }
             renderStarMilestoneBanner(s.starPrompt);
             if (s.autoUpdateInstall && typeof s.autoUpdateInstall === 'object') {
               versionCheckState.autoUpdateInstall = s.autoUpdateInstall;
@@ -10222,6 +10242,248 @@
       }
     }
 
+    function formatQuotaCountdownShort(resetAtMs, remainingPct, nowMs = Date.now()) {
+      const ts = Number(resetAtMs || 0);
+      if (!Number.isFinite(ts) || ts <= 0) {
+        return Number(remainingPct) >= 100 ? t('quotaFullShort') : '--';
+      }
+      const diffSec = Math.floor((ts - nowMs) / 1000);
+      if (diffSec <= 0) return t('quotaResetSoon');
+      if (diffSec >= 86400) {
+        const d = Math.floor(diffSec / 86400);
+        const h = Math.floor((diffSec % 86400) / 3600);
+        return `${d}d${String(h).padStart(2, '0')}h`;
+      }
+      if (diffSec >= 3600) {
+        const h = Math.floor(diffSec / 3600);
+        const m = Math.floor((diffSec % 3600) / 60);
+        return `${h}h${String(m).padStart(2, '0')}m`;
+      }
+      if (diffSec >= 60) {
+        return `${Math.ceil(diffSec / 60)}m`;
+      }
+      return '<1m';
+    }
+
+    function formatQuotaLocalClock(resetAtMs, nowMs = Date.now()) {
+      const ts = Number(resetAtMs || 0);
+      if (!Number.isFinite(ts) || ts <= 0) return '';
+      try {
+        const d = new Date(ts);
+        const now = new Date(nowMs);
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        if (
+          d.getFullYear() === now.getFullYear() &&
+          d.getMonth() === now.getMonth() &&
+          d.getDate() === now.getDate()
+        ) {
+          return `${hh}:${mm}`;
+        }
+        const mo = String(d.getMonth() + 1).padStart(2, '0');
+        const da = String(d.getDate()).padStart(2, '0');
+        return `${mo}/${da} ${hh}:${mm}`;
+      } catch {
+        return '';
+      }
+    }
+
+    function formatQuotaAgo(fetchedAt, nowMs = Date.now()) {
+      const ts = Number(fetchedAt || 0);
+      if (!Number.isFinite(ts) || ts <= 0) return t('quotaJustNow');
+      const sec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+      if (sec < 60) return t('quotaJustNow');
+      if (sec < 3600) return t('quotaMinsAgo', { m: Math.floor(sec / 60) });
+      return t('quotaHoursAgo', { h: Math.floor(sec / 3600) });
+    }
+
+    function resolveQuotaLevel(bucket) {
+      if (!bucket || typeof bucket !== 'object') return 'ok';
+      if (bucket.level === 'critical' || bucket.level === 'warn' || bucket.level === 'ok') {
+        return bucket.level;
+      }
+      const pct = Number(bucket.remainingPct);
+      if (Number.isFinite(pct)) {
+        if (pct <= 5) return 'critical';
+        if (pct <= 20) return 'warn';
+      }
+      return 'ok';
+    }
+
+    function buildQuotaTooltip(quota, nowMs = Date.now()) {
+      if (!quota || !quota.available || !quota.gemini) return t('quotaClickRefreshTip');
+      const lines = [];
+      const fmtLine = (tplKey, bucket) => {
+        if (!bucket || bucket.disabled) return;
+        const pct = Number.isFinite(Number(bucket.remainingPctExact))
+          ? bucket.remainingPctExact
+          : Number(bucket.remainingPct || 0);
+        let reset = '';
+        if (bucket.resetAtMs > 0) {
+          const at = formatQuotaLocalClock(bucket.resetAtMs, nowMs);
+          const inStr = formatQuotaCountdownShort(bucket.resetAtMs, bucket.remainingPct, nowMs);
+          if (bucket.resetAtMs <= nowMs) {
+            reset = at ? t('quotaTipResetSoonAt', { at }) : '';
+          } else {
+            reset = at ? t('quotaTipResetAt', { at, in: inStr }) : '';
+          }
+        } else if (pct >= 100) {
+          reset = t('quotaTipFullReady');
+        }
+        lines.push(t(tplKey, { pct, reset }));
+      };
+      fmtLine('quotaTip5hLine', quota.gemini.fiveHour);
+      fmtLine('quotaTipWkLine', quota.gemini.weekly);
+      const tp = quota.thirdParty;
+      if (tp && (tp.fiveHour || tp.weekly)) {
+        const p5h = tp.fiveHour && !tp.fiveHour.disabled ? tp.fiveHour.remainingPct : '--';
+        const pwk = tp.weekly && !tp.weekly.disabled ? tp.weekly.remainingPct : '--';
+        lines.push(t('quotaTip3pLine', { p5h, pwk }));
+      }
+      if (quotaManualRefreshing || quota.refreshing) {
+        lines.push(t('quotaTipRefreshing'));
+      } else if (quota.stale) {
+        lines.push(t('quotaTipStale'));
+      } else {
+        lines.push(t('quotaTipSynced', { ago: formatQuotaAgo(quota.fetchedAt, nowMs) }));
+      }
+      return lines.join('\n');
+    }
+
+    function renderQuotaUi(quota = cachedQuotaState, { nowMs = Date.now() } = {}) {
+      const cardEl = document.getElementById('quota-header-card');
+      const popEl = document.getElementById('popout-quota-strip');
+      if (!cardEl && !popEl) return;
+
+      const gem = quota && quota.available && quota.gemini ? quota.gemini : null;
+      const b5h = gem && gem.fiveHour && !gem.fiveHour.disabled ? gem.fiveHour : null;
+      const bWk = gem && gem.weekly && !gem.weekly.disabled ? gem.weekly : null;
+      if (!b5h && !bWk) {
+        if (cardEl) cardEl.classList.add('hidden');
+        if (popEl) popEl.classList.add('hidden');
+        return;
+      }
+
+      const l5h = b5h ? resolveQuotaLevel(b5h) : 'ok';
+      const lWk = bWk ? resolveQuotaLevel(bWk) : 'ok';
+      const cardLevel =
+        l5h === 'critical' || lWk === 'critical'
+          ? 'critical'
+          : l5h === 'warn' || lWk === 'warn'
+            ? 'warn'
+            : 'ok';
+      const isRefreshing = Boolean(quotaManualRefreshing || quota.refreshing);
+      const isStale = Boolean(quota.stale);
+      const tip = buildQuotaTooltip(quota, nowMs);
+
+      const renderRow = (suffix, bucket, level) => {
+        const rowEl = document.getElementById(`quota-row-${suffix}`);
+        const barEl = document.getElementById(`quota-bar-${suffix}`);
+        const pctEl = document.getElementById(`quota-pct-${suffix}`);
+        const rstEl = document.getElementById(`quota-reset-${suffix}`);
+        const popCol = document.getElementById(`popout-quota-col-${suffix}`);
+        const popBar = document.getElementById(`popout-quota-bar-${suffix}`);
+        const popVal = document.getElementById(`popout-quota-val-${suffix}`);
+        if (!bucket) {
+          if (rowEl) rowEl.classList.add('hidden');
+          if (popCol) popCol.classList.add('hidden');
+          return;
+        }
+        const pct = Math.max(0, Math.min(100, Math.round(Number(bucket.remainingPct || 0))));
+        const resetText = formatQuotaCountdownShort(bucket.resetAtMs, pct, nowMs);
+        if (rowEl) {
+          rowEl.classList.remove('hidden');
+          rowEl.setAttribute('data-level', level);
+        }
+        if (barEl) barEl.style.width = `${pct}%`;
+        if (pctEl) pctEl.textContent = `${pct}%`;
+        if (rstEl) rstEl.textContent = resetText;
+
+        if (popCol) {
+          popCol.classList.remove('hidden');
+          popCol.setAttribute('data-level', level);
+        }
+        if (popBar) popBar.style.width = `${pct}%`;
+        if (popVal) {
+          popVal.textContent =
+            resetText && resetText !== '--' ? `${pct}% · ${resetText}` : `${pct}%`;
+        }
+      };
+
+      renderRow('5h', b5h, l5h);
+      renderRow('wk', bWk, lWk);
+
+      const lbl5h = document.getElementById('quota-label-5h');
+      const lblWk = document.getElementById('quota-label-wk');
+      const popLbl5h = document.getElementById('popout-quota-label-5h');
+      const popLblWk = document.getElementById('popout-quota-label-wk');
+      if (lbl5h) lbl5h.textContent = t('quota5hShort');
+      if (lblWk) lblWk.textContent = t('quotaWkShort');
+      if (popLbl5h) popLbl5h.textContent = t('quota5hShort');
+      if (popLblWk) popLblWk.textContent = t('quotaWkShort');
+
+      if (cardEl) {
+        cardEl.classList.remove('hidden');
+        if (isRefreshing) cardEl.classList.add('is-refreshing');
+        else cardEl.classList.remove('is-refreshing');
+        if (isStale) cardEl.classList.add('is-stale');
+        else cardEl.classList.remove('is-stale');
+        cardEl.setAttribute('data-level', cardLevel);
+        cardEl.title = tip;
+        cardEl.setAttribute('aria-busy', isRefreshing ? 'true' : 'false');
+      }
+      if (popEl) {
+        if (isPopoutCompanionMode() && !popoutShowQuota) {
+          popEl.classList.add('hidden');
+        } else {
+          popEl.classList.remove('hidden');
+          if (isRefreshing) popEl.classList.add('is-refreshing');
+          else popEl.classList.remove('is-refreshing');
+          popEl.setAttribute('data-level', cardLevel);
+          popEl.title = tip;
+          popEl.setAttribute('aria-busy', isRefreshing ? 'true' : 'false');
+        }
+      }
+
+      const crossed =
+        (b5h && b5h.resetAtMs > 0 && nowMs >= b5h.resetAtMs && quota.fetchedAt > 0 && quota.fetchedAt < b5h.resetAtMs) ||
+        (bWk && bWk.resetAtMs > 0 && nowMs >= bWk.resetAtMs && quota.fetchedAt > 0 && quota.fetchedAt < bWk.resetAtMs);
+      if (crossed && !isRefreshing && nowMs - lastQuotaResetAutoTriggerMs >= 180000) {
+        lastQuotaResetAutoTriggerMs = nowMs;
+        void refreshQuotaData(false);
+      }
+    }
+
+    async function refreshQuotaData(manual = true) {
+      if (quotaManualRefreshing) return cachedQuotaState;
+      const reqReason = manual ? 'manual' : 'reset_crossed';
+      quotaManualRefreshing = true;
+      renderQuotaUi(cachedQuotaState);
+      try {
+        const res = await apiFetch('/api/quota', {
+          method: 'POST',
+          body: JSON.stringify({ refresh: true, reason: reqReason })
+        });
+        if (res && res.ok) {
+          const payload = await res.json().catch(() => null);
+          if (payload && payload.quota && typeof payload.quota === 'object') {
+            cachedQuotaState = payload.quota;
+            if (cachedStats && typeof cachedStats === 'object') {
+              cachedStats.quota = payload.quota;
+            }
+          }
+        }
+      } catch (err) {
+        if (typeof console !== 'undefined' && typeof console.error === 'function') {
+          console.error('Quota refresh failed:', err);
+        }
+      } finally {
+        quotaManualRefreshing = false;
+        renderQuotaUi(cachedQuotaState);
+      }
+      return cachedQuotaState;
+    }
+
     function handleVersionButtonClick() {
       const avail = versionCheckState.available;
       if (avail && avail.latestVersion && !versionCheckState.updated) {
@@ -10476,6 +10738,9 @@
         }
       }
       lastAutoPollTriggerMs = nowMs;
+      if (cachedQuotaState && cachedQuotaState.available) {
+        renderQuotaUi(cachedQuotaState, { nowMs });
+      }
       refreshData(false);
       if (!popoutMode && nowMs - lastSafetyAuditFetchMs >= 15000) {
         void refreshSafetyAudit(false);

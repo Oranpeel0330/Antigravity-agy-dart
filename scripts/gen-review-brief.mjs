@@ -275,6 +275,7 @@ const ENGINE_ENTRIES = [
   ["sidecars/dashboard/http-helpers.mjs", "Sidecar 共享 HTTP 响应头大小写无关读取工具（`getHeader`，供 `version-check` 与 `update-archive` 共用）"],
   ["sidecars/dashboard/http-security.mjs", "Sidecar HTTP 回环安全守卫：严格 `Host`/`Origin`/`Referer`/`Sec-Fetch-Site`、CSRF Token 常量时间比对、64 KB 有界 JSON 读取与参数校验"],
   ["sidecars/dashboard/update-coordinator.mjs", "Sidecar 版本检查、一键升级与静默自动更新编排器（单飞防并发、失败熔断与状态重置）"],
+  ["sidecars/dashboard/quota-fetcher.mjs", "官方 `agy` CLI 只读额度采集与单飞编排器（`execFile` 零壳安全调用、`gemini`/`3p` 解析、3 分钟活动/跨重置点节流与 SQLite `meta` 缓存）"],
   ["sidecars/dashboard/server.mjs", "Sidecar HTTP / SidecarApp 服务 + 常驻 Stall Watchdog 巡检与空闲自动 SQLite `VACUUM`：严格收紧 CSP 并统一托管 `/ui/*` 静态资源、提供 `/api/stats` 统一覆盖来源与碎片健康、`/api/maintenance` 无损压缩动作"],
   ["sidecars/dashboard/index.html", "实时仪表盘语义 HTML 骨架（引用 `/ui/styles.css` 与 5 个原生静态脚本模块），含核心设置覆盖来源徽标与存储碎片无损压缩按钮"],
   ["sidecars/dashboard/ui/theme-init.js", "仪表盘首屏防白闪（FOUC）极简主题初始化脚本"],

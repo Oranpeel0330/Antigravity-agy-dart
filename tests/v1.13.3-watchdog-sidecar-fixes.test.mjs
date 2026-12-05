@@ -695,9 +695,9 @@ test("v1.13.3-H24: _evaluateRemoteKeepaliveExhausted skips coveredConvIds, filte
 });
 
 // =============================================================================
-// H25 — SidecarApp all 25 /api/* routes return real HTTP error status via ResponseCtor
+// H25 — SidecarApp all 26 /api/* routes return real HTTP error status via ResponseCtor
 // =============================================================================
-test("v1.13.3-H25: registerSidecarRoutes returns real SidecarResponse HTTP 400/500 statuses across all 25 /api/* routes when ResponseCtor is supplied", async () => {
+test("v1.13.3-H25: registerSidecarRoutes returns real SidecarResponse HTTP 400/500 statuses across all 26 /api/* routes when ResponseCtor is supplied", async () => {
   const tmp = makeTmpDir("agy-h25-");
   const prevDb = process.env.AGY_DART_DB_PATH;
   const prevCfg = process.env.AGY_DART_CONFIG_PATH;
@@ -725,7 +725,8 @@ test("v1.13.3-H25: registerSidecarRoutes returns real SidecarResponse HTTP 400/5
       { ResponseCtor: MockSidecarResponse }
     );
 
-    assert.equal(routes.size, 25, `expected 25 POST /api/* routes, got ${routes.size}`);
+    assert.equal(routes.size, 26, `expected 26 POST /api/* routes, got ${routes.size}`);
+    assert.ok(routes.has("POST:/api/quota"), "POST:/api/quota must be registered in SidecarApp mode");
 
     // 1. Every single route returns MockSidecarResponse(status=400) on non-object JSON body
     for (const [key, handler] of routes.entries()) {

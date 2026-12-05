@@ -3556,14 +3556,16 @@ test("v1.15.2: Popout companion TTL overlap guard — compact ZH/EN TTL & warm c
 });
 
 test("v1.16.2: Popout companion Win11 DWM titlebar tinting, /api/popout setTheme validation, favicon route & live VM sync", async () => {
-  // 1. Chrome color table & Win32 helper DWM wiring (6 combos: macaron/sakura/classic x light/mocha)
+  // 1. Chrome color table & Win32 helper DWM wiring (8 combos: macaron/sakura/unit00/classic x light/mocha)
   assert.deepEqual(Object.keys(POPOUT_CHROME_THEMES).sort(), [
     "classic:light",
     "classic:mocha",
     "macaron:light",
     "macaron:mocha",
     "sakura:light",
-    "sakura:mocha"
+    "sakura:mocha",
+    "unit00:light",
+    "unit00:mocha"
   ]);
   assert.deepEqual(resolvePopoutChromeColors({ theme: "light", palette: "macaron" }), {
     dark: false,
@@ -3582,6 +3584,18 @@ test("v1.16.2: Popout companion Win11 DWM titlebar tinting, /api/popout setTheme
     captionColor: "#1A0E14",
     textColor: "#C48EA2",
     borderColor: "#5C2E42"
+  });
+  assert.deepEqual(resolvePopoutChromeColors({ theme: "light", palette: "unit00" }), {
+    dark: false,
+    captionColor: "#F8FCFF",
+    textColor: "#3C6888",
+    borderColor: "#BAD9EE"
+  });
+  assert.deepEqual(resolvePopoutChromeColors({ theme: "mocha", palette: "unit00" }), {
+    dark: true,
+    captionColor: "#0A141E",
+    textColor: "#82B0D2",
+    borderColor: "#264866"
   });
   assert.deepEqual(resolvePopoutChromeColors({ theme: "mocha", palette: "classic" }), {
     dark: true,
@@ -4073,7 +4087,7 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
   for (const forbidden of ["Microsoft YaHei", "Segoe UI", "Consolas", "Arial", "Helvetica", "PingFang", "SimSun", "SimHei"]) {
     assert.equal(winSrc.includes(forbidden), false, `WPF island must not reference forbidden font: ${forbidden}`);
   }
-  for (const tk of ["macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "classic:light", "classic:mocha"]) {
+  for (const tk of ["macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "unit00:light", "unit00:mocha", "classic:light", "classic:mocha"]) {
     assert.ok(winSrc.includes(`"${tk}"`), `WPF island must define theme key ${tk}`);
   }
   assert.ok(winSrc.includes("ThermBulbOuter") && winSrc.includes("ThermBulbFill") && winSrc.includes("PillThermBulbFill"));

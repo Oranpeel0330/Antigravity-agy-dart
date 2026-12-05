@@ -50,93 +50,105 @@
       </div>
 
       <div class="topbar-row">
-        <div class="topbar-pills">
-          <button id="toggle-active-btn" onclick="toggleActiveState()" class="status-btn is-active" title="Context Mode is active — click to pause">
-            <span id="active-dot" class="status-dot is-active"></span>
-            <span id="active-text">Active</span>
-          </button>
-          <button id="auto-follow-chip" type="button" onclick="toggleStandaloneAutoFollow()" class="toggle-chip is-on auto-follow-chip hidden" data-mode="auto" data-i18n="autoFollowOnLabel" data-i18n-title="autoFollowOnTip" title="Auto-following latest active window — click to lock onto current conversation" aria-pressed="false">Auto-Follow: ON</button>
-          <div id="kv-keepalive-group" class="keepalive-group">
-            <button id="kv-keepalive-btn" onclick="toggleTtlKeepalive()" class="toggle-chip" data-enabled="0" data-used="0" data-max="1" data-interval="0" data-custom="0" data-cold="0" data-i18n-title="kvKeepaliveTip" title="Off by default. When enabled, sends a message requesting an OK reply about 60s before cache expiry. Each reply uses model input.">Auto-Keepalive: OFF</button>
-            <label class="keepalive-max-wrap" data-i18n-title="kvKeepaliveMaxTip" title="Max auto-keepalive count for this conversation window (1–20; clear input to follow global)">
-              <span>&times;</span>
-              <input id="kv-keepalive-max" type="number" min="1" max="20" step="1" value="1" class="keepalive-max-input" onchange="changeTtlKeepaliveMax(this.value)" onkeydown="if(event.key==='Enter'){const b=document.getElementById('kv-keepalive-btn');if(b&&b.dataset?.custom!=='1'&&String(this.value).trim()===String(b.dataset?.max||'')){changeTtlKeepaliveMax(this.value);}this.blur();}" />
-            </label>
-            <select id="kv-keepalive-interval" class="keepalive-interval-select" onchange="changeTtlKeepaliveInterval(this.value)" data-i18n-title="kvKeepaliveIntervalTip" title="Keepalive trigger schedule for this window: Auto (existing adaptive TTL scheme), fixed interval (4min / 9min / 15min), or custom minutes (1–60min)">
-              <option id="kv-keepalive-interval-opt-0" value="0" data-i18n="kvKeepaliveIntervalAuto">Auto</option>
-              <option id="kv-keepalive-interval-opt-240" value="240" data-i18n="kvKeepaliveInterval4m">Fixed 4min</option>
-              <option id="kv-keepalive-interval-opt-540" value="540" data-i18n="kvKeepaliveInterval9m">Fixed 9min</option>
-              <option id="kv-keepalive-interval-opt-900" value="900" data-i18n="kvKeepaliveInterval15m">Fixed 15min</option>
-              <option id="kv-keepalive-interval-opt-custom" value="custom" data-i18n="kvKeepaliveIntervalCustom">Custom</option>
-            </select>
-            <label id="kv-keepalive-interval-custom-wrap" class="keepalive-interval-custom-wrap hidden" data-i18n-title="kvKeepaliveIntervalCustomTip" title="Custom fixed keepalive interval in minutes (1–60; press Enter to apply)">
-              <input id="kv-keepalive-interval-custom" type="number" min="1" max="60" step="1" value="5" class="keepalive-interval-custom-input" onchange="changeTtlKeepaliveCustomMin(this.value)" onkeydown="if(event.key==='Enter'){changeTtlKeepaliveCustomMin(this.value);this.blur();}" />
-              <span>min</span>
-            </label>
-            <button id="kv-keepalive-follow-btn" onclick="resetTtlKeepaliveOverride()" class="keepalive-follow-btn hidden" data-i18n="kvKeepaliveFollowBtn" data-i18n-title="kvKeepaliveFollowTip" title="Clear this window's custom setting and follow global default (keeps used count)">Global</button>
-            <button id="kv-keepalive-reset-btn" onclick="resetTtlKeepalive()" class="keepalive-reset-btn hidden" data-i18n-title="kvKeepaliveResetTip" title="Reset used keepalive count for this conversation back to 0">&#8634;</button>
-          </div>
-        </div>
+        <button id="quota-header-card" type="button" onclick="refreshQuotaData(true)" class="quota-header-card hidden" data-i18n-title="quotaClickRefreshTip" title="Gemini quota — click to refresh" aria-label="Gemini quota">
+          <span class="quota-mini-row" id="quota-row-5h" data-level="ok">
+            <span class="quota-mini-label" id="quota-label-5h" data-i18n="quota5hShort">5h</span>
+            <span class="quota-mini-track" aria-hidden="true"><span id="quota-bar-5h" class="quota-mini-fill" style="width: 0%;"></span></span>
+            <span id="quota-pct-5h" class="quota-mini-pct">--%</span>
+            <span id="quota-reset-5h" class="quota-mini-reset">--</span>
+          </span>
+          <span class="quota-mini-row" id="quota-row-wk" data-level="ok">
+            <span class="quota-mini-label" id="quota-label-wk" data-i18n="quotaWkShort">Wk</span>
+            <span class="quota-mini-track" aria-hidden="true"><span id="quota-bar-wk" class="quota-mini-fill" style="width: 0%;"></span></span>
+            <span id="quota-pct-wk" class="quota-mini-pct">--%</span>
+            <span id="quota-reset-wk" class="quota-mini-reset">--</span>
+          </span>
+        </button>
 
-        <div class="header-actions">
-          <button id="popout-window-btn" type="button" onclick="openPopoutCompanion()" class="popout-launch-btn" data-i18n-title="popoutOpenTip" title="Open Auto-Follow Companion Window (stays open across all conversations)" aria-label="Open Auto-Follow Companion Window">
-            <svg class="popout-launch-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M14 4h6m0 0v6m0-6L10 14M19 13v5a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h5" />
-            </svg>
-            <span id="popout-window-label" class="popout-launch-label" data-i18n="popoutOpenLabel">Mini Window</span>
-            <span id="popout-window-new-badge" class="popout-new-badge" data-i18n="popoutNewBadge">NEW</span>
-          </button>
-          <a id="github-star-link" class="star-link-tag" href="https://github.com/zou172866/Antigravity-agy-dart" target="_blank" rel="noopener noreferrer" onclick="handleHeaderStarClick()" data-i18n-title="starHeaderTip" title="Star or Watch Releases on GitHub for Antigravity compatibility fixes">
-            <span class="star-link-glyph" aria-hidden="true">★</span>
-            <span data-i18n="starHeaderLabel">Star</span>
-          </a>
-          <div id="lang-toggle" class="segmented" title="Switch Language / 切换界面与弹窗语言">
-            <button id="lang-zh-btn" onclick="setLanguage('zh', true)" class="seg-btn" title="切换界面、桌面弹窗与聊天缓存提示为中文">中文</button>
-            <button id="lang-en-btn" onclick="setLanguage('en', true)" class="seg-btn is-active" title="Switch UI, desktop alerts &amp; chat banners to English">EN</button>
+        <div class="topbar-controls-stack">
+          <div class="topbar-pills">
+            <button id="auto-follow-chip" type="button" onclick="toggleStandaloneAutoFollow()" class="toggle-chip is-on auto-follow-chip hidden" data-mode="auto" data-i18n="autoFollowOnLabel" data-i18n-title="autoFollowOnTip" title="Auto-following latest active window — click to lock onto current conversation" aria-pressed="false">Auto-Follow: ON</button>
+            <div id="kv-keepalive-group" class="keepalive-group">
+              <button id="kv-keepalive-btn" onclick="toggleTtlKeepalive()" class="toggle-chip" data-enabled="0" data-used="0" data-max="1" data-interval="0" data-custom="0" data-cold="0" data-i18n-title="kvKeepaliveTip" title="Off by default. When enabled, sends a message requesting an OK reply about 60s before cache expiry. Each reply uses model input.">Auto-Keepalive: OFF</button>
+              <label class="keepalive-max-wrap" data-i18n-title="kvKeepaliveMaxTip" title="Max auto-keepalive count for this conversation window (1–20; clear input to follow global)">
+                <span>&times;</span>
+                <input id="kv-keepalive-max" type="number" min="1" max="20" step="1" value="1" class="keepalive-max-input" onchange="changeTtlKeepaliveMax(this.value)" onkeydown="if(event.key==='Enter'){const b=document.getElementById('kv-keepalive-btn');if(b&&b.dataset?.custom!=='1'&&String(this.value).trim()===String(b.dataset?.max||'')){changeTtlKeepaliveMax(this.value);}this.blur();}" />
+              </label>
+              <span class="keepalive-interval-wrap">
+                <select id="kv-keepalive-interval" class="keepalive-interval-select" onchange="changeTtlKeepaliveInterval(this.value)" data-i18n-title="kvKeepaliveIntervalTip" title="Keepalive trigger schedule for this window: Auto (existing adaptive TTL scheme), fixed interval (4min / 9min / 15min), or custom minutes (1–60min)">
+                  <option id="kv-keepalive-interval-opt-0" value="0" data-i18n="kvKeepaliveIntervalAuto">Auto</option>
+                  <option id="kv-keepalive-interval-opt-240" value="240" data-i18n="kvKeepaliveInterval4m">Fixed 4min</option>
+                  <option id="kv-keepalive-interval-opt-540" value="540" data-i18n="kvKeepaliveInterval9m">Fixed 9min</option>
+                  <option id="kv-keepalive-interval-opt-900" value="900" data-i18n="kvKeepaliveInterval15m">Fixed 15min</option>
+                  <option id="kv-keepalive-interval-opt-custom" value="custom" data-i18n="kvKeepaliveIntervalCustom">Custom</option>
+                </select>
+                <svg class="keepalive-interval-caret" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 4.5L6 7.5L9 4.5" /></svg>
+              </span>
+              <label id="kv-keepalive-interval-custom-wrap" class="keepalive-interval-custom-wrap hidden" data-i18n-title="kvKeepaliveIntervalCustomTip" title="Custom fixed keepalive interval in minutes (1–60; press Enter to apply)">
+                <input id="kv-keepalive-interval-custom" type="number" min="1" max="60" step="1" value="5" class="keepalive-interval-custom-input" onchange="changeTtlKeepaliveCustomMin(this.value)" onkeydown="if(event.key==='Enter'){changeTtlKeepaliveCustomMin(this.value);this.blur();}" />
+                <span>min</span>
+              </label>
+              <button id="kv-keepalive-follow-btn" onclick="resetTtlKeepaliveOverride()" class="keepalive-follow-btn hidden" data-i18n="kvKeepaliveFollowBtn" data-i18n-title="kvKeepaliveFollowTip" title="Clear this window's custom setting and follow global default (keeps used count)">Global</button>
+              <button id="kv-keepalive-reset-btn" onclick="resetTtlKeepalive()" class="keepalive-reset-btn hidden" data-i18n-title="kvKeepaliveResetTip" title="Reset used keepalive count for this conversation back to 0">&#8634;</button>
+            </div>
           </div>
-          <button id="palette-toggle-btn" type="button" onclick="togglePaletteMode()" class="icon-btn palette-btn is-macaron" data-palette="macaron" title="Palette: Macaron (click for Sakura Snow)" aria-label="Palette: Macaron (click for Sakura Snow)" aria-pressed="true">
-            <svg id="palette-icon-macaron" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <rect x="3" y="3" width="8" height="8" rx="2" fill="#FFC900" stroke="#141414" stroke-width="1.8" />
-              <rect x="13" y="3" width="8" height="8" rx="2" fill="#FF90E8" stroke="#141414" stroke-width="1.8" />
-              <rect x="3" y="13" width="8" height="8" rx="2" fill="#98F5FF" stroke="#141414" stroke-width="1.8" />
-              <rect x="13" y="13" width="8" height="8" rx="2" fill="#B1FF6B" stroke="#141414" stroke-width="1.8" />
-            </svg>
-            <svg id="palette-icon-sakura" class="hidden" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" fill="#FFE5EC" stroke="#FF8FAB" stroke-width="1.8" />
-              <circle cx="9.2" cy="9.6" r="2.2" fill="#FF8FAB" />
-              <circle cx="14.9" cy="9.9" r="1.9" fill="#FFC2D1" />
-              <circle cx="12.2" cy="15.0" r="2.0" fill="#733146" />
-            </svg>
-            <svg id="palette-icon-classic" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <rect x="3.5" y="3.5" width="7" height="7" rx="1.8" />
-              <rect x="13.5" y="3.5" width="7" height="7" rx="1.8" />
-              <rect x="3.5" y="13.5" width="7" height="7" rx="1.8" />
-              <rect x="13.5" y="13.5" width="7" height="7" rx="1.8" />
-            </svg>
-          </button>
-          <button id="theme-toggle-btn" type="button" onclick="cycleThemeMode(event)" onkeydown="handleThemeToggleKeydown(event)" oncontextmenu="resetThemeAuto(event)" class="icon-btn" title="Theme: Auto (click to toggle)" aria-label="Theme: Auto">
-            <svg id="theme-icon-auto" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" />
-              <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none" />
-            </svg>
-            <svg id="theme-icon-light" class="hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <circle cx="12" cy="12" r="4" />
-              <path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41" />
-            </svg>
-            <svg id="theme-icon-mocha" class="hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-            </svg>
-          </button>
-          <button id="popout-pin-btn" type="button" onclick="togglePopoutAlwaysOnTop()" class="icon-btn hidden" data-pinned="0" data-i18n-title="popoutPinOffTip" title="Pin companion window on top" aria-label="Pin companion window on top" aria-pressed="false">
-            <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12 17v5m-5-5h10l-1.5-4.5V6a1 1 0 00-1-1h-5a1 1 0 00-1 1v6.5L7 17z" />
-            </svg>
-          </button>
-          <button id="refresh-btn" onclick="refreshData(true)" class="icon-btn" data-i18n-title="refreshTip" title="Refresh Telemetry">
-            <svg id="refresh-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-          </button>
+
+          <div class="header-actions">
+            <button id="popout-window-btn" type="button" onclick="openPopoutCompanion()" class="popout-launch-btn" data-i18n-title="popoutOpenTip" title="Open Auto-Follow Companion Window (stays open across all conversations)" aria-label="Open Auto-Follow Companion Window">
+              <svg class="popout-launch-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M14 4h6m0 0v6m0-6L10 14M19 13v5a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h5" />
+              </svg>
+              <span id="popout-window-label" class="popout-launch-label" data-i18n="popoutOpenLabel">Mini Window</span>
+              <span id="popout-window-new-badge" class="popout-new-badge" data-i18n="popoutNewBadge">NEW</span>
+            </button>
+            <a id="github-star-link" class="star-link-tag" href="https://github.com/zou172866/Antigravity-agy-dart" target="_blank" rel="noopener noreferrer" onclick="handleHeaderStarClick()" data-i18n-title="starHeaderTip" title="Star or Watch Releases on GitHub for Antigravity compatibility fixes">
+              <span class="star-link-glyph" aria-hidden="true">★</span>
+              <span data-i18n="starHeaderLabel">Star</span>
+            </a>
+            <div id="lang-toggle" class="segmented" title="Switch Language / 切换界面与弹窗语言">
+              <button id="lang-zh-btn" onclick="setLanguage('zh', true)" class="seg-btn" title="切换界面、桌面弹窗与聊天缓存提示为中文">中文</button>
+              <button id="lang-en-btn" onclick="setLanguage('en', true)" class="seg-btn is-active" title="Switch UI, desktop alerts &amp; chat banners to English">EN</button>
+            </div>
+            <details id="appearance-menu-fold" class="appearance-menu-fold">
+              <summary id="appearance-menu-btn" class="icon-btn appearance-menu-btn palette-btn is-macaron" data-palette="macaron" data-theme-mode="auto" title="Appearance: Macaron · Auto (System)" aria-label="Appearance: Macaron · Auto (System)" aria-haspopup="menu" aria-expanded="false">
+                <span class="appearance-btn-icons" aria-hidden="true">
+                  <svg id="palette-icon-macaron" class="appearance-palette-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2" fill="#FFC900" stroke="#141414" stroke-width="1.8" /><rect x="13" y="3" width="8" height="8" rx="2" fill="#FF90E8" stroke="#141414" stroke-width="1.8" /><rect x="3" y="13" width="8" height="8" rx="2" fill="#98F5FF" stroke="#141414" stroke-width="1.8" /><rect x="13" y="13" width="8" height="8" rx="2" fill="#B1FF6B" stroke="#141414" stroke-width="1.8" /></svg>
+                  <svg id="palette-icon-sakura" class="appearance-palette-icon hidden" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="#FFE5EC" stroke="#FF8FAB" stroke-width="1.8" /><circle cx="9.2" cy="9.6" r="2.2" fill="#FF8FAB" /><circle cx="14.9" cy="9.9" r="1.9" fill="#FFC2D1" /><circle cx="12.2" cy="15.0" r="2.0" fill="#733146" /></svg>
+                  <svg id="palette-icon-unit00" class="appearance-palette-icon hidden" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" fill="#E9F5FD" stroke="#246EA8" stroke-width="1.8" /><path d="M3 7.5h18" stroke="#68A5D4" stroke-width="1.2" /><rect x="6.5" y="10.2" width="4.4" height="7.2" rx="1.6" stroke="#173A54" stroke-width="1.7" /><rect x="13.1" y="10.2" width="4.4" height="7.2" rx="1.6" stroke="#246EA8" stroke-width="1.7" /><circle cx="17.5" cy="5.3" r="1.1" fill="#C43B59" /></svg>
+                  <svg id="palette-icon-classic" class="appearance-palette-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.8" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.8" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.8" /></svg>
+                  <svg id="theme-icon-auto" class="appearance-theme-icon" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none" /></svg>
+                  <svg id="theme-icon-light" class="appearance-theme-icon hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41" /></svg>
+                  <svg id="theme-icon-mocha" class="appearance-theme-icon hidden" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg>
+                </span>
+                <svg class="appearance-caret" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3 4.5L6 7.5L9 4.5" /></svg>
+              </summary>
+              <div id="appearance-menu-popover" class="appearance-menu-popover" role="menu" data-i18n-aria-label="appearanceMenuLabel" aria-label="Appearance settings">
+                <div class="appearance-menu-section" role="group" data-i18n-aria-label="appearancePaletteSection" aria-label="Palette">
+                  <div class="appearance-menu-heading" data-i18n="appearancePaletteSection">Palette</div>
+                  <div class="appearance-palette-list">
+                    <button id="appearance-palette-macaron" type="button" class="appearance-option is-active" role="menuitemradio" aria-checked="true" data-palette-option="macaron" onclick="selectPaletteMode('macaron')"><span class="appearance-swatch" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="8" height="8" rx="2" fill="#FFC900" stroke="#141414" stroke-width="1.8" /><rect x="13" y="3" width="8" height="8" rx="2" fill="#FF90E8" stroke="#141414" stroke-width="1.8" /><rect x="3" y="13" width="8" height="8" rx="2" fill="#98F5FF" stroke="#141414" stroke-width="1.8" /><rect x="13" y="13" width="8" height="8" rx="2" fill="#B1FF6B" stroke="#141414" stroke-width="1.8" /></svg></span><span class="appearance-option-label" data-i18n="paletteMacaron">Macaron</span><span class="appearance-option-check" aria-hidden="true">✓</span></button>
+                    <button id="appearance-palette-sakura" type="button" class="appearance-option" role="menuitemradio" aria-checked="false" data-palette-option="sakura" onclick="selectPaletteMode('sakura')"><span class="appearance-swatch" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="#FFE5EC" stroke="#FF8FAB" stroke-width="1.8" /><circle cx="9.2" cy="9.6" r="2.2" fill="#FF8FAB" /><circle cx="14.9" cy="9.9" r="1.9" fill="#FFC2D1" /><circle cx="12.2" cy="15.0" r="2.0" fill="#733146" /></svg></span><span class="appearance-option-label" data-i18n="paletteSakura">Sakura Snow</span><span class="appearance-option-check" aria-hidden="true">✓</span></button>
+                    <button id="appearance-palette-unit00" type="button" class="appearance-option" role="menuitemradio" aria-checked="false" data-palette-option="unit00" onclick="selectPaletteMode('unit00')"><span class="appearance-swatch" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="18" height="18" rx="3" fill="#E9F5FD" stroke="#246EA8" stroke-width="1.8" /><path d="M3 7.5h18" stroke="#68A5D4" stroke-width="1.2" /><rect x="6.5" y="10.2" width="4.4" height="7.2" rx="1.6" stroke="#173A54" stroke-width="1.7" /><rect x="13.1" y="10.2" width="4.4" height="7.2" rx="1.6" stroke="#246EA8" stroke-width="1.7" /><circle cx="17.5" cy="5.3" r="1.1" fill="#C43B59" /></svg></span><span class="appearance-option-label" data-i18n="paletteUnit00">Unit-00</span><span class="appearance-option-check" aria-hidden="true">✓</span></button>
+                    <button id="appearance-palette-classic" type="button" class="appearance-option" role="menuitemradio" aria-checked="false" data-palette-option="classic" onclick="selectPaletteMode('classic')"><span class="appearance-swatch" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8" /><rect x="13.5" y="3.5" width="7" height="7" rx="1.8" /><rect x="3.5" y="13.5" width="7" height="7" rx="1.8" /><rect x="13.5" y="13.5" width="7" height="7" rx="1.8" /></svg></span><span class="appearance-option-label" data-i18n="paletteClassic">Classic</span><span class="appearance-option-check" aria-hidden="true">✓</span></button>
+                  </div>
+                </div>
+                <div class="appearance-menu-divider" role="separator"></div>
+                <div class="appearance-menu-section" role="group" data-i18n-aria-label="appearanceThemeSection" aria-label="Mode">
+                  <div class="appearance-menu-heading" data-i18n="appearanceThemeSection">Mode</div>
+                  <div class="appearance-theme-row">
+                    <button id="appearance-theme-auto" type="button" class="appearance-mode-btn is-active" role="menuitemradio" aria-checked="true" data-theme-option="auto" onclick="selectThemeMode('auto')"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none" /></svg><span data-i18n="themeModeAutoShort">Auto</span></button>
+                    <button id="appearance-theme-light" type="button" class="appearance-mode-btn" role="menuitemradio" aria-checked="false" data-theme-option="light" onclick="selectThemeMode('light')"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path stroke-linecap="round" d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41" /></svg><span data-i18n="themeModeLight">Light</span></button>
+                    <button id="appearance-theme-mocha" type="button" class="appearance-mode-btn" role="menuitemradio" aria-checked="false" data-theme-option="mocha" onclick="selectThemeMode('mocha')"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" /></svg><span data-i18n="themeModeMochaShort">Dark</span></button>
+                  </div>
+                </div>
+              </div>
+            </details>
+            <button id="popout-pin-btn" type="button" onclick="togglePopoutAlwaysOnTop()" class="icon-btn hidden" data-pinned="0" data-i18n-title="popoutPinOffTip" title="Pin companion window on top" aria-label="Pin companion window on top" aria-pressed="false">
+              <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 17v5m-5-5h10l-1.5-4.5V6a1 1 0 00-1-1h-5a1 1 0 00-1 1v6.5L7 17z" />
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -294,6 +306,23 @@
           </div>
           <div id="kv-warm-now-note" class="warm-now-note hidden"></div>
         </div>
+
+        <button id="popout-quota-strip" type="button" onclick="refreshQuotaData(true)" class="popout-quota-strip hidden" data-i18n-title="quotaClickRefreshTip" title="Gemini quota — click to refresh" aria-label="Gemini quota">
+          <span class="popout-quota-col" id="popout-quota-col-5h" data-level="ok">
+            <span class="popout-quota-head">
+              <span class="popout-quota-label" id="popout-quota-label-5h" data-i18n="quota5hShort">5h</span>
+              <span id="popout-quota-val-5h" class="popout-quota-val">--%</span>
+            </span>
+            <span class="popout-quota-track" aria-hidden="true"><span id="popout-quota-bar-5h" class="popout-quota-fill" style="width: 0%;"></span></span>
+          </span>
+          <span class="popout-quota-col" id="popout-quota-col-wk" data-level="ok">
+            <span class="popout-quota-head">
+              <span class="popout-quota-label" id="popout-quota-label-wk" data-i18n="quotaWkShort">Wk</span>
+              <span id="popout-quota-val-wk" class="popout-quota-val">--%</span>
+            </span>
+            <span class="popout-quota-track" aria-hidden="true"><span id="popout-quota-bar-wk" class="popout-quota-fill" style="width: 0%;"></span></span>
+          </span>
+        </button>
 
         <div id="popout-handoff-bar" class="popout-handoff-bar" aria-label="Quick Handoff Actions">
           <div class="popout-handoff-actions">

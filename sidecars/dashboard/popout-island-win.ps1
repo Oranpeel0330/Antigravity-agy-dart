@@ -11,6 +11,8 @@ $initTheme = if ($env:AGY_DART_ISLAND_THEME) { $env:AGY_DART_ISLAND_THEME.Trim()
 $initPalette = if ($env:AGY_DART_ISLAND_PALETTE) { $env:AGY_DART_ISLAND_PALETTE.Trim().ToLowerInvariant() } else { "macaron" }
 $initLang = if ($env:AGY_DART_ISLAND_LANG) { $env:AGY_DART_ISLAND_LANG.Trim().ToLowerInvariant() } else { "zh" }
 $initPin = if ($env:AGY_DART_ISLAND_PIN -eq "0") { $false } else { $true }
+$initShowQuota = if ($env:AGY_DART_ISLAND_SHOW_QUOTA -eq "0") { $false } else { $true }
+$initHostOnly = if ($env:AGY_DART_ISLAND_HOST_ONLY -eq "0") { $false } else { $true }
 $initConvId = if ($env:AGY_DART_ISLAND_CONV_ID) { $env:AGY_DART_ISLAND_CONV_ID.Trim() } else { "" }
 $isDemoMode = ($env:AGY_DART_ISLAND_DEMO -eq "1")
 
@@ -33,7 +35,7 @@ if (-not $isDemoMode -and -not (Test-SafeLoopbackBase $apiBase)) {
 }
 
 if ($initTheme -ne "mocha") { $initTheme = "light" }
-if ($initPalette -ne "sakura" -and $initPalette -ne "classic") { $initPalette = "macaron" }
+if ($initPalette -ne "sakura" -and $initPalette -ne "unit00" -and $initPalette -ne "classic") { $initPalette = "macaron" }
 if ($initLang -ne "en") { $initLang = "zh" }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Xaml
@@ -90,8 +92,38 @@ namespace AgyDartIsland {
     private const int WM_RBUTTONUP = 0x0205;
     private const int MA_NOACTIVATE = 3;
     private const uint MONITOR_DEFAULTTONEAREST = 2;
+    private const int SW_HIDE = 0;
+    private const int SW_SHOWNA = 8;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    private const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
+    private const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
+    private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+    private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
+    private delegate void WinEventDelegate(
+      IntPtr hWinEventHook,
+      uint eventType,
+      IntPtr hwnd,
+      int idObject,
+      int idChild,
+      uint dwEventThread,
+      uint dwmsEventTime
+    );
+
+    private static readonly uint _ownPid = (uint)Process.GetCurrentProcess().Id;
+    private static readonly HwndSourceHook _wndProcHook = new HwndSourceHook(WndProc);
     private static volatile bool _allowActivation = false;
+    private static HwndSource _attachedSource = null;
+    private static WinEventDelegate _winEventCb = null;
+    private static IntPtr _fgHook = IntPtr.Zero;
+    private static IntPtr _minHook = IntPtr.Zero;
+    private static Dispatcher _fgDispatcher = null;
+    private static Action _onForegroundChanged = null;
+    private static int _fgNotifyQueued = 0;
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
     private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
@@ -110,6 +142,47 @@ namespace AgyDartIsland {
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern bool GetMonitorInfo(IntPtr hMonitor, ref NativeMonitorInfo lpmi);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetWinEventHook(
+      uint eventMin,
+      uint eventMax,
+      IntPtr hmodWinEventProc,
+      WinEventDelegate lpfnWinEventProc,
+      uint idProcess,
+      uint idThread,
+      uint dwFlags
+    );
+
+    [DllImport("user32.dll")]
+    private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool QueryFullProcessImageName(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     private static long GetWindowLongAuto(IntPtr hWnd, int nIndex) {
       if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, nIndex).ToInt64();
@@ -137,7 +210,177 @@ namespace AgyDartIsland {
       } catch {}
       HwndSource src = HwndSource.FromHwnd(hwnd);
       if (src != null) {
-        src.AddHook(new HwndSourceHook(WndProc));
+        _attachedSource = src;
+        src.AddHook(_wndProcHook);
+      }
+    }
+
+    public static void AttachForegroundWatcher(Dispatcher dispatcher, Action onChanged) {
+      DetachForegroundWatcher();
+      if (dispatcher == null || onChanged == null) return;
+      _fgDispatcher = dispatcher;
+      _onForegroundChanged = onChanged;
+      _winEventCb = new WinEventDelegate(OnWinEvent);
+      uint flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+      try {
+        _fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _winEventCb, 0, 0, flags);
+        _minHook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, IntPtr.Zero, _winEventCb, 0, 0, flags);
+      } catch {}
+    }
+
+    public static void DetachForegroundWatcher() {
+      if (_fgHook != IntPtr.Zero) {
+        try { UnhookWinEvent(_fgHook); } catch {}
+        _fgHook = IntPtr.Zero;
+      }
+      if (_minHook != IntPtr.Zero) {
+        try { UnhookWinEvent(_minHook); } catch {}
+        _minHook = IntPtr.Zero;
+      }
+      _onForegroundChanged = null;
+      _fgDispatcher = null;
+      _winEventCb = null;
+      Interlocked.Exchange(ref _fgNotifyQueued, 0);
+    }
+
+    public static void DetachWindow() {
+      DetachForegroundWatcher();
+      if (_attachedSource != null) {
+        try { _attachedSource.RemoveHook(_wndProcHook); } catch {}
+        _attachedSource = null;
+      }
+    }
+
+    private static void OnWinEvent(
+      IntPtr hWinEventHook,
+      uint eventType,
+      IntPtr hwnd,
+      int idObject,
+      int idChild,
+      uint dwEventThread,
+      uint dwmsEventTime
+    ) {
+      Dispatcher d = _fgDispatcher;
+      if (d == null || _onForegroundChanged == null) return;
+      if (Interlocked.CompareExchange(ref _fgNotifyQueued, 1, 0) != 0) return;
+      try {
+        d.BeginInvoke(DispatcherPriority.Normal, new Action(() => {
+          Interlocked.Exchange(ref _fgNotifyQueued, 0);
+          Action cb = _onForegroundChanged;
+          if (cb != null) {
+            try { cb(); } catch {}
+          }
+        }));
+      } catch {
+        Interlocked.Exchange(ref _fgNotifyQueued, 0);
+      }
+    }
+
+    public static bool IsHostProcessImagePath(string fullPath) {
+      if (string.IsNullOrEmpty(fullPath)) return false;
+      string trimmed = fullPath.Trim();
+      if (trimmed.Length == 0) return false;
+      string norm = trimmed.Replace('/', '\\');
+      int slash = norm.LastIndexOf('\\');
+      string fileName = slash >= 0 ? norm.Substring(slash + 1) : norm;
+      string lowerFile = fileName.ToLowerInvariant();
+      if (lowerFile.EndsWith(".exe", StringComparison.Ordinal)) {
+        lowerFile = lowerFile.Substring(0, lowerFile.Length - 4);
+      }
+      if (
+        lowerFile == "antigravity" ||
+        lowerFile == "antigravity ide" ||
+        lowerFile == "antigravity-ide" ||
+        lowerFile == "antigravity-desktop"
+      ) {
+        return true;
+      }
+      if (lowerFile == "electron") {
+        string lowerPath = norm.ToLowerInvariant();
+        if (
+          lowerPath.IndexOf("\\antigravity\\", StringComparison.Ordinal) >= 0 ||
+          lowerPath.IndexOf("\\antigravity ide\\", StringComparison.Ordinal) >= 0
+        ) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    private static string GetProcessImagePath(uint pid) {
+      if (pid == 0) return "";
+      IntPtr hProc = IntPtr.Zero;
+      try {
+        hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc != IntPtr.Zero) {
+          uint cap = 1024;
+          StringBuilder sb = new StringBuilder((int)cap);
+          if (QueryFullProcessImageName(hProc, 0, sb, ref cap) && cap > 0) {
+            return sb.ToString(0, (int)cap);
+          }
+        }
+      } catch {
+      } finally {
+        if (hProc != IntPtr.Zero) {
+          try { CloseHandle(hProc); } catch {}
+        }
+      }
+      try {
+        using (Process p = Process.GetProcessById((int)pid)) {
+          return p.ProcessName ?? "";
+        }
+      } catch {
+        return "";
+      }
+    }
+
+    public static bool IsHostForegroundActive(Window window) {
+      try {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        IntPtr ownHwnd = IntPtr.Zero;
+        if (window != null) {
+          ownHwnd = new WindowInteropHelper(window).Handle;
+        }
+        if (ownHwnd != IntPtr.Zero && fg == ownHwnd) return true;
+        uint pid = 0;
+        GetWindowThreadProcessId(fg, out pid);
+        if (pid == 0) return false;
+        if (pid == _ownPid) return true;
+        if (IsIconic(fg)) return false;
+        string imagePath = GetProcessImagePath(pid);
+        return IsHostProcessImagePath(imagePath);
+      } catch {
+        return true;
+      }
+    }
+
+    public static bool IsOverlayVisible(Window window) {
+      if (window == null) return false;
+      try {
+        IntPtr hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero) return false;
+        return IsWindowVisible(hwnd);
+      } catch {
+        return false;
+      }
+    }
+
+    public static bool SetOverlayVisible(Window window, bool visible, bool wantTopmost) {
+      if (window == null) return false;
+      try {
+        IntPtr hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero) return false;
+        if (visible) {
+          ShowWindow(hwnd, SW_SHOWNA);
+          IntPtr insertAfter = wantTopmost ? new IntPtr(-1) : new IntPtr(-2);
+          SetWindowPos(hwnd, insertAfter, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        } else {
+          ShowWindow(hwnd, SW_HIDE);
+        }
+        return IsWindowVisible(hwnd);
+      } catch {
+        return visible;
       }
     }
 
@@ -808,6 +1051,10 @@ namespace AgyDartIsland {
     }
 
     public void PostJsonTaggedAsync(int reqId, string route, string jsonBody) {
+      PostJsonTaggedAsync(reqId, route, jsonBody, 2500);
+    }
+
+    public void PostJsonTaggedAsync(int reqId, string route, string jsonBody, int timeoutMs) {
       if (_stopped || string.IsNullOrEmpty(_apiBase)) {
         if (reqId > 0 && _onPostResult != null && !_stopped) {
           _dispatcher.BeginInvoke(new Action(() => {
@@ -818,10 +1065,11 @@ namespace AgyDartIsland {
       }
       string url = _apiBase + route;
       string body = string.IsNullOrEmpty(jsonBody) ? "{}" : jsonBody;
+      int effTimeout = timeoutMs >= 500 ? timeoutMs : 2500;
       ThreadPool.QueueUserWorkItem(delegate {
         string result = null;
         try {
-          HttpWebRequest req = CreateRequest(url, "POST", 2500);
+          HttpWebRequest req = CreateRequest(url, "POST", effTimeout);
           req.ContentType = "application/json; charset=utf-8";
           byte[] bytes = Encoding.UTF8.GetBytes(body);
           req.ContentLength = bytes.Length;
@@ -1045,6 +1293,7 @@ $xamlString = @'
   Background="Transparent"
   Topmost="True"
   ShowInTaskbar="False"
+  ShowActivated="False"
   ResizeMode="NoResize"
   UseLayoutRounding="False"
   SnapsToDevicePixels="False"
@@ -1083,8 +1332,8 @@ $xamlString = @'
     </Style>
 
     <Style x:Key="FlatIconBtn" TargetType="Button">
-      <Setter Property="Width" Value="22"/>
-      <Setter Property="Height" Value="22"/>
+      <Setter Property="Width" Value="20"/>
+      <Setter Property="Height" Value="20"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
       <Setter Property="Template">
@@ -1095,7 +1344,7 @@ $xamlString = @'
               Background="{TemplateBinding Background}"
               BorderBrush="{TemplateBinding BorderBrush}"
               BorderThickness="{TemplateBinding BorderThickness}"
-              CornerRadius="11">
+              CornerRadius="10">
               <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
@@ -1146,7 +1395,7 @@ $xamlString = @'
 
     <Style x:Key="TinySpinBtn" TargetType="Button">
       <Setter Property="FontFamily" Value="Source Han Sans CN"/>
-      <Setter Property="Width" Value="15"/>
+      <Setter Property="Width" Value="14"/>
       <Setter Property="Height" Value="18"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="0"/>
@@ -1293,6 +1542,7 @@ $xamlString = @'
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
 
           <!-- Row 0: Custom frameless top micro control strip -->
@@ -1306,12 +1556,12 @@ $xamlString = @'
               <Button
                 x:Name="AutoFollowBtn"
                 Style="{StaticResource FlatMicroBtn}"
-                Padding="7,2"
+                Padding="5.5,2"
                 BorderThickness="1.2"
                 FontSize="10.5"
                 FontWeight="Bold"
                 Content="自动跟随"
-                Margin="0,0,5,0"/>
+                Margin="0,0,4,0"/>
 
               <Border x:Name="KeepaliveGroup" CornerRadius="10" BorderThickness="1.2" VerticalAlignment="Center">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
@@ -1320,7 +1570,7 @@ $xamlString = @'
                     Style="{StaticResource FlatMicroBtn}"
                     BorderThickness="0"
                     Background="Transparent"
-                    Padding="7,2,5,2"
+                    Padding="6,2,4,2"
                     FontSize="10.5"
                     FontWeight="Bold"
                     Content="保活: 关"/>
@@ -1340,16 +1590,35 @@ $xamlString = @'
             </StackPanel>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-              <Button x:Name="LockExpandBtn" Style="{StaticResource FlatIconBtn}" BorderThickness="1.2" Margin="0,0,3,0">
-                <Viewbox Width="11" Height="11">
+              <Button x:Name="QuotaToggleBtn" Style="{StaticResource FlatIconBtn}" BorderThickness="1.2" Margin="0,0,2,0" Visibility="Collapsed">
+                <Viewbox Width="10.5" Height="10.5">
+                  <Canvas Width="24" Height="24">
+                    <Path x:Name="QuotaToggleArc" Data="M4.5 17a8.5 8.5 0 1115 0" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Path x:Name="QuotaToggleNeedle" Data="M12 16l4-5.5" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Ellipse x:Name="QuotaTogglePivot" Width="3.2" Height="3.2" Canvas.Left="10.4" Canvas.Top="14.4"/>
+                  </Canvas>
+                </Viewbox>
+              </Button>
+
+              <Button x:Name="HostOnlyBtn" Style="{StaticResource FlatIconBtn}" BorderThickness="1.2" Margin="0,0,2,0">
+                <Viewbox Width="10.5" Height="10.5">
+                  <Canvas Width="24" Height="24">
+                    <Path x:Name="HostOnlyFrame" Data="M3.5 5.5A2 2 0 015.5 3.5h13a2 2 0 012 2v13a2 2 0 01-2 2h-13a2 2 0 01-2-2v-13zM3.5 9h17" StrokeThickness="2.1" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                    <Path x:Name="HostOnlyPill" Data="M8.5 14.5h7" StrokeThickness="2.8" StrokeStartLineCap="Round"/>
+                  </Canvas>
+                </Viewbox>
+              </Button>
+
+              <Button x:Name="LockExpandBtn" Style="{StaticResource FlatIconBtn}" BorderThickness="1.2" Margin="0,0,2,0">
+                <Viewbox Width="10.5" Height="10.5">
                   <Canvas Width="24" Height="24">
                     <Path x:Name="LockExpandIcon" Data="M12 17v5m-5-5h10l-1.5-4.5V6a1 1 0 00-1-1h-5a1 1 0 00-1 1v6.5L7 17z" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                   </Canvas>
                 </Viewbox>
               </Button>
 
-              <Button x:Name="ThemeBtn" Style="{StaticResource FlatIconBtn}" BorderThickness="1.2" Margin="0,0,3,0">
-                <Viewbox Width="11" Height="11">
+              <Button x:Name="ThemeBtn" Style="{StaticResource FlatIconBtn}" BorderThickness="1.2" Margin="0,0,2,0">
+                <Viewbox Width="10.5" Height="10.5">
                   <Canvas Width="24" Height="24">
                     <Path x:Name="ThemeIconRing" Data="M12 3a9 9 0 100 18 9 9 0 000-18z" StrokeThickness="2.2"/>
                     <Path x:Name="ThemeIconHalf" Data="M12 3a9 9 0 010 18z"/>
@@ -1357,8 +1626,8 @@ $xamlString = @'
                 </Viewbox>
               </Button>
 
-              <Button x:Name="RefreshBtn" Style="{StaticResource FlatIconBtn}" BorderThickness="1.2" Margin="0,0,3,0">
-                <Viewbox Width="11" Height="11">
+              <Button x:Name="RefreshBtn" Style="{StaticResource FlatIconBtn}" BorderThickness="1.2" Margin="0,0,2,0">
+                <Viewbox Width="10.5" Height="10.5">
                   <Canvas Width="24" Height="24">
                     <Path x:Name="RefreshIcon" Data="M4 4v5h5M20 20v-5h-5M20 9A8 8 0 005.6 5.6L4 9m16 6l-1.6 3.4A8 8 0 014 15" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                   </Canvas>
@@ -1366,7 +1635,7 @@ $xamlString = @'
               </Button>
 
               <Button x:Name="CloseBtn" Style="{StaticResource FlatIconBtn}" BorderThickness="1.2">
-                <Viewbox Width="10" Height="10">
+                <Viewbox Width="9.5" Height="9.5">
                   <Canvas Width="24" Height="24">
                     <Path x:Name="CloseIcon" Data="M6 6l12 12M18 6L6 18" StrokeThickness="2.5" StrokeStartLineCap="Round"/>
                   </Canvas>
@@ -1499,8 +1768,71 @@ $xamlString = @'
             </Border>
           </StackPanel>
 
-          <!-- Row 3: Quick Handoff Action Buttons -->
-          <Grid Grid.Row="3">
+          <!-- Row 3: Gemini Quota Row (side-by-side 5h & Weekly compact bars; hidden when unavailable) -->
+          <Border
+            x:Name="QuotaRow"
+            Grid.Row="3"
+            Margin="0,0,0,8"
+            Padding="7,5,7,6"
+            CornerRadius="10"
+            BorderThickness="1"
+            Cursor="Hand"
+            Visibility="Collapsed">
+            <Grid>
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+
+              <StackPanel x:Name="Quota5hCol" Grid.Column="0">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock x:Name="Quota5hLabel" Grid.Column="0" Text="5h" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                  <TextBlock
+                    x:Name="Quota5hValue"
+                    Grid.Column="1"
+                    Text="--%"
+                    FontSize="9.5"
+                    FontWeight="Bold"
+                    Typography.NumeralAlignment="Tabular"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"/>
+                </Grid>
+                <Border x:Name="Quota5hTrack" Height="4.5" CornerRadius="2.25" BorderThickness="0.8" Margin="0,3.5,0,0" ClipToBounds="True">
+                  <Border x:Name="Quota5hFill" HorizontalAlignment="Left" Width="4" Height="2.9" CornerRadius="1.5"/>
+                </Border>
+              </StackPanel>
+
+              <StackPanel x:Name="QuotaWkCol" Grid.Column="2">
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock x:Name="QuotaWkLabel" Grid.Column="0" Text="周" FontSize="9.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                  <TextBlock
+                    x:Name="QuotaWkValue"
+                    Grid.Column="1"
+                    Text="--%"
+                    FontSize="9.5"
+                    FontWeight="Bold"
+                    Typography.NumeralAlignment="Tabular"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"/>
+                </Grid>
+                <Border x:Name="QuotaWkTrack" Height="4.5" CornerRadius="2.25" BorderThickness="0.8" Margin="0,3.5,0,0" ClipToBounds="True">
+                  <Border x:Name="QuotaWkFill" HorizontalAlignment="Left" Width="4" Height="2.9" CornerRadius="1.5"/>
+                </Border>
+              </StackPanel>
+            </Grid>
+          </Border>
+
+          <!-- Row 4: Quick Handoff Action Buttons -->
+          <Grid Grid.Row="4">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*"/>
               <ColumnDefinition Width="7"/>
@@ -1517,7 +1849,7 @@ $xamlString = @'
 
 $reader = New-Object System.Xml.XmlNodeReader ([xml]$xamlString)
 $window = [Windows.Markup.XamlReader]::Load($reader)
-$window.Topmost = $initPin
+$window.Topmost = if ($initHostOnly) { $true } else { $initPin }
 
 $el = @{}
 @(
@@ -1528,11 +1860,15 @@ $el = @{}
   "PillDivider", "PillTtlPrefix", "PillTtlText", "PillKeepaliveIcon",
   "ExpandedView", "ExpandedScale", "ExpandedTranslate",
   "AutoFollowBtn", "KeepaliveGroup", "KeepaliveToggleBtn", "KeepaliveSep", "KeepaliveMinusBtn", "KeepaliveMaxText", "KeepalivePlusBtn",
+  "QuotaToggleBtn", "QuotaToggleArc", "QuotaToggleNeedle", "QuotaTogglePivot",
+  "HostOnlyBtn", "HostOnlyFrame", "HostOnlyPill",
   "LockExpandBtn", "LockExpandIcon", "ThemeBtn", "ThemeIconRing", "ThemeIconHalf", "RefreshBtn", "RefreshIcon", "CloseBtn", "CloseIcon",
   "HeroBox", "HeroLabel", "HeroTokens", "PctPill", "HeroPct", "WatermarkPill", "HeroWatermark",
   "HeroTrack", "HeroTrackInner", "HeroFill", "ThermBulbOuter", "ThermBulbFill", "ThermNeckBridge",
   "Tick1", "Tick2", "Tick3", "Tick4", "Tick5", "Tick6", "Tick7",
   "TtlLabel", "TtlValueText", "TtlTrack", "TtlFill",
+  "QuotaRow", "Quota5hCol", "Quota5hLabel", "Quota5hValue", "Quota5hTrack", "Quota5hFill",
+  "QuotaWkCol", "QuotaWkLabel", "QuotaWkValue", "QuotaWkTrack", "QuotaWkFill",
   "CopyPromptBtn", "CopyBriefBtn"
 ) | ForEach-Object { $el[$_] = $window.FindName($_) }
 
@@ -1676,6 +2012,54 @@ $themes = [ordered]@{
     TtlBarOk = "#FF8FAB"; TtlBarWarn = "#F7BCA4"; TtlBarCrit = "#E0527B"
     BorderThick = 1.4
   }
+  "unit00:light" = @{
+    Palette = "unit00"; Theme = "light"
+    ShellBg = "#FAF8FCFF"; ShellBorder = "#68A5D4"; ShadowColor = "#1B5A8C"; ShadowOpacity = 0.16
+    HeroBg = "#FFFFFF"; HeroBorderOk = "#87B9DF"; HeroBorderWarn = "#C96A1B"; HeroBorderCrit = "#C43B59"
+    TextPrimary = "#173A54"; TextMuted = "#3C6888"; Divider = "#BAD9EE"
+    TrackBg = "#DFEFFB"; TrackBorder = "#87B9DF"
+    TickNormal = "#88246EA8"; TickWarn = "#CCC96A1B"; TickCrit = "#CCC43B59"
+    FillOk1 = "#5CA4DF"; FillOk2 = "#246EA8"
+    FillWarn1 = "#F0A45C"; FillWarn2 = "#C96A1B"
+    FillCrit1 = "#E05574"; FillCrit2 = "#C43B59"
+    OkColor = "#135D4F"; OkBg = "#E6F7F3"; OkBorder = "#8CD4C5"
+    WarnColor = "#8C4508"; WarnBg = "#FFF4E8"; WarnBorder = "#F0B982"
+    CritColor = "#99213E"; CritBg = "#FDECEF"; CritBorder = "#ECA3B4"
+    AccentBg = "#246EA8"; AccentFg = "#FFFFFF"; AccentBorder = "#1B5A8C"
+    ChipOnBg = "#D6EBFC"; ChipOnFg = "#173A54"; ChipOnBorder = "#68A5D4"
+    ChipLockBg = "#FFF4E8"; ChipLockFg = "#8C4508"; ChipLockBorder = "#C96A1B"
+    KeepOnBg = "#E3F2FD"; KeepOnFg = "#1B5A8C"; KeepOnBorder = "#68A5D4"
+    KeepOffBg = "#F1F8FE"; KeepOffFg = "#3C6888"; KeepOffBorder = "#BAD9EE"
+    IconBg = "#F1F8FE"; IconFg = "#173A54"; IconBorder = "#BAD9EE"
+    SecBtnBg = "#FFFFFF"; SecBtnFg = "#173A54"; SecBtnBorder = "#87B9DF"
+    TtlOk = "#1B5A8C"; TtlWarn = "#8C4508"; TtlCrit = "#99213E"
+    TtlBarOk = "#246EA8"; TtlBarWarn = "#C96A1B"; TtlBarCrit = "#C43B59"
+    BorderThick = 1.4
+  }
+  "unit00:mocha" = @{
+    Palette = "unit00"; Theme = "mocha"
+    ShellBg = "#F20A141E"; ShellBorder = "#3F76A3"; ShadowColor = "#000000"; ShadowOpacity = 0.50
+    HeroBg = "#112030"; HeroBorderOk = "#264866"; HeroBorderWarn = "#F0A45C"; HeroBorderCrit = "#F06482"
+    TextPrimary = "#E4F2FC"; TextMuted = "#82B0D2"; Divider = "#264866"
+    TrackBg = "#071018"; TrackBorder = "#264866"
+    TickNormal = "#66E4F2FC"; TickWarn = "#CCF7BE84"; TickCrit = "#CCF06482"
+    FillOk1 = "#87CEF7"; FillOk2 = "#4BA3DF"
+    FillWarn1 = "#F7BE84"; FillWarn2 = "#F0A45C"
+    FillCrit1 = "#FF8BA4"; FillCrit2 = "#F06482"
+    OkColor = "#6EE3CB"; OkBg = "#264CD4B8"; OkBorder = "#664CD4B8"
+    WarnColor = "#F7BE84"; WarnBg = "#26F0A45C"; WarnBorder = "#66F0A45C"
+    CritColor = "#FF8BA4"; CritBg = "#2CF06482"; CritBorder = "#88F06482"
+    AccentBg = "#66BDF2"; AccentFg = "#07131D"; AccentBorder = "#87CEF7"
+    ChipOnBg = "#2666BDF2"; ChipOnFg = "#8CD0F8"; ChipOnBorder = "#3F76A3"
+    ChipLockBg = "#26F0A45C"; ChipLockFg = "#F7BE84"; ChipLockBorder = "#F0A45C"
+    KeepOnBg = "#2666BDF2"; KeepOnFg = "#8CD0F8"; KeepOnBorder = "#3F76A3"
+    KeepOffBg = "#162A3E"; KeepOffFg = "#82B0D2"; KeepOffBorder = "#264866"
+    IconBg = "#162A3E"; IconFg = "#E4F2FC"; IconBorder = "#264866"
+    SecBtnBg = "#162A3E"; SecBtnFg = "#E4F2FC"; SecBtnBorder = "#3F76A3"
+    TtlOk = "#8CD0F8"; TtlWarn = "#F7BE84"; TtlCrit = "#FF8BA4"
+    TtlBarOk = "#66BDF2"; TtlBarWarn = "#F0A45C"; TtlBarCrit = "#F06482"
+    BorderThick = 1.4
+  }
   "classic:light" = @{
     Palette = "classic"; Theme = "light"
     ShellBg = "#FAFFFFFF"; ShellBorder = "#CBD2DC"; ShadowColor = "#0F172A"; ShadowOpacity = 0.16
@@ -1726,50 +2110,78 @@ $themes = [ordered]@{
   }
 }
 
-$themeOrder = @("macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "classic:light", "classic:mocha")
+$themeOrder = @("macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "unit00:light", "unit00:mocha", "classic:light", "classic:mocha")
 $initThemeKey = "$initPalette`:$initTheme"
 if (-not $themes.Contains($initThemeKey)) { $initThemeKey = "macaron:light" }
 
+$script:UnixEpochUtc = New-Object System.DateTime(1970, 1, 1, 0, 0, 0, [System.DateTimeKind]::Utc)
+
 $state = @{
-  ThemeKey           = $initThemeKey
-  Lang               = $initLang
-  Expanded           = $false
-  Peeking            = $false
-  LockedOpen         = $false
-  PillOnly           = $false
-  Topmost            = $initPin
-  AutoFollow         = $true
-  ActiveConvId       = $initConvId
-  LockedConvId       = ""
-  ActivePhase        = "IDLE"
-  IsBusy             = $false
-  LastPrefsSeq       = [int64]-1
-  LastFocusSeq       = [int64]-1
-  KeepaliveOn        = $false
-  KeepaliveUsed      = 0
-  KeepaliveMax       = 1
-  HasUsage           = $false
-  ContextTokens      = 0
-  WindowTokens       = 200000
-  ContextPct         = 0
-  Watermark          = "ok"
-  TtlRem             = -1
-  TtlMax             = 300
-  TtlSyncedAt        = [DateTime]::UtcNow
-  ContextOpen        = $false
-  FocusHoldUntil     = [DateTime]::MinValue
-  ConsecutiveErrors  = 0
-  AppliedThemeKey    = ""
-  AppliedLang        = ""
-  AppliedWatermark   = ""
-  AppliedAutoFollow  = $null
-  AppliedKeepaliveOn = $null
-  AppliedLockedOpen  = $null
-  ExpandedDirty      = $true
-  HasGaugeRendered   = $false
+  ThemeKey                 = $initThemeKey
+  Lang                     = $initLang
+  Expanded                 = $false
+  Peeking                  = $false
+  LockedOpen               = $false
+  PillOnly                 = $false
+  Topmost                  = $initPin
+  AutoFollow               = $true
+  ActiveConvId             = $initConvId
+  LockedConvId             = ""
+  ActivePhase              = "IDLE"
+  IsBusy                   = $false
+  LastPrefsSeq             = [int64]-1
+  LastFocusSeq             = [int64]-1
+  KeepaliveOn              = $false
+  KeepaliveUsed            = 0
+  KeepaliveMax             = 1
+  HasUsage                 = $false
+  ContextTokens            = 0
+  WindowTokens             = 200000
+  ContextPct               = 0
+  Watermark                = "ok"
+  TtlRem                   = -1
+  TtlMax                   = 300
+  TtlSyncedAt              = [DateTime]::UtcNow
+  QuotaAvailable           = $false
+  QuotaRefreshing          = $false
+  QuotaStale               = $false
+  QuotaFetchedAt           = [int64]0
+  Quota5hPct               = -1
+  Quota5hResetAtMs         = [int64]0
+  Quota5hLevel             = "ok"
+  QuotaWkPct               = -1
+  QuotaWkResetAtMs         = [int64]0
+  QuotaWkLevel             = "ok"
+  ShowQuota                = $initShowQuota
+  LocalShowQuotaTouched    = $false
+  ShowQuotaPersistInFlight = $false
+  ShowQuotaPendingValue    = $null
+  AppliedShowQuota         = $null
+  AppliedQuotaBtnVisible   = $null
+  AppliedQuotaVisible      = $false
+  HostOnly                 = $initHostOnly
+  HostHidden               = $false
+  IsDragging               = $false
+  LocalHostOnlyTouched     = $false
+  HostOnlyPersistInFlight  = $false
+  HostOnlyPendingValue     = $null
+  AppliedHostOnly          = $null
+  LastQuotaResetTriggerUtc = [DateTime]::MinValue
+  ContextOpen              = $false
+  FocusHoldUntil           = [DateTime]::MinValue
+  ConsecutiveErrors        = 0
+  AppliedThemeKey          = ""
+  AppliedLang              = ""
+  AppliedWatermark         = ""
+  AppliedAutoFollow        = $null
+  AppliedKeepaliveOn       = $null
+  AppliedLockedOpen        = $null
+  ExpandedDirty            = $true
+  HasGaugeRendered         = $false
 }
 
 if ($isDemoMode) {
+  $demoNowMs = [int64][Math]::Floor(([DateTime]::UtcNow - $script:UnixEpochUtc).TotalMilliseconds)
   $state.HasUsage = $true
   $state.ContextTokens = 86400
   $state.WindowTokens = 200000
@@ -1782,6 +2194,14 @@ if ($isDemoMode) {
   $state.KeepaliveOn = $true
   $state.KeepaliveUsed = 1
   $state.KeepaliveMax = 3
+  $state.QuotaAvailable = $true
+  $state.QuotaFetchedAt = $demoNowMs
+  $state.Quota5hPct = 94
+  $state.Quota5hResetAtMs = $demoNowMs + [int64]((3 * 3600 + 6 * 60) * 1000)
+  $state.Quota5hLevel = "ok"
+  $state.QuotaWkPct = 52
+  $state.QuotaWkResetAtMs = $demoNowMs + [int64]((2 * 86400 + 19 * 3600) * 1000)
+  $state.QuotaWkLevel = "ok"
 }
 
 $STAGE_W = 410.0
@@ -1836,7 +2256,19 @@ function Get-Text([string]$key) {
     "tipTheme"     { return $(if ($isZh) { "切换配色（马卡龙 / 樱花粉雪 / 经典 · 浅/深）" } else { "Cycle themes (Macaron / Sakura / Classic)" }) }
     "tipRefresh"   { return $(if ($isZh) { "立即刷新上下文与缓存数据" } else { "Refresh telemetry now" }) }
     "tipClose"     { return $(if ($isZh) { "关闭灵动岛小窗" } else { "Close companion island" }) }
-    default        { return $key }
+    "quota5h"      { return "5h" }
+    "quotaWk"      { return $(if ($isZh) { "周" } else { "Wk" }) }
+    "quotaFull"    { return $(if ($isZh) { "满额" } else { "Full" }) }
+    "quotaSoon"    { return $(if ($isZh) { "即将重置" } else { "Soon" }) }
+    "tipQuota"          { return $(if ($isZh) { "Gemini 剩余额度 — 点击立即刷新" } else { "Gemini quota — click to refresh" }) }
+    "tipQuotaBusy"      { return $(if ($isZh) { "正在刷新 Gemini 额度..." } else { "Refreshing Gemini quota..." }) }
+    "tipQuotaToggleOn"  { return $(if ($isZh) { "灵动岛额度条：已开启（点击隐藏）" } else { "Island quota bar: ON (click to hide)" }) }
+    "tipQuotaToggleOff" { return $(if ($isZh) { "灵动岛额度条：已隐藏（点击显示）" } else { "Island quota bar: OFF (click to show)" }) }
+    "menuShowQuota"     { return $(if ($isZh) { "显示额度条 (Gemini 5h / 周)" } else { "Show Quota Bar (Gemini 5h / Wk)" }) }
+    "tipHostOnlyOn"     { return $(if ($isZh) { "仅在 Antigravity 内显示：已开启（切去其他程序自动隐藏，点击改为全局悬浮）" } else { "Antigravity-only: ON (hides in other apps; click for global float)" }) }
+    "tipHostOnlyOff"    { return $(if ($isZh) { "全局悬浮显示（切去其他程序仍置顶，点击改为仅在 Antigravity 内显示）" } else { "Global float: ON (stays over other apps; click for Antigravity-only)" }) }
+    "menuHostOnly"      { return $(if ($isZh) { "仅在 Antigravity 内显示（切程序自动隐藏）" } else { "Only Show in Antigravity (Auto-Hide)" }) }
+    default             { return $key }
   }
 }
 
@@ -1852,6 +2284,332 @@ function Format-Ttl([int]$sec) {
   $m = [int][Math]::Floor($sec / 60)
   $s = $sec % 60
   return ("{0:00}:{1:00}" -f $m, $s)
+}
+
+function Format-QuotaCountdown([int64]$resetAtMs, [int]$pct, [int64]$nowMs) {
+  if ($resetAtMs -le 0) {
+    if ($pct -ge 100) { return (Get-Text "quotaFull") }
+    return ""
+  }
+  $diffSec = [int64][Math]::Floor(($resetAtMs - $nowMs) / 1000.0)
+  if ($diffSec -le 0) { return (Get-Text "quotaSoon") }
+  if ($diffSec -ge 86400) {
+    $d = [int][Math]::Floor($diffSec / 86400.0)
+    $h = [int][Math]::Floor(($diffSec % 86400) / 3600.0)
+    return ("{0}d{1:00}h" -f $d, $h)
+  }
+  if ($diffSec -ge 3600) {
+    $h = [int][Math]::Floor($diffSec / 3600.0)
+    $m = [int][Math]::Floor(($diffSec % 3600) / 60.0)
+    return ("{0}h{1:00}m" -f $h, $m)
+  }
+  if ($diffSec -ge 60) {
+    $m = [int][Math]::Ceiling($diffSec / 60.0)
+    return ("{0}m" -f $m)
+  }
+  return "<1m"
+}
+
+function Request-QuotaRefreshAsync([string]$reason = "manual") {
+  if ($isDemoMode -or -not $apiBase -or $state.QuotaRefreshing) { return }
+  $reqReason = if ($reason -eq "reset_crossed") { "reset_crossed" } else { "manual" }
+  $state.QuotaRefreshing = $true
+  Update-QuotaVisuals $false
+  Invoke-ApiPostAsync "/api/quota" @{ refresh = $true; reason = $reqReason } {
+    param($res, $cbCtx)
+    $state.QuotaRefreshing = $false
+    if ($res -and $res.ok -and $res.PSObject.Properties["quota"] -and $res.quota) {
+      Apply-QuotaObject $res.quota
+    }
+    Update-QuotaVisuals $false
+  } $null 18000
+}
+
+function Apply-QuotaObject($q) {
+  if ($q -and $q.PSObject.Properties["available"] -and [bool]$q.available -and $q.PSObject.Properties["gemini"] -and $q.gemini) {
+    $state.QuotaAvailable = $true
+    $state.QuotaRefreshing = [bool]($q.PSObject.Properties["refreshing"] -and $q.refreshing)
+    $state.QuotaStale = [bool]($q.PSObject.Properties["stale"] -and $q.stale)
+    $state.QuotaFetchedAt = if ($q.PSObject.Properties["fetchedAt"] -and $null -ne $q.fetchedAt) { [int64]$q.fetchedAt } else { [int64]0 }
+
+    $b5h = if ($q.gemini.PSObject.Properties["fiveHour"]) { $q.gemini.fiveHour } else { $null }
+    if ($b5h -and -not ($b5h.PSObject.Properties["disabled"] -and [bool]$b5h.disabled) -and $null -ne $b5h.remainingPct) {
+      $state.Quota5hPct = [Math]::Max(0, [Math]::Min(100, [int][Math]::Round([double]$b5h.remainingPct)))
+      $state.Quota5hResetAtMs = if ($b5h.PSObject.Properties["resetAtMs"] -and $null -ne $b5h.resetAtMs) { [int64]$b5h.resetAtMs } else { [int64]0 }
+      $lvl5 = if ($b5h.PSObject.Properties["level"] -and $b5h.level) { ([string]$b5h.level).ToLowerInvariant() } else { "ok" }
+      $state.Quota5hLevel = if ($lvl5 -eq "critical" -or $lvl5 -eq "warn") { $lvl5 } else { "ok" }
+    } else {
+      $state.Quota5hPct = -1
+      $state.Quota5hResetAtMs = [int64]0
+      $state.Quota5hLevel = "ok"
+    }
+
+    $bWk = if ($q.gemini.PSObject.Properties["weekly"]) { $q.gemini.weekly } else { $null }
+    if ($bWk -and -not ($bWk.PSObject.Properties["disabled"] -and [bool]$bWk.disabled) -and $null -ne $bWk.remainingPct) {
+      $state.QuotaWkPct = [Math]::Max(0, [Math]::Min(100, [int][Math]::Round([double]$bWk.remainingPct)))
+      $state.QuotaWkResetAtMs = if ($bWk.PSObject.Properties["resetAtMs"] -and $null -ne $bWk.resetAtMs) { [int64]$bWk.resetAtMs } else { [int64]0 }
+      $lvlW = if ($bWk.PSObject.Properties["level"] -and $bWk.level) { ([string]$bWk.level).ToLowerInvariant() } else { "ok" }
+      $state.QuotaWkLevel = if ($lvlW -eq "critical" -or $lvlW -eq "warn") { $lvlW } else { "ok" }
+    } else {
+      $state.QuotaWkPct = -1
+      $state.QuotaWkResetAtMs = [int64]0
+      $state.QuotaWkLevel = "ok"
+    }
+  } else {
+    $state.QuotaAvailable = $false
+    $state.QuotaRefreshing = [bool]($q -and $q.PSObject.Properties["refreshing"] -and $q.refreshing)
+    $state.QuotaStale = $false
+    $state.QuotaFetchedAt = [int64]0
+    $state.Quota5hPct = -1
+    $state.Quota5hResetAtMs = [int64]0
+    $state.Quota5hLevel = "ok"
+    $state.QuotaWkPct = -1
+    $state.QuotaWkResetAtMs = [int64]0
+    $state.QuotaWkLevel = "ok"
+  }
+}
+
+function Update-QuotaToggleBtn([bool]$force = $false) {
+  $t = $themes[$state.ThemeKey]
+  $btnVis = [bool]$state.QuotaAvailable
+  if ($force -or ($state.AppliedQuotaBtnVisible -ne $btnVis)) {
+    $el["QuotaToggleBtn"].Visibility = if ($btnVis) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $state.AppliedQuotaBtnVisible = $btnVis
+  }
+  if ($force -or ($state.AppliedShowQuota -ne $state.ShowQuota)) {
+    if ($state.ShowQuota) {
+      $el["QuotaToggleBtn"].Background = Get-CachedBrush $t.AccentBg
+      $el["QuotaToggleBtn"].BorderBrush = Get-CachedBrush $t.AccentBorder
+      $fg = Get-CachedBrush $t.AccentFg
+      $el["QuotaToggleArc"].Stroke = $fg
+      $el["QuotaToggleNeedle"].Stroke = $fg
+      $el["QuotaTogglePivot"].Fill = $fg
+      $el["QuotaToggleBtn"].ToolTip = Get-Text "tipQuotaToggleOn"
+    } else {
+      $el["QuotaToggleBtn"].Background = Get-CachedBrush $t.IconBg
+      $el["QuotaToggleBtn"].BorderBrush = Get-CachedBrush $t.IconBorder
+      $fg = Get-CachedBrush $t.IconFg
+      $el["QuotaToggleArc"].Stroke = $fg
+      $el["QuotaToggleNeedle"].Stroke = $fg
+      $el["QuotaTogglePivot"].Fill = $fg
+      $el["QuotaToggleBtn"].ToolTip = Get-Text "tipQuotaToggleOff"
+    }
+    if ($script:miShowQuota) {
+      $script:miShowQuota.IsChecked = [bool]$state.ShowQuota
+    }
+    $state.AppliedShowQuota = $state.ShowQuota
+  }
+}
+
+function Flush-ShowQuotaPersist {
+  if ($isDemoMode -or $state.ShowQuotaPersistInFlight -or ($null -eq $state.ShowQuotaPendingValue)) { return }
+  $target = [bool]$state.ShowQuotaPendingValue
+  $state.ShowQuotaPendingValue = $null
+  $state.ShowQuotaPersistInFlight = $true
+  Invoke-ApiPostAsync "/api/popout" @{ action = "setShowQuota"; enabled = $target } {
+    param($snap, $cbCtx)
+    $state.ShowQuotaPersistInFlight = $false
+    if ($null -ne $state.ShowQuotaPendingValue) {
+      Flush-ShowQuotaPersist
+    }
+  }
+}
+
+function Set-IslandShowQuota([bool]$enabled, [bool]$persist = $true) {
+  $changed = ($state.ShowQuota -ne $enabled)
+  $state.ShowQuota = $enabled
+  if ($persist) {
+    $state.LocalShowQuotaTouched = $true
+  }
+  Update-QuotaToggleBtn $true
+  Update-QuotaVisuals $true
+  if ($persist -and -not $isDemoMode) {
+    $state.ShowQuotaPendingValue = $enabled
+    Flush-ShowQuotaPersist
+  }
+  if ($changed) {
+    $spring.PulseNudge(70.0)
+  }
+}
+
+$hostHideTimer = New-Object System.Windows.Threading.DispatcherTimer
+$hostHideTimer.Interval = [TimeSpan]::FromMilliseconds(90)
+$hostHideTimer.Add_Tick({
+  $hostHideTimer.Stop()
+  Hide-IslandForBackground
+})
+
+function Hide-IslandForBackground {
+  if ($isDemoMode -or (-not $state.HostOnly) -or $state.ContextOpen -or $state.IsDragging) { return }
+  if ([AgyDartIsland.IslandWin32]::IsHostForegroundActive($window)) { return }
+  if ($expandTimer) { $expandTimer.Stop() }
+  if ($collapseTimer) { $collapseTimer.Stop() }
+  if ($state.Peeking) {
+    $state.Peeking = $false
+    $spring.SetPeek($false)
+  }
+  if ($state.Expanded -and (-not $state.LockedOpen)) {
+    Set-IslandExpanded $false
+    $spring.SnapShell($false)
+  }
+  $spring.SetBusyPulse($false)
+  $state.HostHidden = $true
+  [void][AgyDartIsland.IslandWin32]::SetOverlayVisible($window, $false, $false)
+}
+
+function Sync-HostVisibility([bool]$immediate = $false) {
+  if ($isDemoMode) {
+    $hostHideTimer.Stop()
+    $state.HostHidden = $false
+    return
+  }
+  if (-not $state.HostOnly) {
+    $hostHideTimer.Stop()
+    $wantTop = [bool]$state.Topmost
+    if ($state.HostHidden) {
+      $state.HostHidden = $false
+      [void][AgyDartIsland.IslandWin32]::SetOverlayVisible($window, $true, $wantTop)
+      $window.Topmost = $wantTop
+      $spring.SetBusyPulse([bool]$state.IsBusy)
+    } else {
+      if ($window.Topmost -ne $wantTop) { $window.Topmost = $wantTop }
+    }
+    return
+  }
+  $hostActive = $state.ContextOpen -or $state.IsDragging -or [AgyDartIsland.IslandWin32]::IsHostForegroundActive($window)
+  if ($hostActive) {
+    $hostHideTimer.Stop()
+    if ($state.HostHidden) {
+      $state.HostHidden = $false
+      [void][AgyDartIsland.IslandWin32]::SetOverlayVisible($window, $true, $true)
+      $window.Topmost = $true
+      $spring.SetBusyPulse([bool]$state.IsBusy)
+    } else {
+      if (-not $window.Topmost) { $window.Topmost = $true }
+    }
+  } else {
+    if ($state.HostHidden) { return }
+    if ($immediate) {
+      $hostHideTimer.Stop()
+      Hide-IslandForBackground
+    } elseif (-not $hostHideTimer.IsEnabled) {
+      $hostHideTimer.Start()
+    }
+  }
+}
+
+function Update-HostOnlyBtn([bool]$force = $false) {
+  $t = $themes[$state.ThemeKey]
+  if ($force -or ($state.AppliedHostOnly -ne $state.HostOnly)) {
+    if ($state.HostOnly) {
+      $el["HostOnlyBtn"].Background = Get-CachedBrush $t.AccentBg
+      $el["HostOnlyBtn"].BorderBrush = Get-CachedBrush $t.AccentBorder
+      $fg = Get-CachedBrush $t.AccentFg
+      $el["HostOnlyFrame"].Stroke = $fg
+      $el["HostOnlyPill"].Stroke = $fg
+      $el["HostOnlyBtn"].ToolTip = Get-Text "tipHostOnlyOn"
+    } else {
+      $el["HostOnlyBtn"].Background = Get-CachedBrush $t.IconBg
+      $el["HostOnlyBtn"].BorderBrush = Get-CachedBrush $t.IconBorder
+      $fg = Get-CachedBrush $t.IconFg
+      $el["HostOnlyFrame"].Stroke = $fg
+      $el["HostOnlyPill"].Stroke = $fg
+      $el["HostOnlyBtn"].ToolTip = Get-Text "tipHostOnlyOff"
+    }
+    if ($script:miHostOnly) {
+      $script:miHostOnly.IsChecked = [bool]$state.HostOnly
+    }
+    $state.AppliedHostOnly = $state.HostOnly
+  }
+}
+
+function Flush-HostOnlyPersist {
+  if ($isDemoMode -or $state.HostOnlyPersistInFlight -or ($null -eq $state.HostOnlyPendingValue)) { return }
+  $target = [bool]$state.HostOnlyPendingValue
+  $state.HostOnlyPendingValue = $null
+  $state.HostOnlyPersistInFlight = $true
+  Invoke-ApiPostAsync "/api/popout" @{ action = "setHostOnly"; enabled = $target } {
+    param($snap, $cbCtx)
+    $state.HostOnlyPersistInFlight = $false
+    if ($null -ne $state.HostOnlyPendingValue) {
+      Flush-HostOnlyPersist
+    }
+  }
+}
+
+function Set-IslandHostOnly([bool]$enabled, [bool]$persist = $true) {
+  $changed = ($state.HostOnly -ne $enabled)
+  $state.HostOnly = $enabled
+  if ($persist) {
+    $state.LocalHostOnlyTouched = $true
+  }
+  Update-HostOnlyBtn $true
+  Sync-HostVisibility $true
+  if ($persist -and -not $isDemoMode) {
+    $state.HostOnlyPendingValue = $enabled
+    Flush-HostOnlyPersist
+  }
+  if ($changed -and (-not $state.HostHidden)) {
+    $spring.PulseNudge(70.0)
+  }
+}
+
+function Update-QuotaVisuals([bool]$forceLayout = $false) {
+  Update-QuotaToggleBtn $forceLayout
+  $shouldShow = [bool]($state.ShowQuota -and $state.QuotaAvailable -and ($state.Quota5hPct -ge 0 -or $state.QuotaWkPct -ge 0))
+  $visChanged = ($shouldShow -ne $state.AppliedQuotaVisible)
+  if ($visChanged -or $forceLayout) {
+    $el["QuotaRow"].Visibility = if ($shouldShow) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $state.AppliedQuotaVisible = $shouldShow
+    if ($visChanged) {
+      Recalibrate-CardHeight
+    }
+  }
+  if (-not $shouldShow) { return }
+
+  $t = $themes[$state.ThemeKey]
+  $nowMs = [int64][Math]::Floor(([DateTime]::UtcNow - $script:UnixEpochUtc).TotalMilliseconds)
+  $el["QuotaRow"].Opacity = if ($state.QuotaRefreshing) { 0.72 } else { 1.0 }
+  $el["QuotaRow"].ToolTip = if ($state.QuotaRefreshing) { Get-Text "tipQuotaBusy" } else { Get-Text "tipQuota" }
+
+  if ($state.Quota5hPct -ge 0) {
+    $el["Quota5hCol"].Visibility = [System.Windows.Visibility]::Visible
+    $cd5 = Format-QuotaCountdown $state.Quota5hResetAtMs $state.Quota5hPct $nowMs
+    $val5 = if ($cd5) { "$($state.Quota5hPct)% · $cd5" } else { "$($state.Quota5hPct)%" }
+    if ($el["Quota5hValue"].Text -ne $val5) { $el["Quota5hValue"].Text = $val5 }
+    $fg5 = if ($state.Quota5hLevel -eq "critical") { $t.CritColor } elseif ($state.Quota5hLevel -eq "warn") { $t.WarnColor } else { $t.TextPrimary }
+    $bar5 = if ($state.Quota5hLevel -eq "critical") { $t.TtlBarCrit } elseif ($state.Quota5hLevel -eq "warn") { $t.TtlBarWarn } else { $t.TtlBarOk }
+    $el["Quota5hValue"].Foreground = Get-CachedBrush $fg5
+    $el["Quota5hFill"].Background = Get-CachedBrush $bar5
+    $tw5 = if ($el["Quota5hTrack"].ActualWidth -gt 40) { $el["Quota5hTrack"].ActualWidth - 1.6 } else { 147.0 }
+    $el["Quota5hFill"].Width = [Math]::Max(2.0, [Math]::Round($tw5 * $state.Quota5hPct / 100.0))
+  } else {
+    $el["Quota5hCol"].Visibility = [System.Windows.Visibility]::Collapsed
+  }
+
+  if ($state.QuotaWkPct -ge 0) {
+    $el["QuotaWkCol"].Visibility = [System.Windows.Visibility]::Visible
+    $cdW = Format-QuotaCountdown $state.QuotaWkResetAtMs $state.QuotaWkPct $nowMs
+    $valW = if ($cdW) { "$($state.QuotaWkPct)% · $cdW" } else { "$($state.QuotaWkPct)%" }
+    if ($el["QuotaWkValue"].Text -ne $valW) { $el["QuotaWkValue"].Text = $valW }
+    $fgW = if ($state.QuotaWkLevel -eq "critical") { $t.CritColor } elseif ($state.QuotaWkLevel -eq "warn") { $t.WarnColor } else { $t.TextPrimary }
+    $barW = if ($state.QuotaWkLevel -eq "critical") { $t.TtlBarCrit } elseif ($state.QuotaWkLevel -eq "warn") { $t.TtlBarWarn } else { $t.TtlBarOk }
+    $el["QuotaWkValue"].Foreground = Get-CachedBrush $fgW
+    $el["QuotaWkFill"].Background = Get-CachedBrush $barW
+    $twW = if ($el["QuotaWkTrack"].ActualWidth -gt 40) { $el["QuotaWkTrack"].ActualWidth - 1.6 } else { 147.0 }
+    $el["QuotaWkFill"].Width = [Math]::Max(2.0, [Math]::Round($twW * $state.QuotaWkPct / 100.0))
+  } else {
+    $el["QuotaWkCol"].Visibility = [System.Windows.Visibility]::Collapsed
+  }
+
+  $crossed = (
+    ($state.Quota5hResetAtMs -gt 0 -and $nowMs -ge $state.Quota5hResetAtMs -and $state.QuotaFetchedAt -gt 0 -and $state.QuotaFetchedAt -lt $state.Quota5hResetAtMs) -or
+    ($state.QuotaWkResetAtMs -gt 0 -and $nowMs -ge $state.QuotaWkResetAtMs -and $state.QuotaFetchedAt -gt 0 -and $state.QuotaFetchedAt -lt $state.QuotaWkResetAtMs)
+  )
+  if ($crossed -and -not $state.QuotaRefreshing -and (([DateTime]::UtcNow - $state.LastQuotaResetTriggerUtc).TotalSeconds -ge 180.0)) {
+    $state.LastQuotaResetTriggerUtc = [DateTime]::UtcNow
+    Request-QuotaRefreshAsync "reset_crossed"
+  }
 }
 
 function Resolve-TargetConvId {
@@ -1934,6 +2692,11 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
     $el["RefreshBtn"].ToolTip = Get-Text "tipRefresh"
     $el["CloseBtn"].ToolTip = Get-Text "tipClose"
     $el["TtlLabel"].Text = Get-Text "ttlTitle"
+    $el["Quota5hLabel"].Text = Get-Text "quota5h"
+    $el["QuotaWkLabel"].Text = Get-Text "quotaWk"
+    $el["QuotaRow"].ToolTip = Get-Text "tipQuota"
+    if ($script:miShowQuota) { $script:miShowQuota.Header = Get-Text "menuShowQuota" }
+    if ($script:miHostOnly) { $script:miHostOnly.Header = Get-Text "menuHostOnly" }
     if (-not $btnFeedbackTimer.IsEnabled) {
       $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
       $el["CopyBriefBtn"].Content = Get-Text "copyBrief"
@@ -1942,6 +2705,8 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
     # Force chip text/watermark re-sync on language switch
     $state.AppliedAutoFollow = $null
     $state.AppliedKeepaliveOn = $null
+    $state.AppliedShowQuota = $null
+    $state.AppliedHostOnly = $null
     $state.AppliedWatermark = ""
   }
 
@@ -2005,6 +2770,15 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
     $el["TtlTrack"].Background = $trackBgBrush
     $el["TtlTrack"].BorderBrush = $trackBorderBrush
 
+    $el["QuotaRow"].Background = Get-CachedBrush $t.HeroBg
+    $el["QuotaRow"].BorderBrush = Get-CachedBrush $t.Divider
+    $el["Quota5hLabel"].Foreground = Get-CachedBrush $t.TextMuted
+    $el["QuotaWkLabel"].Foreground = Get-CachedBrush $t.TextMuted
+    $el["Quota5hTrack"].Background = $trackBgBrush
+    $el["Quota5hTrack"].BorderBrush = $trackBorderBrush
+    $el["QuotaWkTrack"].Background = $trackBgBrush
+    $el["QuotaWkTrack"].BorderBrush = $trackBorderBrush
+
     $el["CopyPromptBtn"].Background = Get-CachedBrush $t.AccentBg
     $el["CopyPromptBtn"].Foreground = Get-CachedBrush $t.AccentFg
     $el["CopyPromptBtn"].BorderBrush = Get-CachedBrush $t.AccentBorder
@@ -2018,6 +2792,8 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
     $state.AppliedAutoFollow = $null
     $state.AppliedKeepaliveOn = $null
     $state.AppliedLockedOpen = $null
+    $state.AppliedShowQuota = $null
+    $state.AppliedHostOnly = $null
     $spring.RefreshClipNow()
   }
 }
@@ -2189,8 +2965,10 @@ function Apply-VisualState([bool]$snapGauge = $false) {
     $state.ExpandedDirty = $true
   }
 
-  $spring.SetBusyPulse([bool]$state.IsBusy)
+  $spring.SetBusyPulse([bool]($state.IsBusy -and (-not $state.HostHidden)))
   Update-TtlVisuals $snapGauge
+  Update-QuotaVisuals $snapGauge
+  Update-HostOnlyBtn $snapGauge
 }
 
 function Apply-IslandSnapshotJson([string]$rawJson) {
@@ -2209,11 +2987,27 @@ function Apply-IslandSnapshotJson([string]$rawJson) {
       $nextPin = [bool]$status.alwaysOnTop
       if ($state.Topmost -ne $nextPin) {
         $state.Topmost = $nextPin
-        $window.Topmost = $nextPin
+        if (-not $state.HostOnly) {
+          $window.Topmost = $nextPin
+        }
       }
     }
     if ($status.PSObject.Properties["prefsSeq"] -and ($null -ne $status.prefsSeq)) {
       $pSeq = [int64]$status.prefsSeq
+      $canSyncShowQuota = (($state.LastPrefsSeq -lt 0 -and -not $state.LocalShowQuotaTouched) -or ($state.LastPrefsSeq -ge 0 -and $pSeq -gt $state.LastPrefsSeq))
+      if ($canSyncShowQuota -and $status.PSObject.Properties["showQuota"] -and ($null -ne $status.showQuota)) {
+        $nextSq = [bool]$status.showQuota
+        if ($state.ShowQuota -ne $nextSq) {
+          Set-IslandShowQuota $nextSq $false
+        }
+      }
+      $canSyncHostOnly = (-not $state.HostOnlyPersistInFlight) -and ($null -eq $state.HostOnlyPendingValue) -and (($state.LastPrefsSeq -lt 0 -and -not $state.LocalHostOnlyTouched) -or ($state.LastPrefsSeq -ge 0 -and $pSeq -gt $state.LastPrefsSeq))
+      if ($canSyncHostOnly -and $status.PSObject.Properties["hostOnly"] -and ($null -ne $status.hostOnly)) {
+        $nextHo = [bool]$status.hostOnly
+        if ($state.HostOnly -ne $nextHo) {
+          Set-IslandHostOnly $nextHo $false
+        }
+      }
       if ($state.LastPrefsSeq -ge 0 -and $pSeq -gt $state.LastPrefsSeq) {
         $sPal = if ($status.palette) { [string]$status.palette } else { $themes[$state.ThemeKey].Palette }
         $sThm = if ($status.theme) { [string]$status.theme } else { $themes[$state.ThemeKey].Theme }
@@ -2233,10 +3027,15 @@ function Apply-IslandSnapshotJson([string]$rawJson) {
     if ($status.PSObject.Properties["focusSeq"] -and ($null -ne $status.focusSeq)) {
       $fSeq = [int64]$status.focusSeq
       if ($state.LastFocusSeq -ge 0 -and $fSeq -gt $state.LastFocusSeq) {
+        $hostHideTimer.Stop()
+        if ($state.HostHidden) {
+          $state.HostHidden = $false
+          [void][AgyDartIsland.IslandWin32]::SetOverlayVisible($window, $true, $true)
+        }
         [AgyDartIsland.IslandWin32]::SetAllowActivation($true)
         $window.Topmost = $true
         $window.Activate() | Out-Null
-        $window.Topmost = $state.Topmost
+        $window.Topmost = if ($state.HostOnly) { $true } else { $state.Topmost }
         [AgyDartIsland.IslandWin32]::SetAllowActivation($false)
         $state.FocusHoldUntil = [DateTime]::UtcNow.AddSeconds(2.5)
         Set-IslandExpanded $true
@@ -2291,6 +3090,10 @@ function Apply-IslandSnapshotJson([string]$rawJson) {
     $state.ContextPct = 0
     $state.Watermark = "ok"
     $state.TtlRem = -1
+  }
+
+  if ($snap.PSObject.Properties["quota"]) {
+    Apply-QuotaObject $snap.quota
   }
 
   # Tactile peripheral nudge when watermark escalates or keepalive fires
@@ -2442,16 +3245,16 @@ $netClient = New-Object AgyDartIsland.IslandNetClient(
   [System.Action[int, string]]{ param($reqId, $respText) Handle-PostResult $reqId $respText }
 )
 
-function Invoke-ApiPostAsync([string]$route, [hashtable]$payload = @{}, [scriptblock]$onDone = $null, $cbContext = $null) {
+function Invoke-ApiPostAsync([string]$route, [hashtable]$payload = @{}, [scriptblock]$onDone = $null, $cbContext = $null, [int]$timeoutMs = 2500) {
   if ($isDemoMode -or -not $apiBase) { return }
   $json = $payload | ConvertTo-Json -Compress -Depth 6
   if ($null -ne $onDone) {
     $script:nextPostId++
     $reqId = $script:nextPostId
     $script:pendingPostCallbacks[$reqId] = @{ Callback = $onDone; Context = $cbContext }
-    $netClient.PostJsonTaggedAsync($reqId, $route, $json)
+    $netClient.PostJsonTaggedAsync($reqId, $route, $json, $timeoutMs)
   } else {
-    $netClient.PostJsonTaggedAsync(0, $route, $json)
+    $netClient.PostJsonTaggedAsync(0, $route, $json, $timeoutMs)
   }
 }
 
@@ -2486,7 +3289,7 @@ function Build-PromptFromHandoff($snap) {
 
 function Test-PointerInsideShell {
   try {
-    if (-not $window.IsVisible) { return $false }
+    if ($state.HostHidden -or (-not $window.IsVisible)) { return $false }
     $pt = [System.Windows.Forms.Cursor]::Position
     $local = $el["IslandShell"].PointFromScreen((New-Object System.Windows.Point($pt.X, $pt.Y)))
     return $spring.IsLocalPointInside($local.X, $local.Y, 8.0)
@@ -2615,14 +3418,16 @@ $el["IslandShell"].Add_MouseLeftButtonDown({
   }
   $startL = $window.Left
   $startT = $window.Top
-  $expandTimer.Stop()
-  $collapseTimer.Stop()
+  if ($expandTimer) { $expandTimer.Stop() }
+  if ($collapseTimer) { $collapseTimer.Stop() }
   if (-not $state.Expanded -and $state.Peeking) {
     $state.Peeking = $false
     $spring.SetPeek($false)
   }
   $spring.CancelWindowSnap()
-  try { $window.DragMove() } catch {}
+  $state.IsDragging = $true
+  try { $window.DragMove() } catch {} finally { $state.IsDragging = $false }
+  Sync-HostVisibility $false
   $moved = ([Math]::Abs($window.Left - $startL) -gt 3) -or ([Math]::Abs($window.Top - $startT) -gt 3)
   if ($moved) {
     Try-MagneticEdgeSnap
@@ -2683,6 +3488,14 @@ $el["KeepalivePlusBtn"].Add_Click({
   }
 })
 
+$el["QuotaToggleBtn"].Add_Click({
+  Set-IslandShowQuota (-not $state.ShowQuota) $true
+})
+
+$el["HostOnlyBtn"].Add_Click({
+  Set-IslandHostOnly (-not $state.HostOnly) $true
+})
+
 $el["LockExpandBtn"].Add_Click({
   $state.LockedOpen = -not $state.LockedOpen
   if ($state.LockedOpen) {
@@ -2706,8 +3519,20 @@ $el["ThemeBtn"].Add_Click({
 $el["RefreshBtn"].Add_Click({
   if (-not $isDemoMode) {
     $netClient.FetchSnapshotNowAsync()
+    if ($state.ShowQuota -and $state.QuotaAvailable) {
+      Request-QuotaRefreshAsync
+    }
   }
   $spring.PulseNudge(120.0)
+})
+
+$el["QuotaRow"].Add_MouseLeftButtonDown({
+  param($s, $e)
+  $e.Handled = $true
+  if (-not $isDemoMode) {
+    Request-QuotaRefreshAsync
+  }
+  $spring.PulseNudge(90.0)
 })
 
 $el["CopyPromptBtn"].Add_Click({
@@ -2760,12 +3585,14 @@ $ctx.FontFamily = New-Object System.Windows.Media.FontFamily("Source Han Sans CN
 $ctx.Add_Opened({
   $state.ContextOpen = $true
   $collapseTimer.Stop()
+  $hostHideTimer.Stop()
   [AgyDartIsland.IslandWin32]::SetAllowActivation($true)
 })
 $ctx.Add_Closed({
   $state.ContextOpen = $false
   [AgyDartIsland.IslandWin32]::SetAllowActivation($false)
   Schedule-CollapseIfPointerOutside
+  Sync-HostVisibility $false
 })
 
 function Add-MenuItem([string]$header, [scriptblock]$action) {
@@ -2779,11 +3606,29 @@ Add-MenuItem "灵动岛模式（悬停展开 / 移开收起）" { $state.LockedO
 Add-MenuItem "固定展开卡片（不自动收起）" { $state.LockedOpen = $true; $state.PillOnly = $false; Set-IslandExpanded $true; Apply-VisualState $false }
 Add-MenuItem "仅显示极简胶囊（悬停不展开）" { $state.LockedOpen = $false; $state.PillOnly = $true; Set-IslandExpanded $false; Apply-VisualState $false }
 [void]$ctx.Items.Add((New-Object System.Windows.Controls.Separator))
+$script:miHostOnly = New-Object System.Windows.Controls.MenuItem
+$script:miHostOnly.Header = Get-Text "menuHostOnly"
+$script:miHostOnly.IsCheckable = $true
+$script:miHostOnly.IsChecked = [bool]$state.HostOnly
+$script:miHostOnly.Add_Click({
+  Set-IslandHostOnly ([bool]$script:miHostOnly.IsChecked) $true
+})
+[void]$ctx.Items.Add($script:miHostOnly)
 Add-MenuItem "切换置顶显示 (Always on Top)" {
   $state.Topmost = -not $state.Topmost
-  $window.Topmost = $state.Topmost
+  if (-not $state.HostOnly) {
+    $window.Topmost = $state.Topmost
+  }
   Invoke-ApiPostAsync "/api/popout" @{ action = "setAlwaysOnTop"; enabled = $state.Topmost }
 }
+$script:miShowQuota = New-Object System.Windows.Controls.MenuItem
+$script:miShowQuota.Header = Get-Text "menuShowQuota"
+$script:miShowQuota.IsCheckable = $true
+$script:miShowQuota.IsChecked = [bool]$state.ShowQuota
+$script:miShowQuota.Add_Click({
+  Set-IslandShowQuota ([bool]$script:miShowQuota.IsChecked) $true
+})
+[void]$ctx.Items.Add($script:miShowQuota)
 Add-MenuItem "切换语言：中文 / EN" {
   $state.Lang = if ($state.Lang -eq "zh") { "en" } else { "zh" }
   Apply-VisualState $true
@@ -2795,6 +3640,8 @@ Add-MenuItem "主题：马卡龙浅色 (Macaron Light)" { $state.ThemeKey = "mac
 Add-MenuItem "主题：马卡龙深色 (Macaron Mocha)" { $state.ThemeKey = "macaron:mocha"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "macaron" } }
 Add-MenuItem "主题：樱花粉雪浅色 (Sakura Light)" { $state.ThemeKey = "sakura:light"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "sakura" } }
 Add-MenuItem "主题：深莓暗夜樱花 (Sakura Mocha)" { $state.ThemeKey = "sakura:mocha"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "sakura" } }
+Add-MenuItem "主题：零号机白蓝浅色 (Unit-00 Light)" { $state.ThemeKey = "unit00:light"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "unit00" } }
+Add-MenuItem "主题：零号机深海暗夜 (Unit-00 Mocha)" { $state.ThemeKey = "unit00:mocha"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "unit00" } }
 Add-MenuItem "主题：经典浅色 (Classic Light)" { $state.ThemeKey = "classic:light"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "light"; palette = "classic" } }
 Add-MenuItem "主题：经典深色 (Classic Mocha)" { $state.ThemeKey = "classic:mocha"; Apply-VisualState $false; Invoke-ApiPostAsync "/api/popout" @{ action = "setTheme"; theme = "mocha"; palette = "classic" } }
 [void]$ctx.Items.Add((New-Object System.Windows.Controls.Separator))
@@ -2814,7 +3661,11 @@ $uiTickTimer.Add_Tick({
     if ($state.TtlRem -le 0) { $state.TtlRem = $state.TtlMax }
   }
   Update-TtlVisuals $false
+  if ($state.Expanded -and $state.ShowQuota -and $state.QuotaAvailable) {
+    Update-QuotaVisuals $false
+  }
   Schedule-CollapseIfPointerOutside
+  Sync-HostVisibility $false
 })
 
 $window.Add_Loaded({
@@ -2824,6 +3675,8 @@ $window.Add_Loaded({
   Recalibrate-CardHeight
   $spring.SnapShell($false)
   if (-not $isDemoMode) {
+    [AgyDartIsland.IslandWin32]::AttachForegroundWatcher($window.Dispatcher, [System.Action]{ Sync-HostVisibility $false })
+    Sync-HostVisibility $true
     $netClient.StartStream($state.AutoFollow, $state.LockedConvId)
   }
   $uiTickTimer.Start()
@@ -2831,10 +3684,12 @@ $window.Add_Loaded({
 
 $window.Add_Closed({
   $uiTickTimer.Stop()
+  $hostHideTimer.Stop()
   $expandedGuardTimer.Stop()
-  $expandTimer.Stop()
-  $collapseTimer.Stop()
+  if ($expandTimer) { $expandTimer.Stop() }
+  if ($collapseTimer) { $collapseTimer.Stop() }
   $btnFeedbackTimer.Stop()
+  try { [AgyDartIsland.IslandWin32]::DetachWindow() } catch {}
   try { $netClient.Stop() } catch {}
   try { $spring.Dispose() } catch {}
   try { $singleMutex.ReleaseMutex() } catch {}

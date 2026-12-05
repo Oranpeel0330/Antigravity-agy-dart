@@ -11,6 +11,9 @@
       if (safePalette === 'sakura') {
         return isDark ? '#1A0E14' : '#FFF5F8';
       }
+      if (safePalette === 'unit00') {
+        return isDark ? '#0A141E' : '#F8FCFF';
+      }
       return isDark ? '#0F1116' : '#F4F4F0';
     }
 
@@ -65,7 +68,7 @@
 
     function normalizePaletteMode(raw) {
       const val = String(raw || '').trim().toLowerCase();
-      return val === 'classic' || val === 'sakura' || val === 'macaron' ? val : 'macaron';
+      return val === 'classic' || val === 'sakura' || val === 'unit00' || val === 'macaron' ? val : 'macaron';
     }
 
     function readSavedPaletteMode() {
@@ -83,28 +86,189 @@
       el.textContent = currentPaletteMode === 'sakura' ? t('turnsLegendSakura') : t('turnsLegend');
     }
 
+    const appearanceMenu = {
+      paletteLabel(palette) {
+        return palette === 'macaron'
+          ? t('paletteMacaron')
+          : palette === 'sakura'
+            ? t('paletteSakura')
+            : palette === 'unit00'
+              ? t('paletteUnit00')
+              : t('paletteClassic');
+      },
+      modeLabel(mode) {
+        return mode === 'mocha'
+          ? t('themeModeMocha')
+          : mode === 'light'
+            ? t('themeModeLight')
+            : t('themeModeAuto');
+      },
+      syncExpanded() {
+        const fold = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('appearance-menu-fold')
+          : null;
+        const trigger = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('appearance-menu-btn')
+          : null;
+        if (trigger && typeof trigger.setAttribute === 'function') {
+          trigger.setAttribute('aria-expanded', fold && fold.open ? 'true' : 'false');
+        }
+      },
+      close(restoreFocus = false) {
+        const fold = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('appearance-menu-fold')
+          : null;
+        if (fold && fold.open) {
+          fold.open = false;
+        }
+        appearanceMenu.syncExpanded();
+        if (restoreFocus) {
+          const trigger = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+            ? document.getElementById('appearance-menu-btn')
+            : null;
+          if (trigger && typeof trigger.focus === 'function') {
+            try {
+              trigger.focus();
+            } catch {}
+          }
+        }
+      },
+      update() {
+        if (typeof document === 'undefined') return;
+        const trigger = typeof document.getElementById === 'function' ? document.getElementById('appearance-menu-btn') : null;
+        const isMacaron = currentPaletteMode === 'macaron';
+        const isSakura = currentPaletteMode === 'sakura';
+        const isUnit00 = currentPaletteMode === 'unit00';
+        const paletteLabel = appearanceMenu.paletteLabel(currentPaletteMode);
+        const modeLabel = appearanceMenu.modeLabel(currentThemeMode);
+
+        if (trigger) {
+          const tip = t('appearanceMenuTip', { palette: paletteLabel, mode: modeLabel });
+          trigger.title = tip;
+          if (typeof trigger.setAttribute === 'function') {
+            trigger.setAttribute('aria-label', tip);
+          }
+          if (trigger.classList) {
+            if (isMacaron) trigger.classList.add('is-macaron');
+            else trigger.classList.remove('is-macaron');
+            if (isSakura) trigger.classList.add('is-sakura');
+            else trigger.classList.remove('is-sakura');
+            if (isUnit00) trigger.classList.add('is-unit00');
+            else trigger.classList.remove('is-unit00');
+          }
+          if (trigger.dataset) {
+            trigger.dataset.palette = currentPaletteMode;
+            trigger.dataset.themeMode = currentThemeMode;
+          }
+        }
+        appearanceMenu.syncExpanded();
+
+        const paletteOpts = new Map();
+        if (typeof document.querySelectorAll === 'function') {
+          try {
+            document.querySelectorAll('[data-palette-option]').forEach((el) => {
+              const key = el && typeof el.getAttribute === 'function' ? el.getAttribute('data-palette-option') : '';
+              if (key) paletteOpts.set(key, el);
+            });
+          } catch {}
+        }
+        if (typeof document.getElementById === 'function') {
+          for (const key of ['macaron', 'sakura', 'unit00', 'classic']) {
+            if (!paletteOpts.has(key)) {
+              const el = document.getElementById(`appearance-palette-${key}`);
+              if (el) paletteOpts.set(key, el);
+            }
+          }
+        }
+        paletteOpts.forEach((el, key) => {
+          const active = key === currentPaletteMode;
+          if (el.classList) {
+            if (active) el.classList.add('is-active');
+            else el.classList.remove('is-active');
+          }
+          if (typeof el.setAttribute === 'function') {
+            el.setAttribute('aria-checked', active ? 'true' : 'false');
+          }
+        });
+
+        const themeOpts = new Map();
+        if (typeof document.querySelectorAll === 'function') {
+          try {
+            document.querySelectorAll('[data-theme-option]').forEach((el) => {
+              const key = el && typeof el.getAttribute === 'function' ? el.getAttribute('data-theme-option') : '';
+              if (key) themeOpts.set(key, el);
+            });
+          } catch {}
+        }
+        if (typeof document.getElementById === 'function') {
+          for (const key of ['auto', 'light', 'mocha']) {
+            if (!themeOpts.has(key)) {
+              const el = document.getElementById(`appearance-theme-${key}`);
+              if (el) themeOpts.set(key, el);
+            }
+          }
+        }
+        themeOpts.forEach((el, key) => {
+          const active = key === currentThemeMode;
+          if (el.classList) {
+            if (active) el.classList.add('is-active');
+            else el.classList.remove('is-active');
+          }
+          if (typeof el.setAttribute === 'function') {
+            el.setAttribute('aria-checked', active ? 'true' : 'false');
+          }
+        });
+      },
+      bindEvents() {
+        if (appearanceMenuBound || typeof document === 'undefined') return;
+        appearanceMenuBound = true;
+        const fold = typeof document.getElementById === 'function' ? document.getElementById('appearance-menu-fold') : null;
+        if (fold && typeof fold.addEventListener === 'function') {
+          fold.addEventListener('toggle', () => {
+            appearanceMenu.syncExpanded();
+          });
+        }
+        if (typeof document.addEventListener === 'function') {
+          document.addEventListener('click', (ev) => {
+            const curFold = typeof document.getElementById === 'function' ? document.getElementById('appearance-menu-fold') : null;
+            if (!curFold || !curFold.open) return;
+            const target = ev && ev.target ? ev.target : null;
+            if (target && typeof curFold.contains === 'function' && curFold.contains(target)) return;
+            appearanceMenu.close(false);
+          });
+          document.addEventListener('keydown', (ev) => {
+            if (!ev || ev.key !== 'Escape') return;
+            const curFold = typeof document.getElementById === 'function' ? document.getElementById('appearance-menu-fold') : null;
+            if (!curFold || !curFold.open) return;
+            appearanceMenu.close(true);
+          });
+        }
+      }
+    };
+
     function updatePaletteButton() {
       const btn = document.getElementById('palette-toggle-btn');
       const iconMacaron = document.getElementById('palette-icon-macaron');
       const iconSakura = document.getElementById('palette-icon-sakura');
+      const iconUnit00 = document.getElementById('palette-icon-unit00');
       const iconClassic = document.getElementById('palette-icon-classic');
       const isMacaron = currentPaletteMode === 'macaron';
       const isSakura = currentPaletteMode === 'sakura';
+      const isUnit00 = currentPaletteMode === 'unit00';
       const isClassic = currentPaletteMode === 'classic';
       toggleHiddenClass(iconMacaron, !isMacaron);
       toggleHiddenClass(iconSakura, !isSakura);
+      toggleHiddenClass(iconUnit00, !isUnit00);
       toggleHiddenClass(iconClassic, !isClassic);
       if (btn) {
-        const modeLabel = isMacaron
-          ? t('paletteMacaron')
-          : isSakura
-            ? t('paletteSakura')
-            : t('paletteClassic');
+        const modeLabel = appearanceMenu.paletteLabel(currentPaletteMode);
         const nextLabel = isMacaron
           ? t('paletteSakura')
           : isSakura
-            ? t('paletteClassic')
-            : t('paletteMacaron');
+            ? t('paletteUnit00')
+            : isUnit00
+              ? t('paletteClassic')
+              : t('paletteMacaron');
         const tip = t('paletteToggleTip', { mode: modeLabel, next: nextLabel });
         btn.title = tip;
         if (typeof btn.setAttribute === 'function') {
@@ -116,11 +280,14 @@
           else btn.classList.remove('is-macaron');
           if (isSakura) btn.classList.add('is-sakura');
           else btn.classList.remove('is-sakura');
+          if (isUnit00) btn.classList.add('is-unit00');
+          else btn.classList.remove('is-unit00');
         }
         if (btn.dataset) {
           btn.dataset.palette = currentPaletteMode;
         }
       }
+      appearanceMenu.update();
     }
 
     function applyPaletteMode(palette, persist = false) {
@@ -169,9 +336,19 @@
       const next = currentPaletteMode === 'macaron'
         ? 'sakura'
         : currentPaletteMode === 'sakura'
-          ? 'classic'
-          : 'macaron';
+          ? 'unit00'
+          : currentPaletteMode === 'unit00'
+            ? 'classic'
+            : 'macaron';
       applyPaletteMode(next, true);
+    }
+
+    function selectPaletteMode(palette) {
+      applyPaletteMode(palette, true);
+    }
+
+    function selectThemeMode(mode) {
+      applyThemeMode(mode, true);
     }
 
     function normalizeThemeMode(raw) {
@@ -301,10 +478,12 @@
     }
 
     let paletteStorageSyncBound = false;
+    let appearanceMenuBound = false;
 
     function initThemeSync() {
       applyThemeMode(readSavedThemeMode(), false);
       applyPaletteMode(readSavedPaletteMode(), false);
+      appearanceMenu.bindEvents();
       if (!paletteStorageSyncBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         paletteStorageSyncBound = true;
         window.addEventListener('storage', (ev) => {

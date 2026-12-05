@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.6/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.19.0/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.6/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.19.0/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.18.6 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.19.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.18.6 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.19.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,18 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.19.0
+
+- **Windows 灵动岛小窗「仅在 Antigravity 内显示」自动隐藏开关**（`sidecars/dashboard/popout-island-win.ps1`、`sidecars/dashboard/server.mjs`、`sidecars/dashboard/popout-window.mjs`、`tests/v1.19.1-island-host-only.test.mjs`）：
+  - **事件驱动 Win32 前台跟随（默认开启）**：基于 `SetWinEventHook` 监听前台窗口切换与最小化事件（静默 0% CPU），切到浏览器/其他程序或最小化 Antigravity 后约 90ms 自动收起并隐藏，切回任意 Antigravity 窗口时以 `SW_SHOWNA` **0ms 秒显且绝不抢键盘焦点**；拖拽移动与打开右键菜单期间自动锁定防误藏；
+  - **顶栏图标 + 右键勾选双向切换与持久化**：展开顶栏新增窗口图标，右键菜单新增可勾选「仅在 Antigravity 内显示（切程序自动隐藏）」，一键切回全局常驻悬浮；偏好写入 SQLite `meta`（`island_host_only`），通过 `POST /api/popout`（`setHostOnly`）与 `/api/island-stream` SSE 实时同步，并在 Sidecar 与 CLI `--popout` 双路径通过 `AGY_DART_ISLAND_HOST_ONLY` 环境变量安全透传。
+- **Gemini 剩余额度实时展示（5h 与周额度）**（`sidecars/dashboard/quota-fetcher.mjs`、`sidecars/dashboard/server.mjs`、`sidecars/dashboard/index.html`、`sidecars/dashboard/ui/*`、`sidecars/dashboard/popout-island-win.ps1`、`context/lib/config.js`、`tests/v1.19.0-quota-display.test.mjs`）：
+  - 基于官方 `agy -p "/usage" --output-format json` 构建只读零 Token 消耗的额度协调器（`POST /api/quota`，默认 `quotaWatch: true`，SQLite 持久化、单飞冷却节流与跨重置点自动刷新）；
+  - 在右侧 Sidecar 顶栏、Web 伴侣小窗（`?popout=1`）及 Windows 灵动岛内实时展示 5 小时与周额度进度条及重置倒计时，灵动岛内置额度条显示开关图标与右键菜单项（`setShowQuota` 持久化 + SSE 同步）。
+- **全新「零号机 Unit-00」配色与顶栏极简收纳**（`sidecars/dashboard/ui/styles.css`、`sidecars/dashboard/ui/theme-init.js`、`sidecars/dashboard/ui/theme-nav.js`、`sidecars/dashboard/index.html`、`sidecars/dashboard/popout-window.mjs`、`sidecars/dashboard/popout-island-win.ps1`、`tests/dashboard-theme.test.mjs`）：
+  - 新增第 4 套完整主题配色 **零号机（Unit-00 浅色 / 深海暗夜）**，全链路同步 Sidecar 面板、Win11 DWM 标题栏与 WPF 灵动岛（共 8 套配色）；
+  - 精简 Sidecar 吸顶顶栏，移除冗余状态/刷新按钮、压缩保活胶囊宽度，并将配色与浅/深/跟随系统整合为统一的「外观」下拉菜单。
 
 ### v1.18.6
 

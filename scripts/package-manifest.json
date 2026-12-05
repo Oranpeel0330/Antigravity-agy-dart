@@ -80,6 +80,7 @@
     "sidecars/dashboard/http-helpers.mjs",
     "sidecars/dashboard/http-security.mjs",
     "sidecars/dashboard/update-coordinator.mjs",
+    "sidecars/dashboard/quota-fetcher.mjs",
     "sidecars/dashboard/version-check.mjs",
     "sidecars/dashboard/update-archive.mjs",
     "sidecars/dashboard/version-update.mjs",

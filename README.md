@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.6/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.19.0/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.6/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.19.0/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 Send this to Antigravity:
 
 ```text
-Clone tag v1.18.6 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.19.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.18.6 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.19.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +174,18 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.19.0
+
+- **Windows Dynamic Island "Only Show in Antigravity" auto-hide toggle** (`sidecars/dashboard/popout-island-win.ps1`, `sidecars/dashboard/server.mjs`, `sidecars/dashboard/popout-window.mjs`, `tests/v1.19.1-island-host-only.test.mjs`):
+  - **Event-driven Win32 foreground follower (default ON)**: Uses `SetWinEventHook` (`EVENT_SYSTEM_FOREGROUND`, `EVENT_SYSTEM_MINIMIZESTART`/`MINIMIZEEND`, 0% idle CPU) to automatically hide the floating island ~90ms after switching to a browser or other app (or minimizing Antigravity) and instantly restore it (`SW_SHOWNA`, zero focus stealing) when returning to any Antigravity window; stays locked open while dragging or using the right-click menu;
+  - **One-click toggle & persistence**: Switch anytime between Antigravity-only auto-hide and global always-on-top via the expanded topbar window icon or checkable context-menu item, persisted in SQLite (`island_host_only`), synced over `/api/island-stream` SSE (`POST /api/popout` `setHostOnly`), and passed via env (`AGY_DART_ISLAND_HOST_ONLY`) across both Sidecar and CLI `--popout` launches.
+- **Live Gemini Quota Display (5h & Weekly)** (`sidecars/dashboard/quota-fetcher.mjs`, `sidecars/dashboard/server.mjs`, `sidecars/dashboard/index.html`, `sidecars/dashboard/ui/*`, `sidecars/dashboard/popout-island-win.ps1`, `context/lib/config.js`, `tests/v1.19.0-quota-display.test.mjs`):
+  - Read-only, zero-token quota coordinator backed by official `agy -p "/usage" --output-format json` (`POST /api/quota`, `quotaWatch: true` default, SQLite persistence, single-flight cooldowns, and reset-crossing auto-refresh);
+  - Renders compact 5h & Weekly quota bars and reset countdowns in the Sidecar topbar, `?popout=1` companion, and Windows Dynamic Island (with toggle icon + context menu `setShowQuota` persisted and pushed over SSE).
+- **New Unit-00 Palette & Decluttered Topbar** (`sidecars/dashboard/ui/styles.css`, `sidecars/dashboard/ui/theme-init.js`, `sidecars/dashboard/ui/theme-nav.js`, `sidecars/dashboard/index.html`, `sidecars/dashboard/popout-window.mjs`, `sidecars/dashboard/popout-island-win.ps1`, `tests/dashboard-theme.test.mjs`):
+  - Added the 4th complete palette (**Unit-00** Light & Mocha Dark, 8 total synced themes across Sidecar, Win11 DWM chrome, and WPF Dynamic Island);
+  - Streamlined the sticky Sidecar topbar by removing redundant status/refresh buttons, tightening the topbar keepalive capsule, and merging palette + Light/Dark/Auto mode into a single unified Appearance dropdown.
 
 ### v1.18.6
 

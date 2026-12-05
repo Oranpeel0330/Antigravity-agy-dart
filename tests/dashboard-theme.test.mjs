@@ -518,19 +518,22 @@ function rgbToHueSat(hex) {
   return { hue: hue * 60, sat };
 }
 
-test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC init, 3-mode togglePaletteMode, turnsLegend sync, and WCAG AA contrast", () => {
+test("4. Macaron, Sakura & Unit-00 palettes: defaults, cascade, zero-green, anti-FOUC init, 4-mode togglePaletteMode, turnsLegend sync, and WCAG AA contrast", () => {
   const html = readDashboardHtml();
   const css = html.match(/<style>([\s\S]*?)<\/style>/i)[1];
 
-  // 1. Both Macaron and Sakura Light & Dark blocks exist AFTER :root[data-theme="mocha"] and BEFORE @media (max-width: 390px)
+  // 1. Macaron, Sakura, and Unit-00 Light & Dark blocks exist AFTER :root[data-theme="mocha"] and BEFORE @media (max-width: 390px)
   const mochaIdx = css.indexOf(':root[data-theme="mocha"]');
   const macLightMatch = css.match(/:root\[data-palette="macaron"\]\[data-theme="light"\]\s*\{([\s\S]*?)\}/);
   const macDarkMatch = css.match(/:root\[data-palette="macaron"\]\[data-theme="mocha"\]\s*\{([\s\S]*?)\}/);
   const sakLightMatch = css.match(/:root\[data-palette="sakura"\]\[data-theme="light"\]\s*\{([\s\S]*?)\}/);
   const sakDarkMatch = css.match(/:root\[data-palette="sakura"\]\[data-theme="mocha"\]\s*\{([\s\S]*?)\}/);
+  const u00LightMatch = css.match(/:root\[data-palette="unit00"\]\[data-theme="light"\]\s*\{([\s\S]*?)\}/);
+  const u00DarkMatch = css.match(/:root\[data-palette="unit00"\]\[data-theme="mocha"\]\s*\{([\s\S]*?)\}/);
   const media390Idx = css.indexOf("@media (max-width: 390px)");
   assert.ok(macLightMatch && macDarkMatch, "CSS must define Macaron Light and Dark token blocks");
   assert.ok(sakLightMatch && sakDarkMatch, "CSS must define Sakura Light and Dark token blocks");
+  assert.ok(u00LightMatch && u00DarkMatch, "CSS must define Unit-00 Light and Dark token blocks");
   assert.ok(
     macLightMatch.index > mochaIdx && macDarkMatch.index > macLightMatch.index && media390Idx > macDarkMatch.index,
     "Macaron token blocks must cascade after Mocha and before narrow @media (max-width: 390px)"
@@ -539,14 +542,20 @@ test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC ini
     sakLightMatch.index > macDarkMatch.index && sakDarkMatch.index > sakLightMatch.index && media390Idx > sakDarkMatch.index,
     "Sakura token blocks must cascade after Macaron Dark and before narrow @media (max-width: 390px)"
   );
+  assert.ok(
+    u00LightMatch.index > sakDarkMatch.index && u00DarkMatch.index > u00LightMatch.index && media390Idx > u00DarkMatch.index,
+    "Unit-00 token blocks must cascade after Sakura Dark and before narrow @media (max-width: 390px)"
+  );
 
-  // Every token overridden in Macaron & Sakura Light/Dark must exist in :root and lock font tokens strictly to Source Han Sans CN
+  // Every token overridden in Macaron, Sakura & Unit-00 Light/Dark must exist in :root and lock font tokens strictly to Source Han Sans CN
   const rootVars = new Set([...css.match(/:root\s*\{([\s\S]*?)\}/)[1].matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]));
   for (const [label, block] of [
     ["Macaron Light", macLightMatch[1]],
     ["Macaron Dark", macDarkMatch[1]],
     ["Sakura Light", sakLightMatch[1]],
-    ["Sakura Dark", sakDarkMatch[1]]
+    ["Sakura Dark", sakDarkMatch[1]],
+    ["Unit-00 Light", u00LightMatch[1]],
+    ["Unit-00 Dark", u00DarkMatch[1]]
   ]) {
     assert.match(block, /--font-sans:\s*'Source Han Sans CN',\s*sans-serif;/, `${label} must lock --font-sans to Source Han Sans CN`);
     assert.match(block, /--font-mono:\s*'Source Han Sans CN',\s*sans-serif;/, `${label} must lock --font-mono to Source Han Sans CN`);
@@ -562,8 +571,8 @@ test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC ini
   // Sakura blocks must have zero green and zero cool cyan/blue hexes, and .seg-bg-toolCalls must override cool teal #0d9488 for Sakura
   assert.match(
     css,
-    /:is\(\[data-theme="mocha"\],\s*\[data-palette="macaron"\],\s*\[data-palette="sakura"\]\)\s*\.seg-bg-toolCalls\s*\{\s*background:\s*var\(--seg-tool-calls\);\s*\}/,
-    ".seg-bg-toolCalls must override #0d9488 with var(--seg-tool-calls) for Sakura"
+    /:is\(\[data-theme="mocha"\],\s*\[data-palette="macaron"\],\s*\[data-palette="sakura"\],\s*\[data-palette="unit00"\]\)\s*\.seg-bg-toolCalls\s*\{\s*background:\s*var\(--seg-tool-calls\);\s*\}/,
+    ".seg-bg-toolCalls must override #0d9488 with var(--seg-tool-calls) for Sakura and Unit-00"
   );
   for (const [label, block] of [["Sakura Light", sakLightMatch[1]], ["Sakura Dark", sakDarkMatch[1]]]) {
     assert.doesNotMatch(block, /#0d9488/i, `${label} must never contain cool teal #0d9488`);
@@ -578,16 +587,20 @@ test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC ini
     }
   }
 
-  // Update-source dropdown uses standard --bg-panel (no stale --card-bg fallback) and popout hides #palette-toggle-btn
+  // Update-source dropdown uses standard --bg-panel (no stale --card-bg fallback) and merged appearance dropdown exposes all icons & popout slim rule
   assert.doesNotMatch(html, /var\(--card-bg/, "Update-source menu must use var(--bg-panel) instead of undefined --card-bg");
   assert.match(html, /class="update-source-menu"[^>]*background:var\(--bg-panel\)/);
   assert.match(
     html,
-    /id="palette-toggle-btn"(?:(?!<\/button>)[\s\S])*id="palette-icon-sakura"(?:(?!<\/button>)[\s\S])*<\/button>\s*<button\s+id="theme-toggle-btn"/,
-    "#palette-toggle-btn must contain #palette-icon-sakura and sit immediately beside #theme-toggle-btn"
+    /id="appearance-menu-fold"[\s\S]*?id="appearance-menu-btn"(?:(?!<\/summary>)[\s\S])*id="palette-icon-sakura"(?:(?!<\/summary>)[\s\S])*id="palette-icon-unit00"(?:(?!<\/summary>)[\s\S])*id="theme-icon-auto"(?:(?!<\/summary>)[\s\S])*<\/summary>[\s\S]*?id="appearance-menu-popover"/,
+    "#appearance-menu-fold must merge palette and theme icons inside #appearance-menu-btn with #appearance-menu-popover"
   );
   assert.match(html, /id="kv-turns-legend"[^>]*data-i18n="turnsLegend"/, "turnsLegend element must expose #kv-turns-legend");
-  assert.match(css, /\[data-popout="1"\]\s+#palette-toggle-btn/, "Popout slim mode must hide #palette-toggle-btn");
+  assert.match(
+    css,
+    /\[data-popout="1"\]\s+\.topbar\s+\.appearance-menu-btn\s+\.appearance-palette-icon\s*\{[^}]*display:\s*none;/s,
+    "Popout slim mode must hide palette icon inside the compact #appearance-menu-btn trigger"
+  );
 
   // 2. WCAG AA (>= 4.5:1) contrast checks for Macaron & Sakura Light/Dark placeholders, body text, semantic text, and primary buttons
   const readHex = (block, token) => {
@@ -623,7 +636,9 @@ test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC ini
     ...buildLightChecks("Macaron Light", macLightMatch[1]),
     ...buildDarkChecks("Macaron Dark", macDarkMatch[1]),
     ...buildLightChecks("Sakura Light", sakLightMatch[1]),
-    ...buildDarkChecks("Sakura Dark", sakDarkMatch[1])
+    ...buildDarkChecks("Sakura Dark", sakDarkMatch[1]),
+    ...buildLightChecks("Unit-00 Light", u00LightMatch[1]),
+    ...buildDarkChecks("Unit-00 Dark", u00DarkMatch[1])
   ];
   for (const [label, fg, bg] of allContrastChecks) {
     const ratio = wcagContrast(fg, bg);
@@ -655,6 +670,14 @@ test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC ini
     { mode: "mocha", theme: "mocha", palette: "sakura" }
   );
   assert.deepEqual(
+    runHeadInitWithMap({ "agy-dart-ui-theme": "light", "agy-dart-ui-palette": "unit00" }, false),
+    { mode: "light", theme: "light", palette: "unit00" }
+  );
+  assert.deepEqual(
+    runHeadInitWithMap({ "agy-dart-ui-theme": "mocha", "agy-dart-ui-palette": "unit00" }, false),
+    { mode: "mocha", theme: "mocha", palette: "unit00" }
+  );
+  assert.deepEqual(
     runHeadInitWithMap({ "agy-dart-ui-theme": "mocha", "agy-dart-ui-palette": "classic" }, false),
     { mode: "mocha", theme: "mocha", palette: "classic" }
   );
@@ -684,6 +707,7 @@ test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC ini
     ["palette-toggle-btn", makeEl("palette-toggle-btn", ["is-macaron"])],
     ["palette-icon-macaron", makeEl("palette-icon-macaron")],
     ["palette-icon-sakura", makeEl("palette-icon-sakura", ["hidden"])],
+    ["palette-icon-unit00", makeEl("palette-icon-unit00", ["hidden"])],
     ["palette-icon-classic", makeEl("palette-icon-classic", ["hidden"])],
     ["kv-turns-legend", turnsLegendEl],
     ["lang-zh-btn", makeEl("lang-zh-btn")],
@@ -727,6 +751,7 @@ test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC ini
   const palBtn = els.get("palette-toggle-btn");
   const icoMac = els.get("palette-icon-macaron");
   const icoSak = els.get("palette-icon-sakura");
+  const icoU00 = els.get("palette-icon-unit00");
   const icoCls = els.get("palette-icon-classic");
 
   // Default state: Macaron active + Light theme
@@ -735,8 +760,10 @@ test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC ini
   assert.equal(palBtn.getAttribute("aria-pressed"), "true");
   assert.equal(palBtn.classList.contains("is-macaron"), true);
   assert.equal(palBtn.classList.contains("is-sakura"), false);
+  assert.equal(palBtn.classList.contains("is-unit00"), false);
   assert.equal(icoMac.classList.contains("hidden"), false);
   assert.equal(icoSak.classList.contains("hidden"), true);
+  assert.equal(icoU00.classList.contains("hidden"), true);
   assert.equal(icoCls.classList.contains("hidden"), true);
   assert.ok(palBtn.title.includes("Macaron") && palBtn.title.includes("Sakura Snow"), `Unexpected EN macaron tip: ${palBtn.title}`);
   assert.equal(turnsLegendEl.textContent, "green ≥85% · blue ≥50% · red bust");
@@ -749,21 +776,42 @@ test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC ini
   assert.equal(palBtn.getAttribute("aria-pressed"), "true");
   assert.equal(palBtn.classList.contains("is-macaron"), false);
   assert.equal(palBtn.classList.contains("is-sakura"), true);
+  assert.equal(palBtn.classList.contains("is-unit00"), false);
   assert.equal(icoMac.classList.contains("hidden"), true);
   assert.equal(icoSak.classList.contains("hidden"), false);
+  assert.equal(icoU00.classList.contains("hidden"), true);
   assert.equal(icoCls.classList.contains("hidden"), true);
-  assert.ok(palBtn.title.includes("Sakura Snow") && palBtn.title.includes("Classic"), `Unexpected EN sakura tip: ${palBtn.title}`);
+  assert.ok(palBtn.title.includes("Sakura Snow") && palBtn.title.includes("Unit-00"), `Unexpected EN sakura tip: ${palBtn.title}`);
   assert.equal(turnsLegendEl.textContent, "pink ≥85% · peach ≥50% · berry bust");
 
   // Bilingual ZH/EN switch while in Sakura preserves sakura-exclusive turnsLegend after applyStaticTranslations()
   sandbox.setLanguage("zh", false);
-  assert.ok(palBtn.title.includes("配色：樱花粉雪") && palBtn.title.includes("经典"), `Unexpected ZH sakura tip: ${palBtn.title}`);
+  assert.ok(palBtn.title.includes("配色：樱花粉雪") && palBtn.title.includes("零号机"), `Unexpected ZH sakura tip: ${palBtn.title}`);
   assert.equal(palBtn.getAttribute("aria-label"), palBtn.title);
   assert.equal(turnsLegendEl.textContent, "粉 ≥85% · 桃 ≥50% · 莓 失效");
   sandbox.setLanguage("en", false);
   assert.equal(turnsLegendEl.textContent, "pink ≥85% · peach ≥50% · berry bust");
 
-  // 2nd toggle: Sakura -> Classic (persists, flips icons & aria-pressed, restores standard turnsLegend)
+  // 2nd toggle: Sakura -> Unit-00 (persists, flips icons & classes, restores standard turnsLegend)
+  sandbox.togglePaletteMode();
+  assert.equal(docEl.getAttribute("data-palette"), "unit00");
+  assert.equal(docEl.getAttribute("data-theme"), "light");
+  assert.equal(storage.get("agy-dart-ui-palette"), "unit00");
+  assert.equal(palBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(palBtn.classList.contains("is-macaron"), false);
+  assert.equal(palBtn.classList.contains("is-sakura"), false);
+  assert.equal(palBtn.classList.contains("is-unit00"), true);
+  assert.equal(icoMac.classList.contains("hidden"), true);
+  assert.equal(icoSak.classList.contains("hidden"), true);
+  assert.equal(icoU00.classList.contains("hidden"), false);
+  assert.equal(icoCls.classList.contains("hidden"), true);
+  assert.ok(palBtn.title.includes("Unit-00") && palBtn.title.includes("Classic"), `Unexpected EN unit00 tip: ${palBtn.title}`);
+  assert.equal(turnsLegendEl.textContent, "green ≥85% · blue ≥50% · red bust");
+  sandbox.setLanguage("zh", false);
+  assert.ok(palBtn.title.includes("配色：零号机") && palBtn.title.includes("经典"), `Unexpected ZH unit00 tip: ${palBtn.title}`);
+  sandbox.setLanguage("en", false);
+
+  // 3rd toggle: Unit-00 -> Classic (persists, flips icons & aria-pressed, restores standard turnsLegend)
   sandbox.togglePaletteMode();
   assert.equal(docEl.getAttribute("data-palette"), "classic");
   assert.equal(docEl.getAttribute("data-theme"), "light");
@@ -771,8 +819,10 @@ test("4. Macaron & Sakura palettes: defaults, cascade, zero-green, anti-FOUC ini
   assert.equal(palBtn.getAttribute("aria-pressed"), "false");
   assert.equal(palBtn.classList.contains("is-macaron"), false);
   assert.equal(palBtn.classList.contains("is-sakura"), false);
+  assert.equal(palBtn.classList.contains("is-unit00"), false);
   assert.equal(icoMac.classList.contains("hidden"), true);
   assert.equal(icoSak.classList.contains("hidden"), true);
+  assert.equal(icoU00.classList.contains("hidden"), true);
   assert.equal(icoCls.classList.contains("hidden"), false);
   assert.equal(turnsLegendEl.textContent, "green ≥85% · blue ≥50% · red bust");
 
@@ -815,6 +865,7 @@ test("5. Companion chrome fusion: SVG favicon, anti-FOUC theme-color meta, live 
   assert.match(popoutCss, /\[data-popout="1"\]\s*\.topbar\s*\{[^}]*background:\s*var\(--shell-bg\);[^}]*border-bottom:\s*none;/s);
   assert.match(popoutCss, /\[data-palette="macaron"\]\[data-popout="1"\]\s*\.topbar\s*\{[^}]*border-bottom:\s*none;/s);
   assert.match(popoutCss, /\[data-palette="sakura"\]\[data-popout="1"\]\s*\.topbar\s*\{[^}]*background:\s*var\(--shell-bg\);[^}]*border-bottom:\s*none;/s);
+  assert.match(popoutCss, /\[data-palette="unit00"\]\[data-popout="1"\]\s*\.topbar\s*\{[^}]*background:\s*var\(--shell-bg\);[^}]*border-bottom:\s*none;/s);
 
   // Anti-FOUC head script updates #theme-color-meta across all 6 (palette x theme) x (normal vs popout) combos
   const headInitCode = html.match(/<script\s+data-theme-init>([\s\S]*?)<\/script>/i)[1];
@@ -846,6 +897,8 @@ test("5. Companion chrome fusion: SVG favicon, anti-FOUC theme-color meta, live 
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "sakura", "agy-dart-ui-theme": "light" }, false, ""), "#FFF5F8");
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "sakura", "agy-dart-ui-theme": "light" }, false, "?popout=1"), "#FFF5F8");
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "sakura", "agy-dart-ui-theme": "mocha" }, false, "?popout=1"), "#1A0E14");
+  assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "unit00", "agy-dart-ui-theme": "light" }, false, ""), "#F8FCFF");
+  assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "unit00", "agy-dart-ui-theme": "mocha" }, false, "?popout=1"), "#0A141E");
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "classic", "agy-dart-ui-theme": "light" }, false, ""), "#ffffff");
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "classic", "agy-dart-ui-theme": "light" }, false, "?popout=1"), "#eef2f6");
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "classic", "agy-dart-ui-theme": "light" }, false, "", true), "#eef2f6");
@@ -873,6 +926,7 @@ test("5. Companion chrome fusion: SVG favicon, anti-FOUC theme-color meta, live 
     ["palette-toggle-btn", makeEl("palette-toggle-btn", ["is-macaron"])],
     ["palette-icon-macaron", makeEl("palette-icon-macaron")],
     ["palette-icon-sakura", makeEl("palette-icon-sakura", ["hidden"])],
+    ["palette-icon-unit00", makeEl("palette-icon-unit00", ["hidden"])],
     ["palette-icon-classic", makeEl("palette-icon-classic", ["hidden"])],
     ["lang-zh-btn", makeEl("lang-zh-btn")],
     ["lang-en-btn", makeEl("lang-en-btn", ["is-active"])],
@@ -923,6 +977,12 @@ test("5. Companion chrome fusion: SVG favicon, anti-FOUC theme-color meta, live 
   assert.equal(metaEl.getAttribute("content"), "#1A0E14");
   sandbox.cycleThemeMode();
   assert.equal(metaEl.getAttribute("content"), "#FFF5F8");
+  sandbox.togglePaletteMode();
+  assert.equal(metaEl.getAttribute("content"), "#F8FCFF");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#0A141E");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#F8FCFF");
   sandbox.togglePaletteMode();
   assert.equal(metaEl.getAttribute("content"), "#eef2f6");
   sandbox.cycleThemeMode();
@@ -1002,4 +1062,262 @@ test("6. Topbar layout hides section-jump strip and right-aligns wrapped control
     /\[data-popout="1"\]\s*\.topbar-pills\s*\{[^}]*justify-content:\s*flex-start;/s,
     "Popout mode must restore justify-content: flex-start on .topbar-pills"
   );
+});
+
+test("7. Topbar removes status/refresh buttons, shrinks topbar keepalive capsule, and merges palette + theme into one dropdown", () => {
+  const html = readDashboardHtml();
+  const css = html.match(/<style>([\s\S]*?)<\/style>/i)[1];
+  const headerStart = html.indexOf('<header class="topbar">');
+  const headerEnd = html.indexOf("</header>", headerStart);
+  assert.ok(headerStart > 0 && headerEnd > headerStart, "Sticky <header class=\"topbar\"> must exist");
+  const headerHtml = html.slice(headerStart, headerEnd);
+
+  // Removed buttons no longer appear in header HTML
+  assert.equal(headerHtml.includes('id="toggle-active-btn"'), false, "#toggle-active-btn must be removed from topbar");
+  assert.equal(headerHtml.includes('id="refresh-btn"'), false, "#refresh-btn must be removed from topbar");
+  assert.equal(headerHtml.includes('id="palette-toggle-btn"'), false, "#palette-toggle-btn must be merged into #appearance-menu-fold");
+  assert.equal(headerHtml.includes('id="theme-toggle-btn"'), false, "#theme-toggle-btn must be merged into #appearance-menu-fold");
+
+  // Merged appearance dropdown exposes all 4 palettes and 3 theme modes
+  for (const id of [
+    "appearance-menu-fold",
+    "appearance-menu-btn",
+    "appearance-menu-popover",
+    "appearance-palette-macaron",
+    "appearance-palette-sakura",
+    "appearance-palette-unit00",
+    "appearance-palette-classic",
+    "appearance-theme-auto",
+    "appearance-theme-light",
+    "appearance-theme-mocha"
+  ]) {
+    assert.ok(headerHtml.includes(`id="${id}"`), `Topbar must include #${id}`);
+  }
+
+  // Compact topbar keepalive capsule CSS rules are scoped to non-popout topbar #kv-keepalive-group
+  assert.match(
+    css,
+    /html:not\(\[data-popout="1"\]\)\s+\.topbar\s+#kv-keepalive-group\s+\.toggle-chip\s*\{[^}]*font-size:\s*11px;/s,
+    "Topbar #kv-keepalive-group must have compact font-size styling"
+  );
+  assert.match(
+    css,
+    /html:not\(\[data-popout="1"\]\)\s+\.topbar\s+#kv-keepalive-group\s+\.keepalive-max-input\s*\{[^}]*width:\s*15px;/s,
+    "Topbar #kv-keepalive-group must shrink max-count input width to compact 15px"
+  );
+  // Topbar interval selector renders as compact chevron-only dropdown while preserving readable option labels
+  assert.ok(
+    headerHtml.includes('class="keepalive-interval-wrap"') && headerHtml.includes('class="keepalive-interval-caret"'),
+    "Topbar keepalive interval select must be wrapped with chevron indicator"
+  );
+  assert.match(
+    css,
+    /html:not\(\[data-popout="1"\]\)\s+\.topbar\s+#kv-keepalive-group\s+\.keepalive-interval-select\s*\{[^}]*width:\s*20px;[^}]*color:\s*transparent;/s,
+    "Topbar keepalive interval select must collapse to a compact chevron-only box"
+  );
+  assert.match(
+    css,
+    /html:not\(\[data-popout="1"\]\)\s+\.topbar\s+#kv-keepalive-group\s+\.keepalive-interval-select\s+option\s*\{[^}]*color:\s*var\(--select-option-fg\);/s,
+    "Dropdown options inside compact interval select must remain readable"
+  );
+  assert.match(
+    css,
+    /\[data-popout="1"\]\s+\.keepalive-interval-wrap,/,
+    "Popout slim mode must also hide .keepalive-interval-wrap"
+  );
+  // Wide topbar keeps quota card on the left and stacked controls on the right (scoped away from popout)
+  assert.match(
+    css,
+    /html:not\(\[data-popout="1"\]\)\s+\.topbar\s*>\s*\.topbar-row:nth-of-type\(2\):has\(>\s*#quota-header-card:not\(\.hidden\)\)\s+\.topbar-controls-stack\s*\{[^}]*flex-direction:\s*column;[^}]*align-items:\s*flex-end;/s,
+    "Wide topbar must keep right-aligned stacked controls without affecting popout mode"
+  );
+  assert.match(
+    css,
+    /\.quota-header-card\s*\{[^}]*margin-right:\s*auto;/s,
+    "Wide topbar quota card must stay anchored on the left"
+  );
+  // Narrow sidebar single-row quota header card shrinks to fit-content and aligns right
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*569px\)\s*\{[\s\S]*?\.quota-header-card\s*\{[^}]*width:\s*fit-content;[^}]*margin-left:\s*auto;[^}]*margin-right:\s*0;/s,
+    "Narrow single-row quota card must shrink to fit-content and align to the right edge"
+  );
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*569px\)\s*\{[\s\S]*?html:not\(\[data-popout="1"\]\)\s+\.topbar\s*>\s*\.topbar-row:nth-of-type\(2\):has\(>\s*#quota-header-card:not\(\.hidden\)\)\s+\.topbar-controls-stack\s*\{[^}]*flex:\s*1\s+1\s+100%;/s,
+    "Narrow sidebar must wrap stacked controls onto their own full-width row below the quota card"
+  );
+  assert.match(
+    css,
+    /@media\s*\(max-width:\s*569px\)\s*\{[\s\S]*?\.quota-header-card\s+\.quota-mini-row\s*\{[^}]*minmax\(18px,\s*28px\)/s,
+    "Single-row quota card must tighten mini progress track width"
+  );
+  // Popover prevents vertical clipping in short ?popout=1 windows via max-height scroll + 2-column compact palette grid
+  assert.match(
+    css,
+    /\.appearance-menu-popover\s*\{[^}]*max-height:\s*calc\(100vh\s*-\s*42px\);[^}]*overflow-y:\s*auto;/s,
+    "Appearance popover must bound height and allow scrolling on short viewports"
+  );
+  assert.match(
+    css,
+    /\[data-popout="1"\]\s+\.appearance-menu-popover\s*\{[^}]*max-height:\s*calc\(100vh\s*-\s*34px\);/s,
+    "Popout appearance popover must bound height within compact companion window"
+  );
+  assert.match(
+    css,
+    /\[data-popout="1"\]\s+\.appearance-palette-list\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\);/s,
+    "Popout appearance popover must arrange palettes in a 2-column compact grid so light/dark controls remain reachable"
+  );
+
+  // Runtime dropdown selection, active sync, bilingual tooltip, outside-click & Escape close
+  const mainScript = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const storage = new Map();
+  const docElAttrs = new Map();
+  const docEl = {
+    lang: "en",
+    dataset: {},
+    setAttribute: (k, v) => docElAttrs.set(k, String(v)),
+    getAttribute: (k) => docElAttrs.get(k) || null,
+    removeAttribute: (k) => docElAttrs.delete(k)
+  };
+
+  let triggerFocused = false;
+  const foldListeners = new Map();
+  const insideNode = { id: "inside-option" };
+  const outsideNode = { id: "outside-area" };
+  const foldEl = Object.assign(makeEl("appearance-menu-fold"), {
+    open: false,
+    contains: (node) => node === insideNode,
+    addEventListener: (ev, fn) => foldListeners.set(ev, fn)
+  });
+  const menuBtn = Object.assign(makeEl("appearance-menu-btn", ["is-macaron"]), {
+    focus: () => { triggerFocused = true; }
+  });
+  const paletteOptEls = [
+    ["macaron", makeEl("appearance-palette-macaron", ["is-active"])],
+    ["sakura", makeEl("appearance-palette-sakura")],
+    ["unit00", makeEl("appearance-palette-unit00")],
+    ["classic", makeEl("appearance-palette-classic")]
+  ];
+  for (const [k, el] of paletteOptEls) el.setAttribute("data-palette-option", k);
+  const themeOptEls = [
+    ["auto", makeEl("appearance-theme-auto", ["is-active"])],
+    ["light", makeEl("appearance-theme-light")],
+    ["mocha", makeEl("appearance-theme-mocha")]
+  ];
+  for (const [k, el] of themeOptEls) el.setAttribute("data-theme-option", k);
+
+  const els = new Map([
+    ["appearance-menu-fold", foldEl],
+    ["appearance-menu-btn", menuBtn],
+    ["palette-icon-macaron", makeEl("palette-icon-macaron")],
+    ["palette-icon-sakura", makeEl("palette-icon-sakura", ["hidden"])],
+    ["palette-icon-unit00", makeEl("palette-icon-unit00", ["hidden"])],
+    ["palette-icon-classic", makeEl("palette-icon-classic", ["hidden"])],
+    ["theme-icon-auto", makeEl("theme-icon-auto")],
+    ["theme-icon-light", makeEl("theme-icon-light", ["hidden"])],
+    ["theme-icon-mocha", makeEl("theme-icon-mocha", ["hidden"])],
+    ["lang-zh-btn", makeEl("lang-zh-btn")],
+    ["lang-en-btn", makeEl("lang-en-btn", ["is-active"])],
+    ["cutoff-select", makeEl("cutoff-select")],
+    ...paletteOptEls.map(([k, el]) => [`appearance-palette-${k}`, el]),
+    ...themeOptEls.map(([k, el]) => [`appearance-theme-${k}`, el])
+  ]);
+  const docListeners = new Map();
+  const sandbox = {
+    console, Date, Math, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, URL, URLSearchParams, Headers, Promise,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    fetch: () => new Promise(() => {}),
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k)
+    },
+    navigator: { language: "en-US", clipboard: { writeText: async () => {} } },
+    document: {
+      hidden: false,
+      title: "",
+      documentElement: docEl,
+      getElementById: (id) => els.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        if (sel === "[data-palette-option]") return paletteOptEls.map(([, el]) => el);
+        if (sel === "[data-theme-option]") return themeOptEls.map(([, el]) => el);
+        return [];
+      },
+      addEventListener: (ev, fn) => {
+        if (!docListeners.has(ev)) docListeners.set(ev, new Set());
+        docListeners.get(ev).add(fn);
+      }
+    },
+    window: {
+      innerWidth: 820,
+      innerHeight: 900,
+      scrollY: 0,
+      scrollTo: () => {},
+      location: { origin: "http://127.0.0.1:18765", pathname: "/", search: "" },
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    }
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(mainScript, sandbox);
+
+  // Initial state: Macaron + Auto
+  assert.equal(menuBtn.dataset.palette, "macaron");
+  assert.equal(menuBtn.dataset.themeMode, "auto");
+  assert.equal(menuBtn.getAttribute("aria-expanded"), "false");
+  assert.ok(menuBtn.title.includes("Macaron") && menuBtn.title.includes("Auto"), `Unexpected EN tip: ${menuBtn.title}`);
+  assert.equal(els.get("appearance-palette-macaron").getAttribute("aria-checked"), "true");
+  assert.equal(els.get("appearance-theme-auto").getAttribute("aria-checked"), "true");
+
+  // Open dropdown and select Sakura + Mocha in one open session (stays open for multi-axis preview)
+  foldEl.open = true;
+  foldListeners.get("toggle")?.();
+  assert.equal(menuBtn.getAttribute("aria-expanded"), "true");
+
+  sandbox.selectPaletteMode("sakura");
+  assert.equal(docEl.getAttribute("data-palette"), "sakura");
+  assert.equal(storage.get("agy-dart-ui-palette"), "sakura");
+  assert.equal(foldEl.open, true, "Selecting a palette should keep the appearance dropdown open");
+  assert.equal(menuBtn.classList.contains("is-sakura"), true);
+  assert.equal(menuBtn.classList.contains("is-macaron"), false);
+  assert.equal(els.get("appearance-palette-sakura").classList.contains("is-active"), true);
+  assert.equal(els.get("appearance-palette-sakura").getAttribute("aria-checked"), "true");
+  assert.equal(els.get("appearance-palette-macaron").classList.contains("is-active"), false);
+  assert.equal(els.get("palette-icon-sakura").classList.contains("hidden"), false);
+  assert.equal(els.get("palette-icon-macaron").classList.contains("hidden"), true);
+
+  sandbox.selectThemeMode("mocha");
+  assert.equal(docEl.getAttribute("data-theme"), "mocha");
+  assert.equal(storage.get("agy-dart-ui-theme"), "mocha");
+  assert.equal(foldEl.open, true, "Selecting a theme mode should keep the appearance dropdown open");
+  assert.equal(els.get("appearance-theme-mocha").classList.contains("is-active"), true);
+  assert.equal(els.get("appearance-theme-mocha").getAttribute("aria-checked"), "true");
+  assert.equal(els.get("appearance-theme-auto").classList.contains("is-active"), false);
+  assert.equal(els.get("theme-icon-mocha").classList.contains("hidden"), false);
+  assert.equal(els.get("theme-icon-auto").classList.contains("hidden"), true);
+
+  // Language switch updates dropdown trigger tooltip
+  sandbox.setLanguage("zh", false);
+  assert.ok(menuBtn.title.includes("樱花粉雪") && menuBtn.title.includes("Mocha"), `Unexpected ZH tip: ${menuBtn.title}`);
+  assert.equal(menuBtn.getAttribute("aria-label"), menuBtn.title);
+
+  // Clicking inside does not close; clicking outside closes
+  for (const fn of docListeners.get("click") || []) fn({ target: insideNode });
+  assert.equal(foldEl.open, true, "Click inside appearance menu must keep it open");
+  for (const fn of docListeners.get("click") || []) fn({ target: outsideNode });
+  assert.equal(foldEl.open, false, "Click outside appearance menu must close it");
+  assert.equal(menuBtn.getAttribute("aria-expanded"), "false");
+
+  // Reopen and press Escape -> closes and restores focus to trigger
+  foldEl.open = true;
+  foldListeners.get("toggle")?.();
+  triggerFocused = false;
+  for (const fn of docListeners.get("keydown") || []) fn({ key: "Escape" });
+  assert.equal(foldEl.open, false, "Escape key must close appearance menu");
+  assert.equal(menuBtn.getAttribute("aria-expanded"), "false");
+  assert.equal(triggerFocused, true, "Escape key must restore focus to #appearance-menu-btn");
 });

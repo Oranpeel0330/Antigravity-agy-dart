@@ -9,7 +9,7 @@
           }
         } catch {}
         var mode = saved === 'light' || saved === 'mocha' || saved === 'auto' ? saved : 'auto';
-        var palette = savedPalette === 'classic' || savedPalette === 'sakura' || savedPalette === 'macaron' ? savedPalette : 'macaron';
+        var palette = savedPalette === 'classic' || savedPalette === 'sakura' || savedPalette === 'unit00' || savedPalette === 'macaron' ? savedPalette : 'macaron';
         var dark = mode === 'mocha' || (mode === 'auto' && typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches);
         var root = document.documentElement;
         var isPopout = false;
@@ -32,7 +32,9 @@
           ? (dark ? '#09090f' : (isPopout ? '#eef2f6' : '#ffffff'))
           : palette === 'sakura'
             ? (dark ? '#1A0E14' : '#FFF5F8')
-            : (dark ? '#0F1116' : '#F4F4F0');
+            : palette === 'unit00'
+              ? (dark ? '#0A141E' : '#F8FCFF')
+              : (dark ? '#0F1116' : '#F4F4F0');
         var meta =
           (typeof document.getElementById === 'function' && document.getElementById('theme-color-meta')) ||
           (typeof document.querySelector === 'function' && document.querySelector('meta[name="theme-color"]')) ||

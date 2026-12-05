@@ -96,6 +96,18 @@ export const POPOUT_CHROME_THEMES = Object.freeze({
     textColor: "#C48EA2",
     borderColor: "#5C2E42"
   }),
+  "unit00:light": Object.freeze({
+    dark: false,
+    captionColor: "#F8FCFF",
+    textColor: "#3C6888",
+    borderColor: "#BAD9EE"
+  }),
+  "unit00:mocha": Object.freeze({
+    dark: true,
+    captionColor: "#0A141E",
+    textColor: "#82B0D2",
+    borderColor: "#264866"
+  }),
   "classic:light": Object.freeze({
     dark: false,
     captionColor: "#EEF2F6",
@@ -125,7 +137,7 @@ export function hexToChromiumArgbInt32(hex) {
 export function resolvePopoutChromeColors({ theme = "light", palette = "macaron" } = {}) {
   const safeTheme = String(theme || "").trim().toLowerCase() === "mocha" ? "mocha" : "light";
   const rawPalette = String(palette || "").trim().toLowerCase();
-  const safePalette = rawPalette === "classic" || rawPalette === "sakura" ? rawPalette : "macaron";
+  const safePalette = rawPalette === "classic" || rawPalette === "sakura" || rawPalette === "unit00" ? rawPalette : "macaron";
   return POPOUT_CHROME_THEMES[`${safePalette}:${safeTheme}`];
 }
 
@@ -1619,6 +1631,8 @@ export async function openPopoutCompanionWindow(
     theme = undefined,
     palette = undefined,
     lang = undefined,
+    showQuota = true,
+    hostOnly = true,
     apiToken = "",
     conversationId = undefined,
     allowNativeIsland = true,
@@ -1675,7 +1689,7 @@ export async function openPopoutCompanionWindow(
     framelessUrl.searchParams.set("frameless", "1");
     const safeTheme = String(theme || "").trim().toLowerCase() === "mocha" ? "mocha" : "light";
     const rawPal = String(palette || "").trim().toLowerCase();
-    const safePalette = rawPal === "sakura" || rawPal === "classic" ? rawPal : "macaron";
+    const safePalette = rawPal === "sakura" || rawPal === "unit00" || rawPal === "classic" ? rawPal : "macaron";
     const safeLang = String(lang || "").trim().toLowerCase() === "en" ? "en" : "zh";
     framelessUrl.searchParams.set("lang", safeLang);
     const islandEnv = {
@@ -1687,6 +1701,8 @@ export async function openPopoutCompanionWindow(
       AGY_DART_ISLAND_PALETTE: safePalette,
       AGY_DART_ISLAND_LANG: safeLang,
       AGY_DART_ISLAND_PIN: wantIslandPin ? "1" : "0",
+      AGY_DART_ISLAND_SHOW_QUOTA: showQuota === false ? "0" : "1",
+      AGY_DART_ISLAND_HOST_ONLY: hostOnly === false ? "0" : "1",
       AGY_DART_ISLAND_WIDTH: String(safeW),
       AGY_DART_ISLAND_HEIGHT: String(safeH),
       ...(typeof conversationId === "string" && conversationId.trim()

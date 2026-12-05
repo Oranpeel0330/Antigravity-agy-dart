@@ -38,6 +38,7 @@ import {
   validateStringFields
 } from "./http-security.mjs";
 import { AUTO_UPDATE_ROUTE, createUpdateCoordinator } from "./update-coordinator.mjs";
+import { QUOTA_ROUTE, createQuotaCoordinator, validateQuotaRequest } from "./quota-fetcher.mjs";
 import { getConfigSnapshot, getEffectiveConfig, parsePopoutBrowser } from "../../context/lib/config.js";
 import {
   clearConversationApiBackoff,
@@ -170,7 +171,51 @@ let _popoutOpenPromise = null;
 let _popoutMode = "";
 let _popoutBrowser = "";
 let _popoutIslandChild = null;
-let _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", prefsSeq: 0, focusSeq: 0 };
+let _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", showQuota: null, hostOnly: null, prefsSeq: 0, focusSeq: 0 };
+const ISLAND_SHOW_QUOTA_META_KEY = "island_show_quota";
+const ISLAND_HOST_ONLY_META_KEY = "island_host_only";
+
+function resolvePopoutShowQuota({ store = null } = {}) {
+  if (typeof _popoutLivePrefs.showQuota === "boolean") {
+    return _popoutLivePrefs.showQuota;
+  }
+  try {
+    const targetStore = store || getRuntimeStore();
+    if (targetStore && typeof targetStore.getMeta === "function") {
+      const raw = targetStore.getMeta(ISLAND_SHOW_QUOTA_META_KEY, "");
+      if (raw === "0") {
+        _popoutLivePrefs.showQuota = false;
+        return false;
+      }
+      if (raw === "1") {
+        _popoutLivePrefs.showQuota = true;
+        return true;
+      }
+    }
+  } catch {}
+  return true;
+}
+
+function resolvePopoutHostOnly({ store = null } = {}) {
+  if (typeof _popoutLivePrefs.hostOnly === "boolean") {
+    return _popoutLivePrefs.hostOnly;
+  }
+  try {
+    const targetStore = store || getRuntimeStore();
+    if (targetStore && typeof targetStore.getMeta === "function") {
+      const raw = targetStore.getMeta(ISLAND_HOST_ONLY_META_KEY, "");
+      if (raw === "0") {
+        _popoutLivePrefs.hostOnly = false;
+        return false;
+      }
+      if (raw === "1") {
+        _popoutLivePrefs.hostOnly = true;
+        return true;
+      }
+    }
+  } catch {}
+  return true;
+}
 
 function resolvePopoutLiveLang({ explicitLang = undefined, env = process.env } = {}) {
   if (explicitLang === "zh" || explicitLang === "en") return explicitLang;
@@ -244,9 +289,9 @@ function notifyIslandSubscribers(reason = "mutation") {
   }
 }
 const POPOUT_ALLOWED_KEYS = new Set(["action", "enabled", "width", "height", "focusExisting", "alwaysOnTop", "conversationId", "theme", "palette", "lang"]);
-const POPOUT_ALLOWED_ACTIONS = new Set(["open", "status", "setAlwaysOnTop", "setTheme"]);
+const POPOUT_ALLOWED_ACTIONS = new Set(["open", "status", "setAlwaysOnTop", "setTheme", "setShowQuota", "setHostOnly"]);
 const POPOUT_ALLOWED_THEMES = new Set(["light", "mocha"]);
-const POPOUT_ALLOWED_PALETTES = new Set(["macaron", "sakura", "classic"]);
+const POPOUT_ALLOWED_PALETTES = new Set(["macaron", "sakura", "unit00", "classic"]);
 const POPOUT_ALLOWED_LANGS = new Set(["zh", "en"]);
 const HOST_FOCUS_SAME_CONV_COALESCE_MS = 300;
 const FAST_METADATA_ROUTE = "/_sidecar/get-conversation-metadata";
@@ -923,7 +968,7 @@ export function closePopoutCompanionServer() {
   _popoutCompanionUrl = "";
   _popoutCompanionToken = "";
   _popoutCompanionStartPromise = null;
-  _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", prefsSeq: 0, focusSeq: 0 };
+  _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", showQuota: null, hostOnly: null, prefsSeq: 0, focusSeq: 0 };
   if (srv) {
     try {
       srv.close();
@@ -934,6 +979,7 @@ export function closePopoutCompanionServer() {
 export async function ensurePopoutCompanionServer({
   versionChecker = null,
   pluginUpdater = null,
+  quotaCoordinator = null,
   onAutoInstallEnabled = null,
   safetyAuditOptions = null,
   popoutOptions = null
@@ -952,6 +998,7 @@ export async function ensurePopoutCompanionServer({
         safetyAuditOptions,
         versionChecker,
         pluginUpdater,
+        quotaCoordinator,
         onAutoInstallEnabled,
         popoutOptions
       });
@@ -1044,7 +1091,7 @@ export async function handlePopoutMutation(
     return {
       ok: false,
       status: 400,
-      error: "Invalid 'action' value: expected 'open', 'status', 'setAlwaysOnTop', or 'setTheme'"
+      error: "Invalid 'action' value: expected 'open', 'status', 'setAlwaysOnTop', 'setTheme', 'setShowQuota', or 'setHostOnly'"
     };
   }
   const normalizedTheme =
@@ -1063,7 +1110,7 @@ export async function handlePopoutMutation(
         ? data.palette.trim().toLowerCase()
         : null;
   if (normalizedPalette === null) {
-    return { ok: false, status: 400, error: "Field 'palette' must be 'macaron', 'sakura', or 'classic'" };
+    return { ok: false, status: 400, error: "Field 'palette' must be 'macaron', 'sakura', 'unit00', or 'classic'" };
   }
   const normalizedLang =
     data.lang === undefined
@@ -1092,6 +1139,8 @@ export async function handlePopoutMutation(
       theme: _popoutLivePrefs.theme,
       palette: _popoutLivePrefs.palette,
       lang: resolvePopoutLiveLang({ env }),
+      showQuota: resolvePopoutShowQuota(),
+      hostOnly: resolvePopoutHostOnly(),
       prefsSeq: _popoutLivePrefs.prefsSeq,
       focusSeq: _popoutLivePrefs.focusSeq,
       ...(_popoutMode ? { mode: _popoutMode } : {})
@@ -1128,6 +1177,54 @@ export async function handlePopoutMutation(
       ...pinRes,
       alwaysOnTop: _popoutAlwaysOnTop,
       alwaysOnTopSupported: canPinCurrent()
+    };
+  }
+
+  if (action === "setShowQuota") {
+    if (typeof data.enabled !== "boolean") {
+      return { ok: false, status: 400, error: "Field 'enabled' must be a boolean" };
+    }
+    const nextShowQuota = Boolean(data.enabled);
+    try {
+      const store = getRuntimeStore();
+      if (store && typeof store.setMeta === "function") {
+        store.setMeta(ISLAND_SHOW_QUOTA_META_KEY, nextShowQuota ? "1" : "0");
+      }
+    } catch {}
+    _popoutLivePrefs = {
+      ..._popoutLivePrefs,
+      showQuota: nextShowQuota,
+      prefsSeq: _popoutLivePrefs.prefsSeq + 1
+    };
+    notifyIslandSubscribers("setShowQuota");
+    return {
+      ok: true,
+      showQuota: nextShowQuota,
+      prefsSeq: _popoutLivePrefs.prefsSeq
+    };
+  }
+
+  if (action === "setHostOnly") {
+    if (typeof data.enabled !== "boolean") {
+      return { ok: false, status: 400, error: "Field 'enabled' must be a boolean" };
+    }
+    const nextHostOnly = Boolean(data.enabled);
+    try {
+      const store = getRuntimeStore();
+      if (store && typeof store.setMeta === "function") {
+        store.setMeta(ISLAND_HOST_ONLY_META_KEY, nextHostOnly ? "1" : "0");
+      }
+    } catch {}
+    _popoutLivePrefs = {
+      ..._popoutLivePrefs,
+      hostOnly: nextHostOnly,
+      prefsSeq: _popoutLivePrefs.prefsSeq + 1
+    };
+    notifyIslandSubscribers("setHostOnly");
+    return {
+      ok: true,
+      hostOnly: nextHostOnly,
+      prefsSeq: _popoutLivePrefs.prefsSeq
     };
   }
 
@@ -1252,6 +1349,8 @@ export async function handlePopoutMutation(
       ...(normalizedPalette !== undefined ? { palette: normalizedPalette } : {}),
       ...(typeof resolved.token === "string" && resolved.token ? { apiToken: resolved.token } : {}),
       ...(effectiveLang ? { lang: effectiveLang } : {}),
+      showQuota: resolvePopoutShowQuota(),
+      hostOnly: resolvePopoutHostOnly(),
       ...(typeof data.conversationId === "string" && data.conversationId.trim() ? { conversationId: data.conversationId.trim() } : {}),
       ...(openWindowFn === openPopoutCompanionWindow ? { onIslandSpawned: attachIslandChild } : {}),
       preferredBrowser: effectiveBrowser,
@@ -1411,6 +1510,7 @@ export function closeRuntimeStore() {
   cachedSafetyAudit = { ts: 0, report: null };
   resetSafetyAuditCache();
   updateCoordinator.resetUpdateState();
+  defaultQuotaCoordinator.reset();
   if (_runtimeStore) {
     try {
       _runtimeStore.close();
@@ -1712,7 +1812,7 @@ function syncConversationFamilyTranscripts(store, convId) {
   } catch {}
 }
 
-function getStatsPayload(data, defaultConvId = "default") {
+function getStatsPayload(data, defaultConvId = "default", { quotaCoordinator = defaultQuotaCoordinator } = {}) {
   const endPhase = markSidecarPhase("api:stats");
   try {
   const store = getRuntimeStore();
@@ -1841,6 +1941,20 @@ function getStatsPayload(data, defaultConvId = "default") {
   } catch {
     stats.autoUpdateInstall = { enabled: false, source: "default" };
     stats.autoUpdateNotice = null;
+  }
+
+  try {
+    const activeQuota = quotaCoordinator || defaultQuotaCoordinator;
+    let quotaActivitySig = "";
+    if (effectiveConvId && effectiveConvId !== "default" && effectiveConvId !== "__unbound__") {
+      const turnSeq = typeof store.getMeta === "function" ? store.getMeta(`conv_turn_seq:${effectiveConvId}`, "") : "";
+      const ctxTok = typeof store.getMeta === "function" ? store.getMeta(`conv_ctx_tokens:${effectiveConvId}`, "") : "";
+      quotaActivitySig = `${effectiveConvId}:${turnSeq}:${ctxTok}:${stats.totalEvents || 0}`;
+    }
+    activeQuota.maybeTriggerOnActivity(quotaActivitySig, "stats");
+    stats.quota = activeQuota.getSnapshot();
+  } catch {
+    stats.quota = null;
   }
 
   stats.diagnostics = {
@@ -4785,6 +4899,38 @@ export const {
 } = updateCoordinator;
 const { isAutoUpdateCheckEnabled, getDefaultVersionChecker, getDefaultPluginUpdater } = updateCoordinator;
 
+function isQuotaWatchEnabled() {
+  try {
+    return getEffectiveConfig().quotaWatch !== false;
+  } catch {
+    return process.env.AGY_DART_DISABLE_QUOTA_WATCH !== "1";
+  }
+}
+
+const defaultQuotaCoordinator = createQuotaCoordinator({
+  getExistingRuntimeStore: () => _runtimeStore,
+  isEnabled: isQuotaWatchEnabled,
+  onUpdated: (reason) => notifyIslandSubscribers(reason)
+});
+
+export { QUOTA_ROUTE };
+
+export async function handleQuotaRequest(data = {}, coordinator = defaultQuotaCoordinator) {
+  const checked = validateQuotaRequest(data);
+  if (!checked.ok) {
+    return checked;
+  }
+  const activeCoordinator = coordinator || defaultQuotaCoordinator;
+  const reqReason = checked.reason || "manual";
+  const quota = checked.refresh
+    ? await activeCoordinator.refresh({ reason: reqReason, force: false })
+    : activeCoordinator.getSnapshot();
+  if (checked.refresh && activeCoordinator !== defaultQuotaCoordinator) {
+    notifyIslandSubscribers(`quota:${reqReason}`);
+  }
+  return { ok: true, quota };
+}
+
 const READ_ENDPOINTS = new Set([
   "/api/stats",
   "/api/doctor",
@@ -4811,7 +4957,7 @@ function isIslandBusyPhase(phase) {
 
 export function getIslandStatePayload(
   data = {},
-  { env = process.env, platform = process.platform } = {}
+  { env = process.env, platform = process.platform, quotaCoordinator = defaultQuotaCoordinator } = {}
 ) {
   syncAnnotationViewHostFocus();
   const autoFollow = parseIslandAutoFollowFlag(data?.autoFollow);
@@ -4832,6 +4978,8 @@ export function getIslandStatePayload(
     theme: _popoutLivePrefs.theme,
     palette: _popoutLivePrefs.palette,
     lang: resolvePopoutLiveLang({ env }),
+    showQuota: resolvePopoutShowQuota(),
+    hostOnly: resolvePopoutHostOnly(),
     prefsSeq: _popoutLivePrefs.prefsSeq,
     focusSeq: _popoutLivePrefs.focusSeq,
     ...(_popoutMode ? { mode: _popoutMode } : {})
@@ -4913,6 +5061,16 @@ export function getIslandStatePayload(
     maxCount: Number.isFinite(rawKaMax) ? Math.max(1, Math.min(20, Math.floor(rawKaMax))) : 1
   };
 
+  const activeQuota = quotaCoordinator || defaultQuotaCoordinator;
+  const islandActivitySig =
+    resolvedConvId && hasUsage
+      ? `${resolvedConvId}:${kv?.turnsWithUsage || 0}:${contextTokens}:${activePhase}`
+      : "";
+  try {
+    activeQuota.maybeTriggerOnActivity(islandActivitySig, "island");
+  } catch {}
+  const quota = activeQuota.getIslandQuotaSnapshot();
+
   return {
     ok: true,
     status,
@@ -4927,7 +5085,8 @@ export function getIslandStatePayload(
     watermark,
     ttlRemainingSec,
     ttlMaxSec,
-    keepalive
+    keepalive,
+    quota
   };
 }
 
@@ -4956,10 +5115,12 @@ export function createStandaloneServer({
   safetyRemotePollMs = 0,
   versionChecker = null,
   pluginUpdater = null,
+  quotaCoordinator = null,
   onAutoInstallEnabled = null,
   reuseRuntime = false,
   popoutOptions = null
 } = {}) {
+  const activeQuota = quotaCoordinator || defaultQuotaCoordinator;
   getRuntimeStore();
   const monitor = getWatchdogMonitor(watchdogOptions || {});
   if (!reuseRuntime) {
@@ -4986,6 +5147,8 @@ export function createStandaloneServer({
             t: payload.status.theme,
             p: payload.status.palette,
             l: payload.status.lang,
+            sq: payload.status.showQuota,
+            ho: payload.status.hostOnly,
             ps: payload.status.prefsSeq,
             fs: payload.status.focusSeq,
             hf: payload.status.lastHostFocused?.conversationId || "",
@@ -5002,7 +5165,8 @@ export function createStandaloneServer({
       cp: payload.contextPct,
       wm: payload.watermark,
       tm: payload.ttlMaxSec,
-      ka: payload.keepalive
+      ka: payload.keepalive,
+      q: payload.quota || null
     });
   }
 
@@ -5011,10 +5175,13 @@ export function createStandaloneServer({
       return false;
     }
     try {
-      const payload = getIslandStatePayload({
-        autoFollow: client.autoFollow,
-        ...(client.conversationId ? { conversationId: client.conversationId } : {})
-      });
+      const payload = getIslandStatePayload(
+        {
+          autoFollow: client.autoFollow,
+          ...(client.conversationId ? { conversationId: client.conversationId } : {})
+        },
+        { quotaCoordinator: activeQuota }
+      );
       const sig = buildIslandDiffSignature(payload);
       const nowMs = Date.now();
       let ttlDrifted = false;
@@ -5199,10 +5366,13 @@ export function createStandaloneServer({
         return;
       }
 
-      // 2. Enforce POST-only method semantics on /api/search, /api/version and mutating endpoints first
+      // 2. Enforce POST-only method semantics on /api/search, /api/version, /api/quota and mutating endpoints first
       //    so cross-site <img> GET attacks explicitly return 405 Method Not Allowed (Allow: POST).
       if (
-        (url.pathname === "/api/search" || url.pathname === VERSION_ROUTE || MUTATING_ENDPOINTS.has(url.pathname)) &&
+        (url.pathname === "/api/search" ||
+          url.pathname === VERSION_ROUTE ||
+          url.pathname === QUOTA_ROUTE ||
+          MUTATING_ENDPOINTS.has(url.pathname)) &&
         req.method !== "POST"
       ) {
         sendJson(
@@ -5210,7 +5380,7 @@ export function createStandaloneServer({
           405,
           {
             error:
-              url.pathname === "/api/search" || url.pathname === VERSION_ROUTE
+              url.pathname === "/api/search" || url.pathname === VERSION_ROUTE || url.pathname === QUOTA_ROUTE
                 ? "Method Not Allowed: use POST with application/json"
                 : "Method Not Allowed: mutating endpoints require POST"
           },
@@ -5324,7 +5494,7 @@ export function createStandaloneServer({
               return;
             }
           }
-          sendJson(res, 200, getStatsPayload(data));
+          sendJson(res, 200, getStatsPayload(data, "default", { quotaCoordinator: activeQuota }));
           return;
         }
         if (url.pathname === "/api/doctor") {
@@ -5402,7 +5572,7 @@ export function createStandaloneServer({
           return;
         }
         if (url.pathname === ISLAND_STATE_ROUTE) {
-          sendJson(res, 200, getIslandStatePayload(data));
+          sendJson(res, 200, getIslandStatePayload(data, { quotaCoordinator: activeQuota }));
           return;
         }
       }
@@ -5448,6 +5618,26 @@ export function createStandaloneServer({
           sendJson(res, 400, { error: verRes.error });
         } else {
           sendJson(res, 200, verRes);
+        }
+        return;
+      }
+
+      // 5c. POST-only /api/quota (single-flight read-only official `agy` CLI quota snapshot & manual refresh)
+      if (url.pathname === QUOTA_ROUTE) {
+        if (!isJsonContentType(req.headers["content-type"])) {
+          sendJson(res, 415, { error: "Content-Type must be application/json" });
+          return;
+        }
+        const parsed = await readBoundedJsonBody(req, maxBodyBytes);
+        if (!parsed.ok) {
+          sendJson(res, parsed.status, { error: parsed.error });
+          return;
+        }
+        const quotaRes = await handleQuotaRequest(parsed.data, activeQuota);
+        if (quotaRes.ok === false && quotaRes.status === 400) {
+          sendJson(res, 400, { error: quotaRes.error });
+        } else {
+          sendJson(res, 200, quotaRes);
         }
         return;
       }
@@ -5685,6 +5875,7 @@ if (isDirectRun) {
       path.resolve(__dirname, "http-helpers.mjs"),
       path.resolve(__dirname, "http-security.mjs"),
       path.resolve(__dirname, "update-coordinator.mjs"),
+      path.resolve(__dirname, "quota-fetcher.mjs"),
       path.resolve(__dirname, "version-check.mjs"),
       path.resolve(__dirname, "update-archive.mjs"),
       path.resolve(__dirname, "version-update.mjs"),
@@ -5823,6 +6014,11 @@ if (isDirectRun) {
     installFastSidecarMetadataRoute(app, { ResponseCtor: SidecarResponse });
     console.log(`[agy-dart sidecar] registered and running`);
 
+    const startupQuotaTimer = setTimeout(() => {
+      void defaultQuotaCoordinator.triggerStartup();
+    }, 300);
+    startupQuotaTimer.unref?.();
+
     const startupCheckTimer = setTimeout(() => {
       void triggerBackgroundAutoUpdate();
     }, 1500);
@@ -5866,6 +6062,7 @@ if (isDirectRun) {
       const boundPort = typeof addr === "object" && addr ? addr.port : port;
       const baseUrl = `http://127.0.0.1:${boundPort}`;
       console.log(`[agy-dart dashboard] standalone server listening at ${baseUrl}`);
+      void defaultQuotaCoordinator.triggerStartup();
       if (wantsPopout && boundPort > 0) {
         const popoutUrl = `${baseUrl}/?popout=1`;
         const runCliOpen = openPopoutCompanionWindow(popoutUrl, {
@@ -5873,6 +6070,8 @@ if (isDirectRun) {
           alwaysOnTop: wantsPin && (process.platform === "win32" || process.platform === "darwin"),
           apiToken: typeof server._agyDartCsrfToken === "string" ? server._agyDartCsrfToken : "",
           lang: resolvePopoutLiveLang({ env: process.env }),
+          showQuota: resolvePopoutShowQuota(),
+          hostOnly: resolvePopoutHostOnly(),
           onIslandSpawned: attachIslandChild,
           preferredBrowser
         }).then((res) => {
@@ -5900,6 +6099,7 @@ export function registerSidecarRoutes(
   {
     versionChecker = null,
     pluginUpdater = null,
+    quotaCoordinator = null,
     onUpdated = null,
     onAutoInstallEnabled = null,
     safetyAuditOptions = null,
@@ -5907,6 +6107,7 @@ export function registerSidecarRoutes(
     ResponseCtor = null
   } = {}
 ) {
+  const activeQuota = quotaCoordinator || defaultQuotaCoordinator;
   ensureSidecarEventLoopMonitor();
   const makeBadRequest = (msg, status = 400) => {
     const code = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 400;
@@ -5936,7 +6137,7 @@ export function registerSidecarRoutes(
       const bCheck = validateOptionalBooleanField(data, bf);
       if (!bCheck.ok) return makeBadRequest(bCheck.error);
     }
-    return getStatsPayload(data, app.config?.conversationId);
+    return getStatsPayload(data, app.config?.conversationId, { quotaCoordinator: activeQuota });
   }, "POST");
   app.api("/api/doctor", (rawData) => {
     if (rawData !== undefined && normalizeSidecarBody(rawData) === null) {
@@ -6108,6 +6309,7 @@ export function registerSidecarRoutes(
         ensurePopoutCompanionServer({
           versionChecker,
           pluginUpdater,
+          quotaCoordinator: activeQuota,
           onAutoInstallEnabled,
           safetyAuditOptions,
           popoutOptions
@@ -6123,6 +6325,15 @@ export function registerSidecarRoutes(
     const data = normalizeSidecarBody(rawData);
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const res = await handleVersionCheck(data, versionChecker || getDefaultVersionChecker());
+    if (res.ok === false && Number.isInteger(res.status) && res.status >= 400) {
+      return makeBadRequest(res.error, res.status);
+    }
+    return res;
+  }, "POST");
+  app.api(QUOTA_ROUTE, async (rawData) => {
+    const data = normalizeSidecarBody(rawData);
+    if (!data) return makeBadRequest("Request body must be a JSON object");
+    const res = await handleQuotaRequest(data, activeQuota);
     if (res.ok === false && Number.isInteger(res.status) && res.status >= 400) {
       return makeBadRequest(res.error, res.status);
     }

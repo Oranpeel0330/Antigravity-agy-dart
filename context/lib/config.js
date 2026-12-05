@@ -46,6 +46,7 @@ export const CONFIG_DEFAULTS = Object.freeze({
   cacheWatch: true,
   // Opt-in only until Antigravity fixes upstream ScrubInternalFields map<string, string> panic (#1394 / #1845)
   cacheWatchInlineAlerts: false,
+  quotaWatch: true,
   thinkingBurnAlert: true,
   thinkingBurnMinTokens: 30000,
   thinkingBurnMinCostSharePct: 60,
@@ -694,6 +695,15 @@ export function getConfigSnapshot(options = {}) {
       parseDisableEnvFlag(env?.AGY_DART_DISABLE_CACHE_WATCH_INLINE_ALERTS);
   }
   pick("cacheWatchInlineAlerts", cacheWatchInlineAlertsEnv, cfgBool("cacheWatchInlineAlerts"));
+  let quotaWatchEnv;
+  if (parseEnvBool(env?.AGY_DART_DISABLE_QUOTA_WATCH) === true) {
+    quotaWatchEnv = false;
+  } else {
+    quotaWatchEnv =
+      parseEnvBool(env?.AGY_DART_QUOTA_WATCH) ??
+      parseDisableEnvFlag(env?.AGY_DART_DISABLE_QUOTA_WATCH);
+  }
+  pick("quotaWatch", quotaWatchEnv, cfgBool("quotaWatch"));
   let thinkingBurnAlertEnv;
   if (parseEnvBool(env?.AGY_DART_DISABLE_THINKING_BURN_ALERT) === true) {
     thinkingBurnAlertEnv = false;
@@ -1081,6 +1091,7 @@ export function formatEffectiveConfigLines(snapshot = getConfigSnapshot(), extra
     "cliFilter",
     "cacheWatch",
     "cacheWatchInlineAlerts",
+    "quotaWatch",
     "stallWatchdog",
     "stablePrefixOnly",
     "outlineDb",

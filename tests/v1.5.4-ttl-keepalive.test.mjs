@@ -1494,16 +1494,29 @@ test("v1.5.4-ka-7: Review hardening — cold ring-buffer eviction guard, SYSTEM_
 test("v1.5.4-ka-8: Sticky topbar keepalive capsule & strict per-conversation window isolation (legacy global DB scrub, multi-window Watchdog/Hooks/API, and Sidecar tab switching)", async () => {
   const htmlSrc = readDashboardHtml();
 
-  // 1. Sticky Topbar placement: #kv-keepalive-group lives inside <header class="topbar"> side-by-side with #toggle-active-btn inside .topbar-pills
+  // 1. Sticky Topbar placement: #kv-keepalive-group lives inside <header class="topbar"> inside .topbar-pills
   const headerStart = htmlSrc.indexOf('<header class="topbar">');
   const headerEnd = htmlSrc.indexOf("</header>", headerStart);
-  const idxActiveBtn = htmlSrc.indexOf('id="toggle-active-btn"');
+  const idxTopbarPills = htmlSrc.indexOf('class="topbar-pills"', headerStart);
   const idxKeepaliveGrp = htmlSrc.indexOf('id="kv-keepalive-group"');
   const idxKvCard = htmlSrc.indexOf('id="kv-cache-card"');
   assert.ok(headerStart > 0 && headerEnd > headerStart, "Sticky <header class=\"topbar\"> must exist");
+  const headerHtml = htmlSrc.slice(headerStart, headerEnd);
   assert.ok(
-    idxActiveBtn > headerStart && idxKeepaliveGrp > idxActiveBtn && idxKeepaliveGrp < headerEnd,
-    "#kv-keepalive-group must be inside sticky .topbar right beside #toggle-active-btn"
+    idxTopbarPills > headerStart && idxKeepaliveGrp > idxTopbarPills && idxKeepaliveGrp < headerEnd,
+    "#kv-keepalive-group must be inside sticky .topbar within .topbar-pills"
+  );
+  assert.equal(headerHtml.includes('id="toggle-active-btn"'), false, "#toggle-active-btn must be removed from sticky .topbar");
+  assert.equal(headerHtml.includes('id="refresh-btn"'), false, "#refresh-btn must be removed from sticky .topbar");
+  assert.match(
+    htmlSrc,
+    /html:not\(\[data-popout="1"\]\)\s+\.topbar\s+#kv-keepalive-group\s+\.toggle-chip\s*\{[^}]*font-size:\s*11px;/s,
+    "Sticky topbar #kv-keepalive-group must define compact styling scoped away from Band 1 #kv-global-keepalive-group"
+  );
+  assert.doesNotMatch(
+    htmlSrc,
+    /html:not\(\[data-popout="1"\]\)\s+\.topbar\s+#kv-global-keepalive-group/,
+    "Compact topbar keepalive rule must not target Band 1 #kv-global-keepalive-group"
   );
   assert.ok(idxKeepaliveGrp < idxKvCard, "#kv-keepalive-group must be pinned above Band 1 (#kv-cache-card)");
   assert.equal((htmlSrc.match(/id="kv-keepalive-group"/g) || []).length, 1, "No duplicate #kv-keepalive-group");

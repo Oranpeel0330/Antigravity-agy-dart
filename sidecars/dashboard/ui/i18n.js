@@ -78,13 +78,20 @@
         popoutHandoffNoTarget: 'Waiting for active chat...',
         popoutHandoffPromptUnavailable: 'Switch to a chat first',
         themeModeAuto: 'Auto (System)',
+        themeModeAutoShort: 'Auto',
         themeModeLight: 'Light',
         themeModeMocha: 'Mocha Dark',
+        themeModeMochaShort: 'Dark',
         themeToggleTip: 'Theme: {mode} — click to switch Light/Dark (right-click or Shift+Enter for Auto)',
         paletteMacaron: 'Macaron',
         paletteSakura: 'Sakura Snow',
+        paletteUnit00: 'Unit-00',
         paletteClassic: 'Classic',
         paletteToggleTip: 'Palette: {mode} (click for {next})',
+        appearanceMenuLabel: 'Appearance & theme',
+        appearanceMenuTip: 'Appearance: {palette} · {mode} (click to choose)',
+        appearancePaletteSection: 'Palette',
+        appearanceThemeSection: 'Mode',
         sectionNavTip: 'Jump to section',
         navCtxShort: 'Ctx',
         navSafetyShort: 'Safe',
@@ -693,7 +700,24 @@
         rnSavedMsg: 'Remote push settings saved.',
         rnTestOkMsg: 'Test notification sent via {ch} ({ms}ms).',
         rnTestFailMsg: 'Test notification failed: {err}',
-        rnSaveFailMsg: 'Failed to save: {err}'
+        rnSaveFailMsg: 'Failed to save: {err}',
+        quota5hShort: '5h',
+        quotaWkShort: 'Wk',
+        quotaClickRefreshTip: 'Gemini quota — click to refresh',
+        quotaTip5hLine: 'Gemini 5h: {pct}%{reset}',
+        quotaTipWkLine: 'Gemini Weekly: {pct}%{reset}',
+        quotaTipResetAt: ' · resets {at} ({in})',
+        quotaTipResetSoonAt: ' · resets {at} (soon)',
+        quotaTipFullReady: ' · full',
+        quotaTip3pLine: 'Claude / GPT ref: 5h {p5h}% · Wk {pwk}%',
+        quotaTipSynced: 'Synced {ago} · Click to refresh',
+        quotaTipRefreshing: 'Refreshing Gemini quota...',
+        quotaTipStale: 'Last refresh failed · Click to retry',
+        quotaResetSoon: 'Soon',
+        quotaFullShort: 'Full',
+        quotaJustNow: 'just now',
+        quotaMinsAgo: '{m}m ago',
+        quotaHoursAgo: '{h}h ago'
       },
       zh: {
         pageTitle: 'agy-dart 上下文检查器',
@@ -770,13 +794,20 @@
         popoutHandoffNoTarget: '等待识别当前对话...',
         popoutHandoffPromptUnavailable: '请先切到具体对话',
         themeModeAuto: '跟随系统',
+        themeModeAutoShort: '自动',
         themeModeLight: '浅色',
         themeModeMocha: 'Mocha 暗黑',
+        themeModeMochaShort: '暗黑',
         themeToggleTip: '当前主题：{mode} — 点击瞬切浅色/暗黑（右键或 Shift+Enter 恢复跟随系统）',
         paletteMacaron: '马卡龙',
         paletteSakura: '樱花粉雪',
+        paletteUnit00: '零号机',
         paletteClassic: '经典',
         paletteToggleTip: '配色：{mode}（点此切换为{next}）',
+        appearanceMenuLabel: '主题与外观',
+        appearanceMenuTip: '外观：{palette} · {mode}（点击展开选择）',
+        appearancePaletteSection: '主题配色',
+        appearanceThemeSection: '明暗模式',
         sectionNavTip: '快速跳转板块',
         navCtxShort: '总览',
         navSafetyShort: '安检',
@@ -1385,6 +1416,42 @@
         rnSavedMsg: '远程推送配置已保存。',
         rnTestOkMsg: '测试通知已通过 {ch} 发送成功（{ms}ms）。',
         rnTestFailMsg: '测试通知发送失败：{err}',
-        rnSaveFailMsg: '保存失败：{err}'
+        rnSaveFailMsg: '保存失败：{err}',
+        quota5hShort: '5h',
+        quotaWkShort: '周',
+        quotaClickRefreshTip: 'Gemini 剩余额度 — 点击立即刷新',
+        quotaTip5hLine: 'Gemini 5小时额度：{pct}%{reset}',
+        quotaTipWkLine: 'Gemini 周额度：{pct}%{reset}',
+        quotaTipResetAt: ' · {at} 重置（{in}后）',
+        quotaTipResetSoonAt: ' · {at} 重置（即将重置）',
+        quotaTipFullReady: ' · 满额',
+        quotaTip3pLine: 'Claude / GPT 备查：5h {p5h}% · 周 {pwk}%',
+        quotaTipSynced: '上次同步：{ago} · 点击刷新',
+        quotaTipRefreshing: '正在刷新 Gemini 额度...',
+        quotaTipStale: '上次刷新失败 · 点击重试',
+        quotaResetSoon: '即将重置',
+        quotaFullShort: '满额',
+        quotaJustNow: '刚刚',
+        quotaMinsAgo: '{m} 分钟前',
+        quotaHoursAgo: '{h} 小时前'
       }
     };
+
+    function detectInitialLang() {
+      try {
+        const params = new URLSearchParams(window.location?.search || '');
+        const qp = String(params.get('lang') || '').toLowerCase();
+        if (qp === 'zh' || qp === 'en') return qp;
+      } catch {}
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) {
+          const saved = String(localStorage.getItem(LANG_STORAGE_KEY) || '').toLowerCase();
+          if (saved === 'zh' || saved === 'en') return saved;
+        }
+      } catch {}
+      try {
+        const navLang = String(navigator?.language || '').toLowerCase();
+        if (navLang.startsWith('zh')) return 'zh';
+      } catch {}
+      return 'en';
+    }
