@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { inspectTrailingStepsForIdleWakeup, isHostIdleWakeupNoticeText, recheckTranscriptAfterFlushGap } from "../context/lib/idle-wakeup-guard.js";
+import { inspectTrailingStepsForIdleWakeup, isHostIdleWakeupNoticeText, matchesIdleWakeupAtEntry, recheckTranscriptAfterFlushGap } from "../context/lib/idle-wakeup-guard.js";
 import { analyzeTranscriptCache, analyzeMultipleSessionsCache } from "../context/lib/cache-analyzer.js";
 import { createTools } from "../context/lib/tools.js";
 import { ContextModeStore } from "../context/lib/store.js";
@@ -46,10 +46,14 @@ test("rechecks pending flushes for up to 120 ms and releases unknown or mixed tr
   assert.equal(recheckTranscriptAfterFlushGap([...tail, user], 10, assert.fail, assert.fail).matched, false);
 });
 
-function fixture(t) {
+function fixture(t, hostConversationId = null) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-idle-"));
   const dbPath = path.join(dir, "context.db");
-  const transcriptPath = path.join(dir, "transcript.jsonl");
+  const conversationId = hostConversationId ?? "idle-test";
+  const generated = path.join(dir, conversationId, ".system_generated");
+  const logs = hostConversationId ? path.join(generated, "logs") : dir;
+  fs.mkdirSync(logs, { recursive: true });
+  const transcriptPath = path.join(logs, "transcript_full.jsonl");
   const write = steps => fs.writeFileSync(transcriptPath, steps.map(s => JSON.stringify(s)).join("\n") + "\n");
   write(tail);
   const store = new ContextModeStore({ dbPath });
@@ -60,14 +64,90 @@ function fixture(t) {
   const hook = (script, payload, extraEnv = {}) => {
     const scriptPath = fileURLToPath(new URL("../hooks/" + script + ".mjs", import.meta.url));
     const run = spawnSync(process.execPath, [scriptPath], { encoding: "utf8", windowsHide: true, input: JSON.stringify({
-      cwd: dir, conversationId: "idle-test", transcriptPath, ...payload
+      cwd: dir, conversationId, transcriptPath, ...payload
     }), env: { ...process.env, USERPROFILE: dir, HOME: dir, AGY_DART_DB_PATH: dbPath, AGY_DART_CONFIG_PATH: path.join(dir, "config.json"),
       AGY_DART_DISABLE_COMPILE_CACHE: "1", AGY_DART_IDLE_WAKEUP_GUARD: "block", ...extraEnv } });
     assert.equal(run.status, 0, run.stderr);
     return JSON.parse(run.stdout);
   };
-  return { dir, store, hook, write, transcriptPath };
+  return { dir, store, hook, write, transcriptPath, generated };
 }
+
+function mailboxFixture(t) {
+  const conversationId = "afeedc54-6ebf-4d1d-a1b1-5ce0c697c47e";
+  const fixtureData = fixture(t, conversationId);
+  const messages = path.join(fixtureData.generated, "messages");
+  const pending = path.join(messages, "undelivered");
+  fs.mkdirSync(pending, { recursive: true });
+  const id = "57885309-a824-4573-9fbe-3cff937281de";
+  const mail = { id, recipient: conversationId, sender: "system", timestamp: "2026-12-05T06:39:40.754926900Z", content: body };
+  const enqueue = (message = mail) => {
+    fs.writeFileSync(path.join(messages, message.id + ".json"), JSON.stringify(message));
+    fs.writeFileSync(path.join(pending, message.id), "");
+  };
+  const history = [user, { ...planner, created_at: "2026-12-05T06:09:37Z" }];
+  fixtureData.write(history);
+  return { ...fixtureData, conversationId, id, messages, pending, enqueue, mail, history };
+}
+
+test("pending idle delivery on the previous step count blocks once and its Stop preserves both clocks", t => {
+  const { store, hook, write, transcriptPath, conversationId, enqueue, pending, id, history } = mailboxFixture(t);
+  const leaseKey = "watchdog_lease:" + conversationId;
+  const lease = JSON.stringify({ conversationId, phase: "IDLE", subphase: "stopped_bg_pending",
+    cacheOriginTs: 1000, idleAnchorTs: 2000, updatedTs: 2000, transcriptPath });
+  const env = { AGY_DART_STALL_WATCHDOG: "1" };
+  const enter = (input, count = 2) => hook("pre-invocation", { invocationNum: 0, initialNumSteps: count, lastUserInput: input }, env);
+  enqueue();
+  // A new human prompt, even before it reaches the transcript, wins over queued idle mail.
+  assert.deepEqual(enter("new command"), {});
+  store.setMeta(leaseKey, lease);
+  assert.deepEqual(enter("render"), { terminationBehavior: "terminate" });
+  fs.unlinkSync(path.join(pending, id));
+  assert.deepEqual(hook("stop", { terminationReason: "TERMINAL_CUSTOM_HOOK", fullyIdle: false }, env), { decision: "allow" });
+  assert.equal(store.getMeta(leaseKey), lease);
+  assert.equal(store.getIdleWakeupStats(conversationId).idleWakeupBlockedCount, 1);
+  write([...history, { ...user, step_index: 2, content: "reply OK" }]);
+  assert.deepEqual(enter("reply OK", 3), {});
+  assert.equal(store.getMeta("idle_wakeup_guard:" + conversationId + ":blocked_turn", ""), "");
+});
+
+test("pending traffic must consist entirely of current, bounded, session-matched native idle notices", t => {
+  const { enqueue, mail, id, messages, pending, history, transcriptPath, conversationId } = mailboxFixture(t);
+  const check = (steps = history, count = steps.length, session = conversationId) => {
+    const checked = recheckTranscriptAfterFlushGap(steps, count, () => steps, () => {});
+    return matchesIdleWakeupAtEntry(checked, count, transcriptPath, session);
+  };
+  const second = "57885309-a824-4573-9fbe-3cff937281df";
+  enqueue();
+  assert.equal(check(), true);
+  assert.equal(check(history, null), false);
+  assert.equal(check(history, 3), false);
+  assert.equal(check(history, 2, "other"), false);
+  assert.equal(check([...history, { ...user, step_index: 2 }]), false);
+  for (const other of [{ sender: "user", content: "continue" }, { sender: conversationId + "/task-3", content: "Command exited" },
+    { content: "server restart" }, { recipient: "other" }, { timestamp: history[1].created_at }]) {
+    enqueue({ ...mail, id: second, ...other });
+    assert.equal(check(), false);
+    assert.equal(check([...history, idle]), false); // Queued traffic vetoes even a matching transcript.
+  }
+  enqueue({ ...mail, id: second });
+  assert.equal(check(), true);
+  for (const invalid of ["{", " ".repeat(17000), JSON.stringify(mail)]) {
+    fs.writeFileSync(path.join(messages, second + ".json"), invalid);
+    assert.equal(check(), false);
+  }
+  fs.unlinkSync(path.join(messages, second + ".json"));
+  assert.equal(check(), false);
+  fs.unlinkSync(path.join(pending, second));
+  fs.writeFileSync(path.join(pending, id), "unexpected");
+  assert.equal(check(), false);
+  enqueue();
+  for (let i = 0; i < 32; i++) enqueue({ ...mail, id: "11111111-1111-1111-1111-" + String(i).padStart(12, "0") });
+  assert.equal(check(), false);
+  for (const marker of fs.readdirSync(pending)) fs.unlinkSync(path.join(pending, marker));
+  assert.equal(check(), false); // Delivered message bodies remain on disk, but give no evidence for this turn.
+  assert.equal(check([...history, idle]), true);
+});
 
 test("pre-invocation blocks, observes and releases spin without aging read windows or changing keepalive", t => {
   const { store, hook, transcriptPath } = fixture(t);

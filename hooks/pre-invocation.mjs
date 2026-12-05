@@ -12,7 +12,7 @@
  */
 import { hasLegacyBattleRoot } from "../context/lib/conversation-identity.js";
 import { executionReceiptsFromSteps, fastToolClaimsFromSteps } from "../context/lib/execution-receipts.js";
-import { recheckTranscriptAfterFlushGap } from "../context/lib/idle-wakeup-guard.js";
+import { matchesIdleWakeupAtEntry, recheckTranscriptAfterFlushGap } from "../context/lib/idle-wakeup-guard.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -732,7 +732,7 @@ async function main() {
       if (inspectIdle) {
         const checked = recheckTranscriptAfterFlushGap(steps, initialNumSteps, readSteps);
         steps = checked.steps;
-        idleCandidate = checked.matched;
+        idleCandidate = matchesIdleWakeupAtEntry(checked, initialNumSteps, transcriptPath, directConvId);
       }
       if (guardOnly && !idleCandidate) { store.close(); process.stdout.write("{}\n"); return; }
       loadedSteps = steps;
