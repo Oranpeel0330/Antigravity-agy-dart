@@ -762,7 +762,7 @@ export function deduplicateTranscriptSteps(steps) {
 }
 
 /** Parse JSONL transcript content into step objects (skips malformed lines) */
-export function parseTranscriptLines(content) {
+export function parseTranscriptLines(content, { preserveMalformed = false } = {}) {
   if (!content || typeof content !== "string") return [];
   const steps = [];
   for (const rawLine of content.split(/\r?\n/)) {
@@ -772,9 +772,9 @@ export function parseTranscriptLines(content) {
       const parsed = JSON.parse(trimmed);
       if (parsed && typeof parsed === "object") {
         steps.push(parsed);
-      }
+      } else if (preserveMalformed) steps.push({ type: "INCOMPLETE_TRANSCRIPT_STEP" });
     } catch {
-      // Ignore partial or malformed lines
+      if (preserveMalformed) steps.push({ type: "INCOMPLETE_TRANSCRIPT_STEP" });
     }
   }
   return steps;

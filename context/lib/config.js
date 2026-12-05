@@ -69,6 +69,10 @@ export const CONFIG_DEFAULTS = Object.freeze({
   watchdogSubagentSec: 1200,
   watchdogDesktopNotify: false,
   watchdogNotifyCooldownSec: 300,
+  idleWakeupGuard: "block",
+  idleWakeupDesktopNotify: false,
+  idleWakeupSpinCooldownSec: 300,
+  daemonAutoPromoteMinTimeoutSec: 1800,
   ttlDesktopNotify: false,
   ttlNotifyLeadSec: 60,
   ttlNotifyMinTokens: 60000,
@@ -801,6 +805,15 @@ export function getConfigSnapshot(options = {}) {
     clampInt(parsePositiveInt(env?.AGY_DART_WATCHDOG_NOTIFY_COOLDOWN_SEC), 30, 3600),
     clampInt(parsePositiveInt(cfg.watchdogNotifyCooldownSec), 30, 3600)
   );
+  const idleMode = value => ["block", "observe", "off"].includes(value) ? value : undefined;
+  pick("idleWakeupGuard",
+    parseEnvBool(env?.AGY_DART_DISABLE_IDLE_WAKEUP_GUARD) === true ? "off" : idleMode(env?.AGY_DART_IDLE_WAKEUP_GUARD),
+    idleMode(cfg.idleWakeupGuard));
+  pick("idleWakeupDesktopNotify", parseEnvBool(env?.AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY), cfgBool("idleWakeupDesktopNotify"));
+  pick("idleWakeupSpinCooldownSec", clampInt(parseNonNegativeInt(env?.AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC), 60, 1800),
+    clampInt(parseNonNegativeInt(cfg.idleWakeupSpinCooldownSec), 60, 1800));
+  pick("daemonAutoPromoteMinTimeoutSec", parseNonNegativeInt(env?.AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC),
+    parseNonNegativeInt(cfg.daemonAutoPromoteMinTimeoutSec));
   pick(
     "ttlDesktopNotify",
     parseEnvBool(env?.AGY_DART_TTL_DESKTOP_NOTIFY),
@@ -1119,6 +1132,8 @@ export function formatEffectiveConfigLines(snapshot = getConfigSnapshot(), extra
       `tool=${values.watchdogToolFastSec}s/${values.watchdogToolCmdSec}s, bg=${values.watchdogSubagentSec}s, ` +
       `desktopNotify=${values.watchdogDesktopNotify} (${sources.watchdogDesktopNotify})`
   );
+  lines.push(`  - Host idle wake: ${values.idleWakeupGuard} (${sources.idleWakeupGuard}), cooldown=${values.idleWakeupSpinCooldownSec}s, ` +
+    `desktopNotify=${values.idleWakeupDesktopNotify}, daemon threshold=${values.daemonAutoPromoteMinTimeoutSec}s`);
   const wmNotifyDisplay =
     values.watermarkDesktopNotify === null ? "auto" : String(values.watermarkDesktopNotify);
   const kaIntervalLabel = values.ttlKeepaliveIntervalSec > 0 ? `${values.ttlKeepaliveIntervalSec}s` : "auto";

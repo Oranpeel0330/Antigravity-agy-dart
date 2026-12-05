@@ -3759,6 +3759,10 @@ export async function evaluatePreToolPayload(rawPayload) {
     const rawCommandLine = args[cmdKey] || "";
     const trimmedCmd = String(rawCommandLine).trim();
     const isDaemon = Boolean(args.IsDaemon || args.isDaemon || args.run_in_background || args.runInBackground);
+    const timeout = args.NotificationTimeoutSeconds ?? args.notificationTimeoutSeconds;
+    const explicitDaemon = ["IsDaemon", "isDaemon", "run_in_background", "runInBackground"].some(key => Object.hasOwn(args, key));
+    const promote = bridgeInput === undefined && !explicitDaemon && effectiveCfg.daemonAutoPromoteMinTimeoutSec > 0 &&
+      typeof timeout === "number" && Number.isFinite(timeout) && timeout >= effectiveCfg.daemonAutoPromoteMinTimeoutSec;
     const rawWaitMs = args.WaitMsBeforeAsync ?? args.waitMsBeforeAsync;
     const parsedWaitMs =
       rawWaitMs !== undefined && rawWaitMs !== null && rawWaitMs !== "" && typeof rawWaitMs !== "boolean"
@@ -3783,7 +3787,7 @@ export async function evaluatePreToolPayload(rawPayload) {
     } catch {}
 
     // 2a. Trusted built-in CLI filter rules
-    if (cliFilterEnabled && !bypassCliFilter && trimmedCmd) {
+    if (!promote && cliFilterEnabled && !bypassCliFilter && trimmedCmd) {
       const builtinRewrite = buildCliFilterRewrite(trimmedCmd, cliSessionId, cwd, { builtinOnly: true });
       if (builtinRewrite) {
         await touchWatchdogPreTool("allow");
@@ -3833,19 +3837,29 @@ export async function evaluatePreToolPayload(rawPayload) {
       return done({ decision: "deny", reason: inspection.reason });
     }
 
+    // A promoted command must pass the same raw-command inspection before receiving either overwrite.
+    if (promote) {
+      try { storeCtx.getStore().recordIdleWakeupAction(directConvId || sessionId, "promote"); } catch {}
+    }
     // 2c. Project-level declarative CLI filter rules (only after hard-deny security checks pass)
     if (cliFilterEnabled && !bypassCliFilter && trimmedCmd) {
-      const customRewrite = buildCliFilterRewrite(trimmedCmd, cliSessionId, cwd, { customOnly: true });
+      const customRewrite = (promote && buildCliFilterRewrite(trimmedCmd, cliSessionId, cwd, { builtinOnly: true })) ||
+        buildCliFilterRewrite(trimmedCmd, cliSessionId, cwd, { customOnly: true });
       if (customRewrite) {
         await touchWatchdogPreTool("allow");
         return done({
           decision: "allow",
           overwrite: {
+            ...(promote ? { IsDaemon: true } : {}),
             [cmdKey]: customRewrite.rewrittenCommand
           },
           ...(sandboxReadOverride ? { permissionOverrides: sandboxReadOverride } : {})
         });
       }
+    }
+    if (promote) {
+      await touchWatchdogPreTool("allow");
+      return done({ decision: "allow", overwrite: { IsDaemon: true } });
     }
   }
 

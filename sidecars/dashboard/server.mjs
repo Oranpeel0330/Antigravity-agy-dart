@@ -1,5 +1,6 @@
 import { isSameFilePath, suppressSqliteExperimentalWarning } from "../../hooks/compile-cache.mjs";
 import crypto from "node:crypto";
+import { emptyHostIdleWakeups } from "../../context/lib/idle-wakeup-guard.js";
 import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
@@ -2429,6 +2430,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
   const { scope, convId } = resolveTargetSession(data, unboundHostTab ? "default" : defaultConvId);
   const cfg = getEffectiveConfig();
   const store = getRuntimeStore();
+  const idleWakeupProtection = store.getIdleWakeupStats(scope === "conversation" ? (unboundHostTab ? "__unbound__" : convId) : null);
   const ttlDesktopNotifyEnabled = store.isTtlDesktopNotifyEnabled();
   const globalTtlKeepaliveMaxCount = store.getGlobalTtlKeepaliveMaxCount();
   const fallbackTtlKeepaliveMaxCount = store.getFallbackNonZeroKeepaliveMaxCount();
@@ -2623,6 +2625,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       fallbackTtlKeepaliveMaxCount,
       globalTtlKeepaliveMinContextPct,
       globalTtlKeepaliveIntervalSec,
+      idleWakeupProtection,
       ttlKeepalive: graceKeepalive,
       ...effectiveDiag,
       checkStatus: scopedCheckStatus,
@@ -2705,6 +2708,8 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       fallbackTtlKeepaliveMaxCount,
       globalTtlKeepaliveMinContextPct,
       globalTtlKeepaliveIntervalSec,
+      idleWakeupProtection,
+      hostIdleWakeups: emptyHostIdleWakeups(),
       ttlKeepalive: noTxKeepalive,
       cacheTtlSec: effTtl,
       ttlSource,
@@ -3144,6 +3149,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       fallbackTtlKeepaliveMaxCount,
       globalTtlKeepaliveMinContextPct,
       globalTtlKeepaliveIntervalSec,
+      idleWakeupProtection,
       ttlKeepalive: effectiveTtlKeepalive,
       ...diag,
       checkStatus: scopedCheckStatus,
@@ -4722,6 +4728,7 @@ const READ_ENDPOINTS = new Set([
   "/api/resume",
   "/api/source-chunks",
   "/api/cache-diag",
+  "/api/kv",
   "/api/handoff",
   "/api/watchdog",
   "/api/safety-audit"
@@ -4917,7 +4924,7 @@ export function createStandaloneServer({
           sendJson(res, 200, getSourceChunksPayload(data));
           return;
         }
-        if (url.pathname === "/api/cache-diag") {
+        if (url.pathname === "/api/cache-diag" || url.pathname === "/api/kv") {
           for (const bf of ["fromSidecarHost", "conversationConfirmed", "hostFocusEvent"]) {
             const bCheck = validateOptionalBooleanField(data, bf);
             if (!bCheck.ok) {
@@ -5523,7 +5530,7 @@ export function registerSidecarRoutes(
     if (!check.ok) return makeBadRequest(check.error);
     return getSourceChunksPayload(data);
   }, "POST");
-  app.api("/api/cache-diag", (rawData) => {
+  const cacheDiagHandler = (rawData) => {
     const data = normalizeSidecarBody(rawData);
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const check = validateStringFields(data, ["scope", "conversationId", "sessionId", "cwd"]);
@@ -5533,7 +5540,9 @@ export function registerSidecarRoutes(
       if (!bCheck.ok) return makeBadRequest(bCheck.error);
     }
     return getCacheDiagPayload(data, app.config?.conversationId);
-  }, "POST");
+  };
+  app.api("/api/cache-diag", cacheDiagHandler, "POST");
+  app.api("/api/kv", cacheDiagHandler, "POST");
   app.api("/api/handoff", (rawData) => {
     const data = normalizeSidecarBody(rawData);
     if (!data) return makeBadRequest("Request body must be a JSON object");

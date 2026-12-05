@@ -165,6 +165,14 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 
 ---
 
+### Background idle wake-ups
+
+The default `idleWakeupGuard: "block"` ends a primary turn before inference when its transcript contains only the host's background-idle notice after the last response. User input, task completions, unfamiliar notifications and incomplete transcripts pass through. Choose `observe` to count matches or `off` to disable the guard. A repeat within `idleWakeupSpinCooldownSec` (default 300, range 60–1800) passes through. Set `idleWakeupDesktopNotify: true` for a local notification on a block.
+
+Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at least `daemonAutoPromoteMinTimeoutSec` (default 1800) receive `IsDaemon: true` after command inspection. An explicit daemon choice takes precedence. Set the threshold to 0 to disable promotion.
+
+Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
+
 ## Changelog
 
 ### v1.17.0

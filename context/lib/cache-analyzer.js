@@ -1,3 +1,5 @@
+import { emptyHostIdleWakeups, idleWakeupMinutes } from "./idle-wakeup-guard.js";
+import { computeStepCostUsd } from "./cache/profiles.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -152,7 +154,7 @@ export function readTranscriptTail(filePath, maxBytes = 131072, options = {}) {
           text = "";
         }
       }
-      const steps = parseTranscriptLines(text);
+      const steps = parseTranscriptLines(text, options);
       let primaryCtxSteps = 0;
       let totalUsageSteps = 0;
       for (const s of steps) {
@@ -3801,6 +3803,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       : null;
   const optionConvId = typeof options.conversationId === "string" ? options.conversationId.trim() : "";
 
+  const hostIdleWakeups = emptyHostIdleWakeups();
   const bustsByCause = {
     ttl_idle_expiry: 0,
     model_switch: 0,
@@ -3886,6 +3889,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let prevModel = "";
   let prevPlannerMs = null;
   let mediaLoadedSincePrev = false;
+  let hostIdleWakeupSincePrev = false;
+  let mixedIdleTraffic = false;
   let systemMsgSincePrev = false;
   let subagentSincePrevUsage = false;
   let missingUsagePlannerSincePrev = false;
@@ -4488,6 +4493,10 @@ export function analyzeTranscriptCache(steps, options = {}) {
       }
     }
 
+    if (step.type !== "PLANNER_RESPONSE") {
+      if (!stepIsSubagent && idleWakeupMinutes(step) !== null) hostIdleWakeupSincePrev = true;
+      else mixedIdleTraffic = true;
+    }
     if (step.type === "USER_INPUT") {
       const userText = extractStepText(step.content ?? step.text);
       const userMeasure = estimateTextTokens(userText);
@@ -4672,6 +4681,19 @@ export function analyzeTranscriptCache(steps, options = {}) {
       subRaw.primaryTurns += 1;
     }
     const turnUsage = extractStepTokenUsage(step);
+    if (hostIdleWakeupSincePrev && !mixedIdleTraffic && !stepIsSubagent) {
+      hostIdleWakeups.count++;
+      if (turnUsage.cacheReadReported && turnUsage.contextTokens > 0 && turnUsage.cacheReadTokens === 0) {
+        hostIdleWakeups.coldMissCount++;
+      }
+      hostIdleWakeups.estimatedInputTokens += turnUsage.contextTokens;
+      const inputUsage = { ...turnUsage, outputTokens: 0, thinkingTokens: 0 };
+      hostIdleWakeups.estimatedCostUsd += computeStepCostUsd(inputUsage, stepModel || activeConfigModel,
+        parseTimeMs(step.created_at) ?? nowMs).totalUsd;
+      hostIdleWakeups.latestAt = step.created_at ?? hostIdleWakeups.latestAt;
+    }
+    hostIdleWakeupSincePrev = false;
+    mixedIdleTraffic = false;
     const refPrevCompactCtx = stepIsSubagent
       ? (!seenPrimaryCompactTurn ? prevCompactSubCtx : 0)
       : prevCompactPrimaryCtx;
@@ -6165,6 +6187,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     estimatedSavedUsd,
     estimatedWastedUsd,
     bustCount,
+    hostIdleWakeups,
     bustsByCause,
     driftBreakdown,
     shortGapColdSummary: (() => {
@@ -6202,6 +6225,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
 /** Aggregate KV-cache diagnostics across multiple transcript step arrays */
 export function analyzeMultipleSessionsCache(sessions, options = {}) {
+  const hostIdleWakeups = emptyHostIdleWakeups();
   const bustsByCause = {
     ttl_idle_expiry: 0,
     model_switch: 0,
@@ -6257,6 +6281,13 @@ export function analyzeMultipleSessionsCache(sessions, options = {}) {
     const steps = Array.isArray(rawSess) ? rawSess : Array.isArray(rawSess?.steps) ? rawSess.steps : null;
     if (!steps || steps.length === 0) continue;
     const res = analyzeTranscriptCache(steps, options);
+    for (const key of ["count", "coldMissCount", "estimatedInputTokens", "estimatedCostUsd"]) {
+      hostIdleWakeups[key] += res.hostIdleWakeups[key];
+    }
+    const latestAt = res.hostIdleWakeups.latestAt;
+    if (latestAt && (!hostIdleWakeups.latestAt || Date.parse(latestAt) > Date.parse(hostIdleWakeups.latestAt))) {
+      hostIdleWakeups.latestAt = latestAt;
+    }
     if (res.contextComposition) {
       for (const key of COMPOSITION_KEYS) {
         const b = res.contextComposition[key];
@@ -6485,6 +6516,7 @@ export function analyzeMultipleSessionsCache(sessions, options = {}) {
     maxWarmHitGapSec,
     peakContextTokens,
     bustCount,
+    hostIdleWakeups,
     bustsByCause,
     driftBreakdown,
     shortGapColdSummary,

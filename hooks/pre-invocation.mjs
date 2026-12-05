@@ -12,6 +12,7 @@
  */
 import { hasLegacyBattleRoot } from "../context/lib/conversation-identity.js";
 import { executionReceiptsFromSteps, fastToolClaimsFromSteps } from "../context/lib/execution-receipts.js";
+import { recheckTranscriptAfterFlushGap } from "../context/lib/idle-wakeup-guard.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -510,15 +511,15 @@ async function main() {
       effectiveCfg.watermarkDesktopNotify === true ||
       dbExists) &&
     dbExists;
-  if (
+  const guardOnly =
     !effectiveCfg.cacheWatch &&
     !effectiveCfg.diffRead &&
     !watchdogExplicit &&
     !ttlNotifyExplicit &&
     !ttlKeepaliveCfgExplicit &&
     !watermarkNotifyExplicit &&
-    !needExistingDbWork
-  ) {
+    !needExistingDbWork;
+  if (guardOnly && effectiveCfg.idleWakeupGuard === "off") {
     process.stdout.write("{}\n");
     return;
   }
@@ -537,6 +538,8 @@ async function main() {
     return;
   }
 
+  const inv = payload.invocationNum ?? payload.invocation_num;
+  if (guardOnly && inv !== 0 && inv !== "0") { process.stdout.write("{}\n"); return; }
   const sessionId = resolveSessionId(payload);
   const directConvId = resolveDirectConversationId(payload);
   enableVersionedCompileCache();
@@ -547,6 +550,7 @@ async function main() {
     const [storeMod, cacheAnalyzerMod, watchdogLeaseMod] = await Promise.all([
       import("../context/lib/store.js"),
       import("../context/lib/cache-analyzer.js"),
+      effectiveCfg.idleWakeupGuard !== "off" ||
       effectiveCfg.cacheWatch ||
       effectiveCfg.stallWatchdog ||
       effectiveCfg.ttlDesktopNotify ||
@@ -609,7 +613,7 @@ async function main() {
     const isExplicitTurnEntry = Number.isFinite(parsedInvNum) && parsedInvNum === 0;
 
     // 1. Detect initialNumSteps rollback (trajectory rewind/reset -> immediate invalidation)
-    if (initialNumSteps !== null && targetConvId && targetConvId !== "default") {
+    if (!guardOnly && initialNumSteps !== null && targetConvId && targetConvId !== "default") {
       try {
         const stepsKey = `compact_invalidated:steps:${targetConvId}`;
         const rawPrevSteps = store.getTimedMeta(stepsKey, "");
@@ -701,6 +705,7 @@ async function main() {
 
     let diag = null;
     let loadedSteps = [];
+    let idleCandidate = false;
     let postCompactLatestCtxTokens = 0;
     let txStatMtimeMs = 0;
     let txStatSize = 0;
@@ -715,7 +720,15 @@ async function main() {
         }
       } catch {}
 
-      const steps = readTranscriptTail(transcriptPath, 131072, { minUsageSteps: 2 });
+      const inspectIdle = effectiveCfg.idleWakeupGuard !== "off" && (inv === 0 || inv === "0") && !isSubagentConv;
+      const readSteps = () => readTranscriptTail(transcriptPath, 131072, { minUsageSteps: 2, preserveMalformed: inspectIdle });
+      let steps = readSteps();
+      if (inspectIdle) {
+        const checked = recheckTranscriptAfterFlushGap(steps, initialNumSteps, readSteps);
+        steps = checked.steps;
+        idleCandidate = checked.matched;
+      }
+      if (guardOnly && !idleCandidate) { store.close(); process.stdout.write("{}\n"); return; }
       loadedSteps = steps;
       if (steps.length > 0) {
         const preDiagWorkspaceCwd = resolvePreDiagWorkspaceCwd();
@@ -779,6 +792,8 @@ async function main() {
         }
       }
     }
+
+    if (guardOnly && !idleCandidate) { store.close(); process.stdout.write("{}\n"); return; }
 
     // Resolve window/subproject identity, official short conversation title & authoritative subagent status once per PreInvocation
     let resolvedWorkspaceLabel = "";
@@ -888,6 +903,34 @@ async function main() {
     }
 
     // Claim context receipts (ctx_execute/ctx_index/ctx_batch) & agy-dart_fast savings under unified rootSessionId
+    if (idleCandidate && !detectedSubagent && directConvId && directConvId !== "default" &&
+        typeof rawLastUserInput === "string" && !watchdogLeaseMod.isTtlKeepalivePrompt(rawLastUserInput)) {
+      const prior = loadedSteps.findLast(step => step.type === "USER_INPUT");
+      const text = extractStepText(prior?.user_input ?? prior?.content ?? prior?.text).trim();
+      const priorInput = (text.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i)?.[1] ?? text).trim();
+      const rawInput = rawLastUserInput.trim();
+      // A host may carry the previous prompt into a background turn. A new or ambiguous prompt always wins.
+      const carryOver = priorInput ? priorInput === rawInput :
+        rawInput.length < 240 && existingLease?.lastUserInput === rawInput;
+      if (!rawInput || carryOver) {
+        const tokens = diag?.currentContextTokens || 0;
+        const usd = tokens * (diag?.inputPricePer1M || 0) / 1e6;
+        const action = store.recordIdleWakeupAction(directConvId, effectiveCfg.idleWakeupGuard,
+          { cooldownSec: effectiveCfg.idleWakeupSpinCooldownSec, tokens, usd });
+        if (action === "block" && effectiveCfg.idleWakeupDesktopNotify) {
+          try {
+            const { sendDesktopNotification } = await import("../context/lib/watchdog-notify.js");
+            sendDesktopNotification({ title: "agy-dart", body: effectiveCfg.uiLang === "zh" ?
+              "已拦截后台空闲唤醒" : "Blocked a background idle wake-up", conversationId: directConvId });
+          } catch {}
+        }
+        store.close();
+        process.stdout.write(action === "block" ? '{"terminationBehavior":"terminate"}\n' : "{}\n");
+        return;
+      }
+    }
+    if (guardOnly) { store.close(); process.stdout.write("{}\n"); return; }
+
     if ((dbExists || store.db) && loadedSteps.length > 0) {
       try {
         const rawRootCandidate =

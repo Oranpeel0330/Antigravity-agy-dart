@@ -1088,7 +1088,7 @@ export class SettingsMaintenanceMethods {
           DELETE FROM outline_cache;
           DELETE FROM ghost_interceptions;
           DELETE FROM session_checkpoints;
-          DELETE FROM meta WHERE key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%';
+          DELETE FROM meta WHERE key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%' OR key GLOB 'idle_wakeup:*' OR key GLOB 'idle_wakeup_guard:*';
         `);
       });
       try {
@@ -1162,6 +1162,7 @@ export class SettingsMaintenanceMethods {
         this.db.prepare("DELETE FROM file_snapshots WHERE session_id = ?").run(sid);
         this.db.prepare("DELETE FROM ghost_interceptions WHERE session_id = ?").run(sid);
         this.db.prepare("DELETE FROM session_checkpoints WHERE session_id = ?").run(sid);
+        this.db.prepare("DELETE FROM meta WHERE key IN (?, ?)").run(`idle_wakeup:session:${sid}`, `idle_wakeup_guard:${sid}:last_block_ts`);
         const escSid = String(sid).replace(/[\\%_]/g, "\\$&");
         this.db
           .prepare(
@@ -1444,6 +1445,40 @@ export class SettingsMaintenanceMethods {
       this._invalidateExplicitKeepaliveCache();
     }
     return res.changes || 0;
+  }
+
+  getIdleWakeupStats(sessionId = null) {
+    const key = sessionId ? `idle_wakeup:session:${sessionId}` : "idle_wakeup:lifetime";
+    return {
+      idleWakeupBlockedCount: 0, idleWakeupObservedCount: 0, idleWakeupSpinFallbackCount: 0,
+      idleWakeupSavedTokens: 0, idleWakeupSavedUsd: 0, daemonPromotedCount: 0,
+      ...JSON.parse(this.getMeta(key, "{}"))
+    };
+  }
+
+  recordIdleWakeupAction(sessionId, mode, { cooldownSec = 300, tokens = 0, usd = 0, now = Date.now() } = {}) {
+    this.open();
+    return this._withWriteTx(() => {
+      let action = mode;
+      if (mode === "block") {
+        const key = `idle_wakeup_guard:${sessionId}:last_block_ts`;
+        const last = Number(this.getTimedMeta(key, 0));
+        if (last > 0 && now - last < cooldownSec * 1000) action = "spin";
+        else this.setTimedMeta(key, now);
+      }
+      const field = { block: "idleWakeupBlockedCount", observe: "idleWakeupObservedCount",
+        spin: "idleWakeupSpinFallbackCount", promote: "daemonPromotedCount" }[action];
+      for (const scope of [sessionId, null]) {
+        const stats = this.getIdleWakeupStats(scope);
+        stats[field] += 1;
+        if (action === "block") {
+          stats.idleWakeupSavedTokens += tokens;
+          stats.idleWakeupSavedUsd += usd;
+        }
+        this.setMeta(scope ? `idle_wakeup:session:${scope}` : "idle_wakeup:lifetime", JSON.stringify(stats));
+      }
+      return action;
+    });
   }
 
   /** Read a timestamped meta value with optional TTL enforcement (backward compatible with 2-arg calls) */

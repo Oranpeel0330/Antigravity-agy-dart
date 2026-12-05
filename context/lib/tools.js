@@ -21,6 +21,23 @@ import {
   validateFetchTarget
 } from "./security.js";
 
+async function idleWakeupDiagnostics(store, sessionId) {
+  const { emptyHostIdleWakeups } = await import("./idle-wakeup-guard.js");
+  const { readWatchdogLease, resolveCandidateTranscriptPath } = await import("./watchdog-lease.js");
+  const specific = sessionId && !RESERVED_SESSION_SENTINELS.has(sessionId);
+  const idleWakeupProtection = store.getIdleWakeupStats(specific ? sessionId : null);
+  let hostIdleWakeups = emptyHostIdleWakeups();
+  if (specific) {
+    const tx = resolveCandidateTranscriptPath(sessionId, { transcriptPath: readWatchdogLease(store, sessionId)?.transcriptPath,
+      allowDefaultDb: getConfigSnapshot().sources.dbPath === "default" });
+    if (tx) {
+      const { readTranscriptTail, analyzeTranscriptCache } = await import("./cache-analyzer.js");
+      hostIdleWakeups = analyzeTranscriptCache(readTranscriptTail(tx)).hostIdleWakeups;
+    }
+  }
+  return { idleWakeupProtection, hostIdleWakeups };
+}
+
 const EXEC_PREVIEW_BYTES = 4096;
 const MAX_INLINE_PREVIEW_BYTES = 8100; // Keep total MCP JSON response <= 8.8 KB to avoid Antigravity output.txt disk spills
 const MAX_MCP_JSON_BYTES = 8700;
@@ -2163,7 +2180,7 @@ export function createTools({
         store.purge({ scope: "session", sessionId });
       }
 
-      const s = store.getStats(sessionId);
+      const s = { ...store.getStats(sessionId), ...await idleWakeupDiagnostics(store, sessionId) };
       const ghost = store.getGhostStats(sessionId);
       const featureRoi = store.getFeatureRoi(sessionId);
       const bd = s.breakdown || {};
@@ -2272,6 +2289,7 @@ export function createTools({
       const MASKED_DOCTOR_OVERRIDE_KEYS = new Set(["remoteNotifyToken", "remoteNotifyUrl", "remoteNotifyTarget"]);
       const out = {
         doctor: doc,
+        ...await idleWakeupDiagnostics(store, sessionId),
         features: {
           cliFilterEnabled: store.isCliFilterEnabled(sessionId),
           readDedupEnabled: store.isReadDedupEnabled(sessionId),

@@ -6308,6 +6308,16 @@
       const turnsBarsEl = document.getElementById('kv-turns-bars');
       const deltasRowEl = document.getElementById('kv-top-deltas-row');
       const causesEl = document.getElementById('kv-bust-causes');
+      const idleRow = document.getElementById('kv-idle-wakeups');
+      if (idleRow) {
+        const blocked = Number(kv.idleWakeupProtection?.idleWakeupBlockedCount) || 0;
+        const fallback = Number(kv.idleWakeupProtection?.idleWakeupSpinFallbackCount) || 0;
+        const charged = Number(kv.hostIdleWakeups?.count) || 0;
+        const observed = Number(kv.idleWakeupProtection?.idleWakeupObservedCount) || 0;
+        if (blocked || fallback || charged || observed) idleRow.classList.remove('hidden');
+        else idleRow.classList.add('hidden');
+        idleRow.textContent = t('idleWakeupSummary', { blocked, fallback, charged, observed });
+      }
 
       if (kv.ttlDesktopNotifyEnabled !== undefined) {
         updateFeaturePill('kv-ttl-notify-btn', t('kvTtlNotifyLabel'), kv.ttlDesktopNotifyEnabled === true);

@@ -211,6 +211,7 @@ const CORE_LIB_ENTRIES = [
   ["context/lib/cache/profiles.js", "`MODEL_CACHE_PROFILES`（含 Gemini 4/Neon/Carbon/Argon/Hydrogen、Claude 4 系列）、`resolveModelProfile`、`resolveModelPricing`、`computeStepCostUsd`、`isHighReasoningModel`、`computeCacheWarmth` 与写溢价/思考成本数学"],
   ["context/lib/cache/transcript-locator.js", "Transcript 定位与读取子模块（0-SQLite、WAL 感知 LRU 扫描缓存、`opendirSync` 有界目录遍历与尾部读取）"],
   ["context/lib/cache/usage-normalizer.js", "多厂商 Token 归一化、单对话窗口上限解析与跨会话实证 TTL 区间估计子模块"],
+  ["context/lib/idle-wakeup-guard.js", "宿主后台空闲通知识别、尾部步骤校验与有界重读"],
   ["context/lib/cache-analyzer.js", "Transcript KV-Cache 诊断引擎门面：7 桶 `contextComposition`、`subagentBreakdown`、死循环 `loopWatch`、6 类 Bust 归因（下拆 `context/lib/cache/` 子模块）"],
   ["context/lib/cache-simulator.js", "离线策略回放引擎（devtools）：对比 9 套策略（`observed`、`ttl-5m`、`ttl-1h`、`cold-boundary-compact`、`cutoff-strict/balanced/relaxed`、`keepalive-1x/unlimited`）"],
   ["context/lib/ignore-rules.js", "零依赖 `.antigravityignore` 线性解析与段级通配匹配器（支持注释、目录尾 `/`、根锚定、`*`/`**`/`?`、`!` 反向放行与 64 KiB 有界缓存）"],
