@@ -952,3 +952,54 @@ test("5. Companion chrome fusion: SVG favicon, anti-FOUC theme-color meta, live 
   }
   assert.equal(metaEl.getAttribute("content"), "#0F1116");
 });
+
+test("6. Topbar layout hides section-jump strip and right-aligns wrapped control pills without affecting popout mode", () => {
+  const html = readDashboardHtml();
+  const css = html.match(/<style>([\s\S]*?)<\/style>/i)[1];
+  const popoutIdx = css.indexOf("/* Companion Popout Slim Mode");
+  assert.ok(popoutIdx > 0, "CSS must include Companion Popout Slim Mode section");
+  const mainCss = css.slice(0, popoutIdx);
+  const popoutCss = css.slice(popoutIdx);
+
+  // Section-jump strip is hidden in the topbar and not re-shown by later display overrides
+  const stripBlocks = [...css.matchAll(/\.section-jump-strip\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  assert.ok(stripBlocks.length >= 1, "CSS must declare .section-jump-strip rule");
+  assert.match(stripBlocks[0], /\bdisplay:\s*none;/, ".section-jump-strip must be hidden with display: none");
+  for (const block of stripBlocks.slice(1)) {
+    assert.doesNotMatch(block, /\bdisplay:\s*(?!none\b)/, "No later .section-jump-strip override may re-enable display");
+  }
+
+  // Row 2 right-aligns wrapped .topbar-pills while preserving wide single-line two-ends layout via .header-actions margin-left: auto
+  assert.match(
+    mainCss,
+    /\.topbar\s*>\s*\.topbar-row:nth-of-type\(2\)\s*\{[^}]*justify-content:\s*flex-end;/s,
+    "Second .topbar-row must use justify-content: flex-end so wrapped .topbar-pills aligns right"
+  );
+  assert.match(
+    mainCss,
+    /\.topbar-pills\s*\{[^}]*justify-content:\s*flex-end;/s,
+    ".topbar-pills must right-align its chips when occupying a full wrapped line"
+  );
+  assert.match(
+    mainCss,
+    /\.header-actions\s*\{[^}]*margin-left:\s*auto;/s,
+    ".header-actions must keep margin-left: auto so wide single-line layout stays two-ends balanced"
+  );
+  assert.match(
+    mainCss,
+    /@media\s*\(max-width:\s*659px\)\s*\{[\s\S]*?\.topbar-pills\s*\{[^}]*flex:\s*1\s+1\s+100%;[^}]*justify-content:\s*flex-end;/s,
+    "Narrow breakpoint must keep .topbar-pills full-width and right-aligned"
+  );
+
+  // Companion Popout Slim Mode (?popout=1) preserves left-to-right single-line layout
+  assert.match(
+    popoutCss,
+    /\[data-popout="1"\]\s*\.topbar\s*>\s*\.topbar-row:nth-of-type\(2\)\s*\{[^}]*justify-content:\s*space-between;/s,
+    "Popout mode must keep space-between on row 2"
+  );
+  assert.match(
+    popoutCss,
+    /\[data-popout="1"\]\s*\.topbar-pills\s*\{[^}]*justify-content:\s*flex-start;/s,
+    "Popout mode must restore justify-content: flex-start on .topbar-pills"
+  );
+});

@@ -1126,6 +1126,10 @@
       min-width: 0;
     }
 
+    .topbar > .topbar-row:nth-of-type(2) {
+      justify-content: flex-end;
+    }
+
     .brand-group {
       display: inline-flex;
       align-items: center;
@@ -1142,7 +1146,7 @@
 
     .section-jump-strip {
       position: relative;
-      display: inline-flex;
+      display: none;
       align-items: center;
       gap: 2px;
       height: 24px;
@@ -1270,6 +1274,7 @@
     .topbar-pills {
       display: inline-flex;
       align-items: center;
+      justify-content: flex-end;
       gap: 6px;
       flex-wrap: wrap;
       min-width: 0;
@@ -3585,6 +3590,7 @@
     @media (max-width: 659px) {
       .topbar-pills {
         flex: 1 1 100%;
+        justify-content: flex-end;
       }
     }
 
@@ -4615,6 +4621,7 @@
     [data-popout="1"] .topbar-pills {
       display: inline-flex;
       align-items: center;
+      justify-content: flex-start;
       gap: 4px;
       flex: 1 1 auto;
       min-width: 0;
