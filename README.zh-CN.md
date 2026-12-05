@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.3/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.3/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.18.2 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.18.3 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.18.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.18.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -131,7 +131,7 @@ node scripts/install.mjs uninstall                   # 卸载
 - **自动续温（默认关闭）**：需要时给当前对话打开「自动续温」，也可以随时点倒计时旁的 **「续温 1×」** 手动续一次；想统一设默认次数和间隔，点「全局续温」（支持 **动态估算**、**固定 4 / 9 / 15 分钟** 或 **自定义 1–60 分钟**）。关掉当前窗口的自动续温后，快过期和次数用完都不会再弹窗。
   > 说明：每次续温都会让模型回一个 `OK` 并消耗一点输入额度；如果缓存其实已经过期，会重新处理一遍整段历史。
 - **桌面弹窗提醒（默认关闭）**：缓存临期、任务卡死、后台偷烧额度（**偷烧弹窗提醒**）的桌面弹窗全默认关闭，按需在面板里单独打开。
-- **一键更新 / 自动更新（支持国内镜像与多源回退）**：顶栏可直接点「检查更新 / 立即更新」原地升级，或点「自动 / 官方直连 / 国内镜像」切换更新源（优先走 `jsDelivr` / 静态清单 `latest.json` 与 SHA-256 校验镜像下载，失败自动回退官方直连）；旁边的 **「自动更新：关/开」** 默认关闭，打开后同大版本新发布会在后台静默升级。
+- **一键更新 / 自动更新（支持国内镜像与多源回退）**：顶栏可直接点「检查更新 / 立即更新」原地升级，或点「自动 / 官方直连 / 国内镜像」切换更新源（优先走短缓存国内镜像 / `jsDelivr` 兜底静态清单 `latest.json` 与 SHA-256 校验镜像下载，失败自动回退官方直连）；旁边的 **「自动更新：关/开」** 默认关闭，打开后同大版本新发布会在后台静默升级。
 - **其他开关**：暂停保护、清理旧记录、调整文件读取大小上限，都可以在面板里直接改。
 - **高推理思考烧额提醒（`~/.agy-dart/config.json` / `AGY_DART_*`）**：开启可选内联横幅 `cacheWatchInlineAlerts` 后，当高推理模型的思考 Token 与成本占比双达标时，`PreInvocation` 会单次触发零前缀污染提示（`thinkingBurnAlert` 默认 `true`，环境变量 `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`；`thinkingBurnMinTokens` 默认 `30000`，`AGY_DART_THINKING_BURN_MIN_TOKENS`；`thinkingBurnMinCostSharePct` 默认 `60`，`AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`）。
 - **悬浮小窗形态与浏览器兜底（无框灵动岛 / Firefox 与非 C 盘识别）**：`auto` 模式下 Windows 默认拉起**零依赖原生 WPF 无边框灵动岛**（`popout-island-win.ps1`，平时收起成极简胶囊、悬停或点击平滑展开同心圆角卡片，内置横向玻璃温度计进度条与 6 套配色同步），macOS 默认拉起系统原生 `NSPanel + WKWebView` 无框悬浮窗（`popout-island-mac.js`）；Linux、原生启动失败或手动指定浏览器时自动无缝回退至 Edge / Chrome / Brave / Chromium `--app=` 或 **Firefox**（独立配置档 `~/.agy-dart/popout-profile/firefox`）。Windows 同时支持注册表 `App Paths` 识别非 C 盘浏览器及 `popoutBrowserPath` 自定义路径；`popoutBrowser` / `AGY_DART_POPOUT_BROWSER` 可选值：`auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`（命令行支持 `node bin/agy-dart.mjs popout --firefox`）。
@@ -174,6 +174,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.18.3
+
+- 修复**更新检查被 jsDelivr 12 小时强缓存挡住及国内镜像 `.tgz` 下载未生效**的问题（`sidecars/dashboard/version-check.mjs`、`version-update.mjs`、`update-coordinator.mjs`、`ui/app.js`）：
+  - 国内源（`cn`）静态清单检查顺序调整为短缓存国内镜像（`ghfast.top` → `gh-proxy.com`）优先，`cdn.jsdelivr.net`（`s-maxage=43200`）降级为第 3 位兜底并标记 `staleProne: true`；手动点击「检查更新」命中 `jsDelivr` 旧版时不再直接短路，会继续探测后续源以发现新版本（若后续源不可达仍优雅回退返回 `current`）；
+  - 面板点击「立即更新」（`runPluginUpdate`）现会透传当前更新源 `source` 与界面语言 `lang` 至 `POST /api/update`，生产默认更新器同步接入带异常保护与 `source !== "default"` 判定的语言回退，使国内镜像 `.tgz` 下载（`ghfast.top` → `gh-proxy.com` → `github.com`，全程 SHA-256 校验）与「官方直连」切换真正全链路生效。
+- 明确 `skills/agy-dart/SKILL.md` 与 `skills/agy-dart/references/memory-consolidate-playbook.md` 中记忆整理与复盘 CLI 的跨目录调用方式（在目标工作区运行 `node "<agy-dart-dir>/bin/agy-dart.mjs" ... --workspace .`）。
 
 ### v1.18.2
 

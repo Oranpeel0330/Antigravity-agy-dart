@@ -47,4 +47,4 @@ Use the **agy-dart Context** panel for KV-cache hits, context usage, **Safety Mo
 
 Devtools CLI (`--with-devtools` or repo): `npm run prefix:budget`, `npm run cache:audit -- --workspace . --no-live`, `npm run safety:audit`, `node bin/agy-dart.mjs audit safety|skills --workspace .`, `npm run cache:simulate`. Keep `agy-dart_fast` in-workspace (use native `read_file` outside workspace for 0 cloud checks); after `git push`, PRs, browser chains, or repeated safety escalations, hand off to a fresh window. For blocks, rollbacks, filter errors, cache drops, or quota burn, read `references/error-playbook.md` on demand.
 
-Memory & retro CLI: `node bin/agy-dart.mjs memory audit --workspace .` (read `references/memory-consolidate-playbook.md` first) & `node bin/agy-dart.mjs audit retro --days 14`.
+Memory and retro require a repo checkout or a `--with-devtools` install. From the target workspace, replace `<agy-dart-dir>` with the absolute path to that checkout or installation. Run `node "<agy-dart-dir>/bin/agy-dart.mjs" memory audit --workspace .` (read `references/memory-consolidate-playbook.md` first) or `node "<agy-dart-dir>/bin/agy-dart.mjs" audit retro --days 14`.

@@ -10287,9 +10287,12 @@
       versionCheckState.manual = true;
       renderVersionUpdateUi();
       try {
+        const payload = { version: targetVersion, source: getSavedUpdateSource() };
+        const uiLang = typeof currentLang === 'string' && currentLang ? currentLang : (navigator.language || '');
+        if (uiLang) payload.lang = uiLang.slice(0, 16);
         const res = await apiFetch('/api/update', {
           method: 'POST',
-          body: JSON.stringify({ version: targetVersion })
+          body: JSON.stringify(payload)
         });
         const data = res ? await res.json().catch(() => null) : null;
         if (!data || (data.status !== 'updated' && data.status !== 'error')) {

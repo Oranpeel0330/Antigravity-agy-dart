@@ -1241,7 +1241,9 @@ export function createPluginUpdater({
   userConfigPath = "",
   syncedHostsDir = "",
   caseInsensitiveFs = process.platform === "win32" || process.platform === "darwin",
-  markerOptions = {}
+  markerOptions = {},
+  defaultSource = "",
+  getDefaultLang = null
 } = {}) {
   let busy = false;
   const failure = (reason, step, details = {}) => ({
@@ -1301,10 +1303,26 @@ export function createPluginUpdater({
       const installedUserConfig = await readOptionalJson(resolvedCfgPath);
 
       step = "verify-release";
+      const resolvedSource =
+        typeof options?.source === "string" && options.source.trim()
+          ? options.source.trim()
+          : typeof defaultSource === "string" && defaultSource.trim()
+            ? defaultSource.trim()
+            : "";
+      let fallbackLang = "";
+      if (typeof getDefaultLang === "function") {
+        try {
+          fallbackLang = String(getDefaultLang() || "").trim();
+        } catch {}
+      }
+      const resolvedLang =
+        typeof options?.lang === "string" && options.lang.trim()
+          ? options.lang.trim()
+          : fallbackLang;
       const checkOpts = {
         fresh: true,
-        ...(typeof options?.source === "string" && options.source.trim() ? { source: options.source.trim() } : {}),
-        ...(typeof options?.lang === "string" && options.lang.trim() ? { lang: options.lang.trim() } : {})
+        ...(resolvedSource ? { source: resolvedSource } : {}),
+        ...(resolvedLang ? { lang: resolvedLang } : {})
       };
       const release = await checkVersion("manual", checkOpts);
       if (release?.reason === "rateLimit") {
@@ -1352,13 +1370,12 @@ export function createPluginUpdater({
       const downloadUrl = useVerifiedAsset
         ? new URL(freshAssetUrl).href
         : `https://api.github.com/repos/${REPO}/tarball/${encodeURIComponent(release.releaseTag)}`;
-      const useMirrorDownload =
-        useVerifiedAsset && (typeof options?.source === "string" || typeof options?.lang === "string");
+      const useMirrorDownload = useVerifiedAsset && Boolean(resolvedSource || resolvedLang);
       const archiveBuffer = useMirrorDownload
         ? await downloadArchiveWithFallback(downloadUrl, {
             ...downloadOptions,
-            source: options?.source || "auto",
-            lang: options?.lang || "zh",
+            source: resolvedSource || "auto",
+            lang: resolvedLang || "zh",
             expectedSha256: freshAssetSha256
           })
         : await downloadArchive(downloadUrl, {

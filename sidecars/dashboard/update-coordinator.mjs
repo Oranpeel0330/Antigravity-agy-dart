@@ -38,10 +38,24 @@ export function createUpdateCoordinator({
     }
   }
 
+  function resolveDefaultUpdateLang() {
+    try {
+      const store = getExistingRuntimeStore();
+      if (store && typeof store.getUiLangInfo === "function") {
+        const info = store.getUiLangInfo();
+        if (info && info.source !== "default" && (info.lang === "zh" || info.lang === "en")) {
+          return info.lang;
+        }
+      }
+    } catch {}
+    return "zh";
+  }
+
   function getDefaultVersionChecker() {
     if (!_defaultVersionChecker) {
       _defaultVersionChecker = createVersionChecker({
         getCurrentVersion: () => readLocalVersion() || getPackageVersion(),
+        getLang: resolveDefaultUpdateLang,
         useStaticManifest: true
       });
     }
@@ -52,7 +66,9 @@ export function createUpdateCoordinator({
     if (!_defaultPluginUpdater) {
       _defaultPluginUpdater = createPluginUpdater({
         sidecarDirectory,
-        checkVersion: getDefaultVersionChecker()
+        checkVersion: getDefaultVersionChecker(),
+        defaultSource: "auto",
+        getDefaultLang: resolveDefaultUpdateLang
       });
     }
     return _defaultPluginUpdater;

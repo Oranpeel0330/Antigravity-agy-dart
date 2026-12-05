@@ -37,15 +37,15 @@ export function buildVersionCheckCandidates({ source = "auto", lang = "zh", useS
   const effective = resolveEffectiveUpdateSource(source, lang);
   if (effective === "cn") {
     return [
-      { kind: "manifest", url: LATEST_MANIFEST_JSDELIVR_URL },
       ...CN_MIRROR_PREFIXES.map((prefix) => ({ kind: "manifest", url: `${prefix}${LATEST_MANIFEST_RAW_URL}` })),
+      { kind: "manifest", url: LATEST_MANIFEST_JSDELIVR_URL, staleProne: true },
       { kind: "manifest", url: LATEST_MANIFEST_RAW_URL },
       { kind: "githubApi", url: LATEST_RELEASE_API }
     ];
   }
   return [
     { kind: "manifest", url: LATEST_MANIFEST_RAW_URL },
-    { kind: "manifest", url: LATEST_MANIFEST_JSDELIVR_URL },
+    { kind: "manifest", url: LATEST_MANIFEST_JSDELIVR_URL, staleProne: true },
     { kind: "githubApi", url: LATEST_RELEASE_API }
   ];
 }
@@ -259,7 +259,7 @@ export function createVersionChecker({
   let inFlight = null;
   let unspecifiedRateLimits = 0;
 
-  async function load(currentVersion, { source, lang } = {}) {
+  async function load(currentVersion, { mode = "manual", source, lang } = {}) {
     const makeResult = (status, fields = {}) => ({
       ok: status !== "error",
       status,
@@ -274,6 +274,18 @@ export function createVersionChecker({
     });
 
     let lastError = null;
+    let fallbackCurrent = null;
+    const recordFallbackCurrent = (parsed) => {
+      const next = makeResult("current", {
+        latestVersion: parsed.latestVersion,
+        releaseTag: parsed.releaseTag,
+        releaseUrl: parsed.releaseUrl
+      });
+      if (!fallbackCurrent || compareVersions(parsed.latestVersion, fallbackCurrent.latestVersion) > 0) {
+        fallbackCurrent = next;
+      }
+    };
+
     for (const candidate of candidates) {
       const signal = AbortSignal.timeout(timeoutMs);
       try {
@@ -300,6 +312,10 @@ export function createVersionChecker({
           if (isNewer) {
             return makeResult("update", parsed);
           }
+          if (mode === "manual" && candidate.staleProne) {
+            recordFallbackCurrent(parsed);
+            continue;
+          }
           return makeResult("current", {
             latestVersion: parsed.latestVersion,
             releaseTag: parsed.releaseTag,
@@ -316,6 +332,7 @@ export function createVersionChecker({
           signal
         });
         if (!res.ok) {
+          if (fallbackCurrent) return fallbackCurrent;
           if (
             res.status === 429 ||
             (res.status === 403 &&
@@ -332,7 +349,7 @@ export function createVersionChecker({
         const data = await res.json();
         const latest = parseVersion(data?.tag_name);
         if (!latest || latest.pre.length > 0 || data?.draft || data?.prerelease) {
-          return makeError("invalidRelease");
+          return fallbackCurrent || makeError("invalidRelease");
         }
         const releaseTag = data.tag_name.trim();
         const releaseUrl = `${RELEASES_URL}/tag/${encodeURIComponent(releaseTag)}`;
@@ -361,11 +378,11 @@ export function createVersionChecker({
               : "network";
         lastError = makeError(reason);
         if (candidate.kind === "githubApi") {
-          return lastError;
+          return fallbackCurrent || lastError;
         }
       }
     }
-    return lastError || makeError("network");
+    return fallbackCurrent || lastError || makeError("network");
   }
 
   return async function check(mode = "manual", { fresh = false, source, lang } = {}) {
@@ -414,7 +431,7 @@ export function createVersionChecker({
       (!automatic || !cached || cached.currentVersion !== currentVersion || now() >= nextAutoAt);
 
     if (shouldFetch) {
-      inFlight = load(currentVersion, { source, lang })
+      inFlight = load(currentVersion, { mode, source, lang })
         .then((value) => {
           unspecifiedRateLimits =
             value.reason === "rateLimit" && value.retryAt === null
