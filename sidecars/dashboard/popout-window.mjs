@@ -1693,9 +1693,13 @@ export async function openPopoutCompanionWindow(
         : {})
     };
     try {
+      // On Windows, `detached: true` + `windowsHide: true` makes libuv pass `DETACHED_PROCESS`
+      // instead of `CREATE_NO_WINDOW`, causing console-subsystem `powershell.exe` to exit silently
+      // with code 0 before executing `-File popout-island-win.ps1`. Keep `detached: false` on win32
+      // so `windowsHide: true` emits `CREATE_NO_WINDOW` (zero console flash, reliable WPF startup).
       const child = spawnFn(spec.cmd, spec.args, {
         cwd: os.tmpdir(),
-        detached: true,
+        detached: platform !== "win32",
         stdio: "ignore",
         windowsHide: true,
         shell: false,

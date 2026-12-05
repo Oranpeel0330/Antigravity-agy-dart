@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.17.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.0/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.17.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.0/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 Send this to Antigravity:
 
 ```text
-Clone tag v1.17.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.18.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.17.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.18.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +174,11 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.18.0
+
+- Added **background idle wake-up protection & cost reporting** (`context/lib/idle-wakeup-guard.js`, `hooks/pre-invocation.mjs`, `hooks/pre-tool-use.mjs`): `idleWakeupGuard` (default `"block"`, configurable as `"block"` / `"observe"` / `"off"` with `idleWakeupSpinCooldownSec` and optional `idleWakeupDesktopNotify`) halts isolated host background-idle wake-ups before inference while passing through user messages, task completions, and unfamiliar notices; `PreToolUse` auto-promotes native `run_command` calls with `NotificationTimeoutSeconds >= daemonAutoPromoteMinTimeoutSec` (default `1800`) to `IsDaemon: true`; Sidecar, `ctx_stats`, and `ctx_doctor` now report guarded wake-up counts and estimated saved tokens/USD (`f58694b`).
+- Fixed a Windows launch regression in `sidecars/dashboard/popout-window.mjs` where spawning the WPF Frameless Dynamic Island (`popout-island-win.ps1`) with both `detached: true` and `windowsHide: true` made libuv pass `DETACHED_PROCESS` instead of `CREATE_NO_WINDOW`, causing `powershell.exe` to exit silently with code `0` before rendering the window. Windows now spawns the native island with `detached: false` + `windowsHide: true` (zero console flash, reliable topmost WPF startup, live loopback API sync), while macOS keeps `detached: true`; added Windows/macOS regression assertions in `tests/v1.13.0-popout-companion.test.mjs`.
 
 ### v1.17.0
 

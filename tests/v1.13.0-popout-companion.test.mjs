@@ -3925,7 +3925,9 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
   assert.equal(islandSpawns.length, 1);
   assert.equal(islandSpawns[0].opts.shell, false);
   assert.equal(islandSpawns[0].opts.windowsHide, true);
-  assert.equal(islandSpawns[0].opts.detached, true);
+  // Regression guard: win32 powershell.exe exits with code 0 before running `-File` under
+  // libuv's DETACHED_PROCESS when `detached: true` + `windowsHide: true` are combined.
+  assert.equal(islandSpawns[0].opts.detached, false);
   assert.equal(islandSpawns[0].args.join(" ").includes("secret-loopback-token-xyz"), false, "token must NEVER appear in argv");
   assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_TOKEN, "secret-loopback-token-xyz");
   assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_API_BASE, "http://127.0.0.1:52345");
@@ -3935,6 +3937,28 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
   assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_LANG, "zh");
   assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_PIN, "1");
   assert.equal(islandSpawns[0].opts.env.AGY_DART_ISLAND_CONV_ID, "conv-island-1");
+
+  // macOS osascript native island keeps `detached: true` cleanly
+  const macSpawns = [];
+  const macLaunchRes = await openPopoutCompanionWindow("http://127.0.0.1:52345/?popout=1", {
+    platform: "darwin",
+    theme: "light",
+    palette: "macaron",
+    lang: "en",
+    apiToken: "mac-loopback-token",
+    alwaysOnTop: true,
+    existsSync: (p) => p === POPOUT_ISLAND_MAC_SCRIPT || p === "/usr/bin/osascript",
+    spawnFn: (cmd, args, opts) => {
+      macSpawns.push({ cmd, args, opts });
+      return { on() {}, once(ev, fn) { if (ev === "spawn") setImmediate(fn); }, off() {}, unref() {} };
+    }
+  });
+  assert.equal(macLaunchRes.ok, true);
+  assert.equal(macLaunchRes.browser, "macos-wkwebview");
+  assert.equal(macSpawns.length, 1);
+  assert.equal(macSpawns[0].opts.detached, true);
+  assert.equal(macSpawns[0].opts.shell, false);
+  assert.equal(macSpawns[0].opts.env.AGY_DART_ISLAND_TOKEN, "mac-loopback-token");
 
   // Auto-fallback to Chromium --app= when native island spawn fails
   const fallbackSpawns = [];

@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.17.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.0/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.17.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.18.0/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.1
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.17.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.18.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.17.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.18.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,11 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.18.0
+
+- 新增**后台空闲唤醒守卫与成本统计**（`context/lib/idle-wakeup-guard.js`、`hooks/pre-invocation.mjs`、`hooks/pre-tool-use.mjs`）：默认开启 `idleWakeupGuard: "block"`（支持 `block` / `observe` / `off` 及 `idleWakeupSpinCooldownSec` 冷却、`idleWakeupDesktopNotify` 提醒），当主会话轨迹上次模型响应后仅出现宿主后台空闲通知时在推理前拦截并避免无效冷读消耗（用户输入、任务完工与未知通知均放行）；同时 `PreToolUse` 会将显式 `NotificationTimeoutSeconds >= daemonAutoPromoteMinTimeoutSec`（默认 1800 秒）的长耗时命令自动补全 `IsDaemon: true`；Sidecar 面板、`ctx_stats` 与 `ctx_doctor` 新增拦截计数与估算节省 Token/美元展示（`f58694b`）。
+- 修复 Windows 上拉起原生 WPF 无框灵动岛独立小窗（`sidecars/dashboard/popout-window.mjs`）时因同时传入 `detached: true` 与 `windowsHide: true` 导致 libuv 下发 `DETACHED_PROCESS`（而非 `CREATE_NO_WINDOW`）、使 `powershell.exe` 在执行脚本前以退出码 `0` 静默退出的高危启动回归。Windows 现改用 `detached: false` + `windowsHide: true`（无控制台闪窗、稳定拉起置顶分层透明窗并实时同步本机 API），macOS 保持 `detached: true`，并在 `tests/v1.13.0-popout-companion.test.mjs` 补齐双端回归测试。
 
 ### v1.17.0
 
