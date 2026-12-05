@@ -1162,7 +1162,8 @@ export class SettingsMaintenanceMethods {
         this.db.prepare("DELETE FROM file_snapshots WHERE session_id = ?").run(sid);
         this.db.prepare("DELETE FROM ghost_interceptions WHERE session_id = ?").run(sid);
         this.db.prepare("DELETE FROM session_checkpoints WHERE session_id = ?").run(sid);
-        this.db.prepare("DELETE FROM meta WHERE key IN (?, ?)").run(`idle_wakeup:session:${sid}`, `idle_wakeup_guard:${sid}:last_block_ts`);
+        this.db.prepare("DELETE FROM meta WHERE key IN (?, ?, ?)").run(
+          `idle_wakeup:session:${sid}`, `idle_wakeup_guard:${sid}:last_block_ts`, `idle_wakeup_guard:${sid}:blocked_turn`);
         const escSid = String(sid).replace(/[\\%_]/g, "\\$&");
         this.db
           .prepare(
@@ -1464,7 +1465,10 @@ export class SettingsMaintenanceMethods {
         const key = `idle_wakeup_guard:${sessionId}:last_block_ts`;
         const last = Number(this.getTimedMeta(key, 0));
         if (last > 0 && now - last < cooldownSec * 1000) action = "spin";
-        else this.setTimedMeta(key, now);
+        else {
+          this.setTimedMeta(key, now);
+          this.setMeta(`idle_wakeup_guard:${sessionId}:blocked_turn`, "1");
+        }
       }
       const field = { block: "idleWakeupBlockedCount", observe: "idleWakeupObservedCount",
         spin: "idleWakeupSpinFallbackCount", promote: "daemonPromotedCount" }[action];

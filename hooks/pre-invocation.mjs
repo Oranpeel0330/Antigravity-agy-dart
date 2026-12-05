@@ -578,6 +578,12 @@ async function main() {
     const targetConvId = directConvId && directConvId !== "default" ? directConvId : sessionId;
     const isSubagentConv = Boolean(directConvId && directConvId !== "default" && directConvId !== sessionId);
 
+    // The custom Stop belongs to the previous block only until another invocation starts.
+    if (dbExists && directConvId && directConvId !== "default") {
+      const blockedTurnKey = `idle_wakeup_guard:${directConvId}:blocked_turn`;
+      if (store.getMeta(blockedTurnKey) === "1") store.deleteMeta(blockedTurnKey);
+    }
+
     // Advance per-conversation turn sequence on genuine LLM turns when readDedup or diffRead is active
     // (deferred past auto-keepalive detection so background TTL keepalives never age readDedup/diffRead windows).
     let currentTurnSeq = 0;

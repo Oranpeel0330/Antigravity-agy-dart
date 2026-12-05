@@ -64,6 +64,16 @@ export async function handleStopPayload(payload = {}, options = {}) {
       });
       store = ownedStore;
     }
+    const reason = safeOptions.stopReason || safePayload.terminationReason || safePayload.termination_reason ||
+      safePayload.stopReason || safePayload.stop_reason || safePayload.endReason || safePayload.end_reason || safePayload.reason;
+    const blockedTurnKey = `idle_wakeup_guard:${directConvId}:blocked_turn`;
+    if (store.getMeta?.(blockedTurnKey) === "1") {
+      if (/^(?:EXECUTOR_TERMINATION_REASON_)?TERMINAL_CUSTOM_HOOK$/i.test(String(reason).trim())) {
+        // No model call took place. Preserve both anchors, including on a repeated Stop delivery.
+        return { updated: false, reason: "blocked_idle_wakeup" };
+      }
+      store.deleteMeta(blockedTurnKey);
+    }
     const watchdogActive = Boolean(
       effectiveCfg.stallWatchdog &&
         (typeof store.isWatchdogEnabled !== "function" || store.isWatchdogEnabled())

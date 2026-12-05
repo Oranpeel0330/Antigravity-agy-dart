@@ -95,6 +95,50 @@ test("pre-invocation blocks, observes and releases spin without aging read windo
   assert.deepEqual(store.getIdleWakeupStats("idle-test"), stats);
 });
 
+test("Stop following a blocked idle notice preserves the original lease and cache clocks", t => {
+  const { store, hook, write, transcriptPath } = fixture(t);
+  const key = "watchdog_lease:idle-test";
+  const old = Date.now() - 31 * 60_000;
+  const lease = JSON.stringify({ conversationId: "idle-test", phase: "IDLE", subphase: "stopped_bg_pending",
+    cacheOriginTs: old, idleAnchorTs: old, updatedTs: old, transcriptPath });
+  const env = { AGY_DART_STALL_WATCHDOG: "1" };
+  const enter = () => hook("pre-invocation", { invocationNum: 0, initialNumSteps: 3 }, env);
+  const stop = reason => hook("stop", { terminationReason: reason, fullyIdle: false }, env);
+  store.setMeta(key, lease);
+  assert.deepEqual(enter(), { terminationBehavior: "terminate" });
+  for (const reason of ["TERMINAL_CUSTOM_HOOK", "EXECUTOR_TERMINATION_REASON_TERMINAL_CUSTOM_HOOK"]) {
+    assert.deepEqual(stop(reason), { decision: "allow" });
+    assert.equal(store.getMeta(key), lease);
+  }
+  store.setMeta("watchdog_lease:other", lease.replace("idle-test", "other"));
+  hook("stop", { conversationId: "other", terminationReason: "TERMINAL_CUSTOM_HOOK" }, env);
+  assert.ok(JSON.parse(store.getMeta("watchdog_lease:other")).idleAnchorTs > old);
+  // A real user turn followed by another plugin's custom stop still closes the lease.
+  write([...tail, { ...user, step_index: 3, content: "continue" }]);
+  hook("pre-invocation", { invocationNum: 0, initialNumSteps: 4, lastUserInput: "continue" }, env);
+  stop("TERMINAL_CUSTOM_HOOK");
+  const closed = JSON.parse(store.getMeta(key));
+  assert.equal(closed.phase, "IDLE");
+  assert.ok(closed.idleAnchorTs > old);
+});
+
+test("a cooldown pass and a regular Stop after a block both update the cache lease normally", t => {
+  const { store, hook } = fixture(t);
+  const key = "watchdog_lease:idle-test";
+  const env = { AGY_DART_STALL_WATCHDOG: "1" };
+  const enter = () => hook("pre-invocation", { invocationNum: 0, initialNumSteps: 3 }, env);
+  const stop = reason => hook("stop", { terminationReason: reason, fullyIdle: true }, env);
+  assert.deepEqual(enter(), { terminationBehavior: "terminate" });
+  stop("MODEL_STOP");
+  assert.equal(JSON.parse(store.getMeta(key)).stopReason, "MODEL_STOP");
+  // A real cooldown pass can occur even if the preceding custom Stop wasn't delivered.
+  const second = { conversationId: "second", invocationNum: 0, initialNumSteps: 3 };
+  assert.deepEqual(hook("pre-invocation", second, env), { terminationBehavior: "terminate" });
+  assert.deepEqual(hook("pre-invocation", second, env), {});
+  hook("stop", { conversationId: "second", terminationReason: "TERMINAL_CUSTOM_HOOK" }, env);
+  assert.equal(JSON.parse(store.getMeta("watchdog_lease:second")).stopReason, "TERMINAL_CUSTOM_HOOK");
+});
+
 test("daemon promotion respects explicit false, threshold, disabled mode, bridge schema and raw dump guards", t => {
   const { dir, store, hook } = fixture(t);
   const run = (args, env) => hook("pre-tool-use", { toolCall: { name: "run_command", args: { CommandLine: "echo done", ...args } } }, env);
