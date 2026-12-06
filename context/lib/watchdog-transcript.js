@@ -556,10 +556,10 @@ export function inspectLatestTurnInSteps(steps = []) {
       const prevUsage = extractLightweightStepUsage(s);
       const hasToolCalls =
         stepHasActiveNonFinishCallsLite(s) ||
-        Array.isArray(s.tool_calls) ||
-        Array.isArray(s.toolCalls) ||
-        Array.isArray(s.function_calls) ||
-        Array.isArray(s.functionCalls);
+        (Array.isArray(s.tool_calls) && s.tool_calls.length > 0) ||
+        (Array.isArray(s.toolCalls) && s.toolCalls.length > 0) ||
+        (Array.isArray(s.function_calls) && s.function_calls.length > 0) ||
+        (Array.isArray(s.functionCalls) && s.functionCalls.length > 0);
       if (!hasToolCalls && (tUpper === "PLANNER_RESPONSE" || prevUsage.contextTokens > 0)) {
         break;
       }

@@ -2,13 +2,22 @@
 /**
  * agy-dart PreInvocation hook:
  * Fast (<5ms) tail scan of transcript.jsonl for server-side KV-cache protection.
- * Uses Antigravity's zero-prefix-pollution UI-only `metadata.user_markdown`
- * (with empty `systemMessage: ""`) so alerts never mutate the model prompt prefix.
- * Inline `metadata.user_markdown` step emission is opt-in (`cacheWatchInlineAlerts`,
- * default `false`) to avoid Antigravity host `utils.ScrubInternalFields` panics on
- * `map<string, string>` metadata (upstream google-antigravity/antigravity-cli#1394 & #1845),
- * while keeping all non-banner bookkeeping (compaction invalidation, TTL calibration,
- * receipt claims, turn sequence, and Sidecar/desktop watchdog leases) active.
+ * Mid-session alerts strictly use Antigravity's zero-prefix-pollution UI-only
+ * `metadata.user_markdown` (with empty `systemMessage: ""`) so alerts never mutate
+ * the active prompt prefix. Inline `metadata.user_markdown` step emission is opt-in
+ * (`cacheWatchInlineAlerts`, default `false`) to avoid Antigravity host
+ * `utils.ScrubInternalFields` panics on `map<string, string>` metadata (upstream
+ * google-antigravity/antigravity-cli#1394 & #1845), while keeping all non-banner
+ * bookkeeping (compaction invalidation, TTL calibration, receipt claims, turn
+ * sequence, and Sidecar/desktop watchdog leases) active.
+ *
+ * v1.20 cold-boundary post-compact exception (D5 `postCompactAutoInject`, aligned
+ * with F-16): on the first Turn-0 (`invocationNum === 0`) immediately following a
+ * compaction episode (where the KV-cache prefix is already cold/rebuilt) and before
+ * `ctx_resume` runs, may emit a one-shot, episode-deduplicated
+ * (`compact_anchor_injected:<convId>`), bounded model-facing `systemMessage`
+ * (strictly omitting `metadata`) re-anchoring user redlines, modified files,
+ * failing checks, and open tasks.
  */
 import { hasLegacyBattleRoot } from "../context/lib/conversation-identity.js";
 import { executionReceiptsFromSteps, fastToolClaimsFromSteps } from "../context/lib/execution-receipts.js";
@@ -80,20 +89,34 @@ function inferBrainRootsFromTranscriptPath(transcriptPath, convId) {
   return roots;
 }
 
+function sliceUtf16Safe(str, maxLen) {
+  const limit = Math.max(0, Math.floor(Number(maxLen) || 0));
+  if (!str || limit === 0) return "";
+  if (str.length <= limit) return str;
+  let end = limit;
+  const code = str.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    end -= 1;
+  }
+  return str.slice(0, end);
+}
+
 export function buildPostCompactAnchorText({
   userConstraints = [],
   openTasks = [],
   checkpoint = null,
   maxBytes = 1500,
   redactFn = (s) => s,
-  truncateUtf8Fn = (s, cap) => s.slice(0, cap)
+  truncateUtf8Fn = (s, cap) => sliceUtf16Safe(s, cap)
 } = {}) {
   const safeMax = Number.isFinite(Number(maxBytes)) ? Math.min(3000, Math.max(400, Math.floor(Number(maxBytes)))) : 1500;
   const flatten = (raw, capChars = 180) => {
     if (typeof raw !== "string" || !raw) return "";
     const flat = raw.replace(/[\r\n\t\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
     if (!flat) return "";
-    return flat.length <= capChars ? flat : `${flat.slice(0, capChars - 1).trimEnd()}…`;
+    if (flat.length <= capChars) return flat;
+    if (capChars <= 1) return "…";
+    return `${sliceUtf16Safe(flat, capChars - 1).trimEnd()}…`;
   };
 
   const bodyLines = [];
@@ -118,22 +141,36 @@ export function buildPostCompactAnchorText({
   }
 
   const failingLines = [];
+  const seenFailLineKeys = new Set();
+  const pushFailingRec = (label, item) => {
+    if (!item || typeof item !== "object") return;
+    const cmd = flatten(String(item.command || item.name || label), 80);
+    const dedupeKey = `${label}:${cmd}`;
+    if (seenFailLineKeys.has(dedupeKey)) return;
+    seenFailLineKeys.add(dedupeKey);
+    const rawErr =
+      typeof item.summary === "string" && item.summary.trim()
+        ? item.summary
+        : typeof item.failureExcerpt === "string" && item.failureExcerpt.trim()
+          ? item.failureExcerpt
+          : typeof item.errorExcerpt === "string"
+            ? item.errorExcerpt
+            : "";
+    const firstLine = flatten(rawErr.split(/\r?\n/).find((l) => l.trim()) || "", 140);
+    failingLines.push(firstLine ? `${label} (${cmd}): ${firstLine}` : `${label} (${cmd})`);
+  };
   for (const [label, rec] of [
     ["test", checkpoint?.lastTest],
     ["build", checkpoint?.lastBuild]
   ]) {
-    if (rec && typeof rec === "object" && rec.ok === false) {
-      const cmd = flatten(String(rec.command || label), 80);
-      const rawErr =
-        typeof rec.summary === "string" && rec.summary.trim()
-          ? rec.summary
-          : typeof rec.failureExcerpt === "string" && rec.failureExcerpt.trim()
-            ? rec.failureExcerpt
-            : typeof rec.errorExcerpt === "string"
-              ? rec.errorExcerpt
-              : "";
-      const firstLine = flatten(rawErr.split(/\r?\n/).find((l) => l.trim()) || "", 140);
-      failingLines.push(firstLine ? `${label} (${cmd}): ${firstLine}` : `${label} (${cmd})`);
+    if (!rec || typeof rec !== "object") continue;
+    if (rec.ok === false) {
+      pushFailingRec(label, rec);
+    }
+    if (Array.isArray(rec.unresolvedFailures) && rec.unresolvedFailures.length > 0) {
+      for (const uf of rec.unresolvedFailures.slice(0, 2)) {
+        pushFailingRec(uf?.kind === "build" ? "build" : label, uf);
+      }
     }
   }
   if (failingLines.length > 0) {
@@ -694,8 +731,7 @@ async function main() {
           Number(effectiveCfg.ttlKeepaliveMaxCount ?? 1) >= 1);
   const watermarkNotifyExplicit =
     effectiveCfg.watermarkDesktopNotify === true && cfgSnapshot.sources.watermarkDesktopNotify !== "default";
-  const postCompactAutoInjectExplicit =
-    effectiveCfg.postCompactAutoInject === true && cfgSnapshot.sources.postCompactAutoInject !== "default";
+  const postCompactAutoInjectEnabled = effectiveCfg.postCompactAutoInject !== false;
   const dbExists = fs.existsSync(resolvedDbPath);
   const needExistingDbWork =
     !effectiveCfg.cacheWatch &&
@@ -711,13 +747,12 @@ async function main() {
   const guardOnly =
     !effectiveCfg.cacheWatch &&
     !effectiveCfg.diffRead &&
-    !postCompactAutoInjectExplicit &&
     !watchdogExplicit &&
     !ttlNotifyExplicit &&
     !ttlKeepaliveCfgExplicit &&
     !watermarkNotifyExplicit &&
     !needExistingDbWork;
-  if (guardOnly && effectiveCfg.idleWakeupGuard === "off") {
+  if (guardOnly && effectiveCfg.idleWakeupGuard === "off" && !postCompactAutoInjectEnabled) {
     process.stdout.write("{}\n");
     return;
   }
@@ -746,9 +781,10 @@ async function main() {
 
   try {
     const [storeMod, cacheAnalyzerMod, watchdogLeaseMod] = await Promise.all([
-      import("../context/lib/store.js"),
+      !guardOnly ? import("../context/lib/store.js") : Promise.resolve(null),
       import("../context/lib/cache-analyzer.js"),
       effectiveCfg.idleWakeupGuard !== "off" ||
+      postCompactAutoInjectEnabled ||
       effectiveCfg.cacheWatch ||
       effectiveCfg.stallWatchdog ||
       effectiveCfg.ttlDesktopNotify ||
@@ -759,10 +795,16 @@ async function main() {
         ? import("../context/lib/watchdog-lease.js")
         : Promise.resolve(null)
     ]);
-    const ContextModeStore = storeMod.ContextModeStore;
-
-    // Hook mode: bounded SQLite busy timeout & deadline so external write locks fail-open in <1s
-    store = new ContextModeStore({ hookMode: true, maxBusyRetries: 4, maxRetryDeadlineMs: 800 });
+    const ensureStore = async () => {
+      if (store) return store;
+      const mod = storeMod || (await import("../context/lib/store.js"));
+      // Hook mode: bounded SQLite busy timeout & deadline so external write locks fail-open in <1s
+      store = new mod.ContextModeStore({ hookMode: true, maxBusyRetries: 4, maxRetryDeadlineMs: 800 });
+      return store;
+    };
+    if (!guardOnly) {
+      await ensureStore();
+    }
 
     const {
       analyzeTranscriptCache,
@@ -869,14 +911,14 @@ async function main() {
         if (directPayloadCwd) return directPayloadCwd;
       } catch {}
       if (targetConvId && targetConvId !== "default") {
-        if ((dbExists || store.db) && typeof watchdogLeaseMod?.readWatchdogLease === "function") {
+        if (store && (dbExists || store.db) && typeof watchdogLeaseMod?.readWatchdogLease === "function") {
           try {
             didPreReadExistingLease = true;
             preReadExistingLease = watchdogLeaseMod.readWatchdogLease(store, targetConvId);
             if (preReadExistingLease?.cwd) return preReadExistingLease.cwd;
           } catch {}
         }
-        if ((dbExists || store.db) && typeof store.getSessionCheckpoint === "function") {
+        if (store && (dbExists || store.db) && typeof store.getSessionCheckpoint === "function") {
           try {
             const candidateSids = [targetConvId];
             if (sessionId && sessionId !== "default" && sessionId !== targetConvId) {
@@ -934,8 +976,28 @@ async function main() {
         const checked = recheckTranscriptAfterFlushGap(steps, initialNumSteps, readSteps);
         steps = checked.steps;
         idleCandidate = matchesIdleWakeupAtEntry(checked, initialNumSteps, transcriptPath, directConvId);
+        // Check rawLastUserInput BEFORE opening SQLite or running heavy analysis in guardOnly mode
+        // so new human prompts preserve the 0-SQLite fast path (invariant #7).
+        if (guardOnly && idleCandidate) {
+          const rawInputTrimmed = typeof rawLastUserInput === "string" ? rawLastUserInput.trim() : "";
+          if (
+            !directConvId ||
+            directConvId === "default" ||
+            typeof rawLastUserInput !== "string" ||
+            watchdogLeaseMod?.isTtlKeepalivePrompt?.(rawLastUserInput)
+          ) {
+            idleCandidate = false;
+          } else if (rawInputTrimmed) {
+            const priorStep = steps.findLast((step) => step.type === "USER_INPUT");
+            const priorText = extractStepText(priorStep?.user_input ?? priorStep?.content ?? priorStep?.text).trim();
+            const priorInput = (priorText.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i)?.[1] ?? priorText).trim();
+            if (!priorInput || priorInput !== rawInputTrimmed) {
+              idleCandidate = false;
+            }
+          }
+        }
       }
-      if (guardOnly && !idleCandidate) { store.close(); process.stdout.write("{}\n"); return; }
+      if (guardOnly && !idleCandidate && !postCompactAutoInjectEnabled) { store?.close(); process.stdout.write("{}\n"); return; }
       loadedSteps = steps;
       if (steps.length > 0) {
         const preDiagWorkspaceCwd = resolvePreDiagWorkspaceCwd();
@@ -950,7 +1012,7 @@ async function main() {
         if (effectiveCfg.highReasoningSoftCompactRatio !== undefined) {
           diagOpts.highReasoningSoftCompactRatio = effectiveCfg.highReasoningSoftCompactRatio;
         }
-        if (dbExists || store.db) {
+        if (store && (dbExists || store.db)) {
           try {
             diagOpts.historicalTtlByProfile = store.getAllModelTtlCalibrations();
           } catch {}
@@ -966,46 +1028,57 @@ async function main() {
             ? Math.floor(txReadState.latestContextTokens)
             : 0;
 
-        if (
-          diag.ttlObservations &&
-          Object.keys(diag.ttlObservations).length > 0 &&
-          targetConvId &&
-          targetConvId !== "default"
-        ) {
-          try {
-            const prevTxSig = store.getTimedMeta(`compact_invalidated:tx_stat:${targetConvId}`, "");
-            if (!txStatSig || prevTxSig !== txStatSig) {
-              store.recordModelTtlObservations(diag.ttlObservations, targetConvId);
-            }
-          } catch {}
-        }
-
-        // Auto-invalidate file_reads & file_snapshots on any compaction/pruning event even when cacheWatch is off or paused.
-        // Uses unified latestCompactionEvent (compaction bust, decoupled shrink / mild prune, explicit compact step, `/compact`)
-        // and preserves any post-compaction reads when explicit stepIndex is known.
-        if (compactEvent && compactEvent.stamp) {
-          const lastCompactKey = `compact_invalidated:${targetConvId}`;
-          if (store.getTimedMeta(lastCompactKey, "") !== compactEvent.stamp) {
-            if (compactEvent.hasExplicitStepIndex && Number.isFinite(compactEvent.stepIndex)) {
-              store.invalidateFileReadsBefore(targetConvId, { maxStep: compactEvent.stepIndex });
-              if (postCompactLatestCtxTokens === 0) {
-                store.deleteMeta(`conv_ctx_tokens:${targetConvId}`);
+        if (!guardOnly) {
+          if (
+            diag.ttlObservations &&
+            Object.keys(diag.ttlObservations).length > 0 &&
+            targetConvId &&
+            targetConvId !== "default"
+          ) {
+            try {
+              const prevTxSig = store.getTimedMeta(`compact_invalidated:tx_stat:${targetConvId}`, "");
+              if (!txStatSig || prevTxSig !== txStatSig) {
+                store.recordModelTtlObservations(diag.ttlObservations, targetConvId);
               }
-            } else {
-              store.invalidateFileReads(targetConvId, null);
-            }
-            store.setTimedMeta(lastCompactKey, compactEvent.stamp);
+            } catch {}
           }
-        }
-        if (txStatSig && targetConvId && targetConvId !== "default") {
-          try {
-            store.setTimedMeta(`compact_invalidated:tx_stat:${targetConvId}`, txStatSig);
-          } catch {}
+
+          // Auto-invalidate file_reads & file_snapshots on any compaction/pruning event even when cacheWatch is off or paused.
+          // Uses unified latestCompactionEvent (compaction bust, decoupled shrink / mild prune, explicit compact step, `/compact`)
+          // and preserves any post-compaction reads when explicit stepIndex is known.
+          if (compactEvent && compactEvent.stamp) {
+            const lastCompactKey = `compact_invalidated:${targetConvId}`;
+            if (store.getTimedMeta(lastCompactKey, "") !== compactEvent.stamp) {
+              if (compactEvent.hasExplicitStepIndex && Number.isFinite(compactEvent.stepIndex)) {
+                store.invalidateFileReadsBefore(targetConvId, { maxStep: compactEvent.stepIndex });
+                if (postCompactLatestCtxTokens === 0) {
+                  store.deleteMeta(`conv_ctx_tokens:${targetConvId}`);
+                }
+              } else {
+                store.invalidateFileReads(targetConvId, null);
+              }
+              store.setTimedMeta(lastCompactKey, compactEvent.stamp);
+            }
+          }
+          if (txStatSig && targetConvId && targetConvId !== "default") {
+            try {
+              store.setTimedMeta(`compact_invalidated:tx_stat:${targetConvId}`, txStatSig);
+            } catch {}
+          }
         }
       }
     }
 
-    if (guardOnly && !idleCandidate) { store.close(); process.stdout.write("{}\n"); return; }
+    const needsGuardOnlyPostCompact = Boolean(
+      postCompactAutoInjectEnabled &&
+        !isSubagentConv &&
+        compactionEpisodeKey &&
+        !ctxResumeCalledAfterCompact &&
+        targetConvId &&
+        targetConvId !== "default" &&
+        !(typeof rawLastUserInput === "string" && rawLastUserInput.trim() && isSlashCompactText(rawLastUserInput))
+    );
+    if (guardOnly && !idleCandidate && !needsGuardOnlyPostCompact) { store?.close(); process.stdout.write("{}\n"); return; }
 
     // Resolve window/subproject identity, official short conversation title & authoritative subagent status once per PreInvocation
     let resolvedWorkspaceLabel = "";
@@ -1027,7 +1100,7 @@ async function main() {
         try {
           existingLease = didPreReadExistingLease
             ? preReadExistingLease
-            : (dbExists || store.db) && typeof watchdogLeaseMod.readWatchdogLease === "function"
+            : store && (dbExists || store.db) && typeof watchdogLeaseMod.readWatchdogLease === "function"
               ? watchdogLeaseMod.readWatchdogLease(store, targetConvId)
               : null;
           if (existingLease?.isSubagent && !hasLegacyBattleRoot(existingLease, payload, targetConvId)) {
@@ -1085,7 +1158,7 @@ async function main() {
             : payload.cwd || "";
           resolvedCwd = payloadCwd || summary.cwd || existingLease?.cwd || "";
 
-          if (dbExists || store.db) {
+          if (store && (dbExists || store.db)) {
             const activity = collectSessionSubprojectPaths(store, targetConvId, sessionId);
             subprojectPaths = activity.paths;
             if (!resolvedCwd && activity.worktree) {
@@ -1127,7 +1200,8 @@ async function main() {
       if (!rawInput || carryOver) {
         const tokens = diag?.currentContextTokens || 0;
         const usd = tokens * (diag?.inputPricePer1M || 0) / 1e6;
-        const action = store.recordIdleWakeupAction(directConvId, effectiveCfg.idleWakeupGuard,
+        const activeStore = await ensureStore();
+        const action = activeStore.recordIdleWakeupAction(directConvId, effectiveCfg.idleWakeupGuard,
           { cooldownSec: effectiveCfg.idleWakeupSpinCooldownSec, tokens, usd });
         if (action === "block" && effectiveCfg.idleWakeupDesktopNotify) {
           try {
@@ -1136,14 +1210,15 @@ async function main() {
               "已拦截后台空闲唤醒" : "Blocked a background idle wake-up", conversationId: directConvId });
           } catch {}
         }
-        store.close();
+        activeStore.close();
+        store = null;
         process.stdout.write(action === "block" ? '{"terminationBehavior":"terminate"}\n' : "{}\n");
         return;
       }
     }
-    if (guardOnly) { store.close(); process.stdout.write("{}\n"); return; }
+    if (guardOnly && !needsGuardOnlyPostCompact) { store?.close(); process.stdout.write("{}\n"); return; }
 
-    if ((dbExists || store.db) && loadedSteps.length > 0) {
+    if (!guardOnly && store && (dbExists || store.db) && loadedSteps.length > 0) {
       try {
         const rawRootCandidate =
           sessionId && sessionId !== "default" && sessionId !== targetConvId
@@ -1180,24 +1255,30 @@ async function main() {
 
     // Record Sidecar Stall Watchdog / Idle TTL / Watermark execution lease (isolated by direct conversationId)
     const watchdogActive = Boolean(
-      effectiveCfg.stallWatchdog &&
+      !guardOnly &&
+        store &&
+        effectiveCfg.stallWatchdog &&
         (typeof store.isWatchdogEnabled !== "function" || store.isWatchdogEnabled())
     );
     const desktopStallNotifyActive = Boolean(
       watchdogActive &&
         (effectiveCfg.watchdogDesktopNotify ||
-          ((dbExists || store.db) &&
-            typeof store.isWatchdogDesktopNotifyEnabled === "function" &&
+          ((dbExists || store?.db) &&
+            typeof store?.isWatchdogDesktopNotifyEnabled === "function" &&
             store.isWatchdogDesktopNotifyEnabled()))
     );
     const ttlNotifyActive = Boolean(
-      effectiveCfg.ttlDesktopNotify ||
-        ((dbExists || store.db) &&
-          typeof store.isTtlDesktopNotifyEnabled === "function" &&
-          store.isTtlDesktopNotifyEnabled())
+      !guardOnly &&
+        (effectiveCfg.ttlDesktopNotify ||
+          (store &&
+            (dbExists || store.db) &&
+            typeof store.isTtlDesktopNotifyEnabled === "function" &&
+            store.isTtlDesktopNotifyEnabled()))
     );
     // Migrate any pending empty-tab (`__unbound__`) keepalive setting onto a brand-new Turn-0 primary conversation
     if (
+      !guardOnly &&
+      store &&
       (dbExists || store.db) &&
       !detectedSubagent &&
       !isMidTurnContinuation &&
@@ -1213,7 +1294,7 @@ async function main() {
     }
 
     let ttlKeepaliveExplicit = false;
-    if (!detectedSubagent) {
+    if (!guardOnly && !detectedSubagent) {
       if (cfgSnapshot.sources.ttlKeepalive === "env" && effectiveCfg.ttlKeepalive === false) {
         ttlKeepaliveExplicit = false;
       } else {
@@ -1311,7 +1392,7 @@ async function main() {
           }
         }
         const kaState =
-          (dbExists || store.db) && typeof store.getTtlKeepaliveState === "function"
+          !guardOnly && store && (dbExists || store.db) && typeof store.getTtlKeepaliveState === "function"
             ? store.getTtlKeepaliveState(targetConvId)
             : null;
         const sanitizedRawInput =
@@ -1329,7 +1410,7 @@ async function main() {
 
         if (matchedDirectKeepalive || (matchedKeepaliveInTrailingSteps && !sawUserStepAfterPlanner)) {
           isKeepaliveTurn = true;
-          if (!isMidTurnContinuation && typeof store.setTtlKeepaliveState === "function") {
+          if (!guardOnly && store && !isMidTurnContinuation && typeof store.setTtlKeepaliveState === "function") {
             const nowAckMs = Date.now();
             const ackDelayMs = kaState?.lastSentTs > 0 ? nowAckMs - kaState.lastSentTs : 0;
             if (
@@ -1422,6 +1503,8 @@ async function main() {
     // 2. Immediate `/compact` command detection via lastUserInput (idempotent via initialNumSteps;
     //    skipped on SYSTEM_MESSAGE keepalive / background wakeup turns where `lastUserInput` may still hold a prior `/compact`).
     if (
+      !guardOnly &&
+      store &&
       !isKeepaliveTurn &&
       !isBackgroundWakeup &&
       typeof rawLastUserInput === "string" &&
@@ -1433,7 +1516,7 @@ async function main() {
         const cmdKey = `compact_invalidated:cmd:${targetConvId}`;
         if (isSlashCompactText(rawLastUserInput)) {
           if (!isMidTurnContinuation) {
-            const cmdText = rawLastUserInput.trim().slice(0, 128);
+            const cmdText = sliceUtf16Safe(rawLastUserInput.trim(), 128);
             let prevCmd = null;
             const rawPrevCmd = store.getTimedMeta(cmdKey, "");
             if (rawPrevCmd) {
@@ -1479,7 +1562,7 @@ async function main() {
         isSlashCompactText(rawLastUserInput)
     );
 
-    if (!isKeepaliveTurn) {
+    if (!guardOnly && store && !isKeepaliveTurn) {
       ensureTurnSeqBumped();
       if (
         !isPendingSlashCompact &&
@@ -1501,6 +1584,8 @@ async function main() {
 
     const preInvWorkspaceCwd = resolvedCwd || extractPreInvocationPayloadCwd(payload);
     if (
+      !guardOnly &&
+      store &&
       !isKeepaliveTurn &&
       preInvWorkspaceCwd &&
       targetConvId &&
@@ -1520,6 +1605,8 @@ async function main() {
     }
 
     if (
+      !guardOnly &&
+      store &&
       (watchdogActive || ttlNotifyActive || ttlKeepaliveExplicit || watermarkNotifyActive || isKeepaliveTurn) &&
       targetConvId &&
       targetConvId !== "default" &&
@@ -1559,6 +1646,8 @@ async function main() {
 
     // Preserve dual-side desktop watermark reset after /compact even when inline chat banners are disabled
     if (
+      !guardOnly &&
+      store &&
       diag &&
       diag.watermark === "ok" &&
       targetConvId &&
@@ -1589,16 +1678,17 @@ async function main() {
       isExplicitTurnEntry &&
       targetConvId &&
       targetConvId !== "default" &&
-      !store.isPaused(sessionId) &&
-      !store.isPaused(targetConvId) &&
-      Boolean(compactionEpisodeKey)
+      Boolean(compactionEpisodeKey) &&
+      (!(store && (dbExists || store.db)) || (!store.isPaused(sessionId) && !store.isPaused(targetConvId)))
     ) {
       try {
         const anchorDedupKey = `compact_anchor_injected:${targetConvId}`;
-        const prevInjectedEpisode = store.getTimedMeta(anchorDedupKey, "");
+        const prevInjectedEpisode = store && (dbExists || store.db) ? store.getTimedMeta(anchorDedupKey, "") : "";
         if (prevInjectedEpisode !== compactionEpisodeKey) {
           if (ctxResumeCalledAfterCompact) {
-            store.setTimedMeta(anchorDedupKey, compactionEpisodeKey);
+            if (store && (dbExists || store.db)) {
+              store.setTimedMeta(anchorDedupKey, compactionEpisodeKey);
+            }
           } else {
             const [{ extractSessionRecoveryAnchors }, { redactSecrets }, { truncateUtf8Safe }] = await Promise.all([
               import("../context/lib/handoff.js"),
@@ -1615,7 +1705,7 @@ async function main() {
 
             // Follow L683-689 checkpoint lookup order (targetConvId first, then sessionId fallback)
             let cp = null;
-            if (typeof store.getSessionCheckpoint === "function") {
+            if (store && (dbExists || store.db) && typeof store.getSessionCheckpoint === "function") {
               const candidateSids = [targetConvId];
               if (sessionId && sessionId !== "default" && sessionId !== targetConvId) {
                 candidateSids.push(sessionId);
@@ -1626,8 +1716,8 @@ async function main() {
                   if (
                     cand &&
                     ((Array.isArray(cand.modifiedFiles) && cand.modifiedFiles.length > 0) ||
-                      (cand.lastTest && cand.lastTest.ok === false) ||
-                      (cand.lastBuild && cand.lastBuild.ok === false))
+                      (cand.lastTest && (cand.lastTest.ok === false || (Array.isArray(cand.lastTest.unresolvedFailures) && cand.lastTest.unresolvedFailures.length > 0))) ||
+                      (cand.lastBuild && (cand.lastBuild.ok === false || (Array.isArray(cand.lastBuild.unresolvedFailures) && cand.lastBuild.unresolvedFailures.length > 0))))
                   ) {
                     cp = cand;
                     break;
@@ -1644,14 +1734,17 @@ async function main() {
               redactFn: (s) => redactSecrets(s).text,
               truncateUtf8Fn: truncateUtf8Safe
             });
-            // Persist dedupe key BEFORE emitting step to prevent duplicate injection on crash/retry
-            store.setTimedMeta(anchorDedupKey, compactionEpisodeKey);
             if (anchorText) {
+              // Persist dedupe key BEFORE emitting step to prevent duplicate injection on crash/retry
+              const activeStore = await ensureStore();
+              activeStore.setTimedMeta(anchorDedupKey, compactionEpisodeKey);
               injectSteps.push({
                 systemMessage: {
                   systemMessage: anchorText
                 }
               });
+            } else if (store && (dbExists || store.db)) {
+              store.setTimedMeta(anchorDedupKey, compactionEpisodeKey);
             }
           }
         }
@@ -1662,7 +1755,9 @@ async function main() {
     // Inline `metadata.user_markdown` step emission is gated behind explicit opt-in (`cacheWatchInlineAlerts`)
     // to prevent host-side `proto_utils.go:34` panics on Antigravity builds affected by upstream #1394/#1845.
     const allowInlineCacheAlerts = Boolean(
-      !isKeepaliveTurn &&
+      !guardOnly &&
+        store &&
+        !isKeepaliveTurn &&
         effectiveCfg.cacheWatch &&
         effectiveCfg.cacheWatchInlineAlerts &&
         !store.isPaused(sessionId) &&
@@ -1700,8 +1795,10 @@ async function main() {
       }
     }
 
-    store.close();
-    store = null;
+    if (store) {
+      store.close();
+      store = null;
+    }
 
     if (injectSteps.length === 0) {
       process.stdout.write("{}\n");

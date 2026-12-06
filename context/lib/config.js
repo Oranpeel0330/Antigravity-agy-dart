@@ -846,7 +846,11 @@ export function getConfigSnapshot(options = {}) {
     clampInt(parsePositiveInt(env?.AGY_DART_WATCHDOG_NOTIFY_COOLDOWN_SEC), 30, 3600),
     clampInt(parsePositiveInt(cfg.watchdogNotifyCooldownSec), 30, 3600)
   );
-  const idleMode = value => ["block", "observe", "off"].includes(value) ? value : undefined;
+  const idleMode = (value) => {
+    if (typeof value !== "string") return undefined;
+    const normalized = value.trim().toLowerCase();
+    return ["block", "observe", "off"].includes(normalized) ? normalized : undefined;
+  };
   pick("idleWakeupGuard",
     parseEnvBool(env?.AGY_DART_DISABLE_IDLE_WAKEUP_GUARD) === true ? "off" : idleMode(env?.AGY_DART_IDLE_WAKEUP_GUARD),
     idleMode(cfg.idleWakeupGuard));

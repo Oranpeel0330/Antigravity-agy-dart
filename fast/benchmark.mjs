@@ -177,7 +177,8 @@ function unwrapJsonString(val) {
   return val;
 }
 function getCallArgs(call) {
-  const raw = call.args ?? call.arguments;
+  if (!call || typeof call !== "object") return void 0;
+  const raw = call.args ?? call.arguments ?? call.function?.arguments;
   if (!raw) return void 0;
   if (typeof raw === "string") {
     try {
@@ -636,6 +637,7 @@ function parseTranscriptJsonl(content) {
   return steps;
 }
 function extractAgyFastToolName(call) {
+  if (!call || typeof call !== "object") return null;
   const name = call.name ?? "";
   if (name === "call_mcp_tool") {
     const callArgs = getCallArgs(call);
@@ -688,6 +690,7 @@ const diagnosticLabels = {
 };
 
 function logicalToolName(call) {
+  if (!call || typeof call !== "object") return null;
   if (call.name !== "call_mcp_tool") {
     const qualified = /^mcp__(.+?)__(.+)$/.exec(call.name ?? "");
     const hostName = /^mcp_(agy[-_]dart_(?:fast|context)|agy-fast)_(.+)$/.exec(call.name ?? "");
@@ -946,8 +949,13 @@ function analyzeTranscriptSessions(sessions) {
           if (!checkpointSincePlanner && stepUsage.contextTokens < previousContext * BUST_DROP_RATIO) billing.suspectedTruncationCount++;
           if (growth > 0) {
             const call = step.tool_calls?.[0];
-            topContextGrowth.push({ step: step.step_index ?? i, growth, tool: call?.name ?? null,
-              parameters: call ? Object.keys(getCallArgs(call)).slice(0, 8).join(", ") : "" });
+            const callArgs = call ? getCallArgs(call) : void 0;
+            topContextGrowth.push({
+              step: step.step_index ?? i,
+              growth,
+              tool: call?.name ?? null,
+              parameters: callArgs ? Object.keys(callArgs).slice(0, 8).join(", ") : ""
+            });
             topContextGrowth.sort((a, b) => b.growth - a.growth);
             topContextGrowth.length = Math.min(5, topContextGrowth.length);
           }
@@ -995,6 +1003,7 @@ function analyzeTranscriptSessions(sessions) {
         let runCmdCallsThisTurn = 0;
         for (let callIdx = 0; callIdx < calls.length; callIdx++) {
           const call = calls[callIdx];
+          if (!call || typeof call !== "object") continue;
           const name = call.name ?? "";
           const callArgs = getCallArgs(call);
           if (name === "read_file" || name === "view_file") {

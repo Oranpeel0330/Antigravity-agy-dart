@@ -197,6 +197,7 @@ function countTests(rootDir) {
 }
 
 const CORE_LIB_ENTRIES = [
+  ["context/lib/check-identity.js", "共享检查命令身份识别、Shell 子句拆解与测试/构建收敛判定模块（供 `cache-analyzer`、`checkpoints` 与 `post-tool-use` 统一复用）"],
   ["context/lib/conversation-identity.js", "钩子与看门狗共享的主会话、Battle Mode 分支和子代理身份判定"],
   ["context/lib/code-outline.js", "共享语言符号提取、紧凑签名和按字节预算的大纲"],
   ["context/lib/execution-receipts.js", "从当前对话的 ctx_execute 工具回执识别执行记录，用于归属节省统计"],
@@ -238,7 +239,7 @@ const CORE_LIB_ENTRIES = [
 const HOOK_ENTRIES = [
   ["hooks/filter-rules.mjs", "CLI 降噪规则库：安全拆解单层 `cd [/d] <path> && <cmd>` + `2>&1`、拦截 cmd/PS 危险语法（`%`/`!`/`{}`/`@`/非 git `^`）、11 类内置规则（含三阶段上下文保真 `filterGitDiff`、报错锚点保真 `compactFailureWithErrorAnchors` 与 `gh pr view` 防误伤）、`.agy-dart/filters.json` ReDoS 防护与大 JSON 粉碎"],
   ["hooks/pre-tool-use.mjs", "统一 `PreToolUse` 网关：0-SQLite 快路径 → 敏感文件守卫（TTL + 5 分支隔离）→ 读缓存优先防三连拒（含静默压缩首轮兜底）→ 四层读分级（噪声/压缩 16 KB、常规源码 45 KiB / 800 行 2-strike、`.patch`/`.diff` 128 KB + `ByteOffset` 续读 + 线性 `exemptPaths`）→ 独立 `shellDumpMaxBytes` `run_command` 守卫、透明 `overwrite` 与看门狗 `TOOL_RUNNING`/`SUBAGENT_BG` 租约更新"],
-  ["hooks/pre-invocation.mjs", "零前缀污染 `PreInvocation` 守卫：尾读 `transcript.jsonl`，输出水位/热缓存延迟/TTL 预警/多模态悬崖/死循环/思考烧额（`thinking_burn`）6 类告警（全部 `systemMessage: \"\"`），推进 `diffRead`/`readDedup` 轮次与 `/compact` 即时失效，并写入 `LLM_INFLIGHT` 看门狗租约"],
+  ["hooks/pre-invocation.mjs", "零前缀污染 `PreInvocation` 守卫：尾读 `transcript.jsonl`，输出水位/热缓存延迟/TTL 预警/多模态悬崖/死循环/思考烧额（`thinking_burn`）6 类常规告警（均 `systemMessage: \"\"` + `metadata.user_markdown`）；仅在 v1.20 `/compact` 冷边界后按单次去重契约一次性注入无 `metadata` 的硬锚点 `systemMessage`，推进 `diffRead`/`readDedup` 轮次与 `/compact` 即时失效，并写入 `LLM_INFLIGHT` 看门狗租约"],
   ["hooks/post-tool-use.mjs", "编辑触发单文件 `file_reads` 失效（保快照）并记录 `modifiedFiles`；`ctx_resume` 同时清共享与直接对话快照；写入测试/构建结论到 `sessionCheckpoint`；工具完成后刷新看门狗租约回到 `LLM_INFLIGHT`/`SUBAGENT_BG`"],
   ["hooks/stop.mjs", "轻量 `Stop` 钩子（<5ms、零 stderr、Fail-Open，遵循官方 `{\"decision\":\"allow\"}` 与 `terminationReason`/`fullyIdle`/`error` 契约）：对话轮次结束时将 `watchdog_lease:<convId>` 切换为 `IDLE`"],
   ["hooks/cli-filter.mjs", "`PreToolUse.overwrite` 执行代理：Windows `cmd.exe`/`powershell.exe` 精确透传退出码、密钥脱敏、原输出入 FTS5、降噪并死守 `<= 8.8 KB`"],
@@ -254,7 +255,9 @@ const ENGINE_ENTRIES = [
   ["context/ui/diagnostics.html", "零依赖单文件 SEP-1865 MCP App 内联诊断卡片：自动跟随宿主主题与 CSS 变量，可视化渲染 `ctx_stats` 节省率/Feature ROI 与 `ctx_doctor` 运行健康状态"],
   ["dsh/plugin.mjs", "DSH 原生工具桥接插件：透明挂接 pre/execute/result 钩子，失败/取消读自动失效待定缓存并保持 fail-open"],
   ["bin/agy-dart.mjs", "统一 CLI 入口（devtools）：派发 install/doctor/dashboard/popout/benchmark/cache-audit/prefix-budget/memory/retro/outline"],
-  ["scripts/cache-audit.mjs", "全域环境 Prompt Cache 体检 `npm run cache:audit`（devtools）：规则/技能 CJK 估 token、双次握手探测 MCP 确定性、静态分析中段 Hook、`workspace`/`global` 归属统计、`--workspace-only` 单仓过滤与 `#1890` 自定义 Agent 体检"],
+  ["install.ps1", "Windows 一键安装/诊断/状态/模式切换 PowerShell 引导脚本（支持远程 `irm | iex` 与本地 `scripts/install.mjs` 路由，非交互）"],
+  ["install.sh", "macOS / Linux 一键安装与管理 POSIX `sh` 引导脚本（支持远程 `curl | sh` 与本地 `scripts/install.mjs` 透传，非交互）"],
+  ["scripts/cache-audit.mjs", "全域环境 Prompt Cache 体检 `npm run cache:audit`（devtools）：规则/技能 CJK 估 token、双次握手探测 MCP 确定性、静态分析中段 Hook（含 v1.20 冷边界压后单次锚点结构契约识别）、`workspace`/`global` 归属统计、`--workspace-only` 单仓过滤与 `#1890` 自定义 Agent 体检"],
   ["scripts/quota-audit.mjs", "轻量 CLI 扣额归因与 `#1890` 4× 自定义 Agent 哨兵 `npm run quota:audit`（devtools）：全机多会话按模型池（`gemini`/`claude-gpt`）1× 等效账单与 `CHECKPOINT` 模型继承、思考 Token 成本归因与 `modelBreakdown` 分模型均价拆解、自定义 Agent 及其后代谱系越界检测、复用 `#1886` 后台安检归因、双池打点及分池持久化个人 1× 基线定标"],
   ["scripts/memory-consolidate.mjs", "跨会话记忆库只读体检、零 LLM 确定性清理与 CAS 安全写回 CLI `npm run memory:audit`（devtools）：派发 `status`/`audit`/`prune`（`auto`）/`apply`，复用 `auditMemoryBank`、`consolidateMemoryBankDeterministic` 与 `applyConsolidatedMemory`"],
   ["scripts/retro-audit.mjs", "跨会话摩擦复盘引擎 `npm run retro:audit`（devtools）：Stage A 本地 0-Token 只读扫描近期三端 Transcript、严格 `USER_INPUT` 纠偏隔离、强制脱敏、`<= 6 KB` 摘要与零外链离线 HTML 报告"],
@@ -266,11 +269,12 @@ const ENGINE_ENTRIES = [
   ["scripts/targets/codex.mjs", "Codex TOML 宿主适配器：安装前拒绝顶层封闭内联表/冲突键，安全写入与校验托管块"],
   ["scripts/targets/claude-code.mjs", "Claude Code 严格 JSON 宿主适配器：完整解析后按字段区间安全更新与卸载配置"],
   ["scripts/targets/dsh.mjs", "DSH YAML 多 profile 宿主适配器：按 profile 独立注册收据、卸载保留用户追加列表项并保护共享运行时"],
-  ["scripts/verify-package-graph.mjs", "静态 Import 图打包校验器（devtools）：校验 `scripts/package-manifest.json` 与 `install.mjs` 导出一致性，线性 JS 词法解析器提取含/无分号（ASI）、多行、注释穿插与带属性动态导入的 ESM/CJS 依赖，证明无漏打模块且 devtools 零泄漏"],
-  ["scripts/prefix-budget.mjs", "Turn-0 前缀预算、双 MCP 指纹、MCP `instructions` 与 `agents/*.md` 发现元数据开销统计及 `--calibrate` 跨语种校准审计（devtools）"],
-  ["scripts/gen-review-brief.mjs", "`AI_REVIEW_BRIEF.md` 全仓源文件覆盖校验、代码行数与测试基线自动生成及 `--check` 漂移守卫（devtools）"],
+  ["scripts/verify-package-graph.mjs", "静态 Import 图打包校验器（devtools）：校验 `scripts/package-manifest.json`、`install.mjs` 导出、`package.json` `files[]` 与跨文件版本一致性，线性 JS 词法解析器解析目录别名（`UI_DIR`/`__popoutModuleDir` 等）与 `.css`/`.ps1`/`.svg`/`.html` 运行时资产，证明无漏打模块且 devtools 零泄漏"],
+  ["scripts/prefix-budget.mjs", "Turn-0 前缀预算、双 MCP 指纹、MCP `instructions` 与 `agents/*.md` 发现元数据计入超限闸门、`agentCount > 0`（#1890 4× 风险）硬失败及 `--calibrate` 跨语种校准审计（devtools）"],
+  ["scripts/gen-review-brief.mjs", "`AI_REVIEW_BRIEF.md` 全仓源文件（含 `.css`/`.ps1`/`.sh`）覆盖校验、代码行数与测试基线自动生成及 `--check` 漂移守卫（devtools）"],
   ["sidecars/dashboard/host-liveness.mjs", "Sidecar 宿主失联双信号自退守卫（#1663，PPID + 回环独占 bind 探测，与 `agy-cmd` 逐字节一致）"],
   ["sidecars/dashboard/popout-window.mjs", "跨平台自动跟随独立小窗拉起器与路线 A 无框灵动岛调度器（Windows 原生 WPF 灵动岛 `popout-island-win.ps1` + macOS 原生 `NSPanel`/`WKWebView` 面板 `popout-island-mac.js` + Edge/Chrome `--app=` 与 Firefox 无栏回退 + 仅限 `127.0.0.1` 回环校验 + 环境变量传 Token 防命令行泄露 + `node --test` 防误拉起）"],
+  ["sidecars/dashboard/popout-island-win.ps1", "Windows 零依赖原生 WPF 无框灵动岛宿主脚本（悬浮胶囊 ↔ 同心圆角卡片、横向玻璃温度计进度条与 14 套同步主题：7 套色板 × 浅色/深色）"],
   ["sidecars/dashboard/popout-island-mac.js", "macOS 零依赖原生无框灵动岛宿主脚本（通过系统内置 `osascript -l JavaScript` 调用 AppKit `NSPanel` 与 WebKit `WKWebView` 承载 `?popout=1&frameless=1`，仅从环境变量读取回环地址）"],
   ["sidecars/dashboard/http-helpers.mjs", "Sidecar 共享 HTTP 响应头大小写无关读取工具（`getHeader`，供 `version-check` 与 `update-archive` 共用）"],
   ["sidecars/dashboard/http-security.mjs", "Sidecar HTTP 回环安全守卫：严格 `Host`/`Origin`/`Referer`/`Sec-Fetch-Site`、CSRF Token 常量时间比对、64 KB 有界 JSON 读取与参数校验"],
@@ -278,6 +282,7 @@ const ENGINE_ENTRIES = [
   ["sidecars/dashboard/quota-fetcher.mjs", "官方 `agy` CLI 只读额度采集与单飞编排器（`execFile` 零壳安全调用、`gemini`/`3p` 解析、3 分钟活动/跨重置点节流与 SQLite `meta` 缓存）"],
   ["sidecars/dashboard/server.mjs", "Sidecar HTTP / SidecarApp 服务 + 常驻 Stall Watchdog 巡检与空闲自动 SQLite `VACUUM`：严格收紧 CSP 并统一托管 `/ui/*` 静态资源、提供 `/api/stats` 统一覆盖来源与碎片健康、`/api/maintenance` 无损压缩动作"],
   ["sidecars/dashboard/index.html", "实时仪表盘语义 HTML 骨架（引用 `/ui/styles.css` 与 5 个原生静态脚本模块），含核心设置覆盖来源徽标与存储碎片无损压缩按钮"],
+  ["sidecars/dashboard/ui/styles.css", "仪表盘与独立小窗全量样式表（14 套同步主题 = 7 套色板 × 浅色/深色、`Source Han Sans CN` 等宽数字与 WCAG AA 对比度）"],
   ["sidecars/dashboard/ui/theme-init.js", "仪表盘首屏防白闪（FOUC）极简主题初始化脚本"],
   ["sidecars/dashboard/ui/i18n.js", "仪表盘 EN/ZH 完整双语词典（严格键集对齐）与模板插值辅助"],
   ["sidecars/dashboard/ui/search-state.js", "仪表盘搜索与来源检查共享请求序号与状态管理（防乱序响应覆盖）"],
@@ -290,7 +295,7 @@ const ENGINE_ENTRIES = [
 ];
 
 const SOURCE_SCAN_SKIP_DIRS = new Set([".git", "node_modules", "tests", "docs", ".agents", ".gemini"]);
-const SOURCE_FILE_EXT_RE = /\.(?:m?js|cjs|html)$/i;
+const SOURCE_FILE_EXT_RE = /\.(?:m?js|cjs|html|css|ps1|sh)$/i;
 
 export function discoverWorkspaceSourceFiles(rootDir = REPO_ROOT) {
   const found = [];

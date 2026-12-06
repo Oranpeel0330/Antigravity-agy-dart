@@ -1607,6 +1607,18 @@ export function extractSessionRecoveryAnchors(
   }
 }
 
+function sliceUtf16Safe(str, maxLen) {
+  const limit = Math.max(0, Math.floor(Number(maxLen) || 0));
+  if (!str || limit === 0) return "";
+  if (str.length <= limit) return str;
+  let end = limit;
+  const code = str.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    end -= 1;
+  }
+  return str.slice(0, end);
+}
+
 function flattenSingleLineChars(raw, maxChars) {
   if (typeof raw !== "string" || !raw) return "";
   let s = raw;
@@ -1617,8 +1629,8 @@ function flattenSingleLineChars(raw, maxChars) {
     .trim();
   if (!clean) return "";
   if (clean.length <= maxChars) return clean;
-  if (maxChars <= 3) return clean.slice(0, Math.max(0, maxChars));
-  return `${clean.slice(0, maxChars - 1).trimEnd()}…`;
+  if (maxChars <= 3) return sliceUtf16Safe(clean, maxChars);
+  return `${sliceUtf16Safe(clean, maxChars - 1).trimEnd()}…`;
 }
 
 /**
@@ -1798,6 +1810,51 @@ function pickFirstErrorLineFromExcerpt(excerpt) {
     }
   }
   return redactAndFlatten(lines[0], 160);
+}
+
+function extractUnresolvedFailureEntries(rec, defaultKind = "test") {
+  if (!rec || typeof rec !== "object" || !Array.isArray(rec.unresolvedFailures) || rec.unresolvedFailures.length === 0) {
+    return [];
+  }
+  const out = [];
+  const seen = new Set();
+  for (const item of rec.unresolvedFailures) {
+    if (!item || typeof item !== "object") continue;
+    const kind = typeof item.kind === "string" && item.kind.trim() ? item.kind.trim() : defaultKind;
+    const command =
+      typeof item.command === "string" && item.command.trim()
+        ? item.command.trim()
+        : typeof item.name === "string" && item.name.trim()
+          ? item.name.trim()
+          : kind;
+    const key = (typeof item.checkKey === "string" && item.checkKey.trim()) || `${kind}:${command}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      kind,
+      command,
+      name: typeof item.name === "string" ? item.name.trim() : "",
+      checkKey: typeof item.checkKey === "string" ? item.checkKey.trim() : "",
+      exitCode: item.exitCode ?? null,
+      summary: typeof item.summary === "string" ? item.summary.trim() : "",
+      failureExcerpt: typeof item.failureExcerpt === "string" ? item.failureExcerpt : "",
+      errorExcerpt: typeof item.errorExcerpt === "string" ? item.errorExcerpt : "",
+      sourceId: typeof item.sourceId === "string" ? item.sourceId.trim() : ""
+    });
+  }
+  return out;
+}
+
+function pickVerificationErrorLine(rec) {
+  if (!rec || typeof rec !== "object") return "";
+  const rawSummary = typeof rec.summary === "string" ? rec.summary.trim() : "";
+  if (rawSummary) return rawSummary;
+  const rawExcerpt =
+    (typeof rec.failureExcerpt === "string" && rec.failureExcerpt.trim()) ||
+    (typeof rec.errorExcerpt === "string" && rec.errorExcerpt.trim()) ||
+    "";
+  if (!rawExcerpt) return "";
+  return pickFirstErrorLineFromExcerpt(normalizeFailureExcerptForBrief(rawExcerpt));
 }
 
 function hasPersistedCheckpointRecord(checkpoint) {
@@ -2214,6 +2271,7 @@ function buildAgentHandoffBrief({
   // 4. Verification & Checkpoint (NEVER calls store.getSourceChunks())
   const failingAnchors = [];
   const passingAnchors = [];
+  const seenAgentFailKeys = new Set();
   const pushVerification = (label, rec, isTest) => {
     const line = formatVerificationLineSafe(label, rec, { allowRawSummary: confirmedConversation });
     if (!line) return;
@@ -2222,7 +2280,7 @@ function buildAgentHandoffBrief({
     pushItem("verification", prio, line);
     summaryParts.push(`${isTest ? "test" : "build"}=${rec.ok ? "PASS" : "FAIL"}`);
     if (confirmedConversation && isFail) {
-      const excerpt = normalizeFailureExcerptForBrief(rec.failureExcerpt || "");
+      const excerpt = normalizeFailureExcerptForBrief(rec.failureExcerpt || rec.errorExcerpt || "");
       const srcTag = isTest ? "checkpoint:lastTest" : "checkpoint:lastBuild";
       const srcIdClean = rec.sourceId ? redactAndFlatten(rec.sourceId, 64) : "";
       if (excerpt) {
@@ -2232,6 +2290,8 @@ function buildAgentHandoffBrief({
           shrinkFenced: { prefix, content: excerpt, lang: "text" }
         });
       }
+      const primaryKey = `${isTest ? "test" : "build"}:${rec.checkKey || rec.command || ""}`;
+      seenAgentFailKeys.add(primaryKey);
       failingAnchors.push({
         kind: isTest ? "test" : "build",
         command: redactAndFlatten(rec.command || "", 120),
@@ -2246,6 +2306,52 @@ function buildAgentHandoffBrief({
         summary: redactAndFlatten(rec.summary || "", 160),
         sourceId: rec.sourceId ? redactAndFlatten(rec.sourceId, 64) : ""
       });
+    }
+
+    // Surface any still-unresolved prior failures even when the latest command passed (rec.ok === true)
+    const defaultKind = isTest ? "test" : "build";
+    const unresolved = extractUnresolvedFailureEntries(rec, defaultKind);
+    if (unresolved.length > 0) {
+      const extras = unresolved.filter((u, idx) => {
+        if (!isFail) return true;
+        if (idx === 0 && rec.checkKey && u.checkKey && u.checkKey === rec.checkKey) return false;
+        if (rec.command && u.command === rec.command) return false;
+        return true;
+      });
+      if (extras.length > 0 && !isFail) {
+        summaryParts.push(`${defaultKind}-unresolved=${extras.length}`);
+      }
+      const unresolvedLabel = isTest ? "Unresolved Test Failure" : "Unresolved Build Failure";
+      const basePrio = isTest ? 13 : 15;
+      for (const u of extras.slice(0, 3)) {
+        const uLine = formatVerificationLineSafe(unresolvedLabel, { ...u, ok: false }, { allowRawSummary: confirmedConversation });
+        if (uLine) {
+          pushItem("verification", basePrio, uLine);
+        }
+        if (confirmedConversation) {
+          const uExcerpt = normalizeFailureExcerptForBrief(u.failureExcerpt || u.errorExcerpt || "");
+          const uSrcIdClean = u.sourceId ? redactAndFlatten(u.sourceId, 64) : "";
+          if (uExcerpt) {
+            const prefix = `> [checkpoint:unresolvedFailures${uSrcIdClean ? ` · sourceId:${uSrcIdClean}` : ""}]`;
+            const fullBlock = `${prefix}\n${wrapSafeFence(uExcerpt, "text")}`;
+            pushItem("verification", basePrio + 1, fullBlock, {
+              shrinkFenced: { prefix, content: uExcerpt, lang: "text" }
+            });
+          }
+          const uKind = u.kind || defaultKind;
+          const uKey = `${uKind}:${u.checkKey || u.command}`;
+          if (!seenAgentFailKeys.has(uKey)) {
+            seenAgentFailKeys.add(uKey);
+            failingAnchors.push({
+              kind: uKind,
+              command: redactAndFlatten(u.command || u.name || uKind, 120),
+              summary: redactAndFlatten(u.summary || "", 160),
+              sourceId: uSrcIdClean,
+              firstErrorLine: pickFirstErrorLineFromExcerpt(uExcerpt)
+            });
+          }
+        }
+      }
     }
   };
   pushVerification("Last Test", lastTest, true);
@@ -2717,6 +2823,33 @@ export function buildHandoffBrief({
     cpLines.push(buildLine);
     summaryParts.push(`build=${lastBuild.ok ? "PASS" : "FAIL"}`);
   }
+  const unresolvedFullLines = [];
+  for (const [kindLabel, rec] of [
+    ["test", lastTest],
+    ["build", lastBuild]
+  ]) {
+    if (!rec || typeof rec !== "object") continue;
+    const entries = extractUnresolvedFailureEntries(rec, kindLabel);
+    if (entries.length === 0) continue;
+    const extras = rec.ok
+      ? entries
+      : entries.filter((u, idx) => {
+          if (idx === 0 && rec.checkKey && u.checkKey && u.checkKey === rec.checkKey) return false;
+          if (rec.command && u.command === rec.command) return false;
+          return true;
+        });
+    if (rec.ok && extras.length > 0) {
+      summaryParts.push(`${kindLabel}-unresolved=${extras.length}`);
+    }
+    const uLabel = kindLabel === "build" ? "Unresolved Build Failure" : "Unresolved Test Failure";
+    for (const u of extras.slice(0, 3)) {
+      const uLine = formatVerificationLine(uLabel, { ...u, ok: false }, { allowRawSummary: !isOverviewFull });
+      if (uLine) {
+        cpLines.push(uLine);
+        unresolvedFullLines.push(uLine);
+      }
+    }
+  }
   const checkpointSection = `## Session Checkpoint\n${cpLines.join("\n")}`;
   if (cpLines.length > 0) sections.push(checkpointSection);
 
@@ -2802,7 +2935,7 @@ export function buildHandoffBrief({
     if (budget > footerBytes + 32) {
       const bodyBudget = budget - footerBytes;
       let body = redactedBody;
-      const failedChecks = [!lastTest?.ok && testLine, !lastBuild?.ok && buildLine].filter(Boolean);
+      const failedChecks = [!lastTest?.ok && testLine, !lastBuild?.ok && buildLine, ...unresolvedFullLines].filter(Boolean);
       if (failedChecks.length) {
         // The detailed file list can fill the preview before the actionable failure is reached.
         const rest = cpLines.filter(line => !failedChecks.includes(line));
@@ -2846,19 +2979,30 @@ export function buildHandoffBrief({
   const summary = redactSecrets(rawSummary).text;
 
   const fullFailingChecks = [];
-  if (lastTest && lastTest.ok === false) {
+  const seenFullFailKeys = new Set();
+  const pushFullFailingCheck = (kind, rec) => {
+    if (!rec || typeof rec !== "object") return;
+    const cmd = rec.command || rec.name || kind;
+    const dedupeKey = `${kind}:${rec.checkKey || cmd}`;
+    if (seenFullFailKeys.has(dedupeKey)) return;
+    seenFullFailKeys.add(dedupeKey);
     fullFailingChecks.push({
-      kind: "test",
-      command: lastTest.command || "test",
-      firstErrorLine: lastTest.summary || ""
+      kind,
+      command: cmd,
+      firstErrorLine: pickVerificationErrorLine(rec)
     });
+  };
+  if (lastTest && lastTest.ok === false) {
+    pushFullFailingCheck("test", lastTest);
+  }
+  for (const u of extractUnresolvedFailureEntries(lastTest, "test")) {
+    pushFullFailingCheck(u.kind || "test", u);
   }
   if (lastBuild && lastBuild.ok === false) {
-    fullFailingChecks.push({
-      kind: "build",
-      command: lastBuild.command || "build",
-      firstErrorLine: lastBuild.summary || ""
-    });
+    pushFullFailingCheck("build", lastBuild);
+  }
+  for (const u of extractUnresolvedFailureEntries(lastBuild, "build")) {
+    pushFullFailingCheck(u.kind || "build", u);
   }
   const fullCompactAnchors = {
     confirmed: !isOverviewFull,

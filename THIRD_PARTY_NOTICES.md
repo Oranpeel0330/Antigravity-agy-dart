@@ -113,7 +113,7 @@ The following MIT-licensed open-source projects served as design pattern referen
 
 - **daoif/tokless** informed five v1.7 features: compact function-signature outlines, an inline outline when a large unrestricted read is intercepted, coder and reviewer agents with scoped tools, short session IDs for token-usage comparisons, and one CLI with host-specific installation adapters. [Upstream project](https://github.com/daoif/tokless) · [Local integration commit](https://github.com/zou172866/Antigravity-agy-dart/commit/24551b9)
 - **headroomlabs-ai/headroom** provided the SmartCrusher design reference for compacting structured tool output. The local JSON/JSONL implementation returns the schema, head and tail samples, and indexed error or anomaly records within a byte budget. [Upstream SmartCrusher](https://github.com/headroomlabs-ai/headroom/blob/main/headroom/transforms/smart_crusher.py) · [Local implementation](context/lib/json-crusher.js)
-- **antigravity-panel** is credited in the local storage code for the idea of periodically cleaning up cached data. In `agy-dart`, `pruneByTtl` removes expired records and optionally runs SQLite `VACUUM`. [Local attribution and implementation](context/lib/store/settings-maintenance.js#L2402)
+- **antigravity-panel** is credited in the local storage code for the idea of periodically cleaning up cached data. In `agy-dart`, `pruneByTtl` removes expired records and optionally runs SQLite `VACUUM`. [Local attribution and implementation](context/lib/store/settings-maintenance.js)
 - **ai-memory / maxLWS/agy-memory** (conceptual design inspiration — **zero source code included**): informed the clean-room, zero-LLM cross-window Markdown memory bank pattern (`MEMORY.md` index + `topics/*.md`, exclusive file lock + revision-number CAS optimistic concurrency control, and incremental FTS5 indexing via existing `ctx_search` in `context/lib/memory-bank.js`).
 - **antigravity-telegram-suite** (conceptual design inspiration for one-way alerts only — **zero source code included**): informed the opt-in, metadata-only, one-way remote watchdog push alert pattern (`context/lib/remote-notify.js`, strictly HTTPS-only with zero inbound remote control, zero CDP, and zero private account DB access).
 
@@ -124,6 +124,6 @@ The following modules were authored from scratch under the MIT License for `agy-
 - `context/lib/text-diff.js` — bounded Myers line-level unified diff engine with linear fallback & UTF-8 safety
 - `context/lib/json-crusher.js` — reversible JSON/JSONL schema + anomaly compactor (SmartCrusher)
 - `context/lib/handoff.js` — cache-friendly compaction handoff brief generator
-- `context/lib/cache-simulator.js` — offline 7-policy KV-cache replay engine
+- `context/lib/cache-simulator.js` — offline 9-policy KV-cache replay engine
 - `scripts/cache-audit.mjs` — global Antigravity Prompt Cache environment auditor
 - `scripts/verify-package-graph.mjs` & `scripts/gen-review-brief.mjs` — static import-graph packaging verifier and review-brief metrics generator

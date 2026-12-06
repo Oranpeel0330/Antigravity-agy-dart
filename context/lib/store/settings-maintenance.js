@@ -1088,7 +1088,7 @@ export class SettingsMaintenanceMethods {
           DELETE FROM outline_cache;
           DELETE FROM ghost_interceptions;
           DELETE FROM session_checkpoints;
-          DELETE FROM meta WHERE key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%' OR key GLOB 'idle_wakeup:*' OR key GLOB 'idle_wakeup_guard:*';
+          DELETE FROM meta WHERE key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'compact_anchor_injected:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'conv_ctx_tokens:%' OR key LIKE 'ctx_tx_stat:%' OR key LIKE 'session_workspace:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%' OR key GLOB 'idle_wakeup:*' OR key GLOB 'idle_wakeup_guard:*';
         `);
       });
       try {
@@ -1162,23 +1162,50 @@ export class SettingsMaintenanceMethods {
         this.db.prepare("DELETE FROM file_snapshots WHERE session_id = ?").run(sid);
         this.db.prepare("DELETE FROM ghost_interceptions WHERE session_id = ?").run(sid);
         this.db.prepare("DELETE FROM session_checkpoints WHERE session_id = ?").run(sid);
-        this.db.prepare("DELETE FROM meta WHERE key IN (?, ?, ?)").run(
-          `idle_wakeup:session:${sid}`, `idle_wakeup_guard:${sid}:last_block_ts`, `idle_wakeup_guard:${sid}:blocked_turn`);
+        this.db.prepare("DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+          `idle_wakeup:session:${sid}`,
+          `idle_wakeup_guard:${sid}:last_block_ts`,
+          `idle_wakeup_guard:${sid}:blocked_turn`,
+          `compact_anchor_injected:${sid}`,
+          `compact_invalidated:${sid}`,
+          `compact_invalidated:steps:${sid}`,
+          `compact_invalidated:tx_stat:${sid}`,
+          `compact_invalidated:cmd:${sid}`,
+          `conv_turn_seq:${sid}`,
+          `conv_ctx_tokens:${sid}`,
+          `ctx_tx_stat:${sid}`,
+          `session_workspace:${sid}`
+        );
         const escSid = String(sid).replace(/[\\%_]/g, "\\$&");
         this.db
           .prepare(
-            "DELETE FROM meta WHERE key = ? OR key = ? OR key = ? OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\'"
+            "DELETE FROM meta WHERE key = ? OR key = ? OR key = ? OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\'"
           )
           .run(
             `watchdog_lease:${sid}`,
             `memory_distill_fp:${sid}`,
             `memory_archived:${sid}`,
+            `cache_alert:${escSid}:%`,
             `large_read_confirm:conv:${escSid}:%`,
             `large_read_confirm:sub:${escSid}:%`,
             `sensitive_read_confirm:${escSid}:%`,
             `sensitive_read_confirm:conv:${escSid}:%`,
             `sensitive_read_confirm:sub:${escSid}:%`
           );
+        const pendingClaudeRows = this.db
+          .prepare("SELECT key, value FROM meta WHERE key LIKE 'claude_read_pending:%'")
+          .all();
+        if (pendingClaudeRows.length > 0) {
+          const delPendingStmt = this.db.prepare("DELETE FROM meta WHERE key = ?");
+          for (const row of pendingClaudeRows) {
+            try {
+              const parsed = JSON.parse(row.value);
+              if (parsed?.read?.sessionId === sid) {
+                delPendingStmt.run(row.key);
+              }
+            } catch {}
+          }
+        }
       });
       this._invalidateExplicitKeepaliveCache();
       return { ok: true, purged: "session", sessionId: sid };
@@ -4010,7 +4037,7 @@ export class SettingsMaintenanceMethods {
         const leaseCutoffTs = Math.min(cutoffTs, now - 24 * 3600 * 1000);
         const metaRows = this.db
           .prepare(
-            "SELECT key, value FROM meta WHERE key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'large_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'conv_ctx_tokens:%' OR key LIKE 'ctx_tx_stat:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'session_workspace:%' OR key LIKE 'ttl_calibration:%' OR key LIKE 'cache:ttl_keepalive_state:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%'"
+            "SELECT key, value FROM meta WHERE key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'compact_anchor_injected:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'large_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'conv_ctx_tokens:%' OR key LIKE 'ctx_tx_stat:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'session_workspace:%' OR key LIKE 'ttl_calibration:%' OR key LIKE 'cache:ttl_keepalive_state:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%'"
           )
           .all();
         const delMetaStmt = this.db.prepare("DELETE FROM meta WHERE key = ?");

@@ -165,6 +165,8 @@ let _lastSidecarHostFocus = { conversationId: "", ts: 0, title: "" };
 let _annotationViewObserver = null;
 let _lastObservedAnnotationView = { conversationId: "", viewMs: 0 };
 let _popoutCompanionServer = null;
+let _popoutCompanionPendingServer = null;
+let _popoutCompanionEpoch = 0;
 let _popoutCompanionUrl = "";
 let _popoutCompanionToken = "";
 let _popoutCompanionStartPromise = null;
@@ -438,6 +440,7 @@ export function attachIslandChild(child, spec) {
         if (_popoutMode === "island") {
           _popoutMode = "";
           _popoutBrowser = "";
+          _popoutSupportsPin = null;
         }
       }
       return wasActive;
@@ -1197,16 +1200,25 @@ export function getLastSidecarHostFocus() {
 }
 
 export function closePopoutCompanionServer() {
+  _popoutCompanionEpoch += 1;
   terminateLiveIslandChild();
   const srv = _popoutCompanionServer;
+  const pendingSrv = _popoutCompanionPendingServer;
   _popoutCompanionServer = null;
+  _popoutCompanionPendingServer = null;
   _popoutCompanionUrl = "";
   _popoutCompanionToken = "";
   _popoutCompanionStartPromise = null;
+  _popoutSupportsPin = null;
   _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", showQuota: null, hostOnly: null, prefsSeq: 0, focusSeq: 0 };
-  if (srv) {
+  const serversToClose = pendingSrv && pendingSrv !== srv ? [srv, pendingSrv] : [srv];
+  for (const target of serversToClose) {
+    if (!target) continue;
     try {
-      srv.close();
+      target.close();
+    } catch {}
+    try {
+      target.closeAllConnections?.();
     } catch {}
   }
 }
@@ -1225,7 +1237,18 @@ export async function ensurePopoutCompanionServer({
   if (_popoutCompanionStartPromise) {
     return _popoutCompanionStartPromise;
   }
-  _popoutCompanionStartPromise = new Promise((resolve) => {
+  const startEpoch = _popoutCompanionEpoch;
+  let startPromise;
+  startPromise = new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (_popoutCompanionStartPromise === startPromise) {
+        _popoutCompanionStartPromise = null;
+      }
+      resolve(result);
+    };
     try {
       const srv = createStandaloneServer({
         reuseRuntime: true,
@@ -1237,38 +1260,54 @@ export async function ensurePopoutCompanionServer({
         onAutoInstallEnabled,
         popoutOptions
       });
+      _popoutCompanionPendingServer = srv;
       srv.once("error", (err) => {
-        _popoutCompanionStartPromise = null;
-        resolve({ ok: false, error: String(err?.message || err || "popout_server_bind_failed") });
+        if (_popoutCompanionPendingServer === srv) {
+          _popoutCompanionPendingServer = null;
+        }
+        finish({ ok: false, error: String(err?.message || err || "popout_server_bind_failed") });
+      });
+      srv.once("close", () => {
+        if (_popoutCompanionPendingServer === srv) {
+          _popoutCompanionPendingServer = null;
+        }
+        if (_popoutCompanionServer === srv) {
+          _popoutCompanionServer = null;
+          _popoutCompanionUrl = "";
+          _popoutCompanionToken = "";
+        }
+        if (!settled) {
+          finish({ ok: false, error: "popout_server_closed_before_listen" });
+        }
       });
       srv.listen(0, "127.0.0.1", () => {
+        if (_popoutCompanionPendingServer === srv) {
+          _popoutCompanionPendingServer = null;
+        }
+        if (startEpoch !== _popoutCompanionEpoch) {
+          try { srv.close(); } catch {}
+          try { srv.closeAllConnections?.(); } catch {}
+          finish({ ok: false, error: "popout_server_closed_during_start" });
+          return;
+        }
         const addr = srv.address();
         const port = typeof addr === "object" && addr ? addr.port : 0;
         if (!port) {
           try { srv.close(); } catch {}
-          _popoutCompanionStartPromise = null;
-          resolve({ ok: false, error: "popout_server_port_unavailable" });
+          finish({ ok: false, error: "popout_server_port_unavailable" });
           return;
         }
         _popoutCompanionServer = srv;
         _popoutCompanionUrl = `http://127.0.0.1:${port}/?popout=1`;
         _popoutCompanionToken = typeof srv._agyDartCsrfToken === "string" ? srv._agyDartCsrfToken : "";
-        _popoutCompanionStartPromise = null;
-        srv.once("close", () => {
-          if (_popoutCompanionServer === srv) {
-            _popoutCompanionServer = null;
-            _popoutCompanionUrl = "";
-            _popoutCompanionToken = "";
-          }
-        });
-        resolve({ ok: true, url: _popoutCompanionUrl, token: _popoutCompanionToken, reused: false });
+        finish({ ok: true, url: _popoutCompanionUrl, token: _popoutCompanionToken, reused: false });
       });
     } catch (err) {
-      _popoutCompanionStartPromise = null;
-      resolve({ ok: false, error: String(err?.message || err || "popout_server_start_failed") });
+      finish({ ok: false, error: String(err?.message || err || "popout_server_start_failed") });
     }
   });
-  return _popoutCompanionStartPromise;
+  _popoutCompanionStartPromise = startPromise;
+  return startPromise;
 }
 
 export function parsePopoutCliArgs(cliArgs = [], env = process.env) {
@@ -1357,7 +1396,13 @@ export async function handlePopoutMutation(
     return { ok: false, status: 400, error: "Field 'lang' must be 'zh' or 'en'" };
   }
   const alwaysOnTopSupported = platform === "win32";
-  const canPinCurrent = () => alwaysOnTopSupported && _popoutSupportsPin !== false;
+  const canPinCurrent = (res = null) => {
+    if (typeof res?.alwaysOnTopSupported === "boolean") return res.alwaysOnTopSupported;
+    if (res?.ok && res?.mode === "island") return true;
+    if (isLiveIslandChild()) return true;
+    if (typeof _popoutSupportsPin === "boolean") return _popoutSupportsPin;
+    return alwaysOnTopSupported;
+  };
 
   if (action === "status") {
     if (_popoutOpenPromise) {
@@ -1526,7 +1571,7 @@ export async function handlePopoutMutation(
     return {
       ...inflightRes,
       alwaysOnTop: _popoutAlwaysOnTop,
-      alwaysOnTopSupported: canPinCurrent(),
+      alwaysOnTopSupported: canPinCurrent(inflightRes),
       windowTitle: POPOUT_WINDOW_TITLE,
       lastHostFocused: getLastSidecarHostFocus()
     };
@@ -1608,7 +1653,12 @@ export async function handlePopoutMutation(
       _popoutAlwaysOnTop = openRes.alwaysOnTop;
     }
     if (openRes?.ok) {
-      _popoutSupportsPin = openRes.alwaysOnTopSupported ?? alwaysOnTopSupported;
+      _popoutSupportsPin =
+        typeof openRes.alwaysOnTopSupported === "boolean"
+          ? openRes.alwaysOnTopSupported
+          : openRes.mode === "island"
+            ? true
+            : alwaysOnTopSupported;
       if (typeof openRes.mode === "string") _popoutMode = openRes.mode;
       if (typeof openRes.browser === "string") _popoutBrowser = openRes.browser;
       if (
@@ -1640,7 +1690,7 @@ export async function handlePopoutMutation(
   return {
     ...launchRes,
     alwaysOnTop: _popoutAlwaysOnTop,
-    alwaysOnTopSupported: canPinCurrent(),
+    alwaysOnTopSupported: canPinCurrent(launchRes),
     windowTitle: POPOUT_WINDOW_TITLE,
     lastHostFocused: getLastSidecarHostFocus()
   };
@@ -1763,7 +1813,7 @@ export function closeRuntimeStore() {
   _activeFastMetadataHandler?.clearCache?.();
   _activeFastMetadataHandler = null;
   claimedTranscriptStatCache.clear();
-  parsedDiagCache.clear();
+  resetParsedDiagCache();
   clearConversationSummaryCache();
   clearTranscriptScanCache();
   clearConversationApiBackoff();
@@ -5033,18 +5083,23 @@ function handlePurgeMutation(data, defaultConvId = "default") {
   return store.purge({ scope: "session", sessionId: convId });
 }
 
-function handleMaintenanceMutation(data) {
+export function handleMaintenanceMutation(data) {
   const store = getRuntimeStore();
   const action = data.action || "prune";
+  const withFailureStatus = (res) => {
+    if (!res || res.ok !== false) return res;
+    const isBusy = /busy|locked/i.test(String(res.error || ""));
+    return { ...res, status: Number.isInteger(res.status) && res.status >= 400 ? res.status : (isBusy ? 503 : 500) };
+  };
   if (action === "vacuum_only") {
-    return store.maybeAutoVacuum({ force: true });
+    return withFailureStatus(store.maybeAutoVacuum({ force: true }));
   }
   if (action === "auto_vacuum") {
-    return store.maybeAutoVacuum();
+    return withFailureStatus(store.maybeAutoVacuum());
   }
   const maxAgeDays = parseSafeMaxAgeDays(data.maxAgeDays, 14);
   const vacuum = action === "vacuum" || data.vacuum === true || data.vacuum === "true" || data.vacuum === "1";
-  return store.pruneByTtl({ maxAgeDays, vacuum });
+  return withFailureStatus(store.pruneByTtl({ maxAgeDays, vacuum }));
 }
 
 function handleFeatureToggleMutation(isCli, data, defaultConvId = "default") {
@@ -5248,7 +5303,9 @@ export function getIslandStatePayload(
     alwaysOnTop: _popoutAlwaysOnTop,
     alwaysOnTopSupported: isLiveIslandChild()
       ? true
-      : alwaysOnTopSupported && _popoutSupportsPin !== false,
+      : typeof _popoutSupportsPin === "boolean"
+        ? _popoutSupportsPin
+        : alwaysOnTopSupported,
     popoutUrl: _popoutCompanionUrl || "",
     windowTitle: POPOUT_WINDOW_TITLE,
     lastHostFocused: getLastSidecarHostFocus(),
@@ -5383,6 +5440,28 @@ const MUTATING_ENDPOINTS = new Set([
   AUTO_UPDATE_ROUTE,
   UPDATE_ROUTE
 ]);
+
+export const SIDECAR_PAGE_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'";
+
+export const STANDALONE_PAGE_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+export function buildSidecarRootPageResponse(ResponseCtor = null, csrfToken = SIDECAR_CSRF_TOKEN) {
+  const html = getRenderedHtml(csrfToken);
+  if (typeof ResponseCtor === "function") {
+    return new ResponseCtor(html, {
+      contentType: "text/html; charset=utf-8",
+      status: 200,
+      headers: {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": SIDECAR_PAGE_CSP
+      }
+    });
+  }
+  return html;
+}
 
 export function createStandaloneServer({
   csrfToken = crypto.randomBytes(24).toString("hex"),
@@ -5635,8 +5714,7 @@ export function createStandaloneServer({
           "Content-Type": "text/html; charset=utf-8",
           "X-Content-Type-Options": "nosniff",
           "X-Frame-Options": "DENY",
-          "Content-Security-Policy":
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+          "Content-Security-Policy": STANDALONE_PAGE_CSP,
           "Cache-Control": "no-store"
         });
         res.end(getRenderedHtml(csrfToken, { popout: url.searchParams.get("popout") === "1" }));
@@ -5753,7 +5831,12 @@ export function createStandaloneServer({
           }
           const parsed = await readBoundedJsonBody(req, maxBodyBytes);
           if (!parsed.ok) {
-            sendJson(res, parsed.status, { error: parsed.error });
+            sendJson(
+              res,
+              parsed.status,
+              { error: parsed.error },
+              parsed.status === 413 ? { Connection: "close" } : {}
+            );
             return;
           }
           data = { ...data, ...parsed.data };
@@ -5862,7 +5945,12 @@ export function createStandaloneServer({
         }
         const parsed = await readBoundedJsonBody(req, maxBodyBytes);
         if (!parsed.ok) {
-          sendJson(res, parsed.status, { error: parsed.error });
+          sendJson(
+            res,
+            parsed.status,
+            { error: parsed.error },
+            parsed.status === 413 ? { Connection: "close" } : {}
+          );
           return;
         }
         const searchCheck = validateAndNormalizeSearchInput(parsed.data);
@@ -5887,7 +5975,12 @@ export function createStandaloneServer({
         }
         const parsed = await readBoundedJsonBody(req, maxBodyBytes);
         if (!parsed.ok) {
-          sendJson(res, parsed.status, { error: parsed.error });
+          sendJson(
+            res,
+            parsed.status,
+            { error: parsed.error },
+            parsed.status === 413 ? { Connection: "close" } : {}
+          );
           return;
         }
         const verRes = await handleVersionCheck(parsed.data, versionChecker || getDefaultVersionChecker());
@@ -5907,7 +6000,12 @@ export function createStandaloneServer({
         }
         const parsed = await readBoundedJsonBody(req, maxBodyBytes);
         if (!parsed.ok) {
-          sendJson(res, parsed.status, { error: parsed.error });
+          sendJson(
+            res,
+            parsed.status,
+            { error: parsed.error },
+            parsed.status === 413 ? { Connection: "close" } : {}
+          );
           return;
         }
         const quotaRes = await handleQuotaRequest(parsed.data, activeQuota);
@@ -5927,7 +6025,12 @@ export function createStandaloneServer({
         }
         const parsed = await readBoundedJsonBody(req, maxBodyBytes);
         if (!parsed.ok) {
-          sendJson(res, parsed.status, { error: parsed.error });
+          sendJson(
+            res,
+            parsed.status,
+            { error: parsed.error },
+            parsed.status === 413 ? { Connection: "close" } : {}
+          );
           return;
         }
         const data = parsed.data;
@@ -5959,7 +6062,16 @@ export function createStandaloneServer({
         } else if (url.pathname === "/api/purge") {
           sendJson(res, 200, handlePurgeMutation(data));
         } else if (url.pathname === "/api/maintenance") {
-          sendJson(res, 200, handleMaintenanceMutation(data));
+          const maintRes = handleMaintenanceMutation(data);
+          if (maintRes && maintRes.ok === false) {
+            const errStatus =
+              Number.isInteger(maintRes.status) && maintRes.status >= 400 && maintRes.status <= 599
+                ? maintRes.status
+                : 500;
+            sendJson(res, errStatus, maintRes);
+          } else {
+            sendJson(res, 200, maintRes);
+          }
         } else if (url.pathname === "/api/cli-filter" || url.pathname === "/api/read-dedup") {
           sendJson(res, 200, handleFeatureToggleMutation(url.pathname === "/api/cli-filter", data));
         } else if (url.pathname === "/api/watchdog/action") {
@@ -6274,20 +6386,7 @@ if (isDirectRun) {
       }, reloadPollMs);
     }
 
-    app.page("/", () => {
-      const html = getRenderedHtml(SIDECAR_CSRF_TOKEN);
-      if (SidecarResponse) {
-        return new SidecarResponse(html, {
-          contentType: "text/html; charset=utf-8",
-          status: 200,
-          headers: {
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff"
-          }
-        });
-      }
-      return html;
-    });
+    app.page("/", () => buildSidecarRootPageResponse(SidecarResponse, SIDECAR_CSRF_TOKEN));
     registerSidecarUiAssets(app, SidecarResponse);
 
     const scheduleUpdatedRestart = () => {
@@ -6592,7 +6691,18 @@ export function registerSidecarRoutes(
   app.api("/api/maintenance", (rawData) => {
     const data = normalizeSidecarBody(rawData);
     if (!data) return makeBadRequest("Request body must be a JSON object");
-    return handleMaintenanceMutation(data);
+    const res = handleMaintenanceMutation(data);
+    if (res && res.ok === false) {
+      const code = Number.isInteger(res.status) && res.status >= 400 && res.status <= 599 ? res.status : 500;
+      if (typeof ResponseCtor === "function") {
+        return new ResponseCtor(JSON.stringify(res), {
+          contentType: "application/json",
+          status: code
+        });
+      }
+      return { ...res, status: code };
+    }
+    return res;
   }, "POST");
   app.api("/api/cli-filter", (rawData) => {
     const data = normalizeSidecarBody(rawData);

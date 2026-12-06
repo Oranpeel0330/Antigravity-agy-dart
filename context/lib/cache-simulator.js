@@ -9,9 +9,12 @@ import {
   resolveModelProfile,
   scheduleKeepAlivePings
 } from "./cache-analyzer.js";
+import { deduplicateTranscriptSteps, TTL_SAMPLE_MAX_SEC } from "./cache/usage-normalizer.js";
 
 const TTL_5M_SEC = 300;
 const TTL_1H_SEC = 3600;
+const TTL_IMPLICIT_MAX_CAP_SEC = 3600;
+const TTL_KEEPALIVE_STEP_RE = /\[agy-dart TTL(?:保活| Keepalive)(?:\s|\])/i;
 const COLD_COMPACT_WINDOW_RATIO = 0.30;
 const COLD_COMPACT_TARGET_RATIO = 0.25;
 const COLD_COMPACT_MAX_TOKENS = 25000;
@@ -155,6 +158,7 @@ function estimateTextTokens(text) {
 function extractStepTextPayload(step) {
   if (!step || typeof step !== "object") return "";
   if (typeof step.content === "string") return step.content;
+  if (typeof step.text === "string") return step.text;
   if (typeof step.output === "string") return step.output;
   if (typeof step.result === "string") return step.result;
   if (Array.isArray(step.content)) {
@@ -201,14 +205,18 @@ function calibrateSessionTtl(profile, maxWarmHitGapSec, hasExplicit1hWrite = fal
         : TTL_1H_SEC;
     return Math.max(profileTtl, floor);
   }
-  if (maxWarmHitGapSec === null || !(maxWarmHitGapSec > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO)) {
+  if (
+    maxWarmHitGapSec === null ||
+    maxWarmHitGapSec > TTL_SAMPLE_MAX_SEC ||
+    !(maxWarmHitGapSec > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO)
+  ) {
     return null;
   }
   const roundedFloor = Math.ceil(maxWarmHitGapSec / 60) * 60;
   if (isExtended1hTierModel) {
     return maxWarmHitGapSec <= TTL_1H_SEC ? TTL_1H_SEC : roundedFloor;
   }
-  return roundedFloor;
+  return Math.min(TTL_IMPLICIT_MAX_CAP_SEC, roundedFloor);
 }
 
 function parseOptions(options = {}) {
@@ -256,22 +264,41 @@ function parseOptions(options = {}) {
     maxPingsPerGap:
       Number.isFinite(opts.maxPingsPerGap) && opts.maxPingsPerGap >= 1
         ? Math.min(1000, Math.floor(opts.maxPingsPerGap))
-        : DEFAULT_MAX_PINGS_PER_GAP
+        : DEFAULT_MAX_PINGS_PER_GAP,
+    nowMs: Number.isFinite(opts.nowMs) ? opts.nowMs : null
   };
+}
+
+function extractStepModelName(step) {
+  if (!step || typeof step !== "object") return "";
+  for (const cand of [
+    step.model,
+    step.model_config?.model,
+    step.modelConfig?.model,
+    step.config?.model,
+    step.metadata?.model
+  ]) {
+    if (typeof cand === "string" && cand.trim()) return cand.trim();
+  }
+  return "";
 }
 
 /**
  * Extract a read-only turn trace from a single session's step array without mutating inputs.
  */
-function extractSessionTrace(steps, parsedOpts) {
-  if (!Array.isArray(steps) || steps.length === 0) return null;
+function extractSessionTrace(rawSteps, parsedOpts) {
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) return null;
+  const { steps } = deduplicateTranscriptSteps(rawSteps);
+  if (steps.length === 0) return null;
 
   const turns = [];
   let transcriptMaxTokenLimit = null;
   let currentModel = "";
+  let activeConfigModel = "";
   let prevCtxTokens = 0;
   let prevModel = "";
   let prevPlannerMs = null;
+  let lastPlannerMs = null;
   let mediaLoadedSincePrev = false;
   let systemMsgSincePrev = false;
   let hasSeenPlanner = false;
@@ -286,6 +313,12 @@ function extractSessionTrace(steps, parsedOpts) {
     const step = steps[i];
     if (!step || typeof step !== "object") continue;
 
+    const stepType = typeof step.type === "string" ? step.type.toUpperCase() : "";
+    const stepModel = extractStepModelName(step);
+    if (stepModel && stepType !== "PLANNER_RESPONSE") {
+      activeConfigModel = stepModel;
+    }
+
     const stepLimit = readStepMaxTokenLimit(step);
     if (stepLimit !== null) {
       transcriptMaxTokenLimit = stepLimit;
@@ -295,12 +328,12 @@ function extractSessionTrace(steps, parsedOpts) {
       mediaLoadedSincePrev = true;
     }
 
-    const stepType = typeof step.type === "string" ? step.type.toUpperCase() : "";
-
     if (stepType === "SYSTEM_MESSAGE") {
       if (hasSeenPlanner) {
-        const msgText = typeof step.content === "string" ? step.content.trim() : "";
-        if (msgText.length > 0) systemMsgSincePrev = true;
+        const msgText = extractStepTextPayload(step).trim();
+        if (msgText.length > 0 && !TTL_KEEPALIVE_STEP_RE.test(msgText)) {
+          systemMsgSincePrev = true;
+        }
       }
       continue;
     }
@@ -313,21 +346,27 @@ function extractSessionTrace(steps, parsedOpts) {
 
     if (stepType !== "PLANNER_RESPONSE") continue;
 
-    const usage = extractStepTokenUsage(step);
+    const model = stepModel || activeConfigModel || "";
+    const usage = extractStepTokenUsage(step, { model: model || prevModel || currentModel });
     const tMs = parseTimeMs(step.created_at);
-    const model = typeof step.model === "string" ? step.model : "";
     const ctxTokens = usage.contextTokens;
 
     if (ctxTokens <= 0) {
-      if (!hasSeenPlanner && tMs !== null) hasSeenPlanner = true;
+      if (tMs !== null) {
+        lastPlannerMs = tMs;
+        if (!hasSeenPlanner) hasSeenPlanner = true;
+      }
       continue;
     }
 
     if (model) currentModel = model;
+    if (tMs !== null) lastPlannerMs = tMs;
     totalCacheCreationTokens += usage.cacheCreationTokens;
     totalCacheCreation1hTokens += usage.cacheCreation1hTokens;
 
-    const activeTurnProfile = resolveModelProfile(model || prevModel || currentModel);
+    const activeTurnProfile = resolveModelProfile(model || prevModel || currentModel, {
+      atMs: tMs ?? lastPlannerMs ?? parsedOpts.nowMs
+    });
     const activeMinCacheable = activeTurnProfile.minCacheableTokens ?? MIN_CACHEABLE_CONTEXT_TOKENS;
     if (usage.cacheCreation1hTokens > 0) {
       seen1hWriteByProfile.set(activeTurnProfile.id, true);
@@ -338,11 +377,12 @@ function extractSessionTrace(steps, parsedOpts) {
         ? Math.round((tMs - prevPlannerMs) / 1000)
         : null;
     const deltaTokens = hasSeenPlanner ? ctxTokens - prevCtxTokens : ctxTokens;
+    const isCacheReported = Boolean(usage.cacheReadReported);
 
     let obsWasBust = false;
     let obsBustCause = null;
 
-    if (hasSeenPlanner && prevCtxTokens >= activeMinCacheable) {
+    if (hasSeenPlanner && prevCtxTokens >= activeMinCacheable && isCacheReported) {
       const retainedRatio = prevCtxTokens > 0 ? usage.cacheReadTokens / prevCtxTokens : 1;
       const sameModel = !prevModel || !model || prevModel === model;
       // Align with cache-analyzer.js: Gemini 4 implicit caching re-processes the trailing
@@ -363,7 +403,13 @@ function extractSessionTrace(steps, parsedOpts) {
         (retainedRatio < BUST_DROP_RATIO || (prevCtxTokens >= 10000 && usage.cacheReadTokens === 0));
 
       if (!isBust) {
-        if (retainedRatio >= BUST_DROP_RATIO && usage.cacheReadTokens > 0 && gapSec !== null && sameModel) {
+        if (
+          retainedRatio >= BUST_DROP_RATIO &&
+          usage.cacheReadTokens > 0 &&
+          gapSec !== null &&
+          gapSec <= TTL_SAMPLE_MAX_SEC &&
+          sameModel
+        ) {
           const prevProfileMax = maxWarmGapByProfile.get(activeTurnProfile.id);
           if (prevProfileMax === undefined || gapSec > prevProfileMax) {
             maxWarmGapByProfile.set(activeTurnProfile.id, gapSec);
@@ -406,6 +452,7 @@ function extractSessionTrace(steps, parsedOpts) {
       gapSec,
       ctxTokens,
       cacheReadTokens: usage.cacheReadTokens,
+      cacheReadReported: isCacheReported,
       cacheCreationTokens: usage.cacheCreationTokens,
       cacheCreation1hTokens: usage.cacheCreation1hTokens,
       uncachedTokens: usage.inputTokens,
@@ -426,7 +473,9 @@ function extractSessionTrace(steps, parsedOpts) {
 
   if (turns.length === 0) return null;
 
-  const matchedProfile = resolveModelProfile(currentModel);
+  const matchedProfile = resolveModelProfile(currentModel, {
+    atMs: lastPlannerMs ?? prevPlannerMs ?? parsedOpts.nowMs
+  });
   const windowTokens =
     parsedOpts.explicitWindowTokens ??
     parsedOpts.explicitMaxTokenLimit ??
@@ -571,7 +620,7 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
 
   for (const trace of traces) {
     let sessCached = 0;
-    let sessUncached = 0;
+    let sessReportedInput = 0;
     let sessWrite = 0;
     let sessCostRaw = 0;
     let prevSimCtx = 0;
@@ -590,6 +639,21 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
       const turnIsExplicitWriteModel =
         turnBaseWriteMult > 1.0 || turnLongWriteMult > 1.0 || tRawPolicyWrite > 1.0;
       if (tRawPolicyWrite > maxWriteMultUsed) maxWriteMultUsed = tRawPolicyWrite;
+
+      if (turn.cacheReadReported === false) {
+        // Unreported cache-read telemetry: pass through cost without fabricating busts or polluting hit rate.
+        sessWrite += turn.cacheCreationTokens;
+        sessCostRaw += computeTokenCostUsd(
+          0,
+          turn.uncachedTokens,
+          turn.cacheCreationTokens,
+          turn.discountRate ?? trace.cacheDiscountRate,
+          tObsWrite,
+          turn.inputPricePer1M ?? trace.inputPricePer1M
+        );
+        prevSimCtx = simCtx;
+        continue;
+      }
 
       let simRead = 0;
       let simWrite = 0;
@@ -713,7 +777,7 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
 
       sessCached += simRead;
       sessWrite += simWrite;
-      sessUncached += simUncached;
+      sessReportedInput += simRead + simUncached + simWrite;
       // When transcripts omit cache_creation_tokens, observed baseline bills uncached tokens at 1.0x.
       // Use the relative multiplier ratio `tRawPolicyWrite / tObsWrite` whenever `tObsWrite > 1.0` so
       // replaying the observed tier stays 0% bias while preserving the real 5m (1.25x) vs 1h (2.0x)
@@ -736,7 +800,7 @@ function replayTtlPolicy(traces, parsedOpts, observedCostUsd, { id, label, ttlSe
 
     totalCached += sessCached;
     totalWriteTokens += sessWrite;
-    totalInput += sessCached + sessUncached + sessWrite;
+    totalInput += sessReportedInput;
     totalCostUsd += roundUsd(sessCostRaw);
   }
 
@@ -795,8 +859,7 @@ function replayColdBoundaryCompactPolicy(traces, observedCostUsd) {
 
   for (const trace of traces) {
     let sessCached = 0;
-    let sessUncached = 0;
-    let sessWrite = 0;
+    let sessReportedInput = 0;
     let sessCostRaw = 0;
     let episodeReduction = 0;
     let prevSimCtx = 0;
@@ -876,9 +939,10 @@ function replayColdBoundaryCompactPolicy(traces, observedCostUsd) {
         simUncached = split.simUncached;
       }
 
-      sessCached += simRead;
-      sessWrite += simWrite;
-      sessUncached += simUncached;
+      if (turn.cacheReadReported !== false) {
+        sessCached += simRead;
+        sessReportedInput += simRead + simUncached + simWrite;
+      }
       sessCostRaw += computeTokenCostUsd(
         simRead,
         simUncached,
@@ -891,7 +955,7 @@ function replayColdBoundaryCompactPolicy(traces, observedCostUsd) {
     }
 
     totalCached += sessCached;
-    totalInput += sessCached + sessUncached + sessWrite;
+    totalInput += sessReportedInput;
     totalCostUsd += roundUsd(sessCostRaw);
   }
 
@@ -933,8 +997,7 @@ function replayCutoffPolicy(traces, observedCostUsd, { id, label, cutoffBytes, s
 
   for (const trace of traces) {
     let sessCached = 0;
-    let sessUncached = 0;
-    let sessWrite = 0;
+    let sessReportedInput = 0;
     let sessCostRaw = 0;
     let cumulativeAvoided = 0;
     let prevSimCtx = 0;
@@ -1006,9 +1069,10 @@ function replayCutoffPolicy(traces, observedCostUsd, { id, label, cutoffBytes, s
         }
       }
 
-      sessCached += simRead;
-      sessWrite += simWrite;
-      sessUncached += simUncached;
+      if (turn.cacheReadReported !== false) {
+        sessCached += simRead;
+        sessReportedInput += simRead + simUncached + simWrite;
+      }
       sessCostRaw += computeTokenCostUsd(
         simRead,
         simUncached,
@@ -1021,7 +1085,7 @@ function replayCutoffPolicy(traces, observedCostUsd, { id, label, cutoffBytes, s
     }
 
     totalCached += sessCached;
-    totalInput += sessCached + sessUncached + sessWrite;
+    totalInput += sessReportedInput;
     totalCostUsd += roundUsd(sessCostRaw);
   }
 
@@ -1387,10 +1451,11 @@ export function simulateCachePolicies(sessions, options = {}) {
   }
 
   const observedCostUsd = roundUsd(observedDiag.estimatedInputCostUsd || 0);
-  const observedTotalInput =
-    (observedDiag.cachedTokensTotal || 0) +
-    (observedDiag.uncachedInputTokensTotal || 0) +
-    (observedDiag.cacheCreationTokensTotal || 0);
+  const observedTotalInput = Number.isFinite(observedDiag.reportedInputTokensTotal)
+    ? observedDiag.reportedInputTokensTotal
+    : (observedDiag.cachedTokensTotal || 0) +
+      (observedDiag.uncachedInputTokensTotal || 0) +
+      (observedDiag.cacheCreationTokensTotal || 0);
 
   const observedNotes =
     observedDiag.turnsWithUsage > 0

@@ -1265,7 +1265,8 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
     const recentPendingSlow = extractLivePendingSlowCalls(existing, now, 60_000);
     const existingSlowToolRunning = Boolean(
       existing &&
-        existing.phase === WATCHDOG_PHASES.TOOL_RUNNING &&
+        (existing.phase === WATCHDOG_PHASES.TOOL_RUNNING ||
+          existing.phase === WATCHDOG_PHASES.SUBAGENT_BG) &&
         existingTier >= 3 &&
         now - (existing.phaseChangedTs || 0) < 60_000
     );
@@ -1409,7 +1410,8 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
         !matchedActiveById &&
         String(toolName || "").trim() &&
         existing &&
-        existing.phase === WATCHDOG_PHASES.TOOL_RUNNING &&
+        (existing.phase === WATCHDOG_PHASES.TOOL_RUNNING ||
+          existing.phase === WATCHDOG_PHASES.SUBAGENT_BG) &&
         existingTier >= 3 &&
         completedTier < existingTier &&
         cls.activeTool !== existing.activeTool &&

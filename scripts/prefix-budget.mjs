@@ -954,13 +954,24 @@ export async function auditPrefixBudget(rootDir = REPO_ROOT, options = {}) {
     const stableOnlyTokens = brake.tokens + reference.frontmatterTokens + tools.tokens + stableTokens;
     const errorBandPct = ESTIMATOR_ERROR_BAND_PCT;
     const upperBoundTokens = Math.ceil(totalTokens * (1 + errorBandPct / 100));
-    const exceedsBudget = totalTokens > TOKEN_WARN_LIMIT;
-    const exceedsUpperBound = upperBoundTokens > TOKEN_WARN_LIMIT;
+    const upperBoundWithMetadata = Math.ceil(totalTokensWithMetadata * (1 + errorBandPct / 100));
+    const hasCustomAgents = agentMetadata.agentCount > 0;
+    const exceedsBudget = totalTokensWithMetadata > TOKEN_WARN_LIMIT;
+    const exceedsUpperBound = upperBoundWithMetadata > TOKEN_WARN_LIMIT;
     const warnings = [];
     if (exceedsBudget) {
-      warnings.push(`Full catalog and prefix (${totalTokens} est. tokens) exceeds recommended ${TOKEN_WARN_LIMIT}-token budget.`);
+      warnings.push(
+        `Full catalog, prefix, and metadata (${totalTokensWithMetadata} est. tokens; core=${totalTokens}, metadata=${metadataTokens}) exceeds recommended ${TOKEN_WARN_LIMIT}-token budget.`
+      );
     } else if (exceedsUpperBound) {
-      warnings.push(`Full catalog and prefix upper bound (${upperBoundTokens} tok at +${errorBandPct}%) exceeds ${TOKEN_WARN_LIMIT}-token budget.`);
+      warnings.push(
+        `Full catalog, prefix, and metadata upper bound (${upperBoundWithMetadata} tok at +${errorBandPct}%; core=${upperBoundTokens}) exceeds ${TOKEN_WARN_LIMIT}-token budget.`
+      );
+    }
+    if (hasCustomAgents) {
+      warnings.push(
+        `Detected ${agentMetadata.agentCount} custom agent file(s) under agents/*.md (${agentMetadata.files.map((f) => f.file).join(", ")}); custom plugin agents risk Antigravity Issue #1890 4x quota billing and are forbidden.`
+      );
     }
     if (!tools.canonical) {
       warnings.push("MCP tools/list output is not canonically sorted/serialized.");
@@ -980,6 +991,8 @@ export async function auditPrefixBudget(rootDir = REPO_ROOT, options = {}) {
       totalTokensWithMetadata,
       errorBandPct,
       upperBoundTokens,
+      upperBoundWithMetadata,
+      hasCustomAgents,
       exceedsBudget,
       exceedsUpperBound,
       warning,
@@ -1027,7 +1040,7 @@ function formatHumanReport(report) {
           `| 6. agents metadata | \`agents/*.md\` (${agentMetadata.agentCount} agents) | ${agentMetadata.bytes} | ${agentMetadata.chars} | ${agentMetadata.tokens} | discovery name+description |`
         ]
       : []),
-    `| **Full catalog + prefix** | All tool definitions | **${report.totalBytes}** | **${report.totalChars}** | **${report.totalTokens}** | budget <= ${report.budgetLimitTokens} tok (±${report.errorBandPct}% band -> <= ${report.upperBoundTokens} tok; stable-only: ${report.stableOnlyTokens} tok; incl. metadata: ${report.totalTokensWithMetadata ?? report.totalTokens} tok) |`,
+    `| **Full catalog + prefix** | All tool definitions | **${report.totalBytes}** | **${report.totalChars}** | **${report.totalTokens}** | budget <= ${report.budgetLimitTokens} tok (±${report.errorBandPct}% band -> <= ${report.upperBoundTokens} tok; stable-only: ${report.stableOnlyTokens} tok; incl. metadata: ${report.totalTokensWithMetadata ?? report.totalTokens} tok, <= ${report.upperBoundWithMetadata ?? report.upperBoundTokens} tok) |`,
     "",
     report.configuredStartup
       ? `Configured Antigravity startup: ~${report.configuredStartup.estimatedTokens} plugin tokens including ${report.configuredStartup.toolCount} preloaded tool definitions (~${report.configuredStartup.estimatedTokensWithMetadata ?? report.configuredStartup.estimatedTokens} tok incl. MCP instructions & agent discovery metadata). Host wrappers are excluded.`
@@ -1130,7 +1143,13 @@ async function main() {
   } else {
     process.stdout.write(formatHumanReport(report) + "\n");
   }
-  if (report.exceedsBudget || report.exceedsUpperBound || !report.blocks?.tools?.canonical) {
+  if (
+    report.exceedsBudget ||
+    report.exceedsUpperBound ||
+    report.hasCustomAgents ||
+    (report.blocks?.agentMetadata?.agentCount || 0) > 0 ||
+    !report.blocks?.tools?.canonical
+  ) {
     process.exitCode = 1;
   }
 }

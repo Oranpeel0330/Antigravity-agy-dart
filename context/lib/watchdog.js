@@ -1168,8 +1168,14 @@ export class WatchdogMonitor {
       options.findTranscriptFn || ((convId) => findTranscriptForConversation(convId, { exactOnly: true }));
     this.lookupTitleFn =
       options.lookupTitleFn ||
-      ((convId, { transcriptPath } = {}) =>
-        transcriptPath ? lookupConversationTitle(convId, { transcriptPath, allowDefaultDb: false }) : "");
+      ((convId, { transcriptPath, allowMemoryTtlMs = 0, nowMs } = {}) =>
+        transcriptPath
+          ? lookupConversationTitle(convId, {
+              transcriptPath,
+              allowDefaultDb: false,
+              ...(allowMemoryTtlMs > 0 ? { allowMemoryTtlMs, nowMs } : {})
+            })
+          : "");
     this._hasCustomLookupSummary = typeof options.lookupSummaryFn === "function";
     this.lookupSummaryFn =
       options.lookupSummaryFn || ((convId, opts = {}) => lookupConversationSummary(convId, opts));
@@ -1693,18 +1699,22 @@ export class WatchdogMonitor {
     return false;
   }
 
-  _rememberSubagentIdentity(conversationId, isSubagent, { definitive = true, nowMs = this.nowFn() } = {}) {
+  _rememberSubagentIdentity(
+    conversationId,
+    isSubagent,
+    { definitive = true, nowMs = this.nowFn(), source = "", confirmedParent = false, leaseUpdatedTs = 0 } = {}
+  ) {
     if (!conversationId) return;
     if (this._subagentIdentityCache.size >= 512 && !this._subagentIdentityCache.has(conversationId)) {
       const oldest = this._subagentIdentityCache.keys().next().value;
       if (oldest !== undefined) this._subagentIdentityCache.delete(oldest);
     }
     const boolVal = Boolean(isSubagent);
-    const isDefinitive = boolVal || Boolean(definitive);
+    const isDefinitive = Boolean(definitive);
     const safeNow = Number(nowMs || 0);
     const expiresTs = isDefinitive ? Number.POSITIVE_INFINITY : safeNow + 15_000;
     const definitiveFreshUntilTs = boolVal
-      ? Number.POSITIVE_INFINITY
+      ? (isDefinitive ? Number.POSITIVE_INFINITY : safeNow + 15_000)
       : isDefinitive
         ? safeNow + 5 * 60_000
         : 0;
@@ -1712,7 +1722,10 @@ export class WatchdogMonitor {
       isSubagent: boolVal,
       definitive: isDefinitive,
       expiresTs,
-      definitiveFreshUntilTs
+      definitiveFreshUntilTs,
+      source,
+      confirmedParent: Boolean(confirmedParent),
+      leaseUpdatedTs: Number(leaseUpdatedTs || 0)
     });
   }
 
@@ -1761,7 +1774,10 @@ export class WatchdogMonitor {
   _getCachedConversationApiRecord(conversationId, nowMs = this.nowFn()) {
     const entry = this._convApiCache.get(conversationId);
     if (!entry) return null;
-    if (nowMs >= entry.expiresAt) return null;
+    if (nowMs >= entry.expiresAt) {
+      this._convApiCache.delete(conversationId);
+      return null;
+    }
     return entry.record || null;
   }
 
@@ -1783,7 +1799,7 @@ export class WatchdogMonitor {
     }
     if (!force) {
       const cached = this._getCachedConversationApiRecord(cleanId, nowMs);
-      if (cached) return cached;
+      if (cached) return cached.negative ? null : cached;
     }
     if (this._convApiInFlight.has(cleanId)) return null;
     this._convApiInFlight.add(cleanId);
@@ -1801,16 +1817,44 @@ export class WatchdogMonitor {
       }
       if (res && res.ok && res.found) {
         this._rememberConversationApiRecord(cleanId, res, doneNow, 15_000);
-        if (res.isSubagent) {
-          this._rememberSubagentIdentity(cleanId, true, { definitive: true, nowMs: doneNow });
+        const apiHasParent = Boolean(res.parentConversationId && res.parentConversationId !== cleanId);
+        const apiIsBattleBranch = Boolean(res.isBattleMode) && !apiHasParent;
+        const apiRootOnly =
+          !apiHasParent && Boolean(res.rootConversationId && res.rootConversationId !== cleanId);
+        if (apiIsBattleBranch) {
+          const prevCached = this._subagentIdentityCache.get(cleanId);
+          if (prevCached && prevCached.isSubagent && !prevCached.confirmedParent) {
+            this._subagentIdentityCache.delete(cleanId);
+          }
+        } else if (res.isSubagent) {
+          this._rememberSubagentIdentity(cleanId, true, {
+            definitive: !apiRootOnly,
+            confirmedParent: apiHasParent,
+            source: apiRootOnly ? "api_root_only" : "api",
+            nowMs: doneNow
+          });
         }
         if (res.archived && !res.isSubagent && activeStore) {
           this._maybeDistillArchivedConversation(activeStore, cleanId);
         }
         return res;
       }
+      // Bounded short negative cache on GetConversation failure/not_found to stop idle polling storms
+      this._rememberConversationApiRecord(
+        cleanId,
+        { ok: Boolean(res?.ok), found: false, negative: true, error: String(res?.error || "") },
+        doneNow,
+        10_000
+      );
       return null;
     } catch {
+      const errNow = this.nowFn();
+      this._rememberConversationApiRecord(
+        cleanId,
+        { ok: false, found: false, negative: true, error: "exception" },
+        errNow,
+        10_000
+      );
       return null;
     } finally {
       this._convApiInFlight.delete(cleanId);
@@ -1866,23 +1910,70 @@ export class WatchdogMonitor {
           ? readWatchdogLease(store, cleanId)
           : null;
 
+    const nowMs = this.nowFn();
+    const leaseHasParent = Boolean(lease && lease.parentConversationId && lease.parentConversationId !== cleanId);
+    const leaseHasDistinctRoot = Boolean(lease && lease.rootSessionId && lease.rootSessionId !== cleanId);
+    const leaseHasHeadlessPrompt = Boolean(lease && lease.lastUserInput && isHeadlessWorkerPrompt(lease.lastUserInput));
+    const leaseIsPrimaryClean = Boolean(
+      lease &&
+        !lease.isSubagent &&
+        !leaseHasParent &&
+        !leaseHasDistinctRoot &&
+        !leaseHasHeadlessPrompt
+    );
+
     if (lease) {
       if (
         lease.isSubagent ||
-        (lease.parentConversationId && lease.parentConversationId !== cleanId) ||
-        (lease.rootSessionId && lease.rootSessionId !== cleanId) ||
-        (lease.lastUserInput && isHeadlessWorkerPrompt(lease.lastUserInput))
+        leaseHasParent ||
+        leaseHasDistinctRoot ||
+        leaseHasHeadlessPrompt
       ) {
-        this._rememberSubagentIdentity(cleanId, true, { definitive: true });
+        const confirmedByLease = Boolean(
+          leaseHasParent || lease.battleWorkerConfirmed === true || leaseHasHeadlessPrompt
+        );
+        const isLegacyRootOnly = !confirmedByLease && leaseHasDistinctRoot;
+        this._rememberSubagentIdentity(cleanId, true, {
+          definitive: !isLegacyRootOnly,
+          confirmedParent: confirmedByLease,
+          source: isLegacyRootOnly ? "lease_root_only" : "lease",
+          leaseUpdatedTs: lease.updatedTs || 0,
+          nowMs
+        });
         return true;
       }
     }
 
-    const nowMs = this.nowFn();
+    // Invalidate stale unconfirmed subagent cache entries when a legacy Battle Mode branch
+    // lease self-heals back to a primary conversation (`isSubagent: false`, `rootSessionId === cleanId`).
+    const existingCached = this._subagentIdentityCache.get(cleanId);
+    if (
+      existingCached &&
+      existingCached.isSubagent &&
+      !existingCached.confirmedParent &&
+      leaseIsPrimaryClean &&
+      (existingCached.source === "lease" ||
+        existingCached.source === "lease_root_only" ||
+        existingCached.source === "api_root_only")
+    ) {
+      this._subagentIdentityCache.delete(cleanId);
+    }
+
     const apiRec = this._getCachedConversationApiRecord(cleanId, nowMs);
-    if (apiRec && apiRec.found && apiRec.isSubagent) {
-      this._rememberSubagentIdentity(cleanId, true, { definitive: true, nowMs });
-      return true;
+    if (apiRec && apiRec.found) {
+      const apiHasParent = Boolean(apiRec.parentConversationId && apiRec.parentConversationId !== cleanId);
+      const apiIsBattleBranch = Boolean(apiRec.isBattleMode) && !apiHasParent;
+      const apiRootOnly =
+        !apiHasParent && Boolean(apiRec.rootConversationId && apiRec.rootConversationId !== cleanId);
+      if (!apiIsBattleBranch && apiRec.isSubagent) {
+        this._rememberSubagentIdentity(cleanId, true, {
+          definitive: !apiRootOnly,
+          confirmedParent: apiHasParent,
+          source: apiRootOnly ? "api_root_only" : "api",
+          nowMs
+        });
+        return true;
+      }
     }
     this._scheduleConversationApiRefresh(store, cleanId, nowMs);
 
@@ -1948,6 +2039,7 @@ export class WatchdogMonitor {
       } catch {}
     }
 
+    let genesisDetected = false;
     if (!detected && txPath) {
       try {
         this.tailReadCount += 1;
@@ -1955,6 +2047,7 @@ export class WatchdogMonitor {
         if (genesisCls === "subagent") {
           detected = true;
           definitive = true;
+          genesisDetected = true;
         } else if (genesisCls === "human") {
           definitive = true;
         }
@@ -1965,7 +2058,12 @@ export class WatchdogMonitor {
       definitive = true;
     }
 
-    this._rememberSubagentIdentity(cleanId, detected, { definitive, nowMs });
+    this._rememberSubagentIdentity(cleanId, detected, {
+      definitive,
+      confirmedParent: Boolean(detected && (discoveredParent || summaryFound || genesisDetected)),
+      source: detected ? (discoveredParent || summaryFound ? "summary" : "genesis") : "lookup",
+      nowMs
+    });
 
     if (detected && store) {
       if (lease && !lease.isSubagent) {
@@ -1990,7 +2088,7 @@ export class WatchdogMonitor {
     return detected;
   }
 
-  _isConversationKilled(store, conversationId, leaseInput = null) {
+  _isConversationKilled(store, conversationId, leaseInput = null, { allowMemoryTtlMs = 0, nowMs = this.nowFn() } = {}) {
     const cleanId = sanitizeConversationId(conversationId);
     if (!cleanId || cleanId === "__unbound__") return false;
     const lease =
@@ -2005,7 +2103,16 @@ export class WatchdogMonitor {
     try {
       const summary = this.lookupSummaryFn?.(cleanId, {
         transcriptPath: txPath,
-        allowDefaultDb
+        allowDefaultDb,
+        ...(allowMemoryTtlMs > 0
+          ? {
+              allowMemoryTtlMs,
+              nowMs,
+              onStatSync: (n) => {
+                if (Number.isFinite(n) && n > 0) this.statSyncCount += n;
+              }
+            }
+          : {})
       });
       if (summary && summary.killed === true) {
         if (store) {
@@ -2104,10 +2211,9 @@ export class WatchdogMonitor {
     } catch {}
   }
 
-  _isConversationArchived(store, conversationId, leaseInput = null) {
+  _isConversationArchived(store, conversationId, leaseInput = null, { allowMemoryTtlMs = 0, nowMs = this.nowFn() } = {}) {
     const cleanId = sanitizeConversationId(conversationId);
     if (!cleanId || cleanId === "__unbound__") return false;
-    const nowMs = this.nowFn();
     const apiRec = this._getCachedConversationApiRecord(cleanId, nowMs);
     if (apiRec && apiRec.found) {
       if (apiRec.archived && !apiRec.isSubagent) {
@@ -2129,7 +2235,16 @@ export class WatchdogMonitor {
       const summary = this.lookupSummaryFn?.(cleanId, {
         transcriptPath: txPath,
         allowDefaultDb,
-        checkArchived: true
+        checkArchived: true,
+        ...(allowMemoryTtlMs > 0
+          ? {
+              allowMemoryTtlMs,
+              nowMs,
+              onStatSync: (n) => {
+                if (Number.isFinite(n) && n > 0) this.statSyncCount += n;
+              }
+            }
+          : {})
       });
       if (summary && summary.archived === true) {
         if (!lease?.isSubagent && !summary.isSubagent && !summary.parentConversationId) {
@@ -2391,11 +2506,12 @@ export class WatchdogMonitor {
     return Boolean(ttlDesktopNotifyEnabled || desktopNotifyEnabled);
   }
 
-  _enrichNotificationLeaseIdentity(lease) {
+  _enrichNotificationLeaseIdentity(lease, { allowMemoryTtlMs = 0, nowMs = this.nowFn() } = {}) {
     if (!lease || lease.convTitle) return lease;
     try {
       const fallbackTitle = this.lookupTitleFn?.(lease.conversationId, {
-        transcriptPath: lease.transcriptPath || ""
+        transcriptPath: lease.transcriptPath || "",
+        ...(allowMemoryTtlMs > 0 ? { allowMemoryTtlMs, nowMs } : {})
       });
       if (typeof fallbackTitle === "string" && fallbackTitle.trim()) {
         return { ...lease, convTitle: sanitizeWatchdogText(fallbackTitle, 36) };
@@ -2681,7 +2797,11 @@ export class WatchdogMonitor {
       }
     } catch {}
     if (rolledBack && mode === "subagent") {
-      this._rememberSubagentIdentity(convId, true, { definitive: true });
+      this._rememberSubagentIdentity(convId, true, {
+        definitive: true,
+        confirmedParent: true,
+        source: "keepalive_rollback"
+      });
       try {
         const curLease = readWatchdogLease(store, convId);
         if (curLease && !curLease.isSubagent) {
@@ -2888,6 +3008,20 @@ export class WatchdogMonitor {
         continue;
       }
 
+      // Layer-3 cold-miss circuit breaker (0 fs.statSync): verify any unverified auto or manual
+      // keepalive round whose transcript flushed AFTER Stop hook ran.
+      // Runs BEFORE `usedCount >= maxCount` so the circuit breaker remains reachable under the
+      // default `ttlKeepaliveMaxCount = 1`.
+      if (hasPendingKeepaliveColdCheck(kaState)) {
+        const delayed = this._runDelayedColdMissCheck(store, lease.conversationId, workingLease, kaState, nowWallMs);
+        if (delayed.coldTripped) {
+          continue;
+        }
+        if (delayed.checked && typeof store.getTtlKeepaliveState === "function") {
+          kaState = store.getTtlKeepaliveState(lease.conversationId);
+        }
+      }
+
       if (kaState.usedCount >= maxCount) {
         if (kaState.lastIdleAnchorTs > 0 && kaState.lastIdleAnchorTs !== idleAnchorTs) {
           exhaustedConvMap.set(lease.conversationId, {
@@ -2901,18 +3035,6 @@ export class WatchdogMonitor {
       if (isFixedInterval ? timing.idleSec < fixedTriggerAtSec : remSec > effectiveTriggerLeadSec) {
         coveredConvIds.add(lease.conversationId);
         continue;
-      }
-
-      // Layer-3 cold-miss circuit breaker (0 fs.statSync): verify any unverified auto or manual
-      // keepalive round whose transcript flushed AFTER Stop hook ran.
-      if (hasPendingKeepaliveColdCheck(kaState)) {
-        const delayed = this._runDelayedColdMissCheck(store, lease.conversationId, workingLease, kaState, nowWallMs);
-        if (delayed.coldTripped) {
-          continue;
-        }
-        if (delayed.checked && typeof store.getTtlKeepaliveState === "function") {
-          kaState = store.getTtlKeepaliveState(lease.conversationId);
-        }
       }
 
       // Pre-emptive short-cliff churn breaker (#1665/#1720): pause auto-keepalive without
@@ -3742,12 +3864,12 @@ export class WatchdogMonitor {
       const dedupKey = `${lease.conversationId}:${idleAnchorTs}`;
       if (this._ttlNotifiedKeys.get(lease.conversationId) === dedupKey) continue;
       if (this._lastTtlNotifyGlobalTs > 0 && nowWallMs - this._lastTtlNotifyGlobalTs < 60_000) continue;
-      if (this._isConversationKilled(store, lease.conversationId, lease)) continue;
-      if (this._isConversationArchived(store, lease.conversationId, lease)) continue;
+      // Resolve per-window overrides before summary lookups and enforce allowMemoryTtlMs (0 fs.statSync when idle).
+      if (!this._resolveTtlKeepaliveEnabled(store, cfg, lease.conversationId, lease)) continue;
+      if (this._isConversationKilled(store, lease.conversationId, lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs })) continue;
+      if (this._isConversationArchived(store, lease.conversationId, lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs })) continue;
 
       const ttlAlertMetaKey = `cache_alert:${lease.conversationId}:ttl_desktop`;
-      // Resolve per-window overrides before claiming either kind of TTL popup.
-      if (!this._resolveTtlKeepaliveEnabled(store, cfg, lease.conversationId, lease)) continue;
       if (store && (typeof store.getTimedMeta === "function" || typeof store.getMeta === "function")) {
         const claimTtlPopup = () => {
           if (typeof store.getMeta === "function") {
@@ -3794,7 +3916,7 @@ export class WatchdogMonitor {
       }
 
       const isZh = uiLang === "zh";
-      const notifyLease = this._enrichNotificationLeaseIdentity(lease);
+      const notifyLease = this._enrichNotificationLeaseIdentity(lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs });
       const { titleTag, bodyPrefix } = buildWindowNotificationPrefix(notifyLease, { isZh });
       const ctxLabel = ctxTokens >= 1000 ? `${Math.round(ctxTokens / 1000)}k ` : "";
       const title = exhaustedInfo
@@ -3917,8 +4039,8 @@ export class WatchdogMonitor {
       const flightKey = `ka:${lease.conversationId}:${dedupKey}`;
       if (this._remoteKeepaliveExhaustedSent.get(lease.conversationId) === dedupKey) continue;
       if (!this._canAttemptRemoteAlert(flightKey, nowWallMs)) continue;
-      if (this._isConversationKilled(store, lease.conversationId, lease)) continue;
-      if (this._isConversationArchived(store, lease.conversationId, lease)) continue;
+      if (this._isConversationKilled(store, lease.conversationId, lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs })) continue;
+      if (this._isConversationArchived(store, lease.conversationId, lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs })) continue;
 
       const metaKey = `cache_alert:${lease.conversationId}:ka_remote`;
       try {
@@ -3934,7 +4056,7 @@ export class WatchdogMonitor {
         }
       } catch {}
 
-      const notifyLease = this._enrichNotificationLeaseIdentity(lease);
+      const notifyLease = this._enrichNotificationLeaseIdentity(lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs });
       const notifyWsLabel =
         notifyLease.workspaceLabel ||
         (notifyLease.cwd ? formatWorkspaceWindowLabel(notifyLease.cwd) : "");
@@ -4039,11 +4161,11 @@ export class WatchdogMonitor {
       const needRemote =
         wantRemote && !alreadyRemoteSent && this._canAttemptRemoteAlert(wmFlightKey, nowWallMs);
       if (!needDesktop && !needRemote) continue;
-      if (this._isConversationKilled(store, lease.conversationId, lease)) continue;
-      if (this._isConversationArchived(store, lease.conversationId, lease)) continue;
+      if (this._isConversationKilled(store, lease.conversationId, lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs })) continue;
+      if (this._isConversationArchived(store, lease.conversationId, lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs })) continue;
 
       const isZh = uiLang === "zh";
-      const notifyLease = this._enrichNotificationLeaseIdentity(lease);
+      const notifyLease = this._enrichNotificationLeaseIdentity(lease, { allowMemoryTtlMs: 15_000, nowMs: nowWallMs });
       const notifyWsLabel =
         notifyLease.workspaceLabel ||
         (notifyLease.cwd ? formatWorkspaceWindowLabel(notifyLease.cwd) : "");
@@ -5053,6 +5175,12 @@ export class WatchdogMonitor {
             return { ...this._buildIdleEvaluation(healedLease, nowWallMs), subphase: "idle", selfHealed: false };
           }
           if (cas.written) {
+            if (!healedLease.isSubagent) {
+              const prevSub = this._subagentIdentityCache.get(healedLease.conversationId);
+              if (prevSub && prevSub.isSubagent && !prevSub.confirmedParent) {
+                this._subagentIdentityCache.delete(healedLease.conversationId);
+              }
+            }
             st.lastLeaseUpdatedTs = nowWallMs;
             st.sleepGraceMs = 0;
             st.lastSleepJumpWallMs = 0;
@@ -5164,6 +5292,12 @@ export class WatchdogMonitor {
         return { ...this._buildIdleEvaluation(retiredLease, nowWallMs), subphase: "idle", selfHealed: false };
       }
       if (cas.written) {
+        if (!retiredLease.isSubagent) {
+          const prevSub = this._subagentIdentityCache.get(retiredLease.conversationId);
+          if (prevSub && prevSub.isSubagent && !prevSub.confirmedParent) {
+            this._subagentIdentityCache.delete(retiredLease.conversationId);
+          }
+        }
         st.lastLeaseUpdatedTs = nowWallMs;
         st.sleepGraceMs = 0;
         st.lastSleepJumpWallMs = 0;

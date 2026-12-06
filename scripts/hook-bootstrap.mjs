@@ -37,6 +37,8 @@ export function buildHookBootstrapCommand(pluginName = "agy-dart", relScriptPath
   }
   const rawPinned = typeof pinnedRoot === "string" ? pinnedRoot.trim() : "";
   const pinnedExpr = rawPinned ? pinnedRootExpression(rawPinned) : INSTALL_ROOT_SLOT;
+  const isStopHook = parts[1].toLowerCase() === "stop.mjs";
+  const importFallbackExpr = isStopHook ? "{decision:/allow/.source}" : "{}";
   // Universal polyglot JS bootstrapper (`node -e /\''/;...;//'`):
   // - Zero double quotes, zero spaces, zero &, |, <, >, $, `, %, !
   // - Executes identically under POSIX `sh -c`, Windows `cmd /d /s /c` (`shell: true`),
@@ -44,7 +46,8 @@ export function buildHookBootstrapCommand(pluginName = "agy-dart", relScriptPath
   // - Never scans untrusted `process.cwd()` or ancestor `.agents/plugins/*`; resolves only
   //   trusted env/config roots (plus hex-encoded `pinnedRoot` for explicit --project/--target).
   // - Verifies `realpathSync(script)` & `realpathSync(plugin.json)` stay inside `realpathSync(root)`
-  //   and are regular files before dynamic `import()`, failing open to `{}` on missing/invalid files.
+  //   and are regular files before dynamic `import()`, failing open cleanly on missing/invalid files
+  //   (Stop hook emits `{"decision":"allow"}` on import failure).
   const js =
     `Promise.all([import(/node:fs/.source),import(/node:path/.source),import(/node:os/.source),import(/node:url/.source)])` +
     `.then(function(a,f,p,o,u,e,n,s0,s1,g,cg,pl,h,cs,ok,tg){` +
@@ -61,7 +64,7 @@ export function buildHookBootstrapCommand(pluginName = "agy-dart", relScriptPath
     `cs.forEach(function(c,d,s,m,rd,rs,rm){if(tg){}else{if(c){d=p.resolve(c);s=p.join(d,s0,s1);m=p.join(d,/plugin.json/.source);` +
     `try{if(f.existsSync(s)){if(f.existsSync(m)){rd=f.realpathSync(d);rs=f.realpathSync(s);rm=f.realpathSync(m);` +
     `if(ok(rd,rs)){if(ok(rd,rm)){if(JSON.parse(f.readFileSync(rm,/utf8/.source).trim()).name===n){tg=rs}}}}}}catch{}}}});` +
-    `tg?(process.argv[1]=tg,import(u.pathToFileURL(tg).href).catch(function(){console.log(JSON.stringify({}))})):console.log(JSON.stringify({}))` +
-    `}).catch(function(){console.log(JSON.stringify({}))})`;
+    `tg?(process.argv[1]=tg,import(u.pathToFileURL(tg).href).catch(function(){console.log(JSON.stringify(${importFallbackExpr}))})):console.log(JSON.stringify({}))` +
+    `}).catch(function(){console.log(JSON.stringify(${importFallbackExpr}))})`;
   return `node -e /\\''/;${js};//'`;
 }

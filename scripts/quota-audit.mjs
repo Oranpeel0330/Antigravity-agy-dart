@@ -16,7 +16,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { computeStepCostUsd, resolveModelPricing, resolveModelProfile, roundUsd } from "../context/lib/cache/profiles.js";
 import { getAntigravityBrainRoots } from "../context/lib/cache/transcript-locator.js";
-import { extractStepTokenUsage, parseTimeMs, parseTranscriptLines } from "../context/lib/cache/usage-normalizer.js";
+import {
+  deduplicateTranscriptSteps,
+  extractStepTokenUsage,
+  parseTimeMs,
+  parseTranscriptLines
+} from "../context/lib/cache/usage-normalizer.js";
 import { auditSafetyMonitor } from "../context/lib/safety-monitor-audit.js";
 import { stableSortObject } from "../context/lib/stable-json.js";
 import { auditCustomAgentsOnly } from "./cache-audit.mjs";
@@ -183,7 +188,8 @@ function readTranscriptStepsBounded(filePath) {
     }
   }
 
-  return { steps: parseTranscriptLines(text), mtimeMs: stat.mtimeMs, bytes: stat.size, truncated };
+  const { steps } = deduplicateTranscriptSteps(parseTranscriptLines(text));
+  return { steps, mtimeMs: stat.mtimeMs, bytes: stat.size, truncated };
 }
 
 function findTranscriptInConvDir(convDir) {
@@ -197,8 +203,22 @@ function findTranscriptInConvDir(convDir) {
   return null;
 }
 
-function discoverCandidateTranscripts(brainRoots, windowStartMs) {
+function findTranscriptForConvId(brainRoots, convId) {
+  if (typeof convId !== "string") return null;
+  const safeId = convId.trim();
+  if (!safeId || safeId.length > 128 || safeId === "." || safeId === ".." || safeId.includes("..")) return null;
+  if (!/^[A-Za-z0-9._-]+$/.test(safeId)) return null;
+  for (const root of brainRoots) {
+    const convDir = path.join(root, safeId);
+    const found = findTranscriptInConvDir(convDir);
+    if (found) return { convId: safeId, filePath: found.path, mtimeMs: found.mtimeMs, root };
+  }
+  return null;
+}
+
+function discoverCandidateTranscripts(brainRoots, windowStartMs, { includePreWindow = false } = {}) {
   const candidates = [];
+  const preWindowCandidates = [];
   const seenConvIds = new Set();
   const mtimeSlackMs = 120_000;
 
@@ -218,9 +238,13 @@ function discoverCandidateTranscripts(brainRoots, windowStartMs) {
         const convDir = path.join(root, convId);
         const found = findTranscriptInConvDir(convDir);
         if (!found) continue;
-        if (windowStartMs > 0 && found.mtimeMs < windowStartMs - mtimeSlackMs) continue;
         seenConvIds.add(convId);
-        candidates.push({ convId, filePath: found.path, mtimeMs: found.mtimeMs, root });
+        const rec = { convId, filePath: found.path, mtimeMs: found.mtimeMs, root };
+        if (windowStartMs > 0 && found.mtimeMs < windowStartMs - mtimeSlackMs) {
+          if (includePreWindow) preWindowCandidates.push(rec);
+          continue;
+        }
+        candidates.push(rec);
       }
     } finally {
       try {
@@ -230,6 +254,10 @@ function discoverCandidateTranscripts(brainRoots, windowStartMs) {
   }
 
   candidates.sort((a, b) => compareAscii(a.convId, b.convId));
+  if (includePreWindow) {
+    preWindowCandidates.sort((a, b) => b.mtimeMs - a.mtimeMs || compareAscii(a.convId, b.convId));
+    return { candidates, preWindowCandidates };
+  }
   return candidates;
 }
 
@@ -446,7 +474,9 @@ export function scanQuotaTranscripts({
       ? brainRoots.map((r) => path.resolve(r))
       : getAntigravityBrainRoots();
 
-  const candidates = discoverCandidateTranscripts(roots, windowStartMs);
+  const { candidates, preWindowCandidates } = discoverCandidateTranscripts(roots, windowStartMs, {
+    includePreWindow: true
+  });
   const convMap = new Map();
   const spawnedEdgeByChild = new Map(); // childConvId -> { parentConvId, typeName, role, invokedAtMs }
   const invocations = []; // All invoke_subagent calls in window (for audit visibility)
@@ -462,9 +492,9 @@ export function scanQuotaTranscripts({
     cacheSavingsUsd: 0
   });
 
-  for (const cand of candidates) {
+  const scanCandidateTranscript = (cand, { collectUsage = true } = {}) => {
     const { steps, mtimeMs } = readTranscriptStepsBounded(cand.filePath);
-    if (steps.length === 0) continue;
+    if (steps.length === 0) return null;
 
     let hasUserInput = false;
     let firstSenderParentId = null;
@@ -507,11 +537,21 @@ export function scanQuotaTranscripts({
         hasUserInput = true;
       }
 
-      if (!hasUserInput && !firstSenderParentId && stepType === "SYSTEM_MESSAGE") {
-        const text = extractStepText(step);
-        const senderMatch = text.match(/\[Message\][^\n]*\bsender=([A-Za-z0-9_-]{8,64})(?=\s|$)/);
-        if (senderMatch && !senderMatch[1].includes("/")) {
-          firstSenderParentId = senderMatch[1];
+      if (!hasUserInput && !firstSenderParentId) {
+        const metaParent =
+          step.parent_conversation_id ??
+          step.parentConversationId ??
+          step.metadata?.parent_conversation_id ??
+          step.metadata?.parentConversationId ??
+          "";
+        if (typeof metaParent === "string" && metaParent.trim() && metaParent.trim() !== cand.convId) {
+          firstSenderParentId = metaParent.trim();
+        } else if (stepType === "SYSTEM_MESSAGE") {
+          const text = extractStepText(step);
+          const senderMatch = text.match(/\[Message\][^\n]*\bsender=([A-Za-z0-9_-]{8,64})(?=\s|$)/);
+          if (senderMatch && !senderMatch[1].includes("/")) {
+            firstSenderParentId = senderMatch[1];
+          }
         }
       }
 
@@ -538,7 +578,7 @@ export function scanQuotaTranscripts({
           modelArg,
           isCustom: Boolean(typeName && !isBuiltin),
           invokedAtMs: stepTsMs,
-          inWindow: stepTsMs >= windowStartMs && stepTsMs <= windowEndMs
+          inWindow: collectUsage && stepTsMs >= windowStartMs && stepTsMs <= windowEndMs
         };
         pendingInvokes.push(rec);
         if (rec.inWindow) invocations.push(rec);
@@ -615,6 +655,8 @@ export function scanQuotaTranscripts({
         nonInvokePending -= 1;
       }
 
+      if (!collectUsage) continue;
+
       // Track latest explicit model across the conversation so model-less CHECKPOINT steps inherit it
       const explicitModel = typeof step.model === "string" && step.model.trim() ? step.model.trim() : "";
       if (explicitModel && explicitModel.toLowerCase() !== "unknown") {
@@ -623,15 +665,17 @@ export function scanQuotaTranscripts({
 
       // Aggregate windowed usage
       if (stepTsMs < windowStartMs || stepTsMs > windowEndMs) continue;
-      const usage = extractStepTokenUsage(step);
+      const modelName = explicitModel || lastKnownModel || "unknown";
+      const usage = extractStepTokenUsage(step, { model: modelName });
       if (usage.inputTokens === 0 && usage.cacheReadTokens === 0 && usage.cacheCreationTokens === 0 && usage.outputTokens === 0 && usage.thinkingTokens === 0) {
         continue;
       }
-      const modelName = explicitModel || lastKnownModel || "unknown";
       const stepPool = resolveQuotaPool(modelName);
       const { totalUsd, thinkingUsd, cacheSavingsUsd } = computeStepCostUsd(usage, modelName, stepTsMs);
       const stepThinking = usage.thinkingTokens || 0;
-      const stepOut = (usage.outputTokens || 0) + stepThinking;
+      const stepOut = usage.outputIncludesThinking
+        ? Math.max(usage.outputTokens || 0, stepThinking)
+        : (usage.outputTokens || 0) + stepThinking;
 
       const pu = agg.poolUsage[stepPool] || agg.poolUsage.other;
       pu.steps += 1;
@@ -688,11 +732,74 @@ export function scanQuotaTranscripts({
       if (agg.lastStepMs === null || stepTsMs > agg.lastStepMs) agg.lastStepMs = stepTsMs;
     }
 
-    convMap.set(cand.convId, {
+    const record = {
       ...agg,
       hasUserInput,
       firstSenderParentId
-    });
+    };
+    convMap.set(cand.convId, record);
+    return record;
+  };
+
+  for (const cand of candidates) {
+    scanCandidateTranscript(cand, { collectUsage: true });
+  }
+
+  // Hydrate ancestor transcripts whose mtimeMs predated windowStartMs so #1890 custom-agent 4x
+  // lineage detection works even when the spawning parent went idle before the window.
+  const ancestorQueue = [];
+  const queuedAncestors = new Set();
+  const enqueueAncestor = (parentId) => {
+    if (!parentId || convMap.has(parentId) || queuedAncestors.has(parentId)) return;
+    queuedAncestors.add(parentId);
+    ancestorQueue.push(parentId);
+  };
+  for (const info of convMap.values()) {
+    if (info.firstSenderParentId) enqueueAncestor(info.firstSenderParentId);
+  }
+  for (const edge of spawnedEdgeByChild.values()) {
+    if (edge.parentConvId) enqueueAncestor(edge.parentConvId);
+  }
+  const MAX_ANCESTOR_HYDRATIONS = 256;
+  let hydratedAncestors = 0;
+  while (ancestorQueue.length > 0 && hydratedAncestors < MAX_ANCESTOR_HYDRATIONS) {
+    const ancestorId = ancestorQueue.shift();
+    hydratedAncestors += 1;
+    const ancCand = findTranscriptForConvId(roots, ancestorId);
+    if (!ancCand) continue;
+    const ancInfo = scanCandidateTranscript(ancCand, { collectUsage: false });
+    if (ancInfo?.firstSenderParentId) {
+      enqueueAncestor(ancInfo.firstSenderParentId);
+    }
+  }
+
+  // Bounded fallback for subagents without an explicit sender=parentId header whose parent predated the window.
+  const unresolvedOrphans = new Set();
+  for (const info of convMap.values()) {
+    if (!info.hasUserInput && !spawnedEdgeByChild.has(info.convId)) {
+      unresolvedOrphans.add(info.convId);
+    }
+  }
+  if (unresolvedOrphans.size > 0 && preWindowCandidates.length > 0) {
+    const MAX_PREWINDOW_FALLBACK = 64;
+    let scannedPreWindow = 0;
+    for (const preCand of preWindowCandidates) {
+      if (unresolvedOrphans.size === 0 || scannedPreWindow >= MAX_PREWINDOW_FALLBACK) break;
+      if (convMap.has(preCand.convId)) continue;
+      scannedPreWindow += 1;
+      const ancInfo = scanCandidateTranscript(preCand, { collectUsage: false });
+      for (const orphanId of [...unresolvedOrphans]) {
+        if (spawnedEdgeByChild.has(orphanId)) {
+          unresolvedOrphans.delete(orphanId);
+        }
+      }
+      if (ancInfo?.firstSenderParentId && !convMap.has(ancInfo.firstSenderParentId)) {
+        const parentCand = findTranscriptForConvId(roots, ancInfo.firstSenderParentId);
+        if (parentCand) {
+          scanCandidateTranscript(parentCand, { collectUsage: false });
+        }
+      }
+    }
   }
 
   // Classify every conversation with transitive custom-agent lineage propagation
@@ -848,7 +955,7 @@ export function scanQuotaTranscripts({
     b.thinkingUsd += info.thinkingUsd;
     b.cacheSavingsUsd += info.cacheSavingsUsd;
 
-    const totalPrompt = info.inputTokens + info.cacheReadTokens;
+    const totalPrompt = info.inputTokens + info.cacheReadTokens + info.cacheCreationTokens;
     const cacheHitPct = totalPrompt > 0 ? roundNum((info.cacheReadTokens / totalPrompt) * 100, 1) : 0;
 
     const entry = {
@@ -860,6 +967,7 @@ export function scanQuotaTranscripts({
       steps: info.stepsInWindow,
       inputTokens: info.inputTokens,
       cacheReadTokens: info.cacheReadTokens,
+      cacheCreationTokens: info.cacheCreationTokens,
       outputTokens: info.outputTokens,
       thinkingTokens: info.thinkingTokens,
       cacheHitPct,
@@ -921,7 +1029,7 @@ export function scanQuotaTranscripts({
 
   const modelBreakdown = [...modelAggMap.values()]
     .map((m) => {
-      const mPrompt = m.inputTokens + m.cacheReadTokens;
+      const mPrompt = m.inputTokens + m.cacheReadTokens + m.cacheCreationTokens;
       return {
         model: m.model,
         pool: m.pool,
@@ -954,10 +1062,15 @@ export function scanQuotaTranscripts({
   const totalInput = buckets.main.inputTokens + buckets.builtin_subagent.inputTokens + buckets.custom_agent.inputTokens;
   const totalCacheRead =
     buckets.main.cacheReadTokens + buckets.builtin_subagent.cacheReadTokens + buckets.custom_agent.cacheReadTokens;
+  const totalCacheCreation =
+    buckets.main.cacheCreationTokens +
+    buckets.builtin_subagent.cacheCreationTokens +
+    buckets.custom_agent.cacheCreationTokens;
   const totalOutput = buckets.main.outputTokens + buckets.builtin_subagent.outputTokens + buckets.custom_agent.outputTokens;
   const totalSteps = buckets.main.steps + buckets.builtin_subagent.steps + buckets.custom_agent.steps;
+  const totalPromptAll = totalInput + totalCacheRead + totalCacheCreation;
   const overallCacheHitPct =
-    totalInput + totalCacheRead > 0 ? roundNum((totalCacheRead / (totalInput + totalCacheRead)) * 100, 1) : 0;
+    totalPromptAll > 0 ? roundNum((totalCacheRead / totalPromptAll) * 100, 1) : 0;
 
   for (const key of Object.keys(buckets)) {
     buckets[key].thinkingCostSharePct = computePctShare(buckets[key].thinkingUsd, buckets[key].usd1x);
@@ -982,6 +1095,7 @@ export function scanQuotaTranscripts({
     totalSteps,
     totalInputTokens: totalInput,
     totalCacheReadTokens: totalCacheRead,
+    totalCacheCreationTokens: totalCacheCreation,
     totalOutputTokens: totalOutput,
     totalThinkingTokens,
     overallCacheHitPct,
@@ -1585,9 +1699,13 @@ export function evaluateQuotaCalibration(
     };
   }
 
-  // Find latest decreasing pair ending at `latest`
+  // Find latest decreasing pair ending at `latest`, stopping at any weekly quota reset boundary
+  // (where remainingPct rose between consecutive marks).
   let fromMark = null;
   for (let i = validMarks.length - 2; i >= 0; i--) {
+    if (validMarks[i + 1].remainingPct > validMarks[i].remainingPct) {
+      break;
+    }
     if (validMarks[i].tsMs < latest.tsMs && validMarks[i].remainingPct > latest.remainingPct) {
       fromMark = validMarks[i];
       break;

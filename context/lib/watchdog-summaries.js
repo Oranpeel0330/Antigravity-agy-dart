@@ -180,7 +180,7 @@ export function resolveCandidateTranscriptPath(
   return "";
 }
 
-export function readConversationParentId(db, conversationId, summaryParent) {
+export function readConversationParentId(db, conversationId, summaryParent, errorState = null) {
   const parent = sanitizeConversationId(summaryParent);
   if (parent && parent !== conversationId) return parent;
   try {
@@ -188,7 +188,10 @@ export function readConversationParentId(db, conversationId, summaryParent) {
       "SELECT parent_id FROM conversation_parents WHERE conversation_id = ? AND parent_id <> conversation_id LIMIT 1"
     ).get(conversationId);
     return sanitizeConversationId(link?.parent_id);
-  } catch {
+  } catch (err) {
+    if (errorState && isSqliteBusyOrLockError(err)) {
+      errorState.hadError = true;
+    }
     return "";
   }
 }
@@ -1095,7 +1098,9 @@ export function lookupConversationSummary(conversationId, options = {}) {
       if (lastQueryErr) {
         throw lastQueryErr;
       }
-      const dbParent = readConversationParentId(db, safeId, row?.parent_conversation_id);
+      const parentErrState = { hadError: false };
+      const dbParent = readConversationParentId(db, safeId, row?.parent_conversation_id, parentErrState);
+      if (parentErrState.hadError) hadDbError = true;
       if (row || dbParent) {
         row ??= {};
         const dbTitle = typeof row.title === "string" ? sanitizeWatchdogText(row.title, 36) : "";

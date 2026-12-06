@@ -6419,7 +6419,7 @@ function fitRunCheckHeading(block, spec, chars, bytes, reservedChars, reservedBy
   }
   const command = spec.command.replace(/[\r\n]+/g, " ");
   const named = `## [${block.badge}] ${spec.name}\n$ ${command}\n`;
-  if (named.length < chars && escapedTextBytes(named) < bytes) return named;
+  if (named.length <= chars - reservedChars && escapedTextBytes(named) <= bytes - reservedBytes) return named;
   // Preserve the parser's delimiters. Clipping the heading and appending a
   // diagnostic to that same line turns the diagnostic into part of the name.
   const heading = `## [${block.badge}]\n`;

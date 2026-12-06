@@ -2951,10 +2951,200 @@ function extractReferencedIdentifiers(snippet, langGroup) {
   return ids;
 }
 
+const POST_COMPACT_COLD_BOUNDARY_RE =
+  /(?:post[_-]?compact|compact(?:ed|ion|episode|boundary|event|cycle|epoch|key|id|turn|seq)|after[_-]?compact|cold[_-]?boundary)/i;
+const LITERAL_SENTINEL_RE = /^(?:true|false|null|undefined|NaN|Infinity|-?\d+(?:\.\d+)?|""|''|``|"[^"]*"|'[^']*'|`[^`]*`)$/;
+const ONE_SHOT_NEGATED_GUARD_RE =
+  /!\s*(?:[\w$.]+\s*\.\s*has\s*\(|(?:already|has|was|is)?(?:Injected|Sent|Emitted|Handled|Applied|Seen|Recorded|Consumed|Done)\w*\b|[\w$.]*(?:dedup|seen|injected|emitted|consumed|handled)\w*)/i;
+const ONE_SHOT_PERSIST_RE =
+  /(?:\.\s*(?:set\w*|put\w*|save\w*|write\w*|mark\w*|record\w*|add|upsert\w*|persist\w*)\s*\(|\b(?:set|save|write|mark|record|persist)\w*\s*\(|\b[\w$.]*(?:last|prev|seen|injected|emitted|sent|consumed|dedup|handled)\w*\s*=(?!=))/i;
+
+function collectJsIfBlocks(stripped) {
+  const blocks = [];
+  const n = stripped.length;
+  let quote = null;
+  for (let i = 0; i < n; i++) {
+    const ch = stripped[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < n) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "i" && stripped[i + 1] === "f") {
+      const prevCh = i > 0 ? stripped[i - 1] : "";
+      const nextCh = i + 2 < n ? stripped[i + 2] : "";
+      if (/[\w$.]/.test(prevCh) || /[\w$]/.test(nextCh)) continue;
+      let p = i + 2;
+      while (p < n && /\s/.test(stripped[p])) p += 1;
+      if (stripped[p] !== "(") continue;
+      const closeParen = findMatchingDelimiter(stripped, p, "(", ")");
+      if (closeParen === -1) continue;
+      let b = closeParen + 1;
+      while (b < n && /\s/.test(stripped[b])) b += 1;
+      if (stripped[b] !== "{") continue;
+      const closeBrace = findMatchingDelimiter(stripped, b, "{", "}");
+      if (closeBrace === -1) continue;
+      let elseStart = -1;
+      let elseEnd = -1;
+      let e = closeBrace + 1;
+      while (e < n && /\s/.test(stripped[e])) e += 1;
+      if (
+        stripped.slice(e, e + 4) === "else" &&
+        !/[\w$]/.test(stripped[e + 4] || "")
+      ) {
+        let eb = e + 4;
+        while (eb < n && /\s/.test(stripped[eb])) eb += 1;
+        if (stripped[eb] === "{") {
+          const eClose = findMatchingDelimiter(stripped, eb, "{", "}");
+          if (eClose !== -1) {
+            elseStart = eb;
+            elseEnd = eClose;
+          }
+        }
+      }
+      blocks.push({
+        cond: stripped.slice(p + 1, closeParen),
+        bodyStart: b,
+        bodyEnd: closeBrace,
+        elseStart,
+        elseEnd
+      });
+    }
+  }
+  return blocks;
+}
+
+function hasPositiveColdBoundaryCondition(cond) {
+  if (!cond) return false;
+  const re = new RegExp(POST_COMPACT_COLD_BOUNDARY_RE.source, "gi");
+  let m;
+  while ((m = re.exec(cond)) !== null) {
+    // Expand to full identifier/member token boundaries
+    let tokStart = m.index;
+    while (tokStart > 0 && /[\w$.]/.test(cond[tokStart - 1])) tokStart -= 1;
+    let tokEnd = m.index + m[0].length;
+    while (tokEnd < cond.length && /[\w$]/.test(cond[tokEnd])) tokEnd += 1;
+    // Reject directly negated tokens (e.g. `!isPendingCompact`)
+    let before = tokStart - 1;
+    while (before >= 0 && /\s/.test(cond[before])) before -= 1;
+    if (before >= 0 && cond[before] === "!" && cond[before - 1] !== "!") {
+      continue;
+    }
+    // Reject explicit false checks (e.g. `compacted === false`)
+    const after = cond.slice(tokEnd).trimStart();
+    if (/^===?\s*(?:false|null|undefined|0)\b/.test(after)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function hasOneShotDedupCondition(cond) {
+  if (!cond) return false;
+  if (ONE_SHOT_NEGATED_GUARD_RE.test(cond)) return true;
+  // Compare two non-literal expressions with !== or != (e.g. `prevEpisode !== currentEpisode`)
+  const neqRe = /([\w$.]+(?:\([^()]*\))?)\s*!==?\s*([\w$.]+(?:\([^()]*\))?)/g;
+  let m;
+  while ((m = neqRe.exec(cond)) !== null) {
+    const lhs = m[1].trim();
+    const rhs = m[2].trim();
+    if (!LITERAL_SENTINEL_RE.test(lhs) && !LITERAL_SENTINEL_RE.test(rhs)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractActiveBranchCode(stripped, block, writePos, allIfBlocks) {
+  // Mask out inner `if`/`else` sibling branches inside `block` that do NOT enclose `writePos`,
+  // so persistence calls in unexecuted sibling branches cannot satisfy the active write path.
+  const excludedRanges = [];
+  for (const inner of allIfBlocks) {
+    if (inner === block) continue;
+    if (inner.bodyStart <= block.bodyStart || inner.bodyEnd >= block.bodyEnd) continue;
+    const inIfBody = writePos > inner.bodyStart && writePos < inner.bodyEnd;
+    const inElseBody =
+      inner.elseStart !== -1 && writePos > inner.elseStart && writePos < inner.elseEnd;
+    if (!inIfBody) {
+      excludedRanges.push([inner.bodyStart, inner.bodyEnd]);
+    }
+    if (inner.elseStart !== -1 && !inElseBody && inner.elseEnd < block.bodyEnd) {
+      excludedRanges.push([inner.elseStart, inner.elseEnd]);
+    }
+  }
+  excludedRanges.sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let cursor = block.bodyStart + 1;
+  for (const [start, end] of excludedRanges) {
+    if (start < cursor) {
+      cursor = Math.max(cursor, end + 1);
+      continue;
+    }
+    out += stripped.slice(cursor, start);
+    cursor = Math.max(cursor, end + 1);
+  }
+  if (cursor < block.bodyEnd) {
+    out += stripped.slice(cursor, block.bodyEnd);
+  }
+  return out;
+}
+
+function enclosingObjectContainsUserMarkdown(stripped, pos) {
+  let depth = 0;
+  let openBrace = -1;
+  for (let k = pos; k >= 0; k--) {
+    const ch = stripped[k];
+    if (ch === "}") depth += 1;
+    else if (ch === "{") {
+      if (depth === 0) {
+        openBrace = k;
+        break;
+      }
+      depth -= 1;
+    }
+  }
+  if (openBrace === -1) return false;
+  const closeBrace = findMatchingDelimiter(stripped, openBrace, "{", "}");
+  if (closeBrace === -1) return false;
+  return /\buser_markdown\b/.test(stripped.slice(openBrace + 1, closeBrace));
+}
+
+function isStructuralPostCompactColdBoundaryWrite(stripped, writePos, ifBlocks, langGroup) {
+  if (langGroup !== "js" && langGroup !== "all") return false;
+  if (!Number.isInteger(writePos) || writePos < 0 || !Array.isArray(ifBlocks) || ifBlocks.length === 0) {
+    return false;
+  }
+  if (enclosingObjectContainsUserMarkdown(stripped, writePos)) {
+    return false;
+  }
+  const enclosing = ifBlocks.filter((b) => writePos > b.bodyStart && writePos < b.bodyEnd);
+  if (enclosing.length === 0) return false;
+
+  const hasColdBoundaryGate = enclosing.some((b) => hasPositiveColdBoundaryCondition(b.cond));
+  if (!hasColdBoundaryGate) return false;
+
+  // Require an enclosing one-shot dedup guard AND a persistence write on the active branch
+  const dedupBlocks = enclosing.filter((b) => hasOneShotDedupCondition(b.cond));
+  if (dedupBlocks.length === 0) return false;
+
+  const innermostDedupBlock = dedupBlocks[dedupBlocks.length - 1];
+  const activeBranchCode = extractActiveBranchCode(stripped, innermostDedupBlock, writePos, ifBlocks);
+  return ONE_SHOT_PERSIST_RE.test(activeBranchCode);
+}
+
 /**
  * Statically inspect a hook script (JS/MJS/TS/SH/PS1 or inline command) for:
  *  - non-empty `systemMessage` writes (cache prefix mutation risk on mid-session hooks)
  *  - Antigravity UI-only pattern (`systemMessage: ""` + `user_markdown` -> SAFE!)
+ *  - one-shot cold-boundary post-compaction anchor writes (structural contract -> SAFE when non-volatile)
  *  - dynamic timestamp / UUID / random injection flowing into `systemMessage`
  */
 export function inspectHookSource(source, ext = ".mjs") {
@@ -2983,7 +3173,7 @@ export function inspectHookSource(source, ext = ".mjs") {
           continue;
         }
         if (inner.trim()) {
-          nonEmptyExprs.push(inner.trim());
+          nonEmptyExprs.push({ expr: inner.trim(), pos: m.index });
         }
         continue;
       }
@@ -3005,7 +3195,7 @@ export function inspectHookSource(source, ext = ".mjs") {
 
     // Special case for shell JSON lines like `echo '{"systemMessage": "'"$(date)"'"}'` where
     // the closing `}` terminated `expr` early if outer quote wasn't opened inside `expr`
-    nonEmptyExprs.push(expr);
+    nonEmptyExprs.push({ expr, pos: m.index });
   }
 
   // 2. JS/TS shorthand object property: `{ systemMessage }` (excluding destructuring `const { systemMessage } = ...`)
@@ -3030,34 +3220,29 @@ export function inspectHookSource(source, ext = ".mjs") {
           }
         }
       }
-      nonEmptyExprs.push("systemMessage");
+      nonEmptyExprs.push({ expr: "systemMessage", pos: m.index });
     }
   }
 
   // 3. Check whether an identifier assigned to `systemMessage` is purely an empty string literal
-  //    or a one-shot post-compaction anchor (fires only once right after compaction, never mid-session).
+  //    or a structurally verified one-shot post-compaction cold-boundary anchor (fires only once
+  //    right after compaction, never mid-session).
   const symbolTable = buildLocalSymbolTable(stripped, langGroup);
-  const hasPostCompactOnceGuard =
-    /\bpostCompactAutoInject\b/.test(stripped) &&
-    /\bcompactionEpisodeKey\b/.test(stripped) &&
-    /\bcompact_anchor_injected\b/.test(String(source || ""));
+  const ifBlocks = langGroup === "js" || langGroup === "all" ? collectJsIfBlocks(stripped) : [];
   const filteredNonEmptyExprs = [];
   const postCompactAnchorExprs = [];
-  for (const expr of nonEmptyExprs) {
+  for (const item of nonEmptyExprs) {
+    const { expr, pos } = item;
     if (/^[A-Za-z_$][\w$]*$/.test(expr) && symbolTable.has(expr)) {
       const defs = symbolTable.get(expr);
       if (defs.length > 0 && defs.every((d) => /^(?:""|''|``)$/.test(d.trim()))) {
         hasEmptySystemMessage = true;
         continue;
       }
-      if (
-        hasPostCompactOnceGuard &&
-        defs.length > 0 &&
-        defs.every((d) => /\bbuildPostCompactAnchorText\s*\(/.test(d))
-      ) {
-        postCompactAnchorExprs.push(expr);
-        continue;
-      }
+    }
+    if (isStructuralPostCompactColdBoundaryWrite(stripped, pos, ifBlocks, langGroup)) {
+      postCompactAnchorExprs.push(expr);
+      continue;
     }
     filteredNonEmptyExprs.push(expr);
   }
@@ -3096,6 +3281,7 @@ export function inspectHookSource(source, ext = ".mjs") {
     hasEmptySystemMessage,
     hasUserMarkdown,
     writesNonEmptySystemMessage,
+    postCompactColdBoundarySafe: postCompactAnchorExprs.length > 0,
     injectsDynamicSystemMessage: dynamicPatterns.length > 0,
     dynamicPatterns
   };

@@ -9,7 +9,7 @@
   .\install.ps1 -Command doctor
 #>
 param(
-  [ValidateSet("install", "doctor", "uninstall", "mode", "tool-loading")]
+  [ValidateSet("install", "doctor", "status", "uninstall", "mode", "tool-loading")]
   [string]$Command = "install",
   [ValidateSet("host-45k", "balanced-16k", "fast-32k", "strict-8k", "no-read-hook")]
   [string]$Mode = "host-45k",
@@ -68,7 +68,7 @@ try {
     $nodeArgs += $Mode
   } elseif ($Command -eq "tool-loading") {
     $nodeArgs += $ToolLoading
-  } elseif ($Command -eq "doctor") {
+  } elseif ($Command -eq "doctor" -or $Command -eq "status") {
     if ($Json) { $nodeArgs += "--json" }
   }
   if ($Project) {

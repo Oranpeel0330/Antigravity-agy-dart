@@ -520,8 +520,11 @@ export function computeCacheWarmth({
   effectiveInputWindowTokens = 0,
   highReasoningSoftCompactRatio = HIGH_REASONING_SOFT_COMPACT_RATIO
 } = {}) {
+  const safeCtx = Number.isFinite(currentContextTokens) && currentContextTokens > 0 ? currentContextTokens : 0;
   const safeTtl = Number.isFinite(ttlSec) && ttlSec > 0 ? ttlSec : DEFAULT_CACHE_TTL_SEC;
   const safeWarn = Number.isFinite(warnTokens) && warnTokens > 0 ? warnTokens : CONTEXT_WARN_TOKENS;
+  const safeCritical =
+    Number.isFinite(criticalTokens) && criticalTokens > 0 ? criticalTokens : CONTEXT_CRITICAL_TOKENS;
   const safeColdMin = Number.isFinite(coldCompactTokens) && coldCompactTokens > 0 ? coldCompactTokens : 60000;
   const safeDelayMin = Number.isFinite(delayHotMinTokens) && delayHotMinTokens > 0 ? delayHotMinTokens : 30000;
   const safeMinCacheable =
@@ -552,7 +555,7 @@ export function computeCacheWarmth({
       : 0;
 
   let cacheTemperature = "cold";
-  if (currentContextTokens >= safeMinCacheable && Number.isFinite(idleSeconds)) {
+  if (safeCtx >= safeMinCacheable && Number.isFinite(idleSeconds)) {
     if (idleSeconds < Math.min(60, safeTtl)) cacheTemperature = "hot";
     else if (idleSeconds < safeTtl) cacheTemperature = "warm";
     else cacheTemperature = "cold";
@@ -563,7 +566,7 @@ export function computeCacheWarmth({
       ? Math.round(safeWindow * safeSoftRatio)
       : Infinity;
   const isHighReasoningSoftZone =
-    currentContextTokens >= softThreshold &&
+    safeCtx >= softThreshold &&
     (cacheTemperature === "cold" || safeThinkingShare >= 60);
   const preferFreshWindow =
     safeCompactionCount >= 2 ||
@@ -572,19 +575,19 @@ export function computeCacheWarmth({
 
   let compactAdvice = "none";
   if (
-    (currentContextTokens >= criticalTokens ||
-      (currentContextTokens >= safeWarn && cacheTemperature === "cold") ||
+    (safeCtx >= safeCritical ||
+      (safeCtx >= safeWarn && cacheTemperature === "cold") ||
       isHighReasoningSoftZone) &&
     preferFreshWindow
   ) {
     compactAdvice = "handoff_fresh_window";
-  } else if (currentContextTokens >= criticalTokens) {
+  } else if (safeCtx >= safeCritical) {
     compactAdvice = "critical_compact";
   } else if (isHighReasoningSoftZone) {
     compactAdvice = "high_reasoning_purify";
-  } else if (cacheTemperature === "cold" && currentContextTokens >= safeColdMin) {
+  } else if (cacheTemperature === "cold" && safeCtx >= safeColdMin) {
     compactAdvice = "opportunistic_cold_compact";
-  } else if (cacheTemperature !== "cold" && weightedHitRate >= 0.85 && currentContextTokens >= safeDelayMin) {
+  } else if (cacheTemperature !== "cold" && weightedHitRate >= 0.85 && safeCtx >= safeDelayMin) {
     compactAdvice = "delay_hot_cache";
   }
 
@@ -729,7 +732,10 @@ export function computeStepCostUsd(usage, modelName, atMs = Date.now()) {
     (c5m / 1e6) * p.inputPer1M * p.cacheWriteMultiplier +
     (c1h / 1e6) * p.inputPer1M * p.cacheWrite1hMultiplier;
   const thinkingUsd = (thinkingTokens / 1e6) * p.outputPer1M;
-  const outputUsd = ((visibleOutputTokens + thinkingTokens) / 1e6) * p.outputPer1M;
+  const totalOutputTokens = usage?.outputIncludesThinking
+    ? Math.max(visibleOutputTokens, thinkingTokens)
+    : visibleOutputTokens + thinkingTokens;
+  const outputUsd = (totalOutputTokens / 1e6) * p.outputPer1M;
   const totalUsd = inputUsd + cacheReadUsd + cacheWriteUsd + outputUsd;
   const cacheSavingsUsd = Math.max(0, (cacheReadTokens / 1e6) * (p.inputPer1M - p.cacheReadPer1M));
   return { totalUsd, thinkingUsd, cacheSavingsUsd, pricing: p };

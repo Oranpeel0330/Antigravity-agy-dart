@@ -787,6 +787,185 @@ export function scanLocalSpecifiers(source, fileAbsPath, rootDir = REPO_ROOT) {
   const findMatchingBrace = (openIdx) => (openIdx >= 0 && openIdx < braceMatch.length ? braceMatch[openIdx] : -1);
   const findMatchingParen = (openIdx) => (openIdx >= 0 && openIdx < parenMatch.length ? parenMatch[openIdx] : -1);
   const requireAliases = new Set(["require"]);
+  const dirAliases = new Map([["__dirname", dir]]);
+  const selfFileAliases = new Set(["__filename"]);
+  const pathFnAliases = new Map();
+  const fileUrlToPathAliases = new Set(["fileURLToPath"]);
+  const PATH_DIR_METHODS = new Set(["join", "resolve", "dirname"]);
+  const PATH_JOIN_RESOLVE_METHODS = new Set(["join", "resolve"]);
+  const ASSET_PATH_EXT_RE = /\.(?:m?js|cjs|html|css|ps1|json|svg|md)$/i;
+
+  const addAbsAssetIfInRoot = (candidate) => {
+    const rel = toPosixRel(rootDir, candidate);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return;
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      found.add(rel);
+    }
+  };
+
+  const recordNamedImportAliases = (openBraceIdx, closeBraceIdx, modSpec) => {
+    if (modSpec !== "node:path" && modSpec !== "path" && modSpec !== "node:url" && modSpec !== "url") return;
+    const isPathMod = modSpec === "node:path" || modSpec === "path";
+    let k = openBraceIdx + 1;
+    while (k < closeBraceIdx) {
+      if (isIdent(tokens[k])) {
+        const imported = tokens[k].value;
+        let local = imported;
+        if (isIdent(tokens[k + 1], "as") && isIdent(tokens[k + 2])) {
+          local = tokens[k + 2].value;
+          k += 3;
+        } else {
+          k += 1;
+        }
+        if (isPathMod && PATH_DIR_METHODS.has(imported)) {
+          pathFnAliases.set(local, imported);
+        } else if (!isPathMod && imported === "fileURLToPath") {
+          fileUrlToPathAliases.add(local);
+        }
+      } else {
+        k += 1;
+      }
+    }
+  };
+
+  const matchImportMetaProp = (idx, propName) => {
+    if (
+      isIdent(tokens[idx], "import") &&
+      isPunct(tokens[idx + 1], ".") &&
+      isIdent(tokens[idx + 2], "meta") &&
+      isPunct(tokens[idx + 3], ".") &&
+      isIdent(tokens[idx + 4], propName)
+    ) {
+      return idx + 5;
+    }
+    return -1;
+  };
+
+  const matchPathMethodCall = (idx, allowedMethods) => {
+    const t = tokens[idx];
+    if (!t || t.isMemberProp) return null;
+    if (
+      isIdent(t, "path") &&
+      isPunct(tokens[idx + 1], ".") &&
+      isIdent(tokens[idx + 2]) &&
+      allowedMethods.has(tokens[idx + 2].value) &&
+      isPunct(tokens[idx + 3], "(")
+    ) {
+      return { method: tokens[idx + 2].value, openParenIdx: idx + 3 };
+    }
+    if (isIdent(t) && pathFnAliases.has(t.value) && isPunct(tokens[idx + 1], "(")) {
+      const method = pathFnAliases.get(t.value);
+      if (allowedMethods.has(method)) {
+        return { method, openParenIdx: idx + 1 };
+      }
+    }
+    return null;
+  };
+
+  const matchFileUrlToPathMetaUrl = (idx, depth = 0) => {
+    if (depth > 3 || idx >= tokens.length) return -1;
+    let openParen = -1;
+    if (isIdent(tokens[idx]) && !tokens[idx].isMemberProp && fileUrlToPathAliases.has(tokens[idx].value) && isPunct(tokens[idx + 1], "(")) {
+      openParen = idx + 1;
+    } else if (
+      isIdent(tokens[idx]) &&
+      !tokens[idx].isMemberProp &&
+      isPunct(tokens[idx + 1], ".") &&
+      isIdent(tokens[idx + 2], "fileURLToPath") &&
+      isPunct(tokens[idx + 3], "(")
+    ) {
+      openParen = idx + 3;
+    }
+    if (openParen !== -1) {
+      const closeParen = findMatchingParen(openParen);
+      if (closeParen !== -1 && matchImportMetaProp(openParen + 1, "url") === closeParen) {
+        return closeParen + 1;
+      }
+      return -1;
+    }
+    const resolveCall = matchPathMethodCall(idx, PATH_JOIN_RESOLVE_METHODS);
+    if (resolveCall && resolveCall.method === "resolve") {
+      const closeParen = findMatchingParen(resolveCall.openParenIdx);
+      if (closeParen !== -1 && matchFileUrlToPathMetaUrl(resolveCall.openParenIdx + 1, depth + 1) === closeParen) {
+        return closeParen + 1;
+      }
+    }
+    return -1;
+  };
+
+  const evalDirExpr = (startIdx, depth = 0) => {
+    if (depth > 4 || startIdx >= tokens.length) return null;
+
+    // 1. import.meta.dirname
+    const metaDirEnd = matchImportMetaProp(startIdx, "dirname");
+    if (metaDirEnd !== -1) {
+      return { absDir: dir, nextIdx: metaDirEnd, parts: [] };
+    }
+
+    // 2. Known directory alias identifier (e.g., __dirname, UI_DIR, __popoutModuleDir)
+    const tokAt = tokens[startIdx];
+    if (
+      isIdent(tokAt) &&
+      !tokAt.isMemberProp &&
+      dirAliases.has(tokAt.value) &&
+      !isPunct(tokens[startIdx + 1], ".") &&
+      !isPunct(tokens[startIdx + 1], "[")
+    ) {
+      return { absDir: dirAliases.get(tokAt.value), nextIdx: startIdx + 1, parts: [] };
+    }
+
+    // 3. [path.]dirname(...)
+    const dirCall = matchPathMethodCall(startIdx, PATH_DIR_METHODS);
+    if (!dirCall) return null;
+    const closeParen = findMatchingParen(dirCall.openParenIdx);
+    if (closeParen === -1) return null;
+
+    if (dirCall.method === "dirname") {
+      const argStart = dirCall.openParenIdx + 1;
+      if (matchFileUrlToPathMetaUrl(argStart) === closeParen) {
+        return { absDir: dir, nextIdx: closeParen + 1, parts: [] };
+      }
+      if (
+        isIdent(tokens[argStart]) &&
+        !tokens[argStart].isMemberProp &&
+        selfFileAliases.has(tokens[argStart].value) &&
+        argStart + 1 === closeParen
+      ) {
+        return { absDir: dir, nextIdx: closeParen + 1, parts: [] };
+      }
+      const innerDir = evalDirExpr(argStart, depth + 1);
+      if (innerDir && innerDir.nextIdx === closeParen) {
+        return { absDir: path.dirname(innerDir.absDir), nextIdx: closeParen + 1, parts: [] };
+      }
+      return null;
+    }
+
+    // 4. [path.]join(baseDirExpr, ...stringParts) | [path.]resolve(baseDirExpr, ...stringParts)
+    const base = evalDirExpr(dirCall.openParenIdx + 1, depth + 1);
+    if (!base) return null;
+    if (base.nextIdx === closeParen) {
+      return { absDir: base.absDir, nextIdx: closeParen + 1, parts: [] };
+    }
+    if (!isPunct(tokens[base.nextIdx], ",")) return null;
+
+    const parts = [];
+    let k = base.nextIdx + 1;
+    while (k < closeParen) {
+      if (isStringLike(tokens[k])) {
+        parts.push(tokens[k].value);
+        k++;
+        if (isPunct(tokens[k], ",")) k++;
+      } else {
+        return null;
+      }
+    }
+    if (k !== closeParen) return null;
+    return {
+      absDir: path.resolve(base.absDir, ...parts),
+      nextIdx: closeParen + 1,
+      parts
+    };
+  };
 
   // Extract a string-like first call argument, unwrapping optional grouping parens e.g. `import(("./x.js"))`
   const extractFirstStringCallArg = (openParenIdx, allowTrailingComma = true) => {
@@ -860,11 +1039,13 @@ export function scanLocalSpecifiers(source, fileAbsPath, rootDir = REPO_ROOT) {
         continue;
       }
 
-      // import { ... } from "./x.js"
+      // import { ... } from "./x.js" (also track named imports from node:path / node:url)
       if (isPunct(t1, "{")) {
         const closeIdx = findMatchingBrace(i + 1);
         if (closeIdx !== -1 && isIdent(tokens[closeIdx + 1], "from") && tokens[closeIdx + 2]?.type === "string") {
-          addRel(tokens[closeIdx + 2].value);
+          const modSpec = tokens[closeIdx + 2].value;
+          recordNamedImportAliases(i + 1, closeIdx, modSpec);
+          addRel(modSpec);
           i = closeIdx + 2;
         }
         continue;
@@ -888,7 +1069,9 @@ export function scanLocalSpecifiers(source, fileAbsPath, rootDir = REPO_ROOT) {
           if (isPunct(t3, "{")) {
             const closeIdx = findMatchingBrace(i + 3);
             if (closeIdx !== -1 && isIdent(tokens[closeIdx + 1], "from") && tokens[closeIdx + 2]?.type === "string") {
-              addRel(tokens[closeIdx + 2].value);
+              const modSpec = tokens[closeIdx + 2].value;
+              recordNamedImportAliases(i + 3, closeIdx, modSpec);
+              addRel(modSpec);
               i = closeIdx + 2;
               continue;
             }
@@ -1009,51 +1192,48 @@ export function scanLocalSpecifiers(source, fileAbsPath, rootDir = REPO_ROOT) {
       continue;
     }
 
-    // 5. Direct sibling/child helper script spawns via path.resolve/join(__dirname | import.meta.dirname, ...)
+    // 5a. Track local directory & self-file alias declarations (e.g., const UI_DIR = path.join(__dirname, "ui"),
+    //     const __popoutModuleDir = path.dirname(fileURLToPath(import.meta.url)), const __selfPath = path.resolve(fileURLToPath(import.meta.url)))
     if (
       !afterMember &&
-      isIdent(tok, "path") &&
-      isPunct(tokens[i + 1], ".") &&
-      (isIdent(tokens[i + 2], "resolve") || isIdent(tokens[i + 2], "join")) &&
-      isPunct(tokens[i + 3], "(")
+      isIdent(tok) &&
+      (tok.value === "const" || tok.value === "let" || tok.value === "var") &&
+      isIdent(tokens[i + 1]) &&
+      isPunct(tokens[i + 2], "=")
     ) {
-      let argsStart = -1;
-      if (isIdent(tokens[i + 4], "__dirname") && isPunct(tokens[i + 5], ",")) {
-        argsStart = i + 6;
-      } else if (
-        isIdent(tokens[i + 4], "import") &&
-        isPunct(tokens[i + 5], ".") &&
-        isIdent(tokens[i + 6], "meta") &&
-        isPunct(tokens[i + 7], ".") &&
-        isIdent(tokens[i + 8], "dirname") &&
-        isPunct(tokens[i + 9], ",")
-      ) {
-        argsStart = i + 10;
+      const aliasName = tokens[i + 1].value;
+      const selfFileEnd = matchFileUrlToPathMetaUrl(i + 3);
+      if (selfFileEnd !== -1 && !isPunct(tokens[selfFileEnd], ".") && !isPunct(tokens[selfFileEnd], "[")) {
+        selfFileAliases.add(aliasName);
+        i = selfFileEnd - 1;
+        continue;
       }
-      if (argsStart !== -1) {
-        const parts = [];
-        let k = argsStart;
-        let valid = true;
-        while (k < tokens.length && !isPunct(tokens[k], ")")) {
-          if (isStringLike(tokens[k])) {
-            parts.push(tokens[k].value);
-            k++;
-            if (isPunct(tokens[k], ",")) k++;
-          } else {
-            valid = false;
-            break;
-          }
+      const dirRes = evalDirExpr(i + 3, 0);
+      if (
+        dirRes &&
+        !isPunct(tokens[dirRes.nextIdx], ".") &&
+        !isPunct(tokens[dirRes.nextIdx], "[") &&
+        !isPunct(tokens[dirRes.nextIdx], "(")
+      ) {
+        if (dirRes.parts.length > 0 && ASSET_PATH_EXT_RE.test(dirRes.parts[dirRes.parts.length - 1])) {
+          addAbsAssetIfInRoot(dirRes.absDir);
+        } else {
+          dirAliases.set(aliasName, dirRes.absDir);
         }
-        if (valid && parts.length > 0 && isPunct(tokens[k], ")")) {
-          const last = parts[parts.length - 1];
-          if (/\.(?:m?js|cjs|html|json|svg|md)$/i.test(last)) {
-            const candidate = path.resolve(dir, ...parts);
-            if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-              found.add(toPosixRel(rootDir, candidate));
-            }
-          }
-          i = k;
+        i = dirRes.nextIdx - 1;
+        continue;
+      }
+    }
+
+    // 5b. Direct sibling/child helper script & asset references via [path.]resolve/join(__dirname | import.meta.dirname | <dirAlias>, ...)
+    if (!afterMember && matchPathMethodCall(i, PATH_JOIN_RESOLVE_METHODS)) {
+      const resolvedExpr = evalDirExpr(i, 0);
+      if (resolvedExpr && resolvedExpr.parts.length > 0) {
+        const last = resolvedExpr.parts[resolvedExpr.parts.length - 1];
+        if (ASSET_PATH_EXT_RE.test(last)) {
+          addAbsAssetIfInRoot(resolvedExpr.absDir);
         }
+        i = resolvedExpr.nextIdx - 1;
       }
     }
   }
@@ -1167,6 +1347,149 @@ export function collectImportGraph(entrypoints, rootDir = REPO_ROOT) {
   };
 }
 
+function compilePackageFilesGlob(rawPattern) {
+  const norm = String(rawPattern || "").replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!norm) return null;
+  if (norm.endsWith("/")) {
+    return (rel) => rel.startsWith(norm);
+  }
+  const hasGlob = /[*?[]/.test(norm);
+  if (!hasGlob) {
+    return (rel) => rel === norm || rel.startsWith(`${norm}/`);
+  }
+  let reStr = "^";
+  for (let i = 0; i < norm.length; i++) {
+    const ch = norm[i];
+    if (ch === "*") {
+      if (norm[i + 1] === "*") {
+        if (norm[i + 2] === "/") {
+          reStr += "(?:[^/]+/)*";
+          i += 2;
+        } else {
+          reStr += ".*";
+          i += 1;
+        }
+      } else {
+        reStr += "[^/]*";
+      }
+    } else if (ch === "?") {
+      reStr += "[^/]";
+    } else if (ch === "[") {
+      const end = norm.indexOf("]", i + 1);
+      if (end > i + 1) {
+        let cls = norm.slice(i + 1, end);
+        if (cls.startsWith("!")) cls = `^${cls.slice(1)}`;
+        reStr += `[${cls.replace(/[\\]/g, "\\\\")}]`;
+        i = end;
+      } else {
+        reStr += "\\[";
+      }
+    } else {
+      reStr += ch.replace(/[.+^${}()|\\]/g, "\\$&");
+    }
+  }
+  reStr += "$";
+  const re = new RegExp(reStr);
+  return (rel) => re.test(rel);
+}
+
+/**
+ * Evaluate whether a canonical POSIX relative path is covered by npm package.json `files[]`.
+ */
+export function isCoveredByPackageFiles(relPath, filesPatterns) {
+  const cleanRel = String(relPath || "").replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!cleanRel || !Array.isArray(filesPatterns) || filesPatterns.length === 0) return false;
+  let included = false;
+  for (const raw of filesPatterns) {
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const isNegated = trimmed.startsWith("!");
+    const pat = isNegated ? trimmed.slice(1).trim() : trimmed;
+    const matcher = compilePackageFilesGlob(pat);
+    if (!matcher) continue;
+    if (matcher(cleanRel)) {
+      included = !isNegated;
+    }
+  }
+  return included;
+}
+
+/**
+ * Verify that `package.json`, `plugin.json`, and hardcoded UI version strings
+ * (e.g. `context/ui/diagnostics.html` `appInfo.version`) agree.
+ */
+export function checkVersionConsistency(rootDir = REPO_ROOT) {
+  const versions = {
+    "package.json": null,
+    "plugin.json": null,
+    "context/ui/diagnostics.html": null
+  };
+  const mismatches = [];
+
+  const pkgPath = path.join(rootDir, "package.json");
+  if (fs.existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8").replace(/^\uFEFF/, ""));
+      if (typeof pkg?.version === "string" && pkg.version.trim()) {
+        versions["package.json"] = pkg.version.trim();
+      } else {
+        mismatches.push("package.json: missing valid 'version' string");
+      }
+    } catch (err) {
+      mismatches.push(`package.json: failed to parse (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+
+  const pluginPath = path.join(rootDir, "plugin.json");
+  if (fs.existsSync(pluginPath)) {
+    try {
+      const pluginJson = JSON.parse(fs.readFileSync(pluginPath, "utf8").replace(/^\uFEFF/, ""));
+      if (typeof pluginJson?.version === "string" && pluginJson.version.trim()) {
+        versions["plugin.json"] = pluginJson.version.trim();
+      } else {
+        mismatches.push("plugin.json: missing valid 'version' string");
+      }
+    } catch (err) {
+      mismatches.push(`plugin.json: failed to parse (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+
+  const diagPath = path.join(rootDir, "context", "ui", "diagnostics.html");
+  if (fs.existsSync(diagPath)) {
+    try {
+      const diagSrc = fs.readFileSync(diagPath, "utf8");
+      const appInfoMatch = diagSrc.match(/appInfo\s*:\s*\{([^}]*)\}/);
+      const verMatch = appInfoMatch?.[1]?.match(/\bversion\s*:\s*["']([^"']+)["']/);
+      if (verMatch && verMatch[1].trim()) {
+        versions["context/ui/diagnostics.html"] = verMatch[1].trim();
+      } else {
+        mismatches.push("context/ui/diagnostics.html: unable to extract hardcoded appInfo.version");
+      }
+    } catch (err) {
+      mismatches.push(`context/ui/diagnostics.html: failed to read (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+
+  const expected = versions["package.json"];
+  if (expected) {
+    if (versions["plugin.json"] && versions["plugin.json"] !== expected) {
+      mismatches.push(`Version mismatch: plugin.json (${versions["plugin.json"]}) !== package.json (${expected})`);
+    }
+    if (versions["context/ui/diagnostics.html"] && versions["context/ui/diagnostics.html"] !== expected) {
+      mismatches.push(
+        `Version mismatch: context/ui/diagnostics.html (${versions["context/ui/diagnostics.html"]}) !== package.json (${expected})`
+      );
+    }
+  }
+
+  return {
+    ok: mismatches.length === 0,
+    versions,
+    mismatches
+  };
+}
+
 function validateManifestFileList(list, fieldName, errors) {
   if (!Array.isArray(list) || list.length === 0) {
     errors.push(`${PACKAGE_MANIFEST_REL}: '${fieldName}' must be a non-empty array`);
@@ -1274,10 +1597,26 @@ export function verifyPackageManifest(rootDir = REPO_ROOT) {
     new Set([...runtimeGraph.unresolvedSpecifiers, ...devtoolsGraph.unresolvedSpecifiers])
   ).sort();
 
+  let pkgJson = null;
   let binEntry;
   try {
-    binEntry = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8")).bin?.["agy-dart"]?.replace(/^\.\//, "");
+    pkgJson = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8").replace(/^\uFEFF/, ""));
+    binEntry = pkgJson?.bin?.["agy-dart"]?.replace(/^\.\//, "");
   } catch { /* An incomplete package fails verification below. */ }
+
+  let missingFromPackageFiles = [];
+  if (pkgJson) {
+    if (!Array.isArray(pkgJson.files) || pkgJson.files.length === 0) {
+      manifestErrors.push("package.json: 'files' must be a non-empty array");
+      missingFromPackageFiles = [...allFiles];
+    } else {
+      missingFromPackageFiles = allFiles.filter((rel) => !isCoveredByPackageFiles(rel, pkgJson.files));
+    }
+  }
+
+  const versionCheck = checkVersionConsistency(rootDir);
+  const versionMismatches = versionCheck.mismatches;
+
   const ok =
     manifestErrors.length === 0 &&
     devtoolsSet.has(binEntry) && missingOnDisk.length === 0 &&
@@ -1285,7 +1624,9 @@ export function verifyPackageManifest(rootDir = REPO_ROOT) {
     missingFromRuntimeManifest.length === 0 &&
     devtoolsLeakedIntoRuntime.length === 0 &&
     missingFromFullManifest.length === 0 &&
-    unresolvedSpecifiers.length === 0;
+    unresolvedSpecifiers.length === 0 &&
+    missingFromPackageFiles.length === 0 &&
+    versionMismatches.length === 0;
 
   return {
     ok,
@@ -1300,7 +1641,10 @@ export function verifyPackageManifest(rootDir = REPO_ROOT) {
     missingFromRuntimeManifest,
     devtoolsLeakedIntoRuntime,
     missingFromFullManifest,
+    missingFromPackageFiles,
     unresolvedSpecifiers,
+    versions: versionCheck.versions,
+    versionMismatches,
     runtimeGraph: runtimeGraph.edges
   };
 }
@@ -1327,7 +1671,9 @@ if (isDirectRun) {
     if (report.missingFromRuntimeManifest.length) console.error(`  - Missing from RUNTIME_FILES: ${report.missingFromRuntimeManifest.join(", ")}`);
     if (report.devtoolsLeakedIntoRuntime.length) console.error(`  - Devtools leaked into runtime: ${report.devtoolsLeakedIntoRuntime.join(", ")}`);
     if (report.missingFromFullManifest.length) console.error(`  - Missing from full manifest: ${report.missingFromFullManifest.join(", ")}`);
+    if (report.missingFromPackageFiles?.length) console.error(`  - Missing from package.json files[]: ${report.missingFromPackageFiles.join(", ")}`);
     if (report.unresolvedSpecifiers.length) console.error(`  - Unresolved imports  : ${report.unresolvedSpecifiers.join(", ")}`);
+    if (report.versionMismatches?.length) console.error(`  - Version mismatches  : ${report.versionMismatches.join("; ")}`);
   }
   if (!report.ok) process.exit(1);
 }

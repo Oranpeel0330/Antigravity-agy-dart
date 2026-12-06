@@ -1736,18 +1736,32 @@
     }
 
     function renderPopoutRefreshHealth() {
-      const refreshBtn = document.getElementById('refresh-btn');
-      if (!refreshBtn) return;
       const statsStale = Boolean(isPopoutCompanionMode() && consecutiveRefreshFailures >= 2 && cachedDisconnectedErr);
       const kvStale = Boolean(kvConsecutiveFailures >= 2 && kvLastError);
       const isStale = statsStale || kvStale;
-      setElClass(refreshBtn, 'is-stale', isStale);
-      if (statsStale) {
-        refreshBtn.title = t('errorPrefix', { msg: cachedDisconnectedErr });
-      } else if (kvStale) {
-        refreshBtn.title = formatKvStaleNotice();
-      } else {
-        refreshBtn.title = t('refreshTip');
+      const refreshBtn = document.getElementById('refresh-btn');
+      if (refreshBtn) {
+        setElClass(refreshBtn, 'is-stale', isStale);
+        if (statsStale) {
+          refreshBtn.title = t('errorPrefix', { msg: cachedDisconnectedErr });
+        } else if (kvStale) {
+          refreshBtn.title = formatKvStaleNotice();
+        } else {
+          refreshBtn.title = t('refreshTip');
+        }
+      }
+      if (isPopoutCompanionMode()) {
+        const boxEl = document.getElementById('ctx-overview-box');
+        if (boxEl && !kvStale) {
+          setElClass(boxEl, 'is-stale', statsStale);
+          if (statsStale) {
+            boxEl.title = t('errorPrefix', { msg: cachedDisconnectedErr });
+            if (boxEl.dataset) boxEl.dataset.statsStaleTitle = '1';
+          } else if (boxEl.dataset?.statsStaleTitle === '1') {
+            boxEl.title = '';
+            boxEl.dataset.statsStaleTitle = '0';
+          }
+        }
       }
     }
 
@@ -1813,14 +1827,25 @@
 
     function renderTelemetryBanner() {
       renderPopoutRefreshHealth();
+      const bannerEl = document.getElementById('telemetry-banner');
       const srcEl = document.getElementById('telemetry-source');
       const updEl = document.getElementById('last-updated-text');
       if (cachedDisconnectedErr) {
+        if (bannerEl) {
+          setElVisible(bannerEl, true);
+          if (typeof bannerEl.removeAttribute === 'function') bannerEl.removeAttribute('hidden');
+          if (bannerEl.dataset) bannerEl.dataset.disconnected = '1';
+        }
         if (updEl) updEl.innerText = t('errorPrefix', { msg: cachedDisconnectedErr });
         if (srcEl) {
           srcEl.innerHTML = `${escapeHtml(t('showingStatsFor'))} <span class="text-err">${escapeHtml(t('disconnected'))}</span>`;
         }
         return;
+      }
+      if (bannerEl) {
+        setElVisible(bannerEl, false);
+        if (typeof bannerEl.setAttribute === 'function') bannerEl.setAttribute('hidden', '');
+        if (bannerEl.dataset) bannerEl.dataset.disconnected = '0';
       }
       if (updEl) {
         updEl.innerText = cachedLastUpdatedDate
@@ -2029,6 +2054,7 @@
       }
       updateAutoUpdateInstallBtn();
       renderVersionUpdateUi();
+      renderUpdateSourceUi();
     }
 
     function renderStarMilestoneBanner(sp) {
@@ -2173,7 +2199,11 @@
       }
     }
 
+    let activeToggleSeq = 0;
+
     async function toggleActiveState() {
+      const mySeq = ++activeToggleSeq;
+      const reqHostEpoch = hostSwitchEpoch;
       ++refreshSeq;
       const mutScope = currentScope;
       const prevPaused = isProtectionPaused;
@@ -2188,12 +2218,15 @@
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (mySeq !== activeToggleSeq || hostSwitchEpoch !== reqHostEpoch) return;
         if (currentScope === mutScope && data && data.isPaused !== undefined) {
           updateActiveBadge(data.isPaused);
         }
       } catch (e) {
         console.error('Failed to toggle active state', e);
-        if (currentScope === mutScope) updateActiveBadge(prevPaused);
+        if (mySeq === activeToggleSeq && hostSwitchEpoch === reqHostEpoch && currentScope === mutScope) {
+          updateActiveBadge(prevPaused);
+        }
       }
     }
 
@@ -2483,12 +2516,32 @@
       }
     }
 
+    let cutoffMutationSeq = 0;
+    const CUTOFF_STATS_FIELDS = [
+      'cutoffBytes',
+      'globalCutoffBytes',
+      'appCutoffBytes',
+      'conversationCutoffBytes',
+      'hasAppCutoffOverride',
+      'hasConversationCutoffOverride',
+      'cutoffSource',
+      'globalCutoffSource',
+      'appCutoffSource',
+      'conversationCutoffSource',
+      'savedGlobalCutoffBytes',
+      'cutoffOverriddenBy'
+    ];
+
     async function changeCutoff(newVal) {
+      const myCutoffSeq = ++cutoffMutationSeq;
+      const reqHostEpoch = hostSwitchEpoch;
       ++refreshSeq;
       const mutScope = currentScope;
       const cutoffSelect = document.getElementById('cutoff-select');
       const prevSelectVal = cutoffSelect ? (cutoffSelect.dataset?.lastConfirmedCutoff ?? '46080') : null;
-      const prevStatsSnapshot = cachedStats ? { ...cachedStats } : null;
+      const prevCutoffFields = cachedStats
+        ? CUTOFF_STATS_FIELDS.map((k) => [k, Object.prototype.hasOwnProperty.call(cachedStats, k), cachedStats[k]])
+        : null;
       try {
         const convId = getActiveConversationId();
         const cutoffBytes = newVal === '0' || newVal === 0 ? 0 : parseInt(newVal, 10);
@@ -2519,6 +2572,7 @@
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const respData = await res.json().catch(() => null);
+        if (myCutoffSeq !== cutoffMutationSeq || hostSwitchEpoch !== reqHostEpoch) return;
         if (respData && cachedStats) {
           if (respData.globalCutoffBytes !== undefined) cachedStats.globalCutoffBytes = respData.globalCutoffBytes;
           if (respData.appCutoffBytes !== undefined) cachedStats.appCutoffBytes = respData.appCutoffBytes;
@@ -2555,7 +2609,13 @@
         refreshData(true);
       } catch (err) {
         console.error("Failed to update cutoff:", err);
-        cachedStats = prevStatsSnapshot;
+        if (myCutoffSeq !== cutoffMutationSeq || hostSwitchEpoch !== reqHostEpoch) return;
+        if (cachedStats && prevCutoffFields) {
+          for (const [k, existed, val] of prevCutoffFields) {
+            if (existed) cachedStats[k] = val;
+            else delete cachedStats[k];
+          }
+        }
         if (currentScope === mutScope) {
           if (cachedStats) {
             updateCutoffDropdown(cachedStats);
@@ -2675,7 +2735,11 @@
       }
     }
 
+    let exemptMutationSeq = 0;
+
     async function toggleCategory(categoryId) {
+      const mySeq = ++exemptMutationSeq;
+      const reqHostEpoch = hostSwitchEpoch;
       ++refreshSeq;
       const mutScope = currentScope;
       if (!cachedStats) cachedStats = {};
@@ -2697,12 +2761,14 @@
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
+        if (mySeq !== exemptMutationSeq || hostSwitchEpoch !== reqHostEpoch) return;
         if (data && data.exemptCategories) {
           setActiveCategories(cachedStats, data.exemptCategories, mutScope);
           if (currentScope === mutScope) updateExemptionsList(cachedStats);
         }
       } catch (err) {
         console.error("Failed to toggle category:", err);
+        if (mySeq !== exemptMutationSeq || hostSwitchEpoch !== reqHostEpoch) return;
         setActiveCategories(cachedStats, activeCats, mutScope);
         if (currentScope === mutScope) {
           updateExemptionsList(cachedStats);
@@ -2938,12 +3004,12 @@
       const shouldPreempt = Boolean(hasAnyInFlight && (manual || forceRestart || targetChanged || isStaleInFlight));
       if (shouldPreempt) {
         abortInFlightAutoRefresh();
+        pendingFollowUpAutoRefresh = false;
         if (autoRefreshInFlight) {
           autoRefreshInFlight = false;
           autoRefreshPromise = null;
           autoRefreshTargetKey = '';
           autoRefreshStartedMs = 0;
-          pendingFollowUpAutoRefresh = false;
         }
       } else if (!manual && autoRefreshInFlight && autoRefreshPromise) {
         if (queueIfInFlight) {
@@ -2980,6 +3046,7 @@
         controller ? controller.signal : null,
         { includeDoctor, fromStartup }
       ).finally(() => {
+        const wasActiveRun = activeRefreshPromise === run || (!manual && autoRefreshPromise === run);
         if (timeoutRef !== null && autoRefreshTimeoutTimer === timeoutRef) {
           clearTimeout(timeoutRef);
           autoRefreshTimeoutTimer = null;
@@ -3000,7 +3067,7 @@
         } else if (!controller && activeRefreshTargetKey === nextTargetKey && !autoRefreshInFlight && !activeRefreshPromise) {
           activeRefreshTargetKey = '';
         }
-        if (followUpAutoRefresh || pendingFollowUpAutoRefresh) {
+        if (wasActiveRun && (followUpAutoRefresh || pendingFollowUpAutoRefresh)) {
           pendingFollowUpAutoRefresh = false;
           scheduleMicrotaskSafe(() => refreshData(false));
         }
@@ -3229,7 +3296,7 @@
             statsConsecutiveFailures += 1;
             statsLastError = String(err?.message || err || 'Stats refresh failed');
             consecutiveRefreshFailures += 1;
-            cachedDisconnectedErr = err.message;
+            cachedDisconnectedErr = statsLastError;
             renderTelemetryBanner();
           }
         })();
@@ -3262,7 +3329,7 @@
         const kvP = (async () => {
           try {
             const kvRes = await apiFetch('/api/cache-diag', makePostOpts(kaScopeBody));
-            if (isStale() || statsFailed) return;
+            if (isStale()) return;
             if (!kvRes || !kvRes.ok) {
               kvConsecutiveFailures += 1;
               kvLastError = kvRes ? `Cache diag HTTP ${kvRes.status}` : 'Cache diag request failed';
@@ -3270,13 +3337,14 @@
               return;
             }
             const kv = await kvRes.json();
-            if (isStale() || statsFailed) return;
+            if (isStale()) return;
             if (!kv || kv.ok === false) {
               kvConsecutiveFailures += 1;
               kvLastError = String(kv?.error || 'Cache diagnostics unavailable');
               renderKvCacheHealth();
               return;
             }
+            if (statsFailed) return;
             kvConsecutiveFailures = 0;
             kvLastError = null;
             kvLastSuccessAt = Date.now();
@@ -3325,7 +3393,7 @@
             renderKvCacheCard(kv);
             renderKvCacheHealth();
           } catch (err) {
-            if (isStale() || statsFailed) return;
+            if (isStale()) return;
             kvConsecutiveFailures += 1;
             kvLastError = String(err?.message || err || 'Cache diag failed');
             renderKvCacheHealth();
@@ -3386,7 +3454,7 @@
         if (isStale()) return;
         console.error("Telemetry refresh failed:", err);
         consecutiveRefreshFailures += 1;
-        cachedDisconnectedErr = err.message;
+        cachedDisconnectedErr = String(err?.message || err || 'Telemetry refresh failed');
         renderTelemetryBanner();
       } finally {
         if (refreshIcon && reqSeq === refreshSeq) {
@@ -3735,7 +3803,11 @@
       btn.disabled = Boolean(isEnvLocked);
     }
 
+    let safetyAuditRequestSeq = 0;
+
     async function toggleSafetyDesktopNotify() {
+      const myReqSeq = ++safetyAuditRequestSeq;
+      const reqHostEpoch = hostSwitchEpoch;
       const btn = document.getElementById('safety-notify-btn');
       const curEnabled = btn ? btn.dataset.enabled === '1' : Boolean(cachedSafetyAudit?.desktopNotify?.enabled);
       try {
@@ -3745,6 +3817,7 @@
         });
         if (!res.ok) return;
         const sa = await res.json();
+        if (myReqSeq !== safetyAuditRequestSeq || hostSwitchEpoch !== reqHostEpoch) return;
         cachedSafetyAudit = sa;
         renderSafetyAuditCard(sa);
       } catch {}
@@ -3804,6 +3877,8 @@
     }
 
     async function refreshSafetyAudit(force = true) {
+      const myReqSeq = ++safetyAuditRequestSeq;
+      const reqHostEpoch = hostSwitchEpoch;
       lastSafetyAuditFetchMs = Date.now();
       try {
         const res = await apiFetch('/api/safety-audit', {
@@ -3812,6 +3887,7 @@
         });
         if (!res.ok) return;
         const sa = await res.json();
+        if (myReqSeq !== safetyAuditRequestSeq || hostSwitchEpoch !== reqHostEpoch) return;
         cachedSafetyAudit = sa;
         renderSafetyAuditCard(sa);
       } catch {}
@@ -3867,7 +3943,12 @@
       btn.innerText = `${label}${sep}${enabled ? t('stateOn') : t('stateOff')}`;
     }
 
+    let cliFilterToggleSeq = 0;
+    let readDedupToggleSeq = 0;
+
     async function toggleCliFilter() {
+      const mySeq = ++cliFilterToggleSeq;
+      const reqHostEpoch = hostSwitchEpoch;
       ++refreshSeq;
       const mutScope = currentScope;
       const btn = document.getElementById('toggle-cli-filter-btn');
@@ -3881,14 +3962,24 @@
           body: JSON.stringify({ enabled: next, scope: mutScope, conversationId: convId })
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json().catch(() => null);
+        if (mySeq !== cliFilterToggleSeq || hostSwitchEpoch !== reqHostEpoch) return;
+        if (currentScope === mutScope && data && typeof data.cliFilterEnabled === 'boolean') {
+          updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), data.cliFilterEnabled);
+          if (cachedStats) cachedStats.cliFilterEnabled = data.cliFilterEnabled;
+        }
         refreshData(false);
       } catch (e) {
         console.error(e);
-        if (currentScope === mutScope) updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), prev);
+        if (mySeq === cliFilterToggleSeq && hostSwitchEpoch === reqHostEpoch && currentScope === mutScope) {
+          updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), prev);
+        }
       }
     }
 
     async function toggleReadDedup() {
+      const mySeq = ++readDedupToggleSeq;
+      const reqHostEpoch = hostSwitchEpoch;
       ++refreshSeq;
       const mutScope = currentScope;
       const btn = document.getElementById('toggle-read-dedup-btn');
@@ -3902,10 +3993,18 @@
           body: JSON.stringify({ enabled: next, scope: mutScope, conversationId: convId })
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json().catch(() => null);
+        if (mySeq !== readDedupToggleSeq || hostSwitchEpoch !== reqHostEpoch) return;
+        if (currentScope === mutScope && data && typeof data.readDedupEnabled === 'boolean') {
+          updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), data.readDedupEnabled);
+          if (cachedStats) cachedStats.readDedupEnabled = data.readDedupEnabled;
+        }
         refreshData(false);
       } catch (e) {
         console.error(e);
-        if (currentScope === mutScope) updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), prev);
+        if (mySeq === readDedupToggleSeq && hostSwitchEpoch === reqHostEpoch && currentScope === mutScope) {
+          updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), prev);
+        }
       }
     }
 
@@ -7206,8 +7305,14 @@
           }
           return;
         }
-        wd._hostEpoch = hostSwitchEpoch;
-        cachedWatchdog = wd;
+        const storedWd = { ...wd };
+        Object.defineProperty(storedWd, '_hostEpoch', {
+          value: hostSwitchEpoch,
+          writable: true,
+          configurable: true,
+          enumerable: false
+        });
+        cachedWatchdog = storedWd;
         ++watchdogRenderSeq;
       }
       if (!preserveEpoch && wd.handoffGreeting) {
@@ -7244,8 +7349,9 @@
       };
       if (wd.pendingJump && !preserveEpoch) {
         const myEpochAtJump = hostSwitchEpoch;
+        const renderedWd = cachedWatchdog;
         Promise.resolve(consumePendingJumpIfEligible(wd)).then(() => {
-          if (cachedWatchdog !== wd || hostSwitchEpoch !== myEpochAtJump) return;
+          if (cachedWatchdog !== renderedWd || hostSwitchEpoch !== myEpochAtJump) return;
           runPostJumpWorkspaceReconcile();
         });
       } else {
@@ -7676,6 +7782,7 @@
           applyScopeSelection('conversation');
         }
         if (convChanged || scopeChanged) {
+          ++hostSwitchEpoch;
           ++refreshSeq;
           lastObservedWatchdogIncidentKey = '';
           resetManualWarmState();
@@ -7734,6 +7841,7 @@
           applyScopeSelection('conversation');
         }
         if (convChanged || scopeChanged) {
+          ++hostSwitchEpoch;
           ++refreshSeq;
           lastObservedWatchdogIncidentKey = '';
           resetManualWarmState();
@@ -7803,7 +7911,12 @@
         return false;
       }
       if (localOriginatedJumpIds.has(pj.jumpId)) {
+        const startJumpSeq = jumpActionSeq;
+        const startHostEpoch = hostSwitchEpoch;
         const wsList = await resolveHostWorkspacePaths();
+        if (jumpActionSeq !== startJumpSeq || hostSwitchEpoch !== startHostEpoch) {
+          return false;
+        }
         if (pj.cwd && doesWorkspaceMatchCwd(wsList, pj.cwd, pj.workspaceLabel || '')) {
           rememberBoundedId(consumedJumpIds, pj.jumpId);
           const nativeId = getNativeHostConversationId();
@@ -7821,6 +7934,11 @@
               workspaceMismatchNativeCwd = '';
               workspaceMismatchNativeWsLabel = '';
             }
+            pendingCustomOverrideConvId = '';
+            sawOutOfOrderWatchdogAction = false;
+            ++hostSwitchEpoch;
+            ++watchdogActionSeq;
+            ++searchRequestSeq;
             ++refreshSeq;
             lastObservedWatchdogIncidentKey = '';
             resetManualWarmState();
@@ -9943,8 +10061,10 @@
           method: 'POST',
           body: JSON.stringify({ action: 'vacuum', maxAgeDays: 14 })
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || data.ok === false || data.vacuumed === false) {
+          throw new Error(data?.error || data?.reason || `HTTP ${res.status}`);
+        }
         if (btn) btn.innerText = data.reclaimedBytes > 0 ? t('vacuumFreedBtn', { size: formatBytes(data.reclaimedBytes) }) : t('vacuumOkBtn');
         setTimeout(() => { if (btn) btn.innerText = t('vacuumBtn'); }, 2500);
         refreshData(true);
@@ -9962,8 +10082,10 @@
           method: 'POST',
           body: JSON.stringify({ action: 'vacuum_only' })
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || data.ok === false || data.vacuumed === false) {
+          throw new Error(data?.error || data?.reason || `HTTP ${res.status}`);
+        }
         if (btn) btn.innerText = data.reclaimedBytes > 0 ? t('vacuumFreedBtn', { size: formatBytes(data.reclaimedBytes) }) : t('vacuumOkBtn');
         setTimeout(() => { if (btn) btn.innerText = t('vacuumOnlyBtn'); }, 2500);
         refreshData(true);
@@ -10053,10 +10175,10 @@
     function setElVisible(el, visible) {
       if (!el) return;
       if (visible) {
-        el.classList.remove('hidden');
+        el.classList?.remove?.('hidden');
         el.hidden = false;
       } else {
-        el.classList.add('hidden');
+        el.classList?.add?.('hidden');
         el.hidden = true;
       }
     }
@@ -10311,15 +10433,29 @@
       const labels = isZh
         ? { auto: '自动', official: '官方直连', cn: '国内镜像' }
         : { auto: 'Auto', official: 'Official', cn: 'CN Mirror' };
-      const lbl = document.getElementById('update-source-label');
+      const lbl = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+        ? document.getElementById('update-source-label')
+        : null;
       if (lbl) lbl.textContent = labels[src] || labels.auto;
-      document.querySelectorAll('#update-source-fold [data-update-source]').forEach((btn) => {
-        const key = btn.getAttribute('data-update-source');
-        btn.textContent = labels[key] || key;
-        const active = key === src;
-        btn.classList.toggle('is-on', active);
-        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-      });
+      if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+        const btns = document.querySelectorAll('#update-source-fold [data-update-source]');
+        if (btns && typeof btns.forEach === 'function') {
+          btns.forEach((btn) => {
+            if (!btn) return;
+            const key = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-update-source') : '';
+            btn.textContent = labels[key] || key;
+            const active = key === src;
+            if (btn.classList) {
+              if (typeof btn.classList.toggle === 'function') btn.classList.toggle('is-on', active);
+              else if (active && typeof btn.classList.add === 'function') btn.classList.add('is-on');
+              else if (!active && typeof btn.classList.remove === 'function') btn.classList.remove('is-on');
+            }
+            if (typeof btn.setAttribute === 'function') {
+              btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+            }
+          });
+        }
+      }
     }
 
     function setUpdateSource(source) {

@@ -1089,6 +1089,7 @@ function scanFileIncremental(fileMeta, state, options) {
 
         if (oversizedSkipActive) {
           oversizedSkipActive = false;
+          skipFirstPartial = false;
           pendingBuf = EMPTY_BUF;
         } else if (skipFirstPartial) {
           skipFirstPartial = false;
@@ -1114,6 +1115,7 @@ function scanFileIncremental(fileMeta, state, options) {
           committedOffset += tailSlice.length;
         } else if (pendingBuf.length + tailSlice.length > maxPendingLineBytes) {
           oversizedSkipActive = true;
+          skipFirstPartial = false;
           oversizedLinesSkipped += 1;
           committedOffset += pendingBuf.length + tailSlice.length;
           pendingBuf = EMPTY_BUF;
@@ -1211,15 +1213,23 @@ function loadPersistedState(statePath) {
   const cached = memoryStateCache.get(statePath);
   try {
     if (!fs.existsSync(statePath)) {
-      return cached ? cached.state : createEmptyState();
+      memoryStateCache.delete(statePath);
+      return createEmptyState();
     }
     const st = fs.statSync(statePath);
-    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    const liveIno = Number(st.ino) || 0;
+    if (
+      cached &&
+      cached.mtimeMs === st.mtimeMs &&
+      cached.size === st.size &&
+      (cached.ino === 0 || liveIno === 0 || cached.ino === liveIno)
+    ) {
       return cached.state;
     }
     const raw = fs.readFileSync(statePath, "utf8").replace(/^\uFEFF/, "");
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || parsed.version !== STATE_FILE_VERSION) {
+      memoryStateCache.delete(statePath);
       return createEmptyState();
     }
     const normalized = {
@@ -1231,9 +1241,10 @@ function loadPersistedState(statePath) {
       recentHeavyEvents: Array.isArray(parsed.recentHeavyEvents) ? parsed.recentHeavyEvents : [],
       sonarTags: Array.isArray(parsed.sonarTags) ? parsed.sonarTags : []
     };
-    memoryStateCache.set(statePath, { mtimeMs: st.mtimeMs, size: st.size, state: normalized });
+    memoryStateCache.set(statePath, { mtimeMs: st.mtimeMs, size: st.size, ino: liveIno, state: normalized });
     return normalized;
   } catch {
+    memoryStateCache.delete(statePath);
     return createEmptyState();
   }
 }
@@ -1256,7 +1267,7 @@ function savePersistedState(statePath, state) {
     }
     try {
       const st = fs.statSync(statePath);
-      memoryStateCache.set(statePath, { mtimeMs: st.mtimeMs, size: st.size, state });
+      memoryStateCache.set(statePath, { mtimeMs: st.mtimeMs, size: st.size, ino: Number(st.ino) || 0, state });
     } catch {}
   } catch {
     // Fail-open if state path is read-only

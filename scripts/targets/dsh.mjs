@@ -4,7 +4,7 @@ import { insertConfig, read, serverCommands, skillSpecs } from "./shared.mjs";
 
 export const detect = (home) => fs.existsSync(path.join(home, ".dsh"));
 
-const PROFILE_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const PROFILE_NAME_RE = /^(?!.*\.\.)[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$/;
 const EMPTY_ARRAY_RE = /^((?:[ \t]*(?:#[^\r\n]*)?\r?\n)*)([ \t]*\[\s*\][ \t]*)(\r?\n)?$/;
 const COMMENT_OR_BLANK_ONLY_RE = /^(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[ \t]*(?:#[^\r\n]*)?$/;
 

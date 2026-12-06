@@ -292,7 +292,7 @@ test("Wave2-M11: Keep-alive scheduler aligns 1x/unlimited endpoints (1s/254s/255
   });
 
   // 3. End-to-end simulateCachePolicies endpoint verification on synthetic Carbon 120K sessions
-  const t0 = Date.parse("2026-11-27T10:00:00Z");
+  const t0 = Date.parse("2026-12-02T10:00:00Z");
   const iso = (sec) => new Date(t0 + sec * 1000).toISOString();
   const singleTurnCarbon = [
     {

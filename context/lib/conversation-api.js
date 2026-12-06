@@ -175,9 +175,27 @@ export function normalizeConversationApiRecord(raw, requestedId = "") {
   const runState = cleanStr(state.runState ?? state.run_state ?? "", 64);
   const isRunning = runState === "RUN_STATE_RUNNING";
   const isCancelling = runState === "RUN_STATE_CANCELLING";
+  const isBattleMode = [conv, metadata, annotations, state].some((bag) =>
+    [bag?.isBattleMode, bag?.is_battle_mode, bag?.isBattleModeFork, bag?.is_battle_mode_fork].some(
+      (flag) => flag === true || flag === 1 || flag === "true"
+    )
+  );
+  const hasExplicitSubagentMeta = [conv, metadata, annotations, state].some((bag) => {
+    if (
+      [bag?.isSubagent, bag?.is_subagent, bag?.subagent].some(
+        (flag) => flag === true || flag === 1 || flag === "true"
+      )
+    ) {
+      return true;
+    }
+    const depth = Number(bag?.nestingDepth ?? bag?.nesting_depth);
+    return Number.isFinite(depth) && depth > 0;
+  });
+  // Battle Mode comparison branches share a different rootConversationId without parentConversationId,
+  // and ConversationService payloads may omit isBattleMode. Treat explicit parentConversationId or
+  // explicit subagent/nestingDepth metadata as authoritative rather than rootConversationId alone.
   const isSubagent = Boolean(
-    (parentConversationId && parentConversationId !== id) ||
-      (rootConversationId && rootConversationId !== id)
+    (parentConversationId && parentConversationId !== id) || hasExplicitSubagentMeta
   );
   const updateTime = cleanStr(state.updateTime ?? state.update_time ?? "", 64);
 
@@ -187,6 +205,7 @@ export function normalizeConversationApiRecord(raw, requestedId = "") {
     projectId,
     parentConversationId,
     rootConversationId,
+    isBattleMode,
     isSubagent,
     archived,
     runState,

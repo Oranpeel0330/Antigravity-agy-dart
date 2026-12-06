@@ -98,7 +98,7 @@ export function extractStepMaxOutputTokens(step) {
  * Extract normalized per-turn token usage across Antigravity, Anthropic, Gemini, and OpenAI schemas
  * without double-counting cached tokens when prompt_tokens/promptTokenCount is inclusive.
  */
-export function extractStepTokenUsage(step) {
+export function extractStepTokenUsage(step, options = {}) {
   if (!step || typeof step !== "object") {
     return {
       inputTokens: 0,
@@ -188,7 +188,13 @@ export function extractStepTokenUsage(step) {
     inputTokens = Math.max(0, inclusivePrompt - cacheReadTokens - cacheCreationTokens);
   }
 
-  const outputTokens =
+  const topStepOutput = toNonNegNum(step.output_tokens);
+  const usageOpenAiOutput = firstPosOrNonNeg(usage.output_tokens, usage.completion_tokens);
+  const outputFromUsageField =
+    !(topStepOutput !== null && topStepOutput > 0) &&
+    usageOpenAiOutput !== null &&
+    usageOpenAiOutput > 0;
+  const rawOutput =
     firstPosOrNonNeg(
       step.output_tokens,
       usage.output_tokens,
@@ -197,17 +203,61 @@ export function extractStepTokenUsage(step) {
       usage.candidates_token_count
     ) ?? 0;
 
+  const explicitThinking = firstPosOrNonNeg(
+    step.thinking_tokens,
+    step.reasoning_tokens,
+    usage.thinking_tokens,
+    usage.thoughtsTokenCount,
+    usage.thoughts_token_count,
+    usage.reasoning_tokens
+  );
+  const nestedOpenAiReasoning = firstPosOrNonNeg(
+    usage.completion_tokens_details?.reasoning_tokens,
+    usage.output_tokens_details?.reasoning_tokens
+  );
+  const thinkingFromOpenAiDetails =
+    !(explicitThinking !== null && explicitThinking > 0) &&
+    nestedOpenAiReasoning !== null &&
+    nestedOpenAiReasoning > 0;
   const thinkingTokens =
-    firstPosOrNonNeg(
-      step.thinking_tokens,
-      step.reasoning_tokens,
-      usage.thinking_tokens,
-      usage.thoughtsTokenCount,
-      usage.thoughts_token_count,
-      usage.reasoning_tokens,
-      usage.completion_tokens_details?.reasoning_tokens,
-      usage.output_tokens_details?.reasoning_tokens
-    ) ?? 0;
+    (explicitThinking !== null && explicitThinking > 0
+      ? explicitThinking
+      : (nestedOpenAiReasoning ?? explicitThinking)) ?? 0;
+
+  const rawStepModel =
+    (typeof step.model === "string" && step.model.trim()) ||
+    (typeof step.model_name === "string" && step.model_name.trim()) ||
+    (typeof step.message?.model === "string" && step.message.model.trim()) ||
+    (typeof options?.model === "string" && options.model.trim()) ||
+    "";
+  const isExplicitNonOpenAiModel = Boolean(
+    rawStepModel &&
+      /\b(?:claude|anthropic|sonnet|opus|haiku|fable|gemini|neon|carbon|argon|hydrogen|helix)\b|claude[-_/\s]|gemini[-_/\s]/i.test(
+        rawStepModel
+      )
+  );
+  const hasGeminiUsageFields =
+    toNonNegNum(usage.candidatesTokenCount) !== null ||
+    toNonNegNum(usage.candidates_token_count) !== null ||
+    toNonNegNum(usage.thoughtsTokenCount) !== null ||
+    toNonNegNum(usage.thoughts_token_count) !== null ||
+    toNonNegNum(usage.promptTokenCount) !== null ||
+    toNonNegNum(usage.prompt_token_count) !== null ||
+    toNonNegNum(usage.cachedContentTokenCount) !== null ||
+    toNonNegNum(usage.cached_content_token_count) !== null;
+
+  // OpenAI Chat Completions (`completion_tokens` + `completion_tokens_details.reasoning_tokens`) and
+  // Responses API (`output_tokens` + `output_tokens_details.reasoning_tokens`) report reasoning_tokens
+  // inclusively inside output/completion tokens. Only subtract when genuinely inclusive (`rawOutput >= thinkingTokens`)
+  // and from OpenAI nested fields on non-Anthropic/non-Gemini payloads to preserve disjoint legacy fixtures.
+  const isInclusiveOpenAiReasoning =
+    thinkingFromOpenAiDetails &&
+    outputFromUsageField &&
+    !hasAnthropicCacheFields &&
+    !hasGeminiUsageFields &&
+    !isExplicitNonOpenAiModel &&
+    rawOutput >= thinkingTokens;
+  const outputTokens = isInclusiveOpenAiReasoning ? rawOutput - thinkingTokens : rawOutput;
 
   const contextTokens = inputTokens + cacheReadTokens + cacheCreationTokens;
 
@@ -659,7 +709,8 @@ const PLANNER_USAGE_KEYS = Object.freeze([
   "reasoning_tokens",
   "usage",
   "usageMetadata",
-  "usage_metadata"
+  "usage_metadata",
+  "message"
 ]);
 
 /**
@@ -735,6 +786,34 @@ export function deduplicateTranscriptSteps(steps) {
         // Strip all usage keys from `step` first so zeroed duplicates (e.g. `cache_read_tokens: 0`)
         // cannot convert a previously unreported turn into a reported 0% cache bust.
         for (const k of PLANNER_USAGE_KEYS) {
+          if (k === "message") {
+            const stepMsg =
+              step.message && typeof step.message === "object" && !Array.isArray(step.message)
+                ? step.message
+                : null;
+            const prevMsg =
+              prevStep.message && typeof prevStep.message === "object" && !Array.isArray(prevStep.message)
+                ? prevStep.message
+                : null;
+            if (prevMsg && stepMsg) {
+              const nextMsg = { ...prevMsg, ...stepMsg };
+              delete nextMsg.usage;
+              if (prevMsg.usage !== undefined) {
+                nextMsg.usage = prevMsg.usage;
+              }
+              merged.message = nextMsg;
+            } else if (stepMsg && !prevMsg && prevStep.message === undefined) {
+              const nextMsg = { ...stepMsg };
+              delete nextMsg.usage;
+              merged.message = nextMsg;
+            } else {
+              delete merged.message;
+              if (prevStep.message !== undefined) {
+                merged.message = prevStep.message;
+              }
+            }
+            continue;
+          }
           delete merged[k];
           if (prevStep[k] !== undefined) {
             merged[k] = prevStep[k];

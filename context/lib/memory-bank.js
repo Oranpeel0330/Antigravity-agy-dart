@@ -1734,13 +1734,22 @@ function buildMemoryIndexBody(
       const suffix = ` (${countNote}${dateNote})`;
       const sep = " — ";
       const availDesc = 150 - linkPart.length - sep.length - suffix.length;
+      const sliceUtf16Safe = (str, maxLen) => {
+        const limit = Math.max(0, Math.floor(Number(maxLen) || 0));
+        if (!str || limit === 0) return "";
+        if (str.length <= limit) return str;
+        let end = limit;
+        const code = str.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+        return str.slice(0, end);
+      };
       if (availDesc >= 4) {
         const rawDesc = String(item.desc || item.topicName);
-        const desc = rawDesc.length > availDesc ? `${rawDesc.slice(0, availDesc - 1).trimEnd()}…` : rawDesc;
+        const desc = rawDesc.length > availDesc ? `${sliceUtf16Safe(rawDesc, availDesc - 1).trimEnd()}…` : rawDesc;
         lines.push(`${linkPart}${sep}${desc}${suffix}`);
       } else {
         const compactLine = `${linkPart} (${countNote})`;
-        lines.push(compactLine.length <= 150 ? compactLine : linkPart.slice(0, 150));
+        lines.push(compactLine.length <= 150 ? compactLine : sliceUtf16Safe(linkPart, 150));
       }
     }
   }

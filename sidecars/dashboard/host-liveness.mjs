@@ -75,26 +75,79 @@ export function defaultIsPidAlive(pid) {
   }
 }
 
-function probeSingleLoopbackBind(port, host) {
+const PROBE_TIMEOUT_MS = 3000;
+const PROBE_CLOSE_TIMEOUT_MS = 1000;
+
+export function probeSingleLoopbackBind(
+  port,
+  host,
+  { createServerFn = net.createServer, probeTimeoutMs = PROBE_TIMEOUT_MS, closeTimeoutMs = PROBE_CLOSE_TIMEOUT_MS } = {}
+) {
   return new Promise((resolve) => {
-    const srv = net.createServer();
-    let settled = false;
+    const srv = createServerFn();
+    const sockets = new Set();
+    let finishing = false;
+    let resolved = false;
     let timeoutId = null;
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
+    let closeTimeoutId = null;
+
+    const resolveOnce = (result) => {
+      if (resolved) return;
+      resolved = true;
       if (timeoutId !== null) {
         clearTimeout(timeoutId);
         timeoutId = null;
       }
+      if (closeTimeoutId !== null) {
+        clearTimeout(closeTimeoutId);
+        closeTimeoutId = null;
+      }
+      resolve(result);
+    };
+
+    const destroyAcceptedSockets = () => {
+      for (const sock of sockets) {
+        try {
+          sock.destroy();
+        } catch {}
+      }
+      sockets.clear();
+    };
+
+    srv.on("connection", (sock) => {
+      sockets.add(sock);
+      sock.once("close", () => {
+        sockets.delete(sock);
+      });
       try {
-        srv.close(() => resolve(result));
+        sock.destroy();
+      } catch {}
+    });
+
+    const finish = (result) => {
+      if (finishing) return;
+      finishing = true;
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      destroyAcceptedSockets();
+      closeTimeoutId = setTimeout(() => {
+        destroyAcceptedSockets();
+        resolveOnce(result);
+      }, closeTimeoutMs);
+      closeTimeoutId.unref?.();
+      try {
+        srv.close(() => {
+          destroyAcceptedSockets();
+          resolveOnce(result);
+        });
       } catch {
-        resolve(result);
+        resolveOnce(result);
       }
     };
 
-    timeoutId = setTimeout(() => finish("indeterminate"), 3000);
+    timeoutId = setTimeout(() => finish("indeterminate"), probeTimeoutMs);
     timeoutId.unref?.();
 
     const classifyErr = (err) => {
@@ -106,7 +159,9 @@ function probeSingleLoopbackBind(port, host) {
     srv.once("error", (err) => finish(classifyErr(err)));
     srv.once("listening", () => finish("free"));
     try {
+      srv.unref?.();
       srv.listen({ port, host, exclusive: true });
+      srv.unref?.();
     } catch (err) {
       finish(classifyErr(err));
     }

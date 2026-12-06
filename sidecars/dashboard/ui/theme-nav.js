@@ -57,10 +57,14 @@
       return { theme: effective, palette: currentPaletteMode, hex, popoutMode };
     }
 
-    function syncPopoutWindowChromeTheme(force = false) {
+    function syncPopoutWindowChromeTheme(force = false, opts = null) {
       const state = syncThemeColorMeta();
-      if (!state.popoutMode) return;
-      if (typeof popoutAlwaysOnTopSupported === 'undefined' || !popoutAlwaysOnTopSupported) return;
+      const allowMainDashboard = Boolean(force || (opts && opts.allowMainDashboard));
+      if (state.popoutMode) {
+        if (typeof popoutAlwaysOnTopSupported === 'undefined' || !popoutAlwaysOnTopSupported) return;
+      } else if (!allowMainDashboard) {
+        return;
+      }
       if (typeof apiFetch !== 'function') return;
       const key = `${state.palette}:${state.theme}`;
       if (!force && key === lastSyncedPopoutChromeKey) return;
@@ -337,7 +341,7 @@
       }
       updatePaletteButton();
       updateTurnsLegend();
-      syncPopoutWindowChromeTheme();
+      syncPopoutWindowChromeTheme(false, { allowMainDashboard: Boolean(persist) });
       if (persist) {
         invalidateSectionJumpWidthCache();
         scheduleSectionJumpLayout();
@@ -417,7 +421,7 @@
       updateTurnsLegend();
     }
 
-    function applyThemeMode(mode, persist = false) {
+    function applyThemeMode(mode, persist = false, opts = null) {
       const next = normalizeThemeMode(mode);
       currentThemeMode = next;
       const effective = resolveEffectiveTheme(next);
@@ -455,7 +459,7 @@
         } catch {}
       }
       updateThemeButton();
-      syncPopoutWindowChromeTheme();
+      syncPopoutWindowChromeTheme(false, { allowMainDashboard: Boolean(persist || (opts && opts.syncPopout)) });
     }
 
     let themeMediaQuery = null;
@@ -507,7 +511,7 @@
           const mq = window.matchMedia('(prefers-color-scheme: dark)');
           const onSchemeChange = () => {
             if (currentThemeMode === 'auto') {
-              applyThemeMode('auto', false);
+              applyThemeMode('auto', false, { syncPopout: true });
             }
           };
           themeMediaQuery = mq;

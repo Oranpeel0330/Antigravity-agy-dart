@@ -18,7 +18,7 @@ import {
   maybeStartHostLivenessGuard
 } from "../sidecars/dashboard/server.mjs";
 
-const EXPECTED_HOST_LIVENESS_SHA256 = "e8e720c4ff234211c122577ffb69ee2be5f0c29320f6bb71ce7f045437d98f09";
+const EXPECTED_HOST_LIVENESS_SHA256 = "4ef037f35ee4d69c364a0cea05e6f01de3ffcd3cc8232f9ffbf23225e1328d6b";
 
 function createFakeClock(startMs = 1_000_000) {
   let nowMs = startMs;

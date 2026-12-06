@@ -36,6 +36,7 @@
     "context/lib/cache/transcript-locator.js",
     "context/lib/cache/usage-normalizer.js",
     "context/lib/cache-analyzer.js",
+    "context/lib/check-identity.js",
     "context/lib/idle-wakeup-guard.js",
     "context/lib/ignore-rules.js",
     "context/lib/repo-skeleton.js",
