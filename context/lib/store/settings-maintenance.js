@@ -1257,32 +1257,93 @@ export class SettingsMaintenanceMethods {
   }
 
   /**
-   * Threshold-gated SQLite VACUUM + WAL truncate meant for background/idle execution
-   * (never blocks SessionStart). Fail-open on transient lock contention.
+   * Compact SQLite FTS5 inverted-index b-tree segments and reclaim deleted-row tombstones
+   * across `chunks` and `chunks_tri`. Fail-open per table if missing or transiently locked.
    */
-  maybeAutoVacuum({
-    minReclaimableBytes = 4 * 1024 * 1024,
-    minReclaimablePct = 25,
-    cooldownMs = 24 * 3600 * 1000,
-    force = false
-  } = {}) {
+  optimizeFtsIndexes({ mergePages = 200, full = false } = {}) {
+    const startedAt = Date.now();
+    const isFull = Boolean(full);
+    const mode = isFull ? "optimize" : "merge";
+    const parsedPages = Number(mergePages);
+    const safePages =
+      Number.isFinite(parsedPages) && Math.abs(Math.trunc(parsedPages)) > 0
+        ? Math.min(10000, Math.abs(Math.trunc(parsedPages)))
+        : 200;
     try {
       this.open();
-      const before = this.getStorageHealth();
-      const now = Date.now();
-      if (!force) {
-        if (cooldownMs > 0 && before.lastVacuumTs > 0 && now - before.lastVacuumTs < cooldownMs) {
-          return {
-            ok: true,
-            vacuumed: false,
-            reason: "cooldown",
-            bytesBefore: before.dbSizeBytes + before.walSizeBytes,
-            bytesAfter: before.dbSizeBytes + before.walSizeBytes,
-            reclaimedBytes: 0,
-            storageHealth: before
-          };
+      let ok = true;
+      for (const tbl of ["chunks", "chunks_tri"]) {
+        try {
+          this._runWriteOp(() => {
+            if (isFull) {
+              this.db.exec(`INSERT INTO ${tbl}(${tbl}) VALUES('optimize');`);
+            } else {
+              this.db.exec(`INSERT INTO ${tbl}(${tbl}, rank) VALUES('merge', -${safePages});`);
+            }
+          });
+        } catch (err) {
+          const msg = String(err?.message || err || "");
+          if (!/no such table/i.test(msg)) {
+            ok = false;
+          }
         }
-        if (before.reclaimableBytes < minReclaimableBytes || before.reclaimablePct < minReclaimablePct) {
+      }
+      return {
+        ok,
+        mode,
+        elapsedMs: Math.max(0, Date.now() - startedAt)
+      };
+    } catch {
+      return {
+        ok: false,
+        mode,
+        elapsedMs: Math.max(0, Date.now() - startedAt)
+      };
+    }
+  }
+
+  /**
+   * Threshold-gated SQLite VACUUM + WAL truncate meant for background/idle execution
+   * (never blocks SessionStart). Runs full FTS5 optimize first so deleted FTS5 tombstones
+   * convert into reclaimable freelist pages before evaluating thresholds. Fail-open on lock contention.
+   */
+  maybeAutoVacuum(options = {}) {
+    const opts = options && typeof options === "object" ? options : {};
+    const hasExplicitMinBytes = opts.minReclaimableBytes !== undefined;
+    const hasExplicitMinPct = opts.minReclaimablePct !== undefined;
+    const hasExplicitAbsBytes = opts.absReclaimableBytes !== undefined;
+    const minReclaimableBytes = hasExplicitMinBytes ? opts.minReclaimableBytes : 2 * 1024 * 1024;
+    const minReclaimablePct = hasExplicitMinPct ? opts.minReclaimablePct : 20;
+    const absReclaimableBytes = hasExplicitAbsBytes
+      ? opts.absReclaimableBytes
+      : hasExplicitMinBytes || hasExplicitMinPct
+        ? Infinity
+        : 8 * 1024 * 1024;
+    const cooldownMs = opts.cooldownMs !== undefined ? opts.cooldownMs : 24 * 3600 * 1000;
+    const force = Boolean(opts.force);
+    try {
+      this.open();
+      const initialHealth = this.getStorageHealth();
+      const now = Date.now();
+      if (!force && cooldownMs > 0 && initialHealth.lastVacuumTs > 0 && now - initialHealth.lastVacuumTs < cooldownMs) {
+        return {
+          ok: true,
+          vacuumed: false,
+          reason: "cooldown",
+          bytesBefore: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
+          bytesAfter: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
+          reclaimedBytes: 0,
+          storageHealth: initialHealth
+        };
+      }
+      // Compact FTS5 tombstones into real SQLite freelist pages before checking thresholds / VACUUM
+      this.optimizeFtsIndexes({ full: true });
+      const before = this.getStorageHealth();
+      if (!force) {
+        const meetsThreshold =
+          before.reclaimableBytes >= absReclaimableBytes ||
+          (before.reclaimableBytes >= minReclaimableBytes && before.reclaimablePct >= minReclaimablePct);
+        if (!meetsThreshold) {
           return {
             ok: true,
             vacuumed: false,
@@ -1294,7 +1355,7 @@ export class SettingsMaintenanceMethods {
           };
         }
       }
-      const bytesBefore = before.dbSizeBytes + before.walSizeBytes;
+      const bytesBefore = initialHealth.dbSizeBytes + initialHealth.walSizeBytes;
       this.db.exec("VACUUM;");
       try {
         this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -4237,6 +4298,11 @@ export class SettingsMaintenanceMethods {
       };
     });
     this._invalidateExplicitKeepaliveCache();
+
+    this.optimizeFtsIndexes({ full: false, mergePages: 200 });
+    try {
+      this.db.exec("PRAGMA optimize;");
+    } catch {}
 
     try {
       this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");

@@ -146,6 +146,7 @@ export class SchemaMethods {
         this.db.exec("PRAGMA journal_mode = WAL;");
       }
       this.db.exec("PRAGMA synchronous = NORMAL;");
+      this.db.exec("PRAGMA wal_autocheckpoint = 250;");
     } catch (err) {
       const msg = String(err?.message || err || "");
       const isBusy = err?.code === "ERR_SQLITE_ERROR" && /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg);

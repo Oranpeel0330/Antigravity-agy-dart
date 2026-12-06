@@ -6,8 +6,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_PLUGIN_ROOT = path.resolve(__dirname, "..");
+export const DEFAULT_COMPILE_CACHE_KEEP_RECENT = 1;
+export const DEFAULT_MAX_COMPILE_CACHE_FILES = 250;
 let cachedPluginVersion = null;
 let sqliteWarningFilterInstalled = false;
+let activeCompileCacheState = null;
 
 /**
  * Suppress Node 22.x `ExperimentalWarning: SQLite is an experimental feature`
@@ -51,18 +55,97 @@ function readCompileCacheConfigOverrides() {
   }
 }
 
-function readPluginVersion() {
-  if (cachedPluginVersion) return cachedPluginVersion;
+function readPluginVersion(pluginRoot = null) {
+  const targetRoot =
+    typeof pluginRoot === "string" && pluginRoot.trim()
+      ? path.resolve(pluginRoot.trim())
+      : DEFAULT_PLUGIN_ROOT;
+  const isDefaultRoot =
+    process.platform === "win32"
+      ? targetRoot.toLowerCase() === DEFAULT_PLUGIN_ROOT.toLowerCase()
+      : targetRoot === DEFAULT_PLUGIN_ROOT;
+  if (isDefaultRoot && cachedPluginVersion) return cachedPluginVersion;
+  for (const manifestName of ["package.json", "plugin.json"]) {
+    try {
+      const pkgPath = path.join(targetRoot, manifestName);
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      if (pkg && typeof pkg.version === "string" && pkg.version.trim()) {
+        const ver = pkg.version.trim();
+        if (isDefaultRoot) cachedPluginVersion = ver;
+        return ver;
+      }
+    } catch {}
+  }
+  if (isDefaultRoot) cachedPluginVersion = "1.6.0";
+  return "1.6.0";
+}
+
+function resolveCanonicalPathForCompare(rawPath) {
+  if (!rawPath || typeof rawPath !== "string") return "";
+  const resolved = path.resolve(rawPath);
+  const realFn = fs.realpathSync?.native || fs.realpathSync;
+  let real = resolved;
   try {
-    const pkgPath = path.resolve(__dirname, "..", "package.json");
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-    if (pkg && typeof pkg.version === "string" && pkg.version.trim()) {
-      cachedPluginVersion = pkg.version.trim();
-      return cachedPluginVersion;
+    real = realFn(resolved);
+  } catch {
+    let cur = path.dirname(resolved);
+    const tail = [path.basename(resolved)];
+    for (let i = 0; i < 12 && cur; i += 1) {
+      try {
+        const realCur = realFn(cur);
+        real = path.join(realCur, ...tail.reverse());
+        break;
+      } catch {
+        const parent = path.dirname(cur);
+        if (!parent || parent === cur) break;
+        tail.push(path.basename(cur));
+        cur = parent;
+      }
     }
-  } catch {}
-  cachedPluginVersion = "1.6.0";
-  return cachedPluginVersion;
+  }
+  return process.platform === "win32" ? real.toLowerCase() : real;
+}
+
+function isInsideOsTempDir(targetPath) {
+  if (!targetPath || typeof targetPath !== "string") return false;
+  try {
+    const tmpRaw = os.tmpdir();
+    if (!tmpRaw) return false;
+    const tmpNorm = resolveCanonicalPathForCompare(tmpRaw);
+    const candNorm = resolveCanonicalPathForCompare(targetPath);
+    if (!tmpNorm || !candNorm) return false;
+    if (candNorm === tmpNorm) return true;
+    const rel = path.relative(tmpNorm, candNorm);
+    return (
+      Boolean(rel) &&
+      rel !== ".." &&
+      !rel.startsWith(`..${path.sep}`) &&
+      !rel.startsWith("../") &&
+      !path.isAbsolute(rel)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function countCacheFilesUpTo(dirPath, limit, depth = 0) {
+  if (depth > 3 || limit < 0) return 0;
+  let count = 0;
+  let entries;
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      count += countCacheFilesUpTo(path.join(dirPath, entry.name), limit - count, depth + 1);
+    } else {
+      count += 1;
+    }
+    if (count > limit) return count;
+  }
+  return count;
 }
 
 /**
@@ -86,7 +169,7 @@ function isSubPath(rootDir, targetPath) {
  * Best-effort pruning of stale versioned compile-cache directories.
  * Always retains `activeTag` plus up to `keepRecent - 1` most recently modified sibling directories.
  */
-export function pruneStaleCompileCaches(rootDir, activeTag, keepRecent = 3) {
+export function pruneStaleCompileCaches(rootDir, activeTag, keepRecent = DEFAULT_COMPILE_CACHE_KEEP_RECENT) {
   const removed = [];
   const kept = [];
   try {
@@ -95,7 +178,10 @@ export function pruneStaleCompileCaches(rootDir, activeTag, keepRecent = 3) {
     }
     const safeActive = sanitizeCacheTag(activeTag);
     const activeCompare = process.platform === "win32" ? safeActive.toLowerCase() : safeActive;
-    const keepTotal = Math.max(1, Number.isFinite(keepRecent) ? Math.trunc(keepRecent) : 3);
+    const keepTotal = Math.max(
+      1,
+      Number.isFinite(keepRecent) ? Math.trunc(keepRecent) : DEFAULT_COMPILE_CACHE_KEEP_RECENT
+    );
     const resolvedRoot = path.resolve(rootDir);
     const entries = fs.readdirSync(resolvedRoot, { withFileTypes: true });
     const others = [];
@@ -144,42 +230,132 @@ export function pruneStaleCompileCaches(rootDir, activeTag, keepRecent = 3) {
 /**
  * Enable Node.js versioned V8 compile cache (Node >= 22.8 / 24+; silent no-op on 22.0-22.7).
  * Strictly fail-open and silent on stdout/stderr so hook JSON protocol is never corrupted.
+ * Auto-skips inside `node --test` (`NODE_TEST_CONTEXT`) or temp plugin/script directories unless
+ * `AGY_DART_COMPILE_CACHE_DIR` (or explicit `options.rootDir`) is provided.
  */
 export function enableVersionedCompileCache(options = {}) {
   suppressSqliteExperimentalWarning();
   try {
+    const opts = options && typeof options === "object" ? options : {};
     const rawDisable = String(process.env.AGY_DART_DISABLE_COMPILE_CACHE ?? "").trim().toLowerCase();
     if (rawDisable === "1" || rawDisable === "true" || rawDisable === "yes" || rawDisable === "on") {
       return { enabled: false, reason: "disabled", cacheDir: null, tag: null };
-    }
-    const envExplicitEnable = rawDisable === "0" || rawDisable === "false" || rawDisable === "no" || rawDisable === "off";
-    const fileCfg = options.rootDir !== undefined ? {} : readCompileCacheConfigOverrides();
-    if (!envExplicitEnable && fileCfg.compileCache === false) {
-      return { enabled: false, reason: "disabled", cacheDir: null, tag: null };
-    }
-
-    const enableFn =
-      options.enableCompileCache !== undefined
-        ? options.enableCompileCache
-        : nodeModule?.enableCompileCache;
-    if (typeof enableFn !== "function") {
-      return { enabled: false, reason: "unsupported", cacheDir: null, tag: null };
     }
 
     const envDir =
       typeof process.env.AGY_DART_COMPILE_CACHE_DIR === "string"
         ? process.env.AGY_DART_COMPILE_CACHE_DIR.trim()
         : "";
+    const explicitRootOpt =
+      typeof opts.rootDir === "string" && opts.rootDir.trim() ? opts.rootDir.trim() : "";
+    const hasExplicitCacheDir = Boolean(envDir || explicitRootOpt);
+
+    if (!hasExplicitCacheDir && process.env.NODE_TEST_CONTEXT) {
+      return { enabled: false, reason: "test_context", cacheDir: null, tag: null };
+    }
+
+    const hasCustomEnableFn = opts.enableCompileCache !== undefined;
+    const hasCustomMaxFiles = opts.maxFiles !== undefined;
+
+    // Immediate 0-ms idempotent no-op for repeated calls in the same process
+    // (e.g. hook-bootstrap.mjs -> hook entrypoint main()).
+    if (activeCompileCacheState && !hasCustomEnableFn && !hasCustomMaxFiles) {
+      const noOverrideArgs =
+        !explicitRootOpt &&
+        opts.pluginRoot === undefined &&
+        opts.scriptPath === undefined &&
+        opts.tag === undefined &&
+        opts.version === undefined;
+      if (noOverrideArgs && activeCompileCacheState.usedDefaultRoot && activeCompileCacheState.envDir === envDir) {
+        return {
+          enabled: true,
+          cacheDir: activeCompileCacheState.cacheDir,
+          tag: activeCompileCacheState.tag,
+          created: false,
+          alreadyEnabled: true,
+          status: activeCompileCacheState.status
+        };
+      }
+      const reqPluginRoot =
+        typeof opts.pluginRoot === "string" && opts.pluginRoot.trim()
+          ? path.resolve(opts.pluginRoot.trim())
+          : DEFAULT_PLUGIN_ROOT;
+      const pluginMatches =
+        opts.pluginRoot === undefined ||
+        (process.platform === "win32"
+          ? reqPluginRoot.toLowerCase() === activeCompileCacheState.pluginRoot.toLowerCase()
+          : reqPluginRoot === activeCompileCacheState.pluginRoot);
+      const reqRoot = explicitRootOpt ? path.resolve(explicitRootOpt) : null;
+      const rootMatches =
+        reqRoot !== null
+          ? reqRoot === activeCompileCacheState.rootDir
+          : activeCompileCacheState.usedDefaultRoot && activeCompileCacheState.envDir === envDir;
+      const reqTagRaw =
+        opts.tag !== undefined
+          ? opts.tag
+          : typeof opts.version === "string" && opts.version.trim()
+            ? opts.version.trim()
+            : null;
+      const reqTag = reqTagRaw !== null ? sanitizeCacheTag(reqTagRaw) : null;
+      const tagMatches = reqTag === null || reqTag === activeCompileCacheState.tag;
+      if (pluginMatches && opts.scriptPath === undefined && rootMatches && tagMatches) {
+        return {
+          enabled: true,
+          cacheDir: activeCompileCacheState.cacheDir,
+          tag: activeCompileCacheState.tag,
+          created: false,
+          alreadyEnabled: true,
+          status: activeCompileCacheState.status
+        };
+      }
+    }
+
+    const resolvedPluginRoot =
+      typeof opts.pluginRoot === "string" && opts.pluginRoot.trim()
+        ? path.resolve(opts.pluginRoot.trim())
+        : DEFAULT_PLUGIN_ROOT;
+
+    if (!hasExplicitCacheDir) {
+      const callerScript =
+        typeof opts.scriptPath === "string" && opts.scriptPath.trim()
+          ? opts.scriptPath.trim()
+          : typeof process.argv[1] === "string" && process.argv[1].trim()
+            ? process.argv[1].trim()
+            : "";
+      if (isInsideOsTempDir(resolvedPluginRoot) || (callerScript && isInsideOsTempDir(callerScript))) {
+        return { enabled: false, reason: "temp_dir", cacheDir: null, tag: null };
+      }
+    }
+
+    const envExplicitEnable = rawDisable === "0" || rawDisable === "false" || rawDisable === "no" || rawDisable === "off";
+    const fileCfg = explicitRootOpt ? {} : readCompileCacheConfigOverrides();
+    if (!envExplicitEnable && fileCfg.compileCache === false) {
+      return { enabled: false, reason: "disabled", cacheDir: null, tag: null };
+    }
+
+    const enableFn = hasCustomEnableFn ? opts.enableCompileCache : nodeModule?.enableCompileCache;
+    if (typeof enableFn !== "function") {
+      return { enabled: false, reason: "unsupported", cacheDir: null, tag: null };
+    }
+
     const cfgDir =
       typeof fileCfg.compileCacheDir === "string" && fileCfg.compileCacheDir.trim()
         ? fileCfg.compileCacheDir.trim()
         : "";
     const rootDir = path.resolve(
-      options.rootDir || envDir || cfgDir || path.join(os.homedir(), ".agy-dart", "compile-cache")
+      explicitRootOpt || envDir || cfgDir || path.join(os.homedir(), ".agy-dart", "compile-cache")
     );
-    const rawTag = options.tag !== undefined ? options.tag : readPluginVersion();
+    const rawTag =
+      opts.tag !== undefined
+        ? opts.tag
+        : typeof opts.version === "string" && opts.version.trim()
+          ? opts.version.trim()
+          : readPluginVersion(resolvedPluginRoot);
     const activeTag = sanitizeCacheTag(rawTag);
-    const keepRecent = options.keepRecent !== undefined ? options.keepRecent : 3;
+    const keepRecent = opts.keepRecent !== undefined ? opts.keepRecent : DEFAULT_COMPILE_CACHE_KEEP_RECENT;
+    const maxFilesRaw = opts.maxFiles !== undefined ? Number(opts.maxFiles) : DEFAULT_MAX_COMPILE_CACHE_FILES;
+    const maxFiles =
+      Number.isFinite(maxFilesRaw) && maxFilesRaw > 0 ? Math.trunc(maxFilesRaw) : DEFAULT_MAX_COMPILE_CACHE_FILES;
     const cacheDir = path.resolve(rootDir, activeTag);
 
     if (!isSubPath(rootDir, cacheDir)) {
@@ -187,18 +363,40 @@ export function enableVersionedCompileCache(options = {}) {
     }
 
     const isNewDir = !fs.existsSync(cacheDir);
+    let reset = false;
     if (isNewDir) {
       fs.mkdirSync(cacheDir, { recursive: true });
       pruneStaleCompileCaches(rootDir, activeTag, keepRecent);
+    } else if (countCacheFilesUpTo(cacheDir, maxFiles) > maxFiles) {
+      try {
+        fs.rmSync(cacheDir, { recursive: true, force: true });
+        fs.mkdirSync(cacheDir, { recursive: true });
+        reset = true;
+      } catch {
+        // Fail-open: never disturb hook execution
+      }
     }
 
     const result = enableFn(cacheDir);
+    const status = result?.status ?? null;
+    if (!hasCustomEnableFn) {
+      activeCompileCacheState = {
+        rootDir,
+        cacheDir,
+        tag: activeTag,
+        envDir,
+        pluginRoot: resolvedPluginRoot,
+        usedDefaultRoot: !explicitRootOpt,
+        status
+      };
+    }
     return {
       enabled: true,
       cacheDir,
       tag: activeTag,
       created: isNewDir,
-      status: result?.status ?? null
+      ...(reset ? { reset: true } : {}),
+      status
     };
   } catch {
     return { enabled: false, reason: "error", cacheDir: null, tag: null };

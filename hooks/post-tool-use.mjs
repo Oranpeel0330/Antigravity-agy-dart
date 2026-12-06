@@ -8,6 +8,7 @@
  * `file_reads` and `file_snapshots` for the session.
  */
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,17 +21,51 @@ import {
 } from "./compile-cache.mjs";
 import { getEffectiveConfig } from "../context/lib/config.js";
 import {
-  isAdhocInspectionRunCheckBlock,
-  isNonConvergingPassCommand,
-  isZeroMatchFilterCommand,
-  stripCheckDurationSuffix
-} from "../context/lib/check-identity.js";
-import {
   executionReceiptFromText,
   extractFastSavingsToolName,
   fastToolFingerprint,
   isContextExecution
 } from "../context/lib/execution-receipts.js";
+
+// Lazy-loaded ONLY when toolName actually needs verification receipt checks
+// (run_checks / apply_edits with verify / call_mcp_tool wrapping them), avoiding
+// parsing 1,400+ lines of regexes on read_file/view_file/edit_file fast paths.
+let checkIdentityMod = null;
+let checkIdentityRequire = null;
+
+async function ensureCheckIdentityAsync() {
+  if (!checkIdentityMod) {
+    checkIdentityMod = await import("../context/lib/check-identity.js");
+  }
+  return checkIdentityMod;
+}
+
+function ensureCheckIdentitySync() {
+  if (!checkIdentityMod) {
+    if (!checkIdentityRequire) {
+      checkIdentityRequire = createRequire(import.meta.url);
+    }
+    checkIdentityMod = checkIdentityRequire("../context/lib/check-identity.js");
+  }
+  return checkIdentityMod;
+}
+
+function toolNeedsVerificationCheck(toolName, args = {}) {
+  const bareTool = stripHostNamespace(toolName);
+  if (bareTool === "run_checks" || /(?:^|_)run_checks$/.test(bareTool)) return true;
+  if (bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(bareTool)) {
+    return Boolean(typeof args.verify === "string" ? args.verify : args.verify?.command);
+  }
+  if (bareTool === "call_mcp_tool") {
+    const mcpTool = stripHostNamespace(cleanPath(args.ToolName || args.toolName || ""));
+    if (mcpTool === "run_checks" || /(?:^|_)run_checks$/.test(mcpTool)) return true;
+    if (mcpTool === "apply_edits" || /(?:^|_)apply_edits$/.test(mcpTool)) {
+      const mcpArgs = parseMaybeJson(args.Arguments ?? args.arguments) || {};
+      return Boolean(typeof mcpArgs.verify === "string" ? mcpArgs.verify : mcpArgs.verify?.command);
+    }
+  }
+  return false;
+}
 
 function cleanPath(val) {
   if (!val) return "";
@@ -912,9 +947,9 @@ function extractToolResponseText(payload = {}) {
   return "";
 }
 
-function isZeroMatchFilterRunCheckBlock(tag, exitCode, cmd, bodyLines) {
+function isZeroMatchFilterRunCheckBlock(tag, exitCode, cmd, bodyLines, checkIdentity = ensureCheckIdentitySync()) {
   if (tag !== "FAIL" || exitCode !== 1 || !cmd) return false;
-  if (!isZeroMatchFilterCommand(cmd)) return false;
+  if (!checkIdentity.isZeroMatchFilterCommand(cmd)) return false;
   for (const rawLine of bodyLines) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -951,7 +986,7 @@ function hasRealCodeErrorInBlock(text = "") {
   return false;
 }
 
-function parseRunChecksBlocks(responseText) {
+function parseRunChecksBlocks(responseText, checkIdentity = ensureCheckIdentitySync()) {
   if (!responseText || typeof responseText !== "string") {
     return {
       failureSection: "",
@@ -981,7 +1016,7 @@ function parseRunChecksBlocks(responseText) {
     if (!current) return;
     if (current.tag === "PASS") {
       passCmds.push(current.cmd || "");
-      if (!current.cmd || !isNonConvergingPassCommand(current.cmd)) {
+      if (!current.cmd || !checkIdentity.isNonConvergingPassCommand(current.cmd)) {
         passedEntries.push({ name: current.name || "", command: current.cmd || "" });
       }
     } else if (current.tag === "TIMEOUT") {
@@ -995,9 +1030,11 @@ function parseRunChecksBlocks(responseText) {
       }
     } else if (current.tag === "SKIPPED") {
       skippedBlocks += 1;
-    } else if (isZeroMatchFilterRunCheckBlock(current.tag, current.exitCode, current.cmd, current.bodyLines)) {
+    } else if (
+      isZeroMatchFilterRunCheckBlock(current.tag, current.exitCode, current.cmd, current.bodyLines, checkIdentity)
+    ) {
       benignZeroMatchBlocks += 1;
-    } else if (current.tag === "FAIL" && isAdhocInspectionRunCheckBlock(current.name, current.cmd)) {
+    } else if (current.tag === "FAIL" && checkIdentity.isAdhocInspectionRunCheckBlock(current.name, current.cmd)) {
       benignAdhocBlocks += 1;
     } else {
       realFailBlocks += 1;
@@ -1011,10 +1048,10 @@ function parseRunChecksBlocks(responseText) {
     const compactPass = line.match(/^- \[PASS[^\]]*\]\s+(.+?)(?:\s+\(`(.+?)`\))?:\s*(.*)$/);
     if (compactPass) {
       flush();
-      const cName = stripCheckDurationSuffix(compactPass[1] || "");
+      const cName = checkIdentity.stripCheckDurationSuffix(compactPass[1] || "");
       const cCmd = (compactPass[2] || "").trim();
       passCmds.push(cCmd);
-      if (!cCmd || !isNonConvergingPassCommand(cCmd)) {
+      if (!cCmd || !checkIdentity.isNonConvergingPassCommand(cCmd)) {
         passedEntries.push({ name: cName, command: cCmd });
       }
       continue;
@@ -1026,7 +1063,7 @@ function parseRunChecksBlocks(responseText) {
       const exitMatch = (heading[2] || "").match(/exit\s+(\d+)/i);
       current = {
         tag,
-        name: stripCheckDurationSuffix(heading[3] || ""),
+        name: checkIdentity.stripCheckDurationSuffix(heading[3] || ""),
         exitCode: exitMatch ? Number(exitMatch[1]) : tag === "PASS" ? 0 : null,
         cmd: "",
         justEntered: true,
@@ -1112,9 +1149,10 @@ export function extractVerificationSignal(toolName, args = {}, responseText = ""
   if (verifyCmd) {
     const m = responseText.match(/Verify \[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:/i);
     if (m) {
+      const checkIdentity = ensureCheckIdentitySync();
       const status = m[1].toUpperCase();
       const passed = status === "PASS";
-      if (passed && isNonConvergingPassCommand(verifyCmd)) {
+      if (passed && checkIdentity.isNonConvergingPassCommand(verifyCmd)) {
         return null;
       }
       const isBuild = /\b(?:build|tsc|typecheck|lint|eslint|biome|webpack|vite|clippy)\b/i.test(verifyCmd);
@@ -1140,10 +1178,11 @@ export function extractVerificationSignal(toolName, args = {}, responseText = ""
   if (isRunChecks) {
     const m = responseText.match(/^Checks:\s*(\d+)\/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?/m);
     if (m) {
+      const checkIdentity = ensureCheckIdentitySync();
       const passedCnt = Number(m[1]);
       const totalCnt = Number(m[2]);
       const failedCnt = m[3] ? Number(m[3]) : Math.max(0, totalCnt - passedCnt);
-      const parsed = parseRunChecksBlocks(responseText);
+      const parsed = parseRunChecksBlocks(responseText, checkIdentity);
       const totalBenignBlocks = parsed.benignZeroMatchBlocks + (parsed.benignAdhocBlocks || 0);
       const allFailedBenign =
         failedCnt > 0 &&
@@ -1156,7 +1195,7 @@ export function extractVerificationSignal(toolName, args = {}, responseText = ""
       }
       const onlyBenignZeroMatch = passedCnt > 0 && allFailedBenign && parsed.benignZeroMatchBlocks > 0 && (parsed.benignAdhocBlocks || 0) === 0;
       const passed = (failedCnt === 0 && totalCnt > 0) || (passedCnt > 0 && allFailedBenign);
-      if (passed && parsed.passCmds.length > 0 && parsed.passCmds.every((c) => c && isNonConvergingPassCommand(c))) {
+      if (passed && parsed.passCmds.length > 0 && parsed.passCmds.every((c) => c && checkIdentity.isNonConvergingPassCommand(c))) {
         return null;
       }
       const isPureTimeout =
@@ -1279,12 +1318,25 @@ export async function processPostToolPayload(rawPayload) {
       failedReadTarget = { absPath: absReadPath, startLine, endLine };
     }
   }
-  const verifySignal = extractVerificationSignal(toolName, args, responseText);
+  let verifySignal = null;
+  if (responseText && toolNeedsVerificationCheck(toolName, args)) {
+    await ensureCheckIdentityAsync();
+    verifySignal = extractVerificationSignal(toolName, args, responseText);
+  }
 
-  const effectiveCfg = getEffectiveConfig();
-  const resolvedDbPath = effectiveCfg.dbPath || path.join(os.homedir(), ".agy-dart", "context.db");
+  // Benign successful read_file / view_file stays strictly 0-SQLite:
+  // watchdog.js already transitions TOOL_RUNNING (read) -> LLM_INFLIGHT from the transcript tail.
+  const isBenignReadOnlyTool =
+    (bareToolLower === "read_file" || bareToolLower === "view_file") &&
+    !readWasCancelledOrFailed &&
+    !claudeReadResult;
+  const effectiveCfg = isBenignReadOnlyTool ? null : getEffectiveConfig();
+  const resolvedDbPath = effectiveCfg
+    ? effectiveCfg.dbPath || path.join(os.homedir(), ".agy-dart", "context.db")
+    : "";
   const shouldTouchWatchdog =
-    Boolean(effectiveCfg.stallWatchdog) &&
+    !isBenignReadOnlyTool &&
+    Boolean(effectiveCfg?.stallWatchdog) &&
     Boolean(directConvId && directConvId !== "default") &&
     (clearAllSession || paths.length > 0 || Boolean(failedReadTarget) || Boolean(verifySignal) || fs.existsSync(resolvedDbPath));
 
