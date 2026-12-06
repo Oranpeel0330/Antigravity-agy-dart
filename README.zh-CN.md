@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.4/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.5/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.4/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.5/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.4 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.5 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.20.4 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.5 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,16 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.20.5
+
+- **悬浮小窗自动跟随新对话修复、可选启动自启与对话标题显示（#16）**：
+  - 修复无需先点开 Sidecar 插件面板、直接切入新对话时悬浮小窗在新对话结束后回弹到旧对话的问题：改按真实人类轮次时间戳 `lastUserTurnTs` 自动跟随（过滤子代理、CLI 会话、`stale_cleanup`/`disabled` 与合成续温/唤醒轮次），同步修复 `popout-island-win.ps1` 降级轮询。
+  - 在 `SessionStart` 与 `PreInvocation` 写入单调 `last_primary_turn` 锚点，即使关闭 Watchdog 或新对话 `.pbtxt` 尚未落盘也能即时跟随；新对话启动时保留小窗恢复态与本会话关闭标记（仅完整宿主重启清理）；修复离开旧标签触发 `annotations` 突发刷新导致的焦点误判。
+  - 新增默认关闭的「启动 Antigravity 时自动打开悬浮小窗」开关（Windows 灵动岛右键菜单、`~/.agy-dart/config.json` `islandAutoLaunch`、`AGY_DART_ISLAND_AUTO_LAUNCH`、`/api/popout` `setAutoLaunch`），跨重启按偏好自动拉起且本会话手动关闭后不复弹；支持在展开卡片与悬停提示展示当前跟随对话标题。
+- **Windows / PowerShell `PreToolUse` 误报修复（#15）**：
+  - 在 `hooks/pre-tool-use.mjs` 引入平衡 `{ ... }` 与 PowerShell `@{ ... }` 哈希表解析，消除 `[PSCustomObject]@{ ... }` 与 `Select-Object` 计算属性被误判为无分页 `type` 倾倒文件的问题，同时继续递归审计脚本块与哈希表右值表达式防止绕过。
+  - 识别 PowerShell 常用与分页带值参数（`-ErrorAction`/`-ea`、`-WarningAction`、`-TotalCount`、`-Head`、`-First`、`-Tail`、`-Last`、冒号写法及已捕获/过滤变量路径），并保留 GNU `cat` 短参数防绕过校验。
 
 ### v1.20.4
 

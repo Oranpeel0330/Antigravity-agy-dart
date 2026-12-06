@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.4/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.5/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.4/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.5/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.20.4 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.20.5 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.20.4 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.5 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +174,16 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.20.5
+
+- **Dynamic Island New-Conversation Auto-Follow, Opt-In Startup Auto-Launch & Title Display (#16)**:
+  - Fixed Dynamic Island / floating companion snapping back to an older conversation after a new chat settles to `IDLE` (even without opening the Sidecar panel first): replaced busy-only sorting with `lastUserTurnTs`-based `resolveIslandAutoFollowConversation()`, filtering out subagents, CLI sessions, `stale_cleanup`/`disabled`, and synthetic keepalive/wakeup turns, plus matching legacy polling fallback in `popout-island-win.ps1`.
+  - Added monotonic `last_primary_turn` tracking in `SessionStart` and `PreInvocation` for Watchdog-OFF / Turn-0 fallback before `.pbtxt` annotations flush; preserved `island_restore_state:session:app` across `SessionStart` (clearing only on full host restart); fixed `annotations` burst disambiguation when leaving an older tab.
+  - Added opt-in **Auto-Open on Antigravity Startup** (`islandAutoLaunch: false` default via `~/.agy-dart/config.json`, `AGY_DART_ISLAND_AUTO_LAUNCH`, `/api/popout` `setAutoLaunch`, and the Windows Dynamic Island right-click menu) with cross-restart launch preferences and same-session manual-close dismissal guard, plus followed conversation title display (`activeConversationTitle` subtitle & hover tooltips).
+- **Windows/PowerShell PreToolUse False-Positive Fixes (#15)**:
+  - Added balanced `{ ... }` / PowerShell `@{ ... }` hashtable parsing in `hooks/pre-tool-use.mjs` so `[PSCustomObject]@{ ... }` and `Select-Object` calculated properties are no longer misclassified as un-paged `type` file dumps while scriptblocks and hashtable RHS expressions remain recursively inspected.
+  - Recognized standard PowerShell common and paging value parameters (`-ErrorAction`/`-ea`, `-WarningAction`, `-TotalCount`, `-Head`, `-First`, `-Tail`, `-Last`, colon forms, and captured/filtered variable paths) with GNU `cat` short-flag protection.
 
 ### v1.20.4
 
