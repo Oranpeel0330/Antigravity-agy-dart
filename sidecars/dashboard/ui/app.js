@@ -10762,6 +10762,9 @@
     }
 
     function handleVersionButtonClick() {
+      if (versionCheckState.lastUpdate?.status === 'error') {
+        return checkForUpdates(true, { fresh: true });
+      }
       const avail = versionCheckState.available;
       if (avail && avail.latestVersion && !versionCheckState.updated) {
         if (versionCheckState.dismissedVersion === avail.latestVersion) {
@@ -10783,7 +10786,11 @@
     }
 
     function handleVersionUpdateClick() {
-      if (versionCheckState.manual && versionCheckState.lastCheck?.status === 'error' && !versionCheckState.available) {
+      if (
+        (versionCheckState.manual && versionCheckState.lastCheck?.status === 'error' && !versionCheckState.available) ||
+        (versionCheckState.lastUpdate?.status === 'error' &&
+          (versionCheckState.lastUpdate?.reason === 'releaseChanged' || !versionCheckState.available))
+      ) {
         return checkForUpdates(true, { fresh: true });
       }
       return runPluginUpdate();
@@ -10850,6 +10857,8 @@
             const verEl = document.getElementById('dashboard-version');
             if (verEl && nextVer) verEl.textContent = 'v' + nextVer;
           }
+        } else if (data.status === 'error' && data.reason === 'releaseChanged') {
+          versionCheckState.available = null;
         }
         return data;
       } catch {
