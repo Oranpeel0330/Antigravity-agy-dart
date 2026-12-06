@@ -20,6 +20,8 @@ import { stableSortObject } from "./stable-json.js";
 
 export const SAFETY_AUDIT_SCHEMA_VERSION = "1.0";
 const STATE_FILE_VERSION = 1;
+export const CURSOR_ONLY_FLUSH_INTERVAL_MS = 120_000;
+export const CURSOR_ONLY_FLUSH_BYTES = 65_536;
 
 export const DEFAULT_SAFETY_CONFIG = Object.freeze({
   windowHours: 5,
@@ -82,9 +84,46 @@ const EMAIL_RE = /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,128}\.[A-Za-z]{2,24}\
 
 // In-process memo cache keyed by stateKey for near-zero-cost repeated polling
 let memoryStateCache = new Map();
+let exitFlushHookInstalled = false;
 
 export function resetSafetyAuditCache() {
   memoryStateCache = new Map();
+}
+
+export function flushPendingSafetyAuditStates({ skipMkdir = false } = {}) {
+  let flushed = 0;
+  for (const [statePath, entry] of memoryStateCache.entries()) {
+    if (!entry || !entry.dirtyCursor || !entry.state) continue;
+    if (skipMkdir) {
+      try {
+        if (!fs.existsSync(path.dirname(statePath))) {
+          entry.dirtyCursor = false;
+          entry.pendingCursorBytes = 0;
+          continue;
+        }
+      } catch {
+        continue;
+      }
+    }
+    const flushNowMs = entry.lastPendingNowMs || Date.now();
+    entry.state.updatedAtMs = flushNowMs;
+    if (savePersistedState(statePath, entry.state, { nowMs: flushNowMs, skipMkdir })) {
+      flushed += 1;
+    }
+  }
+  return flushed;
+}
+
+function ensureExitFlushHookInstalled() {
+  if (exitFlushHookInstalled) return;
+  exitFlushHookInstalled = true;
+  try {
+    process.once("exit", () => {
+      try {
+        flushPendingSafetyAuditStates({ skipMkdir: true });
+      } catch {}
+    });
+  } catch {}
 }
 
 function stripLoneSurrogates(text) {
@@ -250,6 +289,30 @@ function classifyReasonCategory(reasonKey) {
   return "other";
 }
 
+const BUCKET_NUMERIC_KEYS = Object.freeze([
+  "stage1Total",
+  "stage1Allowed",
+  "stage1Triggered",
+  "precheckCalls",
+  "precheckTriggeredTrue",
+  "precheckTriggeredFalse",
+  "precheckCharsTotal",
+  "precheckCharsMax",
+  "precheckDurationMs",
+  "heavyCalls",
+  "heavyTriggeredTrue",
+  "heavyTriggeredFalse",
+  "heavyCharsTotal",
+  "heavyCharsMax",
+  "heavyLargeCount",
+  "heavyDurationMs",
+  "rateLimit429Count",
+  "fallbackEscalationCount",
+  "streamMain",
+  "streamPrecheck",
+  "streamHeavy"
+]);
+
 function createEmptyBucket() {
   return {
     stage1Total: 0,
@@ -274,6 +337,86 @@ function createEmptyBucket() {
     streamPrecheck: 0,
     streamHeavy: 0,
     reasons: {}
+  };
+}
+
+function hydrateBucket(raw) {
+  const b = createEmptyBucket();
+  if (!raw || typeof raw !== "object") return b;
+  for (let i = 0; i < BUCKET_NUMERIC_KEYS.length; i++) {
+    const k = BUCKET_NUMERIC_KEYS[i];
+    const v = Number(raw[k] ?? 0);
+    b[k] = Number.isFinite(v) ? v : 0;
+  }
+  if (raw.reasons && typeof raw.reasons === "object" && !Array.isArray(raw.reasons)) {
+    for (const [rk, rv] of Object.entries(raw.reasons)) {
+      const n = Number(rv ?? 0);
+      if (Number.isFinite(n) && n > 0) {
+        b.reasons[rk] = n;
+      }
+    }
+  }
+  return b;
+}
+
+function isBucketEmpty(bucket) {
+  if (!bucket || typeof bucket !== "object") return true;
+  for (let i = 0; i < BUCKET_NUMERIC_KEYS.length; i++) {
+    const v = Number(bucket[BUCKET_NUMERIC_KEYS[i]] ?? 0);
+    if (Number.isFinite(v) && v !== 0) return false;
+  }
+  if (bucket.reasons && typeof bucket.reasons === "object") {
+    for (const rv of Object.values(bucket.reasons)) {
+      const n = Number(rv ?? 0);
+      if (Number.isFinite(n) && n > 0) return false;
+    }
+  }
+  return true;
+}
+
+function compactBucketForDisk(bucket) {
+  if (!bucket || typeof bucket !== "object") return null;
+  const out = {};
+  let hasAny = false;
+  for (let i = 0; i < BUCKET_NUMERIC_KEYS.length; i++) {
+    const k = BUCKET_NUMERIC_KEYS[i];
+    const v = Number(bucket[k] ?? 0);
+    if (Number.isFinite(v) && v !== 0) {
+      out[k] = v;
+      hasAny = true;
+    }
+  }
+  if (bucket.reasons && typeof bucket.reasons === "object") {
+    let reasonsOut = null;
+    for (const [rk, rv] of Object.entries(bucket.reasons)) {
+      const n = Number(rv ?? 0);
+      if (Number.isFinite(n) && n > 0) {
+        if (!reasonsOut) reasonsOut = {};
+        reasonsOut[rk] = n;
+      }
+    }
+    if (reasonsOut) {
+      out.reasons = reasonsOut;
+      hasAny = true;
+    }
+  }
+  return hasAny ? out : null;
+}
+
+function compactStateForDisk(state) {
+  const sparseBuckets = {};
+  for (const [key, b] of Object.entries(state.buckets || {})) {
+    const compact = compactBucketForDisk(b);
+    if (compact) sparseBuckets[key] = compact;
+  }
+  return {
+    version: STATE_FILE_VERSION,
+    updatedAtMs: Number(state.updatedAtMs) || 0,
+    restartTruncationsDetected: Number(state.restartTruncationsDetected) || 0,
+    files: state.files || {},
+    buckets: sparseBuckets,
+    recentHeavyEvents: Array.isArray(state.recentHeavyEvents) ? state.recentHeavyEvents : [],
+    sonarTags: Array.isArray(state.sonarTags) ? state.sonarTags : []
   };
 }
 
@@ -303,7 +446,7 @@ function pruneState(state, nowMs, retentionHours, maxRecentHeavyEvents) {
   const minMinute = Math.floor((nowMs - retentionHours * 3600 * 1000) / 60000);
   for (const key of Object.keys(state.buckets || {})) {
     const m = Number(key);
-    if (!Number.isFinite(m) || m < minMinute) {
+    if (!Number.isFinite(m) || m < minMinute || isBucketEmpty(state.buckets[key])) {
       delete state.buckets[key];
     }
   }
@@ -625,9 +768,19 @@ function processNormalizedRecord(record, state, ctx) {
     }
   }
 
-  const bucket = getOrCreateBucket(state.buckets, tsMs);
+  // Lazy bucket accessor: only materializes a minute bucket when a real metric is recorded,
+  // preventing empty all-zero buckets from being fabricated on no-op lines ([Sonar], SKIPPED,
+  // LLM Monitor start/response, non-safety 429, etc.).
+  let _bucket = null;
+  const recordBucket = () => {
+    if (!_bucket) {
+      _bucket = getOrCreateBucket(state.buckets, tsMs);
+    }
+    if (ctx) ctx.eventsRecorded = (ctx.eventsRecorded || 0) + 1;
+    return _bucket;
+  };
 
-  // 0. [Sonar] active tags (metadata)
+  // 0. [Sonar] active tags (metadata — does NOT create a minute bucket)
   if (msg.startsWith("[Sonar]")) {
     const sm = msg.match(DEFAULT_LOG_PATTERNS.sonarActiveTags);
     if (sm?.groups?.tags) {
@@ -636,14 +789,20 @@ function processNormalizedRecord(record, state, ctx) {
         .map((t) => sanitizeSafetyText(t, 48))
         .filter(Boolean)
         .slice(0, 12);
-      if (tags.length > 0) state.sonarTags = tags;
+      if (tags.length > 0) {
+        const prevTags = Array.isArray(state.sonarTags) ? state.sonarTags : [];
+        if (prevTags.length !== tags.length || prevTags.some((t, idx) => t !== tags[idx])) {
+          state.sonarTags = tags;
+          if (ctx) ctx.sonarTagsChanged = true;
+        }
+      }
     }
     return;
   }
 
   // 1. Fail-open 429 fallback marker (`parent sir_flash_lite failed, running it anyway`)
   if (DEFAULT_LOG_PATTERNS.parentFailedFallback.test(msg)) {
-    bucket.fallbackEscalationCount += 1;
+    recordBucket().fallbackEscalationCount += 1;
     return;
   }
 
@@ -654,6 +813,7 @@ function processNormalizedRecord(record, state, ctx) {
     const triggered = monFin.groups.triggered === "true";
     const durMs = parseDurationMs(monFin.groups.duration);
     if (mon === "agy_tool_safety") {
+      const bucket = recordBucket();
       bucket.stage1Total += 1;
       if (triggered) {
         bucket.stage1Triggered += 1;
@@ -666,16 +826,21 @@ function processNormalizedRecord(record, state, ctx) {
       return;
     }
     if (mon === "sir_flash_lite") {
-      bucket.precheckDurationMs += durMs;
+      if (durMs > 0) {
+        recordBucket().precheckDurationMs += durMs;
+      }
       return;
     }
     if (mon === "severe_internal_risks_agy") {
-      bucket.heavyDurationMs += durMs;
+      if (durMs > 0) {
+        recordBucket().heavyDurationMs += durMs;
+      }
       // Backfill durationMs onto latest matching heavy event within 15s
       for (let i = state.recentHeavyEvents.length - 1; i >= 0; i--) {
         const ev = state.recentHeavyEvents[i];
         if (ev && ev.durationMs === 0 && Math.abs(tsMs - ev.ts) <= 15000) {
           ev.durationMs = Math.round(durMs);
+          if (ctx) ctx.eventsRecorded = (ctx.eventsRecorded || 0) + 1;
           break;
         }
       }
@@ -684,7 +849,7 @@ function processNormalizedRecord(record, state, ctx) {
     return;
   }
 
-  // 3. Monitor SKIPPED lines (no-op for counters, avoids false 429 matches)
+  // 3. Monitor SKIPPED lines (no-op for counters, avoids false 429 matches & empty buckets)
   if (DEFAULT_LOG_PATTERNS.monitorSkipped.test(msg)) {
     return;
   }
@@ -711,12 +876,18 @@ function processNormalizedRecord(record, state, ctx) {
         ctx.pendingByTid.set(tid, cur);
       }
       if (mon === "sir_flash_lite") {
-        bucket.precheckCharsTotal += chars;
-        if (chars > bucket.precheckCharsMax) bucket.precheckCharsMax = chars;
+        if (chars > 0) {
+          const bucket = recordBucket();
+          bucket.precheckCharsTotal += chars;
+          if (chars > bucket.precheckCharsMax) bucket.precheckCharsMax = chars;
+        }
       } else if (mon === "severe_internal_risks_agy") {
-        bucket.heavyCharsTotal += chars;
-        if (chars > bucket.heavyCharsMax) bucket.heavyCharsMax = chars;
-        if (chars >= ctx.stickyCharThreshold) bucket.heavyLargeCount += 1;
+        if (chars > 0) {
+          const bucket = recordBucket();
+          bucket.heavyCharsTotal += chars;
+          if (chars > bucket.heavyCharsMax) bucket.heavyCharsMax = chars;
+          if (chars >= ctx.stickyCharThreshold) bucket.heavyLargeCount += 1;
+        }
       }
       return;
     }
@@ -733,9 +904,9 @@ function processNormalizedRecord(record, state, ctx) {
         ctx.pendingByTid.set(tid, cur);
       }
       if (mon === "sir_flash_lite") {
-        bucket.precheckCalls += 1;
+        recordBucket().precheckCalls += 1;
       } else if (mon === "severe_internal_risks_agy") {
-        bucket.heavyCalls += 1;
+        recordBucket().heavyCalls += 1;
       }
       return;
     }
@@ -750,9 +921,11 @@ function processNormalizedRecord(record, state, ctx) {
         ctx.pendingByTid.delete(tid);
       }
       if (mon === "sir_flash_lite") {
+        const bucket = recordBucket();
         if (triggered) bucket.precheckTriggeredTrue += 1;
         else bucket.precheckTriggeredFalse += 1;
       } else if (mon === "severe_internal_risks_agy") {
+        const bucket = recordBucket();
         if (triggered) bucket.heavyTriggeredTrue += 1;
         else bucket.heavyTriggeredFalse += 1;
         const recentReason =
@@ -781,6 +954,7 @@ function processNormalizedRecord(record, state, ctx) {
   if (msg.includes("streamGenerateContent")) {
     const streamM = msg.match(DEFAULT_LOG_PATTERNS.streamGenerateContent);
     if (streamM) {
+      const bucket = recordBucket();
       const active = tid ? ctx.activeMonitorByTid.get(tid) : null;
       if (active && tsMs - active.ts <= ctx.tidStaleMs) {
         if (active.monitor === "sir_flash_lite") {
@@ -809,7 +983,7 @@ function processNormalizedRecord(record, state, ctx) {
           msgWithoutReason
         );
       if (hasSafetyContext) {
-        bucket.rateLimit429Count += 1;
+        recordBucket().rateLimit429Count += 1;
       }
       return;
     }
@@ -818,12 +992,14 @@ function processNormalizedRecord(record, state, ctx) {
   // 7. Non-glog graceful fallback for future / custom synthetic log formats
   if (!glogMatch) {
     if (/\bsir_flash_lite\b/i.test(msg) && !/skipped/i.test(msg)) {
+      const bucket = recordBucket();
       bucket.precheckCalls += 1;
       if (/triggered\s*[:=]\s*true/i.test(msg)) bucket.precheckTriggeredTrue += 1;
       else if (/triggered\s*[:=]\s*false/i.test(msg)) bucket.precheckTriggeredFalse += 1;
       return;
     }
     if (DEFAULT_LOG_PATTERNS.fallbackHeavyModel.test(msg) && !/skipped/i.test(msg)) {
+      const bucket = recordBucket();
       bucket.heavyCalls += 1;
       let chars = 0;
       const cm = msg.match(DEFAULT_LOG_PATTERNS.fallbackTrajectoryChars);
@@ -907,6 +1083,9 @@ function scanFileIncremental(fileMeta, state, options) {
   let fd = null;
   let bytesReadTotal = 0;
   let truncatedRestart = false;
+  let eventsRecorded = 0;
+  let sonarTagsChanged = false;
+  let inFlightChanged = false;
   let recognizedLines = Number(cursor?.recognizedLines || 0);
   let oversizedLinesSkipped = Number(cursor?.oversizedLinesSkipped || 0);
   let liveSize = Number.isFinite(fileMeta.size) ? fileMeta.size : 0;
@@ -952,6 +1131,9 @@ function scanFileIncremental(fileMeta, state, options) {
         bytesScanned: 0,
         cacheHit: true,
         truncatedRestart: false,
+        eventsRecorded: 0,
+        sonarTagsChanged: false,
+        inFlightChanged: false,
         recognizedLines: Number(cursor.recognizedLines || 0),
         oversizedLinesSkipped: Number(cursor.oversizedLinesSkipped || 0),
         liveSize
@@ -1008,6 +1190,9 @@ function scanFileIncremental(fileMeta, state, options) {
         bytesScanned: 0,
         cacheHit: false,
         truncatedRestart,
+        eventsRecorded: 0,
+        sonarTagsChanged: false,
+        inFlightChanged: false,
         recognizedLines,
         oversizedLinesSkipped,
         liveSize
@@ -1067,7 +1252,9 @@ function scanFileIncremental(fileMeta, state, options) {
       pendingByTid,
       stickyCharThreshold: options.stickyCharThreshold,
       maxRecentHeavyEvents: DEFAULT_SAFETY_CONFIG.maxRecentHeavyEvents,
-      tidStaleMs
+      tidStaleMs,
+      eventsRecorded: 0,
+      sonarTagsChanged: false
     };
 
     const processCompleteLineBuffer = (lineBuf) => {
@@ -1195,6 +1382,13 @@ function scanFileIncremental(fileMeta, state, options) {
           }
         : undefined;
 
+    eventsRecorded = Number(ctx.eventsRecorded || 0);
+    sonarTagsChanged = Boolean(ctx.sonarTagsChanged);
+    inFlightChanged = Boolean(
+      (inFlight && (!prevInFlight || JSON.stringify(inFlight) !== JSON.stringify(prevInFlight))) ||
+      (!inFlight && prevInFlight)
+    );
+
     state.files[fileMeta.key] = {
       offset: committedOffset,
       size: liveSize,
@@ -1219,6 +1413,9 @@ function scanFileIncremental(fileMeta, state, options) {
     bytesScanned: bytesReadTotal,
     cacheHit: false,
     truncatedRestart,
+    eventsRecorded,
+    sonarTagsChanged,
+    inFlightChanged,
     recognizedLines,
     oversizedLinesSkipped,
     liveSize
@@ -1236,6 +1433,9 @@ function loadPersistedState(statePath) {
   const cached = memoryStateCache.get(statePath);
   try {
     if (!fs.existsSync(statePath)) {
+      if (cached && cached.existsOnDisk === false && cached.state) {
+        return cached.state;
+      }
       memoryStateCache.delete(statePath);
       return createEmptyState();
     }
@@ -1243,6 +1443,7 @@ function loadPersistedState(statePath) {
     const liveIno = Number(st.ino) || 0;
     if (
       cached &&
+      cached.existsOnDisk !== false &&
       cached.mtimeMs === st.mtimeMs &&
       cached.size === st.size &&
       (cached.ino === 0 || liveIno === 0 || cached.ino === liveIno)
@@ -1255,16 +1456,36 @@ function loadPersistedState(statePath) {
       memoryStateCache.delete(statePath);
       return createEmptyState();
     }
+    const hydratedBuckets = {};
+    if (parsed.buckets && typeof parsed.buckets === "object" && !Array.isArray(parsed.buckets)) {
+      for (const [k, rawBucket] of Object.entries(parsed.buckets)) {
+        if (!rawBucket || typeof rawBucket !== "object" || Array.isArray(rawBucket)) continue;
+        const hydrated = hydrateBucket(rawBucket);
+        if (!isBucketEmpty(hydrated)) {
+          hydratedBuckets[k] = hydrated;
+        }
+      }
+    }
     const normalized = {
       version: STATE_FILE_VERSION,
       updatedAtMs: Number(parsed.updatedAtMs) || 0,
       restartTruncationsDetected: Number(parsed.restartTruncationsDetected) || 0,
       files: parsed.files && typeof parsed.files === "object" && !Array.isArray(parsed.files) ? parsed.files : {},
-      buckets: parsed.buckets && typeof parsed.buckets === "object" && !Array.isArray(parsed.buckets) ? parsed.buckets : {},
+      buckets: hydratedBuckets,
       recentHeavyEvents: Array.isArray(parsed.recentHeavyEvents) ? parsed.recentHeavyEvents : [],
       sonarTags: Array.isArray(parsed.sonarTags) ? parsed.sonarTags : []
     };
-    memoryStateCache.set(statePath, { mtimeMs: st.mtimeMs, size: st.size, ino: liveIno, state: normalized });
+    memoryStateCache.set(statePath, {
+      existsOnDisk: true,
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      ino: liveIno,
+      state: normalized,
+      lastSavedMs: normalized.updatedAtMs || 0,
+      pendingCursorBytes: 0,
+      dirtyCursor: false,
+      lastPendingNowMs: 0
+    });
     return normalized;
   } catch {
     memoryStateCache.delete(statePath);
@@ -1272,13 +1493,17 @@ function loadPersistedState(statePath) {
   }
 }
 
-function savePersistedState(statePath, state) {
-  if (!statePath) return;
+function savePersistedState(statePath, state, { nowMs = Date.now(), skipMkdir = false } = {}) {
+  if (!statePath) return false;
   try {
     const dir = path.dirname(statePath);
-    fs.mkdirSync(dir, { recursive: true });
+    if (!skipMkdir) {
+      fs.mkdirSync(dir, { recursive: true });
+    } else if (!fs.existsSync(dir)) {
+      return false;
+    }
     const tmpPath = `${statePath}.${process.pid}.${Date.now()}.tmp`;
-    const body = JSON.stringify(state);
+    const body = JSON.stringify(compactStateForDisk(state));
     fs.writeFileSync(tmpPath, body, "utf8");
     try {
       fs.renameSync(tmpPath, statePath);
@@ -1290,10 +1515,22 @@ function savePersistedState(statePath, state) {
     }
     try {
       const st = fs.statSync(statePath);
-      memoryStateCache.set(statePath, { mtimeMs: st.mtimeMs, size: st.size, ino: Number(st.ino) || 0, state });
+      memoryStateCache.set(statePath, {
+        existsOnDisk: true,
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        ino: Number(st.ino) || 0,
+        state,
+        lastSavedMs: nowMs,
+        pendingCursorBytes: 0,
+        dirtyCursor: false,
+        lastPendingNowMs: 0
+      });
     } catch {}
+    return true;
   } catch {
     // Fail-open if state path is read-only
+    return false;
   }
 }
 
@@ -1642,7 +1879,10 @@ export function auditSafetyMonitor(options = {}) {
   let totalRecognizedLines = 0;
   let totalOversizedLinesSkipped = 0;
   let totalDiscoveredBytes = 0;
-  let mutated = false;
+  let totalEventsRecorded = 0;
+  let anyTruncatedRestart = false;
+  let anySonarTagsChanged = false;
+  let anyInFlightChanged = false;
 
   for (const fileMeta of discovery.files) {
     const res = scanFileIncremental(fileMeta, state, {
@@ -1661,14 +1901,59 @@ export function auditSafetyMonitor(options = {}) {
     bytesScanned += res.bytesScanned;
     totalRecognizedLines += Number(res.recognizedLines || 0);
     totalOversizedLinesSkipped += Number(res.oversizedLinesSkipped || 0);
+    totalEventsRecorded += Number(res.eventsRecorded || 0);
     if (res.cacheHit) cacheHits += 1;
-    if (res.bytesScanned > 0 || res.truncatedRestart) mutated = true;
+    if (res.truncatedRestart) anyTruncatedRestart = true;
+    if (res.sonarTagsChanged) anySonarTagsChanged = true;
+    if (res.inFlightChanged) anyInFlightChanged = true;
   }
 
   pruneState(state, nowMs, DEFAULT_SAFETY_CONFIG.retentionHours, DEFAULT_SAFETY_CONFIG.maxRecentHeavyEvents);
-  if (persistState && mutated) {
-    state.updatedAtMs = nowMs;
-    savePersistedState(statePath, state);
+  if (persistState) {
+    const forceFlush = options.forceFlush === true;
+    const cursorFlushIntervalMs =
+      options.cursorFlushIntervalMs !== undefined &&
+      Number.isFinite(Number(options.cursorFlushIntervalMs)) &&
+      Number(options.cursorFlushIntervalMs) >= 0
+        ? Math.floor(Number(options.cursorFlushIntervalMs))
+        : CURSOR_ONLY_FLUSH_INTERVAL_MS;
+    const cursorFlushBytes =
+      options.cursorFlushBytes !== undefined &&
+      Number.isFinite(Number(options.cursorFlushBytes)) &&
+      Number(options.cursorFlushBytes) >= 0
+        ? Math.floor(Number(options.cursorFlushBytes))
+        : CURSOR_ONLY_FLUSH_BYTES;
+    const existingCache = memoryStateCache.get(statePath);
+    const hasImmediateEvent =
+      totalEventsRecorded > 0 || anyTruncatedRestart || anySonarTagsChanged || anyInFlightChanged;
+    const hasCursorDelta = bytesScanned > 0;
+    const hasPendingDirty = Boolean(existingCache?.dirtyCursor);
+
+    if (hasImmediateEvent || (forceFlush && (hasCursorDelta || hasPendingDirty))) {
+      state.updatedAtMs = nowMs;
+      savePersistedState(statePath, state, { nowMs });
+    } else if (hasCursorDelta || hasPendingDirty) {
+      const pendingBytes = (existingCache?.pendingCursorBytes || 0) + bytesScanned;
+      const lastSavedMs = existingCache?.lastSavedMs || state.updatedAtMs || nowMs;
+      const elapsedMs = Math.max(0, nowMs - lastSavedMs);
+      if (pendingBytes >= cursorFlushBytes || elapsedMs >= cursorFlushIntervalMs) {
+        state.updatedAtMs = nowMs;
+        savePersistedState(statePath, state, { nowMs });
+      } else {
+        memoryStateCache.set(statePath, {
+          existsOnDisk: existingCache ? existingCache.existsOnDisk : fs.existsSync(statePath),
+          mtimeMs: existingCache?.mtimeMs || 0,
+          size: existingCache?.size || 0,
+          ino: existingCache?.ino || 0,
+          state,
+          lastSavedMs,
+          pendingCursorBytes: pendingBytes,
+          dirtyCursor: true,
+          lastPendingNowMs: nowMs
+        });
+        ensureExitFlushHookInstalled();
+      }
+    }
   }
 
   const maxMinute = Math.floor(nowMs / 60000);

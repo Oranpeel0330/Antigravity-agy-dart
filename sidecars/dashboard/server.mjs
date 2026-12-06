@@ -111,7 +111,9 @@ import {
   parseExplicitStepIndex,
   parseTranscriptLines,
   readTranscriptFullLight,
+  readTranscriptStepsIncremental,
   readTranscriptTail,
+  resetIncrementalTranscriptCache,
   resolveModelProfile,
   resolveSiblingCompactTranscript
 } from "../../context/lib/cache-analyzer.js";
@@ -619,7 +621,7 @@ export const POPOUT_ROUTE = "/api/popout";
 export const ISLAND_STATE_ROUTE = "/api/island-state";
 export const ISLAND_STREAM_ROUTE = "/api/island-stream";
 const ISLAND_STREAM_MAX_CLIENTS = 8;
-const ISLAND_STREAM_POLL_MS = 1200;
+export const ISLAND_STREAM_POLL_MS = 2500;
 const ISLAND_STREAM_KEEPALIVE_MS = 15_000;
 const _islandStreamListeners = new Set();
 
@@ -866,15 +868,15 @@ function isDefaultRuntimeStoreDb(store) {
   return false;
 }
 
-function localConversationIdentity(conversationId, { store = null, transcriptPath = "", allowDefaultDb = null } = {}) {
+function localConversationIdentity(conversationId, { store = null, transcriptPath = "", allowDefaultDb = null, lease = undefined } = {}) {
   const activeStore = store || _runtimeStore;
-  const lease = activeStore ? readWatchdogLease(activeStore, conversationId) : null;
-  if (lease) {
+  const resolvedLease = lease !== undefined ? lease : (activeStore ? readWatchdogLease(activeStore, conversationId) : null);
+  if (resolvedLease) {
     if (
-      lease.isSubagent ||
-      (lease.parentConversationId && lease.parentConversationId !== conversationId) ||
-      (lease.rootSessionId && lease.rootSessionId !== conversationId) ||
-      (lease.lastUserInput && isHeadlessWorkerPrompt(lease.lastUserInput))
+      resolvedLease.isSubagent ||
+      (resolvedLease.parentConversationId && resolvedLease.parentConversationId !== conversationId) ||
+      (resolvedLease.rootSessionId && resolvedLease.rootSessionId !== conversationId) ||
+      (resolvedLease.lastUserInput && isHeadlessWorkerPrompt(resolvedLease.lastUserInput))
     ) {
       return "subagent";
     }
@@ -882,7 +884,7 @@ function localConversationIdentity(conversationId, { store = null, transcriptPat
   const effectiveAllowDefaultDb = allowDefaultDb !== null ? Boolean(allowDefaultDb) : isDefaultRuntimeStoreDb(activeStore);
   const txPath =
     transcriptPath ||
-    lease?.transcriptPath ||
+    resolvedLease?.transcriptPath ||
     resolveCandidateTranscriptPath(conversationId, { allowDefaultDb: effectiveAllowDefaultDb });
   let summary;
   if (effectiveAllowDefaultDb || txPath) {
@@ -902,7 +904,7 @@ function isSidecarConversationSubagent(conversationId, options = {}) {
   if (!isSafeConversationId(conversationId) || conversationId === "__unbound__") return false;
   const store = options.store || _runtimeStore;
   if (_watchdogMonitor && store) {
-    return _watchdogMonitor._isConversationSubagent(store, conversationId);
+    return _watchdogMonitor._isConversationSubagent(store, conversationId, options.lease ?? null);
   }
   return localConversationIdentity(conversationId, options) === "subagent";
 }
@@ -2243,7 +2245,7 @@ function syncTranscriptClaimsForSteps(store, transcriptOwner, steps, { isFullTra
   return ok;
 }
 
-function syncConversationFamilyTranscripts(store, convId) {
+function syncConversationFamilyTranscripts(store, convId, { leasesSnapshot = null } = {}) {
   if (
     !store ||
     !convId ||
@@ -2262,7 +2264,7 @@ function syncConversationFamilyTranscripts(store, convId) {
       typeof store.getSessionFamilyIds === "function" ? store.getSessionFamilyIds(rootId) : [rootId]
     );
     familySet.add(convId);
-    const leases = listWatchdogLeases(store);
+    const leases = Array.isArray(leasesSnapshot) ? leasesSnapshot : listWatchdogLeases(store);
     const candidates = new Map(); // cid -> { txPath, updatedTs }
     for (const lease of leases) {
       if (!lease || !lease.conversationId) continue;
@@ -2296,9 +2298,17 @@ function syncConversationFamilyTranscripts(store, convId) {
       const statSig = `${st.mtimeMs}:${st.size}`;
       if (claimedTranscriptStatCache.get(cacheKey) === statSig) continue;
       const isFull = st.size <= 2 * 1024 * 1024;
-      const steps = isFull
-        ? parseTranscriptLines(fs.readFileSync(txPath, "utf8"))
-        : readTranscriptTail(txPath, 524288);
+      let steps;
+      if (isFull) {
+        const inc = readTranscriptStepsIncremental(txPath, {
+          stat: st,
+          maxFileBytes: 2 * 1024 * 1024,
+          compactOversized: false
+        });
+        steps = inc.ok ? inc.steps : parseTranscriptLines(fs.readFileSync(txPath, "utf8"));
+      } else {
+        steps = readTranscriptTail(txPath, 524288);
+      }
       if (syncTranscriptClaimsForSteps(store, cid, steps, { isFullTranscript: isFull })) {
         setClaimedTranscriptCache(cacheKey, statSig);
       }
@@ -2477,7 +2487,8 @@ function getDoctorPayload() {
 
 const LATEST_SCAN_TTL_MS = 10000;
 let cachedLatestScan = { ts: 0, path: null };
-export const PARSED_DIAG_CACHE_MAX_ENTRIES = 48;
+export const PARSED_DIAG_CACHE_MAX_ENTRIES = 32;
+export const LAST_VALID_DIAG_CACHE_MAX_ENTRIES = 16;
 export const LAST_VALID_DIAG_GRACE_MS = 15_000;
 const parsedDiagCache = new Map(); // key -> { mtimeMs, size, ttlSec, diag }
 const lastValidDiagCache = new Map(); // key -> { ts, transcriptPath, resolvedConvId, diag }
@@ -2495,7 +2506,7 @@ function getLastValidDiagEntry(key, nowMs = Date.now()) {
   return entry;
 }
 
-function setLastValidDiagEntry(key, value, maxEntries = PARSED_DIAG_CACHE_MAX_ENTRIES) {
+function setLastValidDiagEntry(key, value, maxEntries = LAST_VALID_DIAG_CACHE_MAX_ENTRIES) {
   if (!key || !value) return;
   if (lastValidDiagCache.has(key)) {
     lastValidDiagCache.delete(key);
@@ -2534,6 +2545,7 @@ export function setParsedDiagCacheEntry(key, value, maxEntries = PARSED_DIAG_CAC
 export function resetParsedDiagCache() {
   parsedDiagCache.clear();
   lastValidDiagCache.clear();
+  resetIncrementalTranscriptCache();
 }
 
 export function getParsedDiagCacheSize() {
@@ -2876,7 +2888,12 @@ function mergeCheckStatusWithTail(fullStatus, tailStatus, tailMinTsMs = 0) {
 function loadTranscriptStepsForCacheDiag(transcriptPath, st, siblingCompact) {
   const fileSize = Number(st?.size || 0);
   if (fileSize <= CACHE_DIAG_FULL_READ_MAX_BYTES) {
-    const steps = parseTranscriptLines(fs.readFileSync(transcriptPath, "utf8"));
+    const inc = readTranscriptStepsIncremental(transcriptPath, {
+      stat: st,
+      maxFileBytes: CACHE_DIAG_FULL_READ_MAX_BYTES,
+      compactOversized: false
+    });
+    const steps = inc.ok ? inc.steps : parseTranscriptLines(fs.readFileSync(transcriptPath, "utf8"));
     return {
       steps,
       claimsSteps: steps,
@@ -2898,7 +2915,14 @@ function loadTranscriptStepsForCacheDiag(transcriptPath, st, siblingCompact) {
   // Tier 1: sibling compact transcript.jsonl (same canonical directory, <= 4 MiB, verifiable continuity before tail)
   if (siblingCompact && siblingCompact.stat.size <= CACHE_DIAG_COMPACT_SIBLING_MAX_BYTES) {
     try {
-      const compactSteps = parseTranscriptLines(fs.readFileSync(siblingCompact.path, "utf8"));
+      const compactInc = readTranscriptStepsIncremental(siblingCompact.path, {
+        stat: siblingCompact.stat,
+        maxFileBytes: CACHE_DIAG_COMPACT_SIBLING_MAX_BYTES,
+        compactOversized: false
+      });
+      const compactSteps = compactInc.ok
+        ? compactInc.steps
+        : parseTranscriptLines(fs.readFileSync(siblingCompact.path, "utf8"));
       if (compactSteps.length > 0) {
         const compactBounds = getStepIndexBounds(compactSteps);
         const hasIdxAnchor = compactBounds.maxIdx !== null && tailBounds.minIdx !== null;
@@ -2930,10 +2954,17 @@ function loadTranscriptStepsForCacheDiag(transcriptPath, st, siblingCompact) {
     }
   }
 
-  // Tier 2: bounded-memory chunked streaming scan over transcript_full.jsonl (up to 32 MiB)
-  const streamRes = readTranscriptFullLight(transcriptPath, {
-    maxFileBytes: CACHE_DIAG_STREAM_FULL_MAX_BYTES
+  // Tier 2: bounded-memory incremental/chunked streaming scan over transcript_full.jsonl (up to 32 MiB)
+  const incStreamRes = readTranscriptStepsIncremental(transcriptPath, {
+    stat: st,
+    maxFileBytes: CACHE_DIAG_STREAM_FULL_MAX_BYTES,
+    compactOversized: true
   });
+  const streamRes = incStreamRes.ok
+    ? incStreamRes
+    : readTranscriptFullLight(transcriptPath, {
+        maxFileBytes: CACHE_DIAG_STREAM_FULL_MAX_BYTES
+      });
   if (streamRes.ok && (streamRes.steps.length > 0 || tailSteps.length === 0)) {
     return {
       steps: streamRes.steps,
@@ -3059,7 +3090,7 @@ function isUnboundSidecarHostRequest(data = {}) {
   return !rawExplicitConv;
 }
 
-function isSidecarConversationActive(conversationId, store, nowMs = Date.now()) {
+function isSidecarConversationActive(conversationId, store, nowMs = Date.now(), { leasesSnapshot = null } = {}) {
   if (!conversationId || conversationId === "__unbound__" || conversationId === "default" || !store) {
     return false;
   }
@@ -3067,7 +3098,7 @@ function isSidecarConversationActive(conversationId, store, nowMs = Date.now()) 
     if (typeof store.isWatchdogEnabled === "function" && !store.isWatchdogEnabled()) {
       return false;
     }
-    const leases = listWatchdogLeases(store);
+    const leases = Array.isArray(leasesSnapshot) ? leasesSnapshot : listWatchdogLeases(store);
     if (!Array.isArray(leases) || leases.length === 0) return false;
     const { childHeartbeatByParent, activeChildParents } = collectChildSubagentActivity(leases, {
       nowMs,
@@ -3092,11 +3123,16 @@ function isSidecarConversationActive(conversationId, store, nowMs = Date.now()) 
   }
 }
 
-function getCacheDiagPayload(data, defaultConvId = "default") {
+function getCacheDiagPayload(data, defaultConvId = "default", { leasesSnapshot = null, leaseById = null } = {}) {
   const unboundHostTab = isUnboundSidecarHostRequest(data);
   const { scope, convId } = resolveTargetSession(data, unboundHostTab ? "default" : defaultConvId);
   const cfg = getEffectiveConfig();
   const store = getRuntimeStore();
+  const readLeaseCached = (cid) => {
+    if (!cid) return null;
+    if (leaseById instanceof Map) return leaseById.get(cid) || null;
+    return readWatchdogLease(store, cid);
+  };
   const idleWakeupProtection = store.getIdleWakeupStats(scope === "conversation" ? (unboundHostTab ? "__unbound__" : convId) : null);
   const ttlDesktopNotifyEnabled = store.isTtlDesktopNotifyEnabled();
   const globalTtlKeepaliveMaxCount = store.getGlobalTtlKeepaliveMaxCount();
@@ -3111,7 +3147,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
   const isExplicitSubagentForKa = Boolean(
     kaConvId &&
       kaConvId !== "__unbound__" &&
-      isSidecarConversationSubagent(kaConvId, { store })
+      isSidecarConversationSubagent(kaConvId, { store, ...(leaseById instanceof Map ? { lease: leaseById.get(kaConvId) || null } : {}) })
   );
   const kaState =
     !isExplicitSubagentForKa && kaConvId
@@ -3264,7 +3300,12 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
         ? 0
         : Math.round((resolvedWinTokens * globalTtlKeepaliveMinContextPct) / 100)
     });
-    const conversationActive = isSidecarConversationActive(graceResolvedId || (isSpecificConv ? convId : ""), store);
+    const conversationActive = isSidecarConversationActive(
+      graceResolvedId || (isSpecificConv ? convId : ""),
+      store,
+      Date.now(),
+      { leasesSnapshot }
+    );
     const effectiveDiag =
       conversationActive &&
       graceDiag.watermark !== "critical" &&
@@ -3313,7 +3354,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       ? findTranscriptForConversation(convId, { exactOnly: true })
       : null;
     if (!transcriptPath) {
-      const leaseTx = readWatchdogLease(store, convId)?.transcriptPath;
+      const leaseTx = readLeaseCached(convId)?.transcriptPath;
       if (leaseTx && typeof leaseTx === "string" && !isUncPath(leaseTx) && fs.existsSync(leaseTx)) {
         transcriptPath = leaseTx;
       }
@@ -3327,7 +3368,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       let leaseBestPath = null;
       let leaseBestMtime = 0;
       try {
-        const allRecentLeases = listWatchdogLeases(store)
+        const allRecentLeases = (Array.isArray(leasesSnapshot) ? leasesSnapshot : listWatchdogLeases(store))
           .filter((l) => l && !l.isSubagent && typeof l.transcriptPath === "string" && l.transcriptPath.trim())
           .sort((a, b) => Number(b.updatedTs || 0) - Number(a.updatedTs || 0));
         const guiRecentLeases = allRecentLeases.filter((l) => !isCliTranscriptPath(l.transcriptPath));
@@ -3357,7 +3398,9 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
     const windowSource = envWindowTokens !== undefined ? "explicit" : "profile";
     const ttlSource = explicitTtlSec !== undefined ? "explicit" : "profile";
     const effTtl = explicitTtlSec ?? defProfile.ttlSec;
-    const conversationActive = isSpecificConv ? isSidecarConversationActive(convId, store) : false;
+    const conversationActive = isSpecificConv
+      ? isSidecarConversationActive(convId, store, Date.now(), { leasesSnapshot })
+      : false;
     const noTxKeepalive = mergeWatchdogKeepaliveTelemetry({
       ...ttlKeepalive,
       windowTokens: effectiveWindow,
@@ -3470,7 +3513,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
     const resolvedObsConvId = inferConvIdFromTranscriptPath(transcriptPath, isSpecificConv ? convId : "");
     let effectiveTtlKeepalive = ttlKeepalive;
     if (isSpecificConvForKa && isSafeConversationId(kaConvId) && !isExplicitSubagentForKa) {
-      if (isSidecarConversationSubagent(kaConvId, { store, transcriptPath })) {
+      if (isSidecarConversationSubagent(kaConvId, { store, transcriptPath, ...(leaseById instanceof Map ? { lease: leaseById.get(kaConvId) || null } : {}) })) {
         effectiveTtlKeepalive = {
           ...ttlKeepalive,
           enabled: false,
@@ -3485,7 +3528,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
         };
       }
     } else if (!unboundHostTab && !isSpecificConvForKa && resolvedObsConvId) {
-      const obsIsSubagent = isSidecarConversationSubagent(resolvedObsConvId, { store, transcriptPath });
+      const obsIsSubagent = isSidecarConversationSubagent(resolvedObsConvId, { store, transcriptPath, ...(leaseById instanceof Map ? { lease: leaseById.get(resolvedObsConvId) || null } : {}) });
       const fallbackPrimaryConvId = obsIsSubagent
         ? getWatchdogMonitor().getStatus({ scope, refresh: false })?.ttlKeepalive?.conversationId || ""
         : resolvedObsConvId;
@@ -3513,7 +3556,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
     const resolveObsWorkspaceCwd = () => {
       if (resolvedObsConvId && isSafeConversationId(resolvedObsConvId)) {
         try {
-          const leaseCwd = readWatchdogLease(store, resolvedObsConvId)?.cwd;
+          const leaseCwd = readLeaseCached(resolvedObsConvId)?.cwd;
           if (leaseCwd && typeof leaseCwd === "string" && leaseCwd.trim()) {
             return leaseCwd.trim();
           }
@@ -3601,7 +3644,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
         ) {
           setClaimedTranscriptCache(`${store.dbPath || ""}|${rootOwner}|${transcriptPath}`, `${st.mtimeMs}:${st.size}`);
         }
-        syncConversationFamilyTranscripts(store, transcriptOwner);
+        syncConversationFamilyTranscripts(store, transcriptOwner, { leasesSnapshot });
       }
       const nowMs = Date.now();
       const obsConvId = resolvedObsConvId;
@@ -3746,7 +3789,16 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
       }
       if (diag?.currentContextTokens > 0) {
         try {
-          const idleLease = readWatchdogLease(store, kaTargetForDiag);
+          const cachedIdle = leaseById instanceof Map ? leaseById.get(kaTargetForDiag) || null : undefined;
+          const needsIdleSync =
+            cachedIdle === undefined ||
+            Boolean(
+              cachedIdle &&
+                cachedIdle.phase === WATCHDOG_PHASES.IDLE &&
+                !cachedIdle.isSubagent &&
+                Number(cachedIdle.contextTokens || 0) === 0
+            );
+          const idleLease = needsIdleSync ? readWatchdogLease(store, kaTargetForDiag) : null;
           if (
             idleLease &&
             idleLease.phase === WATCHDOG_PHASES.IDLE &&
@@ -3789,7 +3841,7 @@ function getCacheDiagPayload(data, defaultConvId = "default") {
     });
 
     const activeTargetConvId = resolvedObsConvId || (isSpecificConv ? convId : "");
-    const conversationActive = isSidecarConversationActive(activeTargetConvId, store);
+    const conversationActive = isSidecarConversationActive(activeTargetConvId, store, Date.now(), { leasesSnapshot });
     if (
       conversationActive &&
       diag.watermark !== "critical" &&
@@ -4647,7 +4699,7 @@ function scopeCheckpointWatchdogStatus(status, data, windowId) {
   };
 }
 
-function getWatchdogPayload(data = {}, defaultConvId = "default") {
+function getWatchdogPayload(data = {}, defaultConvId = "default", { force = false, leasesSnapshot = null } = {}) {
   const { scope, convId, unboundHostTab, confirmed, hasExplicitSessionOnly, hasExplicitReservedOrUnsafeConv } =
     resolveConfirmedConversation(data, defaultConvId);
   const store = getRuntimeStore();
@@ -4666,7 +4718,9 @@ function getWatchdogPayload(data = {}, defaultConvId = "default") {
     conversationId: targetConv,
     scope,
     refresh: true,
-    includeRichRescue: confirmed
+    force: Boolean(force || data?.force === true),
+    includeRichRescue: confirmed,
+    ...(Array.isArray(leasesSnapshot) ? { leasesSnapshot } : {})
   });
   const handoffGreeting =
     store && typeof store.getHandoffGreetingPref === "function"
@@ -4740,7 +4794,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     return {
       ok: true,
       enabled: effective,
-      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, includeRichRescue: confirmed })
+      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, force: true, includeRichRescue: confirmed })
     };
   }
   if (action === "setDesktopNotify") {
@@ -4752,7 +4806,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     return {
       ok: true,
       desktopNotifyEnabled: effective,
-      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, includeRichRescue: confirmed })
+      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, force: true, includeRichRescue: confirmed })
     };
   }
   if (action === "setTtlDesktopNotify") {
@@ -4764,7 +4818,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     return {
       ok: true,
       ttlDesktopNotifyEnabled: effective,
-      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, includeRichRescue: confirmed })
+      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, force: true, includeRichRescue: confirmed })
     };
   }
   const parseStrictIntervalSec = (rawVal, { allowNull = false } = {}) => {
@@ -4817,7 +4871,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
       globalTtlKeepaliveMaxCount: effectiveGlobal,
       fallbackTtlKeepaliveMaxCount: fallbackMax,
       globalTtlKeepaliveIntervalSec: effectiveInterval,
-      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, includeRichRescue: confirmed })
+      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, force: true, includeRichRescue: confirmed })
     };
   }
   if (action === "setGlobalTtlKeepaliveInterval") {
@@ -4834,7 +4888,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     return {
       ok: true,
       globalTtlKeepaliveIntervalSec: effectiveInterval,
-      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, includeRichRescue: confirmed })
+      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, force: true, includeRichRescue: confirmed })
     };
   }
   if (action === "setTtlKeepaliveMinContextPct") {
@@ -4858,7 +4912,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     return {
       ok: true,
       globalTtlKeepaliveMinContextPct: effectivePct,
-      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, includeRichRescue: confirmed })
+      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, force: true, includeRichRescue: confirmed })
     };
   }
   if (
@@ -4895,7 +4949,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
         isSubagent: true,
         ttlKeepaliveEnabled: false,
         ttlKeepaliveMaxCount: store.getTtlKeepaliveMaxCount(null),
-        status: getScopedStatus({ conversationId: kaConv, scope, refresh: true, includeRichRescue: kaRichAllowed })
+        status: getScopedStatus({ conversationId: kaConv, scope, refresh: true, force: true, includeRichRescue: kaRichAllowed })
       };
     }
 
@@ -4909,7 +4963,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
         ttlKeepaliveEnabled: store.isTtlKeepaliveEnabled(kaConv),
         ttlKeepaliveMaxCount: store.getTtlKeepaliveMaxCount(kaConv),
         ttlKeepaliveIntervalSec: store.getTtlKeepaliveIntervalSec(kaConv),
-        status: getScopedStatus({ conversationId: kaConv, scope, refresh: true, includeRichRescue: kaRichAllowed })
+        status: getScopedStatus({ conversationId: kaConv, scope, refresh: true, force: true, includeRichRescue: kaRichAllowed })
       };
     }
 
@@ -4972,7 +5026,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
         ttlKeepaliveEnabled: store.isTtlKeepaliveEnabled(kaConv),
         ttlKeepaliveMaxCount: store.getTtlKeepaliveMaxCount(kaConv),
         ttlKeepaliveIntervalSec: store.getTtlKeepaliveIntervalSec(kaConv),
-        status: getScopedStatus({ conversationId: kaConv, scope, refresh: true, includeRichRescue: kaRichAllowed })
+        status: getScopedStatus({ conversationId: kaConv, scope, refresh: true, force: true, includeRichRescue: kaRichAllowed })
       };
     }
 
@@ -4981,7 +5035,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     return {
       ok: true,
       conversationId: kaConv,
-      status: getScopedStatus({ conversationId: kaConv, scope, refresh: true, includeRichRescue: kaRichAllowed })
+      status: getScopedStatus({ conversationId: kaConv, scope, refresh: true, force: true, includeRichRescue: kaRichAllowed })
     };
   }
   if (action === "manualTtlKeepalive") {
@@ -5121,7 +5175,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     };
   }
   if (action === "tick") {
-    return getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, includeRichRescue: confirmed });
+    return getScopedStatus({ conversationId: statusTargetConv, scope, refresh: true, force: true, includeRichRescue: confirmed });
   }
   return {
     ok: false,
@@ -5679,7 +5733,7 @@ export function resolveIslandAutoFollowConversation({
 
 export function getIslandStatePayload(
   data = {},
-  { env = process.env, platform = process.platform, quotaCoordinator = defaultQuotaCoordinator } = {}
+  { env = process.env, platform = process.platform, quotaCoordinator = defaultQuotaCoordinator, force = false } = {}
 ) {
   syncAnnotationViewHostFocus();
   const autoFollow = parseIslandAutoFollowFlag(data?.autoFollow);
@@ -5711,10 +5765,22 @@ export function getIslandStatePayload(
   };
 
   const store = getRuntimeStore();
-  const wd = getWatchdogPayload({
-    scope: "conversation",
-    ...(requestedConvId ? { conversationId: requestedConvId } : {})
-  });
+  // Fetch watchdog leases ONCE per island cycle and thread the snapshot into all helpers
+  const leasesSnapshot = store ? listWatchdogLeases(store) : [];
+  const leaseById = new Map();
+  for (const lease of leasesSnapshot) {
+    if (lease && lease.conversationId) {
+      leaseById.set(lease.conversationId, lease);
+    }
+  }
+  const wd = getWatchdogPayload(
+    {
+      scope: "conversation",
+      ...(requestedConvId ? { conversationId: requestedConvId } : {})
+    },
+    "default",
+    { force: Boolean(force), leasesSnapshot }
+  );
   const sessions = Array.isArray(wd?.sessions) ? wd.sessions : [];
   const hf = wd?.lastHostFocused || status.lastHostFocused || null;
   const lastPrimaryTurn =
@@ -5730,8 +5796,9 @@ export function getIslandStatePayload(
       lastPrimaryTurn,
       state: _islandAutoFollowState,
       isDisqualifiedFn: (cid) => {
-        if (isSidecarConversationSubagent(cid, { store })) return true;
-        const leaseTx = readWatchdogLease(store, cid)?.transcriptPath;
+        const cachedLease = leaseById.get(cid) || null;
+        if (isSidecarConversationSubagent(cid, { store, lease: cachedLease })) return true;
+        const leaseTx = cachedLease?.transcriptPath;
         const txPath =
           leaseTx || (allowDefaultDb ? resolveCandidateTranscriptPath(cid, { allowDefaultDb }) : "");
         return Boolean(txPath && isCliTranscriptPath(txPath));
@@ -5776,10 +5843,14 @@ export function getIslandStatePayload(
       .slice(0, 64);
   }
 
-  const kv = getCacheDiagPayload({
-    scope: "conversation",
-    ...(resolvedConvId ? { conversationId: resolvedConvId } : {})
-  });
+  const kv = getCacheDiagPayload(
+    {
+      scope: "conversation",
+      ...(resolvedConvId ? { conversationId: resolvedConvId } : {})
+    },
+    "default",
+    { leasesSnapshot, leaseById }
+  );
   const rawWinTok = Number(kv?.modelProfile?.windowTokens);
   const windowTokens = Number.isFinite(rawWinTok) && rawWinTok > 0 ? Math.floor(rawWinTok) : 200000;
   const hasUsage = Boolean(kv?.transcriptFound && kv?.turnsWithUsage);
@@ -5873,6 +5944,23 @@ export function buildSidecarRootPageResponse(ResponseCtor = null, csrfToken = SI
   return html;
 }
 
+export function shouldPushIslandSnapshot(client, payload, sig, { force = false, nowMs = Date.now() } = {}) {
+  if (force || !client || client.lastSig !== sig) return true;
+  const prevTtl = client.lastTtlRem;
+  const curTtl = payload?.ttlRemainingSec;
+  if ((prevTtl < 0) !== (curTtl < 0) || (prevTtl === 0) !== (curTtl === 0)) {
+    return true;
+  }
+  if (prevTtl > 0 && curTtl > 0) {
+    const elapsedSec = Math.floor((nowMs - client.lastSentAt) / 1000);
+    const expected = Math.max(0, prevTtl - elapsedSec);
+    if (Math.abs(curTtl - expected) >= 2) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function createStandaloneServer({
   csrfToken = crypto.randomBytes(24).toString("hex"),
   maxBodyBytes = MAX_REQUEST_BODY_BYTES,
@@ -5884,8 +5972,13 @@ export function createStandaloneServer({
   quotaCoordinator = null,
   onAutoInstallEnabled = null,
   reuseRuntime = false,
-  popoutOptions = null
+  popoutOptions = null,
+  islandPollMs = ISLAND_STREAM_POLL_MS
 } = {}) {
+  const effectiveIslandPollMs =
+    Number.isFinite(Number(islandPollMs)) && Number(islandPollMs) >= 50
+      ? Math.floor(Number(islandPollMs))
+      : ISLAND_STREAM_POLL_MS;
   const activeQuota = quotaCoordinator || defaultQuotaCoordinator;
   getRuntimeStore();
   const monitor = getWatchdogMonitor(watchdogOptions || {});
@@ -5948,24 +6041,12 @@ export function createStandaloneServer({
           autoFollow: client.autoFollow,
           ...(client.conversationId ? { conversationId: client.conversationId } : {})
         },
-        { quotaCoordinator: activeQuota }
+        { quotaCoordinator: activeQuota, force: Boolean(force) }
       );
       const sig = buildIslandDiffSignature(payload);
       const nowMs = Date.now();
-      let ttlDrifted = false;
-      if (!force && client.lastSig === sig) {
-        const prevTtl = client.lastTtlRem;
-        const curTtl = payload.ttlRemainingSec;
-        if ((prevTtl < 0) !== (curTtl < 0) || (prevTtl === 0) !== (curTtl === 0)) {
-          ttlDrifted = true;
-        } else if (prevTtl > 0 && curTtl > 0) {
-          const elapsedSec = Math.floor((nowMs - client.lastSentAt) / 1000);
-          const expected = Math.max(0, prevTtl - elapsedSec);
-          if (Math.abs(curTtl - expected) >= 2 || nowMs - client.lastSentAt >= 5000) {
-            ttlDrifted = true;
-          }
-        }
-        if (!ttlDrifted) return true;
+      if (!shouldPushIslandSnapshot(client, payload, sig, { force, nowMs })) {
+        return true;
       }
       client.res.write(`event: snapshot\ndata: ${JSON.stringify(payload)}\n\n`);
       client.lastSig = sig;
@@ -6030,7 +6111,7 @@ export function createStandaloneServer({
     if (islandPollTimer === null) {
       islandPollTimer = setInterval(() => {
         broadcastIslandSnapshots(false);
-      }, ISLAND_STREAM_POLL_MS);
+      }, effectiveIslandPollMs);
       islandPollTimer.unref?.();
     }
     if (islandKeepaliveTimer === null) {
@@ -6903,6 +6984,11 @@ if (isDirectRun) {
       }
       try {
         store.maybeAutoVacuum();
+      } catch {}
+      try {
+        if (typeof store?.optimizeFtsIndexes === "function") {
+          store.optimizeFtsIndexes();
+        }
       } catch {}
     };
     trackTimeout(runIdleAutoVacuum, 20_000);

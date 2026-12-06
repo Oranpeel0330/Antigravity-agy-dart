@@ -558,6 +558,460 @@ export function readTranscriptFullLight(
   }
 }
 
+export const INCREMENTAL_TRANSCRIPT_CACHE_MAX_ENTRIES = 16;
+const _incrementalTranscriptCache = new Map();
+
+export function resetIncrementalTranscriptCache() {
+  _incrementalTranscriptCache.clear();
+}
+
+export function getIncrementalTranscriptCacheStats() {
+  return {
+    size: _incrementalTranscriptCache.size,
+    maxEntries: INCREMENTAL_TRANSCRIPT_CACHE_MAX_ENTRIES
+  };
+}
+
+function canonicalTranscriptCachePath(filePath) {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function setIncrementalTranscriptCacheEntry(key, value, maxEntries = INCREMENTAL_TRANSCRIPT_CACHE_MAX_ENTRIES) {
+  if (_incrementalTranscriptCache.has(key)) {
+    _incrementalTranscriptCache.delete(key);
+  } else {
+    while (_incrementalTranscriptCache.size >= maxEntries) {
+      const oldest = _incrementalTranscriptCache.keys().next().value;
+      if (oldest === undefined) break;
+      _incrementalTranscriptCache.delete(oldest);
+    }
+  }
+  _incrementalTranscriptCache.set(key, value);
+}
+
+function parseJsonlFdRange(
+  fd,
+  startOffset,
+  endOffset,
+  {
+    compactOversized = false,
+    toolLineCap = 32768,
+    singleLineCap = 2 * 1024 * 1024,
+    fieldCharsCap = 4096
+  } = {}
+) {
+  const CHUNK_SIZE = 65536;
+  const OVERSIZED_HEAD_SAMPLE_BYTES = 4096;
+  const toReadTotal = Math.max(0, endOffset - startOffset);
+  const chunkBuf = Buffer.allocUnsafe(Math.min(CHUNK_SIZE, Math.max(4096, toReadTotal || 4096)));
+  const committedSteps = [];
+  const trailingSteps = [];
+  let bytesRead = 0;
+  let committedByteOffset = startOffset;
+  let linesRead = 0;
+  let compactedLines = 0;
+  let skippedOversizedLines = 0;
+
+  let lineParts = [];
+  let lineBytes = 0;
+  let lineOversized = false;
+  let oversizedHeadBuf = null;
+  let oversizedTotalBytes = 0;
+
+  const parseLineBuf = (rawBuf, isFirstLineAtZero) => {
+    let end = rawBuf.length;
+    if (end > 0 && rawBuf[end - 1] === 0x0d) end -= 1;
+    if (end === 0) return null;
+    let lineStr = rawBuf.subarray(0, end).toString("utf8");
+    if (isFirstLineAtZero && lineStr.charCodeAt(0) === 0xfeff) {
+      lineStr = lineStr.slice(1);
+    }
+    lineStr = lineStr.trim();
+    if (!lineStr) return null;
+    try {
+      const parsed = JSON.parse(lineStr);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      if (compactOversized && end > toolLineCap) {
+        const compacted = compactOversizedStepForCache(parsed, fieldCharsCap);
+        return { step: compacted, compacted: compacted !== parsed };
+      }
+      return { step: parsed, compacted: false };
+    } catch {
+      return null;
+    }
+  };
+
+  let curOffset = startOffset;
+  let sawAnyLine = false;
+
+  const flushCompleteLine = (lineEndByteOffset) => {
+    const isFirstAtZero = !sawAnyLine && startOffset === 0;
+    sawAnyLine = true;
+    committedByteOffset = lineEndByteOffset;
+    if (lineOversized) {
+      linesRead += 1;
+      skippedOversizedLines += 1;
+      const stub = buildOversizedToolResultStub(oversizedHeadBuf, oversizedTotalBytes);
+      if (stub) {
+        compactedLines += 1;
+        committedSteps.push(stub);
+      }
+      lineParts = [];
+      lineBytes = 0;
+      lineOversized = false;
+      oversizedHeadBuf = null;
+      oversizedTotalBytes = 0;
+      return;
+    }
+    if (lineBytes === 0) {
+      lineParts = [];
+      return;
+    }
+    linesRead += 1;
+    const rawBuf = lineParts.length === 1 ? lineParts[0] : Buffer.concat(lineParts, lineBytes);
+    lineParts = [];
+    lineBytes = 0;
+    const res = parseLineBuf(rawBuf, isFirstAtZero);
+    if (res) {
+      if (res.compacted) compactedLines += 1;
+      committedSteps.push(res.step);
+    }
+  };
+
+  while (curOffset < endOffset) {
+    const reqBytes = Math.min(chunkBuf.length, endOffset - curOffset);
+    const n = fs.readSync(fd, chunkBuf, 0, reqBytes, curOffset);
+    if (n <= 0) break;
+    const chunkBaseOffset = curOffset;
+    curOffset += n;
+    bytesRead += n;
+
+    let start = 0;
+    while (start < n) {
+      const nl = chunkBuf.indexOf(0x0a, start);
+      const segEnd = nl >= 0 && nl < n ? nl : n;
+      const segLen = segEnd - start;
+      if (segLen > 0) {
+        if (lineOversized) {
+          oversizedTotalBytes += segLen;
+        } else if (compactOversized && lineBytes + segLen > singleLineCap) {
+          const headParts = [];
+          let headRemain = OVERSIZED_HEAD_SAMPLE_BYTES;
+          for (const p of lineParts) {
+            if (headRemain <= 0) break;
+            const take = Math.min(p.length, headRemain);
+            headParts.push(p.subarray(0, take));
+            headRemain -= take;
+          }
+          if (headRemain > 0) {
+            const take = Math.min(segLen, headRemain);
+            headParts.push(Buffer.from(chunkBuf.subarray(start, start + take)));
+          }
+          oversizedHeadBuf = headParts.length === 1 ? headParts[0] : Buffer.concat(headParts);
+          oversizedTotalBytes = lineBytes + segLen;
+          lineOversized = true;
+          lineParts = [];
+          lineBytes = 0;
+        } else {
+          lineParts.push(Buffer.from(chunkBuf.subarray(start, segEnd)));
+          lineBytes += segLen;
+        }
+      }
+      if (nl >= 0 && nl < n) {
+        flushCompleteLine(chunkBaseOffset + nl + 1);
+        start = nl + 1;
+      } else {
+        break;
+      }
+    }
+  }
+
+  // Handle unterminated final line speculatively without advancing committedByteOffset
+  // so subsequent appends or completions re-read and commit it cleanly without duplication.
+  if (lineOversized) {
+    linesRead += 1;
+    skippedOversizedLines += 1;
+    const stub = buildOversizedToolResultStub(oversizedHeadBuf, oversizedTotalBytes);
+    if (stub) {
+      compactedLines += 1;
+      trailingSteps.push(stub);
+    }
+  } else if (lineBytes > 0) {
+    const isFirstAtZero = !sawAnyLine && startOffset === 0;
+    linesRead += 1;
+    const rawBuf = lineParts.length === 1 ? lineParts[0] : Buffer.concat(lineParts, lineBytes);
+    const res = parseLineBuf(rawBuf, isFirstAtZero);
+    if (res) {
+      if (res.compacted) compactedLines += 1;
+      trailingSteps.push(res.step);
+    }
+  }
+
+  return {
+    committedSteps,
+    trailingSteps,
+    committedByteOffset,
+    bytesRead,
+    linesRead,
+    compactedLines,
+    skippedOversizedLines
+  };
+}
+
+/**
+ * Incremental JSONL tail-append transcript reader backed by a bounded LRU cache
+ * keyed by `(transcriptPath, ino, byteOffset)`. Appending new lines only reads and
+ * parses the appended byte delta; falls back cleanly to a full read if `ino` changes,
+ * `size < byteOffset`, `size < prevSize`, or same-size `mtimeMs` changes.
+ */
+export function readTranscriptStepsIncremental(
+  filePath,
+  {
+    maxFileBytes = 32 * 1024 * 1024,
+    compactOversized = false,
+    maxToolResultLineBytes = 32768,
+    maxSingleLineBytes = 2 * 1024 * 1024,
+    maxCompactedFieldChars = 4096,
+    maxCacheEntries = INCREMENTAL_TRANSCRIPT_CACHE_MAX_ENTRIES,
+    stat = null
+  } = {}
+) {
+  const empty = {
+    ok: false,
+    reason: "invalid_path",
+    steps: [],
+    fileSize: 0,
+    byteOffset: 0,
+    ino: 0,
+    bytesRead: 0,
+    incremental: false,
+    cacheHit: false,
+    linesRead: 0,
+    compactedLines: 0,
+    skippedOversizedLines: 0
+  };
+  if (!filePath || typeof filePath !== "string") return empty;
+  const fileCap =
+    Number.isFinite(Number(maxFileBytes)) && Number(maxFileBytes) >= 4096
+      ? Math.floor(Number(maxFileBytes))
+      : 32 * 1024 * 1024;
+  const toolLineCap =
+    Number.isFinite(Number(maxToolResultLineBytes)) && Number(maxToolResultLineBytes) >= 1024
+      ? Math.floor(Number(maxToolResultLineBytes))
+      : 32768;
+  const singleLineCap =
+    Number.isFinite(Number(maxSingleLineBytes)) && Number(maxSingleLineBytes) >= 8192
+      ? Math.floor(Number(maxSingleLineBytes))
+      : 2 * 1024 * 1024;
+  const fieldCharsCap =
+    Number.isFinite(Number(maxCompactedFieldChars)) && Number(maxCompactedFieldChars) >= 512
+      ? Math.floor(Number(maxCompactedFieldChars))
+      : 4096;
+  const cacheCap =
+    Number.isFinite(Number(maxCacheEntries)) && Number(maxCacheEntries) >= 1
+      ? Math.floor(Number(maxCacheEntries))
+      : INCREMENTAL_TRANSCRIPT_CACHE_MAX_ENTRIES;
+
+  const cacheKey = compactOversized
+    ? `${canonicalTranscriptCachePath(filePath)}|compact:${toolLineCap}:${singleLineCap}:${fieldCharsCap}`
+    : `${canonicalTranscriptCachePath(filePath)}|full`;
+
+  let fd = null;
+  try {
+    let st = stat;
+    if (!st) {
+      st = fs.statSync(filePath);
+    }
+    if (!st || (typeof st.isFile === "function" && !st.isFile())) {
+      _incrementalTranscriptCache.delete(cacheKey);
+      return { ...empty, reason: "not_a_file" };
+    }
+    const liveSize = Number(st.size) || 0;
+    const liveMtimeMs = Number(st.mtimeMs) || 0;
+    const liveIno = Number.isFinite(Number(st.ino)) ? Number(st.ino) : 0;
+
+    if (liveSize === 0) {
+      _incrementalTranscriptCache.delete(cacheKey);
+      return {
+        ok: true,
+        reason: null,
+        steps: [],
+        fileSize: 0,
+        byteOffset: 0,
+        ino: liveIno,
+        bytesRead: 0,
+        incremental: false,
+        cacheHit: false,
+        linesRead: 0,
+        compactedLines: 0,
+        skippedOversizedLines: 0
+      };
+    }
+    if (liveSize > fileCap) {
+      return { ...empty, reason: "exceeds_cap", fileSize: liveSize, ino: liveIno };
+    }
+
+    const cached = _incrementalTranscriptCache.get(cacheKey);
+    const sameIno = Boolean(
+      cached && (cached.ino === 0 || liveIno === 0 || cached.ino === liveIno)
+    );
+
+    // Exact cache hit (unchanged inode, size, mtimeMs) -> 0 disk reads
+    if (cached && sameIno && cached.size === liveSize && cached.mtimeMs === liveMtimeMs) {
+      setIncrementalTranscriptCacheEntry(cacheKey, cached, cacheCap);
+      const stepsOut =
+        cached.trailingSteps.length > 0
+          ? [...cached.committedSteps, ...cached.trailingSteps]
+          : cached.committedSteps.slice();
+      return {
+        ok: true,
+        reason: null,
+        steps: stepsOut,
+        fileSize: liveSize,
+        byteOffset: cached.byteOffset,
+        ino: liveIno,
+        bytesRead: 0,
+        incremental: true,
+        cacheHit: true,
+        linesRead: cached.linesRead,
+        compactedLines: cached.compactedLines,
+        skippedOversizedLines: cached.skippedOversizedLines
+      };
+    }
+
+    // Incremental append fast path: same inode and file strictly grew beyond previous size & byteOffset
+    const canAppendDelta = Boolean(
+      cached &&
+        sameIno &&
+        liveSize > cached.size &&
+        liveSize >= cached.byteOffset &&
+        cached.byteOffset >= 0
+    );
+
+    fd = fs.openSync(filePath, "r");
+    // Refresh stat from open fd when available to guard against racing appends/truncations
+    let actualSize = liveSize;
+    let actualMtimeMs = liveMtimeMs;
+    let actualIno = liveIno;
+    if (typeof fs.fstatSync === "function") {
+      try {
+        const fst = fs.fstatSync(fd);
+        if (fst && (typeof fst.isFile !== "function" || fst.isFile())) {
+          if (Number.isFinite(fst.size) && fst.size >= 0) actualSize = fst.size;
+          if (Number.isFinite(fst.mtimeMs)) actualMtimeMs = fst.mtimeMs;
+          if (Number.isFinite(Number(fst.ino))) actualIno = Number(fst.ino);
+        }
+      } catch {}
+    }
+
+    if (actualSize > fileCap) {
+      return { ...empty, reason: "exceeds_cap", fileSize: actualSize, ino: actualIno };
+    }
+
+    const fdSameIno = Boolean(
+      cached && (cached.ino === 0 || actualIno === 0 || cached.ino === actualIno)
+    );
+    const useDelta = Boolean(
+      canAppendDelta &&
+        fdSameIno &&
+        actualSize >= cached.byteOffset &&
+        actualSize > cached.size
+    );
+
+    if (useDelta) {
+      const delta = parseJsonlFdRange(fd, cached.byteOffset, actualSize, {
+        compactOversized,
+        toolLineCap,
+        singleLineCap,
+        fieldCharsCap
+      });
+      const nextCommitted =
+        delta.committedSteps.length > 0
+          ? cached.committedSteps.concat(delta.committedSteps)
+          : cached.committedSteps;
+      const nextEntry = {
+        filePath,
+        ino: actualIno,
+        byteOffset: delta.committedByteOffset,
+        size: actualSize,
+        mtimeMs: actualMtimeMs,
+        committedSteps: nextCommitted,
+        trailingSteps: delta.trailingSteps,
+        linesRead: cached.linesRead + delta.linesRead,
+        compactedLines: cached.compactedLines + delta.compactedLines,
+        skippedOversizedLines: cached.skippedOversizedLines + delta.skippedOversizedLines
+      };
+      setIncrementalTranscriptCacheEntry(cacheKey, nextEntry, cacheCap);
+      const stepsOut =
+        nextEntry.trailingSteps.length > 0
+          ? [...nextEntry.committedSteps, ...nextEntry.trailingSteps]
+          : nextEntry.committedSteps.slice();
+      return {
+        ok: true,
+        reason: null,
+        steps: stepsOut,
+        fileSize: actualSize,
+        byteOffset: nextEntry.byteOffset,
+        ino: actualIno,
+        bytesRead: delta.bytesRead,
+        incremental: true,
+        cacheHit: false,
+        linesRead: nextEntry.linesRead,
+        compactedLines: nextEntry.compactedLines,
+        skippedOversizedLines: nextEntry.skippedOversizedLines
+      };
+    }
+
+    // Full read fallback (cold cache, inode changed, truncated, or same-size overwrite)
+    const full = parseJsonlFdRange(fd, 0, actualSize, {
+      compactOversized,
+      toolLineCap,
+      singleLineCap,
+      fieldCharsCap
+    });
+    const nextEntry = {
+      filePath,
+      ino: actualIno,
+      byteOffset: full.committedByteOffset,
+      size: actualSize,
+      mtimeMs: actualMtimeMs,
+      committedSteps: full.committedSteps,
+      trailingSteps: full.trailingSteps,
+      linesRead: full.linesRead,
+      compactedLines: full.compactedLines,
+      skippedOversizedLines: full.skippedOversizedLines
+    };
+    setIncrementalTranscriptCacheEntry(cacheKey, nextEntry, cacheCap);
+    const stepsOut =
+      nextEntry.trailingSteps.length > 0
+        ? [...nextEntry.committedSteps, ...nextEntry.trailingSteps]
+        : nextEntry.committedSteps.slice();
+    return {
+      ok: true,
+      reason: null,
+      steps: stepsOut,
+      fileSize: actualSize,
+      byteOffset: nextEntry.byteOffset,
+      ino: actualIno,
+      bytesRead: full.bytesRead,
+      incremental: false,
+      cacheHit: false,
+      linesRead: nextEntry.linesRead,
+      compactedLines: nextEntry.compactedLines,
+      skippedOversizedLines: nextEntry.skippedOversizedLines
+    };
+  } catch {
+    return { ...empty, reason: "read_error" };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 /**
@@ -999,7 +1453,97 @@ const DIAG_PROSE_PREFIX_RE =
 const DIAG_UNATTRIBUTED_TOP_ERROR_RE =
   /^(?:error\s+TS\d{4}\s*:|[^\s].*?(?:\(\d+,\d+\)|:\d+(?::\d+)?)\s*[-:]?\s*error\b)/i;
 
-export function isStepCanceledResult(step, bareTool = "") {
+const ERROR_SCAN_MAX_CHARS = 8192;
+
+function getStepErrorScanText(step, maxChars = ERROR_SCAN_MAX_CHARS) {
+  if (!step || typeof step !== "object") return "";
+  const text = typeof step.content === "string" ? step.content : "";
+  if (!text) return "";
+  if (text.length <= maxChars) return text;
+  const typeUpper = String(step.type || "").trim().toUpperCase();
+  if (!typeUpper || typeUpper === "GENERIC" || typeUpper === "TOOL_RESULT") {
+    return sliceUtf16HeadTail(text, maxChars);
+  }
+  return text;
+}
+
+const HARNESS_EXIT_CODE_RE =
+  /(?:^|\n)\s*(?:Command\s+)?exited with code\s+(\d+)\.?(?:\s*(?:<\/SYSTEM_MESSAGE>)?\s*(?:\n|$))/i;
+
+function extractHarnessExitCodeFromHeader(headerPart) {
+  if (!headerPart || typeof headerPart !== "string") return null;
+  const m = headerPart.match(HARNESS_EXIT_CODE_RE);
+  if (m && m[1] !== undefined) {
+    const code = Number(m[1]);
+    return Number.isFinite(code) ? code : null;
+  }
+  return null;
+}
+
+function createStepScanContext(step) {
+  let scanTextComputed = false;
+  let scanText = "";
+  let splitHeaderBody = null;
+  let trustedSplit = null;
+  let bodyHasRealError = null;
+  let headerHasRealError = null;
+  let headerExitCode = undefined;
+  let trustedHeaderExitCode = undefined;
+
+  return {
+    getScanText() {
+      if (!scanTextComputed) {
+        scanText = getStepErrorScanText(step);
+        scanTextComputed = true;
+      }
+      return scanText;
+    },
+    getSplitHeaderBody() {
+      if (!splitHeaderBody) {
+        splitHeaderBody = splitHarnessHeaderAndOutput(this.getScanText());
+      }
+      return splitHeaderBody;
+    },
+    getTrustedSplit() {
+      if (!trustedSplit) {
+        const s = this.getSplitHeaderBody();
+        trustedSplit = splitTrustedHarnessMetadataAndBody(
+          this.getScanText(),
+          s.hasOutputSection,
+          s.headerPart,
+          s.outputPart
+        );
+      }
+      return trustedSplit;
+    },
+    getHeaderExitCode() {
+      if (headerExitCode === undefined) {
+        headerExitCode = extractHarnessExitCodeFromHeader(this.getSplitHeaderBody().headerPart);
+      }
+      return headerExitCode;
+    },
+    getTrustedHeaderExitCode() {
+      if (trustedHeaderExitCode === undefined) {
+        trustedHeaderExitCode = extractHarnessExitCodeFromHeader(this.getTrustedSplit().trustedHeader);
+      }
+      return trustedHeaderExitCode;
+    },
+    getBodyHasRealError() {
+      if (bodyHasRealError === null) {
+        bodyHasRealError = hasRealCodeErrorInCleanedText(this.getTrustedSplit().bodyText);
+      }
+      return bodyHasRealError;
+    },
+    getHeaderHasRealError() {
+      if (headerHasRealError === null) {
+        headerHasRealError = hasRealCodeErrorOutput(this.getTrustedSplit().trustedHeader);
+      }
+      return headerHasRealError;
+    }
+  };
+}
+
+export function isStepCanceledResult(step, bareTool = "", scanCtx = null) {
   if (!step || typeof step !== "object") return false;
   if (step.aborted === true || step.cancelled === true || step.canceled === true) return true;
   if (
@@ -1012,12 +1556,13 @@ export function isStepCanceledResult(step, bareTool = "") {
   if (bareTool && READ_ONLY_INSPECT_TOOLS.has(bareTool)) return false;
   const rawCode = step.exit_code ?? step.exitCode;
   if (typeof rawCode === "number" && Number.isFinite(rawCode) && rawCode !== 0) return false;
-  const text = typeof step.content === "string" ? step.content : "";
+  const ctx = scanCtx || createStepScanContext(step);
+  const text = ctx.getScanText();
   if (!text) return false;
-  const { trustedHeader, bodyText } = splitTrustedHarnessMetadataAndBody(text);
-  const headerExitCode = extractHarnessExitCode(trustedHeader);
+  const { trustedHeader } = ctx.getTrustedSplit();
+  const headerExitCode = ctx.getTrustedHeaderExitCode();
   if (typeof headerExitCode === "number" && headerExitCode !== 0) return false;
-  if (hasRealCodeErrorOutput(bodyText) || hasRealCodeErrorOutput(trustedHeader)) return false;
+  if (ctx.getBodyHasRealError() || ctx.getHeaderHasRealError()) return false;
   return Boolean(trustedHeader && STEP_CANCELED_TEXT_RE.test(trustedHeader));
 }
 
@@ -1037,16 +1582,17 @@ function splitHarnessHeaderAndOutput(text) {
   };
 }
 
-function isStepBackgroundLaunchResult(step, bareTool = "") {
+function isStepBackgroundLaunchResult(step, bareTool = "", scanCtx = null) {
   if (!step || typeof step !== "object") return false;
   if (bareTool !== "run_command") return false;
   if (step.status === "ERROR" || step.is_error === true || step.isError === true) return false;
   const code = step.exit_code ?? step.exitCode;
   if (typeof code === "number") return false;
-  const text = typeof step.content === "string" ? step.content : "";
+  const ctx = scanCtx || createStepScanContext(step);
+  const text = ctx.getScanText();
   if (!text) return false;
-  const { headerPart } = splitHarnessHeaderAndOutput(text);
-  if (extractHarnessExitCode(headerPart) !== null) return false;
+  const { headerPart } = ctx.getSplitHeaderBody();
+  if (ctx.getHeaderExitCode() !== null) return false;
   for (const rawLine of headerPart.split("\n").slice(0, 6)) {
     const line = rawLine.trim();
     if (!line || /^(?:Created At|Completed At):\s+/i.test(line)) continue;
@@ -1104,42 +1650,48 @@ function isEphemeralNonProjectPath(normFilePath, callArgs = null, options = {}) 
   return false;
 }
 
-function stripZeroMatchOutputMeta(outputText) {
-  if (!outputText || typeof outputText !== "string") return "";
-  const normalized = outputText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const outLines = [];
-  for (const rawLine of normalized.split("\n")) {
+function isZeroMatchMetaLine(line) {
+  if (!line) return true;
+  if (/^(?:Created At|Completed At):\s+/i.test(line)) return true;
+  if (/^A pre-tool hook changed the arguments of this tool call before it ran\.(?:\s+Changed:\s+.+)?$/i.test(line)) {
+    return true;
+  }
+  if (/^\$\s+/.test(line)) return true;
+  if (/^(?:Command\s+)?exited with code\s+1\.?$/i.test(line)) return true;
+  if (/^(?:Command|Log)\s+output:\s*$/i.test(line)) return true;
+  if (/^(?:\(no output\)|No output from the command\.?)$/i.test(line)) return true;
+  if (/^Log:\s+(?:file:\/\/\/?\S.*|\[[^\]]+\]\(file:\/\/[^)]+\)|(?:[a-zA-Z]:[\\/]|\/)[^\n]*\.(?:log|txt))$/i.test(line)) {
+    return true;
+  }
+  return false;
+}
+
+function hasNonMetaZeroMatchOutput(outputText) {
+  if (!outputText || typeof outputText !== "string") return false;
+  let pos = 0;
+  const len = outputText.length;
+  while (pos < len) {
+    let nl = outputText.indexOf("\n", pos);
+    if (nl < 0) nl = len;
+    let end = nl;
+    if (end > pos && outputText.charCodeAt(end - 1) === 13) end -= 1;
+    const rawLine = outputText.slice(pos, end);
+    pos = nl + 1;
     const line = rawLine
       .trim()
       .replace(/^<\/?SYSTEM_MESSAGE>\s*/i, "")
       .replace(/\s*<\/?SYSTEM_MESSAGE>$/i, "")
       .trim();
-    if (!line) continue;
-    if (/^(?:Created At|Completed At):\s+/i.test(line)) continue;
-    if (/^A pre-tool hook changed the arguments of this tool call before it ran\.(?:\s+Changed:\s+.+)?$/i.test(line)) {
-      continue;
-    }
-    if (/^\$\s+/.test(line)) continue;
-    if (/^(?:Command\s+)?exited with code\s+1\.?$/i.test(line)) continue;
-    if (/^(?:Command|Log)\s+output:\s*$/i.test(line)) continue;
-    if (/^(?:\(no output\)|No output from the command\.?)$/i.test(line)) continue;
-    if (/^Log:\s+(?:file:\/\/\/?\S.*|\[[^\]]+\]\(file:\/\/[^)]+\)|(?:[a-zA-Z]:[\\/]|\/)[^\n]*\.(?:log|txt))$/i.test(line)) {
-      continue;
-    }
-    outLines.push(line);
+    if (!isZeroMatchMetaLine(line)) return true;
   }
-  return outLines.join("\n").trim();
+  return false;
 }
 
 function extractHarnessExitCode(text) {
   if (!text || typeof text !== "string") return null;
-  const { headerPart } = splitHarnessHeaderAndOutput(text);
-  const m = headerPart.match(/(?:^|\n)\s*(?:Command\s+)?exited with code\s+(\d+)\.?(?:\s*(?:<\/SYSTEM_MESSAGE>)?\s*(?:\n|$))/i);
-  if (m && m[1] !== undefined) {
-    const code = Number(m[1]);
-    return Number.isFinite(code) ? code : null;
-  }
-  return null;
+  const scanText = text.length > ERROR_SCAN_MAX_CHARS ? sliceUtf16HeadTail(text, ERROR_SCAN_MAX_CHARS) : text;
+  const { headerPart } = splitHarnessHeaderAndOutput(scanText);
+  return extractHarnessExitCodeFromHeader(headerPart);
 }
 
 function isZeroMatchFilterExit(commandText, outputText, explicitExitCode = null) {
@@ -1147,7 +1699,7 @@ function isZeroMatchFilterExit(commandText, outputText, explicitExitCode = null)
     typeof explicitExitCode === "number" ? explicitExitCode : extractHarnessExitCode(outputText);
   if (effectiveCode !== 1) return false;
   if (!isZeroMatchFilterCommand(commandText)) return false;
-  return stripZeroMatchOutputMeta(outputText) === "";
+  return !hasNonMetaZeroMatchOutput(outputText);
 }
 
 function analyzeDiagnosticFilePaths(bodyText) {
@@ -1567,16 +2119,26 @@ function splitTrustedHarnessMetadataAndBody(rawText, hasOutputSection, headerPar
   };
 }
 
-function hasRealCodeErrorOutput(rawBody) {
-  const cleaned = stripHarnessMetaLinesForErrorScan(rawBody);
+function hasRealCodeErrorInCleanedText(cleaned) {
   if (!cleaned) return false;
   if (REAL_CODE_ERROR_TEXT_RE.test(cleaned)) return true;
   if (/\b([1-9]\d*)\s+failed\b/i.test(cleaned)) return true;
   return false;
 }
 
+function hasRealCodeErrorOutput(rawBody) {
+  if (!rawBody || typeof rawBody !== "string") return false;
+  const scanBody = rawBody.length > ERROR_SCAN_MAX_CHARS ? sliceUtf16HeadTail(rawBody, ERROR_SCAN_MAX_CHARS) : rawBody;
+  const cleaned = stripHarnessMetaLinesForErrorScan(scanBody);
+  return hasRealCodeErrorInCleanedText(cleaned);
+}
+
 function extractCheckErrorDetails(rawBody) {
-  const cleaned = stripHarnessMetaLinesForErrorScan(rawBody);
+  const cappedBody =
+    typeof rawBody === "string" && rawBody.length > ERROR_SCAN_MAX_CHARS * 2
+      ? sliceUtf16HeadTail(rawBody, ERROR_SCAN_MAX_CHARS * 2)
+      : rawBody;
+  const cleaned = stripHarnessMetaLinesForErrorScan(cappedBody);
   if (!cleaned) return { firstErrorLine: "", errorExcerpt: "" };
   let redacted = cleaned;
   try {
@@ -1627,14 +2189,19 @@ function classifyCheckCompletionOutcome({
   headerPart = "",
   outputPart = "",
   hasOutputSection = false,
-  explicitExitCode = null
+  explicitExitCode = null,
+  precomputedTrusted = null,
+  precomputedBodyHasRealErr = null,
+  precomputedHeaderExitCode = undefined
 } = {}) {
-  const { trustedHeader, bodyText } = splitTrustedHarnessMetadataAndBody(
-    rawText,
-    hasOutputSection,
-    headerPart,
-    outputPart
-  );
+  const { trustedHeader, bodyText } = precomputedTrusted
+    ? precomputedTrusted
+    : splitTrustedHarnessMetadataAndBody(
+        rawText,
+        hasOutputSection,
+        headerPart,
+        outputPart
+      );
   const lowerVerb = String(verb || "").toLowerCase();
   if (
     lowerVerb.includes("cancel") ||
@@ -1648,11 +2215,16 @@ function classifyCheckCompletionOutcome({
   const exitCode =
     typeof explicitExitCode === "number" && Number.isFinite(explicitExitCode)
       ? explicitExitCode
-      : extractHarnessExitCode(trustedHeader);
+      : precomputedHeaderExitCode !== undefined
+        ? precomputedHeaderExitCode
+        : extractHarnessExitCodeFromHeader(trustedHeader);
   const hasTrustedTimeout = hasOutputSection
     ? STEP_PURE_TIMEOUT_TEXT_RE.test(trustedHeader) || HARNESS_TIMEOUT_LINE_RE.test(trustedHeader)
     : HARNESS_TIMEOUT_LINE_RE.test(trustedHeader);
-  const hasRealErr = hasRealCodeErrorOutput(bodyText);
+  const hasRealErr =
+    typeof precomputedBodyHasRealErr === "boolean"
+      ? precomputedBodyHasRealErr
+      : hasRealCodeErrorInCleanedText(bodyText);
 
   if (hasTrustedTimeout) {
     if (hasRealErr) {
@@ -1738,10 +2310,15 @@ function parseBackgroundTaskCompletions(msgText) {
   return out;
 }
 
-function isStepTimeoutOnlyResult(step, bareTool = "") {
+function isStepTimeoutOnlyResult(step, bareTool = "", scanCtx = null, precomputedBgLaunch = null) {
   if (!step || typeof step !== "object") return false;
-  if (isStepBackgroundLaunchResult(step, bareTool)) return false;
-  const text = typeof step.content === "string" ? step.content : "";
+  const ctx = scanCtx || createStepScanContext(step);
+  const isBgLaunch =
+    typeof precomputedBgLaunch === "boolean"
+      ? precomputedBgLaunch
+      : isStepBackgroundLaunchResult(step, bareTool, ctx);
+  if (isBgLaunch) return false;
+  const text = ctx.getScanText();
   // Never mask atomic/edit errors or explicit FAIL/ERROR banners as timeout-only
   if (
     text &&
@@ -1768,13 +2345,16 @@ function isStepTimeoutOnlyResult(step, bareTool = "") {
     return !hasRealCodeErrorOutput(text) && (explicitCode === null || explicitCode === 124);
   }
   if (text && (!bareTool || !READ_ONLY_INSPECT_TOOLS.has(bareTool))) {
-    const { headerPart, outputPart, hasOutputSection } = splitHarnessHeaderAndOutput(text);
+    const { headerPart, outputPart, hasOutputSection } = ctx.getSplitHeaderBody();
     const classified = classifyCheckCompletionOutcome({
       rawText: text,
       headerPart,
       outputPart,
       hasOutputSection,
-      explicitExitCode: explicitCode
+      explicitExitCode: explicitCode,
+      precomputedTrusted: ctx.getTrustedSplit(),
+      precomputedBodyHasRealErr: ctx.getBodyHasRealError(),
+      precomputedHeaderExitCode: ctx.getTrustedHeaderExitCode()
     });
     if (classified && classified.outcome === "timeout") {
       return true;
@@ -1815,15 +2395,28 @@ function extractFailureProfile(failedResults) {
   return { errorKind, passedCount };
 }
 
-function isStepFailureResult(step, bareTool = "") {
+function isStepFailureResult(step, bareTool = "", scanCtx = null, precomputed = null) {
   if (!step || typeof step !== "object") return false;
-  if (isStepCanceledResult(step, bareTool)) return false;
-  if (isStepBackgroundLaunchResult(step, bareTool)) return false;
-  if (isStepTimeoutOnlyResult(step, bareTool)) return false;
+  const ctx = scanCtx || createStepScanContext(step);
+  const canceled =
+    typeof precomputed?.canceled === "boolean"
+      ? precomputed.canceled
+      : isStepCanceledResult(step, bareTool, ctx);
+  if (canceled) return false;
+  const bgLaunch =
+    typeof precomputed?.bgLaunch === "boolean"
+      ? precomputed.bgLaunch
+      : isStepBackgroundLaunchResult(step, bareTool, ctx);
+  if (bgLaunch) return false;
+  const timeoutOnly =
+    typeof precomputed?.timeoutOnly === "boolean"
+      ? precomputed.timeoutOnly
+      : isStepTimeoutOnlyResult(step, bareTool, ctx, bgLaunch);
+  if (timeoutOnly) return false;
   if (step.status === "ERROR" || step.is_error === true || step.isError === true) return true;
   const code = step.exit_code ?? step.exitCode;
   if (typeof code === "number" && code !== 0) return true;
-  const text = typeof step.content === "string" ? step.content : "";
+  const text = ctx.getScanText();
   if (!text) return false;
   if (
     text.includes("Encountered error in step execution") ||
@@ -3107,6 +3700,89 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
   const { steps: normalizedSteps, duplicateStepCount } = deduplicateTranscriptSteps(steps);
 
+  // Per-call and per-step memoization caches scoped to this analyzeTranscriptCache pass
+  const callDescCache = new WeakMap();
+  const getCallDesc = (call) => {
+    if (!call || typeof call !== "object") return describeToolCall(call);
+    let cached = callDescCache.get(call);
+    if (!cached) {
+      cached = describeToolCall(call);
+      callDescCache.set(call, cached);
+    }
+    return cached;
+  };
+
+  const stepScanCtxCache = new WeakMap();
+  const getStepScanCtx = (stepObj) => {
+    if (!stepObj || typeof stepObj !== "object") return createStepScanContext(stepObj);
+    let ctx = stepScanCtxCache.get(stepObj);
+    if (!ctx) {
+      ctx = createStepScanContext(stepObj);
+      stepScanCtxCache.set(stepObj, ctx);
+    }
+    return ctx;
+  };
+
+  const stepClassCache = new WeakMap();
+  const getStepClassSlot = (stepObj, bareTool = "") => {
+    const key = bareTool || "";
+    const ctx = getStepScanCtx(stepObj);
+    if (!stepObj || typeof stepObj !== "object") {
+      return { bareTool: key, ctx, canceled: undefined, bgLaunch: undefined, timeoutOnly: undefined, failed: undefined };
+    }
+    let byTool = stepClassCache.get(stepObj);
+    if (!byTool) {
+      byTool = new Map();
+      stepClassCache.set(stepObj, byTool);
+    }
+    let slot = byTool.get(key);
+    if (!slot) {
+      slot = { bareTool: key, ctx, canceled: undefined, bgLaunch: undefined, timeoutOnly: undefined, failed: undefined };
+      byTool.set(key, slot);
+    }
+    return slot;
+  };
+
+  const memoIsStepCanceled = (stepObj, bareTool = "") => {
+    const slot = getStepClassSlot(stepObj, bareTool);
+    if (slot.canceled === undefined) {
+      slot.canceled = isStepCanceledResult(stepObj, slot.bareTool, slot.ctx);
+    }
+    return slot.canceled;
+  };
+
+  const memoIsStepBgLaunch = (stepObj, bareTool = "") => {
+    const slot = getStepClassSlot(stepObj, bareTool);
+    if (slot.bgLaunch === undefined) {
+      slot.bgLaunch = isStepBackgroundLaunchResult(stepObj, slot.bareTool, slot.ctx);
+    }
+    return slot.bgLaunch;
+  };
+
+  const memoIsStepTimeoutOnly = (stepObj, bareTool = "") => {
+    const slot = getStepClassSlot(stepObj, bareTool);
+    if (slot.timeoutOnly === undefined) {
+      const bgLaunch = memoIsStepBgLaunch(stepObj, slot.bareTool);
+      slot.timeoutOnly = isStepTimeoutOnlyResult(stepObj, slot.bareTool, slot.ctx, bgLaunch);
+    }
+    return slot.timeoutOnly;
+  };
+
+  const memoIsStepFailure = (stepObj, bareTool = "") => {
+    const slot = getStepClassSlot(stepObj, bareTool);
+    if (slot.failed === undefined) {
+      const canceled = memoIsStepCanceled(stepObj, slot.bareTool);
+      const bgLaunch = canceled ? false : memoIsStepBgLaunch(stepObj, slot.bareTool);
+      const timeoutOnly = canceled || bgLaunch ? false : memoIsStepTimeoutOnly(stepObj, slot.bareTool);
+      slot.failed = isStepFailureResult(stepObj, slot.bareTool, slot.ctx, {
+        canceled,
+        bgLaunch,
+        timeoutOnly
+      });
+    }
+    return slot.failed;
+  };
+
   for (let i = 0; i < normalizedSteps.length; i++) {
     const step = normalizedSteps[i];
     if (!step || typeof step !== "object") continue;
@@ -3457,7 +4133,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     if (Array.isArray(step.tool_calls)) {
       for (let callIdx = 0; callIdx < step.tool_calls.length; callIdx++) {
         const call = step.tool_calls[callIdx];
-        const desc = describeToolCall(call);
+        const desc = getCallDesc(call);
         precomputedBareTools.push(desc.bareTool);
         const callId = call?.id ?? call?.tool_call_id ?? call?.call_id ?? null;
         if (callId !== null && callId !== undefined && String(callId).trim() !== "") {
@@ -3480,7 +4156,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           (rid !== null && rid !== undefined && bareToolByCallId.get(String(rid))) ||
           precomputedBareTools[rIdx] ||
           "";
-        return isStepCanceledResult(r, rBareTool);
+        return memoIsStepCanceled(r, rBareTool);
       });
     const isTurnAborted = isStepLevelAborted || allFollowingCanceled;
 
@@ -3494,7 +4170,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         const name = call?.name || "";
         const args = getCallArgs(call);
         const eff = unwrapEffectiveTool(call);
-        const desc = describeToolCall(call);
+        const desc = getCallDesc(call);
         const callId = call?.id ?? call?.tool_call_id ?? call?.call_id ?? null;
         const callIdKey = callId !== null && callId !== undefined && String(callId).trim() !== "" ? String(callId) : null;
         const isCheckCall = isCheckOrVerifyCall(call);
@@ -3514,7 +4190,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
             : "";
         const isDaemon = isTruthyBooleanArg(eff.args?.IsDaemon ?? eff.args?.isDaemon);
         const matchedResult = (callIdKey && resultByCallId.get(callIdKey)) || followingResults[callIdx];
-        const callCanceled = matchedResult ? isStepCanceledResult(matchedResult, desc.bareTool) : false;
+        const callCanceled = matchedResult ? memoIsStepCanceled(matchedResult, desc.bareTool) : false;
         if (
           !stepIsSubagent &&
           !isTurnAborted &&
@@ -3523,7 +4199,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         ) {
           turnCalledCtxResume = true;
         }
-        const callIsBgLaunch = matchedResult ? isStepBackgroundLaunchResult(matchedResult, desc.bareTool) : false;
+        const callIsBgLaunch = matchedResult ? memoIsStepBgLaunch(matchedResult, desc.bareTool) : false;
         const callIsZeroMatchFilter =
           !callIsBgLaunch &&
           desc.bareTool === "run_command" &&
@@ -3540,7 +4216,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
             sessionEditedFiles.add(ep);
           }
           const editCallFailed =
-            !matchedResult || callIsBgLaunch ? false : isStepFailureResult(matchedResult, desc.bareTool);
+            !matchedResult || callIsBgLaunch ? false : memoIsStepFailure(matchedResult, desc.bareTool);
           if (!editCallFailed) editEpoch += 1;
         }
         preparedCalls.push({
@@ -3658,7 +4334,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
           isRunChecks,
           isManageTask,
           matchedResult,
-          runChecksEval
+          runChecksEval,
+          callIsZeroMatchFilter
         };
         callInfoList.push(callInfo);
         if (callIdKey) {
@@ -3671,7 +4348,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
             ? false
             : runChecksEval && runChecksEval.recognized
               ? runChecksEval.outcome === "fail"
-              : isStepFailureResult(matchedResult, desc.bareTool);
+              : memoIsStepFailure(matchedResult, desc.bareTool);
         const resultBytes =
           matchedResult &&
           Number.isFinite(matchedResult._origContentBytes) &&
@@ -3709,13 +4386,17 @@ export function analyzeTranscriptCache(steps, options = {}) {
             if (mtAction === "kill" && mtTaskId) {
               settleBackgroundCheck(mtTaskId, "canceled", null, "", i, step.created_at || null);
             } else if (mtAction === "status" && mtTaskId && pendingBgChecks.has(mtTaskId)) {
-              const mtText = typeof matchedResult.content === "string" ? matchedResult.content : "";
-              const { headerPart: mtHeader, outputPart: mtRawBody, hasOutputSection } = splitHarnessHeaderAndOutput(mtText);
+              const mtCtx = getStepScanCtx(matchedResult);
+              const mtText = mtCtx.getScanText();
+              const { headerPart: mtHeader, outputPart: mtRawBody, hasOutputSection } = mtCtx.getSplitHeaderBody();
               const mtClassified = classifyCheckCompletionOutcome({
                 rawText: mtText,
                 headerPart: mtHeader,
                 outputPart: mtRawBody,
-                hasOutputSection
+                hasOutputSection,
+                precomputedTrusted: mtCtx.getTrustedSplit(),
+                precomputedBodyHasRealErr: mtCtx.getBodyHasRealError(),
+                precomputedHeaderExitCode: mtCtx.getTrustedHeaderExitCode()
               });
               if (mtClassified) {
                 settleBackgroundCheck(
@@ -3822,7 +4503,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
             info?.bareTool ||
             callBareTools[rIdx] ||
             "";
-          if (isStepCanceledResult(r, bareTool) || isStepBackgroundLaunchResult(r, bareTool)) {
+          if (memoIsStepCanceled(r, bareTool) || memoIsStepBgLaunch(r, bareTool)) {
             continue;
           }
           const rText = typeof r?.content === "string" ? r.content : "";
@@ -3885,7 +4566,11 @@ export function analyzeTranscriptCache(steps, options = {}) {
             }
           }
           if (bareTool === "run_command" && info?.cmdStr) {
-            if (isZeroMatchFilterExit(info.cmdStr, rText, r?.exit_code ?? r?.exitCode)) {
+            const isZeroMatch =
+              info.matchedResult === r
+                ? Boolean(info.callIsZeroMatchFilter)
+                : isZeroMatchFilterExit(info.cmdStr, rText, r?.exit_code ?? r?.exitCode);
+            if (isZeroMatch) {
               continue;
             }
           }
@@ -3899,8 +4584,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
           const checkCode =
             typeof (r?.exit_code ?? r?.exitCode) === "number"
               ? (r?.exit_code ?? r?.exitCode)
-              : extractHarnessExitCode(rText);
-          if (isStepFailureResult(r, bareTool)) {
+              : getStepScanCtx(r).getHeaderExitCode();
+          if (memoIsStepFailure(r, bareTool)) {
             failedResults.push(r);
             if (info?.isCheckCall) {
               turnCheckEvents.push({
@@ -3912,7 +4597,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
                 body: rText
               });
             }
-          } else if (isStepTimeoutOnlyResult(r, bareTool)) {
+          } else if (memoIsStepTimeoutOnly(r, bareTool)) {
             turnTimedOutOnly = true;
             if (info?.isCheckCall) {
               turnCheckEvents.push({

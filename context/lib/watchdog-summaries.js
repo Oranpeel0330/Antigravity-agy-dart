@@ -518,33 +518,58 @@ export function resolveCandidateAnnotationDirs({ annotationsDir = "", summaryDbP
   return out;
 }
 
+export const DEFAULT_ANNOTATION_FALLBACK_RESCAN_MS = 15_000;
+export const DEFAULT_ANNOTATION_HEALTHY_RESCAN_MS = 180_000;
+export const DEFAULT_ANNOTATION_CACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+
 /**
  * Incremental observer for Antigravity `annotations/<convId>.pbtxt` view timestamps.
  *
  * Between periodic rescans, stat each directory and process file names reported by fs.watch.
+ * When `fs.watch` is active and healthy, relaxes periodic reconciliation rescans from 15s -> 180s
+ * (falling back to 15s when the watcher is unavailable or errored) and evicts >14-day stale cache entries.
  * Active switch path: re-reads changed `.pbtxt` files,
  * filters archived & subagent conversations, and deterministically disambiguates
  * Antigravity's departing+arriving `<= 250ms` `last_user_view_time` burst.
  */
-export function createAnnotationViewObserver({
-  annotationsDir = "",
-  summaryDbPath = "",
-  allowDefaultDb = true,
-  resolveDirsFn = null,
-  isSubagentFn = null,
-  minCheckIntervalMs = 300,
-  fullRescanIntervalMs = 15_000,
-  burstWindowMs = 250
-} = {}) {
+export function createAnnotationViewObserver(options = {}) {
+  const {
+    annotationsDir = "",
+    summaryDbPath = "",
+    allowDefaultDb = true,
+    resolveDirsFn = null,
+    isSubagentFn = null,
+    minCheckIntervalMs = 300,
+    burstWindowMs = 250,
+    watchFn = null
+  } = options || {};
+  const hasExplicitFullRescan = options?.fullRescanIntervalMs !== undefined;
+  const fallbackRescanMs = hasExplicitFullRescan
+    ? Math.max(0, Number(options.fullRescanIntervalMs) || 0)
+    : DEFAULT_ANNOTATION_FALLBACK_RESCAN_MS;
+  const healthyRescanMs =
+    options?.healthyRescanIntervalMs !== undefined
+      ? Math.max(0, Number(options.healthyRescanIntervalMs) || 0)
+      : hasExplicitFullRescan
+        ? fallbackRescanMs
+        : DEFAULT_ANNOTATION_HEALTHY_RESCAN_MS;
+  const maxCacheAgeMs =
+    options?.maxCacheAgeMs !== undefined
+      ? Math.max(0, Number(options.maxCacheAgeMs) || 0)
+      : DEFAULT_ANNOTATION_CACHE_MAX_AGE_MS;
+  const effectiveWatchFn = typeof watchFn === "function" ? watchFn : fs.watch;
+
   const dirMtimes = new Map();
   const watches = new Map();
   const fileCache = new Map();
   const subagentCache = new Map();
   let lastPollCheckMs = 0;
   let lastFullRescanMs = 0;
+  let lastEvictCheckMs = 0;
   let lastSelected = null;
   let lastProcessedBurstMaxViewMs = 0;
   let hasPolled = false;
+  let rescanCount = 0;
 
   const checkIsSubagent = (convId, nowMs) => {
     if (typeof isSubagentFn !== "function") return false;
@@ -590,7 +615,29 @@ export function createAnnotationViewObserver({
     }
   };
 
-  const refreshFile = (dir, name, notified = false) => {
+  const isStaleAge = (tsMs, nowMs) =>
+    maxCacheAgeMs > 0 && Number.isFinite(nowMs) && nowMs > 0 && Number.isFinite(tsMs) && tsMs > 0 && nowMs - tsMs > maxCacheAgeMs;
+
+  const evictStaleFileCache = (nowMs) => {
+    if (maxCacheAgeMs <= 0 || !Number.isFinite(nowMs) || nowMs <= 0) return false;
+    lastEvictCheckMs = nowMs;
+    let evicted = false;
+    for (const [cachedPath, entry] of fileCache.entries()) {
+      if (!entry) {
+        fileCache.delete(cachedPath);
+        evicted = true;
+        continue;
+      }
+      const freshTs = Math.max(Number(entry.mtimeMs || 0), Number(entry.viewMs || 0));
+      if (isStaleAge(freshTs, nowMs)) {
+        fileCache.delete(cachedPath);
+        evicted = true;
+      }
+    }
+    return evicted;
+  };
+
+  const refreshFile = (dir, name, notified = false, nowMs = 0) => {
     if (typeof name !== "string" || !name.endsWith(".pbtxt") || name !== path.basename(name)) return false;
     const rawId = name.slice(0, -6);
     const convId = sanitizeConversationId(rawId);
@@ -603,9 +650,16 @@ export function createAnnotationViewObserver({
       return (err?.code === "ENOENT" || err?.code === "ENOTDIR") && fileCache.delete(fullPath);
     }
     if (!st.isFile() || st.size <= 0) return fileCache.delete(fullPath);
+    if (!notified && isStaleAge(st.mtimeMs, nowMs)) {
+      return fileCache.delete(fullPath);
+    }
     const existing = fileCache.get(fullPath);
     if (!notified && existing?.mtimeMs === st.mtimeMs && existing.size === st.size) return false;
     const parsed = parseAnnotationViewMetadata(readPbtxtBounded(fullPath));
+    const freshTs = Math.max(Number(st.mtimeMs || 0), Number(parsed.viewMs || 0));
+    if (!notified && isStaleAge(freshTs, nowMs)) {
+      return fileCache.delete(fullPath);
+    }
     fileCache.set(fullPath, {
       convId, dir, mtimeMs: st.mtimeMs, size: st.size,
       viewMs: parsed.viewMs, title: parsed.title, archived: parsed.archived === true
@@ -613,7 +667,7 @@ export function createAnnotationViewObserver({
     return true;
   };
 
-  const scanDirIncremental = (dir) => {
+  const scanDirIncremental = (dir, nowMs = 0) => {
     let names;
     try {
       names = fs.readdirSync(dir);
@@ -623,7 +677,7 @@ export function createAnnotationViewObserver({
     let changed = false;
     const seen = new Set(names);
     for (const name of names) {
-      if (refreshFile(dir, name)) changed = true;
+      if (refreshFile(dir, name, false, nowMs)) changed = true;
     }
     for (const [cachedPath, entry] of fileCache.entries()) {
       if (entry.dir === dir && !seen.has(path.basename(cachedPath))) {
@@ -640,15 +694,18 @@ export function createAnnotationViewObserver({
   };
 
   const watchDir = (dir, inode) => {
-    const state = { inode, watcher: null, dirty: new Set(), rescan: false };
+    const state = { inode, watcher: null, watcherErrored: false, dirty: new Set(), rescan: false, lastRescanMs: 0 };
     watches.set(dir, state);
     const invalidate = () => {
-      state.watcher?.close();
+      try {
+        state.watcher?.close();
+      } catch {}
       state.watcher = null;
+      state.watcherErrored = true;
       state.rescan = true;
     };
     try {
-      state.watcher = fs.watch(dir, { persistent: false }, (event, name) => {
+      state.watcher = effectiveWatchFn(dir, { persistent: false }, (event, name) => {
         // Windows reports an absolute rename for the watched directory itself and
         // can keep reporting it until the old watch handle is closed.
         if (event === "rename" && name && (path.isAbsolute(name) || name === path.basename(dir))) {
@@ -658,9 +715,14 @@ export function createAnnotationViewObserver({
         if (!name || state.dirty.size >= 512) state.rescan = true;
         else if (name.endsWith(".pbtxt")) state.dirty.add(name);
       });
-      state.watcher.on("error", invalidate);
+      state.watcher?.on?.("error", invalidate);
+      if (!state.watcher) {
+        state.watcherErrored = true;
+      }
     } catch {
-      // Filesystems without directory events still get periodic full rescans.
+      // Filesystems without directory events still get periodic fallback rescans.
+      state.watcher = null;
+      state.watcherErrored = true;
     }
     return state;
   };
@@ -736,8 +798,7 @@ export function createAnnotationViewObserver({
         ? resolveDirsFn()
         : resolveCandidateAnnotationDirs({ annotationsDir, summaryDbPath, allowDefaultDb });
     const dirList = Array.isArray(dirs) ? dirs.filter((d) => typeof d === "string" && d.trim()) : [];
-    const periodicFullRescan =
-      force || !hasPolled || (fullRescanIntervalMs > 0 && nowMs - lastFullRescanMs >= fullRescanIntervalMs);
+    let anyPeriodicRescan = force || !hasPolled;
     let anyChanged = false;
     const activeDirs = new Set(dirList);
 
@@ -773,30 +834,58 @@ export function createAnnotationViewObserver({
       const curDirMtime = Number.isFinite(dirSt.mtimeMs) ? dirSt.mtimeMs : 0;
       const prevDirMtime = dirMtimes.get(dir);
       let state = watches.get(dir);
-      if (!state || state.inode !== dirSt.ino || (!state.watcher && (periodicFullRescan || state.rescan))) {
+      const dirHealthy = Boolean(state && state.watcher && !state.watcherErrored);
+      const effectiveRescanMs = dirHealthy ? healthyRescanMs : fallbackRescanMs;
+      const prevRescanTs = state && state.lastRescanMs > 0 ? state.lastRescanMs : lastFullRescanMs;
+      const dirPeriodicRescan =
+        force ||
+        !hasPolled ||
+        (effectiveRescanMs > 0 && nowMs - prevRescanTs >= effectiveRescanMs);
+      if (!state || state.inode !== dirSt.ino || (!state.watcher && (dirPeriodicRescan || state.rescan))) {
         closeWatch(dir);
         state = watchDir(dir, dirSt.ino);
         state.rescan = true;
       }
-      if (periodicFullRescan || state.rescan || prevDirMtime !== curDirMtime) {
+      if (dirPeriodicRescan || state.rescan || prevDirMtime !== curDirMtime) {
         dirMtimes.set(dir, curDirMtime);
-        if (scanDirIncremental(dir)) {
+        if (scanDirIncremental(dir, nowMs)) {
           anyChanged = true;
         }
         state.rescan = false;
+        state.lastRescanMs = nowMs;
+        rescanCount += 1;
+        if (dirPeriodicRescan) anyPeriodicRescan = true;
       }
       for (const name of state.dirty) {
-        if (refreshFile(dir, name, true)) anyChanged = true;
+        if (refreshFile(dir, name, true, nowMs)) anyChanged = true;
       }
       state.dirty.clear();
     }
 
+    if (
+      anyPeriodicRescan ||
+      anyChanged ||
+      (maxCacheAgeMs > 0 && (lastEvictCheckMs === 0 || nowMs - lastEvictCheckMs >= 60_000))
+    ) {
+      if (evictStaleFileCache(nowMs)) {
+        anyChanged = true;
+      }
+    }
+
     lastPollCheckMs = nowMs;
-    if (periodicFullRescan) {
+    if (anyPeriodicRescan) {
       lastFullRescanMs = nowMs;
     }
     hasPolled = true;
-    if (anyChanged || periodicFullRescan) {
+    const selectedBecameSubagent = Boolean(
+      !anyChanged &&
+      !anyPeriodicRescan &&
+      lastSelected &&
+      lastSelected.conversationId &&
+      typeof isSubagentFn === "function" &&
+      checkIsSubagent(lastSelected.conversationId, nowMs)
+    );
+    if (anyChanged || anyPeriodicRescan || selectedBecameSubagent) {
       lastSelected = selectLatest(prevConvId, nowMs);
     }
     return lastSelected;
@@ -809,12 +898,30 @@ export function createAnnotationViewObserver({
     subagentCache.clear();
     lastPollCheckMs = 0;
     lastFullRescanMs = 0;
+    lastEvictCheckMs = 0;
     lastSelected = null;
     lastProcessedBurstMaxViewMs = 0;
     hasPolled = false;
+    rescanCount = 0;
   };
 
-  return { poll, reset };
+  const getStats = () => {
+    let healthyWatchers = 0;
+    for (const state of watches.values()) {
+      if (state && state.watcher && !state.watcherErrored) healthyWatchers += 1;
+    }
+    return {
+      fileCacheSize: fileCache.size,
+      watchedDirs: watches.size,
+      healthyWatchers,
+      rescanCount,
+      fallbackRescanMs,
+      healthyRescanMs,
+      maxCacheAgeMs
+    };
+  };
+
+  return { poll, reset, getStats };
 }
 
 function isSqliteMissingColumnError(err) {

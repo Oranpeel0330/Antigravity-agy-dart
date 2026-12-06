@@ -178,6 +178,7 @@ export {
 
 export const PENDING_JUMP_META_KEY = "watchdog:pending_jump";
 export const DEFAULT_PENDING_JUMP_TTL_MS = 20_000;
+export const DEFAULT_TICK_COALESCE_MS = 1500;
 
 export const DEFAULT_STALE_LEASE_MS = 2 * 60 * 60 * 1000; // 2 hours
 
@@ -1223,11 +1224,22 @@ export class WatchdogMonitor {
       Number(options.remoteAlertRetryBackoffMs) >= 0
         ? Math.floor(Number(options.remoteAlertRetryBackoffMs))
         : 10_000;
+    this.tickCoalesceMs =
+      options.tickCoalesceMs !== undefined &&
+      Number.isFinite(Number(options.tickCoalesceMs)) &&
+      Number(options.tickCoalesceMs) >= 0
+        ? Math.floor(Number(options.tickCoalesceMs))
+        : DEFAULT_TICK_COALESCE_MS;
 
     this._timer = null;
     this._startupCleaned = false;
     this._lastTickWallMs = null;
     this._lastTickMonoNs = null;
+    this._lastTickResult = null;
+    this._lastTickCompletedWallMs = null;
+    this._lastTickCompletedMonoNs = null;
+    this._lastTickStore = null;
+    this._lastTickEnvStamp = "";
     this._sleepGuardCount = 0;
     this._lastSleepDriftAt = null;
     this._lastSleepJumpMs = 0;
@@ -1258,6 +1270,8 @@ export class WatchdogMonitor {
     this.statSyncCount = 0;
     this.configStatCount = 0;
     this.tailReadCount = 0;
+    this.tickCount = 0;
+    this.coalescedTickCount = 0;
     this.notificationCount = 0;
     this.ttlNotificationCount = 0;
     this.ttlKeepaliveCount = 0;
@@ -1361,6 +1375,7 @@ export class WatchdogMonitor {
     const store = this.getStore?.();
     this._convState.clear();
     this._lastEvaluated.clear();
+    this._invalidateTickCoalesceCache();
     if (!store) return 0;
     const leases = listWatchdogLeases(store);
     let cleared = 0;
@@ -3321,7 +3336,8 @@ export class WatchdogMonitor {
         continue;
       }
 
-      const dispatchId = claimRes.dispatchId;
+      this._invalidateTickCoalesceCache();
+    const dispatchId = claimRes.dispatchId;
       const nextUsed = claimRes.nextUsed;
       const claimedMaxCount = claimRes.maxCount || maxCount;
       const isZh = uiLang === "zh";
@@ -3746,6 +3762,7 @@ export class WatchdogMonitor {
       };
     }
 
+    this._invalidateTickCoalesceCache();
     const dispatchId = claimRes.dispatchId;
     const claimedTtlSec = claimRes.effectiveTtlSec;
     const claimedTiming = claimRes.timing;
@@ -4337,11 +4354,59 @@ export class WatchdogMonitor {
     }
   }
 
-  tick() {
-    return this._runScopedConfig(() => this._tickWithScopedConfig());
+  _invalidateTickCoalesceCache() {
+    this._lastTickResult = null;
+    this._lastTickCompletedWallMs = null;
+    this._lastTickCompletedMonoNs = null;
+    this._lastTickStore = null;
+    this._lastTickEnvStamp = "";
   }
 
-  _tickWithScopedConfig() {
+  _getEnvOverrideStamp() {
+    return [
+      process.env.AGY_DART_STALL_WATCHDOG ?? "",
+      process.env.AGY_DART_DISABLE_STALL_WATCHDOG ?? "",
+      process.env.AGY_DART_WATCHDOG_DESKTOP_NOTIFY ?? "",
+      process.env.AGY_DART_TTL_DESKTOP_NOTIFY ?? "",
+      process.env.AGY_DART_TTL_KEEPALIVE ?? "",
+      process.env.AGY_DART_TTL_KEEPALIVE_MAX_COUNT ?? "",
+      process.env.AGY_DART_WATERMARK_DESKTOP_NOTIFY ?? "",
+      process.env.AGY_DART_UI_LANG ?? ""
+    ].join("|");
+  }
+
+  tick(options = {}) {
+    const coalesce = Boolean(options?.coalesce) && options?.force !== true;
+    const rawCoalesceMs =
+      options?.coalesceMs !== undefined ? Number(options.coalesceMs) : this.tickCoalesceMs;
+    const coalesceMs = Number.isFinite(rawCoalesceMs) && rawCoalesceMs > 0 ? Math.floor(rawCoalesceMs) : 0;
+    const envStamp = this._getEnvOverrideStamp();
+    if (coalesce && coalesceMs > 0 && this._lastTickResult && this._lastTickCompletedWallMs !== null) {
+      const store = this.getStore?.();
+      if (store === this._lastTickStore && envStamp === this._lastTickEnvStamp) {
+        const nowWallMs = this.nowFn();
+        const nowMonoNs = this.monoNsFn();
+        const wallDelta = nowWallMs - this._lastTickCompletedWallMs;
+        const monoDeltaNs =
+          this._lastTickCompletedMonoNs !== null ? nowMonoNs - this._lastTickCompletedMonoNs : 0n;
+        const maxMonoNs = BigInt(coalesceMs) * 1_000_000n;
+        if (wallDelta >= 0 && wallDelta < coalesceMs && monoDeltaNs >= 0n && monoDeltaNs < maxMonoNs) {
+          this.coalescedTickCount += 1;
+          return this._lastTickResult;
+        }
+      }
+    }
+    const res = this._runScopedConfig(() => this._tickWithScopedConfig(options));
+    this._lastTickResult = res;
+    this._lastTickCompletedWallMs = res?.serverNowMs ?? this.nowFn();
+    this._lastTickCompletedMonoNs = this.monoNsFn();
+    this._lastTickStore = this.getStore?.() || null;
+    this._lastTickEnvStamp = envStamp;
+    this.tickCount += 1;
+    return res;
+  }
+
+  _tickWithScopedConfig(options = {}) {
     const nowWallMs = this.nowFn();
     const nowMonoNs = this.monoNsFn();
     const cfg = this.getConfig() || {};
@@ -4402,7 +4467,10 @@ export class WatchdogMonitor {
       };
     }
 
-    const rawLeases = this._pruneExpiredIdleLeases(store, listWatchdogLeases(store), nowWallMs);
+    const sourceLeases = Array.isArray(options?.leasesSnapshot)
+      ? options.leasesSnapshot
+      : listWatchdogLeases(store);
+    const rawLeases = this._pruneExpiredIdleLeases(store, sourceLeases, nowWallMs);
     const leases = rawLeases.map((lease) => {
       if (
         lease &&
@@ -5615,8 +5683,21 @@ export class WatchdogMonitor {
     return this._runScopedConfig(() => this._getStatusWithScopedConfig(options));
   }
 
-  _getStatusWithScopedConfig({ conversationId = "", scope = "conversation", refresh = true, includeRichRescue = true } = {}) {
-    const tickRes = refresh ? this.tick() : null;
+  _getStatusWithScopedConfig({
+    conversationId = "",
+    scope = "conversation",
+    refresh = true,
+    force = false,
+    includeRichRescue = true,
+    leasesSnapshot = null
+  } = {}) {
+    const tickRes = refresh
+      ? this.tick({
+          coalesce: !force,
+          force: Boolean(force),
+          ...(Array.isArray(leasesSnapshot) ? { leasesSnapshot } : {})
+        })
+      : null;
     const nowWallMs = tickRes ? tickRes.serverNowMs : this.nowFn();
     const cfg = this.getConfig() || {};
     const store = this.getStore?.();
@@ -5709,7 +5790,9 @@ export class WatchdogMonitor {
           sessions.find((s) => !s.isSubagent && !this._isConversationSubagent(store, s.conversationId)) ||
           null;
         if (!primaryMatch && store) {
-          const persistedLeases = listWatchdogLeases(store).sort(
+          const persistedLeases = (
+            Array.isArray(leasesSnapshot) ? leasesSnapshot.slice() : listWatchdogLeases(store)
+          ).sort(
             (a, b) => (b.updatedTs || 0) - (a.updatedTs || 0)
           );
           if (persistedLeases.length > 0) {
