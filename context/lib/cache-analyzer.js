@@ -4557,6 +4557,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     }
 
     const isExplicitCompactStep = detectExplicitCompactionStep(step);
+    let countedExplicitCompactOnThisStep = false;
     if (turnMeta.length > 0 && isExplicitCompactStep) {
       compactionSincePrevUsage = true;
     }
@@ -4575,11 +4576,13 @@ export function analyzeTranscriptCache(steps, options = {}) {
       if (pendingCompactEpisodeOpen) {
         if (explicitUsage && explicitUsage.contextTokens > 0) {
           pendingCompactEpisodeOpen = false;
+          countedExplicitCompactOnThisStep = true;
           const preCtx = pendingCompactPreCtx > 0 ? pendingCompactPreCtx : refPrevCompactCtx;
           postCompactRetentionRatio = preCtx > 0 ? Number((explicitUsage.contextTokens / preCtx).toFixed(4)) : null;
         }
       } else {
         compactionCount += 1;
+        countedExplicitCompactOnThisStep = true;
         compactionEpisodeKey = latestCompactionEvent.stamp || `ep:${compactionCount}`;
         pendingCompactPreCtx = refPrevCompactCtx > 0 ? refPrevCompactCtx : 0;
         ctxResumeCalledAfterCompact = false;
@@ -5761,7 +5764,12 @@ export function analyzeTranscriptCache(steps, options = {}) {
           prevCtxTokens: refPrevCompactCtx,
           currCtxTokens: ctxTok
         });
-        if (pendingCompactEpisodeOpen) {
+        if (countedExplicitCompactOnThisStep) {
+          // Same-step explicit compaction + context shrink already counted above; keep compactionCount & episodeKey intact.
+          pendingCompactEpisodeOpen = false;
+          const preCtx = pendingCompactPreCtx > 0 ? pendingCompactPreCtx : refPrevCompactCtx;
+          postCompactRetentionRatio = preCtx > 0 ? Number((ctxTok / preCtx).toFixed(4)) : null;
+        } else if (pendingCompactEpisodeOpen) {
           // Cluster the immediate post-/compact shrink with its triggering episode (zero double count / double inject)
           pendingCompactEpisodeOpen = false;
           const preCtx = pendingCompactPreCtx > 0 ? pendingCompactPreCtx : refPrevCompactCtx;

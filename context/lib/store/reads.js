@@ -347,7 +347,9 @@ export class ReadMethods {
 
   finishClaudeRead(sessionId, callId, input, filePath, succeeded) {
     this.open();
-    const row = this.db.prepare("DELETE FROM meta WHERE key = ? RETURNING value").get(claudeReadKey(sessionId, callId));
+    const row = this._runWriteOp(() =>
+      this.db.prepare("DELETE FROM meta WHERE key = ? RETURNING value").get(claudeReadKey(sessionId, callId))
+    );
     if (!row || !succeeded) return;
     const { ts, read, trackDedup, snapshotHash, offset, limit } = JSON.parse(row.value);
     if (Date.now() - ts > 10 * 60_000 || offset !== (input.offset ?? 1) || limit !== (input.limit ?? null) ||
@@ -568,6 +570,10 @@ export class ReadMethods {
         if (!norm) return 0;
         const res = this.db
           .prepare("DELETE FROM file_reads WHERE session_id = ? AND file_path = ?")
+          .run(sid, norm);
+        // Clear any prior Strike-2 diff bypass so subsequent edits cannot skip diffRead or Section 1a size guard
+        this.db
+          .prepare("UPDATE file_snapshots SET bypass_armed = 0 WHERE session_id = ? AND file_path = ? AND bypass_armed != 0")
           .run(sid, norm);
         this.db
           .prepare("UPDATE ghost_interceptions SET recall_closed = 1 WHERE session_id = ? AND file_path = ? AND recall_closed = 0")

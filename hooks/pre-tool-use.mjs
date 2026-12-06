@@ -2929,7 +2929,12 @@ export async function evaluatePreToolPayload(rawPayload) {
                   Number.isFinite(Number(snapshot.read_step))
                     ? Number(snapshot.read_step)
                     : null;
-                const bypassArmed = Boolean(snapshot && Number(snapshot.bypass_armed) === 1);
+                const snapshotMatchesCurrentFile = Boolean(
+                  snapshot &&
+                    Number(snapshot.file_size) === Number(stat.size) &&
+                    Math.abs(Number(snapshot.mtime_ms || 0) - Number(stat.mtimeMs || 0)) <= 1
+                );
+                const hasBypassArmed = Boolean(snapshot && Number(snapshot.bypass_armed) === 1);
                 const ageFresh = !snapshot || diffReadMaxAgeMs <= 0 || Date.now() - baselineFullTs <= diffReadMaxAgeMs;
                 const turnsFresh =
                   !snapshot ||
@@ -2947,9 +2952,13 @@ export async function evaluatePreToolPayload(rawPayload) {
                     convCtxTokens = 0;
                     convCtxTokensLoaded = true;
                   }
-                } else if (snapshot && bypassArmed) {
-                  skipSizeGuardDueToCacheBypass = true;
-                } else if (snapshot && !bypassArmed && ageFresh && turnsFresh) {
+                } else if (snapshot && hasBypassArmed) {
+                  // Only skip Section 1a large-file guard when disk file still matches the armed snapshot
+                  // (Strike-2 verbatim retry). Modified files skip chained diff-read while staying under Section 1a.
+                  if (snapshotMatchesCurrentFile) {
+                    skipSizeGuardDueToCacheBypass = true;
+                  }
+                } else if (snapshot && !hasBypassArmed && ageFresh && turnsFresh) {
                   if (await loadCurrentRange()) {
                     const { computeUnifiedDiff, extractLineSlice } = await ensureTextDiffModule();
                     const baselineText = snapshot.isExactRange

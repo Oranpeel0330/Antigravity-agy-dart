@@ -669,6 +669,7 @@ export function inspectTranscriptTailForWatchdog(steps = [], options = {}) {
   let lastPlannerOnlyFinish = false;
   let onlyToolResultsAfterPlanner = false;
   const completedCallIds = new Set();
+  const idlessResultTools = [];
   let completedResultsAfterPlanner = 0;
 
   for (let i = 0; i < steps.length; i++) {
@@ -713,6 +714,7 @@ export function inspectTranscriptTailForWatchdog(steps = [], options = {}) {
       lastPlannerOnlyFinish = false;
       onlyToolResultsAfterPlanner = false;
       completedCallIds.clear();
+      idlessResultTools.length = 0;
       completedResultsAfterPlanner = 0;
       continue;
     }
@@ -731,7 +733,12 @@ export function inspectTranscriptTailForWatchdog(steps = [], options = {}) {
       if (lastPlannerIdx >= 0) {
         completedResultsAfterPlanner += 1;
         const rid = String(step.tool_call_id ?? step.call_id ?? step.toolCallId ?? "").trim();
-        if (rid) completedCallIds.add(rid);
+        if (rid) {
+          completedCallIds.add(rid);
+        } else {
+          const rawResTool = String(step.tool_name ?? step.toolName ?? step.name ?? "").trim();
+          idlessResultTools.push(rawResTool ? extractBareToolName(rawResTool) : "");
+        }
       }
       continue;
     }
@@ -762,6 +769,7 @@ export function inspectTranscriptTailForWatchdog(steps = [], options = {}) {
       const pTs = parseStepPrefillTimestampMs(step);
       if (pTs > 0) result.lastPlannerPrefillTs = pTs;
       completedCallIds.clear();
+      idlessResultTools.length = 0;
       completedResultsAfterPlanner = 0;
     } else {
       lastSubstantiveIsToolResult = false;
@@ -826,10 +834,37 @@ export function inspectTranscriptTailForWatchdog(steps = [], options = {}) {
   }
 
   if (lastPlannerIdx >= 0 && lastPlannerActiveCalls.length > 0) {
-    const unmatched = lastPlannerActiveCalls.filter((c, idx) => {
-      if (c.id) return !completedCallIds.has(c.id);
-      return idx >= completedResultsAfterPlanner;
-    });
+    // Match exact call IDs first; then let un-ID'd GENERIC/TOOL_RESULT steps consume remaining
+    // calls (matching bare tool name first, then FIFO) so un-ID'd host receipts do not leave
+    // calls permanently pending and downgrade LLM_INFLIGHT (600s/900s) to TOOL_RUNNING (90s).
+    const remaining = [];
+    let matchedByIdCount = 0;
+    for (const call of lastPlannerActiveCalls) {
+      if (call.id && completedCallIds.has(call.id)) {
+        matchedByIdCount += 1;
+        continue;
+      }
+      remaining.push(call);
+    }
+    for (const resToolName of idlessResultTools) {
+      if (remaining.length === 0) break;
+      let matchIdx = -1;
+      if (resToolName) {
+        matchIdx = remaining.findIndex((c) => extractBareToolName(c.name) === resToolName);
+      }
+      if (matchIdx < 0) matchIdx = 0;
+      remaining.splice(matchIdx, 1);
+    }
+    const extraIdedResultsForIdlessCalls = Math.max(
+      0,
+      completedResultsAfterPlanner - matchedByIdCount - idlessResultTools.length
+    );
+    for (let k = 0; k < extraIdedResultsForIdlessCalls && remaining.length > 0; k += 1) {
+      const idx = remaining.findIndex((c) => !c.id);
+      if (idx < 0) break;
+      remaining.splice(idx, 1);
+    }
+    const unmatched = remaining;
     if (unmatched.length > 0) {
       // When multiple tool calls run in parallel, pick the highest timeout tier
       // (SUBAGENT_BG > sync_cmd/mcp_long > mcp > read) to prevent premature false alerts.
@@ -1354,7 +1389,7 @@ export class WatchdogMonitor {
     this._lastTickMonoNs = nowMonoNs;
 
     const jumpThresholdMs = Math.max(pollMs * 4, 30000);
-    const clockDivergenceMs = Math.abs(wallDeltaMs - monoDeltaMs);
+    const signedDivergenceMs = wallDeltaMs - monoDeltaMs;
     const hasActivePoller = this._timer !== null;
 
     // Signed drift compensation:
@@ -1362,10 +1397,10 @@ export class WatchdogMonitor {
     //   - Negative driftMs (backward NTP/timezone jump) cancels the wall-clock reduction so
     //     active turns still measure true monotonic elapsed time instead of going blind.
     let driftMs = 0;
-    if (wallDeltaMs < -5000) {
+    if (wallDeltaMs < -5000 || signedDivergenceMs < -15000) {
       driftMs = wallDeltaMs - Math.max(0, monoDeltaMs);
-    } else if (clockDivergenceMs > 15000 && wallDeltaMs > 15000) {
-      driftMs = Math.max(30000, wallDeltaMs - Math.max(0, monoDeltaMs));
+    } else if (signedDivergenceMs > 15000 && wallDeltaMs > 15000) {
+      driftMs = Math.max(30000, signedDivergenceMs);
     } else if (hasActivePoller && wallDeltaMs > jumpThresholdMs) {
       driftMs = Math.max(30000, wallDeltaMs - pollMs);
     }
@@ -1376,6 +1411,10 @@ export class WatchdogMonitor {
       this._lastSleepJumpMs = Math.round(Math.abs(driftMs));
       for (const state of this._convState.values()) {
         state.sleepGraceMs = (state.sleepGraceMs || 0) + driftMs;
+        state.lastSleepJumpWallMs = nowWallMs;
+        if (state.lastTranscriptGrowthTs > 0) {
+          state.lastTranscriptGrowthTs = Math.max(0, Math.min(nowWallMs, state.lastTranscriptGrowthTs + driftMs));
+        }
       }
     }
     return driftMs;
@@ -1395,6 +1434,7 @@ export class WatchdogMonitor {
         lastTailFreshForEnrich: false,
         lastTailFreshForHeal: false,
         sleepGraceMs: 0,
+        lastSleepJumpWallMs: 0,
         lastLeaseUpdatedTs: 0,
         rescueBriefKey: "",
         rescueBrief: null,
@@ -4788,10 +4828,13 @@ export class WatchdogMonitor {
       const pollMs = Math.min(60000, Math.max(1000, Number(cfg.watchdogPollMs) || 5000));
       if (sleepJumpMs > 0 && lease.updatedTs < nowWallMs - pollMs) {
         st.sleepGraceMs = Math.min(sleepJumpMs, Math.max(0, nowWallMs - lease.updatedTs - 1000));
+        st.lastSleepJumpWallMs = nowWallMs;
       } else if (sleepJumpMs < 0 && lease.updatedTs > nowWallMs) {
         st.sleepGraceMs = Math.max(sleepJumpMs, nowWallMs - lease.updatedTs);
+        st.lastSleepJumpWallMs = nowWallMs;
       } else {
         st.sleepGraceMs = 0;
+        st.lastSleepJumpWallMs = 0;
       }
       st.lastTranscriptGrowthTs = 0;
       st.lastTailFreshForHeal = false;
@@ -4855,20 +4898,35 @@ export class WatchdogMonitor {
       }
     }
 
+    const computeEffectiveSilentMs = (nonHookTs) => {
+      const leaseAnchorTs = lease.lastHeartbeatTs || lease.updatedTs || nowWallMs;
+      if (nonHookTs > 0 && st.sleepGraceMs !== 0 && nonHookTs > (st.lastSleepJumpWallMs || 0)) {
+        st.sleepGraceMs = 0;
+        st.lastSleepJumpWallMs = 0;
+      }
+      const leaseSilentMs = Math.max(0, nowWallMs - leaseAnchorTs - (st.sleepGraceMs || 0));
+      if (nonHookTs > 0) {
+        const nonHookSilentMs = Math.max(0, nowWallMs - nonHookTs);
+        // After a backward NTP jump is superseded by fresh post-jump progress, ignore any
+        // stale pre-jump future lease timestamp so it neither triggers false stalls nor blinds real ones.
+        if (st.sleepGraceMs === 0 && leaseAnchorTs > nowWallMs) {
+          return nonHookSilentMs;
+        }
+        return Math.min(leaseSilentMs, nonHookSilentMs);
+      }
+      return leaseSilentMs;
+    };
+
     const safeChildHb = Number.isFinite(childHeartbeatTs) && childHeartbeatTs > 0 ? Math.min(nowWallMs, childHeartbeatTs) : 0;
-    let preActivityTs = Math.max(
-      lease.lastHeartbeatTs || lease.updatedTs || nowWallMs,
-      st.lastTranscriptGrowthTs || 0,
-      safeChildHb
-    );
+    let preNonHookTs = Math.max(st.lastTranscriptGrowthTs || 0, safeChildHb);
     const preThresholds = resolveDynamicThresholds(lease, cfg);
-    let preSilentSec = Math.max(0, Math.round((nowWallMs - preActivityTs - (st.sleepGraceMs || 0)) / 1000));
+    let preSilentSec = Math.max(0, Math.round(computeEffectiveSilentMs(preNonHookTs) / 1000));
     let storeActivityTs = 0;
     if (preSilentSec >= 30) {
       storeActivityTs = this._queryRecentStoreActivityTs(store, lease.conversationId, nowWallMs);
-      if (storeActivityTs > preActivityTs) {
-        preActivityTs = storeActivityTs;
-        preSilentSec = Math.max(0, Math.round((nowWallMs - preActivityTs - (st.sleepGraceMs || 0)) / 1000));
+      if (storeActivityTs > preNonHookTs) {
+        preNonHookTs = storeActivityTs;
+        preSilentSec = Math.max(0, Math.round(computeEffectiveSilentMs(preNonHookTs) / 1000));
       }
     }
 
@@ -4952,25 +5010,52 @@ export class WatchdogMonitor {
             hookEvent: "SidecarHeal",
             ackedUntilTs: 0
           };
-          let cas = { written: true, current: healedLease };
+          let cas = { written: false, current: null, error: false };
           try {
             cas = writeWatchdogLeaseIfUnchanged(store, leaseInput.updatedTs, leaseInput.phase, healedLease);
-          } catch {}
-          if (!cas.written && cas.current && cas.current.phase !== WATCHDOG_PHASES.IDLE && _retryDepth < 1) {
-            // Concurrent hook started a brand-new turn while we were inspecting disk — DO NOT heal it!
-            return this._evaluateActiveLease(store, cas.current, {
-              nowWallMs,
-              cfg,
-              desktopNotifyEnabled,
-              uiLang,
-              sleepJumpMs: 0,
-              childHeartbeatTs,
-              _retryDepth: _retryDepth + 1
-            });
+          } catch {
+            cas = { written: false, current: null, error: true };
+          }
+          if (!cas.written && !cas.error) {
+            if (cas.current && cas.current.phase !== WATCHDOG_PHASES.IDLE) {
+              if (_retryDepth < 1) {
+                // Concurrent hook started a brand-new turn while we were inspecting disk — DO NOT heal it!
+                return this._evaluateActiveLease(store, cas.current, {
+                  nowWallMs,
+                  cfg,
+                  desktopNotifyEnabled,
+                  uiLang,
+                  sleepJumpMs: 0,
+                  childHeartbeatTs,
+                  _retryDepth: _retryDepth + 1
+                });
+              }
+              lease = { ...cas.current };
+            }
+            if (!cas.current || cas.current.phase === WATCHDOG_PHASES.IDLE) {
+              // Concurrent Stop/markIdle already transitioned this lease to IDLE — never fall through to stalled!
+              st.lastLeaseUpdatedTs = cas.current?.updatedTs || nowWallMs;
+              st.sleepGraceMs = 0;
+              st.lastSleepJumpWallMs = 0;
+              st.lastTranscriptGrowthTs = 0;
+              st.rescueBriefKey = "";
+              st.rescueBrief = null;
+              return cas.current
+                ? this._buildIdleEvaluation(cas.current, nowWallMs)
+                : { ...this._buildIdleEvaluation(healedLease, nowWallMs), subphase: "idle", selfHealed: false };
+            }
+          }
+          if (cas.error) {
+            // Transient SQLITE_BUSY during terminal heal: clear inspect stamp so the next tick retries CAS heal,
+            // and return non-selfHealed idle so we never emit false stalled alerts.
+            st.lastInspectedSize = -1;
+            st.lastInspectedMtimeMs = 0;
+            return { ...this._buildIdleEvaluation(healedLease, nowWallMs), subphase: "idle", selfHealed: false };
           }
           if (cas.written) {
             st.lastLeaseUpdatedTs = nowWallMs;
             st.sleepGraceMs = 0;
+            st.lastSleepJumpWallMs = 0;
             st.lastTranscriptGrowthTs = 0;
             st.rescueBriefKey = "";
             st.rescueBrief = null;
@@ -4996,13 +5081,13 @@ export class WatchdogMonitor {
       });
     }
     const thresholds = resolveDynamicThresholds(lease, cfg);
-    const lastActivityTs = Math.max(
-      lease.lastHeartbeatTs || lease.updatedTs || nowWallMs,
-      st.lastTranscriptGrowthTs || 0,
-      safeChildHb,
-      storeActivityTs
-    );
-    const activeSilentMs = Math.max(0, nowWallMs - lastActivityTs - (st.sleepGraceMs || 0));
+    const leaseAnchorTs = lease.lastHeartbeatTs || lease.updatedTs || nowWallMs;
+    const finalNonHookTs = Math.max(st.lastTranscriptGrowthTs || 0, safeChildHb, storeActivityTs);
+    const activeSilentMs = computeEffectiveSilentMs(finalNonHookTs);
+    const lastActivityTs =
+      st.sleepGraceMs === 0 && leaseAnchorTs > nowWallMs && finalNonHookTs > 0
+        ? finalNonHookTs
+        : Math.max(leaseAnchorTs, finalNonHookTs);
     const silentSec = Math.max(0, Math.round(activeSilentMs / 1000));
 
     // Auto-retire runtime stale active leases (> staleLeaseMs) and abandoned Turn-0 zero-output
@@ -5042,24 +5127,46 @@ export class WatchdogMonitor {
         hookEvent: "SidecarHeal",
         ackedUntilTs: 0
       };
-      let cas = { written: true, current: retiredLease };
+      let cas = { written: false, current: null, error: false };
       try {
         cas = writeWatchdogLeaseIfUnchanged(store, leaseInput.updatedTs, leaseInput.phase, retiredLease);
-      } catch {}
-      if (!cas.written && cas.current && cas.current.phase !== WATCHDOG_PHASES.IDLE && _retryDepth < 1) {
-        return this._evaluateActiveLease(store, cas.current, {
-          nowWallMs,
-          cfg,
-          desktopNotifyEnabled,
-          uiLang,
-          sleepJumpMs: 0,
-          childHeartbeatTs,
-          _retryDepth: _retryDepth + 1
-        });
+      } catch {
+        cas = { written: false, current: null, error: true };
+      }
+      if (!cas.written && !cas.error) {
+        if (cas.current && cas.current.phase !== WATCHDOG_PHASES.IDLE) {
+          if (_retryDepth < 1) {
+            return this._evaluateActiveLease(store, cas.current, {
+              nowWallMs,
+              cfg,
+              desktopNotifyEnabled,
+              uiLang,
+              sleepJumpMs: 0,
+              childHeartbeatTs,
+              _retryDepth: _retryDepth + 1
+            });
+          }
+          lease = { ...cas.current };
+        }
+        if (!cas.current || cas.current.phase === WATCHDOG_PHASES.IDLE) {
+          st.lastLeaseUpdatedTs = cas.current?.updatedTs || nowWallMs;
+          st.sleepGraceMs = 0;
+          st.lastSleepJumpWallMs = 0;
+          st.lastTranscriptGrowthTs = 0;
+          st.rescueBriefKey = "";
+          st.rescueBrief = null;
+          return cas.current
+            ? this._buildIdleEvaluation(cas.current, nowWallMs)
+            : { ...this._buildIdleEvaluation(retiredLease, nowWallMs), subphase: "idle", selfHealed: false };
+        }
+      }
+      if (cas.error) {
+        return { ...this._buildIdleEvaluation(retiredLease, nowWallMs), subphase: "idle", selfHealed: false };
       }
       if (cas.written) {
         st.lastLeaseUpdatedTs = nowWallMs;
         st.sleepGraceMs = 0;
+        st.lastSleepJumpWallMs = 0;
         st.lastTranscriptGrowthTs = 0;
         st.rescueBriefKey = "";
         st.rescueBrief = null;

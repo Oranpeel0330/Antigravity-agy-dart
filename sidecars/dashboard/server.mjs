@@ -1046,6 +1046,15 @@ function getAppStartTime() {
   return _appStartTime ??= getHostStartTime() || (Date.now() - Math.round(process.uptime() * 1000));
 }
 
+export function shouldRunIdleAutoVacuum({
+  shuttingDown = false,
+  updateBusy = false,
+  keepaliveInFlightCount = 0,
+  activeLeaseCount = 0
+} = {}) {
+  return !shuttingDown && !updateBusy && keepaliveInFlightCount <= 0 && activeLeaseCount <= 0;
+}
+
 export function stopWatchdogMonitor() {
   if (_watchdogMonitor) {
     try {
@@ -6187,19 +6196,49 @@ if (isDirectRun) {
     const updateMarkerPath = path.join(__dirname, "../..", UPDATE_MARKER_NAME);
     let livenessGuard = null;
     let shuttingDown = false;
+    const sidecarTimers = new Set();
+    const trackTimeout = (fn, ms) => {
+      const id = setTimeout(() => {
+        sidecarTimers.delete(id);
+        if (shuttingDown) return;
+        fn();
+      }, ms);
+      id.unref?.();
+      sidecarTimers.add(id);
+      return id;
+    };
+    const trackInterval = (fn, ms) => {
+      const id = setInterval(() => {
+        if (shuttingDown) return;
+        fn();
+      }, ms);
+      id.unref?.();
+      sidecarTimers.add(id);
+      return id;
+    };
+    const clearAllSidecarTimers = () => {
+      for (const id of sidecarTimers) {
+        clearTimeout(id);
+        clearInterval(id);
+      }
+      sidecarTimers.clear();
+    };
     const runCleanShutdown = createCleanShutdown({
       isBusy: () =>
         isPluginUpdateBusy() ||
         hasActiveUpdateMarker(updateMarkerPath) ||
         Boolean(monitor?._keepaliveInFlight && monitor._keepaliveInFlight.size > 0),
       onClose: async () => {
+        clearAllSidecarTimers();
         livenessGuard?.stop?.();
-        closeRuntimeStore();
+        stopWatchdogMonitor();
         await app.close?.();
+        closeRuntimeStore();
       }
     });
     const shutdownCleanly = (code = 0) => {
       shuttingDown = true;
+      clearAllSidecarTimers();
       return runCleanShutdown(code);
     };
     process.once("SIGTERM", () => {
@@ -6220,19 +6259,19 @@ if (isDirectRun) {
       const bootMtimeSig = snapshotSidecarMtimes();
       const rawPoll = Number(process.env.AGY_DART_SIDECAR_RELOAD_POLL_MS);
       const reloadPollMs = Number.isFinite(rawPoll) && rawPoll >= 150 ? Math.floor(rawPoll) : 10000;
-      const reloadTimer = setInterval(() => {
+      const reloadTimer = trackInterval(() => {
         if (shuttingDown || isPluginUpdateBusy()) return;
         if (hasActiveUpdateMarker(path.join(__dirname, "../..", UPDATE_MARKER_NAME))) return;
         if (monitor._keepaliveInFlight && monitor._keepaliveInFlight.size > 0) return;
         const nextSig = snapshotSidecarMtimes();
         if (nextSig !== bootMtimeSig && !nextSig.split("|").includes("0")) {
           clearInterval(reloadTimer);
+          sidecarTimers.delete(reloadTimer);
           // sidecar.json configures `"restart_policy": "always"`, so exiting 0 lets
           // Antigravity's language_server respawn server.mjs with updated ESM code automatically.
           void shutdownCleanly(0);
         }
       }, reloadPollMs);
-      reloadTimer.unref?.();
     }
 
     app.page("/", () => {
@@ -6255,21 +6294,21 @@ if (isDirectRun) {
       const scheduleExit = (waitedMs = 0) => {
         if (shuttingDown) return;
         if (monitor._keepaliveInFlight && monitor._keepaliveInFlight.size > 0 && waitedMs < 15_000) {
-          const waitTimer = setTimeout(() => scheduleExit(waitedMs + 250), 250);
-          waitTimer.unref?.();
+          trackTimeout(() => scheduleExit(waitedMs + 250), 250);
           return;
         }
         void shutdownCleanly(0);
       };
-      const restartTimer = setTimeout(() => scheduleExit(0), 450);
-      restartTimer.unref?.();
+      trackTimeout(() => scheduleExit(0), 450);
     };
-    const triggerBackgroundAutoUpdate = () =>
-      runAutoUpdateCycle({
+    const triggerBackgroundAutoUpdate = () => {
+      if (shuttingDown) return Promise.resolve();
+      return runAutoUpdateCycle({
         store: getRuntimeStore(),
         monitor,
         onUpdated: scheduleUpdatedRestart
       }).catch(() => {});
+    };
 
     registerSidecarRoutes(app, {
       onUpdated: scheduleUpdatedRestart,
@@ -6283,17 +6322,15 @@ if (isDirectRun) {
     installFastSidecarMetadataRoute(app, { ResponseCtor: SidecarResponse });
     console.log(`[agy-dart sidecar] registered and running`);
 
-    const startupQuotaTimer = setTimeout(() => {
+    trackTimeout(() => {
       void defaultQuotaCoordinator.triggerStartup();
     }, 300);
-    startupQuotaTimer.unref?.();
 
-    const startupCheckTimer = setTimeout(() => {
+    trackTimeout(() => {
       void triggerBackgroundAutoUpdate();
     }, 1500);
-    startupCheckTimer.unref?.();
 
-    const startupIslandRestoreTimer = setTimeout(() => {
+    trackTimeout(() => {
       void maybeRestorePersistedIsland({
         env: process.env,
         platform: process.platform,
@@ -6320,29 +6357,47 @@ if (isDirectRun) {
           )
       }).catch(() => {});
     }, 1500);
-    startupIslandRestoreTimer.unref?.();
 
-    const periodicAutoCheckTimer = setInterval(() => {
+    trackInterval(() => {
       void triggerBackgroundAutoUpdate();
     }, 6 * 60 * 60_000);
-    periodicAutoCheckTimer.unref?.();
 
+    let deferredVacuumTimer = null;
     const runIdleAutoVacuum = () => {
-      if (shuttingDown || isPluginUpdateBusy()) return;
-      if (monitor._keepaliveInFlight && monitor._keepaliveInFlight.size > 0) return;
+      if (shuttingDown) return;
+      let store;
+      let activeLeases = [];
       try {
-        getRuntimeStore().maybeAutoVacuum();
+        store = getRuntimeStore();
+        activeLeases = listWatchdogLeases(store, { includeIdle: false });
+      } catch {
+        return;
+      }
+      if (
+        !shouldRunIdleAutoVacuum({
+          shuttingDown,
+          updateBusy: isPluginUpdateBusy(),
+          keepaliveInFlightCount: monitor?._keepaliveInFlight?.size || 0,
+          activeLeaseCount: activeLeases.length
+        })
+      ) {
+        if (!deferredVacuumTimer && !shuttingDown) {
+          deferredVacuumTimer = trackTimeout(() => {
+            deferredVacuumTimer = null;
+            runIdleAutoVacuum();
+          }, 5 * 60_000);
+        }
+        return;
+      }
+      try {
+        store.maybeAutoVacuum();
       } catch {}
     };
-    const startupVacuumTimer = setTimeout(runIdleAutoVacuum, 20_000);
-    startupVacuumTimer.unref?.();
-    const periodicVacuumTimer = setInterval(runIdleAutoVacuum, 12 * 60 * 60_000);
-    periodicVacuumTimer.unref?.();
-    const safetyRemoteTimer = setInterval(() => {
-      if (shuttingDown) return;
+    trackTimeout(runIdleAutoVacuum, 20_000);
+    trackInterval(runIdleAutoVacuum, 12 * 60 * 60_000);
+    trackInterval(() => {
       runHeadlessSafetyRemoteTick(null);
     }, 30_000);
-    safetyRemoteTimer.unref?.();
   } else {
     const cliArgs = process.argv.slice(2);
     const { wantsPopout, wantsPin, preferredBrowser } = parsePopoutCliArgs(cliArgs, process.env);

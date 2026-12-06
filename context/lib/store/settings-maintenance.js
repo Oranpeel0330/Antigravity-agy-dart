@@ -1367,11 +1367,13 @@ export class SettingsMaintenanceMethods {
   /** Write a key-value pair to meta table */
   setMeta(key, value) {
     this.open();
-    this.db
-      .prepare(
-        "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-      )
-      .run(key, String(value));
+    this._runWriteOp(() => {
+      this.db
+        .prepare(
+          "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        )
+        .run(key, String(value));
+    });
     if (this._isExplicitKeepaliveRelevantKey(key)) {
       this._invalidateExplicitKeepaliveCache();
     }
@@ -1413,7 +1415,9 @@ export class SettingsMaintenanceMethods {
   /** Delete a key from meta table */
   deleteMeta(key) {
     this.open();
-    this.db.prepare("DELETE FROM meta WHERE key = ?").run(key);
+    this._runWriteOp(() => {
+      this.db.prepare("DELETE FROM meta WHERE key = ?").run(key);
+    });
     if (this._isExplicitKeepaliveRelevantKey(key)) {
       this._invalidateExplicitKeepaliveCache();
     }
@@ -1434,9 +1438,9 @@ export class SettingsMaintenanceMethods {
     if (!prefix || typeof prefix !== "string") return 0;
     this.open();
     const esc = prefix.replace(/[\\%_]/g, "\\$&");
-    const res = this.db
-      .prepare("DELETE FROM meta WHERE key LIKE ? ESCAPE '\\'")
-      .run(`${esc}%`);
+    const res = this._runWriteOp(() =>
+      this.db.prepare("DELETE FROM meta WHERE key LIKE ? ESCAPE '\\'").run(`${esc}%`)
+    );
     if (
       prefix.startsWith("cache:ttl_keepalive_state:") ||
       "cache:ttl_keepalive_state:".startsWith(prefix) ||
@@ -1525,7 +1529,9 @@ export class SettingsMaintenanceMethods {
   /** Clear all session-level overrides so new sessions start with lifetime defaults */
   clearSessionOverrides() {
     this.open();
-    this.db.prepare("DELETE FROM meta WHERE key LIKE '%:session:app' OR key LIKE '%:session:default'").run();
+    this._runWriteOp(() => {
+      this.db.prepare("DELETE FROM meta WHERE key LIKE '%:session:app' OR key LIKE '%:session:default'").run();
+    });
     this._invalidateExplicitKeepaliveCache();
   }
 
@@ -1539,98 +1545,104 @@ export class SettingsMaintenanceMethods {
     if (!cid) return null;
     const valid = normalizeSafeSessionWorkspaceDir(workspaceDir, { pluginRootNorm });
     if (!valid) return null;
+    this.open();
     const ts = Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now();
     const key = `${SESSION_WORKSPACE_PREFIX}${cid}`;
     const cleanRoot = sanitizeSessionWorkspaceConvId(rootSessionId);
-    let existing = null;
-    try {
-      const raw = this.getMeta(key, null);
-      if (raw && raw.startsWith("{")) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") existing = parsed;
-      }
-    } catch {}
-    const entry = {
-      v: 1,
-      conversationId: cid,
-      rootSessionId: cleanRoot || existing?.rootSessionId || cid,
-      cwd: valid.dir,
-      active: Boolean(active),
-      isSubagent: typeof isSubagent === "boolean" ? isSubagent : Boolean(existing?.isSubagent),
-      updatedTs: ts,
-      source: typeof source === "string" ? source.trim().slice(0, 32) : ""
-    };
-    this.setMeta(key, JSON.stringify(entry));
-    try {
-      const rows = this.listMetaByPrefix(SESSION_WORKSPACE_PREFIX);
-      if (rows.length > SESSION_WORKSPACE_MAX_ENTRIES) {
-        const parsedRows = rows.map((row) => {
-          let rowTs = 0;
-          let rowActive = false;
-          try {
-            const p = JSON.parse(row.value);
-            if (p && typeof p === "object") {
-              rowTs = Number.isFinite(p.updatedTs) ? p.updatedTs : 0;
-              rowActive = Boolean(p.active);
-            }
-          } catch {}
-          return { key: row.key, updatedTs: rowTs, active: rowActive };
-        });
-        const cutoff = ts - SESSION_WORKSPACE_MAX_AGE_MS;
-        const toDelete = [];
-        const survivors = [];
-        for (const r of parsedRows) {
-          if (r.key !== key && (r.updatedTs <= 0 || r.updatedTs < cutoff)) {
-            toDelete.push(r.key);
-          } else {
-            survivors.push(r);
-          }
+    return this._withWriteTx(() => {
+      let existing = null;
+      try {
+        const raw = this.getMeta(key, null);
+        if (raw && raw.startsWith("{")) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object") existing = parsed;
         }
-        if (survivors.length > SESSION_WORKSPACE_MAX_ENTRIES) {
-          survivors.sort((a, b) => {
-            if (a.key === key) return 1;
-            if (b.key === key) return -1;
-            if (a.active !== b.active) return a.active ? 1 : -1;
-            return a.updatedTs - b.updatedTs;
+      } catch {}
+      const entry = {
+        v: 1,
+        conversationId: cid,
+        rootSessionId: cleanRoot || existing?.rootSessionId || cid,
+        cwd: valid.dir,
+        active: Boolean(active),
+        isSubagent: typeof isSubagent === "boolean" ? isSubagent : Boolean(existing?.isSubagent),
+        updatedTs: ts,
+        source: typeof source === "string" ? source.trim().slice(0, 32) : ""
+      };
+      this.setMeta(key, JSON.stringify(entry));
+      try {
+        const rows = this.listMetaByPrefix(SESSION_WORKSPACE_PREFIX);
+        if (rows.length > SESSION_WORKSPACE_MAX_ENTRIES) {
+          const parsedRows = rows.map((row) => {
+            let rowTs = 0;
+            let rowActive = false;
+            try {
+              const p = JSON.parse(row.value);
+              if (p && typeof p === "object") {
+                rowTs = Number.isFinite(p.updatedTs) ? p.updatedTs : 0;
+                rowActive = Boolean(p.active);
+              }
+            } catch {}
+            return { key: row.key, updatedTs: rowTs, active: rowActive };
           });
-          const excess = survivors.length - SESSION_WORKSPACE_MAX_ENTRIES;
-          for (let i = 0; i < excess; i++) {
-            if (survivors[i].key !== key) toDelete.push(survivors[i].key);
+          const cutoff = ts - SESSION_WORKSPACE_MAX_AGE_MS;
+          const toDelete = [];
+          const survivors = [];
+          for (const r of parsedRows) {
+            if (r.key !== key && (r.updatedTs <= 0 || r.updatedTs < cutoff)) {
+              toDelete.push(r.key);
+            } else {
+              survivors.push(r);
+            }
+          }
+          if (survivors.length > SESSION_WORKSPACE_MAX_ENTRIES) {
+            survivors.sort((a, b) => {
+              if (a.key === key) return 1;
+              if (b.key === key) return -1;
+              if (a.active !== b.active) return a.active ? 1 : -1;
+              return a.updatedTs - b.updatedTs;
+            });
+            const excess = survivors.length - SESSION_WORKSPACE_MAX_ENTRIES;
+            for (let i = 0; i < excess; i++) {
+              if (survivors[i].key !== key) toDelete.push(survivors[i].key);
+            }
+          }
+          for (const dk of toDelete) {
+            this.deleteMeta(dk);
           }
         }
-        for (const dk of toDelete) {
-          this.deleteMeta(dk);
-        }
-      }
-    } catch {}
-    return entry;
+      } catch {}
+      return entry;
+    });
   }
 
   /** Mark a conversation's session_workspace entry idle while retaining its cwd for named lookup */
   markSessionWorkspaceIdle(conversationId, { nowMs = Date.now(), source = "Stop" } = {}) {
     const cid = sanitizeSessionWorkspaceConvId(conversationId);
     if (!cid) return false;
+    this.open();
     const key = `${SESSION_WORKSPACE_PREFIX}${cid}`;
-    let existing = null;
-    try {
-      const raw = this.getMeta(key, null);
-      if (!raw || !raw.startsWith("{")) return false;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return false;
-      existing = parsed;
-    } catch {
-      return false;
-    }
-    if (existing.active === false) return false;
-    const ts = Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now();
-    const updated = {
-      ...existing,
-      active: false,
-      updatedTs: Math.max(ts, Number.isFinite(existing.updatedTs) ? existing.updatedTs : 0),
-      source: typeof source === "string" ? source.trim().slice(0, 32) : "Stop"
-    };
-    this.setMeta(key, JSON.stringify(updated));
-    return true;
+    return this._withWriteTx(() => {
+      let existing = null;
+      try {
+        const raw = this.getMeta(key, null);
+        if (!raw || !raw.startsWith("{")) return false;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object") return false;
+        existing = parsed;
+      } catch {
+        return false;
+      }
+      if (existing.active === false) return false;
+      const ts = Number.isFinite(nowMs) ? Math.floor(nowMs) : Date.now();
+      const updated = {
+        ...existing,
+        active: false,
+        updatedTs: Math.max(ts, Number.isFinite(existing.updatedTs) ? existing.updatedTs : 0),
+        source: typeof source === "string" ? source.trim().slice(0, 32) : "Stop"
+      };
+      this.setMeta(key, JSON.stringify(updated));
+      return true;
+    });
   }
 
   /** Resolve a validated workspace directory for one or more explicit conversation/session IDs */
@@ -3257,83 +3269,85 @@ export class SettingsMaintenanceMethods {
     const cleanId = this._sanitizeKeepaliveConvId(conversationId);
     if (!cleanId) return null;
     this.open();
-    const cur = this.getTtlKeepaliveState(cleanId);
-    const safePatch = patch && typeof patch === "object" ? patch : {};
-    const nextEnabled =
-      safePatch.enabled === null
-        ? null
-        : safePatch.enabled !== undefined
-          ? Boolean(safePatch.enabled && safePatch.enabled !== "false" && safePatch.enabled !== "0")
-          : cur.enabled;
-    const nextMaxCount =
-      safePatch.maxCount === null
-        ? null
-        : safePatch.maxCount !== undefined
-          ? Math.min(20, Math.max(1, Math.floor(Number(safePatch.maxCount) || 1)))
-          : cur.maxCount;
-    const nextIntervalSec =
-      safePatch.intervalSec === null
-        ? null
-        : safePatch.intervalSec !== undefined
-          ? (this._normalizeKeepaliveIntervalSec(safePatch.intervalSec) ?? cur.intervalSec)
-          : cur.intervalSec;
-    const next = {
-      enabled: nextEnabled,
-      maxCount: nextMaxCount,
-      intervalSec: nextIntervalSec,
-      usedCount:
-        safePatch.usedCount !== undefined
-          ? Math.max(0, Math.floor(Number(safePatch.usedCount) || 0))
-          : cur.usedCount,
-      lastIdleAnchorTs:
-        safePatch.lastIdleAnchorTs !== undefined
-          ? Math.max(0, Math.floor(Number(safePatch.lastIdleAnchorTs) || 0))
-          : cur.lastIdleAnchorTs,
-      lastSentTs:
-        safePatch.lastSentTs !== undefined
-          ? Math.max(0, Math.floor(Number(safePatch.lastSentTs) || 0))
-          : cur.lastSentTs,
-      lastAttemptTs:
-        safePatch.lastAttemptTs !== undefined
-          ? Math.max(0, Math.floor(Number(safePatch.lastAttemptTs) || 0))
-          : cur.lastAttemptTs,
-      pendingAck: safePatch.pendingAck !== undefined ? Boolean(safePatch.pendingAck) : cur.pendingAck,
-      coldMissTripped:
-        safePatch.coldMissTripped !== undefined ? Boolean(safePatch.coldMissTripped) : cur.coldMissTripped,
-      inKeepaliveTurn:
-        safePatch.inKeepaliveTurn !== undefined ? Boolean(safePatch.inKeepaliveTurn) : cur.inKeepaliveTurn,
-      lastColdCheckUsed:
-        safePatch.lastColdCheckUsed !== undefined
-          ? Math.max(0, Math.floor(Number(safePatch.lastColdCheckUsed) || 0))
-          : cur.lastColdCheckUsed,
-      lastDispatchId:
-        safePatch.lastDispatchId !== undefined
-          ? String(safePatch.lastDispatchId || "").trim().slice(0, 64)
-          : cur.lastDispatchId,
-      lastDispatchMode:
-        safePatch.lastDispatchMode !== undefined
-          ? safePatch.lastDispatchMode === "auto" || safePatch.lastDispatchMode === "manual"
-            ? safePatch.lastDispatchMode
-            : ""
-          : cur.lastDispatchMode,
-      pendingColdCheckId:
-        safePatch.pendingColdCheckId !== undefined
-          ? String(safePatch.pendingColdCheckId || "").trim().slice(0, 64)
-          : cur.pendingColdCheckId,
-      lastColdCheckedId:
-        safePatch.lastColdCheckedId !== undefined
-          ? String(safePatch.lastColdCheckedId || "").trim().slice(0, 64)
-          : cur.lastColdCheckedId,
-      lastError:
-        safePatch.lastError !== undefined ? String(safePatch.lastError || "").slice(0, 180) : cur.lastError,
-      updatedTs:
-        safePatch.updatedTs !== undefined && Number.isFinite(Number(safePatch.updatedTs))
-          ? Math.floor(Number(safePatch.updatedTs))
-          : Date.now()
-    };
-    this.setMeta(`cache:ttl_keepalive_state:${cleanId}`, JSON.stringify(next));
-    this._invalidateExplicitKeepaliveCache();
-    return next;
+    return this._withWriteTx(() => {
+      const cur = this.getTtlKeepaliveState(cleanId);
+      const safePatch = patch && typeof patch === "object" ? patch : {};
+      const nextEnabled =
+        safePatch.enabled === null
+          ? null
+          : safePatch.enabled !== undefined
+            ? Boolean(safePatch.enabled && safePatch.enabled !== "false" && safePatch.enabled !== "0")
+            : cur.enabled;
+      const nextMaxCount =
+        safePatch.maxCount === null
+          ? null
+          : safePatch.maxCount !== undefined
+            ? Math.min(20, Math.max(1, Math.floor(Number(safePatch.maxCount) || 1)))
+            : cur.maxCount;
+      const nextIntervalSec =
+        safePatch.intervalSec === null
+          ? null
+          : safePatch.intervalSec !== undefined
+            ? (this._normalizeKeepaliveIntervalSec(safePatch.intervalSec) ?? cur.intervalSec)
+            : cur.intervalSec;
+      const next = {
+        enabled: nextEnabled,
+        maxCount: nextMaxCount,
+        intervalSec: nextIntervalSec,
+        usedCount:
+          safePatch.usedCount !== undefined
+            ? Math.max(0, Math.floor(Number(safePatch.usedCount) || 0))
+            : cur.usedCount,
+        lastIdleAnchorTs:
+          safePatch.lastIdleAnchorTs !== undefined
+            ? Math.max(0, Math.floor(Number(safePatch.lastIdleAnchorTs) || 0))
+            : cur.lastIdleAnchorTs,
+        lastSentTs:
+          safePatch.lastSentTs !== undefined
+            ? Math.max(0, Math.floor(Number(safePatch.lastSentTs) || 0))
+            : cur.lastSentTs,
+        lastAttemptTs:
+          safePatch.lastAttemptTs !== undefined
+            ? Math.max(0, Math.floor(Number(safePatch.lastAttemptTs) || 0))
+            : cur.lastAttemptTs,
+        pendingAck: safePatch.pendingAck !== undefined ? Boolean(safePatch.pendingAck) : cur.pendingAck,
+        coldMissTripped:
+          safePatch.coldMissTripped !== undefined ? Boolean(safePatch.coldMissTripped) : cur.coldMissTripped,
+        inKeepaliveTurn:
+          safePatch.inKeepaliveTurn !== undefined ? Boolean(safePatch.inKeepaliveTurn) : cur.inKeepaliveTurn,
+        lastColdCheckUsed:
+          safePatch.lastColdCheckUsed !== undefined
+            ? Math.max(0, Math.floor(Number(safePatch.lastColdCheckUsed) || 0))
+            : cur.lastColdCheckUsed,
+        lastDispatchId:
+          safePatch.lastDispatchId !== undefined
+            ? String(safePatch.lastDispatchId || "").trim().slice(0, 64)
+            : cur.lastDispatchId,
+        lastDispatchMode:
+          safePatch.lastDispatchMode !== undefined
+            ? safePatch.lastDispatchMode === "auto" || safePatch.lastDispatchMode === "manual"
+              ? safePatch.lastDispatchMode
+              : ""
+            : cur.lastDispatchMode,
+        pendingColdCheckId:
+          safePatch.pendingColdCheckId !== undefined
+            ? String(safePatch.pendingColdCheckId || "").trim().slice(0, 64)
+            : cur.pendingColdCheckId,
+        lastColdCheckedId:
+          safePatch.lastColdCheckedId !== undefined
+            ? String(safePatch.lastColdCheckedId || "").trim().slice(0, 64)
+            : cur.lastColdCheckedId,
+        lastError:
+          safePatch.lastError !== undefined ? String(safePatch.lastError || "").slice(0, 180) : cur.lastError,
+        updatedTs:
+          safePatch.updatedTs !== undefined && Number.isFinite(Number(safePatch.updatedTs))
+            ? Math.floor(Number(safePatch.updatedTs))
+            : Date.now()
+      };
+      this.setMeta(`cache:ttl_keepalive_state:${cleanId}`, JSON.stringify(next));
+      this._invalidateExplicitKeepaliveCache();
+      return next;
+    });
   }
 
   /** Reset per-conversation TTL auto-keepalive counter & cold-miss breaker back to 0 */
@@ -3524,88 +3538,91 @@ export class SettingsMaintenanceMethods {
     const safeConv =
       typeof convId === "string" ? convId.trim().replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 96) : "";
     const maxAgeMs = 14 * 24 * 3600 * 1000;
-    let updatedProfiles = 0;
 
-    for (const [rawPid, obs] of Object.entries(observations)) {
-      if (!obs || typeof obs !== "object") continue;
-      const pid = String(obs.profileId || rawPid || "").trim();
-      if (!pid || pid.length > 64 || !/^[A-Za-z0-9._-]+$/.test(pid)) continue;
+    return this._withWriteTx(() => {
+      let updatedProfiles = 0;
 
-      const existing = this.getModelTtlCalibration(pid, safeNow) || {
-        v: 1,
-        profileId: pid,
-        warm: [],
-        cold: [],
-        seen1hWrite: false,
-        updatedTs: 0
-      };
+      for (const [rawPid, obs] of Object.entries(observations)) {
+        if (!obs || typeof obs !== "object") continue;
+        const pid = String(obs.profileId || rawPid || "").trim();
+        if (!pid || pid.length > 64 || !/^[A-Za-z0-9._-]+$/.test(pid)) continue;
 
-      const mergeRing = (prevList, incomingList, minSec) => {
-        const merged = [];
-        const seen = new Set();
-        let addedNew = false;
-        for (const item of prevList) {
-          if (item.atMs > 0 && safeNow - item.atMs > maxAgeMs) continue;
-          const k = `${item.conv || ""}:${item.atMs}:${item.gapSec}`;
-          if (seen.has(k)) continue;
-          seen.add(k);
-          merged.push(item);
-        }
-        for (const rawItem of Array.isArray(incomingList) ? incomingList : []) {
-          if (!rawItem || typeof rawItem !== "object") continue;
-          const gapSec = Number(rawItem.gapSec);
-          if (!Number.isFinite(gapSec) || gapSec < minSec || gapSec > 14400) continue;
-          const roundedGap = Math.round(gapSec);
-          const atMs = Number.isFinite(rawItem.atMs) && rawItem.atMs > 0 ? Math.floor(rawItem.atMs) : safeNow;
-          if (safeNow - atMs > maxAgeMs) continue;
-          const itemConv =
-            typeof rawItem.conv === "string" && rawItem.conv.trim()
-              ? rawItem.conv.trim().replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 96)
-              : safeConv;
-          const k = `${itemConv}:${atMs}:${roundedGap}`;
-          if (seen.has(k)) continue;
-          seen.add(k);
-          addedNew = true;
-          merged.push({ gapSec: roundedGap, atMs, conv: itemConv });
-        }
-        merged.sort((a, b) => a.atMs - b.atMs);
-        return { list: merged.slice(-20), addedNew };
-      };
+        const existing = this.getModelTtlCalibration(pid, safeNow) || {
+          v: 1,
+          profileId: pid,
+          warm: [],
+          cold: [],
+          seen1hWrite: false,
+          updatedTs: 0
+        };
 
-      const coldFloorSec = resolveProfileColdFloorSec(pid);
-      let hadLegacySubFloorCold = false;
-      try {
-        const rawStored = this.getMeta(`ttl_calibration:v1:${pid}`, null);
-        if (rawStored) {
-          const parsedRaw = JSON.parse(rawStored);
-          if (Array.isArray(parsedRaw?.cold)) {
-            hadLegacySubFloorCold = parsedRaw.cold.some(
-              (c) => c && Number.isFinite(Number(c.gapSec)) && Number(c.gapSec) < coldFloorSec
-            );
+        const mergeRing = (prevList, incomingList, minSec) => {
+          const merged = [];
+          const seen = new Set();
+          let addedNew = false;
+          for (const item of prevList) {
+            if (item.atMs > 0 && safeNow - item.atMs > maxAgeMs) continue;
+            const k = `${item.conv || ""}:${item.atMs}:${item.gapSec}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            merged.push(item);
           }
-        }
-      } catch {}
+          for (const rawItem of Array.isArray(incomingList) ? incomingList : []) {
+            if (!rawItem || typeof rawItem !== "object") continue;
+            const gapSec = Number(rawItem.gapSec);
+            if (!Number.isFinite(gapSec) || gapSec < minSec || gapSec > 14400) continue;
+            const roundedGap = Math.round(gapSec);
+            const atMs = Number.isFinite(rawItem.atMs) && rawItem.atMs > 0 ? Math.floor(rawItem.atMs) : safeNow;
+            if (safeNow - atMs > maxAgeMs) continue;
+            const itemConv =
+              typeof rawItem.conv === "string" && rawItem.conv.trim()
+                ? rawItem.conv.trim().replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 96)
+                : safeConv;
+            const k = `${itemConv}:${atMs}:${roundedGap}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            addedNew = true;
+            merged.push({ gapSec: roundedGap, atMs, conv: itemConv });
+          }
+          merged.sort((a, b) => a.atMs - b.atMs);
+          return { list: merged.slice(-20), addedNew };
+        };
 
-      const warmRes = mergeRing(existing.warm, obs.warm, 180);
-      const coldRes = mergeRing(existing.cold, obs.cold, coldFloorSec);
-      const next1h = Boolean(existing.seen1hWrite || obs.seen1hWrite);
-      const changed =
-        warmRes.addedNew || coldRes.addedNew || next1h !== existing.seen1hWrite || hadLegacySubFloorCold;
-      if (!changed) continue;
+        const coldFloorSec = resolveProfileColdFloorSec(pid);
+        let hadLegacySubFloorCold = false;
+        try {
+          const rawStored = this.getMeta(`ttl_calibration:v1:${pid}`, null);
+          if (rawStored) {
+            const parsedRaw = JSON.parse(rawStored);
+            if (Array.isArray(parsedRaw?.cold)) {
+              hadLegacySubFloorCold = parsedRaw.cold.some(
+                (c) => c && Number.isFinite(Number(c.gapSec)) && Number(c.gapSec) < coldFloorSec
+              );
+            }
+          }
+        } catch {}
 
-      const record = {
-        v: 1,
-        profileId: pid,
-        warm: warmRes.list,
-        cold: coldRes.list,
-        seen1hWrite: next1h,
-        updatedTs: safeNow
-      };
-      this.setMeta(`ttl_calibration:v1:${pid}`, JSON.stringify(record));
-      updatedProfiles += 1;
-    }
+        const warmRes = mergeRing(existing.warm, obs.warm, 180);
+        const coldRes = mergeRing(existing.cold, obs.cold, coldFloorSec);
+        const next1h = Boolean(existing.seen1hWrite || obs.seen1hWrite);
+        const changed =
+          warmRes.addedNew || coldRes.addedNew || next1h !== existing.seen1hWrite || hadLegacySubFloorCold;
+        if (!changed) continue;
 
-    return { updatedProfiles };
+        const record = {
+          v: 1,
+          profileId: pid,
+          warm: warmRes.list,
+          cold: coldRes.list,
+          seen1hWrite: next1h,
+          updatedTs: safeNow
+        };
+        this.setMeta(`ttl_calibration:v1:${pid}`, JSON.stringify(record));
+        updatedProfiles += 1;
+      }
+
+      return { updatedProfiles };
+    });
   }
 
   /** Scrub legacy sub-baseline (< profile.ttlSec) cold noise, empirical leases, mislabeled subagent leases & obsolete global keepalive keys in SQLite meta */
