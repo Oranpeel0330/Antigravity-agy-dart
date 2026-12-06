@@ -845,6 +845,29 @@ test("5. Windows WPF Dynamic Island: miAutoLaunch menu, followed conversation ti
       "Apply-IslandSnapshotJson $snapJson",
       "$subVisWithTitle = [string]$el['ActiveConvSubtitle'].Visibility",
       "$subTxtZh = [string]$el['ActiveConvSubtitle'].Text",
+      "$cardHWithTitle = $script:CARD_H",
+      "$spring.SnapShell($true)",
+      "$marginWithTitle = [Math]::Round($el['ContentClipHost'].Clip.Rect.Bottom - (22.0 + $el['ExpandedView'].DesiredSize.Height), 2)",
+      "$snapNewline = '{\"ok\":true,\"autoFollow\":true,\"activeConversationId\":\"conv-new-1\",\"activeConversationTitle\":\"Line A\\nLine B\",\"activePhase\":\"IDLE\",\"isBusy\":false,\"hasUsage\":true,\"contextTokens\":32000,\"windowTokens\":200000,\"contextPct\":16,\"watermark\":\"ok\",\"ttlRemainingSec\":240,\"ttlMaxSec\":300,\"keepalive\":{\"enabled\":false,\"usedCount\":0,\"maxCount\":1}}'",
+      "Apply-IslandSnapshotJson $snapNewline",
+      "$newlineFlat = (-not $el['ActiveConvSubtitle'].Text.Contains(\"`n\")) -and ($script:CARD_H -eq $cardHWithTitle)",
+      "Apply-IslandSnapshotJson $snapJson",
+      "$nowMs = [int64][Math]::Floor(([DateTime]::UtcNow - $script:UnixEpochUtc).TotalMilliseconds)",
+      "$snapSubQuota = @{ ok = $true; autoFollow = $true; activeConversationId = 'conv-new-1'; activeConversationTitle = 'Issue 16 New Chat'; activePhase = 'IDLE'; isBusy = $false; hasUsage = $true; contextTokens = 32000; windowTokens = 200000; contextPct = 16; watermark = 'ok'; ttlRemainingSec = 240; ttlMaxSec = 300; keepalive = @{ enabled = $false; usedCount = 0; maxCount = 1 }; quota = @{ available = $true; refreshing = $false; stale = $false; fetchedAt = $nowMs; gemini = @{ fiveHour = @{ remainingPct = 88; resetAtMs = ($nowMs + 3600000); level = 'ok' }; weekly = @{ remainingPct = 62; resetAtMs = ($nowMs + 86400000); level = 'ok' } } } }",
+      "Apply-IslandSnapshotJson ($snapSubQuota | ConvertTo-Json -Compress -Depth 8)",
+      "$cardHSubQuota = $script:CARD_H",
+      "$winHSubQuota = $window.Height",
+      "$spring.SnapShell($true)",
+      "$marginSubQuota = [Math]::Round($el['ContentClipHost'].Clip.Rect.Bottom - (22.0 + $el['ExpandedView'].DesiredSize.Height), 2)",
+      "Select-IslandPalette 'kairos'",
+      "$cardHKairos = $script:CARD_H",
+      "$winHKairos = $window.Height",
+      "$spring.SnapShell($true)",
+      "$marginKairos = [Math]::Round($el['ContentClipHost'].Clip.Rect.Bottom - (22.0 + $el['ExpandedView'].DesiredSize.Height), 2)",
+      "Select-IslandPalette 'macaron'",
+      "$cardHMacaronBack = $script:CARD_H",
+      "$snapNoQuota = '{\"ok\":true,\"autoFollow\":true,\"activeConversationId\":\"conv-new-1\",\"activeConversationTitle\":\"Issue 16 New Chat\",\"activePhase\":\"IDLE\",\"isBusy\":false,\"hasUsage\":true,\"contextTokens\":32000,\"windowTokens\":200000,\"contextPct\":16,\"watermark\":\"ok\",\"ttlRemainingSec\":240,\"ttlMaxSec\":300,\"keepalive\":{\"enabled\":false,\"usedCount\":0,\"maxCount\":1},\"quota\":{\"available\":false}}'",
+      "Apply-IslandSnapshotJson $snapNoQuota",
       "$tipZh = [string]$el['AutoFollowBtn'].ToolTip",
       "$pillTipZh = [string]$el['PillView'].ToolTip",
       "$state.Lang = 'en'; Apply-VisualState $true",
@@ -855,7 +878,7 @@ test("5. Windows WPF Dynamic Island: miAutoLaunch menu, followed conversation ti
       "$row0.Measure($inf); $row0.Arrange((New-Object System.Windows.Rect($row0.DesiredSize))); $row0.UpdateLayout(); $row0.Measure($inf)",
       "$row0En = [Math]::Ceiling($row0.DesiredSize.Width)",
       "$state.Lang = 'zh'; Apply-VisualState $true",
-      "$snapEmpty = '{\"ok\":true,\"autoFollow\":true,\"activeConversationId\":\"conv-new-1\",\"activeConversationTitle\":\"\",\"activePhase\":\"IDLE\",\"isBusy\":false,\"hasUsage\":true,\"contextTokens\":32000,\"windowTokens\":200000,\"contextPct\":16,\"watermark\":\"ok\",\"ttlRemainingSec\":240,\"ttlMaxSec\":300,\"keepalive\":{\"enabled\":false,\"usedCount\":0,\"maxCount\":1}}'",
+      "$snapEmpty = '{\"ok\":true,\"autoFollow\":true,\"activeConversationId\":\"conv-new-1\",\"activeConversationTitle\":\"\",\"activePhase\":\"IDLE\",\"isBusy\":false,\"hasUsage\":true,\"contextTokens\":32000,\"windowTokens\":200000,\"contextPct\":16,\"watermark\":\"ok\",\"ttlRemainingSec\":240,\"ttlMaxSec\":300,\"keepalive\":{\"enabled\":false,\"usedCount\":0,\"maxCount\":1},\"quota\":{\"available\":false}}'",
       "Apply-IslandSnapshotJson $snapEmpty",
       "$subCollapsedBack = [string]$el['ActiveConvSubtitle'].Visibility",
       "$cardHBack = $script:CARD_H",
@@ -878,7 +901,7 @@ test("5. Windows WPF Dynamic Island: miAutoLaunch menu, followed conversation ti
       "try { $spring.Dispose() } catch {}",
       "try { $singleMutex.ReleaseMutex() } catch {}",
       "try { $singleMutex.Dispose() } catch {}",
-      "Write-Output ('ISSUE16_WPF_OK|' + $alInit + '|' + $alOn + '|' + ($alHdrZh -ne $alHdrEn) + '|' + $subInitVis + '|' + $subVisWithTitle + '|' + $subTxtZh + '|' + $subTxtEn + '|' + $tipZh.Contains('Issue 16 New Chat') + '|' + $pillTipZh.Contains('Issue 16 New Chat') + '|' + $row0En + '|' + $subCollapsedBack + '|' + ($cardHBack -eq $baseCardH) + '|' + $lockedTitleKept + '|' + $legacyConv + '|' + $legacyTitle)",
+      "Write-Output ('ISSUE16_WPF_OK|' + $alInit + '|' + $alOn + '|' + ($alHdrZh -ne $alHdrEn) + '|' + $subInitVis + '|' + $subVisWithTitle + '|' + $subTxtZh + '|' + $subTxtEn + '|' + $tipZh.Contains('Issue 16 New Chat') + '|' + $pillTipZh.Contains('Issue 16 New Chat') + '|' + $row0En + '|' + $subCollapsedBack + '|' + ($cardHBack -eq $baseCardH) + '|' + $lockedTitleKept + '|' + $legacyConv + '|' + $legacyTitle + '|' + $baseCardH + '|' + $cardHWithTitle + '|' + $marginWithTitle + '|' + $newlineFlat + '|' + $cardHSubQuota + '|' + $winHSubQuota + '|' + $marginSubQuota + '|' + $cardHKairos + '|' + $winHKairos + '|' + $marginKairos + '|' + $cardHMacaronBack)",
       "'@",
       "Invoke-Expression ($headless + \"`n\" + $tail)"
     ].join("\n");
@@ -920,7 +943,18 @@ test("5. Windows WPF Dynamic Island: miAutoLaunch menu, followed conversation ti
       cardHRestored,
       lockedTitleKept,
       legacyConv,
-      legacyTitle
+      legacyTitle,
+      baseCardH,
+      cardHWithTitle,
+      marginWithTitle,
+      newlineFlat,
+      cardHSubQuota,
+      winHSubQuota,
+      marginSubQuota,
+      cardHKairos,
+      winHKairos,
+      marginKairos,
+      cardHMacaronBack
     ] = okLine.trim().split("|");
 
     assert.equal(alInit, "False", "autoLaunch menu must boot unchecked when env=0");
@@ -935,6 +969,44 @@ test("5. Windows WPF Dynamic Island: miAutoLaunch menu, followed conversation ti
     assert.ok(Number(row0En) <= 322, `Row 0 EN width must remain <= 322 DIP (got ${row0En})`);
     assert.equal(subCollapsedBack, "Collapsed", "ActiveConvSubtitle must collapse when title clears");
     assert.equal(cardHRestored, "True", "CARD_H must return to baseline when subtitle collapses");
+    assert.ok(
+      Number(cardHWithTitle) >= Number(baseCardH) + 14,
+      `CARD_H must grow when ActiveConvSubtitle appears (${baseCardH} -> ${cardHWithTitle})`
+    );
+    assert.ok(
+      Number(marginWithTitle) >= 10,
+      `Bottom action buttons must keep >=10 DIP inside clip when ActiveConvSubtitle is visible (got ${marginWithTitle})`
+    );
+    assert.equal(newlineFlat, "True", "Embedded newlines in activeConversationTitle must flatten to a single line");
+    assert.ok(
+      Number(cardHSubQuota) > Number(cardHWithTitle),
+      `CARD_H must grow further when QuotaRow joins ActiveConvSubtitle (${cardHWithTitle} -> ${cardHSubQuota})`
+    );
+    assert.ok(
+      Number(winHSubQuota) >= Number(cardHSubQuota) + 44,
+      `Window.Height must accommodate CARD_H + shadow margin (${winHSubQuota} vs ${cardHSubQuota})`
+    );
+    assert.ok(
+      Number(marginSubQuota) >= 10,
+      `Bottom action buttons must keep >=10 DIP inside clip when subtitle + quota are both visible (got ${marginSubQuota})`
+    );
+    assert.ok(
+      Number(cardHKairos) > Number(cardHSubQuota),
+      `CARD_H must recalibrate upward when switching to taller comic palette (${cardHSubQuota} -> ${cardHKairos})`
+    );
+    assert.ok(
+      Number(winHKairos) >= Number(cardHKairos) + 44,
+      `Window.Height must grow for comic palette + subtitle + quota (${winHKairos} vs ${cardHKairos})`
+    );
+    assert.ok(
+      Number(marginKairos) >= 10,
+      `Bottom action buttons must keep >=10 DIP inside clip on comic palette (got ${marginKairos})`
+    );
+    assert.equal(
+      Number(cardHMacaronBack),
+      Number(cardHSubQuota),
+      `CARD_H must restore cleanly when switching back from comic palette (${cardHMacaronBack} vs ${cardHSubQuota})`
+    );
     assert.equal(lockedTitleKept, "Locked Title", "in-flight autoFollow frame must not clobber locked conversation title");
     assert.equal(legacyConv, "conv-new-idle", "legacyStep2Cb must keep new IDLE conversation instead of snapping back to old hostFocus");
     assert.equal(legacyTitle, "New Finished Chat", "legacyStep2Cb must carry followed conversation title");

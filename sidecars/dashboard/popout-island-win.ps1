@@ -3140,7 +3140,7 @@ function Set-IslandAutoLaunch([bool]$enabled, [bool]$persist = $true) {
 
 function Update-ActiveConvVisuals([bool]$force = $false) {
   $cid = Resolve-TargetConvId
-  $title = if ($state.ActiveConvTitle) { [string]$state.ActiveConvTitle } else { "" }
+  $title = if ($state.ActiveConvTitle) { (([string]$state.ActiveConvTitle) -replace '[\r\n]+', ' ').Trim() } else { "" }
   $sig = "$($state.Lang)|$($state.AutoFollow)|$cid|$title"
   if (-not $force -and $state.AppliedConvSig -eq $sig) { return }
   $state.AppliedConvSig = $sig
@@ -3233,11 +3233,22 @@ function Resolve-TargetConvId {
   return $state.ActiveConvId
 }
 
-function Recalibrate-CardHeight {
+function Recalibrate-CardHeight([bool]$skipRetarget = $false) {
   $bt = $shellVisual.BorderWidth * 2.0
-  $el["ExpandedView"].Measure((New-Object System.Windows.Size(322.0, [double]::PositiveInfinity)))
-  $needed = [Math]::Ceiling($el["ExpandedView"].DesiredSize.Height + 22.0 + $bt + 2.0)
+  $exp = $el["ExpandedView"]
+  # Flush pending WPF ContextLayoutManager measure/arrange queue first so visibility or template
+  # mutations on deeply nested descendants (e.g. ActiveConvSubtitle inside HeroBox -> StackPanel,
+  # or comic palette Button ContentTemplates) propagate to ExpandedView before measuring.
+  $exp.UpdateLayout()
+  $exp.Measure((New-Object System.Windows.Size(322.0, [double]::PositiveInfinity)))
+  $expH = if ($window.IsLoaded -and $exp.ActualHeight -gt $exp.DesiredSize.Height) {
+    $exp.ActualHeight
+  } else {
+    $exp.DesiredSize.Height
+  }
+  $needed = [Math]::Ceiling($expH + 22.0 + $bt + 2.0)
   if ($needed -gt 160.0) {
+    $prevCardH = $script:CARD_H
     $script:CARD_H = $needed
     $minWinH = [Math]::Ceiling($needed + 44.0)
     if ($window.Height -lt $minWinH) {
@@ -3246,7 +3257,7 @@ function Recalibrate-CardHeight {
       $el["ContentClipHost"].Height = $minWinH
     }
     $spring.SetDimensions($PILL_W, $PILL_H, $CARD_W, $script:CARD_H)
-    if ($state.Expanded) {
+    if (-not $skipRetarget -and $state.Expanded -and ([Math]::Abs($needed - $prevCardH) -ge 0.5)) {
       $spring.SetExpanded($true)
     }
   }
@@ -3480,6 +3491,7 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
     $state.AppliedShowQuota = $null
     $state.AppliedHostOnly = $null
     $spring.RefreshClipNow()
+    Recalibrate-CardHeight
   }
 }
 
@@ -4088,6 +4100,9 @@ function Set-IslandExpanded([bool]$expand) {
   }
   if ($expand -and $state.ExpandedDirty) {
     Apply-VisualState $false
+  }
+  if ($expand) {
+    Recalibrate-CardHeight $true
   }
   $spring.SetExpanded($expand)
 }
