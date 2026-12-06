@@ -12,7 +12,7 @@ import {
 } from "./schema.js";
 
 const SNIPPET_HEAD_ELLIPSIS = "... [excerpt]\n";
-const SNIPPET_TAIL_ELLIPSIS = "\n... [truncated; use ctx_search(sourceId, ord, contextChunks) to expand]";
+const SNIPPET_TAIL_ELLIPSIS = "\n...";
 const SNIPPET_TOKEN_RE =
   /[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]{2,}/g;
 
@@ -35,19 +35,20 @@ function alignUtf8End(buf, pos) {
 
 /**
  * Extract a UTF-8-safe snippet centered around the densest query match in `body`
- * instead of blindly head-truncating 4 KB chunks at byte 0.
+ * along with explicit head/tail truncation metadata so callers can hoist a single
+ * expansion hint instead of repeating it per hit.
  */
-export function extractMatchCenteredSnippet(body, queryList, maxBytes = SNIPPET_MAX_BYTES) {
+export function extractMatchCenteredSnippetWithMeta(body, queryList, maxBytes = SNIPPET_MAX_BYTES) {
   const raw = typeof body === "string" ? body : String(body || "");
-  if (!raw) return "";
+  if (!raw) return { snippet: "", truncated: false, headTruncated: false, tailTruncated: false };
   const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : SNIPPET_MAX_BYTES;
   const buf = Buffer.from(raw, "utf8");
-  if (buf.length <= limit) return raw;
+  if (buf.length <= limit) return { snippet: raw, truncated: false, headTruncated: false, tailTruncated: false };
 
   const headBytes = Buffer.byteLength(SNIPPET_HEAD_ELLIPSIS, "utf8");
   const tailBytes = Buffer.byteLength(SNIPPET_TAIL_ELLIPSIS, "utf8");
   if (limit <= tailBytes + 16) {
-    return truncateUtf8Bytes(raw, limit);
+    return { snippet: truncateUtf8Bytes(raw, limit), truncated: true, headTruncated: false, tailTruncated: true };
   }
   const queries = Array.isArray(queryList) ? queryList : typeof queryList === "string" ? [queryList] : [];
 
@@ -103,7 +104,12 @@ export function extractMatchCenteredSnippet(body, queryList, maxBytes = SNIPPET_
   }
 
   if (matches.length === 0) {
-    return truncateUtf8Bytes(raw, Math.max(0, limit - tailBytes)) + SNIPPET_TAIL_ELLIPSIS;
+    return {
+      snippet: truncateUtf8Bytes(raw, Math.max(0, limit - tailBytes)) + SNIPPET_TAIL_ELLIPSIS,
+      truncated: true,
+      headTruncated: false,
+      tailTruncated: true
+    };
   }
 
   // Pick anchor position covering the most distinct matched terms inside ~limit chars
@@ -177,10 +183,27 @@ export function extractMatchCenteredSnippet(body, queryList, maxBytes = SNIPPET_
 
   const sliceText = buf.subarray(winStart, winEnd).toString("utf8");
   const out = `${hasHead ? SNIPPET_HEAD_ELLIPSIS : ""}${sliceText}${hasTail ? SNIPPET_TAIL_ELLIPSIS : ""}`;
-  if (Buffer.byteLength(out, "utf8") <= limit) return out;
-  return limit > tailBytes
-    ? truncateUtf8Bytes(raw, limit - tailBytes) + SNIPPET_TAIL_ELLIPSIS
-    : truncateUtf8Bytes(raw, limit);
+  if (Buffer.byteLength(out, "utf8") <= limit) {
+    return {
+      snippet: out,
+      truncated: Boolean(hasHead || hasTail),
+      headTruncated: Boolean(hasHead),
+      tailTruncated: Boolean(hasTail)
+    };
+  }
+  const fallback =
+    limit > tailBytes
+      ? truncateUtf8Bytes(raw, limit - tailBytes) + SNIPPET_TAIL_ELLIPSIS
+      : truncateUtf8Bytes(raw, limit);
+  return { snippet: fallback, truncated: true, headTruncated: false, tailTruncated: true };
+}
+
+/**
+ * Extract a UTF-8-safe snippet centered around the densest query match in `body`
+ * instead of blindly head-truncating 4 KB chunks at byte 0.
+ */
+export function extractMatchCenteredSnippet(body, queryList, maxBytes = SNIPPET_MAX_BYTES) {
+  return extractMatchCenteredSnippetWithMeta(body, queryList, maxBytes).snippet;
 }
 
 function computeWorkspaceMemorySessionIds(worktree) {
@@ -940,6 +963,7 @@ export class FtsMethods {
     const nowTs = Date.now();
     const touchedSources = new Set();
 
+    const truncatedHits = [];
     const formatted = paginated.map((hit) => {
       if (hit.porterRowid !== null) {
         try {
@@ -966,7 +990,8 @@ export class FtsMethods {
         touchedSources.add(hit.sourceId);
         try { touchSourceStmt.run(nowTs, hit.sourceId); } catch {}
       }
-      const snippet = extractMatchCenteredSnippet(hit.body || "", queryList, SNIPPET_MAX_BYTES);
+      const { snippet, truncated } = extractMatchCenteredSnippetWithMeta(hit.body || "", queryList, SNIPPET_MAX_BYTES);
+      truncatedHits.push(Boolean(truncated));
       return {
         sourceId: hit.sourceId,
         ord: hit.ord,
@@ -982,7 +1007,9 @@ export class FtsMethods {
       totalMatches,
       returned: formatted.length,
       offset: skipHits,
-      limit: maxHits
+      limit: maxHits,
+      hasTruncatedSnippets: truncatedHits.some(Boolean),
+      truncatedHits
     };
   }
 

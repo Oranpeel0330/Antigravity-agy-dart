@@ -601,7 +601,9 @@ function splitStartupStability(text) {
   };
 }
 
-function fetchMcpTools(scriptPath, extraEnv = {}, baseEnv = process.env) {
+function fetchMcpTools(scriptPath, extraEnv = {}, baseEnv = process.env, options = {}) {
+  const uiCapable = Boolean(options.uiCapable);
+  const fetchResources = Boolean(options.fetchResources);
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [scriptPath], {
       stdio: ["pipe", "pipe", "pipe"],
@@ -632,15 +634,17 @@ function fetchMcpTools(scriptPath, extraEnv = {}, baseEnv = process.env) {
       let matchedLine = null;
       let listResp = null;
       let initResp = null;
+      let resourcesResp = null;
       for (const line of lines) {
         try {
           const parsed = JSON.parse(line);
           if (parsed && parsed.id === 1 && !initResp) {
             initResp = parsed;
-          } else if (parsed && parsed.id === 2) {
+          } else if (parsed && parsed.id === 2 && !listResp) {
             matchedLine = line;
             listResp = parsed;
-            break;
+          } else if (parsed && parsed.id === 3 && !resourcesResp) {
+            resourcesResp = parsed;
           }
         } catch {}
       }
@@ -650,41 +654,62 @@ function fetchMcpTools(scriptPath, extraEnv = {}, baseEnv = process.env) {
       }
       const instructions =
         typeof initResp?.result?.instructions === "string" ? initResp.result.instructions : "";
+      const resources = Array.isArray(resourcesResp?.result?.resources) ? resourcesResp.result.resources : [];
       resolve({
         rawLine: matchedLine,
         tools,
-        instructions
+        instructions,
+        resources
       });
     });
 
+    const capabilities = uiCapable
+      ? {
+          extensions: {
+            "io.modelcontextprotocol/ui": {
+              mimeTypes: ["text/html;profile=mcp-app"]
+            }
+          }
+        }
+      : {};
     child.stdin.write(
       JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
         params: {
-          protocolVersion: "2024-11-05",
-          capabilities: {},
+          protocolVersion: uiCapable ? "2025-11-25" : "2024-11-05",
+          capabilities,
           clientInfo: { name: "agy-dart-prefix-budget", version: "1.0" }
         }
       }) + "\n"
     );
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) + "\n");
+    if (fetchResources) {
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "resources/list" }) + "\n");
+    }
     child.stdin.end();
   });
 }
 
+const SWARM_AND_SUBAGENT_ENV_KEYS = Object.freeze([
+  "ANTIGRAVITY_PARENT_CONVERSATION_ID",
+  "ANTIGRAVITY_SUBAGENT",
+  "ANTIGRAVITY_SWARM_WORKER",
+  "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+  "ANTIGRAVITY_CONVERSATION_ID"
+]);
+
 function runSessionStartHook(rootDir, dbPath, options = {}) {
   const hookScript = path.join(rootDir, "hooks", "session-start.mjs");
   const childEnv = { ...(options.env || process.env), AGY_DART_DB_PATH: dbPath };
-  // Prevent inherited subagent env markers from silently stripping volatile Git tail
-  // when prefix-budget audits a top-level Turn-0 session from inside a worker/subagent.
-  if (!options.env || !Object.prototype.hasOwnProperty.call(options.env, "ANTIGRAVITY_PARENT_CONVERSATION_ID")) {
-    delete childEnv.ANTIGRAVITY_PARENT_CONVERSATION_ID;
-  }
-  if (!options.env || !Object.prototype.hasOwnProperty.call(options.env, "ANTIGRAVITY_SUBAGENT")) {
-    delete childEnv.ANTIGRAVITY_SUBAGENT;
+  // Prevent inherited subagent/swarm/conversation env markers from silently stripping
+  // volatile Git tail when prefix-budget audits a top-level Turn-0 session.
+  for (const key of SWARM_AND_SUBAGENT_ENV_KEYS) {
+    if (!options.env || !Object.prototype.hasOwnProperty.call(options.env, key)) {
+      delete childEnv[key];
+    }
   }
   if (options.configPath) {
     childEnv.AGY_DART_CONFIG_PATH = options.configPath;
@@ -785,9 +810,28 @@ function measureAgentDiscoveryMetadata(rootDir) {
 export async function auditPrefixBudget(rootDir = REPO_ROOT, options = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-prefix-budget-"));
   const tmpDb = path.join(tmpDir, "prefix-budget.db");
+  const defaultsMode = Boolean(options.defaults);
+  const defaultsConfigPath = path.join(tmpDir, "defaults-no-config.json");
+  let effectiveEnv = options.env;
+  let effectiveConfigPath = options.configPath;
+  if (defaultsMode) {
+    const base = { ...(options.env || process.env) };
+    delete base.AGY_DART_STABLE_PREFIX_ONLY;
+    delete base.AGY_DART_DISABLE_REPO_HUBS;
+    delete base.AGY_DART_MEMORY_BANK;
+    delete base.AGY_DART_CONFIG_PATH;
+    for (const key of SWARM_AND_SUBAGENT_ENV_KEYS) {
+      if (!options.env || !Object.prototype.hasOwnProperty.call(options.env, key)) {
+        delete base[key];
+      }
+    }
+    base.AGY_DART_CONFIG_PATH = defaultsConfigPath;
+    effectiveEnv = base;
+    effectiveConfigPath = defaultsConfigPath;
+  }
   const cfgOpts = {};
-  if (options.configPath) cfgOpts.configPath = options.configPath;
-  if (options.env) cfgOpts.env = options.env;
+  if (effectiveConfigPath) cfgOpts.configPath = effectiveConfigPath;
+  if (effectiveEnv) cfgOpts.env = effectiveEnv;
   const effectiveCfg = getEffectiveConfig(cfgOpts);
   const stablePrefixOnly =
     options.stableOnly !== undefined
@@ -828,12 +872,18 @@ export async function auditPrefixBudget(rootDir = REPO_ROOT, options = {}) {
       frontmatterSha256: sha256Hex(frontmatter)
     };
 
-    // 3. tools: live JSON-RPC handshake with both MCP servers
-    const mcpBaseEnv = options.env || process.env;
-    const mcpExtra = options.configPath ? { AGY_DART_CONFIG_PATH: options.configPath } : {};
-    const [fastRes, ctxRes] = await Promise.all([
+    // 3. tools: live JSON-RPC handshake with both MCP servers (+ UI-host capability & resources/list probe)
+    const mcpBaseEnv = effectiveEnv || process.env;
+    const mcpExtra = effectiveConfigPath ? { AGY_DART_CONFIG_PATH: effectiveConfigPath } : {};
+    const [fastRes, ctxRes, ctxUiRes] = await Promise.all([
       fetchMcpTools(path.join(rootDir, "fast", "mcp-server.mjs"), mcpExtra, mcpBaseEnv),
-      fetchMcpTools(path.join(rootDir, "context", "server.js"), { ...mcpExtra, AGY_DART_DB_PATH: tmpDb }, mcpBaseEnv)
+      fetchMcpTools(path.join(rootDir, "context", "server.js"), { ...mcpExtra, AGY_DART_DB_PATH: tmpDb }, mcpBaseEnv),
+      fetchMcpTools(
+        path.join(rootDir, "context", "server.js"),
+        { ...mcpExtra, AGY_DART_DB_PATH: tmpDb },
+        mcpBaseEnv,
+        { uiCapable: true, fetchResources: true }
+      ).catch(() => null)
     ]);
 
     const isSortedByName = (list) => {
@@ -890,8 +940,8 @@ export async function auditPrefixBudget(rootDir = REPO_ROOT, options = {}) {
     // 4. startup: live hooks/session-start.mjs output split into stable vs volatile Git tail
     const startupText = runSessionStartHook(rootDir, tmpDb, {
       stableOnly: stablePrefixOnly,
-      configPath: options.configPath,
-      env: options.env
+      configPath: effectiveConfigPath,
+      env: effectiveEnv
     });
     const { stableText, volatileText } = splitStartupStability(startupText);
     const startupTotalBytes = Buffer.byteLength(startupText, "utf8");
@@ -938,10 +988,40 @@ export async function auditPrefixBudget(rootDir = REPO_ROOT, options = {}) {
     const agentMetadata = measureAgentDiscoveryMetadata(rootDir);
     const metadataTokens = mcpInstructions.tokens + agentMetadata.tokens;
 
+    const ctxUiTools = Array.isArray(ctxUiRes?.tools) ? ctxUiRes.tools : ctxRes.tools;
+    const ctxUiResources = Array.isArray(ctxUiRes?.resources) ? ctxUiRes.resources : [];
+    const ctxUiToolsJson = JSON.stringify(ctxUiTools);
+    const ctxUiResourcesJson = ctxUiResources.length > 0 ? JSON.stringify(ctxUiResources) : "";
+    const uiToolsBytes = Buffer.byteLength(ctxUiToolsJson, "utf8");
+    const uiToolsTokens = estimateTokens(ctxUiToolsJson);
+    const uiToolsDeltaBytes = Math.max(0, uiToolsBytes - ctxMeta.bytes);
+    const uiToolsDeltaTokens = Math.max(0, uiToolsTokens - ctxMeta.tokens);
+    const uiResourcesBytes = ctxUiResourcesJson ? Buffer.byteLength(ctxUiResourcesJson, "utf8") : 0;
+    const uiResourcesTokens = ctxUiResourcesJson ? estimateTokens(ctxUiResourcesJson) : 0;
+    const uiDeltaBytes = uiToolsDeltaBytes + uiResourcesBytes;
+    const uiDeltaTokens = uiToolsDeltaTokens + uiResourcesTokens;
+    const uiCanonical = isSortedByName(ctxUiTools) && ctxUiToolsJson === stableStringify(ctxUiTools);
+    const mcpUi = {
+      probed: Boolean(ctxUiRes),
+      extensionId: "io.modelcontextprotocol/ui",
+      canonical: uiCanonical,
+      toolsBytes: uiToolsBytes,
+      toolsTokens: uiToolsTokens,
+      toolsDeltaBytes: uiToolsDeltaBytes,
+      toolsDeltaTokens: uiToolsDeltaTokens,
+      resourceCount: ctxUiResources.length,
+      resourceUris: ctxUiResources.map((r) => r?.uri).filter(Boolean),
+      resourcesBytes: uiResourcesBytes,
+      resourcesTokens: uiResourcesTokens,
+      deltaBytes: uiDeltaBytes,
+      deltaTokens: uiDeltaTokens
+    };
+
     const totalBytes = brake.bytes + reference.frontmatterBytes + tools.bytes + startup.bytes;
     const totalChars = brake.chars + reference.frontmatterChars + tools.chars + startup.chars;
     const totalTokens = brake.tokens + reference.frontmatterTokens + tools.tokens + startup.tokens;
     const totalTokensWithMetadata = totalTokens + metadataTokens;
+    const totalTokensWithUi = totalTokensWithMetadata + mcpUi.deltaTokens;
     const preloaded = measurePreloadedSchemas(rootDir, { fast: fastRes.tools, context: ctxRes.tools });
     const configuredStartup = preloaded && {
       ...preloaded,
@@ -955,9 +1035,12 @@ export async function auditPrefixBudget(rootDir = REPO_ROOT, options = {}) {
     const errorBandPct = ESTIMATOR_ERROR_BAND_PCT;
     const upperBoundTokens = Math.ceil(totalTokens * (1 + errorBandPct / 100));
     const upperBoundWithMetadata = Math.ceil(totalTokensWithMetadata * (1 + errorBandPct / 100));
+    const upperBoundWithUi = Math.ceil(totalTokensWithUi * (1 + errorBandPct / 100));
     const hasCustomAgents = agentMetadata.agentCount > 0;
     const exceedsBudget = totalTokensWithMetadata > TOKEN_WARN_LIMIT;
     const exceedsUpperBound = upperBoundWithMetadata > TOKEN_WARN_LIMIT;
+    const exceedsBudgetWithUi = totalTokensWithUi > TOKEN_WARN_LIMIT;
+    const exceedsUpperBoundWithUi = upperBoundWithUi > TOKEN_WARN_LIMIT;
     const warnings = [];
     if (exceedsBudget) {
       warnings.push(
@@ -967,19 +1050,24 @@ export async function auditPrefixBudget(rootDir = REPO_ROOT, options = {}) {
       warnings.push(
         `Full catalog, prefix, and metadata upper bound (${upperBoundWithMetadata} tok at +${errorBandPct}%; core=${upperBoundTokens}) exceeds ${TOKEN_WARN_LIMIT}-token budget.`
       );
+    } else if (exceedsBudgetWithUi || exceedsUpperBoundWithUi) {
+      warnings.push(
+        `UI-host catalog + resources (${totalTokensWithUi} est. tokens; upper=${upperBoundWithUi} tok) exceeds ${TOKEN_WARN_LIMIT}-token budget.`
+      );
     }
     if (hasCustomAgents) {
       warnings.push(
         `Detected ${agentMetadata.agentCount} custom agent file(s) under agents/*.md (${agentMetadata.files.map((f) => f.file).join(", ")}); custom plugin agents risk Antigravity Issue #1890 4x quota billing and are forbidden.`
       );
     }
-    if (!tools.canonical) {
+    if (!tools.canonical || (mcpUi.probed && !mcpUi.canonical)) {
       warnings.push("MCP tools/list output is not canonically sorted/serialized.");
     }
     const warning = warnings.length > 0 ? warnings.join(" ") : null;
 
     return stableSortObject({
       rootDir,
+      defaultsMode,
       configuredStartup,
       budgetLimitTokens: TOKEN_WARN_LIMIT,
       stablePrefixOnly,
@@ -989,12 +1077,16 @@ export async function auditPrefixBudget(rootDir = REPO_ROOT, options = {}) {
       totalTokens,
       metadataTokens,
       totalTokensWithMetadata,
+      totalTokensWithUi,
       errorBandPct,
       upperBoundTokens,
       upperBoundWithMetadata,
+      upperBoundWithUi,
       hasCustomAgents,
       exceedsBudget,
       exceedsUpperBound,
+      exceedsBudgetWithUi,
+      exceedsUpperBoundWithUi,
       warning,
       toolsFingerprint,
       blocks: {
@@ -1003,7 +1095,8 @@ export async function auditPrefixBudget(rootDir = REPO_ROOT, options = {}) {
         tools,
         startup,
         mcpInstructions,
-        agentMetadata
+        agentMetadata,
+        mcpUi
       }
     });
   } finally {
@@ -1014,14 +1107,15 @@ export async function auditPrefixBudget(rootDir = REPO_ROOT, options = {}) {
 }
 
 function formatHumanReport(report) {
-  const { brake, reference, tools, startup, mcpInstructions, agentMetadata } = report.blocks;
+  const { brake, reference, tools, startup, mcpInstructions, agentMetadata, mcpUi } = report.blocks;
   const startupModeNote = report.stablePrefixOnly ? " [stable-only]" : "";
+  const defaultsNote = report.defaultsMode ? " [defaults]" : "";
   const auxNote =
     (reference.auxFileCount || 0) > 0
       ? `; on-demand aux (${reference.auxFileCount} ${reference.auxFileCount === 1 ? "file" : "files"}): ${reference.auxBytes} B (${reference.auxTokens} tok, excluded)`
       : "";
   const lines = [
-    "# agy-dart Turn-0 Prefix Budget & Determinism Audit",
+    `# agy-dart Turn-0 Prefix Budget & Determinism Audit${defaultsNote}`,
     "",
     "| Block | Scope | Bytes | Chars | Est. Tokens | Notes |",
     "| :--- | :--- | ---: | ---: | ---: | :--- |",
@@ -1038,6 +1132,11 @@ function formatHumanReport(report) {
     ...(agentMetadata
       ? [
           `| 6. agents metadata | \`agents/*.md\` (${agentMetadata.agentCount} agents) | ${agentMetadata.bytes} | ${agentMetadata.chars} | ${agentMetadata.tokens} | discovery name+description |`
+        ]
+      : []),
+    ...(mcpUi
+      ? [
+          `| 7. mcp ui delta | \`context/server.js\` (UI host + ${mcpUi.resourceCount} res) | +${mcpUi.deltaBytes} | - | +${mcpUi.deltaTokens} | _meta.ui: +${mcpUi.toolsDeltaBytes} B (+${mcpUi.toolsDeltaTokens} tok), resources/list: ${mcpUi.resourcesBytes} B (${mcpUi.resourcesTokens} tok); UI total: ${report.totalTokensWithUi} tok (<= ${report.upperBoundWithUi} tok) |`
         ]
       : []),
     `| **Full catalog + prefix** | All tool definitions | **${report.totalBytes}** | **${report.totalChars}** | **${report.totalTokens}** | budget <= ${report.budgetLimitTokens} tok (±${report.errorBandPct}% band -> <= ${report.upperBoundTokens} tok; stable-only: ${report.stableOnlyTokens} tok; incl. metadata: ${report.totalTokensWithMetadata ?? report.totalTokens} tok, <= ${report.upperBoundWithMetadata ?? report.upperBoundTokens} tok) |`,
@@ -1061,6 +1160,7 @@ async function main() {
   const args = process.argv.slice(2);
   let asJson = false;
   let stableOnly = false;
+  let defaults = false;
   let calibrate = false;
   let autoTranscript = false;
   let transcriptPath = "";
@@ -1072,6 +1172,8 @@ async function main() {
       asJson = true;
     } else if (a === "--stable-only") {
       stableOnly = true;
+    } else if (a === "--defaults") {
+      defaults = true;
     } else if (a === "--calibrate") {
       calibrate = true;
     } else if (a === "--auto-transcript") {
@@ -1093,7 +1195,7 @@ async function main() {
       }
       rootDir = path.resolve(val);
     } else if (a === "-h" || a === "--help") {
-      console.log("Usage: node scripts/prefix-budget.mjs [--json] [--stable-only] [--target <dir>] [--calibrate [--transcript <file> | --auto-transcript]]");
+      console.log("Usage: node scripts/prefix-budget.mjs [--json] [--stable-only] [--defaults] [--target <dir>] [--calibrate [--transcript <file> | --auto-transcript]]");
       return;
     } else {
       console.error(`prefix:budget error: unknown option '${a}'`);
@@ -1137,7 +1239,10 @@ async function main() {
     return;
   }
 
-  const report = await auditPrefixBudget(rootDir, stableOnly ? { stableOnly: true } : {});
+  const auditOpts = {};
+  if (stableOnly) auditOpts.stableOnly = true;
+  if (defaults) auditOpts.defaults = true;
+  const report = await auditPrefixBudget(rootDir, auditOpts);
   if (asJson) {
     process.stdout.write(JSON.stringify(report, null, 2) + "\n");
   } else {
@@ -1148,7 +1253,8 @@ async function main() {
     report.exceedsUpperBound ||
     report.hasCustomAgents ||
     (report.blocks?.agentMetadata?.agentCount || 0) > 0 ||
-    !report.blocks?.tools?.canonical
+    !report.blocks?.tools?.canonical ||
+    (report.blocks?.mcpUi?.probed && !report.blocks?.mcpUi?.canonical)
   ) {
     process.exitCode = 1;
   }

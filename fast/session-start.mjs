@@ -452,23 +452,21 @@ var CORE_MANIFEST_SCRIPT_RE = /^(?:test|check|verify(?::pkg)?|brief:check|prefix
 var LOW_SIGNAL_INSTALL_SCRIPT_RE = /^(?:un)?install(?::|$)/i;
 function formatPackageManifestHint(label, rawScripts, compact = false) {
   if (!Array.isArray(rawScripts) || rawScripts.length === 0) return label;
-  if (!compact) {
-    return `${label} scripts: ${rawScripts.slice(0, 12).join(", ")}`;
-  }
+  const maxScripts = compact ? 4 : 6;
   const nonInstall = rawScripts.filter((s) => !LOW_SIGNAL_INSTALL_SCRIPT_RE.test(s));
   const pool = nonInstall.length > 0 ? nonInstall : rawScripts;
   const chosen = [];
   for (const s of pool) {
     if (CORE_MANIFEST_SCRIPT_RE.test(s) && !chosen.includes(s)) {
       chosen.push(s);
-      if (chosen.length >= 4) break;
+      if (chosen.length >= maxScripts) break;
     }
   }
-  if (chosen.length < 4) {
+  if (chosen.length < maxScripts) {
     for (const s of pool) {
       if (!chosen.includes(s)) {
         chosen.push(s);
-        if (chosen.length >= 4) break;
+        if (chosen.length >= maxScripts) break;
       }
     }
   }
@@ -711,6 +709,10 @@ export async function buildWorkspaceSnapshot(workspaceDir, options = {}) {
       gitBudget,
       "  ... [git capped]"
     );
+    // Omit a dangling "Recent commits:" header when 0 commits fit within gitBudget
+    gitPart = gitPart
+      .replace(/\nRecent commits:\n  \.\.\. \[git capped\]$/, "\n  ... [git capped]")
+      .replace(/\nRecent commits:\s*$/, "");
   }
   return [header, gitPart, projectPart, treePart].filter(Boolean).join("\n");
 }

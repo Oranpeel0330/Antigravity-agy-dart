@@ -12,15 +12,15 @@ try {
   enableVersionedCompileCache();
 } catch {}
 
-const [{ stableSortObject }, { ContextModeStore }, { createTools, enforceToolCallWireBudget, normalizeSessionId }, { getEffectiveConfig }, handoffMod] = await Promise.all([
+const [{ stableSortObject }, { ContextModeStore }, { createTools, enforceToolCallWireBudget, normalizeSessionId }, { getEffectiveConfig }, workspaceInferMod] = await Promise.all([
   import("./lib/stable-json.js"),
   import("./lib/store.js"),
   import("./lib/tools.js"),
   import("./lib/config.js"),
-  import("./lib/handoff.js").catch(() => ({}))
+  import("./lib/workspace-infer.js").catch(() => ({}))
 ]);
 const inferWorkspaceFromStore =
-  typeof handoffMod?.inferWorkspaceFromStore === "function" ? handoffMod.inferWorkspaceFromStore : null;
+  typeof workspaceInferMod?.inferWorkspaceFromStore === "function" ? workspaceInferMod.inferWorkspaceFromStore : null;
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
@@ -264,7 +264,7 @@ function resolveSessionIdForCall(cwd, { optional = false } = {}) {
     cachedRootsDir ||
     callContext.getStore()?.explicitPath ||
     Boolean(wsState?.located && normalizeCompareDir(wsState.cwd) === normalizeCompareDir(cwd));
-  if (!located || !handoffMod.isSafeWorkspaceDir?.(cwd) || isInsideInstalledPluginDir(cwd)) {
+  if (!located || !workspaceInferMod.isSafeWorkspaceDir?.(cwd) || isInsideInstalledPluginDir(cwd)) {
     if (optional) return null;
     throw new Error("Workspace root could not be determined for anonymous session data. Pass the active workspace absolute path in 'cwd'.");
   }
@@ -413,7 +413,7 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
 ]);
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
 const SERVER_INSTRUCTIONS =
-  "Use ctx_execute (short intent) to filter >16 KB logs/JSON/CSV/API locally (<=5 inline lines, else scratch/OS temp file + args). Use ctx_index + ctx_search for long docs/URLs. After /compact call ctx_resume (sessionId on shared hosts).";
+  "Use ctx_execute for >16 KB data, ctx_index+ctx_search for long docs, ctx_resume after /compact.";
 
 export const MCP_APP_EXTENSION_ID = "io.modelcontextprotocol/ui";
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";

@@ -2261,7 +2261,9 @@ function renderOutlineWithinBudget(relPath, lineCount, symbols, charBudget, tota
       omitted > 0
         ? totalOutlinesCount > 10
           ? `\n... (+${omitted} more symbols)`
-          : `\n... (${omitted} more symbols omitted; outline this file alone for full list)`
+          : totalOutlinesCount > 1
+            ? `\n... (${omitted} more symbols omitted; outline this file alone for full list)`
+            : `\n... (+${omitted} more symbols truncated; inspect target lines directly)`
         : "";
     return `${header}\n${formatted.join("\n")}${extra}`;
   };

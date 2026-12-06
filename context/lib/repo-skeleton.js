@@ -1140,9 +1140,37 @@ export function buildRepoHotspots(workspaceDir, options = {}) {
     return { summary: "", fileCount: absFiles.length, hubs: [] };
   }
 
-  const hubStr = hubs.map((h) => `${h.path} (${h.refs})`).join(", ");
+  const maxSummaryBytes =
+    Number.isFinite(Number(options.maxSummaryBytes)) && Number(options.maxSummaryBytes) > 0
+      ? Math.floor(Number(options.maxSummaryBytes))
+      : 160;
+  const prefix = `Core hubs (${absFiles.length} src files): `;
+  const kept = [];
+  let summary = prefix;
+  for (let i = 0; i < hubs.length; i++) {
+    const item = `${hubs[i].path} (${hubs[i].refs})`;
+    const candidate = kept.length === 0 ? `${prefix}${item}` : `${summary}, ${item}`;
+    if (Buffer.byteLength(candidate, "utf8") <= maxSummaryBytes) {
+      kept.push(item);
+      summary = candidate;
+    } else {
+      break;
+    }
+  }
+  if (kept.length === 0) {
+    const firstFull = `${prefix}${hubs[0].path} (${hubs[0].refs})`;
+    const buf = Buffer.from(firstFull, "utf8");
+    if (buf.length <= maxSummaryBytes) {
+      summary = firstFull;
+    } else {
+      const ell = "...";
+      let end = Math.max(0, maxSummaryBytes - ell.length);
+      while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+      summary = end > 0 ? `${buf.subarray(0, end).toString("utf8")}${ell}` : "";
+    }
+  }
   return {
-    summary: `Core hubs (${absFiles.length} src files): ${hubStr}`,
+    summary,
     fileCount: absFiles.length,
     hubs
   };

@@ -5,9 +5,26 @@ import pathNodeTop from "node:path";
 import { performance as perfNode } from "node:perf_hooks";
 import { fileURLToPath as fileURLToPathTop } from "node:url";
 import { enableVersionedCompileCache } from "../hooks/compile-cache.mjs";
-import { getEffectiveConfig } from "../context/lib/config.js";
-import { detectSensitiveFile, redactSecrets } from "../context/lib/security.js";
-import { stableSortObject } from "../context/lib/stable-json.js";
+try {
+  enableVersionedCompileCache();
+} catch {}
+const [
+  { getEffectiveConfig },
+  { detectSensitiveFile, redactSecrets },
+  { stableSortObject },
+  { extractSymbolsFromLines, renderOutlineWithinBudget, computeWaterFillBudgets, OUTLINE_SCHEMA_VERSION },
+  ignoreRulesMod,
+  regexSafetyMod,
+  failureAnchorsMod
+] = await Promise.all([
+  import("../context/lib/config.js"),
+  import("../context/lib/security.js"),
+  import("../context/lib/stable-json.js"),
+  import("../context/lib/code-outline.js"),
+  import("../context/lib/ignore-rules.js").catch(() => null),
+  import("../context/lib/regex-safety.js").catch(() => null),
+  import("../context/lib/failure-anchors.js").catch(() => null)
+]);
 const ANTIGRAVITY_IGNORE_FILENAME = ".antigravityignore";
 const NOOP_ANTIGRAVITY_IGNORE = Object.freeze({
   hasRules: false,
@@ -15,13 +32,18 @@ const NOOP_ANTIGRAVITY_IGNORE = Object.freeze({
   fingerprint: "",
   isIgnored: () => false
 });
-let isWorkspacePathIgnored = () => false;
-let loadAntigravityIgnore = () => NOOP_ANTIGRAVITY_IGNORE;
-try {
-  ({ isWorkspacePathIgnored, loadAntigravityIgnore } = await import("../context/lib/ignore-rules.js"));
-} catch {
-  // Fail-open when fast/mcp-server.mjs runs from a partial isolated copy
-}
+const isWorkspacePathIgnored =
+  typeof ignoreRulesMod?.isWorkspacePathIgnored === "function" ? ignoreRulesMod.isWorkspacePathIgnored : () => false;
+const loadAntigravityIgnore =
+  typeof ignoreRulesMod?.loadAntigravityIgnore === "function"
+    ? ignoreRulesMod.loadAntigravityIgnore
+    : () => NOOP_ANTIGRAVITY_IGNORE;
+const isSafeRegex =
+  typeof regexSafetyMod?.isSafeRegex === "function"
+    ? regexSafetyMod.isSafeRegex
+    : (pattern, _flags = "i") => typeof pattern === "string" && pattern.length <= 512;
+const isFailureAnchorLineFast =
+  typeof failureAnchorsMod?.isFailureAnchorLine === "function" ? failureAnchorsMod.isFailureAnchorLine : () => false;
 const FAST_SELF_PATH = pathNodeTop.resolve(fileURLToPathTop(import.meta.url));
 const FAST_PLUGIN_ROOT = pathNodeTop.resolve(pathNodeTop.dirname(FAST_SELF_PATH), "..");
 const IS_INSTALLED_FAST_PLUGIN_COPY = !fsSyncNode.existsSync(pathNodeTop.join(FAST_PLUGIN_ROOT, ".git"));
@@ -120,18 +142,6 @@ function resolveRootsTimeoutFast(defaultMs) {
   }
   return defaultMs;
 }
-let isSafeRegex = (pattern, _flags = "i") => typeof pattern === "string" && pattern.length <= 512;
-let filterRulesMod;
-try {
-  filterRulesMod = await import("../hooks/filter-rules.mjs");
-  if (typeof filterRulesMod?.isSafeRegex === "function") {
-    isSafeRegex = filterRulesMod.isSafeRegex;
-  }
-} catch {}
-try {
-  enableVersionedCompileCache();
-} catch {}
-
 // src/protocol/mcp.ts
 var SUPPORTED_PROTOCOL_VERSIONS = /* @__PURE__ */ new Set([
   "2025-11-25",
@@ -2218,16 +2228,16 @@ function isFailureNoiseLine(line) {
   return false;
 }
 var SUMMARY_LINE_PATTERN = /\b(passed|tests?|specs?|suites?|ok|warnings?|errors?|built in|compiled|done in|finished)\b/i;
-function getPassingOutputFormatter(command, cwd) {
-  const id = filterRulesMod?.matchFilterRule(command, { cwd, builtinOnly: true })?.rule.id;
-  if (id === "test-runner" || id === "playwright") return filterRulesMod.compactPassingTestOutput;
-  if (id === "build-lint") return filterRulesMod.compactPassingBuildOutput;
+function getPassingOutputFormatter(command, cwd, filterMod = null) {
+  const id = filterMod?.matchFilterRule(command, { cwd, builtinOnly: true })?.rule.id;
+  if (id === "test-runner" || id === "playwright") return filterMod.compactPassingTestOutput;
+  if (id === "build-lint") return filterMod.compactPassingBuildOutput;
   return formatGenericPassingOutput;
 }
 function formatGenericPassingOutput(output, maxBytes, maxChars) {
   const lines = output.split("\n").map(line => line.trim()).filter(Boolean);
   const diagnostics = lines.filter(line =>
-    /\bwarn(?:ing)?\b|\bdeprecated\b|警告|错误/i.test(line) || filterRulesMod?.isFailureAnchorLine(line)
+    /\bwarn(?:ing)?\b|\bdeprecated\b|警告|错误/i.test(line) || isFailureAnchorLineFast(line)
   );
   if (diagnostics.length) {
     const last = lines.at(-1);
@@ -3576,6 +3586,7 @@ ${summaryLines.join("\n")}`];
       BATCH_SEARCH_CACHE.clear();
       const status = res.timedOut ? "TIMEOUT" : res.exitCode === 0 ? "PASS" : `FAIL (exit ${res.exitCode ?? "err"})`;
       const textBytes = toolTextByteBudget(options.rpcId);
+      const lazyFilterMod = res.exitCode === 0 ? await loadFastFilterRulesMod() : null;
       const formatted = formatCompactCommandOutput({
         stdout: res.stdout,
         stderr: res.stderr,
@@ -3585,7 +3596,7 @@ ${summaryLines.join("\n")}`];
         maxChars: maxVerifyChars,
         maxBytes: textBytes,
         retainFailureEnds: true,
-        formatPassingOutput: res.exitCode === 0 && getPassingOutputFormatter(verifySpec.command, verifyCwd)
+        formatPassingOutput: res.exitCode === 0 && getPassingOutputFormatter(verifySpec.command, verifyCwd, lazyFilterMod)
       });
       const combinedVerifyOutput = [
         normalizeTerminalOutput(res.stdout),
@@ -5621,7 +5632,6 @@ function clampIntWithDefault(val, def, min, max) {
 }
 
 // src/tools/read-slices.ts
-import { extractSymbolsFromLines, renderOutlineWithinBudget, computeWaterFillBudgets, OUTLINE_SCHEMA_VERSION } from "../context/lib/code-outline.js";
 import path4 from "node:path";
 var MAX_OUTLINES = 40;
 var MAX_SLICE_FILES = 30;
@@ -6560,6 +6570,7 @@ async function runChecks(input, options = {}) {
   const failedCount = outcomes.length - passedCount;
   const summaryHeader = failedCount === 0 ? `Checks: ${passedCount}/${outcomes.length} passed (wall: ${wallMs}ms)` : `Checks: ${passedCount}/${outcomes.length} passed, ${failedCount} failed (wall: ${wallMs}ms)`;
   const usableChars = Math.max(200, maxChars - summaryHeader.length - 4);
+  const lazyFilterMod = outputMode !== "full" && passedCount > 0 ? await loadFastFilterRulesMod() : null;
   const preFormatted = outcomes.map(({ spec, skippedForBudget, result, passed }) => {
     if (skippedForBudget) {
       const msg = `[NOT RUN: ${budgetSecDisplay}s MCP call budget exhausted]`;
@@ -6584,7 +6595,7 @@ async function runChecks(input, options = {}) {
         naturalLen: headerPrefix.length + rawBody.length
       };
     }
-    const formatPassingOutput = passed && getPassingOutputFormatter(spec.command, spec.cwd);
+    const formatPassingOutput = passed && getPassingOutputFormatter(spec.command, spec.cwd, lazyFilterMod);
     const rawCompact = formatCompactCommandOutput({
       stdout: result.stdout,
       stderr: result.stderr,
@@ -6680,7 +6691,7 @@ function createAgyFastServer() {
   server.registerTool(
     {
       name: "batch_search",
-      description: "Batch file or read-only git searches (pass cwd; maxChars<=8800).",
+      description: "Batch file/read-only git search (cwd; maxChars<=8800)",
       inputSchema: {
         type: "object",
         properties: {
@@ -6717,7 +6728,7 @@ function createAgyFastServer() {
   server.registerTool(
     {
       name: "apply_edits",
-      description: "Atomic edits (pass cwd). Group hunks by path; bestEffort skips bad files; verify runs after write (maxVerifyChars<=7500).",
+      description: "Atomic edits (cwd; verify maxVerifyChars<=7500): group hunks by path, bestEffort skips bad files",
       inputSchema: {
         type: "object",
         properties: {
@@ -6764,7 +6775,7 @@ function createAgyFastServer() {
   server.registerTool(
     {
       name: "read_slices",
-      description: "Outline files or read lineRanges like 'path:1-5,9-12' (pass cwd; maxChars<=8800).",
+      description: "Outline files or lineRanges 'path:1-5,9-12' (cwd; maxChars<=8800)",
       inputSchema: {
         type: "object",
         properties: {
@@ -6809,7 +6820,7 @@ function createAgyFastServer() {
   server.registerTool(
     {
       name: "run_checks",
-      description: "Run independent shell checks concurrently (pass cwd; maxChars<=8800).",
+      description: "Run shell checks concurrently (cwd; maxChars<=8800)",
       inputSchema: {
         type: "object",
         properties: {

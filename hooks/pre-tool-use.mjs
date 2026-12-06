@@ -1356,14 +1356,15 @@ export function buildCliFilterRewrite(commandLine, sessionId = "default", cwd = 
   if (/["$`\r\n]/.test(scriptPosix)) return null;
 
   const enc = (s) => `b:${Buffer.from(s, "utf8").toString("base64url")}`;
+  const trimmedCmd = commandLine.trim();
   const b64 = enc(matched.effectiveCommand);
-  const origB64 = enc(commandLine.trim());
+  const origFlag = matched.effectiveCommand === trimmedCmd ? "" : ` --orig-b64 ${enc(trimmedCmd)}`;
   const sessB64 = enc(sessionId || "default");
   const noteFlag = matched.note ? ` --note ${enc(matched.note)}` : "";
 
   return {
     ruleId: matched.rule.id,
-    rewrittenCommand: `node "${scriptPosix}" --rule ${matched.rule.id} --b64 ${b64} --orig-b64 ${origB64} --session ${sessB64}${noteFlag}`,
+    rewrittenCommand: `node "${scriptPosix}" --rule ${matched.rule.id} --b64 ${b64}${origFlag} --session ${sessB64}${noteFlag}`,
     note: matched.note
   };
 }
@@ -3748,13 +3749,18 @@ export async function evaluatePreToolPayload(rawPayload) {
                         if (Buffer.byteLength(block) <= 3400) {
                           outlineBlock = block;
                           const compactDetail = isOutsideWorkspace
-                            ? `File is outside the active workspace; free inline outline attached below — use native ${toolName}(Path, StartLine, EndLine) (allowed_tool, 0 cloud safety review) instead of MCP tools.${softRetryHint}`
+                            ? `File is outside the active workspace; free inline outline attached below — use native ${toolName}(Path, StartLine, EndLine) for up to ${tierMaxLineRange} lines (allowed_tool, 0 cloud safety review) instead of MCP tools.${softRetryHint}`
                             : tier === "review"
-                              ? `Outline changed files & hunks is attached below — use native ${toolName}(Path, StartLine, EndLine) (allowed_tool, 0 cloud safety review) without extra read_slices MCP calls.${softRetryHint}`
-                              : `Free inline outline attached below — use native ${toolName}(Path, StartLine, EndLine) (allowed_tool, 0 cloud safety review) without extra read_slices MCP calls.${softRetryHint}`;
+                              ? `Outline changed files & hunks is attached below — use native ${toolName}(Path, StartLine, EndLine) for up to ${tierMaxLineRange} lines (allowed_tool, 0 cloud safety review) without extra read_slices MCP calls.${softRetryHint}`
+                              : `Free inline outline attached below — use native ${toolName}(Path, StartLine, EndLine) for up to ${tierMaxLineRange} lines (allowed_tool, 0 cloud safety review) without extra read_slices MCP calls.${softRetryHint}`;
                           const compactHeader = `[agy-dart protection] ${subjectLabel} is ${formatBytes(reportedBytes)} (~${Math.round(reportedBytes / 4).toLocaleString()} tokens${subjectMeta}), exceeding the ${formatBytes(tierCutoffBytes)} limit. ${compactDetail}\n`;
-                          const prefix = bridgeInput ? "" : compactHeader;
-                          reason = (Buffer.byteLength(prefix + hint + "\n" + block) <= 4500 ? prefix : "") + hint + "\n" + block;
+                          if (bridgeInput) {
+                            reason = hint + "\n" + block;
+                          } else if (Buffer.byteLength(compactHeader + block) <= 4500) {
+                            reason = compactHeader + block;
+                          } else {
+                            reason = hint + "\n" + block;
+                          }
                         }
                       }
                     } catch { /* Preserve the original guard when outlining is unavailable. */ }

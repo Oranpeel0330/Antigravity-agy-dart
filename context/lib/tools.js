@@ -6,7 +6,7 @@ import http from "node:http";
 import https from "node:https";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { compactFailureWithErrorAnchors, isFailureAnchorLine, truncateTailUtf8Safe } from "../../hooks/filter-rules.mjs";
+import { compactFailureWithErrorAnchors, isFailureAnchorLine, truncateTailUtf8Safe } from "./failure-anchors.js";
 import { truncateUtf8Safe as truncateUtf8 } from "./stable-json.js";
 import { getConfigSnapshot } from "./config.js";
 import { executeCode, inferLanguageFromFile, resolveExecTimeoutMs, runProcess, OUTPUT_CAP } from "./executor.js";
@@ -2036,6 +2036,7 @@ export function createTools({
 
       // Enforce <= 8.8 KB total JSON response UTF-8 cap (prevents Antigravity disk spills on large/CJK hits)
       const MAX_SEARCH_JSON_BYTES = 8600;
+      const EXPAND_HINT = "Use ctx_search(sourceId, ord, contextChunks) to expand truncated snippets.";
       const rawQueries = Array.isArray(queries) ? queries : typeof queries === "string" ? [queries] : [];
       const echoedQueries = rawQueries.slice(0, 20).map((q) => {
         const s = String(q ?? "");
@@ -2050,10 +2051,20 @@ export function createTools({
         hits: boundedHits
       };
       const measurePayload = () => measureToolResult(payload);
-      for (const hit of res.hits) {
+      let anyTruncated = false;
+      for (let i = 0; i < res.hits.length; i++) {
+        const hit = res.hits[i];
+        const hitTruncated = Array.isArray(res.truncatedHits)
+          ? Boolean(res.truncatedHits[i])
+          : Boolean(hit?.truncated);
         const entry = { ...hit };
         if (typeof entry.title === "string" && Buffer.byteLength(entry.title, "utf8") > 240) {
           entry.title = `${truncateUtf8(entry.title, 236)}...`;
+        }
+        const prevAnyTruncated = anyTruncated;
+        if (hitTruncated) {
+          anyTruncated = true;
+          payload.expandHint = EXPAND_HINT;
         }
         boundedHits.push(entry);
         payload.returned = boundedHits.length;
@@ -2062,9 +2073,14 @@ export function createTools({
         while (boundedHits.length === 1 && echoedQueries.length && measurePayload() > MAX_SEARCH_JSON_BYTES) {
           echoedQueries.pop();
         }
+        if (boundedHits.length === 1 && payload.expandHint && measurePayload() > MAX_SEARCH_JSON_BYTES) {
+          delete payload.expandHint;
+        }
         if (measurePayload() > MAX_SEARCH_JSON_BYTES) {
           boundedHits.pop();
           payload.returned = boundedHits.length;
+          anyTruncated = prevAnyTruncated;
+          if (!anyTruncated) delete payload.expandHint;
           break;
         }
       }
@@ -2127,7 +2143,13 @@ export function createTools({
         },
         sessionCheckpoint: checkpoint,
         recentSources: Array.isArray(state.recentSources) ? [...state.recentSources] : [],
-        recentEvents: Array.isArray(state.recentEvents) ? [...state.recentEvents] : []
+        recentEvents: Array.isArray(state.recentEvents)
+          ? state.recentEvents.map((ev) => {
+              if (!ev || typeof ev !== "object") return ev;
+              const { agent: _a, sandbox_bytes: _sb, returned_bytes: _rb, ...slim } = ev;
+              return slim;
+            })
+          : []
       };
 
       // Enrich ctx_resume with verified conversation user constraints & open task.md items (fail-open, lazy import)

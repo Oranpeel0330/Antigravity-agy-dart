@@ -662,7 +662,8 @@ export function smartCrushJson(
     tailItems = 2,
     maxAnomalyItems = 5,
     captureTruncated = false,
-    emittedRawBytes = null
+    emittedRawBytes = null,
+    pretty = false
   } = {}
 ) {
   const input = typeof text === "string" ? text : "";
@@ -716,9 +717,10 @@ export function smartCrushJson(
       : `Full raw ${parsed.format.toUpperCase()} (${rawBytes}B) indexed as ${sourceId}. Query via ctx_search(queries: [...], sourceId: "${sourceId}").`
     : null;
 
+  const usePretty = Boolean(pretty);
   const profiles = [
     {
-      pretty: true,
+      pretty: usePretty,
       headItems: safeHead,
       tailItems: safeTail,
       maxAnomalyItems: safeAnom,
@@ -733,7 +735,7 @@ export function smartCrushJson(
       maxDepth: 4
     },
     {
-      pretty: true,
+      pretty: usePretty,
       headItems: safeHead,
       tailItems: safeTail,
       maxAnomalyItems: safeAnom,
