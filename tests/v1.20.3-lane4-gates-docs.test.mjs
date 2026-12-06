@@ -589,15 +589,15 @@ test("P3.12: SECURITY.md, READMEs, THIRD_PARTY_NOTICES.md, and install.ps1 statu
   assert.match(securityMd, /\|\s*`1\.8\.x`\s*\|\s*Yes\s*\|/);
   assert.match(securityMd, /\|\s*`< 1\.8\.0`\s*\|\s*Upgrade recommended\s*\|/);
 
-  // 2. README.md & README.zh-CN.md Settings section updated from 6 to 14 synced themes (7 palettes x Light/Dark)
+  // 2. README.md & README.zh-CN.md Settings section stays synced at 16 synced themes (8 palettes x Light/Dark)
   const readmeEn = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
   const readmeZh = fs.readFileSync(path.join(ROOT, "README.zh-CN.md"), "utf8");
-  assert.equal(readmeEn.includes("6 synced themes"), false, "README.md must not claim 6 synced themes");
-  assert.match(readmeEn, /14 synced themes/);
-  assert.match(readmeEn, /7 palettes/);
+  assert.doesNotMatch(readmeEn, /\b6 synced themes/, "README.md must not claim 6 synced themes");
+  assert.match(readmeEn, /16 synced themes/);
+  assert.match(readmeEn, /8 palettes/);
   assert.equal(readmeZh.includes("6 套配色同步"), false, "README.zh-CN.md must not claim 6 套配色同步");
-  assert.match(readmeZh, /14 套同步配色/);
-  assert.match(readmeZh, /7 套色板/);
+  assert.match(readmeZh, /16 套同步配色/);
+  assert.match(readmeZh, /8 套色板/);
 
   // 3. THIRD_PARTY_NOTICES.md removes stale #L2402 anchor & updates 7-policy -> 9-policy
   const notices = fs.readFileSync(path.join(ROOT, "THIRD_PARTY_NOTICES.md"), "utf8");
