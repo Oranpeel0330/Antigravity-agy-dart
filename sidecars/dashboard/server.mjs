@@ -176,11 +176,105 @@ let _popoutOpenPromise = null;
 let _popoutMode = "";
 let _popoutBrowser = "";
 let _popoutIslandChild = null;
-let _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", showQuota: null, hostOnly: null, prefsSeq: 0, focusSeq: 0 };
+let _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", showQuota: null, hostOnly: null, autoLaunch: null, prefsSeq: 0, focusSeq: 0 };
 const ISLAND_SHOW_QUOTA_META_KEY = "island_show_quota";
 const ISLAND_HOST_ONLY_META_KEY = "island_host_only";
+const ISLAND_AUTO_LAUNCH_META_KEY = "island_auto_launch";
+const ISLAND_LAUNCH_PREFS_META_KEY = "island_launch_prefs";
 const ISLAND_RESTORE_META_KEY = "island_restore_state:session:app";
+const ISLAND_DISMISSED_SESSION_META_KEY = "island_dismissed_session:session:app";
 const _shuttingDownIslandChildren = new WeakSet();
+let _islandAutoFollowState = { convId: "", lastAppliedHostFocusTs: 0, lastAnchorTs: 0 };
+
+function saveIslandLaunchPrefs(prefs = {}, { store = null, env = process.env } = {}) {
+  try {
+    const targetStore = store || getRuntimeStore();
+    if (!targetStore || typeof targetStore.setMeta !== "function") return null;
+    const rawTheme = typeof prefs?.theme === "string" ? prefs.theme.trim().toLowerCase() : "";
+    const theme = POPOUT_ALLOWED_THEMES.has(rawTheme)
+      ? rawTheme
+      : POPOUT_ALLOWED_THEMES.has(_popoutLivePrefs.theme)
+        ? _popoutLivePrefs.theme
+        : "light";
+    const rawPalette = typeof prefs?.palette === "string" ? prefs.palette.trim().toLowerCase() : "";
+    const palette = POPOUT_ALLOWED_PALETTES.has(rawPalette)
+      ? rawPalette
+      : POPOUT_ALLOWED_PALETTES.has(_popoutLivePrefs.palette)
+        ? _popoutLivePrefs.palette
+        : "macaron";
+    const rawLang = typeof prefs?.lang === "string" ? prefs.lang.trim().toLowerCase() : "";
+    const lang = POPOUT_ALLOWED_LANGS.has(rawLang) ? rawLang : resolvePopoutLiveLang({ env });
+    const alwaysOnTop = typeof prefs?.alwaysOnTop === "boolean" ? prefs.alwaysOnTop : Boolean(_popoutAlwaysOnTop);
+    const payload = { v: 1, mode: "island", theme, palette, lang, alwaysOnTop };
+    targetStore.setMeta(ISLAND_LAUNCH_PREFS_META_KEY, JSON.stringify(payload));
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function readIslandLaunchPrefs({ store = null, env = process.env } = {}) {
+  const defaults = {
+    v: 1,
+    open: true,
+    mode: "island",
+    theme: POPOUT_ALLOWED_THEMES.has(_popoutLivePrefs.theme) ? _popoutLivePrefs.theme : "light",
+    palette: POPOUT_ALLOWED_PALETTES.has(_popoutLivePrefs.palette) ? _popoutLivePrefs.palette : "macaron",
+    lang: resolvePopoutLiveLang({ env }),
+    alwaysOnTop: true
+  };
+  try {
+    const targetStore = store || getRuntimeStore();
+    if (!targetStore || typeof targetStore.getMeta !== "function") return defaults;
+    const raw = targetStore.getMeta(ISLAND_LAUNCH_PREFS_META_KEY, "");
+    if (typeof raw !== "string" || !raw.trim()) return defaults;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return defaults;
+    return {
+      v: 1,
+      open: true,
+      mode: "island",
+      theme: typeof parsed.theme === "string" && POPOUT_ALLOWED_THEMES.has(parsed.theme) ? parsed.theme : defaults.theme,
+      palette: typeof parsed.palette === "string" && POPOUT_ALLOWED_PALETTES.has(parsed.palette) ? parsed.palette : defaults.palette,
+      lang: typeof parsed.lang === "string" && POPOUT_ALLOWED_LANGS.has(parsed.lang) ? parsed.lang : defaults.lang,
+      alwaysOnTop: typeof parsed.alwaysOnTop === "boolean" ? parsed.alwaysOnTop : defaults.alwaysOnTop
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function markIslandSessionDismissed({ store = null } = {}) {
+  const targetStore = store || _runtimeStore;
+  if (!targetStore || typeof targetStore.setMeta !== "function") return false;
+  try {
+    targetStore.setMeta(ISLAND_DISMISSED_SESSION_META_KEY, "1");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearIslandSessionDismissed({ store = null } = {}) {
+  const targetStore = store || _runtimeStore;
+  if (!targetStore || typeof targetStore.setMeta !== "function") return false;
+  try {
+    targetStore.setMeta(ISLAND_DISMISSED_SESSION_META_KEY, "");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isIslandSessionDismissed({ store = null } = {}) {
+  try {
+    const targetStore = store || getRuntimeStore();
+    if (!targetStore || typeof targetStore.getMeta !== "function") return false;
+    return targetStore.getMeta(ISLAND_DISMISSED_SESSION_META_KEY, "") === "1";
+  } catch {
+    return false;
+  }
+}
 
 export function saveIslandRestoreState(
   prefs = {},
@@ -226,6 +320,7 @@ export function saveIslandRestoreState(
       savedAt
     };
     targetStore.setMeta(ISLAND_RESTORE_META_KEY, JSON.stringify(payload));
+    saveIslandLaunchPrefs({ theme, palette, lang, alwaysOnTop }, { store: targetStore });
     return payload;
   } catch {
     return null;
@@ -334,9 +429,6 @@ export async function maybeRestorePersistedIsland({
     return { attempted: false, reason: "suppressed" };
   }
   const saved = readIslandRestoreState({ store, hostStartTs, hostSessionId, nowMs });
-  if (!saved) {
-    return { attempted: false, reason: "none" };
-  }
   const runner =
     typeof openPopoutFn === "function"
       ? openPopoutFn
@@ -356,8 +448,44 @@ export async function maybeRestorePersistedIsland({
               platform
             }
           );
-  const result = await runner(saved);
-  return { attempted: true, reason: "restored", state: saved, result };
+  if (saved) {
+    const result = await runner(saved);
+    return { attempted: true, reason: "restored", state: saved, result };
+  }
+  if (!isIslandSessionDismissed({ store }) && resolvePopoutAutoLaunch({ store, env })) {
+    const launchPrefs = readIslandLaunchPrefs({ store, env });
+    const result = await runner(launchPrefs);
+    return { attempted: true, reason: "auto_launch", state: launchPrefs, result };
+  }
+  return { attempted: false, reason: "none" };
+}
+
+export function resolvePopoutAutoLaunch({ store = null, env = process.env } = {}) {
+  let cfgSnap = null;
+  try {
+    cfgSnap = getConfigSnapshot({ env });
+  } catch {}
+  if (cfgSnap?.sources?.islandAutoLaunch === "env") {
+    return Boolean(cfgSnap.values.islandAutoLaunch);
+  }
+  if (!store && typeof _popoutLivePrefs.autoLaunch === "boolean") {
+    return _popoutLivePrefs.autoLaunch;
+  }
+  try {
+    const targetStore = store || getRuntimeStore();
+    if (targetStore && typeof targetStore.getMeta === "function") {
+      const raw = targetStore.getMeta(ISLAND_AUTO_LAUNCH_META_KEY, "");
+      if (raw === "0") {
+        if (!store) _popoutLivePrefs.autoLaunch = false;
+        return false;
+      }
+      if (raw === "1") {
+        if (!store) _popoutLivePrefs.autoLaunch = true;
+        return true;
+      }
+    }
+  } catch {}
+  return Boolean(cfgSnap?.values?.islandAutoLaunch);
 }
 
 function resolvePopoutShowQuota({ store = null } = {}) {
@@ -437,6 +565,7 @@ export function attachIslandChild(child, spec) {
       const wasActive = _popoutIslandChild === child;
       if (wasActive) {
         _popoutIslandChild = null;
+        _islandAutoFollowState = { convId: "", lastAppliedHostFocusTs: 0, lastAnchorTs: 0 };
         if (_popoutMode === "island") {
           _popoutMode = "";
           _popoutBrowser = "";
@@ -457,12 +586,14 @@ export function attachIslandChild(child, spec) {
       }
       if (code === 0) {
         clearIslandRestoreState();
+        markIslandSessionDismissed();
         return;
       }
       console.error(
         `[agy-dart popout] island exited unexpectedly (code=${code ?? "null"}, signal=${signal || "none"})`
       );
       clearIslandRestoreState();
+      markIslandSessionDismissed();
     });
     child.once("close", () => {
       clearActiveRef();
@@ -501,7 +632,7 @@ function notifyIslandSubscribers(reason = "mutation") {
   }
 }
 const POPOUT_ALLOWED_KEYS = new Set(["action", "enabled", "width", "height", "focusExisting", "alwaysOnTop", "conversationId", "theme", "palette", "lang"]);
-const POPOUT_ALLOWED_ACTIONS = new Set(["open", "status", "setAlwaysOnTop", "setTheme", "setShowQuota", "setHostOnly"]);
+const POPOUT_ALLOWED_ACTIONS = new Set(["open", "status", "setAlwaysOnTop", "setTheme", "setShowQuota", "setHostOnly", "setAutoLaunch"]);
 const POPOUT_ALLOWED_THEMES = new Set(["light", "mocha"]);
 const POPOUT_ALLOWED_PALETTES = new Set(["macaron", "sakura", "unit00", "kairos", "pandora", "echo3", "classic"]);
 const POPOUT_ALLOWED_LANGS = new Set(["zh", "en"]);
@@ -1143,8 +1274,18 @@ function syncAnnotationViewHostFocus(store = null, nowMs = Date.now()) {
       isSubagentFn: (cid) => isSidecarConversationSubagent(cid, { store: activeStore })
     });
   }
+  const observedFloorTs = Math.max(
+    Number(_lastObservedAnnotationView.viewMs || 0),
+    Number(_lastSidecarHostFocus.ts || 0)
+  );
   const prevConvId =
-    _lastObservedAnnotationView.conversationId || _lastSidecarHostFocus.conversationId || "";
+    (_islandAutoFollowState.convId &&
+    Number(_islandAutoFollowState.lastAnchorTs || 0) > observedFloorTs
+      ? _islandAutoFollowState.convId
+      : "") ||
+    _lastObservedAnnotationView.conversationId ||
+    _lastSidecarHostFocus.conversationId ||
+    "";
   const obs = _annotationViewObserver.poll({ prevConvId, nowMs });
   const previousId = _lastObservedAnnotationView.conversationId;
   if (previousId && previousId !== obs?.conversationId && isSidecarConversationSubagent(previousId, { store: activeStore })) {
@@ -1210,7 +1351,7 @@ export function closePopoutCompanionServer() {
   _popoutCompanionToken = "";
   _popoutCompanionStartPromise = null;
   _popoutSupportsPin = null;
-  _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", showQuota: null, hostOnly: null, prefsSeq: 0, focusSeq: 0 };
+  _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", showQuota: null, hostOnly: null, autoLaunch: null, prefsSeq: 0, focusSeq: 0 };
   const serversToClose = pendingSrv && pendingSrv !== srv ? [srv, pendingSrv] : [srv];
   for (const target of serversToClose) {
     if (!target) continue;
@@ -1365,7 +1506,7 @@ export async function handlePopoutMutation(
     return {
       ok: false,
       status: 400,
-      error: "Invalid 'action' value: expected 'open', 'status', 'setAlwaysOnTop', 'setTheme', 'setShowQuota', or 'setHostOnly'"
+      error: "Invalid 'action' value: expected 'open', 'status', 'setAlwaysOnTop', 'setTheme', 'setShowQuota', 'setHostOnly', or 'setAutoLaunch'"
     };
   }
   const normalizedTheme =
@@ -1421,6 +1562,7 @@ export async function handlePopoutMutation(
       lang: resolvePopoutLiveLang({ env }),
       showQuota: resolvePopoutShowQuota(),
       hostOnly: resolvePopoutHostOnly(),
+      autoLaunch: resolvePopoutAutoLaunch({ env }),
       prefsSeq: _popoutLivePrefs.prefsSeq,
       focusSeq: _popoutLivePrefs.focusSeq,
       ...(_popoutMode ? { mode: _popoutMode } : {})
@@ -1505,6 +1647,45 @@ export async function handlePopoutMutation(
     return {
       ok: true,
       hostOnly: nextHostOnly,
+      prefsSeq: _popoutLivePrefs.prefsSeq
+    };
+  }
+
+  if (action === "setAutoLaunch") {
+    if (typeof data.enabled !== "boolean") {
+      return { ok: false, status: 400, error: "Field 'enabled' must be a boolean" };
+    }
+    const nextAutoLaunch = Boolean(data.enabled);
+    try {
+      const store = getRuntimeStore();
+      if (store && typeof store.setMeta === "function") {
+        store.setMeta(ISLAND_AUTO_LAUNCH_META_KEY, nextAutoLaunch ? "1" : "0");
+      }
+      if (nextAutoLaunch) {
+        clearIslandSessionDismissed({ store });
+        if (isLiveIslandChild()) {
+          saveIslandLaunchPrefs(
+            {
+              theme: _popoutLivePrefs.theme,
+              palette: _popoutLivePrefs.palette,
+              lang: resolvePopoutLiveLang({ env }),
+              alwaysOnTop: _popoutAlwaysOnTop
+            },
+            { store, env }
+          );
+        }
+      }
+    } catch {}
+    _popoutLivePrefs = {
+      ..._popoutLivePrefs,
+      autoLaunch: nextAutoLaunch,
+      prefsSeq: _popoutLivePrefs.prefsSeq + 1
+    };
+    notifyIslandSubscribers("setAutoLaunch");
+    return {
+      ok: true,
+      autoLaunch: resolvePopoutAutoLaunch({ env }),
+      persistedAutoLaunch: nextAutoLaunch,
       prefsSeq: _popoutLivePrefs.prefsSeq
     };
   }
@@ -1641,6 +1822,7 @@ export async function handlePopoutMutation(
       ...(effectiveLang ? { lang: effectiveLang } : {}),
       showQuota: resolvePopoutShowQuota(),
       hostOnly: resolvePopoutHostOnly(),
+      autoLaunch: resolvePopoutAutoLaunch({ env }),
       parentPid: process.pid,
       ...(typeof data.conversationId === "string" && data.conversationId.trim() ? { conversationId: data.conversationId.trim() } : {}),
       ...(openWindowFn === openPopoutCompanionWindow ? { onIslandSpawned: attachIslandChild } : {}),
@@ -1666,6 +1848,7 @@ export async function handlePopoutMutation(
         !openRes.suppressedInTest &&
         (openRes.launched || openRes.focusedExisting)
       ) {
+        clearIslandSessionDismissed();
         saveIslandRestoreState({
           theme: _popoutLivePrefs.theme,
           palette: _popoutLivePrefs.palette,
@@ -1803,6 +1986,7 @@ export function closeRuntimeStore() {
   stopWatchdogMonitor();
   closePopoutCompanionServer();
   _lastSidecarHostFocus = { conversationId: "", ts: 0, title: "" };
+  _islandAutoFollowState = { convId: "", lastAppliedHostFocusTs: 0, lastAnchorTs: 0 };
   _annotationViewObserver?.reset?.();
   _annotationViewObserver = null;
   _lastObservedAnnotationView = { conversationId: "", viewMs: 0 };
@@ -5287,6 +5471,212 @@ function isIslandBusyPhase(phase) {
   return phase === "LLM_INFLIGHT" || phase === "TOOL_RUNNING" || phase === "THINKING";
 }
 
+function isValidIslandConvId(raw) {
+  if (typeof raw !== "string") return false;
+  const s = raw.trim();
+  return Boolean(
+    s &&
+      s !== "default" &&
+      s !== "__unbound__" &&
+      s !== "all" &&
+      s !== "app" &&
+      s !== "lifetime" &&
+      isSafeConversationId(s)
+  );
+}
+
+function isStaleRetiredIslandSession(sess) {
+  if (!sess || typeof sess !== "object") return false;
+  return sess.subphase === "stale_cleanup" || sess.subphase === "disabled";
+}
+
+export function getIslandSessionUserTurnTs(sess) {
+  if (!sess || typeof sess !== "object") return 0;
+  const explicitUserTurn = Number(sess.lastUserTurnTs || 0);
+  if (sess.lastTurnSynthetic === true) {
+    return Number.isFinite(explicitUserTurn) && explicitUserTurn > 0 ? Math.floor(explicitUserTurn) : 0;
+  }
+  if (Number.isFinite(explicitUserTurn) && explicitUserTurn > 0) return Math.floor(explicitUserTurn);
+  const started = Number(sess.startedTs || 0);
+  if (Number.isFinite(started) && started > 0) return Math.floor(started);
+  const act = Number(sess.lastActivityTs || 0);
+  return Number.isFinite(act) && act > 0 ? Math.floor(act) : 0;
+}
+
+export function resolveIslandAutoFollowConversation({
+  sessions = [],
+  watchdogEnabled = true,
+  lastHostFocused = null,
+  lastPrimaryTurn = null,
+  state = _islandAutoFollowState,
+  isDisqualifiedFn = null
+} = {}) {
+  const targetState = state && typeof state === "object"
+    ? state
+    : { convId: "", lastAppliedHostFocusTs: 0, lastAnchorTs: 0 };
+  const allSessions = watchdogEnabled !== false && Array.isArray(sessions) ? sessions : [];
+
+  const isSessionDisqualified = (cid) => {
+    if (!isValidIslandConvId(cid)) return true;
+    const clean = cid.trim();
+    if (
+      allSessions.some(
+        (s) => s && s.conversationId === clean && (s.isSubagent === true || s.isCliSession === true)
+      )
+    ) {
+      return true;
+    }
+    if (typeof isDisqualifiedFn === "function") {
+      try {
+        if (isDisqualifiedFn(clean)) return true;
+      } catch {}
+    }
+    return false;
+  };
+
+  const primary = allSessions.filter(
+    (s) => s && s.isSubagent !== true && s.isCliSession !== true && isValidIslandConvId(s.conversationId)
+  );
+  const eligible = primary.filter((s) => !isStaleRetiredIslandSession(s));
+  const pool = eligible.length > 0 ? [...eligible] : [...primary];
+
+  if (
+    lastPrimaryTurn &&
+    typeof lastPrimaryTurn === "object" &&
+    isValidIslandConvId(lastPrimaryTurn.conversationId)
+  ) {
+    const ptId = lastPrimaryTurn.conversationId.trim();
+    const ptTs = Number.isFinite(Number(lastPrimaryTurn.ts)) && Number(lastPrimaryTurn.ts) > 0
+      ? Math.floor(Number(lastPrimaryTurn.ts))
+      : 0;
+    if (ptTs > 0 && !isSessionDisqualified(ptId)) {
+      const existingIdx = pool.findIndex((s) => s.conversationId === ptId);
+      if (existingIdx < 0) {
+        pool.push({
+          conversationId: ptId,
+          phase: "IDLE",
+          lastUserTurnTs: ptTs,
+          lastTurnSynthetic: false,
+          lastActivityTs: ptTs,
+          convTitle: typeof lastPrimaryTurn.title === "string" ? lastPrimaryTurn.title : "",
+          isSubagent: false,
+          isCliSession: false
+        });
+      } else {
+        const existing = pool[existingIdx];
+        if (ptTs > getIslandSessionUserTurnTs(existing)) {
+          pool[existingIdx] = {
+            ...existing,
+            lastUserTurnTs: ptTs,
+            lastTurnSynthetic: false,
+            lastActivityTs: Math.max(Number(existing.lastActivityTs || 0), ptTs),
+            ...(isStaleRetiredIslandSession(existing) ? { subphase: "idle" } : {}),
+            ...(!existing.convTitle && typeof lastPrimaryTurn.title === "string" && lastPrimaryTurn.title
+              ? { convTitle: lastPrimaryTurn.title }
+              : {})
+          };
+        }
+      }
+    }
+  }
+
+  pool.sort((a, b) => {
+    const turnDiff = getIslandSessionUserTurnTs(b) - getIslandSessionUserTurnTs(a);
+    if (turnDiff !== 0) return turnDiff;
+    const aActive = a.phase && a.phase !== "IDLE" && a.lastTurnSynthetic !== true ? 1 : 0;
+    const bActive = b.phase && b.phase !== "IDLE" && b.lastTurnSynthetic !== true ? 1 : 0;
+    if (bActive !== aActive) return bActive - aActive;
+    return Number(b.lastActivityTs || 0) - Number(a.lastActivityTs || 0);
+  });
+
+  const topTurnSess = pool.find((s) => getIslandSessionUserTurnTs(s) > 0) || pool[0] || null;
+  const topTurnTs = topTurnSess ? getIslandSessionUserTurnTs(topTurnSess) : 0;
+
+  const hostFocusId =
+    lastHostFocused && isValidIslandConvId(lastHostFocused.conversationId)
+      ? lastHostFocused.conversationId.trim()
+      : "";
+  const hostFocusTs =
+    hostFocusId && Number.isFinite(Number(lastHostFocused.ts)) && Number(lastHostFocused.ts) > 0
+      ? Math.floor(Number(lastHostFocused.ts))
+      : 0;
+  const validHostFocus = Boolean(hostFocusId && hostFocusTs > 0 && !isSessionDisqualified(hostFocusId));
+
+  const currentIsDisqualified = Boolean(targetState.convId && isSessionDisqualified(targetState.convId));
+  if (currentIsDisqualified) {
+    targetState.lastAnchorTs = 0;
+  }
+
+  let nextConvId = "";
+  let nextAnchorTs = Number(targetState.lastAnchorTs || 0);
+  let switchedViaHostFocus = false;
+
+  const hostFocusBeatsTopTurn =
+    targetState.convId && !currentIsDisqualified
+      ? hostFocusTs >= Math.max(topTurnTs, Number(targetState.lastAnchorTs || 0)) - 500
+      : hostFocusTs >= topTurnTs;
+
+  if (validHostFocus && hostFocusTs > Number(targetState.lastAppliedHostFocusTs || 0)) {
+    if (currentIsDisqualified || hostFocusBeatsTopTurn) {
+      targetState.lastAppliedHostFocusTs = Math.max(Number(targetState.lastAppliedHostFocusTs || 0), hostFocusTs);
+      if (hostFocusTs > nextAnchorTs) nextAnchorTs = hostFocusTs;
+      nextConvId = hostFocusId;
+      switchedViaHostFocus = true;
+    } else if (topTurnSess && topTurnTs > hostFocusTs) {
+      targetState.lastAppliedHostFocusTs = Math.max(Number(targetState.lastAppliedHostFocusTs || 0), hostFocusTs);
+    }
+  } else if (validHostFocus && currentIsDisqualified) {
+    targetState.lastAppliedHostFocusTs = Math.max(Number(targetState.lastAppliedHostFocusTs || 0), hostFocusTs);
+    if (hostFocusTs > nextAnchorTs) nextAnchorTs = hostFocusTs;
+    nextConvId = hostFocusId;
+    switchedViaHostFocus = true;
+  }
+
+  if (!nextConvId && topTurnSess) {
+    const curSess =
+      targetState.convId && !currentIsDisqualified
+        ? pool.find((s) => s.conversationId === targetState.convId) || null
+        : null;
+    const curTurnTs = curSess ? getIslandSessionUserTurnTs(curSess) : 0;
+    const effectiveAnchorTs = Math.max(
+      Number(targetState.lastAnchorTs || 0),
+      curTurnTs,
+      Number(targetState.lastAppliedHostFocusTs || 0)
+    );
+
+    if (!targetState.convId || currentIsDisqualified) {
+      nextConvId = topTurnSess.conversationId;
+      nextAnchorTs = Math.max(nextAnchorTs, topTurnTs);
+    } else if (
+      topTurnSess.conversationId !== targetState.convId &&
+      !isStaleRetiredIslandSession(topTurnSess) &&
+      topTurnTs > effectiveAnchorTs
+    ) {
+      nextConvId = topTurnSess.conversationId;
+      nextAnchorTs = Math.max(nextAnchorTs, topTurnTs);
+    } else if (curTurnTs > Number(targetState.lastAnchorTs || 0)) {
+      targetState.lastAnchorTs = curTurnTs;
+    }
+  }
+
+  if (nextConvId) {
+    targetState.convId = nextConvId;
+    targetState.lastAnchorTs = Math.max(Number(targetState.lastAnchorTs || 0), nextAnchorTs);
+    if (switchedViaHostFocus) {
+      targetState.lastAppliedHostFocusTs = Math.max(Number(targetState.lastAppliedHostFocusTs || 0), hostFocusTs);
+    }
+    return { conversationId: targetState.convId, switchedViaHostFocus };
+  }
+
+  if (currentIsDisqualified) {
+    targetState.convId = "";
+    targetState.lastAnchorTs = 0;
+    return { conversationId: "", switchedViaHostFocus: false };
+  }
+
+  return { conversationId: targetState.convId || "", switchedViaHostFocus: false };
+}
+
 export function getIslandStatePayload(
   data = {},
   { env = process.env, platform = process.platform, quotaCoordinator = defaultQuotaCoordinator } = {}
@@ -5314,58 +5704,77 @@ export function getIslandStatePayload(
     lang: resolvePopoutLiveLang({ env }),
     showQuota: resolvePopoutShowQuota(),
     hostOnly: resolvePopoutHostOnly(),
+    autoLaunch: resolvePopoutAutoLaunch({ env }),
     prefsSeq: _popoutLivePrefs.prefsSeq,
     focusSeq: _popoutLivePrefs.focusSeq,
     ...(_popoutMode ? { mode: _popoutMode } : {})
   };
 
+  const store = getRuntimeStore();
   const wd = getWatchdogPayload({
     scope: "conversation",
     ...(requestedConvId ? { conversationId: requestedConvId } : {})
   });
   const sessions = Array.isArray(wd?.sessions) ? wd.sessions : [];
+  const hf = wd?.lastHostFocused || status.lastHostFocused || null;
+  const lastPrimaryTurn =
+    store && typeof store.getLastPrimaryTurn === "function" ? store.getLastPrimaryTurn() : null;
 
   let resolvedConvId = requestedConvId;
   if (autoFollow) {
-    let bestId = "";
-    let bestTs = 0;
-    const hf = wd?.lastHostFocused || status.lastHostFocused || null;
-    if (hf && typeof hf.conversationId === "string" && hf.conversationId.trim()) {
-      const hfTs = Number.isFinite(Number(hf.ts)) ? Math.floor(Number(hf.ts)) : 0;
-      if (hfTs >= bestTs) {
-        bestTs = hfTs;
-        bestId = hf.conversationId.trim();
+    const allowDefaultDb = isDefaultRuntimeStoreDb(store);
+    const followRes = resolveIslandAutoFollowConversation({
+      sessions,
+      watchdogEnabled: wd?.enabled !== false,
+      lastHostFocused: hf,
+      lastPrimaryTurn,
+      state: _islandAutoFollowState,
+      isDisqualifiedFn: (cid) => {
+        if (isSidecarConversationSubagent(cid, { store })) return true;
+        const leaseTx = readWatchdogLease(store, cid)?.transcriptPath;
+        const txPath =
+          leaseTx || (allowDefaultDb ? resolveCandidateTranscriptPath(cid, { allowDefaultDb }) : "");
+        return Boolean(txPath && isCliTranscriptPath(txPath));
       }
-    }
-    for (const s of sessions) {
-      if (!s || s.isSubagent === true || typeof s.conversationId !== "string" || !s.conversationId.trim()) {
-        continue;
-      }
-      const sTs = Number.isFinite(Number(s.lastActivityTs)) ? Math.floor(Number(s.lastActivityTs)) : 0;
-      const busy = isIslandBusyPhase(s.phase);
-      if (busy && sTs > bestTs) {
-        bestTs = sTs;
-        bestId = s.conversationId.trim();
-      } else if (!bestId && sTs > bestTs) {
-        bestTs = sTs;
-        bestId = s.conversationId.trim();
-      }
-    }
-    if (bestId) {
-      resolvedConvId = bestId;
+    });
+    if (followRes.conversationId) {
+      resolvedConvId = followRes.conversationId;
     }
   }
 
   let activePhase = "IDLE";
+  let matchedSession = null;
   if (resolvedConvId) {
-    const matched = sessions.find(
-      (s) => s && s.isSubagent !== true && s.conversationId === resolvedConvId
-    );
-    if (matched && typeof matched.phase === "string" && matched.phase.trim()) {
-      activePhase = matched.phase.trim();
+    matchedSession =
+      sessions.find((s) => s && s.isSubagent !== true && s.conversationId === resolvedConvId) || null;
+    if (matchedSession && typeof matchedSession.phase === "string" && matchedSession.phase.trim()) {
+      activePhase = matchedSession.phase.trim();
     }
   }
   const isBusy = isIslandBusyPhase(activePhase);
+
+  let activeConversationTitle = "";
+  if (resolvedConvId && isValidIslandConvId(resolvedConvId)) {
+    const rawTitle =
+      (matchedSession && (matchedSession.convTitle || matchedSession.workspaceLabel)) ||
+      (hf && hf.conversationId === resolvedConvId && hf.title) ||
+      (lastPrimaryTurn && lastPrimaryTurn.conversationId === resolvedConvId && lastPrimaryTurn.title) ||
+      (() => {
+        try {
+          const allowDefaultDb = isDefaultRuntimeStoreDb(store);
+          if (!allowDefaultDb) return "";
+          return lookupConversationSummary(resolvedConvId, { allowDefaultDb })?.title || "";
+        } catch {
+          return "";
+        }
+      })() ||
+      "";
+    activeConversationTitle = String(rawTitle || "")
+      .replace(/[\x00-\x1f\x7f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 64);
+  }
 
   const kv = getCacheDiagPayload({
     scope: "conversation",
@@ -5410,6 +5819,7 @@ export function getIslandStatePayload(
     status,
     autoFollow,
     activeConversationId: resolvedConvId,
+    activeConversationTitle,
     activePhase,
     isBusy,
     hasUsage,
@@ -5505,6 +5915,7 @@ export function createStandaloneServer({
             l: payload.status.lang,
             sq: payload.status.showQuota,
             ho: payload.status.hostOnly,
+            al: payload.status.autoLaunch,
             ps: payload.status.prefsSeq,
             fs: payload.status.focusSeq,
             hf: payload.status.lastHostFocused?.conversationId || "",
@@ -5513,6 +5924,7 @@ export function createStandaloneServer({
         : null,
       af: payload.autoFollow,
       cid: payload.activeConversationId,
+      ctitle: payload.activeConversationTitle || "",
       ph: payload.activePhase,
       b: payload.isBusy,
       u: payload.hasUsage,
@@ -6363,6 +6775,7 @@ if (isDirectRun) {
       env: process.env,
       onHostGone: () => {
         clearIslandRestoreState();
+        clearIslandSessionDismissed();
         void shutdownCleanly(0);
       }
     });
@@ -6524,6 +6937,7 @@ if (isDirectRun) {
           lang: resolvePopoutLiveLang({ env: process.env }),
           showQuota: resolvePopoutShowQuota(),
           hostOnly: resolvePopoutHostOnly(),
+          autoLaunch: resolvePopoutAutoLaunch({ env: process.env }),
           parentPid: process.pid,
           onIslandSpawned: attachIslandChild,
           preferredBrowser

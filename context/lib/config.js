@@ -116,6 +116,7 @@ export const CONFIG_DEFAULTS = Object.freeze({
   remoteNotifyTimeoutMs: 5000,
   popoutBrowser: "auto",
   popoutBrowserPath: "",
+  islandAutoLaunch: false,
   uiLang: "en"
 });
 
@@ -1081,6 +1082,11 @@ export function getConfigSnapshot(options = {}) {
     "popoutBrowserPath",
     parsePopoutBrowserPath(env?.AGY_DART_POPOUT_BROWSER_PATH),
     parsePopoutBrowserPath(cfg.popoutBrowserPath)
+  );
+  pick(
+    "islandAutoLaunch",
+    parseEnvBool(env?.AGY_DART_ISLAND_AUTO_LAUNCH),
+    cfgBool("islandAutoLaunch")
   );
   pick("uiLang", parseUiLang(env?.AGY_DART_LANG), parseUiLang(cfg.uiLang));
 

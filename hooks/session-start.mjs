@@ -288,9 +288,15 @@ async function main() {
             typeof store.hasOtherActivePrimarySession === "function" &&
             store.hasOtherActivePrimarySession(convId);
           if (!hasOtherPrimary) {
-            store.clearSessionOverrides();
+            store.clearSessionOverrides({ preserveIslandRestore: true });
           }
           store.maybeRunDailyMaintenance(14);
+          if (convId && typeof store.recordLastPrimaryTurn === "function") {
+            store.recordLastPrimaryTurn(convId, {
+              source: "SessionStart",
+              cwd: workspaceDir || ""
+            });
+          }
         }
         if (workspaceDir && convId && typeof store.recordSessionWorkspace === "function") {
           store.recordSessionWorkspace(convId, workspaceDir, {

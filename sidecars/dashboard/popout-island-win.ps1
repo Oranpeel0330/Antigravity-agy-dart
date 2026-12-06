@@ -13,6 +13,7 @@ $initLang = if ($env:AGY_DART_ISLAND_LANG) { $env:AGY_DART_ISLAND_LANG.Trim().To
 $initPin = if ($env:AGY_DART_ISLAND_PIN -eq "0") { $false } else { $true }
 $initShowQuota = if ($env:AGY_DART_ISLAND_SHOW_QUOTA -eq "0") { $false } else { $true }
 $initHostOnly = if ($env:AGY_DART_ISLAND_HOST_ONLY -eq "0") { $false } else { $true }
+$initAutoLaunch = ($env:AGY_DART_ISLAND_AUTO_LAUNCH -eq "1")
 $initConvId = if ($env:AGY_DART_ISLAND_CONV_ID) { $env:AGY_DART_ISLAND_CONV_ID.Trim() } else { "" }
 $isDemoMode = ($env:AGY_DART_ISLAND_DEMO -eq "1")
 $parentPid = 0
@@ -2062,6 +2063,14 @@ $xamlString = @'
                   <Border x:Name="Tick7" Grid.Column="6" Width="1.4" Height="5.5" HorizontalAlignment="Right" VerticalAlignment="Top"/>
                 </Grid>
               </Grid>
+              <TextBlock
+                x:Name="ActiveConvSubtitle"
+                Text=""
+                FontSize="9.5"
+                FontWeight="Medium"
+                TextTrimming="CharacterEllipsis"
+                Margin="0,5,0,0"
+                Visibility="Collapsed"/>
             </StackPanel>
           </Border>
 
@@ -2186,7 +2195,7 @@ $el = @{}
   "QuotaToggleBtn", "QuotaToggleArc", "QuotaToggleNeedle", "QuotaTogglePivot",
   "HostOnlyBtn", "HostOnlyFrame", "HostOnlyPill",
   "LockExpandBtn", "LockExpandIcon", "ThemeBtn", "ThemeIconRing", "ThemeIconHalf", "RefreshBtn", "RefreshIcon", "CloseBtn", "CloseIcon",
-  "HeroBox", "HeroLabel", "HeroTokens", "PctPill", "HeroPct", "WatermarkPill", "HeroWatermark",
+  "HeroBox", "HeroLabel", "HeroTokens", "PctPill", "HeroPct", "WatermarkPill", "HeroWatermark", "ActiveConvSubtitle",
   "HeroTrack", "HeroTrackInner", "HeroFill", "ThermBulbOuter", "ThermBulbFill", "ThermNeckBridge",
   "Tick1", "Tick2", "Tick3", "Tick4", "Tick5", "Tick6", "Tick7",
   "TtlLabel", "TtlValueText", "TtlTrack", "TtlFill",
@@ -2607,6 +2616,9 @@ $state = @{
   Topmost                  = $initPin
   AutoFollow               = $true
   ActiveConvId             = $initConvId
+  ActiveConvTitle          = ""
+  AppliedConvSig           = ""
+  AppliedConvSubVisible    = $false
   LockedConvId             = ""
   ActivePhase              = "IDLE"
   IsBusy                   = $false
@@ -2647,6 +2659,11 @@ $state = @{
   HostOnlyPersistInFlight  = $false
   HostOnlyPendingValue     = $null
   AppliedHostOnly          = $null
+  AutoLaunch               = $initAutoLaunch
+  LocalAutoLaunchTouched   = $false
+  AutoLaunchPersistInFlight = $false
+  AutoLaunchPendingValue   = $null
+  AppliedAutoLaunch        = $null
   LastQuotaResetTriggerUtc = [DateTime]::MinValue
   ContextOpen              = $false
   FocusHoldUntil           = [DateTime]::MinValue
@@ -2783,6 +2800,9 @@ function Get-Text([string]$key) {
     "tipHostOnlyOn"     { return $(if ($isZh) { "仅在 Antigravity 内显示：已开启（切去其他程序自动隐藏，点击改为全局悬浮）" } else { "Antigravity-only: ON (hides in other apps; click for global float)" }) }
     "tipHostOnlyOff"    { return $(if ($isZh) { "全局悬浮显示（切去其他程序仍置顶，点击改为仅在 Antigravity 内显示）" } else { "Global float: ON (stays over other apps; click for Antigravity-only)" }) }
     "menuHostOnly"      { return $(if ($isZh) { "仅在 Antigravity 内显示（切程序自动隐藏）" } else { "Only Show in Antigravity (Auto-Hide)" }) }
+    "menuAutoLaunch"    { return $(if ($isZh) { "随 Antigravity 启动自动打开悬浮小窗" } else { "Auto-Open on Antigravity Startup" }) }
+    "followPrefix"      { return $(if ($isZh) { "跟随：" } else { "Following: " }) }
+    "lockedPrefix"      { return $(if ($isZh) { "锁定：" } else { "Locked: " }) }
     default             { return $key }
   }
 }
@@ -3073,6 +3093,83 @@ function Set-IslandHostOnly([bool]$enabled, [bool]$persist = $true) {
   }
 }
 
+function Update-AutoLaunchMenu([bool]$force = $false) {
+  if ($force -or ($state.AppliedAutoLaunch -ne $state.AutoLaunch)) {
+    if ($script:miAutoLaunch) {
+      $script:miAutoLaunch.IsChecked = [bool]$state.AutoLaunch
+    }
+    $state.AppliedAutoLaunch = $state.AutoLaunch
+  }
+}
+
+function Flush-AutoLaunchPersist {
+  if ($isDemoMode -or $state.AutoLaunchPersistInFlight -or ($null -eq $state.AutoLaunchPendingValue)) { return }
+  $target = [bool]$state.AutoLaunchPendingValue
+  $state.AutoLaunchPendingValue = $null
+  $state.AutoLaunchPersistInFlight = $true
+  Invoke-ApiPostAsync "/api/popout" @{ action = "setAutoLaunch"; enabled = $target } {
+    param($snap, $cbCtx)
+    $state.AutoLaunchPersistInFlight = $false
+    if ($null -ne $state.AutoLaunchPendingValue) {
+      Flush-AutoLaunchPersist
+    } elseif ($snap -and $snap.ok -and $snap.PSObject.Properties["autoLaunch"] -and ($null -ne $snap.autoLaunch)) {
+      $srvAl = [bool]$snap.autoLaunch
+      if ($state.AutoLaunch -ne $srvAl) {
+        $state.AutoLaunch = $srvAl
+        Update-AutoLaunchMenu $true
+      }
+    }
+  }
+}
+
+function Set-IslandAutoLaunch([bool]$enabled, [bool]$persist = $true) {
+  $changed = ($state.AutoLaunch -ne $enabled)
+  $state.AutoLaunch = $enabled
+  if ($persist) {
+    $state.LocalAutoLaunchTouched = $true
+  }
+  Update-AutoLaunchMenu $true
+  if ($persist -and -not $isDemoMode) {
+    $state.AutoLaunchPendingValue = $enabled
+    Flush-AutoLaunchPersist
+  }
+  if ($changed -and (-not $state.HostHidden)) {
+    $spring.PulseNudge(60.0)
+  }
+}
+
+function Update-ActiveConvVisuals([bool]$force = $false) {
+  $cid = Resolve-TargetConvId
+  $title = if ($state.ActiveConvTitle) { [string]$state.ActiveConvTitle } else { "" }
+  $sig = "$($state.Lang)|$($state.AutoFollow)|$cid|$title"
+  if (-not $force -and $state.AppliedConvSig -eq $sig) { return }
+  $state.AppliedConvSig = $sig
+
+  $prefix = if ($state.AutoFollow) { Get-Text "followPrefix" } else { Get-Text "lockedPrefix" }
+  $shortId = if ($cid -and $cid.Length -gt 8) { $cid.Substring(0, 8) } else { $cid }
+  $tipLabel = if ($title) { $title } elseif ($shortId) { $shortId } else { "" }
+  $baseTip = Get-Text "tipAuto"
+  $el["AutoFollowBtn"].ToolTip = if ($tipLabel) { "$prefix$tipLabel`n$baseTip" } else { $baseTip }
+  $el["PillView"].ToolTip = if ($tipLabel) { "$prefix$tipLabel" } else { $null }
+
+  $showSub = [bool](-not [string]::IsNullOrWhiteSpace($title))
+  if ($showSub) {
+    $el["ActiveConvSubtitle"].Text = "$prefix$title"
+    $el["ActiveConvSubtitle"].ToolTip = "$prefix$title"
+  } else {
+    $el["ActiveConvSubtitle"].Text = ""
+    $el["ActiveConvSubtitle"].ToolTip = $null
+  }
+  $visChanged = ($showSub -ne $state.AppliedConvSubVisible)
+  if ($visChanged -or $force) {
+    $el["ActiveConvSubtitle"].Visibility = if ($showSub) { [System.Windows.Visibility]::Visible } else { [System.Windows.Visibility]::Collapsed }
+    $state.AppliedConvSubVisible = $showSub
+    if ($visChanged) {
+      Recalibrate-CardHeight
+    }
+  }
+}
+
 function Update-QuotaVisuals([bool]$forceLayout = $false) {
   Update-QuotaToggleBtn $forceLayout
   $shouldShow = [bool]($state.ShowQuota -and $state.QuotaAvailable -and ($state.Quota5hPct -ge 0 -or $state.QuotaWkPct -ge 0))
@@ -3222,6 +3319,7 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
     $el["QuotaRow"].ToolTip = Get-Text "tipQuota"
     if ($script:miShowQuota) { $script:miShowQuota.Header = Get-Text "menuShowQuota" }
     if ($script:miHostOnly) { $script:miHostOnly.Header = Get-Text "menuHostOnly" }
+    if ($script:miAutoLaunch) { $script:miAutoLaunch.Header = Get-Text "menuAutoLaunch" }
     $el["CopyCompactBtn"].ToolTip = Get-Text "tipCopyCompact"
     if (-not $btnFeedbackTimer.IsEnabled) {
       $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
@@ -3234,6 +3332,8 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
     $state.AppliedKeepaliveOn = $null
     $state.AppliedShowQuota = $null
     $state.AppliedHostOnly = $null
+    $state.AppliedAutoLaunch = $null
+    $state.AppliedConvSig = ""
     $state.AppliedWatermark = ""
   }
 
@@ -3281,6 +3381,7 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
 
     $el["HeroBox"].Background = Get-CachedBrush $t.HeroBg
     $el["HeroLabel"].Foreground = Get-CachedBrush $t.TextMuted
+    $el["ActiveConvSubtitle"].Foreground = Get-CachedBrush $t.TextMuted
     $el["HeroTokens"].Foreground = Get-CachedBrush $t.TextPrimary
     $el["PctPill"].Background = $iconBg
     $el["PctPill"].BorderBrush = Get-CachedBrush $t.Divider
@@ -3551,9 +3652,11 @@ function Apply-VisualState([bool]$snapGauge = $false) {
   }
 
   $spring.SetBusyPulse([bool]($state.IsBusy -and (-not $state.HostHidden)))
+  Update-ActiveConvVisuals $snapGauge
   Update-TtlVisuals $snapGauge
   Update-QuotaVisuals $snapGauge
   Update-HostOnlyBtn $snapGauge
+  Update-AutoLaunchMenu $snapGauge
   } catch {
     [AgyDartIsland.IslandCrashLog]::Log("PS.ApplyVisualState", [string]$_)
   }
@@ -3597,6 +3700,13 @@ function Apply-IslandSnapshotJson([string]$rawJson) {
           Set-IslandHostOnly $nextHo $false
         }
       }
+      $canSyncAutoLaunch = (-not $state.AutoLaunchPersistInFlight) -and ($null -eq $state.AutoLaunchPendingValue) -and (($state.LastPrefsSeq -lt 0 -and -not $state.LocalAutoLaunchTouched) -or ($state.LastPrefsSeq -ge 0 -and $pSeq -gt $state.LastPrefsSeq))
+      if ($canSyncAutoLaunch -and $status.PSObject.Properties["autoLaunch"] -and ($null -ne $status.autoLaunch)) {
+        $nextAl = [bool]$status.autoLaunch
+        if ($state.AutoLaunch -ne $nextAl) {
+          Set-IslandAutoLaunch $nextAl $false
+        }
+      }
       if ($state.LastPrefsSeq -ge 0 -and $pSeq -gt $state.LastPrefsSeq) {
         $sPal = if ($status.palette) { [string]$status.palette } else { $themes[$state.ThemeKey].Palette }
         $sThm = if ($status.theme) { [string]$status.theme } else { $themes[$state.ThemeKey].Theme }
@@ -3636,9 +3746,15 @@ function Apply-IslandSnapshotJson([string]$rawJson) {
   $prevWatermark = $state.Watermark
   $prevKeepUsed = $state.KeepaliveUsed
 
-  if ($snap.PSObject.Properties["activeConversationId"] -and $snap.activeConversationId) {
-    $cid = [string]$snap.activeConversationId
-    if ($state.AutoFollow) { $state.ActiveConvId = $cid }
+  $snapConvId = if ($snap.PSObject.Properties["activeConversationId"] -and $snap.activeConversationId) { [string]$snap.activeConversationId } else { "" }
+  if ($snapConvId -and $state.AutoFollow) {
+    $state.ActiveConvId = $snapConvId
+  }
+  if ($snap.PSObject.Properties["activeConversationTitle"]) {
+    $canApplyTitle = $state.AutoFollow -or (-not $state.LockedConvId) -or ($snapConvId -eq $state.LockedConvId)
+    if ($canApplyTitle) {
+      $state.ActiveConvTitle = if ($null -ne $snap.activeConversationTitle) { ([string]$snap.activeConversationTitle).Trim() } else { "" }
+    }
   }
   if ($snap.PSObject.Properties["activePhase"] -and $snap.activePhase) {
     $state.ActivePhase = [string]$snap.activePhase
@@ -3759,11 +3875,12 @@ $script:legacyStep3Cb = {
     maxCount  = if ($kv -and $kv.ttlKeepalive -and $null -ne $kv.ttlKeepalive.maxCount) { [int]$kv.ttlKeepalive.maxCount } else { 1 }
   }
   $merged = @{
-    ok                   = $true
-    status               = $ctx.Status
-    autoFollow           = $state.AutoFollow
-    activeConversationId = $ctx.BestId
-    activePhase          = $ctx.ActivePhase
+    ok                      = $true
+    status                  = $ctx.Status
+    autoFollow              = $state.AutoFollow
+    activeConversationId    = $ctx.BestId
+    activeConversationTitle = if ($ctx.BestTitle) { [string]$ctx.BestTitle } else { "" }
+    activePhase             = $ctx.ActivePhase
     isBusy               = ($ctx.ActivePhase -eq "LLM_INFLIGHT" -or $ctx.ActivePhase -eq "TOOL_RUNNING" -or $ctx.ActivePhase -eq "THINKING")
     hasUsage             = $hasU
     contextTokens        = $curTok
@@ -3781,6 +3898,7 @@ $script:legacyStep2Cb = {
   param($wd, $ctx)
   if (-not $ctx -or $ctx.Gen -ne $script:legacyPollGen) { return }
   $bestId = Resolve-TargetConvId
+  $bestTitle = ""
   $activePhase = "IDLE"
   if ($wd -and $state.AutoFollow) {
     $candId = ""
@@ -3788,28 +3906,51 @@ $script:legacyStep2Cb = {
     $hf = if ($wd.lastHostFocused) { $wd.lastHostFocused } elseif ($ctx.Status -and $ctx.Status.lastHostFocused) { $ctx.Status.lastHostFocused } else { $null }
     if ($hf -and $hf.conversationId) {
       $hfTs = if ($hf.ts) { [int64]$hf.ts } else { 0 }
-      if ($hfTs -ge $bestTs) { $bestTs = $hfTs; $candId = [string]$hf.conversationId }
+      if ($hfTs -ge $bestTs) {
+        $bestTs = $hfTs
+        $candId = [string]$hf.conversationId
+        if ($hf.PSObject.Properties["title"] -and $hf.title) { $bestTitle = [string]$hf.title }
+      }
     }
     if ($wd.sessions) {
       foreach ($s in @($wd.sessions)) {
-        if (-not $s -or $s.isSubagent -eq $true -or -not $s.conversationId) { continue }
-        $sTs = if ($s.lastActivityTs) { [int64]$s.lastActivityTs } else { 0 }
-        $isAct = ($s.phase -eq "LLM_INFLIGHT" -or $s.phase -eq "TOOL_RUNNING" -or $s.phase -eq "THINKING")
-        if ($isAct -and $sTs -gt $bestTs) { $bestTs = $sTs; $candId = [string]$s.conversationId }
-        elseif (-not $candId -and $sTs -gt $bestTs) { $bestTs = $sTs; $candId = [string]$s.conversationId }
+        if (-not $s -or $s.isSubagent -eq $true -or $s.isCliSession -eq $true -or -not $s.conversationId) { continue }
+        if ($s.subphase -eq "stale_cleanup" -or $s.subphase -eq "disabled") { continue }
+        $turnTs = [int64]0
+        if ($s.PSObject.Properties["lastUserTurnTs"] -and $s.lastUserTurnTs -and [int64]$s.lastUserTurnTs -gt 0) {
+          $turnTs = [int64]$s.lastUserTurnTs
+        } elseif ($s.lastTurnSynthetic -ne $true) {
+          if ($s.PSObject.Properties["startedTs"] -and $s.startedTs -and [int64]$s.startedTs -gt 0) {
+            $turnTs = [int64]$s.startedTs
+          } elseif ($s.PSObject.Properties["lastActivityTs"] -and $s.lastActivityTs) {
+            $turnTs = [int64]$s.lastActivityTs
+          }
+        }
+        if ($turnTs -gt $bestTs) {
+          $bestTs = $turnTs
+          $candId = [string]$s.conversationId
+          $bestTitle = ""
+          if ($s.PSObject.Properties["convTitle"] -and $s.convTitle) { $bestTitle = [string]$s.convTitle }
+          elseif ($s.PSObject.Properties["workspaceLabel"] -and $s.workspaceLabel) { $bestTitle = [string]$s.workspaceLabel }
+        }
       }
     }
     if ($candId) { $bestId = $candId }
   }
   if ($wd -and $wd.sessions -and $bestId) {
     foreach ($s in @($wd.sessions)) {
-      if ($s -and $s.isSubagent -ne $true -and $s.conversationId -eq $bestId -and $s.phase) {
-        $activePhase = [string]$s.phase
+      if ($s -and $s.isSubagent -ne $true -and $s.conversationId -eq $bestId) {
+        if ($s.phase) { $activePhase = [string]$s.phase }
+        if (-not $bestTitle) {
+          if ($s.PSObject.Properties["convTitle"] -and $s.convTitle) { $bestTitle = [string]$s.convTitle }
+          elseif ($s.PSObject.Properties["workspaceLabel"] -and $s.workspaceLabel) { $bestTitle = [string]$s.workspaceLabel }
+        }
         break
       }
     }
   }
   $ctx.BestId = $bestId
+  $ctx.BestTitle = $bestTitle
   $ctx.ActivePhase = $activePhase
   $diagBody = @{ scope = "conversation" }
   if ($bestId) { $diagBody["conversationId"] = $bestId }
@@ -3837,6 +3978,7 @@ function Poll-LegacyTelemetryAsync {
     Gen         = $script:legacyPollGen
     Status      = $null
     BestId      = ""
+    BestTitle   = ""
     ActivePhase = "IDLE"
   }
   Invoke-ApiPostAsync "/api/popout" @{ action = "status" } $script:legacyStep1Cb $ctx
@@ -4395,6 +4537,14 @@ $script:miHostOnly.Add_Click({
   Set-IslandHostOnly ([bool]$script:miHostOnly.IsChecked) $true
 })
 [void]$ctx.Items.Add($script:miHostOnly)
+$script:miAutoLaunch = New-Object System.Windows.Controls.MenuItem
+$script:miAutoLaunch.Header = Get-Text "menuAutoLaunch"
+$script:miAutoLaunch.IsCheckable = $true
+$script:miAutoLaunch.IsChecked = [bool]$state.AutoLaunch
+$script:miAutoLaunch.Add_Click({
+  Set-IslandAutoLaunch ([bool]$script:miAutoLaunch.IsChecked) $true
+})
+[void]$ctx.Items.Add($script:miAutoLaunch)
 Add-MenuItem "切换置顶显示 (Always on Top)" {
   $state.Topmost = -not $state.Topmost
   if (-not $state.HostOnly) {

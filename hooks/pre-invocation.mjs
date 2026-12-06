@@ -1599,7 +1599,29 @@ async function main() {
               ? sessionId
               : resolvedParentConvId || sessionId,
           active: true,
+          isSubagent: detectedSubagent,
           source: "PreInvocation"
+        });
+      } catch {}
+    }
+
+    if (
+      !guardOnly &&
+      store &&
+      !detectedSubagent &&
+      !isKeepaliveTurn &&
+      !isBackgroundWakeup &&
+      !isMidTurnContinuation &&
+      !(transcriptPath && watchdogLeaseMod?.isCliTranscriptPath?.(transcriptPath)) &&
+      targetConvId &&
+      targetConvId !== "default" &&
+      typeof store.recordLastPrimaryTurn === "function"
+    ) {
+      try {
+        store.recordLastPrimaryTurn(targetConvId, {
+          source: "PreInvocation",
+          cwd: preInvWorkspaceCwd || "",
+          title: resolvedConvTitle || ""
         });
       } catch {}
     }

@@ -576,6 +576,7 @@ function sanitizeLeaseLinkId(raw) {
 }
 
 export const SESSION_WORKSPACE_PREFIX = "session_workspace:";
+export const LAST_PRIMARY_TURN_META_KEY = "last_primary_turn";
 const SESSION_WORKSPACE_MAX_ENTRIES = 32;
 const SESSION_WORKSPACE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_ACTIVE_WORKSPACE_MAX_AGE_MS = 10 * 60 * 1000;
@@ -1554,12 +1555,83 @@ export class SettingsMaintenanceMethods {
   }
 
   /** Clear all session-level overrides so new sessions start with lifetime defaults */
-  clearSessionOverrides() {
+  clearSessionOverrides(options = {}) {
+    const preserveIslandRestore = Boolean(
+      options && typeof options === "object" && options.preserveIslandRestore === true
+    );
     this.open();
     this._runWriteOp(() => {
-      this.db.prepare("DELETE FROM meta WHERE key LIKE '%:session:app' OR key LIKE '%:session:default'").run();
+      if (preserveIslandRestore) {
+        this.db
+          .prepare(
+            "DELETE FROM meta WHERE (key LIKE '%:session:app' OR key LIKE '%:session:default') AND key NOT IN ('island_restore_state:session:app', 'island_dismissed_session:session:app')"
+          )
+          .run();
+      } else {
+        this.db.prepare("DELETE FROM meta WHERE key LIKE '%:session:app' OR key LIKE '%:session:default'").run();
+      }
     });
     this._invalidateExplicitKeepaliveCache();
+  }
+
+  /** Record latest genuine primary-conversation turn/start for auto-follow fallback (works even when Watchdog is off) */
+  recordLastPrimaryTurn(conversationId, { ts = Date.now(), source = "", cwd = "", title = "" } = {}) {
+    const cid = sanitizeSessionWorkspaceConvId(conversationId);
+    if (!cid) return null;
+    const safeTs = Number.isFinite(Number(ts)) && Number(ts) > 0 ? Math.floor(Number(ts)) : Date.now();
+    const cleanSource = typeof source === "string" ? source.trim().slice(0, 32) : "";
+    const cleanCwd = typeof cwd === "string" && !/[\x00-\x1f\x7f]/.test(cwd) ? cwd.trim().slice(0, 512) : "";
+    const cleanTitle = typeof title === "string" ? title.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 80) : "";
+    this.open();
+    return this._withWriteTx(() => {
+      let existing = null;
+      try {
+        const raw = this.getMeta(LAST_PRIMARY_TURN_META_KEY, "");
+        if (raw && raw.startsWith("{")) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && typeof parsed.conversationId === "string") {
+            existing = parsed;
+          }
+        }
+      } catch {}
+      const existingTs = Number.isFinite(Number(existing?.ts)) ? Math.floor(Number(existing.ts)) : 0;
+      if (existing && existing.conversationId !== cid && existingTs > safeTs) {
+        return existing;
+      }
+      const sameConv = Boolean(existing && existing.conversationId === cid);
+      const entry = {
+        v: 1,
+        conversationId: cid,
+        ts: sameConv ? Math.max(safeTs, existingTs) : safeTs,
+        source: cleanSource || (sameConv ? existing.source || "" : ""),
+        ...(cleanCwd ? { cwd: cleanCwd } : sameConv && existing.cwd ? { cwd: existing.cwd } : {}),
+        ...(cleanTitle ? { title: cleanTitle } : sameConv && existing.title ? { title: existing.title } : {})
+      };
+      this.setMeta(LAST_PRIMARY_TURN_META_KEY, JSON.stringify(entry));
+      return entry;
+    });
+  }
+
+  /** Read latest recorded primary-conversation turn/start metadata */
+  getLastPrimaryTurn() {
+    try {
+      const raw = this.getMeta(LAST_PRIMARY_TURN_META_KEY, "");
+      if (!raw || !raw.startsWith("{")) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      const cid = sanitizeSessionWorkspaceConvId(parsed.conversationId);
+      const ts = Number.isFinite(Number(parsed.ts)) && Number(parsed.ts) > 0 ? Math.floor(Number(parsed.ts)) : 0;
+      if (!cid || ts <= 0) return null;
+      return {
+        conversationId: cid,
+        ts,
+        source: typeof parsed.source === "string" ? parsed.source.trim().slice(0, 32) : "",
+        cwd: typeof parsed.cwd === "string" ? parsed.cwd.trim().slice(0, 512) : "",
+        title: typeof parsed.title === "string" ? parsed.title.trim().slice(0, 80) : ""
+      };
+    } catch {
+      return null;
+    }
   }
 
   /** Record or refresh the workspace directory associated with a conversation */
