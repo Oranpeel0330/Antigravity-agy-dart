@@ -4136,8 +4136,12 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
     winSrc.includes("class ComicTextVisual") &&
       winSrc.includes("CreateButtonTemplate") &&
       winSrc.includes("MountMirror") &&
+      winSrc.includes("UseHeavyWeightProperty") &&
+      winSrc.includes("SecondaryShadowBrushProperty") &&
+      winSrc.includes("FontWeights.Bold") &&
+      winSrc.includes("SkewTransform(-6.0, 0.0)") &&
       winSrc.includes('new FontFamily("Source Han Sans CN")'),
-    "WPF island must render Borderlands comic-ink outlined text strictly using Source Han Sans CN"
+    "WPF island must render Borderlands comic-ink outlined text strictly using Source Han Sans CN with Bold button templates, secondary shadow & hero skew"
   );
   assert.ok(
     winSrc.includes("Select-IslandPalette") &&
@@ -4506,6 +4510,26 @@ test("Dynamic Island performance overhaul: /api/island-state aggregation, /api/i
         "  $script:frame.Continue = $false",
         "})",
         "$spring.SetPeek($true); $spring.SetExpanded($true); $spring.PulseNudge(200.0); $spring.SetExpanded($false)",
+        "# Verify ComicTextVisual backwards-compatible 5-arg overloads + new Borderlands Bold/SecondaryShadow/Skew/Reset behavior",
+        "$bCompat = [AgyDartIsland.ComicTextVisual]::CreateButtonTemplate(11.0, $comicPrimaryFillBrush, $comicInkStrokeBrush, 2.2, 1.1)",
+        "$bBold = [AgyDartIsland.ComicTextVisual]::CreateButtonTemplate(11.0, $comicPrimaryFillBrush, $comicInkStrokeBrush, 2.2, 1.1, $false)",
+        "$probeTb = New-Object System.Windows.Controls.TextBlock; $probeTb.Text = '99k'; $probeHost = New-Object System.Windows.Controls.StackPanel; [void]$probeHost.Children.Add($probeTb)",
+        "$mCompat = [AgyDartIsland.ComicTextVisual]::MountMirror($probeTb, $comicBtnFillBrush, $comicInkStrokeBrush, 2.2, 1.0)",
+        "$mExt = [AgyDartIsland.ComicTextVisual]::MountMirror($probeTb, $comicBtnFillBrush, $comicInkStrokeBrush, 2.2, 1.0, $false, $comicPrimaryFillBrush)",
+        "Select-IslandMode 'mocha'; Select-IslandPalette 'kairos'",
+        "$kDarkStroke = $comicMirrors['HeroTokens'].Stroke.Color.ToString()",
+        "$kDarkSec = ($null -ne $comicMirrors['HeroTokens'].SecondaryShadowBrush) -and ($null -ne $comicMirrors['PillTokensText'].SecondaryShadowBrush)",
+        "$kDarkSkew = ($comicMirrors['HeroTokens'].RenderTransform -is [System.Windows.Media.SkewTransform]) -and ([Math]::Abs($comicMirrors['HeroTokens'].RenderTransform.AngleX - (-6.0)) -lt 0.01)",
+        "$kBtnVis = $el['CopyPromptBtn'].ContentTemplate.LoadContent()",
+        "$kBtnBold = ($kBtnVis -is [AgyDartIsland.ComicTextVisual]) -and (-not $kBtnVis.UseHeavyWeight)",
+        "Select-IslandMode 'light'; Select-IslandPalette 'pandora'",
+        "$pLightStroke = $comicMirrors['HeroTokens'].Stroke.Color.ToString()",
+        "$pLightSecNull = ($null -eq $comicMirrors['HeroTokens'].SecondaryShadowBrush) -and ($null -eq $comicMirrors['PillTokensText'].SecondaryShadowBrush)",
+        "Select-IslandPalette 'echo3'",
+        "$eLightStroke = $comicMirrors['HeroTokens'].Stroke.Color.ToString()",
+        "Select-IslandPalette 'macaron'",
+        "$resetOk = ($null -eq $comicMirrors['HeroTokens'].RenderTransform) -and ($null -eq $comicMirrors['HeroTokens'].SecondaryShadowBrush) -and ($null -eq $comicMirrors['PillTokensText'].SecondaryShadowBrush) -and ($null -eq $el['CopyPromptBtn'].ContentTemplate)",
+        "$comicCheck = ($null -ne $bCompat) -and ($null -ne $bBold) -and $mCompat.UseHeavyWeight -and (-not $mExt.UseHeavyWeight) -and ($null -ne $mExt.SecondaryShadowBrush) -and ($kDarkStroke -eq '#FF050608') -and $kDarkSec -and $kDarkSkew -and $kBtnBold -and ($pLightStroke -eq '#FF141414') -and $pLightSecNull -and ($eLightStroke -eq '#FF101929') -and $resetOk",
         "Invoke-ApiPostAsync '/api/handoff' @{ scope = 'conversation' } { param($snap, $cbCtx) if ($snap -and $snap.markdown) { $script:handoffOut = [string]$snap.markdown } }",
         "$netClient.StartStream($true, '')",
         "$script:doneTimer.Start()",
@@ -4515,7 +4539,7 @@ test("Dynamic Island performance overhaul: /api/island-state aggregation, /api/i
         "$spring.Dispose()",
         "try { $singleMutex.ReleaseMutex() } catch {}",
         "try { $singleMutex.Dispose() } catch {}",
-        "Write-Output ('RUNTIME_OK|handoff=' + $script:handoffOut + '|conv=' + $state.ActiveConvId + '|phase=' + $state.ActivePhase + '|tok=' + $state.ContextTokens + '|ka=' + $state.KeepaliveOn + '/' + $state.KeepaliveMax + '|wm=' + $state.Watermark)",
+        "Write-Output ('RUNTIME_OK|handoff=' + $script:handoffOut + '|conv=' + $state.ActiveConvId + '|phase=' + $state.ActivePhase + '|tok=' + $state.ContextTokens + '|ka=' + $state.KeepaliveOn + '/' + $state.KeepaliveMax + '|wm=' + $state.Watermark + '|comic=' + $comicCheck)",
         "'@",
         "$tmpPs = Join-Path ([System.IO.Path]::GetTempPath()) ('agy-island-rt-' + [Guid]::NewGuid().ToString('N') + '.ps1')",
         "try {",
@@ -4549,7 +4573,7 @@ test("Dynamic Island performance overhaul: /api/island-state aggregation, /api/i
         );
       });
       assert.ok(
-        out.includes("RUNTIME_OK|handoff=# Handoff Live Brief OK|conv=conv-legacy-42|phase=LLM_INFLIGHT|tok=64000|ka=True/5|wm=warn"),
+        out.includes("RUNTIME_OK|handoff=# Handoff Live Brief OK|conv=conv-legacy-42|phase=LLM_INFLIGHT|tok=64000|ka=True/5|wm=warn|comic=True"),
         `live PS 5.1 runtime test failed, got: ${out}`
       );
       assert.ok(streamHits >= 1 && stateHits >= 1 && handoffHits >= 1, "mock must observe SSE 404 -> state 404 -> legacy 3-step fallback + handoff POST");

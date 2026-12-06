@@ -748,10 +748,24 @@ namespace AgyDartIsland {
       "ShadowOffset", typeof(double), typeof(ComicTextVisual),
       new FrameworkPropertyMetadata(1.1, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
 
+    public static readonly DependencyProperty UseHeavyWeightProperty = DependencyProperty.Register(
+      "UseHeavyWeight", typeof(bool), typeof(ComicTextVisual),
+      new FrameworkPropertyMetadata(true, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty SecondaryShadowBrushProperty = DependencyProperty.Register(
+      "SecondaryShadowBrush", typeof(Brush), typeof(ComicTextVisual),
+      new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+
     private static readonly Typeface s_comicTypeface = new Typeface(
       new FontFamily("Source Han Sans CN"),
       FontStyles.Normal,
       FontWeights.Black,
+      FontStretches.Normal);
+
+    private static readonly Typeface s_comicBoldTypeface = new Typeface(
+      new FontFamily("Source Han Sans CN"),
+      FontStyles.Normal,
+      FontWeights.Bold,
       FontStretches.Normal);
 
     public ComicTextVisual() {
@@ -764,16 +778,19 @@ namespace AgyDartIsland {
     public Brush Stroke { get { return (Brush)GetValue(StrokeProperty); } set { SetValue(StrokeProperty, value); } }
     public double StrokeThickness { get { return (double)GetValue(StrokeThicknessProperty); } set { SetValue(StrokeThicknessProperty, value); } }
     public double ShadowOffset { get { return (double)GetValue(ShadowOffsetProperty); } set { SetValue(ShadowOffsetProperty, value); } }
+    public bool UseHeavyWeight { get { return (bool)GetValue(UseHeavyWeightProperty); } set { SetValue(UseHeavyWeightProperty, value); } }
+    public Brush SecondaryShadowBrush { get { return (Brush)GetValue(SecondaryShadowBrushProperty); } set { SetValue(SecondaryShadowBrushProperty, value); } }
 
     private FormattedText CreateFormattedText() {
       string txt = Text ?? string.Empty;
       double sz = Math.Max(6.0, FontSize);
+      Typeface tf = UseHeavyWeight ? s_comicTypeface : s_comicBoldTypeface;
       #pragma warning disable 0618
       return new FormattedText(
         txt,
         System.Globalization.CultureInfo.CurrentUICulture,
         FlowDirection.LeftToRight,
-        s_comicTypeface,
+        tf,
         sz,
         Brushes.Black);
       #pragma warning restore 0618
@@ -784,7 +801,9 @@ namespace AgyDartIsland {
       FormattedText ft = CreateFormattedText();
       double pad = Math.Max(0.0, StrokeThickness * 0.5);
       double sh = Math.Max(0.0, ShadowOffset);
-      return new Size(Math.Ceiling(ft.WidthIncludingTrailingWhitespace + pad * 2.0 + sh), Math.Ceiling(ft.Height + pad * 2.0 + sh));
+      double extraSh = (SecondaryShadowBrush != null && sh > 0.0) ? 1.1 : 0.0;
+      double totalSh = sh + extraSh;
+      return new Size(Math.Ceiling(ft.WidthIncludingTrailingWhitespace + pad * 2.0 + totalSh), Math.Ceiling(ft.Height + pad * 2.0 + totalSh));
     }
 
     protected override void OnRender(DrawingContext dc) {
@@ -800,6 +819,16 @@ namespace AgyDartIsland {
       pen.LineJoin = PenLineJoin.Round;
       pen.Freeze();
       double sh = Math.Max(0.0, ShadowOffset);
+      Brush secShadow = SecondaryShadowBrush;
+      if (secShadow != null && sh > 0.0) {
+        double secSh = sh + 1.1;
+        Pen secPen = new Pen(secShadow, st);
+        secPen.LineJoin = PenLineJoin.Round;
+        secPen.Freeze();
+        dc.PushTransform(new TranslateTransform(secSh, secSh));
+        dc.DrawGeometry(secShadow, secPen, geo);
+        dc.Pop();
+      }
       if (sh > 0.0) {
         dc.PushTransform(new TranslateTransform(sh, sh));
         dc.DrawGeometry(strokeBrush, pen, geo);
@@ -810,6 +839,10 @@ namespace AgyDartIsland {
     }
 
     public static DataTemplate CreateButtonTemplate(double fontSize, Brush fill, Brush stroke, double strokeThickness, double shadowOffset) {
+      return CreateButtonTemplate(fontSize, fill, stroke, strokeThickness, shadowOffset, true);
+    }
+
+    public static DataTemplate CreateButtonTemplate(double fontSize, Brush fill, Brush stroke, double strokeThickness, double shadowOffset, bool useHeavyWeight) {
       DataTemplate tpl = new DataTemplate();
       FrameworkElementFactory fef = new FrameworkElementFactory(typeof(ComicTextVisual));
       fef.SetBinding(ComicTextVisual.TextProperty, new System.Windows.Data.Binding());
@@ -818,6 +851,7 @@ namespace AgyDartIsland {
       fef.SetValue(ComicTextVisual.StrokeProperty, stroke);
       fef.SetValue(ComicTextVisual.StrokeThicknessProperty, strokeThickness);
       fef.SetValue(ComicTextVisual.ShadowOffsetProperty, shadowOffset);
+      fef.SetValue(ComicTextVisual.UseHeavyWeightProperty, useHeavyWeight);
       fef.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
       fef.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
       tpl.VisualTree = fef;
@@ -826,12 +860,18 @@ namespace AgyDartIsland {
     }
 
     public static ComicTextVisual MountMirror(TextBlock source, Brush fill, Brush stroke, double strokeThickness, double shadowOffset) {
+      return MountMirror(source, fill, stroke, strokeThickness, shadowOffset, true, null);
+    }
+
+    public static ComicTextVisual MountMirror(TextBlock source, Brush fill, Brush stroke, double strokeThickness, double shadowOffset, bool useHeavyWeight, Brush secondaryShadowBrush) {
       ComicTextVisual vis = new ComicTextVisual();
       vis.FontSize = source.FontSize;
       vis.Fill = fill;
       vis.Stroke = stroke;
       vis.StrokeThickness = strokeThickness;
       vis.ShadowOffset = shadowOffset;
+      vis.UseHeavyWeight = useHeavyWeight;
+      vis.SecondaryShadowBrush = secondaryShadowBrush;
       vis.VerticalAlignment = source.VerticalAlignment;
       vis.HorizontalAlignment = source.HorizontalAlignment;
       vis.Margin = source.Margin;
@@ -2220,17 +2260,32 @@ function Get-CachedBrush([string]$hex) {
 }
 
 # Borderlands comic-ink outlined text mirrors & button templates (activated only for kairos / pandora / echo3)
-$comicInkStrokeBrush = Get-CachedBrush "#07090D"
+$comicInkStrokeBrush = Get-CachedBrush "#050608"
 $comicPrimaryFillBrush = Get-CachedBrush "#FFFDF2"
 $comicBtnFillBrush = Get-CachedBrush "#F6FAFF"
-$comicBtnTplPrimary = [AgyDartIsland.ComicTextVisual]::CreateButtonTemplate(11.0, $comicPrimaryFillBrush, $comicInkStrokeBrush, 2.4, 1.2)
-$comicBtnTplSecondary = [AgyDartIsland.ComicTextVisual]::CreateButtonTemplate(11.0, $comicBtnFillBrush, $comicInkStrokeBrush, 2.2, 1.1)
-$comicBtnTplMicro = [AgyDartIsland.ComicTextVisual]::CreateButtonTemplate(10.5, $comicBtnFillBrush, $comicInkStrokeBrush, 2.0, 1.0)
+$comicHeroSkewTransform = New-Object System.Windows.Media.SkewTransform(-6.0, 0.0)
+$comicHeroSkewTransform.Freeze()
+$comicBtnTplMemo = @{}
+function Get-ComicButtonTemplates([string]$inkHex) {
+  if ($comicBtnTplMemo.ContainsKey($inkHex)) { return $comicBtnTplMemo[$inkHex] }
+  $inkBrush = Get-CachedBrush $inkHex
+  $bundle = @{
+    Primary   = [AgyDartIsland.ComicTextVisual]::CreateButtonTemplate(11.0, $comicPrimaryFillBrush, $inkBrush, 2.2, 1.1, $false)
+    Secondary = [AgyDartIsland.ComicTextVisual]::CreateButtonTemplate(11.0, $comicBtnFillBrush, $inkBrush, 2.0, 1.0, $false)
+    Micro     = [AgyDartIsland.ComicTextVisual]::CreateButtonTemplate(10.5, $comicBtnFillBrush, $inkBrush, 1.8, 0.9, $false)
+  }
+  $comicBtnTplMemo[$inkHex] = $bundle
+  return $bundle
+}
+$comicDefaultBtnTpls = Get-ComicButtonTemplates "#050608"
+$comicBtnTplPrimary = $comicDefaultBtnTpls.Primary
+$comicBtnTplSecondary = $comicDefaultBtnTpls.Secondary
+$comicBtnTplMicro = $comicDefaultBtnTpls.Micro
 $comicMirrors = @{
-  PillTokensText = [AgyDartIsland.ComicTextVisual]::MountMirror($el["PillTokensText"], $comicBtnFillBrush, $comicInkStrokeBrush, 2.2, 1.0)
-  HeroTokens     = [AgyDartIsland.ComicTextVisual]::MountMirror($el["HeroTokens"], $comicBtnFillBrush, $comicInkStrokeBrush, 2.8, 1.4)
-  HeroPct        = [AgyDartIsland.ComicTextVisual]::MountMirror($el["HeroPct"], $comicPrimaryFillBrush, $comicInkStrokeBrush, 2.1, 1.0)
-  HeroWatermark  = [AgyDartIsland.ComicTextVisual]::MountMirror($el["HeroWatermark"], $comicPrimaryFillBrush, $comicInkStrokeBrush, 2.0, 0.9)
+  PillTokensText = [AgyDartIsland.ComicTextVisual]::MountMirror($el["PillTokensText"], $comicBtnFillBrush, $comicInkStrokeBrush, 2.2, 1.0, $true, $null)
+  HeroTokens     = [AgyDartIsland.ComicTextVisual]::MountMirror($el["HeroTokens"], $comicBtnFillBrush, $comicInkStrokeBrush, 2.8, 1.4, $true, $null)
+  HeroPct        = [AgyDartIsland.ComicTextVisual]::MountMirror($el["HeroPct"], $comicPrimaryFillBrush, $comicInkStrokeBrush, 2.1, 1.0, $false, $null)
+  HeroWatermark  = [AgyDartIsland.ComicTextVisual]::MountMirror($el["HeroWatermark"], $comicPrimaryFillBrush, $comicInkStrokeBrush, 2.0, 0.9, $false, $null)
 }
 
 $gradMemo = @{}
@@ -3430,18 +3485,35 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
 
     $isComicPalette = $t.Palette -in @("kairos", "pandora", "echo3")
     if ($isComicPalette) {
+      $comicInkHex = if ($t.Theme -eq "mocha") {
+        "#050608"
+      } elseif ($t.Palette -eq "pandora") {
+        "#141414"
+      } elseif ($t.Palette -eq "echo3") {
+        "#101929"
+      } else {
+        "#12161E"
+      }
+      $comicInkBrush = Get-CachedBrush $comicInkHex
+      $comicBtnTpls = Get-ComicButtonTemplates $comicInkHex
       $heroComicFill = if ($t.Theme -eq "light") { Get-CachedBrush $t.AccentBg } else { $comicBtnFillBrush }
+      $heroSecShadow = if ($t.Theme -eq "mocha") { Get-CachedBrush $t.AccentBg } else { $null }
       $comicMirrors["PillTokensText"].Fill = $heroComicFill
       $comicMirrors["HeroTokens"].Fill = $heroComicFill
+      $comicMirrors["PillTokensText"].SecondaryShadowBrush = $heroSecShadow
+      $comicMirrors["HeroTokens"].SecondaryShadowBrush = $heroSecShadow
+      $comicMirrors["HeroTokens"].RenderTransformOrigin = New-Object System.Windows.Point(0.5, 0.5)
+      $comicMirrors["HeroTokens"].RenderTransform = $comicHeroSkewTransform
       foreach ($k in $comicMirrors.Keys) {
+        $comicMirrors[$k].Stroke = $comicInkBrush
         $el[$k].Visibility = [System.Windows.Visibility]::Collapsed
         $comicMirrors[$k].Visibility = [System.Windows.Visibility]::Visible
       }
-      $el["CopyPromptBtn"].ContentTemplate = $comicBtnTplPrimary
-      $el["CopyBriefBtn"].ContentTemplate = $comicBtnTplSecondary
-      $el["CopyCompactBtn"].ContentTemplate = $comicBtnTplSecondary
-      $el["AutoFollowBtn"].ContentTemplate = $comicBtnTplMicro
-      $el["KeepaliveToggleBtn"].ContentTemplate = $comicBtnTplMicro
+      $el["CopyPromptBtn"].ContentTemplate = $comicBtnTpls.Primary
+      $el["CopyBriefBtn"].ContentTemplate = $comicBtnTpls.Secondary
+      $el["CopyCompactBtn"].ContentTemplate = $comicBtnTpls.Secondary
+      $el["AutoFollowBtn"].ContentTemplate = $comicBtnTpls.Micro
+      $el["KeepaliveToggleBtn"].ContentTemplate = $comicBtnTpls.Micro
       $el["HeroBox"].BorderThickness = New-Object System.Windows.Thickness(1.8, 3.2, 1.8, 1.8)
       $el["HeroBox"].CornerRadius = New-Object System.Windows.CornerRadius(5)
       $el["CopyPromptBtn"].BorderThickness = New-Object System.Windows.Thickness(1.8)
@@ -3457,6 +3529,9 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
       $el["Quota5hValue"].FontWeight = [System.Windows.FontWeights]::Black
       $el["QuotaWkValue"].FontWeight = [System.Windows.FontWeights]::Black
     } else {
+      $comicMirrors["PillTokensText"].SecondaryShadowBrush = $null
+      $comicMirrors["HeroTokens"].SecondaryShadowBrush = $null
+      $comicMirrors["HeroTokens"].RenderTransform = $null
       foreach ($k in $comicMirrors.Keys) {
         $comicMirrors[$k].Visibility = [System.Windows.Visibility]::Collapsed
         $el[$k].Visibility = [System.Windows.Visibility]::Visible

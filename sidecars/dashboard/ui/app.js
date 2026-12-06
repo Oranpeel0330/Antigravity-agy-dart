@@ -5993,10 +5993,208 @@
       }
     }
 
+    const BORDERLANDS_PALETTES = new Set(['kairos', 'pandora', 'echo3']);
+    let blHudLastConvKey = '';
+    let blHudLastTokens = null;
+    let blHudGhostConvKey = '';
+    let blHudLastGuidanceConvKey = '';
+    let blHudLastGuidanceTone = null;
+    let blHudActiveHitClass = '';
+    let blHudPopTimer = null;
+    let blHudHitTimer = null;
+    let blHudActiveFloatEl = null;
+    let blHudFloatTimer = null;
+
+    function isBorderlandsPaletteActive() {
+      const domPal =
+        typeof document !== 'undefined' &&
+        document.documentElement &&
+        typeof document.documentElement.getAttribute === 'function'
+          ? String(document.documentElement.getAttribute('data-palette') || '').trim().toLowerCase()
+          : '';
+      if (domPal) return BORDERLANDS_PALETTES.has(domPal);
+      if (typeof currentPaletteMode === 'string') {
+        return BORDERLANDS_PALETTES.has(currentPaletteMode.trim().toLowerCase());
+      }
+      return false;
+    }
+
+    function prefersReducedMotion() {
+      try {
+        if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+          return Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+        }
+      } catch {}
+      return false;
+    }
+
+    function isBorderlandsHudMotionActive() {
+      if (!isBorderlandsPaletteActive()) return false;
+      if (typeof isPopoutCompanionMode === 'function' && isPopoutCompanionMode()) return false;
+      const popAttr =
+        typeof document !== 'undefined' &&
+        document.documentElement &&
+        typeof document.documentElement.getAttribute === 'function'
+          ? document.documentElement.getAttribute('data-popout')
+          : null;
+      if (popAttr === '1') return false;
+      if (prefersReducedMotion()) return false;
+      return true;
+    }
+
+    function resolveBorderlandsHudConvKey(kv = cachedKv) {
+      const explicit =
+        (kv && (kv.resolvedConversationId || kv.conversationId || kv.ttlKeepalive?.conversationId)) || '';
+      if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
+      const active = typeof getActiveConversationId === 'function' ? getActiveConversationId() : '';
+      if (typeof active === 'string' && active.trim()) return active.trim();
+      if (typeof cachedConvId === 'string' && cachedConvId.trim()) return cachedConvId.trim();
+      return '__default__';
+    }
+
+    function removeBorderlandsFloatNode(node) {
+      if (!node) return;
+      try {
+        if (typeof node.remove === 'function') {
+          node.remove();
+        } else if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
+          node.parentNode.removeChild(node);
+        }
+      } catch {}
+    }
+
+    function clearBorderlandsHudEffects() {
+      if (blHudPopTimer !== null) {
+        clearTimeout(blHudPopTimer);
+        blHudPopTimer = null;
+      }
+      if (blHudHitTimer !== null) {
+        clearTimeout(blHudHitTimer);
+        blHudHitTimer = null;
+      }
+      if (blHudFloatTimer !== null) {
+        clearTimeout(blHudFloatTimer);
+        blHudFloatTimer = null;
+      }
+      if (blHudActiveFloatEl) {
+        removeBorderlandsFloatNode(blHudActiveFloatEl);
+        blHudActiveFloatEl = null;
+      }
+      blHudActiveHitClass = '';
+      if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+        const ctxEl = document.getElementById('kv-ctx-tokens');
+        if (ctxEl && ctxEl.classList) ctxEl.classList.remove('bl-pop');
+        const barEl = document.getElementById('kv-guidance-bar');
+        if (barEl && barEl.classList) barEl.classList.remove('bl-hit-nudge', 'bl-hit-shake');
+      }
+    }
+
+    function resetBorderlandsHudMotionState() {
+      clearBorderlandsHudEffects();
+      blHudLastConvKey = '';
+      blHudLastTokens = null;
+      blHudGhostConvKey = '';
+      blHudLastGuidanceConvKey = '';
+      blHudLastGuidanceTone = null;
+    }
+
+    function formatBorderlandsTokenDelta(delta) {
+      const absK = Math.abs(delta) / 1000;
+      const numStr = absK >= 100 ? String(Math.round(absK)) : absK.toFixed(1).replace(/\.0$/, '');
+      return delta < 0 ? `\u2212${numStr}k` : `+${numStr}k`;
+    }
+
+    function triggerBorderlandsTokenPopAndFloat(ctxEl, delta, watermark) {
+      if (!ctxEl || !isBorderlandsHudMotionActive()) return;
+      if (ctxEl.classList) {
+        ctxEl.classList.remove('bl-pop');
+        if (typeof ctxEl.offsetWidth === 'number') {
+          void ctxEl.offsetWidth;
+        }
+        ctxEl.classList.add('bl-pop');
+        if (blHudPopTimer !== null) clearTimeout(blHudPopTimer);
+        const clearPop = () => {
+          if (ctxEl.classList) ctxEl.classList.remove('bl-pop');
+          if (blHudPopTimer !== null) {
+            clearTimeout(blHudPopTimer);
+            blHudPopTimer = null;
+          }
+        };
+        if (typeof ctxEl.addEventListener === 'function') {
+          ctxEl.addEventListener('animationend', clearPop, { once: true });
+        }
+        blHudPopTimer = setTimeout(clearPop, 500);
+      }
+
+      if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+      const host =
+        ctxEl.parentElement ||
+        (typeof document.querySelector === 'function' ? document.querySelector('.ctx-hero-main') : null);
+      if (!host || typeof host.appendChild !== 'function') return;
+
+      if (blHudFloatTimer !== null) {
+        clearTimeout(blHudFloatTimer);
+        blHudFloatTimer = null;
+      }
+      if (blHudActiveFloatEl) {
+        removeBorderlandsFloatNode(blHudActiveFloatEl);
+        blHudActiveFloatEl = null;
+      }
+
+      const span = document.createElement('span');
+      const variant = delta < 0 ? ' is-heal' : watermark === 'critical' ? ' is-crit' : '';
+      span.className = `bl-float-num${variant}`;
+      span.textContent = formatBorderlandsTokenDelta(delta);
+      if (typeof span.setAttribute === 'function') {
+        span.setAttribute('aria-hidden', 'true');
+      }
+      host.appendChild(span);
+      blHudActiveFloatEl = span;
+
+      const cleanupFloat = () => {
+        removeBorderlandsFloatNode(span);
+        if (blHudActiveFloatEl === span) {
+          blHudActiveFloatEl = null;
+        }
+        if (blHudFloatTimer !== null) {
+          clearTimeout(blHudFloatTimer);
+          blHudFloatTimer = null;
+        }
+      };
+      if (typeof span.addEventListener === 'function') {
+        span.addEventListener('animationend', cleanupFloat, { once: true });
+      }
+      blHudFloatTimer = setTimeout(cleanupFloat, 1300);
+    }
+
+    function triggerBorderlandsGuidanceHit(barEl, hitClass) {
+      if (!barEl || !hitClass || !barEl.classList || !isBorderlandsHudMotionActive()) return;
+      barEl.classList.remove('bl-hit-nudge', 'bl-hit-shake');
+      if (typeof barEl.offsetWidth === 'number') {
+        void barEl.offsetWidth;
+      }
+      barEl.classList.add(hitClass);
+      blHudActiveHitClass = hitClass;
+      if (blHudHitTimer !== null) clearTimeout(blHudHitTimer);
+      const clearHit = () => {
+        if (barEl.classList) barEl.classList.remove('bl-hit-nudge', 'bl-hit-shake');
+        if (blHudActiveHitClass === hitClass) blHudActiveHitClass = '';
+        if (blHudHitTimer !== null) {
+          clearTimeout(blHudHitTimer);
+          blHudHitTimer = null;
+        }
+      };
+      if (typeof barEl.addEventListener === 'function') {
+        barEl.addEventListener('animationend', clearHit, { once: true });
+      }
+      blHudHitTimer = setTimeout(clearHit, 560);
+    }
+
     function renderSynthesizedContextSummary({ preserveCtxWhenMissing = false } = {}) {
       const boxEl = document.getElementById('ctx-overview-box');
       const pctEl = document.getElementById('kv-ctx-pct');
       const barFillEl = document.getElementById('kv-ctx-bar-fill');
+      const barGhostEl = document.getElementById('kv-ctx-bar-ghost');
       const synthEl = document.getElementById('kv-ctx-synth-note');
       const savedSumEl = document.getElementById('kv-saved-summary');
       const savedSubEl = document.getElementById('kv-saved-sub');
@@ -6063,6 +6261,32 @@
               ? 'ctx-usage-fill is-warn'
               : 'ctx-usage-fill';
       }
+      if (barGhostEl) {
+        if (isBorderlandsHudMotionActive()) {
+          const ghostWidth = `${pctStr}%`;
+          if (!hasKv) {
+            if (barGhostEl.classList) barGhostEl.classList.add('is-snap');
+            barGhostEl.style.width = '0%';
+            if (typeof barGhostEl.offsetWidth === 'number') void barGhostEl.offsetWidth;
+            if (barGhostEl.classList) barGhostEl.classList.remove('is-snap');
+            blHudGhostConvKey = '';
+          } else {
+            const convKey = resolveBorderlandsHudConvKey(cachedKv);
+            if (blHudGhostConvKey !== convKey) {
+              if (barGhostEl.classList) barGhostEl.classList.add('is-snap');
+              barGhostEl.style.width = ghostWidth;
+              if (typeof barGhostEl.offsetWidth === 'number') void barGhostEl.offsetWidth;
+              if (barGhostEl.classList) barGhostEl.classList.remove('is-snap');
+              blHudGhostConvKey = convKey;
+            } else if (barGhostEl.style.width !== ghostWidth) {
+              if (barGhostEl.classList) barGhostEl.classList.remove('is-snap');
+              barGhostEl.style.width = ghostWidth;
+            }
+          }
+        } else {
+          blHudGhostConvKey = '';
+        }
+      }
       if (synthEl) {
         const nextBase = hasKv
           ? t('ctxSynthActive', { pct: pctStr, tok: tokensPreserved.toLocaleString(), rate: rateStr })
@@ -6081,6 +6305,7 @@
       errorViewerOpen = false;
       currentGuidanceErrorDetail = null;
       currentGuidanceErrorIsPrevious = false;
+      resetBorderlandsHudMotionState();
       if (guidanceHandoffCopyResetTimer !== null) {
         clearTimeout(guidanceHandoffCopyResetTimer);
         guidanceHandoffCopyResetTimer = null;
@@ -6480,8 +6705,59 @@
       }
 
       if (barEl) {
-        barEl.className = `guidance-bar ${state.tone}`;
+        const motionActive = isBorderlandsHudMotionActive();
+        const hasPayload = Boolean(kvOverride || resumeOverride);
+        const convKey = hasPayload ? resolveBorderlandsHudConvKey(kvOverride) : '';
+        let nextHitClass = '';
+        if (!motionActive) {
+          blHudLastGuidanceConvKey = '';
+          blHudLastGuidanceTone = null;
+          blHudActiveHitClass = '';
+          if (blHudHitTimer !== null) {
+            clearTimeout(blHudHitTimer);
+            blHudHitTimer = null;
+          }
+        } else if (!hasPayload) {
+          blHudLastGuidanceConvKey = '';
+          blHudLastGuidanceTone = null;
+          blHudActiveHitClass = '';
+          if (blHudHitTimer !== null) {
+            clearTimeout(blHudHitTimer);
+            blHudHitTimer = null;
+          }
+        } else if (blHudLastGuidanceConvKey !== convKey || blHudLastGuidanceTone === null) {
+          blHudLastGuidanceConvKey = convKey;
+          blHudLastGuidanceTone = state.tone;
+          blHudActiveHitClass = '';
+          if (blHudHitTimer !== null) {
+            clearTimeout(blHudHitTimer);
+            blHudHitTimer = null;
+          }
+        } else if (blHudLastGuidanceTone !== state.tone) {
+          blHudLastGuidanceTone = state.tone;
+          if (state.tone === 'is-warn') {
+            nextHitClass = 'bl-hit-nudge';
+          } else if (state.tone === 'is-danger') {
+            nextHitClass = 'bl-hit-shake';
+          } else {
+            blHudActiveHitClass = '';
+            if (blHudHitTimer !== null) {
+              clearTimeout(blHudHitTimer);
+              blHudHitTimer = null;
+            }
+          }
+        }
+        const preserveHit =
+          !nextHitClass &&
+          motionActive &&
+          blHudHitTimer !== null &&
+          blHudActiveHitClass &&
+          (state.tone === 'is-warn' || state.tone === 'is-danger');
+        barEl.className = preserveHit ? `guidance-bar ${state.tone} ${blHudActiveHitClass}` : `guidance-bar ${state.tone}`;
         if (barEl.dataset) barEl.dataset.guidanceKind = state.kind;
+        if (nextHitClass) {
+          triggerBorderlandsGuidanceHit(barEl, nextHitClass);
+        }
       }
       if (textEl) {
         textEl.textContent = state.text;
@@ -6613,6 +6889,9 @@
       );
 
       if (!kv.transcriptFound || !kv.turnsWithUsage) {
+        blHudLastTokens = null;
+        blHudLastConvKey = '';
+        blHudGhostConvKey = '';
         if (hitEl) { hitEl.innerText = '--%'; hitEl.title = ''; }
         if (ctxEl) { ctxEl.innerText = '0 tok'; ctxEl.title = ''; }
         if (bustEl) bustEl.innerText = '0';
@@ -6702,13 +6981,33 @@
         }
       }
       if (ctxEl) {
-        const curK = Math.round((kv.currentContextTokens || 0) / 1000);
+        const curTokens = Math.max(0, Number(kv.currentContextTokens || 0));
+        const curK = Math.round(curTokens / 1000);
         ctxEl.innerText = `${curK}k / ${winK}k`;
         ctxEl.title = t('ctxTip', {
-          cur: (kv.currentContextTokens || 0).toLocaleString(),
+          cur: curTokens.toLocaleString(),
           win: (kv.modelProfile?.windowTokens || 200000).toLocaleString(),
           src: winSrcLabel
         });
+        if (isBorderlandsHudMotionActive()) {
+          const convKey = resolveBorderlandsHudConvKey(kv);
+          if (blHudLastConvKey !== convKey || blHudLastTokens === null) {
+            blHudLastConvKey = convKey;
+            blHudLastTokens = curTokens;
+          } else {
+            const delta = curTokens - blHudLastTokens;
+            blHudLastTokens = curTokens;
+            if (Math.abs(delta) >= 1000) {
+              triggerBorderlandsTokenPopAndFloat(ctxEl, delta, kv.watermark);
+            }
+          }
+        } else {
+          if (blHudLastTokens !== null || blHudActiveFloatEl) {
+            clearBorderlandsHudEffects();
+          }
+          blHudLastConvKey = '';
+          blHudLastTokens = null;
+        }
       }
       if (bustEl) bustEl.innerText = String(kv.bustCount || 0);
       if (wasteEl) {

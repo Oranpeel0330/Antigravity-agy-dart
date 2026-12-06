@@ -1468,3 +1468,339 @@ test("8. Borderlands comic-ink palettes (Kairos BL4, Pandora BL2, ECHO-3 BL3): t
     assert.equal(metaContent, expectedHex);
   }
 });
+
+test("9. Borderlands 3-round upgrade: CSS stage/cel/halftone/motion rules, ghost DOM, reduced-motion guard & gated app.js HUD motion", () => {
+  const html = readDashboardHtml();
+  const css = html.match(/<style>([\s\S]*?)<\/style>/i)[1];
+  const mainScript = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+
+  // A. HTML ghost bar element sits inside .ctx-usage-track directly before #kv-ctx-bar-fill
+  assert.match(
+    html,
+    /<div class="ctx-usage-track">\s*<div id="kv-ctx-bar-ghost" class="ctx-usage-fill-ghost" aria-hidden="true" style="width:\s*0%;"><\/div>\s*<div id="kv-ctx-bar-fill" class="ctx-usage-fill"/s,
+    "index.html must mount #kv-ctx-bar-ghost before #kv-ctx-bar-fill inside .ctx-usage-track"
+  );
+
+  // B. Open-source font hard lock across the entire Borderlands refinement section (zero forbidden font names even in comments)
+  const blSectionIdx = css.indexOf("/* Borderlands Comic-Ink Linework Refinements");
+  assert.ok(blSectionIdx > 0, "Borderlands refinement section must exist");
+  const media390Idx = css.indexOf("@media (max-width: 390px)");
+  const blSection = css.slice(blSectionIdx, media390Idx);
+  for (const forbidden of [
+    "Microsoft YaHei", "PingFang", "Hiragino", "SimSun", "SimHei", "FangSong", "KaiTi", "DengXian",
+    "Bahnschrift", "Consolas", "Segoe UI", "Arial", "Helvetica", "Times New Roman", "Cambria", "Georgia", "SF Pro", "SF Mono", "Menlo", "Monaco"
+  ]) {
+    assert.equal(blSection.includes(forbidden), false, `Borderlands CSS section must never mention forbidden font: ${forbidden}`);
+  }
+
+  // C. Round 1 CSS invariants: stage lighting + blueprint grid + edge-gathered dots + two-step hero drop + Bold 700 button text + composable shadows + L-bracket + skewed title + segmented track
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*body\s*\{[^}]*var\(--bl-glow[^}]*var\(--bl-vignette[^}]*var\(--bl-grid[^}]*24px 24px/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*body::before\s*\{[^}]*position:\s*fixed;[^}]*z-index:\s*0;[^}]*mask-image:\s*radial-gradient/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.shell\s*\{[^}]*z-index:\s*1;[^}]*background:\s*transparent;/s);
+  assert.match(blSection, /\.ctx-hero-tokens[\s\S]*?text-shadow:\s*2px 2px 0 var\(--bl-ink-stroke\),\s*3\.5px 3\.5px 0 var\(--bl-hero-drop\);/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.ctx-hero-tokens\s*\{[^}]*display:\s*inline-block;[^}]*transform:\s*skewX\(-7deg\);/s);
+  assert.match(blSection, /\.btn-primary\s*\{[^}]*font-weight:\s*700;[^}]*-webkit-text-stroke:\s*2\.6px var\(--bl-ink-stroke\);[^}]*paint-order:\s*stroke fill;[^}]*--bl-btn-inset:[^}]*var\(--bl-cel-hi\)[^}]*var\(--bl-cel-lo\)/s);
+  assert.match(blSection, /\.btn-secondary[\s\S]*?font-weight:\s*700;[^}]*-webkit-text-stroke:\s*2\.2px var\(--bl-ink-stroke\);[^}]*paint-order:\s*stroke fill;/s);
+  assert.match(blSection, /--_bl-lift:\s*var\(--bl-lift,\s*2px\);[^}]*box-shadow:\s*var\(--bl-btn-inset,\s*0 0 #0000\),\s*var\(--_bl-lift\)\s*var\(--_bl-lift\)\s*0\s*var\(--border-strong\);/s);
+  assert.match(blSection, /:focus-visible\s*\{[^}]*outline:\s*2\.5px solid var\(--focus-ring\);/s);
+  assert.match(blSection, /\[aria-disabled="true"\]\s*\{[^}]*cursor:\s*not-allowed;[^}]*--_bl-lift:\s*0px;/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.ctx-overview-box::before[\s\S]*?top:\s*-5px;[^}]*left:\s*-5px;[^}]*width:\s*18px;[^}]*height:\s*18px;/s);
+  assert.match(blSection, /\.band-title::before[\s\S]*?width:\s*8px;[^}]*height:\s*11px;[^}]*transform:\s*skewX\(-14deg\);/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.meta-tag\s*\{[^}]*box-shadow:\s*1\.5px 1\.5px 0 var\(--bl-ink-stroke\);/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.ctx-usage-track\s*\{[^}]*height:\s*11px;[^}]*border:\s*2px solid var\(--border-strong\);/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.ctx-usage-track::after\s*\{[^}]*repeating-linear-gradient\(90deg/s);
+  assert.match(blSection, /\.ctx-usage-fill[\s\S]*?\.ttl-fill\s*\{[^}]*inset 0 2px 0 var\(--bl-cel-hi\)[^}]*2px 0 0 var\(--border-strong\)/s);
+  assert.match(blSection, /\.comp-bar\s*\{[^}]*height:\s*12px;/s);
+  assert.match(blSection, /\.comp-seg\s*\{[^}]*border-right:\s*1\.5px solid var\(--border-strong\);[^}]*var\(--bl-cel-hi\)/s);
+
+  // D. Round 2 CSS invariants: spotlight left bar + graduated halftone + flat kpi-strip + box-shadow ok aura + glint sweep
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.ctx-spotlight-box\s*\{[^}]*isolation:\s*isolate;[^}]*border-left:\s*5px solid var\(--edge-ctx\);/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.ctx-spotlight-box::before\s*\{[^}]*background-blend-mode:\s*screen;[^}]*filter:\s*contrast\(20\);[^}]*mix-blend-mode:\s*multiply;/s);
+  assert.match(blSection, /\[data-theme="mocha"\]:not\(\[data-popout="1"\]\)\s*\.ctx-spotlight-box::before\s*\{[^}]*filter:\s*contrast\(20\)\s*invert\(1\);[^}]*mix-blend-mode:\s*screen;/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*#ctx-overview-box\.is-ok\s*\{[^}]*box-shadow:[^}]*var\(--bl-ok-aura\)/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.ctx-spotlight-box::after\s*\{[^}]*animation:\s*bl-loot-glint 5\.8s/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.kpi-strip\s*\{[^}]*box-shadow:\s*none;/s);
+
+  // E. Round 3 CSS invariants: ghost hidden by default, spring fill, low pulse, nudge/shake, pop, float-num & prefers-reduced-motion guard
+  assert.match(blSection, /\.ctx-usage-fill-ghost\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.ctx-usage-fill-ghost\s*\{[^}]*transition:\s*width 680ms cubic-bezier\(0\.4,\s*0,\s*0\.2,\s*1\)\s*300ms;/s);
+  assert.match(blSection, /:not\(\[data-popout="1"\]\)\s*\.ctx-usage-fill\s*\{[^}]*transition:\s*width 460ms cubic-bezier\(0\.34,\s*1\.56,\s*0\.64,\s*1\)/s);
+  assert.match(blSection, /@keyframes bl-low-pulse/);
+  assert.match(blSection, /@keyframes bl-nudge\s*\{[^}]*translate:/s);
+  assert.match(blSection, /@keyframes bl-shake\s*\{[^}]*translate:/s);
+  assert.match(blSection, /@keyframes bl-pop\s*\{[^}]*scale:\s*1\.3;/s);
+  assert.match(blSection, /@keyframes bl-float-up\s*\{[^}]*translate:/s);
+  assert.match(blSection, /\.keepalive-group\s+\.toggle-chip:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\)/);
+  assert.match(blSection, /\.keepalive-group\s+\.toggle-chip:active:not\(:disabled\):not\(\[aria-disabled="true"\]\)/);
+  assert.match(
+    css,
+    /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.ctx-spotlight-box::after[\s\S]*?\.ctx-usage-fill\.is-critical[\s\S]*?\.guidance-bar\.bl-hit-nudge[\s\S]*?\.guidance-bar\.bl-hit-shake[\s\S]*?\.bl-pop[\s\S]*?\.bl-float-num,\s*:is\([^)]+\):not\(\[data-popout="1"\]\)\s*\.ctx-usage-fill-ghost\s*\{[^}]*display:\s*none;/s,
+    "prefers-reduced-motion must guard all Borderlands animations and hide ghost/float elements"
+  );
+
+  // F. Runtime app.js HUD motion gating, transition-only firing, float cap & auto-cleanup
+  function createHudHarness({ palette = "kairos", popout = false, reducedMotion = false } = {}) {
+    const timers = new Map();
+    let nextTid = 1;
+    const docElAttrs = new Map([["data-palette", palette], ["data-theme", "mocha"]]);
+    if (popout) docElAttrs.set("data-popout", "1");
+
+    const makeRichEl = (id, initialClasses = []) => {
+      const listeners = new Map();
+      const children = [];
+      let cls = initialClasses.join(" ");
+      const el = {
+        id,
+        textContent: "",
+        innerText: "",
+        innerHTML: "",
+        title: "",
+        value: "",
+        offsetWidth: 120,
+        parentElement: null,
+        parentNode: null,
+        children,
+        options: [],
+        dataset: {},
+        style: {},
+        get className() {
+          return cls;
+        },
+        set className(v) {
+          cls = String(v || "");
+        },
+        classList: {
+          add(...cs) {
+            const set = new Set(cls.split(/\s+/).filter(Boolean));
+            for (const c of cs) if (c) set.add(c);
+            cls = Array.from(set).join(" ");
+          },
+          remove(...cs) {
+            const set = new Set(cls.split(/\s+/).filter(Boolean));
+            for (const c of cs) set.delete(c);
+            cls = Array.from(set).join(" ");
+          },
+          contains(c) {
+            return cls.split(/\s+/).includes(c);
+          }
+        },
+        attributes: new Map(),
+        setAttribute(k, v) { this.attributes.set(k, String(v)); },
+        getAttribute(k) { return this.attributes.get(k) || ""; },
+        removeAttribute(k) { this.attributes.delete(k); },
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, new Set());
+          listeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+        dispatch(type) {
+          for (const fn of Array.from(listeners.get(type) || [])) {
+            listeners.get(type)?.delete(fn);
+            fn({ type, target: el });
+          }
+        },
+        appendChild(child) {
+          child.parentElement = el;
+          child.parentNode = el;
+          children.push(child);
+          return child;
+        },
+        removeChild(child) {
+          const i = children.indexOf(child);
+          if (i >= 0) children.splice(i, 1);
+          child.parentElement = null;
+          child.parentNode = null;
+          return child;
+        },
+        remove() {
+          if (el.parentNode) el.parentNode.removeChild(el);
+        }
+      };
+      return el;
+    };
+
+    const heroMainEl = makeRichEl("ctx-hero-main", ["ctx-hero-main"]);
+    const ctxTokensEl = makeRichEl("kv-ctx-tokens", ["ctx-hero-tokens"]);
+    heroMainEl.appendChild(ctxTokensEl);
+    const barGhostEl = makeRichEl("kv-ctx-bar-ghost", ["ctx-usage-fill-ghost"]);
+    barGhostEl.style.width = "0%";
+    const barFillEl = makeRichEl("kv-ctx-bar-fill", ["ctx-usage-fill"]);
+    const guidanceBarEl = makeRichEl("kv-guidance-bar", ["guidance-bar", "is-neutral"]);
+    const guidanceTextEl = makeRichEl("kv-guidance-text", ["guidance-text"]);
+    const ctxBoxEl = makeRichEl("ctx-overview-box", ["ctx-overview-box", "is-ok"]);
+    const ctxPctEl = makeRichEl("kv-ctx-pct", ["ctx-hero-pct"]);
+    const els = new Map([
+      ["kv-ctx-tokens", ctxTokensEl],
+      ["kv-ctx-bar-ghost", barGhostEl],
+      ["kv-ctx-bar-fill", barFillEl],
+      ["kv-guidance-bar", guidanceBarEl],
+      ["kv-guidance-text", guidanceTextEl],
+      ["ctx-overview-box", ctxBoxEl],
+      ["kv-ctx-pct", ctxPctEl]
+    ]);
+
+    const storage = new Map([["agy-dart-ui-palette", palette], ["agy-dart-ui-theme", "mocha"]]);
+    const docEl = {
+      lang: "en",
+      dataset: {},
+      setAttribute: (k, v) => docElAttrs.set(k, String(v)),
+      getAttribute: (k) => (docElAttrs.has(k) ? docElAttrs.get(k) : null),
+      removeAttribute: (k) => docElAttrs.delete(k)
+    };
+    const sandbox = {
+      console, Date, Math, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, URL, URLSearchParams, Headers, Promise,
+      setTimeout: (fn, ms) => {
+        const id = nextTid++;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout: (id) => { timers.delete(id); },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      fetch: () => new Promise(() => {}),
+      localStorage: {
+        getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+        setItem: (k, v) => storage.set(k, String(v)),
+        removeItem: (k) => storage.delete(k)
+      },
+      navigator: { language: "en-US", clipboard: { writeText: async () => {} } },
+      document: {
+        hidden: false,
+        title: "",
+        documentElement: docEl,
+        getElementById: (id) => els.get(id) || null,
+        querySelector: (sel) => (sel === ".ctx-hero-main" ? heroMainEl : null),
+        querySelectorAll: () => [],
+        createElement: (tag) => makeRichEl(`dyn-${tag}`),
+        addEventListener: () => {}
+      },
+      window: {
+        innerWidth: 820,
+        innerHeight: 900,
+        scrollY: 0,
+        scrollTo: () => {},
+        location: { origin: "http://127.0.0.1:18765", pathname: "/", search: popout ? "?popout=1" : "" },
+        matchMedia: (q) => ({
+          matches: String(q || "").includes("prefers-reduced-motion") ? reducedMotion : false,
+          addEventListener: () => {},
+          removeEventListener: () => {}
+        }),
+        addEventListener: () => {},
+        removeEventListener: () => {}
+      }
+    };
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(mainScript, sandbox);
+    const activeFloats = () => heroMainEl.children.filter((c) => c.classList.contains("bl-float-num"));
+    const flushTimers = () => {
+      for (const [id, t] of Array.from(timers.entries())) {
+        timers.delete(id);
+        t.fn();
+      }
+    };
+    return { sandbox, ctxTokensEl, barGhostEl, barFillEl, guidanceBarEl, activeFloats, flushTimers, timers };
+  }
+
+  const makeKv = (convId, tokens, watermark = "ok", extra = {}) => ({
+    resolvedConversationId: convId,
+    transcriptFound: true,
+    turnsWithUsage: 5,
+    currentContextTokens: tokens,
+    modelProfile: { windowTokens: 200000, id: "claude-sonnet" },
+    watermark,
+    warnTokens: 130000,
+    criticalTokens: 160000,
+    weightedHitRate: 0.9,
+    cacheTemperature: "hot",
+    ttlStatus: "warm",
+    ttlRemainingSec: 200,
+    cacheTtlSec: 300,
+    ...extra
+  });
+
+  // F1. Non-Borderlands (macaron), popout (?popout=1), and prefers-reduced-motion must suppress all HUD motion
+  for (const cfg of [
+    { name: "macaron", palette: "macaron", popout: false, reducedMotion: false },
+    { name: "popout", palette: "kairos", popout: true, reducedMotion: false },
+    { name: "reduced-motion", palette: "kairos", popout: false, reducedMotion: true }
+  ]) {
+    const h = createHudHarness(cfg);
+    h.sandbox.renderKvCacheCard(makeKv("conv-a", 80000, "ok"));
+    h.sandbox.renderKvCacheCard(makeKv("conv-a", 170000, "critical"));
+    assert.equal(h.barGhostEl.style.width, "0%", `${cfg.name} must not mutate ghost bar width`);
+    assert.equal(h.ctxTokensEl.classList.contains("bl-pop"), false, `${cfg.name} must not add .bl-pop`);
+    assert.equal(h.activeFloats().length, 0, `${cfg.name} must not spawn .bl-float-num`);
+    assert.equal(h.guidanceBarEl.classList.contains("bl-hit-nudge"), false, `${cfg.name} must not nudge guidance`);
+    assert.equal(h.guidanceBarEl.classList.contains("bl-hit-shake"), false, `${cfg.name} must not shake guidance`);
+  }
+
+  // F2. Borderlands non-popout active flow: initial paint baseline, idempotent polls, >=1k threshold, cap=1, heal/crit variants, animationend + timeout cleanup, tone transitions & conv switch reset
+  const bl = createHudHarness({ palette: "kairos", popout: false, reducedMotion: false });
+  // Initial paint: sets baseline, snaps ghost, ZERO pop/float/shake
+  bl.sandbox.renderKvCacheCard(makeKv("conv-1", 80000, "ok"));
+  assert.equal(bl.barGhostEl.style.width, "40.0%");
+  assert.equal(bl.barGhostEl.classList.contains("is-snap"), false);
+  assert.equal(bl.ctxTokensEl.classList.contains("bl-pop"), false, "initial paint must not pop");
+  assert.equal(bl.activeFloats().length, 0, "initial paint must not spawn float");
+  assert.equal(bl.guidanceBarEl.classList.contains("bl-hit-nudge"), false);
+  assert.equal(bl.guidanceBarEl.classList.contains("bl-hit-shake"), false);
+
+  // Identical poll tick: zero animations
+  bl.sandbox.renderKvCacheCard(makeKv("conv-1", 80000, "ok"));
+  assert.equal(bl.ctxTokensEl.classList.contains("bl-pop"), false);
+  assert.equal(bl.activeFloats().length, 0);
+
+  // Sub-1000 delta: zero animations
+  bl.sandbox.renderKvCacheCard(makeKv("conv-1", 80600, "ok"));
+  assert.equal(bl.ctxTokensEl.classList.contains("bl-pop"), false);
+  assert.equal(bl.activeFloats().length, 0);
+
+  // +20k normal jump: pops & spawns 1 default float
+  bl.sandbox.renderKvCacheCard(makeKv("conv-1", 100600, "ok"));
+  assert.equal(bl.ctxTokensEl.classList.contains("bl-pop"), true);
+  assert.equal(bl.activeFloats().length, 1);
+  assert.equal(bl.activeFloats()[0].textContent, "+20k");
+  assert.equal(bl.activeFloats()[0].classList.contains("is-crit"), false);
+  assert.equal(bl.activeFloats()[0].classList.contains("is-heal"), false);
+  assert.equal(bl.barGhostEl.style.width, "50.3%");
+
+  // Rapid second jump into critical redline before prior float ends: capped at 1 active float, switches to .is-crit, and guidance shakes on real tone transition
+  bl.sandbox.renderKvCacheCard(makeKv("conv-1", 165600, "critical"));
+  assert.equal(bl.activeFloats().length, 1, "active floating numbers must be capped at 1");
+  assert.equal(bl.activeFloats()[0].textContent, "+65k");
+  assert.equal(bl.activeFloats()[0].classList.contains("is-crit"), true);
+  assert.equal(bl.guidanceBarEl.classList.contains("bl-hit-shake"), true, "transition into danger must trigger .bl-hit-shake");
+
+  // animationend cleans up float & hit classes; repeating same critical poll must NOT re-trigger shake
+  bl.activeFloats()[0].dispatch("animationend");
+  bl.guidanceBarEl.dispatch("animationend");
+  bl.ctxTokensEl.dispatch("animationend");
+  assert.equal(bl.activeFloats().length, 0);
+  assert.equal(bl.guidanceBarEl.classList.contains("bl-hit-shake"), false);
+  assert.equal(bl.ctxTokensEl.classList.contains("bl-pop"), false);
+  bl.sandbox.renderKvCacheCard(makeKv("conv-1", 165600, "critical"));
+  assert.equal(bl.guidanceBarEl.classList.contains("bl-hit-shake"), false, "identical critical poll must not re-shake");
+  assert.equal(bl.activeFloats().length, 0);
+
+  // Compaction decrease (-32.5k) into warn guidance: spawns .is-heal float + triggers .bl-hit-nudge; timeout fallback removes both
+  bl.sandbox.renderKvCacheCard(makeKv("conv-1", 133100, "warn", { compactAdvice: "high_reasoning_purify" }));
+  assert.equal(bl.activeFloats().length, 1);
+  assert.equal(bl.activeFloats()[0].textContent, "\u221232.5k");
+  assert.equal(bl.activeFloats()[0].classList.contains("is-heal"), true);
+  assert.equal(bl.guidanceBarEl.classList.contains("bl-hit-nudge"), true, "transition into warn must trigger .bl-hit-nudge");
+  bl.flushTimers();
+  assert.equal(bl.activeFloats().length, 0, "timeout fallback must auto-clean floating number");
+  assert.equal(bl.guidanceBarEl.classList.contains("bl-hit-nudge"), false);
+
+  // Repeat identical warn poll must NOT re-trigger nudge
+  bl.sandbox.renderKvCacheCard(makeKv("conv-1", 133100, "warn", { compactAdvice: "high_reasoning_purify" }));
+  assert.equal(bl.guidanceBarEl.classList.contains("bl-hit-nudge"), false, "identical warn poll must not re-nudge");
+
+  // Conversation switch to conv-2 already in critical: resets baseline with zero false pop/float/shake
+  bl.sandbox.renderKvCacheCard(makeKv("conv-2", 180000, "critical"));
+  assert.equal(bl.barGhostEl.style.width, "90.0%");
+  assert.equal(bl.ctxTokensEl.classList.contains("bl-pop"), false, "switching conversation must not pop");
+  assert.equal(bl.activeFloats().length, 0, "switching conversation must not spawn float");
+  assert.equal(bl.guidanceBarEl.classList.contains("bl-hit-shake"), false, "switching conversation must not shake");
+});
