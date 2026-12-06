@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.7/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.8/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.7/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.8/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.7 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.8 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.20.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.8 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,14 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.20.8
+
+- **《无主之地》美漫墨线三轮全量审美与 HUD 动效升级（凯罗斯 BL4 / 潘多拉 BL2 / ECHO-3 全息）**：
+  - **暗色墨线可读性与赛璐璐控件**：非迷你窗舞台新增顶部补光（`--bl-glow`）、边缘暗角（`--bl-vignette`）、凯罗斯/ECHO-3 亮色 24px 蓝图网格（`--bl-grid`）与聚边 Ben-Day 网点；卡片补左上角 L 形笔锋出头、斜切小标题墨块与贴纸标签；英雄数字升级为「墨黑 + 强调色」双层硬投影与前倾伤害跳字；按钮文字改用 Bold 700 减重防中文糊芯，阴影拆分为可组合变量（`--bl-btn-inset` + `--_bl-lift`）修复悬停丢失斜面/暗色内框并补齐 `:focus-visible` 与 `:disabled` 态，血条与占比条补分段刻度、赛璐璐高光与墨线收口。
+  - **主次信息层级与渐变网点**：主信息区 `.ctx-spotlight-box` 强化 5px 左侧色带、硬投影、纯 CSS 渐变网点暗部与低频高光斜扫，次级 `.kpi-strip` 退后为平整信息层。
+  - **游戏手感动效（遵守系统减少动态效果）**：新增血条回弹与奶白伤害残影（`#kv-ctx-bar-ghost`）、红线低血脉冲、提示栏状态跃迁轻推/抖动以及同会话 Token 变化时的数字弹跳与单条勾边飘字，仅在无主之地非迷你窗触发且在 `prefers-reduced-motion: reduce` 下彻底关闭与隐藏。
+  - **Windows WPF 灵动岛同步（`popout-island-win.ps1`）**：升级 `AgyDartIsland.ComicTextVisual`（向后兼容旧重载），按钮模板切 Bold 700 + 收窄描边防糊芯，按色板应用真墨色描边，暗色英雄数字新增强调色双层硬投影与 `-6deg` 轻倾，切回其他色板时完整复位。
 
 ### v1.20.7
 

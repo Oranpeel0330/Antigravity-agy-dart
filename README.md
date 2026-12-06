@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.7/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.8/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.7/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.8/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.20.7 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.20.8 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.20.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.8 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +174,14 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.20.8
+
+- **Borderlands Comic-Ink 3-Round Visual & HUD Motion Upgrade (`kairos` BL4 / `pandora` BL2 / `echo3` BL3)**:
+  - **Dark-Mode Ink Readability & Cel-Shaded Controls**: Added top radial key-light (`--bl-glow`), edge vignette (`--bl-vignette`), light-mode 24 px blueprint grid (`--bl-grid` on Kairos/ECHO-3), edge-gathered Ben-Day dots, L-shaped pen-overshoot corner brackets, skewed section ink chips, sticker tags, two-step drop shadows + forward lean (`skewX(-7deg)`) on hero numerals, Bold 700 narrowed-stroke CJK button lettering for open character counters, composable button bevel shadows (`--bl-btn-inset` + `--_bl-lift`) with `:focus-visible` and `:disabled` states, and cel-shaded segmented HUD tracks & composition bars.
+  - **Spotlight Hierarchy & Graduated Halftone**: Elevated `.ctx-spotlight-box` with a 5 px status accent rail, hard card shadow, pure-CSS graduated Ben-Day corner shading, and subtle periodic glint sweep while keeping `.kpi-strip` flat underneath.
+  - **Game-Feel HUD Motion (Reduced-Motion Safe)**: Added a trailing damage-chip ghost bar (`#kv-ctx-bar-ghost`), springy usage fill, low-health critical pulse, one-shot guidance nudge/shake on real tone transitions, and hero value pop + single capped floating delta number (`|delta| >= 1000` within the same conversation), strictly scoped to non-popout Borderlands palettes and completely disabled/hidden under `prefers-reduced-motion: reduce`.
+  - **Windows WPF Dynamic Island Sync (`popout-island-win.ps1`)**: Upgraded `AgyDartIsland.ComicTextVisual` with backwards-compatible `UseHeavyWeight` (Bold 700 button text) and `SecondaryShadowBrush` (accent second-layer drop shadow on dark Borderlands hero/pill numerals), per-palette ink strokes, subtle `-6deg` hero skew, and full reset when switching away from Borderlands themes.
 
 ### v1.20.7
 
