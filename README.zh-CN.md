@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.10/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.0/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.10/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.0/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.10 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.20.10 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -134,7 +134,7 @@ node scripts/install.mjs uninstall                   # 卸载
 - **一键更新 / 自动更新（支持国内镜像与多源回退）**：顶栏可直接点「检查更新 / 立即更新」原地升级，或点「自动 / 官方直连 / 国内镜像」切换更新源（优先走短缓存国内镜像 / `jsDelivr` 兜底静态清单 `latest.json` 与 SHA-256 校验镜像下载，失败自动回退官方直连）；旁边的 **「自动更新：关/开」** 默认关闭，打开后同大版本新发布会在后台静默升级。
 - **其他开关**：暂停保护、清理旧记录、调整文件读取大小上限，都可以在面板里直接改。
 - **高推理思考烧额提醒（`~/.agy-dart/config.json` / `AGY_DART_*`）**：开启可选内联横幅 `cacheWatchInlineAlerts` 后，当高推理模型的思考 Token 与成本占比双达标时，`PreInvocation` 会单次触发零前缀污染提示（`thinkingBurnAlert` 默认 `true`，环境变量 `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`；`thinkingBurnMinTokens` 默认 `30000`，`AGY_DART_THINKING_BURN_MIN_TOKENS`；`thinkingBurnMinCostSharePct` 默认 `60`，`AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`）。
-- **悬浮小窗形态与浏览器兜底（无框灵动岛 / Firefox 与非 C 盘识别）**：`auto` 模式下 Windows 默认拉起**零依赖原生 WPF 无边框灵动岛**（`popout-island-win.ps1`，平时收起成极简胶囊、悬停或点击平滑展开同心圆角卡片，内置横向玻璃温度计进度条与 16 套同步配色：8 套色板 × 浅色/深色），macOS 默认拉起系统原生 `NSPanel + WKWebView` 无框悬浮窗（`popout-island-mac.js`）；Linux、原生启动失败或手动指定浏览器时自动无缝回退至 Edge / Chrome / Brave / Chromium `--app=` 或 **Firefox**（独立配置档 `~/.agy-dart/popout-profile/firefox`）。Windows 同时支持注册表 `App Paths` 识别非 C 盘浏览器及 `popoutBrowserPath` 自定义路径；`popoutBrowser` / `AGY_DART_POPOUT_BROWSER` 可选值：`auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`（命令行支持 `node bin/agy-dart.mjs popout --firefox`）。
+- **悬浮小窗形态与浏览器兜底（原生 C++20 `WinExe` 灵动岛 / WPF 与浏览器兜底）**：`auto` 模式下 Windows x64 优先拉起**零依赖原生 C++20 `WinExe` 无边框灵动岛**（`agy-dart-island-win-x64.exe`，`/MT` 静态编译 Win32 + Direct2D + DirectWrite + WinHTTP，首次按需下载至 `~/.agy-dart/bin/` 并通过 SHA-256 与 Ed25519 双重验签；若 ARM64、无网或启动异常则自动无缝回退至 `popout-island-win.ps1` WPF 灵动岛），平时收起成极简胶囊、悬停或点击平滑展开同心圆角卡片，内置横向玻璃温度计进度条与 16 套同步配色：8 套色板 × 浅色/深色；macOS 默认拉起系统原生 `NSPanel + WKWebView` 无框悬浮窗（`popout-island-mac.js`）；Linux、原生启动失败或手动指定浏览器时自动无缝回退至 Edge / Chrome / Brave / Chromium `--app=` 或 **Firefox**（独立配置档 `~/.agy-dart/popout-profile/firefox`）。Windows 同时支持注册表 `App Paths` 识别非 C 盘浏览器及 `popoutBrowserPath` 自定义路径；`popoutBrowser` / `AGY_DART_POPOUT_BROWSER` 可选值：`auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`（命令行支持 `node bin/agy-dart.mjs popout --firefox`）。
 
 也可以用命令切拦截档位和工具加载方式：
 
@@ -174,6 +174,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.21.0
+
+- **Windows x64 原生 C++20 `WinExe` 灵动岛（`agy-dart-island-win-x64.exe`，约 495 KB）**：
+  - **极轻零依赖原生引擎（`native/island-win/`）**：采用 `/MT` 静态链接（0 VC++/UCRT 运行库依赖、仅 7 个 Windows 系统 DLL、0 `conhost.exe`/`csc.exe` 子进程）+ Per-Monitor V2 高分屏适配 + 软件 Direct2D/DirectWrite/WinHTTP 渲染通信。200% 4K 屏真机实测对比旧版 PowerShell+WPF 灵动岛：冷启动 **29 ms** 首帧可见 / **26 ms** SSE 建连（原 1.5–3 s）、空闲工作集 **15.99 MB**（原 184.36 MB，**-91.3%**）、空闲私有内存 **5.02 MB**（原 226.24 MB，**-97.8%**）、空闲与宿主隐藏态 **0.000%** CPU、忙碌 16 Hz 呼吸光晕通过零 D2D 局部快路径 `RenderBusyHaloOnly` 与空闲 D2D/DirectWrite 休眠压至 **0.104%** 单核 CPU、GDI **2** / USER **6**（200 次快照压测零增长），并通过 `ImmDisableIME` 与非激活 `focusSeq` 置顶杜绝 Win11 IME/Shell DLL 注入。
+  - **16 套主题 1:1 视觉与协议完整对齐**：完整覆盖 8 套色板 × 明/暗共 16 套主题（含 `candy` 糖果弹窗与 `kairos`/`pandora`/`echo3` 无主之地漫画描边双层硬影）、8 通道阻尼弹簧物理动效、零缓冲实时 WinHTTP SSE（`/api/island-stream` + `/api/island-state` + 3 步旧版回退 + 异步 POST）、纯环境变量传参、共享 `Local\AgyDartCompanionIsland` 单实例互斥锁（退码 `11`）、父进程存活守护（退码 `10`）、回环地址硬守卫（退码 `2`）及全局 `'Source Han Sans CN'` 开源字体锁死。
+  - **独立资产 Ed25519 验签分发与 PS1 无缝回退（`island-binary.mjs`、`version-check.mjs`、`popout-window.mjs`、`server.mjs`、`install.mjs`）**：作为独立 GitHub Release 资产发布（不混入 `.tgz`），在保留主清单签名完全向后兼容的基础上以 `ed25519/v1`（域 `agy-dart-island-binary-v1`）独立签名；运行时按需下载至 `~/.agy-dart/bin/`（支持国内镜像回退与 `--install-island` 预装），ARM64、无网、校验失败或启动 5 秒内早崩自动熔断并无缝回退至 `popout-island-win.ps1`。
 
 ### v1.20.10
 

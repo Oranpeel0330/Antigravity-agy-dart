@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.10/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.0/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.10/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.0/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.20.10 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.21.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.20.10 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -134,7 +134,7 @@ Everyday switches live right in the **agy-dart Context** side panel:
 - **One-click & automatic updates (with multi-source / CN mirror fallback)**: Click **Check Update** / **Update Now** in the top bar anytime, toggle **Auto-Update: OFF/ON** (off by default) for silent same-major upgrades, or switch the top-bar update source (`Auto` / `Official` / `CN Mirror`) for static-manifest checks (short-cache mirrors / `jsDelivr` fallback / raw before GitHub API) and SHA-256-verified mirror downloads.
 - **Other panel controls**: Pause protection, clear old local data, and adjust file-size limits directly in the panel.
 - **Thinking-token burn alert (`~/.agy-dart/config.json` / `AGY_DART_*`)**: When opt-in `cacheWatchInlineAlerts` is enabled, `PreInvocation` emits a single-shot zero-prefix-pollution notice if a high-reasoning model's thinking tokens and cost share exceed thresholds (`thinkingBurnAlert`: `true` via `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`, `thinkingBurnMinTokens`: `30000` via `AGY_DART_THINKING_BURN_MIN_TOKENS`, `thinkingBurnMinCostSharePct`: `60` via `AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`).
-- **Mini companion window (`popoutBrowser`, Frameless Dynamic Island & browser fallback)**: In `auto` mode, Windows now launches a zero-dependency native WPF frameless Dynamic Island (`popout-island-win.ps1`, hovering pill ↔ concentric rounded card with a horizontal context thermometer gauge and 16 synced themes — 8 palettes × Light/Dark) and macOS launches a native borderless `NSPanel + WKWebView` floating panel (`popout-island-mac.js`), automatically falling back to Edge / Chrome / Brave / Chromium `--app=` or **Firefox** (isolated profile at `~/.agy-dart/popout-profile/firefox`) on Linux or when an explicit browser is chosen. On Windows, it also queries `App Paths` in the registry to detect browsers installed on custom drives (D:/E:/etc.), and portable/custom executables can be configured via `"popoutBrowserPath"` in `~/.agy-dart/config.json` or `AGY_DART_POPOUT_BROWSER_PATH`. Values for `popoutBrowser` / `AGY_DART_POPOUT_BROWSER`: `auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default` (or `node bin/agy-dart.mjs popout --firefox`).
+- **Mini companion window (`popoutBrowser`, Native WinExe Dynamic Island & browser fallback)**: In `auto` mode, Windows x64 prefers a zero-dependency native C++20 `WinExe` frameless Dynamic Island (`agy-dart-island-win-x64.exe`, statically linked `/MT` Win32 + Direct2D + DirectWrite + WinHTTP, downloaded on demand to `~/.agy-dart/bin/` with SHA-256 + Ed25519 signature verification and seamless automatic fallback to `popout-island-win.ps1` WPF), featuring a hovering pill ↔ concentric rounded card with a horizontal context thermometer gauge and 16 synced themes — 8 palettes × Light/Dark; macOS launches a native borderless `NSPanel + WKWebView` floating panel (`popout-island-mac.js`), automatically falling back to Edge / Chrome / Brave / Chromium `--app=` or **Firefox** (isolated profile at `~/.agy-dart/popout-profile/firefox`) on Linux or when an explicit browser is chosen. On Windows, it also queries `App Paths` in the registry to detect browsers installed on custom drives (D:/E:/etc.), and portable/custom executables can be configured via `"popoutBrowserPath"` in `~/.agy-dart/config.json` or `AGY_DART_POPOUT_BROWSER_PATH`. Values for `popoutBrowser` / `AGY_DART_POPOUT_BROWSER`: `auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default` (or `node bin/agy-dart.mjs popout --firefox`).
 
 Preset read limits & tool-loading modes via CLI:
 
@@ -174,6 +174,13 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.21.0
+
+- **Native C++20 `WinExe` Dynamic Island for Windows x64 (`agy-dart-island-win-x64.exe`, ~495 KB)**:
+  - **Ultra-Low-Footprint Native Win32 + Direct2D + DirectWrite + WinHTTP Engine (`native/island-win/`)**: Built with static `/MT` CRT (zero VC++/UCRT redistributables, zero `conhost.exe`/`csc.exe` child processes, strictly 7 Windows system DLLs) and Per-Monitor V2 DPI awareness. Measured at 200% 4K DPI vs the prior PowerShell+WPF island: cold start **29 ms** visible / **26 ms** SSE (vs ~1.5–3 s), idle Working Set **15.99 MB** (vs 184.36 MB, **-91.3%**), idle Private Bytes **5.02 MB** (vs 226.24 MB, **-97.8%**), **0.000%** idle/hidden CPU, **0.104%** single-core busy halo CPU via zero-D2D local `RenderBusyHaloOnly` fast path + idle D2D/DirectWrite hibernation, **GDI 2 / USER 6** (0 leak across 200-snapshot stress), and `ImmDisableIME` / non-activating `focusSeq` Z-order raising (preventing Win11 IME/Shell DLL injection).
+  - **1:1 Visual & Protocol Parity Across All 16 Themes**: Implements all 8 palettes × 2 modes (`macaron`, `sakura`, `unit00`, `kairos`, `pandora`, `echo3`, `candy`, `classic` × `light`/`mocha`), including `IDWriteTextRenderer` comic ink-outline + dual-shadow geometry (`kairos`/`pandora`/`echo3`), 8-channel damped spring morphing, real-time unbuffered WinHTTP SSE (`/api/island-stream` + `/api/island-state` + 3-step legacy fallback + async POSTs), environment-only config, shared `Local\AgyDartCompanionIsland` single-instance mutex (`exit 11`), parent PID liveness (`exit 10`), loopback-only guard (`exit 2`), and strict `'Source Han Sans CN'` font lock.
+  - **Signed Standalone Release Delivery & Seamless PS1 Fallback (`island-binary.mjs`, `version-check.mjs`, `popout-window.mjs`, `server.mjs`, `install.mjs`)**: Shipped as a standalone GitHub Release asset (excluded from `.tgz`), signed under `ed25519/v1` domain `agy-dart-island-binary-v1` alongside the unchanged root manifest signature, downloaded on demand to `~/.agy-dart/bin/` (with CN mirror fallback & optional `--install-island`), and seamlessly falling back to `popout-island-win.ps1` on ARM64, missing/tampered binary, or early crash (`<5 s`) with single-session circuit breaking.
 
 ### v1.20.10
 
