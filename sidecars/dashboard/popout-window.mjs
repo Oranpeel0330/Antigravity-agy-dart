@@ -202,7 +202,13 @@ export const POPOUT_ANTI_THROTTLE_ARGS = Object.freeze([
   "--disable-session-crashed-bubble",
   "--no-first-run",
   "--no-default-browser-check",
-  "--disable-extensions"
+  "--disable-extensions",
+  "--disable-background-networking",
+  "--disable-component-update",
+  "--disable-sync",
+  "--disable-default-apps",
+  "--disk-cache-size=1048576",
+  "--media-cache-size=1"
 ]);
 
 export const FIREFOX_PROFILE_MANAGED_START = "/* agy-dart-popout-managed: start */";
@@ -609,6 +615,325 @@ export function resolvePopoutProfileDir({
   }
   const resolved = pathMod.join(baseHome, ".agy-dart", "popout-profile", safeBrowser);
   return isSafeProfilePath(resolved) ? resolved : "";
+}
+
+export const DEFAULT_POPOUT_PROFILE_MAX_IDLE_MS = 14 * 86400_000;
+export const ISLAND_MODE_PROFILE_IDLE_MS = 3600_000;
+
+function resolvePopoutProfileRoot({
+  baseDir,
+  platform = process.platform,
+  env = process.env,
+  homedirFn = os.homedir
+} = {}) {
+  if (baseDir !== undefined && baseDir !== null && String(baseDir).trim() !== "") {
+    if (typeof baseDir !== "string") return "";
+    const trimmed = baseDir.trim();
+    if (!isSafeProfilePath(trimmed)) return "";
+    if (trimmed.split(/[\\/]+/).includes("..")) return "";
+    const resolved = path.resolve(trimmed);
+    const baseName = path.basename(resolved).toLowerCase();
+    return baseName === "popout-profile" ? resolved : path.join(resolved, "popout-profile");
+  }
+  const pathMod = platform === "win32" ? path.win32 : path.posix;
+  let baseHome = "";
+  if (platform === "win32") {
+    baseHome =
+      (typeof env?.USERPROFILE === "string" && env.USERPROFILE.trim()) ||
+      (typeof env?.HOME === "string" && env.HOME.trim()) ||
+      "";
+    if (!baseHome && typeof homedirFn === "function") {
+      try {
+        const candidate = String(homedirFn() || "").trim();
+        if (path.win32.isAbsolute(candidate)) baseHome = candidate;
+      } catch {}
+    }
+  } else {
+    baseHome =
+      (typeof env?.HOME === "string" && env.HOME.trim()) ||
+      (typeof env?.USERPROFILE === "string" && env.USERPROFILE.trim()) ||
+      "";
+    if (!baseHome && typeof homedirFn === "function") {
+      try {
+        const candidate = String(homedirFn() || "").trim();
+        if (path.posix.isAbsolute(candidate)) baseHome = candidate;
+      } catch {}
+    }
+  }
+  if (!isSafeProfilePath(baseHome) || !pathMod.isAbsolute(baseHome)) {
+    return "";
+  }
+  const resolved = pathMod.join(baseHome, ".agy-dart", "popout-profile");
+  return isSafeProfilePath(resolved) ? resolved : "";
+}
+
+function inspectProfileSubdir(dirPath, fsMod = fs) {
+  let totalBytes = 0;
+  let newestFileMtimeMs = -1;
+  let newestDirMtimeMs = -1;
+  let hasFiles = false;
+  try {
+    const rootSt = fsMod.lstatSync(dirPath);
+    if (Number.isFinite(rootSt?.mtimeMs)) newestDirMtimeMs = rootSt.mtimeMs;
+  } catch {}
+
+  const stack = [dirPath];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    let entries;
+    try {
+      entries = fsMod.readdirSync(cur);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(cur, entry);
+      let st;
+      try {
+        st = fsMod.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        if (Number.isFinite(st.mtimeMs) && st.mtimeMs > newestDirMtimeMs) {
+          newestDirMtimeMs = st.mtimeMs;
+        }
+        stack.push(full);
+      } else if (st.isFile()) {
+        hasFiles = true;
+        if (Number.isFinite(st.size) && st.size > 0) totalBytes += st.size;
+        if (Number.isFinite(st.mtimeMs) && st.mtimeMs > newestFileMtimeMs) {
+          newestFileMtimeMs = st.mtimeMs;
+        }
+      }
+    }
+  }
+  return {
+    totalBytes,
+    newestMtimeMs: hasFiles ? newestFileMtimeMs : newestDirMtimeMs
+  };
+}
+
+function isPidAlive(pid, killFn = process.kill) {
+  if (!Number.isInteger(pid) || pid <= 0 || typeof killFn !== "function") return false;
+  try {
+    killFn(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function isPopoutProfileDirLocked(
+  profileDir,
+  browserLower,
+  {
+    platform = process.platform,
+    fsMod = fs,
+    killFn = process.kill,
+    execFileSyncFn = execFileSync,
+    env = process.env
+  } = {}
+) {
+  if (browserLower.startsWith("firefox")) {
+    if (isFirefoxProfileLocked(profileDir, { platform, fsMod, killFn, execFileSyncFn, env })) {
+      return true;
+    }
+  }
+
+  // Chromium SingletonLock (POSIX symlink host-pid or regular lock file)
+  const singletonLock = path.join(profileDir, "SingletonLock");
+  try {
+    const slStat = fsMod.lstatSync(singletonLock);
+    if (slStat.isSymbolicLink()) {
+      try {
+        const target = String(fsMod.readlinkSync(singletonLock) || "");
+        const match = target.match(/-(\d+)$/);
+        if (match) {
+          if (isPidAlive(Number(match[1]), killFn)) return true;
+        } else {
+          return true;
+        }
+      } catch {
+        return true;
+      }
+    } else if (slStat.isFile()) {
+      try {
+        const fd = fsMod.openSync(singletonLock, "r+");
+        try { fsMod.closeSync(fd); } catch {}
+      } catch (err) {
+        const code = err?.code;
+        if (code === "EBUSY" || code === "EPERM" || code === "EACCES") return true;
+      }
+      try {
+        const raw = String(fsMod.readFileSync(singletonLock, "utf8") || "").trim().slice(0, 128);
+        const match = raw.match(/(?:^|-)(\d+)$/);
+        if (match && isPidAlive(Number(match[1]), killFn)) return true;
+      } catch {}
+    }
+  } catch {}
+
+  // Windows exclusive handle locks (Chromium root lockfile, Default/LOCK, Firefox parent.lock)
+  const exclusiveLockFiles = [
+    path.join(profileDir, "lockfile"),
+    path.join(profileDir, "Default", "LOCK"),
+    path.join(profileDir, "parent.lock")
+  ];
+  for (const lockFile of exclusiveLockFiles) {
+    let st;
+    try {
+      st = fsMod.lstatSync(lockFile);
+    } catch {
+      continue;
+    }
+    if (!st.isFile()) continue;
+    try {
+      const fd = fsMod.openSync(lockFile, "r+");
+      try { fsMod.closeSync(fd); } catch {}
+    } catch (err) {
+      const code = err?.code;
+      if (code === "EBUSY" || code === "EPERM" || code === "EACCES") return true;
+    }
+    if (path.basename(lockFile) === "lockfile") {
+      try {
+        const raw = String(fsMod.readFileSync(lockFile, "utf8") || "").trim().slice(0, 64);
+        if (/^\d+$/.test(raw) && isPidAlive(Number(raw), killFn)) return true;
+      } catch {}
+    }
+  }
+  return false;
+}
+
+export function pruneStalePopoutProfiles({
+  baseDir,
+  maxIdleMs = DEFAULT_POPOUT_PROFILE_MAX_IDLE_MS,
+  activeMode,
+  keepBrowser,
+  nowMs = Date.now(),
+  platform = process.platform,
+  env = process.env,
+  homedirFn = os.homedir,
+  fsMod = fs,
+  killFn = process.kill,
+  execFileSyncFn = execFileSync
+} = {}) {
+  const removed = [];
+  const skipped = [];
+  let reclaimedBytes = 0;
+
+  const profileRoot = resolvePopoutProfileRoot({ baseDir, platform, env, homedirFn });
+  if (!profileRoot) {
+    return { removed, skipped, reclaimedBytes };
+  }
+
+  let rootStat;
+  try {
+    rootStat = fsMod.lstatSync(profileRoot);
+  } catch {
+    return { removed, skipped, reclaimedBytes };
+  }
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    return { removed, skipped, reclaimedBytes };
+  }
+
+  let realRoot = profileRoot;
+  if (typeof fsMod.realpathSync === "function") {
+    try {
+      realRoot = fsMod.realpathSync(profileRoot);
+    } catch {
+      return { removed, skipped, reclaimedBytes };
+    }
+  }
+  const caseInsensitive = platform === "win32";
+  const normRoot = caseInsensitive ? realRoot.toLowerCase() : realRoot;
+  const rootPrefix = normRoot.endsWith(path.sep) ? normRoot : `${normRoot}${path.sep}`;
+
+  let names;
+  try {
+    names = fsMod.readdirSync(profileRoot);
+  } catch {
+    return { removed, skipped, reclaimedBytes };
+  }
+  names.sort((a, b) => a.localeCompare(b));
+
+  const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
+  const parsedMaxIdle = Number(maxIdleMs);
+  const effectiveMaxIdleMs =
+    Number.isFinite(parsedMaxIdle) && parsedMaxIdle >= 0 ? parsedMaxIdle : DEFAULT_POPOUT_PROFILE_MAX_IDLE_MS;
+  const activeModeLower = typeof activeMode === "string" ? activeMode.trim().toLowerCase() : "";
+  const keepLower = typeof keepBrowser === "string" ? keepBrowser.trim().toLowerCase() : "";
+
+  for (const name of names) {
+    if (!/^[a-z0-9_-]+$/i.test(name)) {
+      skipped.push(name);
+      continue;
+    }
+    const childPath = path.join(profileRoot, name);
+    let childStat;
+    try {
+      childStat = fsMod.lstatSync(childPath);
+    } catch {
+      skipped.push(name);
+      continue;
+    }
+    if (!childStat.isDirectory() || childStat.isSymbolicLink()) {
+      skipped.push(name);
+      continue;
+    }
+    if (typeof fsMod.realpathSync === "function") {
+      try {
+        const realChild = fsMod.realpathSync(childPath);
+        const normChild = caseInsensitive ? realChild.toLowerCase() : realChild;
+        if (!normChild.startsWith(rootPrefix)) {
+          skipped.push(name);
+          continue;
+        }
+      } catch {
+        skipped.push(name);
+        continue;
+      }
+    }
+
+    const nameLower = name.toLowerCase();
+    if (keepLower && nameLower === keepLower) {
+      skipped.push(name);
+      continue;
+    }
+
+    const stats = inspectProfileSubdir(childPath, fsMod);
+    const idleMs = stats.newestMtimeMs >= 0 ? Math.max(0, effectiveNowMs - stats.newestMtimeMs) : Number.POSITIVE_INFINITY;
+    const staleByMaxIdle = effectiveMaxIdleMs === 0 ? true : idleMs > effectiveMaxIdleMs;
+    const staleInIslandMode = activeModeLower === "island" && idleMs > ISLAND_MODE_PROFILE_IDLE_MS;
+    if (!staleByMaxIdle && !staleInIslandMode) {
+      skipped.push(name);
+      continue;
+    }
+
+    if (
+      isPopoutProfileDirLocked(childPath, nameLower, {
+        platform,
+        fsMod,
+        killFn,
+        execFileSyncFn,
+        env
+      })
+    ) {
+      skipped.push(name);
+      continue;
+    }
+
+    try {
+      fsMod.rmSync(childPath, { recursive: true, force: true });
+      removed.push(name);
+      reclaimedBytes += stats.totalBytes;
+    } catch {
+      // Fail-open on EACCES / EBUSY / EPERM when a browser holds an open handle
+      skipped.push(name);
+    }
+  }
+
+  return { removed, skipped, reclaimedBytes };
 }
 
 export function preparePopoutProfileDir(profileDir, { fsMod = fs, theme = undefined, palette = undefined } = {}) {
@@ -1881,6 +2206,16 @@ export async function openPopoutCompanionWindow(
         onIslandSpawned?.(child, spec);
       } catch {}
       child?.unref?.();
+      if (
+        spawnFn === spawn &&
+        !isPopoutTestSuppressed(env) &&
+        !isPopoutTestSuppressed(process.env) &&
+        profileDir === undefined
+      ) {
+        try {
+          pruneStalePopoutProfiles({ activeMode: "island", platform, env });
+        } catch {}
+      }
       return {
         ok: true,
         launched: true,
@@ -2159,6 +2494,16 @@ export async function openPopoutCompanionWindow(
       };
     }
     child?.unref?.();
+    if (
+      spawnFn === spawn &&
+      !isPopoutTestSuppressed(env) &&
+      !isPopoutTestSuppressed(process.env) &&
+      profileDir === undefined
+    ) {
+      try {
+        pruneStalePopoutProfiles({ activeMode: "app", keepBrowser: spec.browser, platform, env });
+      } catch {}
+    }
 
     let configured = false;
     let appliedAlwaysOnTop = false;

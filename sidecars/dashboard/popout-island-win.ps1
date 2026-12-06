@@ -724,13 +724,44 @@ namespace AgyDartIsland {
   }
 
   public sealed class ComicTextVisual : FrameworkElement {
+    private static void OnGeoCacheInvalidated(DependencyObject d, DependencyPropertyChangedEventArgs e) {
+      ComicTextVisual v = d as ComicTextVisual;
+      if (v != null) v.InvalidateGeometryCache();
+    }
+
+    private static void OnPenCacheInvalidated(DependencyObject d, DependencyPropertyChangedEventArgs e) {
+      ComicTextVisual v = d as ComicTextVisual;
+      if (v != null) v.InvalidatePenCache();
+    }
+
+    private static void OnStrokeThicknessInvalidated(DependencyObject d, DependencyPropertyChangedEventArgs e) {
+      ComicTextVisual v = d as ComicTextVisual;
+      if (v != null) {
+        v.InvalidateGeometryCache();
+        v.InvalidatePenCache();
+      }
+    }
+
+    private static void OnShadowCacheInvalidated(DependencyObject d, DependencyPropertyChangedEventArgs e) {
+      ComicTextVisual v = d as ComicTextVisual;
+      if (v != null) v.InvalidateTransformCache();
+    }
+
+    private static void OnSecondaryShadowInvalidated(DependencyObject d, DependencyPropertyChangedEventArgs e) {
+      ComicTextVisual v = d as ComicTextVisual;
+      if (v != null) {
+        v.InvalidatePenCache();
+        v.InvalidateTransformCache();
+      }
+    }
+
     public static readonly DependencyProperty TextProperty = DependencyProperty.Register(
       "Text", typeof(string), typeof(ComicTextVisual),
-      new FrameworkPropertyMetadata(string.Empty, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+      new FrameworkPropertyMetadata(string.Empty, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnGeoCacheInvalidated));
 
     public static readonly DependencyProperty FontSizeProperty = DependencyProperty.Register(
       "FontSize", typeof(double), typeof(ComicTextVisual),
-      new FrameworkPropertyMetadata(11.0, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+      new FrameworkPropertyMetadata(11.0, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnGeoCacheInvalidated));
 
     public static readonly DependencyProperty FillProperty = DependencyProperty.Register(
       "Fill", typeof(Brush), typeof(ComicTextVisual),
@@ -738,23 +769,23 @@ namespace AgyDartIsland {
 
     public static readonly DependencyProperty StrokeProperty = DependencyProperty.Register(
       "Stroke", typeof(Brush), typeof(ComicTextVisual),
-      new FrameworkPropertyMetadata(Brushes.Black, FrameworkPropertyMetadataOptions.AffectsRender));
+      new FrameworkPropertyMetadata(Brushes.Black, FrameworkPropertyMetadataOptions.AffectsRender, OnPenCacheInvalidated));
 
     public static readonly DependencyProperty StrokeThicknessProperty = DependencyProperty.Register(
       "StrokeThickness", typeof(double), typeof(ComicTextVisual),
-      new FrameworkPropertyMetadata(2.2, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+      new FrameworkPropertyMetadata(2.2, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnStrokeThicknessInvalidated));
 
     public static readonly DependencyProperty ShadowOffsetProperty = DependencyProperty.Register(
       "ShadowOffset", typeof(double), typeof(ComicTextVisual),
-      new FrameworkPropertyMetadata(1.1, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+      new FrameworkPropertyMetadata(1.1, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnShadowCacheInvalidated));
 
     public static readonly DependencyProperty UseHeavyWeightProperty = DependencyProperty.Register(
       "UseHeavyWeight", typeof(bool), typeof(ComicTextVisual),
-      new FrameworkPropertyMetadata(true, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+      new FrameworkPropertyMetadata(true, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnGeoCacheInvalidated));
 
     public static readonly DependencyProperty SecondaryShadowBrushProperty = DependencyProperty.Register(
       "SecondaryShadowBrush", typeof(Brush), typeof(ComicTextVisual),
-      new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender));
+      new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsMeasure | FrameworkPropertyMetadataOptions.AffectsRender, OnSecondaryShadowInvalidated));
 
     private static readonly Typeface s_comicTypeface = new Typeface(
       new FontFamily("Source Han Sans CN"),
@@ -768,6 +799,17 @@ namespace AgyDartIsland {
       FontWeights.Bold,
       FontStretches.Normal);
 
+    private Geometry _cachedGeo;
+    private double _cachedTextW;
+    private double _cachedTextH;
+    private bool _geoDirty = true;
+    private Pen _cachedStrokePen;
+    private Pen _cachedSecondaryPen;
+    private bool _pensDirty = true;
+    private TranslateTransform _cachedPrimaryShadowTx;
+    private TranslateTransform _cachedSecondaryShadowTx;
+    private bool _transformsDirty = true;
+
     public ComicTextVisual() {
       IsHitTestVisible = false;
     }
@@ -780,6 +822,23 @@ namespace AgyDartIsland {
     public double ShadowOffset { get { return (double)GetValue(ShadowOffsetProperty); } set { SetValue(ShadowOffsetProperty, value); } }
     public bool UseHeavyWeight { get { return (bool)GetValue(UseHeavyWeightProperty); } set { SetValue(UseHeavyWeightProperty, value); } }
     public Brush SecondaryShadowBrush { get { return (Brush)GetValue(SecondaryShadowBrushProperty); } set { SetValue(SecondaryShadowBrushProperty, value); } }
+
+    private void InvalidateGeometryCache() {
+      _geoDirty = true;
+      _cachedGeo = null;
+    }
+
+    private void InvalidatePenCache() {
+      _pensDirty = true;
+      _cachedStrokePen = null;
+      _cachedSecondaryPen = null;
+    }
+
+    private void InvalidateTransformCache() {
+      _transformsDirty = true;
+      _cachedPrimaryShadowTx = null;
+      _cachedSecondaryShadowTx = null;
+    }
 
     private FormattedText CreateFormattedText() {
       string txt = Text ?? string.Empty;
@@ -796,41 +855,100 @@ namespace AgyDartIsland {
       #pragma warning restore 0618
     }
 
+    private void EnsureGeometryCache() {
+      if (!_geoDirty) return;
+      _geoDirty = false;
+      string txt = Text;
+      if (string.IsNullOrEmpty(txt)) {
+        _cachedGeo = null;
+        _cachedTextW = 0.0;
+        _cachedTextH = 0.0;
+        return;
+      }
+      FormattedText ft = CreateFormattedText();
+      double pad = Math.Max(0.0, StrokeThickness * 0.5);
+      _cachedTextW = ft.WidthIncludingTrailingWhitespace;
+      _cachedTextH = ft.Height;
+      Geometry geo = ft.BuildGeometry(new Point(pad, pad));
+      if (geo != null && !geo.IsEmpty()) {
+        if (geo.CanFreeze) geo.Freeze();
+        _cachedGeo = geo;
+      } else {
+        _cachedGeo = null;
+      }
+    }
+
+    private void EnsurePenCache() {
+      if (!_pensDirty) return;
+      _pensDirty = false;
+      Brush strokeBrush = Stroke ?? Brushes.Black;
+      double st = Math.Max(0.5, StrokeThickness);
+      Pen pen = new Pen(strokeBrush, st);
+      pen.LineJoin = PenLineJoin.Round;
+      if (pen.CanFreeze) pen.Freeze();
+      _cachedStrokePen = pen;
+
+      Brush secShadow = SecondaryShadowBrush;
+      if (secShadow != null) {
+        Pen secPen = new Pen(secShadow, st);
+        secPen.LineJoin = PenLineJoin.Round;
+        if (secPen.CanFreeze) secPen.Freeze();
+        _cachedSecondaryPen = secPen;
+      } else {
+        _cachedSecondaryPen = null;
+      }
+    }
+
+    private void EnsureTransformCache() {
+      if (!_transformsDirty) return;
+      _transformsDirty = false;
+      double sh = Math.Max(0.0, ShadowOffset);
+      if (sh > 0.0) {
+        TranslateTransform ptx = new TranslateTransform(sh, sh);
+        if (ptx.CanFreeze) ptx.Freeze();
+        _cachedPrimaryShadowTx = ptx;
+        if (SecondaryShadowBrush != null) {
+          double secSh = sh + 1.1;
+          TranslateTransform stx = new TranslateTransform(secSh, secSh);
+          if (stx.CanFreeze) stx.Freeze();
+          _cachedSecondaryShadowTx = stx;
+        } else {
+          _cachedSecondaryShadowTx = null;
+        }
+      } else {
+        _cachedPrimaryShadowTx = null;
+        _cachedSecondaryShadowTx = null;
+      }
+    }
+
     protected override Size MeasureOverride(Size availableSize) {
       if (string.IsNullOrEmpty(Text)) return new Size(0.0, 0.0);
-      FormattedText ft = CreateFormattedText();
+      EnsureGeometryCache();
       double pad = Math.Max(0.0, StrokeThickness * 0.5);
       double sh = Math.Max(0.0, ShadowOffset);
       double extraSh = (SecondaryShadowBrush != null && sh > 0.0) ? 1.1 : 0.0;
       double totalSh = sh + extraSh;
-      return new Size(Math.Ceiling(ft.WidthIncludingTrailingWhitespace + pad * 2.0 + totalSh), Math.Ceiling(ft.Height + pad * 2.0 + totalSh));
+      return new Size(Math.Ceiling(_cachedTextW + pad * 2.0 + totalSh), Math.Ceiling(_cachedTextH + pad * 2.0 + totalSh));
     }
 
     protected override void OnRender(DrawingContext dc) {
       if (string.IsNullOrEmpty(Text)) return;
-      FormattedText ft = CreateFormattedText();
-      double pad = Math.Max(0.0, StrokeThickness * 0.5);
-      Geometry geo = ft.BuildGeometry(new Point(pad, pad));
-      if (geo == null || geo.IsEmpty()) return;
+      EnsureGeometryCache();
+      Geometry geo = _cachedGeo;
+      if (geo == null) return;
+      EnsurePenCache();
+      EnsureTransformCache();
       Brush strokeBrush = Stroke ?? Brushes.Black;
       Brush fillBrush = Fill ?? Brushes.White;
-      double st = Math.Max(0.5, StrokeThickness);
-      Pen pen = new Pen(strokeBrush, st);
-      pen.LineJoin = PenLineJoin.Round;
-      pen.Freeze();
-      double sh = Math.Max(0.0, ShadowOffset);
+      Pen pen = _cachedStrokePen;
       Brush secShadow = SecondaryShadowBrush;
-      if (secShadow != null && sh > 0.0) {
-        double secSh = sh + 1.1;
-        Pen secPen = new Pen(secShadow, st);
-        secPen.LineJoin = PenLineJoin.Round;
-        secPen.Freeze();
-        dc.PushTransform(new TranslateTransform(secSh, secSh));
-        dc.DrawGeometry(secShadow, secPen, geo);
+      if (secShadow != null && _cachedSecondaryPen != null && _cachedSecondaryShadowTx != null) {
+        dc.PushTransform(_cachedSecondaryShadowTx);
+        dc.DrawGeometry(secShadow, _cachedSecondaryPen, geo);
         dc.Pop();
       }
-      if (sh > 0.0) {
-        dc.PushTransform(new TranslateTransform(sh, sh));
+      if (_cachedPrimaryShadowTx != null) {
+        dc.PushTransform(_cachedPrimaryShadowTx);
         dc.DrawGeometry(strokeBrush, pen, geo);
         dc.Pop();
       }
@@ -938,6 +1056,8 @@ namespace AgyDartIsland {
     private bool _busyPulse;
     private bool _cachingMorph;
     private double _pulsePhase;
+    private double _lastPulseSec = -1.0;
+    private const double PulseMinIntervalSec = 0.05; // 15-20 Hz cap when only busy halo pulse is active
     private double _lastTimeSec;
     private TimeSpan _lastRenderTime = TimeSpan.MinValue;
     private bool _subscribed;
@@ -1074,20 +1194,41 @@ namespace AgyDartIsland {
     }
 
     public void SetGaugeTargets(double pillW, double heroW, double ttlW, bool snap) {
+      SetGaugeTargets(pillW, heroW, ttlW, snap, true);
+    }
+
+    public void SetGaugeTargets(double pillW, double heroW, double ttlW, bool snap, bool includeExpanded) {
       if (snap) {
         _pillFillW.Snap(pillW);
-        _heroFillW.Snap(heroW);
-        _ttlFillW.Snap(ttlW);
         _pillFill.Width = pillW;
-        _heroFill.Width = heroW;
-        _ttlFill.Width = ttlW;
+        if (includeExpanded) {
+          _heroFillW.Snap(heroW);
+          _ttlFillW.Snap(ttlW);
+          _heroFill.Width = heroW;
+          _ttlFill.Width = ttlW;
+        }
         return;
       }
       _pillFillW.Retarget(pillW, 190.0, 26.0);
-      _heroFillW.Retarget(heroW, 190.0, 26.0);
-      _ttlFillW.Retarget(ttlW, 190.0, 26.0);
-      if (_pillFillW.Active || _heroFillW.Active || _ttlFillW.Active) {
+      if (includeExpanded) {
+        _heroFillW.Retarget(heroW, 190.0, 26.0);
+        _ttlFillW.Retarget(ttlW, 190.0, 26.0);
+      }
+      if (_pillFillW.Active || (includeExpanded && (_heroFillW.Active || _ttlFillW.Active))) {
         EnsureLoop();
+      }
+    }
+
+    public void PauseGaugeSprings() {
+      _pillFillW.Active = false;
+      _pillFillW.Velocity = 0.0;
+      _heroFillW.Active = false;
+      _heroFillW.Velocity = 0.0;
+      _ttlFillW.Active = false;
+      _ttlFillW.Velocity = 0.0;
+      if (!_busyPulse && !_w.Active && !_h.Active && !_r.Active && !_winLeft.Active && !_winTop.Active) {
+        SetMorphCaching(false);
+        UnhookLoop();
       }
     }
 
@@ -1118,6 +1259,7 @@ namespace AgyDartIsland {
     public void SetBusyPulse(bool busy) {
       if (_busyPulse == busy) return;
       _busyPulse = busy;
+      _lastPulseSec = -1.0;
       if (!busy) {
         _pulsePhase = 0.0;
         if (_statusHalo != null) {
@@ -1181,6 +1323,18 @@ namespace AgyDartIsland {
         if (dt <= 0.0005) return;
         if (dt > 0.033) dt = 0.033;
 
+        bool anySpringActive = _w.Active || _h.Active || _r.Active ||
+          _pillFillW.Active || _heroFillW.Active || _ttlFillW.Active ||
+          _winLeft.Active || _winTop.Active;
+
+        // When ONLY _busyPulse keeps CompositionTarget.Rendering alive (no active springs),
+        // throttle halo property writes to 15-20 Hz (dt >= 0.05s) instead of native 300 Hz DWM repaints.
+        if (!anySpringActive && _busyPulse && _pillView.Opacity > 0.25 && _statusHalo != null && _haloScale != null) {
+          if (_lastPulseSec >= 0.0 && (now - _lastPulseSec) < PulseMinIntervalSec) {
+            return;
+          }
+        }
+
         bool shellMoved = false;
         if (_w.Step(dt)) shellMoved = true;
         if (_h.Step(dt)) shellMoved = true;
@@ -1219,7 +1373,11 @@ namespace AgyDartIsland {
 
         bool pulseActive = false;
         if (_busyPulse && _pillView.Opacity > 0.25 && _statusHalo != null && _haloScale != null) {
-          _pulsePhase += dt * 3.8;
+          double pulseDt = (_lastPulseSec < 0.0) ? dt : (now - _lastPulseSec);
+          if (pulseDt < 0.0) pulseDt = dt;
+          if (pulseDt > 0.15) pulseDt = 0.15;
+          _lastPulseSec = now;
+          _pulsePhase += pulseDt * 3.8;
           if (_pulsePhase > Math.PI * 2.0) _pulsePhase -= Math.PI * 2.0;
           double wave = 0.5 - 0.5 * Math.Cos(_pulsePhase);
           double sc = 0.90 + wave * 0.72;
@@ -1227,8 +1385,11 @@ namespace AgyDartIsland {
           _haloScale.ScaleY = sc;
           _statusHalo.Opacity = 0.44 * (1.0 - wave * 0.80);
           pulseActive = true;
-        } else if (_statusHalo != null && _statusHalo.Opacity > 0.0) {
-          _statusHalo.Opacity = 0.0;
+        } else {
+          _lastPulseSec = -1.0;
+          if (_statusHalo != null && _statusHalo.Opacity > 0.0) {
+            _statusHalo.Opacity = 0.0;
+          }
         }
 
         bool anyActive = shellMoved || gaugesMoved || winMoved || pulseActive ||
@@ -1318,6 +1479,24 @@ namespace AgyDartIsland {
     private volatile string _lockedConvId = "";
     private int _streamGen = 0;
     private HttpWebRequest _activeStreamReq;
+    private string _lastDispatchedSnapshotJson;
+
+    public bool ShouldDispatchSnapshot(string rawJson, bool force) {
+      if (string.IsNullOrEmpty(rawJson)) return false;
+      lock (_sync) {
+        if (!force && string.Equals(_lastDispatchedSnapshotJson, rawJson, StringComparison.Ordinal)) {
+          return false;
+        }
+        _lastDispatchedSnapshotJson = rawJson;
+        return true;
+      }
+    }
+
+    public void ResetSnapshotDedupe() {
+      lock (_sync) {
+        _lastDispatchedSnapshotJson = null;
+      }
+    }
 
     private int ReadStreamGen() {
       return Interlocked.CompareExchange(ref _streamGen, 0, 0);
@@ -1446,6 +1625,10 @@ namespace AgyDartIsland {
     }
 
     public void FetchSnapshotNowAsync() {
+      FetchSnapshotNowAsync(false);
+    }
+
+    public void FetchSnapshotNowAsync(bool dedupe) {
       if (_stopped || string.IsNullOrEmpty(_apiBase)) return;
       string url = BuildStateUrl("/api/island-state");
       ThreadPool.QueueUserWorkItem(delegate {
@@ -1470,15 +1653,18 @@ namespace AgyDartIsland {
           }
           if (_stopped) return;
           if (!string.IsNullOrEmpty(payload)) {
-            string capturedPayload = payload;
-            InvokeOnUi("Net.Snapshot", delegate {
-              if (!_stopped && _onSnapshot != null) _onSnapshot(capturedPayload);
-            });
+            if (ShouldDispatchSnapshot(payload, !dedupe)) {
+              string capturedPayload = payload;
+              InvokeOnUi("Net.Snapshot", delegate {
+                if (!_stopped && _onSnapshot != null) _onSnapshot(capturedPayload);
+              });
+            }
           } else if (stateUnsupported) {
             InvokeOnUi("Net.LegacyFallback", delegate {
               if (!_stopped && _onLegacyFallback != null) _onLegacyFallback();
             });
           } else {
+            ResetSnapshotDedupe();
             InvokeOnUi("Net.FetchError", delegate {
               if (!_stopped && _onError != null) _onError();
             });
@@ -1521,6 +1707,7 @@ namespace AgyDartIsland {
     private void RestartStream() {
       if (_stopped || string.IsNullOrEmpty(_apiBase)) return;
       int myGen = Interlocked.Increment(ref _streamGen);
+      ResetSnapshotDedupe();
       AbortActiveStream();
       Thread t = new Thread(new ThreadStart(delegate {
         try {
@@ -1570,9 +1757,12 @@ namespace AgyDartIsland {
                 if (dataBuf.Length > 0) {
                   string json = dataBuf.ToString();
                   dataBuf.Length = 0;
-                  InvokeOnUi("Net.StreamSnapshot", delegate {
-                    if (!_stopped && _onSnapshot != null) _onSnapshot(json);
-                  });
+                  if (ShouldDispatchSnapshot(json, false)) {
+                    string capturedJson = json;
+                    InvokeOnUi("Net.StreamSnapshot", delegate {
+                      if (!_stopped && _onSnapshot != null) _onSnapshot(capturedJson);
+                    });
+                  }
                 }
                 continue;
               }
@@ -1585,6 +1775,7 @@ namespace AgyDartIsland {
             }
           }
         } catch (WebException wex) {
+          ResetSnapshotDedupe();
           int statusCode = CloseWebExceptionResponseAndGetStatus(wex);
           if (statusCode == 404 || statusCode == 405) {
             streamSupported = false;
@@ -1595,6 +1786,7 @@ namespace AgyDartIsland {
             });
           }
         } catch (Exception ex) {
+          ResetSnapshotDedupe();
           IslandCrashLog.LogException("Net.StreamLoop", ex);
           if (!_stopped && ReadStreamGen() == myGen) {
             InvokeOnUi("Net.StreamError", delegate {
@@ -1613,7 +1805,7 @@ namespace AgyDartIsland {
         if (!streamSupported) {
           // Graceful async polling loop for older server versions without /api/island-stream
           while (!_stopped && ReadStreamGen() == myGen) {
-            FetchSnapshotNowAsync();
+            FetchSnapshotNowAsync(true);
             Thread.Sleep(1500);
           }
           return;
@@ -3033,6 +3225,32 @@ $hostHideTimer.Add_Tick({
   }
 })
 
+function Test-ParentProcessLiveness {
+  if (-not $isDemoMode -and $parentPid -gt 1) {
+    if (-not [AgyDartIsland.IslandWin32]::IsProcessAlive($parentPid)) {
+      $state.ParentDeadStreak++
+      if ($state.ParentDeadStreak -ge 2) {
+        $state.CloseReason = "parent_gone"
+        $window.Close()
+        return $false
+      }
+    } else {
+      $state.ParentDeadStreak = 0
+    }
+  }
+  return $true
+}
+
+function Sync-UiTickTimerState {
+  if ($state.HostHidden) {
+    if ($uiTickTimer -and $uiTickTimer.IsEnabled) { $uiTickTimer.Stop() }
+    if ($hiddenLivenessTimer -and (-not $hiddenLivenessTimer.IsEnabled)) { $hiddenLivenessTimer.Start() }
+  } else {
+    if ($hiddenLivenessTimer -and $hiddenLivenessTimer.IsEnabled) { $hiddenLivenessTimer.Stop() }
+    if ($uiTickTimer -and (-not $uiTickTimer.IsEnabled)) { $uiTickTimer.Start() }
+  }
+}
+
 function Hide-IslandForBackground {
   if ($isDemoMode -or (-not $state.HostOnly) -or $state.ContextOpen -or $state.IsDragging) { return }
   if ([AgyDartIsland.IslandWin32]::IsHostForegroundActive($window)) { return }
@@ -3047,7 +3265,9 @@ function Hide-IslandForBackground {
     $spring.SnapShell($false)
   }
   $spring.SetBusyPulse($false)
+  $spring.PauseGaugeSprings()
   $state.HostHidden = $true
+  Sync-UiTickTimerState
   [void][AgyDartIsland.IslandWin32]::SetOverlayVisible($window, $false, $false)
 }
 
@@ -3055,6 +3275,7 @@ function Sync-HostVisibility([bool]$immediate = $false) {
   if ($isDemoMode) {
     $hostHideTimer.Stop()
     $state.HostHidden = $false
+    Sync-UiTickTimerState
     return
   }
   if (-not $state.HostOnly) {
@@ -3064,6 +3285,8 @@ function Sync-HostVisibility([bool]$immediate = $false) {
       $state.HostHidden = $false
       [void][AgyDartIsland.IslandWin32]::SetOverlayVisible($window, $true, $wantTop)
       $window.Topmost = $wantTop
+      Sync-UiTickTimerState
+      if ($state.ExpandedDirty) { Apply-VisualState $true } else { Update-TtlVisuals $true }
       $spring.SetBusyPulse([bool]$state.IsBusy)
     } else {
       if ($window.Topmost -ne $wantTop) { $window.Topmost = $wantTop }
@@ -3077,6 +3300,8 @@ function Sync-HostVisibility([bool]$immediate = $false) {
       $state.HostHidden = $false
       [void][AgyDartIsland.IslandWin32]::SetOverlayVisible($window, $true, $true)
       $window.Topmost = $true
+      Sync-UiTickTimerState
+      if ($state.ExpandedDirty) { Apply-VisualState $true } else { Update-TtlVisuals $true }
       $spring.SetBusyPulse([bool]$state.IsBusy)
     } else {
       if (-not $window.Topmost) { $window.Topmost = $true }
@@ -3571,6 +3796,10 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
 }
 
 function Update-TtlVisuals([bool]$snapGauge = $false) {
+  if ($state.HostHidden -and (-not $snapGauge)) {
+    $state.ExpandedDirty = $true
+    return
+  }
   $t = $themes[$state.ThemeKey]
   $liveTtl = $state.TtlRem
   if ($liveTtl -gt 0 -and -not $isDemoMode) {
@@ -3584,17 +3813,24 @@ function Update-TtlVisuals([bool]$snapGauge = $false) {
 
   $pillTtlStr = if ($liveTtl -lt 0) { "--:--" } elseif ($liveTtl -eq 0) { "00:00" } else { Format-Ttl $liveTtl }
   if ($el["PillTtlText"].Text -ne $pillTtlStr) { $el["PillTtlText"].Text = $pillTtlStr }
-  $el["PillTtlText"].Foreground = Get-CachedBrush $ttlHex
+  $pillTtlBrush = Get-CachedBrush $ttlHex
+  if (-not [object]::ReferenceEquals($el["PillTtlText"].Foreground, $pillTtlBrush)) {
+    $el["PillTtlText"].Foreground = $pillTtlBrush
+  }
 
   $pct = [Math]::Max(0, [Math]::Min(100, [int]$state.ContextPct))
   $pillTubeW = if ($el["PillTrackInner"].ActualWidth -gt 10) { $el["PillTrackInner"].ActualWidth } else { 52.0 }
   $pillTargetW = if ($state.HasUsage) { [Math]::Max(4.0, [Math]::Round($pillTubeW * $pct / 100.0)) } else { 4.0 }
-  $heroTubeW = if ($el["HeroTrackInner"].ActualWidth -gt 240) { $el["HeroTrackInner"].ActualWidth } else { 286.1 }
-  $heroTargetW = if ($state.HasUsage) { [Math]::Max(8.0, [Math]::Round($heroTubeW * $pct / 100.0)) } else { 6.0 }
-  $ttlTrackW = if ($el["TtlTrack"].ActualWidth -gt 280) { $el["TtlTrack"].ActualWidth - 2.0 } else { 316.0 }
-  $ttlTargetW = if ($liveTtl -gt 0) { [Math]::Max(4.0, [Math]::Round($ttlTrackW * $ttlRatio)) } else { 0.0 }
 
-  if ($state.Expanded -or $snapGauge) {
+  $doSnap = $snapGauge -or (-not $state.HasGaugeRendered)
+  $includeExpanded = ($state.Expanded -and (-not $state.HostHidden)) -or $doSnap
+
+  if ($includeExpanded) {
+    $heroTubeW = if ($el["HeroTrackInner"].ActualWidth -gt 240) { $el["HeroTrackInner"].ActualWidth } else { 286.1 }
+    $heroTargetW = if ($state.HasUsage) { [Math]::Max(8.0, [Math]::Round($heroTubeW * $pct / 100.0)) } else { 6.0 }
+    $ttlTrackW = if ($el["TtlTrack"].ActualWidth -gt 280) { $el["TtlTrack"].ActualWidth - 2.0 } else { 316.0 }
+    $ttlTargetW = if ($liveTtl -gt 0) { [Math]::Max(4.0, [Math]::Round($ttlTrackW * $ttlRatio)) } else { 0.0 }
+
     $isZh = ($state.Lang -eq "zh")
     $kaDesc = if ($state.KeepaliveOn) {
       if ($isZh) { "保活 $($state.KeepaliveUsed)/$($state.KeepaliveMax)" } else { "Warm $($state.KeepaliveUsed)/$($state.KeepaliveMax)" }
@@ -3610,14 +3846,13 @@ function Update-TtlVisuals([bool]$snapGauge = $false) {
       "$remLabel · $kaDesc"
     }
     if ($el["TtlValueText"].Text -ne $ttlFullStr) { $el["TtlValueText"].Text = $ttlFullStr }
-    $el["TtlValueText"].Foreground = Get-CachedBrush $ttlHex
+    $el["TtlValueText"].Foreground = $pillTtlBrush
     $el["TtlFill"].Background = Get-CachedBrush $ttlBarHex
+    $spring.SetGaugeTargets($pillTargetW, $heroTargetW, $ttlTargetW, $doSnap, $true)
   } else {
     $state.ExpandedDirty = $true
+    $spring.SetGaugeTargets($pillTargetW, 0.0, 0.0, $false, $false)
   }
-
-  $doSnap = $snapGauge -or (-not $state.HasGaugeRendered)
-  $spring.SetGaugeTargets($pillTargetW, $heroTargetW, $ttlTargetW, $doSnap)
   $state.HasGaugeRendered = $true
 }
 
@@ -3671,8 +3906,8 @@ function Apply-VisualState([bool]$snapGauge = $false) {
   if ($el["PillPctText"].Text -ne $pillPctStr) { $el["PillPctText"].Text = $pillPctStr }
   $el["PillKeepaliveIcon"].Fill = if ($state.KeepaliveOn) { Get-CachedBrush $t.KeepOnFg } else { Get-CachedBrush $t.TextMuted }
 
-  # Defer hidden ExpandedView control updates while collapsed to minimize layout/GC overhead
-  if ($state.Expanded -or $snapGauge) {
+  # Defer hidden ExpandedView control updates while collapsed or host-hidden to minimize layout/GC overhead
+  if (($state.Expanded -and (-not $state.HostHidden)) -or $snapGauge) {
     $winK = [Math]::Max(1, [Math]::Round($state.WindowTokens / 1000.0))
     $heroTokStr = if ($state.HasUsage) { "$(Format-CompactTokens $state.ContextTokens) / ${winK}k" } else { "0 / ${winK}k" }
     if ($el["HeroTokens"].Text -ne $heroTokStr) { $el["HeroTokens"].Text = $heroTokStr }
@@ -3817,6 +4052,8 @@ function Apply-IslandSnapshotJson([string]$rawJson) {
         if ($state.HostHidden) {
           $state.HostHidden = $false
           [void][AgyDartIsland.IslandWin32]::SetOverlayVisible($window, $true, $true)
+          Sync-UiTickTimerState
+          Update-TtlVisuals $true
         }
         [AgyDartIsland.IslandWin32]::SetAllowActivation($true)
         $window.Topmost = $true
@@ -3890,7 +4127,7 @@ function Apply-IslandSnapshotJson([string]$rawJson) {
 
   # Tactile peripheral nudge when watermark escalates or keepalive fires
   $wmRank = @{ "ok" = 0; "warn" = 1; "critical" = 2 }
-  if ($state.HasGaugeRendered) {
+  if ($state.HasGaugeRendered -and (-not $state.HostHidden)) {
     if ($wmRank[$state.Watermark] -gt $wmRank[$prevWatermark]) {
       $spring.PulseNudge($(if ($state.Expanded) { 170.0 } else { 260.0 }))
     } elseif ($state.KeepaliveUsed -gt $prevKeepUsed) {
@@ -4173,10 +4410,12 @@ function Set-IslandExpanded([bool]$expand) {
       $expandedGuardTimer.Start()
     }
   }
-  if ($expand -and $state.ExpandedDirty) {
-    Apply-VisualState $false
-  }
   if ($expand) {
+    if ($state.ExpandedDirty) {
+      Apply-VisualState $true
+    } else {
+      Update-TtlVisuals $true
+    }
     Recalibrate-CardHeight $true
   }
   $spring.SetExpanded($expand)
@@ -4669,22 +4908,15 @@ Add-MenuItem "关闭灵动岛小窗" { $window.Close() }
 
 $el["IslandShell"].ContextMenu = $ctx
 
-# Lightweight 1-second TTL countdown tick (zero brush allocations, zero HTTP I/O)
+# Lightweight 1-second TTL countdown tick while visible (paused when HostHidden)
 $uiTickTimer = New-Object System.Windows.Threading.DispatcherTimer
 $uiTickTimer.Interval = [TimeSpan]::FromSeconds(1)
 $uiTickTimer.Add_Tick({
   try {
-    if (-not $isDemoMode -and $parentPid -gt 1) {
-      if (-not [AgyDartIsland.IslandWin32]::IsProcessAlive($parentPid)) {
-        $state.ParentDeadStreak++
-        if ($state.ParentDeadStreak -ge 2) {
-          $state.CloseReason = "parent_gone"
-          $window.Close()
-          return
-        }
-      } else {
-        $state.ParentDeadStreak = 0
-      }
+    if (-not (Test-ParentProcessLiveness)) { return }
+    if ($state.HostHidden) {
+      Sync-UiTickTimerState
+      return
     }
     if ($isDemoMode -and $state.TtlRem -gt 0) {
       $state.TtlRem--
@@ -4701,6 +4933,21 @@ $uiTickTimer.Add_Tick({
   }
 })
 
+# Slow 5-second parent-liveness & visibility safety-net timer active ONLY while HostHidden
+$hiddenLivenessTimer = New-Object System.Windows.Threading.DispatcherTimer
+$hiddenLivenessTimer.Interval = [TimeSpan]::FromSeconds(5)
+$hiddenLivenessTimer.Add_Tick({
+  try {
+    if (-not (Test-ParentProcessLiveness)) { return }
+    Sync-HostVisibility $false
+    if (-not $state.HostHidden) {
+      Sync-UiTickTimerState
+    }
+  } catch {
+    [AgyDartIsland.IslandCrashLog]::Log("PS.HiddenLivenessTimer", [string]$_)
+  }
+})
+
 $window.Add_Loaded({
   Position-Window $DockPosition $false
   Apply-StaticThemeAndLang $true
@@ -4712,11 +4959,12 @@ $window.Add_Loaded({
     Sync-HostVisibility $true
     $netClient.StartStream($state.AutoFollow, $state.LockedConvId)
   }
-  $uiTickTimer.Start()
+  Sync-UiTickTimerState
 })
 
 $window.Add_Closed({
   $uiTickTimer.Stop()
+  $hiddenLivenessTimer.Stop()
   $hostHideTimer.Stop()
   $expandedGuardTimer.Stop()
   if ($expandTimer) { $expandTimer.Stop() }

@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildHookBootstrapCommand } from "./hook-bootstrap.mjs";
 export { buildHookBootstrapCommand };
 import { guardPath, read, writeFileAtomicSync } from "./targets/shared.mjs";
+import { pruneStalePopoutProfiles } from "../sidecars/dashboard/popout-window.mjs";
 
 const __selfPath = path.resolve(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__selfPath);
@@ -226,6 +227,7 @@ function parseArgs(argv) {
   let syncHosts = true;
   let installRg = false;
   let withDevtools = false;
+  let purge = false;
   let json = false;
   let showHelp = false;
   const positional = [];
@@ -236,6 +238,8 @@ function parseArgs(argv) {
       showHelp = true;
     } else if (a === "--json") {
       json = true;
+    } else if (a === "--purge") {
+      purge = true;
     } else if (a === "--install-rg") {
       installRg = true;
     } else if (a === "--with-devtools") {
@@ -314,6 +318,7 @@ function parseArgs(argv) {
     syncHosts,
     installRg,
     withDevtools,
+    purge,
     json,
     showHelp
   };
@@ -338,6 +343,7 @@ Options:
   --with-devtools        Also copy offline CLI devtools (benchmark, cache-simulator, cache-audit, prefix-budget, verify-package-graph, gen-review-brief)
   --runtime-only         Install runtime files only (default)
   --install-rg           On Windows x64, download official ripgrep (rg.exe) to ~/.local/bin and add to PATH
+  --purge                Also clean cached browser profiles (~/.agy-dart/popout-profile) during 'uninstall'
   --json                 Output machine-readable JSON (for 'doctor')
   -h, --help             Show this help
 `);
@@ -922,7 +928,7 @@ export async function verifyMcpServer(scriptPath, extraEnv = {}) {
   });
 }
 
-async function verifySessionStart(hookScript, sampleDir, dbPath, { hooksJsonPath = "", foreignCwd = "" } = {}) {
+async function verifySessionStart(hookScript, sampleDir, dbPath, { hooksJsonPath = "", foreignCwd = "", extraEnv = {} } = {}) {
   const t0 = Date.now();
   const payload = JSON.stringify({ cwd: sampleDir, workspacePaths: [sampleDir], hookEventName: "SessionStart" });
   const res = spawnSync(process.execPath, [hookScript], {
@@ -930,7 +936,7 @@ async function verifySessionStart(hookScript, sampleDir, dbPath, { hooksJsonPath
     encoding: "utf8",
     timeout: 6000,
     windowsHide: true,
-    env: { ...process.env, AGY_DART_DB_PATH: dbPath }
+    env: { ...process.env, AGY_DART_DB_PATH: dbPath, ...extraEnv }
   });
   if (res.error || res.status !== 0) {
     throw new Error(`SessionStart failed: ${res.stderr || res.error?.message}`);
@@ -949,7 +955,7 @@ async function verifySessionStart(hookScript, sampleDir, dbPath, { hooksJsonPath
         encoding: "utf8",
         timeout: 6000,
         windowsHide: true,
-        env: { ...process.env, PLUGIN_ROOT: pluginDir, AGY_DART_DB_PATH: dbPath }
+        env: { ...process.env, PLUGIN_ROOT: pluginDir, AGY_DART_DB_PATH: dbPath, ...extraEnv }
       });
       if (bootRes.error || bootRes.status !== 0) {
         throw new Error(`hooks.json cross-CWD bootstrap failed: ${bootRes.stderr || bootRes.error?.message}`);
@@ -964,7 +970,7 @@ async function verifySessionStart(hookScript, sampleDir, dbPath, { hooksJsonPath
   return { durationMs: Date.now() - t0, bytes: Buffer.byteLength(msg, "utf8") };
 }
 
-async function runDoctor(targetDir, { json = false, showStarHint = true } = {}) {
+export async function runDoctor(targetDir, { json = false, showStarHint = true } = {}) {
   const nodeVer = await checkNodeAndSqlite();
   const exists = await pathExists(targetDir);
   if (!exists) {
@@ -978,13 +984,15 @@ async function runDoctor(targetDir, { json = false, showStarHint = true } = {}) 
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "agy-dart-doctor-"));
   const tmpDb = path.join(tmpDir, "doctor.db");
+  const doctorChildEnv = { AGY_DART_DB_PATH: tmpDb, AGY_DART_DISABLE_COMPILE_CACHE: "1" };
 
   try {
-    const fastCheck = await verifyMcpServer(path.join(targetDir, "fast", "mcp-server.mjs"), { AGY_DART_DB_PATH: tmpDb });
-    const ctxCheck = await verifyMcpServer(path.join(targetDir, "context", "server.js"), { AGY_DART_DB_PATH: tmpDb });
+    const fastCheck = await verifyMcpServer(path.join(targetDir, "fast", "mcp-server.mjs"), doctorChildEnv);
+    const ctxCheck = await verifyMcpServer(path.join(targetDir, "context", "server.js"), doctorChildEnv);
     const hookCheck = await verifySessionStart(path.join(targetDir, "hooks", "session-start.mjs"), targetDir, tmpDb, {
       hooksJsonPath: path.join(targetDir, "hooks.json"),
-      foreignCwd: tmpDir
+      foreignCwd: tmpDir,
+      extraEnv: { AGY_DART_DISABLE_COMPILE_CACHE: "1" }
     });
     const hasPluginJson = await pathExists(path.join(targetDir, "plugin.json"));
     const hasMcpConfig = await pathExists(path.join(targetDir, "mcp_config.json"));
@@ -1740,6 +1748,28 @@ async function runInstall(opts) {
   printStarFollowupHint({ mode: "install" });
 }
 
+export function purgePopoutProfiles({ homeDir = getHomeDir(), env = process.env, platform = process.platform } = {}) {
+  const profileRoot = path.join(homeDir, ".agy-dart", "popout-profile");
+  const res = pruneStalePopoutProfiles({
+    baseDir: profileRoot,
+    maxIdleMs: 0,
+    platform,
+    env
+  });
+  let removedRoot = false;
+  try {
+    const st = fsSync.lstatSync(profileRoot);
+    if (st.isDirectory() && !st.isSymbolicLink()) {
+      const remaining = fsSync.readdirSync(profileRoot);
+      if (remaining.length === 0) {
+        fsSync.rmSync(profileRoot, { recursive: true, force: true });
+        removedRoot = true;
+      }
+    }
+  } catch {}
+  return { ...res, profileRoot, removedRoot };
+}
+
 async function main() {
   const opts = parseArgs(process.argv);
   if (opts.showHelp) {
@@ -1847,6 +1877,21 @@ async function main() {
         }
       } else {
         console.log(`Not installed at ${targetResolved}`);
+      }
+      if (opts.purge) {
+        const purgeRes = purgePopoutProfiles();
+        if (purgeRes.removed.length > 0 || purgeRes.removedRoot) {
+          const kb = Math.round(purgeRes.reclaimedBytes / 1024);
+          console.log(
+            `Purged popout browser profile(s) under ${purgeRes.profileRoot}` +
+              (purgeRes.removed.length > 0 ? ` (${purgeRes.removed.join(", ")}, ~${kb} KiB)` : "")
+          );
+        }
+        if (purgeRes.skipped.length > 0) {
+          console.log(
+            `  - Note: Skipped busy/protected popout profile(s): ${purgeRes.skipped.join(", ")}. Close any companion window and re-run with --purge.`
+          );
+        }
       }
       break;
     }
