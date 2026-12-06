@@ -1451,24 +1451,42 @@ export class SettingsMaintenanceMethods {
     }
   }
 
-  /** List meta rows matching an exact key prefix (safe LIKE escaping) */
+  /** Compute an exclusive upper bound for ASCII-terminated exact prefix range scans on `meta.key` */
+  _getMetaAsciiPrefixUpperBound(prefix) {
+    if (!prefix || typeof prefix !== "string") return null;
+    const lastCode = prefix.charCodeAt(prefix.length - 1);
+    if (lastCode >= 0x7f) return null;
+    return `${prefix.slice(0, -1)}${String.fromCharCode(lastCode + 1)}`;
+  }
+
+  /** List meta rows matching an exact key prefix (index range scan for ASCII-ending prefixes; safe LIKE fallback) */
   listMetaByPrefix(prefix) {
     if (!prefix || typeof prefix !== "string") return [];
     this.open();
+    const upper = this._getMetaAsciiPrefixUpperBound(prefix);
+    if (upper !== null) {
+      return this.db
+        .prepare("SELECT key, value FROM meta WHERE key >= ? AND key < ? ORDER BY key ASC")
+        .all(prefix, upper);
+    }
     const esc = prefix.replace(/[\\%_]/g, "\\$&");
     return this.db
       .prepare("SELECT key, value FROM meta WHERE key LIKE ? ESCAPE '\\' ORDER BY key ASC")
       .all(`${esc}%`);
   }
 
-  /** Delete all meta rows matching an exact key prefix (safe LIKE escaping) */
+  /** Delete all meta rows matching an exact key prefix (index range scan for ASCII-ending prefixes; safe LIKE fallback) */
   deleteMetaByPrefix(prefix) {
     if (!prefix || typeof prefix !== "string") return 0;
     this.open();
-    const esc = prefix.replace(/[\\%_]/g, "\\$&");
-    const res = this._runWriteOp(() =>
-      this.db.prepare("DELETE FROM meta WHERE key LIKE ? ESCAPE '\\'").run(`${esc}%`)
-    );
+    const upper = this._getMetaAsciiPrefixUpperBound(prefix);
+    const res = this._runWriteOp(() => {
+      if (upper !== null) {
+        return this.db.prepare("DELETE FROM meta WHERE key >= ? AND key < ?").run(prefix, upper);
+      }
+      const esc = prefix.replace(/[\\%_]/g, "\\$&");
+      return this.db.prepare("DELETE FROM meta WHERE key LIKE ? ESCAPE '\\'").run(`${esc}%`);
+    });
     if (
       prefix.startsWith("cache:ttl_keepalive_state:") ||
       "cache:ttl_keepalive_state:".startsWith(prefix) ||

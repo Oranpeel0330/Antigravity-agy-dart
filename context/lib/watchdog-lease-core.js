@@ -14,7 +14,7 @@ export { isSubagentLeasePayload, sanitizeConversationId, SUBAGENT_ROLE_RE, PRIMA
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isHighReasoningModel } from "./cache/profiles.js";
-import { redactSecrets } from "./security.js";
+import { isSecretRedactionEnabled, redactSecrets } from "./security.js";
 import { truncateUtf8Safe } from "./stable-json.js";
 export { isHighReasoningModel, truncateUtf8Safe };
 
@@ -139,9 +139,16 @@ export function getWatchdogLeaseKey(conversationId) {
   return safeId ? `${WATCHDOG_LEASE_PREFIX}${safeId}` : "";
 }
 
-export function sanitizeWatchdogText(raw, maxBytes = 200) {
-  if (raw === null || raw === undefined) return "";
-  const redacted = redactSecrets(String(raw)).text;
+export function sanitizeWatchdogText(raw, maxBytes = 200, redactEnabled) {
+  if (raw === null || raw === undefined || raw === "") return "";
+  const str = String(raw);
+  if (str === "") return "";
+  const redacted =
+    redactEnabled === false
+      ? str
+      : redactEnabled === true
+        ? redactSecrets(str, { force: true }).text
+        : redactSecrets(str).text;
   const flat = redacted
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")
     .replace(/[\r\n\t]+/g, " ")
@@ -630,7 +637,7 @@ export function classifyToolExecutionKind(toolName, rawArgs = {}, options = {}) 
   };
 }
 
-function normalizePendingSlowCalls(rawList) {
+function normalizePendingSlowCalls(rawList, redactEnabled) {
   if (!Array.isArray(rawList) || rawList.length === 0) return [];
   const out = [];
   const seen = new Set();
@@ -647,7 +654,7 @@ function normalizePendingSlowCalls(rawList) {
       id,
       activeTool,
       activeToolKind,
-      activeToolSummary: sanitizeWatchdogText(item.activeToolSummary || "", 180),
+      activeToolSummary: sanitizeWatchdogText(item.activeToolSummary || "", 180, redactEnabled),
       subphase: typeof item.subphase === "string" && item.subphase ? item.subphase.slice(0, 48) : "sync_cmd",
       phaseChangedTs: toFiniteTs(item.phaseChangedTs, 0)
     });
@@ -683,6 +690,8 @@ function extractLivePendingSlowCalls(existing, now, maxAgeMs) {
   return Array.from(map.values()).slice(-MAX_PENDING_SLOW_CALLS);
 }
 
+const VALID_WATCHDOG_PHASES = new Set(Object.values(WATCHDOG_PHASES));
+
 const VALID_WATCHDOG_COMPACT_ADVICES = new Set([
   "none",
   "delay_hot_cache",
@@ -692,12 +701,17 @@ const VALID_WATCHDOG_COMPACT_ADVICES = new Set([
   "handoff_fresh_window"
 ]);
 
-export function normalizeWatchdogLease(raw, fallbackConvId = "") {
+export function normalizeWatchdogLease(raw, fallbackConvId = "", redactEnabledArg) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const conversationId = sanitizeConversationId(raw.conversationId || fallbackConvId);
   if (!conversationId) return null;
-  const validPhases = new Set(Object.values(WATCHDOG_PHASES));
-  const phase = validPhases.has(raw.phase) ? raw.phase : WATCHDOG_PHASES.IDLE;
+  const redactEnabled =
+    typeof redactEnabledArg === "boolean"
+      ? redactEnabledArg
+      : typeof redactEnabledArg?.redactEnabled === "boolean"
+        ? redactEnabledArg.redactEnabled
+        : isSecretRedactionEnabled();
+  const phase = VALID_WATCHDOG_PHASES.has(raw.phase) ? raw.phase : WATCHDOG_PHASES.IDLE;
   const updatedTs = toFiniteTs(raw.updatedTs, 0);
   const startedTs = toFiniteTs(raw.startedTs, updatedTs);
   const lastUserTurnTs = toFiniteTs(raw.lastUserTurnTs, 0);
@@ -722,23 +736,23 @@ export function normalizeWatchdogLease(raw, fallbackConvId = "") {
     hookEvent: typeof raw.hookEvent === "string" ? raw.hookEvent.slice(0, 32) : "",
     invocationNum: toOptionalNonNegInt(raw.invocationNum),
     initialNumSteps: toOptionalNonNegInt(raw.initialNumSteps),
-    lastUserInput: sanitizeWatchdogText(raw.lastUserInput || "", 240),
+    lastUserInput: sanitizeWatchdogText(raw.lastUserInput || "", 240, redactEnabled),
     isCompactCmd: Boolean(raw.isCompactCmd),
     activeTool: typeof raw.activeTool === "string" ? raw.activeTool.slice(0, 80) : "",
     activeToolKind: typeof raw.activeToolKind === "string" ? raw.activeToolKind.slice(0, 32) : "",
-    activeToolSummary: sanitizeWatchdogText(raw.activeToolSummary || "", 180),
+    activeToolSummary: sanitizeWatchdogText(raw.activeToolSummary || "", 180, redactEnabled),
     activeToolCallId:
       (phase === WATCHDOG_PHASES.TOOL_RUNNING || phase === WATCHDOG_PHASES.SUBAGENT_BG) &&
       typeof raw.activeToolCallId === "string"
         ? raw.activeToolCallId.trim().slice(0, 80)
         : "",
     pendingSlowCalls:
-      phase === WATCHDOG_PHASES.TOOL_RUNNING ? normalizePendingSlowCalls(raw.pendingSlowCalls) : [],
+      phase === WATCHDOG_PHASES.TOOL_RUNNING ? normalizePendingSlowCalls(raw.pendingSlowCalls, redactEnabled) : [],
     lastCompletedTool: typeof raw.lastCompletedTool === "string" ? raw.lastCompletedTool.slice(0, 80) : "",
     lastCompletedToolTs: toFiniteTs(raw.lastCompletedToolTs, 0),
     cwd: sanitizeCwd(raw.cwd || ""),
-    workspaceLabel: sanitizeWatchdogText(raw.workspaceLabel || "", 48),
-    convTitle: sanitizeWatchdogText(raw.convTitle || "", 36),
+    workspaceLabel: sanitizeWatchdogText(raw.workspaceLabel || "", 48, redactEnabled),
+    convTitle: sanitizeWatchdogText(raw.convTitle || "", 36, redactEnabled),
     transcriptPath:
       typeof raw.transcriptPath === "string" &&
       !raw.transcriptPath.includes("\0") &&
@@ -802,7 +816,7 @@ export function normalizeWatchdogLease(raw, fallbackConvId = "") {
       return rawOrigin;
     })(),
     lastLlmStartTs: toFiniteTs(raw.lastLlmStartTs, 0),
-    stopReason: raw.stopReason ? sanitizeWatchdogText(raw.stopReason, 120) : "",
+    stopReason: raw.stopReason ? sanitizeWatchdogText(raw.stopReason, 120, redactEnabled) : "",
     ackedUntilTs: toFiniteTs(raw.ackedUntilTs, 0)
   };
 }
@@ -898,16 +912,18 @@ export function listWatchdogLeases(store) {
       rows = store.listMetaByPrefix(WATCHDOG_LEASE_PREFIX);
     } else if (store.db) {
       rows = store.db
-        .prepare("SELECT key, value FROM meta WHERE key LIKE 'watchdog_lease:%' ORDER BY key ASC")
+        .prepare("SELECT key, value FROM meta WHERE key >= 'watchdog_lease:' AND key < 'watchdog_lease;' ORDER BY key ASC")
         .all();
     }
+    if (!rows || rows.length === 0) return [];
+    const redactEnabled = isSecretRedactionEnabled();
     const leases = [];
-    for (const row of rows || []) {
+    for (const row of rows) {
       if (!row || typeof row.key !== "string" || typeof row.value !== "string") continue;
       const convIdFromKey = row.key.slice(WATCHDOG_LEASE_PREFIX.length);
       try {
         const parsed = JSON.parse(row.value);
-        const norm = normalizeWatchdogLease(parsed, convIdFromKey);
+        const norm = normalizeWatchdogLease(parsed, convIdFromKey, redactEnabled);
         if (norm) leases.push(norm);
       } catch {
         // Ignore corrupted lease JSON

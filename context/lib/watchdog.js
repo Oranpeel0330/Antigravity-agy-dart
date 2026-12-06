@@ -292,6 +292,15 @@ export function resolveTrustedCheckpointSessionId(
 const REMOTE_ALERT_CLAIM_TTL_MS = 45_000;
 export const DEFAULT_ORPHAN_TURN0_MS = 15 * 60 * 1000; // 15 minutes
 const MAX_IDLE_LEASE_RETENTION_MS = 24 * 60 * 60 * 1000; // 24 hours
+const CONV_API_TTL_ACTIVE_MS = 15_000;
+const CONV_API_TTL_STABLE_MS = 300_000; // 5 min (archived or confirmed non-Battle subagent)
+const CONV_API_TTL_STALE_IDLE_MS = 120_000; // 2 min (IDLE 5-60 min)
+const CONV_API_TTL_OLD_IDLE_MS = 600_000; // 10 min (IDLE >= 60 min)
+const CONV_API_TTL_NEG_ACTIVE_MS = 10_000; // 10s (active or IDLE < 10 min)
+const CONV_API_TTL_NEG_STALE_IDLE_MS = 120_000; // 2 min (IDLE >= 10 min)
+const CONV_API_STALE_IDLE_AGE_MS = 5 * 60_000;
+const CONV_API_NEG_STALE_IDLE_AGE_MS = 10 * 60_000;
+const CONV_API_OLD_IDLE_AGE_MS = 60 * 60_000;
 const TERMINAL_STOP_REASON_RE =
   /^(?:end_turn|stop|completed|finish|finished|max_tokens|cancelled|canceled|aborted|interrupted|error|failed)$/i;
 const ABORT_REASON_RE = /^(?:cancelled|canceled|aborted|interrupted)$/i;
@@ -1758,7 +1767,42 @@ export class WatchdogMonitor {
     return this._shouldAllowDefaultSummaryDb(store) && isConversationServiceConfigured(process.env);
   }
 
-  _rememberConversationApiRecord(conversationId, record, nowMs = this.nowFn(), ttlMs = 15_000) {
+  _resolveConversationApiCacheTtlMs({
+    lease = null,
+    res = null,
+    apiIsBattleBranch = false,
+    apiRootOnly = false,
+    negative = false,
+    nowMs = this.nowFn()
+  } = {}) {
+    const isIdleLease = Boolean(lease && lease.phase === WATCHDOG_PHASES.IDLE);
+    let idleAgeMs = 0;
+    if (isIdleLease) {
+      const idleRefTs = Math.max(lease.updatedTs || 0, lease.phaseChangedTs || 0, lease.idleAnchorTs || 0);
+      if (idleRefTs > 0 && nowMs > idleRefTs) {
+        idleAgeMs = nowMs - idleRefTs;
+      }
+    }
+    if (negative) {
+      return isIdleLease && idleAgeMs >= CONV_API_NEG_STALE_IDLE_AGE_MS
+        ? CONV_API_TTL_NEG_STALE_IDLE_MS
+        : CONV_API_TTL_NEG_ACTIVE_MS;
+    }
+    const isStableResult = Boolean(
+      res?.archived === true || (res?.isSubagent && !apiIsBattleBranch && !apiRootOnly)
+    );
+    let idleTtlMs = CONV_API_TTL_ACTIVE_MS;
+    if (isIdleLease) {
+      if (idleAgeMs >= CONV_API_OLD_IDLE_AGE_MS) {
+        idleTtlMs = CONV_API_TTL_OLD_IDLE_MS;
+      } else if (idleAgeMs >= CONV_API_STALE_IDLE_AGE_MS) {
+        idleTtlMs = CONV_API_TTL_STALE_IDLE_MS;
+      }
+    }
+    return Math.max(isStableResult ? CONV_API_TTL_STABLE_MS : CONV_API_TTL_ACTIVE_MS, idleTtlMs);
+  }
+
+  _rememberConversationApiRecord(conversationId, record, nowMs = this.nowFn(), ttlMs = CONV_API_TTL_ACTIVE_MS) {
     if (!conversationId) return;
     if (this._convApiCache.size >= 256 && !this._convApiCache.has(conversationId)) {
       const oldest = this._convApiCache.keys().next().value;
@@ -1766,27 +1810,36 @@ export class WatchdogMonitor {
     }
     this._convApiCache.set(conversationId, {
       ts: nowMs,
+      ttlMs,
       expiresAt: nowMs + ttlMs,
       record
     });
   }
 
-  _getCachedConversationApiRecord(conversationId, nowMs = this.nowFn()) {
+  _getCachedConversationApiRecord(conversationId, nowMs = this.nowFn(), lease = null) {
     const entry = this._convApiCache.get(conversationId);
     if (!entry) return null;
-    if (nowMs >= entry.expiresAt) {
+    const entryTtlMs = Number.isFinite(entry.ttlMs) ? entry.ttlMs : entry.expiresAt - entry.ts;
+    if (
+      nowMs >= entry.expiresAt ||
+      (entryTtlMs > CONV_API_TTL_ACTIVE_MS &&
+        lease &&
+        lease.phase !== WATCHDOG_PHASES.IDLE &&
+        nowMs - entry.ts >= CONV_API_TTL_ACTIVE_MS)
+    ) {
       this._convApiCache.delete(conversationId);
       return null;
     }
     return entry.record || null;
   }
 
-  async syncConversationApiStatus(conversationId, { store = null, force = false } = {}) {
+  async syncConversationApiStatus(conversationId, { store = null, force = false, lease = null } = {}) {
     const cleanId = sanitizeConversationId(conversationId);
     if (!cleanId || cleanId === "__unbound__") return null;
     const activeStore = store || this.getStore?.() || null;
     if (!this._canUseConversationApi(activeStore)) return null;
     const nowMs = this.nowFn();
+    const effectiveLease = lease && lease.conversationId === cleanId ? lease : null;
     const sharedEndpointKey = !this.fetchConversationFn
       ? resolveConversationApiEndpointKey({ env: process.env })
       : null;
@@ -1798,7 +1851,7 @@ export class WatchdogMonitor {
       return null;
     }
     if (!force) {
-      const cached = this._getCachedConversationApiRecord(cleanId, nowMs);
+      const cached = this._getCachedConversationApiRecord(cleanId, nowMs, effectiveLease);
       if (cached) return cached.negative ? null : cached;
     }
     if (this._convApiInFlight.has(cleanId)) return null;
@@ -1816,11 +1869,19 @@ export class WatchdogMonitor {
         return null;
       }
       if (res && res.ok && res.found) {
-        this._rememberConversationApiRecord(cleanId, res, doneNow, 15_000);
         const apiHasParent = Boolean(res.parentConversationId && res.parentConversationId !== cleanId);
         const apiIsBattleBranch = Boolean(res.isBattleMode) && !apiHasParent;
         const apiRootOnly =
           !apiHasParent && Boolean(res.rootConversationId && res.rootConversationId !== cleanId);
+        const ttlMs = this._resolveConversationApiCacheTtlMs({
+          lease: effectiveLease,
+          res,
+          apiIsBattleBranch,
+          apiRootOnly,
+          negative: false,
+          nowMs: doneNow
+        });
+        this._rememberConversationApiRecord(cleanId, res, doneNow, ttlMs);
         if (apiIsBattleBranch) {
           const prevCached = this._subagentIdentityCache.get(cleanId);
           if (prevCached && prevCached.isSubagent && !prevCached.confirmedParent) {
@@ -1839,21 +1900,31 @@ export class WatchdogMonitor {
         }
         return res;
       }
-      // Bounded short negative cache on GetConversation failure/not_found to stop idle polling storms
+      // Bounded negative cache on GetConversation failure/not_found to stop idle polling storms
+      const negTtlMs = this._resolveConversationApiCacheTtlMs({
+        lease: effectiveLease,
+        negative: true,
+        nowMs: doneNow
+      });
       this._rememberConversationApiRecord(
         cleanId,
         { ok: Boolean(res?.ok), found: false, negative: true, error: String(res?.error || "") },
         doneNow,
-        10_000
+        negTtlMs
       );
       return null;
     } catch {
       const errNow = this.nowFn();
+      const errTtlMs = this._resolveConversationApiCacheTtlMs({
+        lease: effectiveLease,
+        negative: true,
+        nowMs: errNow
+      });
       this._rememberConversationApiRecord(
         cleanId,
         { ok: false, found: false, negative: true, error: "exception" },
         errNow,
-        10_000
+        errTtlMs
       );
       return null;
     } finally {
@@ -1861,12 +1932,12 @@ export class WatchdogMonitor {
     }
   }
 
-  _scheduleConversationApiRefresh(store, conversationId, nowMs = this.nowFn()) {
+  _scheduleConversationApiRefresh(store, conversationId, nowMs = this.nowFn(), lease = null) {
     if (!this._canUseConversationApi(store)) return;
     if (nowMs < this._convApiUnsupportedUntilTs) return;
-    if (this._getCachedConversationApiRecord(conversationId, nowMs)) return;
+    if (this._getCachedConversationApiRecord(conversationId, nowMs, lease)) return;
     if (this._convApiInFlight.has(conversationId)) return;
-    void this.syncConversationApiStatus(conversationId, { store });
+    void this.syncConversationApiStatus(conversationId, { store, lease });
   }
 
   _pruneExpiredIdleLeases(store, leases, nowWallMs) {
@@ -1959,7 +2030,7 @@ export class WatchdogMonitor {
       this._subagentIdentityCache.delete(cleanId);
     }
 
-    const apiRec = this._getCachedConversationApiRecord(cleanId, nowMs);
+    const apiRec = this._getCachedConversationApiRecord(cleanId, nowMs, lease);
     if (apiRec && apiRec.found) {
       const apiHasParent = Boolean(apiRec.parentConversationId && apiRec.parentConversationId !== cleanId);
       const apiIsBattleBranch = Boolean(apiRec.isBattleMode) && !apiHasParent;
@@ -1975,7 +2046,7 @@ export class WatchdogMonitor {
         return true;
       }
     }
-    this._scheduleConversationApiRefresh(store, cleanId, nowMs);
+    this._scheduleConversationApiRefresh(store, cleanId, nowMs, lease);
 
     const cached = this._subagentIdentityCache.get(cleanId);
     // Reuse definitive main-session identity within its fresh TTL even for requireDefinitive:true;
@@ -2214,20 +2285,20 @@ export class WatchdogMonitor {
   _isConversationArchived(store, conversationId, leaseInput = null, { allowMemoryTtlMs = 0, nowMs = this.nowFn() } = {}) {
     const cleanId = sanitizeConversationId(conversationId);
     if (!cleanId || cleanId === "__unbound__") return false;
-    const apiRec = this._getCachedConversationApiRecord(cleanId, nowMs);
-    if (apiRec && apiRec.found) {
-      if (apiRec.archived && !apiRec.isSubagent) {
-        this._maybeDistillArchivedConversation(store, cleanId, leaseInput);
-      }
-      return Boolean(apiRec.archived);
-    }
-    this._scheduleConversationApiRefresh(store, cleanId, nowMs);
     const lease =
       leaseInput && leaseInput.conversationId === cleanId
         ? leaseInput
         : store
           ? readWatchdogLease(store, cleanId)
           : null;
+    const apiRec = this._getCachedConversationApiRecord(cleanId, nowMs, lease);
+    if (apiRec && apiRec.found) {
+      if (apiRec.archived && !apiRec.isSubagent) {
+        this._maybeDistillArchivedConversation(store, cleanId, lease);
+      }
+      return Boolean(apiRec.archived);
+    }
+    this._scheduleConversationApiRefresh(store, cleanId, nowMs, lease);
     const allowDefaultDb = this._shouldAllowDefaultSummaryDb(store);
     const txPath = lease?.transcriptPath || "";
     if (!allowDefaultDb && !txPath && !this._hasCustomLookupSummary) return false;

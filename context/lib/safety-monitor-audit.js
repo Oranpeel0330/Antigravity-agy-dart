@@ -479,16 +479,18 @@ export function discoverSafetyLogSources(options = {}) {
   const discovered = [];
   const foundCliDirLogsRoots = new Set();
 
-  const tryAddFile = (filePath, kind) => {
+  const tryAddFile = (filePath, kind, preStat = null) => {
     const key = safeCanonicalKey(filePath, platform);
-    if (seenPaths.has(key)) return;
-    let st;
-    try {
-      st = fs.lstatSync(filePath);
-    } catch {
-      return;
+    if (seenPaths.has(key)) return false;
+    let st = preStat;
+    if (!st) {
+      try {
+        st = fs.lstatSync(filePath);
+      } catch {
+        return false;
+      }
     }
-    if (!st.isFile() || st.isSymbolicLink()) return;
+    if (!st.isFile() || st.isSymbolicLink()) return false;
     seenPaths.add(key);
     discovered.push({
       path: path.resolve(filePath),
@@ -498,6 +500,7 @@ export function discoverSafetyLogSources(options = {}) {
       mtimeMs: st.mtimeMs,
       ino: Number.isFinite(st.ino) ? st.ino : 0
     });
+    return true;
   };
 
   for (const spec of candidateSpecs) {
@@ -516,7 +519,7 @@ export function discoverSafetyLogSources(options = {}) {
     if (st.isFile()) {
       const base = path.basename(spec.path).toLowerCase();
       if (spec.kind !== "custom" && base === "main.log") continue;
-      tryAddFile(spec.path, spec.kind);
+      tryAddFile(spec.path, spec.kind, st);
     } else if (st.isDirectory()) {
       let entries;
       try {
@@ -524,14 +527,30 @@ export function discoverSafetyLogSources(options = {}) {
       } catch {
         continue;
       }
-      const dirFiles = [];
+      const candidates = [];
       for (const ent of entries) {
-        if (ent.isSymbolicLink()) continue;
+        if (ent.isSymbolicLink() || ent.isDirectory()) continue;
         const lower = ent.name.toLowerCase();
         if (!lower.endsWith(".log")) continue;
         if (lower === "main.log") continue;
-        if (spec.kind === "cli_logs_dir" && !DEFAULT_LOG_PATTERNS.cliLogFilename.test(ent.name)) continue;
-        const full = path.join(spec.path, ent.name);
+        const cliMatch = DEFAULT_LOG_PATTERNS.cliLogFilename.exec(ent.name);
+        if (spec.kind === "cli_logs_dir" && !cliMatch) continue;
+        candidates.push({
+          name: ent.name,
+          cliSortKey: cliMatch ? `${cliMatch[1]}_${cliMatch[2]}` : ""
+        });
+      }
+      // For huge cli_logs_dir directories (thousands of rotated cli-YYYYMMDD_HHMMSS.log files),
+      // pre-cap to the newest filename timestamps before statting; small dirs (<= 96) keep full mtime ordering.
+      const cliStatCap = Math.max(maxFiles * 4, 96);
+      let statCandidates = candidates;
+      if (spec.kind === "cli_logs_dir" && candidates.length > cliStatCap) {
+        candidates.sort((a, b) => (b.cliSortKey > a.cliSortKey ? 1 : b.cliSortKey < a.cliSortKey ? -1 : 0));
+        statCandidates = candidates.slice(0, cliStatCap);
+      }
+      const dirFiles = [];
+      for (const cand of statCandidates) {
+        const full = path.join(spec.path, cand.name);
         let fst;
         try {
           fst = fs.lstatSync(full);
@@ -539,16 +558,20 @@ export function discoverSafetyLogSources(options = {}) {
           continue;
         }
         if (!fst.isFile() || fst.isSymbolicLink()) continue;
-        dirFiles.push({ full, mtimeMs: fst.mtimeMs, name: ent.name });
+        dirFiles.push({ full, mtimeMs: fst.mtimeMs, name: cand.name, stat: fst });
       }
       dirFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
       // If custom directory contains both `log/cli-*.log` or `cli.log` and `cli-*.log`, avoid dup `cli.log`
       const hasTimestampedCli = dirFiles.some((f) => DEFAULT_LOG_PATTERNS.cliLogFilename.test(f.name));
+      let addedFromDir = 0;
       for (const f of dirFiles) {
         if (hasTimestampedCli && f.name.toLowerCase() === "cli.log") continue;
         if (spec.kind !== "custom" && nowMs - f.mtimeMs > lookbackMs) continue;
-        tryAddFile(f.full, spec.kind);
+        if (tryAddFile(f.full, spec.kind, f.stat)) {
+          addedFromDir += 1;
+        }
         if (spec.kind === "cli_logs_dir") foundCliDirLogsRoots.add(cliParentKey);
+        if (addedFromDir >= maxFiles) break;
       }
     }
   }

@@ -521,6 +521,25 @@ const SECRET_PATTERNS = [
   }
 ];
 
+// Ensure built-in patterns are precompiled with the global flag once at module load
+for (const rule of SECRET_PATTERNS) {
+  if (rule?.re instanceof RegExp && !rule.re.flags.includes("g")) {
+    rule.re = new RegExp(rule.re.source, `${rule.re.flags}g`);
+  }
+}
+
+// WeakMap cache for caller-supplied extraPatterns (always cloned so caller RegExp is never mutated)
+const EXTRA_GLOBAL_RE_CACHE = new WeakMap();
+
+function getCachedExtraGlobalRegExp(re) {
+  let cached = EXTRA_GLOBAL_RE_CACHE.get(re);
+  if (!cached) {
+    cached = new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`);
+    EXTRA_GLOBAL_RE_CACHE.set(re, cached);
+  }
+  return cached;
+}
+
 /**
  * Redact common credential/secret patterns from text before indexing into SQLite or returning inline.
  * Returns { text, redactedCount, matchedKinds }.
@@ -529,7 +548,13 @@ export function redactSecrets(text, options = {}) {
   if (!text || typeof text !== "string") {
     return { text: text || "", redactedCount: 0, matchedKinds: [] };
   }
-  const enabled = options.force === true ? true : isSecretRedactionEnabled();
+  const opts = options && typeof options === "object" ? options : {};
+  const enabled =
+    opts.force === true
+      ? true
+      : typeof opts.enabled === "boolean"
+        ? opts.enabled
+        : isSecretRedactionEnabled();
   if (!enabled) {
     return { text, redactedCount: 0, matchedKinds: [] };
   }
@@ -538,13 +563,8 @@ export function redactSecrets(text, options = {}) {
   let redactedCount = 0;
   const matchedKinds = new Set();
 
-  const patterns = Array.isArray(options.extraPatterns) && options.extraPatterns.length > 0
-    ? [...SECRET_PATTERNS, ...options.extraPatterns]
-    : SECRET_PATTERNS;
-
-  for (const rule of patterns) {
-    if (!rule || !(rule.re instanceof RegExp)) continue;
-    const re = new RegExp(rule.re.source, rule.re.flags.includes("g") ? rule.re.flags : `${rule.re.flags}g`);
+  const applyRule = (rule, re) => {
+    re.lastIndex = 0;
     out = out.replace(re, (...args) => {
       const original = args[0];
       const replaced = typeof rule.replace === "function" ? rule.replace(...args) : "[REDACTED:SECRET]";
@@ -554,6 +574,18 @@ export function redactSecrets(text, options = {}) {
       }
       return replaced;
     });
+  };
+
+  for (const rule of SECRET_PATTERNS) {
+    if (!rule || !(rule.re instanceof RegExp)) continue;
+    applyRule(rule, rule.re);
+  }
+
+  if (Array.isArray(opts.extraPatterns) && opts.extraPatterns.length > 0) {
+    for (const rule of opts.extraPatterns) {
+      if (!rule || !(rule.re instanceof RegExp)) continue;
+      applyRule(rule, getCachedExtraGlobalRegExp(rule.re));
+    }
   }
 
   return {
