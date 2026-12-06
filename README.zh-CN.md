@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.9/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.10/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.9/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.10/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.9 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.10 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.20.9 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.10 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -134,7 +134,7 @@ node scripts/install.mjs uninstall                   # 卸载
 - **一键更新 / 自动更新（支持国内镜像与多源回退）**：顶栏可直接点「检查更新 / 立即更新」原地升级，或点「自动 / 官方直连 / 国内镜像」切换更新源（优先走短缓存国内镜像 / `jsDelivr` 兜底静态清单 `latest.json` 与 SHA-256 校验镜像下载，失败自动回退官方直连）；旁边的 **「自动更新：关/开」** 默认关闭，打开后同大版本新发布会在后台静默升级。
 - **其他开关**：暂停保护、清理旧记录、调整文件读取大小上限，都可以在面板里直接改。
 - **高推理思考烧额提醒（`~/.agy-dart/config.json` / `AGY_DART_*`）**：开启可选内联横幅 `cacheWatchInlineAlerts` 后，当高推理模型的思考 Token 与成本占比双达标时，`PreInvocation` 会单次触发零前缀污染提示（`thinkingBurnAlert` 默认 `true`，环境变量 `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`；`thinkingBurnMinTokens` 默认 `30000`，`AGY_DART_THINKING_BURN_MIN_TOKENS`；`thinkingBurnMinCostSharePct` 默认 `60`，`AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`）。
-- **悬浮小窗形态与浏览器兜底（无框灵动岛 / Firefox 与非 C 盘识别）**：`auto` 模式下 Windows 默认拉起**零依赖原生 WPF 无边框灵动岛**（`popout-island-win.ps1`，平时收起成极简胶囊、悬停或点击平滑展开同心圆角卡片，内置横向玻璃温度计进度条与 14 套同步配色：7 套色板 × 浅色/深色），macOS 默认拉起系统原生 `NSPanel + WKWebView` 无框悬浮窗（`popout-island-mac.js`）；Linux、原生启动失败或手动指定浏览器时自动无缝回退至 Edge / Chrome / Brave / Chromium `--app=` 或 **Firefox**（独立配置档 `~/.agy-dart/popout-profile/firefox`）。Windows 同时支持注册表 `App Paths` 识别非 C 盘浏览器及 `popoutBrowserPath` 自定义路径；`popoutBrowser` / `AGY_DART_POPOUT_BROWSER` 可选值：`auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`（命令行支持 `node bin/agy-dart.mjs popout --firefox`）。
+- **悬浮小窗形态与浏览器兜底（无框灵动岛 / Firefox 与非 C 盘识别）**：`auto` 模式下 Windows 默认拉起**零依赖原生 WPF 无边框灵动岛**（`popout-island-win.ps1`，平时收起成极简胶囊、悬停或点击平滑展开同心圆角卡片，内置横向玻璃温度计进度条与 16 套同步配色：8 套色板 × 浅色/深色），macOS 默认拉起系统原生 `NSPanel + WKWebView` 无框悬浮窗（`popout-island-mac.js`）；Linux、原生启动失败或手动指定浏览器时自动无缝回退至 Edge / Chrome / Brave / Chromium `--app=` 或 **Firefox**（独立配置档 `~/.agy-dart/popout-profile/firefox`）。Windows 同时支持注册表 `App Paths` 识别非 C 盘浏览器及 `popoutBrowserPath` 自定义路径；`popoutBrowser` / `AGY_DART_POPOUT_BROWSER` 可选值：`auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default`（命令行支持 `node bin/agy-dart.mjs popout --firefox`）。
 
 也可以用命令切拦截档位和工具加载方式：
 
@@ -174,6 +174,12 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.20.10
+
+- **新增第 8 套独立配色「糖果弹窗（Candy Window / `candy`）」浅色与深色双模式**：
+  - **新粗野复古糖果弹窗视觉（`styles.css`、`index.html`、`i18n.js`）**：在外观菜单 `echo3` 与 `classic` 之间新增第 8 套配色（原默认 `macaron` 及既有 7 套配色一行未动），包含极轻点阵画布（浅色 `#F4F4F0` / 暗夜 `#111520`）、粗黑描边与零模糊硬投影、四分区实色糖果标题栏（`#98F5FF` / `#B1FF6B` / `#FF90E8` / `#D8C7FF`）、酸青柠安检栏白底黑框「详情 / 刷新」胶囊、`?popout=1` 迷你窗紧凑适配，全部 20 组明暗对比度达 WCAG AA ≥ 4.5:1，字体严格锁死开源思源黑体（`Source Han Sans CN`）。
+  - **全链路同步（`theme-init.js`、`theme-nav.js`、`server.mjs`、`popout-window.mjs`、`popout-island-win.ps1`）**：同步扩展首屏防闪烁 `theme-color`、8 套配色下拉与快捷键轮转、`/api/popout` 白名单校验、Win11 16 组 DWM 小窗标题栏着色，以及 Windows WPF 灵动岛 `candy:light` / `candy:mocha` 与右键配色菜单，补齐完整回归测试。
 
 ### v1.20.9
 

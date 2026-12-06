@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.9/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.10/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.9/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.10/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.20.9 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.20.10 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.20.9 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.10 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -134,7 +134,7 @@ Everyday switches live right in the **agy-dart Context** side panel:
 - **One-click & automatic updates (with multi-source / CN mirror fallback)**: Click **Check Update** / **Update Now** in the top bar anytime, toggle **Auto-Update: OFF/ON** (off by default) for silent same-major upgrades, or switch the top-bar update source (`Auto` / `Official` / `CN Mirror`) for static-manifest checks (short-cache mirrors / `jsDelivr` fallback / raw before GitHub API) and SHA-256-verified mirror downloads.
 - **Other panel controls**: Pause protection, clear old local data, and adjust file-size limits directly in the panel.
 - **Thinking-token burn alert (`~/.agy-dart/config.json` / `AGY_DART_*`)**: When opt-in `cacheWatchInlineAlerts` is enabled, `PreInvocation` emits a single-shot zero-prefix-pollution notice if a high-reasoning model's thinking tokens and cost share exceed thresholds (`thinkingBurnAlert`: `true` via `AGY_DART_THINKING_BURN_ALERT` / `AGY_DART_DISABLE_THINKING_BURN_ALERT`, `thinkingBurnMinTokens`: `30000` via `AGY_DART_THINKING_BURN_MIN_TOKENS`, `thinkingBurnMinCostSharePct`: `60` via `AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT`).
-- **Mini companion window (`popoutBrowser`, Frameless Dynamic Island & browser fallback)**: In `auto` mode, Windows now launches a zero-dependency native WPF frameless Dynamic Island (`popout-island-win.ps1`, hovering pill ↔ concentric rounded card with a horizontal context thermometer gauge and 14 synced themes — 7 palettes × Light/Dark) and macOS launches a native borderless `NSPanel + WKWebView` floating panel (`popout-island-mac.js`), automatically falling back to Edge / Chrome / Brave / Chromium `--app=` or **Firefox** (isolated profile at `~/.agy-dart/popout-profile/firefox`) on Linux or when an explicit browser is chosen. On Windows, it also queries `App Paths` in the registry to detect browsers installed on custom drives (D:/E:/etc.), and portable/custom executables can be configured via `"popoutBrowserPath"` in `~/.agy-dart/config.json` or `AGY_DART_POPOUT_BROWSER_PATH`. Values for `popoutBrowser` / `AGY_DART_POPOUT_BROWSER`: `auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default` (or `node bin/agy-dart.mjs popout --firefox`).
+- **Mini companion window (`popoutBrowser`, Frameless Dynamic Island & browser fallback)**: In `auto` mode, Windows now launches a zero-dependency native WPF frameless Dynamic Island (`popout-island-win.ps1`, hovering pill ↔ concentric rounded card with a horizontal context thermometer gauge and 16 synced themes — 8 palettes × Light/Dark) and macOS launches a native borderless `NSPanel + WKWebView` floating panel (`popout-island-mac.js`), automatically falling back to Edge / Chrome / Brave / Chromium `--app=` or **Firefox** (isolated profile at `~/.agy-dart/popout-profile/firefox`) on Linux or when an explicit browser is chosen. On Windows, it also queries `App Paths` in the registry to detect browsers installed on custom drives (D:/E:/etc.), and portable/custom executables can be configured via `"popoutBrowserPath"` in `~/.agy-dart/config.json` or `AGY_DART_POPOUT_BROWSER_PATH`. Values for `popoutBrowser` / `AGY_DART_POPOUT_BROWSER`: `auto` / `island` / `firefox` / `edge` / `chrome` / `brave` / `chromium` / `default` (or `node bin/agy-dart.mjs popout --firefox`).
 
 Preset read limits & tool-loading modes via CLI:
 
@@ -174,6 +174,12 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.20.10
+
+- **New 8th Palette — Candy Window (`candy` / 糖果弹窗, Light & Mocha)**:
+  - **Neo-Brutalist Retro Candy Pop-Up Styling (`styles.css`, `index.html`, `i18n.js`)**: Added `data-palette="candy"` between `echo3` and `classic` (preserving original `macaron` default and all 7 existing palettes untouched), featuring subtle dot-grid canvases (`#F4F4F0` Light / `#111520` Mocha), bold ink frames with zero-blur hard offset shadows, 4 color-blocked candy window titlebars (`#98F5FF` / `#B1FF6B` / `#FF90E8` / `#D8C7FF`), white ink-bordered header pills on the acid-lime Safety Check titlebar, compact `?popout=1` alignment, WCAG AA ≥ 4.5:1 contrast across all 20 Light/Mocha pairs, and strict `'Source Han Sans CN'` open-source font lock.
+  - **Full-Stack Sync (`theme-init.js`, `theme-nav.js`, `server.mjs`, `popout-window.mjs`, `popout-island-win.ps1`)**: Extended anti-FOUC `theme-color` bootstrapping, 8-palette appearance dropdown switcher, `/api/popout` allowlist validation, 16-combo Win11 DWM companion chrome colors, and Windows WPF Dynamic Island (`candy:light` / `candy:mocha` + right-click palette menu) with regression coverage.
 
 ### v1.20.9
 
