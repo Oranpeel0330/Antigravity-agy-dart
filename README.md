@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.3/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.3/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.20.2 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.20.3 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.20.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +174,13 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.20.3
+
+- **Stability, Concurrency, Shared Architecture & Gate Hardening Release**:
+  - **Hot-Path State & SQLite Concurrency**: Verified `file_size`/`mtime_ms` on `file_snapshots.bypass_armed` size-guard bypasses and cleared stale bypasses on file invalidation; added re-entrant `SAVEPOINT` transactions (`_writeTxDepth`) and unified `_runWriteOp` / `_withWriteTx` across `meta`, `finishClaudeRead`, session workspace, and TTL keepalive writes; prevented single-turn compaction double-counting.
+  - **Watchdog, KV-Cache & Sidecar Runtime**: Fixed signed sleep/NTP clock drift, ID-less tool receipt matching, and CAS contention/unlock-retry recovery; gated idle auto-`VACUUM` on active Watchdog leases and enforced deterministic shutdown order (`timers -> liveness -> watchdog -> app.close -> closeRuntimeStore`); added iframe-safe CSP on SidecarApp `/`, preserved macOS island `alwaysOnTopSupported`, surfaced dynamic `/api/stats` & vacuum failure states, fixed UI async race conditions / theme sync / update-source display, and hardened `probeSingleLoopbackBind` & companion listen/close lifecycles.
+  - **Shared `check-identity.js` & Gate Coverage**: Extracted `context/lib/check-identity.js` (~2,775 duplicated lines consolidated across `cache-analyzer.js`, `store/checkpoints.js`, and `hooks/post-tool-use.mjs`), fixed OpenAI inclusive `reasoning_tokens` / `atMs` pricing / Claude Code `message.usage` / Battle Mode subagent / idle 0-`statSync` / devtools CLI edge cases, expanded `verify:pkg` reachability to 81 modules (covering `/ui/*` and native islands) with `files[]` & version checks, tightened `prefix:budget` (`metadataTokens` + `#1890` `agentCount > 0` gate), and extended `gen-review-brief.mjs` to `.css`/`.ps1`/`.sh`.
 
 ### v1.20.2
 

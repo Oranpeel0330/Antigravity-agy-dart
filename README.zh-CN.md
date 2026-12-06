@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.3/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.3/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.2 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.3 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.20.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.20.3
+
+- **全栈稳定性、并发可靠性、共享架构除重与门禁加固版**：
+  - **热路径与 SQLite 并发加固**：大文件放行钥匙核验 `file_size`/`mtime_ms` 并在单文件失效时归零；新增可重入 `SAVEPOINT` 事务并统一 `meta`、`finishClaudeRead`、会话工作区与 TTL 状态写入的重试与事务保护；修复单轮显式 `/compact` + 缩容双倍计数。
+  - **看门狗、KV-Cache 与 Sidecar 运行时**：修复有符号休眠/NTP 回拨时钟漂移、无 `tool_call_id` 回执匹配与 CAS 抢占/忙等重试；活跃任务期间自动推迟后台 `VACUUM` 并修正关停顺序；补齐 SidecarApp iframe 兼容 CSP、修复 macOS 灵动岛置顶状态、断连与压缩失败提示、异步乱序竞态、更新源回显、主面板→灵动岛主题同步及 `probeSingleLoopbackBind` 死锁风险。
+  - **共享 `check-identity.js` 与门禁补盲**：抽离零依赖 `context/lib/check-identity.js` 收拢约 2,775 行三份拷贝逻辑；修复 OpenAI 内含 `reasoning_tokens` 计费、`atMs` 时段定价、Claude Code `message.usage`、Battle Mode 误判子代理、空闲 0-`statSync` 与离线 CLI 口径；`verify:pkg` 覆盖扩至 81 个可达模块（含 `/ui/*` 与双端灵动岛）并新增 `files[]`/多文件版本一致性校验，`prefix:budget` 纳入 `metadataTokens` 与自定义 Agent 阻断，`gen-review-brief.mjs` 纳入 `.css`/`.ps1`/`.sh`。
 
 ### v1.20.2
 
