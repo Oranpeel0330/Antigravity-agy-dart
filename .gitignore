@@ -8,3 +8,8 @@ Thumbs.db
 __pycache__/
 *.py[cod]
 docs/
+native/island-win/build/
+native/island-win/dist/
+*.obj
+*.pdb
+*.exe

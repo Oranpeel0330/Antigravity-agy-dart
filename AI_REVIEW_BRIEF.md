@@ -5,7 +5,7 @@
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.20.10` · 核心追踪文件 92 个（合计 140,709 行） · 测试套件 112 个 / 776 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.20.10` · 核心追踪文件 94 个（合计 142,585 行） · 测试套件 113 个 / 784 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -178,7 +178,7 @@ flowchart TB
 | `scripts/memory-consolidate.mjs` | 485 | 跨会话记忆库只读体检、零 LLM 确定性清理与 CAS 安全写回 CLI `npm run memory:audit`（devtools）：派发 `status`/`audit`/`prune`（`auto`）/`apply`，复用 `auditMemoryBank`、`consolidateMemoryBankDeterministic` 与 `applyConsolidatedMemory` |
 | `scripts/retro-audit.mjs` | 1,716 | 跨会话摩擦复盘引擎 `npm run retro:audit`（devtools）：Stage A 本地 0-Token 只读扫描近期三端 Transcript、严格 `USER_INPUT` 纠偏隔离、强制脱敏、`<= 6 KB` 摘要与零外链离线 HTML 报告 |
 | `scripts/hook-bootstrap.mjs` | 76 | 安装和自更新共用的生命周期钩子启动命令生成器 |
-| `scripts/install.mjs` | 1,916 | 跨平台安装/卸载/模式切换/`doctor` 健康自检：消费 `scripts/package-manifest.json` 导出 `RUNTIME_FILES`（默认）与 `DEVTOOLS_FILES`（`--with-devtools`），校验 5 大 Hook 与 Watchdog 并输出生效配置 |
+| `scripts/install.mjs` | 2,100 | 跨平台安装/卸载/模式切换/`doctor` 健康自检：消费 `scripts/package-manifest.json` 导出 `RUNTIME_FILES`（默认）与 `DEVTOOLS_FILES`（`--with-devtools`），校验 5 大 Hook 与 Watchdog 并输出生效配置 |
 | `scripts/targets/index.mjs` | 493 | 多宿主安装/卸载/`doctor` 路由器与并发安全安装互斥锁（token + 新建宽限窗口 + `.reclaim` 失效锁回收） |
 | `scripts/targets/shared.mjs` | 302 | 多宿主共享运行时同步、托管文件哈希、退役清理与安装收据管理 |
 | `scripts/targets/antigravity.mjs` | 8 | Antigravity 宿主适配器：委派主安装器并透传子进程退出状态 |
@@ -187,16 +187,18 @@ flowchart TB
 | `scripts/targets/dsh.mjs` | 1,128 | DSH YAML 多 profile 宿主适配器：按 profile 独立注册收据、卸载保留用户追加列表项并保护共享运行时 |
 | `scripts/verify-package-graph.mjs` | 1,680 | 静态 Import 图打包校验器（devtools）：校验 `scripts/package-manifest.json`、`install.mjs` 导出、`package.json` `files[]` 与跨文件版本一致性，线性 JS 词法解析器解析目录别名（`UI_DIR`/`__popoutModuleDir` 等）与 `.css`/`.ps1`/`.svg`/`.html` 运行时资产，证明无漏打模块且 devtools 零泄漏 |
 | `scripts/prefix-budget.mjs` | 1,276 | Turn-0 前缀预算、双 MCP 指纹、MCP `instructions` 与 `agents/*.md` 发现元数据计入超限闸门、`agentCount > 0`（#1890 4× 风险）硬失败及 `--calibrate` 跨语种校准审计（devtools） |
-| `scripts/gen-review-brief.mjs` | 485 | `AI_REVIEW_BRIEF.md` 全仓源文件（含 `.css`/`.ps1`/`.sh`）覆盖校验、代码行数与测试基线自动生成及 `--check` 漂移守卫（devtools） |
+| `scripts/gen-review-brief.mjs` | 487 | `AI_REVIEW_BRIEF.md` 全仓源文件（含 `.css`/`.ps1`/`.sh`）覆盖校验、代码行数与测试基线自动生成及 `--check` 漂移守卫（devtools） |
 | `sidecars/dashboard/host-liveness.mjs` | 414 | Sidecar 宿主失联双信号自退守卫（#1663，PPID + 回环独占 bind 探测，与 `agy-cmd` 逐字节一致） |
-| `sidecars/dashboard/popout-window.mjs` | 2,567 | 跨平台自动跟随独立小窗拉起器与路线 A 无框灵动岛调度器（Windows 原生 WPF 灵动岛 `popout-island-win.ps1` + macOS 原生 `NSPanel`/`WKWebView` 面板 `popout-island-mac.js` + Edge/Chrome `--app=` 与 Firefox 无栏回退 + 仅限 `127.0.0.1` 回环校验 + 环境变量传 Token 防命令行泄露 + `node --test` 防误拉起） |
-| `sidecars/dashboard/popout-island-win.ps1` | 5,040 | Windows 零依赖原生 WPF 无框灵动岛宿主脚本（悬浮胶囊 ↔ 同心圆角卡片、横向玻璃温度计进度条与 14 套同步主题：7 套色板 × 浅色/深色） |
+| `sidecars/dashboard/popout-window.mjs` | 2,629 | 跨平台自动跟随独立小窗拉起器与路线 A 无框灵动岛调度器（Windows 优先原生 C++20 `WinExe` 灵动岛 + 无缝双级回退 WPF `popout-island-win.ps1` + macOS 原生 `NSPanel`/`WKWebView` 面板 `popout-island-mac.js` + Edge/Chrome `--app=` 与 Firefox 无栏回退 + 仅限 `127.0.0.1` 回环校验 + 环境变量传 Token 防命令行泄露 + `node --test` 防误拉起） |
+| `sidecars/dashboard/island-binary.mjs` | 781 | Windows x64 原生 `WinExe` 灵动岛二进制生命周期管理器：按需 CN 镜像拉取、独立域 `agy-dart-island-binary-v1` Ed25519 + SHA-256 + PE `MZ` 校验、`EBUSY` `.exe.old` 安全原子替换与会话级熔断器 |
+| `sidecars/dashboard/popout-island-win.ps1` | 5,040 | Windows 零依赖原生 WPF 无框灵动岛回退宿主脚本（悬浮胶囊 ↔ 同心圆角卡片、横向玻璃温度计进度条与 16 套同步主题：8 套色板 × 浅色/深色） |
+| `native/island-win/build.ps1` | 379 | Windows 原生 C++20 `/MT` 零依赖 `WinExe` 灵动岛一键构建与门禁脚本（动态 `vswhere`/SDK 探测、`cl`/`link`/`rc` 编译、C++ 单测、`dumpbin` 零 VC++ 依赖核验、开源字体合规扫描与 `<= 1.0 MB` 体积闸门，不打包进 npm `.tgz`） |
 | `sidecars/dashboard/popout-island-mac.js` | 89 | macOS 零依赖原生无框灵动岛宿主脚本（通过系统内置 `osascript -l JavaScript` 调用 AppKit `NSPanel` 与 WebKit `WKWebView` 承载 `?popout=1&frameless=1`，仅从环境变量读取回环地址） |
 | `sidecars/dashboard/http-helpers.mjs` | 13 | Sidecar 共享 HTTP 响应头大小写无关读取工具（`getHeader`，供 `version-check` 与 `update-archive` 共用） |
 | `sidecars/dashboard/http-security.mjs` | 266 | Sidecar HTTP 回环安全守卫：严格 `Host`/`Origin`/`Referer`/`Sec-Fetch-Site`、CSRF Token 常量时间比对、64 KB 有界 JSON 读取与参数校验 |
 | `sidecars/dashboard/update-coordinator.mjs` | 334 | Sidecar 版本检查、一键升级与静默自动更新编排器（单飞防并发、失败熔断与状态重置） |
 | `sidecars/dashboard/quota-fetcher.mjs` | 712 | 官方 `agy` CLI 只读额度采集与单飞编排器（`execFile` 零壳安全调用、`gemini`/`3p` 解析、3 分钟活动/跨重置点节流与 SQLite `meta` 缓存） |
-| `sidecars/dashboard/server.mjs` | 7,332 | Sidecar HTTP / SidecarApp 服务 + 常驻 Stall Watchdog 巡检与空闲自动 SQLite `VACUUM`：严格收紧 CSP 并统一托管 `/ui/*` 静态资源、提供 `/api/stats` 统一覆盖来源与碎片健康、`/api/maintenance` 无损压缩动作 |
+| `sidecars/dashboard/server.mjs` | 7,529 | Sidecar HTTP / SidecarApp 服务 + 常驻 Stall Watchdog 巡检与空闲自动 SQLite `VACUUM`：严格收紧 CSP 并统一托管 `/ui/*` 静态资源、提供 `/api/stats` 统一覆盖来源与碎片健康、`/api/maintenance` 无损压缩动作 |
 | `sidecars/dashboard/index.html` | 829 | 实时仪表盘语义 HTML 骨架（引用 `/ui/styles.css` 与 5 个原生静态脚本模块），含核心设置覆盖来源徽标与存储碎片无损压缩按钮 |
 | `sidecars/dashboard/ui/styles.css` | 8,993 | 仪表盘与独立小窗全量样式表（14 套同步主题 = 7 套色板 × 浅色/深色、`Source Han Sans CN` 等宽数字与 WCAG AA 对比度） |
 | `sidecars/dashboard/ui/theme-init.js` | 55 | 仪表盘首屏防白闪（FOUC）极简主题初始化脚本 |
@@ -205,7 +207,7 @@ flowchart TB
 | `sidecars/dashboard/ui/theme-nav.js` | 923 | 仪表盘 Catppuccin Mocha / Light 主题切换、顶栏分节快跳与断点感知防抖 `ResizeObserver` 缓存 |
 | `sidecars/dashboard/ui/popout-worker.js` | 36 | 独立小窗同源 Web Worker 1s 心跳定时器（免受 Chromium 主线程后台节流，驱动 TTL 倒计时与合并轮询） |
 | `sidecars/dashboard/ui/app.js` | 11,549 | 仪表盘主控逻辑：全部 `/api/*` 统一 POST JSON + CSRF、核心设置覆盖提示、SQLite 碎片展示与无损压缩、1s 本地倒计时及 `beforeunload`/`pagehide`/`pageshow` 生命周期管理 |
-| `sidecars/dashboard/version-check.mjs` | 727 | GitHub Releases SemVer 解析、发布包资产与 SHA-256 摘要筛选、单飞去重与限流冷却 |
+| `sidecars/dashboard/version-check.mjs` | 998 | GitHub Releases SemVer 解析、发布包资产与 SHA-256 摘要筛选、单飞去重与限流冷却 |
 | `sidecars/dashboard/update-archive.mjs` | 379 | 更新归档安全下载与 tar.gz 解包（HTTPS 域名白名单、16 MiB/48 MiB 封顶、PAX/ustar 校验、防符号链接/穿越/重名与 SHA-256 核验） |
 | `sidecars/dashboard/version-update.mjs` | 1,472 | 主/次宿主在线自更新引擎：优先消费并校验 `scripts/package-manifest.json`、固定批准摘要、同盘暂存替换、逆序回滚与退役清理 |
 <!-- AUTO:CODE_MAP:END -->
@@ -284,9 +286,9 @@ WAL 模式 + `busy_timeout = 5000` + `synchronous = NORMAL` + `_withBusyRetry` �
 
 <!-- AUTO:VERIFY_BASELINE:START -->
 ```bash
-# 1. 全量 112 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
+# 1. 全量 113 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
 npm test
-# 预期基线：776/776 PASS, 0 fail
+# 预期基线：784/784 PASS, 0 fail
 
 # 2. 静态 Import 图打包完整性与 runtime/devtools 隔离校验
 npm run verify:pkg

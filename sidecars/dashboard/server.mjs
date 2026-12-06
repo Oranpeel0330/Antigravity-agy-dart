@@ -12,6 +12,11 @@ import { VERSION_ROUTE, readLocalVersion } from "./version-check.mjs";
 import { UPDATE_MARKER_NAME, UPDATE_ROUTE, hasActiveUpdateMarker } from "./version-update.mjs";
 import { createHostLivenessGuard } from "./host-liveness.mjs";
 import {
+  ensureNativeIslandBinary,
+  parseIslandEngine,
+  tripNativeIslandCircuit
+} from "./island-binary.mjs";
+import {
   DEFAULT_POPOUT_HEIGHT,
   DEFAULT_POPOUT_WIDTH,
   isPopoutTestSuppressed,
@@ -187,6 +192,7 @@ const ISLAND_LAUNCH_PREFS_META_KEY = "island_launch_prefs";
 const ISLAND_RESTORE_META_KEY = "island_restore_state:session:app";
 const ISLAND_DISMISSED_SESSION_META_KEY = "island_dismissed_session:session:app";
 const _shuttingDownIslandChildren = new WeakSet();
+let _sidecarShuttingDown = false;
 let _islandAutoFollowState = { convId: "", lastAppliedHostFocusTs: 0, lastAnchorTs: 0 };
 
 function saveIslandLaunchPrefs(prefs = {}, { store = null, env = process.env } = {}) {
@@ -558,12 +564,14 @@ function isLiveIslandChild() {
   );
 }
 
-export function attachIslandChild(child, spec) {
+export function attachIslandChild(child, spec, { onEarlyCrashFallback = null, now = Date.now } = {}) {
   _popoutIslandChild = child || null;
   _popoutMode = spec?.mode || "island";
   _popoutBrowser = spec?.browser || "";
+  const spawnedAt = now();
   if (child && typeof child.once === "function") {
     let exitHandled = false;
+    let fallbackInvoked = false;
     const clearActiveRef = () => {
       const wasActive = _popoutIslandChild === child;
       if (wasActive) {
@@ -584,13 +592,33 @@ export function attachIslandChild(child, spec) {
       if (_shuttingDownIslandChildren.has(child) || !wasActive) {
         return;
       }
-      if (code === 11) {
+      if (code === 10 || code === 11) {
         return;
       }
       if (code === 0) {
         clearIslandRestoreState();
         markIslandSessionDismissed();
         return;
+      }
+      const uptimeMs = Math.max(0, now() - spawnedAt);
+      if (spec?.browser === "native-island-win" && uptimeMs < 5000) {
+        tripNativeIslandCircuit("early_exit");
+        if (typeof onEarlyCrashFallback === "function" && !fallbackInvoked) {
+          fallbackInvoked = true;
+          console.error(
+            `[agy-dart popout] native island exited early (code=${code ?? "null"}, signal=${signal || "none"}, uptimeMs=${uptimeMs}); falling back to WPF PS1`
+          );
+          void Promise.resolve()
+            .then(() => onEarlyCrashFallback({ code, signal, uptimeMs, spec }))
+            .catch((fbErr) => {
+              console.error(
+                `[agy-dart popout] WPF PS1 fallback after early native island exit failed: ${fbErr?.message || fbErr}`
+              );
+              clearIslandRestoreState();
+              markIslandSessionDismissed();
+            });
+          return;
+        }
       }
       console.error(
         `[agy-dart popout] island exited unexpectedly (code=${code ?? "null"}, signal=${signal || "none"})`
@@ -602,6 +630,85 @@ export function attachIslandChild(child, spec) {
       clearActiveRef();
     });
   }
+}
+
+export function createIslandEarlyCrashFallback({
+  url,
+  openOpts = {},
+  openWindowFn = openPopoutCompanionWindow,
+  isShuttingDown = () => _sidecarShuttingDown
+} = {}) {
+  let triggered = false;
+  return async function runEarlyCrashFallback() {
+    if (triggered) return null;
+    triggered = true;
+    if (typeof isShuttingDown === "function" && isShuttingDown()) {
+      clearIslandRestoreState();
+      markIslandSessionDismissed();
+      return { ok: false, error: "shutting_down" };
+    }
+    try {
+      const fallbackRes = await openWindowFn(url, {
+        ...openOpts,
+        focusExisting: false,
+        allowNativeExe: false,
+        allowNativeIsland: true,
+        onIslandSpawned: (fbChild, fbSpec) => attachIslandChild(fbChild, fbSpec)
+      });
+      if (fallbackRes?.ok) {
+        if (typeof fallbackRes.mode === "string") _popoutMode = fallbackRes.mode;
+        if (typeof fallbackRes.browser === "string") _popoutBrowser = fallbackRes.browser;
+        if (typeof fallbackRes.alwaysOnTop === "boolean") _popoutAlwaysOnTop = fallbackRes.alwaysOnTop;
+        if (typeof fallbackRes.alwaysOnTopSupported === "boolean") {
+          _popoutSupportsPin = fallbackRes.alwaysOnTopSupported;
+        }
+        return fallbackRes;
+      }
+      clearIslandRestoreState();
+      markIslandSessionDismissed();
+      return fallbackRes || { ok: false, error: "ps1_fallback_failed" };
+    } catch (err) {
+      clearIslandRestoreState();
+      markIslandSessionDismissed();
+      return { ok: false, error: String(err?.message || err || "ps1_fallback_failed") };
+    }
+  };
+}
+
+export function scheduleNativeIslandBinaryWarmup({
+  env = process.env,
+  platform = process.platform,
+  arch = process.arch,
+  lang = undefined,
+  source = "auto",
+  isShuttingDown = () => _sidecarShuttingDown,
+  ensureFn = ensureNativeIslandBinary,
+  autoUpdateEnabledFn = null,
+  fetchImpl = undefined
+} = {}) {
+  if (platform !== "win32" || arch !== "x64") return false;
+  if (typeof isShuttingDown === "function" && isShuttingDown()) return false;
+  if (parseIslandEngine(env) === "ps1") return false;
+  if (typeof fetchImpl !== "function" && isPopoutTestSuppressed(env)) return false;
+  const checkAutoEnabled = typeof autoUpdateEnabledFn === "function" ? autoUpdateEnabledFn : isAutoUpdateCheckEnabled;
+  if (typeof checkAutoEnabled === "function" && !checkAutoEnabled()) return false;
+  const curVer = readLocalVersion() || getPackageVersion();
+  if (!curVer) return false;
+  const effectiveLang = lang || resolvePopoutLiveLang({ env });
+  void Promise.resolve()
+    .then(() =>
+      ensureFn({
+        currentVersion: curVer,
+        source,
+        lang: effectiveLang,
+        env,
+        platform,
+        arch,
+        ...(fetchImpl ? { fetchImpl } : {})
+      })
+    )
+    .catch(() => {});
+  return true;
 }
 
 function terminateLiveIslandChild() {
@@ -1492,8 +1599,12 @@ export async function handlePopoutMutation(
     setWindowThemeFn = setPopoutWindowTheme,
     preferredBrowser = undefined,
     preferredBrowserPath = undefined,
+    isShuttingDown = () => _sidecarShuttingDown,
+    now = Date.now,
+    windowOptions = null,
     env = process.env,
-    platform = process.platform
+    platform = process.platform,
+    arch = process.arch
   } = {}
 ) {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
@@ -1812,7 +1923,7 @@ export async function handlePopoutMutation(
         : effectiveCfg.popoutBrowser;
     const effectiveBrowserPath =
       preferredBrowserPath !== undefined ? preferredBrowserPath : effectiveCfg.popoutBrowserPath;
-    const openRes = await openWindowFn(resolved.url, {
+    const baseOpenOpts = {
       width: data.width ?? DEFAULT_POPOUT_WIDTH,
       height: data.height ?? DEFAULT_POPOUT_HEIGHT,
       title: POPOUT_WINDOW_TITLE,
@@ -1828,11 +1939,31 @@ export async function handlePopoutMutation(
       autoLaunch: resolvePopoutAutoLaunch({ env }),
       parentPid: process.pid,
       ...(typeof data.conversationId === "string" && data.conversationId.trim() ? { conversationId: data.conversationId.trim() } : {}),
-      ...(openWindowFn === openPopoutCompanionWindow ? { onIslandSpawned: attachIslandChild } : {}),
       preferredBrowser: effectiveBrowser,
       preferredBrowserPath: effectiveBrowserPath,
+      expectedVersion: readLocalVersion() || getPackageVersion(),
       env,
-      platform
+      platform,
+      arch,
+      ...(windowOptions && typeof windowOptions === "object" ? windowOptions : {})
+    };
+    const onEarlyCrashFallback = createIslandEarlyCrashFallback({
+      url: resolved.url,
+      openOpts: baseOpenOpts,
+      openWindowFn,
+      isShuttingDown
+    });
+    const openRes = await openWindowFn(resolved.url, {
+      ...baseOpenOpts,
+      ...(openWindowFn === openPopoutCompanionWindow
+        ? {
+            onIslandSpawned: (child, spec) =>
+              attachIslandChild(child, spec, {
+                onEarlyCrashFallback: spec?.browser === "native-island-win" ? onEarlyCrashFallback : null,
+                now
+              })
+          }
+        : {})
     });
     if (openRes && openRes.ok && typeof openRes.alwaysOnTop === "boolean") {
       _popoutAlwaysOnTop = openRes.alwaysOnTop;
@@ -1858,6 +1989,15 @@ export async function handlePopoutMutation(
           lang: effectiveLang,
           alwaysOnTop: typeof openRes.alwaysOnTop === "boolean" ? openRes.alwaysOnTop : _popoutAlwaysOnTop
         });
+        if (openRes.browser !== "native-island-win" && platform === "win32" && arch === "x64") {
+          scheduleNativeIslandBinaryWarmup({
+            env,
+            platform,
+            arch,
+            lang: effectiveLang,
+            isShuttingDown
+          });
+        }
       } else if (openRes.mode && openRes.mode !== "island") {
         clearIslandRestoreState();
       }
@@ -6754,6 +6894,7 @@ if (isDirectRun) {
       __selfPath,
       path.resolve(__dirname, "../../plugin.json"),
       path.resolve(__dirname, "host-liveness.mjs"),
+      path.resolve(__dirname, "island-binary.mjs"),
       path.resolve(__dirname, "popout-window.mjs"),
       path.resolve(__dirname, "http-helpers.mjs"),
       path.resolve(__dirname, "http-security.mjs"),
@@ -6844,6 +6985,7 @@ if (isDirectRun) {
     });
     const shutdownCleanly = (code = 0) => {
       shuttingDown = true;
+      _sidecarShuttingDown = true;
       clearAllSidecarTimers();
       return runCleanShutdown(code);
     };
@@ -6922,6 +7064,12 @@ if (isDirectRun) {
 
     trackTimeout(() => {
       void triggerBackgroundAutoUpdate();
+      scheduleNativeIslandBinaryWarmup({
+        env: process.env,
+        platform: process.platform,
+        arch: process.arch,
+        isShuttingDown: () => shuttingDown
+      });
     }, 1500);
 
     trackTimeout(() => {
@@ -6945,6 +7093,7 @@ if (isDirectRun) {
                   quotaCoordinator: defaultQuotaCoordinator,
                   onAutoInstallEnabled: triggerBackgroundAutoUpdate
                 }),
+              isShuttingDown: () => shuttingDown,
               env: process.env,
               platform: process.platform
             }
@@ -7024,22 +7173,70 @@ if (isDirectRun) {
       console.log(`[agy-dart dashboard] standalone server listening at ${baseUrl}`);
       void defaultQuotaCoordinator.triggerStartup();
       if (wantsPopout && boundPort > 0) {
+        let cliShuttingDown = false;
+        server.once("close", () => {
+          cliShuttingDown = true;
+        });
+        process.once("SIGTERM", () => {
+          cliShuttingDown = true;
+        });
+        process.once("SIGINT", () => {
+          cliShuttingDown = true;
+        });
         const popoutUrl = `${baseUrl}/?popout=1`;
-        const runCliOpen = openPopoutCompanionWindow(popoutUrl, {
+        const cliLang = resolvePopoutLiveLang({ env: process.env });
+        const cliBaseOpts = {
           focusExisting: false,
           alwaysOnTop: wantsPin && (process.platform === "win32" || process.platform === "darwin"),
           apiToken: typeof server._agyDartCsrfToken === "string" ? server._agyDartCsrfToken : "",
-          lang: resolvePopoutLiveLang({ env: process.env }),
+          lang: cliLang,
+          parentPid: process.pid,
+          expectedVersion: readLocalVersion() || getPackageVersion(),
+          preferredBrowser,
+          env: process.env,
+          platform: process.platform,
+          arch: process.arch
+        };
+        const onCliEarlyCrashFallback = createIslandEarlyCrashFallback({
+          url: popoutUrl,
+          openOpts: {
+            ...cliBaseOpts,
+            showQuota: resolvePopoutShowQuota(),
+            hostOnly: resolvePopoutHostOnly(),
+            autoLaunch: resolvePopoutAutoLaunch({ env: process.env })
+          },
+          isShuttingDown: () => cliShuttingDown || _sidecarShuttingDown
+        });
+        const runCliOpen = openPopoutCompanionWindow(popoutUrl, {
+          ...cliBaseOpts,
           showQuota: resolvePopoutShowQuota(),
           hostOnly: resolvePopoutHostOnly(),
           autoLaunch: resolvePopoutAutoLaunch({ env: process.env }),
-          parentPid: process.pid,
-          onIslandSpawned: attachIslandChild,
-          preferredBrowser
+          onIslandSpawned: (child, spec) =>
+            attachIslandChild(child, spec, {
+              onEarlyCrashFallback: spec?.browser === "native-island-win" ? onCliEarlyCrashFallback : null
+            })
         }).then((res) => {
           if (res?.ok && typeof res.alwaysOnTop === "boolean") {
             _popoutAlwaysOnTop = res.alwaysOnTop;
             _popoutSupportsPin = res.alwaysOnTopSupported;
+            if (typeof res.mode === "string") _popoutMode = res.mode;
+            if (typeof res.browser === "string") _popoutBrowser = res.browser;
+            if (
+              res.mode === "island" &&
+              res.browser !== "native-island-win" &&
+              !res.suppressedInTest &&
+              process.platform === "win32" &&
+              process.arch === "x64"
+            ) {
+              scheduleNativeIslandBinaryWarmup({
+                env: process.env,
+                platform: process.platform,
+                arch: process.arch,
+                lang: cliLang,
+                isShuttingDown: () => cliShuttingDown || _sidecarShuttingDown
+              });
+            }
           } else if (res?.ok === false) {
             console.error(`[agy-dart dashboard] Could not open companion window: ${res.error}`);
           }

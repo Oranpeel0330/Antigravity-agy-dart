@@ -10,6 +10,12 @@ import { buildHookBootstrapCommand } from "./hook-bootstrap.mjs";
 export { buildHookBootstrapCommand };
 import { guardPath, read, writeFileAtomicSync } from "./targets/shared.mjs";
 import { pruneStalePopoutProfiles } from "../sidecars/dashboard/popout-window.mjs";
+import {
+  ensureNativeIslandBinary,
+  inspectManagedIslandBinary,
+  MANAGED_ISLAND_BIN_FILES
+} from "../sidecars/dashboard/island-binary.mjs";
+import { readLocalVersion } from "../sidecars/dashboard/version-check.mjs";
 
 const __selfPath = path.resolve(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__selfPath);
@@ -226,6 +232,7 @@ function parseArgs(argv) {
   let explicitToolLoading = false;
   let syncHosts = true;
   let installRg = false;
+  let installIsland = false;
   let withDevtools = false;
   let purge = false;
   let json = false;
@@ -242,6 +249,8 @@ function parseArgs(argv) {
       purge = true;
     } else if (a === "--install-rg") {
       installRg = true;
+    } else if (a === "--install-island") {
+      installIsland = true;
     } else if (a === "--with-devtools") {
       withDevtools = true;
     } else if (a === "--runtime-only") {
@@ -317,6 +326,7 @@ function parseArgs(argv) {
     explicitToolLoading,
     syncHosts,
     installRg,
+    installIsland,
     withDevtools,
     purge,
     json,
@@ -343,7 +353,8 @@ Options:
   --with-devtools        Also copy offline CLI devtools (benchmark, cache-simulator, cache-audit, prefix-budget, verify-package-graph, gen-review-brief)
   --runtime-only         Install runtime files only (default)
   --install-rg           On Windows x64, download official ripgrep (rg.exe) to ~/.local/bin and add to PATH
-  --purge                Also clean cached browser profiles (~/.agy-dart/popout-profile) during 'uninstall'
+  --install-island       On Windows x64, pre-download and Ed25519-verify native Dynamic Island binary to ~/.agy-dart/bin
+  --purge                Also clean cached browser profiles (~/.agy-dart/popout-profile) and managed island binary (~/.agy-dart/bin) during 'uninstall'
   --json                 Output machine-readable JSON (for 'doctor')
   -h, --help             Show this help
 `);
@@ -1011,6 +1022,14 @@ export async function runDoctor(targetDir, { json = false, showStarHint = true }
     const hasCompileCacheHelper = await pathExists(path.join(targetDir, "hooks", "compile-cache.mjs"));
     const hasDevtools = await pathExists(path.join(targetDir, "fast", "benchmark.mjs"));
     const hasRg = hasCommand("rg", ["--version"]);
+    const installedVersion = readLocalVersion(targetDir) || readLocalVersion(REPO_ROOT);
+    const islandBinary = inspectManagedIslandBinary({
+      expectedVersion: installedVersion,
+      platform: process.platform,
+      arch: process.arch,
+      env: process.env,
+      homedirFn: getHomeDir
+    });
     const nodeModule = await import("node:module");
     const hasCompileCache = typeof nodeModule?.enableCompileCache === "function";
 
@@ -1127,6 +1146,7 @@ export async function runDoctor(targetDir, { json = false, showStarHint = true }
               stop: hasStopHook && hasStopCfg && hasWatchdog
             },
             sidecar: hasSidecar,
+            islandBinary,
             manifests: hasPluginJson && hasMcpConfig,
             config: configSnapshotSummary,
             projectFilters: filterDiag,
@@ -1154,6 +1174,15 @@ export async function runDoctor(targetDir, { json = false, showStarHint = true }
     console.log(`  - PreInvocation : ${hasPreInvHook && hasPreInvCfg ? "OK (UI-only KV-cache watermark/TTL & watchdog lease)" : "MISSING"}`);
     console.log(`  - Stop          : ${hasStopHook && hasStopCfg && hasWatchdog ? "OK (Sidecar Stall Watchdog IDLE lease transition)" : "MISSING"}`);
     console.log(`  - Sidecar UI    : ${hasSidecar ? "OK (sidecars/dashboard present)" : "MISSING"}`);
+    if (islandBinary.supported) {
+      const islandStatusText =
+        islandBinary.status === "verified"
+          ? `verified (v${islandBinary.version}, ${islandBinary.path})`
+          : islandBinary.status === "mismatch"
+            ? `mismatch (${islandBinary.reason || "re-verification needed"}; PS1 fallback active)`
+            : "not cached (PS1 fallback active; pass --install-island to pre-download)";
+      console.log(`  - Island binary : ${islandStatusText}`);
+    }
     console.log(`  - Manifests     : ${hasPluginJson && hasMcpConfig ? "OK (plugin.json + mcp_config.json)" : "MISSING"}`);
     for (const line of configLines) {
       console.log(line);
@@ -1741,11 +1770,154 @@ async function runInstall(opts) {
     installRipgrepWindows();
   }
 
+  if (opts.installIsland) {
+    await installIslandBinaryWindows({ targetDir: dstRoot });
+  }
+
   const ok = await runDoctor(dstRoot, { json: false, showStarHint: false });
   if (!ok) throw new Error("Post-install health check failed.");
 
   console.log("\nDone! Restart Antigravity (or reload window) and open a new conversation to activate agy-dart.");
   printStarFollowupHint({ mode: "install" });
+}
+
+export async function installIslandBinaryWindows({
+  targetDir = REPO_ROOT,
+  platform = process.platform,
+  arch = process.arch,
+  env = process.env,
+  homedirFn = getHomeDir,
+  fetchImpl = undefined,
+  binDir = undefined,
+  fsMod = undefined,
+  pathMod = undefined,
+  publicKeyPem = undefined
+} = {}) {
+  if (platform !== "win32" || arch !== "x64") {
+    console.log("  - Native island binary: Windows x64 only (PS1/WKWebView fallback active on this platform)");
+    return { ok: false, status: "unsupported", reason: "unsupported_platform" };
+  }
+  const currentVersion = readLocalVersion(targetDir) || readLocalVersion(REPO_ROOT);
+  const res = await ensureNativeIslandBinary({
+    currentVersion,
+    platform,
+    arch,
+    env,
+    homedirFn,
+    fetchImpl,
+    binDir,
+    ...(fsMod ? { fsMod } : {}),
+    ...(pathMod ? { pathMod } : {}),
+    ...(publicKeyPem !== undefined ? { publicKeyPem } : {}),
+    bypassCooldown: true
+  });
+  if (res?.ok) {
+    console.log(`  - Native island binary: ${res.status} (v${res.version}, Ed25519+SHA-256 verified) at ${res.exePath}`);
+  } else {
+    console.log(
+      `  - Warning: native island binary pre-download skipped/failed (${res?.reason || res?.status || "unknown"}). WPF PS1 fallback remains active.`
+    );
+  }
+  return res;
+}
+
+export function purgeManagedIslandBinaries({ homeDir = getHomeDir(), fsMod = fsSync } = {}) {
+  const result = {
+    binDir: "",
+    removed: [],
+    skipped: [],
+    removedDir: false
+  };
+  if (typeof homeDir !== "string" || !homeDir.trim() || homeDir.includes("\0") || isUncOrDevicePath(homeDir)) {
+    return result;
+  }
+  const agyDartDir = path.resolve(homeDir, ".agy-dart");
+  const binDir = path.join(agyDartDir, "bin");
+  result.binDir = binDir;
+  if (isUncOrDevicePath(agyDartDir) || isUncOrDevicePath(binDir)) {
+    return result;
+  }
+
+  for (const dir of [agyDartDir, binDir]) {
+    let st;
+    try {
+      st = fsMod.lstatSync(dir);
+    } catch (err) {
+      if (err?.code === "ENOENT") return result;
+      result.skipped.push(`${path.basename(dir)} (${err?.code || "error"})`);
+      return result;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      result.skipped.push(`${path.basename(dir)} (symlink)`);
+      return result;
+    }
+  }
+
+  let realBinDir = "";
+  try {
+    const rawReal =
+      typeof fsMod.realpathSync?.native === "function"
+        ? fsMod.realpathSync.native(binDir)
+        : fsMod.realpathSync(binDir);
+    realBinDir = stripWinExtendedPrefix(rawReal);
+  } catch (err) {
+    result.skipped.push(`bin (${err?.code || "realpath_failed"})`);
+    return result;
+  }
+  const normCompare = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+
+  for (const fileName of MANAGED_ISLAND_BIN_FILES) {
+    const fullPath = path.join(binDir, fileName);
+    if (normCompare(path.dirname(path.resolve(fullPath))) !== normCompare(path.resolve(binDir))) {
+      result.skipped.push(`${fileName} (containment)`);
+      continue;
+    }
+    let st;
+    try {
+      st = fsMod.lstatSync(fullPath);
+    } catch (err) {
+      if (err?.code === "ENOENT") continue;
+      result.skipped.push(`${fileName} (${err?.code || "error"})`);
+      continue;
+    }
+    if (st.isSymbolicLink() || !st.isFile()) {
+      result.skipped.push(`${fileName} (symlink)`);
+      continue;
+    }
+    // Defense-in-depth containment check on canonical parent directory before unlinking.
+    try {
+      const parentRealRaw =
+        typeof fsMod.realpathSync?.native === "function"
+          ? fsMod.realpathSync.native(path.dirname(fullPath))
+          : fsMod.realpathSync(path.dirname(fullPath));
+      if (normCompare(stripWinExtendedPrefix(parentRealRaw)) !== normCompare(realBinDir)) {
+        result.skipped.push(`${fileName} (containment)`);
+        continue;
+      }
+    } catch {
+      result.skipped.push(`${fileName} (containment)`);
+      continue;
+    }
+    try {
+      fsMod.unlinkSync(fullPath);
+      result.removed.push(fileName);
+    } catch (err) {
+      if (err?.code === "ENOENT") continue;
+      // Fail-open on EBUSY/EPERM (e.g. island .exe still running)
+      result.skipped.push(`${fileName} (${err?.code || "error"})`);
+    }
+  }
+
+  // Never `rm -rf ~/.agy-dart/bin`: remove binDir ONLY if completely empty.
+  try {
+    const remaining = fsMod.readdirSync(binDir);
+    if (remaining.length === 0) {
+      fsMod.rmdirSync(binDir);
+      result.removedDir = true;
+    }
+  } catch {}
+
+  return result;
 }
 
 export function purgePopoutProfiles({ homeDir = getHomeDir(), env = process.env, platform = process.platform } = {}) {
@@ -1890,6 +2062,18 @@ async function main() {
         if (purgeRes.skipped.length > 0) {
           console.log(
             `  - Note: Skipped busy/protected popout profile(s): ${purgeRes.skipped.join(", ")}. Close any companion window and re-run with --purge.`
+          );
+        }
+        const binPurgeRes = purgeManagedIslandBinaries();
+        if (binPurgeRes.removed.length > 0 || binPurgeRes.removedDir) {
+          console.log(
+            `Purged managed island binary file(s) under ${binPurgeRes.binDir}` +
+              (binPurgeRes.removed.length > 0 ? ` (${binPurgeRes.removed.join(", ")})` : "")
+          );
+        }
+        if (binPurgeRes.skipped.length > 0) {
+          console.log(
+            `  - Note: Skipped busy/protected island binary path(s): ${binPurgeRes.skipped.join(", ")}. Close the Dynamic Island window and re-run with --purge.`
           );
         }
       }

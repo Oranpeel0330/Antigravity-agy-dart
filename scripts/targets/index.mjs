@@ -226,7 +226,7 @@ export function releaseTargetsLock(handle) {
 }
 
 const TARGET_ACTIONS = new Set(["install", "uninstall", "doctor", "status"]);
-const AGY_BOOL_FLAGS = new Set(["--json", "--install-rg", "--no-sync-hosts"]);
+const AGY_BOOL_FLAGS = new Set(["--json", "--install-rg", "--install-island", "--no-sync-hosts"]);
 const AGY_VALUE_FLAGS = new Set(["--mode", "--tool-loading"]);
 
 function printTargetsHelp() {
@@ -252,7 +252,7 @@ Target options:
 
 Note:
   Antigravity-only commands ('mode', 'tool-loading') and flags ('--project', '--mode',
-  '--tool-loading', '--no-sync-hosts', '--install-rg', '--json') apply only when targeting 'agy'.
+  '--tool-loading', '--no-sync-hosts', '--install-rg', '--install-island', '--json') apply only when targeting 'agy'.
   Run 'agy-dart install --help' (without --target) for Antigravity-specific installer options.`);
 }
 

@@ -19,6 +19,8 @@ export const RELEASE_DOWNLOAD_PATH_PREFIX = `/${REPO}/releases/download/`;
 
 export const RELEASE_MANIFEST_SIGNATURE_ALG = "ed25519";
 export const RELEASE_MANIFEST_KEY_ID = "v1";
+export const ISLAND_WIN_X64_ASSET_NAME = "agy-dart-island-win-x64.exe";
+export const ISLAND_BINARY_SIGNING_DOMAIN = "agy-dart-island-binary-v1";
 export const RELEASE_MANIFEST_PUBLIC_KEY_PEM = [
   "-----BEGIN PUBLIC KEY-----",
   "MCowBQYDK2VwAyEAvNHsUNkBkPc5D7eJcphxEOnR4PV/5n6kvmcZHIz8utc=",
@@ -97,6 +99,151 @@ export function verifyReleaseManifestSignature(
   } catch {
     return false;
   }
+}
+
+/**
+ * Build the domain-separated canonical payload signed by Ed25519 for native WinExe island assets.
+ * Returns empty string if any security-critical field is missing or malformed.
+ */
+export function buildIslandBinarySigningPayload({
+  version = "",
+  tag = "",
+  platform = "win32-x64",
+  assetName = ISLAND_WIN_X64_ASSET_NAME,
+  assetUrl = "",
+  assetSha256 = ""
+} = {}) {
+  const cleanVersion = typeof version === "string" ? version.trim() : "";
+  const cleanTag = typeof tag === "string" ? tag.trim() : "";
+  const cleanPlatform = typeof platform === "string" ? platform.trim() : "";
+  const cleanAssetName = typeof assetName === "string" ? assetName.trim() : "";
+  const cleanAssetUrl = typeof assetUrl === "string" ? assetUrl.trim() : "";
+  const cleanSha = typeof assetSha256 === "string" ? assetSha256.trim().toLowerCase() : "";
+  if (
+    !cleanVersion ||
+    !cleanTag ||
+    !cleanPlatform ||
+    !cleanAssetName ||
+    !cleanAssetUrl ||
+    /[\r\n\0]/.test(cleanVersion) ||
+    /[\r\n\0]/.test(cleanTag) ||
+    /[\r\n\0]/.test(cleanPlatform) ||
+    /[\r\n\0]/.test(cleanAssetName) ||
+    /[\r\n\0]/.test(cleanAssetUrl) ||
+    !/^[0-9a-f]{64}$/.test(cleanSha)
+  ) {
+    return "";
+  }
+  return (
+    [
+      ISLAND_BINARY_SIGNING_DOMAIN,
+      `version=${cleanVersion}`,
+      `tag=${cleanTag}`,
+      `platform=${cleanPlatform}`,
+      `assetName=${cleanAssetName}`,
+      `assetUrl=${cleanAssetUrl}`,
+      `assetSha256=${cleanSha}`
+    ].join("\n") + "\n"
+  );
+}
+
+/**
+ * Verify an Ed25519 detached signature over an island binary entry's canonical payload.
+ */
+export function verifyIslandBinarySignature(
+  entry,
+  { publicKeyPem = RELEASE_MANIFEST_PUBLIC_KEY_PEM, expectedKeyId = RELEASE_MANIFEST_KEY_ID } = {}
+) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+  const alg = typeof entry.signatureAlg === "string" ? entry.signatureAlg.trim().toLowerCase() : "";
+  const keyId = typeof entry.signatureKeyId === "string" ? entry.signatureKeyId.trim() : "";
+  const sigB64 = typeof entry.signature === "string" ? entry.signature.trim() : "";
+  if (alg !== RELEASE_MANIFEST_SIGNATURE_ALG) return false;
+  if (expectedKeyId && keyId !== expectedKeyId) return false;
+  if (!sigB64 || sigB64.length > 256 || !/^[A-Za-z0-9+/]+={0,2}$/.test(sigB64)) return false;
+
+  const sigBuf = Buffer.from(sigB64, "base64");
+  if (sigBuf.length !== 64 || sigBuf.toString("base64") !== sigB64) return false;
+
+  const payload = buildIslandBinarySigningPayload({
+    version: entry.version,
+    tag: entry.tag,
+    platform: entry.platform === undefined ? "win32-x64" : entry.platform,
+    assetName: entry.assetName,
+    assetUrl: entry.assetUrl,
+    assetSha256: entry.assetSha256
+  });
+  if (!payload || !publicKeyPem) return false;
+
+  try {
+    return verifyCryptoSignature(null, Buffer.from(payload, "utf8"), publicKeyPem, sigBuf);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parse and unconditionally Ed25519-verify the optional `islandWinX64` manifest entry.
+ * Returns null on any missing/mismatched field or invalid signature (fail-closed, fail-isolated).
+ */
+export function parseIslandWinX64ManifestEntry(
+  rawEntry,
+  {
+    version = "",
+    tag = "",
+    publicKeyPem = RELEASE_MANIFEST_PUBLIC_KEY_PEM,
+    expectedKeyId = RELEASE_MANIFEST_KEY_ID
+  } = {}
+) {
+  if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) return null;
+  if (rawEntry.platform !== undefined && rawEntry.platform !== "win32-x64") return null;
+
+  const explicitVersion = typeof version === "string" ? version.trim() : "";
+  const explicitTag = typeof tag === "string" ? tag.trim() : "";
+  const entryVersion = typeof rawEntry.version === "string" ? rawEntry.version.trim() : "";
+  const entryTag = typeof rawEntry.tag === "string" ? rawEntry.tag.trim() : "";
+  if (explicitVersion && entryVersion && entryVersion !== explicitVersion) return null;
+  if (explicitTag && entryTag && entryTag !== explicitTag) return null;
+
+  const rawVer = explicitVersion || entryVersion || explicitTag || entryTag;
+  const parsedVer = parseVersion(rawVer);
+  if (!parsedVer || parsedVer.pre.length > 0) return null;
+
+  const releaseTag = explicitTag || entryTag || `v${parsedVer.version}`;
+  const parsedTag = parseVersion(releaseTag);
+  if (!parsedTag || parsedTag.pre.length > 0 || parsedTag.version !== parsedVer.version) return null;
+
+  const assetName = typeof rawEntry.assetName === "string" ? rawEntry.assetName.trim() : "";
+  if (assetName !== ISLAND_WIN_X64_ASSET_NAME) return null;
+
+  const rawAssetUrl = typeof rawEntry.assetUrl === "string" ? rawEntry.assetUrl.trim() : "";
+  if (!isValidReleaseAssetUrl(rawAssetUrl)) return null;
+  const canonicalAssetUrl = new URL(rawAssetUrl).href;
+  const expectedAssetUrl = `https://github.com/${REPO}/releases/download/${releaseTag}/${ISLAND_WIN_X64_ASSET_NAME}`;
+  if (canonicalAssetUrl !== expectedAssetUrl) return null;
+
+  const assetSha256 = typeof rawEntry.assetSha256 === "string" ? rawEntry.assetSha256.trim().toLowerCase() : "";
+  if (!/^[0-9a-f]{64}$/.test(assetSha256)) return null;
+
+  const candidate = {
+    version: parsedVer.version,
+    tag: releaseTag,
+    platform: "win32-x64",
+    assetName: ISLAND_WIN_X64_ASSET_NAME,
+    assetUrl: canonicalAssetUrl,
+    assetSha256,
+    signatureAlg: typeof rawEntry.signatureAlg === "string" ? rawEntry.signatureAlg.trim().toLowerCase() : "",
+    signatureKeyId: typeof rawEntry.signatureKeyId === "string" ? rawEntry.signatureKeyId.trim() : "",
+    signature: typeof rawEntry.signature === "string" ? rawEntry.signature.trim() : ""
+  };
+  if (!verifyIslandBinarySignature(candidate, { publicKeyPem, expectedKeyId })) {
+    return null;
+  }
+
+  return {
+    ...candidate,
+    signatureVerified: true
+  };
 }
 
 export function normalizeUpdateSource(source) {
@@ -187,6 +334,18 @@ export function parseStaticReleaseManifest(
     if (!signatureVerified) return null;
   }
 
+  // Unconditionally Ed25519-verify optional islandWinX64 (never bypassed even on trustedHost);
+  // fail-isolated so invalid/missing islandWinX64 never breaks root .tgz manifest checks.
+  const islandWinX64 =
+    data.islandWinX64 !== undefined
+      ? parseIslandWinX64ManifestEntry(data.islandWinX64, {
+          version: parsed.version,
+          tag: releaseTag,
+          publicKeyPem,
+          expectedKeyId
+        })
+      : null;
+
   return {
     latestVersion: parsed.version,
     releaseTag,
@@ -199,7 +358,8 @@ export function parseStaticReleaseManifest(
           assetSha256
         }
       : {}),
-    ...(signatureVerified ? { signatureVerified: true } : {})
+    ...(signatureVerified ? { signatureVerified: true } : {}),
+    ...(islandWinX64 ? { islandWinX64 } : {})
   };
 }
 
@@ -386,7 +546,7 @@ function assertApprovedFetchUrl(rawUrl, allowedHosts, baseUrl) {
   return parsed.href;
 }
 
-async function readBoundedJsonResponse(res, maxBytes, signal) {
+export async function readBoundedJsonResponse(res, maxBytes, signal) {
   const declaredLen = Number(getHeader(res.headers, "content-length"));
   if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
     void res.body?.cancel?.().catch(() => {});
@@ -445,7 +605,7 @@ async function readBoundedJsonResponse(res, maxBytes, signal) {
   return parsed;
 }
 
-async function fetchAllowlistedResponse(
+export async function fetchAllowlistedResponse(
   startUrl,
   { fetchImpl, headers, signal, allowedHosts, maxRedirects = 0 } = {}
 ) {
@@ -475,6 +635,109 @@ async function fetchAllowlistedResponse(
     return res;
   }
   throw makeFetchGuardError("AGY_DART_UNSAFE_REDIRECT", "Too many redirects");
+}
+
+/**
+ * Fetch a static latest.json manifest containing an unconditionally Ed25519-verified `islandWinX64`
+ * entry across ordered manifest candidates (CN mirrors -> jsDelivr -> raw.githubusercontent.com).
+ * Never queries unsigned GitHub API responses, and continues past stale mirrors/CDNs whose
+ * `latestVersion` does not match `currentVersion` or that lack a verified `islandWinX64` entry.
+ */
+export async function fetchSignedIslandManifest({
+  currentVersion = "",
+  source = "auto",
+  lang = "zh",
+  fetchImpl = (...args) => fetch(...args),
+  publicKeyPem = RELEASE_MANIFEST_PUBLIC_KEY_PEM,
+  expectedKeyId = RELEASE_MANIFEST_KEY_ID,
+  timeoutMs = 5000
+} = {}) {
+  const rawCurrent = typeof currentVersion === "string" ? currentVersion.trim() : "";
+  const parsedCurrent = rawCurrent ? parseVersion(rawCurrent) : null;
+  if (rawCurrent && !parsedCurrent) {
+    return { ok: false, reason: "invalidCurrentVersion", currentVersion: rawCurrent };
+  }
+  const targetVersion = parsedCurrent ? parsedCurrent.version : "";
+
+  const candidates = buildVersionCheckCandidates({
+    source,
+    lang,
+    useStaticManifest: true
+  }).filter((candidate) => candidate.kind === "manifest");
+
+  let lastReason = "network";
+  let observedLatestVersion = "";
+
+  for (const candidate of candidates) {
+    const signal = AbortSignal.timeout(timeoutMs);
+    try {
+      const res = await fetchAllowlistedResponse(candidate.url, {
+        fetchImpl,
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "agy-dart"
+        },
+        signal,
+        allowedHosts: MANIFEST_ALLOWED_HOSTS,
+        maxRedirects: MAX_MANIFEST_REDIRECTS
+      });
+      if (!res.ok) {
+        void res.body?.cancel?.().catch(() => {});
+        lastReason = res.status === 404 ? "noRelease" : "http";
+        continue;
+      }
+      const data = await readBoundedJsonResponse(res, MAX_MANIFEST_BYTES, signal);
+      const parsed = parseStaticReleaseManifest(data, {
+        requireSignature: candidate.trustedHost !== true,
+        publicKeyPem,
+        expectedKeyId
+      });
+      if (!parsed) {
+        lastReason = "invalidRelease";
+        continue;
+      }
+      if (
+        !observedLatestVersion ||
+        compareVersions(parsed.latestVersion, observedLatestVersion) > 0
+      ) {
+        observedLatestVersion = parsed.latestVersion;
+      }
+      if (targetVersion && parsed.latestVersion !== targetVersion) {
+        lastReason = "versionMismatch";
+        continue;
+      }
+      if (!parsed.islandWinX64) {
+        lastReason = "noIslandAsset";
+        continue;
+      }
+      return {
+        ok: true,
+        latestVersion: parsed.latestVersion,
+        releaseTag: parsed.releaseTag,
+        releaseUrl: parsed.releaseUrl,
+        islandWinX64: parsed.islandWinX64,
+        sourceUrl: candidate.url
+      };
+    } catch (err) {
+      lastReason =
+        signal.aborted || err?.name === "TimeoutError" || err?.name === "AbortError"
+          ? "timeout"
+          : err?.code === "AGY_DART_UNSAFE_REDIRECT"
+            ? "redirect"
+            : err?.code === "AGY_DART_BODY_TOO_LARGE"
+              ? "size"
+              : err instanceof SyntaxError
+                ? "invalidRelease"
+                : "network";
+    }
+  }
+
+  return {
+    ok: false,
+    reason: lastReason,
+    ...(targetVersion ? { currentVersion: targetVersion } : {}),
+    ...(observedLatestVersion ? { latestVersion: observedLatestVersion } : {})
+  };
 }
 
 /**
@@ -520,9 +783,16 @@ export function createVersionChecker({
       const next = makeResult("current", {
         latestVersion: parsed.latestVersion,
         releaseTag: parsed.releaseTag,
-        releaseUrl: parsed.releaseUrl
+        releaseUrl: parsed.releaseUrl,
+        ...(parsed.islandWinX64 ? { islandWinX64: parsed.islandWinX64 } : {})
       });
-      if (!fallbackCurrent || compareVersions(parsed.latestVersion, fallbackCurrent.latestVersion) > 0) {
+      if (
+        !fallbackCurrent ||
+        compareVersions(parsed.latestVersion, fallbackCurrent.latestVersion) > 0 ||
+        (compareVersions(parsed.latestVersion, fallbackCurrent.latestVersion) === 0 &&
+          !fallbackCurrent.islandWinX64 &&
+          next.islandWinX64)
+      ) {
         fallbackCurrent = next;
       }
     };
@@ -567,7 +837,8 @@ export function createVersionChecker({
           return makeResult("current", {
             latestVersion: parsed.latestVersion,
             releaseTag: parsed.releaseTag,
-            releaseUrl: parsed.releaseUrl
+            releaseUrl: parsed.releaseUrl,
+            ...(parsed.islandWinX64 ? { islandWinX64: parsed.islandWinX64 } : {})
           });
         }
 

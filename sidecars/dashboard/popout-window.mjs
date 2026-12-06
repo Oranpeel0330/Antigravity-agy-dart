@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePopoutBrowser, parsePopoutBrowserPath } from "../../context/lib/config.js";
+import { resolveVerifiedNativeIslandBinary, tripNativeIslandCircuit } from "./island-binary.mjs";
 
 const __popoutModuleDir = path.dirname(fileURLToPath(import.meta.url));
 export const POPOUT_ISLAND_WIN_SCRIPT = path.resolve(__popoutModuleDir, "popout-island-win.ps1");
@@ -1236,11 +1237,18 @@ export function buildNativeIslandLaunchSpec(
   url,
   {
     platform = process.platform,
+    arch = process.arch,
     env = process.env,
     existsSync = fs.existsSync,
     preferredBrowser = undefined,
     preferredBrowserPath = undefined,
-    allowNativeIsland = true
+    allowNativeIsland = true,
+    allowNativeExe = true,
+    homedirFn = undefined,
+    expectedVersion = undefined,
+    fsMod = fs,
+    pathMod = undefined,
+    publicKeyPem = undefined
   } = {}
 ) {
   if (!allowNativeIsland || !isSafeLoopbackPopoutUrl(url)) return null;
@@ -1249,6 +1257,29 @@ export function buildNativeIslandLaunchSpec(
   if (rawPref !== "auto" && rawPref !== "island") return null;
 
   if (platform === "win32") {
+    if (allowNativeExe) {
+      const verifiedExe = resolveVerifiedNativeIslandBinary({
+        expectedVersion,
+        platform,
+        arch,
+        env,
+        homedirFn,
+        existsSync,
+        fsMod,
+        pathMod,
+        ...(publicKeyPem !== undefined ? { publicKeyPem } : {})
+      });
+      if (verifiedExe?.exePath) {
+        return {
+          cmd: verifiedExe.exePath,
+          args: [],
+          mode: "island",
+          browser: "native-island-win",
+          binaryPath: verifiedExe.exePath,
+          binarySource: verifiedExe.source
+        };
+      }
+    }
     let hasScript = false;
     try {
       hasScript = Boolean(existsSync(POPOUT_ISLAND_WIN_SCRIPT));
@@ -1317,14 +1348,20 @@ export function buildPopoutLaunchSpec(
     width = DEFAULT_POPOUT_WIDTH,
     height = DEFAULT_POPOUT_HEIGHT,
     platform = process.platform,
+    arch = process.arch,
     env = process.env,
     existsSync = fs.existsSync,
     profileDir = undefined,
     preferredBrowser = undefined,
     preferredBrowserPath = undefined,
     allowNativeIsland = true,
+    allowNativeExe = true,
     execFileSyncFn = execFileSync,
-    homedirFn = os.homedir
+    homedirFn = undefined,
+    expectedVersion = undefined,
+    fsMod = fs,
+    pathMod = undefined,
+    publicKeyPem = undefined
   } = {}
 ) {
   if (!isSafeLoopbackPopoutUrl(url)) {
@@ -1332,11 +1369,18 @@ export function buildPopoutLaunchSpec(
   }
   const nativeSpec = buildNativeIslandLaunchSpec(url, {
     platform,
+    arch,
     env,
     existsSync,
     preferredBrowser,
     preferredBrowserPath,
-    allowNativeIsland
+    allowNativeIsland,
+    allowNativeExe,
+    homedirFn,
+    expectedVersion,
+    fsMod,
+    pathMod,
+    publicKeyPem
   });
   if (nativeSpec) {
     return nativeSpec;
@@ -2027,6 +2071,7 @@ export async function openPopoutCompanionWindow(
     parentPid = undefined,
     crashLogPath = undefined,
     allowNativeIsland = true,
+    allowNativeExe = true,
     onIslandSpawned = null,
     configureAfterLaunch = true,
     profileDir = undefined,
@@ -2036,6 +2081,12 @@ export async function openPopoutCompanionWindow(
     isFirefoxProfileLockedFn = undefined,
     sleepFn = undefined,
     platform = process.platform,
+    arch = process.arch,
+    homedirFn = undefined,
+    expectedVersion = undefined,
+    fsMod = fs,
+    pathMod = undefined,
+    publicKeyPem = undefined,
     env = process.env,
     existsSync = fs.existsSync,
     spawnFn = spawn,
@@ -2048,12 +2099,19 @@ export async function openPopoutCompanionWindow(
     width: safeW,
     height: safeH,
     platform,
+    arch,
     env,
     existsSync,
     profileDir,
     preferredBrowser,
     preferredBrowserPath,
     allowNativeIsland,
+    allowNativeExe,
+    homedirFn,
+    expectedVersion,
+    fsMod,
+    pathMod,
+    publicKeyPem,
     execFileSyncFn
   });
   if (!spec) {
@@ -2107,6 +2165,66 @@ export async function openPopoutCompanionWindow(
     };
     if (!safeParentPid) delete islandEnv.AGY_DART_ISLAND_PARENT_PID;
     if (!safeLogPath) delete islandEnv.AGY_DART_ISLAND_LOG_PATH;
+    const retryOnIslandSpawnFailure = () => {
+      const retryBaseOpts = {
+        width: safeW,
+        height: safeH,
+        title,
+        focusExisting,
+        closeExistingBeforeLaunch,
+        focusPin,
+        alwaysOnTop,
+        theme,
+        palette,
+        lang,
+        showQuota,
+        hostOnly,
+        autoLaunch,
+        apiToken,
+        conversationId,
+        parentPid,
+        crashLogPath,
+        onIslandSpawned,
+        configureAfterLaunch,
+        profileDir,
+        preferredBrowser,
+        preferredBrowserPath,
+        prepareProfileFn,
+        isFirefoxProfileLockedFn,
+        sleepFn,
+        platform,
+        arch,
+        homedirFn,
+        expectedVersion,
+        fsMod,
+        pathMod,
+        publicKeyPem,
+        env,
+        existsSync,
+        spawnFn,
+        execFileFn,
+        execFileSyncFn
+      };
+      // Tier-1 fallback: native WinExe spawn failure -> trip session circuit breaker and fall back
+      // to WPF PowerShell island with all island params preserved (even when preferredBrowser==="island").
+      if (spec.browser === "native-island-win" && allowNativeExe) {
+        tripNativeIslandCircuit("spawn_error");
+        return openPopoutCompanionWindow(url, {
+          ...retryBaseOpts,
+          allowNativeExe: false,
+          allowNativeIsland: true
+        });
+      }
+      // Tier-2 fallback: WPF/macOS island spawn failure -> Chromium/browser app fallback unless pinned to island.
+      if (parsePopoutBrowser(preferredBrowser) !== "island") {
+        return openPopoutCompanionWindow(url, {
+          ...retryBaseOpts,
+          allowNativeExe: false,
+          allowNativeIsland: false
+        });
+      }
+      return null;
+    };
     try {
       // On Windows, `detached: true` + `windowsHide: true` makes libuv pass `DETACHED_PROCESS`
       // instead of `CREATE_NO_WINDOW`, causing console-subsystem `powershell.exe` to exit silently
@@ -2172,36 +2290,8 @@ export async function openPopoutCompanionWindow(
         });
       })();
       if (!spawnRes.ok) {
-        if (parsePopoutBrowser(preferredBrowser) !== "island") {
-          return openPopoutCompanionWindow(url, {
-            width: safeW,
-            height: safeH,
-            title,
-            focusExisting,
-            closeExistingBeforeLaunch,
-            focusPin,
-            alwaysOnTop,
-            theme,
-            palette,
-            lang,
-            apiToken,
-            conversationId,
-            allowNativeIsland: false,
-            configureAfterLaunch,
-            profileDir,
-            preferredBrowser,
-            preferredBrowserPath,
-            prepareProfileFn,
-            isFirefoxProfileLockedFn,
-            sleepFn,
-            platform,
-            env,
-            existsSync,
-            spawnFn,
-            execFileFn,
-            execFileSyncFn
-          });
-        }
+        const fallbackPromise = retryOnIslandSpawnFailure();
+        if (fallbackPromise) return fallbackPromise;
         return {
           ok: false,
           launched: false,
@@ -2240,36 +2330,8 @@ export async function openPopoutCompanionWindow(
         configured: true
       };
     } catch (err) {
-      if (parsePopoutBrowser(preferredBrowser) !== "island") {
-        return openPopoutCompanionWindow(url, {
-          width: safeW,
-          height: safeH,
-          title,
-          focusExisting,
-          closeExistingBeforeLaunch,
-          focusPin,
-          alwaysOnTop,
-          theme,
-          palette,
-          lang,
-          apiToken,
-          conversationId,
-          allowNativeIsland: false,
-          configureAfterLaunch,
-          profileDir,
-          preferredBrowser,
-          preferredBrowserPath,
-          prepareProfileFn,
-          isFirefoxProfileLockedFn,
-          sleepFn,
-          platform,
-          env,
-          existsSync,
-          spawnFn,
-          execFileFn,
-          execFileSyncFn
-        });
-      }
+      const fallbackPromise = retryOnIslandSpawnFailure();
+      if (fallbackPromise) return fallbackPromise;
       return {
         ok: false,
         launched: false,

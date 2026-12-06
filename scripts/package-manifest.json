@@ -78,6 +78,7 @@
     "sidecars/dashboard/ui/popout-worker.js",
     "sidecars/dashboard/ui/app.js",
     "sidecars/dashboard/host-liveness.mjs",
+    "sidecars/dashboard/island-binary.mjs",
     "sidecars/dashboard/popout-window.mjs",
     "sidecars/dashboard/popout-island-win.ps1",
     "sidecars/dashboard/popout-island-mac.js",
