@@ -144,6 +144,18 @@ export const POPOUT_CHROME_THEMES = Object.freeze({
     textColor: "#8CA9C4",
     borderColor: "#36716B"
   }),
+  "candy:light": Object.freeze({
+    dark: false,
+    captionColor: "#F4F4F0",
+    textColor: "#545760",
+    borderColor: "#141414"
+  }),
+  "candy:mocha": Object.freeze({
+    dark: true,
+    captionColor: "#111520",
+    textColor: "#9BA8C7",
+    borderColor: "#384361"
+  }),
   "classic:light": Object.freeze({
     dark: false,
     captionColor: "#EEF2F6",
@@ -170,7 +182,7 @@ export function hexToChromiumArgbInt32(hex) {
   return unsigned > 0x7fffffff ? unsigned - 0x100000000 : unsigned;
 }
 
-const VALID_POPOUT_PALETTES = new Set(["macaron", "sakura", "unit00", "kairos", "pandora", "echo3", "classic"]);
+const VALID_POPOUT_PALETTES = new Set(["macaron", "sakura", "unit00", "kairos", "pandora", "echo3", "candy", "classic"]);
 
 export function resolvePopoutChromeColors({ theme = "light", palette = "macaron" } = {}) {
   const safeTheme = String(theme || "").trim().toLowerCase() === "mocha" ? "mocha" : "light";

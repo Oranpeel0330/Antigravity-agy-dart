@@ -571,8 +571,8 @@ test("4. Macaron, Sakura & Unit-00 palettes: defaults, cascade, zero-green, anti
   // Sakura blocks must have zero green and zero cool cyan/blue hexes, and .seg-bg-toolCalls must override cool teal #0d9488 for all custom palettes
   assert.match(
     css,
-    /:is\(\[data-theme="mocha"\],\s*\[data-palette="macaron"\],\s*\[data-palette="sakura"\],\s*\[data-palette="unit00"\],\s*\[data-palette="kairos"\],\s*\[data-palette="pandora"\],\s*\[data-palette="echo3"\]\)\s*\.seg-bg-toolCalls\s*\{\s*background:\s*var\(--seg-tool-calls\);\s*\}/,
-    ".seg-bg-toolCalls must override #0d9488 with var(--seg-tool-calls) for Sakura, Unit-00, and Borderlands palettes"
+    /:is\(\[data-theme="mocha"\],\s*\[data-palette="macaron"\],\s*\[data-palette="sakura"\],\s*\[data-palette="unit00"\],\s*\[data-palette="kairos"\],\s*\[data-palette="pandora"\],\s*\[data-palette="echo3"\],\s*\[data-palette="candy"\]\)\s*\.seg-bg-toolCalls\s*\{\s*background:\s*var\(--seg-tool-calls\);\s*\}/,
+    ".seg-bg-toolCalls must override #0d9488 with var(--seg-tool-calls) for Sakura, Unit-00, Borderlands, and Candy Window palettes"
   );
   for (const [label, block] of [["Sakura Light", sakLightMatch[1]], ["Sakura Dark", sakDarkMatch[1]]]) {
     assert.doesNotMatch(block, /#0d9488/i, `${label} must never contain cool teal #0d9488`);
@@ -711,6 +711,7 @@ test("4. Macaron, Sakura & Unit-00 palettes: defaults, cascade, zero-green, anti
     ["palette-icon-kairos", makeEl("palette-icon-kairos", ["hidden"])],
     ["palette-icon-pandora", makeEl("palette-icon-pandora", ["hidden"])],
     ["palette-icon-echo3", makeEl("palette-icon-echo3", ["hidden"])],
+    ["palette-icon-candy", makeEl("palette-icon-candy", ["hidden"])],
     ["palette-icon-classic", makeEl("palette-icon-classic", ["hidden"])],
     ["kv-turns-legend", turnsLegendEl],
     ["lang-zh-btn", makeEl("lang-zh-btn")],
@@ -814,11 +815,12 @@ test("4. Macaron, Sakura & Unit-00 palettes: defaults, cascade, zero-green, anti
   assert.ok(palBtn.title.includes("配色：零号机") && palBtn.title.includes("凯罗斯 BL4"), `Unexpected ZH unit00 tip: ${palBtn.title}`);
   sandbox.setLanguage("en", false);
 
-  // 3rd..5th toggles: Unit-00 -> Kairos -> Pandora -> ECHO-3
+  // 3rd..6th toggles: Unit-00 -> Kairos -> Pandora -> ECHO-3 -> Candy Window
   for (const [pal, nextEn, zhName, nextZh] of [
     ["kairos", "Pandora (BL2)", "凯罗斯 BL4", "潘多拉 BL2"],
     ["pandora", "ECHO-3 (BL3)", "潘多拉 BL2", "ECHO-3 全息"],
-    ["echo3", "Classic", "ECHO-3 全息", "经典"]
+    ["echo3", "Candy Window", "ECHO-3 全息", "糖果弹窗"],
+    ["candy", "Classic", "糖果弹窗", "经典"]
   ]) {
     sandbox.togglePaletteMode();
     assert.equal(docEl.getAttribute("data-palette"), pal);
@@ -832,7 +834,7 @@ test("4. Macaron, Sakura & Unit-00 palettes: defaults, cascade, zero-green, anti
     sandbox.setLanguage("en", false);
   }
 
-  // 6th toggle: ECHO-3 -> Classic (persists, flips icons & aria-pressed, restores standard turnsLegend)
+  // 7th toggle: Candy Window -> Classic (persists, flips icons & aria-pressed, restores standard turnsLegend)
   sandbox.togglePaletteMode();
   assert.equal(docEl.getAttribute("data-palette"), "classic");
   assert.equal(docEl.getAttribute("data-theme"), "light");
@@ -920,6 +922,8 @@ test("5. Companion chrome fusion: SVG favicon, anti-FOUC theme-color meta, live 
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "sakura", "agy-dart-ui-theme": "mocha" }, false, "?popout=1"), "#1A0E14");
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "unit00", "agy-dart-ui-theme": "light" }, false, ""), "#F8FCFF");
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "unit00", "agy-dart-ui-theme": "mocha" }, false, "?popout=1"), "#0A141E");
+  assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "candy", "agy-dart-ui-theme": "light" }, false, ""), "#F4F4F0");
+  assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "candy", "agy-dart-ui-theme": "mocha" }, false, "?popout=1"), "#111520");
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "classic", "agy-dart-ui-theme": "light" }, false, ""), "#ffffff");
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "classic", "agy-dart-ui-theme": "light" }, false, "?popout=1"), "#eef2f6");
   assert.equal(runHeadThemeColor({ "agy-dart-ui-palette": "classic", "agy-dart-ui-theme": "light" }, false, "", true), "#eef2f6");
@@ -951,6 +955,7 @@ test("5. Companion chrome fusion: SVG favicon, anti-FOUC theme-color meta, live 
     ["palette-icon-kairos", makeEl("palette-icon-kairos", ["hidden"])],
     ["palette-icon-pandora", makeEl("palette-icon-pandora", ["hidden"])],
     ["palette-icon-echo3", makeEl("palette-icon-echo3", ["hidden"])],
+    ["palette-icon-candy", makeEl("palette-icon-candy", ["hidden"])],
     ["palette-icon-classic", makeEl("palette-icon-classic", ["hidden"])],
     ["lang-zh-btn", makeEl("lang-zh-btn")],
     ["lang-en-btn", makeEl("lang-en-btn", ["is-active"])],
@@ -1025,6 +1030,12 @@ test("5. Companion chrome fusion: SVG favicon, anti-FOUC theme-color meta, live 
   assert.equal(metaEl.getAttribute("content"), "#0A0B1E");
   sandbox.cycleThemeMode();
   assert.equal(metaEl.getAttribute("content"), "#E4EEF6");
+  sandbox.togglePaletteMode();
+  assert.equal(metaEl.getAttribute("content"), "#F4F4F0");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#111520");
+  sandbox.cycleThemeMode();
+  assert.equal(metaEl.getAttribute("content"), "#F4F4F0");
   sandbox.togglePaletteMode();
   assert.equal(metaEl.getAttribute("content"), "#eef2f6");
   sandbox.cycleThemeMode();
@@ -1120,7 +1131,7 @@ test("7. Topbar removes status/refresh buttons, shrinks topbar keepalive capsule
   assert.equal(headerHtml.includes('id="palette-toggle-btn"'), false, "#palette-toggle-btn must be merged into #appearance-menu-fold");
   assert.equal(headerHtml.includes('id="theme-toggle-btn"'), false, "#theme-toggle-btn must be merged into #appearance-menu-fold");
 
-  // Merged appearance dropdown exposes all 7 palettes and 3 theme modes
+  // Merged appearance dropdown exposes all 8 palettes and 3 theme modes
   for (const id of [
     "appearance-menu-fold",
     "appearance-menu-btn",
@@ -1131,6 +1142,7 @@ test("7. Topbar removes status/refresh buttons, shrinks topbar keepalive capsule
     "appearance-palette-kairos",
     "appearance-palette-pandora",
     "appearance-palette-echo3",
+    "appearance-palette-candy",
     "appearance-palette-classic",
     "appearance-theme-auto",
     "appearance-theme-light",
@@ -1242,6 +1254,7 @@ test("7. Topbar removes status/refresh buttons, shrinks topbar keepalive capsule
     ["macaron", makeEl("appearance-palette-macaron", ["is-active"])],
     ["sakura", makeEl("appearance-palette-sakura")],
     ["unit00", makeEl("appearance-palette-unit00")],
+    ["candy", makeEl("appearance-palette-candy")],
     ["classic", makeEl("appearance-palette-classic")]
   ];
   for (const [k, el] of paletteOptEls) el.setAttribute("data-palette-option", k);
@@ -1261,6 +1274,7 @@ test("7. Topbar removes status/refresh buttons, shrinks topbar keepalive capsule
     ["palette-icon-kairos", makeEl("palette-icon-kairos", ["hidden"])],
     ["palette-icon-pandora", makeEl("palette-icon-pandora", ["hidden"])],
     ["palette-icon-echo3", makeEl("palette-icon-echo3", ["hidden"])],
+    ["palette-icon-candy", makeEl("palette-icon-candy", ["hidden"])],
     ["palette-icon-classic", makeEl("palette-icon-classic", ["hidden"])],
     ["theme-icon-auto", makeEl("theme-icon-auto")],
     ["theme-icon-light", makeEl("theme-icon-light", ["hidden"])],
@@ -1803,4 +1817,182 @@ test("9. Borderlands 3-round upgrade: CSS stage/cel/halftone/motion rules, ghost
   assert.equal(bl.ctxTokensEl.classList.contains("bl-pop"), false, "switching conversation must not pop");
   assert.equal(bl.activeFloats().length, 0, "switching conversation must not spawn float");
   assert.equal(bl.guidanceBarEl.classList.contains("bl-hit-shake"), false, "switching conversation must not shake");
+});
+
+test("10. Candy Window (8th palette): tokens, cascade, font lock, WCAG AA >= 4.5, anti-FOUC, dot-grid & candy titlebars, popout rules & macaron default intact", () => {
+  const html = readDashboardHtml();
+  const css = html.match(/<style>([\s\S]*?)<\/style>/i)[1];
+  const rootVars = new Set([...css.match(/:root\s*\{([\s\S]*?)\}/)[1].matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]));
+  const echo3DarkIdx = css.indexOf(':root[data-palette="echo3"][data-theme="mocha"]');
+  const media390Idx = css.indexOf("@media (max-width: 390px)");
+  assert.ok(echo3DarkIdx > 0 && media390Idx > echo3DarkIdx, "Baseline echo3 mocha and @media (max-width: 390px) anchors must exist");
+
+  const readHex = (block, token) => {
+    const m = block.match(new RegExp(`${token}:\\s*(#[0-9a-fA-F]{6})`));
+    assert.ok(m, `Expected hex token ${token}`);
+    return m[1];
+  };
+
+  let prevIdx = echo3DarkIdx;
+  for (const [mode, isDark] of [["light", false], ["mocha", true]]) {
+    const match = css.match(new RegExp(`:root\\[data-palette="candy"\\]\\[data-theme="${mode}"\\]\\s*\\{([\\s\\S]*?)\\}`));
+    assert.ok(match, `CSS must define Candy Window ${mode} token block`);
+    assert.ok(match.index > prevIdx && match.index < media390Idx, `Candy Window ${mode} must cascade after echo3 mocha and before @media (max-width: 390px)`);
+    prevIdx = match.index;
+
+    const block = match[1];
+    assert.match(block, /--font-sans:\s*'Source Han Sans CN',\s*sans-serif;/, `Candy ${mode} must lock --font-sans to Source Han Sans CN`);
+    assert.match(block, /--font-mono:\s*'Source Han Sans CN',\s*sans-serif;/, `Candy ${mode} must lock --font-mono to Source Han Sans CN`);
+    const fontDecls = [...block.matchAll(/(?:--font-[a-z-]+|font-family)\s*:\s*([^;]+);/gi)].map((m) => m[1].trim());
+    assert.ok(fontDecls.length === 2 && fontDecls.every((val) => val === "'Source Han Sans CN', sans-serif"), `Candy ${mode} must allowlist only Source Han Sans CN`);
+    const overridden = [...block.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map((m) => m[1]);
+    assert.ok(overridden.length >= 80, `Candy ${mode} must map full dashboard token surface`);
+    for (const v of overridden) {
+      assert.ok(rootVars.has(v), `Candy ${mode} variable ${v} must exist in :root`);
+    }
+
+    const checks = isDark
+      ? [
+          ["Candy mocha placeholder", readHex(block, "--placeholder-color"), readHex(block, "--input-bg")],
+          ["Candy mocha primary", readHex(block, "--text-primary"), readHex(block, "--bg-panel")],
+          ["Candy mocha secondary", readHex(block, "--text-secondary"), readHex(block, "--bg-panel")],
+          ["Candy mocha muted", readHex(block, "--text-muted"), readHex(block, "--bg-panel")],
+          ["Candy mocha btn fg/accent", readHex(block, "--accent-fg"), readHex(block, "--accent")],
+          ["Candy mocha btn fg/hover", readHex(block, "--accent-fg"), readHex(block, "--accent-hover")],
+          ["Candy mocha accent-text", readHex(block, "--accent-text"), readHex(block, "--bg-panel")],
+          ["Candy mocha ok-text", readHex(block, "--ok-text"), readHex(block, "--bg-panel")],
+          ["Candy mocha warn-text", readHex(block, "--warn-text"), readHex(block, "--bg-panel")],
+          ["Candy mocha danger-text", readHex(block, "--danger-text"), readHex(block, "--bg-panel")]
+        ]
+      : [
+          ["Candy light placeholder", readHex(block, "--placeholder-color"), readHex(block, "--input-bg")],
+          ["Candy light primary", readHex(block, "--text-primary"), readHex(block, "--bg-panel")],
+          ["Candy light secondary", readHex(block, "--text-secondary"), readHex(block, "--bg-panel")],
+          ["Candy light muted", readHex(block, "--text-muted"), readHex(block, "--bg-panel")],
+          ["Candy light btn fg/accent", readHex(block, "--accent-fg"), readHex(block, "--accent")],
+          ["Candy light btn fg/hover", readHex(block, "--accent-fg"), readHex(block, "--accent-hover")],
+          ["Candy light accent-text", readHex(block, "--accent-text"), readHex(block, "--accent-soft")],
+          ["Candy light ok-text", readHex(block, "--ok-text"), readHex(block, "--ok-soft")],
+          ["Candy light warn-text", readHex(block, "--warn-text"), readHex(block, "--warn-soft")],
+          ["Candy light danger-text", readHex(block, "--danger-text"), readHex(block, "--danger-soft")]
+        ];
+    for (const [desc, fg, bg] of checks) {
+      const ratio = wcagContrast(fg, bg);
+      assert.ok(ratio >= 4.5, `${desc} must meet WCAG AA >= 4.5:1, got ${ratio.toFixed(2)}:1 (${fg} on ${bg})`);
+    }
+  }
+
+  // Candy Window refinement rules: dot-grid canvas, solid candy titlebars, safety head ghost pills, trigger .is-candy, popout compact rules, zero forbidden fonts
+  const candySectionIdx = css.indexOf("/* Candy Window Neo-Brutalist Refinements");
+  assert.ok(candySectionIdx > 0 && candySectionIdx < media390Idx, "Candy Window refinement section must appear before @media (max-width: 390px)");
+  const candySection = css.slice(candySectionIdx, media390Idx);
+  for (const forbidden of [
+    "Microsoft YaHei", "PingFang", "Hiragino", "SimSun", "SimHei", "FangSong", "KaiTi", "DengXian",
+    "Bahnschrift", "Consolas", "Segoe UI", "Arial", "Helvetica", "Times New Roman", "Cambria", "Georgia", "SF Pro", "SF Mono", "Menlo", "Monaco"
+  ]) {
+    assert.equal(candySection.includes(forbidden), false, `Candy CSS section must never mention forbidden font: ${forbidden}`);
+  }
+  assert.match(candySection, /\[data-palette="candy"\]\[data-theme="light"\]\s*body,[\s\S]*?radial-gradient\(rgba\(20,\s*20,\s*20,\s*0\.11\)\s*1px,\s*transparent\s*1px\)/);
+  assert.match(candySection, /\[data-palette="candy"\]\[data-theme="light"\]\s*\.ctx-overview-box\s*>\s*\.band-head,[\s\S]*?background:\s*var\(--band-tint\);[\s\S]*?border-bottom:\s*1\.5px solid #141414;/);
+  assert.match(candySection, /\[data-palette="candy"\]\[data-theme="light"\]\s*#safety-audit-card\s*>\s*\.safety-head-row\s+\.btn-ghost\s*\{[^}]*background:\s*#FFFFFF;[^}]*border:\s*1\.5px solid #141414;/s);
+  assert.match(candySection, /\[data-palette="candy"\]\[data-theme="light"\]\s*\.icon-btn\.palette-btn\.is-candy\s*\{/);
+  assert.match(css, /\[data-palette="candy"\]\[data-popout="1"\]\s*\.topbar\s*\{[^}]*background:\s*var\(--shell-bg\);[^}]*border-bottom:\s*none;/s);
+  assert.match(css, /\[data-palette="candy"\]\[data-popout="1"\]\s*\.ctx-overview-box\s*\{[^}]*border-radius:\s*12px;/s);
+
+  // Anti-FOUC head script restores candy & theme-color while empty storage keeps macaron default
+  const headInitCode = html.match(/<script\s+data-theme-init>([\s\S]*?)<\/script>/i)[1];
+  for (const [pal, mode, expectedPal, expectedHex] of [
+    [null, null, "macaron", "#F4F4F0"],
+    ["candy", "light", "candy", "#F4F4F0"],
+    ["candy", "mocha", "candy", "#111520"]
+  ]) {
+    const attrs = new Map();
+    let metaContent = "";
+    const root = { dataset: {}, setAttribute: (k, v) => attrs.set(k, String(v)) };
+    const ctx = {
+      localStorage: { getItem: (k) => (k === "agy-dart-ui-theme" ? mode : k === "agy-dart-ui-palette" ? pal : null) },
+      window: { matchMedia: () => ({ matches: false }) },
+      document: {
+        documentElement: root,
+        getElementById: (id) => (id === "theme-color-meta" ? { setAttribute: (_k, v) => { metaContent = v; } } : null)
+      }
+    };
+    vm.createContext(ctx);
+    vm.runInContext(headInitCode, ctx);
+    assert.equal(attrs.get("data-palette"), expectedPal);
+    assert.equal(metaContent, expectedHex);
+  }
+
+  // Runtime selectPaletteMode('candy') updates menu trigger .is-candy, icon visibility & EN/ZH labels
+  const mainScript = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const storage = new Map();
+  const docElAttrs = new Map();
+  const docEl = {
+    lang: "en",
+    dataset: {},
+    setAttribute: (k, v) => docElAttrs.set(k, String(v)),
+    getAttribute: (k) => docElAttrs.get(k) || null,
+    removeAttribute: (k) => docElAttrs.delete(k)
+  };
+  const menuBtn = makeEl("appearance-menu-btn", ["is-macaron"]);
+  const candyOpt = makeEl("appearance-palette-candy");
+  candyOpt.setAttribute("data-palette-option", "candy");
+  const macOpt = makeEl("appearance-palette-macaron", ["is-active"]);
+  macOpt.setAttribute("data-palette-option", "macaron");
+  const els = new Map([
+    ["appearance-menu-btn", menuBtn],
+    ["appearance-palette-macaron", macOpt],
+    ["appearance-palette-candy", candyOpt],
+    ["palette-icon-macaron", makeEl("palette-icon-macaron")],
+    ["palette-icon-candy", makeEl("palette-icon-candy", ["hidden"])],
+    ["lang-zh-btn", makeEl("lang-zh-btn")],
+    ["lang-en-btn", makeEl("lang-en-btn", ["is-active"])],
+    ["cutoff-select", makeEl("cutoff-select")]
+  ]);
+  const sandbox = {
+    console, Date, Math, JSON, Number, String, Boolean, Array, Object, Map, Set, RegExp, Error, URL, URLSearchParams, Headers, Promise,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    fetch: () => new Promise(() => {}),
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k)
+    },
+    navigator: { language: "en-US", clipboard: { writeText: async () => {} } },
+    document: {
+      hidden: false,
+      title: "",
+      documentElement: docEl,
+      getElementById: (id) => els.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: (sel) => (sel === "[data-palette-option]" ? [macOpt, candyOpt] : []),
+      addEventListener: () => {}
+    },
+    window: {
+      innerWidth: 820,
+      innerHeight: 900,
+      scrollY: 0,
+      scrollTo: () => {},
+      location: { origin: "http://127.0.0.1:18765", pathname: "/", search: "" },
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    }
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(mainScript, sandbox);
+
+  assert.equal(docEl.getAttribute("data-palette"), "macaron", "Default palette must remain macaron");
+  sandbox.selectPaletteMode("candy");
+  assert.equal(docEl.getAttribute("data-palette"), "candy");
+  assert.equal(storage.get("agy-dart-ui-palette"), "candy");
+  assert.equal(menuBtn.classList.contains("is-candy"), true);
+  assert.equal(menuBtn.classList.contains("is-macaron"), false);
+  assert.equal(els.get("palette-icon-candy").classList.contains("hidden"), false);
+  assert.equal(els.get("palette-icon-macaron").classList.contains("hidden"), true);
+  assert.equal(candyOpt.getAttribute("aria-checked"), "true");
+  assert.ok(menuBtn.title.includes("Candy Window"), `Expected EN Candy Window tooltip, got: ${menuBtn.title}`);
+  sandbox.setLanguage("zh", false);
+  assert.ok(menuBtn.title.includes("糖果弹窗"), `Expected ZH 糖果弹窗 tooltip, got: ${menuBtn.title}`);
 });

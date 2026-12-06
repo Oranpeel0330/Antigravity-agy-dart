@@ -3556,8 +3556,10 @@ test("v1.15.2: Popout companion TTL overlap guard — compact ZH/EN TTL & warm c
 });
 
 test("v1.16.2: Popout companion Win11 DWM titlebar tinting, /api/popout setTheme validation, favicon route & live VM sync", async () => {
-  // 1. Chrome color table & Win32 helper DWM wiring (14 combos: macaron/sakura/unit00/kairos/pandora/echo3/classic x light/mocha)
+  // 1. Chrome color table & Win32 helper DWM wiring (16 combos: macaron/sakura/unit00/kairos/pandora/echo3/candy/classic x light/mocha)
   assert.deepEqual(Object.keys(POPOUT_CHROME_THEMES).sort(), [
+    "candy:light",
+    "candy:mocha",
     "classic:light",
     "classic:mocha",
     "echo3:light",
@@ -3638,6 +3640,18 @@ test("v1.16.2: Popout companion Win11 DWM titlebar tinting, /api/popout setTheme
     captionColor: "#0A0B1E",
     textColor: "#8CA9C4",
     borderColor: "#36716B"
+  });
+  assert.deepEqual(resolvePopoutChromeColors({ theme: "light", palette: "candy" }), {
+    dark: false,
+    captionColor: "#F4F4F0",
+    textColor: "#545760",
+    borderColor: "#141414"
+  });
+  assert.deepEqual(resolvePopoutChromeColors({ theme: "mocha", palette: "candy" }), {
+    dark: true,
+    captionColor: "#111520",
+    textColor: "#9BA8C7",
+    borderColor: "#384361"
   });
   assert.deepEqual(resolvePopoutChromeColors({ theme: "mocha", palette: "classic" }), {
     dark: true,
@@ -3841,6 +3855,11 @@ test("v1.16.2: Popout companion Win11 DWM titlebar tinting, /api/popout setTheme
       assert.equal(sakuraOpenRes.status, 200);
       assert.equal(openedCalls[1].opts.theme, "mocha");
       assert.equal(openedCalls[1].opts.palette, "sakura");
+
+      const candyThemeRes = await postPopout({ action: "setTheme", theme: "mocha", palette: "candy" });
+      assert.equal(candyThemeRes.status, 200);
+      assert.equal((await candyThemeRes.json()).applied, true);
+      assert.deepEqual(themeCalls[2].themeArg, { theme: "mocha", palette: "candy" });
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -4129,9 +4148,13 @@ test("v1.17.0: Route A frameless Dynamic Island (Windows WPF + macOS WKWebView +
   for (const forbidden of ["Microsoft YaHei", "Segoe UI", "Consolas", "Arial", "Helvetica", "PingFang", "SimSun", "SimHei"]) {
     assert.equal(winSrc.includes(forbidden), false, `WPF island must not reference forbidden font: ${forbidden}`);
   }
-  for (const tk of ["macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "unit00:light", "unit00:mocha", "kairos:light", "kairos:mocha", "pandora:light", "pandora:mocha", "echo3:light", "echo3:mocha", "classic:light", "classic:mocha"]) {
+  for (const tk of ["macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "unit00:light", "unit00:mocha", "kairos:light", "kairos:mocha", "pandora:light", "pandora:mocha", "echo3:light", "echo3:mocha", "candy:light", "candy:mocha", "classic:light", "classic:mocha"]) {
     assert.ok(winSrc.includes(`"${tk}"`), `WPF island must define theme key ${tk}`);
   }
+  assert.ok(
+    winSrc.includes('Id = "candy"') && winSrc.includes("糖果弹窗") && winSrc.includes("Candy Window"),
+    "WPF island palette menu must register Candy Window (candy)"
+  );
   assert.ok(
     winSrc.includes("class ComicTextVisual") &&
       winSrc.includes("CreateButtonTemplate") &&
@@ -4527,8 +4550,10 @@ test("Dynamic Island performance overhaul: /api/island-state aggregation, /api/i
         "$pLightSecNull = ($null -eq $comicMirrors['HeroTokens'].SecondaryShadowBrush) -and ($null -eq $comicMirrors['PillTokensText'].SecondaryShadowBrush)",
         "Select-IslandPalette 'echo3'",
         "$eLightStroke = $comicMirrors['HeroTokens'].Stroke.Color.ToString()",
+        "Select-IslandPalette 'candy'",
+        "$candyOk = ($state.ThemeKey -eq 'candy:light') -and ($null -eq $comicMirrors['HeroTokens'].RenderTransform) -and ($null -eq $el['CopyPromptBtn'].ContentTemplate)",
         "Select-IslandPalette 'macaron'",
-        "$resetOk = ($null -eq $comicMirrors['HeroTokens'].RenderTransform) -and ($null -eq $comicMirrors['HeroTokens'].SecondaryShadowBrush) -and ($null -eq $comicMirrors['PillTokensText'].SecondaryShadowBrush) -and ($null -eq $el['CopyPromptBtn'].ContentTemplate)",
+        "$resetOk = $candyOk -and ($null -eq $comicMirrors['HeroTokens'].RenderTransform) -and ($null -eq $comicMirrors['HeroTokens'].SecondaryShadowBrush) -and ($null -eq $comicMirrors['PillTokensText'].SecondaryShadowBrush) -and ($null -eq $el['CopyPromptBtn'].ContentTemplate)",
         "$comicCheck = ($null -ne $bCompat) -and ($null -ne $bBold) -and $mCompat.UseHeavyWeight -and (-not $mExt.UseHeavyWeight) -and ($null -ne $mExt.SecondaryShadowBrush) -and ($kDarkStroke -eq '#FF050608') -and $kDarkSec -and $kDarkSkew -and $kBtnBold -and ($pLightStroke -eq '#FF141414') -and $pLightSecNull -and ($eLightStroke -eq '#FF101929') -and $resetOk",
         "Invoke-ApiPostAsync '/api/handoff' @{ scope = 'conversation' } { param($snap, $cbCtx) if ($snap -and $snap.markdown) { $script:handoffOut = [string]$snap.markdown } }",
         "$netClient.StartStream($true, '')",

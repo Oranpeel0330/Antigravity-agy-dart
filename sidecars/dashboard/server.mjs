@@ -637,7 +637,7 @@ function notifyIslandSubscribers(reason = "mutation") {
 const POPOUT_ALLOWED_KEYS = new Set(["action", "enabled", "width", "height", "focusExisting", "alwaysOnTop", "conversationId", "theme", "palette", "lang"]);
 const POPOUT_ALLOWED_ACTIONS = new Set(["open", "status", "setAlwaysOnTop", "setTheme", "setShowQuota", "setHostOnly", "setAutoLaunch"]);
 const POPOUT_ALLOWED_THEMES = new Set(["light", "mocha"]);
-const POPOUT_ALLOWED_PALETTES = new Set(["macaron", "sakura", "unit00", "kairos", "pandora", "echo3", "classic"]);
+const POPOUT_ALLOWED_PALETTES = new Set(["macaron", "sakura", "unit00", "kairos", "pandora", "echo3", "candy", "classic"]);
 const POPOUT_ALLOWED_LANGS = new Set(["zh", "en"]);
 const HOST_FOCUS_SAME_CONV_COALESCE_MS = 300;
 const FAST_METADATA_ROUTE = "/_sidecar/get-conversation-metadata";
@@ -1528,7 +1528,7 @@ export async function handlePopoutMutation(
         ? data.palette.trim().toLowerCase()
         : null;
   if (normalizedPalette === null) {
-    return { ok: false, status: 400, error: "Field 'palette' must be 'macaron', 'sakura', 'unit00', 'kairos', 'pandora', 'echo3', or 'classic'" };
+    return { ok: false, status: 400, error: "Field 'palette' must be 'macaron', 'sakura', 'unit00', 'kairos', 'pandora', 'echo3', 'candy', or 'classic'" };
   }
   const normalizedLang =
     data.lang === undefined

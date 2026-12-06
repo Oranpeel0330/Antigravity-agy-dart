@@ -62,7 +62,7 @@ if (-not $isDemoMode -and -not (Test-SafeLoopbackBase $apiBase)) {
 }
 
 if ($initTheme -ne "mocha") { $initTheme = "light" }
-if ($initPalette -notin @("macaron", "sakura", "unit00", "kairos", "pandora", "echo3", "classic")) { $initPalette = "macaron" }
+if ($initPalette -notin @("macaron", "sakura", "unit00", "kairos", "pandora", "echo3", "candy", "classic")) { $initPalette = "macaron" }
 if ($initLang -ne "en") { $initLang = "zh" }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Xaml
@@ -2797,6 +2797,54 @@ $themes = [ordered]@{
     TtlBarOk = "#11CCCF"; TtlBarWarn = "#FCB100"; TtlBarCrit = "#FF4D4D"
     BorderThick = 2.0
   }
+  "candy:light" = @{
+    Palette = "candy"; Theme = "light"
+    ShellBg = "#FAF4F4F0"; ShellBorder = "#141414"; ShadowColor = "#141414"; ShadowOpacity = 0.24
+    HeroBg = "#FFFFFF"; HeroBorderOk = "#141414"; HeroBorderWarn = "#B56E00"; HeroBorderCrit = "#B82318"
+    TextPrimary = "#141414"; TextMuted = "#545760"; Divider = "#C8C8C0"
+    TrackBg = "#1E2028"; TrackBorder = "#141414"
+    TickNormal = "#66FFFFFF"; TickWarn = "#CCFFC900"; TickCrit = "#CCFF6B4A"
+    FillOk1 = "#B1FF6B"; FillOk2 = "#98F5FF"
+    FillWarn1 = "#FFC900"; FillWarn2 = "#FFAE33"
+    FillCrit1 = "#FF6B4A"; FillCrit2 = "#FF90E8"
+    OkColor = "#1C5700"; OkBg = "#B1FF6B"; OkBorder = "#141414"
+    WarnColor = "#7A4700"; WarnBg = "#FFC900"; WarnBorder = "#141414"
+    CritColor = "#A61E14"; CritBg = "#FFEDE8"; CritBorder = "#B82318"
+    AccentBg = "#98F5FF"; AccentFg = "#141414"; AccentBorder = "#141414"
+    ChipOnBg = "#B1FF6B"; ChipOnFg = "#141414"; ChipOnBorder = "#141414"
+    ChipLockBg = "#FFC900"; ChipLockFg = "#141414"; ChipLockBorder = "#141414"
+    KeepOnBg = "#E3FDFF"; KeepOnFg = "#03576B"; KeepOnBorder = "#141414"
+    KeepOffBg = "#FFFFFF"; KeepOffFg = "#545760"; KeepOffBorder = "#141414"
+    IconBg = "#FFFFFF"; IconFg = "#141414"; IconBorder = "#141414"
+    SecBtnBg = "#FFFFFF"; SecBtnFg = "#141414"; SecBtnBorder = "#141414"
+    TtlOk = "#03576B"; TtlWarn = "#7A4700"; TtlCrit = "#A61E14"
+    TtlBarOk = "#98F5FF"; TtlBarWarn = "#FFC900"; TtlBarCrit = "#FF6B4A"
+    BorderThick = 1.8
+  }
+  "candy:mocha" = @{
+    Palette = "candy"; Theme = "mocha"
+    ShellBg = "#F2111520"; ShellBorder = "#98F5FF"; ShadowColor = "#040409"; ShadowOpacity = 0.50
+    HeroBg = "#191F2E"; HeroBorderOk = "#98F5FF"; HeroBorderWarn = "#FFC900"; HeroBorderCrit = "#FF6B4A"
+    TextPrimary = "#F5F9FF"; TextMuted = "#9BA8C7"; Divider = "#384361"
+    TrackBg = "#242D45"; TrackBorder = "#56658F"
+    TickNormal = "#6698F5FF"; TickWarn = "#CCFFC900"; TickCrit = "#CCFF6B4A"
+    FillOk1 = "#B1FF6B"; FillOk2 = "#98F5FF"
+    FillWarn1 = "#FFC900"; FillWarn2 = "#FFAE33"
+    FillCrit1 = "#FF6B4A"; FillCrit2 = "#FF90E8"
+    OkColor = "#B1FF6B"; OkBg = "#28B1FF6B"; OkBorder = "#B1FF6B"
+    WarnColor = "#FFD54F"; WarnBg = "#28FFC900"; WarnBorder = "#FFC900"
+    CritColor = "#FF9780"; CritBg = "#2EFF6B4A"; CritBorder = "#FF6B4A"
+    AccentBg = "#98F5FF"; AccentFg = "#141414"; AccentBorder = "#98F5FF"
+    ChipOnBg = "#28B1FF6B"; ChipOnFg = "#B1FF6B"; ChipOnBorder = "#B1FF6B"
+    ChipLockBg = "#28FFC900"; ChipLockFg = "#FFD54F"; ChipLockBorder = "#FFC900"
+    KeepOnBg = "#2898F5FF"; KeepOnFg = "#98F5FF"; KeepOnBorder = "#98F5FF"
+    KeepOffBg = "#232B40"; KeepOffFg = "#9BA8C7"; KeepOffBorder = "#384361"
+    IconBg = "#232B40"; IconFg = "#F5F9FF"; IconBorder = "#56658F"
+    SecBtnBg = "#232B40"; SecBtnFg = "#F5F9FF"; SecBtnBorder = "#56658F"
+    TtlOk = "#98F5FF"; TtlWarn = "#FFD54F"; TtlCrit = "#FF9780"
+    TtlBarOk = "#98F5FF"; TtlBarWarn = "#FFC900"; TtlBarCrit = "#FF6B4A"
+    BorderThick = 1.6
+  }
   "classic:light" = @{
     Palette = "classic"; Theme = "light"
     ShellBg = "#FAFFFFFF"; ShellBorder = "#CBD2DC"; ShadowColor = "#0F172A"; ShadowOpacity = 0.16
@@ -2847,7 +2895,7 @@ $themes = [ordered]@{
   }
 }
 
-$themeOrder = @("macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "unit00:light", "unit00:mocha", "kairos:light", "kairos:mocha", "pandora:light", "pandora:mocha", "echo3:light", "echo3:mocha", "classic:light", "classic:mocha")
+$themeOrder = @("macaron:light", "macaron:mocha", "sakura:light", "sakura:mocha", "unit00:light", "unit00:mocha", "kairos:light", "kairos:mocha", "pandora:light", "pandora:mocha", "echo3:light", "echo3:mocha", "candy:light", "candy:mocha", "classic:light", "classic:mocha")
 $initThemeKey = "$initPalette`:$initTheme"
 if (-not $themes.Contains($initThemeKey)) { $initThemeKey = "macaron:light" }
 
@@ -4605,6 +4653,7 @@ $paletteMenuDefs = @(
   @{ Id = "kairos";  Zh = "凯罗斯 BL4";  En = "Kairos (BL4)";  Fill = "#FFB900"; Stroke = "#07090D" }
   @{ Id = "pandora"; Zh = "潘多拉 BL2";  En = "Pandora (BL2)"; Fill = "#FFCC00"; Stroke = "#141414" }
   @{ Id = "echo3";   Zh = "ECHO-3 全息"; En = "ECHO-3 (BL3)";  Fill = "#11CCCF"; Stroke = "#0E0B26" }
+  @{ Id = "candy";   Zh = "糖果弹窗";    En = "Candy Window";  Fill = "#98F5FF"; Stroke = "#141414" }
   @{ Id = "classic"; Zh = "经典";        En = "Classic";       Fill = "#2563EB"; Stroke = "#64748B" }
 )
 $modeMenuDefs = @(

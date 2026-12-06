@@ -2,7 +2,7 @@
     let currentPaletteMode = 'macaron';
     let lastSyncedPopoutChromeKey = '';
 
-    const PALETTE_ORDER = ['macaron', 'sakura', 'unit00', 'kairos', 'pandora', 'echo3', 'classic'];
+    const PALETTE_ORDER = ['macaron', 'sakura', 'unit00', 'kairos', 'pandora', 'echo3', 'candy', 'classic'];
 
     function resolveThemeColorHex(palette, effectiveTheme, isPopout) {
       const safePalette = normalizePaletteMode(palette);
@@ -24,6 +24,9 @@
       }
       if (safePalette === 'echo3') {
         return isDark ? '#0A0B1E' : '#E4EEF6';
+      }
+      if (safePalette === 'candy') {
+        return isDark ? '#111520' : '#F4F4F0';
       }
       return isDark ? '#0F1116' : '#F4F4F0';
     }
@@ -115,7 +118,9 @@
                   ? t('palettePandora')
                   : palette === 'echo3'
                     ? t('paletteEcho3')
-                    : t('paletteClassic');
+                    : palette === 'candy'
+                      ? t('paletteCandy')
+                      : t('paletteClassic');
       },
       modeLabel(mode) {
         return mode === 'mocha'
@@ -163,6 +168,7 @@
         const isKairos = currentPaletteMode === 'kairos';
         const isPandora = currentPaletteMode === 'pandora';
         const isEcho3 = currentPaletteMode === 'echo3';
+        const isCandy = currentPaletteMode === 'candy';
         const paletteLabel = appearanceMenu.paletteLabel(currentPaletteMode);
         const modeLabel = appearanceMenu.modeLabel(currentThemeMode);
 
@@ -185,6 +191,8 @@
             else trigger.classList.remove('is-pandora');
             if (isEcho3) trigger.classList.add('is-echo3');
             else trigger.classList.remove('is-echo3');
+            if (isCandy) trigger.classList.add('is-candy');
+            else trigger.classList.remove('is-candy');
           }
           if (trigger.dataset) {
             trigger.dataset.palette = currentPaletteMode;
@@ -294,7 +302,7 @@
           btn.setAttribute('aria-pressed', isClassic ? 'false' : 'true');
         }
         if (btn.classList) {
-          for (const key of ['macaron', 'sakura', 'unit00', 'kairos', 'pandora', 'echo3']) {
+          for (const key of ['macaron', 'sakura', 'unit00', 'kairos', 'pandora', 'echo3', 'candy']) {
             if (currentPaletteMode === key) btn.classList.add(`is-${key}`);
             else btn.classList.remove(`is-${key}`);
           }
