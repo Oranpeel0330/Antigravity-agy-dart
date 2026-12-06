@@ -6,7 +6,7 @@ import path from "node:path";
 import http from "node:http";
 import os from "node:os";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
-import { execFile, execFileSync, execSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { VERSION_ROUTE, readLocalVersion } from "./version-check.mjs";
 import { UPDATE_MARKER_NAME, UPDATE_ROUTE, hasActiveUpdateMarker } from "./version-update.mjs";
@@ -18,6 +18,7 @@ import {
   openPopoutCompanionWindow,
   POPOUT_WINDOW_TITLE,
   resolvePopoutChromeColors,
+  resolveWindowsSystemExecutable,
   setPopoutWindowAlwaysOnTop,
   setPopoutWindowTheme
 } from "./popout-window.mjs";
@@ -1002,9 +1003,26 @@ function getHostStartTime() {
   _hostStartTime = 0;
   if (process.platform === "win32") {
     try {
-      const out = execSync(
-        'powershell -NoProfile -Command "(Get-Process -Name language_server*, Antigravity -ErrorAction SilentlyContinue | Measure-Object -Property StartTime -Minimum).Minimum.ToUniversalTime().ToString(\'yyyy-MM-ddTHH:mm:ss.fffZ\')"',
-        { encoding: "utf8", timeout: 3000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }
+      const powershellExe = resolveWindowsSystemExecutable(
+        "System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        "powershell.exe",
+        { env: process.env, existsSync: fs.existsSync }
+      );
+      const out = execFileSync(
+        powershellExe,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "(Get-Process -Name language_server*, Antigravity -ErrorAction SilentlyContinue | Measure-Object -Property StartTime -Minimum).Minimum.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')"
+        ],
+        {
+          cwd: os.tmpdir(),
+          encoding: "utf8",
+          timeout: 3000,
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "ignore"]
+        }
       );
       const parsed = new Date(out.trim()).getTime();
       if (Number.isFinite(parsed) && parsed > 0) _hostStartTime = parsed;

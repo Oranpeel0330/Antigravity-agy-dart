@@ -11072,7 +11072,13 @@ test("v1.7.3-18: focusDesktopConversationWindow suppresses real OS spawn under n
   });
   assert.equal(injectedRes.dispatched, true, "Explicitly injected spawnFn must still dispatch");
   assert.equal(spawned.length, 1);
-  assert.equal(spawned[0].cmd, "powershell.exe");
+  assert.match(
+    spawned[0].cmd,
+    /^[A-Za-z]:\\.*\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i,
+    "Window focus must spawn absolute SystemRoot powershell.exe"
+  );
+  assert.equal(spawned[0].opts.cwd, os.tmpdir(), "Window focus must pin cwd to os.tmpdir()");
+  assert.equal(spawned[0].opts.shell, false, "Window focus must disable shell execution");
 });
 
 test("v1.7.3-19: Handoff greeting store persistence, sanitization, and custom-value preservation", () => {

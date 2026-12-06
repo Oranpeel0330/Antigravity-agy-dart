@@ -409,7 +409,9 @@ test("v1.13.2-P2-14: handleSearchPayload(scope='app'|'session') pushes sinceTs i
   try {
     const store = new ContextModeStore({ dbPath });
     store.open();
-    const oldTs = Date.now() - 24 * 60 * 60 * 1000;
+    // Use 365 days ago so historical fixtures remain strictly older than getHostStartTime()
+    // even when the host Antigravity process has stayed open >24 hours.
+    const oldTs = Date.now() - 365 * 24 * 60 * 60 * 1000;
     const futureAppTs = Date.now() + 60_000;
     const oldIds = new Set();
     const newIds = new Set();

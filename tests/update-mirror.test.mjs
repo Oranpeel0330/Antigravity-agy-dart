@@ -1,17 +1,20 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as signBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  buildReleaseManifestSigningPayload,
   buildVersionCheckCandidates,
   CN_MIRROR_PREFIXES,
   createVersionChecker,
   LATEST_MANIFEST_JSDELIVR_URL,
   LATEST_MANIFEST_RAW_URL,
   LATEST_RELEASE_API,
+  RELEASE_MANIFEST_KEY_ID,
+  RELEASE_MANIFEST_SIGNATURE_ALG,
   REPO
 } from "../sidecars/dashboard/version-check.mjs";
 import {
@@ -23,6 +26,20 @@ import { createUpdateCoordinator } from "../sidecars/dashboard/update-coordinato
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APP_JS_PATH = path.resolve(__dirname, "../sidecars/dashboard/ui/app.js");
+
+const TEST_KEYPAIR = generateKeyPairSync("ed25519");
+const TEST_MANIFEST_PUBLIC_KEY_PEM = TEST_KEYPAIR.publicKey.export({ type: "spki", format: "pem" });
+
+function signTestManifest(manifest) {
+  const payload = buildReleaseManifestSigningPayload(manifest);
+  assert.ok(payload, "Test manifest must produce a canonical signing payload");
+  return {
+    ...manifest,
+    signatureAlg: RELEASE_MANIFEST_SIGNATURE_ALG,
+    signatureKeyId: RELEASE_MANIFEST_KEY_ID,
+    signature: signBytes(null, Buffer.from(payload, "utf8"), TEST_KEYPAIR.privateKey).toString("base64")
+  };
+}
 
 test("agy-dart multi-source static manifest: CN short-cache mirrors precede jsDelivr, zero GitHub API calls on hit, and SHA-256 fallback", async () => {
   const cnCandidates = buildVersionCheckCandidates({ source: "auto", lang: "zh-CN", useStaticManifest: true });
@@ -45,6 +62,7 @@ test("agy-dart multi-source static manifest: CN short-cache mirrors precede jsDe
   const checker = createVersionChecker({
     getCurrentVersion: () => "1.13.1",
     useStaticManifest: true,
+    manifestPublicKeyPem: TEST_MANIFEST_PUBLIC_KEY_PEM,
     fetchImpl: async (url) => {
       seenUrls.push(url);
       if (url === primaryCnManifestUrl) {
@@ -52,14 +70,15 @@ test("agy-dart multi-source static manifest: CN short-cache mirrors precede jsDe
           ok: true,
           status: 200,
           headers: new Map(),
-          json: async () => ({
-            version: "1.13.2",
-            tag: "v1.13.2",
-            assetName: "agy-dart-1.13.2.tgz",
-            assetUrl: `https://github.com/${REPO}/releases/download/v1.13.2/agy-dart-1.13.2.tgz`,
-            assetSha256: sha,
-            assetFormat: "tgz"
-          })
+          json: async () =>
+            signTestManifest({
+              version: "1.13.2",
+              tag: "v1.13.2",
+              assetName: "agy-dart-1.13.2.tgz",
+              assetUrl: `https://github.com/${REPO}/releases/download/v1.13.2/agy-dart-1.13.2.tgz`,
+              assetSha256: sha,
+              assetFormat: "tgz"
+            })
         };
       }
       throw new Error(`unexpected url: ${url}`);
@@ -98,6 +117,7 @@ test("manual check does not short-circuit on stale jsDelivr current manifest and
   const checker = createVersionChecker({
     getCurrentVersion: () => "1.17.0",
     useStaticManifest: true,
+    manifestPublicKeyPem: TEST_MANIFEST_PUBLIC_KEY_PEM,
     fetchImpl: async (url) => {
       seenUrls.push(url);
       if (url.startsWith(CN_MIRROR_PREFIXES[0]) || url.startsWith(CN_MIRROR_PREFIXES[1])) {
@@ -108,14 +128,15 @@ test("manual check does not short-circuit on stale jsDelivr current manifest and
           ok: true,
           status: 200,
           headers: new Map(),
-          json: async () => ({
-            version: "1.17.0",
-            tag: "v1.17.0",
-            assetName: "agy-dart-1.17.0.tgz",
-            assetUrl: `https://github.com/${REPO}/releases/download/v1.17.0/agy-dart-1.17.0.tgz`,
-            assetSha256: sha,
-            assetFormat: "tgz"
-          })
+          json: async () =>
+            signTestManifest({
+              version: "1.17.0",
+              tag: "v1.17.0",
+              assetName: "agy-dart-1.17.0.tgz",
+              assetUrl: `https://github.com/${REPO}/releases/download/v1.17.0/agy-dart-1.17.0.tgz`,
+              assetSha256: sha,
+              assetFormat: "tgz"
+            })
         };
       }
       if (url === LATEST_MANIFEST_RAW_URL) {
@@ -123,14 +144,15 @@ test("manual check does not short-circuit on stale jsDelivr current manifest and
           ok: true,
           status: 200,
           headers: new Map(),
-          json: async () => ({
-            version: "1.18.2",
-            tag: "v1.18.2",
-            assetName: "agy-dart-1.18.2.tgz",
-            assetUrl: `https://github.com/${REPO}/releases/download/v1.18.2/agy-dart-1.18.2.tgz`,
-            assetSha256: sha,
-            assetFormat: "tgz"
-          })
+          json: async () =>
+            signTestManifest({
+              version: "1.18.2",
+              tag: "v1.18.2",
+              assetName: "agy-dart-1.18.2.tgz",
+              assetUrl: `https://github.com/${REPO}/releases/download/v1.18.2/agy-dart-1.18.2.tgz`,
+              assetSha256: sha,
+              assetFormat: "tgz"
+            })
         };
       }
       throw new Error(`unexpected url: ${url}`);
@@ -154,6 +176,7 @@ test("manual check gracefully falls back to jsDelivr current manifest when downs
   const checker = createVersionChecker({
     getCurrentVersion: () => "1.18.2",
     useStaticManifest: true,
+    manifestPublicKeyPem: TEST_MANIFEST_PUBLIC_KEY_PEM,
     fetchImpl: async (url) => {
       seenUrls.push(url);
       if (url === LATEST_MANIFEST_JSDELIVR_URL) {
@@ -161,14 +184,15 @@ test("manual check gracefully falls back to jsDelivr current manifest when downs
           ok: true,
           status: 200,
           headers: new Map(),
-          json: async () => ({
-            version: "1.18.2",
-            tag: "v1.18.2",
-            assetName: "agy-dart-1.18.2.tgz",
-            assetUrl: `https://github.com/${REPO}/releases/download/v1.18.2/agy-dart-1.18.2.tgz`,
-            assetSha256: sha,
-            assetFormat: "tgz"
-          })
+          json: async () =>
+            signTestManifest({
+              version: "1.18.2",
+              tag: "v1.18.2",
+              assetName: "agy-dart-1.18.2.tgz",
+              assetUrl: `https://github.com/${REPO}/releases/download/v1.18.2/agy-dart-1.18.2.tgz`,
+              assetSha256: sha,
+              assetFormat: "tgz"
+            })
         };
       }
       throw new Error("unreachable");
@@ -318,14 +342,15 @@ test("createUpdateCoordinator default checker keeps CN mirrors for default uiLan
     ok: true,
     status: 200,
     headers: new Map(),
-    json: async () => ({
-      version: "1.18.2",
-      tag: "v1.18.2",
-      assetName: "agy-dart-1.18.2.tgz",
-      assetUrl: `https://github.com/${REPO}/releases/download/v1.18.2/agy-dart-1.18.2.tgz`,
-      assetSha256: sha,
-      assetFormat: "tgz"
-    })
+    json: async () =>
+      signTestManifest({
+        version: "1.18.2",
+        tag: "v1.18.2",
+        assetName: "agy-dart-1.18.2.tgz",
+        assetUrl: `https://github.com/${REPO}/releases/download/v1.18.2/agy-dart-1.18.2.tgz`,
+        assetSha256: sha,
+        assetFormat: "tgz"
+      })
   });
 
   const runWithStore = async (mockStore) => {
@@ -339,7 +364,8 @@ test("createUpdateCoordinator default checker keeps CN mirrors for default uiLan
       getRuntimeStore: () => mockStore,
       getExistingRuntimeStore: () => mockStore,
       getPackageVersion: () => "1.17.0",
-      invalidateVersionCache: () => {}
+      invalidateVersionCache: () => {},
+      manifestPublicKeyPem: TEST_MANIFEST_PUBLIC_KEY_PEM
     });
     const res = await coord.handleVersionCheck({ mode: "manual", fresh: true }, coord.getDefaultVersionChecker());
     return { res, seenUrls };

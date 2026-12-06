@@ -1157,6 +1157,56 @@ function sanitizeDiagText(val, maxBytes = 80) {
   return truncateUtf8Safe(clean, maxBytes);
 }
 
+function sanitizeWindowsSystemRoot(rawRoot) {
+  if (typeof rawRoot !== "string") return "";
+  const trimmed = rawRoot.trim().replace(/[\\/]+$/, "");
+  if (!trimmed || trimmed.length > 260) return "";
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return "";
+  if (trimmed.startsWith("\\\\") || trimmed.includes("..")) return "";
+  if (!/^[A-Za-z]:\\/.test(trimmed)) return "";
+  return trimmed;
+}
+
+/**
+ * Resolve a trusted Windows system binary under %SystemRoot% / %WINDIR% / C:\Windows,
+ * preventing CWD executable/script planting when spawning system shells or utilities.
+ */
+export function resolveWindowsSystemExecutable(
+  relPath,
+  fallbackName,
+  { env = process.env, existsSync = null } = {}
+) {
+  const roots = [];
+  const pushRoot = (r) => {
+    const clean = sanitizeWindowsSystemRoot(r);
+    if (clean && !roots.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      roots.push(clean);
+    }
+  };
+  pushRoot(env?.SystemRoot);
+  pushRoot(env?.SYSTEMROOT);
+  pushRoot(env?.WINDIR);
+  pushRoot(env?.windir);
+  pushRoot(process.env.SystemRoot);
+  pushRoot(process.env.WINDIR);
+  pushRoot("C:\\Windows");
+
+  const cleanRel = typeof relPath === "string" ? relPath.trim().replace(/^[\\/]+/, "") : "";
+  if (!cleanRel) return fallbackName;
+
+  for (const root of roots) {
+    const candidate = path.win32.join(root, cleanRel);
+    if (typeof existsSync === "function") {
+      try {
+        if (existsSync(candidate)) return candidate;
+      } catch {}
+    } else {
+      return candidate;
+    }
+  }
+  return fallbackName;
+}
+
 /**
  * Resolve a command name on Windows honoring per-directory PATHEXT precedence.
  * Returns the full path ONLY when the highest-priority match is a native `.exe`;
@@ -2897,7 +2947,8 @@ export function isSafeRegex(source, flags = "i") {
             !frame.hasOptionalQuantifier &&
             !frame.usedSpaceWildcard &&
             !csIsEmpty(frame.startCs) &&
-            (!frame.hasQuantifier || safeBoundedGroup);
+            (!frame.hasQuantifier || safeBoundedGroup) &&
+            !rawPrevOverlapsCs(frame.incomingPrev, frame.startCs);
           const entryCs = canUseStartCsEntry ? frame.startCs : groupCs;
           if (!chargeVarRepeatInteraction(groupCs, parent.curAnchoredStart)) return false;
           if (prevOverlapsCs(frame.incomingPrev, entryCs)) return false;

@@ -18,7 +18,8 @@ export function createUpdateCoordinator({
   getRuntimeStore,
   getExistingRuntimeStore = () => null,
   getPackageVersion,
-  invalidateVersionCache
+  invalidateVersionCache,
+  manifestPublicKeyPem = undefined
 }) {
   let _defaultVersionChecker = null;
   let _defaultPluginUpdater = null;
@@ -56,7 +57,8 @@ export function createUpdateCoordinator({
       _defaultVersionChecker = createVersionChecker({
         getCurrentVersion: () => readLocalVersion() || getPackageVersion(),
         getLang: resolveDefaultUpdateLang,
-        useStaticManifest: true
+        useStaticManifest: true,
+        ...(manifestPublicKeyPem !== undefined ? { manifestPublicKeyPem } : {})
       });
     }
     return _defaultVersionChecker;

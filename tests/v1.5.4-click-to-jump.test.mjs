@@ -93,7 +93,11 @@ test("v1.5.4-1: Desktop notification click loop, exit-code 42 + stdout fast-path
     baseEnv: {}
   });
 
-  assert.equal(winSpec.cmd, "powershell.exe");
+  assert.match(
+    winSpec.cmd,
+    /^[A-Za-z]:\\.*\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i,
+    "Windows notification must use absolute SystemRoot powershell.exe"
+  );
   assert.ok(Buffer.byteLength(winSpec.safeTitle, "utf8") <= 60);
   assert.ok(Buffer.byteLength(winSpec.safeBody, "utf8") <= 220);
   assert.equal(winSpec.env.AGY_DART_NOTIFY_TITLE, winSpec.safeTitle);
@@ -127,7 +131,11 @@ test("v1.5.4-1: Desktop notification click loop, exit-code 42 + stdout fast-path
     platform: "win32",
     baseEnv: {}
   });
-  assert.equal(focusSpec.cmd, "powershell.exe");
+  assert.match(
+    focusSpec.cmd,
+    /^[A-Za-z]:\\.*\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i,
+    "Windows window-focus command must use absolute SystemRoot powershell.exe"
+  );
   assert.equal(focusSpec.args.join(" ").includes("calc.exe"), false);
   assert.ok(focusSpec.env.AGY_DART_NOTIFY_CWD.endsWith(path.join("故事", "1")) || focusSpec.env.AGY_DART_NOTIFY_CWD.includes("故事/1"));
 

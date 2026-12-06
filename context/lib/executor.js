@@ -11,6 +11,42 @@ export const DEFAULT_TIMEOUT_MS = 120000; // 120s default exec timeout
 export const MIN_TIMEOUT_MS = 1000;
 export const MAX_TIMEOUT_MS = 300000; // 300s max exec timeout
 
+function sanitizeWindowsSystemRoot(rawRoot) {
+  if (typeof rawRoot !== "string") return "";
+  const trimmed = rawRoot.trim().replace(/[\\/]+$/, "");
+  if (!trimmed || trimmed.length > 260) return "";
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return "";
+  if (trimmed.startsWith("\\\\") || trimmed.includes("..")) return "";
+  if (!/^[A-Za-z]:\\/.test(trimmed)) return "";
+  return trimmed;
+}
+
+function resolveWindowsSystemBinary(relPath, fallbackName, env = process.env) {
+  if (process.platform !== "win32") return fallbackName;
+  const roots = [];
+  const pushRoot = (r) => {
+    const clean = sanitizeWindowsSystemRoot(r);
+    if (clean && !roots.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      roots.push(clean);
+    }
+  };
+  pushRoot(env?.SystemRoot);
+  pushRoot(env?.SYSTEMROOT);
+  pushRoot(env?.WINDIR);
+  pushRoot(env?.windir);
+  pushRoot(process.env.SystemRoot);
+  pushRoot(process.env.WINDIR);
+  pushRoot("C:\\Windows");
+
+  for (const root of roots) {
+    const candidate = path.win32.join(root, relPath);
+    try {
+      if (fs.existsSync(candidate)) return candidate;
+    } catch {}
+  }
+  return path.win32.join(roots[0] || "C:\\Windows", relPath);
+}
+
 const SAFE_CHILD_ENV_ALLOWLIST = new Set([
   // Core OS & filesystem environment (Windows + POSIX)
   "PATH",
@@ -822,7 +858,7 @@ export async function executeCode({
     });
     const cmdLine = `"${['"%__AGY_CMD_FILE%"', ...argRefs].join(" ")}"`;
     return runProcess({
-      cmd: "cmd.exe",
+      cmd: resolveWindowsSystemBinary("System32\\cmd.exe", "cmd.exe", childEnv),
       args: ["/d", "/s", "/c", cmdLine],
       cwd: workdir,
       timeoutMs,
@@ -944,7 +980,10 @@ export async function executeCode({
   };
 
   if (normLang === "pwsh" || normLang === "powershell") {
-    const bin = process.platform === "win32" ? "powershell.exe" : "pwsh";
+    const bin =
+      process.platform === "win32"
+        ? resolveWindowsSystemBinary("System32\\WindowsPowerShell\\v1.0\\powershell.exe", "powershell.exe", childEnv)
+        : "pwsh";
     if (trimmedFile) {
       const scriptPath = path.isAbsolute(trimmedFile) ? trimmedFile : path.resolve(workdir, trimmedFile);
       if (process.platform === "win32" && /\.(?:bat|cmd)$/i.test(scriptPath)) {
@@ -973,7 +1012,7 @@ export async function executeCode({
       const commandLine = effectiveCode.replace(/[\r\n]+$/, "");
       if (normLang === "cmd" && safeArgs.length === 0 && !/[\r\n]/.test(commandLine)) {
         return runProcess({
-          cmd: "cmd.exe",
+          cmd: resolveWindowsSystemBinary("System32\\cmd.exe", "cmd.exe", childEnv),
           args: ["/d", "/s", "/c", `"${commandLine}"`],
           cwd: workdir,
           timeoutMs,
@@ -1011,14 +1050,19 @@ export async function executeCode({
 
   // 5. Default Shell
   if (process.platform === "win32") {
+    const winPsBin = resolveWindowsSystemBinary(
+      "System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "powershell.exe",
+      childEnv
+    );
     if (trimmedFile) {
       const scriptPath = path.isAbsolute(trimmedFile) ? trimmedFile : path.resolve(workdir, trimmedFile);
       if (/\.(?:bat|cmd)$/i.test(scriptPath)) {
         return runCmdBatchFile(scriptPath);
       }
-      return executePowerShellScriptFile("powershell.exe", scriptPath);
+      return executePowerShellScriptFile(winPsBin, scriptPath);
     }
-    return runPowerShellCommand("powershell.exe", effectiveCode || "");
+    return runPowerShellCommand(winPsBin, effectiveCode || "");
   } else {
     const shell = process.env.SHELL || "/bin/sh";
     if (trimmedFile) {

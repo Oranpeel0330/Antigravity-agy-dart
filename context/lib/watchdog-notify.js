@@ -3,6 +3,9 @@
  * helpers for `context/lib/watchdog.js` (pure env-var / argv indirection, zero shell interpolation).
  */
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   buildChannelRequest,
   buildSanitizedRemoteAlertPayload,
@@ -43,6 +46,44 @@ export {
 };
 
 export const NOTIFY_CLICK_EXIT_CODE = 42;
+
+function sanitizeWindowsSystemRoot(rawRoot) {
+  if (typeof rawRoot !== "string") return "";
+  const trimmed = rawRoot.trim().replace(/[\\/]+$/, "");
+  if (!trimmed || trimmed.length > 260) return "";
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return "";
+  if (trimmed.startsWith("\\\\") || trimmed.includes("..")) return "";
+  if (!/^[A-Za-z]:\\/.test(trimmed)) return "";
+  return trimmed;
+}
+
+function resolveWindowsPowerShellExe(env = process.env) {
+  const roots = [];
+  const pushRoot = (r) => {
+    const clean = sanitizeWindowsSystemRoot(r);
+    if (clean && !roots.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      roots.push(clean);
+    }
+  };
+  pushRoot(env?.SystemRoot);
+  pushRoot(env?.SYSTEMROOT);
+  pushRoot(env?.WINDIR);
+  pushRoot(env?.windir);
+  pushRoot(process.env.SystemRoot);
+  pushRoot(process.env.WINDIR);
+  pushRoot("C:\\Windows");
+
+  const rel = "System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+  if (process.platform === "win32") {
+    for (const root of roots) {
+      const candidate = path.win32.join(root, rel);
+      try {
+        if (fs.existsSync(candidate)) return candidate;
+      } catch {}
+    }
+  }
+  return path.win32.join(roots[0] || "C:\\Windows", rel);
+}
 export const NOTIFY_CLICK_STDOUT_TOKEN = "AGY_CLICKED";
 
 function formatShortTitleWorkspace(label, maxBytes = 16) {
@@ -307,7 +348,7 @@ export function buildWindowFocusCommand({
     env.AGY_DART_NOTIFY_WS_LABEL = safeWsLabel;
     env.AGY_DART_NOTIFY_CONV_TITLE = safeConvTitle;
     const psScript = `try { ${buildWin32FocusPowerShellCall()} } catch {}`;
-    cmd = "powershell.exe";
+    cmd = resolveWindowsPowerShellExe(baseEnv);
     args = ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript];
   } else if (platform === "darwin") {
     cmd = "osascript";
@@ -356,6 +397,8 @@ export function focusDesktopConversationWindow({
       return { dispatched: false, platform, suppressed: true };
     }
     const child = spawnFn(spec.cmd, spec.args, {
+      cwd: os.tmpdir(),
+      shell: false,
       stdio: "ignore",
       windowsHide: true,
       env: spec.env
@@ -443,7 +486,7 @@ export function buildDesktopNotificationCommand({
       `  [Environment]::Exit(${NOTIFY_CLICK_EXIT_CODE});`,
       "}"
     ].join(" ");
-    cmd = "powershell.exe";
+    cmd = resolveWindowsPowerShellExe(baseEnv);
     args = ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript];
   } else if (platform === "darwin") {
     cmd = "osascript";
@@ -500,6 +543,8 @@ export function sendDesktopNotification({
     });
     const hasClickCallback = typeof onClick === "function";
     const child = spawnFn(spec.cmd, spec.args, {
+      cwd: os.tmpdir(),
+      shell: false,
       stdio: hasClickCallback ? ["ignore", "pipe", "ignore"] : "ignore",
       windowsHide: true,
       env: spec.env

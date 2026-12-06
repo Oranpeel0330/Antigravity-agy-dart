@@ -158,6 +158,7 @@ function decodeCapturedStream(headChunks, tailBuffer, total) {
 
 function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
   const resolveWinExe = helpers.resolveWindowsExeOnPath;
+  const resolveWinSysExe = helpers.resolveWindowsSystemExecutable;
   const parseSimple = helpers.tryParseSimpleCommand;
   return new Promise((resolve) => {
     const parts = typeof unwrapFn === "function" ? unwrapFn(command) : null;
@@ -200,14 +201,14 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
       }
     }
 
-    // On Windows, prefer direct shell:false spawn for resolved native .exe binaries when single-command
-    // syntax contains quotes/`^` (avoids cmd.exe `^` stripping, PS 5.1 embedded `"` loss inside `'...'`,
-    // PS alias hijacking of curl/diff/ls/sort, and PS OEM encoding). For .ps1/.cmd shims (npm/npx/vitest),
-    // pass -ExecutionPolicy Bypass and force UTF-8 console encoding.
-    const usePowerShell = process.platform === "win32" && /['^%]/.test(execCmd) && !/&&/.test(execCmd);
+    // On Windows, ALWAYS attempt direct `shell: false` spawn via pure %PATH% `.exe` resolution first
+    // (eliminating both cmd.exe CWD binary/script hijacking and shell startup overhead). For `.cmd`/`.bat`/`.ps1`
+    // shims (`npm`/`npx`/`vitest`) or commands not resolved to a native `.exe`, invoke absolute `%SystemRoot%`
+    // `powershell.exe` (`shell: false`) instead of `cmd.exe` (`shell: true`) so PowerShell refuses bare CWD
+    // binary planting and matches Antigravity's native Windows PowerShell 5.1 semantics with UTF-8 fidelity.
     let directWinExe = null;
     let directWinArgs = null;
-    if (process.platform === "win32" && usePowerShell && typeof parseSimple === "function" && typeof resolveWinExe === "function") {
+    if (process.platform === "win32" && typeof parseSimple === "function" && typeof resolveWinExe === "function") {
       const parsedSimple = parseSimple(execCmd);
       if (parsedSimple) {
         const exePath = resolveWinExe(parsedSimple.bin, execCwd, process.env);
@@ -218,10 +219,17 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
       }
     }
 
-    const psCommand =
-      usePowerShell && !directWinExe
-        ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::InputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n${execCmd}\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }\nif (-not $?) { exit 1 }\nexit 0`
-        : null;
+    const usePowerShell = process.platform === "win32" && !directWinExe;
+    const winPowerShellExe =
+      usePowerShell && typeof resolveWinSysExe === "function"
+        ? resolveWinSysExe("System32\\WindowsPowerShell\\v1.0\\powershell.exe", "powershell.exe", {
+            env: process.env,
+            existsSync: fs.existsSync
+          })
+        : "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    const psCommand = usePowerShell
+      ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::InputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n${execCmd}\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }\nif (-not $?) { exit 1 }\nexit 0`
+      : null;
 
     const child = directWinExe
       ? spawn(directWinExe, directWinArgs, {
@@ -232,12 +240,17 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
           stdio: ["ignore", "pipe", "pipe"]
         })
       : usePowerShell
-        ? spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psCommand], {
-            cwd: execCwd,
-            env: process.env,
-            windowsHide: true,
-            stdio: ["ignore", "pipe", "pipe"]
-          })
+        ? spawn(
+            winPowerShellExe,
+            ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", psCommand],
+            {
+              shell: false,
+              cwd: execCwd,
+              env: process.env,
+              windowsHide: true,
+              stdio: ["ignore", "pipe", "pipe"]
+            }
+          )
         : spawn(execCmd, {
             shell: true,
             detached: process.platform !== "win32",
@@ -549,10 +562,15 @@ async function main() {
     MAX_FILTERED_OUTPUT_BYTES,
     unwrapSafeCompoundCommand,
     resolveWindowsExeOnPath,
+    resolveWindowsSystemExecutable,
     tryParseSimpleCommand
   } = await import("./filter-rules.mjs");
   const [res, { ContextModeStore }, { redactSecrets }] = await Promise.all([
-    runCommandCaptured(command, unwrapSafeCompoundCommand, { resolveWindowsExeOnPath, tryParseSimpleCommand }),
+    runCommandCaptured(command, unwrapSafeCompoundCommand, {
+      resolveWindowsExeOnPath,
+      resolveWindowsSystemExecutable,
+      tryParseSimpleCommand
+    }),
     import("../context/lib/store.js"),
     import("../context/lib/security.js")
   ]);

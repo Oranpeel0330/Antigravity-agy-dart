@@ -1,3 +1,4 @@
+import { verify as verifyCryptoSignature } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,88 @@ export const VALID_UPDATE_SOURCES = new Set(["auto", "official", "cn"]);
 export const VERSION_ROUTE = "/api/version";
 export const RELEASE_DOWNLOAD_PATH_PREFIX = `/${REPO}/releases/download/`;
 
+export const RELEASE_MANIFEST_SIGNATURE_ALG = "ed25519";
+export const RELEASE_MANIFEST_KEY_ID = "v1";
+export const RELEASE_MANIFEST_PUBLIC_KEY_PEM = [
+  "-----BEGIN PUBLIC KEY-----",
+  "MCowBQYDK2VwAyEAvNHsUNkBkPc5D7eJcphxEOnR4PV/5n6kvmcZHIz8utc=",
+  "-----END PUBLIC KEY-----"
+].join("\n");
+
+export const MANIFEST_ALLOWED_HOSTS = Object.freeze(
+  new Set(["raw.githubusercontent.com", "cdn.jsdelivr.net", "ghfast.top", "gh-proxy.com"])
+);
+export const GITHUB_API_ALLOWED_HOSTS = Object.freeze(new Set(["api.github.com"]));
+export const MAX_MANIFEST_BYTES = 64 * 1024;
+export const MAX_GITHUB_API_BYTES = 512 * 1024;
+export const MAX_MANIFEST_REDIRECTS = 2;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * Build the domain-separated canonical payload signed by Ed25519 for static latest.json manifests.
+ * Returns empty string if any security-critical field is missing or malformed.
+ */
+export function buildReleaseManifestSigningPayload({
+  version = "",
+  tag = "",
+  assetName = "",
+  assetUrl = "",
+  assetSha256 = ""
+} = {}) {
+  const cleanVersion = typeof version === "string" ? version.trim() : "";
+  const cleanTag = typeof tag === "string" ? tag.trim() : "";
+  const cleanAssetName = typeof assetName === "string" ? assetName.trim() : "";
+  const cleanAssetUrl = typeof assetUrl === "string" ? assetUrl.trim() : "";
+  const cleanSha = typeof assetSha256 === "string" ? assetSha256.trim().toLowerCase() : "";
+  if (!cleanVersion || !cleanTag || !cleanAssetName || !cleanAssetUrl || !/^[0-9a-f]{64}$/.test(cleanSha)) {
+    return "";
+  }
+  return (
+    [
+      "agy-dart-release-manifest-v1",
+      `version=${cleanVersion}`,
+      `tag=${cleanTag}`,
+      `assetName=${cleanAssetName}`,
+      `assetUrl=${cleanAssetUrl}`,
+      `assetSha256=${cleanSha}`
+    ].join("\n") + "\n"
+  );
+}
+
+/**
+ * Verify an Ed25519 detached signature over a static release manifest's canonical payload.
+ */
+export function verifyReleaseManifestSignature(
+  manifest,
+  { publicKeyPem = RELEASE_MANIFEST_PUBLIC_KEY_PEM, expectedKeyId = RELEASE_MANIFEST_KEY_ID } = {}
+) {
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return false;
+  const alg = typeof manifest.signatureAlg === "string" ? manifest.signatureAlg.trim().toLowerCase() : "";
+  const keyId = typeof manifest.signatureKeyId === "string" ? manifest.signatureKeyId.trim() : "";
+  const sigB64 = typeof manifest.signature === "string" ? manifest.signature.trim() : "";
+  if (alg !== RELEASE_MANIFEST_SIGNATURE_ALG) return false;
+  if (expectedKeyId && keyId !== expectedKeyId) return false;
+  if (!sigB64 || sigB64.length > 256 || !/^[A-Za-z0-9+/]+={0,2}$/.test(sigB64)) return false;
+
+  const sigBuf = Buffer.from(sigB64, "base64");
+  if (sigBuf.length !== 64 || sigBuf.toString("base64") !== sigB64) return false;
+
+  const payload = buildReleaseManifestSigningPayload({
+    version: manifest.version,
+    tag: manifest.tag,
+    assetName: manifest.assetName,
+    assetUrl: manifest.assetUrl,
+    assetSha256: manifest.assetSha256
+  });
+  if (!payload || !publicKeyPem) return false;
+
+  try {
+    return verifyCryptoSignature(null, Buffer.from(payload, "utf8"), publicKeyPem, sigBuf);
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeUpdateSource(source) {
   return typeof source === "string" && VALID_UPDATE_SOURCES.has(source.trim())
     ? source.trim()
@@ -32,25 +115,36 @@ export function resolveEffectiveUpdateSource(source = "auto", lang = "zh") {
 
 export function buildVersionCheckCandidates({ source = "auto", lang = "zh", useStaticManifest = true } = {}) {
   if (!useStaticManifest) {
-    return [{ kind: "githubApi", url: LATEST_RELEASE_API }];
+    return [{ kind: "githubApi", url: LATEST_RELEASE_API, trustedHost: true }];
   }
   const effective = resolveEffectiveUpdateSource(source, lang);
   if (effective === "cn") {
     return [
-      ...CN_MIRROR_PREFIXES.map((prefix) => ({ kind: "manifest", url: `${prefix}${LATEST_MANIFEST_RAW_URL}` })),
-      { kind: "manifest", url: LATEST_MANIFEST_JSDELIVR_URL, staleProne: true },
-      { kind: "manifest", url: LATEST_MANIFEST_RAW_URL },
-      { kind: "githubApi", url: LATEST_RELEASE_API }
+      ...CN_MIRROR_PREFIXES.map((prefix) => ({
+        kind: "manifest",
+        url: `${prefix}${LATEST_MANIFEST_RAW_URL}`,
+        trustedHost: false
+      })),
+      { kind: "manifest", url: LATEST_MANIFEST_JSDELIVR_URL, staleProne: true, trustedHost: false },
+      { kind: "manifest", url: LATEST_MANIFEST_RAW_URL, trustedHost: true },
+      { kind: "githubApi", url: LATEST_RELEASE_API, trustedHost: true }
     ];
   }
   return [
-    { kind: "manifest", url: LATEST_MANIFEST_RAW_URL },
-    { kind: "manifest", url: LATEST_MANIFEST_JSDELIVR_URL, staleProne: true },
-    { kind: "githubApi", url: LATEST_RELEASE_API }
+    { kind: "manifest", url: LATEST_MANIFEST_RAW_URL, trustedHost: true },
+    { kind: "manifest", url: LATEST_MANIFEST_JSDELIVR_URL, staleProne: true, trustedHost: false },
+    { kind: "githubApi", url: LATEST_RELEASE_API, trustedHost: true }
   ];
 }
 
-export function parseStaticReleaseManifest(data) {
+export function parseStaticReleaseManifest(
+  data,
+  {
+    requireSignature = false,
+    publicKeyPem = RELEASE_MANIFEST_PUBLIC_KEY_PEM,
+    expectedKeyId = RELEASE_MANIFEST_KEY_ID
+  } = {}
+) {
   if (!data || typeof data !== "object" || Array.isArray(data)) return null;
   const rawTag = typeof data.tag === "string" ? data.tag.trim() : "";
   const rawVer = typeof data.version === "string" ? data.version.trim() : rawTag;
@@ -68,6 +162,31 @@ export function parseStaticReleaseManifest(data) {
     assetName === expectedName &&
     isValidReleaseAssetUrl(assetUrl) &&
     /^[0-9a-f]{64}$/.test(assetSha256);
+  const canonicalAssetUrl = hasValidAsset ? new URL(assetUrl).href : "";
+
+  const hasAnySignatureField =
+    data.signature !== undefined ||
+    data.signatureAlg !== undefined ||
+    data.signatureKeyId !== undefined;
+  let signatureVerified = false;
+  if (requireSignature || hasAnySignatureField) {
+    if (!hasValidAsset) return null;
+    signatureVerified = verifyReleaseManifestSignature(
+      {
+        version: parsed.version,
+        tag: releaseTag,
+        assetName: expectedName,
+        assetUrl: canonicalAssetUrl,
+        assetSha256,
+        signature: data.signature,
+        signatureAlg: data.signatureAlg,
+        signatureKeyId: data.signatureKeyId
+      },
+      { publicKeyPem, expectedKeyId }
+    );
+    if (!signatureVerified) return null;
+  }
+
   return {
     latestVersion: parsed.version,
     releaseTag,
@@ -76,10 +195,11 @@ export function parseStaticReleaseManifest(data) {
     ...(hasValidAsset
       ? {
           assetName: expectedName,
-          assetUrl: new URL(assetUrl).href,
+          assetUrl: canonicalAssetUrl,
           assetSha256
         }
-      : {})
+      : {}),
+    ...(signatureVerified ? { signatureVerified: true } : {})
   };
 }
 
@@ -238,6 +358,125 @@ export function selectReleasePackageAsset(assets, version) {
   return null;
 }
 
+function makeFetchGuardError(code, message) {
+  const err = new Error(message || code);
+  err.code = code;
+  return err;
+}
+
+function assertApprovedFetchUrl(rawUrl, allowedHosts, baseUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    throw makeFetchGuardError("AGY_DART_UNSAFE_REDIRECT", "Empty redirect URL");
+  }
+  let parsed;
+  try {
+    parsed = baseUrl ? new URL(rawUrl, baseUrl) : new URL(rawUrl);
+  } catch {
+    throw makeFetchGuardError("AGY_DART_UNSAFE_REDIRECT", "Malformed redirect URL");
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    !allowedHosts.has(parsed.hostname) ||
+    parsed.port ||
+    parsed.username ||
+    parsed.password
+  ) {
+    throw makeFetchGuardError("AGY_DART_UNSAFE_REDIRECT", `Disallowed host or protocol: ${parsed.origin}`);
+  }
+  return parsed.href;
+}
+
+async function readBoundedJsonResponse(res, maxBytes, signal) {
+  const declaredLen = Number(getHeader(res.headers, "content-length"));
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    void res.body?.cancel?.().catch(() => {});
+    throw makeFetchGuardError("AGY_DART_BODY_TOO_LARGE", `Response exceeds ${maxBytes} bytes`);
+  }
+
+  if (res.body && typeof res.body.getReader === "function") {
+    const chunks = [];
+    let total = 0;
+    const reader = res.body.getReader();
+    try {
+      while (true) {
+        signal?.throwIfAborted?.();
+        const { value, done } = await reader.read();
+        if (done) {
+          const text = Buffer.concat(chunks, total).toString("utf8");
+          return JSON.parse(text);
+        }
+        total += value.byteLength;
+        if (total > maxBytes) {
+          throw makeFetchGuardError("AGY_DART_BODY_TOO_LARGE", `Response exceeds ${maxBytes} bytes`);
+        }
+        chunks.push(Buffer.from(value));
+      }
+    } catch (err) {
+      void reader.cancel?.().catch(() => {});
+      throw err;
+    } finally {
+      reader.releaseLock?.();
+    }
+  }
+
+  if (typeof res.arrayBuffer === "function") {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw makeFetchGuardError("AGY_DART_BODY_TOO_LARGE", `Response exceeds ${maxBytes} bytes`);
+    }
+    return JSON.parse(buf.toString("utf8"));
+  }
+
+  if (typeof res.text === "function") {
+    const text = await res.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw makeFetchGuardError("AGY_DART_BODY_TOO_LARGE", `Response exceeds ${maxBytes} bytes`);
+    }
+    return JSON.parse(text);
+  }
+
+  const parsed = await res.json();
+  if (parsed !== null && parsed !== undefined) {
+    const serializedBytes = Buffer.byteLength(JSON.stringify(parsed), "utf8");
+    if (serializedBytes > maxBytes) {
+      throw makeFetchGuardError("AGY_DART_BODY_TOO_LARGE", `Response exceeds ${maxBytes} bytes`);
+    }
+  }
+  return parsed;
+}
+
+async function fetchAllowlistedResponse(
+  startUrl,
+  { fetchImpl, headers, signal, allowedHosts, maxRedirects = 0 } = {}
+) {
+  let currentUrl = assertApprovedFetchUrl(startUrl, allowedHosts);
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const res = await fetchImpl(currentUrl, {
+      headers,
+      redirect: maxRedirects > 0 ? "manual" : "error",
+      signal
+    });
+    if (res?.url) {
+      try {
+        assertApprovedFetchUrl(res.url, allowedHosts);
+      } catch (err) {
+        void res.body?.cancel?.().catch(() => {});
+        throw err;
+      }
+    }
+    if (REDIRECT_STATUSES.has(res?.status)) {
+      void res.body?.cancel?.().catch(() => {});
+      if (hop >= maxRedirects) {
+        throw makeFetchGuardError("AGY_DART_UNSAFE_REDIRECT", "Too many redirects");
+      }
+      currentUrl = assertApprovedFetchUrl(getHeader(res.headers, "location"), allowedHosts, currentUrl);
+      continue;
+    }
+    return res;
+  }
+  throw makeFetchGuardError("AGY_DART_UNSAFE_REDIRECT", "Too many redirects");
+}
+
 /**
  * Create a rate-limit-aware, single-flight GitHub Releases version checker.
  */
@@ -246,6 +485,8 @@ export function createVersionChecker({
   getUpdateSource = () => "auto",
   getLang = () => "zh",
   useStaticManifest = false,
+  manifestPublicKeyPem = RELEASE_MANIFEST_PUBLIC_KEY_PEM,
+  manifestExpectedKeyId = RELEASE_MANIFEST_KEY_ID,
   fetchImpl = (...args) => fetch(...args),
   now = Date.now,
   successTtlMs = 6 * 60 * 60_000,
@@ -290,20 +531,27 @@ export function createVersionChecker({
       const signal = AbortSignal.timeout(timeoutMs);
       try {
         if (candidate.kind === "manifest") {
-          const res = await fetchImpl(candidate.url, {
+          const res = await fetchAllowlistedResponse(candidate.url, {
+            fetchImpl,
             headers: {
               Accept: "application/json",
               "User-Agent": "agy-dart"
             },
-            redirect: "follow",
-            signal
+            signal,
+            allowedHosts: MANIFEST_ALLOWED_HOSTS,
+            maxRedirects: MAX_MANIFEST_REDIRECTS
           });
           if (!res.ok) {
+            void res.body?.cancel?.().catch(() => {});
             lastError = makeError(res.status === 404 ? "noRelease" : "http", { httpStatus: res.status });
             continue;
           }
-          const data = await res.json();
-          const parsed = parseStaticReleaseManifest(data);
+          const data = await readBoundedJsonResponse(res, MAX_MANIFEST_BYTES, signal);
+          const parsed = parseStaticReleaseManifest(data, {
+            requireSignature: candidate.trustedHost !== true,
+            publicKeyPem: manifestPublicKeyPem,
+            expectedKeyId: manifestExpectedKeyId
+          });
           if (!parsed) {
             lastError = makeError("invalidRelease");
             continue;
@@ -323,30 +571,39 @@ export function createVersionChecker({
           });
         }
 
-        const res = await fetchImpl(candidate.url, {
+        const res = await fetchAllowlistedResponse(candidate.url, {
+          fetchImpl,
           headers: {
             Accept: "application/vnd.github+json",
             "User-Agent": "agy-dart"
           },
-          redirect: "error",
-          signal
+          signal,
+          allowedHosts: GITHUB_API_ALLOWED_HOSTS,
+          maxRedirects: 0
         });
         if (!res.ok) {
-          if (fallbackCurrent) return fallbackCurrent;
+          if (fallbackCurrent) {
+            void res.body?.cancel?.().catch(() => {});
+            return fallbackCurrent;
+          }
           if (
             res.status === 429 ||
             (res.status === 403 &&
               (getHeader(res.headers, "retry-after") ||
                 getHeader(res.headers, "x-ratelimit-remaining") === "0" ||
-                /\bsecondary rate limit\b/i.test((await res.json().catch(() => null))?.message || "")))
+                /\bsecondary rate limit\b/i.test(
+                  (await readBoundedJsonResponse(res, MAX_MANIFEST_BYTES, signal).catch(() => null))?.message || ""
+                )))
           ) {
+            void res.body?.cancel?.().catch(() => {});
             return makeError("rateLimit", { retryAt: getRetryAt(res.headers, now()) });
           }
+          void res.body?.cancel?.().catch(() => {});
           if (res.status === 404) return makeError("noRelease");
           return makeError("http", { httpStatus: res.status });
         }
 
-        const data = await res.json();
+        const data = await readBoundedJsonResponse(res, MAX_GITHUB_API_BYTES, signal);
         const latest = parseVersion(data?.tag_name);
         if (!latest || latest.pre.length > 0 || data?.draft || data?.prerelease) {
           return fallbackCurrent || makeError("invalidRelease");
@@ -373,9 +630,13 @@ export function createVersionChecker({
         const reason =
           signal.aborted || err?.name === "TimeoutError" || err?.name === "AbortError"
             ? "timeout"
-            : err instanceof SyntaxError
-              ? "invalidRelease"
-              : "network";
+            : err?.code === "AGY_DART_UNSAFE_REDIRECT"
+              ? "redirect"
+              : err?.code === "AGY_DART_BODY_TOO_LARGE"
+                ? "size"
+                : err instanceof SyntaxError
+                  ? "invalidRelease"
+                  : "network";
         lastError = makeError(reason);
         if (candidate.kind === "githubApi") {
           return fallbackCurrent || lastError;

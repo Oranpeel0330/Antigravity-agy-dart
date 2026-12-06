@@ -1519,7 +1519,11 @@ test("v1.4-9: Production Sidecar env > sqlite precedence, UI disable clears leas
     const evilTitle = "$(calc.exe); `whoami` \"' " + "A".repeat(80);
     const evilBody = "--urgency=critical; rm -rf / & $(powershell -c evil)\nnext line";
     const winCmd = buildDesktopNotificationCommand({ title: evilTitle, body: evilBody, platform: "win32", baseEnv: {} });
-    assert.equal(winCmd.cmd, "powershell.exe");
+    assert.match(
+      winCmd.cmd,
+      /^[A-Za-z]:\\.*\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/i,
+      "Windows desktop notification must resolve absolute SystemRoot powershell.exe to block CWD planting"
+    );
     assert.ok(winCmd.safeTitle.length <= 60, `Windows BalloonTipTitle must stay <= 60 chars, got ${winCmd.safeTitle.length}`);
     assert.equal(winCmd.env.AGY_DART_NOTIFY_TITLE, winCmd.safeTitle);
     assert.equal(winCmd.env.AGY_DART_NOTIFY_BODY, winCmd.safeBody);
