@@ -1239,6 +1239,8 @@ export class WatchdogMonitor {
     this._lastTickCompletedWallMs = null;
     this._lastTickCompletedMonoNs = null;
     this._lastTickStore = null;
+    this._lastTickDb = null;
+    this._lastTickStoreStamp = "";
     this._lastTickEnvStamp = "";
     this._sleepGuardCount = 0;
     this._lastSleepDriftAt = null;
@@ -4359,7 +4361,26 @@ export class WatchdogMonitor {
     this._lastTickCompletedWallMs = null;
     this._lastTickCompletedMonoNs = null;
     this._lastTickStore = null;
+    this._lastTickDb = null;
+    this._lastTickStoreStamp = "";
     this._lastTickEnvStamp = "";
+  }
+
+  _getStoreChangeStamp(store) {
+    if (!store) return "none";
+    const db = store.db;
+    if (!db || typeof db.prepare !== "function") {
+      return typeof store.open === "function" ? "unopened" : "mock";
+    }
+    try {
+      const dv = db.prepare("PRAGMA data_version").get();
+      const tc = db.prepare("SELECT total_changes() AS tc").get();
+      const dvVal = dv ? (dv.data_version ?? Object.values(dv)[0] ?? "") : "";
+      const tcVal = tc ? (tc.tc ?? Object.values(tc)[0] ?? "") : "";
+      return `${dvVal}:${tcVal}`;
+    } catch {
+      return "";
+    }
   }
 
   _getEnvOverrideStamp() {
@@ -4382,8 +4403,16 @@ export class WatchdogMonitor {
     const coalesceMs = Number.isFinite(rawCoalesceMs) && rawCoalesceMs > 0 ? Math.floor(rawCoalesceMs) : 0;
     const envStamp = this._getEnvOverrideStamp();
     if (coalesce && coalesceMs > 0 && this._lastTickResult && this._lastTickCompletedWallMs !== null) {
-      const store = this.getStore?.();
-      if (store === this._lastTickStore && envStamp === this._lastTickEnvStamp) {
+      const store = this.getStore?.() || null;
+      const storeDb = store?.db || null;
+      const storeStamp = this._getStoreChangeStamp(store);
+      if (
+        store === this._lastTickStore &&
+        storeDb === this._lastTickDb &&
+        storeStamp !== "" &&
+        storeStamp === this._lastTickStoreStamp &&
+        envStamp === this._lastTickEnvStamp
+      ) {
         const nowWallMs = this.nowFn();
         const nowMonoNs = this.monoNsFn();
         const wallDelta = nowWallMs - this._lastTickCompletedWallMs;
@@ -4397,10 +4426,13 @@ export class WatchdogMonitor {
       }
     }
     const res = this._runScopedConfig(() => this._tickWithScopedConfig(options));
+    const tickStore = this.getStore?.() || null;
     this._lastTickResult = res;
     this._lastTickCompletedWallMs = res?.serverNowMs ?? this.nowFn();
     this._lastTickCompletedMonoNs = this.monoNsFn();
-    this._lastTickStore = this.getStore?.() || null;
+    this._lastTickStore = tickStore;
+    this._lastTickDb = tickStore?.db || null;
+    this._lastTickStoreStamp = this._getStoreChangeStamp(tickStore);
     this._lastTickEnvStamp = envStamp;
     this.tickCount += 1;
     return res;

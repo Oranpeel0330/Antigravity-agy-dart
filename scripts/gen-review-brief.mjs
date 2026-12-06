@@ -198,6 +198,9 @@ function countTests(rootDir) {
 
 const CORE_LIB_ENTRIES = [
   ["context/lib/check-identity.js", "共享检查命令身份识别、Shell 子句拆解与测试/构建收敛判定模块（供 `cache-analyzer`、`checkpoints` 与 `post-tool-use` 统一复用）"],
+  ["context/lib/failure-anchors.js", "零重依赖错误锚点提取与 UTF-8 安全尾部截断子模块（供 `tools.js`、`handoff.js` 与 `filter-rules.mjs` 共享，避免常驻 MCP 静态加载完整降噪规则库）"],
+  ["context/lib/regex-safety.js", "零依赖正则 ReDoS 安全检测模块（供 `fast/mcp-server.mjs` 与 `filter-rules.mjs` 共享，避免常驻 MCP 启动加载 162 KB 降噪规则库）"],
+  ["context/lib/workspace-infer.js", "轻量工作区路径推断与安全目录校验子模块（供 `context/server.js` 与 `handoff.js` 共享，避免常驻 MCP 静态拖入 `cache-analyzer`/`watchdog-lease`）"],
   ["context/lib/conversation-identity.js", "钩子与看门狗共享的主会话、Battle Mode 分支和子代理身份判定"],
   ["context/lib/code-outline.js", "共享语言符号提取、紧凑签名和按字节预算的大纲"],
   ["context/lib/execution-receipts.js", "从当前对话的 ctx_execute 工具回执识别执行记录，用于归属节省统计"],
@@ -244,7 +247,7 @@ const HOOK_ENTRIES = [
   ["hooks/stop.mjs", "轻量 `Stop` 钩子（<5ms、零 stderr、Fail-Open，遵循官方 `{\"decision\":\"allow\"}` 与 `terminationReason`/`fullyIdle`/`error` 契约）：对话轮次结束时将 `watchdog_lease:<convId>` 切换为 `IDLE`"],
   ["hooks/cli-filter.mjs", "`PreToolUse.overwrite` 执行代理：Windows `cmd.exe`/`powershell.exe` 精确透传退出码、密钥脱敏、原输出入 FTS5、降噪并死守 `<= 8.8 KB`"],
   ["hooks/session-start.mjs", "前缀稳定启动钩子：支持 `stablePrefixOnly` 与子 Agent 自动省略易变 Git 尾段（并在子进程隔离禁用 Git）"],
-  ["hooks/compile-cache.mjs", "版本化 V8 编译缓存管理（保留最近 3 个版本）、跨 Node 22/24 `suppressSqliteExperimentalWarning()` 零 stderr 护栏，以及全钩子共享轻量工具（`readStdin`/`parseHookPayload`/`isSameFilePath`/`resolveSessionId`/`resolveDirectConversationId`）"]
+  ["hooks/compile-cache.mjs", "版本化 V8 编译缓存管理（默认保留最近 1 版、自动跳过 `NODE_TEST_CONTEXT`/`os.tmpdir()` 并设 250 文件上限）、跨 Node 22/24 `suppressSqliteExperimentalWarning()` 零 stderr 护栏，以及全钩子共享轻量工具（`readStdin`/`parseHookPayload`/`isSameFilePath`/`resolveSessionId`/`resolveDirectConversationId`）"]
 ];
 
 const ENGINE_ENTRIES = [

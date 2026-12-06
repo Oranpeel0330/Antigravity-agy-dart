@@ -17,6 +17,7 @@ import {
   isPopoutTestSuppressed,
   openPopoutCompanionWindow,
   POPOUT_WINDOW_TITLE,
+  pruneStalePopoutProfiles,
   resolvePopoutChromeColors,
   resolveWindowsSystemExecutable,
   setPopoutWindowAlwaysOnTop,
@@ -6988,6 +6989,14 @@ if (isDirectRun) {
       try {
         if (typeof store?.optimizeFtsIndexes === "function") {
           store.optimizeFtsIndexes();
+        }
+      } catch {}
+      try {
+        if (!isPopoutTestSuppressed(process.env)) {
+          pruneStalePopoutProfiles({
+            activeMode: isLiveIslandChild() ? "island" : _popoutMode || "",
+            keepBrowser: !isLiveIslandChild() ? _popoutBrowser || "" : ""
+          });
         }
       } catch {}
     };

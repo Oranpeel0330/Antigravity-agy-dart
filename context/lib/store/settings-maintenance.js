@@ -1272,6 +1272,7 @@ export class SettingsMaintenanceMethods {
     try {
       this.open();
       let ok = true;
+      let busy = false;
       for (const tbl of ["chunks", "chunks_tri"]) {
         try {
           this._runWriteOp(() => {
@@ -1280,9 +1281,14 @@ export class SettingsMaintenanceMethods {
             } else {
               this.db.exec(`INSERT INTO ${tbl}(${tbl}, rank) VALUES('merge', -${safePages});`);
             }
-          });
+          }, 1);
         } catch (err) {
           const msg = String(err?.message || err || "");
+          if (/database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg)) {
+            ok = false;
+            busy = true;
+            break;
+          }
           if (!/no such table/i.test(msg)) {
             ok = false;
           }
@@ -1290,12 +1296,14 @@ export class SettingsMaintenanceMethods {
       }
       return {
         ok,
+        busy,
         mode,
         elapsedMs: Math.max(0, Date.now() - startedAt)
       };
     } catch {
       return {
         ok: false,
+        busy: false,
         mode,
         elapsedMs: Math.max(0, Date.now() - startedAt)
       };
@@ -1337,7 +1345,23 @@ export class SettingsMaintenanceMethods {
         };
       }
       // Compact FTS5 tombstones into real SQLite freelist pages before checking thresholds / VACUUM
-      this.optimizeFtsIndexes({ full: true });
+      const ftsRes = this.optimizeFtsIndexes({ full: true });
+      if (ftsRes?.busy) {
+        if (force) {
+          const busyErr = new Error("database is locked");
+          busyErr.code = "ERR_SQLITE_ERROR";
+          throw busyErr;
+        }
+        return {
+          ok: false,
+          vacuumed: false,
+          reason: "busy",
+          bytesBefore: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
+          bytesAfter: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
+          reclaimedBytes: 0,
+          storageHealth: initialHealth
+        };
+      }
       const before = this.getStorageHealth();
       if (!force) {
         const meetsThreshold =
