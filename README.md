@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.2/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.2/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.20.1 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.20.2 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.20.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +174,14 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.20.2
+
+- **Security Hardening Release (Ed25519 Signed Manifests, Bounded Fetch, Windows CWD Defense & ReDoS Barrier Fix)**:
+  - **Self-Updater Supply-Chain Integrity**: Added zero-dependency Ed25519 manifest signature verification (`node:crypto`) pinned in `sidecars/dashboard/version-check.mjs`. Untrusted mirror/CDN static manifests (`ghfast.top`, `gh-proxy.com`, `cdn.jsdelivr.net`) now fail closed unless cryptographically verified, while preserving fast CN mirror discovery and downloads.
+  - **Bounded Manifest & API Fetch**: Replaced `redirect: "follow"` and unbounded `res.json()` on static manifests with strict HTTPS allowlist manual redirects (max 2 hops) and streaming byte caps (`64 KiB` manifest / `512 KiB` GitHub API).
+  - **Windows CWD Hijack Defense**: Removed `cmd.exe` (`shell: true`) fallback in `hooks/cli-filter.mjs` on Windows (preferring direct pure-`%PATH%` `.exe` execution with absolute `%SystemRoot%` PowerShell fallback), eliminated `execSync('powershell ...')` in `sidecars/dashboard/server.mjs`, and resolved absolute `%SystemRoot%` `powershell.exe`/`cmd.exe` paths (with `cwd: os.tmpdir()` for utility spawns) across `watchdog-notify.js` and `executor.js`.
+  - **ReDoS Validator Hardening**: Closed a periodic-shift `O(N^5)` disjoint-separator barrier bypass in `isSafeRegex` (`hooks/filter-rules.mjs`).
 
 ### v1.20.1
 

@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.2/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.2/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.2 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.20.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,14 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.20.2
+
+- **安全专项加固版（Ed25519 清单离线签名、有界拉取、Windows 防 CWD 劫持与 ReDoS 屏障修复）**：
+  - **自更新供应链防伪**：在 `sidecars/dashboard/version-check.mjs` 引入零依赖 `node:crypto` Ed25519 公钥验签。所有第三方镜像/CDN（`ghfast.top`、`gh-proxy.com`、`cdn.jsdelivr.net`）返回的静态 `latest.json` 必须通过 Ed25519 验签才予采信，既保留国内镜像秒更体验又彻底阻断镜像劫持风险。
+  - **清单安全拉取与防 OOM**：移除静态清单拉取中的 `redirect: "follow"` 与无上限 `res.json()`，改为 HTTPS 主机白名单受控重定向（最多 2 跳）与流式字节封顶（清单 `64 KiB` / GitHub API `512 KiB`）。
+  - **Windows 防 CWD 劫持加固**：移除 `hooks/cli-filter.mjs` 在 Windows 下回退 `cmd.exe`（`shell: true`）的路径，单命令一律优先走纯 `%PATH%` `.exe` 直启并回退至绝对路径 `%SystemRoot%` `powershell.exe`；清除 `sidecars/dashboard/server.mjs` 的 `execSync('powershell ...')`，并统一收口 `watchdog-notify.js`、`executor.js` 的 `%SystemRoot%` 绝对路径与 `cwd: os.tmpdir()`。
+  - **ReDoS 校验器加固**：修复 `hooks/filter-rules.mjs` 中 `isSafeRegex` 隔离符屏障的周期错位 `O(N^5)` 绕过漏洞并补充回归测试。
 
 ### v1.20.1
 
