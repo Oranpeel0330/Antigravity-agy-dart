@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.6/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.7/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.6/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.7/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.6 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.7 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.20.6 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,14 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.20.7
+
+- **Sidecar 三处高 CPU 性能修复**：
+  - **脱敏正则复用 + 批内单次查配置 + `meta` 主键范围扫描**：`context/lib/security.js` 复用预编译全局正则并通过 `WeakMap` 缓存 `extraPatterns`，支持 `options.enabled` 跳过重复查配置；`listWatchdogLeases` 整批只读 1 次配置并对空文本直接短路；SQLite `listMetaByPrefix` / `deleteMetaByPrefix` 对 ASCII 结尾前缀改走主键索引范围扫描（`key >= ? AND key < ?`），117 条租约读取由 ~90 ms 降至 ~4 ms。
+  - **Safety 日志扫描消除 4.8 万次冗余 `lstatSync`**：`discoverSafetyLogSources()` 复用外层 `lstatSync` 结果，超大 `cli_logs_dir` 目录先按 `cli-YYYYMMDD_HHMMSS.log` 时间戳截取最新候选再 `lstatSync`（小目录 `<= 96` 保留完整真实 `mtimeMs` 排序），单目录达 `maxFiles` 即止；2.4 万日志文件扫描从 48,621 次 `lstatSync`（~1.2 秒冻结）降至 ~102 次（~30 ms）。
+  - **Watchdog `GetConversation` 分层缓存 TTL 与唤醒即时恢复**：按会话活跃度分层缓存（活跃 / `< 5 min` IDLE 15 s、5–60 min IDLE 2 min、`>= 60 min` IDLE 10 min、已归档或已确认非 Battle Mode 子代理 5 min、`>= 10 min` IDLE 负缓存 2 min，保留 `< 10 min` 10 s 负缓存重试），会话从 `IDLE` 唤醒切回活跃态立即恢复 15 s 轮询，稳态 RPC 频率下降约 89%。
+- **Windows WPF 灵动岛展开卡片高度校准修复**：展开卡片、切换副标题/配额行及切换漫画色板前先刷新 WPF 布局队列（`UpdateLayout()` / `ActualHeight`），避免底部操作按钮被裁切，并将多行对话标题展平为单行显示。
 
 ### v1.20.6
 

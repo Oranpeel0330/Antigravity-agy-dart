@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.6/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.7/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.6/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.7/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.20.6 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.20.7 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.20.6 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +174,14 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.20.7
+
+- **Sidecar High-CPU Performance Fixes**:
+  - **Precompiled Redaction & Index-Backed Lease Reads**: Reused precompiled global `SECRET_PATTERNS` regexes in `context/lib/security.js` (with `WeakMap` caching for caller `extraPatterns` and `options.enabled` fast path), resolved `isSecretRedactionEnabled()` once per `listWatchdogLeases` batch with empty-string short-circuiting, and switched ASCII-terminated `listMetaByPrefix` / `deleteMetaByPrefix` queries in SQLite to primary-key range scans (`key >= ? AND key < ?`), cutting 117-lease reads from ~90 ms down to ~4 ms.
+  - **Bounded Safety Log Discovery (`lstatSync`)**: Reused `lstatSync` metadata inside `discoverSafetyLogSources()`, pre-capped large `cli_logs_dir` directories (> `Math.max(maxFiles * 4, 96)`) by newest `cli-YYYYMMDD_HHMMSS.log` timestamp before statting (preserving true `mtimeMs` ordering on small directories), and stopped per-directory collection at `maxFiles`, cutting 24K-log scans from 48,621 `lstatSync` (~1.2 s) down to ~102 `lstatSync` (~30 ms).
+  - **Tiered Watchdog `GetConversation` Cache TTLs**: Replaced the fixed 15 s `_convApiCache` TTL with tiered caching (15 s active / `< 5 min` IDLE, 2 min for 5–60 min IDLE, 10 min for `>= 60 min` IDLE, 5 min for archived or confirmed non-Battle subagents, and 2 min negative caching for `>= 10 min` IDLE while preserving 10 s retries for recent IDLE), with immediate 15 s wakeup invalidation when a lease leaves `IDLE`, cutting steady-state `GetConversation` RPCs by ~89%.
+- **Windows WPF Dynamic Island Card Height Recalibration**: Flushed pending WPF layout (`UpdateLayout()` / `ActualHeight`) before measuring `ExpandedView` during card expand, subtitle/quota changes, and comic-palette switches so bottom action buttons stay cleanly inside the clip region, and flattened multiline conversation titles into a single line.
 
 ### v1.20.6
 
