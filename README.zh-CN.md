@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.8/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.9/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.8/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.9/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.8 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.20.9 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.20.8 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.9 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,14 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.20.9
+
+- **全维度资源、磁盘与 Token 占用深度优化（Wave 1 + Wave 2）**：
+  - **Windows WPF 灵动岛降频与渲染缓存（`popout-island-win.ps1`）**：将忙碌呼吸光晕在 `CompositionTarget.Rendering` 中的刷新节流至 15–20 Hz（消除高刷屏满帧分层窗口重绘，同时保持弹簧展开动画全速）；折叠/隐藏态跳过进度条弹簧重算并暂停 1s 定时器（保留 5s 存活保底）；缓存冻结的 `ComicTextVisual` 几何/画笔（完整保留 `v1.20.8` 无主之地双层描边阴影）；C# SSE 后台线程前置去重未变化快照，避免 UI 线程重复解析 JSON。
+  - **Sidecar 轮询合并、增量解析与 SSD 减磨（`server.mjs`、`cache-analyzer.js`、`watchdog.js`、`watchdog-summaries.js`、`safety-monitor-audit.js`）**：`analyzeTranscriptCache` 单步记忆化分类并限制超大 `GENERIC` 输出错误扫描头尾切片，新增 16-entry LRU 增量 JSONL 尾读缓存；`WatchdogMonitor.tick()` 引入基于 SQLite `PRAGMA data_version` + `total_changes()` 变更戳的 1.5s 合并 TTL（变更操作 `force: true` 直穿）；单次灵动岛周期复用一份租约快照、移除无变化 5s SSE 强推并将轮询放宽至 2.5s；`fs.watch` 健康时将 `annotations/` 周期扫盘放宽至 180s 并淘汰超 14 天缓存；`safety-audit-state.json` 改为惰性分桶、稀疏去零序列化（单次落盘体积 `-93%`，向后兼容旧版文件）及 `120s / 64 KiB` 纯游标防抖写盘。
+  - **磁盘空间回收、编译缓存止漏与 Hook 提速（`compile-cache.mjs`、`schema.js`、`settings-maintenance.js`、`post-tool-use.mjs`、`hook-bootstrap.mjs`、`popout-window.mjs`、`install.mjs`）**：为 Chromium 弹窗补齐 6 项禁后台联网/组件更新/同步/缓存限额启动参数，新增 `pruneStalePopoutProfiles` 并接入 Sidecar 空闲维护与 `uninstall --purge`；`compile-cache` 自动跳过 `NODE_TEST_CONTEXT`/`os.tmpdir()`、`runDoctor` 禁写、`keepRecent` 降为 1 并设 250 文件重置上限；SQLite 设 `PRAGMA wal_autocheckpoint = 250`、新增带忙锁快失败的 FTS5 墓碑安全压缩 `optimizeFtsIndexes` 并解锁 `maybeAutoVacuum` 或门禁（`>=8 MiB` 或 `>=2 MiB 且 >=20%`）；`PostToolUse` 良性 `read_file`/`view_file` 恢复真 0-SQLite 快路径并懒加载 `check-identity.js`，`hook-bootstrap.mjs` 在导入钩子前前置启用编译缓存。
+  - **常驻 MCP 拆轻与多轮 Token 瘦身（`regex-safety.js`、`workspace-infer.js`、`failure-anchors.js`、`pre-tool-use.mjs`、`code-outline.js`、`json-crusher.js`、`fts.js`、`tools.js`、`AGENTS.md`、`prefix-budget.mjs`）**：拆出 3 个零重依赖轻量模块，切断常驻 MCP 启动拖入 `handoff`/`cache-analyzer`/`filter-rules`；省略未改写命令的冗余 `--orig-b64`；大文件大纲提示去重并修复单文件截断措辞；软化压缩后 `ctx_resume` 重复调用并精简 `recentEvents`；`json-crusher` 默认紧凑输出；`ctx_search` 截断提示上提为顶层 `expandHint`；恢复 Turn-0 门禁安全余量（`AGENTS.md` 359/400 tok、`fast` 3,018/3,100 B、`SERVER_INSTRUCTIONS` 24 tok）并补齐 `prefix-budget` 的 UI 宿主（`+98 tok`）与 Swarm 环境变量审计盲区。
 
 ### v1.20.8
 

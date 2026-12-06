@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.8/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.9/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.8/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.20.9/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.20.8 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.20.9 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.20.8 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.20.9 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +174,14 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.20.9
+
+- **Full-Spectrum Runtime, Storage & Token Footprint Optimization (Wave 1 + Wave 2)**:
+  - **Windows WPF Floating Island CPU & Rendering Relief (`popout-island-win.ps1`)**: Throttled `_busyPulse`-only halo writes on `CompositionTarget.Rendering` to 15–20 Hz (ending 300 Hz full layered-window recomposition while keeping active spring animations at full rate), skipped hidden/collapsed gauge spring retargeting, paused `$uiTickTimer` while `HostHidden` with a 5 s liveness fallback, cached frozen `ComicTextVisual` `Geometry`/`Pen`/`TranslateTransform` (preserving full Borderlands `UseHeavyWeight` + `SecondaryShadowBrush` dual-shadow styling), and added raw-JSON SSE deduplication on the background reader thread.
+  - **Sidecar Polling Coalescing, Incremental Transcript Analysis & SSD Churn Reduction (`server.mjs`, `cache-analyzer.js`, `watchdog.js`, `watchdog-summaries.js`, `safety-monitor-audit.js`)**: Memoized per-step classification & `describeToolCall` with bounded head/tail error scans on oversized `GENERIC` outputs plus an LRU incremental JSONL tail-append cache; added SQLite write-stamp (`PRAGMA data_version` + `total_changes()`) tick coalescing (1.5 s TTL, `force: true` on mutations); shared a single `listWatchdogLeases` snapshot per island cycle; dropped unchanged 5 s SSE force-pushes and relaxed `ISLAND_STREAM_POLL_MS` to 2.5 s; relaxed healthy `fs.watch` `annotations/` reconciliation rescan from 15 s to 180 s with 14-day `fileCache` eviction; switched `safety-audit-state.json` to lazy bucket creation, sparse zero-omitting serialization (`-93%` size, backward-compatible `?? 0` load), and 120 s / 64 KiB cursor-only write debouncing.
+  - **Disk Storage, Compile-Cache Leak Fix & Hook Fast Path (`compile-cache.mjs`, `schema.js`, `settings-maintenance.js`, `post-tool-use.mjs`, `hook-bootstrap.mjs`, `popout-window.mjs`, `install.mjs`)**: Added 6 cache/network/sync disable flags to Chromium popout launches plus `pruneStalePopoutProfiles` (wired into Sidecar idle maintenance & `uninstall --purge`); stopped `compile-cache` test/temp leakage (`NODE_TEST_CONTEXT` / `os.tmpdir()` auto-skip, `runDoctor` disable flag, `keepRecent: 1`, 250-file cap); added `PRAGMA wal_autocheckpoint = 250`, safe FTS5 tombstone compaction (`optimizeFtsIndexes` with busy fail-fast), and unlocked `maybeAutoVacuum` OR-threshold (`>=8 MiB` or `>=2 MiB & >=20%`); enabled true 0-SQLite `PostToolUse` fast path on benign `read_file`/`view_file`, lazy `check-identity.js`, and pre-entry V8 compile-cache activation in `hook-bootstrap.mjs`.
+  - **Resident MCP Import Split & Multi-Turn Token Trim (`regex-safety.js`, `workspace-infer.js`, `failure-anchors.js`, `pre-tool-use.mjs`, `code-outline.js`, `json-crusher.js`, `fts.js`, `tools.js`, `AGENTS.md`, `prefix-budget.mjs`)**: Extracted 3 zero-heavy-dep helper modules to keep `handoff.js`/`cache-analyzer.js`/`filter-rules.mjs` out of resident MCP cold startup; omitted redundant `--orig-b64` when unchanged; deduped large-file inline outline hints and fixed single-file truncation wording; softened post-compact `ctx_resume` directive and slimmed `recentEvents`; defaulted `json-crusher` Profiles 0–1 to compact JSON; hoisted `ctx_search` truncation hint to top-level `expandHint`; reclaimed Turn-0 gate headroom (`AGENTS.md` 359/400 tok, `fast` 3,018/3,100 B, `SERVER_INSTRUCTIONS` 24 tok) and closed `prefix-budget.mjs` UI-host (`+98 tok`) & swarm-env audit blind spots.
 
 ### v1.20.8
 
