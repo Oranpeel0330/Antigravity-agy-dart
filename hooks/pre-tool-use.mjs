@@ -1368,18 +1368,53 @@ export function buildCliFilterRewrite(commandLine, sessionId = "default", cwd = 
   };
 }
 
-function extractFileDumpTargets(cmdAfterVerb) {
+const PS_COMMON_VALUE_FLAGS = new Set([
+  "-encoding",
+  "-delimiter",
+  "-readcount",
+  "-filter",
+  "-include",
+  "-exclude",
+  "-stream",
+  "-credential",
+  "-erroraction",
+  "-warningaction",
+  "-informationaction",
+  "-progressaction",
+  "-errorvariable",
+  "-warningvariable",
+  "-informationvariable",
+  "-outvariable",
+  "-outbuffer",
+  "-pipelinevariable",
+  "-totalcount",
+  "-head",
+  "-first",
+  "-tail",
+  "-last"
+]);
+
+const PS_SHORT_VALUE_FLAGS = new Set([
+  "-ea",
+  "-wa",
+  "-infa",
+  "-proga",
+  "-ev",
+  "-wv",
+  "-iv",
+  "-ov",
+  "-ob",
+  "-pv"
+]);
+
+const PS_ACTION_SHORT_FLAGS = new Set(["-ea", "-wa", "-infa", "-proga"]);
+const PS_ACTION_PREF_RE =
+  /^(?:silentlycontinue|continue|stop|inquire|ignore|suspend|break|[0-6]|\$[A-Za-z_][A-Za-z0-9_]*)$/i;
+const PS_PATH_FLAGS = new Set(["-path", "-literalpath", "-lp", "-pspath"]);
+
+function extractFileDumpTargets(cmdAfterVerb, verb = "") {
   const targets = [];
-  const psValueFlags = new Set([
-    "-encoding",
-    "-delimiter",
-    "-readcount",
-    "-filter",
-    "-include",
-    "-exclude",
-    "-stream",
-    "-credential"
-  ]);
+  const lowerVerb = String(verb || "").toLowerCase();
   let i = 0;
   const len = cmdAfterVerb.length;
   let afterDoubleDash = false;
@@ -1389,6 +1424,7 @@ function extractFileDumpTargets(cmdAfterVerb) {
     if (i >= len || /[;|&]/.test(cmdAfterVerb[i])) break;
     let tok = "";
     let wasQuoted = false;
+    const startedWithQuote = cmdAfterVerb[i] === '"' || cmdAfterVerb[i] === "'";
     while (i < len && !/\s/.test(cmdAfterVerb[i])) {
       const ch = cmdAfterVerb[i];
       if (/[;|&]/.test(ch)) break;
@@ -1407,23 +1443,47 @@ function extractFileDumpTargets(cmdAfterVerb) {
       }
     }
     if (skipNextValue) {
-      if (tok || wasQuoted) {
+      if (skipNextValue === "action-only") {
+        skipNextValue = false;
+        if ((tok || wasQuoted) && PS_ACTION_PREF_RE.test(tok)) {
+          continue;
+        }
+      } else if (tok || wasQuoted) {
         skipNextValue = false;
         continue;
       }
     }
     if (!tok) continue;
-    if (!afterDoubleDash && !wasQuoted) {
+    if (!afterDoubleDash && !startedWithQuote) {
       if (tok === "--") {
         afterDoubleDash = true;
         continue;
       }
       if (tok.startsWith("-")) {
         const lowerTok = tok.toLowerCase();
-        if (lowerTok === "-path" || lowerTok === "-literalpath") {
+        const colonIdx = lowerTok.indexOf(":");
+        if (colonIdx > 1) {
+          const flagName = lowerTok.slice(0, colonIdx);
+          const inlineVal = tok.slice(colonIdx + 1);
+          if (PS_PATH_FLAGS.has(flagName)) {
+            if (inlineVal) targets.push(inlineVal);
+          }
           continue;
         }
-        if (psValueFlags.has(lowerTok)) {
+        if (PS_PATH_FLAGS.has(lowerTok)) {
+          continue;
+        }
+        if (PS_COMMON_VALUE_FLAGS.has(lowerTok)) {
+          skipNextValue = true;
+          continue;
+        }
+        if (PS_SHORT_VALUE_FLAGS.has(lowerTok)) {
+          if (lowerVerb === "cat") {
+            if (PS_ACTION_SHORT_FLAGS.has(lowerTok)) {
+              skipNextValue = "action-only";
+            }
+            continue;
+          }
           skipNextValue = true;
           continue;
         }
@@ -1511,6 +1571,98 @@ function stripQuotedCommandLiterals(cmd) {
   return out;
 }
 
+function findBalancedDelimiterEnd(cmd, openIdx, openChar, closeChar) {
+  const len = cmd.length;
+  if (openIdx < 0 || openIdx >= len || cmd[openIdx] !== openChar) return -1;
+  let depth = 1;
+  let k = openIdx + 1;
+  while (k < len && depth > 0) {
+    const ch = cmd[k];
+    if (ch === '"') {
+      k = scanDoubleQuotedEnd(cmd, k);
+      continue;
+    }
+    if (ch === "'") {
+      k = scanSingleQuotedEnd(cmd, k);
+      continue;
+    }
+    if (ch === openChar) depth += 1;
+    else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) return k + 1;
+    }
+    k += 1;
+  }
+  return -1;
+}
+
+function classifyBraceBlockStart(cmd, idx) {
+  if (!cmd || idx < 0 || idx >= cmd.length || cmd[idx] !== "{") return null;
+  if (idx > 0 && cmd[idx - 1] === "@") {
+    if (idx === 1 || !/[A-Za-z0-9_]/.test(cmd[idx - 2])) {
+      return "hashtable";
+    }
+    return null;
+  }
+  if (idx > 0 && cmd[idx - 1] === "$") {
+    return null;
+  }
+  if (idx === 0 || /[\s|;&({=,:)?%\r\n]/.test(cmd[idx - 1])) {
+    return "scriptblock";
+  }
+  return null;
+}
+
+function parsePowerShellHashtableEntries(inner) {
+  if (!inner || !inner.trim()) return { valid: true, values: [] };
+  const rawEntries = splitTopLevelCommandSegments(inner);
+  const values = [];
+  for (const rawEntry of rawEntries) {
+    const entry = rawEntry.trim();
+    if (!entry || entry.startsWith("#")) continue;
+    let eqIdx = -1;
+    let keyWasQuoted = false;
+    let keyRaw = "";
+    if (entry[0] === "'") {
+      const endQ = scanSingleQuotedEnd(entry, 0);
+      if (endQ <= 1 || entry[endQ - 1] !== "'") return { valid: false, values: [] };
+      keyWasQuoted = true;
+      keyRaw = entry.slice(1, endQ - 1);
+      const rest = entry.slice(endQ);
+      const m = /^\s*=(?!=)\s*/.exec(rest);
+      if (!m) return { valid: false, values: [] };
+      eqIdx = endQ + m[0].length;
+    } else if (entry[0] === '"') {
+      const endQ = scanDoubleQuotedEnd(entry, 0);
+      if (endQ <= 1 || entry[endQ - 1] !== '"') return { valid: false, values: [] };
+      keyWasQuoted = true;
+      keyRaw = entry.slice(1, endQ - 1);
+      const rest = entry.slice(endQ);
+      const m = /^\s*=(?!=)\s*/.exec(rest);
+      if (!m) return { valid: false, values: [] };
+      eqIdx = endQ + m[0].length;
+    } else {
+      const m = /^([A-Za-z0-9_.$:-]+)\s*=(?!=)\s*/.exec(entry);
+      if (!m) return { valid: false, values: [] };
+      keyRaw = m[1];
+      eqIdx = m[0].length;
+    }
+    const rhs = entry.slice(eqIdx).trim();
+    if (!rhs) return { valid: false, values: [] };
+    if (
+      !keyWasQuoted &&
+      /^(?:cat|type|get-content|gc)$/i.test(keyRaw) &&
+      !/^(?:['"$@({[\d]|-\d|-not\b)/i.test(rhs) &&
+      !/^(?:true|false|null|if|for|foreach|while|switch|try)\b/i.test(rhs) &&
+      !/^[A-Za-z]+-[A-Za-z]+\b/.test(rhs)
+    ) {
+      return { valid: false, values: [] };
+    }
+    values.push(rhs);
+  }
+  return { valid: true, values };
+}
+
 function splitTopLevelCommandSegments(cmd) {
   if (!cmd || typeof cmd !== "string") return [];
   const segments = [];
@@ -1528,21 +1680,21 @@ function splitTopLevelCommandSegments(cmd) {
       continue;
     }
     if (ch === "(") {
-      let depth = 1;
-      i += 1;
-      while (i < len && depth > 0) {
-        if (cmd[i] === '"') {
-          i = scanDoubleQuotedEnd(cmd, i);
-          continue;
-        }
-        if (cmd[i] === "'") {
-          i = scanSingleQuotedEnd(cmd, i);
-          continue;
-        }
-        if (cmd[i] === "(") depth += 1;
-        else if (cmd[i] === ")") depth -= 1;
-        i += 1;
+      const closeEnd = findBalancedDelimiterEnd(cmd, i, "(", ")");
+      if (closeEnd !== -1) {
+        i = closeEnd;
+        continue;
       }
+      i += 1;
+      continue;
+    }
+    if (ch === "{" && classifyBraceBlockStart(cmd, i)) {
+      const closeEnd = findBalancedDelimiterEnd(cmd, i, "{", "}");
+      if (closeEnd !== -1) {
+        i = closeEnd;
+        continue;
+      }
+      i += 1;
       continue;
     }
     if (ch === ";" || ch === "\n" || ch === "\r") {
@@ -1619,7 +1771,8 @@ function parseLeadingLooseGitSubcommand(cmd) {
   return null;
 }
 
-const PS_LOOP_VAR_TARGET_RE = /^\$(?:_|[A-Za-z_][A-Za-z0-9_]*)(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+const PS_LOOP_VAR_TARGET_RE =
+  /^\$(?:env:[A-Za-z_][A-Za-z0-9_]*|_|[A-Za-z_][A-Za-z0-9_]*|\([^()]*\)|\{[^{}]+\})(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:[\\/][^\s"'`<>|*?]+)*$/i;
 
 function inspectSingleCommandSegment({
   commandLine,
@@ -1663,7 +1816,7 @@ function inspectSingleCommandSegment({
   const unquotedNoStderr = stripQuotedCommandLiterals(cmdNoStderrRedir);
 
   // 2. Direct curl / wget to stdout
-  const fetchMatch = cleanCmd.match(/^\s*(curl|wget)(?:\.exe)?\b/i);
+  const fetchMatch = cleanCmd.match(/^\s*(curl|wget)(?:\.exe)?(?=\s|$|[<>|;&"'])/i);
   if (fetchMatch) {
     const isCurl = fetchMatch[1].toLowerCase() === "curl";
     const writesToFile =
@@ -1687,7 +1840,7 @@ function inspectSingleCommandSegment({
   }
 
   // 3. Raw file dump utilities (cat, Get-Content, gc; Windows-only `type`)
-  const printMatch = cmdNoStderrRedir.match(/^\s*(cat|type|Get-Content|gc)(?:\.exe)?\b/i);
+  const printMatch = cmdNoStderrRedir.match(/^\s*(cat|type|Get-Content|gc)(?:\.exe)?(?=\s|$|[<>|;&"'])/i);
   if (printMatch) {
     const verb = printMatch[1].toLowerCase();
     if (verb === "type" && process.platform !== "win32") {
@@ -1695,7 +1848,7 @@ function inspectSingleCommandSegment({
     }
 
     const restAfterVerb = cmdNoStderrRedir.slice(printMatch[0].length);
-    const rawTargets = extractFileDumpTargets(restAfterVerb);
+    const rawTargets = extractFileDumpTargets(restAfterVerb, verb);
 
     if (sensitiveGuardMode === "deny" && secMod) {
       for (const rawTarget of rawTargets) {
@@ -1723,8 +1876,8 @@ function inspectSingleCommandSegment({
     }
 
     const hasLimiter =
-      /(-Head|-TotalCount|-First|-Tail|-Last)\s+\d+/i.test(unquotedNoStderr) ||
-      /\|\s*(head|tail|Select-Object|select\s+(-[a-zA-Z]+\s+)*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b/i.test(
+      /(?:^|\s)(?:-Head|-TotalCount|-First|-Tail|-Last)(?:\s+|:)\d+(?=\s|$|[;|&])/i.test(unquotedNoStderr) ||
+      /\|\s*(head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b/i.test(
         unquotedNoStderr
       ) ||
       />\s*[^>]/i.test(unquotedNoStderr) ||
@@ -1817,37 +1970,18 @@ function unquoteShellScriptArg(raw) {
 }
 
 function extractBalancedParens(str, openParenIdx) {
-  const len = str.length;
-  let depth = 1;
-  let k = openParenIdx + 1;
-  while (k < len && depth > 0) {
-    const ch = str[k];
-    if (ch === '"') {
-      k = scanDoubleQuotedEnd(str, k);
-      continue;
-    }
-    if (ch === "'") {
-      k = scanSingleQuotedEnd(str, k);
-      continue;
-    }
-    if (ch === "(") depth += 1;
-    else if (ch === ")") {
-      depth -= 1;
-      if (depth === 0) {
-        return { inner: str.slice(openParenIdx + 1, k).trim(), endIdx: k + 1 };
-      }
-    }
-    k += 1;
-  }
-  return null;
+  const endIdx = findBalancedDelimiterEnd(str, openParenIdx, "(", ")");
+  if (endIdx === -1) return null;
+  return { inner: str.slice(openParenIdx + 1, endIdx - 1).trim(), endIdx };
 }
 
 function extractNestedShellCommands(seg) {
   const nested = [];
   if (!seg || typeof seg !== "string") return nested;
   const pushNested = (inner, ctx = null) => {
-    if (inner && inner !== seg) {
-      nested.push({ command: inner, ctx });
+    const trimmed = String(inner || "").trim();
+    if (trimmed && trimmed !== seg && trimmed.length < seg.length) {
+      nested.push({ command: trimmed, ctx });
     }
   };
 
@@ -1935,6 +2069,43 @@ function extractNestedShellCommands(seg) {
         continue;
       }
     }
+    if (ch === "{") {
+      const braceKind = classifyBraceBlockStart(seg, i);
+      if (braceKind) {
+        const closeEnd = findBalancedDelimiterEnd(seg, i, "{", "}");
+        if (closeEnd !== -1) {
+          const inner = seg.slice(i + 1, closeEnd - 1).trim();
+          if (inner) {
+            const beforeBrace = seg.slice(0, braceKind === "hashtable" ? i - 1 : i);
+            const afterBrace = seg.slice(closeEnd);
+            const isScalarOutput = /^\s*\.(?:Count|Length|Lines|LongLength)\b/i.test(afterBrace);
+            const isOuterLimitedPipe =
+              /^\s*\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b/i.test(
+                afterBrace
+              );
+            const isCapturedExpr =
+              isScalarOutput ||
+              isOuterLimitedPipe ||
+              /(?:^|[;{])\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:\[[^\]]+\])?\s*@?\s*$/.test(beforeBrace);
+            const braceCtx = { isScalarOutput, isOuterLimitedPipe, isCapturedExpr };
+            if (braceKind === "hashtable") {
+              const parsedHash = parsePowerShellHashtableEntries(inner);
+              if (parsedHash.valid) {
+                for (const rhs of parsedHash.values) {
+                  pushNested(rhs, braceCtx);
+                }
+              } else {
+                pushNested(inner, braceCtx);
+              }
+            } else {
+              pushNested(inner, braceCtx);
+            }
+          }
+          i = closeEnd;
+          continue;
+        }
+      }
+    }
     if (ch === "(") {
       const sub = extractBalancedParens(seg, i);
       if (sub) {
@@ -1943,7 +2114,7 @@ function extractNestedShellCommands(seg) {
           const afterParen = seg.slice(sub.endIdx);
           const isScalarOutput = /^\s*\.(?:Count|Length|Lines|LongLength)\b/i.test(afterParen);
           const isOuterLimitedPipe =
-            /^\s*\|\s*(?:head|tail|Select-Object|select\s+(?:-[a-zA-Z]+\s+)*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b/i.test(
+            /^\s*\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b/i.test(
               afterParen
             );
           const isCapturedExpr =
@@ -1976,7 +2147,7 @@ function inspectCommandRecursive({
   depth,
   parentContext = null
 }) {
-  if (!commandLine || typeof commandLine !== "string" || depth > 3) {
+  if (!commandLine || typeof commandLine !== "string" || depth > 5) {
     return { shouldDeny: false };
   }
   const cleanCmd = cleanStringArg(commandLine);
@@ -2015,11 +2186,13 @@ function inspectCommandRecursive({
     });
     if (res.shouldDeny) return res;
 
-    if (depth < 3) {
+    if (depth < 5) {
       const nestedCmds = extractNestedShellCommands(seg);
       for (const nestedItem of nestedCmds) {
         const mergedCtx = {
           ...(nestedItem.ctx || {}),
+          isOuterLimitedPipe: Boolean(nestedItem.ctx?.isOuterLimitedPipe || segContext.isOuterLimitedPipe),
+          isCapturedExpr: Boolean(nestedItem.ctx?.isCapturedExpr || segContext.isCapturedExpr),
           hasOuterSummaryLimiter: Boolean(segContext.hasOuterSummaryLimiter || nestedItem.ctx?.isOuterLimitedPipe)
         };
         const nestedRes = inspectCommandRecursive({
