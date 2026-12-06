@@ -241,8 +241,6 @@
     let cachedStarPrompt = null;
     let starPromptResolvedLocally = false;
     let starCopyHideTimer = null;
-    let autoVersionCheckDone = false;
-    let autoVersionCheckTimer = null;
     let versionReloadTimer = null;
     const versionCheckState = {
       checking: false,
@@ -252,6 +250,7 @@
       available: null,
       lastCheck: null,
       lastUpdate: null,
+      refreshedNoticeVersion: '',
       dismissedVersion: '',
       dismissedAutoNoticeVersion: '',
       autoUpdatedNotice: null,
@@ -10326,11 +10325,7 @@
       if (btnLabel) {
         if (versionCheckState.checking) btnLabel.textContent = t('versionCheckingBtn');
         else if (versionCheckState.updating) btnLabel.textContent = t('versionUpdatingBtn');
-        else if (hasUpdate && !versionCheckState.updated) {
-          btnLabel.textContent = t('versionUpdateAvailableBtn', { version: avail.latestVersion });
-        } else {
-          btnLabel.textContent = t('versionCheckBtn');
-        }
+        else btnLabel.textContent = t('versionCheckBtn');
       }
 
       if (!banner) return;
@@ -10355,6 +10350,9 @@
           current: avail.currentVersion || '--',
           latest: avail.latestVersion
         });
+        if (versionCheckState.refreshedNoticeVersion === avail.latestVersion) {
+          detailText = t('versionRefreshedConfirm', { latest: avail.latestVersion });
+        }
         showUpdateBtn = true;
         updateBtnText = t('versionUpdateBtn');
         releaseHref = isSafeReleaseUrl(avail.releaseUrl) ? avail.releaseUrl : GITHUB_RELEASES_URL;
@@ -10466,6 +10464,19 @@
       renderUpdateSourceUi();
       const fold = document.getElementById('update-source-fold');
       if (fold) fold.open = false;
+      const bannerActive =
+        !versionCheckState.checking &&
+        !versionCheckState.updating &&
+        !versionCheckState.updated &&
+        Boolean(
+          versionCheckState.available ||
+            versionCheckState.lastUpdate?.status === 'error' ||
+            (versionCheckState.manual &&
+              (versionCheckState.lastCheck?.status === 'error' || versionCheckState.lastCheck?.status === 'current'))
+        );
+      if (bannerActive) {
+        void checkForUpdates(true, { fresh: true });
+      }
     }
 
     async function checkForUpdates(manual = false, { fresh = false } = {}) {
@@ -10475,6 +10486,7 @@
       if (manual) {
         versionCheckState.updated = false;
         versionCheckState.lastUpdate = null;
+        versionCheckState.refreshedNoticeVersion = '';
         versionCheckState.dismissedVersion = '';
       }
       renderVersionUpdateUi();
@@ -10762,27 +10774,7 @@
     }
 
     function handleVersionButtonClick() {
-      if (versionCheckState.lastUpdate?.status === 'error') {
-        return checkForUpdates(true, { fresh: true });
-      }
-      const avail = versionCheckState.available;
-      if (avail && avail.latestVersion && !versionCheckState.updated) {
-        if (versionCheckState.dismissedVersion === avail.latestVersion) {
-          versionCheckState.dismissedVersion = '';
-          versionCheckState.manual = true;
-          renderVersionUpdateUi();
-        }
-        const banner = document.getElementById('version-update-banner');
-        if (banner && typeof banner.scrollIntoView === 'function') {
-          banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        }
-        const updateBtn = document.getElementById('version-update');
-        if (updateBtn && !updateBtn.hidden && !updateBtn.disabled && typeof updateBtn.focus === 'function') {
-          updateBtn.focus();
-        }
-        return null;
-      }
-      return checkForUpdates(true);
+      return checkForUpdates(true, { fresh: true });
     }
 
     function handleVersionUpdateClick() {
@@ -10830,6 +10822,7 @@
       versionCheckState.updating = true;
       versionCheckState.updated = false;
       versionCheckState.lastUpdate = null;
+      versionCheckState.refreshedNoticeVersion = '';
       versionCheckState.manual = true;
       renderVersionUpdateUi();
       try {
@@ -10858,7 +10851,32 @@
             if (verEl && nextVer) verEl.textContent = 'v' + nextVer;
           }
         } else if (data.status === 'error' && data.reason === 'releaseChanged') {
-          versionCheckState.available = null;
+          const freshRel =
+            data.latestRelease &&
+            typeof data.latestRelease === 'object' &&
+            typeof data.latestRelease.latestVersion === 'string' &&
+            data.latestRelease.latestVersion
+              ? data.latestRelease
+              : null;
+          if (freshRel) {
+            versionCheckState.available = { status: 'update', ...freshRel };
+            versionCheckState.refreshedNoticeVersion = freshRel.latestVersion;
+            versionCheckState.lastUpdate = null;
+            versionCheckState.dismissedVersion = '';
+          } else if (data.alreadyCurrent === true) {
+            versionCheckState.available = null;
+            versionCheckState.lastUpdate = null;
+            versionCheckState.lastCheck = {
+              ok: true,
+              status: 'current',
+              currentVersion:
+                (typeof data.currentVersion === 'string' && data.currentVersion) ||
+                (cachedStats?.version || '').replace(/^v/, '') ||
+                ''
+            };
+          } else {
+            versionCheckState.available = null;
+          }
         }
         return data;
       } catch {
@@ -10888,16 +10906,8 @@
       versionCheckState.updated = false;
       versionCheckState.lastCheck = null;
       versionCheckState.lastUpdate = null;
+      versionCheckState.refreshedNoticeVersion = '';
       renderVersionUpdateUi();
-    }
-
-    function scheduleAutoVersionCheck() {
-      if (autoVersionCheckDone || isPopoutCompanionMode()) return;
-      autoVersionCheckDone = true;
-      autoVersionCheckTimer = setTimeout(() => {
-        autoVersionCheckTimer = null;
-        return checkForUpdates(false);
-      }, 600);
     }
 
 
@@ -11088,10 +11098,6 @@
       popoutFeedbackTipKey = '';
       popoutFeedbackLabelKey = '';
       popoutQuickHandoffBusyKind = '';
-      if (autoVersionCheckTimer !== null) {
-        clearTimeout(autoVersionCheckTimer);
-        autoVersionCheckTimer = null;
-      }
       if (safetyAuditTimer !== null) {
         clearTimeout(safetyAuditTimer);
         safetyAuditTimer = null;
@@ -11211,7 +11217,6 @@
     applyLanguageUi();
     void initPopoutUi();
     refreshData(true, { fromStartup: true });
-    scheduleAutoVersionCheck();
     scheduleInitialSafetyAudit();
     startDashboardPolling();
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {

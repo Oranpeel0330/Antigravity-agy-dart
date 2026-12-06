@@ -724,7 +724,7 @@ test("v1.7.6-4: /api/version & /api/update enforce POST-only, CSRF, Origin, Cont
   }
 });
 
-test("v1.7.6-5: Dashboard UI auto-checks on open, focuses banner on topbar click, sends fresh on retry & renders EN/ZH", async () => {
+test("v1.7.6-5: Dashboard UI uses direct fresh Check Update on topbar click, sends fresh on retry & renders EN/ZH", async () => {
   const htmlSource = readDashboardHtml();
   assert.ok(htmlSource.includes('id="version-check-btn"'));
   assert.ok(htmlSource.includes('id="version-update-banner"'));
@@ -851,23 +851,24 @@ test("v1.7.6-5: Dashboard UI auto-checks on open, focuses banner on topbar click
     sandbox
   );
 
-  // Opening dashboard schedules one automatic version check (600ms delay)
-  const autoTimer = scheduledCallbacks.find((c) => c.ms === 600);
-  assert.ok(autoTimer, "Dashboard open must schedule automatic version check");
-  await autoTimer.fn();
+  // Opening dashboard does NOT schedule an unsolicited 600ms auto-check timer (direct manual check avoids stale cache traps)
+  assert.equal(scheduledCallbacks.some((c) => c.ms === 600), false, "Dashboard open must not schedule unsolicited 600ms auto version check");
 
-  assert.ok(apiCalls.some((c) => c.urlPath === "/api/version" && c.method === "POST" && c.body.mode === "auto"));
+  // Clicking topbar Check Update directly sends { mode: "manual", fresh: true } and opens update banner
+  await sandbox.__uiTest.handleVersionButtonClick();
+
+  assert.ok(apiCalls.some((c) => c.urlPath === "/api/version" && c.method === "POST" && c.body.mode === "manual" && c.body.fresh === true));
   assert.equal(getEl("version-update-banner").classList.contains("hidden"), false);
   assert.equal(getEl("version-update").classList.contains("hidden"), false);
   assert.equal(getEl("version-check-btn").classList.contains("has-update"), true);
+  assert.equal(getEl("version-check-label").textContent, "Check Update");
   assert.ok(getEl("version-status-text").textContent.includes("1.8.0"));
 
-  // Clicking topbar button while update banner is visible focuses the banner instead of re-fetching
+  // Clicking topbar Check Update again always performs a fresh live re-check instead of trapping the user
   const callsBeforeTopbarClick = apiCalls.filter((c) => c.urlPath === "/api/version").length;
-  sandbox.__uiTest.handleVersionButtonClick();
-  assert.equal(apiCalls.filter((c) => c.urlPath === "/api/version").length, callsBeforeTopbarClick);
-  assert.equal(scrolledBanner, true);
-  assert.equal(focusedUpdateBtn, true);
+  await sandbox.__uiTest.handleVersionButtonClick();
+  assert.equal(apiCalls.filter((c) => c.urlPath === "/api/version").length, callsBeforeTopbarClick + 1);
+  assert.equal(apiCalls.filter((c) => c.urlPath === "/api/version").at(-1)?.body?.fresh, true);
 
   // Language switch translates update banner immediately
   sandbox.__uiTest.setLanguage("zh", false);

@@ -1340,7 +1340,31 @@ export function createPluginUpdater({
         compareVersions(releaseParsed.version, currentVersion) !== 1 ||
         release?.status !== "update"
       ) {
-        throw new UpdateError("releaseChanged");
+        const extra = {};
+        if (
+          release?.status === "update" &&
+          releaseParsed &&
+          releaseParsed.pre.length === 0 &&
+          releaseParsed.version === release?.latestVersion &&
+          compareVersions(releaseParsed.version, currentVersion) === 1
+        ) {
+          extra.latestRelease = {
+            currentVersion,
+            latestVersion: release.latestVersion,
+            releaseTag: release.releaseTag,
+            releaseUrl: typeof release.releaseUrl === "string" ? release.releaseUrl : "",
+            ...(typeof release.publishedAt === "string" && release.publishedAt
+              ? { publishedAt: release.publishedAt }
+              : {})
+          };
+        } else if (
+          release?.status === "current" ||
+          (releaseParsed && compareVersions(releaseParsed.version, currentVersion) <= 0)
+        ) {
+          extra.alreadyCurrent = true;
+          extra.currentVersion = currentVersion;
+        }
+        return { ...failure("releaseChanged", step), ...extra };
       }
 
       step = "download";
