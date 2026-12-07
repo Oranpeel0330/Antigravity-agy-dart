@@ -1341,3 +1341,88 @@ test("8. Dynamic Island quota toggle persists via /api/popout setShowQuota, sync
     await new Promise((resolve) => mockServer.close(resolve));
   }
 });
+
+test("9. Issue #17: quota probes disable agy auto-updater via env and classify eligibility denials as unavailable (untruncated)", async () => {
+  const eligibilityMsg =
+    "Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.";
+  const longStderr = `${"prefix ".repeat(20)}Your account is not currently available in your location.`;
+
+  const jsonEligibility = parseAgyUsageOutput(
+    JSON.stringify({
+      status: "ERROR",
+      error: eligibilityMsg
+    })
+  );
+  assert.equal(jsonEligibility.ok, false);
+  assert.equal(jsonEligibility.status, "unavailable");
+  assert.equal(jsonEligibility.reason, "no_account_quota");
+
+  const longJsonEligibility = parseAgyUsageOutput(
+    JSON.stringify({
+      status: "ERROR",
+      error: longStderr
+    })
+  );
+  assert.equal(longJsonEligibility.ok, false);
+  assert.equal(longJsonEligibility.status, "unavailable");
+  assert.equal(longJsonEligibility.reason, "no_account_quota");
+  assert.equal(longJsonEligibility.error.length, 120, "display error must preserve 120-char cap after untruncated match");
+
+  let capturedOpts = null;
+  let clockMs = Date.parse("2026-12-07T07:00:00Z");
+  let calls = 0;
+  const metaMap = new Map([[QUOTA_META_KEY, JSON.stringify({ fetchedAt: clockMs - 1000, gemini: { fiveHour: { remainingFraction: 0.5 } } })]]);
+  const coord = createQuotaCoordinator({
+    getExistingRuntimeStore: () => ({
+      getMeta: (k, def = "") => (metaMap.has(k) ? metaMap.get(k) : def),
+      setMeta: (k, v) => metaMap.set(k, v)
+    }),
+    resolveBinaryFn: () => "C:\\fake\\agy.exe",
+    nowFn: () => clockMs,
+    env: {
+      PATH: "C:\\fake",
+      AGY_CLI_DISABLE_AUTO_UPDATE: "false",
+      agy_cli_disable_auto_update: "false"
+    },
+    errorBackoffMs: 60_000,
+    unavailableBackoffMs: 300_000,
+    allowInTest: true,
+    execFileFn: async (_bin, _args, opts) => {
+      calls += 1;
+      capturedOpts = opts;
+      return {
+        err: Object.assign(new Error("exit 1"), { code: 1 }),
+        stdout: calls === 1 ? JSON.stringify({ status: "ERROR", error: eligibilityMsg }) : "",
+        stderr: calls === 1 ? `error: ${eligibilityMsg}` : longStderr
+      };
+    }
+  });
+
+  const first = await coord.refresh({ reason: "startup", force: true });
+  assert.equal(first.available, false);
+  assert.equal(first.status, "unavailable");
+  assert.equal(metaMap.get(QUOTA_META_KEY), "", "unavailable result must clear persisted quota cache");
+  assert.equal(capturedOpts?.windowsHide, true);
+  assert.equal(capturedOpts?.env?.PATH, "C:\\fake");
+  assert.equal(capturedOpts?.env?.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(capturedOpts?.env || {}, "agy_cli_disable_auto_update"),
+    false,
+    "case-variant AGY_CLI_DISABLE_AUTO_UPDATE keys must be normalized so child process strictly receives 'true'"
+  );
+
+  // Seed baseline activity signature so the +90s call has activityChanged=true and exercises backoff
+  assert.equal(coord.maybeTriggerOnActivity("conv-a:1:500:0", "stats"), false);
+
+  // Past errorBackoffMs (60s) but within unavailableBackoffMs (300s): must NOT retry at 90s
+  clockMs += 90_000;
+  assert.equal(coord.maybeTriggerOnActivity("conv-a:2:1000:1", "stats"), false);
+  assert.equal(calls, 1, "ineligible account must observe 5m unavailable backoff, not 60s error backoff");
+
+  // Past 300s backoff: retries and also catches >120-char stderr refusal without JSON stdout
+  clockMs += 220_000;
+  assert.equal(coord.maybeTriggerOnActivity("conv-a:3:1500:2", "stats"), true);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(calls, 2);
+  assert.equal(coord.getSnapshot().status, "unavailable");
+});
