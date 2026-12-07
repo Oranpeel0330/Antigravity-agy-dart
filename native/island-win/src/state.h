@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -57,8 +58,82 @@ struct SnapshotApplyOutcome {
   bool autoLaunchChanged = false;
   bool themeChanged = false;
   bool langChanged = false;
+  bool targetConvChanged = false;
+  bool titleChanged = false;
   bool focusRequested = false;
   double nudgeImpulse = 0.0;
+};
+
+bool IsValidTargetConvId(std::string_view raw);
+
+struct CopyRequestSpec {
+  int opSeq = 0;
+  FlashButtonId btn = FlashButtonId::None;
+  std::string route = "/api/handoff";
+  JsonValue payload;
+  int timeoutMs = 12000;
+};
+
+struct CopyUiEffect {
+  bool hasFlash = false;
+  FlashButtonId flashBtn = FlashButtonId::None;
+  std::wstring flashText;
+  bool isBusyFlash = false;
+  bool clearFlash = false;
+  bool startDeadlineTimer = false;
+  int deadlineMs = 12000;
+  bool stopDeadlineTimer = false;
+  bool stopCollapseTimer = false;
+  bool scheduleCollapseCheck = false;
+  int64_t focusHoldMs = 0;
+  bool startRequest = false;
+  CopyRequestSpec request;
+};
+
+struct IslandState;
+
+class CopyActionController {
+public:
+  using ClipboardWriteFn = std::function<bool(std::wstring_view)>;
+
+  static constexpr int kHandoffTimeoutMs = 12000;
+  static constexpr int64_t kFeedbackHoldMs = 1700;
+
+  bool IsPending() const { return pending_; }
+  int ActiveOpSeq() const { return pending_ ? activeOpSeq_ : 0; }
+  uint64_t TargetEpoch() const { return targetEpoch_; }
+  FlashButtonId PendingBtn() const { return pending_ ? activeBtn_ : FlashButtonId::None; }
+
+  CopyUiEffect OnContextChanged(const IslandState& state);
+  CopyUiEffect CancelAll();
+
+  CopyUiEffect Trigger(
+    FlashButtonId btn,
+    const IslandState& state,
+    bool hasNetClient,
+    const ClipboardWriteFn& writeClipboard);
+
+  CopyUiEffect OnHttpResponse(
+    int opSeq,
+    const JsonValue* snap,
+    const IslandState& state,
+    const ClipboardWriteFn& writeClipboard);
+
+  CopyUiEffect OnDeadlineTimeout(
+    int opSeq,
+    const IslandState& state,
+    const ClipboardWriteFn& writeClipboard);
+
+private:
+  int nextOpSeq_ = 0;
+  uint64_t targetEpoch_ = 1;
+  bool pending_ = false;
+  int activeOpSeq_ = 0;
+  FlashButtonId activeBtn_ = FlashButtonId::None;
+  std::string activeConvId_;
+  bool activeIsZh_ = true;
+  uint64_t activeEpoch_ = 0;
+  std::wstring activeCompactFallback_;
 };
 
 struct WatchdogPickResult {

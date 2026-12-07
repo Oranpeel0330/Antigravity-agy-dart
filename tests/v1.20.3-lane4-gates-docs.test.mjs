@@ -221,6 +221,7 @@ test("F-15a: scanLocalSpecifiers resolves directory alias constants (UI_DIR, __p
     "sidecars/dashboard/ui/i18n.js",
     "sidecars/dashboard/ui/search-state.js",
     "sidecars/dashboard/ui/theme-nav.js",
+    "sidecars/dashboard/ui/handoff-prompt.js",
     "sidecars/dashboard/ui/popout-worker.js",
     "sidecars/dashboard/ui/app.js",
     "sidecars/dashboard/popout-island-win.ps1",

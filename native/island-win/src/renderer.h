@@ -72,6 +72,7 @@ enum class HitId {
   ThemeBtn,
   RefreshBtn,
   CloseBtn,
+  Subtitle,
   QuotaRow,
   CopyPromptBtn,
   CopyBriefBtn,
@@ -172,6 +173,7 @@ private:
     ComPtr<ID2D1Geometry> geo;
     float width = 0.0f;
     float height = 0.0f;
+    float optCy = 0.0f;
   };
 
   struct ExpandedLayout {
@@ -344,6 +346,10 @@ private:
   std::vector<TextFormatEntry> formatCache_;
   std::vector<ComicGeoEntry> comicCache_;
   std::vector<HitRect> hitRects_;
+  bool fontMetricsLoaded_ = false;
+  float fontAscentRatio_ = 0.880f;
+  float fontDescentRatio_ = 0.120f;
+  float fontLineGapRatio_ = 0.0f;
   float lastPillTubeInnerW_ = 52.0f;
   bool pillStaticReady_ = false;
 };

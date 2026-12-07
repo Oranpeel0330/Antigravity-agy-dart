@@ -4607,3 +4607,396 @@ test("Dynamic Island performance overhaul: /api/island-state aggregation, /api/i
     }
   }
 });
+
+test("v1.21.1: Windows WPF island 3-button handoff sync, slow/timeout/out-of-order/A-B-A/unbound/clipboard-busy & tooltips", async () => {
+  if (process.platform !== "win32") return;
+
+  const seenHandoffReqs = [];
+  let serverScenario = "normal";
+  const mockServer = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (req.headers["x-agy-dart-token"] !== "tok-wpf-sync") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false }));
+      return;
+    }
+    let bodyRaw = "";
+    req.on("data", (chunk) => { bodyRaw += chunk; });
+    req.on("end", () => {
+      let body = {};
+      try { body = bodyRaw ? JSON.parse(bodyRaw) : {}; } catch {}
+
+      if (url.pathname === "/api/island-stream" || url.pathname === "/api/island-state") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, activeConversationId: "conv-alpha-1", activeConversationTitle: "Alpha Session Title" }));
+        return;
+      }
+      if (url.pathname === "/api/test-scenario") {
+        serverScenario = String(body.scenario || "normal");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, scenario: serverScenario }));
+        return;
+      }
+      if (url.pathname === "/api/handoff") {
+        const scenarioAtReq = serverScenario;
+        seenHandoffReqs.push({ scenario: scenarioAtReq, body });
+        const cid = String(body.conversationId || "");
+        const mode = String(body.mode || "full");
+        const respond = (status, obj, delayMs = 0) => {
+          const send = () => {
+            if (res.writableEnded) return;
+            res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify(obj));
+          };
+          if (delayMs > 0) setTimeout(send, delayMs);
+          else send();
+        };
+
+        if (scenarioAtReq === "normal") {
+          if (mode === "full") {
+            respond(200, { ok: true, scope: "conversation", conversationId: cid, markdown: `# Live Brief ${cid}\n- cache warm` });
+            return;
+          }
+          respond(200, {
+            ok: true,
+            scope: "conversation",
+            mode: "agent",
+            confirmedConversation: true,
+            conversationId: cid,
+            markdown: `# Agent MD ${cid}`,
+            anchors: { confirmed: true, conversationId: cid, branch: "main", gitHead: "abc1234", gitHeadStatus: "commit", gitDirtyEntries: 1 },
+            compactCommand: { zh: `/compact 保留 ${cid}`, en: `/compact Preserve ${cid}` },
+            ...(body.includeHandoffPrompt === true
+              ? { handoffPrompt: { zh: `宝宝，四节交接单 ${cid}`, en: `Sweetie, 4-section brief ${cid}` } }
+              : {})
+          });
+          return;
+        }
+
+        if (scenarioAtReq === "legacy") {
+          respond(200, {
+            ok: true,
+            scope: "conversation",
+            mode: "agent",
+            confirmedConversation: true,
+            conversationId: cid,
+            markdown: "# Legacy MD",
+            anchors: {
+              confirmed: true,
+              conversationId: cid,
+              workspace: "E:/work/agy-dart",
+              branch: "main",
+              gitHeadStatus: "unknown",
+              gitHead: "",
+              gitDirtyEntries: null,
+              nextTasks: ["Fix ```fence``` cleanly"],
+              modifiedFiles: ["src/a`b.js"]
+            }
+          });
+          return;
+        }
+
+        if (scenarioAtReq === "empty_prompt") {
+          respond(200, {
+            ok: true,
+            scope: "conversation",
+            mode: "agent",
+            confirmedConversation: true,
+            conversationId: cid,
+            markdown: "# Must Not Fallback To Markdown",
+            anchors: { confirmed: true, conversationId: cid },
+            handoffPrompt: { zh: "", en: "" }
+          });
+          return;
+        }
+
+        if (scenarioAtReq === "slow_2700") {
+          respond(200, {
+            ok: true,
+            scope: "conversation",
+            mode: "agent",
+            confirmedConversation: true,
+            conversationId: cid,
+            anchors: { confirmed: true, conversationId: cid },
+            handoffPrompt: { zh: `宝宝，慢响应成功 ${cid}`, en: `Sweetie, slow ok ${cid}` }
+          }, 2700);
+          return;
+        }
+
+        if (scenarioAtReq === "timeout_1300") {
+          respond(200, {
+            ok: true,
+            scope: "conversation",
+            mode: "agent",
+            confirmedConversation: true,
+            conversationId: cid,
+            anchors: { confirmed: true, conversationId: cid },
+            compactCommand: { zh: `/compact LATE_MUST_NOT_APPLY`, en: `/compact LATE_EN` },
+            handoffPrompt: { zh: `LATE_PROMPT_MUST_NOT_APPLY`, en: `LATE_EN` }
+          }, 1300);
+          return;
+        }
+
+        if (scenarioAtReq === "cross_btn_race") {
+          if (mode === "agent" && body.includeHandoffPrompt === true) {
+            respond(200, {
+              ok: true,
+              scope: "conversation",
+              mode: "agent",
+              confirmedConversation: true,
+              conversationId: cid,
+              anchors: { confirmed: true, conversationId: cid },
+              handoffPrompt: { zh: `STALE_PROMPT_FROM_RACE`, en: `STALE_EN` }
+            }, 700);
+            return;
+          }
+          respond(200, { ok: true, scope: "conversation", conversationId: cid, markdown: `# Winner Brief ${cid}` }, 40);
+          return;
+        }
+
+        if (scenarioAtReq === "delayed_500") {
+          respond(200, {
+            ok: true,
+            scope: "conversation",
+            mode: "agent",
+            confirmedConversation: true,
+            conversationId: cid,
+            anchors: { confirmed: true, conversationId: cid },
+            handoffPrompt: { zh: `STALE_EPOCH_PROMPT ${cid}`, en: `STALE_EPOCH_EN ${cid}` }
+          }, 500);
+          return;
+        }
+
+        respond(500, { ok: false });
+        return;
+      }
+
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: false }));
+    });
+  });
+
+  await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
+  const mockPort = mockServer.address().port;
+  const mockBase = `http://127.0.0.1:${mockPort}`;
+
+  try {
+    const runtimeHarness = [
+      "$ErrorActionPreference = 'Stop'",
+      "$src = [System.IO.File]::ReadAllText($env:TARGET_PS1, [System.Text.Encoding]::UTF8)",
+      "$idx = $src.LastIndexOf('[void]$window.ShowDialog()')",
+      "if ($idx -lt 0) { throw 'SHOWDIALOG_NOT_FOUND' }",
+      "$headless = $src.Substring(0, $idx) -replace 'Local\\\\AgyDartCompanionIsland', ('Local\\AgyDartCompanionIslandSyncTest' + [Guid]::NewGuid().ToString('N').Substring(0,8))",
+      "$testTail = @'",
+      "$script:clipBuf = ''",
+      "$script:clipBusy = $false",
+      "$script:clipboardWriter = { param($txt) if ($script:clipBusy) { return $false }; $script:clipBuf = [string]$txt; return $true }",
+      "function Click-Btn([string]$k) { $el[$k].RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }",
+      "function Set-Scenario([string]$sc) {",
+      "  $wc = New-Object System.Net.WebClient",
+      "  $wc.Headers.Add('X-Agy-Dart-Token', $apiToken)",
+      "  $wc.Headers.Add('Content-Type', 'application/json')",
+      "  [void]$wc.UploadString(($apiBase + '/api/test-scenario'), 'POST', (@{ scenario = $sc } | ConvertTo-Json -Compress))",
+      "  $wc.Dispose()",
+      "}",
+      "function Pump-Until([scriptblock]$cond, [int]$maxMs = 6000) {",
+      "  $frame = New-Object System.Windows.Threading.DispatcherFrame",
+      "  $sw = [System.Diagnostics.Stopwatch]::StartNew()",
+      "  $tm = New-Object System.Windows.Threading.DispatcherTimer",
+      "  $tm.Interval = [TimeSpan]::FromMilliseconds(35)",
+      "  $tm.Add_Tick({ if ((& $cond) -or $sw.ElapsedMilliseconds -ge $maxMs) { $tm.Stop(); $frame.Continue = $false } })",
+      "  $tm.Start()",
+      "  [System.Windows.Threading.Dispatcher]::PushFrame($frame)",
+      "}",
+      "function Pump-Wait([int]$ms) {",
+      "  $sw = [System.Diagnostics.Stopwatch]::StartNew()",
+      "  Pump-Until { $sw.ElapsedMilliseconds -ge $ms } ($ms + 500)",
+      "}",
+      "function Assert-Eq($actual, $expected, [string]$msg) {",
+      "  if ($actual -ne $expected) { throw ('ASSERT_FAIL [' + $msg + '] expected=' + $expected + ' actual=' + $actual) }",
+      "}",
+      "function Assert-True([bool]$cond, [string]$msg) {",
+      "  if (-not $cond) { throw ('ASSERT_FAIL [' + $msg + ']') }",
+      "}",
+      "# Initialize static state & tooltips",
+      "Apply-StaticThemeAndLang $true",
+      "Apply-IslandSnapshotJson '{\"ok\":true,\"activeConversationId\":\"conv-alpha-1\",\"activeConversationTitle\":\"Alpha Very Long Title\"}'",
+      "# 1. Tooltips in ZH and EN",
+      "Assert-True (([string]$el['CopyPromptBtn'].ToolTip).Contains('交接指令')) 'tipCopyPrompt zh'",
+      "Assert-True (([string]$el['CopyBriefBtn'].ToolTip).Contains('实时事实简报')) 'tipCopyBrief zh'",
+      "Assert-True (([string]$el['CopyCompactBtn'].ToolTip).Contains('/compact')) 'tipCopyCompact zh'",
+      "Assert-True (([string]$el['KeepaliveMinusBtn'].ToolTip).Contains('减少')) 'tipKeepMinus zh'",
+      "Assert-True (([string]$el['KeepalivePlusBtn'].ToolTip).Contains('增加')) 'tipKeepPlus zh'",
+      "Assert-Eq ([string]$el['ActiveConvSubtitle'].ToolTip) '跟随：Alpha Very Long Title' 'subtitle tip zh'",
+      "$state.Lang = 'en'; Apply-StaticThemeAndLang $true; Update-ActiveConvVisuals $true",
+      "Assert-True (([string]$el['CopyPromptBtn'].ToolTip).Contains('4-section')) 'tipCopyPrompt en'",
+      "Assert-True (([string]$el['CopyBriefBtn'].ToolTip).Contains('Markdown')) 'tipCopyBrief en'",
+      "Assert-True (([string]$el['KeepaliveMinusBtn'].ToolTip).Contains('Decrease')) 'tipKeepMinus en'",
+      "Assert-True (([string]$el['KeepalivePlusBtn'].ToolTip).Contains('Increase')) 'tipKeepPlus en'",
+      "Assert-Eq ([string]$el['ActiveConvSubtitle'].ToolTip) 'Following: Alpha Very Long Title' 'subtitle tip en'",
+      "$state.Lang = 'zh'; Apply-StaticThemeAndLang $true; Update-ActiveConvVisuals $true",
+      "# 2. New server: Prompt (with immediate busy + collapse guard), Brief, Compact",
+      "Set-Scenario 'normal'",
+      "$state.Expanded = $true",
+      "Click-Btn 'CopyPromptBtn'",
+      "Assert-True $state.CopyPending 'CopyPrompt enters pending'",
+      "Assert-Eq ([string]$el['CopyPromptBtn'].Content) '生成中…' 'CopyPrompt shows busy immediately'",
+      "# Verify collapse blocked while pending",
+      "$collapseTimer.Stop(); Schedule-CollapseIfPointerOutside",
+      "Assert-True (-not $collapseTimer.IsEnabled) 'collapse timer blocked while copy pending'",
+      "Pump-Until { -not $state.CopyPending } 4000",
+      "Assert-Eq $script:clipBuf '宝宝，四节交接单 conv-alpha-1' 'CopyPrompt copies server handoffPrompt.zh'",
+      "Assert-Eq ([string]$el['CopyPromptBtn'].Content) '✓ 已复制' 'CopyPrompt flashes copied'",
+      "Click-Btn 'CopyBriefBtn'",
+      "Pump-Until { -not $state.CopyPending } 4000",
+      "Assert-Eq $script:clipBuf \"# Live Brief conv-alpha-1`n- cache warm\" 'CopyBrief copies full markdown'",
+      "Assert-Eq ([string]$el['CopyBriefBtn'].Content) '✓ 已复制' 'CopyBrief flashes copied'",
+      "Click-Btn 'CopyCompactBtn'",
+      "Pump-Until { -not $state.CopyPending } 4000",
+      "Assert-Eq $script:clipBuf '/compact 保留 conv-alpha-1' 'CopyCompact copies compactCommand.zh'",
+      "Assert-Eq ([string]$el['CopyCompactBtn'].Content) '✓ 已复制' 'CopyCompact flashes copied'",
+      "# 3. Legacy server (no handoffPrompt field) -> compat prompt + 已复制简版 + unknown git honest",
+      "Set-Scenario 'legacy'",
+      "Click-Btn 'CopyPromptBtn'",
+      "Pump-Until { -not $state.CopyPending } 4000",
+      "Assert-Eq ([string]$el['CopyPromptBtn'].Content) '✓ 已复制简版' 'legacy server flashes compat'",
+      "Assert-True ($script:clipBuf.Contains('Git HEAD：未知（脏条目：未知）')) 'legacy compat shows unknown git honestly'",
+      "Assert-True ($script:clipBuf.Contains('``src/a`b.js``')) 'legacy compat wraps backtick path safely'",
+      "# 4. Empty handoffPrompt present -> error, preserves clipboard (no markdown fallback)",
+      "Set-Scenario 'empty_prompt'",
+      "$script:clipBuf = 'KEEP_ME_EMPTY'",
+      "Click-Btn 'CopyPromptBtn'",
+      "Pump-Until { -not $state.CopyPending } 4000",
+      "Assert-Eq ([string]$el['CopyPromptBtn'].Content) '请求失败' 'empty handoffPrompt flashes req failed'",
+      "Assert-Eq $script:clipBuf 'KEEP_ME_EMPTY' 'empty handoffPrompt preserves clipboard'",
+      "# 5. Slow response (>2.5s at 2700ms, within 12s deadline) succeeds",
+      "Set-Scenario 'slow_2700'",
+      "Click-Btn 'CopyPromptBtn'",
+      "Pump-Until { -not $state.CopyPending } 6000",
+      "Assert-Eq $script:clipBuf '宝宝，慢响应成功 conv-alpha-1' 'slow 2.7s response succeeds'",
+      "# 6. UI deadline timeout + late response ignored + retry succeeds",
+      "Set-Scenario 'timeout_1300'",
+      "$script:copyDeadlineMs = 550",
+      "$script:clipBuf = 'KEEP_ME_TIMEOUT'",
+      "Click-Btn 'CopyPromptBtn'",
+      "Pump-Until { -not $state.CopyPending } 2500",
+      "Assert-Eq ([string]$el['CopyPromptBtn'].Content) '请求超时' 'Prompt deadline timeout flashes timed out'",
+      "Assert-Eq $script:clipBuf 'KEEP_ME_TIMEOUT' 'Prompt timeout preserves clipboard'",
+      "Pump-Wait 950",
+      "Assert-Eq $script:clipBuf 'KEEP_ME_TIMEOUT' 'late Prompt arrival after timeout must not clobber clipboard'",
+      "# Compact timeout falls back to generic & drops late response",
+      "$script:clipBuf = 'KEEP_ME_COMPACT_TO'",
+      "Click-Btn 'CopyCompactBtn'",
+      "Pump-Until { -not $state.CopyPending } 2500",
+      "Assert-Eq ([string]$el['CopyCompactBtn'].Content) '✓ 已复制通用' 'Compact timeout falls back to generic'",
+      "Assert-True ($script:clipBuf.StartsWith('/compact 保留当前任务目标')) 'Compact timeout copied generic'",
+      "Pump-Wait 950",
+      "Assert-True (-not $script:clipBuf.Contains('LATE_MUST_NOT_APPLY')) 'late Compact response after timeout dropped'",
+      "$script:copyDeadlineMs = 12000",
+      "# 7. Cross-button out-of-order: slow Prompt then fast Brief -> Brief wins, late Prompt dropped",
+      "Set-Scenario 'cross_btn_race'",
+      "Click-Btn 'CopyPromptBtn'",
+      "Pump-Wait 60",
+      "Click-Btn 'CopyBriefBtn'",
+      "Pump-Until { -not $state.CopyPending } 3000",
+      "Assert-Eq $script:clipBuf '# Winner Brief conv-alpha-1' 'fast Brief wins'",
+      "Pump-Wait 800",
+      "Assert-Eq $script:clipBuf '# Winner Brief conv-alpha-1' 'late Prompt from cross-button race dropped'",
+      "# 8. A -> B -> A target epoch guard: late A response dropped",
+      "Set-Scenario 'delayed_500'",
+      "$script:clipBuf = 'KEEP_ME_ABA'",
+      "Click-Btn 'CopyPromptBtn'",
+      "Pump-Wait 50",
+      "Apply-IslandSnapshotJson '{\"ok\":true,\"activeConversationId\":\"conv-beta-2\",\"activeConversationTitle\":\"Beta\"}'",
+      "Apply-IslandSnapshotJson '{\"ok\":true,\"activeConversationId\":\"conv-alpha-1\",\"activeConversationTitle\":\"Alpha\"}'",
+      "Assert-True (-not $state.CopyPending) 'A->B->A cancels pending copy op'",
+      "Pump-Wait 650",
+      "Assert-Eq $script:clipBuf 'KEEP_ME_ABA' 'A->B->A late response must not overwrite clipboard'",
+      "# 9. A -> unbound clears target, cancels in-flight, Prompt says No Session, Compact copies generic",
+      "Set-Scenario 'delayed_500'",
+      "$script:clipBuf = 'KEEP_ME_UNBOUND'",
+      "Click-Btn 'CopyPromptBtn'",
+      "Pump-Wait 50",
+      "Apply-IslandSnapshotJson '{\"ok\":true,\"activeConversationId\":\"\",\"activeConversationTitle\":\"\"}'",
+      "Assert-Eq (Resolve-TargetConvId) '' 'authoritative empty activeConversationId clears target'",
+      "Assert-True (-not $state.CopyPending) 'A->unbound cancels pending copy op'",
+      "Pump-Wait 650",
+      "Assert-Eq $script:clipBuf 'KEEP_ME_UNBOUND' 'late A response after unbound dropped'",
+      "Click-Btn 'CopyPromptBtn'",
+      "Assert-Eq ([string]$el['CopyPromptBtn'].Content) '暂无会话' 'Prompt with no session shows No Session'",
+      "Assert-Eq $script:clipBuf 'KEEP_ME_UNBOUND' 'No Session preserves clipboard'",
+      "Click-Btn 'CopyCompactBtn'",
+      "Assert-Eq ([string]$el['CopyCompactBtn'].Content) '✓ 已复制通用' 'Compact with no session copies local generic'",
+      "Assert-True ($script:clipBuf.StartsWith('/compact 保留当前任务目标')) 'Compact unbound copied generic'",
+      "# 10. Clipboard busy & retry",
+      "Apply-IslandSnapshotJson '{\"ok\":true,\"activeConversationId\":\"conv-alpha-1\",\"activeConversationTitle\":\"Alpha\"}'",
+      "Set-Scenario 'normal'",
+      "$script:clipBuf = 'KEEP_ME_BUSY'",
+      "$script:clipBusy = $true",
+      "Click-Btn 'CopyPromptBtn'",
+      "Pump-Until { -not $state.CopyPending } 4000",
+      "Assert-Eq ([string]$el['CopyPromptBtn'].Content) '剪贴板忙' 'clipboard busy flashes Clip Busy'",
+      "Assert-Eq $script:clipBuf 'KEEP_ME_BUSY' 'clipboard busy preserves existing clipboard'",
+      "$script:clipBusy = $false",
+      "Click-Btn 'CopyPromptBtn'",
+      "Pump-Until { -not $state.CopyPending } 4000",
+      "Assert-Eq ([string]$el['CopyPromptBtn'].Content) '✓ 已复制' 'retry after clipboard unlock succeeds'",
+      "Assert-Eq $script:clipBuf '宝宝，四节交接单 conv-alpha-1' 'retry writes server prompt'",
+      "$netClient.Stop()",
+      "$spring.Dispose()",
+      "try { $singleMutex.ReleaseMutex() } catch {}",
+      "try { $singleMutex.Dispose() } catch {}",
+      "Write-Output 'WPF_SYNC_ALL_OK'",
+      "'@",
+      "$tmpPs = Join-Path ([System.IO.Path]::GetTempPath()) ('agy-island-sync-' + [Guid]::NewGuid().ToString('N') + '.ps1')",
+      "try {",
+      "  [System.IO.File]::WriteAllText($tmpPs, ($headless + \"`r`n\" + $testTail), (New-Object System.Text.UTF8Encoding($true)))",
+      "  & $tmpPs",
+      "} finally { Remove-Item -Force -ErrorAction SilentlyContinue $tmpPs }"
+    ].join("\n");
+
+    const out = await new Promise((resolve, reject) => {
+      execFile(
+        "powershell.exe",
+        ["-NoProfile", "-NonInteractive", "-Command", runtimeHarness],
+        {
+          encoding: "utf8",
+          windowsHide: true,
+          timeout: 30000,
+          env: {
+            ...process.env,
+            TARGET_PS1: POPOUT_ISLAND_WIN_SCRIPT,
+            AGY_DART_ISLAND_API_BASE: mockBase,
+            AGY_DART_ISLAND_TOKEN: "tok-wpf-sync",
+            AGY_DART_ISLAND_DEMO: "0"
+          }
+        },
+        (err, stdout, stderr) => {
+          if (err) {
+            reject(new Error(`${err.message}\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`));
+            return;
+          }
+          resolve(String(stdout || ""));
+        }
+      );
+    });
+
+    assert.ok(out.includes("WPF_SYNC_ALL_OK"), `WPF sync test did not report WPF_SYNC_ALL_OK, got:\n${out}`);
+    const promptReq = seenHandoffReqs.find((r) => r.scenario === "normal" && r.body.includeHandoffPrompt === true);
+    assert.ok(promptReq, "Mock must observe CopyPromptBtn POST with includeHandoffPrompt:true");
+    assert.equal(promptReq.body.mode, "agent");
+    assert.equal(promptReq.body.conversationId, "conv-alpha-1");
+    assert.equal(promptReq.body.conversationConfirmed, true);
+
+    const briefReq = seenHandoffReqs.find((r) => r.scenario === "normal" && r.body.mode === "full");
+    assert.ok(briefReq, "Mock must observe CopyBriefBtn POST with mode:'full'");
+    assert.equal(briefReq.body.includeHandoffPrompt, undefined);
+    assert.equal(briefReq.body.conversationId, "conv-alpha-1");
+
+    const compactReq = seenHandoffReqs.find((r) => r.scenario === "normal" && r.body.mode === "agent" && r.body.includeHandoffPrompt === undefined);
+    assert.ok(compactReq, "Mock must observe CopyCompactBtn POST with mode:'agent' and no includeHandoffPrompt");
+    assert.equal(compactReq.body.conversationId, "conv-alpha-1");
+  } finally {
+    await new Promise((resolve) => mockServer.close(resolve));
+  }
+});

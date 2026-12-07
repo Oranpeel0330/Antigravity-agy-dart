@@ -429,7 +429,8 @@ const HANDOFF_GREETING_EDGE_PUNCT_RE = /^[\s,，、:：!！?？。.\-—~～]+|[
 
 export function sanitizeHandoffGreetingCustom(raw) {
   if (typeof raw !== "string") return "";
-  const cleaned = raw
+  const wellFormed = typeof raw.toWellFormed === "function" ? raw.toWellFormed() : raw;
+  const cleaned = wellFormed
     .replace(/[\x00-\x1f\x7f]/g, " ")
     .replace(/["'`「」『』<>]/g, "")
     .replace(/\s+/g, " ")

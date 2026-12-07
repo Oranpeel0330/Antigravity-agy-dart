@@ -46,6 +46,7 @@ import {
 import {
   closeRuntimeStore,
   createStandaloneServer,
+  formatSemanticHandoffPrompt,
   registerSidecarRoutes
 } from "../sidecars/dashboard/server.mjs";
 import { readDashboardHtml } from "./helpers/dashboard-html.mjs";
@@ -11561,4 +11562,324 @@ test("v1.7.3-21: Dashboard UI greeting presets, custom fallback, focus guard, an
   assert.equal(copiedPopout.length, 1);
   assert.ok(copiedPopout[0].startsWith("战友，请为新窗口写一份可直接使用的 Markdown 交接单"));
   assert.ok(copiedPopout[0].includes("但交接单正文的第一个词必须是「战友」（第一句直接以「战友，」开头）"));
+});
+
+test("v1.7.3-22: Shared handoff-prompt.js parity, POST/SidecarApp includeHandoffPrompt contract & lone-surrogate sanitization", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-handoff-sync-"));
+  const dbPath = path.join(tmpDir, "ctx.sqlite");
+  const prevDb = process.env.AGY_DART_DB_PATH;
+  const prevToken = process.env.AGY_DART_SIDECAR_TOKEN;
+  const prevNoPopout = process.env.AGY_DART_SUPPRESS_POPOUT;
+  process.env.AGY_DART_DB_PATH = dbPath;
+  process.env.AGY_DART_SIDECAR_TOKEN = "sync-test-token-22";
+  process.env.AGY_DART_SUPPRESS_POPOUT = "1";
+
+  let serverHandle = null;
+  t.after(async () => {
+    if (serverHandle) {
+      await new Promise((resolve) => serverHandle.close(resolve));
+    }
+    closeRuntimeStore();
+    if (prevDb === undefined) delete process.env.AGY_DART_DB_PATH;
+    else process.env.AGY_DART_DB_PATH = prevDb;
+    if (prevToken === undefined) delete process.env.AGY_DART_SIDECAR_TOKEN;
+    else process.env.AGY_DART_SIDECAR_TOKEN = prevToken;
+    if (prevNoPopout === undefined) delete process.env.AGY_DART_SUPPRESS_POPOUT;
+    else process.env.AGY_DART_SUPPRESS_POPOUT = prevNoPopout;
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  // 1. Exact parity between Node shared formatSemanticHandoffPrompt and Browser VM buildSemanticHandoffPrompt
+  const convId = "conv-sync-parity-01";
+  const emojiBoundaryFile = `${"a".repeat(156)}🚀tail-after-emoji.js`;
+  const fixedSnapshot = {
+    ok: true,
+    scope: "conversation",
+    mode: "agent",
+    confirmedConversation: true,
+    secretRedactionEnabled: true,
+    conversationId: convId,
+    markdown: "# Fact Brief Parity",
+    summary: "branch=feat/island-sync",
+    bytes: 19,
+    truncated: false,
+    anchors: {
+      confirmed: true,
+      conversationId: convId,
+      sessionId: "sess-cp-01",
+      sampledAt: "2026-12-06T12:00:00.000Z",
+      workspace: "E:/work/agy-dart",
+      branch: "feat/island-sync",
+      gitHead: "20b4f69",
+      gitHeadStatus: "commit",
+      gitDirtyEntries: 3,
+      artifacts: [{ name: "implementation_plan.md", path: "/brain/conv-sync-parity-01/implementation_plan.md" }],
+      nextTasks: ["[/] Verify ````quad```` fences\nwith newline", "[ ] Check lone \uD83D high & \uDE80 low"],
+      modifiedFiles: ["src/a.js", "src/secret-AKIA0123456789ABCDEF.js", emojiBoundaryFile],
+      modifiedFileCount: 5,
+      failingChecks: [{ kind: "test", command: "node -e \"console.log(`hi`)\"", firstErrorLine: "Err ```js boom", sourceId: "src_1" }],
+      passingChecks: [{ kind: "build", command: "npm run build -- `fast`", summary: "ok ```pass", sourceId: "src_2" }],
+      recentSources: [{ id: "src_1", label: "log ````quad````" }],
+      stallSummary: "waiting\non tool",
+      resumeSameWindow: "ctx_resume({})",
+      resumeCrossWindow: 'ctx_resume({ sessionId: "AKIA0123456789ABCDEF" })'
+    }
+  };
+
+  const copiedUi = [];
+  const { ctx: uiCtx } = createDashboardVmSandbox({
+    copiedOut: copiedUi,
+    fetchImpl: async (url) => {
+      if (url === "/api/handoff") {
+        return { ok: true, status: 200, json: async () => fixedSnapshot };
+      }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+  });
+
+  const greetingCases = [
+    { mode: "baby", custom: "", expectZh: "宝宝，", expectEn: "Sweetie, " },
+    { mode: "partner", custom: "", expectZh: "伙伴，", expectEn: "Partner, " },
+    { mode: "wingman", custom: "", expectZh: "战友，", expectEn: "Wingman, " },
+    { mode: "none", custom: "", expectZh: "请为新窗口写一份可直接使用的 Markdown 交接单", expectEn: "Please write a ready-to-use Markdown handoff brief" },
+    { mode: "custom", custom: '  "船长\uD83D"， ', expectZh: "船长\uFFFD，", expectEn: "船长\uFFFD, " }
+  ];
+
+  for (const redactionEnabled of [true, false]) {
+    const snap = { ...fixedSnapshot, secretRedactionEnabled: redactionEnabled };
+    for (const g of greetingCases) {
+      for (const lang of ["zh", "en"]) {
+        const nodePrompt = formatSemanticHandoffPrompt(snap, lang, g);
+        const uiPrompt = vm.runInContext(
+          `buildSemanticHandoffPrompt(${JSON.stringify(snap)}, ${JSON.stringify(lang)}, ${JSON.stringify(g)});`,
+          uiCtx
+        );
+        assert.equal(nodePrompt, uiPrompt, `Parity mismatch for lang=${lang}, mode=${g.mode}, redaction=${redactionEnabled}`);
+        assert.equal(hasLoneSurrogate(nodePrompt), false, `Prompt must never contain lone surrogates (${lang}/${g.mode}/${redactionEnabled})`);
+        assert.ok(nodePrompt.startsWith(lang === "zh" ? g.expectZh : g.expectEn), `Expected greeting prefix for ${lang}/${g.mode}`);
+        assert.ok(nodePrompt.includes(lang === "zh" ? "执行规则：" : "Rules:"), "Must preserve rules section");
+        assert.ok(nodePrompt.includes(lang === "zh" ? "（4）接手后的 1–3 个具体动作" : "(4) 1–3 concrete next actions"), "Must preserve 4-section template");
+        assert.ok(nodePrompt.includes("``node -e \"console.log(`hi`)\"``"), "Must preserve dynamic backtick wrapping");
+        if (redactionEnabled) {
+          assert.ok(!nodePrompt.includes("AKIA0123456789ABCDEF"), "Must redact secret in modifiedFiles and strip secret resumeCrossWindow when redaction ON");
+          assert.ok(nodePrompt.includes("[REDACTED:AWS_ACCESS_KEY]"), "Must include redacted placeholder in modifiedFiles");
+          assert.ok(!nodePrompt.includes("ctx_resume({ sessionId:"), "Must omit sensitive resumeCrossWindow when redaction ON");
+        } else {
+          assert.ok(nodePrompt.includes('ctx_resume({ sessionId: "AKIA0123456789ABCDEF" })'), "Must keep resumeCrossWindow when redaction OFF");
+        }
+      }
+    }
+  }
+
+  // Unborn & non-git anchor checks
+  const unbornSnap = {
+    ...fixedSnapshot,
+    anchors: { ...fixedSnapshot.anchors, gitHead: "", gitHeadStatus: "unborn", gitDirtyEntries: null }
+  };
+  assert.ok(formatSemanticHandoffPrompt(unbornSnap, "zh", { mode: "none" }).includes("HEAD 尚无提交"));
+  assert.ok(formatSemanticHandoffPrompt(unbornSnap, "en", { mode: "none" }).includes("HEAD No commits yet"));
+  assert.ok(formatSemanticHandoffPrompt(unbornSnap, "en", { mode: "none" }).includes("Dirty Entries (`status --porcelain=v1 -b -z --untracked-files=normal`): Unknown"));
+
+  // Mid-debounce unsaved custom greeting in browser UI is used immediately by copyHandoffPrompt()
+  vm.runInContext(
+    `selectedConvOverride = ${JSON.stringify(convId)};
+     cachedKv = { cacheTemperature: 'warm' };
+     setLanguage('zh');
+     toggleHandoffDrawer(true);`,
+    uiCtx
+  );
+  await new Promise((r) => setTimeout(r, 25));
+  vm.runInContext(`handleHandoffGreetingCustomInput('小助手');`, uiCtx);
+  await vm.runInContext("copyHandoffPrompt();", uiCtx);
+  assert.equal(copiedUi.length, 1);
+  assert.ok(copiedUi[0].startsWith("小助手，请为新窗口写一份可直接使用的 Markdown 交接单"), "Mid-debounce custom greeting must apply immediately on browser copy");
+
+  // 2. Full brief lone-surrogate sanitization preserves byte/truncation semantics
+  const loneStore = new ContextModeStore(dbPath);
+  loneStore.recordModifiedFiles(convId, [`src/lone-\uD83D-file.js`], { worktree: tmpDir, tool: "apply_edits" });
+  loneStore.recordVerificationResult(convId, {
+    kind: "test",
+    command: `npm test \uDE80`,
+    ok: false,
+    summary: `failed \uD83D summary`
+  });
+  const fullBrief = buildHandoffBrief({
+    store: loneStore,
+    mode: "full",
+    conversationId: convId,
+    conversationConfirmed: true,
+    sessionId: convId,
+    scope: "conversation",
+    maxBytes: 5800
+  });
+  assert.equal(hasLoneSurrogate(fullBrief.markdown), false, "full.markdown must not contain lone surrogates");
+  assert.equal(hasLoneSurrogate(fullBrief.summary), false, "full.summary must not contain lone surrogates");
+  assert.equal(fullBrief.bytes, Buffer.byteLength(fullBrief.markdown, "utf8"), "full.bytes must match UTF-8 byte length");
+  assert.equal(fullBrief.truncated, false);
+  const tinyFull = buildHandoffBrief({
+    store: loneStore,
+    mode: "full",
+    conversationId: convId,
+    conversationConfirmed: true,
+    sessionId: convId,
+    scope: "conversation",
+    maxBytes: 260
+  });
+  assert.equal(tinyFull.truncated, true);
+  assert.ok(tinyFull.bytes <= 260 && tinyFull.bytes === Buffer.byteLength(tinyFull.markdown, "utf8"));
+  assert.equal(hasLoneSurrogate(tinyFull.markdown), false);
+
+  // Greeting store sanitization strips lone surrogates too
+  const savedLoneGreeting = loneStore.setHandoffGreetingPref({ mode: "custom", custom: "伙伴\uD83D🚀\uDE80" });
+  assert.equal(hasLoneSurrogate(savedLoneGreeting.custom), false, "Saved custom greeting must not contain lone surrogates");
+  assert.ok(savedLoneGreeting.custom.includes("🚀"), "Valid emoji surrogate pair must be preserved in custom greeting");
+  loneStore.setHandoffGreetingPref({ mode: "partner", custom: "" });
+  loneStore.close();
+
+  // 3. Standalone HTTP + SidecarApp /api/handoff includeHandoffPrompt contract
+  closeRuntimeStore();
+  const token = "sync-test-token-22-0123456789abcdef";
+  serverHandle = createStandaloneServer({
+    csrfToken: token,
+    watchdogOptions: {
+      findTranscriptFn: () => null,
+      notifyFn: () => {},
+      focusFn: () => ({ dispatched: false })
+    }
+  });
+  await new Promise((resolve) => serverHandle.listen(0, "127.0.0.1", resolve));
+  const port = serverHandle.address().port;
+  const authHeaders = { "X-Agy-Dart-Token": token };
+
+  // 3a. Confirmed agent + includeHandoffPrompt:true returns handoffPrompt { zh, en } matching UI VM & store greeting
+  const resAgentPrompt = await httpJsonRequest(port, "/api/handoff", {
+    method: "POST",
+    headers: authHeaders,
+    body: { scope: "conversation", conversationId: convId, conversationConfirmed: true, mode: "agent", includeHandoffPrompt: true }
+  });
+  assert.equal(resAgentPrompt.status, 200);
+  assert.equal(resAgentPrompt.json.confirmedConversation, true);
+  assert.ok(resAgentPrompt.json.handoffPrompt && typeof resAgentPrompt.json.handoffPrompt === "object");
+  assert.equal(
+    resAgentPrompt.json.handoffPrompt.zh,
+    vm.runInContext(`buildSemanticHandoffPrompt(${JSON.stringify(resAgentPrompt.json)}, "zh", { mode: "partner", custom: "" });`, uiCtx)
+  );
+  assert.equal(
+    resAgentPrompt.json.handoffPrompt.en,
+    vm.runInContext(`buildSemanticHandoffPrompt(${JSON.stringify(resAgentPrompt.json)}, "en", { mode: "partner", custom: "" });`, uiCtx)
+  );
+  assert.ok(resAgentPrompt.json.handoffPrompt.zh.startsWith("伙伴，请为新窗口写一份"));
+  assert.ok(resAgentPrompt.json.handoffPrompt.en.startsWith("Partner, please write a ready-to-use"));
+
+  // 3b. Omitted or false includeHandoffPrompt preserves legacy shape (no handoffPrompt key)
+  const resAgentOmit = await httpJsonRequest(port, "/api/handoff", {
+    method: "POST",
+    headers: authHeaders,
+    body: { scope: "conversation", conversationId: convId, conversationConfirmed: true, mode: "agent" }
+  });
+  assert.equal(resAgentOmit.status, 200);
+  assert.equal(Object.hasOwn(resAgentOmit.json, "handoffPrompt"), false);
+
+  const resAgentFalse = await httpJsonRequest(port, "/api/handoff", {
+    method: "POST",
+    headers: authHeaders,
+    body: { scope: "conversation", conversationId: convId, conversationConfirmed: true, mode: "agent", includeHandoffPrompt: false }
+  });
+  assert.equal(resAgentFalse.status, 200);
+  assert.equal(Object.hasOwn(resAgentFalse.json, "handoffPrompt"), false);
+
+  // 3c. full mode & GET never emit handoffPrompt; GET with query includeHandoffPrompt=true returns 400
+  const resFull = await httpJsonRequest(port, "/api/handoff", {
+    method: "POST",
+    headers: authHeaders,
+    body: { scope: "conversation", conversationId: convId, conversationConfirmed: true, mode: "full", includeHandoffPrompt: true }
+  });
+  assert.equal(resFull.status, 200);
+  assert.equal(Object.hasOwn(resFull.json, "handoffPrompt"), false);
+  assert.ok(resFull.json.markdown.includes("# agy-dart Handoff Brief"));
+
+  const resGet = await httpJsonRequest(port, `/api/handoff?scope=conversation&conversationId=${convId}`, {
+    method: "GET",
+    headers: authHeaders
+  });
+  assert.equal(resGet.status, 200);
+  assert.equal(Object.hasOwn(resGet.json, "handoffPrompt"), false);
+
+  const resGetBadFlag = await httpJsonRequest(port, `/api/handoff?scope=conversation&includeHandoffPrompt=true`, {
+    method: "GET",
+    headers: authHeaders
+  });
+  assert.equal(resGetBadFlag.status, 400);
+
+  // 3d. Unconfirmed / reserved ID / sessionId-only / scope=app with includeHandoffPrompt:true -> empty strings
+  for (const unconfBody of [
+    { scope: "conversation", conversationId: convId, conversationConfirmed: false, mode: "agent", includeHandoffPrompt: true },
+    { scope: "conversation", conversationId: "default", mode: "agent", includeHandoffPrompt: true },
+    { scope: "conversation", conversationId: "__unbound__", mode: "agent", includeHandoffPrompt: true },
+    { scope: "conversation", sessionId: convId, mode: "agent", includeHandoffPrompt: true },
+    { scope: "app", mode: "agent", includeHandoffPrompt: true }
+  ]) {
+    const r = await httpJsonRequest(port, "/api/handoff", {
+      method: "POST",
+      headers: authHeaders,
+      body: unconfBody
+    });
+    assert.equal(r.status, 200, `Expected 200 for ${JSON.stringify(unconfBody)}`);
+    assert.equal(r.json.confirmedConversation, false);
+    assert.deepEqual(r.json.handoffPrompt, { zh: "", en: "" }, `Unconfirmed request must return empty handoffPrompt: ${JSON.stringify(unconfBody)}`);
+  }
+
+  // 3e. Invalid includeHandoffPrompt types -> 400 on HTTP AND SidecarApp
+  for (const badVal of ["true", 1, null, {}]) {
+    const r = await httpJsonRequest(port, "/api/handoff", {
+      method: "POST",
+      headers: authHeaders,
+      body: { scope: "conversation", conversationId: convId, mode: "agent", includeHandoffPrompt: badVal }
+    });
+    assert.equal(r.status, 400, `HTTP must reject non-boolean includeHandoffPrompt=${JSON.stringify(badVal)}`);
+  }
+
+  // 3f. SidecarApp app.api("/api/handoff") enforces identical rules
+  const apiHandlers = new Map();
+  const fakeApp = {
+    config: { conversationId: convId },
+    api(route, fn) {
+      apiHandlers.set(route, fn);
+    },
+    page() {}
+  };
+  registerSidecarRoutes(fakeApp, { registerUiAssets: false });
+  const sidecarHandoff = apiHandlers.get("/api/handoff");
+  assert.equal(typeof sidecarHandoff, "function");
+
+  const scOk = sidecarHandoff({ scope: "conversation", conversationId: convId, conversationConfirmed: true, mode: "agent", includeHandoffPrompt: true });
+  assert.equal(scOk.ok, true);
+  assert.equal(
+    scOk.handoffPrompt.zh,
+    vm.runInContext(`buildSemanticHandoffPrompt(${JSON.stringify(scOk)}, "zh", { mode: "partner", custom: "" });`, uiCtx)
+  );
+  assert.equal(
+    scOk.handoffPrompt.en,
+    vm.runInContext(`buildSemanticHandoffPrompt(${JSON.stringify(scOk)}, "en", { mode: "partner", custom: "" });`, uiCtx)
+  );
+  assert.equal(
+    scOk.handoffPrompt.zh.replace(scOk.sampledAt, "<TS>"),
+    resAgentPrompt.json.handoffPrompt.zh.replace(resAgentPrompt.json.sampledAt, "<TS>")
+  );
+  assert.equal(
+    scOk.handoffPrompt.en.replace(scOk.sampledAt, "<TS>"),
+    resAgentPrompt.json.handoffPrompt.en.replace(resAgentPrompt.json.sampledAt, "<TS>")
+  );
+
+  const scOmit = sidecarHandoff({ scope: "conversation", conversationId: convId, conversationConfirmed: true, mode: "agent" });
+  assert.equal(Object.hasOwn(scOmit, "handoffPrompt"), false);
+
+  const scFull = sidecarHandoff({ scope: "conversation", conversationId: convId, conversationConfirmed: true, mode: "full", includeHandoffPrompt: true });
+  assert.equal(Object.hasOwn(scFull, "handoffPrompt"), false);
+
+  const scUnconf = sidecarHandoff({ scope: "conversation", conversationId: convId, conversationConfirmed: false, mode: "agent", includeHandoffPrompt: true });
+  assert.deepEqual(scUnconf.handoffPrompt, { zh: "", en: "" });
+
+  const scBad = sidecarHandoff({ scope: "conversation", conversationId: convId, mode: "agent", includeHandoffPrompt: "yes" });
+  assert.equal(scBad.status || scBad.statusCode, 400);
 });

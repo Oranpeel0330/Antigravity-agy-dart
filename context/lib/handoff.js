@@ -127,7 +127,11 @@ function formatDurationCompact(sec) {
 
 function sanitizeInline(val, maxBytes = 240) {
   if (val === null || val === undefined) return "";
-  const flat = String(val).replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
+  let s = String(val);
+  if (typeof s.toWellFormed === "function") {
+    s = s.toWellFormed();
+  }
+  const flat = s.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim();
   return Buffer.byteLength(flat, "utf8") > maxBytes ? `${truncateUtf8Safe(flat, Math.max(8, maxBytes - 3))}...` : flat;
 }
 

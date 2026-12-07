@@ -21,7 +21,30 @@ std::string NormalizeWatermark(std::string_view raw) {
   return "ok";
 }
 
+std::wstring MakeGenericCompactCommand(bool isZh) {
+  return isZh
+    ? L"/compact 保留当前任务目标、用户红线约束、已修改文件与未通过测试；丢弃中间翻文件与旧试错日志；压缩后调用 ctx_resume({}) 继续当前任务。"
+    : L"/compact Preserve current task goal, user constraints, modified files, and failing checks; Drop exploratory reads and stale logs; call ctx_resume({}) after compacting and continue.";
+}
+
 } // namespace
+
+bool IsValidTargetConvId(std::string_view raw) {
+  std::string s = TrimAscii(raw);
+  if (s.empty() || s.size() > 160) return false;
+  if (s.find("..") != std::string::npos) return false;
+  std::string low = ToLowerAscii(s);
+  if (low == "default" || low == "app" || low == "all" || low == "lifetime" ||
+      low == "session" || low == "__unbound__" || low == "null" || low == "undefined") {
+    return false;
+  }
+  for (unsigned char c : s) {
+    bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+    if (!ok) return false;
+  }
+  return true;
+}
 
 int64_t NowUtcMs() {
   FILETIME ft{};
@@ -55,7 +78,7 @@ void IslandState::InitFromConfig(const IslandConfig& cfg, int64_t nowMs) {
   showQuota = cfg.initShowQuota;
   hostOnly = cfg.initHostOnly;
   autoLaunch = cfg.initAutoLaunch;
-  activeConvId = cfg.initConvId;
+  activeConvId = IsValidTargetConvId(cfg.initConvId) ? TrimAscii(cfg.initConvId) : "";
   ttlSyncedAtMs = nowMs;
   if (isDemoMode) {
     ApplyDemoSeed(nowMs);
@@ -89,8 +112,9 @@ void IslandState::ApplyDemoSeed(int64_t nowMs) {
 }
 
 std::string IslandState::ResolveTargetConvId() const {
-  if (!autoFollow && !lockedConvId.empty()) return lockedConvId;
-  return activeConvId;
+  if (!autoFollow && IsValidTargetConvId(lockedConvId)) return TrimAscii(lockedConvId);
+  if (IsValidTargetConvId(activeConvId)) return TrimAscii(activeConvId);
+  return "";
 }
 
 int IslandState::ComputeLiveTtl(int64_t nowMs) const {
@@ -323,20 +347,27 @@ SnapshotApplyOutcome IslandState::ApplySnapshotJson(std::string_view rawJson, in
 
   std::string prevWatermark = watermark;
   int prevKeepUsed = keepaliveUsed;
+  std::string prevTargetConv = ResolveTargetConvId();
+  std::string prevTitle = activeConvTitle;
 
   std::string snapConvId;
+  bool hasSnapConvField = snap.Has("activeConversationId");
   if (const JsonValue* cid = snap.Get("activeConversationId"); cid && cid->IsString()) {
-    snapConvId = cid->strVal;
+    snapConvId = TrimAscii(cid->strVal);
   }
-  if (!snapConvId.empty() && autoFollow) {
-    activeConvId = snapConvId;
+  if (hasSnapConvField && autoFollow) {
+    activeConvId = IsValidTargetConvId(snapConvId) ? snapConvId : "";
   }
   if (const JsonValue* titleVal = snap.Get("activeConversationTitle")) {
     bool canApplyTitle = autoFollow || lockedConvId.empty() || (snapConvId == lockedConvId);
     if (canApplyTitle) {
       activeConvTitle = titleVal->IsString() ? TrimAscii(titleVal->strVal) : "";
     }
+  } else if (hasSnapConvField && autoFollow && activeConvId.empty()) {
+    activeConvTitle.clear();
   }
+  out.targetConvChanged = (ResolveTargetConvId() != prevTargetConv);
+  out.titleChanged = (activeConvTitle != prevTitle);
   if (const JsonValue* phase = snap.Get("activePhase"); phase && phase->IsString() && !phase->strVal.empty()) {
     activePhase = phase->strVal;
   }
@@ -553,6 +584,330 @@ JsonValue IslandState::BuildLegacyMergedSnapshot(
   merged.Set("ttlMaxSec", JsonValue::MakeInt(std::max(30, ttlMaxVal)));
   merged.Set("keepalive", std::move(kaObj));
   return merged;
+}
+
+CopyUiEffect CopyActionController::OnContextChanged(const IslandState& state) {
+  CopyUiEffect eff{};
+  ++targetEpoch_;
+  if (pending_) {
+    pending_ = false;
+    activeOpSeq_ = 0;
+    activeBtn_ = FlashButtonId::None;
+    activeConvId_.clear();
+    activeCompactFallback_.clear();
+    eff.stopDeadlineTimer = true;
+    eff.clearFlash = true;
+    eff.scheduleCollapseCheck = true;
+  } else if (state.flashedBtn != FlashButtonId::None) {
+    eff.clearFlash = true;
+  }
+  return eff;
+}
+
+CopyUiEffect CopyActionController::CancelAll() {
+  CopyUiEffect eff{};
+  ++targetEpoch_;
+  ++nextOpSeq_;
+  if (pending_) {
+    pending_ = false;
+    activeOpSeq_ = 0;
+    activeBtn_ = FlashButtonId::None;
+    activeConvId_.clear();
+    activeCompactFallback_.clear();
+    eff.stopDeadlineTimer = true;
+    eff.clearFlash = true;
+  }
+  return eff;
+}
+
+CopyUiEffect CopyActionController::Trigger(
+    FlashButtonId btn,
+    const IslandState& state,
+    bool hasNetClient,
+    const ClipboardWriteFn& writeClipboard) {
+  CopyUiEffect eff{};
+  if (btn == FlashButtonId::None) return eff;
+  bool isZh = state.IsZh();
+
+  auto writeAndFeedback = [&](std::wstring_view text, const char* okKey) {
+    bool wrote = writeClipboard ? writeClipboard(text) : false;
+    eff.hasFlash = true;
+    eff.flashBtn = btn;
+    eff.flashText = GetUiText(wrote ? okKey : "copyClipErr", isZh);
+    eff.isBusyFlash = false;
+    eff.focusHoldMs = kFeedbackHoldMs;
+    eff.scheduleCollapseCheck = true;
+  };
+
+  if (state.isDemoMode) {
+    if (pending_) {
+      pending_ = false;
+      activeOpSeq_ = 0;
+      eff.stopDeadlineTimer = true;
+    }
+    ++nextOpSeq_;
+    if (btn == FlashButtonId::CopyPrompt) {
+      writeAndFeedback(L"[agy-dart] Handoff Prompt Demo", "copied");
+    } else if (btn == FlashButtonId::CopyBrief) {
+      writeAndFeedback(L"[agy-dart] Live Brief Demo", "copied");
+    } else if (btn == FlashButtonId::CopyCompact) {
+      writeAndFeedback(MakeGenericCompactCommand(isZh), "copied");
+    }
+    return eff;
+  }
+
+  std::string cid = state.ResolveTargetConvId();
+
+  if (pending_ &&
+      activeBtn_ == btn &&
+      activeConvId_ == cid &&
+      activeIsZh_ == isZh &&
+      activeEpoch_ == targetEpoch_) {
+    // Coalesce duplicate in-flight click for identical (button, target, lang, epoch)
+    return eff;
+  }
+
+  if (cid.empty()) {
+    if (pending_) {
+      pending_ = false;
+      activeOpSeq_ = 0;
+      activeBtn_ = FlashButtonId::None;
+      activeConvId_.clear();
+      activeCompactFallback_.clear();
+      eff.stopDeadlineTimer = true;
+    }
+    ++nextOpSeq_;
+    if (btn == FlashButtonId::CopyCompact) {
+      writeAndFeedback(MakeGenericCompactCommand(isZh), "copiedGeneric");
+    } else {
+      eff.hasFlash = true;
+      eff.flashBtn = btn;
+      eff.flashText = GetUiText("copyFail", isZh);
+      eff.isBusyFlash = false;
+      eff.focusHoldMs = kFeedbackHoldMs;
+      eff.scheduleCollapseCheck = true;
+    }
+    return eff;
+  }
+
+  if (!hasNetClient) {
+    if (pending_) {
+      pending_ = false;
+      activeOpSeq_ = 0;
+      activeBtn_ = FlashButtonId::None;
+      activeConvId_.clear();
+      activeCompactFallback_.clear();
+      eff.stopDeadlineTimer = true;
+    }
+    ++nextOpSeq_;
+    if (btn == FlashButtonId::CopyCompact) {
+      writeAndFeedback(MakeGenericCompactCommand(isZh), "copiedGeneric");
+    } else {
+      eff.hasFlash = true;
+      eff.flashBtn = btn;
+      eff.flashText = GetUiText("copyErr", isZh);
+      eff.isBusyFlash = false;
+      eff.focusHoldMs = kFeedbackHoldMs;
+      eff.scheduleCollapseCheck = true;
+    }
+    return eff;
+  }
+
+  int opSeq = ++nextOpSeq_;
+  pending_ = true;
+  activeOpSeq_ = opSeq;
+  activeBtn_ = btn;
+  activeConvId_ = cid;
+  activeIsZh_ = isZh;
+  activeEpoch_ = targetEpoch_;
+  activeCompactFallback_ = (btn == FlashButtonId::CopyCompact) ? MakeGenericCompactCommand(isZh) : L"";
+
+  JsonValue body = JsonValue::MakeObject();
+  body.Set("scope", JsonValue::MakeString("conversation"));
+  body.Set("conversationId", JsonValue::MakeString(cid));
+  body.Set("conversationConfirmed", JsonValue::MakeBool(true));
+  if (btn == FlashButtonId::CopyPrompt) {
+    body.Set("mode", JsonValue::MakeString("agent"));
+    body.Set("includeHandoffPrompt", JsonValue::MakeBool(true));
+  } else if (btn == FlashButtonId::CopyBrief) {
+    body.Set("mode", JsonValue::MakeString("full"));
+  } else if (btn == FlashButtonId::CopyCompact) {
+    body.Set("mode", JsonValue::MakeString("agent"));
+  }
+
+  eff.hasFlash = true;
+  eff.flashBtn = btn;
+  eff.flashText = GetUiText("copyBusy", isZh);
+  eff.isBusyFlash = true;
+  eff.stopCollapseTimer = true;
+  eff.startDeadlineTimer = true;
+  eff.deadlineMs = kHandoffTimeoutMs;
+  eff.startRequest = true;
+  eff.request.opSeq = opSeq;
+  eff.request.btn = btn;
+  eff.request.route = "/api/handoff";
+  eff.request.payload = std::move(body);
+  eff.request.timeoutMs = kHandoffTimeoutMs;
+  return eff;
+}
+
+CopyUiEffect CopyActionController::OnHttpResponse(
+    int opSeq,
+    const JsonValue* snap,
+    const IslandState& state,
+    const ClipboardWriteFn& writeClipboard) {
+  CopyUiEffect eff{};
+  if (!pending_ || opSeq != activeOpSeq_ || activeEpoch_ != targetEpoch_ ||
+      state.IsZh() != activeIsZh_ || state.ResolveTargetConvId() != activeConvId_) {
+    return eff;
+  }
+
+  FlashButtonId btn = activeBtn_;
+  std::string expectedCid = activeConvId_;
+  bool isZh = activeIsZh_;
+  std::wstring compactFallback = activeCompactFallback_;
+
+  pending_ = false;
+  activeOpSeq_ = 0;
+  activeBtn_ = FlashButtonId::None;
+  activeConvId_.clear();
+  activeCompactFallback_.clear();
+
+  eff.stopDeadlineTimer = true;
+  eff.focusHoldMs = kFeedbackHoldMs;
+  eff.scheduleCollapseCheck = true;
+
+  auto finishClip = [&](std::wstring_view text, const char* okKey) {
+    bool wrote = writeClipboard ? writeClipboard(text) : false;
+    eff.hasFlash = true;
+    eff.flashBtn = btn;
+    eff.flashText = GetUiText(wrote ? okKey : "copyClipErr", isZh);
+    eff.isBusyFlash = false;
+  };
+
+  auto finishError = [&](const char* errKey) {
+    eff.hasFlash = true;
+    eff.flashBtn = btn;
+    eff.flashText = GetUiText(errKey, isZh);
+    eff.isBusyFlash = false;
+  };
+
+  if (btn == FlashButtonId::CopyPrompt) {
+    if (!snap || !snap->IsObject()) {
+      finishError("copyErr");
+      return eff;
+    }
+    PromptResolveResult pr = ResolvePromptFromHandoff(*snap, expectedCid, isZh);
+    if (pr.status == PromptResolveStatus::ServerPrompt && !pr.text.empty()) {
+      finishClip(pr.text, "copied");
+    } else if (pr.status == PromptResolveStatus::LegacyCompatPrompt && !pr.text.empty()) {
+      finishClip(pr.text, "copiedCompat");
+    } else if (pr.status == PromptResolveStatus::Unconfirmed) {
+      finishError("copyFail");
+    } else {
+      finishError("copyErr");
+    }
+    return eff;
+  }
+
+  if (btn == FlashButtonId::CopyBrief) {
+    if (!snap || !snap->IsObject()) {
+      finishError("copyErr");
+      return eff;
+    }
+    if (const JsonValue* okVal = snap->Get("ok"); okVal && !okVal->AsBool(false)) {
+      finishError("copyErr");
+      return eff;
+    }
+    const JsonValue* scopeVal = snap->Get("scope");
+    const JsonValue* convVal = snap->Get("conversationId");
+    if (!scopeVal || !scopeVal->IsString() || TrimAscii(scopeVal->strVal) != "conversation" ||
+        !convVal || !convVal->IsString() || TrimAscii(convVal->strVal) != expectedCid) {
+      finishError("copyErr");
+      return eff;
+    }
+    const JsonValue* md = snap->Get("markdown");
+    if (!md || !md->IsString() || TrimAscii(md->strVal).empty()) {
+      finishError("copyErr");
+      return eff;
+    }
+    finishClip(Utf8ToWide(md->strVal), "copied");
+    return eff;
+  }
+
+  if (btn == FlashButtonId::CopyCompact) {
+    if (!snap || !snap->IsObject() ||
+        (snap->Has("ok") && !snap->Get("ok")->AsBool(false))) {
+      finishClip(compactFallback, "copiedGeneric");
+      return eff;
+    }
+    const JsonValue* scopeVal = snap->Get("scope");
+    const JsonValue* convVal = snap->Get("conversationId");
+    if (!scopeVal || !scopeVal->IsString() || TrimAscii(scopeVal->strVal) != "conversation" ||
+        !convVal || !convVal->IsString() || TrimAscii(convVal->strVal) != expectedCid) {
+      finishError("copyErr");
+      return eff;
+    }
+    std::wstring cmd;
+    if (const JsonValue* cc = snap->Get("compactCommand"); cc && cc->IsObject()) {
+      const char* pref = isZh ? "zh" : "en";
+      if (const JsonValue* v = cc->Get(pref); v && v->IsString() && !TrimAscii(v->strVal).empty()) {
+        cmd = Utf8ToWide(v->strVal);
+      } else if (const JsonValue* vZh = cc->Get("zh"); vZh && vZh->IsString() && !TrimAscii(vZh->strVal).empty()) {
+        cmd = Utf8ToWide(vZh->strVal);
+      } else if (const JsonValue* vEn = cc->Get("en"); vEn && vEn->IsString() && !TrimAscii(vEn->strVal).empty()) {
+        cmd = Utf8ToWide(vEn->strVal);
+      }
+    }
+    if (!cmd.empty()) {
+      finishClip(cmd, "copied");
+    } else {
+      finishClip(compactFallback, "copiedGeneric");
+    }
+    return eff;
+  }
+
+  return eff;
+}
+
+CopyUiEffect CopyActionController::OnDeadlineTimeout(
+    int opSeq,
+    const IslandState& state,
+    const ClipboardWriteFn& writeClipboard) {
+  CopyUiEffect eff{};
+  if (!pending_ || opSeq != activeOpSeq_ || activeEpoch_ != targetEpoch_ ||
+      state.IsZh() != activeIsZh_ || state.ResolveTargetConvId() != activeConvId_) {
+    return eff;
+  }
+
+  FlashButtonId btn = activeBtn_;
+  bool isZh = activeIsZh_;
+  std::wstring compactFallback = activeCompactFallback_;
+
+  pending_ = false;
+  activeOpSeq_ = 0;
+  activeBtn_ = FlashButtonId::None;
+  activeConvId_.clear();
+  activeCompactFallback_.clear();
+  ++nextOpSeq_;
+
+  eff.stopDeadlineTimer = true;
+  eff.focusHoldMs = kFeedbackHoldMs;
+  eff.scheduleCollapseCheck = true;
+
+  if (btn == FlashButtonId::CopyCompact) {
+    bool wrote = writeClipboard ? writeClipboard(compactFallback) : false;
+    eff.hasFlash = true;
+    eff.flashBtn = btn;
+    eff.flashText = GetUiText(wrote ? "copiedGeneric" : "copyClipErr", isZh);
+    eff.isBusyFlash = false;
+  } else {
+    eff.hasFlash = true;
+    eff.flashBtn = btn;
+    eff.flashText = GetUiText("copyTimeout", isZh);
+    eff.isBusyFlash = false;
+  }
+  return eff;
 }
 
 } // namespace island

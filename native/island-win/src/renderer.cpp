@@ -117,6 +117,9 @@ public:
     return S_OK;
   }
 
+  bool HasFontMetrics() const { return hasFm_; }
+  const DWRITE_FONT_METRICS& FontMetrics() const { return fm_; }
+
   // IDWriteTextRenderer
   HRESULT STDMETHODCALLTYPE DrawGlyphRun(
       void*,
@@ -127,6 +130,10 @@ public:
       DWRITE_GLYPH_RUN_DESCRIPTION const*,
       IUnknown*) override {
     if (!factory_ || !glyphRun || !glyphRun->fontFace || glyphRun->glyphCount == 0) return S_OK;
+    if (!hasFm_) {
+      glyphRun->fontFace->GetMetrics(&fm_);
+      hasFm_ = true;
+    }
 
     ComPtr<ID2D1PathGeometry> pathGeo;
     HRESULT hr = factory_->CreatePathGeometry(pathGeo.GetAddressOf());
@@ -172,6 +179,8 @@ public:
 private:
   ID2D1Factory* factory_ = nullptr;
   std::vector<ID2D1Geometry*> geos_;
+  DWRITE_FONT_METRICS fm_{};
+  bool hasFm_ = false;
 };
 
 } // namespace
@@ -207,6 +216,34 @@ bool IslandRenderer::EnsureDWrite() {
     if (SUCCEEDED(hr) && tabularTypography_) {
       tabularTypography_->AddFontFeature(DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, 1});
       tabularTypography_->AddFontFeature(DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_LINING_FIGURES, 1});
+    }
+  }
+  if (!fontMetricsLoaded_ && dwriteFactory_) {
+    fontMetricsLoaded_ = true;
+    fontAscentRatio_ = 0.880f;
+    fontDescentRatio_ = 0.120f;
+    fontLineGapRatio_ = 0.0f;
+    ComPtr<IDWriteFontCollection> coll;
+    if (SUCCEEDED(dwriteFactory_->GetSystemFontCollection(coll.GetAddressOf(), FALSE)) && coll) {
+      UINT32 idx = 0;
+      BOOL exists = FALSE;
+      if (SUCCEEDED(coll->FindFamilyName(kFontFamily, &idx, &exists)) && exists) {
+        ComPtr<IDWriteFontFamily> family;
+        if (SUCCEEDED(coll->GetFontFamily(idx, family.GetAddressOf())) && family) {
+          ComPtr<IDWriteFont> font;
+          if (SUCCEEDED(family->GetFirstMatchingFont(
+                DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, font.GetAddressOf())) && font) {
+            DWRITE_FONT_METRICS fm{};
+            font->GetMetrics(&fm);
+            if (fm.designUnitsPerEm > 0) {
+              float invUpm = 1.0f / static_cast<float>(fm.designUnitsPerEm);
+              fontAscentRatio_ = static_cast<float>(fm.ascent) * invUpm;
+              fontDescentRatio_ = static_cast<float>(fm.descent) * invUpm;
+              fontLineGapRatio_ = static_cast<float>(std::max(0, static_cast<int>(fm.lineGap))) * invUpm;
+            }
+          }
+        }
+      }
     }
   }
   return true;
@@ -330,6 +367,7 @@ void IslandRenderer::Shutdown() {
   wicFactory_.Reset();
   dwriteFactory_.Reset();
   d2dFactory_.Reset();
+  fontMetricsLoaded_ = false;
 }
 
 bool IslandRenderer::EnsureSurface(int stageDipW, int stageDipH, UINT dpi) {
@@ -392,6 +430,7 @@ void IslandRenderer::HibernateD2D() {
   formatCache_.clear();
   tabularTypography_.Reset();
   dwriteFactory_.Reset();
+  fontMetricsLoaded_ = false;
   HeapCompact(GetProcessHeap(), 0);
 }
 
@@ -497,23 +536,53 @@ const IslandRenderer::ComicGeoEntry* IslandRenderer::GetOrBuildComicGeo(
   }
 
   DWRITE_FONT_WEIGHT weight = heavy ? DWRITE_FONT_WEIGHT_HEAVY : DWRITE_FONT_WEIGHT_BOLD;
+  float em = std::max(6.0f, fontSize);
   ComPtr<IDWriteTextLayout> layout = CreateTextLayout(
-    text, std::max(6.0f, fontSize), weight, 2000.0f, 200.0f,
+    text, em, weight, 2000.0f, 200.0f,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true, false);
   if (!layout) return nullptr;
 
   DWRITE_TEXT_METRICS m{};
   layout->GetMetrics(&m);
+  DWRITE_LINE_METRICS lm{};
+  UINT32 lineCount = 0;
+  float baseline = em * fontAscentRatio_;
+  if (SUCCEEDED(layout->GetLineMetrics(&lm, 1, &lineCount)) && lineCount >= 1) {
+    baseline = lm.baseline;
+  }
 
   GlyphOutlineCollector collector(d2dFactory_.Get());
   if (FAILED(layout->Draw(nullptr, &collector, 0.0f, 0.0f))) return nullptr;
   ComPtr<ID2D1Geometry> geo = collector.BuildCombinedGeometry();
   if (!geo) return nullptr;
 
+  D2D1_RECT_F b{};
+  HRESULT bHr = geo->GetBounds(nullptr, &b);
+  if (FAILED(bHr) ||
+      !std::isfinite(b.left) || !std::isfinite(b.top) ||
+      !std::isfinite(b.right) || !std::isfinite(b.bottom) ||
+      b.right <= b.left || b.bottom <= b.top) {
+    return nullptr;
+  }
+
+  float ascR = fontAscentRatio_;
+  float descR = fontDescentRatio_;
+  if (collector.HasFontMetrics() && collector.FontMetrics().designUnitsPerEm > 0) {
+    float invUpm = 1.0f / static_cast<float>(collector.FontMetrics().designUnitsPerEm);
+    ascR = static_cast<float>(collector.FontMetrics().ascent) * invUpm;
+    descR = static_cast<float>(collector.FontMetrics().descent) * invUpm;
+  }
+  float emTop = baseline - ascR * em;
+  float emBot = baseline + descR * em;
+  float optCy = (emTop + emBot) * 0.5f;
+  float halfSpan = std::max(optCy - std::min(emTop, b.top), std::max(emBot, b.bottom) - optCy);
+  float visH = std::max(1.0f, 2.0f * halfSpan);
+
   if (comicCache_.size() >= 64) {
     comicCache_.clear();
   }
-  comicCache_.push_back(ComicGeoEntry{std::move(key), std::move(geo), m.widthIncludingTrailingWhitespace, m.height});
+  comicCache_.push_back(ComicGeoEntry{
+    std::move(key), std::move(geo), m.widthIncludingTrailingWhitespace, visH, optCy});
   return &comicCache_.back();
 }
 
@@ -557,15 +626,16 @@ void IslandRenderer::DrawComicText(
   float pad = st * 0.5f;
   float sh = std::max(0.0f, shadowOffset);
   float extraSh = (hasSecondary && sh > 0.0f) ? 1.1f : 0.0f;
-  float totalW = std::ceil(entry->width + pad * 2.0f + sh + extraSh);
-  float totalH = std::ceil(entry->height + pad * 2.0f + sh + extraSh);
+  float totalSh = sh + extraSh;
+  float totalH = std::ceil(entry->height + pad * 2.0f + totalSh);
+  float drawY = y + (totalH - totalSh) * 0.5f - entry->optCy;
 
   D2D1_MATRIX_3X2_F savedTx{};
   rt_->GetTransform(&savedTx);
 
-  D2D1_MATRIX_3X2_F baseTx = D2D1::Matrix3x2F::Translation(x + pad, y + pad);
+  D2D1_MATRIX_3X2_F baseTx = D2D1::Matrix3x2F::Translation(x + pad, drawY);
   if (std::abs(skewDeg) > 0.01f) {
-    D2D1_POINT_2F center = D2D1::Point2F(x + totalW * 0.5f, y + totalH * 0.5f);
+    D2D1_POINT_2F center = D2D1::Point2F(x + pad + entry->width * 0.5f, drawY + entry->optCy);
     baseTx = baseTx * D2D1::Matrix3x2F::Skew(skewDeg, 0.0f, center);
   }
 
@@ -610,6 +680,13 @@ void IslandRenderer::DrawPlainText(
   ComPtr<IDWriteTextLayout> layout = CreateTextLayout(
     text, fontSize, weight, w, h, hAlign, vAlign, tabular, ellipsis);
   if (!layout) return;
+  if (vAlign == DWRITE_PARAGRAPH_ALIGNMENT_CENTER &&
+      fontLineGapRatio_ > 0.001f &&
+      text.find_first_of(L"\r\n") == std::wstring_view::npos) {
+    float emH = (fontAscentRatio_ + fontDescentRatio_) * fontSize;
+    float ascH = fontAscentRatio_ * fontSize;
+    layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, emH, ascH);
+  }
   rt_->DrawTextLayout(D2D1::Point2F(rect.left, rect.top), layout.Get(), Brush(argb), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
@@ -925,11 +1002,11 @@ IslandRenderer::ExpandedLayout IslandRenderer::BuildExpandedLayout(const IslandS
 
   float chipBorder = isComic ? 1.6f : 1.2f;
   float afW = std::ceil(afSz.width + 11.0f + chipBorder * 2.0f);
-  float afH = std::max(20.0f, std::ceil(afSz.height + 4.0f + chipBorder * 2.0f));
+  float afH = 20.0f;
   float kaToggleW = std::ceil(kaSz.width + 10.0f);
   float kaMaxW = std::ceil(kaMaxSz.width + 2.0f);
   float kaGroupW = kaToggleW + 1.0f + 14.0f + kaMaxW + 14.0f + chipBorder * 2.0f;
-  float kaGroupH = std::max(20.0f, std::ceil(kaSz.height + 4.0f + chipBorder * 2.0f));
+  float kaGroupH = 20.0f;
 
   float row0H = std::max({20.0f, afH, kaGroupH});
   lay.row0Rect = D2D1::RectF(x0, y, x0 + w, y + row0H);
@@ -949,12 +1026,11 @@ IslandRenderer::ExpandedLayout IslandRenderer::BuildExpandedLayout(const IslandS
   float sepTop = kgTop + (kaGroupH - 12.0f) * 0.5f;
   lay.keepSepRect = D2D1::RectF(kx, sepTop, kx + 1.0f, sepTop + 12.0f);
   kx += 1.0f;
-  float spinTop = kgTop + (kaGroupH - 18.0f) * 0.5f;
-  lay.keepMinusRect = D2D1::RectF(kx, spinTop, kx + 14.0f, spinTop + 18.0f);
+  lay.keepMinusRect = D2D1::RectF(kx, kyInnerTop, kx + 14.0f, kyInnerBot);
   kx += 14.0f;
   lay.keepMaxRect = D2D1::RectF(kx, kyInnerTop, kx + kaMaxW, kyInnerBot);
   kx += kaMaxW;
-  lay.keepPlusRect = D2D1::RectF(kx, spinTop, kx + 14.0f, spinTop + 18.0f);
+  lay.keepPlusRect = D2D1::RectF(kx, kyInnerTop, kx + 14.0f, kyInnerBot);
 
   // Right icon buttons (20x20, 2 DIP gap)
   float iconTop = y + (row0H - 20.0f) * 0.5f;
@@ -1003,16 +1079,17 @@ IslandRenderer::ExpandedLayout IslandRenderer::BuildExpandedLayout(const IslandS
     ? MeasureComicText(wmStr, 10.0f, false, 2.0f, 0.9f, false)
     : MeasureText(wmStr, 10.0f, DWRITE_FONT_WEIGHT_BOLD);
 
+  float badgeH = 20.0f;
   float pctPillW = std::ceil(pctSz.width + 12.0f + 2.0f);
-  float pctPillH = std::ceil(pctSz.height + 2.0f + 2.0f);
+  float pctPillH = badgeH;
   float wmPillW = std::ceil(wmSz.width + 12.0f + 2.0f);
-  float wmPillH = std::ceil(wmSz.height + 2.0f + 2.0f);
+  float wmPillH = badgeH;
 
-  float headerH = std::max({lblSz.height + 1.0f, tokSz.height, pctPillH, wmPillH, 20.0f});
+  float headerH = std::max({lblSz.height, tokSz.height, pctPillH, wmPillH, 20.0f});
   float hy = y + heroBtT + heroPadT;
   lay.heroHeaderRect = D2D1::RectF(hx, hy, hx + hw, hy + headerH);
 
-  float lblTop = hy + (headerH - lblSz.height) * 0.5f + 1.0f;
+  float lblTop = hy + (headerH - lblSz.height) * 0.5f;
   lay.heroLabelRect = D2D1::RectF(hx, lblTop, hx + std::ceil(lblSz.width), lblTop + lblSz.height);
   float tokLeft = lay.heroLabelRect.right + 6.0f;
   float tokTop = hy + (headerH - tokSz.height) * 0.5f;
@@ -1199,7 +1276,7 @@ void IslandRenderer::DrawPillView(const IslandState& state, const MorphFrame& mo
   float ttlPfxW = std::ceil(ttlPfxSz.width);
   rightX -= 4.0f;
   DrawPlainText(
-    D2D1::RectF(rightX - ttlPfxW - 1.0f, y0 + 1.0f, rightX + 1.0f, y0 + h),
+    D2D1::RectF(rightX - ttlPfxW - 1.0f, y0, rightX + 1.0f, y0 + h),
     L"TTL", 9.5f, DWRITE_FONT_WEIGHT_MEDIUM, t.textMuted,
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, false);
   rightX -= ttlPfxW;
@@ -1341,14 +1418,12 @@ void IslandRenderer::DrawExpandedView(
     rt_->FillRectangle(lay.keepSepRect, Brush(bd));
 
     // Minus spin button
+    float spinHoverR = std::min(7.0f, (lay.keepMinusRect.bottom - lay.keepMinusRect.top) * 0.5f);
     if (hoveredId == HitId::KeepaliveMinusBtn || pressedId == HitId::KeepaliveMinusBtn) {
       uint32_t hBg = (pressedId == HitId::KeepaliveMinusBtn) ? 0x3A808080u : 0x24808080u;
-      rt_->FillRoundedRectangle(D2D1::RoundedRect(lay.keepMinusRect, 7.0f, 7.0f), Brush(hBg));
+      rt_->FillRoundedRectangle(D2D1::RoundedRect(lay.keepMinusRect, spinHoverR, spinHoverR), Brush(hBg));
     }
-    D2D1_RECT_F minusTxtRect = D2D1::RectF(
-      lay.keepMinusRect.left, lay.keepMinusRect.top - 1.0f,
-      lay.keepMinusRect.right, lay.keepMinusRect.bottom - 1.0f);
-    DrawPlainText(minusTxtRect, L"-", 11.0f, DWRITE_FONT_WEIGHT_BOLD, fg,
+    DrawPlainText(lay.keepMinusRect, L"\u2212", 9.5f, DWRITE_FONT_WEIGHT_BOLD, fg,
                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
     // ×N text
@@ -1359,7 +1434,7 @@ void IslandRenderer::DrawExpandedView(
     // Plus spin button
     if (hoveredId == HitId::KeepalivePlusBtn || pressedId == HitId::KeepalivePlusBtn) {
       uint32_t hBg = (pressedId == HitId::KeepalivePlusBtn) ? 0x3A808080u : 0x24808080u;
-      rt_->FillRoundedRectangle(D2D1::RoundedRect(lay.keepPlusRect, 7.0f, 7.0f), Brush(hBg));
+      rt_->FillRoundedRectangle(D2D1::RoundedRect(lay.keepPlusRect, spinHoverR, spinHoverR), Brush(hBg));
     }
     DrawPlainText(lay.keepPlusRect, L"+", 10.5f, DWRITE_FONT_WEIGHT_BOLD, fg,
                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -1680,6 +1755,9 @@ bool IslandRenderer::RenderFrame(
     hitRects_.push_back({HitId::ThemeBtn, lay.themeBtnRect, true});
     hitRects_.push_back({HitId::RefreshBtn, lay.refreshBtnRect, true});
     hitRects_.push_back({HitId::CloseBtn, lay.closeBtnRect, true});
+    if (lay.showSubtitle) {
+      hitRects_.push_back({HitId::Subtitle, lay.subtitleRect, false});
+    }
     if (lay.showQuotaRow) {
       hitRects_.push_back({HitId::QuotaRow, lay.quotaRowRect, true});
     }
@@ -1901,7 +1979,7 @@ HitId IslandRenderer::HitTest(float dipX, float dipY, const MorphFrame& morph) c
 }
 
 bool IslandRenderer::IsHandCursorHit(HitId id) const {
-  return id != HitId::None && id != HitId::Shell;
+  return id != HitId::None && id != HitId::Shell && id != HitId::Subtitle;
 }
 
 bool IslandRenderer::GetControlRect(HitId id, D2D1_RECT_F& outRect) const {
@@ -1937,13 +2015,18 @@ std::wstring IslandRenderer::GetTooltipText(HitId id, const IslandState& state) 
       return base;
     }
     case HitId::KeepaliveToggleBtn: return GetUiText("tipKeep", isZh);
+    case HitId::KeepaliveMinusBtn:  return GetUiText("tipKeepMinus", isZh);
+    case HitId::KeepalivePlusBtn:   return GetUiText("tipKeepPlus", isZh);
     case HitId::QuotaToggleBtn:     return GetUiText(state.showQuota ? "tipQuotaToggleOn" : "tipQuotaToggleOff", isZh);
     case HitId::HostOnlyBtn:        return GetUiText(state.hostOnly ? "tipHostOnlyOn" : "tipHostOnlyOff", isZh);
     case HitId::LockExpandBtn:      return GetUiText("tipLock", isZh);
     case HitId::ThemeBtn:           return GetUiText("tipTheme", isZh);
     case HitId::RefreshBtn:         return GetUiText("tipRefresh", isZh);
     case HitId::CloseBtn:           return GetUiText("tipClose", isZh);
+    case HitId::Subtitle:           return state.FormatSubtitleText();
     case HitId::QuotaRow:           return GetUiText(state.quotaRefreshing ? "tipQuotaBusy" : "tipQuota", isZh);
+    case HitId::CopyPromptBtn:      return GetUiText("tipCopyPrompt", isZh);
+    case HitId::CopyBriefBtn:       return GetUiText("tipCopyBrief", isZh);
     case HitId::CopyCompactBtn:     return GetUiText("tipCopyCompact", isZh);
     default:                        return L"";
   }

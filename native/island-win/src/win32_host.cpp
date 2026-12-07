@@ -24,6 +24,7 @@ constexpr UINT_PTR kTimerHostHide = 7;
 constexpr UINT_PTR kTimerBtnFeedback = 8;
 constexpr UINT_PTR kTimerSmokeExit = 9;
 constexpr UINT_PTR kTimerIdleHibernate = 10;
+constexpr UINT_PTR kTimerCopyDeadline = 11;
 
 constexpr UINT kCmdModeDynamic = 1001;
 constexpr UINT kCmdModePinned = 1002;
@@ -349,7 +350,7 @@ bool IslandHost::TestPointerInsideShell() const {
 }
 
 void IslandHost::ScheduleCollapseIfPointerOutside() {
-  if (!state_.expanded || state_.lockedOpen || state_.contextOpen) return;
+  if (!state_.expanded || state_.lockedOpen || state_.contextOpen || copyCtrl_.IsPending()) return;
   if (NowUtcMs() < state_.focusHoldUntilMs) return;
   if (!TestPointerInsideShell()) {
     StartCollapseTimer();
@@ -360,9 +361,11 @@ void IslandHost::SetIslandExpanded(bool expand) {
   if (expand && state_.pillOnly && !state_.lockedOpen) return;
   if (state_.expanded == expand) return;
 
+  ClearTooltip();
   state_.expanded = expand;
   state_.peeking = false;
   if (!expand) {
+    hoveredId_ = HitId::None;
     state_.focusHoldUntilMs = 0;
     StopCollapseTimer();
     if (expandedGuardActive_) {
@@ -380,6 +383,9 @@ void IslandHost::SetIslandExpanded(bool expand) {
   spring_.SetExpanded(expand);
   EnsureAnimTimer();
   RenderAndPresent();
+  if (expand) {
+    RefreshHoverAndTooltip();
+  }
 }
 
 bool IslandHost::IsHostForegroundActive() const {
@@ -430,6 +436,8 @@ void IslandHost::HideIslandForBackground() {
 
   KillTimer(hwnd_, kTimerExpand);
   StopCollapseTimer();
+  hoveredId_ = HitId::None;
+  ClearTooltip();
   if (state_.peeking) {
     state_.peeking = false;
     spring_.SetPeek(false);
@@ -525,7 +533,10 @@ void IslandHost::PostApiAsync(
     const JsonValue& payload,
     std::function<void(const JsonValue*)> cb,
     int timeoutMs) {
-  if (state_.isDemoMode || !net_) return;
+  if (state_.isDemoMode || !net_) {
+    if (cb) cb(nullptr);
+    return;
+  }
   std::string body = SerializeJson(payload);
   if (cb) {
     int reqId = ++nextPostId_;
@@ -733,12 +744,18 @@ void IslandHost::PollLegacyTelemetryAsync() {
         std::string mergedJson = SerializeJson(merged);
         SnapshotApplyOutcome oc = state_.ApplySnapshotJson(mergedJson, NowUtcMs());
         if (oc.applied) {
+          if (oc.targetConvChanged || oc.langChanged) {
+            ApplyCopyUiEffect(copyCtrl_.OnContextChanged(state_));
+          }
           if (oc.themeChanged || oc.langChanged || oc.showQuotaChanged) RecalibrateCardHeight();
           if (oc.hostOnlyChanged) SyncHostVisibility(true);
           if (oc.nudgeImpulse > 0.0) spring_.PulseNudge(oc.nudgeImpulse);
           spring_.SetBusyPulse(state_.isBusy && !state_.hostHidden);
           UpdateGaugeTargets(false);
           RenderAndPresent();
+          if (oc.targetConvChanged || oc.titleChanged || oc.langChanged || oc.showQuotaChanged) {
+            RefreshHoverAndTooltip();
+          }
           EnsureAnimTimer();
         }
       });
@@ -776,6 +793,10 @@ void IslandHost::HandleNetEvents() {
         int64_t nowMs = NowUtcMs();
         SnapshotApplyOutcome oc = state_.ApplySnapshotJson(ev.payload, nowMs);
         if (!oc.applied) break;
+
+        if (oc.targetConvChanged || oc.langChanged) {
+          ApplyCopyUiEffect(copyCtrl_.OnContextChanged(state_));
+        }
 
         if (oc.topmostChanged && !state_.hostOnly) {
           SetWindowPos(hwnd_, state_.topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
@@ -818,6 +839,10 @@ void IslandHost::HandleNetEvents() {
         }
         if (!state_.hostHidden) {
           RenderAndPresent();
+          if (oc.targetConvChanged || oc.titleChanged || oc.langChanged || oc.showQuotaChanged ||
+              prevSub != state_.HasVisibleSubtitle() || prevQuota != state_.ShouldShowQuotaRow()) {
+            RefreshHoverAndTooltip();
+          }
           EnsureAnimTimer();
         }
         break;
@@ -843,6 +868,68 @@ void IslandHost::HandleNetEvents() {
         break;
       }
     }
+  }
+}
+
+void IslandHost::ApplyCopyUiEffect(const CopyUiEffect& eff) {
+  if (!hwnd_ || closed_) return;
+  if (eff.stopDeadlineTimer) {
+    KillTimer(hwnd_, kTimerCopyDeadline);
+    copyDeadlineOpSeq_ = 0;
+  }
+  if (eff.stopCollapseTimer) {
+    StopCollapseTimer();
+  }
+  bool needRender = false;
+  if (eff.clearFlash) {
+    KillTimer(hwnd_, kTimerBtnFeedback);
+    if (state_.flashedBtn != FlashButtonId::None || !state_.flashText.empty()) {
+      state_.flashedBtn = FlashButtonId::None;
+      state_.flashText.clear();
+      needRender = true;
+    }
+  }
+  if (eff.hasFlash) {
+    state_.flashedBtn = eff.flashBtn;
+    state_.flashText = eff.flashText;
+    if (eff.isBusyFlash) {
+      KillTimer(hwnd_, kTimerBtnFeedback);
+    } else {
+      SetTimer(hwnd_, kTimerBtnFeedback, 1600, nullptr);
+    }
+    if (eff.focusHoldMs > 0) {
+      int64_t nextHold = NowUtcMs() + eff.focusHoldMs;
+      if (nextHold > state_.focusHoldUntilMs) {
+        state_.focusHoldUntilMs = nextHold;
+      }
+    }
+    needRender = true;
+  }
+  if (needRender) {
+    RenderAndPresent();
+  }
+  if (eff.startDeadlineTimer && eff.request.opSeq > 0) {
+    copyDeadlineOpSeq_ = eff.request.opSeq;
+    SetTimer(hwnd_, kTimerCopyDeadline, static_cast<UINT>(std::max(500, eff.deadlineMs)), nullptr);
+  }
+  if (eff.startRequest) {
+    int opSeq = eff.request.opSeq;
+    PostApiAsync(
+      eff.request.route,
+      eff.request.payload,
+      [this, opSeq](const JsonValue* snap) {
+        if (closed_) return;
+        CopyUiEffect resEff = copyCtrl_.OnHttpResponse(
+          opSeq,
+          snap,
+          state_,
+          [this](std::wstring_view text) { return CopyTextToClipboard(text); });
+        ApplyCopyUiEffect(resEff);
+      },
+      eff.request.timeoutMs);
+  }
+  if (eff.scheduleCollapseCheck) {
+    ScheduleCollapseIfPointerOutside();
   }
 }
 
@@ -885,17 +972,21 @@ bool IslandHost::CopyTextToClipboard(std::wstring_view text) const {
 }
 
 void IslandHost::HandleControlClick(HitId id) {
-  bool isZh = state_.IsZh();
   switch (id) {
     case HitId::AutoFollowBtn: {
+      std::string prevTarget = state_.ResolveTargetConvId();
       if (state_.autoFollow) {
         state_.autoFollow = false;
-        state_.lockedConvId = state_.activeConvId;
+        state_.lockedConvId = IsValidTargetConvId(state_.activeConvId) ? TrimAscii(state_.activeConvId) : "";
       } else {
         state_.autoFollow = true;
         state_.lockedConvId.clear();
       }
+      if (state_.ResolveTargetConvId() != prevTarget) {
+        ApplyCopyUiEffect(copyCtrl_.OnContextChanged(state_));
+      }
       RenderAndPresent();
+      RefreshHoverAndTooltip();
       if (!state_.isDemoMode && net_) {
         net_->UpdateStreamTarget(state_.autoFollow, state_.lockedConvId);
       }
@@ -990,87 +1081,30 @@ void IslandHost::HandleControlClick(HitId id) {
       break;
     }
     case HitId::CopyPromptBtn: {
-      if (state_.isDemoMode) {
-        CopyTextToClipboard(L"[agy-dart] Handoff Prompt Demo");
-        FlashButton(FlashButtonId::CopyPrompt, GetUiText("copied", isZh));
-        break;
-      }
-      JsonValue body = JsonValue::MakeObject();
-      body.Set("scope", JsonValue::MakeString("conversation"));
-      std::string cid = state_.ResolveTargetConvId();
-      if (!cid.empty()) body.Set("conversationId", JsonValue::MakeString(cid));
-      PostApiAsync("/api/handoff", body, [this](const JsonValue* snap) {
-        std::wstring text = snap ? BuildPromptFromHandoff(*snap, state_.IsZh()) : L"";
-        if (!text.empty()) {
-          CopyTextToClipboard(text);
-          FlashButton(FlashButtonId::CopyPrompt, GetUiText("copied", state_.IsZh()));
-        } else {
-          FlashButton(FlashButtonId::CopyPrompt, GetUiText("copyFail", state_.IsZh()));
-        }
-      });
+      CopyUiEffect eff = copyCtrl_.Trigger(
+        FlashButtonId::CopyPrompt,
+        state_,
+        net_ != nullptr,
+        [this](std::wstring_view text) { return CopyTextToClipboard(text); });
+      ApplyCopyUiEffect(eff);
       break;
     }
     case HitId::CopyBriefBtn: {
-      if (state_.isDemoMode) {
-        CopyTextToClipboard(L"[agy-dart] Live Brief Demo");
-        FlashButton(FlashButtonId::CopyBrief, GetUiText("copied", isZh));
-        break;
-      }
-      JsonValue body = JsonValue::MakeObject();
-      body.Set("scope", JsonValue::MakeString("conversation"));
-      std::string cid = state_.ResolveTargetConvId();
-      if (!cid.empty()) body.Set("conversationId", JsonValue::MakeString(cid));
-      PostApiAsync("/api/handoff", body, [this](const JsonValue* snap) {
-        std::wstring text;
-        if (snap && snap->IsObject()) {
-          if (const JsonValue* md = snap->Get("markdown"); md && md->IsString() && !md->strVal.empty()) {
-            text = Utf8ToWide(md->strVal);
-          }
-        }
-        if (!text.empty()) {
-          CopyTextToClipboard(text);
-          FlashButton(FlashButtonId::CopyBrief, GetUiText("copied", state_.IsZh()));
-        } else {
-          FlashButton(FlashButtonId::CopyBrief, GetUiText("copyFail", state_.IsZh()));
-        }
-      });
+      CopyUiEffect eff = copyCtrl_.Trigger(
+        FlashButtonId::CopyBrief,
+        state_,
+        net_ != nullptr,
+        [this](std::wstring_view text) { return CopyTextToClipboard(text); });
+      ApplyCopyUiEffect(eff);
       break;
     }
     case HitId::CopyCompactBtn: {
-      std::wstring fallbackCmd = isZh
-        ? L"/compact 保留当前任务目标、用户红线约束、已修改文件与未通过测试；丢弃中间翻文件与旧试错日志；压缩后调用 ctx_resume({}) 继续当前任务。"
-        : L"/compact Preserve current task goal, user constraints, modified files, and failing checks; Drop exploratory reads and stale logs; call ctx_resume({}) after compacting and continue.";
-      if (state_.isDemoMode) {
-        CopyTextToClipboard(fallbackCmd);
-        FlashButton(FlashButtonId::CopyCompact, GetUiText("copied", isZh));
-        break;
-      }
-      JsonValue body = JsonValue::MakeObject();
-      body.Set("scope", JsonValue::MakeString("conversation"));
-      body.Set("mode", JsonValue::MakeString("agent"));
-      std::string cid = state_.ResolveTargetConvId();
-      if (!cid.empty()) {
-        body.Set("conversationId", JsonValue::MakeString(cid));
-        body.Set("conversationConfirmed", JsonValue::MakeBool(true));
-      }
-      PostApiAsync("/api/handoff", body, [this, fallbackCmd = std::move(fallbackCmd)](const JsonValue* snap) {
-        std::wstring cmd;
-        if (snap && snap->IsObject()) {
-          if (const JsonValue* cc = snap->Get("compactCommand"); cc && cc->IsObject()) {
-            const char* pref = state_.IsZh() ? "zh" : "en";
-            if (const JsonValue* v = cc->Get(pref); v && v->IsString() && !TrimAscii(v->strVal).empty()) {
-              cmd = Utf8ToWide(v->strVal);
-            } else if (const JsonValue* vZh = cc->Get("zh"); vZh && vZh->IsString() && !TrimAscii(vZh->strVal).empty()) {
-              cmd = Utf8ToWide(vZh->strVal);
-            } else if (const JsonValue* vEn = cc->Get("en"); vEn && vEn->IsString() && !TrimAscii(vEn->strVal).empty()) {
-              cmd = Utf8ToWide(vEn->strVal);
-            }
-          }
-        }
-        if (cmd.empty()) cmd = fallbackCmd;
-        CopyTextToClipboard(cmd);
-        FlashButton(FlashButtonId::CopyCompact, GetUiText("copied", state_.IsZh()));
-      });
+      CopyUiEffect eff = copyCtrl_.Trigger(
+        FlashButtonId::CopyCompact,
+        state_,
+        net_ != nullptr,
+        [this](std::wstring_view text) { return CopyTextToClipboard(text); });
+      ApplyCopyUiEffect(eff);
       break;
     }
     default:
@@ -1182,8 +1216,10 @@ void IslandHost::HandleMenuCommand(UINT cmd) {
       break;
     case kCmdToggleLang: {
       state_.lang = state_.IsZh() ? "en" : "zh";
+      ApplyCopyUiEffect(copyCtrl_.OnContextChanged(state_));
       RecalibrateCardHeight();
       RenderAndPresent();
+      RefreshHoverAndTooltip();
       JsonValue body = JsonValue::MakeObject();
       body.Set("action", JsonValue::MakeString("setUiLang"));
       body.Set("lang", JsonValue::MakeString(state_.lang));
@@ -1220,6 +1256,7 @@ void IslandHost::ShowThemeDropdownMenu() {
   }
 
   state_.contextOpen = true;
+  ClearTooltip();
   StopCollapseTimer();
   StopHostHideTimer();
   allowActivation_ = true;
@@ -1272,6 +1309,7 @@ void IslandHost::ShowContextMenu(POINT screenPt) {
   AppendMenuW(menu, MF_STRING, kCmdClose, isZh ? L"关闭灵动岛小窗" : L"Close Companion Island");
 
   state_.contextOpen = true;
+  ClearTooltip();
   StopCollapseTimer();
   StopHostHideTimer();
   allowActivation_ = true;
@@ -1329,15 +1367,39 @@ void IslandHost::DestroyTooltipWindow() {
   }
 }
 
+void IslandHost::ClearTooltip() {
+  bool hadAny = (lastTooltipHit_ != HitId::None) || !lastTooltipText_.empty();
+  lastTooltipHit_ = HitId::None;
+  lastTooltipText_.clear();
+  if (!tooltipHwnd_ || !hadAny) return;
+  SendMessageW(tooltipHwnd_, TTM_POP, 0, 0);
+  TOOLINFOW ti{};
+  ti.cbSize = sizeof(ti);
+  ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+  ti.hwnd = hwnd_;
+  ti.uId = reinterpret_cast<UINT_PTR>(hwnd_);
+  ti.lpszText = const_cast<wchar_t*>(L"");
+  SendMessageW(tooltipHwnd_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+}
+
 void IslandHost::UpdateTooltip(HitId hit) {
   std::wstring nextText = renderer_.GetTooltipText(hit, state_);
-  if (nextText == lastTooltipText_) return;
+  if (hit == lastTooltipHit_ && nextText == lastTooltipText_) return;
   if (!tooltipHwnd_) {
-    if (nextText.empty()) return;
+    if (nextText.empty()) {
+      lastTooltipHit_ = hit;
+      lastTooltipText_.clear();
+      return;
+    }
     CreateTooltipWindow(hInstance_);
     if (!tooltipHwnd_) return;
   }
-  lastTooltipText_ = nextText;
+  bool switchingControl = (hit != lastTooltipHit_) && !lastTooltipText_.empty();
+  if (switchingControl || nextText.empty()) {
+    SendMessageW(tooltipHwnd_, TTM_POP, 0, 0);
+  }
+  lastTooltipHit_ = hit;
+  lastTooltipText_ = std::move(nextText);
 
   TOOLINFOW ti{};
   ti.cbSize = sizeof(ti);
@@ -1348,6 +1410,28 @@ void IslandHost::UpdateTooltip(HitId hit) {
   SendMessageW(tooltipHwnd_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
   if (lastTooltipText_.empty()) {
     SendMessageW(tooltipHwnd_, TTM_POP, 0, 0);
+  }
+}
+
+void IslandHost::RefreshHoverAndTooltip() {
+  if (!hwnd_ || closed_ || state_.hostHidden || !IsWindowVisible(hwnd_)) {
+    if (hoveredId_ != HitId::None) hoveredId_ = HitId::None;
+    ClearTooltip();
+    return;
+  }
+  POINT pt{};
+  if (!GetCursorPos(&pt)) return;
+  ScreenToClient(hwnd_, &pt);
+  HitId hit = renderer_.HitTest(static_cast<float>(PxToDip(pt.x)), static_cast<float>(PxToDip(pt.y)), spring_.Frame());
+  bool changed = (hit != hoveredId_);
+  hoveredId_ = hit;
+  if (hit == HitId::None) {
+    ClearTooltip();
+  } else {
+    UpdateTooltip(hit);
+  }
+  if (changed) {
+    RenderAndPresent();
   }
 }
 
@@ -1471,7 +1555,7 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           spring_.SetPeek(false);
           EnsureAnimTimer();
         }
-        if (state_.expanded && !state_.lockedOpen && !state_.contextOpen) {
+        if (state_.expanded && !state_.lockedOpen && !state_.contextOpen && !copyCtrl_.IsPending()) {
           StartCollapseTimer();
         }
       }
@@ -1493,12 +1577,13 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         spring_.SetPeek(false);
         EnsureAnimTimer();
       }
-      if (state_.expanded && !state_.lockedOpen && !state_.contextOpen) {
+      if (state_.expanded && !state_.lockedOpen && !state_.contextOpen && !copyCtrl_.IsPending()) {
         StartCollapseTimer();
       }
-      if (hoveredId_ != HitId::None) {
-        hoveredId_ = HitId::None;
-        UpdateTooltip(HitId::None);
+      bool hadHover = (hoveredId_ != HitId::None);
+      hoveredId_ = HitId::None;
+      ClearTooltip();
+      if (hadHover) {
         RenderAndPresent();
       }
       return 0;
@@ -1508,7 +1593,7 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       int mx = GET_X_LPARAM(lParam);
       int my = GET_Y_LPARAM(lParam);
       HitId hit = renderer_.HitTest(static_cast<float>(PxToDip(mx)), static_cast<float>(PxToDip(my)), spring_.Frame());
-      if (hit == HitId::Shell) {
+      if (hit == HitId::Shell || hit == HitId::Subtitle) {
         KillTimer(hwnd, kTimerExpand);
         StopCollapseTimer();
         state_.lockedOpen = !state_.lockedOpen;
@@ -1527,7 +1612,16 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           ScheduleCollapseIfPointerOutside();
         }
         RenderAndPresent();
+      } else if (hit == HitId::KeepaliveMinusBtn || hit == HitId::KeepalivePlusBtn ||
+                 hit == HitId::CopyPromptBtn || hit == HitId::CopyBriefBtn ||
+                 hit == HitId::CopyCompactBtn || hit == HitId::RefreshBtn ||
+                 hit == HitId::QuotaRow) {
+        // Repeatable/action controls honor rapid double-clicks; copy ops coalesce in-flight duplicates
+        SetCapture(hwnd);
+        pressedId_ = hit;
+        RenderAndPresent();
       }
+      // Toggle/menu/close controls ignore WM_LBUTTONDBLCLK to prevent accidental double-flip
       return 0;
     }
 
@@ -1538,13 +1632,14 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       if (hit == HitId::None) return 0;
 
       SetCapture(hwnd);
-      if (hit != HitId::Shell) {
+      if (hit != HitId::Shell && hit != HitId::Subtitle) {
         pressedId_ = hit;
         RenderAndPresent();
         return 0;
       }
 
-      // Shell click/drag
+      // Shell / subtitle click/drag
+      ClearTooltip();
       KillTimer(hwnd, kTimerExpand);
       StopCollapseTimer();
       if (!state_.expanded && state_.peeking) {
@@ -1680,6 +1775,9 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           }
           if (!step.stillActive) {
             StopAnimTimer();
+            if (state_.expanded) {
+              RefreshHoverAndTooltip();
+            }
           } else if (step.pulseOnlyMode != animTimerPulseMode_) {
             EnsureAnimTimer();
             if (step.pulseOnlyMode && !state_.expanded) {
@@ -1739,7 +1837,7 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         case kTimerCollapse: {
           StopCollapseTimer();
-          if (!state_.lockedOpen && !state_.contextOpen && !TestPointerInsideShell()) {
+          if (!state_.lockedOpen && !state_.contextOpen && !copyCtrl_.IsPending() && !TestPointerInsideShell()) {
             SetIslandExpanded(false);
           }
           return 0;
@@ -1760,9 +1858,23 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         case kTimerBtnFeedback: {
           KillTimer(hwnd, kTimerBtnFeedback);
-          state_.flashedBtn = FlashButtonId::None;
-          state_.flashText.clear();
-          RenderAndPresent();
+          if (!copyCtrl_.IsPending()) {
+            state_.flashedBtn = FlashButtonId::None;
+            state_.flashText.clear();
+            RenderAndPresent();
+            ScheduleCollapseIfPointerOutside();
+          }
+          return 0;
+        }
+        case kTimerCopyDeadline: {
+          KillTimer(hwnd, kTimerCopyDeadline);
+          int opSeq = copyDeadlineOpSeq_;
+          copyDeadlineOpSeq_ = 0;
+          CopyUiEffect eff = copyCtrl_.OnDeadlineTimeout(
+            opSeq,
+            state_,
+            [this](std::wstring_view text) { return CopyTextToClipboard(text); });
+          ApplyCopyUiEffect(eff);
           return 0;
         }
         case kTimerSmokeExit: {
@@ -1810,12 +1922,15 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 void IslandHost::ShutdownAll() {
   if (closed_) return;
   closed_ = true;
+  copyCtrl_.CancelAll();
+  copyDeadlineOpSeq_ = 0;
+  pendingPosts_.clear();
   if (s_activeHost == this) {
     s_activeHost = nullptr;
   }
   DetachForegroundWatcher();
   if (hwnd_) {
-    for (UINT_PTR id = kTimerAnim; id <= kTimerIdleHibernate; ++id) {
+    for (UINT_PTR id = kTimerAnim; id <= kTimerCopyDeadline; ++id) {
       KillTimer(hwnd_, id);
     }
   }

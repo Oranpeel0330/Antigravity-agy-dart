@@ -204,15 +204,67 @@ void TestThemesAndFormatters() {
   EXPECT(island::FormatQuotaCountdown(now + (3 * 3600 + 6 * 60) * 1000LL, 50, now, false) == L"3h06m");
   EXPECT(island::FormatQuotaCountdown(now + (2 * 86400 + 19 * 3600) * 1000LL, 50, now, false) == L"2d19h");
 
-  // BuildPromptFromHandoff
+  // BuildPromptFromHandoff + ResolvePromptFromHandoff
   island::JsonValue hSnap;
   EXPECT(island::ParseJson(
-    "{\"anchors\":{\"confirmed\":true,\"conversationId\":\"conv-123\",\"workspace\":\"e:/work\",\"branch\":\"main\",\"gitHead\":\"abc1234\",\"gitDirtyEntries\":2,\"nextTasks\":[\"T1\",\"T2\"],\"modifiedFiles\":[\"a.cpp\"]}}",
+    "{\"ok\":true,\"scope\":\"conversation\",\"conversationId\":\"conv-123\",\"confirmedConversation\":true,"
+    "\"anchors\":{\"confirmed\":true,\"conversationId\":\"conv-123\",\"workspace\":\"e:/work\",\"branch\":\"main\",\"gitHead\":\"abc1234\",\"gitDirtyEntries\":2,\"nextTasks\":[\"T1\",\"T2\"],\"modifiedFiles\":[\"a.cpp\"]}}",
     hSnap));
   std::wstring promptEn = island::BuildPromptFromHandoff(hSnap, false);
   EXPECT(promptEn.find(L"conv-123") != std::wstring::npos);
   EXPECT(promptEn.find(L"`a.cpp`") != std::wstring::npos);
   EXPECT(promptEn.find(L"T1; T2") != std::wstring::npos);
+
+  auto legacyRes = island::ResolvePromptFromHandoff(hSnap, "conv-123", false);
+  EXPECT(legacyRes.status == island::PromptResolveStatus::LegacyCompatPrompt);
+  EXPECT(legacyRes.text.find(L"`abc1234`") != std::wstring::npos);
+
+  // Unknown git status & backtick escaping in legacy compat prompt
+  island::JsonValue hUnknownGit;
+  EXPECT(island::ParseJson(
+    "{\"ok\":true,\"scope\":\"conversation\",\"conversationId\":\"conv-123\",\"confirmedConversation\":true,"
+    "\"anchors\":{\"confirmed\":true,\"conversationId\":\"conv-123\",\"gitHeadStatus\":\"unknown\",\"gitHead\":\"\",\"gitDirtyEntries\":null,"
+    "\"nextTasks\":[\"check ```js\\nline2\"],\"modifiedFiles\":[\"src/a`b.cpp\"]}}",
+    hUnknownGit));
+  auto unkZh = island::ResolvePromptFromHandoff(hUnknownGit, "conv-123", true);
+  EXPECT(unkZh.status == island::PromptResolveStatus::LegacyCompatPrompt);
+  EXPECT(unkZh.text.find(L"Git HEAD：未知（脏条目：未知）") != std::wstring::npos);
+  EXPECT(unkZh.text.find(L"``src/a`b.cpp``") != std::wstring::npos);
+  EXPECT(unkZh.text.find(L"````check ```js line2````") != std::wstring::npos);
+
+  // Server handoffPrompt priority & strict rejection when present-but-empty or wrong owner
+  island::JsonValue hServer;
+  EXPECT(island::ParseJson(
+    "{\"ok\":true,\"scope\":\"conversation\",\"conversationId\":\"conv-123\",\"confirmedConversation\":true,"
+    "\"markdown\":\"# Should Never Be Copied As Prompt\","
+    "\"anchors\":{\"confirmed\":true,\"conversationId\":\"conv-redacted\"},"
+    "\"handoffPrompt\":{\"zh\":\"宝宝，四节交接单\",\"en\":\"Sweetie, 4-section prompt\"}}",
+    hServer));
+  auto srvZh = island::ResolvePromptFromHandoff(hServer, "conv-123", true);
+  EXPECT(srvZh.status == island::PromptResolveStatus::ServerPrompt && srvZh.text == L"宝宝，四节交接单");
+  auto srvEn = island::ResolvePromptFromHandoff(hServer, "conv-123", false);
+  EXPECT(srvEn.status == island::PromptResolveStatus::ServerPrompt && srvEn.text == L"Sweetie, 4-section prompt");
+  auto wrongOwner = island::ResolvePromptFromHandoff(hServer, "conv-other", true);
+  EXPECT(wrongOwner.status == island::PromptResolveStatus::InvalidOrMissing && wrongOwner.text.empty());
+
+  island::JsonValue hEmptyPrompt;
+  EXPECT(island::ParseJson(
+    "{\"ok\":true,\"scope\":\"conversation\",\"conversationId\":\"conv-123\",\"confirmedConversation\":true,"
+    "\"markdown\":\"# Markdown Must Not Fallback\","
+    "\"anchors\":{\"confirmed\":true,\"conversationId\":\"conv-123\"},"
+    "\"handoffPrompt\":{\"zh\":\"\",\"en\":\"\"}}",
+    hEmptyPrompt));
+  auto emptyRes = island::ResolvePromptFromHandoff(hEmptyPrompt, "conv-123", true);
+  EXPECT(emptyRes.status == island::PromptResolveStatus::InvalidOrMissing && emptyRes.text.empty());
+
+  island::JsonValue hUnconf;
+  EXPECT(island::ParseJson(
+    "{\"ok\":true,\"scope\":\"conversation\",\"conversationId\":\"conv-123\",\"confirmedConversation\":false,"
+    "\"markdown\":\"# Overview\",\"anchors\":{\"confirmed\":false},\"handoffPrompt\":{\"zh\":\"\",\"en\":\"\"}}",
+    hUnconf));
+  auto unconfRes = island::ResolvePromptFromHandoff(hUnconf, "conv-123", true);
+  EXPECT(unconfRes.status == island::PromptResolveStatus::Unconfirmed && unconfRes.text.empty());
+  EXPECT(island::BuildPromptFromHandoff(hUnconf, true).empty());
 }
 
 void TestSpringPhysics() {
@@ -426,6 +478,294 @@ void TestRendererBusyHaloAndHibernate() {
   if (SUCCEEDED(comHr)) CoUninitialize();
 }
 
+void TestCopyControllerAndTooltips() {
+  // 1. Target conversation ID validation & authoritative empty snapshot clear
+  EXPECT(island::IsValidTargetConvId("conv-alpha-1"));
+  EXPECT(island::IsValidTargetConvId("a.b_c-1"));
+  EXPECT(!island::IsValidTargetConvId(""));
+  EXPECT(!island::IsValidTargetConvId("default"));
+  EXPECT(!island::IsValidTargetConvId("DEFAULT"));
+  EXPECT(!island::IsValidTargetConvId("app"));
+  EXPECT(!island::IsValidTargetConvId("all"));
+  EXPECT(!island::IsValidTargetConvId("lifetime"));
+  EXPECT(!island::IsValidTargetConvId("session"));
+  EXPECT(!island::IsValidTargetConvId("__unbound__"));
+  EXPECT(!island::IsValidTargetConvId("null"));
+  EXPECT(!island::IsValidTargetConvId("undefined"));
+  EXPECT(!island::IsValidTargetConvId("bad..id"));
+  EXPECT(!island::IsValidTargetConvId("bad/id"));
+  EXPECT(!island::IsValidTargetConvId("bad space"));
+
+  island::IslandState st;
+  island::IslandConfig cfg;
+  cfg.initLang = "zh";
+  int64_t nowMs = 1700000000000LL;
+  st.InitFromConfig(cfg, nowMs);
+
+  auto ocA = st.ApplySnapshotJson(
+    "{\"ok\":true,\"activeConversationId\":\"conv-A\",\"activeConversationTitle\":\"Alpha Long Conversation Title\"}",
+    nowMs);
+  EXPECT(ocA.applied && ocA.targetConvChanged && st.ResolveTargetConvId() == "conv-A");
+
+  // Legacy snapshot omitting activeConversationId keeps conv-A
+  auto ocLegacy = st.ApplySnapshotJson("{\"ok\":true,\"hasUsage\":true,\"contextTokens\":5000,\"windowTokens\":200000,\"contextPct\":3}", nowMs + 100);
+  EXPECT(ocLegacy.applied && !ocLegacy.targetConvChanged && st.ResolveTargetConvId() == "conv-A");
+
+  // Authoritative empty activeConversationId clears target immediately
+  auto ocClear = st.ApplySnapshotJson("{\"ok\":true,\"activeConversationId\":\"\",\"activeConversationTitle\":\"\"}", nowMs + 200);
+  EXPECT(ocClear.applied && ocClear.targetConvChanged && st.ResolveTargetConvId().empty());
+  EXPECT(st.activeConvTitle.empty());
+
+  // Restore conv-A for copy controller tests
+  st.ApplySnapshotJson("{\"ok\":true,\"activeConversationId\":\"conv-A\",\"activeConversationTitle\":\"Alpha\"}", nowMs + 300);
+
+  island::CopyActionController ctrl;
+  std::wstring clipBuf = L"PRESERVED_INIT";
+  bool clipBusy = false;
+  auto writeClip = [&](std::wstring_view text) -> bool {
+    if (clipBusy) return false;
+    clipBuf.assign(text);
+    return true;
+  };
+
+  // 2. CopyPrompt: sends agent + includeHandoffPrompt:true + 12s timeout + immediate busy + blocks collapse
+  auto e1 = ctrl.Trigger(island::FlashButtonId::CopyPrompt, st, true, writeClip);
+  EXPECT(e1.startRequest && e1.isBusyFlash && e1.stopCollapseTimer && e1.startDeadlineTimer);
+  EXPECT(e1.deadlineMs == 12000 && e1.request.timeoutMs == 12000);
+  EXPECT(e1.flashText == island::GetUiText("copyBusy", true));
+  EXPECT(e1.request.payload.Get("mode")->AsString() == "agent");
+  EXPECT(e1.request.payload.Get("includeHandoffPrompt")->AsBool(false) == true);
+  EXPECT(e1.request.payload.Get("conversationId")->AsString() == "conv-A");
+  EXPECT(e1.request.payload.Get("conversationConfirmed")->AsBool(false) == true);
+  EXPECT(ctrl.IsPending());
+
+  // Duplicate in-flight click coalesced
+  auto eDup = ctrl.Trigger(island::FlashButtonId::CopyPrompt, st, true, writeClip);
+  EXPECT(!eDup.startRequest && !eDup.hasFlash && ctrl.ActiveOpSeq() == e1.request.opSeq);
+
+  // Valid server response copies prompt and flashes copied
+  island::JsonValue srvResp;
+  EXPECT(island::ParseJson(
+    "{\"ok\":true,\"scope\":\"conversation\",\"mode\":\"agent\",\"confirmedConversation\":true,\"conversationId\":\"conv-A\","
+    "\"anchors\":{\"confirmed\":true,\"conversationId\":\"conv-A\"},\"handoffPrompt\":{\"zh\":\"宝宝，交接单A\",\"en\":\"Sweetie, brief A\"}}",
+    srvResp));
+  auto e1Done = ctrl.OnHttpResponse(e1.request.opSeq, &srvResp, st, writeClip);
+  EXPECT(!ctrl.IsPending() && e1Done.stopDeadlineTimer && !e1Done.isBusyFlash && e1Done.scheduleCollapseCheck);
+  EXPECT(e1Done.flashText == island::GetUiText("copied", true));
+  EXPECT(clipBuf == L"宝宝，交接单A");
+
+  // 3. CopyBrief: keeps full mode & copies markdown; empty markdown preserves clipboard
+  auto eBrief = ctrl.Trigger(island::FlashButtonId::CopyBrief, st, true, writeClip);
+  EXPECT(eBrief.startRequest && eBrief.request.payload.Get("mode")->AsString() == "full");
+  EXPECT(!eBrief.request.payload.Has("includeHandoffPrompt"));
+  island::JsonValue briefResp;
+  EXPECT(island::ParseJson("{\"ok\":true,\"scope\":\"conversation\",\"conversationId\":\"conv-A\",\"markdown\":\"# Full Brief A\"}", briefResp));
+  auto eBriefDone = ctrl.OnHttpResponse(eBrief.request.opSeq, &briefResp, st, writeClip);
+  EXPECT(eBriefDone.flashText == island::GetUiText("copied", true) && clipBuf == L"# Full Brief A");
+
+  clipBuf = L"KEEP_EMPTY_BRIEF";
+  auto eBriefEmpty = ctrl.Trigger(island::FlashButtonId::CopyBrief, st, true, writeClip);
+  island::JsonValue briefEmptyResp;
+  EXPECT(island::ParseJson("{\"ok\":true,\"scope\":\"conversation\",\"conversationId\":\"conv-A\",\"markdown\":\"\"}", briefEmptyResp));
+  auto eBriefEmptyDone = ctrl.OnHttpResponse(eBriefEmpty.request.opSeq, &briefEmptyResp, st, writeClip);
+  EXPECT(eBriefEmptyDone.flashText == island::GetUiText("copyErr", true) && clipBuf == L"KEEP_EMPTY_BRIEF");
+
+  // 4. Legacy server (no handoffPrompt) -> copiedCompat; empty handoffPrompt -> copyErr & preserves clipboard
+  auto eLeg = ctrl.Trigger(island::FlashButtonId::CopyPrompt, st, true, writeClip);
+  island::JsonValue legResp;
+  EXPECT(island::ParseJson(
+    "{\"ok\":true,\"scope\":\"conversation\",\"mode\":\"agent\",\"confirmedConversation\":true,\"conversationId\":\"conv-A\","
+    "\"anchors\":{\"confirmed\":true,\"conversationId\":\"conv-A\",\"gitHeadStatus\":\"unknown\",\"gitDirtyEntries\":null}}",
+    legResp));
+  auto eLegDone = ctrl.OnHttpResponse(eLeg.request.opSeq, &legResp, st, writeClip);
+  EXPECT(eLegDone.flashText == island::GetUiText("copiedCompat", true));
+  EXPECT(clipBuf.find(L"Git HEAD：未知（脏条目：未知）") != std::wstring::npos);
+
+  // 5. Cross-button out-of-order: Prompt started -> Brief clicked -> Brief wins, late Prompt dropped
+  clipBuf = L"BEFORE_RACE";
+  auto eRacePrompt = ctrl.Trigger(island::FlashButtonId::CopyPrompt, st, true, writeClip);
+  auto eRaceBrief = ctrl.Trigger(island::FlashButtonId::CopyBrief, st, true, writeClip);
+  auto eRaceBriefDone = ctrl.OnHttpResponse(eRaceBrief.request.opSeq, &briefResp, st, writeClip);
+  EXPECT(eRaceBriefDone.flashText == island::GetUiText("copied", true) && clipBuf == L"# Full Brief A");
+  auto eRacePromptLate = ctrl.OnHttpResponse(eRacePrompt.request.opSeq, &srvResp, st, writeClip);
+  EXPECT(!eRacePromptLate.hasFlash && clipBuf == L"# Full Brief A");
+
+  // 6. A -> B -> A target epoch guard: late A response dropped, pre-existing clipboard preserved
+  clipBuf = L"KEEP_ABA";
+  auto eAba = ctrl.Trigger(island::FlashButtonId::CopyPrompt, st, true, writeClip);
+  st.ApplySnapshotJson("{\"ok\":true,\"activeConversationId\":\"conv-B\"}", nowMs + 400);
+  auto eCtxB = ctrl.OnContextChanged(st);
+  EXPECT(eCtxB.stopDeadlineTimer && eCtxB.clearFlash && !ctrl.IsPending());
+  st.ApplySnapshotJson("{\"ok\":true,\"activeConversationId\":\"conv-A\"}", nowMs + 500);
+  ctrl.OnContextChanged(st);
+  auto eAbaLate = ctrl.OnHttpResponse(eAba.request.opSeq, &srvResp, st, writeClip);
+  EXPECT(!eAbaLate.hasFlash && clipBuf == L"KEEP_ABA");
+
+  // 7. Timeout at deadline + late arrival dropped + retryable (Prompt & Compact)
+  clipBuf = L"KEEP_TIMEOUT";
+  auto eTo = ctrl.Trigger(island::FlashButtonId::CopyPrompt, st, true, writeClip);
+  auto eToFire = ctrl.OnDeadlineTimeout(eTo.request.opSeq, st, writeClip);
+  EXPECT(!ctrl.IsPending() && eToFire.flashText == island::GetUiText("copyTimeout", true) && clipBuf == L"KEEP_TIMEOUT");
+  auto eToLate = ctrl.OnHttpResponse(eTo.request.opSeq, &srvResp, st, writeClip);
+  EXPECT(!eToLate.hasFlash && clipBuf == L"KEEP_TIMEOUT");
+  auto eRetry = ctrl.Trigger(island::FlashButtonId::CopyPrompt, st, true, writeClip);
+  auto eRetryDone = ctrl.OnHttpResponse(eRetry.request.opSeq, &srvResp, st, writeClip);
+  EXPECT(eRetryDone.flashText == island::GetUiText("copied", true) && clipBuf == L"宝宝，交接单A");
+
+  // Compact timeout triggers generic fallback, late response dropped; stale op NEVER triggers fallback
+  clipBuf = L"KEEP_COMPACT";
+  auto eCmpTo = ctrl.Trigger(island::FlashButtonId::CopyCompact, st, true, writeClip);
+  auto eCmpToFire = ctrl.OnDeadlineTimeout(eCmpTo.request.opSeq, st, writeClip);
+  EXPECT(eCmpToFire.flashText == island::GetUiText("copiedGeneric", true));
+  EXPECT(clipBuf.find(L"/compact 保留当前任务目标") == 0);
+  island::JsonValue lateCmp;
+  EXPECT(island::ParseJson("{\"ok\":true,\"scope\":\"conversation\",\"conversationId\":\"conv-A\",\"compactCommand\":{\"zh\":\"/compact LATE\"}}", lateCmp));
+  auto eCmpLate = ctrl.OnHttpResponse(eCmpTo.request.opSeq, &lateCmp, st, writeClip);
+  EXPECT(!eCmpLate.hasFlash && clipBuf.find(L"LATE") == std::wstring::npos);
+
+  // Stale Compact response (after target switch) must NOT trigger generic fallback!
+  clipBuf = L"KEEP_STALE_COMPACT";
+  auto eCmpStale = ctrl.Trigger(island::FlashButtonId::CopyCompact, st, true, writeClip);
+  st.ApplySnapshotJson("{\"ok\":true,\"activeConversationId\":\"conv-B\"}", nowMs + 600);
+  ctrl.OnContextChanged(st);
+  auto eCmpStaleErr = ctrl.OnHttpResponse(eCmpStale.request.opSeq, nullptr, st, writeClip);
+  EXPECT(!eCmpStaleErr.hasFlash && clipBuf == L"KEEP_STALE_COMPACT");
+
+  // 8. A -> unbound clears target: Prompt says No Session, Compact copies local generic
+  st.ApplySnapshotJson("{\"ok\":true,\"activeConversationId\":\"\"}", nowMs + 700);
+  ctrl.OnContextChanged(st);
+  clipBuf = L"KEEP_UNBOUND";
+  auto eNoSess = ctrl.Trigger(island::FlashButtonId::CopyPrompt, st, true, writeClip);
+  EXPECT(!eNoSess.startRequest && eNoSess.flashText == island::GetUiText("copyFail", true) && clipBuf == L"KEEP_UNBOUND");
+  auto eCmpUnbound = ctrl.Trigger(island::FlashButtonId::CopyCompact, st, true, writeClip);
+  EXPECT(!eCmpUnbound.startRequest && eCmpUnbound.flashText == island::GetUiText("copiedGeneric", true));
+  EXPECT(clipBuf.find(L"/compact 保留当前任务目标") == 0);
+
+  // 9. Clipboard busy -> copyClipErr, preserves clipboard, retryable
+  st.ApplySnapshotJson("{\"ok\":true,\"activeConversationId\":\"conv-A\"}", nowMs + 800);
+  ctrl.OnContextChanged(st);
+  clipBuf = L"KEEP_BUSY";
+  clipBusy = true;
+  auto eBusy = ctrl.Trigger(island::FlashButtonId::CopyPrompt, st, true, writeClip);
+  auto eBusyDone = ctrl.OnHttpResponse(eBusy.request.opSeq, &srvResp, st, writeClip);
+  EXPECT(eBusyDone.flashText == island::GetUiText("copyClipErr", true) && clipBuf == L"KEEP_BUSY");
+  clipBusy = false;
+  auto eBusyRetry = ctrl.Trigger(island::FlashButtonId::CopyPrompt, st, true, writeClip);
+  auto eBusyRetryDone = ctrl.OnHttpResponse(eBusyRetry.request.opSeq, &srvResp, st, writeClip);
+  EXPECT(eBusyRetryDone.flashText == island::GetUiText("copied", true) && clipBuf == L"宝宝，交接单A");
+
+  // 10. Tooltips & Subtitle hit-test (hover-only, non-hand cursor, alongside QuotaRow)
+  HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  island::IslandRenderer renderer;
+  EXPECT(renderer.Initialize());
+  st.activeConvTitle = "Very Long Active Conversation Title That Truncates With Ellipsis In Card";
+  st.quotaAvailable = true;
+  st.showQuota = true;
+  st.quota5hPct = 88;
+  st.quotaWkPct = 42;
+  st.expanded = true;
+  island::SpringEngine sp;
+  island::LayoutMetrics lm = renderer.ComputeLayoutMetrics(st);
+  sp.SetDimensions(island::SpringEngine::kPillW, island::SpringEngine::kPillH, island::SpringEngine::kCardW, lm.cardH);
+  sp.SnapShell(true);
+  EXPECT(renderer.EnsureSurface(410, static_cast<int>(std::ceil(lm.minWinH)), 96));
+  EXPECT(renderer.RenderFrame(st, sp.Frame(), nowMs, island::HitId::None, island::HitId::None));
+
+  D2D1_RECT_F subRect{};
+  EXPECT(renderer.GetControlRect(island::HitId::Subtitle, subRect));
+  EXPECT(renderer.HitTest((subRect.left + subRect.right) * 0.5f, (subRect.top + subRect.bottom) * 0.5f, sp.Frame()) == island::HitId::Subtitle);
+  EXPECT(!renderer.IsHandCursorHit(island::HitId::Subtitle));
+  EXPECT(renderer.GetTooltipText(island::HitId::Subtitle, st) == st.FormatSubtitleText());
+  EXPECT(renderer.GetTooltipText(island::HitId::CopyPromptBtn, st).find(L"交接指令") != std::wstring::npos);
+  EXPECT(renderer.GetTooltipText(island::HitId::CopyBriefBtn, st).find(L"实时事实简报") != std::wstring::npos);
+  EXPECT(renderer.GetTooltipText(island::HitId::KeepaliveMinusBtn, st).find(L"减少") != std::wstring::npos);
+  EXPECT(renderer.GetTooltipText(island::HitId::KeepalivePlusBtn, st).find(L"增加") != std::wstring::npos);
+
+  st.lang = "en";
+  EXPECT(renderer.GetTooltipText(island::HitId::CopyPromptBtn, st).find(L"4-section") != std::wstring::npos);
+  EXPECT(renderer.GetTooltipText(island::HitId::CopyBriefBtn, st).find(L"Markdown") != std::wstring::npos);
+  EXPECT(renderer.GetTooltipText(island::HitId::KeepaliveMinusBtn, st).find(L"Decrease") != std::wstring::npos);
+  EXPECT(renderer.GetTooltipText(island::HitId::KeepalivePlusBtn, st).find(L"Increase") != std::wstring::npos);
+
+  D2D1_RECT_F qRect{};
+  EXPECT(renderer.GetControlRect(island::HitId::QuotaRow, qRect));
+  EXPECT(renderer.HitTest((qRect.left + qRect.right) * 0.5f, (qRect.top + qRect.bottom) * 0.5f, sp.Frame()) == island::HitId::QuotaRow);
+
+  renderer.Shutdown();
+  if (SUCCEEDED(comHr)) CoUninitialize();
+}
+
+void TestMultiDpiTypographyAndLayout() {
+  HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  island::IslandRenderer renderer;
+  EXPECT(renderer.Initialize());
+
+  island::IslandConfig cfg;
+  cfg.isDemoMode = true;
+  int64_t nowMs = 1700000000000LL;
+  island::IslandState st;
+  st.InitFromConfig(cfg, nowMs);
+  st.activeConvTitle = "Repair gyp_123_long_conversation_title_that_truncates_with_ellipsis_cleanly";
+
+  island::SpringEngine sp;
+  const char* themesToCheck[] = {"macaron:light", "sakura:mocha", "candy:light", "kairos:mocha", "pandora:light", "echo3:mocha"};
+  const UINT dpis[] = {96, 144, 192};
+
+  for (const char* tk : themesToCheck) {
+    st.themeKey = tk;
+    for (const char* lang : {"zh", "en"}) {
+      st.lang = lang;
+      island::LayoutMetrics lm = renderer.ComputeLayoutMetrics(st);
+      sp.SetDimensions(island::SpringEngine::kPillW, island::SpringEngine::kPillH, island::SpringEngine::kCardW, lm.cardH);
+      sp.SnapShell(true);
+      st.expanded = true;
+
+      for (UINT dpi : dpis) {
+        int surfH = static_cast<int>(std::ceil(lm.minWinH));
+        EXPECT(renderer.EnsureSurface(410, surfH, dpi));
+        EXPECT(renderer.RenderFrame(st, sp.Frame(), nowMs, island::HitId::None, island::HitId::None));
+
+        D2D1_RECT_F afRect{}, closeRect{}, subRect{}, promptRect{}, minusRect{}, plusRect{};
+        EXPECT(renderer.GetControlRect(island::HitId::AutoFollowBtn, afRect));
+        EXPECT(renderer.GetControlRect(island::HitId::CloseBtn, closeRect));
+        EXPECT(renderer.GetControlRect(island::HitId::Subtitle, subRect));
+        EXPECT(renderer.GetControlRect(island::HitId::CopyPromptBtn, promptRect));
+        EXPECT(renderer.GetControlRect(island::HitId::KeepaliveMinusBtn, minusRect));
+        EXPECT(renderer.GetControlRect(island::HitId::KeepalivePlusBtn, plusRect));
+
+        // Row 0 left pill matches right 20x20 icon height & vertical center exactly
+        EXPECT(std::abs((afRect.bottom - afRect.top) - 20.0f) < 0.01f);
+        EXPECT(std::abs((closeRect.bottom - closeRect.top) - 20.0f) < 0.01f);
+        EXPECT(std::abs(((afRect.top + afRect.bottom) * 0.5f) - ((closeRect.top + closeRect.bottom) * 0.5f)) < 0.01f);
+        EXPECT(std::abs((minusRect.top + minusRect.bottom) - (plusRect.top + plusRect.bottom)) < 0.01f);
+        EXPECT((subRect.bottom - subRect.top) >= 13.0f);
+        EXPECT((promptRect.bottom - promptRect.top) >= 27.9f);
+      }
+    }
+  }
+
+  // Verify whitespace-only flash text in comic mode never crashes or produces NaN bounds
+  st.themeKey = "kairos:mocha";
+  st.lang = "en";
+  st.flashedBtn = island::FlashButtonId::CopyPrompt;
+  st.flashText = L"   ";
+  island::LayoutMetrics lmW = renderer.ComputeLayoutMetrics(st);
+  sp.SetDimensions(island::SpringEngine::kPillW, island::SpringEngine::kPillH, island::SpringEngine::kCardW, lmW.cardH);
+  sp.SnapShell(true);
+  EXPECT(renderer.EnsureSurface(410, static_cast<int>(std::ceil(lmW.minWinH)), 144));
+  EXPECT(renderer.RenderFrame(st, sp.Frame(), nowMs, island::HitId::None, island::HitId::None));
+
+  // Verify HibernateD2D resets & cleanly reloads cached font metrics on next render
+  renderer.HibernateD2D();
+  st.flashedBtn = island::FlashButtonId::None;
+  st.flashText.clear();
+  EXPECT(renderer.EnsureSurface(410, static_cast<int>(std::ceil(lmW.minWinH)), 144));
+  EXPECT(renderer.RenderFrame(st, sp.Frame(), nowMs, island::HitId::None, island::HitId::None));
+
+  renderer.Shutdown();
+  if (SUCCEEDED(comHr)) CoUninitialize();
+}
+
 } // namespace
 
 int main() {
@@ -437,6 +777,8 @@ int main() {
   TestSpringPhysics();
   TestStateMachineAndSse();
   TestRendererBusyHaloAndHibernate();
+  TestCopyControllerAndTooltips();
+  TestMultiDpiTypographyAndLayout();
 
   std::printf("[island_unit_tests] total=%d passed=%d failed=%d\n", g_total, g_total - g_failed, g_failed);
   return g_failed == 0 ? 0 : 1;

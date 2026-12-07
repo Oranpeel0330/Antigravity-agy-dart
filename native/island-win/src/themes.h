@@ -129,6 +129,25 @@ std::wstring GetUiText(std::string_view key, bool isZh);
 std::wstring FormatCompactTokens(int tok);
 std::wstring FormatTtl(int sec);
 std::wstring FormatQuotaCountdown(int64_t resetAtMs, int pct, int64_t nowMs, bool isZh);
+std::wstring WrapInlineCodeWide(std::wstring_view text);
+std::wstring SanitizePromptPlainTextWide(std::wstring_view text);
+
+enum class PromptResolveStatus {
+  ServerPrompt = 0,
+  LegacyCompatPrompt,
+  Unconfirmed,
+  InvalidOrMissing
+};
+
+struct PromptResolveResult {
+  PromptResolveStatus status = PromptResolveStatus::InvalidOrMissing;
+  std::wstring text;
+};
+
+PromptResolveResult ResolvePromptFromHandoff(
+  const JsonValue& snap,
+  std::string_view expectedConvId,
+  bool isZh);
 std::wstring BuildPromptFromHandoff(const JsonValue& snap, bool isZh);
 
 } // namespace island

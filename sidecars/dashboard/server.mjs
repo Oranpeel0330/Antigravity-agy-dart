@@ -9,6 +9,7 @@ import { monitorEventLoopDelay, performance } from "node:perf_hooks";
 import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { VERSION_ROUTE, readLocalVersion } from "./version-check.mjs";
+import "./ui/handoff-prompt.js";
 import { UPDATE_MARKER_NAME, UPDATE_ROUTE, hasActiveUpdateMarker } from "./version-update.mjs";
 import { createHostLivenessGuard } from "./host-liveness.mjs";
 import {
@@ -133,12 +134,15 @@ const __selfPath = path.resolve(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__selfPath);
 const HTML_FILE = path.join(__dirname, "index.html");
 const UI_DIR = path.join(__dirname, "ui");
+const { formatSemanticHandoffPrompt } = globalThis.__AGY_DART_HANDOFF_PROMPT__;
+export { formatSemanticHandoffPrompt };
 export const UI_STATIC_ASSETS = Object.freeze({
   "/ui/styles.css": Object.freeze({ file: path.join(UI_DIR, "styles.css"), contentType: "text/css; charset=utf-8" }),
   "/ui/theme-init.js": Object.freeze({ file: path.join(UI_DIR, "theme-init.js"), contentType: "application/javascript; charset=utf-8" }),
   "/ui/i18n.js": Object.freeze({ file: path.join(UI_DIR, "i18n.js"), contentType: "application/javascript; charset=utf-8" }),
   "/ui/search-state.js": Object.freeze({ file: path.join(UI_DIR, "search-state.js"), contentType: "application/javascript; charset=utf-8" }),
   "/ui/theme-nav.js": Object.freeze({ file: path.join(UI_DIR, "theme-nav.js"), contentType: "application/javascript; charset=utf-8" }),
+  "/ui/handoff-prompt.js": Object.freeze({ file: path.join(UI_DIR, "handoff-prompt.js"), contentType: "application/javascript; charset=utf-8" }),
   "/ui/popout-worker.js": Object.freeze({ file: path.join(UI_DIR, "popout-worker.js"), contentType: "application/javascript; charset=utf-8" }),
   "/ui/app.js": Object.freeze({ file: path.join(UI_DIR, "app.js"), contentType: "application/javascript; charset=utf-8" }),
   "/ui/favicon.svg": Object.freeze({ file: path.join(__dirname, "../../assets/logo.svg"), contentType: "image/svg+xml; charset=utf-8" })
@@ -4815,6 +4819,20 @@ function getHandoffPayload(data = {}, defaultConvId = "default", safetyAuditOpti
     if (hasExplicitStallConvId && scope !== "conversation" && stallContext?.conversationId) {
       payload.stallConversationId = stallContext.conversationId;
     }
+    if (data?.includeHandoffPrompt === true && options?.allowHandoffPrompt !== false) {
+      if (payload.confirmedConversation === true && payload.anchors?.confirmed === true) {
+        const greetingPref =
+          store && typeof store.getHandoffGreetingPref === "function"
+            ? store.getHandoffGreetingPref()
+            : { mode: "baby", custom: "" };
+        payload.handoffPrompt = {
+          zh: formatSemanticHandoffPrompt(payload, "zh", greetingPref),
+          en: formatSemanticHandoffPrompt(payload, "en", greetingPref)
+        };
+      } else {
+        payload.handoffPrompt = { zh: "", en: "" };
+      }
+    }
   }
 
   return payload;
@@ -6522,7 +6540,7 @@ export function createStandaloneServer({
           return;
         }
         if (url.pathname === "/api/handoff") {
-          for (const bf of ["fromSidecarHost", "conversationConfirmed", "includeSafety"]) {
+          for (const bf of ["fromSidecarHost", "conversationConfirmed", "includeSafety", "includeHandoffPrompt"]) {
             const bCheck = validateOptionalBooleanField(data, bf);
             if (!bCheck.ok) {
               sendJson(res, 400, { error: bCheck.error });
@@ -6538,7 +6556,8 @@ export function createStandaloneServer({
             res,
             200,
             getHandoffPayload({ ...data, mode: modeCheck.mode }, "default", safetyAuditOptions, {
-              allowDistill: req.method === "POST"
+              allowDistill: req.method === "POST",
+              allowHandoffPrompt: req.method === "POST"
             })
           );
           return;
@@ -7340,13 +7359,15 @@ export function registerSidecarRoutes(
     if (!data) return makeBadRequest("Request body must be a JSON object");
     const check = validateStringFields(data, ["scope", "conversationId", "stallConversationId", "sessionId", "cwd"]);
     if (!check.ok) return makeBadRequest(check.error);
-    for (const bf of ["fromSidecarHost", "conversationConfirmed", "includeSafety"]) {
+    for (const bf of ["fromSidecarHost", "conversationConfirmed", "includeSafety", "includeHandoffPrompt"]) {
       const bCheck = validateOptionalBooleanField(data, bf);
       if (!bCheck.ok) return makeBadRequest(bCheck.error);
     }
     const modeCheck = validateHandoffMode(data.mode, { allowAgent: true });
     if (!modeCheck.ok) return makeBadRequest(modeCheck.error);
-    return getHandoffPayload({ ...data, mode: modeCheck.mode }, app.config?.conversationId, safetyAuditOptions);
+    return getHandoffPayload({ ...data, mode: modeCheck.mode }, app.config?.conversationId, safetyAuditOptions, {
+      allowHandoffPrompt: true
+    });
   }, "POST");
   app.api("/api/search", (rawData) => {
     const data = normalizeSidecarBody(rawData);

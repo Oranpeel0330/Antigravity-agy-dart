@@ -292,6 +292,7 @@ const ENGINE_ENTRIES = [
   ["sidecars/dashboard/ui/i18n.js", "仪表盘 EN/ZH 完整双语词典（严格键集对齐）与模板插值辅助"],
   ["sidecars/dashboard/ui/search-state.js", "仪表盘搜索与来源检查共享请求序号与状态管理（防乱序响应覆盖）"],
   ["sidecars/dashboard/ui/theme-nav.js", "仪表盘 Catppuccin Mocha / Light 主题切换、顶栏分节快跳与断点感知防抖 `ResizeObserver` 缓存"],
+  ["sidecars/dashboard/ui/handoff-prompt.js", "浏览器主面板与 Node 服务端共享的四节语义交接指令纯函数模板、称呼规范化与安全脱敏/代理项清理"],
   ["sidecars/dashboard/ui/popout-worker.js", "独立小窗同源 Web Worker 1s 心跳定时器（免受 Chromium 主线程后台节流，驱动 TTL 倒计时与合并轮询）"],
   ["sidecars/dashboard/ui/app.js", "仪表盘主控逻辑：全部 `/api/*` 统一 POST JSON + CSRF、核心设置覆盖提示、SQLite 碎片展示与无损压缩、1s 本地倒计时及 `beforeunload`/`pagehide`/`pageshow` 生命周期管理"],
   ["sidecars/dashboard/version-check.mjs", "GitHub Releases SemVer 解析、发布包资产与 SHA-256 摘要筛选、单飞去重与限流冷却"],

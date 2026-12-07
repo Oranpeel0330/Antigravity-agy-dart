@@ -2962,6 +2962,15 @@ $state = @{
   LastQuotaResetTriggerUtc = [DateTime]::MinValue
   ContextOpen              = $false
   FocusHoldUntil           = [DateTime]::MinValue
+  CopyPending              = $false
+  CopyOpSeq                = 0
+  CopyTargetEpoch          = [int64]1
+  CopyPendingBtn           = ""
+  CopyPendingConvId        = ""
+  CopyPendingLang          = ""
+  CopyPendingEpoch         = [int64]0
+  CopyCompactFallback      = ""
+  Closed                   = $false
   ConsecutiveErrors        = 0
   CloseReason              = "user"
   ParentDeadStreak         = 0
@@ -3071,9 +3080,19 @@ function Get-Text([string]$key) {
     "copyPrompt"   { return $(if ($isZh) { "交接提示" } else { "Prompt" }) }
     "copyBrief"    { return $(if ($isZh) { "实时简报" } else { "Live Brief" }) }
     "copyCompact"  { return "/compact" }
+    "tipCopyPrompt" { return $(if ($isZh) { "复制四节交接指令（含事实锚点、Git 现场与恢复命令，贴给当前窗口生成交接单）" } else { "Copy 4-section handoff prompt (anchors, Git snapshot & resume commands)" }) }
+    "tipCopyBrief"  { return $(if ($isZh) { "复制当前会话实时事实简报 Markdown（含检查点、已改文件与缓存诊断）" } else { "Copy live session brief Markdown (checkpoint, modified files & cache diagnostics)" }) }
     "tipCopyCompact" { return $(if ($isZh) { "复制单行 /compact 焦点压缩指令（保留约束、已改文件、失败报错与待办）" } else { "Copy single-line /compact command with key session anchors" }) }
-    "copied"       { return $(if ($isZh) { "✓ 已复制" } else { "✓ Copied" }) }
-    "copyFail"     { return $(if ($isZh) { "暂无会话" } else { "No Session" }) }
+    "tipKeepMinus"  { return $(if ($isZh) { "减少当前会话最大自动保活次数（最少 1 次）" } else { "Decrease max auto-keepalive rounds for this session (min 1)" }) }
+    "tipKeepPlus"   { return $(if ($isZh) { "增加当前会话最大自动保活次数（最多 20 次）" } else { "Increase max auto-keepalive rounds for this session (max 20)" }) }
+    "copyBusy"      { return $(if ($isZh) { "生成中…" } else { "Working…" }) }
+    "copied"        { return $(if ($isZh) { "✓ 已复制" } else { "✓ Copied" }) }
+    "copiedCompat"  { return $(if ($isZh) { "✓ 已复制简版" } else { "✓ Copied Brief" }) }
+    "copiedGeneric" { return $(if ($isZh) { "✓ 已复制通用" } else { "✓ Generic" }) }
+    "copyFail"      { return $(if ($isZh) { "暂无会话" } else { "No Session" }) }
+    "copyErr"       { return $(if ($isZh) { "请求失败" } else { "Req Failed" }) }
+    "copyTimeout"   { return $(if ($isZh) { "请求超时" } else { "Timed Out" }) }
+    "copyClipErr"   { return $(if ($isZh) { "剪贴板忙" } else { "Clip Busy" }) }
     "wmOk"         { return "OK" }
     "wmWarn"       { return $(if ($isZh) { "偏高" } else { "HIGH" }) }
     "wmCrit"       { return $(if ($isZh) { "危急" } else { "HOT" }) }
@@ -3556,9 +3575,21 @@ function Update-QuotaVisuals([bool]$forceLayout = $false) {
   }
 }
 
+$script:reservedTargetConvIds = @("default", "app", "all", "lifetime", "session", "__unbound__", "null", "undefined")
+
+function Test-ValidTargetConvId([string]$raw) {
+  if ([string]::IsNullOrWhiteSpace($raw)) { return $false }
+  $s = $raw.Trim()
+  if ($s.Length -eq 0 -or $s.Length -gt 160) { return $false }
+  if ($s.Contains("..")) { return $false }
+  if ($script:reservedTargetConvIds -contains $s.ToLowerInvariant()) { return $false }
+  return ($s -match '^[A-Za-z0-9._-]+$')
+}
+
 function Resolve-TargetConvId {
-  if (-not $state.AutoFollow -and $state.LockedConvId) { return $state.LockedConvId }
-  return $state.ActiveConvId
+  if (-not $state.AutoFollow -and (Test-ValidTargetConvId $state.LockedConvId)) { return $state.LockedConvId.Trim() }
+  if (Test-ValidTargetConvId $state.ActiveConvId) { return $state.ActiveConvId.Trim() }
+  return ""
 }
 
 function Recalibrate-CardHeight([bool]$skipRetarget = $false) {
@@ -3621,21 +3652,31 @@ $btnFeedbackTimer.Interval = [TimeSpan]::FromMilliseconds(1600)
 $btnFeedbackTimer.Add_Tick({
   try {
     $btnFeedbackTimer.Stop()
-    $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
-    $el["CopyBriefBtn"].Content = Get-Text "copyBrief"
-    $el["CopyCompactBtn"].Content = Get-Text "copyCompact"
+    if (-not $state.CopyPending) {
+      $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
+      $el["CopyBriefBtn"].Content = Get-Text "copyBrief"
+      $el["CopyCompactBtn"].Content = Get-Text "copyCompact"
+      Schedule-CollapseIfPointerOutside
+    }
   } catch {
     [AgyDartIsland.IslandCrashLog]::Log("PS.BtnFeedbackTimer", [string]$_)
   }
 })
 
-function Flash-ButtonText([string]$btnKey, [string]$tempText) {
+function Restore-CopyButtonLabels {
   $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
   $el["CopyBriefBtn"].Content = Get-Text "copyBrief"
   $el["CopyCompactBtn"].Content = Get-Text "copyCompact"
+}
+
+function Flash-ButtonText([string]$btnKey, [string]$tempText, [bool]$keepUntilDone = $false) {
+  Restore-CopyButtonLabels
   $el[$btnKey].Content = $tempText
   $btnFeedbackTimer.Stop()
-  $btnFeedbackTimer.Start()
+  if (-not $keepUntilDone) {
+    $state.FocusHoldUntil = [DateTime]::UtcNow.AddMilliseconds(1700)
+    $btnFeedbackTimer.Start()
+  }
 }
 
 function Apply-StaticThemeAndLang([bool]$force = $false) {
@@ -3659,11 +3700,13 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
     if ($script:miShowQuota) { $script:miShowQuota.Header = Get-Text "menuShowQuota" }
     if ($script:miHostOnly) { $script:miHostOnly.Header = Get-Text "menuHostOnly" }
     if ($script:miAutoLaunch) { $script:miAutoLaunch.Header = Get-Text "menuAutoLaunch" }
+    $el["CopyPromptBtn"].ToolTip = Get-Text "tipCopyPrompt"
+    $el["CopyBriefBtn"].ToolTip = Get-Text "tipCopyBrief"
     $el["CopyCompactBtn"].ToolTip = Get-Text "tipCopyCompact"
-    if (-not $btnFeedbackTimer.IsEnabled) {
-      $el["CopyPromptBtn"].Content = Get-Text "copyPrompt"
-      $el["CopyBriefBtn"].Content = Get-Text "copyBrief"
-      $el["CopyCompactBtn"].Content = Get-Text "copyCompact"
+    $el["KeepaliveMinusBtn"].ToolTip = Get-Text "tipKeepMinus"
+    $el["KeepalivePlusBtn"].ToolTip = Get-Text "tipKeepPlus"
+    if (-not $btnFeedbackTimer.IsEnabled -and -not $state.CopyPending) {
+      Restore-CopyButtonLabels
     }
     $state.AppliedLang = $state.Lang
     # Force chip text/watermark re-sync on language switch
@@ -4086,6 +4129,7 @@ function Apply-IslandSnapshotJson([string]$rawJson) {
           $sLang = ([string]$status.lang).Trim().ToLowerInvariant()
           if (($sLang -eq "zh" -or $sLang -eq "en") -and $state.Lang -ne $sLang) {
             $state.Lang = $sLang
+            Reset-CopyStateOnContextChange
             Apply-VisualState $true
             Recalibrate-CardHeight
           }
@@ -4117,16 +4161,23 @@ function Apply-IslandSnapshotJson([string]$rawJson) {
 
   $prevWatermark = $state.Watermark
   $prevKeepUsed = $state.KeepaliveUsed
+  $prevTargetConv = Resolve-TargetConvId
 
-  $snapConvId = if ($snap.PSObject.Properties["activeConversationId"] -and $snap.activeConversationId) { [string]$snap.activeConversationId } else { "" }
-  if ($snapConvId -and $state.AutoFollow) {
-    $state.ActiveConvId = $snapConvId
+  $hasSnapConvField = [bool]($snap.PSObject.Properties["activeConversationId"])
+  $snapConvId = if ($hasSnapConvField -and ($null -ne $snap.activeConversationId)) { ([string]$snap.activeConversationId).Trim() } else { "" }
+  if ($hasSnapConvField -and $state.AutoFollow) {
+    $state.ActiveConvId = if (Test-ValidTargetConvId $snapConvId) { $snapConvId } else { "" }
   }
   if ($snap.PSObject.Properties["activeConversationTitle"]) {
     $canApplyTitle = $state.AutoFollow -or (-not $state.LockedConvId) -or ($snapConvId -eq $state.LockedConvId)
     if ($canApplyTitle) {
       $state.ActiveConvTitle = if ($null -ne $snap.activeConversationTitle) { ([string]$snap.activeConversationTitle).Trim() } else { "" }
     }
+  } elseif ($hasSnapConvField -and $state.AutoFollow -and -not $state.ActiveConvId) {
+    $state.ActiveConvTitle = ""
+  }
+  if ((Resolve-TargetConvId) -ne $prevTargetConv) {
+    Reset-CopyStateOnContextChange
   }
   if ($snap.PSObject.Properties["activePhase"] -and $snap.activePhase) {
     $state.ActivePhase = [string]$snap.activePhase
@@ -4367,7 +4418,12 @@ $netClient = New-Object AgyDartIsland.IslandNetClient(
 )
 
 function Invoke-ApiPostAsync([string]$route, [hashtable]$payload = @{}, [scriptblock]$onDone = $null, $cbContext = $null, [int]$timeoutMs = 2500) {
-  if ($isDemoMode -or -not $apiBase) { return }
+  if ($isDemoMode -or -not $apiBase -or $null -eq $netClient) {
+    if ($null -ne $onDone) {
+      try { & $onDone $null $cbContext } catch {}
+    }
+    return
+  }
   $json = $payload | ConvertTo-Json -Compress -Depth 6
   if ($null -ne $onDone) {
     $script:nextPostId++
@@ -4379,33 +4435,215 @@ function Invoke-ApiPostAsync([string]$route, [hashtable]$payload = @{}, [scriptb
   }
 }
 
-function Build-PromptFromHandoff($snap) {
-  if (-not $snap) { return "" }
-  $isZh = ($state.Lang -eq "zh")
-  $a = $snap.anchors
-  if (-not $a -or $a.confirmed -ne $true) {
-    if ($snap.markdown) { return [string]$snap.markdown }
-    return ""
+$script:copyTimeoutMs = 12000
+$script:copyDeadlineMs = 12000
+$script:clipboardWriter = $null
+
+function Set-ClipboardTextSafe([string]$text) {
+  if ([string]::IsNullOrEmpty($text)) { return $false }
+  if ($null -ne $script:clipboardWriter) {
+    try { return [bool](& $script:clipboardWriter $text) } catch { return $false }
   }
+  for ($attempt = 0; $attempt -lt 5; $attempt++) {
+    try {
+      [System.Windows.Clipboard]::SetText($text)
+      return $true
+    } catch {
+      if ($attempt -lt 4) { [System.Threading.Thread]::Sleep(10) }
+    }
+  }
+  return $false
+}
+
+function Get-GenericCompactCommand([string]$lang) {
+  if ($lang -eq "en") {
+    return "/compact Preserve current task goal, user constraints, modified files, and failing checks; Drop exploratory reads and stale logs; call ctx_resume({}) after compacting and continue."
+  }
+  return "/compact 保留当前任务目标、用户红线约束、已修改文件与未通过测试；丢弃中间翻文件与旧试错日志；压缩后调用 ctx_resume({}) 继续当前任务。"
+}
+
+function Wrap-InlineCodePs([string]$text) {
+  $s = (([string]$text) -replace '[\r\n]+', ' ').Trim()
+  $maxRun = 0
+  foreach ($m in [regex]::Matches($s, '`+')) {
+    if ($m.Length -gt $maxRun) { $maxRun = $m.Length }
+  }
+  $delim = New-Object string ([char]'`'), ($maxRun + 1)
+  $needsPad = $s.StartsWith('`') -or $s.EndsWith('`')
+  if ($needsPad) { return "$delim $s $delim" }
+  return "$delim$s$delim"
+}
+
+function Sanitize-PromptPlainTextPs([string]$text) {
+  $clean = (([string]$text) -replace '[\r\n]+', ' ').Trim()
+  if (-not $clean) { return "" }
+  if ($clean -match '`{3,}') { return (Wrap-InlineCodePs $clean) }
+  return $clean
+}
+
+function Build-CompatPromptFromAnchors($a, [bool]$isZh) {
   $lines = New-Object System.Collections.Generic.List[string]
   if ($isZh) {
     $lines.Add("请基于以下最新事实锚点，用简洁精炼的中文交接当前会话现场与下一步计划：")
   } else {
     $lines.Add("Please hand off this session concisely using the verified anchors below:")
   }
-  if ($a.conversationId) { $lines.Add($(if ($isZh) { "- 会话 ID：``$($a.conversationId)``" } else { "- Conversation: ``$($a.conversationId)``" })) }
-  if ($a.workspace) { $lines.Add($(if ($isZh) { "- 工作区：``$($a.workspace)``" } else { "- Workspace: ``$($a.workspace)``" })) }
-  if ($a.branch) { $lines.Add($(if ($isZh) { "- Git 分支：``$($a.branch)``" } else { "- Git Branch: ``$($a.branch)``" })) }
-  if ($a.gitHead) { $lines.Add($(if ($isZh) { "- Git HEAD：``$($a.gitHead)``（脏条目：$($a.gitDirtyEntries)）" } else { "- Git HEAD: ``$($a.gitHead)`` (dirty: $($a.gitDirtyEntries))" })) }
-  if ($a.nextTasks -and @($a.nextTasks).Count -gt 0) {
-    $joined = (@($a.nextTasks) -join $(if ($isZh) { "；" } else { "; " }))
-    $lines.Add($(if ($isZh) { "- 待办任务：$joined" } else { "- Next Tasks: $joined" }))
+  if ($a.PSObject.Properties["conversationId"] -and -not [string]::IsNullOrWhiteSpace([string]$a.conversationId)) {
+    $v = Wrap-InlineCodePs ([string]$a.conversationId)
+    $lines.Add($(if ($isZh) { "- 会话 ID：$v" } else { "- Conversation: $v" }))
   }
-  if ($a.modifiedFiles -and @($a.modifiedFiles).Count -gt 0) {
-    $fList = (@($a.modifiedFiles) | ForEach-Object { "``$_``" }) -join ", "
-    $lines.Add($(if ($isZh) { "- 涉及文件：$fList" } else { "- Modified Files: $fList" }))
+  if ($a.PSObject.Properties["workspace"] -and -not [string]::IsNullOrWhiteSpace([string]$a.workspace)) {
+    $v = Wrap-InlineCodePs ([string]$a.workspace)
+    $lines.Add($(if ($isZh) { "- 工作区：$v" } else { "- Workspace: $v" }))
+  }
+  if ($a.PSObject.Properties["branch"] -and -not [string]::IsNullOrWhiteSpace([string]$a.branch)) {
+    $v = Wrap-InlineCodePs ([string]$a.branch)
+    $lines.Add($(if ($isZh) { "- Git 分支：$v" } else { "- Git Branch: $v" }))
+  }
+  $hasGit = (
+    ($a.PSObject.Properties["sampledAt"] -and -not [string]::IsNullOrWhiteSpace([string]$a.sampledAt)) -or
+    ($a.PSObject.Properties["gitHeadStatus"] -and -not [string]::IsNullOrWhiteSpace([string]$a.gitHeadStatus)) -or
+    ($a.PSObject.Properties["gitHead"] -and -not [string]::IsNullOrWhiteSpace([string]$a.gitHead)) -or
+    ($a.PSObject.Properties["gitDirtyEntries"] -and ($null -ne $a.gitDirtyEntries))
+  )
+  if ($hasGit) {
+    $statusStr = if ($a.PSObject.Properties["gitHeadStatus"] -and $null -ne $a.gitHeadStatus) { ([string]$a.gitHeadStatus).Trim() } else { "" }
+    $headStr = if ($a.PSObject.Properties["gitHead"] -and $null -ne $a.gitHead) { ([string]$a.gitHead).Trim() } else { "" }
+    $headDisp = if ($statusStr -eq "commit" -and $headStr) {
+      Wrap-InlineCodePs $headStr
+    } elseif ($statusStr -eq "unborn") {
+      if ($isZh) { "尚无提交" } else { "No commits yet" }
+    } elseif (-not $statusStr -and $headStr) {
+      Wrap-InlineCodePs $headStr
+    } else {
+      if ($isZh) { "未知" } else { "Unknown" }
+    }
+    $dirtyDisp = if ($isZh) { "未知" } else { "Unknown" }
+    if ($a.PSObject.Properties["gitDirtyEntries"] -and ($null -ne $a.gitDirtyEntries) -and ($a.gitDirtyEntries -is [ValueType]) -and (-not ($a.gitDirtyEntries -is [bool]))) {
+      try {
+        $dv = [double]$a.gitDirtyEntries
+        if (-not [double]::IsNaN($dv) -and -not [double]::IsInfinity($dv) -and $dv -ge 0) {
+          $dirtyDisp = Wrap-InlineCodePs ([string][int64][Math]::Floor($dv))
+        }
+      } catch {}
+    }
+    if ($isZh) {
+      $lines.Add("- Git HEAD：$headDisp（脏条目：$dirtyDisp）")
+    } else {
+      $lines.Add("- Git HEAD: $headDisp (dirty: $dirtyDisp)")
+    }
+  }
+  if ($a.PSObject.Properties["nextTasks"] -and $a.nextTasks -and @($a.nextTasks).Count -gt 0) {
+    $cleanTasks = @($a.nextTasks | ForEach-Object { Sanitize-PromptPlainTextPs ([string]$_) } | Where-Object { $_ })
+    if ($cleanTasks.Count -gt 0) {
+      $joined = $cleanTasks -join $(if ($isZh) { "；" } else { "; " })
+      $lines.Add($(if ($isZh) { "- 待办任务：$joined" } else { "- Next Tasks: $joined" }))
+    }
+  }
+  if ($a.PSObject.Properties["modifiedFiles"] -and $a.modifiedFiles -and @($a.modifiedFiles).Count -gt 0) {
+    $cleanFiles = @($a.modifiedFiles | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | ForEach-Object { Wrap-InlineCodePs $_ })
+    if ($cleanFiles.Count -gt 0) {
+      $fList = $cleanFiles -join ", "
+      $lines.Add($(if ($isZh) { "- 涉及文件：$fList" } else { "- Modified Files: $fList" }))
+    }
   }
   return ($lines -join "`n")
+}
+
+function Resolve-PromptFromHandoff($snap, [string]$expectedCid, [string]$lang) {
+  if (-not $snap) { return @{ Status = "invalid"; Text = "" } }
+  if ($snap.PSObject.Properties["ok"] -and $snap.ok -eq $false) { return @{ Status = "invalid"; Text = "" } }
+  $scopeStr = if ($snap.PSObject.Properties["scope"] -and $null -ne $snap.scope) { ([string]$snap.scope).Trim() } else { "" }
+  $topCid = if ($snap.PSObject.Properties["conversationId"] -and $null -ne $snap.conversationId) { ([string]$snap.conversationId).Trim() } else { "" }
+  if ($scopeStr -ne "conversation" -or [string]::IsNullOrEmpty($expectedCid) -or $topCid -ne $expectedCid) {
+    return @{ Status = "invalid"; Text = "" }
+  }
+  $topConf = [bool]($snap.PSObject.Properties["confirmedConversation"] -and $snap.confirmedConversation -eq $true)
+  $anchors = if ($snap.PSObject.Properties["anchors"]) { $snap.anchors } else { $null }
+  $anchorConf = [bool]($anchors -and $anchors.PSObject.Properties["confirmed"] -and $anchors.confirmed -eq $true)
+  if (-not $topConf -or -not $anchorConf) {
+    return @{ Status = "unconfirmed"; Text = "" }
+  }
+  $langKey = if ($lang -eq "en") { "en" } else { "zh" }
+  if ($snap.PSObject.Properties["handoffPrompt"]) {
+    $hp = $snap.handoffPrompt
+    if ($null -eq $hp -or -not $hp.PSObject.Properties[$langKey]) {
+      return @{ Status = "invalid"; Text = "" }
+    }
+    $rawVal = $hp.$langKey
+    if ($null -eq $rawVal -or -not ($rawVal -is [string]) -or [string]::IsNullOrWhiteSpace($rawVal)) {
+      return @{ Status = "invalid"; Text = "" }
+    }
+    return @{ Status = "server"; Text = [string]$rawVal }
+  }
+  $compat = Build-CompatPromptFromAnchors $anchors ($langKey -eq "zh")
+  return @{ Status = "compat"; Text = $compat }
+}
+
+function Build-PromptFromHandoff($snap) {
+  if (-not $snap) { return "" }
+  $langKey = if ($state.Lang -eq "en") { "en" } else { "zh" }
+  if ($snap.PSObject.Properties["handoffPrompt"]) {
+    $topConf = [bool]($snap.PSObject.Properties["confirmedConversation"] -and $snap.confirmedConversation -eq $true)
+    $a = if ($snap.PSObject.Properties["anchors"]) { $snap.anchors } else { $null }
+    $aConf = [bool]($a -and $a.PSObject.Properties["confirmed"] -and $a.confirmed -eq $true)
+    if (-not $topConf -or -not $aConf) { return "" }
+    $hp = $snap.handoffPrompt
+    if ($hp -and $hp.PSObject.Properties[$langKey] -and ($hp.$langKey -is [string]) -and -not [string]::IsNullOrWhiteSpace($hp.$langKey)) {
+      return [string]$hp.$langKey
+    }
+    return ""
+  }
+  $a = if ($snap.PSObject.Properties["anchors"]) { $snap.anchors } else { $null }
+  if (-not $a -or $a.confirmed -ne $true) { return "" }
+  return (Build-CompatPromptFromAnchors $a ($langKey -eq "zh"))
+}
+
+$script:copyDeadlineTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:copyDeadlineTimer.Interval = [TimeSpan]::FromMilliseconds($script:copyDeadlineMs)
+$script:copyDeadlineTimer.Add_Tick({
+  try {
+    $script:copyDeadlineTimer.Stop()
+    if ($state.Closed -or -not $state.CopyPending) { return }
+    $btnKey = $state.CopyPendingBtn
+    $fallback = $state.CopyCompactFallback
+    $state.CopyPending = $false
+    $state.CopyOpSeq++
+    $state.CopyPendingBtn = ""
+    $state.CopyPendingConvId = ""
+    $state.CopyPendingLang = ""
+    $state.CopyPendingEpoch = [int64]0
+    $state.CopyCompactFallback = ""
+    if ($btnKey -eq "CopyCompactBtn") {
+      $wrote = Set-ClipboardTextSafe $fallback
+      Flash-ButtonText $btnKey (Get-Text $(if ($wrote) { "copiedGeneric" } else { "copyClipErr" }))
+    } elseif ($btnKey) {
+      Flash-ButtonText $btnKey (Get-Text "copyTimeout")
+    }
+    Schedule-CollapseIfPointerOutside
+  } catch {
+    [AgyDartIsland.IslandCrashLog]::Log("PS.CopyDeadlineTimer", [string]$_)
+  }
+})
+
+function Reset-CopyStateOnContextChange([bool]$isClose = $false) {
+  $state.CopyTargetEpoch++
+  $state.CopyOpSeq++
+  $wasPending = [bool]$state.CopyPending
+  $state.CopyPending = $false
+  $state.CopyPendingBtn = ""
+  $state.CopyPendingConvId = ""
+  $state.CopyPendingLang = ""
+  $state.CopyPendingEpoch = [int64]0
+  $state.CopyCompactFallback = ""
+  if ($script:copyDeadlineTimer) { $script:copyDeadlineTimer.Stop() }
+  if ($btnFeedbackTimer) { $btnFeedbackTimer.Stop() }
+  if (-not $isClose) {
+    Restore-CopyButtonLabels
+    if ($wasPending) {
+      Schedule-CollapseIfPointerOutside
+    }
+  }
 }
 
 function Test-PointerInsideShell {
@@ -4435,7 +4673,7 @@ $expandedGuardTimer.Add_Tick({
 })
 
 function Schedule-CollapseIfPointerOutside {
-  if (-not $state.Expanded -or $state.LockedOpen -or $state.ContextOpen) { return }
+  if (-not $state.Expanded -or $state.LockedOpen -or $state.ContextOpen -or $state.CopyPending) { return }
   if ([DateTime]::UtcNow -lt $state.FocusHoldUntil) { return }
   if (-not (Test-PointerInsideShell)) {
     if (-not $collapseTimer.IsEnabled) {
@@ -4491,7 +4729,7 @@ $collapseTimer.Interval = [TimeSpan]::FromMilliseconds(260)
 $collapseTimer.Add_Tick({
   try {
     $collapseTimer.Stop()
-    if (-not $state.LockedOpen -and -not $state.ContextOpen -and -not (Test-PointerInsideShell)) {
+    if (-not $state.LockedOpen -and -not $state.ContextOpen -and -not $state.CopyPending -and -not (Test-PointerInsideShell)) {
       Set-IslandExpanded $false
     }
   } catch {
@@ -4516,7 +4754,7 @@ $el["IslandShell"].Add_MouseLeave({
     $state.Peeking = $false
     $spring.SetPeek($false)
   }
-  if ($state.Expanded -and -not $state.LockedOpen -and -not $state.ContextOpen) {
+  if ($state.Expanded -and -not $state.LockedOpen -and -not $state.ContextOpen -and -not $state.CopyPending) {
     $collapseTimer.Stop()
     $collapseTimer.Start()
   }
@@ -4579,12 +4817,16 @@ $el["IslandShell"].Add_MouseLeftButtonDown({
 })
 
 $el["AutoFollowBtn"].Add_Click({
+  $prevTarget = Resolve-TargetConvId
   if ($state.AutoFollow) {
     $state.AutoFollow = $false
-    $state.LockedConvId = $state.ActiveConvId
+    $state.LockedConvId = if (Test-ValidTargetConvId $state.ActiveConvId) { $state.ActiveConvId.Trim() } else { "" }
   } else {
     $state.AutoFollow = $true
     $state.LockedConvId = ""
+  }
+  if ((Resolve-TargetConvId) -ne $prevTarget) {
+    Reset-CopyStateOnContextChange
   }
   Apply-VisualState $false
   if (-not $isDemoMode) {
@@ -4796,86 +5038,206 @@ $el["QuotaRow"].Add_MouseLeftButtonDown({
   $spring.PulseNudge(90.0)
 })
 
-$el["CopyPromptBtn"].Add_Click({
+function Invoke-CopyAction([string]$btnKey) {
+  if ($state.Closed) { return }
+  $lang = if ($state.Lang -eq "en") { "en" } else { "zh" }
+  $fallbackCmd = Get-GenericCompactCommand $lang
+
   if ($isDemoMode) {
-    try { [System.Windows.Clipboard]::SetText("[agy-dart] Handoff Prompt Demo") } catch {}
-    Flash-ButtonText "CopyPromptBtn" (Get-Text "copied")
+    if ($state.CopyPending) { Reset-CopyStateOnContextChange }
+    $demoText = if ($btnKey -eq "CopyPromptBtn") {
+      "[agy-dart] Handoff Prompt Demo"
+    } elseif ($btnKey -eq "CopyBriefBtn") {
+      "[agy-dart] Live Brief Demo"
+    } else {
+      $fallbackCmd
+    }
+    $wrote = Set-ClipboardTextSafe $demoText
+    Flash-ButtonText $btnKey (Get-Text $(if ($wrote) { "copied" } else { "copyClipErr" }))
     return
   }
-  $body = @{ scope = "conversation" }
-  $cid = Resolve-TargetConvId
-  if ($cid) { $body["conversationId"] = $cid }
-  Invoke-ApiPostAsync "/api/handoff" $body {
-    param($snap, $cbCtx)
-    $text = Build-PromptFromHandoff $snap
-    if ($text) {
-      try { [System.Windows.Clipboard]::SetText($text) } catch {}
-      Flash-ButtonText "CopyPromptBtn" (Get-Text "copied")
-    } else {
-      Flash-ButtonText "CopyPromptBtn" (Get-Text "copyFail")
-    }
-  }
-})
 
-$el["CopyBriefBtn"].Add_Click({
-  if ($isDemoMode) {
-    try { [System.Windows.Clipboard]::SetText("[agy-dart] Live Brief Demo") } catch {}
-    Flash-ButtonText "CopyBriefBtn" (Get-Text "copied")
+  $cid = Resolve-TargetConvId
+  if ($state.CopyPending -and
+      $state.CopyPendingBtn -eq $btnKey -and
+      $state.CopyPendingConvId -eq $cid -and
+      $state.CopyPendingLang -eq $lang -and
+      $state.CopyPendingEpoch -eq $state.CopyTargetEpoch) {
     return
   }
-  $body = @{ scope = "conversation" }
-  $cid = Resolve-TargetConvId
-  if ($cid) { $body["conversationId"] = $cid }
-  Invoke-ApiPostAsync "/api/handoff" $body {
-    param($snap, $cbCtx)
-    $text = if ($snap -and $snap.markdown) { [string]$snap.markdown } else { "" }
-    if ($text) {
-      try { [System.Windows.Clipboard]::SetText($text) } catch {}
-      Flash-ButtonText "CopyBriefBtn" (Get-Text "copied")
-    } else {
-      Flash-ButtonText "CopyBriefBtn" (Get-Text "copyFail")
-    }
-  }
-})
 
-$el["CopyCompactBtn"].Add_Click({
-  $isZh = ($state.Lang -eq "zh")
-  $fallbackCmd = if ($isZh) {
-    "/compact 保留当前任务目标、用户红线约束、已修改文件与未通过测试；丢弃中间翻文件与旧试错日志；压缩后调用 ctx_resume({}) 继续当前任务。"
+  if (-not $cid) {
+    if ($state.CopyPending) {
+      $state.CopyPending = $false
+      $state.CopyPendingBtn = ""
+      $state.CopyPendingConvId = ""
+      $state.CopyPendingLang = ""
+      $state.CopyPendingEpoch = [int64]0
+      $state.CopyCompactFallback = ""
+      if ($script:copyDeadlineTimer) { $script:copyDeadlineTimer.Stop() }
+    }
+    $state.CopyOpSeq++
+    if ($btnKey -eq "CopyCompactBtn") {
+      $wrote = Set-ClipboardTextSafe $fallbackCmd
+      Flash-ButtonText $btnKey (Get-Text $(if ($wrote) { "copiedGeneric" } else { "copyClipErr" }))
+    } else {
+      Flash-ButtonText $btnKey (Get-Text "copyFail")
+    }
+    Schedule-CollapseIfPointerOutside
+    return
+  }
+
+  if (-not $apiBase -or $null -eq $netClient) {
+    if ($state.CopyPending) {
+      $state.CopyPending = $false
+      if ($script:copyDeadlineTimer) { $script:copyDeadlineTimer.Stop() }
+    }
+    $state.CopyOpSeq++
+    if ($btnKey -eq "CopyCompactBtn") {
+      $wrote = Set-ClipboardTextSafe $fallbackCmd
+      Flash-ButtonText $btnKey (Get-Text $(if ($wrote) { "copiedGeneric" } else { "copyClipErr" }))
+    } else {
+      Flash-ButtonText $btnKey (Get-Text "copyErr")
+    }
+    Schedule-CollapseIfPointerOutside
+    return
+  }
+
+  $state.CopyOpSeq++
+  $opSeq = $state.CopyOpSeq
+  $opEpoch = $state.CopyTargetEpoch
+  $state.CopyPending = $true
+  $state.CopyPendingBtn = $btnKey
+  $state.CopyPendingConvId = $cid
+  $state.CopyPendingLang = $lang
+  $state.CopyPendingEpoch = $opEpoch
+  $state.CopyCompactFallback = if ($btnKey -eq "CopyCompactBtn") { $fallbackCmd } else { "" }
+
+  if ($collapseTimer) { $collapseTimer.Stop() }
+  Flash-ButtonText $btnKey (Get-Text "copyBusy") $true
+  $script:copyDeadlineTimer.Stop()
+  $script:copyDeadlineTimer.Interval = [TimeSpan]::FromMilliseconds([Math]::Max(250, [int]$script:copyDeadlineMs))
+  $script:copyDeadlineTimer.Start()
+
+  if ($btnKey -eq "CopyPromptBtn") {
+    $body = @{ scope = "conversation"; mode = "agent"; includeHandoffPrompt = $true; conversationId = $cid; conversationConfirmed = $true }
+  } elseif ($btnKey -eq "CopyBriefBtn") {
+    $body = @{ scope = "conversation"; mode = "full"; conversationId = $cid; conversationConfirmed = $true }
   } else {
-    "/compact Preserve current task goal, user constraints, modified files, and failing checks; Drop exploratory reads and stale logs; call ctx_resume({}) after compacting and continue."
+    $body = @{ scope = "conversation"; mode = "agent"; conversationId = $cid; conversationConfirmed = $true }
   }
-  if ($isDemoMode) {
-    try { [System.Windows.Clipboard]::SetText($fallbackCmd) } catch {}
-    Flash-ButtonText "CopyCompactBtn" (Get-Text "copied")
-    return
+
+  $ctxObj = @{
+    BtnKey   = $btnKey
+    OpSeq    = $opSeq
+    Epoch    = $opEpoch
+    ConvId   = $cid
+    Lang     = $lang
+    Fallback = $fallbackCmd
   }
-  $body = @{ scope = "conversation"; mode = "agent" }
-  $cid = Resolve-TargetConvId
-  if ($cid) {
-    $body["conversationId"] = $cid
-    $body["conversationConfirmed"] = $true
-  }
+
   Invoke-ApiPostAsync "/api/handoff" $body {
     param($snap, $cbCtx)
-    $langKey = if ($state.Lang -eq "en") { "en" } else { "zh" }
-    $cmd = ""
-    if ($snap -and $snap.PSObject.Properties["compactCommand"] -and $snap.compactCommand) {
-      if ($snap.compactCommand.PSObject.Properties[$langKey] -and $snap.compactCommand.$langKey) {
-        $cmd = [string]$snap.compactCommand.$langKey
-      } elseif ($snap.compactCommand.PSObject.Properties["zh"] -and $snap.compactCommand.zh) {
-        $cmd = [string]$snap.compactCommand.zh
-      } elseif ($snap.compactCommand.PSObject.Properties["en"] -and $snap.compactCommand.en) {
-        $cmd = [string]$snap.compactCommand.en
+    if ($state.Closed -or -not $state.CopyPending -or -not $cbCtx) { return }
+    $curLang = if ($state.Lang -eq "en") { "en" } else { "zh" }
+    if ($cbCtx.OpSeq -ne $state.CopyOpSeq -or
+        $cbCtx.Epoch -ne $state.CopyTargetEpoch -or
+        $curLang -ne $cbCtx.Lang -or
+        (Resolve-TargetConvId) -ne $cbCtx.ConvId) {
+      return
+    }
+    $state.CopyPending = $false
+    $state.CopyPendingBtn = ""
+    $state.CopyPendingConvId = ""
+    $state.CopyPendingLang = ""
+    $state.CopyPendingEpoch = [int64]0
+    $state.CopyCompactFallback = ""
+    if ($script:copyDeadlineTimer) { $script:copyDeadlineTimer.Stop() }
+
+    $bKey = [string]$cbCtx.BtnKey
+    if ($bKey -eq "CopyPromptBtn") {
+      if (-not $snap) {
+        Flash-ButtonText $bKey (Get-Text "copyErr")
+        Schedule-CollapseIfPointerOutside
+        return
       }
+      $pr = Resolve-PromptFromHandoff $snap ([string]$cbCtx.ConvId) ([string]$cbCtx.Lang)
+      if ($pr.Status -eq "server" -and $pr.Text) {
+        $wrote = Set-ClipboardTextSafe ([string]$pr.Text)
+        Flash-ButtonText $bKey (Get-Text $(if ($wrote) { "copied" } else { "copyClipErr" }))
+      } elseif ($pr.Status -eq "compat" -and $pr.Text) {
+        $wrote = Set-ClipboardTextSafe ([string]$pr.Text)
+        Flash-ButtonText $bKey (Get-Text $(if ($wrote) { "copiedCompat" } else { "copyClipErr" }))
+      } elseif ($pr.Status -eq "unconfirmed") {
+        Flash-ButtonText $bKey (Get-Text "copyFail")
+      } else {
+        Flash-ButtonText $bKey (Get-Text "copyErr")
+      }
+      Schedule-CollapseIfPointerOutside
+      return
     }
-    if ([string]::IsNullOrWhiteSpace($cmd)) {
-      $cmd = [string]$cbCtx
+
+    if ($bKey -eq "CopyBriefBtn") {
+      if (-not $snap -or ($snap.PSObject.Properties["ok"] -and $snap.ok -eq $false)) {
+        Flash-ButtonText $bKey (Get-Text "copyErr")
+        Schedule-CollapseIfPointerOutside
+        return
+      }
+      $scopeStr = if ($snap.PSObject.Properties["scope"] -and $null -ne $snap.scope) { ([string]$snap.scope).Trim() } else { "" }
+      $topCid = if ($snap.PSObject.Properties["conversationId"] -and $null -ne $snap.conversationId) { ([string]$snap.conversationId).Trim() } else { "" }
+      $md = if ($snap.PSObject.Properties["markdown"] -and ($snap.markdown -is [string])) { [string]$snap.markdown } else { "" }
+      if ($scopeStr -ne "conversation" -or $topCid -ne [string]$cbCtx.ConvId -or [string]::IsNullOrWhiteSpace($md)) {
+        Flash-ButtonText $bKey (Get-Text "copyErr")
+        Schedule-CollapseIfPointerOutside
+        return
+      }
+      $wrote = Set-ClipboardTextSafe $md
+      Flash-ButtonText $bKey (Get-Text $(if ($wrote) { "copied" } else { "copyClipErr" }))
+      Schedule-CollapseIfPointerOutside
+      return
     }
-    try { [System.Windows.Clipboard]::SetText($cmd) } catch {}
-    Flash-ButtonText "CopyCompactBtn" (Get-Text "copied")
-  } $fallbackCmd
-})
+
+    if ($bKey -eq "CopyCompactBtn") {
+      if (-not $snap -or ($snap.PSObject.Properties["ok"] -and $snap.ok -eq $false)) {
+        $wrote = Set-ClipboardTextSafe ([string]$cbCtx.Fallback)
+        Flash-ButtonText $bKey (Get-Text $(if ($wrote) { "copiedGeneric" } else { "copyClipErr" }))
+        Schedule-CollapseIfPointerOutside
+        return
+      }
+      $scopeStr = if ($snap.PSObject.Properties["scope"] -and $null -ne $snap.scope) { ([string]$snap.scope).Trim() } else { "" }
+      $topCid = if ($snap.PSObject.Properties["conversationId"] -and $null -ne $snap.conversationId) { ([string]$snap.conversationId).Trim() } else { "" }
+      if ($scopeStr -ne "conversation" -or $topCid -ne [string]$cbCtx.ConvId) {
+        Flash-ButtonText $bKey (Get-Text "copyErr")
+        Schedule-CollapseIfPointerOutside
+        return
+      }
+      $langKey = [string]$cbCtx.Lang
+      $cmd = ""
+      if ($snap.PSObject.Properties["compactCommand"] -and $snap.compactCommand) {
+        if ($snap.compactCommand.PSObject.Properties[$langKey] -and ($snap.compactCommand.$langKey -is [string]) -and -not [string]::IsNullOrWhiteSpace($snap.compactCommand.$langKey)) {
+          $cmd = [string]$snap.compactCommand.$langKey
+        } elseif ($snap.compactCommand.PSObject.Properties["zh"] -and ($snap.compactCommand.zh -is [string]) -and -not [string]::IsNullOrWhiteSpace($snap.compactCommand.zh)) {
+          $cmd = [string]$snap.compactCommand.zh
+        } elseif ($snap.compactCommand.PSObject.Properties["en"] -and ($snap.compactCommand.en -is [string]) -and -not [string]::IsNullOrWhiteSpace($snap.compactCommand.en)) {
+          $cmd = [string]$snap.compactCommand.en
+        }
+      }
+      if ($cmd) {
+        $wrote = Set-ClipboardTextSafe $cmd
+        Flash-ButtonText $bKey (Get-Text $(if ($wrote) { "copied" } else { "copyClipErr" }))
+      } else {
+        $wrote = Set-ClipboardTextSafe ([string]$cbCtx.Fallback)
+        Flash-ButtonText $bKey (Get-Text $(if ($wrote) { "copiedGeneric" } else { "copyClipErr" }))
+      }
+      Schedule-CollapseIfPointerOutside
+      return
+    }
+  } $ctxObj ([int]$script:copyTimeoutMs)
+}
+
+$el["CopyPromptBtn"].Add_Click({ Invoke-CopyAction "CopyPromptBtn" })
+$el["CopyBriefBtn"].Add_Click({ Invoke-CopyAction "CopyBriefBtn" })
+$el["CopyCompactBtn"].Add_Click({ Invoke-CopyAction "CopyCompactBtn" })
 
 $el["CloseBtn"].Add_Click({ $window.Close() })
 
@@ -4940,6 +5302,7 @@ $script:miShowQuota.Add_Click({
 [void]$ctx.Items.Add($script:miShowQuota)
 Add-MenuItem "切换语言：中文 / EN" {
   $state.Lang = if ($state.Lang -eq "zh") { "en" } else { "zh" }
+  Reset-CopyStateOnContextChange
   Apply-VisualState $true
   Recalibrate-CardHeight
   Invoke-ApiPostAsync "/api/watchdog/action" @{ action = "setUiLang"; lang = $state.Lang }
@@ -5012,12 +5375,15 @@ $window.Add_Loaded({
 })
 
 $window.Add_Closed({
+  $state.Closed = $true
+  Reset-CopyStateOnContextChange $true
   $uiTickTimer.Stop()
   $hiddenLivenessTimer.Stop()
   $hostHideTimer.Stop()
   $expandedGuardTimer.Stop()
   if ($expandTimer) { $expandTimer.Stop() }
   if ($collapseTimer) { $collapseTimer.Stop() }
+  if ($script:copyDeadlineTimer) { $script:copyDeadlineTimer.Stop() }
   $btnFeedbackTimer.Stop()
   try { [AgyDartIsland.IslandWin32]::DetachWindow() } catch {}
   try { $netClient.Stop() } catch {}

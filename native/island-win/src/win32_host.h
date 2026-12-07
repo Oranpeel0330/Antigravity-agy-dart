@@ -112,9 +112,12 @@ private:
   void PostApiAsync(std::string route, const JsonValue& payload, std::function<void(const JsonValue*)> cb = nullptr, int timeoutMs = 2500);
 
   void HandleControlClick(HitId id);
+  void ApplyCopyUiEffect(const CopyUiEffect& eff);
   void FlashButton(FlashButtonId btn, std::wstring text);
   bool CopyTextToClipboard(std::wstring_view text) const;
+  void ClearTooltip();
   void UpdateTooltip(HitId hit);
+  void RefreshHoverAndTooltip();
 
   void ShowThemeDropdownMenu();
   void ShowContextMenu(POINT screenPt);
@@ -157,7 +160,10 @@ private:
 
   HitId hoveredId_ = HitId::None;
   HitId pressedId_ = HitId::None;
+  HitId lastTooltipHit_ = HitId::None;
   std::wstring lastTooltipText_;
+  CopyActionController copyCtrl_;
+  int copyDeadlineOpSeq_ = 0;
 
   bool dragPending_ = false;
   bool dragMoved_ = false;

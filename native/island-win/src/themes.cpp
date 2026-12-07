@@ -450,10 +450,24 @@ std::wstring GetUiText(std::string_view key, bool isZh) {
   if (key == "copyPrompt")        return isZh ? L"交接提示" : L"Prompt";
   if (key == "copyBrief")         return isZh ? L"实时简报" : L"Live Brief";
   if (key == "copyCompact")       return L"/compact";
+  if (key == "tipCopyPrompt")     return isZh ? L"复制四节交接指令（含事实锚点、Git 现场与恢复命令，贴给当前窗口生成交接单）"
+                                              : L"Copy 4-section handoff prompt (anchors, Git snapshot & resume commands)";
+  if (key == "tipCopyBrief")      return isZh ? L"复制当前会话实时事实简报 Markdown（含检查点、已改文件与缓存诊断）"
+                                              : L"Copy live session brief Markdown (checkpoint, modified files & cache diagnostics)";
   if (key == "tipCopyCompact")    return isZh ? L"复制单行 /compact 焦点压缩指令（保留约束、已改文件、失败报错与待办）"
                                               : L"Copy single-line /compact command with key session anchors";
+  if (key == "tipKeepMinus")      return isZh ? L"减少当前会话最大自动保活次数（最少 1 次）"
+                                              : L"Decrease max auto-keepalive rounds for this session (min 1)";
+  if (key == "tipKeepPlus")       return isZh ? L"增加当前会话最大自动保活次数（最多 20 次）"
+                                              : L"Increase max auto-keepalive rounds for this session (max 20)";
+  if (key == "copyBusy")          return isZh ? L"生成中…" : L"Working…";
   if (key == "copied")            return isZh ? L"\u2713 已复制" : L"\u2713 Copied";
+  if (key == "copiedCompat")      return isZh ? L"\u2713 已复制简版" : L"\u2713 Copied Brief";
+  if (key == "copiedGeneric")     return isZh ? L"\u2713 已复制通用" : L"\u2713 Generic";
   if (key == "copyFail")          return isZh ? L"暂无会话" : L"No Session";
+  if (key == "copyErr")           return isZh ? L"请求失败" : L"Req Failed";
+  if (key == "copyTimeout")       return isZh ? L"请求超时" : L"Timed Out";
+  if (key == "copyClipErr")       return isZh ? L"剪贴板忙" : L"Clip Busy";
   if (key == "wmOk")              return L"OK";
   if (key == "wmWarn")            return isZh ? L"偏高" : L"HIGH";
   if (key == "wmCrit")            return isZh ? L"危急" : L"HOT";
@@ -543,18 +557,66 @@ std::wstring FormatQuotaCountdown(int64_t resetAtMs, int pct, int64_t nowMs, boo
   return L"<1m";
 }
 
-std::wstring BuildPromptFromHandoff(const JsonValue& snap, bool isZh) {
-  if (!snap.IsObject()) return L"";
-  const JsonValue* a = snap.Get("anchors");
-  const JsonValue* confirmed = a ? a->Get("confirmed") : nullptr;
-  if (!a || !a->IsObject() || !confirmed || !confirmed->AsBool(false)) {
-    const JsonValue* md = snap.Get("markdown");
-    if (md && md->IsString() && !md->strVal.empty()) {
-      return Utf8ToWide(md->strVal);
+std::wstring WrapInlineCodeWide(std::wstring_view text) {
+  std::wstring s;
+  s.reserve(text.size());
+  bool prevCrLf = false;
+  for (wchar_t c : text) {
+    if (c == L'\r' || c == L'\n') {
+      if (!prevCrLf) {
+        s.push_back(L' ');
+        prevCrLf = true;
+      }
+    } else {
+      s.push_back(c);
+      prevCrLf = false;
     }
-    return L"";
   }
+  s = TrimWide(s);
+  size_t maxRun = 0;
+  size_t curRun = 0;
+  for (wchar_t c : s) {
+    if (c == L'`') {
+      ++curRun;
+      if (curRun > maxRun) maxRun = curRun;
+    } else {
+      curRun = 0;
+    }
+  }
+  std::wstring delim(maxRun + 1, L'`');
+  bool needsPad = !s.empty() && (s.front() == L'`' || s.back() == L'`');
+  if (needsPad) {
+    return delim + L" " + s + L" " + delim;
+  }
+  return delim + s + delim;
+}
 
+std::wstring SanitizePromptPlainTextWide(std::wstring_view text) {
+  std::wstring s;
+  s.reserve(text.size());
+  bool prevCrLf = false;
+  for (wchar_t c : text) {
+    if (c == L'\r' || c == L'\n') {
+      if (!prevCrLf) {
+        s.push_back(L' ');
+        prevCrLf = true;
+      }
+    } else {
+      s.push_back(c);
+      prevCrLf = false;
+    }
+  }
+  s = TrimWide(s);
+  if (s.empty()) return L"";
+  if (s.find(L"```") != std::wstring::npos) {
+    return WrapInlineCodeWide(s);
+  }
+  return s;
+}
+
+namespace {
+
+std::wstring BuildCompatPromptFromAnchors(const JsonValue& a, bool isZh) {
   std::wstring out = isZh
     ? L"请基于以下最新事实锚点，用简洁精炼的中文交接当前会话现场与下一步计划："
     : L"Please hand off this session concisely using the verified anchors below:";
@@ -564,46 +626,151 @@ std::wstring BuildPromptFromHandoff(const JsonValue& snap, bool isZh) {
     out.append(line);
   };
 
-  if (const JsonValue* v = a->Get("conversationId"); v && v->IsString() && !v->strVal.empty()) {
-    addLine((isZh ? L"- 会话 ID：`" : L"- Conversation: `") + Utf8ToWide(v->strVal) + L"`");
+  if (const JsonValue* v = a.Get("conversationId"); v && v->IsString() && !TrimAscii(v->strVal).empty()) {
+    addLine((isZh ? L"- 会话 ID：" : L"- Conversation: ") + WrapInlineCodeWide(Utf8ToWide(v->strVal)));
   }
-  if (const JsonValue* v = a->Get("workspace"); v && v->IsString() && !v->strVal.empty()) {
-    addLine((isZh ? L"- 工作区：`" : L"- Workspace: `") + Utf8ToWide(v->strVal) + L"`");
+  if (const JsonValue* v = a.Get("workspace"); v && v->IsString() && !TrimAscii(v->strVal).empty()) {
+    addLine((isZh ? L"- 工作区：" : L"- Workspace: ") + WrapInlineCodeWide(Utf8ToWide(v->strVal)));
   }
-  if (const JsonValue* v = a->Get("branch"); v && v->IsString() && !v->strVal.empty()) {
-    addLine((isZh ? L"- Git 分支：`" : L"- Git Branch: `") + Utf8ToWide(v->strVal) + L"`");
+  if (const JsonValue* v = a.Get("branch"); v && v->IsString() && !TrimAscii(v->strVal).empty()) {
+    addLine((isZh ? L"- Git 分支：" : L"- Git Branch: ") + WrapInlineCodeWide(Utf8ToWide(v->strVal)));
   }
-  if (const JsonValue* v = a->Get("gitHead"); v && v->IsString() && !v->strVal.empty()) {
-    int dirty = 0;
-    if (const JsonValue* d = a->Get("gitDirtyEntries"); d && d->IsNumber()) {
-      dirty = d->AsInt(0);
+  const JsonValue* sampledVal = a.Get("sampledAt");
+  const JsonValue* headStatusVal = a.Get("gitHeadStatus");
+  const JsonValue* headVal = a.Get("gitHead");
+  const JsonValue* dirtyVal = a.Get("gitDirtyEntries");
+  bool hasGitInfo =
+    (sampledVal && sampledVal->IsString() && !TrimAscii(sampledVal->strVal).empty()) ||
+    (headStatusVal && headStatusVal->IsString() && !TrimAscii(headStatusVal->strVal).empty()) ||
+    (headVal && headVal->IsString() && !TrimAscii(headVal->strVal).empty()) ||
+    (dirtyVal && !dirtyVal->IsNull());
+  if (hasGitInfo) {
+    std::string statusStr = (headStatusVal && headStatusVal->IsString()) ? TrimAscii(headStatusVal->strVal) : "";
+    std::string headStr = (headVal && headVal->IsString()) ? TrimAscii(headVal->strVal) : "";
+    std::wstring headDisplay;
+    if (statusStr == "commit" && !headStr.empty()) {
+      headDisplay = WrapInlineCodeWide(Utf8ToWide(headStr));
+    } else if (statusStr == "unborn") {
+      headDisplay = isZh ? L"尚无提交" : L"No commits yet";
+    } else if (statusStr.empty() && !headStr.empty()) {
+      headDisplay = WrapInlineCodeWide(Utf8ToWide(headStr));
+    } else {
+      headDisplay = isZh ? L"未知" : L"Unknown";
+    }
+    std::wstring dirtyDisplay = isZh ? L"未知" : L"Unknown";
+    if (dirtyVal && dirtyVal->IsNumber()) {
+      double dv = dirtyVal->AsDouble(-1.0);
+      if (std::isfinite(dv) && dv >= 0.0) {
+        dirtyDisplay = WrapInlineCodeWide(std::to_wstring(static_cast<int64_t>(std::floor(dv))));
+      }
     }
     if (isZh) {
-      addLine(L"- Git HEAD：`" + Utf8ToWide(v->strVal) + L"`（脏条目：" + std::to_wstring(dirty) + L"）");
+      addLine(L"- Git HEAD：" + headDisplay + L"（脏条目：" + dirtyDisplay + L"）");
     } else {
-      addLine(L"- Git HEAD: `" + Utf8ToWide(v->strVal) + L"` (dirty: " + std::to_wstring(dirty) + L")");
+      addLine(L"- Git HEAD: " + headDisplay + L" (dirty: " + dirtyDisplay + L")");
     }
   }
-  if (const JsonValue* tasks = a->Get("nextTasks"); tasks && tasks->IsArray() && !tasks->arrVal.empty()) {
+  if (const JsonValue* tasks = a.Get("nextTasks"); tasks && tasks->IsArray() && !tasks->arrVal.empty()) {
     std::wstring joined;
-    for (size_t i = 0; i < tasks->arrVal.size(); ++i) {
-      if (i > 0) joined.append(isZh ? L"；" : L"; ");
-      joined.append(Utf8ToWide(tasks->arrVal[i].AsString()));
+    for (const JsonValue& item : tasks->arrVal) {
+      std::wstring clean = SanitizePromptPlainTextWide(Utf8ToWide(item.AsString()));
+      if (clean.empty()) continue;
+      if (!joined.empty()) joined.append(isZh ? L"；" : L"; ");
+      joined.append(clean);
     }
-    addLine((isZh ? L"- 待办任务：" : L"- Next Tasks: ") + joined);
+    if (!joined.empty()) {
+      addLine((isZh ? L"- 待办任务：" : L"- Next Tasks: ") + joined);
+    }
   }
-  if (const JsonValue* files = a->Get("modifiedFiles"); files && files->IsArray() && !files->arrVal.empty()) {
+  if (const JsonValue* files = a.Get("modifiedFiles"); files && files->IsArray() && !files->arrVal.empty()) {
     std::wstring joined;
-    for (size_t i = 0; i < files->arrVal.size(); ++i) {
-      if (i > 0) joined.append(L", ");
-      joined.push_back(L'`');
-      joined.append(Utf8ToWide(files->arrVal[i].AsString()));
-      joined.push_back(L'`');
+    for (const JsonValue& item : files->arrVal) {
+      std::wstring clean = TrimWide(Utf8ToWide(item.AsString()));
+      if (clean.empty()) continue;
+      if (!joined.empty()) joined.append(L", ");
+      joined.append(WrapInlineCodeWide(clean));
     }
-    addLine((isZh ? L"- 涉及文件：" : L"- Modified Files: ") + joined);
+    if (!joined.empty()) {
+      addLine((isZh ? L"- 涉及文件：" : L"- Modified Files: ") + joined);
+    }
+  }
+  return out;
+}
+
+} // namespace
+
+PromptResolveResult ResolvePromptFromHandoff(
+    const JsonValue& snap,
+    std::string_view expectedConvId,
+    bool isZh) {
+  PromptResolveResult res{};
+  if (!snap.IsObject()) return res;
+  if (const JsonValue* okVal = snap.Get("ok"); okVal && !okVal->AsBool(false)) {
+    return res;
+  }
+  const JsonValue* scopeVal = snap.Get("scope");
+  if (!scopeVal || !scopeVal->IsString() || TrimAscii(scopeVal->strVal) != "conversation") {
+    return res;
+  }
+  const JsonValue* convVal = snap.Get("conversationId");
+  std::string topConv = (convVal && convVal->IsString()) ? TrimAscii(convVal->strVal) : "";
+  if (expectedConvId.empty() || topConv != expectedConvId) {
+    return res;
+  }
+  const JsonValue* topConfVal = snap.Get("confirmedConversation");
+  const JsonValue* anchors = snap.Get("anchors");
+  const JsonValue* anchorConfVal = (anchors && anchors->IsObject()) ? anchors->Get("confirmed") : nullptr;
+  bool topConfirmed = (topConfVal && topConfVal->IsBool() && topConfVal->AsBool(false));
+  bool anchorConfirmed = (anchorConfVal && anchorConfVal->IsBool() && anchorConfVal->AsBool(false));
+  if (!topConfirmed || !anchorConfirmed) {
+    res.status = PromptResolveStatus::Unconfirmed;
+    return res;
   }
 
-  return out;
+  if (snap.Has("handoffPrompt")) {
+    const JsonValue* hp = snap.Get("handoffPrompt");
+    if (!hp || !hp->IsObject()) {
+      res.status = PromptResolveStatus::InvalidOrMissing;
+      return res;
+    }
+    const char* langKey = isZh ? "zh" : "en";
+    const JsonValue* langVal = hp->Get(langKey);
+    if (!langVal || !langVal->IsString() || TrimAscii(langVal->strVal).empty()) {
+      res.status = PromptResolveStatus::InvalidOrMissing;
+      return res;
+    }
+    res.status = PromptResolveStatus::ServerPrompt;
+    res.text = Utf8ToWide(langVal->strVal);
+    return res;
+  }
+
+  res.status = PromptResolveStatus::LegacyCompatPrompt;
+  res.text = BuildCompatPromptFromAnchors(*anchors, isZh);
+  return res;
+}
+
+std::wstring BuildPromptFromHandoff(const JsonValue& snap, bool isZh) {
+  if (!snap.IsObject()) return L"";
+  if (snap.Has("handoffPrompt")) {
+    const JsonValue* topConf = snap.Get("confirmedConversation");
+    const JsonValue* a = snap.Get("anchors");
+    const JsonValue* aConf = (a && a->IsObject()) ? a->Get("confirmed") : nullptr;
+    if (!topConf || !topConf->IsBool() || !topConf->AsBool(false) ||
+        !aConf || !aConf->IsBool() || !aConf->AsBool(false)) {
+      return L"";
+    }
+    const JsonValue* hp = snap.Get("handoffPrompt");
+    if (!hp || !hp->IsObject()) return L"";
+    const JsonValue* v = hp->Get(isZh ? "zh" : "en");
+    if (!v || !v->IsString() || TrimAscii(v->strVal).empty()) return L"";
+    return Utf8ToWide(v->strVal);
+  }
+  const JsonValue* a = snap.Get("anchors");
+  const JsonValue* confirmed = (a && a->IsObject()) ? a->Get("confirmed") : nullptr;
+  if (!a || !a->IsObject() || !confirmed || !confirmed->AsBool(false)) {
+    return L"";
+  }
+  return BuildCompatPromptFromAnchors(*a, isZh);
 }
 
 } // namespace island
