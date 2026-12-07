@@ -16,6 +16,29 @@ uint32_t ThemeDef::ComicInkColor() const {
   return 0xFF12161Eu;
 }
 
+uint32_t ThemeDef::ComicShellInkBorder() const {
+  std::string_view p(palette);
+  if (isMocha) {
+    if (p == "pandora") return 0xFF0A0B0Eu;
+    if (p == "echo3") return 0xFF060712u;
+    return 0xFF07090Du;
+  }
+  if (p == "pandora") return 0xFF141414u;
+  if (p == "echo3") return 0xFF101929u;
+  return 0xFF12161Eu;
+}
+
+uint32_t ThemeDef::ComicStripeColorA() const {
+  return accentBg;
+}
+
+uint32_t ThemeDef::ComicStripeColorB() const {
+  std::string_view p(palette);
+  if (p == "pandora") return 0xFF141414u;
+  if (p == "echo3") return isMocha ? 0xFF0E0B26u : 0xFF101929u;
+  return isMocha ? 0xFF131720u : 0xFF12161Eu;
+}
+
 uint32_t ThemeDef::ComicHeroFillColor() const {
   return isMocha ? 0xFFF6FAFFu : accentBg;
 }
@@ -171,8 +194,8 @@ const std::array<ThemeDef, kThemeCount>& GetAllThemes() {
     // 6: kairos:light
     {
       "kairos:light", "kairos", "light", false, true,
-      0xFAE9EDF3u, 0xFF12161Eu, 0xFF12161Eu, 0.28,
-      0xFFFFFFFFu, 0xFF12161Eu, 0xFFC97A00u, 0xFFD42626u,
+      0xFFF2F5F9u, 0xFF12161Eu, 0xFF12161Eu, 0.28,
+      0xFFFFFFFFu, 0xFF007DA8u, 0xFFC97A00u, 0xFFD42626u,
       0xFF12161Eu, 0xFF475569u, 0xFF5E708Cu,
       0xFF23262Eu, 0xFF12161Eu,
       0x88007DA8u, 0xCCC97A00u, 0xCCD42626u,
@@ -186,15 +209,15 @@ const std::array<ThemeDef, kThemeCount>& GetAllThemes() {
       0xFFE0F4FAu, 0xFF005C7Du, 0xFF12161Eu,
       0xFFE4EAF2u, 0xFF475569u, 0xFF12161Eu,
       0xFFE4EAF2u, 0xFF12161Eu, 0xFF12161Eu,
-      0xFFFFFFFFu, 0xFF12161Eu, 0xFF12161Eu,
+      0xFFE4EAF2u, 0xFF12161Eu, 0xFF12161Eu,
       0xFF005C7Du, 0xFF7C4A00u, 0xFF9E1414u,
       0xFF007DA8u, 0xFFC97A00u, 0xFFD42626u,
-      2.0
+      2.5
     },
     // 7: kairos:mocha
     {
       "kairos:mocha", "kairos", "mocha", true, true,
-      0xF40E1117u, 0xFFFFB900u, 0xFF000000u, 0.56,
+      0xFF131720u, 0xFFFFB900u, 0xFF050609u, 0.56,
       0xFF191F2Bu, 0xFF00D2FFu, 0xFFF4D03Fu, 0xFFFF4D4Du,
       0xFFE8EEF5u, 0xFF8D9DB5u, 0xFF3B4C69u,
       0xFF07090Du, 0xFF3B4C69u,
@@ -212,13 +235,13 @@ const std::array<ThemeDef, kThemeCount>& GetAllThemes() {
       0xFF232C3Du, 0xFFE8EEF5u, 0xFF3B4C69u,
       0xFF7BE8FFu, 0xFFF7DC6Fu, 0xFFFF8585u,
       0xFF00D2FFu, 0xFFF4D03Fu, 0xFFFF4D4Du,
-      2.0
+      2.5
     },
     // 8: pandora:light
     {
       "pandora:light", "pandora", "light", false, true,
-      0xFAEDE1C5u, 0xFF141414u, 0xFF141414u, 0.28,
-      0xFFFCF7ECu, 0xFF141414u, 0xFFC97A00u, 0xFFD42626u,
+      0xFFF5ECDAu, 0xFF141414u, 0xFF141414u, 0.28,
+      0xFFFCF7ECu, 0xFFE7820Bu, 0xFFC97A00u, 0xFFD42626u,
       0xFF161412u, 0xFF594B3Bu, 0xFF87674Au,
       0xFF23262Eu, 0xFF141414u,
       0x880E7E8Au, 0xCCC97A00u, 0xCCD42626u,
@@ -232,16 +255,16 @@ const std::array<ThemeDef, kThemeCount>& GetAllThemes() {
       0xFFDDF4F5u, 0xFF0A5B64u, 0xFF141414u,
       0xFFE7D6B1u, 0xFF594B3Bu, 0xFF141414u,
       0xFFE7D6B1u, 0xFF161412u, 0xFF141414u,
-      0xFFFCF7ECu, 0xFF161412u, 0xFF141414u,
+      0xFFE7D6B1u, 0xFF161412u, 0xFF141414u,
       0xFF0A5B64u, 0xFF7E4700u, 0xFF9B1515u,
       0xFF0E7E8Au, 0xFFC97A00u, 0xFFD42626u,
-      2.0
+      2.5
     },
     // 9: pandora:mocha
     {
       "pandora:mocha", "pandora", "mocha", true, true,
-      0xF414171Du, 0xFFFFCC00u, 0xFF000000u, 0.56,
-      0xFF222933u, 0xFFFFCC00u, 0xFFF4D03Fu, 0xFFFF4D4Du,
+      0xFF1A1F27u, 0xFFFFCC00u, 0xFF08090Cu, 0.56,
+      0xFF222933u, 0xFFFCB100u, 0xFFF4D03Fu, 0xFFFF4D4Du,
       0xFFE1E8EDu, 0xFF94A6B5u, 0xFF3B4C66u,
       0xFF0A0B0Eu, 0xFF3B4C66u,
       0x8811CCCFu, 0xCCF4D03Fu, 0xCCFF4D4Du,
@@ -258,13 +281,13 @@ const std::array<ThemeDef, kThemeCount>& GetAllThemes() {
       0xFF2B3442u, 0xFFE1E8EDu, 0xFF3B4C66u,
       0xFF74ECF0u, 0xFFF7DC6Fu, 0xFFFF8F8Fu,
       0xFF11CCCFu, 0xFFF4D03Fu, 0xFFFF4D4Du,
-      2.0
+      2.5
     },
     // 10: echo3:light
     {
       "echo3:light", "echo3", "light", false, true,
-      0xFAE4EEF6u, 0xFF101929u, 0xFF101929u, 0.28,
-      0xFFFFFFFFu, 0xFF101929u, 0xFFC97A00u, 0xFFD42626u,
+      0xFFEDF4FAu, 0xFF101929u, 0xFF101929u, 0.28,
+      0xFFFFFFFFu, 0xFF0FB6BDu, 0xFFC97A00u, 0xFFD42626u,
       0xFF101929u, 0xFF47607Eu, 0xFF235789u,
       0xFF1B2433u, 0xFF101929u,
       0x880FB6BDu, 0xCCC97A00u, 0xCCD42626u,
@@ -273,20 +296,20 @@ const std::array<ThemeDef, kThemeCount>& GetAllThemes() {
       0xFF824900u, 0xFFFFF4D6u, 0xFFC97A00u,
       0xFF9E1414u, 0xFFFDEAEAu, 0xFFD42626u,
       0xFF0FB6BDu, 0xFF07191Cu, 0xFF101929u,
-      0xFFDCF7F8u, 0xFF085E63u, 0xFF101929u,
+      0xFFDCF7F8u, 0xFF00737Au, 0xFF101929u,
       0xFFFFF4D6u, 0xFF824900u, 0xFF101929u,
-      0xFFDCF7F8u, 0xFF085E63u, 0xFF101929u,
+      0xFFDCF7F8u, 0xFF00737Au, 0xFF101929u,
       0xFFDCEAF5u, 0xFF47607Eu, 0xFF101929u,
       0xFFDCEAF5u, 0xFF101929u, 0xFF101929u,
-      0xFFFFFFFFu, 0xFF101929u, 0xFF101929u,
-      0xFF085E63u, 0xFF824900u, 0xFF9E1414u,
+      0xFFDCEAF5u, 0xFF101929u, 0xFF101929u,
+      0xFF00737Au, 0xFF824900u, 0xFF9E1414u,
       0xFF0FB6BDu, 0xFFC97A00u, 0xFFD42626u,
-      2.0
+      2.5
     },
     // 11: echo3:mocha
     {
       "echo3:mocha", "echo3", "mocha", true, true,
-      0xF40A0B1Eu, 0xFF11CCCFu, 0xFF000000u, 0.58,
+      0xFF0E1028u, 0xFF11CCCFu, 0xFF04050Fu, 0.58,
       0xFF151C36u, 0xFF11CCCFu, 0xFFFCB100u, 0xFFFF4D4Du,
       0xFFE6F2FAu, 0xFF8CA9C4u, 0xFF36716Bu,
       0xFF060712u, 0xFF36716Bu,
@@ -304,7 +327,7 @@ const std::array<ThemeDef, kThemeCount>& GetAllThemes() {
       0xFF1E2A4Du, 0xFFE6F2FAu, 0xFF36716Bu,
       0xFF7CF4F6u, 0xFFFFD04Du, 0xFFFF8585u,
       0xFF11CCCFu, 0xFFFCB100u, 0xFFFF4D4Du,
-      2.0
+      2.5
     },
     // 12: candy:light
     {

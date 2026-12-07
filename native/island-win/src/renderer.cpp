@@ -807,6 +807,131 @@ void IslandRenderer::DrawRightRoundedRect(
   }
 }
 
+ComPtr<ID2D1PathGeometry> IslandRenderer::BuildChamferedGeometry(
+    const D2D1_RECT_F& rect,
+    float chamfer) const {
+  ComPtr<ID2D1PathGeometry> geo;
+  if (!d2dFactory_) return geo;
+  float w = rect.right - rect.left;
+  float h = rect.bottom - rect.top;
+  if (w <= 0.5f || h <= 0.5f) return geo;
+  float c = std::clamp(chamfer, 0.0f, std::min(w, h) * 0.46f);
+  if (FAILED(d2dFactory_->CreatePathGeometry(geo.GetAddressOf()))) return ComPtr<ID2D1PathGeometry>{};
+  ComPtr<ID2D1GeometrySink> sink;
+  if (FAILED(geo->Open(sink.GetAddressOf()))) return ComPtr<ID2D1PathGeometry>{};
+
+  sink->BeginFigure(D2D1::Point2F(rect.left, rect.top), D2D1_FIGURE_BEGIN_FILLED);
+  sink->AddLine(D2D1::Point2F(rect.right - c, rect.top));
+  if (c > 0.05f) {
+    sink->AddLine(D2D1::Point2F(rect.right, rect.top + c));
+  }
+  sink->AddLine(D2D1::Point2F(rect.right, rect.bottom));
+  sink->AddLine(D2D1::Point2F(rect.left + c, rect.bottom));
+  if (c > 0.05f) {
+    sink->AddLine(D2D1::Point2F(rect.left, rect.bottom - c));
+  }
+  sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+  sink->Close();
+  return geo;
+}
+
+void IslandRenderer::DrawDiamond(
+    D2D1_POINT_2F center,
+    float radius,
+    uint32_t fillArgb,
+    float fillOpMul,
+    uint32_t strokeArgb,
+    float strokeW) {
+  if (!d2dFactory_ || !rt_ || radius <= 0.1f) return;
+  ComPtr<ID2D1PathGeometry> geo;
+  if (FAILED(d2dFactory_->CreatePathGeometry(geo.GetAddressOf()))) return;
+  ComPtr<ID2D1GeometrySink> sink;
+  if (FAILED(geo->Open(sink.GetAddressOf()))) return;
+
+  sink->BeginFigure(D2D1::Point2F(center.x, center.y - radius), D2D1_FIGURE_BEGIN_FILLED);
+  sink->AddLine(D2D1::Point2F(center.x + radius, center.y));
+  sink->AddLine(D2D1::Point2F(center.x, center.y + radius));
+  sink->AddLine(D2D1::Point2F(center.x - radius, center.y));
+  sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+  sink->Close();
+
+  if ((fillArgb >> 24) != 0 && fillOpMul > 0.001f) {
+    rt_->FillGeometry(geo.Get(), Brush(fillArgb, fillOpMul));
+  }
+  if (strokeW > 0.05f && (strokeArgb >> 24) != 0) {
+    rt_->DrawGeometry(geo.Get(), StrokeBrush(strokeArgb), strokeW);
+  }
+}
+
+void IslandRenderer::DrawComicHazardStripe(
+    const D2D1_RECT_F& innerRect,
+    float topRightChamfer,
+    float stripeH,
+    uint32_t colorA,
+    uint32_t colorB,
+    uint32_t inkRuleColor) {
+  if (!d2dFactory_ || !rt_) return;
+  float w = innerRect.right - innerRect.left;
+  float h = std::min(stripeH, innerRect.bottom - innerRect.top);
+  if (w <= 2.0f || h <= 0.5f) return;
+
+  float c = std::clamp(topRightChamfer, 0.0f, w * 0.45f);
+  float topRightX = innerRect.right - c;
+  float botY = innerRect.top + h;
+  float botRightX = std::min(innerRect.right, topRightX + h);
+
+  // Base fill of the hazard bar (colorB) clipped to top-right chamfer
+  {
+    ComPtr<ID2D1PathGeometry> baseGeo;
+    if (SUCCEEDED(d2dFactory_->CreatePathGeometry(baseGeo.GetAddressOf()))) {
+      ComPtr<ID2D1GeometrySink> s;
+      if (SUCCEEDED(baseGeo->Open(s.GetAddressOf()))) {
+        s->BeginFigure(D2D1::Point2F(innerRect.left, innerRect.top), D2D1_FIGURE_BEGIN_FILLED);
+        s->AddLine(D2D1::Point2F(topRightX, innerRect.top));
+        s->AddLine(D2D1::Point2F(botRightX, botY));
+        s->AddLine(D2D1::Point2F(innerRect.left, botY));
+        s->EndFigure(D2D1_FIGURE_END_CLOSED);
+        s->Close();
+        rt_->FillGeometry(baseGeo.Get(), Brush(colorB));
+      }
+    }
+  }
+
+  // -45deg diagonal colorA bands (bandW = 8 DIP, period = 16 DIP) clipped analytically
+  const float bandW = 8.0f;
+  const float period = 16.0f;
+  for (float xStart = innerRect.left - h; xStart < botRightX + bandW; xStart += period) {
+    float t0 = std::clamp(xStart, innerRect.left, topRightX);
+    float t1 = std::clamp(xStart + bandW, innerRect.left, topRightX);
+    float b0 = std::clamp(xStart + h, innerRect.left, botRightX);
+    float b1 = std::clamp(xStart + bandW + h, innerRect.left, botRightX);
+    if (t1 <= t0 + 0.05f && b1 <= b0 + 0.05f) continue;
+
+    ComPtr<ID2D1PathGeometry> segGeo;
+    if (SUCCEEDED(d2dFactory_->CreatePathGeometry(segGeo.GetAddressOf()))) {
+      ComPtr<ID2D1GeometrySink> s;
+      if (SUCCEEDED(segGeo->Open(s.GetAddressOf()))) {
+        s->BeginFigure(D2D1::Point2F(t0, innerRect.top), D2D1_FIGURE_BEGIN_FILLED);
+        s->AddLine(D2D1::Point2F(t1, innerRect.top));
+        s->AddLine(D2D1::Point2F(b1, botY));
+        s->AddLine(D2D1::Point2F(b0, botY));
+        s->EndFigure(D2D1_FIGURE_END_CLOSED);
+        s->Close();
+        rt_->FillGeometry(segGeo.Get(), Brush(colorA));
+      }
+    }
+  }
+
+  // Bottom 1.2 DIP ink separator line
+  float ruleY = botY + 0.5f;
+  float ruleRightX = std::min(innerRect.right, topRightX + h + 0.5f);
+  rt_->DrawLine(
+    D2D1::Point2F(innerRect.left, ruleY),
+    D2D1::Point2F(ruleRightX, ruleY),
+    Brush(inkRuleColor),
+    1.2f);
+}
+
 void IslandRenderer::DrawIconBolt(const D2D1_RECT_F& box, uint32_t fillArgb) {
   if (!d2dFactory_ || !rt_) return;
   float sx = (box.right - box.left) / 24.0f;
@@ -982,6 +1107,9 @@ IslandRenderer::ExpandedLayout IslandRenderer::BuildExpandedLayout(const IslandS
   const ThemeDef& t = state.CurrentTheme();
   bool isZh = state.IsZh();
   bool isComic = t.isComic;
+  if (isComic) {
+    lay.expTop = 24.0f;
+  }
 
   float x0 = lay.expLeft;
   float y = lay.expTop;
@@ -1053,10 +1181,10 @@ IslandRenderer::ExpandedLayout IslandRenderer::BuildExpandedLayout(const IslandS
 
   // Row 1: HeroBox
   float heroPadL = 10.0f, heroPadT = 7.0f, heroPadR = 10.0f, heroPadB = 8.0f;
-  float heroBtL = isComic ? 1.8f : 1.3f;
-  float heroBtT = isComic ? 3.2f : 1.3f;
-  float heroBtR = isComic ? 1.8f : 1.3f;
-  float heroBtB = isComic ? 1.8f : 1.3f;
+  float heroBtL = isComic ? 5.0f : 1.3f;
+  float heroBtT = isComic ? 2.2f : 1.3f;
+  float heroBtR = isComic ? 2.2f : 1.3f;
+  float heroBtB = isComic ? 2.2f : 1.3f;
 
   float hx = x0 + heroBtL + heroPadL;
   float hw = w - heroBtL - heroBtR - heroPadL - heroPadR;
@@ -1073,14 +1201,14 @@ IslandRenderer::ExpandedLayout IslandRenderer::BuildExpandedLayout(const IslandS
     ? MeasureComicText(heroTokStr, 15.5f, true, 2.8f, 1.4f, t.HasComicSecondaryShadow())
     : MeasureText(heroTokStr, 15.5f, DWRITE_FONT_WEIGHT_BOLD, true);
   D2D1_SIZE_F pctSz = isComic
-    ? MeasureComicText(heroPctStr, 10.5f, false, 2.1f, 1.0f, false)
+    ? MeasureComicText(heroPctStr, 12.0f, true, 2.4f, 1.2f, t.HasComicSecondaryShadow())
     : MeasureText(heroPctStr, 10.5f, DWRITE_FONT_WEIGHT_BOLD, true);
   D2D1_SIZE_F wmSz = isComic
     ? MeasureComicText(wmStr, 10.0f, false, 2.0f, 0.9f, false)
     : MeasureText(wmStr, 10.0f, DWRITE_FONT_WEIGHT_BOLD);
 
   float badgeH = 20.0f;
-  float pctPillW = std::ceil(pctSz.width + 12.0f + 2.0f);
+  float pctPillW = isComic ? std::ceil(pctSz.width + 4.0f) : std::ceil(pctSz.width + 12.0f + 2.0f);
   float pctPillH = badgeH;
   float wmPillW = std::ceil(wmSz.width + 12.0f + 2.0f);
   float wmPillH = badgeH;
@@ -1099,15 +1227,16 @@ IslandRenderer::ExpandedLayout IslandRenderer::BuildExpandedLayout(const IslandS
   float wmTop = hy + (headerH - wmPillH) * 0.5f;
   lay.wmPillRect = D2D1::RectF(wmLeft, wmTop, wmLeft + wmPillW, wmTop + wmPillH);
 
-  float pctLeft = wmLeft - 4.0f - pctPillW;
+  float pctLeft = wmLeft - (isComic ? 6.0f : 4.0f) - pctPillW;
   float pctTop = hy + (headerH - pctPillH) * 0.5f;
   lay.pctPillRect = D2D1::RectF(pctLeft, pctTop, pctLeft + pctPillW, pctTop + pctPillH);
 
   float thermTop = hy + headerH + 6.0f;
-  lay.heroThermRect = D2D1::RectF(hx, thermTop, hx + hw, thermTop + 17.0f);
-  lay.heroTubeInnerW = std::max(100.0f, hw - 13.3f);
+  float thermH = isComic ? 15.0f : 17.0f;
+  lay.heroThermRect = D2D1::RectF(hx, thermTop, hx + hw, thermTop + thermH);
+  lay.heroTubeInnerW = isComic ? std::max(100.0f, hw - 4.4f) : std::max(100.0f, hw - 13.3f);
 
-  float heroInnerEndY = thermTop + 17.0f;
+  float heroInnerEndY = thermTop + thermH;
   lay.showSubtitle = state.HasVisibleSubtitle();
   if (lay.showSubtitle) {
     D2D1_SIZE_F subSz = MeasureText(L"Ag", 9.5f, DWRITE_FONT_WEIGHT_MEDIUM);
@@ -1169,7 +1298,8 @@ LayoutMetrics IslandRenderer::ComputeLayoutMetrics(const IslandState& state) {
   const ThemeDef& t = state.CurrentTheme();
   ExpandedLayout lay = BuildExpandedLayout(state);
   double bt = t.borderThick * 2.0;
-  double needed = std::ceil(static_cast<double>(lay.totalH) + 22.0 + bt + 2.0);
+  double topPad = static_cast<double>(lay.expTop - 12.0f);
+  double needed = std::ceil(static_cast<double>(lay.totalH) + topPad + 12.0 + bt + 2.0);
   m.cardH = std::max(160.0, needed);
   m.minWinH = std::max(256.0, std::ceil(m.cardH + 44.0));
   m.pillTubeInnerW = static_cast<double>(lastPillTubeInnerW_);
@@ -1207,14 +1337,22 @@ void IslandRenderer::DrawPillView(const IslandState& state, const MorphFrame& mo
                  : (state.watermark == "warn") ? t.fillWarn2
                  : t.fillOk2;
 
-  // Col 0: Status dot + busy halo (13x13, Margin -2,0,4,0 -> footprint 15)
+  // Col 0: Status dot / 45deg diamond shield beacon + busy halo (13x13, Margin -2,0,4,0 -> footprint 15)
   float dotCx = x0 - 2.0f + 6.5f;
-  if (morph.haloOpacity > 0.005) {
-    float haloR = 5.5f * static_cast<float>(morph.haloScale);
-    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, cy), haloR, haloR),
-                     Brush(dotColor, static_cast<float>(morph.haloOpacity)));
+  if (isComic) {
+    if (morph.haloOpacity > 0.005) {
+      float haloR = 6.2f * static_cast<float>(morph.haloScale);
+      DrawDiamond(D2D1::Point2F(dotCx, cy), haloR, dotColor, static_cast<float>(morph.haloOpacity), 0, 0.0f);
+    }
+    DrawDiamond(D2D1::Point2F(dotCx, cy), 4.5f, dotColor, 1.0f, t.ComicInkColor(), 1.5f);
+  } else {
+    if (morph.haloOpacity > 0.005) {
+      float haloR = 5.5f * static_cast<float>(morph.haloScale);
+      rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, cy), haloR, haloR),
+                       Brush(dotColor, static_cast<float>(morph.haloOpacity)));
+    }
+    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, cy), 3.75f, 3.75f), Brush(dotColor));
   }
-  rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotCx, cy), 3.75f, 3.75f), Brush(dotColor));
 
   // Col 1: Tokens + Pct
   float curX = x0 + 15.0f;
@@ -1286,48 +1424,76 @@ void IslandRenderer::DrawPillView(const IslandState& state, const MorphFrame& mo
   rt_->FillRectangle(D2D1::RectF(rightX - 1.0f, cy - 5.5f, rightX, cy + 5.5f), Brush(t.divider));
   rightX -= 1.0f;
 
-  // Col 2: Mini horizontal thermometer (Margin 8,0,8,0)
+  // Col 2: Mini horizontal gauge (Segmented Battle HUD Shield Bar for comic, Thermometer for others)
   float thermL = curX + 8.0f;
   float thermR = rightX - 8.0f;
   float thermW = thermR - thermL;
   if (thermW > 18.0f) {
-    float thermTop = cy - 5.5f;
-    // PillTrack: Margin(7,0,0,0), Height=6, right radius 3, Border 0,1,1,1
-    D2D1_RECT_F trackRect = D2D1::RectF(thermL + 7.0f, thermTop + 2.5f, thermR, thermTop + 8.5f);
-    DrawRightRoundedRect(trackRect, 3.0f, Brush(t.trackBg), StrokeBrush(t.trackBorder), 1.0f, false);
+    if (isComic) {
+      uint32_t inkCol = t.ComicInkColor();
+      D2D1_RECT_F outerBar = D2D1::RectF(thermL, cy - 4.5f, thermR, cy + 4.5f);
+      rt_->FillRoundedRectangle(D2D1::RoundedRect(outerBar, 2.0f, 2.0f), Brush(inkCol));
+      D2D1_RECT_F slotRect = D2D1::RectF(thermL + 2.0f, cy - 2.5f, thermR - 2.0f, cy + 2.5f);
+      rt_->FillRectangle(slotRect, Brush(t.trackBg));
 
-    // PillThermBulbOuter: diameter 10.5, stroke 1.0
-    D2D1_POINT_2F bulbC = D2D1::Point2F(thermL + 5.25f, cy);
-    rt_->FillEllipse(D2D1::Ellipse(bulbC, 4.75f, 4.75f), Brush(t.trackBg));
-    rt_->DrawEllipse(D2D1::Ellipse(bulbC, 4.75f, 4.75f), Brush(t.trackBorder), 1.0f);
+      float innerW = std::max(4.0f, slotRect.right - slotRect.left);
+      lastPillTubeInnerW_ = innerW;
+      float fillW = std::clamp(static_cast<float>(morph.pillFillW), 0.0f, innerW);
+      if (fillW > 0.3f) {
+        D2D1_RECT_F fillRect = D2D1::RectF(slotRect.left, slotRect.top, slotRect.left + fillW, slotRect.bottom);
+        ComPtr<ID2D1LinearGradientBrush> grad = CreateHGrad(fillRect, fill1, fill2);
+        rt_->FillRectangle(fillRect, grad.Get());
+        // Cel-shaded top highlight & bottom shade
+        rt_->FillRectangle(D2D1::RectF(fillRect.left, fillRect.top, fillRect.right, fillRect.top + 1.3f), Brush(0x58FFFFFFu));
+        rt_->FillRectangle(D2D1::RectF(fillRect.left, fillRect.bottom - 1.3f, fillRect.right, fillRect.bottom), Brush(0x48000000u));
+        if (fillW < innerW - 1.0f) {
+          rt_->FillRectangle(D2D1::RectF(fillRect.right, slotRect.top, std::min(slotRect.right, fillRect.right + 1.6f), slotRect.bottom), Brush(inkCol));
+        }
+      }
 
-    // PillTrackInner: Margin(8,0,1,0), Height=4
-    float innerL = thermL + 8.0f;
-    float innerR = thermR - 1.0f;
-    float innerW = std::max(4.0f, innerR - innerL);
-    lastPillTubeInnerW_ = innerW;
-    D2D1_RECT_F innerRect = D2D1::RectF(innerL, thermTop + 3.5f, innerR, thermTop + 7.5f);
+      // Segmented battle HUD vertical dividers every 10 DIPs
+      for (float sxDiv = slotRect.left + 10.0f; sxDiv < slotRect.right - 2.5f; sxDiv += 10.0f) {
+        rt_->FillRectangle(D2D1::RectF(sxDiv, slotRect.top, sxDiv + 1.3f, slotRect.bottom), Brush(0x70000000u));
+      }
+    } else {
+      float thermTop = cy - 5.5f;
+      // PillTrack: Margin(7,0,0,0), Height=6, right radius 3, Border 0,1,1,1
+      D2D1_RECT_F trackRect = D2D1::RectF(thermL + 7.0f, thermTop + 2.5f, thermR, thermTop + 8.5f);
+      DrawRightRoundedRect(trackRect, 3.0f, Brush(t.trackBg), StrokeBrush(t.trackBorder), 1.0f, false);
 
-    float fillW = std::clamp(static_cast<float>(morph.pillFillW), 0.0f, innerW);
-    if (fillW > 0.2f) {
-      D2D1_RECT_F fillRect = D2D1::RectF(innerL, innerRect.top, innerL + fillW, innerRect.bottom);
-      ComPtr<ID2D1LinearGradientBrush> grad = CreateHGrad(fillRect, fill1, fill2);
-      DrawRightRoundedRect(fillRect, 2.0f, grad.Get(), nullptr, 0.0f, true);
+      // PillThermBulbOuter: diameter 10.5, stroke 1.0
+      D2D1_POINT_2F bulbC = D2D1::Point2F(thermL + 5.25f, cy);
+      rt_->FillEllipse(D2D1::Ellipse(bulbC, 4.75f, 4.75f), Brush(t.trackBg));
+      rt_->DrawEllipse(D2D1::Ellipse(bulbC, 4.75f, 4.75f), Brush(t.trackBorder), 1.0f);
+
+      // PillTrackInner: Margin(8,0,1,0), Height=4
+      float innerL = thermL + 8.0f;
+      float innerR = thermR - 1.0f;
+      float innerW = std::max(4.0f, innerR - innerL);
+      lastPillTubeInnerW_ = innerW;
+      D2D1_RECT_F innerRect = D2D1::RectF(innerL, thermTop + 3.5f, innerR, thermTop + 7.5f);
+
+      float fillW = std::clamp(static_cast<float>(morph.pillFillW), 0.0f, innerW);
+      if (fillW > 0.2f) {
+        D2D1_RECT_F fillRect = D2D1::RectF(innerL, innerRect.top, innerL + fillW, innerRect.bottom);
+        ComPtr<ID2D1LinearGradientBrush> grad = CreateHGrad(fillRect, fill1, fill2);
+        DrawRightRoundedRect(fillRect, 2.0f, grad.Get(), nullptr, 0.0f, true);
+      }
+
+      // PillThermNeck: 5x4 at x+6
+      rt_->FillRectangle(D2D1::RectF(thermL + 6.0f, thermTop + 3.5f, thermL + 11.0f, thermTop + 7.5f), Brush(fill1));
+      // PillThermBulbFill: diameter 8.5 centered at (thermL + 5.25, cy)
+      rt_->FillEllipse(D2D1::Ellipse(bulbC, 4.25f, 4.25f), Brush(fill1));
+      // Specular highlight dot: 2.5x2.5 at (thermL + 2.5, thermTop + 2.2)
+      rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thermL + 3.75f, thermTop + 3.45f), 1.25f, 1.25f), Brush(0xAAFFFFFFu));
+
+      // 3 Ticks at 1/4, 2/4, 3/4
+      float tickY = thermTop + 2.5f;
+      float qW = innerW * 0.25f;
+      rt_->FillRectangle(D2D1::RectF(innerL + qW - 1.0f, tickY, innerL + qW, tickY + 2.5f), Brush(t.tickNormal));
+      rt_->FillRectangle(D2D1::RectF(innerL + qW * 2.0f - 1.0f, tickY, innerL + qW * 2.0f, tickY + 3.5f), Brush(t.tickNormal));
+      rt_->FillRectangle(D2D1::RectF(innerL + qW * 3.0f - 1.0f, tickY, innerL + qW * 3.0f, tickY + 3.5f), Brush(t.tickWarn));
     }
-
-    // PillThermNeck: 5x4 at x+6
-    rt_->FillRectangle(D2D1::RectF(thermL + 6.0f, thermTop + 3.5f, thermL + 11.0f, thermTop + 7.5f), Brush(fill1));
-    // PillThermBulbFill: diameter 8.5 centered at (thermL + 5.25, cy)
-    rt_->FillEllipse(D2D1::Ellipse(bulbC, 4.25f, 4.25f), Brush(fill1));
-    // Specular highlight dot: 2.5x2.5 at (thermL + 2.5, thermTop + 2.2)
-    rt_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thermL + 3.75f, thermTop + 3.45f), 1.25f, 1.25f), Brush(0xAAFFFFFFu));
-
-    // 3 Ticks at 1/4, 2/4, 3/4
-    float tickY = thermTop + 2.5f;
-    float qW = innerW * 0.25f;
-    rt_->FillRectangle(D2D1::RectF(innerL + qW - 1.0f, tickY, innerL + qW, tickY + 2.5f), Brush(t.tickNormal));
-    rt_->FillRectangle(D2D1::RectF(innerL + qW * 2.0f - 1.0f, tickY, innerL + qW * 2.0f, tickY + 3.5f), Brush(t.tickNormal));
-    rt_->FillRectangle(D2D1::RectF(innerL + qW * 3.0f - 1.0f, tickY, innerL + qW * 3.0f, tickY + 3.5f), Brush(t.tickWarn));
   }
 
   rt_->SetTransform(savedTx);
@@ -1370,14 +1536,50 @@ void IslandRenderer::DrawExpandedView(
     }
   };
 
+  auto drawComicControlBox = [&](const D2D1_RECT_F& r, float radius, uint32_t bg, uint32_t innerRim,
+                                 float bw, float shOff, bool isPrimary, bool isPressed, float opMul) {
+    float effSh = isPressed ? 0.5f : shOff;
+    if (effSh > 0.1f) {
+      D2D1_RECT_F shRect = D2D1::RectF(r.left + effSh, r.top + effSh, r.right + effSh, r.bottom + effSh);
+      rt_->FillRoundedRectangle(D2D1::RoundedRect(shRect, radius, radius), Brush(WithAlpha(t.shadowColor, 0xE6), opMul));
+    }
+    D2D1_RECT_F boxR = isPressed
+      ? D2D1::RectF(r.left + 1.0f, r.top + 1.0f, r.right + 1.0f, r.bottom + 1.0f)
+      : r;
+    rt_->FillRoundedRectangle(D2D1::RoundedRect(boxR, radius, radius), Brush(inkColor, opMul));
+    D2D1_RECT_F inR = D2D1::RectF(boxR.left + bw, boxR.top + bw, boxR.right - bw, boxR.bottom - bw);
+    if (inR.right > inR.left + 1.0f && inR.bottom > inR.top + 1.0f) {
+      float ir = std::max(0.5f, radius - bw * 0.6f);
+      // Base opaque fill + theme tint so translucent mocha tints read solidly over dark chassis
+      if ((bg >> 24) < 0xFFu) {
+        rt_->FillRoundedRectangle(D2D1::RoundedRect(inR, ir, ir), Brush(t.heroBg, opMul));
+      }
+      rt_->FillRoundedRectangle(D2D1::RoundedRect(inR, ir, ir), Brush(bg, opMul));
+      // Cel-shaded top highlight & bottom shade band
+      float hiH = std::min(2.0f, (inR.bottom - inR.top) * 0.25f);
+      float loH = std::min(2.4f, (inR.bottom - inR.top) * 0.28f);
+      rt_->FillRectangle(D2D1::RectF(inR.left + 0.5f, inR.top, inR.right - 0.5f, inR.top + hiH),
+                         Brush(isPrimary ? 0x5CFFFFFFu : 0x22FFFFFFu, opMul));
+      rt_->FillRectangle(D2D1::RectF(inR.left + 0.5f, inR.bottom - loH, inR.right - 0.5f, inR.bottom),
+                         Brush(0x42000000u, opMul));
+      if (t.isMocha && (innerRim >> 24) != 0 && !isPrimary) {
+        D2D1_RECT_F rimR = D2D1::RectF(inR.left + 0.5f, inR.top + 0.5f, inR.right - 0.5f, inR.bottom - 0.5f);
+        rt_->DrawRoundedRectangle(D2D1::RoundedRect(rimR, ir, ir), Brush(innerRim, opMul), 1.0f);
+      }
+    }
+  };
+
   // --- Row 0: AutoFollowBtn ---
   {
-    float op = ButtonOpacityMul(HitId::AutoFollowBtn, hoveredId, pressedId, 0.88f, 0.72f);
+    float op = ButtonOpacityMul(HitId::AutoFollowBtn, hoveredId, pressedId, 0.92f, 0.80f);
     uint32_t bg = state.autoFollow ? t.chipOnBg : t.chipLockBg;
     uint32_t fg = state.autoFollow ? t.chipOnFg : t.chipLockFg;
     uint32_t bd = state.autoFollow ? t.chipOnBorder : t.chipLockBorder;
-    float bw = isComic ? 1.6f : 1.2f;
-    drawRoundedBox(lay.autoFollowRect, 10.0f, bg, bd, bw, op);
+    if (isComic) {
+      drawComicControlBox(lay.autoFollowRect, 3.0f, bg, bd, 1.9f, 1.8f, false, pressedId == HitId::AutoFollowBtn, op);
+    } else {
+      drawRoundedBox(lay.autoFollowRect, 10.0f, bg, bd, 1.2f, op);
+    }
     std::wstring txt = state.autoFollow ? GetUiText("autoFollow", isZh) : GetUiText("locked", isZh);
     if (isComic) {
       D2D1_SIZE_F sz = MeasureComicText(txt, 10.5f, false, 1.8f, 0.9f, false);
@@ -1395,8 +1597,11 @@ void IslandRenderer::DrawExpandedView(
     uint32_t bg = state.keepaliveOn ? t.keepOnBg : t.keepOffBg;
     uint32_t fg = state.keepaliveOn ? t.keepOnFg : t.keepOffFg;
     uint32_t bd = state.keepaliveOn ? t.keepOnBorder : t.keepOffBorder;
-    float bw = isComic ? 1.6f : 1.2f;
-    drawRoundedBox(lay.keepGroupRect, 10.0f, bg, bd, bw, 1.0f);
+    if (isComic) {
+      drawComicControlBox(lay.keepGroupRect, 3.0f, bg, bd, 1.9f, 1.8f, false, false, 1.0f);
+    } else {
+      drawRoundedBox(lay.keepGroupRect, 10.0f, bg, bd, 1.2f, 1.0f);
+    }
 
     // Toggle button
     float togOp = ButtonOpacityMul(HitId::KeepaliveToggleBtn, hoveredId, pressedId, 0.88f, 0.72f);
@@ -1415,10 +1620,10 @@ void IslandRenderer::DrawExpandedView(
     }
 
     // Separator
-    rt_->FillRectangle(lay.keepSepRect, Brush(bd));
+    rt_->FillRectangle(lay.keepSepRect, Brush(isComic ? inkColor : bd));
 
     // Minus spin button
-    float spinHoverR = std::min(7.0f, (lay.keepMinusRect.bottom - lay.keepMinusRect.top) * 0.5f);
+    float spinHoverR = isComic ? 2.0f : std::min(7.0f, (lay.keepMinusRect.bottom - lay.keepMinusRect.top) * 0.5f);
     if (hoveredId == HitId::KeepaliveMinusBtn || pressedId == HitId::KeepaliveMinusBtn) {
       uint32_t hBg = (pressedId == HitId::KeepaliveMinusBtn) ? 0x3A808080u : 0x24808080u;
       rt_->FillRoundedRectangle(D2D1::RoundedRect(lay.keepMinusRect, spinHoverR, spinHoverR), Brush(hBg));
@@ -1442,13 +1647,18 @@ void IslandRenderer::DrawExpandedView(
 
   // --- Row 0: Right Icon Buttons ---
   auto drawIconBtn = [&](HitId id, const D2D1_RECT_F& r, bool active, float iconSz, auto drawFn) {
-    float op = ButtonOpacityMul(id, hoveredId, pressedId, 0.85f, 0.68f);
+    float op = ButtonOpacityMul(id, hoveredId, pressedId, 0.90f, 0.74f);
     uint32_t bg = active ? t.accentBg : t.iconBg;
     uint32_t bd = active ? t.accentBorder : t.iconBorder;
     uint32_t fg = active ? t.accentFg : t.iconFg;
-    drawRoundedBox(r, 10.0f, bg, bd, 1.2f, op);
-    float cx = (r.left + r.right) * 0.5f;
-    float cy = (r.top + r.bottom) * 0.5f;
+    if (isComic) {
+      drawComicControlBox(r, 3.0f, bg, bd, 1.9f, 1.8f, active, pressedId == id, op);
+    } else {
+      drawRoundedBox(r, 10.0f, bg, bd, 1.2f, op);
+    }
+    float off = (isComic && pressedId == id) ? 1.0f : 0.0f;
+    float cx = (r.left + r.right) * 0.5f + off;
+    float cy = (r.top + r.bottom) * 0.5f + off;
     D2D1_RECT_F ib = D2D1::RectF(cx - iconSz * 0.5f, cy - iconSz * 0.5f, cx + iconSz * 0.5f, cy + iconSz * 0.5f);
     drawFn(ib, fg);
   };
@@ -1489,14 +1699,28 @@ void IslandRenderer::DrawExpandedView(
                  : t.fillOk2;
 
   if (isComic) {
-    // Comic Borderlands box: CornerRadius=5, asymmetric BorderThickness=(1.8, 3.2, 1.8, 1.8)
-    rt_->FillRoundedRectangle(D2D1::RoundedRect(lay.heroBoxRect, 5.0f, 5.0f), Brush(heroBd));
+    // Borderlands .bl-spotlight box: 3 DIP radius, 2.2 DIP heavy ink frame, 5 DIP left status bar & hard drop shadow
+    D2D1_RECT_F heroSh = D2D1::RectF(
+      lay.heroBoxRect.left + 3.0f,
+      lay.heroBoxRect.top + 3.0f,
+      lay.heroBoxRect.right + 3.0f,
+      lay.heroBoxRect.bottom + 3.0f);
+    rt_->FillRoundedRectangle(D2D1::RoundedRect(heroSh, 3.0f, 3.0f), Brush(WithAlpha(t.shadowColor, 0xEC)));
+    rt_->FillRoundedRectangle(D2D1::RoundedRect(lay.heroBoxRect, 3.0f, 3.0f), Brush(inkColor));
+
     D2D1_RECT_F innerHero = D2D1::RectF(
-      lay.heroBoxRect.left + 1.8f,
-      lay.heroBoxRect.top + 3.2f,
-      lay.heroBoxRect.right - 1.8f,
-      lay.heroBoxRect.bottom - 1.8f);
-    rt_->FillRoundedRectangle(D2D1::RoundedRect(innerHero, 3.2f, 3.2f), Brush(t.heroBg));
+      lay.heroBoxRect.left + 2.2f,
+      lay.heroBoxRect.top + 2.2f,
+      lay.heroBoxRect.right - 2.2f,
+      lay.heroBoxRect.bottom - 2.2f);
+    rt_->FillRoundedRectangle(D2D1::RoundedRect(innerHero, 1.5f, 1.5f), Brush(t.heroBg));
+    // 5 DIP thick status accent bar along left inner edge
+    rt_->FillRectangle(
+      D2D1::RectF(innerHero.left, innerHero.top, innerHero.left + 3.4f, innerHero.bottom),
+      Brush(heroBd));
+    // 1 DIP inner structural rim
+    D2D1_RECT_F rimHero = D2D1::RectF(innerHero.left + 3.9f, innerHero.top + 0.5f, innerHero.right - 0.5f, innerHero.bottom - 0.5f);
+    rt_->DrawRectangle(rimHero, Brush(t.divider), 1.0f);
   } else {
     drawRoundedBox(lay.heroBoxRect, 14.0f, t.heroBg, heroBd, 1.3f, 1.0f);
   }
@@ -1519,36 +1743,76 @@ void IslandRenderer::DrawExpandedView(
                   DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
   }
 
-  // PctPill + HeroPct
-  drawRoundedBox(lay.pctPillRect, 7.0f, t.iconBg, t.divider, 1.0f, 1.0f);
+  // PctPill + HeroPct (unboxed .bl-hero-ink numeral in comic mode)
   std::wstring heroPctStr = std::to_wstring(std::clamp(state.contextPct, 0, 100)) + L"%";
   if (isComic) {
-    D2D1_SIZE_F sz = MeasureComicText(heroPctStr, 10.5f, false, 2.1f, 1.0f, false);
+    uint32_t pctFill = (state.watermark == "critical") ? t.fillCrit2
+                     : (state.watermark == "warn") ? t.fillWarn1
+                     : t.ComicHeroFillColor();
+    D2D1_SIZE_F sz = MeasureComicText(heroPctStr, 12.0f, true, 2.4f, 1.2f, t.HasComicSecondaryShadow());
     float tx = (lay.pctPillRect.left + lay.pctPillRect.right - sz.width) * 0.5f;
     float ty = (lay.pctPillRect.top + lay.pctPillRect.bottom - sz.height) * 0.5f;
-    DrawComicText(tx, ty, heroPctStr, 10.5f, false, 0xFFFFFDF2u, inkColor, 2.1f, 1.0f, false, 0);
+    DrawComicText(tx, ty, heroPctStr, 12.0f, true, pctFill, inkColor, 2.4f, 1.2f,
+                  t.HasComicSecondaryShadow(), t.ComicSecondaryShadowColor(), -6.0f);
   } else {
+    drawRoundedBox(lay.pctPillRect, 7.0f, t.iconBg, t.divider, 1.0f, 1.0f);
     DrawPlainText(lay.pctPillRect, heroPctStr, 10.5f, DWRITE_FONT_WEIGHT_BOLD, t.textPrimary,
                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
   }
 
-  // WatermarkPill + HeroWatermark
-  drawRoundedBox(lay.wmPillRect, 7.0f, badgeBg, badgeBd, 1.0f, 1.0f);
+  // WatermarkPill + HeroWatermark (.bl-tag sticker in comic mode)
   std::wstring wmStr = (state.watermark == "critical") ? GetUiText("wmCrit", isZh)
                      : (state.watermark == "warn") ? GetUiText("wmWarn", isZh)
                      : GetUiText("wmOk", isZh);
   if (isComic) {
+    D2D1_RECT_F wmSh = D2D1::RectF(lay.wmPillRect.left + 1.5f, lay.wmPillRect.top + 1.5f,
+                                   lay.wmPillRect.right + 1.5f, lay.wmPillRect.bottom + 1.5f);
+    rt_->FillRoundedRectangle(D2D1::RoundedRect(wmSh, 2.5f, 2.5f), Brush(inkColor));
+    if ((badgeBg >> 24) < 0xFFu) {
+      rt_->FillRoundedRectangle(D2D1::RoundedRect(lay.wmPillRect, 2.5f, 2.5f), Brush(t.heroBg));
+    }
+    drawRoundedBox(lay.wmPillRect, 2.5f, badgeBg, badgeBd, 1.6f, 1.0f);
     D2D1_SIZE_F sz = MeasureComicText(wmStr, 10.0f, false, 2.0f, 0.9f, false);
     float tx = (lay.wmPillRect.left + lay.wmPillRect.right - sz.width) * 0.5f;
     float ty = (lay.wmPillRect.top + lay.wmPillRect.bottom - sz.height) * 0.5f;
     DrawComicText(tx, ty, wmStr, 10.0f, false, 0xFFFFFDF2u, inkColor, 2.0f, 0.9f, false, 0);
   } else {
+    drawRoundedBox(lay.wmPillRect, 7.0f, badgeBg, badgeBd, 1.0f, 1.0f);
     DrawPlainText(lay.wmPillRect, wmStr, 10.0f, DWRITE_FONT_WEIGHT_BOLD, dotColor,
                   DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
   }
 
-  // Horizontal Thermometer Gauge inside HeroBox
-  {
+  // Context Gauge inside HeroBox (Segmented Battle HUD Shield Bar for comic, Thermometer for others)
+  if (isComic) {
+    float tx = lay.heroThermRect.left;
+    float ty = lay.heroThermRect.top + 1.5f;
+    float tr = lay.heroThermRect.right;
+    D2D1_RECT_F outerBar = D2D1::RectF(tx, ty, tr, ty + 12.0f);
+    rt_->FillRoundedRectangle(D2D1::RoundedRect(outerBar, 2.5f, 2.5f), Brush(inkColor));
+
+    D2D1_RECT_F slotR = D2D1::RectF(tx + 2.2f, ty + 2.2f, tr - 2.2f, ty + 9.8f);
+    rt_->FillRectangle(slotR, Brush(t.trackBg));
+
+    float inW = std::max(10.0f, slotR.right - slotR.left);
+    float fillW = std::clamp(static_cast<float>(morph.heroFillW), 0.0f, inW);
+    if (fillW > 0.3f) {
+      D2D1_RECT_F fillRect = D2D1::RectF(slotR.left, slotR.top, slotR.left + fillW, slotR.bottom);
+      ComPtr<ID2D1LinearGradientBrush> grad = CreateHGrad(fillRect, fill1, fill2);
+      rt_->FillRectangle(fillRect, grad.Get());
+
+      // Cel-shaded top highlight & bottom shade + leading ink end-cap
+      rt_->FillRectangle(D2D1::RectF(fillRect.left, fillRect.top, fillRect.right, fillRect.top + 1.8f), Brush(0x5CFFFFFFu));
+      rt_->FillRectangle(D2D1::RectF(fillRect.left, fillRect.bottom - 1.8f, fillRect.right, fillRect.bottom), Brush(0x4C000000u));
+      if (fillW < inW - 1.2f) {
+        rt_->FillRectangle(D2D1::RectF(fillRect.right, slotR.top, std::min(slotR.right, fillRect.right + 2.0f), slotR.bottom), Brush(inkColor));
+      }
+    }
+
+    // Vertical battle HUD segment dividers every 18 DIPs
+    for (float sxDiv = slotR.left + 18.0f; sxDiv < slotR.right - 3.0f; sxDiv += 18.0f) {
+      rt_->FillRectangle(D2D1::RectF(sxDiv, slotR.top, sxDiv + 1.8f, slotR.bottom), Brush(0x64000000u));
+    }
+  } else {
     float tx = lay.heroThermRect.left;
     float ty = lay.heroThermRect.top;
     float tr = lay.heroThermRect.right;
@@ -1647,14 +1911,32 @@ void IslandRenderer::DrawExpandedView(
     DrawPlainText(lay.ttlHeaderRect, ttlValStr, 10.5f, tw, ttlColor,
                   DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
 
-    drawRoundedBox(lay.ttlTrackRect, 2.75f, t.trackBg, t.trackBorder, 1.0f, 1.0f);
-    float innerL = lay.ttlTrackRect.left + 1.0f;
-    float innerW = std::max(0.0f, (lay.ttlTrackRect.right - 1.0f) - innerL);
-    float fillW = std::clamp(static_cast<float>(morph.ttlFillW), 0.0f, innerW);
-    if (fillW > 0.2f) {
-      rt_->FillRoundedRectangle(
-        D2D1::RoundedRect(D2D1::RectF(innerL, lay.ttlTrackRect.top + 1.0f, innerL + fillW, lay.ttlTrackRect.bottom - 1.0f), 2.0f, 2.0f),
-        Brush(ttlBarCol));
+    if (isComic) {
+      D2D1_RECT_F cTrk = D2D1::RectF(lay.ttlTrackRect.left, lay.ttlTrackRect.top - 0.5f,
+                                      lay.ttlTrackRect.right, lay.ttlTrackRect.bottom + 0.8f);
+      rt_->FillRoundedRectangle(D2D1::RoundedRect(cTrk, 2.0f, 2.0f), Brush(inkColor));
+      D2D1_RECT_F cSlot = D2D1::RectF(cTrk.left + 1.6f, cTrk.top + 1.6f, cTrk.right - 1.6f, cTrk.bottom - 1.6f);
+      rt_->FillRectangle(cSlot, Brush(t.trackBg));
+      float innerW = std::max(0.0f, cSlot.right - cSlot.left);
+      float fillW = std::clamp(static_cast<float>(morph.ttlFillW), 0.0f, innerW);
+      if (fillW > 0.2f) {
+        D2D1_RECT_F fR = D2D1::RectF(cSlot.left, cSlot.top, cSlot.left + fillW, cSlot.bottom);
+        rt_->FillRectangle(fR, Brush(ttlBarCol));
+        rt_->FillRectangle(D2D1::RectF(fR.left, fR.top, fR.right, fR.top + 1.2f), Brush(0x52FFFFFFu));
+        if (fillW < innerW - 1.0f) {
+          rt_->FillRectangle(D2D1::RectF(fR.right, cSlot.top, std::min(cSlot.right, fR.right + 1.5f), cSlot.bottom), Brush(inkColor));
+        }
+      }
+    } else {
+      drawRoundedBox(lay.ttlTrackRect, 2.75f, t.trackBg, t.trackBorder, 1.0f, 1.0f);
+      float innerL = lay.ttlTrackRect.left + 1.0f;
+      float innerW = std::max(0.0f, (lay.ttlTrackRect.right - 1.0f) - innerL);
+      float fillW = std::clamp(static_cast<float>(morph.ttlFillW), 0.0f, innerW);
+      if (fillW > 0.2f) {
+        rt_->FillRoundedRectangle(
+          D2D1::RoundedRect(D2D1::RectF(innerL, lay.ttlTrackRect.top + 1.0f, innerL + fillW, lay.ttlTrackRect.bottom - 1.0f), 2.0f, 2.0f),
+          Brush(ttlBarCol));
+      }
     }
   }
 
@@ -1662,7 +1944,11 @@ void IslandRenderer::DrawExpandedView(
   if (lay.showQuotaRow) {
     float qOp = state.quotaRefreshing ? 0.72f : 1.0f;
     if (pressedId == HitId::QuotaRow) qOp *= 0.85f;
-    drawRoundedBox(lay.quotaRowRect, 10.0f, t.heroBg, t.divider, 1.0f, qOp);
+    if (isComic) {
+      drawComicControlBox(lay.quotaRowRect, 3.0f, t.heroBg, t.divider, 1.9f, 2.0f, false, pressedId == HitId::QuotaRow, qOp);
+    } else {
+      drawRoundedBox(lay.quotaRowRect, 10.0f, t.heroBg, t.divider, 1.0f, qOp);
+    }
 
     auto drawQuotaCol = [&](const D2D1_RECT_F& col, std::wstring_view label, int pct, int64_t resetMs, std::string_view lvl) {
       if (pct < 0) return;
@@ -1683,12 +1969,14 @@ void IslandRenderer::DrawExpandedView(
                     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, true);
 
       D2D1_RECT_F trk = D2D1::RectF(col.left, col.bottom - 4.5f, col.right, col.bottom);
-      drawRoundedBox(trk, 2.25f, t.trackBg, t.trackBorder, 0.8f, qOp);
-      float tw = std::max(4.0f, colW - 1.6f);
+      drawRoundedBox(trk, isComic ? 1.5f : 2.25f, t.trackBg, isComic ? inkColor : t.trackBorder, isComic ? 1.3f : 0.8f, qOp);
+      float inset = isComic ? 1.3f : 0.8f;
+      float tw = std::max(4.0f, colW - inset * 2.0f);
       float fw = std::max(2.0f, std::round(tw * static_cast<float>(pct) / 100.0f));
       fw = std::min(fw, tw);
       rt_->FillRoundedRectangle(
-        D2D1::RoundedRect(D2D1::RectF(trk.left + 0.8f, trk.top + 0.8f, trk.left + 0.8f + fw, trk.bottom - 0.8f), 1.5f, 1.5f),
+        D2D1::RoundedRect(D2D1::RectF(trk.left + inset, trk.top + inset, trk.left + inset + fw, trk.bottom - inset),
+                          isComic ? 0.5f : 1.5f, isComic ? 0.5f : 1.5f),
         Brush(bar, qOp));
     };
 
@@ -1699,17 +1987,21 @@ void IslandRenderer::DrawExpandedView(
   // --- Row 4: Quick Handoff Action Buttons ---
   auto drawActionBtn = [&](HitId id, FlashButtonId fid, const D2D1_RECT_F& r, std::wstring_view defText,
                            bool isPrimary, uint32_t bg, uint32_t fg, uint32_t bd) {
-    float op = ButtonOpacityMul(id, hoveredId, pressedId, 0.90f, 0.76f);
-    float bw = isComic ? 1.8f : 1.3f;
-    drawRoundedBox(r, 12.0f, bg, bd, bw, op);
+    float op = ButtonOpacityMul(id, hoveredId, pressedId, 0.92f, 0.80f);
+    if (isComic) {
+      drawComicControlBox(r, 3.0f, bg, bd, 2.2f, 2.4f, isPrimary, pressedId == id, op);
+    } else {
+      drawRoundedBox(r, 12.0f, bg, bd, 1.3f, op);
+    }
     std::wstring txt = (state.flashedBtn == fid && !state.flashText.empty()) ? state.flashText : std::wstring(defText);
     if (isComic) {
-      float st = isPrimary ? 2.2f : 2.0f;
-      float sh = isPrimary ? 1.1f : 1.0f;
+      float off = (pressedId == id) ? 1.0f : 0.0f;
+      float st = isPrimary ? 2.4f : 2.1f;
+      float sh = isPrimary ? 1.2f : 1.0f;
       uint32_t cFill = isPrimary ? 0xFFFFFDF2u : 0xFFF6FAFFu;
       D2D1_SIZE_F sz = MeasureComicText(txt, 11.0f, false, st, sh, false);
-      float tx = (r.left + r.right - sz.width) * 0.5f;
-      float ty = (r.top + r.bottom - sz.height) * 0.5f;
+      float tx = (r.left + r.right - sz.width) * 0.5f + off;
+      float ty = (r.top + r.bottom - sz.height) * 0.5f + off;
       DrawComicText(tx, ty, txt, 11.0f, false, cFill, inkColor, st, sh, false, 0);
     } else {
       DrawPlainText(r, txt, 11.0f, DWRITE_FONT_WEIGHT_BOLD, fg,
@@ -1779,32 +2071,73 @@ bool IslandRenderer::RenderFrame(
   float sh = static_cast<float>(morph.shellH);
   float sr = static_cast<float>(morph.shellR);
 
-  // 1. Three-layer pure vector shadow (IslandShadowVisual)
-  if (sw > 2.0f && sh > 2.0f) {
-    double baseOp = t.shadowOpacity;
-    uint8_t a1 = static_cast<uint8_t>(std::clamp(static_cast<int>(std::llround(baseOp * 155.0)), 14, 120));
-    uint8_t a2 = static_cast<uint8_t>(std::clamp(static_cast<int>(std::llround(baseOp * 92.0)), 9, 80));
-    uint8_t a3 = static_cast<uint8_t>(std::clamp(static_cast<int>(std::llround(baseOp * 48.0)), 5, 46));
+  // 1. Vector drop shadow (hard offset comic ink shadow + dark accent rim kiss for Borderlands, 3-layer soft blur for others)
+  float bw = std::max(0.5f, static_cast<float>(t.borderThick));
+  float morphT = std::clamp((sr - 18.0f) / 4.0f, 0.0f, 1.0f);
+  float comicChamfer = 9.0f + 4.0f * morphT;
 
-    rt_->FillRoundedRectangle(
-      D2D1::RoundedRect(D2D1::RectF(sx - 7.0f, sy - 2.0f, sx + sw + 7.0f, sy + sh + 12.0f), sr + 7.0f, sr + 7.0f),
-      Brush(WithAlpha(t.shadowColor, a3)));
-    rt_->FillRoundedRectangle(
-      D2D1::RoundedRect(D2D1::RectF(sx - 4.0f, sy - 0.5f, sx + sw + 4.0f, sy + sh + 7.5f), sr + 4.0f, sr + 4.0f),
-      Brush(WithAlpha(t.shadowColor, a2)));
-    rt_->FillRoundedRectangle(
-      D2D1::RoundedRect(D2D1::RectF(sx - 1.5f, sy + 0.5f, sx + sw + 1.5f, sy + sh + 3.5f), sr + 1.5f, sr + 1.5f),
-      Brush(WithAlpha(t.shadowColor, a1)));
+  if (sw > 2.0f && sh > 2.0f) {
+    if (t.isComic) {
+      float shOff = 3.5f + 1.0f * morphT;
+      if (t.isMocha) {
+        D2D1_RECT_F kissRect = D2D1::RectF(sx + shOff + 1.0f, sy + shOff + 1.0f, sx + sw + shOff + 1.0f, sy + sh + shOff + 1.0f);
+        ComPtr<ID2D1PathGeometry> kissGeo = BuildChamferedGeometry(kissRect, comicChamfer);
+        if (kissGeo) {
+          rt_->FillGeometry(kissGeo.Get(), Brush(WithAlpha(t.accentBg, 0xCC)));
+        }
+      }
+      D2D1_RECT_F shRect = D2D1::RectF(sx + shOff, sy + shOff, sx + sw + shOff, sy + sh + shOff);
+      ComPtr<ID2D1PathGeometry> shGeo = BuildChamferedGeometry(shRect, comicChamfer);
+      if (shGeo) {
+        rt_->FillGeometry(shGeo.Get(), Brush(WithAlpha(t.shadowColor, 0xF0)));
+      }
+    } else {
+      double baseOp = t.shadowOpacity;
+      uint8_t a1 = static_cast<uint8_t>(std::clamp(static_cast<int>(std::llround(baseOp * 155.0)), 14, 120));
+      uint8_t a2 = static_cast<uint8_t>(std::clamp(static_cast<int>(std::llround(baseOp * 92.0)), 9, 80));
+      uint8_t a3 = static_cast<uint8_t>(std::clamp(static_cast<int>(std::llround(baseOp * 48.0)), 5, 46));
+
+      rt_->FillRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(sx - 7.0f, sy - 2.0f, sx + sw + 7.0f, sy + sh + 12.0f), sr + 7.0f, sr + 7.0f),
+        Brush(WithAlpha(t.shadowColor, a3)));
+      rt_->FillRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(sx - 4.0f, sy - 0.5f, sx + sw + 4.0f, sy + sh + 7.5f), sr + 4.0f, sr + 4.0f),
+        Brush(WithAlpha(t.shadowColor, a2)));
+      rt_->FillRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(sx - 1.5f, sy + 0.5f, sx + sw + 1.5f, sy + sh + 3.5f), sr + 1.5f, sr + 1.5f),
+        Brush(WithAlpha(t.shadowColor, a1)));
+    }
   }
 
-  // 2. Shell background & border (IslandShellVisual)
-  float bw = std::max(0.5f, static_cast<float>(t.borderThick));
+  // 2. Shell background, top hazard bar & border (45deg chamfered heavy-ink HUD for Borderlands, rounded capsule for others)
   if (sw > 2.0f && sh > 2.0f) {
     float half = bw * 0.5f;
     D2D1_RECT_F shellRect = D2D1::RectF(sx + half, sy + half, sx + sw - half, sy + sh - half);
-    float rr = std::max(0.0f, sr - half);
-    rt_->FillRoundedRectangle(D2D1::RoundedRect(shellRect, rr, rr), Brush(t.shellBg));
-    rt_->DrawRoundedRectangle(D2D1::RoundedRect(shellRect, rr, rr), Brush(t.shellBorder), bw);
+    if (t.isComic) {
+      float outerC = std::max(1.0f, comicChamfer - half);
+      ComPtr<ID2D1PathGeometry> shellGeo = BuildChamferedGeometry(shellRect, outerC);
+      if (shellGeo) {
+        rt_->FillGeometry(shellGeo.Get(), Brush(t.shellBg));
+
+        // Top -45deg hazard stripe inside inner chassis
+        D2D1_RECT_F innerShell = D2D1::RectF(sx + bw, sy + bw, sx + sw - bw, sy + sh - bw);
+        float innerC = std::max(1.0f, comicChamfer - bw);
+        float hzH = 3.2f + 1.4f * morphT;
+        DrawComicHazardStripe(innerShell, innerC, hzH, t.ComicStripeColorA(), t.ComicStripeColorB(), t.ComicInkColor());
+
+        // 1 DIP structural inner border (--bl-border) + 2.5 DIP heavy ink outer frame (--bl-ink)
+        D2D1_RECT_F structRect = D2D1::RectF(sx + bw + 0.5f, sy + bw + 0.5f, sx + sw - bw - 0.5f, sy + sh - bw - 0.5f);
+        ComPtr<ID2D1PathGeometry> structGeo = BuildChamferedGeometry(structRect, std::max(1.0f, comicChamfer - bw - 0.5f));
+        if (structGeo) {
+          rt_->DrawGeometry(structGeo.Get(), StrokeBrush(t.divider), 1.0f);
+        }
+        rt_->DrawGeometry(shellGeo.Get(), StrokeBrush(t.ComicShellInkBorder()), bw);
+      }
+    } else {
+      float rr = std::max(0.0f, sr - half);
+      rt_->FillRoundedRectangle(D2D1::RoundedRect(shellRect, rr, rr), Brush(t.shellBg));
+      rt_->DrawRoundedRectangle(D2D1::RoundedRect(shellRect, rr, rr), Brush(t.shellBorder), bw);
+    }
   }
 
   // 3. Zero-allocation axis-aligned clip + per-view alpha modulation (no software CreateLayer/PushLayer overhead)
@@ -1866,9 +2199,11 @@ bool IslandRenderer::RenderBusyHaloOnly(const IslandState& state, const MorphFra
   float scale = static_cast<float>(dpi_) / 96.0f;
   float cx = 85.5f * scale;
   float cy = 30.0f * scale;
-  float dotR = 3.75f * scale;
-  float haloR = 5.5f * static_cast<float>(morph.haloScale) * scale;
+  float dotR = (t.isComic ? 3.85f : 3.75f) * scale;
+  float inkR = 5.15f * scale;
+  float haloR = (t.isComic ? 6.2f : 5.5f) * static_cast<float>(morph.haloScale) * scale;
   float haloOp = static_cast<float>(std::clamp(morph.haloOpacity, 0.0, 1.0));
+  uint32_t inkCol = t.ComicInkColor();
 
   int patchR = static_cast<int>(std::ceil(9.2f * scale)) + 1;
   int minX = std::max(0, static_cast<int>(std::floor(cx)) - patchR);
@@ -1880,25 +2215,40 @@ bool IslandRenderer::RenderBusyHaloOnly(const IslandState& state, const MorphFra
 
   uint8_t* pixels = static_cast<uint8_t*>(dibBits_);
   size_t stride = static_cast<size_t>(pixelW_) * 4u;
+  constexpr float kInvSqrt2 = 0.70710678f;
 
   for (int y = minY; y <= maxY; ++y) {
     float dy = (static_cast<float>(y) + 0.5f) - cy;
     uint8_t* row = pixels + static_cast<size_t>(y) * stride;
     for (int x = minX; x <= maxX; ++x) {
       float dx = (static_cast<float>(x) + 0.5f) - cx;
-      float dist = std::sqrt(dx * dx + dy * dy);
+      float dist = t.isComic
+        ? (std::abs(dx) + std::abs(dy)) * kInvSqrt2
+        : std::sqrt(dx * dx + dy * dy);
       PremulRgba out = baseBg;
 
       if (haloOp > 0.005f) {
-        float haloCov = std::clamp(haloR + 0.5f - dist, 0.0f, 1.0f);
+        float effHaloR = t.isComic ? (haloR * kInvSqrt2) : haloR;
+        float haloCov = std::clamp(effHaloR + 0.5f - dist, 0.0f, 1.0f);
         if (haloCov > 0.0f) {
           out = SourceOverStraight(out, dotColor, haloOp * haloCov);
         }
       }
 
-      float dotCov = std::clamp(dotR + 0.5f - dist, 0.0f, 1.0f);
-      if (dotCov > 0.0f) {
-        out = SourceOverStraight(out, dotColor, dotCov);
+      if (t.isComic) {
+        float inkCov = std::clamp((inkR * kInvSqrt2) + 0.5f - dist, 0.0f, 1.0f);
+        if (inkCov > 0.0f) {
+          out = SourceOverStraight(out, inkCol, inkCov);
+        }
+        float coreCov = std::clamp((dotR * kInvSqrt2) + 0.5f - dist, 0.0f, 1.0f);
+        if (coreCov > 0.0f) {
+          out = SourceOverStraight(out, dotColor, coreCov);
+        }
+      } else {
+        float dotCov = std::clamp(dotR + 0.5f - dist, 0.0f, 1.0f);
+        if (dotCov > 0.0f) {
+          out = SourceOverStraight(out, dotColor, dotCov);
+        }
       }
 
       uint8_t* px = row + static_cast<size_t>(x) * 4u;

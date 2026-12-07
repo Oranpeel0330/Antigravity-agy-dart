@@ -173,15 +173,29 @@ void TestThemesAndFormatters() {
 
   const auto& kairosMocha = island::FindThemeByKey("kairos:mocha");
   EXPECT(kairosMocha.isComic && kairosMocha.isMocha);
+  EXPECT(kairosMocha.shellBg == 0xFF131720u);
   EXPECT(kairosMocha.ComicInkColor() == 0xFF050608u);
+  EXPECT(kairosMocha.ComicShellInkBorder() == 0xFF07090Du);
+  EXPECT(kairosMocha.ComicStripeColorA() == 0xFFFFB900u);
+  EXPECT(kairosMocha.ComicStripeColorB() == 0xFF131720u);
   EXPECT(kairosMocha.HasComicSecondaryShadow());
   EXPECT(kairosMocha.ComicSecondaryShadowColor() == 0xFFFFB900u);
-  EXPECT(std::abs(kairosMocha.borderThick - 2.0) < 1e-6);
+  EXPECT(std::abs(kairosMocha.borderThick - 2.5) < 1e-6);
 
   const auto& pandoraLight = island::FindThemeByKey("pandora:light");
   EXPECT(pandoraLight.isComic && !pandoraLight.isMocha);
+  EXPECT(pandoraLight.shellBg == 0xFFF5ECDAu);
   EXPECT(pandoraLight.ComicInkColor() == 0xFF141414u);
+  EXPECT(pandoraLight.ComicStripeColorA() == 0xFFFFCC00u);
+  EXPECT(pandoraLight.ComicStripeColorB() == 0xFF141414u);
   EXPECT(!pandoraLight.HasComicSecondaryShadow());
+
+  const auto& echo3Mocha = island::FindThemeByKey("echo3:mocha");
+  EXPECT(echo3Mocha.isComic && echo3Mocha.isMocha);
+  EXPECT(echo3Mocha.shellBg == 0xFF0E1028u);
+  EXPECT(echo3Mocha.ComicShellInkBorder() == 0xFF060712u);
+  EXPECT(echo3Mocha.ComicStripeColorA() == 0xFF11CCCFu);
+  EXPECT(echo3Mocha.ComicStripeColorB() == 0xFF0E0B26u);
 
   const auto& candyLight = island::FindThemeByKey("candy:light");
   EXPECT(!candyLight.isComic && candyLight.accentBg == 0xFF98F5FFu);

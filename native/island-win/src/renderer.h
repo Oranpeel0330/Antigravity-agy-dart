@@ -302,6 +302,22 @@ private:
     float strokeWidth,
     bool strokeLeft = true);
 
+  ComPtr<ID2D1PathGeometry> BuildChamferedGeometry(const D2D1_RECT_F& rect, float chamfer) const;
+  void DrawDiamond(
+    D2D1_POINT_2F center,
+    float radius,
+    uint32_t fillArgb,
+    float fillOpMul,
+    uint32_t strokeArgb,
+    float strokeW);
+  void DrawComicHazardStripe(
+    const D2D1_RECT_F& innerRect,
+    float topRightChamfer,
+    float stripeH,
+    uint32_t colorA,
+    uint32_t colorB,
+    uint32_t inkRuleColor);
+
   void DrawPillView(const IslandState& state, const MorphFrame& morph, int64_t nowMs);
   void DrawExpandedView(
     const IslandState& state,

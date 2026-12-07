@@ -638,6 +638,9 @@ namespace AgyDartIsland {
     private Brush _sh1;
     private Brush _sh2;
     private Brush _sh3;
+    private bool _isComic;
+    private Brush _comicShadow;
+    private Brush _comicKiss;
     private double _x;
     private double _y;
     private double _w;
@@ -654,13 +657,47 @@ namespace AgyDartIsland {
     public Brush ShadowLayer2 { get { return _sh2; } set { _sh2 = value; InvalidateVisual(); } }
     public Brush ShadowLayer3 { get { return _sh3; } set { _sh3 = value; InvalidateVisual(); } }
 
+    public void SetComicShadow(bool isComic, Brush shadowBrush, Brush rimKissBrush) {
+      _isComic = isComic;
+      _comicShadow = shadowBrush;
+      _comicKiss = rimKissBrush;
+      InvalidateVisual();
+    }
+
     public void UpdateBounds(double x, double y, double w, double h, double r) {
       _x = x; _y = y; _w = w; _h = h; _r = r;
       InvalidateVisual();
     }
 
+    internal static StreamGeometry BuildChamferGeometry(Rect rect, double chamfer) {
+      StreamGeometry geo = new StreamGeometry();
+      double c = Math.Max(0.0, Math.Min(chamfer, Math.Min(rect.Width, rect.Height) * 0.46));
+      using (StreamGeometryContext ctx = geo.Open()) {
+        ctx.BeginFigure(new Point(rect.Left, rect.Top), true, true);
+        ctx.LineTo(new Point(rect.Right - c, rect.Top), true, false);
+        if (c > 0.05) ctx.LineTo(new Point(rect.Right, rect.Top + c), true, false);
+        ctx.LineTo(new Point(rect.Right, rect.Bottom), true, false);
+        ctx.LineTo(new Point(rect.Left + c, rect.Bottom), true, false);
+        if (c > 0.05) ctx.LineTo(new Point(rect.Left, rect.Bottom - c), true, false);
+      }
+      geo.Freeze();
+      return geo;
+    }
+
     protected override void OnRender(DrawingContext dc) {
       if (_w <= 2.0 || _h <= 2.0) return;
+      if (_isComic) {
+        double morphT = Math.Max(0.0, Math.Min(1.0, (_r - 18.0) / 4.0));
+        double chamfer = 9.0 + 4.0 * morphT;
+        double shOff = 3.5 + 1.0 * morphT;
+        if (_comicKiss != null) {
+          dc.DrawGeometry(_comicKiss, null, BuildChamferGeometry(new Rect(_x + shOff + 1.0, _y + shOff + 1.0, _w, _h), chamfer));
+        }
+        if (_comicShadow != null) {
+          dc.DrawGeometry(_comicShadow, null, BuildChamferGeometry(new Rect(_x + shOff, _y + shOff, _w, _h), chamfer));
+        }
+        return;
+      }
       if (_sh3 != null) {
         dc.DrawRoundedRectangle(_sh3, null, new Rect(_x - 7.0, _y - 2.0, _w + 14.0, _h + 14.0), _r + 7.0, _r + 7.0);
       }
@@ -677,6 +714,11 @@ namespace AgyDartIsland {
     private Brush _fill;
     private Pen _borderPen;
     private double _borderThick = 1.5;
+    private bool _isComic;
+    private Pen _innerBorderPen;
+    private Brush _stripeABrush;
+    private Brush _stripeBBrush;
+    private Pen _inkRulePen;
     private double _x;
     private double _y;
     private double _w = 276.0;
@@ -701,6 +743,26 @@ namespace AgyDartIsland {
       InvalidateVisual();
     }
 
+    public void SetComicAppearance(bool isComic, Brush innerBorderBrush, Brush stripeA, Brush stripeB, Brush inkRuleBrush) {
+      _isComic = isComic;
+      if (isComic && innerBorderBrush != null && inkRuleBrush != null) {
+        Pen ip = new Pen(innerBorderBrush, 1.0);
+        ip.Freeze();
+        _innerBorderPen = ip;
+        Pen rp = new Pen(inkRuleBrush, 1.2);
+        rp.Freeze();
+        _inkRulePen = rp;
+        _stripeABrush = stripeA;
+        _stripeBBrush = stripeB;
+      } else {
+        _innerBorderPen = null;
+        _inkRulePen = null;
+        _stripeABrush = null;
+        _stripeBBrush = null;
+      }
+      InvalidateVisual();
+    }
+
     public void UpdateBounds(double x, double y, double w, double h, double r) {
       _x = x; _y = y; _w = w; _h = h; _r = r;
       InvalidateVisual();
@@ -710,6 +772,63 @@ namespace AgyDartIsland {
       if (_w <= 2.0 || _h <= 2.0 || _fill == null) return;
       double half = _borderThick * 0.5;
       Rect rect = new Rect(_x + half, _y + half, Math.Max(1.0, _w - _borderThick), Math.Max(1.0, _h - _borderThick));
+      if (_isComic) {
+        double morphT = Math.Max(0.0, Math.Min(1.0, (_r - 18.0) / 4.0));
+        double chamfer = 9.0 + 4.0 * morphT;
+        StreamGeometry outerGeo = IslandShadowVisual.BuildChamferGeometry(rect, Math.Max(1.0, chamfer - half));
+        dc.DrawGeometry(_fill, null, outerGeo);
+
+        double inL = _x + _borderThick;
+        double inT = _y + _borderThick;
+        double inR = _x + _w - _borderThick;
+        double inB = _y + _h - _borderThick;
+        if (inR > inL + 4.0 && inB > inT + 4.0 && _stripeABrush != null && _stripeBBrush != null) {
+          double inC = Math.Max(1.0, chamfer - _borderThick);
+          double hzH = Math.Min(3.2 + 1.4 * morphT, inB - inT);
+          double topRightX = inR - inC;
+          double botY = inT + hzH;
+          double botRightX = Math.Min(inR, topRightX + hzH);
+
+          StreamGeometry hzBase = new StreamGeometry();
+          using (StreamGeometryContext hc = hzBase.Open()) {
+            hc.BeginFigure(new Point(inL, inT), true, true);
+            hc.LineTo(new Point(topRightX, inT), true, false);
+            hc.LineTo(new Point(botRightX, botY), true, false);
+            hc.LineTo(new Point(inL, botY), true, false);
+          }
+          hzBase.Freeze();
+          dc.DrawGeometry(_stripeBBrush, null, hzBase);
+
+          for (double xs = inL - hzH; xs < botRightX + 8.0; xs += 16.0) {
+            double t0 = Math.Max(inL, Math.Min(topRightX, xs));
+            double t1 = Math.Max(inL, Math.Min(topRightX, xs + 8.0));
+            double b0 = Math.Max(inL, Math.Min(botRightX, xs + hzH));
+            double b1 = Math.Max(inL, Math.Min(botRightX, xs + 8.0 + hzH));
+            if (t1 <= t0 + 0.05 && b1 <= b0 + 0.05) continue;
+            StreamGeometry seg = new StreamGeometry();
+            using (StreamGeometryContext sc = seg.Open()) {
+              sc.BeginFigure(new Point(t0, inT), true, true);
+              sc.LineTo(new Point(t1, inT), true, false);
+              sc.LineTo(new Point(b1, botY), true, false);
+              sc.LineTo(new Point(b0, botY), true, false);
+            }
+            seg.Freeze();
+            dc.DrawGeometry(_stripeABrush, null, seg);
+          }
+
+          if (_inkRulePen != null) {
+            dc.DrawLine(_inkRulePen, new Point(inL, botY + 0.5), new Point(Math.Min(inR, topRightX + hzH + 0.5), botY + 0.5));
+          }
+        }
+
+        if (_innerBorderPen != null && (_w - _borderThick * 2.0) > 2.0 && (_h - _borderThick * 2.0) > 2.0) {
+          Rect structRect = new Rect(_x + _borderThick + 0.5, _y + _borderThick + 0.5,
+                                     Math.Max(1.0, _w - _borderThick * 2.0 - 1.0), Math.Max(1.0, _h - _borderThick * 2.0 - 1.0));
+          dc.DrawGeometry(null, _innerBorderPen, IslandShadowVisual.BuildChamferGeometry(structRect, Math.Max(1.0, chamfer - _borderThick - 0.5)));
+        }
+        dc.DrawGeometry(null, _borderPen, outerGeo);
+        return;
+      }
       double rr = Math.Max(0.0, _r - half);
       dc.DrawRoundedRectangle(_fill, _borderPen, rect, rr, rr);
     }
@@ -1946,6 +2065,110 @@ $xamlString = @'
       </Setter>
     </Style>
 
+    <Style x:Key="ComicMicroBtn" TargetType="Button">
+      <Setter Property="FontFamily" Value="Source Han Sans CN"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid>
+              <Border Background="#CC050608" CornerRadius="3" Margin="1.8,1.8,-1.8,-1.8" IsHitTestVisible="False"/>
+              <Border
+                x:Name="Bd"
+                Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="3"
+                Padding="{TemplateBinding Padding}">
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.92"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.80"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="ComicIconBtn" TargetType="Button">
+      <Setter Property="Width" Value="20"/>
+      <Setter Property="Height" Value="20"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid>
+              <Border Background="#CC050608" CornerRadius="3" Margin="1.8,1.8,-1.8,-1.8" IsHitTestVisible="False"/>
+              <Border
+                x:Name="Bd"
+                Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="3">
+                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+              </Border>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.90"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.74"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="ComicActionBtn" TargetType="Button">
+      <Setter Property="FontFamily" Value="Source Han Sans CN"/>
+      <Setter Property="Height" Value="28"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Grid>
+              <Border Background="#DD050608" CornerRadius="3" Margin="2.2,2.2,-2.2,-2.2" IsHitTestVisible="False"/>
+              <Border
+                x:Name="Bd"
+                Background="{TemplateBinding Background}"
+                BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}"
+                CornerRadius="3"
+                Padding="8,0">
+                <Grid>
+                  <Border Height="2" VerticalAlignment="Top" Background="#38FFFFFF" IsHitTestVisible="False"/>
+                  <Border Height="2.5" VerticalAlignment="Bottom" Background="#38000000" IsHitTestVisible="False"/>
+                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Grid>
+              </Border>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.92"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.80"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Bd" Property="Opacity" Value="0.52"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
     <Style x:Key="TinySpinBtn" TargetType="Button">
       <Setter Property="FontFamily" Value="Source Han Sans CN"/>
       <Setter Property="Width" Value="14"/>
@@ -1995,6 +2218,11 @@ $xamlString = @'
               </Ellipse.RenderTransform>
             </Ellipse>
             <Ellipse x:Name="PillStatusDot" Width="7.5" Height="7.5" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Rectangle x:Name="PillComicDiamond" Width="6.6" Height="6.6" StrokeThickness="1.5" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5" Visibility="Collapsed">
+              <Rectangle.RenderTransform>
+                <RotateTransform Angle="45"/>
+              </Rectangle.RenderTransform>
+            </Rectangle>
           </Grid>
 
           <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -2042,8 +2270,8 @@ $xamlString = @'
             </Border>
             <Rectangle x:Name="PillThermNeck" Width="5" Height="4" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="6,0,0,0"/>
             <Ellipse x:Name="PillThermBulbFill" Width="8.5" Height="8.5" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="1,0,0,0"/>
-            <Ellipse Width="2.5" Height="2.5" Fill="#AAFFFFFF" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="2.5,2.2,0,0" IsHitTestVisible="False"/>
-            <Grid Margin="8,0,1,0" Height="6" VerticalAlignment="Center" IsHitTestVisible="False">
+            <Ellipse x:Name="PillBulbSpec" Width="2.5" Height="2.5" Fill="#AAFFFFFF" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="2.5,2.2,0,0" IsHitTestVisible="False"/>
+            <Grid x:Name="PillTicksGrid" Margin="8,0,1,0" Height="6" VerticalAlignment="Center" IsHitTestVisible="False">
               <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="*"/>
@@ -2261,6 +2489,7 @@ $xamlString = @'
                   VerticalAlignment="Center"
                   Margin="1.4,0,0,0"/>
                 <Ellipse
+                  x:Name="HeroBulbSpec"
                   Width="4"
                   Height="4"
                   Fill="#B8FFFFFF"
@@ -2269,13 +2498,14 @@ $xamlString = @'
                   Margin="4,3.2,0,0"
                   IsHitTestVisible="False"/>
                 <Border
+                  x:Name="HeroTubeSpec"
                   Height="1.6"
                   Margin="14,5.4,5,0"
                   VerticalAlignment="Top"
                   CornerRadius="0.8"
                   Background="#48FFFFFF"
                   IsHitTestVisible="False"/>
-                <Grid Margin="12,0,2,0" Height="10" VerticalAlignment="Center" IsHitTestVisible="False">
+                <Grid x:Name="HeroTicksGrid" Margin="12,0,2,0" Height="10" VerticalAlignment="Center" IsHitTestVisible="False">
                   <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="*"/>
@@ -2418,9 +2648,9 @@ $window.Topmost = if ($initHostOnly) { $true } else { $initPin }
 $el = @{}
 @(
   "IslandShell", "ContentClipHost",
-  "PillView", "PillScale", "PillStatusHalo", "PillStatusHaloScale", "PillStatusDot",
+  "PillView", "PillScale", "PillStatusHalo", "PillStatusHaloScale", "PillStatusDot", "PillComicDiamond",
   "PillTokensText", "PillPctText", "PillTrack", "PillTrackInner", "PillFill",
-  "PillThermBulbOuter", "PillThermBulbFill", "PillThermNeck", "PillTick1", "PillTick2", "PillTick3",
+  "PillThermBulbOuter", "PillThermBulbFill", "PillThermNeck", "PillBulbSpec", "PillTicksGrid", "PillTick1", "PillTick2", "PillTick3",
   "PillDivider", "PillTtlPrefix", "PillTtlText", "PillKeepaliveIcon",
   "ExpandedView", "ExpandedScale", "ExpandedTranslate",
   "AutoFollowBtn", "KeepaliveGroup", "KeepaliveToggleBtn", "KeepaliveSep", "KeepaliveMinusBtn", "KeepaliveMaxText", "KeepalivePlusBtn",
@@ -2428,7 +2658,7 @@ $el = @{}
   "HostOnlyBtn", "HostOnlyFrame", "HostOnlyPill",
   "LockExpandBtn", "LockExpandIcon", "ThemeBtn", "ThemeIconRing", "ThemeIconHalf", "RefreshBtn", "RefreshIcon", "CloseBtn", "CloseIcon",
   "HeroBox", "HeroLabel", "HeroTokens", "PctPill", "HeroPct", "WatermarkPill", "HeroWatermark", "ActiveConvSubtitle",
-  "HeroTrack", "HeroTrackInner", "HeroFill", "ThermBulbOuter", "ThermBulbFill", "ThermNeckBridge",
+  "HeroTrack", "HeroTrackInner", "HeroFill", "ThermBulbOuter", "ThermBulbFill", "ThermNeckBridge", "HeroBulbSpec", "HeroTubeSpec", "HeroTicksGrid",
   "Tick1", "Tick2", "Tick3", "Tick4", "Tick5", "Tick6", "Tick7",
   "TtlLabel", "TtlValueText", "TtlTrack", "TtlFill",
   "QuotaRow", "Quota5hCol", "Quota5hLabel", "Quota5hValue", "Quota5hTrack", "Quota5hFill",
@@ -2655,8 +2885,8 @@ $themes = [ordered]@{
   }
   "kairos:light" = @{
     Palette = "kairos"; Theme = "light"
-    ShellBg = "#FAE9EDF3"; ShellBorder = "#12161E"; ShadowColor = "#12161E"; ShadowOpacity = 0.28
-    HeroBg = "#FFFFFF"; HeroBorderOk = "#12161E"; HeroBorderWarn = "#C97A00"; HeroBorderCrit = "#D42626"
+    ShellBg = "#FFF2F5F9"; ShellBorder = "#12161E"; ShadowColor = "#12161E"; ShadowOpacity = 0.28
+    HeroBg = "#FFFFFF"; HeroBorderOk = "#007DA8"; HeroBorderWarn = "#C97A00"; HeroBorderCrit = "#D42626"
     TextPrimary = "#12161E"; TextMuted = "#475569"; Divider = "#5E708C"
     TrackBg = "#23262E"; TrackBorder = "#12161E"
     TickNormal = "#88007DA8"; TickWarn = "#CCC97A00"; TickCrit = "#CCD42626"
@@ -2672,14 +2902,14 @@ $themes = [ordered]@{
     KeepOnBg = "#E0F4FA"; KeepOnFg = "#005C7D"; KeepOnBorder = "#12161E"
     KeepOffBg = "#E4EAF2"; KeepOffFg = "#475569"; KeepOffBorder = "#12161E"
     IconBg = "#E4EAF2"; IconFg = "#12161E"; IconBorder = "#12161E"
-    SecBtnBg = "#FFFFFF"; SecBtnFg = "#12161E"; SecBtnBorder = "#12161E"
+    SecBtnBg = "#E4EAF2"; SecBtnFg = "#12161E"; SecBtnBorder = "#12161E"
     TtlOk = "#005C7D"; TtlWarn = "#7C4A00"; TtlCrit = "#9E1414"
     TtlBarOk = "#007DA8"; TtlBarWarn = "#C97A00"; TtlBarCrit = "#D42626"
-    BorderThick = 2.0
+    BorderThick = 2.5
   }
   "kairos:mocha" = @{
     Palette = "kairos"; Theme = "mocha"
-    ShellBg = "#F40E1117"; ShellBorder = "#FFB900"; ShadowColor = "#000000"; ShadowOpacity = 0.56
+    ShellBg = "#FF131720"; ShellBorder = "#FFB900"; ShadowColor = "#050609"; ShadowOpacity = 0.56
     HeroBg = "#191F2B"; HeroBorderOk = "#00D2FF"; HeroBorderWarn = "#F4D03F"; HeroBorderCrit = "#FF4D4D"
     TextPrimary = "#E8EEF5"; TextMuted = "#8D9DB5"; Divider = "#3B4C69"
     TrackBg = "#07090D"; TrackBorder = "#3B4C69"
@@ -2699,12 +2929,12 @@ $themes = [ordered]@{
     SecBtnBg = "#232C3D"; SecBtnFg = "#E8EEF5"; SecBtnBorder = "#3B4C69"
     TtlOk = "#7BE8FF"; TtlWarn = "#F7DC6F"; TtlCrit = "#FF8585"
     TtlBarOk = "#00D2FF"; TtlBarWarn = "#F4D03F"; TtlBarCrit = "#FF4D4D"
-    BorderThick = 2.0
+    BorderThick = 2.5
   }
   "pandora:light" = @{
     Palette = "pandora"; Theme = "light"
-    ShellBg = "#FAEDE1C5"; ShellBorder = "#141414"; ShadowColor = "#141414"; ShadowOpacity = 0.28
-    HeroBg = "#FCF7EC"; HeroBorderOk = "#141414"; HeroBorderWarn = "#C97A00"; HeroBorderCrit = "#D42626"
+    ShellBg = "#FFF5ECDA"; ShellBorder = "#141414"; ShadowColor = "#141414"; ShadowOpacity = 0.28
+    HeroBg = "#FCF7EC"; HeroBorderOk = "#E7820B"; HeroBorderWarn = "#C97A00"; HeroBorderCrit = "#D42626"
     TextPrimary = "#161412"; TextMuted = "#594B3B"; Divider = "#87674A"
     TrackBg = "#23262E"; TrackBorder = "#141414"
     TickNormal = "#880E7E8A"; TickWarn = "#CCC97A00"; TickCrit = "#CCD42626"
@@ -2720,15 +2950,15 @@ $themes = [ordered]@{
     KeepOnBg = "#DDF4F5"; KeepOnFg = "#0A5B64"; KeepOnBorder = "#141414"
     KeepOffBg = "#E7D6B1"; KeepOffFg = "#594B3B"; KeepOffBorder = "#141414"
     IconBg = "#E7D6B1"; IconFg = "#161412"; IconBorder = "#141414"
-    SecBtnBg = "#FCF7EC"; SecBtnFg = "#161412"; SecBtnBorder = "#141414"
+    SecBtnBg = "#E7D6B1"; SecBtnFg = "#161412"; SecBtnBorder = "#141414"
     TtlOk = "#0A5B64"; TtlWarn = "#7E4700"; TtlCrit = "#9B1515"
     TtlBarOk = "#0E7E8A"; TtlBarWarn = "#C97A00"; TtlBarCrit = "#D42626"
-    BorderThick = 2.0
+    BorderThick = 2.5
   }
   "pandora:mocha" = @{
     Palette = "pandora"; Theme = "mocha"
-    ShellBg = "#F414171D"; ShellBorder = "#FFCC00"; ShadowColor = "#000000"; ShadowOpacity = 0.56
-    HeroBg = "#222933"; HeroBorderOk = "#FFCC00"; HeroBorderWarn = "#F4D03F"; HeroBorderCrit = "#FF4D4D"
+    ShellBg = "#FF1A1F27"; ShellBorder = "#FFCC00"; ShadowColor = "#08090C"; ShadowOpacity = 0.56
+    HeroBg = "#222933"; HeroBorderOk = "#FCB100"; HeroBorderWarn = "#F4D03F"; HeroBorderCrit = "#FF4D4D"
     TextPrimary = "#E1E8ED"; TextMuted = "#94A6B5"; Divider = "#3B4C66"
     TrackBg = "#0A0B0E"; TrackBorder = "#3B4C66"
     TickNormal = "#8811CCCF"; TickWarn = "#CCF4D03F"; TickCrit = "#CCFF4D4D"
@@ -2747,12 +2977,12 @@ $themes = [ordered]@{
     SecBtnBg = "#2B3442"; SecBtnFg = "#E1E8ED"; SecBtnBorder = "#3B4C66"
     TtlOk = "#74ECF0"; TtlWarn = "#F7DC6F"; TtlCrit = "#FF8F8F"
     TtlBarOk = "#11CCCF"; TtlBarWarn = "#F4D03F"; TtlBarCrit = "#FF4D4D"
-    BorderThick = 2.0
+    BorderThick = 2.5
   }
   "echo3:light" = @{
     Palette = "echo3"; Theme = "light"
-    ShellBg = "#FAE4EEF6"; ShellBorder = "#101929"; ShadowColor = "#101929"; ShadowOpacity = 0.28
-    HeroBg = "#FFFFFF"; HeroBorderOk = "#101929"; HeroBorderWarn = "#C97A00"; HeroBorderCrit = "#D42626"
+    ShellBg = "#FFEDF4FA"; ShellBorder = "#101929"; ShadowColor = "#101929"; ShadowOpacity = 0.28
+    HeroBg = "#FFFFFF"; HeroBorderOk = "#0FB6BD"; HeroBorderWarn = "#C97A00"; HeroBorderCrit = "#D42626"
     TextPrimary = "#101929"; TextMuted = "#47607E"; Divider = "#235789"
     TrackBg = "#1B2433"; TrackBorder = "#101929"
     TickNormal = "#880FB6BD"; TickWarn = "#CCC97A00"; TickCrit = "#CCD42626"
@@ -2763,19 +2993,19 @@ $themes = [ordered]@{
     WarnColor = "#824900"; WarnBg = "#FFF4D6"; WarnBorder = "#C97A00"
     CritColor = "#9E1414"; CritBg = "#FDEAEA"; CritBorder = "#D42626"
     AccentBg = "#0FB6BD"; AccentFg = "#07191C"; AccentBorder = "#101929"
-    ChipOnBg = "#DCF7F8"; ChipOnFg = "#085E63"; ChipOnBorder = "#101929"
+    ChipOnBg = "#DCF7F8"; ChipOnFg = "#00737A"; ChipOnBorder = "#101929"
     ChipLockBg = "#FFF4D6"; ChipLockFg = "#824900"; ChipLockBorder = "#101929"
-    KeepOnBg = "#DCF7F8"; KeepOnFg = "#085E63"; KeepOnBorder = "#101929"
+    KeepOnBg = "#DCF7F8"; KeepOnFg = "#00737A"; KeepOnBorder = "#101929"
     KeepOffBg = "#DCEAF5"; KeepOffFg = "#47607E"; KeepOffBorder = "#101929"
     IconBg = "#DCEAF5"; IconFg = "#101929"; IconBorder = "#101929"
-    SecBtnBg = "#FFFFFF"; SecBtnFg = "#101929"; SecBtnBorder = "#101929"
-    TtlOk = "#085E63"; TtlWarn = "#824900"; TtlCrit = "#9E1414"
+    SecBtnBg = "#DCEAF5"; SecBtnFg = "#101929"; SecBtnBorder = "#101929"
+    TtlOk = "#00737A"; TtlWarn = "#824900"; TtlCrit = "#9E1414"
     TtlBarOk = "#0FB6BD"; TtlBarWarn = "#C97A00"; TtlBarCrit = "#D42626"
-    BorderThick = 2.0
+    BorderThick = 2.5
   }
   "echo3:mocha" = @{
     Palette = "echo3"; Theme = "mocha"
-    ShellBg = "#F40A0B1E"; ShellBorder = "#11CCCF"; ShadowColor = "#000000"; ShadowOpacity = 0.58
+    ShellBg = "#FF0E1028"; ShellBorder = "#11CCCF"; ShadowColor = "#04050F"; ShadowOpacity = 0.58
     HeroBg = "#151C36"; HeroBorderOk = "#11CCCF"; HeroBorderWarn = "#FCB100"; HeroBorderCrit = "#FF4D4D"
     TextPrimary = "#E6F2FA"; TextMuted = "#8CA9C4"; Divider = "#36716B"
     TrackBg = "#060712"; TrackBorder = "#36716B"
@@ -2791,11 +3021,11 @@ $themes = [ordered]@{
     ChipLockBg = "#26FCB100"; ChipLockFg = "#FFD04D"; ChipLockBorder = "#FCB100"
     KeepOnBg = "#2611CCCF"; KeepOnFg = "#7CF4F6"; KeepOnBorder = "#11CCCF"
     KeepOffBg = "#1E2A4D"; KeepOffFg = "#8CA9C4"; KeepOffBorder = "#36716B"
-    IconBg = "#1E2A4D"; IconFg = "#E6F2FA"; IconBorder = "#36716B"
+    IconBg = "#1E2A4D"; IconFg = "#E6F2FA"; IconBorder = "#3B7380"
     SecBtnBg = "#1E2A4D"; SecBtnFg = "#E6F2FA"; SecBtnBorder = "#36716B"
     TtlOk = "#7CF4F6"; TtlWarn = "#FFD04D"; TtlCrit = "#FF8585"
     TtlBarOk = "#11CCCF"; TtlBarWarn = "#FCB100"; TtlBarCrit = "#FF4D4D"
-    BorderThick = 2.0
+    BorderThick = 2.5
   }
   "candy:light" = @{
     Palette = "candy"; Theme = "light"
@@ -3810,7 +4040,24 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
       } else {
         "#12161E"
       }
+      $comicShellBorderHex = if ($t.Theme -eq "mocha") {
+        if ($t.Palette -eq "pandora") { "#0A0B0E" } elseif ($t.Palette -eq "echo3") { "#060712" } else { "#07090D" }
+      } else {
+        $comicInkHex
+      }
+      $comicStripeBHex = if ($t.Palette -eq "pandora") {
+        "#141414"
+      } elseif ($t.Palette -eq "echo3") {
+        if ($t.Theme -eq "mocha") { "#0E0B26" } else { "#101929" }
+      } else {
+        if ($t.Theme -eq "mocha") { "#131720" } else { "#12161E" }
+      }
       $comicInkBrush = Get-CachedBrush $comicInkHex
+      $shellVisual.SetAppearance((Get-CachedBrush $t.ShellBg), (Get-CachedBrush $comicShellBorderHex), ([double]$t.BorderThick))
+      $shellVisual.SetComicAppearance($true, (Get-CachedBrush $t.Divider), (Get-CachedBrush $t.AccentBg), (Get-CachedBrush $comicStripeBHex), $comicInkBrush)
+      $comicKissBrush = if ($t.Theme -eq "mocha") { Get-AlphaShadowBrush $t.AccentBg 204 } else { $null }
+      $shadowVisual.SetComicShadow($true, (Get-AlphaShadowBrush $t.ShadowColor 240), $comicKissBrush)
+
       $comicBtnTpls = Get-ComicButtonTemplates $comicInkHex
       $heroComicFill = if ($t.Theme -eq "light") { Get-CachedBrush $t.AccentBg } else { $comicBtnFillBrush }
       $heroSecShadow = if ($t.Theme -eq "mocha") { Get-CachedBrush $t.AccentBg } else { $null }
@@ -3825,18 +4072,80 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
         $el[$k].Visibility = [System.Windows.Visibility]::Collapsed
         $comicMirrors[$k].Visibility = [System.Windows.Visibility]::Visible
       }
+
+      [System.Windows.Controls.Canvas]::SetTop($el["ExpandedView"], 24.0)
+      $el["PillStatusDot"].Visibility = [System.Windows.Visibility]::Collapsed
+      $el["PillComicDiamond"].Stroke = $comicInkBrush
+      $el["PillComicDiamond"].Visibility = [System.Windows.Visibility]::Visible
+
+      foreach ($hideEl in @("PillThermBulbOuter", "PillThermBulbFill", "PillThermNeck", "PillBulbSpec", "ThermBulbOuter", "ThermBulbFill", "ThermNeckBridge", "HeroBulbSpec", "HeroTubeSpec")) {
+        $el[$hideEl].Visibility = [System.Windows.Visibility]::Collapsed
+      }
+      $el["PillTrack"].Margin = New-Object System.Windows.Thickness(0)
+      $el["PillTrack"].Height = 9.0
+      $el["PillTrack"].CornerRadius = New-Object System.Windows.CornerRadius(2)
+      $el["PillTrack"].BorderThickness = New-Object System.Windows.Thickness(2)
+      $el["PillTrack"].BorderBrush = $comicInkBrush
+      $el["PillTrackInner"].Margin = New-Object System.Windows.Thickness(2, 0, 2, 0)
+      $el["PillTrackInner"].Height = 5.0
+      $el["PillTrackInner"].CornerRadius = New-Object System.Windows.CornerRadius(0)
+      $el["PillFill"].Height = 5.0
+      $el["PillFill"].CornerRadius = New-Object System.Windows.CornerRadius(0)
+      $el["PillTicksGrid"].Margin = New-Object System.Windows.Thickness(2, 0, 2, 0)
+      $el["PillTicksGrid"].Height = 5.0
+
+      $el["HeroTrack"].Margin = New-Object System.Windows.Thickness(0)
+      $el["HeroTrack"].Height = 12.0
+      $el["HeroTrack"].CornerRadius = New-Object System.Windows.CornerRadius(2.5)
+      $el["HeroTrack"].BorderThickness = New-Object System.Windows.Thickness(2.2)
+      $el["HeroTrack"].BorderBrush = $comicInkBrush
+      $el["HeroTrackInner"].Margin = New-Object System.Windows.Thickness(2.2, 0, 2.2, 0)
+      $el["HeroTrackInner"].Height = 7.6
+      $el["HeroTrackInner"].CornerRadius = New-Object System.Windows.CornerRadius(0)
+      $el["HeroFill"].Height = 7.6
+      $el["HeroFill"].CornerRadius = New-Object System.Windows.CornerRadius(0)
+      $el["HeroTicksGrid"].Margin = New-Object System.Windows.Thickness(2.2, 0, 2.2, 0)
+      $el["HeroTicksGrid"].Height = 7.6
+
+      $el["PctPill"].Background = [System.Windows.Media.Brushes]::Transparent
+      $el["PctPill"].BorderThickness = New-Object System.Windows.Thickness(0)
+      $el["WatermarkPill"].CornerRadius = New-Object System.Windows.CornerRadius(2.5)
+      $el["WatermarkPill"].BorderThickness = New-Object System.Windows.Thickness(1.6)
+      $el["TtlTrack"].Height = 7.0
+      $el["TtlTrack"].CornerRadius = New-Object System.Windows.CornerRadius(2)
+      $el["TtlTrack"].BorderThickness = New-Object System.Windows.Thickness(1.6)
+      $el["TtlTrack"].BorderBrush = $comicInkBrush
+      $el["TtlFill"].Height = 3.8
+      $el["TtlFill"].CornerRadius = New-Object System.Windows.CornerRadius(0)
+      $el["QuotaRow"].CornerRadius = New-Object System.Windows.CornerRadius(3)
+      $el["QuotaRow"].BorderThickness = New-Object System.Windows.Thickness(2)
+      $el["QuotaRow"].BorderBrush = $comicInkBrush
+
+      $comicMicroStyle = $window.FindResource("ComicMicroBtn")
+      $comicIconStyle = $window.FindResource("ComicIconBtn")
+      $comicActionStyle = $window.FindResource("ComicActionBtn")
+      $el["AutoFollowBtn"].Style = $comicMicroStyle
+      foreach ($ib in @("QuotaToggleBtn", "HostOnlyBtn", "LockExpandBtn", "ThemeBtn", "RefreshBtn", "CloseBtn")) {
+        $el[$ib].Style = $comicIconStyle
+        $el[$ib].BorderThickness = New-Object System.Windows.Thickness(1.9)
+      }
+      foreach ($ab in @("CopyPromptBtn", "CopyBriefBtn", "CopyCompactBtn")) {
+        $el[$ab].Style = $comicActionStyle
+      }
+
       $el["CopyPromptBtn"].ContentTemplate = $comicBtnTpls.Primary
       $el["CopyBriefBtn"].ContentTemplate = $comicBtnTpls.Secondary
       $el["CopyCompactBtn"].ContentTemplate = $comicBtnTpls.Secondary
       $el["AutoFollowBtn"].ContentTemplate = $comicBtnTpls.Micro
       $el["KeepaliveToggleBtn"].ContentTemplate = $comicBtnTpls.Micro
-      $el["HeroBox"].BorderThickness = New-Object System.Windows.Thickness(1.8, 3.2, 1.8, 1.8)
-      $el["HeroBox"].CornerRadius = New-Object System.Windows.CornerRadius(5)
-      $el["CopyPromptBtn"].BorderThickness = New-Object System.Windows.Thickness(1.8)
-      $el["CopyBriefBtn"].BorderThickness = New-Object System.Windows.Thickness(1.8)
-      $el["CopyCompactBtn"].BorderThickness = New-Object System.Windows.Thickness(1.8)
-      $el["AutoFollowBtn"].BorderThickness = New-Object System.Windows.Thickness(1.6)
-      $el["KeepaliveGroup"].BorderThickness = New-Object System.Windows.Thickness(1.6)
+      $el["HeroBox"].BorderThickness = New-Object System.Windows.Thickness(5.0, 2.2, 2.2, 2.2)
+      $el["HeroBox"].CornerRadius = New-Object System.Windows.CornerRadius(3)
+      $el["CopyPromptBtn"].BorderThickness = New-Object System.Windows.Thickness(2.2)
+      $el["CopyBriefBtn"].BorderThickness = New-Object System.Windows.Thickness(2.2)
+      $el["CopyCompactBtn"].BorderThickness = New-Object System.Windows.Thickness(2.2)
+      $el["AutoFollowBtn"].BorderThickness = New-Object System.Windows.Thickness(1.9)
+      $el["KeepaliveGroup"].CornerRadius = New-Object System.Windows.CornerRadius(3)
+      $el["KeepaliveGroup"].BorderThickness = New-Object System.Windows.Thickness(1.9)
       $el["HeroLabel"].FontWeight = [System.Windows.FontWeights]::Black
       $el["TtlLabel"].FontWeight = [System.Windows.FontWeights]::Black
       $el["PillPctText"].FontWeight = [System.Windows.FontWeights]::Black
@@ -3845,6 +4154,9 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
       $el["Quota5hValue"].FontWeight = [System.Windows.FontWeights]::Black
       $el["QuotaWkValue"].FontWeight = [System.Windows.FontWeights]::Black
     } else {
+      $shellVisual.SetComicAppearance($false, $null, $null, $null, $null)
+      $shadowVisual.SetComicShadow($false, $null, $null)
+
       $comicMirrors["PillTokensText"].SecondaryShadowBrush = $null
       $comicMirrors["HeroTokens"].SecondaryShadowBrush = $null
       $comicMirrors["HeroTokens"].RenderTransform = $null
@@ -3852,6 +4164,66 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
         $comicMirrors[$k].Visibility = [System.Windows.Visibility]::Collapsed
         $el[$k].Visibility = [System.Windows.Visibility]::Visible
       }
+
+      [System.Windows.Controls.Canvas]::SetTop($el["ExpandedView"], 22.0)
+      $el["PillComicDiamond"].Visibility = [System.Windows.Visibility]::Collapsed
+      $el["PillStatusDot"].Visibility = [System.Windows.Visibility]::Visible
+
+      foreach ($showEl in @("PillThermBulbOuter", "PillThermBulbFill", "PillThermNeck", "PillBulbSpec", "ThermBulbOuter", "ThermBulbFill", "ThermNeckBridge", "HeroBulbSpec", "HeroTubeSpec")) {
+        $el[$showEl].Visibility = [System.Windows.Visibility]::Visible
+      }
+      $el["PillTrack"].Margin = New-Object System.Windows.Thickness(7, 0, 0, 0)
+      $el["PillTrack"].Height = 6.0
+      $el["PillTrack"].CornerRadius = New-Object System.Windows.CornerRadius(0, 3, 3, 0)
+      $el["PillTrack"].BorderThickness = New-Object System.Windows.Thickness(0, 1, 1, 1)
+      $el["PillTrack"].BorderBrush = $trackBorderBrush
+      $el["PillTrackInner"].Margin = New-Object System.Windows.Thickness(8, 0, 1, 0)
+      $el["PillTrackInner"].Height = 4.0
+      $el["PillTrackInner"].CornerRadius = New-Object System.Windows.CornerRadius(0, 2, 2, 0)
+      $el["PillFill"].Height = 4.0
+      $el["PillFill"].CornerRadius = New-Object System.Windows.CornerRadius(0, 2, 2, 0)
+      $el["PillTicksGrid"].Margin = New-Object System.Windows.Thickness(8, 0, 1, 0)
+      $el["PillTicksGrid"].Height = 6.0
+
+      $el["HeroTrack"].Margin = New-Object System.Windows.Thickness(11, 0, 0, 0)
+      $el["HeroTrack"].Height = 10.0
+      $el["HeroTrack"].CornerRadius = New-Object System.Windows.CornerRadius(0, 5, 5, 0)
+      $el["HeroTrack"].BorderThickness = New-Object System.Windows.Thickness(0, 1.3, 1.3, 1.3)
+      $el["HeroTrack"].BorderBrush = $trackBorderBrush
+      $el["HeroTrackInner"].Margin = New-Object System.Windows.Thickness(12, 0, 1.3, 0)
+      $el["HeroTrackInner"].Height = 7.4
+      $el["HeroTrackInner"].CornerRadius = New-Object System.Windows.CornerRadius(0, 3.7, 3.7, 0)
+      $el["HeroFill"].Height = 7.4
+      $el["HeroFill"].CornerRadius = New-Object System.Windows.CornerRadius(0, 3.7, 3.7, 0)
+      $el["HeroTicksGrid"].Margin = New-Object System.Windows.Thickness(12, 0, 2, 0)
+      $el["HeroTicksGrid"].Height = 10.0
+
+      $el["PctPill"].Background = $iconBg
+      $el["PctPill"].BorderThickness = New-Object System.Windows.Thickness(1)
+      $el["WatermarkPill"].CornerRadius = New-Object System.Windows.CornerRadius(7)
+      $el["WatermarkPill"].BorderThickness = New-Object System.Windows.Thickness(1)
+      $el["TtlTrack"].Height = 5.5
+      $el["TtlTrack"].CornerRadius = New-Object System.Windows.CornerRadius(2.75)
+      $el["TtlTrack"].BorderThickness = New-Object System.Windows.Thickness(1)
+      $el["TtlTrack"].BorderBrush = $trackBorderBrush
+      $el["TtlFill"].Height = 3.5
+      $el["TtlFill"].CornerRadius = New-Object System.Windows.CornerRadius(2)
+      $el["QuotaRow"].CornerRadius = New-Object System.Windows.CornerRadius(10)
+      $el["QuotaRow"].BorderThickness = New-Object System.Windows.Thickness(1)
+      $el["QuotaRow"].BorderBrush = Get-CachedBrush $t.Divider
+
+      $flatMicroStyle = $window.FindResource("FlatMicroBtn")
+      $flatIconStyle = $window.FindResource("FlatIconBtn")
+      $flatActionStyle = $window.FindResource("ActionBtn")
+      $el["AutoFollowBtn"].Style = $flatMicroStyle
+      foreach ($ib in @("QuotaToggleBtn", "HostOnlyBtn", "LockExpandBtn", "ThemeBtn", "RefreshBtn", "CloseBtn")) {
+        $el[$ib].Style = $flatIconStyle
+        $el[$ib].BorderThickness = New-Object System.Windows.Thickness(1.2)
+      }
+      foreach ($ab in @("CopyPromptBtn", "CopyBriefBtn", "CopyCompactBtn")) {
+        $el[$ab].Style = $flatActionStyle
+      }
+
       $el["CopyPromptBtn"].ContentTemplate = $null
       $el["CopyBriefBtn"].ContentTemplate = $null
       $el["CopyCompactBtn"].ContentTemplate = $null
@@ -3863,6 +4235,7 @@ function Apply-StaticThemeAndLang([bool]$force = $false) {
       $el["CopyBriefBtn"].BorderThickness = New-Object System.Windows.Thickness(1.3)
       $el["CopyCompactBtn"].BorderThickness = New-Object System.Windows.Thickness(1.3)
       $el["AutoFollowBtn"].BorderThickness = New-Object System.Windows.Thickness(1.2)
+      $el["KeepaliveGroup"].CornerRadius = New-Object System.Windows.CornerRadius(10)
       $el["KeepaliveGroup"].BorderThickness = New-Object System.Windows.Thickness(1.2)
       $el["HeroLabel"].FontWeight = [System.Windows.FontWeights]::Bold
       $el["TtlLabel"].FontWeight = [System.Windows.FontWeights]::Bold
@@ -3975,6 +4348,7 @@ function Apply-VisualState([bool]$snapGauge = $false) {
     $dotBrush = Get-CachedBrush $dotColor
     $bulbBrush = Get-CachedBrush $liquidStart
     $el["PillStatusDot"].Fill = $dotBrush
+    $el["PillComicDiamond"].Fill = $dotBrush
     $el["PillStatusHalo"].Fill = $dotBrush
     $el["PillThermBulbFill"].Fill = $bulbBrush
     $el["PillThermNeck"].Fill = $bulbBrush

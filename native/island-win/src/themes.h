@@ -95,6 +95,9 @@ struct ThemeDef {
   double borderThick;
 
   uint32_t ComicInkColor() const;
+  uint32_t ComicShellInkBorder() const;
+  uint32_t ComicStripeColorA() const;
+  uint32_t ComicStripeColorB() const;
   uint32_t ComicHeroFillColor() const;
   bool HasComicSecondaryShadow() const;
   uint32_t ComicSecondaryShadowColor() const;
