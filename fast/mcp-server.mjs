@@ -13,6 +13,13 @@ const [
   { detectSensitiveFile, redactSecrets },
   { stableSortObject },
   { extractSymbolsFromLines, renderOutlineWithinBudget, computeWaterFillBudgets, OUTLINE_SCHEMA_VERSION },
+  {
+    FULL_SERVER_INSTRUCTIONS,
+    RAW_CONTEXT_TOOL_DEFINITIONS,
+    enrichToolDefinition,
+    isUnifiedMcpEnabled,
+    resolveMcpSchemaProfile
+  },
   ignoreRulesMod,
   regexSafetyMod,
   failureAnchorsMod
@@ -21,6 +28,7 @@ const [
   import("../context/lib/security.js"),
   import("../context/lib/stable-json.js"),
   import("../context/lib/code-outline.js"),
+  import("../context/lib/mcp-rich-schemas.js"),
   import("../context/lib/ignore-rules.js").catch(() => null),
   import("../context/lib/regex-safety.js").catch(() => null),
   import("../context/lib/failure-anchors.js").catch(() => null)
@@ -195,6 +203,8 @@ var McpStdioServer = class {
   tools = /* @__PURE__ */ new Map();
   serverName;
   serverVersion;
+  serverInstructions = null;
+  extraCloseCallbacks = [];
   inFlight = 0;
   stdinEnded = false;
   onDrainExit;
@@ -220,6 +230,8 @@ var McpStdioServer = class {
   constructor(options) {
     this.serverName = options.name;
     this.serverVersion = options.version;
+    this.serverInstructions =
+      typeof options?.instructions === "string" && options.instructions.trim() ? options.instructions.trim() : null;
     const envAntigravityWs = resolveDirectoryCandidateFast(process.env.ANTIGRAVITY_WORKSPACE_ROOT);
     if (envAntigravityWs && !isInsideInstalledPluginDir(envAntigravityWs)) {
       this.initWorkspaceRoot = envAntigravityWs;
@@ -231,6 +243,16 @@ var McpStdioServer = class {
   }
   registerTool(definition, handler) {
     this.tools.set(definition.name, { definition, handler });
+  }
+  addCloseCallback(fn) {
+    if (typeof fn === "function") this.extraCloseCallbacks.push(fn);
+  }
+  closeResources() {
+    for (const fn of this.extraCloseCallbacks) {
+      try {
+        fn();
+      } catch {}
+    }
   }
   cancelPendingClientRequests() {
     for (const [, pending] of this.pendingClientRequests) {
@@ -520,7 +542,8 @@ var McpStdioServer = class {
           serverInfo: {
             name: this.serverName,
             version: this.serverVersion
-          }
+          },
+          ...(this.serverInstructions ? { instructions: this.serverInstructions } : {})
         }
       };
     }
@@ -6698,195 +6721,402 @@ function clampInt2(val, min, max) {
 }
 
 // src/mcp-server.ts
-var SERVER_VERSION = "0.2.2";
-function createAgyFastServer() {
+var SERVER_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fsSyncNode.readFileSync(pathNodeTop.join(FAST_PLUGIN_ROOT, "package.json"), "utf8"));
+    if (pkg && typeof pkg.version === "string" && pkg.version.trim()) return pkg.version.trim();
+  } catch {}
+  return "1.21.3";
+})();
+function isExplicitAbsoluteCwdFast(raw) {
+  if (typeof raw !== "string") return false;
+  let s = raw.trim();
+  while (s.length >= 2) {
+    const q = s[0];
+    if ((q === '"' || q === "'") && s[s.length - 1] === q) {
+      const inner = s.slice(1, -1);
+      if (inner.includes(q)) break;
+      s = inner.trim();
+      continue;
+    }
+    break;
+  }
+  if (!s) return false;
+  if (/^file:\/\//i.test(s)) {
+    try {
+      return pathNodeTop.isAbsolute(fileURLToPathTop(s));
+    } catch {
+      return false;
+    }
+  }
+  if (
+    s === "~" ||
+    s.startsWith("~/") ||
+    s.startsWith("~\\") ||
+    /^(?:\$\{(?:env:)?(?:TMPDIR|TEMP|TMP|HOME|USERPROFILE|LOCALAPPDATA)\}|\$(?:env:)?(?:TMPDIR|TEMP|TMP|HOME|USERPROFILE|LOCALAPPDATA)|%(?:TEMP|TMP|HOME|USERPROFILE|LOCALAPPDATA)%)(?=$|[\\/])/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  return pathNodeTop.isAbsolute(s);
+}
+function createAgyFastServer(options = {}) {
+  const schemaProfile = options?.schemaProfile || resolveMcpSchemaProfile();
+  const serverName =
+    typeof options?.serverName === "string" && options.serverName.trim() ? options.serverName.trim() : "agy-fast";
+  const instructions =
+    options?.instructions !== void 0
+      ? options.instructions
+      : schemaProfile === "full"
+        ? FULL_SERVER_INSTRUCTIONS
+        : null;
   const server = new McpStdioServer({
-    name: "agy-fast",
-    version: SERVER_VERSION
+    name: serverName,
+    version: SERVER_VERSION,
+    instructions
   });
   server.registerTool(
-    {
-      name: "batch_search",
-      description: "Batch file/read-only git search (cwd; maxChars<=8800)",
-      inputSchema: {
-        type: "object",
-        properties: {
-          cwd: { type: "string" },
-          queries: {
-            type: "array",
-            minItems: 1,
-            maxItems: 20,
-            items: {
-              type: "object",
-              properties: {
-                type: { type: "string", enum: ["text", "regex", "glob", "fuzzy", "git"] },
-                pattern: { type: "string" },
-                path: { type: "string" },
-                glob: { type: "string" },
-                caseSensitive: { type: "boolean" },
-                fileType: { type: "string" },
-                multiline: { type: "boolean" },
-                outputMode: { type: "string", enum: ["content", "files_with_matches", "count"] },
-                sortBy: { type: "string", enum: ["path", "mtime"] },
-                contextLines: { type: "integer", minimum: 0, maximum: 5 },
-                maxResults: { type: "integer", minimum: 1, maximum: 200 }
-              },
-              required: ["type", "pattern"]
-            }
+    enrichToolDefinition(
+      {
+        name: "batch_search",
+        description: "Batch file/read-only git search (cwd; maxChars<=8800)",
+        inputSchema: {
+          type: "object",
+          properties: {
+            cwd: { type: "string" },
+            queries: {
+              type: "array",
+              minItems: 1,
+              maxItems: 20,
+              items: {
+                type: "object",
+                properties: {
+                  type: { type: "string", enum: ["text", "regex", "glob", "fuzzy", "git"] },
+                  pattern: { type: "string" },
+                  path: { type: "string" },
+                  glob: { type: "string" },
+                  caseSensitive: { type: "boolean" },
+                  fileType: { type: "string" },
+                  multiline: { type: "boolean" },
+                  outputMode: { type: "string", enum: ["content", "files_with_matches", "count"] },
+                  sortBy: { type: "string", enum: ["path", "mtime"] },
+                  contextLines: { type: "integer", minimum: 0, maximum: 5 },
+                  maxResults: { type: "integer", minimum: 1, maximum: 200 }
+                },
+                required: ["type", "pattern"]
+              }
+            },
+            maxChars: { type: "integer", minimum: 1 }
           },
-          maxChars: { type: "integer", minimum: 1 }
-        },
-        required: ["queries"]
-      }
-    },
+          required: ["queries"]
+        }
+      },
+      { profile: schemaProfile }
+    ),
     (args, ctx) => runBatchSearch(args, ctx)
   );
   server.registerTool(
-    {
-      name: "apply_edits",
-      description: "Atomic edits (cwd; verify maxVerifyChars<=7500): group hunks by path, bestEffort skips bad files",
-      inputSchema: {
-        type: "object",
-        properties: {
-          cwd: { type: "string" },
-          edits: {
-            type: "array",
-            minItems: 1,
-            maxItems: 50,
-            items: {
-              type: "object",
-              properties: {
-                path: { type: "string" },
-                hunks: {
-                  type: "array",
-                  items: {
-                    type: "object",
-                    properties: {
-                      target: { type: "string" },
-                      replacement: { type: "string" },
-                      startLine: { type: "integer", minimum: 1 },
-                      endLine: { type: "integer", minimum: 1 },
-                      replaceAll: { type: "boolean" }
-                    },
-                    required: ["target", "replacement"]
-                  }
+    enrichToolDefinition(
+      {
+        name: "apply_edits",
+        description: "Atomic edits (cwd; verify maxVerifyChars<=7500): group hunks by path, bestEffort skips bad files",
+        inputSchema: {
+          type: "object",
+          properties: {
+            cwd: { type: "string" },
+            edits: {
+              type: "array",
+              minItems: 1,
+              maxItems: 50,
+              items: {
+                type: "object",
+                properties: {
+                  path: { type: "string" },
+                  hunks: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        target: { type: "string" },
+                        replacement: { type: "string" },
+                        startLine: { type: "integer", minimum: 1 },
+                        endLine: { type: "integer", minimum: 1 },
+                        replaceAll: { type: "boolean" }
+                      },
+                      required: ["target", "replacement"]
+                    }
+                  },
+                  create: { type: "string" },
+                  overwrite: { type: "boolean" }
                 },
-                create: { type: "string" },
-                overwrite: { type: "boolean" }
-              },
-              required: ["path"]
-            }
+                required: ["path"]
+              }
+            },
+            dryRun: { type: "boolean" },
+            bestEffort: { type: "boolean" },
+            verify: { type: "string" },
+            verifyTimeoutSec: { type: "integer", minimum: 1, maximum: 170 },
+            maxVerifyChars: { type: "integer", minimum: 1 }
           },
-          dryRun: { type: "boolean" },
-          bestEffort: { type: "boolean" },
-          verify: { type: "string" },
-          verifyTimeoutSec: { type: "integer", minimum: 1, maximum: 170 },
-          maxVerifyChars: { type: "integer", minimum: 1 }
-        },
-        required: ["edits"]
-      }
-    },
+          required: ["edits"]
+        }
+      },
+      { profile: schemaProfile }
+    ),
     (args, ctx) => runApplyEdits(args, ctx)
   );
   server.registerTool(
-    {
-      name: "read_slices",
-      description: "Outline files or lineRanges 'path:1-5,9-12' (cwd; maxChars<=8800)",
-      inputSchema: {
-        type: "object",
-        properties: {
-          cwd: { type: "string" },
-          outlines: {
-            type: "array",
-            maxItems: 40,
-            items: { type: "string" }
-          },
-          slices: {
-            type: "array",
-            maxItems: 30,
-            items: {
-              type: "object",
-              properties: {
-                path: { type: "string" },
-                ranges: {
-                  type: "array",
-                  minItems: 1,
-                  items: {
+    enrichToolDefinition(
+      {
+        name: "read_slices",
+        description: "Outline files or lineRanges 'path:1-5,9-12' (cwd; maxChars<=8800)",
+        inputSchema: {
+          type: "object",
+          properties: {
+            cwd: { type: "string" },
+            outlines: {
+              type: "array",
+              maxItems: 40,
+              items: { type: "string" }
+            },
+            slices: {
+              type: "array",
+              maxItems: 30,
+              items: {
+                type: "object",
+                properties: {
+                  path: { type: "string" },
+                  ranges: {
                     type: "array",
-                    minItems: 2,
-                    maxItems: 2,
-                    items: { type: "integer", minimum: 1 }
+                    minItems: 1,
+                    items: {
+                      type: "array",
+                      minItems: 2,
+                      maxItems: 2,
+                      items: { type: "integer", minimum: 1 }
+                    }
                   }
-                }
-              },
-              required: ["path", "ranges"]
-            }
-          },
-          lineRanges: {
-            type: "array",
-            maxItems: 30,
-            items: { type: "string" }
-          },
-          maxChars: { type: "integer", minimum: 1 }
+                },
+                required: ["path", "ranges"]
+              }
+            },
+            lineRanges: {
+              type: "array",
+              maxItems: 30,
+              items: { type: "string" }
+            },
+            maxChars: { type: "integer", minimum: 1 }
+          }
         }
-      }
-    },
+      },
+      { profile: schemaProfile }
+    ),
     (args, ctx) => runReadSlices(args, ctx)
   );
   server.registerTool(
-    {
-      name: "run_checks",
-      description: "Run shell checks concurrently (cwd; maxChars<=8800)",
-      inputSchema: {
-        type: "object",
-        properties: {
-          cwd: { type: "string" },
-          commands: {
-            type: "array",
-            minItems: 1,
-            maxItems: 12,
-            items: {
-              type: "object",
-              properties: {
-                name: { type: "string" },
-                command: { type: "string" },
-                cwd: { type: "string" },
-                timeoutSec: { type: "integer", minimum: 1, maximum: 170 }
-              },
-              required: ["command"]
-            }
+    enrichToolDefinition(
+      {
+        name: "run_checks",
+        description: "Run shell checks concurrently (cwd; maxChars<=8800)",
+        inputSchema: {
+          type: "object",
+          properties: {
+            cwd: { type: "string" },
+            commands: {
+              type: "array",
+              minItems: 1,
+              maxItems: 12,
+              items: {
+                type: "object",
+                properties: {
+                  name: { type: "string" },
+                  command: { type: "string" },
+                  cwd: { type: "string" },
+                  timeoutSec: { type: "integer", minimum: 1, maximum: 170 }
+                },
+                required: ["command"]
+              }
+            },
+            concurrency: { type: "integer", minimum: 1, maximum: 8 },
+            timeoutSec: { type: "integer", minimum: 1, maximum: 170 },
+            outputMode: {
+              type: "string",
+              enum: ["compact", "full"]
+            },
+            maxChars: { type: "integer", minimum: 1 }
           },
-          concurrency: { type: "integer", minimum: 1, maximum: 8 },
-          timeoutSec: { type: "integer", minimum: 1, maximum: 170 },
-          outputMode: {
-            type: "string",
-            enum: ["compact", "full"]
-          },
-          maxChars: { type: "integer", minimum: 1 }
-        },
-        required: ["commands"]
-      }
-    },
+          required: ["commands"]
+        }
+      },
+      { profile: schemaProfile }
+    ),
     (args, ctx) => runChecks(args, ctx)
   );
   return server;
 }
-function main() {
+async function createUnifiedAgyDartServer(options = {}) {
+  const schemaProfile = options?.schemaProfile || resolveMcpSchemaProfile();
+  const server = createAgyFastServer({
+    ...options,
+    schemaProfile,
+    serverName: options?.serverName || "agy-dart",
+    instructions: options?.instructions !== void 0 ? options.instructions : FULL_SERVER_INSTRUCTIONS
+  });
+  const [{ AsyncLocalStorage }, { ContextModeStore }, { createTools, normalizeSessionId }, workspaceInferMod] =
+    await Promise.all([
+      import("node:async_hooks"),
+      import("../context/lib/store.js"),
+      import("../context/lib/tools.js"),
+      import("../context/lib/workspace-infer.js").catch(() => ({}))
+    ]);
+  const isSafeWorkspaceDir =
+    typeof workspaceInferMod?.isSafeWorkspaceDir === "function" ? workspaceInferMod.isSafeWorkspaceDir : () => true;
+  const store = new ContextModeStore();
+  server.addCloseCallback(() => {
+    try {
+      store.close();
+    } catch {}
+  });
+  const callCtx = new AsyncLocalStorage();
+  const adoptedWorkspaces = /* @__PURE__ */ new Set();
+  const getWorkspaceState = () => {
+    const cur = callCtx.getStore();
+    if (cur?.ws) {
+      const fallbackDir = cur.ws.dir || process.cwd();
+      const located = Boolean(cur.ws.confirmed || !isInsideInstalledPluginDir(fallbackDir));
+      return {
+        cwd: fallbackDir,
+        confirmed: Boolean(cur.ws.confirmed),
+        located,
+        ...(cur.ws.ambiguousDirs ? { ambiguousDirs: cur.ws.ambiguousDirs } : {}),
+        ...(cur.ws.reason ? { reason: cur.ws.reason } : {})
+      };
+    }
+    const cwd = process.cwd();
+    return { cwd, confirmed: false, located: !isInsideInstalledPluginDir(cwd) };
+  };
+  const getCwd = () => getWorkspaceState().cwd || process.cwd();
+  const getSessionId = (cwd, { optional = false } = {}) => {
+    const cur = callCtx.getStore();
+    const hostSid =
+      normalizeSessionId(cur?.hostSessionId) ||
+      normalizeSessionId(server.initSessionId) ||
+      normalizeSessionId(process.env.ANTIGRAVITY_ROOT_CONVERSATION_ID) ||
+      normalizeSessionId(process.env.ANTIGRAVITY_PARENT_CONVERSATION_ID) ||
+      normalizeSessionId(process.env.ANTIGRAVITY_CONVERSATION_ID) ||
+      normalizeSessionId(process.env.CONVERSATION_ID);
+    if (hostSid) {
+      try {
+        return typeof store.resolveRootSessionId === "function" ? store.resolveRootSessionId(hostSid) : hostSid;
+      } catch {
+        return hostSid;
+      }
+    }
+    const wsState = getWorkspaceState();
+    const located =
+      Boolean(wsState.confirmed) ||
+      Boolean(cur?.explicitPath) ||
+      Boolean(wsState.located && normalizeCompareDirFast(wsState.cwd) === normalizeCompareDirFast(cwd));
+    if (!located || !isSafeWorkspaceDir(cwd) || isInsideInstalledPluginDir(cwd)) {
+      if (optional) return null;
+      throw new Error(
+        "Workspace root could not be determined for anonymous session data. Pass the active workspace absolute path in 'cwd'."
+      );
+    }
+    let canonicalDir = pathNodeTop.resolve(cwd);
+    try {
+      canonicalDir = fsSyncNode.realpathSync.native(cwd);
+    } catch {}
+    const id = "workspace:" + createHashNode("sha256").update(canonicalDir).digest("hex");
+    if (!adoptedWorkspaces.has(canonicalDir)) {
+      try {
+        store.adoptLegacyWorkspaceData(cwd, id);
+      } catch {}
+      adoptedWorkspaces.add(canonicalDir);
+    }
+    return id;
+  };
+  const getDirectConversationId = () => {
+    const cur = callCtx.getStore();
+    return (
+      normalizeSessionId(cur?.directConvId) ||
+      normalizeSessionId(cur?.hostSessionId) ||
+      normalizeSessionId(server.initSessionId) ||
+      normalizeSessionId(process.env.ANTIGRAVITY_CONVERSATION_ID) ||
+      normalizeSessionId(process.env.CONVERSATION_ID)
+    );
+  };
+  const ctxTools = createTools({
+    store,
+    getCwd,
+    getWorkspaceState,
+    getSessionId,
+    getDirectConversationId
+  });
+  for (const rawDef of RAW_CONTEXT_TOOL_DEFINITIONS) {
+    const toolName = rawDef.name;
+    server.registerTool(
+      enrichToolDefinition(rawDef, { profile: schemaProfile }),
+      async (args, ctx) => {
+        const safeArgs = args && typeof args === "object" ? args : {};
+        const ws = await ctx.server.resolveWorkspaceRoot({
+          hostSessionId: ctx.hostSessionId,
+          directConvId: ctx.directConvId
+        });
+        const explicitPath =
+          isExplicitAbsoluteCwdFast(safeArgs.cwd) ||
+          (toolName === "ctx_index" && !safeArgs.cwd && isExplicitAbsoluteCwdFast(safeArgs.path));
+        const result = await callCtx.run(
+          {
+            ws,
+            hostSessionId: normalizeSessionId(safeArgs.sessionId) || ctx.hostSessionId,
+            directConvId:
+              normalizeSessionId(safeArgs.conversationId) ||
+              normalizeSessionId(safeArgs.sessionId) ||
+              ctx.directConvId,
+            explicitPath
+          },
+          () => ctxTools[toolName](safeArgs)
+        );
+        if (typeof result === "string") {
+          return { text: result, isError: false };
+        }
+        if (toolName === "ctx_stats" && result && typeof result === "object") {
+          return {
+            text: JSON.stringify({
+              stats: result.stats,
+              ghost: result.ghost,
+              featureRoi: result.featureRoi
+            }),
+            isError: false
+          };
+        }
+        return { text: JSON.stringify(result), isError: false };
+      }
+    );
+  }
+  return server;
+}
+async function main() {
   process.stdout.on("error", (err) => {
     if (err && (err.code === "EPIPE" || err.code === "ERR_STREAM_DESTROYED")) return;
   });
-  const server = createAgyFastServer();
-  const exitImmediately = () => {
+  const server = isUnifiedMcpEnabled() ? await createUnifiedAgyDartServer() : createAgyFastServer();
+  const closeAll = () => {
     closeOutlineDbStore();
     closeFastTelemetryStore();
+    server.closeResources();
+  };
+  const exitImmediately = () => {
+    closeAll();
     process.exit(0);
   };
   let flushing = false;
   const flushAndExit = () => {
     if (flushing) return;
     flushing = true;
-    closeOutlineDbStore();
-    closeFastTelemetryStore();
+    closeAll();
     const forceTimer = setTimeout(() => {
       process.exit(0);
     }, 150);
@@ -6906,8 +7136,7 @@ function main() {
     process.on("SIGBREAK", exitImmediately);
   }
   process.on("exit", () => {
-    closeOutlineDbStore();
-    closeFastTelemetryStore();
+    closeAll();
   });
   server.listen(process.stdin, process.stdout, flushAndExit);
 }
@@ -6925,6 +7154,7 @@ export {
   commitPlannedWrites,
   computeWaterFillBudgets,
   createAgyFastServer,
+  createUnifiedAgyDartServer,
   globToRegExp,
   isInsideInstalledPluginDir,
   parseFlatLineRangeSpec,

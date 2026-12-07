@@ -12,11 +12,24 @@ try {
   enableVersionedCompileCache();
 } catch {}
 
-const [{ stableSortObject }, { ContextModeStore }, { createTools, enforceToolCallWireBudget, normalizeSessionId }, { getEffectiveConfig }, workspaceInferMod] = await Promise.all([
+const [
+  { stableSortObject },
+  { ContextModeStore },
+  { createTools, enforceToolCallWireBudget, normalizeSessionId },
+  { getEffectiveConfig },
+  {
+    FULL_SERVER_INSTRUCTIONS,
+    RAW_CONTEXT_TOOL_DEFINITIONS,
+    enrichToolDefinition,
+    resolveMcpSchemaProfile
+  },
+  workspaceInferMod
+] = await Promise.all([
   import("./lib/stable-json.js"),
   import("./lib/store.js"),
   import("./lib/tools.js"),
   import("./lib/config.js"),
+  import("./lib/mcp-rich-schemas.js"),
   import("./lib/workspace-infer.js").catch(() => ({}))
 ]);
 const inferWorkspaceFromStore =
@@ -290,120 +303,11 @@ const tools = createTools({
     normalizeSessionId(process.env.CONVERSATION_ID)
 });
 
-// Deterministic, compact Turn-0 tool schemas (keeps server KV-cache prefix lean and stable)
-const RAW_TOOL_DEFINITIONS = [
-  {
-    name: "ctx_batch",
-    description: "Run shell commands in order; index output and return preview or query hits.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        commands: { type: "array", items: { type: "string" } },
-        cwd: { type: "string" },
-        queries: { type: "array", items: { type: "string" } }
-      },
-      required: ["commands"]
-    }
-  },
-  {
-    name: "ctx_doctor",
-    description: "Check DB, config and runtime health.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        cwd: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "ctx_execute",
-    description: "Filter large data locally; preview & index output. Give intent first; >5 lines use scratch dir (or OS temp) with file + args.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        intent: { type: "string" },
-        language: { type: "string", enum: ["javascript", "nodejs", "python", "shell", "powershell", "cmd"] },
-        code: { type: "string" },
-        file: { type: "string" },
-        args: { type: "array", items: { type: "string" } },
-        cwd: { type: "string" },
-        sessionId: { type: "string" },
-        timeoutSec: { type: "integer", minimum: 1, maximum: 300 }
-      }
-    }
-  },
-  {
-    name: "ctx_index",
-    description: "Index file, directory, URL or text for ctx_search.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        cwd: { type: "string" },
-        path: { type: "string" },
-        glob: { type: "string" },
-        maxFiles: { type: "integer", minimum: 1, maximum: 500 },
-        url: { type: "string" },
-        content: { type: "string" },
-        label: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "ctx_purge",
-    description: "Delete indexed data by scope (default: session).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        cwd: { type: "string" },
-        scope: { type: "string", enum: ["session", "worktree", "all", "stale"] },
-        sessionId: { type: "string" },
-        olderThanDays: { type: "integer" },
-        vacuum: { type: "boolean" }
-      }
-    }
-  },
-  {
-    name: "ctx_resume",
-    description: "Restore post-/compact state or fetch event by seq.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        cwd: { type: "string" },
-        seq: { type: "integer" },
-        sessionId: { type: "string" }
-      }
-    }
-  },
-  {
-    name: "ctx_search",
-    description: "Search ranked snippets or expand chunk by sourceId+ord.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        cwd: { type: "string" },
-        queries: { type: "array", items: { type: "string" } },
-        sourceId: { type: "string" },
-        ord: { type: "integer", minimum: 0 },
-        contextChunks: { type: "integer", minimum: 0, maximum: 3 },
-        scope: { type: "string", enum: ["session", "worktree", "all"] },
-        limit: { type: "integer" },
-        offset: { type: "integer" }
-      }
-    }
-  },
-  {
-    name: "ctx_stats",
-    description: "Report context savings (reset purges session).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        cwd: { type: "string" },
-        reset: { type: "boolean" },
-        sessionId: { type: "string" }
-      }
-    }
-  }
-];
+// Deterministic Turn-0 tool schemas (compact default keeps KV-cache prefix lean; full profile enriches for TDQS/Glama)
+const ACTIVE_SCHEMA_PROFILE = resolveMcpSchemaProfile();
+const RAW_TOOL_DEFINITIONS = RAW_CONTEXT_TOOL_DEFINITIONS.map((def) =>
+  enrichToolDefinition(def, { profile: ACTIVE_SCHEMA_PROFILE })
+);
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   "2025-11-25",
@@ -412,8 +316,10 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   "2024-11-05"
 ]);
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
-const SERVER_INSTRUCTIONS =
+const COMPACT_SERVER_INSTRUCTIONS =
   "Use ctx_execute for >16 KB data, ctx_index+ctx_search for long docs, ctx_resume after /compact.";
+const SERVER_INSTRUCTIONS =
+  ACTIVE_SCHEMA_PROFILE === "full" ? FULL_SERVER_INSTRUCTIONS : COMPACT_SERVER_INSTRUCTIONS;
 
 export const MCP_APP_EXTENSION_ID = "io.modelcontextprotocol/ui";
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";

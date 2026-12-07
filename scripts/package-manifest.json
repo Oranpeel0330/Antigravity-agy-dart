@@ -42,6 +42,7 @@
     "context/lib/ignore-rules.js",
     "context/lib/regex-safety.js",
     "context/lib/repo-skeleton.js",
+    "context/lib/mcp-rich-schemas.js",
     "context/lib/stable-json.js",
     "context/lib/security.js",
     "context/lib/text-diff.js",
