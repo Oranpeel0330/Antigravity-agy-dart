@@ -177,179 +177,142 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 
 ### v1.21.2
 
-- **修复 Windows 额度探测周期性终端闪窗与账号资格拒绝误判（`sidecars/dashboard/quota-fetcher.mjs`，感谢 @midumedo 提交 PR #18 修复 #17）**：
-  - **后台只读探测禁用 `agy` 自更新（`buildQuotaExecEnv`）**：透传协调器 `env`、按大小写无关剥离 `AGY_CLI_DISABLE_AUTO_UPDATE` 变体键并强制设置 `AGY_CLI_DISABLE_AUTO_UPDATE="true"`，防止 `agy.exe -p "/usage"` 每 15 分钟拉起 `--bg-updater -> --version` 导致 Windows Terminal 闪现空黑窗。
-  - **未截断匹配资格拒绝并归类 `unavailable`（`UNAVAILABLE_QUOTA_ERROR_RE` / `isUnavailableQuotaError`）**：在 120 字符展示截断前统一对 `parseAgyUsageOutput` 与 `executeFetchOnce` 的原始错误/stderr 识别 `Eligibility check failed`、`not eligible`、`account ineligible`、`not currently available in your location` 与 `no account quota`，避免无资格账号落入 60s `error` 重试循环并清理陈旧缓存。
-- **常驻前缀瘦身与打包白名单收紧（`rules/AGENTS.md`、`skills/agy-dart/SKILL.md`、`package.json`）**：
-  - 无损精简常驻规则与按需 Skill 的上下文占用，并将 `package.json#files` 收紧为显式根目录 `.md` 白名单，确保开发文档（`AGENTS.md`）绝不混入发布 `.tgz`。
+- **修好 Windows 查额度时每隔 15 分钟闪黑窗的问题（感谢 @midumedo 提交 PR #18 修复 #17）**：后台用 `agy` 查剩余额度时不再顺带触发它的自动更新器，彻底告别定时闪现的空终端黑窗；遇到账号本身无额度资格时，会直接标记为「不可用」并清掉旧缓存，不再每分钟死循环报错重试。
+- **开场规则再瘦身、打包更干净**：无损精简了插件自带规则与技能说明的上下文占用，并收紧发布清单，确保仓库开发文档不会混进安装包。
 
 ### v1.21.1
 
-- **灵动岛「交接提示」同源同步、点击/悬停可靠性加固与思源黑体光学居中对齐（WinExe + WPF + Sidecar）**：
-  - **4 段语义交接提示同源同步（`handoff-prompt.js`、`server.mjs`、`app.js`）**：抽出纯模块与主面板共享同一套 4 段语义模板和已保存的 `handoffGreeting` 偏好，通过 `POST /api/handoff` 增量参数 `includeHandoffPrompt: true` 直接下发双语 `handoffPrompt`（不改动既有响应契约，完整保留 Windows `full` 实时简报与 `/compact` 安全兜底）；同步修复 `handoff-prompt.js`、`settings-maintenance.js` 与 `handoff.js` 中 3 处 UTF-16 孤立代理项截断/入参缺陷。
-  - **复制状态机、双击防吞键与双语悬停提示补全（`native/island-win/`、`popout-island-win.ps1`）**：WinExe 新增 `CopyActionController` 并与 WPF 兜底完整镜像，通过单调 `opSeq` + `targetEpoch` 拦截跨按钮乱序、`A → B → A` 及 `A → unbound` 过期回包；同按钮连点合并、HTTP 超时与 UI 截止统一为 `12000ms`、复制中阻止自动收起、剪贴板失败显式提示（且 `handoffPrompt` 为空时绝不静默退回 `markdown`）；按控件语义分发 `WM_LBUTTONDBLCLK` 解决保活 `−`/`+` 与复制按钮连点吞键；补齐 `CopyPromptBtn`/`CopyBriefBtn`/`KeepaliveMinusBtn`/`KeepalivePlusBtn` 与 WinExe 仅悬停 `Subtitle` 的中英提示，并在切控件/展开收起/隐藏/切语言时主动 `TTM_POP` 清除残留 Tooltip。
-  - **思源黑体（`Source Han Sans CN`）光学垂直居中与紧致对齐（`renderer.cpp`、`unit_tests.cpp`）**：缓存 `Source Han Sans CN` 字体度量（`typoGap=500`）并在单行居中 `DrawPlainText` 启用 `DWRITE_LINE_SPACING_METHOD_UNIFORM`（行高 `(asc+desc)*fontSize`、基线 `asc*fontSize`），彻底消除 `+2.5..+4.9 DIP` 文字下坠与 96/144/192 DPI 下 9+ 处底边裁切；漫画主题字形改用 `SIL_CTR` 轮廓中心对齐并拦截空白串无限边界；统一 Row 0 芯片与 Row 1 徽标 `20.0 DIP` 等高，保活减号改用数学减号（`\u2212`）。
+- **原生灵动岛「交接提示」和主面板完全对齐**：在灵动岛里点「复制交接提示」时，现在和右侧主面板共用同一套 4 段交接模板和你的称呼偏好，不会两边文案不一致；同时修好特殊表情字符偶发截断的小问题。
+- **修好连点吞键、乱序覆盖与悬停提示**：连续猛点保活 `−`/`+` 或复制按钮不再吞键，也不会因为手快切按钮导致旧结果把新结果盖掉；复制期间小窗不会突然缩回，剪贴板失败会直接提示，并补齐了按钮与副标题的中英文悬停说明。
+- **思源黑体垂直居中更舒服**：调准了原生灵动岛在高分屏下的字体居中对齐，解决中文偏下、底部偶发被切边的问题，并统一了顶部小标签高度。
 
 ### v1.21.0
 
-- **Windows x64 原生 C++20 `WinExe` 灵动岛（`agy-dart-island-win-x64.exe`，约 495 KB）**：
-  - **极轻零依赖原生引擎（`native/island-win/`）**：采用 `/MT` 静态链接（0 VC++/UCRT 运行库依赖、仅 7 个 Windows 系统 DLL、0 `conhost.exe`/`csc.exe` 子进程）+ Per-Monitor V2 高分屏适配 + 软件 Direct2D/DirectWrite/WinHTTP 渲染通信。200% 4K 屏真机实测对比旧版 PowerShell+WPF 灵动岛：冷启动 **29 ms** 首帧可见 / **26 ms** SSE 建连（原 1.5–3 s）、空闲工作集 **15.99 MB**（原 184.36 MB，**-91.3%**）、空闲私有内存 **5.02 MB**（原 226.24 MB，**-97.8%**）、空闲与宿主隐藏态 **0.000%** CPU、忙碌 16 Hz 呼吸光晕通过零 D2D 局部快路径 `RenderBusyHaloOnly` 与空闲 D2D/DirectWrite 休眠压至 **0.104%** 单核 CPU、GDI **2** / USER **6**（200 次快照压测零增长），并通过 `ImmDisableIME` 与非激活 `focusSeq` 置顶杜绝 Win11 IME/Shell DLL 注入。
-  - **16 套主题 1:1 视觉与协议完整对齐**：完整覆盖 8 套色板 × 明/暗共 16 套主题（含 `candy` 糖果弹窗与 `kairos`/`pandora`/`echo3` 无主之地漫画描边双层硬影）、8 通道阻尼弹簧物理动效、零缓冲实时 WinHTTP SSE（`/api/island-stream` + `/api/island-state` + 3 步旧版回退 + 异步 POST）、纯环境变量传参、共享 `Local\AgyDartCompanionIsland` 单实例互斥锁（退码 `11`）、父进程存活守护（退码 `10`）、回环地址硬守卫（退码 `2`）及全局 `'Source Han Sans CN'` 开源字体锁死。
-  - **独立资产 Ed25519 验签分发与 PS1 无缝回退（`island-binary.mjs`、`version-check.mjs`、`popout-window.mjs`、`server.mjs`、`install.mjs`）**：作为独立 GitHub Release 资产发布（不混入 `.tgz`），在保留主清单签名完全向后兼容的基础上以 `ed25519/v1`（域 `agy-dart-island-binary-v1`）独立签名；运行时按需下载至 `~/.agy-dart/bin/`（支持国内镜像回退与 `--install-island` 预装），ARM64、无网、校验失败或启动 5 秒内早崩自动熔断并无缝回退至 `popout-island-win.ps1`。
+- **Windows 悬浮灵动岛全面换装纯原生程序（约 495 KB）**：用零依赖原生 C++ 重写了 Windows x64 灵动岛，彻底告别笨重的 PowerShell 壳子——高分屏真机实测冷启动从 1.5–3 秒缩到 **29 毫秒**，内存占用从约 226 MB 降到 **约 5 MB（-97.8%）**，平时空闲 **0% CPU**，忙碌呼吸光晕也仅占约 **0.1%** 单核 CPU，不会再触发多余系统进程。
+- **16 套配色与动效 1:1 完整保留**：8 套配色 × 明/暗模式（含《无主之地》美漫描边与糖果弹窗）、弹簧展开动画、实时推送、不抢焦点悬浮和开源思源黑体全部原样保留。
+- **按需安全下载、异常自动回退**：原生灵动岛作为独立文件发布，首次使用时自动下载到本地并通过 SHA-256 与 Ed25519 双重验签（支持国内镜像和 `--install-island` 预装）；遇到 ARM64 机型、无网、验签失败或启动异常时，会自动无缝退回旧版脚本，不影响使用。
 
 ### v1.20.10
 
-- **新增第 8 套独立配色「糖果弹窗（Candy Window / `candy`）」浅色与深色双模式**：
-  - **新粗野复古糖果弹窗视觉（`styles.css`、`index.html`、`i18n.js`）**：在外观菜单 `echo3` 与 `classic` 之间新增第 8 套配色（原默认 `macaron` 及既有 7 套配色一行未动），包含极轻点阵画布（浅色 `#F4F4F0` / 暗夜 `#111520`）、粗黑描边与零模糊硬投影、四分区实色糖果标题栏（`#98F5FF` / `#B1FF6B` / `#FF90E8` / `#D8C7FF`）、酸青柠安检栏白底黑框「详情 / 刷新」胶囊、`?popout=1` 迷你窗紧凑适配，全部 20 组明暗对比度达 WCAG AA ≥ 4.5:1，字体严格锁死开源思源黑体（`Source Han Sans CN`）。
-  - **全链路同步（`theme-init.js`、`theme-nav.js`、`server.mjs`、`popout-window.mjs`、`popout-island-win.ps1`）**：同步扩展首屏防闪烁 `theme-color`、8 套配色下拉与快捷键轮转、`/api/popout` 白名单校验、Win11 16 组 DWM 小窗标题栏着色，以及 Windows WPF 灵动岛 `candy:light` / `candy:mocha` 与右键配色菜单，补齐完整回归测试。
+- **新增第 8 套配色「糖果弹窗（Candy Window）」**：提供浅色与暗夜双模式（原默认马卡龙及既有 7 套配色不变），采用极轻点阵底纹、粗黑描边硬阴影和四色糖果分区顶栏，兼顾高对比度易读性；右侧面板、迷你悬浮窗、Win11 标题栏和 Windows 灵动岛同步生效（凑齐 8 套色板 × 明/暗 = 16 套配色）。
 
 ### v1.20.9
 
-- **全维度资源、磁盘与 Token 占用深度优化（Wave 1 + Wave 2）**：
-  - **Windows WPF 灵动岛降频与渲染缓存（`popout-island-win.ps1`）**：将忙碌呼吸光晕在 `CompositionTarget.Rendering` 中的刷新节流至 15–20 Hz（消除高刷屏满帧分层窗口重绘，同时保持弹簧展开动画全速）；折叠/隐藏态跳过进度条弹簧重算并暂停 1s 定时器（保留 5s 存活保底）；缓存冻结的 `ComicTextVisual` 几何/画笔（完整保留 `v1.20.8` 无主之地双层描边阴影）；C# SSE 后台线程前置去重未变化快照，避免 UI 线程重复解析 JSON。
-  - **Sidecar 轮询合并、增量解析与 SSD 减磨（`server.mjs`、`cache-analyzer.js`、`watchdog.js`、`watchdog-summaries.js`、`safety-monitor-audit.js`）**：`analyzeTranscriptCache` 单步记忆化分类并限制超大 `GENERIC` 输出错误扫描头尾切片，新增 16-entry LRU 增量 JSONL 尾读缓存；`WatchdogMonitor.tick()` 引入基于 SQLite `PRAGMA data_version` + `total_changes()` 变更戳的 1.5s 合并 TTL（变更操作 `force: true` 直穿）；单次灵动岛周期复用一份租约快照、移除无变化 5s SSE 强推并将轮询放宽至 2.5s；`fs.watch` 健康时将 `annotations/` 周期扫盘放宽至 180s 并淘汰超 14 天缓存；`safety-audit-state.json` 改为惰性分桶、稀疏去零序列化（单次落盘体积 `-93%`，向后兼容旧版文件）及 `120s / 64 KiB` 纯游标防抖写盘。
-  - **磁盘空间回收、编译缓存止漏与 Hook 提速（`compile-cache.mjs`、`schema.js`、`settings-maintenance.js`、`post-tool-use.mjs`、`hook-bootstrap.mjs`、`popout-window.mjs`、`install.mjs`）**：为 Chromium 弹窗补齐 6 项禁后台联网/组件更新/同步/缓存限额启动参数，新增 `pruneStalePopoutProfiles` 并接入 Sidecar 空闲维护与 `uninstall --purge`；`compile-cache` 自动跳过 `NODE_TEST_CONTEXT`/`os.tmpdir()`、`runDoctor` 禁写、`keepRecent` 降为 1 并设 250 文件重置上限；SQLite 设 `PRAGMA wal_autocheckpoint = 250`、新增带忙锁快失败的 FTS5 墓碑安全压缩 `optimizeFtsIndexes` 并解锁 `maybeAutoVacuum` 或门禁（`>=8 MiB` 或 `>=2 MiB 且 >=20%`）；`PostToolUse` 良性 `read_file`/`view_file` 恢复真 0-SQLite 快路径并懒加载 `check-identity.js`，`hook-bootstrap.mjs` 在导入钩子前前置启用编译缓存。
-  - **常驻 MCP 拆轻与多轮 Token 瘦身（`regex-safety.js`、`workspace-infer.js`、`failure-anchors.js`、`pre-tool-use.mjs`、`code-outline.js`、`json-crusher.js`、`fts.js`、`tools.js`、`AGENTS.md`、`prefix-budget.mjs`）**：拆出 3 个零重依赖轻量模块，切断常驻 MCP 启动拖入 `handoff`/`cache-analyzer`/`filter-rules`；省略未改写命令的冗余 `--orig-b64`；大文件大纲提示去重并修复单文件截断措辞；软化压缩后 `ctx_resume` 重复调用并精简 `recentEvents`；`json-crusher` 默认紧凑输出；`ctx_search` 截断提示上提为顶层 `expandHint`；恢复 Turn-0 门禁安全余量（`AGENTS.md` 359/400 tok、`fast` 3,018/3,100 B、`SERVER_INSTRUCTIONS` 24 tok）并补齐 `prefix-budget` 的 UI 宿主（`+98 tok`）与 Swarm 环境变量审计盲区。
+- **后台更省 CPU、省硬盘、省上下文**：
+  - **旧版灵动岛降耗**：给忙碌呼吸灯限帧、收起或隐藏时暂停多余定时器并跳过无变化刷新，显著降低高刷屏重绘开销。
+  - **少读多缓存、大幅减少 SSD 磨损**：对话历史改用增量尾读，重复状态检查合并防抖；后台安全审查账本去掉空零项，单次写盘体积减少 **93%**，减少频繁写盘。
+  - **自动清理磁盘与数据库碎片**：关闭小窗独立浏览器里的后台联网与缓存膨胀，自动清理过期配置档；给本地 SQLite 数据库和全文搜索索引补上安全碎片回收，并加快常规读文件钩子的响应速度。
+  - **常驻服务再减负**：拆轻常驻 MCP 启动加载的模块、精简大文件提示与搜索/压缩返回里的冗余文案，把开场上下文占用重新压回安全线以内。
 
 ### v1.20.8
 
-- **《无主之地》美漫墨线三轮全量审美与 HUD 动效升级（凯罗斯 BL4 / 潘多拉 BL2 / ECHO-3 全息）**：
-  - **暗色墨线可读性与赛璐璐控件**：非迷你窗舞台新增顶部补光（`--bl-glow`）、边缘暗角（`--bl-vignette`）、凯罗斯/ECHO-3 亮色 24px 蓝图网格（`--bl-grid`）与聚边 Ben-Day 网点；卡片补左上角 L 形笔锋出头、斜切小标题墨块与贴纸标签；英雄数字升级为「墨黑 + 强调色」双层硬投影与前倾伤害跳字；按钮文字改用 Bold 700 减重防中文糊芯，阴影拆分为可组合变量（`--bl-btn-inset` + `--_bl-lift`）修复悬停丢失斜面/暗色内框并补齐 `:focus-visible` 与 `:disabled` 态，血条与占比条补分段刻度、赛璐璐高光与墨线收口。
-  - **主次信息层级与渐变网点**：主信息区 `.ctx-spotlight-box` 强化 5px 左侧色带、硬投影、纯 CSS 渐变网点暗部与低频高光斜扫，次级 `.kpi-strip` 退后为平整信息层。
-  - **游戏手感动效（遵守系统减少动态效果）**：新增血条回弹与奶白伤害残影（`#kv-ctx-bar-ghost`）、红线低血脉冲、提示栏状态跃迁轻推/抖动以及同会话 Token 变化时的数字弹跳与单条勾边飘字，仅在无主之地非迷你窗触发且在 `prefers-reduced-motion: reduce` 下彻底关闭与隐藏。
-  - **Windows WPF 灵动岛同步（`popout-island-win.ps1`）**：升级 `AgyDartIsland.ComicTextVisual`（向后兼容旧重载），按钮模板切 Bold 700 + 收窄描边防糊芯，按色板应用真墨色描边，暗色英雄数字新增强调色双层硬投影与 `-6deg` 轻倾，切回其他色板时完整复位。
+- **《无主之地》三套美漫主题全面翻新（凯罗斯 / 潘多拉 / ECHO-3）**：强化暗色墨线可读性、补上蓝图网格与网点阴影、把按钮和血条改成更立体的赛璐璐漫画质感；在非迷你窗模式下新增血条回弹残影、低血量红线脉冲和 Token 变化飘字动效（若系统开启“减少动态效果”会自动全部关闭），Windows 灵动岛同步升级。
 
 ### v1.20.7
 
-- **Sidecar 三处高 CPU 性能修复**：
-  - **脱敏正则复用 + 批内单次查配置 + `meta` 主键范围扫描**：`context/lib/security.js` 复用预编译全局正则并通过 `WeakMap` 缓存 `extraPatterns`，支持 `options.enabled` 跳过重复查配置；`listWatchdogLeases` 整批只读 1 次配置并对空文本直接短路；SQLite `listMetaByPrefix` / `deleteMetaByPrefix` 对 ASCII 结尾前缀改走主键索引范围扫描（`key >= ? AND key < ?`），117 条租约读取由 ~90 ms 降至 ~4 ms。
-  - **Safety 日志扫描消除 4.8 万次冗余 `lstatSync`**：`discoverSafetyLogSources()` 复用外层 `lstatSync` 结果，超大 `cli_logs_dir` 目录先按 `cli-YYYYMMDD_HHMMSS.log` 时间戳截取最新候选再 `lstatSync`（小目录 `<= 96` 保留完整真实 `mtimeMs` 排序），单目录达 `maxFiles` 即止；2.4 万日志文件扫描从 48,621 次 `lstatSync`（~1.2 秒冻结）降至 ~102 次（~30 ms）。
-  - **Watchdog `GetConversation` 分层缓存 TTL 与唤醒即时恢复**：按会话活跃度分层缓存（活跃 / `< 5 min` IDLE 15 s、5–60 min IDLE 2 min、`>= 60 min` IDLE 10 min、已归档或已确认非 Battle Mode 子代理 5 min、`>= 10 min` IDLE 负缓存 2 min，保留 `< 10 min` 10 s 负缓存重试），会话从 `IDLE` 唤醒切回活跃态立即恢复 15 s 轮询，稳态 RPC 频率下降约 89%。
-- **Windows WPF 灵动岛展开卡片高度校准修复**：展开卡片、切换副标题/配额行及切换漫画色板前先刷新 WPF 布局队列（`UpdateLayout()` / `ActualHeight`），避免底部操作按钮被裁切，并将多行对话标题展平为单行显示。
+- **修好右侧面板后台 3 处高 CPU 占用的问题**：优化本地数据库查询（读百条租约从约 90 ms 降到约 4 ms）；遇到几万个历史日志文件时不再全量反复查文件属性（扫描卡顿从约 1.2 秒降到约 30 ms）；长时间没动静的旧对话自动拉长轮询间隔，后台查询请求减少约 89%，但切回活跃会立刻恢复秒级刷新。
+- **修好 Windows 灵动岛展开卡片底部偶发裁切**：展开卡片、切换副标题或换主题前先重算实际高度，多行对话标题统一展平为单行，不再把底部按钮切掉一半。
 
 ### v1.20.6
 
-- **直接「检查更新」交互极简化**：顶栏永久保留真正的「检查更新」按钮（不再变身成旧版本号吃掉入口），点击永远直接执行 `fresh: true` 实时查最新；移除打开面板 600ms 悄悄用 6 小时旧缓存弹更新横幅的逻辑；后端 `releaseChanged` 附回已验签 `latestRelease` / `alreadyCurrent`，前端原地刷出新版一步确认安装；更新横幅展开时切换更新源自动联动重查。
+- **「检查更新」按钮彻底做简单**：顶栏常驻「检查更新」按钮，点一下永远直接实时查线上最新版，不再打开面板就用 6 小时旧缓存悄悄弹横幅；升级中途遇到线上又发新版时，面板会原地刷新成最新版，点一次就能确认安装；横幅展开时切换更新源也会自动重查。
 
 ### v1.20.5
 
-- **悬浮小窗自动跟随新对话修复、可选启动自启与对话标题显示（#16）**：
-  - 修复无需先点开 Sidecar 插件面板、直接切入新对话时悬浮小窗在新对话结束后回弹到旧对话的问题：改按真实人类轮次时间戳 `lastUserTurnTs` 自动跟随（过滤子代理、CLI 会话、`stale_cleanup`/`disabled` 与合成续温/唤醒轮次），同步修复 `popout-island-win.ps1` 降级轮询。
-  - 在 `SessionStart` 与 `PreInvocation` 写入单调 `last_primary_turn` 锚点，即使关闭 Watchdog 或新对话 `.pbtxt` 尚未落盘也能即时跟随；新对话启动时保留小窗恢复态与本会话关闭标记（仅完整宿主重启清理）；修复离开旧标签触发 `annotations` 突发刷新导致的焦点误判。
-  - 新增默认关闭的「启动 Antigravity 时自动打开悬浮小窗」开关（Windows 灵动岛右键菜单、`~/.agy-dart/config.json` `islandAutoLaunch`、`AGY_DART_ISLAND_AUTO_LAUNCH`、`/api/popout` `setAutoLaunch`），跨重启按偏好自动拉起且本会话手动关闭后不复弹；支持在展开卡片与悬停提示展示当前跟随对话标题。
-- **Windows / PowerShell `PreToolUse` 误报修复（#15）**：
-  - 在 `hooks/pre-tool-use.mjs` 引入平衡 `{ ... }` 与 PowerShell `@{ ... }` 哈希表解析，消除 `[PSCustomObject]@{ ... }` 与 `Select-Object` 计算属性被误判为无分页 `type` 倾倒文件的问题，同时继续递归审计脚本块与哈希表右值表达式防止绕过。
-  - 识别 PowerShell 常用与分页带值参数（`-ErrorAction`/`-ea`、`-WarningAction`、`-TotalCount`、`-Head`、`-First`、`-Tail`、`-Last`、冒号写法及已捕获/过滤变量路径），并保留 GNU `cat` 短参数防绕过校验。
+- **修好悬浮小窗在切新对话后跳回旧对话的问题，并新增启动自启与标题显示（#16）**：就算没先点开右侧面板、直接开新对话，小窗现在也会按你真实发消息的时间稳稳跟随当前对话，不再被旧标签或后台子任务拉偏；小窗新增展示当前对话标题，并在右键菜单和配置中新增默认关闭的「启动 Antigravity 时自动打开悬浮小窗」开关（本会话手动关掉后不会反复弹窗）。
+- **修好 Windows PowerShell 写对象语法时的误拦截（#15）**：`PreToolUse` 钩子现在能正确识别 `[PSCustomObject]@{ ... }`、`Select-Object` 和常见分页参数，不再误当成“整篇倾倒大文件”拦住。
 
 ### v1.20.4
 
-- **自更新 UI 重试恢复补丁**：当原地升级遇到 `releaseChanged`（目标版本已落后于线上最新）时自动清掉旧目标缓存、立刻恢复顶栏「检查更新」按钮，并让横幅「重试」及任意更新报错后的顶栏点击直接触发带 `fresh: true` 的重新检查，彻底消除旧版本死循环。
+- **修好升级遇到“线上已发更新版”时卡死循环的问题**：在线升级发现目标版本已落后于线上最新时，自动清掉旧目标缓存并立刻恢复「检查更新」按钮，点「重试」直接重查最新版。
 
 ### v1.20.3
 
-- **全栈稳定性、并发可靠性、共享架构除重与门禁加固版**：
-  - **热路径与 SQLite 并发加固**：大文件放行钥匙核验 `file_size`/`mtime_ms` 并在单文件失效时归零；新增可重入 `SAVEPOINT` 事务并统一 `meta`、`finishClaudeRead`、会话工作区与 TTL 状态写入的重试与事务保护；修复单轮显式 `/compact` + 缩容双倍计数。
-  - **看门狗、KV-Cache 与 Sidecar 运行时**：修复有符号休眠/NTP 回拨时钟漂移、无 `tool_call_id` 回执匹配与 CAS 抢占/忙等重试；活跃任务期间自动推迟后台 `VACUUM` 并修正关停顺序；补齐 SidecarApp iframe 兼容 CSP、修复 macOS 灵动岛置顶状态、断连与压缩失败提示、异步乱序竞态、更新源回显、主面板→灵动岛主题同步及 `probeSingleLoopbackBind` 死锁风险。
-  - **共享 `check-identity.js` 与门禁补盲**：抽离零依赖 `context/lib/check-identity.js` 收拢约 2,775 行三份拷贝逻辑；修复 OpenAI 内含 `reasoning_tokens` 计费、`atMs` 时段定价、Claude Code `message.usage`、Battle Mode 误判子代理、空闲 0-`statSync` 与离线 CLI 口径；`verify:pkg` 覆盖扩至 81 个可达模块（含 `/ui/*` 与双端灵动岛）并新增 `files[]`/多文件版本一致性校验，`prefix:budget` 纳入 `metadataTokens` 与自定义 Agent 阻断，`gen-review-brief.mjs` 纳入 `.css`/`.ps1`/`.sh`。
+- **底层稳定性、并发保护与代码整理**：
+  - **并发写库更稳**：大文件放行凭证会核对文件有没有被改动过；本地 SQLite 写入统一加上可嵌套事务与锁冲突重试，修好单轮 `/compact` 偶发算两次的问题。
+  - **计时、休眠与多端细节修复**：修电脑休眠或系统对时回拨造成的计时错乱；活跃任务期间推迟数据库压缩整理；补齐面板安全策略、macOS 灵动岛置顶状态、断连/压缩失败提示与主题同步细节。
+  - **去重与统计校准**：把三处重复的检查逻辑合并成一个共享模块（砍掉约 2,775 行重复代码），修准推理 Token 计费与子代理识别边界，并补齐打包与开场额度门禁检查。
 
 ### v1.20.2
 
-- **安全专项加固版（Ed25519 清单离线签名、有界拉取、Windows 防 CWD 劫持与 ReDoS 屏障修复）**：
-  - **自更新供应链防伪**：在 `sidecars/dashboard/version-check.mjs` 引入零依赖 `node:crypto` Ed25519 公钥验签。所有第三方镜像/CDN（`ghfast.top`、`gh-proxy.com`、`cdn.jsdelivr.net`）返回的静态 `latest.json` 必须通过 Ed25519 验签才予采信，既保留国内镜像秒更体验又彻底阻断镜像劫持风险。
-  - **清单安全拉取与防 OOM**：移除静态清单拉取中的 `redirect: "follow"` 与无上限 `res.json()`，改为 HTTPS 主机白名单受控重定向（最多 2 跳）与流式字节封顶（清单 `64 KiB` / GitHub API `512 KiB`）。
-  - **Windows 防 CWD 劫持加固**：移除 `hooks/cli-filter.mjs` 在 Windows 下回退 `cmd.exe`（`shell: true`）的路径，单命令一律优先走纯 `%PATH%` `.exe` 直启并回退至绝对路径 `%SystemRoot%` `powershell.exe`；清除 `sidecars/dashboard/server.mjs` 的 `execSync('powershell ...')`，并统一收口 `watchdog-notify.js`、`executor.js` 的 `%SystemRoot%` 绝对路径与 `cwd: os.tmpdir()`。
-  - **ReDoS 校验器加固**：修复 `hooks/filter-rules.mjs` 中 `isSafeRegex` 隔离符屏障的周期错位 `O(N^5)` 绕过漏洞并补充回归测试。
+- **安全专项加固**：
+  - **国内镜像防篡改**：自更新清单 `latest.json` 引入 Ed25519 数字签名验签——走第三方镜像或 CDN 时必须验过作者公钥才采信，既保留秒更速度又防镜像投毒；同时限制清单跳转次数与最大体积，防异常响应撑爆内存。
+  - **Windows 防本地目录劫持**：去掉回退 `cmd.exe` 的旧路径，系统命令一律指向 `%SystemRoot%` 绝对路径，防止陌生仓库里藏同名恶意程序被误启动。
+  - **防正则卡死（ReDoS）**：补上安全正则校验器的边界漏洞，避免极端输出把 CPU 跑满。
 
 ### v1.20.1
 
-- **压后锚点与仓库清理补丁**：修复 `buildPostCompactAnchorText` 在 `summary` 为空时漏读 checkpoint `failureExcerpt` 的问题、同步 `context/ui/diagnostics.html` 版本号至 `1.20.1`，并从 Git 跟踪移除误提交的历史 `docs/` 归档（加入 `.gitignore`）。
+- **压后锚点与仓库整理补丁**：修好摘要为空时压后提示漏带最近报错摘录的问题，同步诊断页版本号，并把本地历史文档移出 Git 跟踪。
 
 ### v1.20.0
 
-- **压缩全生命周期升级（`D1`–`D5`）**：`ctx_resume` 补齐用户红线约束与 `task.md` 未完成项、一键复制 `/compact <focus>` 指令（Sidecar + Popout + 灵动岛）、`compactionCount` 簇去重与 `handoff_fresh_window` / `high_reasoning_purify` 分级建议、以及 `PreInvocation` 无感一次性硬锚点回注。
+- **对话压缩（`/compact`）全流程升级**：支持在面板、小窗和灵动岛一键复制带重点的 `/compact <focus>` 指令；压缩后自动找回你定过的红线约束和 `task.md` 未完成事项，并在下一轮开始前无感补回，防止 AI 压完断片；连续压缩过多时会主动给出「换新窗口」或「清理高推理历史」建议。
 
 ### v1.19.1
 
-- **Windows NTFS `fstatSync(fd)` 安全审查增量读修复**（`context/lib/safety-monitor-audit.js`、`tests/v1.8-safety-monitor-audit.test.mjs`）：
-  - 增量扫描活跃 `language_server.log` 时改为先 `openSync` 再调用 `fs.fstatSync(fd)` 读取实时文件体积、`mtimeMs` 与 `ino`（所有返回路径统一 `finally` 关闭 `fd`），彻底消除 Windows NTFS 目录项缓存导致的漏扫与误判 `truncatedRestart`。
-- **Antigravity 2.36.0 宿主路径兼容（`ANTIGRAVITY_GEMINI_DIR` 与 `ANTIGRAVITY_EXECUTABLE_DATA_DIR`）**（`context/lib/safety-monitor-audit.js`、`hooks/post-tool-use.mjs`、`context/lib/watchdog-summaries.js`、`context/lib/cache/transcript-locator.js`）：
-  - 在安全审查日志发现、brain 路径识别、`conversation_summaries.db` 与逐字稿定位中优先读取严格绝对非 UNC 的 `ANTIGRAVITY_GEMINI_DIR` / `ANTIGRAVITY_EXECUTABLE_DATA_DIR`，兼容自定义宿主数据目录。
-- **额度查询 `agy` CLI 路径探测增强**（`sidecars/dashboard/quota-fetcher.mjs`、`tests/v1.19.0-quota-display.test.mjs`）：
-  - 兼容小写 `env.path` 并补齐 `%LOCALAPPDATA%\Programs\agy\agy.exe`、`~/.local/bin/agy.exe`、`~/.gemini/bin/agy(.exe)` 候选目录，同时保持 Windows 仅直调 `agy.exe`（零 shell 执行风险）。
+- **修好 Windows 下后台安全审查偶发漏读日志的问题**：改为直接按打开的文件句柄读取实时大小，避开 Windows 文件目录缓存延迟导致的漏扫和误重置。
+- **兼容 Antigravity 2.36.0 自定义数据目录**：优先读取新版环境变量指定的数据路径，避免自定义安装路径找不到日志与历史对话。
+- **查额度时找 `agy` 更全**：补齐 Windows/Linux 下更多常见 `agy` 安装目录，同时坚持不走 shell 直接调用可执行文件。
 
 ### v1.19.0
 
-- **Windows 灵动岛小窗「仅在 Antigravity 内显示」自动隐藏开关**（`sidecars/dashboard/popout-island-win.ps1`、`sidecars/dashboard/server.mjs`、`sidecars/dashboard/popout-window.mjs`、`tests/v1.19.1-island-host-only.test.mjs`）：
-  - **事件驱动 Win32 前台跟随（默认开启）**：基于 `SetWinEventHook` 监听前台窗口切换与最小化事件（静默 0% CPU），切到浏览器/其他程序或最小化 Antigravity 后约 90ms 自动收起并隐藏，切回任意 Antigravity 窗口时以 `SW_SHOWNA` **0ms 秒显且绝不抢键盘焦点**；拖拽移动与打开右键菜单期间自动锁定防误藏；
-  - **顶栏图标 + 右键勾选双向切换与持久化**：展开顶栏新增窗口图标，右键菜单新增可勾选「仅在 Antigravity 内显示（切程序自动隐藏）」，一键切回全局常驻悬浮；偏好写入 SQLite `meta`（`island_host_only`），通过 `POST /api/popout`（`setHostOnly`）与 `/api/island-stream` SSE 实时同步，并在 Sidecar 与 CLI `--popout` 双路径通过 `AGY_DART_ISLAND_HOST_ONLY` 环境变量安全透传。
-- **Gemini 剩余额度实时展示（5h 与周额度）**（`sidecars/dashboard/quota-fetcher.mjs`、`sidecars/dashboard/server.mjs`、`sidecars/dashboard/index.html`、`sidecars/dashboard/ui/*`、`sidecars/dashboard/popout-island-win.ps1`、`context/lib/config.js`、`tests/v1.19.0-quota-display.test.mjs`）：
-  - 基于官方 `agy -p "/usage" --output-format json` 构建只读零 Token 消耗的额度协调器（`POST /api/quota`，默认 `quotaWatch: true`，SQLite 持久化、单飞冷却节流与跨重置点自动刷新）；
-  - 在右侧 Sidecar 顶栏、Web 伴侣小窗（`?popout=1`）及 Windows 灵动岛内实时展示 5 小时与周额度进度条及重置倒计时，灵动岛内置额度条显示开关图标与右键菜单项（`setShowQuota` 持久化 + SSE 同步）。
-- **全新「零号机 Unit-00」配色与顶栏极简收纳**（`sidecars/dashboard/ui/styles.css`、`sidecars/dashboard/ui/theme-init.js`、`sidecars/dashboard/ui/theme-nav.js`、`sidecars/dashboard/index.html`、`sidecars/dashboard/popout-window.mjs`、`sidecars/dashboard/popout-island-win.ps1`、`tests/dashboard-theme.test.mjs`）：
-  - 新增第 4 套完整主题配色 **零号机（Unit-00 浅色 / 深海暗夜）**，全链路同步 Sidecar 面板、Win11 DWM 标题栏与 WPF 灵动岛（共 8 套配色）；
-  - 精简 Sidecar 吸顶顶栏，移除冗余状态/刷新按钮、压缩保活胶囊宽度，并将配色与浅/深/跟随系统整合为统一的「外观」下拉菜单。
+- **Windows 灵动岛新增「仅在 Antigravity 内显示」（默认开启）**：切去浏览器或其他软件、或最小化 Antigravity 后自动收起隐藏，切回 Antigravity 瞬间恢复且不抢焦点（拖拽和开右键菜单时不会误藏）；可在展开顶栏或右键菜单一键切回「全局常驻悬浮」。
+- **实时展示 Gemini 剩余额度（5 小时与周额度）**：后台调用官方只读命令 `agy -p "/usage"`（零 Token 消耗），在右侧面板顶栏、迷你小窗和 Windows 灵动岛实时显示 5 小时 / 周额度进度条与重置倒计时，灵动岛可单独开关是否显示额度条。
+- **新增「零号机 Unit-00」配色并精简顶栏**：新增第 4 套配色（浅色 / 深海暗夜，全端同步），移除顶栏多余按钮，把配色和明/暗/跟随系统合并进统一的「外观」下拉菜单。
 
 ### v1.18.6
 
-- 全面重构 **Windows 原生 WPF 无框灵动岛** 的响应速度、动效帧率与前后端同步链路（`sidecars/dashboard/popout-island-win.ps1`、`sidecars/dashboard/server.mjs`、`tests/v1.13.0-popout-companion.test.mjs`）：
-  - **后端聚合接口与毫秒级 SSE 实时推送**：新增鉴权回环接口 `GET/POST /api/island-state` 与 `GET /api/island-stream`（强制 `X-Agy-Dart-Token` 与 Host/Origin 校验、`setNoDelay(true)` 零 Nagle 延迟，切主题/中英文/置顶/保活/焦点变更即时推帧，无客户端 0 定时器开销，`server.close()` 优雅关流防死锁），将原先每 1.5 秒 3 次串行主线程阻塞轮询升级为单路后台实时推送，并兼容旧版服务端 404 自动降级；
-  - **零布局重排亚像素矢量渲染 + VSync 天鹅绒弹簧引擎**：将网络、渲染与物理热路径沉入内联编译 C# 5.0（`IslandNetClient`、`IslandShadowVisual`、`IslandShellVisual`、`IslandSpringEngine`、`IslandWin32`），彻底移除 `DropShadowEffect` CPU 软渲与每帧布局抖动，改为亚像素浮点矢量壳体 + 3 层矢量阴影、预排版固定锚点 `PillView`/`ExpandedView`（消除 1px 居中晃动与展开中途水位条收缩）、`RenderingTime` VSync 去重近临界阻尼弹簧（静止自动解绑 0% 闲置 CPU）、过渡期瞬态 `BitmapCache`、0ms 悬停微扩 Peek、忙碌呼吸光晕、顶部边缘磁吸、多屏工作区感知以及 `WS_EX_NOACTIVATE` + `WS_EX_TOOLWINDOW` 不抢编辑器焦点悬浮；
-  - **完整回归测试**：新增 `/api/island-state` 与 `/api/island-stream` 鉴权/即时推送/无死锁关服单测，以及 Windows 本机 PowerShell 5.1 C# 5.0 实编译 + WPF `DispatcherFrame` 异步回调与 3 步旧版降级实跑校验。
+- **Windows 灵动岛响应速度与流畅度大重构**：
+  - **从定时轮询升级为毫秒级实时推送**：面板里改主题、切语言、调保活或切对话，灵动岛立刻同步到位，平时没连上也不占后台定时器。
+  - **更丝滑、不抖动、不抢焦点**：改用内联 C# 按屏幕刷新率绘制矢量壳体与弹簧动画，去掉高耗能软阴影和展开时的 1px 抖动，支持悬停轻预览、忙碌呼吸光晕、顶边磁吸与多屏适配，静止时 0% CPU。
 
 ### v1.18.5
 
-- 精简 **Sidecar 右侧面板吸顶顶栏布局**（`sidecars/dashboard/ui/styles.css`、`tests/dashboard-theme.test.mjs`）：
-  - 隐藏日常很少使用的板块跳转胶囊条（`.section-jump-strip`），在侧栏常见宽度下直接省出一整行顶栏高度，同时保留隐藏标签恢复时的自动唤醒刷新逻辑；
-  - 侧栏窄宽换行时将状态与自动续温按钮组（`运行中` + `自动续温`）自动右对齐，与下方「悬浮小窗 / Star / 语言 / 主题 / 刷新」工具栏右侧齐平，拉宽至单行可容纳时仍自动两端分布，且完全保持迷你悬浮小窗（`?popout=1`）原布局不变。
+- **右侧面板顶栏瘦身**：隐藏日常很少用的板块跳转胶囊条，在窄侧边栏里直接省出一整行空间；窄宽折行时让状态与自动续温按钮右对齐，整体排版更利落。
 
 ### v1.18.4
 
-- 修复 **Windows 原生 WPF 无框灵动岛偶发卡在展开卡片、无法自动收起回胶囊** 的问题（`sidecars/dashboard/popout-island-win.ps1`）：
-  - 新增零闲置开销的鼠标边界兜底（`Test-PointerInsideShell` 通过内置 `System.Windows.Forms.Cursor.Position` + WPF `PointFromScreen` 全 DPI 判定，配合 `Schedule-CollapseIfPointerOutside`）：收起成胶囊、已锁定展开或右键菜单打开时完全跳过（0 额外开销），仅在展开且未锁定时复用现有 1 秒定时器兜底检查；
-  - 精准补齐 4 条漏触发 `MouseLeave` 的路径：拖拽移动（`DragMove()`）松手后、窗口失焦（`Deactivated`）、侧边面板重复点击「独立小窗」（`focusSeq` 展开后保留 2.5 秒 `FocusHoldUntil`，若鼠标未移入则自动缩回胶囊）、以及取消图钉/双击锁定后自动触发收起；
-  - 同步修正 `Recalibrate-CardHeight`，在展开状态下切换中/英文时立即重设可见卡片高度。
+- **修好 Windows 灵动岛偶发卡在展开卡片、缩不回胶囊的问题**：补上拖拽松手、窗口失焦、点面板「独立小窗」后未移入鼠标、取消锁定等 4 种漏触发收起的场景，并在展开状态下切中/英文时立刻重新校准卡片高度。
 
 ### v1.18.3
 
-- 修复**更新检查被 jsDelivr 12 小时强缓存挡住及国内镜像 `.tgz` 下载未生效**的问题（`sidecars/dashboard/version-check.mjs`、`version-update.mjs`、`update-coordinator.mjs`、`ui/app.js`）：
-  - 国内源（`cn`）静态清单检查顺序调整为短缓存国内镜像（`ghfast.top` → `gh-proxy.com`）优先，`cdn.jsdelivr.net`（`s-maxage=43200`）降级为第 3 位兜底并标记 `staleProne: true`；手动点击「检查更新」命中 `jsDelivr` 旧版时不再直接短路，会继续探测后续源以发现新版本（若后续源不可达仍优雅回退返回 `current`）；
-  - 面板点击「立即更新」（`runPluginUpdate`）现会透传当前更新源 `source` 与界面语言 `lang` 至 `POST /api/update`，生产默认更新器同步接入带异常保护与 `source !== "default"` 判定的语言回退，使国内镜像 `.tgz` 下载（`ghfast.top` → `gh-proxy.com` → `github.com`，全程 SHA-256 校验）与「官方直连」切换真正全链路生效。
-- 明确 `skills/agy-dart/SKILL.md` 与 `skills/agy-dart/references/memory-consolidate-playbook.md` 中记忆整理与复盘 CLI 的跨目录调用方式（在目标工作区运行 `node "<agy-dart-dir>/bin/agy-dart.mjs" ... --workspace .`）。
+- **修好国内镜像查更新卡旧版及下载没走镜像的问题**：国内源检查更新改为优先走短缓存镜像，避免被 `jsDelivr` 的 12 小时缓存挡住看不到新版本；面板点「立即更新」时真正按你选的「国内镜像 / 官方直连」执行带 SHA-256 校验的下载。
+- **写清记忆整理与复盘命令用法**：在技能文档里补明了在目标项目目录中运行记忆整理与跨会话复盘命令的准确写法。
 
 ### v1.18.2
 
-- 打通**无框灵动岛独立小窗与右侧 `agy-dart Context` 面板的中/英文双向实时同步**：从右侧面板点击「独立小窗」时自动透传当前面板语言（`/api/popout` 新增可选 `lang: "zh" | "en"`，macOS `framelessUrl` 同步携带 `&lang=`），命令行或未显式传参时自动读取面板持久化语言（`store.getUiLangInfo()`）而不再固定回落英文；在右侧面板切换中文/英文时，已打开的 Windows 原生 WPF 灵动岛会在 1.5 秒内自动热切换文案并重校卡片高度，右键灵动岛切语言也会反向同步回持久化设置。
+- **灵动岛与右侧面板中/英文双向实时同步**：从面板打开悬浮小窗会自动带入当前语言，不再固定变回英文；在面板切语言时，已打开的 Windows 灵动岛 1.5 秒内自动换文案并调准高度，右键灵动岛切语言也会同步回面板设置。
 
 ### v1.18.1
 
-- 空闲守卫拦截唤醒后，重复的 Stop 回调会保留原有缓存起点和空闲起点。普通停止和冷却放行仍会正常更新计时。
+- **后台空闲守卫拦截后不再弄乱缓存计时**：拦下无效空闲唤醒后，重复到达的停止回调会保留原有的缓存起点与空闲起点，不影响正常续温判断。
 
 ### v1.18.0
 
-- 新增**后台空闲唤醒守卫与成本统计**（`context/lib/idle-wakeup-guard.js`、`hooks/pre-invocation.mjs`、`hooks/pre-tool-use.mjs`）：默认开启 `idleWakeupGuard: "block"`（支持 `block` / `observe` / `off` 及 `idleWakeupSpinCooldownSec` 冷却、`idleWakeupDesktopNotify` 提醒），当主会话轨迹上次模型响应后仅出现宿主后台空闲通知时在推理前拦截并避免无效冷读消耗（用户输入、任务完工与未知通知均放行）；同时 `PreToolUse` 会将显式 `NotificationTimeoutSeconds >= daemonAutoPromoteMinTimeoutSec`（默认 1800 秒）的长耗时命令自动补全 `IsDaemon: true`；Sidecar 面板、`ctx_stats` 与 `ctx_doctor` 新增拦截计数与估算节省 Token/美元展示（`f58694b`）。
-- 修复 Windows 上拉起原生 WPF 无框灵动岛独立小窗（`sidecars/dashboard/popout-window.mjs`）时因同时传入 `detached: true` 与 `windowsHide: true` 导致 libuv 下发 `DETACHED_PROCESS`（而非 `CREATE_NO_WINDOW`）、使 `powershell.exe` 在执行脚本前以退出码 `0` 静默退出的高危启动回归。Windows 现改用 `detached: false` + `windowsHide: true`（无控制台闪窗、稳定拉起置顶分层透明窗并实时同步本机 API），macOS 保持 `detached: true`，并在 `tests/v1.13.0-popout-companion.test.mjs` 补齐双端回归测试。
+- **新增「后台空闲唤醒守卫」（默认开启拦截）**：当上次 AI 回复后你并没有发新消息、只是宿主在后台发了一条空闲通知试图叫醒 AI 时，插件会在推理前直接拦住，避免整段长对话白白冷读烧钱（你的新输入、任务完工通知和未知通知均正常放行）；可在配置里改为 `observe`（只记账不拦）或 `off`（关闭），并在面板、`ctx_stats` 和 `ctx_doctor` 里看到拦截次数与估算省下的费用。
+- **超长耗时命令自动标为后台常驻**：调用 `run_command` 且通知超时设为 30 分钟以上时，自动补上 `IsDaemon: true`。
+- **修好 Windows 启动 WPF 灵动岛静默闪退的 Bug**：修复进程启动参数冲突导致小窗启动后直接退出且看不见界面的问题。
 
 ### v1.17.0
 
-- 新增**路线 A 零依赖无框灵动岛独立小窗**，彻底去掉浏览器/系统顶部标题栏：Windows 默认启动原生 WPF 灵动岛（`sidecars/dashboard/popout-island-win.ps1`），平时自动收起为精致圆角胶囊，悬停或点击平滑展开为同心圆角监控卡片，配备**横向玻璃温度计上下文水位条**、高分屏动态高度校准（零按钮裁切）、环境变量直传鉴权 Token（绝不进命令行参数）、实时自动跟随/保活调控与一键复制交接单；macOS 启动原生无框 `NSPanel + WKWebView` 浮窗（`sidecars/dashboard/popout-island-mac.js`）；Linux 或指定浏览器无缝回退 `--app=` / Firefox（同步温度计样式）。
-- 仪表盘与独立小窗全面升级为**三档正交主题循环**：**马卡龙（默认）→ S19 樱花粉雪奶昔 / 深莓暗夜樱花（全粉莓蜜桃零绿）→ 经典**，与浅色/深色（Mocha）正交组合共 6 套配色；支持防白闪初始化、思源黑体等宽数字、WCAG AA ≥ 4.5:1 对比度、樱花粉雪专属近 N 轮命中图例及 Win11/灵动岛实时同步。
+- **推出无边框「灵动岛」独立小窗**：彻底去掉浏览器和系统顶部标题栏。Windows 默认启动原生无框胶囊，平时缩成一条小胶囊，悬停或点击平滑展开监控卡片，配有横向玻璃温度计进度条，一键就能调续温、看跟随或复制交接单；macOS 启动原生无框浮窗；Linux 或指定浏览器时无缝回退普通迷你小窗。
+- **升级三档正交主题配色**：新增「樱花粉雪 / 深莓暗夜樱花」主题，与马卡龙（默认）、经典和浅色 / 深色自由组合（共 6 套），面板与小窗实时同步。
 
 ### v1.16.1
 
-- 将 `agy-dart_fast` 全部 4 个工具的 `maxChars` / `maxVerifyChars` Schema 统一改为 `{ type: "integer", minimum: 1 }`（移除前置 `maximum` 硬拒绝，改由运行期软夹紧与 `<=8.8 KB` 线缆封顶兜底），将 `batch_search` / `run_checks` 的非数值回退统一对齐为 `clampIntWithDefault`，并在工具描述、`rules/AGENTS.md` 与 `skills/agy-dart/SKILL.md` 补齐 `<=8800` / `<=7500` 上限说明（#12）。
-- 在 `rules/AGENTS.md`、`skills/agy-dart/SKILL.md` 与 `skills/agy-dart/references/error-playbook.md` 补齐 Antigravity `fast-eager` 模式下直调 `mcp_agy-dart_fast_*` 需携带宿主必填参数 `toolSummary` 的提示与 `tool-loading lazy` 切换建议，不污染 MCP `inputSchema.required`（#11）。
-- 更新 `rules/AGENTS.md` 显式向工作区规则与用户全局规则让渡优先级，将 `agy-dart_fast` 相对 `&&` 命令链的优先范围收口至工作区内只读搜索与短检查（外部 worktree 与构建测试链交由 `run_command`），并为独立验证/评审复跑已通过检查或 diff 补充显式豁免（#13）。
-- 为 `scripts/targets/dsh.mjs` 的 `ownedRange()` 增加零依赖 YAML 1.2 语义等价比对回退，修复 DSH 宿主重序列化 `cordis.patch.yml`（如 `args: [ '...' ]`、结束标记前空行、块/流/引号/键序差异）导致后续 `install` / `doctor` / `uninstall` 误报 `Conflicting agy-dart DSH patch block` 的问题，同时继续严格拦截语义篡改、受管块内注释、重复键、Tab 缩进、锚点/标签及损坏标记（#14）。
+- **减少工具超字数报错，统一放宽输入限制（#12）**：`agy-dart_fast` 4 个工具的字数上限不再直接拒收，改成运行期自动压在 8.8 KB 内，避免 AI 填大一点就调用失败。
+- **补齐 `toolSummary` 报错排错指南（#11）**：在规则与排错手册里写清直调 `fast` 工具需携带宿主必填的 `toolSummary`，遇到宿主报 `/required` 重复参数错误时切 `tool-loading lazy` 即可绕开。
+- **让位于项目规则并收窄拦截范围（#13）**：明确插件规则服从工作区规则和用户全局规则，只对工作区内的只读搜索与短检查优先建议 `agy-dart_fast`，不再干扰独立验证和构建测试链。
+- **修好 DeepSeek Harness（DSH）重装/体检误报冲突（#14）**：改用 YAML 语义比对识别 DSH 配置块，宿主微调格式或空行时不再误报配置冲突，同时继续拦截真正被改坏的内容。
 
 ### v1.16.0
 
-- 为 `read_file` 读去重热记忆衰减窗口新增第三维——**距上次读取后累计新增 Token 数**（`readDedupMaxDeltaTokens`，默认 `50000`，环境变量 `AGY_DART_READ_DEDUP_MAX_DELTA_TOKENS`，设 `0` 关闭）：兼容 Antigravity（`PLANNER_RESPONSE`）与 Claude Code（`assistant` / `message.usage`，隔离 `isSidechain`），支持 Turn-0 自动回填、压缩边界自动重置、Antigravity 放行热路径零额外开销与 SQLite Schema v156 幂等升级，并在 `ctx_doctor` 与诊断卡片同步展示。
-- 新增原地编辑失败自动预解锁单次重读（`armReadBypassForPath`）：当 `edit_file` / `replace_file_content` / `apply_edits` 等因文本漂移匹配失败时，自动为失败文件预置一次即时重读放行，避免多撞一次 2-strike 拦截，同时严格排除 `dryRun`、用户取消与策略/校验中止场景。
+- **读文件去重增加“聊太久自动放行”维度**：以前短时间内拦住 AI 重读同一文件只看间隔时间和轮数，现在加上第三把尺子——如果期间对话已经新增超过 5 万 Token（AI 早就记不清旧内容），自动允许重新读取（可通过 `readDedupMaxDeltaTokens` 调节或设为 `0` 关闭）。
+- **改代码匹配失败时自动解锁一次重读**：当 `edit_file` / `apply_edits` 等因为文本对不上号报错时，自动给该文件预开一次免检重读通道，让 AI 直接重读再改，不用多撞一次重复读取拦截。
 
 ### v1.15.2
 
-- 修复悬浮小窗（`?popout=1`）在提示词缓存过期或窄余量状态下右侧文案向左溢出、与左侧「缓存 TTL」重叠的问题，提供小窗专属精简状态文案（悬停仍保留完整档位与提示）及防溢出省略保护。
-- 固定小窗上下文标题单行排版、隐藏 Firefox/Chromium 数字输入框原生微调箭头、统一 TTL 状态数字的思源黑体等宽特性，并将小窗默认高度微调至 `200px`，避免高分屏触发纵向滚动条遮挡底部快捷交接按钮。
+- **修好旧版悬浮小窗（`?popout=1`）文字重叠与按钮被遮挡**：缓存过期或窄余量时右侧提示改用小窗精简文案（悬停仍可看完整说明），不再向左挤撞「缓存 TTL」标签；统一等宽数字排版并微调小窗默认高度为 `200px`，避免高分屏出现纵向滚动条挡住底部交接按钮。
 
 ### v1.15.1
 
