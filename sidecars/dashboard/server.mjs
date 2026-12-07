@@ -605,24 +605,27 @@ export function attachIslandChild(child, spec, { onEarlyCrashFallback = null, no
         return;
       }
       const uptimeMs = Math.max(0, now() - spawnedAt);
-      if (spec?.browser === "native-island-win" && uptimeMs < 5000) {
+      const isWinNativeEarlyCrash = spec?.browser === "native-island-win" && uptimeMs < 5000;
+      const isMacIslandEarlyCrash = spec?.browser === "macos-wkwebview" && uptimeMs < 5000;
+      if (isWinNativeEarlyCrash) {
         tripNativeIslandCircuit("early_exit");
-        if (typeof onEarlyCrashFallback === "function" && !fallbackInvoked) {
-          fallbackInvoked = true;
-          console.error(
-            `[agy-dart popout] native island exited early (code=${code ?? "null"}, signal=${signal || "none"}, uptimeMs=${uptimeMs}); falling back to WPF PS1`
-          );
-          void Promise.resolve()
-            .then(() => onEarlyCrashFallback({ code, signal, uptimeMs, spec }))
-            .catch((fbErr) => {
-              console.error(
-                `[agy-dart popout] WPF PS1 fallback after early native island exit failed: ${fbErr?.message || fbErr}`
-              );
-              clearIslandRestoreState();
-              markIslandSessionDismissed();
-            });
-          return;
-        }
+      }
+      if ((isWinNativeEarlyCrash || isMacIslandEarlyCrash) && typeof onEarlyCrashFallback === "function" && !fallbackInvoked) {
+        fallbackInvoked = true;
+        const fallbackLabel = isWinNativeEarlyCrash ? "WPF PS1" : "browser companion window";
+        console.error(
+          `[agy-dart popout] ${spec.browser} exited early (code=${code ?? "null"}, signal=${signal || "none"}, uptimeMs=${uptimeMs}); falling back to ${fallbackLabel}`
+        );
+        void Promise.resolve()
+          .then(() => onEarlyCrashFallback({ code, signal, uptimeMs, spec }))
+          .catch((fbErr) => {
+            console.error(
+              `[agy-dart popout] ${fallbackLabel} fallback after early ${spec.browser} exit failed: ${fbErr?.message || fbErr}`
+            );
+            clearIslandRestoreState();
+            markIslandSessionDismissed();
+          });
+        return;
       }
       console.error(
         `[agy-dart popout] island exited unexpectedly (code=${code ?? "null"}, signal=${signal || "none"})`
@@ -643,7 +646,7 @@ export function createIslandEarlyCrashFallback({
   isShuttingDown = () => _sidecarShuttingDown
 } = {}) {
   let triggered = false;
-  return async function runEarlyCrashFallback() {
+  return async function runEarlyCrashFallback(info = {}) {
     if (triggered) return null;
     triggered = true;
     if (typeof isShuttingDown === "function" && isShuttingDown()) {
@@ -651,12 +654,19 @@ export function createIslandEarlyCrashFallback({
       markIslandSessionDismissed();
       return { ok: false, error: "shutting_down" };
     }
+    const crashedBrowser = info?.spec?.browser || "";
+    const isMacCrash = crashedBrowser === "macos-wkwebview";
+    if (isMacCrash && parsePopoutBrowser(openOpts?.preferredBrowser) === "island") {
+      clearIslandRestoreState();
+      markIslandSessionDismissed();
+      return { ok: false, error: "island_pinned_no_fallback" };
+    }
     try {
       const fallbackRes = await openWindowFn(url, {
         ...openOpts,
         focusExisting: false,
         allowNativeExe: false,
-        allowNativeIsland: true,
+        allowNativeIsland: !isMacCrash,
         onIslandSpawned: (fbChild, fbSpec) => attachIslandChild(fbChild, fbSpec)
       });
       if (fallbackRes?.ok) {
@@ -666,15 +676,18 @@ export function createIslandEarlyCrashFallback({
         if (typeof fallbackRes.alwaysOnTopSupported === "boolean") {
           _popoutSupportsPin = fallbackRes.alwaysOnTopSupported;
         }
+        if (fallbackRes.mode && fallbackRes.mode !== "island") {
+          clearIslandRestoreState();
+        }
         return fallbackRes;
       }
       clearIslandRestoreState();
       markIslandSessionDismissed();
-      return fallbackRes || { ok: false, error: "ps1_fallback_failed" };
+      return fallbackRes || { ok: false, error: isMacCrash ? "browser_fallback_failed" : "ps1_fallback_failed" };
     } catch (err) {
       clearIslandRestoreState();
       markIslandSessionDismissed();
-      return { ok: false, error: String(err?.message || err || "ps1_fallback_failed") };
+      return { ok: false, error: String(err?.message || err || (isMacCrash ? "browser_fallback_failed" : "ps1_fallback_failed")) };
     }
   };
 }
@@ -1963,7 +1976,10 @@ export async function handlePopoutMutation(
         ? {
             onIslandSpawned: (child, spec) =>
               attachIslandChild(child, spec, {
-                onEarlyCrashFallback: spec?.browser === "native-island-win" ? onEarlyCrashFallback : null,
+                onEarlyCrashFallback:
+                  spec?.browser === "native-island-win" || spec?.browser === "macos-wkwebview"
+                    ? onEarlyCrashFallback
+                    : null,
                 now
               })
           }
@@ -7246,7 +7262,10 @@ if (isDirectRun) {
           autoLaunch: resolvePopoutAutoLaunch({ env: process.env }),
           onIslandSpawned: (child, spec) =>
             attachIslandChild(child, spec, {
-              onEarlyCrashFallback: spec?.browser === "native-island-win" ? onCliEarlyCrashFallback : null
+              onEarlyCrashFallback:
+                spec?.browser === "native-island-win" || spec?.browser === "macos-wkwebview"
+                  ? onCliEarlyCrashFallback
+                  : null
             })
         }).then((res) => {
           if (res?.ok && typeof res.alwaysOnTop === "boolean") {

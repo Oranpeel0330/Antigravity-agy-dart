@@ -192,3 +192,96 @@ jobs:
           path: native/island-win/dist/agy-dart-island-win-x64.exe
           if-no-files-found: error
           retention-days: 14
+
+  verify-island-mac:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js for macOS Dynamic Island regression tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run full test suite on macOS
+        run: npm test
+
+      - name: Run deterministic macOS osascript Dynamic Island smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/agy-mac-island-smoke.XXXXXX")"
+          pid1=""
+          cleanup() {
+            if [ -n "$pid1" ] && kill -0 "$pid1" 2>/dev/null; then
+              kill "$pid1" 2>/dev/null || true
+            fi
+            rm -rf "$tmp_dir"
+          }
+          trap cleanup EXIT
+
+          # (a) Invalid non-loopback URL -> exit code 2
+          set +e
+          AGY_DART_ISLAND_URL="https://evil.example:443" \
+          AGY_DART_ISLAND_DEMO="0" \
+          AGY_DART_ISLAND_LOG_PATH="$tmp_dir/bad-url.log" \
+          AGY_DART_ISLAND_LOCK_PATH="$tmp_dir/bad-url.lock" \
+            /usr/bin/osascript -l JavaScript sidecars/dashboard/popout-island-mac.js
+          rc_bad=$?
+          set -e
+          if [ "$rc_bad" -ne 2 ]; then
+            echo "Smoke (a) expected exit code 2, got $rc_bad" >&2
+            exit 1
+          fi
+          echo "Smoke (a) passed: invalid loopback URL exited with code 2"
+
+          # (b) Demo smoke -> exit code 0 and zero crash log
+          demo_log="$tmp_dir/demo.log"
+          AGY_DART_ISLAND_DEMO="1" \
+          AGY_DART_ISLAND_SMOKE_EXIT_MS="1200" \
+          AGY_DART_ISLAND_LOG_PATH="$demo_log" \
+          AGY_DART_ISLAND_LOCK_PATH="$tmp_dir/demo.lock" \
+            /usr/bin/osascript -l JavaScript sidecars/dashboard/popout-island-mac.js
+          if [ -s "$demo_log" ]; then
+            echo "Smoke (b) produced non-empty crash log:" >&2
+            cat "$demo_log" >&2
+            exit 1
+          fi
+          echo "Smoke (b) passed: demo smoke exited with code 0 and zero crash log"
+
+          # (c) Duplicate flock lock contention in demo mode -> second exits with code 11
+          lock_file="$tmp_dir/mutex.lock"
+          log1="$tmp_dir/mutex1.log"
+          log2="$tmp_dir/mutex2.log"
+          AGY_DART_ISLAND_DEMO="1" \
+          AGY_DART_ISLAND_SMOKE_EXIT_MS="5000" \
+          AGY_DART_ISLAND_LOG_PATH="$log1" \
+          AGY_DART_ISLAND_LOCK_PATH="$lock_file" \
+            /usr/bin/osascript -l JavaScript sidecars/dashboard/popout-island-mac.js &
+          pid1=$!
+          sleep 1
+          set +e
+          AGY_DART_ISLAND_DEMO="1" \
+          AGY_DART_ISLAND_SMOKE_EXIT_MS="1500" \
+          AGY_DART_ISLAND_LOG_PATH="$log2" \
+          AGY_DART_ISLAND_LOCK_PATH="$lock_file" \
+            /usr/bin/osascript -l JavaScript sidecars/dashboard/popout-island-mac.js
+          rc2=$?
+          wait "$pid1"
+          rc1=$?
+          pid1=""
+          set -e
+          if [ "$rc2" -ne 11 ]; then
+            [ -f "$log1" ] && cat "$log1" >&2 || true
+            [ -f "$log2" ] && cat "$log2" >&2 || true
+            echo "Smoke (c) expected second instance exit code 11, got $rc2" >&2
+            exit 1
+          fi
+          if [ "$rc1" -ne 0 ]; then
+            [ -f "$log1" ] && cat "$log1" >&2 || true
+            echo "Smoke (c) expected first instance exit code 0, got $rc1" >&2
+            exit 1
+          fi
+          echo "Smoke (c) passed: duplicate flock exited with code 11 and first exited with code 0"

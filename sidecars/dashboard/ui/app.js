@@ -253,6 +253,28 @@
     let popoutAlwaysOnTopSupported = false;
     let popoutShowQuota = true;
     let popoutPinBusy = false;
+    let framelessIslandExpanded = false;
+    let framelessIslandLocked = false;
+    let framelessHostOnly = true;
+    let framelessAutoLaunch = false;
+    let framelessLastPrefsSeq = -1;
+    let framelessLastFocusSeq = -1;
+    let framelessHoverExpandTimer = null;
+    let framelessHoverCollapseTimer = null;
+    let framelessResizeTimer = null;
+    let framelessSseAbortController = null;
+    let framelessSseReconnectTimer = null;
+    let framelessSseBackoffMs = 1000;
+    let framelessSseRunning = false;
+    let framelessListenersBound = false;
+    let framelessResizeObserver = null;
+    let framelessLastBoundsKey = '';
+    let framelessActiveTitle = '';
+    let framelessDragSuppressClickUntil = 0;
+    let framelessMouseEnterHandler = null;
+    let framelessMouseLeaveHandler = null;
+    let framelessExternalClickHandler = null;
+    let framelessAppearanceToggleHandler = null;
     let popoutFeedbackTimer = null;
     let popoutFeedbackTipKey = '';
     let popoutFeedbackLabelKey = '';
@@ -290,6 +312,601 @@
       } catch {
         return false;
       }
+    }
+
+    function isFramelessIslandMode() {
+      if (!isPopoutCompanionMode()) return false;
+      try {
+        const params = new URLSearchParams(window.location?.search || '');
+        if (params.get('frameless') === '1') return true;
+      } catch {}
+      try {
+        const rootEl = typeof document !== 'undefined' ? document.documentElement : null;
+        if (rootEl && typeof rootEl.getAttribute === 'function' && rootEl.getAttribute('data-frameless') === '1') {
+          return true;
+        }
+      } catch {}
+      return false;
+    }
+
+    function getFramelessNativeBridge() {
+      try {
+        const handler =
+          typeof window !== 'undefined' &&
+          window.webkit &&
+          window.webkit.messageHandlers &&
+          window.webkit.messageHandlers.agyIsland;
+        if (handler && typeof handler.postMessage === 'function') {
+          return handler;
+        }
+      } catch {}
+      return null;
+    }
+
+    function postFramelessIslandMessage(payload) {
+      const bridge = getFramelessNativeBridge();
+      if (!bridge || !payload || typeof payload !== 'object') return false;
+      try {
+        bridge.postMessage(payload);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function isFramelessComicPalette() {
+      return currentPaletteMode === 'kairos' || currentPaletteMode === 'pandora' || currentPaletteMode === 'echo3';
+    }
+
+    function measureFramelessExpandedHeight() {
+      const fallback = popoutShowQuota ? 258 : 216;
+      try {
+        const shell = typeof document !== 'undefined' && typeof document.querySelector === 'function'
+          ? document.querySelector('.shell')
+          : null;
+        if (shell) {
+          const rectH = typeof shell.getBoundingClientRect === 'function' ? Number(shell.getBoundingClientRect()?.height || 0) : 0;
+          const scrollH = Number(shell.scrollHeight || 0);
+          let raw = Math.ceil(Math.max(rectH, scrollH));
+          const fold = document.getElementById('appearance-menu-fold');
+          const popover = fold && fold.open ? document.getElementById('appearance-menu-popover') : null;
+          if (popover && typeof popover.getBoundingClientRect === 'function') {
+            const popRect = popover.getBoundingClientRect();
+            const popBottom = Number(popRect?.bottom || 0);
+            if (Number.isFinite(popBottom) && popBottom > raw) {
+              raw = Math.ceil(popBottom + 6);
+            }
+          }
+          if (Number.isFinite(raw) && raw >= 120) {
+            return Math.max(172, Math.min(460, raw + 2));
+          }
+        }
+      } catch {}
+      return fallback;
+    }
+
+    function syncFramelessIslandBounds({ animate = true, force = false } = {}) {
+      if (!isFramelessIslandMode()) return false;
+      const comic = isFramelessComicPalette();
+      const width = framelessIslandExpanded ? 348 : 276;
+      const height = framelessIslandExpanded ? measureFramelessExpandedHeight() : 36;
+      const radius = comic ? 0 : (framelessIslandExpanded ? 16 : 18);
+      const key = `${framelessIslandExpanded ? 1 : 0}:${framelessIslandLocked ? 1 : 0}:${width}:${height}:${radius}`;
+      if (!force && key === framelessLastBoundsKey) return false;
+      framelessLastBoundsKey = key;
+      return postFramelessIslandMessage({
+        type: 'resize',
+        width,
+        height,
+        radius,
+        expanded: framelessIslandExpanded,
+        locked: framelessIslandLocked,
+        animate: Boolean(animate)
+      });
+    }
+
+    function scheduleFramelessBoundsRecheck(delayMs = 36) {
+      if (!isFramelessIslandMode()) return;
+      if (framelessResizeTimer !== null) {
+        clearTimeout(framelessResizeTimer);
+        framelessResizeTimer = null;
+      }
+      framelessResizeTimer = setTimeout(() => {
+        framelessResizeTimer = null;
+        if (isFramelessIslandMode() && framelessIslandExpanded) {
+          syncFramelessIslandBounds({ animate: false });
+        }
+      }, delayMs);
+    }
+
+    function renderFramelessControls() {
+      if (!isFramelessIslandMode()) return;
+      const rootEl = typeof document !== 'undefined' ? document.documentElement : null;
+      if (rootEl && typeof rootEl.setAttribute === 'function') {
+        rootEl.setAttribute('data-frameless', '1');
+        rootEl.setAttribute('data-island-state', framelessIslandExpanded ? 'expanded' : 'collapsed');
+      }
+      const capsuleBar = document.getElementById('island-capsule-bar');
+      const stripEl = document.getElementById('island-frameless-strip');
+      if (capsuleBar) setElClass(capsuleBar, 'hidden', framelessIslandExpanded);
+      if (stripEl) setElClass(stripEl, 'hidden', !framelessIslandExpanded);
+
+      const syncMicroBtn = (id, active, onKey, offKey) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const tip = t(active ? onKey : offKey);
+        el.title = tip;
+        if (el.dataset) el.dataset.active = active ? '1' : '0';
+        if (typeof el.setAttribute === 'function') {
+          el.setAttribute('data-active', active ? '1' : '0');
+          el.setAttribute('aria-label', tip);
+          el.setAttribute('aria-pressed', active ? 'true' : 'false');
+        }
+      };
+
+      syncMicroBtn('island-lock-btn', framelessIslandLocked, 'islandLockOnTip', 'islandLockOffTip');
+      syncMicroBtn('island-pin-btn', popoutAlwaysOnTop, 'popoutPinOnTip', 'popoutPinOffTip');
+      syncMicroBtn('island-hostonly-btn', framelessHostOnly, 'islandHostOnlyOnTip', 'islandHostOnlyOffTip');
+      syncMicroBtn('island-quota-btn', popoutShowQuota, 'islandQuotaOnTip', 'islandQuotaOffTip');
+      syncMicroBtn('island-autolaunch-btn', framelessAutoLaunch, 'islandAutoLaunchOnTip', 'islandAutoLaunchOffTip');
+
+      const closeBtn = document.getElementById('island-close-btn');
+      if (closeBtn) {
+        const closeTip = t('islandCloseTip');
+        closeBtn.title = closeTip;
+        if (typeof closeBtn.setAttribute === 'function') closeBtn.setAttribute('aria-label', closeTip);
+      }
+      const dragEl = document.getElementById('island-frameless-drag');
+      if (dragEl) dragEl.title = t('islandDragTip');
+      if (capsuleBar) capsuleBar.title = t('islandCapsuleTip');
+    }
+
+    function renderFramelessCapsule() {
+      if (!isFramelessIslandMode()) return;
+      const pctEl = document.getElementById('island-capsule-pct');
+      const fillEl = document.getElementById('island-capsule-fill');
+      const ttlEl = document.getElementById('island-capsule-ttl');
+      const dotEl = document.getElementById('island-capsule-dot');
+      const stripDotEl = document.getElementById('island-strip-dot');
+      const titleEl = document.getElementById('island-frameless-title');
+
+      const rawPct = Number(cachedKv?.contextPercent);
+      const hasPct = Boolean(cachedKv?.transcriptFound && cachedKv?.turnsWithUsage && Number.isFinite(rawPct));
+      const clampedPct = hasPct ? Math.max(0, Math.min(100, rawPct)) : 0;
+      let level = 'ok';
+      const wm = String(cachedKv?.watermark || '').toLowerCase();
+      if (wm === 'critical' || clampedPct >= 85) level = 'critical';
+      else if (wm === 'warn' || wm === 'high' || clampedPct >= 65) level = 'warn';
+
+      const busy = isCurrentConversationTurnActive();
+      if (pctEl) pctEl.textContent = hasPct ? `${Math.round(clampedPct)}%` : '--%';
+      if (fillEl) {
+        fillEl.style.width = `${clampedPct.toFixed(1)}%`;
+        if (typeof fillEl.setAttribute === 'function') fillEl.setAttribute('data-level', level);
+      }
+      for (const d of [dotEl, stripDotEl]) {
+        if (!d) continue;
+        if (typeof d.setAttribute === 'function') d.setAttribute('data-level', level);
+        setElClass(d, 'is-busy', busy);
+      }
+
+      if (ttlEl) {
+        const snap = kvTtlState ? computeLocalTtlSnapshot(kvTtlState) : null;
+        if (busy) {
+          ttlEl.textContent = t('islandCapsuleBusy');
+        } else if (snap && snap.ttlStatus === 'expired') {
+          ttlEl.textContent = t('islandCapsuleExpired');
+        } else if (snap && Number.isFinite(snap.remainingSec)) {
+          ttlEl.textContent = fmtSec(snap.remainingSec);
+        } else {
+          ttlEl.textContent = t('islandCapsuleReady');
+        }
+      }
+
+      if (titleEl) {
+        const resolvedTitle =
+          (typeof framelessActiveTitle === 'string' && framelessActiveTitle.trim()) ||
+          (() => {
+            try {
+              const activeId = getActiveConversationId();
+              if (activeId && typeof resolveConversationTargetLabel === 'function') {
+                return resolveConversationTargetLabel(activeId, cachedWatchdog) || '';
+              }
+            } catch {}
+            return '';
+          })() ||
+          'agy-dart';
+        titleEl.textContent = resolvedTitle;
+        titleEl.title = resolvedTitle;
+      }
+    }
+
+    function expandFramelessIsland({ lock = false, animate = true } = {}) {
+      if (!isFramelessIslandMode()) return;
+      if (framelessHoverCollapseTimer !== null) {
+        clearTimeout(framelessHoverCollapseTimer);
+        framelessHoverCollapseTimer = null;
+      }
+      if (framelessHoverExpandTimer !== null) {
+        clearTimeout(framelessHoverExpandTimer);
+        framelessHoverExpandTimer = null;
+      }
+      framelessIslandExpanded = true;
+      if (lock) {
+        framelessIslandLocked = true;
+        postFramelessIslandMessage({ type: 'setLocked', locked: true });
+      }
+      renderFramelessControls();
+      renderFramelessCapsule();
+      syncFramelessIslandBounds({ animate, force: true });
+      scheduleFramelessBoundsRecheck(40);
+    }
+
+    function collapseFramelessIsland({ force = false, animate = true } = {}) {
+      if (!isFramelessIslandMode()) return;
+      if (framelessHoverExpandTimer !== null) {
+        clearTimeout(framelessHoverExpandTimer);
+        framelessHoverExpandTimer = null;
+      }
+      if (framelessHoverCollapseTimer !== null) {
+        clearTimeout(framelessHoverCollapseTimer);
+        framelessHoverCollapseTimer = null;
+      }
+      if (!force) {
+        const appearanceFold = document.getElementById('appearance-menu-fold');
+        if (framelessIslandLocked || popoutQuickHandoffBusyKind || (appearanceFold && appearanceFold.open)) {
+          return;
+        }
+      }
+      framelessIslandExpanded = false;
+      if (force && framelessIslandLocked) {
+        framelessIslandLocked = false;
+        postFramelessIslandMessage({ type: 'setLocked', locked: false });
+      }
+      renderFramelessControls();
+      renderFramelessCapsule();
+      syncFramelessIslandBounds({ animate, force: true });
+    }
+
+    function handleFramelessCapsuleClick(ev) {
+      if (!isFramelessIslandMode()) return;
+      if (Date.now() < framelessDragSuppressClickUntil) {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+        return;
+      }
+      expandFramelessIsland({ lock: true });
+    }
+
+    function handleFramelessDragMouseDown(ev) {
+      if (!isFramelessIslandMode() || !ev || ev.button !== 0) return;
+      if (!getFramelessNativeBridge()) return;
+      const isStripDrag = Boolean(ev.currentTarget && ev.currentTarget.id === 'island-frameless-drag');
+      const isCapsuleDotDrag = Boolean(ev.target && ev.target.id === 'island-capsule-dot');
+      if (isStripDrag || isCapsuleDotDrag) {
+        framelessDragSuppressClickUntil = Date.now() + 350;
+        postFramelessIslandMessage({ type: 'startDrag' });
+      }
+    }
+
+    function toggleFramelessIslandLock() {
+      if (!isFramelessIslandMode()) return;
+      framelessIslandLocked = !framelessIslandLocked;
+      postFramelessIslandMessage({ type: 'setLocked', locked: framelessIslandLocked });
+      if (framelessIslandLocked && !framelessIslandExpanded) {
+        expandFramelessIsland({ lock: true });
+      } else {
+        renderFramelessControls();
+      }
+    }
+
+    async function toggleFramelessHostOnly() {
+      if (!isFramelessIslandMode()) return;
+      const next = !framelessHostOnly;
+      try {
+        const res = await apiFetch('/api/popout', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'setHostOnly', enabled: next })
+        });
+        const data = res && res.ok ? await res.json().catch(() => null) : null;
+        if (data && data.ok) {
+          framelessHostOnly = Boolean(data.hostOnly);
+          postFramelessIslandMessage({ type: 'setHostOnly', enabled: framelessHostOnly });
+          renderFramelessControls();
+        }
+      } catch {}
+    }
+
+    async function toggleFramelessShowQuota() {
+      if (!isFramelessIslandMode()) return;
+      const next = !popoutShowQuota;
+      try {
+        const res = await apiFetch('/api/popout', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'setShowQuota', enabled: next })
+        });
+        const data = res && res.ok ? await res.json().catch(() => null) : null;
+        if (data && data.ok) {
+          popoutShowQuota = Boolean(data.showQuota);
+          if (typeof renderQuotaUi === 'function') renderQuotaUi();
+          renderFramelessControls();
+          scheduleFramelessBoundsRecheck(24);
+        }
+      } catch {}
+    }
+
+    async function toggleFramelessAutoLaunch() {
+      if (!isFramelessIslandMode()) return;
+      const next = !framelessAutoLaunch;
+      try {
+        const res = await apiFetch('/api/popout', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'setAutoLaunch', enabled: next })
+        });
+        const data = res && res.ok ? await res.json().catch(() => null) : null;
+        if (data && data.ok) {
+          framelessAutoLaunch = Boolean(data.autoLaunch);
+          renderFramelessControls();
+        }
+      } catch {}
+    }
+
+    function closeFramelessIsland() {
+      if (!postFramelessIslandMessage({ type: 'close' })) {
+        try {
+          window.close?.();
+        } catch {}
+      }
+    }
+
+    function applyIslandStreamPayload(payload) {
+      if (!isFramelessIslandMode() || !payload || typeof payload !== 'object') return false;
+      if (typeof payload.activeConversationTitle === 'string') {
+        framelessActiveTitle = payload.activeConversationTitle.trim();
+      }
+      const st = payload.status && typeof payload.status === 'object' ? payload.status : null;
+      if (st) {
+        const nextPrefsSeq = Number.isFinite(Number(st.prefsSeq)) ? Number(st.prefsSeq) : -1;
+        const firstSync = framelessLastPrefsSeq < 0;
+        if (firstSync || nextPrefsSeq !== framelessLastPrefsSeq) {
+          framelessLastPrefsSeq = nextPrefsSeq;
+          if (typeof st.alwaysOnTopSupported === 'boolean') {
+            popoutAlwaysOnTopSupported = st.alwaysOnTopSupported;
+          }
+          if (typeof st.alwaysOnTop === 'boolean' && (firstSync || st.alwaysOnTop !== popoutAlwaysOnTop)) {
+            popoutAlwaysOnTop = st.alwaysOnTop;
+            postFramelessIslandMessage({ type: 'setPin', enabled: popoutAlwaysOnTop });
+          }
+          if (typeof st.hostOnly === 'boolean' && (firstSync || st.hostOnly !== framelessHostOnly)) {
+            framelessHostOnly = st.hostOnly;
+            postFramelessIslandMessage({ type: 'setHostOnly', enabled: framelessHostOnly });
+          }
+          if (typeof st.showQuota === 'boolean' && st.showQuota !== popoutShowQuota) {
+            popoutShowQuota = st.showQuota;
+            if (typeof renderQuotaUi === 'function') renderQuotaUi();
+            scheduleFramelessBoundsRecheck(24);
+          }
+          if (typeof st.autoLaunch === 'boolean') {
+            framelessAutoLaunch = st.autoLaunch;
+          }
+          const targetTheme = st.theme === 'mocha' ? 'mocha' : st.theme === 'light' ? 'light' : '';
+          const rawPalette = typeof st.palette === 'string' ? st.palette.trim().toLowerCase() : '';
+          const targetPalette =
+            rawPalette && typeof PALETTE_ORDER !== 'undefined' && Array.isArray(PALETTE_ORDER) && PALETTE_ORDER.includes(rawPalette)
+              ? rawPalette
+              : '';
+          if (targetTheme && typeof applyThemeMode === 'function' && resolveEffectiveTheme(currentThemeMode) !== targetTheme) {
+            applyThemeMode(targetTheme, false, { skipPopoutSync: true });
+          }
+          if (targetPalette && typeof applyPaletteMode === 'function' && currentPaletteMode !== targetPalette) {
+            applyPaletteMode(targetPalette, false, { skipPopoutSync: true });
+          }
+          const syncedTheme = targetTheme || (typeof resolveEffectiveTheme === 'function' ? resolveEffectiveTheme(currentThemeMode) : '');
+          const syncedPalette = targetPalette || currentPaletteMode;
+          if (syncedTheme && syncedPalette) {
+            lastSyncedPopoutChromeKey = `${syncedPalette}:${syncedTheme}`;
+          }
+          if ((st.lang === 'zh' || st.lang === 'en') && st.lang !== currentLang && typeof setLanguage === 'function') {
+            setLanguage(st.lang, false);
+            scheduleFramelessBoundsRecheck(30);
+          }
+        }
+        const nextFocusSeq = Number.isFinite(Number(st.focusSeq)) ? Number(st.focusSeq) : 0;
+        if (framelessLastFocusSeq >= 0 && nextFocusSeq > framelessLastFocusSeq) {
+          postFramelessIslandMessage({ type: 'focus' });
+          expandFramelessIsland({ lock: false });
+        }
+        framelessLastFocusSeq = nextFocusSeq;
+      }
+      renderFramelessControls();
+      renderFramelessCapsule();
+      return true;
+    }
+
+    function stopFramelessIslandStream() {
+      framelessSseRunning = false;
+      if (framelessSseReconnectTimer !== null) {
+        clearTimeout(framelessSseReconnectTimer);
+        framelessSseReconnectTimer = null;
+      }
+      if (framelessSseAbortController) {
+        try {
+          framelessSseAbortController.abort();
+        } catch {}
+        framelessSseAbortController = null;
+      }
+    }
+
+    async function startFramelessIslandStream() {
+      if (!isFramelessIslandMode() || window.sidecar || framelessSseRunning) return;
+      if (typeof AbortController !== 'function' || typeof TextDecoder !== 'function') return;
+      framelessSseRunning = true;
+
+      const scheduleReconnect = () => {
+        if (!framelessSseRunning) return;
+        const delay = framelessSseBackoffMs;
+        framelessSseBackoffMs = Math.min(10000, Math.round(framelessSseBackoffMs * 1.8));
+        framelessSseReconnectTimer = setTimeout(() => {
+          framelessSseReconnectTimer = null;
+          if (framelessSseRunning) void connectLoop();
+        }, delay);
+      };
+
+      const openIslandEventStream = (signal) => {
+        const csrfToken = getCsrfToken();
+        const headers = new Headers({ Accept: 'text/event-stream' });
+        if (csrfToken) headers.set('X-Agy-Dart-Token', csrfToken);
+        return fetch('/api/island-stream', { headers, signal });
+      };
+
+      const connectLoop = async () => {
+        if (!framelessSseRunning) return;
+        const controller = new AbortController();
+        framelessSseAbortController = controller;
+        try {
+          const res = await openIslandEventStream(controller.signal);
+          if (!res || !res.ok || !res.body || typeof res.body.getReader !== 'function') {
+            scheduleReconnect();
+            return;
+          }
+          framelessSseBackoffMs = 1000;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          while (framelessSseRunning) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split(/\r?\n/);
+              buffer = lines.pop() || '';
+              for (const line of lines) {
+                if (!line.startsWith('data:')) continue;
+                const rawJson = line.slice(5).trim();
+                if (!rawJson) continue;
+                let parsed = null;
+                try {
+                  parsed = JSON.parse(rawJson);
+                } catch {}
+                if (parsed) {
+                  try {
+                    applyIslandStreamPayload(parsed);
+                  } catch (applyErr) {
+                    console.error('Failed to apply island stream payload', applyErr);
+                  }
+                }
+              }
+            }
+          }
+          scheduleReconnect();
+        } catch {
+          if (framelessSseRunning) scheduleReconnect();
+        } finally {
+          if (framelessSseAbortController === controller) {
+            framelessSseAbortController = null;
+          }
+        }
+      };
+
+      void connectLoop();
+    }
+
+    function bindFramelessIslandListeners() {
+      if (!isFramelessIslandMode() || framelessListenersBound || typeof document === 'undefined') return;
+      framelessListenersBound = true;
+      const rootEl = document.documentElement;
+      if (rootEl && typeof rootEl.addEventListener === 'function') {
+        framelessMouseEnterHandler = () => {
+          if (framelessHoverCollapseTimer !== null) {
+            clearTimeout(framelessHoverCollapseTimer);
+            framelessHoverCollapseTimer = null;
+          }
+          if (!framelessIslandExpanded && framelessHoverExpandTimer === null) {
+            framelessHoverExpandTimer = setTimeout(() => {
+              framelessHoverExpandTimer = null;
+              expandFramelessIsland({ lock: false });
+            }, 110);
+          }
+        };
+        framelessMouseLeaveHandler = () => {
+          if (framelessHoverExpandTimer !== null) {
+            clearTimeout(framelessHoverExpandTimer);
+            framelessHoverExpandTimer = null;
+          }
+          if (framelessIslandExpanded && !framelessIslandLocked && framelessHoverCollapseTimer === null) {
+            framelessHoverCollapseTimer = setTimeout(() => {
+              framelessHoverCollapseTimer = null;
+              collapseFramelessIsland({ force: false });
+            }, 260);
+          }
+        };
+        rootEl.addEventListener('mouseenter', framelessMouseEnterHandler);
+        rootEl.addEventListener('mouseleave', framelessMouseLeaveHandler);
+      }
+      if (typeof document.addEventListener === 'function') {
+        framelessExternalClickHandler = (ev) => {
+          if (!ev || !getFramelessNativeBridge()) return;
+          let node = ev.target || null;
+          while (node && node.tagName && String(node.tagName).toUpperCase() !== 'A') {
+            node = node.parentElement || null;
+          }
+          if (!node) return;
+          const href = typeof node.getAttribute === 'function' ? String(node.getAttribute('href') || '').trim() : String(node.href || '').trim();
+          if (!href || !/^https?:\/\//i.test(href)) return;
+          try {
+            const targetOrigin = new URL(href).origin;
+            const curOrigin = window?.location?.href ? new URL(window.location.href).origin : '';
+            if (!curOrigin || targetOrigin !== curOrigin) {
+              if (typeof ev.preventDefault === 'function') ev.preventDefault();
+              postFramelessIslandMessage({ type: 'openExternal', url: href });
+            }
+          } catch {}
+        };
+        document.addEventListener('click', framelessExternalClickHandler, true);
+      }
+      const fold = document.getElementById('appearance-menu-fold');
+      if (fold && typeof fold.addEventListener === 'function') {
+        framelessAppearanceToggleHandler = () => {
+          if (isFramelessIslandMode() && framelessIslandExpanded) {
+            scheduleFramelessBoundsRecheck(24);
+          }
+        };
+        fold.addEventListener('toggle', framelessAppearanceToggleHandler);
+      }
+      const shell = typeof document.querySelector === 'function' ? document.querySelector('.shell') : null;
+      if (shell && typeof ResizeObserver === 'function') {
+        try {
+          framelessResizeObserver = new ResizeObserver(() => {
+            if (isFramelessIslandMode() && framelessIslandExpanded) {
+              syncFramelessIslandBounds({ animate: false });
+            }
+          });
+          framelessResizeObserver.observe(shell);
+        } catch {
+          framelessResizeObserver = null;
+        }
+      }
+    }
+
+    function unbindFramelessIslandListeners() {
+      const rootEl = typeof document !== 'undefined' ? document.documentElement : null;
+      if (rootEl && typeof rootEl.removeEventListener === 'function') {
+        if (framelessMouseEnterHandler) rootEl.removeEventListener('mouseenter', framelessMouseEnterHandler);
+        if (framelessMouseLeaveHandler) rootEl.removeEventListener('mouseleave', framelessMouseLeaveHandler);
+      }
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function' && framelessExternalClickHandler) {
+        document.removeEventListener('click', framelessExternalClickHandler, true);
+      }
+      const fold = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+        ? document.getElementById('appearance-menu-fold')
+        : null;
+      if (fold && typeof fold.removeEventListener === 'function' && framelessAppearanceToggleHandler) {
+        fold.removeEventListener('toggle', framelessAppearanceToggleHandler);
+      }
+      framelessMouseEnterHandler = null;
+      framelessMouseLeaveHandler = null;
+      framelessExternalClickHandler = null;
+      framelessAppearanceToggleHandler = null;
+      framelessListenersBound = false;
     }
 
     let bridgedHostConvId = '';
@@ -912,6 +1529,7 @@
         }
       }
       updatePopoutHandoffControls();
+      renderFramelessCapsule();
     }
 
     function setElClass(el, cls, active) {
@@ -982,6 +1600,7 @@
         }
       }
       updatePopoutHandoffControls();
+      renderFramelessControls();
     }
 
     function resolveCompactCommandText(snap, lang) {
@@ -1219,6 +1838,12 @@
       renderPopoutControls();
       renderAutoFollowChip(cachedWatchdog);
       if (!isPopoutCompanionMode()) return;
+      if (isFramelessIslandMode()) {
+        bindFramelessIslandListeners();
+        renderFramelessControls();
+        renderFramelessCapsule();
+        syncFramelessIslandBounds({ animate: false, force: true });
+      }
       try {
         const res = await apiFetch('/api/popout', {
           method: 'POST',
@@ -1232,6 +1857,29 @@
           if (typeof data.showQuota === 'boolean') {
             popoutShowQuota = data.showQuota;
             if (typeof renderQuotaUi === 'function') renderQuotaUi();
+          }
+          if (typeof data.hostOnly === 'boolean') framelessHostOnly = data.hostOnly;
+          if (typeof data.autoLaunch === 'boolean') framelessAutoLaunch = data.autoLaunch;
+          if (Number.isFinite(Number(data.prefsSeq))) framelessLastPrefsSeq = Number(data.prefsSeq);
+          if (Number.isFinite(Number(data.focusSeq))) framelessLastFocusSeq = Number(data.focusSeq);
+          if (isFramelessIslandMode()) {
+            const initTheme = data.theme === 'mocha' ? 'mocha' : data.theme === 'light' ? 'light' : '';
+            const rawInitPal = typeof data.palette === 'string' ? data.palette.trim().toLowerCase() : '';
+            const initPalette =
+              rawInitPal && typeof PALETTE_ORDER !== 'undefined' && Array.isArray(PALETTE_ORDER) && PALETTE_ORDER.includes(rawInitPal)
+                ? rawInitPal
+                : '';
+            if (initTheme && typeof applyThemeMode === 'function' && resolveEffectiveTheme(currentThemeMode) !== initTheme) {
+              applyThemeMode(initTheme, false, { skipPopoutSync: true });
+            }
+            if (initPalette && typeof applyPaletteMode === 'function' && currentPaletteMode !== initPalette) {
+              applyPaletteMode(initPalette, false, { skipPopoutSync: true });
+            }
+            if ((data.lang === 'zh' || data.lang === 'en') && data.lang !== currentLang && typeof setLanguage === 'function') {
+              setLanguage(data.lang, false);
+            }
+            postFramelessIslandMessage({ type: 'setPin', enabled: popoutAlwaysOnTop });
+            postFramelessIslandMessage({ type: 'setHostOnly', enabled: framelessHostOnly });
           }
           const seededFocus = data.lastHostFocused && typeof data.lastHostFocused === 'object' ? data.lastHostFocused : null;
           const seededId = seededFocus && isValidSwitcherConvId(seededFocus.conversationId)
@@ -1260,11 +1908,22 @@
             }
           }
           renderPopoutControls();
-          if (popoutAlwaysOnTopSupported && typeof syncPopoutWindowChromeTheme === 'function') {
+          if (isFramelessIslandMode()) {
+            if (typeof syncThemeColorMeta === 'function') {
+              const chromeState = syncThemeColorMeta();
+              if (chromeState && chromeState.palette && chromeState.theme) {
+                lastSyncedPopoutChromeKey = `${chromeState.palette}:${chromeState.theme}`;
+              }
+            }
+          } else if (popoutAlwaysOnTopSupported && typeof syncPopoutWindowChromeTheme === 'function') {
             syncPopoutWindowChromeTheme(true);
           }
         }
-      } catch {}
+      } catch {} finally {
+        if (isFramelessIslandMode()) {
+          void startFramelessIslandStream();
+        }
+      }
     }
 
     async function openPopoutCompanion() {
@@ -1361,6 +2020,9 @@
           }
           if (data.ok) {
             popoutAlwaysOnTop = typeof data.alwaysOnTop === 'boolean' ? data.alwaysOnTop : Boolean(data.pinned);
+            if (isFramelessIslandMode()) {
+              postFramelessIslandMessage({ type: 'setPin', enabled: popoutAlwaysOnTop });
+            }
           }
         }
       } catch (e) {
@@ -2326,16 +2988,23 @@
         activeCutoff = s.conversationCutoffBytes !== undefined && s.conversationCutoffBytes !== null ? s.conversationCutoffBytes : (s.cutoffBytes ?? DEFAULT_CUTOFF_VAL);
       }
 
+      if (!cutoffSelect) {
+        renderGateReadCutoff(activeCutoff, s);
+        renderCutoffOverrideBadge(activeCutoff, s);
+        return;
+      }
+
       const targetVal = String(activeCutoff);
       let matched = false;
       const existingCustom = typeof cutoffSelect.querySelector === 'function'
         ? cutoffSelect.querySelector('option[data-custom-cutoff="1"]')
         : null;
-      for (const opt of cutoffSelect.options) {
+      const cutoffOptions = cutoffSelect.options ? Array.from(cutoffSelect.options) : [];
+      for (const opt of cutoffOptions) {
         if (opt.value === '46080') opt.textContent = t('cutoffHostCap');
         else if (opt.value === '0') opt.textContent = t('cutoffNone');
       }
-      for (const opt of cutoffSelect.options) {
+      for (const opt of cutoffOptions) {
         if (opt.value === targetVal && !(opt.dataset && opt.dataset.customCutoff === '1')) {
           cutoffSelect.value = targetVal;
           matched = true;
@@ -4318,6 +4987,7 @@
         }
       }
       renderManualWarmControls(snap, false);
+      renderFramelessCapsule();
     }
 
     function syncKvTtlState(kv) {
@@ -4377,6 +5047,9 @@
 
     async function copyTextToClipboard(text) {
       if (!text) return false;
+      if (isFramelessIslandMode() && postFramelessIslandMessage({ type: 'copyText', text: String(text) })) {
+        return true;
+      }
       let copied = false;
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
         try {
@@ -6866,6 +7539,7 @@
       }
 
       renderSynthesizedContextSummary();
+      renderFramelessCapsule();
       updateHandoffButtonStyle(
         kvTurnActive &&
           (kv.compactAdvice === 'opportunistic_cold_compact' || kv.compactAdvice === 'high_reasoning_purify')
@@ -10817,6 +11491,9 @@
           popEl.title = tip;
           popEl.setAttribute('aria-busy', isRefreshing ? 'true' : 'false');
         }
+        if (isFramelessIslandMode() && framelessIslandExpanded) {
+          scheduleFramelessBoundsRecheck(24);
+        }
       }
 
       const crossed =
@@ -11255,6 +11932,24 @@
         containerRevealObserver.disconnect();
         containerRevealObserver = null;
       }
+      stopFramelessIslandStream();
+      if (framelessHoverExpandTimer !== null) {
+        clearTimeout(framelessHoverExpandTimer);
+        framelessHoverExpandTimer = null;
+      }
+      if (framelessHoverCollapseTimer !== null) {
+        clearTimeout(framelessHoverCollapseTimer);
+        framelessHoverCollapseTimer = null;
+      }
+      if (framelessResizeTimer !== null) {
+        clearTimeout(framelessResizeTimer);
+        framelessResizeTimer = null;
+      }
+      if (framelessResizeObserver && typeof framelessResizeObserver.disconnect === 'function') {
+        framelessResizeObserver.disconnect();
+        framelessResizeObserver = null;
+      }
+      unbindFramelessIslandListeners();
       lastContainerWasHidden = false;
       lastWakeupStartedMs = 0;
       lastWakeupTargetKey = '';
@@ -11290,6 +11985,10 @@
       initSectionJumpSpy();
       initContainerRevealObserver();
       bindHostSwitchListeners();
+      if (isFramelessIslandMode()) {
+        bindFramelessIslandListeners();
+        void startFramelessIslandStream();
+      }
       triggerWakeupRefresh({ forcePreempt: true });
     }
 

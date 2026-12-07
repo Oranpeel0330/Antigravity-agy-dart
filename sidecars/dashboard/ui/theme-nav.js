@@ -314,7 +314,7 @@
       appearanceMenu.update();
     }
 
-    function applyPaletteMode(palette, persist = false) {
+    function applyPaletteMode(palette, persist = false, opts = null) {
       const next = normalizePaletteMode(palette);
       currentPaletteMode = next;
       try {
@@ -349,7 +349,14 @@
       }
       updatePaletteButton();
       updateTurnsLegend();
-      syncPopoutWindowChromeTheme(false, { allowMainDashboard: Boolean(persist) });
+      if (opts && opts.skipPopoutSync) {
+        syncThemeColorMeta();
+      } else {
+        syncPopoutWindowChromeTheme(false, { allowMainDashboard: Boolean(persist) });
+      }
+      if (typeof syncFramelessIslandBounds === 'function') {
+        syncFramelessIslandBounds({ animate: false });
+      }
       if (persist) {
         invalidateSectionJumpWidthCache();
         scheduleSectionJumpLayout();
@@ -467,7 +474,14 @@
         } catch {}
       }
       updateThemeButton();
-      syncPopoutWindowChromeTheme(false, { allowMainDashboard: Boolean(persist || (opts && opts.syncPopout)) });
+      if (opts && opts.skipPopoutSync) {
+        syncThemeColorMeta();
+      } else {
+        syncPopoutWindowChromeTheme(false, { allowMainDashboard: Boolean(persist || (opts && opts.syncPopout)) });
+      }
+      if (typeof syncFramelessIslandBounds === 'function') {
+        syncFramelessIslandBounds({ animate: false });
+      }
     }
 
     let themeMediaQuery = null;
@@ -500,8 +514,22 @@
     let appearanceMenuBound = false;
 
     function initThemeSync() {
-      applyThemeMode(readSavedThemeMode(), false);
-      applyPaletteMode(readSavedPaletteMode(), false);
+      let initialTheme = readSavedThemeMode();
+      let initialPalette = readSavedPaletteMode();
+      try {
+        if (typeof window !== 'undefined' && typeof URLSearchParams === 'function') {
+          const params = new URLSearchParams((window.location && window.location.search) || '');
+          if (params.get('popout') === '1' && params.get('frameless') === '1') {
+            const qTheme = String(params.get('theme') || '').trim().toLowerCase();
+            if (qTheme === 'light' || qTheme === 'mocha') initialTheme = qTheme;
+            const qPalette = String(params.get('palette') || '').trim().toLowerCase();
+            if (PALETTE_ORDER.includes(qPalette)) initialPalette = qPalette;
+          }
+        }
+      } catch {}
+      currentPaletteMode = normalizePaletteMode(initialPalette);
+      applyThemeMode(initialTheme, false);
+      applyPaletteMode(initialPalette, false);
       appearanceMenu.bindEvents();
       if (!paletteStorageSyncBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
         paletteStorageSyncBound = true;

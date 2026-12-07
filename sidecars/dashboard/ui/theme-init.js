@@ -13,19 +13,48 @@
         var dark = mode === 'mocha' || (mode === 'auto' && typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches);
         var root = document.documentElement;
         var isPopout = false;
+        var isFrameless = false;
+        var initialLang = '';
+        if (typeof window !== 'undefined' && typeof URLSearchParams === 'function') {
+          var params = new URLSearchParams((window.location && window.location.search) || '');
+          if (params.get('popout') === '1') {
+            isPopout = true;
+          }
+          if (params.get('frameless') === '1') {
+            isFrameless = true;
+          }
+          if (isFrameless) {
+            var qTheme = String(params.get('theme') || '').trim().toLowerCase();
+            if (qTheme === 'light' || qTheme === 'mocha') {
+              mode = qTheme;
+              dark = qTheme === 'mocha';
+            }
+            var qPalette = String(params.get('palette') || '').trim().toLowerCase();
+            if (qPalette === 'classic' || qPalette === 'sakura' || qPalette === 'unit00' || qPalette === 'kairos' || qPalette === 'pandora' || qPalette === 'echo3' || qPalette === 'candy' || qPalette === 'macaron') {
+              palette = qPalette;
+            }
+            var qLang = String(params.get('lang') || '').trim().toLowerCase();
+            if (qLang === 'zh' || qLang === 'en') {
+              initialLang = qLang;
+            }
+          }
+        }
         if (root) {
           if (root.dataset) root.dataset.themeMode = mode;
           root.setAttribute('data-theme', dark ? 'mocha' : 'light');
           root.setAttribute('data-palette', palette);
+          if (initialLang) {
+            root.setAttribute('lang', initialLang);
+          }
           if (typeof root.getAttribute === 'function' && root.getAttribute('data-popout') === '1') {
             isPopout = true;
           }
-          if (typeof window !== 'undefined' && typeof URLSearchParams === 'function') {
-            var params = new URLSearchParams((window.location && window.location.search) || '');
-            if (params.get('popout') === '1') {
-              isPopout = true;
-              root.setAttribute('data-popout', '1');
-            }
+          if (isPopout) {
+            root.setAttribute('data-popout', '1');
+          }
+          if (isPopout && isFrameless) {
+            root.setAttribute('data-frameless', '1');
+            root.setAttribute('data-island-state', 'collapsed');
           }
         }
         var themeColor = palette === 'classic'

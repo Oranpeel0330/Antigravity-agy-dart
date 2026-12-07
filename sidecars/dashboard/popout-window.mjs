@@ -2070,6 +2070,7 @@ export async function openPopoutCompanionWindow(
     conversationId = undefined,
     parentPid = undefined,
     crashLogPath = undefined,
+    lockPath = undefined,
     allowNativeIsland = true,
     allowNativeExe = true,
     onIslandSpawned = null,
@@ -2142,7 +2143,15 @@ export async function openPopoutCompanionWindow(
     const safeLang = String(lang || "").trim().toLowerCase() === "en" ? "en" : "zh";
     const safeParentPid = Number.isInteger(parentPid) && parentPid > 1 ? String(parentPid) : "";
     const safeLogPath = sanitizeIslandLogPath(crashLogPath, platform);
+    const defaultMacLockPath =
+      spec.browser === "macos-wkwebview"
+        ? sanitizeIslandLogPath(lockPath || env?.AGY_DART_ISLAND_LOCK_PATH || "", "darwin")
+        : "";
     framelessUrl.searchParams.set("lang", safeLang);
+    if (spec.browser === "macos-wkwebview") {
+      framelessUrl.searchParams.set("theme", safeTheme);
+      framelessUrl.searchParams.set("palette", safePalette);
+    }
     const islandEnv = {
       ...env,
       AGY_DART_ISLAND_API_BASE: apiBase,
@@ -2159,12 +2168,14 @@ export async function openPopoutCompanionWindow(
       AGY_DART_ISLAND_HEIGHT: String(safeH),
       ...(safeParentPid ? { AGY_DART_ISLAND_PARENT_PID: safeParentPid } : {}),
       ...(safeLogPath ? { AGY_DART_ISLAND_LOG_PATH: safeLogPath } : {}),
+      ...(defaultMacLockPath ? { AGY_DART_ISLAND_LOCK_PATH: defaultMacLockPath } : {}),
       ...(typeof conversationId === "string" && conversationId.trim()
         ? { AGY_DART_ISLAND_CONV_ID: conversationId.trim().slice(0, 128) }
         : {})
     };
     if (!safeParentPid) delete islandEnv.AGY_DART_ISLAND_PARENT_PID;
     if (!safeLogPath) delete islandEnv.AGY_DART_ISLAND_LOG_PATH;
+    if (!defaultMacLockPath && spec.browser === "macos-wkwebview") delete islandEnv.AGY_DART_ISLAND_LOCK_PATH;
     const retryOnIslandSpawnFailure = () => {
       const retryBaseOpts = {
         width: safeW,
@@ -2184,6 +2195,7 @@ export async function openPopoutCompanionWindow(
         conversationId,
         parentPid,
         crashLogPath,
+        lockPath,
         onIslandSpawned,
         configureAfterLaunch,
         profileDir,

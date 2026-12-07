@@ -1,7 +1,7 @@
 # agy-dart Repository Guide
 
 ## Architecture
-- Zero-dependency Node.js ESM (`>=22`, `node:sqlite`) Antigravity plugin uniting `fast/` (`agy-dart_fast` MCP), `context/` (`agy-dart_context` MCP + SQLite FTS5), `hooks/` (5 lifecycle hooks), `sidecars/dashboard/` (live Aux Pane UI + Stall Watchdog + `popout-island-win.ps1` fallback), and `native/island-win/` (C++20 `/MT` software Direct2D Windows island shipped as a standalone Release `.exe`).
+- Zero-dependency Node.js ESM (`>=22`, `node:sqlite`) Antigravity plugin uniting `fast/` (`agy-dart_fast` MCP), `context/` (`agy-dart_context` MCP + SQLite FTS5), `hooks/` (5 lifecycle hooks), `sidecars/dashboard/` (live Aux Pane UI + Stall Watchdog + `popout-island-win.ps1` WPF fallback + `popout-island-mac.js` AppKit/WKWebView Dynamic Island), and `native/island-win/` (C++20 `/MT` software Direct2D Windows island shipped as a standalone Release `.exe`).
 
 ## Directory Boundaries
 - `rules/AGENTS.md`: End-user always-on prefix (strict `prefix:budget`); **never** mix repo dev notes here.
