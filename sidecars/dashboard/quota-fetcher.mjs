@@ -24,6 +24,29 @@ export const DEFAULT_QUOTA_PERSISTED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const QUOTA_REQUEST_ALLOWED_KEYS = new Set(["refresh", "reason"]);
 const QUOTA_REQUEST_ALLOWED_REASONS = new Set(["manual", "reset_crossed"]);
 const EPOCH_RESET_FLOOR_MS = 86_400_000; // Treat 1970-01-01 sentinel as unused / no active countdown
+const UNAVAILABLE_QUOTA_ERROR_RE =
+  /api[_ -]?key|enterprise|no account quota|authentication required|not logged in|eligibility check failed|not eligible|account ineligible|not currently available in your location/i;
+
+function isUnavailableQuotaError(text) {
+  return typeof text === "string" && text.length > 0 && UNAVAILABLE_QUOTA_ERROR_RE.test(text);
+}
+
+/**
+ * Build child env for background `agy -p "/usage"` probes with `AGY_CLI_DISABLE_AUTO_UPDATE=true`
+ * so `agy.exe` skips spawning `--bg-updater` -> `--version` (which flashes an unhidden Windows console).
+ */
+function buildQuotaExecEnv(baseEnv = process.env) {
+  const out = {};
+  if (baseEnv && typeof baseEnv === "object") {
+    for (const [key, value] of Object.entries(baseEnv)) {
+      if (value !== undefined && key.toUpperCase() !== "AGY_CLI_DISABLE_AUTO_UPDATE") {
+        out[key] = value;
+      }
+    }
+  }
+  out.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  return out;
+}
 
 export function isQuotaTestRuntime(env = process.env) {
   if (env && typeof env === "object" && env.NODE_TEST_CONTEXT) return true;
@@ -268,8 +291,9 @@ export function parseAgyUsageOutput(rawStdout, { nowMs = Date.now() } = {}) {
   }
 
   if (parsed.status && parsed.status !== "SUCCESS") {
-    const errText = typeof parsed.error === "string" ? parsed.error.trim().slice(0, 120) : "";
-    const unavailable = /api[_ -]?key|enterprise|no account quota|authentication required|not logged in/i.test(errText);
+    const rawErrText = typeof parsed.error === "string" ? parsed.error.trim() : "";
+    const errText = rawErrText.slice(0, 120);
+    const unavailable = isUnavailableQuotaError(rawErrText);
     return {
       ok: false,
       status: unavailable ? "unavailable" : "error",
@@ -535,7 +559,8 @@ export function createQuotaCoordinator({
       timeout: timeoutMs,
       maxBuffer: DEFAULT_QUOTA_MAX_BUFFER_BYTES,
       windowsHide: true,
-      encoding: "utf8"
+      encoding: "utf8",
+      env: buildQuotaExecEnv(env)
     });
 
     const parsed = parseAgyUsageOutput(stdout, { nowMs: nowFn() });
@@ -554,13 +579,13 @@ export function createQuotaCoordinator({
     const isNotFound = errCode === "ENOENT";
     const isExit2 = errCode === 2 || err?.status === 2;
     const isTimeout = Boolean(err?.killed || errCode === "ETIMEDOUT");
-    const stderrHint = typeof stderr === "string" ? stderr.trim().slice(0, 120) : "";
+    const rawStderr = typeof stderr === "string" ? stderr.trim() : "";
 
     if (isNotFound) {
       state.status = "not_installed";
       state.lastError = "";
       state.stale = hasActivePoolBucket(state.gemini);
-    } else if (parsed.status === "unavailable" || isExit2 || /api[_ -]?key|enterprise|authentication required|not logged in/i.test(stderrHint)) {
+    } else if (parsed.status === "unavailable" || isExit2 || isUnavailableQuotaError(rawStderr)) {
       state.status = "unavailable";
       state.lastError = "";
       state.gemini = null;
