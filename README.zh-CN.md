@@ -15,8 +15,10 @@
 [![Security Policy](https://img.shields.io/badge/Security-Policy-818cf8.svg)](SECURITY.md)
 [![Glama MCP](https://glama.ai/mcp/servers/zou172866/agy-dart/badges/score.svg)](https://glama.ai/mcp/servers/zou172866/agy-dart)
 [![Clones](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zou172866/repo-traffic-archive/main/badges/Antigravity-agy-dart.json)](https://github.com/zou172866/repo-traffic-archive)
+[![Sponsor](https://img.shields.io/badge/Sponsor-❤_赞助支持-ec4899.svg)](#赞助与支持)
+[![WeChat](https://img.shields.io/badge/微信交流_&_定制-zhijianzhizou-07c160.svg)](#社群交流与定制合作)
 
-[怎么安装](#怎么安装) · [更新日志](#更新日志) · [安全说明](SECURITY.md) · [开源致谢](THIRD_PARTY_NOTICES.md)
+[怎么安装](#怎么安装) · [赞助支持](#赞助与支持) · [交流群与定制](#社群交流与定制合作) · [搭配 agy-cmd](https://github.com/zou172866/Antigravity-agy-cmd) · [更新日志](#更新日志) · [安全说明](SECURITY.md) · [开源致谢](THIRD_PARTY_NOTICES.md)
 
 </div>
 
@@ -79,13 +81,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.3/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.3/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +95,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.2 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.3 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +176,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.21.3
+
+- **修好原生灵动岛点击复制与调参按钮没反应的问题**：修复 Win32 鼠标捕获释放顺序（`WM_LBUTTONUP` 提前触发 `WM_CAPTURECHANGED` 清空按压目标）导致「复制 `/compact`」「复制交接提示」和保活 `−`/`+` 按钮点击失效的问题，并加固了 `WinHTTP` 并发退出时的句柄生命周期保护。
+- **修好 Antigravity 2.0 跑完 `/compact` 后水位条“一点没压下去”的问题**：兼容宿主包裹的 `<USER_REQUEST>` 标签与 Antigravity 2.0 新增的 `CHECKPOINT`（`# Resuming from a compaction`）压缩节点；刚压完上下文还没发下一句话时，右侧面板和灵动岛就会立即回落到压缩后真实水位并重置缓存热度，不再卡在压缩前的虚高数值。
+- **交接约束提取更准、清理数据真正释放硬盘空间**：优化交接提示对多反引号代码段与混合列表句的拆分精度并消除正则回溯卡顿；补齐 `ctx_purge` 与面板清理对全文索引（FTS5）的联动删除及 `VACUUM` / WAL 截断空间回收反馈。
+- **敏感文件防护加固与全仓开源思源黑体统一**：读文件钩子在放行局部读取前统一展开 `~` / `$HOME` / `%USERPROFILE%` 等环境变量路径，收紧 Heredoc 命令审查与工作区越界校验，并将剩余架构 SVG、面板样式与诊断页字体全面统一为开源 `Source Han Sans CN`（思源黑体 CN）。
 
 ### v1.21.2
 
@@ -568,6 +577,51 @@ npm run cache:simulate
 - **审阅简报**（`AI_REVIEW_BRIEF.md`）：改完核心代码或测试后，跑一遍 `node scripts/gen-review-brief.mjs --write` 自动更新行数和测试数，再用 `npm run brief:check` 确认通过。
 
 </details>
+
+---
+
+## 黄金搭档：搭配 `agy-cmd` 一起使用
+
+`agy-dart` 负责**省 Token、稳缓存与盯防后台偷烧额度**；同作者开源的姊妹插件 [**`agy-cmd`**](https://github.com/zou172866/Antigravity-agy-cmd) 负责**任务自动选轨、测试未过拦截停机、卡壳自动换视角排查与只读审批防偷跑**。两款插件同样零第三方依赖，装在一起互补护航。
+
+---
+
+## 赞助与支持
+
+### 企业品牌展位（Sponsors · 虚位以待）
+
+`agy-dart` 的用户高度集中于高频使用 **Google Antigravity、Claude Code、Codex** 的重度 AI 开发者与技术团队负责人。欢迎大模型 API 平台、算力厂商与开发者工具品牌按月投放品牌 Logo 与直达链接：
+
+| 🥇 首席合作伙伴（虚位以待） | 🥈 金牌赞助位（虚位以待） | 🥈 金牌赞助位（虚位以待） |
+| :---: | :---: | :---: |
+| **[在此展示您的品牌 Logo 与官网](mailto:mr.prj@qq.com?subject=agy-dart%20Sponsor)**<br/><sub>精准触达高频 AI 编程重度用户</sub> | **[虚位以待 · 点击洽谈](mailto:mr.prj@qq.com?subject=agy-dart%20Sponsor)**<br/><sub>README 中英文双语同步展示</sub> | **[虚位以待 · 点击洽谈](mailto:mr.prj@qq.com?subject=agy-dart%20Sponsor)**<br/><sub>支持品牌曝光与联合实战测评</sub> |
+
+> 品牌赞助洽谈：邮箱 [`mr.prj@qq.com`](mailto:mr.prj@qq.com) 或添加微信 `zhijianzhizou`（请备注 `Sponsor`）。
+
+### 个人赞赏支持
+
+本项目由独立开发者维护并持续跟进 Antigravity 版本兼容。倘若 `agy-dart` 替你守住了 5 小时配额、省下了真金白银的 Token 账单，欢迎请作者喝杯咖啡：
+
+<details>
+<summary><strong>☕ 点击展开微信赞赏收款码</strong></summary>
+<br/>
+<p align="left">
+  <img src=".github/assets/wechat-tip.png" width="220" alt="微信赞赏收款码" />
+</p>
+<!-- 后续开通爱发电后可在此补充链接：也欢迎通过 [爱发电](https://afdian.com/a/你的主页) 支持持续更新 -->
+</details>
+
+---
+
+## 社群交流与定制合作
+
+- **开发者微信交流群**：添加作者微信 **`zhijianzhizou`**（请备注 `Antigravity` 或 `agy`），拉你进「**AI 编程省流与 Agent 实战交流群**」，第一时间获取额度优化技巧、多智能体工作流实战经验与版本更新动态。
+  <!-- 后续导出固定群二维码或公众号二维码后可在此展示：<img src=".github/assets/wechat-group.png" width="200" alt="微信交流群" /> -->
+- **企业工作流定制与技术顾问**：承接以下商业交付与咨询服务：
+  1. **团队级 AI 编码工作流落地**：针对 Google Antigravity / Claude Code / Codex 的上下文省流架构、团队统一规则门禁与配额成本优化；
+  2. **私有 MCP Server & 高阶 Skills 定制开发**：连接企业内部业务库、防幻觉知识工程及自动化内容/代码生产管线定制；
+  3. **企业内训与一对一技术顾问**：帮助研发或内容团队快速跑通高确定性的 AI Agent 生产闭环。
+  - **商务联系**：邮箱 [`mr.prj@qq.com`](mailto:mr.prj@qq.com) ｜ 微信 **`zhijianzhizou`**（请备注 `商务合作`）。
 
 ---
 

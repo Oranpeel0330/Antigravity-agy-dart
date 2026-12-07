@@ -15,8 +15,10 @@ Zero extra dependencies · Works automatically in the background · Built-in rig
 [![Security Policy](https://img.shields.io/badge/Security-Policy-818cf8.svg)](SECURITY.md)
 [![Glama MCP](https://glama.ai/mcp/servers/zou172866/agy-dart/badges/score.svg)](https://glama.ai/mcp/servers/zou172866/agy-dart)
 [![Clones](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zou172866/repo-traffic-archive/main/badges/Antigravity-agy-dart.json)](https://github.com/zou172866/repo-traffic-archive)
+[![Sponsor](https://img.shields.io/badge/Sponsor-❤_Support-ec4899.svg)](#sponsors--support)
+[![Contact](https://img.shields.io/badge/Custom_MCP_&_Consulting-mr.prj%40qq.com-07c160.svg)](#community--custom-workflows)
 
-[How to Install](#how-to-install) · [Changelog](#changelog) · [Security](SECURITY.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
+[How to Install](#how-to-install) · [Sponsors](#sponsors--support) · [Community & Consulting](#community--custom-workflows) · [Pair with agy-cmd](https://github.com/zou172866/Antigravity-agy-cmd) · [Changelog](#changelog) · [Security](SECURITY.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 
 </div>
 
@@ -79,13 +81,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.3/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.3/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +95,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.21.2 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.21.3 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +176,13 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.21.3
+
+- **Fixed Windows Dynamic Island button clicks**: Fixed a Win32 mouse-capture release ordering bug (`WM_LBUTTONUP` / `WM_CAPTURECHANGED`) that prevented **Copy `/compact`**, **Copy Handoff Prompt**, and keepalive `−`/`+` buttons from firing on click, and hardened concurrent `WinHTTP` stream/request handle shutdown.
+- **Fixed Antigravity 2.0 `/compact` detection & immediate context drop**: Unwrapped host `<USER_REQUEST>` tags around `/compact` and added Antigravity 2.0 `CHECKPOINT` (`# Resuming from a compaction`) support so the Sidecar and Dynamic Island drop the context gauge and reset cache warmth right after compaction instead of staying stuck at pre-compaction levels until the next reply.
+- **Smarter Handoff constraints & real SQLite/FTS5 space reclaim**: Improved multi-backtick code masking and mixed bullet splitting in Handoff Prompt extraction without regex backtracking stalls, and ensured `ctx_purge` and dashboard maintenance cascade FTS5 deletions and report WAL/VACUUM disk reclaim accurately.
+- **Tighter file/command guards & unified open-source font**: Expanded `~` / `$HOME` / `%USERPROFILE%` / temp env paths in sensitive-file guards before partial-read checks, hardened heredoc command inspection and workspace root boundaries, and unified remaining SVG, CSS, and diagnostics views strictly on `Source Han Sans CN`.
 
 ### v1.21.2
 
@@ -568,6 +577,49 @@ After adding, removing, or editing modules or tests, keep these three places in 
 - **Review brief** (`AI_REVIEW_BRIEF.md`): after changing tracked source files or test counts, run `node scripts/gen-review-brief.mjs --write` to refresh the numbers, then verify with `npm run brief:check`.
 
 </details>
+
+---
+
+## Companion Plugin: Pair with `agy-cmd`
+
+While `agy-dart` protects your **token budget, KV cache, and 5-hour quota**, its zero-dependency companion plugin [**`agy-cmd`**](https://github.com/zou172866/Antigravity-agy-cmd) adds **scope-aware task routing, Stop-hook auto-retry on failing tests, fresh-perspective stuck recovery, and hard Plan Mode approval guards**. They are built to run side by side.
+
+---
+
+## Sponsors & Support
+
+### Corporate Sponsors (Slots Open)
+
+`agy-dart` reaches active **Google Antigravity, Claude Code, and Codex** power users and engineering leads who care deeply about token efficiency and agent reliability. Monthly logo & link placements are available in both English and Chinese READMEs:
+
+| 🥇 Premier Partner (Open) | 🥈 Gold Sponsor (Open) | 🥈 Gold Sponsor (Open) |
+| :---: | :---: | :---: |
+| **[Place Your Brand Logo & Link Here](mailto:mr.prj@qq.com?subject=agy-dart%20Sponsor)**<br/><sub>Reach heavy AI coding developers</sub> | **[Slot Available · Inquire](mailto:mr.prj@qq.com?subject=agy-dart%20Sponsor)**<br/><sub>Featured in EN & ZH READMEs</sub> | **[Slot Available · Inquire](mailto:mr.prj@qq.com?subject=agy-dart%20Sponsor)**<br/><sub>Direct visibility to Agent builders</sub> |
+
+> Sponsorship inquiries: [`mr.prj@qq.com`](mailto:mr.prj@qq.com) or WeChat `zhijianzhizou` (note `Sponsor`).
+
+### Individual Support
+
+`agy-dart` is independently maintained to keep pace with frequent Antigravity updates. If it saved your 5-hour quota or cut your token bills, feel free to buy the author a coffee:
+
+<details>
+<summary><strong>☕ Tip via WeChat Pay (QR Code)</strong></summary>
+<br/>
+<p align="left">
+  <img src=".github/assets/wechat-tip.png" width="220" alt="WeChat Pay Tip QR Code" />
+</p>
+</details>
+
+---
+
+## Community & Custom Workflows
+
+- **Developer WeChat Group**: Add WeChat **`zhijianzhizou`** (note `Antigravity` or `agy`) to join the **AI Coding Efficiency & Agent Workflow Group** for quota-saving tips, multi-agent setups, and release updates.
+- **Custom MCP / Skills & Team Consulting**: Available for commercial engagements:
+  1. **Team AI Coding Architecture**: Context optimization, guardrails, and quota cost governance across Google Antigravity, Claude Code, and Codex;
+  2. **Custom MCP Servers & Production Skills**: Private internal tool integrations, anti-hallucination knowledge pipelines, and automated delivery workflows;
+  3. **Advisory & Team Workshops**: Practical onboarding for engineering and content teams adopting agentic workflows.
+  - **Business Contact**: [`mr.prj@qq.com`](mailto:mr.prj@qq.com) ｜ WeChat **`zhijianzhizou`** (note `Business`).
 
 ---
 
