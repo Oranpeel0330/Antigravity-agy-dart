@@ -1,10 +1,21 @@
 // agy-fast MCP Stdio Server (bundled zero-dependency ESM)
 import { createHash as createHashNode } from "node:crypto";
 import fsSyncNode from "node:fs";
+import osNodeTop from "node:os";
 import pathNodeTop from "node:path";
 import { performance as perfNode } from "node:perf_hooks";
 import { fileURLToPath as fileURLToPathTop } from "node:url";
 import { enableVersionedCompileCache } from "../hooks/compile-cache.mjs";
+if (Array.isArray(process.argv) && process.argv.includes("--sandbox-tmp")) {
+  const tmpRoot = osNodeTop.tmpdir();
+  if (!process.env.AGY_DART_DISABLE_COMPILE_CACHE) process.env.AGY_DART_DISABLE_COMPILE_CACHE = "1";
+  if (!process.env.AGY_DART_CONFIG_PATH) {
+    process.env.AGY_DART_CONFIG_PATH = pathNodeTop.join(tmpRoot, "agy-dart-config.json");
+  }
+  if (!process.env.AGY_DART_DB_PATH) {
+    process.env.AGY_DART_DB_PATH = pathNodeTop.join(tmpRoot, "agy-dart-context.db");
+  }
+}
 try {
   enableVersionedCompileCache();
 } catch {}

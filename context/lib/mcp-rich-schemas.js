@@ -3,10 +3,25 @@ import { stableSortObject } from "./stable-json.js";
 export const FULL_SERVER_INSTRUCTIONS =
   "Workspace & context suite (<=8.8 KB UTF-8 responses, secret-redacted): use batch_search and read_slices for live codebase discovery, apply_edits and run_checks for atomic edits and concurrent verification, ctx_execute or ctx_batch to filter >16 KB logs/data locally, ctx_index + ctx_search for long docs/URLs, ctx_resume after compaction, and ctx_doctor/ctx_stats/ctx_purge for health, savings, and cleanup.";
 
-export function resolveMcpSchemaProfile(env = process.env) {
+export function resolveMcpSchemaProfile(env = process.env, argv = process.argv) {
   const raw = typeof env?.AGY_DART_SCHEMA_PROFILE === "string" ? env.AGY_DART_SCHEMA_PROFILE.trim().toLowerCase() : "";
+  if (raw === "compact" || raw === "lean" || raw === "minimal") {
+    return "compact";
+  }
   if (raw === "full" || raw === "rich" || raw === "glama" || raw === "tdqs") {
     return "full";
+  }
+  if (Array.isArray(argv)) {
+    if (argv.includes("--compact-schema") || argv.includes("--schema-profile=compact")) {
+      return "compact";
+    }
+    if (
+      argv.includes("--full-schema") ||
+      argv.includes("--schema-profile=full") ||
+      argv.includes("--unified")
+    ) {
+      return "full";
+    }
   }
   return "compact";
 }

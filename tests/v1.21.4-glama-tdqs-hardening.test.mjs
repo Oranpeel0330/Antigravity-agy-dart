@@ -48,13 +48,13 @@ function collectMissingSchemaDescriptions(schemaNode, currentPath = "") {
   return missing;
 }
 
-function startJsonRpcClient(scriptRelPath, { cwd = ROOT, env = {} } = {}) {
+function startJsonRpcClient(scriptRelPath, { cwd = ROOT, env = {}, args = [] } = {}) {
   const childEnv = { ...process.env };
   delete childEnv.AGY_DART_SCHEMA_PROFILE;
   delete childEnv.AGY_DART_UNIFIED_MCP;
   Object.assign(childEnv, env);
 
-  const child = spawn(process.execPath, [path.join(ROOT, scriptRelPath)], {
+  const child = spawn(process.execPath, [path.join(ROOT, scriptRelPath), ...args], {
     cwd,
     env: childEnv,
     stdio: ["pipe", "pipe", "pipe"],
@@ -412,5 +412,39 @@ test("Glama TDQS 4: Dockerfile COPY closure, sandbox ENV hygiene, .dockerignore,
       !content.includes("glama.ai/mcp/servers/zou172866/agy-dart"),
       `${readmeName} must not contain stale /zou172866/agy-dart slug`
     );
+  }
+});
+
+test("Glama TDQS 5: CLI flags (--unified --sandbox-tmp) activate 12-tool full TDQS profile without ENV overrides (Glama mcp-proxy cmdArguments mode)", async (t) => {
+  const tmpDir = makeTmpDir("agy-glama-cli-flags-");
+  t.after(() => cleanTmpDir(tmpDir));
+
+  const client = startJsonRpcClient("fast/mcp-server.mjs", {
+    cwd: tmpDir,
+    args: ["--unified", "--sandbox-tmp"],
+    env: {
+      HOME: tmpDir,
+      USERPROFILE: tmpDir,
+      TMPDIR: tmpDir,
+      TEMP: tmpDir,
+      TMP: tmpDir
+    }
+  });
+
+  try {
+    const initResp = await client.request("initialize", { protocolVersion: "2025-03-26", capabilities: {} });
+    assert.equal(initResp.result?.serverInfo?.name, "agy-dart");
+    assert.ok((initResp.result?.instructions || "").length >= 120);
+
+    const listResp = await client.request("tools/list", {});
+    const tools = listResp.result?.tools || [];
+    assert.equal(tools.length, 12);
+    for (const tool of tools) {
+      assert.ok(tool.annotations && typeof tool.annotations.readOnlyHint === "boolean");
+      assert.deepEqual(collectMissingSchemaDescriptions(tool.inputSchema, ""), []);
+    }
+  } finally {
+    const stderr = await client.close();
+    assert.equal(stderr, "");
   }
 });
