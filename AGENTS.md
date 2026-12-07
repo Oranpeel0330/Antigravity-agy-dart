@@ -12,6 +12,7 @@
 
 ## Hard Constraints
 - Read [AI_REVIEW_BRIEF.md](./AI_REVIEW_BRIEF.md) for the 8 non-negotiable invariants (zero runtime deps, MIT clean-room, `<= 8.8 KB` UTF-8 MCP inline cap, 0B stderr stdio, Turn-0 prefix budget, zero mid-turn hook prefix pollution, fail-open + 0-SQLite fast path, SSRF/ReDoS/CSRF/XSS boundaries).
+- MCP schema sync: whenever adding, removing, or changing MCP tools or input parameters, update `context/lib/mcp-rich-schemas.js` (`TOOL_ANNOTATIONS`, `RICH_TOOL_OVERRIDES`, and `RAW_CONTEXT_TOOL_DEFINITIONS` when applicable) so `tests/v1.21.4-glama-tdqs-hardening.test.mjs` keeps 100% parameter description coverage and compact-profile budget invariants.
 - Packaging isolation: `package.json#files` uses an explicit root `.md` whitelist so this dev `AGENTS.md`, `native/`, `tests/`, and `docs/` never enter `agy-dart-*.tgz`.
 - UI and native text strictly use `'Source Han Sans CN', sans-serif`.
 

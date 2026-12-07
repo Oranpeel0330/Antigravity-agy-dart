@@ -246,13 +246,13 @@ test("Glama TDQS 2: container unified + full profile exposes all 12 tools with 1
 
     for (const tool of tools) {
       assert.ok(
-        typeof tool.description === "string" && tool.description.length >= 200,
-        `tool ${tool.name} must have a rich TDQS description (>=200 chars), got ${tool.description?.length}`
+        typeof tool.description === "string" && tool.description.length >= 200 && tool.description.length <= 950,
+        `tool ${tool.name} must have a concise, rich TDQS description (200..950 chars), got ${tool.description?.length}`
       );
       assert.match(
         tool.description,
-        /\bUse\b/i,
-        `tool ${tool.name} description must include explicit usage guidance`
+        /^[^\n]+\nUse when: [^\n]+\nParams: [^\n]+\nBehavior & output: [^\n]+$/,
+        `tool ${tool.name} description must follow the scannable 4-line TDQS layout`
       );
 
       const ann = tool.annotations;
@@ -268,6 +268,12 @@ test("Glama TDQS 2: container unified + full profile exposes all 12 tools with 1
           false,
           `read-only tool ${tool.name} must not set destructiveHint: true`
         );
+      }
+      if (tool.name === "ctx_resume") {
+        // Omitting seq invalidates stale local read-dedup caches in SQLite (non-destructive, idempotent).
+        assert.equal(ann.readOnlyHint, false, "ctx_resume must align readOnlyHint:false with cache-invalidation behavior");
+        assert.equal(ann.destructiveHint, false);
+        assert.equal(ann.idempotentHint, true);
       }
 
       const missingParams = collectMissingSchemaDescriptions(tool.inputSchema, "");
