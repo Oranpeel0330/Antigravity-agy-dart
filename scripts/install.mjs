@@ -403,7 +403,7 @@ async function resolveAndPersistToolLoading(
   if (persist && canWrite && (explicitToolLoading || existingObj.toolLoading !== undefined)) {
     const nextObj = { ...existingObj, toolLoading: effective };
     await fs.mkdir(path.dirname(cfgPath), { recursive: true });
-    await fs.writeFile(cfgPath, JSON.stringify(nextObj, null, 2) + "\n", "utf8");
+    writeFileAtomicSync(cfgPath, JSON.stringify(nextObj, null, 2) + "\n");
   }
   return effective;
 }
@@ -420,7 +420,7 @@ async function applyToolLoading(targetDir, toolLoadingMode = "fast-eager") {
     if (err && err.code !== "ENOENT") throw err;
   }
   const mcpObj = buildMcpConfigObject(effective);
-  await fs.writeFile(mcpPath, JSON.stringify(mcpObj, null, 2) + "\n", "utf8");
+  writeFileAtomicSync(mcpPath, JSON.stringify(mcpObj, null, 2) + "\n");
   return effective;
 }
 
@@ -490,7 +490,7 @@ async function applyMode(targetDir, modeKey, skipDb = false, { explicitMode = tr
   } catch (err) {
     if (err && err.code !== "ENOENT") throw err;
   }
-  await fs.writeFile(hooksPath, JSON.stringify(hooksJson, null, 2) + "\n", "utf8");
+  writeFileAtomicSync(hooksPath, JSON.stringify(hooksJson, null, 2) + "\n");
 
   if (!skipDb) {
     const storeUrl = pathToFileURL(path.join(targetDir, "context", "lib", "store.js")).href;

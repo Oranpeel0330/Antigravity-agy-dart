@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -45,6 +46,42 @@ private:
   std::string lastJson_;
 };
 
+struct WinHttpSlotState {
+  bool inCall = false;
+  bool abortRequested = false;
+  bool closed = false;
+
+  bool BeginCall() {
+    if (abortRequested || closed) return false;
+    inCall = true;
+    return true;
+  }
+
+  bool EndCall() {
+    inCall = false;
+    if (abortRequested && !closed) {
+      closed = true;
+      return true;
+    }
+    return false;
+  }
+
+  bool RequestAbortImmediateClose() {
+    abortRequested = true;
+    if (inCall && !closed) {
+      closed = true;
+      return true;
+    }
+    return false;
+  }
+
+  bool Finish() {
+    if (closed) return false;
+    closed = true;
+    return true;
+  }
+};
+
 struct NetEvent {
   enum class Kind {
     Snapshot,
@@ -79,6 +116,13 @@ private:
     std::function<void()> fn;
   };
 
+  struct ActiveHttpSlot {
+    std::mutex mu;
+    HINTERNET hConn = nullptr;
+    HINTERNET hReq = nullptr;
+    WinHttpSlotState state;
+  };
+
   std::wstring BuildStatePath(std::wstring_view route, bool autoFollow, const std::string& lockedConvId) const;
   void PushEvent(NetEvent ev);
   void EnsureWorkersStarted();
@@ -87,8 +131,8 @@ private:
   void StreamThreadLoop();
   void AbortActiveStream();
   void AbortAllWorkerHandles();
-  void RegisterWorkerHandle(HINTERNET h);
-  void UnregisterWorkerHandle(HINTERNET h);
+  void RegisterWorkerSlot(const std::shared_ptr<ActiveHttpSlot>& slot);
+  void UnregisterWorkerSlot(const std::shared_ptr<ActiveHttpSlot>& slot);
   bool HttpRequestSync(
     const wchar_t* method,
     const std::wstring& path,
@@ -116,13 +160,12 @@ private:
   SnapshotDeduplicator dedupe_;
 
   std::mutex streamHandleMu_;
-  HINTERNET activeStreamConn_ = nullptr;
-  HINTERNET activeStreamReq_ = nullptr;
+  std::shared_ptr<ActiveHttpSlot> activeStreamSlot_;
   bool streamStarted_ = false;
   std::thread streamThread_;
 
   std::mutex workerHandleMu_;
-  std::vector<HINTERNET> activeWorkerHandles_;
+  std::vector<std::shared_ptr<ActiveHttpSlot>> activeWorkerSlots_;
 
   std::mutex workMu_;
   std::condition_variable workCv_;

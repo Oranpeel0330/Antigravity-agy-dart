@@ -3762,7 +3762,7 @@ function getCacheDiagPayload(data, defaultConvId = "default", { leasesSnapshot =
       (cached.compactSig || "") === compactSig
     ) {
       diag = refreshWallClockTtl(cached.diag, explicitTtlSec, softCompactRatio);
-      if (diag?.turnsWithUsage > 0 && diag?.currentContextTokens > 0) {
+      if (diag?.turnsWithUsage > 0 && (diag?.currentContextTokens > 0 || diag?.compactionCount > 0)) {
         const validRecord = {
           ts: Date.now(),
           transcriptPath,
@@ -3869,7 +3869,7 @@ function getCacheDiagPayload(data, defaultConvId = "default", { leasesSnapshot =
           ttlSec: explicitTtlSec,
           diag
         });
-        if (diag?.turnsWithUsage > 0 && diag?.currentContextTokens > 0) {
+        if (diag?.turnsWithUsage > 0 && (diag?.currentContextTokens > 0 || diag?.compactionCount > 0)) {
           const validRecord = {
             ts: nowMs,
             transcriptPath,
@@ -3932,8 +3932,14 @@ function getCacheDiagPayload(data, defaultConvId = "default", { leasesSnapshot =
           effectiveTtlKeepalive = { ...effectiveTtlKeepalive, coldMissTripped: nextColdTripped };
         }
       }
-      if (diag?.currentContextTokens > 0) {
+      if (diag?.currentContextTokens > 0 || diag?.compactionCount > 0) {
         try {
+          const nextCtxFloor = Math.max(0, Math.floor(Number(diag.currentContextTokens || 0)));
+          const isStalePreCompactLease = (l) =>
+            Boolean(
+              diag?.compactionCount > 0 &&
+                Number(l?.contextTokens || 0) > Math.max(nextCtxFloor * 1.25, nextCtxFloor + 8000)
+            );
           const cachedIdle = leaseById instanceof Map ? leaseById.get(kaTargetForDiag) || null : undefined;
           const needsIdleSync =
             cachedIdle === undefined ||
@@ -3941,14 +3947,14 @@ function getCacheDiagPayload(data, defaultConvId = "default", { leasesSnapshot =
               cachedIdle &&
                 cachedIdle.phase === WATCHDOG_PHASES.IDLE &&
                 !cachedIdle.isSubagent &&
-                Number(cachedIdle.contextTokens || 0) === 0
+                (Number(cachedIdle.contextTokens || 0) === 0 || isStalePreCompactLease(cachedIdle))
             );
           const idleLease = needsIdleSync ? readWatchdogLease(store, kaTargetForDiag) : null;
           if (
             idleLease &&
             idleLease.phase === WATCHDOG_PHASES.IDLE &&
             !idleLease.isSubagent &&
-            Number(idleLease.contextTokens || 0) === 0
+            (Number(idleLease.contextTokens || 0) === 0 || isStalePreCompactLease(idleLease))
           ) {
             const parsedLastPlannerMs = diag.lastPlannerAt ? Date.parse(diag.lastPlannerAt) : NaN;
             const anchorTs = idleLease.idleAnchorTs || idleLease.updatedTs || 0;
@@ -3960,9 +3966,16 @@ function getCacheDiagPayload(data, defaultConvId = "default", { leasesSnapshot =
               anchorTs - parsedLastPlannerMs <= 30 * 60 * 1000
                 ? Math.floor(parsedLastPlannerMs)
                 : idleLease.cacheOriginTs;
+            const staleCompacted = isStalePreCompactLease(idleLease);
             writeWatchdogLeaseIfUnchanged(store, idleLease.updatedTs, idleLease.phase, {
               ...idleLease,
-              contextTokens: Math.floor(Number(diag.currentContextTokens)),
+              contextTokens: nextCtxFloor,
+              ...(staleCompacted
+                ? {
+                    watermark: diag.watermark || "ok",
+                    compactAdvice: diag.compactAdvice || "none"
+                  }
+                : {}),
               ...(Number(diag.modelProfile?.windowTokens) > 0
                 ? { windowTokens: Math.floor(Number(diag.modelProfile.windowTokens)) }
                 : {}),
@@ -5485,7 +5498,7 @@ export function handleMaintenanceMutation(data) {
   const action = data.action || "prune";
   const withFailureStatus = (res) => {
     if (!res || res.ok !== false) return res;
-    const isBusy = /busy|locked/i.test(String(res.error || ""));
+    const isBusy = /busy|locked/i.test(`${String(res.error || "")} ${String(res.reason || "")}`);
     return { ...res, status: Number.isInteger(res.status) && res.status >= 400 ? res.status : (isBusy ? 503 : 500) };
   };
   if (action === "vacuum_only") {

@@ -693,16 +693,23 @@ export function inspectTranscriptTailForWatchdog(steps = [], options = {}) {
     lastSubstantiveStep = step;
     lastSubstantiveIdx = i;
 
+    const typeUpper = String(step.type || "").toUpperCase();
+    const roleLower = String(step.role || "").toLowerCase();
+
     const usage = extractStepTokenUsage(step);
+    if (typeUpper === "CHECKPOINT") {
+      result.contextTokens = usage && usage.outputTokens > 0 ? usage.outputTokens : 0;
+      result.isCompactCmd = false;
+      lastSubstantiveIsToolResult = false;
+      onlyToolResultsAfterPlanner = false;
+      continue;
+    }
     if (usage && usage.contextTokens > 0) {
       result.contextTokens = usage.contextTokens;
     }
     if (typeof step.model === "string" && step.model.trim()) {
       result.model = step.model.trim().slice(0, 96);
     }
-
-    const typeUpper = String(step.type || "").toUpperCase();
-    const roleLower = String(step.role || "").toLowerCase();
 
     if (
       typeUpper === "USER_INPUT" ||
@@ -717,6 +724,9 @@ export function inspectTranscriptTailForWatchdog(steps = [], options = {}) {
         }
         result.latestUserInput = sanitizeWatchdogText(userTxt, 240);
         result.isCompactCmd = isSlashCompactText(userTxt);
+        if (result.isCompactCmd) {
+          result.contextTokens = 0;
+        }
       }
       lastSubstantiveIsToolResult = false;
       lastPlannerIdx = -1;
@@ -817,7 +827,7 @@ export function inspectTranscriptTailForWatchdog(steps = [], options = {}) {
   if (
     isAborted ||
     isTerminalErrorStep ||
-    /^(?:STOP|TURN_END|CANCELLED|CANCELED|ABORTED|TURN_ABORTED|USER_CANCEL|TASK_COMPLETE|FINAL_RESPONSE)$/i.test(typeUpper)
+    /^(?:STOP|TURN_END|CHECKPOINT|CANCELLED|CANCELED|ABORTED|TURN_ABORTED|USER_CANCEL|TASK_COMPLETE|FINAL_RESPONSE)$/i.test(typeUpper)
   ) {
     result.isTerminal = true;
     const cleanStop = stopReason && !/^done$/i.test(stopReason) ? stopReason : "";

@@ -55,6 +55,9 @@ export function buildReleaseManifestSigningPayload({
   if (!cleanVersion || !cleanTag || !cleanAssetName || !cleanAssetUrl || !/^[0-9a-f]{64}$/.test(cleanSha)) {
     return "";
   }
+  if ([cleanVersion, cleanTag, cleanAssetName, cleanAssetUrl].some((s) => /[\r\n\0]/.test(s))) {
+    return "";
+  }
   return (
     [
       "agy-dart-release-manifest-v1",

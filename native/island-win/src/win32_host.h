@@ -124,7 +124,7 @@ private:
   void PopulateThemeSubmenu(HMENU menu, UINT basePalCmd, UINT baseModeCmd);
   void HandleMenuCommand(UINT cmd);
 
-  void ShutdownAll();
+  void ShutdownAll(bool fromWmDestroy = false);
 
   static IslandHost* s_activeHost;
   static std::atomic<bool> s_fgNotifyQueued;

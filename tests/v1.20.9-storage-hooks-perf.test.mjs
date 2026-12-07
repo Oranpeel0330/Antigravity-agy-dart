@@ -24,8 +24,10 @@ import { buildHookBootstrapCommand } from "../scripts/hook-bootstrap.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const COMPILE_CACHE_URL = pathToFileURL(path.join(ROOT, "hooks", "compile-cache.mjs")).href;
+const PRE_HOOK_PATH = path.join(ROOT, "hooks", "pre-tool-use.mjs");
 const POST_HOOK_PATH = path.join(ROOT, "hooks", "post-tool-use.mjs");
 const POST_HOOK_URL = pathToFileURL(POST_HOOK_PATH).href;
+const STOP_HOOK_PATH = path.join(ROOT, "hooks", "stop.mjs");
 
 function makeTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -875,4 +877,217 @@ test("v1.20.9-4: hook-bootstrap.mjs preserves polyglot invariants, matches hooks
     assert.deepEqual(JSON.parse(symRes.stdout.trim()), { safe: true });
     assert.equal(fs.existsSync(pwnMarker), false, "Escaping hooks/compile-cache.mjs symlink MUST NOT be imported");
   }
+});
+
+// =============================================================================
+// 5. Extended hot-path isolated-subprocess module-load probes:
+//    PreToolUse exempt paths & Stop no-DB path must never pull in heavy modules
+//    (including via transitive imports), while positive controls confirm loads.
+// =============================================================================
+test("v1.20.9-5: isolated subprocess registerHooks probe guards PreToolUse exempt paths & Stop no-DB path against heavy transitive imports", (t) => {
+  const tmpDir = makeTmpDir("agy-v1209-hotprobe-");
+  t.after(() => cleanTmpDir(tmpDir));
+
+  const cfgPath = path.join(tmpDir, "config.json");
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({ readHook: true, cliFilter: true, sensitiveFileGuard: "off", stallWatchdog: true }),
+    "utf8"
+  );
+
+  const preloadPath = path.join(tmpDir, "loader-probe.mjs");
+  const reportPath = path.join(tmpDir, "loader-report.json");
+  fs.writeFileSync(
+    preloadPath,
+    `
+    import fs from "node:fs";
+    import { registerHooks } from "node:module";
+    const resolved = [];
+    const loaded = [];
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        resolved.push(specifier);
+        return nextResolve(specifier, context);
+      },
+      load(url, context, nextLoad) {
+        loaded.push(url);
+        return nextLoad(url, context);
+      }
+    });
+    process.on("exit", () => {
+      if (process.env.AGY_PROBE_REPORT) {
+        fs.writeFileSync(process.env.AGY_PROBE_REPORT, JSON.stringify({ resolved, loaded }), "utf8");
+      }
+    });
+    `,
+    "utf8"
+  );
+  const preloadUrl = pathToFileURL(preloadPath).href;
+
+  const runProbedCli = (entryPath, payload, envOverrides = {}) => {
+    fs.rmSync(reportPath, { force: true });
+    const env = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (k.startsWith("AGY_DART_") || k.startsWith("CONTEXT_MODE_")) continue;
+      env[k] = v;
+    }
+    env.AGY_PROBE_REPORT = reportPath;
+    env.AGY_DART_CONFIG_PATH = cfgPath;
+    env.AGY_DART_DISABLE_COMPILE_CACHE = "1";
+    env.AGY_DART_STALL_WATCHDOG = "1";
+    for (const [k, v] of Object.entries(envOverrides)) {
+      if (v === undefined) delete env[k];
+      else env[k] = String(v);
+    }
+
+    const res = spawnSync(process.execPath, ["--import", preloadUrl, entryPath], {
+      cwd: ROOT,
+      input: payload === undefined ? "" : JSON.stringify(payload),
+      env,
+      encoding: "utf8",
+      timeout: 10000,
+      windowsHide: true
+    });
+    assert.equal(fs.existsSync(reportPath), true, `Probe report missing for ${entryPath}: stderr=${res.stderr}`);
+    const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+    const all = [...(report.resolved || []), ...(report.loaded || [])].map((s) => String(s).replace(/\\/g, "/"));
+    const has = (needle) => all.some((u) => u.includes(needle));
+    return {
+      res,
+      loadedStore: has("context/lib/store.js"),
+      loadedFilterRules: has("hooks/filter-rules.mjs"),
+      loadedCacheAnalyzer: has("context/lib/cache-analyzer.js"),
+      loadedWatchdogLease: has("context/lib/watchdog-lease"),
+      loadedSqlite: has("node:sqlite")
+    };
+  };
+
+  // 5a. PreToolUse exempt fast paths: SKILL.md, AGENTS.md, binary (.png/.pdf), unmanaged tool
+  const missingPreDb = path.join(tmpDir, "missing-pre.db");
+  const skillFile = path.join(tmpDir, "SKILL.md");
+  const agentsFile = path.join(tmpDir, "AGENTS.md");
+  const pngFile = path.join(tmpDir, "diagram.png");
+  const pdfFile = path.join(tmpDir, "spec.pdf");
+  const sourceFile = path.join(tmpDir, "app.js");
+  fs.writeFileSync(skillFile, "# Skill\n", "utf8");
+  fs.writeFileSync(agentsFile, "# Agents\n", "utf8");
+  fs.writeFileSync(pngFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  fs.writeFileSync(pdfFile, "%PDF-1.7\n", "utf8");
+  fs.writeFileSync(sourceFile, "export const answer = 42;\n", "utf8");
+
+  const exemptCases = [
+    ["read_file SKILL.md", { conversationId: "conv-pre-skill", cwd: tmpDir, toolCall: { name: "read_file", args: { Path: skillFile } } }],
+    ["read_file AGENTS.md", { conversationId: "conv-pre-agents", cwd: tmpDir, toolCall: { name: "read_file", args: { Path: agentsFile } } }],
+    ["read_file binary .png", { conversationId: "conv-pre-png", cwd: tmpDir, toolCall: { name: "read_file", args: { Path: pngFile } } }],
+    ["read_file binary .pdf", { conversationId: "conv-pre-pdf", cwd: tmpDir, toolCall: { name: "read_file", args: { Path: pdfFile } } }],
+    ["unmanaged edit_file", { conversationId: "conv-pre-edit", cwd: tmpDir, toolCall: { name: "edit_file", args: { Path: sourceFile, Target: "42", Replacement: "43" } } }]
+  ];
+
+  for (const [label, payload] of exemptCases) {
+    const out = runProbedCli(PRE_HOOK_PATH, payload, { AGY_DART_DB_PATH: missingPreDb });
+    assert.equal(out.res.status, 0, `${label}: ${out.res.stderr}`);
+    assert.equal(out.res.stderr, "", `${label}: expected 0B stderr`);
+    assert.deepEqual(JSON.parse(out.res.stdout.trim()), { decision: "allow" }, `${label}: expected allow`);
+    assert.equal(out.loadedStore, false, `${label} must NOT load context/lib/store.js`);
+    assert.equal(out.loadedFilterRules, false, `${label} must NOT load hooks/filter-rules.mjs`);
+    assert.equal(out.loadedCacheAnalyzer, false, `${label} must NOT load context/lib/cache-analyzer.js`);
+    assert.equal(out.loadedWatchdogLease, false, `${label} must NOT load context/lib/watchdog-lease*`);
+    assert.equal(out.loadedSqlite, false, `${label} must NOT load node:sqlite`);
+    assert.equal(fs.existsSync(missingPreDb), false, `${label} must NOT create SQLite DB`);
+  }
+
+  // 5b. Stop hook no-DB fast path in an empty temp directory
+  const emptyStopDir = path.join(tmpDir, "empty-stop");
+  fs.mkdirSync(emptyStopDir, { recursive: true });
+  const missingStopDb = path.join(emptyStopDir, "missing-stop.db");
+  const stopNoDb = runProbedCli(
+    STOP_HOOK_PATH,
+    { conversationId: "conv-stop-nodb", cwd: emptyStopDir },
+    { AGY_DART_DB_PATH: missingStopDb }
+  );
+  assert.equal(stopNoDb.res.status, 0, stopNoDb.res.stderr);
+  assert.equal(stopNoDb.res.stderr, "");
+  assert.deepEqual(JSON.parse(stopNoDb.res.stdout.trim()), { decision: "allow" });
+  assert.equal(stopNoDb.loadedStore, false, "Stop no-DB fast path must NOT load context/lib/store.js");
+  assert.equal(stopNoDb.loadedFilterRules, false, "Stop no-DB fast path must NOT load hooks/filter-rules.mjs");
+  assert.equal(stopNoDb.loadedCacheAnalyzer, false, "Stop no-DB fast path must NOT load context/lib/cache-analyzer.js");
+  assert.equal(stopNoDb.loadedWatchdogLease, false, "Stop no-DB fast path must NOT load context/lib/watchdog-lease*");
+  assert.equal(stopNoDb.loadedSqlite, false, "Stop no-DB fast path must NOT load node:sqlite");
+  assert.equal(fs.existsSync(missingStopDb), false, "Stop no-DB fast path must NOT create DB file");
+
+  // 5c. Positive controls: verify guarded PreToolUse & seeded Stop DO trigger probe flags
+  const posPreDb = path.join(tmpDir, "pos-pre.db");
+  const preCmdPos = runProbedCli(
+    PRE_HOOK_PATH,
+    { conversationId: "conv-pre-cmd", cwd: tmpDir, toolCall: { name: "run_command", args: { CommandLine: "git log" } } },
+    { AGY_DART_DB_PATH: posPreDb }
+  );
+  assert.equal(preCmdPos.res.status, 0, preCmdPos.res.stderr);
+  assert.equal(preCmdPos.res.stderr, "");
+  const preCmdVerdict = JSON.parse(preCmdPos.res.stdout.trim());
+  assert.equal(preCmdVerdict.decision, "allow");
+  assert.match(preCmdVerdict.overwrite?.CommandLine || "", /cli-filter\.mjs/);
+  assert.equal(preCmdPos.loadedStore, true, "Positive control: run_command must load store.js");
+  assert.equal(preCmdPos.loadedFilterRules, true, "Positive control: run_command must load filter-rules.mjs");
+  assert.equal(preCmdPos.loadedSqlite, true, "Positive control: run_command must load node:sqlite");
+
+  const preSourcePos = runProbedCli(
+    PRE_HOOK_PATH,
+    { conversationId: "conv-pre-src", cwd: tmpDir, toolCall: { name: "read_file", args: { Path: sourceFile } } },
+    { AGY_DART_DB_PATH: posPreDb }
+  );
+  assert.equal(preSourcePos.res.status, 0, preSourcePos.res.stderr);
+  assert.equal(preSourcePos.res.stderr, "");
+  assert.equal(preSourcePos.loadedStore, true, "Positive control: non-exempt read_file must load store.js");
+  assert.equal(preSourcePos.loadedSqlite, true, "Positive control: non-exempt read_file must load node:sqlite");
+  assert.equal(preSourcePos.loadedFilterRules, false, "Non-exempt read_file still must NOT load filter-rules.mjs");
+
+  const posStopDb = path.join(tmpDir, "pos-stop.db");
+  let stopStore = new ContextModeStore({ dbPath: posStopDb });
+  const seedTs = Date.now() - 5000;
+  writeWatchdogLease(stopStore, {
+    conversationId: "conv-stop-pos",
+    rootSessionId: "conv-stop-pos",
+    phase: WATCHDOG_PHASES.LLM_INFLIGHT,
+    cwd: tmpDir,
+    startedTs: seedTs,
+    updatedTs: seedTs,
+    phaseChangedTs: seedTs,
+    lastHeartbeatTs: seedTs
+  });
+  stopStore.close();
+  assert.equal(fs.existsSync(posStopDb), true, "Seeded Stop DB must exist before positive control run");
+
+  const stopPos = runProbedCli(
+    STOP_HOOK_PATH,
+    { conversationId: "conv-stop-pos", cwd: tmpDir },
+    { AGY_DART_DB_PATH: posStopDb }
+  );
+  assert.equal(stopPos.res.status, 0, stopPos.res.stderr);
+  assert.equal(stopPos.res.stderr, "");
+  assert.deepEqual(JSON.parse(stopPos.res.stdout.trim()), { decision: "allow" });
+  assert.equal(stopPos.loadedStore, true, "Positive control: seeded Stop must load store.js");
+  assert.equal(stopPos.loadedWatchdogLease, true, "Positive control: seeded Stop must load watchdog-lease");
+  assert.equal(stopPos.loadedSqlite, true, "Positive control: seeded Stop must load node:sqlite");
+  stopStore = new ContextModeStore({ dbPath: posStopDb });
+  assert.equal(readWatchdogLease(stopStore, "conv-stop-pos")?.phase, WATCHDOG_PHASES.IDLE);
+  stopStore.close();
+
+  // 5d. Transitive-import sensitivity self-check: heavy dep imported via an intermediate module must trip the probe
+  const midModPath = path.join(tmpDir, "intermediate-helper.mjs");
+  const entryModPath = path.join(tmpDir, "transitive-hot-entry.mjs");
+  fs.writeFileSync(
+    midModPath,
+    `export { ContextModeStore } from ${JSON.stringify(pathToFileURL(path.join(ROOT, "context", "lib", "store.js")).href)};\n`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    entryModPath,
+    `import { ContextModeStore } from "./intermediate-helper.mjs";\nconsole.log(JSON.stringify({ ok: typeof ContextModeStore === "function" }));\n`,
+    "utf8"
+  );
+  const transitiveCheck = runProbedCli(entryModPath, undefined);
+  assert.equal(transitiveCheck.res.status, 0, transitiveCheck.res.stderr);
+  assert.equal(transitiveCheck.loadedStore, true, "Probe must detect store.js imported via an intermediate module");
+  assert.equal(transitiveCheck.loadedSqlite, true, "Probe must detect node:sqlite imported transitively through store.js");
 });

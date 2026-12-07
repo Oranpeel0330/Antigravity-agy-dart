@@ -9,6 +9,65 @@ namespace island {
 
 namespace {
 constexpr size_t kMaxResponseBytes = 2u * 1024u * 1024u;
+
+template <typename SlotPtr, typename Fn>
+bool InvokeWinHttp(const SlotPtr& slot, Fn&& fn) {
+  {
+    std::lock_guard<std::mutex> lock(slot->mu);
+    if (!slot->state.BeginCall()) return false;
+  }
+  bool ok = fn();
+  HINTERNET closeReq = nullptr;
+  HINTERNET closeConn = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(slot->mu);
+    if (slot->state.EndCall()) {
+      closeReq = slot->hReq;
+      closeConn = slot->hConn;
+      slot->hReq = nullptr;
+      slot->hConn = nullptr;
+    }
+  }
+  if (closeReq) WinHttpCloseHandle(closeReq);
+  if (closeConn) WinHttpCloseHandle(closeConn);
+  return ok;
+}
+
+template <typename SlotPtr>
+void AbortHttpSlot(const SlotPtr& slot) {
+  if (!slot) return;
+  HINTERNET closeReq = nullptr;
+  HINTERNET closeConn = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(slot->mu);
+    if (slot->state.RequestAbortImmediateClose()) {
+      closeReq = slot->hReq;
+      closeConn = slot->hConn;
+      slot->hReq = nullptr;
+      slot->hConn = nullptr;
+    }
+  }
+  if (closeReq) WinHttpCloseHandle(closeReq);
+  if (closeConn) WinHttpCloseHandle(closeConn);
+}
+
+template <typename SlotPtr>
+void CloseHttpSlotOnExit(const SlotPtr& slot) {
+  if (!slot) return;
+  HINTERNET closeReq = nullptr;
+  HINTERNET closeConn = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(slot->mu);
+    if (slot->state.Finish()) {
+      closeReq = slot->hReq;
+      closeConn = slot->hConn;
+      slot->hReq = nullptr;
+      slot->hConn = nullptr;
+    }
+  }
+  if (closeReq) WinHttpCloseHandle(closeReq);
+  if (closeConn) WinHttpCloseHandle(closeConn);
+}
 }
 
 std::string UrlEncodeComponent(std::string_view raw) {
@@ -51,10 +110,11 @@ void SseParser::ProcessLine(std::string_view line, std::vector<std::string>& out
     if (!part.empty() && part.front() == ' ') {
       part.remove_prefix(1);
     }
-    if (hasData_) {
-      dataBuf_.push_back('\n');
-    }
-    if (dataBuf_.size() + part.size() <= kMaxResponseBytes) {
+    const size_t sepBytes = hasData_ ? 1u : 0u;
+    if (dataBuf_.size() + sepBytes + part.size() <= kMaxResponseBytes) {
+      if (hasData_) {
+        dataBuf_.push_back('\n');
+      }
       dataBuf_.append(part.data(), part.size());
     }
     hasData_ = true;
@@ -193,44 +253,39 @@ void NetClient::WorkerLoop() {
   }
 }
 
-void NetClient::RegisterWorkerHandle(HINTERNET h) {
-  if (!h) return;
+void NetClient::RegisterWorkerSlot(const std::shared_ptr<ActiveHttpSlot>& slot) {
+  if (!slot) return;
   std::lock_guard<std::mutex> lock(workerHandleMu_);
-  activeWorkerHandles_.push_back(h);
+  activeWorkerSlots_.push_back(slot);
 }
 
-void NetClient::UnregisterWorkerHandle(HINTERNET h) {
-  if (!h) return;
+void NetClient::UnregisterWorkerSlot(const std::shared_ptr<ActiveHttpSlot>& slot) {
+  if (!slot) return;
   std::lock_guard<std::mutex> lock(workerHandleMu_);
-  auto it = std::find(activeWorkerHandles_.begin(), activeWorkerHandles_.end(), h);
-  if (it != activeWorkerHandles_.end()) {
-    activeWorkerHandles_.erase(it);
+  auto it = std::find(activeWorkerSlots_.begin(), activeWorkerSlots_.end(), slot);
+  if (it != activeWorkerSlots_.end()) {
+    activeWorkerSlots_.erase(it);
   }
 }
 
 void NetClient::AbortAllWorkerHandles() {
-  std::vector<HINTERNET> toClose;
+  std::vector<std::shared_ptr<ActiveHttpSlot>> toAbort;
   {
     std::lock_guard<std::mutex> lock(workerHandleMu_);
-    toClose.swap(activeWorkerHandles_);
+    toAbort.swap(activeWorkerSlots_);
   }
-  for (HINTERNET h : toClose) {
-    if (h) WinHttpCloseHandle(h);
+  for (const auto& slot : toAbort) {
+    AbortHttpSlot(slot);
   }
 }
 
 void NetClient::AbortActiveStream() {
-  HINTERNET req = nullptr;
-  HINTERNET conn = nullptr;
+  std::shared_ptr<ActiveHttpSlot> slot;
   {
     std::lock_guard<std::mutex> lock(streamHandleMu_);
-    req = activeStreamReq_;
-    conn = activeStreamConn_;
-    activeStreamReq_ = nullptr;
-    activeStreamConn_ = nullptr;
+    slot = std::move(activeStreamSlot_);
   }
-  if (req) WinHttpCloseHandle(req);
-  if (conn) WinHttpCloseHandle(conn);
+  AbortHttpSlot(slot);
 }
 
 bool NetClient::HttpRequestSync(
@@ -247,7 +302,6 @@ bool NetClient::HttpRequestSync(
   int effTimeout = (timeoutMs >= 500) ? timeoutMs : 2500;
   HINTERNET hConn = WinHttpConnect(hSession_, host_.c_str(), port_, 0);
   if (!hConn) return false;
-  RegisterWorkerHandle(hConn);
 
   HINTERNET hReq = WinHttpOpenRequest(
     hConn,
@@ -258,24 +312,36 @@ bool NetClient::HttpRequestSync(
     WINHTTP_DEFAULT_ACCEPT_TYPES,
     0);
   if (!hReq) {
-    UnregisterWorkerHandle(hConn);
     WinHttpCloseHandle(hConn);
     return false;
   }
-  RegisterWorkerHandle(hReq);
 
-  WinHttpSetTimeouts(hReq, effTimeout, effTimeout, effTimeout, effTimeout);
+  auto slot = std::make_shared<ActiveHttpSlot>();
+  slot->hConn = hConn;
+  slot->hReq = hReq;
+  RegisterWorkerSlot(slot);
+  if (stopped_.load()) {
+    UnregisterWorkerSlot(slot);
+    CloseHttpSlotOnExit(slot);
+    return false;
+  }
+
+  InvokeWinHttp(slot, [&]() {
+    return WinHttpSetTimeouts(hReq, effTimeout, effTimeout, effTimeout, effTimeout) != FALSE;
+  });
 
   std::wstring headers = tokenHeader_;
   if (postBody != nullptr) {
     headers.append(L"Content-Type: application/json; charset=utf-8\r\n");
   }
   if (!headers.empty()) {
-    WinHttpAddRequestHeaders(
-      hReq,
-      headers.c_str(),
-      static_cast<DWORD>(headers.size()),
-      WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+    InvokeWinHttp(slot, [&]() {
+      return WinHttpAddRequestHeaders(
+        hReq,
+        headers.c_str(),
+        static_cast<DWORD>(headers.size()),
+        WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE) != FALSE;
+    });
   }
 
   const void* bodyPtr = WINHTTP_NO_REQUEST_DATA;
@@ -286,31 +352,52 @@ bool NetClient::HttpRequestSync(
   }
 
   bool ok = false;
-  if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, const_cast<void*>(bodyPtr), bodyLen, bodyLen, 0) &&
-      WinHttpReceiveResponse(hReq, nullptr)) {
+  const bool sentAndReceived =
+    InvokeWinHttp(slot, [&]() {
+      return WinHttpSendRequest(
+        hReq,
+        WINHTTP_NO_ADDITIONAL_HEADERS,
+        0,
+        const_cast<void*>(bodyPtr),
+        bodyLen,
+        bodyLen,
+        0) != FALSE;
+    }) &&
+    InvokeWinHttp(slot, [&]() {
+      return WinHttpReceiveResponse(hReq, nullptr) != FALSE;
+    });
+
+  if (sentAndReceived) {
     DWORD status = 0;
     DWORD statusSize = sizeof(status);
-    if (WinHttpQueryHeaders(
-          hReq,
-          WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-          WINHTTP_HEADER_NAME_BY_INDEX,
-          &status,
-          &statusSize,
-          WINHTTP_NO_HEADER_INDEX)) {
+    if (InvokeWinHttp(slot, [&]() {
+          return WinHttpQueryHeaders(
+            hReq,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX,
+            &status,
+            &statusSize,
+            WINHTTP_NO_HEADER_INDEX) != FALSE;
+        })) {
       outStatus = status;
     }
 
     char buf[8192];
     while (!stopped_.load()) {
       DWORD avail = 0;
-      if (!WinHttpQueryDataAvailable(hReq, &avail)) break;
+      if (!InvokeWinHttp(slot, [&]() { return WinHttpQueryDataAvailable(hReq, &avail) != FALSE; })) {
+        break;
+      }
       if (avail == 0) {
         ok = (outStatus >= 200 && outStatus < 300);
         break;
       }
       DWORD toRead = std::min<DWORD>(avail, static_cast<DWORD>(sizeof(buf)));
       DWORD readBytes = 0;
-      if (!WinHttpReadData(hReq, buf, toRead, &readBytes) || readBytes == 0) break;
+      if (!InvokeWinHttp(slot, [&]() { return WinHttpReadData(hReq, buf, toRead, &readBytes) != FALSE; }) ||
+          readBytes == 0) {
+        break;
+      }
       if (outBody.size() + readBytes <= kMaxResponseBytes) {
         outBody.append(buf, readBytes);
       } else {
@@ -319,24 +406,8 @@ bool NetClient::HttpRequestSync(
     }
   }
 
-  // Close only if not already aborted by Stop()
-  bool stillRegisteredReq = false;
-  bool stillRegisteredConn = false;
-  {
-    std::lock_guard<std::mutex> lock(workerHandleMu_);
-    auto itR = std::find(activeWorkerHandles_.begin(), activeWorkerHandles_.end(), hReq);
-    if (itR != activeWorkerHandles_.end()) {
-      activeWorkerHandles_.erase(itR);
-      stillRegisteredReq = true;
-    }
-    auto itC = std::find(activeWorkerHandles_.begin(), activeWorkerHandles_.end(), hConn);
-    if (itC != activeWorkerHandles_.end()) {
-      activeWorkerHandles_.erase(itC);
-      stillRegisteredConn = true;
-    }
-  }
-  if (stillRegisteredReq) WinHttpCloseHandle(hReq);
-  if (stillRegisteredConn) WinHttpCloseHandle(hConn);
+  UnregisterWorkerSlot(slot);
+  CloseHttpSlotOnExit(slot);
   return ok;
 }
 
@@ -467,42 +538,63 @@ void NetClient::StreamThreadLoop() {
       if (hConn) WinHttpCloseHandle(hConn);
       hadError = true;
     } else {
+      auto slot = std::make_shared<ActiveHttpSlot>();
+      slot->hConn = hConn;
+      slot->hReq = hReq;
       bool abortedBeforeSend = false;
       {
         std::lock_guard<std::mutex> lock(streamHandleMu_);
         if (stopped_.load() || streamGen_.load() != myGen) {
           abortedBeforeSend = true;
         } else {
-          activeStreamConn_ = hConn;
-          activeStreamReq_ = hReq;
+          activeStreamSlot_ = slot;
         }
       }
 
       if (abortedBeforeSend) {
-        WinHttpCloseHandle(hReq);
-        WinHttpCloseHandle(hConn);
+        CloseHttpSlotOnExit(slot);
         continue;
       }
 
-      WinHttpSetTimeouts(hReq, 5000, 5000, 5000, 35000);
+      InvokeWinHttp(slot, [&]() {
+        return WinHttpSetTimeouts(hReq, 5000, 5000, 5000, 35000) != FALSE;
+      });
       std::wstring headers = tokenHeader_ + L"Accept: text/event-stream\r\n";
-      WinHttpAddRequestHeaders(
-        hReq,
-        headers.c_str(),
-        static_cast<DWORD>(headers.size()),
-        WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+      InvokeWinHttp(slot, [&]() {
+        return WinHttpAddRequestHeaders(
+          hReq,
+          headers.c_str(),
+          static_cast<DWORD>(headers.size()),
+          WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE) != FALSE;
+      });
 
-      if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-          WinHttpReceiveResponse(hReq, nullptr)) {
+      const bool streamOpened =
+        InvokeWinHttp(slot, [&]() {
+          return WinHttpSendRequest(
+            hReq,
+            WINHTTP_NO_ADDITIONAL_HEADERS,
+            0,
+            WINHTTP_NO_REQUEST_DATA,
+            0,
+            0,
+            0) != FALSE;
+        }) &&
+        InvokeWinHttp(slot, [&]() {
+          return WinHttpReceiveResponse(hReq, nullptr) != FALSE;
+        });
+
+      if (streamOpened) {
         DWORD status = 0;
         DWORD statusSize = sizeof(status);
-        WinHttpQueryHeaders(
-          hReq,
-          WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-          WINHTTP_HEADER_NAME_BY_INDEX,
-          &status,
-          &statusSize,
-          WINHTTP_NO_HEADER_INDEX);
+        InvokeWinHttp(slot, [&]() {
+          return WinHttpQueryHeaders(
+            hReq,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX,
+            &status,
+            &statusSize,
+            WINHTTP_NO_HEADER_INDEX) != FALSE;
+        });
 
         if (status == 404 || status == 405) {
           streamSupported = false;
@@ -513,7 +605,7 @@ void NetClient::StreamThreadLoop() {
           char buf[4096];
           while (!stopped_.load() && streamGen_.load() == myGen) {
             DWORD avail = 0;
-            if (!WinHttpQueryDataAvailable(hReq, &avail)) {
+            if (!InvokeWinHttp(slot, [&]() { return WinHttpQueryDataAvailable(hReq, &avail) != FALSE; })) {
               if (!stopped_.load() && streamGen_.load() == myGen) {
                 hadError = true;
               }
@@ -524,7 +616,7 @@ void NetClient::StreamThreadLoop() {
             }
             DWORD toRead = std::min<DWORD>(avail, static_cast<DWORD>(sizeof(buf)));
             DWORD readBytes = 0;
-            if (!WinHttpReadData(hReq, buf, toRead, &readBytes)) {
+            if (!InvokeWinHttp(slot, [&]() { return WinHttpReadData(hReq, buf, toRead, &readBytes) != FALSE; })) {
               if (!stopped_.load() && streamGen_.load() == myGen) {
                 hadError = true;
               }
@@ -542,7 +634,7 @@ void NetClient::StreamThreadLoop() {
               }
             }
           }
-        } else {
+        } else if (!stopped_.load() && streamGen_.load() == myGen) {
           hadError = true;
         }
       } else {
@@ -551,22 +643,13 @@ void NetClient::StreamThreadLoop() {
         }
       }
 
-      // Close only if AbortActiveStream hasn't already closed them
-      HINTERNET closeReq = nullptr;
-      HINTERNET closeConn = nullptr;
       {
         std::lock_guard<std::mutex> lock(streamHandleMu_);
-        if (activeStreamReq_ == hReq) {
-          closeReq = activeStreamReq_;
-          activeStreamReq_ = nullptr;
-        }
-        if (activeStreamConn_ == hConn) {
-          closeConn = activeStreamConn_;
-          activeStreamConn_ = nullptr;
+        if (activeStreamSlot_ == slot) {
+          activeStreamSlot_.reset();
         }
       }
-      if (closeReq) WinHttpCloseHandle(closeReq);
-      if (closeConn) WinHttpCloseHandle(closeConn);
+      CloseHttpSlotOnExit(slot);
     }
 
     if (stopped_.load()) break;

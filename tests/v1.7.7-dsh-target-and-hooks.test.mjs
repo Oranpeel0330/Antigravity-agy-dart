@@ -115,6 +115,43 @@ test("v1.7.7 DSH native Cordis plugin guards read/pwsh/bash, rewrites CLI args, 
   const medRead3 = { name: "read", arguments: Object.freeze({ file_path: mediumJs }), agent };
   assert.equal((await runWaterfall("tools/pre-execute", medRead3, async () => ({ kind: "allow" }))).kind, "allow");
 
+  // 3b. Synchronous tools/result emission WITHOUT sleeping + immediate caller mutation of exec.arguments:
+  //     tools/pre-execute MUST await pendingPostWork and see the snapshotted file_path!
+  const medRead4 = { name: "read", arguments: Object.freeze({ file_path: mediumJs }), agent };
+  assert.equal((await runWaterfall("tools/pre-execute", medRead4, async () => ({ kind: "allow" }))).kind, "deny");
+  const mutableEditExec = {
+    name: "edit",
+    arguments: { file_path: mediumJs, old_string: "header", new_string: "v2" },
+    agent
+  };
+  for (const fn of ctx._listeners?.get("tools/result") || []) {
+    fn(mutableEditExec, { content: [{ type: "text", text: "ok" }], isError: false });
+  }
+  // Mutate arguments immediately before microtask runs AND call tools/pre-execute with 0ms delay
+  mutableEditExec.arguments.file_path = path.join(dir, "other-unrelated.js");
+  // Emit via emitResult helper without sleep if _listeners wasn't exposed:
+  const syncListeners = [];
+  const ctx2 = {
+    on(ev, fn) { if (ev === "tools/result" || ev === "tools/pre-execute") syncListeners.push([ev, fn]); },
+    inject() {},
+    get: ctx.get
+  };
+  applyDshPlugin(ctx2);
+  const preFn = syncListeners.find(([ev]) => ev === "tools/pre-execute")[1];
+  const resFn = syncListeners.find(([ev]) => ev === "tools/result")[1];
+  const mutExec2 = { name: "edit", arguments: { file_path: mediumJs }, agent };
+  resFn(mutExec2, { content: [{ type: "text", text: "ok" }], isError: false });
+  mutExec2.arguments.file_path = path.join(dir, "clobbered.js");
+  const immediateReadAfterEdit = await preFn(
+    { name: "read", arguments: { file_path: mediumJs }, agent },
+    async () => ({ kind: "allow" })
+  );
+  assert.equal(
+    immediateReadAfterEdit.kind,
+    "allow",
+    "tools/pre-execute must await serialized tools/result work and snapshot exec.arguments before mutation"
+  );
+
   // 4. Windows `pwsh` and POSIX `bash` CLI filter rewrites in `tools/execute` and restores original args
   for (const shellTool of ["pwsh", "bash"]) {
     const origArgs = Object.freeze({ description: "Show git history", command: "git log" });

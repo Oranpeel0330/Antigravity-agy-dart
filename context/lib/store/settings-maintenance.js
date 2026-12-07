@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getConfigSnapshot, getEffectiveConfig, parseUiLang } from "../config.js";
 import { parseAnnotationArchivedStatus, readConversationParentId } from "../watchdog-lease.js";
+import { normalizeWorktreePathForMatch, worktreeMatchExpr } from "./fts.js";
 import {
   DEFAULT_ACTIVE_CATEGORIES,
   DEFAULT_CUTOFF_BYTES,
@@ -425,21 +426,52 @@ export const HANDOFF_GREETING_MODES = Object.freeze(["baby", "partner", "wingman
 export const HANDOFF_GREETING_CUSTOM_MAX_CHARS = 24;
 const AUTO_UPDATE_RELEASE_URL_PREFIX = "https://github.com/zou172866/Antigravity-agy-dart/releases/";
 
-const HANDOFF_GREETING_EDGE_PUNCT_RE = /^[\s,，、:：!！?？。.\-—~～]+|[\s,，、:：!！?？。.\-—~～]+$/g;
+const HANDOFF_GREETING_EDGE_CHARS = new Set([
+  ",",
+  "，",
+  "、",
+  ":",
+  "：",
+  "!",
+  "！",
+  "?",
+  "？",
+  "。",
+  ".",
+  "-",
+  "—",
+  "~",
+  "～"
+]);
+
+function trimHandoffGreetingEdgePunct(str) {
+  let start = 0;
+  let end = str.length;
+  while (start < end && (HANDOFF_GREETING_EDGE_CHARS.has(str[start]) || /\s/.test(str[start]))) {
+    start += 1;
+  }
+  while (end > start && (HANDOFF_GREETING_EDGE_CHARS.has(str[end - 1]) || /\s/.test(str[end - 1]))) {
+    end -= 1;
+  }
+  return start === 0 && end === str.length ? str : str.slice(start, end);
+}
 
 export function sanitizeHandoffGreetingCustom(raw) {
   if (typeof raw !== "string") return "";
-  const wellFormed = typeof raw.toWellFormed === "function" ? raw.toWellFormed() : raw;
-  const cleaned = wellFormed
-    .replace(/[\x00-\x1f\x7f]/g, " ")
-    .replace(/["'`「」『』<>]/g, "")
-    .replace(/\s+/g, " ")
-    .replace(HANDOFF_GREETING_EDGE_PUNCT_RE, "");
+  const bounded = raw.length > 4096 ? `${raw.slice(0, 2048)}${raw.slice(-2048)}` : raw;
+  const wellFormed = typeof bounded.toWellFormed === "function" ? bounded.toWellFormed() : bounded;
+  const cleaned = trimHandoffGreetingEdgePunct(
+    wellFormed
+      .replace(/[\x00-\x1f\x7f]/g, " ")
+      .replace(/["'`「」『』<>]/g, "")
+      .replace(/\s+/g, " ")
+  );
   if (!cleaned) return "";
-  return Array.from(cleaned)
-    .slice(0, HANDOFF_GREETING_CUSTOM_MAX_CHARS)
-    .join("")
-    .replace(HANDOFF_GREETING_EDGE_PUNCT_RE, "");
+  return trimHandoffGreetingEdgePunct(
+    Array.from(cleaned)
+      .slice(0, HANDOFF_GREETING_CUSTOM_MAX_CHARS)
+      .join("")
+  );
 }
 
 export function normalizeHandoffGreetingPref(raw) {
@@ -1070,18 +1102,127 @@ export class SettingsMaintenanceMethods {
     };
   }
 
-  /** Purge stored data */
-  purge({ scope = "session", sessionId, worktree, sinceTs, olderThanDays = 14, vacuum = false } = {}) {
+  _tableExists(tableName) {
+    if (typeof tableName !== "string" || !tableName) return false;
+    const row = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName);
+    return Boolean(row);
+  }
+
+  _runWalTruncateCheckpoint() {
+    try {
+      const row = this.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+      const busyFlag = Number(row?.busy || 0);
+      const log = Number(row?.log ?? 0);
+      const checkpointed = Number(row?.checkpointed ?? 0);
+      const incomplete = log > 0 && checkpointed >= 0 && checkpointed < log;
+      if (busyFlag !== 0 || incomplete) {
+        return { status: "busy", busy: true, log, checkpointed };
+      }
+      return { status: "completed", busy: false, log, checkpointed };
+    } catch (err) {
+      const msg = String(err && err.message ? err.message : err);
+      const isBusy = /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg);
+      return {
+        status: isBusy ? "busy" : "failed",
+        busy: isBusy,
+        log: 0,
+        checkpointed: 0,
+        error: msg
+      };
+    }
+  }
+
+  /** Retry WAL truncation standalone without re-running VACUUM or deleting data (bypasses VACUUM cooldown). */
+  checkpointWalTruncate() {
     this.open();
+    const before = this.getStorageHealth();
+    const bytesBefore = before.dbSizeBytes + before.walSizeBytes;
+    const cp = this._runWalTruncateCheckpoint();
+    const after = this.getStorageHealth();
+    const bytesAfter = after.dbSizeBytes + after.walSizeBytes;
+    return {
+      ok: cp.status === "completed",
+      checkpointStatus: cp.status,
+      busy: cp.busy,
+      log: cp.log,
+      checkpointed: cp.checkpointed,
+      ...(cp.error ? { error: cp.error } : {}),
+      bytesBefore,
+      bytesAfter,
+      reclaimedBytes: Math.max(0, bytesBefore - bytesAfter),
+      storageHealth: after
+    };
+  }
+
+  _vacuumAndTruncate({ recordTimestamp = true } = {}) {
+    try {
+      this.db.exec("VACUUM;");
+    } catch (err) {
+      const msg = String(err && err.message ? err.message : err);
+      const isBusy = /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg);
+      return {
+        vacuumed: false,
+        reason: isBusy ? "vacuum_busy" : "vacuum_failed",
+        error: msg,
+        checkpointStatus: "skipped"
+      };
+    }
+    if (recordTimestamp) {
+      try {
+        this.setMeta("last_vacuum_ts", String(Date.now()));
+      } catch {
+        // Timestamp write failure must not skip WAL truncation
+      }
+    }
+    const cp = this._runWalTruncateCheckpoint();
+    return {
+      vacuumed: true,
+      checkpointStatus: cp.status,
+      ...(cp.error ? { checkpointError: cp.error } : {})
+    };
+  }
+
+  _compactAndVacuumScoped() {
+    const ftsRes = this.optimizeFtsIndexes({ full: true });
+    if (!ftsRes.ok || ftsRes.busy) {
+      const reason = ftsRes.busy ? "fts_busy" : "fts_failed";
+      return {
+        vacuumed: false,
+        checkpointStatus: "skipped",
+        reason,
+        ...(ftsRes.error ? { error: ftsRes.error } : {})
+      };
+    }
+    const vac = this._vacuumAndTruncate({ recordTimestamp: true });
+    return {
+      vacuumed: vac.vacuumed,
+      checkpointStatus: vac.checkpointStatus,
+      ...(vac.reason ? { reason: vac.reason } : {}),
+      ...(vac.error ? { error: vac.error } : {}),
+      ...(vac.checkpointError ? { checkpointError: vac.checkpointError } : {})
+    };
+  }
+
+  /** Purge stored data */
+  purge({ scope = "session", sessionId, worktree, sinceTs, olderThanDays = 14, vacuum = undefined } = {}) {
+    this.open();
+    const vacOpt = vacuum === null ? undefined : vacuum;
     if (scope === "stale") {
-      return this.pruneByTtl({ maxAgeDays: olderThanDays, vacuum });
+      return this.pruneByTtl({ maxAgeDays: olderThanDays, vacuum: vacOpt === undefined ? false : vacOpt });
     }
 
     if (scope === "all" || scope === "lifetime") {
+      const shouldVacuum = vacOpt === undefined ? true : Boolean(vacOpt);
       this._withWriteTx(() => {
+        const hasChunks = this._tableExists("chunks");
+        const hasChunksTri = this._tableExists("chunks_tri");
+        if (hasChunks) {
+          this.db.exec("DELETE FROM chunks; INSERT INTO chunks(chunks) VALUES('rebuild');");
+        }
+        if (hasChunksTri) {
+          this.db.exec("DELETE FROM chunks_tri; INSERT INTO chunks_tri(chunks_tri) VALUES('rebuild');");
+        }
         this.db.exec(`
-          DELETE FROM chunks;
-          DELETE FROM chunks_tri;
           DELETE FROM sources;
           DELETE FROM events;
           DELETE FROM file_reads;
@@ -1093,13 +1234,20 @@ export class SettingsMaintenanceMethods {
           DELETE FROM meta WHERE key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'compact_anchor_injected:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'conv_ctx_tokens:%' OR key LIKE 'ctx_tx_stat:%' OR key LIKE 'session_workspace:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%' OR key GLOB 'idle_wakeup:*' OR key GLOB 'idle_wakeup_guard:*';
         `);
       });
-      try {
-        this.db.exec("VACUUM;");
-      } catch {
-        // Best-effort VACUUM: ignore transient SQLITE_BUSY from concurrent readers
-      }
       this._invalidateExplicitKeepaliveCache();
-      return { ok: true, purged: "all" };
+      if (!shouldVacuum) {
+        return { ok: true, purged: "all", vacuumed: false, checkpointStatus: "skipped" };
+      }
+      const vac = this._vacuumAndTruncate({ recordTimestamp: true });
+      return {
+        ok: true,
+        purged: "all",
+        vacuumed: vac.vacuumed,
+        checkpointStatus: vac.checkpointStatus,
+        ...(vac.reason ? { reason: vac.reason } : {}),
+        ...(vac.error ? { error: vac.error } : {}),
+        ...(vac.checkpointError ? { checkpointError: vac.checkpointError } : {})
+      };
     }
 
     if (scope === "app") {
@@ -1109,6 +1257,8 @@ export class SettingsMaintenanceMethods {
       const sinceNum = Number(sinceTs);
       const sinceIso = new Date(sinceNum).toISOString();
       const count = this._withWriteTx(() => {
+        const hasChunks = this._tableExists("chunks");
+        const hasChunksTri = this._tableExists("chunks_tri");
         const sourceIds = this.db
           .prepare("SELECT id FROM sources WHERE created_at >= ? OR created_ts >= ?")
           .all(sinceIso, sinceNum)
@@ -1116,8 +1266,12 @@ export class SettingsMaintenanceMethods {
         for (let i = 0; i < sourceIds.length; i += 400) {
           const batch = sourceIds.slice(i, i + 400);
           const placeholders = batch.map(() => "?").join(",");
-          this.db.prepare(`DELETE FROM chunks WHERE source_id IN (${placeholders})`).run(...batch);
-          this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
+          if (hasChunks) {
+            this.db.prepare(`DELETE FROM chunks WHERE source_id IN (${placeholders})`).run(...batch);
+          }
+          if (hasChunksTri) {
+            this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
+          }
         }
         this.db.prepare("DELETE FROM sources WHERE created_at >= ? OR created_ts >= ?").run(sinceIso, sinceNum);
         this.db.prepare("DELETE FROM events WHERE created_at >= ?").run(sinceIso);
@@ -1127,73 +1281,115 @@ export class SettingsMaintenanceMethods {
         this.db.prepare("DELETE FROM session_checkpoints WHERE updated_ts >= ?").run(sinceNum);
         return sourceIds.length;
       });
-      return { ok: true, purged: "app", count };
+      if (vacOpt === true) {
+        return { ok: true, purged: "app", count, ...this._compactAndVacuumScoped() };
+      }
+      return { ok: true, purged: "app", count, vacuumed: false, checkpointStatus: "skipped" };
     }
 
     if (scope === "worktree") {
       if (typeof worktree !== "string" || !worktree.trim()) {
         throw new Error("purge({ scope: 'worktree' }) requires a non-empty 'worktree' path");
       }
+      const normWt = normalizeWorktreePathForMatch(worktree);
+      if (!normWt) {
+        throw new Error("purge({ scope: 'worktree' }) requires a non-empty 'worktree' path");
+      }
+      const wtExpr = worktreeMatchExpr("worktree");
+      const repoCacheExpr = worktreeMatchExpr("workspace_dir");
       this._withWriteTx(() => {
+        const hasChunks = this._tableExists("chunks");
+        const hasChunksTri = this._tableExists("chunks_tri");
         const sourceIds = this.db
-          .prepare("SELECT id FROM sources WHERE worktree = ?")
-          .all(worktree)
+          .prepare(`SELECT id FROM sources WHERE ${wtExpr}`)
+          .all(normWt)
           .map((r) => r.id);
         for (let i = 0; i < sourceIds.length; i += 400) {
           const batch = sourceIds.slice(i, i + 400);
           const placeholders = batch.map(() => "?").join(",");
-          this.db.prepare(`DELETE FROM chunks WHERE source_id IN (${placeholders})`).run(...batch);
-          this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
+          if (hasChunks) {
+            this.db.prepare(`DELETE FROM chunks WHERE source_id IN (${placeholders})`).run(...batch);
+          }
+          if (hasChunksTri) {
+            this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
+          }
         }
-        this.db.prepare("DELETE FROM chunks WHERE worktree = ?").run(worktree);
-        this.db.prepare("DELETE FROM sources WHERE worktree = ?").run(worktree);
-        this.db.prepare("DELETE FROM events WHERE worktree = ?").run(worktree);
-        this.db.prepare("DELETE FROM session_checkpoints WHERE worktree = ?").run(worktree);
+        if (hasChunks) {
+          this.db.prepare(`DELETE FROM chunks WHERE ${wtExpr}`).run(normWt);
+        }
+        this.db.prepare(`DELETE FROM sources WHERE ${wtExpr}`).run(normWt);
+        this.db.prepare(`DELETE FROM events WHERE ${wtExpr}`).run(normWt);
+        this.db.prepare(`DELETE FROM session_checkpoints WHERE ${wtExpr}`).run(normWt);
+        if (this._tableExists("repo_cache")) {
+          this.db.prepare(`DELETE FROM repo_cache WHERE ${repoCacheExpr}`).run(normWt);
+        }
       });
-      return { ok: true, purged: "worktree", worktree };
+      if (vacOpt === true) {
+        return { ok: true, purged: "worktree", worktree, ...this._compactAndVacuumScoped() };
+      }
+      return { ok: true, purged: "worktree", worktree, vacuumed: false, checkpointStatus: "skipped" };
     }
 
     if (scope === "session" || scope === "conversation") {
       const sid = sessionId || "default";
-      this._withWriteTx(() => {
-        this.db.prepare("DELETE FROM chunks WHERE session_id = ?").run(sid);
-        this.db.prepare("DELETE FROM chunks_tri WHERE session_id = ?").run(sid);
-        this.db.prepare("DELETE FROM sources WHERE session_id = ?").run(sid);
-        this.db.prepare("DELETE FROM events WHERE session_id = ?").run(sid);
-        this.db.prepare("DELETE FROM file_reads WHERE session_id = ?").run(sid);
-        this.db.prepare("DELETE FROM file_snapshots WHERE session_id = ?").run(sid);
-        this.db.prepare("DELETE FROM ghost_interceptions WHERE session_id = ?").run(sid);
-        this.db.prepare("DELETE FROM session_checkpoints WHERE session_id = ?").run(sid);
-        this.db.prepare("DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-          `idle_wakeup:session:${sid}`,
-          `idle_wakeup_guard:${sid}:last_block_ts`,
-          `idle_wakeup_guard:${sid}:blocked_turn`,
-          `compact_anchor_injected:${sid}`,
-          `compact_invalidated:${sid}`,
-          `compact_invalidated:steps:${sid}`,
-          `compact_invalidated:tx_stat:${sid}`,
-          `compact_invalidated:cmd:${sid}`,
-          `conv_turn_seq:${sid}`,
-          `conv_ctx_tokens:${sid}`,
-          `ctx_tx_stat:${sid}`,
-          `session_workspace:${sid}`
+      let targetIds = [sid];
+      if (scope === "session" && sid !== "default") {
+        const rootSid =
+          typeof this.resolveRootSessionId === "function" ? this.resolveRootSessionId(sid) || sid : sid;
+        const familyIds =
+          typeof this.getSessionFamilyIds === "function" ? this.getSessionFamilyIds(rootSid) : [sid];
+        targetIds = Array.from(
+          new Set([sid, rootSid, ...(Array.isArray(familyIds) ? familyIds : [])].filter(Boolean))
         );
-        const escSid = String(sid).replace(/[\\%_]/g, "\\$&");
-        this.db
-          .prepare(
-            "DELETE FROM meta WHERE key = ? OR key = ? OR key = ? OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\'"
-          )
-          .run(
-            `watchdog_lease:${sid}`,
-            `memory_distill_fp:${sid}`,
-            `memory_archived:${sid}`,
-            `cache_alert:${escSid}:%`,
-            `large_read_confirm:conv:${escSid}:%`,
-            `large_read_confirm:sub:${escSid}:%`,
-            `sensitive_read_confirm:${escSid}:%`,
-            `sensitive_read_confirm:conv:${escSid}:%`,
-            `sensitive_read_confirm:sub:${escSid}:%`
+      }
+      const targetIdSet = new Set(targetIds);
+      this._withWriteTx(() => {
+        const hasChunks = this._tableExists("chunks");
+        const hasChunksTri = this._tableExists("chunks_tri");
+        for (const targetSid of targetIds) {
+          if (hasChunks) {
+            this.db.prepare("DELETE FROM chunks WHERE session_id = ?").run(targetSid);
+          }
+          if (hasChunksTri) {
+            this.db.prepare("DELETE FROM chunks_tri WHERE session_id = ?").run(targetSid);
+          }
+          this.db.prepare("DELETE FROM sources WHERE session_id = ?").run(targetSid);
+          this.db.prepare("DELETE FROM events WHERE session_id = ?").run(targetSid);
+          this.db.prepare("DELETE FROM file_reads WHERE session_id = ?").run(targetSid);
+          this.db.prepare("DELETE FROM file_snapshots WHERE session_id = ?").run(targetSid);
+          this.db.prepare("DELETE FROM ghost_interceptions WHERE session_id = ?").run(targetSid);
+          this.db.prepare("DELETE FROM session_checkpoints WHERE session_id = ?").run(targetSid);
+          this.db.prepare("DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+            `idle_wakeup:session:${targetSid}`,
+            `idle_wakeup_guard:${targetSid}:last_block_ts`,
+            `idle_wakeup_guard:${targetSid}:blocked_turn`,
+            `compact_anchor_injected:${targetSid}`,
+            `compact_invalidated:${targetSid}`,
+            `compact_invalidated:steps:${targetSid}`,
+            `compact_invalidated:tx_stat:${targetSid}`,
+            `compact_invalidated:cmd:${targetSid}`,
+            `conv_turn_seq:${targetSid}`,
+            `conv_ctx_tokens:${targetSid}`,
+            `ctx_tx_stat:${targetSid}`,
+            `session_workspace:${targetSid}`
           );
+          const escSid = String(targetSid).replace(/[\\%_]/g, "\\$&");
+          this.db
+            .prepare(
+              "DELETE FROM meta WHERE key = ? OR key = ? OR key = ? OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\'"
+            )
+            .run(
+              `watchdog_lease:${targetSid}`,
+              `memory_distill_fp:${targetSid}`,
+              `memory_archived:${targetSid}`,
+              `cache_alert:${escSid}:%`,
+              `large_read_confirm:conv:${escSid}:%`,
+              `large_read_confirm:sub:${escSid}:%`,
+              `sensitive_read_confirm:${escSid}:%`,
+              `sensitive_read_confirm:conv:${escSid}:%`,
+              `sensitive_read_confirm:sub:${escSid}:%`
+            );
+        }
         const pendingClaudeRows = this.db
           .prepare("SELECT key, value FROM meta WHERE key LIKE 'claude_read_pending:%'")
           .all();
@@ -1202,7 +1398,7 @@ export class SettingsMaintenanceMethods {
           for (const row of pendingClaudeRows) {
             try {
               const parsed = JSON.parse(row.value);
-              if (parsed?.read?.sessionId === sid) {
+              if (targetIdSet.has(parsed?.read?.sessionId)) {
                 delPendingStmt.run(row.key);
               }
             } catch {}
@@ -1210,7 +1406,10 @@ export class SettingsMaintenanceMethods {
         }
       });
       this._invalidateExplicitKeepaliveCache();
-      return { ok: true, purged: "session", sessionId: sid };
+      if (vacOpt === true) {
+        return { ok: true, purged: "session", sessionId: sid, ...this._compactAndVacuumScoped() };
+      }
+      return { ok: true, purged: "session", sessionId: sid, vacuumed: false, checkpointStatus: "skipped" };
     }
 
     throw new Error(`Invalid purge scope: '${String(scope)}'`);
@@ -1274,7 +1473,9 @@ export class SettingsMaintenanceMethods {
       this.open();
       let ok = true;
       let busy = false;
+      let error = null;
       for (const tbl of ["chunks", "chunks_tri"]) {
+        if (!this._tableExists(tbl)) continue;
         try {
           this._runWriteOp(() => {
             if (isFull) {
@@ -1285,26 +1486,26 @@ export class SettingsMaintenanceMethods {
           }, 1);
         } catch (err) {
           const msg = String(err?.message || err || "");
+          error = msg;
+          ok = false;
           if (/database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg)) {
-            ok = false;
             busy = true;
             break;
-          }
-          if (!/no such table/i.test(msg)) {
-            ok = false;
           }
         }
       }
       return {
         ok,
         busy,
+        ...(error ? { error } : {}),
         mode,
         elapsedMs: Math.max(0, Date.now() - startedAt)
       };
-    } catch {
+    } catch (err) {
       return {
         ok: false,
         busy: false,
+        error: String(err?.message || err || ""),
         mode,
         elapsedMs: Math.max(0, Date.now() - startedAt)
       };
@@ -1335,28 +1536,41 @@ export class SettingsMaintenanceMethods {
       const initialHealth = this.getStorageHealth();
       const now = Date.now();
       if (!force && cooldownMs > 0 && initialHealth.lastVacuumTs > 0 && now - initialHealth.lastVacuumTs < cooldownMs) {
+        let checkpointStatus = "skipped";
+        let afterHealth = initialHealth;
+        if (initialHealth.walSizeBytes >= 1024 * 1024) {
+          const cp = this._runWalTruncateCheckpoint();
+          checkpointStatus = cp.status;
+          afterHealth = this.getStorageHealth();
+        }
+        const bytesBefore = initialHealth.dbSizeBytes + initialHealth.walSizeBytes;
+        const bytesAfter = afterHealth.dbSizeBytes + afterHealth.walSizeBytes;
         return {
           ok: true,
           vacuumed: false,
           reason: "cooldown",
-          bytesBefore: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
-          bytesAfter: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
-          reclaimedBytes: 0,
-          storageHealth: initialHealth
+          checkpointStatus,
+          bytesBefore,
+          bytesAfter,
+          reclaimedBytes: Math.max(0, bytesBefore - bytesAfter),
+          storageHealth: afterHealth
         };
       }
       // Compact FTS5 tombstones into real SQLite freelist pages before checking thresholds / VACUUM
       const ftsRes = this.optimizeFtsIndexes({ full: true });
-      if (ftsRes?.busy) {
+      if (!ftsRes?.ok || ftsRes?.busy) {
+        const errMsg = ftsRes?.error || (ftsRes?.busy ? "database is locked" : "fts_optimize_failed");
         if (force) {
-          const busyErr = new Error("database is locked");
-          busyErr.code = "ERR_SQLITE_ERROR";
-          throw busyErr;
+          const ftsErr = new Error(errMsg);
+          ftsErr.code = "ERR_SQLITE_ERROR";
+          throw ftsErr;
         }
         return {
           ok: false,
           vacuumed: false,
-          reason: "busy",
+          reason: ftsRes?.busy ? "busy" : "fts_failed",
+          error: errMsg,
+          checkpointStatus: "skipped",
           bytesBefore: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
           bytesAfter: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
           reclaimedBytes: 0,
@@ -1373,6 +1587,7 @@ export class SettingsMaintenanceMethods {
             ok: true,
             vacuumed: false,
             reason: "below_threshold",
+            checkpointStatus: "skipped",
             bytesBefore: before.dbSizeBytes + before.walSizeBytes,
             bytesAfter: before.dbSizeBytes + before.walSizeBytes,
             reclaimedBytes: 0,
@@ -1381,17 +1596,28 @@ export class SettingsMaintenanceMethods {
         }
       }
       const bytesBefore = initialHealth.dbSizeBytes + initialHealth.walSizeBytes;
-      this.db.exec("VACUUM;");
-      try {
-        this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-      } catch {}
-      this.setMeta("last_vacuum_ts", String(Date.now()));
+      const vacRes = this._vacuumAndTruncate({ recordTimestamp: true });
       const after = this.getStorageHealth();
       const bytesAfter = after.dbSizeBytes + after.walSizeBytes;
+      if (!vacRes.vacuumed) {
+        return {
+          ok: false,
+          vacuumed: false,
+          reason: "busy_or_error",
+          error: vacRes.error || vacRes.reason || "vacuum_failed",
+          checkpointStatus: "skipped",
+          bytesBefore,
+          bytesAfter,
+          reclaimedBytes: 0,
+          storageHealth: after
+        };
+      }
       return {
         ok: true,
         vacuumed: true,
         reason: force ? "forced" : "threshold_met",
+        checkpointStatus: vacRes.checkpointStatus,
+        ...(vacRes.checkpointError ? { checkpointError: vacRes.checkpointError } : {}),
         bytesBefore,
         bytesAfter,
         reclaimedBytes: Math.max(0, bytesBefore - bytesAfter),
@@ -1407,6 +1633,7 @@ export class SettingsMaintenanceMethods {
         vacuumed: false,
         reason: "busy_or_error",
         error: String(err && err.message ? err.message : err),
+        checkpointStatus: "skipped",
         bytesBefore: current ? current.dbSizeBytes + current.walSizeBytes : 0,
         bytesAfter: current ? current.dbSizeBytes + current.walSizeBytes : 0,
         reclaimedBytes: 0,
@@ -4190,12 +4417,18 @@ export class SettingsMaintenanceMethods {
         .all(cutoffTs)
         .map((r) => r.id);
 
+      const hasChunks = this._tableExists("chunks");
+      const hasChunksTri = this._tableExists("chunks_tri");
       // Batch deletes in groups of 400 to stay safely below SQLite's SQLITE_MAX_VARIABLE_NUMBER limit
       for (let i = 0; i < staleSources.length; i += 400) {
         const batch = staleSources.slice(i, i + 400);
         const placeholders = batch.map(() => "?").join(",");
-        this.db.prepare(`DELETE FROM chunks WHERE source_id IN (${placeholders})`).run(...batch);
-        this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
+        if (hasChunks) {
+          this.db.prepare(`DELETE FROM chunks WHERE source_id IN (${placeholders})`).run(...batch);
+        }
+        if (hasChunksTri) {
+          this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
+        }
         this.db.prepare(`DELETE FROM sources WHERE id IN (${placeholders})`).run(...batch);
       }
 
@@ -4324,26 +4557,62 @@ export class SettingsMaintenanceMethods {
     });
     this._invalidateExplicitKeepaliveCache();
 
-    this.optimizeFtsIndexes({ full: false, mergePages: 200 });
-    try {
-      this.db.exec("PRAGMA optimize;");
-    } catch {}
-
-    try {
-      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-    } catch {}
-
     let vacuumed = false;
+    let checkpointStatus = "skipped";
+    let vacuumReason = null;
+    let vacuumError = null;
+    let checkpointError = null;
+
     if (vacuum === "auto") {
+      this.optimizeFtsIndexes({ full: false, mergePages: 200 });
+      try {
+        this.db.exec("PRAGMA optimize;");
+      } catch {}
       const autoRes = this.maybeAutoVacuum();
       vacuumed = Boolean(autoRes.vacuumed);
+      checkpointStatus = autoRes.checkpointStatus || "skipped";
+      if (!vacuumed && autoRes.reason) {
+        vacuumReason = autoRes.reason;
+      }
+      if (!vacuumed && autoRes.error) {
+        vacuumError = autoRes.error;
+      }
+      if (autoRes.checkpointError) {
+        checkpointError = autoRes.checkpointError;
+      }
+      if (!vacuumed && autoRes.ok !== false && checkpointStatus === "skipped") {
+        const cp = this._runWalTruncateCheckpoint();
+        checkpointStatus = cp.status;
+        if (cp.error) checkpointError = cp.error;
+      }
     } else if (vacuum) {
+      const ftsRes = this.optimizeFtsIndexes({ full: true });
       try {
-        this.db.exec("VACUUM;");
-        this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
-        this.setMeta("last_vacuum_ts", String(Date.now()));
-        vacuumed = true;
+        this.db.exec("PRAGMA optimize;");
       } catch {}
+      if (!ftsRes.ok || ftsRes.busy) {
+        vacuumed = false;
+        checkpointStatus = "skipped";
+        vacuumReason = ftsRes.busy ? "fts_busy" : "fts_failed";
+        vacuumError = ftsRes.error || (ftsRes.busy ? "database is locked" : "fts_optimize_failed");
+      } else {
+        const vac = this._vacuumAndTruncate({ recordTimestamp: true });
+        vacuumed = vac.vacuumed;
+        checkpointStatus = vac.checkpointStatus;
+        if (!vac.vacuumed) {
+          vacuumReason = vac.reason || "vacuum_failed";
+          vacuumError = vac.error || null;
+        }
+        if (vac.checkpointError) checkpointError = vac.checkpointError;
+      }
+    } else {
+      this.optimizeFtsIndexes({ full: false, mergePages: 200 });
+      try {
+        this.db.exec("PRAGMA optimize;");
+      } catch {}
+      const cp = this._runWalTruncateCheckpoint();
+      checkpointStatus = cp.status;
+      if (cp.error) checkpointError = cp.error;
     }
 
     const bytesAfter = getDiskSize();
@@ -4358,6 +4627,10 @@ export class SettingsMaintenanceMethods {
       bytesAfter,
       reclaimedBytes: Math.max(0, bytesBefore - bytesAfter),
       vacuumed,
+      checkpointStatus,
+      ...(vacuumReason ? { reason: vacuumReason } : {}),
+      ...(vacuumError ? { error: vacuumError } : {}),
+      ...(checkpointError ? { checkpointError } : {}),
       storageHealth
     };
   }
@@ -4384,11 +4657,17 @@ export class SettingsMaintenanceMethods {
       const deleteSourceIds = (ids) => {
         if (!ids || ids.length === 0) return;
         this._withWriteTx(() => {
+          const hasChunks = this._tableExists("chunks");
+          const hasChunksTri = this._tableExists("chunks_tri");
           for (let i = 0; i < ids.length; i += 400) {
             const batch = ids.slice(i, i + 400);
             const placeholders = batch.map(() => "?").join(",");
-            this.db.prepare(`DELETE FROM chunks WHERE source_id IN (${placeholders})`).run(...batch);
-            this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
+            if (hasChunks) {
+              this.db.prepare(`DELETE FROM chunks WHERE source_id IN (${placeholders})`).run(...batch);
+            }
+            if (hasChunksTri) {
+              this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
+            }
             this.db.prepare(`DELETE FROM sources WHERE id IN (${placeholders})`).run(...batch);
           }
         });

@@ -766,6 +766,55 @@ void TestMultiDpiTypographyAndLayout() {
   if (SUCCEEDED(comHr)) CoUninitialize();
 }
 
+void TestWinHttpSlotStateAndSseCap() {
+  // 1. Normal call lifecycle closes once at Finish()
+  {
+    island::WinHttpSlotState s;
+    EXPECT(s.BeginCall());
+    EXPECT(!s.EndCall());
+    EXPECT(s.BeginCall());
+    EXPECT(!s.EndCall());
+    EXPECT(s.Finish());
+    EXPECT(!s.Finish());
+    EXPECT(!s.BeginCall());
+  }
+
+  // 2. Abort while in-flight (inCall==true) closes immediately to unblock WinHTTP I/O, never double-closes or allows next call
+  {
+    island::WinHttpSlotState s;
+    EXPECT(s.BeginCall());
+    EXPECT(s.RequestAbortImmediateClose());
+    EXPECT(!s.RequestAbortImmediateClose());
+    EXPECT(!s.EndCall());
+    EXPECT(!s.BeginCall());
+    EXPECT(!s.Finish());
+  }
+
+  // 3. Abort between WinHTTP calls (inCall==false) defers close to Finish() while rejecting the next BeginCall()
+  {
+    island::WinHttpSlotState s;
+    EXPECT(s.BeginCall());
+    EXPECT(!s.EndCall());
+    EXPECT(!s.RequestAbortImmediateClose());
+    EXPECT(!s.BeginCall());
+    EXPECT(s.Finish());
+    EXPECT(!s.Finish());
+  }
+
+  // 4. SseParser enforces strict 2 MiB cap including '\n' separator across multi-line data events
+  {
+    constexpr size_t kCap = 2u * 1024u * 1024u;
+    island::SseParser parser;
+    std::vector<std::string> evs;
+    std::string halfA(kCap / 2u, 'a');
+    std::string halfB((kCap / 2u) - 1u, 'b');
+    std::string frame = "data: " + halfA + "\ndata: " + halfB + "\ndata:\n\n";
+    parser.FeedBytes(frame, evs);
+    EXPECT(evs.size() == 1);
+    EXPECT(evs[0].size() == kCap);
+  }
+}
+
 } // namespace
 
 int main() {
@@ -779,6 +828,7 @@ int main() {
   TestRendererBusyHaloAndHibernate();
   TestCopyControllerAndTooltips();
   TestMultiDpiTypographyAndLayout();
+  TestWinHttpSlotStateAndSseCap();
 
   std::printf("[island_unit_tests] total=%d passed=%d failed=%d\n", g_total, g_total - g_failed, g_failed);
   return g_failed == 0 ? 0 : 1;

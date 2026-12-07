@@ -22,6 +22,8 @@ import {
 import {
   analyzeTranscriptCache,
   computeCacheWarmth,
+  extractLatestCompactionEvent,
+  extractTranscriptReadState,
   HIGH_REASONING_SOFT_COMPACT_RATIO
 } from "../context/lib/cache-analyzer.js";
 import { formatEffectiveConfigLines, getConfigSnapshot } from "../context/lib/config.js";
@@ -834,4 +836,164 @@ test("D5 hotfix: buildPostCompactAnchorText falls back to checkpoint failureExce
   assert.ok(text.startsWith("[agy-dart post-compact anchor]"));
   assert.ok(text.includes("AssertionError: expected 2 to equal 1"), "must include lastTest.failureExcerpt first line");
   assert.ok(text.includes("TS2322: Type 'string' is not assignable to type 'number'"), "must include lastBuild.failureExcerpt first line");
+});
+
+test("Antigravity 2.0 compaction: <USER_REQUEST>/compact</USER_REQUEST>, type=CHECKPOINT, and pre-PLANNER_RESPONSE currentContextTokens drop", () => {
+  const stepsTurn0ToPreCompact = [
+    {
+      step_index: 0,
+      type: "USER_INPUT",
+      created_at: "2026-12-07T12:36:33Z",
+      content: "<USER_REQUEST>\n审阅代码库\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-07T04:36:33-08:00.\n</ADDITIONAL_METADATA>"
+    },
+    {
+      step_index: 1,
+      type: "SYSTEM_MESSAGE",
+      created_at: "2026-12-07T12:36:34Z",
+      content: "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\nagy-dart active\n</SYSTEM_MESSAGE>"
+    },
+    {
+      step_index: 2,
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-12-07T12:36:40Z",
+      model: "gemini-4-carbon-high",
+      input_tokens: 18273,
+      cache_read_tokens: 0,
+      output_tokens: 1347
+    },
+    {
+      step_index: 260,
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-12-07T13:17:00Z",
+      model: "gemini-4-carbon-high",
+      input_tokens: 3353,
+      cache_read_tokens: 486508,
+      output_tokens: 764
+    }
+  ];
+
+  const preDiag = analyzeTranscriptCache(stepsTurn0ToPreCompact, {
+    nowMs: Date.parse("2026-12-07T13:17:10Z")
+  });
+  assert.equal(preDiag.currentContextTokens, 489861);
+  assert.equal(preDiag.watermark, "critical");
+  assert.equal(preDiag.compactionCount, 0);
+
+  // 1) Host-wrapped <USER_REQUEST>\n/compact \n</USER_REQUEST> must match isSlashCompactText (and ignore <SYSTEM_MESSAGE> spoofing)
+  const wrappedCompact =
+    "<USER_REQUEST>\n/compact \n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-07T05:17:46-08:00.\n</ADDITIONAL_METADATA>";
+  assert.equal(
+    analyzeTranscriptCache([{ type: "USER_INPUT", step_index: 1, content: wrappedCompact }]).compactionCount,
+    1
+  );
+  assert.equal(
+    analyzeTranscriptCache([
+      {
+        type: "USER_INPUT",
+        step_index: 1,
+        content: "<SYSTEM_MESSAGE><USER_REQUEST>/compact</USER_REQUEST></SYSTEM_MESSAGE><USER_REQUEST>normal question</USER_REQUEST>"
+      }
+    ]).compactionCount,
+    0,
+    "SYSTEM_MESSAGE quoting <USER_REQUEST>/compact</USER_REQUEST> must not spoof slash_compact"
+  );
+
+  // 2) Right after /compact + CHECKPOINT (before next PLANNER_RESPONSE), currentContextTokens & watermark must drop immediately
+  const stepsAfterCheckpoint = [
+    ...stepsTurn0ToPreCompact,
+    {
+      step_index: 262,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      created_at: "2026-12-07T13:17:46Z",
+      content: wrappedCompact
+    },
+    {
+      step_index: 263,
+      source: "SYSTEM",
+      type: "CHECKPOINT",
+      status: "DONE",
+      created_at: "2026-12-07T13:17:46Z",
+      input_tokens: 2946,
+      cache_read_tokens: 488645,
+      output_tokens: 9159,
+      content: "# Resuming from a compaction\n\nYou are continuing work on the task described above..."
+    }
+  ];
+  const cpDiag = analyzeTranscriptCache(stepsAfterCheckpoint, {
+    nowMs: Date.parse("2026-12-07T13:17:50Z")
+  });
+  assert.equal(cpDiag.compactionCount, 1, "wrapped /compact + CHECKPOINT must count as 1 clustered compaction");
+  assert.equal(cpDiag.latestCompactionEvent?.kind, "explicit_compaction_step");
+  assert.equal(
+    cpDiag.latestCompactionEvent?.stamp,
+    extractLatestCompactionEvent(stepsAfterCheckpoint)?.stamp,
+    "extractLatestCompactionEvent must stay in exact parity on CHECKPOINT"
+  );
+  assert.ok(
+    cpDiag.currentContextTokens > 20000 && cpDiag.currentContextTokens < 35000,
+    `currentContextTokens must immediately drop to ~27k (base prefix + checkpoint output_tokens), got ${cpDiag.currentContextTokens}`
+  );
+  assert.equal(cpDiag.watermark, "ok", "watermark must drop from critical to ok immediately after CHECKPOINT");
+  assert.equal(cpDiag.ttlStatus, "cold", "ttlStatus must be cold before first post-compaction PLANNER_RESPONSE");
+  assert.equal(
+    extractTranscriptReadState(stepsAfterCheckpoint).latestContextTokens,
+    0,
+    "read-dedup latestContextTokens must stay 0 until real post-compaction PLANNER_RESPONSE"
+  );
+
+  // 3) Back-to-back /compact retries before any PLANNER_RESPONSE stay 1 episode and compute retention against original 489,861
+  const stepsWithRetryAndPlanner = [
+    ...stepsAfterCheckpoint,
+    {
+      step_index: 264,
+      type: "USER_INPUT",
+      created_at: "2026-12-07T13:19:51Z",
+      content: wrappedCompact
+    },
+    {
+      step_index: 265,
+      type: "CHECKPOINT",
+      created_at: "2026-12-07T13:20:57Z",
+      input_tokens: 28458,
+      cache_read_tokens: 0,
+      output_tokens: 9309,
+      content: "# Resuming from a compaction\n\nUpdated summary..."
+    },
+    {
+      step_index: 266,
+      type: "PLANNER_RESPONSE",
+      created_at: "2026-12-07T13:26:10Z",
+      model: "gemini-4-carbon-high",
+      input_tokens: 28027,
+      cache_read_tokens: 0,
+      output_tokens: 345
+    }
+  ];
+  const postPlannerDiag = analyzeTranscriptCache(stepsWithRetryAndPlanner, {
+    nowMs: Date.parse("2026-12-07T13:26:15Z")
+  });
+  assert.equal(postPlannerDiag.compactionCount, 1, "back-to-back /compact retries without intervening PLANNER_RESPONSE must stay 1 episode");
+  assert.equal(postPlannerDiag.currentContextTokens, 28027);
+  assert.equal(postPlannerDiag.postCompactRetentionRatio, Number((28027 / 489861).toFixed(4)));
+
+  // 4) Auto-compaction CHECKPOINT without preceding /compact USER_INPUT also increments compactionCount & drops tokens
+  const autoCpSteps = [
+    ...stepsTurn0ToPreCompact,
+    {
+      step_index: 261,
+      type: "CHECKPOINT",
+      created_at: "2026-12-07T13:18:00Z",
+      input_tokens: 2946,
+      cache_read_tokens: 488645,
+      output_tokens: 8500,
+      content: "# Resuming from a compaction\n\nAuto checkpoint summary"
+    }
+  ];
+  const autoCpDiag = analyzeTranscriptCache(autoCpSteps, {
+    nowMs: Date.parse("2026-12-07T13:18:05Z")
+  });
+  assert.equal(autoCpDiag.compactionCount, 1);
+  assert.ok(autoCpDiag.currentContextTokens > 20000 && autoCpDiag.currentContextTokens < 35000);
+  assert.equal(autoCpDiag.watermark, "ok");
 });

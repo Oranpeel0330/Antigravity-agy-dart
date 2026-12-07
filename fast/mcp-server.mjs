@@ -1700,10 +1700,10 @@ async function resolveToolWorkspaceCwd(rawCwd, serverOrOptions) {
     };
   }
   const resolved = expandedRaw ? resolvePath(expandedRaw, baseRoot) : resolvePath(baseRoot);
-  if (!confirmed && isInsideInstalledPluginDir(resolved)) {
+  if (!confirmed && (isInsideInstalledPluginDir(baseRoot) || isInsideInstalledPluginDir(resolved))) {
     return {
       cwd: null,
-      error: `Error: Workspace root could not be determined (server cwd is inside plugin directory '${resolved}'). Pass the active workspace absolute path in 'cwd'.`
+      error: `Error: Workspace root could not be determined (server cwd is inside plugin directory '${isInsideInstalledPluginDir(resolved) ? resolved : baseRoot}'). Pass the active workspace absolute path in 'cwd'.`
     };
   }
   if (requireConfirmed && !confirmed) {
@@ -5644,6 +5644,7 @@ var MAX_SLICE_CACHE_FILE_BYTES = 256 * 1024;
 var SLICE_LINES_CACHE = /* @__PURE__ */ new Map();
 var sliceLinesCacheBytes = 0;
 var outlineDbStore = null;
+var outlineDbPath = "";
 var outlineDbInitPromise = null;
 var outlineDbDisabled = false;
 var sqliteWarningFilterInstalled = false;
@@ -5673,18 +5674,33 @@ function resolveOutlineDbPath() {
 }
 async function getOutlineDbStore() {
   if (isOutlineDbDisabled()) return null;
-  if (outlineDbStore) return outlineDbStore;
+  const targetDbPath = resolveOutlineDbPath();
+  if (outlineDbStore && outlineDbPath === targetDbPath) return outlineDbStore;
+  if (outlineDbStore && outlineDbPath !== targetDbPath) {
+    try {
+      outlineDbStore.close();
+    } catch {}
+    outlineDbStore = null;
+    outlineDbPath = "";
+    outlineDbInitPromise = null;
+  }
   if (!outlineDbInitPromise) {
     outlineDbInitPromise = (async () => {
       installSqliteWarningFilter();
       try {
         const mod = await import("../context/lib/store.js");
-        const store = new mod.ContextModeStore();
+        const store = new mod.ContextModeStore({
+          dbPath: targetDbPath,
+          hookMode: true,
+          busyTimeoutMs: 250,
+          maxBusyRetries: 1
+        });
         store.open();
         outlineDbStore = store;
+        outlineDbPath = targetDbPath;
         return store;
       } catch {
-        outlineDbDisabled = true;
+        outlineDbInitPromise = null;
         return null;
       }
     })();

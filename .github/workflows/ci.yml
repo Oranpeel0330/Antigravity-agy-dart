@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     strategy:
@@ -52,6 +55,14 @@ jobs:
         run: |
           pwsh -NoProfile -File native/island-win/build.ps1 -OutDir native/island-win/dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Setup Node.js for WinExe live WndProc & handoff regression test
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run WinExe live WndProc click & handoff regression suite
+        run: node --test tests/v1.21.0-winexe-island.test.mjs
 
       - name: Run deterministic headless smoke tests
         shell: pwsh

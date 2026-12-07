@@ -7,8 +7,10 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import { isSafeRegex } from "../hooks/filter-rules.mjs";
-import { evaluatePreToolPayload, isSubagentReadPayload } from "../hooks/pre-tool-use.mjs";
+import { cleanFilePath, evaluatePreToolPayload, isSubagentReadPayload } from "../hooks/pre-tool-use.mjs";
+import { processPostToolPayload } from "../hooks/post-tool-use.mjs";
 import { ContextModeStore } from "../context/lib/store.js";
+import { resetConfigCache } from "../context/lib/config.js";
 import { readWatchdogLease } from "../context/lib/watchdog-lease-core.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -27,6 +29,7 @@ async function withIsolatedEnv(overrides, fn) {
     }
   }
   try {
+    resetConfigCache();
     return await fn();
   } finally {
     for (const [key, oldVal] of prev.entries()) {
@@ -36,6 +39,7 @@ async function withIsolatedEnv(overrides, fn) {
         process.env[key] = oldVal;
       }
     }
+    resetConfigCache();
   }
 }
 
@@ -613,5 +617,156 @@ test("H8 (hooks-pretool#8): SQLite lock/read-only errors keep Section 1a active 
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("PreToolUse & PostToolUse hardening: ~ expansion, wildcard+limiter sensitive deny, heredoc bodies, and offset-less read(limit) failure range", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-hook-hardening-"));
+  const fakeHome = path.join(tmpDir, "home");
+  const workDir = path.join(tmpDir, "work");
+  const dbPath = path.join(tmpDir, "context.db");
+  const cfgPath = path.join(tmpDir, "config.json");
+  fs.mkdirSync(path.join(fakeHome, ".ssh"), { recursive: true });
+  fs.mkdirSync(workDir, { recursive: true });
+  fs.writeFileSync(path.join(fakeHome, ".ssh", "id_rsa"), "PRIVATE_KEY_MATERIAL\n", "utf8");
+  fs.writeFileSync(path.join(fakeHome, "small.txt"), "hello home\n", "utf8");
+  fs.writeFileSync(path.join(workDir, ".env"), "SECRET_KEY=topsecret\n", "utf8");
+  fs.writeFileSync(path.join(workDir, "notes.txt"), "harmless notes\n", "utf8");
+  const bigSrcPath = path.join(workDir, "big.js");
+  const bigLines = Array.from({ length: 600 }, (_, idx) => `const line_${idx + 1} = ${idx + 1};`).join("\n");
+  fs.writeFileSync(bigSrcPath, bigLines, "utf8");
+
+  try {
+    await withIsolatedEnv(
+      {
+        HOME: fakeHome,
+        USERPROFILE: fakeHome,
+        AGY_DART_DB_PATH: dbPath,
+        AGY_DART_CONFIG_PATH: cfgPath,
+        AGY_DART_SENSITIVE_FILE_GUARD: "deny",
+        AGY_DART_DISABLE_COMPILE_CACHE: "1",
+        AGY_DART_STALL_WATCHDOG: "0"
+      },
+      async () => {
+        // 1. ~ / $HOME expansion in cleanFilePath: blocks ~/.ssh/id_rsa on read_file & allows cat ~/small.txt
+        assert.equal(cleanFilePath("~/.ssh/id_rsa"), path.join(fakeHome, ".ssh", "id_rsa"));
+        const tildeSens = await evaluatePreToolPayload({
+          conversationId: "conv-hook-1",
+          cwd: workDir,
+          toolCall: { name: "read_file", args: { Path: "~/.ssh/id_rsa" } }
+        });
+        assert.equal(tildeSens.verdict.decision, "deny");
+        assert.match(tildeSens.verdict.reason, /AGY_DART_SENSITIVE_FILE_GUARD=deny/);
+
+        const tildeSmallCat = await evaluatePreToolPayload({
+          conversationId: "conv-hook-1",
+          cwd: workDir,
+          toolCall: { name: "run_command", args: { CommandLine: "cat ~/small.txt" } }
+        });
+        assert.equal(tildeSmallCat.verdict.decision, "allow", "cat ~/small.txt must resolve ~ and pass size check");
+
+        // 2. Wildcard + limiter (cat .en? | head -n 50, Get-Content .env* -Head 50) MUST still be denied under sensitiveFileGuard=deny
+        const wildPosix = await evaluatePreToolPayload({
+          conversationId: "conv-hook-1",
+          cwd: workDir,
+          toolCall: { name: "run_command", args: { CommandLine: "cat .en? | head -n 50" } }
+        });
+        assert.equal(wildPosix.verdict.decision, "deny");
+        assert.match(wildPosix.verdict.reason, /sensitive-file/);
+
+        const wildPs = await evaluatePreToolPayload({
+          conversationId: "conv-hook-1",
+          cwd: workDir,
+          toolCall: { name: "run_command", args: { CommandLine: "Get-Content .env* -Head 50" } }
+        });
+        assert.equal(wildPs.verdict.decision, "deny");
+        assert.match(wildPs.verdict.reason, /sensitive-file/);
+
+        const wildBenign = await evaluatePreToolPayload({
+          conversationId: "conv-hook-1",
+          cwd: workDir,
+          toolCall: { name: "run_command", args: { CommandLine: "cat *.txt | head -n 50" } }
+        });
+        assert.equal(wildBenign.verdict.decision, "allow", "non-sensitive wildcard with limiter must still be allowed");
+
+        // 3. Heredoc commands: quoted heredoc with `git log` / `cat` inside body or piped to python3 is allowed;
+        //    unquoted heredoc smuggling $(cat .env) is still denied!
+        const heredocPipe = await evaluatePreToolPayload({
+          conversationId: "conv-hook-1",
+          cwd: workDir,
+          toolCall: {
+            name: "run_command",
+            args: { CommandLine: "cat << 'EOF' | python3 -\nimport sys\nprint('ok')\nEOF" }
+          }
+        });
+        assert.equal(heredocPipe.verdict.decision, "allow", "cat << 'EOF' | python3 - must not fail dump target check");
+
+        const heredocScript = await evaluatePreToolPayload({
+          conversationId: "conv-hook-1",
+          cwd: workDir,
+          toolCall: {
+            name: "run_command",
+            args: { CommandLine: "cat << 'EOF' > script.sh\ngit log\ncat huge_nonexistent.json\nEOF\necho ok" }
+          }
+        });
+        assert.equal(heredocScript.verdict.decision, "allow", "quoted heredoc body lines must not be split as top-level commands");
+
+        const unquotedHeredocSecret = await evaluatePreToolPayload({
+          conversationId: "conv-hook-1",
+          cwd: workDir,
+          toolCall: {
+            name: "run_command",
+            args: { CommandLine: "cat << EOF > out.txt\n$(cat .env)\nEOF" }
+          }
+        });
+        assert.equal(unquotedHeredocSecret.verdict.decision, "deny", "unquoted heredoc $(cat .env) substitution must still be blocked");
+
+        // 4. PostToolUse offset-less read({ file_path, limit: 50 }) failure invalidates only 1..50, preserving non-overlapping 200..250 slice
+        const store = new ContextModeStore({ dbPath });
+        store.open();
+        const st = fs.statSync(bigSrcPath);
+        store.recordFileRead({
+          sessionId: "conv-post-slice",
+          filePath: bigSrcPath,
+          startLine: 1,
+          endLine: 50,
+          mtimeMs: st.mtimeMs,
+          fileSize: st.size
+        });
+        store.recordFileRead({
+          sessionId: "conv-post-slice",
+          filePath: bigSrcPath,
+          startLine: 200,
+          endLine: 250,
+          mtimeMs: st.mtimeMs,
+          fileSize: st.size
+        });
+        store.close();
+
+        await processPostToolPayload({
+          conversationId: "conv-post-slice",
+          cwd: workDir,
+          isError: true,
+          toolCall: { name: "read", args: { file_path: bigSrcPath, limit: 50 } },
+          toolResponse: "Error: transient read timeout"
+        });
+
+        const verifyStore = new ContextModeStore({ dbPath });
+        verifyStore.open();
+        const remainingRows = verifyStore.db
+          .prepare("SELECT start_line, end_line FROM file_reads WHERE session_id = ? ORDER BY start_line ASC")
+          .all("conv-post-slice");
+        verifyStore.close();
+        assert.deepEqual(
+          remainingRows.map((r) => [Number(r.start_line), Number(r.end_line)]),
+          [[200, 250]],
+          "offset-less read(limit:50) failure must invalidate 1..50 without wiping 200..250"
+        );
+      }
+    );
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 15, retryDelay: 80 });
+    } catch {}
   }
 });

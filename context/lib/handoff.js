@@ -78,6 +78,32 @@ const CONSTRAINT_PROHIBITION_EN_RE =
   /\b(?:must\s+not|mustn't|(?:do\s+not|don't)(?!\s+(?:know|think|see|remember|understand|worry|mind|care|believe|mean)\b)|never|forbid(?:s|ding)?|prohibit(?:s|ed|ing)?|without\s+modifying|keep\s+\S+(?:\s+\S+){0,4}\s+untouched)\b/i;
 const CONSTRAINT_OBJECT_CLUE_RE =
   /`[^`\r\n]{1,120}`|(?<![A-Za-z0-9_.-])(?:\.{0,2}[\\/]|[A-Za-z0-9_.-]+[\\/])[A-Za-z0-9_./\\-]*|(?<![A-Za-z0-9_.-])\.[a-z][a-z0-9_.-]{1,32}\b|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{1,64}\.(?:js|mjs|cjs|ts|tsx|jsx|json|jsonc|md|yml|yaml|toml|ini|env|sql|py|go|rs|java|sh|ps1|css|html|xml|lock|prod|cfg|conf|txt|log)\b|\b(?:git|push|force[\s-]?push|rebase|reset|checkout|branch|main|master|delete|rm|drop|truncate|prod|production|secret|secrets|token|tokens|key|keys|password|credential|credentials|api|schema|migration|migrations|database|db|table|test|tests|config|env|lockfile|public|interface|contract|hook|hooks|rule|rules|budget|default|defaults|path|file|dir|directory|folder|repo)\b|(?:分支|推送|强推|删除|删库|生产|线上|密钥|凭据|密码|接口|表结构|迁移|数据库|测试|配置|环境变量|锁文件|目录|文件|源码|默认值|预算|规则|公共|路径)/i;
+const ASCII_WORD_CHAR_RE = /[A-Za-z0-9_]/;
+const QUOTE_CLOSE_MAP = new Map([
+  ["「", { close: "」", bit: 1 }],
+  ["『", { close: "』", bit: 2 }],
+  ["“", { close: "”", bit: 4 }],
+  ['"', { close: '"', bit: 8 }],
+  ["`", { close: "`", bit: 16 }],
+  ["'", { close: "'", bit: 32 }],
+  ["‘", { close: "’", bit: 64 }]
+]);
+const PURE_QUESTION_END_RE = /[?？]\s*["'”’」』）)\]]*$/;
+const CONSTRAINT_LIST_ITEM_RE =
+  /^(?:[-*+•▪◦]\s+|\d{1,2}[.)]\s+|(?:\d{1,2}、|[（(]\d{1,2}[）)]|[①-⑩])\s*)(.+)$/;
+const CONSTRAINT_LIST_HEADER_ZH_RE =
+  /(?:硬性?约束|约束条件|约束|硬性?规则|规则|红线|底线|禁止事项|不可违背)/;
+const CONSTRAINT_LIST_HEADER_EN_RE =
+  /\b(?:hard\s+)?(?:constraints?|rules?|invariants?|guardrails?|red\s+lines?|non-negotiables?)\b/i;
+const CONSTRAINT_LIST_HEADER_ERROR_GUARD_RE =
+  /(?:报错|错误日志|异常堆栈|error\s+log|stack\s*trace)/i;
+const CONSTRAINT_LIST_HEADER_NEGATION_GUARD_RE =
+  /(?:不是|并非|不算|不属于|没有|无|取消|撤销|解除|移除|删掉|删除)(?:以下|这些|任何)?(?:硬性?)?(?:约束|规则|红线|底线)|\b(?:no|not|without|cancel(?:led|ed)?|remove(?:d)?|drop(?:ped)?|lift(?:ed)?|clear(?:ed)?)\s+(?:(?:the|these|following|any)\s+){0,2}(?:hard\s+)?(?:constraints?|rules?|invariants?|guardrails?|red\s+lines?|non-negotiables?)\b/i;
+const EMPTY_CONSTRAINT_SHELL_RE =
+  /^(?:无|暂无|没有|空|待定|待补充|略|none|n\/a|na|tbd|todo|null|nil|-+|\.{2,}|_{2,}|\[[\sxX]?\]|[:：]+)?$/i;
+const EMPTY_KEY_VALUE_SHELL_RE =
+  /^[^:：]{1,32}[:：]\s*(?:无|暂无|没有|空|待定|待补充|none|n\/a|na|tbd|todo|null|nil|-+)?$/i;
+const MEANINGFUL_CONSTRAINT_CHAR_RE = /[A-Za-z0-9\u3400-\u9fff]/;
 const BRAIN_ARTIFACT_NAMES = Object.freeze(["task.md", "implementation_plan.md", "walkthrough.md"]);
 
 function formatBytesCompact(bytes) {
@@ -184,29 +210,38 @@ export function wrapSafeFence(content, lang = "text") {
   return `${fence}${lang}\n${normalized}\n${fence}`;
 }
 
+function stepFenceState(openFence, rawLine) {
+  // Strip optional blockquote prefixes and up to 3 leading spaces
+  const stripped = rawLine.replace(/^(?:\s{0,3}>\s?)*\s{0,3}/, "");
+  if (!openFence) {
+    const m = stripped.match(/^(`{3,}|~{3,})(.*)$/);
+    if (m) {
+      const ch = m[1][0];
+      const len = m[1].length;
+      const info = m[2] || "";
+      // In CommonMark, backtick fence info strings cannot contain backticks
+      if (ch === "`" && info.includes("`")) {
+        return { open: null, isFenceBoundary: false };
+      }
+      return { open: { char: ch, len }, isFenceBoundary: true };
+    }
+    return { open: null, isFenceBoundary: false };
+  }
+  const ch = openFence.char;
+  let run = 0;
+  while (run < stripped.length && stripped[run] === ch) run += 1;
+  if (run >= openFence.len && stripped.slice(run).trim() === "") {
+    return { open: null, isFenceBoundary: true };
+  }
+  return { open: openFence, isFenceBoundary: false };
+}
+
 function detectOpenFence(markdown) {
   if (!markdown || typeof markdown !== "string") return null;
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   let open = null;
   for (const rawLine of lines) {
-    // Strip optional blockquote prefixes and up to 3 leading spaces
-    const stripped = rawLine.replace(/^(?:\s{0,3}>\s?)*\s{0,3}/, "");
-    if (!open) {
-      const m = stripped.match(/^(`{3,}|~{3,})(.*)$/);
-      if (m) {
-        const ch = m[1][0];
-        const len = m[1].length;
-        const info = m[2] || "";
-        // In CommonMark, backtick fence info strings cannot contain backticks
-        if (ch === "`" && info.includes("`")) continue;
-        open = { char: ch, len };
-      }
-    } else {
-      const closeRe = open.char === "`" ? new RegExp(`^\`{${open.len},}\\s*$`) : new RegExp(`^~{${open.len},}\\s*$`);
-      if (closeRe.test(stripped)) {
-        open = null;
-      }
-    }
+    open = stepFenceState(open, rawLine).open;
   }
   return open;
 }
@@ -909,33 +944,328 @@ export function extractValidUserMessage(step, windowTag, orderIdx) {
   };
 }
 
-function splitConstraintSentences(text) {
-  if (!text || typeof text !== "string") return [];
-  const out = [];
-  const lines = text.split(/\r?\n+/);
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    // Split on CJK/semicolon boundaries first, then sentence-ending ASCII ./!/? (avoiding dotfiles/extensions/abbrevs)
-    const zhChunks = line.split(/[。！？；;]+/);
-    for (const chunk of zhChunks) {
-      const trimmedChunk = chunk.trim();
-      if (!trimmedChunk) continue;
-      const enSentences = trimmedChunk.split(/(?:(?<!\b[A-Za-z])\.|[!?])(?=\s+\S)/);
-      for (const s of enSentences) {
-        const clean = s.trim();
-        if (clean) out.push(clean);
+function maskQuotedSpansForLine(line) {
+  if (!line || typeof line !== "string") {
+    return {
+      masked: "",
+      toTriggerText: (seg) => seg,
+      toOriginalText: (seg) => seg
+    };
+  }
+  const saved = [];
+  let tokenPrefix = "\uE000Q";
+  if (line.includes(tokenPrefix)) {
+    const usedSalts = new Set();
+    let pos = 0;
+    while ((pos = line.indexOf("\uE000Q", pos)) !== -1) {
+      pos += 2;
+      const maxEnd = Math.min(line.length, pos + 13);
+      let end = -1;
+      for (let k = pos; k < maxEnd; k += 1) {
+        if (line.charCodeAt(k) === 95 /* '_' */) {
+          end = k;
+          break;
+        }
       }
+      if (end > pos) {
+        usedSalts.add(line.slice(pos, end));
+      }
+    }
+    let salt = 0;
+    while (usedSalts.has(String(salt))) salt += 1;
+    tokenPrefix = `\uE000Q${salt}_`;
+  }
+  const tokenSuffix = "\uE001";
+
+  // Strictly O(N) single-pass scanner: once any quote delimiter has no remaining close
+  // delimiter on this line, its bit is set in missingCloseMask and skipped in O(1).
+  let out = "";
+  let chunkStart = 0;
+  let missingCloseMask = 0;
+  let missingBacktickLenMask = 0;
+  const len = line.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = line[i];
+    if (ch === "`") {
+      let runEnd = i + 1;
+      while (runEnd < len && line.charCodeAt(runEnd) === 96 /* '`' */) {
+        runEnd += 1;
+      }
+      const tickLen = runEnd - i;
+      if (tickLen <= 16 && (missingBacktickLenMask & (1 << (tickLen - 1))) !== 0) {
+        i = runEnd;
+        continue;
+      }
+      let searchPos = runEnd;
+      let closeStart = -1;
+      while (searchPos < len) {
+        const nextTick = line.indexOf("`", searchPos);
+        if (nextTick < 0) break;
+        let nextEnd = nextTick + 1;
+        while (nextEnd < len && line.charCodeAt(nextEnd) === 96) {
+          nextEnd += 1;
+        }
+        if (nextEnd - nextTick === tickLen) {
+          closeStart = nextTick;
+          break;
+        }
+        searchPos = nextEnd;
+      }
+      if (closeStart < 0) {
+        if (tickLen <= 16) {
+          missingBacktickLenMask |= 1 << (tickLen - 1);
+        }
+        i = runEnd;
+        continue;
+      }
+      if (i > chunkStart) {
+        out += line.slice(chunkStart, i);
+      }
+      const idx = saved.length;
+      const ticks = line.slice(i, runEnd);
+      saved.push({
+        raw: line.slice(i, closeStart + tickLen),
+        shell: `${ticks}${ticks}`
+      });
+      out += `${tokenPrefix}${idx}${tokenSuffix}`;
+      i = closeStart + tickLen;
+      chunkStart = i;
+      continue;
+    }
+    const spec = QUOTE_CLOSE_MAP.get(ch);
+    if (!spec || (missingCloseMask & spec.bit) !== 0) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && i > 0 && ASCII_WORD_CHAR_RE.test(line[i - 1])) {
+      i += 1;
+      continue;
+    }
+
+    let closeIdx = -1;
+    if (ch === "'" || ch === "‘") {
+      let searchFrom = i + 1;
+      while (searchFrom < len) {
+        const cand = line.indexOf(spec.close, searchFrom);
+        if (cand < 0) break;
+        if (cand + 1 >= len || !ASCII_WORD_CHAR_RE.test(line[cand + 1])) {
+          closeIdx = cand;
+          break;
+        }
+        searchFrom = cand + 1;
+      }
+    } else {
+      closeIdx = line.indexOf(spec.close, i + 1);
+    }
+
+    if (closeIdx < 0) {
+      missingCloseMask |= spec.bit;
+      i += 1;
+      continue;
+    }
+
+    if (i > chunkStart) {
+      out += line.slice(chunkStart, i);
+    }
+    const idx = saved.length;
+    saved.push({
+      raw: line.slice(i, closeIdx + 1),
+      shell: `${ch}${spec.close}`
+    });
+    out += `${tokenPrefix}${idx}${tokenSuffix}`;
+    i = closeIdx + 1;
+    chunkStart = i;
+  }
+
+  if (saved.length === 0) {
+    return {
+      masked: line,
+      toTriggerText: (seg) => seg,
+      toOriginalText: (seg) => seg
+    };
+  }
+  if (chunkStart < len) {
+    out += line.slice(chunkStart);
+  }
+  const tokenRe = new RegExp(`${tokenPrefix}(\\d+)${tokenSuffix}`, "g");
+  return {
+    masked: out,
+    toTriggerText(seg) {
+      return seg.replace(tokenRe, (match, idx) => saved[Number(idx)]?.shell ?? match);
+    },
+    toOriginalText(seg) {
+      return seg.replace(tokenRe, (match, idx) => saved[Number(idx)]?.raw ?? match);
+    }
+  };
+}
+
+function isPureQuestionText(text) {
+  if (!text || typeof text !== "string") return false;
+  return PURE_QUESTION_END_RE.test(text.trim());
+}
+
+function isEmptyConstraintShell(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return true;
+  if (EMPTY_CONSTRAINT_SHELL_RE.test(clean)) return true;
+  if (EMPTY_KEY_VALUE_SHELL_RE.test(clean)) return true;
+  if (!MEANINGFUL_CONSTRAINT_CHAR_RE.test(clean)) return true;
+  return false;
+}
+
+function isConstraintListHeader(trimmedLine, precomputedMask = null) {
+  if (!trimmedLine) return false;
+  const q = precomputedMask || maskQuotedSpansForLine(trimmedLine);
+  const triggerLine = q.toTriggerText(q.masked).trim();
+  if (!triggerLine || triggerLine.length > 120 || isPureQuestionText(triggerLine)) return false;
+  if (
+    CONSTRAINT_LIST_HEADER_ERROR_GUARD_RE.test(triggerLine) ||
+    CONSTRAINT_LIST_HEADER_NEGATION_GUARD_RE.test(triggerLine)
+  ) {
+    return false;
+  }
+  const isHeadingShape = /^#{1,6}\s+/.test(triggerLine) || /[:：]\s*\*{0,2}\s*$/.test(triggerLine);
+  if (!isHeadingShape) return false;
+  return (
+    CONSTRAINT_LIST_HEADER_ZH_RE.test(triggerLine) ||
+    CONSTRAINT_LIST_HEADER_EN_RE.test(triggerLine)
+  );
+}
+
+function hasExplicitProhibition(triggerText, originalText) {
+  if (!triggerText || !originalText) return false;
+  if (!CONSTRAINT_PROHIBITION_ZH_RE.test(triggerText) && !CONSTRAINT_PROHIBITION_EN_RE.test(triggerText)) {
+    return false;
+  }
+  return CONSTRAINT_OBJECT_CLUE_RE.test(originalText);
+}
+
+function splitMaskedLineSentences(maskedLine) {
+  const out = [];
+  const trimmed = maskedLine.trim();
+  if (!trimmed) return out;
+  // Match CJK/semicolon chunks while retaining trailing delimiter to skip pure '？' questions
+  const zhParts = trimmed.match(/[^。！？；;]+[。！？；;]*/g) || [];
+  for (const rawChunk of zhParts) {
+    const delimMatch = rawChunk.match(/[。！？；;]+$/);
+    const delim = delimMatch ? delimMatch[0] : "";
+    if (delim.includes("？")) continue;
+    const trimmedChunk = (delim ? rawChunk.slice(0, -delim.length) : rawChunk).trim();
+    if (!trimmedChunk) continue;
+    // Split on sentence-ending ASCII ./!/? (avoiding dotfiles/extensions/abbrevs) while capturing delimiter
+    const asciiParts = trimmedChunk.split(/((?:(?<!\b[A-Za-z])\.|[!?]))(?=\s+\S)/);
+    for (let i = 0; i < asciiParts.length; i += 2) {
+      const clean = (asciiParts[i] || "").trim();
+      const asciiDelim = asciiParts[i + 1] || "";
+      if (!clean) continue;
+      if (asciiDelim === "?" || isPureQuestionText(clean)) continue;
+      out.push(clean);
     }
   }
   return out;
 }
 
+function extractCandidatesFromRawText(rawText) {
+  const tier1Prohibitions = [];
+  const tier2ListItems = [];
+  if (!rawText || typeof rawText !== "string") {
+    return { tier1Prohibitions, tier2ListItems };
+  }
+
+  const lines = rawText.split(/\r?\n/);
+  let openFence = null;
+  let inConstraintList = false;
+
+  const collectProhibitionSentences = (lineText, precomputedMask = null) => {
+    const q = precomputedMask || maskQuotedSpansForLine(lineText);
+    const maskedSentences = splitMaskedLineSentences(q.masked);
+    for (const maskedSeg of maskedSentences) {
+      const triggerSeg = q.toTriggerText(maskedSeg).trim();
+      if (!triggerSeg || isPureQuestionText(triggerSeg)) continue;
+      const originalSeg = q.toOriginalText(maskedSeg).trim();
+      if (!originalSeg) continue;
+      if (hasExplicitProhibition(triggerSeg, originalSeg)) {
+        tier1Prohibitions.push(originalSeg);
+      }
+    }
+  };
+
+  for (const rawLine of lines) {
+    const fenceStep = stepFenceState(openFence, rawLine);
+    if (fenceStep.isFenceBoundary) {
+      openFence = fenceStep.open;
+      inConstraintList = false;
+      continue;
+    }
+    if (openFence) continue;
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      inConstraintList = false;
+      continue;
+    }
+
+    if (inConstraintList) {
+      const itemMatch = trimmed.match(CONSTRAINT_LIST_ITEM_RE);
+      if (itemMatch) {
+        const itemBody = itemMatch[1].trim();
+        if (!itemBody || isEmptyConstraintShell(itemBody)) {
+          continue;
+        }
+        const q = maskQuotedSpansForLine(itemBody);
+        const triggerBody = q.toTriggerText(q.masked).trim();
+        if (!triggerBody) {
+          continue;
+        }
+        if (isPureQuestionText(triggerBody)) {
+          const maskedSentences = splitMaskedLineSentences(q.masked);
+          for (const maskedSeg of maskedSentences) {
+            const triggerSeg = q.toTriggerText(maskedSeg).trim();
+            if (!triggerSeg || isPureQuestionText(triggerSeg)) continue;
+            const origSeg = q.toOriginalText(maskedSeg).trim();
+            if (!origSeg || isEmptyConstraintShell(origSeg)) continue;
+            if (hasExplicitProhibition(triggerSeg, origSeg)) {
+              tier1Prohibitions.push(origSeg);
+            } else {
+              tier2ListItems.push(origSeg);
+            }
+          }
+          continue;
+        }
+        if (hasExplicitProhibition(triggerBody, itemBody)) {
+          tier1Prohibitions.push(itemBody);
+        } else {
+          tier2ListItems.push(itemBody);
+        }
+        continue;
+      }
+      inConstraintList = false;
+    }
+
+    const lineMask = maskQuotedSpansForLine(trimmed);
+    if (isConstraintListHeader(trimmed, lineMask)) {
+      inConstraintList = true;
+      collectProhibitionSentences(trimmed, lineMask);
+      continue;
+    }
+
+    collectProhibitionSentences(trimmed, lineMask);
+  }
+
+  return { tier1Prohibitions, tier2ListItems };
+}
+
+const CONSTRAINT_TRAILING_PUNCT_CHARS = new Set(["。", "！", "？", "；", ";", ".", "!", "?"]);
+
 function normalizeConstraintDedupKey(text) {
-  return String(text || "")
-    .trim()
-    .replace(/[。！？；;.!?]+$/, "")
-    .trim();
+  const s = String(text || "").trim();
+  if (!s) return "";
+  let end = s.length;
+  while (end > 0 && CONSTRAINT_TRAILING_PUNCT_CHARS.has(s[end - 1])) {
+    end -= 1;
+  }
+  return end === s.length ? s : s.slice(0, end).trimEnd();
 }
 
 function isConstraintAlreadyDisplayed(flattened, segDedupKey, displayedEntries) {
@@ -1017,9 +1347,10 @@ export function extractUserConstraintsFromMessages(
     }
   }
   const displayedEntries = Array.isArray(displayedTexts) ? displayedTexts : [];
-  let usedBytes = 0;
+  const tier1Candidates = [];
+  const tier2Candidates = [];
 
-  for (let i = messages.length - 1; i >= 0 && results.length < itemLimit && usedBytes < totalCap; i--) {
+  for (let i = messages.length - 1; i >= 0; i--) {
     const entry = messages[i];
     if (!entry) continue;
     const isObj = typeof entry === "object";
@@ -1039,41 +1370,53 @@ export function extractUserConstraintsFromMessages(
       continue;
     }
 
-    const sentences = splitConstraintSentences(rawText);
-    for (const seg of sentences) {
-      if (results.length >= itemLimit || usedBytes >= totalCap) break;
-      if (!CONSTRAINT_PROHIBITION_ZH_RE.test(seg) && !CONSTRAINT_PROHIBITION_EN_RE.test(seg)) {
-        continue;
-      }
-      if (!CONSTRAINT_OBJECT_CLUE_RE.test(seg)) {
-        continue;
-      }
-
-      const remaining = totalCap - usedBytes;
-      const capForItem = Math.min(perItemCap, remaining);
-      if (capForItem < 24 && results.length > 0) {
-        continue;
-      }
-      const flattened = redactAndFlatten(seg, capForItem);
-      if (!flattened) continue;
-      const segDedupKey = normalizeConstraintDedupKey(flattened) || flattened;
-      if (seen.has(segDedupKey)) continue;
-      if (excludeDedupKeys.has(flattened) || excludeDedupKeys.has(segDedupKey)) continue;
-      if (isConstraintAlreadyDisplayed(flattened, segDedupKey, displayedEntries)) continue;
-
-      const bytes = Buffer.byteLength(flattened, "utf8");
-      if (usedBytes + bytes > totalCap) continue;
-
-      seen.add(segDedupKey);
-      usedBytes += bytes;
-      results.push({
-        text: flattened,
-        normKey: flattened,
-        stepIndex,
-        tsMs: isObj ? (entry.tsMs ?? null) : null,
-        source: "transcript:constraint"
-      });
+    const tsMs = isObj ? (entry.tsMs ?? null) : null;
+    const { tier1Prohibitions, tier2ListItems } = extractCandidatesFromRawText(rawText);
+    for (const seg of tier1Prohibitions) {
+      tier1Candidates.push({ seg, stepIndex, tsMs });
     }
+    for (const seg of tier2ListItems) {
+      tier2Candidates.push({ seg, stepIndex, tsMs });
+    }
+  }
+
+  let usedBytes = 0;
+  const acceptCandidate = ({ seg, stepIndex, tsMs }) => {
+    if (results.length >= itemLimit || usedBytes >= totalCap) return;
+    const remaining = totalCap - usedBytes;
+    const capForItem = Math.min(perItemCap, remaining);
+    if (capForItem < 24 && results.length > 0) {
+      return;
+    }
+    const flattened = redactAndFlatten(seg, capForItem);
+    if (!flattened) return;
+    const segDedupKey = normalizeConstraintDedupKey(flattened) || flattened;
+    if (seen.has(segDedupKey)) return;
+    if (excludeDedupKeys.has(flattened) || excludeDedupKeys.has(segDedupKey)) return;
+    if (isConstraintAlreadyDisplayed(flattened, segDedupKey, displayedEntries)) return;
+
+    const bytes = Buffer.byteLength(flattened, "utf8");
+    if (usedBytes + bytes > totalCap) return;
+
+    seen.add(segDedupKey);
+    usedBytes += bytes;
+    results.push({
+      text: flattened,
+      normKey: flattened,
+      stepIndex,
+      tsMs,
+      source: "transcript:constraint"
+    });
+  };
+
+  // Explicit hard prohibitions always take priority over positive list items under MAX_USER_CONSTRAINTS / byte cap
+  for (const cand of tier1Candidates) {
+    if (results.length >= itemLimit || usedBytes >= totalCap) break;
+    acceptCandidate(cand);
+  }
+  for (const cand of tier2Candidates) {
+    if (results.length >= itemLimit || usedBytes >= totalCap) break;
+    acceptCandidate(cand);
   }
 
   return results;

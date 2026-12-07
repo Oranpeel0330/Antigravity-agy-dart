@@ -197,6 +197,7 @@ export function readTranscriptTail(filePath, maxBytes = 131072, options = {}) {
       let primaryCtxSteps = 0;
       let totalUsageSteps = 0;
       for (const s of steps) {
+        if (/^CHECKPOINT$/i.test(String(s?.type || ""))) continue;
         const u = extractStepTokenUsage(s);
         if (u.contextTokens > 0 || u.outputTokens > 0) {
           totalUsageSteps += 1;
@@ -2772,13 +2773,29 @@ const MILD_PRUNE_MIN_PREV_TOKENS = 12000;
 const MILD_PRUNE_KEEP_RATIO = 0.85;
 const MILD_PRUNE_MIN_DROP_TOKENS = 8000;
 const SLASH_COMPACT_RE = /^\s*\/compact(?:\s|$)/i;
-const EXPLICIT_COMPACT_TYPE_RE = /(?:COMPACT|TRUNCAT|CONTEXT_SUMMARY|CONVERSATION_SUMMARY|CONTEXT_RESET)/i;
+const EXPLICIT_COMPACT_TYPE_RE = /(?:COMPACT|TRUNCAT|CHECKPOINT|CONTEXT_SUMMARY|CONVERSATION_SUMMARY|CONTEXT_RESET)/i;
 const COMPACTION_SUMMARY_SYSTEM_RE =
-  /(?:(?:^|\n)\s*(?:conversation\s+(?:was\s+|has\s+been\s+)?compacted|context\s+(?:was\s+|has\s+been\s+)?(?:compacted|summarized|truncated)|summary\s+of\s+(?:the\s+)?(?:previous|earlier)\s+conversation|earlier\s+conversation\s+summary|<conversation_summary>|<context_summary>|\[(?:conversation\s+)?compacted\b|\[conversation\s+summary\b)|this\s+session\s+is\s+being\s+continued\s+from\s+a\s+previous\s+conversation|the\s+conversation\s+history\s+(?:was|has\s+been)\s+(?:compacted|truncated|summarized))/i;
+  /(?:(?:^|\n)\s*(?:(?:checkpoint:\s*)?#\s*resuming\s+from\s+a\s+compaction\b|conversation\s+(?:was\s+|has\s+been\s+)?compacted|context\s+(?:was\s+|has\s+been\s+)?(?:compacted|summarized|truncated)|summary\s+of\s+(?:the\s+)?(?:previous|earlier)\s+conversation|earlier\s+conversation\s+summary|<conversation_summary>|<context_summary>|\[(?:conversation\s+)?compacted\b|\[conversation\s+summary\b)|this\s+session\s+is\s+being\s+continued\s+from\s+a\s+previous\s+conversation|the\s+conversation\s+history\s+(?:was|has\s+been)\s+(?:compacted|truncated|summarized))/i;
+
+/** Strip Antigravity `<SYSTEM_MESSAGE>` blocks and unwrap `<USER_REQUEST>...</USER_REQUEST>` tags when present */
+export function unwrapUserRequestText(text) {
+  if (typeof text !== "string" || !text) return "";
+  if (!/<user_request>/i.test(text)) return text;
+  const withoutSystem = text
+    .replace(/The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*/gi, "")
+    .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, "");
+  const reqMatches = [...withoutSystem.matchAll(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/gi)];
+  if (reqMatches.length === 0) return withoutSystem;
+  return reqMatches
+    .map((m) => (m[1] || "").trim())
+    .filter(Boolean)
+    .join("\n");
+}
 
 /** Check whether a user input string is an explicit `/compact` command */
 export function isSlashCompactText(text) {
-  return typeof text === "string" && SLASH_COMPACT_RE.test(text);
+  if (typeof text !== "string" || !text) return false;
+  return SLASH_COMPACT_RE.test(unwrapUserRequestText(text));
 }
 
 function detectExplicitCompactionStep(step) {
@@ -2911,15 +2928,24 @@ export function extractTranscriptReadState(steps) {
 
     const isExplicitCompact = detectExplicitCompactionStep(step);
     if (isExplicitCompact && (!stepIsSubagent || !seenPrimaryTurn)) {
-      const explicitUsage = step.type === "PLANNER_RESPONSE" ? extractStepTokenUsage(step) : null;
+      const isPlannerCompact = step.type === "PLANNER_RESPONSE";
+      const rawExplicitUsage = extractStepTokenUsage(step);
+      const explicitUsage = isPlannerCompact ? rawExplicitUsage : null;
+      const isCheckpointStep = /^CHECKPOINT$/i.test(String(step.type || ""));
+      const effectiveRefPrevCtx =
+        refPrevCtx > 0
+          ? refPrevCtx
+          : isCheckpointStep && rawExplicitUsage.contextTokens > (rawExplicitUsage.outputTokens || 0)
+            ? rawExplicitUsage.contextTokens
+            : 0;
       const explicitCurrCtx = explicitUsage && explicitUsage.contextTokens > 0 ? explicitUsage.contextTokens : null;
       latest = buildCompactionEvent({
         kind: "explicit_compaction_step",
         step,
         index: i,
-        prevCtxTokens: refPrevCtx,
+        prevCtxTokens: effectiveRefPrevCtx,
         currCtxTokens: explicitCurrCtx,
-        detailText: extractStepText(step.content ?? step.text)
+        detailText: extractStepText(step.content ?? step.text ?? step.summary)
       });
       if (!explicitCurrCtx) {
         if (!stepIsSubagent) {
@@ -3175,6 +3201,12 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let hasSeenPlanner = false;
   let inToolLoop = false;
   let prevTurnTools = [];
+  const isTailTruncated =
+    Boolean(options.isTailSlice) || (Array.isArray(steps) && TAIL_TRUNCATED_STEP_ARRAYS.has(steps));
+  let preFirstPrimaryEstTokens = 0;
+  let initialPrimaryPrefixTokens = 0;
+  let capturedInitialPrimaryPrefix = false;
+  let awaitingPostCompactPlanner = false;
   let latestCompactionEvent = null;
   let compactionCount = 0;
   let compactionEpisodeKey = "";
@@ -3868,6 +3900,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
       const userMeasure = estimateTextTokens(userText);
       compRaw.user.bytes += userMeasure.bytes;
       compRaw.user.estTokens += userMeasure.estTokens;
+      if (!capturedInitialPrimaryPrefix && !stepIsSubagent) {
+        preFirstPrimaryEstTokens += userMeasure.estTokens + stepMediaEstTokens;
+      }
       if (stepIsSubagent) {
         subRaw.subagentResultBytes += userMeasure.bytes;
         subRaw.subagentResultEstTokens += userMeasure.estTokens;
@@ -3890,12 +3925,21 @@ export function analyzeTranscriptCache(steps, options = {}) {
           prevCtxTokens: refPrevUserCompact,
           detailText: userText
         });
-        compactionCount += 1;
-        compactionEpisodeKey = latestCompactionEvent.stamp || `ep:${compactionCount}`;
-        pendingCompactEpisodeOpen = true;
-        pendingCompactPreCtx = refPrevUserCompact > 0 ? refPrevUserCompact : 0;
+        if (!pendingCompactEpisodeOpen) {
+          compactionCount += 1;
+          compactionEpisodeKey = latestCompactionEvent.stamp || `ep:${compactionCount}`;
+          pendingCompactEpisodeOpen = true;
+          pendingCompactPreCtx = refPrevUserCompact > 0 ? refPrevUserCompact : 0;
+        } else if (!(pendingCompactPreCtx > 0) && refPrevUserCompact > 0) {
+          pendingCompactPreCtx = refPrevUserCompact;
+        }
         postCompactRetentionRatio = null;
         ctxResumeCalledAfterCompact = false;
+        currentContextTokens =
+          !stepIsSubagent && initialPrimaryPrefixTokens > 0 && initialPrimaryPrefixTokens < currentContextTokens
+            ? initialPrimaryPrefixTokens
+            : 0;
+        awaitingPostCompactPlanner = true;
       }
       prevTurnTools = [];
       pendingToolCalls = [];
@@ -3910,8 +3954,18 @@ export function analyzeTranscriptCache(steps, options = {}) {
       compactionSincePrevUsage = true;
     }
     if (isExplicitCompactStep && (!stepIsSubagent || !seenPrimaryCompactTurn)) {
-      const refPrevCompactCtx = stepIsSubagent ? prevCompactSubCtx : prevCompactPrimaryCtx;
-      const explicitUsage = step.type === "PLANNER_RESPONSE" ? extractStepTokenUsage(step) : null;
+      const isPlannerCompactStep = step.type === "PLANNER_RESPONSE";
+      const rawExplicitUsage = extractStepTokenUsage(step);
+      const explicitUsage = isPlannerCompactStep ? rawExplicitUsage : null;
+      const isCheckpointStep = /^CHECKPOINT$/i.test(String(step.type || ""));
+      const refPrevCompactCtxRaw = stepIsSubagent ? prevCompactSubCtx : prevCompactPrimaryCtx;
+      const refPrevCompactCtx =
+        refPrevCompactCtxRaw > 0
+          ? refPrevCompactCtxRaw
+          : isCheckpointStep && rawExplicitUsage.contextTokens > (rawExplicitUsage.outputTokens || 0)
+            ? rawExplicitUsage.contextTokens
+            : 0;
+      const compactDetailText = extractStepText(step.content ?? step.text ?? step.summary);
       seenReadSignatures.clear();
       latestCompactionEvent = buildCompactionEvent({
         kind: "explicit_compaction_step",
@@ -3919,14 +3973,27 @@ export function analyzeTranscriptCache(steps, options = {}) {
         index: i,
         prevCtxTokens: refPrevCompactCtx,
         currCtxTokens: explicitUsage && explicitUsage.contextTokens > 0 ? explicitUsage.contextTokens : null,
-        detailText: extractStepText(step.content ?? step.text)
+        detailText: compactDetailText
       });
+      if (!(explicitUsage && explicitUsage.contextTokens > 0)) {
+        const summaryTextEst = compactDetailText ? estimateTextTokens(compactDetailText).estTokens : 0;
+        const summaryTokens = Math.max(rawExplicitUsage.outputTokens || 0, summaryTextEst);
+        const basePrefix = !stepIsSubagent && initialPrimaryPrefixTokens > 0 ? initialPrimaryPrefixTokens : 0;
+        let estimatedCompactedCtx = basePrefix + summaryTokens;
+        if (refPrevCompactCtx > 0 && estimatedCompactedCtx >= refPrevCompactCtx) {
+          estimatedCompactedCtx = summaryTokens > 0 && summaryTokens < refPrevCompactCtx ? summaryTokens : 0;
+        }
+        currentContextTokens = estimatedCompactedCtx;
+        awaitingPostCompactPlanner = true;
+      }
       if (pendingCompactEpisodeOpen) {
         if (explicitUsage && explicitUsage.contextTokens > 0) {
           pendingCompactEpisodeOpen = false;
           countedExplicitCompactOnThisStep = true;
           const preCtx = pendingCompactPreCtx > 0 ? pendingCompactPreCtx : refPrevCompactCtx;
           postCompactRetentionRatio = preCtx > 0 ? Number((explicitUsage.contextTokens / preCtx).toFixed(4)) : null;
+        } else if (!(pendingCompactPreCtx > 0) && refPrevCompactCtx > 0) {
+          pendingCompactPreCtx = refPrevCompactCtx;
         }
       } else {
         compactionCount += 1;
@@ -3947,6 +4014,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
     if (step.type === "SYSTEM_MESSAGE") {
       const msgText = extractStepText(step.content ?? step.text).trim();
+      if (!capturedInitialPrimaryPrefix && !stepIsSubagent) {
+        preFirstPrimaryEstTokens += estimateTextTokens(msgText).estTokens + stepMediaEstTokens;
+      }
       if (hasSeenPlanner) {
         if (msgText.length > 0 && !TTL_KEEPALIVE_STEP_RE.test(msgText)) {
           systemMsgSincePrev = true;
@@ -4007,6 +4077,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
       } else {
         compRaw.toolResults.bytes += resMeasure.bytes;
         compRaw.toolResults.estTokens += resMeasure.estTokens;
+      }
+      if (!capturedInitialPrimaryPrefix && !stepIsSubagent) {
+        preFirstPrimaryEstTokens += resMeasure.estTokens + stepMediaEstTokens;
       }
       if (stepIsSubagent || isFromDelegation) {
         subRaw.subagentResultBytes += resMeasure.bytes;
@@ -4801,6 +4874,21 @@ export function analyzeTranscriptCache(steps, options = {}) {
     }
 
     if (ctxTok > 0) {
+      if (!capturedInitialPrimaryPrefix && !stepIsSubagent) {
+        capturedInitialPrimaryPrefix = true;
+        const firstExplicitIdx = parseExplicitStepIndex(step);
+        if (
+          !isTailTruncated &&
+          compactionCount === 0 &&
+          ctxTok <= 64000 &&
+          (firstExplicitIdx === null || firstExplicitIdx <= 6)
+        ) {
+          initialPrimaryPrefixTokens = Math.max(0, ctxTok - preFirstPrimaryEstTokens);
+        }
+      }
+      if (!stepIsSubagent || !seenPrimaryCompactTurn) {
+        awaitingPostCompactPlanner = false;
+      }
       turnsWithUsage += 1;
       cachedTokensTotal += safeCache;
       uncachedInputTokensTotal += safeIn;
@@ -5202,8 +5290,6 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
   // Optional cross-turn observation (display-only; never alters primary causes, waste, or TTL calibration).
   // Enabled only on validated gemini-4-512k profile in v1; basic read-state breakdown applies to all backends.
-  const isTailTruncated =
-    Boolean(options.isTailSlice) || (Array.isArray(steps) && TAIL_TRUNCATED_STEP_ARRAYS.has(steps));
   const isEligiblePriorMatchCold = (m) =>
     Boolean(
       m &&
@@ -5407,7 +5493,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     idleSeconds !== null ? Math.max(0, ttlSec - idleSeconds) : null;
 
   let ttlStatus = "cold";
-  if (currentContextTokens >= matchedMinCacheable && idleSeconds !== null) {
+  if (!awaitingPostCompactPlanner && currentContextTokens >= matchedMinCacheable && idleSeconds !== null) {
     if (idleSeconds >= ttlSec) ttlStatus = "expired";
     else if (ttlRemainingSec <= 60) ttlStatus = "expiring";
     else ttlStatus = "warm";

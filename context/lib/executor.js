@@ -553,8 +553,7 @@ export function runProcess({
       try {
         if (pid) {
           if (process.platform === "win32") {
-            const sysRoot = process.env.SystemRoot || process.env.WINDIR;
-            const taskkillBin = sysRoot ? path.join(sysRoot, "System32", "taskkill.exe") : "taskkill";
+            const taskkillBin = resolveWindowsSystemBinary("System32\\taskkill.exe", "taskkill.exe", spawnEnv);
             const killer = spawn(taskkillBin, ["/F", "/T", "/PID", String(pid)], {
               stdio: "ignore",
               windowsHide: true
@@ -1009,7 +1008,13 @@ export async function executeCode({
     if (process.platform === "win32") {
       // A single CMD command uses interactive percent expansion. Batch arguments
       // and multiline scripts use the .cmd parser below.
-      const commandLine = effectiveCode.replace(/[\r\n]+$/, "");
+      let cmdEnd = effectiveCode.length;
+      while (cmdEnd > 0) {
+        const chCode = effectiveCode.charCodeAt(cmdEnd - 1);
+        if (chCode !== 10 && chCode !== 13) break;
+        cmdEnd -= 1;
+      }
+      const commandLine = cmdEnd === effectiveCode.length ? effectiveCode : effectiveCode.slice(0, cmdEnd);
       if (normLang === "cmd" && safeArgs.length === 0 && !/[\r\n]/.test(commandLine)) {
         return runProcess({
           cmd: resolveWindowsSystemBinary("System32\\cmd.exe", "cmd.exe", childEnv),

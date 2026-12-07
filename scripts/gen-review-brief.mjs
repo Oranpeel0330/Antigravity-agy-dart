@@ -46,7 +46,9 @@ export function countTestCasesInSource(src) {
   const TEST_SUBMETHODS = new Set(["skip", "only", "todo", "it", "test"]);
   const SUITE_SUBMETHODS = new Set(["skip", "only", "todo", "concurrent"]);
   const suiteBodyOpenIndices = new Set();
+  const testBodyCtxByOpenBrace = new Map();
   const suiteBraceStack = [];
+  const testCtxBraceStack = [];
 
   const isCallStartAfter = (idx, submethods) => {
     const next = tokens[idx + 1];
@@ -131,14 +133,69 @@ export function countTestCasesInSource(src) {
     }
   };
 
+  const markTestCallbackBrace = (openParenIdx) => {
+    let pDepth = 0;
+    let bDepth = 0;
+    let expectFnBodyBrace = false;
+    let lastFnFirstParam = "";
+    for (let k = openParenIdx; k < tokens.length; k++) {
+      const t = tokens[k];
+      if (t.type === "punct" && t.value === "(") {
+        pDepth += 1;
+        if (pDepth === 2 && bDepth === 0) {
+          const cand = tokens[k + 1];
+          const afterCand = tokens[k + 2];
+          if (
+            cand?.type === "ident" &&
+            afterCand?.type === "punct" &&
+            (afterCand.value === ")" || afterCand.value === "," || afterCand.value === "=")
+          ) {
+            lastFnFirstParam = cand.value;
+          } else {
+            lastFnFirstParam = "";
+          }
+        }
+      } else if (t.type === "punct" && t.value === ")") {
+        pDepth -= 1;
+        if (pDepth === 0) break;
+      } else if (t.type === "punct" && t.value === "{") {
+        if (pDepth === 1 && bDepth === 0 && expectFnBodyBrace) {
+          if (lastFnFirstParam) {
+            testBodyCtxByOpenBrace.set(k, lastFnFirstParam);
+          }
+          return;
+        }
+        bDepth += 1;
+      } else if (t.type === "punct" && t.value === "}") {
+        bDepth = Math.max(0, bDepth - 1);
+      } else if (pDepth === 1 && bDepth === 0) {
+        if (t.type === "punct" && t.value === ">" && tokens[k - 1]?.type === "punct" && tokens[k - 1].value === "=") {
+          expectFnBodyBrace = true;
+          const prevIdent = tokens[k - 2];
+          if (prevIdent?.type === "ident" && prevIdent.value !== "async") {
+            lastFnFirstParam = prevIdent.value;
+          }
+        } else if (t.type === "ident" && t.value === "function") {
+          expectFnBodyBrace = true;
+        } else if (t.type === "punct" && t.value === ",") {
+          expectFnBodyBrace = false;
+          lastFnFirstParam = "";
+        }
+      }
+    }
+  };
+
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok.type === "punct" && tok.value === "{") {
       suiteBraceStack.push(suiteBodyOpenIndices.has(i));
+      const inheritedCtx = testCtxBraceStack.length > 0 ? testCtxBraceStack[testCtxBraceStack.length - 1] : "";
+      testCtxBraceStack.push(testBodyCtxByOpenBrace.get(i) || inheritedCtx);
       continue;
     }
     if (tok.type === "punct" && tok.value === "}") {
       const wasSuiteOrControlBlock = suiteBraceStack.pop();
+      testCtxBraceStack.pop();
       if (
         wasSuiteOrControlBlock &&
         tokens[i + 1]?.type === "ident" &&
@@ -151,6 +208,22 @@ export function countTestCasesInSource(src) {
       continue;
     }
     if (tok.type !== "ident" || tok.isMemberProp) continue;
+    const activeTestCtx = testCtxBraceStack.length > 0 ? testCtxBraceStack[testCtxBraceStack.length - 1] : "";
+    if (
+      activeTestCtx &&
+      tok.value === activeTestCtx &&
+      tokens[i + 1]?.type === "punct" &&
+      tokens[i + 1].value === "." &&
+      tokens[i + 2]?.type === "ident" &&
+      tokens[i + 2].value === "test"
+    ) {
+      const subOpenIdx = isCallStartAfter(i + 2, TEST_SUBMETHODS);
+      if (subOpenIdx !== -1) {
+        count += 1;
+        markTestCallbackBrace(subOpenIdx);
+        continue;
+      }
+    }
     const inSuiteScope = suiteBraceStack.length === 0 || suiteBraceStack.every(Boolean);
     if (!inSuiteScope) continue;
 
@@ -179,6 +252,7 @@ export function countTestCasesInSource(src) {
       const openParenIdx = isCallStartAfter(i, TEST_SUBMETHODS);
       if (openParenIdx !== -1) {
         count += 1;
+        markTestCallbackBrace(openParenIdx);
       }
     }
   }

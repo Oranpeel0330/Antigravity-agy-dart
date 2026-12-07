@@ -278,6 +278,27 @@ test("F-04: Manifest fetch blocks unsafe redirects (loopback/arbitrary host/loop
   const sizeRes = await sizeChecker("manual", { fresh: true, source: "official", lang: "en" });
   assert.equal(sizeRes.status, "error");
   assert.equal(sizeRes.reason, "size", "Oversized manifest & API responses must fail closed with reason='size'");
+
+  // 3. Domain-separated manifest signing payload rejects embedded CR/LF/NUL injection across fields
+  for (const [field, badVal] of [
+    ["version", "1.20.2\ntag=v9.9.9"],
+    ["tag", "v1.20.2\r\nassetName=evil.tgz"],
+    ["assetName", "agy-dart-1.20.2.tgz\0evil"],
+    ["assetUrl", `https://github.com/${REPO}/releases/download/v1.20.2/a.tgz\nextra=1`]
+  ]) {
+    assert.equal(
+      buildReleaseManifestSigningPayload({
+        version: "1.20.2",
+        tag: "v1.20.2",
+        assetName: "agy-dart-1.20.2.tgz",
+        assetUrl: `https://github.com/${REPO}/releases/download/v1.20.2/agy-dart-1.20.2.tgz`,
+        assetSha256: "a".repeat(64),
+        [field]: badVal
+      }),
+      "",
+      `buildReleaseManifestSigningPayload must reject embedded control char in ${field}`
+    );
+  }
 });
 
 // =============================================================================

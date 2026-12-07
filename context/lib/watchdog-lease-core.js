@@ -27,6 +27,20 @@ export const WATCHDOG_PHASES = Object.freeze({
 });
 
 const SLASH_COMPACT_RE = /^\s*\/compact(?:\s|$)/i;
+
+function unwrapWatchdogUserRequest(text) {
+  if (typeof text !== "string" || !text) return "";
+  if (!/<user_request>/i.test(text)) return text;
+  const withoutSystem = text
+    .replace(/The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*/gi, "")
+    .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/gi, "");
+  const reqMatches = [...withoutSystem.matchAll(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/gi)];
+  if (reqMatches.length === 0) return withoutSystem;
+  return reqMatches
+    .map((m) => (m[1] || "").trim())
+    .filter(Boolean)
+    .join("\n");
+}
 export const TTL_KEEPALIVE_PROMPT_RE = /\[agy-dart TTL(?:保活| Keepalive)(?:\s|\])/i;
 export const HEADLESS_FINISH_PROMPT_RE =
   /\bWhen you are done,\s*call the finish tool with your result\./i;
@@ -1222,7 +1236,7 @@ export function recordHookLeaseTransition(store, eventName, payload = {}, option
     const isSyntheticWake = isKeepaliveInput || Boolean(safeOptions.isBackgroundWakeup);
     if (rawInput.trim() && !isSyntheticWake) {
       next.lastUserInput = sanitizeWatchdogText(rawInput, 240);
-      next.isCompactCmd = SLASH_COMPACT_RE.test(rawInput);
+      next.isCompactCmd = SLASH_COMPACT_RE.test(unwrapWatchdogUserRequest(rawInput));
     } else if (!isMidTurn || isSyntheticWake) {
       next.isCompactCmd = false;
     }

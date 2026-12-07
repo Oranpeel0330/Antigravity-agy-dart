@@ -279,7 +279,7 @@ export function normalizeWorktreePathForMatch(p, platform = process.platform) {
   return !stripped && trimmed.startsWith("/") ? "/" : stripped;
 }
 
-function worktreeMatchExpr(column = "worktree", platform = process.platform) {
+export function worktreeMatchExpr(column = "worktree", platform = process.platform) {
   if (platform === "win32") {
     return `lower(replace(rtrim(${column}, '/\\'), '\\', '/')) = ?`;
   }

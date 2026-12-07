@@ -1309,10 +1309,13 @@ export async function processPostToolPayload(rawPayload) {
       const rawStart = args.StartLine ?? args.startLine ?? args.start_line ?? args.offset;
       const rawEnd = args.EndLine ?? args.endLine ?? args.end_line;
       const rawLimit = args.limit ?? args.Limit;
-      const startLine = parsePositiveLineNumber(rawStart);
+      let startLine = parsePositiveLineNumber(rawStart);
       let endLine = parsePositiveLineNumber(rawEnd);
       const limitNum = parsePositiveLineNumber(rawLimit);
-      if (endLine === null && startLine !== null && limitNum !== null) {
+      if (startLine === null && endLine === null && limitNum !== null) {
+        startLine = 1;
+        endLine = limitNum;
+      } else if (endLine === null && startLine !== null && limitNum !== null) {
         endLine = startLine + limitNum - 1;
       }
       failedReadTarget = { absPath: absReadPath, startLine, endLine };

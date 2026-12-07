@@ -10104,8 +10104,27 @@
           body: JSON.stringify({ action: 'vacuum', maxAgeDays: 14 })
         });
         const data = await res.json().catch(() => null);
-        if (!res.ok || !data || data.ok === false || data.vacuumed === false) {
+        if (!res.ok || !data || data.ok === false) {
           throw new Error(data?.error || data?.reason || `HTTP ${res.status}`);
+        }
+        if (data.vacuumed === false) {
+          if (btn) btn.innerText = t('vacuumBtn');
+          refreshData(true);
+          alert(t('alertMaintPartial', { msg: data.error || data.reason || 'compaction_skipped' }));
+          return;
+        }
+        if (data.checkpointStatus === 'failed') {
+          if (btn) btn.innerText = t('vacuumBtn');
+          refreshData(true);
+          alert(t('alertMaintFail', { msg: data.checkpointError || 'wal_checkpoint_failed' }));
+          return;
+        }
+        if (data.checkpointStatus === 'busy') {
+          if (btn) btn.innerText = t('vacuumDeferredBtn');
+          setTimeout(() => { if (btn) btn.innerText = t('vacuumBtn'); }, 2500);
+          refreshData(true);
+          alert(t('alertVacuumDeferred'));
+          return;
         }
         if (btn) btn.innerText = data.reclaimedBytes > 0 ? t('vacuumFreedBtn', { size: formatBytes(data.reclaimedBytes) }) : t('vacuumOkBtn');
         setTimeout(() => { if (btn) btn.innerText = t('vacuumBtn'); }, 2500);
@@ -10127,6 +10146,19 @@
         const data = await res.json().catch(() => null);
         if (!res.ok || !data || data.ok === false || data.vacuumed === false) {
           throw new Error(data?.error || data?.reason || `HTTP ${res.status}`);
+        }
+        if (data.checkpointStatus === 'failed') {
+          if (btn) btn.innerText = t('vacuumOnlyBtn');
+          refreshData(true);
+          alert(t('alertMaintFail', { msg: data.checkpointError || 'wal_checkpoint_failed' }));
+          return;
+        }
+        if (data.checkpointStatus === 'busy') {
+          if (btn) btn.innerText = t('vacuumDeferredBtn');
+          setTimeout(() => { if (btn) btn.innerText = t('vacuumOnlyBtn'); }, 2500);
+          refreshData(true);
+          alert(t('alertVacuumDeferred'));
+          return;
         }
         if (btn) btn.innerText = data.reclaimedBytes > 0 ? t('vacuumFreedBtn', { size: formatBytes(data.reclaimedBytes) }) : t('vacuumOkBtn');
         setTimeout(() => { if (btn) btn.innerText = t('vacuumOnlyBtn'); }, 2500);
@@ -10155,8 +10187,18 @@
           method: 'POST',
           body: JSON.stringify({ scope: currentScope, conversationId: convId })
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json().catch(() => null);
+        if (!res.ok || data?.ok === false) {
+          throw new Error(data?.error || data?.reason || `HTTP ${res.status}`);
+        }
         refreshData(true);
+        if (data?.checkpointStatus === 'busy') {
+          alert(t('alertPurgeDeferred', { msg: 'wal_checkpoint_busy' }));
+        } else if (data?.checkpointStatus === 'failed') {
+          alert(t('alertPurgeDeferred', { msg: data.checkpointError || 'wal_checkpoint_failed' }));
+        } else if (currentScope === 'lifetime' && data?.vacuumed === false) {
+          alert(t('alertPurgeDeferred', { msg: data.error || data.reason || 'vacuum_skipped' }));
+        }
       } catch (err) {
         alert(t('alertPurgeFail', { msg: err.message }));
       }

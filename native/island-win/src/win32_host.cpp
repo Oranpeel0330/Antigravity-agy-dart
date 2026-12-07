@@ -1657,12 +1657,19 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     case WM_LBUTTONUP: {
+      HitId clicked = pressedId_;
+      pressedId_ = HitId::None;
+      bool wasDragPending = dragPending_;
+      bool moved = dragMoved_;
+      dragPending_ = false;
+      dragMoved_ = false;
+      if (wasDragPending) {
+        state_.isDragging = false;
+      }
       if (GetCapture() == hwnd) {
         ReleaseCapture();
       }
-      if (pressedId_ != HitId::None) {
-        HitId clicked = pressedId_;
-        pressedId_ = HitId::None;
+      if (clicked != HitId::None) {
         int mx = GET_X_LPARAM(lParam);
         int my = GET_Y_LPARAM(lParam);
         HitId releaseHit = renderer_.HitTest(static_cast<float>(PxToDip(mx)), static_cast<float>(PxToDip(my)), spring_.Frame());
@@ -1672,11 +1679,7 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
       }
-      if (dragPending_) {
-        bool moved = dragMoved_;
-        dragPending_ = false;
-        dragMoved_ = false;
-        state_.isDragging = false;
+      if (wasDragPending) {
         SyncHostVisibility(false);
         if (moved) {
           TryMagneticEdgeSnap();
@@ -1909,7 +1912,7 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       return 0;
 
     case WM_DESTROY:
-      ShutdownAll();
+      ShutdownAll(true);
       PostQuitMessage(0);
       return 0;
 
@@ -1919,7 +1922,7 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-void IslandHost::ShutdownAll() {
+void IslandHost::ShutdownAll(bool fromWmDestroy) {
   if (closed_) return;
   closed_ = true;
   copyCtrl_.CancelAll();
@@ -1947,6 +1950,14 @@ void IslandHost::ShutdownAll() {
   DestroyTooltipWindow();
   DestroyPaletteBitmaps();
   renderer_.Shutdown();
+  if (hwnd_) {
+    HWND h = hwnd_;
+    hwnd_ = nullptr;
+    SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+    if (!fromWmDestroy && IsWindow(h)) {
+      DestroyWindow(h);
+    }
+  }
 }
 
 int IslandHost::Run(HINSTANCE hInstance) {
@@ -1968,6 +1979,7 @@ int IslandHost::Run(HINSTANCE hInstance) {
   // Render once to calibrate PillTubeInnerW, snap gauges, then present first frame
   if (!renderer_.EnsureSurface(stageDipW_, IslandRenderer::kCompactPillStageH, dpi_)) {
     CrashLog::Log("Host.Init", "EnsureSurface failed");
+    ShutdownAll(false);
     return 1;
   }
   UpdateGaugeTargets(true);

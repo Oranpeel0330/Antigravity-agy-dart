@@ -2464,7 +2464,7 @@ export function createTools({
     async ctx_purge({
       scope = "session",
       olderThanDays = 14,
-      vacuum = false,
+      vacuum = undefined,
       sessionId: argSessionId = null,
       cwd: argCwd = ""
     } = {}) {

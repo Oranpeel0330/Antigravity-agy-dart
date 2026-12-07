@@ -459,6 +459,7 @@ export function inspectLatestTurnInSteps(steps = []) {
     maxTokens: 0,
     model: "",
     hasPromptAfterLastPlanner: false,
+    hasCompactionAfterLastPlanner: false,
     hasToolContinuationAfterLastPlanner: false,
     precededByKeepalivePrompt: false,
     precededByGenuineUser: false,
@@ -501,6 +502,7 @@ export function inspectLatestTurnInSteps(steps = []) {
 
   const lastPlannerHasActiveToolCalls = stepHasActiveNonFinishCallsLite(steps[lastPlannerIdx]);
   let hasPromptAfterLastPlanner = false;
+  let hasCompactionAfterLastPlanner = false;
   let sawToolResultAfterLastPlanner = false;
   for (let i = lastPlannerIdx + 1; i < steps.length; i++) {
     const s = steps[i];
@@ -511,6 +513,11 @@ export function inspectLatestTurnInSteps(steps = []) {
     }
     const tUpper = String(s.type || "").toUpperCase();
     const rLower = String(s.role || "").toLowerCase();
+    if (tUpper === "CHECKPOINT" || /(?:COMPACT|TRUNCAT|CONTEXT_SUMMARY|CONVERSATION_SUMMARY|CONTEXT_RESET)/i.test(tUpper)) {
+      hasCompactionAfterLastPlanner = true;
+      hasPromptAfterLastPlanner = true;
+      break;
+    }
     if (
       tUpper === "GENERIC" ||
       tUpper === "TOOL_OUTPUT" ||
@@ -527,6 +534,9 @@ export function inspectLatestTurnInSteps(steps = []) {
     if (tUpper === "USER_INPUT" || rLower === "user" || tUpper === "SYSTEM_MESSAGE") {
       const txt = extractGenesisStepText(s).trim();
       if (txt) {
+        if (/(?:^|<user_request>\s*)\/compact(?:\s|<\/user_request>|$)/i.test(txt)) {
+          hasCompactionAfterLastPlanner = true;
+        }
         hasPromptAfterLastPlanner = true;
         break;
       }

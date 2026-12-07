@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign as signBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -1437,4 +1438,241 @@ test("8. install.mjs & targets/index.mjs: doctor islandBinary status, --install-
     assert.equal(docJson.islandBinary.supported, false);
     assert.equal(docJson.islandBinary.status, "unsupported");
   }
+});
+
+test("9. native WinExe live WM_LBUTTONDOWN + WM_LBUTTONUP single-click expand & CopyPrompt/CopyBrief handoff dispatch", async (t) => {
+  const distExe = path.join(REPO_ROOT, "native", "island-win", "dist", ISLAND_WIN_X64_ASSET_NAME);
+  if (process.platform !== "win32" || process.arch !== "x64" || !fs.existsSync(distExe)) {
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-v1210-click-"));
+  const handoffRequests = [];
+  const sseClients = new Set();
+  const token = "test_click_token_9876543210abcdef";
+  const convId = "7ef0b151-ed95-4d1f-b14d-f3c271d2db42";
+
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      if (req.url?.startsWith("/api/island-stream")) {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-store"
+        });
+        sseClients.add(res);
+        res.on("close", () => sseClients.delete(res));
+        const snap = {
+          ok: true,
+          status: {
+            ok: true,
+            alwaysOnTop: true,
+            theme: "light",
+            palette: "macaron",
+            lang: "zh",
+            showQuota: false,
+            hostOnly: false,
+            autoLaunch: false,
+            prefsSeq: 1,
+            focusSeq: 0
+          },
+          autoFollow: true,
+          activeConversationId: convId,
+          activeConversationTitle: "Click Capture Regression Test",
+          activePhase: "IDLE",
+          isBusy: false,
+          hasUsage: true,
+          contextTokens: 27000,
+          windowTokens: 512000,
+          contextPct: 5,
+          watermark: "ok",
+          ttlRemainingSec: 240,
+          ttlMaxSec: 300,
+          keepalive: { enabled: false, usedCount: 0, maxCount: 1 },
+          quota: { available: false }
+        };
+        res.write(`data: ${JSON.stringify(snap)}\n\n`);
+        return;
+      }
+      if (req.url === "/api/handoff" && req.method === "POST") {
+        let parsed = {};
+        try {
+          parsed = JSON.parse(body);
+        } catch {}
+        handoffRequests.push({
+          token: req.headers["x-agy-dart-token"] || "",
+          body: parsed
+        });
+        // Return ok:false so CopyPrompt/CopyBrief never touch the developer's live Windows clipboard
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: "probe_only" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const suffix = `click${process.pid}${Date.now() % 100000}`;
+  const child = spawn(distExe, [], {
+    env: {
+      ...process.env,
+      AGY_DART_ISLAND_API_BASE: `http://127.0.0.1:${port}`,
+      AGY_DART_ISLAND_TOKEN: token,
+      AGY_DART_ISLAND_DEMO: "0",
+      AGY_DART_ISLAND_PARENT_PID: "",
+      AGY_DART_ISLAND_THEME: "light",
+      AGY_DART_ISLAND_PALETTE: "macaron",
+      AGY_DART_ISLAND_LANG: "zh",
+      AGY_DART_ISLAND_HOST_ONLY: "0",
+      AGY_DART_ISLAND_SHOW_QUOTA: "0",
+      AGY_DART_ISLAND_PIN: "0",
+      AGY_DART_ISLAND_LOG_PATH: path.join(tmpDir, "island.log"),
+      AGY_DART_ISLAND_MUTEX_SUFFIX: suffix
+    },
+    windowsHide: true
+  });
+
+  t.after(async () => {
+    try {
+      child.kill();
+    } catch {}
+    for (const c of sseClients) {
+      try {
+        c.end();
+      } catch {}
+    }
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // Wait for SSE stream connection & initial window render
+  const deadline = Date.now() + 5000;
+  while (sseClients.size === 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  assert.ok(sseClients.size >= 1, "native WinExe must connect to /api/island-stream");
+  await new Promise((r) => setTimeout(r, 250));
+
+  const psDrive = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class IslandClickDrv {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int m);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public struct RECT { public int L, T, R, B; }
+  public static IntPtr FindHost(uint target) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      uint p = 0; GetWindowThreadProcessId(h, out p);
+      if (p == target) {
+        var sb = new StringBuilder(128); GetClassName(h, sb, 128);
+        if (sb.ToString() == "AgyDartDynamicIslandHostWnd") { found = h; return false; }
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  public static void Click(IntPtr h, int x, int y) {
+    IntPtr lp = (IntPtr)(((y & 0xFFFF) << 16) | (x & 0xFFFF));
+    SendMessage(h, 0x0201, (IntPtr)1, lp); // WM_LBUTTONDOWN (sets capture)
+    SendMessage(h, 0x0202, IntPtr.Zero, lp); // WM_LBUTTONUP (ReleaseCapture -> WM_CAPTURECHANGED)
+  }
+}
+"@
+[void][IslandClickDrv]::SetProcessDPIAware()
+$h = [IslandClickDrv]::FindHost(${child.pid})
+if ($h -eq [IntPtr]::Zero) { Write-Error "HWND not found"; exit 2 }
+$r = New-Object IslandClickDrv+RECT
+[void][IslandClickDrv]::GetWindowRect($h, [ref]$r)
+$w = [Math]::Max(410, $r.R - $r.L)
+$hInitial = $r.B - $r.T
+$scale = [double]$w / 410.0
+
+# 1. Single-click compact pill center (205, 28 DIP) -> synchronously expands surface height in WM_LBUTTONUP
+$pillX = [int][Math]::Round(205 * $scale)
+$pillY = [int][Math]::Round(28 * $scale)
+[IslandClickDrv]::Click($h, $pillX, $pillY)
+$rAfterClick = New-Object IslandClickDrv+RECT
+[void][IslandClickDrv]::GetWindowRect($h, [ref]$rAfterClick)
+$hExpanded = $rAfterClick.B - $rAfterClick.T
+if ($hExpanded -le $hInitial) {
+  Write-Error "Single-click failed to expand surface ($hInitial -> $hExpanded)"
+  exit 3
+}
+
+# 2. Pin open via WM_LBUTTONDBLCLK on top shell margin band (205, 18 DIP -> y in [12..22), always HitId::Shell across compact/morph/expanded)
+$pinShellY = [int][Math]::Round(18 * $scale)
+$lpPinShell = [IntPtr]((($pinShellY -band 0xFFFF) -shl 16) -bor ($pillX -band 0xFFFF))
+[void][IslandClickDrv]::SendMessage($h, 0x0203, [IntPtr]1, $lpPinShell)
+Start-Sleep -Milliseconds 500
+
+# 3. Single-click CopyPromptBtn (x=92 DIP) and CopyBriefBtn (x=205 DIP) across cross-font safe Y band [174.5..197.7] DIP
+foreach ($yDip in @(176, 188)) {
+  [IslandClickDrv]::Click($h, [int][Math]::Round(92 * $scale), [int][Math]::Round($yDip * $scale))
+}
+Start-Sleep -Milliseconds 120
+foreach ($yDip in @(176, 188)) {
+  [IslandClickDrv]::Click($h, [int][Math]::Round(205 * $scale), [int][Math]::Round($yDip * $scale))
+}
+Start-Sleep -Milliseconds 180
+`;
+
+  const drv = await new Promise((resolve, reject) => {
+    const ps = spawn("powershell.exe", ["-NoProfile", "-Command", psDrive], {
+      windowsHide: true
+    });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      try {
+        ps.kill();
+      } catch {}
+      reject(new Error("PowerShell click driver timed out after 15000ms"));
+    }, 15_000);
+    ps.stdout.on("data", (d) => {
+      stdout += d.toString("utf8");
+    });
+    ps.stderr.on("data", (d) => {
+      stderr += d.toString("utf8");
+    });
+    ps.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    ps.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ status: code, stdout, stderr });
+    });
+  });
+  assert.equal(drv.status, 0, `${drv.stdout}\n${drv.stderr}`);
+
+  const handoffDeadline = Date.now() + 1500;
+  while (
+    Date.now() < handoffDeadline &&
+    (!handoffRequests.some((r) => r.body?.mode === "agent") ||
+      !handoffRequests.some((r) => r.body?.mode === "full"))
+  ) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.ok(
+    handoffRequests.some((r) => r.token === token && r.body?.mode === "agent" && r.body?.conversationId === convId),
+    `CopyPromptBtn click must POST /api/handoff mode=agent, got ${JSON.stringify(handoffRequests)}`
+  );
+  assert.ok(
+    handoffRequests.some((r) => r.token === token && r.body?.mode === "full" && r.body?.conversationId === convId),
+    `CopyBriefBtn click must POST /api/handoff mode=full, got ${JSON.stringify(handoffRequests)}`
+  );
 });

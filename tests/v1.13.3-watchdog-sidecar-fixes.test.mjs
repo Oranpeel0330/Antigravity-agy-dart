@@ -1022,47 +1022,73 @@ test("v1.13.3-M6: self-update rejects path traversal, backslashes, encoded trave
 // =============================================================================
 // H28-Sidecar — getRuntimeStore() under NODE_TEST_CONTEXT never pollutes real ~/.agy-dart/context.db
 // =============================================================================
-test("v1.13.3-H28-Sidecar: getRuntimeStore isolates DB under NODE_TEST_CONTEXT when AGY_DART_DB_PATH is unset", async () => {
-  const realDbPath = path.join(os.homedir(), ".agy-dart", "context.db");
-  const statBefore = fs.existsSync(realDbPath) ? fs.statSync(realDbPath) : null;
-
-  const prevDb = process.env.AGY_DART_DB_PATH;
-  const prevCfg = process.env.AGY_DART_CONFIG_PATH;
+test("v1.13.3-H28-Sidecar: getRuntimeStore isolates DB under NODE_TEST_CONTEXT when AGY_DART_DB_PATH is unset", () => {
+  const fakeHome = makeTmpDir("agy-h28-home-");
   const tmpCfgDir = makeTmpDir("agy-h28-cfg-");
-  delete process.env.AGY_DART_DB_PATH;
-  process.env.AGY_DART_CONFIG_PATH = path.join(tmpCfgDir, "config.json");
-  resetConfigCache();
-  closeRuntimeStore();
-
   try {
-    assert.ok(process.env.NODE_TEST_CONTEXT, "must run under node --test with NODE_TEST_CONTEXT");
-    const routes = new Map();
-    registerSidecarRoutes({
-      api(route, handler, method) {
-        routes.set(`${method}:${route}`, handler);
-      }
+    const fakeDotDir = path.join(fakeHome, ".agy-dart");
+    fs.mkdirSync(fakeDotDir, { recursive: true });
+    const fakeHomeDbPath = path.join(fakeDotDir, "context.db");
+    const seedStore = new ContextModeStore({ dbPath: fakeHomeDbPath });
+    seedStore.open();
+    seedStore.setMeta("h28_seed", "untouched");
+    seedStore.close();
+    const statBefore = fs.statSync(fakeHomeDbPath);
+
+    const childScript = `
+      import assert from "node:assert/strict";
+      import fs from "node:fs";
+      import os from "node:os";
+      import path from "node:path";
+      import { resetConfigCache } from "./context/lib/config.js";
+      import { closeRuntimeStore, registerSidecarRoutes } from "./sidecars/dashboard/server.mjs";
+
+      assert.equal(path.resolve(os.homedir()), path.resolve(process.env.USERPROFILE));
+      assert.ok(process.env.NODE_TEST_CONTEXT, "must run with NODE_TEST_CONTEXT");
+      resetConfigCache();
+      closeRuntimeStore();
+      const routes = new Map();
+      registerSidecarRoutes({
+        api(route, handler, method) {
+          routes.set(method + ":" + route, handler);
+        }
+      });
+      const doctorRes = await routes.get("POST:/api/doctor")({});
+      assert.ok(doctorRes && typeof doctorRes === "object");
+      assert.notEqual(
+        path.resolve(doctorRes.dbPath || ""),
+        path.resolve(process.env.EXPECTED_HOME_DB),
+        "runtime store dbPath must isolate away from HOME/.agy-dart/context.db under NODE_TEST_CONTEXT"
+      );
+      const cutoffRes = await routes.get("POST:/api/cutoff")({ scope: "global", cutoff: 16384 });
+      assert.equal(cutoffRes.ok, true);
+      closeRuntimeStore();
+    `;
+    const childEnv = {
+      ...process.env,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      EXPECTED_HOME_DB: fakeHomeDbPath,
+      AGY_DART_CONFIG_PATH: path.join(tmpCfgDir, "config.json"),
+      NODE_TEST_CONTEXT: process.env.NODE_TEST_CONTEXT || "child-v8"
+    };
+    delete childEnv.AGY_DART_DB_PATH;
+
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", childScript], {
+      cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
+      env: childEnv,
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 15_000
     });
-    const doctorRes = await routes.get("POST:/api/doctor")({});
-    assert.ok(doctorRes && typeof doctorRes === "object");
+    assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
 
-    const cutoffRes = await routes.get("POST:/api/cutoff")({ scope: "global", cutoff: 16384 });
-    assert.equal(cutoffRes.ok, true);
-
-    const statAfter = fs.existsSync(realDbPath) ? fs.statSync(realDbPath) : null;
-    if (statBefore) {
-      assert.equal(statAfter?.mtimeMs, statBefore.mtimeMs, "real ~/.agy-dart/context.db mtimeMs must remain untouched");
-      assert.equal(statAfter?.size, statBefore.size, "real ~/.agy-dart/context.db size must remain untouched");
-    } else {
-      assert.equal(statAfter, null, "real ~/.agy-dart/context.db must not be created during test run");
-    }
+    const statAfter = fs.statSync(fakeHomeDbPath);
+    assert.equal(statAfter.mtimeMs, statBefore.mtimeMs, "isolated ~/.agy-dart/context.db mtimeMs must remain untouched");
+    assert.equal(statAfter.size, statBefore.size, "isolated ~/.agy-dart/context.db size must remain untouched");
   } finally {
-    closeRuntimeStore();
-    resetConfigCache();
-    if (prevDb === undefined) delete process.env.AGY_DART_DB_PATH;
-    else process.env.AGY_DART_DB_PATH = prevDb;
-    if (prevCfg === undefined) delete process.env.AGY_DART_CONFIG_PATH;
-    else process.env.AGY_DART_CONFIG_PATH = prevCfg;
     rmSafe(tmpCfgDir);
+    rmSafe(fakeHome);
   }
 });
 

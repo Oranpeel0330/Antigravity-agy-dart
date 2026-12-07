@@ -1995,4 +1995,37 @@ test("10. Candy Window (8th palette): tokens, cascade, font lock, WCAG AA >= 4.5
   assert.ok(menuBtn.title.includes("Candy Window"), `Expected EN Candy Window tooltip, got: ${menuBtn.title}`);
   sandbox.setLanguage("zh", false);
   assert.ok(menuBtn.title.includes("糖果弹窗"), `Expected ZH 糖果弹窗 tooltip, got: ${menuBtn.title}`);
+
+  // Full-repo UI/SVG open-source font lock: Source Han Sans CN only across styles.css, diagnostics.html, and assets/*.svg
+  const forbiddenFonts = [
+    "Microsoft YaHei", "PingFang", "Hiragino", "SimSun", "SimHei", "FangSong", "KaiTi", "DengXian",
+    "Bahnschrift", "Consolas", "Cascadia", "Segoe UI", "Roboto", "Arial", "Helvetica", "Times New Roman",
+    "Cambria", "Georgia", "SF Pro", "SF Mono", "SFMono-Regular", "Menlo", "Monaco", "BlinkMacSystemFont",
+    "-apple-system", "ui-monospace", "system-ui"
+  ];
+  const diagHtmlPath = path.resolve(ROOT, "context", "ui", "diagnostics.html");
+  const diagHtml = fs.readFileSync(diagHtmlPath, "utf8");
+  assert.ok(diagHtml.includes("'Source Han Sans CN', sans-serif"), "diagnostics.html must declare Source Han Sans CN");
+  const svgNames = [
+    "architecture-dark.svg",
+    "architecture-dark.zh-CN.svg",
+    "architecture-light.svg",
+    "architecture-light.zh-CN.svg",
+    "demo-comparison.svg",
+    "demo-comparison.zh-CN.svg"
+  ];
+  const checkedFontTargets = [
+    ["sidecars/dashboard/ui/styles.css", css],
+    ["context/ui/diagnostics.html", diagHtml],
+    ...svgNames.map((name) => [
+      `assets/${name}`,
+      fs.readFileSync(path.resolve(ROOT, "assets", name), "utf8")
+    ])
+  ];
+  for (const [label, content] of checkedFontTargets) {
+    assert.ok(content.includes("Source Han Sans CN"), `${label} must use Source Han Sans CN`);
+    for (const forbidden of forbiddenFonts) {
+      assert.equal(content.includes(forbidden), false, `${label} must never mention forbidden font: ${forbidden}`);
+    }
+  }
 });

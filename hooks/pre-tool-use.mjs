@@ -2,6 +2,7 @@
 import { hasLegacyBattleRoot, isBattleModePayload } from "../context/lib/conversation-identity.js";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -346,7 +347,36 @@ export function cleanFilePath(val) {
       p = rest;
     }
   }
-  return path.normalize(p.trim());
+  p = p.trim();
+  if (!p) return "";
+  const joinExpandedTail = (base, rawTail) => {
+    const segs = String(rawTail || "").split(/[\\/]+/).filter(Boolean);
+    return segs.length > 0 ? path.join(base, ...segs) : path.normalize(base);
+  };
+  if (p === "~") return path.normalize(os.homedir());
+  if (p.startsWith("~/") || p.startsWith("~\\")) {
+    return joinExpandedTail(os.homedir(), p.slice(2));
+  }
+  const tmpMatch = p.match(
+    /^(?:\$\{(?:env:)?(?:TMPDIR|TEMP|TMP)\}|\$(?:env:)?(?:TMPDIR|TEMP|TMP)|%(?:TEMP|TMP)%)(?=$|[\\/])(.*)$/i
+  );
+  if (tmpMatch) {
+    return joinExpandedTail(os.tmpdir(), tmpMatch[1]);
+  }
+  const homeMatch = p.match(
+    /^(?:\$\{(?:env:)?(?:HOME|USERPROFILE)\}|\$(?:env:)?(?:HOME|USERPROFILE)|%(?:HOME|USERPROFILE)%)(?=$|[\\/])(.*)$/i
+  );
+  if (homeMatch) {
+    return joinExpandedTail(os.homedir(), homeMatch[1]);
+  }
+  const localAppMatch = p.match(
+    /^(?:\$\{(?:env:)?LOCALAPPDATA\}|\$(?:env:)?LOCALAPPDATA|%LOCALAPPDATA%)(?=$|[\\/])(.*)$/i
+  );
+  if (localAppMatch) {
+    const base = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    return joinExpandedTail(base, localAppMatch[1]);
+  }
+  return path.normalize(p);
 }
 
 export function parseLineArg(val) {
@@ -1420,15 +1450,65 @@ function extractFileDumpTargets(cmdAfterVerb, verb = "") {
   const len = cmdAfterVerb.length;
   let afterDoubleDash = false;
   let skipNextValue = false;
+
+  const skipSingleShellToken = () => {
+    while (i < len && /\s/.test(cmdAfterVerb[i])) i++;
+    while (i < len && !/\s/.test(cmdAfterVerb[i])) {
+      const c = cmdAfterVerb[i];
+      if (/[;|&<>]/.test(c)) break;
+      if (c === '"' || c === "'") {
+        const q = c;
+        i++;
+        while (i < len && cmdAfterVerb[i] !== q) i++;
+        if (i < len && cmdAfterVerb[i] === q) i++;
+      } else if (c === "\\" && i + 1 < len) {
+        i += 2;
+      } else {
+        i++;
+      }
+    }
+  };
+
   while (i < len) {
     while (i < len && /\s/.test(cmdAfterVerb[i])) i++;
     if (i >= len || /[;|&]/.test(cmdAfterVerb[i])) break;
+
+    // Handle unquoted shell redirections (<, <<, <<-, <<<, >, >>, 0<, 1>, 1>>)
+    const hasLeadingFd =
+      (cmdAfterVerb[i] === "0" || cmdAfterVerb[i] === "1") &&
+      (cmdAfterVerb[i + 1] === "<" || cmdAfterVerb[i + 1] === ">");
+    const redirPos = hasLeadingFd ? i + 1 : i;
+    if (cmdAfterVerb[redirPos] === ">") {
+      i = redirPos + (cmdAfterVerb[redirPos + 1] === ">" ? 2 : 1);
+      skipSingleShellToken();
+      continue;
+    }
+    if (cmdAfterVerb[redirPos] === "<") {
+      if (cmdAfterVerb[redirPos + 1] === "<") {
+        // Heredoc (<<, <<-) or here-string (<<<): skip operator + delimiter/string token
+        i = redirPos + 2;
+        if (cmdAfterVerb[i] === "-" || cmdAfterVerb[i] === "<") i++;
+        skipSingleShellToken();
+        continue;
+      }
+      if (cmdAfterVerb[redirPos + 1] === "(") {
+        // Process substitution <(cmd): skip balanced (...)
+        const endSub = findBalancedDelimiterEnd(cmdAfterVerb, redirPos + 1, "(", ")");
+        i = endSub !== -1 ? endSub : redirPos + 2;
+        continue;
+      }
+      // Plain input redirection `< file`: advance past `<` so `file` is captured as a dump target
+      i = redirPos + 1;
+      while (i < len && /\s/.test(cmdAfterVerb[i])) i++;
+      if (i >= len || /[;|&<>]/.test(cmdAfterVerb[i])) continue;
+    }
+
     let tok = "";
     let wasQuoted = false;
     const startedWithQuote = cmdAfterVerb[i] === '"' || cmdAfterVerb[i] === "'";
     while (i < len && !/\s/.test(cmdAfterVerb[i])) {
       const ch = cmdAfterVerb[i];
-      if (/[;|&]/.test(ch)) break;
+      if (/[;|&<>]/.test(ch)) break;
       if (ch === '"' || ch === "'") {
         wasQuoted = true;
         const q = ch;
@@ -1664,12 +1744,65 @@ function parsePowerShellHashtableEntries(inner) {
   return { valid: true, values };
 }
 
+function parseHeredocHeaderAt(cmd, opIdx) {
+  const len = cmd.length;
+  let k = opIdx + 2;
+  let allowTabs = false;
+  if (cmd[k] === "-") {
+    allowTabs = true;
+    k += 1;
+  }
+  while (k < len && (cmd[k] === " " || cmd[k] === "\t")) k += 1;
+  if (k >= len) return null;
+  let delim = "";
+  let quoted = false;
+  while (k < len && !/[ \t\r\n;|&<>()]/.test(cmd[k])) {
+    const c = cmd[k];
+    if (c === "'") {
+      quoted = true;
+      const endQ = scanSingleQuotedEnd(cmd, k);
+      delim += cmd.slice(k + 1, endQ > k + 1 && cmd[endQ - 1] === "'" ? endQ - 1 : endQ);
+      k = endQ;
+    } else if (c === '"') {
+      quoted = true;
+      const endQ = scanDoubleQuotedEnd(cmd, k);
+      delim += cmd.slice(k + 1, endQ > k + 1 && cmd[endQ - 1] === '"' ? endQ - 1 : endQ);
+      k = endQ;
+    } else if (c === "\\" && k + 1 < len && cmd[k + 1] !== "\n" && cmd[k + 1] !== "\r") {
+      quoted = true;
+      delim += cmd[k + 1];
+      k += 2;
+    } else {
+      delim += c;
+      k += 1;
+    }
+  }
+  if (!delim) return null;
+  return { delim, allowTabs, quoted, nextIdx: k, segIdx: -1 };
+}
+
 function splitTopLevelCommandSegments(cmd) {
   if (!cmd || typeof cmd !== "string") return [];
   const segments = [];
+  const pendingHeredocs = [];
   let start = 0;
   let i = 0;
   const len = cmd.length;
+
+  const pushSegmentAndBindHeredocs = (endPos) => {
+    const seg = cmd.slice(start, endPos).trim();
+    let pushedIdx = -1;
+    if (seg) {
+      pushedIdx = segments.length;
+      segments.push(seg);
+    }
+    for (const hd of pendingHeredocs) {
+      if (hd.segIdx === -1 && pushedIdx !== -1) {
+        hd.segIdx = pushedIdx;
+      }
+    }
+  };
+
   while (i < len) {
     const ch = cmd[i];
     if (ch === '"') {
@@ -1698,16 +1831,55 @@ function splitTopLevelCommandSegments(cmd) {
       i += 1;
       continue;
     }
-    if (ch === ";" || ch === "\n" || ch === "\r") {
-      const seg = cmd.slice(start, i).trim();
-      if (seg) segments.push(seg);
+    if (ch === "<" && cmd[i + 1] === "<" && cmd[i + 2] !== "<" && (i === 0 || cmd[i - 1] !== "<")) {
+      const hd = parseHeredocHeaderAt(cmd, i);
+      if (hd) {
+        pendingHeredocs.push(hd);
+        i = hd.nextIdx;
+        continue;
+      }
+    }
+    if (ch === ";") {
+      pushSegmentAndBindHeredocs(i);
       i++;
       start = i;
       continue;
     }
+    if (ch === "\n" || ch === "\r") {
+      pushSegmentAndBindHeredocs(i);
+      if (ch === "\r" && cmd[i + 1] === "\n") i += 2;
+      else i += 1;
+
+      if (pendingHeredocs.length > 0) {
+        for (const hd of pendingHeredocs) {
+          const bodyLines = [];
+          while (i < len) {
+            let lineEnd = cmd.indexOf("\n", i);
+            let nextLineStart = lineEnd === -1 ? len : lineEnd + 1;
+            let rawLine = cmd.slice(i, lineEnd === -1 ? len : lineEnd);
+            if (rawLine.endsWith("\r")) rawLine = rawLine.slice(0, -1);
+            const candidateDelim = hd.allowTabs ? rawLine.replace(/^\t+/, "") : rawLine;
+            i = nextLineStart;
+            if (candidateDelim === hd.delim) {
+              break;
+            }
+            bodyLines.push(rawLine);
+          }
+          if (!hd.quoted && hd.segIdx >= 0 && hd.segIdx < segments.length) {
+            const bodyJoined = bodyLines.join("\n");
+            if (bodyJoined.includes("$(")) {
+              const escaped = bodyJoined.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+              segments[hd.segIdx] = `${segments[hd.segIdx]} "${escaped}"`;
+            }
+          }
+        }
+        pendingHeredocs.length = 0;
+      }
+      start = i;
+      continue;
+    }
     if ((ch === "&" && cmd[i + 1] === "&") || (ch === "|" && cmd[i + 1] === "|")) {
-      const seg = cmd.slice(start, i).trim();
-      if (seg) segments.push(seg);
+      pushSegmentAndBindHeredocs(i);
       i += 2;
       start = i;
       continue;
@@ -1852,18 +2024,93 @@ function inspectSingleCommandSegment({
     const rawTargets = extractFileDumpTargets(restAfterVerb, verb);
 
     if (sensitiveGuardMode === "deny" && secMod) {
+      const checkCandidateSensitive = (candidateAbs) => {
+        let realCand = candidateAbs;
+        try {
+          realCand = fs.realpathSync(candidateAbs);
+        } catch {}
+        const sensDirect = secMod.detectSensitiveFile(candidateAbs);
+        if (sensDirect.sensitive) return sensDirect;
+        if (realCand !== candidateAbs) {
+          const sensReal = secMod.detectSensitiveFile(realCand);
+          if (sensReal.sensitive) return sensReal;
+        }
+        return { sensitive: false, reason: null };
+      };
+
+      const findSensitiveWildcardMatch = (cleanPattern) => {
+        const absPattern = path.isAbsolute(cleanPattern) ? cleanPattern : path.resolve(cwd, cleanPattern);
+        const directPatternSens = secMod.detectSensitiveFile(absPattern);
+        if (directPatternSens.sensitive) {
+          return { matchedPath: cleanPattern, reason: directPatternSens.reason };
+        }
+        const parsed = path.parse(absPattern);
+        const relTail = absPattern.slice(parsed.root.length);
+        const segs = relTail.split(/[\\/]+/).filter(Boolean);
+        let candidates = [parsed.root || cwd];
+        let visited = 0;
+        const MAX_VISITS = 512;
+        const SENS_PRIO_RE = /^\.|(?:id_|key|secret|token|cred|auth|pem|p12|pfx|env)/i;
+
+        for (const seg of segs) {
+          if (!seg.includes("*") && !seg.includes("?")) {
+            candidates = candidates.map((base) => path.join(base, seg));
+            continue;
+          }
+          const escaped = seg
+            .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+            .replace(/\*/g, ".*")
+            .replace(/\?/g, ".");
+          const segRe = new RegExp(`^${escaped}$`, process.platform === "win32" ? "i" : "");
+          const nextCandidates = [];
+          for (const dir of candidates) {
+            let entries;
+            try {
+              entries = fs.readdirSync(dir);
+            } catch {
+              continue;
+            }
+            entries.sort((a, b) => Number(SENS_PRIO_RE.test(b)) - Number(SENS_PRIO_RE.test(a)));
+            for (const name of entries) {
+              if (visited >= MAX_VISITS) break;
+              if (!segRe.test(name)) continue;
+              visited += 1;
+              nextCandidates.push(path.join(dir, name));
+            }
+            if (visited >= MAX_VISITS) break;
+          }
+          candidates = nextCandidates;
+          if (candidates.length === 0) break;
+        }
+
+        for (const cand of candidates) {
+          const sens = checkCandidateSensitive(cand);
+          if (sens.sensitive) {
+            return { matchedPath: cand, reason: sens.reason };
+          }
+        }
+        return null;
+      };
+
       for (const rawTarget of rawTargets) {
-        if (!rawTarget || rawTarget.includes("*") || rawTarget.includes("?")) continue;
+        if (!rawTarget) continue;
         const cleanTarget = cleanFilePath(rawTarget);
         if (!cleanTarget) continue;
+        if (rawTarget.includes("*") || rawTarget.includes("?")) {
+          const wildHit = findSensitiveWildcardMatch(cleanTarget);
+          if (wildHit) {
+            return {
+              shouldDeny: true,
+              reason:
+                `[agy-dart sensitive-file] Command attempts to dump sensitive file '${rawTarget}' (${wildHit.reason}), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.`,
+              size: 4096,
+              targetPath: wildHit.matchedPath
+            };
+          }
+          continue;
+        }
         const absPath = path.isAbsolute(cleanTarget) ? cleanTarget : path.resolve(cwd, cleanTarget);
-        let realAbsPath = absPath;
-        try {
-          realAbsPath = fs.realpathSync(absPath);
-        } catch {}
-        const sensDirect = secMod.detectSensitiveFile(absPath);
-        const sensReal = realAbsPath !== absPath ? secMod.detectSensitiveFile(realAbsPath) : { sensitive: false, reason: null };
-        const sens = sensDirect.sensitive ? sensDirect : sensReal;
+        const sens = checkCandidateSensitive(absPath);
         if (sens.sensitive) {
           return {
             shouldDeny: true,

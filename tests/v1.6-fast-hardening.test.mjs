@@ -541,6 +541,14 @@ test("v1.6-2: Dual MCP servers (fast + context) lazy roots/list, list_changed in
       });
       assert.equal(guarded.result.isError, true, "PLUGIN_ROOT passed via rootUri/roots must never be confirmed as workspace");
       assert.match(guarded.result.content[0].text, /Workspace root could not be determined/);
+
+      // Relative cwd: ".." escaping out of unconfirmed PLUGIN_ROOT MUST ALSO be blocked
+      const guardedRelEscape = await fastPluginInit.request("tools/call", {
+        name: "batch_search",
+        arguments: { cwd: "..", queries: [{ type: "glob", pattern: "*" }] }
+      });
+      assert.equal(guardedRelEscape.result.isError, true, "Relative cwd='..' escape from unconfirmed PLUGIN_ROOT must be blocked");
+      assert.match(guardedRelEscape.result.content[0].text, /Workspace root could not be determined/);
     } finally {
       await fastPluginInit.close();
     }

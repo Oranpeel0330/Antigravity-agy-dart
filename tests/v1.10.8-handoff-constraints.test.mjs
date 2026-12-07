@@ -10,6 +10,7 @@ import {
   extractUserConstraintsFromMessages,
   hasUnclosedFence
 } from "../context/lib/handoff.js";
+import { sanitizeHandoffGreetingCustom } from "../context/lib/store/settings-maintenance.js";
 import {
   auditSafetyMonitor,
   formatSafetyAuditCompactForDoctor,
@@ -428,5 +429,236 @@ test("v1.10.8-5: false-positive guards (Chinese compounds, bug reports, epistemi
     { excludeNormKeys: new Set(["Do not modify package.json."]) }
   );
   assert.deepEqual(deduped, [], "Trailing period differences must still deduplicate against Initial/Recent messages");
+});
+
+test("v1.10.8-6: constraint-list boundary state machine, quote-masked trigger checks & prohibition priority guardrails", () => {
+  // 6a. Baseline #1: positive list items under a strict hard-constraint header are extracted
+  const listExtracted = extractUserConstraintsFromMessages([
+    "以下约束：\n- 输出语言: 中文\n- 端口: 8080"
+  ]);
+  assert.deepEqual(
+    listExtracted.map((c) => c.text),
+    ["输出语言: 中文", "端口: 8080"],
+    "Positive list items under a strict constraint header must be extracted"
+  );
+
+  // Numbered / English hard-constraint headers also work, and blank line / non-list line exits list context
+  const enListExtracted = extractUserConstraintsFromMessages([
+    "Hard constraints:\n1. Output language: Chinese\n2. Port: 8080\n\n- Unrelated bullet after blank line"
+  ]);
+  assert.deepEqual(
+    enListExtracted.map((c) => c.text),
+    ["Output language: Chinese", "Port: 8080"],
+    "Blank line must close the constraint list so subsequent unrelated bullets are not captured"
+  );
+
+  // Strict header guard: generic headers ("以下问题"/"以下几点"), negated/cancelled headers, pure questions, empty shells, and fenced code are rejected
+  const nonConstraintLists = [
+    "以下问题：\n- 输出语言: 中文\n- 端口: 8080",
+    "以下几点：\n- 端口: 8080\n- 缩进: 2 空格",
+    "以下不是约束：\n- 端口: 8080",
+    "取消以下约束：\n- 端口: 8080",
+    "没有约束：\n- 端口: 8080",
+    "No constraints:\n- Port: 8080",
+    "Remove the following rules:\n- Port: 8080",
+    "有哪些约束？\n- 端口: 8080",
+    "What are the constraints?\n- Port: 8080",
+    "规则引擎报错如下：\n- 字段: port",
+    "报错提示「以下约束：」\n- 端口: 8080",
+    "以下约束：\n- 端口是不是 8080？\n- Should we use port 8080?\n- 端口:\n- 输出语言：\n- 无\n- TBD\n- ---\n- [ ]",
+    "以下约束：\n```\n- 输出语言: 中文\n- 不要改 config.json\n```",
+    "为什么禁止修改 config.json？",
+    "Why shouldn't we modify package.json?"
+  ];
+  assert.deepEqual(
+    extractUserConstraintsFromMessages(nonConstraintLists),
+    [],
+    "Generic/negated list headers, pure questions, empty shells, and fenced code must not be captured"
+  );
+
+  // Quoted question mark inside a valid Markdown constraint heading does not falsely drop the heading
+  assert.deepEqual(
+    extractUserConstraintsFromMessages(['## 约束 "why?"\n- 端口: 8080']).map((c) => c.text),
+    ["端口: 8080"]
+  );
+
+  // 6b. Baseline #2 & #3: quote-masked trigger checks reject quoted error messages while preserving quoted target objects
+  const quotedErrors = [
+    "报错为「禁止修改配置」",
+    "报错为「注意！禁止修改配置」",
+    "报错为‘禁止修改配置’",
+    "Error log says ‘don’t modify config.json’",
+    'Error log says "must not modify config.json"',
+    "Error log says 'never delete database tables'",
+    "日志提示『严禁覆盖 .env.prod』",
+    "接口返回 `forbid deleting migrations/`"
+  ];
+  assert.deepEqual(
+    extractUserConstraintsFromMessages(quotedErrors),
+    [],
+    "Prohibition trigger words inside quoted error text must not trigger false-positive constraints"
+  );
+
+  const quotedObjects = extractUserConstraintsFromMessages(
+    [
+      "不要改「src/api.ts」",
+      'Don\'t modify "src/auth.ts"',
+      'Keep "migrations/001.sql" untouched',
+      "Don't touch 'config.json'",
+      'Do not touch "config.json?"'
+    ],
+    { maxItems: 6, maxItemBytes: 140, maxTotalBytes: 700 }
+  );
+  const quotedObjTexts = quotedObjects.map((c) => c.text);
+  assert.ok(quotedObjTexts.includes("不要改「src/api.ts」"), `Expected 不要改「src/api.ts」, got: ${JSON.stringify(quotedObjTexts)}`);
+  assert.ok(quotedObjTexts.includes('Don\'t modify "src/auth.ts"'), `Expected Don't modify "src/auth.ts", got: ${JSON.stringify(quotedObjTexts)}`);
+  assert.ok(quotedObjTexts.includes('Keep "migrations/001.sql" untouched'), `Expected Keep "migrations/001.sql" untouched, got: ${JSON.stringify(quotedObjTexts)}`);
+  assert.ok(quotedObjTexts.includes("Don't touch 'config.json'"), `Expected Don't touch 'config.json', got: ${JSON.stringify(quotedObjTexts)}`);
+  assert.ok(quotedObjTexts.includes('Do not touch "config.json?"'), `Expected quoted ? preserved, got: ${JSON.stringify(quotedObjTexts)}`);
+
+  // CommonMark fence parity: inline triple-backtick code span & 4-backtick nested fence do not mis-toggle fence state
+  const fenceParity = extractUserConstraintsFromMessages([
+    "```js``` 不要改 migrations/ 目录",
+    "````md\n```\n不要改 nested-inside-4-fence.js\n```\n````\n不要改 outer-after-4-fence.js"
+  ]);
+  const fenceTexts = fenceParity.map((c) => c.text);
+  assert.ok(fenceTexts.includes("```js``` 不要改 migrations/ 目录"), `Inline backtick line must not open fence: ${JSON.stringify(fenceTexts)}`);
+  assert.ok(fenceTexts.includes("不要改 outer-after-4-fence.js"), `Line after 4-backtick fence must be extracted: ${JSON.stringify(fenceTexts)}`);
+  assert.equal(fenceTexts.some((t) => t.includes("nested-inside-4-fence.js")), false, "3-backtick fence inside 4-backtick fence must stay ignored");
+
+  // ReDoS linear-time guard: 50k unclosed asymmetric/symmetric opening quotes & sentinel-prefix collisions stay fast
+  for (const openQuote of ["「", "『", "“", "‘", '"', "`", "'a "]) {
+    const hostile = openQuote.repeat(50000) + " 不要改 config.json";
+    const t0 = performance.now();
+    extractUserConstraintsFromMessages([hostile]);
+    const elapsedMs = performance.now() - t0;
+    assert.ok(
+      elapsedMs < 150,
+      `Unclosed 50k ${JSON.stringify(openQuote)} scan regressed to quadratic time (${elapsedMs.toFixed(1)}ms)`
+    );
+  }
+  const sentinelHostile = "\uE000Q" + "_".repeat(50000) + ' "hello" 不要改 config.json';
+  const tSentinel = performance.now();
+  const sentinelRes = extractUserConstraintsFromMessages([sentinelHostile]);
+  const sentinelMs = performance.now() - tSentinel;
+  assert.equal(sentinelRes.length, 1);
+  assert.ok(sentinelMs < 150, `Sentinel prefix collision scan regressed to quadratic time (${sentinelMs.toFixed(1)}ms)`);
+
+  // 6c. Priority guardrail: 3 preceding ordinary list items must NEVER crowd out a later explicit prohibition
+  // Same-message case (default MAX_USER_CONSTRAINTS = 3, MAX_USER_CONSTRAINT_TOTAL_BYTES = 320)
+  const sameMsgPriority = extractUserConstraintsFromMessages([
+    "以下约束：\n- 输出语言: 中文\n- 端口: 8080\n- 缩进: 2 空格\n不要改 migrations/ 目录。"
+  ]);
+  assert.equal(sameMsgPriority.length, 3);
+  assert.equal(sameMsgPriority[0].text, "不要改 migrations/ 目录");
+  assert.deepEqual(
+    sameMsgPriority.slice(1).map((c) => c.text),
+    ["输出语言: 中文", "端口: 8080"]
+  );
+
+  // Explicit prohibition inside list after 3 positive list items also takes priority
+  const inListPriority = extractUserConstraintsFromMessages([
+    "以下约束：\n- 输出语言: 中文\n- 端口: 8080\n- 缩进: 2 空格\n- 不要改「src/api.ts」"
+  ]);
+  assert.equal(inListPriority.length, 3);
+  assert.equal(inListPriority[0].text, "不要改「src/api.ts」");
+
+  // Cross-message case: 3 newer positive list items must not evict an earlier explicit prohibition
+  const crossMsgPriority = extractUserConstraintsFromMessages([
+    "严禁 force push 到 main 分支",
+    "以下约束：\n- 输出语言: 中文\n- 端口: 8080\n- 缩进: 2 空格"
+  ]);
+  assert.equal(crossMsgPriority.length, 3);
+  assert.equal(crossMsgPriority[0].text, "严禁 force push 到 main 分支");
+  assert.deepEqual(
+    crossMsgPriority.slice(1).map((c) => c.text),
+    ["输出语言: 中文", "端口: 8080"]
+  );
+
+  // End-to-end buildHandoffBrief verifies list constraints render cleanly and respect byte caps
+  const brainRoot = makeTempBrain("agy-v1108-list-brief-");
+  try {
+    const convId = "conv-v1108-list-constraints";
+    writeTranscript(brainRoot, convId, [
+      {
+        type: "USER_INPUT",
+        step_index: 1,
+        created_at: "2026-12-07T01:00:00.000Z",
+        user_input: "<USER_REQUEST>Build the local proxy service</USER_REQUEST>"
+      },
+      {
+        type: "USER_INPUT",
+        step_index: 3,
+        created_at: "2026-12-07T01:02:00.000Z",
+        user_input: "<USER_REQUEST>报错为「禁止修改配置」，先定位根因</USER_REQUEST>"
+      },
+      {
+        type: "USER_INPUT",
+        step_index: 5,
+        created_at: "2026-12-07T01:04:00.000Z",
+        user_input: "<USER_REQUEST>以下约束：\n- 输出语言: 中文\n- 端口: 8080\n- 不要改「src/api.ts」</USER_REQUEST>"
+      },
+      {
+        type: "USER_INPUT",
+        step_index: 8,
+        created_at: "2026-12-07T01:06:00.000Z",
+        user_input: "<USER_REQUEST>Run unit tests for proxy</USER_REQUEST>"
+      },
+      {
+        type: "USER_INPUT",
+        step_index: 10,
+        created_at: "2026-12-07T01:08:00.000Z",
+        user_input: "<USER_REQUEST>Summarize results</USER_REQUEST>"
+      }
+    ]);
+    const brief = buildHandoffBrief({
+      mode: "agent",
+      scope: "conversation",
+      conversationId: convId,
+      conversationConfirmed: true,
+      brainRoots: [brainRoot]
+    });
+    assert.ok(brief.markdown.includes("> [transcript:constraint] 不要改「src/api.ts」"));
+    assert.ok(brief.markdown.includes("> [transcript:constraint] 输出语言: 中文"));
+    assert.ok(brief.markdown.includes("> [transcript:constraint] 端口: 8080"));
+    assert.equal(brief.markdown.includes("报错为「禁止修改配置」"), false);
+    assert.ok(Buffer.byteLength(brief.markdown, "utf8") <= 5800);
+    assert.equal(hasUnclosedFence(brief.markdown), false);
+  } finally {
+    fs.rmSync(brainRoot, { recursive: true, force: true });
+  }
+});
+
+test("v1.10.8 perf & CommonMark edge cases: O(N) 100KB punctuation/salt scans, multi-backtick spans, and mixed prohibition+question bullets", () => {
+  // 1. 100 KB of dots + non-punct tail and 25k repeated \uE000Q markers must run in < 120ms (O(N), no O(N^2) regex backtracking)
+  const hugeDotsMsg = `${".".repeat(100_000)} 1 failed`;
+  const hugeSaltMsg = `不要删除 migrations/001.sql。${"\uE000Q".repeat(25_000)} "quoted"`;
+  const t0 = performance.now();
+  const extracted = extractUserConstraintsFromMessages([hugeDotsMsg, hugeSaltMsg]);
+  const greetingSanitized = sanitizeHandoffGreetingCustom(`${".".repeat(100_000)} 宝宝...`);
+  const elapsedHandoffMs = performance.now() - t0;
+  assert.ok(elapsedHandoffMs < 120, `extractUserConstraintsFromMessages & sanitizeHandoffGreetingCustom must stay linear O(N), took ${elapsedHandoffMs.toFixed(1)}ms`);
+  assert.equal(greetingSanitized, "宝宝");
+  assert.ok(extracted.some((c) => c.text.includes("不要删除 migrations/001.sql")));
+
+  // 2. Multi-backtick CommonMark code span containing inner single backtick must mask quoted prohibition triggers
+  const multiTick = extractUserConstraintsFromMessages([
+    "报错日志为 ``禁止 ` 删除 config.json``，帮我看看原因"
+  ]);
+  assert.deepEqual(multiTick, [], "Prohibition inside ``... ` ...`` code span must be masked out");
+
+  // 3. Constraint list bullet with leading prohibition sentence followed by a trailing question preserves the prohibition
+  const mixedBullet = extractUserConstraintsFromMessages([
+    "以下硬性约束：\n- 不要改 migrations/ 目录。端口继续用 8080 吗？"
+  ]);
+  assert.ok(
+    mixedBullet.some((c) => c.text.includes("不要改 migrations/ 目录")),
+    `Leading prohibition before trailing question in constraint bullet must be preserved: ${JSON.stringify(mixedBullet)}`
+  );
+  assert.equal(
+    mixedBullet.some((c) => c.text.includes("8080 吗")),
+    false,
+    "Trailing question clause must not be emitted as a constraint"
+  );
 });
 

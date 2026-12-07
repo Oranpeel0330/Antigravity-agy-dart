@@ -287,7 +287,12 @@ export function apply(ctx, config = {}) {
     return typeof next === "function" ? next() : undefined;
   });
 
+  let pendingPostWork = Promise.resolve();
+
   ctx.on("tools/pre-execute", async (exec, next) => {
+    try {
+      await pendingPostWork;
+    } catch {}
     const toolName = String(exec?.name || "");
     if (!PRE_GUARD_TOOLS.has(toolName.toLowerCase())) {
       return next();
@@ -338,17 +343,24 @@ export function apply(ctx, config = {}) {
       toolName.toLowerCase() === "read" &&
       Boolean(result?.isError || result?.cancelled || result?.aborted);
     if (!POST_TRACK_RE.test(toolName) && !isFailedRead) return;
-    Promise.resolve()
+    const sessionId = resolveSessionId(exec);
+    const cwd = resolveCwd(ctx, exec);
+    const snapshotArgs =
+      exec?.arguments && typeof exec.arguments === "object" ? { ...exec.arguments } : {};
+    const toolOutput = extractResultText(result);
+    const isError = Boolean(result?.isError);
+    const cancelled = Boolean(result?.cancelled || result?.aborted);
+    pendingPostWork = pendingPostWork
       .then(() =>
         processPostToolPayload({
           hook_event_name: "PostToolUse",
-          session_id: resolveSessionId(exec),
-          cwd: resolveCwd(ctx, exec),
+          session_id: sessionId,
+          cwd,
           tool_name: toolName,
-          tool_input: exec.arguments || {},
-          tool_output: extractResultText(result),
-          is_error: Boolean(result?.isError),
-          cancelled: Boolean(result?.cancelled || result?.aborted)
+          tool_input: snapshotArgs,
+          tool_output: toolOutput,
+          is_error: isError,
+          cancelled
         })
       )
       .catch(() => {});
