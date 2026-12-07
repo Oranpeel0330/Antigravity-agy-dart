@@ -23,8 +23,8 @@
   --fg-err: var(--color-text-danger, #c62828);
   --bd-1: var(--color-border-primary, #dde2e8);
   --bd-2: var(--color-border-secondary, #e9edf2);
-  --font: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font: var(--font-sans, 'Source Han Sans CN', sans-serif);
+  --mono: 'Source Han Sans CN', sans-serif;
 }
 :root[data-theme="dark"] {
   --bg-1: var(--color-background-primary, #16181d);
@@ -51,6 +51,7 @@ html, body {
   background-color: var(--bg-1);
   color: var(--fg-1);
   font-family: var(--font);
+  font-variant-numeric: lining-nums tabular-nums;
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
@@ -816,7 +817,7 @@ tr:last-child td { border-bottom: none; }
   window.addEventListener("message", onHostMessage);
 
   sendRequest("ui/initialize", {
-    appInfo: { name: "agy-dart-diagnostics", version: "1.21.2" },
+    appInfo: { name: "agy-dart-diagnostics", version: "1.21.3" },
     appCapabilities: {},
     protocolVersion: PROTOCOL_VERSION
   })
