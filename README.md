@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.2/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.2/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.21.1 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.21.2 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +174,14 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.21.2
+
+- **Windows Quota Probe Console-Flash Fix & Eligibility Denial Classification (`sidecars/dashboard/quota-fetcher.mjs`, Fixes #17 via PR #18 by @midumedo)**:
+  - **Disable `agy` Auto-Updater in Background Probes (`buildQuotaExecEnv`)**: Forwards the coordinator's `env`, strips Windows case-variants of `AGY_CLI_DISABLE_AUTO_UPDATE`, and forces `AGY_CLI_DISABLE_AUTO_UPDATE="true"` when running `agy -p "/usage" --output-format json`, preventing `agy.exe --bg-updater -> --version` from flashing an empty Windows Terminal window every 15 minutes.
+  - **Untruncated Eligibility-Denial Classification (`UNAVAILABLE_QUOTA_ERROR_RE` / `isUnavailableQuotaError`)**: Matches `Eligibility check failed`, `not eligible`, `account ineligible`, `not currently available in your location`, and `no account quota` consistently across both `parseAgyUsageOutput` and `executeFetchOnce` *before* the 120-char display truncation cap, keeping ineligible accounts on the 5-minute `unavailable` backoff (clearing stale persisted cache and avoiding 60s error retry loops).
+- **Turn-0 Prefix Footprint & Packaging Isolation (`rules/AGENTS.md`, `skills/agy-dart/SKILL.md`, `package.json`)**:
+  - Tightened always-on `rules/AGENTS.md` and on-demand `skills/agy-dart/SKILL.md` context footprint without altering contract coverage, and switched `package.json#files` to an explicit root `.md` whitelist so dev documentation (`AGENTS.md`) never enters release `.tgz` archives.
 
 ### v1.21.1
 

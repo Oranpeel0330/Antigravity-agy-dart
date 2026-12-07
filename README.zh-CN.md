@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.2/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.2/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.2 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,14 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.21.2
+
+- **修复 Windows 额度探测周期性终端闪窗与账号资格拒绝误判（`sidecars/dashboard/quota-fetcher.mjs`，感谢 @midumedo 提交 PR #18 修复 #17）**：
+  - **后台只读探测禁用 `agy` 自更新（`buildQuotaExecEnv`）**：透传协调器 `env`、按大小写无关剥离 `AGY_CLI_DISABLE_AUTO_UPDATE` 变体键并强制设置 `AGY_CLI_DISABLE_AUTO_UPDATE="true"`，防止 `agy.exe -p "/usage"` 每 15 分钟拉起 `--bg-updater -> --version` 导致 Windows Terminal 闪现空黑窗。
+  - **未截断匹配资格拒绝并归类 `unavailable`（`UNAVAILABLE_QUOTA_ERROR_RE` / `isUnavailableQuotaError`）**：在 120 字符展示截断前统一对 `parseAgyUsageOutput` 与 `executeFetchOnce` 的原始错误/stderr 识别 `Eligibility check failed`、`not eligible`、`account ineligible`、`not currently available in your location` 与 `no account quota`，避免无资格账号落入 60s `error` 重试循环并清理陈旧缓存。
+- **常驻前缀瘦身与打包白名单收紧（`rules/AGENTS.md`、`skills/agy-dart/SKILL.md`、`package.json`）**：
+  - 无损精简常驻规则与按需 Skill 的上下文占用，并将 `package.json#files` 收紧为显式根目录 `.md` 白名单，确保开发文档（`AGENTS.md`）绝不混入发布 `.tgz`。
 
 ### v1.21.1
 
