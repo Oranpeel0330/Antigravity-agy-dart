@@ -1,11 +1,11 @@
 # `agy-dart` — AI 审阅技术简报（AI Review Brief）
 
 <!-- AUTO:INTRO:START -->
-> **本文档用途**：面向代码审阅 AI / 架构审计 AI / 安全审查 AI 的高密度项目总览与审阅路线图。对应当前版本 `v1.21.3`。代码行数、模块映射与测试数量由 `scripts/gen-review-brief.mjs` 自动同步并受 `--check` 漂移守卫保护。
+> **本文档用途**：面向代码审阅 AI / 架构审计 AI / 安全审查 AI 的高密度项目总览与审阅路线图。对应当前版本 `v1.21.4`。代码行数、模块映射与测试数量由 `scripts/gen-review-brief.mjs` 自动同步并受 `--check` 漂移守卫保护。
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.3` · 核心追踪文件 96 个（合计 144,947 行） · 测试套件 116 个 / 813 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.4` · 核心追踪文件 96 个（合计 145,598 行） · 测试套件 117 个 / 815 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -192,7 +192,7 @@ flowchart TB
 | `sidecars/dashboard/host-liveness.mjs` | 414 | Sidecar 宿主失联双信号自退守卫（#1663，PPID + 回环独占 bind 探测，与 `agy-cmd` 逐字节一致） |
 | `sidecars/dashboard/popout-window.mjs` | 2,629 | 跨平台自动跟随独立小窗拉起器与路线 A 无框灵动岛调度器（Windows 优先原生 C++20 `WinExe` 灵动岛 + 无缝双级回退 WPF `popout-island-win.ps1` + macOS 原生 `NSPanel`/`WKWebView` 面板 `popout-island-mac.js` + Edge/Chrome `--app=` 与 Firefox 无栏回退 + 仅限 `127.0.0.1` 回环校验 + 环境变量传 Token 防命令行泄露 + `node --test` 防误拉起） |
 | `sidecars/dashboard/island-binary.mjs` | 781 | Windows x64 原生 `WinExe` 灵动岛二进制生命周期管理器：按需 CN 镜像拉取、独立域 `agy-dart-island-binary-v1` Ed25519 + SHA-256 + PE `MZ` 校验、`EBUSY` `.exe.old` 安全原子替换与会话级熔断器 |
-| `sidecars/dashboard/popout-island-win.ps1` | 5,406 | Windows 零依赖原生 WPF 无框灵动岛回退宿主脚本（悬浮胶囊 ↔ 同心圆角卡片、横向玻璃温度计进度条与 16 套同步主题：8 套色板 × 浅色/深色） |
+| `sidecars/dashboard/popout-island-win.ps1` | 5,780 | Windows 零依赖原生 WPF 无框灵动岛回退宿主脚本（悬浮胶囊 ↔ 同心圆角卡片、横向玻璃温度计进度条与 16 套同步主题：8 套色板 × 浅色/深色） |
 | `native/island-win/build.ps1` | 379 | Windows 原生 C++20 `/MT` 零依赖 `WinExe` 灵动岛一键构建与门禁脚本（动态 `vswhere`/SDK 探测、`cl`/`link`/`rc` 编译、C++ 单测、`dumpbin` 零 VC++ 依赖核验、开源字体合规扫描与 `<= 1.0 MB` 体积闸门，不打包进 npm `.tgz`） |
 | `sidecars/dashboard/popout-island-mac.js` | 89 | macOS 零依赖原生无框灵动岛宿主脚本（通过系统内置 `osascript -l JavaScript` 调用 AppKit `NSPanel` 与 WebKit `WKWebView` 承载 `?popout=1&frameless=1`，仅从环境变量读取回环地址） |
 | `sidecars/dashboard/http-helpers.mjs` | 13 | Sidecar 共享 HTTP 响应头大小写无关读取工具（`getHeader`，供 `version-check` 与 `update-archive` 共用） |
@@ -201,7 +201,7 @@ flowchart TB
 | `sidecars/dashboard/quota-fetcher.mjs` | 737 | 官方 `agy` CLI 只读额度采集与单飞编排器（`execFile` 零壳安全调用、`gemini`/`3p` 解析、3 分钟活动/跨重置点节流与 SQLite `meta` 缓存） |
 | `sidecars/dashboard/server.mjs` | 7,563 | Sidecar HTTP / SidecarApp 服务 + 常驻 Stall Watchdog 巡检与空闲自动 SQLite `VACUUM`：严格收紧 CSP 并统一托管 `/ui/*` 静态资源、提供 `/api/stats` 统一覆盖来源与碎片健康、`/api/maintenance` 无损压缩动作 |
 | `sidecars/dashboard/index.html` | 830 | 实时仪表盘语义 HTML 骨架（引用 `/ui/styles.css` 与 5 个原生静态脚本模块），含核心设置覆盖来源徽标与存储碎片无损压缩按钮 |
-| `sidecars/dashboard/ui/styles.css` | 8,993 | 仪表盘与独立小窗全量样式表（14 套同步主题 = 7 套色板 × 浅色/深色、`Source Han Sans CN` 等宽数字与 WCAG AA 对比度） |
+| `sidecars/dashboard/ui/styles.css` | 9,270 | 仪表盘与独立小窗全量样式表（14 套同步主题 = 7 套色板 × 浅色/深色、`Source Han Sans CN` 等宽数字与 WCAG AA 对比度） |
 | `sidecars/dashboard/ui/theme-init.js` | 55 | 仪表盘首屏防白闪（FOUC）极简主题初始化脚本 |
 | `sidecars/dashboard/ui/i18n.js` | 1,498 | 仪表盘 EN/ZH 完整双语词典（严格键集对齐）与模板插值辅助 |
 | `sidecars/dashboard/ui/search-state.js` | 95 | 仪表盘搜索与来源检查共享请求序号与状态管理（防乱序响应覆盖） |
@@ -288,9 +288,9 @@ WAL 模式 + `busy_timeout = 5000` + `synchronous = NORMAL` + `_withBusyRetry` �
 
 <!-- AUTO:VERIFY_BASELINE:START -->
 ```bash
-# 1. 全量 116 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
+# 1. 全量 117 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
 npm test
-# 预期基线：813/813 PASS, 0 fail
+# 预期基线：815/815 PASS, 0 fail
 
 # 2. 静态 Import 图打包完整性与 runtime/devtools 隔离校验
 npm run verify:pkg

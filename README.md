@@ -82,13 +82,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.3/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.4/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.3/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.4/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -96,13 +96,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.21.3 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.21.4 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.4 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -177,6 +177,12 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.21.4
+
+- **Authentic Borderlands 3-generation comic-ink alignment (`kairos` BL4, `pandora` BL2, `echo3` BL3)**: Fixed light-mode low-contrast section titles (`--text-primary` ink lettering + WCAG AA `--accent-text` & `--shell-bg`), upgraded the Sidecar Dashboard to full-bleed `--bl-header-bg` hatched headers with `4px` glowing rarity strips, `-8deg` skewed nameplate badges, 45° industrial chamfered panels with top-left pen overshoot L-brackets & `-45deg` cross-hatch shadow plates, ECHO horizontal scanlines, and solid comic selection colors.
+- **Upgraded Windows Dynamic Island (`WinExe` + WPF fallback) comic HUD**: Strictly scoped to the 6 Borderlands presets (`isComic == true`, zero change to Macaron/Sakura/Unit-00/Candy/Classic), added 45° chamfered heavy-ink outer frames (`2.5 DIP`), top `-45deg` hazard stripes, 45° diamond shield beacon LEDs (synced across D2D and hibernated CPU fast-path), segmented battle HUD shield bars, and sharp `3 DIP` cel-shaded controls.
+- **Opt-in full TDQS rich MCP schema profile & unified container mode**: Added opt-in rich tool descriptions/annotations (`AGY_DART_SCHEMA_PROFILE=full`, keeping compact zero-bloat schemas as the default for Antigravity) plus `--unified` and `--sandbox-tmp` CLI flags for single-process MCP inspection and containerized deployments.
 
 ### v1.21.3
 

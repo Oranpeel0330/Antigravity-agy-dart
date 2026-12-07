@@ -82,13 +82,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.3/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.4/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.3/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.4/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -96,13 +96,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.3 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.4 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.4 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -177,6 +177,12 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.21.4
+
+- **《无主之地》三代美漫风格全面对齐（凯罗斯 BL4 / 潘多拉 BL2 / ECHO-3 BL3）**：修复亮色模式下分区标题低对比发虚问题，全面对齐设计系统源文件的 `--shell-bg` 机箱层、`--accent-text` 与实心文本选区；侧边栏监控面板升级为无毛玻璃实心顶栏 + `-45deg` 警示斜纹、`-8deg` 斜切铭牌、45° 工业切角卡片（左上 L 形笔锋出头 + 右下 `-45deg` 斜排线阴影底板）、通栏深色排线卡头 + `4px` 发光稀有度分割带、ECHO 水平扫描线与去底框斜切百分比跳字。
+- **原生 `WinExe` 灵动岛与 WPF 兜底同步换装硬派战斗 HUD**：严格限定在 6 套美漫主题（马卡龙/樱花/零号机/糖果/经典完全不变），升级为右上/左下 45° 切角 `2.5 DIP` 重墨外框、顶沿警示斜纹、45° 菱形护盾信标灯（Direct2D 与休眠态 CPU 快路径同步）、分段护盾进度条与 `3 DIP` 赛璐璐硬框按钮。
+- **可选完整 TDQS 工具描述档位与单进程容器模式**：新增按需开启的完整 MCP Schema 描述与安全注解档位（`AGY_DART_SCHEMA_PROFILE=full`，Antigravity 默认保持零膨胀紧凑前缀不变），并支持 `--unified` 单进程双服务合并与 `--sandbox-tmp` 容器沙箱参数。
 
 ### v1.21.3
 
