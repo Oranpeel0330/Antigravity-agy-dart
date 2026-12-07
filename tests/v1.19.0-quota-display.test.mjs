@@ -1357,6 +1357,17 @@ test("9. Issue #17: quota probes disable agy auto-updater via env and classify e
   assert.equal(jsonEligibility.status, "unavailable");
   assert.equal(jsonEligibility.reason, "no_account_quota");
 
+  const longJsonEligibility = parseAgyUsageOutput(
+    JSON.stringify({
+      status: "ERROR",
+      error: longStderr
+    })
+  );
+  assert.equal(longJsonEligibility.ok, false);
+  assert.equal(longJsonEligibility.status, "unavailable");
+  assert.equal(longJsonEligibility.reason, "no_account_quota");
+  assert.equal(longJsonEligibility.error.length, 120, "display error must preserve 120-char cap after untruncated match");
+
   let capturedOpts = null;
   let clockMs = Date.parse("2026-12-07T07:00:00Z");
   let calls = 0;
@@ -1400,7 +1411,10 @@ test("9. Issue #17: quota probes disable agy auto-updater via env and classify e
     "case-variant AGY_CLI_DISABLE_AUTO_UPDATE keys must be normalized so child process strictly receives 'true'"
   );
 
-  // Within errorBackoffMs (60s) and unavailableBackoffMs (300s): must NOT retry at 90s
+  // Seed baseline activity signature so the +90s call has activityChanged=true and exercises backoff
+  assert.equal(coord.maybeTriggerOnActivity("conv-a:1:500:0", "stats"), false);
+
+  // Past errorBackoffMs (60s) but within unavailableBackoffMs (300s): must NOT retry at 90s
   clockMs += 90_000;
   assert.equal(coord.maybeTriggerOnActivity("conv-a:2:1000:1", "stats"), false);
   assert.equal(calls, 1, "ineligible account must observe 5m unavailable backoff, not 60s error backoff");
