@@ -82,13 +82,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.4/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.5/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.4/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.5/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -96,13 +96,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.4 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.5 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.4 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.5 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -177,6 +177,11 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.21.5
+
+- **《无主之地》三代卡片分层 1:1 还原与文字清晰度修复（凯罗斯 BL4 / 潘多拉 BL2 / ECHO-3 BL3）**：修复侧边栏单层 DOM `isolation: isolate` 导致外沿 `-45deg` 斜排线投影翻入卡片底色吃字的问题；斜排线现严格只从卡片右下 45° 切角外沿露出 `5px` 投影，完整保留 `z-index: 4` 全息扫描线、实心 `--bg-panel` 上的 `72% × 85%` `6px` 渐变大小波普圆点、`--bg-panel` / `--bg-inset` / `--bg-subtle` 三级实心层次、左上 `18px × 3px` 彩标独立 KPI 格、亮色主题金/青色英雄大字与三层斜面漫画勾边次级按钮。
+- **完整 TDQS 档位工具描述精修与 Schema 同步守卫**：精细打磨 `AGY_DART_SCHEMA_PROFILE=full` 下全部 12 个 MCP 工具的 4 段式参数优先级、返回结构与排错说明，对齐 `ctx_resume` 的 `readOnlyHint` 注解并补齐自动化 Schema 一致性守卫。
 
 ### v1.21.4
 
