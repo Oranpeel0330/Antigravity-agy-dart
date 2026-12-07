@@ -79,13 +79,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.1/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.1/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.21.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.21.1 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -174,6 +174,13 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.21.1
+
+- **Dynamic Island Single-Source Handoff Prompt Sync, Click/Tooltip Hardening & `Source Han Sans CN` Optical Alignment (WinExe + WPF + Sidecar)**:
+  - **Single-Source 4-Section Handoff Prompt (`handoff-prompt.js`, `server.mjs`, `app.js`)**: Extracted the shared pure handoff prompt builder used by both the Sidecar dashboard and additive `POST /api/handoff` (`includeHandoffPrompt: true`), synchronizing the Dynamic Island **Handoff Prompt** button with the exact 4-section semantic template and saved `handoffGreeting` preferences while keeping Windows `full` live briefs and safe `/compact` fallbacks intact. Also hardened UTF-16 lone-surrogate truncation/sanitization across `handoff-prompt.js`, `settings-maintenance.js`, and `handoff.js`.
+  - **Reliable Copy State Machine, Double-Click Dispatch & Complete Tooltips (`native/island-win/`, `popout-island-win.ps1`)**: Added `CopyActionController` in C++ and mirrored semantics in WPF with monotonic `opSeq` + `targetEpoch` guards (preventing cross-button out-of-order, `A → B → A`, and `A → unbound` stale overwrites), duplicate click coalescing, `12000ms` HTTP timeout + UI deadline timer, auto-collapse blocking while copying, explicit clipboard-write failure surfacing (never falling back to raw `markdown` when `handoffPrompt` is empty), semantic `WM_LBUTTONDBLCLK` handling so rapid keepalive/copy clicks are never swallowed, full bilingual tooltips on `CopyPromptBtn`, `CopyBriefBtn`, `KeepaliveMinusBtn`, `KeepalivePlusBtn`, and hover-only `Subtitle` (WinExe), plus active Win32 `TTM_POP` tooltip clearing on expand/collapse/hide/switch.
+  - **Native `Source Han Sans CN` Optical Vertical Centering & Crisp Alignment (`renderer.cpp`, `unit_tests.cpp`)**: Cached `Source Han Sans CN` design metrics (`typoGap=500`) and applied `DWRITE_LINE_SPACING_METHOD_UNIFORM` (`(asc+desc)*fontSize` / `asc*fontSize`) on single-line centered DirectWrite text to eliminate `+2.5..+4.9 DIP` downward sag and 9+ bottom-clipping sites across 96/144/192 DPI; switched comic geometry text to silhouette-centered `SIL_CTR` alignment with finite non-empty bounds guards; unified Row 0 chips and Row 1 badges at `20.0 DIP` parity; and switched keepalive minus to true mathematical minus (`\u2212`).
 
 ### v1.21.0
 

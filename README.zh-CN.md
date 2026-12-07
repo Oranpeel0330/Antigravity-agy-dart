@@ -79,13 +79,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.1/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.1/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -93,13 +93,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -174,6 +174,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.21.1
+
+- **灵动岛「交接提示」同源同步、点击/悬停可靠性加固与思源黑体光学居中对齐（WinExe + WPF + Sidecar）**：
+  - **4 段语义交接提示同源同步（`handoff-prompt.js`、`server.mjs`、`app.js`）**：抽出纯模块与主面板共享同一套 4 段语义模板和已保存的 `handoffGreeting` 偏好，通过 `POST /api/handoff` 增量参数 `includeHandoffPrompt: true` 直接下发双语 `handoffPrompt`（不改动既有响应契约，完整保留 Windows `full` 实时简报与 `/compact` 安全兜底）；同步修复 `handoff-prompt.js`、`settings-maintenance.js` 与 `handoff.js` 中 3 处 UTF-16 孤立代理项截断/入参缺陷。
+  - **复制状态机、双击防吞键与双语悬停提示补全（`native/island-win/`、`popout-island-win.ps1`）**：WinExe 新增 `CopyActionController` 并与 WPF 兜底完整镜像，通过单调 `opSeq` + `targetEpoch` 拦截跨按钮乱序、`A → B → A` 及 `A → unbound` 过期回包；同按钮连点合并、HTTP 超时与 UI 截止统一为 `12000ms`、复制中阻止自动收起、剪贴板失败显式提示（且 `handoffPrompt` 为空时绝不静默退回 `markdown`）；按控件语义分发 `WM_LBUTTONDBLCLK` 解决保活 `−`/`+` 与复制按钮连点吞键；补齐 `CopyPromptBtn`/`CopyBriefBtn`/`KeepaliveMinusBtn`/`KeepalivePlusBtn` 与 WinExe 仅悬停 `Subtitle` 的中英提示，并在切控件/展开收起/隐藏/切语言时主动 `TTM_POP` 清除残留 Tooltip。
+  - **思源黑体（`Source Han Sans CN`）光学垂直居中与紧致对齐（`renderer.cpp`、`unit_tests.cpp`）**：缓存 `Source Han Sans CN` 字体度量（`typoGap=500`）并在单行居中 `DrawPlainText` 启用 `DWRITE_LINE_SPACING_METHOD_UNIFORM`（行高 `(asc+desc)*fontSize`、基线 `asc*fontSize`），彻底消除 `+2.5..+4.9 DIP` 文字下坠与 96/144/192 DPI 下 9+ 处底边裁切；漫画主题字形改用 `SIL_CTR` 轮廓中心对齐并拦截空白串无限边界；统一 Row 0 芯片与 Row 1 徽标 `20.0 DIP` 等高，保活减号改用数学减号（`\u2212`）。
 
 ### v1.21.0
 
