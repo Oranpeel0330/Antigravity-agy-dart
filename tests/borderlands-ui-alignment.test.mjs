@@ -251,3 +251,67 @@ test("2. Native C++20 Floating Island & PowerShell WPF fallback align all 6 Bord
     }
   }
 });
+
+test("3. Dashboard CSS matches preview.html + borderlands-ui.css 1:1 card layering (outer 5px hatch shadow, solid 3-tier surfaces, full 72%x85% halftone & 18x3px KPI bars)", () => {
+  const css = fs.readFileSync(STYLES_PATH, "utf8");
+
+  // 1) ECHO scanlines remain at z-index: 4, and full-strength --bl-halftone-opacity (0.13 light / 0.11 mocha) & --bl-hatch-line stay intact
+  assert.match(
+    css,
+    /:not\(\[data-popout="1"\]\)\s*body::after\s*\{[^}]*z-index:\s*4;[^}]*var\(--bl-scanline\)/s,
+    "ECHO horizontal scanlines must remain at z-index: 4"
+  );
+  assert.match(css, /--bl-halftone-opacity:\s*0\.13;/);
+  assert.match(css, /--bl-halftone-opacity:\s*0\.11;/);
+
+  // 2) Cross-hatch drop shadow stays strictly outside card interiors (.ctx-overview-box::after replaced by 6px Ben-Day halftone; .band::after clipped to outer 5px L-overhang with no isolation:isolate)
+  assert.equal(
+    /\.ctx-overview-box::after[\s\S]{0,160}repeating-linear-gradient\(-45deg/.test(css),
+    false,
+    ".ctx-overview-box::after must never render interior -45deg cross-hatch stripes"
+  );
+  const bandBlock = css.match(/:not\(\[data-popout="1"\]\)\s*\.band:not\(\.band-context-first\)\s*\{([^}]*)\}/s);
+  assert.ok(bandBlock, "Missing .band:not(.band-context-first) rule");
+  assert.equal(/isolation\s*:\s*isolate/.test(bandBlock[1]), false, ".band:not(.band-context-first) must not trap ::after with isolation:isolate");
+  assert.match(bandBlock[1], /background-color:\s*var\(--bg-panel\);/);
+  assert.match(
+    css,
+    /\.band:not\(\.band-context-first\)::after,[\s\S]*?\.star-banner::after\s*\{[^}]*calc\(100%\s*-\s*5px\)\s*9px,\s*100%\s*14px,/s,
+    ".band::after must clip strictly to the 45deg-chamfered 5px outer bottom-right overhang"
+  );
+
+  // 3) Both .ctx-overview-box::after and details.accordion-band > .accordion-body::before carry full 72%x85% 6px graduated Ben-Day halftone over opaque --bg-panel
+  assert.match(
+    css,
+    /\.ctx-overview-box::after,\s*:is\([^)]+\):not\(\[data-popout="1"\]\)\s*details\.accordion-band\s*>\s*\.accordion-body::before\s*\{[^}]*width:\s*72%;[^}]*height:\s*85%;[^}]*6px 6px/s,
+    "Both main overview card and accordion bodies must render 72%x85% 6px graduated Ben-Day halftone corner dots"
+  );
+
+  // 4) 1:1 3-tier solid interior hierarchy: .ctx-spotlight-box (--bg-inset + 5px left edge) + .kpi-strip (10px gap) + .kpi-cell (--bg-subtle + 18x3px ::before accent bar)
+  assert.match(
+    css,
+    /:not\(\[data-popout="1"\]\)\s*\.ctx-spotlight-box\s*\{[^}]*background-color:\s*var\(--bg-inset\);[^}]*border-left:\s*5px solid var\(--edge-ctx\);/s
+  );
+  assert.match(
+    css,
+    /:not\(\[data-popout="1"\]\)\s*\.kpi-strip\s*\{[^}]*background:\s*transparent;[^}]*gap:\s*10px;/s
+  );
+  assert.match(
+    css,
+    /:not\(\[data-popout="1"\]\)\s*\.kpi-cell\s*\{[^}]*background:\s*var\(--bg-subtle\);[^}]*border:\s*1\.5px solid var\(--border-strong\);[^}]*box-shadow:\s*inset 0 0 0 1px var\(--border\);/s
+  );
+  assert.match(
+    css,
+    /:not\(\[data-popout="1"\]\)\s*\.kpi-cell::before\s*\{[^}]*width:\s*18px;[^}]*height:\s*3px;/s
+  );
+
+  // 5) Light-mode hero numerals & comic-inked secondary buttons match borderlands-ui.css L546 & L637 & L720
+  assert.match(
+    css,
+    /\[data-theme="light"\]\s*\.ctx-hero-tokens,\s*:is\([^)]+\)\[data-theme="light"\]\s*\.ctx-hero-pct\s*\{\s*color:\s*var\(--accent\);\s*\}/s
+  );
+  assert.match(
+    css,
+    /\.btn-secondary,[\s\S]*?\.appearance-mode-btn\.is-active\s*\{[^}]*-webkit-text-stroke:\s*2\.2px var\(--bl-ink-stroke\);[^}]*text-shadow:\s*1\.4px 1\.4px 0 var\(--bl-ink-stroke\);/s
+  );
+});
