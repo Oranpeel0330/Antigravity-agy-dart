@@ -16,6 +16,7 @@
 [![Glama MCP](https://glama.ai/mcp/servers/zou172866/agy-dart/badges/score.svg)](https://glama.ai/mcp/servers/zou172866/agy-dart)
 [![Clones](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zou172866/repo-traffic-archive/main/badges/Antigravity-agy-dart.json)](https://github.com/zou172866/repo-traffic-archive)
 [![Sponsor](https://img.shields.io/badge/Sponsor-❤_赞助支持-ec4899.svg)](#赞助与支持)
+[![QQ 群](https://img.shields.io/badge/QQ交流群-1131633447-12B7F5.svg)](#社群交流与定制合作)
 [![WeChat](https://img.shields.io/badge/微信交流_&_定制-zhijianzhizou-07c160.svg)](#社群交流与定制合作)
 
 [怎么安装](#怎么安装) · [赞助支持](#赞助与支持) · [交流群与定制](#社群交流与定制合作) · [搭配 agy-cmd](https://github.com/zou172866/Antigravity-agy-cmd) · [更新日志](#更新日志) · [安全说明](SECURITY.md) · [开源致谢](THIRD_PARTY_NOTICES.md)
@@ -615,7 +616,9 @@ npm run cache:simulate
 
 ## 社群交流与定制合作
 
-- **开发者微信交流群**：添加作者微信 **`zhijianzhizou`**（请备注 `Antigravity` 或 `agy`），拉你进「**AI 编程省流与 Agent 实战交流群**」，第一时间获取额度优化技巧、多智能体工作流实战经验与版本更新动态。
+- **开发者交流群（QQ 群 / 微信群）**：
+  - **QQ 交流群**：**`1131633447`**（直接搜群号加入「AI 编程省流与 Agent 实战交流群」）；
+  - **微信交流群**：添加作者微信 **`zhijianzhizou`**（请备注 `Antigravity` 或 `agy` 邀你入群），第一时间获取额度优化技巧、多智能体工作流实战经验与版本更新动态。
   <!-- 后续导出固定群二维码或公众号二维码后可在此展示：<img src=".github/assets/wechat-group.png" width="200" alt="微信交流群" /> -->
 - **企业工作流定制与技术顾问**：承接以下商业交付与咨询服务：
   1. **团队级 AI 编码工作流落地**：针对 Google Antigravity / Claude Code / Codex 的上下文省流架构、团队统一规则门禁与配额成本优化；

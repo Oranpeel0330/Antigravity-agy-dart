@@ -16,6 +16,7 @@ Zero extra dependencies · Works automatically in the background · Built-in rig
 [![Glama MCP](https://glama.ai/mcp/servers/zou172866/agy-dart/badges/score.svg)](https://glama.ai/mcp/servers/zou172866/agy-dart)
 [![Clones](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zou172866/repo-traffic-archive/main/badges/Antigravity-agy-dart.json)](https://github.com/zou172866/repo-traffic-archive)
 [![Sponsor](https://img.shields.io/badge/Sponsor-❤_Support-ec4899.svg)](#sponsors--support)
+[![QQ Group](https://img.shields.io/badge/QQ_Group-1131633447-12B7F5.svg)](#community--custom-workflows)
 [![Contact](https://img.shields.io/badge/Custom_MCP_&_Consulting-mr.prj%40qq.com-07c160.svg)](#community--custom-workflows)
 
 [How to Install](#how-to-install) · [Sponsors](#sponsors--support) · [Community & Consulting](#community--custom-workflows) · [Pair with agy-cmd](https://github.com/zou172866/Antigravity-agy-cmd) · [Changelog](#changelog) · [Security](SECURITY.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
@@ -614,7 +615,9 @@ While `agy-dart` protects your **token budget, KV cache, and 5-hour quota**, its
 
 ## Community & Custom Workflows
 
-- **Developer WeChat Group**: Add WeChat **`zhijianzhizou`** (note `Antigravity` or `agy`) to join the **AI Coding Efficiency & Agent Workflow Group** for quota-saving tips, multi-agent setups, and release updates.
+- **Developer Community (QQ Group & WeChat)**:
+  - **QQ Group**: **`1131633447`** (direct join for AI coding efficiency & Agent workflow discussions);
+  - **WeChat Group**: Add WeChat **`zhijianzhizou`** (note `Antigravity` or `agy`) for quota-saving tips, multi-agent setups, and release updates.
 - **Custom MCP / Skills & Team Consulting**: Available for commercial engagements:
   1. **Team AI Coding Architecture**: Context optimization, guardrails, and quota cost governance across Google Antigravity, Claude Code, and Codex;
   2. **Custom MCP Servers & Production Skills**: Private internal tool integrations, anti-hallucination knowledge pipelines, and automated delivery workflows;
