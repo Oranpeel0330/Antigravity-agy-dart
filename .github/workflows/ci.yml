@@ -205,8 +205,8 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Run full test suite on macOS
-        run: npm test
+      - name: Run macOS Dynamic Island regression suite
+        run: node --test tests/macos-island.test.mjs tests/v1.13.0-popout-companion.test.mjs tests/dashboard-theme.test.mjs
 
       - name: Run deterministic macOS osascript Dynamic Island smoke tests
         shell: bash

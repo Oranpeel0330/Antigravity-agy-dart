@@ -82,13 +82,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.5/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.6/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.5/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.6/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -96,13 +96,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.21.5 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.21.6 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.5 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.6 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -177,6 +177,11 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.21.6
+
+- **Full macOS Dynamic Island (`NSPanel + WKWebView`) upgrade**: Upgraded `popout-island-mac.js` from a static borderless box into a zero-dependency floating Dynamic Island (Apple Silicon & Intel, zero Gatekeeper quarantine prompts) featuring a compact `276×36` top-center capsule that smoothly expands on hover/click into the 16-theme companion card (including Borderlands 45° chamfered comic HUDs and Candy Window), live always-on-top switching, Antigravity-only auto-hide (`hostOnly` via `NSWorkspace`), native `NSPasteboard` clipboard writes, live SSE sync (`/api/island-stream`) for theme/language/pin/focus, per-user `flock` single-instance locking, parent-PID orphan guard, external-link browser handoff, and `<5s` early-crash fallback to macOS browser companion windows.
+- **macOS Dynamic Island regression suite & CI smoke job**: Added `tests/macos-island.test.mjs` covering JXA safety/font compliance, `frameless=1` capsule/expanded morphing, chunked SSE parsing, and early-crash fallback, plus a dedicated `verify-island-mac` (`macos-latest`) GitHub Actions smoke job.
 
 ### v1.21.5
 
