@@ -713,12 +713,23 @@ const PLANNER_USAGE_KEYS = Object.freeze([
   "message"
 ]);
 
-/**
- * Deduplicate transcript steps that share an explicit non-negative `step_index` within the same
- * agent scope and step type (e.g. hosts that append a streaming draft line and later append the
- * finalized record for the same step). Replaces in place so chronological step order relative to
- * adjacent tool results is preserved.
- */
+export function stepDedupKeyOf(step) {
+  if (!step || typeof step !== "object") return null;
+  const explicitIdx = parseExplicitStepIndex(step);
+  if (explicitIdx === null) return null;
+  const typeKey = typeof step.type === "string" ? step.type.trim().toUpperCase() : "";
+  if (!typeKey) return null;
+  const agentScope = getStepDedupAgentScope(step);
+  if (agentScope === null) return null;
+  if (typeKey === "GENERIC" || typeKey === "TOOL_RESULT") {
+    const callId = step.tool_call_id ?? step.call_id ?? step.toolCallId ?? "";
+    const normCallId = typeof callId === "string" || typeof callId === "number" ? String(callId).trim() : "";
+    if (!normCallId) return null;
+    return `${agentScope}|${typeKey}|${explicitIdx}|${normCallId}`;
+  }
+  return `${agentScope}|${typeKey}|${explicitIdx}`;
+}
+
 export function deduplicateTranscriptSteps(steps) {
   if (!Array.isArray(steps) || steps.length === 0) {
     return { steps: [], duplicateStepCount: 0 };
@@ -728,29 +739,12 @@ export function deduplicateTranscriptSteps(steps) {
   let duplicateStepCount = 0;
   for (const step of steps) {
     if (!step || typeof step !== "object") continue;
-    const explicitIdx = parseExplicitStepIndex(step);
+    const key = stepDedupKeyOf(step);
+    if (key === null) {
+      out.push(step);
+      continue;
+    }
     const typeKey = typeof step.type === "string" ? step.type.trim().toUpperCase() : "";
-    if (explicitIdx === null || !typeKey) {
-      out.push(step);
-      continue;
-    }
-    const agentScope = getStepDedupAgentScope(step);
-    if (agentScope === null) {
-      out.push(step);
-      continue;
-    }
-    let key;
-    if (typeKey === "GENERIC" || typeKey === "TOOL_RESULT") {
-      const callId = step.tool_call_id ?? step.call_id ?? step.toolCallId ?? "";
-      const normCallId = typeof callId === "string" || typeof callId === "number" ? String(callId).trim() : "";
-      if (!normCallId) {
-        out.push(step);
-        continue;
-      }
-      key = `${agentScope}|${typeKey}|${explicitIdx}|${normCallId}`;
-    } else {
-      key = `${agentScope}|${typeKey}|${explicitIdx}`;
-    }
     if (!seenPos.has(key)) {
       seenPos.set(key, out.length);
       out.push(step);

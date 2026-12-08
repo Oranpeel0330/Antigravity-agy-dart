@@ -10,7 +10,9 @@
  * folded step object in place is not detected; `AGY_DART_AUDIT_INCREMENTAL=1` catches it.
  */
 import { isDeepStrictEqual } from "node:util";
-import { deduplicateTranscriptSteps, parseExplicitStepIndex } from "./usage-normalizer.js";
+import { deduplicateTranscriptSteps, stepDedupKeyOf } from "./usage-normalizer.js";
+
+export { stepDedupKeyOf as dedupKeyOf };
 
 const OP_MAP_DELETE_KEY = 1;
 const OP_MAP_RESTORE_VALUE = 2;
@@ -261,60 +263,6 @@ export function foldKeyOf(options, tailTruncated = false) {
   return key;
 }
 
-const PRIMARY_DEDUP_AGENT_NAMES = new Set(["", "primary", "main", "antigravity", "default"]);
-
-function dedupAgentScopeOf(step) {
-  const subId =
-    typeof step.subagent_id === "string" && step.subagent_id.trim()
-      ? step.subagent_id.trim().toLowerCase()
-      : typeof step.subagentId === "string" && step.subagentId.trim()
-        ? step.subagentId.trim().toLowerCase()
-        : "";
-  if (subId) return `sub:id:${subId}`;
-  const agentName = typeof step.agent_name === "string" ? step.agent_name.trim().toLowerCase() : "";
-  if (agentName && !PRIMARY_DEDUP_AGENT_NAMES.has(agentName)) return `sub:name:${agentName}`;
-  const agent = typeof step.agent === "string" ? step.agent.trim().toLowerCase() : "";
-  if (agent && !PRIMARY_DEDUP_AGENT_NAMES.has(agent)) return `sub:agent:${agent}`;
-  const source = typeof step.source === "string" ? step.source.trim().toUpperCase() : "";
-  const role = typeof step.role === "string" ? step.role.trim().toLowerCase() : "";
-  if (
-    step.subagent === true ||
-    step.is_subagent === true ||
-    step.isSubagent === true ||
-    step.isSidechain === true ||
-    source === "SUBAGENT" ||
-    source === "SUB_AGENT" ||
-    role === "subagent" ||
-    role === "sub_agent"
-  ) {
-    return null;
-  }
-  return "main";
-}
-
-/**
- * Key under which `deduplicateTranscriptSteps` (usage-normalizer.js) collapses a step, or `null`
- * when that function always keeps it. Mirrors its key derivation; the merge itself is not
- * mirrored — `OnlineDedup` hands the colliding pair back to the real function.
- * @param {object} step a non-null object
- * @returns {string|null}
- */
-export function dedupKeyOf(step) {
-  const explicitIdx = parseExplicitStepIndex(step);
-  if (explicitIdx === null) return null;
-  const typeKey = typeof step.type === "string" ? step.type.trim().toUpperCase() : "";
-  if (!typeKey) return null;
-  const agentScope = dedupAgentScopeOf(step);
-  if (agentScope === null) return null;
-  if (typeKey === "GENERIC" || typeKey === "TOOL_RESULT") {
-    const callId = step.tool_call_id ?? step.call_id ?? step.toolCallId ?? "";
-    const normCallId = typeof callId === "string" || typeof callId === "number" ? String(callId).trim() : "";
-    if (!normCallId) return null;
-    return `${agentScope}|${typeKey}|${explicitIdx}|${normCallId}`;
-  }
-  return `${agentScope}|${typeKey}|${explicitIdx}`;
-}
-
 /** Thrown inside the ledger when the stored prefix can no longer be extended; never escapes. */
 class LedgerInvalidated extends Error {}
 
@@ -381,7 +329,7 @@ class PrefixLedger {
       const step = steps[r];
       seen.push(step);
       if (!step || typeof step !== "object") continue;
-      const key = dedupKeyOf(step);
+      const key = stepDedupKeyOf(step);
       if (key === null) {
         normalized.push(step);
         continue;
@@ -538,26 +486,31 @@ export function analyzeWithPrefixLedger(steps, options, nowMs, host) {
   if (key === null) return undefined;
 
   let byKey = LEDGERS.get(steps);
+  let ledger;
   const firstStep = steps.length > 0 && steps[0] && typeof steps[0] === "object" ? steps[0] : null;
-  if (!byKey && firstStep) {
-    const byFirst = LEDGERS_BY_FIRST_STEP.get(firstStep);
-    if (byFirst) {
-      const candidate = byFirst.get(key);
-      if (candidate && candidate.proves(steps, nowMs)) {
-        byKey = byFirst;
-        LEDGERS.set(steps, byKey);
+  if (byKey) {
+    const candidate = byKey.get(key);
+    if (candidate && candidate.proves(steps, nowMs)) ledger = candidate;
+  } else {
+    if (firstStep) {
+      const byFirst = LEDGERS_BY_FIRST_STEP.get(firstStep);
+      if (byFirst) {
+        const candidate = byFirst.get(key);
+        if (candidate && candidate.proves(steps, nowMs)) {
+          byKey = byFirst;
+          ledger = candidate;
+          LEDGERS.set(steps, byKey);
+        }
+      }
+    }
+    if (!byKey) {
+      byKey = new Map();
+      LEDGERS.set(steps, byKey);
+      if (firstStep && !LEDGERS_BY_FIRST_STEP.has(firstStep)) {
+        LEDGERS_BY_FIRST_STEP.set(firstStep, byKey);
       }
     }
   }
-  if (!byKey) {
-    byKey = new Map();
-    LEDGERS.set(steps, byKey);
-    if (firstStep && !LEDGERS_BY_FIRST_STEP.has(firstStep)) {
-      LEDGERS_BY_FIRST_STEP.set(firstStep, byKey);
-    }
-  }
-  let ledger = byKey.get(key);
-  if (ledger && !ledger.proves(steps, nowMs)) ledger = undefined;
 
   try {
     if (ledger) {

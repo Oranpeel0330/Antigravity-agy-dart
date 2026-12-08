@@ -61,7 +61,6 @@ import {
 import {
   analyzeWithPrefixLedger,
   assertMatchesFullReplay,
-  FoldJournal,
   isIncrementalAnalyzerDisabled,
   isIncrementalAuditEnabled,
   JournaledMap,
@@ -3610,9 +3609,13 @@ function createTranscriptFold(options, isTailTruncated, journal, nowProbe) {
       opts.historicalTtlByProfile && typeof opts.historicalTtlByProfile === "object"
         ? opts.historicalTtlByProfile
         : null;
-    editPathOptions = { workspaceCwd: opts.workspaceCwd };
+    if (!editPathOptions || editPathOptions.workspaceCwd !== opts.workspaceCwd) {
+      editPathOptions = { workspaceCwd: opts.workspaceCwd };
+    }
   };
   rebindOptions(options);
+  const makeMap = () => (journal ? new JournaledMap(journal) : new Map());
+  const makeSet = () => (journal ? new JournaledSet(journal) : new Set());
   const optionConvId = typeof options.conversationId === "string" ? options.conversationId.trim() : "";
 
   const hostIdleWakeups = emptyHostIdleWakeups();
@@ -3702,8 +3705,8 @@ function createTranscriptFold(options, isTailTruncated, journal, nowProbe) {
     }
     return "";
   };
-  const transcriptMaxTokenLimitByModel = new JournaledMap(journal);
-  const transcriptMaxOutputTokensByModel = new JournaledMap(journal);
+  const transcriptMaxTokenLimitByModel = makeMap();
+  const transcriptMaxOutputTokensByModel = makeMap();
   let pendingTranscriptMaxTokenLimit = null;
   let pendingTranscriptMaxOutputTokens = null;
   let seenAnyModelKey = false;
@@ -3713,10 +3716,10 @@ function createTranscriptFold(options, isTailTruncated, journal, nowProbe) {
   let multimodalHighCtxTurns = 0;
   let duplicateReadCount = 0;
   let maxWarmHitGapSec = null;
-  const maxWarmGapByProfile = new JournaledMap(journal);
-  const seen1hWriteByProfile = new JournaledMap(journal);
-  const warmObsByProfile = new JournaledMap(journal);
-  const coldObsByProfile = new JournaledMap(journal);
+  const maxWarmGapByProfile = makeMap();
+  const seen1hWriteByProfile = makeMap();
+  const warmObsByProfile = makeMap();
+  const coldObsByProfile = makeMap();
 
   const pushProfileObservation = (map, profileId, entry) => {
     let arr = map.get(profileId);
@@ -3724,7 +3727,7 @@ function createTranscriptFold(options, isTailTruncated, journal, nowProbe) {
       arr = [];
       map.set(profileId, arr);
     }
-    journal.noteArrayLength(arr, arr.length);
+    journal?.noteArrayLength(arr, arr.length);
     arr.push(entry);
   };
 
@@ -3758,32 +3761,32 @@ function createTranscriptFold(options, isTailTruncated, journal, nowProbe) {
   let prevCompactModel = "";
   let seenPrimaryCompactTurn = false;
 
-  const seenReadSignatures = new JournaledSet(journal);
+  const seenReadSignatures = makeSet();
 
   // Doom-loop & edit<->fail oscillation tracking
   const LOOP_WINDOW_SIZE = 12;
   const recentCallWindow = []; // { fingerprint, label }
   let editEpoch = 0;
-  const lastPassCheckEpoch = new JournaledMap(journal);
-  const pendingEditFiles = new JournaledSet(journal);
-  const sessionEditedFiles = new JournaledSet(journal);
-  const fileLastEditEpoch = new JournaledMap(journal); // normPath -> editEpoch
-  const fileOscState = new JournaledMap(journal); // normPath -> { label, failCycles, oscCount, seenErrorKinds, bestPassedCount, lastFailEditEpoch, lastFailStep }
-  const pendingBgChecks = new JournaledMap(journal); // taskId -> { cmdStr, launchEditEpoch, launchStep, canConverge, filesAtLaunch: Set<string> }
-  const deferredBgPasses = new JournaledMap(journal); // launchEditEpoch -> max launchStep of passed checks waiting for same-epoch siblings
-  const epochBgFailedStep = new JournaledMap(journal); // launchEditEpoch -> max settlement step index of a real check failure in that epoch
+  const lastPassCheckEpoch = makeMap();
+  const pendingEditFiles = makeSet();
+  const sessionEditedFiles = makeSet();
+  const fileLastEditEpoch = makeMap(); // normPath -> editEpoch
+  const fileOscState = makeMap(); // normPath -> { label, failCycles, oscCount, seenErrorKinds, bestPassedCount, lastFailEditEpoch, lastFailStep }
+  const pendingBgChecks = makeMap(); // taskId -> { cmdStr, launchEditEpoch, launchStep, canConverge, filesAtLaunch: Set<string> }
+  const deferredBgPasses = makeMap(); // launchEditEpoch -> max launchStep of passed checks waiting for same-epoch siblings
+  const epochBgFailedStep = makeMap(); // launchEditEpoch -> max settlement step index of a real check failure in that epoch
   let checkSeq = 0;
   let latestCheck = null;
-  const checkSlots = new JournaledMap(journal); // checkKey -> latest confirmed pass/fail record for that specific check identity
+  const checkSlots = makeMap(); // checkKey -> latest confirmed pass/fail record for that specific check identity
   const checkHistory = []; // bounded chronological check settlements (including stale late background notices)
   const MAX_CHECK_HISTORY = 20;
 
   // Views over `checkSlots`, kept in step with it so no caller scans every slot. Each record put into a
   // slot carries the highest `seq` so far, so the record `checksByKind` reports for a kind is its newest
   // failing slot, or its newest slot when none fails.
-  const failingCheckSlots = new JournaledMap(journal); // checkKey -> slot record whose outcome is "fail"
-  const failingSlotCountByKind = new JournaledMap(journal); // kind -> number of failing slots
-  const checkKindWinners = new JournaledMap(journal); // kind -> record for checksByKind, kinds in first-slot order
+  const failingCheckSlots = makeMap(); // checkKey -> slot record whose outcome is "fail"
+  const failingSlotCountByKind = makeMap(); // kind -> number of failing slots
+  const checkKindWinners = makeMap(); // kind -> record for checksByKind, kinds in first-slot order
   let checkKindViewStale = false; // true: rebuild the two kind views from `checkSlots` before reading them
   const putCheckSlot = (key, rec) => {
     const prev = checkSlots.get(key);
@@ -4327,7 +4330,7 @@ function createTranscriptFold(options, isTailTruncated, journal, nowProbe) {
   const subRaw = createRawSubagentCounters();
   let pendingToolCalls = [];
   let pendingCallCursor = 0;
-  const pendingCallsById = new JournaledMap(journal);
+  const pendingCallsById = makeMap();
 
   // Per-call and per-step memoization caches, dropped by releaseStepMemo once their steps are folded for good
   let callDescCache = new WeakMap();
@@ -6047,10 +6050,10 @@ function createTranscriptFold(options, isTailTruncated, journal, nowProbe) {
               recoveryStepIndex: rec.stepIndex
             };
             const firstCold = turnMeta[idx];
-            journal.noteAddedProperty(allTurns[firstCold.turnIndex], "priorContextMatch");
+            journal?.noteAddedProperty(allTurns[firstCold.turnIndex], "priorContextMatch");
             allTurns[firstCold.turnIndex].priorContextMatch = match;
             if (firstCold.bustEntry) {
-              journal.noteAddedProperty(firstCold.bustEntry, "priorContextMatch");
+              journal?.noteAddedProperty(firstCold.bustEntry, "priorContextMatch");
               firstCold.bustEntry.priorContextMatch = { ...match };
             }
           }
@@ -6694,7 +6697,7 @@ function analyzeTranscriptCacheFull(steps, options, nowMs) {
   const fold = createTranscriptFold(
     options,
     Boolean(options.isTailSlice) || isTailTruncatedStepArray(steps),
-    new FoldJournal(),
+    null,
     new NowProbe(nowMs)
   );
   const { steps: normalizedSteps, duplicateStepCount } = deduplicateTranscriptSteps(steps);
