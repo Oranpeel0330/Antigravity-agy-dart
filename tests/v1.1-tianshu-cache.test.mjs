@@ -882,10 +882,18 @@ test("Hardening: Ghost recall still tracks when read-dedup is off, pruneByTtl cl
       assert.ok(html.includes('id="kv-cost-savings"'));
       assert.ok(html.includes('id="kv-ghost-row"'));
     } finally {
-      serverProc.kill("SIGTERM");
+      await new Promise((resolve) => {
+        if (serverProc.exitCode !== null || serverProc.signalCode !== null) return resolve();
+        const t = setTimeout(resolve, 2000);
+        serverProc.once("close", () => {
+          clearTimeout(t);
+          resolve();
+        });
+        serverProc.kill("SIGTERM");
+      });
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 80 });
   }
 });
 
@@ -1238,9 +1246,17 @@ test("Review hardening: live V8 compile-cache artifacts, Windows case-safe pruni
       assert.equal(warm2.cacheTemperature, "warm", "refreshWallClockTtl must age cached entry from hot to warm");
       assert.equal(warm2.compactAdvice, "delay_hot_cache");
     } finally {
-      serverProc.kill("SIGTERM");
+      await new Promise((resolve) => {
+        if (serverProc.exitCode !== null || serverProc.signalCode !== null) return resolve();
+        const t = setTimeout(resolve, 2000);
+        serverProc.once("close", () => {
+          clearTimeout(t);
+          resolve();
+        });
+        serverProc.kill("SIGTERM");
+      });
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 80 });
   }
 });
