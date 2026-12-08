@@ -20,7 +20,7 @@ try {
   enableVersionedCompileCache();
 } catch {}
 const [
-  { getEffectiveConfig },
+  { getEffectiveConfig, withConfigSnapshot },
   { detectSensitiveFile, redactSecrets },
   { stableSortObject },
   { extractSymbolsFromLines, renderOutlineWithinBudget, computeWaterFillBudgets, OUTLINE_SCHEMA_VERSION },
@@ -68,6 +68,31 @@ const FAST_PLUGIN_ROOT = pathNodeTop.resolve(pathNodeTop.dirname(FAST_SELF_PATH)
 const IS_INSTALLED_FAST_PLUGIN_COPY = !fsSyncNode.existsSync(pathNodeTop.join(FAST_PLUGIN_ROOT, ".git"));
 const INSTALLED_PLUGIN_PATH_RE =
   /\/(?:\.gemini\/(?:config|antigravity)\/plugins|\.agents\/plugins|\.t3\/userdata\/providers\/antigravity\/[^/]+\/(?:\.gemini\/config\/)?plugins)\/agy-dart(?:\/|$)/i;
+// Watch-coherent workspace index (fast/workspace-index.mjs). It is imported by the first tool call
+// that can use it, never at startup, and every failure falls back to the code paths below.
+let wsIndexMod = null;
+let wsIndexLoading = null;
+async function coherentViewFor(baseCwd) {
+  if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") return null;
+  try {
+    if (!wsIndexMod) {
+      wsIndexLoading ??= import("./workspace-index.mjs").then(
+        (mod) => (wsIndexMod = mod),
+        () => (wsIndexMod = false)
+      );
+      if (!(await wsIndexLoading)) return null;
+    }
+    return await wsIndexMod.acquireWorkspace(baseCwd, { walkIgnoreDirs: DEFAULT_IGNORE_DIRS }).view();
+  } catch {
+    return null;
+  }
+}
+function noteWorkspaceWrites(absPaths) {
+  if (!wsIndexMod) return;
+  try {
+    wsIndexMod.noteWritten(absPaths);
+  } catch {}
+}
 const MAX_MCP_CALL_BUDGET_SEC = 170;
 const MAX_MCP_CALL_BUDGET_MS = MAX_MCP_CALL_BUDGET_SEC * 1e3;
 
@@ -259,6 +284,11 @@ var McpStdioServer = class {
     if (typeof fn === "function") this.extraCloseCallbacks.push(fn);
   }
   closeResources() {
+    if (wsIndexMod) {
+      try {
+        wsIndexMod.closeAllWorkspaces();
+      } catch {}
+    }
     for (const fn of this.extraCloseCallbacks) {
       try {
         fn();
@@ -3530,6 +3560,8 @@ async function runApplyEdits(input, options = {}) {
       try {
         await commitPlannedWrites(plans, options._fs ? { _fs: options._fs } : void 0);
       } catch (err) {
+        // Synchronous, before any await: a rollback may have left some targets changed.
+        noteWorkspaceWrites(plans.flatMap((p) => [p.absPath, p.writeTargetPath]));
         await invalidateFileCaches(plans.flatMap((p) => [p.absPath, p.writeTargetPath]));
         const errMsg = err instanceof Error ? err.message : String(err);
         const rbFailures = Array.isArray(err?.rollbackFailures) ? err.rollbackFailures : [];
@@ -3552,6 +3584,8 @@ async function runApplyEdits(input, options = {}) {
           }
         };
       }
+      // Synchronous, before any await: the index must not serve these files as they were.
+      noteWorkspaceWrites(plans.flatMap((p) => [p.absPath, p.writeTargetPath]));
       await invalidateFileCaches(plans.flatMap((p) => [p.absPath, p.writeTargetPath]));
     }
     return { plans, earlyReturn: null };
@@ -4845,7 +4879,6 @@ function buildGlobFallbackPlan(pattern) {
   return null;
 }
 async function formatGlobWalkResult(walked, searchRoot, baseCwd, maxResults, sortBy, notePrefix, statsCtx = null) {
-  const relPrefix = toPosixPath(path3.relative(baseCwd, searchRoot));
   const sortedFiles = [...walked.files].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
   if (sortBy === "mtime") {
     const mtimes = /* @__PURE__ */ new Map();
@@ -4857,6 +4890,11 @@ async function formatGlobWalkResult(walked, searchRoot, baseCwd, maxResults, sor
     }
     sortedFiles.sort((a, b) => mtimes.get(b) - mtimes.get(a) || (a < b ? -1 : a > b ? 1 : 0));
   }
+  return renderGlobWalkResult(sortedFiles, walked, searchRoot, baseCwd, maxResults, notePrefix, statsCtx);
+}
+// `sortedFiles` is `walked.files` in the order to report.
+function renderGlobWalkResult(sortedFiles, walked, searchRoot, baseCwd, maxResults, notePrefix, statsCtx) {
+  const relPrefix = toPosixPath(path3.relative(baseCwd, searchRoot));
   const items = sortedFiles.slice(0, maxResults).map((f) => {
     if (!relPrefix || relPrefix === ".") return f;
     return `${relPrefix}/${f}`;
@@ -5537,6 +5575,180 @@ function coerceArrayToolField(rawVal, fieldName, { allowSingleString = false, op
     error: `Error: '${fieldName}' must be an array${allowSingleString ? " or string" : ""}.`
   };
 }
+// Answers one query from a coherent workspace view. Returns the finished section, or null when the
+// view cannot prove its answer (or the query is invalid); executeSingleQuery then handles the query,
+// so every error message and every unusual case still comes from that function.
+function executeSingleQueryFromView(view, query, index, baseCwd, useRg, statsCtx, denySensitive) {
+  try {
+    if (!query || typeof query !== "object" || !query.pattern || typeof query.pattern !== "string") return null;
+    const type = query.type;
+    if (type !== "text" && type !== "regex" && type !== "glob" && type !== "fuzzy") return null;
+    if (query.multiline !== void 0 && query.multiline !== false) return null;
+    if (query.outputMode !== void 0 && !["content", "files_with_matches", "count"].includes(query.outputMode)) return null;
+    if (query.sortBy !== void 0 && query.sortBy !== "path") return null;
+    if (query.path !== void 0 && query.path !== null && typeof query.path !== "string") return null;
+    if (query.glob !== void 0 && query.glob !== null && typeof query.glob !== "string") return null;
+    const header = `## Query ${index + 1} [${type}] ${query.pattern}${query.path ? ` (in ${query.path})` : ""}`;
+    const glob = query.glob ? query.glob.replace(/\\/g, "/") : void 0;
+    const searchRoot = query.path ? resolvePath(query.path, baseCwd) : baseCwd;
+    const dir = view.searchDir(searchRoot);
+    if (!dir) return null;
+    const ignore = view.ignore();
+    const rootIgnored = Boolean(dir.rel && ignore.hasRules && ignore.isIgnored(dir.rel, true));
+    if (type === "fuzzy") {
+      const pattern = query.pattern.trim();
+      if (!pattern) return null;
+      if (rootIgnored) return `${header}\n(no files matched)`;
+      const matchesType = resolveFileTypeGlobs(query.fileType) ? fileTypeMatcher(query.fileType) : null;
+      const maxResults = clampInt(query.maxResults ?? 30, 1, 200);
+      const ranked = view.fuzzyMatches(dir, pattern, matchesType, maxResults, 8e3);
+      if (!ranked) return null;
+      const body = ranked.matches.map((match) => match.path).join("\n") || "(no files matched)";
+      const footer = ranked.totalMatched > maxResults ? `\n... [truncated; showing ${ranked.matches.length} files]` : "";
+      return `${header}\n${body + footer}`;
+    }
+    if (type === "glob") {
+      const maxResults = clampInt(query.maxResults ?? 80, 1, 300);
+      const pattern = (query.pattern.trim() || "**/*").replace(/\\/g, "/");
+      if (rootIgnored) return `${header}\n(no files matched)`;
+      // Hidden-file globs change which entries the walker visits; the view only holds the default set.
+      if (pattern.length > 512 || pattern.startsWith(".") || pattern.includes("/.")) return null;
+      const scanLimit = Math.max(maxResults + 1, 2e3);
+      const shape = view.recogniseGlob(pattern);
+      let files;
+      if (shape) {
+        files = view.walkMatches(dir, shape.test, scanLimit, shape.candidates);
+      } else {
+        const matcher = globToRegExp(pattern);
+        const matchBasename = !pattern.includes("/");
+        files = view.walkMatches(dir, (rel, name) => matcher.test(rel) || matchBasename && matcher.test(name), scanLimit, null);
+      }
+      if (!files) return null;
+      let note;
+      if (files.length === 0) {
+        const fallback = buildGlobFallbackPlan(pattern);
+        if (!fallback) return `${header}\n(no files matched)`;
+        files = view.walkMatches(dir, (rel, name) => fallback.match(rel, name), scanLimit, null);
+        if (!files) return null;
+        if (files.length === 0) return `${header}\n${fallback.emptyMessage}`;
+        note = fallback.matchedNote;
+      }
+      const walked = { files, truncated: false };
+      return `${header}\n${renderGlobWalkResult(files, walked, searchRoot, baseCwd, maxResults, note, statsCtx)}`;
+    }
+    const typeGlobs = resolveFileTypeGlobs(query.fileType);
+    const matchesType = typeGlobs ? fileTypeMatcher(query.fileType) : null;
+    let nodeFileFilter = null;
+    if (!useRg && (glob || matchesType)) {
+      // Same file filter the Node scanner hands to walkFiles.
+      const globNegated = Boolean(glob && glob.startsWith("!"));
+      const rawGlob = glob ? globNegated ? glob.slice(1) : glob : null;
+      const globRegex = rawGlob ? globToRegExp(rawGlob) : null;
+      nodeFileFilter = (relPosix) => {
+        if (matchesType && !matchesType(relPosix)) return false;
+        if (!globRegex) return true;
+        let matched = globRegex.test(relPosix);
+        if (!matched && !rawGlob.includes("/")) {
+          const base = relPosix.split("/").pop() ?? relPosix;
+          matched = globRegex.test(base);
+        }
+        return globNegated ? !matched : matched;
+      };
+    }
+    const res = view.searchLines({
+      type,
+      pattern: query.pattern,
+      ignoreCase: query.caseSensitive === false,
+      usesRg: useRg,
+      maxResults: clampInt(query.maxResults ?? 40, 1, 200),
+      contextLines: clampInt(query.contextLines ?? 0, 0, 5),
+      outputMode: query.outputMode ?? "content",
+      dir,
+      searchRootAbs: searchRoot,
+      glob,
+      typeGlobs,
+      matchesType,
+      nodeFileFilter,
+      denySensitive
+    });
+    if (!res) return null;
+    if (query.outputMode === "count" || query.outputMode === "files_with_matches") {
+      const lines = res.files.map(({ file, count }) => query.outputMode === "count" ? `${file}: ${count} matching lines` : file);
+      if (res.truncated) lines.push(`... [truncated; showing ${res.files.length} files]`);
+      return `${header}\n${lines.join("\n") || "(no matches)"}`;
+    }
+    return `${header}\n${formatFileMatches(res.files, res.totalMatches, res.truncated, statsCtx)}`;
+  } catch {
+    return null;
+  }
+}
+// True when a search root holds more files than computeWorktreeFingerprint accepts (its 161st
+// directory entry makes it return null), which means runBatchSearch caches nothing for this call.
+// The view lists a subset of the entries that probe visits, so its count can only fall short.
+function searchScopeOutgrowsResultCache(view, queriesList, baseCwd) {
+  try {
+    for (const query of queriesList) {
+      const root = typeof query?.path === "string" && query.path.trim() ? resolvePath(query.path, baseCwd) : baseCwd;
+      const dir = view.searchDir(root);
+      if (dir && view.walkMatches(dir, () => true, 161, null) === null) return true;
+    }
+  } catch {}
+  return false;
+}
+// batch_search over the workspace index. Returns null when no query could be answered from it.
+async function runBatchSearchFromIndex(input, options, queriesList, baseCwd) {
+  const needsTextSearch = queriesList.some((q) => q?.type === "text" || q?.type === "regex");
+  const useRg = needsTextSearch && !options.forceNodeFallback && await isRipgrepAvailable();
+  let view = await coherentViewFor(baseCwd);
+  if (!view) return null;
+  if (!searchScopeOutgrowsResultCache(view, queriesList, baseCwd)) {
+    // Same conditions runBatchSearch uses to decide whether BATCH_SEARCH_CACHE applies. Where it
+    // does, a repeated query within the TTL gets the cached text, so the call stays on that path.
+    const bypassCache = queriesList.some((q) => q?.type === "git" || q?.type === "fuzzy" || q?.sortBy === "mtime");
+    if (!bypassCache && getSearchCacheTtlMs() > 0) {
+      if (await computeWorktreeFingerprint(baseCwd, queriesList, useRg) !== null) return null;
+      view = await coherentViewFor(baseCwd);
+      if (!view) return null;
+    }
+  }
+  // No await from here until the answers are computed: the view is only coherent until the next one.
+  const statsCtx = { extraCompactedBytes: 0 };
+  let queryPathSummary;
+  let sections = withConfigSnapshot(() => {
+    const denySensitive = getEffectiveConfig().sensitiveFileGuard === "deny";
+    queryPathSummary = redactSecrets(
+      queriesList
+        .slice(0, 3)
+        .map((q) => `${q?.type || "text"}:${String(q?.pattern || "").slice(0, 32)}`)
+        .join(", ")
+    ).text.slice(0, 120);
+    return queriesList.map((q, idx) => executeSingleQueryFromView(view, q, idx, baseCwd, useRg, statsCtx, denySensitive));
+  });
+  // Test hook: which queries the index answered itself.
+  if (options._indexProbe) options._indexProbe.answered = sections.map((section) => section !== null);
+  if (sections.every((section) => section === null)) return null;
+  if (sections.includes(null)) {
+    const ignoreInfo = loadAntigravityIgnore(baseCwd);
+    sections = await Promise.all(
+      sections.map((section, idx) => section ?? executeSingleQuery(queriesList[idx], idx, baseCwd, useRg, null, statsCtx, ignoreInfo))
+    );
+  }
+  const maxChars = clampIntWithDefault(input.maxChars, 8500, 500, DEFAULT_INLINE_MAX_BYTES);
+  const maxBytes = toolTextByteBudget(options.rpcId);
+  const rawSearchBytes = Buffer.byteLength(sections.join("\n\n"), "utf8") + statsCtx.extraCompactedBytes;
+  return {
+    text: fitSectionsToByteBudget(sections, maxChars, maxBytes, "\n\n"),
+    isError: false,
+    telemetry: {
+      kind: "fast_search",
+      key: [...new Set(queriesList.map((q) => String(q?.type || "text")))].sort().join(","),
+      path: queryPathSummary,
+      worktree: baseCwd,
+      rawBytes: rawSearchBytes,
+      ok: 1
+    }
+  };
+}
 async function runBatchSearch(input, options = {}) {
   const coercedQueries = coerceArrayToolField(input.queries, "queries", { optional: false });
   if (coercedQueries.error || !coercedQueries.items || coercedQueries.items.length === 0) {
@@ -5557,6 +5769,8 @@ async function runBatchSearch(input, options = {}) {
     return { text: wsRes.error, isError: true };
   }
   const baseCwd = wsRes.cwd;
+  const indexed = await runBatchSearchFromIndex(input, options, queriesList, baseCwd);
+  if (indexed) return indexed;
   try {
     const st = await fs3.stat(baseCwd);
     if (!st.isDirectory()) {
@@ -6212,6 +6426,20 @@ async function runReadSlices(input, options = {}) {
       measuredFiles.set(cacheKey, size);
     }
   };
+  // Last await before the indexed answer is computed: the view is only coherent until the next one.
+  const view = await coherentViewFor(baseCwd);
+  if (view) {
+    const indexed = withConfigSnapshot(() => {
+      const fast = readSlicesFromView(view, outlines, slices, baseCwd, maxChars);
+      // Test hook: whether the index answered this call itself.
+      if (options._indexProbe) options._indexProbe.answered = Boolean(fast);
+      if (!fast) return null;
+      sections = fast.sections;
+      for (const [absPath, size, relPath] of fast.measured) recordMeasuredFile(normalizeCacheKey(absPath), size, relPath);
+      return finishReadSlices();
+    });
+    if (indexed) return indexed;
+  }
   if (outlines.length > 0) {
     const outlineResults = await Promise.all(
       outlines.map(async (rawPath) => {
@@ -6396,41 +6624,173 @@ ERROR: ${err instanceof Error ? err.message : String(err)}`;
     );
     sections = sections.concat(...sliceResults);
   }
-  let fullFileRawBytes = 0;
-  for (const sz of measuredFiles.values()) {
-    fullFileRawBytes += sz;
-  }
-  const sliceModeKey = outlines.length > 0 && slices.length > 0 ? "outline+slice" : outlines.length > 0 ? "outline" : "slice";
-  const sliceTelemetry = {
-    kind: "fast_slice",
-    key: sliceModeKey,
-    path: redactSecrets(measuredRelPaths.join(", ")).text.slice(0, 120),
-    worktree: baseCwd,
-    rawBytes: fullFileRawBytes,
-    ok: 1
-  };
-  const rawJoined = sections.join("\n\n");
-  const isOverBudget = rawJoined.length > maxChars || escapedTextBytes(rawJoined) > maxBytes;
-  const activeTip = isOverBudget && slices.length > 0 ? SLICE_TRUNCATION_TIP : isOverBudget && outlines.length > 20 ? OUTLINE_BATCH_TIP : null;
-  if (activeTip && maxChars > activeTip.length + 200) {
-    const tipBytes = escapedTextBytes(activeTip);
-    const body = fitSectionsToByteBudget(
-      sections,
-      maxChars - activeTip.length,
-      maxBytes - tipBytes,
-      "\n\n"
-    );
+  return finishReadSlices();
+  function finishReadSlices() {
+    let fullFileRawBytes = 0;
+    for (const sz of measuredFiles.values()) {
+      fullFileRawBytes += sz;
+    }
+    const sliceModeKey = outlines.length > 0 && slices.length > 0 ? "outline+slice" : outlines.length > 0 ? "outline" : "slice";
+    const sliceTelemetry = {
+      kind: "fast_slice",
+      key: sliceModeKey,
+      path: redactSecrets(measuredRelPaths.join(", ")).text.slice(0, 120),
+      worktree: baseCwd,
+      rawBytes: fullFileRawBytes,
+      ok: 1
+    };
+    const rawJoined = sections.join("\n\n");
+    const isOverBudget = rawJoined.length > maxChars || escapedTextBytes(rawJoined) > maxBytes;
+    const activeTip = isOverBudget && slices.length > 0 ? SLICE_TRUNCATION_TIP : isOverBudget && outlines.length > 20 ? OUTLINE_BATCH_TIP : null;
+    if (activeTip && maxChars > activeTip.length + 200) {
+      const tipBytes = escapedTextBytes(activeTip);
+      const body = fitSectionsToByteBudget(
+        sections,
+        maxChars - activeTip.length,
+        maxBytes - tipBytes,
+        "\n\n"
+      );
+      return {
+        text: `${body}${activeTip}`,
+        isError: false,
+        telemetry: sliceTelemetry
+      };
+    }
     return {
-      text: `${body}${activeTip}`,
+      text: fitSectionsToByteBudget(sections, maxChars, maxBytes, "\n\n"),
       isError: false,
       telemetry: sliceTelemetry
     };
   }
-  return {
-    text: fitSectionsToByteBudget(sections, maxChars, maxBytes, "\n\n"),
-    isError: false,
-    telemetry: sliceTelemetry
+}
+// read_slices over the workspace index. Only the plain case is answered here: every requested file
+// is held as text, nothing is malformed or blocked, and every outline is already in the in-memory
+// outline cache. Anything else returns null and runReadSlices produces the sections, including
+// every error message, as before.
+// A file record stands in for the fs.stat and the file read of that older path. The caches
+// themselves (OUTLINE_SYMBOL_CACHE, SLICE_LINES_CACHE) are consulted and updated the way that
+// path does it, so a series of calls sees the same cache hits whichever path answers each one.
+var OUTLINE_RENDER_MEMO = /* @__PURE__ */ new WeakMap();
+function readSlicesFromView(view, outlines, slices, baseCwd, maxChars) {
+  const denySensitive = getEffectiveConfig().sensitiveFileGuard === "deny";
+  const lookup = (rawPath) => {
+    if (typeof rawPath !== "string" || !rawPath.trim()) return null;
+    const absPath = resolvePath(rawPath, baseCwd);
+    const rec = view.textFile(absPath);
+    if (!rec || denySensitive && view.sensitiveInfo(rec)) return null;
+    return {
+      rec,
+      absPath,
+      cacheKey: normalizeFileCacheKey(absPath),
+      relPath: toPosixPath(path4.relative(baseCwd, absPath)) || path4.basename(absPath)
+    };
   };
+  // Decide first and touch the caches second: a call handed back to runReadSlices must find
+  // them as this call found them.
+  const outlineItems = [];
+  for (const rawPath of outlines) {
+    const item = lookup(rawPath);
+    if (!item) return null;
+    const cached = OUTLINE_SYMBOL_CACHE.get(item.cacheKey);
+    // A miss goes on to the SQLite outline cache, which stays with runReadSlices.
+    if (!cached || cached.mtimeMs !== item.rec.mtimeMs || cached.size !== item.rec.size) return null;
+    item.cached = cached;
+    outlineItems.push(item);
+  }
+  const sliceItems = [];
+  for (const req of slices) {
+    if (!req || !Array.isArray(req.ranges) || req.ranges.length === 0) return null;
+    const item = lookup(req.path);
+    if (!item) return null;
+    item.ranges = req.ranges;
+    sliceItems.push(item);
+  }
+  const sections = [];
+  const measured = [];
+  if (outlineItems.length > 0) {
+    for (const item of outlineItems) {
+      const { cached, cacheKey, relPath } = item;
+      OUTLINE_SYMBOL_CACHE.delete(cacheKey);
+      OUTLINE_SYMBOL_CACHE.set(cacheKey, cached);
+      // Rendering depends only on its arguments, so a rendered outline lives as long as its cache entry.
+      let renders = OUTLINE_RENDER_MEMO.get(cached);
+      if (!renders) OUTLINE_RENDER_MEMO.set(cached, renders = /* @__PURE__ */ new Map());
+      item.render = (budget) => {
+        const key = `${outlines.length}|${budget}|${relPath}`;
+        let hit = renders.get(key);
+        if (!hit) {
+          if (renders.size >= 24) renders.clear();
+          const text = renderOutlineWithinBudget(relPath, cached.lineCount, cached.symbols, budget, outlines.length);
+          hit = { text, bytes: Buffer.byteLength(text) };
+          renders.set(key, hit);
+        }
+        return hit;
+      };
+      item.full = item.render(null);
+      measured.push([item.absPath, item.rec.size, relPath]);
+    }
+    const outlinePoolBudget =
+      slices.length > 0
+        ? Math.max(600, Math.floor(maxChars * 0.55))
+        : Math.max(600, maxChars - Math.max(0, outlines.length - 1) * 2);
+    const waterBudgets = computeWaterFillBudgets(outlineItems.map((item) => item.full.bytes), outlinePoolBudget, 160);
+    for (let i = 0; i < outlineItems.length; i++) sections.push(outlineItems[i].render(waterBudgets[i]).text);
+  }
+  for (const item of sliceItems) {
+    const { rec, absPath, cacheKey, relPath } = item;
+    // null: the file is over the slice cache limit and its lines come from the record's line table.
+    let lines = null;
+    if (rec.size > MAX_SLICE_CACHE_FILE_BYTES) {
+      deleteSliceCacheKey(cacheKey);
+    } else {
+      const crossCached = SLICE_LINES_CACHE.get(cacheKey);
+      if (crossCached && crossCached.mtimeMs === rec.mtimeMs && crossCached.size === rec.size) {
+        SLICE_LINES_CACHE.delete(cacheKey);
+        SLICE_LINES_CACHE.set(cacheKey, crossCached);
+        lines = crossCached.lines;
+      } else {
+        lines = rec.buf.toString("utf8").replace(/\r\n/g, "\n").split("\n");
+        setSliceCacheEntry(cacheKey, { lines, size: rec.size, mtimeMs: rec.mtimeMs });
+      }
+    }
+    const totalLines = lines ? lines.length : rec.table.count;
+    const blocks = [];
+    let validRanges = 0;
+    for (const range of item.ranges) {
+      if (!Array.isArray(range) || range.length < 2) {
+        blocks.push("ERROR: each range must be [startLine, endLine]");
+        continue;
+      }
+      const rawStart = Math.trunc(Number(range[0]));
+      const rawEnd = Math.trunc(Number(range[1]));
+      if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) {
+        blocks.push(`ERROR: invalid range [${String(range[0])}, ${String(range[1])}]`);
+        continue;
+      }
+      const start = Math.max(1, rawStart);
+      const end = Math.min(totalLines, rawEnd);
+      if (start > totalLines) {
+        blocks.push(`--- L${rawStart}-L${rawEnd} (out of bounds; file has ${totalLines} lines) ---`);
+        continue;
+      }
+      if (end < start) {
+        blocks.push(`ERROR: startLine (${rawStart}) > endLine (${rawEnd})`);
+        continue;
+      }
+      const width = String(end).length;
+      const snippet = [`--- L${start}-L${end} (of ${totalLines}) ---`];
+      for (let ln = start; ln <= end; ln++) {
+        const text = lines ? lines[ln - 1] ?? "" : view.lineText(rec, ln);
+        snippet.push(`${String(ln).padStart(width, " ")}: ${text}`);
+      }
+      blocks.push(snippet.join("\n"));
+      validRanges += 1;
+    }
+    if (validRanges > 0) measured.push([absPath, rec.size, relPath]);
+    blocks[0] = `## Slice: ${relPath} (${totalLines} lines)\n${blocks[0]}`;
+    for (const block of blocks) sections.push(block);
+  }
+  return { sections, measured };
 }
 
 // src/tools/run-checks.ts
