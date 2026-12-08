@@ -828,6 +828,7 @@ export function collapseRepetitiveLogTemplates(
 /** Strip ANSI CSI/OSC sequences and collapse carriage-return progress spinner overwrites */
 export function stripAnsiAndProgress(text) {
   if (!text) return "";
+  if (text.indexOf("\x1b") === -1 && text.indexOf("\r") === -1) return text;
   // Strip ANSI OSC and CSI escape sequences
   let clean = text
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
@@ -1955,20 +1956,89 @@ export function compactPassingTestOutput(text, maxBytes, maxChars = maxBytes) {
   return header + body + tail;
 }
 
+const PASS_NOISE_RE = /^\s*(?:✔|✓|ok\s+\d+|PASS\s+|test\s+\S+\s+\.\.\.\s+ok\s*$|---\s+PASS:|passed\b.*\[100%\]|\.\s*$)/i;
+
 /** Rule 4: test runners (node --test, npm/pnpm/yarn test, vitest, jest, pytest, go test, cargo test) */
 function filterTestRunner(combined, exitCode, ctx) {
   if (exitCode === 0) return compactPassingTestOutput(combined, ctx.maxBytes);
-  const lines = combined.split("\n").map((l) => l.trimEnd());
 
-  // Failing run: strip pure passing check lines, keep all failure blocks, assertions, stacks & summary
-  const passNoiseRe = /^\s*(?:✔|✓|ok\s+\d+|PASS\s+|test\s+\S+\s+\.\.\.\s+ok\s*$|---\s+PASS:|passed\b.*\[100%\]|\.\s*$)/i;
+  // Failing run: zero-split line scan stripping pure passing check lines, keeping failure blocks + <=2 blank lines
   const kept = [];
-  for (const line of lines) {
-    if (passNoiseRe.test(line)) continue;
-    kept.push(line);
+  const len = combined.length;
+  let pos = 0;
+  let emptyRun = 0;
+  let started = false;
+  while (pos <= len) {
+    let nl = combined.indexOf("\n", pos);
+    if (nl === -1) nl = len;
+    let end = nl;
+    while (end > pos) {
+      const ch = combined.charCodeAt(end - 1);
+      if (ch === 32 || ch === 9 || ch === 13 || ch === 11 || ch === 12) end--;
+      else if (ch >= 128 && /\s/.test(combined[end - 1])) end--;
+      else break;
+    }
+    let ws = pos;
+    while (ws < end) {
+      const ch = combined.charCodeAt(ws);
+      if (ch === 32 || ch === 9 || ch === 11 || ch === 12 || ch === 13) ws++;
+      else if (ch >= 128 && /\s/.test(combined[ws])) ws++;
+      else break;
+    }
+    if (ws >= end) {
+      if (started && emptyRun === 0) {
+        emptyRun = 1;
+        kept.push("");
+      }
+    } else {
+      const c = combined.charCodeAt(ws);
+      let isNoise = false;
+      // Fast first-char dispatch for PASS_NOISE_RE: ✔(10004), ✓(10003), o/O(111/79), p/P(112/80), t/T(116/84), -(45), .(46)
+      if (
+        c === 10004 ||
+        c === 10003 ||
+        c === 111 ||
+        c === 79 ||
+        c === 112 ||
+        c === 80 ||
+        c === 116 ||
+        c === 84 ||
+        c === 45 ||
+        c === 46
+      ) {
+        if (
+          (c === 111 || c === 79) &&
+          ws + 3 < end &&
+          (combined.charCodeAt(ws + 1) === 107 || combined.charCodeAt(ws + 1) === 75) &&
+          combined.charCodeAt(ws + 2) === 32 &&
+          combined.charCodeAt(ws + 3) >= 48 &&
+          combined.charCodeAt(ws + 3) <= 57
+        ) {
+          isNoise = true;
+        } else {
+          const lineText = combined.slice(pos, end);
+          isNoise = PASS_NOISE_RE.test(lineText);
+          if (!isNoise) {
+            started = true;
+            emptyRun = 0;
+            kept.push(lineText);
+            if (nl === len) break;
+            pos = nl + 1;
+            continue;
+          }
+        }
+      }
+      if (!isNoise) {
+        started = true;
+        emptyRun = 0;
+        kept.push(combined.slice(pos, end));
+      }
+    }
+    if (nl === len) break;
+    pos = nl + 1;
   }
-  const collapsed = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-  return collapsed || combined;
+  while (kept.length > 0 && kept[kept.length - 1] === "") kept.pop();
+  return kept.length > 0 ? kept.join("\n") : combined;
 }
 
 const BUILD_MILESTONE = /built in|compiled|finished|done in|succeeded|bundle|dist\//i;
@@ -2715,15 +2785,16 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
     (rawStderr ? (rawStdout && !rawStdout.endsWith("\n") ? "\n" : "") + rawStderr : "");
   const rawBytes = Buffer.byteLength(rawCombined, "utf8");
   const cleaned = stripAnsiAndProgress(rawCombined);
+  const cleanedBytes = cleaned === rawCombined ? rawBytes : Buffer.byteLength(cleaned, "utf8");
   // A complete passing log needs no footer. Don't withhold its last few hundred bytes to reserve one.
   const completePassingLog = ruleId === "build-lint"
-    ? Buffer.byteLength(cleaned, "utf8") <= maxBytes
+    ? cleanedBytes <= maxBytes
     : ruleId === "test-runner" && rawBytes <= maxBytes && !isJsonLikeFn?.(cleaned);
   if (exitCode === 0 && !options.note && completePassingLog) {
     return {
       filteredText: cleaned,
       rawBytes,
-      filteredBytes: Buffer.byteLength(cleaned, "utf8"),
+      filteredBytes: cleanedBytes,
       wasFiltered: false,
       truncated: false,
       crushedJson: false
@@ -2793,12 +2864,19 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
   // For large JSON/JSONL payloads without explicit line keep/drop overrides, crush structurally
   // instead of mangling JSON lines or blindly byte-truncating mid-object.
   const hasExplicitLineFilters = Boolean(rule?.custom && (rule.keep || rule.drop));
+  const startsLikeJson = (str) => {
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+      return c === 123 || c === 91; // '{' or '['
+    }
+    return false;
+  };
   if (
     !hasExplicitLineFilters &&
     smartCrushJsonFn &&
-    isJsonLikeFn &&
-    Buffer.byteLength(cleaned, "utf8") > jsonCrushThreshold &&
-    isJsonLikeFn(cleaned)
+    cleanedBytes > jsonCrushThreshold &&
+    startsLikeJson(cleaned)
   ) {
     const crushed = smartCrushJsonFn(cleaned, {
       maxBytes: crushBudget,
@@ -2833,9 +2911,8 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
     // Also structurally crush if post-rule output is STILL large JSON/JSONL
     if (
       smartCrushJsonFn &&
-      isJsonLikeFn &&
-      Buffer.byteLength(filtered, "utf8") > jsonCrushThreshold &&
-      isJsonLikeFn(filtered)
+      startsLikeJson(filtered) &&
+      Buffer.byteLength(filtered, "utf8") > jsonCrushThreshold
     ) {
       const crushed = smartCrushJsonFn(filtered, {
         maxBytes: crushBudget,
@@ -2850,8 +2927,8 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
   }
 
   // When a rule preserves its complete input, the preview itself needs no footer.
-  if (!options.note && !noteParts.length && !crushedJson && filtered === cleaned && Buffer.byteLength(cleaned, "utf8") <= maxBytes) {
-    return { filteredText: cleaned, rawBytes, filteredBytes: Buffer.byteLength(cleaned, "utf8"), wasFiltered: false, truncated: false, crushedJson: false };
+  if (!options.note && !noteParts.length && !crushedJson && filtered === cleaned && cleanedBytes <= maxBytes) {
+    return { filteredText: cleaned, rawBytes, filteredBytes: cleanedBytes, wasFiltered: false, truncated: false, crushedJson: false };
   }
   const keepTail = exitCode !== 0 && Boolean(rule);
   const computeBodyBudget = () => {
@@ -2913,10 +2990,10 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
     !options.note &&
     !hasRuleNotes &&
     filteredBodyBytes >= rawBytes &&
-    Buffer.byteLength(cleaned, "utf8") <= maxBytes
+    cleanedBytes <= maxBytes
   ) {
     filtered = cleaned;
-    filteredBodyBytes = Buffer.byteLength(filtered, "utf8");
+    filteredBodyBytes = cleanedBytes;
   }
 
   const savedBytes = Math.max(0, rawBytes - filteredBodyBytes);

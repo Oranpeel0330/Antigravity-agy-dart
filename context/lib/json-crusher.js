@@ -23,7 +23,102 @@ const BENIGN_ERR_RE =
   /\b(?:no|zero|0|without)\s+(?:err|error|errors|fail|failed|failures|exceptions?)\b|\berror[-_ ]?free\b/i;
 
 function utf8Bytes(str) {
+  const len = str.length;
+  if (len === 0) return 0;
+  if (len < 256) {
+    for (let i = 0; i < len; i++) {
+      if (str.charCodeAt(i) >= 128) {
+        return Buffer.byteLength(str, "utf8");
+      }
+    }
+    return len;
+  }
   return Buffer.byteLength(str, "utf8");
+}
+
+const KF_STATUS = 1;
+const KF_CODE = 2;
+const KF_OK_BOOL = 4;
+const KF_ERROR = 8;
+const KF_LEVEL = 16;
+const KEY_FLAGS_CACHE = new Map();
+const MAX_KEY_FLAGS_CACHE = 1024;
+
+function getKeyFlags(k) {
+  let flags = KEY_FLAGS_CACHE.get(k);
+  if (flags !== undefined) return flags;
+  flags = 0;
+  if (STATUS_KEY_RE.test(k)) flags |= KF_STATUS;
+  else if (k === "code" || k === "errCode" || k === "error_code") flags |= KF_CODE;
+  if (OK_BOOL_KEY_RE.test(k)) flags |= KF_OK_BOOL;
+  if (ERROR_KEY_RE.test(k)) flags |= KF_ERROR;
+  if (LEVEL_KEY_RE.test(k)) flags |= KF_LEVEL;
+  if (KEY_FLAGS_CACHE.size >= MAX_KEY_FLAGS_CACHE) {
+    KEY_FLAGS_CACHE.clear();
+  }
+  KEY_FLAGS_CACHE.set(k, flags);
+  return flags;
+}
+
+function mightContainErrorWord(str) {
+  const len = str.length;
+  if (len < 3 || len > 4000) return false;
+  // Every word in ERROR_VAL_RE (\b(?:error|err|fail|failed|exception|fatal)\b/i)
+  // starts with "err", "exc", "fai", or "fat" (case-insensitive).
+  for (let i = 0; i <= len - 3; i++) {
+    const c0 = str.charCodeAt(i) | 32; // ASCII lowercase
+    if (c0 === 101) { // 'e'
+      const c1 = str.charCodeAt(i + 1) | 32;
+      if (c1 === 114 && (str.charCodeAt(i + 2) | 32) === 114) { // "err"
+        return ERROR_VAL_RE.test(str) && !BENIGN_ERR_RE.test(str);
+      }
+      if (c1 === 120 && (str.charCodeAt(i + 2) | 32) === 99) { // "exc"
+        return ERROR_VAL_RE.test(str) && !BENIGN_ERR_RE.test(str);
+      }
+    } else if (c0 === 102) { // 'f'
+      const c1 = str.charCodeAt(i + 1) | 32;
+      if (c1 === 97) {
+        const c2 = str.charCodeAt(i + 2) | 32;
+        if (c2 === 105 || c2 === 116) { // "fai" or "fat"
+          return ERROR_VAL_RE.test(str) && !BENIGN_ERR_RE.test(str);
+        }
+      }
+    }
+  }
+  return false;
+}
+
+const TYPE_ARRAY = 1;
+const TYPE_BOOLEAN = 2;
+const TYPE_NULL = 4;
+const TYPE_NUMBER = 8;
+const TYPE_OBJECT = 16;
+const TYPE_STRING = 32;
+const TYPE_OTHER = 64;
+
+function valueTypeBit(v) {
+  if (v === null) return TYPE_NULL;
+  const t = typeof v;
+  if (t === "string") return TYPE_STRING;
+  if (t === "number") return TYPE_NUMBER;
+  if (t === "boolean") return TYPE_BOOLEAN;
+  if (t === "object") return Array.isArray(v) ? TYPE_ARRAY : TYPE_OBJECT;
+  return TYPE_OTHER;
+}
+
+function formatTypeMask(mask, extraTypes) {
+  const parts = [];
+  if (mask & TYPE_ARRAY) parts.push("array");
+  if (mask & TYPE_BOOLEAN) parts.push("boolean");
+  if (mask & TYPE_NULL) parts.push("null");
+  if (mask & TYPE_NUMBER) parts.push("number");
+  if (mask & TYPE_OBJECT) parts.push("object");
+  if (mask & TYPE_STRING) parts.push("string");
+  if (extraTypes) {
+    for (const et of extraTypes) parts.push(et);
+    parts.sort();
+  }
+  return parts.join("|");
 }
 
 function valueType(v) {
@@ -44,15 +139,19 @@ function parseJsonInput(text) {
   if (typeof text !== "string" || text.length === 0 || text.length > MAX_PARSE_CHARS) {
     return null;
   }
-  const trimmed = text.trim();
-  if (!trimmed) return null;
+  let start = 0;
+  let end = text.length;
+  while (start < end && text.charCodeAt(start) <= 32 && /\s/.test(text[start])) start++;
+  while (end > start && text.charCodeAt(end - 1) <= 32 && /\s/.test(text[end - 1])) end--;
+  if (start >= end) return null;
 
-  const first = trimmed[0];
-  if (first !== "{" && first !== "[") return null;
-  const last = trimmed[trimmed.length - 1];
+  const firstCh = text.charCodeAt(start);
+  if (firstCh !== 123 && firstCh !== 91) return null; // '{' or '['
+  const lastCh = text.charCodeAt(end - 1);
+  const trimmed = start === 0 && end === text.length ? text : text.slice(start, end);
 
   // 1. Standard JSON object or array
-  if ((first === "{" && last === "}") || (first === "[" && last === "]")) {
+  if ((firstCh === 123 && lastCh === 125) || (firstCh === 91 && lastCh === 93)) {
     try {
       const parsed = JSON.parse(trimmed);
       if (parsed !== null && typeof parsed === "object") {
@@ -68,19 +167,29 @@ function parseJsonInput(text) {
     }
   }
 
-  // 2. JSONL / NDJSON (>= 5 valid JSON object lines, >= 90% valid)
-  if (first === "{") {
-    const rawLines = trimmed.split(/\r?\n/);
+  // 2. JSONL / NDJSON (>= 5 valid JSON object lines, >= 90% valid) using zero-split cursor
+  if (firstCh === 123) {
     const nonEmpty = [];
-    for (let i = 0; i < rawLines.length; i++) {
-      const l = rawLines[i].trim();
-      if (l.length > 0) nonEmpty.push(l);
+    let pos = 0;
+    const tLen = trimmed.length;
+    while (pos < tLen) {
+      let nl = trimmed.indexOf("\n", pos);
+      if (nl === -1) nl = tLen;
+      let ls = pos;
+      let le = nl;
+      if (le > ls && trimmed.charCodeAt(le - 1) === 13) le--;
+      while (ls < le && trimmed.charCodeAt(ls) <= 32) ls++;
+      while (le > ls && trimmed.charCodeAt(le - 1) <= 32) le--;
+      if (le > ls) {
+        nonEmpty.push(trimmed.slice(ls, le));
+      }
+      pos = nl + 1;
     }
     if (nonEmpty.length < MIN_JSONL_LINES) return null;
 
     // Fast reject if first non-empty line is not a JSON object candidate
     const firstLine = nonEmpty[0];
-    if (!firstLine.startsWith("{") || !firstLine.endsWith("}")) return null;
+    if (firstLine.charCodeAt(0) !== 123 || firstLine.charCodeAt(firstLine.length - 1) !== 125) return null;
 
     const objects = [];
     let invalidLines = 0;
@@ -88,7 +197,7 @@ function parseJsonInput(text) {
 
     for (let i = 0; i < nonEmpty.length; i++) {
       const line = nonEmpty[i];
-      if (!line.startsWith("{") || !line.endsWith("}")) {
+      if (line.charCodeAt(0) !== 123 || line.charCodeAt(line.length - 1) !== 125) {
         invalidLines += 1;
         if (invalidLines > maxAllowedInvalid) return null;
         continue;
@@ -145,16 +254,97 @@ function isNonEmptyErrorValue(v) {
  * Inspect an array item (up to depth 3) for errors, failures, status >= 400, ok: false,
  * or unexpected nulls in mostly non-nullable fields.
  */
-function scoreItemAnomaly(item, nonNullableKeys) {
+function visitNestedAnomaly(val, depth, reasons, scoreRef) {
+  if (val === null || val === undefined) return;
+  if (typeof val === "string") return;
+  if (Array.isArray(val)) {
+    if (depth >= 3) return;
+    const limit = Math.min(val.length, 15);
+    for (let i = 0; i < limit; i++) {
+      visitNestedAnomaly(val[i], depth + 1, reasons, scoreRef);
+    }
+    return;
+  }
+  if (typeof val !== "object") return;
+
+  let count = 0;
+  for (const k in val) {
+    if (!Object.hasOwn(val, k)) continue;
+    if (count++ >= 60) break;
+    const v = val[k];
+    const kf = getKeyFlags(k);
+    if (kf & KF_STATUS) {
+      let num = Number.NaN;
+      if (typeof v === "number") num = v;
+      else if (typeof v === "string" && v.length >= 3) {
+        const vt = v.trim();
+        if (vt.length === 3 && /^\d{3}$/.test(vt)) num = Number(vt);
+      }
+      if (Number.isFinite(num) && num >= 400) {
+        reasons.push(`${k}=${num}`);
+        scoreRef.score += 10;
+      }
+    } else if (kf & KF_CODE) {
+      if (typeof v === "number" && Number.isFinite(v) && v >= 400 && v < 600) {
+        reasons.push(`${k}=${v}`);
+        scoreRef.score += 8;
+      } else if (typeof v === "string" && v.length >= 3) {
+        const vt = v.trim();
+        if (/^(?:ERR_|E[A-Z]{3,}|FAIL|FATAL)/i.test(vt)) {
+          reasons.push(`${k}=${vt}`);
+          scoreRef.score += 8;
+        }
+      }
+    }
+    if ((kf & KF_OK_BOOL) && v === false) {
+      reasons.push(`${k}=false`);
+      scoreRef.score += 10;
+    }
+    if ((kf & KF_ERROR) && isNonEmptyErrorValue(v)) {
+      reasons.push(k);
+      scoreRef.score += 10;
+    }
+    if ((kf & KF_LEVEL) && typeof v === "string" && v.length >= 3) {
+      const vt = v.trim();
+      if (vt.length >= 3 && LEVEL_BAD_VAL_RE.test(vt)) {
+        reasons.push(`${k}=${vt}`);
+        scoreRef.score += 10;
+      }
+    }
+    if (typeof v === "string" && mightContainErrorWord(v)) {
+      if (!(kf & KF_ERROR) && !(kf & KF_LEVEL)) {
+        reasons.push(`match(${k})`);
+        scoreRef.score += 6;
+      }
+    }
+    if (depth < 3 && v !== null && typeof v === "object") {
+      visitNestedAnomaly(v, depth + 1, reasons, scoreRef);
+    }
+  }
+}
+
+function scoreItemAnomalyNested(val, depth) {
   const reasons = [];
+  const scoreRef = { score: 0 };
+  visitNestedAnomaly(val, depth, reasons, scoreRef);
+  return scoreRef.score > 0 ? { reasons, score: scoreRef.score } : null;
+}
+
+function scoreItemAnomaly(item, nonNullableKeys) {
+  let reasons = null;
   let score = 0;
+
+  const addReason = (r, pts) => {
+    if (!reasons) reasons = [r];
+    else reasons.push(r);
+    score += pts;
+  };
 
   function visit(val, depth) {
     if (val === null || val === undefined) return;
     if (typeof val === "string") {
-      if (depth === 0 && val.length <= 4000 && ERROR_VAL_RE.test(val) && !BENIGN_ERR_RE.test(val)) {
-        reasons.push("error_text");
-        score += 6;
+      if (depth === 0 && mightContainErrorWord(val)) {
+        addReason("error_text", 6);
       }
       return;
     }
@@ -168,58 +358,58 @@ function scoreItemAnomaly(item, nonNullableKeys) {
     }
     if (typeof val !== "object") return;
 
-    const keys = Object.keys(val);
-    const limit = Math.min(keys.length, 60);
-    for (let i = 0; i < limit; i++) {
-      const k = keys[i];
+    let count = 0;
+    for (const k in val) {
+      if (!Object.hasOwn(val, k)) continue;
+      if (count++ >= 60) break;
       const v = val[k];
 
       if (depth === 0 && v === null && nonNullableKeys && nonNullableKeys.has(k)) {
-        reasons.push(`unexpected_null(${k})`);
-        score += 5;
+        addReason(`unexpected_null(${k})`, 5);
         continue;
       }
 
-      if (STATUS_KEY_RE.test(k)) {
-        const num =
-          typeof v === "number"
-            ? v
-            : typeof v === "string" && /^\d{3}$/.test(v.trim())
-              ? Number(v.trim())
-              : Number.NaN;
+      const kf = getKeyFlags(k);
+      if (kf & KF_STATUS) {
+        let num = Number.NaN;
+        if (typeof v === "number") {
+          num = v;
+        } else if (typeof v === "string" && v.length >= 3) {
+          const vt = v.trim();
+          if (vt.length === 3 && /^\d{3}$/.test(vt)) num = Number(vt);
+        }
         if (Number.isFinite(num) && num >= 400) {
-          reasons.push(`${k}=${num}`);
-          score += 10;
+          addReason(`${k}=${num}`, 10);
         }
-      } else if (k === "code" || k === "errCode" || k === "error_code") {
+      } else if (kf & KF_CODE) {
         if (typeof v === "number" && Number.isFinite(v) && v >= 400 && v < 600) {
-          reasons.push(`${k}=${v}`);
-          score += 8;
-        } else if (typeof v === "string" && /^(?:ERR_|E[A-Z]{3,}|FAIL|FATAL)/i.test(v.trim())) {
-          reasons.push(`${k}=${v.trim()}`);
-          score += 8;
+          addReason(`${k}=${v}`, 8);
+        } else if (typeof v === "string" && v.length >= 3) {
+          const vt = v.trim();
+          if (/^(?:ERR_|E[A-Z]{3,}|FAIL|FATAL)/i.test(vt)) {
+            addReason(`${k}=${vt}`, 8);
+          }
         }
       }
 
-      if (OK_BOOL_KEY_RE.test(k) && v === false) {
-        reasons.push(`${k}=false`);
-        score += 10;
+      if ((kf & KF_OK_BOOL) && v === false) {
+        addReason(`${k}=false`, 10);
       }
 
-      if (ERROR_KEY_RE.test(k) && isNonEmptyErrorValue(v)) {
-        reasons.push(k);
-        score += 10;
+      if ((kf & KF_ERROR) && isNonEmptyErrorValue(v)) {
+        addReason(k, 10);
       }
 
-      if (LEVEL_KEY_RE.test(k) && typeof v === "string" && LEVEL_BAD_VAL_RE.test(v.trim())) {
-        reasons.push(`${k}=${v.trim()}`);
-        score += 10;
+      if ((kf & KF_LEVEL) && typeof v === "string" && v.length >= 3) {
+        const vt = v.trim();
+        if (vt.length >= 3 && LEVEL_BAD_VAL_RE.test(vt)) {
+          addReason(`${k}=${vt}`, 10);
+        }
       }
 
-      if (typeof v === "string" && v.length <= 4000 && ERROR_VAL_RE.test(v) && !BENIGN_ERR_RE.test(v)) {
-        if (!ERROR_KEY_RE.test(k) && !LEVEL_KEY_RE.test(k)) {
-          reasons.push(`match(${k})`);
-          score += 6;
+      if (typeof v === "string" && mightContainErrorWord(v)) {
+        if (!(kf & KF_ERROR) && !(kf & KF_LEVEL)) {
+          addReason(`match(${k})`, 6);
         }
       }
 
@@ -519,12 +709,245 @@ function compactObject(obj, opts, depth) {
   return out;
 }
 
+/**
+ * Fused single-pass schema inference + anomaly scan for arrays <= 50k items.
+ * Falls back to strided analyzeArray + findArrayAnomalies when arr.length > 50k.
+ */
+function analyzeAndFindAnomalies(arr, maxSchemaKeys, headCount, tailCount, maxAnomalyItems) {
+  const total = arr.length;
+  if (total > 50000) {
+    const { schema, nonNullableKeys } = analyzeArray(arr, maxSchemaKeys);
+    const { totalAnomalies, selected } = findArrayAnomalies(
+      arr,
+      nonNullableKeys,
+      headCount,
+      tailCount,
+      maxAnomalyItems
+    );
+    return { schema, totalAnomalies, selected };
+  }
+
+  const typeCounts = {};
+  const fieldMap = new Map();
+  let objectCount = 0;
+  let extraKeyCount = 0;
+  const MAX_TRACKED_KEYS = 80;
+  const maxPossibleRareNulls = Math.max(2, Math.floor(total * 0.15));
+  const wantAnomalies = maxAnomalyItems > 0;
+  const matchByIndex = wantAnomalies ? new Map() : null;
+
+  for (let i = 0; i < total; i++) {
+    const item = arr[i];
+    if (item !== null && typeof item === "object" && !Array.isArray(item)) {
+      typeCounts.object = (typeCounts.object || 0) + 1;
+      objectCount += 1;
+      let reasons = null;
+      let score = 0;
+      let kCount = 0;
+      for (const k in item) {
+        if (!Object.hasOwn(item, k)) continue;
+        const val = item[k];
+        let info = fieldMap.get(k);
+        if (!info) {
+          if (fieldMap.size >= MAX_TRACKED_KEYS) {
+            extraKeyCount += 1;
+          } else {
+            info = { typeMask: 0, extraTypes: null, present: 0, nulls: 0, nullIndices: null };
+            fieldMap.set(k, info);
+          }
+        }
+        const bit = valueTypeBit(val);
+        if (info) {
+          info.present += 1;
+          info.typeMask |= bit;
+          if (bit === TYPE_OTHER) {
+            if (!info.extraTypes) info.extraTypes = new Set();
+            info.extraTypes.add(typeof val);
+          } else if (bit === TYPE_NULL) {
+            info.nulls += 1;
+            if (wantAnomalies && info.nulls <= maxPossibleRareNulls && !(getKeyFlags(k) & KF_ERROR)) {
+              if (!info.nullIndices) info.nullIndices = [i];
+              else info.nullIndices.push(i);
+            } else if (info.nullIndices && info.nulls > maxPossibleRareNulls) {
+              info.nullIndices = null;
+            }
+          }
+        }
+        if (wantAnomalies && kCount < 60) {
+          kCount++;
+          const kf = getKeyFlags(k);
+          if (kf & KF_STATUS) {
+            let num = Number.NaN;
+            if (bit === TYPE_NUMBER) num = val;
+            else if (bit === TYPE_STRING && val.length >= 3) {
+              const vt = val.trim();
+              if (vt.length === 3 && /^\d{3}$/.test(vt)) num = Number(vt);
+            }
+            if (Number.isFinite(num) && num >= 400) {
+              if (!reasons) reasons = [`${k}=${num}`]; else reasons.push(`${k}=${num}`);
+              score += 10;
+            }
+          } else if (kf & KF_CODE) {
+            if (bit === TYPE_NUMBER && Number.isFinite(val) && val >= 400 && val < 600) {
+              if (!reasons) reasons = [`${k}=${val}`]; else reasons.push(`${k}=${val}`);
+              score += 8;
+            } else if (bit === TYPE_STRING && val.length >= 3) {
+              const vt = val.trim();
+              if (/^(?:ERR_|E[A-Z]{3,}|FAIL|FATAL)/i.test(vt)) {
+                if (!reasons) reasons = [`${k}=${vt}`]; else reasons.push(`${k}=${vt}`);
+                score += 8;
+              }
+            }
+          }
+          if ((kf & KF_OK_BOOL) && val === false) {
+            if (!reasons) reasons = [`${k}=false`]; else reasons.push(`${k}=false`);
+            score += 10;
+          }
+          if ((kf & KF_ERROR) && isNonEmptyErrorValue(val)) {
+            if (!reasons) reasons = [k]; else reasons.push(k);
+            score += 10;
+          }
+          if ((kf & KF_LEVEL) && bit === TYPE_STRING && val.length >= 3) {
+            const vt = val.trim();
+            if (vt.length >= 3 && LEVEL_BAD_VAL_RE.test(vt)) {
+              if (!reasons) reasons = [`${k}=${vt}`]; else reasons.push(`${k}=${vt}`);
+              score += 10;
+            }
+          }
+          if (bit === TYPE_STRING && mightContainErrorWord(val)) {
+            if (!(kf & KF_ERROR) && !(kf & KF_LEVEL)) {
+              if (!reasons) reasons = [`match(${k})`]; else reasons.push(`match(${k})`);
+              score += 6;
+            }
+          }
+          if ((bit === TYPE_OBJECT || bit === TYPE_ARRAY) && val !== null) {
+            const subRes = scoreItemAnomalyNested(val, 1);
+            if (subRes) {
+              if (!reasons) reasons = subRes.reasons;
+              else for (const r of subRes.reasons) reasons.push(r);
+              score += subRes.score;
+            }
+          }
+        }
+      }
+      if (wantAnomalies && score > 0) {
+        const uniqueReasons = [];
+        for (const r of reasons) {
+          if (!uniqueReasons.includes(r)) uniqueReasons.push(r);
+          if (uniqueReasons.length >= 4) break;
+        }
+        const isMiddle = i >= headCount && i < total - tailCount;
+        matchByIndex.set(i, {
+          index: i,
+          score: score + (isMiddle ? 1 : 0),
+          reason: uniqueReasons.join(", "),
+          item
+        });
+      }
+    } else {
+      const t = valueType(item);
+      typeCounts[t] = (typeCounts[t] || 0) + 1;
+      if (wantAnomalies) {
+        const res = scoreItemAnomaly(item, null);
+        if (res) {
+          const isMiddle = i >= headCount && i < total - tailCount;
+          matchByIndex.set(i, {
+            index: i,
+            score: res.score + (isMiddle ? 1 : 0),
+            reason: res.reason,
+            item
+          });
+        }
+      }
+    }
+  }
+
+  const nonNullableKeys = new Set();
+  const rescoreIndices = new Set();
+  if (objectCount >= 5) {
+    const maxRareNulls = Math.max(2, Math.floor(objectCount * 0.15));
+    for (const [k, info] of fieldMap.entries()) {
+      if (getKeyFlags(k) & KF_ERROR) continue;
+      const nonNullCount = info.present - info.nulls;
+      if (
+        info.present / objectCount >= 0.8 &&
+        nonNullCount / objectCount >= 0.8 &&
+        info.nulls >= 1 &&
+        info.nulls <= maxRareNulls
+      ) {
+        nonNullableKeys.add(k);
+        if (wantAnomalies && info.nullIndices) {
+          for (const idx of info.nullIndices) rescoreIndices.add(idx);
+        }
+      }
+    }
+  }
+
+  if (wantAnomalies && rescoreIndices.size > 0) {
+    for (const idx of rescoreIndices) {
+      const res = scoreItemAnomaly(arr[idx], nonNullableKeys);
+      if (res) {
+        const isMiddle = idx >= headCount && idx < total - tailCount;
+        matchByIndex.set(idx, {
+          index: idx,
+          score: res.score + (isMiddle ? 1 : 0),
+          reason: res.reason,
+          item: arr[idx]
+        });
+      }
+    }
+  }
+
+  let schema;
+  if (objectCount > 0) {
+    const sortedFields = [...fieldMap.entries()].sort((a, b) => {
+      if (b[1].present !== a[1].present) return b[1].present - a[1].present;
+      return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+    });
+    const shown = sortedFields.slice(0, maxSchemaKeys);
+    schema = {};
+    for (const [k, info] of shown) {
+      const typeStr = formatTypeMask(info.typeMask, info.extraTypes);
+      const missing = Math.max(0, objectCount - info.present);
+      const notes = [];
+      if (info.nulls > 0) notes.push(`null:${info.nulls}`);
+      if (missing > 0) notes.push(`missing:${missing}`);
+      const val = notes.length > 0 ? `${typeStr} (${notes.join(", ")})` : typeStr;
+      if (k === "__proto__") {
+        Object.defineProperty(schema, k, { value: val, enumerable: true, writable: true, configurable: true });
+      } else {
+        schema[k] = val;
+      }
+    }
+    const omittedKeys = sortedFields.length - shown.length + extraKeyCount;
+    if (omittedKeys > 0) {
+      schema["..."] = `+${omittedKeys} more keys`;
+    }
+  } else {
+    schema = { _elementTypes: typeCounts };
+  }
+
+  if (!wantAnomalies || matchByIndex.size === 0) {
+    return { schema, totalAnomalies: 0, selected: [] };
+  }
+  const matches = Array.from(matchByIndex.values());
+  matches.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
+  const selected = matches.slice(0, maxAnomalyItems).sort((a, b) => a.index - b.index);
+  return { schema, totalAnomalies: matches.length, selected };
+}
+
 function buildCrushedArrayNode(arr, opts, depth, isRoot) {
   const total = arr.length;
-  const { schema, nonNullableKeys } = analyzeArray(arr, opts.maxSchemaKeys);
-
   const hCount = Math.min(opts.headItems, total);
   const tCount = Math.min(opts.tailItems, Math.max(0, total - hCount));
+
+  const { schema, totalAnomalies, selected } = analyzeAndFindAnomalies(
+    arr,
+    opts.maxSchemaKeys,
+    hCount,
+    tCount,
+    opts.maxAnomalyItems
+  );
 
   const head = [];
   for (let i = 0; i < hCount; i++) {
@@ -536,14 +959,6 @@ function buildCrushedArrayNode(arr, opts, depth, isRoot) {
   for (let i = tailStart; i < total; i++) {
     tail.push(compactValue(arr[i], opts, depth + 1));
   }
-
-  const { totalAnomalies, selected } = findArrayAnomalies(
-    arr,
-    nonNullableKeys,
-    hCount,
-    tCount,
-    opts.maxAnomalyItems
-  );
 
   const anomalies = selected.map((a) => ({
     index: a.index,

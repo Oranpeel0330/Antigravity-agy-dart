@@ -12,9 +12,11 @@ const ZERO_ERROR_CLAUSE_RE =
   /\b(?:0\s+(?:errors?|fail(?:ed|ures?)?)\b|(?:errors?|fail(?:ed|ures?)?)\s*[:=]?\s*0(?=$|\.(?=\s|$)|\s*[,;)\]\}|/(]|\s+(?:pass(?:ed)?|fail(?:ed|ures?)?|errors?|warnings?|skipped?|ignored|todo|total|ok|tests?|suites?|assertions?|duration)\b|\s*$))/gi;
 const FAILURE_EXCERPT_TIMEOUT_RE = /\btimed\s+out\b/i;
 
+const ANCHOR_HINT_RE = /err|fai|fat|pan|exc|tra|eno|eac|eco|not|seg|tim|[✖✗]/gi;
+
 export function isFailureAnchorLine(line, { includeTimeout = false } = {}) {
   if (typeof line !== "string" || !line.trim()) return false;
-  const cleaned = line.replace(ZERO_ERROR_CLAUSE_RE, " ");
+  const cleaned = line.indexOf("0") !== -1 ? line.replace(ZERO_ERROR_CLAUSE_RE, " ") : line;
   if (!cleaned.trim()) return false;
   return (
     FAIL_ERROR_LINE_RE.test(cleaned) ||
@@ -59,24 +61,54 @@ export function compactFailureWithErrorAnchors(text, maxBytes) {
   if (!text || typeof text !== "string" || !Number.isFinite(maxBytes) || maxBytes < 450) {
     return null;
   }
-  const normalized = text.includes("\r") ? text.replace(/\r\n/g, "\n").replace(/\r/g, "\n") : text;
-  if (Buffer.byteLength(normalized, "utf8") <= maxBytes) {
-    return normalized;
+  const normalized = text.indexOf("\r") !== -1 ? text.replace(/\r\n/g, "\n").replace(/\r/g, "\n") : text;
+  if (normalized.length * 3 <= maxBytes || Buffer.byteLength(normalized, "utf8") <= maxBytes) {
+    if (Buffer.byteLength(normalized, "utf8") <= maxBytes) {
+      return normalized;
+    }
   }
 
-  const lines = normalized.split("\n");
-  if (lines.length < 10) {
+  // Zero-split line-span index: record [start, end) without materializing every line string
+  const lineStarts = [0];
+  const normLen = normalized.length;
+  let nlPos = normalized.indexOf("\n", 0);
+  while (nlPos !== -1) {
+    lineStarts.push(nlPos + 1);
+    nlPos = normalized.indexOf("\n", nlPos + 1);
+  }
+  const numLines = lineStarts.length;
+  if (numLines < 10) {
     return null;
   }
 
-  // 1. Locate error anchor lines (stripping zero-count clauses like "0 failed" / "0 errors" / "fail 0")
+  const getLineEnd = (idx) => (idx + 1 < numLines ? lineStarts[idx + 1] - 1 : normLen);
+  const getLine = (idx) => normalized.slice(lineStarts[idx], getLineEnd(idx));
+  const offsetToLine = (pos) => {
+    let lo = 0;
+    let hi = numLines - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid] <= pos) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+
+  // 1. Locate error anchor lines using fast pre-filter regex so non-matching lines are never sliced
   const anchors = [];
   const anchorSet = new Set();
-  for (let i = 0; i < lines.length; i++) {
-    if (isFailureAnchorLine(lines[i], { includeTimeout: true })) {
-      anchors.push(i);
-      anchorSet.add(i);
+  ANCHOR_HINT_RE.lastIndex = 0;
+  let hintMatch;
+  while ((hintMatch = ANCHOR_HINT_RE.exec(normalized)) !== null) {
+    const lineIdx = offsetToLine(hintMatch.index);
+    const lineEnd = getLineEnd(lineIdx);
+    if (!anchorSet.has(lineIdx)) {
+      if (isFailureAnchorLine(normalized.slice(lineStarts[lineIdx], lineEnd), { includeTimeout: true })) {
+        anchors.push(lineIdx);
+        anchorSet.add(lineIdx);
+      }
     }
+    ANCHOR_HINT_RE.lastIndex = lineEnd + 1;
   }
   if (anchors.length === 0) {
     return null;
@@ -87,7 +119,7 @@ export function compactFailureWithErrorAnchors(text, maxBytes) {
   const blocks = [];
   for (const a of anchors) {
     const start = Math.max(0, a - CTX_RADIUS);
-    const end = Math.min(lines.length - 1, a + CTX_RADIUS);
+    const end = Math.min(numLines - 1, a + CTX_RADIUS);
     if (blocks.length > 0 && start <= blocks[blocks.length - 1].end + 1) {
       const prev = blocks[blocks.length - 1];
       prev.end = Math.max(prev.end, end);
@@ -118,7 +150,7 @@ export function compactFailureWithErrorAnchors(text, maxBytes) {
   };
 
   const trySelectLine = (idx, budgetCap, prio, { allowClip = false, maxLineShare = 0, fromTail = false } = {}) => {
-    if (idx < 0 || idx >= lines.length) return false;
+    if (idx < 0 || idx >= numLines) return false;
     if (chosen.has(idx)) {
       const existing = chosen.get(idx);
       if (prio < existing.prio) existing.prio = prio;
@@ -126,7 +158,7 @@ export function compactFailureWithErrorAnchors(text, maxBytes) {
     }
     const rem = budgetCap - usedBytes;
     if (rem < 2) return false;
-    const raw = lines[idx];
+    const raw = getLine(idx);
     const rawBytes = Buffer.byteLength(raw, "utf8") + 1;
     const effectiveLineCap =
       allowClip && maxLineShare > 0 ? Math.min(rem - 1, Math.max(120, maxLineShare)) : rem - 1;
@@ -164,7 +196,7 @@ export function compactFailureWithErrorAnchors(text, maxBytes) {
       if (rem < 24) break;
       const lineShare = Math.min(rem - 1, Math.max(160, Math.floor(allocBudget * 0.65)));
       const effPrio =
-        fromTail && (anchorSet.has(i) || i === lines.length - 1) ? Math.min(prio, 2) : prio;
+        fromTail && (anchorSet.has(i) || i === numLines - 1) ? Math.min(prio, 2) : prio;
       if (!trySelectLine(i, cap, effPrio, { allowClip: !addedAny || rem >= 96, maxLineShare: lineShare, fromTail })) {
         break;
       }
@@ -207,11 +239,11 @@ export function compactFailureWithErrorAnchors(text, maxBytes) {
   const contentBudget = Math.max(220, maxBytes - BASE_MARKER_RESERVE);
 
   // Priority A: Tail exit/test summary (last 15 lines, up to 24% of budget)
-  const tailStart = Math.max(0, lines.length - 15);
-  addRangeWithBudget(tailStart, lines.length - 1, Math.floor(contentBudget * 0.24), 3, true);
+  const tailStart = Math.max(0, numLines - 15);
+  addRangeWithBudget(tailStart, numLines - 1, Math.floor(contentBudget * 0.24), 3, true);
 
   // Priority B: Head command overview (first 6 lines, up to 12% of budget)
-  const headEnd = Math.min(lines.length - 1, 5);
+  const headEnd = Math.min(numLines - 1, 5);
   addRangeWithBudget(0, headEnd, Math.floor(contentBudget * 0.12), 5, false);
 
   // Priority C: Error anchor blocks (first root-cause block + last error block + intermediate blocks)
@@ -252,7 +284,7 @@ export function compactFailureWithErrorAnchors(text, maxBytes) {
   // Priority D: Expand tail context upward if substantial unused budget remains
   const unusedBudget = contentBudget - usedBytes;
   if (unusedBudget > 400) {
-    addRangeWithBudget(Math.max(0, lines.length - 60), lines.length - 1, unusedBudget, 7, true);
+    addRangeWithBudget(Math.max(0, numLines - 60), numLines - 1, unusedBudget, 7, true);
   }
 
   if (chosen.size === 0) {
@@ -273,8 +305,8 @@ export function compactFailureWithErrorAnchors(text, maxBytes) {
       outParts.push(chosen.get(idx).text);
     }
     const lastChosen = sortedIdx[sortedIdx.length - 1];
-    if (lastChosen < lines.length - 1) {
-      outParts.push(markerStr(lines.length - 1 - lastChosen));
+    if (lastChosen < numLines - 1) {
+      outParts.push(markerStr(numLines - 1 - lastChosen));
     }
     return outParts.join("\n");
   };

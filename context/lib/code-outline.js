@@ -1,18 +1,35 @@
 import path from "node:path";
 import { redactSecrets } from "./security.js";
 export const OUTLINE_SCHEMA_VERSION = 3;
+function isWsCode(c) {
+  return c === 32 || (c >= 9 && c <= 13) || (c >= 128 && /\s/.test(String.fromCharCode(c)));
+}
+function isIdentCode(c) {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36;
+}
+function isRegexPrefixPunctCode(c) {
+  // "=(,:![&|?{};~+-*%^<>"
+  return (
+    c === 61 || c === 40 || c === 44 || c === 58 || c === 33 || c === 91 ||
+    c === 38 || c === 124 || c === 63 || c === 123 || c === 125 || c === 59 ||
+    c === 126 || c === 43 || c === 45 || c === 42 || c === 37 || c === 94 ||
+    c === 60 || c === 62
+  );
+}
 function isRegexStartContext(line, slashIdx) {
   let j = slashIdx - 1;
-  while (j >= 0 && /\s/.test(line[j])) j--;
+  while (j >= 0 && isWsCode(line.charCodeAt(j))) j--;
   if (j < 0) return true;
-  const prev = line[j];
-  if ("=(,:![&|?{};~+-*%^<>".includes(prev)) return true;
+  const prev = line.charCodeAt(j);
+  if (isRegexPrefixPunctCode(prev)) return true;
   let k = j;
-  while (k >= 0 && /[A-Za-z0-9_$]/.test(line[k])) k--;
+  while (k >= 0 && isIdentCode(line.charCodeAt(k))) k--;
+  const len = j - k;
+  if (len < 2 || len > 6) return false;
   const word = line.slice(k + 1, j + 1);
   return word === "return" || word === "case" || word === "throw" || word === "in" || word === "of" || word === "typeof" || word === "void" || word === "delete" || word === "new";
 }
-function scanBracesOnLine(line, state, lang, ignoreBracesInParensBeforeOpen = false, alreadySeenOpen = false) {
+function scanBracesOnLine(line, state, lang, ignoreBracesInParensBeforeOpen = false, alreadySeenOpen = false, out = null) {
   let open = 0;
   let close = 0;
   let openParen = 0;
@@ -24,12 +41,17 @@ function scanBracesOnLine(line, state, lang, ignoreBracesInParensBeforeOpen = fa
   let inRegex = false;
   let inRegexClass = false;
   let escape = false;
-  let lastCodeChar = "";
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    const next = line[i + 1];
+  let lastCodeChar = 0;
+  const isJs = lang === "js";
+  const isJsOrC = isJs || lang === "c";
+  const isShell = lang === "shell";
+  const isJson = lang === "json";
+  const len = line.length;
+  for (let i = 0; i < len; i++) {
+    const ch = line.charCodeAt(i);
+    const next = i + 1 < len ? line.charCodeAt(i + 1) : -1;
     if (state.inBlockComment) {
-      if (ch === "*" && next === "/") {
+      if (ch === 42 && next === 47) { // */
         state.inBlockComment = false;
         i++;
       }
@@ -40,25 +62,25 @@ function scanBracesOnLine(line, state, lang, ignoreBracesInParensBeforeOpen = fa
       continue;
     }
     if (inRegex) {
-      if (ch === "\\") {
+      if (ch === 92) { // \
         escape = true;
-      } else if (ch === "[") {
+      } else if (ch === 91) { // [
         inRegexClass = true;
-      } else if (ch === "]") {
+      } else if (ch === 93) { // ]
         inRegexClass = false;
-      } else if (ch === "/" && !inRegexClass) {
+      } else if (ch === 47 && !inRegexClass) { // /
         inRegex = false;
-        lastCodeChar = "/";
+        lastCodeChar = 47;
       }
       continue;
     }
     if (state.inBacktick) {
-      if (lang === "js" && ch === "\\") {
+      if (isJs && ch === 92) { // \
         escape = true;
-      } else if (ch === "`") {
+      } else if (ch === 96) { // `
         state.inBacktick = false;
-        lastCodeChar = "`";
-      } else if (lang === "js" && ch === "$" && next === "{") {
+        lastCodeChar = 96;
+      } else if (isJs && ch === 36 && next === 123) { // ${
         state.inBacktick = false;
         state.templateExprStack.push(0);
         i++;
@@ -66,54 +88,64 @@ function scanBracesOnLine(line, state, lang, ignoreBracesInParensBeforeOpen = fa
       continue;
     }
     if (inSingle) {
-      if (ch === "\\") escape = true;
-      else if (ch === "'") {
+      if (ch === 92) escape = true;
+      else if (ch === 39) { // '
         inSingle = false;
-        lastCodeChar = "'";
+        lastCodeChar = 39;
       }
       continue;
     }
     if (inDouble) {
-      if (ch === "\\") escape = true;
-      else if (ch === '"') {
+      if (ch === 92) escape = true;
+      else if (ch === 34) { // "
         inDouble = false;
-        lastCodeChar = '"';
+        lastCodeChar = 34;
       }
       continue;
     }
-    if (lang === "shell" && ch === "#") break;
-    if ((lang === "js" || lang === "c") && ch === "/" && next === "/") break;
-    if ((lang === "js" || lang === "c") && ch === "/" && next === "*") {
-      state.inBlockComment = true;
-      i++;
+    if (isShell && ch === 35) break; // #
+    if (ch > 47 && ch < 123 && ch !== 96) {
+      if (ch !== 59) lastCodeChar = ch;
+      else lastCodeChar = 59;
       continue;
     }
-    if (lang === "js" && ch === "/" && next !== "/" && next !== "*" && isRegexStartContext(line, i)) {
-      inRegex = true;
-      inRegexClass = false;
+    if (ch === 32) continue;
+    if (isJsOrC && ch === 47) { // '/'
+      if (next === 47) break; // //
+      if (next === 42) { // /*
+        state.inBlockComment = true;
+        i++;
+        continue;
+      }
+      if (isJs && isRegexStartContext(line, i)) {
+        inRegex = true;
+        inRegexClass = false;
+        continue;
+      }
+      lastCodeChar = 47;
       continue;
     }
-    if (ch === "'" && lang !== "json") {
+    if (ch === 39 && !isJson) { // '
       inSingle = true;
       continue;
     }
-    if (ch === '"') {
+    if (ch === 34) { // "
       inDouble = true;
       continue;
     }
-    if (ch === "`" && (lang === "js" || lang === "c")) {
+    if (ch === 96 && isJsOrC) { // `
       state.inBacktick = true;
       continue;
     }
-    if (ch === "{") {
+    if (ch === 123) { // {
       if (state.templateExprStack.length > 0) {
         state.templateExprStack[state.templateExprStack.length - 1] += 1;
       } else if (!(ignoreBracesInParensBeforeOpen && !seenOpen && parenDepth > 0)) {
         open++;
         seenOpen = true;
       }
-      lastCodeChar = "{";
-    } else if (ch === "}") {
+      lastCodeChar = 123;
+    } else if (ch === 125) { // }
       if (state.templateExprStack.length > 0) {
         const top = state.templateExprStack[state.templateExprStack.length - 1];
         if (top === 0) {
@@ -125,28 +157,31 @@ function scanBracesOnLine(line, state, lang, ignoreBracesInParensBeforeOpen = fa
       } else if (!(ignoreBracesInParensBeforeOpen && !seenOpen && parenDepth > 0)) {
         close++;
       }
-      lastCodeChar = "}";
-    } else if (ch === "(") {
+      lastCodeChar = 125;
+    } else if (ch === 40) { // (
       openParen++;
       parenDepth++;
-      lastCodeChar = "(";
-    } else if (ch === ")") {
+      lastCodeChar = 40;
+    } else if (ch === 41) { // )
       closeParen++;
       parenDepth = Math.max(0, parenDepth - 1);
-      lastCodeChar = ")";
-    } else if (!/\s/.test(ch)) {
+      lastCodeChar = 41;
+    } else if (!(ch >= 9 && ch <= 13) && (ch < 128 || !/\s/.test(line[i]))) {
       lastCodeChar = ch;
     }
   }
   state.parenDepth = parenDepth;
-  return {
-    open,
-    close,
-    openParen,
-    closeParen,
-    endsWithSemi: lastCodeChar === ";",
-    lastCodeChar
-  };
+  const res = out || {};
+  res.open = open;
+  res.close = close;
+  res.openParen = openParen;
+  res.closeParen = closeParen;
+  res.endsWithSemi = lastCodeChar === 59;
+  if (!out) {
+    res.lastCodeChar = lastCodeChar === 0 ? "" : String.fromCharCode(lastCodeChar);
+  }
+  res.lastCodeCharCode = lastCodeChar;
+  return res;
 }
 function findBraceBlockEnd(lines, startIdx, lang = "c") {
   let depth = 0;
@@ -157,36 +192,53 @@ function findBraceBlockEnd(lines, startIdx, lang = "c") {
     inBacktick: false,
     parenDepth: 0
   };
+  const scanOut = {};
+  const isJs = lang === "js";
   const maxScan = Math.min(lines.length, startIdx + 2e3);
   for (let i = startIdx; i < maxScan; i++) {
-    const { open, close, endsWithSemi, lastCodeChar } = scanBracesOnLine(
-      lines[i],
-      state,
-      lang,
-      lang === "js",
-      seenOpen
-    );
-    if (open > 0) seenOpen = true;
-    depth += open - close;
+    const line = lines[i];
+    if (state.inBlockComment) {
+      if (line.indexOf("*/") === -1) continue;
+    } else if (state.inBacktick) {
+      if (line.indexOf("`") === -1 && line.indexOf("${") === -1) continue;
+    }
+    scanBracesOnLine(line, state, lang, isJs, seenOpen, scanOut);
+    if (scanOut.open > 0) seenOpen = true;
+    depth += scanOut.open - scanOut.close;
     if (seenOpen && depth <= 0) {
-      if (lang === "js" && i <= startIdx + 16) {
-        if (lastCodeChar === "}" && /\)\s*:\s*\{/.test(lines.slice(startIdx, i + 1).join(" "))) {
-          const next = lines.slice(i + 1, maxScan).find(line => line.trim());
-          if (/^\s*(?:=>\s*)?\{/.test(next || "")) {
+      if (isJs && i <= startIdx + 16) {
+        const lastCode = scanOut.lastCodeCharCode;
+        if (lastCode === 125 && /\)\s*:\s*\{/.test(lines.slice(startIdx, i + 1).join(" "))) {
+          let nextNonEmpty = "";
+          for (let ni = i + 1; ni < maxScan; ni++) {
+            if (lines[ni].trim()) {
+              nextNonEmpty = lines[ni];
+              break;
+            }
+          }
+          if (/^\s*(?:=>\s*)?\{/.test(nextNonEmpty)) {
             seenOpen = false;
             continue;
           }
         }
-        const headerHasGeneric = lines.slice(startIdx, i + 1).some((l) => l.includes("<"));
-        let isGenericContinuation = lastCodeChar === ">" || (state.parenDepth ?? 0) > 0;
-        if (!isGenericContinuation && headerHasGeneric) {
-          if (lastCodeChar === ",") {
-            isGenericContinuation = true;
-          } else {
-            let nextIdx = i + 1;
-            while (nextIdx < maxScan && !lines[nextIdx].trim()) nextIdx++;
-            if (nextIdx < maxScan && lines[nextIdx].trim().startsWith(">")) {
+        let isGenericContinuation = lastCode === 62 || state.parenDepth > 0; // '>'
+        if (!isGenericContinuation) {
+          let headerHasGeneric = false;
+          for (let k = startIdx; k <= i; k++) {
+            if (lines[k].indexOf("<") !== -1) {
+              headerHasGeneric = true;
+              break;
+            }
+          }
+          if (headerHasGeneric) {
+            if (lastCode === 44) { // ','
               isGenericContinuation = true;
+            } else {
+              let nextIdx = i + 1;
+              while (nextIdx < maxScan && !lines[nextIdx].trim()) nextIdx++;
+              if (nextIdx < maxScan && lines[nextIdx].trim().startsWith(">")) {
+                isGenericContinuation = true;
+              }
             }
           }
         }
@@ -198,7 +250,7 @@ function findBraceBlockEnd(lines, startIdx, lang = "c") {
       }
       return i + 1;
     }
-    if (!seenOpen && (state.parenDepth ?? 0) <= 0 && endsWithSemi) {
+    if (!seenOpen && state.parenDepth <= 0 && scanOut.endsWithSemi) {
       return i + 1;
     }
     if (!seenOpen && i > startIdx + 40) {
@@ -284,63 +336,58 @@ function hasArrowOrBraceWithin(lines, startIdx, maxLookahead = 12) {
   }
   return { hasArrow, hasBrace: false };
 }
+const TSJS_CLASS_RE = /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/;
+const TSJS_IFACE_RE = /^(?:export\s+)?(?:declare\s+)?interface\s+([A-Za-z_$][\w$]*)/;
+const TSJS_TYPE_RE = /^(?:export\s+)?(?:declare\s+)?type\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*=/;
+const TSJS_ENUM_RE = /^(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+([A-Za-z_$][\w$]*)/;
+const TSJS_FUNC_RE = /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)/;
+const TSJS_VAR_FN_RE = /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>)/;
+const TSJS_PATTERNS = [
+  { re: TSJS_CLASS_RE, kind: "class", nameGroup: 1 },
+  { re: TSJS_IFACE_RE, kind: "interface", nameGroup: 1 },
+  { re: TSJS_TYPE_RE, kind: "type", nameGroup: 1 },
+  { re: TSJS_ENUM_RE, kind: "enum", nameGroup: 1 },
+  { re: TSJS_FUNC_RE, kind: "function", nameGroup: 1 },
+  { re: TSJS_VAR_FN_RE, kind: "function", nameGroup: 1 }
+];
+// Map first character code at column 0 to subset of TSJS_PATTERNS indices
+const TSJS_COL0_PATTERN_MASK = new Map([
+  [97, [0, 4]],          // 'a': abstract class, async function
+  [99, [0, 3, 5]],       // 'c': class, const enum, const fn
+  [100, [0, 1, 2, 3, 4]],// 'd': declare ...
+  [101, [0, 1, 2, 3, 4, 5]], // 'e': export ..., enum
+  [102, [4]],            // 'f': function
+  [105, [1]],            // 'i': interface
+  [108, [5]],            // 'l': let
+  [116, [2]],            // 't': type
+  [118, [5]]             // 'v': var
+]);
+const TSJS_MULTILINE_ARROW_RE = /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?\(/;
+const TSJS_METHOD_HEADER_RE = /^([ \t]{1,4})(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(/;
+const TSJS_CONTROL_KEYWORDS = /* @__PURE__ */ new Set([
+  "if",
+  "for",
+  "while",
+  "switch",
+  "catch",
+  "else",
+  "try",
+  "return",
+  "new",
+  "throw",
+  "await",
+  "super",
+  "typeof",
+  "delete"
+]);
+const TSJS_ROUTE_RE = /^[ \t]{1,6}(?:app|router|server|fastify)\.(get|post|put|patch|delete|all|route)\s*(?:<[^>]*>)?\s*\(\s*['"`]([^'"`]+)['"`]/;
+const TSJS_SUITE_RE = /^(?:describe|suite)(?:\.(?:only|skip|concurrent|serial|sequential|todo))*(?:\.each\s*\([^\n]*?\))?\s*\(\s*['"`]([^'"`]+)['"`]/;
+const TSJS_TEST_RE = /^[ \t]{0,4}(?:it|test)(?:\.(?:only|skip|concurrent|serial|sequential|todo))*(?:\.each\s*\([^\n]*?\))?\s*\(\s*['"`]([^'"`]+)['"`]/;
+
 function extractTsJsSymbols(lines) {
   const symbols = [];
   const first = lines.find(line => /^(?!\/\/|\/\*|\*|$)/.test(line.trim()) && line.trim());
   const wrapped = /^\s*(?:\(function|!function|\(\(\)\s*=>)/.test(first || "");
-  const patterns = [
-    {
-      re: /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/,
-      kind: "class",
-      nameGroup: 1
-    },
-    {
-      re: /^(?:export\s+)?(?:declare\s+)?interface\s+([A-Za-z_$][\w$]*)/,
-      kind: "interface",
-      nameGroup: 1
-    },
-    {
-      re: /^(?:export\s+)?(?:declare\s+)?type\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*=/,
-      kind: "type",
-      nameGroup: 1
-    },
-    {
-      re: /^(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+([A-Za-z_$][\w$]*)/,
-      kind: "enum",
-      nameGroup: 1
-    },
-    {
-      re: /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)/,
-      kind: "function",
-      nameGroup: 1
-    },
-    {
-      re: /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>)/,
-      kind: "function",
-      nameGroup: 1
-    }
-  ];
-  const multilineArrowStartRe = /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?\(/;
-  const methodHeaderRe = /^([ \t]{1,4})(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(/;
-  const controlKeywords = /* @__PURE__ */ new Set([
-    "if",
-    "for",
-    "while",
-    "switch",
-    "catch",
-    "else",
-    "try",
-    "return",
-    "new",
-    "throw",
-    "await",
-    "super",
-    "typeof",
-    "delete"
-  ]);
-  const routeRegisterRe = /^[ \t]{1,6}(?:app|router|server|fastify)\.(get|post|put|patch|delete|all|route)\s*(?:<[^>]*>)?\s*\(\s*['"`]([^'"`]+)['"`]/;
-  const testSuiteRe = /^(?:describe|suite)(?:\.(?:only|skip|concurrent|serial|sequential|todo))*(?:\.each\s*\([^\n]*?\))?\s*\(\s*['"`]([^'"`]+)['"`]/;
-  const testCaseRe = /^[ \t]{0,4}(?:it|test)(?:\.(?:only|skip|concurrent|serial|sequential|todo))*(?:\.each\s*\([^\n]*?\))?\s*\(\s*['"`]([^'"`]+)['"`]/;
   let currentClassEnd = -1;
   let currentClassIndent = -1;
   let currentFnEnd = -1;
@@ -350,41 +397,84 @@ function extractTsJsSymbols(lines) {
     templateExprStack: [],
     inBacktick: false
   };
+  const scanOut = {};
   for (let i = 0; i < lines.length; i++) {
-    const line = wrapped ? lines[i].replace(/^ {1,4}/, "") : lines[i];
+    const rawLine = lines[i];
+    const line = wrapped ? rawLine.replace(/^ {1,4}/, "") : rawLine;
     const wasInComment = commentState.inBlockComment;
     const wasInBacktick = commentState.inBacktick;
-    scanBracesOnLine(line, commentState, "js");
-    if (wasInComment || wasInBacktick) continue;
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) {
+    if (wasInComment) {
+      if (line.indexOf("*/") !== -1) {
+        scanBracesOnLine(line, commentState, "js", false, false, scanOut);
+      }
       continue;
     }
+    if (wasInBacktick) {
+      if (line.indexOf("`") !== -1 || line.indexOf("${") !== -1) {
+        scanBracesOnLine(line, commentState, "js", false, false, scanOut);
+      }
+      continue;
+    }
+    if (
+      commentState.templateExprStack.length > 0 ||
+      line.indexOf("/*") !== -1 ||
+      line.indexOf("`") !== -1
+    ) {
+      scanBracesOnLine(line, commentState, "js", false, false, scanOut);
+    }
+
+    const len = line.length;
+    if (len === 0) continue;
+    const c0 = line.charCodeAt(0);
+    let ws = 0;
+    while (ws < len && (line.charCodeAt(ws) === 32 || line.charCodeAt(ws) === 9)) ws++;
+    if (ws === len) continue;
+    const firstNonWs = line.charCodeAt(ws);
+    if (firstNonWs === 42) continue; // '*'
+    if (firstNonWs === 47 && ws + 1 < len) {
+      const n1 = line.charCodeAt(ws + 1);
+      if (n1 === 47 || n1 === 42) continue; // '//' or '/*'
+    }
+    if (ws === 0 && isWsCode(firstNonWs)) {
+      if (!line.trim()) continue;
+    }
+
     let matchedTop = false;
-    if (!line.startsWith(" ") && !line.startsWith("	")) {
-      for (const p of patterns) {
-        const m = p.re.exec(line);
-        if (m && m[p.nameGroup]) {
-          const endLine = p.kind === "type" ? findTypeAliasEnd(lines, i) : findBraceBlockEnd(lines, i, "js");
-          symbols.push({
-            kind: p.kind,
-            name: m[p.nameGroup],
-            startLine: i + 1,
-            endLine,
-            depth: 0
-          });
-          if (p.kind === "class") {
-            currentClassEnd = endLine;
-            currentClassIndent = -1;
-          } else if (p.kind === "function" && endLine - (i + 1) >= 40) {
-            currentFnEnd = endLine;
+    if (c0 !== 32 && c0 !== 9) {
+      const patternIdxs = TSJS_COL0_PATTERN_MASK.get(c0);
+      if (patternIdxs !== undefined) {
+        for (let pi = 0; pi < patternIdxs.length; pi++) {
+          const idx = patternIdxs[pi];
+          if (idx === 5 && line.indexOf("=>") === -1 && line.indexOf("function") === -1) continue;
+          const p = TSJS_PATTERNS[idx];
+          const m = p.re.exec(line);
+          if (m && m[p.nameGroup]) {
+            const endLine = p.kind === "type" ? findTypeAliasEnd(lines, i) : findBraceBlockEnd(lines, i, "js");
+            symbols.push({
+              kind: p.kind,
+              name: m[p.nameGroup],
+              startLine: i + 1,
+              endLine,
+              depth: 0
+            });
+            if (p.kind === "class") {
+              currentClassEnd = endLine;
+              currentClassIndent = -1;
+            } else if (p.kind === "function" && endLine - (i + 1) >= 40) {
+              currentFnEnd = endLine;
+            }
+            matchedTop = true;
+            break;
           }
-          matchedTop = true;
-          break;
         }
       }
-      if (!matchedTop) {
-        const ma = multilineArrowStartRe.exec(line);
+      if (
+        !matchedTop &&
+        (c0 === 101 || c0 === 99 || c0 === 108 || c0 === 118) &&
+        line.indexOf("=") !== -1 &&
+        line.indexOf("(") !== -1
+      ) {
+        const ma = TSJS_MULTILINE_ARROW_RE.exec(line);
         if (ma && ma[1]) {
           const { hasArrow } = hasArrowOrBraceWithin(lines, i, 12);
           if (hasArrow) {
@@ -403,8 +493,8 @@ function extractTsJsSymbols(lines) {
           }
         }
       }
-      if (!matchedTop) {
-        const ms = testSuiteRe.exec(line);
+      if (!matchedTop && (c0 === 100 || c0 === 115)) {
+        const ms = TSJS_SUITE_RE.exec(line);
         if (ms && ms[1]) {
           const endLine = findParenCallEnd(lines, i);
           symbols.push({
@@ -419,50 +509,57 @@ function extractTsJsSymbols(lines) {
         }
       }
     }
+
     if (!matchedTop && i + 1 <= currentClassEnd) {
-      const mm = methodHeaderRe.exec(line);
-      if (mm && mm[1] && mm[2] && !controlKeywords.has(mm[2])) {
-        const indentWidth = mm[1].replace(/\t/g, "  ").length;
-        if (currentClassIndent === -1) {
-          currentClassIndent = indentWidth;
-        }
-        if (indentWidth === currentClassIndent) {
-          const { hasBrace } = hasArrowOrBraceWithin(lines, i, 10);
-          if (hasBrace) {
-            const endLine = findBraceBlockEnd(lines, i, "js");
-            symbols.push({
-              kind: "method",
-              name: mm[2],
-              startLine: i + 1,
-              endLine,
-              depth: 1
-            });
+      if (ws >= 1 && ws <= 4 && (isIdentCode(firstNonWs))) {
+        const mm = TSJS_METHOD_HEADER_RE.exec(line);
+        if (mm && mm[1] && mm[2] && !TSJS_CONTROL_KEYWORDS.has(mm[2])) {
+          const indentWidth = mm[1].indexOf("\t") !== -1 ? mm[1].replace(/\t/g, "  ").length : mm[1].length;
+          if (currentClassIndent === -1) {
+            currentClassIndent = indentWidth;
+          }
+          if (indentWidth === currentClassIndent) {
+            const { hasBrace } = hasArrowOrBraceWithin(lines, i, 10);
+            if (hasBrace) {
+              const endLine = findBraceBlockEnd(lines, i, "js");
+              symbols.push({
+                kind: "method",
+                name: mm[2],
+                startLine: i + 1,
+                endLine,
+                depth: 1
+              });
+            }
           }
         }
       }
     } else if (!matchedTop && i + 1 <= currentFnEnd) {
-      const mr = routeRegisterRe.exec(line);
-      if (mr && mr[1] && mr[2]) {
-        const endLine = findParenCallEnd(lines, i);
-        symbols.push({
-          kind: "route",
-          name: `${mr[1].toUpperCase()} ${mr[2]}`,
-          startLine: i + 1,
-          endLine,
-          depth: 1
-        });
+      if (ws >= 1 && ws <= 6 && (firstNonWs === 97 || firstNonWs === 114 || firstNonWs === 115 || firstNonWs === 102)) {
+        const mr = TSJS_ROUTE_RE.exec(line);
+        if (mr && mr[1] && mr[2]) {
+          const endLine = findParenCallEnd(lines, i);
+          symbols.push({
+            kind: "route",
+            name: `${mr[1].toUpperCase()} ${mr[2]}`,
+            startLine: i + 1,
+            endLine,
+            depth: 1
+          });
+        }
       }
     } else if (!matchedTop) {
-      const mt = testCaseRe.exec(line);
-      if (mt && mt[1]) {
-        const endLine = findParenCallEnd(lines, i);
-        symbols.push({
-          kind: "test",
-          name: mt[1].slice(0, 64),
-          startLine: i + 1,
-          endLine,
-          depth: i + 1 <= currentSuiteEnd ? 1 : 0
-        });
+      if (ws <= 4 && (firstNonWs === 105 || firstNonWs === 116)) {
+        const mt = TSJS_TEST_RE.exec(line);
+        if (mt && mt[1]) {
+          const endLine = findParenCallEnd(lines, i);
+          symbols.push({
+            kind: "test",
+            name: mt[1].slice(0, 64),
+            startLine: i + 1,
+            endLine,
+            depth: i + 1 <= currentSuiteEnd ? 1 : 0
+          });
+        }
       }
     }
   }
@@ -2305,42 +2402,178 @@ function selectOutlineSymbols(symbols, limit) {
   return [...keptIndices].sort((a, b) => a - b).map((idx) => symbols[idx]);
 }
 
+const MAYBE_SECRET_RE = /(?:-----BEGIN|sk-|_live_|gh[pousr]_|github_pat_|AIza|AKIA|ASIA|xox[baprs]-|hf_|npm_|pypi-|bearer\s|eyJ|:\/\/|[=:].{12})/i;
+
 function compactSignature(symbol, lines) {
-  const header = lines.slice(symbol.startLine - 1, Math.min(symbol.endLine, symbol.startLine + 7))
-    .map(line => line.slice(0, 2048)).join("\n");
+  const maxEnd = Math.min(symbol.endLine, symbol.startLine + 7);
+  const startIdx = symbol.startLine - 1;
+  let header = lines[startIdx].length > 2048 ? lines[startIdx].slice(0, 2048) : lines[startIdx];
+  for (let li = startIdx + 1; li < maxEnd; li++) {
+    const l = lines[li];
+    header += "\n" + (l.length > 2048 ? l.slice(0, 2048) : l);
+  }
   const nameOffset = header.indexOf(symbol.name);
   if (nameOffset < 0) return;
   const source = header.slice(nameOffset + symbol.name.length);
-  // Preserve quoted literals while discarding comments. Balance parentheses first:
-  // braces inside destructuring and callbacks are part of the parameter list.
-  const tokens = source.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60|\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|#[^\n]*|\s+|=>|->|./g) || [];
-  let params = "", depth = 0, cursor = 0;
-  for (; cursor < tokens.length; cursor++) {
-    const t = tokens[cursor];
-    if (/^(?:\/\/|\/\*|#)/.test(t)) continue;
-    if (!depth && t !== "(") continue;
-    params += t.trim() ? t : " ";
-    if (t === "(") depth++;
-    else if (t === ")" && --depth === 0) { cursor++; break; }
+  const sLen = source.length;
+  // Fast scan preserving quoted literals & discarding comments while balancing parentheses
+  let params = "";
+  let depth = 0;
+  let i = 0;
+  let pendingSpace = false;
+  while (i < sLen) {
+    const c = source.charCodeAt(i);
+    // Comments: //, /*, #
+    if (c === 47 && i + 1 < sLen) {
+      const n = source.charCodeAt(i + 1);
+      if (n === 47) {
+        const nl = source.indexOf("\n", i + 2);
+        i = nl === -1 ? sLen : nl;
+        continue;
+      }
+      if (n === 42) {
+        const endC = source.indexOf("*/", i + 2);
+        i = endC === -1 ? sLen : endC + 2;
+        continue;
+      }
+    }
+    if (c === 35) {
+      const nl = source.indexOf("\n", i + 1);
+      i = nl === -1 ? sLen : nl;
+      continue;
+    }
+    // Quoted literals: ", ', `
+    if (c === 34 || c === 39 || c === 96) {
+      const qStart = i;
+      i++;
+      while (i < sLen) {
+        const qc = source.charCodeAt(i);
+        if (qc === 92 && i + 1 < sLen) { i += 2; continue; }
+        if (qc === c) { i++; break; }
+        i++;
+      }
+      if (depth > 0) {
+        if (pendingSpace) { params += " "; pendingSpace = false; }
+        params += source.slice(qStart, i);
+      }
+      continue;
+    }
+    if (!depth) {
+      if (c === 40) { // '('
+        params = "(";
+        depth = 1;
+        pendingSpace = false;
+      }
+      i++;
+      continue;
+    }
+    // Inside params (depth > 0)
+    if (isWsCode(c)) {
+      while (i + 1 < sLen && isWsCode(source.charCodeAt(i + 1))) i++;
+      pendingSpace = true;
+      i++;
+      continue;
+    }
+    if (pendingSpace) {
+      params += " ";
+      pendingSpace = false;
+    }
+    if (c === 40) {
+      params += "(";
+      depth++;
+    } else if (c === 41) {
+      params += ")";
+      if (--depth === 0) {
+        i++;
+        break;
+      }
+    } else {
+      params += source[i];
+    }
+    i++;
   }
   if (!params || depth) return;
-  const rest = tokens.slice(cursor).filter(t => !/^(?:\/\/|\/\*|#)/.test(t));
-  while (rest.length && !rest[0].trim()) rest.shift();
-  if (rest[0] === ":" || rest[0] === "->") {
-    const marker = rest.shift();
-    let type = "", braces = 0, angles = 0;
-    for (const t of rest) {
-      if (!braces && !angles && (t === ";" || t === "=>" || t === ":" || (t === "{" && type.trim()))) break;
-      if (!braces && !angles && t.includes("\n") && (type.trim() || marker === ":")) break;
-      if (t === "{") braces++;
-      if (t === "}") { if (!braces) break; braces--; }
-      if (t === "<") angles++;
-      if (t === ">") angles = Math.max(0, angles - 1);
-      type += t.trim() ? t : " ";
+
+  // Scan optional return type after ')' (':' or '->')
+  // Skip whitespace and comments
+  while (i < sLen) {
+    const c = source.charCodeAt(i);
+    if (isWsCode(c)) { i++; continue; }
+    if (c === 47 && i + 1 < sLen) {
+      const n = source.charCodeAt(i + 1);
+      if (n === 47) { const nl = source.indexOf("\n", i + 2); i = nl === -1 ? sLen : nl; continue; }
+      if (n === 42) { const ec = source.indexOf("*/", i + 2); i = ec === -1 ? sLen : ec + 2; continue; }
     }
-    if (type.trim()) params += (marker === ":" ? ": " : " -> ") + type.trim();
+    if (c === 35) { const nl = source.indexOf("\n", i + 1); i = nl === -1 ? sLen : nl; continue; }
+    break;
   }
-  const clean = redactSecrets(symbol.name + params, { force: true }).text;
+
+  let marker = "";
+  if (i < sLen) {
+    const c = source.charCodeAt(i);
+    if (c === 58) { marker = ":"; i++; }
+    else if (c === 45 && i + 1 < sLen && source.charCodeAt(i + 1) === 62) { marker = "->"; i += 2; }
+  }
+
+  if (marker) {
+    let type = "";
+    let braces = 0;
+    let angles = 0;
+    let typeHasContent = false;
+    let typePendingSpace = false;
+    while (i < sLen) {
+      const c = source.charCodeAt(i);
+      if (c === 47 && i + 1 < sLen) {
+        const n = source.charCodeAt(i + 1);
+        if (n === 47) { const nl = source.indexOf("\n", i + 2); i = nl === -1 ? sLen : nl; continue; }
+        if (n === 42) { const ec = source.indexOf("*/", i + 2); i = ec === -1 ? sLen : ec + 2; continue; }
+      }
+      if (c === 35) { const nl = source.indexOf("\n", i + 1); i = nl === -1 ? sLen : nl; continue; }
+      if (c === 34 || c === 39 || c === 96) {
+        const qStart = i;
+        i++;
+        while (i < sLen) {
+          const qc = source.charCodeAt(i);
+          if (qc === 92 && i + 1 < sLen) { i += 2; continue; }
+          if (qc === c) { i++; break; }
+          i++;
+        }
+        if (typePendingSpace) { type += " "; typePendingSpace = false; }
+        type += source.slice(qStart, i);
+        typeHasContent = true;
+        continue;
+      }
+      if (isWsCode(c)) {
+        let hasNl = c === 10 || c === 13;
+        while (i + 1 < sLen && isWsCode(source.charCodeAt(i + 1))) {
+          i++;
+          const nc = source.charCodeAt(i);
+          if (nc === 10 || nc === 13) hasNl = true;
+        }
+        if (!braces && !angles && hasNl && (typeHasContent || marker === ":")) break;
+        typePendingSpace = true;
+        i++;
+        continue;
+      }
+      if (!braces && !angles) {
+        if (c === 59 || c === 58 || (c === 123 && typeHasContent)) break; // ';', ':', '{'
+        if (c === 61 && i + 1 < sLen && source.charCodeAt(i + 1) === 62) break; // '=>'
+      }
+      if (typePendingSpace) { type += " "; typePendingSpace = false; }
+      if (c === 123) braces++;
+      else if (c === 125) { if (!braces) break; braces--; }
+      else if (c === 60) angles++;
+      else if (c === 62) angles = Math.max(0, angles - 1);
+      type += source[i];
+      typeHasContent = true;
+      i++;
+    }
+    const trimmedType = type.trim();
+    if (trimmedType) params += (marker === ":" ? ": " : " -> ") + trimmedType;
+  }
+
+  const rawSig = symbol.name + params;
+  const clean = MAYBE_SECRET_RE.test(rawSig) ? redactSecrets(rawSig, { force: true }).text : rawSig;
   return clean.length <= 96 ? clean : clean.slice(0, 93) + "...";
 }
 

@@ -1058,93 +1058,56 @@ function resolveImportTarget(fromFile, selfRel, spec, workspaceDir, fileSet, ctx
   return null;
 }
 
-/**
- * Scan workspace internal imports and compute deterministic hub files (most-imported modules).
- * Returns { summary: string, fileCount: number, hubs: Array<{ path, refs }> }.
- */
-export function buildRepoHotspots(workspaceDir, options = {}) {
-  const maxFiles = options.maxFiles ?? 120;
-  const maxHubs = options.maxHubs ?? 5;
-  const maxFileBytes = options.maxFileBytes ?? 131072;
-  const rootDir = path.resolve(workspaceDir);
+const MAX_WATCHED_REPOS = 4;
+const MAX_DIRTY_FILES_BEFORE_OVERFLOW = 256;
+const MAX_SUMMARY_CACHE_ENTRIES = 8;
+const CONFIG_WATCH_BASENAMES = new Set([
+  ".antigravityignore",
+  "tsconfig.json",
+  "jsconfig.json",
+  "go.mod",
+  "pubspec.yaml"
+]);
+const WATCHED_REPOS = new Map();
 
-  const absFiles = collectSourceFiles(rootDir, maxFiles, options.maxDepth ?? 8);
-  if (absFiles.length < 3) {
-    return { summary: "", fileCount: absFiles.length, hubs: [] };
-  }
+function normalizeRepoCacheKey(rootDir) {
+  return process.platform === "win32" ? rootDir.toLowerCase() : rootDir;
+}
 
-  const relFiles = absFiles.map((f) => path.relative(rootDir, f).replace(/\\/g, "/"));
-  const fileSet = new Set(relFiles);
-  const inDegree = new Map();
-
-  // Pre-index Go package directories (sorted deterministically)
-  const goPkgFilesByDir = new Map();
-  let hasJava = false;
-  for (const rel of relFiles) {
-    const lower = rel.toLowerCase();
-    if (lower.endsWith(".go")) {
-      const dirRaw = path.posix.dirname(rel);
-      const dirKey = dirRaw === "." ? "" : dirRaw;
-      if (!goPkgFilesByDir.has(dirKey)) goPkgFilesByDir.set(dirKey, []);
-      goPkgFilesByDir.get(dirKey).push(rel);
-    } else if (lower.endsWith(".java")) {
-      hasJava = true;
-    }
-  }
-  for (const list of goPkgFilesByDir.values()) {
-    list.sort(compareAscii);
-  }
-
-  const javaIndex = hasJava ? buildJavaIndex(absFiles, relFiles, maxFileBytes) : null;
-  const ctx = {
-    goPkgFilesByDir,
-    goModCache: new Map(),
-    tsConfigCache: new Map(),
-    dartPubspecCache: new Map(),
-    javaIndex
-  };
-
-  for (let i = 0; i < absFiles.length; i++) {
-    const abs = absFiles[i];
-    const selfRel = relFiles[i];
+function disposeRepoState(state) {
+  if (!state) return;
+  if (state.watcher) {
     try {
-      const ext = path.extname(abs).toLowerCase();
-      let content;
-      if (ext === ".java" && javaIndex?.contentCache.has(selfRel)) {
-        content = javaIndex.contentCache.get(selfRel);
-      } else {
-        const st = fs.statSync(abs);
-        if (st.size > maxFileBytes) continue;
-        content = fs.readFileSync(abs, "utf8");
-      }
-      const specs = extractImports(content, ext);
-      const seenForFile = new Set();
-      for (const spec of specs) {
-        const targetRel = resolveImportTarget(abs, selfRel, spec, rootDir, fileSet, ctx);
-        if (targetRel && targetRel !== selfRel && !seenForFile.has(targetRel)) {
-          seenForFile.add(targetRel);
-          inDegree.set(targetRel, (inDegree.get(targetRel) || 0) + 1);
-        }
-      }
+      state.watcher.close();
     } catch {
-      // Skip unreadable file
+      // Ignore close errors
     }
+    state.watcher = null;
   }
+  state.watcherAlive = false;
+}
 
+export function disposeRepoSkeletonWatchers() {
+  for (const state of WATCHED_REPOS.values()) {
+    disposeRepoState(state);
+  }
+  WATCHED_REPOS.clear();
+}
+
+function formatHubsSummary(fileCount, inDegree, maxHubs, maxSummaryBytes) {
+  if (fileCount < 3) {
+    return { summary: "", fileCount, hubs: [] };
+  }
   const hubs = Array.from(inDegree.entries())
     .map(([relPath, refs]) => ({ path: relPath, refs }))
     .sort((a, b) => (b.refs !== a.refs ? b.refs - a.refs : compareAscii(a.path, b.path)))
     .slice(0, maxHubs);
 
   if (hubs.length === 0) {
-    return { summary: "", fileCount: absFiles.length, hubs: [] };
+    return { summary: "", fileCount, hubs: [] };
   }
 
-  const maxSummaryBytes =
-    Number.isFinite(Number(options.maxSummaryBytes)) && Number(options.maxSummaryBytes) > 0
-      ? Math.floor(Number(options.maxSummaryBytes))
-      : 160;
-  const prefix = `Core hubs (${absFiles.length} src files): `;
+  const prefix = `Core hubs (${fileCount} src files): `;
   const kept = [];
   let summary = prefix;
   for (let i = 0; i < hubs.length; i++) {
@@ -1169,11 +1132,380 @@ export function buildRepoHotspots(workspaceDir, options = {}) {
       summary = end > 0 ? `${buf.subarray(0, end).toString("utf8")}${ell}` : "";
     }
   }
+  return { summary, fileCount, hubs };
+}
+
+function cloneHotspotResult(entry) {
   return {
-    summary,
-    fileCount: absFiles.length,
-    hubs
+    summary: entry.summary,
+    fileCount: entry.fileCount,
+    hubs: entry.hubs.length === 0 ? [] : entry.hubs.map((h) => ({ path: h.path, refs: h.refs }))
   };
+}
+
+function armRepoWatcher(state) {
+  if (state.watcher) return;
+  try {
+    const watcher = fs.watch(state.rootDir, { recursive: true }, (eventType, filename) => {
+      handleRepoWatchEvent(state, eventType, filename);
+    });
+    watcher.on("error", () => {
+      state.watcherAlive = false;
+      state.overflow = true;
+      try {
+        watcher.close();
+      } catch {}
+      if (state.watcher === watcher) {
+        state.watcher = null;
+      }
+    });
+    if (typeof watcher.unref === "function") {
+      watcher.unref();
+    }
+    state.watcher = watcher;
+    state.watcherAlive = true;
+  } catch {
+    state.watcher = null;
+    state.watcherAlive = false;
+    state.treeDirty = true;
+  }
+}
+
+function handleRepoWatchEvent(state, eventType, filename) {
+  if (state.treeDirty || state.overflow) return;
+  if (!filename) {
+    state.treeDirty = true;
+    return;
+  }
+  const rel = String(filename).replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+  if (!rel || rel === ".") {
+    state.treeDirty = true;
+    return;
+  }
+  if (rel === ".antigravityignore") {
+    state.treeDirty = true;
+    return;
+  }
+
+  const segs = rel.split("/");
+  const lastIdx = segs.length - 1;
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (!seg) continue;
+    if (i < lastIdx && (seg.startsWith(".") || IGNORE_DIRS.has(seg))) {
+      return;
+    }
+  }
+
+  const baseLower = segs[lastIdx].toLowerCase();
+  if (CONFIG_WATCH_BASENAMES.has(baseLower)) {
+    state.treeDirty = true;
+    return;
+  }
+
+  const canonRel = state.fileSet.has(rel)
+    ? rel
+    : process.platform === "win32"
+      ? state.relLowerMap.get(rel.toLowerCase()) || null
+      : null;
+
+  if (canonRel) {
+    state.dirtyFiles.add(canonRel);
+    if (state.dirtyFiles.size > MAX_DIRTY_FILES_BEFORE_OVERFLOW) {
+      state.overflow = true;
+    }
+    return;
+  }
+
+  if (
+    state.watchedDirs.has(rel) ||
+    (process.platform === "win32" && state.watchedDirsLower.has(rel.toLowerCase()))
+  ) {
+    state.treeDirty = true;
+    return;
+  }
+
+  const dotIdx = baseLower.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? baseLower.slice(dotIdx) : "";
+  if (SOURCE_EXTS.has(ext)) {
+    state.treeDirty = true;
+  }
+}
+
+function rebuildImportGraphState(state, maxFiles, maxDepth, maxFileBytes) {
+  const rootDir = state.rootDir;
+  const absFiles = collectSourceFiles(rootDir, maxFiles, maxDepth);
+  const relFiles = absFiles.map((f) => path.relative(rootDir, f).replace(/\\/g, "/"));
+  const fileSet = new Set(relFiles);
+  const relToAbs = new Map();
+  const relLowerMap = new Map();
+  const watchedDirs = new Set();
+  const watchedDirsLower = new Set();
+  const inDegree = new Map();
+  const edgesByFile = new Map();
+
+  for (let i = 0; i < relFiles.length; i++) {
+    const rel = relFiles[i];
+    relToAbs.set(rel, absFiles[i]);
+    if (process.platform === "win32") {
+      relLowerMap.set(rel.toLowerCase(), rel);
+    }
+    let dir = path.posix.dirname(rel);
+    while (dir && dir !== ".") {
+      if (!watchedDirs.has(dir)) {
+        watchedDirs.add(dir);
+        if (process.platform === "win32") watchedDirsLower.add(dir.toLowerCase());
+      }
+      const parent = path.posix.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+
+  let ctx = null;
+  if (absFiles.length >= 3) {
+    const goPkgFilesByDir = new Map();
+    let hasJava = false;
+    for (const rel of relFiles) {
+      const lower = rel.toLowerCase();
+      if (lower.endsWith(".go")) {
+        const dirRaw = path.posix.dirname(rel);
+        const dirKey = dirRaw === "." ? "" : dirRaw;
+        if (!goPkgFilesByDir.has(dirKey)) goPkgFilesByDir.set(dirKey, []);
+        goPkgFilesByDir.get(dirKey).push(rel);
+      } else if (lower.endsWith(".java")) {
+        hasJava = true;
+      }
+    }
+    for (const list of goPkgFilesByDir.values()) {
+      list.sort(compareAscii);
+    }
+
+    const javaIndex = hasJava ? buildJavaIndex(absFiles, relFiles, maxFileBytes) : null;
+    ctx = {
+      goPkgFilesByDir,
+      goModCache: new Map(),
+      tsConfigCache: new Map(),
+      dartPubspecCache: new Map(),
+      javaIndex
+    };
+
+    for (let i = 0; i < absFiles.length; i++) {
+      const abs = absFiles[i];
+      const selfRel = relFiles[i];
+      const seenForFile = new Set();
+      try {
+        const ext = path.extname(abs).toLowerCase();
+        let content;
+        if (ext === ".java" && javaIndex?.contentCache.has(selfRel)) {
+          content = javaIndex.contentCache.get(selfRel);
+        } else {
+          const st = fs.statSync(abs);
+          if (st.size > maxFileBytes) {
+            edgesByFile.set(selfRel, seenForFile);
+            continue;
+          }
+          content = fs.readFileSync(abs, "utf8");
+        }
+        const specs = extractImports(content, ext);
+        for (const spec of specs) {
+          const targetRel = resolveImportTarget(abs, selfRel, spec, rootDir, fileSet, ctx);
+          if (targetRel && targetRel !== selfRel && !seenForFile.has(targetRel)) {
+            seenForFile.add(targetRel);
+            inDegree.set(targetRel, (inDegree.get(targetRel) || 0) + 1);
+          }
+        }
+      } catch {
+        // Skip unreadable file
+      }
+      edgesByFile.set(selfRel, seenForFile);
+    }
+  }
+
+  state.graphOptsKey = `${maxFiles}:${maxDepth}:${maxFileBytes}`;
+  state.maxFiles = maxFiles;
+  state.maxDepth = maxDepth;
+  state.maxFileBytes = maxFileBytes;
+  state.ignoreFp = getAntigravityIgnoreFingerprint(rootDir);
+  state.absFiles = absFiles;
+  state.relFiles = relFiles;
+  state.fileSet = fileSet;
+  state.relToAbs = relToAbs;
+  state.relLowerMap = relLowerMap;
+  state.watchedDirs = watchedDirs;
+  state.watchedDirsLower = watchedDirsLower;
+  state.inDegree = inDegree;
+  state.edgesByFile = edgesByFile;
+  state.ctx = ctx;
+  state.dirtyFiles.clear();
+  state.treeDirty = false;
+  state.overflow = false;
+  state.summaryCache.clear();
+}
+
+function applyDirtyFilesIncremental(state) {
+  if (state.absFiles.length < 3 || !state.ctx) {
+    state.treeDirty = true;
+    return false;
+  }
+  const dirtyList = Array.from(state.dirtyFiles);
+  state.dirtyFiles.clear();
+
+  for (const selfRel of dirtyList) {
+    const abs = state.relToAbs.get(selfRel);
+    if (!abs) {
+      state.treeDirty = true;
+      return false;
+    }
+    const ext = path.extname(abs).toLowerCase();
+    if (ext === ".java") {
+      state.treeDirty = true;
+      return false;
+    }
+
+    let st;
+    try {
+      st = fs.statSync(abs);
+    } catch {
+      state.treeDirty = true;
+      return false;
+    }
+    if (!st.isFile()) {
+      state.treeDirty = true;
+      return false;
+    }
+
+    const oldEdges = state.edgesByFile.get(selfRel);
+    if (oldEdges) {
+      for (const targetRel of oldEdges) {
+        const prev = state.inDegree.get(targetRel) || 0;
+        if (prev <= 1) state.inDegree.delete(targetRel);
+        else state.inDegree.set(targetRel, prev - 1);
+      }
+    }
+
+    const newEdges = new Set();
+    if (st.size <= state.maxFileBytes) {
+      try {
+        const content = fs.readFileSync(abs, "utf8");
+        const specs = extractImports(content, ext);
+        for (const spec of specs) {
+          const targetRel = resolveImportTarget(abs, selfRel, spec, state.rootDir, state.fileSet, state.ctx);
+          if (targetRel && targetRel !== selfRel && !newEdges.has(targetRel)) {
+            newEdges.add(targetRel);
+            state.inDegree.set(targetRel, (state.inDegree.get(targetRel) || 0) + 1);
+          }
+        }
+      } catch {
+        // Keep empty edges on unreadable file
+      }
+    }
+    state.edgesByFile.set(selfRel, newEdges);
+  }
+
+  state.summaryCache.clear();
+  return true;
+}
+
+function getOrCreateRepoState(rootDir) {
+  const key = normalizeRepoCacheKey(rootDir);
+  let state = WATCHED_REPOS.get(key);
+  if (state) {
+    WATCHED_REPOS.delete(key);
+    WATCHED_REPOS.set(key, state);
+    return state;
+  }
+  if (WATCHED_REPOS.size >= MAX_WATCHED_REPOS) {
+    const oldestKey = WATCHED_REPOS.keys().next().value;
+    if (oldestKey !== undefined) {
+      disposeRepoState(WATCHED_REPOS.get(oldestKey));
+      WATCHED_REPOS.delete(oldestKey);
+    }
+  }
+  state = {
+    rootDir,
+    watcher: null,
+    watcherAlive: false,
+    treeDirty: true,
+    overflow: false,
+    dirtyFiles: new Set(),
+    graphOptsKey: "",
+    maxFiles: 0,
+    maxDepth: 0,
+    maxFileBytes: 0,
+    ignoreFp: "",
+    absFiles: [],
+    relFiles: [],
+    fileSet: new Set(),
+    relToAbs: new Map(),
+    relLowerMap: new Map(),
+    watchedDirs: new Set(),
+    watchedDirsLower: new Set(),
+    inDegree: new Map(),
+    edgesByFile: new Map(),
+    ctx: null,
+    summaryCache: new Map()
+  };
+  WATCHED_REPOS.set(key, state);
+  return state;
+}
+
+/**
+ * Scan workspace internal imports and compute deterministic hub files (most-imported modules).
+ * Returns { summary: string, fileCount: number, hubs: Array<{ path, refs }> }.
+ */
+export function buildRepoHotspots(workspaceDir, options = {}) {
+  const maxFiles = options.maxFiles ?? 120;
+  const maxHubs = options.maxHubs ?? 5;
+  const maxFileBytes = options.maxFileBytes ?? 131072;
+  const maxDepth = options.maxDepth ?? 8;
+  const maxSummaryBytes =
+    Number.isFinite(Number(options.maxSummaryBytes)) && Number(options.maxSummaryBytes) > 0
+      ? Math.floor(Number(options.maxSummaryBytes))
+      : 160;
+  const rootDir = path.resolve(workspaceDir);
+
+  if (maxFiles <= 0 || maxDepth < 0) {
+    return { summary: "", fileCount: 0, hubs: [] };
+  }
+
+  const state = getOrCreateRepoState(rootDir);
+  const graphOptsKey = `${maxFiles}:${maxDepth}:${maxFileBytes}`;
+  const summaryOptsKey = `${maxHubs}:${maxSummaryBytes}`;
+
+  if (
+    options._ignoreFp !== undefined &&
+    options._ignoreFp !== state.ignoreFp
+  ) {
+    state.treeDirty = true;
+  }
+
+  if (
+    !state.watcherAlive ||
+    state.overflow ||
+    state.treeDirty ||
+    state.graphOptsKey !== graphOptsKey
+  ) {
+    if (!state.watcherAlive) {
+      armRepoWatcher(state);
+    }
+    rebuildImportGraphState(state, maxFiles, maxDepth, maxFileBytes);
+  } else if (state.dirtyFiles.size > 0) {
+    if (!applyDirtyFilesIncremental(state)) {
+      rebuildImportGraphState(state, maxFiles, maxDepth, maxFileBytes);
+    }
+  }
+
+  let cached = state.summaryCache.get(summaryOptsKey);
+  if (!cached) {
+    cached = formatHubsSummary(state.absFiles.length, state.inDegree, maxHubs, maxSummaryBytes);
+    if (state.summaryCache.size >= MAX_SUMMARY_CACHE_ENTRIES) {
+      const oldestSummaryKey = state.summaryCache.keys().next().value;
+      if (oldestSummaryKey !== undefined) state.summaryCache.delete(oldestSummaryKey);
+    }
+    state.summaryCache.set(summaryOptsKey, cached);
+  }
+  return cloneHotspotResult(cached);
 }
 
 /**
@@ -1195,7 +1527,7 @@ export function getCachedRepoHotspots(workspaceDir, store = null, options = {}) 
       if (cached !== null) return cached;
     }
 
-    const res = buildRepoHotspots(normalizedRoot, options);
+    const res = buildRepoHotspots(normalizedRoot, { ...options, _ignoreFp: ignoreFp });
     const summary = res.summary || "";
 
     if (store && typeof store.setRepoCache === "function") {

@@ -124,24 +124,191 @@ const MAX_SLICE_MEASURE_BYTES = 2 * 1024 * 1024;
 const CTX_SERVER = "agy-dart_context";
 const FAST_SERVER = "agy-dart_fast";
 
+const STORE_POOL_MAX_ENTRIES = 4;
+const STORE_POOL_IDLE_CLOSE_MS = 5000;
+const STORE_POOL = new Map();
+
+function normalizePoolDbKey(dbPath) {
+  const resolved = path.resolve(dbPath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function statDbIdentity(dbPath) {
+  try {
+    const st = fs.statSync(dbPath, { bigint: true });
+    if (!st.isFile()) return null;
+    return { ino: st.ino, dev: st.dev, birthtimeNs: st.birthtimeNs };
+  } catch {
+    return null;
+  }
+}
+
+function closePoolEntry(entry) {
+  if (!entry) return;
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  if (entry.store) {
+    try {
+      entry.store.close();
+    } catch {}
+  }
+  if (STORE_POOL.get(entry.key) === entry) {
+    STORE_POOL.delete(entry.key);
+  }
+}
+
+export function disposePreToolStorePool() {
+  for (const entry of Array.from(STORE_POOL.values())) {
+    entry.inUse = false;
+    closePoolEntry(entry);
+  }
+  STORE_POOL.clear();
+}
+
+function isStorePoolEnabled() {
+  if (process.env.AGY_DART_STORE_POOL === "0") return false;
+  if (process.env.AGY_DART_STORE_POOL === "1") return true;
+  if (process.env.NODE_TEST_CONTEXT) return false;
+  return true;
+}
+
+function acquirePooledStore(dbPath) {
+  if (!isStorePoolEnabled()) {
+    return {
+      store: new ContextModeStoreClass({ dbPath, hookMode: true }),
+      pooledEntry: null
+    };
+  }
+  const key = normalizePoolDbKey(dbPath);
+  const existing = STORE_POOL.get(key);
+  if (existing) {
+    if (existing.inUse) {
+      // Concurrent same-process evaluatePreToolPayload call gets an isolated ephemeral store
+      return {
+        store: new ContextModeStoreClass({ dbPath, hookMode: true }),
+        pooledEntry: null
+      };
+    }
+    if (existing.timer) {
+      clearTimeout(existing.timer);
+      existing.timer = null;
+    }
+    let valid = !existing.store?._hookBusyAborted;
+    if (valid && existing.store?.db) {
+      const id = statDbIdentity(dbPath);
+      if (
+        !id ||
+        existing.ino !== id.ino ||
+        existing.dev !== id.dev ||
+        existing.birthtimeNs !== id.birthtimeNs
+      ) {
+        valid = false;
+      }
+    }
+    if (valid) {
+      STORE_POOL.delete(key);
+      STORE_POOL.set(key, existing);
+      existing.inUse = true;
+      return { store: existing.store, pooledEntry: existing };
+    }
+    closePoolEntry(existing);
+  }
+
+  if (STORE_POOL.size >= STORE_POOL_MAX_ENTRIES) {
+    let victim = null;
+    for (const candidate of STORE_POOL.values()) {
+      if (!candidate.inUse) {
+        victim = candidate;
+        break;
+      }
+    }
+    if (!victim) {
+      return {
+        store: new ContextModeStoreClass({ dbPath, hookMode: true }),
+        pooledEntry: null
+      };
+    }
+    closePoolEntry(victim);
+  }
+
+  const store = new ContextModeStoreClass({ dbPath, hookMode: true });
+  const entry = {
+    key,
+    dbPath,
+    store,
+    inUse: true,
+    ino: null,
+    dev: null,
+    birthtimeNs: null,
+    timer: null
+  };
+  STORE_POOL.set(key, entry);
+  return { store, pooledEntry: entry };
+}
+
+function releasePooledStore(entry, ephemeralStore) {
+  if (!entry) {
+    if (ephemeralStore) {
+      try {
+        ephemeralStore.close();
+      } catch {}
+    }
+    return;
+  }
+  entry.inUse = false;
+  if (entry.store?._hookBusyAborted) {
+    closePoolEntry(entry);
+    return;
+  }
+  if (entry.store?.db) {
+    const id = statDbIdentity(entry.dbPath);
+    if (!id) {
+      closePoolEntry(entry);
+      return;
+    }
+    entry.ino = id.ino;
+    entry.dev = id.dev;
+    entry.birthtimeNs = id.birthtimeNs;
+  }
+  if (entry.timer) clearTimeout(entry.timer);
+  const timer = setTimeout(() => {
+    if (entry.inUse) return;
+    closePoolEntry(entry);
+  }, STORE_POOL_IDLE_CLOSE_MS);
+  if (typeof timer.unref === "function") {
+    timer.unref();
+  }
+  entry.timer = timer;
+}
+
 function createCallStoreContext() {
   return {
     store: null,
+    pooledEntry: null,
     getStore() {
       if (!this.store) {
         if (!ContextModeStoreClass) {
           throw new Error("ContextModeStore not initialized");
         }
-        this.store = new ContextModeStoreClass({ hookMode: true });
+        const dbPath = getDefaultDbPathFn ? getDefaultDbPathFn() : "";
+        if (dbPath) {
+          const lease = acquirePooledStore(dbPath);
+          this.store = lease.store;
+          this.pooledEntry = lease.pooledEntry;
+        } else {
+          this.store = new ContextModeStoreClass({ hookMode: true });
+          this.pooledEntry = null;
+        }
       }
       return this.store;
     },
     close() {
       if (this.store) {
-        try {
-          this.store.close();
-        } catch {}
+        releasePooledStore(this.pooledEntry, this.store);
         this.store = null;
+        this.pooledEntry = null;
       }
     }
   };
@@ -2490,6 +2657,9 @@ function normalizePreToolPayload(rawPayload) {
   if (!rawPayload || typeof rawPayload !== "object") {
     return { payload: null, bridgeInput: undefined, bridgeToolName: "" };
   }
+  if (rawPayload.toolCall && (!rawPayload.common?.conversationId || rawPayload.conversationId)) {
+    return { payload: rawPayload, bridgeInput: undefined, bridgeToolName: "" };
+  }
   const payload = { ...rawPayload };
   let bridgeInput;
   let bridgeToolName = "";
@@ -2548,6 +2718,12 @@ export async function evaluatePreToolPayload(rawPayload) {
   if (!payload) return { verdict: { decision: "allow" }, bridgeInput };
   const toolCall = payload.toolCall || {};
   const toolName = toolCall.name || "";
+
+  // 0-SQLite fast path: bypass config stat, identity parsing, DB & heavy module loading for unmanaged tools
+  if (toolName !== "read_file" && toolName !== "view_file" && toolName !== "run_command") {
+    return { verdict: { decision: "allow" }, bridgeInput };
+  }
+
   const args = toolCall.args || {};
   const cwd = payload.cwd || process.cwd();
   const sessionId = resolveSharedSessionId(payload);
@@ -2560,11 +2736,6 @@ export async function evaluatePreToolPayload(rawPayload) {
   const effectiveCfg = cfgSnapshot.values;
 
   const done = (verdict) => ({ verdict, bridgeInput });
-
-  // 0-SQLite fast path: bypass DB & heavy module loading entirely for unconditionally allowed tools/files
-  if (toolName !== "read_file" && toolName !== "view_file" && toolName !== "run_command") {
-    return done({ decision: "allow" });
-  }
 
   let preParsedRead = null;
   if (toolName === "read_file" || toolName === "view_file") {
@@ -4319,13 +4490,18 @@ async function main() {
     process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
     process.exit(0);
   }
-  const { verdict, bridgeInput } = await evaluatePreToolPayload(payload);
-  process.stdout.write(JSON.stringify(formatHookVerdict(verdict, bridgeInput)) + "\n");
+  try {
+    const { verdict, bridgeInput } = await evaluatePreToolPayload(payload);
+    process.stdout.write(JSON.stringify(formatHookVerdict(verdict, bridgeInput)) + "\n");
+  } finally {
+    disposePreToolStorePool();
+  }
   process.exit(0);
 }
 
 if (isDirectRun) {
   main().catch(() => {
+    disposePreToolStorePool();
     process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
     process.exit(0);
   });

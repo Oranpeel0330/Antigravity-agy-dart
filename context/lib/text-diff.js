@@ -43,29 +43,82 @@ export function extractLineSlice(text, startLine = 1, endLine = null, baseStartL
   return lines.slice(relStart, relEnd).join("\n");
 }
 
+const MAX_MYERS_D = 512;
+const MYERS_V = new Int32Array(2 * MAX_MYERS_D + 3);
+const MYERS_TRACE = new Int32Array(MAX_MYERS_D * MAX_MYERS_D);
+
+/**
+ * Intern string line arrays `a` and `b` into dense Int32Array line IDs so Myers
+ * performs integer comparisons instead of JS string comparisons.
+ */
+function internLines(a, b) {
+  const n = a.length;
+  const m = b.length;
+  const map = new Map();
+  let nextId = 1;
+  const aIds = new Int32Array(n);
+  const bIds = new Int32Array(m);
+
+  for (let i = 0; i < n; i++) {
+    const line = a[i];
+    let id = map.get(line);
+    if (id === undefined) {
+      id = nextId++;
+      map.set(line, id);
+    }
+    aIds[i] = id;
+  }
+  for (let j = 0; j < m; j++) {
+    const line = b[j];
+    let id = map.get(line);
+    if (id === undefined) {
+      id = nextId++;
+      map.set(line, id);
+    }
+    bIds[j] = id;
+  }
+  return { aIds, bIds };
+}
+
 /**
  * Compute Myers shortest edit script between line arrays `a` and `b`.
- * Returns an array of `{ type: "=" | "-" | "+", oldIdx, newIdx }` (0-based into `a` / `b`),
- * or `null` if `maxD` or `maxWork` is exceeded (caller falls back to linear replace hunk).
+ * Uses Int32Array line IDs and a pre-allocated flat Int32Array trace arena (zero per-d slice).
+ * Returns compact run-length ops `{ type: "=" | "-" | "+", oldIdx, newIdx, len }`,
+ * or `null` if `maxD` or `maxWork` is exceeded.
  */
 function myersDiff(a, b, maxD, maxWork) {
   const n = a.length;
   const m = b.length;
   if (n === 0 && m === 0) return [];
   if (n === 0) {
-    return b.map((_, j) => ({ type: "+", oldIdx: 0, newIdx: j }));
+    const ops = new Array(m);
+    for (let j = 0; j < m; j++) ops[j] = { type: "+", oldIdx: 0, newIdx: j, len: 1 };
+    return ops;
   }
   if (m === 0) {
-    return a.map((_, i) => ({ type: "-", oldIdx: i, newIdx: 0 }));
+    const ops = new Array(n);
+    for (let i = 0; i < n; i++) ops[i] = { type: "-", oldIdx: i, newIdx: 0, len: 1 };
+    return ops;
   }
 
-  const offset = maxD + 1;
-  const v = new Int32Array(2 * maxD + 3);
-  const trace = [];
+  let aCmp = a;
+  let bCmp = b;
+  let interned = false;
+  const effMaxD = Math.min(maxD, MAX_MYERS_D);
+  const offset = effMaxD + 1;
+  const v = MYERS_V;
+  v.fill(0, 0, 2 * effMaxD + 3);
+  const trace = MYERS_TRACE;
   let work = 0;
   let finalD = -1;
 
-  for (let d = 0; d <= maxD; d++) {
+  for (let d = 0; d <= effMaxD; d++) {
+    if (!interned && d === 6 && n + m >= 128) {
+      const ids = internLines(a, b);
+      aCmp = ids.aIds;
+      bCmp = ids.bIds;
+      interned = true;
+    }
     for (let k = -d; k <= d; k += 2) {
       let x;
       if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) {
@@ -74,7 +127,7 @@ function myersDiff(a, b, maxD, maxWork) {
         x = v[offset + k - 1] + 1;
       }
       let y = x - k;
-      while (x < n && y < m && a[x] === b[y]) {
+      while (x < n && y < m && aCmp[x] === bCmp[y]) {
         x++;
         y++;
         work++;
@@ -91,46 +144,53 @@ function myersDiff(a, b, maxD, maxWork) {
       }
     }
     if (finalD !== -1) break;
-    // Save compact snapshot of v[-d .. +d] for backtracking
-    trace.push(v.slice(offset - d, offset + d + 1));
+    // Save compact snapshot of v[offset - d .. offset + d] at d*d in the flat arena (only needed for d < effMaxD)
+    if (d < effMaxD) {
+      trace.set(v.subarray(offset - d, offset + d + 1), d * d);
+    }
   }
 
   if (finalD === -1) return null;
 
-  // Backtrack from (n, m) at step finalD down to (0, 0)
+  // Backtrack from (n, m) at step finalD down to (0, 0), collapsing diagonal snakes
   const ops = [];
   let x = n;
   let y = m;
 
   for (let d = finalD; d >= 1; d--) {
-    const prevV = trace[d - 1];
+    const prevBase = (d - 1) * (d - 1);
     const prevOff = d - 1;
     const k = x - y;
     const prevK =
-      k === -d || (k !== d && prevV[k - 1 + prevOff] < prevV[k + 1 + prevOff])
+      k === -d || (k !== d && trace[prevBase + k - 1 + prevOff] < trace[prevBase + k + 1 + prevOff])
         ? k + 1
         : k - 1;
-    const prevX = prevV[prevK + prevOff];
+    const prevX = trace[prevBase + prevK + prevOff];
     const prevY = prevX - prevK;
 
+    let diagLen = 0;
     while (x > prevX && y > prevY) {
       x--;
       y--;
-      ops.push({ type: "=", oldIdx: x, newIdx: y });
+      diagLen++;
+    }
+    if (diagLen > 0) {
+      ops.push({ type: "=", oldIdx: x, newIdx: y, len: diagLen });
     }
     if (x === prevX) {
       y--;
-      ops.push({ type: "+", oldIdx: x, newIdx: y });
+      ops.push({ type: "+", oldIdx: x, newIdx: y, len: 1 });
     } else {
       x--;
-      ops.push({ type: "-", oldIdx: x, newIdx: y });
+      ops.push({ type: "-", oldIdx: x, newIdx: y, len: 1 });
     }
   }
 
-  while (x > 0 && y > 0) {
-    x--;
-    y--;
-    ops.push({ type: "=", oldIdx: x, newIdx: y });
+  if (x > 0 && y > 0) {
+    const diagLen = Math.min(x, y);
+    x -= diagLen;
+    y -= diagLen;
+    ops.push({ type: "=", oldIdx: x, newIdx: y, len: diagLen });
   }
 
   ops.reverse();
@@ -158,6 +218,218 @@ function normalizeChangeRuns(ops) {
     for (const op of ins) out.push(op);
   }
   return out;
+}
+
+function splitSliceLines(str, start, end) {
+  const sub = str.slice(start, end);
+  return (sub.indexOf("\r") !== -1 ? sub.replace(/\r\n/g, "\n") : sub).split("\n");
+}
+
+function countNewlinesBefore(str, limit) {
+  let count = 0;
+  let pos = str.indexOf("\n", 0);
+  while (pos !== -1 && pos < limit) {
+    count++;
+    pos = str.indexOf("\n", pos + 1);
+  }
+  return count;
+}
+
+function extractTailContextLines(str, prefixEnd, maxLines) {
+  if (maxLines <= 0 || prefixEnd <= 0) return [];
+  // prefixEnd > 0 guarantees str[prefixEnd - 1] === "\n"
+  const lines = [];
+  let lineEnd = prefixEnd - 1; // index of '\n'
+  for (let i = 0; i < maxLines; i++) {
+    const prevNl = lineEnd > 0 ? str.lastIndexOf("\n", lineEnd - 1) : -1;
+    const lineStart = prevNl + 1;
+    const cleanEnd = lineEnd > lineStart && str.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+    lines.push(str.slice(lineStart, cleanEnd));
+    if (prevNl < 0) break;
+    lineEnd = prevNl;
+  }
+  lines.reverse();
+  return lines;
+}
+
+function extractHeadContextLines(str, sufStart, trimEnd, maxLines) {
+  if (maxLines <= 0 || sufStart >= trimEnd) return [];
+  const lines = [];
+  let pos = sufStart;
+  for (let i = 0; i < maxLines && pos <= trimEnd; i++) {
+    const nl = str.indexOf("\n", pos);
+    if (nl === -1 || nl >= trimEnd) {
+      const cleanEnd = trimEnd > pos && str.charCodeAt(trimEnd - 1) === 13 ? trimEnd - 1 : trimEnd;
+      lines.push(str.slice(pos, cleanEnd));
+      break;
+    }
+    const cleanEnd = nl > pos && str.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+    lines.push(str.slice(pos, cleanEnd));
+    pos = nl + 1;
+    if (pos >= trimEnd) break;
+  }
+  return lines;
+}
+
+function trimCommonRawLines(oldStr, newStr) {
+  const lenA = oldStr.length;
+  const lenB = newStr.length;
+  let trimEndA = lenA;
+  if (trimEndA > 0 && oldStr.charCodeAt(trimEndA - 1) === 10) {
+    trimEndA--;
+    if (trimEndA > 0 && oldStr.charCodeAt(trimEndA - 1) === 13) trimEndA--;
+  }
+  let trimEndB = lenB;
+  if (trimEndB > 0 && newStr.charCodeAt(trimEndB - 1) === 10) {
+    trimEndB--;
+    if (trimEndB > 0 && newStr.charCodeAt(trimEndB - 1) === 13) trimEndB--;
+  }
+
+  // Delegate degenerate 0/1-line cases to canonical splitTextLines
+  if (trimEndA === 0 || trimEndB === 0) {
+    const oldLines = splitTextLines(oldStr);
+    const newLines = splitTextLines(newStr);
+    let prefixLen = 0;
+    const minLen = Math.min(oldLines.length, newLines.length);
+    while (prefixLen < minLen && oldLines[prefixLen] === newLines[prefixLen]) prefixLen++;
+    if (prefixLen === oldLines.length && prefixLen === newLines.length) {
+      return { identical: true };
+    }
+    let suffixLen = 0;
+    const maxSuffix = Math.min(oldLines.length - prefixLen, newLines.length - prefixLen);
+    while (
+      suffixLen < maxSuffix &&
+      oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
+    ) {
+      suffixLen++;
+    }
+    return {
+      identical: false,
+      prefixLen,
+      suffixLen,
+      aMid: oldLines.slice(prefixLen, oldLines.length - suffixLen),
+      bMid: newLines.slice(prefixLen, newLines.length - suffixLen),
+      prefixCtx: oldLines.slice(0, prefixLen),
+      suffixCtx: oldLines.slice(oldLines.length - suffixLen)
+    };
+  }
+
+  const minTrim = trimEndA < trimEndB ? trimEndA : trimEndB;
+  let p = 0;
+  while (p < minTrim && oldStr.charCodeAt(p) === newStr.charCodeAt(p)) {
+    p++;
+  }
+  if (p === trimEndA && p === trimEndB) {
+    return { identical: true };
+  }
+
+  const prevNl = p > 0 ? oldStr.lastIndexOf("\n", p - 1) : -1;
+  const prefixEnd = prevNl + 1;
+  const prefixLen = prefixEnd > 0 ? countNewlinesBefore(oldStr, prefixEnd) : 0;
+
+  const maxSuf = Math.min(trimEndA - prefixEnd, trimEndB - prefixEnd);
+  let s = 0;
+  while (s < maxSuf && oldStr.charCodeAt(trimEndA - 1 - s) === newStr.charCodeAt(trimEndB - 1 - s)) {
+    s++;
+  }
+
+  let sufStartA = trimEndA - s;
+  let sufStartB = trimEndB - s;
+  if (s > 0) {
+    const validA = sufStartA === 0 || oldStr.charCodeAt(sufStartA - 1) === 10;
+    const validB = sufStartB === 0 || newStr.charCodeAt(sufStartB - 1) === 10;
+    if (!validA || !validB) {
+      const nl = oldStr.indexOf("\n", sufStartA);
+      if (nl === -1 || nl >= trimEndA) {
+        sufStartA = trimEndA;
+        sufStartB = trimEndB;
+        s = 0;
+      } else {
+        const adv = nl + 1 - sufStartA;
+        sufStartA += adv;
+        sufStartB += adv;
+        s = trimEndA - sufStartA;
+      }
+    }
+  }
+
+  let aMid;
+  if (sufStartA === prefixEnd) {
+    aMid = [];
+  } else if (s > 0) {
+    let midEndA = sufStartA - 1; // strip '\n' preceding suffix
+    if (midEndA > prefixEnd && oldStr.charCodeAt(midEndA - 1) === 13) midEndA--;
+    aMid = splitSliceLines(oldStr, prefixEnd, midEndA);
+  } else {
+    aMid = splitSliceLines(oldStr, prefixEnd, trimEndA);
+  }
+
+  let bMid;
+  if (sufStartB === prefixEnd) {
+    bMid = [];
+  } else if (s > 0) {
+    let midEndB = sufStartB - 1; // strip '\n' preceding suffix
+    if (midEndB > prefixEnd && newStr.charCodeAt(midEndB - 1) === 13) midEndB--;
+    bMid = splitSliceLines(newStr, prefixEnd, midEndB);
+  } else {
+    bMid = splitSliceLines(newStr, prefixEnd, trimEndB);
+  }
+
+  // Strip any residual common lines at the very boundary (e.g. CRLF vs LF differences)
+  let extraPref = 0;
+  const minMid = Math.min(aMid.length, bMid.length);
+  while (extraPref < minMid && aMid[extraPref] === bMid[extraPref]) {
+    extraPref++;
+  }
+  let extraSuf = 0;
+  const maxExtraSuf = Math.min(aMid.length - extraPref, bMid.length - extraPref);
+  while (
+    extraSuf < maxExtraSuf &&
+    aMid[aMid.length - 1 - extraSuf] === bMid[bMid.length - 1 - extraSuf]
+  ) {
+    extraSuf++;
+  }
+
+  if (extraPref > 0 || extraSuf > 0) {
+    // Rare CRLF-vs-LF mismatch path: keep canonical behavior cleanly
+    const oldLines = splitTextLines(oldStr);
+    const newLines = splitTextLines(newStr);
+    let plen = 0;
+    const mlen = Math.min(oldLines.length, newLines.length);
+    while (plen < mlen && oldLines[plen] === newLines[plen]) plen++;
+    if (plen === oldLines.length && plen === newLines.length) {
+      return { identical: true };
+    }
+    let slen = 0;
+    const msuf = Math.min(oldLines.length - plen, newLines.length - plen);
+    while (
+      slen < msuf &&
+      oldLines[oldLines.length - 1 - slen] === newLines[newLines.length - 1 - slen]
+    ) {
+      slen++;
+    }
+    return {
+      identical: false,
+      prefixLen: plen,
+      suffixLen: slen,
+      aMid: oldLines.slice(plen, oldLines.length - slen),
+      bMid: newLines.slice(plen, newLines.length - slen),
+      prefixCtx: oldLines.slice(0, plen),
+      suffixCtx: oldLines.slice(oldLines.length - slen)
+    };
+  }
+
+  return {
+    identical: false,
+    prefixLen,
+    suffixLen: s > 0 ? -1 : 0, // resolved lazily via extractHeadContextLines
+    prefixEnd,
+    sufStartA,
+    trimEndA,
+    aMid,
+    bMid,
+    oldStr
+  };
 }
 
 /**
@@ -204,17 +476,10 @@ export function computeUnifiedDiff(
     };
   }
 
-  const oldLines = splitTextLines(oldText);
-  const newLines = splitTextLines(newText);
-
-  // 1. Fast prefix/suffix trimming
-  let prefixLen = 0;
-  const minLen = Math.min(oldLines.length, newLines.length);
-  while (prefixLen < minLen && oldLines[prefixLen] === newLines[prefixLen]) {
-    prefixLen++;
-  }
-
-  if (prefixLen === oldLines.length && prefixLen === newLines.length) {
+  const oldStr = oldText === null || oldText === undefined ? "" : String(oldText);
+  const newStr = newText === null || newText === undefined ? "" : String(newText);
+  const trimmed = trimCommonRawLines(oldStr, newStr);
+  if (trimmed.identical) {
     return {
       changed: false,
       diff: "",
@@ -228,17 +493,17 @@ export function computeUnifiedDiff(
     };
   }
 
-  let suffixLen = 0;
-  const maxSuffix = Math.min(oldLines.length - prefixLen, newLines.length - prefixLen);
-  while (
-    suffixLen < maxSuffix &&
-    oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
-  ) {
-    suffixLen++;
-  }
+  const { prefixLen, aMid, bMid } = trimmed;
+  const prefixCtxLines = trimmed.prefixCtx
+    ? trimmed.prefixCtx.slice(Math.max(0, trimmed.prefixCtx.length - ctxLines))
+    : extractTailContextLines(trimmed.oldStr, trimmed.prefixEnd, ctxLines);
+  const suffixCtxLines = trimmed.suffixCtx
+    ? trimmed.suffixCtx.slice(0, ctxLines)
+    : extractHeadContextLines(trimmed.oldStr, trimmed.sufStartA, trimmed.trimEndA, ctxLines);
 
-  const aMid = oldLines.slice(prefixLen, oldLines.length - suffixLen);
-  const bMid = newLines.slice(prefixLen, newLines.length - suffixLen);
+  const prefixCtxStart = prefixLen - prefixCtxLines.length;
+  const suffixBaseOld = prefixLen + aMid.length;
+  const suffixBaseNew = prefixLen + bMid.length;
 
   // 2. Myers diff on the trimmed middle window with bounded edit-distance & work guards
   const totalMid = aMid.length + bMid.length;
@@ -251,61 +516,48 @@ export function computeUnifiedDiff(
     fallback = true;
     midOps = [];
     for (let i = 0; i < aMid.length; i++) {
-      midOps.push({ type: "-", oldIdx: i, newIdx: 0 });
+      midOps.push({ type: "-", oldIdx: i, newIdx: 0, len: 1 });
     }
     for (let j = 0; j < bMid.length; j++) {
-      midOps.push({ type: "+", oldIdx: aMid.length, newIdx: j });
+      midOps.push({ type: "+", oldIdx: aMid.length, newIdx: j, len: 1 });
     }
   } else {
     midOps = normalizeChangeRuns(midOps);
   }
 
-  // 3. Assemble only the relevant window of ops (at most ctxLines of prefix & suffix)
-  const prefixStart = Math.max(0, prefixLen - ctxLines);
-  const ops = [];
-  for (let i = prefixStart; i < prefixLen; i++) {
-    ops.push({ type: "=", oldIdx: i, newIdx: i });
-  }
-  for (const op of midOps) {
-    ops.push({
-      type: op.type,
-      oldIdx: op.oldIdx + prefixLen,
-      newIdx: op.newIdx + prefixLen
+  // 3. Build compact segment stream (shifted by prefixLen) and count changes
+  const segments = [];
+  if (prefixCtxLines.length > 0) {
+    segments.push({
+      type: "=",
+      oldIdx: prefixCtxStart,
+      newIdx: prefixCtxStart,
+      len: prefixCtxLines.length
     });
   }
-  const suffixKeep = Math.min(suffixLen, ctxLines);
-  const oldSuffixBase = oldLines.length - suffixLen;
-  const newSuffixBase = newLines.length - suffixLen;
-  for (let j = 0; j < suffixKeep; j++) {
-    ops.push({ type: "=", oldIdx: oldSuffixBase + j, newIdx: newSuffixBase + j });
-  }
-
-  // Annotate running (oldPos, newPos) before each op and count additions/deletions
-  let curOld = prefixStart;
-  let curNew = prefixStart;
   let addedLines = 0;
   let removedLines = 0;
-  const changeIndices = [];
-
-  for (let i = 0; i < ops.length; i++) {
-    const op = ops[i];
-    op.oldPos = curOld;
-    op.newPos = curNew;
-    if (op.type === "=") {
-      curOld++;
-      curNew++;
-    } else if (op.type === "-") {
-      curOld++;
-      removedLines++;
-      changeIndices.push(i);
-    } else {
-      curNew++;
-      addedLines++;
-      changeIndices.push(i);
-    }
+  for (let i = 0; i < midOps.length; i++) {
+    const op = midOps[i];
+    if (op.type === "-") removedLines++;
+    else if (op.type === "+") addedLines++;
+    segments.push({
+      type: op.type,
+      oldIdx: op.oldIdx + prefixLen,
+      newIdx: op.newIdx + prefixLen,
+      len: op.len
+    });
+  }
+  if (suffixCtxLines.length > 0) {
+    segments.push({
+      type: "=",
+      oldIdx: suffixBaseOld,
+      newIdx: suffixBaseNew,
+      len: suffixCtxLines.length
+    });
   }
 
-  if (changeIndices.length === 0) {
+  if (addedLines === 0 && removedLines === 0) {
     return {
       changed: false,
       diff: "",
@@ -319,23 +571,94 @@ export function computeUnifiedDiff(
     };
   }
 
-  // 4. Group change indices into standard unified diff hunks
+  // 4. Group changes into standard unified diff hunks without exploding '=' runs
   const hunks = [];
-  let hStart = Math.max(0, changeIndices[0] - ctxLines);
-  let hEnd = Math.min(ops.length - 1, changeIndices[0] + ctxLines);
-  for (let k = 1; k < changeIndices.length; k++) {
-    const idx = changeIndices[k];
-    const nextStart = Math.max(0, idx - ctxLines);
-    const nextEnd = Math.min(ops.length - 1, idx + ctxLines);
-    if (nextStart <= hEnd + 1) {
-      hEnd = nextEnd;
-    } else {
-      hunks.push({ start: hStart, end: hEnd });
-      hStart = nextStart;
-      hEnd = nextEnd;
+  let curHunk = null;
+  let lastChangeSegIdx = -1;
+  for (let i = segments.length - 1; i >= 0; i--) {
+    if (segments[i].type !== "=") {
+      lastChangeSegIdx = i;
+      break;
     }
   }
-  hunks.push({ start: hStart, end: hEnd });
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg.type === "=") {
+      if (!curHunk) continue;
+      if (i > lastChangeSegIdx || seg.len > 2 * ctxLines) {
+        const trail = Math.min(ctxLines, seg.len);
+        if (trail > 0) {
+          if (curHunk.firstOldIdx === -1) curHunk.firstOldIdx = seg.oldIdx;
+          if (curHunk.firstNewIdx === -1) curHunk.firstNewIdx = seg.newIdx;
+          curHunk.items.push({ type: "=", oldIdx: seg.oldIdx, newIdx: seg.newIdx, len: trail });
+          curHunk.oldCount += trail;
+          curHunk.newCount += trail;
+        }
+        hunks.push(curHunk);
+        curHunk = null;
+      } else {
+        if (curHunk.firstOldIdx === -1) curHunk.firstOldIdx = seg.oldIdx;
+        if (curHunk.firstNewIdx === -1) curHunk.firstNewIdx = seg.newIdx;
+        curHunk.items.push(seg);
+        curHunk.oldCount += seg.len;
+        curHunk.newCount += seg.len;
+      }
+      continue;
+    }
+
+    if (!curHunk) {
+      curHunk = {
+        items: [],
+        oldCount: 0,
+        newCount: 0,
+        firstOldIdx: -1,
+        firstNewIdx: -1,
+        prevOld: seg.oldIdx,
+        prevNew: seg.newIdx
+      };
+      if (i > 0 && segments[i - 1].type === "=") {
+        const prevEq = segments[i - 1];
+        const lead = Math.min(ctxLines, prevEq.len);
+        if (lead > 0) {
+          const startOld = prevEq.oldIdx + prevEq.len - lead;
+          const startNew = prevEq.newIdx + prevEq.len - lead;
+          curHunk.items.push({ type: "=", oldIdx: startOld, newIdx: startNew, len: lead });
+          curHunk.firstOldIdx = startOld;
+          curHunk.firstNewIdx = startNew;
+          curHunk.oldCount += lead;
+          curHunk.newCount += lead;
+          curHunk.prevOld = startOld;
+          curHunk.prevNew = startNew;
+        }
+      }
+    }
+
+    curHunk.items.push(seg);
+    if (seg.type === "-") {
+      if (curHunk.firstOldIdx === -1) curHunk.firstOldIdx = seg.oldIdx;
+      curHunk.oldCount++;
+    } else {
+      if (curHunk.firstNewIdx === -1) curHunk.firstNewIdx = seg.newIdx;
+      curHunk.newCount++;
+    }
+  }
+  if (curHunk) {
+    hunks.push(curHunk);
+  }
+
+  const getOldLine = (idx) => {
+    if (idx < prefixLen) return prefixCtxLines[idx - prefixCtxStart];
+    const midIdx = idx - prefixLen;
+    if (midIdx < aMid.length) return aMid[midIdx];
+    return suffixCtxLines[midIdx - aMid.length];
+  };
+  const getNewLine = (idx) => {
+    if (idx < prefixLen) return prefixCtxLines[idx - prefixCtxStart];
+    const midIdx = idx - prefixLen;
+    if (midIdx < bMid.length) return bMid[midIdx];
+    return suffixCtxLines[midIdx - bMid.length];
+  };
 
   // 5. Render unified diff lines with strict UTF-8 byte budget tracking
   const outLines = [];
@@ -362,38 +685,20 @@ export function computeUnifiedDiff(
   }
 
   for (const hunk of hunks) {
-    let oldCount = 0;
-    let newCount = 0;
-    let firstOldIdx = -1;
-    let firstNewIdx = -1;
+    const oldStart = hunk.oldCount > 0 ? baseLine + hunk.firstOldIdx : baseLine + hunk.prevOld - 1;
+    const newStart = hunk.newCount > 0 ? baseLine + hunk.firstNewIdx : baseLine + hunk.prevNew - 1;
 
-    for (let i = hunk.start; i <= hunk.end; i++) {
-      const op = ops[i];
-      if (op.type === "=" || op.type === "-") {
-        if (firstOldIdx === -1) firstOldIdx = op.oldIdx;
-        oldCount++;
-      }
-      if (op.type === "=" || op.type === "+") {
-        if (firstNewIdx === -1) firstNewIdx = op.newIdx;
-        newCount++;
-      }
-    }
+    pushLine(`@@ -${oldStart},${hunk.oldCount} +${newStart},${hunk.newCount} @@`);
 
-    const prevOld = ops[hunk.start].oldPos;
-    const prevNew = ops[hunk.start].newPos;
-    const oldStart = oldCount > 0 ? baseLine + firstOldIdx : baseLine + prevOld - 1;
-    const newStart = newCount > 0 ? baseLine + firstNewIdx : baseLine + prevNew - 1;
-
-    pushLine(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
-
-    for (let i = hunk.start; i <= hunk.end; i++) {
-      const op = ops[i];
-      if (op.type === "=") {
-        pushLine(` ${oldLines[op.oldIdx]}`);
-      } else if (op.type === "-") {
-        pushLine(`-${oldLines[op.oldIdx]}`);
+    for (const item of hunk.items) {
+      if (item.type === "=") {
+        for (let k = 0; k < item.len; k++) {
+          pushLine(` ${getOldLine(item.oldIdx + k)}`);
+        }
+      } else if (item.type === "-") {
+        pushLine(`-${getOldLine(item.oldIdx)}`);
       } else {
-        pushLine(`+${newLines[op.newIdx]}`);
+        pushLine(`+${getNewLine(item.newIdx)}`);
       }
     }
   }
