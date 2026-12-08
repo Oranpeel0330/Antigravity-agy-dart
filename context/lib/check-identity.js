@@ -264,23 +264,28 @@ function hasEvenRemainingDoubleQuotes(str, startIdx) {
 export function splitOutsideQuotesWithOps(str, isSepFn) {
   const parts = [];
   const ops = [];
-  let cur = "";
-  let quote = "";
+  const len = str.length;
+  let segStart = 0;
+  let quote = 0; // 0 = none, 34 = '"', 39 = "'"
   let quoteStartIdx = -1;
-  for (let i = 0; i < str.length; i++) {
-    const ch = str[i];
-    if (quote) {
-      if (quote === '"') {
-        if (ch === "`" && i + 1 < str.length && (str[i + 1] === '"' || str[i + 1] === "`")) {
-          cur += ch + str[++i];
-          continue;
-        }
-        if (ch === "\\" && i + 1 < str.length) {
-          if (str[i + 1] === "\\") {
-            cur += ch + str[++i];
+  for (let i = 0; i < len; i++) {
+    const c = str.charCodeAt(i);
+    if (quote !== 0) {
+      if (quote === 34) {
+        if (c === 96 && i + 1 < len) {
+          const n = str.charCodeAt(i + 1);
+          if (n === 34 || n === 96) {
+            i++;
             continue;
           }
-          if (str[i + 1] === '"') {
+        }
+        if (c === 92 && i + 1 < len) {
+          const n = str.charCodeAt(i + 1);
+          if (n === 92) {
+            i++;
+            continue;
+          }
+          if (n === 34) {
             const quoteContent = str.slice(quoteStartIdx + 1, i);
             const nextAfter = str[i + 2];
             const atTokenEnd = nextAfter === undefined || /[\s;|&<>)]/.test(nextAfter);
@@ -290,39 +295,38 @@ export function splitOutsideQuotesWithOps(str, isSepFn) {
                 (WIN_REL_PATH_BEFORE_TRAILING_BS_RE.test(quoteContent) &&
                   hasEvenRemainingDoubleQuotes(str, i + 2)));
             if (!isWinTrailingBs) {
-              cur += ch + str[++i];
+              i++;
               continue;
             }
           }
         }
       }
-      cur += ch;
-      if (ch === quote) {
-        quote = "";
+      if (c === quote) {
+        quote = 0;
         quoteStartIdx = -1;
       }
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
+    if (c === 34 || c === 39) {
+      quote = c;
       quoteStartIdx = i;
-      cur += ch;
       continue;
     }
     const sepLen = isSepFn(str, i);
     if (sepLen > 0) {
-      if (cur.trim()) {
-        parts.push(cur.trim());
+      const piece = str.slice(segStart, i).trim();
+      if (piece) {
+        parts.push(piece);
         ops.push(str.slice(i, i + sepLen));
       }
-      cur = "";
       i += sepLen - 1;
+      segStart = i + 1;
       continue;
     }
-    cur += ch;
   }
-  if (cur.trim()) {
-    parts.push(cur.trim());
+  const tail = segStart === 0 ? str.trim() : str.slice(segStart).trim();
+  if (tail) {
+    parts.push(tail);
   } else if (ops.length > 0 && ops.length >= parts.length) {
     ops.pop();
   }

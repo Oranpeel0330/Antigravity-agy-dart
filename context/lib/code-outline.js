@@ -194,6 +194,7 @@ function findBraceBlockEnd(lines, startIdx, lang = "c") {
   };
   const scanOut = {};
   const isJs = lang === "js";
+  const isShell = lang === "shell";
   const maxScan = Math.min(lines.length, startIdx + 2e3);
   for (let i = startIdx; i < maxScan; i++) {
     const line = lines[i];
@@ -201,6 +202,58 @@ function findBraceBlockEnd(lines, startIdx, lang = "c") {
       if (line.indexOf("*/") === -1) continue;
     } else if (state.inBacktick) {
       if (line.indexOf("`") === -1 && line.indexOf("${") === -1) continue;
+    } else if (
+      seenOpen &&
+      !isShell &&
+      state.templateExprStack.length === 0
+    ) {
+      // Single-pass fast scan: handle braces, quotes, and '//' comments inline;
+      // fall back to full scanBracesOnLine only on '/*', '`', non-'//' slash (regex),
+      // or parens/closing within the first 16 lines of a JS declaration header.
+      const lLen = line.length;
+      const inJsHeaderWindow = isJs && i <= startIdx + 16;
+      let d = 0;
+      let simple = true;
+      for (let k = 0; k < lLen; k++) {
+        const ch = line.charCodeAt(k);
+        if (ch === 32 || (ch > 47 && ch < 123 && ch !== 96)) continue;
+        if (ch === 123) {
+          d++;
+        } else if (ch === 125) {
+          d--;
+        } else if (ch === 34) {
+          k++;
+          while (k < lLen) {
+            const qc = line.charCodeAt(k);
+            if (qc === 92) k++;
+            else if (qc === 34) break;
+            k++;
+          }
+        } else if (ch === 39 && lang !== "json") {
+          k++;
+          while (k < lLen) {
+            const qc = line.charCodeAt(k);
+            if (qc === 92) k++;
+            else if (qc === 39) break;
+            k++;
+          }
+        } else if (ch === 47) {
+          if (k + 1 < lLen && line.charCodeAt(k + 1) === 47) break; // '//' comment
+          simple = false;
+          break;
+        } else if (ch === 96) {
+          simple = false;
+          break;
+        } else if (inJsHeaderWindow && (ch === 40 || ch === 41)) {
+          simple = false;
+          break;
+        }
+      }
+      if (simple && (!inJsHeaderWindow || depth + d > 0)) {
+        depth += d;
+        if (depth <= 0) return i + 1;
+        continue;
+      }
     }
     scanBracesOnLine(line, state, lang, isJs, seenOpen, scanOut);
     if (scanOut.open > 0) seenOpen = true;
