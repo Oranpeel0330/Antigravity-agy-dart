@@ -40,6 +40,7 @@ const CJK = String.fromCharCode(0x4e2d, 0x6587);
 
 after(() => {
   wsIndex.closeAllWorkspaces();
+  fast.closeFastResources?.();
   fs.rmSync(SANDBOX, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
@@ -59,9 +60,13 @@ function writeRel(root, rel, content) {
 /** Brings the workspace to "live" through the server (so it gets the server's own settings). */
 async function settle(root) {
   await fast.runBatchSearch({ cwd: root, queries: [{ type: "glob", pattern: "**/*" }] });
-  // Second search triggers the server's own build with DEFAULT_IGNORE_DIRS without waiting for idle timer.
-  await fast.runBatchSearch({ cwd: root, queries: [{ type: "glob", pattern: "**/*" }] });
-  const handle = wsIndex.acquireWorkspace(root, { walkIgnoreDirs: new Set() });
+  if (process.env.AGY_DART_DISABLE_WSINDEX === "1") return null;
+  let handle = null;
+  for (let i = 0; i < 100 && !handle; i++) {
+    handle = wsIndex.acquireWorkspace(root, { walkIgnoreDirs: new Set(), peek: "known" });
+    if (!handle) await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.ok(handle, "background cold build should register workspace handle");
   await handle.settled();
   return handle;
 }
@@ -670,9 +675,13 @@ test("a process that used the index exits on its own with empty stderr, even aft
     [
       `import fs from "node:fs";`,
       `const fast = await import(${JSON.stringify(pathToFileURL(path.join(REPO, "fast", "mcp-server.mjs")).href)});`,
+      `const wsIndex = await import(${JSON.stringify(pathToFileURL(path.join(REPO, "fast", "workspace-index.mjs")).href)});`,
       `const root = ${JSON.stringify(root)};`,
       `const probe = {};`,
       `await fast.runBatchSearch({ cwd: root, queries: [{ type: "text", pattern: "exitneedle" }] }, { forceNodeFallback: true });`,
+      `let handle = null;`,
+      `for (let i = 0; i < 100 && !handle; i++) { handle = wsIndex.acquireWorkspace(root, { walkIgnoreDirs: new Set(), peek: "known" }); if (!handle) await new Promise((r) => setTimeout(r, 10)); }`,
+      `if (handle) await handle.settled();`,
       `const res = await fast.runBatchSearch({ cwd: root, queries: [{ type: "text", pattern: "exitneedle" }] }, { forceNodeFallback: true, _indexProbe: probe });`,
       `await fast.runReadSlices({ cwd: root, lineRanges: ["a.txt:1-1"] });`,
       `if (process.argv[2] === "delete") { fs.rmSync(root, { recursive: true, force: true }); await new Promise((r) => setTimeout(r, 300)); }`,
@@ -799,10 +808,14 @@ test("cold-start policy: read_slices never triggers build, first batch_search st
   assert.equal(r1.isError, false);
   assert.equal(probe1.answered, undefined, "first batch_search on cold root should take unindexed path");
 
-  // 3. Yield briefly so the idle-gap timer starts and finishes the background build
-  await new Promise((r) => setTimeout(r, 150));
-  const handle = wsIndex.acquireWorkspace(root, { walkIgnoreDirs: new Set(), peek: "known" });
-  if (handle) await handle.settled();
+  // 3. Yield until the off-main-thread background build registers and finishes
+  let handle = null;
+  for (let i = 0; i < 100 && !handle; i++) {
+    await new Promise((r) => setTimeout(r, 15));
+    handle = wsIndex.acquireWorkspace(root, { walkIgnoreDirs: new Set(), peek: "known" });
+  }
+  assert.ok(handle, "background Worker build must register a workspace handle");
+  await handle.settled();
 
   // 4. Subsequent batch_search and read_slices are answered by the live index
   const probe2 = {};

@@ -5,7 +5,7 @@
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 108 个（合计 159,531 行） · 测试套件 130 个 / 924 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 109 个（合计 160,294 行） · 测试套件 130 个 / 924 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -172,10 +172,11 @@ flowchart TB
 
 | 文件 | 行数 | 核心职责与关键导出 |
 | :--- | ---: | :--- |
-| `fast/mcp-server.mjs` | 7,764 | `agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 监视一致内存索引与工作区指纹缓存 |
+| `fast/mcp-server.mjs` | 7,751 | `agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 监视一致内存索引与工作区指纹缓存 |
 | `fast/search-shape.mjs` | 255 | 受闭正则语法分析、字面量提取与查询降级判定器（无法证明等价的查询自动委派 `rg`） |
-| `fast/workspace-index.mjs` | 95 | 监视一致工作区内存索引门面（最多 4 工作区 LRU、同步写入失效 `invalidatePaths` 与 `disposeWorkspaceIndex`） |
-| `fast/wsindex/workspace.mjs` | 1,304 | 工作区文件集与 `fs.watch` 状态机（复用 `rg --files` 真值、`GenGuard` 世代防护、`DvBeforeContent` 屏障与溢出重建） |
+| `fast/workspace-index.mjs` | 100 | 监视一致工作区内存索引门面（最多 4 工作区 LRU、同步写入失效 `invalidatePaths` 与 `disposeWorkspaceIndex`） |
+| `fast/wsindex/workspace.mjs` | 1,580 | 工作区文件集与 `fs.watch` 状态机（复用 `rg --files` 真值、`GenGuard` 世代防护、`DvBeforeContent` 屏障与溢出重建） |
+| `fast/wsindex/build-worker.mjs` | 494 | 后台 `node:worker_threads` 冷启动索引构建器（Pass 1 元数据预扫与预算熔断、Pass 2 读档分类及行表/Bloom/词表 TypedArray 零拷贝回传） |
 | `fast/wsindex/query.mjs` | 618 | 词表与 Trigram-over-Lexicon 倒排检索、SIMD `Buffer.indexOf` 行确认与 `read_slices` 零拷贝视图读取 |
 | `fast/wsindex/rg-dialect.mjs` | 304 | `rg` 标志对齐、敏感/忽略路径过滤与 `glob`/`fuzzy` 路径匹配方言模块 |
 | `fast/benchmark.mjs` | 1,863 | 离线轨迹基准 CLI（devtools）：`analyze`、`compare`、`cache`、`cache simulate` |
@@ -200,7 +201,7 @@ flowchart TB
 | `scripts/targets/dsh.mjs` | 1,128 | DSH YAML 多 profile 宿主适配器：按 profile 独立注册收据、卸载保留用户追加列表项并保护共享运行时 |
 | `scripts/verify-package-graph.mjs` | 1,680 | 静态 Import 图打包校验器（devtools）：校验 `scripts/package-manifest.json`、`install.mjs` 导出、`package.json` `files[]` 与跨文件版本一致性，线性 JS 词法解析器解析目录别名（`UI_DIR`/`__popoutModuleDir` 等）与 `.css`/`.ps1`/`.svg`/`.html` 运行时资产，证明无漏打模块且 devtools 零泄漏 |
 | `scripts/prefix-budget.mjs` | 1,276 | Turn-0 前缀预算、双 MCP 指纹、MCP `instructions` 与 `agents/*.md` 发现元数据计入超限闸门、`agentCount > 0`（#1890 4× 风险）硬失败及 `--calibrate` 跨语种校准审计（devtools） |
-| `scripts/gen-review-brief.mjs` | 575 | `AI_REVIEW_BRIEF.md` 全仓源文件（含 `.css`/`.ps1`/`.sh`）覆盖校验、代码行数与测试基线自动生成及 `--check` 漂移守卫（devtools） |
+| `scripts/gen-review-brief.mjs` | 576 | `AI_REVIEW_BRIEF.md` 全仓源文件（含 `.css`/`.ps1`/`.sh`）覆盖校验、代码行数与测试基线自动生成及 `--check` 漂移守卫（devtools） |
 | `sidecars/dashboard/host-liveness.mjs` | 414 | Sidecar 宿主失联双信号自退守卫（#1663，PPID + 回环独占 bind 探测，与 `agy-cmd` 逐字节一致） |
 | `sidecars/dashboard/popout-window.mjs` | 2,641 | 跨平台自动跟随独立小窗拉起器与路线 A 无框灵动岛调度器（Windows 优先原生 C++20 `WinExe` 灵动岛 + 无缝双级回退 WPF `popout-island-win.ps1` + macOS 原生 `NSPanel`/`WKWebView` 面板 `popout-island-mac.js` + Edge/Chrome `--app=` 与 Firefox 无栏回退 + 仅限 `127.0.0.1` 回环校验 + 环境变量传 Token 防命令行泄露 + `node --test` 防误拉起） |
 | `sidecars/dashboard/island-binary.mjs` | 781 | Windows x64 原生 `WinExe` 灵动岛二进制生命周期管理器：按需 CN 镜像拉取、独立域 `agy-dart-island-binary-v1` Ed25519 + SHA-256 + PE `MZ` 校验、`EBUSY` `.exe.old` 安全原子替换与会话级熔断器 |

@@ -1,0 +1,493 @@
+// Off-main-thread cold workspace index builder for fast/wsindex/workspace.mjs.
+// Pass 1 walks directory metadata only and aborts with { type: "dead", reason } before reading
+// any file bytes if limits or case-collisions are hit. On Pass 1 success it emits { type: "pass1-ok" }
+// so the main thread can start ripgrep file discovery in parallel with Pass 2 content indexing.
+import { isAscii, isUtf8 } from "node:buffer";
+import fs from "node:fs";
+import path from "node:path";
+import { parentPort, workerData } from "node:worker_threads";
+import { buildLineTable } from "../../context/lib/line-table.js";
+
+const LINE_SLOT_FACTOR = 4194304;
+const MAX_FILES = 20000;
+const MAX_DIRS = 8000;
+const MAX_INDEXED_BYTES = 48 * 1024 * 1024;
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_TOKEN_BYTES = 4096;
+
+const PRUNED = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  "target",
+  "coverage",
+  "__pycache__",
+  ".venv",
+  ".next"
+]);
+
+const KELVIN = Buffer.from([0xe2, 0x84, 0xaa]);
+const LONG_S = Buffer.from([0xc5, 0xbf]);
+
+const KLASS_UNREAD = 0;
+const KLASS_TEXT = 1;
+const KLASS_OPAQUE = 2;
+const KLASS_LOSSY = 3;
+const KLASS_FOREIGN = 4;
+const KLASS_OVERSIZE = 5;
+
+const FLAG_ASCII = 1;
+const FLAG_NUL_EARLY = 2;
+const FLAG_SCAN_ONLY = 4;
+const FLAG_FOLD_HAZARD = 8;
+const FLAG_BOM3 = 16;
+
+const WORD = new Uint8Array(256);
+for (let c = 48; c <= 57; c++) WORD[c] = 1;
+for (let c = 65; c <= 90; c++) WORD[c] = 1;
+for (let c = 97; c <= 122; c++) WORD[c] = 1;
+WORD[95] = 1;
+
+const FOLD = new Uint8Array(256);
+for (let c = 0; c < 256; c++) FOLD[c] = c >= 65 && c <= 90 ? c + 32 : c;
+
+function buildTrigramBloom(buf) {
+  let bits = 1024;
+  while (bits < buf.length * 8 && bits < 8388608) bits *= 2;
+  const bloom = new Uint32Array(bits >>> 5);
+  const mask = bits - 1;
+  for (let i = 0; i + 3 <= buf.length; i++) {
+    const h = (Math.imul(Math.imul(FOLD[buf[i]], 65599) + FOLD[buf[i + 1]], 65599) + FOLD[buf[i + 2]]) & mask;
+    bloom[h >>> 5] |= 1 << (h & 31);
+  }
+  return bloom;
+}
+
+function run() {
+  const { root, walkIgnoreDirs: rawWalkIgnore } = workerData;
+  const walkIgnoreDirs = new Set(rawWalkIgnore || []);
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+
+  const dirsList = [{ rel: "", key: "", depth: 0, blockDepth: 0, name: "", parentIdx: -1, idx: 0 }];
+  const dirsMap = new Map([["", dirsList[0]]]);
+  const filesMap = new Map();
+  const gitPointerDirs = new Set();
+  const stack = [dirsList[0]];
+  const toLoad = [];
+  let budgetBytes = 0;
+
+  // Pass 1: metadata-only walk (readdir + lstat) to fail fast on over-budget workspaces
+  // before reading any file content or allocating buffers.
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    const absDir = dir.rel ? rootPrefix + dir.rel.split("/").join(path.sep) : root;
+    let entries;
+    try {
+      entries = fs.readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (let ei = 0; ei < entries.length; ei++) {
+      const entry = entries[ei];
+      const name = entry.name;
+      const isDir = entry.isDirectory();
+      if (name.charCodeAt(0) === 46 && !(isDir && name === ".agents")) {
+        if (name === ".git" && !isDir) gitPointerDirs.add(absDir);
+        continue;
+      }
+      const rel = dir.rel ? `${dir.rel}/${name}` : name;
+      const key = rel.toLowerCase();
+      if (isDir) {
+        if (PRUNED.has(name)) continue;
+        let child = dirsMap.get(key);
+        if (child && child.rel !== rel) {
+          parentPort.postMessage({ type: "dead", reason: "paths differ only by case" });
+          return;
+        }
+        if (!child) {
+          if (dirsMap.size >= MAX_DIRS) {
+            parentPort.postMessage({ type: "dead", reason: "too many directories" });
+            return;
+          }
+          child = {
+            rel,
+            key,
+            depth: dir.depth + 1,
+            blockDepth: walkIgnoreDirs.has(name) ? dir.depth + 1 : dir.blockDepth,
+            name,
+            parentIdx: dir.idx,
+            idx: dirsList.length
+          };
+          dirsMap.set(key, child);
+          dirsList.push(child);
+        }
+        const existingFile = filesMap.get(key);
+        if (existingFile) {
+          existingFile.alive = false;
+          filesMap.delete(key);
+        }
+        stack.push(child);
+      } else if (entry.isFile()) {
+        const existingFile = filesMap.get(key);
+        if (existingFile && existingFile.rel !== rel) {
+          parentPort.postMessage({ type: "dead", reason: "paths differ only by case" });
+          return;
+        }
+        const abs = absDir + path.sep + name;
+        const st = fs.lstatSync(abs, { bigint: true, throwIfNoEntry: false });
+        if (!st || !st.isFile()) {
+          if (existingFile) {
+            existingFile.alive = false;
+            filesMap.delete(key);
+          }
+          continue;
+        }
+        const fileSize = Number(st.size);
+        if (fileSize <= MAX_FILE_BYTES) {
+          budgetBytes += fileSize;
+          if (budgetBytes > MAX_INDEXED_BYTES) {
+            parentPort.postMessage({ type: "dead", reason: "workspace content exceeds the index budget" });
+            return;
+          }
+        }
+        if (!existingFile) {
+          if (filesMap.size >= MAX_FILES) {
+            parentPort.postMessage({ type: "dead", reason: "too many files" });
+            return;
+          }
+          const rec = {
+            rel,
+            dirIdx: dir.idx,
+            abs,
+            st,
+            alive: true
+          };
+          filesMap.set(key, rec);
+          toLoad.push(rec);
+        }
+      }
+    }
+  }
+
+  parentPort.postMessage({ type: "pass1-ok" });
+
+  // Pass 2: read files, classify, build line tables / blooms / token + trigram postings.
+  const liveFiles = [];
+  for (let i = 0; i < toLoad.length; i++) {
+    if (toLoad[i].alive) liveFiles.push(toLoad[i]);
+  }
+  const N = liveFiles.length;
+  const rels = new Array(N);
+  const dirIndices = new Uint32Array(N);
+  const mtimeNs = new BigInt64Array(N);
+  const inos = new BigInt64Array(N);
+  const sizes = new Uint32Array(N);
+  const klasses = new Uint8Array(N);
+  const flags = new Uint8Array(N);
+  const bufOffsets = new Uint32Array(N);
+  const bufLens = new Uint32Array(N);
+  const tableOffsets = new Uint32Array(N);
+  const tableLens = new Uint32Array(N);
+  const bloomOffsets = new Uint32Array(N);
+  const bloomLens = new Uint32Array(N);
+  const postCounts = new Uint32Array(N);
+  const racyMask = new Uint8Array(N);
+
+  const bufs = new Array(N);
+  const tables = new Array(N);
+  const blooms = new Array(N);
+  const slotFileIndicesList = [];
+
+  let totalContentBytes = 0;
+  let totalTableInts = 0;
+  let totalBloomU32s = 0;
+  let indexedBytes = 0;
+
+  const tokenId = new Map();
+  const tokens = [];
+  const tokensLower = [];
+  const posts = [];
+  const tri = new Map();
+
+  function addToken(token) {
+    const id = tokens.length;
+    const lower = token.toLowerCase();
+    tokenId.set(token, id);
+    tokens.push(token);
+    tokensLower.push(lower);
+    posts.push([]);
+    for (let j = 0; j + 3 <= lower.length; j++) {
+      const key = (lower.charCodeAt(j) << 16) | (lower.charCodeAt(j + 1) << 8) | lower.charCodeAt(j + 2);
+      const list = tri.get(key);
+      if (list === undefined) tri.set(key, [id]);
+      else if (list[list.length - 1] !== id) list.push(id);
+    }
+    return id;
+  }
+
+  for (let fi = 0; fi < N; fi++) {
+    const file = liveFiles[fi];
+    const st = file.st;
+    rels[fi] = file.rel;
+    dirIndices[fi] = file.dirIdx;
+    const stSize = Number(st.size);
+    sizes[fi] = stSize;
+    mtimeNs[fi] = st.mtimeNs;
+    inos[fi] = BigInt.asIntN(64, st.ino);
+
+    if (stSize > MAX_FILE_BYTES) {
+      klasses[fi] = KLASS_OVERSIZE;
+      flags[fi] = FLAG_ASCII;
+      continue;
+    }
+    let buf;
+    try {
+      buf = fs.readFileSync(file.abs);
+    } catch {
+      buf = null;
+    }
+    if (!buf) {
+      klasses[fi] = KLASS_UNREAD;
+      flags[fi] = FLAG_ASCII;
+      racyMask[fi] = 1;
+      continue;
+    }
+    if (buf.length > MAX_FILE_BYTES) {
+      klasses[fi] = KLASS_OVERSIZE;
+      sizes[fi] = buf.length;
+      flags[fi] = FLAG_ASCII;
+      continue;
+    }
+    if (buf.length !== stSize) {
+      racyMask[fi] = 1;
+    }
+    indexedBytes += buf.length;
+    if (indexedBytes > MAX_INDEXED_BYTES) {
+      parentPort.postMessage({ type: "dead", reason: "workspace content exceeds the index budget" });
+      return;
+    }
+    bufs[fi] = buf;
+    bufLens[fi] = buf.length;
+    totalContentBytes += buf.length;
+
+    const firstNul = buf.indexOf(0);
+    let fileFlags = firstNul !== -1 && firstNul < 8192 ? FLAG_NUL_EARLY : 0;
+    if (buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))) {
+      klasses[fi] = KLASS_FOREIGN;
+      flags[fi] = fileFlags | FLAG_ASCII;
+      continue;
+    }
+    const ascii = firstNul === -1 && isAscii(buf);
+    if (ascii) fileFlags |= FLAG_ASCII;
+    if (firstNul !== -1 || (!ascii && !isUtf8(buf))) {
+      klasses[fi] = firstNul !== -1 ? KLASS_OPAQUE : KLASS_LOSSY;
+      flags[fi] = fileFlags;
+      const bloom = buildTrigramBloom(buf);
+      blooms[fi] = bloom;
+      bloomLens[fi] = bloom.length;
+      totalBloomU32s += bloom.length;
+      continue;
+    }
+
+    klasses[fi] = KLASS_TEXT;
+    if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+      fileFlags |= FLAG_BOM3;
+    }
+    const table = buildLineTable(buf);
+    tables[fi] = table.starts;
+    tableLens[fi] = table.starts.length;
+    totalTableInts += table.starts.length;
+    if (!ascii && (buf.includes(KELVIN) || buf.includes(LONG_S))) {
+      fileFlags |= FLAG_FOLD_HAZARD;
+    }
+
+    const slot = slotFileIndicesList.length;
+    slotFileIndicesList.push(fi);
+    const base = slot * LINE_SLOT_FACTOR;
+    let line = 1;
+    let added = 0;
+    let scanOnly = false;
+    let i = 0;
+    const n = buf.length;
+    while (i < n) {
+      const c = buf[i];
+      if (WORD[c] === 0) {
+        if (c === 10) line += 1;
+        i += 1;
+        continue;
+      }
+      const start = i;
+      i += 1;
+      while (i < n && WORD[buf[i]] === 1) i += 1;
+      const len = i - start;
+      if (len < 2) continue;
+      if (len > MAX_TOKEN_BYTES) {
+        scanOnly = true;
+        continue;
+      }
+      const token = buf.latin1Slice(start, i);
+      let id = tokenId.get(token);
+      if (id === undefined) id = addToken(token);
+      const list = posts[id];
+      const packed = base + line;
+      if (list[list.length - 1] !== packed) {
+        list.push(packed);
+        added += 1;
+      }
+    }
+    if (scanOnly) fileFlags |= FLAG_SCAN_ONLY;
+    flags[fi] = fileFlags;
+    postCounts[fi] = added;
+  }
+
+  const contentSlab = new Uint8Array(totalContentBytes);
+  let cOff = 0;
+  for (let fi = 0; fi < N; fi++) {
+    const b = bufs[fi];
+    if (b) {
+      bufOffsets[fi] = cOff;
+      contentSlab.set(b, cOff);
+      cOff += b.length;
+      bufs[fi] = null;
+    }
+  }
+  const tableSlab = new Int32Array(totalTableInts);
+  let tOff = 0;
+  for (let fi = 0; fi < N; fi++) {
+    const ts = tables[fi];
+    if (ts) {
+      tableOffsets[fi] = tOff;
+      tableSlab.set(ts, tOff);
+      tOff += ts.length;
+      tables[fi] = null;
+    }
+  }
+  const bloomSlab = new Uint32Array(totalBloomU32s);
+  let bOff = 0;
+  for (let fi = 0; fi < N; fi++) {
+    const bl = blooms[fi];
+    if (bl) {
+      bloomOffsets[fi] = bOff;
+      bloomSlab.set(bl, bOff);
+      bOff += bl.length;
+      blooms[fi] = null;
+    }
+  }
+
+  const T = tokens.length;
+  const postOffsets = new Uint32Array(T + 1);
+  let totalPosts = 0;
+  for (let id = 0; id < T; id++) {
+    postOffsets[id] = totalPosts;
+    totalPosts += posts[id].length;
+  }
+  postOffsets[T] = totalPosts;
+  const postData = new Float64Array(totalPosts);
+  for (let id = 0; id < T; id++) {
+    const list = posts[id];
+    const off = postOffsets[id];
+    for (let k = 0; k < list.length; k++) postData[off + k] = list[k];
+    posts[id] = null;
+  }
+
+  const K = tri.size;
+  const triKeys = new Uint32Array(K);
+  const triOffsets = new Uint32Array(K + 1);
+  let totalTriIds = 0;
+  let ki = 0;
+  for (const [key, list] of tri) {
+    triKeys[ki] = key;
+    triOffsets[ki] = totalTriIds;
+    totalTriIds += list.length;
+    ki += 1;
+  }
+  triOffsets[K] = totalTriIds;
+  const triData = new Int32Array(totalTriIds);
+  ki = 0;
+  for (const list of tri.values()) {
+    const off = triOffsets[ki];
+    for (let m = 0; m < list.length; m++) triData[off + m] = list[m];
+    ki += 1;
+  }
+  tri.clear();
+
+  const slotFileIndices = Uint32Array.from(slotFileIndicesList);
+  const dirs = dirsList.map(({ rel, key, depth, blockDepth, name, parentIdx }) => ({
+    rel,
+    key,
+    depth,
+    blockDepth,
+    name,
+    parentIdx
+  }));
+
+  const transferList = [
+    contentSlab.buffer,
+    tableSlab.buffer,
+    bloomSlab.buffer,
+    postData.buffer,
+    postOffsets.buffer,
+    triKeys.buffer,
+    triOffsets.buffer,
+    triData.buffer,
+    mtimeNs.buffer,
+    inos.buffer,
+    sizes.buffer,
+    klasses.buffer,
+    flags.buffer,
+    bufOffsets.buffer,
+    bufLens.buffer,
+    tableOffsets.buffer,
+    tableLens.buffer,
+    bloomOffsets.buffer,
+    bloomLens.buffer,
+    postCounts.buffer,
+    racyMask.buffer,
+    dirIndices.buffer,
+    slotFileIndices.buffer
+  ];
+
+  parentPort.postMessage(
+    {
+      type: "snapshot",
+      dirs,
+      rels,
+      gitPointerDirs: [...gitPointerDirs],
+      tokens,
+      tokensLower,
+      contentSlab,
+      tableSlab,
+      bloomSlab,
+      postData,
+      postOffsets,
+      triKeys,
+      triOffsets,
+      triData,
+      mtimeNs,
+      inos,
+      sizes,
+      klasses,
+      flags,
+      bufOffsets,
+      bufLens,
+      tableOffsets,
+      tableLens,
+      bloomOffsets,
+      bloomLens,
+      postCounts,
+      racyMask,
+      dirIndices,
+      slotFileIndices
+    },
+    transferList
+  );
+}
+
+if (parentPort) {
+  try {
+    run();
+  } catch (err) {
+    parentPort.postMessage({ type: "error", message: err?.message ?? String(err) });
+  }
+}

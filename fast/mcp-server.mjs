@@ -72,9 +72,8 @@ const INSTALLED_PLUGIN_PATH_RE =
 // search call (never at startup, never by read_slices), and every failure falls back to the code paths below.
 let wsIndexMod = null;
 let wsIndexLoading = null;
-let fastToolInFlight = 0;
 const coldIndexRoots = new Set();
-let coldBuildTimer = null;
+let coldBuildScheduled = false;
 
 async function coherentViewFor(baseCwd, { peek = false } = {}) {
   if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") return null;
@@ -93,22 +92,24 @@ async function coherentViewFor(baseCwd, { peek = false } = {}) {
         walkIgnoreDirs: DEFAULT_IGNORE_DIRS,
         peek: "known"
       });
-      if (known) return await known.view();
+      if (known) {
+        const st = known.state();
+        if (st === "live") return await known.view();
+        if (st === "stale") {
+          known.view().catch(() => {});
+          return null;
+        }
+        return null;
+      }
     }
+    // Cold root: return null immediately so Call 1 launches ripgrep/Node walk with zero delay,
+    // while scheduling off-main-thread Worker build on the next event-loop turn.
     if (!coldIndexRoots.has(baseCwd)) {
-      // First batch_search on a cold root runs on the unindexed path with zero contention;
-      // background indexing starts on the next idle loop turn once no tool call is in flight.
-      if (coldIndexRoots.size >= 16) coldIndexRoots.delete(coldIndexRoots.values().next().value);
+      if (coldIndexRoots.size >= 4) coldIndexRoots.delete(coldIndexRoots.values().next().value);
       coldIndexRoots.add(baseCwd);
-      return null;
     }
-    // Second back-to-back batch_search arrived before the idle timer fired:
-    // if no other tool call is in flight, build once now so subsequent calls hit the index.
-    if (fastToolInFlight > 1) return null;
-    coldIndexRoots.delete(baseCwd);
-    const mod = await ensureWsIndexModule();
-    if (!mod) return null;
-    return await mod.acquireWorkspace(baseCwd, { walkIgnoreDirs: DEFAULT_IGNORE_DIRS }).view();
+    scheduleColdIndexBuilds();
+    return null;
   } catch {
     return null;
   }
@@ -125,47 +126,28 @@ function ensureWsIndexModule() {
 }
 
 function scheduleColdIndexBuilds() {
-  if (coldBuildTimer || fastToolInFlight > 0 || coldIndexRoots.size === 0) return;
+  if (coldBuildScheduled || coldIndexRoots.size === 0) return;
   if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") {
     coldIndexRoots.clear();
     return;
   }
-  coldBuildTimer = setTimeout(() => {
-    coldBuildTimer = null;
-    if (fastToolInFlight > 0 || coldIndexRoots.size === 0) return;
+  coldBuildScheduled = true;
+  setImmediate(() => {
+    coldBuildScheduled = false;
+    if (coldIndexRoots.size === 0) return;
     const roots = [...coldIndexRoots];
     coldIndexRoots.clear();
     ensureWsIndexModule()
       .then((mod) => {
-        if (!mod || fastToolInFlight > 0) {
-          if (mod && fastToolInFlight > 0) {
-            for (const r of roots) {
-              if (coldIndexRoots.size < 16) coldIndexRoots.add(r);
-            }
-          }
-          return;
-        }
+        if (!mod) return;
         for (const r of roots) {
           try {
-            mod.acquireWorkspace(r, { walkIgnoreDirs: DEFAULT_IGNORE_DIRS });
+            mod.acquireWorkspace(r, { walkIgnoreDirs: DEFAULT_IGNORE_DIRS, waitForBuild: false });
           } catch {}
         }
       })
       .catch(() => {});
-  }, 0);
-  coldBuildTimer.unref();
-}
-
-async function withFastToolInFlight(fn) {
-  fastToolInFlight += 1;
-  try {
-    return await fn();
-  } finally {
-    fastToolInFlight -= 1;
-    if (fastToolInFlight === 0 && coldIndexRoots.size > 0) {
-      scheduleColdIndexBuilds();
-    }
-  }
+  });
 }
 function noteWorkspaceWrites(absPaths) {
   if (!wsIndexMod) return;
@@ -5832,7 +5814,7 @@ async function runBatchSearchFromIndex(input, options, queriesList, baseCwd) {
   };
 }
 async function runBatchSearch(input, options = {}) {
-  return withFastToolInFlight(() => runBatchSearchImpl(input, options));
+  return runBatchSearchImpl(input, options);
 }
 async function runBatchSearchImpl(input, options = {}) {
   const coercedQueries = coerceArrayToolField(input.queries, "queries", { optional: false });
@@ -6414,7 +6396,7 @@ function parseFlatLineRangeSpec(rawSpec) {
   return { path: filePath, ranges };
 }
 async function runReadSlices(input, options = {}) {
-  return withFastToolInFlight(() => runReadSlicesImpl(input, options));
+  return runReadSlicesImpl(input, options);
 }
 async function runReadSlicesImpl(input, options = {}) {
   const outlinesCoerced = coerceArrayToolField(input.outlines, "outlines", { allowSingleString: true });
@@ -6515,7 +6497,7 @@ async function runReadSlicesImpl(input, options = {}) {
     }
   };
   // Last await before the indexed answer is computed: the view is only coherent until the next one.
-  const view = await coherentViewFor(baseCwd, { peek: "live" });
+  const view = wsIndexMod ? await coherentViewFor(baseCwd, { peek: "live" }) : null;
   if (view) {
     const secFlags = getFastSecurityFlags();
     const fast = readSlicesFromView(view, outlines, slices, baseCwd, maxChars, secFlags.sensitiveFileGuard === "deny");
@@ -7742,10 +7724,15 @@ const isDirectFastRun = Boolean(
 if (isDirectFastRun) {
   main();
 }
+function closeFastResources() {
+  closeOutlineDbStore();
+  closeFastTelemetryStore();
+}
 export {
   SAFE_GIT_CONFIG_ARGS,
   assertPlanFreshBeforeCommit,
   assertTargetNotDanglingSymlink,
+  closeFastResources,
   commitPlannedWrites,
   computeWaterFillBudgets,
   createAgyFastServer,

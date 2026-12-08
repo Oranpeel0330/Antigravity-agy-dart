@@ -41,10 +41,10 @@ function makeView(ws) {
 
 /**
  * @param {string} root absolute workspace directory, exactly as the tool resolved it
- * @param {{walkIgnoreDirs: Set<string>, peek?: false | "live" | "known"}} deps directory names the Node file walker never enters
+ * @param {{walkIgnoreDirs: Set<string>, peek?: false | "live" | "known", waitForBuild?: boolean}} deps directory names the Node file walker never enters
  * @returns {{view: () => Promise<object | null>, settled: () => Promise<void>, state: () => string} | null}
  */
-export function acquireWorkspace(root, { walkIgnoreDirs, peek = false }) {
+export function acquireWorkspace(root, { walkIgnoreDirs, peek = false, waitForBuild = true }) {
   const known = workspaces.get(root);
   if (known) {
     if (peek === "live" && known.ws.state !== "live") return null;
@@ -62,16 +62,21 @@ export function acquireWorkspace(root, { walkIgnoreDirs, peek = false }) {
   const ws = new Workspace(root, walkIgnoreDirs);
   // When roots are being cycled faster than they can be indexed, waiting for each build would be
   // slower than the code path the index replaces.
-  ws.start({ waitForBuild: Date.now() - lastEvictionAt > 60000 });
+  ws.start({ waitForBuild: waitForBuild && Date.now() - lastEvictionAt > 60000 });
   const view = makeView(ws);
   const handle = Object.freeze({
     view: async () => ((await ws.view()) ? view : null),
     /** Resolves once no build, reconcile or ripgrep file listing is in flight. */
     settled: async () => {
-      for (;;) {
-        const pending = [...ws.rgScopes.values()].filter((scope) => scope.state === "pending");
-        if (!ws.busy && pending.length === 0) return;
-        await Promise.all([ws.busy ? ws.buildPromise : null, ...pending.map((scope) => scope.done)]);
+      const keepAlive = setInterval(() => {}, 1000);
+      try {
+        for (;;) {
+          const pending = [...ws.rgScopes.values()].filter((scope) => scope.state === "pending");
+          if (!ws.busy && pending.length === 0) return;
+          await Promise.all([ws.busy ? ws.buildPromise : null, ...pending.map((scope) => scope.done)]);
+        }
+      } finally {
+        clearInterval(keepAlive);
       }
     },
     state: () => ws.state,

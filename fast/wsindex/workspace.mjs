@@ -7,6 +7,7 @@ import { isAscii, isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { buildLineTable } from "../../context/lib/line-table.js";
 import { parseAntigravityIgnoreContent } from "../../context/lib/ignore-rules.js";
 
@@ -155,6 +156,9 @@ export class Workspace {
     this.waiters = 0;
     this.coldDeadline = Date.now() + BOUNDS.coldWaitMs;
     this.buildPromise = null;
+    this.activeWorker = null;
+    this.activeChildren = new Set();
+    this._buildDataReady = null;
     // ripgrep file sets
     this.rgGen = 0;
     this.rgTrusted = true;
@@ -197,9 +201,25 @@ export class Workspace {
   die(reason) {
     this.state = "dead";
     this.deadReason = reason;
+    this.terminateWorker();
+    for (const child of this.activeChildren) {
+      try {
+        child.kill();
+      } catch {}
+    }
+    this.activeChildren.clear();
     this.releaseContent();
     this.closeWatchers();
     return undefined;
+  }
+
+  terminateWorker() {
+    const worker = this.activeWorker;
+    if (!worker) return;
+    this.activeWorker = null;
+    try {
+      worker.terminate();
+    } catch {}
   }
 
   dispose() {
@@ -322,6 +342,7 @@ export class Workspace {
   async view() {
     if (this.state === "dead") return null;
     if (this.state === "building" && this.buildPromise) {
+      if (this.coldDeadline === 0) return null;
       const left = this.coldDeadline - Date.now();
       if (left <= 0) return null;
       this.waiters += 1;
@@ -414,6 +435,18 @@ export class Workspace {
           this.overflow = false;
           this.dirty.clear();
           this.loadIgnore();
+          if (
+            attempt === 0 &&
+            !reindexOnly &&
+            this.stats.builds === 0 &&
+            this.files.size === 0 &&
+            process.env.AGY_DART_DISABLE_WSINDEX_WORKER !== "1"
+          ) {
+            const workerOutcome = await this.buildInWorker();
+            if (workerOutcome === "live" || workerOutcome === "dead" || this.state === "dead") return;
+            this.releaseContent();
+            continue;
+          }
           if (!(await this.scanTree())) return;
         } else {
           await this.reindexAll();
@@ -442,6 +475,233 @@ export class Workspace {
     } finally {
       this.busy = false;
     }
+  }
+
+  /** Offloads cold initial Pass 1 + Pass 2 build to a worker_threads Worker. */
+  async buildInWorker() {
+    let resolveDataReady;
+    this._buildDataReady = new Promise((resolve) => {
+      resolveDataReady = resolve;
+    });
+    this.rgGen += 1;
+    let prefetchScope = null;
+    let snapResult = null;
+    try {
+      snapResult = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (outcome) => {
+          if (settled) return;
+          settled = true;
+          this.terminateWorker();
+          resolve(outcome);
+        };
+        let worker;
+        try {
+          worker = new Worker(new URL("./build-worker.mjs", import.meta.url), {
+            workerData: { root: this.root, walkIgnoreDirs: [...this.walkIgnoreDirs] }
+          });
+        } catch {
+          finish({ status: "fallback" });
+          return;
+        }
+        worker.unref();
+        this.activeWorker = worker;
+        worker.on("message", (msg) => {
+          if (!msg || typeof msg !== "object") return;
+          if (msg.type === "pass1-ok") {
+            if (this.prefetchRg && this.state !== "dead") {
+              const spec = this.scopeSpec(this.root, null, undefined);
+              this.rgScope(spec.key, spec.args, this.root);
+              prefetchScope = this.rgScopes.get(spec.key) ?? null;
+            }
+            return;
+          }
+          if (msg.type === "dead") {
+            finish({ status: "dead", reason: msg.reason || "build aborted" });
+            return;
+          }
+          if (msg.type === "snapshot") {
+            finish({ status: "snapshot", snap: msg });
+            return;
+          }
+          if (msg.type === "error") {
+            finish({ status: "fallback" });
+          }
+        });
+        worker.on("error", () => finish({ status: "fallback" }));
+        worker.on("exit", (code) => {
+          if (this.state === "dead") finish({ status: "dead", reason: this.deadReason || "disposed" });
+          else finish(code === 0 ? { status: "fallback" } : { status: "fallback" });
+        });
+      });
+
+      if (this.state === "dead") return "dead";
+      if (snapResult.status === "dead") {
+        this.die(snapResult.reason);
+        return "dead";
+      }
+      if (snapResult.status !== "snapshot") return "fallback";
+
+      this.mountSnapshot(snapResult.snap);
+      if (!this.rootUnchanged()) return "fallback";
+      if (!this.overflow && this.dirty.size > 0) this.drain();
+      if (this.state === "dead") return "dead";
+      if (this.overflow) return "fallback";
+
+      this.armControlWatchers();
+      this.rebuildOrder();
+      this.state = "live";
+      this.stats.builds += 1;
+      resolveDataReady();
+
+      if (this.prefetchRg && this.state === "live" && this.rgTrusted && this.foreignFiles === 0) {
+        if (prefetchScope && prefetchScope.gen === this.rgGen && prefetchScope.done) {
+          await prefetchScope.done;
+        }
+        if (this.state === "live" && this.rgTrusted && this.foreignFiles === 0) {
+          const spec = this.scopeSpec(this.root, null, undefined);
+          const cur = this.rgScopes.get(spec.key);
+          if (!cur || cur.gen !== this.rgGen || cur.state === "failed") {
+            this.rgScope(spec.key, spec.args, this.root);
+            const next = this.rgScopes.get(spec.key);
+            if (next?.done) await next.done;
+          }
+        }
+      }
+      return "live";
+    } finally {
+      this.terminateWorker();
+      resolveDataReady();
+      this._buildDataReady = null;
+    }
+  }
+
+  mountSnapshot(snap) {
+    const dirObjs = new Array(snap.dirs.length);
+    for (let i = 0; i < snap.dirs.length; i++) {
+      const d = snap.dirs[i];
+      const obj = {
+        rel: d.rel,
+        key: d.key,
+        depth: d.depth,
+        blockDepth: d.blockDepth,
+        name: d.name,
+        parent: d.parentIdx >= 0 ? dirObjs[d.parentIdx] : null,
+        mark: null
+      };
+      dirObjs[i] = obj;
+      this.dirs.set(d.key, obj);
+    }
+    this.gitPointerDirs = new Set(snap.gitPointerDirs);
+
+    const N = snap.rels.length;
+    const recs = new Array(N);
+    const contentBuf = snap.contentSlab.buffer;
+    const contentByteOffset = snap.contentSlab.byteOffset;
+    const KLASS_NAMES = ["unread", "text", "opaque", "lossy", "foreign", "oversize"];
+    for (let i = 0; i < N; i++) {
+      const rel = snap.rels[i];
+      const key = rel.toLowerCase();
+      const slash = rel.lastIndexOf("/");
+      const name = slash === -1 ? rel : rel.slice(slash + 1);
+      const dot = name.lastIndexOf(".");
+      const relWin = slash === -1 ? rel : rel.split("/").join(path.sep);
+      const abs = this.rootPrefix + relWin;
+      const dir = dirObjs[snap.dirIndices[i]];
+      const klass = KLASS_NAMES[snap.klasses[i]] ?? "unread";
+      const fl = snap.flags[i];
+      const mtimeNs = snap.mtimeNs[i];
+      const bLen = snap.bufLens[i];
+      const tLen = snap.tableLens[i];
+      const blLen = snap.bloomLens[i];
+      const hasBuf = klass !== "unread" && klass !== "oversize";
+      const buf = hasBuf ? Buffer.from(contentBuf, contentByteOffset + snap.bufOffsets[i], bLen) : null;
+      const table =
+        tLen > 0
+          ? {
+              starts: snap.tableSlab.subarray(snap.tableOffsets[i], snap.tableOffsets[i] + tLen),
+              count: tLen - 1,
+              unit: "bytes"
+            }
+          : null;
+      const bloom = blLen > 0 ? snap.bloomSlab.subarray(snap.bloomOffsets[i], snap.bloomOffsets[i] + blLen) : null;
+      const postCount = snap.postCounts[i];
+      const rec = {
+        rel,
+        key,
+        name,
+        dir,
+        abs,
+        ext: dot > 0 ? name.slice(dot) : "",
+        size: snap.sizes[i],
+        mtimeNs,
+        mtimeMs: Number(mtimeNs / 1000000000n) * 1e3 + Number(mtimeNs % 1000000000n) / 1e6,
+        ino: BigInt.asUintN(64, snap.inos[i]),
+        klass,
+        buf,
+        table,
+        bomLen: (fl & 16) !== 0 ? 3 : 0,
+        ascii: (fl & 1) !== 0,
+        nulEarly: (fl & 2) !== 0,
+        scanOnly: (fl & 4) !== 0,
+        bloom,
+        foldHazard: (fl & 8) !== 0,
+        slot: -1,
+        postCount,
+        alive: true,
+        rank: 0,
+        contentGen: 1,
+        sens: undefined,
+        ignoreGen: -1,
+        ignored: false,
+        maskLo: 0,
+        maskHi: 0,
+        memo: null,
+        mark: null
+      };
+      recs[i] = rec;
+      this.files.set(key, rec);
+      if (hasBuf) this.indexedBytes += bLen;
+      if (klass === "foreign") this.foreignFiles += 1;
+      if (rec.foldHazard) this.foldHazardFiles += 1;
+      if (klass === "foreign" || klass === "opaque" || klass === "lossy" || klass === "unread") {
+        this.nonText.add(rec);
+      }
+      if (rec.scanOnly) this.scanOnly.add(rec);
+      this.livePosts += postCount;
+      if (snap.racyMask[i] !== 0) {
+        this.dirty.set(relWin, ++this.dirtyGen);
+      }
+    }
+
+    const S = snap.slotFileIndices.length;
+    this.slots = new Array(S);
+    for (let s = 0; s < S; s++) {
+      const rec = recs[snap.slotFileIndices[s]];
+      this.slots[s] = rec;
+      rec.slot = s;
+    }
+
+    this.tokens = snap.tokens;
+    this.tokensLower = snap.tokensLower;
+    const T = snap.tokens.length;
+    this.tokenId = new Map();
+    this.posts = new Array(T);
+    const postData = snap.postData;
+    const postOffsets = snap.postOffsets;
+    for (let id = 0; id < T; id++) {
+      this.tokenId.set(snap.tokens[id], id);
+      this.posts[id] = postData.subarray(postOffsets[id], postOffsets[id + 1]);
+    }
+
+    this.tri = new Map();
+    const triKeys = snap.triKeys;
+    const triOffsets = snap.triOffsets;
+    const triData = snap.triData;
+    for (let k = 0; k < triKeys.length; k++) {
+      this.tri.set(triKeys[k], triData.subarray(triOffsets[k], triOffsets[k + 1]));
+    }
+    this.orderDirty = true;
   }
 
   async reindexAll() {
@@ -821,7 +1081,11 @@ export class Workspace {
       const token = buf.latin1Slice(start, i);
       let id = tokenId.get(token);
       if (id === undefined) id = this.addToken(token);
-      const list = posts[id];
+      let list = posts[id];
+      if (!Array.isArray(list)) {
+        list = Array.from(list);
+        posts[id] = list;
+      }
       const packed = base + line;
       if (list[list.length - 1] !== packed) {
         list.push(packed);
@@ -842,9 +1106,15 @@ export class Workspace {
     const tri = this.tri;
     for (let j = 0; j + 3 <= lower.length; j++) {
       const key = (lower.charCodeAt(j) << 16) | (lower.charCodeAt(j + 1) << 8) | lower.charCodeAt(j + 2);
-      const list = tri.get(key);
+      let list = tri.get(key);
       if (list === undefined) tri.set(key, [id]);
-      else if (list[list.length - 1] !== id) list.push(id);
+      else {
+        if (!Array.isArray(list)) {
+          list = Array.from(list);
+          tri.set(key, list);
+        }
+        if (list[list.length - 1] !== id) list.push(id);
+      }
     }
     return id;
   }
@@ -1097,9 +1367,13 @@ export class Workspace {
     }
     const scope = { gen: this.rgGen, state: "pending", members: null, done: null };
     this.rgScopes.set(key, scope);
-    scope.done = this.listRgFiles(args, searchRootAbs).then((paths) => {
+    const dataReady = this._buildDataReady;
+    const listPromise = dataReady
+      ? Promise.all([this.listRgFiles(args, searchRootAbs), dataReady]).then(([paths]) => paths)
+      : this.listRgFiles(args, searchRootAbs);
+    scope.done = listPromise.then((paths) => {
       if (this.rgScopes.get(key) !== scope) return;
-      if (!paths || scope.gen !== this.rgGen) {
+      if (!paths || scope.gen !== this.rgGen || !this.rgTrusted || this.foreignFiles > 0) {
         scope.state = "failed";
         return;
       }
@@ -1138,10 +1412,12 @@ export class Workspace {
       const chunks = [];
       let bytes = 0;
       let settled = false;
+      this.activeChildren.add(child);
       const finish = (value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.activeChildren.delete(child);
         resolve(value);
       };
       const timer = setTimeout(() => {

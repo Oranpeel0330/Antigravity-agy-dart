@@ -21,6 +21,7 @@
     "fast/workspace-index.mjs",
     "fast/wsindex/query.mjs",
     "fast/wsindex/rg-dialect.mjs",
+    "fast/wsindex/build-worker.mjs",
     "fast/wsindex/workspace.mjs",
     "context/server.js",
     "context/ui/diagnostics.html",

@@ -337,6 +337,7 @@ const ENGINE_ENTRIES = [
   ["fast/search-shape.mjs", "受闭正则语法分析、字面量提取与查询降级判定器（无法证明等价的查询自动委派 `rg`）"],
   ["fast/workspace-index.mjs", "监视一致工作区内存索引门面（最多 4 工作区 LRU、同步写入失效 `invalidatePaths` 与 `disposeWorkspaceIndex`）"],
   ["fast/wsindex/workspace.mjs", "工作区文件集与 `fs.watch` 状态机（复用 `rg --files` 真值、`GenGuard` 世代防护、`DvBeforeContent` 屏障与溢出重建）"],
+  ["fast/wsindex/build-worker.mjs", "后台 `node:worker_threads` 冷启动索引构建器（Pass 1 元数据预扫与预算熔断、Pass 2 读档分类及行表/Bloom/词表 TypedArray 零拷贝回传）"],
   ["fast/wsindex/query.mjs", "词表与 Trigram-over-Lexicon 倒排检索、SIMD `Buffer.indexOf` 行确认与 `read_slices` 零拷贝视图读取"],
   ["fast/wsindex/rg-dialect.mjs", "`rg` 标志对齐、敏感/忽略路径过滤与 `glob`/`fuzzy` 路径匹配方言模块"],
   ["fast/benchmark.mjs", "离线轨迹基准 CLI（devtools）：`analyze`、`compare`、`cache`、`cache simulate`"],
