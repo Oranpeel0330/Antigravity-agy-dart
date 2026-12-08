@@ -954,6 +954,10 @@ test("reconcile during Stage-1 to Stage-2 window and Stage-2 worker failure neve
   }
   files["src/needle.js"] = "export const needleZebraQuux = 42;\n";
   const root = makeRoot(files);
+  const oldTime = new Date(Date.now() - 10_000);
+  for (const rel of Object.keys(files)) {
+    fs.utimesSync(path.join(root, rel), oldTime, oldTime);
+  }
 
   const waitSettled = async (ws) => {
     for (;;) {

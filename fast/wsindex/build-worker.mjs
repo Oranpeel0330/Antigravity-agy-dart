@@ -1,71 +1,22 @@
-// Off-main-thread two-stage cold workspace index builder for fast/wsindex/workspace.mjs.
-// Pass 1 walks directory metadata only and aborts with { type: "dead", reason } before reading
-// any file bytes if limits or case-collisions are hit. On Pass 1 success, it posts
-// { type: "pass1-ok" } and proceeds directly through Stage 1 + Stage 2.
-// Stage 1 reads files, classifies them, builds line tables and trigram blooms into a shared
-// SharedArrayBuffer (without token indexing), and posts { type: "stage1", ... }.
-// Stage 2 immediately builds the zero-copy flat TypedArray token + trigram inverted index from
-// the in-memory SharedArrayBuffer (zero disk I/O), then posts { type: "stage2", ... }.
-import { isAscii, isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
-import { buildLineTable } from "../../context/lib/line-table.js";
-
-const LINE_SLOT_FACTOR = 4194304;
-const MAX_FILES = 20000;
-const MAX_DIRS = 8000;
-const MAX_INDEXED_BYTES = 48 * 1024 * 1024;
-const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const MAX_TOKEN_BYTES = 4096;
-
-const PRUNED = new Set([
-  "node_modules",
-  ".git",
-  "dist",
-  "build",
-  "target",
-  "coverage",
-  "__pycache__",
-  ".venv",
-  ".next"
-]);
-
-const KELVIN = Buffer.from([0xe2, 0x84, 0xaa]);
-const LONG_S = Buffer.from([0xc5, 0xbf]);
-
-const KLASS_UNREAD = 0;
-const KLASS_TEXT = 1;
-const KLASS_OPAQUE = 2;
-const KLASS_LOSSY = 3;
-const KLASS_FOREIGN = 4;
-const KLASS_OVERSIZE = 5;
-
-const FLAG_ASCII = 1;
-const FLAG_NUL_EARLY = 2;
-const FLAG_FOLD_HAZARD = 8;
-const FLAG_BOM3 = 16;
-
-const WORD = new Uint8Array(256);
-for (let c = 48; c <= 57; c++) WORD[c] = 1;
-for (let c = 65; c <= 90; c++) WORD[c] = 1;
-for (let c = 97; c <= 122; c++) WORD[c] = 1;
-WORD[95] = 1;
-
-const FOLD = new Uint8Array(256);
-for (let c = 0; c < 256; c++) FOLD[c] = c >= 65 && c <= 90 ? c + 32 : c;
-
-function buildTrigramBloom(buf) {
-  let bits = 1024;
-  while (bits < buf.length * 8 && bits < 8388608) bits *= 2;
-  const bloom = new Uint32Array(bits >>> 5);
-  const mask = bits - 1;
-  for (let i = 0; i + 3 <= buf.length; i++) {
-    const h = (Math.imul(Math.imul(FOLD[buf[i]], 65599) + FOLD[buf[i + 1]], 65599) + FOLD[buf[i + 2]]) & mask;
-    bloom[h >>> 5] |= 1 << (h & 31);
-  }
-  return bloom;
-}
+import {
+  BOUNDS,
+  FLAG_ASCII,
+  KLASS_OVERSIZE,
+  KLASS_TEXT,
+  KLASS_UNREAD,
+  LINE_SLOT_FACTOR,
+  PRUNED_DIR_SET,
+  TRI_EMPTY_KEY,
+  TRI_HASH_MULT,
+  TWO_CHAR_TABLE_SIZE,
+  WORD,
+  classifyBuffer,
+  isHiddenSkippedEntry,
+  triKeyOf
+} from "./codec.mjs";
 
 function runStage2(N, contentSab, textFiles) {
   const CACHE_SIZE = 8192;
@@ -95,7 +46,7 @@ function runStage2(N, contentSab, textFiles) {
     totalTokenBytes += token.length;
     posts.push([]);
     for (let j = 0; j + 3 <= lower.length; j++) {
-      const key = (lower.charCodeAt(j) << 16) | (lower.charCodeAt(j + 1) << 8) | lower.charCodeAt(j + 2);
+      const key = triKeyOf(lower, j);
       const list = tri.get(key);
       if (list === undefined) tri.set(key, [id]);
       else if (list[list.length - 1] !== id) list.push(id);
@@ -130,7 +81,7 @@ function runStage2(N, contentSab, textFiles) {
       }
       const tokLen = i - start;
       if (tokLen < 2) continue;
-      if (tokLen > MAX_TOKEN_BYTES) {
+      if (tokLen > BOUNDS.maxTokenBytes) {
         scanOnly = true;
         continue;
       }
@@ -171,7 +122,7 @@ function runStage2(N, contentSab, textFiles) {
   const tokenOffsets = new Uint32Array(T + 1);
   const tokenBytes = new Uint8Array(totalTokenBytes);
   const tokenLowerBytes = new Uint8Array(totalTokenBytes);
-  const twoCharIds = new Int32Array(128 * 128);
+  const twoCharIds = new Int32Array(TWO_CHAR_TABLE_SIZE);
   twoCharIds.fill(-1);
   let tokOff = 0;
   for (let id = 0; id < T; id++) {
@@ -210,7 +161,7 @@ function runStage2(N, contentSab, textFiles) {
   while (cap < minCap) cap *= 2;
   const triMask = cap - 1;
   const triHashKeys = new Uint32Array(cap);
-  triHashKeys.fill(0xffffffff);
+  triHashKeys.fill(TRI_EMPTY_KEY);
   const triHashOff = new Uint32Array(cap);
   const triHashLen = new Uint32Array(cap);
 
@@ -219,8 +170,8 @@ function runStage2(N, contentSab, textFiles) {
   const triData = new Int32Array(totalTriIds);
   let triCursor = 0;
   for (const [key, list] of tri) {
-    let slot = (Math.imul(key, 2654435761) >>> 0) & triMask;
-    while (triHashKeys[slot] !== 0xffffffff) {
+    let slot = (Math.imul(key, TRI_HASH_MULT) >>> 0) & triMask;
+    while (triHashKeys[slot] !== TRI_EMPTY_KEY) {
       slot = (slot + 1) & triMask;
     }
     triHashKeys[slot] = key;
@@ -271,7 +222,6 @@ function runStage2(N, contentSab, textFiles) {
 }
 
 function finishBuild(liveFiles, dirsList, gitPointerDirs) {
-  // Pass 2 (Stage 1): read files, classify, build line tables and blooms without token indexing.
   const N = liveFiles.length;
   const rels = new Array(N);
   const dirIndices = new Uint32Array(N);
@@ -307,7 +257,7 @@ function finishBuild(liveFiles, dirsList, gitPointerDirs) {
     mtimeNs[fi] = st.mtimeNs;
     inos[fi] = BigInt.asIntN(64, st.ino);
 
-    if (stSize > MAX_FILE_BYTES) {
+    if (stSize > BOUNDS.maxFileBytes) {
       klasses[fi] = KLASS_OVERSIZE;
       flags[fi] = FLAG_ASCII;
       continue;
@@ -324,7 +274,7 @@ function finishBuild(liveFiles, dirsList, gitPointerDirs) {
       racyMask[fi] = 1;
       continue;
     }
-    if (buf.length > MAX_FILE_BYTES) {
+    if (buf.length > BOUNDS.maxFileBytes) {
       klasses[fi] = KLASS_OVERSIZE;
       sizes[fi] = buf.length;
       flags[fi] = FLAG_ASCII;
@@ -334,7 +284,7 @@ function finishBuild(liveFiles, dirsList, gitPointerDirs) {
       racyMask[fi] = 1;
     }
     indexedBytes += buf.length;
-    if (indexedBytes > MAX_INDEXED_BYTES) {
+    if (indexedBytes > BOUNDS.maxIndexedBytes) {
       parentPort.postMessage({ type: "dead", reason: "workspace content exceeds the index budget" });
       parentPort.close();
       return;
@@ -343,37 +293,19 @@ function finishBuild(liveFiles, dirsList, gitPointerDirs) {
     bufLens[fi] = buf.length;
     totalContentBytes += buf.length;
 
-    const firstNul = buf.indexOf(0);
-    let fileFlags = firstNul !== -1 && firstNul < 8192 ? FLAG_NUL_EARLY : 0;
-    if (buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))) {
-      klasses[fi] = KLASS_FOREIGN;
-      flags[fi] = fileFlags | FLAG_ASCII;
-      continue;
+    const info = classifyBuffer(buf);
+    klasses[fi] = info.klassCode;
+    flags[fi] = info.flags;
+    if (info.bloom) {
+      blooms[fi] = info.bloom;
+      bloomLens[fi] = info.bloom.length;
+      totalBloomU32s += info.bloom.length;
     }
-    const ascii = firstNul === -1 && isAscii(buf);
-    if (ascii) fileFlags |= FLAG_ASCII;
-    if (firstNul !== -1 || (!ascii && !isUtf8(buf))) {
-      klasses[fi] = firstNul !== -1 ? KLASS_OPAQUE : KLASS_LOSSY;
-      flags[fi] = fileFlags;
-      const bloom = buildTrigramBloom(buf);
-      blooms[fi] = bloom;
-      bloomLens[fi] = bloom.length;
-      totalBloomU32s += bloom.length;
-      continue;
+    if (info.table) {
+      tables[fi] = info.table.starts;
+      tableLens[fi] = info.table.starts.length;
+      totalTableInts += info.table.starts.length;
     }
-
-    klasses[fi] = KLASS_TEXT;
-    if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
-      fileFlags |= FLAG_BOM3;
-    }
-    const table = buildLineTable(buf);
-    tables[fi] = table.starts;
-    tableLens[fi] = table.starts.length;
-    totalTableInts += table.starts.length;
-    if (!ascii && (buf.includes(KELVIN) || buf.includes(LONG_S))) {
-      fileFlags |= FLAG_FOLD_HAZARD;
-    }
-    flags[fi] = fileFlags;
   }
 
   const contentSab = new SharedArrayBuffer(totalContentBytes);
@@ -485,8 +417,6 @@ function run() {
   const toLoad = [];
   let budgetBytes = 0;
 
-  // Pass 1: metadata-only walk (readdir + lstat) to fail fast on over-budget workspaces
-  // before reading any file content or allocating buffers.
   while (stack.length > 0) {
     const dir = stack.pop();
     const absDir = dir.rel ? rootPrefix + dir.rel.split("/").join(path.sep) : root;
@@ -500,21 +430,21 @@ function run() {
       const entry = entries[ei];
       const name = entry.name;
       const isDir = entry.isDirectory();
-      if (name.charCodeAt(0) === 46 && !(isDir && name === ".agents")) {
+      if (isHiddenSkippedEntry(name, isDir)) {
         if (name === ".git" && !isDir) gitPointerDirs.add(absDir);
         continue;
       }
       const rel = dir.rel ? `${dir.rel}/${name}` : name;
       const key = rel.toLowerCase();
       if (isDir) {
-        if (PRUNED.has(name)) continue;
+        if (PRUNED_DIR_SET.has(name)) continue;
         let child = dirsMap.get(key);
         if (child && child.rel !== rel) {
           parentPort.postMessage({ type: "dead", reason: "paths differ only by case" });
           return;
         }
         if (!child) {
-          if (dirsMap.size >= MAX_DIRS) {
+          if (dirsMap.size >= BOUNDS.maxDirs) {
             parentPort.postMessage({ type: "dead", reason: "too many directories" });
             return;
           }
@@ -552,15 +482,15 @@ function run() {
           continue;
         }
         const fileSize = Number(st.size);
-        if (fileSize <= MAX_FILE_BYTES) {
+        if (fileSize <= BOUNDS.maxFileBytes) {
           budgetBytes += fileSize;
-          if (budgetBytes > MAX_INDEXED_BYTES) {
+          if (budgetBytes > BOUNDS.maxIndexedBytes) {
             parentPort.postMessage({ type: "dead", reason: "workspace content exceeds the index budget" });
             return;
           }
         }
         if (!existingFile) {
-          if (filesMap.size >= MAX_FILES) {
+          if (filesMap.size >= BOUNDS.maxFiles) {
             parentPort.postMessage({ type: "dead", reason: "too many files" });
             return;
           }

@@ -6,6 +6,7 @@ import pathNodeTop from "node:path";
 import { performance as perfNode } from "node:perf_hooks";
 import { fileURLToPath as fileURLToPathTop } from "node:url";
 import { enableVersionedCompileCache } from "../hooks/compile-cache.mjs";
+import { chooseCountedFiles, createNodeMatchAccumulator, rankFuzzyPaths, shapeChosenMatches } from "./search-shape.mjs";
 if (Array.isArray(process.argv) && process.argv.includes("--sandbox-tmp")) {
   const tmpRoot = osNodeTop.tmpdir();
   if (!process.env.AGY_DART_DISABLE_COMPILE_CACHE) process.env.AGY_DART_DISABLE_COMPILE_CACHE = "1";
@@ -68,36 +69,45 @@ const FAST_PLUGIN_ROOT = pathNodeTop.resolve(pathNodeTop.dirname(FAST_SELF_PATH)
 const IS_INSTALLED_FAST_PLUGIN_COPY = !fsSyncNode.existsSync(pathNodeTop.join(FAST_PLUGIN_ROOT, ".git"));
 const INSTALLED_PLUGIN_PATH_RE =
   /\/(?:\.gemini\/(?:config|antigravity)\/plugins|\.agents\/plugins|\.t3\/userdata\/providers\/antigravity\/[^/]+\/(?:\.gemini\/config\/)?plugins)\/agy-dart(?:\/|$)/i;
-// Watch-coherent workspace index (fast/workspace-index.mjs). It is imported lazily after the first
-// search call finishes (never at startup, never during Call 1, never by read_slices), and every
-// failure falls back to the code paths below.
-let wsIndexMod = null;
-let wsIndexLoading = null;
-const coldIndexRoots = new Map();
-let batchSearchInFlight = 0;
-let idleBuildTimer = null;
-
-function clearIdleBuildTimer() {
-  if (idleBuildTimer) {
-    clearTimeout(idleBuildTimer);
-    idleBuildTimer = null;
+const wsIndexState = {
+  mod: null,
+  loading: null,
+  coldRoots: new Map(),
+  batchInFlight: 0,
+  idleTimer: null,
+  isDisabled() {
+    return this.mod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1";
+  },
+  clearIdleTimer() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  },
+  close() {
+    this.clearIdleTimer();
+    this.coldRoots.clear();
+    if (this.mod) {
+      try {
+        this.mod.closeAllWorkspaces();
+      } catch {}
+    }
   }
-}
+};
 
 async function coherentViewFor(baseCwd, { peek = false } = {}) {
-  if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") return null;
+  if (wsIndexState.isDisabled()) return null;
   try {
     if (peek === "live") {
-      // read_slices only borrows an already-live index; it never imports, creates, or waits.
-      if (!wsIndexMod) return null;
-      const liveHandle = wsIndexMod.acquireWorkspace(baseCwd, {
+      if (!wsIndexState.mod) return null;
+      const liveHandle = wsIndexState.mod.acquireWorkspace(baseCwd, {
         walkIgnoreDirs: DEFAULT_IGNORE_DIRS,
         peek: "live"
       });
       return liveHandle ? await liveHandle.view({ waitRg: false }) : null;
     }
-    if (wsIndexMod) {
-      const known = wsIndexMod.acquireWorkspace(baseCwd, {
+    if (wsIndexState.mod) {
+      const known = wsIndexState.mod.acquireWorkspace(baseCwd, {
         walkIgnoreDirs: DEFAULT_IGNORE_DIRS,
         peek: "known"
       });
@@ -111,15 +121,13 @@ async function coherentViewFor(baseCwd, { peek = false } = {}) {
         return null;
       }
     }
-    // Cold root: record burst count and return null immediately so Call 1 (and 0 ms burst Call 2)
-    // runs ripgrep/Node walk with zero Worker contention.
-    const prevBurst = coldIndexRoots.get(baseCwd) || 0;
+    const prevBurst = wsIndexState.coldRoots.get(baseCwd) || 0;
     if (prevBurst > 0) {
-      coldIndexRoots.delete(baseCwd);
-    } else if (coldIndexRoots.size >= 4) {
-      coldIndexRoots.delete(coldIndexRoots.keys().next().value);
+      wsIndexState.coldRoots.delete(baseCwd);
+    } else if (wsIndexState.coldRoots.size >= 4) {
+      wsIndexState.coldRoots.delete(wsIndexState.coldRoots.keys().next().value);
     }
-    coldIndexRoots.set(baseCwd, prevBurst + 1);
+    wsIndexState.coldRoots.set(baseCwd, prevBurst + 1);
     return null;
   } catch {
     return null;
@@ -127,27 +135,27 @@ async function coherentViewFor(baseCwd, { peek = false } = {}) {
 }
 
 function ensureWsIndexModule() {
-  if (wsIndexMod) return Promise.resolve(wsIndexMod);
-  if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") return Promise.resolve(null);
-  wsIndexLoading ??= import("./workspace-index.mjs").then(
+  if (wsIndexState.mod) return Promise.resolve(wsIndexState.mod);
+  if (wsIndexState.isDisabled()) return Promise.resolve(null);
+  wsIndexState.loading ??= import("./workspace-index.mjs").then(
     (mod) => {
-      wsIndexMod = mod;
+      wsIndexState.mod = mod;
       return mod;
     },
-    () => (wsIndexMod = false)
+    () => (wsIndexState.mod = false)
   );
-  return wsIndexLoading;
+  return wsIndexState.loading;
 }
 
 function flushColdIndexBuilds({ force = false } = {}) {
-  idleBuildTimer = null;
-  if ((!force && batchSearchInFlight > 0) || coldIndexRoots.size === 0) return;
-  if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") {
-    coldIndexRoots.clear();
+  wsIndexState.idleTimer = null;
+  if ((!force && wsIndexState.batchInFlight > 0) || wsIndexState.coldRoots.size === 0) return;
+  if (wsIndexState.isDisabled()) {
+    wsIndexState.coldRoots.clear();
     return;
   }
-  const roots = [...coldIndexRoots.keys()];
-  coldIndexRoots.clear();
+  const roots = [...wsIndexState.coldRoots.keys()];
+  wsIndexState.coldRoots.clear();
   ensureWsIndexModule()
     .then((mod) => {
       if (!mod) return;
@@ -160,9 +168,9 @@ function flushColdIndexBuilds({ force = false } = {}) {
     .catch(() => {});
 }
 function noteWorkspaceWrites(absPaths) {
-  if (!wsIndexMod) return;
+  if (!wsIndexState.mod) return;
   try {
-    wsIndexMod.noteWritten(absPaths);
+    wsIndexState.mod.noteWritten(absPaths);
   } catch {}
 }
 const MAX_MCP_CALL_BUDGET_SEC = 170;
@@ -360,13 +368,7 @@ var McpStdioServer = class {
     if (typeof fn === "function") this.extraCloseCallbacks.push(fn);
   }
   closeResources() {
-    clearIdleBuildTimer();
-    coldIndexRoots.clear();
-    if (wsIndexMod) {
-      try {
-        wsIndexMod.closeAllWorkspaces();
-      } catch {}
-    }
+    wsIndexState.close();
     for (const fn of this.extraCloseCallbacks) {
       try {
         fn();
@@ -4198,98 +4200,7 @@ function validateReadonlyGitArgs(pattern) {
   }
   return ["--no-pager", subcmd, ...rest];
 }
-// src/utils/fuzzy-match.ts
-function findContiguousIndex(haystack, needle) {
-  const maxStart = haystack.length - needle.length;
-  for (let start = 0; start <= maxStart; start++) {
-    let matched = true;
-    for (let offset = 0; offset < needle.length; offset++) {
-      if (haystack[start + offset] !== needle[offset]) {
-        matched = false;
-        break;
-      }
-    }
-    if (matched) return start;
-  }
-  return -1;
-}
-function isAscii(text) {
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) > 127) return false;
-  }
-  return true;
-}
-function subsequenceCost(needle, haystack) {
-  if (!needle) return 2147483647;
-  if (isAscii(needle) && isAscii(haystack)) {
-    const query2 = needle.toLowerCase();
-    const lowered2 = haystack.toLowerCase();
-    const contiguousAt2 = lowered2.indexOf(query2);
-    if (contiguousAt2 >= 0) {
-      return contiguousAt2 === 0 ? -100 : -60 + Math.min(25, contiguousAt2);
-    }
-    let cursor2 = 0;
-    let first2 = -1;
-    let last2 = -1;
-    const hLen = lowered2.length;
-    for (let i = 0; i < query2.length; i++) {
-      const targetCode = query2.charCodeAt(i);
-      while (cursor2 < hLen && lowered2.charCodeAt(cursor2) !== targetCode) cursor2++;
-      if (cursor2 === hLen) return void 0;
-      if (first2 < 0) first2 = cursor2;
-      last2 = cursor2++;
-    }
-    return Math.max(0, last2 - first2 + 1 - query2.length) - (first2 === 0 ? 20 : 0);
-  }
-  const lowered = [...haystack.toLowerCase()];
-  const query = [...needle.toLowerCase()];
-  const contiguousAt = findContiguousIndex(lowered, query);
-  if (contiguousAt >= 0) {
-    return contiguousAt === 0 ? -100 : -60 + Math.min(25, contiguousAt);
-  }
-  let cursor = 0;
-  let first = -1;
-  let last = -1;
-  for (const ch of query) {
-    while (cursor < lowered.length && lowered[cursor] !== ch) cursor++;
-    if (cursor === lowered.length) return void 0;
-    if (first < 0) first = cursor;
-    last = cursor++;
-  }
-  return Math.max(0, last - first + 1 - query.length) - (first === 0 ? 20 : 0);
-}
-function scoreSubsequence(query, target) {
-  const cost = subsequenceCost(query, target);
-  return cost === void 0 ? -1 : Math.max(1, 1e3 - cost);
-}
-function fuzzyScorePath(query, candidatePosix) {
-  const trimmed = query.trim().replace(/\\/g, "/");
-  if (!trimmed) return -1;
-  const tokens = trimmed.split(/\s+/).filter(Boolean);
-  const slashIdx = candidatePosix.lastIndexOf("/");
-  const basename = slashIdx === -1 ? candidatePosix : candidatePosix.slice(slashIdx + 1);
-  let totalScore = 0;
-  for (const token of tokens) {
-    const fullScore = scoreSubsequence(token, candidatePosix);
-    if (fullScore < 0) return -1;
-    const baseScore = !token.includes("/") ? scoreSubsequence(token, basename) : -1;
-    totalScore += baseScore >= 0 ? Math.max(fullScore, baseScore + 45) : fullScore;
-    if (basename.toLowerCase() === token.toLowerCase()) totalScore += 60;
-  }
-  return totalScore;
-}
-function rankFuzzyPaths(query, candidates, maxResults) {
-  const scored = [];
-  for (const candidate of candidates) {
-    const score = fuzzyScorePath(query, candidate);
-    if (score >= 0) scored.push({ path: candidate, score });
-  }
-  scored.sort((a, b) => b.score - a.score || a.path.length - b.path.length || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return {
-    matches: scored.slice(0, maxResults),
-    totalMatched: scored.length
-  };
-}
+// Fuzzy matching (rankFuzzyPaths) is shared via ./search-shape.mjs.
 var FILE_TYPE_GLOBS = {
   ts: ["*.ts", "*.tsx", "*.mts", "*.cts"],
   typescript: ["*.ts", "*.tsx", "*.mts", "*.cts"],
@@ -4515,14 +4426,9 @@ async function runTextOrRegexWithRg(query, searchRoot, baseCwd, ignoreInfo = nul
       counted.push({ rawFile, relFile: relativeFile(baseCwd, rawFile), count });
     }
     counted.sort((a, b) => a.relFile < b.relFile ? -1 : a.relFile > b.relFile ? 1 : 0);
-    chosen = [];
-    let coveredMatches = 0;
-    for (const item of counted) {
-      if (coveredMatches >= maxResults) break;
-      chosen.push(item);
-      coveredMatches += query.multiline ? item.count : Math.min(item.count, perFileCap);
-    }
-    truncated = cutShort(counts) || chosen.length < counted.length;
+    const picked = chooseCountedFiles(counted, { maxResults, perFileCap, multiline: Boolean(query.multiline) });
+    chosen = picked.chosen;
+    truncated = cutShort(counts) || picked.truncated;
     if (chosen.length === 0) {
       return { files: [], totalMatches: 0, truncated };
     }
@@ -4617,42 +4523,13 @@ async function runTextOrRegexWithRg(query, searchRoot, baseCwd, ignoreInfo = nul
       }
     }
   }
-  const files = [];
-  let totalMatches = 0;
-  for (const { relFile, count } of chosen) {
-    if (totalMatches >= maxResults) {
-      truncated = true;
-      break;
-    }
-    const fileCap = query.multiline ? maxResults : Math.min(count, perFileCap);
-    const budget = Math.min(fileCap, maxResults - totalMatches);
-    const sorted = [...byFile.get(relFile)?.values() ?? []].sort(
-      (a, b) => a.lineNumber - b.lineNumber
-    );
-    const lines = [];
-    let kept = 0;
-    let lastKeptMatchLine = -1;
-    for (const line of sorted) {
-      if (line.isMatch) {
-        if (kept === budget) {
-          truncated = true;
-          if (lastKeptMatchLine !== -1 && line.lineNumber <= lastKeptMatchLine + contextLines) {
-            lines.push({ lineNumber: line.lineNumber, text: line.text, isMatch: false });
-          }
-          continue;
-        }
-        kept += 1;
-        lastKeptMatchLine = line.lineNumber;
-        lines.push(line);
-      } else if (kept < budget || line.lineNumber <= lastKeptMatchLine + contextLines) {
-        lines.push(line);
-      }
-    }
-    if (kept === 0) continue;
-    files.push({ file: relFile, lines });
-    totalMatches += kept;
-  }
-  return { files, totalMatches, truncated };
+  return shapeChosenMatches(chosen, (relFile) => byFile.get(relFile)?.values() ?? [], {
+    maxResults,
+    perFileCap,
+    contextLines,
+    multiline: Boolean(query.multiline),
+    truncated
+  });
 }
 function* multilineMatches(content, regex) {
   let previousEnd = -1;
@@ -4779,44 +4656,9 @@ async function runTextOrRegexWithNode(query, searchRoot, baseCwd, ignoreInfo = n
       return ra < rb ? -1 : ra > rb ? 1 : 0;
     });
   }
-  const files = [];
-  let totalMatches = 0;
-  let truncated = false;
-  const buildFileMatches = (relFile, allLines, keptMatches) => {
-    const lineMap = /* @__PURE__ */ new Map();
-    for (const { lineIndex: mIdx, matchStart, matchEnd } of keptMatches) {
-      const from = Math.max(0, mIdx - contextLines);
-      const to = Math.min(allLines.length - 1, mIdx + contextLines);
-      for (let j = from; j <= to; j++) {
-        const ln = j + 1;
-        const prev = lineMap.get(ln);
-        if (j === mIdx) {
-          if (!prev?.isMatch) {
-            lineMap.set(ln, {
-              lineNumber: ln,
-              text: allLines[j],
-              isMatch: true,
-              matchStart,
-              matchEnd
-            });
-          }
-        } else if (!prev) {
-          lineMap.set(ln, {
-            lineNumber: ln,
-            text: allLines[j],
-            isMatch: false
-          });
-        }
-      }
-    }
-    return {
-      file: relFile,
-      lines: [...lineMap.values()].sort((a, b) => a.lineNumber - b.lineNumber)
-    };
-  };
+  const acc = createNodeMatchAccumulator({ maxResults, summary, contextLines });
   const batchSize = 16;
-  let anyFileTruncated = false;
-  for (let i = 0; i < targetFiles.length && !truncated; i += batchSize) {
+  for (let i = 0; i < targetFiles.length && !acc.state.truncated; i += batchSize) {
     const batch = targetFiles.slice(i, i + batchSize);
     const results = await Promise.all(
       batch.map(async (absFile) => {
@@ -4864,31 +4706,21 @@ async function runTextOrRegexWithNode(query, searchRoot, baseCwd, ignoreInfo = n
     );
     for (const item of results) {
       if (!item) continue;
-      if (summary) {
-        if (files.length === maxResults) {
-          truncated = true;
-          break;
-        }
-        files.push({ file: item.relFile, lines: [], count: item.count });
-        continue;
-      }
-      if (item.fileTruncated) {
-        anyFileTruncated = true;
-      }
-      if (totalMatches + item.matchedLines.length > maxResults) {
-        const remaining = maxResults - totalMatches;
-        if (remaining > 0) {
-          const kept = item.matchedLines.slice(0, remaining);
-          files.push(buildFileMatches(item.relFile, item.lines, kept));
-          totalMatches += kept.length;
-        }
-        truncated = true;
+      if (
+        acc.add({
+          relFile: item.relFile,
+          lineCount: item.lines.length,
+          lineAt: (idx) => item.lines[idx],
+          matchedLines: item.matchedLines,
+          count: item.count,
+          fileTruncated: item.fileTruncated
+        })
+      ) {
         break;
       }
-      files.push(buildFileMatches(item.relFile, item.lines, item.matchedLines));
-      totalMatches += item.matchedLines.length;
     }
   }
+  const { files, totalMatches, truncated, anyFileTruncated } = acc.state;
   return {
     files,
     totalMatches,
@@ -5837,15 +5669,15 @@ async function runBatchSearchFromIndex(input, options, queriesList, baseCwd) {
   };
 }
 async function runBatchSearch(input, options = {}) {
-  clearIdleBuildTimer();
-  batchSearchInFlight += 1;
+  wsIndexState.clearIdleTimer();
+  wsIndexState.batchInFlight += 1;
   try {
     return await runBatchSearchImpl(input, options);
   } finally {
-    batchSearchInFlight -= 1;
-    if (batchSearchInFlight === 0 && coldIndexRoots.size > 0) {
+    wsIndexState.batchInFlight -= 1;
+    if (wsIndexState.batchInFlight === 0 && wsIndexState.coldRoots.size > 0) {
       let hasBurst = false;
-      for (const count of coldIndexRoots.values()) {
+      for (const count of wsIndexState.coldRoots.values()) {
         if (count >= 2) {
           hasBurst = true;
           break;
@@ -5854,8 +5686,8 @@ async function runBatchSearch(input, options = {}) {
       if (hasBurst) {
         setImmediate(() => flushColdIndexBuilds({ force: true })).unref?.();
       } else {
-        idleBuildTimer = setTimeout(flushColdIndexBuilds, 35);
-        idleBuildTimer.unref?.();
+        wsIndexState.idleTimer = setTimeout(flushColdIndexBuilds, 35);
+        wsIndexState.idleTimer.unref?.();
       }
     }
   }
@@ -6543,8 +6375,7 @@ async function runReadSlices(input, options = {}) {
   const secFlags = getFastSecurityFlags();
   const denySensitive = secFlags.sensitiveFileGuard === "deny";
   const redactEnabled = secFlags.secretRedaction !== false;
-  // Last await before the indexed answer is computed: the view is only coherent until the next one.
-  const view = wsIndexMod ? await coherentViewFor(baseCwd, { peek: "live" }) : null;
+  const view = await coherentViewFor(baseCwd, { peek: "live" });
   if (view) {
     const fast = readSlicesFromView(view, outlines, slices, baseCwd, maxChars, denySensitive);
     // Test hook: whether the index answered this call itself.
@@ -6908,19 +6739,9 @@ function readSlicesFromView(view, outlines, slices, baseCwd, maxChars, denySensi
           snippet.push(`${String(ln).padStart(width, " ")}: ${lines[ln - 1] ?? ""}`);
         }
       } else {
-        // Decode the requested contiguous range once instead of calling Buffer.utf8Slice per line.
-        const starts = rec.table.starts;
-        const rangeFrom = starts[start - 1];
-        let rangeTo = starts[end] - 1;
-        if (end < rec.table.count && rangeTo > rangeFrom && rec.buf[rangeTo - 1] === 13) rangeTo -= 1;
-        const chunk = rangeTo > rangeFrom ? rec.buf.utf8Slice(rangeFrom, rangeTo) : "";
-        let pos = 0;
-        for (let ln = start; ln <= end; ln++) {
-          let nl = chunk.indexOf("\n", pos);
-          let lineEnd = nl === -1 ? chunk.length : nl;
-          if (lineEnd > pos && chunk.charCodeAt(lineEnd - 1) === 13) lineEnd -= 1;
-          snippet.push(`${String(ln).padStart(width, " ")}: ${chunk.slice(pos, lineEnd)}`);
-          pos = nl === -1 ? chunk.length : nl + 1;
+        const rangeLines = view.readLineRange(rec, start, end);
+        for (let i = 0; i < rangeLines.length; i++) {
+          snippet.push(`${String(start + i).padStart(width, " ")}: ${rangeLines[i]}`);
         }
       }
       blocks.push(snippet.join("\n"));
@@ -6935,6 +6756,12 @@ function readSlicesFromView(view, outlines, slices, baseCwd, maxChars, denySensi
 
 // src/tools/run-checks.ts
 import { promises as fs4 } from "node:fs";
+function escapedBmpBytes(c) {
+  if (c < 0x80) {
+    return c >= 0x20 ? (c === 0x22 || c === 0x5c ? 2 : 1) : c === 0x0a || c === 0x0d || c === 0x09 || c === 0x08 || c === 0x0c ? 2 : 6;
+  }
+  return c < 0x800 ? 2 : 3;
+}
 function escapedTextBytes(text) {
   const len = text.length;
   if (len === 0) return 0;
@@ -6942,16 +6769,8 @@ function escapedTextBytes(text) {
   let bytes = 0;
   for (let i = 0; i < len; i++) {
     const c = text.charCodeAt(i);
-    if (c < 0x80) {
-      if (c >= 0x20) {
-        bytes += c === 0x22 || c === 0x5c ? 2 : 1;
-      } else {
-        bytes += c === 0x0a || c === 0x0d || c === 0x09 || c === 0x08 || c === 0x0c ? 2 : 6;
-      }
-    } else if (c < 0x800) {
-      bytes += 2;
-    } else if (c >= 0xd800 && c <= 0xdbff) {
-      if (i + 1 < len) {
+    if (c >= 0xd800 && c <= 0xdfff) {
+      if (c <= 0xdbff && i + 1 < len) {
         const next = text.charCodeAt(i + 1);
         if (next >= 0xdc00 && next <= 0xdfff) {
           bytes += 4;
@@ -6960,10 +6779,8 @@ function escapedTextBytes(text) {
         }
       }
       bytes += 6;
-    } else if (c >= 0xdc00 && c <= 0xdfff) {
-      bytes += 6;
     } else {
-      bytes += 3;
+      bytes += escapedBmpBytes(c);
     }
   }
   return bytes;
@@ -6978,20 +6795,13 @@ function fitToolText(text, maxChars, maxBytes, keepTail = false, inline = false)
   if (hi < 0) return marker;
   if (markerBytes > maxBytes) return marker;
 
-  // Build exact O(hi) prefix/suffix escaped byte tables once so binary search is O(1)/step with zero slices.
   const maxHead = keepTail ? (hi >> 1) : hi;
   const headEsc = new Int32Array(maxHead + 1);
   let acc = 0;
   for (let i = 0; i < maxHead; i++) {
     const c = text.charCodeAt(i);
-    if (c < 0x80) {
-      acc += c >= 0x20 ? (c === 0x22 || c === 0x5c ? 2 : 1) : (c === 0x0a || c === 0x0d || c === 0x09 || c === 0x08 || c === 0x0c ? 2 : 6);
-      headEsc[i + 1] = acc;
-    } else if (c < 0x800) {
-      acc += 2;
-      headEsc[i + 1] = acc;
-    } else if (c >= 0xd800 && c <= 0xdbff) {
-      if (i + 1 < maxHead) {
+    if (c >= 0xd800 && c <= 0xdfff) {
+      if (c <= 0xdbff && i + 1 < maxHead) {
         const next = text.charCodeAt(i + 1);
         if (next >= 0xdc00 && next <= 0xdfff) {
           headEsc[i + 1] = acc + 6;
@@ -7002,14 +6812,10 @@ function fitToolText(text, maxChars, maxBytes, keepTail = false, inline = false)
         }
       }
       acc += 6;
-      headEsc[i + 1] = acc;
-    } else if (c >= 0xdc00 && c <= 0xdfff) {
-      acc += 6;
-      headEsc[i + 1] = acc;
     } else {
-      acc += 3;
-      headEsc[i + 1] = acc;
+      acc += escapedBmpBytes(c);
     }
+    headEsc[i + 1] = acc;
   }
 
   let tailEsc = null;
@@ -7020,14 +6826,8 @@ function fitToolText(text, maxChars, maxBytes, keepTail = false, inline = false)
     for (let t = 1; t <= maxTail; t++) {
       const idx = len - t;
       const c = text.charCodeAt(idx);
-      if (c < 0x80) {
-        tAcc += c >= 0x20 ? (c === 0x22 || c === 0x5c ? 2 : 1) : (c === 0x0a || c === 0x0d || c === 0x09 || c === 0x08 || c === 0x0c ? 2 : 6);
-        tailEsc[t] = tAcc;
-      } else if (c < 0x800) {
-        tAcc += 2;
-        tailEsc[t] = tAcc;
-      } else if (c >= 0xdc00 && c <= 0xdfff) {
-        if (t + 1 <= maxTail && idx > 0) {
+      if (c >= 0xd800 && c <= 0xdfff) {
+        if (c >= 0xdc00 && t + 1 <= maxTail && idx > 0) {
           const prev = text.charCodeAt(idx - 1);
           if (prev >= 0xd800 && prev <= 0xdbff) {
             tailEsc[t] = tAcc + 6;
@@ -7038,14 +6838,10 @@ function fitToolText(text, maxChars, maxBytes, keepTail = false, inline = false)
           }
         }
         tAcc += 6;
-        tailEsc[t] = tAcc;
-      } else if (c >= 0xd800 && c <= 0xdbff) {
-        tAcc += 6;
-        tailEsc[t] = tAcc;
       } else {
-        tAcc += 3;
-        tailEsc[t] = tAcc;
+        tAcc += escapedBmpBytes(c);
       }
+      tailEsc[t] = tAcc;
     }
   }
 
@@ -7773,8 +7569,7 @@ if (isDirectFastRun) {
   main();
 }
 function closeFastResources() {
-  clearIdleBuildTimer();
-  coldIndexRoots.clear();
+  wsIndexState.close();
   closeOutlineDbStore();
   closeFastTelemetryStore();
 }

@@ -1,7 +1,4 @@
-// Queries over a coherent workspace view. Every function here is synchronous and returns null
-// whenever it cannot show that its answer equals what ripgrep or the Node file walker would give;
-// the caller then runs the existing code path for that query.
-import { lineSpan, rgLineCount } from "../../context/lib/line-table.js";
+import { lineOfOffset, lineSpan, rgLineCount } from "../../context/lib/line-table.js";
 import { isSafeRegex } from "../../context/lib/regex-safety.js";
 import { detectSensitiveFile } from "../../context/lib/security.js";
 import {
@@ -12,14 +9,13 @@ import {
   fuzzyScorePath,
   shapeChosenMatches
 } from "../search-shape.mjs";
+import { LINE_SLOT_FACTOR, WORD, nonTextMayContain } from "./codec.mjs";
 import { lineNeedsRipgrep, translateRgRegex } from "./rg-dialect.mjs";
-import { BOUNDS, LINE_SLOT_FACTOR, isWordByte, matchBytesSpan, nonTextMayContain } from "./workspace.mjs";
 
 const SEARCH_LINE_CHARS = 240;
 const MAX_WALK_DEPTH = 32;
 const MAX_TRIGRAM_TOKENS = 20000;
 const MAX_DRIVER_POSTINGS = 100000;
-// The search tool reads at most 2 MiB of ripgrep output; stay well below so truncation never differs.
 const MAX_RG_EVENT_BYTES = 1024 * 1024;
 const MAX_RG_PATH_BYTES = 1024 * 1024;
 const DELEGATE = Symbol("delegate");
@@ -28,7 +24,6 @@ function byRank(a, b) {
   return a.rank - b.rank;
 }
 
-/** The indexed directory a search starts from, or null when it is not one (or is spelled differently). */
 export function resolveSearchDir(ws, searchRootAbs) {
   if (searchRootAbs === ws.root) return ws.dirs.get("") ?? null;
   if (!searchRootAbs.startsWith(ws.rootPrefix)) return null;
@@ -37,7 +32,6 @@ export function resolveSearchDir(ws, searchRootAbs) {
   return dir && dir.rel === rel ? dir : null;
 }
 
-/** Cached sensitive-file verdict for one record: the detector's result object, or null. */
 export function sensitiveInfo(rec) {
   if (rec.sens === undefined) {
     const hit = detectSensitiveFile(rec.abs);
@@ -46,27 +40,34 @@ export function sensitiveInfo(rec) {
   return rec.sens;
 }
 
-/** A text file by absolute path, for reading lines; null when the index does not hold it as text. */
 export function textFileAt(ws, absPath) {
   if (!absPath.toLowerCase().startsWith(ws.rootPrefixLower)) return null;
   const rec = ws.files.get(absPath.slice(ws.rootPrefix.length).split("\\").join("/").toLowerCase());
   return rec && rec.klass === "text" ? rec : null;
 }
 
-// ---------------------------------------------------------------- the Node walker's file set
+export function readLineRange(rec, start, end) {
+  const firstSpan = lineSpan(rec.buf, rec.table, start);
+  const lastSpan = lineSpan(rec.buf, rec.table, end);
+  if (!firstSpan || !lastSpan) return [];
+  const chunk = lastSpan[1] > firstSpan[0] ? rec.buf.utf8Slice(firstSpan[0], lastSpan[1]) : "";
+  const lines = [];
+  let pos = 0;
+  for (let ln = start; ln <= end; ln++) {
+    const nl = chunk.indexOf("\n", pos);
+    let lineEnd = nl === -1 ? chunk.length : nl;
+    if (lineEnd > pos && chunk.charCodeAt(lineEnd - 1) === 13) lineEnd -= 1;
+    lines.push(chunk.slice(pos, lineEnd));
+    pos = nl === -1 ? chunk.length : nl + 1;
+  }
+  return lines;
+}
 
 function walkVisible(ws, rec, dir) {
   const parent = rec.dir;
   return parent.blockDepth <= dir.depth && parent.depth - dir.depth <= MAX_WALK_DEPTH && !ws.isIgnored(rec);
 }
 
-/**
- * Paths (relative to `dir`, in path order) that the Node walker would return for `test`.
- * @param {(relToDir: string, name: string) => boolean} test
- * @param {number} limit the walker's maxFiles; reaching it means a truncated walk, which is not reproduced
- * @param {object[] | null} candidates optional narrower list of records, in path order
- * @returns {string[] | null}
- */
 export function walkMatches(ws, dir, test, limit, candidates = null) {
   const prefixLen = dir.rel ? dir.rel.length + 1 : 0;
   const prefix = dir.rel ? `${dir.rel}/` : "";
@@ -82,9 +83,6 @@ export function walkMatches(ws, dir, test, limit, candidates = null) {
   return out;
 }
 
-// Recognises globs of the form [dir/][**/]*suffix or [dir/][**/]name and returns an equivalent
-// direct test plus the extension bucket to iterate, or null for any other pattern.
-// `normalized` is the pattern exactly as the glob compiler normalises it.
 export function recogniseGlob(ws, normalized) {
   if (!normalized || /[?[\]{}]/.test(normalized)) return null;
   const segs = normalized.split("/");
@@ -109,7 +107,6 @@ export function recogniseGlob(ws, normalized) {
       : (rel, name) => rel.length - name.length === prefix.length && rel.startsWith(prefix) && nameOk(name);
   const tail = suffix ?? last;
   const dot = tail.lastIndexOf(".");
-  // Indexed names never start with a dot, so a name ending in ".x" always lives in the ".x" bucket.
   const bucketed = dot > 0 || (dot === 0 && suffix !== null);
   return { test, candidates: bucketed ? ws.extBuckets.get(tail.slice(dot)) ?? [] : null };
 }
@@ -125,10 +122,6 @@ function charMask(text) {
   return [lo, hi];
 }
 
-/**
- * Fuzzy path ranking over the walker's file set under `dir`.
- * @returns {{matches: {path: string, score: number}[], totalMatched: number} | null}
- */
 export function fuzzyMatches(ws, dir, pattern, matchesType, maxResults, limit) {
   let needLo = 0;
   let needHi = 0;
@@ -146,7 +139,6 @@ export function fuzzyMatches(ws, dir, pattern, matchesType, maxResults, limit) {
     if (rec.maskLo === 0 && rec.maskHi === 0) {
       [rec.maskLo, rec.maskHi] = charMask(rec.rel.toLowerCase());
     }
-    // Every character of every token must occur in the path for any score at all.
     if ((needLo & ~rec.maskLo) !== 0 || (needHi & ~rec.maskHi) !== 0) continue;
     const score = fuzzyScorePath(pattern, rec.rel);
     if (score >= 0) scored.push({ path: rec.rel, score });
@@ -155,20 +147,17 @@ export function fuzzyMatches(ws, dir, pattern, matchesType, maxResults, limit) {
   return { matches: scored.slice(0, maxResults), totalMatched: scored.length };
 }
 
-// ---------------------------------------------------------------- literal candidates
-
-/** Word runs of one required literal, with what is known about each side. */
 function runsOfLiteral(literal) {
   const bytes = Buffer.from(literal.text, "utf8");
   const runs = [];
   let i = 0;
   while (i < bytes.length) {
-    if (!isWordByte(bytes[i])) {
+    if (WORD[bytes[i]] === 0) {
       i += 1;
       continue;
     }
     const start = i;
-    while (i < bytes.length && isWordByte(bytes[i])) i += 1;
+    while (i < bytes.length && WORD[bytes[i]] === 1) i += 1;
     runs.push({
       text: bytes.latin1Slice(start, i),
       closedLeft: start > 0 || literal.closedLeft,
@@ -178,73 +167,13 @@ function runsOfLiteral(literal) {
   return runs;
 }
 
-/** Tokens that can hold this run, and how many postings they carry; null when the index cannot say. */
-function planRun(ws, run, ignoreCase) {
-  const text = run.text;
-  const exact = run.closedLeft && run.closedRight;
-  if (text.length > BOUNDS.maxTokenBytes) return { cost: 0, ids: [] };
-  if (exact && !ignoreCase) {
-    if (text.length < 2) return null;
-    const id = ws.tokenIdOf(text);
-    return id === undefined ? { cost: 0, ids: [] } : { cost: ws.postsOf(id).length, ids: [id] };
-  }
-  if (text.length < 3) return null;
-  const lower = text.toLowerCase();
-  let best = null;
-  for (let j = 0; j + 3 <= lower.length; j++) {
-    const list = ws.triIds((lower.charCodeAt(j) << 16) | (lower.charCodeAt(j + 1) << 8) | lower.charCodeAt(j + 2));
-    if (!list) return { cost: 0, ids: [] };
-    if (!best || list.length < best.length) best = list;
-  }
-  if (best.length > MAX_TRIGRAM_TOKENS) return null;
-  const needle = ignoreCase ? lower : text;
-  const ids = [];
-  let cost = 0;
-  const flat = ws.flatStage2;
-  if (flat) {
-    const needleBytes = Buffer.from(needle, "latin1");
-    const nLen = needleBytes.length;
-    const mode = exact ? 0 : run.closedLeft ? 1 : run.closedRight ? 2 : 3;
-    const bytes = ignoreCase ? flat.tokenLowerBuf : flat.tokenBuf;
-    const offsets = flat.tokenOffsets;
-    const postOffsets = flat.postOffsets;
-    for (let bi = 0; bi < best.length; bi++) {
-      const id = best[bi];
-      if (matchBytesSpan(bytes, offsets[id], offsets[id + 1], needleBytes, nLen, mode)) {
-        ids.push(id);
-        cost += postOffsets[id + 1] - postOffsets[id];
-      }
-    }
-    return { cost, ids };
-  }
-  for (let bi = 0; bi < best.length; bi++) {
-    const id = best[bi];
-    const token = ignoreCase ? ws.tokenLowerText(id) : ws.tokenText(id);
-    const ok = exact
-      ? token === needle
-      : run.closedLeft
-        ? token.startsWith(needle)
-        : run.closedRight
-          ? token.endsWith(needle)
-          : token.includes(needle);
-    if (ok) {
-      ids.push(id);
-      cost += ws.postsOf(id).length;
-    }
-  }
-  return { cost, ids };
-}
-
-/**
- * Lines of token-indexed files that may contain all the literals.
- * @returns {Map<object, number[]> | null} record -> candidate line numbers; null means "scan instead"
- */
 function candidateLines(ws, literals, ignoreCase, inScope) {
+  const tokenIndex = ws.tokenIndex;
   let best = null;
   let second = null;
   for (const literal of literals) {
     for (const run of runsOfLiteral(literal)) {
-      const plan = planRun(ws, run, ignoreCase);
+      const plan = tokenIndex.planRun(run, ignoreCase, MAX_TRIGRAM_TOKENS);
       if (!plan) continue;
       if (!best || plan.cost < best.cost) {
         second = best;
@@ -255,21 +184,19 @@ function candidateLines(ws, literals, ignoreCase, inScope) {
     }
   }
   if (!best || best.cost > MAX_DRIVER_POSTINGS) return null;
-  // A matching line holds a token for every run, so two posting sets can be intersected before any
-  // line is looked at. Worth it only when the second set is not much larger than the first.
   let allow = null;
   if (second && best.cost > 64 && second.cost <= best.cost * 6) {
     allow = new Set();
     for (const id of second.ids) {
-      for (const packed of ws.postsOf(id)) allow.add(packed);
+      for (const packed of tokenIndex.postsOf(id)) allow.add(packed);
     }
   }
   const byRec = new Map();
   for (const id of best.ids) {
-    for (const packed of ws.postsOf(id)) {
+    for (const packed of tokenIndex.postsOf(id)) {
       if (allow && !allow.has(packed)) continue;
       const slot = Math.floor(packed / LINE_SLOT_FACTOR);
-      const rec = ws.slots[slot];
+      const rec = tokenIndex.recordAtSlot(slot);
       if (!rec) continue;
       let lines = byRec.get(rec);
       if (lines === undefined) {
@@ -286,12 +213,10 @@ function candidateLines(ws, literals, ignoreCase, inScope) {
   return byRec;
 }
 
-/** ASCII case-insensitive byte search in `buf` for a lowercased ASCII `lowerNeedle` buffer. */
 function indexOfAsciiFold(buf, lowerNeedle, from) {
   const nLen = lowerNeedle.length;
   const limit = buf.length - nLen;
   if (nLen === 0 || from > limit) return -1;
-  // Prefer a non-letter ASCII anchor byte (case-invariant) so Buffer.indexOf uses C++ SIMD memchr.
   let anchorOff = -1;
   let anchorByte = -1;
   for (let k = 0; k < nLen; k++) {
@@ -329,7 +254,6 @@ function indexOfAsciiFold(buf, lowerNeedle, from) {
       searchFrom = pos + 1;
     }
   }
-  // All-letter ASCII needle: track two SIMD cursors (lowercase and uppercase first byte).
   const b0 = lowerNeedle[0];
   const b0Alt = b0 - 32;
   let pLo = buf.indexOf(b0, from);
@@ -364,7 +288,6 @@ function indexOfAsciiFold(buf, lowerNeedle, from) {
   }
 }
 
-/** Line numbers of `rec` holding `needle`, found by scanning its bytes. */
 function scanLines(rec, needle, ignoreCase = false, lowerNeedle = null) {
   const { buf, table } = rec;
   const lines = [];
@@ -372,18 +295,12 @@ function scanLines(rec, needle, ignoreCase = false, lowerNeedle = null) {
     ? indexOfAsciiFold(buf, lowerNeedle, rec.bomLen)
     : buf.indexOf(needle, rec.bomLen);
   while (pos !== -1) {
-    let lo = 0;
-    let hi = table.count - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >>> 1;
-      if (table.starts[mid] <= pos) lo = mid;
-      else hi = mid - 1;
-    }
-    lines.push(lo + 1);
-    if (lo + 1 >= table.count) break;
+    const lineNum = lineOfOffset(table, pos);
+    lines.push(lineNum);
+    if (lineNum >= table.count) break;
     pos = ignoreCase
-      ? indexOfAsciiFold(buf, lowerNeedle, table.starts[lo + 1])
-      : buf.indexOf(needle, table.starts[lo + 1]);
+      ? indexOfAsciiFold(buf, lowerNeedle, table.starts[lineNum])
+      : buf.indexOf(needle, table.starts[lineNum]);
   }
   return lines;
 }
@@ -392,30 +309,6 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// ---------------------------------------------------------------- text and regex search
-
-/**
- * @typedef {object} SearchRequest
- * @property {"text" | "regex"} type
- * @property {string} pattern
- * @property {boolean} ignoreCase
- * @property {boolean} usesRg true: reproduce ripgrep; false: reproduce the Node scanner
- * @property {number} maxResults
- * @property {number} contextLines
- * @property {"content" | "count" | "files_with_matches"} outputMode
- * @property {object} dir search directory record
- * @property {string} searchRootAbs
- * @property {string | undefined} glob
- * @property {string[] | null} typeGlobs
- * @property {((name: string) => boolean) | null} matchesType
- * @property {((relToDir: string) => boolean) | null} nodeFileFilter
- * @property {boolean} denySensitive
- */
-
-/**
- * @param {SearchRequest} req
- * @returns {{files: object[], totalMatches: number, truncated: boolean} | null}
- */
 export function searchLines(ws, req) {
   try {
     return searchLinesUnchecked(ws, req);
@@ -431,14 +324,12 @@ function searchLinesUnchecked(ws, req) {
   if (req.glob && (req.glob.startsWith(".") || req.glob.includes("/."))) return null;
   if (ignoreCase) {
     if (req.type === "regex" || /[^\x00-\x7f]/.test(pattern)) return null;
-    // ripgrep folds the Kelvin sign onto k and the long s onto s; nothing here does.
     if (usesRg && ws.foldHazardFiles > 0 && /[ks]/i.test(pattern)) return null;
   }
   if (dir.rel && ws.ignore.hasRules && ws.ignore.isIgnored(dir.rel, true)) {
     return { files: [], totalMatches: 0, truncated: false };
   }
 
-  // What must occur on a matching line, and how a candidate line is confirmed.
   let literals;
   let regex = null;
   let uses = null;
@@ -461,14 +352,13 @@ function searchLinesUnchecked(ws, req) {
     if (literalBytes[i].length > literalBytes[longest].length) longest = i;
   }
 
-  // Which files are searched.
   const prefix = dir.rel ? `${dir.rel}/` : "";
   let members = null;
   let inScope;
   if (usesRg) {
     if (ws.pathBytes >= MAX_RG_PATH_BYTES) return null;
-    const spec = ws.scopeSpec(req.searchRootAbs, req.typeGlobs, req.glob);
-    members = ws.rgScope(spec.key, spec.args, req.searchRootAbs);
+    const spec = ws.rgOracle.scopeSpec(req.searchRootAbs, req.typeGlobs, req.glob);
+    members = ws.rgOracle.rgScope(spec.key, spec.args, req.searchRootAbs);
     if (!members) return null;
     inScope = (rec) => members.has(rec);
   } else {
@@ -488,7 +378,6 @@ function searchLinesUnchecked(ws, req) {
     !(req.denySensitive && sensitiveInfo(rec)) &&
     (!usesRg || !ws.isIgnored(rec));
 
-  // Files held as bytes only: a possible hit there cannot be reproduced.
   for (const rec of ws.nonText) {
     if (!inScope(rec) || !reported(rec)) continue;
     if (!usesRg && rec.nulEarly) continue;
@@ -517,7 +406,6 @@ function searchLinesUnchecked(ws, req) {
     }
   }
 
-  // rg mode drops a UTF-8 BOM from line 1; the Node scanner keeps it as U+FEFF.
   const lineString = (rec, line) => {
     const span = lineSpan(rec.buf, rec.table, line);
     if (!span) return "";
@@ -526,7 +414,6 @@ function searchLinesUnchecked(ws, req) {
 
   const longestLowerBuf = ignoreCase ? Buffer.from(needles[longest], "latin1") : null;
 
-  /** Confirmed matches of one file, at most `cap`: parallel arrays of line number and match span. */
   const confirm = (rec, cap) => {
     const candidates =
       byRec.get(rec) ?? scanLines(rec, literalBytes[longest], ignoreCase, longestLowerBuf);
@@ -539,7 +426,6 @@ function searchLinesUnchecked(ws, req) {
     for (const line of candidates) {
       if (line === previous) continue;
       previous = line;
-      // Same span as lineSpan(), inlined: this loop runs once per candidate line.
       let from = lineStarts[line - 1];
       let to = lineStarts[line] - 1;
       if (line < table.count && to > from && buf[to - 1] === 13) to -= 1;
@@ -572,7 +458,6 @@ function searchLinesUnchecked(ws, req) {
         if (uses && lineNeedsRipgrep(text, uses)) throw DELEGATE;
         const hit = regex.exec(text);
         if (!hit) {
-          // A text needle confirmed on bytes always matches its own escaped pattern.
           if (req.type === "text") throw DELEGATE;
           continue;
         }
@@ -654,7 +539,6 @@ function searchLinesUnchecked(ws, req) {
   const { chosen, truncated } = chooseCountedFiles(counted(), { maxResults, perFileCap, multiline: false });
   if (chosen.length === 0) return { files: [], totalMatches: 0, truncated };
   const contextLines = req.contextLines;
-  // Past its --max-count ripgrep still prints trailing context; that tail is not reproduced.
   if (contextLines > 0 && chosen.some((item) => item.count > perFileCap)) return null;
   let eventBytes = 0;
   const lineEventsOf = (relFile) => {
