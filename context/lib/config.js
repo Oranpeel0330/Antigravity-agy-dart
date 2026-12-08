@@ -1115,6 +1115,44 @@ export function getEffectiveConfig(options = {}) {
   return getConfigSnapshot(options).values;
 }
 
+/**
+ * Lightweight hot-path getter for security flags (`secretRedaction`, `sensitiveFileGuard`).
+ * Reuses activeScopedSnapshot when active; otherwise reads only 3 env vars + cached config.json
+ * instead of enumerating ~100 env vars through getConfigSnapshot().
+ */
+export function getFastSecurityFlags(env = process.env) {
+  const configPath = getConfigPath(env);
+  if (
+    activeScopedSnapshot &&
+    activeScopedSnapshot.env === env &&
+    activeScopedSnapshot.snapshot &&
+    activeScopedSnapshot.configPath === configPath
+  ) {
+    const v = activeScopedSnapshot.snapshot.values;
+    return { secretRedaction: v.secretRedaction, sensitiveFileGuard: v.sensitiveFileGuard };
+  }
+  const cfg = loadConfigFile(configPath).data || {};
+  let redactionEnv;
+  if (parseEnvBool(env?.AGY_DART_DISABLE_SECRET_REDACTION) === true) {
+    redactionEnv = false;
+  } else {
+    redactionEnv =
+      parseEnvBool(env?.AGY_DART_SECRET_REDACTION) ??
+      parseDisableEnvFlag(env?.AGY_DART_DISABLE_SECRET_REDACTION);
+  }
+  const secretRedaction =
+    redactionEnv !== undefined
+      ? redactionEnv
+      : typeof cfg.secretRedaction === "boolean"
+        ? cfg.secretRedaction
+        : CONFIG_DEFAULTS.secretRedaction;
+  const sensitiveFileGuard =
+    parseGuardMode(env?.AGY_DART_SENSITIVE_FILE_GUARD) ??
+    parseGuardMode(cfg.sensitiveFileGuard) ??
+    CONFIG_DEFAULTS.sensitiveFileGuard;
+  return { secretRedaction, sensitiveFileGuard };
+}
+
 export function formatEffectiveConfigLines(snapshot = getConfigSnapshot(), extra = {}) {
   const { configPath, fileExists, configError, values, sources } = snapshot;
   const lines = [];

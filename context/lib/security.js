@@ -7,7 +7,7 @@
 import dns from "node:dns";
 import net from "node:net";
 import path from "node:path";
-import { getEffectiveConfig } from "./config.js";
+import { getEffectiveConfig, getFastSecurityFlags } from "./config.js";
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
@@ -416,7 +416,7 @@ export function sanitizeUrlForDisplay(urlStr) {
 
 /** Check whether secret redaction is active (enabled by default; disable via config/env) */
 export function isSecretRedactionEnabled() {
-  return getEffectiveConfig().secretRedaction !== false;
+  return getFastSecurityFlags().secretRedaction !== false;
 }
 
 const PLACEHOLDER_VALUE_RE =
@@ -609,7 +609,7 @@ export function redactSecrets(text, options = {}) {
 
 /** Optional sensitive-file guard mode for PreToolUse: "off" (default) | "warn" | "deny" */
 export function getSensitiveFileGuardMode() {
-  return getEffectiveConfig().sensitiveFileGuard || "off";
+  return getFastSecurityFlags().sensitiveFileGuard || "off";
 }
 
 const SAFE_DOTENV_SUFFIXES = [".example", ".sample", ".template", ".schema", ".dist", ".defaults"];

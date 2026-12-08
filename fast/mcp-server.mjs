@@ -20,7 +20,7 @@ try {
   enableVersionedCompileCache();
 } catch {}
 const [
-  { getEffectiveConfig, withConfigSnapshot },
+  { getEffectiveConfig, getFastSecurityFlags, withConfigSnapshot },
   { detectSensitiveFile, redactSecrets },
   { stableSortObject },
   { extractSymbolsFromLines, renderOutlineWithinBudget, computeWaterFillBudgets, OUTLINE_SCHEMA_VERSION },
@@ -5713,17 +5713,18 @@ async function runBatchSearchFromIndex(input, options, queriesList, baseCwd) {
   }
   // No await from here until the answers are computed: the view is only coherent until the next one.
   const statsCtx = { extraCompactedBytes: 0 };
-  let queryPathSummary;
-  let sections = withConfigSnapshot(() => {
-    const denySensitive = getEffectiveConfig().sensitiveFileGuard === "deny";
-    queryPathSummary = redactSecrets(
-      queriesList
-        .slice(0, 3)
-        .map((q) => `${q?.type || "text"}:${String(q?.pattern || "").slice(0, 32)}`)
-        .join(", ")
-    ).text.slice(0, 120);
-    return queriesList.map((q, idx) => executeSingleQueryFromView(view, q, idx, baseCwd, useRg, statsCtx, denySensitive));
-  });
+  const secFlags = getFastSecurityFlags();
+  const denySensitive = secFlags.sensitiveFileGuard === "deny";
+  const queryPathSummary = redactSecrets(
+    queriesList
+      .slice(0, 3)
+      .map((q) => `${q?.type || "text"}:${String(q?.pattern || "").slice(0, 32)}`)
+      .join(", "),
+    { enabled: secFlags.secretRedaction !== false }
+  ).text.slice(0, 120);
+  let sections = queriesList.map((q, idx) =>
+    executeSingleQueryFromView(view, q, idx, baseCwd, useRg, statsCtx, denySensitive)
+  );
   // Test hook: which queries the index answered itself.
   if (options._indexProbe) options._indexProbe.answered = sections.map((section) => section !== null);
   if (sections.every((section) => section === null)) return null;
@@ -5735,7 +5736,8 @@ async function runBatchSearchFromIndex(input, options, queriesList, baseCwd) {
   }
   const maxChars = clampIntWithDefault(input.maxChars, 8500, 500, DEFAULT_INLINE_MAX_BYTES);
   const maxBytes = toolTextByteBudget(options.rpcId);
-  const rawSearchBytes = Buffer.byteLength(sections.join("\n\n"), "utf8") + statsCtx.extraCompactedBytes;
+  let rawSearchBytes = statsCtx.extraCompactedBytes + (sections.length > 1 ? (sections.length - 1) * 2 : 0);
+  for (let i = 0; i < sections.length; i++) rawSearchBytes += Buffer.byteLength(sections[i], "utf8");
   return {
     text: fitSectionsToByteBudget(sections, maxChars, maxBytes, "\n\n"),
     isError: false,
@@ -6429,16 +6431,15 @@ async function runReadSlices(input, options = {}) {
   // Last await before the indexed answer is computed: the view is only coherent until the next one.
   const view = await coherentViewFor(baseCwd);
   if (view) {
-    const indexed = withConfigSnapshot(() => {
-      const fast = readSlicesFromView(view, outlines, slices, baseCwd, maxChars);
-      // Test hook: whether the index answered this call itself.
-      if (options._indexProbe) options._indexProbe.answered = Boolean(fast);
-      if (!fast) return null;
+    const secFlags = getFastSecurityFlags();
+    const fast = readSlicesFromView(view, outlines, slices, baseCwd, maxChars, secFlags.sensitiveFileGuard === "deny");
+    // Test hook: whether the index answered this call itself.
+    if (options._indexProbe) options._indexProbe.answered = Boolean(fast);
+    if (fast) {
       sections = fast.sections;
       for (const [absPath, size, relPath] of fast.measured) recordMeasuredFile(normalizeCacheKey(absPath), size, relPath);
-      return finishReadSlices();
-    });
-    if (indexed) return indexed;
+      return finishReadSlices(secFlags.secretRedaction !== false);
+    }
   }
   if (outlines.length > 0) {
     const outlineResults = await Promise.all(
@@ -6625,7 +6626,7 @@ ERROR: ${err instanceof Error ? err.message : String(err)}`;
     sections = sections.concat(...sliceResults);
   }
   return finishReadSlices();
-  function finishReadSlices() {
+  function finishReadSlices(redactEnabled) {
     let fullFileRawBytes = 0;
     for (const sz of measuredFiles.values()) {
       fullFileRawBytes += sz;
@@ -6634,14 +6635,24 @@ ERROR: ${err instanceof Error ? err.message : String(err)}`;
     const sliceTelemetry = {
       kind: "fast_slice",
       key: sliceModeKey,
-      path: redactSecrets(measuredRelPaths.join(", ")).text.slice(0, 120),
+      path: redactSecrets(
+        measuredRelPaths.join(", "),
+        redactEnabled === undefined ? undefined : { enabled: redactEnabled }
+      ).text.slice(0, 120),
       worktree: baseCwd,
       rawBytes: fullFileRawBytes,
       ok: 1
     };
     const rawJoined = sections.join("\n\n");
     const isOverBudget = rawJoined.length > maxChars || escapedTextBytes(rawJoined) > maxBytes;
-    const activeTip = isOverBudget && slices.length > 0 ? SLICE_TRUNCATION_TIP : isOverBudget && outlines.length > 20 ? OUTLINE_BATCH_TIP : null;
+    if (!isOverBudget) {
+      return {
+        text: rawJoined,
+        isError: false,
+        telemetry: sliceTelemetry
+      };
+    }
+    const activeTip = slices.length > 0 ? SLICE_TRUNCATION_TIP : outlines.length > 20 ? OUTLINE_BATCH_TIP : null;
     if (activeTip && maxChars > activeTip.length + 200) {
       const tipBytes = escapedTextBytes(activeTip);
       const body = fitSectionsToByteBudget(
@@ -6671,8 +6682,7 @@ ERROR: ${err instanceof Error ? err.message : String(err)}`;
 // themselves (OUTLINE_SYMBOL_CACHE, SLICE_LINES_CACHE) are consulted and updated the way that
 // path does it, so a series of calls sees the same cache hits whichever path answers each one.
 var OUTLINE_RENDER_MEMO = /* @__PURE__ */ new WeakMap();
-function readSlicesFromView(view, outlines, slices, baseCwd, maxChars) {
-  const denySensitive = getEffectiveConfig().sensitiveFileGuard === "deny";
+function readSlicesFromView(view, outlines, slices, baseCwd, maxChars, denySensitive = getFastSecurityFlags().sensitiveFileGuard === "deny") {
   const lookup = (rawPath) => {
     if (typeof rawPath !== "string" || !rawPath.trim()) return null;
     const absPath = resolvePath(rawPath, baseCwd);
@@ -6827,27 +6837,111 @@ function escapedTextBytes(text) {
   return bytes;
 }
 function fitToolText(text, maxChars, maxBytes, keepTail = false, inline = false) {
-  if (text.length <= maxChars && escapedTextBytes(text) <= maxBytes) return text;
+  const len = text.length;
+  if (len <= maxChars && (len * 6 <= maxBytes || escapedTextBytes(text) <= maxBytes)) return text;
   const limit = Math.max(0, Math.min(maxChars, maxBytes));
   const marker = !inline && limit >= 64 ? "\n... [truncated] ...\n" : limit >= 6 ? "..." : "";
+  const markerBytes = escapedTextBytes(marker);
+  let hi = Math.min(len, limit - marker.length);
+  if (hi < 0) return marker;
+  if (markerBytes > maxBytes) return marker;
+
+  // Build exact O(hi) prefix/suffix escaped byte tables once so binary search is O(1)/step with zero slices.
+  const maxHead = keepTail ? (hi >> 1) : hi;
+  const headEsc = new Int32Array(maxHead + 1);
+  let acc = 0;
+  for (let i = 0; i < maxHead; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) {
+      acc += c >= 0x20 ? (c === 0x22 || c === 0x5c ? 2 : 1) : (c === 0x0a || c === 0x0d || c === 0x09 || c === 0x08 || c === 0x0c ? 2 : 6);
+      headEsc[i + 1] = acc;
+    } else if (c < 0x800) {
+      acc += 2;
+      headEsc[i + 1] = acc;
+    } else if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 < maxHead) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          headEsc[i + 1] = acc + 6;
+          acc += 4;
+          headEsc[i + 2] = acc;
+          i++;
+          continue;
+        }
+      }
+      acc += 6;
+      headEsc[i + 1] = acc;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      acc += 6;
+      headEsc[i + 1] = acc;
+    } else {
+      acc += 3;
+      headEsc[i + 1] = acc;
+    }
+  }
+
+  let tailEsc = null;
+  if (keepTail) {
+    const maxTail = hi - (hi >> 1);
+    tailEsc = new Int32Array(maxTail + 1);
+    let tAcc = 0;
+    for (let t = 1; t <= maxTail; t++) {
+      const idx = len - t;
+      const c = text.charCodeAt(idx);
+      if (c < 0x80) {
+        tAcc += c >= 0x20 ? (c === 0x22 || c === 0x5c ? 2 : 1) : (c === 0x0a || c === 0x0d || c === 0x09 || c === 0x08 || c === 0x0c ? 2 : 6);
+        tailEsc[t] = tAcc;
+      } else if (c < 0x800) {
+        tAcc += 2;
+        tailEsc[t] = tAcc;
+      } else if (c >= 0xdc00 && c <= 0xdfff) {
+        if (t + 1 <= maxTail && idx > 0) {
+          const prev = text.charCodeAt(idx - 1);
+          if (prev >= 0xd800 && prev <= 0xdbff) {
+            tailEsc[t] = tAcc + 6;
+            tAcc += 4;
+            tailEsc[t + 1] = tAcc;
+            t++;
+            continue;
+          }
+        }
+        tAcc += 6;
+        tailEsc[t] = tAcc;
+      } else if (c >= 0xd800 && c <= 0xdbff) {
+        tAcc += 6;
+        tailEsc[t] = tAcc;
+      } else {
+        tAcc += 3;
+        tailEsc[t] = tAcc;
+      }
+    }
+  }
+
   let lo = 0;
-  let hi = Math.min(text.length, limit - marker.length);
-  let fitted = marker;
+  let bestHead = -1;
+  let bestTailStart = len;
   while (lo <= hi) {
-    const size = Math.floor((lo + hi) / 2);
-    const headSize = keepTail ? Math.floor(size / 2) : size;
-    let tailStart = text.length - (size - headSize);
-    const firstUnit = text.charCodeAt(tailStart);
-    if (firstUnit >= 0xdc00 && firstUnit <= 0xdfff) tailStart++;
-    const candidate = sliceSafeChars(text, headSize) + marker + text.slice(tailStart);
-    if (escapedTextBytes(candidate) <= maxBytes) {
-      fitted = candidate;
+    const size = (lo + hi) >> 1;
+    const headSize = keepTail ? (size >> 1) : size;
+    const effHead = headSize > 0 && text.charCodeAt(headSize - 1) >= 0xd800 && text.charCodeAt(headSize - 1) <= 0xdbff
+      ? headSize - 1
+      : headSize;
+    let tailStart = len - (size - headSize);
+    if (tailStart < len) {
+      const firstUnit = text.charCodeAt(tailStart);
+      if (firstUnit >= 0xdc00 && firstUnit <= 0xdfff) tailStart++;
+    }
+    const totalEsc = headEsc[effHead] + markerBytes + (tailEsc ? tailEsc[len - tailStart] : 0);
+    if (totalEsc <= maxBytes) {
+      bestHead = effHead;
+      bestTailStart = tailStart;
       lo = size + 1;
     } else {
       hi = size - 1;
     }
   }
-  return fitted;
+  if (bestHead < 0) return marker;
+  return (bestHead > 0 ? text.slice(0, bestHead) : "") + marker + (bestTailStart < len ? text.slice(bestTailStart) : "");
 }
 
 function allocateCheckBudgets(blocks, sizes, total) {
