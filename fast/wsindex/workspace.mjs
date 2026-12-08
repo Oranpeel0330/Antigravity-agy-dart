@@ -54,6 +54,41 @@ for (let c = 48; c <= 57; c++) WORD[c] = 1;
 for (let c = 65; c <= 90; c++) WORD[c] = 1;
 for (let c = 97; c <= 122; c++) WORD[c] = 1;
 WORD[95] = 1;
+export function matchBytesSpan(bytes, off, end, needleBytes, nLen, mode) {
+  const len = end - off;
+  if (mode === 0) {
+    if (len !== nLen) return false;
+    for (let k = 0; k < nLen; k++) {
+      if (bytes[off + k] !== needleBytes[k]) return false;
+    }
+    return true;
+  }
+  if (len < nLen) return false;
+  if (nLen === 0) return true;
+  if (mode === 1) {
+    for (let k = 0; k < nLen; k++) {
+      if (bytes[off + k] !== needleBytes[k]) return false;
+    }
+    return true;
+  }
+  if (mode === 2) {
+    const base = end - nLen;
+    for (let k = 0; k < nLen; k++) {
+      if (bytes[base + k] !== needleBytes[k]) return false;
+    }
+    return true;
+  }
+  const limit = end - nLen;
+  const first = needleBytes[0];
+  for (let pos = off; pos <= limit; pos++) {
+    if (bytes[pos] !== first) continue;
+    let k = 1;
+    while (k < nLen && bytes[pos + k] === needleBytes[k]) k += 1;
+    if (k === nLen) return true;
+  }
+  return false;
+}
+
 export function isWordByte(c) {
   return WORD[c] === 1;
 }
@@ -161,6 +196,9 @@ export class Workspace {
     this.activeWorker = null;
     this.activeChildren = new Set();
     this._buildDataReady = null;
+    this.smallPass1Ok = false;
+    this._stage1Promise = null;
+    this._stage1Resolve = null;
     this.tokensReady = true;
     this.stage2Timer = null;
     this.stage2Promise = null;
@@ -212,6 +250,10 @@ export class Workspace {
   die(reason) {
     this.state = "dead";
     this.deadReason = reason;
+    this.smallPass1Ok = false;
+    const resolveStage1 = this._stage1Resolve;
+    this._stage1Resolve = null;
+    this._stage1Promise = null;
     this.cancelStage2();
     for (const child of this.activeChildren) {
       try {
@@ -221,6 +263,7 @@ export class Workspace {
     this.activeChildren.clear();
     this.releaseContent();
     this.closeWatchers();
+    if (resolveStage1) resolveStage1();
     return undefined;
   }
 
@@ -376,27 +419,45 @@ export class Workspace {
   }
 
   /**
-   * @param {{waitRg?: boolean}} [opts]
+   * @param {{waitRg?: boolean, waitSmallMs?: number, waitRgMs?: number}} [opts]
    * @returns {Promise<Workspace | null>} this, valid until the caller next yields to the event loop
    */
-  async view({ waitRg = true } = {}) {
+  async view({ waitRg = true, waitSmallMs = 0, waitRgMs = 80 } = {}) {
     if (this.state === "dead") return null;
     if (this.state === "building" && this.buildPromise) {
-      if (this.coldDeadline === 0) return null;
-      const left = this.coldDeadline - Date.now();
-      if (left <= 0) return null;
-      this.waiters += 1;
-      let timer;
-      try {
-        await Promise.race([
-          this.buildPromise,
-          new Promise((resolve) => {
-            timer = setTimeout(resolve, left);
-          })
-        ]);
-      } finally {
-        clearTimeout(timer);
-        this.waiters -= 1;
+      if (waitSmallMs > 0 && this.smallPass1Ok && this._stage1Promise) {
+        this.waiters += 1;
+        let timer;
+        try {
+          await Promise.race([
+            this._stage1Promise,
+            new Promise((resolve) => {
+              timer = setTimeout(resolve, waitSmallMs);
+              timer.unref();
+            })
+          ]);
+        } finally {
+          clearTimeout(timer);
+          this.waiters -= 1;
+        }
+      }
+      if (this.state === "building" && this.buildPromise) {
+        if (this.coldDeadline === 0) return null;
+        const left = this.coldDeadline - Date.now();
+        if (left <= 0) return null;
+        this.waiters += 1;
+        let timer;
+        try {
+          await Promise.race([
+            this.buildPromise,
+            new Promise((resolve) => {
+              timer = setTimeout(resolve, left);
+            })
+          ]);
+        } finally {
+          clearTimeout(timer);
+          this.waiters -= 1;
+        }
       }
     }
     if (this.state === "stale" && !this.busy) {
@@ -404,7 +465,7 @@ export class Workspace {
       return null;
     }
     if (this.state !== "live") return null;
-    if (waitRg && this.rgScopes.size > 0) {
+    if (waitRg && waitRgMs > 0 && this.rgScopes.size > 0) {
       const defSpec = this.scopeSpec(this.root, null, undefined);
       const pending = this.rgScopes.get(defSpec.key);
       if (pending && pending.gen === this.rgGen && pending.state === "pending" && pending.done) {
@@ -413,7 +474,7 @@ export class Workspace {
           await Promise.race([
             pending.done,
             new Promise((resolve) => {
-              timer = setTimeout(resolve, 40);
+              timer = setTimeout(resolve, waitRgMs);
               timer.unref();
             })
           ]);
@@ -545,6 +606,20 @@ export class Workspace {
 
   /** Offloads cold initial Pass 1 + Stage 1 build to a worker, then upgrades tokens in Stage 2. */
   async buildInWorker() {
+    this.smallPass1Ok = false;
+    let resolveStage1;
+    this._stage1Promise = new Promise((resolve) => {
+      resolveStage1 = resolve;
+    });
+    this._stage1Resolve = resolveStage1;
+    const resolveStage1Wait = () => {
+      this.smallPass1Ok = false;
+      if (this._stage1Resolve === resolveStage1) {
+        this._stage1Resolve = null;
+        this._stage1Promise = null;
+        resolveStage1();
+      }
+    };
     let resolveDataReady;
     this._buildDataReady = new Promise((resolve) => {
       resolveDataReady = resolve;
@@ -552,6 +627,7 @@ export class Workspace {
     this.rgGen += 1;
     let prefetchScope = null;
     let stage2Armed = false;
+    let sawPass1Large = false;
     let worker = null;
     let stage1Settled = false;
     let workerEnded = false;
@@ -600,6 +676,7 @@ export class Workspace {
           if (!msg || typeof msg !== "object") return;
           if (!stage1Settled) {
             if (msg.type === "pass1-large") {
+              sawPass1Large = true;
               this._waitingPass2 = true;
               if (this._settledWaiters > 0 || !this.isSearchBusy()) {
                 sendStartPass2();
@@ -611,6 +688,7 @@ export class Workspace {
               return;
             }
             if (msg.type === "pass1-ok") {
+              if (!sawPass1Large && !this._waitingPass2) this.smallPass1Ok = true;
               if (this.prefetchRg && this.state !== "dead") {
                 const spec = this.scopeSpec(this.root, null, undefined);
                 this.rgScope(spec.key, spec.args, this.root);
@@ -672,6 +750,7 @@ export class Workspace {
       this.state = "live";
       this.stats.builds += 1;
       const expectedBuild = this.stats.builds;
+      resolveStage1Wait();
       resolveDataReady();
       this._buildDataReady = null;
 
@@ -737,6 +816,7 @@ export class Workspace {
       throw err;
     } finally {
       if (!stage2Armed) this.terminateWorker();
+      resolveStage1Wait();
       resolveDataReady();
       this._buildDataReady = null;
     }
@@ -1025,6 +1105,14 @@ export class Workspace {
     const flat = this.flatStage2;
     if (!flat) return this.tokensLower[id];
     return flat.tokenLowerBuf.latin1Slice(flat.tokenOffsets[id], flat.tokenOffsets[id + 1]);
+  }
+
+  matchTokenBytes(id, needleBytes, ignoreCase, closedLeft, closedRight) {
+    const flat = this.flatStage2;
+    if (!flat) return false;
+    const mode = closedLeft ? (closedRight ? 0 : 1) : (closedRight ? 2 : 3);
+    const bytes = ignoreCase ? flat.tokenLowerBuf : flat.tokenBuf;
+    return matchBytesSpan(bytes, flat.tokenOffsets[id], flat.tokenOffsets[id + 1], needleBytes, needleBytes.length, mode);
   }
 
   postsOf(id) {

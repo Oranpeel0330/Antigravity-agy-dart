@@ -90,6 +90,7 @@ export function acquireWorkspace(root, { walkIgnoreDirs, peek = false, waitForBu
       }
     },
     state: () => ws.state,
+    isSmallBuilding: () => ws.state === "building" && ws.smallPass1Ok,
     stats: () => ({
       ...ws.stats,
       files: ws.files.size,

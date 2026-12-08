@@ -13,7 +13,7 @@ import {
   shapeChosenMatches
 } from "../search-shape.mjs";
 import { lineNeedsRipgrep, translateRgRegex } from "./rg-dialect.mjs";
-import { BOUNDS, LINE_SLOT_FACTOR, isWordByte, nonTextMayContain } from "./workspace.mjs";
+import { BOUNDS, LINE_SLOT_FACTOR, isWordByte, matchBytesSpan, nonTextMayContain } from "./workspace.mjs";
 
 const SEARCH_LINE_CHARS = 240;
 const MAX_WALK_DEPTH = 32;
@@ -200,6 +200,23 @@ function planRun(ws, run, ignoreCase) {
   const needle = ignoreCase ? lower : text;
   const ids = [];
   let cost = 0;
+  const flat = ws.flatStage2;
+  if (flat) {
+    const needleBytes = Buffer.from(needle, "latin1");
+    const nLen = needleBytes.length;
+    const mode = exact ? 0 : run.closedLeft ? 1 : run.closedRight ? 2 : 3;
+    const bytes = ignoreCase ? flat.tokenLowerBuf : flat.tokenBuf;
+    const offsets = flat.tokenOffsets;
+    const postOffsets = flat.postOffsets;
+    for (let bi = 0; bi < best.length; bi++) {
+      const id = best[bi];
+      if (matchBytesSpan(bytes, offsets[id], offsets[id + 1], needleBytes, nLen, mode)) {
+        ids.push(id);
+        cost += postOffsets[id + 1] - postOffsets[id];
+      }
+    }
+    return { cost, ids };
+  }
   for (let bi = 0; bi < best.length; bi++) {
     const id = best[bi];
     const token = ignoreCase ? ws.tokenLowerText(id) : ws.tokenText(id);

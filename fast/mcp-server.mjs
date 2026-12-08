@@ -94,7 +94,7 @@ async function coherentViewFor(baseCwd, { peek = false } = {}) {
         walkIgnoreDirs: DEFAULT_IGNORE_DIRS,
         peek: "live"
       });
-      return liveHandle ? await liveHandle.view({ waitRg: false }) : null;
+      return liveHandle ? await liveHandle.view({ waitRg: false, waitSmallMs: 0 }) : null;
     }
     if (wsIndexMod) {
       const known = wsIndexMod.acquireWorkspace(baseCwd, {
@@ -103,7 +103,10 @@ async function coherentViewFor(baseCwd, { peek = false } = {}) {
       });
       if (known) {
         const st = known.state();
-        if (st === "live") return await known.view();
+        if (st === "live") return await known.view({ waitRg: true, waitRgMs: 80 });
+        if (st === "building" && known.isSmallBuilding()) {
+          return await known.view({ waitSmallMs: 60, waitRg: true, waitRgMs: 80 });
+        }
         if (st === "stale") {
           known.view().catch(() => {});
           return null;
@@ -6444,9 +6447,6 @@ function parseFlatLineRangeSpec(rawSpec) {
   return { path: filePath, ranges };
 }
 async function runReadSlices(input, options = {}) {
-  return runReadSlicesImpl(input, options);
-}
-async function runReadSlicesImpl(input, options = {}) {
   const outlinesCoerced = coerceArrayToolField(input.outlines, "outlines", { allowSingleString: true });
   if (outlinesCoerced.error) return { text: outlinesCoerced.error, isError: true };
   const slicesCoerced = coerceArrayToolField(input.slices, "slices", { allowSingleString: false });
@@ -6762,7 +6762,7 @@ ERROR: ${err instanceof Error ? err.message : String(err)}`;
       ok: 1
     };
     const rawJoined = sections.join("\n\n");
-    const isOverBudget = rawJoined.length > maxChars || escapedTextBytes(rawJoined) > maxBytes;
+    const isOverBudget = rawJoined.length > maxChars || (rawJoined.length * 6 > maxBytes && escapedTextBytes(rawJoined) > maxBytes);
     if (!isOverBudget) {
       return {
         text: rawJoined,
