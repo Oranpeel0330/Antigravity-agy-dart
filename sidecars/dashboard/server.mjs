@@ -3507,7 +3507,8 @@ function getCacheDiagPayload(data, defaultConvId = "default", { leasesSnapshot =
         conversationId: targetId,
         scope,
         refresh: false,
-        includeRichRescue: false
+        includeRichRescue: false,
+        leasesSnapshot
       });
       const wdKa = wdStatus?.ttlKeepalive || null;
       const wdStats = wdStatus?.stats || null;

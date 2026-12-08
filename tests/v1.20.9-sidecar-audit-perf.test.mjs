@@ -51,6 +51,25 @@ function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+// The island's latest-transcript cache is shared across requests in this test process.
+const temporaryHome = makeTempDir("agy-sidecar-audit-home-");
+const isolatedEnv = {
+  HOME: temporaryHome,
+  USERPROFILE: temporaryHome,
+  ANTIGRAVITY_GEMINI_DIR: path.join(temporaryHome, ".gemini"),
+  AGY_DART_CONFIG_PATH: path.join(temporaryHome, "config.json"),
+  AGY_DART_DISABLE_QUOTA_WATCH: "1"
+};
+const originalEnv = Object.fromEntries(Object.keys(isolatedEnv).map(key => [key, process.env[key]]));
+test.before(() => { Object.assign(process.env, isolatedEnv); });
+test.after(() => {
+  for (const [key, value] of Object.entries(originalEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  fs.rmSync(temporaryHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+});
+
 function formatGlogTs(ms) {
   const d = new Date(ms);
   const mm = String(d.getMonth() + 1).padStart(2, "0");
@@ -409,6 +428,29 @@ test("v1.20.9-3: WatchdogMonitor coalesces ticks within TTL unless force:true, a
     if (prevDbEnv === undefined) delete process.env.AGY_DART_DB_PATH;
     else process.env.AGY_DART_DB_PATH = prevDbEnv;
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("forced island refresh reuses an empty lease snapshot for missing-transcript telemetry", (t) => {
+  const dir = makeTempDir("agy-island-empty-snapshot-");
+  const previousDb = process.env.AGY_DART_DB_PATH;
+  closeRuntimeStore();
+  process.env.AGY_DART_DB_PATH = path.join(dir, "context.db");
+  try {
+    getIslandStatePayload({ autoFollow: true }); // Complete the one-time store initialization.
+    const reads = t.mock.method(ContextModeStore.prototype, "listMetaByPrefix");
+    for (const request of [{ autoFollow: true }, { autoFollow: false, conversationId: "empty-window" }]) {
+      reads.mock.resetCalls();
+      const state = getIslandStatePayload(request, { force: true });
+      assert.equal(state.hasUsage, false);
+      assert.equal(state.activeConversationId, request.conversationId ?? "");
+      assert.equal(reads.mock.calls.filter(call => call.arguments[0] === "watchdog_lease:").length, 1);
+    }
+  } finally {
+    closeRuntimeStore();
+    if (previousDb === undefined) delete process.env.AGY_DART_DB_PATH;
+    else process.env.AGY_DART_DB_PATH = previousDb;
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
