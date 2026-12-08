@@ -109,7 +109,7 @@ function isSafePosixAbsPath(raw) {
 function isPathSymlink(absPath) {
   try {
     var fm = $.NSFileManager.defaultManager;
-    var attrs = fm.attributesOfItemAtPathError($(absPath), null);
+    var attrs = fm.attributesOfItemAtPathError($(absPath), $());
     if (isObjCNil(attrs)) return false;
     var ftype = unwrapStr(attrs.objectForKey($.NSFileType));
     return ftype === unwrapStr($.NSFileTypeSymbolicLink);
@@ -139,14 +139,14 @@ function logCrash(source, detail) {
     var nsPath = $(_crashLogPath);
     var dir = unwrapStr(nsPath.stringByDeletingLastPathComponent);
     if (dir && !fm.fileExistsAtPath($(dir))) {
-      fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(dir), true, null, null);
+      fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(dir), true, $(), $());
     }
     var line = new Date().toISOString() + " [" + String(source || "island") + "] " + String(detail || "") + "\n";
     var nsData = $(line).dataUsingEncoding($.NSUTF8StringEncoding);
     if (isObjCNil(nsData)) return;
     var truncate = false;
     if (fm.fileExistsAtPath(nsPath)) {
-      var attrs = fm.attributesOfItemAtPathError(nsPath, null);
+      var attrs = fm.attributesOfItemAtPathError(nsPath, $());
       if (!isObjCNil(attrs)) {
         var sizeNum = attrs.objectForKey($.NSFileSize);
         if (!isObjCNil(sizeNum) && Number(ObjC.unwrap(sizeNum)) >= MAX_LOG_BYTES) {
@@ -179,10 +179,10 @@ function acquireSingleInstanceLock(lockPath) {
     var nsPath = $(lockPath);
     var dir = unwrapStr(nsPath.stringByDeletingLastPathComponent);
     if (dir && !fm.fileExistsAtPath($(dir))) {
-      fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(dir), true, null, null);
+      fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError($(dir), true, $(), $());
     }
     if (!fm.fileExistsAtPath(nsPath)) {
-      fm.createFileAtPathContentsAttributes(nsPath, $.NSData.data, null);
+      fm.createFileAtPathContentsAttributes(nsPath, $.NSData.data, $());
     }
     if (isPathSymlink(lockPath)) return false;
     var fh = $.NSFileHandle.fileHandleForUpdatingAtPath(nsPath);
@@ -460,7 +460,7 @@ function run() {
   function evalWebViewJs(jsCode) {
     try {
       if (isDemoMode || isObjCNil(webView) || !jsCode) return;
-      webView.evaluateJavaScriptCompletionHandler($(jsCode), null);
+      webView.evaluateJavaScriptCompletionHandler($(jsCode), $());
     } catch (e) {
       logCrash("evalJs", String(e));
     }
@@ -505,7 +505,7 @@ function run() {
           0.12,
           bridgeDelegate,
           "onPointerGuardTick:",
-          null,
+          $(),
           true
         );
       } catch (e) {
@@ -536,7 +536,7 @@ function run() {
       }
       isOverlayVisible = false;
       stopPointerGuardTimer();
-      panel.orderOut(null);
+      panel.orderOut($());
     }
   }
 
@@ -544,7 +544,7 @@ function run() {
     stopPointerGuardTimer();
     releaseSingleInstanceLock();
     try {
-      panel.orderOut(null);
+      panel.orderOut($());
     } catch (e) {}
     $.exit(typeof code === "number" ? code : 0);
   }
@@ -806,7 +806,7 @@ function run() {
       $.NSMakeRect(0, 0, 0, 0),
       trackingOpts,
       bridgeDelegate,
-      null
+      $()
     );
     if (!isObjCNil(trackingArea)) {
       contentView.addTrackingArea(trackingArea);
@@ -824,7 +824,15 @@ function run() {
       "color:#f4f4f0;border:1px solid rgba(255,255,255,.14);display:flex;align-items:center;" +
       "justify-content:center;gap:8px;font-size:12px;font-weight:600;}" +
       "</style></head><body><div class='pill'>agy-dart Island Demo</div></body></html>";
-    webView.loadHTMLStringBaseURL($(demoHtml), null);
+    webView.loadHTMLStringBaseURL($(demoHtml), $());
+    if (smokeExitMs > 0) {
+      try {
+        isPointerInsidePanel(10);
+        webView.evaluateJavaScriptCompletionHandler($("void 0"), $());
+      } catch (e) {
+        logCrash("demoSmokeProbe", String(e));
+      }
+    }
   } else {
     var nsUrl = $.NSURL.URLWithString($(targetUrl));
     var req = $.NSURLRequest.requestWithURL(nsUrl);
@@ -835,14 +843,14 @@ function run() {
     bridgeDelegate,
     "onWorkspaceAppActivated:",
     $.NSWorkspaceDidActivateApplicationNotification,
-    null
+    $()
   );
 
   $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
     2.0,
     bridgeDelegate,
     "onHealthTick:",
-    null,
+    $(),
     true
   );
 
@@ -851,7 +859,7 @@ function run() {
       smokeExitMs / 1000.0,
       bridgeDelegate,
       "onSmokeExit:",
-      null,
+      $(),
       false
     );
   }

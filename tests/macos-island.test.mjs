@@ -463,6 +463,25 @@ test("popout-island-mac.js syntax, security boundaries, JXA 0-arg discipline, an
     assert.equal(src.includes(badZeroArgCall), false, `must not invoke 0-arg ObjC method with () in JXA: ${badZeroArgCall}`);
   }
 
+  // Guard against passing JS null to ObjC APIs in JXA (bridges as [NSNull null] instead of nil -> crashes at runtime)
+  for (const badObjCNullPattern of [
+    /loadHTMLStringBaseURL\([^)]*,\s*null\s*\)/,
+    /evaluateJavaScriptCompletionHandler\([^)]*,\s*null\s*\)/,
+    /addObserverSelectorNameObject\([\s\S]*?,\s*null\s*\)/,
+    /initWithRectOptionsOwnerUserInfo\([\s\S]*?,\s*null\s*\)/,
+    /scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats\([\s\S]*?,\s*null\s*,/,
+    /orderOut\(\s*null\s*\)/,
+    /attributesOfItemAtPathError\([^)]*,\s*null\s*\)/,
+    /createDirectoryAtPathWithIntermediateDirectoriesAttributesError\([^)]*null/,
+    /createFileAtPathContentsAttributes\([^)]*,\s*null\s*\)/
+  ]) {
+    assert.equal(
+      badObjCNullPattern.test(src),
+      false,
+      `popout-island-mac.js must pass $() (ObjC nil) instead of JS null: ${badObjCNullPattern}`
+    );
+  }
+
   // Open-source font compliance: zero proprietary/system font names
   for (const forbiddenFont of [
     "PingFang",
