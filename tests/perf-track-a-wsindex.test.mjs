@@ -839,7 +839,7 @@ test("cold-start policy: read_slices never triggers build, first batch_search st
   assert.equal(rRead2.isError, false);
   if (INDEXED) assert.equal(readProbe2.answered, true, "read_slices must borrow the live index once built");
 
-  // 5. 0 ms burst Call 2 cancels the 15 ms idle timer, runs unindexed with zero contention,
+  // 5. 0 ms burst Call 2 cancels the 35 ms idle timer, runs unindexed with zero contention,
   //    then flushes immediately after Call 2 so Call 3 hits the live index.
   const burstRoot = makeRoot({ "burst.js": "export const burstToken = 123;\n" });
   const burstProbe1 = {};
@@ -878,4 +878,67 @@ test("cold-start policy: read_slices never triggers build, first batch_search st
   );
   assert.equal(b3.isError, false);
   if (INDEXED) assert.deepEqual(burstProbe3.answered, [true], "Call 3 after burst flush must hit live index");
+});
+
+test("stdio batch_search never drops an in-flight response on stdin EOF while waitRg is pending", async () => {
+  const root = makeRoot(
+    Object.fromEntries(
+      Array.from({ length: 8 }, (_, i) => [i % 2 ? `src/f${i}.txt` : `f${i}.txt`, `alpha line ${i}\nbeta ${i}\n`])
+    )
+  );
+  const serverPath = path.join(REPO, "fast", "mcp-server.mjs");
+  for (const delay of [20, 60, 150]) {
+    const child = spawn(process.execPath, [serverPath], {
+      cwd: root,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      env: { ...process.env, ANTIGRAVITY_WORKSPACE_ROOT: root }
+    });
+    let out = "";
+    let stderrBytes = 0;
+    const waiters = new Map();
+    const got = new Set();
+    child.stdout.on("data", (d) => {
+      out += d.toString("utf8");
+      let nl;
+      while ((nl = out.indexOf("\n")) >= 0) {
+        const line = out.slice(0, nl).trim();
+        out = out.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined) {
+          got.add(msg.id);
+          waiters.get(msg.id)?.(msg);
+        }
+      }
+    });
+    child.stderr.on("data", (d) => {
+      stderrBytes += d.length;
+    });
+    const send = (id, method, params) => {
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+      return new Promise((resolve) => waiters.set(id, resolve));
+    };
+    const exited = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
+    await send(1, "initialize", {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "eof-liveness-test", version: "1.0" }
+    });
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    const call = (id) =>
+      send(id, "tools/call", {
+        name: "batch_search",
+        arguments: { cwd: root, queries: [{ type: "text", pattern: "alpha" }] }
+      });
+    await Promise.all([call(2), call(3)]);
+    await new Promise((r) => setTimeout(r, delay));
+    call(4);
+    child.stdin.end();
+    const code = await Promise.race([exited, new Promise((r) => setTimeout(() => r("TIMEOUT"), 8000))]);
+    if (code === "TIMEOUT") child.kill();
+    assert.equal(code, 0, `server must exit cleanly with code 0 (delay=${delay}ms)`);
+    assert.equal(stderrBytes, 0, `server must emit 0 bytes on stderr (delay=${delay}ms)`);
+    assert.equal(got.has(4), true, `in-flight batch_search response must not be dropped on stdin EOF (delay=${delay}ms)`);
+  }
 });

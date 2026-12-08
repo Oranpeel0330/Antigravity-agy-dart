@@ -417,13 +417,15 @@ export class Workspace {
       const defSpec = this.scopeSpec(this.root, null, undefined);
       const pending = this.rgScopes.get(defSpec.key);
       if (pending && pending.gen === this.rgGen && pending.state === "pending" && pending.done) {
+        // Keep the bounded wait timer ref'd while a caller is awaiting view(); pending.done only
+        // observes unref'd background handles (rg child + Worker), so unref'ing this timer too
+        // would let Node's event loop drain mid-request on stdin EOF or standalone calls.
         let timer;
         try {
           await Promise.race([
             pending.done,
             new Promise((resolve) => {
               timer = setTimeout(resolve, waitRgMs);
-              timer.unref();
             })
           ]);
         } finally {
