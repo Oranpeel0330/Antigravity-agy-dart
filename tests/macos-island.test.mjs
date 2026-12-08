@@ -416,7 +416,9 @@ test("popout-island-mac.js syntax, security boundaries, JXA 0-arg discipline, an
     "NSTrackingArea",
     "NSTrackingActiveAlways",
     "NSEvent.mouseLocation",
-    "evaluateJavaScriptCompletionHandler",
+    "sel_registerName",
+    "objc_msgSend",
+    "evaluateJavaScript:completionHandler:",
     "mouseEntered:",
     "mouseExited:",
     "onPointerGuardTick:",
@@ -446,8 +448,9 @@ test("popout-island-mac.js syntax, security boundaries, JXA 0-arg discipline, an
   // Must refuse locking stdin/stdout/stderr (fd <= 2)
   assert.ok(src.includes("fd <= 2"), "must reject fd <= 2 from ObjC nil fileHandle fallback");
 
-  // Must never rely on ObjC block callback delegate that throws TypeError in JXA
+  // Must never rely on ObjC block callback delegate or direct evaluateJavaScriptCompletionHandler that triggers JXA JSOCForwardInvocation crash
   assert.equal(src.includes("decidePolicyForNavigationAction"), false, "must avoid JXA ObjC block callback trap");
+  assert.equal(src.includes("evaluateJavaScriptCompletionHandler"), false, "must dispatch evaluateJavaScript:completionHandler: via objc_msgSend with NULL completionHandler");
 
   // Guard against accidental 0-arg ObjC method parentheses in JXA
   for (const badZeroArgCall of [

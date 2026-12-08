@@ -5,7 +5,7 @@
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.9` · 核心追踪文件 96 个（合计 148,653 行） · 测试套件 119 个 / 829 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.9` · 核心追踪文件 96 个（合计 148,671 行） · 测试套件 119 个 / 829 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -194,7 +194,7 @@ flowchart TB
 | `sidecars/dashboard/island-binary.mjs` | 781 | Windows x64 原生 `WinExe` 灵动岛二进制生命周期管理器：按需 CN 镜像拉取、独立域 `agy-dart-island-binary-v1` Ed25519 + SHA-256 + PE `MZ` 校验、`EBUSY` `.exe.old` 安全原子替换与会话级熔断器 |
 | `sidecars/dashboard/popout-island-win.ps1` | 5,780 | Windows 零依赖原生 WPF 无框灵动岛回退宿主脚本（悬浮胶囊 ↔ 同心圆角卡片、横向玻璃温度计进度条与 16 套同步主题：8 套色板 × 浅色/深色） |
 | `native/island-win/build.ps1` | 379 | Windows 原生 C++20 `/MT` 零依赖 `WinExe` 灵动岛一键构建与门禁脚本（动态 `vswhere`/SDK 探测、`cl`/`link`/`rc` 编译、C++ 单测、`dumpbin` 零 VC++ 依赖核验、开源字体合规扫描与 `<= 1.0 MB` 体积闸门，不打包进 npm `.tgz`） |
-| `sidecars/dashboard/popout-island-mac.js` | 873 | macOS 零依赖原生无框灵动岛宿主脚本（通过系统内置 `osascript -l JavaScript` 调用 AppKit `NSPanel` 与 WebKit `WKWebView` 承载 `?popout=1&frameless=1`，仅从环境变量读取回环地址） |
+| `sidecars/dashboard/popout-island-mac.js` | 891 | macOS 零依赖原生无框灵动岛宿主脚本（通过系统内置 `osascript -l JavaScript` 调用 AppKit `NSPanel` 与 WebKit `WKWebView` 承载 `?popout=1&frameless=1`，仅从环境变量读取回环地址） |
 | `sidecars/dashboard/http-helpers.mjs` | 13 | Sidecar 共享 HTTP 响应头大小写无关读取工具（`getHeader`，供 `version-check` 与 `update-archive` 共用） |
 | `sidecars/dashboard/http-security.mjs` | 266 | Sidecar HTTP 回环安全守卫：严格 `Host`/`Origin`/`Referer`/`Sec-Fetch-Site`、CSRF Token 常量时间比对、64 KB 有界 JSON 读取与参数校验 |
 | `sidecars/dashboard/update-coordinator.mjs` | 334 | Sidecar 版本检查、一键升级与静默自动更新编排器（单飞防并发、失败熔断与状态重置） |

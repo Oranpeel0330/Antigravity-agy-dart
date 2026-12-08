@@ -30,6 +30,9 @@ var MAX_CLIPBOARD_CHARS = 524288;
 
 var _flockBound = false;
 var _killBound = false;
+var _evalJsBound = false;
+var _evalJsSel = null;
+var _evalJsBindErr = "";
 var _lockHandle = null;
 var _lockFd = -1;
 var _crashLogPath = "";
@@ -43,6 +46,15 @@ try {
   ObjC.bindFunction("kill", ["int", ["int", "int"]]);
   _killBound = true;
 } catch (e) {}
+
+try {
+  ObjC.bindFunction("sel_registerName", ["void*", ["string"]]);
+  ObjC.bindFunction("objc_msgSend", ["void", ["id", "void*", "id", "void*"]]);
+  _evalJsSel = $.sel_registerName("evaluateJavaScript:completionHandler:");
+  _evalJsBound = Boolean(_evalJsSel);
+} catch (e) {
+  _evalJsBindErr = String(e);
+}
 
 function isObjCNil(v) {
   if (!v) return true;
@@ -457,10 +469,16 @@ function run() {
     }
   }
 
-  function evalWebViewJs(jsCode) {
+  function evalWebViewJs(jsCode, allowInDemo) {
     try {
-      if (isDemoMode || isObjCNil(webView) || !jsCode) return;
-      webView.evaluateJavaScriptCompletionHandler($(jsCode), $());
+      if ((!allowInDemo && isDemoMode) || isObjCNil(webView) || !jsCode) return;
+      if (!_evalJsBound || !_evalJsSel) {
+        if (allowInDemo) {
+          logCrash("evalJsBind", _evalJsBindErr || "objc_msgSend_unbound");
+        }
+        return;
+      }
+      $.objc_msgSend(webView, _evalJsSel, $(jsCode), $());
     } catch (e) {
       logCrash("evalJs", String(e));
     }
@@ -828,7 +846,7 @@ function run() {
     if (smokeExitMs > 0) {
       try {
         isPointerInsidePanel(10);
-        webView.evaluateJavaScriptCompletionHandler($("void 0"), $());
+        evalWebViewJs("document.title='ok'", true);
       } catch (e) {
         logCrash("demoSmokeProbe", String(e));
       }
