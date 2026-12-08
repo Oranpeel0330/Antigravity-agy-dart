@@ -82,13 +82,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.7/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.8/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.7/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.8/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -96,13 +96,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.21.7 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.21.8 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.8 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -177,6 +177,10 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.21.8
+
+- **Fix macOS Dynamic Island stuck in expanded mode**: Single-clicking the collapsed capsule now expands unlocked (`lock: false`, matching Windows) so moving the pointer away auto-collapses back to the capsule; added a dedicated **Collapse back to Dynamic Island** (`#island-collapse-btn`) strip button with `900ms` post-collapse hover-bounce suppression, two-stage `Escape` shortcut (closes open appearance popover first, then collapses), title-bar double-click lock toggle (`mousedown(detail >= 2)` separated from `startDrag` + `>2px` drag-move check), `window.blur` collapse fallback, and native AppKit `NSTrackingArea` (`NSTrackingActiveAlways`) + `120ms` `NSEvent.mouseLocation` outside-pointer guard + `hostOnly` auto-collapse in `sidecars/dashboard/popout-island-mac.js` (`tests/macos-island.test.mjs`).
 
 ### v1.21.7
 
