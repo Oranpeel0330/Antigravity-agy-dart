@@ -315,7 +315,9 @@
             if (!ev || ev.key !== 'Escape') return;
             const curFold = typeof document.getElementById === 'function' ? document.getElementById('appearance-menu-fold') : null;
             if (!curFold || !curFold.open) return;
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
             appearanceMenu.close(true);
+            if (typeof scheduleFramelessBoundsRecheck === 'function') scheduleFramelessBoundsRecheck(24);
           });
         }
       }

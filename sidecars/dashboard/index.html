@@ -25,11 +25,14 @@
 
     <!-- Frameless Dynamic Island Expanded Micro Control Strip (active only under ?popout=1&frameless=1) -->
     <div id="island-frameless-strip" class="island-frameless-strip hidden">
-      <div id="island-frameless-drag" class="island-frameless-drag" onmousedown="handleFramelessDragMouseDown(event)" data-i18n-title="islandDragTip" title="Drag to move Dynamic Island">
+      <div id="island-frameless-drag" class="island-frameless-drag" onmousedown="handleFramelessDragMouseDown(event)" ondblclick="handleFramelessDragDoubleClick(event)" data-i18n-title="islandDragTip" title="Drag to move Dynamic Island">
         <span id="island-strip-dot" class="island-capsule-dot" data-level="ok" aria-hidden="true"></span>
         <span id="island-frameless-title" class="island-frameless-title truncate">agy-dart</span>
       </div>
       <div class="island-frameless-actions">
+        <button id="island-collapse-btn" type="button" onclick="collapseFramelessIsland({ force: true, suppressHoverUntilExit: true })" class="island-micro-btn" data-i18n-title="islandCollapseTip" title="Collapse back to Dynamic Island" aria-label="Collapse back to Dynamic Island">
+          <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M18 15l-6-6-6 6" /></svg>
+        </button>
         <button id="island-lock-btn" type="button" onclick="toggleFramelessIslandLock()" class="island-micro-btn" data-active="0" data-i18n-title="islandLockOffTip" title="Lock expanded card open" aria-label="Lock expanded card open" aria-pressed="false">
           <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2" /><path stroke-linecap="round" d="M8 11V7a4 4 0 118 0v4" /></svg>
         </button>

@@ -275,10 +275,14 @@
     let framelessLastBoundsKey = '';
     let framelessActiveTitle = '';
     let framelessDragSuppressClickUntil = 0;
+    let framelessSuppressHoverExpandUntil = 0;
+    let framelessSuppressDblClickUntil = 0;
     let framelessMouseEnterHandler = null;
     let framelessMouseLeaveHandler = null;
     let framelessExternalClickHandler = null;
     let framelessAppearanceToggleHandler = null;
+    let framelessKeydownHandler = null;
+    let framelessWindowBlurHandler = null;
     let popoutFeedbackTimer = null;
     let popoutFeedbackTipKey = '';
     let popoutFeedbackLabelKey = '';
@@ -454,6 +458,12 @@
       syncMicroBtn('island-quota-btn', popoutShowQuota, 'islandQuotaOnTip', 'islandQuotaOffTip');
       syncMicroBtn('island-autolaunch-btn', framelessAutoLaunch, 'islandAutoLaunchOnTip', 'islandAutoLaunchOffTip');
 
+      const collapseBtn = document.getElementById('island-collapse-btn');
+      if (collapseBtn) {
+        const collapseTip = t('islandCollapseTip');
+        collapseBtn.title = collapseTip;
+        if (typeof collapseBtn.setAttribute === 'function') collapseBtn.setAttribute('aria-label', collapseTip);
+      }
       const closeBtn = document.getElementById('island-close-btn');
       if (closeBtn) {
         const closeTip = t('islandCloseTip');
@@ -535,6 +545,7 @@
         clearTimeout(framelessHoverExpandTimer);
         framelessHoverExpandTimer = null;
       }
+      framelessSuppressHoverExpandUntil = 0;
       framelessIslandExpanded = true;
       if (lock) {
         framelessIslandLocked = true;
@@ -546,7 +557,7 @@
       scheduleFramelessBoundsRecheck(40);
     }
 
-    function collapseFramelessIsland({ force = false, animate = true } = {}) {
+    function collapseFramelessIsland({ force = false, animate = true, suppressHoverUntilExit = false } = {}) {
       if (!isFramelessIslandMode()) return;
       if (framelessHoverExpandTimer !== null) {
         clearTimeout(framelessHoverExpandTimer);
@@ -556,10 +567,21 @@
         clearTimeout(framelessHoverCollapseTimer);
         framelessHoverCollapseTimer = null;
       }
+      const appearanceFold = document.getElementById('appearance-menu-fold');
       if (!force) {
-        const appearanceFold = document.getElementById('appearance-menu-fold');
         if (framelessIslandLocked || popoutQuickHandoffBusyKind || (appearanceFold && appearanceFold.open)) {
           return;
+        }
+      } else {
+        if (appearanceFold && appearanceFold.open) {
+          if (typeof appearanceMenu !== 'undefined' && typeof appearanceMenu.close === 'function') {
+            appearanceMenu.close(false);
+          } else {
+            appearanceFold.open = false;
+          }
+        }
+        if (suppressHoverUntilExit) {
+          framelessSuppressHoverExpandUntil = Date.now() + 900;
         }
       }
       framelessIslandExpanded = false;
@@ -578,18 +600,34 @@
         if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
         return;
       }
-      expandFramelessIsland({ lock: true });
+      framelessSuppressHoverExpandUntil = 0;
+      expandFramelessIsland({ lock: false });
     }
 
     function handleFramelessDragMouseDown(ev) {
       if (!isFramelessIslandMode() || !ev || ev.button !== 0) return;
-      if (!getFramelessNativeBridge()) return;
       const isStripDrag = Boolean(ev.currentTarget && ev.currentTarget.id === 'island-frameless-drag');
+      if (isStripDrag && Number(ev.detail) >= 2) {
+        if (typeof ev.preventDefault === 'function') ev.preventDefault();
+        framelessSuppressDblClickUntil = Date.now() + 400;
+        toggleFramelessIslandLock();
+        return;
+      }
+      if (!getFramelessNativeBridge()) return;
       const isCapsuleDotDrag = Boolean(ev.target && ev.target.id === 'island-capsule-dot');
       if (isStripDrag || isCapsuleDotDrag) {
         framelessDragSuppressClickUntil = Date.now() + 350;
         postFramelessIslandMessage({ type: 'startDrag' });
       }
+    }
+
+    function handleFramelessDragDoubleClick(ev) {
+      if (!isFramelessIslandMode()) return;
+      if (Date.now() < framelessSuppressDblClickUntil) {
+        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
+        return;
+      }
+      toggleFramelessIslandLock();
     }
 
     function toggleFramelessIslandLock() {
@@ -814,37 +852,82 @@
       void connectLoop();
     }
 
+    function handleFramelessPointerEnter() {
+      if (!isFramelessIslandMode()) return;
+      if (framelessHoverCollapseTimer !== null) {
+        clearTimeout(framelessHoverCollapseTimer);
+        framelessHoverCollapseTimer = null;
+      }
+      if (Date.now() < framelessSuppressHoverExpandUntil) {
+        return;
+      }
+      if (!framelessIslandExpanded && framelessHoverExpandTimer === null) {
+        framelessHoverExpandTimer = setTimeout(() => {
+          framelessHoverExpandTimer = null;
+          if (Date.now() < framelessSuppressHoverExpandUntil) return;
+          expandFramelessIsland({ lock: false });
+        }, 110);
+      }
+    }
+
+    function handleFramelessPointerLeave(immediate = false) {
+      if (!isFramelessIslandMode()) return;
+      framelessSuppressHoverExpandUntil = 0;
+      if (framelessHoverExpandTimer !== null) {
+        clearTimeout(framelessHoverExpandTimer);
+        framelessHoverExpandTimer = null;
+      }
+      if (!framelessIslandExpanded || framelessIslandLocked) return;
+      if (immediate) {
+        if (framelessHoverCollapseTimer !== null) {
+          clearTimeout(framelessHoverCollapseTimer);
+          framelessHoverCollapseTimer = null;
+        }
+        collapseFramelessIsland({ force: false });
+        return;
+      }
+      if (framelessHoverCollapseTimer === null) {
+        framelessHoverCollapseTimer = setTimeout(() => {
+          framelessHoverCollapseTimer = null;
+          collapseFramelessIsland({ force: false });
+        }, 260);
+      }
+    }
+
     function bindFramelessIslandListeners() {
       if (!isFramelessIslandMode() || framelessListenersBound || typeof document === 'undefined') return;
       framelessListenersBound = true;
       const rootEl = document.documentElement;
       if (rootEl && typeof rootEl.addEventListener === 'function') {
         framelessMouseEnterHandler = () => {
-          if (framelessHoverCollapseTimer !== null) {
-            clearTimeout(framelessHoverCollapseTimer);
-            framelessHoverCollapseTimer = null;
-          }
-          if (!framelessIslandExpanded && framelessHoverExpandTimer === null) {
-            framelessHoverExpandTimer = setTimeout(() => {
-              framelessHoverExpandTimer = null;
-              expandFramelessIsland({ lock: false });
-            }, 110);
-          }
+          handleFramelessPointerEnter();
         };
         framelessMouseLeaveHandler = () => {
-          if (framelessHoverExpandTimer !== null) {
-            clearTimeout(framelessHoverExpandTimer);
-            framelessHoverExpandTimer = null;
-          }
-          if (framelessIslandExpanded && !framelessIslandLocked && framelessHoverCollapseTimer === null) {
-            framelessHoverCollapseTimer = setTimeout(() => {
-              framelessHoverCollapseTimer = null;
-              collapseFramelessIsland({ force: false });
-            }, 260);
-          }
+          handleFramelessPointerLeave(false);
         };
         rootEl.addEventListener('mouseenter', framelessMouseEnterHandler);
         rootEl.addEventListener('mouseleave', framelessMouseLeaveHandler);
+      }
+      if (typeof window !== 'undefined') {
+        window.__agyIslandNativePointerEnter = () => {
+          handleFramelessPointerEnter();
+        };
+        window.__agyIslandNativePointerLeave = (immediate = false) => {
+          handleFramelessPointerLeave(Boolean(immediate));
+        };
+        window.__agyIslandNativeHostHide = () => {
+          if (isFramelessIslandMode() && framelessIslandExpanded && !framelessIslandLocked) {
+            collapseFramelessIsland({ force: false, animate: false });
+          }
+        };
+        if (typeof window.addEventListener === 'function') {
+          framelessWindowBlurHandler = () => {
+            if (isFramelessIslandMode() && framelessIslandExpanded && !framelessIslandLocked) {
+              handleFramelessPointerLeave(false);
+            }
+          };
+          window.addEventListener('blur', framelessWindowBlurHandler);
+        }
       }
       if (typeof document.addEventListener === 'function') {
         framelessExternalClickHandler = (ev) => {
@@ -866,6 +949,23 @@
           } catch {}
         };
         document.addEventListener('click', framelessExternalClickHandler, true);
+        framelessKeydownHandler = (ev) => {
+          if (!ev || ev.key !== 'Escape' || ev.defaultPrevented || !isFramelessIslandMode() || !framelessIslandExpanded) return;
+          const appearanceFold = document.getElementById('appearance-menu-fold');
+          if (appearanceFold && appearanceFold.open) {
+            if (typeof appearanceMenu !== 'undefined' && typeof appearanceMenu.close === 'function') {
+              appearanceMenu.close(true);
+            } else {
+              appearanceFold.open = false;
+            }
+            if (typeof ev.preventDefault === 'function') ev.preventDefault();
+            scheduleFramelessBoundsRecheck(24);
+            return;
+          }
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          collapseFramelessIsland({ force: true, suppressHoverUntilExit: true });
+        };
+        document.addEventListener('keydown', framelessKeydownHandler);
       }
       const fold = document.getElementById('appearance-menu-fold');
       if (fold && typeof fold.addEventListener === 'function') {
@@ -897,8 +997,24 @@
         if (framelessMouseEnterHandler) rootEl.removeEventListener('mouseenter', framelessMouseEnterHandler);
         if (framelessMouseLeaveHandler) rootEl.removeEventListener('mouseleave', framelessMouseLeaveHandler);
       }
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function' && framelessExternalClickHandler) {
-        document.removeEventListener('click', framelessExternalClickHandler, true);
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        if (framelessExternalClickHandler) document.removeEventListener('click', framelessExternalClickHandler, true);
+        if (framelessKeydownHandler) document.removeEventListener('keydown', framelessKeydownHandler);
+      }
+      if (typeof window !== 'undefined') {
+        if (typeof window.removeEventListener === 'function' && framelessWindowBlurHandler) {
+          window.removeEventListener('blur', framelessWindowBlurHandler);
+        }
+        try {
+          delete window.__agyIslandNativePointerEnter;
+          delete window.__agyIslandNativePointerLeave;
+          delete window.__agyIslandNativeHostHide;
+        } catch {}
+      }
+      if (framelessResizeObserver && typeof framelessResizeObserver.disconnect === 'function') {
+        try {
+          framelessResizeObserver.disconnect();
+        } catch {}
       }
       const fold = typeof document !== 'undefined' && typeof document.getElementById === 'function'
         ? document.getElementById('appearance-menu-fold')
@@ -910,6 +1026,9 @@
       framelessMouseLeaveHandler = null;
       framelessExternalClickHandler = null;
       framelessAppearanceToggleHandler = null;
+      framelessKeydownHandler = null;
+      framelessWindowBlurHandler = null;
+      framelessResizeObserver = null;
       framelessListenersBound = false;
     }
 

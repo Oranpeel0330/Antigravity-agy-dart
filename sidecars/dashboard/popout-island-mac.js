@@ -373,9 +373,15 @@ function run() {
   var anchorTopY = Math.round(visFrame.origin.y + visFrame.size.height - topInset);
   var userMoved = false;
   var isDragging = false;
+  var isExpanded = false;
   var isExpandedLocked = false;
   var isOverlayVisible = true;
   var parentMissCount = 0;
+  var pointerGuardTimer = null;
+  var outsideSinceMs = 0;
+  var focusHoldUntilMs = 0;
+  var bridgeDelegate = null;
+  var webView = null;
 
   var startX = Math.round(anchorCenterX - startW / 2);
   var startY = Math.round(anchorTopY - startH);
@@ -395,6 +401,7 @@ function run() {
   panel.setMovableByWindowBackground(true);
   panel.setHidesOnDeactivate(false);
   panel.setWorksWhenModal(true);
+  panel.setAcceptsMouseMovedEvents(true);
   panel.setLevel(wantPin ? $.NSFloatingWindowLevel : $.NSNormalWindowLevel);
   panel.setCollectionBehavior(
     $.NSWindowCollectionBehaviorCanJoinAllSpaces | $.NSWindowCollectionBehaviorFullScreenAuxiliary
@@ -450,12 +457,70 @@ function run() {
     }
   }
 
+  function evalWebViewJs(jsCode) {
+    try {
+      if (isDemoMode || isObjCNil(webView) || !jsCode) return;
+      webView.evaluateJavaScriptCompletionHandler($(jsCode), null);
+    } catch (e) {
+      logCrash("evalJs", String(e));
+    }
+  }
+
+  function isPointerInsidePanel(marginPx) {
+    try {
+      if (!isOverlayVisible || isObjCNil(panel)) return false;
+      var pt = $.NSEvent.mouseLocation;
+      var f = panel.frame;
+      if (!pt || !f || !f.origin || !f.size) return true;
+      var pad = typeof marginPx === "number" ? marginPx : 10;
+      return (
+        pt.x >= f.origin.x - pad &&
+        pt.x <= f.origin.x + f.size.width + pad &&
+        pt.y >= f.origin.y - pad &&
+        pt.y <= f.origin.y + f.size.height + pad
+      );
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function stopPointerGuardTimer() {
+    try {
+      if (pointerGuardTimer && !isObjCNil(pointerGuardTimer)) {
+        pointerGuardTimer.invalidate;
+      }
+    } catch (e) {}
+    pointerGuardTimer = null;
+    outsideSinceMs = 0;
+  }
+
+  function syncPointerGuardTimer() {
+    if (isDemoMode || !bridgeDelegate || !isOverlayVisible || !isExpanded || isExpandedLocked || isDragging) {
+      stopPointerGuardTimer();
+      return;
+    }
+    if (!pointerGuardTimer) {
+      try {
+        pointerGuardTimer = $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
+          0.12,
+          bridgeDelegate,
+          "onPointerGuardTick:",
+          null,
+          true
+        );
+      } catch (e) {
+        logCrash("pointerGuard", String(e));
+      }
+    }
+  }
+
   function syncHostOnlyVisibility() {
     if (isDemoMode) return;
-    if (!wantHostOnly || isDragging || isExpandedLocked) {
+    if (!wantHostOnly || isDragging) {
       if (!isOverlayVisible) {
         isOverlayVisible = true;
         panel.orderFrontRegardless;
+        syncPointerGuardTimer();
       }
       return;
     }
@@ -464,13 +529,19 @@ function run() {
     if (hostActive && !isOverlayVisible) {
       isOverlayVisible = true;
       panel.orderFrontRegardless;
+      syncPointerGuardTimer();
     } else if (!hostActive && isOverlayVisible) {
+      if (isExpanded && !isExpandedLocked) {
+        evalWebViewJs("window.__agyIslandNativeHostHide && window.__agyIslandNativeHostHide()");
+      }
       isOverlayVisible = false;
+      stopPointerGuardTimer();
       panel.orderOut(null);
     }
   }
 
   function terminateClean(code) {
+    stopPointerGuardTimer();
     releaseSingleInstanceLock();
     try {
       panel.orderOut(null);
@@ -484,10 +555,18 @@ function run() {
     if (!type) return;
 
     if (type === "resize") {
+      if (typeof body.expanded === "boolean") {
+        isExpanded = body.expanded;
+        if (!isExpanded) {
+          focusHoldUntilMs = 0;
+          outsideSinceMs = 0;
+        }
+      }
       if (typeof body.locked === "boolean") {
         isExpandedLocked = body.locked;
       }
       applyPanelBounds(body.width, body.height, body.radius, body.animate !== false);
+      syncPointerGuardTimer();
       return;
     }
     if (type === "setPin") {
@@ -501,29 +580,41 @@ function run() {
     }
     if (type === "setLocked") {
       isExpandedLocked = Boolean(body.locked);
-      if (isExpandedLocked && !isOverlayVisible) {
-        isOverlayVisible = true;
-        panel.orderFrontRegardless;
+      if (isExpandedLocked) {
+        outsideSinceMs = 0;
       }
+      syncPointerGuardTimer();
       return;
     }
     if (type === "focus") {
       isOverlayVisible = true;
+      focusHoldUntilMs = Date.now() + 2500;
+      outsideSinceMs = 0;
       panel.orderFrontRegardless;
+      syncPointerGuardTimer();
       return;
     }
     if (type === "startDrag") {
       try {
         var ev = app.currentEvent;
         if (!isObjCNil(ev)) {
+          var beforeFrame = panel.frame;
           isDragging = true;
+          stopPointerGuardTimer();
           panel.performWindowDragWithEvent(ev);
           isDragging = false;
-          userMoved = true;
-          captureAnchorFromPanel();
+          var afterFrame = panel.frame;
+          var movedX = beforeFrame && afterFrame ? Math.abs(afterFrame.origin.x - beforeFrame.origin.x) : 0;
+          var movedY = beforeFrame && afterFrame ? Math.abs(afterFrame.origin.y - beforeFrame.origin.y) : 0;
+          if (movedX > 2 || movedY > 2) {
+            userMoved = true;
+            captureAnchorFromPanel();
+          }
+          syncPointerGuardTimer();
         }
       } catch (e) {
         isDragging = false;
+        syncPointerGuardTimer();
       }
       return;
     }
@@ -539,8 +630,6 @@ function run() {
       terminateClean(0);
     }
   }
-
-  var webView = null;
 
   function enforceLoopbackOrigin(wv) {
     try {
@@ -624,6 +713,46 @@ function run() {
           syncHostOnlyVisibility();
         }
       },
+      "mouseEntered:": {
+        types: ["void", ["id"]],
+        implementation: function (_ev) {
+          if (!isOverlayVisible || isDragging) return;
+          focusHoldUntilMs = 0;
+          outsideSinceMs = 0;
+          evalWebViewJs("window.__agyIslandNativePointerEnter && window.__agyIslandNativePointerEnter()");
+        }
+      },
+      "mouseExited:": {
+        types: ["void", ["id"]],
+        implementation: function (_ev) {
+          if (!isOverlayVisible || isDragging) return;
+          evalWebViewJs("window.__agyIslandNativePointerLeave && window.__agyIslandNativePointerLeave(false)");
+        }
+      },
+      "onPointerGuardTick:": {
+        types: ["void", ["id"]],
+        implementation: function (_timer) {
+          if (!isOverlayVisible || !isExpanded || isExpandedLocked || isDragging) {
+            stopPointerGuardTimer();
+            return;
+          }
+          if (isPointerInsidePanel(10)) {
+            outsideSinceMs = 0;
+            focusHoldUntilMs = 0;
+            return;
+          }
+          var now = Date.now();
+          if (now < focusHoldUntilMs) return;
+          if (!outsideSinceMs) {
+            outsideSinceMs = now;
+            return;
+          }
+          if (now - outsideSinceMs >= 260) {
+            outsideSinceMs = now;
+            evalWebViewJs("window.__agyIslandNativePointerLeave && window.__agyIslandNativePointerLeave(true)");
+          }
+        }
+      },
       "onHealthTick:": {
         types: ["void", ["id"]],
         implementation: function (_timer) {
@@ -650,7 +779,7 @@ function run() {
     }
   });
 
-  var bridgeDelegate = $.AgyDartIslandBridgeDelegate.alloc.init;
+  bridgeDelegate = $.AgyDartIslandBridgeDelegate.alloc.init;
 
   var userContentController = $.WKUserContentController.alloc.init;
   userContentController.addScriptMessageHandlerName(bridgeDelegate, $("agyIsland"));
@@ -667,6 +796,24 @@ function run() {
   webView.setNavigationDelegate(bridgeDelegate);
   webView.setUIDelegate(bridgeDelegate);
   contentView.addSubview(webView);
+
+  try {
+    var trackingOpts =
+      ($.NSTrackingMouseEnteredAndExited || 0x01) |
+      ($.NSTrackingActiveAlways || 0x80) |
+      ($.NSTrackingInVisibleRect || 0x200);
+    var trackingArea = $.NSTrackingArea.alloc.initWithRectOptionsOwnerUserInfo(
+      $.NSMakeRect(0, 0, 0, 0),
+      trackingOpts,
+      bridgeDelegate,
+      null
+    );
+    if (!isObjCNil(trackingArea)) {
+      contentView.addTrackingArea(trackingArea);
+    }
+  } catch (e) {
+    logCrash("trackingArea", String(e));
+  }
 
   if (isDemoMode && !allowedOrigin) {
     var demoHtml =

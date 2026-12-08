@@ -155,6 +155,7 @@ function createDashboardVmSandbox({ search = "", bridgeMessages = null, fetchHan
     "island-frameless-drag",
     "island-strip-dot",
     "island-frameless-title",
+    "island-collapse-btn",
     "island-lock-btn",
     "island-pin-btn",
     "island-hostonly-btn",
@@ -291,12 +292,26 @@ function createDashboardVmSandbox({ search = "", bridgeMessages = null, fetchHan
     };
   };
 
+  const winListeners = new Map();
   const win = {
     location: { search, href: `http://127.0.0.1:43210/${search}` },
     navigator: { language: "zh-CN" },
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(ev, fn) {
+      if (!winListeners.has(ev)) winListeners.set(ev, []);
+      winListeners.get(ev).push(fn);
+    },
+    removeEventListener(ev, fn) {
+      const list = winListeners.get(ev);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatch(ev, payload = {}) {
+      for (const fn of [...(winListeners.get(ev) || [])]) {
+        fn(payload);
+      }
+    },
     requestAnimationFrame: (fn) => trackedSetTimeout(fn, 0),
     closeCalled: false,
     close() {
@@ -397,6 +412,17 @@ test("popout-island-mac.js syntax, security boundaries, JXA 0-arg discipline, an
     "enforceLoopbackOrigin",
     "isObjCNil",
     "NSWorkspaceDidActivateApplicationNotification",
+    "setAcceptsMouseMovedEvents",
+    "NSTrackingArea",
+    "NSTrackingActiveAlways",
+    "NSEvent.mouseLocation",
+    "evaluateJavaScriptCompletionHandler",
+    "mouseEntered:",
+    "mouseExited:",
+    "onPointerGuardTick:",
+    "__agyIslandNativePointerEnter",
+    "__agyIslandNativePointerLeave",
+    "__agyIslandNativeHostHide",
     "performWindowDragWithEvent",
     "NSPasteboard",
     "flock",
@@ -430,7 +456,9 @@ test("popout-island-mac.js syntax, security boundaries, JXA 0-arg discipline, an
     "panel.invalidateShadow()",
     "pb.clearContents()",
     "wv.stopLoading()",
-    "fh.closeFile()"
+    "fh.closeFile()",
+    "pointerGuardTimer.invalidate()",
+    "NSEvent.mouseLocation()"
   ]) {
     assert.equal(src.includes(badZeroArgCall), false, `must not invoke 0-arg ObjC method with () in JXA: ${badZeroArgCall}`);
   }
@@ -735,6 +763,168 @@ test("frameless=1 dashboard mode drives capsule/expanded morph, native clipboard
     bridgeMessages.length = 0;
     ctx.closeFramelessIsland();
     assert.deepEqual({ ...bridgeMessages[0] }, { type: "close" });
+  } finally {
+    sandbox.cleanup();
+  }
+});
+
+test("frameless capsule click expands unlocked and collapses via native leave, collapse button, Escape, and host hide without hover bounce", async () => {
+  const html = readDashboardHtml(REPO_ROOT);
+  assert.ok(html.includes('id="island-collapse-btn"'), "expanded strip must expose a dedicated collapse-to-island button");
+  assert.ok(html.includes('ondblclick="handleFramelessDragDoubleClick(event)"'), "expanded drag bar must support double-click lock toggle");
+
+  const bridgeMessages = [];
+  const sandbox = createDashboardVmSandbox({
+    search: "?popout=1&frameless=1&lang=zh&theme=light&palette=macaron",
+    bridgeMessages
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    const { ctx, win, doc, rootEl, elements } = sandbox;
+
+    assert.equal(rootEl.getAttribute("data-island-state"), "collapsed");
+    assert.equal(elements.get("island-collapse-btn").title, "收起回灵动岛胶囊");
+    assert.equal(typeof win.__agyIslandNativePointerEnter, "function");
+    assert.equal(typeof win.__agyIslandNativePointerLeave, "function");
+    assert.equal(typeof win.__agyIslandNativeHostHide, "function");
+
+    // 1. Single-click capsule expands WITHOUT locking open (matches Windows Dynamic Island)
+    bridgeMessages.length = 0;
+    ctx.handleFramelessCapsuleClick({});
+    assert.equal(rootEl.getAttribute("data-island-state"), "expanded");
+    assert.equal(elements.get("island-lock-btn").getAttribute("data-active"), "0");
+    assert.equal(
+      bridgeMessages.some((m) => m.type === "setLocked" && m.locked === true),
+      false,
+      "single-click on capsule must not hard-lock expanded mode"
+    );
+    const clickResize = bridgeMessages.find((m) => m.type === "resize");
+    assert.ok(clickResize);
+    assert.equal(clickResize.expanded, true);
+    assert.equal(clickResize.locked, false);
+
+    // 2. Native outside-pointer guard leave immediately collapses back to capsule
+    bridgeMessages.length = 0;
+    win.__agyIslandNativePointerLeave(true);
+    assert.equal(rootEl.getAttribute("data-island-state"), "collapsed");
+    const collapseResize = bridgeMessages.find((m) => m.type === "resize");
+    assert.ok(collapseResize);
+    assert.equal(collapseResize.width, 276);
+    assert.equal(collapseResize.height, 36);
+    assert.equal(collapseResize.expanded, false);
+    assert.equal(collapseResize.locked, false);
+
+    // 3. Locked card ignores passive native leave, then manual collapse button unlocks + collapses + suppresses immediate hover bounce
+    const appearanceFold = elements.get("appearance-menu-fold");
+    appearanceFold.open = true;
+    ctx.expandFramelessIsland({ lock: true });
+    assert.equal(rootEl.getAttribute("data-island-state"), "expanded");
+    win.__agyIslandNativePointerLeave(true);
+    assert.equal(rootEl.getAttribute("data-island-state"), "expanded", "locked island must ignore passive pointer leave");
+
+    bridgeMessages.length = 0;
+    ctx.collapseFramelessIsland({ force: true, suppressHoverUntilExit: true });
+    assert.equal(rootEl.getAttribute("data-island-state"), "collapsed");
+    assert.equal(appearanceFold.open, false, "manual force collapse must close open appearance popover");
+    assert.equal(elements.get("island-lock-btn").getAttribute("data-active"), "0");
+    assert.ok(bridgeMessages.some((m) => m.type === "setLocked" && m.locked === false));
+
+    // Stationary cursor right after clicking Collapse must not bounce open
+    win.__agyIslandNativePointerEnter();
+    await new Promise((r) => setTimeout(r, 140));
+    assert.equal(rootEl.getAttribute("data-island-state"), "collapsed", "hover immediately after manual collapse must not bounce open");
+
+    // Once pointer leaves and re-enters, hover-expand resumes immediately
+    win.__agyIslandNativePointerLeave(false);
+    win.__agyIslandNativePointerEnter();
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(rootEl.getAttribute("data-island-state"), "expanded", "hover after pointer exit must re-expand");
+
+    // Explicit click during post-collapse cooldown still expands immediately
+    ctx.collapseFramelessIsland({ force: true, suppressHoverUntilExit: true });
+    assert.equal(rootEl.getAttribute("data-island-state"), "collapsed");
+    ctx.handleFramelessCapsuleClick({});
+    assert.equal(rootEl.getAttribute("data-island-state"), "expanded");
+
+    // 4. Escape closes appearance popover first, then collapses back to Dynamic Island capsule
+    appearanceFold.open = true;
+    const esc1 = { key: "Escape", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    doc.dispatch("keydown", esc1);
+    assert.equal(esc1.defaultPrevented, true);
+    assert.equal(appearanceFold.open, false);
+    assert.equal(rootEl.getAttribute("data-island-state"), "expanded");
+
+    const esc2 = { key: "Escape", defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    doc.dispatch("keydown", esc2);
+    assert.equal(esc2.defaultPrevented, true);
+    assert.equal(rootEl.getAttribute("data-island-state"), "collapsed");
+
+    // 5. Native host-hide collapses unlocked card without animation, but preserves locked card
+    ctx.handleFramelessCapsuleClick({});
+    bridgeMessages.length = 0;
+    win.__agyIslandNativeHostHide();
+    assert.equal(rootEl.getAttribute("data-island-state"), "collapsed");
+    const hostHideResize = bridgeMessages.find((m) => m.type === "resize");
+    assert.ok(hostHideResize);
+    assert.equal(hostHideResize.animate, false);
+
+    ctx.expandFramelessIsland({ lock: true });
+    win.__agyIslandNativeHostHide();
+    assert.equal(rootEl.getAttribute("data-island-state"), "expanded");
+
+    // 6. Unlocking via toggleFramelessIslandLock allows subsequent native pointer leave to collapse
+    ctx.toggleFramelessIslandLock();
+    assert.equal(elements.get("island-lock-btn").getAttribute("data-active"), "0");
+    win.__agyIslandNativePointerLeave(true);
+    assert.equal(rootEl.getAttribute("data-island-state"), "collapsed");
+
+    // 7. Double-clicking #island-frameless-drag toggles lock via mousedown(detail:2) without triggering startDrag or double-flipping on dblclick
+    ctx.handleFramelessCapsuleClick({});
+    assert.equal(rootEl.getAttribute("data-island-state"), "expanded");
+    assert.equal(elements.get("island-lock-btn").getAttribute("data-active"), "0");
+    bridgeMessages.length = 0;
+    let dblPrevented = false;
+    ctx.handleFramelessDragMouseDown({
+      button: 0,
+      detail: 2,
+      currentTarget: { id: "island-frameless-drag" },
+      target: { id: "island-frameless-title" },
+      preventDefault() { dblPrevented = true; }
+    });
+    assert.equal(dblPrevented, true);
+    assert.equal(elements.get("island-lock-btn").getAttribute("data-active"), "1", "detail:2 mousedown on drag bar must lock card");
+    assert.equal(bridgeMessages.some((m) => m.type === "startDrag"), false, "double-click mousedown must not invoke startDrag");
+    assert.ok(bridgeMessages.some((m) => m.type === "setLocked" && m.locked === true));
+
+    // Immediate native dblclick event right after detail:2 mousedown must not double-flip lock back off
+    ctx.handleFramelessDragDoubleClick({});
+    assert.equal(elements.get("island-lock-btn").getAttribute("data-active"), "1");
+
+    // Single-click mousedown (detail:1) on drag bar still invokes startDrag
+    bridgeMessages.length = 0;
+    ctx.handleFramelessDragMouseDown({
+      button: 0,
+      detail: 1,
+      currentTarget: { id: "island-frameless-drag" },
+      target: { id: "island-frameless-title" }
+    });
+    assert.ok(bridgeMessages.some((m) => m.type === "startDrag"), "detail:1 mousedown on drag bar must invoke startDrag");
+
+    // 8. Window blur auto-collapses unlocked card after 260ms, but preserves locked card
+    win.dispatch("blur");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(rootEl.getAttribute("data-island-state"), "expanded", "locked island must ignore window blur");
+    ctx.toggleFramelessIslandLock();
+    win.dispatch("blur");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(rootEl.getAttribute("data-island-state"), "collapsed", "unlocked island must auto-collapse after window blur");
+
+    // 9. Teardown cleans up native window callbacks
+    ctx.teardownDashboardLifecycle();
+    assert.equal(win.__agyIslandNativePointerEnter, undefined);
+    assert.equal(win.__agyIslandNativePointerLeave, undefined);
+    assert.equal(win.__agyIslandNativeHostHide, undefined);
   } finally {
     sandbox.cleanup();
   }
