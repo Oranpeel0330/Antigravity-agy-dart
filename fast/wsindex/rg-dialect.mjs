@@ -1,24 +1,9 @@
-// Closed regex dialect gate. A pattern is accepted only when it uses constructs whose meaning on
-// one line of text is the same in ripgrep's Rust regex engine and in a JavaScript `u` RegExp;
-// everything else returns null and the caller hands the query to ripgrep unchanged.
-
 const JS_SYNTAX_CHARS = new Set("^$\\.*+?()[]{}|/");
-// Punctuation both engines accept after a backslash as "this character, literally".
 const ESCAPABLE_PUNCT = new Set("\\.+*?()|[]{}^$#&-~");
 const MAX_REPEAT = 64;
 const MAX_EXPANDED_ATOMS = 256;
 const MAX_PATTERN_CHARS = 256;
 
-/**
- * @typedef {{text: string, closedLeft: boolean, closedRight: boolean}} RequiredLiteral
- * `text` occurs in every match. A closed side is known to sit next to a non-word character
- * or a line edge, so a word run touching that side is a complete token there.
- */
-
-/**
- * @param {string} pattern ripgrep regex, as the user wrote it
- * @returns {{source: string, literals: RequiredLiteral[], uses: {wordDigit: boolean, space: boolean, dot: boolean}} | null}
- */
 export function translateRgRegex(pattern) {
   if (typeof pattern !== "string" || pattern.length === 0 || pattern.length > MAX_PATTERN_CHARS) return null;
   const chars = Array.from(pattern);
@@ -31,7 +16,6 @@ export function translateRgRegex(pattern) {
   };
 
   function parseClass() {
-    // pos is just past "["
     let out = "[";
     if (chars[pos] === "^") {
       out += "^";
@@ -128,7 +112,6 @@ export function translateRgRegex(pattern) {
     return { min, max, text };
   }
 
-  /** @returns {{alts: object[][], source: string} | null} */
   function parseAlternation(depth) {
     const alts = [[]];
     let source = "";
@@ -242,7 +225,6 @@ export function translateRgRegex(pattern) {
   };
   if (expandedAtoms(top.alts) > MAX_EXPANDED_ATOMS) return null;
 
-  /** @type {RequiredLiteral[]} */
   const literals = [];
   if (top.alts.length === 1) {
     let run = "";
@@ -288,11 +270,6 @@ const NEUTRAL_NON_ASCII =
   /[\u00a1-\u00a9\u00ab-\u00b1\u00b4\u00b6-\u00b8\u00bb-\u00bf\u00d7\u00f7\u2010-\u2027\u2030-\u203e\u2041-\u2053\u2055-\u205e\u2190-\u23ff\u2500-\u27bf]/g;
 const HAS_NON_ASCII = /[^\x00-\x7f]/;
 
-/**
- * True when the two engines could disagree on this line, so the query must go to ripgrep.
- * @param {string} text one line without its terminator
- * @param {{wordDigit: boolean, space: boolean, dot: boolean}} uses
- */
 export function lineNeedsRipgrep(text, uses) {
   if (text.includes("\r")) return true;
   if (!HAS_NON_ASCII.test(text)) return false;

@@ -1,13 +1,3 @@
-// Pure result shaping shared by the ripgrep backend, the Node scanner and the workspace index:
-// which files are reported, how many lines each keeps, and when the result counts as truncated.
-
-/**
- * Pick files in path order until their matches cover `maxResults`.
- * `sortedCounted` must already be ordered by `relFile` (UTF-16 code unit `<`); it may be lazy,
- * and is read one item past the last chosen file to learn whether more files matched.
- * @param {Iterable<{relFile: string, count: number}>} sortedCounted
- * @param {{maxResults: number, perFileCap: number, multiline: boolean}} opts
- */
 export function chooseCountedFiles(sortedCounted, { maxResults, perFileCap, multiline }) {
   const chosen = [];
   let coveredMatches = 0;
@@ -23,12 +13,6 @@ export function chooseCountedFiles(sortedCounted, { maxResults, perFileCap, mult
   return { chosen, truncated };
 }
 
-/**
- * Trim the line events of the chosen files to the result budget.
- * @param {{relFile: string, count: number}[]} chosen
- * @param {(relFile: string) => Iterable<{lineNumber: number, text: string, isMatch: boolean}>} lineEventsOf
- * @param {{maxResults: number, perFileCap: number, contextLines: number, multiline: boolean, truncated: boolean}} opts
- */
 export function shapeChosenMatches(chosen, lineEventsOf, { maxResults, perFileCap, contextLines, multiline, truncated }) {
   const files = [];
   let totalMatches = 0;
@@ -66,16 +50,8 @@ export function shapeChosenMatches(chosen, lineEventsOf, { maxResults, perFileCa
   return { files, totalMatches, truncated };
 }
 
-/**
- * Lines of one file for the Node scanner: each kept match with `contextLines` around it.
- * @param {string} relFile
- * @param {number} lineCount
- * @param {(lineIndex: number) => string} lineAt 0-based
- * @param {{lineIndex: number, matchStart: number, matchEnd: number}[]} keptMatches
- * @param {number} contextLines
- */
 export function buildNodeFileMatches(relFile, lineCount, lineAt, keptMatches, contextLines) {
-  const lineMap = /* @__PURE__ */ new Map();
+  const lineMap = new Map();
   for (const { lineIndex: mIdx, matchStart, matchEnd } of keptMatches) {
     const from = Math.max(0, mIdx - contextLines);
     const to = Math.min(lineCount - 1, mIdx + contextLines);
@@ -107,16 +83,10 @@ export function buildNodeFileMatches(relFile, lineCount, lineAt, keptMatches, co
   };
 }
 
-/**
- * Accumulates per-file Node scanner results in path order. `add` returns true once the result
- * budget is spent and no later file may be added.
- * @param {{maxResults: number, summary: boolean, contextLines: number}} opts
- */
 export function createNodeMatchAccumulator({ maxResults, summary, contextLines }) {
   const state = { files: [], totalMatches: 0, truncated: false, anyFileTruncated: false };
   return {
     state,
-    /** @param {{relFile: string, lineCount: number, lineAt: (i: number) => string, matchedLines: object[], count: number, fileTruncated: boolean}} item */
     add(item) {
       if (summary) {
         if (state.files.length === maxResults) {
@@ -212,14 +182,12 @@ function scoreSubsequence(query, target) {
   return cost === void 0 ? -1 : Math.max(1, 1e3 - cost);
 }
 
-/** Whitespace-separated tokens of a fuzzy query, with "\" read as "/". */
 export function fuzzyQueryTokens(query) {
   const trimmed = query.trim().replace(/\\/g, "/");
   if (!trimmed) return [];
   return trimmed.split(/\s+/).filter(Boolean);
 }
 
-/** @returns {number} -1 when some token is not a subsequence of the path */
 export function fuzzyScorePath(query, candidatePosix) {
   const tokens = fuzzyQueryTokens(query);
   if (tokens.length === 0) return -1;

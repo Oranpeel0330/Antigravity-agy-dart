@@ -638,6 +638,20 @@ export class Workspace {
     return recs;
   }
 
+  indexUnindexedTextFiles() {
+    const needReindex = [];
+    for (const rec of this.files.values()) {
+      if (rec.alive && rec.klass === "text" && rec.slot === -1 && !rec.scanOnly) {
+        needReindex.push(rec);
+      }
+    }
+    if (needReindex.length === 0) return;
+    this.tokenIndex.ensureMutable();
+    for (let i = 0; i < needReindex.length; i++) {
+      this.tokenIndex.indexFile(needReindex[i], (r) => this.scanOnly.add(r));
+    }
+  }
+
   mountStage2Tokens(msg, stage1Recs, expectedGen) {
     if (this.state !== "live" || this.buildGen !== expectedGen) {
       this.terminateWorker();
@@ -645,19 +659,7 @@ export class Workspace {
     }
 
     this.tokenIndex.mountFlat(msg, stage1Recs, (rec) => this.scanOnly.add(rec));
-
-    const needReindex = [];
-    for (const rec of this.files.values()) {
-      if (rec.alive && rec.klass === "text" && rec.slot === -1 && !rec.scanOnly) {
-        needReindex.push(rec);
-      }
-    }
-    if (needReindex.length > 0) {
-      this.tokenIndex.ensureMutable();
-      for (let i = 0; i < needReindex.length; i++) {
-        this.tokenIndex.indexFile(needReindex[i], (r) => this.scanOnly.add(r));
-      }
-    }
+    this.indexUnindexedTextFiles();
 
     this.tokensReady = true;
     this.terminateWorker();
@@ -676,12 +678,7 @@ export class Workspace {
         if (this.state === "dead") return;
       }
     }
-    // Catch any live text file added or reloaded during pause slices.
-    for (const rec of this.files.values()) {
-      if (rec.alive && rec.klass === "text" && rec.slot === -1 && !rec.scanOnly) {
-        this.tokenIndex.indexFile(rec, (r) => this.scanOnly.add(r));
-      }
-    }
+    this.indexUnindexedTextFiles();
   }
 
   async scanTree() {
