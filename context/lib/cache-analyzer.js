@@ -2121,33 +2121,51 @@ function evaluateRunChecksResult(text, activeCandidateFiles = null) {
 
 function stripHarnessMetaLinesForErrorScan(rawText) {
   if (!rawText || typeof rawText !== "string") return "";
-  const lines = rawText
-    .replace(/\x1b\[[0-9;]*m/g, "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .split("\n");
-  const kept = [];
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    if (!canLeadHarnessMetaLine(trimmed.charCodeAt(0))) {
-      kept.push(rawLine);
-      continue;
+  let clean = rawText;
+  if (clean.indexOf("\x1b") !== -1) clean = clean.replace(/\x1b\[[0-9;]*m/g, "");
+  if (clean.indexOf("\r") !== -1) clean = clean.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const len = clean.length;
+  // Single-pass indexOf('\n') scan: only allocate kept[] if at least one line is dropped.
+  let pos = 0;
+  let kept = null;
+  let lastKeptEnd = 0;
+  while (pos <= len) {
+    let nl = clean.indexOf("\n", pos);
+    const lineEnd = nl === -1 ? len : nl;
+    let firstNs = pos;
+    while (firstNs < lineEnd && clean.charCodeAt(firstNs) <= 32) firstNs++;
+    let drop = firstNs === lineEnd;
+    if (!drop && canLeadHarnessMetaLine(clean.charCodeAt(firstNs))) {
+      let lastNs = lineEnd;
+      while (lastNs > firstNs && clean.charCodeAt(lastNs - 1) <= 32) lastNs--;
+      const trimmed = clean.slice(firstNs, lastNs);
+      if (
+        /^(?:Created At|Completed At|Task|Status|Task Description):\s+/i.test(trimmed) ||
+        /^\[Message\]\s+(?:timestamp|sender|priority|content)=/i.test(trimmed) ||
+        /^A pre-tool hook changed the arguments of this tool call before it ran\b/i.test(trimmed) ||
+        /^(?:The tool's output was truncated|Here is a preview with the middle of the output truncated)/i.test(trimmed) ||
+        /^(?:Command\s+)?exited with code\s+\d+\.?$/i.test(trimmed) ||
+        /^(?:Command output|Log output):\s*$/i.test(trimmed) ||
+        /^No output from the command\.?$/i.test(trimmed) ||
+        /^Log:\s+(?:file:\/\/\/?\S.*|\[[^\]]+\]\(file:\/\/[^)]+\)|(?:[a-zA-Z]:[\\/]|\/)[^\n]*\.(?:log|txt))$/i.test(trimmed)
+      ) {
+        drop = true;
+      }
     }
-    if (/^(?:Created At|Completed At|Task|Status|Task Description):\s+/i.test(trimmed)) continue;
-    if (/^\[Message\]\s+(?:timestamp|sender|priority|content)=/i.test(trimmed)) continue;
-    if (/^A pre-tool hook changed the arguments of this tool call before it ran\b/i.test(trimmed)) continue;
-    if (/^(?:The tool's output was truncated|Here is a preview with the middle of the output truncated)/i.test(trimmed)) {
-      continue;
+    if (drop) {
+      if (kept === null) {
+        kept = [];
+        if (lastKeptEnd > 0) kept.push(clean.slice(0, lastKeptEnd));
+      }
+    } else if (kept !== null) {
+      kept.push(clean.slice(pos, lineEnd));
+    } else {
+      lastKeptEnd = lineEnd;
     }
-    if (/^(?:Command\s+)?exited with code\s+\d+\.?$/i.test(trimmed)) continue;
-    if (/^(?:Command output|Log output):\s*$/i.test(trimmed)) continue;
-    if (/^No output from the command\.?$/i.test(trimmed)) continue;
-    if (/^Log:\s+(?:file:\/\/\/?\S.*|\[[^\]]+\]\(file:\/\/[^)]+\)|(?:[a-zA-Z]:[\\/]|\/)[^\n]*\.(?:log|txt))$/i.test(trimmed)) {
-      continue;
-    }
-    kept.push(rawLine);
+    if (nl === -1) break;
+    pos = nl + 1;
   }
+  if (kept === null) return clean.trim();
   return kept.join("\n").trim();
 }
 
@@ -6396,9 +6414,11 @@ function createTranscriptFold(options, isTailTruncated, journal, nowProbe) {
 
     const stripInternalCheckFields = (rec) => {
       if (!rec || typeof rec !== "object") return null;
-      const { _identity, _batchIdentities, ...clean } = rec;
-      for (const k in clean) {
-        if (Array.isArray(clean[k])) clean[k] = cloneJsonLike(clean[k]);
+      const clean = {};
+      for (const k in rec) {
+        if (k === "_identity" || k === "_batchIdentities") continue;
+        const v = rec[k];
+        clean[k] = Array.isArray(v) ? cloneJsonLike(v) : v;
       }
       return clean;
     };

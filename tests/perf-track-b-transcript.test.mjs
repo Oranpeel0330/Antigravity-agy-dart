@@ -914,3 +914,34 @@ test("benchmark shape: 800 steps of ~9.5 KB outputs, two steps appended per call
     assert.equal(answer.checkStatus.latestCheck.outcome, "pass");
   }
 });
+
+test("fresh arrays sharing steps[0] hit the ledger incrementally and rebuild on divergence", () => {
+  const reads = new Map();
+  const base = generateTranscript(77, { turns: 10 });
+  const watched = base.map((step, i) =>
+    new Proxy(step, {
+      get(target, prop, receiver) {
+        reads.set(i, (reads.get(i) || 0) + 1);
+        return Reflect.get(target, prop, receiver);
+      }
+    })
+  );
+  const firstBatch = watched.slice(0, 12);
+  const now1 = endOfTranscriptMs(firstBatch) + 5000;
+  withEnv("AGY_DART_AUDIT_INCREMENTAL", undefined, () => analyzeTranscriptCache(firstBatch, { nowMs: now1 }));
+  reads.clear();
+
+  // Monotonic fresh-array copy (matches readTranscriptStepsIncremental returning a new array)
+  const secondBatch = watched.slice(0, 16);
+  const now2 = endOfTranscriptMs(secondBatch) + 5000;
+  reads.clear();
+  const secondAns = withEnv("AGY_DART_AUDIT_INCREMENTAL", undefined, () => analyzeTranscriptCache(secondBatch, { nowMs: now2 }));
+  const committedReads = [...reads.entries()].filter(([idx]) => idx < 8);
+  assert.deepStrictEqual(committedReads, [], "fresh array extending prefix must not re-read committed steps");
+  assert.deepStrictEqual(secondAns, fullReplay(secondBatch, { nowMs: now2 }));
+
+  // Diverging fresh array sharing steps[0] must rebuild cleanly and match full replay
+  const diverged = firstBatch.slice();
+  diverged[5] = result("div-5", 999, "Command exited with code 1.\nAssertionError: diverged\n");
+  assertSameAsReplay(diverged, { nowMs: now2 + 5000 }, "diverged fresh array");
+});

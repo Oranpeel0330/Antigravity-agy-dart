@@ -464,6 +464,8 @@ const MAX_LEDGERS_PER_ARRAY = 4;
 
 /** @type {WeakMap<object[], Map<string, PrefixLedger>>} dies with the caller's step array */
 const LEDGERS = new WeakMap();
+/** @type {WeakMap<object, Map<string, PrefixLedger>>} also keyed by steps[0] so readTranscriptStepsIncremental's fresh arrays hit O(delta) */
+const LEDGERS_BY_FIRST_STEP = new WeakMap();
 
 function firstDifference(a, b, pathSoFar, depth) {
   if (isDeepStrictEqual(a, b)) return null;
@@ -536,9 +538,23 @@ export function analyzeWithPrefixLedger(steps, options, nowMs, host) {
   if (key === null) return undefined;
 
   let byKey = LEDGERS.get(steps);
+  const firstStep = steps.length > 0 && steps[0] && typeof steps[0] === "object" ? steps[0] : null;
+  if (!byKey && firstStep) {
+    const byFirst = LEDGERS_BY_FIRST_STEP.get(firstStep);
+    if (byFirst) {
+      const candidate = byFirst.get(key);
+      if (candidate && candidate.proves(steps, nowMs)) {
+        byKey = byFirst;
+        LEDGERS.set(steps, byKey);
+      }
+    }
+  }
   if (!byKey) {
     byKey = new Map();
     LEDGERS.set(steps, byKey);
+    if (firstStep && !LEDGERS_BY_FIRST_STEP.has(firstStep)) {
+      LEDGERS_BY_FIRST_STEP.set(firstStep, byKey);
+    }
   }
   let ledger = byKey.get(key);
   if (ledger && !ledger.proves(steps, nowMs)) ledger = undefined;
@@ -558,6 +574,9 @@ export function analyzeWithPrefixLedger(steps, options, nowMs, host) {
     byKey.delete(key);
     byKey.set(key, ledger);
     if (byKey.size > MAX_LEDGERS_PER_ARRAY) byKey.delete(byKey.keys().next().value);
+    if (firstStep && LEDGERS_BY_FIRST_STEP.get(firstStep) !== byKey) {
+      LEDGERS_BY_FIRST_STEP.set(firstStep, byKey);
+    }
     return ledger.advance(steps, nowMs);
   } catch (err) {
     byKey.delete(key);
@@ -568,5 +587,10 @@ export function analyzeWithPrefixLedger(steps, options, nowMs, host) {
 
 /** Test hook: forget the ledgers of one step array. */
 export function dropPrefixLedgers(steps) {
-  if (steps && typeof steps === "object") LEDGERS.delete(steps);
+  if (steps && typeof steps === "object") {
+    LEDGERS.delete(steps);
+    if (Array.isArray(steps) && steps.length > 0 && steps[0] && typeof steps[0] === "object") {
+      LEDGERS_BY_FIRST_STEP.delete(steps[0]);
+    }
+  }
 }
