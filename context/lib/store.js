@@ -22,7 +22,7 @@ import {
   sanitizeTrigramQuery,
   truncateUtf8Bytes
 } from "./store/schema.js";
-import { FtsMethods } from "./store/fts.js";
+import { FtsMethods, _AccessTouchQueueClass } from "./store/fts.js";
 import { CheckpointMethods } from "./store/checkpoints.js";
 import { ReadMethods } from "./store/reads.js";
 import {
@@ -130,6 +130,35 @@ export class ContextModeStore {
     this._writeTxDepth = 0;
     this.db = null;
     this.sourceCounter = 0;
+    this._stmtCache = new Map();
+    this._localWriteGen = 0;
+    this._ftsMirror = null;
+    this._sessionFamilyCache = null;
+    this._accessTouchQueue = _AccessTouchQueueClass ? new _AccessTouchQueueClass(this) : null;
+  }
+
+  /** Per-connection prepared statement cache (cleared on close) */
+  _stmt(sql) {
+    if (!this.db) this.open();
+    let stmt = this._stmtCache.get(sql);
+    if (!stmt) {
+      if (this._stmtCache.size >= 256) {
+        this._stmtCache.clear();
+      }
+      stmt = this.db.prepare(sql);
+      this._stmtCache.set(sql, stmt);
+    }
+    return stmt;
+  }
+
+  _bumpLocalWriteGen() {
+    this._localWriteGen = (this._localWriteGen + 1) | 0;
+  }
+
+  _flushAccessTouches() {
+    if (this._accessTouchQueue && this._accessTouchQueue.hasPending()) {
+      this._accessTouchQueue.flush();
+    }
   }
 
   /** Open or initialize SQLite database */
@@ -148,6 +177,7 @@ export class ContextModeStore {
     try {
       this.initSchema();
     } catch (err) {
+      this._stmtCache.clear();
       try {
         this.db.close();
       } catch {}
@@ -166,6 +196,17 @@ export class ContextModeStore {
   }
 
   close() {
+    if (this.db) {
+      this._flushAccessTouches();
+    }
+    if (this._accessTouchQueue) {
+      this._accessTouchQueue.cancel();
+    }
+    if (this._stmtCache) {
+      this._stmtCache.clear();
+    }
+    this._ftsMirror = null;
+    this._sessionFamilyCache = null;
     if (this.db) {
       try {
         this.db.close();
@@ -247,6 +288,9 @@ export class ContextModeStore {
       this.db.exec("BEGIN IMMEDIATE");
       this._writeTxDepth += 1;
       try {
+        if (this._accessTouchQueue && this._accessTouchQueue.hasPending()) {
+          this._accessTouchQueue.flushInTx();
+        }
         const res = fn();
         this.db.exec("COMMIT");
         return res;

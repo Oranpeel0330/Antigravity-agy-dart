@@ -857,6 +857,7 @@ export class SettingsMaintenanceMethods {
   /** Calculate token savings & statistics */
   getStats(sessionId, options = {}) {
     this.open();
+    this._flushAccessTouches();
     const sid = sessionId || "default";
     const sinceTs = options.sinceTs || null;
     const sinceIso = sinceTs ? new Date(sinceTs).toISOString() : null;
@@ -1273,6 +1274,7 @@ export class SettingsMaintenanceMethods {
           DELETE FROM session_checkpoints;
           DELETE FROM meta WHERE key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'compact_anchor_injected:%' OR key LIKE 'read_history:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'conv_ctx_tokens:%' OR key LIKE 'ctx_tx_stat:%' OR key LIKE 'session_workspace:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%' OR key GLOB 'idle_wakeup:*' OR key GLOB 'idle_wakeup_guard:*';
         `);
+        this._bumpLocalWriteGen();
       });
       this._invalidateExplicitKeepaliveCache();
       if (!shouldVacuum) {
@@ -1319,6 +1321,7 @@ export class SettingsMaintenanceMethods {
         this.db.prepare("DELETE FROM file_snapshots WHERE updated_ts >= ?").run(sinceNum);
         this.db.prepare("DELETE FROM ghost_interceptions WHERE blocked_ts >= ?").run(sinceNum);
         this.db.prepare("DELETE FROM session_checkpoints WHERE updated_ts >= ?").run(sinceNum);
+        this._bumpLocalWriteGen();
         return sourceIds.length;
       });
       if (vacOpt === true) {
@@ -1369,6 +1372,7 @@ export class SettingsMaintenanceMethods {
         if (this._tableExists("repo_cache")) {
           this.db.prepare(`DELETE FROM repo_cache WHERE ${repoCacheExpr}`).run(normWt);
         }
+        this._bumpLocalWriteGen();
       });
       if (vacOpt === true) {
         return { ok: true, purged: "worktree", worktree, ...this._compactAndVacuumScoped() };
@@ -1451,6 +1455,7 @@ export class SettingsMaintenanceMethods {
             } catch {}
           }
         }
+        this._bumpLocalWriteGen();
       });
       this._invalidateExplicitKeepaliveCache();
       if (vacOpt === true) {
@@ -1530,6 +1535,7 @@ export class SettingsMaintenanceMethods {
             } else {
               this.db.exec(`INSERT INTO ${tbl}(${tbl}, rank) VALUES('merge', -${safePages});`);
             }
+            this._bumpLocalWriteGen();
           }, 1);
         } catch (err) {
           const msg = String(err?.message || err || "");
@@ -4484,6 +4490,7 @@ export class SettingsMaintenanceMethods {
       return total;
     };
 
+    this._flushAccessTouches();
     this.sanitizeModelTtlState();
     const bytesBefore = getDiskSize();
     const txStats = this._withWriteTx(() => {
@@ -4505,6 +4512,9 @@ export class SettingsMaintenanceMethods {
           this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
         }
         this.db.prepare(`DELETE FROM sources WHERE id IN (${placeholders})`).run(...batch);
+      }
+      if (staleSources.length > 0) {
+        this._bumpLocalWriteGen();
       }
 
       const evRes = this.db.prepare("DELETE FROM events WHERE created_at < ?").run(cutoffIso);
@@ -4728,6 +4738,7 @@ export class SettingsMaintenanceMethods {
    */
   pruneStaleSources({ maxSourcesPerSession = 50, maxTotalSources = 200 } = {}) {
     this.open();
+    this._flushAccessTouches();
     try {
       const deleteSourceIds = (ids) => {
         if (!ids || ids.length === 0) return;
@@ -4745,6 +4756,7 @@ export class SettingsMaintenanceMethods {
             }
             this.db.prepare(`DELETE FROM sources WHERE id IN (${placeholders})`).run(...batch);
           }
+          this._bumpLocalWriteGen();
         });
       };
 

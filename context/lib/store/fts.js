@@ -11,13 +11,128 @@ import {
   truncateUtf8Bytes
 } from "./schema.js";
 
+let FtsMirrorClass = null;
+let AccessTouchQueueClass = null;
+try {
+  const mirrorMod = await import("./fts-mirror.js");
+  FtsMirrorClass = mirrorMod.FtsMirror || null;
+  AccessTouchQueueClass = mirrorMod.AccessTouchQueue || null;
+} catch {
+  // Fail-open to direct SQLite FTS5 SQL path when mirror module is unavailable
+}
+
+export { AccessTouchQueueClass as _AccessTouchQueueClass };
+
 const SNIPPET_HEAD_ELLIPSIS = "... [excerpt]\n";
 const SNIPPET_TAIL_ELLIPSIS = "\n...";
+const SNIPPET_HEAD_BYTES = Buffer.byteLength(SNIPPET_HEAD_ELLIPSIS, "utf8");
+const SNIPPET_TAIL_BYTES = Buffer.byteLength(SNIPPET_TAIL_ELLIPSIS, "utf8");
 const SNIPPET_TOKEN_RE =
   /[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]{2,}/g;
 
 function asciiLower(str) {
+  if (!str) return "";
+  const len = str.length;
+  let hasUpper = false;
+  let pureAscii = true;
+  for (let i = 0; i < len; i++) {
+    const c = str.charCodeAt(i);
+    if (c >= 128) {
+      pureAscii = false;
+    } else if (c >= 65 && c <= 90) {
+      hasUpper = true;
+    }
+  }
+  if (!hasUpper) return str;
+  if (pureAscii) return str.toLowerCase();
   return str.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
+}
+
+function utf8ByteLengthRange(str, start, end) {
+  let bytes = 0;
+  for (let i = start; i < end; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x80) {
+      bytes += 1;
+    } else if (c < 0x800) {
+      bytes += 2;
+    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < end) {
+      const next = str.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+const SNIPPET_HIT_POS = new Int32Array(64);
+const SNIPPET_HIT_LEN = new Int32Array(64);
+const SNIPPET_HIT_TIDX = new Int32Array(64);
+
+function collectSnippetHits(haystack, terms) {
+  let hitCount = 0;
+  for (let termIdx = 0; termIdx < terms.length && hitCount < 64; termIdx++) {
+    const term = terms[termIdx];
+    const tLen = term.length;
+    const step = tLen > 1 ? tLen : 1;
+    let from = 0;
+    let count = 0;
+    while (count < 6 && hitCount < 64) {
+      const idx = haystack.indexOf(term, from);
+      if (idx === -1) break;
+      SNIPPET_HIT_POS[hitCount] = idx;
+      SNIPPET_HIT_LEN[hitCount] = tLen;
+      SNIPPET_HIT_TIDX[hitCount] = termIdx;
+      hitCount += 1;
+      from = idx + step;
+      count += 1;
+    }
+  }
+  return hitCount;
+}
+
+function popcount32(x) {
+  x = x - ((x >>> 1) & 0x55555555);
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+function prepareSnippetTerms(queryList) {
+  const queries = Array.isArray(queryList) ? queryList : typeof queryList === "string" ? [queryList] : [];
+  const exactSet = new Set();
+  const stemSet = new Set();
+  for (let qi = 0; qi < queries.length; qi++) {
+    const q = queries[qi];
+    if (typeof q !== "string") continue;
+    const trimmed = q.trim();
+    if (!trimmed) continue;
+    const loweredPhrase = asciiLower(trimmed);
+    if (loweredPhrase.length >= 2) exactSet.add(loweredPhrase);
+    const toks = trimmed.match(SNIPPET_TOKEN_RE);
+    if (toks) {
+      for (let ti = 0; ti < toks.length; ti++) {
+        const lt = asciiLower(toks[ti]);
+        if (lt.length >= 2) exactSet.add(lt);
+        if (/^[a-z]{5,}$/.test(lt)) {
+          stemSet.add(lt.slice(0, Math.max(4, lt.length - 3)));
+        }
+      }
+    }
+  }
+  const exactTerms = Array.from(exactSet)
+    .sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
+    .slice(0, 32);
+  const stemTerms = Array.from(stemSet)
+    .filter((s) => !exactSet.has(s))
+    .sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
+    .slice(0, 16);
+  return { exactTerms, stemTerms };
 }
 
 function alignUtf8Start(buf, pos) {
@@ -33,79 +148,38 @@ function alignUtf8End(buf, pos) {
   return i;
 }
 
-/**
- * Extract a UTF-8-safe snippet centered around the densest query match in `body`
- * along with explicit head/tail truncation metadata so callers can hoist a single
- * expansion hint instead of repeating it per hit.
- */
-export function extractMatchCenteredSnippetWithMeta(body, queryList, maxBytes = SNIPPET_MAX_BYTES) {
-  const raw = typeof body === "string" ? body : String(body || "");
+function extractMatchCenteredSnippetCore(
+  raw,
+  preparedTerms,
+  limit,
+  preLower = null,
+  preIsAscii = null,
+  preUtf8Buf = null
+) {
   if (!raw) return { snippet: "", truncated: false, headTruncated: false, tailTruncated: false };
-  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : SNIPPET_MAX_BYTES;
-  const buf = Buffer.from(raw, "utf8");
-  if (buf.length <= limit) return { snippet: raw, truncated: false, headTruncated: false, tailTruncated: false };
+  const byteLen = preIsAscii === true ? raw.length : preUtf8Buf ? preUtf8Buf.length : Buffer.byteLength(raw, "utf8");
+  if (byteLen <= limit) return { snippet: raw, truncated: false, headTruncated: false, tailTruncated: false };
 
-  const headBytes = Buffer.byteLength(SNIPPET_HEAD_ELLIPSIS, "utf8");
-  const tailBytes = Buffer.byteLength(SNIPPET_TAIL_ELLIPSIS, "utf8");
+  const headBytes = SNIPPET_HEAD_BYTES;
+  const tailBytes = SNIPPET_TAIL_BYTES;
   if (limit <= tailBytes + 16) {
     return { snippet: truncateUtf8Bytes(raw, limit), truncated: true, headTruncated: false, tailTruncated: true };
   }
-  const queries = Array.isArray(queryList) ? queryList : typeof queryList === "string" ? [queryList] : [];
 
-  const exactSet = new Set();
-  const stemSet = new Set();
-  for (const q of queries) {
-    if (typeof q !== "string") continue;
-    const trimmed = q.trim();
-    if (!trimmed) continue;
-    const loweredPhrase = asciiLower(trimmed);
-    if (loweredPhrase.length >= 2) exactSet.add(loweredPhrase);
-    const toks = trimmed.match(SNIPPET_TOKEN_RE);
-    if (toks) {
-      for (const tok of toks) {
-        const lt = asciiLower(tok);
-        if (lt.length >= 2) exactSet.add(lt);
-        if (/^[a-z]{5,}$/.test(lt)) {
-          stemSet.add(lt.slice(0, Math.max(4, lt.length - 3)));
-        }
-      }
-    }
+  const isAscii = preIsAscii === true || byteLen === raw.length;
+  const { exactTerms, stemTerms } = preparedTerms;
+  const haystack = preLower !== null ? preLower : isAscii ? raw.toLowerCase() : asciiLower(raw);
+
+  let mLen = collectSnippetHits(haystack, exactTerms);
+  if (mLen === 0 && stemTerms.length > 0) {
+    mLen = collectSnippetHits(haystack, stemTerms);
   }
 
-  const exactTerms = Array.from(exactSet)
-    .sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
-    .slice(0, 32);
-  const stemTerms = Array.from(stemSet)
-    .filter((s) => !exactSet.has(s))
-    .sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
-    .slice(0, 16);
-
-  const haystack = asciiLower(raw);
-  const collectHits = (terms) => {
-    const hits = [];
-    for (let termIdx = 0; termIdx < terms.length; termIdx++) {
-      const term = terms[termIdx];
-      let from = 0;
-      let count = 0;
-      while (count < 6 && hits.length < 64) {
-        const idx = haystack.indexOf(term, from);
-        if (idx === -1) break;
-        hits.push({ pos: idx, len: term.length, termIdx });
-        from = idx + Math.max(1, term.length);
-        count += 1;
-      }
-    }
-    return hits;
-  };
-
-  let matches = collectHits(exactTerms);
-  if (matches.length === 0 && stemTerms.length > 0) {
-    matches = collectHits(stemTerms);
-  }
-
-  if (matches.length === 0) {
+  if (mLen === 0) {
+    const headLimit = Math.max(0, limit - tailBytes);
+    const prefix = isAscii ? raw.slice(0, headLimit) : truncateUtf8Bytes(raw, headLimit);
     return {
-      snippet: truncateUtf8Bytes(raw, Math.max(0, limit - tailBytes)) + SNIPPET_TAIL_ELLIPSIS,
+      snippet: prefix + SNIPPET_TAIL_ELLIPSIS,
       truncated: true,
       headTruncated: false,
       tailTruncated: true
@@ -113,31 +187,100 @@ export function extractMatchCenteredSnippetWithMeta(body, queryList, maxBytes = 
   }
 
   // Pick anchor position covering the most distinct matched terms inside ~limit chars
-  let best = matches[0];
-  let bestDistinct = 0;
-  const approxSpan = Math.max(200, Math.min(1200, limit));
-  const leadChars = Math.floor(approxSpan * 0.3);
-  const trailChars = approxSpan - leadChars;
-  for (const cand of matches) {
-    const lo = cand.pos - leadChars;
-    const hi = cand.pos + trailChars;
-    const distinct = new Set();
-    for (const m of matches) {
-      if (m.pos >= lo && m.pos <= hi) distinct.add(m.termIdx);
-    }
-    if (
-      distinct.size > bestDistinct ||
-      (distinct.size === bestDistinct && cand.len > best.len) ||
-      (distinct.size === bestDistinct && cand.len === best.len && cand.pos < best.pos)
-    ) {
-      bestDistinct = distinct.size;
-      best = cand;
+  let bestPos = SNIPPET_HIT_POS[0];
+  let bestLen = SNIPPET_HIT_LEN[0];
+  if (mLen > 1) {
+    let bestDistinct = 0;
+    const approxSpan = Math.max(200, Math.min(1200, limit));
+    const leadChars = Math.floor(approxSpan * 0.3);
+    const trailChars = approxSpan - leadChars;
+    for (let i = 0; i < mLen; i++) {
+      const candPos = SNIPPET_HIT_POS[i];
+      const candLen = SNIPPET_HIT_LEN[i];
+      const lo = candPos - leadChars;
+      const hi = candPos + trailChars;
+      let mask = 0;
+      for (let j = 0; j < mLen; j++) {
+        const mp = SNIPPET_HIT_POS[j];
+        if (mp >= lo && mp <= hi) mask |= 1 << SNIPPET_HIT_TIDX[j];
+      }
+      const distinctSize = popcount32(mask);
+      if (
+        distinctSize > bestDistinct ||
+        (distinctSize === bestDistinct && candLen > bestLen) ||
+        (distinctSize === bestDistinct && candLen === bestLen && candPos < bestPos)
+      ) {
+        bestDistinct = distinctSize;
+        bestPos = candPos;
+        bestLen = candLen;
+      }
     }
   }
 
-  const anchorByte = Buffer.byteLength(raw.slice(0, best.pos), "utf8");
-  const anchorEndByte = anchorByte + Buffer.byteLength(raw.slice(best.pos, best.pos + best.len), "utf8");
   const headOnlyBudget = Math.max(1, limit - tailBytes);
+
+  if (isAscii) {
+    // Pure 7-bit ASCII: byte offsets equal UTF-16 char indices, zero Buffer allocation
+    const anchorByte = bestPos;
+    const anchorEndByte = bestPos + bestLen;
+    let winStart = 0;
+    if (anchorByte > Math.floor(headOnlyBudget * 0.65) && limit > headBytes + tailBytes + 16) {
+      const innerBudget = Math.max(1, limit - headBytes - tailBytes);
+      const leadBytes = Math.floor(innerBudget * 0.3);
+      winStart = Math.max(0, anchorByte - leadBytes);
+      const snapHi = Math.min(anchorByte, winStart + 80);
+      for (let i = winStart; i < snapHi; i++) {
+        if (raw.charCodeAt(i) === 0x0a) {
+          const nextStart = i + 1;
+          if (nextStart <= anchorByte) winStart = nextStart;
+          break;
+        }
+      }
+    }
+
+    const hasHead = winStart > 0;
+    const maxWithoutTail = Math.max(1, limit - (hasHead ? headBytes : 0));
+    const maxWithTail = Math.max(1, limit - (hasHead ? headBytes : 0) - tailBytes);
+
+    let winEnd;
+    let hasTail;
+    if (raw.length - winStart <= maxWithoutTail) {
+      winEnd = raw.length;
+      hasTail = false;
+    } else {
+      hasTail = true;
+      winEnd = Math.min(raw.length, winStart + maxWithTail);
+      const minEnd = Math.min(winEnd, Math.max(winStart + Math.min(64, maxWithTail), anchorEndByte));
+      const snapLo = Math.max(minEnd, winEnd - 80);
+      for (let i = winEnd - 1; i >= snapLo; i--) {
+        if (raw.charCodeAt(i) === 0x0a) {
+          winEnd = i;
+          break;
+        }
+      }
+      if (winEnd <= winStart) {
+        winEnd = Math.min(raw.length, winStart + maxWithTail);
+      }
+    }
+
+    const sliceText = raw.slice(winStart, winEnd);
+    const out = `${hasHead ? SNIPPET_HEAD_ELLIPSIS : ""}${sliceText}${hasTail ? SNIPPET_TAIL_ELLIPSIS : ""}`;
+    if (out.length <= limit) {
+      return {
+        snippet: out,
+        truncated: Boolean(hasHead || hasTail),
+        headTruncated: Boolean(hasHead),
+        tailTruncated: Boolean(hasTail)
+      };
+    }
+    const fallback =
+      limit > tailBytes ? raw.slice(0, limit - tailBytes) + SNIPPET_TAIL_ELLIPSIS : raw.slice(0, limit);
+    return { snippet: fallback, truncated: true, headTruncated: false, tailTruncated: true };
+  }
+
+  const buf = preUtf8Buf || Buffer.from(raw, "utf8");
+  const anchorByte = utf8ByteLengthRange(raw, 0, bestPos);
+  const anchorEndByte = anchorByte + utf8ByteLengthRange(raw, bestPos, bestPos + bestLen);
 
   let winStart = 0;
   if (anchorByte > Math.floor(headOnlyBudget * 0.65) && limit > headBytes + tailBytes + 16) {
@@ -181,9 +324,10 @@ export function extractMatchCenteredSnippetWithMeta(body, queryList, maxBytes = 
     }
   }
 
-  const sliceText = buf.subarray(winStart, winEnd).toString("utf8");
-  const out = `${hasHead ? SNIPPET_HEAD_ELLIPSIS : ""}${sliceText}${hasTail ? SNIPPET_TAIL_ELLIPSIS : ""}`;
-  if (Buffer.byteLength(out, "utf8") <= limit) {
+  const outBytes = (hasHead ? headBytes : 0) + (winEnd - winStart) + (hasTail ? tailBytes : 0);
+  if (outBytes <= limit) {
+    const sliceText = buf.subarray(winStart, winEnd).toString("utf8");
+    const out = `${hasHead ? SNIPPET_HEAD_ELLIPSIS : ""}${sliceText}${hasTail ? SNIPPET_TAIL_ELLIPSIS : ""}`;
     return {
       snippet: out,
       truncated: Boolean(hasHead || hasTail),
@@ -196,6 +340,19 @@ export function extractMatchCenteredSnippetWithMeta(body, queryList, maxBytes = 
       ? truncateUtf8Bytes(raw, limit - tailBytes) + SNIPPET_TAIL_ELLIPSIS
       : truncateUtf8Bytes(raw, limit);
   return { snippet: fallback, truncated: true, headTruncated: false, tailTruncated: true };
+}
+
+/**
+ * Extract a UTF-8-safe snippet centered around the densest query match in `body`
+ * along with explicit head/tail truncation metadata so callers can hoist a single
+ * expansion hint instead of repeating it per hit.
+ */
+export function extractMatchCenteredSnippetWithMeta(body, queryList, maxBytes = SNIPPET_MAX_BYTES) {
+  const raw = typeof body === "string" ? body : String(body || "");
+  if (!raw) return { snippet: "", truncated: false, headTruncated: false, tailTruncated: false };
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : SNIPPET_MAX_BYTES;
+  const preparedTerms = prepareSnippetTerms(queryList);
+  return extractMatchCenteredSnippetCore(raw, preparedTerms, limit, null, null);
 }
 
 /**
@@ -299,11 +456,12 @@ export class FtsMethods {
     if (!hasSources && !hasEvents) return;
     this._withWriteTx(() => {
       if (hasSources) {
-        this.db.prepare("UPDATE chunks SET session_id = ? WHERE " + match).run(sessionId, normWt);
-        this.db.prepare("UPDATE chunks_tri SET session_id = ? WHERE session_id = 'default' AND source_id IN (" + sources + ")").run(sessionId, normWt);
-        this.db.prepare("UPDATE sources SET session_id = ? WHERE " + match).run(sessionId, normWt);
+        this._stmt("UPDATE chunks SET session_id = ? WHERE " + match).run(sessionId, normWt);
+        this._stmt("UPDATE chunks_tri SET session_id = ? WHERE session_id = 'default' AND source_id IN (" + sources + ")").run(sessionId, normWt);
+        this._stmt("UPDATE sources SET session_id = ? WHERE " + match).run(sessionId, normWt);
+        this._bumpLocalWriteGen();
       }
-      this.db.prepare("UPDATE events SET session_id = ? WHERE " + match).run(sessionId, normWt);
+      this._stmt("UPDATE events SET session_id = ? WHERE " + match).run(sessionId, normWt);
     });
   }
 
@@ -547,18 +705,16 @@ export class FtsMethods {
 
     if (dedup === true && !sourceId && totalBytes > 0) {
       const wtMatch = worktreeMatchExpr("worktree");
-      const existing = this.db
-        .prepare(`
+      const existing = this._stmt(`
           SELECT id, label, bytes_total, chunk_count
           FROM sources
           WHERE session_id = ? AND ${wtMatch} AND content_hash = ?
           ORDER BY accessed_ts DESC
           LIMIT 1
-        `)
-        .get(sid, normWt, contentHash);
+        `).get(sid, normWt, contentHash);
       if (existing) {
         this._withBusyRetry(() => {
-          this.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(now, existing.id);
+          this._stmt("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(now, existing.id);
         });
         return {
           sourceId: existing.id,
@@ -571,6 +727,7 @@ export class FtsMethods {
       }
     }
 
+    const isFreshId = !sourceId;
     const id =
       sourceId ||
       `s_${now}_${process.pid.toString(36)}_${randomBytes(3).toString("hex")}_${(++this.sourceCounter).toString(36)}`;
@@ -580,27 +737,29 @@ export class FtsMethods {
     const detailedChunks = contentParts ? null : this.chunkContentDetailed(rawText, MAX_CHUNK_BYTES, chunkOptions);
     let chunkCount = detailedChunks?.length ?? 0;
 
-    const deleteOldChunks = this.db.prepare("DELETE FROM chunks WHERE source_id = ?");
-    const deleteOldChunksTri = this.db.prepare("DELETE FROM chunks_tri WHERE source_id = ?");
-    const insertSource = this.db.prepare(`
+    const deleteOldChunks = isFreshId ? null : this._stmt("DELETE FROM chunks WHERE source_id = ?");
+    const deleteOldChunksTri = isFreshId ? null : this._stmt("DELETE FROM chunks_tri WHERE source_id = ?");
+    const insertSource = this._stmt(`
       INSERT OR REPLACE INTO sources (
         id, session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts, content_hash
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
-    const insertChunk = this.db.prepare(`
+    const insertChunk = this._stmt(`
       INSERT INTO chunks (source_id, session_id, worktree, agent, ord, body, title)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
 
-    const insertChunkTri = this.db.prepare(`
+    const insertChunkTri = this._stmt(`
       INSERT INTO chunks_tri (source_id, session_id, ord, body)
       VALUES (?, ?, ?, ?)
     `);
 
     this._withWriteTx(() => {
-      deleteOldChunks.run(id);
-      deleteOldChunksTri.run(id);
+      if (!isFreshId) {
+        deleteOldChunks.run(id);
+        deleteOldChunksTri.run(id);
+      }
       insertSource.run(id, sid, wt, ag, k, lbl, totalBytes, chunkCount, now, isoDate, now, contentHash);
 
       let ord = 0;
@@ -619,6 +778,7 @@ export class FtsMethods {
       } else {
         insert(detailedChunks);
       }
+      this._bumpLocalWriteGen();
     });
 
     this.pruneStaleSources();
@@ -682,18 +842,16 @@ export class FtsMethods {
 
     if (dedup === true && !sourceId && totalBytes > 0) {
       const wtMatch = worktreeMatchExpr("worktree");
-      const existing = this.db
-        .prepare(`
+      const existing = this._stmt(`
           SELECT id, label, bytes_total, chunk_count
           FROM sources
           WHERE session_id = ? AND ${wtMatch} AND content_hash = ?
           ORDER BY accessed_ts DESC
           LIMIT 1
-        `)
-        .get(sid, normWt, contentHash);
+        `).get(sid, normWt, contentHash);
       if (existing) {
         this._withBusyRetry(() => {
-          this.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(now, existing.id);
+          this._stmt("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(now, existing.id);
         });
         return {
           sourceId: existing.id,
@@ -707,6 +865,7 @@ export class FtsMethods {
       }
     }
 
+    const isFreshId = !sourceId;
     const id =
       sourceId ||
       `s_${now}_${process.pid.toString(36)}_${randomBytes(3).toString("hex")}_${(++this.sourceCounter).toString(36)}`;
@@ -724,31 +883,34 @@ export class FtsMethods {
     }
     const chunkCount = detailedChunks.length;
 
-    const deleteOldChunks = this.db.prepare("DELETE FROM chunks WHERE source_id = ?");
-    const deleteOldChunksTri = this.db.prepare("DELETE FROM chunks_tri WHERE source_id = ?");
-    const insertSource = this.db.prepare(`
+    const deleteOldChunks = isFreshId ? null : this._stmt("DELETE FROM chunks WHERE source_id = ?");
+    const deleteOldChunksTri = isFreshId ? null : this._stmt("DELETE FROM chunks_tri WHERE source_id = ?");
+    const insertSource = this._stmt(`
       INSERT OR REPLACE INTO sources (
         id, session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts, content_hash
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    const insertChunk = this.db.prepare(`
+    const insertChunk = this._stmt(`
       INSERT INTO chunks (source_id, session_id, worktree, agent, ord, body, title)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
-    const insertChunkTri = this.db.prepare(`
+    const insertChunkTri = this._stmt(`
       INSERT INTO chunks_tri (source_id, session_id, ord, body)
       VALUES (?, ?, ?, ?)
     `);
 
     this._withWriteTx(() => {
-      deleteOldChunks.run(id);
-      deleteOldChunksTri.run(id);
+      if (!isFreshId) {
+        deleteOldChunks.run(id);
+        deleteOldChunksTri.run(id);
+      }
       insertSource.run(id, sid, wt, ag, k, lbl, totalBytes, chunkCount, now, isoDate, now, contentHash);
       for (let ord = 0; ord < chunkCount; ord++) {
         const ch = detailedChunks[ord];
         insertChunk.run(id, sid, wt, ag, ord, ch.body, ch.title || lbl);
         insertChunkTri.run(id, sid, ord, ch.body);
       }
+      this._bumpLocalWriteGen();
     });
 
     this.pruneStaleSources();
@@ -764,8 +926,109 @@ export class FtsMethods {
     };
   }
 
+  _getFtsMirror() {
+    if (!FtsMirrorClass) return null;
+    if (!this._ftsMirror) {
+      this._ftsMirror = new FtsMirrorClass(this);
+    }
+    return this._ftsMirror;
+  }
+
+  _resolveSessionFamilyCached(effSid, dv, tc) {
+    let cache = this._sessionFamilyCache;
+    if (!cache || cache.dv !== dv || cache.tc !== tc) {
+      cache = { dv, tc, map: new Map() };
+      this._sessionFamilyCache = cache;
+    }
+    let entry = cache.map.get(effSid);
+    if (!entry) {
+      const rootSid =
+        typeof this.resolveRootSessionId === "function" ? this.resolveRootSessionId(effSid) : effSid;
+      const familyIds =
+        typeof this.getSessionFamilyIds === "function" ? this.getSessionFamilyIds(rootSid) : [rootSid];
+      entry = { rootSid, familyIds };
+      cache.map.set(effSid, entry);
+    }
+    return entry;
+  }
+
   /** Search indexed chunks using BM25 + Trigram Reciprocal Rank Fusion */
-  search({
+  search(args) {
+    this.open();
+    const {
+      queries,
+      sourceId,
+      sessionId,
+      worktree,
+      scope = "session",
+      limit = 5,
+      offset = 0,
+      includeMemory = true,
+      sinceTs = null
+    } = args;
+
+    const queryList = Array.isArray(queries) ? queries : [queries];
+    const maxHits = Math.min(Math.max(1, Math.trunc(Number(limit)) || 5), 20);
+    const skipHits = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(Number(offset)) || 0));
+    const parsedSinceTs =
+      sinceTs !== null && sinceTs !== undefined && sinceTs !== "" && typeof sinceTs !== "boolean"
+        ? Number(sinceTs)
+        : NaN;
+    const effSinceTs = Number.isFinite(parsedSinceTs) && parsedSinceTs > 0 ? parsedSinceTs : null;
+    const effScope = scope === "all" ? "all" : scope === "worktree" ? "worktree" : "session";
+    const effSid = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : "default";
+    const effWorktree = typeof worktree === "string" && worktree.trim() ? worktree.trim() : "";
+    const isAnonSid = effSid === "default" || effSid.startsWith("workspace:");
+    const effWorktreeNorm =
+      effWorktree && (effScope === "worktree" || isAnonSid) ? normalizeWorktreePathForMatch(effWorktree) : "";
+    const allowMemory = includeMemory !== false;
+    const isMemSource = typeof sourceId === "string" && sourceId.startsWith("mem:");
+
+    const mirrorInst = this._getFtsMirror();
+    const mirror = mirrorInst ? mirrorInst.sync() : null;
+    if (mirror) {
+      const familyIds =
+        effScope === "session" && !isAnonSid
+          ? this._resolveSessionFamilyCached(effSid, mirror._dataVersion, mirror._totalChanges).familyIds
+          : [effSid];
+      const memorySessionIds =
+        allowMemory && (!sourceId || isMemSource) && effWorktree && mirror.hasMemoryChunks
+          ? computeWorkspaceMemorySessionIds(effWorktree)
+          : [];
+      const effectiveFamilyIds =
+        effScope === "session" && !isAnonSid && memorySessionIds.length > 0
+          ? Array.from(new Set([...familyIds, ...memorySessionIds]))
+          : familyIds;
+
+      const preparedTerms = prepareSnippetTerms(queryList);
+      const extractSnippetFn = (body, _qList, maxBytes, preLower, isAscii, preUtf8Buf) =>
+        extractMatchCenteredSnippetCore(body, preparedTerms, maxBytes, preLower, isAscii, preUtf8Buf);
+
+      const mirrorRes = mirror.search({
+        queryList,
+        maxHits,
+        skipHits,
+        sourceId,
+        effScope,
+        effSid,
+        isAnonSid,
+        effectiveFamilyIds,
+        effWorktreeNorm,
+        allowMemory,
+        memorySessionIds,
+        effSinceTs,
+        extractSnippetFn
+      });
+      if (mirrorRes !== null) {
+        return mirrorRes;
+      }
+    }
+
+    return this._searchSql(args);
+  }
+
+  /** Direct SQLite FTS5 search path (also used as prove-or-delegate fallback and differential oracle) */
+  _searchSql({
     queries,
     sourceId,
     sessionId,
@@ -972,12 +1235,12 @@ export class FtsMethods {
     const totalMatches = pageRows[0].totalMatches;
     const paginated = pageRows.filter((row) => row.sourceId !== null);
 
-    const lookupChunkByRowidStmt = this.db.prepare("SELECT body, title FROM chunks WHERE rowid = ? LIMIT 1");
-    const lookupTriByRowidStmt = this.db.prepare("SELECT body FROM chunks_tri WHERE rowid = ? LIMIT 1");
-    const lookupTitleStmt = this.db.prepare("SELECT title FROM chunks WHERE source_id = ? AND ord = ? LIMIT 1");
-    const touchSourceStmt = this.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?");
+    const lookupChunkByRowidStmt = this._stmt("SELECT body, title FROM chunks WHERE rowid = ? LIMIT 1");
+    const lookupTriByRowidStmt = this._stmt("SELECT body FROM chunks_tri WHERE rowid = ? LIMIT 1");
+    const lookupTitleStmt = this._stmt("SELECT title FROM chunks WHERE source_id = ? AND ord = ? LIMIT 1");
     const nowTs = Date.now();
     const touchedSources = new Set();
+    const preparedTerms = prepareSnippetTerms(queryList);
 
     const truncatedHits = [];
     const formatted = paginated.map((hit) => {
@@ -1004,9 +1267,21 @@ export class FtsMethods {
       }
       if (hit.sourceId && !touchedSources.has(hit.sourceId)) {
         touchedSources.add(hit.sourceId);
-        try { touchSourceStmt.run(nowTs, hit.sourceId); } catch {}
+        if (this._accessTouchQueue) {
+          this._accessTouchQueue.touch(hit.sourceId, nowTs);
+        } else {
+          try {
+            this._stmt("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(nowTs, hit.sourceId);
+          } catch {}
+        }
       }
-      const { snippet, truncated } = extractMatchCenteredSnippetWithMeta(hit.body || "", queryList, SNIPPET_MAX_BYTES);
+      const { snippet, truncated } = extractMatchCenteredSnippetCore(
+        hit.body || "",
+        preparedTerms,
+        SNIPPET_MAX_BYTES,
+        null,
+        null
+      );
       truncatedHits.push(Boolean(truncated));
       return {
         sourceId: hit.sourceId,
@@ -1052,7 +1327,7 @@ export class FtsMethods {
   }) {
     this.open();
     const now = new Date().toISOString();
-    const insert = this.db.prepare(`
+    const insert = this._stmt(`
       INSERT INTO events (
         session_id, worktree, agent, kind, tool, key, path, ok, exit_code, bytes, body, turn, sandbox_bytes, returned_bytes, execution_receipt, source_id, claim_fingerprint, claimed_conv, created_at, accessed_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -1116,22 +1391,22 @@ export class FtsMethods {
     const owner = this._resolveValidClaimOwner(sessionId);
     if (!owner) return;
 
-    const findPending = this.db.prepare(
+    const findPending = this._stmt(
       "SELECT seq, source_id FROM events WHERE execution_receipt = ? " +
       "AND (session_id = 'default' OR session_id GLOB 'workspace:*') " +
       "AND ((tool = 'ctx_execute' AND kind = 'execution') OR (tool = 'ctx_index' AND kind = 'index') OR (tool = 'ctx_batch' AND kind = 'batch'))"
     );
-    const claimEvent = this.db.prepare(
+    const claimEvent = this._stmt(
       "UPDATE events SET session_id = ?, execution_receipt = NULL WHERE seq = ? AND execution_receipt = ?"
     );
-    const claimSource = this.db.prepare(
+    const claimSource = this._stmt(
       "UPDATE sources SET session_id = ?, origin_session_id = COALESCE(origin_session_id, session_id) " +
       "WHERE id = ? AND (session_id = 'default' OR session_id GLOB 'workspace:*')"
     );
-    const claimChunks = this.db.prepare(
+    const claimChunks = this._stmt(
       "UPDATE chunks SET session_id = ? WHERE source_id = ? AND (session_id = 'default' OR session_id GLOB 'workspace:*')"
     );
-    const claimChunksTri = this.db.prepare(
+    const claimChunksTri = this._stmt(
       "UPDATE chunks_tri SET session_id = ? WHERE source_id = ? AND (session_id = 'default' OR session_id GLOB 'workspace:*')"
     );
 
@@ -1145,6 +1420,7 @@ export class FtsMethods {
           claimSource.run(owner, row.source_id);
           claimChunks.run(owner, row.source_id);
           claimChunksTri.run(owner, row.source_id);
+          this._bumpLocalWriteGen();
         }
       });
     }
@@ -1481,9 +1757,7 @@ export class FtsMethods {
   getSourceChunks(sourceId) {
     this.open();
     if (!sourceId) return [];
-    return this.db
-      .prepare("SELECT ord, body, title FROM chunks WHERE source_id = ? ORDER BY ord ASC")
-      .all(sourceId);
+    return this._stmt("SELECT ord, body, title FROM chunks WHERE source_id = ? ORDER BY ord ASC").all(sourceId);
   }
 
   /**
@@ -1507,11 +1781,9 @@ export class FtsMethods {
     const rawCtx = Number(contextChunks);
     const effCtx = Number.isFinite(rawCtx) ? Math.min(3, Math.max(0, Math.trunc(rawCtx))) : 0;
 
-    const src = this.db
-      .prepare(
-        "SELECT id, session_id, origin_session_id, worktree, kind, label, bytes_total, chunk_count, created_at FROM sources WHERE id = ? LIMIT 1"
-      )
-      .get(sidClean);
+    const src = this._stmt(
+      "SELECT id, session_id, origin_session_id, worktree, kind, label, bytes_total, chunk_count, created_at FROM sources WHERE id = ? LIMIT 1"
+    ).get(sidClean);
     if (!src) return null;
 
     const allowMemory = includeMemory !== false;
@@ -1558,7 +1830,7 @@ export class FtsMethods {
 
     const totalChunks = Number(src.chunk_count) || 0;
     try {
-      this.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(Date.now(), src.id);
+      this._stmt("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(Date.now(), src.id);
     } catch {}
 
     if (totalChunks <= 0 || rawOrd >= totalChunks) {
@@ -1578,11 +1850,9 @@ export class FtsMethods {
 
     const startOrd = Math.max(0, rawOrd - effCtx);
     const endOrd = Math.min(totalChunks - 1, rawOrd + effCtx);
-    const rows = this.db
-      .prepare(
-        "SELECT ord, body, title FROM chunks WHERE source_id = ? AND ord >= ? AND ord <= ? ORDER BY ord ASC"
-      )
-      .all(src.id, startOrd, endOrd);
+    const rows = this._stmt(
+      "SELECT ord, body, title FROM chunks WHERE source_id = ? AND ord >= ? AND ord <= ? ORDER BY ord ASC"
+    ).all(src.id, startOrd, endOrd);
 
     return {
       sourceId: src.id,
