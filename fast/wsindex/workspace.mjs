@@ -148,10 +148,9 @@ export class Workspace {
    * @param {string} root absolute directory, as the tool received it
    * @param {Set<string>} walkIgnoreDirs directory names the Node file walker never enters
    */
-  constructor(root, walkIgnoreDirs, isSearchBusy = () => false) {
+  constructor(root, walkIgnoreDirs) {
     this.root = root;
     this.walkIgnoreDirs = walkIgnoreDirs;
-    this.isSearchBusy = isSearchBusy;
     this.rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
     this.rootPrefixLower = this.rootPrefix.toLowerCase();
     /** "building" | "live" | "stale" | "dead" */
@@ -196,18 +195,9 @@ export class Workspace {
     this.activeWorker = null;
     this.activeChildren = new Set();
     this._buildDataReady = null;
-    this.smallPass1Ok = false;
-    this._stage1Promise = null;
-    this._stage1Resolve = null;
     this.tokensReady = true;
-    this.stage2Timer = null;
     this.stage2Promise = null;
     this._stage2Resolve = null;
-    this._stage2Nudge = null;
-    this._waitingPass2 = false;
-    this._pass2Nudge = null;
-    this._pass2Timer = null;
-    this._settledWaiters = 0;
     // ripgrep file sets
     this.rgGen = 0;
     this.rgTrusted = true;
@@ -250,10 +240,6 @@ export class Workspace {
   die(reason) {
     this.state = "dead";
     this.deadReason = reason;
-    this.smallPass1Ok = false;
-    const resolveStage1 = this._stage1Resolve;
-    this._stage1Resolve = null;
-    this._stage1Promise = null;
     this.cancelStage2();
     for (const child of this.activeChildren) {
       try {
@@ -263,35 +249,15 @@ export class Workspace {
     this.activeChildren.clear();
     this.releaseContent();
     this.closeWatchers();
-    if (resolveStage1) resolveStage1();
     return undefined;
   }
 
   cancelStage2() {
-    if (this._pass2Timer) {
-      clearTimeout(this._pass2Timer);
-      this._pass2Timer = null;
-    }
-    this._waitingPass2 = false;
-    this._pass2Nudge = null;
-    if (this.stage2Timer) {
-      clearTimeout(this.stage2Timer);
-      this.stage2Timer = null;
-    }
-    this._stage2Nudge = null;
     this.stage2Promise = null;
     const resolveStage2 = this._stage2Resolve;
     this._stage2Resolve = null;
     this.terminateWorker();
     if (resolveStage2) resolveStage2();
-  }
-
-  nudgePass2() {
-    if (this._pass2Nudge) this._pass2Nudge();
-  }
-
-  nudgeStage2() {
-    if (this._stage2Nudge) this._stage2Nudge();
   }
 
   terminateWorker() {
@@ -419,45 +385,27 @@ export class Workspace {
   }
 
   /**
-   * @param {{waitRg?: boolean, waitSmallMs?: number, waitRgMs?: number}} [opts]
+   * @param {{waitRg?: boolean, waitRgMs?: number}} [opts]
    * @returns {Promise<Workspace | null>} this, valid until the caller next yields to the event loop
    */
-  async view({ waitRg = true, waitSmallMs = 0, waitRgMs = 80 } = {}) {
+  async view({ waitRg = true, waitRgMs = 80 } = {}) {
     if (this.state === "dead") return null;
     if (this.state === "building" && this.buildPromise) {
-      if (waitSmallMs > 0 && this.smallPass1Ok && this._stage1Promise) {
-        this.waiters += 1;
-        let timer;
-        try {
-          await Promise.race([
-            this._stage1Promise,
-            new Promise((resolve) => {
-              timer = setTimeout(resolve, waitSmallMs);
-              timer.unref();
-            })
-          ]);
-        } finally {
-          clearTimeout(timer);
-          this.waiters -= 1;
-        }
-      }
-      if (this.state === "building" && this.buildPromise) {
-        if (this.coldDeadline === 0) return null;
-        const left = this.coldDeadline - Date.now();
-        if (left <= 0) return null;
-        this.waiters += 1;
-        let timer;
-        try {
-          await Promise.race([
-            this.buildPromise,
-            new Promise((resolve) => {
-              timer = setTimeout(resolve, left);
-            })
-          ]);
-        } finally {
-          clearTimeout(timer);
-          this.waiters -= 1;
-        }
+      if (this.coldDeadline === 0) return null;
+      const left = this.coldDeadline - Date.now();
+      if (left <= 0) return null;
+      this.waiters += 1;
+      let timer;
+      try {
+        await Promise.race([
+          this.buildPromise,
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, left);
+          })
+        ]);
+      } finally {
+        clearTimeout(timer);
+        this.waiters -= 1;
       }
     }
     if (this.state === "stale" && !this.busy) {
@@ -606,20 +554,6 @@ export class Workspace {
 
   /** Offloads cold initial Pass 1 + Stage 1 build to a worker, then upgrades tokens in Stage 2. */
   async buildInWorker() {
-    this.smallPass1Ok = false;
-    let resolveStage1;
-    this._stage1Promise = new Promise((resolve) => {
-      resolveStage1 = resolve;
-    });
-    this._stage1Resolve = resolveStage1;
-    const resolveStage1Wait = () => {
-      this.smallPass1Ok = false;
-      if (this._stage1Resolve === resolveStage1) {
-        this._stage1Resolve = null;
-        this._stage1Promise = null;
-        resolveStage1();
-      }
-    };
     let resolveDataReady;
     this._buildDataReady = new Promise((resolve) => {
       resolveDataReady = resolve;
@@ -627,39 +561,19 @@ export class Workspace {
     this.rgGen += 1;
     let prefetchScope = null;
     let stage2Armed = false;
-    let sawPass1Large = false;
     let worker = null;
     let stage1Settled = false;
     let workerEnded = false;
     let onStage2Msg = null;
     let onStage2End = null;
     let pendingStage2Msg = null;
-    const clearPass2Wait = () => {
-      this._waitingPass2 = false;
-      this._pass2Nudge = null;
-      if (this._pass2Timer) {
-        clearTimeout(this._pass2Timer);
-        this._pass2Timer = null;
-      }
-    };
     try {
       const snapResult = await new Promise((resolve) => {
         const finishStage1 = (outcome) => {
           if (stage1Settled) return;
           stage1Settled = true;
-          clearPass2Wait();
           this.terminateWorker();
           resolve(outcome);
-        };
-        const sendStartPass2 = () => {
-          if (!this._waitingPass2) return;
-          clearPass2Wait();
-          if (stage1Settled || this.state === "dead" || this.activeWorker !== worker) return;
-          try {
-            worker.postMessage({ type: "start-pass2" });
-          } catch {
-            finishStage1({ status: "fallback" });
-          }
         };
         try {
           worker = new Worker(new URL("./build-worker.mjs", import.meta.url), {
@@ -675,20 +589,7 @@ export class Workspace {
         worker.on("message", (msg) => {
           if (!msg || typeof msg !== "object") return;
           if (!stage1Settled) {
-            if (msg.type === "pass1-large") {
-              sawPass1Large = true;
-              this._waitingPass2 = true;
-              if (this._settledWaiters > 0 || !this.isSearchBusy()) {
-                sendStartPass2();
-              } else {
-                this._pass2Nudge = sendStartPass2;
-                this._pass2Timer = setTimeout(sendStartPass2, 1500);
-                this._pass2Timer.unref();
-              }
-              return;
-            }
             if (msg.type === "pass1-ok") {
-              if (!sawPass1Large && !this._waitingPass2) this.smallPass1Ok = true;
               if (this.prefetchRg && this.state !== "dead") {
                 const spec = this.scopeSpec(this.root, null, undefined);
                 this.rgScope(spec.key, spec.args, this.root);
@@ -702,7 +603,6 @@ export class Workspace {
             }
             if (msg.type === "stage1") {
               stage1Settled = true;
-              clearPass2Wait();
               resolve({ status: "stage1", snap: msg });
               return;
             }
@@ -750,7 +650,6 @@ export class Workspace {
       this.state = "live";
       this.stats.builds += 1;
       const expectedBuild = this.stats.builds;
-      resolveStage1Wait();
       resolveDataReady();
       this._buildDataReady = null;
 
@@ -763,11 +662,6 @@ export class Workspace {
       const finishStage2 = () => {
         if (stage2Done) return;
         stage2Done = true;
-        if (this.stage2Timer) {
-          clearTimeout(this.stage2Timer);
-          this.stage2Timer = null;
-        }
-        this._stage2Nudge = null;
         if (this._stage2Resolve === resolveStage2) this._stage2Resolve = null;
         this.stage2Promise = null;
         if (this.activeWorker === worker) this.terminateWorker();
@@ -816,7 +710,6 @@ export class Workspace {
       throw err;
     } finally {
       if (!stage2Armed) this.terminateWorker();
-      resolveStage1Wait();
       resolveDataReady();
       this._buildDataReady = null;
     }

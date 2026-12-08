@@ -1,9 +1,7 @@
 // Off-main-thread two-stage cold workspace index builder for fast/wsindex/workspace.mjs.
 // Pass 1 walks directory metadata only and aborts with { type: "dead", reason } before reading
-// any file bytes if limits or case-collisions are hit. On Pass 1 success, small/medium roots emit
-// { type: "pass1-ok" } and proceed directly through Stage 1 + Stage 2; large roots emit
-// { type: "pass1-large", files, bytes } and wait for { type: "start-pass2" } so Call 1 disk I/O
-// finishes uncontested before Pass 2 reads files or ripgrep enumerates paths.
+// any file bytes if limits or case-collisions are hit. On Pass 1 success, it posts
+// { type: "pass1-ok" } and proceeds directly through Stage 1 + Stage 2.
 // Stage 1 reads files, classifies them, builds line tables and trigram blooms into a shared
 // SharedArrayBuffer (without token indexing), and posts { type: "stage1", ... }.
 // Stage 2 immediately builds the zero-copy flat TypedArray token + trigram inverted index from
@@ -19,8 +17,6 @@ const MAX_FILES = 20000;
 const MAX_DIRS = 8000;
 const MAX_INDEXED_BYTES = 48 * 1024 * 1024;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const LARGE_PASS2_FILES = 600;
-const LARGE_PASS2_BYTES = 16 * 1024 * 1024;
 const MAX_TOKEN_BYTES = 4096;
 
 const PRUNED = new Set([
@@ -586,30 +582,8 @@ function run() {
   for (let i = 0; i < toLoad.length; i++) {
     if (toLoad[i].alive) liveFiles.push(toLoad[i]);
   }
-  const isLarge = liveFiles.length > LARGE_PASS2_FILES || budgetBytes > LARGE_PASS2_BYTES;
-  if (!isLarge) {
-    parentPort.postMessage({ type: "pass1-ok" });
-    finishBuild(liveFiles, dirsList, gitPointerDirs);
-    return;
-  }
-
-  parentPort.postMessage({ type: "pass1-large", files: liveFiles.length, bytes: budgetBytes });
-  parentPort.on("message", (msg) => {
-    if (!msg || typeof msg !== "object") return;
-    if (msg.type === "stop") {
-      process.exit(0);
-    }
-    if (msg.type === "start-pass2") {
-      parentPort.removeAllListeners("message");
-      parentPort.postMessage({ type: "pass1-ok" });
-      try {
-        finishBuild(liveFiles, dirsList, gitPointerDirs);
-      } catch (err) {
-        parentPort.postMessage({ type: "error", message: err?.message ?? String(err) });
-        parentPort.close();
-      }
-    }
-  });
+  parentPort.postMessage({ type: "pass1-ok" });
+  finishBuild(liveFiles, dirsList, gitPointerDirs);
 }
 
 if (parentPort) {

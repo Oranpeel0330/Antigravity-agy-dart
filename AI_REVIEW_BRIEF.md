@@ -5,7 +5,7 @@
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 109 个（合计 160,937 行） · 测试套件 130 个 / 924 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 109 个（合计 160,838 行） · 测试套件 130 个 / 924 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -172,12 +172,12 @@ flowchart TB
 
 | 文件 | 行数 | 核心职责与关键导出 |
 | :--- | ---: | :--- |
-| `fast/mcp-server.mjs` | 7,802 | `agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 监视一致内存索引与工作区指纹缓存 |
+| `fast/mcp-server.mjs` | 7,801 | `agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 监视一致内存索引与工作区指纹缓存 |
 | `fast/search-shape.mjs` | 255 | 受闭正则语法分析、字面量提取与查询降级判定器（无法证明等价的查询自动委派 `rg`） |
-| `fast/workspace-index.mjs` | 128 | 监视一致工作区内存索引门面（最多 4 工作区 LRU、同步写入失效 `invalidatePaths` 与 `disposeWorkspaceIndex`） |
-| `fast/wsindex/workspace.mjs` | 1,999 | 工作区文件集与 `fs.watch` 状态机（复用 `rg --files` 真值、`GenGuard` 世代防护、`DvBeforeContent` 屏障与溢出重建） |
-| `fast/wsindex/build-worker.mjs` | 622 | 后台 `node:worker_threads` 冷启动索引构建器（Pass 1 元数据预扫与预算熔断、Pass 2 读档分类及行表/Bloom/词表 TypedArray 零拷贝回传） |
-| `fast/wsindex/query.mjs` | 635 | 词表与 Trigram-over-Lexicon 倒排检索、SIMD `Buffer.indexOf` 行确认与 `read_slices` 零拷贝视图读取 |
+| `fast/workspace-index.mjs` | 109 | 监视一致工作区内存索引门面（最多 4 工作区 LRU、同步写入失效 `invalidatePaths` 与 `disposeWorkspaceIndex`） |
+| `fast/wsindex/workspace.mjs` | 1,892 | 工作区文件集与 `fs.watch` 状态机（复用 `rg --files` 真值、`GenGuard` 世代防护、`DvBeforeContent` 屏障与溢出重建） |
+| `fast/wsindex/build-worker.mjs` | 596 | 后台 `node:worker_threads` 冷启动索引构建器（Pass 1 元数据预扫与预算熔断、Pass 2 读档分类及行表/Bloom/词表 TypedArray 零拷贝回传） |
+| `fast/wsindex/query.mjs` | 689 | 词表与 Trigram-over-Lexicon 倒排检索、SIMD `Buffer.indexOf` 行确认与 `read_slices` 零拷贝视图读取 |
 | `fast/wsindex/rg-dialect.mjs` | 304 | `rg` 标志对齐、敏感/忽略路径过滤与 `glob`/`fuzzy` 路径匹配方言模块 |
 | `fast/benchmark.mjs` | 1,863 | 离线轨迹基准 CLI（devtools）：`analyze`、`compare`、`cache`、`cache simulate` |
 | `fast/session-start.mjs` | 817 | 上游工作区结构与 Git 状态快照生成器（由 `hooks/session-start.mjs` 封装调用，已禁自动更新） |

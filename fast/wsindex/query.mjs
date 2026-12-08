@@ -291,11 +291,64 @@ function indexOfAsciiFold(buf, lowerNeedle, from) {
   const nLen = lowerNeedle.length;
   const limit = buf.length - nLen;
   if (nLen === 0 || from > limit) return -1;
+  // Prefer a non-letter ASCII anchor byte (case-invariant) so Buffer.indexOf uses C++ SIMD memchr.
+  let anchorOff = -1;
+  let anchorByte = -1;
+  for (let k = 0; k < nLen; k++) {
+    const b = lowerNeedle[k];
+    if (b < 97 || b > 122) {
+      if (b !== 32 && b !== 9 && b !== 95) {
+        anchorOff = k;
+        anchorByte = b;
+        break;
+      }
+      if (anchorOff === -1) {
+        anchorOff = k;
+        anchorByte = b;
+      }
+    }
+  }
+  if (anchorOff !== -1) {
+    let searchFrom = from + anchorOff;
+    for (;;) {
+      const pos = buf.indexOf(anchorByte, searchFrom);
+      if (pos === -1) return -1;
+      const start = pos - anchorOff;
+      if (start > limit) return -1;
+      let ok = true;
+      for (let k = 0; k < nLen; k++) {
+        if (k === anchorOff) continue;
+        let ck = buf[start + k];
+        if (ck >= 65 && ck <= 90) ck += 32;
+        if (ck !== lowerNeedle[k]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return start;
+      searchFrom = pos + 1;
+    }
+  }
+  // All-letter ASCII needle: track two SIMD cursors (lowercase and uppercase first byte).
   const b0 = lowerNeedle[0];
-  const b0Alt = b0 >= 97 && b0 <= 122 ? b0 - 32 : b0;
-  for (let i = from; i <= limit; i++) {
-    const c0 = buf[i];
-    if (c0 !== b0 && c0 !== b0Alt) continue;
+  const b0Alt = b0 - 32;
+  let pLo = buf.indexOf(b0, from);
+  let pHi = buf.indexOf(b0Alt, from);
+  for (;;) {
+    let i;
+    let hitLo;
+    if (pLo === -1) {
+      if (pHi === -1) return -1;
+      i = pHi;
+      hitLo = false;
+    } else if (pHi === -1 || pLo < pHi) {
+      i = pLo;
+      hitLo = true;
+    } else {
+      i = pHi;
+      hitLo = false;
+    }
+    if (i > limit) return -1;
     let ok = true;
     for (let k = 1; k < nLen; k++) {
       let ck = buf[i + k];
@@ -306,8 +359,9 @@ function indexOfAsciiFold(buf, lowerNeedle, from) {
       }
     }
     if (ok) return i;
+    if (hitLo) pLo = buf.indexOf(b0, i + 1);
+    else pHi = buf.indexOf(b0Alt, i + 1);
   }
-  return -1;
 }
 
 /** Line numbers of `rec` holding `needle`, found by scanning its bytes. */

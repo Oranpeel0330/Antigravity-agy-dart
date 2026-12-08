@@ -69,18 +69,18 @@ const IS_INSTALLED_FAST_PLUGIN_COPY = !fsSyncNode.existsSync(pathNodeTop.join(FA
 const INSTALLED_PLUGIN_PATH_RE =
   /\/(?:\.gemini\/(?:config|antigravity)\/plugins|\.agents\/plugins|\.t3\/userdata\/providers\/antigravity\/[^/]+\/(?:\.gemini\/config\/)?plugins)\/agy-dart(?:\/|$)/i;
 // Watch-coherent workspace index (fast/workspace-index.mjs). It is imported lazily after the first
-// search call (never at startup, never by read_slices), and every failure falls back to the code paths below.
+// search call finishes (never at startup, never during Call 1, never by read_slices), and every
+// failure falls back to the code paths below.
 let wsIndexMod = null;
 let wsIndexLoading = null;
-const coldIndexRoots = new Set();
-let coldBuildScheduled = false;
+const coldIndexRoots = new Map();
 let batchSearchInFlight = 0;
-let largeBuildResumeTimer = null;
+let idleBuildTimer = null;
 
-function clearLargeBuildResumeTimer() {
-  if (largeBuildResumeTimer) {
-    clearTimeout(largeBuildResumeTimer);
-    largeBuildResumeTimer = null;
+function clearIdleBuildTimer() {
+  if (idleBuildTimer) {
+    clearTimeout(idleBuildTimer);
+    idleBuildTimer = null;
   }
 }
 
@@ -94,7 +94,7 @@ async function coherentViewFor(baseCwd, { peek = false } = {}) {
         walkIgnoreDirs: DEFAULT_IGNORE_DIRS,
         peek: "live"
       });
-      return liveHandle ? await liveHandle.view({ waitRg: false, waitSmallMs: 0 }) : null;
+      return liveHandle ? await liveHandle.view({ waitRg: false }) : null;
     }
     if (wsIndexMod) {
       const known = wsIndexMod.acquireWorkspace(baseCwd, {
@@ -103,10 +103,7 @@ async function coherentViewFor(baseCwd, { peek = false } = {}) {
       });
       if (known) {
         const st = known.state();
-        if (st === "live") return await known.view({ waitRg: true, waitRgMs: 80 });
-        if (st === "building" && known.isSmallBuilding()) {
-          return await known.view({ waitSmallMs: 60, waitRg: true, waitRgMs: 80 });
-        }
+        if (st === "live") return await known.view({ waitRg: true, waitRgMs: 40 });
         if (st === "stale") {
           known.view().catch(() => {});
           return null;
@@ -114,13 +111,15 @@ async function coherentViewFor(baseCwd, { peek = false } = {}) {
         return null;
       }
     }
-    // Cold root: return null immediately so Call 1 launches ripgrep/Node walk with zero delay,
-    // while scheduling off-main-thread Worker build on the next event-loop turn.
-    if (!coldIndexRoots.has(baseCwd)) {
-      if (coldIndexRoots.size >= 4) coldIndexRoots.delete(coldIndexRoots.values().next().value);
-      coldIndexRoots.add(baseCwd);
+    // Cold root: record burst count and return null immediately so Call 1 (and 0 ms burst Call 2)
+    // runs ripgrep/Node walk with zero Worker contention.
+    const prevBurst = coldIndexRoots.get(baseCwd) || 0;
+    if (prevBurst > 0) {
+      coldIndexRoots.delete(baseCwd);
+    } else if (coldIndexRoots.size >= 4) {
+      coldIndexRoots.delete(coldIndexRoots.keys().next().value);
     }
-    scheduleColdIndexBuilds();
+    coldIndexRoots.set(baseCwd, prevBurst + 1);
     return null;
   } catch {
     return null;
@@ -133,9 +132,6 @@ function ensureWsIndexModule() {
   wsIndexLoading ??= import("./workspace-index.mjs").then(
     (mod) => {
       wsIndexMod = mod;
-      try {
-        mod.acquireWorkspace?.setSearchBusy?.(batchSearchInFlight > 0);
-      } catch {}
       return mod;
     },
     () => (wsIndexMod = false)
@@ -143,29 +139,25 @@ function ensureWsIndexModule() {
   return wsIndexLoading;
 }
 
-function scheduleColdIndexBuilds() {
-  if (coldBuildScheduled || coldIndexRoots.size === 0) return;
+function flushColdIndexBuilds({ force = false } = {}) {
+  idleBuildTimer = null;
+  if ((!force && batchSearchInFlight > 0) || coldIndexRoots.size === 0) return;
   if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") {
     coldIndexRoots.clear();
     return;
   }
-  coldBuildScheduled = true;
-  setImmediate(() => {
-    coldBuildScheduled = false;
-    if (coldIndexRoots.size === 0) return;
-    const roots = [...coldIndexRoots];
-    coldIndexRoots.clear();
-    ensureWsIndexModule()
-      .then((mod) => {
-        if (!mod) return;
-        for (const r of roots) {
-          try {
-            mod.acquireWorkspace(r, { walkIgnoreDirs: DEFAULT_IGNORE_DIRS, waitForBuild: false });
-          } catch {}
-        }
-      })
-      .catch(() => {});
-  });
+  const roots = [...coldIndexRoots.keys()];
+  coldIndexRoots.clear();
+  ensureWsIndexModule()
+    .then((mod) => {
+      if (!mod) return;
+      for (const r of roots) {
+        try {
+          mod.acquireWorkspace(r, { walkIgnoreDirs: DEFAULT_IGNORE_DIRS, waitForBuild: false });
+        } catch {}
+      }
+    })
+    .catch(() => {});
 }
 function noteWorkspaceWrites(absPaths) {
   if (!wsIndexMod) return;
@@ -368,7 +360,8 @@ var McpStdioServer = class {
     if (typeof fn === "function") this.extraCloseCallbacks.push(fn);
   }
   closeResources() {
-    clearLargeBuildResumeTimer();
+    clearIdleBuildTimer();
+    coldIndexRoots.clear();
     if (wsIndexMod) {
       try {
         wsIndexMod.closeAllWorkspaces();
@@ -1874,8 +1867,8 @@ function isLikelyBinary(buf) {
   return false;
 }
 const strictUtf8PreserveBomDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-async function readTextFile(filePath, maxBytes = 10 * 1024 * 1024, { strictUtf8 = false } = {}) {
-  const stat = await fs.stat(filePath);
+async function readTextFile(filePath, maxBytes = 10 * 1024 * 1024, { strictUtf8 = false, existingStat = null, skipEolCount = false } = {}) {
+  const stat = existingStat ?? await fs.stat(filePath);
   if (!stat.isFile()) {
     throw new Error(`Not a regular file: ${filePath}`);
   }
@@ -1905,10 +1898,12 @@ async function readTextFile(filePath, maxBytes = 10 * 1024 * 1024, { strictUtf8 
   }
   let crlfCount = 0;
   let lfCount = 0;
-  for (let i = 0; i < content.length; i++) {
-    if (content[i] === "\n") {
-      if (i > 0 && content[i - 1] === "\r") crlfCount++;
-      else lfCount++;
+  if (!skipEolCount) {
+    for (let i = 0; i < content.length; i++) {
+      if (content[i] === "\n") {
+        if (i > 0 && content[i - 1] === "\r") crlfCount++;
+        else lfCount++;
+      }
     }
   }
   const eol = crlfCount > lfCount ? "\r\n" : "\n";
@@ -5842,28 +5837,26 @@ async function runBatchSearchFromIndex(input, options, queriesList, baseCwd) {
   };
 }
 async function runBatchSearch(input, options = {}) {
-  clearLargeBuildResumeTimer();
+  clearIdleBuildTimer();
   batchSearchInFlight += 1;
-  if (batchSearchInFlight === 1 && wsIndexMod) {
-    try {
-      wsIndexMod.acquireWorkspace?.setSearchBusy?.(true);
-    } catch {}
-  }
   try {
     return await runBatchSearchImpl(input, options);
   } finally {
     batchSearchInFlight -= 1;
-    if (batchSearchInFlight === 0 && wsIndexMod) {
-      largeBuildResumeTimer = setTimeout(() => {
-        largeBuildResumeTimer = null;
-        if (batchSearchInFlight === 0 && wsIndexMod) {
-          try {
-            wsIndexMod.acquireWorkspace?.setSearchBusy?.(false);
-            wsIndexMod.acquireWorkspace?.resumePendingLargeBuilds?.();
-          } catch {}
+    if (batchSearchInFlight === 0 && coldIndexRoots.size > 0) {
+      let hasBurst = false;
+      for (const count of coldIndexRoots.values()) {
+        if (count >= 2) {
+          hasBurst = true;
+          break;
         }
-      }, 15);
-      largeBuildResumeTimer.unref?.();
+      }
+      if (hasBurst) {
+        setImmediate(() => flushColdIndexBuilds({ force: true })).unref?.();
+      } else {
+        idleBuildTimer = setTimeout(flushColdIndexBuilds, 35);
+        idleBuildTimer.unref?.();
+      }
     }
   }
 }
@@ -6510,20 +6503,23 @@ async function runReadSlices(input, options = {}) {
       return cachedInCall;
     }
     if (useSliceCache) {
-      const stat = existingStat ?? await fs.stat(absPath);
-      if (!stat.isFile()) {
-        throw new Error(`Not a regular file: ${absPath}`);
-      }
       const crossCached = SLICE_LINES_CACHE.get(key);
-      if (crossCached && crossCached.mtimeMs === stat.mtimeMs && crossCached.size === stat.size) {
-        SLICE_LINES_CACHE.delete(key);
-        SLICE_LINES_CACHE.set(key, crossCached);
-        const entry2 = { lines: crossCached.lines, size: crossCached.size, mtimeMs: crossCached.mtimeMs };
-        fileCache.set(key, entry2);
-        return entry2;
+      if (crossCached) {
+        const stat = existingStat ?? await fs.stat(absPath);
+        if (!stat.isFile()) {
+          throw new Error(`Not a regular file: ${absPath}`);
+        }
+        if (crossCached.mtimeMs === stat.mtimeMs && crossCached.size === stat.size) {
+          SLICE_LINES_CACHE.delete(key);
+          SLICE_LINES_CACHE.set(key, crossCached);
+          const entry2 = { lines: crossCached.lines, size: crossCached.size, mtimeMs: crossCached.mtimeMs };
+          fileCache.set(key, entry2);
+          return entry2;
+        }
+        existingStat = stat;
       }
     }
-    const data = await readTextFile(absPath);
+    const data = await readTextFile(absPath, 10 * 1024 * 1024, { existingStat, skipEolCount: true });
     const lines = data.content.replace(/\r\n/g, "\n").split("\n");
     const entry = { lines, size: data.size, mtimeMs: data.mtimeMs };
     fileCache.set(key, entry);
@@ -6941,6 +6937,8 @@ function readSlicesFromView(view, outlines, slices, baseCwd, maxChars, denySensi
 import { promises as fs4 } from "node:fs";
 function escapedTextBytes(text) {
   const len = text.length;
+  if (len === 0) return 0;
+  if (len <= 4096) return Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
   let bytes = 0;
   for (let i = 0; i < len; i++) {
     const c = text.charCodeAt(i);
@@ -7775,7 +7773,8 @@ if (isDirectFastRun) {
   main();
 }
 function closeFastResources() {
-  clearLargeBuildResumeTimer();
+  clearIdleBuildTimer();
+  coldIndexRoots.clear();
   closeOutlineDbStore();
   closeFastTelemetryStore();
 }

@@ -807,8 +807,13 @@ test("cold-start policy: read_slices never triggers build, first batch_search st
   );
   assert.equal(r1.isError, false);
   assert.equal(probe1.answered, undefined, "first batch_search on cold root should take unindexed path");
+  assert.equal(
+    wsIndex.acquireWorkspace(root, { walkIgnoreDirs: new Set(), peek: "known" }),
+    null,
+    "Call 1 must not start Worker build during Call 1"
+  );
 
-  // 3. Yield until the off-main-thread background build registers and finishes
+  // 3. Yield until the 15 ms idle timer registers and finishes the background Worker build
   let handle = null;
   for (let i = 0; i < 100 && !handle; i++) {
     await new Promise((r) => setTimeout(r, 15));
@@ -833,4 +838,44 @@ test("cold-start policy: read_slices never triggers build, first batch_search st
   );
   assert.equal(rRead2.isError, false);
   if (INDEXED) assert.equal(readProbe2.answered, true, "read_slices must borrow the live index once built");
+
+  // 5. 0 ms burst Call 2 cancels the 15 ms idle timer, runs unindexed with zero contention,
+  //    then flushes immediately after Call 2 so Call 3 hits the live index.
+  const burstRoot = makeRoot({ "burst.js": "export const burstToken = 123;\n" });
+  const burstProbe1 = {};
+  const b1 = await fast.runBatchSearch(
+    { cwd: burstRoot, queries: [{ type: "text", pattern: "burstToken" }] },
+    { forceNodeFallback: true, _indexProbe: burstProbe1 }
+  );
+  assert.equal(b1.isError, false);
+  assert.equal(burstProbe1.answered, undefined);
+
+  const burstProbe2 = {};
+  const b2 = await fast.runBatchSearch(
+    { cwd: burstRoot, queries: [{ type: "text", pattern: "burstToken" }] },
+    { forceNodeFallback: true, _indexProbe: burstProbe2 }
+  );
+  assert.equal(b2.isError, false);
+  assert.equal(burstProbe2.answered, undefined, "0 ms burst Call 2 must run unindexed without blocking");
+  assert.equal(
+    wsIndex.acquireWorkspace(burstRoot, { walkIgnoreDirs: new Set(), peek: "known" }),
+    null,
+    "0 ms burst Call 2 must not start Worker until after Call 2 completes"
+  );
+
+  let burstHandle = null;
+  for (let i = 0; i < 100 && !burstHandle; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+    burstHandle = wsIndex.acquireWorkspace(burstRoot, { walkIgnoreDirs: new Set(), peek: "known" });
+  }
+  assert.ok(burstHandle, "burst Call 2 completion must trigger immediate background Worker build");
+  await burstHandle.settled();
+
+  const burstProbe3 = {};
+  const b3 = await fast.runBatchSearch(
+    { cwd: burstRoot, queries: [{ type: "text", pattern: "burstToken" }] },
+    { forceNodeFallback: true, _indexProbe: burstProbe3 }
+  );
+  assert.equal(b3.isError, false);
+  if (INDEXED) assert.deepEqual(burstProbe3.answered, [true], "Call 3 after burst flush must hit live index");
 });
