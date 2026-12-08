@@ -82,13 +82,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.6/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.7/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.6/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.7/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -96,13 +96,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.6 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.7 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.6 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -177,6 +177,11 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.21.7
+
+- **主题与 8 套配色跨重开/重启/更新持久化（零白闪恢复）**：将仪表盘深浅色模式（`auto | light | mocha`）与全部 8 套配色方案落盘至 `~/.agy-dart/context.db`（`ui:appearance`，免疫重开换临时端口、`ctx_purge(all)` 与插件更新）；服务端首屏零白闪注入 `data-saved-theme-mode` / `data-saved-palette`，新增 `/api/watchdog/action` 的 `setUiAppearance` 持久化、灵动岛双向同步（系统 `matchMedia` 切色与暗色下重选均不覆写 `auto`）以及旧版 `localStorage` 一次性自动迁移（`tests/v1.21.7-ui-appearance-persistence.test.mjs`）。
+- **震荡检测与校验失败精准区分（`osc-12`）**：增强 `context/lib/cache-analyzer.js` 对编辑工具与非校验类失败的识别，避免把普通工具报错误判为真实测试/构建失败或触发假震荡告警（`tests/v1.7.4-oscillation-false-positive-fixes.test.mjs`）。
 
 ### v1.21.6
 
