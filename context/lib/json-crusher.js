@@ -1224,20 +1224,23 @@ function tryScanFlatJsonArray(trimmed, maxHead, maxTail, wantAnomalies) {
             maybeAnomaly = true;
           } else if ((kf & KF_STATUS) && valLen >= 3) {
             const fc = trimmed.charCodeAt(vs);
-            if (fc === 32 || (fc >= 52 && fc <= 57)) {
+            if (fc === 32 || fc >= 128 || (fc >= 52 && fc <= 57)) {
               maybeAnomaly = true;
             }
           } else if ((kf & KF_CODE) && valLen >= 3) {
-            const fc = trimmed.charCodeAt(vs) | 32;
-            if (fc === 101 || fc === 102 || fc === 32) {
+            const fc = trimmed.charCodeAt(vs);
+            const lc = fc | 32;
+            if (lc === 101 || lc === 102 || fc === 32 || fc >= 128) {
               maybeAnomaly = true;
             }
           }
           if (!maybeAnomaly && (kf & KF_LEVEL) && valLen >= 3) {
-            const fc = trimmed.charCodeAt(vs) | 32;
+            const fc = trimmed.charCodeAt(vs);
+            const lc = fc | 32;
             if (
-              fc === 101 || fc === 102 || fc === 99 || fc === 112 ||
-              fc === 117 || fc === 116 || fc === 97 || fc === 114 || fc === 32
+              lc === 101 || lc === 102 || lc === 99 || lc === 112 ||
+              lc === 117 || lc === 116 || lc === 97 || lc === 114 ||
+              fc === 32 || fc >= 128
             ) {
               if (LEVEL_BAD_VAL_RE.test(trimmed.slice(vs, p).trim())) {
                 maybeAnomaly = true;
@@ -1309,7 +1312,8 @@ function tryScanFlatJsonArray(trimmed, maxHead, maxTail, wantAnomalies) {
                 maybeAnomaly = true;
               }
             }
-          } else if (kf & KF_ERROR) {
+          }
+          if (!maybeAnomaly && (kf & KF_ERROR)) {
             if (!(p - ns === 1 && trimmed.charCodeAt(ns) === 48)) {
               maybeAnomaly = true;
             }

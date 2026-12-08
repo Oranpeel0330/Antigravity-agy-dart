@@ -256,7 +256,7 @@ function extractHeadContextLines(str, sufStart, trimEnd, maxLines) {
   if (maxLines <= 0 || sufStart >= trimEnd) return [];
   const lines = [];
   let pos = sufStart;
-  for (let i = 0; i < maxLines && pos <= trimEnd; i++) {
+  for (let i = 0; i < maxLines; i++) {
     const nl = str.indexOf("\n", pos);
     if (nl === -1 || nl >= trimEnd) {
       const cleanEnd = trimEnd > pos && str.charCodeAt(trimEnd - 1) === 13 ? trimEnd - 1 : trimEnd;
@@ -266,7 +266,11 @@ function extractHeadContextLines(str, sufStart, trimEnd, maxLines) {
     const cleanEnd = nl > pos && str.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
     lines.push(str.slice(pos, cleanEnd));
     pos = nl + 1;
-    if (pos >= trimEnd) break;
+    if (pos === trimEnd) {
+      if (i + 1 < maxLines) lines.push("");
+      break;
+    }
+    if (pos > trimEnd) break;
   }
   return lines;
 }

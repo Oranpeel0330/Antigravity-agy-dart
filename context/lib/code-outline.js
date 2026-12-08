@@ -238,7 +238,7 @@ function findBraceBlockEnd(lines, startIdx, lang = "c") {
             k++;
           }
         } else if (ch === 47) {
-          if (k + 1 < lLen && line.charCodeAt(k + 1) === 47) break; // '//' comment
+          if ((isJs || lang === "c") && k + 1 < lLen && line.charCodeAt(k + 1) === 47) break; // '//' comment
           simple = false;
           break;
         } else if (ch === 96) {

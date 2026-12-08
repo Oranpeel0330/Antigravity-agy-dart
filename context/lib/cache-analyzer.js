@@ -2133,11 +2133,21 @@ function stripHarnessMetaLinesForErrorScan(rawText) {
     let nl = clean.indexOf("\n", pos);
     const lineEnd = nl === -1 ? len : nl;
     let firstNs = pos;
-    while (firstNs < lineEnd && clean.charCodeAt(firstNs) <= 32) firstNs++;
+    while (firstNs < lineEnd) {
+      const c = clean.charCodeAt(firstNs);
+      if (c === 32 || (c >= 9 && c <= 13)) firstNs++;
+      else if (c >= 128 && /\s/.test(clean[firstNs])) firstNs++;
+      else break;
+    }
     let drop = firstNs === lineEnd;
     if (!drop && canLeadHarnessMetaLine(clean.charCodeAt(firstNs))) {
       let lastNs = lineEnd;
-      while (lastNs > firstNs && clean.charCodeAt(lastNs - 1) <= 32) lastNs--;
+      while (lastNs > firstNs) {
+        const c = clean.charCodeAt(lastNs - 1);
+        if (c === 32 || (c >= 9 && c <= 13)) lastNs--;
+        else if (c >= 128 && /\s/.test(clean[lastNs - 1])) lastNs--;
+        else break;
+      }
       const trimmed = clean.slice(firstNs, lastNs);
       if (
         /^(?:Created At|Completed At|Task|Status|Task Description):\s+/i.test(trimmed) ||

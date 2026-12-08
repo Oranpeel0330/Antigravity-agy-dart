@@ -1125,10 +1125,10 @@ export function getFastSecurityFlags(env = process.env) {
   if (
     activeScopedSnapshot &&
     activeScopedSnapshot.env === env &&
-    activeScopedSnapshot.snapshot &&
-    activeScopedSnapshot.configPath === configPath
+    (!activeScopedSnapshot.configPath || activeScopedSnapshot.configPath === configPath)
   ) {
-    const v = activeScopedSnapshot.snapshot.values;
+    const snap = activeScopedSnapshot.snapshot || getConfigSnapshot({ env, configPath });
+    const v = snap.values;
     return { secretRedaction: v.secretRedaction, sensitiveFileGuard: v.sensitiveFileGuard };
   }
   const cfg = loadConfigFile(configPath).data || {};

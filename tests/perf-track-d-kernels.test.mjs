@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { extractSymbolsFromLines } from "../context/lib/code-outline.js";
+import { getConfigStatCount, getFastSecurityFlags, withConfigSnapshot } from "../context/lib/config.js";
 import { compactFailureWithErrorAnchors, isFailureAnchorLine } from "../context/lib/failure-anchors.js";
 import { smartCrushJson } from "../context/lib/json-crusher.js";
 import {
@@ -34,8 +35,13 @@ async function waitForWatchEvent(predicate, timeoutMs = 1500) {
 
 test("Track D (repo-skeleton): incremental watch updates on edit, add, delete, .antigravityignore, and LRU disposal", async (t) => {
   const createdDirs = [];
-  t.after(() => {
+  const prevWatchEnv = process.env.AGY_DART_REPO_WATCH;
+  process.env.AGY_DART_REPO_WATCH = "1";
+  t.after(async () => {
     disposeRepoSkeletonWatchers();
+    if (prevWatchEnv === undefined) delete process.env.AGY_DART_REPO_WATCH;
+    else process.env.AGY_DART_REPO_WATCH = prevWatchEnv;
+    await new Promise((r) => setTimeout(r, 30));
     for (const d of createdDirs) {
       fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
@@ -387,4 +393,100 @@ test("Track D (W5 flat JSON array scanner): bit-identical parity vs JSON.parse a
 
   const invalidTrailingComma = "[" + Array.from({ length: 300 }, (_, i) => `{"id":${i},"pad":"${"b".repeat(50)}"}`).join(",") + ",]";
   compare("invalid-trailing-comma", invalidTrailingComma);
+
+  // 4. Interrogate regressions: numeric error_code outside [400,600) & Unicode whitespace prefix
+  const numericErrCode = JSON.stringify(
+    Array.from({ length: 400 }, (_, i) => ({
+      id: i,
+      pad: "x".repeat(40),
+      status: 200,
+      ok: true,
+      msg: "normal",
+      error_code: i === 200 ? 1 : 0
+    }))
+  );
+  compare("numeric-error_code-1", numericErrCode);
+
+  for (const [tag, patch] of [
+    ["unicode-ws-status", { status: "\u00A0500" }],
+    ["unicode-ws-code", { code: "\u00A0ECONNRESET" }],
+    ["unicode-ws-level", { level: "\u00A0critical" }]
+  ]) {
+    const uni = JSON.stringify(
+      Array.from({ length: 400 }, (_, i) => ({
+        id: i,
+        pad: "x".repeat(40),
+        status: "200",
+        code: "OK",
+        level: "info",
+        ...(i === 200 ? patch : {})
+      }))
+    );
+    compare(tag, uni);
+  }
+});
+
+test("Interrogate regressions: text-diff trailing empty line, filter-rules leading indent & formfeed JSON, config lazy snapshot, repo-skeleton dir move-in", async (t) => {
+  // 1. text-diff trailing empty line in common suffix
+  const dLf = computeUnifiedDiff("X\nb\n\n", "Y\nb\n\n", { fileLabel: "f.txt" });
+  assert.ok(dLf.diff.includes("@@ -1,3 +1,3 @@"), dLf.diff);
+  assert.ok(dLf.diff.endsWith(" b\n "), JSON.stringify(dLf.diff));
+  const dCrLf = computeUnifiedDiff("X\r\nb\r\n\r\n", "Y\r\nb\r\n\r\n", { fileLabel: "f.txt" });
+  assert.equal(dCrLf.diff, dLf.diff);
+
+  // 2. filter-rules leading indent trim on failing test-runner + \f JSON detection
+  const fr = applyFilterRule("test-runner", "ok 1 - pass\n  AssertionError: bad\n    at foo.js:1\n", "", 1);
+  assert.ok(fr.filteredText.startsWith("AssertionError: bad\n    at foo.js:1"), fr.filteredText);
+  const ffJson = "\f" + JSON.stringify(Array.from({ length: 300 }, (_, i) => ({ id: i, msg: `steady ${i}` })));
+  const frFf = applyFilterRule("generic", ffJson, "", 0);
+  assert.equal(frFf.crushedJson, true);
+
+  // 3. config.js getFastSecurityFlags preserves lazy withConfigSnapshot coherence and single stat
+  const cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-cfg-snap-"));
+  t.after(() => fs.rmSync(cfgDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  const cfgPath = path.join(cfgDir, "config.json");
+  fs.writeFileSync(cfgPath, JSON.stringify({ secretRedaction: true }), "utf8");
+  const env = { AGY_DART_CONFIG_PATH: cfgPath };
+  withConfigSnapshot({ env }, () => {
+    const before = getConfigStatCount();
+    const f1 = getFastSecurityFlags(env);
+    fs.writeFileSync(cfgPath, JSON.stringify({ secretRedaction: false }), "utf8");
+    const future = new Date(Date.now() + 5000);
+    fs.utimesSync(cfgPath, future, future);
+    const f2 = getFastSecurityFlags(env);
+    const delta = getConfigStatCount() - before;
+    assert.equal(f1.secretRedaction, true);
+    assert.equal(f2.secretRedaction, true, "lazy snapshot must stay coherent across getFastSecurityFlags calls");
+    assert.equal(delta, 1, "lazy snapshot must only stat config once");
+  });
+
+  // 4. repo-skeleton dir move-in invalidation via fs.renameSync
+  const prevWatchEnv = process.env.AGY_DART_REPO_WATCH;
+  process.env.AGY_DART_REPO_WATCH = "1";
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), "agy-skel-mv-"));
+  const repo = path.join(outer, "repo");
+  const outsideSub = path.join(outer, "outsideSub");
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(outsideSub, { recursive: true });
+  t.after(async () => {
+    disposeRepoSkeletonWatchers();
+    if (prevWatchEnv === undefined) delete process.env.AGY_DART_REPO_WATCH;
+    else process.env.AGY_DART_REPO_WATCH = prevWatchEnv;
+    await new Promise((r) => setTimeout(r, 30));
+    fs.rmSync(outer, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  fs.writeFileSync(path.join(repo, "hub.js"), "export const x = 1;\n", "utf8");
+  fs.writeFileSync(path.join(repo, "a.js"), 'import { x } from "./hub.js";\nexport const a = x;\n', "utf8");
+  fs.writeFileSync(path.join(repo, "b.js"), 'import { x } from "./hub.js";\nexport const b = x;\n', "utf8");
+  const hBefore = buildRepoHotspots(repo);
+  assert.equal(hBefore.hubs[0]?.refs, 2);
+
+  fs.writeFileSync(path.join(outsideSub, "d.js"), 'import { x } from "../hub.js";\nexport const d = x;\n', "utf8");
+  fs.writeFileSync(path.join(outsideSub, "e.js"), 'import { x } from "../hub.js";\nexport const e = x;\n', "utf8");
+  fs.renameSync(outsideSub, path.join(repo, "newSub"));
+  const hAfter = await waitForWatchEvent(() => {
+    const h = buildRepoHotspots(repo);
+    return h.hubs[0]?.refs === 4 ? h : null;
+  }, 1500);
+  assert.equal(hAfter?.hubs[0]?.refs, 4, "directory move-in must invalidate repo hotspots");
 });

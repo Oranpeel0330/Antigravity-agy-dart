@@ -1143,10 +1143,16 @@ function cloneHotspotResult(entry) {
   };
 }
 
+function shouldUseRepoWatcher() {
+  if (process.env.AGY_DART_DISABLE_REPO_WATCH === "1") return false;
+  if (process.env.NODE_TEST_CONTEXT && process.env.AGY_DART_REPO_WATCH !== "1") return false;
+  return true;
+}
+
 function armRepoWatcher(state) {
-  if (state.watcher) return;
+  if (state.watcher || !shouldUseRepoWatcher()) return;
   try {
-    const watcher = fs.watch(state.rootDir, { recursive: true }, (eventType, filename) => {
+    const watcher = fs.watch(state.rootDir, { recursive: true, persistent: false }, (eventType, filename) => {
       handleRepoWatchEvent(state, eventType, filename);
     });
     watcher.on("error", () => {
@@ -1172,6 +1178,20 @@ function armRepoWatcher(state) {
 }
 
 function handleRepoWatchEvent(state, eventType, filename) {
+  if (typeof filename === "string" && (filename.charCodeAt(1) === 58 || filename.startsWith("\\\\"))) {
+    // On Windows, an absolute path event means the watched root directory itself was deleted/renamed.
+    // Leaving the watcher open keeps libuv spinning and prevents the process from exiting.
+    state.watcherAlive = false;
+    state.overflow = true;
+    state.treeDirty = true;
+    if (state.watcher) {
+      try {
+        state.watcher.close();
+      } catch {}
+      state.watcher = null;
+    }
+    return;
+  }
   if (state.treeDirty || state.overflow) return;
   if (!filename) {
     state.treeDirty = true;
@@ -1198,7 +1218,10 @@ function handleRepoWatchEvent(state, eventType, filename) {
   }
 
   const baseLower = segs[lastIdx].toLowerCase();
-  if (CONFIG_WATCH_BASENAMES.has(baseLower)) {
+  if (
+    CONFIG_WATCH_BASENAMES.has(baseLower) ||
+    (baseLower.endsWith(".json") && (baseLower.includes("tsconfig") || baseLower.includes("jsconfig")))
+  ) {
     state.treeDirty = true;
     return;
   }
@@ -1228,6 +1251,12 @@ function handleRepoWatchEvent(state, eventType, filename) {
   const dotIdx = baseLower.lastIndexOf(".");
   const ext = dotIdx >= 0 ? baseLower.slice(dotIdx) : "";
   if (SOURCE_EXTS.has(ext)) {
+    state.treeDirty = true;
+    return;
+  }
+
+  // Handle directory move-in / rename where fs.watch emits only the new directory name
+  if (eventType === "rename" && ext === "") {
     state.treeDirty = true;
   }
 }

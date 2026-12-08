@@ -2045,7 +2045,9 @@ function filterTestRunner(combined, exitCode, ctx) {
     pos = nl + 1;
   }
   while (kept.length > 0 && kept[kept.length - 1] === "") kept.pop();
-  return kept.length > 0 ? kept.join("\n") : combined;
+  if (kept.length === 0) return combined;
+  kept[0] = kept[0].trimStart();
+  return kept.join("\n");
 }
 
 const BUILD_MILESTONE = /built in|compiled|finished|done in|succeeded|bundle|dist\//i;
@@ -2874,7 +2876,8 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
   const startsLikeJson = (str) => {
     for (let i = 0; i < str.length; i++) {
       const c = str.charCodeAt(i);
-      if (c === 32 || c === 9 || c === 10 || c === 13) continue;
+      if (c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12) continue;
+      if (c >= 128 && /\s/.test(str[i])) continue;
       return c === 123 || c === 91; // '{' or '['
     }
     return false;
