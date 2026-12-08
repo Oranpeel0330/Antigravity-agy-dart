@@ -813,7 +813,7 @@ test("cold-start policy: read_slices never triggers build, first batch_search st
     "Call 1 must not start Worker build during Call 1"
   );
 
-  // 3. Yield until the 15 ms idle timer registers and finishes the background Worker build
+  // 3. Yield until the 35 ms idle timer registers and finishes the background Worker build
   let handle = null;
   for (let i = 0; i < 100 && !handle; i++) {
     await new Promise((r) => setTimeout(r, 15));
@@ -940,5 +940,102 @@ test("stdio batch_search never drops an in-flight response on stdin EOF while wa
     assert.equal(code, 0, `server must exit cleanly with code 0 (delay=${delay}ms)`);
     assert.equal(stderrBytes, 0, `server must emit 0 bytes on stderr (delay=${delay}ms)`);
     assert.equal(got.has(4), true, `in-flight batch_search response must not be dropped on stdin EOF (delay=${delay}ms)`);
+  }
+});
+
+test("reconcile during Stage-1 to Stage-2 window and Stage-2 worker failure never return empty matches", async () => {
+  if (!INDEXED) return;
+  const { Workspace } = await import("../fast/wsindex/workspace.mjs");
+  const { resolveSearchDir, searchLines } = await import("../fast/wsindex/query.mjs");
+  const files = {};
+  for (let i = 0; i < 400; i++) {
+    files[`src/f${String(i).padStart(3, "0")}.js`] =
+      `export const item_${i} = ${i};\n` + "export function pad(a, b) { return a + b; }\n".repeat(40);
+  }
+  files["src/needle.js"] = "export const needleZebraQuux = 42;\n";
+  const root = makeRoot(files);
+
+  const waitSettled = async (ws) => {
+    for (;;) {
+      if (!ws.busy && !ws.stage2Promise) return;
+      if (ws.busy && ws.buildPromise) await ws.buildPromise;
+      if (ws.stage2Promise) await ws.stage2Promise;
+    }
+  };
+  // 1. Force watcher overflow while tokensReady is false (Stage-1 live, Stage-2 not mounted)
+  //    and verify full reconcile tokenizes unchanged Stage-1 records instead of returning 0 matches.
+  const ws1 = new Workspace(root, new Set());
+  ws1.start({ waitForBuild: true, prefetchRg: false });
+  try {
+    await waitSettled(ws1);
+    // Simulate being in the Stage-1 -> Stage-2 window (all records present, none tokenized yet).
+    ws1.resetTokenIndex();
+    for (const rec of ws1.files.values()) {
+      rec.slot = -1;
+      rec.postCount = 0;
+    }
+    ws1.tokensReady = false;
+    ws1.overflow = true;
+
+    const v1 = await ws1.view({ waitRg: false });
+    assert.equal(v1, null, "overflow must transition workspace to stale and kick off reconcile");
+    await waitSettled(ws1);
+
+    const v2 = await ws1.view({ waitRg: false });
+    assert.ok(v2, "reconciled workspace must become live again");
+    assert.equal(v2.tokensReady, true, "reconcile must restore tokensReady=true");
+    assert.ok(v2.slots.length >= 400, "all unchanged Stage-1 text files must be tokenized after reconcile");
+    const dir = resolveSearchDir(v2, root);
+    const res = searchLines(v2, {
+      type: "text",
+      pattern: "needleZebraQuux",
+      ignoreCase: false,
+      usesRg: false,
+      maxResults: 20,
+      contextLines: 0,
+      outputMode: "content",
+      dir,
+      searchRootAbs: root
+    });
+    assert.ok(res && res.totalMatches === 1 && res.files.length === 1, "reconciled index must find needleZebraQuux");
+  } finally {
+    ws1.dispose();
+  }
+
+  // 2. Terminate the Stage-2 Worker mid-window (if still active) or run Stage-2 exit path and
+  //    verify workspace falls back to reindexOnly and serves exact matches.
+  const ws2 = new Workspace(root, new Set());
+  ws2.start({ waitForBuild: false, prefetchRg: false });
+  try {
+    // Poll briefly until Stage 1 mounts (state === "live"); if Stage 2 is still running, kill worker.
+    for (let i = 0; i < 200 && ws2.state === "building"; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    if (ws2.activeWorker && !ws2.tokensReady) {
+      await ws2.activeWorker.terminate();
+      // Wait for exit handler + reindexOnly reconcile to settle.
+      for (let i = 0; i < 200 && (!ws2.tokensReady || ws2.state !== "live"); i++) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    } else {
+      await waitSettled(ws2);
+    }
+    const v = await ws2.view({ waitRg: false });
+    assert.ok(v && v.tokensReady, "Stage-2 failure fallback must restore tokensReady=true");
+    const dir = resolveSearchDir(v, root);
+    const res = searchLines(v, {
+      type: "text",
+      pattern: "needleZebraQuux",
+      ignoreCase: false,
+      usesRg: false,
+      maxResults: 20,
+      contextLines: 0,
+      outputMode: "content",
+      dir,
+      searchRootAbs: root
+    });
+    assert.ok(res && res.totalMatches === 1, "index after Stage-2 fallback must find needleZebraQuux");
+  } finally {
+    ws2.dispose();
   }
 });

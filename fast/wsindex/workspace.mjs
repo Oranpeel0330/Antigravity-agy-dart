@@ -513,19 +513,33 @@ export class Workspace {
             process.env.AGY_DART_DISABLE_WSINDEX_WORKER !== "1"
           ) {
             const workerOutcome = await this.buildInWorker();
-            if (workerOutcome === "live" || workerOutcome === "dead" || this.state === "dead") return;
+            if (workerOutcome === "dead" || this.state === "dead") return;
+            if (workerOutcome === "live") {
+              if (!this.tokensReady && !this.stage2Promise) {
+                await this.reindexAll();
+                if (this.state === "dead") return;
+                this.tokensReady = true;
+              }
+              return;
+            }
             this.cancelStage2();
             this.releaseContent();
             this.tokensReady = true;
             continue;
           }
+          const tokensMissing = !this.tokensReady;
           this.cancelStage2();
-          this.tokensReady = true;
           if (!(await this.scanTree())) return;
+          if (tokensMissing) {
+            await this.reindexAll();
+            if (this.state === "dead") return;
+            this.tokensReady = true;
+          }
         } else {
           this.cancelStage2();
-          this.tokensReady = true;
           await this.reindexAll();
+          if (this.state === "dead") return;
+          this.tokensReady = true;
         }
         if (this.state === "dead") return;
         if (!this.rootUnchanged()) continue;
@@ -661,29 +675,33 @@ export class Workspace {
       });
       this._stage2Resolve = resolveStage2;
       let stage2Done = false;
-      const finishStage2 = () => {
+      const finishStage2 = ({ mounted = false } = {}) => {
         if (stage2Done) return;
         stage2Done = true;
         if (this._stage2Resolve === resolveStage2) this._stage2Resolve = null;
         this.stage2Promise = null;
         if (this.activeWorker === worker) this.terminateWorker();
         resolveStage2();
+        if (!mounted && !this.tokensReady && this.state === "live" && !this.busy && this.stats.builds === expectedBuild) {
+          this.state = "stale";
+          this.buildPromise = this.reconcile({ reindexOnly: true });
+        }
       };
       onStage2Msg = (msg) => {
         if (msg.type === "stage2") {
           this.mountStage2Tokens(msg, stage1Recs, expectedBuild);
-          finishStage2();
+          finishStage2({ mounted: true });
         } else if (msg.type === "error") {
-          finishStage2();
+          finishStage2({ mounted: false });
         }
       };
-      onStage2End = finishStage2;
+      onStage2End = () => finishStage2({ mounted: false });
       if (pendingStage2Msg) {
         const buffered = pendingStage2Msg;
         pendingStage2Msg = null;
         onStage2Msg(buffered);
       } else if (workerEnded || this.activeWorker !== worker) {
-        finishStage2();
+        finishStage2({ mounted: false });
       } else {
         stage2Armed = true;
       }
