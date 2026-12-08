@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { getConfigSnapshot, getEffectiveConfig, parseUiLang } from "../config.js";
 import { parseAnnotationArchivedStatus, readConversationParentId } from "../watchdog-lease.js";
@@ -1270,7 +1271,7 @@ export class SettingsMaintenanceMethods {
           DELETE FROM outline_cache;
           DELETE FROM ghost_interceptions;
           DELETE FROM session_checkpoints;
-          DELETE FROM meta WHERE key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'compact_anchor_injected:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'conv_ctx_tokens:%' OR key LIKE 'ctx_tx_stat:%' OR key LIKE 'session_workspace:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%' OR key GLOB 'idle_wakeup:*' OR key GLOB 'idle_wakeup_guard:*';
+          DELETE FROM meta WHERE key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'compact_anchor_injected:%' OR key LIKE 'read_history:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'conv_ctx_tokens:%' OR key LIKE 'ctx_tx_stat:%' OR key LIKE 'session_workspace:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%' OR key GLOB 'idle_wakeup:*' OR key GLOB 'idle_wakeup_guard:*';
         `);
       });
       this._invalidateExplicitKeepaliveCache();
@@ -1337,6 +1338,12 @@ export class SettingsMaintenanceMethods {
       const wtExpr = worktreeMatchExpr("worktree");
       const repoCacheExpr = worktreeMatchExpr("workspace_dir");
       this._withWriteTx(() => {
+        const historyWorkspace = createHash("sha256").update(normWt).digest("hex");
+        for (const { key, value } of this.db.prepare("SELECT key, value FROM meta WHERE key GLOB 'read_history:*'").all()) {
+          try {
+            if (JSON.parse(JSON.parse(value).v)?.ws === historyWorkspace) this.db.prepare("DELETE FROM meta WHERE key = ?").run(key);
+          } catch {}
+        }
         const hasChunks = this._tableExists("chunks");
         const hasChunksTri = this._tableExists("chunks_tri");
         const sourceIds = this.db
@@ -1398,11 +1405,12 @@ export class SettingsMaintenanceMethods {
           this.db.prepare("DELETE FROM file_snapshots WHERE session_id = ?").run(targetSid);
           this.db.prepare("DELETE FROM ghost_interceptions WHERE session_id = ?").run(targetSid);
           this.db.prepare("DELETE FROM session_checkpoints WHERE session_id = ?").run(targetSid);
-          this.db.prepare("DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+          this.db.prepare("DELETE FROM meta WHERE key IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
             `idle_wakeup:session:${targetSid}`,
             `idle_wakeup_guard:${targetSid}:last_block_ts`,
             `idle_wakeup_guard:${targetSid}:blocked_turn`,
             `compact_anchor_injected:${targetSid}`,
+            `read_history:${targetSid}`,
             `compact_invalidated:${targetSid}`,
             `compact_invalidated:steps:${targetSid}`,
             `compact_invalidated:tx_stat:${targetSid}`,
@@ -4513,7 +4521,7 @@ export class SettingsMaintenanceMethods {
         const leaseCutoffTs = Math.min(cutoffTs, now - 24 * 3600 * 1000);
         const metaRows = this.db
           .prepare(
-            "SELECT key, value FROM meta WHERE key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'compact_anchor_injected:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'large_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'conv_ctx_tokens:%' OR key LIKE 'ctx_tx_stat:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'session_workspace:%' OR key LIKE 'ttl_calibration:%' OR key LIKE 'cache:ttl_keepalive_state:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%'"
+            "SELECT key, value FROM meta WHERE key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'compact_anchor_injected:%' OR key LIKE 'read_history:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'large_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'conv_ctx_tokens:%' OR key LIKE 'ctx_tx_stat:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'session_workspace:%' OR key LIKE 'ttl_calibration:%' OR key LIKE 'cache:ttl_keepalive_state:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%'"
           )
           .all();
         const delMetaStmt = this.db.prepare("DELETE FROM meta WHERE key = ?");

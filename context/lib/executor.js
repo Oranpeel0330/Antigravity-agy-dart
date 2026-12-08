@@ -3,8 +3,10 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import { createOutputPemFilter } from "./output-pem-filter.js";
 import { getEffectiveConfig } from "./config.js";
-import { redactSecrets } from "./security.js";
+import { isSecretRedactionEnabled, redactSecrets } from "./security.js";
 
 export const OUTPUT_CAP = 16384; // 16 KB default preview cap
 export const DEFAULT_TIMEOUT_MS = 120000; // 120s default exec timeout
@@ -433,15 +435,36 @@ export function isLikelyEsmCode(src) {
 
 // Keep the original prefix for programmatic callers and a bounded rolling tail
 // for diagnostic previews when a process outgrows its capture limit.
-function captureStream(stream, maxBytes) {
+function captureStream(stream, maxBytes, archiveBudget) {
   const chunks = [];
   const tailLimit = Math.min(32768, Math.ceil(maxBytes / 2));
   let total = 0;
+  let emitted = 0;
+  const pem = archiveBudget && isSecretRedactionEnabled() && createOutputPemFilter();
+  const decoder = pem && new StringDecoder("utf8");
+  let retained = 0;
+  let spill;
   let tail;
   let cursor = 0;
-  stream.on("data", chunk => {
-    const remaining = maxBytes - total;
-    if (remaining > 0) chunks.push(chunk.subarray(0, remaining));
+  const retain = (chunk) => {
+    if (!chunk.length) return;
+    const archiveTake = archiveBudget ? Math.min(chunk.length, archiveBudget.remaining) : 0;
+    if (archiveBudget) archiveBudget.remaining -= archiveTake;
+    // The prefix and optional searchable extension share the same buffers.
+    const take = Math.min(chunk.length, Math.max(maxBytes - total, archiveTake));
+    if (take > 0) {
+      chunks.push(chunk.subarray(0, take));
+      retained += take;
+    }
+    if (spill) {
+      spill.write(chunk);
+    } else if (take < chunk.length && archiveBudget?.startStream && !archiveBudget.failed) {
+      spill = archiveBudget.startStream();
+      if (spill) {
+        for (const part of chunks) spill.write(part);
+        spill.write(chunk.subarray(take));
+      }
+    }
     total += chunk.length;
     if (total <= maxBytes - tailLimit) return;
     tail ??= Buffer.alloc(tailLimit);
@@ -450,11 +473,25 @@ function captureStream(stream, maxBytes) {
     part.copy(tail, cursor, 0, first);
     part.copy(tail, 0, first);
     cursor = (cursor + part.length) % tailLimit;
+  };
+  stream.on("data", chunk => {
+    emitted += chunk.length;
+    retain(pem ? Buffer.from(pem.push(decoder.write(chunk))) : chunk);
   });
   return () => {
+    if (pem) retain(Buffer.from(pem.push(decoder.end(), true)));
+    spill?.finish();
     const truncated = total > maxBytes;
-    const raw = Buffer.concat(chunks);
-    const prefix = truncated ? trimIncompleteUtf8Tail(raw) : raw;
+    const raw = Buffer.concat(chunks, retained);
+    chunks.length = 0;
+    const preview = raw.subarray(0, maxBytes);
+    const prefix = truncated ? trimIncompleteUtf8Tail(preview) : preview;
+    let archiveExtension;
+    if (retained > maxBytes) {
+      const end = retained === total ? retained : trimIncompleteUtf8Tail(raw).length;
+      // Restart at the last complete UTF-8 character of the ordinary capture.
+      archiveExtension = { text: raw.toString("utf8", prefix.length, end), bytes: end, complete: retained === total };
+    }
     let suffix = "";
     if (truncated) {
       const end = Buffer.concat([tail.subarray(cursor), tail.subarray(0, cursor)]);
@@ -462,7 +499,8 @@ function captureStream(stream, maxBytes) {
       while (start < end.length && (end[start] & 0xc0) === 0x80) start++;
       suffix = end.subarray(start).toString("utf8");
     }
-    return { text: prefix.toString("utf8"), captured: prefix.length, total, truncated, suffix };
+    return { text: prefix.toString("utf8"), captured: prefix.length, total: emitted, truncated, suffix,
+      archiveExtension, spill, pemRedactions: pem?.redactions || 0 };
   };
 }
 
@@ -475,7 +513,8 @@ export function runProcess({
   maxBytes = 10 * 1024 * 1024,
   env = undefined,
   stdinData = null,
-  windowsVerbatimArguments = false
+  windowsVerbatimArguments = false,
+  archiveBudget = null
 }) {
   return new Promise((resolve) => {
     const effMaxBytes =
@@ -505,8 +544,8 @@ export function runProcess({
     child.stdin?.on("error", () => {});
     child.stdout?.on("error", () => {});
     child.stderr?.on("error", () => {});
-    const readStdout = captureStream(child.stdout, effMaxBytes);
-    const readStderr = captureStream(child.stderr, effMaxBytes);
+    const readStdout = captureStream(child.stdout, effMaxBytes, archiveBudget);
+    const readStderr = captureStream(child.stderr, effMaxBytes, archiveBudget);
 
     const onFinish = (exitCode, signal) => {
       if (finished) return;
@@ -529,6 +568,11 @@ export function runProcess({
         stderr: err.text,
         stdoutTail: out.suffix,
         stderrTail: err.suffix,
+        ...(out.archiveExtension ? { stdoutArchiveExtension: out.archiveExtension } : {}),
+        ...(err.archiveExtension ? { stderrArchiveExtension: err.archiveExtension } : {}),
+        ...(out.spill ? { stdoutSpill: out.spill } : {}),
+        ...(err.spill ? { stderrSpill: err.spill } : {}),
+        ...(out.pemRedactions || err.pemRedactions ? { pemRedactions: out.pemRedactions + err.pemRedactions } : {}),
         stdoutBytes: out.total,
         stderrBytes: err.total,
         rawBytes: out.total + err.total,
@@ -751,7 +795,8 @@ export async function executeCode({
   cwd,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   maxBytes = 10 * 1024 * 1024,
-  env = undefined
+  env = undefined,
+  archiveBudget = null
 }) {
   const effMaxBytes =
     Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
@@ -766,12 +811,13 @@ export async function executeCode({
   const workdir = cwd || process.cwd();
   const safeArgs = normalizeExecArgs(args);
   const childEnv = env !== undefined && env !== null ? { ...env } : buildSafeChildEnv(process.env);
+  const runWithBudget = (options) => runProcess({ ...options, archiveBudget });
 
   // 1. Node.js
   if (normLang === "nodejs" || normLang === "node" || normLang === "javascript" || normLang === "js") {
     if (trimmedFile) {
       const scriptPath = path.isAbsolute(trimmedFile) ? trimmedFile : path.resolve(workdir, trimmedFile);
-      return runProcess({
+      return runWithBudget({
         cmd: process.execPath,
         args: buildNodeFileExecArgs(scriptPath, safeArgs),
         cwd: workdir,
@@ -784,7 +830,7 @@ export async function executeCode({
     const nodeFlags = isLikelyEsmCode(effectiveCode)
       ? ["--input-type=module", "-e", effectiveCode, ...evalTail]
       : ["-e", effectiveCode, ...evalTail];
-    return runProcess({
+    return runWithBudget({
       cmd: process.execPath,
       args: nodeFlags,
       cwd: workdir,
@@ -804,7 +850,7 @@ export async function executeCode({
     };
     if (trimmedFile) {
       const scriptPath = path.isAbsolute(trimmedFile) ? trimmedFile : path.resolve(workdir, trimmedFile);
-      return runProcess({
+      return runWithBudget({
         cmd: pythonBin,
         args: [scriptPath, ...safeArgs],
         cwd: workdir,
@@ -813,7 +859,7 @@ export async function executeCode({
         env: pyEnv
       });
     }
-    return runProcess({
+    return runWithBudget({
       cmd: pythonBin,
       args: ["-c", effectiveCode, ...safeArgs],
       cwd: workdir,
@@ -856,7 +902,7 @@ export async function executeCode({
       return `"%${key}%"`;
     });
     const cmdLine = `"${['"%__AGY_CMD_FILE%"', ...argRefs].join(" ")}"`;
-    return runProcess({
+    return runWithBudget({
       cmd: resolveWindowsSystemBinary("System32\\cmd.exe", "cmd.exe", childEnv),
       args: ["/d", "/s", "/c", cmdLine],
       cwd: workdir,
@@ -889,7 +935,7 @@ export async function executeCode({
       `Remove-Item ${clearTargets.join(", ")} -ErrorAction SilentlyContinue; ` +
       `$global:LASTEXITCODE = $null; & $__agyFile @__agyArgs; ` +
       `if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if (-not $?) { exit 1 }`;
-    return runProcess({
+    return runWithBudget({
       cmd: bin,
       args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapper],
       cwd: workdir,
@@ -935,7 +981,7 @@ export async function executeCode({
     const psScript = scriptText || "";
     const leadingParam = hasLeadingPsParamBlock(psScript);
     if (safeArgs.length === 0 && !leadingParam) {
-      return runProcess({
+      return runWithBudget({
         cmd: bin,
         args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", withPsUtf8Prelude(psScript)],
         cwd: workdir,
@@ -961,7 +1007,7 @@ export async function executeCode({
         return `$env:${key}`;
       });
       const wrapper = `${PS_UTF8_PRELUDE} $__agyCode = $env:__AGY_PS_CODE; $__agyArgs = @(${psArgItems.join(", ")}); ${clearStmts.join("; ")}; $global:LASTEXITCODE = $null; & ([scriptblock]::Create($__agyCode)) @__agyArgs; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }`;
-      return runProcess({
+      return runWithBudget({
         cmd: bin,
         args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapper],
         cwd: workdir,
@@ -1016,7 +1062,7 @@ export async function executeCode({
       }
       const commandLine = cmdEnd === effectiveCode.length ? effectiveCode : effectiveCode.slice(0, cmdEnd);
       if (normLang === "cmd" && safeArgs.length === 0 && !/[\r\n]/.test(commandLine)) {
-        return runProcess({
+        return runWithBudget({
           cmd: resolveWindowsSystemBinary("System32\\cmd.exe", "cmd.exe", childEnv),
           args: ["/d", "/s", "/c", `"${commandLine}"`],
           cwd: workdir,
@@ -1043,7 +1089,7 @@ export async function executeCode({
         }
       }
     }
-    return runProcess({
+    return runWithBudget({
       cmd: "cmd.exe",
       args: ["/d", "/s", "/c", effectiveCode || ""],
       cwd: workdir,
@@ -1072,7 +1118,7 @@ export async function executeCode({
     const shell = process.env.SHELL || "/bin/sh";
     if (trimmedFile) {
       const scriptPath = path.isAbsolute(trimmedFile) ? trimmedFile : path.resolve(workdir, trimmedFile);
-      return runProcess({
+      return runWithBudget({
         cmd: shell,
         args: [scriptPath, ...safeArgs],
         cwd: workdir,
@@ -1081,7 +1127,7 @@ export async function executeCode({
         env: childEnv
       });
     }
-    return runProcess({
+    return runWithBudget({
       cmd: shell,
       args: safeArgs.length > 0 ? ["-c", effectiveCode || "", "--", ...safeArgs] : ["-c", effectiveCode || ""],
       cwd: workdir,

@@ -5,7 +5,7 @@
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.10` · 核心追踪文件 96 个（合计 148,671 行） · 测试套件 119 个 / 829 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.10` · 核心追踪文件 100 个（合计 150,192 行） · 测试套件 126 个 / 872 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -113,26 +113,30 @@ flowchart TB
 | `context/lib/conversation-identity.js` | 175 | 钩子与看门狗共享的主会话、Battle Mode 分支和子代理身份判定 |
 | `context/lib/code-outline.js` | 2,358 | 共享语言符号提取、紧凑签名和按字节预算的大纲 |
 | `context/lib/execution-receipts.js` | 165 | 从当前对话的 ctx_execute 工具回执识别执行记录，用于归属节省统计 |
+| `context/lib/read-history.js` | 573 | 检索当前会话压缩前的逐次读取及已交付的子会话回包，核对历史证据的归属和顺序 |
+| `context/lib/instruction-recovery.js` | 92 | 按当前会话分页恢复仍然有效的用户指令与完整路径 |
+| `context/lib/large-output-archive.js` | 127 | 分段暂存超出内存窗口的执行输出，供同一来源的全文检索 |
+| `context/lib/output-pem-filter.js` | 65 | 跨输出分段识别并遮蔽多行私钥，保留前后的日志记录 |
 | `context/lib/store.js` | 273 | `ContextModeStore` 门面类：统一导出与原型聚合（下拆 `context/lib/store/` 5 个职责子模块） |
 | `context/lib/store/schema.js` | 448 | SQLite WAL + FTS5 DDL、幂等列迁移（`content_hash`/`full_read_ts`/`full_read_seq`）、常量与路径解析 |
-| `context/lib/store/fts.js` | 1,589 | 标题感知 Markdown 分块、SHA-256 去重索引、Porter BM25 + Trigram RRF 检索与事件流 |
+| `context/lib/store/fts.js` | 1,605 | 标题感知 Markdown 分块、SHA-256 去重索引、Porter BM25 + Trigram RRF 检索与事件流 |
 | `context/lib/store/reads.js` | 1,073 | 会话未变更读去重（`file_reads`）、gzip 文本快照（`file_snapshots`）、会话轮次序与 Ghost Registry |
 | `context/lib/store/checkpoints.js` | 1,105 | 结构化会话恢复卡（`session_checkpoints`）、持久化符号大纲（`outline_cache`）与 `repo_cache` |
-| `context/lib/store/settings-maintenance.js` | 4,779 | `meta` 配置、阈值/豁免管理、`getStats`、`getFeatureRoi` 遥测 ROI 量化、TTL 清理与 `VACUUM` |
+| `context/lib/store/settings-maintenance.js` | 4,787 | `meta` 配置、阈值/豁免管理、`getStats`、`getFeatureRoi` 遥测 ROI 量化、TTL 清理与 `VACUUM` |
 | `context/lib/config.js` | 1,229 | 统一配置加载器（`~/.agy-dart/config.json` + `AGY_DART_*` 环境变量覆盖 + 生效来源追踪） |
 | `context/lib/conversation-api.js` | 451 | 官方 Connect HTTP+JSON `product.v1.ConversationService` 只读客户端（严格 loopback 校验、`GetConversation` 归档/子代理/运行态判定，供 Sidecar 与 Watchdog 优先查询并平滑降级至 `conversation_summaries.db`） |
 | `context/lib/cache/profiles.js` | 743 | `MODEL_CACHE_PROFILES`（含 Gemini 4/Neon/Carbon/Argon/Hydrogen、Claude 4 系列）、`resolveModelProfile`、`resolveModelPricing`、`computeStepCostUsd`、`isHighReasoningModel`、`computeCacheWarmth` 与写溢价/思考成本数学 |
 | `context/lib/cache/transcript-locator.js` | 594 | Transcript 定位与读取子模块（0-SQLite、WAL 感知 LRU 扫描缓存、`opendirSync` 有界目录遍历与尾部读取） |
 | `context/lib/cache/usage-normalizer.js` | 861 | 多厂商 Token 归一化、单对话窗口上限解析与跨会话实证 TTL 区间估计子模块 |
 | `context/lib/idle-wakeup-guard.js` | 145 | 宿主后台空闲通知识别、尾部步骤校验与有界重读 |
-| `context/lib/cache-analyzer.js` | 6,884 | Transcript KV-Cache 诊断引擎门面：7 桶 `contextComposition`、`subagentBreakdown`、死循环 `loopWatch`、6 类 Bust 归因（下拆 `context/lib/cache/` 子模块） |
+| `context/lib/cache-analyzer.js` | 6,939 | Transcript KV-Cache 诊断引擎门面：7 桶 `contextComposition`、`subagentBreakdown`、死循环 `loopWatch`、6 类 Bust 归因（下拆 `context/lib/cache/` 子模块） |
 | `context/lib/cache-simulator.js` | 1,587 | 离线策略回放引擎（devtools）：对比 9 套策略（`observed`、`ttl-5m`、`ttl-1h`、`cold-boundary-compact`、`cutoff-strict/balanced/relaxed`、`keepalive-1x/unlimited`） |
 | `context/lib/ignore-rules.js` | 464 | 零依赖 `.antigravityignore` 线性解析与段级通配匹配器（支持注释、目录尾 `/`、根锚定、`*`/`**`/`?`、`!` 反向放行与 64 KiB 有界缓存） |
 | `context/lib/repo-skeleton.js` | 1,209 | `git HEAD` 缓存的核心依赖枢纽扫描（JS/TS + JSONC `tsconfig` `paths`、Python、Rust、Go `go.mod`、Vue/Svelte、Dart、Java） |
 | `context/lib/json-crusher.js` | 873 | 零依赖可逆 JSON/JSONL 结构化粉碎器：提取 Schema/空值统计 + 首尾样本 + 异常项，附带 FTS5 `sourceId` |
-| `context/lib/tools.js` | 2,482 | `agy-dart_context` 8 个 MCP 工具实现；`dedup: true`、`smartCrushJson`、`featureRoi`、生效配置诊断与 `<= 8.8 KB` UTF-8 封顶 |
+| `context/lib/tools.js` | 2,648 | `agy-dart_context` 8 个 MCP 工具实现；`dedup: true`、`smartCrushJson`、`featureRoi`、生效配置诊断与 `<= 8.8 KB` UTF-8 封顶 |
 | `context/lib/security.js` | 711 | `validateFetchTarget`（SSRF 逐跳 DNS + IPv4/IPv6 + IP Pinning）、`redactSecrets`、`detectSensitiveFile` |
-| `context/lib/handoff.js` | 3,223 | 缓存友好交接摘要与卡死抢救简报生成器：`buildHandoffBrief`（含 `stallContext` 抢救快照、分支 + `git diff --stat`、`sessionCheckpoint`、FTS5 句柄、脱敏与 UTF-8 封顶） |
+| `context/lib/handoff.js` | 3,489 | 缓存友好交接摘要与卡死抢救简报生成器：`buildHandoffBrief`（含 `stallContext` 抢救快照、分支 + `git diff --stat`、`sessionCheckpoint`、FTS5 句柄、脱敏与 UTF-8 封顶） |
 | `context/lib/memory-bank.js` | 4,027 | 零 LLM 跨窗口 Markdown 记忆库引擎：`MEMORY.md` 索引 + `topics/*.md` 分层、独占文件锁 + 修订号 CAS 原子写、强制密钥脱敏与增量 SQLite FTS5 同步 |
 | `context/lib/safety-monitor-audit.js` | 2,238 | Antigravity 后台安检日志增量监测（原始字节偏移安全续读、超长行保护、`parseStatus`/`recognizedLines` 可辨识状态与脱敏报告） |
 | `context/lib/watchdog-lease-core.js` | 1,578 | 极速纯租约核心（零 `node:fs`/`node:sqlite`）：供钩子热路径读写 `watchdog_lease:<convId>`、命令/用户输入脱敏与工具分类 |
@@ -144,7 +148,7 @@ flowchart TB
 | `context/lib/watchdog-keepalive.js` | 94 | 自动/手动续温（Keepalive）时序计算、安全护栏与冷静期判定纯函数子模块 |
 | `context/lib/watchdog.js` | 6,458 | Sidecar 卡死看门狗与空闲 TTL 临期提醒引擎（`WatchdogMonitor`）：双源融合状态机、动态超时矩阵、单 tick 共享配置快照、休眠时钟跳变防护与 6 类归因指引 |
 | `context/lib/text-diff.js` | 432 | 零依赖行级 Unified Diff 引擎：首尾裁剪 + 有界 Myers + 线性降级保护 + 1-based `startLine` 偏移 |
-| `context/lib/executor.js` | 1,094 | 当前系统用户权限下的有界子进程脚本执行器（JS/Node/Python/Shell/PowerShell/CMD，OS+工具链环境白名单、敏感凭据硬过滤、输出封顶与进程树超时清理） |
+| `context/lib/executor.js` | 1,140 | 当前系统用户权限下的有界子进程脚本执行器（JS/Node/Python/Shell/PowerShell/CMD，OS+工具链环境白名单、敏感凭据硬过滤、输出封顶与进程树超时清理） |
 | `context/lib/mcp-rich-schemas.js` | 508 | 双 MCP 共享 TDQS 富 Schema、100% 参数说明、协议级 `annotations` 与容器 12 工具聚合配置模块（默认 `compact` 零字节回归，`AGY_DART_SCHEMA_PROFILE=full` 按需注入） |
 | `context/lib/stable-json.js` | 95 | `stableSortObject`、`stableStringify`、`sha256Hex` 与规范 `truncateUtf8Safe`（保证 MCP Schema 指纹确定性与 UTF-8 码点安全截断） |
 
@@ -154,7 +158,7 @@ flowchart TB
 | :--- | ---: | :--- |
 | `hooks/filter-rules.mjs` | 2,953 | CLI 降噪规则库：安全拆解单层 `cd [/d] <path> && <cmd>` + `2>&1`、拦截 cmd/PS 危险语法（`%`/`!`/`{}`/`@`/非 git `^`）、11 类内置规则（含三阶段上下文保真 `filterGitDiff`、报错锚点保真 `compactFailureWithErrorAnchors` 与 `gh pr view` 防误伤）、`.agy-dart/filters.json` ReDoS 防护与大 JSON 粉碎 |
 | `hooks/pre-tool-use.mjs` | 4,333 | 统一 `PreToolUse` 网关：0-SQLite 快路径 → 敏感文件守卫（TTL + 5 分支隔离）→ 读缓存优先防三连拒（含静默压缩首轮兜底）→ 四层读分级（噪声/压缩 16 KB、常规源码 45 KiB / 800 行 2-strike、`.patch`/`.diff` 128 KB + `ByteOffset` 续读 + 线性 `exemptPaths`）→ 独立 `shellDumpMaxBytes` `run_command` 守卫、透明 `overwrite` 与看门狗 `TOOL_RUNNING`/`SUBAGENT_BG` 租约更新 |
-| `hooks/pre-invocation.mjs` | 1,848 | 零前缀污染 `PreInvocation` 守卫：尾读 `transcript.jsonl`，输出水位/热缓存延迟/TTL 预警/多模态悬崖/死循环/思考烧额（`thinking_burn`）6 类常规告警（均 `systemMessage: ""` + `metadata.user_markdown`）；仅在 v1.20 `/compact` 冷边界后按单次去重契约一次性注入无 `metadata` 的硬锚点 `systemMessage`，推进 `diffRead`/`readDedup` 轮次与 `/compact` 即时失效，并写入 `LLM_INFLIGHT` 看门狗租约 |
+| `hooks/pre-invocation.mjs` | 1,873 | 零前缀污染 `PreInvocation` 守卫：尾读 `transcript.jsonl`，输出水位/热缓存延迟/TTL 预警/多模态悬崖/死循环/思考烧额（`thinking_burn`）6 类常规告警（均 `systemMessage: ""` + `metadata.user_markdown`）；仅在 v1.20 `/compact` 冷边界后按单次去重契约一次性注入无 `metadata` 的硬锚点 `systemMessage`，推进 `diffRead`/`readDedup` 轮次与 `/compact` 即时失效，并写入 `LLM_INFLIGHT` 看门狗租约 |
 | `hooks/post-tool-use.mjs` | 1,634 | 编辑触发单文件 `file_reads` 失效（保快照）并记录 `modifiedFiles`；`ctx_resume` 同时清共享与直接对话快照；写入测试/构建结论到 `sessionCheckpoint`；工具完成后刷新看门狗租约回到 `LLM_INFLIGHT`/`SUBAGENT_BG` |
 | `hooks/stop.mjs` | 524 | 轻量 `Stop` 钩子（<5ms、零 stderr、Fail-Open，遵循官方 `{"decision":"allow"}` 与 `terminationReason`/`fullyIdle`/`error` 契约）：对话轮次结束时将 `watchdog_lease:<convId>` 切换为 `IDLE` |
 | `hooks/cli-filter.mjs` | 791 | `PreToolUse.overwrite` 执行代理：Windows `cmd.exe`/`powershell.exe` 精确透传退出码、密钥脱敏、原输出入 FTS5、降噪并死守 `<= 8.8 KB` |
@@ -174,7 +178,7 @@ flowchart TB
 | `bin/agy-dart.mjs` | 72 | 统一 CLI 入口（devtools）：派发 install/doctor/dashboard/popout/benchmark/cache-audit/prefix-budget/memory/retro/outline |
 | `install.ps1` | 87 | Windows 一键安装/诊断/状态/模式切换 PowerShell 引导脚本（支持远程 `irm | iex` 与本地 `scripts/install.mjs` 路由，非交互） |
 | `install.sh` | 59 | macOS / Linux 一键安装与管理 POSIX `sh` 引导脚本（支持远程 `curl | sh` 与本地 `scripts/install.mjs` 透传，非交互） |
-| `scripts/cache-audit.mjs` | 4,553 | 全域环境 Prompt Cache 体检 `npm run cache:audit`（devtools）：规则/技能 CJK 估 token、双次握手探测 MCP 确定性、静态分析中段 Hook（含 v1.20 冷边界压后单次锚点结构契约识别）、`workspace`/`global` 归属统计、`--workspace-only` 单仓过滤与 `#1890` 自定义 Agent 体检 |
+| `scripts/cache-audit.mjs` | 4,630 | 全域环境 Prompt Cache 体检 `npm run cache:audit`（devtools）：规则/技能 CJK 估 token、双次握手探测 MCP 确定性、静态分析中段 Hook（含 v1.20 冷边界压后单次锚点结构契约识别）、`workspace`/`global` 归属统计、`--workspace-only` 单仓过滤与 `#1890` 自定义 Agent 体检 |
 | `scripts/quota-audit.mjs` | 2,543 | 轻量 CLI 扣额归因与 `#1890` 4× 自定义 Agent 哨兵 `npm run quota:audit`（devtools）：全机多会话按模型池（`gemini`/`claude-gpt`）1× 等效账单与 `CHECKPOINT` 模型继承、思考 Token 成本归因与 `modelBreakdown` 分模型均价拆解、自定义 Agent 及其后代谱系越界检测、复用 `#1886` 后台安检归因、双池打点及分池持久化个人 1× 基线定标 |
 | `scripts/memory-consolidate.mjs` | 485 | 跨会话记忆库只读体检、零 LLM 确定性清理与 CAS 安全写回 CLI `npm run memory:audit`（devtools）：派发 `status`/`audit`/`prune`（`auto`）/`apply`，复用 `auditMemoryBank`、`consolidateMemoryBankDeterministic` 与 `applyConsolidatedMemory` |
 | `scripts/retro-audit.mjs` | 1,716 | 跨会话摩擦复盘引擎 `npm run retro:audit`（devtools）：Stage A 本地 0-Token 只读扫描近期三端 Transcript、严格 `USER_INPUT` 纠偏隔离、强制脱敏、`<= 6 KB` 摘要与零外链离线 HTML 报告 |
@@ -188,7 +192,7 @@ flowchart TB
 | `scripts/targets/dsh.mjs` | 1,128 | DSH YAML 多 profile 宿主适配器：按 profile 独立注册收据、卸载保留用户追加列表项并保护共享运行时 |
 | `scripts/verify-package-graph.mjs` | 1,680 | 静态 Import 图打包校验器（devtools）：校验 `scripts/package-manifest.json`、`install.mjs` 导出、`package.json` `files[]` 与跨文件版本一致性，线性 JS 词法解析器解析目录别名（`UI_DIR`/`__popoutModuleDir` 等）与 `.css`/`.ps1`/`.svg`/`.html` 运行时资产，证明无漏打模块且 devtools 零泄漏 |
 | `scripts/prefix-budget.mjs` | 1,276 | Turn-0 前缀预算、双 MCP 指纹、MCP `instructions` 与 `agents/*.md` 发现元数据计入超限闸门、`agentCount > 0`（#1890 4× 风险）硬失败及 `--calibrate` 跨语种校准审计（devtools） |
-| `scripts/gen-review-brief.mjs` | 563 | `AI_REVIEW_BRIEF.md` 全仓源文件（含 `.css`/`.ps1`/`.sh`）覆盖校验、代码行数与测试基线自动生成及 `--check` 漂移守卫（devtools） |
+| `scripts/gen-review-brief.mjs` | 567 | `AI_REVIEW_BRIEF.md` 全仓源文件（含 `.css`/`.ps1`/`.sh`）覆盖校验、代码行数与测试基线自动生成及 `--check` 漂移守卫（devtools） |
 | `sidecars/dashboard/host-liveness.mjs` | 414 | Sidecar 宿主失联双信号自退守卫（#1663，PPID + 回环独占 bind 探测，与 `agy-cmd` 逐字节一致） |
 | `sidecars/dashboard/popout-window.mjs` | 2,641 | 跨平台自动跟随独立小窗拉起器与路线 A 无框灵动岛调度器（Windows 优先原生 C++20 `WinExe` 灵动岛 + 无缝双级回退 WPF `popout-island-win.ps1` + macOS 原生 `NSPanel`/`WKWebView` 面板 `popout-island-mac.js` + Edge/Chrome `--app=` 与 Firefox 无栏回退 + 仅限 `127.0.0.1` 回环校验 + 环境变量传 Token 防命令行泄露 + `node --test` 防误拉起） |
 | `sidecars/dashboard/island-binary.mjs` | 781 | Windows x64 原生 `WinExe` 灵动岛二进制生命周期管理器：按需 CN 镜像拉取、独立域 `agy-dart-island-binary-v1` Ed25519 + SHA-256 + PE `MZ` 校验、`EBUSY` `.exe.old` 安全原子替换与会话级熔断器 |
@@ -199,7 +203,7 @@ flowchart TB
 | `sidecars/dashboard/http-security.mjs` | 266 | Sidecar HTTP 回环安全守卫：严格 `Host`/`Origin`/`Referer`/`Sec-Fetch-Site`、CSRF Token 常量时间比对、64 KB 有界 JSON 读取与参数校验 |
 | `sidecars/dashboard/update-coordinator.mjs` | 334 | Sidecar 版本检查、一键升级与静默自动更新编排器（单飞防并发、失败熔断与状态重置） |
 | `sidecars/dashboard/quota-fetcher.mjs` | 737 | 官方 `agy` CLI 只读额度采集与单飞编排器（`execFile` 零壳安全调用、`gemini`/`3p` 解析、3 分钟活动/跨重置点节流与 SQLite `meta` 缓存） |
-| `sidecars/dashboard/server.mjs` | 7,826 | Sidecar HTTP / SidecarApp 服务 + 常驻 Stall Watchdog 巡检与空闲自动 SQLite `VACUUM`：严格收紧 CSP 并统一托管 `/ui/*` 静态资源、提供 `/api/stats` 统一覆盖来源与碎片健康、`/api/maintenance` 无损压缩动作 |
+| `sidecars/dashboard/server.mjs` | 7,827 | Sidecar HTTP / SidecarApp 服务 + 常驻 Stall Watchdog 巡检与空闲自动 SQLite `VACUUM`：严格收紧 CSP 并统一托管 `/ui/*` 静态资源、提供 `/api/stats` 统一覆盖来源与碎片健康、`/api/maintenance` 无损压缩动作 |
 | `sidecars/dashboard/index.html` | 871 | 实时仪表盘语义 HTML 骨架（引用 `/ui/styles.css` 与 5 个原生静态脚本模块），含核心设置覆盖来源徽标与存储碎片无损压缩按钮 |
 | `sidecars/dashboard/ui/styles.css` | 9,558 | 仪表盘与独立小窗全量样式表（14 套同步主题 = 7 套色板 × 浅色/深色、`Source Han Sans CN` 等宽数字与 WCAG AA 对比度） |
 | `sidecars/dashboard/ui/theme-init.js` | 103 | 仪表盘首屏防白闪（FOUC）极简主题初始化脚本 |
@@ -288,9 +292,9 @@ WAL 模式 + `busy_timeout = 5000` + `synchronous = NORMAL` + `_withBusyRetry` �
 
 <!-- AUTO:VERIFY_BASELINE:START -->
 ```bash
-# 1. 全量 119 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
+# 1. 全量 126 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
 npm test
-# 预期基线：829/829 PASS, 0 fail
+# 预期基线：872/872 PASS, 0 fail
 
 # 2. 静态 Import 图打包完整性与 runtime/devtools 隔离校验
 npm run verify:pkg

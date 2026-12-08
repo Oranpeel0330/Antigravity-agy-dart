@@ -5,6 +5,8 @@ import path from "node:path";
 import test from "node:test";
 import { ContextModeStore } from "../context/lib/store.js";
 import { createTools, enforceToolCallWireBudget } from "../context/lib/tools.js";
+import { executeCode } from "../context/lib/executor.js";
+import { LargeOutputArchive, safeArchiveTail } from "../context/lib/large-output-archive.js";
 
 function fixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "dart-context-evidence-"));
@@ -141,4 +143,135 @@ test("ctx_execute keeps the final diagnostic searchable past the per-stream capt
   assert.match(result.output, /FINAL_CODEC_FAILURE/);
   const page = await tools.ctx_search({ sourceId: result.sourceId, queries: ["FINAL_CODEC_FAILURE"] });
   assert.ok(page.hits.some(hit => hit.snippet.includes("FINAL_CODEC_FAILURE")));
+});
+
+test("ctx_execute indexes middle facts from one-off stdout and stderr after ordinary capture, redacting across the boundary", async t => {
+  const { tools, cwd } = fixture(t);
+  const queue = path.join(cwd, "one-off.txt");
+  fs.writeFileSync(queue, "SaffronTicket: release 47 units in amber tray");
+  const result = sent(await tools.ctx_execute({ language: "nodejs", code: [
+    'const fs = require("node:fs"); const limit = 10 * 1024 * 1024;',
+    'const padding = "tracking sample\\n".repeat(Math.ceil(limit / 16));',
+    'const message = fs.readFileSync("one-off.txt", "utf8"); fs.unlinkSync("one-off.txt");',
+    'process.stdout.write(padding.slice(0, limit - 1) + "森\\n" + message + "\\n" + padding.slice(0, 70000));',
+    'const label = "\\nSplitCredential ghp_";',
+    'process.stderr.write(padding.slice(0, limit - label.length) + label + "1234567890abcdefghijklmnopqrstuvwxyz");',
+    'process.stderr.write("\\nMossReceipt: filed with orange tab\\n" + padding.slice(0, 70000));'
+  ].join("\n") }));
+  assert.equal(result.ok, true);
+  assert.equal(fs.existsSync(queue), false);
+  assert.equal(result.captureTruncated, true);
+  assert.equal(result.capturedBytes, 2 * 10 * 1024 * 1024 - 1);
+  assert.ok(result.rawBytes > result.capturedBytes);
+  assert.match(result.output, /complete redacted stream is searchable/);
+  for (const [term, clue] of [["SaffronTicket", "release 47 units in amber tray"], ["MossReceipt", "filed with orange tab"]]) {
+    const page = sent(await tools.ctx_search({ sourceId: result.sourceId, queries: [term] }));
+    assert.ok(page.hits.some(hit => hit.snippet.includes(clue)), term);
+    if (term === "SaffronTicket") assert.ok(page.hits.some(hit => hit.snippet.includes("森")));
+  }
+  const credential = sent(await tools.ctx_search({ sourceId: result.sourceId, queries: ["SplitCredential"] }));
+  assert.ok(credential.hits.some(hit => hit.snippet.includes("[REDACTED")));
+  assert.ok(!JSON.stringify(credential).includes("1234567890abcdefghijklmnopqrstuvwxyz"));
+});
+
+test("execution archive shares its bounded byte allowance across streams and successive commands", async t => {
+  const { cwd } = fixture(t);
+  const archiveBudget = { remaining: 96 };
+  const run = (code) => executeCode({ cwd, language: "nodejs", code, maxBytes: 16, archiveBudget });
+  const first = await run('process.stdout.write("a".repeat(40)); process.stderr.write("b".repeat(32));');
+  assert.equal(first.stdout, "a".repeat(16));
+  assert.equal(first.stdout + first.stdoutArchiveExtension.text, "a".repeat(40));
+  assert.equal(first.stderr + first.stderrArchiveExtension.text, "b".repeat(32));
+  assert.equal(first.capturedBytes, 32);
+  assert.equal(archiveBudget.remaining, 24);
+  const second = await run('process.stdout.write("c".repeat(40) + "END");');
+  assert.equal(second.stdoutArchiveExtension.complete, false);
+  assert.equal(second.stdoutArchiveExtension.bytes, 24);
+  assert.equal(second.stdoutTail.endsWith("END"), true);
+  assert.equal(archiveBudget.remaining, 0);
+  const third = await run('process.stdout.write("d".repeat(40) + "END");');
+  assert.equal(third.stdoutArchiveExtension, undefined);
+  assert.equal(third.stdout, "d".repeat(16));
+  assert.equal(third.stdoutTail.endsWith("END"), true);
+});
+
+test("ctx_batch can query a middle command record beyond the regular stream capture", async t => {
+  const { tools, cwd } = fixture(t);
+  fs.writeFileSync(path.join(cwd, "batch-evidence.cjs"), [
+    'const pad = ("t".repeat(251) + " end\\n").repeat(256);',
+    'for (let n = 0; n < 190; n++) process.stdout.write(pad);',
+    'console.log("PierRelease: move 73 units to bay violet");',
+    'process.stdout.write(pad.repeat(2));'
+  ].join("\n"));
+  const result = sent(await tools.ctx_batch({ commands: ["node batch-evidence.cjs"], queries: ["PierRelease"] }));
+  assert.equal(result.commandsRun, 1);
+  assert.ok(result.rawBytes > 10 * 1024 * 1024);
+  assert.match(result.content, /PierRelease: move 73 units to bay violet/);
+  const page = sent(await tools.ctx_search({ sourceId: result.sourceId, queries: ["PierRelease"] }));
+  assert.ok(page.hits.some(hit => hit.snippet.includes("move 73 units to bay violet")));
+});
+
+test("ordinary one-off logs remain searchable after the 32 MiB in-memory archive fills", async t => {
+  const { tools, cwd } = fixture(t);
+  fs.writeFileSync(path.join(cwd, "queue-item"), "SaffronSpill: release 47 in amber tray");
+  const result = sent(await tools.ctx_execute({ language: "nodejs", code: [
+    'const fs=require("node:fs"); const evidence=fs.readFileSync("queue-item","utf8"); fs.unlinkSync("queue-item");',
+    'const pad=("m".repeat(251)+" abc\\n").repeat(4096);',
+    'for(let n=0;n<35;n++){ if(n===12) console.log("WindowMarker twelve");',
+    'if(n===33) console.log(evidence); process.stdout.write(pad); } console.log("EndMarker thirtyfive");'
+  ].join("\n") }));
+  assert.equal(result.ok, true);
+  assert.equal(fs.existsSync(path.join(cwd, "queue-item")), false);
+  assert.ok(result.rawBytes > 35 * 1024 * 1024);
+  assert.equal(result.capturedBytes, 10 * 1024 * 1024);
+  assert.match(result.output, /complete redacted stream is searchable/);
+  for (const [term, text] of [["SaffronSpill", "release 47 in amber tray"], ["WindowMarker", "twelve"], ["EndMarker", "thirtyfive"]]) {
+    const page = sent(await tools.ctx_search({ sourceId: result.sourceId, queries: [term] }));
+    assert.ok(page.hits.some(hit => hit.sourceId === result.sourceId && hit.snippet.includes(text)), term);
+  }
+});
+
+test("private spill stages redact cross-segment records, decode UTF-8, and stay isolated", () => {
+  const a = new LargeOutputArchive(32 * 1024 * 1024);
+  const b = new LargeOutputArchive(32 * 1024 * 1024);
+  try {
+    const first = a.startStream(), second = b.startStream();
+    const token = "j".repeat(60);
+    first.write(Buffer.from("normal log entry.\n".repeat(15000) + "Authorization:\nBearer\n"));
+    first.write(Buffer.from(token + "\n温"));
+    const end = Buffer.from("度 🌿\n");
+    for (const byte of end) first.write(Buffer.of(byte));
+    first.finish();
+    second.write(Buffer.from("separate stream")); second.finish();
+    const text = Array.from(first.parts(), p => p.text).join("");
+    assert.match(text, /\[REDACTED:BEARER_TOKEN\]/);
+    assert.ok(!text.includes(token));
+    assert.ok(text.includes("温度 🌿"));
+    assert.deepEqual(Array.from(second.parts(), p => p.text), ["separate stream"]);
+    assert.equal(safeArchiveTail("artial label\nBearer\n" + token + "\nordinary evidence"), "ordinary evidence");
+  } finally { a.close(); b.close(); }
+});
+
+test("an interrupted streaming index rolls back all source and FTS rows", t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "dart-stream-rollback-"));
+  const store = new ContextModeStore({ dbPath: path.join(cwd, "ctx.db") });
+  t.after(() => { store.close(); fs.rmSync(cwd, { recursive: true, force: true }); });
+  let attempts = 0;
+  assert.throws(() => store.indexContent({ sessionId: "rollback", worktree: cwd, label: "probe",
+    contentParts: function* () { attempts++; yield "RollbackEvidence first"; if (attempts > 1) throw new Error("interrupted reader"); yield "last"; }
+  }), /interrupted reader/);
+  assert.equal(store.getStats("rollback").sourcesCount, 0);
+  assert.equal(store.search({ sessionId: "rollback", queries: ["RollbackEvidence"] }).totalMatches, 0);
+});
+
+test("storage-full archive failures return a bounded preview without promising a source", async t => {
+  const { cwd } = fixture(t);
+  const tools = createTools({ store: {
+    indexContent: () => { throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" }); },
+    getCutoff: () => 4096
+  }, getCwd: () => cwd, getSessionId: () => "store-full" });
+  const result = sent(await tools.ctx_execute({ language: "nodejs", code: 'console.log("visible evidence");' }));
+  assert.equal(result.sourceId, null);
+  assert.match(result.output, /visible evidence/);
+  assert.match(result.output, /archive not saved: insufficient local storage/);
 });

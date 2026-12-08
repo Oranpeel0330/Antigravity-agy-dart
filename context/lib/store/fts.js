@@ -527,7 +527,7 @@ export class FtsMethods {
   }
 
   /** Index a text, file output, or tool response into SQLite FTS5 */
-  indexContent({ sessionId, worktree, agent, kind, label, content, sourceId, isMarkdown = null, dedup = false }) {
+  indexContent({ sessionId, worktree, agent, kind, label, content, sourceId, isMarkdown = null, dedup = false, contentParts = null }) {
     this.open();
     const sid = sessionId || "default";
     const wt = typeof worktree === "string" && worktree.trim() ? worktree.trim() : process.cwd();
@@ -536,8 +536,13 @@ export class FtsMethods {
     const k = kind || "content";
     const lbl = label || "untitled";
     const rawText = typeof content === "string" ? content : String(content || "");
-    const totalBytes = Buffer.byteLength(rawText, "utf8");
-    const contentHash = createHash("sha256").update(rawText, "utf8").digest("hex");
+    const hash = createHash("sha256");
+    let totalBytes = 0;
+    for (const part of contentParts ? contentParts() : [rawText]) {
+      totalBytes += Buffer.byteLength(part);
+      hash.update(part);
+    }
+    const contentHash = hash.digest("hex");
     const now = Date.now();
 
     if (dedup === true && !sourceId && totalBytes > 0) {
@@ -571,8 +576,9 @@ export class FtsMethods {
       `s_${now}_${process.pid.toString(36)}_${randomBytes(3).toString("hex")}_${(++this.sourceCounter).toString(36)}`;
     const isoDate = new Date(now).toISOString();
 
-    const detailedChunks = this.chunkContentDetailed(rawText, MAX_CHUNK_BYTES, { label: lbl, isMarkdown });
-    const chunkCount = detailedChunks.length;
+    const chunkOptions = { label: lbl, isMarkdown };
+    const detailedChunks = contentParts ? null : this.chunkContentDetailed(rawText, MAX_CHUNK_BYTES, chunkOptions);
+    let chunkCount = detailedChunks?.length ?? 0;
 
     const deleteOldChunks = this.db.prepare("DELETE FROM chunks WHERE source_id = ?");
     const deleteOldChunksTri = this.db.prepare("DELETE FROM chunks_tri WHERE source_id = ?");
@@ -597,10 +603,21 @@ export class FtsMethods {
       deleteOldChunksTri.run(id);
       insertSource.run(id, sid, wt, ag, k, lbl, totalBytes, chunkCount, now, isoDate, now, contentHash);
 
-      for (let ord = 0; ord < chunkCount; ord++) {
-        const ch = detailedChunks[ord];
-        insertChunk.run(id, sid, wt, ag, ord, ch.body, ch.title || lbl);
-        insertChunkTri.run(id, sid, ord, ch.body);
+      let ord = 0;
+      const insert = (list) => {
+        for (const ch of list) {
+          insertChunk.run(id, sid, wt, ag, ord, ch.body, ch.title || lbl);
+          insertChunkTri.run(id, sid, ord++, ch.body);
+        }
+      };
+      if (contentParts) {
+        for (const part of contentParts()) {
+          if (part) insert(this.chunkContentDetailed(part, MAX_CHUNK_BYTES, chunkOptions));
+        }
+        chunkCount = ord;
+        this.db.prepare("UPDATE sources SET chunk_count=? WHERE id=?").run(ord, id);
+      } else {
+        insert(detailedChunks);
       }
     });
 
@@ -613,8 +630,7 @@ export class FtsMethods {
       label: lbl,
       contentHash,
       deduplicated: false,
-      chunks: detailedChunks.map((c) => c.body),
-      chunkTitles: detailedChunks.map((c) => c.title)
+      ...(detailedChunks ? { chunks: detailedChunks.map(c => c.body), chunkTitles: detailedChunks.map(c => c.title) } : {})
     };
   }
 

@@ -1278,6 +1278,45 @@ function unwrapEffectiveTool(call) {
   return { rawName, tool: rawName || "unknown", bareTool: rawName || "unknown", args };
 }
 
+// A planned resume or a single-event lookup is not evidence that the host
+// delivered the conversation's recovery summary. Only accept a paired,
+// successful reply from this Context service with the public summary shape.
+function deliveredResume(step, call, args, result, conversationId) {
+  if (!result || !conversationId || args?.seq != null || (args?.sessionId && args.sessionId !== conversationId)) return false;
+  const resumeName = /^(?:mcp_{1,2}agy[-_]dart_context_{1,2})?ctx_resume$/;
+  if (call.name === "call_mcp_tool") {
+    const outer = getCallArgs(call);
+    if (!/^agy[-_]dart_context$/.test(outer?.ServerName ?? outer?.serverName ?? "") ||
+        (outer?.ToolName ?? outer?.toolName) !== "ctx_resume") return false;
+  } else if (!resumeName.test(call.name)) return false;
+  const resultName = result.tool_name ?? result.toolName ?? result.tool;
+  if (resultName && resultName !== call.name && !resumeName.test(resultName)) return false;
+  if (isSubagentStep(result) || result.isError || result.is_error || result.error ||
+      /^(error|failed|failure|cancelled|canceled|aborted|interrupted)$/i.test(result.status || "")) return false;
+  for (const row of [step, result]) {
+    for (const owner of [row.conversation_id, row.conversationId, row.session_id, row.sessionId]) {
+      if (owner && owner !== conversationId) return false;
+    }
+  }
+  try {
+    let payload = result.content ?? result.result ?? result.output;
+    if (typeof payload === "string") payload = JSON.parse(payload);
+    // Native result content can be either the tool's JSON text or the MCP
+    // content-block envelope (including a JSON-RPC result wrapper).
+    if (payload?.jsonrpc && !payload.error) payload = payload.result;
+    if (payload?.isError || payload?.error) return false;
+    if (Array.isArray(payload?.content)) payload = payload.content;
+    if (Array.isArray(payload)) payload = JSON.parse(extractStepText(payload));
+    if (payload?.userConstraintsOmitted || payload?.userConstraintsIncomplete) {
+      const lookup = payload.userConstraintLookup;
+      if (typeof lookup?.sourceId !== "string" || !lookup.sourceId.trim() ||
+          !Number.isSafeInteger(lookup.ord) || lookup.ord < 0) return false;
+    }
+    return payload?.sessionId === conversationId && Object.hasOwn(payload, "sessionCheckpoint") &&
+      Array.isArray(payload.recentEvents) && Array.isArray(payload.recentSources) && Boolean(payload.stats);
+  } catch { return false; }
+}
+
 const TRANSIENT_CALL_KEYS = new Set(["toolSummary", "WaitMsBeforeAsync", "timeoutSec", "verifyTimeoutSec"]);
 
 function cleanArgsForFingerprint(value, depth = 0) {
@@ -3588,6 +3627,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let pendingCompactPreCtx = 0;
   let postCompactRetentionRatio = null;
   let ctxResumeCalledAfterCompact = false;
+  let ctxResumeDeliveredAfterCompact = false;
   let prevCompactPrimaryCtx = 0;
   let prevCompactSubCtx = 0;
   let prevCompactModel = "";
@@ -4313,6 +4353,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         }
         postCompactRetentionRatio = null;
         ctxResumeCalledAfterCompact = false;
+        ctxResumeDeliveredAfterCompact = false;
         currentContextTokens =
           !stepIsSubagent && initialPrimaryPrefixTokens > 0 && initialPrimaryPrefixTokens < currentContextTokens
             ? initialPrimaryPrefixTokens
@@ -4379,6 +4420,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         compactionEpisodeKey = latestCompactionEvent.stamp || `ep:${compactionCount}`;
         pendingCompactPreCtx = refPrevCompactCtx > 0 ? refPrevCompactCtx : 0;
         ctxResumeCalledAfterCompact = false;
+        ctxResumeDeliveredAfterCompact = false;
         if (explicitUsage && explicitUsage.contextTokens > 0) {
           pendingCompactEpisodeOpen = false;
           postCompactRetentionRatio =
@@ -4574,10 +4616,12 @@ export function analyzeTranscriptCache(steps, options = {}) {
     const turnLaunchedBgChecks = [];
     const resultByCallId = new Map();
     const bareToolByCallId = new Map();
+    let ambiguousCallIds;
     const precomputedBareTools = [];
     for (const r of followingResults) {
       const rid = r?.tool_call_id ?? r?.call_id ?? r?.toolCallId ?? null;
       if (rid !== null && rid !== undefined && String(rid).trim() !== "") {
+        if (resultByCallId.has(String(rid))) (ambiguousCallIds ??= new Set()).add(String(rid));
         resultByCallId.set(String(rid), r);
       }
     }
@@ -4588,6 +4632,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         precomputedBareTools.push(desc.bareTool);
         const callId = call?.id ?? call?.tool_call_id ?? call?.call_id ?? null;
         if (callId !== null && callId !== undefined && String(callId).trim() !== "") {
+          if (bareToolByCallId.has(String(callId))) (ambiguousCallIds ??= new Set()).add(String(callId));
           bareToolByCallId.set(String(callId), desc.bareTool);
         }
       }
@@ -4615,6 +4660,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     // (e.g. run_checks ordered before edit_file) share one consistent candidate set and editEpoch.
     const preparedCalls = [];
     let turnCalledCtxResume = false;
+    let turnDeliveredCtxResume = false;
     if (Array.isArray(step.tool_calls)) {
       for (let callIdx = 0; callIdx < step.tool_calls.length; callIdx++) {
         const call = step.tool_calls[callIdx];
@@ -4644,6 +4690,11 @@ export function analyzeTranscriptCache(steps, options = {}) {
           (desc.bareTool === "ctx_resume" || /(?:^|_)ctx_resume$/.test(desc.bareTool))
         ) {
           turnCalledCtxResume = true;
+          const resultId = matchedResult?.tool_call_id ?? matchedResult?.call_id ?? matchedResult?.toolCallId;
+          const paired = callIdKey ? !ambiguousCallIds?.has(callIdKey) && resultId != null && String(resultId) === callIdKey :
+            resultId == null && step.tool_calls.length === 1 && followingResults.length === 1 &&
+              (matchedResult?.type === "TOOL_RESULT" || matchedResult?.tool_name || matchedResult?.toolName);
+          if (paired && deliveredResume(step, call, eff.args, matchedResult, optionConvId)) turnDeliveredCtxResume = true;
         }
         const callIsBgLaunch = matchedResult ? memoIsStepBgLaunch(matchedResult, desc.bareTool) : false;
         const callIsZeroMatchFilter =
@@ -5699,6 +5750,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           pendingCompactPreCtx = refPrevCompactCtx > 0 ? refPrevCompactCtx : 0;
           postCompactRetentionRatio = pendingCompactPreCtx > 0 ? Number((ctxTok / pendingCompactPreCtx).toFixed(4)) : null;
           ctxResumeCalledAfterCompact = false;
+          ctxResumeDeliveredAfterCompact = false;
         }
       } else if (pendingCompactEpisodeOpen && (!stepIsSubagent || !seenPrimaryCompactTurn)) {
         pendingCompactEpisodeOpen = false;
@@ -5707,6 +5759,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
       if (compactionCount > 0 && turnCalledCtxResume) {
         ctxResumeCalledAfterCompact = true;
+        if (turnDeliveredCtxResume) ctxResumeDeliveredAfterCompact = true;
       }
 
       if (!stepIsSubagent) {
@@ -5739,6 +5792,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       }
       if (compactionCount > 0 && turnCalledCtxResume) {
         ctxResumeCalledAfterCompact = true;
+        if (turnDeliveredCtxResume) ctxResumeDeliveredAfterCompact = true;
       }
     }
 
@@ -6247,7 +6301,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
     compactionEpisodeKey,
     postCompactRetentionRatio,
     thinkingCostSharePct,
-    ctxResumeCalledAfterCompact
+    ctxResumeCalledAfterCompact,
+    ctxResumeDeliveredAfterCompact
   };
 }
 

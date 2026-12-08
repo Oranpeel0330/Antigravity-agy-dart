@@ -530,6 +530,48 @@ test("F-16b: cache-audit inspectHookSource uses structural cold-boundary post-co
   assert.ok(dynRes.dynamicPatterns.includes("Date.now"));
 });
 
+test("deferred cold anchor audit follows the staged value, mandatory episode and transaction marker", () => {
+  const source = [
+    'let outbound = null;',
+    'if (turnZero && Boolean(compactBoundaryId) && (first || retry)) {',
+    '  const message = makeSummary();',
+    '  outbound = { slot: sessionSlot, body: message };',
+    '}',
+    'if (outbound) {',
+    '  db._withWriteTx(() => {',
+    '    const saved = db.getTimedMeta(outbound.slot, "");',
+    '    if (saved === compactBoundaryId) return;',
+    '    if (busy) { return; }',
+    '    db.setTimedMeta(outbound.slot, compactBoundaryId);',
+    '    if (outbound.body && !wrote) { emit({ systemMessage: outbound.body }); }',
+    '  });',
+    '}'
+  ].join("\n");
+  assert.equal(inspectHookSource(source, ".mjs").postCompactColdBoundarySafe, true);
+  for (const [from, to] of [
+    ["turnZero && Boolean(compactBoundaryId)", "turnZero || Boolean(compactBoundaryId)"],
+    ["Boolean(compactBoundaryId)", "!Boolean(compactBoundaryId)"],
+    ["if (outbound) {", "outbound = { slot: sessionSlot, body: warmMessage };\nif (outbound) {"],
+    ["const saved = ", "outbound.body = warmMessage;\nconst saved = "],
+    ["const saved = ", "mutate(outbound);\nconst saved = "],
+    ["db._withWriteTx(", "withoutTransaction("],
+    ["if (saved === compactBoundaryId) return;", "if (saved === differentEpoch) return;"],
+    ["db.setTimedMeta(outbound.slot, compactBoundaryId);", "if (busy) { db.setTimedMeta(outbound.slot, compactBoundaryId); }"],
+    ["db.setTimedMeta(outbound.slot", "otherDb.setTimedMeta(outbound.slot"],
+    ["db.setTimedMeta(outbound.slot", "db.setTimedMeta(other.slot"],
+    ["emit({ systemMessage: outbound.body })", "emit({ systemMessage: hotMessage })"]
+  ]) {
+    const audit = inspectHookSource(source.replace(from, to), ".mjs");
+    assert.equal(audit.writesNonEmptySystemMessage, true, to);
+    assert.equal(audit.postCompactColdBoundarySafe, false, to);
+  }
+  for (const dynamic of ["Date.now()", "Math.random().toString(36)"]) {
+    const alias = "const fragment = " + dynamic + "; const message = 'Resume ' + fragment;";
+    const volatile = inspectHookSource(source.replace("const message = makeSummary();", alias), ".mjs");
+    assert.equal(volatile.injectsDynamicSystemMessage, true, dynamic);
+  }
+});
+
 // ============================================================================
 // F-17: gen-review-brief.mjs .css/.ps1/.sh coverage & cold-boundary alignment
 // ============================================================================

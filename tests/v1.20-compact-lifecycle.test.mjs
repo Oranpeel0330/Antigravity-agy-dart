@@ -783,6 +783,10 @@ test("D5: config parseRatioOrZero(0), doctor output, and PreInvocation one-shot 
         {
           ...step4Bust,
           tool_calls: [{ id: "tc-res", name: "ctx_resume", arguments: "{}" }]
+        },
+        {
+          type: "GENERIC", tool_call_id: "tc-res",
+          content: JSON.stringify({ sessionId: convResumed, stats: {}, sessionCheckpoint: null, recentEvents: [], recentSources: [] })
         }
       ],
       taskMd

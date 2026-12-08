@@ -103,6 +103,8 @@ function sliceUtf16Safe(str, maxLen) {
 
 export function buildPostCompactAnchorText({
   userConstraints = [],
+  userConstraintsOmitted = false,
+  hasUserDecision = false,
   openTasks = [],
   checkpoint = null,
   maxBytes = 1500,
@@ -124,7 +126,9 @@ export function buildPostCompactAnchorText({
     ? userConstraints.map((c) => flatten(typeof c === "string" ? c : String(c?.text || ""), 160)).filter(Boolean).slice(0, 3)
     : [];
   if (constraints.length > 0) {
-    bodyLines.push(`- Redlines: ${constraints.join(" | ")}`);
+    const label = hasUserDecision || constraints.some(line => /^(?:(?:[-*+•]|\d+[.)])\s+)?(?:(?:现在|现已)?(?:允许|可以)|you (?:may|can|are (?:now )?(?:allowed|authorized) to)\b)/i.test(line))
+      ? "User instructions" : "Redlines";
+    bodyLines.push(`- ${label}: ${constraints.join(" | ")}`);
   }
 
   const modFiles = Array.isArray(checkpoint?.modifiedFiles)
@@ -184,6 +188,7 @@ export function buildPostCompactAnchorText({
     bodyLines.push(`- Open tasks: ${tasks.join(" | ")}`);
   }
 
+  if (userConstraintsOmitted) bodyLines.unshift("- Some user constraints were omitted from this preview. Call ctx_resume({}) for the remaining instructions.");
   if (bodyLines.length === 0) return "";
 
   const header = "[agy-dart post-compact anchor]";
@@ -778,6 +783,7 @@ async function main() {
   enableVersionedCompileCache();
 
   let store = null;
+  let anchorOutputStarted = false;
 
   try {
     const [storeMod, cacheAnalyzerMod, watchdogLeaseMod] = await Promise.all([
@@ -952,7 +958,7 @@ async function main() {
     let diag = null;
     let compactEvent = null;
     let compactionEpisodeKey = "";
-    let ctxResumeCalledAfterCompact = false;
+    let ctxResumeDeliveredAfterCompact = false;
     let loadedSteps = [];
     let idleCandidate = false;
     let postCompactLatestCtxTokens = 0;
@@ -1020,7 +1026,7 @@ async function main() {
         diag = analyzeTranscriptCache(steps, diagOpts);
         compactEvent = diag.latestCompactionEvent || null;
         compactionEpisodeKey = typeof diag.compactionEpisodeKey === "string" ? diag.compactionEpisodeKey : "";
-        ctxResumeCalledAfterCompact = Boolean(diag.ctxResumeCalledAfterCompact);
+        ctxResumeDeliveredAfterCompact = Boolean(diag.ctxResumeDeliveredAfterCompact);
         const txReadState =
           typeof extractTranscriptReadState === "function" ? extractTranscriptReadState(steps) : null;
         postCompactLatestCtxTokens =
@@ -1073,7 +1079,7 @@ async function main() {
       postCompactAutoInjectEnabled &&
         !isSubagentConv &&
         compactionEpisodeKey &&
-        !ctxResumeCalledAfterCompact &&
+        !ctxResumeDeliveredAfterCompact &&
         targetConvId &&
         targetConvId !== "default" &&
         !(typeof rawLastUserInput === "string" && rawLastUserInput.trim() && isSlashCompactText(rawLastUserInput))
@@ -1689,6 +1695,7 @@ async function main() {
     }
 
     const injectSteps = [];
+    let pendingAnchor = null;
 
     // D5: One-shot post-compact hard-anchor re-injection (independent of cacheWatchInlineAlerts, strictly NO `metadata` key)
     if (
@@ -1707,12 +1714,10 @@ async function main() {
         const anchorDedupKey = `compact_anchor_injected:${targetConvId}`;
         const prevInjectedEpisode = store && (dbExists || store.db) ? store.getTimedMeta(anchorDedupKey, "") : "";
         if (prevInjectedEpisode !== compactionEpisodeKey) {
-          if (ctxResumeCalledAfterCompact) {
-            if (store && (dbExists || store.db)) {
-              store.setTimedMeta(anchorDedupKey, compactionEpisodeKey);
-            }
+          if (ctxResumeDeliveredAfterCompact) {
+            if (store && (dbExists || store.db)) pendingAnchor = { key: anchorDedupKey, text: "" };
           } else {
-            const [{ extractSessionRecoveryAnchors }, { redactSecrets }, { truncateUtf8Safe }] = await Promise.all([
+            const [{ extractSessionRecoveryAnchors, recoveryInstructionKind }, { redactSecrets }, { truncateUtf8Safe }] = await Promise.all([
               import("../context/lib/handoff.js"),
               import("../context/lib/security.js"),
               import("../context/lib/stable-json.js")
@@ -1750,6 +1755,8 @@ async function main() {
 
             const anchorText = buildPostCompactAnchorText({
               userConstraints: recovery?.userConstraints || [],
+              userConstraintsOmitted: Boolean(recovery?.userConstraintsOmitted),
+              hasUserDecision: recovery?.userConstraints?.some(text => ["grant", "scope", "revocation", "test-status", "phase-status"].includes(recoveryInstructionKind(text))),
               openTasks: recovery?.openTasks || [],
               checkpoint: cp,
               maxBytes: effectiveCfg.postCompactAnchorMaxBytes ?? 1500,
@@ -1757,16 +1764,7 @@ async function main() {
               truncateUtf8Fn: truncateUtf8Safe
             });
             if (anchorText) {
-              // Persist dedupe key BEFORE emitting step to prevent duplicate injection on crash/retry
-              const activeStore = await ensureStore();
-              activeStore.setTimedMeta(anchorDedupKey, compactionEpisodeKey);
-              injectSteps.push({
-                systemMessage: {
-                  systemMessage: anchorText
-                }
-              });
-            } else if (store && (dbExists || store.db)) {
-              store.setTimedMeta(anchorDedupKey, compactionEpisodeKey);
+              pendingAnchor = { key: anchorDedupKey, text: anchorText };
             }
           }
         }
@@ -1817,11 +1815,38 @@ async function main() {
       }
     }
 
+    if (pendingAnchor) {
+      const activeStore = await ensureStore();
+      activeStore.open();
+      // Serialize the final check and delivery. The marker stays uncommitted
+      // until the bounded stdout frame is written, so interruption before the
+      // write leaves the next process free to deliver it.
+      activeStore._withWriteTx(() => {
+        const previous = activeStore.getTimedMeta(pendingAnchor.key, "");
+        if (previous === compactionEpisodeKey) return;
+        if (previous && transcriptPath) {
+          const current = fs.statSync(transcriptPath);
+          if (current.size !== txStatSize || current.mtimeMs !== txStatMtimeMs) return;
+        }
+        activeStore.setTimedMeta(pendingAnchor.key, compactionEpisodeKey);
+        if (pendingAnchor.text && !anchorOutputStarted) {
+          const step = { systemMessage: { systemMessage: pendingAnchor.text } };
+          const frame = Buffer.from(JSON.stringify({ injectSteps: [step, ...injectSteps] }) + "\n");
+          anchorOutputStarted = true;
+          for (let offset = 0; offset < frame.length;) {
+            const bytes = fs.writeSync(1, frame, offset, frame.length - offset);
+            if (!bytes) throw new Error("Anchor stdout write made no progress");
+            offset += bytes;
+          }
+        }
+      });
+    }
     if (store) {
       store.close();
       store = null;
     }
 
+    if (anchorOutputStarted) return;
     if (injectSteps.length === 0) {
       process.stdout.write("{}\n");
       return;
@@ -1834,7 +1859,7 @@ async function main() {
         store.close();
       } catch {}
     }
-    process.stdout.write("{}\n");
+    if (!anchorOutputStarted) process.stdout.write("{}\n");
   }
 }
 

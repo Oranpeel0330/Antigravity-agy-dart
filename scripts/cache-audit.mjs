@@ -3010,6 +3010,7 @@ function collectJsIfBlocks(stripped) {
         }
       }
       blocks.push({
+        start: i,
         cond: stripped.slice(p + 1, closeParen),
         bodyStart: b,
         bodyEnd: closeBrace,
@@ -3117,7 +3118,83 @@ function enclosingObjectContainsUserMarkdown(stripped, pos) {
   return /\buser_markdown\b/.test(stripped.slice(openBrace + 1, closeBrace));
 }
 
-function isStructuralPostCompactColdBoundaryWrite(stripped, writePos, ifBlocks, langGroup) {
+// Recognize a mandatory top-level conjunct, ignoring operators nested inside
+// other predicates. A feature toggle or an optional OR branch is insufficient.
+function requiresEpisode(cond, episode) {
+  const terms = [];
+  let start = 0, depth = 0;
+  for (let i = 0; i < cond.length; i++) {
+    if (cond[i] === "(") depth++;
+    else if (cond[i] === ")") depth--;
+    else if (!depth && (cond.startsWith("||", i) || cond[i] === "?")) return false;
+    else if (!depth && cond.startsWith("&&", i)) {
+      terms.push(cond.slice(start, i));
+      start = ++i + 1;
+    }
+  }
+  terms.push(cond.slice(start));
+  return terms.some(term => [episode, "Boolean(" + episode + ")"].includes(term.replace(/\s/g, "")));
+}
+
+// A cold hook may defer its output until an IMMEDIATE writer transaction.
+// Accept only a local nullable record whose non-null assignments are all
+// gated by the same epoch that the transaction compares and records.
+function isDeferredColdWrite(code, pos, expr, ifBlocks) {
+  const member = /^([A-Za-z_]\w*)\.([A-Za-z_]\w*)$/.exec(expr);
+  if (!member) return false;
+  const [, ticket, field] = member;
+  const guard = ifBlocks.find(b => b.cond.trim() === ticket && b.bodyStart < pos && pos < b.bodyEnd);
+  if (!guard) return false;
+  const txPattern = /\b([A-Za-z_]\w*)\._withWriteTx\s*\(\s*\(\s*\)\s*=>\s*\{/g;
+  txPattern.lastIndex = guard.bodyStart;
+  let tx;
+  while ((tx = txPattern.exec(code)) && tx.index < pos) {
+    const open = txPattern.lastIndex - 1;
+    const close = findMatchingDelimiter(code, open, "{", "}");
+    if (close <= pos || close > guard.bodyEnd) continue;
+    // A marker written only in a sibling branch or a nested helper is not
+    // persisted on the write path. Examine only direct transaction statements.
+    let direct = "", start = open + 1;
+    for (let j = start; j < pos; j++) {
+      if (code[j] !== "{") continue;
+      direct += code.slice(start, j);
+      const end = findMatchingDelimiter(code, j, "{", "}");
+      if (end < 0 || end >= pos) { start = pos; break; }
+      direct += "{}";
+      start = end + 1;
+      j = end;
+    }
+    direct += code.slice(start, pos);
+    const claim = new RegExp("(?:^|[;}])\\s*const\\s+(\\w+)\\s*=\\s*" + tx[1] +
+      "\\.getTimedMeta\\(\\s*" + ticket + "\\.(\\w+)\\s*,\\s*(?:\"\"|'')\\s*\\)\\s*;\\s*" +
+      "if\\s*\\(\\s*\\1\\s*===\\s*(\\w+)\\s*\\)\\s*return\\s*;").exec(direct);
+    if (!claim) return false;
+    const [, , key, episode] = claim;
+    const persist = new RegExp("(?:^|[;}])\\s*" + tx[1] + "\\.setTimedMeta\\(\\s*" +
+      ticket + "\\." + key + "\\s*,\\s*" + episode + "\\s*\\)\\s*;");
+    if (!POST_COMPACT_COLD_BOUNDARY_RE.test(episode) || !persist.test(direct.slice(claim.index + claim[0].length))) return false;
+
+    const uses = new RegExp("\\b" + ticket + "\\b", "g");
+    const record = new RegExp("^\\s*=\\s*\\{\\s*" + key + "\\s*:\\s*\\w+\\s*,\\s*" +
+      field + "\\s*:\\s*(?:\\w+|\"\"|'')\\s*\\}\\s*;");
+    const read = new RegExp("^\\s*\\.\\s*(?:" + key + "|" + field + ")\\s*(?:&&|[,)}])");
+    let declared = false, armed = false, use;
+    while ((use = uses.exec(code)) && use.index < pos) {
+      const tail = code.slice(uses.lastIndex);
+      if (use.index >= guard.start && use.index < guard.bodyStart) continue;
+      if (use.index > guard.bodyStart && read.test(tail)) continue;
+      if (!declared && /\blet\s+$/.test(code.slice(Math.max(0, use.index - 12), use.index)) &&
+          /^\s*=\s*null\s*;/.test(tail)) { declared = true; continue; }
+      if (!declared || !record.test(tail) || use.index > guard.start || !ifBlocks.some(b =>
+        b.bodyStart < use.index && use.index < b.bodyEnd && requiresEpisode(b.cond, episode))) return false;
+      armed = true;
+    }
+    return declared && armed;
+  }
+  return false;
+}
+
+function isStructuralPostCompactColdBoundaryWrite(stripped, writePos, expr, ifBlocks, langGroup) {
   if (langGroup !== "js" && langGroup !== "all") return false;
   if (!Number.isInteger(writePos) || writePos < 0 || !Array.isArray(ifBlocks) || ifBlocks.length === 0) {
     return false;
@@ -3129,7 +3206,7 @@ function isStructuralPostCompactColdBoundaryWrite(stripped, writePos, ifBlocks, 
   if (enclosing.length === 0) return false;
 
   const hasColdBoundaryGate = enclosing.some((b) => hasPositiveColdBoundaryCondition(b.cond));
-  if (!hasColdBoundaryGate) return false;
+  if (!hasColdBoundaryGate) return isDeferredColdWrite(stripped, writePos, expr, ifBlocks);
 
   // Require an enclosing one-shot dedup guard AND a persistence write on the active branch
   const dedupBlocks = enclosing.filter((b) => hasOneShotDedupCondition(b.cond));
@@ -3240,7 +3317,7 @@ export function inspectHookSource(source, ext = ".mjs") {
         continue;
       }
     }
-    if (isStructuralPostCompactColdBoundaryWrite(stripped, pos, ifBlocks, langGroup)) {
+    if (isStructuralPostCompactColdBoundaryWrite(stripped, pos, expr, ifBlocks, langGroup)) {
       postCompactAnchorExprs.push(expr);
       continue;
     }
