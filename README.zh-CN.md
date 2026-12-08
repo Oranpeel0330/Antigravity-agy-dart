@@ -82,13 +82,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.9/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.10/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.9/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.10/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -96,13 +96,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.9 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.10 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.9 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.10 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -177,6 +177,10 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.21.10
+
+- **修复 macOS JXA `evaluateJavaScript:completionHandler:` 块桥接崩溃（`SIGABRT`）**：在 `sidecars/dashboard/popout-island-mac.js` 中用 `ObjC.bindFunction("sel_registerName")` 与非变参 `ObjC.bindFunction("objc_msgSend", ["void", ["id", "void*", "id", "void*"]])` 直接以 C `NULL`（`$()`）调用 `evaluateJavaScript:completionHandler:`，彻底绕开 JXA 对 `@?` block 参数构造 `__forwarding_prep_b___` / `JSOCForwardInvocation` 转发块导致的异步崩溃，并在 `tests/macos-island.test.mjs` 新增防回退静态门禁。
 
 ### v1.21.9
 
