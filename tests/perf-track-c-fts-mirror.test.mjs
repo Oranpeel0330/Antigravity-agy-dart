@@ -457,7 +457,7 @@ test("interrogate regressions: empty-stem Porter tokens, tricky Unicode bodies, 
     assert.deepStrictEqual(got, sql, `empty-stem query mismatch for ${JSON.stringify(q)}`);
   }
 
-  // 2. AccessTouchQueue rollback durability (outer tx and nested flush() inside rolled-back tx)
+  // 2. AccessTouchQueue rollback durability (outer tx, savepoint rollback w/ outer commit, and timer retention)
   const sidRow = store.db.prepare("SELECT id, accessed_ts FROM sources LIMIT 1").get();
   const futureTs = Number(sidRow.accessed_ts) + 999999;
   store._accessTouchQueue.touch(sidRow.id, futureTs);
@@ -469,9 +469,20 @@ test("interrogate regressions: empty-stem Porter tokens, tricky Unicode bodies, 
     });
   }, /boom rollback/);
   assert.equal(store._accessTouchQueue.hasPending(), true, "rolled-back tx must keep pending touches even after nested flush()");
+  assert.ok(store._accessTouchQueue._timer, "rolled-back tx must keep flush timer armed");
+  store._withWriteTx(() => {
+    try {
+      store._withWriteTx(() => {
+        store._accessTouchQueue.touch(sidRow.id, futureTs + 2);
+        store._accessTouchQueue.flush();
+        throw new Error("inner savepoint fail");
+      });
+    } catch {}
+  });
+  assert.equal(store._accessTouchQueue.hasPending(), true, "rolled-back savepoint batch must not be confirmed by outer commit");
   store._accessTouchQueue.flush();
   const afterRow = store.db.prepare("SELECT accessed_ts FROM sources WHERE id = ?").get(sidRow.id);
-  assert.equal(Number(afterRow.accessed_ts), futureTs + 1, "subsequent flush must persist surviving nested touch");
+  assert.equal(Number(afterRow.accessed_ts), futureTs + 2, "subsequent flush must persist surviving savepoint touch");
 
   // 3. Kill switch AGY_DART_DISABLE_FTS_MIRROR=1 still answers via SQLite SQL without touching mirror
   const hitsBeforeDisable = store._ftsMirror.stats.level0Hits;

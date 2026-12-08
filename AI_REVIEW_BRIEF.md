@@ -5,7 +5,7 @@
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 114 个（合计 159,910 行） · 测试套件 130 个 / 926 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 114 个（合计 159,914 行） · 测试套件 130 个 / 926 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -117,7 +117,7 @@ flowchart TB
 | `context/lib/instruction-recovery.js` | 92 | 按当前会话分页恢复仍然有效的用户指令与完整路径 |
 | `context/lib/large-output-archive.js` | 127 | 分段暂存超出内存窗口的执行输出，供同一来源的全文检索 |
 | `context/lib/output-pem-filter.js` | 65 | 跨输出分段识别并遮蔽多行私钥，保留前后的日志记录 |
-| `context/lib/store.js` | 365 | `ContextModeStore` 门面类：统一导出与原型聚合（下拆 `context/lib/store/` 8 个职责子模块） |
+| `context/lib/store.js` | 369 | `ContextModeStore` 门面类：统一导出与原型聚合（下拆 `context/lib/store/` 8 个职责子模块） |
 | `context/lib/store/schema.js` | 441 | SQLite WAL + FTS5 DDL、幂等列迁移（`content_hash`/`full_read_ts`/`full_read_seq`）、常量与路径解析 |
 | `context/lib/store/access-touch-queue.js` | 118 | 合并写回 `sources.accessed_ts` 队列（250ms `.unref()` 批刷与事务提交确认，隔离存储层与内存镜像循环依赖） |
 | `context/lib/store/fts-text.js` | 500 | FTS5 纯叶文本分析模块（SQLite 校准版 Porter 词干器、`unicode61` 折迭、查询词法正则、worktree 归一化与变长整数/有序交集工具） |

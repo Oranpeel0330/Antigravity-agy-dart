@@ -43,10 +43,6 @@ export class AccessTouchQueue {
 
   flushInTx() {
     if (this._flushing || this._pending.size === 0 || !this.store?.isOpen?.()) return null;
-    if (this._timer) {
-      clearTimeout(this._timer);
-      this._timer = null;
-    }
     this._flushing = true;
     const entries = Array.from(this._pending.entries());
     try {
@@ -73,15 +69,15 @@ export class AccessTouchQueue {
         cleared += 1;
       }
     }
+    if (this._pending.size === 0 && this._timer) {
+      clearTimeout(this._timer);
+      this._timer = null;
+    }
     return cleared;
   }
 
   flush() {
     if (this._flushing || this._pending.size === 0 || !this.store?.isOpen?.()) return 0;
-    if (this._timer) {
-      clearTimeout(this._timer);
-      this._timer = null;
-    }
     if (this.store.isInTransaction()) {
       const flushed = this.flushInTx();
       if (!flushed) {
@@ -91,6 +87,10 @@ export class AccessTouchQueue {
       if (this.store._hasTrackedWriteTx()) this.store._recordTxFlushedTouches(flushed);
       else this.confirmFlushed(flushed);
       return flushed.length;
+    }
+    if (this._timer) {
+      clearTimeout(this._timer);
+      this._timer = null;
     }
     try {
       let tcBefore = -1;

@@ -307,6 +307,7 @@ export class ContextModeStore {
   _withWriteTx(fn, maxAttempts = null) {
     if (this._writeTxDepth > 0 || this.db?.isTransaction === true) {
       const sp = `sp_agy_${this._writeTxDepth + 1}`;
+      const touchMark = this._txFlushedTouches ? this._txFlushedTouches.length : -1;
       this.db.exec(`SAVEPOINT ${sp}`);
       this._writeTxDepth += 1;
       try {
@@ -314,6 +315,9 @@ export class ContextModeStore {
         this.db.exec(`RELEASE SAVEPOINT ${sp}`);
         return res;
       } catch (err) {
+        if (touchMark >= 0 && this._txFlushedTouches) {
+          this._txFlushedTouches.length = touchMark;
+        }
         try {
           this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
           this.db.exec(`RELEASE SAVEPOINT ${sp}`);
