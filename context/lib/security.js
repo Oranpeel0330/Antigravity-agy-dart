@@ -528,6 +528,11 @@ for (const rule of SECRET_PATTERNS) {
   }
 }
 
+// Necessary-condition pre-check covering every built-in SECRET_PATTERNS rule (case-insensitive).
+// If this fails, zero built-in rules can match, skipping all 16 replace passes in a single scan.
+const ANY_BUILTIN_SECRET_HINT_RE =
+  /-----BEGIN |sk-|_live_|gh[pousr]_|github_pat_|AIza|A[KS]IA|xox[baprs]-|hf_|npm_|pypi-|Bearer\s|eyJ|:\/\/|(?:api_?key|secret_?key|access_?key|auth_?token|private_?key|client_?secret|db_?password|api_?secret|signing_?secret|access_?token|refresh_?token)/i;
+
 // WeakMap cache for caller-supplied extraPatterns (always cloned so caller RegExp is never mutated)
 const EXTRA_GLOBAL_RE_CACHE = new WeakMap();
 
@@ -576,12 +581,19 @@ export function redactSecrets(text, options = {}) {
     });
   };
 
-  for (const rule of SECRET_PATTERNS) {
-    if (!rule || !(rule.re instanceof RegExp)) continue;
-    applyRule(rule, rule.re);
+  const hasExtra = Array.isArray(opts.extraPatterns) && opts.extraPatterns.length > 0;
+  if (text.length < 11 || !ANY_BUILTIN_SECRET_HINT_RE.test(text)) {
+    if (!hasExtra) {
+      return { text, redactedCount: 0, matchedKinds: [] };
+    }
+  } else {
+    for (const rule of SECRET_PATTERNS) {
+      if (!rule || !(rule.re instanceof RegExp)) continue;
+      applyRule(rule, rule.re);
+    }
   }
 
-  if (Array.isArray(opts.extraPatterns) && opts.extraPatterns.length > 0) {
+  if (hasExtra) {
     for (const rule of opts.extraPatterns) {
       if (!rule || !(rule.re instanceof RegExp)) continue;
       applyRule(rule, getCachedExtraGlobalRegExp(rule.re));

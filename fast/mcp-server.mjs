@@ -6796,7 +6796,35 @@ function readSlicesFromView(view, outlines, slices, baseCwd, maxChars) {
 // src/tools/run-checks.ts
 import { promises as fs4 } from "node:fs";
 function escapedTextBytes(text) {
-  return Buffer.byteLength(JSON.stringify(text)) - 2;
+  const len = text.length;
+  let bytes = 0;
+  for (let i = 0; i < len; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) {
+      if (c >= 0x20) {
+        bytes += c === 0x22 || c === 0x5c ? 2 : 1;
+      } else {
+        bytes += c === 0x0a || c === 0x0d || c === 0x09 || c === 0x08 || c === 0x0c ? 2 : 6;
+      }
+    } else if (c < 0x800) {
+      bytes += 2;
+    } else if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 < len) {
+        const next = text.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4;
+          i++;
+          continue;
+        }
+      }
+      bytes += 6;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      bytes += 6;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 function fitToolText(text, maxChars, maxBytes, keepTail = false, inline = false) {
   if (text.length <= maxChars && escapedTextBytes(text) <= maxBytes) return text;
