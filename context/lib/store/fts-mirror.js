@@ -20,7 +20,22 @@ for (let i = 0; i < 128; i++) {
 
 const UNICODE_TOKEN_RE = /^[\p{L}\p{N}\p{M}\p{Co}]$/u;
 const COMBINING_DIACRITIC_RE = /\p{Mn}+/gu;
-const TRICKY_FOLD_RE = /[\u00df\u0130\u0131\u017f\u03c2\u1e9e\u212a\u212b\ud800-\udfff]/;
+const TRICKY_FOLD_RE = /[\u00df\u0130\u0131\u017f\u03c2\u13a0-\u13ff\u1e9e\u212a\u212b\uab70-\uabbf\ud800-\udfff]/;
+// Body-side check catches BMP characters where JS toLowerCase() diverges from SQLite unicode61
+// (U+017F long-s -> s, U+03C2 final-sigma -> U+03C3, Cherokee U+13A0..U+13FF unchanged in Unicode 6.1).
+const SQLITE_FOLD_DIFF_RE = /[\u017f\u03c2\u13a0-\u13ff]/;
+
+function sqliteFoldText(str) {
+  let out = "";
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c === 0x017f) out += "s";
+    else if (c === 0x03c2) out += "\u03c3";
+    else if (c >= 0x13a0 && c <= 0x13ff) out += str[i];
+    else out += str[i].toLowerCase();
+  }
+  return out;
+}
 const SHORT_CJK_EXACT_RE = /^[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]{2}$/;
 const PORTER_QUERY_TOK_RE = /[a-zA-Z0-9_\u0080-\uffff]+/g;
 const TRI_QUERY_TOK_RE = /[a-zA-Z0-9_\u0080-\uffff]{3,}/g;
@@ -557,27 +572,41 @@ export class AccessTouchQueue {
     this._pending.clear();
   }
 
-  /** Flush pending touches inside an already-open write transaction */
+  /** Flush pending touches inside an already-open write transaction; caller invokes confirmFlushed() after COMMIT */
   flushInTx() {
-    if (this._flushing || this._pending.size === 0 || !this.store?.db) return 0;
+    if (this._flushing || this._pending.size === 0 || !this.store?.db) return null;
     if (this._timer) {
       clearTimeout(this._timer);
       this._timer = null;
     }
     this._flushing = true;
     const entries = Array.from(this._pending.entries());
-    this._pending.clear();
     try {
       const stmt = this.store._stmt("UPDATE sources SET accessed_ts = ? WHERE id = ?");
       for (let i = 0; i < entries.length; i++) {
         stmt.run(entries[i][1], entries[i][0]);
       }
-      return entries.length;
+      return entries;
     } catch {
-      return 0;
+      return null;
     } finally {
       this._flushing = false;
     }
+  }
+
+  /** Remove flushed entries only after the enclosing transaction commits (preserves newer touches) */
+  confirmFlushed(entries) {
+    if (!entries) return 0;
+    let cleared = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const [id, ts] = entries[i];
+      const cur = this._pending.get(id);
+      if (cur !== undefined && cur <= ts) {
+        this._pending.delete(id);
+        cleared += 1;
+      }
+    }
+    return cleared;
   }
 
   /** Synchronously flush all queued touches in a single write transaction */
@@ -588,11 +617,10 @@ export class AccessTouchQueue {
       this._timer = null;
     }
     if (this.store._writeTxDepth > 0 || this.store.db.isTransaction === true) {
-      return this.flushInTx();
+      const flushed = this.flushInTx();
+      return flushed ? flushed.length : 0;
     }
-    this._flushing = true;
     const entries = Array.from(this._pending.entries());
-    this._pending.clear();
     try {
       const mirror = this.store._ftsMirror;
       let tcBefore = -1;
@@ -602,10 +630,7 @@ export class AccessTouchQueue {
         } catch {}
       }
       this.store._withWriteTx(() => {
-        const stmt = this.store._stmt("UPDATE sources SET accessed_ts = ? WHERE id = ?");
-        for (let i = 0; i < entries.length; i++) {
-          stmt.run(entries[i][1], entries[i][0]);
-        }
+        // _withWriteTx runs flushInTx() + confirmFlushed() atomically around COMMIT.
       });
       if (mirror && mirror._ready && tcBefore >= 0 && mirror._totalChanges === tcBefore) {
         try {
@@ -615,8 +640,6 @@ export class AccessTouchQueue {
       return entries.length;
     } catch {
       return 0;
-    } finally {
-      this._flushing = false;
     }
   }
 }
@@ -1148,14 +1171,15 @@ export class FtsMirror {
 
       const isAsciiBody = Buffer.byteLength(body, "utf8") === body.length;
       bodyIsAscii[idx] = isAsciiBody ? 1 : 0;
-      const folded = body.toLowerCase();
+      const bodyHasSqliteFoldDiff = !isAsciiBody && SQLITE_FOLD_DIFF_RE.test(body);
+      const folded = bodyHasSqliteFoldDiff ? sqliteFoldText(body) : body.toLowerCase();
       bodiesFolded[idx] = folded;
       bodiesAsciiLower[idx] = isAsciiBody ? folded : asciiLowerFast(body);
       titlesAsciiLower[idx] = asciiLowerFast(title);
 
       // Porter tokenization (col 0 = body, col 1 = title)
-      const bodyTokens = tokenizePorter(body, stemCache);
-      const titleTokens = tokenizePorter(title, stemCache);
+      const bodyTokens = tokenizePorter(bodyHasSqliteFoldDiff ? folded : body, stemCache);
+      const titleTokens = tokenizePorter(SQLITE_FOLD_DIFF_RE.test(title) ? sqliteFoldText(title) : title, stemCache);
 
       if (row.p_sz) {
         const szVals = decodeDocsizeVarints(row.p_sz);
@@ -1672,14 +1696,16 @@ export class FtsMirror {
     const N = this._chunkCount;
     const avgdl = this._avgPorterDocLen;
 
-    const phrases = new Array(quoted.length);
+    const phrases = [];
     for (let i = 0; i < quoted.length; i++) {
       const tok = quoted[i];
       if (TRICKY_FOLD_RE.test(tok)) return false;
       const stems = tokenizePorter(tok);
-      if (stems.length === 0) return true;
-      phrases[i] = stems;
+      // SQLite FTS5 drops empty phrases from implicit AND instead of aborting the whole query.
+      if (stems.length === 0) continue;
+      phrases.push(stems);
     }
+    if (phrases.length === 0) return true;
 
     const phraseResults = new Array(phrases.length);
     for (let pi = 0; pi < phrases.length; pi++) {

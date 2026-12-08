@@ -748,3 +748,22 @@ test("the server never loads the index at startup", () => {
   assert.ok(source.slice(0, lazy).includes("async function coherentViewFor("), "the import sits inside the lazy loader");
   assert.deepEqual(Object.keys(wsIndex).sort(), ["acquireWorkspace", "closeAllWorkspaces", "noteWritten"]);
 });
+
+test("interrogate regression: scanOnly files (>4096B token) honor caseSensitive:false text search", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ws-scanonly-"));
+  t.after(() => {
+    wsIndex.closeAllWorkspaces();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  fs.writeFileSync(path.join(root, "long.txt"), "x".repeat(4097) + " Needle here\n", "utf8");
+  fs.writeFileSync(path.join(root, "normal.txt"), "another needle line\n", "utf8");
+  // Prime index
+  await search(root, [{ type: "text", pattern: "Needle", caseSensitive: true, outputMode: "files_with_matches" }]);
+  for (const pat of ["needle", "NEEDLE"]) {
+    const queries = [{ type: "text", pattern: pat, caseSensitive: false, outputMode: "files_with_matches" }];
+    const indexed = await search(root, queries);
+    const direct = await withoutIndex(() => search(root, queries));
+    assert.equal(indexed.text, direct.text, `case-insensitive scanOnly mismatch for ${pat}`);
+    assert.ok(indexed.text.includes("long.txt"), `long.txt must match ${pat}`);
+  }
+});

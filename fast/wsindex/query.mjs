@@ -269,11 +269,37 @@ function candidateLines(ws, literals, ignoreCase, inScope) {
   return byRec;
 }
 
+/** ASCII case-insensitive byte search in `buf` for a lowercased ASCII `lowerNeedle` buffer. */
+function indexOfAsciiFold(buf, lowerNeedle, from) {
+  const nLen = lowerNeedle.length;
+  const limit = buf.length - nLen;
+  if (nLen === 0 || from > limit) return -1;
+  const b0 = lowerNeedle[0];
+  const b0Alt = b0 >= 97 && b0 <= 122 ? b0 - 32 : b0;
+  for (let i = from; i <= limit; i++) {
+    const c0 = buf[i];
+    if (c0 !== b0 && c0 !== b0Alt) continue;
+    let ok = true;
+    for (let k = 1; k < nLen; k++) {
+      let ck = buf[i + k];
+      if (ck >= 65 && ck <= 90) ck += 32;
+      if (ck !== lowerNeedle[k]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
 /** Line numbers of `rec` holding `needle`, found by scanning its bytes. */
-function scanLines(rec, needle) {
+function scanLines(rec, needle, ignoreCase = false, lowerNeedle = null) {
   const { buf, table } = rec;
   const lines = [];
-  let pos = buf.indexOf(needle, rec.bomLen);
+  let pos = ignoreCase
+    ? indexOfAsciiFold(buf, lowerNeedle, rec.bomLen)
+    : buf.indexOf(needle, rec.bomLen);
   while (pos !== -1) {
     let lo = 0;
     let hi = table.count - 1;
@@ -284,7 +310,9 @@ function scanLines(rec, needle) {
     }
     lines.push(lo + 1);
     if (lo + 1 >= table.count) break;
-    pos = buf.indexOf(needle, table.starts[lo + 1]);
+    pos = ignoreCase
+      ? indexOfAsciiFold(buf, lowerNeedle, table.starts[lo + 1])
+      : buf.indexOf(needle, table.starts[lo + 1]);
   }
   return lines;
 }
@@ -425,9 +453,12 @@ function searchLinesUnchecked(ws, req) {
     return rec.buf.utf8Slice(usesRg && line === 1 ? Math.max(span[0], rec.bomLen) : span[0], span[1]);
   };
 
+  const longestLowerBuf = ignoreCase ? Buffer.from(needles[longest], "latin1") : null;
+
   /** Confirmed matches of one file, at most `cap`: parallel arrays of line number and match span. */
   const confirm = (rec, cap) => {
-    const candidates = byRec.get(rec) ?? scanLines(rec, literalBytes[longest]);
+    const candidates =
+      byRec.get(rec) ?? scanLines(rec, literalBytes[longest], ignoreCase, longestLowerBuf);
     const { buf, table, bomLen } = rec;
     const lineStarts = table.starts;
     const lines = [];

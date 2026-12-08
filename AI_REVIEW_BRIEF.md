@@ -5,7 +5,7 @@
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 108 个（合计 159,215 行） · 测试套件 130 个 / 920 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 108 个（合计 159,352 行） · 测试套件 130 个 / 923 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -117,10 +117,10 @@ flowchart TB
 | `context/lib/instruction-recovery.js` | 92 | 按当前会话分页恢复仍然有效的用户指令与完整路径 |
 | `context/lib/large-output-archive.js` | 127 | 分段暂存超出内存窗口的执行输出，供同一来源的全文检索 |
 | `context/lib/output-pem-filter.js` | 65 | 跨输出分段识别并遮蔽多行私钥，保留前后的日志记录 |
-| `context/lib/store.js` | 317 | `ContextModeStore` 门面类：统一导出与原型聚合（下拆 `context/lib/store/` 5 个职责子模块） |
+| `context/lib/store.js` | 321 | `ContextModeStore` 门面类：统一导出与原型聚合（下拆 `context/lib/store/` 5 个职责子模块） |
 | `context/lib/store/schema.js` | 448 | SQLite WAL + FTS5 DDL、幂等列迁移（`content_hash`/`full_read_ts`/`full_read_seq`）、常量与路径解析 |
 | `context/lib/store/fts.js` | 1,875 | 标题感知 Markdown 分块、SHA-256 去重索引、Porter BM25 + Trigram RRF 检索与事件流 |
-| `context/lib/store/fts-mirror.js` | 2,341 | 三级内存 FTS5 镜像（SQLite `data_version` + `chunks_data` 跨进程一致性守卫、校准版 Porter/Trigram 词表倒排、预处理语句缓存与合并访问刷写队列） |
+| `context/lib/store/fts-mirror.js` | 2,367 | 三级内存 FTS5 镜像（SQLite `data_version` + `chunks_data` 跨进程一致性守卫、校准版 Porter/Trigram 词表倒排、预处理语句缓存与合并访问刷写队列） |
 | `context/lib/line-table.js` | 98 | 零拷贝 `Int32Array` 行起始偏移表与二分行号查询（供 `fast/workspace-index.mjs` 与 `read_slices` 共享） |
 | `context/lib/store/reads.js` | 1,073 | 会话未变更读去重（`file_reads`）、gzip 文本快照（`file_snapshots`）、会话轮次序与 Ghost Registry |
 | `context/lib/store/checkpoints.js` | 1,105 | 结构化会话恢复卡（`session_checkpoints`）、持久化符号大纲（`outline_cache`）与 `repo_cache` |
@@ -132,11 +132,11 @@ flowchart TB
 | `context/lib/cache/usage-normalizer.js` | 861 | 多厂商 Token 归一化、单对话窗口上限解析与跨会话实证 TTL 区间估计子模块 |
 | `context/lib/cache/prefix-ledger.js` | 597 | 增量 Transcript 诊断前缀账本（WeakMap + 首步键复用、开轮回滚日志 `FoldJournal`、`NowProbe` 时钟污染追踪与在线去重） |
 | `context/lib/idle-wakeup-guard.js` | 145 | 宿主后台空闲通知识别、尾部步骤校验与有界重读 |
-| `context/lib/cache-analyzer.js` | 7,352 | Transcript KV-Cache 诊断引擎门面：7 桶 `contextComposition`、`subagentBreakdown`、死循环 `loopWatch`、6 类 Bust 归因（下拆 `context/lib/cache/` 子模块） |
+| `context/lib/cache-analyzer.js` | 7,362 | Transcript KV-Cache 诊断引擎门面：7 桶 `contextComposition`、`subagentBreakdown`、死循环 `loopWatch`、6 类 Bust 归因（下拆 `context/lib/cache/` 子模块） |
 | `context/lib/cache-simulator.js` | 1,587 | 离线策略回放引擎（devtools）：对比 9 套策略（`observed`、`ttl-5m`、`ttl-1h`、`cold-boundary-compact`、`cutoff-strict/balanced/relaxed`、`keepalive-1x/unlimited`） |
 | `context/lib/ignore-rules.js` | 464 | 零依赖 `.antigravityignore` 线性解析与段级通配匹配器（支持注释、目录尾 `/`、根锚定、`*`/`**`/`?`、`!` 反向放行与 64 KiB 有界缓存） |
-| `context/lib/repo-skeleton.js` | 1,541 | `git HEAD` 缓存的核心依赖枢纽扫描（JS/TS + JSONC `tsconfig` `paths`、Python、Rust、Go `go.mod`、Vue/Svelte、Dart、Java） |
-| `context/lib/json-crusher.js` | 1,874 | 零依赖可逆 JSON/JSONL 结构化粉碎器：提取 Schema/空值统计 + 首尾样本 + 异常项，附带 FTS5 `sourceId` |
+| `context/lib/repo-skeleton.js` | 1,570 | `git HEAD` 缓存的核心依赖枢纽扫描（JS/TS + JSONC `tsconfig` `paths`、Python、Rust、Go `go.mod`、Vue/Svelte、Dart、Java） |
+| `context/lib/json-crusher.js` | 1,878 | 零依赖可逆 JSON/JSONL 结构化粉碎器：提取 Schema/空值统计 + 首尾样本 + 异常项，附带 FTS5 `sourceId` |
 | `context/lib/tools.js` | 2,648 | `agy-dart_context` 8 个 MCP 工具实现；`dedup: true`、`smartCrushJson`、`featureRoi`、生效配置诊断与 `<= 8.8 KB` UTF-8 封顶 |
 | `context/lib/security.js` | 723 | `validateFetchTarget`（SSRF 逐跳 DNS + IPv4/IPv6 + IP Pinning）、`redactSecrets`、`detectSensitiveFile` |
 | `context/lib/handoff.js` | 3,489 | 缓存友好交接摘要与卡死抢救简报生成器：`buildHandoffBrief`（含 `stallContext` 抢救快照、分支 + `git diff --stat`、`sessionCheckpoint`、FTS5 句柄、脱敏与 UTF-8 封顶） |
@@ -150,7 +150,7 @@ flowchart TB
 | `context/lib/remote-notify.js` | 1,293 | 看门狗单向远程推送引擎（Node 22 原生 `fetch`）：6 通道（Webhook/Telegram/飞书/钉钉/Bark/ntfy）、仅脱敏元数据、HTTPS-only + SSRF 守卫、限频冷却与 3 连败指数退避熔断器 |
 | `context/lib/watchdog-keepalive.js` | 94 | 自动/手动续温（Keepalive）时序计算、安全护栏与冷静期判定纯函数子模块 |
 | `context/lib/watchdog.js` | 6,458 | Sidecar 卡死看门狗与空闲 TTL 临期提醒引擎（`WatchdogMonitor`）：双源融合状态机、动态超时矩阵、单 tick 共享配置快照、休眠时钟跳变防护与 6 类归因指引 |
-| `context/lib/text-diff.js` | 737 | 零依赖行级 Unified Diff 引擎：首尾裁剪 + 有界 Myers + 线性降级保护 + 1-based `startLine` 偏移 |
+| `context/lib/text-diff.js` | 741 | 零依赖行级 Unified Diff 引擎：首尾裁剪 + 有界 Myers + 线性降级保护 + 1-based `startLine` 偏移 |
 | `context/lib/executor.js` | 1,140 | 当前系统用户权限下的有界子进程脚本执行器（JS/Node/Python/Shell/PowerShell/CMD，OS+工具链环境白名单、敏感凭据硬过滤、输出封顶与进程树超时清理） |
 | `context/lib/mcp-rich-schemas.js` | 508 | 双 MCP 共享 TDQS 富 Schema、100% 参数说明、协议级 `annotations` 与容器 12 工具聚合配置模块（默认 `compact` 零字节回归，`AGY_DART_SCHEMA_PROFILE=full` 按需注入） |
 | `context/lib/stable-json.js` | 95 | `stableSortObject`、`stableStringify`、`sha256Hex` 与规范 `truncateUtf8Safe`（保证 MCP Schema 指纹确定性与 UTF-8 码点安全截断） |
@@ -159,7 +159,7 @@ flowchart TB
 
 | 文件 | 行数 | 核心职责与关键导出 |
 | :--- | ---: | :--- |
-| `hooks/filter-rules.mjs` | 3,037 | CLI 降噪规则库：安全拆解单层 `cd [/d] <path> && <cmd>` + `2>&1`、拦截 cmd/PS 危险语法（`%`/`!`/`{}`/`@`/非 git `^`）、11 类内置规则（含三阶段上下文保真 `filterGitDiff`、报错锚点保真 `compactFailureWithErrorAnchors` 与 `gh pr view` 防误伤）、`.agy-dart/filters.json` ReDoS 防护与大 JSON 粉碎 |
+| `hooks/filter-rules.mjs` | 3,040 | CLI 降噪规则库：安全拆解单层 `cd [/d] <path> && <cmd>` + `2>&1`、拦截 cmd/PS 危险语法（`%`/`!`/`{}`/`@`/非 git `^`）、11 类内置规则（含三阶段上下文保真 `filterGitDiff`、报错锚点保真 `compactFailureWithErrorAnchors` 与 `gh pr view` 防误伤）、`.agy-dart/filters.json` ReDoS 防护与大 JSON 粉碎 |
 | `hooks/pre-tool-use.mjs` | 4,509 | 统一 `PreToolUse` 网关：0-SQLite 快路径 → 敏感文件守卫（TTL + 5 分支隔离）→ 读缓存优先防三连拒（含静默压缩首轮兜底）→ 四层读分级（噪声/压缩 16 KB、常规源码 45 KiB / 800 行 2-strike、`.patch`/`.diff` 128 KB + `ByteOffset` 续读 + 线性 `exemptPaths`）→ 独立 `shellDumpMaxBytes` `run_command` 守卫、透明 `overwrite` 与看门狗 `TOOL_RUNNING`/`SUBAGENT_BG` 租约更新 |
 | `hooks/pre-invocation.mjs` | 1,873 | 零前缀污染 `PreInvocation` 守卫：尾读 `transcript.jsonl`，输出水位/热缓存延迟/TTL 预警/多模态悬崖/死循环/思考烧额（`thinking_burn`）6 类常规告警（均 `systemMessage: ""` + `metadata.user_markdown`）；仅在 v1.20 `/compact` 冷边界后按单次去重契约一次性注入无 `metadata` 的硬锚点 `systemMessage`，推进 `diffRead`/`readDedup` 轮次与 `/compact` 即时失效，并写入 `LLM_INFLIGHT` 看门狗租约 |
 | `hooks/post-tool-use.mjs` | 1,634 | 编辑触发单文件 `file_reads` 失效（保快照）并记录 `modifiedFiles`；`ctx_resume` 同时清共享与直接对话快照；写入测试/构建结论到 `sessionCheckpoint`；工具完成后刷新看门狗租约回到 `LLM_INFLIGHT`/`SUBAGENT_BG` |
@@ -175,8 +175,8 @@ flowchart TB
 | `fast/mcp-server.mjs` | 7,678 | `agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 监视一致内存索引与工作区指纹缓存 |
 | `fast/search-shape.mjs` | 255 | 受闭正则语法分析、字面量提取与查询降级判定器（无法证明等价的查询自动委派 `rg`） |
 | `fast/workspace-index.mjs` | 93 | 监视一致工作区内存索引门面（最多 4 工作区 LRU、同步写入失效 `invalidatePaths` 与 `disposeWorkspaceIndex`） |
-| `fast/wsindex/workspace.mjs` | 1,187 | 工作区文件集与 `fs.watch` 状态机（复用 `rg --files` 真值、`GenGuard` 世代防护、`DvBeforeContent` 屏障与溢出重建） |
-| `fast/wsindex/query.mjs` | 587 | 词表与 Trigram-over-Lexicon 倒排检索、SIMD `Buffer.indexOf` 行确认与 `read_slices` 零拷贝视图读取 |
+| `fast/wsindex/workspace.mjs` | 1,213 | 工作区文件集与 `fs.watch` 状态机（复用 `rg --files` 真值、`GenGuard` 世代防护、`DvBeforeContent` 屏障与溢出重建） |
+| `fast/wsindex/query.mjs` | 618 | 词表与 Trigram-over-Lexicon 倒排检索、SIMD `Buffer.indexOf` 行确认与 `read_slices` 零拷贝视图读取 |
 | `fast/wsindex/rg-dialect.mjs` | 304 | `rg` 标志对齐、敏感/忽略路径过滤与 `glob`/`fuzzy` 路径匹配方言模块 |
 | `fast/benchmark.mjs` | 1,863 | 离线轨迹基准 CLI（devtools）：`analyze`、`compare`、`cache`、`cache simulate` |
 | `fast/session-start.mjs` | 817 | 上游工作区结构与 Git 状态快照生成器（由 `hooks/session-start.mjs` 封装调用，已禁自动更新） |
@@ -302,7 +302,7 @@ WAL 模式 + `busy_timeout = 5000` + `synchronous = NORMAL` + `_withBusyRetry` �
 ```bash
 # 1. 全量 130 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
 npm test
-# 预期基线：920/920 PASS, 0 fail
+# 预期基线：923/923 PASS, 0 fail
 
 # 2. 静态 Import 图打包完整性与 runtime/devtools 隔离校验
 npm run verify:pkg

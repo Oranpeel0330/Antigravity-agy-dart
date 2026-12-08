@@ -160,6 +160,7 @@ export class Workspace {
     this.rgTrusted = true;
     this.rgScopes = new Map();
     this.controlWatchers = [];
+    this.controlFileStats = [];
     this.controlDirty = false;
     this.controlErrors = 0;
     this.gitPointerDirs = new Set();
@@ -367,6 +368,10 @@ export class Workspace {
       return null;
     }
     if (this.state !== "live") return null;
+    if (this.checkControlFileStats()) {
+      this.rgGen += 1;
+      this.controlDirty = true;
+    }
     if (this.controlDirty) this.armControlWatchers();
     if (this.orderDirty) this.rebuildOrder();
     return this;
@@ -1086,6 +1091,7 @@ export class Workspace {
       } catch {}
     }
     this.controlWatchers = [];
+    this.controlFileStats = [];
     this.controlDirty = false;
     if (this.controlErrors > 3) {
       // A watcher that keeps failing cannot vouch for ripgrep's ignore rules.
@@ -1161,10 +1167,16 @@ export class Workspace {
       for (const dir of this.gitPointerDirs) followGitPointer(dir);
       const home = os.homedir();
       const configHome = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+      const snapStat = (filePath) => {
+        const st = fs.statSync(filePath, { throwIfNoEntry: false });
+        return st ? `${st.size}:${st.mtimeMs}` : "ENOENT";
+      };
       watchDir(home, new Set([".gitconfig", ".config"]));
       watchDir(configHome, new Set(["git"]));
       watchDir(path.join(configHome, "git"), new Set(["config", "ignore"]));
-      for (const configFile of [path.join(home, ".gitconfig"), path.join(configHome, "git", "config")]) {
+      const trackedControlFiles = [path.join(home, ".gitconfig"), path.join(configHome, "git", "config")];
+      for (const configFile of trackedControlFiles) {
+        this.controlFileStats.push([configFile, snapStat(configFile)]);
         let text;
         try {
           text = fs.readFileSync(configFile, "utf8");
@@ -1174,6 +1186,7 @@ export class Workspace {
         const m = /^[ \t]*excludesfile[ \t]*=[ \t]*"?[ \t]*(\S+?)[ \t]*"?[ \t]*$/im.exec(text);
         if (!m) continue;
         const target = m[1].startsWith("~/") ? path.join(home, m[1].slice(2)) : path.resolve(m[1]);
+        this.controlFileStats.push([target, snapStat(target)]);
         const targetDir = path.dirname(target);
         if (!fs.statSync(targetDir, { throwIfNoEntry: false })) trusted = false;
         else watchDir(targetDir, new Set([path.basename(target).toLowerCase()]));
@@ -1182,5 +1195,18 @@ export class Workspace {
       trusted = false;
     }
     this.rgTrusted = trusted;
+  }
+
+  /** Detect immediate external changes to global git config / excludesfile before fs.watch delivers. */
+  checkControlFileStats() {
+    const entries = this.controlFileStats;
+    if (!entries || entries.length === 0) return false;
+    for (let i = 0; i < entries.length; i++) {
+      const [filePath, prev] = entries[i];
+      const st = fs.statSync(filePath, { throwIfNoEntry: false });
+      const cur = st ? `${st.size}:${st.mtimeMs}` : "ENOENT";
+      if (cur !== prev) return true;
+    }
+    return false;
   }
 }

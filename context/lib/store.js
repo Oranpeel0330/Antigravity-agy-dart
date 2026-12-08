@@ -287,12 +287,16 @@ export class ContextModeStore {
     return this._withBusyRetry(() => {
       this.db.exec("BEGIN IMMEDIATE");
       this._writeTxDepth += 1;
+      let flushedTouches = null;
       try {
         if (this._accessTouchQueue && this._accessTouchQueue.hasPending()) {
-          this._accessTouchQueue.flushInTx();
+          flushedTouches = this._accessTouchQueue.flushInTx();
         }
         const res = fn();
         this.db.exec("COMMIT");
+        if (flushedTouches && this._accessTouchQueue) {
+          this._accessTouchQueue.confirmFlushed(flushedTouches);
+        }
         return res;
       } catch (err) {
         try {

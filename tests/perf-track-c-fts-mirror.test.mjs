@@ -457,3 +457,73 @@ test("Track C: MAX_MIRROR_BYTES overflow and diverged/missing chunks_tri fail-op
   assert.equal(res3.returned, 1, "diverged chunks_tri must fail-open cleanly to SQLite SQL");
 });
 
+test("interrogate regressions: empty-stem Porter tokens, tricky Unicode bodies, AccessTouchQueue rollback durability, and kill switch", (t) => {
+  const dir = makeTmpDir();
+  const store = new ContextModeStore({ dbPath: path.join(dir, "interrogate-fts.db") });
+  t.after(() => {
+    delete process.env.AGY_DART_DISABLE_FTS_MIRROR;
+    store.close();
+    cleanupDir(dir);
+  });
+
+  store.indexContent({
+    sessionId: "ig-1",
+    worktree: dir,
+    label: "docA",
+    content: "cache compile notes about the compile cache and flow"
+  });
+  store.indexContent({
+    sessionId: "ig-1",
+    worktree: dir,
+    label: "docB",
+    content: "hissing -5 ___ foo tokens"
+  });
+
+  // 1. Empty-stem Porter tokens (em-dash, underscore, arrow) must match SQLite _searchSql
+  for (const q of ["cache — compile", "_ -5", "___ foo", "cache —", "cache → compile"]) {
+    const args = { queries: [q], scope: "all", sessionId: "ig-1", worktree: dir };
+    const got = store.search(args);
+    const sql = store._searchSql(args);
+    assert.deepStrictEqual(got, sql, `empty-stem query mismatch for ${JSON.stringify(q)}`);
+  }
+
+  // 2. AccessTouchQueue rollback durability: failed _withWriteTx must not drop pending touches
+  const sidRow = store.db.prepare("SELECT id, accessed_ts FROM sources LIMIT 1").get();
+  const futureTs = Number(sidRow.accessed_ts) + 999999;
+  store._accessTouchQueue.touch(sidRow.id, futureTs);
+  assert.throws(() => {
+    store._withWriteTx(() => {
+      throw new Error("boom rollback");
+    });
+  }, /boom rollback/);
+  assert.equal(store._accessTouchQueue.hasPending(), true, "rolled-back tx must keep pending touches");
+  store._accessTouchQueue.flush();
+  const afterRow = store.db.prepare("SELECT accessed_ts FROM sources WHERE id = ?").get(sidRow.id);
+  assert.equal(Number(afterRow.accessed_ts), futureTs, "subsequent flush must persist surviving touch");
+
+  // 3. Kill switch AGY_DART_DISABLE_FTS_MIRROR=1
+  process.env.AGY_DART_DISABLE_FTS_MIRROR = "1";
+  assert.equal(store._getFtsMirror(), null);
+  delete process.env.AGY_DART_DISABLE_FTS_MIRROR;
+
+  // 4. Tricky Unicode bodies (long s, final sigma, Cherokee) must match SQLite _searchSql
+  for (const [label, body, queries] of [
+    ["longs", "ſafe", ["SAFE", "safe"]],
+    ["sigma", "ςίσ", ["σίσ"]],
+    ["cherokee", "Ꭰ", ["ꭰ"]]
+  ]) {
+    const uDir = makeTmpDir();
+    const uStore = new ContextModeStore({ dbPath: path.join(uDir, `${label}.db`) });
+    try {
+      const idx = uStore.indexContent({ sessionId: "u", worktree: uDir, label, content: body });
+      for (const q of queries) {
+        const args = { queries: [q], sourceId: idx.sourceId, scope: "all", sessionId: "u", worktree: uDir };
+        assert.deepStrictEqual(uStore.search(args), uStore._searchSql(args), `tricky unicode body ${label} / ${q}`);
+      }
+    } finally {
+      uStore.close();
+      cleanupDir(uDir);
+    }
+  }
+});
+

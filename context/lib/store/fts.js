@@ -927,7 +927,7 @@ export class FtsMethods {
   }
 
   _getFtsMirror() {
-    if (!FtsMirrorClass) return null;
+    if (!FtsMirrorClass || process.env.AGY_DART_DISABLE_FTS_MIRROR === "1") return null;
     if (!this._ftsMirror) {
       this._ftsMirror = new FtsMirrorClass(this);
     }
