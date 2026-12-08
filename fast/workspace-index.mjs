@@ -67,7 +67,7 @@ export function acquireWorkspace(root, { walkIgnoreDirs, peek = false, waitForBu
   ws.start({ waitForBuild: waitForBuild && Date.now() - lastEvictionAt > 60000 });
   const view = makeView(ws);
   const handle = Object.freeze({
-    view: async () => ((await ws.view()) ? view : null),
+    view: async (opts) => ((await ws.view(opts)) ? view : null),
     /** Resolves once no build, reconcile, background stage-2 token build, or ripgrep file listing is in flight. */
     settled: async () => {
       const keepAlive = setInterval(() => {}, 1000);

@@ -75,6 +75,14 @@ let wsIndexLoading = null;
 const coldIndexRoots = new Set();
 let coldBuildScheduled = false;
 let batchSearchInFlight = 0;
+let largeBuildResumeTimer = null;
+
+function clearLargeBuildResumeTimer() {
+  if (largeBuildResumeTimer) {
+    clearTimeout(largeBuildResumeTimer);
+    largeBuildResumeTimer = null;
+  }
+}
 
 async function coherentViewFor(baseCwd, { peek = false } = {}) {
   if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") return null;
@@ -86,7 +94,7 @@ async function coherentViewFor(baseCwd, { peek = false } = {}) {
         walkIgnoreDirs: DEFAULT_IGNORE_DIRS,
         peek: "live"
       });
-      return liveHandle ? await liveHandle.view() : null;
+      return liveHandle ? await liveHandle.view({ waitRg: false }) : null;
     }
     if (wsIndexMod) {
       const known = wsIndexMod.acquireWorkspace(baseCwd, {
@@ -277,8 +285,8 @@ function sliceSafeChars(str, maxUnits) {
   }
   return end > 0 ? str.slice(0, end) : "";
 }
-function checkSensitiveFastPath(absPath) {
-  if (!absPath || getEffectiveConfig().sensitiveFileGuard !== "deny") return null;
+function checkSensitiveAbsPath(absPath) {
+  if (!absPath) return null;
   const direct = detectSensitiveFile(absPath);
   if (direct.sensitive) return direct;
   try {
@@ -289,6 +297,10 @@ function checkSensitiveFastPath(absPath) {
     }
   } catch {}
   return null;
+}
+function checkSensitiveFastPath(absPath) {
+  if (!absPath || getFastSecurityFlags().sensitiveFileGuard !== "deny") return null;
+  return checkSensitiveAbsPath(absPath);
 }
 function makeToolRpcResponse(id, text, isError) {
   return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: Boolean(isError) } };
@@ -353,6 +365,7 @@ var McpStdioServer = class {
     if (typeof fn === "function") this.extraCloseCallbacks.push(fn);
   }
   closeResources() {
+    clearLargeBuildResumeTimer();
     if (wsIndexMod) {
       try {
         wsIndexMod.closeAllWorkspaces();
@@ -5826,6 +5839,7 @@ async function runBatchSearchFromIndex(input, options, queriesList, baseCwd) {
   };
 }
 async function runBatchSearch(input, options = {}) {
+  clearLargeBuildResumeTimer();
   batchSearchInFlight += 1;
   if (batchSearchInFlight === 1 && wsIndexMod) {
     try {
@@ -5837,10 +5851,16 @@ async function runBatchSearch(input, options = {}) {
   } finally {
     batchSearchInFlight -= 1;
     if (batchSearchInFlight === 0 && wsIndexMod) {
-      try {
-        wsIndexMod.acquireWorkspace?.setSearchBusy?.(false);
-        wsIndexMod.acquireWorkspace?.resumePendingLargeBuilds?.();
-      } catch {}
+      largeBuildResumeTimer = setTimeout(() => {
+        largeBuildResumeTimer = null;
+        if (batchSearchInFlight === 0 && wsIndexMod) {
+          try {
+            wsIndexMod.acquireWorkspace?.setSearchBusy?.(false);
+            wsIndexMod.acquireWorkspace?.resumePendingLargeBuilds?.();
+          } catch {}
+        }
+      }, 15);
+      largeBuildResumeTimer.unref?.();
     }
   }
 }
@@ -6524,17 +6544,19 @@ async function runReadSlicesImpl(input, options = {}) {
       measuredFiles.set(cacheKey, size);
     }
   };
+  const secFlags = getFastSecurityFlags();
+  const denySensitive = secFlags.sensitiveFileGuard === "deny";
+  const redactEnabled = secFlags.secretRedaction !== false;
   // Last await before the indexed answer is computed: the view is only coherent until the next one.
   const view = wsIndexMod ? await coherentViewFor(baseCwd, { peek: "live" }) : null;
   if (view) {
-    const secFlags = getFastSecurityFlags();
-    const fast = readSlicesFromView(view, outlines, slices, baseCwd, maxChars, secFlags.sensitiveFileGuard === "deny");
+    const fast = readSlicesFromView(view, outlines, slices, baseCwd, maxChars, denySensitive);
     // Test hook: whether the index answered this call itself.
     if (options._indexProbe) options._indexProbe.answered = Boolean(fast);
     if (fast) {
       sections = fast.sections;
       for (const [absPath, size, relPath] of fast.measured) recordMeasuredFile(normalizeCacheKey(absPath), size, relPath);
-      return finishReadSlices(secFlags.secretRedaction !== false);
+      return finishReadSlices(redactEnabled);
     }
   }
   if (outlines.length > 0) {
@@ -6544,7 +6566,7 @@ async function runReadSlicesImpl(input, options = {}) {
         const cacheKey = normalizeCacheKey(absPath);
         const relPath = toPosixPath(path4.relative(baseCwd, absPath)) || path4.basename(absPath);
         try {
-          const sens = checkSensitiveFastPath(absPath);
+          const sens = denySensitive ? checkSensitiveAbsPath(absPath) : null;
           if (sens) {
             throw new Error(
               `Blocked reading sensitive file '${path4.basename(absPath)}' (${sens.reason}) because sensitiveFileGuard is set to 'deny'.`
@@ -6653,7 +6675,7 @@ async function runReadSlicesImpl(input, options = {}) {
 ERROR: 'ranges' must be a non-empty array of [startLine, endLine] pairs`;
         }
         try {
-          const sens = checkSensitiveFastPath(absPath);
+          const sens = denySensitive ? checkSensitiveAbsPath(absPath) : null;
           if (sens) {
             throw new Error(
               `Blocked reading sensitive file '${path4.basename(absPath)}' (${sens.reason}) because sensitiveFileGuard is set to 'deny'.`
@@ -6721,7 +6743,7 @@ ERROR: ${err instanceof Error ? err.message : String(err)}`;
     );
     sections = sections.concat(...sliceResults);
   }
-  return finishReadSlices();
+  return finishReadSlices(redactEnabled);
   function finishReadSlices(redactEnabled) {
     let fullFileRawBytes = 0;
     for (const sz of measuredFiles.values()) {
@@ -7753,6 +7775,7 @@ if (isDirectFastRun) {
   main();
 }
 function closeFastResources() {
+  clearLargeBuildResumeTimer();
   closeOutlineDbStore();
   closeFastTelemetryStore();
 }

@@ -72,6 +72,14 @@ function buildTrigramBloom(buf) {
 }
 
 function runStage2(N, contentSab, textFiles) {
+  const CACHE_SIZE = 8192;
+  const CACHE_MASK = CACHE_SIZE - 1;
+  const slabBytes = new Uint8Array(contentSab);
+  const slabBuf = Buffer.from(contentSab);
+  const cacheHash = new Uint32Array(CACHE_SIZE);
+  const cacheId = new Int32Array(CACHE_SIZE).fill(-1);
+  const cacheOff = new Uint32Array(CACHE_SIZE);
+  const cacheLen = new Uint16Array(CACHE_SIZE);
   const tokenId = new Map();
   const tokens = [];
   const tokensLower = [];
@@ -103,30 +111,55 @@ function runStage2(N, contentSab, textFiles) {
     const { fi, off, len: n } = textFiles[slot];
     slotFileIndices[slot] = fi;
     const base = slot * LINE_SLOT_FACTOR;
-    const str = Buffer.from(contentSab, off, n).toString("latin1");
+    const end = off + n;
     let line = 1;
     let added = 0;
     let scanOnly = false;
-    let i = 0;
-    while (i < n) {
-      const c = str.charCodeAt(i);
+    let i = off;
+    while (i < end) {
+      const c = slabBytes[i];
       if (WORD[c] === 0) {
         if (c === 10) line += 1;
         i += 1;
         continue;
       }
       const start = i;
+      let h = Math.imul(2166136261 ^ c, 16777619) >>> 0;
       i += 1;
-      while (i < n && WORD[str.charCodeAt(i)] === 1) i += 1;
-      const len = i - start;
-      if (len < 2) continue;
-      if (len > MAX_TOKEN_BYTES) {
+      while (i < end) {
+        const b = slabBytes[i];
+        if (WORD[b] === 0) break;
+        h = Math.imul(h ^ b, 16777619) >>> 0;
+        i += 1;
+      }
+      const tokLen = i - start;
+      if (tokLen < 2) continue;
+      if (tokLen > MAX_TOKEN_BYTES) {
         scanOnly = true;
         continue;
       }
-      const token = str.slice(start, i);
-      let id = tokenId.get(token);
-      if (id === undefined) id = addToken(token);
+      const slotIdx = h & CACHE_MASK;
+      let id = -1;
+      if (cacheId[slotIdx] !== -1 && cacheHash[slotIdx] === h && cacheLen[slotIdx] === tokLen) {
+        const cOff = cacheOff[slotIdx];
+        let match = true;
+        for (let k = 0; k < tokLen; k++) {
+          if (slabBytes[start + k] !== slabBytes[cOff + k]) {
+            match = false;
+            break;
+          }
+        }
+        if (match) id = cacheId[slotIdx];
+      }
+      if (id === -1) {
+        const token = slabBuf.latin1Slice(start, i);
+        id = tokenId.get(token);
+        if (id === undefined) id = addToken(token);
+        cacheHash[slotIdx] = h;
+        cacheId[slotIdx] = id;
+        cacheOff[slotIdx] = start;
+        cacheLen[slotIdx] = tokLen;
+      }
       const list = posts[id];
       const packed = base + line;
       if (list[list.length - 1] !== packed) {

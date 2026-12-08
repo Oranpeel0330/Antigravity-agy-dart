@@ -376,9 +376,10 @@ export class Workspace {
   }
 
   /**
+   * @param {{waitRg?: boolean}} [opts]
    * @returns {Promise<Workspace | null>} this, valid until the caller next yields to the event loop
    */
-  async view() {
+  async view({ waitRg = true } = {}) {
     if (this.state === "dead") return null;
     if (this.state === "building" && this.buildPromise) {
       if (this.coldDeadline === 0) return null;
@@ -403,6 +404,25 @@ export class Workspace {
       return null;
     }
     if (this.state !== "live") return null;
+    if (waitRg && this.rgScopes.size > 0) {
+      const defSpec = this.scopeSpec(this.root, null, undefined);
+      const pending = this.rgScopes.get(defSpec.key);
+      if (pending && pending.gen === this.rgGen && pending.state === "pending" && pending.done) {
+        let timer;
+        try {
+          await Promise.race([
+            pending.done,
+            new Promise((resolve) => {
+              timer = setTimeout(resolve, 40);
+              timer.unref();
+            })
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+        if (this.state !== "live") return null;
+      }
+    }
     // Watch barrier. Windows hands over queued change records one batch per loop turn, so one
     // turn is not enough: wait until two turns in a row bring nothing new.
     let rounds = 0;
