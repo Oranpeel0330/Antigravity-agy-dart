@@ -424,6 +424,18 @@ export const AUTO_UPDATE_STATE_META_KEY = "auto_update:state";
 export const HANDOFF_GREETING_META_KEY = "ui:handoff_greeting";
 export const HANDOFF_GREETING_MODES = Object.freeze(["baby", "partner", "wingman", "none", "custom"]);
 export const HANDOFF_GREETING_CUSTOM_MAX_CHARS = 24;
+export const UI_APPEARANCE_META_KEY = "ui:appearance";
+export const UI_THEME_MODES = Object.freeze(["auto", "light", "mocha"]);
+export const UI_PALETTES = Object.freeze([
+  "macaron",
+  "sakura",
+  "unit00",
+  "kairos",
+  "pandora",
+  "echo3",
+  "candy",
+  "classic"
+]);
 const AUTO_UPDATE_RELEASE_URL_PREFIX = "https://github.com/zou172866/Antigravity-agy-dart/releases/";
 
 const HANDOFF_GREETING_EDGE_CHARS = new Set([
@@ -497,6 +509,33 @@ export function normalizeHandoffGreetingPref(raw) {
   const mode = HANDOFF_GREETING_MODES.includes(rawMode) ? rawMode : "baby";
   const custom = sanitizeHandoffGreetingCustom(obj.custom);
   return { mode, custom };
+}
+
+export function normalizeUiAppearancePref(raw) {
+  const defaults = { themeMode: "auto", palette: "macaron" };
+  let obj = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return { ...defaults };
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return { ...defaults };
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { ...defaults };
+  }
+  const rawTheme =
+    typeof obj.themeMode === "string"
+      ? obj.themeMode.trim().toLowerCase()
+      : typeof obj.theme === "string"
+        ? obj.theme.trim().toLowerCase()
+        : "";
+  const themeMode = UI_THEME_MODES.includes(rawTheme) ? rawTheme : "auto";
+  const rawPalette = typeof obj.palette === "string" ? obj.palette.trim().toLowerCase() : "";
+  const palette = UI_PALETTES.includes(rawPalette) ? rawPalette : "macaron";
+  return { themeMode, palette };
 }
 
 export function normalizeAutoUpdateRuntimeState(raw) {
@@ -3856,6 +3895,34 @@ export class SettingsMaintenanceMethods {
     const custom = hasCustom ? sanitizeHandoffGreetingCustom(input.custom) : prev.custom;
     this.setMeta(HANDOFF_GREETING_META_KEY, JSON.stringify({ mode, custom }));
     return { mode, custom, source: "sqlite" };
+  }
+
+  /** Read UI appearance preference ({ themeMode, palette, source }) from SQLite meta */
+  getUiAppearancePref() {
+    this.open();
+    const raw = this.getMeta(UI_APPEARANCE_META_KEY, null);
+    if (raw === null || raw === undefined || String(raw).trim() === "") {
+      return { themeMode: "auto", palette: "macaron", source: "default" };
+    }
+    const norm = normalizeUiAppearancePref(raw);
+    return { ...norm, source: "sqlite" };
+  }
+
+  /** Persist UI appearance preference ({ themeMode, palette }) in SQLite meta */
+  setUiAppearancePref(input = {}) {
+    this.open();
+    const prev = this.getUiAppearancePref();
+    const rawTheme =
+      typeof input?.themeMode === "string"
+        ? input.themeMode.trim().toLowerCase()
+        : typeof input?.theme === "string"
+          ? input.theme.trim().toLowerCase()
+          : "";
+    const themeMode = UI_THEME_MODES.includes(rawTheme) ? rawTheme : prev.themeMode;
+    const rawPalette = typeof input?.palette === "string" ? input.palette.trim().toLowerCase() : "";
+    const palette = UI_PALETTES.includes(rawPalette) ? rawPalette : prev.palette;
+    this.setMeta(UI_APPEARANCE_META_KEY, JSON.stringify({ themeMode, palette }));
+    return { themeMode, palette, source: "sqlite" };
   }
 
   /** Read cross-session empirical TTL calibration ring buffer for a single model profile */

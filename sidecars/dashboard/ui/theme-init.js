@@ -1,5 +1,25 @@
     (function () {
       try {
+        var root = document.documentElement;
+        var validModes = { auto: true, light: true, mocha: true };
+        var validPalettes = {
+          macaron: true,
+          sakura: true,
+          unit00: true,
+          kairos: true,
+          pandora: true,
+          echo3: true,
+          candy: true,
+          classic: true
+        };
+        var ssrTheme = '';
+        var ssrPalette = '';
+        try {
+          if (root && typeof root.getAttribute === 'function') {
+            ssrTheme = String(root.getAttribute('data-saved-theme-mode') || '').trim().toLowerCase();
+            ssrPalette = String(root.getAttribute('data-saved-palette') || '').trim().toLowerCase();
+          }
+        } catch {}
         var saved = '';
         var savedPalette = '';
         try {
@@ -8,10 +28,9 @@
             savedPalette = String(localStorage.getItem('agy-dart-ui-palette') || '').trim().toLowerCase();
           }
         } catch {}
-        var mode = saved === 'light' || saved === 'mocha' || saved === 'auto' ? saved : 'auto';
-        var palette = savedPalette === 'classic' || savedPalette === 'sakura' || savedPalette === 'unit00' || savedPalette === 'kairos' || savedPalette === 'pandora' || savedPalette === 'echo3' || savedPalette === 'candy' || savedPalette === 'macaron' ? savedPalette : 'macaron';
+        var mode = validModes[ssrTheme] ? ssrTheme : (validModes[saved] ? saved : 'auto');
+        var palette = validPalettes[ssrPalette] ? ssrPalette : (validPalettes[savedPalette] ? savedPalette : 'macaron');
         var dark = mode === 'mocha' || (mode === 'auto' && typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-        var root = document.documentElement;
         var isPopout = false;
         var isFrameless = false;
         var initialLang = '';

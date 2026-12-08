@@ -128,7 +128,7 @@ import {
 // Dynamically load store.js AFTER suppressSqliteExperimentalWarning() runs so Node 22 does not emit
 // `ExperimentalWarning: SQLite` during static ESM builtin linking before compile-cache.mjs executes.
 suppressSqliteExperimentalWarning();
-const { ContextModeStore, FILE_CATEGORIES, HANDOFF_GREETING_MODES } = await import("../../context/lib/store.js");
+const { ContextModeStore, FILE_CATEGORIES, HANDOFF_GREETING_MODES, UI_PALETTES, UI_THEME_MODES } = await import("../../context/lib/store.js");
 
 const __selfPath = path.resolve(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__selfPath);
@@ -188,7 +188,8 @@ let _popoutOpenPromise = null;
 let _popoutMode = "";
 let _popoutBrowser = "";
 let _popoutIslandChild = null;
-let _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", showQuota: null, hostOnly: null, autoLaunch: null, prefsSeq: 0, focusSeq: 0 };
+let _popoutLivePrefs = { theme: "", palette: "", lang: "", showQuota: null, hostOnly: null, autoLaunch: null, prefsSeq: 0, focusSeq: 0 };
+let _lastUiAppearanceSync = { ts: 0, themeMode: "", palette: "", effectiveTheme: "" };
 const ISLAND_SHOW_QUOTA_META_KEY = "island_show_quota";
 const ISLAND_HOST_ONLY_META_KEY = "island_host_only";
 const ISLAND_AUTO_LAUNCH_META_KEY = "island_auto_launch";
@@ -206,15 +207,11 @@ function saveIslandLaunchPrefs(prefs = {}, { store = null, env = process.env } =
     const rawTheme = typeof prefs?.theme === "string" ? prefs.theme.trim().toLowerCase() : "";
     const theme = POPOUT_ALLOWED_THEMES.has(rawTheme)
       ? rawTheme
-      : POPOUT_ALLOWED_THEMES.has(_popoutLivePrefs.theme)
-        ? _popoutLivePrefs.theme
-        : "light";
+      : resolvePopoutLiveTheme({ store: targetStore });
     const rawPalette = typeof prefs?.palette === "string" ? prefs.palette.trim().toLowerCase() : "";
     const palette = POPOUT_ALLOWED_PALETTES.has(rawPalette)
       ? rawPalette
-      : POPOUT_ALLOWED_PALETTES.has(_popoutLivePrefs.palette)
-        ? _popoutLivePrefs.palette
-        : "macaron";
+      : resolvePopoutLivePalette({ store: targetStore });
     const rawLang = typeof prefs?.lang === "string" ? prefs.lang.trim().toLowerCase() : "";
     const lang = POPOUT_ALLOWED_LANGS.has(rawLang) ? rawLang : resolvePopoutLiveLang({ env });
     const alwaysOnTop = typeof prefs?.alwaysOnTop === "boolean" ? prefs.alwaysOnTop : Boolean(_popoutAlwaysOnTop);
@@ -227,28 +224,45 @@ function saveIslandLaunchPrefs(prefs = {}, { store = null, env = process.env } =
 }
 
 function readIslandLaunchPrefs({ store = null, env = process.env } = {}) {
+  const targetStore = store || getRuntimeStore();
+  let savedAppearance = null;
+  try {
+    if (targetStore && typeof targetStore.getUiAppearancePref === "function") {
+      const pref = targetStore.getUiAppearancePref();
+      if (pref && pref.source === "sqlite") savedAppearance = pref;
+    }
+  } catch {}
   const defaults = {
     v: 1,
     open: true,
     mode: "island",
-    theme: POPOUT_ALLOWED_THEMES.has(_popoutLivePrefs.theme) ? _popoutLivePrefs.theme : "light",
-    palette: POPOUT_ALLOWED_PALETTES.has(_popoutLivePrefs.palette) ? _popoutLivePrefs.palette : "macaron",
+    theme: resolvePopoutLiveTheme({ store: targetStore }),
+    palette: resolvePopoutLivePalette({ store: targetStore }),
     lang: resolvePopoutLiveLang({ env }),
     alwaysOnTop: true
   };
   try {
-    const targetStore = store || getRuntimeStore();
     if (!targetStore || typeof targetStore.getMeta !== "function") return defaults;
     const raw = targetStore.getMeta(ISLAND_LAUNCH_PREFS_META_KEY, "");
     if (typeof raw !== "string" || !raw.trim()) return defaults;
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object") return defaults;
+    const appearanceTheme =
+      savedAppearance && POPOUT_ALLOWED_THEMES.has(savedAppearance.themeMode) ? savedAppearance.themeMode : "";
+    const appearancePalette =
+      savedAppearance && POPOUT_ALLOWED_PALETTES.has(savedAppearance.palette) ? savedAppearance.palette : "";
     return {
       v: 1,
       open: true,
       mode: "island",
-      theme: typeof parsed.theme === "string" && POPOUT_ALLOWED_THEMES.has(parsed.theme) ? parsed.theme : defaults.theme,
-      palette: typeof parsed.palette === "string" && POPOUT_ALLOWED_PALETTES.has(parsed.palette) ? parsed.palette : defaults.palette,
+      theme:
+        appearanceTheme ||
+        (typeof parsed.theme === "string" && POPOUT_ALLOWED_THEMES.has(parsed.theme) ? parsed.theme : defaults.theme),
+      palette:
+        appearancePalette ||
+        (typeof parsed.palette === "string" && POPOUT_ALLOWED_PALETTES.has(parsed.palette)
+          ? parsed.palette
+          : defaults.palette),
       lang: typeof parsed.lang === "string" && POPOUT_ALLOWED_LANGS.has(parsed.lang) ? parsed.lang : defaults.lang,
       alwaysOnTop: typeof parsed.alwaysOnTop === "boolean" ? parsed.alwaysOnTop : defaults.alwaysOnTop
     };
@@ -299,15 +313,11 @@ export function saveIslandRestoreState(
     const rawTheme = typeof prefs?.theme === "string" ? prefs.theme.trim().toLowerCase() : "";
     const theme = POPOUT_ALLOWED_THEMES.has(rawTheme)
       ? rawTheme
-      : POPOUT_ALLOWED_THEMES.has(_popoutLivePrefs.theme)
-        ? _popoutLivePrefs.theme
-        : "light";
+      : resolvePopoutLiveTheme({ store: targetStore });
     const rawPalette = typeof prefs?.palette === "string" ? prefs.palette.trim().toLowerCase() : "";
     const palette = POPOUT_ALLOWED_PALETTES.has(rawPalette)
       ? rawPalette
-      : POPOUT_ALLOWED_PALETTES.has(_popoutLivePrefs.palette)
-        ? _popoutLivePrefs.palette
-        : "macaron";
+      : resolvePopoutLivePalette({ store: targetStore });
     const rawLang = typeof prefs?.lang === "string" ? prefs.lang.trim().toLowerCase() : "";
     const lang = POPOUT_ALLOWED_LANGS.has(rawLang) ? rawLang : resolvePopoutLiveLang();
     const alwaysOnTop = typeof prefs?.alwaysOnTop === "boolean" ? prefs.alwaysOnTop : Boolean(_popoutAlwaysOnTop);
@@ -541,6 +551,62 @@ function resolvePopoutHostOnly({ store = null } = {}) {
     }
   } catch {}
   return true;
+}
+
+function resolvePopoutLiveTheme({ store = null } = {}) {
+  const useLiveCache = !store || store === _runtimeStore;
+  if (useLiveCache && POPOUT_ALLOWED_THEMES.has(_popoutLivePrefs.theme)) {
+    return _popoutLivePrefs.theme;
+  }
+  try {
+    const targetStore = store || getRuntimeStore();
+    if (targetStore && typeof targetStore.getUiAppearancePref === "function") {
+      const pref = targetStore.getUiAppearancePref();
+      if (pref && pref.source === "sqlite" && POPOUT_ALLOWED_THEMES.has(pref.themeMode)) {
+        if (useLiveCache) _popoutLivePrefs.theme = pref.themeMode;
+        return pref.themeMode;
+      }
+    }
+    if (targetStore && typeof targetStore.getMeta === "function") {
+      const raw = targetStore.getMeta(ISLAND_LAUNCH_PREFS_META_KEY, "");
+      if (typeof raw === "string" && raw.trim()) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.theme === "string" && POPOUT_ALLOWED_THEMES.has(parsed.theme)) {
+          if (useLiveCache) _popoutLivePrefs.theme = parsed.theme;
+          return parsed.theme;
+        }
+      }
+    }
+  } catch {}
+  return "light";
+}
+
+function resolvePopoutLivePalette({ store = null } = {}) {
+  const useLiveCache = !store || store === _runtimeStore;
+  if (useLiveCache && POPOUT_ALLOWED_PALETTES.has(_popoutLivePrefs.palette)) {
+    return _popoutLivePrefs.palette;
+  }
+  try {
+    const targetStore = store || getRuntimeStore();
+    if (targetStore && typeof targetStore.getUiAppearancePref === "function") {
+      const pref = targetStore.getUiAppearancePref();
+      if (pref && pref.source === "sqlite" && POPOUT_ALLOWED_PALETTES.has(pref.palette)) {
+        if (useLiveCache) _popoutLivePrefs.palette = pref.palette;
+        return pref.palette;
+      }
+    }
+    if (targetStore && typeof targetStore.getMeta === "function") {
+      const raw = targetStore.getMeta(ISLAND_LAUNCH_PREFS_META_KEY, "");
+      if (typeof raw === "string" && raw.trim()) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.palette === "string" && POPOUT_ALLOWED_PALETTES.has(parsed.palette)) {
+          if (useLiveCache) _popoutLivePrefs.palette = parsed.palette;
+          return parsed.palette;
+        }
+      }
+    }
+  } catch {}
+  return "macaron";
 }
 
 function resolvePopoutLiveLang({ explicitLang = undefined, env = process.env } = {}) {
@@ -1478,7 +1544,8 @@ export function closePopoutCompanionServer() {
   _popoutCompanionToken = "";
   _popoutCompanionStartPromise = null;
   _popoutSupportsPin = null;
-  _popoutLivePrefs = { theme: "light", palette: "macaron", lang: "", showQuota: null, hostOnly: null, autoLaunch: null, prefsSeq: 0, focusSeq: 0 };
+  _popoutLivePrefs = { theme: "", palette: "", lang: "", showQuota: null, hostOnly: null, autoLaunch: null, prefsSeq: 0, focusSeq: 0 };
+  _lastUiAppearanceSync = { ts: 0, themeMode: "", palette: "", effectiveTheme: "" };
   const serversToClose = pendingSrv && pendingSrv !== srv ? [srv, pendingSrv] : [srv];
   for (const target of serversToClose) {
     if (!target) continue;
@@ -1688,8 +1755,8 @@ export async function handlePopoutMutation(
       popoutUrl: _popoutCompanionUrl || "",
       windowTitle: POPOUT_WINDOW_TITLE,
       lastHostFocused: getLastSidecarHostFocus(),
-      theme: _popoutLivePrefs.theme,
-      palette: _popoutLivePrefs.palette,
+      theme: resolvePopoutLiveTheme(),
+      palette: resolvePopoutLivePalette(),
       lang: resolvePopoutLiveLang({ env }),
       showQuota: resolvePopoutShowQuota(),
       hostOnly: resolvePopoutHostOnly(),
@@ -1797,8 +1864,8 @@ export async function handlePopoutMutation(
         if (isLiveIslandChild()) {
           saveIslandLaunchPrefs(
             {
-              theme: _popoutLivePrefs.theme,
-              palette: _popoutLivePrefs.palette,
+              theme: resolvePopoutLiveTheme({ store }),
+              palette: resolvePopoutLivePalette({ store }),
               lang: resolvePopoutLiveLang({ env }),
               alwaysOnTop: _popoutAlwaysOnTop
             },
@@ -1825,7 +1892,8 @@ export async function handlePopoutMutation(
     if (normalizedTheme === undefined) {
       return { ok: false, status: 400, error: "Field 'theme' must be 'light' or 'mocha'" };
     }
-    const targetPalette = normalizedPalette ?? _popoutLivePrefs.palette ?? "macaron";
+    const prevLiveTheme = resolvePopoutLiveTheme();
+    const targetPalette = normalizedPalette ?? resolvePopoutLivePalette();
     _popoutLivePrefs = {
       ..._popoutLivePrefs,
       theme: normalizedTheme,
@@ -1834,6 +1902,27 @@ export async function handlePopoutMutation(
     };
     notifyIslandSubscribers("setTheme");
     if (isLiveIslandChild()) {
+      try {
+        const nowMs = typeof now === "function" ? now() : Date.now();
+        const isDashboardEcho =
+          _lastUiAppearanceSync.ts > 0 &&
+          nowMs >= _lastUiAppearanceSync.ts &&
+          nowMs - _lastUiAppearanceSync.ts <= 2000 &&
+          _lastUiAppearanceSync.palette === targetPalette &&
+          _lastUiAppearanceSync.effectiveTheme === normalizedTheme;
+        if (!isDashboardEcho) {
+          const store = getRuntimeStore();
+          if (store && typeof store.setUiAppearancePref === "function") {
+            const prevPref = store.getUiAppearancePref();
+            const shouldUpdateThemeMode =
+              prevPref.themeMode !== "auto" || normalizedTheme !== prevLiveTheme;
+            store.setUiAppearancePref({
+              palette: targetPalette,
+              ...(shouldUpdateThemeMode ? { themeMode: normalizedTheme } : {})
+            });
+          }
+        }
+      } catch {}
       saveIslandRestoreState({ theme: normalizedTheme, palette: targetPalette });
       return {
         ok: true,
@@ -1848,7 +1937,7 @@ export async function handlePopoutMutation(
       return { ok: false, supported: false, applied: false, error: "window_theme_unsupported" };
     }
     const themeRes = await setWindowThemeFn(
-      { theme: normalizedTheme, palette: normalizedPalette ?? "macaron" },
+      { theme: normalizedTheme, palette: normalizedPalette ?? targetPalette },
       { title: POPOUT_WINDOW_TITLE, platform, env }
     );
     return themeRes;
@@ -1901,11 +1990,13 @@ export async function handlePopoutMutation(
       data.focusExisting !== undefined ? data.focusExisting : resolved.reused !== false;
     const wantAlwaysOnTop = data.alwaysOnTop !== undefined ? data.alwaysOnTop : (alwaysOnTopSupported || platform === "darwin");
     const effectiveLang = resolvePopoutLiveLang({ explicitLang: normalizedLang, env });
+    const resolvedTheme = normalizedTheme ?? resolvePopoutLiveTheme();
+    const resolvedPalette = normalizedPalette ?? resolvePopoutLivePalette();
     if (normalizedTheme !== undefined || normalizedPalette !== undefined || normalizedLang !== undefined) {
       _popoutLivePrefs = {
         ..._popoutLivePrefs,
-        theme: normalizedTheme ?? _popoutLivePrefs.theme,
-        palette: normalizedPalette ?? _popoutLivePrefs.palette,
+        theme: resolvedTheme,
+        palette: resolvedPalette,
         lang: normalizedLang ?? _popoutLivePrefs.lang,
         prefsSeq: _popoutLivePrefs.prefsSeq + 1
       };
@@ -1915,8 +2006,8 @@ export async function handlePopoutMutation(
       _popoutLivePrefs.focusSeq += 1;
       if (normalizedTheme !== undefined || normalizedPalette !== undefined || normalizedLang !== undefined) {
         saveIslandRestoreState({
-          theme: _popoutLivePrefs.theme,
-          palette: _popoutLivePrefs.palette,
+          theme: resolvedTheme,
+          palette: resolvedPalette,
           lang: effectiveLang,
           alwaysOnTop: _popoutAlwaysOnTop
         });
@@ -1940,6 +2031,28 @@ export async function handlePopoutMutation(
         : effectiveCfg.popoutBrowser;
     const effectiveBrowserPath =
       preferredBrowserPath !== undefined ? preferredBrowserPath : effectiveCfg.popoutBrowserPath;
+    let persistedOpenAppearance = null;
+    if (normalizedTheme === undefined || normalizedPalette === undefined) {
+      try {
+        const st = getRuntimeStore();
+        const pref = st && typeof st.getUiAppearancePref === "function" ? st.getUiAppearancePref() : null;
+        if (pref && pref.source === "sqlite") persistedOpenAppearance = pref;
+      } catch {}
+    }
+    const openTheme =
+      normalizedTheme !== undefined
+        ? normalizedTheme
+        : persistedOpenAppearance
+          ? POPOUT_ALLOWED_THEMES.has(persistedOpenAppearance.themeMode)
+            ? persistedOpenAppearance.themeMode
+            : resolvePopoutLiveTheme()
+          : undefined;
+    const openPalette =
+      normalizedPalette !== undefined
+        ? normalizedPalette
+        : persistedOpenAppearance && POPOUT_ALLOWED_PALETTES.has(persistedOpenAppearance.palette)
+          ? persistedOpenAppearance.palette
+          : undefined;
     const baseOpenOpts = {
       width: data.width ?? DEFAULT_POPOUT_WIDTH,
       height: data.height ?? DEFAULT_POPOUT_HEIGHT,
@@ -1947,8 +2060,8 @@ export async function handlePopoutMutation(
       focusExisting: effectiveFocusExisting,
       focusPin: data.alwaysOnTop !== undefined ? data.alwaysOnTop : _popoutAlwaysOnTop,
       alwaysOnTop: wantAlwaysOnTop,
-      ...(normalizedTheme !== undefined ? { theme: normalizedTheme } : {}),
-      ...(normalizedPalette !== undefined ? { palette: normalizedPalette } : {}),
+      ...(openTheme !== undefined ? { theme: openTheme } : {}),
+      ...(openPalette !== undefined ? { palette: openPalette } : {}),
       ...(typeof resolved.token === "string" && resolved.token ? { apiToken: resolved.token } : {}),
       ...(effectiveLang ? { lang: effectiveLang } : {}),
       showQuota: resolvePopoutShowQuota(),
@@ -2004,8 +2117,8 @@ export async function handlePopoutMutation(
       ) {
         clearIslandSessionDismissed();
         saveIslandRestoreState({
-          theme: _popoutLivePrefs.theme,
-          palette: _popoutLivePrefs.palette,
+          theme: resolvePopoutLiveTheme(),
+          palette: resolvePopoutLivePalette(),
           lang: effectiveLang,
           alwaysOnTop: typeof openRes.alwaysOnTop === "boolean" ? openRes.alwaysOnTop : _popoutAlwaysOnTop
         });
@@ -2338,10 +2451,24 @@ function getRenderedHtml(csrfToken = SIDECAR_CSRF_TOKEN, { popout = false } = {}
     withVer = raw.replace('id="dashboard-version">--</span>', `id="dashboard-version">v${ver}</span>`);
   }
   let html = withVer;
+  const htmlAttrs = [];
   if (popout) {
-    html = html
-      .replace("<html lang=\"en\">", "<html lang=\"en\" data-popout=\"1\">")
-      .replace("<title>agy-dart Context Inspector</title>", `<title>${POPOUT_WINDOW_TITLE}</title>`);
+    htmlAttrs.push('data-popout="1"');
+  }
+  try {
+    const store = getRuntimeStore();
+    const appearance =
+      store && typeof store.getUiAppearancePref === "function" ? store.getUiAppearancePref() : null;
+    if (appearance && appearance.source === "sqlite") {
+      htmlAttrs.push(`data-saved-theme-mode="${appearance.themeMode}"`);
+      htmlAttrs.push(`data-saved-palette="${appearance.palette}"`);
+    }
+  } catch {}
+  if (htmlAttrs.length > 0) {
+    html = html.replace('<html lang="en">', `<html lang="en" ${htmlAttrs.join(" ")}>`);
+  }
+  if (popout) {
+    html = html.replace("<title>agy-dart Context Inspector</title>", `<title>${POPOUT_WINDOW_TITLE}</title>`);
   }
   const tokenMeta = `  <meta name="agy-dart-token" content="${csrfToken}">\n</head>`;
   return html.includes("</head>") ? html.replace("</head>", tokenMeta) : html;
@@ -4914,9 +5041,14 @@ function getWatchdogPayload(data = {}, defaultConvId = "default", { force = fals
     store && typeof store.getHandoffGreetingPref === "function"
       ? store.getHandoffGreetingPref()
       : { mode: "baby", custom: "", source: "default" };
+  const uiAppearance =
+    store && typeof store.getUiAppearancePref === "function"
+      ? store.getUiAppearancePref()
+      : { themeMode: "auto", palette: "macaron", source: "default" };
   return scopeCheckpointWatchdogStatus({
     ...status,
     handoffGreeting,
+    uiAppearance,
     lastHostFocused: getLastSidecarHostFocus(),
     scope,
     conversationId: unboundHostTab
@@ -4952,9 +5084,13 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     store && typeof store.getHandoffGreetingPref === "function"
       ? store.getHandoffGreetingPref()
       : { mode: "baby", custom: "", source: "default" };
+  const readUiAppearance = () =>
+    store && typeof store.getUiAppearancePref === "function"
+      ? store.getUiAppearancePref()
+      : { themeMode: "auto", palette: "macaron", source: "default" };
   const getScopedStatus = (opts) =>
     scopeCheckpointWatchdogStatus(
-      { ...monitor.getStatus(opts), handoffGreeting: readHandoffGreeting(), scope },
+      { ...monitor.getStatus(opts), handoffGreeting: readHandoffGreeting(), uiAppearance: readUiAppearance(), scope },
       data,
       opts.conversationId
     );
@@ -5327,6 +5463,110 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
       status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: false, includeRichRescue: confirmed })
     };
   }
+  if (action === "setUiAppearance") {
+    const hasThemeMode = Object.prototype.hasOwnProperty.call(data, "themeMode") && data.themeMode !== undefined;
+    const hasPalette = Object.prototype.hasOwnProperty.call(data, "palette") && data.palette !== undefined;
+    if (!hasThemeMode && !hasPalette) {
+      return { ok: false, status: 400, error: "Expected at least one of 'themeMode' or 'palette'" };
+    }
+    let requestedThemeMode;
+    if (hasThemeMode) {
+      const rawMode = typeof data.themeMode === "string" ? data.themeMode.trim().toLowerCase() : "";
+      if (!UI_THEME_MODES.includes(rawMode)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Invalid 'themeMode' value: expected one of ${UI_THEME_MODES.join(", ")}`
+        };
+      }
+      requestedThemeMode = rawMode;
+    }
+    let requestedPalette;
+    if (hasPalette) {
+      const rawPalette = typeof data.palette === "string" ? data.palette.trim().toLowerCase() : "";
+      if (!UI_PALETTES.includes(rawPalette)) {
+        return {
+          ok: false,
+          status: 400,
+          error: `Invalid 'palette' value: expected one of ${UI_PALETTES.join(", ")}`
+        };
+      }
+      requestedPalette = rawPalette;
+    }
+    const hasEffective =
+      Object.prototype.hasOwnProperty.call(data, "effectiveTheme") && data.effectiveTheme !== undefined;
+    let effectiveTheme = "";
+    if (hasEffective) {
+      const rawEff = typeof data.effectiveTheme === "string" ? data.effectiveTheme.trim().toLowerCase() : "";
+      if (!POPOUT_ALLOWED_THEMES.has(rawEff)) {
+        return { ok: false, status: 400, error: "Invalid 'effectiveTheme' value: expected 'light' or 'mocha'" };
+      }
+      effectiveTheme = rawEff;
+    }
+    const prevLiveTheme = resolvePopoutLiveTheme({ store });
+    const prevLivePalette = resolvePopoutLivePalette({ store });
+    const pref = store.setUiAppearancePref({
+      ...(requestedThemeMode !== undefined ? { themeMode: requestedThemeMode } : {}),
+      ...(requestedPalette !== undefined ? { palette: requestedPalette } : {})
+    });
+    const nextLiveTheme =
+      pref.themeMode === "light" || pref.themeMode === "mocha"
+        ? pref.themeMode
+        : effectiveTheme || prevLiveTheme;
+    const nextLivePalette = pref.palette;
+    _lastUiAppearanceSync = {
+      ts: Date.now(),
+      themeMode: pref.themeMode,
+      palette: nextLivePalette,
+      effectiveTheme: nextLiveTheme
+    };
+    const liveChanged =
+      _popoutLivePrefs.theme !== nextLiveTheme ||
+      _popoutLivePrefs.palette !== nextLivePalette ||
+      prevLiveTheme !== nextLiveTheme ||
+      prevLivePalette !== nextLivePalette;
+    if (liveChanged) {
+      _popoutLivePrefs = {
+        ..._popoutLivePrefs,
+        theme: nextLiveTheme,
+        palette: nextLivePalette,
+        prefsSeq: _popoutLivePrefs.prefsSeq + 1
+      };
+      if (isLiveIslandChild()) {
+        saveIslandRestoreState({ theme: nextLiveTheme, palette: nextLivePalette }, { store });
+      } else {
+        let preservedAlwaysOnTop = true;
+        let preservedLang = "";
+        try {
+          const existingRaw = store.getMeta?.(ISLAND_LAUNCH_PREFS_META_KEY, "");
+          if (typeof existingRaw === "string" && existingRaw.trim()) {
+            const existing = JSON.parse(existingRaw);
+            if (existing && typeof existing === "object") {
+              if (typeof existing.alwaysOnTop === "boolean") preservedAlwaysOnTop = existing.alwaysOnTop;
+              if (typeof existing.lang === "string" && POPOUT_ALLOWED_LANGS.has(existing.lang)) {
+                preservedLang = existing.lang;
+              }
+            }
+          }
+        } catch {}
+        saveIslandLaunchPrefs(
+          {
+            theme: nextLiveTheme,
+            palette: nextLivePalette,
+            ...(preservedLang ? { lang: preservedLang } : {}),
+            alwaysOnTop: preservedAlwaysOnTop
+          },
+          { store }
+        );
+      }
+      notifyIslandSubscribers("setUiAppearance");
+    }
+    return {
+      ok: true,
+      uiAppearance: pref,
+      status: getScopedStatus({ conversationId: statusTargetConv, scope, refresh: false, includeRichRescue: confirmed })
+    };
+  }
   if (action === "focusConversation") {
     if (data.skipOsFocus !== undefined && typeof data.skipOsFocus !== "boolean") {
       return { ok: false, status: 400, error: "Field 'skipOsFocus' must be a boolean" };
@@ -5369,7 +5609,7 @@ function handleWatchdogActionMutation(data = {}, defaultConvId = "default") {
     ok: false,
     status: 400,
     error:
-      "Invalid watchdog action: expected 'ack', 'snooze', 'clear', 'markIdle', 'setEnabled', 'setDesktopNotify', 'setTtlDesktopNotify', 'setTtlKeepalive', 'manualTtlKeepalive', 'setGlobalTtlKeepalive', 'setTtlKeepaliveMinContextPct', 'resetTtlKeepalive', 'resetTtlKeepaliveOverride', 'setUiLang', 'setHandoffGreeting', 'focusConversation', 'ackJump', or 'tick'"
+      "Invalid watchdog action: expected 'ack', 'snooze', 'clear', 'markIdle', 'setEnabled', 'setDesktopNotify', 'setTtlDesktopNotify', 'setTtlKeepalive', 'manualTtlKeepalive', 'setGlobalTtlKeepalive', 'setTtlKeepaliveMinContextPct', 'resetTtlKeepalive', 'resetTtlKeepaliveOverride', 'setUiLang', 'setHandoffGreeting', 'setUiAppearance', 'focusConversation', 'ackJump', or 'tick'"
   };
 }
 
@@ -5941,8 +6181,8 @@ export function getIslandStatePayload(
     popoutUrl: _popoutCompanionUrl || "",
     windowTitle: POPOUT_WINDOW_TITLE,
     lastHostFocused: getLastSidecarHostFocus(),
-    theme: _popoutLivePrefs.theme,
-    palette: _popoutLivePrefs.palette,
+    theme: resolvePopoutLiveTheme(),
+    palette: resolvePopoutLivePalette(),
     lang: resolvePopoutLiveLang({ env }),
     showQuota: resolvePopoutShowQuota(),
     hostOnly: resolvePopoutHostOnly(),
@@ -7233,10 +7473,14 @@ if (isDirectRun) {
         });
         const popoutUrl = `${baseUrl}/?popout=1`;
         const cliLang = resolvePopoutLiveLang({ env: process.env });
+        const cliTheme = resolvePopoutLiveTheme();
+        const cliPalette = resolvePopoutLivePalette();
         const cliBaseOpts = {
           focusExisting: false,
           alwaysOnTop: wantsPin && (process.platform === "win32" || process.platform === "darwin"),
           apiToken: typeof server._agyDartCsrfToken === "string" ? server._agyDartCsrfToken : "",
+          theme: cliTheme,
+          palette: cliPalette,
           lang: cliLang,
           parentPid: process.pid,
           expectedVersion: readLocalVersion() || getPackageVersion(),

@@ -186,6 +186,10 @@
     let inFlightHandoffGreetingCount = 0;
     let handoffGreetingCustomDirty = false;
     let handoffGreetingCustomDebounceTimer = null;
+    let uiAppearanceActionSeq = 0;
+    let inFlightUiAppearanceCount = 0;
+    let autoSyncedInitialAppearance = false;
+    let lastSyncedUiAppearanceKey = '';
     let errorViewerOpen = false;
     let currentGuidanceErrorDetail = null;
     let currentGuidanceErrorIsPrevious = false;
@@ -5845,6 +5849,109 @@
       return syncHandoffGreetingToServer(next, { includeCustom: true });
     }
 
+    async function syncUiAppearanceToServer(pref = null) {
+      if (typeof apiFetch !== 'function') return { ok: false, skipped: true };
+      const themeMode =
+        typeof normalizeThemeMode === 'function'
+          ? normalizeThemeMode(pref && pref.themeMode !== undefined ? pref.themeMode : currentThemeMode)
+          : 'auto';
+      const palette =
+        typeof normalizePaletteMode === 'function'
+          ? normalizePaletteMode(pref && pref.palette !== undefined ? pref.palette : currentPaletteMode)
+          : 'macaron';
+      const effectiveTheme =
+        pref && (pref.effectiveTheme === 'mocha' || pref.effectiveTheme === 'light')
+          ? pref.effectiveTheme
+          : typeof resolveEffectiveTheme === 'function'
+            ? resolveEffectiveTheme(themeMode)
+            : 'light';
+      const key = `${themeMode}:${palette}:${effectiveTheme}`;
+      if (key === lastSyncedUiAppearanceKey) return { ok: true, skipped: true };
+      const mySeq = ++uiAppearanceActionSeq;
+      inFlightUiAppearanceCount += 1;
+      lastSyncedUiAppearanceKey = key;
+      try {
+        const res = await apiFetch('/api/watchdog/action', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'setUiAppearance',
+            themeMode,
+            palette,
+            effectiveTheme
+          })
+        });
+        if (!res || !res.ok) {
+          if (mySeq === uiAppearanceActionSeq) lastSyncedUiAppearanceKey = '';
+          return { ok: false };
+        }
+        let data = null;
+        try {
+          data = await res.json();
+        } catch {}
+        if (mySeq !== uiAppearanceActionSeq) return data || { ok: true };
+        const saved = data && (data.uiAppearance || data.status?.uiAppearance);
+        if (saved && typeof saved === 'object') {
+          const syncedMode = typeof normalizeThemeMode === 'function' ? normalizeThemeMode(saved.themeMode) : themeMode;
+          const syncedPalette = typeof normalizePaletteMode === 'function' ? normalizePaletteMode(saved.palette) : palette;
+          const syncedEffective = syncedMode === 'light' || syncedMode === 'mocha' ? syncedMode : effectiveTheme;
+          lastSyncedUiAppearanceKey = `${syncedMode}:${syncedPalette}:${syncedEffective}`;
+        }
+        return data || { ok: true };
+      } catch {
+        if (mySeq === uiAppearanceActionSeq) lastSyncedUiAppearanceKey = '';
+        return { ok: false };
+      } finally {
+        inFlightUiAppearanceCount = Math.max(0, inFlightUiAppearanceCount - 1);
+      }
+    }
+
+    function syncUiAppearanceFromPayload(rawPref) {
+      if (!rawPref || typeof rawPref !== 'object') return;
+      if (inFlightUiAppearanceCount > 0) return;
+      if (typeof isFramelessIslandMode === 'function' && isFramelessIslandMode()) return;
+      if (rawPref.source !== 'sqlite') {
+        if (
+          rawPref.source === 'default' &&
+          !autoSyncedInitialAppearance &&
+          typeof hasLocalSavedAppearance === 'function' &&
+          hasLocalSavedAppearance()
+        ) {
+          autoSyncedInitialAppearance = true;
+          void syncUiAppearanceToServer({
+            themeMode: currentThemeMode,
+            palette: currentPaletteMode
+          });
+        }
+        return;
+      }
+      const nextMode =
+        typeof normalizeThemeMode === 'function' ? normalizeThemeMode(rawPref.themeMode) : 'auto';
+      const nextPalette =
+        typeof normalizePaletteMode === 'function' ? normalizePaletteMode(rawPref.palette) : 'macaron';
+      if (nextMode === 'light' || nextMode === 'mocha') {
+        lastSyncedUiAppearanceKey = `${nextMode}:${nextPalette}:${nextMode}`;
+      } else {
+        const expectedAutoEffective = typeof resolveEffectiveTheme === 'function' ? resolveEffectiveTheme('auto') : 'light';
+        const expectedChromeKey = `${nextPalette}:${expectedAutoEffective}`;
+        lastSyncedUiAppearanceKey =
+          lastSyncedPopoutChromeKey === expectedChromeKey ? `${nextMode}:${nextPalette}:${expectedAutoEffective}` : '';
+      }
+      const themeChanged = typeof applyThemeMode === 'function' && currentThemeMode !== nextMode;
+      const paletteChanged = typeof applyPaletteMode === 'function' && currentPaletteMode !== nextPalette;
+      if (themeChanged) {
+        applyThemeMode(nextMode, false, { skipPopoutSync: true, mirrorLocal: true });
+      }
+      if (paletteChanged) {
+        applyPaletteMode(nextPalette, false, { skipPopoutSync: true, mirrorLocal: true });
+      }
+      if ((themeChanged || paletteChanged) && typeof syncThemeColorMeta === 'function') {
+        const chromeState = syncThemeColorMeta();
+        if (chromeState && chromeState.palette && chromeState.theme) {
+          lastSyncedPopoutChromeKey = `${chromeState.palette}:${chromeState.theme}`;
+        }
+      }
+    }
+
     function buildSemanticHandoffPrompt(snapshot, lang = currentLang, greetingPref = cachedHandoffGreeting) {
       return HANDOFF_PROMPT_SHARED.formatSemanticHandoffPrompt(snapshot, lang, greetingPref);
     }
@@ -8033,6 +8140,9 @@
       }
       if (!preserveEpoch && wd.handoffGreeting) {
         syncHandoffGreetingFromPayload(wd.handoffGreeting);
+      }
+      if (!preserveEpoch && wd.uiAppearance) {
+        syncUiAppearanceFromPayload(wd.uiAppearance);
       }
       const sevBadge = document.getElementById('wd-severity-badge');
       const statusHint = document.getElementById('wd-status-hint');

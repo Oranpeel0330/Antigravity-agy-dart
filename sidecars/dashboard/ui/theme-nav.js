@@ -89,7 +89,44 @@
       return PALETTE_ORDER.includes(val) ? val : 'macaron';
     }
 
+    function readSsrSavedThemeMode() {
+      try {
+        const root = typeof document !== 'undefined' ? document.documentElement : null;
+        if (root && typeof root.getAttribute === 'function') {
+          const raw = String(root.getAttribute('data-saved-theme-mode') || '').trim().toLowerCase();
+          if (raw === 'light' || raw === 'mocha' || raw === 'auto') return raw;
+        }
+      } catch {}
+      return '';
+    }
+
+    function readSsrSavedPaletteMode() {
+      try {
+        const root = typeof document !== 'undefined' ? document.documentElement : null;
+        if (root && typeof root.getAttribute === 'function') {
+          const raw = String(root.getAttribute('data-saved-palette') || '').trim().toLowerCase();
+          if (PALETTE_ORDER.includes(raw)) return raw;
+        }
+      } catch {}
+      return '';
+    }
+
+    function hasLocalSavedAppearance() {
+      try {
+        if (typeof localStorage !== 'undefined' && localStorage) {
+          const rawTheme = String(localStorage.getItem(THEME_STORAGE_KEY) || '').trim().toLowerCase();
+          const rawPalette = String(localStorage.getItem(PALETTE_STORAGE_KEY) || '').trim().toLowerCase();
+          const hasNonDefaultTheme = rawTheme === 'light' || rawTheme === 'mocha';
+          const hasNonDefaultPalette = Boolean(rawPalette && PALETTE_ORDER.includes(rawPalette) && rawPalette !== 'macaron');
+          return hasNonDefaultTheme || hasNonDefaultPalette;
+        }
+      } catch {}
+      return false;
+    }
+
     function readSavedPaletteMode() {
+      const ssrPalette = readSsrSavedPaletteMode();
+      if (ssrPalette) return ssrPalette;
       try {
         if (typeof localStorage !== 'undefined' && localStorage) {
           return normalizePaletteMode(localStorage.getItem(PALETTE_STORAGE_KEY));
@@ -340,12 +377,31 @@
           }
         }
       } catch {}
-      if (persist) {
+      const mirrorLocal = Boolean(opts && opts.mirrorLocal);
+      const syncSsrAttr = Boolean(persist || mirrorLocal || (opts && opts.syncSsrAttr));
+      if (persist || mirrorLocal) {
         try {
           if (typeof localStorage !== 'undefined' && localStorage) {
             localStorage.setItem(PALETTE_STORAGE_KEY, next);
           }
         } catch {}
+      }
+      if (syncSsrAttr) {
+        try {
+          const root = typeof document !== 'undefined' ? document.documentElement : null;
+          if (root && typeof root.setAttribute === 'function') {
+            if (persist || mirrorLocal || (typeof root.getAttribute === 'function' && root.getAttribute('data-saved-palette'))) {
+              root.setAttribute('data-saved-palette', next);
+            }
+          }
+        } catch {}
+      }
+      if (persist && typeof syncUiAppearanceToServer === 'function') {
+        void syncUiAppearanceToServer({
+          themeMode: currentThemeMode,
+          palette: next,
+          effectiveTheme: resolveEffectiveTheme(currentThemeMode)
+        });
       }
       updatePaletteButton();
       updateTurnsLegend();
@@ -383,6 +439,8 @@
     }
 
     function readSavedThemeMode() {
+      const ssrTheme = readSsrSavedThemeMode();
+      if (ssrTheme) return ssrTheme;
       try {
         if (typeof localStorage !== 'undefined' && localStorage) {
           return normalizeThemeMode(localStorage.getItem(THEME_STORAGE_KEY));
@@ -466,12 +524,31 @@
           }
         }
       } catch {}
-      if (persist) {
+      const mirrorLocal = Boolean(opts && opts.mirrorLocal);
+      const syncSsrAttr = Boolean(persist || mirrorLocal || (opts && opts.syncSsrAttr));
+      if (persist || mirrorLocal) {
         try {
           if (typeof localStorage !== 'undefined' && localStorage) {
             localStorage.setItem(THEME_STORAGE_KEY, next);
           }
         } catch {}
+      }
+      if (syncSsrAttr) {
+        try {
+          const root = typeof document !== 'undefined' ? document.documentElement : null;
+          if (root && typeof root.setAttribute === 'function') {
+            if (persist || mirrorLocal || (typeof root.getAttribute === 'function' && root.getAttribute('data-saved-theme-mode'))) {
+              root.setAttribute('data-saved-theme-mode', next);
+            }
+          }
+        } catch {}
+      }
+      if ((persist || (opts && opts.syncPopout)) && typeof syncUiAppearanceToServer === 'function') {
+        void syncUiAppearanceToServer({
+          themeMode: next,
+          palette: currentPaletteMode,
+          effectiveTheme: effective
+        });
       }
       updateThemeButton();
       if (opts && opts.skipPopoutSync) {
@@ -514,12 +591,16 @@
     let appearanceMenuBound = false;
 
     function initThemeSync() {
+      const ssrTheme = readSsrSavedThemeMode();
+      const ssrPalette = readSsrSavedPaletteMode();
       let initialTheme = readSavedThemeMode();
       let initialPalette = readSavedPaletteMode();
+      let isFrameless = false;
       try {
         if (typeof window !== 'undefined' && typeof URLSearchParams === 'function') {
           const params = new URLSearchParams((window.location && window.location.search) || '');
           if (params.get('popout') === '1' && params.get('frameless') === '1') {
+            isFrameless = true;
             const qTheme = String(params.get('theme') || '').trim().toLowerCase();
             if (qTheme === 'light' || qTheme === 'mocha') initialTheme = qTheme;
             const qPalette = String(params.get('palette') || '').trim().toLowerCase();
@@ -527,6 +608,14 @@
           }
         }
       } catch {}
+      if (!isFrameless && (ssrTheme || ssrPalette)) {
+        try {
+          if (typeof localStorage !== 'undefined' && localStorage) {
+            localStorage.setItem(THEME_STORAGE_KEY, normalizeThemeMode(initialTheme));
+            localStorage.setItem(PALETTE_STORAGE_KEY, normalizePaletteMode(initialPalette));
+          }
+        } catch {}
+      }
       currentPaletteMode = normalizePaletteMode(initialPalette);
       applyThemeMode(initialTheme, false);
       applyPaletteMode(initialPalette, false);
@@ -535,9 +624,9 @@
         paletteStorageSyncBound = true;
         window.addEventListener('storage', (ev) => {
           if (ev && ev.key === PALETTE_STORAGE_KEY) {
-            applyPaletteMode(ev.newValue, false);
+            applyPaletteMode(ev.newValue, false, { syncSsrAttr: true });
           } else if (ev && ev.key === THEME_STORAGE_KEY) {
-            applyThemeMode(ev.newValue, false);
+            applyThemeMode(ev.newValue, false, { syncSsrAttr: true });
           }
         });
       }

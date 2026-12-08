@@ -38,8 +38,12 @@ import {
   STAR_PROMPT_STATES,
   STAR_PROMPT_TERMINAL_STATES,
   SettingsMaintenanceMethods,
+  UI_APPEARANCE_META_KEY,
+  UI_PALETTES,
+  UI_THEME_MODES,
   normalizeHandoffGreetingPref,
   normalizeStarPromptState,
+  normalizeUiAppearancePref,
   sanitizeHandoffGreetingCustom
 } from "./store/settings-maintenance.js";
 
@@ -68,10 +72,14 @@ export {
   STAR_PROMPT_STATES,
   STAR_PROMPT_TERMINAL_STATES,
   STATE_BUDGET,
+  UI_APPEARANCE_META_KEY,
+  UI_PALETTES,
+  UI_THEME_MODES,
   extractShortCjkQueryTerms,
   getDefaultDbPath,
   normalizeHandoffGreetingPref,
   normalizeStarPromptState,
+  normalizeUiAppearancePref,
   sanitizeFtsQuery,
   sanitizeHandoffGreetingCustom,
   sanitizeTrigramQuery,
