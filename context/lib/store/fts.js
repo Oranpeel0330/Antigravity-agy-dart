@@ -11,17 +11,17 @@ import {
   truncateUtf8Bytes
 } from "./schema.js";
 
+import { asciiLower, normalizeWorktreePathForMatch } from "./fts-text.js";
+
 let FtsMirrorClass = null;
-let AccessTouchQueueClass = null;
 try {
   const mirrorMod = await import("./fts-mirror.js");
   FtsMirrorClass = mirrorMod.FtsMirror || null;
-  AccessTouchQueueClass = mirrorMod.AccessTouchQueue || null;
 } catch {
   // Fail-open to direct SQLite FTS5 SQL path when mirror module is unavailable
 }
 
-export { AccessTouchQueueClass as _AccessTouchQueueClass };
+export { normalizeWorktreePathForMatch };
 
 const SNIPPET_HEAD_ELLIPSIS = "... [excerpt]\n";
 const SNIPPET_TAIL_ELLIPSIS = "\n...";
@@ -29,24 +29,6 @@ const SNIPPET_HEAD_BYTES = Buffer.byteLength(SNIPPET_HEAD_ELLIPSIS, "utf8");
 const SNIPPET_TAIL_BYTES = Buffer.byteLength(SNIPPET_TAIL_ELLIPSIS, "utf8");
 const SNIPPET_TOKEN_RE =
   /[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]{2,}/g;
-
-function asciiLower(str) {
-  if (!str) return "";
-  const len = str.length;
-  let hasUpper = false;
-  let pureAscii = true;
-  for (let i = 0; i < len; i++) {
-    const c = str.charCodeAt(i);
-    if (c >= 128) {
-      pureAscii = false;
-    } else if (c >= 65 && c <= 90) {
-      hasUpper = true;
-    }
-  }
-  if (!hasUpper) return str;
-  if (pureAscii) return str.toLowerCase();
-  return str.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
-}
 
 function utf8ByteLengthRange(str, start, end) {
   let bytes = 0;
@@ -219,79 +201,21 @@ function extractMatchCenteredSnippetCore(
 
   const headOnlyBudget = Math.max(1, limit - tailBytes);
 
-  if (isAscii) {
-    // Pure 7-bit ASCII: byte offsets equal UTF-16 char indices, zero Buffer allocation
-    const anchorByte = bestPos;
-    const anchorEndByte = bestPos + bestLen;
-    let winStart = 0;
-    if (anchorByte > Math.floor(headOnlyBudget * 0.65) && limit > headBytes + tailBytes + 16) {
-      const innerBudget = Math.max(1, limit - headBytes - tailBytes);
-      const leadBytes = Math.floor(innerBudget * 0.3);
-      winStart = Math.max(0, anchorByte - leadBytes);
-      const snapHi = Math.min(anchorByte, winStart + 80);
-      for (let i = winStart; i < snapHi; i++) {
-        if (raw.charCodeAt(i) === 0x0a) {
-          const nextStart = i + 1;
-          if (nextStart <= anchorByte) winStart = nextStart;
-          break;
-        }
-      }
-    }
-
-    const hasHead = winStart > 0;
-    const maxWithoutTail = Math.max(1, limit - (hasHead ? headBytes : 0));
-    const maxWithTail = Math.max(1, limit - (hasHead ? headBytes : 0) - tailBytes);
-
-    let winEnd;
-    let hasTail;
-    if (raw.length - winStart <= maxWithoutTail) {
-      winEnd = raw.length;
-      hasTail = false;
-    } else {
-      hasTail = true;
-      winEnd = Math.min(raw.length, winStart + maxWithTail);
-      const minEnd = Math.min(winEnd, Math.max(winStart + Math.min(64, maxWithTail), anchorEndByte));
-      const snapLo = Math.max(minEnd, winEnd - 80);
-      for (let i = winEnd - 1; i >= snapLo; i--) {
-        if (raw.charCodeAt(i) === 0x0a) {
-          winEnd = i;
-          break;
-        }
-      }
-      if (winEnd <= winStart) {
-        winEnd = Math.min(raw.length, winStart + maxWithTail);
-      }
-    }
-
-    const sliceText = raw.slice(winStart, winEnd);
-    const out = `${hasHead ? SNIPPET_HEAD_ELLIPSIS : ""}${sliceText}${hasTail ? SNIPPET_TAIL_ELLIPSIS : ""}`;
-    if (out.length <= limit) {
-      return {
-        snippet: out,
-        truncated: Boolean(hasHead || hasTail),
-        headTruncated: Boolean(hasHead),
-        tailTruncated: Boolean(hasTail)
-      };
-    }
-    const fallback =
-      limit > tailBytes ? raw.slice(0, limit - tailBytes) + SNIPPET_TAIL_ELLIPSIS : raw.slice(0, limit);
-    return { snippet: fallback, truncated: true, headTruncated: false, tailTruncated: true };
-  }
-
-  const buf = preUtf8Buf || Buffer.from(raw, "utf8");
-  const anchorByte = utf8ByteLengthRange(raw, 0, bestPos);
-  const anchorEndByte = anchorByte + utf8ByteLengthRange(raw, bestPos, bestPos + bestLen);
+  const buf = isAscii ? null : preUtf8Buf || Buffer.from(raw, "utf8");
+  const totalLen = isAscii ? raw.length : buf.length;
+  const anchorByte = isAscii ? bestPos : utf8ByteLengthRange(raw, 0, bestPos);
+  const anchorEndByte = isAscii ? bestPos + bestLen : anchorByte + utf8ByteLengthRange(raw, bestPos, bestPos + bestLen);
 
   let winStart = 0;
   if (anchorByte > Math.floor(headOnlyBudget * 0.65) && limit > headBytes + tailBytes + 16) {
     const innerBudget = Math.max(1, limit - headBytes - tailBytes);
     const leadBytes = Math.floor(innerBudget * 0.3);
-    winStart = alignUtf8Start(buf, Math.max(0, anchorByte - leadBytes));
-    // Snap forward to a newline when close, without crossing anchorByte
+    winStart = Math.max(0, anchorByte - leadBytes);
+    if (!isAscii) winStart = alignUtf8Start(buf, winStart);
     const snapHi = Math.min(anchorByte, winStart + 80);
     for (let i = winStart; i < snapHi; i++) {
-      if (buf[i] === 0x0a) {
-        const nextStart = alignUtf8Start(buf, i + 1);
+      if ((isAscii ? raw.charCodeAt(i) : buf[i]) === 0x0a) {
+        const nextStart = isAscii ? i + 1 : alignUtf8Start(buf, i + 1);
         if (nextStart <= anchorByte) winStart = nextStart;
         break;
       }
@@ -304,29 +228,30 @@ function extractMatchCenteredSnippetCore(
 
   let winEnd;
   let hasTail;
-  if (buf.length - winStart <= maxWithoutTail) {
-    winEnd = buf.length;
+  if (totalLen - winStart <= maxWithoutTail) {
+    winEnd = totalLen;
     hasTail = false;
   } else {
     hasTail = true;
-    winEnd = alignUtf8End(buf, Math.min(buf.length, winStart + maxWithTail));
-    // Snap backward to a newline when close, without cutting the matched term itself
+    winEnd = Math.min(totalLen, winStart + maxWithTail);
+    if (!isAscii) winEnd = alignUtf8End(buf, winEnd);
     const minEnd = Math.min(winEnd, Math.max(winStart + Math.min(64, maxWithTail), anchorEndByte));
     const snapLo = Math.max(minEnd, winEnd - 80);
     for (let i = winEnd - 1; i >= snapLo; i--) {
-      if (buf[i] === 0x0a) {
+      if ((isAscii ? raw.charCodeAt(i) : buf[i]) === 0x0a) {
         winEnd = i;
         break;
       }
     }
     if (winEnd <= winStart) {
-      winEnd = alignUtf8End(buf, Math.min(buf.length, winStart + maxWithTail));
+      winEnd = Math.min(totalLen, winStart + maxWithTail);
+      if (!isAscii) winEnd = alignUtf8End(buf, winEnd);
     }
   }
 
   const outBytes = (hasHead ? headBytes : 0) + (winEnd - winStart) + (hasTail ? tailBytes : 0);
   if (outBytes <= limit) {
-    const sliceText = buf.subarray(winStart, winEnd).toString("utf8");
+    const sliceText = isAscii ? raw.slice(winStart, winEnd) : buf.subarray(winStart, winEnd).toString("utf8");
     const out = `${hasHead ? SNIPPET_HEAD_ELLIPSIS : ""}${sliceText}${hasTail ? SNIPPET_TAIL_ELLIPSIS : ""}`;
     return {
       snippet: out,
@@ -337,8 +262,10 @@ function extractMatchCenteredSnippetCore(
   }
   const fallback =
     limit > tailBytes
-      ? truncateUtf8Bytes(raw, limit - tailBytes) + SNIPPET_TAIL_ELLIPSIS
-      : truncateUtf8Bytes(raw, limit);
+      ? (isAscii ? raw.slice(0, limit - tailBytes) : truncateUtf8Bytes(raw, limit - tailBytes)) + SNIPPET_TAIL_ELLIPSIS
+      : isAscii
+        ? raw.slice(0, limit)
+        : truncateUtf8Bytes(raw, limit);
   return { snippet: fallback, truncated: true, headTruncated: false, tailTruncated: true };
 }
 
@@ -422,18 +349,6 @@ function parseMarkdownHeadingLinear(line) {
   }
   if (end <= start) return null;
   return { level: hashes, text: line.slice(start, end) };
-}
-
-export function normalizeWorktreePathForMatch(p, platform = process.platform) {
-  if (typeof p !== "string") return "";
-  const trimmed = p.trim();
-  if (!trimmed) return "";
-  if (platform === "win32") {
-    const stripped = trimmed.replace(/[\\/]+$/, "").replace(/\\/g, "/");
-    return stripped.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
-  }
-  const stripped = trimmed.replace(/\/+$/, "");
-  return !stripped && trimmed.startsWith("/") ? "/" : stripped;
 }
 
 export function worktreeMatchExpr(column = "worktree", platform = process.platform) {
@@ -774,7 +689,7 @@ export class FtsMethods {
           if (part) insert(this.chunkContentDetailed(part, MAX_CHUNK_BYTES, chunkOptions));
         }
         chunkCount = ord;
-        this.db.prepare("UPDATE sources SET chunk_count=? WHERE id=?").run(ord, id);
+        this._stmt("UPDATE sources SET chunk_count=? WHERE id=?").run(ord, id);
       } else {
         insert(detailedChunks);
       }
@@ -952,9 +867,7 @@ export class FtsMethods {
     return entry;
   }
 
-  /** Search indexed chunks using BM25 + Trigram Reciprocal Rank Fusion */
-  search(args) {
-    this.open();
+  _normalizeSearchArgs(args) {
     const {
       queries,
       sourceId,
@@ -966,7 +879,6 @@ export class FtsMethods {
       includeMemory = true,
       sinceTs = null
     } = args;
-
     const queryList = Array.isArray(queries) ? queries : [queries];
     const maxHits = Math.min(Math.max(1, Math.trunc(Number(limit)) || 5), 20);
     const skipHits = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(Number(offset)) || 0));
@@ -979,10 +891,42 @@ export class FtsMethods {
     const effSid = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : "default";
     const effWorktree = typeof worktree === "string" && worktree.trim() ? worktree.trim() : "";
     const isAnonSid = effSid === "default" || effSid.startsWith("workspace:");
-    const effWorktreeNorm =
-      effWorktree && (effScope === "worktree" || isAnonSid) ? normalizeWorktreePathForMatch(effWorktree) : "";
+    const effWorktreeNorm = effWorktree ? normalizeWorktreePathForMatch(effWorktree) : "";
     const allowMemory = includeMemory !== false;
     const isMemSource = typeof sourceId === "string" && sourceId.startsWith("mem:");
+    return {
+      queryList,
+      sourceId,
+      maxHits,
+      skipHits,
+      effSinceTs,
+      effScope,
+      effSid,
+      effWorktree,
+      isAnonSid,
+      effWorktreeNorm,
+      allowMemory,
+      isMemSource
+    };
+  }
+
+  search(args) {
+    this.open();
+    const norm = this._normalizeSearchArgs(args);
+    const {
+      queryList,
+      sourceId,
+      maxHits,
+      skipHits,
+      effSinceTs,
+      effScope,
+      effSid,
+      effWorktree,
+      isAnonSid,
+      effWorktreeNorm,
+      allowMemory,
+      isMemSource
+    } = norm;
 
     const mirrorInst = this._getFtsMirror();
     const mirror = mirrorInst ? mirrorInst.sync() : null;
@@ -1001,7 +945,7 @@ export class FtsMethods {
           : familyIds;
 
       const preparedTerms = prepareSnippetTerms(queryList);
-      const extractSnippetFn = (body, _qList, maxBytes, preLower, isAscii, preUtf8Buf) =>
+      const extractSnippetFn = (body, maxBytes, preLower, isAscii, preUtf8Buf) =>
         extractMatchCenteredSnippetCore(body, preparedTerms, maxBytes, preLower, isAscii, preUtf8Buf);
 
       const mirrorRes = mirror.search({
@@ -1013,7 +957,7 @@ export class FtsMethods {
         effSid,
         isAnonSid,
         effectiveFamilyIds,
-        effWorktreeNorm,
+        effWorktreeNorm: effScope === "worktree" || isAnonSid ? effWorktreeNorm : "",
         allowMemory,
         memorySessionIds,
         effSinceTs,
@@ -1024,36 +968,26 @@ export class FtsMethods {
       }
     }
 
-    return this._searchSql(args);
+    return this._searchSql(args, norm);
   }
 
-  /** Direct SQLite FTS5 search path (also used as prove-or-delegate fallback and differential oracle) */
-  _searchSql({
-    queries,
-    sourceId,
-    sessionId,
-    worktree,
-    scope = "session",
-    limit = 5,
-    offset = 0,
-    includeMemory = true,
-    sinceTs = null
-  }) {
+  _searchSql(args, preNormalized = null) {
     this.open();
-    const queryList = Array.isArray(queries) ? queries : [queries];
-    const maxHits = Math.min(Math.max(1, Math.trunc(Number(limit)) || 5), 20);
-    const skipHits = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(Number(offset)) || 0));
-    const parsedSinceTs =
-      sinceTs !== null && sinceTs !== undefined && sinceTs !== "" && typeof sinceTs !== "boolean"
-        ? Number(sinceTs)
-        : NaN;
-    const effSinceTs = Number.isFinite(parsedSinceTs) && parsedSinceTs > 0 ? parsedSinceTs : null;
-    const effScope = scope === "all" ? "all" : scope === "worktree" ? "worktree" : "session";
-    const effSid = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : "default";
-    const effWorktree = typeof worktree === "string" && worktree.trim() ? worktree.trim() : "";
-    const effWorktreeNorm = effWorktree ? normalizeWorktreePathForMatch(effWorktree) : "";
+    const {
+      queryList,
+      sourceId,
+      maxHits,
+      skipHits,
+      effSinceTs,
+      effScope,
+      effSid,
+      effWorktree,
+      isAnonSid,
+      effWorktreeNorm,
+      allowMemory,
+      isMemSource
+    } = preNormalized || this._normalizeSearchArgs(args);
     const wtMatchSources = worktreeMatchExpr("s.worktree");
-    const isAnonSid = effSid === "default" || effSid.startsWith("workspace:");
     const rootSid =
       effScope === "session" && !isAnonSid && typeof this.resolveRootSessionId === "function"
         ? this.resolveRootSessionId(effSid)
@@ -1062,8 +996,6 @@ export class FtsMethods {
       effScope === "session" && !isAnonSid && typeof this.getSessionFamilyIds === "function"
         ? this.getSessionFamilyIds(rootSid)
         : [rootSid];
-    const allowMemory = includeMemory !== false;
-    const isMemSource = typeof sourceId === "string" && sourceId.startsWith("mem:");
     const memorySessionIds =
       allowMemory && (!sourceId || isMemSource) && effWorktree
         ? computeWorkspaceMemorySessionIds(effWorktree)

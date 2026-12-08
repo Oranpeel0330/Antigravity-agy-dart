@@ -34,6 +34,8 @@
     "context/lib/code-outline.js",
     "context/lib/store.js",
     "context/lib/store/schema.js",
+    "context/lib/store/access-touch-queue.js",
+    "context/lib/store/fts-text.js",
     "context/lib/store/fts.js",
     "context/lib/store/fts-mirror.js",
     "context/lib/store/checkpoints.js",

@@ -22,7 +22,8 @@ import {
   sanitizeTrigramQuery,
   truncateUtf8Bytes
 } from "./store/schema.js";
-import { FtsMethods, _AccessTouchQueueClass } from "./store/fts.js";
+import { AccessTouchQueue } from "./store/access-touch-queue.js";
+import { FtsMethods } from "./store/fts.js";
 import { CheckpointMethods } from "./store/checkpoints.js";
 import { ReadMethods } from "./store/reads.js";
 import {
@@ -134,7 +135,11 @@ export class ContextModeStore {
     this._localWriteGen = 0;
     this._ftsMirror = null;
     this._sessionFamilyCache = null;
-    this._accessTouchQueue = _AccessTouchQueueClass ? new _AccessTouchQueueClass(this) : null;
+    this._accessTouchQueue = new AccessTouchQueue(this);
+  }
+
+  isReusable() {
+    return Boolean(this.db) && !this._hookBusyAborted;
   }
 
   /** Per-connection prepared statement cache (cleared on close) */
