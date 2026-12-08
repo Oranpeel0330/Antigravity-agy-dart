@@ -66,14 +66,19 @@ export function acquireWorkspace(root, { walkIgnoreDirs, peek = false, waitForBu
   const view = makeView(ws);
   const handle = Object.freeze({
     view: async () => ((await ws.view()) ? view : null),
-    /** Resolves once no build, reconcile or ripgrep file listing is in flight. */
+    /** Resolves once no build, reconcile, background stage-2 token build, or ripgrep file listing is in flight. */
     settled: async () => {
       const keepAlive = setInterval(() => {}, 1000);
       try {
         for (;;) {
+          if (ws.stage2Promise) ws.nudgeStage2();
           const pending = [...ws.rgScopes.values()].filter((scope) => scope.state === "pending");
-          if (!ws.busy && pending.length === 0) return;
-          await Promise.all([ws.busy ? ws.buildPromise : null, ...pending.map((scope) => scope.done)]);
+          if (!ws.busy && !ws.stage2Promise && pending.length === 0) return;
+          await Promise.all([
+            ws.busy ? ws.buildPromise : null,
+            ws.stage2Promise,
+            ...pending.map((scope) => scope.done)
+          ]);
         }
       } finally {
         clearInterval(keepAlive);

@@ -1,7 +1,11 @@
-// Off-main-thread cold workspace index builder for fast/wsindex/workspace.mjs.
+// Off-main-thread two-stage cold workspace index builder for fast/wsindex/workspace.mjs.
 // Pass 1 walks directory metadata only and aborts with { type: "dead", reason } before reading
 // any file bytes if limits or case-collisions are hit. On Pass 1 success it emits { type: "pass1-ok" }
-// so the main thread can start ripgrep file discovery in parallel with Pass 2 content indexing.
+// so the main thread can start ripgrep file discovery in parallel with Stage 1 content reading.
+// Stage 1 reads files, classifies them, builds line tables and trigram blooms into a shared
+// SharedArrayBuffer (without token indexing), and posts { type: "stage1", ... }.
+// Stage 2 waits for { type: "start-stage2" } and builds the token + trigram inverted index from
+// the in-memory SharedArrayBuffer (zero disk I/O), then posts { type: "stage2", ... }.
 import { isAscii, isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
@@ -39,7 +43,6 @@ const KLASS_OVERSIZE = 5;
 
 const FLAG_ASCII = 1;
 const FLAG_NUL_EARLY = 2;
-const FLAG_SCAN_ONLY = 4;
 const FLAG_FOLD_HAZARD = 8;
 const FLAG_BOM3 = 16;
 
@@ -62,6 +65,137 @@ function buildTrigramBloom(buf) {
     bloom[h >>> 5] |= 1 << (h & 31);
   }
   return bloom;
+}
+
+function runStage2(N, contentSab, textFiles) {
+  const tokenId = new Map();
+  const tokens = [];
+  const tokensLower = [];
+  const posts = [];
+  const tri = new Map();
+  const postCounts = new Uint32Array(N);
+  const scanOnlyMask = new Uint8Array(N);
+  const slotFileIndices = new Uint32Array(textFiles.length);
+
+  function addToken(token) {
+    const id = tokens.length;
+    const lower = token.toLowerCase();
+    tokenId.set(token, id);
+    tokens.push(token);
+    tokensLower.push(lower);
+    posts.push([]);
+    for (let j = 0; j + 3 <= lower.length; j++) {
+      const key = (lower.charCodeAt(j) << 16) | (lower.charCodeAt(j + 1) << 8) | lower.charCodeAt(j + 2);
+      const list = tri.get(key);
+      if (list === undefined) tri.set(key, [id]);
+      else if (list[list.length - 1] !== id) list.push(id);
+    }
+    return id;
+  }
+
+  for (let slot = 0; slot < textFiles.length; slot++) {
+    const { fi, off, len: n } = textFiles[slot];
+    slotFileIndices[slot] = fi;
+    const base = slot * LINE_SLOT_FACTOR;
+    const str = Buffer.from(contentSab, off, n).toString("latin1");
+    let line = 1;
+    let added = 0;
+    let scanOnly = false;
+    let i = 0;
+    while (i < n) {
+      const c = str.charCodeAt(i);
+      if (WORD[c] === 0) {
+        if (c === 10) line += 1;
+        i += 1;
+        continue;
+      }
+      const start = i;
+      i += 1;
+      while (i < n && WORD[str.charCodeAt(i)] === 1) i += 1;
+      const len = i - start;
+      if (len < 2) continue;
+      if (len > MAX_TOKEN_BYTES) {
+        scanOnly = true;
+        continue;
+      }
+      const token = str.slice(start, i);
+      let id = tokenId.get(token);
+      if (id === undefined) id = addToken(token);
+      const list = posts[id];
+      const packed = base + line;
+      if (list[list.length - 1] !== packed) {
+        list.push(packed);
+        added += 1;
+      }
+    }
+    if (scanOnly) scanOnlyMask[fi] = 1;
+    postCounts[fi] = added;
+  }
+
+  const T = tokens.length;
+  const postOffsets = new Uint32Array(T + 1);
+  let totalPosts = 0;
+  for (let id = 0; id < T; id++) {
+    postOffsets[id] = totalPosts;
+    totalPosts += posts[id].length;
+  }
+  postOffsets[T] = totalPosts;
+  const postData = new Float64Array(totalPosts);
+  for (let id = 0; id < T; id++) {
+    const list = posts[id];
+    const off = postOffsets[id];
+    for (let k = 0; k < list.length; k++) postData[off + k] = list[k];
+    posts[id] = null;
+  }
+
+  const K = tri.size;
+  const triKeys = new Uint32Array(K);
+  const triOffsets = new Uint32Array(K + 1);
+  let totalTriIds = 0;
+  let ki = 0;
+  for (const [key, list] of tri) {
+    triKeys[ki] = key;
+    triOffsets[ki] = totalTriIds;
+    totalTriIds += list.length;
+    ki += 1;
+  }
+  triOffsets[K] = totalTriIds;
+  const triData = new Int32Array(totalTriIds);
+  ki = 0;
+  for (const list of tri.values()) {
+    const off = triOffsets[ki];
+    for (let m = 0; m < list.length; m++) triData[off + m] = list[m];
+    ki += 1;
+  }
+  tri.clear();
+
+  const transferList = [
+    postData.buffer,
+    postOffsets.buffer,
+    triKeys.buffer,
+    triOffsets.buffer,
+    triData.buffer,
+    slotFileIndices.buffer,
+    postCounts.buffer,
+    scanOnlyMask.buffer
+  ];
+
+  parentPort.postMessage(
+    {
+      type: "stage2",
+      tokens,
+      tokensLower,
+      postData,
+      postOffsets,
+      triKeys,
+      triOffsets,
+      triData,
+      slotFileIndices,
+      postCounts,
+      scanOnlyMask
+    },
+    transferList
+  );
 }
 
 function run() {
@@ -172,7 +306,7 @@ function run() {
 
   parentPort.postMessage({ type: "pass1-ok" });
 
-  // Pass 2: read files, classify, build line tables / blooms / token + trigram postings.
+  // Pass 2 (Stage 1): read files, classify, build line tables and blooms without token indexing.
   const liveFiles = [];
   for (let i = 0; i < toLoad.length; i++) {
     if (toLoad[i].alive) liveFiles.push(toLoad[i]);
@@ -191,40 +325,16 @@ function run() {
   const tableLens = new Uint32Array(N);
   const bloomOffsets = new Uint32Array(N);
   const bloomLens = new Uint32Array(N);
-  const postCounts = new Uint32Array(N);
   const racyMask = new Uint8Array(N);
 
   const bufs = new Array(N);
   const tables = new Array(N);
   const blooms = new Array(N);
-  const slotFileIndicesList = [];
 
   let totalContentBytes = 0;
   let totalTableInts = 0;
   let totalBloomU32s = 0;
   let indexedBytes = 0;
-
-  const tokenId = new Map();
-  const tokens = [];
-  const tokensLower = [];
-  const posts = [];
-  const tri = new Map();
-
-  function addToken(token) {
-    const id = tokens.length;
-    const lower = token.toLowerCase();
-    tokenId.set(token, id);
-    tokens.push(token);
-    tokensLower.push(lower);
-    posts.push([]);
-    for (let j = 0; j + 3 <= lower.length; j++) {
-      const key = (lower.charCodeAt(j) << 16) | (lower.charCodeAt(j + 1) << 8) | lower.charCodeAt(j + 2);
-      const list = tri.get(key);
-      if (list === undefined) tri.set(key, [id]);
-      else if (list[list.length - 1] !== id) list.push(id);
-    }
-    return id;
-  }
 
   for (let fi = 0; fi < N; fi++) {
     const file = liveFiles[fi];
@@ -301,47 +411,12 @@ function run() {
     if (!ascii && (buf.includes(KELVIN) || buf.includes(LONG_S))) {
       fileFlags |= FLAG_FOLD_HAZARD;
     }
-
-    const slot = slotFileIndicesList.length;
-    slotFileIndicesList.push(fi);
-    const base = slot * LINE_SLOT_FACTOR;
-    let line = 1;
-    let added = 0;
-    let scanOnly = false;
-    let i = 0;
-    const n = buf.length;
-    while (i < n) {
-      const c = buf[i];
-      if (WORD[c] === 0) {
-        if (c === 10) line += 1;
-        i += 1;
-        continue;
-      }
-      const start = i;
-      i += 1;
-      while (i < n && WORD[buf[i]] === 1) i += 1;
-      const len = i - start;
-      if (len < 2) continue;
-      if (len > MAX_TOKEN_BYTES) {
-        scanOnly = true;
-        continue;
-      }
-      const token = buf.latin1Slice(start, i);
-      let id = tokenId.get(token);
-      if (id === undefined) id = addToken(token);
-      const list = posts[id];
-      const packed = base + line;
-      if (list[list.length - 1] !== packed) {
-        list.push(packed);
-        added += 1;
-      }
-    }
-    if (scanOnly) fileFlags |= FLAG_SCAN_ONLY;
     flags[fi] = fileFlags;
-    postCounts[fi] = added;
   }
 
-  const contentSlab = new Uint8Array(totalContentBytes);
+  const contentSab = new SharedArrayBuffer(totalContentBytes);
+  const contentSlab = new Uint8Array(contentSab);
+  const textFiles = [];
   let cOff = 0;
   for (let fi = 0; fi < N; fi++) {
     const b = bufs[fi];
@@ -350,6 +425,9 @@ function run() {
       contentSlab.set(b, cOff);
       cOff += b.length;
       bufs[fi] = null;
+    }
+    if (klasses[fi] === KLASS_TEXT) {
+      textFiles.push({ fi, off: bufOffsets[fi], len: bufLens[fi] });
     }
   }
   const tableSlab = new Int32Array(totalTableInts);
@@ -375,44 +453,6 @@ function run() {
     }
   }
 
-  const T = tokens.length;
-  const postOffsets = new Uint32Array(T + 1);
-  let totalPosts = 0;
-  for (let id = 0; id < T; id++) {
-    postOffsets[id] = totalPosts;
-    totalPosts += posts[id].length;
-  }
-  postOffsets[T] = totalPosts;
-  const postData = new Float64Array(totalPosts);
-  for (let id = 0; id < T; id++) {
-    const list = posts[id];
-    const off = postOffsets[id];
-    for (let k = 0; k < list.length; k++) postData[off + k] = list[k];
-    posts[id] = null;
-  }
-
-  const K = tri.size;
-  const triKeys = new Uint32Array(K);
-  const triOffsets = new Uint32Array(K + 1);
-  let totalTriIds = 0;
-  let ki = 0;
-  for (const [key, list] of tri) {
-    triKeys[ki] = key;
-    triOffsets[ki] = totalTriIds;
-    totalTriIds += list.length;
-    ki += 1;
-  }
-  triOffsets[K] = totalTriIds;
-  const triData = new Int32Array(totalTriIds);
-  ki = 0;
-  for (const list of tri.values()) {
-    const off = triOffsets[ki];
-    for (let m = 0; m < list.length; m++) triData[off + m] = list[m];
-    ki += 1;
-  }
-  tri.clear();
-
-  const slotFileIndices = Uint32Array.from(slotFileIndicesList);
   const dirs = dirsList.map(({ rel, key, depth, blockDepth, name, parentIdx }) => ({
     rel,
     key,
@@ -423,14 +463,8 @@ function run() {
   }));
 
   const transferList = [
-    contentSlab.buffer,
     tableSlab.buffer,
     bloomSlab.buffer,
-    postData.buffer,
-    postOffsets.buffer,
-    triKeys.buffer,
-    triOffsets.buffer,
-    triData.buffer,
     mtimeNs.buffer,
     inos.buffer,
     sizes.buffer,
@@ -442,28 +476,19 @@ function run() {
     tableLens.buffer,
     bloomOffsets.buffer,
     bloomLens.buffer,
-    postCounts.buffer,
     racyMask.buffer,
-    dirIndices.buffer,
-    slotFileIndices.buffer
+    dirIndices.buffer
   ];
 
   parentPort.postMessage(
     {
-      type: "snapshot",
+      type: "stage1",
       dirs,
       rels,
       gitPointerDirs: [...gitPointerDirs],
-      tokens,
-      tokensLower,
-      contentSlab,
+      contentSab,
       tableSlab,
       bloomSlab,
-      postData,
-      postOffsets,
-      triKeys,
-      triOffsets,
-      triData,
       mtimeNs,
       inos,
       sizes,
@@ -475,13 +500,27 @@ function run() {
       tableLens,
       bloomOffsets,
       bloomLens,
-      postCounts,
       racyMask,
-      dirIndices,
-      slotFileIndices
+      dirIndices
     },
     transferList
   );
+
+  parentPort.on("message", (msg) => {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "stop") {
+      process.exit(0);
+    }
+    if (msg.type === "start-stage2") {
+      parentPort.removeAllListeners("message");
+      try {
+        runStage2(N, contentSab, textFiles);
+      } catch (err) {
+        parentPort.postMessage({ type: "error", message: err?.message ?? String(err) });
+      }
+      parentPort.close();
+    }
+  });
 }
 
 if (parentPort) {

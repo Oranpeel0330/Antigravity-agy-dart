@@ -159,6 +159,11 @@ export class Workspace {
     this.activeWorker = null;
     this.activeChildren = new Set();
     this._buildDataReady = null;
+    this.tokensReady = true;
+    this.stage2Timer = null;
+    this.stage2Promise = null;
+    this._stage2Resolve = null;
+    this._stage2Nudge = null;
     // ripgrep file sets
     this.rgGen = 0;
     this.rgTrusted = true;
@@ -201,7 +206,7 @@ export class Workspace {
   die(reason) {
     this.state = "dead";
     this.deadReason = reason;
-    this.terminateWorker();
+    this.cancelStage2();
     for (const child of this.activeChildren) {
       try {
         child.kill();
@@ -211,6 +216,23 @@ export class Workspace {
     this.releaseContent();
     this.closeWatchers();
     return undefined;
+  }
+
+  cancelStage2() {
+    if (this.stage2Timer) {
+      clearTimeout(this.stage2Timer);
+      this.stage2Timer = null;
+    }
+    this._stage2Nudge = null;
+    this.stage2Promise = null;
+    const resolveStage2 = this._stage2Resolve;
+    this._stage2Resolve = null;
+    this.terminateWorker();
+    if (resolveStage2) resolveStage2();
+  }
+
+  nudgeStage2() {
+    if (this._stage2Nudge) this._stage2Nudge();
   }
 
   terminateWorker() {
@@ -444,11 +466,17 @@ export class Workspace {
           ) {
             const workerOutcome = await this.buildInWorker();
             if (workerOutcome === "live" || workerOutcome === "dead" || this.state === "dead") return;
+            this.cancelStage2();
             this.releaseContent();
+            this.tokensReady = true;
             continue;
           }
+          this.cancelStage2();
+          this.tokensReady = true;
           if (!(await this.scanTree())) return;
         } else {
+          this.cancelStage2();
+          this.tokensReady = true;
           await this.reindexAll();
         }
         if (this.state === "dead") return;
@@ -458,6 +486,7 @@ export class Workspace {
         this.rgGen += 1;
         this.armControlWatchers();
         this.rebuildOrder();
+        this.tokensReady = true;
         this.state = "live";
         this.stats.builds += 1;
         if (this.prefetchRg) {
@@ -477,7 +506,7 @@ export class Workspace {
     }
   }
 
-  /** Offloads cold initial Pass 1 + Pass 2 build to a worker_threads Worker. */
+  /** Offloads cold initial Pass 1 + Stage 1 build to a worker, then upgrades tokens in Stage 2. */
   async buildInWorker() {
     let resolveDataReady;
     this._buildDataReady = new Promise((resolve) => {
@@ -485,53 +514,73 @@ export class Workspace {
     });
     this.rgGen += 1;
     let prefetchScope = null;
-    let snapResult = null;
+    let stage2Armed = false;
+    let worker = null;
+    let stage1Settled = false;
+    let workerEnded = false;
+    let onStage2Msg = null;
+    let onStage2End = null;
     try {
-      snapResult = await new Promise((resolve) => {
-        let settled = false;
-        const finish = (outcome) => {
-          if (settled) return;
-          settled = true;
+      const snapResult = await new Promise((resolve) => {
+        const finishStage1 = (outcome) => {
+          if (stage1Settled) return;
+          stage1Settled = true;
           this.terminateWorker();
           resolve(outcome);
         };
-        let worker;
         try {
           worker = new Worker(new URL("./build-worker.mjs", import.meta.url), {
-            workerData: { root: this.root, walkIgnoreDirs: [...this.walkIgnoreDirs] }
+            workerData: { root: this.root, walkIgnoreDirs: [...this.walkIgnoreDirs] },
+            execArgv: []
           });
         } catch {
-          finish({ status: "fallback" });
+          finishStage1({ status: "fallback" });
           return;
         }
         worker.unref();
         this.activeWorker = worker;
         worker.on("message", (msg) => {
           if (!msg || typeof msg !== "object") return;
-          if (msg.type === "pass1-ok") {
-            if (this.prefetchRg && this.state !== "dead") {
-              const spec = this.scopeSpec(this.root, null, undefined);
-              this.rgScope(spec.key, spec.args, this.root);
-              prefetchScope = this.rgScopes.get(spec.key) ?? null;
+          if (!stage1Settled) {
+            if (msg.type === "pass1-ok") {
+              if (this.prefetchRg && this.state !== "dead") {
+                const spec = this.scopeSpec(this.root, null, undefined);
+                this.rgScope(spec.key, spec.args, this.root);
+                prefetchScope = this.rgScopes.get(spec.key) ?? null;
+              }
+              return;
+            }
+            if (msg.type === "dead") {
+              finishStage1({ status: "dead", reason: msg.reason || "build aborted" });
+              return;
+            }
+            if (msg.type === "stage1") {
+              stage1Settled = true;
+              resolve({ status: "stage1", snap: msg });
+              return;
+            }
+            if (msg.type === "error") {
+              finishStage1({ status: "fallback" });
             }
             return;
           }
-          if (msg.type === "dead") {
-            finish({ status: "dead", reason: msg.reason || "build aborted" });
-            return;
-          }
-          if (msg.type === "snapshot") {
-            finish({ status: "snapshot", snap: msg });
-            return;
-          }
-          if (msg.type === "error") {
-            finish({ status: "fallback" });
+          if (onStage2Msg) onStage2Msg(msg);
+        });
+        worker.on("error", () => {
+          if (!stage1Settled) finishStage1({ status: "fallback" });
+          else {
+            workerEnded = true;
+            if (onStage2End) onStage2End();
           }
         });
-        worker.on("error", () => finish({ status: "fallback" }));
-        worker.on("exit", (code) => {
-          if (this.state === "dead") finish({ status: "dead", reason: this.deadReason || "disposed" });
-          else finish(code === 0 ? { status: "fallback" } : { status: "fallback" });
+        worker.on("exit", () => {
+          if (!stage1Settled) {
+            if (this.state === "dead") finishStage1({ status: "dead", reason: this.deadReason || "disposed" });
+            else finishStage1({ status: "fallback" });
+          } else {
+            workerEnded = true;
+            if (onStage2End) onStage2End();
+          }
         });
       });
 
@@ -540,9 +589,9 @@ export class Workspace {
         this.die(snapResult.reason);
         return "dead";
       }
-      if (snapResult.status !== "snapshot") return "fallback";
+      if (snapResult.status !== "stage1") return "fallback";
 
-      this.mountSnapshot(snapResult.snap);
+      const stage1Recs = this.mountStage1Snapshot(snapResult.snap);
       if (!this.rootUnchanged()) return "fallback";
       if (!this.overflow && this.dirty.size > 0) this.drain();
       if (this.state === "dead") return "dead";
@@ -552,7 +601,64 @@ export class Workspace {
       this.rebuildOrder();
       this.state = "live";
       this.stats.builds += 1;
+      const expectedBuild = this.stats.builds;
       resolveDataReady();
+      this._buildDataReady = null;
+
+      let resolveStage2;
+      this.stage2Promise = new Promise((resolve) => {
+        resolveStage2 = resolve;
+      });
+      this._stage2Resolve = resolveStage2;
+      let stage2Done = false;
+      let stage2Started = false;
+      const finishStage2 = () => {
+        if (stage2Done) return;
+        stage2Done = true;
+        if (this.stage2Timer) {
+          clearTimeout(this.stage2Timer);
+          this.stage2Timer = null;
+        }
+        this._stage2Nudge = null;
+        if (this._stage2Resolve === resolveStage2) this._stage2Resolve = null;
+        this.stage2Promise = null;
+        if (this.activeWorker === worker) this.terminateWorker();
+        resolveStage2();
+      };
+      const triggerStage2 = () => {
+        if (stage2Done || stage2Started) return;
+        stage2Started = true;
+        if (this.stage2Timer) {
+          clearTimeout(this.stage2Timer);
+          this.stage2Timer = null;
+        }
+        if (this.state !== "live" || this.stats.builds !== expectedBuild || this.activeWorker !== worker) {
+          finishStage2();
+          return;
+        }
+        try {
+          worker.postMessage({ type: "start-stage2" });
+        } catch {
+          finishStage2();
+        }
+      };
+      onStage2Msg = (msg) => {
+        if (msg.type === "stage2") {
+          this.mountStage2Tokens(msg, stage1Recs, expectedBuild);
+          finishStage2();
+        } else if (msg.type === "error") {
+          finishStage2();
+        }
+      };
+      onStage2End = finishStage2;
+      if (workerEnded || this.activeWorker !== worker) {
+        finishStage2();
+      } else {
+        stage2Armed = true;
+        this._stage2Nudge = triggerStage2;
+        this.stage2Timer = setTimeout(triggerStage2, 150);
+        this.stage2Timer.unref();
+      }
 
       if (this.prefetchRg && this.state === "live" && this.rgTrusted && this.foreignFiles === 0) {
         if (prefetchScope && prefetchScope.gen === this.rgGen && prefetchScope.done) {
@@ -568,15 +674,22 @@ export class Workspace {
           }
         }
       }
+      if (this.state === "dead") {
+        this.cancelStage2();
+        return "dead";
+      }
       return "live";
+    } catch (err) {
+      this.cancelStage2();
+      throw err;
     } finally {
-      this.terminateWorker();
+      if (!stage2Armed) this.terminateWorker();
       resolveDataReady();
       this._buildDataReady = null;
     }
   }
 
-  mountSnapshot(snap) {
+  mountStage1Snapshot(snap) {
     const dirObjs = new Array(snap.dirs.length);
     for (let i = 0; i < snap.dirs.length; i++) {
       const d = snap.dirs[i];
@@ -596,8 +709,7 @@ export class Workspace {
 
     const N = snap.rels.length;
     const recs = new Array(N);
-    const contentBuf = snap.contentSlab.buffer;
-    const contentByteOffset = snap.contentSlab.byteOffset;
+    const contentSab = snap.contentSab;
     const KLASS_NAMES = ["unread", "text", "opaque", "lossy", "foreign", "oversize"];
     for (let i = 0; i < N; i++) {
       const rel = snap.rels[i];
@@ -615,7 +727,7 @@ export class Workspace {
       const tLen = snap.tableLens[i];
       const blLen = snap.bloomLens[i];
       const hasBuf = klass !== "unread" && klass !== "oversize";
-      const buf = hasBuf ? Buffer.from(contentBuf, contentByteOffset + snap.bufOffsets[i], bLen) : null;
+      const buf = hasBuf ? Buffer.from(contentSab, snap.bufOffsets[i], bLen) : null;
       const table =
         tLen > 0
           ? {
@@ -625,7 +737,6 @@ export class Workspace {
             }
           : null;
       const bloom = blLen > 0 ? snap.bloomSlab.subarray(snap.bloomOffsets[i], snap.bloomOffsets[i] + blLen) : null;
-      const postCount = snap.postCounts[i];
       const rec = {
         rel,
         key,
@@ -643,11 +754,11 @@ export class Workspace {
         bomLen: (fl & 16) !== 0 ? 3 : 0,
         ascii: (fl & 1) !== 0,
         nulEarly: (fl & 2) !== 0,
-        scanOnly: (fl & 4) !== 0,
+        scanOnly: false,
         bloom,
         foldHazard: (fl & 8) !== 0,
         slot: -1,
-        postCount,
+        postCount: 0,
         alive: true,
         rank: 0,
         contentGen: 1,
@@ -667,41 +778,76 @@ export class Workspace {
       if (klass === "foreign" || klass === "opaque" || klass === "lossy" || klass === "unread") {
         this.nonText.add(rec);
       }
-      if (rec.scanOnly) this.scanOnly.add(rec);
-      this.livePosts += postCount;
       if (snap.racyMask[i] !== 0) {
         this.dirty.set(relWin, ++this.dirtyGen);
       }
     }
 
-    const S = snap.slotFileIndices.length;
-    this.slots = new Array(S);
-    for (let s = 0; s < S; s++) {
-      const rec = recs[snap.slotFileIndices[s]];
-      this.slots[s] = rec;
-      rec.slot = s;
+    this.resetTokenIndex();
+    this.tokensReady = false;
+    this.orderDirty = true;
+    return recs;
+  }
+
+  mountStage2Tokens(msg, stage1Recs, expectedBuild) {
+    if (this.state !== "live" || this.stats.builds !== expectedBuild) {
+      this.terminateWorker();
+      return;
     }
 
-    this.tokens = snap.tokens;
-    this.tokensLower = snap.tokensLower;
-    const T = snap.tokens.length;
+    this.tokens = msg.tokens;
+    this.tokensLower = msg.tokensLower;
+    const T = msg.tokens.length;
     this.tokenId = new Map();
     this.posts = new Array(T);
-    const postData = snap.postData;
-    const postOffsets = snap.postOffsets;
+    const postData = msg.postData;
+    const postOffsets = msg.postOffsets;
     for (let id = 0; id < T; id++) {
-      this.tokenId.set(snap.tokens[id], id);
+      this.tokenId.set(msg.tokens[id], id);
       this.posts[id] = postData.subarray(postOffsets[id], postOffsets[id + 1]);
     }
 
     this.tri = new Map();
-    const triKeys = snap.triKeys;
-    const triOffsets = snap.triOffsets;
-    const triData = snap.triData;
+    const triKeys = msg.triKeys;
+    const triOffsets = msg.triOffsets;
+    const triData = msg.triData;
     for (let k = 0; k < triKeys.length; k++) {
       this.tri.set(triKeys[k], triData.subarray(triOffsets[k], triOffsets[k + 1]));
     }
-    this.orderDirty = true;
+
+    const S = msg.slotFileIndices.length;
+    this.slots = new Array(S);
+    this.livePosts = 0;
+    this.deadPosts = 0;
+    for (let s = 0; s < S; s++) {
+      const fi = msg.slotFileIndices[s];
+      const rec = stage1Recs[fi];
+      const postCount = msg.postCounts[fi];
+      if (!rec.alive || rec.contentGen !== 1 || rec.klass !== "text") {
+        this.slots[s] = null;
+        this.deadPosts += postCount;
+        rec.slot = -1;
+        rec.postCount = 0;
+      } else {
+        this.slots[s] = rec;
+        rec.slot = s;
+        rec.postCount = postCount;
+        this.livePosts += postCount;
+        if (msg.scanOnlyMask[fi] === 1) {
+          rec.scanOnly = true;
+          this.scanOnly.add(rec);
+        }
+      }
+    }
+
+    for (const rec of this.files.values()) {
+      if (rec.alive && rec.klass === "text" && rec.slot === -1 && !rec.scanOnly) {
+        this.indexTokens(rec);
+      }
+    }
+
+    this.tokensReady = true;
+    this.terminateWorker();
   }
 
   async reindexAll() {
@@ -1020,7 +1166,7 @@ export class Workspace {
       rec.foldHazard = true;
       this.foldHazardFiles += 1;
     }
-    this.indexTokens(rec);
+    if (this.tokensReady) this.indexTokens(rec);
   }
 
   dropContent(rec) {

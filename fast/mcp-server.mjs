@@ -5759,10 +5759,15 @@ function searchScopeOutgrowsResultCache(view, queriesList, baseCwd) {
 }
 // batch_search over the workspace index. Returns null when no query could be answered from it.
 async function runBatchSearchFromIndex(input, options, queriesList, baseCwd) {
-  const needsTextSearch = queriesList.some((q) => q?.type === "text" || q?.type === "regex");
-  const useRg = needsTextSearch && !options.forceNodeFallback && await isRipgrepAvailable();
   let view = await coherentViewFor(baseCwd);
   if (!view) return null;
+  const needsTextSearch = queriesList.some((q) => q?.type === "text" || q?.type === "regex");
+  const needRgProbe = needsTextSearch && !options.forceNodeFallback && cachedRgAvailable === null;
+  const useRg = needsTextSearch && !options.forceNodeFallback && await isRipgrepAvailable();
+  if (needRgProbe) {
+    view = await coherentViewFor(baseCwd);
+    if (!view) return null;
+  }
   if (!searchScopeOutgrowsResultCache(view, queriesList, baseCwd)) {
     // Same conditions runBatchSearch uses to decide whether BATCH_SEARCH_CACHE applies. Where it
     // does, a repeated query within the TTL gets the cached text, so the call stays on that path.

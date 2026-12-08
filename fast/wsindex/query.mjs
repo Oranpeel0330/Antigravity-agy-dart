@@ -425,7 +425,7 @@ function searchLinesUnchecked(ws, req) {
     if (nonTextMayContain(rec, literalBytes[longest], ignoreCase)) return null;
   }
 
-  let byRec = candidateLines(ws, literals, ignoreCase, inScope);
+  let byRec = ws.tokensReady ? candidateLines(ws, literals, ignoreCase, inScope) : null;
   let order;
   if (byRec) {
     for (const rec of ws.scanOnly) {
@@ -433,7 +433,7 @@ function searchLinesUnchecked(ws, req) {
     }
     order = [...byRec.keys()].sort(byRank);
   } else {
-    if (ignoreCase || literalBytes[longest].length < 2) return null;
+    if ((ignoreCase && ws.tokensReady) || literalBytes[longest].length < 2) return null;
     byRec = new Map();
     if (members) {
       order = [];
