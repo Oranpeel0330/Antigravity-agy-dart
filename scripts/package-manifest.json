@@ -26,6 +26,7 @@
     "context/lib/store.js",
     "context/lib/store/schema.js",
     "context/lib/store/fts.js",
+    "context/lib/store/fts-mirror.js",
     "context/lib/store/checkpoints.js",
     "context/lib/store/reads.js",
     "context/lib/store/settings-maintenance.js",
