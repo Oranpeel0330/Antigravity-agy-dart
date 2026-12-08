@@ -1971,68 +1971,75 @@ function filterTestRunner(combined, exitCode, ctx) {
   while (pos <= len) {
     let nl = combined.indexOf("\n", pos);
     if (nl === -1) nl = len;
+    let ws = pos;
+    let c = ws < nl ? combined.charCodeAt(ws) : -1;
+    if (c === 32 || c === 9 || c === 11 || c === 12 || c === 13 || c >= 128) {
+      while (ws < nl) {
+        const ch = combined.charCodeAt(ws);
+        if (ch === 32 || ch === 9 || ch === 11 || ch === 12 || ch === 13) ws++;
+        else if (ch >= 128 && /\s/.test(combined[ws])) ws++;
+        else break;
+      }
+      c = ws < nl ? combined.charCodeAt(ws) : -1;
+    }
+    if (ws >= nl) {
+      if (started && emptyRun === 0) {
+        emptyRun = 1;
+        kept.push("");
+      }
+      if (nl === len) break;
+      pos = nl + 1;
+      continue;
+    }
+    // Ultra-fast skip for TAP passing lines (`ok <digits>...`) before trailing-ws scan
+    if (
+      (c === 111 || c === 79) &&
+      ws + 3 < nl &&
+      (combined.charCodeAt(ws + 1) === 107 || combined.charCodeAt(ws + 1) === 75) &&
+      combined.charCodeAt(ws + 2) === 32 &&
+      combined.charCodeAt(ws + 3) >= 48 &&
+      combined.charCodeAt(ws + 3) <= 57
+    ) {
+      if (nl === len) break;
+      pos = nl + 1;
+      continue;
+    }
     let end = nl;
-    while (end > pos) {
+    while (end > ws) {
       const ch = combined.charCodeAt(end - 1);
       if (ch === 32 || ch === 9 || ch === 13 || ch === 11 || ch === 12) end--;
       else if (ch >= 128 && /\s/.test(combined[end - 1])) end--;
       else break;
     }
-    let ws = pos;
-    while (ws < end) {
-      const ch = combined.charCodeAt(ws);
-      if (ch === 32 || ch === 9 || ch === 11 || ch === 12 || ch === 13) ws++;
-      else if (ch >= 128 && /\s/.test(combined[ws])) ws++;
-      else break;
-    }
-    if (ws >= end) {
-      if (started && emptyRun === 0) {
-        emptyRun = 1;
-        kept.push("");
-      }
-    } else {
-      const c = combined.charCodeAt(ws);
-      let isNoise = false;
-      // Fast first-char dispatch for PASS_NOISE_RE: ✔(10004), ✓(10003), o/O(111/79), p/P(112/80), t/T(116/84), -(45), .(46)
-      if (
-        c === 10004 ||
-        c === 10003 ||
-        c === 111 ||
-        c === 79 ||
-        c === 112 ||
-        c === 80 ||
-        c === 116 ||
-        c === 84 ||
-        c === 45 ||
-        c === 46
-      ) {
-        if (
-          (c === 111 || c === 79) &&
-          ws + 3 < end &&
-          (combined.charCodeAt(ws + 1) === 107 || combined.charCodeAt(ws + 1) === 75) &&
-          combined.charCodeAt(ws + 2) === 32 &&
-          combined.charCodeAt(ws + 3) >= 48 &&
-          combined.charCodeAt(ws + 3) <= 57
-        ) {
-          isNoise = true;
-        } else {
-          const lineText = combined.slice(pos, end);
-          isNoise = PASS_NOISE_RE.test(lineText);
-          if (!isNoise) {
-            started = true;
-            emptyRun = 0;
-            kept.push(lineText);
-            if (nl === len) break;
-            pos = nl + 1;
-            continue;
-          }
-        }
-      }
+    let isNoise = false;
+    // Fast first-char dispatch for PASS_NOISE_RE: ✔(10004), ✓(10003), o/O(111/79), p/P(112/80), t/T(116/84), -(45), .(46)
+    if (
+      c === 10004 ||
+      c === 10003 ||
+      c === 111 ||
+      c === 79 ||
+      c === 112 ||
+      c === 80 ||
+      c === 116 ||
+      c === 84 ||
+      c === 45 ||
+      c === 46
+    ) {
+      const lineText = combined.slice(pos, end);
+      isNoise = PASS_NOISE_RE.test(lineText);
       if (!isNoise) {
         started = true;
         emptyRun = 0;
-        kept.push(combined.slice(pos, end));
+        kept.push(lineText);
+        if (nl === len) break;
+        pos = nl + 1;
+        continue;
       }
+    }
+    if (!isNoise) {
+      started = true;
+      emptyRun = 0;
+      kept.push(combined.slice(pos, end));
     }
     if (nl === len) break;
     pos = nl + 1;

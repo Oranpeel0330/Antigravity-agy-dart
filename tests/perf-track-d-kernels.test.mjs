@@ -337,3 +337,54 @@ test("Track D (pre-tool-use PooledStoreLease): preserves 0-SQLite fast path, poo
   assert.equal(cliRes.stderr, "");
   assert.equal(JSON.parse(cliRes.stdout.trim()).decision, "allow");
 });
+
+test("Track D (W5 flat JSON array scanner): bit-identical parity vs JSON.parse across homogeneous, heterogeneous, rare-null, CJK, and fallback edge cases", () => {
+  const compare = (label, raw, opts = { maxBytes: 7400 }) => {
+    delete process.env.AGY_DART_DISABLE_FLAT_JSON_SCAN;
+    const fast = smartCrushJson(raw, opts);
+    process.env.AGY_DART_DISABLE_FLAT_JSON_SCAN = "1";
+    let ref;
+    try {
+      ref = smartCrushJson(raw, opts);
+    } finally {
+      delete process.env.AGY_DART_DISABLE_FLAT_JSON_SCAN;
+    }
+    assert.deepStrictEqual(fast, ref, `flat scan mismatch on ${label}`);
+  };
+
+  // 1. Homogeneous 500-item payload (>16 KB) with status/level/ok/error-word/rare-null anomalies
+  const homo = Array.from({ length: 500 }, (_, i) => ({
+    id: i,
+    service: i % 2 === 0 ? "api" : "worker",
+    latencyMs: 10 + (i % 40),
+    status: i === 200 ? 503 : 200,
+    ok: i === 250 ? false : true,
+    level: i === 300 ? "critical" : "info",
+    note: i === 350 ? null : `steady record payload padding ${i}`,
+    message: i === 400 ? "FATAL connection refused" : "completed cleanly without issues"
+  }));
+  compare("homogeneous-anomalies", JSON.stringify(homo));
+  compare("homogeneous-tight-budget", JSON.stringify(homo), { maxBytes: 420 });
+  compare("homogeneous-tiny-fallback", JSON.stringify(homo), { maxBytes: 48 });
+
+  // 2. Heterogeneous keys, missing fields, mixed types, CJK UTF-8
+  const hetero = Array.from({ length: 400 }, (_, i) =>
+    i % 3 === 0
+      ? { id: i, title: `中文測試記錄-${i}`, code: i === 99 ? "ERR_TIMEOUT" : "OK", extraA: true }
+      : { title: `record-${i}`, id: i, status: i === 150 ? "500" : "200", extraB: i * 1.25 }
+  );
+  compare("heterogeneous-cjk", JSON.stringify(hetero));
+
+  // 3. Fallback edge cases: escaped quotes, nested objects, duplicate keys, invalid JSON
+  const escaped = JSON.stringify(Array.from({ length: 300 }, (_, i) => ({ id: i, msg: `line "quoted" ${i}\nnext` })));
+  compare("escaped-fallback", escaped);
+
+  const nested = JSON.stringify(Array.from({ length: 300 }, (_, i) => ({ id: i, meta: { ok: i !== 100 }, pad: "x".repeat(40) })));
+  compare("nested-fallback", nested);
+
+  const dupKey = "[" + Array.from({ length: 300 }, (_, i) => `{"id":${i},"id":${i + 1},"pad":"${"a".repeat(50)}"}`).join(",") + "]";
+  compare("duplicate-key-fallback", dupKey);
+
+  const invalidTrailingComma = "[" + Array.from({ length: 300 }, (_, i) => `{"id":${i},"pad":"${"b".repeat(50)}"}`).join(",") + ",]";
+  compare("invalid-trailing-comma", invalidTrailingComma);
+});

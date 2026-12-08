@@ -1041,7 +1041,10 @@ function buildCrushedRoot(parsed, rawBytes, profile, hint) {
   };
 
   let payload;
-  if (parsed.isArray) {
+  if (parsed.flatScan) {
+    stats.crushedArrays += 1;
+    payload = buildCrushedFlatArrayNode(parsed.flatScan, opts);
+  } else if (parsed.isArray) {
     stats.crushedArrays += 1;
     payload = buildCrushedArrayNode(parsed.data, opts, 0, true);
   } else {
@@ -1062,6 +1065,566 @@ function buildCrushedRoot(parsed, rawBytes, profile, hint) {
 
   const text = profile.pretty ? JSON.stringify(payload, null, 2) : JSON.stringify(payload);
   return { text, stats };
+}
+
+/**
+ * Sound zero-object-alloc RFC-8259 scanner for large flat top-level JSON object arrays
+ * (`[{...}, {...}, ...]`, >= 16 KB, <= 50,000 items).
+ *
+ * Computes exact schema counts, locates head/tail item byte spans, and collects a sound
+ * superset of anomaly + rare-null candidate spans so only the few kept/candidate objects
+ * are ever passed to `JSON.parse`. Returns `null` on any nested object/array, string escape,
+ * duplicate key, non-object item, > 50,000 items, or syntax irregularity so the caller
+ * transparently falls back to full `JSON.parse`.
+ */
+const FLAT_JSON_DISALLOWED_RE = /[\x00-\x1f\\]/;
+const GLOBAL_ERR_WORD_RE = /\b(?:error|err|fail|failed|exception|fatal)\b/gi;
+
+function tryScanFlatJsonArray(trimmed, maxHead, maxTail, wantAnomalies) {
+  const len = trimmed.length;
+  if (len < 16384 || trimmed.charCodeAt(0) !== 91 || trimmed.charCodeAt(len - 1) !== 93) {
+    return null;
+  }
+  // Single native C++ Irregexp pass proves zero escapes and zero control chars (0x00..0x1F)
+  // anywhere in the input, making SIMD indexOf('"') 100% RFC-8259 exact for string tokens.
+  if (FLAT_JSON_DISALLOWED_RE.test(trimmed)) {
+    return null;
+  }
+
+  // Single native C++ Irregexp pass locates all error-word offsets across the entire payload.
+  // If more than 256 matches occur (e.g. a key named "error" on every item), bail to JSON.parse.
+  let errOffsets = null;
+  let errCursor = 0;
+  if (wantAnomalies) {
+    GLOBAL_ERR_WORD_RE.lastIndex = 0;
+    let m;
+    while ((m = GLOBAL_ERR_WORD_RE.exec(trimmed)) !== null) {
+      if (!errOffsets) errOffsets = [m.index];
+      else {
+        if (errOffsets.length >= 256) return null;
+        errOffsets.push(m.index);
+      }
+    }
+  }
+
+  let pos = 1;
+  while (pos < len && trimmed.charCodeAt(pos) === 32) pos++;
+  if (pos >= len || trimmed.charCodeAt(pos) === 93) return null; // empty array -> standard path
+
+  const MAX_TRACKED_KEYS = 80;
+  const MAX_ITEMS = 50000;
+  const MAX_NULL_TRACK = Math.max(2, Math.floor(MAX_ITEMS * 0.15));
+
+  const fieldMap = new Map();
+  const keyIntern = new Map();
+  const protoKeys = [];
+  let protoLocked = false;
+  let extraKeyCount = 0;
+  let total = 0;
+
+  const headBounds = [];
+  const tailRing = maxTail > 0 ? new Array(maxTail) : null;
+  let tailRingPos = 0;
+  const anomalyCandidates = [];
+
+  while (pos < len) {
+    if (trimmed.charCodeAt(pos) !== 123) return null; // non-object element -> fallback
+    if (total >= MAX_ITEMS) return null; // > 50k uses strided analyzeArray -> fallback
+
+    const itemIdx = total;
+    const itemStart = pos;
+    pos++;
+    while (pos < len && trimmed.charCodeAt(pos) === 32) pos++;
+
+    let kCount = 0;
+    let maybeAnomaly = false;
+    let hadNullInItem = false;
+    let expectKey = trimmed.charCodeAt(pos) !== 125;
+
+    while (expectKey) {
+      let entry = null;
+
+      // Fast path: homogeneous object sharing item 0's key sequence `"key":`
+      if (protoLocked && kCount < protoKeys.length) {
+        const pk = protoKeys[kCount];
+        const tok = pk.rawToken;
+        const tLen = tok.length;
+        if (
+          pos + tLen < len &&
+          trimmed.charCodeAt(pos) === 34 &&
+          trimmed.charCodeAt(pos + tLen - 1) === 58 &&
+          trimmed.startsWith(tok, pos)
+        ) {
+          entry = pk;
+          pos += tLen;
+        }
+      }
+
+      if (!entry) {
+        if (trimmed.charCodeAt(pos) !== 34) return null; // must start with '"'
+        const ks = pos + 1;
+        const ke = trimmed.indexOf('"', ks);
+        if (ke === -1) return null;
+        const keyName = trimmed.slice(ks, ke);
+        pos = ke + 1;
+        while (pos < len && trimmed.charCodeAt(pos) === 32) pos++;
+        if (trimmed.charCodeAt(pos) !== 58) return null; // ':'
+        pos++;
+
+        entry = keyIntern.get(keyName);
+        if (!entry) {
+          let info = null;
+          if (fieldMap.size < MAX_TRACKED_KEYS) {
+            info = { typeMask: 0, extraTypes: null, present: 0, nulls: 0, nullEntries: null };
+            fieldMap.set(keyName, info);
+          }
+          entry = {
+            name: keyName,
+            rawToken: `"${keyName}":`,
+            kf: getKeyFlags(keyName),
+            info,
+            lastObj: -1
+          };
+          keyIntern.set(keyName, entry);
+          if (!protoLocked && protoKeys.length < 24) {
+            protoKeys.push(entry);
+          }
+        }
+      }
+
+      if (entry.lastObj === itemIdx) return null; // duplicate key in same object -> fallback
+      entry.lastObj = itemIdx;
+
+      while (pos < len && trimmed.charCodeAt(pos) === 32) pos++;
+      if (pos >= len) return null;
+
+      const vc = trimmed.charCodeAt(pos);
+      const info = entry.info;
+      const kf = entry.kf;
+      const checkAnom = wantAnomalies && kCount < 60;
+      kCount++;
+
+      if (vc === 34) {
+        // String value: native C++ SIMD indexOf('"') jump (zero escapes/controls already proven)
+        const vs = pos + 1;
+        const p = trimmed.indexOf('"', vs);
+        if (p === -1) return null;
+        const valLen = p - vs;
+        pos = p + 1;
+
+        if (info) {
+          info.present += 1;
+          info.typeMask |= TYPE_STRING;
+        } else {
+          extraKeyCount += 1;
+        }
+
+        if (checkAnom && !maybeAnomaly && kf !== 0) {
+          if ((kf & KF_ERROR) && valLen > 0) {
+            maybeAnomaly = true;
+          } else if ((kf & KF_STATUS) && valLen >= 3) {
+            const fc = trimmed.charCodeAt(vs);
+            if (fc === 32 || (fc >= 52 && fc <= 57)) {
+              maybeAnomaly = true;
+            }
+          } else if ((kf & KF_CODE) && valLen >= 3) {
+            const fc = trimmed.charCodeAt(vs) | 32;
+            if (fc === 101 || fc === 102 || fc === 32) {
+              maybeAnomaly = true;
+            }
+          }
+          if (!maybeAnomaly && (kf & KF_LEVEL) && valLen >= 3) {
+            const fc = trimmed.charCodeAt(vs) | 32;
+            if (
+              fc === 101 || fc === 102 || fc === 99 || fc === 112 ||
+              fc === 117 || fc === 116 || fc === 97 || fc === 114 || fc === 32
+            ) {
+              if (LEVEL_BAD_VAL_RE.test(trimmed.slice(vs, p).trim())) {
+                maybeAnomaly = true;
+              }
+            }
+          }
+        }
+      } else if (vc === 45 || (vc >= 48 && vc <= 57)) {
+        // RFC-8259 number
+        const ns = pos;
+        let p = pos;
+        if (vc === 45) {
+          p++;
+          if (p >= len) return null;
+        }
+        const d0 = trimmed.charCodeAt(p);
+        if (d0 === 48) {
+          p++;
+          if (p < len) {
+            const next = trimmed.charCodeAt(p);
+            if (next >= 48 && next <= 57) return null;
+          }
+        } else if (d0 >= 49 && d0 <= 57) {
+          p++;
+          while (p < len) {
+            const d = trimmed.charCodeAt(p);
+            if (d >= 48 && d <= 57) p++;
+            else break;
+          }
+        } else {
+          return null;
+        }
+        if (p < len && trimmed.charCodeAt(p) === 46) {
+          p++;
+          const fracStart = p;
+          while (p < len) {
+            const d = trimmed.charCodeAt(p);
+            if (d >= 48 && d <= 57) p++;
+            else break;
+          }
+          if (p === fracStart) return null;
+        }
+        if (p < len && (trimmed.charCodeAt(p) === 101 || trimmed.charCodeAt(p) === 69)) {
+          p++;
+          if (p < len && (trimmed.charCodeAt(p) === 43 || trimmed.charCodeAt(p) === 45)) p++;
+          const expStart = p;
+          while (p < len) {
+            const d = trimmed.charCodeAt(p);
+            if (d >= 48 && d <= 57) p++;
+            else break;
+          }
+          if (p === expStart) return null;
+        }
+        pos = p;
+
+        if (info) {
+          info.present += 1;
+          info.typeMask |= TYPE_NUMBER;
+        } else {
+          extraKeyCount += 1;
+        }
+
+        if (checkAnom && !maybeAnomaly && kf !== 0) {
+          if (kf & (KF_STATUS | KF_CODE)) {
+            const nLen = p - ns;
+            if (nLen >= 3) {
+              const num = Number(trimmed.slice(ns, p));
+              if (Number.isFinite(num) && num >= 400 && ((kf & KF_STATUS) || num < 600)) {
+                maybeAnomaly = true;
+              }
+            }
+          } else if (kf & KF_ERROR) {
+            if (!(p - ns === 1 && trimmed.charCodeAt(ns) === 48)) {
+              maybeAnomaly = true;
+            }
+          }
+        }
+      } else if (vc === 116) {
+        if (
+          pos + 3 >= len ||
+          trimmed.charCodeAt(pos + 1) !== 114 ||
+          trimmed.charCodeAt(pos + 2) !== 117 ||
+          trimmed.charCodeAt(pos + 3) !== 101
+        ) {
+          return null;
+        }
+        pos += 4;
+        if (info) {
+          info.present += 1;
+          info.typeMask |= TYPE_BOOLEAN;
+        } else {
+          extraKeyCount += 1;
+        }
+        if (checkAnom && (kf & KF_ERROR)) maybeAnomaly = true;
+      } else if (vc === 102) {
+        if (
+          pos + 4 >= len ||
+          trimmed.charCodeAt(pos + 1) !== 97 ||
+          trimmed.charCodeAt(pos + 2) !== 108 ||
+          trimmed.charCodeAt(pos + 3) !== 115 ||
+          trimmed.charCodeAt(pos + 4) !== 101
+        ) {
+          return null;
+        }
+        pos += 5;
+        if (info) {
+          info.present += 1;
+          info.typeMask |= TYPE_BOOLEAN;
+        } else {
+          extraKeyCount += 1;
+        }
+        if (checkAnom && (kf & KF_OK_BOOL)) maybeAnomaly = true;
+      } else if (vc === 110) {
+        if (
+          pos + 3 >= len ||
+          trimmed.charCodeAt(pos + 1) !== 117 ||
+          trimmed.charCodeAt(pos + 2) !== 108 ||
+          trimmed.charCodeAt(pos + 3) !== 108
+        ) {
+          return null;
+        }
+        pos += 4;
+        if (info) {
+          info.present += 1;
+          info.typeMask |= TYPE_NULL;
+          info.nulls += 1;
+          if (wantAnomalies && info.nulls <= MAX_NULL_TRACK && !(kf & KF_ERROR)) {
+            hadNullInItem = true;
+            if (!info.nullEntries) info.nullEntries = [[itemIdx, itemStart, -1]];
+            else info.nullEntries.push([itemIdx, itemStart, -1]);
+          } else if (info.nullEntries && info.nulls > MAX_NULL_TRACK) {
+            info.nullEntries = null;
+          }
+        } else {
+          extraKeyCount += 1;
+        }
+      } else {
+        return null;
+      }
+
+      while (pos < len && trimmed.charCodeAt(pos) === 32) pos++;
+      if (pos >= len) return null;
+      const sep = trimmed.charCodeAt(pos);
+      if (sep === 44) {
+        pos++;
+        while (pos < len && trimmed.charCodeAt(pos) === 32) pos++;
+        if (pos >= len || trimmed.charCodeAt(pos) === 125) return null; // trailing comma
+      } else if (sep === 125) {
+        expectKey = false;
+      } else {
+        return null;
+      }
+    }
+
+    if (trimmed.charCodeAt(pos) !== 125) return null;
+    const itemEnd = pos + 1;
+    pos = itemEnd;
+    if (!protoLocked) protoLocked = true;
+
+    // O(1) check whether any global error-word match fell inside this item
+    if (errOffsets) {
+      while (errCursor < errOffsets.length && errOffsets[errCursor] < itemStart) errCursor++;
+      if (errCursor < errOffsets.length && errOffsets[errCursor] < itemEnd) {
+        maybeAnomaly = true;
+      }
+    }
+
+    if (hadNullInItem) {
+      for (const info of fieldMap.values()) {
+        const ne = info.nullEntries;
+        if (ne && ne.length > 0) {
+          const last = ne[ne.length - 1];
+          if (last[0] === itemIdx && last[2] === -1) last[2] = itemEnd;
+        }
+      }
+    }
+
+    if (itemIdx < maxHead) {
+      headBounds.push([itemStart, itemEnd]);
+    }
+    if (tailRing) {
+      tailRing[tailRingPos] = [itemIdx, itemStart, itemEnd];
+      tailRingPos = (tailRingPos + 1) % maxTail;
+    }
+    if (maybeAnomaly) {
+      anomalyCandidates.push([itemIdx, itemStart, itemEnd]);
+    }
+    total++;
+
+    while (pos < len && trimmed.charCodeAt(pos) === 32) pos++;
+    if (pos >= len) return null;
+    const arrSep = trimmed.charCodeAt(pos);
+    if (arrSep === 44) {
+      pos++;
+      while (pos < len && trimmed.charCodeAt(pos) === 32) pos++;
+      if (pos >= len || trimmed.charCodeAt(pos) === 93) return null; // trailing comma
+    } else if (arrSep === 93) {
+      pos++;
+      break;
+    } else {
+      return null;
+    }
+  }
+
+  while (pos < len && trimmed.charCodeAt(pos) === 32) pos++;
+  if (pos !== len || total === 0) return null;
+
+  // Materialize tail bounds in ascending index order
+  const tailBounds = [];
+  if (tailRing) {
+    const count = Math.min(maxTail, total);
+    const startRing = total >= maxTail ? tailRingPos : 0;
+    for (let i = 0; i < count; i++) {
+      const slot = tailRing[(startRing + i) % maxTail];
+      if (slot) tailBounds.push(slot);
+    }
+  }
+
+  // Compute nonNullableKeys identically to analyzeAndFindAnomalies
+  const nonNullableKeys = new Set();
+  const candidateMap = new Map();
+  for (const cand of anomalyCandidates) {
+    candidateMap.set(cand[0], cand);
+  }
+  if (total >= 5) {
+    const maxRareNulls = Math.max(2, Math.floor(total * 0.15));
+    for (const [k, info] of fieldMap.entries()) {
+      if (getKeyFlags(k) & KF_ERROR) continue;
+      const nonNullCount = info.present - info.nulls;
+      if (
+        info.present / total >= 0.8 &&
+        nonNullCount / total >= 0.8 &&
+        info.nulls >= 1 &&
+        info.nulls <= maxRareNulls
+      ) {
+        nonNullableKeys.add(k);
+        if (wantAnomalies && info.nullEntries) {
+          for (const ne of info.nullEntries) {
+            if (!candidateMap.has(ne[0])) candidateMap.set(ne[0], ne);
+          }
+        }
+      }
+    }
+  }
+
+  // Parse only head, tail, and anomaly candidate objects via real JSON.parse
+  const parsedCache = new Map();
+  const parseAt = (idx, start, end) => {
+    let obj = parsedCache.get(idx);
+    if (obj === undefined) {
+      obj = JSON.parse(trimmed.slice(start, end));
+      parsedCache.set(idx, obj);
+    }
+    return obj;
+  };
+
+  const headItems = headBounds.map((b, i) => parseAt(i, b[0], b[1]));
+  const tailItems = tailBounds.map((b) => parseAt(b[0], b[1], b[2]));
+
+  // Score every anomaly candidate with the exact scoreItemAnomaly function
+  const rawAnomalies = [];
+  if (wantAnomalies && candidateMap.size > 0) {
+    for (const [idx, start, end] of candidateMap.values()) {
+      const item = parseAt(idx, start, end);
+      const res = scoreItemAnomaly(item, nonNullableKeys);
+      if (res) {
+        rawAnomalies.push({
+          index: idx,
+          baseScore: res.score,
+          reason: res.reason,
+          item
+        });
+      }
+    }
+  }
+
+  const sortedFields = [...fieldMap.entries()].sort((a, b) => {
+    if (b[1].present !== a[1].present) return b[1].present - a[1].present;
+    return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+  });
+
+  return {
+    total,
+    sortedFields,
+    extraKeyCount,
+    headItems,
+    tailItems,
+    rawAnomalies
+  };
+}
+
+function buildCrushedFlatArrayNode(scan, opts) {
+  const total = scan.total;
+  const hCount = Math.min(opts.headItems, total);
+  const tCount = Math.min(opts.tailItems, Math.max(0, total - hCount));
+
+  const shown = scan.sortedFields.slice(0, opts.maxSchemaKeys);
+  const schema = {};
+  for (const [k, info] of shown) {
+    const typeStr = formatTypeMask(info.typeMask, info.extraTypes);
+    const missing = Math.max(0, total - info.present);
+    const notes = [];
+    if (info.nulls > 0) notes.push(`null:${info.nulls}`);
+    if (missing > 0) notes.push(`missing:${missing}`);
+    const val = notes.length > 0 ? `${typeStr} (${notes.join(", ")})` : typeStr;
+    if (k === "__proto__") {
+      Object.defineProperty(schema, k, { value: val, enumerable: true, writable: true, configurable: true });
+    } else {
+      schema[k] = val;
+    }
+  }
+  const omittedKeys = scan.sortedFields.length - shown.length + scan.extraKeyCount;
+  if (omittedKeys > 0) {
+    schema["..."] = `+${omittedKeys} more keys`;
+  }
+
+  let selected = [];
+  let totalAnomalies = 0;
+  if (opts.maxAnomalyItems > 0 && scan.rawAnomalies.length > 0) {
+    const scored = scan.rawAnomalies.map((a) => {
+      const isMiddle = a.index >= hCount && a.index < total - tCount;
+      return {
+        index: a.index,
+        score: a.baseScore + (isMiddle ? 1 : 0),
+        reason: a.reason,
+        item: a.item
+      };
+    });
+    scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
+    totalAnomalies = scored.length;
+    selected = scored.slice(0, opts.maxAnomalyItems).sort((a, b) => a.index - b.index);
+  }
+
+  const head = [];
+  for (let i = 0; i < hCount; i++) {
+    head.push(compactValue(scan.headItems[i], opts, 1));
+  }
+
+  const tail = [];
+  const tailStart = total - tCount;
+  const tailOffset = scan.tailItems.length - tCount;
+  for (let i = 0; i < tCount; i++) {
+    tail.push(compactValue(scan.tailItems[tailOffset + i], opts, 1));
+  }
+
+  const anomalies = selected.map((a) => ({
+    index: a.index,
+    reason: a.reason,
+    item: compactValue(a.item, opts, 1)
+  }));
+
+  const shownIndices = new Set();
+  for (let i = 0; i < hCount; i++) shownIndices.add(i);
+  for (let i = tailStart; i < total; i++) shownIndices.add(i);
+  for (const a of selected) shownIndices.add(a.index);
+  const omittedItems = Math.max(0, total - shownIndices.size);
+
+  opts.stats.totalItems = total;
+  opts.stats.keptHead = head.length;
+  opts.stats.keptTail = tail.length;
+  opts.stats.keptAnomalies += anomalies.length;
+  opts.stats.totalAnomalies += totalAnomalies;
+
+  const node = {
+    _crushed: true,
+    format: opts.rootFormat,
+    totalItems: total,
+    rawBytes: opts.rawBytes,
+    schema,
+    head
+  };
+  if (anomalies.length > 0) {
+    node.anomalies = anomalies;
+    if (totalAnomalies > anomalies.length) {
+      node.anomaliesTotal = totalAnomalies;
+    }
+  }
+  if (tail.length > 0) {
+    node.tail = tail;
+  }
+  if (omittedItems > 0) {
+    node.omittedItems = omittedItems;
+  }
+  if (opts.hint) {
+    node.hint = opts.hint;
+  }
+  return node;
 }
 
 /**
@@ -1102,7 +1665,33 @@ export function smartCrushJson(
     };
   }
 
-  const parsed = parseJsonInput(input);
+  const safeHead = Math.max(0, Number.isFinite(headItems) ? Math.floor(headItems) : 3);
+  const safeTail = Math.max(0, Number.isFinite(tailItems) ? Math.floor(tailItems) : 2);
+  const safeAnom = Math.max(0, Number.isFinite(maxAnomalyItems) ? Math.floor(maxAnomalyItems) : 5);
+
+  let parsed = null;
+  if (input.length >= 16384 && input.length <= MAX_PARSE_CHARS && process.env.AGY_DART_DISABLE_FLAT_JSON_SCAN !== "1") {
+    let s = 0;
+    let e = input.length;
+    while (s < e && input.charCodeAt(s) <= 32 && /\s/.test(input[s])) s++;
+    while (e > s && input.charCodeAt(e - 1) <= 32 && /\s/.test(input[e - 1])) e--;
+    if (e - s >= 16384 && input.charCodeAt(s) === 91 && input.charCodeAt(e - 1) === 93) {
+      const trimmed = s === 0 && e === input.length ? input : input.slice(s, e);
+      const flatScan = tryScanFlatJsonArray(trimmed, safeHead, safeTail, safeAnom > 0);
+      if (flatScan) {
+        parsed = {
+          format: "json",
+          data: null,
+          flatScan,
+          isArray: true,
+          invalidLines: 0
+        };
+      }
+    }
+  }
+  if (!parsed) {
+    parsed = parseJsonInput(input);
+  }
   if (!parsed) {
     return {
       crushed: false,
@@ -1117,10 +1706,6 @@ export function smartCrushJson(
       }
     };
   }
-
-  const safeHead = Math.max(0, Number.isFinite(headItems) ? Math.floor(headItems) : 3);
-  const safeTail = Math.max(0, Number.isFinite(tailItems) ? Math.floor(tailItems) : 2);
-  const safeAnom = Math.max(0, Number.isFinite(maxAnomalyItems) ? Math.floor(maxAnomalyItems) : 5);
 
   const totalEmittedBytes =
     Number.isFinite(Number(emittedRawBytes)) && Number(emittedRawBytes) > rawBytes
@@ -1237,12 +1822,13 @@ export function smartCrushJson(
 
   if (!chosen) {
     // Minimal valid JSON fallback for extremely tight maxBytes or adversarial giant CJK keys
+    const arrTotal = parsed.flatScan ? parsed.flatScan.total : parsed.isArray ? parsed.data.length : 0;
     const minimalObj = {
       _crushed: true,
       format: parsed.format === "jsonl" ? "jsonl" : parsed.isArray ? "json_array" : "json_object",
       rawBytes,
       ...(parsed.isArray
-        ? { totalItems: parsed.data.length }
+        ? { totalItems: arrTotal }
         : { topLevelKeys: Object.keys(parsed.data).length }),
       ...(sourceId ? { sourceId } : {})
     };
@@ -1261,7 +1847,7 @@ export function smartCrushJson(
       stats: {
         format: minimalObj.format,
         ...(parsed.isArray
-          ? { totalItems: parsed.data.length }
+          ? { totalItems: arrTotal }
           : { topLevelKeys: Object.keys(parsed.data).length }),
         fallbackMinimal: true
       }
