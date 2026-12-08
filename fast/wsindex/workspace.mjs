@@ -470,26 +470,117 @@ export class Workspace {
     rootDir.mark = scanMark;
     this.gitPointerDirs = new Set();
     const stack = [rootDir];
+    const toLoad = [];
+    const budget = { bytes: 0 };
     let sliceStart = Date.now();
+
+    // Pass 1: metadata-only walk (readdir + lstat) to fail fast on over-budget workspaces
+    // before reading any file content or allocating buffers.
     while (stack.length > 0) {
       const dir = stack.pop();
-      if (!this.scanDir(dir, stack, scanMark, racyAfterNs)) return false;
+      const absDir = dir.rel ? this.rootPrefix + dir.rel.split("/").join(path.sep) : this.root;
+      let entries;
+      try {
+        entries = fs.readdirSync(absDir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (let ei = 0; ei < entries.length; ei++) {
+        const entry = entries[ei];
+        const name = entry.name;
+        const isDir = entry.isDirectory();
+        if (name.charCodeAt(0) === 46 && !(isDir && name === ".agents")) {
+          if (name === ".git" && !isDir) this.gitPointerDirs.add(absDir);
+          continue;
+        }
+        const rel = dir.rel ? `${dir.rel}/${name}` : name;
+        const key = rel.toLowerCase();
+        if (isDir) {
+          if (PRUNED.has(name)) continue;
+          let child = this.dirs.get(key);
+          if (child && child.rel !== rel) {
+            if (child.mark === scanMark) return void this.die("paths differ only by case") ?? false;
+            this.removeDirTree(key);
+            child = undefined;
+          }
+          if (!child) {
+            if (this.dirs.size >= BOUNDS.maxDirs) return void this.die("too many directories") ?? false;
+            child = this.makeDir(rel, key, dir, name);
+            this.dirs.set(key, child);
+          }
+          if (this.files.has(key)) this.removeFile(this.files.get(key));
+          child.mark = scanMark;
+          stack.push(child);
+        } else if (entry.isFile()) {
+          let rec = this.files.get(key);
+          if (rec && rec.rel !== rel) {
+            if (rec.mark === scanMark) return void this.die("paths differ only by case") ?? false;
+            this.removeFile(rec);
+            rec = undefined;
+          }
+          const abs = absDir + path.sep + name;
+          const st = fs.lstatSync(abs, { bigint: true, throwIfNoEntry: false });
+          if (!st || !st.isFile()) {
+            if (rec) this.removeFile(rec);
+            continue;
+          }
+          const fileSize = Number(st.size);
+          if (fileSize <= BOUNDS.maxFileBytes) {
+            budget.bytes += fileSize;
+            if (budget.bytes > BOUNDS.maxIndexedBytes) {
+              return void this.die("workspace content exceeds the index budget") ?? false;
+            }
+          }
+          if (rec) {
+            const unchanged =
+              rec.mtimeNs === st.mtimeNs && rec.ino === st.ino && rec.size === fileSize && st.mtimeNs < racyAfterNs;
+            if (!unchanged) toLoad.push([rec, st]);
+          } else {
+            if (this.files.size >= BOUNDS.maxFiles) return void this.die("too many files") ?? false;
+            rec = this.makeFile(rel, key, dir, name, abs);
+            this.files.set(key, rec);
+            this.orderDirty = true;
+            toLoad.push([rec, st]);
+          }
+          rec.mark = scanMark;
+        }
+        if ((ei & 63) === 63 && Date.now() - sliceStart >= BOUNDS.sliceMs) {
+          await this.pause();
+          sliceStart = Date.now();
+          if (this.state === "dead") return false;
+        }
+      }
       if (Date.now() - sliceStart >= BOUNDS.sliceMs) {
         await this.pause();
         sliceStart = Date.now();
         if (this.state === "dead") return false;
       }
     }
+
+    // Drop vanished files/dirs before reading new content so freed bytes are reclaimed first.
     for (const rec of [...this.files.values()]) {
       if (rec.mark !== scanMark) this.removeFile(rec);
     }
     for (const [key, dir] of [...this.dirs]) {
       if (dir.mark !== scanMark) this.dirs.delete(key);
     }
+
+    // Pass 2: per-file content load and token indexing with <= sliceMs event-loop slices.
+    for (let i = 0; i < toLoad.length; i++) {
+      const [rec, st] = toLoad[i];
+      if (!rec.alive) continue;
+      this.loadFile(rec, st);
+      if (this.state === "dead") return false;
+      if (Date.now() - sliceStart >= BOUNDS.sliceMs) {
+        await this.pause();
+        sliceStart = Date.now();
+        if (this.state === "dead") return false;
+      }
+    }
     return true;
   }
 
-  /** Reads one directory. Returns false when the workspace outgrew its bounds and died. */
+  /** Reads one directory synchronously (used by drain() for newly appeared subtrees). */
   scanDir(dir, stack, scanMark, racyAfterNs) {
     const absDir = dir.rel ? this.rootPrefix + dir.rel.split("/").join(path.sep) : this.root;
     let entries;

@@ -59,6 +59,8 @@ function writeRel(root, rel, content) {
 /** Brings the workspace to "live" through the server (so it gets the server's own settings). */
 async function settle(root) {
   await fast.runBatchSearch({ cwd: root, queries: [{ type: "glob", pattern: "**/*" }] });
+  // Second search triggers the server's own build with DEFAULT_IGNORE_DIRS without waiting for idle timer.
+  await fast.runBatchSearch({ cwd: root, queries: [{ type: "glob", pattern: "**/*" }] });
   const handle = wsIndex.acquireWorkspace(root, { walkIgnoreDirs: new Set() });
   await handle.settled();
   return handle;
@@ -670,6 +672,7 @@ test("a process that used the index exits on its own with empty stderr, even aft
       `const fast = await import(${JSON.stringify(pathToFileURL(path.join(REPO, "fast", "mcp-server.mjs")).href)});`,
       `const root = ${JSON.stringify(root)};`,
       `const probe = {};`,
+      `await fast.runBatchSearch({ cwd: root, queries: [{ type: "text", pattern: "exitneedle" }] }, { forceNodeFallback: true });`,
       `const res = await fast.runBatchSearch({ cwd: root, queries: [{ type: "text", pattern: "exitneedle" }] }, { forceNodeFallback: true, _indexProbe: probe });`,
       `await fast.runReadSlices({ cwd: root, lineRanges: ["a.txt:1-1"] });`,
       `if (process.argv[2] === "delete") { fs.rmSync(root, { recursive: true, force: true }); await new Promise((r) => setTimeout(r, 300)); }`,
@@ -766,4 +769,55 @@ test("interrogate regression: scanOnly files (>4096B token) honor caseSensitive:
     assert.equal(indexed.text, direct.text, `case-insensitive scanOnly mismatch for ${pat}`);
     assert.ok(indexed.text.includes("long.txt"), `long.txt must match ${pat}`);
   }
+});
+
+test("cold-start policy: read_slices never triggers build, first batch_search stays unindexed, idle background build serves call 2", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ws-coldpolicy-"));
+  t.after(() => {
+    wsIndex.closeAllWorkspaces();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  fs.writeFileSync(path.join(root, "alpha.js"), "export const coldAlphaToken = 42;\n", "utf8");
+  fs.writeFileSync(path.join(root, "beta.js"), "export const coldBetaToken = 99;\n", "utf8");
+
+  // 1. read_slices on an unseen root never creates or starts a workspace index
+  const readProbe = {};
+  const rRead = await fast.runReadSlices(
+    { cwd: root, lineRanges: ["alpha.js:1-1"] },
+    { _indexProbe: readProbe }
+  );
+  assert.equal(rRead.isError, false);
+  assert.equal(readProbe.answered, undefined, "read_slices must not trigger or wait on a cold build");
+  assert.equal(wsIndex.acquireWorkspace(root, { walkIgnoreDirs: new Set(), peek: "known" }), null);
+
+  // 2. First batch_search on a cold root runs unindexed (zero contention with background build)
+  const probe1 = {};
+  const r1 = await fast.runBatchSearch(
+    { cwd: root, queries: [{ type: "text", pattern: "coldAlphaToken" }] },
+    { forceNodeFallback: true, _indexProbe: probe1 }
+  );
+  assert.equal(r1.isError, false);
+  assert.equal(probe1.answered, undefined, "first batch_search on cold root should take unindexed path");
+
+  // 3. Yield briefly so the idle-gap timer starts and finishes the background build
+  await new Promise((r) => setTimeout(r, 150));
+  const handle = wsIndex.acquireWorkspace(root, { walkIgnoreDirs: new Set(), peek: "known" });
+  if (handle) await handle.settled();
+
+  // 4. Subsequent batch_search and read_slices are answered by the live index
+  const probe2 = {};
+  const r2 = await fast.runBatchSearch(
+    { cwd: root, queries: [{ type: "text", pattern: "coldBetaToken" }] },
+    { forceNodeFallback: true, _indexProbe: probe2 }
+  );
+  assert.equal(r2.isError, false);
+  if (INDEXED) assert.deepEqual(probe2.answered, [true], "second batch_search after idle build must hit index");
+
+  const readProbe2 = {};
+  const rRead2 = await fast.runReadSlices(
+    { cwd: root, lineRanges: ["beta.js:1-1"] },
+    { _indexProbe: readProbe2 }
+  );
+  assert.equal(rRead2.isError, false);
+  if (INDEXED) assert.equal(readProbe2.answered, true, "read_slices must borrow the live index once built");
 });

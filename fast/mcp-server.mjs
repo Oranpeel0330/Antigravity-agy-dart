@@ -68,23 +68,103 @@ const FAST_PLUGIN_ROOT = pathNodeTop.resolve(pathNodeTop.dirname(FAST_SELF_PATH)
 const IS_INSTALLED_FAST_PLUGIN_COPY = !fsSyncNode.existsSync(pathNodeTop.join(FAST_PLUGIN_ROOT, ".git"));
 const INSTALLED_PLUGIN_PATH_RE =
   /\/(?:\.gemini\/(?:config|antigravity)\/plugins|\.agents\/plugins|\.t3\/userdata\/providers\/antigravity\/[^/]+\/(?:\.gemini\/config\/)?plugins)\/agy-dart(?:\/|$)/i;
-// Watch-coherent workspace index (fast/workspace-index.mjs). It is imported by the first tool call
-// that can use it, never at startup, and every failure falls back to the code paths below.
+// Watch-coherent workspace index (fast/workspace-index.mjs). It is imported lazily after the first
+// search call (never at startup, never by read_slices), and every failure falls back to the code paths below.
 let wsIndexMod = null;
 let wsIndexLoading = null;
-async function coherentViewFor(baseCwd) {
+let fastToolInFlight = 0;
+const coldIndexRoots = new Set();
+let coldBuildTimer = null;
+
+async function coherentViewFor(baseCwd, { peek = false } = {}) {
   if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") return null;
   try {
-    if (!wsIndexMod) {
-      wsIndexLoading ??= import("./workspace-index.mjs").then(
-        (mod) => (wsIndexMod = mod),
-        () => (wsIndexMod = false)
-      );
-      if (!(await wsIndexLoading)) return null;
+    if (peek === "live") {
+      // read_slices only borrows an already-live index; it never imports, creates, or waits.
+      if (!wsIndexMod) return null;
+      const liveHandle = wsIndexMod.acquireWorkspace(baseCwd, {
+        walkIgnoreDirs: DEFAULT_IGNORE_DIRS,
+        peek: "live"
+      });
+      return liveHandle ? await liveHandle.view() : null;
     }
-    return await wsIndexMod.acquireWorkspace(baseCwd, { walkIgnoreDirs: DEFAULT_IGNORE_DIRS }).view();
+    if (wsIndexMod) {
+      const known = wsIndexMod.acquireWorkspace(baseCwd, {
+        walkIgnoreDirs: DEFAULT_IGNORE_DIRS,
+        peek: "known"
+      });
+      if (known) return await known.view();
+    }
+    if (!coldIndexRoots.has(baseCwd)) {
+      // First batch_search on a cold root runs on the unindexed path with zero contention;
+      // background indexing starts on the next idle loop turn once no tool call is in flight.
+      if (coldIndexRoots.size >= 16) coldIndexRoots.delete(coldIndexRoots.values().next().value);
+      coldIndexRoots.add(baseCwd);
+      return null;
+    }
+    // Second back-to-back batch_search arrived before the idle timer fired:
+    // if no other tool call is in flight, build once now so subsequent calls hit the index.
+    if (fastToolInFlight > 1) return null;
+    coldIndexRoots.delete(baseCwd);
+    const mod = await ensureWsIndexModule();
+    if (!mod) return null;
+    return await mod.acquireWorkspace(baseCwd, { walkIgnoreDirs: DEFAULT_IGNORE_DIRS }).view();
   } catch {
     return null;
+  }
+}
+
+function ensureWsIndexModule() {
+  if (wsIndexMod) return Promise.resolve(wsIndexMod);
+  if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") return Promise.resolve(null);
+  wsIndexLoading ??= import("./workspace-index.mjs").then(
+    (mod) => (wsIndexMod = mod),
+    () => (wsIndexMod = false)
+  );
+  return wsIndexLoading;
+}
+
+function scheduleColdIndexBuilds() {
+  if (coldBuildTimer || fastToolInFlight > 0 || coldIndexRoots.size === 0) return;
+  if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") {
+    coldIndexRoots.clear();
+    return;
+  }
+  coldBuildTimer = setTimeout(() => {
+    coldBuildTimer = null;
+    if (fastToolInFlight > 0 || coldIndexRoots.size === 0) return;
+    const roots = [...coldIndexRoots];
+    coldIndexRoots.clear();
+    ensureWsIndexModule()
+      .then((mod) => {
+        if (!mod || fastToolInFlight > 0) {
+          if (mod && fastToolInFlight > 0) {
+            for (const r of roots) {
+              if (coldIndexRoots.size < 16) coldIndexRoots.add(r);
+            }
+          }
+          return;
+        }
+        for (const r of roots) {
+          try {
+            mod.acquireWorkspace(r, { walkIgnoreDirs: DEFAULT_IGNORE_DIRS });
+          } catch {}
+        }
+      })
+      .catch(() => {});
+  }, 0);
+  coldBuildTimer.unref();
+}
+
+async function withFastToolInFlight(fn) {
+  fastToolInFlight += 1;
+  try {
+    return await fn();
+  } finally {
+    fastToolInFlight -= 1;
+    if (fastToolInFlight === 0 && coldIndexRoots.size > 0) {
+      scheduleColdIndexBuilds();
+    }
   }
 }
 function noteWorkspaceWrites(absPaths) {
@@ -5752,6 +5832,9 @@ async function runBatchSearchFromIndex(input, options, queriesList, baseCwd) {
   };
 }
 async function runBatchSearch(input, options = {}) {
+  return withFastToolInFlight(() => runBatchSearchImpl(input, options));
+}
+async function runBatchSearchImpl(input, options = {}) {
   const coercedQueries = coerceArrayToolField(input.queries, "queries", { optional: false });
   if (coercedQueries.error || !coercedQueries.items || coercedQueries.items.length === 0) {
     return {
@@ -6331,6 +6414,9 @@ function parseFlatLineRangeSpec(rawSpec) {
   return { path: filePath, ranges };
 }
 async function runReadSlices(input, options = {}) {
+  return withFastToolInFlight(() => runReadSlicesImpl(input, options));
+}
+async function runReadSlicesImpl(input, options = {}) {
   const outlinesCoerced = coerceArrayToolField(input.outlines, "outlines", { allowSingleString: true });
   if (outlinesCoerced.error) return { text: outlinesCoerced.error, isError: true };
   const slicesCoerced = coerceArrayToolField(input.slices, "slices", { allowSingleString: false });
@@ -6429,7 +6515,7 @@ async function runReadSlices(input, options = {}) {
     }
   };
   // Last await before the indexed answer is computed: the view is only coherent until the next one.
-  const view = await coherentViewFor(baseCwd);
+  const view = await coherentViewFor(baseCwd, { peek: "live" });
   if (view) {
     const secFlags = getFastSecurityFlags();
     const fast = readSlicesFromView(view, outlines, slices, baseCwd, maxChars, secFlags.sensitiveFileGuard === "deny");

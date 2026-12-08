@@ -41,16 +41,18 @@ function makeView(ws) {
 
 /**
  * @param {string} root absolute workspace directory, exactly as the tool resolved it
- * @param {{walkIgnoreDirs: Set<string>}} deps directory names the Node file walker never enters
- * @returns {{view: () => Promise<object | null>, settled: () => Promise<void>, state: () => string}}
+ * @param {{walkIgnoreDirs: Set<string>, peek?: false | "live" | "known"}} deps directory names the Node file walker never enters
+ * @returns {{view: () => Promise<object | null>, settled: () => Promise<void>, state: () => string} | null}
  */
-export function acquireWorkspace(root, { walkIgnoreDirs }) {
+export function acquireWorkspace(root, { walkIgnoreDirs, peek = false }) {
   const known = workspaces.get(root);
   if (known) {
+    if (peek === "live" && known.ws.state !== "live") return null;
     workspaces.delete(root);
     workspaces.set(root, known);
     return known.handle;
   }
+  if (peek) return null;
   while (workspaces.size >= BOUNDS.maxWorkspaces) {
     const [oldestRoot, oldest] = workspaces.entries().next().value;
     workspaces.delete(oldestRoot);
