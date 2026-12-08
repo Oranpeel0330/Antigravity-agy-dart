@@ -11,7 +11,7 @@ import {
   truncateUtf8Bytes
 } from "./schema.js";
 
-import { asciiLower, normalizeWorktreePathForMatch } from "./fts-text.js";
+import { SHORT_CJK_EXACT_RE, asciiLower, normalizeWorktreePathForMatch } from "./fts-text.js";
 
 let FtsMirrorClass = null;
 try {
@@ -933,7 +933,7 @@ export class FtsMethods {
     if (mirror) {
       const familyIds =
         effScope === "session" && !isAnonSid
-          ? this._resolveSessionFamilyCached(effSid, mirror._dataVersion, mirror._totalChanges).familyIds
+          ? this._resolveSessionFamilyCached(effSid, mirror.dataVersion, mirror.totalChanges).familyIds
           : [effSid];
       const memorySessionIds =
         allowMemory && (!sourceId || isMemSource) && effWorktree && mirror.hasMemoryChunks
@@ -1077,9 +1077,7 @@ export class FtsMethods {
     for (const cjkTerms of shortCjkQueries) {
       const streamConditions = [];
       const streamBindings = [];
-      const primaryTerm =
-        cjkTerms.find((t) => /^[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]{2}$/.test(t)) ||
-        cjkTerms[0];
+      const primaryTerm = cjkTerms.find((t) => SHORT_CJK_EXACT_RE.test(t)) || cjkTerms[0];
 
       // ORDER BY bindings appear before WHERE bindings in SQL text
       streamBindings.push(primaryTerm, primaryTerm);
@@ -1199,13 +1197,7 @@ export class FtsMethods {
       }
       if (hit.sourceId && !touchedSources.has(hit.sourceId)) {
         touchedSources.add(hit.sourceId);
-        if (this._accessTouchQueue) {
-          this._accessTouchQueue.touch(hit.sourceId, nowTs);
-        } else {
-          try {
-            this._stmt("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(nowTs, hit.sourceId);
-          } catch {}
-        }
+        this._touchSource(hit.sourceId, nowTs);
       }
       const { snippet, truncated } = extractMatchCenteredSnippetCore(
         hit.body || "",

@@ -129,6 +129,7 @@ export class ContextModeStore {
           : 0;
     this._hookBusyAborted = false;
     this._writeTxDepth = 0;
+    this._txFlushedTouches = null;
     this.db = null;
     this.sourceCounter = 0;
     this._stmtCache = new Map();
@@ -144,6 +145,35 @@ export class ContextModeStore {
 
   isHealthy() {
     return !this._hookBusyAborted;
+  }
+
+  isInTransaction() {
+    return this._writeTxDepth > 0 || this.db?.isTransaction === true;
+  }
+
+  _hasTrackedWriteTx() {
+    return this._txFlushedTouches !== null;
+  }
+
+  _recordTxFlushedTouches(batch) {
+    if (batch && this._txFlushedTouches) this._txFlushedTouches.push(batch);
+  }
+
+  _txFlushedTouchCount() {
+    if (!this._txFlushedTouches) return 0;
+    let total = 0;
+    for (let i = 0; i < this._txFlushedTouches.length; i++) {
+      total += this._txFlushedTouches[i].length;
+    }
+    return total;
+  }
+
+  _touchSource(sourceId, ts) {
+    this._accessTouchQueue.touch(sourceId, ts);
+  }
+
+  noteNonFtsWrite(tcBefore, tcAfter) {
+    this._ftsMirror?.noteNonFtsWrite(tcBefore, tcAfter);
   }
 
   /** Per-connection prepared statement cache (cleared on close) */
@@ -296,15 +326,19 @@ export class ContextModeStore {
     return this._withBusyRetry(() => {
       this.db.exec("BEGIN IMMEDIATE");
       this._writeTxDepth += 1;
-      let flushedTouches = null;
+      this._txFlushedTouches = [];
       try {
         if (this._accessTouchQueue && this._accessTouchQueue.hasPending()) {
-          flushedTouches = this._accessTouchQueue.flushInTx();
+          this._recordTxFlushedTouches(this._accessTouchQueue.flushInTx());
         }
         const res = fn();
         this.db.exec("COMMIT");
-        if (flushedTouches && this._accessTouchQueue) {
-          this._accessTouchQueue.confirmFlushed(flushedTouches);
+        const batches = this._txFlushedTouches;
+        this._txFlushedTouches = null;
+        if (batches && this._accessTouchQueue) {
+          for (let i = 0; i < batches.length; i++) {
+            this._accessTouchQueue.confirmFlushed(batches[i]);
+          }
         }
         return res;
       } catch (err) {
@@ -313,6 +347,7 @@ export class ContextModeStore {
         } catch {}
         throw err;
       } finally {
+        this._txFlushedTouches = null;
         this._writeTxDepth -= 1;
       }
     }, maxAttempts);

@@ -50,7 +50,7 @@ export function shapeChosenMatches(chosen, lineEventsOf, { maxResults, perFileCa
   return { files, totalMatches, truncated };
 }
 
-export function buildNodeFileMatches(relFile, lineCount, lineAt, keptMatches, contextLines) {
+function buildNodeFileMatches(relFile, lineCount, lineAt, keptMatches, contextLines) {
   const lineMap = new Map();
   for (const { lineIndex: mIdx, matchStart, matchEnd } of keptMatches) {
     const from = Math.max(0, mIdx - contextLines);

@@ -17,12 +17,10 @@ import {
   isLowerAsciiAlnum,
   isPureAscii,
   normalizeWorktreePathForMatch,
-  porterStem,
   sqliteFoldText,
   tokenizePorter
 } from "./fts-text.js";
 
-export { porterStem };
 export const MAX_MIRROR_BYTES = 32 * 1024 * 1024;
 const BM25_K1 = 1.2;
 const BM25_B = 0.75;
@@ -128,6 +126,14 @@ export class FtsMirror {
 
   get hasMemoryChunks() {
     return this._hasMemoryChunks;
+  }
+
+  get dataVersion() {
+    return this._dataVersion;
+  }
+
+  get totalChanges() {
+    return this._totalChanges;
   }
 
   noteNonFtsWrite(tcBefore, tcAfter) {
@@ -1469,11 +1475,7 @@ export class FtsMirror {
       const body = this._bodies[idx] || "";
       if (sid && !touchedSources.has(sid)) {
         touchedSources.add(sid);
-        if (this.store._accessTouchQueue) {
-          this.store._accessTouchQueue.touch(sid, nowTs);
-        } else {
-          this.store._stmt("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(nowTs, sid);
-        }
+        this.store._touchSource(sid, nowTs);
       }
       const isAscii = this._bodyIsAscii[idx] === 1;
       let cachedBuf = null;

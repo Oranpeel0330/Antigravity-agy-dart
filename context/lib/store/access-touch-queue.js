@@ -42,7 +42,7 @@ export class AccessTouchQueue {
   }
 
   flushInTx() {
-    if (this._flushing || this._pending.size === 0 || !this.store?.db) return null;
+    if (this._flushing || this._pending.size === 0 || !this.store?.isOpen?.()) return null;
     if (this._timer) {
       clearTimeout(this._timer);
       this._timer = null;
@@ -77,34 +77,40 @@ export class AccessTouchQueue {
   }
 
   flush() {
-    if (this._flushing || this._pending.size === 0 || !this.store?.db) return 0;
+    if (this._flushing || this._pending.size === 0 || !this.store?.isOpen?.()) return 0;
     if (this._timer) {
       clearTimeout(this._timer);
       this._timer = null;
     }
-    if (this.store._writeTxDepth > 0 || this.store.db.isTransaction === true) {
+    if (this.store.isInTransaction()) {
       const flushed = this.flushInTx();
-      if (flushed) this.confirmFlushed(flushed);
-      return flushed ? flushed.length : 0;
-    }
-    const entries = Array.from(this._pending.entries());
-    try {
-      const mirror = this.store._ftsMirror;
-      let tcBefore = -1;
-      if (mirror) {
-        try {
-          tcBefore = Number(this.store._stmt("SELECT total_changes() AS tc").get()?.tc ?? -1);
-        } catch {}
+      if (!flushed) {
+        if (this._pending.size > 0) this._schedule();
+        return 0;
       }
-      this.store._withWriteTx(() => {});
-      if (mirror && tcBefore >= 0) {
+      if (this.store._hasTrackedWriteTx()) this.store._recordTxFlushedTouches(flushed);
+      else this.confirmFlushed(flushed);
+      return flushed.length;
+    }
+    try {
+      let tcBefore = -1;
+      try {
+        tcBefore = Number(this.store._stmt("SELECT total_changes() AS tc").get()?.tc ?? -1);
+      } catch {}
+      let flushedCount = 0;
+      this.store._withWriteTx(() => {
+        flushedCount = this.store._txFlushedTouchCount();
+      });
+      if (tcBefore >= 0) {
         try {
           const tcAfter = Number(this.store._stmt("SELECT total_changes() AS tc").get()?.tc ?? tcBefore);
-          mirror.noteNonFtsWrite(tcBefore, tcAfter);
+          this.store.noteNonFtsWrite(tcBefore, tcAfter);
         } catch {}
       }
-      return entries.length;
+      if (this._pending.size > 0) this._schedule();
+      return flushedCount;
     } catch {
+      if (this._pending.size > 0) this._schedule();
       return 0;
     }
   }

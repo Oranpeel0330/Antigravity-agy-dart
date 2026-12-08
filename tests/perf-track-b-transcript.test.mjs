@@ -10,10 +10,9 @@ import {
   JournaledMap,
   JournaledSet,
   NowProbe,
-  dedupKeyOf,
   foldKeyOf
 } from "../context/lib/cache/prefix-ledger.js";
-import { deduplicateTranscriptSteps } from "../context/lib/cache/usage-normalizer.js";
+import { deduplicateTranscriptSteps, stepDedupKeyOf as dedupKeyOf } from "../context/lib/cache/usage-normalizer.js";
 
 process.env.AGY_DART_AUDIT_INCREMENTAL = "1";
 delete process.env.AGY_DART_DISABLE_INCREMENTAL_ANALYZER;

@@ -6,7 +6,8 @@ import path from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { ContextModeStore } from "../context/lib/store.js";
-import { MAX_MIRROR_BYTES, porterStem } from "../context/lib/store/fts-mirror.js";
+import { MAX_MIRROR_BYTES } from "../context/lib/store/fts-mirror.js";
+import { porterStem } from "../context/lib/store/fts-text.js";
 
 function makeTmpDir(prefix = "agy-dart-track-c-") {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -456,19 +457,21 @@ test("interrogate regressions: empty-stem Porter tokens, tricky Unicode bodies, 
     assert.deepStrictEqual(got, sql, `empty-stem query mismatch for ${JSON.stringify(q)}`);
   }
 
-  // 2. AccessTouchQueue rollback durability: failed _withWriteTx must not drop pending touches
+  // 2. AccessTouchQueue rollback durability (outer tx and nested flush() inside rolled-back tx)
   const sidRow = store.db.prepare("SELECT id, accessed_ts FROM sources LIMIT 1").get();
   const futureTs = Number(sidRow.accessed_ts) + 999999;
   store._accessTouchQueue.touch(sidRow.id, futureTs);
   assert.throws(() => {
     store._withWriteTx(() => {
+      store._accessTouchQueue.touch(sidRow.id, futureTs + 1);
+      store._accessTouchQueue.flush();
       throw new Error("boom rollback");
     });
   }, /boom rollback/);
-  assert.equal(store._accessTouchQueue.hasPending(), true, "rolled-back tx must keep pending touches");
+  assert.equal(store._accessTouchQueue.hasPending(), true, "rolled-back tx must keep pending touches even after nested flush()");
   store._accessTouchQueue.flush();
   const afterRow = store.db.prepare("SELECT accessed_ts FROM sources WHERE id = ?").get(sidRow.id);
-  assert.equal(Number(afterRow.accessed_ts), futureTs, "subsequent flush must persist surviving touch");
+  assert.equal(Number(afterRow.accessed_ts), futureTs + 1, "subsequent flush must persist surviving nested touch");
 
   // 3. Kill switch AGY_DART_DISABLE_FTS_MIRROR=1 still answers via SQLite SQL without touching mirror
   const hitsBeforeDisable = store._ftsMirror.stats.level0Hits;

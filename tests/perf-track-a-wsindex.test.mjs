@@ -963,7 +963,7 @@ test("reconcile during Stage-1 to Stage-2 window and Stage-2 worker failure neve
   try {
     await ws1.settled();
     // Simulate being in the Stage-1 -> Stage-2 window (all records present, none tokenized yet).
-    ws1.resetTokenIndex();
+    ws1.tokenIndex.reset();
     for (const rec of ws1.files.values()) {
       rec.slot = -1;
       rec.postCount = 0;

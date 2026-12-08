@@ -87,9 +87,9 @@ export class RgOracle {
     }
   }
 
-  startRootPrefetch() {
+  startRootPrefetch(dataReady = null) {
     const spec = this.scopeSpec(this.host.root, null, undefined);
-    this.rgScope(spec.key, spec.args, this.host.root);
+    this.rgScope(spec.key, spec.args, this.host.root, dataReady);
     return this.scopes.get(spec.key) ?? null;
   }
 
@@ -107,7 +107,7 @@ export class RgOracle {
     }
   }
 
-  rgScope(key, args, searchRootAbs) {
+  rgScope(key, args, searchRootAbs, dataReady = null) {
     if (!this.trusted || this.host.foreignFiles > 0) return null;
     const have = this.scopes.get(key);
     if (have && have.gen === this.gen) {
@@ -121,7 +121,6 @@ export class RgOracle {
     }
     const scope = { gen: this.gen, state: "pending", members: null, done: null };
     this.scopes.set(key, scope);
-    const dataReady = this.host._buildDataReady;
     const listPromise = dataReady
       ? Promise.all([this.listRgFiles(args, searchRootAbs), dataReady]).then(([paths]) => paths)
       : this.listRgFiles(args, searchRootAbs);

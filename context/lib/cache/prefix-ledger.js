@@ -1,8 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { deduplicateTranscriptSteps, stepDedupKeyOf } from "./usage-normalizer.js";
 
-export { stepDedupKeyOf as dedupKeyOf };
-
 const OP_MAP_DELETE_KEY = 1;
 const OP_MAP_RESTORE_VALUE = 2;
 const OP_SET_DELETE_VALUE = 3;

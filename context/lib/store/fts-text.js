@@ -1,4 +1,4 @@
-export const ASCII_TOKEN_CHAR = new Uint8Array(128);
+const ASCII_TOKEN_CHAR = new Uint8Array(128);
 export const ASCII_ALNUM_LOWER = new Uint8Array(128);
 for (let i = 0; i < 128; i++) {
   if ((i >= 48 && i <= 57) || (i >= 65 && i <= 90) || (i >= 97 && i <= 122)) {

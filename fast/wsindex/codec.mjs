@@ -36,8 +36,6 @@ export const PRUNED_DIRS = Object.freeze([
 ]);
 export const PRUNED_DIR_SET = new Set(PRUNED_DIRS);
 export const RG_IGNORE_NAMES = new Set([".gitignore", ".ignore", ".rgignore"]);
-export const ANTIGRAVITY_IGNORE = ".antigravityignore";
-export const MAX_ANTIGRAVITY_IGNORE_BYTES = 64 * 1024;
 export const NOOP_IGNORE = Object.freeze({
   hasRules: false,
   ignoreFilePath: null,
@@ -45,14 +43,14 @@ export const NOOP_IGNORE = Object.freeze({
   isIgnored: () => false
 });
 
-export const KELVIN = Buffer.from([0xe2, 0x84, 0xaa]);
-export const LONG_S = Buffer.from([0xc5, 0xbf]);
+const KELVIN = Buffer.from([0xe2, 0x84, 0xaa]);
+const LONG_S = Buffer.from([0xc5, 0xbf]);
 
 export const KLASS_UNREAD = 0;
 export const KLASS_TEXT = 1;
-export const KLASS_OPAQUE = 2;
-export const KLASS_LOSSY = 3;
-export const KLASS_FOREIGN = 4;
+const KLASS_OPAQUE = 2;
+const KLASS_LOSSY = 3;
+const KLASS_FOREIGN = 4;
 export const KLASS_OVERSIZE = 5;
 export const KLASS_NAMES = Object.freeze(["unread", "text", "opaque", "lossy", "foreign", "oversize"]);
 
@@ -71,7 +69,7 @@ for (let c = 65; c <= 90; c++) WORD[c] = 1;
 for (let c = 97; c <= 122; c++) WORD[c] = 1;
 WORD[95] = 1;
 
-export const FOLD = new Uint8Array(256);
+const FOLD = new Uint8Array(256);
 for (let c = 0; c < 256; c++) FOLD[c] = c >= 65 && c <= 90 ? c + 32 : c;
 
 export function triKeyOf(lower, offset) {
@@ -90,7 +88,7 @@ export function isWinDeletedWatchName(name) {
   return name.charCodeAt(1) === 58 || name.startsWith("\\\\");
 }
 
-export function buildTrigramBloom(buf) {
+function buildTrigramBloom(buf) {
   let bits = 1024;
   while (bits < buf.length * 8 && bits < 8388608) bits *= 2;
   const bloom = new Uint32Array(bits >>> 5);

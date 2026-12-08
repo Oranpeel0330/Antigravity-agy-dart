@@ -282,7 +282,7 @@ const CORE_LIB_ENTRIES = [
   ["context/lib/instruction-recovery.js", "按当前会话分页恢复仍然有效的用户指令与完整路径"],
   ["context/lib/large-output-archive.js", "分段暂存超出内存窗口的执行输出，供同一来源的全文检索"],
   ["context/lib/output-pem-filter.js", "跨输出分段识别并遮蔽多行私钥，保留前后的日志记录"],
-  ["context/lib/store.js", "`ContextModeStore` 门面类：统一导出与原型聚合（下拆 `context/lib/store/` 5 个职责子模块）"],
+  ["context/lib/store.js", "`ContextModeStore` 门面类：统一导出与原型聚合（下拆 `context/lib/store/` 8 个职责子模块）"],
   ["context/lib/store/schema.js", "SQLite WAL + FTS5 DDL、幂等列迁移（`content_hash`/`full_read_ts`/`full_read_seq`）、常量与路径解析"],
   ["context/lib/store/access-touch-queue.js", "合并写回 `sources.accessed_ts` 队列（250ms `.unref()` 批刷与事务提交确认，隔离存储层与内存镜像循环依赖）"],
   ["context/lib/store/fts-text.js", "FTS5 纯叶文本分析模块（SQLite 校准版 Porter 词干器、`unicode61` 折迭、查询词法正则、worktree 归一化与变长整数/有序交集工具）"],

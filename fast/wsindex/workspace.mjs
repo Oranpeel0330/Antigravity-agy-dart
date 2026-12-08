@@ -1,16 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
-import { parseAntigravityIgnoreContent } from "../../context/lib/ignore-rules.js";
 import {
-  ANTIGRAVITY_IGNORE,
+  ANTIGRAVITY_IGNORE_FILENAME,
+  MAX_ANTIGRAVITY_IGNORE_BYTES,
+  parseAntigravityIgnoreContent
+} from "../../context/lib/ignore-rules.js";
+import {
   BOUNDS,
   FLAG_ASCII,
   FLAG_BOM3,
   FLAG_FOLD_HAZARD,
   FLAG_NUL_EARLY,
   KLASS_NAMES,
-  MAX_ANTIGRAVITY_IGNORE_BYTES,
   NOOP_IGNORE,
   PRUNED_DIRS,
   PRUNED_DIR_SET,
@@ -22,8 +24,6 @@ import {
 } from "./codec.mjs";
 import { RgOracle } from "./rg-oracle.mjs";
 import { TokenIndex } from "./token-index.mjs";
-
-export { BOUNDS, PRUNED_DIRS } from "./codec.mjs";
 
 function turn() {
   return new Promise((resolve) => setImmediate(resolve));
@@ -64,7 +64,6 @@ export class Workspace {
     this.buildPromise = null;
     this.buildGen = 0;
     this.activeWorker = null;
-    this._buildDataReady = null;
     this.tokensReady = true;
     this.stage2Promise = null;
     this._stage2Resolve = null;
@@ -152,10 +151,6 @@ export class Workspace {
     try {
       worker.terminate();
     } catch {}
-  }
-
-  resetTokenIndex() {
-    this.tokenIndex.reset();
   }
 
   releaseContent() {
@@ -413,7 +408,7 @@ export class Workspace {
 
   async buildInWorker() {
     let resolveDataReady;
-    this._buildDataReady = new Promise((resolve) => {
+    const dataReady = new Promise((resolve) => {
       resolveDataReady = resolve;
     });
     this.rgOracle.bumpGen();
@@ -449,7 +444,7 @@ export class Workspace {
           if (!stage1Settled) {
             if (msg.type === "pass1-ok") {
               if (this.prefetchRg && this.state !== "dead") {
-                prefetchScope = this.rgOracle.startRootPrefetch();
+                prefetchScope = this.rgOracle.startRootPrefetch(dataReady);
               }
               return;
             }
@@ -508,7 +503,6 @@ export class Workspace {
       this.stats.builds += 1;
       const expectedGen = this.buildGen;
       resolveDataReady();
-      this._buildDataReady = null;
 
       let resolveStage2;
       this.stage2Promise = new Promise((resolve) => {
@@ -561,7 +555,6 @@ export class Workspace {
     } finally {
       if (!stage2Armed) this.terminateWorker();
       resolveDataReady();
-      this._buildDataReady = null;
     }
   }
 
@@ -1016,7 +1009,7 @@ export class Workspace {
       this.rgOracle.bumpGen();
       return;
     }
-    if (segs.length === 1 && lastLower === ANTIGRAVITY_IGNORE) {
+    if (segs.length === 1 && lastLower === ANTIGRAVITY_IGNORE_FILENAME) {
       this.loadIgnore();
       this.rgOracle.bumpGen();
       return;
@@ -1131,7 +1124,7 @@ export class Workspace {
   loadIgnore() {
     this.ignoreGen += 1;
     this.ignore = NOOP_IGNORE;
-    const ignorePath = path.join(path.resolve(this.root), ANTIGRAVITY_IGNORE);
+    const ignorePath = path.join(path.resolve(this.root), ANTIGRAVITY_IGNORE_FILENAME);
     try {
       const st = fs.statSync(ignorePath);
       if (!st.isFile() || st.size <= 0 || st.size > MAX_ANTIGRAVITY_IGNORE_BYTES) return;

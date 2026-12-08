@@ -270,7 +270,7 @@ function visitNestedAnomaly(val, depth, reasons, scoreRef) {
   let count = 0;
   for (const k in val) {
     if (!Object.hasOwn(val, k)) continue;
-    if (count++ >= 60) break;
+    if (count++ >= MAX_SCORED_KEYS) break;
     const v = val[k];
     const kf = getKeyFlags(k);
     if (kf & KF_STATUS) {
@@ -323,6 +323,10 @@ function visitNestedAnomaly(val, depth, reasons, scoreRef) {
   }
 }
 
+const MAX_TRACKED_KEYS = 80;
+const MAX_SINGLE_PASS_ITEMS = 50000;
+const MAX_SCORED_KEYS = 60;
+
 function scoreItemAnomalyNested(val, depth) {
   const reasons = [];
   const scoreRef = { score: 0 };
@@ -361,7 +365,7 @@ function scoreItemAnomaly(item, nonNullableKeys) {
     let count = 0;
     for (const k in val) {
       if (!Object.hasOwn(val, k)) continue;
-      if (count++ >= 60) break;
+      if (count++ >= MAX_SCORED_KEYS) break;
       const v = val[k];
 
       if (depth === 0 && v === null && nonNullableKeys && nonNullableKeys.has(k)) {
@@ -432,10 +436,6 @@ function scoreItemAnomaly(item, nonNullableKeys) {
 /**
  * Infer a compact schema summary across an array's items and identify mostly non-nullable fields.
  */
-const MAX_TRACKED_KEYS = 80;
-const MAX_SINGLE_PASS_ITEMS = 50000;
-const MAX_SCORED_KEYS = 60;
-
 function collectNonNullableKeys(fieldMap, objectCount, onNonNullable = null) {
   const nonNullableKeys = new Set();
   if (objectCount < 5) return nonNullableKeys;
@@ -1115,9 +1115,7 @@ function tryScanFlatJsonArray(trimmed, maxHead, maxTail, wantAnomalies) {
   while (pos < len && trimmed.charCodeAt(pos) === 32) pos++;
   if (pos >= len || trimmed.charCodeAt(pos) === 93) return null; // empty array -> standard path
 
-  const MAX_TRACKED_KEYS = 80;
-  const MAX_ITEMS = 50000;
-  const MAX_NULL_TRACK = Math.max(2, Math.floor(MAX_ITEMS * 0.15));
+  const MAX_NULL_TRACK = Math.max(2, Math.floor(MAX_SINGLE_PASS_ITEMS * 0.15));
 
   const fieldMap = new Map();
   const keyIntern = new Map();
@@ -1133,7 +1131,7 @@ function tryScanFlatJsonArray(trimmed, maxHead, maxTail, wantAnomalies) {
 
   while (pos < len) {
     if (trimmed.charCodeAt(pos) !== 123) return null; // non-object element -> fallback
-    if (total >= MAX_ITEMS) return null; // > 50k uses strided analyzeArray -> fallback
+    if (total >= MAX_SINGLE_PASS_ITEMS) return null; // > 50k uses strided analyzeArray -> fallback
 
     const itemIdx = total;
     const itemStart = pos;
@@ -1205,7 +1203,7 @@ function tryScanFlatJsonArray(trimmed, maxHead, maxTail, wantAnomalies) {
       const vc = trimmed.charCodeAt(pos);
       const info = entry.info;
       const kf = entry.kf;
-      const checkAnom = wantAnomalies && kCount < 60;
+      const checkAnom = wantAnomalies && kCount < MAX_SCORED_KEYS;
       kCount++;
 
       if (vc === 34) {
