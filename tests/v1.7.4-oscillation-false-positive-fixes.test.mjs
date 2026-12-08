@@ -206,7 +206,7 @@ test("v1.7.4-osc-2: Zero-match filter exits (Select-String/sls/grep/rg/findstr, 
     realFilterErrSteps.push(
       plannerTurn(si++, k * 20, [
         { id: `fe${k}`, name: "edit_file", args: { Path: "src/broken.ts" } },
-        { id: `fc${k}`, name: "run_command", args: { CommandLine: 'Select-String "[" src/broken.ts' } }
+        { id: `fc${k}`, name: "run_command", args: { CommandLine: 'npx tsc --noEmit 2>&1 | Select-String "[" src/broken.ts' } }
       ]),
       toolResult(si++, `fe${k}`, "ok"),
       toolResult(si++, `fc${k}`, "Command exited with code 1.\n\nCommand output:\nSelect-String : The string [ is not a valid regular expression.", { exit_code: 1 })
@@ -215,6 +215,7 @@ test("v1.7.4-osc-2: Zero-match filter exits (Select-String/sls/grep/rg/findstr, 
   const dRealFilterErr = analyzeTranscriptCache(realFilterErrSteps, { nowMs: T0_MS + 60000 });
   assert.equal(dRealFilterErr.loopWatch.status, "warn");
   assert.equal(dRealFilterErr.loopWatch.editFailOscillations, 2);
+  assert.equal(dRealFilterErr.checkStatus.latestRealFailure?.outcome, "fail");
 
   // 5. PostToolUse extractVerificationSignal alignment for run_checks
   const sigBenign = extractVerificationSignal(
@@ -1285,13 +1286,14 @@ test("v1.7.4-osc-9: P1-7 shell quoting/&&/Windows backslash/PS backtick parity; 
   // P1-7 (a): Silent preceding && failure must NOT be treated as benign 0-match in cache-analyzer or post-tool-use
   {
     const badCmd = 'node -e "process.exit(1)" && Select-String "foo" src/a.ts';
+    const badVerifyCmd = 'npx tsc --noEmit && Select-String "foo" src/a.ts';
     const steps = [];
     let si = 1;
     for (let k = 0; k < 2; k++) {
       steps.push(
         plannerTurn(si++, k * 20, [
           { id: `e${k}`, name: "edit_file", args: { Path: "src/andfail.ts", Target: `a${k}`, Replacement: `b${k}` } },
-          { id: `c${k}`, name: "run_command", args: { CommandLine: badCmd } }
+          { id: `c${k}`, name: "run_command", args: { CommandLine: badVerifyCmd } }
         ]),
         toolResult(si++, `e${k}`, "Edited"),
         toolResult(si++, `c${k}`, "Command exited with code 1.\n\nCommand output:\n", { exit_code: 1 })
@@ -1300,6 +1302,7 @@ test("v1.7.4-osc-9: P1-7 shell quoting/&&/Windows backslash/PS backtick parity; 
     const diag = analyzeTranscriptCache(steps, { nowMs: T0_MS + 60000 });
     assert.equal(diag.loopWatch.status, "warn", "Silent && preceding failure must NOT be exempted as benign 0-match");
     assert.equal(diag.loopWatch.editFailOscillations, 2);
+    assert.equal(diag.checkStatus.latestRealFailure?.outcome, "fail");
 
     const sig = extractVerificationSignal(
       "mcp_agy-dart_fast_run_checks",
@@ -1313,13 +1316,14 @@ test("v1.7.4-osc-9: P1-7 shell quoting/&&/Windows backslash/PS backtick parity; 
   // P1-7 (b): Windows trailing backslash in double quotes must NOT swallow closing quote
   {
     const winTrailFailCmd = 'Select-String "foo" "C:\\src\\" ; node -e "process.exit(1)"';
+    const winTrailVerifyCmd = 'npx tsc --noEmit 2>&1 | Select-String "foo" "C:\\src\\" ; node -e "process.exit(1)"';
     const steps = [];
     let si = 1;
     for (let k = 0; k < 2; k++) {
       steps.push(
         plannerTurn(si++, k * 20, [
           { id: `we${k}`, name: "edit_file", args: { Path: "src/winbs.ts", Target: `a${k}`, Replacement: `b${k}` } },
-          { id: `wc${k}`, name: "run_command", args: { CommandLine: winTrailFailCmd } }
+          { id: `wc${k}`, name: "run_command", args: { CommandLine: winTrailVerifyCmd } }
         ]),
         toolResult(si++, `we${k}`, "Edited"),
         toolResult(si++, `wc${k}`, "Command exited with code 1.\n\nCommand output:\n", { exit_code: 1 })
@@ -1328,6 +1332,7 @@ test("v1.7.4-osc-9: P1-7 shell quoting/&&/Windows backslash/PS backtick parity; 
     const diag = analyzeTranscriptCache(steps, { nowMs: T0_MS + 60000 });
     assert.equal(diag.loopWatch.status, "warn", "Windows trailing backslash must NOT hide '; node -e process.exit(1)'");
     assert.equal(diag.loopWatch.editFailOscillations, 2);
+    assert.equal(diag.checkStatus.latestRealFailure?.outcome, "fail");
 
     const sigFail = extractVerificationSignal(
       "mcp_agy-dart_fast_run_checks",
@@ -1408,7 +1413,7 @@ test("v1.7.4-osc-9: P1-7 shell quoting/&&/Windows backslash/PS backtick parity; 
     assert.equal(diag.loopWatch.reason, "repeat_and_oscillation");
   }
 
-  // P2-2 (a2): Non-run_command / unknown tool returning "Tool is running as a background task" + AssertionError must NOT be swallowed as bg launch
+  // P2-2 (a2): Non-run_command check tool returning "Tool is running as a background task" + AssertionError must NOT be swallowed as bg launch
   {
     let si = 1;
     const steps = [];
@@ -1416,7 +1421,7 @@ test("v1.7.4-osc-9: P1-7 shell quoting/&&/Windows backslash/PS backtick parity; 
       steps.push(
         plannerTurn(si++, k * 20, [
           { id: `be${k}`, name: "edit_file", args: { Path: "src/noncmd.ts", Target: `a${k}`, Replacement: `b${k}` } },
-          { id: `bx${k}`, name: "custom_runner", args: { script: `run-${k}` } }
+          { id: `bx${k}`, name: "mcp_agy-dart_fast_run_checks", args: { commands: [{ name: "run", command: `npx vitest run case-${k}` }] } }
         ]),
         toolResult(si++, `be${k}`, "Edited"),
         toolResult(si++, `bx${k}`, "Tool is running as a background task with task id: fake/task-1\nAssertionError: crash")
@@ -1425,6 +1430,7 @@ test("v1.7.4-osc-9: P1-7 shell quoting/&&/Windows backslash/PS backtick parity; 
     const diag = analyzeTranscriptCache(steps, { nowMs: T0_MS + 60000 });
     assert.equal(diag.loopWatch.status, "warn", "Non-run_command tool must never be treated as a run_command background launch");
     assert.equal(diag.loopWatch.editFailOscillations, 2);
+    assert.equal(diag.checkStatus.latestRealFailure?.outcome, "fail");
   }
 
   // P2-2 (b): Trailing punctuation on bg task id launch banner + macOS /var/folders temp path + sessionEditedFiles
@@ -1700,13 +1706,14 @@ test("v1.7.4-osc-10: Hardening for sync+bg races, filter-chain/;/||/apply_edits 
   // 5. Single-segment Windows trailing backslash parity (`"src\"` fail & `cd "app\"` benign) + POSIX escaped quote preserved
   {
     const failCmd = 'Select-String "foo" "src\\" ; node -e "process.exit(1)"';
+    const failVerifyCmd = 'npx tsc --noEmit 2>&1 | Select-String "foo" "src\\" ; node -e "process.exit(1)"';
     const failSteps = [];
     let si = 1;
     for (let k = 0; k < 2; k++) {
       failSteps.push(
         plannerTurn(si++, k * 20, [
           { id: `sf_e${k}`, name: "edit_file", args: { Path: "src/singlewin.ts" } },
-          { id: `sf_c${k}`, name: "run_command", args: { CommandLine: failCmd } }
+          { id: `sf_c${k}`, name: "run_command", args: { CommandLine: failVerifyCmd } }
         ]),
         toolResult(si++, `sf_e${k}`, "Edited"),
         toolResult(si++, `sf_c${k}`, "Command exited with code 1.\n\nCommand output:\n", { exit_code: 1 })
@@ -1715,6 +1722,7 @@ test("v1.7.4-osc-10: Hardening for sync+bg races, filter-chain/;/||/apply_edits 
     const dFail = analyzeTranscriptCache(failSteps, { nowMs: T0_MS + 60000 });
     assert.equal(dFail.loopWatch.status, "warn");
     assert.equal(dFail.loopWatch.editFailOscillations, 2);
+    assert.equal(dFail.checkStatus.latestRealFailure?.outcome, "fail");
 
     const sigFail = extractVerificationSignal(
       "mcp_agy-dart_fast_run_checks",
@@ -2219,5 +2227,750 @@ test("v1.7.4-osc-11: Audit follow-ups — host empty-output & Log: meta, spaced/
     );
     assert.equal(dFailRealExit.loopWatch.status, "warn");
     assert.equal(dFailRealExit.loopWatch.editFailOscillations, 2);
+  }
+});
+
+test("v1.7.4-osc-12: Distinguish edit-tool & non-check failures from real verification failures (no phantom oscillations or fake checkStatus failures)", () => {
+  // 1. Reported static-HTML symptom: 2 failed edit_file target-mismatch calls + 1 successful edit_file (zero checks)
+  {
+    const htmlPath = "E:/proj/coco/coco-t3-prototype.html";
+    const steps = [
+      plannerTurn(1, 0, [{ id: "e1", name: "edit_file", args: { Path: htmlPath, Target: "old-a", Replacement: "new-a" } }]),
+      toolResult(2, "e1", "Encountered error in step execution: no edits were applied; Target not found"),
+      plannerTurn(3, 10, [{ id: "e2", name: "edit_file", args: { Path: htmlPath, Target: "old-b", Replacement: "new-b" } }]),
+      toolResult(4, "e2", "Encountered error in step execution: no edits were applied; Target not found"),
+      plannerTurn(5, 20, [{ id: "e3", name: "edit_file", args: { Path: htmlPath, Target: "actual", Replacement: "updated" } }]),
+      toolResult(6, "e3", "Edited file")
+    ];
+    const diag = analyzeTranscriptCache(steps, { nowMs: T0_MS + 30000 });
+    assert.equal(diag.loopWatch.editFailOscillations, 0, `Failed edit_file must never increment editFailOscillations: ${JSON.stringify(diag.loopWatch)}`);
+    assert.deepEqual(diag.loopWatch.oscillatingFiles, []);
+    assert.equal(diag.loopWatch.status, "ok");
+    assert.equal(diag.checkStatus.latestCheck, null);
+    assert.equal(diag.checkStatus.latestRealFailure, null);
+    assert.deepEqual(diag.checkStatus.unresolvedFailures, []);
+  }
+
+  // 2. Identical repeated failing edit_file calls preserve repeat_loop while keeping editFailOscillations = 0
+  {
+    const steps = [];
+    let si = 1;
+    for (let k = 0; k < 4; k++) {
+      steps.push(
+        plannerTurn(si++, k * 10, [
+          { id: `rep${k}`, name: "edit_file", args: { Path: "E:/proj/coco/coco-t3-prototype.html", Target: "missing", Replacement: "x" } }
+        ]),
+        toolResult(si++, `rep${k}`, "Encountered error in step execution: no edits were applied; Target not found", { status: "ERROR" })
+      );
+    }
+    const diag = analyzeTranscriptCache(steps, { nowMs: T0_MS + 60000 });
+    assert.equal(diag.loopWatch.editFailOscillations, 0);
+    assert.deepEqual(diag.loopWatch.oscillatingFiles, []);
+    assert.equal(diag.loopWatch.status, "critical");
+    assert.equal(diag.loopWatch.reason, "repeat_loop");
+    assert.equal(diag.loopWatch.maxRepeatCount, 4);
+    assert.equal(diag.checkStatus.latestCheck, null);
+    assert.equal(diag.checkStatus.latestRealFailure, null);
+  }
+
+  // 3. All edit-tool variants failing repeatedly (write_file, write_to_file, replace_file_content, multi_replace_file_content, apply_edits w/o verify)
+  {
+    const variants = [
+      { name: "write_file", args: (k) => ({ Path: "src/wf.html", Content: `<p>${k}</p>` }), err: "Encountered error in step execution: file already exists" },
+      { name: "write_to_file", args: (k) => ({ TargetFile: "src/wtf.html", CodeContent: `<p>${k}</p>` }), err: "Encountered error in step execution: permission denied" },
+      { name: "replace_file_content", args: (k) => ({ TargetFile: "src/rfc.html", TargetContent: `old${k}`, ReplacementContent: `new${k}` }), err: "Encountered error in step execution: target content not found" },
+      { name: "multi_replace_file_content", args: (k) => ({ TargetFile: "src/mrfc.html", ReplacementChunks: [{ TargetContent: `old${k}`, ReplacementContent: `new${k}` }] }), err: "Encountered error in step execution: chunk not found" },
+      { name: "mcp_agy-dart_fast_apply_edits", args: (k) => ({ edits: [{ path: "src/ae.html", hunks: [{ target: `old${k}`, replacement: `new${k}` }] }] }), err: "Atomic edit aborted (0 files modified):\n- src/ae.html hunk #1: target text not found." }
+    ];
+    for (const v of variants) {
+      const steps = [];
+      let si = 1;
+      for (let k = 0; k < 3; k++) {
+        steps.push(
+          plannerTurn(si++, k * 15, [{ id: `v${k}`, name: v.name, args: v.args(k) }]),
+          toolResult(si++, `v${k}`, v.err, { status: "ERROR", is_error: true })
+        );
+      }
+      const diag = analyzeTranscriptCache(steps, { nowMs: T0_MS + 60000 });
+      assert.equal(diag.loopWatch.editFailOscillations, 0, `${v.name} edit failures must not oscillate`);
+      assert.deepEqual(diag.loopWatch.oscillatingFiles, []);
+      assert.equal(diag.loopWatch.status, "ok");
+      assert.equal(diag.checkStatus.latestCheck, null);
+      assert.equal(diag.checkStatus.latestRealFailure, null);
+      assert.deepEqual(diag.checkStatus.unresolvedFailures, []);
+    }
+  }
+
+  // 4. apply_edits WITH verify: Atomic edit aborted (even with timestamp prefix & code-hint mentioning "Verify [FAIL"), Verify [NOT RUN:...], Partial edit applied, vs real Verify [FAIL]
+  {
+    // 4a. Atomic edit aborted with host Created At prefix + closest-match hint quoting "Verify [FAIL" -> 0 oscillations, no check failure
+    const abortWithVerifySteps = [];
+    let si = 1;
+    for (let k = 0; k < 3; k++) {
+      abortWithVerifySteps.push(
+        plannerTurn(si++, k * 15, [
+          {
+            id: `av${k}`,
+            name: "mcp_agy-dart_fast_apply_edits",
+            args: {
+              edits: [{ path: "context/lib/cache-analyzer.js", hunks: [{ target: `bad${k}`, replacement: `fix${k}` }] }],
+              verify: "npm test"
+            }
+          }
+        ]),
+        toolResult(
+          si++,
+          `av${k}`,
+          [
+            "Created At: 2026-12-08T01:00:00Z",
+            "Completed At: 2026-12-08T01:00:01Z",
+            "Atomic edit aborted (0 files modified):",
+            "- context/lib/cache-analyzer.js hunk #1: target text not found.",
+            "  Closest match near line 2427 (lines 2425-2429):",
+            '    2427: text.includes("Verify [FAIL") ||'
+          ].join("\n"),
+          { isError: true }
+        )
+      );
+    }
+    const dAbortVerify = analyzeTranscriptCache(abortWithVerifySteps, { nowMs: T0_MS + 60000 });
+    assert.equal(dAbortVerify.loopWatch.editFailOscillations, 0);
+    assert.deepEqual(dAbortVerify.loopWatch.oscillatingFiles, []);
+    assert.equal(dAbortVerify.loopWatch.status, "ok");
+    assert.equal(dAbortVerify.checkStatus.latestCheck, null);
+    assert.equal(dAbortVerify.checkStatus.latestRealFailure, null);
+    assert.deepEqual(dAbortVerify.checkStatus.unresolvedFailures, []);
+
+    // Identical repeated aborted apply_edits with verify still trips repeat_loop (not #pass_e dedup)
+    const repeatAbortSteps = [];
+    si = 1;
+    for (let k = 0; k < 4; k++) {
+      repeatAbortSteps.push(
+        plannerTurn(si++, k * 10, [
+          {
+            id: `ra${k}`,
+            name: "mcp_agy-dart_fast_apply_edits",
+            args: { edits: [{ path: "src/a.js", hunks: [{ target: "same", replacement: "x" }] }], verify: "npm test" }
+          }
+        ]),
+        toolResult(si++, `ra${k}`, "Atomic edit aborted (0 files modified):\n- src/a.js hunk #1: target text not found.", { isError: true })
+      );
+    }
+    const dRepeatAbort = analyzeTranscriptCache(repeatAbortSteps, { nowMs: T0_MS + 60000 });
+    assert.equal(dRepeatAbort.loopWatch.editFailOscillations, 0);
+    assert.equal(dRepeatAbort.loopWatch.status, "critical");
+    assert.equal(dRepeatAbort.loopWatch.reason, "repeat_loop");
+    assert.equal(dRepeatAbort.loopWatch.maxRepeatCount, 4);
+
+    // 4b. Verify [NOT RUN:...] (budget exhausted after applying edits) -> 0 oscillations, no fake check failure, yet applied file stays pending for subsequent real check fail
+    const notRunSteps = [
+      plannerTurn(1, 0, [
+        {
+          id: "nr1",
+          name: "mcp_agy-dart_fast_apply_edits",
+          args: { edits: [{ path: "src/budget.js", hunks: [{ target: "a", replacement: "b" }] }], verify: "npm test" }
+        }
+      ]),
+      toolResult(2, "nr1", "Applied edits to 1 file(s):\n- src/budget.js: updated (1 match), lines +1\n\nVerify [NOT RUN: 55s MCP call budget exhausted] `npm test`"),
+      plannerTurn(3, 20, [
+        {
+          id: "nr2",
+          name: "mcp_agy-dart_fast_apply_edits",
+          args: { edits: [{ path: "src/budget.js", hunks: [{ target: "b", replacement: "c" }] }], verify: "npm test" }
+        }
+      ]),
+      toolResult(4, "nr2", "Applied edits to 1 file(s):\n- src/budget.js: updated (1 match), lines +1\n\nVerify [NOT RUN: 55s MCP call budget exhausted] `npm test`")
+    ];
+    const dNotRun = analyzeTranscriptCache(notRunSteps, { nowMs: T0_MS + 40000 });
+    assert.equal(dNotRun.loopWatch.editFailOscillations, 0);
+    assert.deepEqual(dNotRun.loopWatch.oscillatingFiles, []);
+    assert.equal(dNotRun.checkStatus.latestCheck, null);
+    assert.equal(dNotRun.checkStatus.latestRealFailure, null);
+
+    const notRunThenRealFail = [
+      ...notRunSteps,
+      plannerTurn(5, 30, [{ id: "rf1", name: "run_command", args: { CommandLine: "npm test" } }]),
+      toolResult(6, "rf1", "Command exited with code 1.\n\nCommand output:\nAssertionError: budget broke", { status: "ERROR", exit_code: 1 })
+    ];
+    const dNotRunThenFail = analyzeTranscriptCache(notRunThenRealFail, { nowMs: T0_MS + 50000 });
+    assert.equal(dNotRunThenFail.loopWatch.editFailOscillations, 1);
+    assert.deepEqual(dNotRunThenFail.checkStatus.latestRealFailure?.files, ["src/budget.js"]);
+
+    // 4c. bestEffort Partial edit applied (with verify skipped): NO fake failure; ONLY applied file enters pendingEditFiles (failed file excluded)
+    const partialSteps = [];
+    si = 1;
+    for (let k = 0; k < 2; k++) {
+      partialSteps.push(
+        plannerTurn(si++, k * 30, [
+          {
+            id: `pe${k}`,
+            name: "mcp_agy-dart_fast_apply_edits",
+            args: {
+              bestEffort: true,
+              edits: [
+                { path: "src/ok.js", hunks: [{ target: `a${k}`, replacement: `b${k}` }] },
+                { path: "src/bad.js", hunks: [{ target: `missing${k}`, replacement: "x" }] }
+              ],
+              verify: "npm test"
+            }
+          }
+        ]),
+        toolResult(
+          si++,
+          `pe${k}`,
+          [
+            "Partial edit applied (1/2 file(s) written; 1 file(s) failed — do NOT re-send applied files):",
+            "",
+            "Applied:",
+            "- src/ok.js: updated (1 match), lines +1",
+            "",
+            "Failed (fix only these):",
+            "- src/bad.js: target not found",
+            "",
+            "Verify skipped because failed file(s) remain; fix only the failed file(s) and re-run verify."
+          ].join("\n"),
+          { isError: true }
+        )
+      );
+    }
+    const dPartialOnly = analyzeTranscriptCache(partialSteps, { nowMs: T0_MS + 70000 });
+    assert.equal(dPartialOnly.loopWatch.editFailOscillations, 0, "Partial edit applied without Verify [FAIL] must not trigger oscillation");
+    assert.deepEqual(dPartialOnly.loopWatch.oscillatingFiles, []);
+    assert.equal(dPartialOnly.checkStatus.latestCheck, null);
+    assert.equal(dPartialOnly.checkStatus.latestRealFailure, null);
+
+    // Pair each Partial edit applied with a subsequent real failing npm test -> ONLY src/ok.js oscillates (never src/bad.js)
+    const partialWithRealCheck = [
+      partialSteps[0],
+      partialSteps[1],
+      plannerTurn(5, 10, [{ id: "pt1", name: "run_command", args: { CommandLine: "npm test" } }]),
+      toolResult(6, "pt1", "Command exited with code 1.\n\nCommand output:\nAssertionError: ok.js fail 1", { status: "ERROR", exit_code: 1 }),
+      { ...partialSteps[2], step_index: 7 },
+      { ...partialSteps[3], step_index: 8 },
+      plannerTurn(9, 40, [{ id: "pt2", name: "run_command", args: { CommandLine: "npm test" } }]),
+      toolResult(10, "pt2", "Command exited with code 1.\n\nCommand output:\nAssertionError: ok.js fail 2", { status: "ERROR", exit_code: 1 })
+    ];
+    const dPartialReal = analyzeTranscriptCache(partialWithRealCheck, { nowMs: T0_MS + 80000 });
+    assert.equal(dPartialReal.loopWatch.editFailOscillations, 2);
+    assert.deepEqual(dPartialReal.loopWatch.oscillatingFiles, ["src/ok.js"]);
+    assert.equal(dPartialReal.checkStatus.latestRealFailure?.outcome, "fail");
+    assert.deepEqual(dPartialReal.checkStatus.latestRealFailure?.files, ["src/ok.js"]);
+
+    // 4d. apply_edits WITH real Verify [FAIL (exit 2)] DOES oscillate and clear on Verify [PASS]
+    const inlineVerifySteps = [];
+    si = 1;
+    for (let k = 0; k < 2; k++) {
+      inlineVerifySteps.push(
+        plannerTurn(si++, k * 20, [
+          {
+            id: `iv${k}`,
+            name: "mcp_agy-dart_fast_apply_edits",
+            args: { edits: [{ path: "src/inline.js", hunks: [{ target: `a${k}`, replacement: `b${k}` }] }], verify: "npm test" }
+          }
+        ]),
+        toolResult(
+          si++,
+          `iv${k}`,
+          "Applied edits to 1 file(s):\n- src/inline.js: updated (1 match), lines +1\n\nVerify [FAIL (exit 2) in 90ms] `npm test`:\nAssertionError: mismatch"
+        )
+      );
+    }
+    const dInlineFail = analyzeTranscriptCache(inlineVerifySteps, { nowMs: T0_MS + 60000 });
+    assert.equal(dInlineFail.loopWatch.status, "warn");
+    assert.equal(dInlineFail.loopWatch.editFailOscillations, 2);
+    assert.deepEqual(dInlineFail.loopWatch.oscillatingFiles, ["src/inline.js"]);
+    assert.equal(dInlineFail.checkStatus.latestRealFailure?.outcome, "fail");
+    assert.equal(dInlineFail.checkStatus.latestRealFailure?.exitCode, 2);
+
+    const dInlineCleared = analyzeTranscriptCache(
+      [
+        ...inlineVerifySteps,
+        plannerTurn(si++, 50, [
+          {
+            id: "iv_pass",
+            name: "mcp_agy-dart_fast_apply_edits",
+            args: { edits: [{ path: "src/inline.js", hunks: [{ target: "b1", replacement: "fixed" }] }], verify: "npm test" }
+          }
+        ]),
+        toolResult(si++, "iv_pass", "Applied edits to 1 file(s):\n- src/inline.js: updated (1 match), lines +1\n\nVerify [PASS in 60ms] `npm test`:\n12 passed")
+      ],
+      { nowMs: T0_MS + 70000 }
+    );
+    assert.equal(dInlineCleared.loopWatch.editFailOscillations, 0);
+    assert.equal(dInlineCleared.loopWatch.status, "ok");
+    assert.equal(dInlineCleared.checkStatus.latestCheck?.outcome, "pass");
+    assert.deepEqual(dInlineCleared.checkStatus.unresolvedFailures, []);
+
+    // 4e. apply_edits dryRun:true with verify never edits or emits check events, and Partial edit applied reconciles relative Applied: paths with absolute edit paths
+    const dryRunSteps = [
+      plannerTurn(1, 0, [
+        {
+          id: "dr1",
+          name: "mcp_agy-dart_fast_apply_edits",
+          args: { dryRun: true, edits: [{ path: "src/dry.js", hunks: [{ target: "a", replacement: "b" }] }], verify: "npm test" }
+        }
+      ]),
+      toolResult(2, "dr1", "Dry run validated 1 file(s) (0 files modified):\n- src/dry.js: updated (1 match), lines +0"),
+      plannerTurn(3, 10, [{ id: "dr_fail", name: "run_command", args: { CommandLine: "npm test" } }]),
+      toolResult(4, "dr_fail", "Command exited with code 1.\n\nCommand output:\nAssertionError: unrelated", { status: "ERROR", exit_code: 1 })
+    ];
+    const dDry = analyzeTranscriptCache(dryRunSteps, { nowMs: T0_MS + 30000 });
+    assert.equal(dDry.loopWatch.editFailOscillations, 0, "dryRun apply_edits must not add files to pendingEditFiles");
+    assert.deepEqual(dDry.checkStatus.latestRealFailure?.files, []);
+
+    const absPartialSteps = [
+      plannerTurn(1, 0, [
+        {
+          id: "ap1",
+          name: "mcp_agy-dart_fast_apply_edits",
+          args: {
+            bestEffort: true,
+            edits: [
+              { path: "E:/proj/src/ok.js", hunks: [{ target: "a", replacement: "b" }] },
+              { path: "E:/proj/src/bad.js", hunks: [{ target: "missing", replacement: "x" }] }
+            ]
+          }
+        }
+      ]),
+      toolResult(
+        2,
+        "ap1",
+        "Partial edit applied (1/2 file(s) written; 1 file(s) failed — do NOT re-send applied files):\n\nApplied:\n- src/ok.js: updated (1 match), lines +1\n\nFailed (fix only these):\n- src/bad.js: target not found",
+        { isError: true }
+      ),
+      plannerTurn(3, 10, [{ id: "at1", name: "run_command", args: { CommandLine: "npm test" } }]),
+      toolResult(4, "at1", "Command exited with code 1.\n\nCommand output:\nAssertionError: fail 1", { status: "ERROR", exit_code: 1 }),
+      plannerTurn(5, 20, [{ id: "ae2", name: "edit_file", args: { Path: "E:/proj/src/ok.js", Target: "b", Replacement: "c" } }]),
+      toolResult(6, "ae2", "Edited"),
+      plannerTurn(7, 30, [{ id: "at2", name: "run_command", args: { CommandLine: "npm test" } }]),
+      toolResult(8, "at2", "Command exited with code 1.\n\nCommand output:\nAssertionError: fail 2", { status: "ERROR", exit_code: 1 })
+    ];
+    const dAbsPartial = analyzeTranscriptCache(absPartialSteps, { nowMs: T0_MS + 60000, workspaceCwd: "E:/proj" });
+    assert.equal(dAbsPartial.loopWatch.editFailOscillations, 2, "Partial edit relative Applied: path must align with absolute path key for edit_file");
+    assert.deepEqual(dAbsPartial.loopWatch.oscillatingFiles, ["e:/proj/src/ok.js"]);
+  }
+
+  // 5. Verify Criterion 2: Successful edit paired in same turn with failing non-check tool (read_file / non-verify run_command)
+  //    MUST NOT trigger recordFileFailureCycle, AND edited file MUST enter pendingEditFiles for subsequent real check fail
+  {
+    const parallelNonCheckSteps = [
+      plannerTurn(1, 0, [
+        { id: "e1", name: "edit_file", args: { Path: "src/page.html", Target: "v0", Replacement: "v1" } },
+        { id: "r1", name: "read_file", args: { Path: "src/missing.html" } }
+      ]),
+      toolResult(2, "e1", "Edited"),
+      toolResult(3, "r1", "Encountered error in step execution: ENOENT no such file", { status: "ERROR", is_error: true }),
+      plannerTurn(4, 15, [
+        { id: "e2", name: "edit_file", args: { Path: "src/page.html", Target: "v1", Replacement: "v2" } },
+        { id: "c1", name: "run_command", args: { CommandLine: "git show HEAD:missing.html" } }
+      ]),
+      toolResult(5, "e2", "Edited"),
+      toolResult(6, "c1", "Command exited with code 128.\n\nCommand output:\nfatal: path 'missing.html' does not exist in 'HEAD'", { status: "ERROR", exit_code: 128 })
+    ];
+    const dBeforeCheck = analyzeTranscriptCache(parallelNonCheckSteps, { nowMs: T0_MS + 30000 });
+    assert.equal(dBeforeCheck.loopWatch.editFailOscillations, 0, "Parallel failing read_file / non-verify run_command must not trigger oscillation");
+    assert.deepEqual(dBeforeCheck.loopWatch.oscillatingFiles, []);
+    assert.equal(dBeforeCheck.checkStatus.latestCheck, null);
+
+    // Subsequent failing real check MUST still blame src/page.html from pendingEditFiles
+    const withRealCheckSteps = [
+      ...parallelNonCheckSteps,
+      plannerTurn(7, 25, [{ id: "t1", name: "run_command", args: { CommandLine: "npx vitest run page" } }]),
+      toolResult(8, "t1", "Command exited with code 1.\n\nCommand output:\nAssertionError: page broken 1", { status: "ERROR", exit_code: 1 }),
+      plannerTurn(9, 35, [
+        { id: "e3", name: "edit_file", args: { Path: "src/page.html", Target: "v2", Replacement: "v3" } },
+        { id: "r2", name: "read_file", args: { Path: "src/also-missing.html" } }
+      ]),
+      toolResult(10, "e3", "Edited"),
+      toolResult(11, "r2", "Encountered error in step execution: ENOENT", { status: "ERROR" }),
+      plannerTurn(12, 45, [{ id: "t2", name: "run_command", args: { CommandLine: "npx vitest run page" } }]),
+      toolResult(13, "t2", "Command exited with code 1.\n\nCommand output:\nAssertionError: page broken 2", { status: "ERROR", exit_code: 1 })
+    ];
+    const dAfterCheck = analyzeTranscriptCache(withRealCheckSteps, { nowMs: T0_MS + 60000 });
+    assert.equal(dAfterCheck.loopWatch.status, "warn");
+    assert.equal(dAfterCheck.loopWatch.editFailOscillations, 2);
+    assert.deepEqual(dAfterCheck.loopWatch.oscillatingFiles, ["src/page.html"]);
+    assert.equal(dAfterCheck.checkStatus.latestRealFailure?.outcome, "fail");
+  }
+
+  // 6. Verify Criterion 3: Passing real check paired in same turn with failing non-check tool MUST converge & clear fileOscState
+  {
+    const makeOscBase = () => {
+      const s = [];
+      let si = 1;
+      for (let k = 0; k < 2; k++) {
+        s.push(
+          plannerTurn(si++, k * 20, [{ id: `be${k}`, name: "edit_file", args: { Path: "src/conv.ts", Target: `v${k}`, Replacement: `v${k + 1}` } }]),
+          toolResult(si++, `be${k}`, "Edited"),
+          plannerTurn(si++, k * 20 + 5, [{ id: `bt${k}`, name: "run_command", args: { CommandLine: "npx vitest run conv" } }]),
+          toolResult(si++, `bt${k}`, "Command exited with code 1.\n\nCommand output:\nAssertionError: fail", { status: "ERROR", exit_code: 1 })
+        );
+      }
+      return { base: s, nextSi: si };
+    };
+
+    // 6a. Passing run_command verify + failing read_file in same turn
+    {
+      const { base, nextSi } = makeOscBase();
+      const steps = [
+        ...base,
+        plannerTurn(nextSi, 50, [
+          { id: "pass1", name: "run_command", args: { CommandLine: "npx vitest run conv" } },
+          { id: "badread", name: "read_file", args: { Path: "src/nonexistent.ts" } }
+        ]),
+        toolResult(nextSi + 1, "pass1", "Command exited with code 0.\n\nCommand output:\n10 passed", { exit_code: 0 }),
+        toolResult(nextSi + 2, "badread", "Encountered error in step execution: ENOENT", { status: "ERROR" })
+      ];
+      const diag = analyzeTranscriptCache(steps, { nowMs: T0_MS + 70000 });
+      assert.equal(diag.loopWatch.editFailOscillations, 0, "Parallel failing read_file must not block passing check convergence");
+      assert.equal(diag.loopWatch.status, "ok");
+      assert.equal(diag.checkStatus.latestCheck?.outcome, "pass");
+      assert.deepEqual(diag.checkStatus.unresolvedFailures, []);
+    }
+
+    // 6b. Passing run_checks + failing non-verify run_command in same turn
+    {
+      const { base, nextSi } = makeOscBase();
+      const steps = [
+        ...base,
+        plannerTurn(nextSi, 50, [
+          { id: "rcpass", name: "mcp_agy-dart_fast_run_checks", args: { commands: [{ name: "vitest", command: "npx vitest run conv" }] } },
+          { id: "badcmd", name: "run_command", args: { CommandLine: "ls /no/such/path" } }
+        ]),
+        toolResult(nextSi + 1, "rcpass", "Checks: 1/1 passed (wall: 200ms)\n\n- [PASS 200ms] vitest (`npx vitest run conv`): 10 passed"),
+        toolResult(nextSi + 2, "badcmd", "Command exited with code 1.\n\nCommand output:\nls: cannot access '/no/such/path'", { status: "ERROR", exit_code: 1 })
+      ];
+      const diag = analyzeTranscriptCache(steps, { nowMs: T0_MS + 70000 });
+      assert.equal(diag.loopWatch.editFailOscillations, 0);
+      assert.equal(diag.loopWatch.status, "ok");
+      assert.equal(diag.checkStatus.latestCheck?.outcome, "pass");
+      assert.deepEqual(diag.checkStatus.unresolvedFailures, []);
+    }
+
+    // 6c. Successful edit + passing check + failing edit_file on another file in same turn -> converges cleanly
+    {
+      const { base, nextSi } = makeOscBase();
+      const steps = [
+        ...base,
+        plannerTurn(nextSi, 50, [
+          { id: "okedit", name: "edit_file", args: { Path: "src/conv.ts", Target: "v2", Replacement: "v3" } },
+          { id: "badedit", name: "edit_file", args: { Path: "src/other.ts", Target: "nope", Replacement: "x" } },
+          { id: "pass2", name: "run_command", args: { CommandLine: "npx vitest run conv" } }
+        ]),
+        toolResult(nextSi + 1, "okedit", "Edited"),
+        toolResult(nextSi + 2, "badedit", "Encountered error in step execution: no edits were applied; Target not found", { status: "ERROR" }),
+        toolResult(nextSi + 3, "pass2", "Command exited with code 0.\n\nCommand output:\n10 passed", { exit_code: 0 })
+      ];
+      const diag = analyzeTranscriptCache(steps, { nowMs: T0_MS + 70000 });
+      assert.equal(diag.loopWatch.editFailOscillations, 0);
+      assert.equal(diag.loopWatch.status, "ok");
+      assert.equal(diag.checkStatus.latestCheck?.outcome, "pass");
+    }
+  }
+
+  // 7. Verify Criterion 5: settleBackgroundCheck stale superseded fail (coveringStaleReason set) must NOT increment
+  //    recordFileFailureCycle without an unresolved failure, and must flush deferred newer same-epoch pass
+  {
+    const convId = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
+    const staleBgId = `${convId}/task-superseded-1`;
+    const steps = [
+      // Round 1: real edit + check failure (oscCount = 1)
+      plannerTurn(1, 0, [{ id: "e1", name: "edit_file", args: { Path: "src/payment.ts", Target: "v0", Replacement: "v1" } }]),
+      toolResult(2, "e1", "Edited"),
+      plannerTurn(3, 5, [{ id: "t1", name: "run_command", args: { CommandLine: "npx vitest run tests/payment.test.ts" } }]),
+      toolResult(4, "t1", "Command exited with code 1.\n\nCommand output:\nAssertionError: fail 1", { status: "ERROR", exit_code: 1 }),
+      // Round 2: edit v2 + launch bg payment test at step 5 (epoch 2)
+      plannerTurn(5, 15, [
+        { id: "e2", name: "edit_file", args: { Path: "src/payment.ts", Target: "v1", Replacement: "v2" } },
+        { id: "bg1", name: "run_command", args: { CommandLine: "npx vitest run tests/payment.test.ts", WaitMsBeforeAsync: 500 } }
+      ]),
+      toolResult(6, "e2", "Edited"),
+      { type: "GENERIC", step_index: 7, tool_call_id: "bg1", status: "RUNNING", content: `Tool is running as a background task with task id: ${staleBgId}` },
+      // Same epoch 2 (step 8 > 5): re-run same payment test synchronously -> PASS (defers while bg1 pending, sets checkSlots to pass)
+      plannerTurn(8, 25, [{ id: "sync_pass", name: "run_command", args: { CommandLine: "npx vitest run tests/payment.test.ts" } }]),
+      toolResult(9, "sync_pass", "Command exited with code 0.\n\nCommand output:\n14 passed", { exit_code: 0 }),
+      // Stale older bg1 (launchStep 5 < 8) finally returns FAIL -> superseded_same_check!
+      {
+        type: "SYSTEM_MESSAGE",
+        step_index: 10,
+        source: "SYSTEM",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=${staleBgId} content=Task id "${staleBgId}" finished with result:\nCommand exited with code 1.\n\nCommand output:\nAssertionError: stale flaky fail\n</SYSTEM_MESSAGE>`
+      }
+    ];
+    const diag = analyzeTranscriptCache(steps, { nowMs: T0_MS + 60000 });
+    assert.equal(diag.loopWatch.editFailOscillations, 0, "Superseded stale bg fail must NOT increment oscillation or block newer pass");
+    assert.equal(diag.loopWatch.status, "ok");
+    assert.deepEqual(diag.loopWatch.oscillatingFiles, []);
+    assert.equal(diag.checkStatus.latestCheck?.outcome, "pass");
+    assert.deepEqual(diag.checkStatus.unresolvedFailures, []);
+    assert.equal(diag.checkStatus.latestRealFailure, null);
+    assert.ok(
+      (diag.checkStatus.history || []).some((h) => h.stale === true && h.staleReason === "superseded_same_check" && h.outcome === "fail"),
+      "Superseded bg fail must still be archived as stale in checkStatus.history"
+    );
+  }
+
+  // 8. settleBackgroundCheck stale superseded PASS must ALSO flush deferredBgPasses (and still wait when a 2nd sibling bg check is running)
+  {
+    const convId = "99999999-aaaa-4bbb-8ccc-dddddddddd02";
+    const staleBgId = `${convId}/task-superseded-pass`;
+    const siblingBgId = `${convId}/task-sibling-lint`;
+    const baseSteps = [
+      plannerTurn(1, 0, [{ id: "e1", name: "edit_file", args: { Path: "src/pay.ts", Target: "v0", Replacement: "v1" } }]),
+      toolResult(2, "e1", "Edited"),
+      plannerTurn(3, 5, [{ id: "t1", name: "run_command", args: { CommandLine: "npx vitest run tests/pay.test.ts --reporter=verbose" } }]),
+      toolResult(4, "t1", "Command exited with code 1.\n\nCommand output:\nAssertionError: fail 1", { status: "ERROR", exit_code: 1 }),
+      plannerTurn(5, 10, [{ id: "e2", name: "edit_file", args: { Path: "src/pay.ts", Target: "v1", Replacement: "v2" } }]),
+      toolResult(6, "e2", "Edited"),
+      plannerTurn(7, 15, [{ id: "t2", name: "run_command", args: { CommandLine: "npx vitest run tests/pay.test.ts --reporter=dot" } }]),
+      toolResult(8, "t2", "Command exited with code 1.\n\nCommand output:\nAssertionError: fail 2", { status: "ERROR", exit_code: 1 }),
+      plannerTurn(9, 20, [
+        { id: "e3", name: "edit_file", args: { Path: "src/pay.ts", Target: "v2", Replacement: "v3" } },
+        { id: "bg1", name: "run_command", args: { CommandLine: "npx vitest run tests/pay.test.ts", WaitMsBeforeAsync: 500 } }
+      ]),
+      toolResult(10, "e3", "Edited"),
+      { type: "GENERIC", step_index: 11, tool_call_id: "bg1", status: "RUNNING", content: `Tool is running as a background task with task id: ${staleBgId}` },
+      plannerTurn(12, 25, [{ id: "sp", name: "run_command", args: { CommandLine: "npx vitest run tests/pay.test.ts" } }]),
+      toolResult(13, "sp", "Command exited with code 0.\n\nCommand output:\n10 passed", { exit_code: 0 }),
+      {
+        type: "SYSTEM_MESSAGE",
+        step_index: 14,
+        source: "SYSTEM",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=${staleBgId} content=Task id "${staleBgId}" finished with result:\nCommand exited with code 0.\n\nCommand output:\n10 passed\n</SYSTEM_MESSAGE>`
+      }
+    ];
+    const dStalePass = analyzeTranscriptCache(baseSteps, { nowMs: T0_MS + 60000 });
+    assert.equal(dStalePass.loopWatch.editFailOscillations, 0, "Stale bg PASS must flush deferred sync PASS so oscCount never stays stuck at 2 while checkStatus is pass");
+    assert.equal(dStalePass.loopWatch.status, "ok");
+    assert.deepEqual(dStalePass.loopWatch.oscillatingFiles, []);
+    assert.equal(dStalePass.checkStatus.latestCheck?.outcome, "pass");
+    assert.deepEqual(dStalePass.checkStatus.unresolvedFailures, []);
+    assert.ok(
+      (dStalePass.checkStatus.history || []).some((h) => h.stale === true && h.staleReason === "superseded_same_check" && h.outcome === "pass")
+    );
+
+    // Concurrency guard: if a 2nd non-superseded sibling bg check for the same epoch is still pending, stale bg1 settling must WAIT
+    const withSiblingSteps = [
+      ...baseSteps.slice(0, 8),
+      plannerTurn(9, 20, [
+        { id: "e3", name: "edit_file", args: { Path: "src/pay.ts", Target: "v2", Replacement: "v3" } },
+        { id: "bg1", name: "run_command", args: { CommandLine: "npx vitest run tests/pay.test.ts", WaitMsBeforeAsync: 500 } },
+        { id: "bg2", name: "run_command", args: { CommandLine: "npx tsc --noEmit", WaitMsBeforeAsync: 500 } }
+      ]),
+      toolResult(10, "e3", "Edited"),
+      { type: "GENERIC", step_index: 11, tool_call_id: "bg1", status: "RUNNING", content: `Tool is running as a background task with task id: ${staleBgId}` },
+      { type: "GENERIC", step_index: 12, tool_call_id: "bg2", status: "RUNNING", content: `Tool is running as a background task with task id: ${siblingBgId}` },
+      plannerTurn(13, 25, [{ id: "sp", name: "run_command", args: { CommandLine: "npx vitest run tests/pay.test.ts" } }]),
+      toolResult(14, "sp", "Command exited with code 0.\n\nCommand output:\n10 passed", { exit_code: 0 }),
+      {
+        type: "SYSTEM_MESSAGE",
+        step_index: 15,
+        source: "SYSTEM",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=${staleBgId} content=Task id "${staleBgId}" finished with result:\nCommand exited with code 1.\n\nCommand output:\nAssertionError: stale\n</SYSTEM_MESSAGE>`
+      }
+    ];
+    const dWaitSibling = analyzeTranscriptCache(withSiblingSteps, { nowMs: T0_MS + 60000 });
+    assert.equal(dWaitSibling.loopWatch.editFailOscillations, 2, "Must wait for still-running sibling bg2 before flushing deferred pass");
+
+    // Once sibling bg2 finishes with PASS, deferred pass flushes cleanly
+    const dAfterSiblingPass = analyzeTranscriptCache(
+      [
+        ...withSiblingSteps,
+        {
+          type: "SYSTEM_MESSAGE",
+          step_index: 16,
+          source: "SYSTEM",
+          status: "DONE",
+          content: `<SYSTEM_MESSAGE>\n[Message] sender=${siblingBgId} content=Task id "${siblingBgId}" finished with result:\nCommand exited with code 0.\n\nCommand output:\n\n</SYSTEM_MESSAGE>`
+        }
+      ],
+      { nowMs: T0_MS + 70000 }
+    );
+    assert.equal(dAfterSiblingPass.loopWatch.editFailOscillations, 0);
+    assert.equal(dAfterSiblingPass.loopWatch.status, "ok");
+
+    // Superseded by newer FAIL (not pass): stale bg1 settling must NOT clear the newer failure
+    const supersededByFailSteps = [
+      ...baseSteps.slice(0, 11),
+      plannerTurn(12, 25, [{ id: "sf", name: "run_command", args: { CommandLine: "npx vitest run tests/pay.test.ts" } }]),
+      toolResult(13, "sf", "Command exited with code 1.\n\nCommand output:\nAssertionError: newer fail", { status: "ERROR", exit_code: 1 }),
+      {
+        type: "SYSTEM_MESSAGE",
+        step_index: 14,
+        source: "SYSTEM",
+        status: "DONE",
+        content: `<SYSTEM_MESSAGE>\n[Message] sender=${staleBgId} content=Task id "${staleBgId}" finished with result:\nCommand exited with code 0.\n\nCommand output:\n10 passed\n</SYSTEM_MESSAGE>`
+      }
+    ];
+    const dSupByFail = analyzeTranscriptCache(supersededByFailSteps, { nowMs: T0_MS + 60000 });
+    assert.equal(dSupByFail.loopWatch.editFailOscillations, 3);
+    assert.equal(dSupByFail.checkStatus.latestRealFailure?.outcome, "fail");
+    assert.equal(dSupByFail.checkStatus.unresolvedFailures.length, 1);
+  }
+
+  // 9. apply_edits edge cases: Error [HOST_SERIALIZATION_CORRUPTION] without isError flag, Verify [PASS] whose stdout quotes Verify [FAIL],
+  //    benign 0-match filter verify, Verify [FAIL] error excerpt slicing, Verify [TIMEOUT] with embedded AssertionError, and JSON-stringified edits
+  {
+    // 9a. Error [HOST_SERIALIZATION_CORRUPTION] without isError/status:"ERROR" must NEVER falsely pass or clear real oscillation
+    const hostCorruptSteps = [
+      plannerTurn(1, 0, [{ id: "e1", name: "edit_file", args: { Path: "src/a.js", Target: "0", Replacement: "1" } }]),
+      toolResult(2, "e1", "Edited"),
+      plannerTurn(3, 5, [{ id: "t1", name: "run_command", args: { CommandLine: "npm test" } }]),
+      toolResult(4, "t1", "Command exited with code 1.\n\nCommand output:\nAssertionError: real fail 1", { status: "ERROR", exit_code: 1 }),
+      plannerTurn(5, 10, [{ id: "e2", name: "edit_file", args: { Path: "src/a.js", Target: "1", Replacement: "2" } }]),
+      toolResult(6, "e2", "Edited"),
+      plannerTurn(7, 15, [{ id: "t2", name: "run_command", args: { CommandLine: "npm test" } }]),
+      toolResult(8, "t2", "Command exited with code 1.\n\nCommand output:\nAssertionError: real fail 2", { status: "ERROR", exit_code: 1 }),
+      plannerTurn(9, 20, [
+        { id: "ae_err", name: "mcp_agy-dart_fast_apply_edits", args: { edits: [{ path: "src/a.js", hunks: [{ target: "x", replacement: "y" }] }], verify: "npm test" } }
+      ]),
+      toolResult(10, "ae_err", "Error [HOST_SERIALIZATION_CORRUPTION]: 'edits' must be a non-empty array of file edit objects")
+    ];
+    const dCorrupt = analyzeTranscriptCache(hostCorruptSteps, { nowMs: T0_MS + 40000 });
+    assert.equal(dCorrupt.loopWatch.editFailOscillations, 2, "Pre-write Error [...] without isError flag must NOT clear real oscillations as a false pass");
+    assert.equal(dCorrupt.checkStatus.latestCheck?.outcome, "fail");
+    assert.equal(dCorrupt.checkStatus.unresolvedFailures.length, 1);
+
+    // 9b. Verify [PASS] whose test stdout contains a line starting with "Verify [FAIL (exit 2)]" must stay PASS (first banner wins)
+    const passEchoFailSteps = [
+      plannerTurn(1, 0, [
+        { id: "ae1", name: "mcp_agy-dart_fast_apply_edits", args: { edits: [{ path: "src/analyzer.js", hunks: [{ target: "a", replacement: "b" }] }], verify: "npm test" } }
+      ]),
+      toolResult(2, "ae1", "Applied edits to 1 file(s):\n- src/analyzer.js: updated (1 match), lines +1\n\nVerify [PASS in 120ms] `npm test`:\n# echoed test fixture:\nVerify [FAIL (exit 2) in 90ms] `npm test`\n10 passed"),
+      plannerTurn(3, 10, [
+        { id: "ae2", name: "mcp_agy-dart_fast_apply_edits", args: { edits: [{ path: "src/analyzer.js", hunks: [{ target: "b", replacement: "c" }] }], verify: "npm test" } }
+      ]),
+      toolResult(4, "ae2", "Applied edits to 1 file(s):\n- src/analyzer.js: updated (1 match), lines +1\n\nVerify [PASS in 110ms] `npm test`:\n# echoed test fixture:\nVerify [FAIL (exit 2) in 90ms] `npm test`\n10 passed")
+    ];
+    const dPassEcho = analyzeTranscriptCache(passEchoFailSteps, { nowMs: T0_MS + 40000 });
+    assert.equal(dPassEcho.loopWatch.editFailOscillations, 0);
+    assert.equal(dPassEcho.checkStatus.latestCheck?.outcome, "pass");
+    assert.deepEqual(dPassEcho.checkStatus.unresolvedFailures, []);
+
+    // 9c. Partial edit applied with truncated Failed: section (while Applied: is intact) must ONLY track src/ok.js, AND Verify skipped blocks quoted Verify [FAIL]
+    const partialTruncSteps = [];
+    let si = 1;
+    for (let k = 0; k < 2; k++) {
+      partialTruncSteps.push(
+        plannerTurn(si++, k * 30, [
+          {
+            id: `pt${k}`,
+            name: "mcp_agy-dart_fast_apply_edits",
+            args: {
+              bestEffort: true,
+              edits: [
+                { path: "src/ok.js", hunks: [{ target: `a${k}`, replacement: `b${k}` }] },
+                { path: "src/bad.js", hunks: [{ target: `m${k}`, replacement: "x" }] }
+              ],
+              verify: "npm test"
+            }
+          }
+        ]),
+        toolResult(
+          si++,
+          `pt${k}`,
+          [
+            "Partial edit applied (1/2 file(s) written; 1 file(s) failed — do NOT re-send applied files):",
+            "",
+            "Applied:",
+            "- src/ok.js: updated (1 match), lines +1",
+            "",
+            "Failed (fix only these):",
+            "- src/bad.js hunk #1: target text not found.",
+            "Verify [FAIL (exit 1)]",
+            "... [truncated: showed 4000 of 9000 bytes]",
+            "",
+            "Verify skipped because failed file(s) remain; fix only the failed file(s) and re-run verify."
+          ].join("\n"),
+          { isError: true }
+        ),
+        plannerTurn(si++, k * 30 + 10, [{ id: `rt${k}`, name: "run_command", args: { CommandLine: "npm test" } }]),
+        toolResult(si++, `rt${k}`, `Command exited with code 1.\n\nCommand output:\nAssertionError: ok fail ${k}`, { status: "ERROR", exit_code: 1 })
+      );
+    }
+    const dPartialTrunc = analyzeTranscriptCache(partialTruncSteps, { nowMs: T0_MS + 90000 });
+    assert.equal(dPartialTrunc.loopWatch.editFailOscillations, 2);
+    assert.deepEqual(dPartialTrunc.loopWatch.oscillatingFiles, ["src/ok.js"], "Truncated Failed: section must NOT fall back to blaming failed src/bad.js");
+    assert.deepEqual(dPartialTrunc.checkStatus.latestRealFailure?.files, ["src/ok.js"]);
+
+    // 9d. apply_edits with benign 0-match filter verify (Select-String exit 1 + empty output) must NOT oscillate or create a check failure
+    const filterVerifySteps = [];
+    si = 1;
+    for (let k = 0; k < 2; k++) {
+      filterVerifySteps.push(
+        plannerTurn(si++, k * 15, [
+          { id: `fv${k}`, name: "mcp_agy-dart_fast_apply_edits", args: { edits: [{ path: "src/flt.js", hunks: [{ target: `a${k}`, replacement: `b${k}` }] }], verify: 'Select-String "TODO" src/flt.js' } }
+        ]),
+        toolResult(si++, `fv${k}`, 'Applied edits to 1 file(s):\n- src/flt.js: updated (1 match), lines +1\n\nVerify [FAIL (exit 1) in 15ms] `Select-String "TODO" src/flt.js`:\n')
+      );
+    }
+    const dFilterVerify = analyzeTranscriptCache(filterVerifySteps, { nowMs: T0_MS + 50000 });
+    assert.equal(dFilterVerify.loopWatch.editFailOscillations, 0);
+    assert.equal(dFilterVerify.checkStatus.latestCheck, null);
+
+    // 9e. apply_edits Verify [FAIL] error excerpt slices after Verify banner (does not grab "- src/error-handler.js: updated")
+    const excerptSteps = [
+      plannerTurn(1, 0, [
+        { id: "ex1", name: "mcp_agy-dart_fast_apply_edits", args: { edits: [{ path: "src/error-handler.js", hunks: [] }], verify: "npm run prefix:budget" } }
+      ]),
+      toolResult(2, "ex1", "Applied edits to 1 file(s):\n- src/error-handler.js: updated (1 match), lines +1\n\nVerify [FAIL (exit 1) in 50ms] `npm run prefix:budget`:\nBudget exceeded by 120 tokens")
+    ];
+    const dExcerpt = analyzeTranscriptCache(excerptSteps, { nowMs: T0_MS + 20000 });
+    assert.equal(dExcerpt.checkStatus.latestRealFailure?.firstErrorLine, "Budget exceeded by 120 tokens");
+    assert.equal(dExcerpt.checkStatus.latestRealFailure?.errorExcerpt, "Budget exceeded by 120 tokens");
+
+    // 9f. apply_edits Verify [TIMEOUT] with embedded real code error counts as fail, while pure timeout does not oscillate
+    const timeoutWithErrSteps = [];
+    si = 1;
+    for (let k = 0; k < 2; k++) {
+      timeoutWithErrSteps.push(
+        plannerTurn(si++, k * 20, [
+          { id: `te${k}`, name: "mcp_agy-dart_fast_apply_edits", args: { edits: [{ path: "src/to.js", hunks: [{ target: `a${k}`, replacement: `b${k}` }] }], verify: "npm test" } }
+        ]),
+        toolResult(si++, `te${k}`, `Applied edits to 1 file(s):\n- src/to.js: updated (1 match), lines +1\n\nVerify [TIMEOUT in 60000ms] \`npm test\`:\nAssertionError: hung after failure ${k}`)
+      );
+    }
+    const dTimeoutErr = analyzeTranscriptCache(timeoutWithErrSteps, { nowMs: T0_MS + 60000 });
+    assert.equal(dTimeoutErr.loopWatch.editFailOscillations, 2);
+    assert.equal(dTimeoutErr.checkStatus.latestRealFailure?.outcome, "fail");
+
+    // 9g. apply_edits with JSON-stringified edits array still extracts edited files properly
+    const jsonEditsSteps = [];
+    si = 1;
+    for (let k = 0; k < 2; k++) {
+      jsonEditsSteps.push(
+        plannerTurn(si++, k * 20, [
+          {
+            id: `je${k}`,
+            name: "mcp_agy-dart_fast_apply_edits",
+            args: { edits: JSON.stringify([{ path: "src/jsonstr.js", hunks: [{ target: `a${k}`, replacement: `b${k}` }] }]), verify: "npm test" }
+          }
+        ]),
+        toolResult(si++, `je${k}`, "Applied edits to 1 file(s):\n- src/jsonstr.js: updated (1 match), lines +1\n\nVerify [FAIL (exit 1) in 50ms] `npm test`:\nAssertionError: broke")
+      );
+    }
+    const dJsonEdits = analyzeTranscriptCache(jsonEditsSteps, { nowMs: T0_MS + 60000 });
+    assert.equal(dJsonEdits.loopWatch.editFailOscillations, 2);
+    assert.deepEqual(dJsonEdits.loopWatch.oscillatingFiles, ["src/jsonstr.js"]);
+
+    // 9h. Timed-out or plain-text-failed edit_file / apply_edits (without verify) must NOT enter pendingEditFiles
+    const timedOutEditSteps = [
+      plannerTurn(1, 0, [{ id: "e1", name: "edit_file", args: { Path: "src/timedout.js", Target: "a", Replacement: "b" } }]),
+      toolResult(2, "e1", "Command timed out after 60s", { timed_out: true }),
+      plannerTurn(3, 10, [{ id: "t1", name: "run_command", args: { CommandLine: "npm test" } }]),
+      toolResult(4, "t1", "Command exited with code 1.\n\nCommand output:\nAssertionError: fail 1", { status: "ERROR", exit_code: 1 }),
+      plannerTurn(5, 20, [{ id: "e2", name: "edit_file", args: { Path: "src/timedout.js", Target: "missing", Replacement: "c" } }]),
+      toolResult(6, "e2", "Target not found in src/timedout.js"),
+      plannerTurn(7, 30, [{ id: "e3", name: "mcp_agy-dart_fast_apply_edits", args: { edits: [{ path: "src/timedout.js", hunks: [{ target: "x", replacement: "y" }] }] } }]),
+      toolResult(8, "e3", "Command timed out after 60s", { timed_out: true }),
+      plannerTurn(9, 40, [{ id: "t2", name: "run_command", args: { CommandLine: "npm test" } }]),
+      toolResult(10, "t2", "Command exited with code 1.\n\nCommand output:\nAssertionError: fail 2", { status: "ERROR", exit_code: 1 })
+    ];
+    const dTimedOutEdit = analyzeTranscriptCache(timedOutEditSteps, { nowMs: T0_MS + 60000 });
+    assert.equal(dTimedOutEdit.loopWatch.editFailOscillations, 0, "Timed-out or plain-text-failed edits must not enter pendingEditFiles");
+    assert.deepEqual(dTimedOutEdit.loopWatch.oscillatingFiles, []);
   }
 });

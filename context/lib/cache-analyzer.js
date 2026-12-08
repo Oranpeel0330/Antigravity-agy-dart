@@ -2451,6 +2451,376 @@ function isStepFailureResult(step, bareTool = "", scanCtx = null, precomputed = 
   return false;
 }
 
+function extractApplyEditsVerifyCommand(args) {
+  if (!args || typeof args !== "object" || !args.verify) return "";
+  return unwrapQuotedWrapperArg(
+    typeof args.verify === "string" ? args.verify : String(args.verify?.command ?? "")
+  ).trim();
+}
+
+function parseApplyEditsList(rawEdits) {
+  if (Array.isArray(rawEdits)) return rawEdits;
+  if (typeof rawEdits === "string") {
+    const trimmed = rawEdits.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+  }
+  return [];
+}
+
+const APPLY_EDITS_ABORT_NO_WRITE_RE =
+  /^\s*(?:(?:Atomic edit aborted|Edit aborted|Validation failed)\s*\(0 files modified\)|Write failed \(changes rolled back\)|(?:Dry run validated|Partial dry-run)\b|Encountered error in step execution|Tool error \(|Error(?:\s*\[[A-Z0-9_]+\])?:)/i;
+const APPLY_EDITS_PARTIAL_ROLLBACK_RE =
+  /^\s*(?:Partial rollback\b|Write failed \(partial rollback failed for:)/i;
+const APPLY_EDITS_PARTIAL_APPLIED_RE = /^\s*Partial edit applied\b/i;
+const SINGLE_FILE_EDIT_PLAIN_ERROR_RE =
+  /^\s*(?:Error(?:\s*\[[A-Z0-9_]+\])?:|Failed to\s+(?:edit|write|replace|update|create)\b|no edits were applied\b|no replacement was performed\b|target(?:\s+(?:text|content|string))?\s+(?:was\s+)?not found\b)/i;
+
+function stripLeadingHarnessMeta(rawText) {
+  if (!rawText || typeof rawText !== "string") return "";
+  const lines = rawText.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  let idx = 0;
+  while (idx < lines.length) {
+    const trimmed = lines[idx].trim();
+    if (
+      !trimmed ||
+      /^(?:Created At|Completed At):\s+/i.test(trimmed) ||
+      /^A pre-tool hook changed the arguments of this tool call before it ran\b/i.test(trimmed)
+    ) {
+      idx += 1;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(idx).join("\n");
+}
+
+function extractApplyEditsPartialAppliedPaths(rawText, effArgs, candidateEditedPaths, options) {
+  if (!rawText) {
+    return candidateEditedPaths;
+  }
+  const appliedBlockMatch = rawText.match(/(?:^|\n)Applied:\r?\n([\s\S]*?)(\r?\n\s*Failed\b|\r?\n\s*Verify\b|$)/i);
+  if (!appliedBlockMatch) {
+    return candidateEditedPaths;
+  }
+  const appliedBody = appliedBlockMatch[1];
+  const reachedNextSection = Boolean(appliedBlockMatch[2]);
+  if (
+    /\.\.\.\s*\[truncated/i.test(appliedBody) ||
+    (!reachedNextSection &&
+      (/\.\.\.\s*\[truncated/i.test(rawText) || /The tool's output was truncated/i.test(rawText)))
+  ) {
+    return candidateEditedPaths;
+  }
+  const baseCwd = effArgs?.cwd || "";
+  const wsCwd = options?.workspaceCwd || "";
+  const candidateSet = new Set(candidateEditedPaths);
+  const out = [];
+  const seen = new Set();
+  for (const line of appliedBody.split(/\r?\n/)) {
+    const m = line.match(/^\s*-\s+(.+?):\s+(?:created|updated\b)/i);
+    if (!m) continue;
+    const rawRel = m[1];
+    let resolved = normPath(rawRel, baseCwd);
+    if (resolved && !candidateSet.has(resolved)) {
+      const wsResolved = wsCwd && !baseCwd ? normPath(rawRel, wsCwd) : "";
+      if (wsResolved && candidateSet.has(wsResolved)) {
+        resolved = wsResolved;
+      } else {
+        const overlapping = candidateEditedPaths.filter((cand) => normalizedPathsOverlap(resolved, cand));
+        if (overlapping.length === 1) {
+          resolved = overlapping[0];
+        }
+      }
+    }
+    if (resolved && !seen.has(resolved) && !isEphemeralNonProjectPath(resolved, null, options)) {
+      seen.add(resolved);
+      out.push(resolved);
+    }
+  }
+  return out;
+}
+
+function extractApplyEditsPartialRollbackPaths(rawText, effArgs, options) {
+  const firstLine = String(rawText || "").trimStart().split(/\r?\n/, 1)[0];
+  if (!/^Partial rollback\s+\{/i.test(firstLine)) return [];
+  let receipt = null;
+  try {
+    receipt = JSON.parse(firstLine.slice("Partial rollback ".length));
+  } catch {
+    return [];
+  }
+  const edits = parseApplyEditsList(effArgs?.edits);
+  if (!receipt || !Array.isArray(receipt.changed) || edits.length === 0) return [];
+  const baseCwd = typeof receipt.cwd === "string" && receipt.cwd ? receipt.cwd : effArgs?.cwd || "";
+  const out = [];
+  const seen = new Set();
+  for (const idx of receipt.changed) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= edits.length) continue;
+    const rawPath = edits[idx]?.path;
+    if (!rawPath) continue;
+    const p = normPath(rawPath, baseCwd);
+    if (p && !seen.has(p) && !isEphemeralNonProjectPath(p, null, options)) {
+      seen.add(p);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+function extractApplyEditsVerifyBody(bodyText, verifyMatch) {
+  if (!verifyMatch) return null;
+  const afterBracket = bodyText.slice((verifyMatch.index || 0) + verifyMatch[0].length);
+  const nlIdx = afterBracket.indexOf("\n");
+  const bannerRest = nlIdx >= 0 ? afterBracket.slice(0, nlIdx) : afterBracket;
+  const afterNewline = nlIdx >= 0 ? afterBracket.slice(nlIdx + 1) : "";
+  let inlineAfterColon = "";
+  const backtickColon = bannerRest.match(/^\s*`[^`]*`\s*:\s*(.*)$/);
+  if (backtickColon) {
+    inlineAfterColon = backtickColon[1].trim();
+  } else if (/^\s*:/.test(bannerRest)) {
+    inlineAfterColon = bannerRest.replace(/^\s*:\s*/, "").trim();
+  }
+  return [inlineAfterColon, afterNewline].filter(Boolean).join("\n").trim();
+}
+
+function evaluateApplyEditsResult({
+  resultStep,
+  effArgs = null,
+  candidateEditedPaths = [],
+  options = {},
+  hasVerify = false,
+  isFailed = false,
+  isTimeoutOnly = false
+}) {
+  if (!resultStep || typeof resultStep !== "object") {
+    return {
+      appliedPaths: candidateEditedPaths,
+      editApplied: candidateEditedPaths.length > 0,
+      editPhaseFailed: false,
+      verifyRan: false,
+      verifyStatus: "none",
+      verifyExitCode: null,
+      verifyBody: null
+    };
+  }
+  const rawText = typeof resultStep.content === "string" ? resultStep.content : "";
+  const bodyText = stripLeadingHarnessMeta(rawText);
+  const explicitRawCode = resultStep.exit_code ?? resultStep.exitCode;
+  const explicitCode =
+    typeof explicitRawCode === "number" && Number.isFinite(explicitRawCode) ? explicitRawCode : null;
+
+  // Complete edit-phase abort, host/validation error, or dry-run (0 files modified) -> never ran verify
+  if (APPLY_EDITS_ABORT_NO_WRITE_RE.test(bodyText)) {
+    const isDryRunBanner = /^\s*Dry run validated\b/i.test(bodyText);
+    return {
+      appliedPaths: [],
+      editApplied: false,
+      editPhaseFailed: !isDryRunBanner,
+      verifyRan: false,
+      verifyStatus: "not_run",
+      verifyExitCode: null,
+      verifyBody: null
+    };
+  }
+
+  // Commit rollback failure -> verify never ran
+  if (APPLY_EDITS_PARTIAL_ROLLBACK_RE.test(bodyText)) {
+    const changed = extractApplyEditsPartialRollbackPaths(bodyText, effArgs, options);
+    return {
+      appliedPaths: changed,
+      editApplied: changed.length > 0,
+      editPhaseFailed: true,
+      verifyRan: false,
+      verifyStatus: "not_run",
+      verifyExitCode: null,
+      verifyBody: null
+    };
+  }
+
+  const isPartialApplied = APPLY_EDITS_PARTIAL_APPLIED_RE.test(bodyText);
+  const appliedPaths = isPartialApplied
+    ? extractApplyEditsPartialAppliedPaths(bodyText, effArgs, candidateEditedPaths, options)
+    : candidateEditedPaths;
+  const verifySkippedBanner =
+    isPartialApplied && /(?:^|\n)Verify skipped because failed file\(s\) remain\b/i.test(bodyText);
+
+  // Match the FIRST Verify [...] banner so echoed stdout (e.g. test fixtures quoting "Verify [FAIL") cannot override Verify [PASS]
+  const firstVerifyMatch = verifySkippedBanner
+    ? null
+    : bodyText.match(/(?:^|\n)Verify\s*\[(NOT RUN:|PASS\b|FAIL\b|TIMEOUT\b)([^\]]*)\]/i);
+  const verifyTag = firstVerifyMatch ? firstVerifyMatch[1].toUpperCase() : "";
+  const verifyMeta = firstVerifyMatch ? firstVerifyMatch[2] || "" : "";
+  const hasExplicitVerifyResult = verifyTag === "PASS" || verifyTag === "FAIL" || verifyTag === "TIMEOUT";
+
+  if (isPartialApplied && (!hasVerify || verifySkippedBanner || !hasExplicitVerifyResult)) {
+    return {
+      appliedPaths,
+      editApplied: appliedPaths.length > 0,
+      editPhaseFailed: true,
+      verifyRan: false,
+      verifyStatus: "not_run",
+      verifyExitCode: null,
+      verifyBody: null
+    };
+  }
+
+  if (verifyTag === "NOT RUN:") {
+    const hasAppliedBanner = /(?:^|\n)Applied edits to\b/i.test(bodyText);
+    const stepExplicitError =
+      resultStep.status === "ERROR" || resultStep.is_error === true || resultStep.isError === true;
+    const didApply = hasAppliedBanner || (!stepExplicitError && !isFailed);
+    return {
+      appliedPaths: didApply ? appliedPaths : [],
+      editApplied: didApply && appliedPaths.length > 0,
+      editPhaseFailed: !didApply,
+      verifyRan: false,
+      verifyStatus: "not_run",
+      verifyExitCode: null,
+      verifyBody: null
+    };
+  }
+
+  if (verifyTag === "FAIL") {
+    const codeMatch = verifyMeta.match(/\bexit\s+(\d+)/i);
+    const parsedCode = codeMatch ? Number(codeMatch[1]) : null;
+    const verifyExitCode =
+      typeof parsedCode === "number" && parsedCode > 0
+        ? parsedCode
+        : typeof explicitCode === "number" && explicitCode > 0
+          ? explicitCode
+          : 1;
+    const verifyBody = extractApplyEditsVerifyBody(bodyText, firstVerifyMatch);
+    const verifyCmd = hasVerify ? extractApplyEditsVerifyCommand(effArgs) : "";
+    if (hasVerify && verifyCmd && isZeroMatchFilterExit(verifyCmd, verifyBody || "", verifyExitCode)) {
+      return {
+        appliedPaths,
+        editApplied: appliedPaths.length > 0,
+        editPhaseFailed: isPartialApplied,
+        verifyRan: false,
+        verifyStatus: "neutral",
+        verifyExitCode: null,
+        verifyBody: null
+      };
+    }
+    return {
+      appliedPaths,
+      editApplied: appliedPaths.length > 0,
+      editPhaseFailed: isPartialApplied,
+      verifyRan: hasVerify,
+      verifyStatus: hasVerify ? "fail" : "none",
+      verifyExitCode: hasVerify ? verifyExitCode : null,
+      verifyBody
+    };
+  }
+
+  if (verifyTag === "TIMEOUT") {
+    const verifyBody = extractApplyEditsVerifyBody(bodyText, firstVerifyMatch);
+    const hasRealErr = hasRealCodeErrorOutput(verifyBody || "");
+    return {
+      appliedPaths,
+      editApplied: appliedPaths.length > 0,
+      editPhaseFailed: isPartialApplied,
+      verifyRan: hasVerify,
+      verifyStatus: hasVerify ? (hasRealErr ? "fail" : "timeout") : "none",
+      verifyExitCode: hasVerify
+        ? hasRealErr
+          ? typeof explicitCode === "number" && explicitCode > 0
+            ? explicitCode
+            : 1
+          : explicitCode === 124
+            ? 124
+            : null
+        : null,
+      verifyBody
+    };
+  }
+
+  if (verifyTag === "PASS") {
+    return {
+      appliedPaths,
+      editApplied: appliedPaths.length > 0,
+      editPhaseFailed: isPartialApplied,
+      verifyRan: hasVerify,
+      verifyStatus: hasVerify ? "pass" : "none",
+      verifyExitCode: hasVerify ? 0 : null,
+      verifyBody: extractApplyEditsVerifyBody(bodyText, firstVerifyMatch)
+    };
+  }
+
+  const hasAppliedBanner = /(?:^|\n)Applied edits to\b/i.test(bodyText);
+  if (!hasAppliedBanner && isFailed) {
+    return {
+      appliedPaths: [],
+      editApplied: false,
+      editPhaseFailed: true,
+      verifyRan: false,
+      verifyStatus: "not_run",
+      verifyExitCode: null,
+      verifyBody: null
+    };
+  }
+
+  if (!hasVerify) {
+    if (!hasAppliedBanner && isTimeoutOnly) {
+      return {
+        appliedPaths: [],
+        editApplied: false,
+        editPhaseFailed: true,
+        verifyRan: false,
+        verifyStatus: "none",
+        verifyExitCode: null,
+        verifyBody: null
+      };
+    }
+    return {
+      appliedPaths,
+      editApplied: appliedPaths.length > 0,
+      editPhaseFailed: false,
+      verifyRan: false,
+      verifyStatus: "none",
+      verifyExitCode: null,
+      verifyBody: null
+    };
+  }
+
+  if (isFailed) {
+    return {
+      appliedPaths,
+      editApplied: appliedPaths.length > 0,
+      editPhaseFailed: false,
+      verifyRan: true,
+      verifyStatus: "fail",
+      verifyExitCode: typeof explicitCode === "number" && explicitCode > 0 ? explicitCode : 1,
+      verifyBody: null
+    };
+  }
+  if (isTimeoutOnly) {
+    return {
+      appliedPaths,
+      editApplied: appliedPaths.length > 0,
+      editPhaseFailed: false,
+      verifyRan: true,
+      verifyStatus: "timeout",
+      verifyExitCode: explicitCode === 124 ? 124 : null,
+      verifyBody: null
+    };
+  }
+  return {
+    appliedPaths,
+    editApplied: appliedPaths.length > 0,
+    editPhaseFailed: false,
+    verifyRan: true,
+    verifyStatus: "pass",
+    verifyExitCode: 0,
+    verifyBody: null
+  };
+}
+
 function extractCallEditPaths(call, options = {}) {
   const { bareTool, args } = unwrapEffectiveTool(call);
   const paths = [];
@@ -2463,14 +2833,13 @@ function extractCallEditPaths(call, options = {}) {
   ) {
     const p = normPath(args.Path ?? args.path ?? args.TargetFile ?? args.targetFile ?? args.filePath ?? args.AbsolutePath);
     if (p && !isEphemeralNonProjectPath(p, args, options)) paths.push(p);
-  } else if ((bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(bareTool)) && !args.dryRun) {
+  } else if ((bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(bareTool)) && !isTruthyBooleanArg(args.dryRun)) {
     const baseCwd = args.cwd || "";
-    if (Array.isArray(args.edits)) {
-      for (const e of args.edits) {
-        if (e && e.path) {
-          const p = normPath(e.path, baseCwd);
-          if (p && !isEphemeralNonProjectPath(p, null, options)) paths.push(p);
-        }
+    const edits = parseApplyEditsList(args.edits);
+    for (const e of edits) {
+      if (e && e.path) {
+        const p = normPath(e.path, baseCwd);
+        if (p && !isEphemeralNonProjectPath(p, null, options)) paths.push(p);
       }
     }
   }
@@ -2486,7 +2855,12 @@ function isCheckOrVerifyCall(call) {
     const cmdStr = unwrapQuotedWrapperArg(String(args.CommandLine ?? args.commandLine ?? args.command ?? ""));
     return isRealVerifyCommand(cmdStr);
   }
-  if ((bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(bareTool)) && args && args.verify) {
+  if (
+    (bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(bareTool)) &&
+    args &&
+    !isTruthyBooleanArg(args.dryRun) &&
+    Boolean(extractApplyEditsVerifyCommand(args))
+  ) {
     return true;
   }
   return false;
@@ -3622,6 +3996,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           stale: true,
           staleReason: coveringStaleReason
         });
+        flushDeferredBgPassIfReady(task.launchEditEpoch);
         return;
       }
       recordCheckOutcome({
@@ -3684,21 +4059,24 @@ export function analyzeTranscriptCache(steps, options = {}) {
           stale: true,
           staleReason: coveringStaleReason
         });
-      } else {
-        recordCheckOutcome({
-          outcome: "fail",
-          kind: taskKind,
-          name: taskName,
-          command: task.cmdStr,
-          exitCode,
-          body: bodyText,
-          files: task.filesAtLaunch,
-          editEpoch: task.launchEditEpoch,
-          launchStep: task.launchStep,
-          stepIndex: failStepMark,
-          at: stepAt
-        });
+        if (task.canConverge) {
+          flushDeferredBgPassIfReady(task.launchEditEpoch);
+        }
+        return;
       }
+      recordCheckOutcome({
+        outcome: "fail",
+        kind: taskKind,
+        name: taskName,
+        command: task.cmdStr,
+        exitCode,
+        body: bodyText,
+        files: task.filesAtLaunch,
+        editEpoch: task.launchEditEpoch,
+        launchStep: task.launchStep,
+        stepIndex: failStepMark,
+        at: stepAt
+      });
       epochBgFailedStep.set(
         task.launchEditEpoch,
         Math.max(epochBgFailedStep.get(task.launchEditEpoch) ?? -1, failStepMark)
@@ -4253,14 +4631,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
           desc.bareTool === "run_command"
             ? unwrapQuotedWrapperArg(String(eff.args?.CommandLine ?? eff.args?.commandLine ?? eff.args?.command ?? ""))
             : "";
-        const verifyCmdStr =
-          desc.bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(desc.bareTool)
-            ? unwrapQuotedWrapperArg(
-                typeof eff.args?.verify === "string"
-                  ? eff.args.verify
-                  : String(eff.args?.verify?.command ?? "")
-              )
-            : "";
+        const isApplyEditsCall =
+          desc.bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(desc.bareTool);
+        const verifyCmdStr = isApplyEditsCall ? extractApplyEditsVerifyCommand(eff.args) : "";
         const isDaemon = isTruthyBooleanArg(eff.args?.IsDaemon ?? eff.args?.isDaemon);
         const matchedResult = (callIdKey && resultByCallId.get(callIdKey)) || followingResults[callIdx];
         const callCanceled = matchedResult ? memoIsStepCanceled(matchedResult, desc.bareTool) : false;
@@ -4283,14 +4656,44 @@ export function analyzeTranscriptCache(steps, options = {}) {
             matchedResult.exit_code ?? matchedResult.exitCode
           );
         const edited = extractCallEditPaths(call, options);
+        const applyEditsEval =
+          isApplyEditsCall && matchedResult && !callCanceled && !callIsBgLaunch
+            ? evaluateApplyEditsResult({
+                resultStep: matchedResult,
+                effArgs: eff.args,
+                candidateEditedPaths: edited,
+                options,
+                hasVerify: isCheckCall,
+                isFailed: memoIsStepFailure(matchedResult, desc.bareTool),
+                isTimeoutOnly: memoIsStepTimeoutOnly(matchedResult, desc.bareTool)
+              })
+            : null;
         if (!stepIsSubagent && !isTurnAborted && !callCanceled && edited.length > 0) {
-          for (const ep of edited) {
-            turnEditedFiles.push(ep);
-            sessionEditedFiles.add(ep);
+          if (isApplyEditsCall && applyEditsEval) {
+            if (applyEditsEval.appliedPaths.length > 0) {
+              for (const ep of applyEditsEval.appliedPaths) {
+                turnEditedFiles.push(ep);
+                sessionEditedFiles.add(ep);
+              }
+              if (applyEditsEval.editApplied) editEpoch += 1;
+            }
+          } else {
+            const editCallFailed =
+              !matchedResult || callIsBgLaunch
+                ? false
+                : memoIsStepFailure(matchedResult, desc.bareTool) ||
+                  memoIsStepTimeoutOnly(matchedResult, desc.bareTool) ||
+                  SINGLE_FILE_EDIT_PLAIN_ERROR_RE.test(
+                    stripLeadingHarnessMeta(typeof matchedResult.content === "string" ? matchedResult.content : "")
+                  );
+            if (!editCallFailed) {
+              for (const ep of edited) {
+                turnEditedFiles.push(ep);
+                sessionEditedFiles.add(ep);
+              }
+              editEpoch += 1;
+            }
           }
-          const editCallFailed =
-            !matchedResult || callIsBgLaunch ? false : memoIsStepFailure(matchedResult, desc.bareTool);
-          if (!editCallFailed) editEpoch += 1;
         }
         preparedCalls.push({
           call,
@@ -4301,6 +4704,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
           callIdKey,
           isCheckCall,
           isRunChecks,
+          isApplyEditsCall,
+          applyEditsEval,
           isManageTask,
           cmdStr,
           verifyCmdStr,
@@ -4357,6 +4762,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
           callIdKey,
           isCheckCall,
           isRunChecks,
+          isApplyEditsCall,
+          applyEditsEval,
           isManageTask,
           cmdStr,
           verifyCmdStr,
@@ -4405,6 +4812,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
           isDaemon,
           isCheckCall,
           isRunChecks,
+          isApplyEditsCall,
+          applyEditsEval,
           isManageTask,
           matchedResult,
           runChecksEval,
@@ -4421,7 +4830,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
             ? false
             : runChecksEval && runChecksEval.recognized
               ? runChecksEval.outcome === "fail"
-              : memoIsStepFailure(matchedResult, desc.bareTool);
+              : applyEditsEval
+                ? applyEditsEval.editPhaseFailed || applyEditsEval.verifyStatus === "fail"
+                : memoIsStepFailure(matchedResult, desc.bareTool);
         const resultBytes =
           matchedResult &&
           Number.isFinite(matchedResult._origContentBytes) &&
@@ -4449,7 +4860,11 @@ export function analyzeTranscriptCache(steps, options = {}) {
                   turnLaunchedBgChecks.push({ taskId: bgTaskId, cmdStr });
                 }
               }
-            } else if (!callIsZeroMatchFilter && !(runChecksEval && runChecksEval.recognized && runChecksEval.outcome === "neutral")) {
+            } else if (
+              !callIsZeroMatchFilter &&
+              !(runChecksEval && runChecksEval.recognized && runChecksEval.outcome === "neutral") &&
+              !(applyEditsEval && !applyEditsEval.verifyRan)
+            ) {
               turnRanSyncCheck = true;
             }
           }
@@ -4493,6 +4908,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
             Boolean(matchedResult) &&
             !callFailed &&
             !callIsBgLaunch &&
+            (!applyEditsEval || applyEditsEval.verifyStatus === "pass") &&
             editEpoch > 0 &&
             editEpoch > (lastPassCheckEpoch.get(desc.fingerprint) ?? 0)
           ) {
@@ -4562,9 +4978,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
       const hasActiveToolCalls = callBareTools.some((t) => t && t !== "finish");
       inToolLoop = !isTurnAborted && (hasActiveToolCalls || followingResults.length > 0);
       if (!isTurnAborted) {
-        const failedResults = [];
+        const checkFailedResults = [];
         const turnCheckEvents = [];
-        let turnTimedOutOnly = false;
+        let turnCheckTimedOutOnly = false;
         let turnHasConvergingPass = false;
         for (let rIdx = 0; rIdx < followingResults.length; rIdx++) {
           const r = followingResults[rIdx];
@@ -4626,9 +5042,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
                 }
               }
               if (rc.outcome === "fail") {
-                failedResults.push({ ...r, content: rc.profileContent || rText });
+                checkFailedResults.push({ ...r, content: rc.profileContent || rText });
               } else if (rc.outcome === "timeout_only") {
-                turnTimedOutOnly = true;
+                turnCheckTimedOutOnly = true;
               } else if (rc.outcome === "pass") {
                 turnHasConvergingPass = true;
                 if ((rc.headerFailedCount ?? 0) === 0) {
@@ -4647,71 +5063,112 @@ export function analyzeTranscriptCache(steps, options = {}) {
               continue;
             }
           }
-          const isApplyEditsCall = bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(bareTool);
-          const checkCmdForEvent =
-            bareTool === "run_command"
-              ? info?.cmdStr || ""
-              : isApplyEditsCall
-                ? info?.verifyCmdStr || ""
-                : "";
+          const isApplyEditsCall =
+            Boolean(info?.isApplyEditsCall) ||
+            bareTool === "apply_edits" ||
+            /(?:^|_)apply_edits$/.test(bareTool);
+          if (isApplyEditsCall) {
+            if (!info?.isCheckCall) {
+              continue;
+            }
+            const ae =
+              info.applyEditsEval && info.matchedResult === r
+                ? info.applyEditsEval
+                : evaluateApplyEditsResult({
+                    resultStep: r,
+                    effArgs: info.args,
+                    candidateEditedPaths: [],
+                    options,
+                    hasVerify: true,
+                    isFailed: memoIsStepFailure(r, bareTool),
+                    isTimeoutOnly: memoIsStepTimeoutOnly(r, bareTool)
+                  });
+            if (!ae.verifyRan) {
+              continue;
+            }
+            const verifyCmd = info.verifyCmdStr || "";
+            const effectiveVerifyBody = ae.verifyBody !== null && ae.verifyBody !== undefined ? ae.verifyBody : rText;
+            if (ae.verifyStatus === "fail") {
+              checkFailedResults.push(
+                effectiveVerifyBody === rText ? r : { ...r, content: effectiveVerifyBody }
+              );
+              turnCheckEvents.push({
+                outcome: "fail",
+                kind: classifyCheckKind("", verifyCmd),
+                name: formatCheckDisplayName("", verifyCmd),
+                command: verifyCmd,
+                exitCode: typeof ae.verifyExitCode === "number" && ae.verifyExitCode > 0 ? ae.verifyExitCode : 1,
+                body: effectiveVerifyBody
+              });
+            } else if (ae.verifyStatus === "timeout") {
+              turnCheckTimedOutOnly = true;
+              turnCheckEvents.push({
+                outcome: "timeout",
+                kind: classifyCheckKind("", verifyCmd),
+                name: formatCheckDisplayName("", verifyCmd),
+                command: verifyCmd,
+                exitCode: ae.verifyExitCode === 124 ? 124 : null,
+                body: effectiveVerifyBody
+              });
+            } else if (ae.verifyStatus === "pass") {
+              if (!verifyCmd || !isNonConvergingPassCommand(verifyCmd)) {
+                turnHasConvergingPass = true;
+                if (verifyCmd) {
+                  turnCheckEvents.push({
+                    outcome: "pass",
+                    kind: classifyCheckKind("", verifyCmd),
+                    name: formatCheckDisplayName("", verifyCmd),
+                    command: verifyCmd,
+                    exitCode: 0,
+                    body: effectiveVerifyBody
+                  });
+                }
+              }
+            }
+            continue;
+          }
+          if (!info?.isCheckCall) {
+            continue;
+          }
+          const checkCmdForEvent = bareTool === "run_command" ? info?.cmdStr || "" : "";
           const checkCode =
             typeof (r?.exit_code ?? r?.exitCode) === "number"
               ? (r?.exit_code ?? r?.exitCode)
               : getStepScanCtx(r).getHeaderExitCode();
           if (memoIsStepFailure(r, bareTool)) {
-            failedResults.push(r);
-            if (info?.isCheckCall) {
-              turnCheckEvents.push({
-                outcome: "fail",
-                kind: classifyCheckKind("", checkCmdForEvent),
-                name: formatCheckDisplayName("", checkCmdForEvent),
-                command: checkCmdForEvent,
-                exitCode: typeof checkCode === "number" && checkCode > 0 ? checkCode : 1,
-                body: rText
-              });
-            }
+            checkFailedResults.push(r);
+            turnCheckEvents.push({
+              outcome: "fail",
+              kind: classifyCheckKind("", checkCmdForEvent),
+              name: formatCheckDisplayName("", checkCmdForEvent),
+              command: checkCmdForEvent,
+              exitCode: typeof checkCode === "number" && checkCode > 0 ? checkCode : 1,
+              body: rText
+            });
           } else if (memoIsStepTimeoutOnly(r, bareTool)) {
-            turnTimedOutOnly = true;
-            if (info?.isCheckCall) {
+            turnCheckTimedOutOnly = true;
+            turnCheckEvents.push({
+              outcome: "timeout",
+              kind: classifyCheckKind("", checkCmdForEvent),
+              name: formatCheckDisplayName("", checkCmdForEvent),
+              command: checkCmdForEvent,
+              exitCode: checkCode === 124 ? 124 : null,
+              body: rText
+            });
+          } else if (bareTool === "run_command") {
+            if (isConvergingVerifyCommand(info.cmdStr)) {
+              turnHasConvergingPass = true;
               turnCheckEvents.push({
-                outcome: "timeout",
-                kind: classifyCheckKind("", checkCmdForEvent),
-                name: formatCheckDisplayName("", checkCmdForEvent),
-                command: checkCmdForEvent,
-                exitCode: checkCode === 124 ? 124 : null,
+                outcome: "pass",
+                kind: classifyCheckKind("", info.cmdStr),
+                name: formatCheckDisplayName("", info.cmdStr),
+                command: info.cmdStr,
+                exitCode: 0,
                 body: rText
               });
             }
-          } else if (info?.isCheckCall) {
-            if (bareTool === "run_command") {
-              if (isConvergingVerifyCommand(info.cmdStr)) {
-                turnHasConvergingPass = true;
-                turnCheckEvents.push({
-                  outcome: "pass",
-                  kind: classifyCheckKind("", info.cmdStr),
-                  name: formatCheckDisplayName("", info.cmdStr),
-                  command: info.cmdStr,
-                  exitCode: 0,
-                  body: rText
-                });
-              }
-            } else if (isApplyEditsCall) {
-              if (!info.verifyCmdStr || !isNonConvergingPassCommand(info.verifyCmdStr)) {
-                turnHasConvergingPass = true;
-                if (info.verifyCmdStr) {
-                  turnCheckEvents.push({
-                    outcome: "pass",
-                    kind: classifyCheckKind("", info.verifyCmdStr),
-                    name: formatCheckDisplayName("", info.verifyCmdStr),
-                    command: info.verifyCmdStr,
-                    exitCode: 0,
-                    body: rText
-                  });
-                }
-              }
-            } else {
-              turnHasConvergingPass = true;
-            }
+          } else {
+            turnHasConvergingPass = true;
           }
         }
         if (turnCheckEvents.length > 0) {
@@ -4742,11 +5199,11 @@ export function analyzeTranscriptCache(steps, options = {}) {
             });
           }
         }
-        const turnFailed = failedResults.length > 0;
+        const turnCheckFailed = checkFailedResults.length > 0;
         const turnPassLeavesSameKindFailure =
           turnHasConvergingPass &&
-          !turnFailed &&
-          !turnTimedOutOnly &&
+          !turnCheckFailed &&
+          !turnCheckTimedOutOnly &&
           turnCheckEvents.length > 0 &&
           turnCheckEvents.every((ev) => ev.outcome === "pass") &&
           Array.from(checkSlots.values()).some((slot) => {
@@ -4776,14 +5233,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
             });
           }
         }
-        if (turnEditedFiles.length > 0 && turnFailed) {
-          recordFileFailureCycle(turnEditedFiles, failedResults, editEpoch, i);
+        if (turnEditedFiles.length > 0 && turnCheckFailed) {
+          recordFileFailureCycle(turnEditedFiles, checkFailedResults, editEpoch, i);
           pendingEditFiles.clear();
         } else if (
           turnEditedFiles.length > 0 &&
           turnHasConvergingPass &&
-          !turnFailed &&
-          !turnTimedOutOnly &&
+          !turnCheckFailed &&
+          !turnCheckTimedOutOnly &&
           !turnPassLeavesSameKindFailure &&
           followingResults.length > 0
         ) {
@@ -4803,17 +5260,17 @@ export function analyzeTranscriptCache(steps, options = {}) {
             pendingEditFiles.add(f);
             fileLastEditEpoch.set(f, editEpoch);
           }
-        } else if (turnRanSyncCheck && turnFailed) {
+        } else if (turnRanSyncCheck && turnCheckFailed) {
           epochBgFailedStep.set(editEpoch, Math.max(epochBgFailedStep.get(editEpoch) ?? -1, i));
           deferredBgPasses.delete(editEpoch);
           if (pendingEditFiles.size > 0) {
-            recordFileFailureCycle(pendingEditFiles, failedResults, editEpoch, i);
+            recordFileFailureCycle(pendingEditFiles, checkFailedResults, editEpoch, i);
             pendingEditFiles.clear();
           }
         } else if (
           turnHasConvergingPass &&
-          !turnFailed &&
-          !turnTimedOutOnly &&
+          !turnCheckFailed &&
+          !turnCheckTimedOutOnly &&
           !turnPassLeavesSameKindFailure &&
           followingResults.length > 0
         ) {
