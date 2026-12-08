@@ -3,6 +3,9 @@
  * so fast/mcp-server.mjs does not eagerly load CLI filter rules or json-crusher.js.
  */
 export const MAX_CUSTOM_REGEX_LENGTH = 256;
+const SAFE_REGEX_CACHE_MAX = 512;
+const SAFE_REGEX_CACHE = new Map();
+
 /**
  * Defensive zero-dep ReDoS validator for user-provided project filter regexes.
  * Rejects nested quantifiers (e.g. (a+)+, ([a-z]+)*, (.*a){10}), ambiguous
@@ -15,6 +18,20 @@ export function isSafeRegex(source, flags = "i") {
   if (typeof flags !== "string" || !/^[dgimsuvy]*$/.test(flags)) {
     return false;
   }
+  const cacheKey = `${flags}\0${source}`;
+  const cached = SAFE_REGEX_CACHE.get(cacheKey);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const result = evaluateIsSafeRegex(source, flags);
+  if (SAFE_REGEX_CACHE.size >= SAFE_REGEX_CACHE_MAX) {
+    SAFE_REGEX_CACHE.delete(SAFE_REGEX_CACHE.keys().next().value);
+  }
+  SAFE_REGEX_CACHE.set(cacheKey, result);
+  return result;
+}
+
+function evaluateIsSafeRegex(source, flags) {
   const flagSet = new Set(flags);
   if (flagSet.size !== flags.length) return false;
   if (flagSet.has("u") && flagSet.has("v")) return false;

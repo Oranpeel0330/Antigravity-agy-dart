@@ -6789,9 +6789,25 @@ function readSlicesFromView(view, outlines, slices, baseCwd, maxChars, denySensi
       }
       const width = String(end).length;
       const snippet = [`--- L${start}-L${end} (of ${totalLines}) ---`];
-      for (let ln = start; ln <= end; ln++) {
-        const text = lines ? lines[ln - 1] ?? "" : view.lineText(rec, ln);
-        snippet.push(`${String(ln).padStart(width, " ")}: ${text}`);
+      if (lines) {
+        for (let ln = start; ln <= end; ln++) {
+          snippet.push(`${String(ln).padStart(width, " ")}: ${lines[ln - 1] ?? ""}`);
+        }
+      } else {
+        // Decode the requested contiguous range once instead of calling Buffer.utf8Slice per line.
+        const starts = rec.table.starts;
+        const rangeFrom = starts[start - 1];
+        let rangeTo = starts[end] - 1;
+        if (end < rec.table.count && rangeTo > rangeFrom && rec.buf[rangeTo - 1] === 13) rangeTo -= 1;
+        const chunk = rangeTo > rangeFrom ? rec.buf.utf8Slice(rangeFrom, rangeTo) : "";
+        let pos = 0;
+        for (let ln = start; ln <= end; ln++) {
+          let nl = chunk.indexOf("\n", pos);
+          let lineEnd = nl === -1 ? chunk.length : nl;
+          if (lineEnd > pos && chunk.charCodeAt(lineEnd - 1) === 13) lineEnd -= 1;
+          snippet.push(`${String(ln).padStart(width, " ")}: ${chunk.slice(pos, lineEnd)}`);
+          pos = nl === -1 ? chunk.length : nl + 1;
+        }
       }
       blocks.push(snippet.join("\n"));
       validRanges += 1;

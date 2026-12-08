@@ -441,21 +441,32 @@ function searchLinesUnchecked(ws, req) {
       let from = lineStarts[line - 1];
       let to = lineStarts[line] - 1;
       if (line < table.count && to > from && buf[to - 1] === 13) to -= 1;
+      const rawFrom = from;
       if (line === 1 && bomLen) from = bomLen;
-      let raw = buf.latin1Slice(from, to);
-      if (ignoreCase) raw = raw.toLowerCase();
       let all = true;
-      for (const needle of needles) {
-        if (!raw.includes(needle)) {
-          all = false;
-          break;
+      if (!ignoreCase) {
+        for (let ni = 0; ni < literalBytes.length; ni++) {
+          const nb = literalBytes[ni];
+          const at = buf.indexOf(nb, from);
+          if (at === -1 || at + nb.length > to) {
+            all = false;
+            break;
+          }
+        }
+      } else {
+        const raw = buf.latin1Slice(from, to).toLowerCase();
+        for (let ni = 0; ni < needles.length; ni++) {
+          if (!raw.includes(needles[ni])) {
+            all = false;
+            break;
+          }
         }
       }
       if (!all) continue;
       let start = -1;
       let end = -1;
       if (regex) {
-        const text = lineString(rec, line);
+        const text = buf.utf8Slice(usesRg && line === 1 ? from : rawFrom, to);
         if (uses && lineNeedsRipgrep(text, uses)) throw DELEGATE;
         const hit = regex.exec(text);
         if (!hit) {
