@@ -44,8 +44,15 @@ export function extractLineSlice(text, startLine = 1, endLine = null, baseStartL
 }
 
 const MAX_MYERS_D = 512;
-const MYERS_V = new Int32Array(2 * MAX_MYERS_D + 3);
-const MYERS_TRACE = new Int32Array(MAX_MYERS_D * MAX_MYERS_D);
+let myersV = null;
+let myersTrace = null;
+function getMyersArenas() {
+  if (!myersV) {
+    myersV = new Int32Array(2 * MAX_MYERS_D + 3);
+    myersTrace = new Int32Array(MAX_MYERS_D * MAX_MYERS_D);
+  }
+  return { v: myersV, trace: myersTrace };
+}
 
 /**
  * Intern string line arrays `a` and `b` into dense Int32Array line IDs so Myers
@@ -106,9 +113,8 @@ function myersDiff(a, b, maxD, maxWork) {
   let interned = false;
   const effMaxD = Math.min(maxD, MAX_MYERS_D);
   const offset = effMaxD + 1;
-  const v = MYERS_V;
+  const { v, trace } = getMyersArenas();
   v.fill(0, 0, 2 * effMaxD + 3);
-  const trace = MYERS_TRACE;
   let work = 0;
   let finalD = -1;
 
@@ -275,6 +281,33 @@ function extractHeadContextLines(str, sufStart, trimEnd, maxLines) {
   return lines;
 }
 
+function trimCanonicalLines(oldStr, newStr) {
+  const oldLines = splitTextLines(oldStr);
+  const newLines = splitTextLines(newStr);
+  let prefixLen = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefixLen < minLen && oldLines[prefixLen] === newLines[prefixLen]) prefixLen++;
+  if (prefixLen === oldLines.length && prefixLen === newLines.length) {
+    return { identical: true };
+  }
+  let suffixLen = 0;
+  const maxSuffix = Math.min(oldLines.length - prefixLen, newLines.length - prefixLen);
+  while (
+    suffixLen < maxSuffix &&
+    oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
+  ) {
+    suffixLen++;
+  }
+  return {
+    identical: false,
+    prefixLen,
+    aMid: oldLines.slice(prefixLen, oldLines.length - suffixLen),
+    bMid: newLines.slice(prefixLen, newLines.length - suffixLen),
+    prefixCtx: oldLines.slice(0, prefixLen),
+    suffixCtx: oldLines.slice(oldLines.length - suffixLen)
+  };
+}
+
 function trimCommonRawLines(oldStr, newStr) {
   const lenA = oldStr.length;
   const lenB = newStr.length;
@@ -289,33 +322,8 @@ function trimCommonRawLines(oldStr, newStr) {
     if (trimEndB > 0 && newStr.charCodeAt(trimEndB - 1) === 13) trimEndB--;
   }
 
-  // Delegate degenerate 0/1-line cases to canonical splitTextLines
   if (trimEndA === 0 || trimEndB === 0) {
-    const oldLines = splitTextLines(oldStr);
-    const newLines = splitTextLines(newStr);
-    let prefixLen = 0;
-    const minLen = Math.min(oldLines.length, newLines.length);
-    while (prefixLen < minLen && oldLines[prefixLen] === newLines[prefixLen]) prefixLen++;
-    if (prefixLen === oldLines.length && prefixLen === newLines.length) {
-      return { identical: true };
-    }
-    let suffixLen = 0;
-    const maxSuffix = Math.min(oldLines.length - prefixLen, newLines.length - prefixLen);
-    while (
-      suffixLen < maxSuffix &&
-      oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
-    ) {
-      suffixLen++;
-    }
-    return {
-      identical: false,
-      prefixLen,
-      suffixLen,
-      aMid: oldLines.slice(prefixLen, oldLines.length - suffixLen),
-      bMid: newLines.slice(prefixLen, newLines.length - suffixLen),
-      prefixCtx: oldLines.slice(0, prefixLen),
-      suffixCtx: oldLines.slice(oldLines.length - suffixLen)
-    };
+    return trimCanonicalLines(oldStr, newStr);
   }
 
   const minTrim = trimEndA < trimEndB ? trimEndA : trimEndB;
@@ -395,38 +403,12 @@ function trimCommonRawLines(oldStr, newStr) {
   }
 
   if (extraPref > 0 || extraSuf > 0) {
-    // Rare CRLF-vs-LF mismatch path: keep canonical behavior cleanly
-    const oldLines = splitTextLines(oldStr);
-    const newLines = splitTextLines(newStr);
-    let plen = 0;
-    const mlen = Math.min(oldLines.length, newLines.length);
-    while (plen < mlen && oldLines[plen] === newLines[plen]) plen++;
-    if (plen === oldLines.length && plen === newLines.length) {
-      return { identical: true };
-    }
-    let slen = 0;
-    const msuf = Math.min(oldLines.length - plen, newLines.length - plen);
-    while (
-      slen < msuf &&
-      oldLines[oldLines.length - 1 - slen] === newLines[newLines.length - 1 - slen]
-    ) {
-      slen++;
-    }
-    return {
-      identical: false,
-      prefixLen: plen,
-      suffixLen: slen,
-      aMid: oldLines.slice(plen, oldLines.length - slen),
-      bMid: newLines.slice(plen, newLines.length - slen),
-      prefixCtx: oldLines.slice(0, plen),
-      suffixCtx: oldLines.slice(oldLines.length - slen)
-    };
+    return trimCanonicalLines(oldStr, newStr);
   }
 
   return {
     identical: false,
     prefixLen,
-    suffixLen: s > 0 ? -1 : 0, // resolved lazily via extractHeadContextLines
     prefixEnd,
     sufStartA,
     trimEndA,

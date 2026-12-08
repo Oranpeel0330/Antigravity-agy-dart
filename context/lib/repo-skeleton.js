@@ -1144,6 +1144,7 @@ function cloneHotspotResult(entry) {
 }
 
 function shouldUseRepoWatcher() {
+  if (process.platform !== "win32") return false;
   if (process.env.AGY_DART_DISABLE_REPO_WATCH === "1") return false;
   if (process.env.NODE_TEST_CONTEXT && process.env.AGY_DART_REPO_WATCH !== "1") return false;
   return true;
@@ -1199,10 +1200,6 @@ function handleRepoWatchEvent(state, eventType, filename) {
   }
   const rel = String(filename).replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
   if (!rel || rel === ".") {
-    state.treeDirty = true;
-    return;
-  }
-  if (rel === ".antigravityignore") {
     state.treeDirty = true;
     return;
   }

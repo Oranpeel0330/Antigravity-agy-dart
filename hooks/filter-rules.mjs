@@ -2011,8 +2011,8 @@ function filterTestRunner(combined, exitCode, ctx) {
       else if (ch >= 128 && /\s/.test(combined[end - 1])) end--;
       else break;
     }
+    let lineText = null;
     let isNoise = false;
-    // Fast first-char dispatch for PASS_NOISE_RE: ✔(10004), ✓(10003), o/O(111/79), p/P(112/80), t/T(116/84), -(45), .(46)
     if (
       c === 10004 ||
       c === 10003 ||
@@ -2025,21 +2025,13 @@ function filterTestRunner(combined, exitCode, ctx) {
       c === 45 ||
       c === 46
     ) {
-      const lineText = combined.slice(pos, end);
+      lineText = combined.slice(pos, end);
       isNoise = PASS_NOISE_RE.test(lineText);
-      if (!isNoise) {
-        started = true;
-        emptyRun = 0;
-        kept.push(lineText);
-        if (nl === len) break;
-        pos = nl + 1;
-        continue;
-      }
     }
     if (!isNoise) {
       started = true;
       emptyRun = 0;
-      kept.push(combined.slice(pos, end));
+      kept.push(lineText ?? combined.slice(pos, end));
     }
     if (nl === len) break;
     pos = nl + 1;
@@ -2048,6 +2040,16 @@ function filterTestRunner(combined, exitCode, ctx) {
   if (kept.length === 0) return combined;
   kept[0] = kept[0].trimStart();
   return kept.join("\n");
+}
+
+function startsLikeJson(str) {
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12) continue;
+    if (c >= 128 && /\s/.test(str[i])) continue;
+    return c === 123 || c === 91;
+  }
+  return false;
 }
 
 const BUILD_MILESTONE = /built in|compiled|finished|done in|succeeded|bundle|dist\//i;
@@ -2870,18 +2872,7 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
   let crushedJson = false;
   let truncated = false;
 
-  // For large JSON/JSONL payloads without explicit line keep/drop overrides, crush structurally
-  // instead of mangling JSON lines or blindly byte-truncating mid-object.
   const hasExplicitLineFilters = Boolean(rule?.custom && (rule.keep || rule.drop));
-  const startsLikeJson = (str) => {
-    for (let i = 0; i < str.length; i++) {
-      const c = str.charCodeAt(i);
-      if (c === 32 || c === 9 || c === 10 || c === 13 || c === 11 || c === 12) continue;
-      if (c >= 128 && /\s/.test(str[i])) continue;
-      return c === 123 || c === 91; // '{' or '['
-    }
-    return false;
-  };
   if (
     !hasExplicitLineFilters &&
     smartCrushJsonFn &&

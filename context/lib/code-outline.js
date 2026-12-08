@@ -105,8 +105,7 @@ function scanBracesOnLine(line, state, lang, ignoreBracesInParensBeforeOpen = fa
     }
     if (isShell && ch === 35) break; // #
     if (ch > 47 && ch < 123 && ch !== 96) {
-      if (ch !== 59) lastCodeChar = ch;
-      else lastCodeChar = 59;
+      lastCodeChar = ch;
       continue;
     }
     if (ch === 32) continue;
@@ -396,25 +395,22 @@ const TSJS_ENUM_RE = /^(?:export\s+)?(?:declare\s+)?(?:const\s+)?enum\s+([A-Za-z
 const TSJS_FUNC_RE = /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)/;
 const TSJS_VAR_FN_RE = /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>)/;
 const TSJS_PATTERNS = [
-  { re: TSJS_CLASS_RE, kind: "class", nameGroup: 1 },
-  { re: TSJS_IFACE_RE, kind: "interface", nameGroup: 1 },
-  { re: TSJS_TYPE_RE, kind: "type", nameGroup: 1 },
-  { re: TSJS_ENUM_RE, kind: "enum", nameGroup: 1 },
-  { re: TSJS_FUNC_RE, kind: "function", nameGroup: 1 },
-  { re: TSJS_VAR_FN_RE, kind: "function", nameGroup: 1 }
+  { re: TSJS_CLASS_RE, kind: "class", nameGroup: 1, leads: "acde" },
+  { re: TSJS_IFACE_RE, kind: "interface", nameGroup: 1, leads: "dei" },
+  { re: TSJS_TYPE_RE, kind: "type", nameGroup: 1, leads: "det" },
+  { re: TSJS_ENUM_RE, kind: "enum", nameGroup: 1, leads: "cde" },
+  { re: TSJS_FUNC_RE, kind: "function", nameGroup: 1, leads: "adef" },
+  { re: TSJS_VAR_FN_RE, kind: "function", nameGroup: 1, leads: "celv", requireFnHint: true }
 ];
-// Map first character code at column 0 to subset of TSJS_PATTERNS indices
-const TSJS_COL0_PATTERN_MASK = new Map([
-  [97, [0, 4]],          // 'a': abstract class, async function
-  [99, [0, 3, 5]],       // 'c': class, const enum, const fn
-  [100, [0, 1, 2, 3, 4]],// 'd': declare ...
-  [101, [0, 1, 2, 3, 4, 5]], // 'e': export ..., enum
-  [102, [4]],            // 'f': function
-  [105, [1]],            // 'i': interface
-  [108, [5]],            // 'l': let
-  [116, [2]],            // 't': type
-  [118, [5]]             // 'v': var
-]);
+const TSJS_COL0_PATTERNS = new Map();
+for (const pat of TSJS_PATTERNS) {
+  for (let i = 0; i < pat.leads.length; i++) {
+    const code = pat.leads.charCodeAt(i);
+    let list = TSJS_COL0_PATTERNS.get(code);
+    if (!list) TSJS_COL0_PATTERNS.set(code, (list = []));
+    list.push(pat);
+  }
+}
 const TSJS_MULTILINE_ARROW_RE = /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?\(/;
 const TSJS_METHOD_HEADER_RE = /^([ \t]{1,4})(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*\(/;
 const TSJS_CONTROL_KEYWORDS = /* @__PURE__ */ new Set([
@@ -494,12 +490,11 @@ function extractTsJsSymbols(lines) {
 
     let matchedTop = false;
     if (c0 !== 32 && c0 !== 9) {
-      const patternIdxs = TSJS_COL0_PATTERN_MASK.get(c0);
-      if (patternIdxs !== undefined) {
-        for (let pi = 0; pi < patternIdxs.length; pi++) {
-          const idx = patternIdxs[pi];
-          if (idx === 5 && line.indexOf("=>") === -1 && line.indexOf("function") === -1) continue;
-          const p = TSJS_PATTERNS[idx];
+      const patterns = TSJS_COL0_PATTERNS.get(c0);
+      if (patterns !== undefined) {
+        for (let pi = 0; pi < patterns.length; pi++) {
+          const p = patterns[pi];
+          if (p.requireFnHint && line.indexOf("=>") === -1 && line.indexOf("function") === -1) continue;
           const m = p.re.exec(line);
           if (m && m[p.nameGroup]) {
             const endLine = p.kind === "type" ? findTypeAliasEnd(lines, i) : findBraceBlockEnd(lines, i, "js");
@@ -2455,7 +2450,40 @@ function selectOutlineSymbols(symbols, limit) {
   return [...keptIndices].sort((a, b) => a - b).map((idx) => symbols[idx]);
 }
 
-const MAYBE_SECRET_RE = /(?:-----BEGIN|sk-|_live_|gh[pousr]_|github_pat_|AIza|AKIA|ASIA|xox[baprs]-|hf_|npm_|pypi-|bearer\s|eyJ|:\/\/|[=:].{12})/i;
+function skipSignatureComment(source, i, sLen) {
+  const c = source.charCodeAt(i);
+  if (c === 47 && i + 1 < sLen) {
+    const n = source.charCodeAt(i + 1);
+    if (n === 47) {
+      const nl = source.indexOf("\n", i + 2);
+      return nl === -1 ? sLen : nl;
+    }
+    if (n === 42) {
+      const endC = source.indexOf("*/", i + 2);
+      return endC === -1 ? sLen : endC + 2;
+    }
+  }
+  if (c === 35) {
+    const nl = source.indexOf("\n", i + 1);
+    return nl === -1 ? sLen : nl;
+  }
+  return -1;
+}
+
+function skipQuotedLiteral(source, start, sLen) {
+  const quote = source.charCodeAt(start);
+  let i = start + 1;
+  while (i < sLen) {
+    const qc = source.charCodeAt(i);
+    if (qc === 92 && i + 1 < sLen) {
+      i += 2;
+      continue;
+    }
+    if (qc === quote) return i + 1;
+    i++;
+  }
+  return i;
+}
 
 function compactSignature(symbol, lines) {
   const maxEnd = Math.min(symbol.endLine, symbol.startLine + 7);
@@ -2469,50 +2497,28 @@ function compactSignature(symbol, lines) {
   if (nameOffset < 0) return;
   const source = header.slice(nameOffset + symbol.name.length);
   const sLen = source.length;
-  // Fast scan preserving quoted literals & discarding comments while balancing parentheses
   let params = "";
   let depth = 0;
   let i = 0;
   let pendingSpace = false;
   while (i < sLen) {
-    const c = source.charCodeAt(i);
-    // Comments: //, /*, #
-    if (c === 47 && i + 1 < sLen) {
-      const n = source.charCodeAt(i + 1);
-      if (n === 47) {
-        const nl = source.indexOf("\n", i + 2);
-        i = nl === -1 ? sLen : nl;
-        continue;
-      }
-      if (n === 42) {
-        const endC = source.indexOf("*/", i + 2);
-        i = endC === -1 ? sLen : endC + 2;
-        continue;
-      }
-    }
-    if (c === 35) {
-      const nl = source.indexOf("\n", i + 1);
-      i = nl === -1 ? sLen : nl;
+    const afterComment = skipSignatureComment(source, i, sLen);
+    if (afterComment !== -1) {
+      i = afterComment;
       continue;
     }
-    // Quoted literals: ", ', `
+    const c = source.charCodeAt(i);
     if (c === 34 || c === 39 || c === 96) {
-      const qStart = i;
-      i++;
-      while (i < sLen) {
-        const qc = source.charCodeAt(i);
-        if (qc === 92 && i + 1 < sLen) { i += 2; continue; }
-        if (qc === c) { i++; break; }
-        i++;
-      }
+      const qEnd = skipQuotedLiteral(source, i, sLen);
       if (depth > 0) {
         if (pendingSpace) { params += " "; pendingSpace = false; }
-        params += source.slice(qStart, i);
+        params += source.slice(i, qEnd);
       }
+      i = qEnd;
       continue;
     }
     if (!depth) {
-      if (c === 40) { // '('
+      if (c === 40) {
         params = "(";
         depth = 1;
         pendingSpace = false;
@@ -2520,7 +2526,6 @@ function compactSignature(symbol, lines) {
       i++;
       continue;
     }
-    // Inside params (depth > 0)
     if (isWsCode(c)) {
       while (i + 1 < sLen && isWsCode(source.charCodeAt(i + 1))) i++;
       pendingSpace = true;
@@ -2547,17 +2552,10 @@ function compactSignature(symbol, lines) {
   }
   if (!params || depth) return;
 
-  // Scan optional return type after ')' (':' or '->')
-  // Skip whitespace and comments
   while (i < sLen) {
-    const c = source.charCodeAt(i);
-    if (isWsCode(c)) { i++; continue; }
-    if (c === 47 && i + 1 < sLen) {
-      const n = source.charCodeAt(i + 1);
-      if (n === 47) { const nl = source.indexOf("\n", i + 2); i = nl === -1 ? sLen : nl; continue; }
-      if (n === 42) { const ec = source.indexOf("*/", i + 2); i = ec === -1 ? sLen : ec + 2; continue; }
-    }
-    if (c === 35) { const nl = source.indexOf("\n", i + 1); i = nl === -1 ? sLen : nl; continue; }
+    if (isWsCode(source.charCodeAt(i))) { i++; continue; }
+    const afterComment = skipSignatureComment(source, i, sLen);
+    if (afterComment !== -1) { i = afterComment; continue; }
     break;
   }
 
@@ -2575,25 +2573,15 @@ function compactSignature(symbol, lines) {
     let typeHasContent = false;
     let typePendingSpace = false;
     while (i < sLen) {
+      const afterComment = skipSignatureComment(source, i, sLen);
+      if (afterComment !== -1) { i = afterComment; continue; }
       const c = source.charCodeAt(i);
-      if (c === 47 && i + 1 < sLen) {
-        const n = source.charCodeAt(i + 1);
-        if (n === 47) { const nl = source.indexOf("\n", i + 2); i = nl === -1 ? sLen : nl; continue; }
-        if (n === 42) { const ec = source.indexOf("*/", i + 2); i = ec === -1 ? sLen : ec + 2; continue; }
-      }
-      if (c === 35) { const nl = source.indexOf("\n", i + 1); i = nl === -1 ? sLen : nl; continue; }
       if (c === 34 || c === 39 || c === 96) {
-        const qStart = i;
-        i++;
-        while (i < sLen) {
-          const qc = source.charCodeAt(i);
-          if (qc === 92 && i + 1 < sLen) { i += 2; continue; }
-          if (qc === c) { i++; break; }
-          i++;
-        }
+        const qEnd = skipQuotedLiteral(source, i, sLen);
         if (typePendingSpace) { type += " "; typePendingSpace = false; }
-        type += source.slice(qStart, i);
+        type += source.slice(i, qEnd);
         typeHasContent = true;
+        i = qEnd;
         continue;
       }
       if (isWsCode(c)) {
@@ -2609,8 +2597,8 @@ function compactSignature(symbol, lines) {
         continue;
       }
       if (!braces && !angles) {
-        if (c === 59 || c === 58 || (c === 123 && typeHasContent)) break; // ';', ':', '{'
-        if (c === 61 && i + 1 < sLen && source.charCodeAt(i + 1) === 62) break; // '=>'
+        if (c === 59 || c === 58 || (c === 123 && typeHasContent)) break;
+        if (c === 61 && i + 1 < sLen && source.charCodeAt(i + 1) === 62) break;
       }
       if (typePendingSpace) { type += " "; typePendingSpace = false; }
       if (c === 123) braces++;
@@ -2626,7 +2614,7 @@ function compactSignature(symbol, lines) {
   }
 
   const rawSig = symbol.name + params;
-  const clean = MAYBE_SECRET_RE.test(rawSig) ? redactSecrets(rawSig, { force: true }).text : rawSig;
+  const clean = redactSecrets(rawSig, { force: true }).text;
   return clean.length <= 96 ? clean : clean.slice(0, 93) + "...";
 }
 

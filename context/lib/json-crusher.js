@@ -432,16 +432,57 @@ function scoreItemAnomaly(item, nonNullableKeys) {
 /**
  * Infer a compact schema summary across an array's items and identify mostly non-nullable fields.
  */
+const MAX_TRACKED_KEYS = 80;
+const MAX_SINGLE_PASS_ITEMS = 50000;
+const MAX_SCORED_KEYS = 60;
+
+function collectNonNullableKeys(fieldMap, objectCount, onNonNullable = null) {
+  const nonNullableKeys = new Set();
+  if (objectCount < 5) return nonNullableKeys;
+  const maxRareNulls = Math.max(2, Math.floor(objectCount * 0.15));
+  for (const [k, info] of fieldMap.entries()) {
+    if (getKeyFlags(k) & KF_ERROR) continue;
+    const nonNullCount = info.present - info.nulls;
+    if (
+      info.present / objectCount >= 0.8 &&
+      nonNullCount / objectCount >= 0.8 &&
+      info.nulls >= 1 &&
+      info.nulls <= maxRareNulls
+    ) {
+      nonNullableKeys.add(k);
+      if (onNonNullable) onNonNullable(k, info);
+    }
+  }
+  return nonNullableKeys;
+}
+
+function buildObjectSchema(sortedFields, objectCount, maxSchemaKeys, extraKeyCount, formatTypes) {
+  const shown = sortedFields.slice(0, maxSchemaKeys);
+  const schema = {};
+  for (const [k, info] of shown) {
+    const typeStr = formatTypes(info);
+    const missing = Math.max(0, objectCount - info.present);
+    const notes = [];
+    if (info.nulls > 0) notes.push(`null:${info.nulls}`);
+    if (missing > 0) notes.push(`missing:${missing}`);
+    const val = notes.length > 0 ? `${typeStr} (${notes.join(", ")})` : typeStr;
+    setOwnSafeProp(schema, k, val);
+  }
+  const omittedKeys = sortedFields.length - shown.length + extraKeyCount;
+  if (omittedKeys > 0) {
+    schema["..."] = `+${omittedKeys} more keys`;
+  }
+  return schema;
+}
+
 function analyzeArray(arr, maxSchemaKeys = 24) {
   const total = arr.length;
   const typeCounts = {};
   const fieldMap = new Map();
   let objectCount = 0;
   let extraKeyCount = 0;
-  const MAX_TRACKED_KEYS = 80;
 
-  // Scan up to 50k items directly; beyond that stride evenly to keep latency bounded
-  const stride = total > 50000 ? Math.ceil(total / 50000) : 1;
+  const stride = total > MAX_SINGLE_PASS_ITEMS ? Math.ceil(total / MAX_SINGLE_PASS_ITEMS) : 1;
 
   for (let i = 0; i < total; i += stride) {
     const item = arr[i];
@@ -470,22 +511,7 @@ function analyzeArray(arr, maxSchemaKeys = 24) {
     }
   }
 
-  const nonNullableKeys = new Set();
-  if (objectCount >= 5) {
-    const maxRareNulls = Math.max(2, Math.floor(objectCount * 0.15));
-    for (const [k, info] of fieldMap.entries()) {
-      if (ERROR_KEY_RE.test(k)) continue;
-      const nonNullCount = info.present - info.nulls;
-      if (
-        info.present / objectCount >= 0.8 &&
-        nonNullCount / objectCount >= 0.8 &&
-        info.nulls >= 1 &&
-        info.nulls <= maxRareNulls
-      ) {
-        nonNullableKeys.add(k);
-      }
-    }
-  }
+  const nonNullableKeys = collectNonNullableKeys(fieldMap, objectCount);
 
   let schema;
   if (objectCount > 0) {
@@ -493,25 +519,9 @@ function analyzeArray(arr, maxSchemaKeys = 24) {
       if (b[1].present !== a[1].present) return b[1].present - a[1].present;
       return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
     });
-    const shown = sortedFields.slice(0, maxSchemaKeys);
-    schema = {};
-    for (const [k, info] of shown) {
-      const typeStr = [...info.types].sort().join("|");
-      const missing = Math.max(0, objectCount - info.present);
-      const notes = [];
-      if (info.nulls > 0) notes.push(`null:${info.nulls}`);
-      if (missing > 0) notes.push(`missing:${missing}`);
-      const val = notes.length > 0 ? `${typeStr} (${notes.join(", ")})` : typeStr;
-      if (k === "__proto__") {
-        Object.defineProperty(schema, k, { value: val, enumerable: true, writable: true, configurable: true });
-      } else {
-        schema[k] = val;
-      }
-    }
-    const omittedKeys = sortedFields.length - shown.length + extraKeyCount;
-    if (omittedKeys > 0) {
-      schema["..."] = `+${omittedKeys} more keys`;
-    }
+    schema = buildObjectSchema(sortedFields, objectCount, maxSchemaKeys, extraKeyCount, (info) =>
+      [...info.types].sort().join("|")
+    );
   } else {
     schema = { _elementTypes: typeCounts };
   }
@@ -715,7 +725,7 @@ function compactObject(obj, opts, depth) {
  */
 function analyzeAndFindAnomalies(arr, maxSchemaKeys, headCount, tailCount, maxAnomalyItems) {
   const total = arr.length;
-  if (total > 50000) {
+  if (total > MAX_SINGLE_PASS_ITEMS) {
     const { schema, nonNullableKeys } = analyzeArray(arr, maxSchemaKeys);
     const { totalAnomalies, selected } = findArrayAnomalies(
       arr,
@@ -731,7 +741,6 @@ function analyzeAndFindAnomalies(arr, maxSchemaKeys, headCount, tailCount, maxAn
   const fieldMap = new Map();
   let objectCount = 0;
   let extraKeyCount = 0;
-  const MAX_TRACKED_KEYS = 80;
   const maxPossibleRareNulls = Math.max(2, Math.floor(total * 0.15));
   const wantAnomalies = maxAnomalyItems > 0;
   const matchByIndex = wantAnomalies ? new Map() : null;
@@ -773,7 +782,7 @@ function analyzeAndFindAnomalies(arr, maxSchemaKeys, headCount, tailCount, maxAn
             }
           }
         }
-        if (wantAnomalies && kCount < 60) {
+        if (wantAnomalies && kCount < MAX_SCORED_KEYS) {
           kCount++;
           const kf = getKeyFlags(k);
           if (kf & KF_STATUS) {
@@ -862,26 +871,12 @@ function analyzeAndFindAnomalies(arr, maxSchemaKeys, headCount, tailCount, maxAn
     }
   }
 
-  const nonNullableKeys = new Set();
   const rescoreIndices = new Set();
-  if (objectCount >= 5) {
-    const maxRareNulls = Math.max(2, Math.floor(objectCount * 0.15));
-    for (const [k, info] of fieldMap.entries()) {
-      if (getKeyFlags(k) & KF_ERROR) continue;
-      const nonNullCount = info.present - info.nulls;
-      if (
-        info.present / objectCount >= 0.8 &&
-        nonNullCount / objectCount >= 0.8 &&
-        info.nulls >= 1 &&
-        info.nulls <= maxRareNulls
-      ) {
-        nonNullableKeys.add(k);
-        if (wantAnomalies && info.nullIndices) {
-          for (const idx of info.nullIndices) rescoreIndices.add(idx);
-        }
-      }
+  const nonNullableKeys = collectNonNullableKeys(fieldMap, objectCount, (_k, info) => {
+    if (wantAnomalies && info.nullIndices) {
+      for (const idx of info.nullIndices) rescoreIndices.add(idx);
     }
-  }
+  });
 
   if (wantAnomalies && rescoreIndices.size > 0) {
     for (const idx of rescoreIndices) {
@@ -904,25 +899,9 @@ function analyzeAndFindAnomalies(arr, maxSchemaKeys, headCount, tailCount, maxAn
       if (b[1].present !== a[1].present) return b[1].present - a[1].present;
       return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
     });
-    const shown = sortedFields.slice(0, maxSchemaKeys);
-    schema = {};
-    for (const [k, info] of shown) {
-      const typeStr = formatTypeMask(info.typeMask, info.extraTypes);
-      const missing = Math.max(0, objectCount - info.present);
-      const notes = [];
-      if (info.nulls > 0) notes.push(`null:${info.nulls}`);
-      if (missing > 0) notes.push(`missing:${missing}`);
-      const val = notes.length > 0 ? `${typeStr} (${notes.join(", ")})` : typeStr;
-      if (k === "__proto__") {
-        Object.defineProperty(schema, k, { value: val, enumerable: true, writable: true, configurable: true });
-      } else {
-        schema[k] = val;
-      }
-    }
-    const omittedKeys = sortedFields.length - shown.length + extraKeyCount;
-    if (omittedKeys > 0) {
-      schema["..."] = `+${omittedKeys} more keys`;
-    }
+    schema = buildObjectSchema(sortedFields, objectCount, maxSchemaKeys, extraKeyCount, (info) =>
+      formatTypeMask(info.typeMask, info.extraTypes)
+    );
   } else {
     schema = { _elementTypes: typeCounts };
   }
@@ -936,37 +915,26 @@ function analyzeAndFindAnomalies(arr, maxSchemaKeys, headCount, tailCount, maxAn
   return { schema, totalAnomalies: matches.length, selected };
 }
 
-function buildCrushedArrayNode(arr, opts, depth, isRoot) {
-  const total = arr.length;
-  const hCount = Math.min(opts.headItems, total);
-  const tCount = Math.min(opts.tailItems, Math.max(0, total - hCount));
-
-  const { schema, totalAnomalies, selected } = analyzeAndFindAnomalies(
-    arr,
-    opts.maxSchemaKeys,
-    hCount,
-    tCount,
-    opts.maxAnomalyItems
-  );
-
-  const head = [];
-  for (let i = 0; i < hCount; i++) {
-    head.push(compactValue(arr[i], opts, depth + 1));
-  }
-
-  const tail = [];
-  const tailStart = total - tCount;
-  for (let i = tailStart; i < total; i++) {
-    tail.push(compactValue(arr[i], opts, depth + 1));
-  }
-
+function assembleCrushedArrayNode({
+  total,
+  hCount,
+  tCount,
+  schema,
+  head,
+  tail,
+  selected,
+  totalAnomalies,
+  opts,
+  depth,
+  isRoot
+}) {
   const anomalies = selected.map((a) => ({
     index: a.index,
     reason: a.reason,
     item: compactValue(a.item, opts, depth + 1)
   }));
 
-  // Count distinct indices actually shown across head, tail, and anomalies
+  const tailStart = total - tCount;
   const shownIndices = new Set();
   for (let i = 0; i < hCount; i++) shownIndices.add(i);
   for (let i = tailStart; i < total; i++) shownIndices.add(i);
@@ -977,12 +945,9 @@ function buildCrushedArrayNode(arr, opts, depth, isRoot) {
     opts.stats.totalItems = total;
     opts.stats.keptHead = head.length;
     opts.stats.keptTail = tail.length;
-    opts.stats.keptAnomalies += anomalies.length;
-    opts.stats.totalAnomalies += totalAnomalies;
-  } else {
-    opts.stats.totalAnomalies += totalAnomalies;
-    opts.stats.keptAnomalies += anomalies.length;
   }
+  opts.stats.keptAnomalies += anomalies.length;
+  opts.stats.totalAnomalies += totalAnomalies;
 
   const node = isRoot
     ? {
@@ -1019,6 +984,45 @@ function buildCrushedArrayNode(arr, opts, depth, isRoot) {
     node.hint = opts.hint;
   }
   return node;
+}
+
+function buildCrushedArrayNode(arr, opts, depth, isRoot) {
+  const total = arr.length;
+  const hCount = Math.min(opts.headItems, total);
+  const tCount = Math.min(opts.tailItems, Math.max(0, total - hCount));
+
+  const { schema, totalAnomalies, selected } = analyzeAndFindAnomalies(
+    arr,
+    opts.maxSchemaKeys,
+    hCount,
+    tCount,
+    opts.maxAnomalyItems
+  );
+
+  const head = [];
+  for (let i = 0; i < hCount; i++) {
+    head.push(compactValue(arr[i], opts, depth + 1));
+  }
+
+  const tail = [];
+  const tailStart = total - tCount;
+  for (let i = tailStart; i < total; i++) {
+    tail.push(compactValue(arr[i], opts, depth + 1));
+  }
+
+  return assembleCrushedArrayNode({
+    total,
+    hCount,
+    tCount,
+    schema,
+    head,
+    tail,
+    selected,
+    totalAnomalies,
+    opts,
+    depth,
+    isRoot
+  });
 }
 
 function buildCrushedRoot(parsed, rawBytes, profile, hint) {
@@ -1460,32 +1464,17 @@ function tryScanFlatJsonArray(trimmed, maxHead, maxTail, wantAnomalies) {
     }
   }
 
-  // Compute nonNullableKeys identically to analyzeAndFindAnomalies
-  const nonNullableKeys = new Set();
   const candidateMap = new Map();
   for (const cand of anomalyCandidates) {
     candidateMap.set(cand[0], cand);
   }
-  if (total >= 5) {
-    const maxRareNulls = Math.max(2, Math.floor(total * 0.15));
-    for (const [k, info] of fieldMap.entries()) {
-      if (getKeyFlags(k) & KF_ERROR) continue;
-      const nonNullCount = info.present - info.nulls;
-      if (
-        info.present / total >= 0.8 &&
-        nonNullCount / total >= 0.8 &&
-        info.nulls >= 1 &&
-        info.nulls <= maxRareNulls
-      ) {
-        nonNullableKeys.add(k);
-        if (wantAnomalies && info.nullEntries) {
-          for (const ne of info.nullEntries) {
-            if (!candidateMap.has(ne[0])) candidateMap.set(ne[0], ne);
-          }
-        }
+  const nonNullableKeys = collectNonNullableKeys(fieldMap, total, (_k, info) => {
+    if (wantAnomalies && info.nullEntries) {
+      for (const ne of info.nullEntries) {
+        if (!candidateMap.has(ne[0])) candidateMap.set(ne[0], ne);
       }
     }
-  }
+  });
 
   // Parse only head, tail, and anomaly candidate objects via real JSON.parse
   const parsedCache = new Map();
@@ -1538,25 +1527,9 @@ function buildCrushedFlatArrayNode(scan, opts) {
   const hCount = Math.min(opts.headItems, total);
   const tCount = Math.min(opts.tailItems, Math.max(0, total - hCount));
 
-  const shown = scan.sortedFields.slice(0, opts.maxSchemaKeys);
-  const schema = {};
-  for (const [k, info] of shown) {
-    const typeStr = formatTypeMask(info.typeMask, info.extraTypes);
-    const missing = Math.max(0, total - info.present);
-    const notes = [];
-    if (info.nulls > 0) notes.push(`null:${info.nulls}`);
-    if (missing > 0) notes.push(`missing:${missing}`);
-    const val = notes.length > 0 ? `${typeStr} (${notes.join(", ")})` : typeStr;
-    if (k === "__proto__") {
-      Object.defineProperty(schema, k, { value: val, enumerable: true, writable: true, configurable: true });
-    } else {
-      schema[k] = val;
-    }
-  }
-  const omittedKeys = scan.sortedFields.length - shown.length + scan.extraKeyCount;
-  if (omittedKeys > 0) {
-    schema["..."] = `+${omittedKeys} more keys`;
-  }
+  const schema = buildObjectSchema(scan.sortedFields, total, opts.maxSchemaKeys, scan.extraKeyCount, (info) =>
+    formatTypeMask(info.typeMask, info.extraTypes)
+  );
 
   let selected = [];
   let totalAnomalies = 0;
@@ -1581,54 +1554,24 @@ function buildCrushedFlatArrayNode(scan, opts) {
   }
 
   const tail = [];
-  const tailStart = total - tCount;
   const tailOffset = scan.tailItems.length - tCount;
   for (let i = 0; i < tCount; i++) {
     tail.push(compactValue(scan.tailItems[tailOffset + i], opts, 1));
   }
 
-  const anomalies = selected.map((a) => ({
-    index: a.index,
-    reason: a.reason,
-    item: compactValue(a.item, opts, 1)
-  }));
-
-  const shownIndices = new Set();
-  for (let i = 0; i < hCount; i++) shownIndices.add(i);
-  for (let i = tailStart; i < total; i++) shownIndices.add(i);
-  for (const a of selected) shownIndices.add(a.index);
-  const omittedItems = Math.max(0, total - shownIndices.size);
-
-  opts.stats.totalItems = total;
-  opts.stats.keptHead = head.length;
-  opts.stats.keptTail = tail.length;
-  opts.stats.keptAnomalies += anomalies.length;
-  opts.stats.totalAnomalies += totalAnomalies;
-
-  const node = {
-    _crushed: true,
-    format: opts.rootFormat,
-    totalItems: total,
-    rawBytes: opts.rawBytes,
+  return assembleCrushedArrayNode({
+    total,
+    hCount,
+    tCount,
     schema,
-    head
-  };
-  if (anomalies.length > 0) {
-    node.anomalies = anomalies;
-    if (totalAnomalies > anomalies.length) {
-      node.anomaliesTotal = totalAnomalies;
-    }
-  }
-  if (tail.length > 0) {
-    node.tail = tail;
-  }
-  if (omittedItems > 0) {
-    node.omittedItems = omittedItems;
-  }
-  if (opts.hint) {
-    node.hint = opts.hint;
-  }
-  return node;
+    head,
+    tail,
+    selected,
+    totalAnomalies,
+    opts,
+    depth: 0,
+    isRoot: true
+  });
 }
 
 /**

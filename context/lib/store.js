@@ -138,8 +138,12 @@ export class ContextModeStore {
     this._accessTouchQueue = new AccessTouchQueue(this);
   }
 
-  isReusable() {
-    return Boolean(this.db) && !this._hookBusyAborted;
+  isOpen() {
+    return Boolean(this.db);
+  }
+
+  isHealthy() {
+    return !this._hookBusyAborted;
   }
 
   /** Per-connection prepared statement cache (cleared on close) */

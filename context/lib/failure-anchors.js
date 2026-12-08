@@ -3,6 +3,7 @@
  * failure log compaction. Extracted from hooks/filter-rules.mjs so MCP servers
  * do not eagerly load full CLI filter rules or json-crusher.js at startup.
  */
+import { buildLineTable, lineOfOffset } from "./line-table.js";
 import { truncateUtf8Safe } from "./stable-json.js";
 
 export const FAIL_ERROR_LINE_RE =
@@ -63,36 +64,20 @@ export function compactFailureWithErrorAnchors(text, maxBytes) {
   }
   const normalized = text.indexOf("\r") !== -1 ? text.replace(/\r\n/g, "\n").replace(/\r/g, "\n") : text;
   if (normalized.length * 3 <= maxBytes || Buffer.byteLength(normalized, "utf8") <= maxBytes) {
-    if (Buffer.byteLength(normalized, "utf8") <= maxBytes) {
-      return normalized;
-    }
+    return normalized;
   }
 
-  // Zero-split line-span index: record [start, end) without materializing every line string
-  const lineStarts = [0];
+  const table = buildLineTable(normalized);
+  const lineStarts = table.starts;
+  const numLines = table.count;
   const normLen = normalized.length;
-  let nlPos = normalized.indexOf("\n", 0);
-  while (nlPos !== -1) {
-    lineStarts.push(nlPos + 1);
-    nlPos = normalized.indexOf("\n", nlPos + 1);
-  }
-  const numLines = lineStarts.length;
   if (numLines < 10) {
     return null;
   }
 
   const getLineEnd = (idx) => (idx + 1 < numLines ? lineStarts[idx + 1] - 1 : normLen);
   const getLine = (idx) => normalized.slice(lineStarts[idx], getLineEnd(idx));
-  const offsetToLine = (pos) => {
-    let lo = 0;
-    let hi = numLines - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (lineStarts[mid] <= pos) lo = mid;
-      else hi = mid - 1;
-    }
-    return lo;
-  };
+  const offsetToLine = (pos) => lineOfOffset(table, pos) - 1;
 
   // 1. Locate error anchor lines using fast pre-filter regex so non-matching lines are never sliced
   const anchors = [];

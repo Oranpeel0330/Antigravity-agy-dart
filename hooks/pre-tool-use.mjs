@@ -12,7 +12,7 @@ import {
   resolveDirectConversationId,
   resolveSessionId as resolveSharedSessionId
 } from "./compile-cache.mjs";
-import { getConfigSnapshot, getEffectiveConfig } from "../context/lib/config.js";
+import { getConfigSnapshot, getEffectiveConfig, getFastSecurityFlags } from "../context/lib/config.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -195,8 +195,8 @@ function acquirePooledStore(dbPath) {
       clearTimeout(existing.timer);
       existing.timer = null;
     }
-    let valid = !existing.store?._hookBusyAborted;
-    if (valid && existing.store?.db) {
+    let valid = Boolean(existing.store?.isHealthy?.());
+    if (valid && existing.store?.isOpen?.()) {
       const id = statDbIdentity(dbPath);
       if (
         !id ||
@@ -258,11 +258,11 @@ function releasePooledStore(entry, ephemeralStore) {
     return;
   }
   entry.inUse = false;
-  if (entry.store?._hookBusyAborted) {
+  if (!entry.store?.isHealthy?.()) {
     closePoolEntry(entry);
     return;
   }
-  if (entry.store?.db) {
+  if (entry.store?.isOpen?.()) {
     const id = statDbIdentity(entry.dbPath);
     if (!id) {
       closePoolEntry(entry);
@@ -2634,7 +2634,7 @@ export function inspectCommand({ commandLine, cwd, sessionId, sensitiveGuardMode
   }
 
   const shellDumpMaxBytes = getShellDumpMaxBytes();
-  const effSensMode = sensitiveGuardMode || getEffectiveConfig().sensitiveFileGuard || "off";
+  const effSensMode = sensitiveGuardMode || getFastSecurityFlags().sensitiveFileGuard || "off";
   const secMod = effSensMode === "deny" ? securityModule : null;
 
   return inspectCommandRecursive({
