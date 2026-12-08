@@ -294,7 +294,7 @@ test("Track D (pre-tool-use PooledStoreLease): preserves 0-SQLite fast path, poo
 
   let openCalls = 0;
   ContextModeStore.prototype.open = function (...args) {
-    if (!this.db) openCalls += 1;
+    if (!this.isOpen()) openCalls += 1;
     return origOpen.apply(this, args);
   };
 

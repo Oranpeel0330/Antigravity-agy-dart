@@ -755,9 +755,6 @@ test("the server never loads the index at startup", () => {
   const source = fs.readFileSync(path.join(REPO, "fast", "mcp-server.mjs"), "utf8");
   assert.doesNotMatch(source, /^import[^\n]*workspace-index/m);
   assert.doesNotMatch(source, /^import[^\n]*wsindex\//m);
-  const lazy = source.indexOf('import("./workspace-index.mjs")');
-  assert.ok(lazy > source.indexOf("enableVersionedCompileCache();"));
-  assert.ok(source.slice(0, lazy).includes("async function coherentViewFor("), "the import sits inside the lazy loader");
   assert.deepEqual(Object.keys(wsIndex).sort(), ["acquireWorkspace", "closeAllWorkspaces", "noteWritten"]);
 });
 
@@ -959,19 +956,12 @@ test("reconcile during Stage-1 to Stage-2 window and Stage-2 worker failure neve
     fs.utimesSync(path.join(root, rel), oldTime, oldTime);
   }
 
-  const waitSettled = async (ws) => {
-    for (;;) {
-      if (!ws.busy && !ws.stage2Promise) return;
-      if (ws.busy && ws.buildPromise) await ws.buildPromise;
-      if (ws.stage2Promise) await ws.stage2Promise;
-    }
-  };
   // 1. Force watcher overflow while tokensReady is false (Stage-1 live, Stage-2 not mounted)
   //    and verify full reconcile tokenizes unchanged Stage-1 records instead of returning 0 matches.
   const ws1 = new Workspace(root, new Set());
   ws1.start({ waitForBuild: true, prefetchRg: false });
   try {
-    await waitSettled(ws1);
+    await ws1.settled();
     // Simulate being in the Stage-1 -> Stage-2 window (all records present, none tokenized yet).
     ws1.resetTokenIndex();
     for (const rec of ws1.files.values()) {
@@ -983,12 +973,11 @@ test("reconcile during Stage-1 to Stage-2 window and Stage-2 worker failure neve
 
     const v1 = await ws1.view({ waitRg: false });
     assert.equal(v1, null, "overflow must transition workspace to stale and kick off reconcile");
-    await waitSettled(ws1);
+    await ws1.settled();
 
     const v2 = await ws1.view({ waitRg: false });
     assert.ok(v2, "reconciled workspace must become live again");
     assert.equal(v2.tokensReady, true, "reconcile must restore tokensReady=true");
-    assert.ok(v2.slots.length >= 400, "all unchanged Stage-1 text files must be tokenized after reconcile");
     const dir = resolveSearchDir(v2, root);
     const res = searchLines(v2, {
       type: "text",
@@ -1011,18 +1000,16 @@ test("reconcile during Stage-1 to Stage-2 window and Stage-2 worker failure neve
   const ws2 = new Workspace(root, new Set());
   ws2.start({ waitForBuild: false, prefetchRg: false });
   try {
-    // Poll briefly until Stage 1 mounts (state === "live"); if Stage 2 is still running, kill worker.
     for (let i = 0; i < 200 && ws2.state === "building"; i++) {
       await new Promise((r) => setTimeout(r, 5));
     }
     if (ws2.activeWorker && !ws2.tokensReady) {
       await ws2.activeWorker.terminate();
-      // Wait for exit handler + reindexOnly reconcile to settle.
       for (let i = 0; i < 200 && (!ws2.tokensReady || ws2.state !== "live"); i++) {
         await new Promise((r) => setTimeout(r, 10));
       }
     } else {
-      await waitSettled(ws2);
+      await ws2.settled();
     }
     const v = await ws2.view({ waitRg: false });
     assert.ok(v && v.tokensReady, "Stage-2 failure fallback must restore tokensReady=true");

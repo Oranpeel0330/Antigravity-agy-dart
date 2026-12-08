@@ -76,10 +76,6 @@ export class Workspace {
     this.prefetchRg = true;
   }
 
-  get slots() {
-    return this.tokenIndex.slots;
-  }
-
   noteControlChange() {
     this.eventSeq += 1;
   }

@@ -11,7 +11,6 @@ import {
   JournaledSet,
   NowProbe,
   dedupKeyOf,
-  dropPrefixLedgers,
   foldKeyOf
 } from "../context/lib/cache/prefix-ledger.js";
 import { deduplicateTranscriptSteps } from "../context/lib/cache/usage-normalizer.js";
@@ -727,8 +726,8 @@ test("the audit catches what identity cannot: a folded step edited in place", ()
   live[2].cache_read_tokens = 0;
   live[2].input_tokens = 21000;
   assert.throws(() => analyzeTranscriptCache(live, { nowMs }), /diverged from full replay/);
-  dropPrefixLedgers(live);
-  assertSameAsReplay(live, { nowMs }, "after dropping the ledger");
+  const detached = [structuredClone(live[0]), ...live.slice(1)];
+  assertSameAsReplay(detached, { nowMs }, "fresh array with mutated step replays cleanly");
 });
 
 test("AGY_DART_DISABLE_INCREMENTAL_ANALYZER=1 replays in full and gives the same answer", () => {

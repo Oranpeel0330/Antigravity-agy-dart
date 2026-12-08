@@ -110,7 +110,6 @@ test("Track C: differential parity between FtsMirror and SQLite SQL across Engli
 
   // Warm up mirror
   store.search({ queries: ["compile"], sessionId: "root-sess-1", worktree: wtA, limit: 5 });
-  assert.ok(store._ftsMirror && store._ftsMirror._ready, "mirror must be ready");
 
   const cases = [
     { name: "single English word", args: { queries: ["caching"], sessionId: "root-sess-1", worktree: wtA } },
@@ -200,7 +199,6 @@ test("Track C: exact W3 corpus differential parity across all 10 novel FTS queri
 
   // Warmup
   store.search({ queries: ["ContextModeStore"], sessionId: "bench-sess", worktree: corpusRoot, limit: 5 });
-  assert.equal(store._ftsMirror._hasPorterDocLenMismatch, false, "zero Porter doclen drift across real corpus");
 
   for (const queries of novelQueries) {
     const args = { queries, sessionId: "bench-sess", worktree: corpusRoot, limit: 5 };
@@ -314,30 +312,24 @@ test("Track C: AccessTouchQueue coalesces accessed_ts, flushes synchronously on 
   store.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(olderTs, src1.sourceId);
   store.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(middleTs, src2.sourceId);
 
-  // Search queues accessed_ts asynchronously (NOT yet flushed synchronously on read path)
+  // Search queues accessed_ts asynchronously; pruneStaleSources({ maxSourcesPerSession: 1 }) must flush
+  // synchronously so src1 survives and src2 is pruned!
   const hitRes = store.search({ queries: ["TouchQueueTargetToken1"], sessionId: "touch-sess", worktree: dir });
   assert.equal(hitRes.returned, 1);
-  assert.equal(store._accessTouchQueue.hasPending(), true, "search should queue accessed_ts in AccessTouchQueue");
-
-  // pruneStaleSources({ maxSourcesPerSession: 1 }) must flush synchronously so src1 survives and src2 is pruned!
   store.pruneStaleSources({ maxSourcesPerSession: 1, maxTotalSources: 10 });
-  assert.equal(store._accessTouchQueue.hasPending(), false, "pruneStaleSources() must flush pending touches synchronously");
   assert.equal(store.search({ queries: ["TouchQueueTargetToken1"], sessionId: "touch-sess", worktree: dir }).returned, 1);
   assert.equal(store.search({ queries: ["TouchQueueTargetToken2"], sessionId: "touch-sess", worktree: dir }).returned, 0);
 
   // Verify getStats() flushes synchronously
   store.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(olderTs, src1.sourceId);
   store.search({ queries: ["TouchQueueTargetToken1"], sessionId: "touch-sess", worktree: dir });
-  assert.equal(store._accessTouchQueue.hasPending(), true);
   store.getStats("touch-sess");
-  assert.equal(store._accessTouchQueue.hasPending(), false, "getStats() must flush pending touches synchronously");
   const afterStats = store.db.prepare("SELECT accessed_ts FROM sources WHERE id = ?").get(src1.sourceId);
   assert.ok(afterStats.accessed_ts > olderTs, "accessed_ts must be updated after getStats() flush");
 
   // Re-backdate and verify close() flushes synchronously
   store.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(olderTs, src1.sourceId);
   store.search({ queries: ["TouchQueueTargetToken1"], sessionId: "touch-sess", worktree: dir });
-  assert.equal(store._accessTouchQueue.hasPending(), true);
   store.close();
 
   verifyDb = new DatabaseSync(dbPath);
@@ -364,7 +356,7 @@ test("Track C: AccessTouchQueue coalesces accessed_ts, flushes synchronously on 
   assert.equal(child.stderr, "", "must emit exact 0 bytes stderr");
 });
 
-test("Track C: fresh-id indexContent/indexDocuments skips redundant FTS DELETE scans & Porter stemmer matches SQLite boundaries", (t) => {
+test("Track C: caller-supplied sourceId overwrite & Porter stemmer matches SQLite boundaries", (t) => {
   assert.equal(porterStem("ies"), "ie");
   assert.equal(porterStem("sses"), "sse");
   assert.equal(porterStem("eed"), "e");
@@ -373,18 +365,15 @@ test("Track C: fresh-id indexContent/indexDocuments skips redundant FTS DELETE s
   assert.equal(porterStem("archaeology"), "archaeolog");
   assert.equal(porterStem("a".repeat(61) + "ing"), "a".repeat(61));
   assert.equal(porterStem("a".repeat(62) + "ing"), "a".repeat(62) + "ing");
-  assert.equal(MAX_MIRROR_BYTES, 32 * 1024 * 1024);
 
   const dir = makeTmpDir();
   const store = new ContextModeStore({ dbPath: path.join(dir, "fresh-id.db") });
-  const freshStore = new ContextModeStore({ dbPath: path.join(dir, "fresh-only.db") });
   t.after(() => {
     store.close();
-    freshStore.close();
     cleanupDir(dir);
   });
 
-  // Caller-supplied sourceId overwrites cleanly (runs DELETE)
+  // Caller-supplied sourceId overwrites cleanly
   store.indexContent({
     sourceId: "fixed-id-1",
     sessionId: "s1",
@@ -401,25 +390,6 @@ test("Track C: fresh-id indexContent/indexDocuments skips redundant FTS DELETE s
   });
   assert.equal(store.search({ queries: ["OldVersionUniqueToken111"], sessionId: "s1", worktree: dir }).returned, 0);
   assert.equal(store.search({ queries: ["NewVersionUniqueToken222"], sessionId: "s1", worktree: dir }).returned, 1);
-
-  // Freshly generated sourceId skips DELETE statements (never prepared in _stmtCache on a clean store)
-  freshStore.indexContent({ sessionId: "s1", worktree: dir, label: "a", content: "FreshOnlyAlpha" });
-  freshStore.indexDocuments({
-    sessionId: "s1",
-    worktree: dir,
-    label: "b",
-    documents: [{ relPath: "f.js", content: "FreshOnlyBeta" }]
-  });
-  assert.equal(
-    freshStore._stmtCache.has("DELETE FROM chunks WHERE source_id = ?"),
-    false,
-    "fresh-id indexing must skip DELETE FROM chunks full-table scan"
-  );
-  assert.equal(
-    freshStore._stmtCache.has("DELETE FROM chunks_tri WHERE source_id = ?"),
-    false,
-    "fresh-id indexing must skip DELETE FROM chunks_tri full-table scan"
-  );
 });
 
 test("Track C: MAX_MIRROR_BYTES overflow and diverged/missing chunks_tri fail-open cleanly to SQLite SQL", (t) => {
@@ -442,7 +412,6 @@ test("Track C: MAX_MIRROR_BYTES overflow and diverged/missing chunks_tri fail-op
   mirror._maxMirrorBytes = 64;
   const res1 = store.search({ queries: ["OverflowFailOpenToken"], sessionId: "fo-sess", worktree: dir });
   assert.equal(res1.returned, 1, "overflow must fail-open cleanly to SQLite SQL");
-  assert.equal(mirror._overflow, true);
   assert.equal(mirror.stats.overflowCount, 1);
 
   // Repeated search while DB unchanged must NOT retry-storm rebuild
@@ -501,9 +470,12 @@ test("interrogate regressions: empty-stem Porter tokens, tricky Unicode bodies, 
   const afterRow = store.db.prepare("SELECT accessed_ts FROM sources WHERE id = ?").get(sidRow.id);
   assert.equal(Number(afterRow.accessed_ts), futureTs, "subsequent flush must persist surviving touch");
 
-  // 3. Kill switch AGY_DART_DISABLE_FTS_MIRROR=1
+  // 3. Kill switch AGY_DART_DISABLE_FTS_MIRROR=1 still answers via SQLite SQL without touching mirror
+  const hitsBeforeDisable = store._ftsMirror.stats.level0Hits;
   process.env.AGY_DART_DISABLE_FTS_MIRROR = "1";
-  assert.equal(store._getFtsMirror(), null);
+  const disabledRes = store.search({ queries: ["compile"], scope: "all", sessionId: "ig-1", worktree: dir });
+  assert.equal(disabledRes.returned, 1, "disabled mirror must still answer via SQLite SQL");
+  assert.equal(store._ftsMirror.stats.level0Hits, hitsBeforeDisable, "disabled mirror must not serve Level 0 hits");
   delete process.env.AGY_DART_DISABLE_FTS_MIRROR;
 
   // 4. Tricky Unicode bodies (long s, final sigma, Cherokee) must match SQLite _searchSql

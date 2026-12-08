@@ -449,12 +449,3 @@ export function analyzeWithPrefixLedger(steps, options, nowMs, host) {
     throw err;
   }
 }
-
-export function dropPrefixLedgers(steps) {
-  if (steps && typeof steps === "object") {
-    LEDGERS.delete(steps);
-    if (Array.isArray(steps) && steps.length > 0 && steps[0] && typeof steps[0] === "object") {
-      LEDGERS_BY_FIRST_STEP.delete(steps[0]);
-    }
-  }
-}
