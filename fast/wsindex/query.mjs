@@ -185,24 +185,24 @@ function planRun(ws, run, ignoreCase) {
   if (text.length > BOUNDS.maxTokenBytes) return { cost: 0, ids: [] };
   if (exact && !ignoreCase) {
     if (text.length < 2) return null;
-    const id = ws.tokenId.get(text);
-    return id === undefined ? { cost: 0, ids: [] } : { cost: ws.posts[id].length, ids: [id] };
+    const id = ws.tokenIdOf(text);
+    return id === undefined ? { cost: 0, ids: [] } : { cost: ws.postsOf(id).length, ids: [id] };
   }
   if (text.length < 3) return null;
   const lower = text.toLowerCase();
   let best = null;
   for (let j = 0; j + 3 <= lower.length; j++) {
-    const list = ws.tri.get((lower.charCodeAt(j) << 16) | (lower.charCodeAt(j + 1) << 8) | lower.charCodeAt(j + 2));
+    const list = ws.triIds((lower.charCodeAt(j) << 16) | (lower.charCodeAt(j + 1) << 8) | lower.charCodeAt(j + 2));
     if (!list) return { cost: 0, ids: [] };
     if (!best || list.length < best.length) best = list;
   }
   if (best.length > MAX_TRIGRAM_TOKENS) return null;
-  const pool = ignoreCase ? ws.tokensLower : ws.tokens;
   const needle = ignoreCase ? lower : text;
   const ids = [];
   let cost = 0;
-  for (const id of best) {
-    const token = pool[id];
+  for (let bi = 0; bi < best.length; bi++) {
+    const id = best[bi];
+    const token = ignoreCase ? ws.tokenLowerText(id) : ws.tokenText(id);
     const ok = exact
       ? token === needle
       : run.closedLeft
@@ -212,7 +212,7 @@ function planRun(ws, run, ignoreCase) {
           : token.includes(needle);
     if (ok) {
       ids.push(id);
-      cost += ws.posts[id].length;
+      cost += ws.postsOf(id).length;
     }
   }
   return { cost, ids };
@@ -244,12 +244,12 @@ function candidateLines(ws, literals, ignoreCase, inScope) {
   if (second && best.cost > 64 && second.cost <= best.cost * 6) {
     allow = new Set();
     for (const id of second.ids) {
-      for (const packed of ws.posts[id]) allow.add(packed);
+      for (const packed of ws.postsOf(id)) allow.add(packed);
     }
   }
   const byRec = new Map();
   for (const id of best.ids) {
-    for (const packed of ws.posts[id]) {
+    for (const packed of ws.postsOf(id)) {
       if (allow && !allow.has(packed)) continue;
       const slot = Math.floor(packed / LINE_SLOT_FACTOR);
       const rec = ws.slots[slot];

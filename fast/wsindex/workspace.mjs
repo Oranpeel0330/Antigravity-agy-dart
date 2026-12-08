@@ -113,9 +113,10 @@ export class Workspace {
    * @param {string} root absolute directory, as the tool received it
    * @param {Set<string>} walkIgnoreDirs directory names the Node file walker never enters
    */
-  constructor(root, walkIgnoreDirs) {
+  constructor(root, walkIgnoreDirs, isSearchBusy = () => false) {
     this.root = root;
     this.walkIgnoreDirs = walkIgnoreDirs;
+    this.isSearchBusy = isSearchBusy;
     this.rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
     this.rootPrefixLower = this.rootPrefix.toLowerCase();
     /** "building" | "live" | "stale" | "dead" */
@@ -125,6 +126,7 @@ export class Workspace {
     this.dirs = new Map();
     this.indexedBytes = 0;
     // token index
+    this.flatStage2 = null;
     this.tokenId = new Map();
     this.tokens = [];
     this.tokensLower = [];
@@ -164,6 +166,10 @@ export class Workspace {
     this.stage2Promise = null;
     this._stage2Resolve = null;
     this._stage2Nudge = null;
+    this._waitingPass2 = false;
+    this._pass2Nudge = null;
+    this._pass2Timer = null;
+    this._settledWaiters = 0;
     // ripgrep file sets
     this.rgGen = 0;
     this.rgTrusted = true;
@@ -219,6 +225,12 @@ export class Workspace {
   }
 
   cancelStage2() {
+    if (this._pass2Timer) {
+      clearTimeout(this._pass2Timer);
+      this._pass2Timer = null;
+    }
+    this._waitingPass2 = false;
+    this._pass2Nudge = null;
     if (this.stage2Timer) {
       clearTimeout(this.stage2Timer);
       this.stage2Timer = null;
@@ -229,6 +241,10 @@ export class Workspace {
     this._stage2Resolve = null;
     this.terminateWorker();
     if (resolveStage2) resolveStage2();
+  }
+
+  nudgePass2() {
+    if (this._pass2Nudge) this._pass2Nudge();
   }
 
   nudgeStage2() {
@@ -265,6 +281,7 @@ export class Workspace {
   }
 
   resetTokenIndex() {
+    this.flatStage2 = null;
     this.tokenId = new Map();
     this.tokens = [];
     this.tokensLower = [];
@@ -520,13 +537,33 @@ export class Workspace {
     let workerEnded = false;
     let onStage2Msg = null;
     let onStage2End = null;
+    let pendingStage2Msg = null;
+    const clearPass2Wait = () => {
+      this._waitingPass2 = false;
+      this._pass2Nudge = null;
+      if (this._pass2Timer) {
+        clearTimeout(this._pass2Timer);
+        this._pass2Timer = null;
+      }
+    };
     try {
       const snapResult = await new Promise((resolve) => {
         const finishStage1 = (outcome) => {
           if (stage1Settled) return;
           stage1Settled = true;
+          clearPass2Wait();
           this.terminateWorker();
           resolve(outcome);
+        };
+        const sendStartPass2 = () => {
+          if (!this._waitingPass2) return;
+          clearPass2Wait();
+          if (stage1Settled || this.state === "dead" || this.activeWorker !== worker) return;
+          try {
+            worker.postMessage({ type: "start-pass2" });
+          } catch {
+            finishStage1({ status: "fallback" });
+          }
         };
         try {
           worker = new Worker(new URL("./build-worker.mjs", import.meta.url), {
@@ -542,6 +579,17 @@ export class Workspace {
         worker.on("message", (msg) => {
           if (!msg || typeof msg !== "object") return;
           if (!stage1Settled) {
+            if (msg.type === "pass1-large") {
+              this._waitingPass2 = true;
+              if (this._settledWaiters > 0 || !this.isSearchBusy()) {
+                sendStartPass2();
+              } else {
+                this._pass2Nudge = sendStartPass2;
+                this._pass2Timer = setTimeout(sendStartPass2, 1500);
+                this._pass2Timer.unref();
+              }
+              return;
+            }
             if (msg.type === "pass1-ok") {
               if (this.prefetchRg && this.state !== "dead") {
                 const spec = this.scopeSpec(this.root, null, undefined);
@@ -556,6 +604,7 @@ export class Workspace {
             }
             if (msg.type === "stage1") {
               stage1Settled = true;
+              clearPass2Wait();
               resolve({ status: "stage1", snap: msg });
               return;
             }
@@ -565,6 +614,7 @@ export class Workspace {
             return;
           }
           if (onStage2Msg) onStage2Msg(msg);
+          else if (msg.type === "stage2" || msg.type === "error") pendingStage2Msg = msg;
         });
         worker.on("error", () => {
           if (!stage1Settled) finishStage1({ status: "fallback" });
@@ -611,7 +661,6 @@ export class Workspace {
       });
       this._stage2Resolve = resolveStage2;
       let stage2Done = false;
-      let stage2Started = false;
       const finishStage2 = () => {
         if (stage2Done) return;
         stage2Done = true;
@@ -625,23 +674,6 @@ export class Workspace {
         if (this.activeWorker === worker) this.terminateWorker();
         resolveStage2();
       };
-      const triggerStage2 = () => {
-        if (stage2Done || stage2Started) return;
-        stage2Started = true;
-        if (this.stage2Timer) {
-          clearTimeout(this.stage2Timer);
-          this.stage2Timer = null;
-        }
-        if (this.state !== "live" || this.stats.builds !== expectedBuild || this.activeWorker !== worker) {
-          finishStage2();
-          return;
-        }
-        try {
-          worker.postMessage({ type: "start-stage2" });
-        } catch {
-          finishStage2();
-        }
-      };
       onStage2Msg = (msg) => {
         if (msg.type === "stage2") {
           this.mountStage2Tokens(msg, stage1Recs, expectedBuild);
@@ -651,13 +683,14 @@ export class Workspace {
         }
       };
       onStage2End = finishStage2;
-      if (workerEnded || this.activeWorker !== worker) {
+      if (pendingStage2Msg) {
+        const buffered = pendingStage2Msg;
+        pendingStage2Msg = null;
+        onStage2Msg(buffered);
+      } else if (workerEnded || this.activeWorker !== worker) {
         finishStage2();
       } else {
         stage2Armed = true;
-        this._stage2Nudge = triggerStage2;
-        this.stage2Timer = setTimeout(triggerStage2, 150);
-        this.stage2Timer.unref();
       }
 
       if (this.prefetchRg && this.state === "live" && this.rgTrusted && this.foreignFiles === 0) {
@@ -795,25 +828,27 @@ export class Workspace {
       return;
     }
 
-    this.tokens = msg.tokens;
-    this.tokensLower = msg.tokensLower;
-    const T = msg.tokens.length;
     this.tokenId = new Map();
-    this.posts = new Array(T);
-    const postData = msg.postData;
-    const postOffsets = msg.postOffsets;
-    for (let id = 0; id < T; id++) {
-      this.tokenId.set(msg.tokens[id], id);
-      this.posts[id] = postData.subarray(postOffsets[id], postOffsets[id + 1]);
-    }
-
+    this.tokens = [];
+    this.tokensLower = [];
+    this.posts = [];
     this.tri = new Map();
-    const triKeys = msg.triKeys;
-    const triOffsets = msg.triOffsets;
-    const triData = msg.triData;
-    for (let k = 0; k < triKeys.length; k++) {
-      this.tri.set(triKeys[k], triData.subarray(triOffsets[k], triOffsets[k + 1]));
-    }
+
+    const { tokenBytes, tokenLowerBytes } = msg;
+    this.flatStage2 = {
+      tokenBuf: Buffer.from(tokenBytes.buffer, tokenBytes.byteOffset, tokenBytes.byteLength),
+      tokenLowerBuf: Buffer.from(tokenLowerBytes.buffer, tokenLowerBytes.byteOffset, tokenLowerBytes.byteLength),
+      tokenOffsets: msg.tokenOffsets,
+      postOffsets: msg.postOffsets,
+      postData: msg.postData,
+      triHashKeys: msg.triHashKeys,
+      triHashOff: msg.triHashOff,
+      triHashLen: msg.triHashLen,
+      triData: msg.triData,
+      triMask: msg.triHashKeys.length - 1,
+      twoCharIds: msg.twoCharIds,
+      tokenCount: msg.tokenCount
+    };
 
     const S = msg.slotFileIndices.length;
     this.slots = new Array(S);
@@ -840,14 +875,142 @@ export class Workspace {
       }
     }
 
+    const needReindex = [];
     for (const rec of this.files.values()) {
       if (rec.alive && rec.klass === "text" && rec.slot === -1 && !rec.scanOnly) {
-        this.indexTokens(rec);
+        needReindex.push(rec);
+      }
+    }
+    if (needReindex.length > 0) {
+      this.ensureMutableTokenIndex();
+      for (let i = 0; i < needReindex.length; i++) {
+        this.indexTokens(needReindex[i]);
       }
     }
 
     this.tokensReady = true;
     this.terminateWorker();
+  }
+
+  ensureMutableTokenIndex() {
+    const flat = this.flatStage2;
+    if (!flat) return;
+    this.flatStage2 = null;
+    const {
+      tokenBuf,
+      tokenLowerBuf,
+      tokenOffsets,
+      postOffsets,
+      postData,
+      triHashKeys,
+      triHashOff,
+      triHashLen,
+      triData,
+      tokenCount: T
+    } = flat;
+
+    const tokenId = new Map();
+    const tokens = new Array(T);
+    const tokensLower = new Array(T);
+    const posts = new Array(T);
+    for (let id = 0; id < T; id++) {
+      const tStart = tokenOffsets[id];
+      const tEnd = tokenOffsets[id + 1];
+      const tok = tokenBuf.latin1Slice(tStart, tEnd);
+      const low = tokenLowerBuf.latin1Slice(tStart, tEnd);
+      tokenId.set(tok, id);
+      tokens[id] = tok;
+      tokensLower[id] = low;
+      posts[id] = postData.subarray(postOffsets[id], postOffsets[id + 1]);
+    }
+
+    const tri = new Map();
+    for (let slot = 0; slot < triHashKeys.length; slot++) {
+      const key = triHashKeys[slot];
+      if (key === 0xffffffff) continue;
+      const off = triHashOff[slot];
+      tri.set(key, triData.subarray(off, off + triHashLen[slot]));
+    }
+
+    this.tokenId = tokenId;
+    this.tokens = tokens;
+    this.tokensLower = tokensLower;
+    this.posts = posts;
+    this.tri = tri;
+  }
+
+  triIds(key) {
+    const flat = this.flatStage2;
+    if (!flat) return this.tri.get(key);
+    if (key < 0 || key > 0x00ffffff) return undefined;
+    const { triHashKeys, triHashOff, triHashLen, triData, triMask } = flat;
+    let slot = (Math.imul(key, 2654435761) >>> 0) & triMask;
+    for (;;) {
+      const k = triHashKeys[slot];
+      if (k === key) {
+        const off = triHashOff[slot];
+        return triData.subarray(off, off + triHashLen[slot]);
+      }
+      if (k === 0xffffffff) return undefined;
+      slot = (slot + 1) & triMask;
+    }
+  }
+
+  tokenIdOf(token) {
+    const flat = this.flatStage2;
+    if (!flat) return this.tokenId.get(token);
+    const len = token.length;
+    if (len < 2) return undefined;
+    if (len === 2) {
+      const c0 = token.charCodeAt(0);
+      const c1 = token.charCodeAt(1);
+      if (c0 >= 128 || c1 >= 128) return undefined;
+      const id = flat.twoCharIds[(c0 << 7) | c1];
+      return id === -1 ? undefined : id;
+    }
+    for (let i = 0; i < len; i++) {
+      if (token.charCodeAt(i) >= 128) return undefined;
+    }
+    const lower = token.toLowerCase();
+    let best = null;
+    for (let j = 0; j + 3 <= len; j++) {
+      const list = this.triIds((lower.charCodeAt(j) << 16) | (lower.charCodeAt(j + 1) << 8) | lower.charCodeAt(j + 2));
+      if (!list) return undefined;
+      if (!best || list.length < best.length) best = list;
+    }
+    const { tokenBuf, tokenOffsets } = flat;
+    for (let i = 0; i < best.length; i++) {
+      const id = best[i];
+      const off = tokenOffsets[id];
+      if (tokenOffsets[id + 1] - off !== len) continue;
+      let match = true;
+      for (let k = 0; k < len; k++) {
+        if (tokenBuf[off + k] !== token.charCodeAt(k)) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return id;
+    }
+    return undefined;
+  }
+
+  tokenText(id) {
+    const flat = this.flatStage2;
+    if (!flat) return this.tokens[id];
+    return flat.tokenBuf.latin1Slice(flat.tokenOffsets[id], flat.tokenOffsets[id + 1]);
+  }
+
+  tokenLowerText(id) {
+    const flat = this.flatStage2;
+    if (!flat) return this.tokensLower[id];
+    return flat.tokenLowerBuf.latin1Slice(flat.tokenOffsets[id], flat.tokenOffsets[id + 1]);
+  }
+
+  postsOf(id) {
+    const flat = this.flatStage2;
+    if (!flat) return this.posts[id];
+    return flat.postData.subarray(flat.postOffsets[id], flat.postOffsets[id + 1]);
   }
 
   async reindexAll() {
@@ -1196,6 +1359,7 @@ export class Workspace {
   // Tokens are maximal runs of [A-Za-z0-9_] bytes, two bytes or longer. Each token keeps the
   // lines it occurs on; trigrams over the distinct tokens answer "which tokens contain this run".
   indexTokens(rec) {
+    if (this.flatStage2) this.ensureMutableTokenIndex();
     const buf = rec.buf;
     const n = buf.length;
     const slot = this.slots.length;
@@ -1243,6 +1407,7 @@ export class Workspace {
   }
 
   addToken(token) {
+    if (this.flatStage2) this.ensureMutableTokenIndex();
     const id = this.tokens.length;
     const lower = token.toLowerCase();
     this.tokenId.set(token, id);

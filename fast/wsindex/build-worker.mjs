@@ -1,10 +1,12 @@
 // Off-main-thread two-stage cold workspace index builder for fast/wsindex/workspace.mjs.
 // Pass 1 walks directory metadata only and aborts with { type: "dead", reason } before reading
-// any file bytes if limits or case-collisions are hit. On Pass 1 success it emits { type: "pass1-ok" }
-// so the main thread can start ripgrep file discovery in parallel with Stage 1 content reading.
+// any file bytes if limits or case-collisions are hit. On Pass 1 success, small/medium roots emit
+// { type: "pass1-ok" } and proceed directly through Stage 1 + Stage 2; large roots emit
+// { type: "pass1-large", files, bytes } and wait for { type: "start-pass2" } so Call 1 disk I/O
+// finishes uncontested before Pass 2 reads files or ripgrep enumerates paths.
 // Stage 1 reads files, classifies them, builds line tables and trigram blooms into a shared
 // SharedArrayBuffer (without token indexing), and posts { type: "stage1", ... }.
-// Stage 2 waits for { type: "start-stage2" } and builds the token + trigram inverted index from
+// Stage 2 immediately builds the zero-copy flat TypedArray token + trigram inverted index from
 // the in-memory SharedArrayBuffer (zero disk I/O), then posts { type: "stage2", ... }.
 import { isAscii, isUtf8 } from "node:buffer";
 import fs from "node:fs";
@@ -17,6 +19,8 @@ const MAX_FILES = 20000;
 const MAX_DIRS = 8000;
 const MAX_INDEXED_BYTES = 48 * 1024 * 1024;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const LARGE_PASS2_FILES = 600;
+const LARGE_PASS2_BYTES = 16 * 1024 * 1024;
 const MAX_TOKEN_BYTES = 4096;
 
 const PRUNED = new Set([
@@ -76,6 +80,7 @@ function runStage2(N, contentSab, textFiles) {
   const postCounts = new Uint32Array(N);
   const scanOnlyMask = new Uint8Array(N);
   const slotFileIndices = new Uint32Array(textFiles.length);
+  let totalTokenBytes = 0;
 
   function addToken(token) {
     const id = tokens.length;
@@ -83,6 +88,7 @@ function runStage2(N, contentSab, textFiles) {
     tokenId.set(token, id);
     tokens.push(token);
     tokensLower.push(lower);
+    totalTokenBytes += token.length;
     posts.push([]);
     for (let j = 0; j + 3 <= lower.length; j++) {
       const key = (lower.charCodeAt(j) << 16) | (lower.charCodeAt(j + 1) << 8) | lower.charCodeAt(j + 2);
@@ -133,6 +139,28 @@ function runStage2(N, contentSab, textFiles) {
   }
 
   const T = tokens.length;
+  const tokenOffsets = new Uint32Array(T + 1);
+  const tokenBytes = new Uint8Array(totalTokenBytes);
+  const tokenLowerBytes = new Uint8Array(totalTokenBytes);
+  const twoCharIds = new Int32Array(128 * 128);
+  twoCharIds.fill(-1);
+  let tokOff = 0;
+  for (let id = 0; id < T; id++) {
+    const tok = tokens[id];
+    const low = tokensLower[id];
+    const len = tok.length;
+    tokenOffsets[id] = tokOff;
+    for (let k = 0; k < len; k++) {
+      tokenBytes[tokOff + k] = tok.charCodeAt(k);
+      tokenLowerBytes[tokOff + k] = low.charCodeAt(k);
+    }
+    if (len === 2) {
+      twoCharIds[(tok.charCodeAt(0) << 7) | tok.charCodeAt(1)] = id;
+    }
+    tokOff += len;
+  }
+  tokenOffsets[T] = tokOff;
+
   const postOffsets = new Uint32Array(T + 1);
   let totalPosts = 0;
   for (let id = 0; id < T; id++) {
@@ -148,33 +176,43 @@ function runStage2(N, contentSab, textFiles) {
     posts[id] = null;
   }
 
-  const K = tri.size;
-  const triKeys = new Uint32Array(K);
-  const triOffsets = new Uint32Array(K + 1);
+  let cap = 16;
+  const minCap = Math.max(16, tri.size * 2);
+  while (cap < minCap) cap *= 2;
+  const triMask = cap - 1;
+  const triHashKeys = new Uint32Array(cap);
+  triHashKeys.fill(0xffffffff);
+  const triHashOff = new Uint32Array(cap);
+  const triHashLen = new Uint32Array(cap);
+
   let totalTriIds = 0;
-  let ki = 0;
-  for (const [key, list] of tri) {
-    triKeys[ki] = key;
-    triOffsets[ki] = totalTriIds;
-    totalTriIds += list.length;
-    ki += 1;
-  }
-  triOffsets[K] = totalTriIds;
+  for (const list of tri.values()) totalTriIds += list.length;
   const triData = new Int32Array(totalTriIds);
-  ki = 0;
-  for (const list of tri.values()) {
-    const off = triOffsets[ki];
-    for (let m = 0; m < list.length; m++) triData[off + m] = list[m];
-    ki += 1;
+  let triCursor = 0;
+  for (const [key, list] of tri) {
+    let slot = (Math.imul(key, 2654435761) >>> 0) & triMask;
+    while (triHashKeys[slot] !== 0xffffffff) {
+      slot = (slot + 1) & triMask;
+    }
+    triHashKeys[slot] = key;
+    triHashOff[slot] = triCursor;
+    triHashLen[slot] = list.length;
+    for (let m = 0; m < list.length; m++) triData[triCursor + m] = list[m];
+    triCursor += list.length;
   }
   tri.clear();
 
   const transferList = [
+    tokenBytes.buffer,
+    tokenLowerBytes.buffer,
+    tokenOffsets.buffer,
     postData.buffer,
     postOffsets.buffer,
-    triKeys.buffer,
-    triOffsets.buffer,
+    triHashKeys.buffer,
+    triHashOff.buffer,
+    triHashLen.buffer,
     triData.buffer,
+    twoCharIds.buffer,
     slotFileIndices.buffer,
     postCounts.buffer,
     scanOnlyMask.buffer
@@ -183,13 +221,18 @@ function runStage2(N, contentSab, textFiles) {
   parentPort.postMessage(
     {
       type: "stage2",
-      tokens,
-      tokensLower,
+      tokenCount: T,
+      livePosts: totalPosts,
+      tokenBytes,
+      tokenLowerBytes,
+      tokenOffsets,
       postData,
       postOffsets,
-      triKeys,
-      triOffsets,
+      triHashKeys,
+      triHashOff,
+      triHashLen,
       triData,
+      twoCharIds,
       slotFileIndices,
       postCounts,
       scanOnlyMask
@@ -198,119 +241,8 @@ function runStage2(N, contentSab, textFiles) {
   );
 }
 
-function run() {
-  const { root, walkIgnoreDirs: rawWalkIgnore } = workerData;
-  const walkIgnoreDirs = new Set(rawWalkIgnore || []);
-  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
-
-  const dirsList = [{ rel: "", key: "", depth: 0, blockDepth: 0, name: "", parentIdx: -1, idx: 0 }];
-  const dirsMap = new Map([["", dirsList[0]]]);
-  const filesMap = new Map();
-  const gitPointerDirs = new Set();
-  const stack = [dirsList[0]];
-  const toLoad = [];
-  let budgetBytes = 0;
-
-  // Pass 1: metadata-only walk (readdir + lstat) to fail fast on over-budget workspaces
-  // before reading any file content or allocating buffers.
-  while (stack.length > 0) {
-    const dir = stack.pop();
-    const absDir = dir.rel ? rootPrefix + dir.rel.split("/").join(path.sep) : root;
-    let entries;
-    try {
-      entries = fs.readdirSync(absDir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (let ei = 0; ei < entries.length; ei++) {
-      const entry = entries[ei];
-      const name = entry.name;
-      const isDir = entry.isDirectory();
-      if (name.charCodeAt(0) === 46 && !(isDir && name === ".agents")) {
-        if (name === ".git" && !isDir) gitPointerDirs.add(absDir);
-        continue;
-      }
-      const rel = dir.rel ? `${dir.rel}/${name}` : name;
-      const key = rel.toLowerCase();
-      if (isDir) {
-        if (PRUNED.has(name)) continue;
-        let child = dirsMap.get(key);
-        if (child && child.rel !== rel) {
-          parentPort.postMessage({ type: "dead", reason: "paths differ only by case" });
-          return;
-        }
-        if (!child) {
-          if (dirsMap.size >= MAX_DIRS) {
-            parentPort.postMessage({ type: "dead", reason: "too many directories" });
-            return;
-          }
-          child = {
-            rel,
-            key,
-            depth: dir.depth + 1,
-            blockDepth: walkIgnoreDirs.has(name) ? dir.depth + 1 : dir.blockDepth,
-            name,
-            parentIdx: dir.idx,
-            idx: dirsList.length
-          };
-          dirsMap.set(key, child);
-          dirsList.push(child);
-        }
-        const existingFile = filesMap.get(key);
-        if (existingFile) {
-          existingFile.alive = false;
-          filesMap.delete(key);
-        }
-        stack.push(child);
-      } else if (entry.isFile()) {
-        const existingFile = filesMap.get(key);
-        if (existingFile && existingFile.rel !== rel) {
-          parentPort.postMessage({ type: "dead", reason: "paths differ only by case" });
-          return;
-        }
-        const abs = absDir + path.sep + name;
-        const st = fs.lstatSync(abs, { bigint: true, throwIfNoEntry: false });
-        if (!st || !st.isFile()) {
-          if (existingFile) {
-            existingFile.alive = false;
-            filesMap.delete(key);
-          }
-          continue;
-        }
-        const fileSize = Number(st.size);
-        if (fileSize <= MAX_FILE_BYTES) {
-          budgetBytes += fileSize;
-          if (budgetBytes > MAX_INDEXED_BYTES) {
-            parentPort.postMessage({ type: "dead", reason: "workspace content exceeds the index budget" });
-            return;
-          }
-        }
-        if (!existingFile) {
-          if (filesMap.size >= MAX_FILES) {
-            parentPort.postMessage({ type: "dead", reason: "too many files" });
-            return;
-          }
-          const rec = {
-            rel,
-            dirIdx: dir.idx,
-            abs,
-            st,
-            alive: true
-          };
-          filesMap.set(key, rec);
-          toLoad.push(rec);
-        }
-      }
-    }
-  }
-
-  parentPort.postMessage({ type: "pass1-ok" });
-
+function finishBuild(liveFiles, dirsList, gitPointerDirs) {
   // Pass 2 (Stage 1): read files, classify, build line tables and blooms without token indexing.
-  const liveFiles = [];
-  for (let i = 0; i < toLoad.length; i++) {
-    if (toLoad[i].alive) liveFiles.push(toLoad[i]);
-  }
   const N = liveFiles.length;
   const rels = new Array(N);
   const dirIndices = new Uint32Array(N);
@@ -375,6 +307,7 @@ function run() {
     indexedBytes += buf.length;
     if (indexedBytes > MAX_INDEXED_BYTES) {
       parentPort.postMessage({ type: "dead", reason: "workspace content exceeds the index budget" });
+      parentPort.close();
       return;
     }
     bufs[fi] = buf;
@@ -506,19 +439,142 @@ function run() {
     transferList
   );
 
+  runStage2(N, contentSab, textFiles);
+  parentPort.close();
+}
+
+function run() {
+  const { root, walkIgnoreDirs: rawWalkIgnore } = workerData;
+  const walkIgnoreDirs = new Set(rawWalkIgnore || []);
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
+
+  const dirsList = [{ rel: "", key: "", depth: 0, blockDepth: 0, name: "", parentIdx: -1, idx: 0 }];
+  const dirsMap = new Map([["", dirsList[0]]]);
+  const filesMap = new Map();
+  const gitPointerDirs = new Set();
+  const stack = [dirsList[0]];
+  const toLoad = [];
+  let budgetBytes = 0;
+
+  // Pass 1: metadata-only walk (readdir + lstat) to fail fast on over-budget workspaces
+  // before reading any file content or allocating buffers.
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    const absDir = dir.rel ? rootPrefix + dir.rel.split("/").join(path.sep) : root;
+    let entries;
+    try {
+      entries = fs.readdirSync(absDir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (let ei = 0; ei < entries.length; ei++) {
+      const entry = entries[ei];
+      const name = entry.name;
+      const isDir = entry.isDirectory();
+      if (name.charCodeAt(0) === 46 && !(isDir && name === ".agents")) {
+        if (name === ".git" && !isDir) gitPointerDirs.add(absDir);
+        continue;
+      }
+      const rel = dir.rel ? `${dir.rel}/${name}` : name;
+      const key = rel.toLowerCase();
+      if (isDir) {
+        if (PRUNED.has(name)) continue;
+        let child = dirsMap.get(key);
+        if (child && child.rel !== rel) {
+          parentPort.postMessage({ type: "dead", reason: "paths differ only by case" });
+          return;
+        }
+        if (!child) {
+          if (dirsMap.size >= MAX_DIRS) {
+            parentPort.postMessage({ type: "dead", reason: "too many directories" });
+            return;
+          }
+          child = {
+            rel,
+            key,
+            depth: dir.depth + 1,
+            blockDepth: walkIgnoreDirs.has(name) ? dir.depth + 1 : dir.blockDepth,
+            name,
+            parentIdx: dir.idx,
+            idx: dirsList.length
+          };
+          dirsMap.set(key, child);
+          dirsList.push(child);
+        }
+        const existingFile = filesMap.get(key);
+        if (existingFile) {
+          existingFile.alive = false;
+          filesMap.delete(key);
+        }
+        stack.push(child);
+      } else if (entry.isFile()) {
+        const existingFile = filesMap.get(key);
+        if (existingFile && existingFile.rel !== rel) {
+          parentPort.postMessage({ type: "dead", reason: "paths differ only by case" });
+          return;
+        }
+        const abs = absDir + path.sep + name;
+        const st = fs.lstatSync(abs, { bigint: true, throwIfNoEntry: false });
+        if (!st || !st.isFile()) {
+          if (existingFile) {
+            existingFile.alive = false;
+            filesMap.delete(key);
+          }
+          continue;
+        }
+        const fileSize = Number(st.size);
+        if (fileSize <= MAX_FILE_BYTES) {
+          budgetBytes += fileSize;
+          if (budgetBytes > MAX_INDEXED_BYTES) {
+            parentPort.postMessage({ type: "dead", reason: "workspace content exceeds the index budget" });
+            return;
+          }
+        }
+        if (!existingFile) {
+          if (filesMap.size >= MAX_FILES) {
+            parentPort.postMessage({ type: "dead", reason: "too many files" });
+            return;
+          }
+          const rec = {
+            rel,
+            dirIdx: dir.idx,
+            abs,
+            st,
+            alive: true
+          };
+          filesMap.set(key, rec);
+          toLoad.push(rec);
+        }
+      }
+    }
+  }
+
+  const liveFiles = [];
+  for (let i = 0; i < toLoad.length; i++) {
+    if (toLoad[i].alive) liveFiles.push(toLoad[i]);
+  }
+  const isLarge = liveFiles.length > LARGE_PASS2_FILES || budgetBytes > LARGE_PASS2_BYTES;
+  if (!isLarge) {
+    parentPort.postMessage({ type: "pass1-ok" });
+    finishBuild(liveFiles, dirsList, gitPointerDirs);
+    return;
+  }
+
+  parentPort.postMessage({ type: "pass1-large", files: liveFiles.length, bytes: budgetBytes });
   parentPort.on("message", (msg) => {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "stop") {
       process.exit(0);
     }
-    if (msg.type === "start-stage2") {
+    if (msg.type === "start-pass2") {
       parentPort.removeAllListeners("message");
+      parentPort.postMessage({ type: "pass1-ok" });
       try {
-        runStage2(N, contentSab, textFiles);
+        finishBuild(liveFiles, dirsList, gitPointerDirs);
       } catch (err) {
         parentPort.postMessage({ type: "error", message: err?.message ?? String(err) });
+        parentPort.close();
       }
-      parentPort.close();
     }
   });
 }

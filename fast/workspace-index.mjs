@@ -20,6 +20,8 @@ import { BOUNDS, Workspace } from "./wsindex/workspace.mjs";
 /** @type {Map<string, {ws: Workspace, handle: object}>} least recently used first */
 const workspaces = new Map();
 let lastEvictionAt = 0;
+let searchBusy = false;
+const isSearchBusy = () => searchBusy;
 
 function makeView(ws) {
   return Object.freeze({
@@ -59,7 +61,7 @@ export function acquireWorkspace(root, { walkIgnoreDirs, peek = false, waitForBu
     oldest.ws.dispose();
     lastEvictionAt = Date.now();
   }
-  const ws = new Workspace(root, walkIgnoreDirs);
+  const ws = new Workspace(root, walkIgnoreDirs, isSearchBusy);
   // When roots are being cycled faster than they can be indexed, waiting for each build would be
   // slower than the code path the index replaces.
   ws.start({ waitForBuild: waitForBuild && Date.now() - lastEvictionAt > 60000 });
@@ -69,8 +71,10 @@ export function acquireWorkspace(root, { walkIgnoreDirs, peek = false, waitForBu
     /** Resolves once no build, reconcile, background stage-2 token build, or ripgrep file listing is in flight. */
     settled: async () => {
       const keepAlive = setInterval(() => {}, 1000);
+      ws._settledWaiters += 1;
       try {
         for (;;) {
+          if (ws._waitingPass2) ws.nudgePass2();
           if (ws.stage2Promise) ws.nudgeStage2();
           const pending = [...ws.rgScopes.values()].filter((scope) => scope.state === "pending");
           if (!ws.busy && !ws.stage2Promise && pending.length === 0) return;
@@ -81,11 +85,17 @@ export function acquireWorkspace(root, { walkIgnoreDirs, peek = false, waitForBu
           ]);
         }
       } finally {
+        ws._settledWaiters -= 1;
         clearInterval(keepAlive);
       }
     },
     state: () => ws.state,
-    stats: () => ({ ...ws.stats, files: ws.files.size, tokens: ws.tokens.length, reason: ws.deadReason })
+    stats: () => ({
+      ...ws.stats,
+      files: ws.files.size,
+      tokens: ws.flatStage2 ? ws.flatStage2.tokenCount : ws.tokens.length,
+      reason: ws.deadReason
+    })
   });
   workspaces.set(root, { ws, handle });
   return handle;
@@ -102,3 +112,15 @@ export function closeAllWorkspaces() {
   for (const { ws } of workspaces.values()) ws.dispose();
   workspaces.clear();
 }
+
+function resumePendingLargeBuilds() {
+  for (const { ws } of workspaces.values()) {
+    if (ws._waitingPass2) ws.nudgePass2();
+  }
+}
+
+acquireWorkspace.setSearchBusy = (busy) => {
+  searchBusy = Boolean(busy);
+  if (!searchBusy) resumePendingLargeBuilds();
+};
+acquireWorkspace.resumePendingLargeBuilds = resumePendingLargeBuilds;

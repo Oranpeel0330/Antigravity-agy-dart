@@ -74,6 +74,7 @@ let wsIndexMod = null;
 let wsIndexLoading = null;
 const coldIndexRoots = new Set();
 let coldBuildScheduled = false;
+let batchSearchInFlight = 0;
 
 async function coherentViewFor(baseCwd, { peek = false } = {}) {
   if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") return null;
@@ -119,7 +120,13 @@ function ensureWsIndexModule() {
   if (wsIndexMod) return Promise.resolve(wsIndexMod);
   if (wsIndexMod === false || process.env.AGY_DART_DISABLE_WSINDEX === "1") return Promise.resolve(null);
   wsIndexLoading ??= import("./workspace-index.mjs").then(
-    (mod) => (wsIndexMod = mod),
+    (mod) => {
+      wsIndexMod = mod;
+      try {
+        mod.acquireWorkspace?.setSearchBusy?.(batchSearchInFlight > 0);
+      } catch {}
+      return mod;
+    },
     () => (wsIndexMod = false)
   );
   return wsIndexLoading;
@@ -5819,7 +5826,23 @@ async function runBatchSearchFromIndex(input, options, queriesList, baseCwd) {
   };
 }
 async function runBatchSearch(input, options = {}) {
-  return runBatchSearchImpl(input, options);
+  batchSearchInFlight += 1;
+  if (batchSearchInFlight === 1 && wsIndexMod) {
+    try {
+      wsIndexMod.acquireWorkspace?.setSearchBusy?.(true);
+    } catch {}
+  }
+  try {
+    return await runBatchSearchImpl(input, options);
+  } finally {
+    batchSearchInFlight -= 1;
+    if (batchSearchInFlight === 0 && wsIndexMod) {
+      try {
+        wsIndexMod.acquireWorkspace?.setSearchBusy?.(false);
+        wsIndexMod.acquireWorkspace?.resumePendingLargeBuilds?.();
+      } catch {}
+    }
+  }
 }
 async function runBatchSearchImpl(input, options = {}) {
   const coercedQueries = coerceArrayToolField(input.queries, "queries", { optional: false });
