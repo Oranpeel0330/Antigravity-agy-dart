@@ -285,6 +285,8 @@ const CORE_LIB_ENTRIES = [
   ["context/lib/store.js", "`ContextModeStore` 门面类：统一导出与原型聚合（下拆 `context/lib/store/` 5 个职责子模块）"],
   ["context/lib/store/schema.js", "SQLite WAL + FTS5 DDL、幂等列迁移（`content_hash`/`full_read_ts`/`full_read_seq`）、常量与路径解析"],
   ["context/lib/store/fts.js", "标题感知 Markdown 分块、SHA-256 去重索引、Porter BM25 + Trigram RRF 检索与事件流"],
+  ["context/lib/store/fts-mirror.js", "三级内存 FTS5 镜像（SQLite `data_version` + `chunks_data` 跨进程一致性守卫、校准版 Porter/Trigram 词表倒排、预处理语句缓存与合并访问刷写队列）"],
+  ["context/lib/line-table.js", "零拷贝 `Int32Array` 行起始偏移表与二分行号查询（供 `fast/workspace-index.mjs` 与 `read_slices` 共享）"],
   ["context/lib/store/reads.js", "会话未变更读去重（`file_reads`）、gzip 文本快照（`file_snapshots`）、会话轮次序与 Ghost Registry"],
   ["context/lib/store/checkpoints.js", "结构化会话恢复卡（`session_checkpoints`）、持久化符号大纲（`outline_cache`）与 `repo_cache`"],
   ["context/lib/store/settings-maintenance.js", "`meta` 配置、阈值/豁免管理、`getStats`、`getFeatureRoi` 遥测 ROI 量化、TTL 清理与 `VACUUM`"],
@@ -293,6 +295,7 @@ const CORE_LIB_ENTRIES = [
   ["context/lib/cache/profiles.js", "`MODEL_CACHE_PROFILES`（含 Gemini 4/Neon/Carbon/Argon/Hydrogen、Claude 4 系列）、`resolveModelProfile`、`resolveModelPricing`、`computeStepCostUsd`、`isHighReasoningModel`、`computeCacheWarmth` 与写溢价/思考成本数学"],
   ["context/lib/cache/transcript-locator.js", "Transcript 定位与读取子模块（0-SQLite、WAL 感知 LRU 扫描缓存、`opendirSync` 有界目录遍历与尾部读取）"],
   ["context/lib/cache/usage-normalizer.js", "多厂商 Token 归一化、单对话窗口上限解析与跨会话实证 TTL 区间估计子模块"],
+  ["context/lib/cache/prefix-ledger.js", "增量 Transcript 诊断前缀账本（WeakMap + 首步键复用、开轮回滚日志 `FoldJournal`、`NowProbe` 时钟污染追踪与在线去重）"],
   ["context/lib/idle-wakeup-guard.js", "宿主后台空闲通知识别、尾部步骤校验与有界重读"],
   ["context/lib/cache-analyzer.js", "Transcript KV-Cache 诊断引擎门面：7 桶 `contextComposition`、`subagentBreakdown`、死循环 `loopWatch`、6 类 Bust 归因（下拆 `context/lib/cache/` 子模块）"],
   ["context/lib/cache-simulator.js", "离线策略回放引擎（devtools）：对比 9 套策略（`observed`、`ttl-5m`、`ttl-1h`、`cold-boundary-compact`、`cutoff-strict/balanced/relaxed`、`keepalive-1x/unlimited`）"],
@@ -330,7 +333,12 @@ const HOOK_ENTRIES = [
 ];
 
 const ENGINE_ENTRIES = [
-  ["fast/mcp-server.mjs", "`agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 工作区指纹缓存"],
+  ["fast/mcp-server.mjs", "`agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 监视一致内存索引与工作区指纹缓存"],
+  ["fast/search-shape.mjs", "受闭正则语法分析、字面量提取与查询降级判定器（无法证明等价的查询自动委派 `rg`）"],
+  ["fast/workspace-index.mjs", "监视一致工作区内存索引门面（最多 4 工作区 LRU、同步写入失效 `invalidatePaths` 与 `disposeWorkspaceIndex`）"],
+  ["fast/wsindex/workspace.mjs", "工作区文件集与 `fs.watch` 状态机（复用 `rg --files` 真值、`GenGuard` 世代防护、`DvBeforeContent` 屏障与溢出重建）"],
+  ["fast/wsindex/query.mjs", "词表与 Trigram-over-Lexicon 倒排检索、SIMD `Buffer.indexOf` 行确认与 `read_slices` 零拷贝视图读取"],
+  ["fast/wsindex/rg-dialect.mjs", "`rg` 标志对齐、敏感/忽略路径过滤与 `glob`/`fuzzy` 路径匹配方言模块"],
   ["fast/benchmark.mjs", "离线轨迹基准 CLI（devtools）：`analyze`、`compare`、`cache`、`cache simulate`"],
   ["fast/session-start.mjs", "上游工作区结构与 Git 状态快照生成器（由 `hooks/session-start.mjs` 封装调用，已禁自动更新）"],
   ["context/server.js", "`agy-dart_context` MCP stdio 服务端：紧凑 JSON 输出、出站 JSON-RPC `<= 8,800 B` 线长硬封顶、按客户端 `io.modelcontextprotocol/ui` 渐进式暴露 `ui://agy-dart/diagnostics.html` 内联 MCP App 卡片与 `structuredContent`，保留非 UI 端冻结规范排序 `TOOL_DEFINITIONS`"],
