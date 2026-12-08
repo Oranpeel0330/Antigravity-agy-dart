@@ -82,13 +82,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.10/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.11/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.10/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.11/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -96,13 +96,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.10 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.11 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.10 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.11 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -177,6 +177,14 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.21.11
+
+- 对话压缩后，`ctx_resume` 按文件恢复最新的读取和修改授权，区分哪些权限已撤销、哪些文件仍是目录规则的例外。它也保留具名候选版本的发布批准，以及限时授权所依赖的批次状态。预览未列出的指令可通过 `ctx_search` 查回。
+- `ctx_search` 可按先后顺序找回同一文件的多次读取，包括文件被改写前读到的旧内容，也可检索已交付给主会话的子代理报告。
+- 多个 Hook 并发处理同一检查点时只交付一次恢复提示。查询失败或仅查询单个事件时，仍会保留提示，直到会话恢复摘要成功交付。
+- `ctx_execute` 和 `ctx_batch` 的大输出可检索到预览以外的内容。私钥即使跨输出分块也会脱敏。归档不完整时，结果会标明缺失区段。
+- 窗口尚无转录文件时，仪表盘刷新会复用已取得的看门狗租约快照，省去一次重复的 SQLite 查询。
 
 ### v1.21.10
 

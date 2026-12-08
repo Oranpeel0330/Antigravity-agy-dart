@@ -82,13 +82,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.10/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.11/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.10/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.11/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -96,13 +96,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.21.10 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.21.11 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.10 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.11 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -177,6 +177,14 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.21.11
+
+- After compaction, `ctx_resume` restores the latest explicit read and edit permissions for each named file, including withdrawals and directory exceptions. It also preserves approvals for individual release candidates and the batch status associated with a time-limited grant. Use `ctx_search` to retrieve instructions omitted from the preview.
+- `ctx_search` can recover successive reads of the same file in order, including earlier contents after the file changes. It can also retrieve subagent reports delivered to the parent conversation.
+- Concurrent hooks deliver one recovery hint per checkpoint. A failed lookup or a request for one event leaves the hint available until the session recovery summary is delivered.
+- Large `ctx_execute` and `ctx_batch` outputs remain searchable beyond the inline preview. Streaming redaction covers private keys split across output chunks. If the archive is partial, the result identifies the gap.
+- When a window has no transcript yet, the dashboard reuses its watchdog lease snapshot during refresh, avoiding a second SQLite lookup.
 
 ### v1.21.10
 
