@@ -1,0 +1,29 @@
+@layer popout {
+  html[data-popout="1"] .shell {
+    max-width: 100%;
+    padding: 0 8px 14px;
+    gap: 8px;
+  }
+
+  html[data-popout="1"] .topbar {
+    margin: 0 -8px;
+    padding: 6px 8px;
+    gap: 5px;
+  }
+
+  html[data-popout="1"] [data-popout-hide="true"] {
+    display: none !important;
+  }
+
+  html[data-popout="1"] .kv-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  html[data-popout="1"] .card {
+    padding: 9px 10px;
+  }
+
+  html[data-popout="1"] .kv-hero-tokens {
+    font-size: 17px;
+  }
+}

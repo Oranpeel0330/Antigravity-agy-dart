@@ -10,7 +10,8 @@
     "check:licenses": "bun scripts/check-licenses.mjs",
     "test": "vitest run",
     "build:diagnostics": "bun scripts/build-diagnostics.mjs",
-    "build": "bun run build:diagnostics",
+    "build:dashboard": "bun scripts/build-dashboard.mjs",
+    "build": "bun run build:diagnostics && bun run build:dashboard",
     "verify": "bun run typecheck && bun run lint && bun run check:licenses && bun run test && bun run build"
   },
   "dependencies": {

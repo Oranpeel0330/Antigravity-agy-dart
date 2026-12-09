@@ -502,7 +502,12 @@ func NewHandler(
 				app, hasApp = appearanceFn()
 			}
 			popout := r.URL.Query().Get("popout") == "1"
-			html := page.Render(app, hasApp, Token(f.PageToken), popout)
+			var html []byte
+			if r.URL.Query().Get("ui") == "v2" {
+				html = page.RenderV2(app, hasApp, Token(f.PageToken), popout)
+			} else {
+				html = page.Render(app, hasApp, Token(f.PageToken), popout)
+			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")

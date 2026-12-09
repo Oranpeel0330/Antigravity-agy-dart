@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	agydart "agy-dart"
@@ -425,6 +426,115 @@ func TestIslandStreamSSE(t *testing.T) {
 	}
 	if !sawEvent || !sawData {
 		t.Fatalf("expected SSE event: snapshot and data payload, got event=%v data=%v", sawEvent, sawData)
+	}
+}
+
+func TestStranglerV2RoutingAndMarkers(t *testing.T) {
+	const tok = "v2-token-xyz"
+	db := newTestDB(t)
+	if err := store.SetMeta(db.Q, store.KeyUIAppearance(), store.UIAppearance{
+		Theme:   "mocha",
+		Palette: "sakura",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	appearanceFn := func() (store.UIAppearance, bool) {
+		app, ok, err := store.GetMeta(db.Q, store.KeyUIAppearance())
+		if err != nil || !ok {
+			return store.UIAppearance{}, false
+		}
+		return app, true
+	}
+	assets := agydart.Dashboard()
+	page, err := NewPageRenderer(assets, "2.4.6-v2test")
+	if err != nil {
+		t.Fatalf("NewPageRenderer failed: %v", err)
+	}
+	h := NewHandler(nil, StandaloneFront(tok), assets, page, appearanceFn)
+	get := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Host = "127.0.0.1:8765"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Default GET / still serves untouched legacy dashboard.
+	recLegacy := get("/")
+	if recLegacy.Code != http.StatusOK {
+		t.Fatalf("GET / status=%d, want 200", recLegacy.Code)
+	}
+	legacyBody := recLegacy.Body.String()
+	if !strings.Contains(legacyBody, `id="dashboard-version">v2.4.6-v2test</span>`) {
+		t.Fatalf("GET / should serve legacy dashboard version span, got:\n%s", legacyBody)
+	}
+	if strings.Contains(legacyBody, `/ui/v2/app.js`) {
+		t.Fatalf("GET / must NOT load /ui/v2/app.js")
+	}
+
+	// 2. GET /?ui=v2 & /index.html?ui=v2 serve Strangler v2 with injected markers & script order.
+	for _, target := range []string{"/?ui=v2&popout=1", "/index.html?ui=v2&popout=1"} {
+		recV2 := get(target)
+		if recV2.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d, want 200", target, recV2.Code)
+		}
+		v2Body := recV2.Body.String()
+		for _, want := range []string{
+			`<meta name="agy-dart-version" content="2.4.6-v2test">`,
+			`<meta name="agy-dart-token" content="v2-token-xyz">`,
+			`data-popout="1"`,
+			`data-saved-theme-mode="mocha"`,
+			`data-saved-palette="sakura"`,
+			`<title>` + PopoutWindowTitle + `</title>`,
+			`<script src="/ui/theme-init.js"></script>`,
+			`<link rel="stylesheet" href="/ui/v2/styles.css">`,
+		} {
+			if !strings.Contains(v2Body, want) {
+				t.Fatalf("GET %s missing %q in:\n%s", target, want, v2Body)
+			}
+		}
+		preloadIdx := strings.Index(v2Body, `<script src="/preload.js"></script>`)
+		appIdx := strings.Index(v2Body, `<script type="module" src="/ui/v2/app.js"></script>`)
+		if preloadIdx < 0 || appIdx < 0 || preloadIdx >= appIdx {
+			t.Fatalf("GET %s must load /preload.js before /ui/v2/app.js (preload=%d app=%d)", target, preloadIdx, appIdx)
+		}
+	}
+
+	// 3. v2 JS & CSS static bundles resolve via embedded FS.
+	for _, assetPath := range []string{"/ui/v2/app.js", "/ui/v2/styles.css"} {
+		recAsset := get(assetPath)
+		if recAsset.Code != http.StatusOK || recAsset.Body.Len() == 0 {
+			t.Fatalf("GET %s failed: status=%d len=%d", assetPath, recAsset.Code, recAsset.Body.Len())
+		}
+	}
+
+	// 4. Fail loudly when required v2 markers do not occur exact-once.
+	validV2 := `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta name="agy-dart-version" content="__AGY_DART_VERSION__">
+  <title>agy-dart Context Inspector</title>
+</head>
+<body><div id="app"></div></body>
+</html>`
+	cases := []struct {
+		name string
+		html string
+	}{
+		{"missing version meta", strings.Replace(validV2, v2VersionMetaPlaceholder, "", 1)},
+		{"duplicate version meta", validV2 + v2VersionMetaPlaceholder},
+		{"missing html open", strings.Replace(validV2, v2HTMLOpenMarker, "<html>", 1)},
+		{"missing title", strings.Replace(validV2, v2TitleMarker, "<title>other</title>", 1)},
+		{"duplicate head close", strings.Replace(validV2, v2HeadCloseMarker, "</head></head>", 1)},
+	}
+	for _, tc := range cases {
+		mfs := fstest.MapFS{
+			"index.html":       {Data: []byte(`<span id="dashboard-version">--</span>`)},
+			"ui/v2/index.html": {Data: []byte(tc.html)},
+		}
+		if _, err := NewPageRenderer(mfs, "1.0.0"); err == nil {
+			t.Fatalf("expected error for %s, got nil", tc.name)
+		}
 	}
 }
 

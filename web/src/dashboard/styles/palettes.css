@@ -1,0 +1,98 @@
+@layer palettes {
+  /* Per-band accent borders & ambient tints backed by tokens.css palette variables */
+  .card[data-band="ctx"] {
+    background: var(--ctx-box-bg, var(--bg-card));
+    border-color: var(--ctx-box-border, var(--edge-ctx, var(--border)));
+    box-shadow: var(--ctx-box-shadow, var(--card-shadow));
+  }
+
+  .card[data-band="ctx"].is-warn {
+    background: var(--ctx-box-warn-bg, var(--bg-card));
+    border-color: var(--ctx-box-warn-border, var(--warn-border));
+    box-shadow: var(--ctx-box-warn-shadow, var(--card-shadow));
+  }
+
+  .card[data-band="ctx"].is-critical {
+    background: var(--ctx-box-critical-bg, var(--bg-card));
+    border-color: var(--ctx-box-critical-border, var(--danger-border));
+    box-shadow: var(--ctx-box-critical-shadow, var(--card-shadow));
+  }
+
+  .card[data-band="safety"] {
+    background: var(--tint-safety, var(--bg-card));
+    border-color: var(--edge-safety, var(--border));
+  }
+
+  .card[data-band="watchdog"] {
+    background: var(--tint-watchdog, var(--bg-card));
+    border-color: var(--edge-watchdog, var(--border));
+  }
+
+  .card[data-band="savings"] {
+    background: var(--tint-savings, var(--bg-card));
+    border-color: var(--edge-savings, var(--border));
+  }
+
+  .card[data-band="search"] {
+    background: var(--tint-search, var(--bg-card));
+    border-color: var(--edge-search, var(--border));
+  }
+
+  .card[data-band="exempt"] {
+    background: var(--tint-exempt, var(--bg-card));
+    border-color: var(--edge-exempt, var(--border));
+  }
+
+  .card[data-band="health"] {
+    background: var(--tint-health, var(--bg-card));
+    border-color: var(--edge-health, var(--border));
+  }
+
+  /* Swatch preview dots inside Appearance Menu */
+  .palette-swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    border: 1px solid rgba(0, 0, 0, 0.16);
+  }
+
+  .palette-swatch[data-swatch="macaron"] {
+    background: linear-gradient(135deg, #c9a79c 0%, #98c1c7 100%);
+  }
+
+  .palette-swatch[data-swatch="sakura"] {
+    background: linear-gradient(135deg, #ffc2d1 0%, #ff8fab 100%);
+  }
+
+  .palette-swatch[data-swatch="unit00"] {
+    background: linear-gradient(135deg, #5d8fe0 0%, #e09f3e 100%);
+  }
+
+  .palette-swatch[data-swatch="kairos"] {
+    background: linear-gradient(135deg, #e07a3f 0%, #4da1b8 100%);
+  }
+
+  .palette-swatch[data-swatch="pandora"] {
+    background: linear-gradient(135deg, #d89c2b 0%, #63b0cd 100%);
+  }
+
+  .palette-swatch[data-swatch="echo3"] {
+    background: linear-gradient(135deg, #3ea7a2 0%, #d47a57 100%);
+  }
+
+  .palette-swatch[data-swatch="candy"] {
+    background: linear-gradient(135deg, #a6d189 0%, #ca9ee6 100%);
+  }
+
+  .palette-swatch[data-swatch="classic"] {
+    background: linear-gradient(135deg, #38bdf8 0%, #6366f1 100%);
+  }
+
+  /* Select option colors in dark mocha mode */
+  select option {
+    background: var(--select-option-bg, var(--bg-card));
+    color: var(--select-option-fg, var(--text-primary));
+  }
+}
