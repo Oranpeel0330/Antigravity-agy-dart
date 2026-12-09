@@ -2,11 +2,15 @@
 (***************************************************************************)
 (* Coherence contract for agy-dart's cached / indexed read paths.          *)
 (*                                                                         *)
-(* Part 1 (workspace index) covers fast/mcp-server.mjs: runBatchSearch,    *)
-(* runReadSlices, runApplyEdits -> invalidateFileCaches, and the planned   *)
-(* persistent trigram/directory index fed by fs.watch.                     *)
+(* Part 1 (workspace index) covers internal/fasttools/ (batch_search.go,    *)
+(* read_slices.go, apply_edits.go), internal/index/index.go, and the       *)
+(* planned persistent trigram/directory index fed by a filesystem watcher. *)
 (* Part 2 (SQLite mirror) covers the planned in-process mirror of          *)
-(* context/lib/store/fts.js guarded by PRAGMA data_version.                *)
+(* internal/store/fts.go guarded by PRAGMA data_version.                   *)
+(* Part 3 (SearchCache + Pool) covers internal/fasttools/batch_search.go,  *)
+(* internal/fasttools/fasttools.go, internal/fasttools/apply_edits.go, and *)
+(* internal/index/index.go (Pool LRU eviction, Workspace.generation,       *)
+(* skippedBinary stat cache, and SearchCache with tracked=nil).            *)
 (*                                                                         *)
 (* Every file is abstracted to a content version number and a stat         *)
 (* signature (size, mtimeNs, ino). Create, edit and delete are all "the    *)
@@ -20,16 +24,19 @@ CONSTANTS
     MaxWrites,        \* bound: total disk writes
     MaxOverflows,     \* bound: watcher overflow/error notifications
     MaxDbCommits,     \* bound: SQLite commits (own + external)
+    MaxPoolEvicts,    \* bound: Pool LRU evictions (DefaultMaxWorkspaces = 4)
     ReindexBudget,    \* more stale paths than this => full epoch rebuild
     \* Guards of the design. All TRUE in IndexCoherence.cfg; flip exactly
     \* one to FALSE to get the broken variant that guard protects against.
     StatSweep,            \* barrier stats every indexed path, not only dirty ones
-    SyncInvalidate,       \* runApplyEdits marks its paths dirty before returning
+    SyncInvalidate,       \* apply_edits marks its paths dirty before returning
     GenGuard,             \* reindex clears dirty marks only if gen did not move
     OverflowRebuild,      \* overflow flag forces a full epoch rebuild
     CheckDataVersion,     \* mirror read compares PRAGMA data_version first
     DvBeforeContent,      \* refresh reads data_version before the rows
-    OwnWriteInvalidate    \* own-connection commit invalidates the mirror
+    OwnWriteInvalidate,   \* own-connection commit invalidates the mirror
+    SyncBeforeCacheGet,   \* batch_search runs ws.Sync() before SearchCache.Get
+    ClearCacheOnApplyEdits \* apply_edits calls d.Cache.Clear() before returning
 
 VARIABLES
     \* --- disk and OS watcher --------------------------------------------
@@ -71,16 +78,51 @@ VARIABLES
     dbPhase,      \* "idle" | "checked" | "done"
     capDv, capVer,\* values captured by the first step of a mirror read
     dbServed,     \* version the completed read returned
-    dbNeed        \* dbVer when the read checked data_version (ghost)
+    dbNeed,       \* dbVer when the read checked data_version (ghost)
+    \* --- Part 3: Pool + Workspace.generation + SearchCache (443209a) ----
+    cDiskVer,     \* [Files -> Nat] content version on disk
+    cDiskSig,     \* [Files -> Nat] stat signature on disk
+    cDiskBin,     \* [Files -> BOOLEAN] whether file is binary on disk
+    cWrites,      \* disk writes so far in Part 3
+    cWsPresent,   \* Workspace is currently in Pool (not evicted)
+    cWsGen,       \* Workspace.generation (starts at 1 in BuildWorkspace)
+    cWsIdxVer,    \* [Files -> Nat] version held in Workspace
+    cWsIdxSig,    \* [Files -> Nat] stat signature held in Workspace
+    cWsBin,       \* [Files -> BOOLEAN] whether Workspace skipped as binary
+    cWsBinSig,    \* [Files -> Nat] skippedBinary stat signature in Workspace
+    cEvicts,      \* Pool LRU evictions so far
+    cScValid,     \* SearchCache holds an entry for the modeled query
+    cScGen,       \* generation key stored in SearchCache (0 when ws == nil)
+    cScVer,       \* [Files -> Nat] cached result versions
+    cScBin,       \* [Files -> BOOLEAN] cached binary mask
+    cScTracked,   \* TRUE iff cached with tracked stats (ws == nil path)
+    cScTrackSig,  \* [Files -> Nat] stat signatures recorded by collectTrackedPaths
+    cPhase,       \* "idle" | "miss_read" | "miss_put" | "done"
+    cCapWs,       \* whether ws != nil when batch_search checked cache
+    cCapGen,      \* ws.Generation() captured before search.Run
+    cRunVer,      \* [Files -> Nat] versions read by search.Run
+    cRunBin,      \* [Files -> BOOLEAN] binary flags seen by search.Run
+    cServedVer,   \* [Files -> Nat] versions returned by completed batch_search
+    cServedBin,   \* [Files -> BOOLEAN] binary flags returned
+    cOwedVer,     \* [Files -> Nat] ghost: newest version visible to barrier
+    cOwedBin,     \* [Files -> BOOLEAN] ghost: binary state visible to barrier
+    cNeedVer,     \* [Files -> Nat] ghost: cOwedVer captured at barrier
+    cNeedBin      \* [Files -> BOOLEAN] ghost: cOwedBin captured at barrier
 
 fileVars == <<ver, sig, writes, pending, overflow, overflows, idxVer, idxSig,
               dirty, gen, epoch, aeFile, qPhase, qGen, qSet, snap, qRebuilt,
               served, owed, need, unresolved, qOvf>>
 dbVars   == <<dbVer, dataVersion, commits, mirrorVer, mirrorDv, mirrorValid,
               dbPhase, capDv, capVer, dbServed, dbNeed>>
-vars     == <<fileVars, dbVars>>
+cacheVars == <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cWsGen,
+               cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig, cEvicts, cScValid,
+               cScGen, cScVer, cScBin, cScTracked, cScTrackSig, cPhase,
+               cCapWs, cCapGen, cRunVer, cRunBin, cServedVer, cServedBin,
+               cOwedVer, cOwedBin, cNeedVer, cNeedBin>>
+vars     == <<fileVars, dbVars, cacheVars>>
 
 Zero    == [f \in Files |-> 0]
+NoBin   == [f \in Files |-> FALSE]
 NoSnap  == [f \in Files |-> <<0, 0>>]
 
 Init ==
@@ -94,6 +136,16 @@ Init ==
     /\ dbVer = 0 /\ dataVersion = 0 /\ commits = 0
     /\ mirrorVer = 0 /\ mirrorDv = 0 /\ mirrorValid = TRUE
     /\ dbPhase = "idle" /\ capDv = 0 /\ capVer = 0 /\ dbServed = 0 /\ dbNeed = 0
+    /\ cDiskVer = Zero /\ cDiskSig = Zero /\ cDiskBin = NoBin /\ cWrites = 0
+    /\ cWsPresent = FALSE /\ cWsGen = 0
+    /\ cWsIdxVer = Zero /\ cWsIdxSig = Zero /\ cWsBin = NoBin /\ cWsBinSig = Zero
+    /\ cEvicts = 0
+    /\ cScValid = FALSE /\ cScGen = 0 /\ cScVer = Zero /\ cScBin = NoBin
+    /\ cScTracked = FALSE /\ cScTrackSig = Zero
+    /\ cPhase = "idle" /\ cCapWs = FALSE /\ cCapGen = 0
+    /\ cRunVer = Zero /\ cRunBin = NoBin
+    /\ cServedVer = Zero /\ cServedBin = NoBin
+    /\ cOwedVer = Zero /\ cOwedBin = NoBin /\ cNeedVer = Zero /\ cNeedBin = NoBin
 
 -----------------------------------------------------------------------------
 (* Part 1: disk, watcher, index, query                                     *)
@@ -117,7 +169,7 @@ ExternalWrite(f) ==
     /\ UNCHANGED <<overflow, overflows, idxVer, idxSig, dirty, gen, epoch,
                    aeFile, qPhase, qGen, qSet, snap, qRebuilt, served, need,
                    unresolved, qOvf>>
-    /\ UNCHANGED dbVars
+    /\ UNCHANGED <<dbVars, cacheVars>>
 
 \* runApplyEdits, step 1: commitPlannedWrites puts the new content on disk.
 ApplyEditsWrite(f) ==
@@ -127,7 +179,7 @@ ApplyEditsWrite(f) ==
     /\ UNCHANGED <<overflow, overflows, idxVer, idxSig, dirty, gen, epoch,
                    qPhase, qGen, qSet, snap, qRebuilt, served, need,
                    unresolved, qOvf>>
-    /\ UNCHANGED dbVars
+    /\ UNCHANGED <<dbVars, cacheVars>>
 
 \* runApplyEdits, step 2: invalidateFileCaches, then the call returns.
 \* From here on every query owes the caller the edited content.
@@ -140,7 +192,7 @@ ApplyEditsInvalidate ==
     /\ UNCHANGED <<ver, sig, writes, pending, overflow, overflows, idxVer,
                    idxSig, epoch, qPhase, qGen, qSet, snap, qRebuilt, served,
                    need, unresolved, qOvf>>
-    /\ UNCHANGED dbVars
+    /\ UNCHANGED <<dbVars, cacheVars>>
 
 \* The fs.watch callback for f finally runs (any delay is allowed).
 WatcherDeliver(f) ==
@@ -152,7 +204,7 @@ WatcherDeliver(f) ==
     /\ UNCHANGED <<ver, sig, writes, overflow, overflows, idxVer, idxSig,
                    epoch, aeFile, qPhase, qGen, qSet, snap, qRebuilt, served,
                    need, unresolved, qOvf>>
-    /\ UNCHANGED dbVars
+    /\ UNCHANGED <<dbVars, cacheVars>>
 
 \* The watcher's overflow/error callback runs: queued events are lost and
 \* the watcher stays dead until a rebuild re-arms it.
@@ -167,7 +219,7 @@ WatcherOverflow ==
     /\ unresolved' = TRUE
     /\ UNCHANGED <<ver, sig, writes, idxVer, idxSig, dirty, epoch, aeFile,
                    qPhase, qGen, qSet, snap, qRebuilt, served, need, qOvf>>
-    /\ UNCHANGED dbVars
+    /\ UNCHANGED <<dbVars, cacheVars>>
 
 \* Sync barrier, step 1: decide what to re-read and read it from disk.
 \* A rebuild re-arms the watcher before it scans.
@@ -191,7 +243,7 @@ BarrierRead ==
     /\ qPhase' = "commit"
     /\ UNCHANGED <<ver, sig, writes, overflows, idxVer, idxSig, dirty, gen,
                    aeFile, served, owed, unresolved>>
-    /\ UNCHANGED dbVars
+    /\ UNCHANGED <<dbVars, cacheVars>>
 
 \* Sync barrier, step 2: store what was read, then answer from the index.
 \* Dirty marks are cleared only when no invalidation arrived since step 1.
@@ -206,7 +258,7 @@ BarrierCommitAndServe ==
     /\ qPhase' = "done"
     /\ UNCHANGED <<ver, sig, writes, pending, overflow, overflows, gen, epoch,
                    aeFile, qGen, qSet, qRebuilt, owed, need, qOvf>>
-    /\ UNCHANGED dbVars
+    /\ UNCHANGED <<dbVars, cacheVars>>
 
 FileNext ==
     \/ \E f \in Files : ExternalWrite(f)
@@ -228,7 +280,7 @@ ExternalCommit ==
     /\ dataVersion' = dataVersion + 1
     /\ UNCHANGED <<mirrorVer, mirrorDv, mirrorValid, dbPhase, capDv, capVer,
                    dbServed, dbNeed>>
-    /\ UNCHANGED fileVars
+    /\ UNCHANGED <<fileVars, cacheVars>>
 
 \* Our own connection commits. SQLite does NOT advance data_version for the
 \* connection that wrote, so the write path must invalidate the mirror itself.
@@ -241,7 +293,7 @@ OwnCommit ==
     /\ mirrorValid' = IF OwnWriteInvalidate THEN FALSE ELSE mirrorValid
     /\ UNCHANGED <<dataVersion, mirrorVer, mirrorDv, dbPhase, capDv, capVer,
                    dbServed, dbNeed>>
-    /\ UNCHANGED fileVars
+    /\ UNCHANGED <<fileVars, cacheVars>>
 
 \* Mirror read, step 1: read PRAGMA data_version.
 MirrorCheck ==
@@ -252,7 +304,7 @@ MirrorCheck ==
     /\ dbPhase' = "checked"
     /\ UNCHANGED <<dbVer, dataVersion, commits, mirrorVer, mirrorDv,
                    mirrorValid, dbServed>>
-    /\ UNCHANGED fileVars
+    /\ UNCHANGED <<fileVars, cacheVars>>
 
 \* Mirror read, step 2: refresh from the database if needed, then answer.
 \* The safe order records the data_version read BEFORE the rows.
@@ -269,7 +321,7 @@ MirrorRefreshAndServe ==
     /\ dbServed' = mirrorVer'
     /\ dbPhase' = "done"
     /\ UNCHANGED <<dbVer, dataVersion, commits, capDv, capVer, dbNeed>>
-    /\ UNCHANGED fileVars
+    /\ UNCHANGED <<fileVars, cacheVars>>
 
 DbNext ==
     \/ ExternalCommit
@@ -278,14 +330,169 @@ DbNext ==
     \/ MirrorRefreshAndServe
 
 -----------------------------------------------------------------------------
+(* Part 3: Pool eviction, Workspace.generation, skippedBinary, SearchCache *)
+
+\* External write (normal or stealth; text or binary).
+CacheExternalWrite(f) ==
+    /\ cWrites < MaxWrites
+    /\ \E stealth \in BOOLEAN, isBin \in BOOLEAN :
+        /\ cWrites' = cWrites + 1
+        /\ cDiskVer' = [cDiskVer EXCEPT ![f] = @ + 1]
+        /\ cDiskSig' = IF stealth THEN cDiskSig ELSE [cDiskSig EXCEPT ![f] = cWrites + 1]
+        /\ cDiskBin' = [cDiskBin EXCEPT ![f] = isBin]
+        /\ cOwedVer' = IF ~stealth THEN [cOwedVer EXCEPT ![f] = cDiskVer[f] + 1] ELSE cOwedVer
+        /\ cOwedBin' = IF ~stealth THEN [cOwedBin EXCEPT ![f] = isBin] ELSE cOwedBin
+    /\ UNCHANGED <<cWsPresent, cWsGen, cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig,
+                   cEvicts, cScValid, cScGen, cScVer, cScBin, cScTracked,
+                   cScTrackSig, cPhase, cCapWs, cCapGen, cRunVer, cRunBin,
+                   cServedVer, cServedBin, cNeedVer, cNeedBin>>
+    /\ UNCHANGED <<fileVars, dbVars>>
+
+\* apply_edits commits to disk, calls Pool.Invalidate, and calls d.Cache.Clear().
+CacheApplyEdits(f) ==
+    /\ cWrites < MaxWrites
+    /\ ~cDiskBin[f]
+    /\ \E stealth \in BOOLEAN :
+        /\ cWrites' = cWrites + 1
+        /\ cDiskVer' = [cDiskVer EXCEPT ![f] = @ + 1]
+        /\ cDiskSig' = IF stealth THEN cDiskSig ELSE [cDiskSig EXCEPT ![f] = cWrites + 1]
+        /\ cOwedVer' = [cOwedVer EXCEPT ![f] = cDiskVer[f] + 1]
+        /\ cOwedBin' = [cOwedBin EXCEPT ![f] = FALSE]
+        /\ IF cWsPresent
+             THEN /\ cWsIdxVer' = [cWsIdxVer EXCEPT ![f] = cDiskVer[f] + 1]
+                  /\ cWsIdxSig' = [cWsIdxSig EXCEPT ![f] = IF stealth THEN cDiskSig[f] ELSE cWrites + 1]
+                  /\ cWsGen' = cWsGen + 1
+             ELSE UNCHANGED <<cWsIdxVer, cWsIdxSig, cWsGen>>
+    /\ cScValid' = IF ClearCacheOnApplyEdits THEN FALSE ELSE cScValid
+    /\ UNCHANGED <<cDiskBin, cWsPresent, cWsBin, cWsBinSig, cEvicts,
+                   cScGen, cScVer, cScBin, cScTracked, cScTrackSig,
+                   cPhase, cCapWs, cCapGen, cRunVer, cRunBin,
+                   cServedVer, cServedBin, cNeedVer, cNeedBin>>
+    /\ UNCHANGED <<fileVars, dbVars>>
+
+\* Pool.putLocked evicts the workspace when another workspace enters a full 4-slot Pool.
+\* SearchCache is NOT cleared on Pool eviction.
+CachePoolEvict ==
+    /\ cWsPresent
+    /\ cEvicts < MaxPoolEvicts
+    /\ cWsPresent' = FALSE
+    /\ cEvicts' = cEvicts + 1
+    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsGen,
+                   cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig,
+                   cScValid, cScGen, cScVer, cScBin, cScTracked, cScTrackSig,
+                   cPhase, cCapWs, cCapGen, cRunVer, cRunBin,
+                   cServedVer, cServedBin, cOwedVer, cOwedBin, cNeedVer, cNeedBin>>
+    /\ UNCHANGED <<fileVars, dbVars>>
+
+\* BuildWorkspace builds a Workspace from disk and initializes generation := 1.
+CachePoolBuild ==
+    /\ ~cWsPresent
+    /\ cWsPresent' = TRUE
+    /\ cWsGen' = 1
+    /\ cWsIdxVer' = cDiskVer
+    /\ cWsIdxSig' = cDiskSig
+    /\ cWsBin' = cDiskBin
+    /\ cWsBinSig' = cDiskSig
+    /\ cOwedVer' = cDiskVer
+    /\ cOwedBin' = cDiskBin
+    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cEvicts,
+                   cScValid, cScGen, cScVer, cScBin, cScTracked, cScTrackSig,
+                   cPhase, cCapWs, cCapGen, cRunVer, cRunBin,
+                   cServedVer, cServedBin, cNeedVer, cNeedBin>>
+    /\ UNCHANGED <<fileVars, dbVars>>
+
+\* batch_search step 1: optionally run ws.Sync(), compute key with ws.Generation(), check SearchCache.
+CacheSearchStart ==
+    /\ cPhase \in {"idle", "done"}
+    /\ LET changed == {f \in Files :
+                         IF cWsBin[f]
+                           THEN (cWsBinSig[f] # cDiskSig[f])
+                           ELSE (cWsIdxSig[f] # cDiskSig[f] \/ cDiskBin[f])}
+           doSync  == cWsPresent /\ SyncBeforeCacheGet /\ (changed # {})
+           nextGen == IF ~cWsPresent THEN 0
+                      ELSE IF doSync THEN cWsGen + 1 ELSE cWsGen
+           trackedOK == (~cScTracked) \/ (\A f \in Files : cScTrackSig[f] = cDiskSig[f])
+           hit == cScValid /\ (cScGen = nextGen) /\ trackedOK
+       IN  /\ IF doSync
+                THEN /\ cWsIdxVer' = [f \in Files |-> IF f \in changed THEN cDiskVer[f] ELSE cWsIdxVer[f]]
+                     /\ cWsIdxSig' = [f \in Files |-> IF f \in changed THEN cDiskSig[f] ELSE cWsIdxSig[f]]
+                     /\ cWsBin'    = [f \in Files |-> IF f \in changed THEN cDiskBin[f] ELSE cWsBin[f]]
+                     /\ cWsBinSig' = [f \in Files |-> IF f \in changed THEN cDiskSig[f] ELSE cWsBinSig[f]]
+                     /\ cWsGen'    = cWsGen + 1
+                ELSE UNCHANGED <<cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig, cWsGen>>
+           /\ cNeedVer' = cOwedVer
+           /\ cNeedBin' = cOwedBin
+           /\ IF hit
+                THEN /\ cServedVer' = cScVer
+                     /\ cServedBin' = cScBin
+                     /\ cPhase' = "done"
+                     /\ UNCHANGED <<cCapWs, cCapGen>>
+                ELSE /\ cCapWs' = cWsPresent
+                     /\ cCapGen' = nextGen
+                     /\ cPhase' = "miss_read"
+                     /\ UNCHANGED <<cServedVer, cServedBin>>
+    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cEvicts,
+                   cScValid, cScGen, cScVer, cScBin, cScTracked, cScTrackSig,
+                   cRunVer, cRunBin, cOwedVer, cOwedBin>>
+    /\ UNCHANGED <<fileVars, dbVars>>
+
+\* batch_search step 2a: search.Run reads fresh disk / ReadFreshContent.
+CacheSearchRun ==
+    /\ cPhase = "miss_read"
+    /\ cRunVer' = [f \in Files |->
+                      IF cCapWs /\ ~cWsBin[f] /\ (cWsIdxSig[f] = cDiskSig[f])
+                        THEN cWsIdxVer[f]
+                        ELSE cDiskVer[f]]
+    /\ cRunBin' = [f \in Files |->
+                      IF cCapWs /\ cWsBin[f] /\ (cWsBinSig[f] = cDiskSig[f])
+                        THEN TRUE
+                        ELSE cDiskBin[f]]
+    /\ cPhase' = "miss_put"
+    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cWsGen,
+                   cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig, cEvicts,
+                   cScValid, cScGen, cScVer, cScBin, cScTracked, cScTrackSig,
+                   cCapWs, cCapGen, cServedVer, cServedBin,
+                   cOwedVer, cOwedBin, cNeedVer, cNeedBin>>
+    /\ UNCHANGED <<fileVars, dbVars>>
+
+\* batch_search step 2b: mcp.Fitted writes SearchCache (tracked=nil if ws!=nil, else stats disk now).
+CacheSearchPut ==
+    /\ cPhase = "miss_put"
+    /\ cScValid' = TRUE
+    /\ cScGen' = cCapGen
+    /\ cScVer' = cRunVer
+    /\ cScBin' = cRunBin
+    /\ cScTracked' = ~cCapWs
+    /\ cScTrackSig' = IF cCapWs THEN Zero ELSE cDiskSig
+    /\ cServedVer' = cRunVer
+    /\ cServedBin' = cRunBin
+    /\ cPhase' = "done"
+    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cWsGen,
+                   cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig, cEvicts,
+                   cCapWs, cCapGen, cRunVer, cRunBin,
+                   cOwedVer, cOwedBin, cNeedVer, cNeedBin>>
+    /\ UNCHANGED <<fileVars, dbVars>>
+
+CacheNext ==
+    \/ \E f \in Files : CacheExternalWrite(f)
+    \/ \E f \in Files : CacheApplyEdits(f)
+    \/ CachePoolEvict
+    \/ CachePoolBuild
+    \/ CacheSearchStart
+    \/ CacheSearchRun
+    \/ CacheSearchPut
+
+-----------------------------------------------------------------------------
 Next == FileNext \/ DbNext
 
 Spec == Init /\ [][Next]_vars
 
-\* The two parts share no variable, so a property of one part may be checked
-\* on that part alone; IndexCoherenceDeep.cfg does that with larger bounds.
-FileSpec == Init /\ [][FileNext]_vars
-DbSpec   == Init /\ [][DbNext]_vars
+\* The parts share no variable, so each part is checked on its own state graph.
+\* IndexCoherenceDeep.cfg checks FileSpec with larger bounds;
+\* IndexCoherenceCache.cfg checks CacheSpec (Part 3).
+FileSpec  == Init /\ [][FileNext]_vars
+DbSpec    == Init /\ [][DbNext]_vars
+CacheSpec == Init /\ [][CacheNext]_vars
 
 Symm == Permutations(Files)
 
@@ -306,5 +513,11 @@ OverflowForcesRebuild ==
 \* when it checked data_version.
 CrossProcessDataVersionCoherence ==
     dbPhase = "done" => dbServed >= dbNeed
+
+\* A completed batch_search never returns a file state older than what was
+\* stat-visible, apply_edits-written, or built when its barrier ran.
+SearchCacheCoherence ==
+    cPhase = "done" =>
+        \A f \in Files : cServedVer[f] >= cNeedVer[f]
 
 =============================================================================

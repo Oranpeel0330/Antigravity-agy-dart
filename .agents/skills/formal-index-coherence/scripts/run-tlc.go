@@ -19,13 +19,15 @@ import (
 )
 
 var guards = map[string]string{
-	"StatSweep":          "NoStaleReadAfterBarrier",
-	"SyncInvalidate":     "NoStaleReadAfterBarrier",
-	"GenGuard":           "NoStaleReadAfterBarrier",
-	"OverflowRebuild":    "OverflowForcesRebuild",
-	"CheckDataVersion":   "CrossProcessDataVersionCoherence",
-	"DvBeforeContent":    "CrossProcessDataVersionCoherence",
-	"OwnWriteInvalidate": "CrossProcessDataVersionCoherence",
+	"StatSweep":              "NoStaleReadAfterBarrier",
+	"SyncInvalidate":         "NoStaleReadAfterBarrier",
+	"GenGuard":               "NoStaleReadAfterBarrier",
+	"OverflowRebuild":        "OverflowForcesRebuild",
+	"CheckDataVersion":       "CrossProcessDataVersionCoherence",
+	"DvBeforeContent":        "CrossProcessDataVersionCoherence",
+	"OwnWriteInvalidate":     "CrossProcessDataVersionCoherence",
+	"SyncBeforeCacheGet":     "SearchCacheCoherence",
+	"ClearCacheOnApplyEdits": "SearchCacheCoherence",
 }
 
 var guardOrder = []string{
@@ -36,6 +38,20 @@ var guardOrder = []string{
 	"CheckDataVersion",
 	"DvBeforeContent",
 	"OwnWriteInvalidate",
+	"SyncBeforeCacheGet",
+	"ClearCacheOnApplyEdits",
+}
+
+var guardCfg = map[string]string{
+	"StatSweep":              "IndexCoherence.cfg",
+	"SyncInvalidate":         "IndexCoherence.cfg",
+	"GenGuard":               "IndexCoherence.cfg",
+	"OverflowRebuild":        "IndexCoherence.cfg",
+	"CheckDataVersion":       "IndexCoherence.cfg",
+	"DvBeforeContent":        "IndexCoherence.cfg",
+	"OwnWriteInvalidate":     "IndexCoherence.cfg",
+	"SyncBeforeCacheGet":     "IndexCoherenceCache.cfg",
+	"ClearCacheOnApplyEdits": "IndexCoherenceCache.cfg",
 }
 
 func die(msg string) {
@@ -80,14 +96,18 @@ func runTLC(workDir, jarPath, cfgName, workers string) tlcResult {
 }
 
 func brokenCfg(workDir, name string) string {
-	cfgPath := filepath.Join(workDir, "IndexCoherence.cfg")
+	baseCfg := guardCfg[name]
+	if baseCfg == "" {
+		baseCfg = "IndexCoherence.cfg"
+	}
+	cfgPath := filepath.Join(workDir, baseCfg)
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		die(err.Error())
 	}
 	re := regexp.MustCompile(`(?m)^(\s*` + regexp.QuoteMeta(name) + `\s*=\s*)TRUE\s*$`)
 	if !re.Match(raw) {
-		die(fmt.Sprintf("IndexCoherence.cfg has no line %q", name+" = TRUE"))
+		die(fmt.Sprintf("%s has no line %q", baseCfg, name+" = TRUE"))
 	}
 	replaced := re.ReplaceAllString(string(raw), "${1}FALSE")
 	outName := "Broken-" + name + ".cfg"
@@ -97,6 +117,13 @@ func brokenCfg(workDir, name string) string {
 	return outName
 }
 
+func defaultJarPath() string {
+	if v := strings.TrimSpace(os.Getenv("TLA2TOOLS_JAR")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("TLA2TOOLS"))
+}
+
 func main() {
 	var (
 		jarPath    string
@@ -104,14 +131,14 @@ func main() {
 		breakGuard string
 		specDir    string
 	)
-	flag.StringVar(&jarPath, "jar", os.Getenv("TLA2TOOLS_JAR"), "path to tla2tools.jar (or set TLA2TOOLS_JAR)")
+	flag.StringVar(&jarPath, "jar", defaultJarPath(), "path to tla2tools.jar (or set TLA2TOOLS_JAR / TLA2TOOLS)")
 	flag.BoolVar(&mutants, "mutants", false, "check every broken variant; each must violate its property")
 	flag.StringVar(&breakGuard, "break", "", "check one broken variant (Guard = FALSE) and print its trace")
 	flag.StringVar(&specDir, "spec-dir", filepath.Join(".agents", "skills", "formal-index-coherence", "spec"), "directory containing IndexCoherence.tla and .cfg files")
 	flag.Parse()
 
 	if strings.TrimSpace(jarPath) == "" {
-		die("give the TLC jar with --jar <path to tla2tools.jar> or TLA2TOOLS_JAR")
+		die("give the TLC jar with --jar <path to tla2tools.jar>, TLA2TOOLS_JAR, or TLA2TOOLS")
 	}
 	absJar, err := filepath.Abs(jarPath)
 	if err != nil {
@@ -185,7 +212,7 @@ func main() {
 			fmt.Println("\nFAIL: a broken variant slipped through; the spec no longer tests that guard")
 		}
 	default:
-		for _, cfg := range []string{"IndexCoherence.cfg", "IndexCoherenceDeep.cfg"} {
+		for _, cfg := range []string{"IndexCoherence.cfg", "IndexCoherenceDeep.cfg", "IndexCoherenceCache.cfg"} {
 			fmt.Println("=== " + cfg)
 			res := runTLC(workDir, absJar, cfg, "auto")
 			fmt.Println(strings.TrimRight(res.out, "\r\n"))
@@ -194,7 +221,7 @@ func main() {
 			}
 		}
 		if code == 0 {
-			fmt.Println("\nPASS: TLC found no violation in either configuration")
+			fmt.Println("\nPASS: TLC found no violation in any configuration")
 		} else {
 			fmt.Println("\nFAIL: read the trace above")
 		}

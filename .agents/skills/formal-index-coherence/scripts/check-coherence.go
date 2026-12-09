@@ -46,6 +46,12 @@ var pathPool = []string{
 var tokens = []string{"zqalpha", "zqbravo", "zqcobra", "zqdelta", "zqecho1", "zqfoxtr"}
 
 const maxLinesPerFile = 5
+const binaryRelPath = "bin/sample.bin"
+
+var binarySamplePayload = []byte{
+	0x00, 0x01, 0x02, 0x03, 0x7f, 0x45, 0x4c, 0x46,
+	0x00, 0xff, 0xfe, 0x00, 'z', 'q', 'a', 'l', 'p', 'h', 'a', '\n',
+}
 
 type searchQuery struct {
 	Type    string `json:"type"`
@@ -299,6 +305,9 @@ func scanDisk(ws string) (map[string][]string, error) {
 			raw, err := os.ReadFile(p)
 			if err != nil {
 				return err
+			}
+			if bytes.IndexByte(raw, 0) >= 0 {
+				return nil
 			}
 			files[filepath.ToSlash(rel)] = splitFileLines(raw)
 		}
@@ -603,8 +612,9 @@ func runWorkspace(client *mcpClient, root, label string, useGit bool, seed uint3
 			}
 		}
 
-		sliceReq := make([]map[string]any, 0, len(pathPool))
-		for _, rel := range pathPool {
+		slicePool := append(append([]string(nil), pathPool...), binaryRelPath)
+		sliceReq := make([]map[string]any, 0, len(slicePool))
+		for _, rel := range slicePool {
 			sliceReq = append(sliceReq, map[string]any{
 				"path":   rel,
 				"ranges": [][2]int{{1, 50}},
@@ -620,11 +630,11 @@ func runWorkspace(client *mcpClient, root, label string, useGit bool, seed uint3
 		if isErr {
 			return checkerErr{"read_slices failed: " + sliceTxt}
 		}
-		gotSlices, err := parseSlices(sliceTxt, pathPool)
+		gotSlices, err := parseSlices(sliceTxt, slicePool)
 		if err != nil {
 			return err
 		}
-		for _, rel := range pathPool {
+		for _, rel := range slicePool {
 			want := truth[rel]
 			got := gotSlices[rel]
 			comparisons++
@@ -799,7 +809,40 @@ func runWorkspace(client *mcpClient, root, label string, useGit bool, seed uint3
 		return "apply_edits create/overwrite " + rel, nil
 	}
 
-	opNames := []string{"create", "create", "append", "sameLength", "sameLength", "remove", "applyHunk", "applyHunk", "applyCreate"}
+	opBinaryToggle := func() (string, error) {
+		abs := filepath.Join(ws, binaryRelPath)
+		raw, err := os.ReadFile(abs)
+		if os.IsNotExist(err) {
+			if mkErr := os.MkdirAll(filepath.Dir(abs), 0o755); mkErr != nil {
+				return "", mkErr
+			}
+			if wErr := os.WriteFile(abs, binarySamplePayload, 0o644); wErr != nil {
+				return "", wErr
+			}
+			return "create binary " + binaryRelPath, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if bytes.IndexByte(raw, 0) >= 0 {
+			if wErr := os.WriteFile(abs, []byte(newLine()+"\n"+newLine()+"\n"), 0o644); wErr != nil {
+				return "", wErr
+			}
+			return "convert binary->text " + binaryRelPath, nil
+		}
+		if rng.nextFloat() < 0.5 {
+			if wErr := os.WriteFile(abs, binarySamplePayload, 0o644); wErr != nil {
+				return "", wErr
+			}
+			return "convert text->binary " + binaryRelPath, nil
+		}
+		if rErr := os.Remove(abs); rErr != nil {
+			return "", rErr
+		}
+		return "delete " + binaryRelPath, nil
+	}
+
+	opNames := []string{"create", "create", "append", "sameLength", "sameLength", "remove", "applyHunk", "applyHunk", "applyCreate", "binaryToggle"}
 	runOp := func(name string) (string, error) {
 		switch name {
 		case "create":
@@ -814,6 +857,8 @@ func runWorkspace(client *mcpClient, root, label string, useGit bool, seed uint3
 			return opApplyHunk()
 		case "applyCreate":
 			return opApplyCreate()
+		case "binaryToggle":
+			return opBinaryToggle()
 		default:
 			return "", nil
 		}
@@ -846,8 +891,110 @@ func runWorkspace(client *mcpClient, root, label string, useGit bool, seed uint3
 		if err := compareAll(fmt.Sprintf("after step %d (%s)", step, desc)); err != nil {
 			return doneSteps, comparisons, opCounts, err
 		}
+		if step%10 == 0 {
+			if err := compareAll(fmt.Sprintf("repeat query after step %d (%s)", step, desc)); err != nil {
+				return doneSteps, comparisons, opCounts, err
+			}
+		}
 	}
 	return doneSteps, comparisons, opCounts, nil
+}
+
+func runPoolEvictionCheck(client *mcpClient, root string, seed uint32, steps int, stealth bool) (int, error) {
+	targetWs := filepath.Join(root, "evict-target")
+	if err := os.MkdirAll(targetWs, 0o755); err != nil {
+		return 0, checkerErr{err.Error()}
+	}
+	targetFile := filepath.Join(targetWs, "a.txt")
+	if err := os.WriteFile(targetFile, []byte("row1 zqalpha zqbravo\n"), 0o644); err != nil {
+		return 0, checkerErr{err.Error()}
+	}
+
+	queries := buildQueries()
+	queryWS := func(ws string) (string, error) {
+		txt, isErr, err := client.callTool("batch_search", map[string]any{
+			"cwd":     ws,
+			"queries": queries,
+		})
+		if err != nil {
+			return "", err
+		}
+		if isErr {
+			return "", checkerErr{"batch_search failed: " + txt}
+		}
+		return txt, nil
+	}
+
+	// Warm evict-target into Pool, wait for BuildWorkspace, then populate SearchCache (gen=1, tracked=nil).
+	if _, err := queryWS(targetWs); err != nil {
+		return 0, err
+	}
+	time.Sleep(200 * time.Millisecond)
+	if _, err := queryWS(targetWs); err != nil {
+		return 0, err
+	}
+
+	// Warm 4 sibling workspaces to evict evict-target from DefaultMaxWorkspaces=4 Pool.
+	for i := 1; i <= 4; i++ {
+		sib := filepath.Join(root, fmt.Sprintf("evict-pad-%d", i))
+		if err := os.MkdirAll(sib, 0o755); err != nil {
+			return 0, checkerErr{err.Error()}
+		}
+		if err := os.WriteFile(filepath.Join(sib, "pad.txt"), []byte(fmt.Sprintf("pad%d zqecho1\n", i)), 0o644); err != nil {
+			return 0, checkerErr{err.Error()}
+		}
+		if _, err := queryWS(sib); err != nil {
+			return 0, err
+		}
+		time.Sleep(150 * time.Millisecond)
+		if _, err := queryWS(sib); err != nil {
+			return 0, err
+		}
+	}
+
+	// Modify evict-target/a.txt on disk (different length & new mtime, no stealth).
+	if err := os.WriteFile(targetFile, []byte("row1 zqdelta zqfoxtr updated\n"), 0o644); err != nil {
+		return 0, checkerErr{err.Error()}
+	}
+
+	// Trigger rebuild (EnsureAsync) and wait for the new Workspace (generation=1) to enter Pool.
+	if _, err := queryWS(targetWs); err != nil {
+		return 0, err
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	txt, err := queryWS(targetWs)
+	if err != nil {
+		return 0, err
+	}
+	gotSearch, err := parseSearch(txt, queries)
+	if err != nil {
+		return 0, err
+	}
+	truth, err := scanDisk(targetWs)
+	if err != nil {
+		return 0, checkerErr{err.Error()}
+	}
+	comparisons := 0
+	for idx, q := range queries {
+		exp, err := expectedSearch(truth, q)
+		if err != nil {
+			return comparisons, checkerErr{err.Error()}
+		}
+		comparisons++
+		missing, extra := diffSets(exp, gotSearch[idx])
+		if len(missing) > 0 || len(extra) > 0 {
+			stealthFlag := ""
+			if stealth {
+				stealthFlag = " --stealth"
+			}
+			return comparisons, mismatchErr{fmt.Sprintf(
+				"STALE OR WRONG ANSWER in workspace %q (seed %d)\n  after Pool eviction and rebuild: batch_search [%s] %s differs from disk\n  on disk but not returned: %v\n  returned but not on disk: %v\n  reproduce: go run .agents/skills/formal-index-coherence/scripts/check-coherence.go --seed %d --steps %d%s",
+				"evict-target", seed, q.Type, q.Pattern, missing, extra, seed, steps, stealthFlag,
+			)}
+		}
+	}
+	return comparisons, nil
 }
 
 func main() {
@@ -953,6 +1100,19 @@ func main() {
 		}
 		fmt.Printf("  %s: %d steps, %d comparisons, 0 mismatches (%s)\n", wsSpec.label, doneSteps, comparisons, strings.Join(parts, " "))
 	}
+
+	evictComparisons, err := runPoolEvictionCheck(client, root, seed, stepsFlag, stealth)
+	if err != nil {
+		var mm mismatchErr
+		if errors.As(err, &mm) {
+			fmt.Println(mm.Error())
+			fmt.Println("FAIL")
+			os.Exit(1)
+		}
+		fmt.Printf("check-coherence could not run: %v\n", err)
+		os.Exit(2)
+	}
+	fmt.Printf("  pool-eviction: %d comparisons, 0 mismatches\n", evictComparisons)
 
 	if client.errBuf.Len() > 0 {
 		fmt.Printf("check-coherence could not run: fast MCP wrote to stderr: %s\n", client.errBuf.String())
