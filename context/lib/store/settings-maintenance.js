@@ -1,17 +1,26 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { getConfigSnapshot, getEffectiveConfig, parseUiLang } from "../config.js";
-import { parseAnnotationArchivedStatus, readConversationParentId } from "../watchdog-lease.js";
-import { normalizeWorktreePathForMatch, worktreeMatchExpr } from "./fts.js";
+import { normalizeWorktreePathForMatch, worktreeMatchExpr } from "./fts-text.js";
 import {
   DEFAULT_ACTIVE_CATEGORIES,
   DEFAULT_CUTOFF_BYTES,
   DEFAULT_EXEMPT_EXTENSIONS,
   FILE_CATEGORIES
 } from "./schema.js";
+
+const require = createRequire(import.meta.url);
+let watchdogLeaseCache = null;
+function loadWatchdogLeaseHelpers() {
+  if (!watchdogLeaseCache) {
+    watchdogLeaseCache = require("../watchdog-lease.js");
+  }
+  return watchdogLeaseCache;
+}
 
 const STORE_HEADLESS_FINISH_RE = /\bWhen you are done,\s*call the finish tool with your result\./i;
 const STORE_PRIMARY_HOST_AGENT_RE = /^(?:antigravity|main|default|primary|chat|user|assistant|cascade|coordinator)$/i;
@@ -150,7 +159,7 @@ function readStoreAnnotationArchived(agRoot, cid) {
     const buf = Buffer.allocUnsafe(toRead);
     const bytesRead = fs.readSync(fd, buf, 0, toRead, 0);
     if (bytesRead <= 0) return null;
-    return parseAnnotationArchivedStatus(buf.subarray(0, bytesRead).toString("utf8"));
+    return loadWatchdogLeaseHelpers().parseAnnotationArchivedStatus(buf.subarray(0, bytesRead).toString("utf8"));
   } catch {
     return null;
   } finally {
@@ -200,7 +209,7 @@ function querySummaryDbRow(sdb, cid, schemaState = null, { agRoot = "" } = {}) {
   }
   if (lastErr) throw lastErr;
   const annArchived = agRoot ? readStoreAnnotationArchived(agRoot, cid) : null;
-  const parentId = readConversationParentId(sdb, cid, row?.parent_conversation_id);
+  const parentId = loadWatchdogLeaseHelpers().readConversationParentId(sdb, cid, row?.parent_conversation_id);
   if (!row && !parentId) {
     if (annArchived === true || (annArchived === null && readStoreFtsArchived(sdb, cid) === true)) {
       return { isSubagent: false, killed: false, archived: true, parentId: "", title: "" };

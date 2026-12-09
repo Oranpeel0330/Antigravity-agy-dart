@@ -513,3 +513,62 @@ test("interrogate regressions: empty-stem Porter tokens, tricky Unicode bodies, 
   }
 });
 
+test("Track C: store.js lazy-loads fts/fts-mirror/checkpoints and security.js lazy-loads dns/net", async (t) => {
+  const { spawnSync } = await import("node:child_process");
+  const { pathToFileURL } = await import("node:url");
+  const dir = makeTmpDir();
+  t.after(() => cleanupDir(dir));
+
+  const storeUrl = pathToFileURL(path.resolve(process.cwd(), "context/lib/store.js")).href;
+  const secUrl = pathToFileURL(path.resolve(process.cwd(), "context/lib/security.js")).href;
+  const spyPath = path.join(dir, "spy.mjs");
+  const dbPath = path.join(dir, "lazy.db");
+  fs.writeFileSync(
+    spyPath,
+    `import module from "node:module";
+globalThis.__loadedMods = [];
+module.registerHooks({
+  resolve(spec, ctx, next) {
+    const res = next(spec, ctx);
+    globalThis.__loadedMods.push(res.url || spec);
+    return res;
+  }
+});\n`,
+    "utf8"
+  );
+  const res = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(spyPath).href,
+      "--input-type=module",
+      "-e",
+      `const { ContextModeStore } = await import(${JSON.stringify(storeUrl)});
+       const { redactSecrets, validateFetchTarget } = await import(${JSON.stringify(secUrl)});
+       const s = new ContextModeStore({ dbPath: ${JSON.stringify(dbPath)}, hookMode: true });
+       s.open();
+       s.isPaused("s1");
+       s.getCutoff("s1");
+       s.isReadDedupEnabled("s1");
+       redactSecrets("plain text");
+       const before = [...globalThis.__loadedMods];
+       s.indexContent({ sessionId: "s1", worktree: ${JSON.stringify(dir)}, label: "doc", content: "alpha beta gamma" });
+       const found = s.search({ queries: ["alpha"], scope: "all", sessionId: "s1", worktree: ${JSON.stringify(dir)} });
+       const cp = s.getSessionCheckpoint("s1");
+       let ssrfBlocked = false;
+       try { await validateFetchTarget("http://127.0.0.1/"); } catch { ssrfBlocked = true; }
+       s.close();
+       console.log(JSON.stringify({ before, returned: found.returned, hasCpFn: cp === null || typeof cp === "object", ssrfBlocked }));`
+    ],
+    { encoding: "utf8", windowsHide: true }
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const out = JSON.parse(res.stdout.trim());
+  assert.equal(out.before.some((u) => /store\/fts\.js|store\/fts-mirror\.js|store\/checkpoints\.js/.test(u)), false);
+  assert.equal(out.before.some((u) => u === "node:dns" || u === "node:net"), false);
+  assert.equal(out.returned, 1, "lazy FTS methods must index and search normally");
+  assert.equal(out.hasCpFn, true, "lazy checkpoint methods must work normally");
+  assert.equal(out.ssrfBlocked, true, "lazy dns/net SSRF validation must still block loopback");
+});
+
+

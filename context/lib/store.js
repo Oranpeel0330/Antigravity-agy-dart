@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -23,8 +24,6 @@ import {
   truncateUtf8Bytes
 } from "./store/schema.js";
 import { AccessTouchQueue } from "./store/access-touch-queue.js";
-import { FtsMethods } from "./store/fts.js";
-import { CheckpointMethods } from "./store/checkpoints.js";
 import { ReadMethods } from "./store/reads.js";
 import {
   CACHE_AUDIT_PASSED_META_KEY,
@@ -87,6 +86,8 @@ export {
   truncateUtf8Bytes
 };
 
+const require = createRequire(import.meta.url);
+
 function attachPrototypeMethods(TargetClass, ...MixinClasses) {
   for (const Mixin of MixinClasses) {
     for (const key of Object.getOwnPropertyNames(Mixin.prototype)) {
@@ -96,6 +97,61 @@ function attachPrototypeMethods(TargetClass, ...MixinClasses) {
     }
   }
 }
+
+function attachLazyPrototypeMethods(TargetClass, methodNames, loadMixin) {
+  let loaded = false;
+  const ensureLoaded = () => {
+    if (loaded) return;
+    loaded = true;
+    attachPrototypeMethods(TargetClass, loadMixin());
+  };
+  for (const name of methodNames) {
+    Object.defineProperty(TargetClass.prototype, name, {
+      configurable: true,
+      writable: true,
+      value: function lazyStoreMethod(...args) {
+        ensureLoaded();
+        return TargetClass.prototype[name].apply(this, args);
+      }
+    });
+  }
+}
+
+const FTS_METHOD_NAMES = [
+  "adoptLegacyWorkspaceData",
+  "_splitOversizedLine",
+  "_isMarkdownContent",
+  "chunkContentDetailed",
+  "chunkContent",
+  "indexContent",
+  "indexDocuments",
+  "_getFtsMirror",
+  "_resolveSessionFamilyCached",
+  "_normalizeSearchArgs",
+  "search",
+  "_searchSql",
+  "recordEvent",
+  "_resolveValidClaimOwner",
+  "claimExecutionReceipts",
+  "claimFastToolEvent",
+  "claimFastToolClaims",
+  "getResumeState",
+  "getEventBySeq",
+  "getSourceChunks",
+  "getChunkWindow"
+];
+
+const CHECKPOINT_METHOD_NAMES = [
+  "recordModifiedFiles",
+  "recordVerificationResult",
+  "getSessionCheckpoint",
+  "hasNonDefaultCheckpoints",
+  "getRepoCache",
+  "setRepoCache",
+  "getOutlineCache",
+  "setOutlineCache",
+  "deleteOutlineCache"
+];
 
 export class ContextModeStore {
   constructor(optionsOrDbPath) {
@@ -361,8 +417,8 @@ export class ContextModeStore {
 attachPrototypeMethods(
   ContextModeStore,
   SchemaMethods,
-  FtsMethods,
-  CheckpointMethods,
   ReadMethods,
   SettingsMaintenanceMethods
 );
+attachLazyPrototypeMethods(ContextModeStore, FTS_METHOD_NAMES, () => require("./store/fts.js").FtsMethods);
+attachLazyPrototypeMethods(ContextModeStore, CHECKPOINT_METHOD_NAMES, () => require("./store/checkpoints.js").CheckpointMethods);

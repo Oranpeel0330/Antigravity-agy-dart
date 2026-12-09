@@ -497,3 +497,10 @@ export function countNonOverlappingSubstring(haystack, needle) {
   }
   return count;
 }
+
+export function worktreeMatchExpr(column = "worktree", platform = process.platform) {
+  if (platform === "win32") {
+    return `lower(replace(rtrim(${column}, '/\\'), '\\', '/')) = ?`;
+  }
+  return `(CASE WHEN rtrim(${column}, '/') = '' AND ${column} != '' THEN '/' ELSE rtrim(${column}, '/') END) = ?`;
+}

@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import {
   MAX_CHUNK_BYTES,
@@ -11,17 +12,25 @@ import {
   truncateUtf8Bytes
 } from "./schema.js";
 
-import { SHORT_CJK_EXACT_RE, asciiLower, normalizeWorktreePathForMatch } from "./fts-text.js";
+import { SHORT_CJK_EXACT_RE, asciiLower, normalizeWorktreePathForMatch, worktreeMatchExpr } from "./fts-text.js";
 
+const require = createRequire(import.meta.url);
+let ftsMirrorLoaded = false;
 let FtsMirrorClass = null;
-try {
-  const mirrorMod = await import("./fts-mirror.js");
-  FtsMirrorClass = mirrorMod.FtsMirror || null;
-} catch {
-  // Fail-open to direct SQLite FTS5 SQL path when mirror module is unavailable
+
+function loadFtsMirrorClass() {
+  if (ftsMirrorLoaded) return FtsMirrorClass;
+  ftsMirrorLoaded = true;
+  try {
+    const mirrorMod = require("./fts-mirror.js");
+    FtsMirrorClass = mirrorMod.FtsMirror || null;
+  } catch {
+    FtsMirrorClass = null;
+  }
+  return FtsMirrorClass;
 }
 
-export { normalizeWorktreePathForMatch };
+export { normalizeWorktreePathForMatch, worktreeMatchExpr };
 
 const SNIPPET_HEAD_ELLIPSIS = "... [excerpt]\n";
 const SNIPPET_TAIL_ELLIPSIS = "\n...";
@@ -349,13 +358,6 @@ function parseMarkdownHeadingLinear(line) {
   }
   if (end <= start) return null;
   return { level: hashes, text: line.slice(start, end) };
-}
-
-export function worktreeMatchExpr(column = "worktree", platform = process.platform) {
-  if (platform === "win32") {
-    return `lower(replace(rtrim(${column}, '/\\'), '\\', '/')) = ?`;
-  }
-  return `(CASE WHEN rtrim(${column}, '/') = '' AND ${column} != '' THEN '/' ELSE rtrim(${column}, '/') END) = ?`;
 }
 
 export class FtsMethods {
@@ -842,9 +844,11 @@ export class FtsMethods {
   }
 
   _getFtsMirror() {
-    if (!FtsMirrorClass || process.env.AGY_DART_DISABLE_FTS_MIRROR === "1") return null;
+    if (process.env.AGY_DART_DISABLE_FTS_MIRROR === "1") return null;
+    const Mirror = loadFtsMirrorClass();
+    if (!Mirror) return null;
     if (!this._ftsMirror) {
-      this._ftsMirror = new FtsMirrorClass(this);
+      this._ftsMirror = new Mirror(this);
     }
     return this._ftsMirror;
   }

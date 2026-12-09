@@ -4,10 +4,19 @@
  *  2. Lightweight configurable credential & secret redaction before indexing/return
  *  3. Sensitive credential file path detector for optional PreToolUse / ctx_index reminders
  */
-import dns from "node:dns";
-import net from "node:net";
 import path from "node:path";
 import { getEffectiveConfig, getFastSecurityFlags } from "./config.js";
+
+let netModulePromise = null;
+let dnsModulePromise = null;
+function loadNetModule() {
+  netModulePromise ??= import("node:net");
+  return netModulePromise;
+}
+function loadDnsModule() {
+  dnsModulePromise ??= import("node:dns");
+  return dnsModulePromise;
+}
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
@@ -235,7 +244,8 @@ export async function validateFetchTarget(urlStr, options = {}) {
     typeof options.allowPrivate === "boolean"
       ? options.allowPrivate
       : Boolean(getEffectiveConfig().allowPrivateUrls);
-  const lookupFn = options.lookupFn || dns.promises.lookup;
+  const { default: net } = await loadNetModule();
+  const lookupFn = options.lookupFn || (await loadDnsModule()).default.promises.lookup;
 
   let parsed;
   try {
