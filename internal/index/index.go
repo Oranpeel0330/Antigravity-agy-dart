@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agy-dart/internal/ignore"
@@ -64,6 +65,7 @@ type fileStatKey struct {
 
 type Workspace struct {
 	mu            sync.RWMutex
+	id            uint64
 	root          pathutil.Abs
 	budgetBytes   int64
 	mode          Mode
@@ -81,6 +83,8 @@ type Workspace struct {
 	generation    uint64
 	matcher       *ignore.Matcher
 }
+
+var nextWorkspaceID atomic.Uint64
 
 func DefaultBudgetFromEnv() int64 {
 	raw := strings.TrimSpace(os.Getenv("AGY_FAST_FULL_BUDGET_MIB"))
@@ -368,6 +372,7 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 	}
 
 	return &Workspace{
+		id:            nextWorkspaceID.Add(1),
 		root:          absRoot,
 		budgetBytes:   budgetBytes,
 		mode:          mode,
@@ -382,6 +387,13 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 		generation:    1,
 		matcher:       matcher,
 	}, nil
+}
+
+func (ws *Workspace) ID() uint64 {
+	if ws == nil {
+		return 0
+	}
+	return ws.id
 }
 
 func (ws *Workspace) Root() pathutil.Abs {
@@ -1026,6 +1038,7 @@ func LoadSnapshot(filePath string, expectedRoot pathutil.Abs, budgetBytes int64)
 		budgetBytes = DefaultBudgetFromEnv()
 	}
 	return &Workspace{
+		id:            nextWorkspaceID.Add(1),
 		root:          root,
 		budgetBytes:   budgetBytes,
 		mode:          ModeTrigramOnly,
@@ -1055,6 +1068,7 @@ type Pool struct {
 	seq         uint64
 	entries     map[string]*Workspace
 	inflight    map[string]*buildFlight
+	revs        map[string]uint64
 }
 
 func NewPool(maxCount int, budgetBytes int64) *Pool {
@@ -1069,7 +1083,19 @@ func NewPool(maxCount int, budgetBytes int64) *Pool {
 		budgetBytes: budgetBytes,
 		entries:     make(map[string]*Workspace),
 		inflight:    make(map[string]*buildFlight),
+		revs:        make(map[string]uint64),
 	}
+}
+
+func (p *Pool) Revision(root pathutil.Abs) uint64 {
+	if p == nil {
+		return 0
+	}
+	key := NormalizeRoot(root)
+	p.mu.Lock()
+	rev := p.revs[key]
+	p.mu.Unlock()
+	return rev
 }
 
 func (p *Pool) Get(root pathutil.Abs) *Workspace {
@@ -1143,10 +1169,18 @@ func (p *Pool) putLocked(key string, ws *Workspace) {
 		}
 		if oldestKey != "" {
 			delete(p.entries, oldestKey)
+			if p.revs == nil {
+				p.revs = make(map[string]uint64)
+			}
+			p.revs[oldestKey]++
 		}
 	}
 	p.seq++
 	ws.lastSeq = p.seq
+	if p.revs == nil {
+		p.revs = make(map[string]uint64)
+	}
+	p.revs[key]++
 	p.entries[key] = ws
 }
 

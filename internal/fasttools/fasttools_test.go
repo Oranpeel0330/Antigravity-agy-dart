@@ -486,3 +486,85 @@ func TestBatchSearchCacheWithIndexedOver512Files(t *testing.T) {
 		t.Fatalf("expected cache invalidation via generation bump (gen=%d): isErr=%v txt=%s", ws.Generation(), isErr, txt3)
 	}
 }
+
+func TestBatchSearchCacheAfterPoolLRUEvictionAndRebuild(t *testing.T) {
+	mkWs := func(content string) (string, pathutil.Abs) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		res := workspace.NewResolver(nil, nil)
+		root, _, err := res.Root(context.Background(), dir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dir, root.Real()
+	}
+
+	targetDir, targetRoot := mkWs("alpha_evict_tok initial\n")
+	_, sib1Root := mkWs("sib1 filler\n")
+	_, sib2Root := mkWs("sib2 filler\n")
+
+	pool := index.NewPool(2, index.DefaultFullBudgetBytes)
+	ws1, err := pool.GetOrBuild(targetRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := fasttools.NewSearchCache()
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Pool:  pool,
+		Cache: cache,
+	})
+
+	txt1, isErr, _ := pc.callTool("batch_search", map[string]any{
+		"cwd":         targetDir,
+		"toolSummary": "Warm cache before LRU eviction",
+		"queries":     []map[string]any{{"type": "text", "pattern": "alpha_evict_tok"}},
+	})
+	if isErr || !strings.Contains(txt1, "alpha_evict_tok initial") {
+		t.Fatalf("expected initial match before eviction: isErr=%v txt=%s", isErr, txt1)
+	}
+
+	if _, err := pool.GetOrBuild(sib1Root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.GetOrBuild(sib2Root); err != nil {
+		t.Fatal(err)
+	}
+	if pool.Get(targetRoot) != nil {
+		t.Fatal("expected target workspace to be evicted from 2-slot Pool")
+	}
+
+	if err := os.WriteFile(filepath.Join(targetDir, "a.txt"), []byte("beta_evict_tok updated\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws2, err := pool.GetOrBuild(targetRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws2 == ws1 {
+		t.Fatal("expected rebuilt workspace instance after eviction")
+	}
+
+	txt2, isErr, _ := pc.callTool("batch_search", map[string]any{
+		"cwd":         targetDir,
+		"toolSummary": "Search after LRU eviction and rebuild",
+		"queries":     []map[string]any{{"type": "text", "pattern": "alpha_evict_tok"}},
+	})
+	if isErr {
+		t.Fatalf("batch_search after rebuild failed: %s", txt2)
+	}
+	if strings.Contains(txt2, "alpha_evict_tok initial") || !strings.Contains(txt2, "(no matches)") {
+		t.Fatalf("stale pre-eviction SearchCache hit after rebuild (ws1.gen=%d, ws2.gen=%d):\n%s", ws1.Generation(), ws2.Generation(), txt2)
+	}
+
+	txt3, isErr, _ := pc.callTool("batch_search", map[string]any{
+		"cwd":         targetDir,
+		"toolSummary": "Verify updated content after rebuild",
+		"queries":     []map[string]any{{"type": "text", "pattern": "beta_evict_tok"}},
+	})
+	if isErr || !strings.Contains(txt3, "beta_evict_tok updated") {
+		t.Fatalf("expected updated content after rebuild: isErr=%v txt=%s", isErr, txt3)
+	}
+}

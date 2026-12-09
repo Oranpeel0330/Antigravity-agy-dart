@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"agy-dart/internal/ignore"
 	"agy-dart/internal/index"
@@ -148,9 +149,11 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	queryPathSummary := utf8cap.Truncate(strings.Join(summaryParts, ", "), 120)
 
 	var ws *index.Workspace
+	var poolRev uint64
 	if d.Pool != nil {
 		ws = d.Pool.Get(root.Real())
 		if ws == nil {
+			poolRev = d.Pool.Revision(root.Real())
 			d.Pool.EnsureAsync(root.Real())
 		} else {
 			_ = ws.Sync()
@@ -162,11 +165,16 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		ttl = 0
 	}
 	var cacheKey string
+	var cacheEpoch uint64
+	var preStats []trackedFileStat
+	var preStatsOK bool
 	if ttl > 0 && d.Cache != nil {
 		canon, _ := stablejson.Marshal(args.Queries)
 		cacheKey = fmt.Sprintf("%s|%d|%s", pathutil.Key(root.Real()), maxChars, string(canon))
 		if ws != nil {
-			cacheKey = fmt.Sprintf("%s|gen=%d", cacheKey, ws.Generation())
+			cacheKey = fmt.Sprintf("%s|ws=%d|gen=%d", cacheKey, ws.ID(), ws.Generation())
+		} else if d.Pool != nil {
+			cacheKey = fmt.Sprintf("%s|cold=%d", cacheKey, poolRev)
 		}
 		if cachedText, cachedRaw, ok := d.Cache.Get(cacheKey, ttl); ok {
 			d.recordEvent(store.Event{
@@ -184,12 +192,14 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				return mcp.Payload{Text: fitSectionsWaterFill([]string{cachedText}, maxChars, b, "\n\n")}
 			})
 		}
+		cacheEpoch = d.Cache.Epoch()
+		if ws == nil {
+			preStats, preStatsOK = collectTrackedStats(string(root.Real()), 512)
+		}
 	}
 
 	sections := make([]string, len(args.Queries))
-	trackedSet := make(map[string]struct{})
-	var trackedMu sync.Mutex
-	hasQueryError := false
+	var hasQueryError atomic.Bool
 
 	var wg sync.WaitGroup
 	for i, rawQ := range args.Queries {
@@ -207,33 +217,16 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 
 			dq, qErr := arg.toDomain(denySensitive)
 			if qErr != nil {
-				trackedMu.Lock()
-				hasQueryError = true
-				trackedMu.Unlock()
+				hasQueryError.Store(true)
 				sections[idx] = header + "\nERROR: " + qErr.Error()
 				return
 			}
 
 			res, rErr := search.Run(ctx, ws, root.Real(), dq)
 			if rErr != nil {
-				trackedMu.Lock()
-				hasQueryError = true
-				trackedMu.Unlock()
+				hasQueryError.Store(true)
 				sections[idx] = header + "\nERROR: " + rErr.Error()
 				return
-			}
-
-			if cacheKey != "" && len(res.Files) > 0 {
-				trackedMu.Lock()
-				for _, fm := range res.Files {
-					if len(trackedSet) >= 64 {
-						break
-					}
-					if fm.File != "" {
-						trackedSet[filepath.Join(string(root.Real()), filepath.FromSlash(fm.File))] = struct{}{}
-					}
-				}
-				trackedMu.Unlock()
 			}
 
 			sections[idx] = header + "\n" + formatSearchResult(dq, res)
@@ -245,23 +238,11 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
 		text := fitSectionsWaterFill(sections, maxChars, b, "\n\n")
-		if cacheKey != "" && !hasQueryError && d.Cache != nil {
+		if cacheKey != "" && !hasQueryError.Load() && d.Cache != nil {
 			if ws != nil {
-				d.Cache.Put(cacheKey, text, rawBytes, nil)
-			} else if collectTrackedPaths(string(root.Real()), trackedSet, 512) {
-				tracked := make([]trackedFileStat, 0, len(trackedSet))
-				for abs := range trackedSet {
-					if st, sErr := os.Stat(abs); sErr == nil {
-						tracked = append(tracked, trackedFileStat{
-							absPath: abs,
-							mtimeNs: st.ModTime().UnixNano(),
-							size:    st.Size(),
-						})
-					}
-				}
-				if len(tracked) > 0 {
-					d.Cache.Put(cacheKey, text, rawBytes, tracked)
-				}
+				d.Cache.PutIfEpoch(cacheEpoch, cacheKey, text, rawBytes, nil)
+			} else if preStatsOK && len(preStats) > 0 && (d.Pool == nil || d.Pool.Revision(root.Real()) == poolRev) && trackedStatsUnchanged(preStats) {
+				d.Cache.PutIfEpoch(cacheEpoch, cacheKey, text, rawBytes, preStats)
 			}
 		}
 		d.recordEvent(store.Event{
@@ -279,31 +260,53 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	})
 }
 
-func collectTrackedPaths(root string, out map[string]struct{}, limit int) bool {
+func collectTrackedStats(root string, limit int) ([]trackedFileStat, bool) {
 	if limit <= 0 {
-		return false
+		return nil, false
 	}
 	pruned := ignore.Pruned(ignore.ProfileWalk)
-	count := 0
-	exceeded := false
+	tracked := make([]trackedFileStat, 0, 32)
+	failed := false
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			failed = true
+			return filepath.SkipAll
 		}
 		if p != root && d.IsDir() {
 			if _, skip := pruned[d.Name()]; skip {
 				return filepath.SkipDir
 			}
 		}
-		out[p] = struct{}{}
-		count++
-		if count > limit {
-			exceeded = true
+		st, sErr := os.Stat(p)
+		if sErr != nil {
+			failed = true
+			return filepath.SkipAll
+		}
+		tracked = append(tracked, trackedFileStat{
+			absPath: p,
+			mtimeNs: st.ModTime().UnixNano(),
+			size:    st.Size(),
+		})
+		if len(tracked) > limit {
+			failed = true
 			return filepath.SkipAll
 		}
 		return nil
 	})
-	return !exceeded
+	if failed {
+		return nil, false
+	}
+	return tracked, true
+}
+
+func trackedStatsUnchanged(tracked []trackedFileStat) bool {
+	for _, tf := range tracked {
+		st, err := os.Stat(tf.absPath)
+		if err != nil || st.ModTime().UnixNano() != tf.mtimeNs || st.Size() != tf.size {
+			return false
+		}
+	}
+	return true
 }
 
 func formatSearchResult(q search.Query, res search.Result) string {

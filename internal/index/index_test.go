@@ -367,3 +367,63 @@ func TestSyncSkipsUnchangedBinaries(t *testing.T) {
 		t.Fatalf("expected generation to remain 3, got %d", ws.Generation())
 	}
 }
+
+func TestWorkspaceIDMonotonicAcrossRebuildsAndSnapshots(t *testing.T) {
+	pool := NewPool(1, 48*1024*1024)
+	mk := func(name string) pathutil.Abs {
+		d := filepath.Join(t.TempDir(), name)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "a.txt"), []byte("hello "+name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return absPath(t, d)
+	}
+
+	d1 := mk("first")
+	d2 := mk("second")
+
+	ws1, err := pool.GetOrBuild(d1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws1.ID() == 0 || ws1.Generation() != 1 || pool.Revision(d1) != 1 {
+		t.Fatalf("unexpected initial ws1 identity: id=%d gen=%d rev=%d", ws1.ID(), ws1.Generation(), pool.Revision(d1))
+	}
+
+	// Evict d1 by building d2 in a 1-slot pool, then rebuild d1.
+	ws2, err := pool.GetOrBuild(d2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws2.ID() <= ws1.ID() {
+		t.Fatalf("expected strictly increasing ID: ws2.ID()=%d <= ws1.ID()=%d", ws2.ID(), ws1.ID())
+	}
+	if pool.Get(d1) != nil {
+		t.Fatal("expected d1 to be evicted from 1-slot pool")
+	}
+	if pool.Revision(d1) != 2 {
+		t.Fatalf("expected d1 revision 2 after eviction, got %d", pool.Revision(d1))
+	}
+
+	ws1Rebuilt, err := pool.GetOrBuild(d1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws1Rebuilt.ID() <= ws2.ID() || ws1Rebuilt.Generation() != 1 || pool.Revision(d1) != 3 {
+		t.Fatalf("expected fresh monotonic ID, generation=1, rev=3 after rebuild: id=%d (ws2=%d) gen=%d rev=%d", ws1Rebuilt.ID(), ws2.ID(), ws1Rebuilt.Generation(), pool.Revision(d1))
+	}
+
+	snapPath := filepath.Join(t.TempDir(), "ws.snap")
+	if err := ws1Rebuilt.SaveSnapshot(snapPath); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := LoadSnapshot(snapPath, d1, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.ID() <= ws1Rebuilt.ID() {
+		t.Fatalf("expected snapshot workspace to receive fresh monotonic ID: restored=%d <= rebuilt=%d", restored.ID(), ws1Rebuilt.ID())
+	}
+}

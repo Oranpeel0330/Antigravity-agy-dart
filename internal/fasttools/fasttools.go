@@ -70,6 +70,7 @@ type searchCacheEntry struct {
 
 type SearchCache struct {
 	mu    sync.Mutex
+	epoch uint64
 	order *list.List
 	items map[string]*list.Element
 }
@@ -81,11 +82,22 @@ func NewSearchCache() *SearchCache {
 	}
 }
 
+func (c *SearchCache) Epoch() uint64 {
+	if c == nil {
+		return 0
+	}
+	c.mu.Lock()
+	ep := c.epoch
+	c.mu.Unlock()
+	return ep
+}
+
 func (c *SearchCache) Clear() {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
+	c.epoch++
 	c.order.Init()
 	c.items = make(map[string]*list.Element)
 	c.mu.Unlock()
@@ -142,6 +154,23 @@ func (c *SearchCache) Put(key, text string, rawBytes int, tracked []trackedFileS
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.putLocked(key, text, rawBytes, tracked)
+}
+
+func (c *SearchCache) PutIfEpoch(epoch uint64, key, text string, rawBytes int, tracked []trackedFileStat) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.epoch != epoch {
+		return false
+	}
+	c.putLocked(key, text, rawBytes, tracked)
+	return true
+}
+
+func (c *SearchCache) putLocked(key, text string, rawBytes int, tracked []trackedFileStat) {
 	if el, ok := c.items[key]; ok {
 		ent := el.Value.(*searchCacheEntry)
 		ent.createdAt = time.Now()
