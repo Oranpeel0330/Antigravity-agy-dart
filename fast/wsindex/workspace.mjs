@@ -233,7 +233,7 @@ export class Workspace {
 
   schedule(fn) {
     if (this.waiters > 0) setImmediate(fn);
-    else setTimeout(fn, 0).unref();
+    else setImmediate(fn).unref();
   }
 
   pause() {
