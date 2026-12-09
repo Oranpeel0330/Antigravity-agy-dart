@@ -844,3 +844,30 @@ test("v1.13.2 (P2 #17): concurrent multi-process quota-audit.mjs preserves exist
   assert.throws(() => recordQuotaMark(50, { statePath: corruptPath }), SyntaxError);
   assert.equal(fs.readFileSync(corruptPath, "utf8"), "{broken-json", "Corrupt file must not be wiped by RMW");
 });
+
+test("an interrupted runtime upgrade restores old files and doctor detects mixed runtime bytes", t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-install-rollback-"));
+  t.after(() => fs.rmSync(home, {recursive:true, force:true, maxRetries:4}));
+  const target = path.join(home,"plugin");
+  const env = {...process.env,HOME:home,USERPROFILE:home,AGY_DART_HOME:path.join(home,"state"),AGY_DART_DB_PATH:path.join(home,"local.db")};
+  const run = (args,...flags) => spawnSync(process.execPath,[...flags,INSTALL_SCRIPT,...args,"--target",target],{env,encoding:"utf8",windowsHide:true});
+  fs.mkdirSync(target);
+  const manifest=path.join(target,"plugin.json");
+  const old=JSON.stringify({name:"agy-dart",version:"0.1.0"});
+  fs.writeFileSync(manifest,old);
+  const pkg=path.join(target,"package.json");
+  fs.writeFileSync(pkg,old);
+  const shim=path.join(home,"fault.cjs");
+  fs.writeFileSync(shim,`const fs=require('node:fs').promises;const rename=fs.rename;fs.rename=async(a,b)=>{if(b.endsWith('mcp-server.mjs')) throw Error('simulated busy destination');return rename(a,b);};`);
+  const failed=run(["install"],"--require",shim);
+  assert.notEqual(failed.status,0);
+  assert.match(failed.stderr,/simulated busy destination/);
+  assert.equal(fs.readFileSync(pkg,"utf8"),old);
+  assert.equal(fs.readFileSync(manifest,"utf8"),old);
+  const retry=run(["install"]);
+  assert.equal(retry.status,0,retry.stderr);
+  fs.appendFileSync(path.join(target,"context/lib/read-history.js"),"\n// altered runtime\n");
+  const doctor=run(["doctor","--json"]);
+  assert.notEqual(doctor.status,0);
+  assert.deepEqual(JSON.parse(doctor.stdout).integrityIssues,["context/lib/read-history.js"]);
+});

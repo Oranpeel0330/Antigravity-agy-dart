@@ -1759,6 +1759,9 @@ function isLikelyBinary(buf) {
   return false;
 }
 const strictUtf8PreserveBomDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function fileIdentity(stat) {
+  return [stat.dev, stat.ino, stat.birthtimeMs, stat.ctimeMs].join(":");
+}
 async function readTextFile(filePath, maxBytes = 10 * 1024 * 1024, { strictUtf8 = false } = {}) {
   const stat = await fs.stat(filePath);
   if (!stat.isFile()) {
@@ -1797,7 +1800,7 @@ async function readTextFile(filePath, maxBytes = 10 * 1024 * 1024, { strictUtf8 
     }
   }
   const eol = crlfCount > lfCount ? "\r\n" : "\n";
-  return { content, eol, crlfCount, lfCount, size: stat.size, mtimeMs: stat.mtimeMs, mode: stat.mode & 4095, rawBuffer: buf };
+  return { content, eol, crlfCount, lfCount, size: stat.size, mtimeMs: stat.mtimeMs, identity: fileIdentity(stat), mode: stat.mode & 4095, rawBuffer: buf };
 }
 var GLOB_TOK_LIT = 0;
 var GLOB_TOK_ANY = 1;
@@ -2545,7 +2548,7 @@ function planHunksForContent(normalizedContent, hunks, displayPath) {
       const found = normalizedContent.indexOf(normTarget, pos);
       if (found === -1 || found + normTarget.length > windowEnd) break;
       foundOffsets.push(found);
-      pos = found + Math.max(1, normTarget.length);
+      pos = found + (hunk.replaceAll ? normTarget.length : 1);
     }
     if (foundOffsets.length === 0) {
       const hasRange = hunk.startLine !== void 0 || hunk.endLine !== void 0;
@@ -6039,6 +6042,7 @@ function setSliceCacheEntry(cacheKey, entry) {
   }
   SLICE_LINES_CACHE.set(cacheKey, {
     mtimeMs: entry.mtimeMs,
+    identity: entry.identity,
     size,
     byteWeight,
     lines: entry.lines
@@ -6170,35 +6174,27 @@ async function runReadSlices(input, options = {}) {
   const normalizeCacheKey = normalizeFileCacheKey;
   async function loadLines(absPath, { useSliceCache = false, existingStat = null } = {}) {
     const key = normalizeCacheKey(absPath);
-    const cachedInCall = fileCache.get(key);
-    if (cachedInCall) {
-      if (useSliceCache) {
-        setSliceCacheEntry(key, cachedInCall);
-      }
-      return cachedInCall;
-    }
+    if (!fileCache.has(key)) fileCache.set(key, readLines(absPath, key, useSliceCache, existingStat));
+    const entry = await fileCache.get(key);
+    if (useSliceCache) setSliceCacheEntry(key, entry);
+    return entry;
+  }
+  async function readLines(absPath, key, useSliceCache, existingStat) {
     if (useSliceCache) {
       const stat = existingStat ?? await fs.stat(absPath);
       if (!stat.isFile()) {
         throw new Error(`Not a regular file: ${absPath}`);
       }
       const crossCached = SLICE_LINES_CACHE.get(key);
-      if (crossCached && crossCached.mtimeMs === stat.mtimeMs && crossCached.size === stat.size) {
+      if (crossCached && crossCached.identity === fileIdentity(stat) && crossCached.mtimeMs === stat.mtimeMs && crossCached.size === stat.size) {
         SLICE_LINES_CACHE.delete(key);
         SLICE_LINES_CACHE.set(key, crossCached);
-        const entry2 = { lines: crossCached.lines, size: crossCached.size, mtimeMs: crossCached.mtimeMs };
-        fileCache.set(key, entry2);
-        return entry2;
+        return crossCached;
       }
     }
     const data = await readTextFile(absPath);
     const lines = data.content.replace(/\r\n/g, "\n").split("\n");
-    const entry = { lines, size: data.size, mtimeMs: data.mtimeMs };
-    fileCache.set(key, entry);
-    if (useSliceCache) {
-      setSliceCacheEntry(key, entry);
-    }
-    return entry;
+    return { lines, size: data.size, mtimeMs: data.mtimeMs, identity: data.identity };
   }
   let sections = [];
   const measuredFiles = /* @__PURE__ */ new Map();
@@ -6232,7 +6228,7 @@ async function runReadSlices(input, options = {}) {
           let lineCount;
           let symbols;
           const cached = OUTLINE_SYMBOL_CACHE.get(cacheKey);
-          if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+          if (cached && cached.identity === fileIdentity(stat) && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
             OUTLINE_SYMBOL_CACHE.delete(cacheKey);
             OUTLINE_SYMBOL_CACHE.set(cacheKey, cached);
             lineCount = cached.lineCount;
@@ -6243,7 +6239,7 @@ async function runReadSlices(input, options = {}) {
             const dbStore = await getOutlineDbStore();
             if (dbStore && !wasEvictedFromL1) {
               try {
-                l2Hit = dbStore.getOutlineCache(absPath, stat.mtimeMs, stat.size, OUTLINE_SCHEMA_VERSION);
+                l2Hit = dbStore.getOutlineCache(absPath, stat.mtimeMs, stat.size, OUTLINE_SCHEMA_VERSION, fileIdentity(stat));
               } catch {
                 l2Hit = null;
               }
@@ -6253,25 +6249,27 @@ async function runReadSlices(input, options = {}) {
               symbols = l2Hit.symbols;
               setOutlineL1Cache(cacheKey, {
                 mtimeMs: stat.mtimeMs,
+                identity: fileIdentity(stat),
                 size: stat.size,
                 lineCount,
                 symbols
               });
             } else {
-              const { lines, size, mtimeMs } = await loadLines(absPath, { useSliceCache: false, existingStat: stat });
+              const { lines, size, mtimeMs, identity } = await loadLines(absPath, { useSliceCache: false, existingStat: stat });
               lineCount = lines.length;
               symbols = extractSymbolsFromLines(absPath, lines);
               const effMtime = mtimeMs ?? stat.mtimeMs;
               const effSize = size ?? stat.size;
               setOutlineL1Cache(cacheKey, {
                 mtimeMs: effMtime,
+                identity,
                 size: effSize,
                 lineCount,
                 symbols
               });
               if (dbStore) {
                 try {
-                  dbStore.setOutlineCache(absPath, effMtime, effSize, lineCount, symbols, { version: OUTLINE_SCHEMA_VERSION });
+                  dbStore.setOutlineCache(absPath, effMtime, effSize, lineCount, symbols, { version: OUTLINE_SCHEMA_VERSION, identity });
                 } catch {
                   // Strictly fail-open
                 }

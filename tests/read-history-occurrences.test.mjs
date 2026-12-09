@@ -54,7 +54,7 @@ test("A/B/A reads retain chronological occurrence sources across duplicate and r
   assert.equal((await api.ctx_search({...query,sourceId:oldShape})).totalMatches,1);
   write("transcript.jsonl",[...last,checkpoint]);
   await api.ctx_resume();
-  assert.equal((await api.ctx_search(query)).totalMatches,3);
+  assert.deepEqual((await api.ctx_search(query)).hits.map(hit=>hit.snippet),[a,b,a]);
   for(const hit of list) {
     const exact=await api.ctx_search({sourceId:hit.sourceId,ord:hit.ord});
     assert.equal(exact.found,true);
@@ -121,4 +121,55 @@ test("anonymous parallel Fast replies require a unique declared path and a genui
     const hit=result.hits.find(x=>x.snippet.includes(data+fact));
     assert.ok(hit?.title.includes(file),JSON.stringify(hit));
   }
+});
+
+test("successful batch sections and ordinary error prose remain recoverable", async t => {
+  const { api,write } = fixture(t);
+  const batch = {id:"batch",name:"read_slices",args:{lineRanges:["one.txt:1-1","missing.txt:1-1"]}};
+  write("transcript.jsonl",[planner([batch]),reply(header("one.txt","rotation-policy amber")+"\n\n## Slice: missing.txt\nERROR: ENOENT",{tool_call_id:"batch"}),
+    planner([{id:"doc",name:"read_file",args:{Path:"manual.txt"}}]),reply("Runbook\nError: queue stalled\nrotation-policy recovery",{tool_call_id:"doc"}),checkpoint]);
+  await api.ctx_resume();
+  const result=await api.ctx_search(query);
+  assert.equal(result.totalMatches,2);
+  assert.doesNotMatch(JSON.stringify(result.hits),/missing\.txt/);
+});
+
+test("paged and exact searches read only the requested evidence after warmup",async t=>{
+  const {api,write}=fixture(t);
+  const rows=[];
+  for(let i=0;i<30;i++) rows.push(planner([{id:String(i),name:"read_file",args:{Path:"one.txt"}}]),reply("rotation-policy note "+i,{tool_call_id:String(i),step_index:i}));
+  write("transcript.jsonl",[...rows,checkpoint]);
+  await api.ctx_resume();
+  await api.ctx_search(query);
+  const original=fs.readSync;
+  let reads=0;
+  t.mock.method(fs,"readSync",function(...args){if(args.length===5) reads++; return original.apply(fs,args);});
+  const page=await api.ctx_search({...query,offset:29,limit:1});
+  assert.equal(page.totalMatches,30);
+  const hit=page.hits[0];
+  assert.ok((await api.ctx_search({sourceId:hit.sourceId,ord:hit.ord})).found);
+  assert.ok(reads<=6,"positional reads: "+reads);
+});
+
+test("a native single read without IDs needs a completed numbered host receipt", async t => {
+  const { api, write } = fixture(t);
+  const call = { name: "read_file", args: { Path: "one.txt" } };
+  const receipt = {
+    source: "MODEL", status: "DONE", type: "GENERIC",
+    content: "Created At: 2026-12-08T10:00:00Z\nCompleted At: 2026-12-08T10:00:01Z\nShowing lines 7-7 of 8\n7: rotation-policy original"
+  };
+  write("transcript_full.jsonl", [
+    planner([call]), receipt,
+    planner([call]), { ...receipt, content: receipt.content.replace("7: rotation", "1: rotation") },
+    planner([call, { ...call, args: { Path: "two.txt" } }]), receipt,
+    planner([call]), { ...receipt, status: "CANCELLED" },
+    checkpoint
+  ]);
+  await api.ctx_resume();
+  const result = await api.ctx_search(query);
+  assert.equal(result.totalMatches, 1);
+  const { sourceId, ord } = result.hits[0];
+  const window = await api.ctx_search({ sourceId, ord });
+  assert.ok(window.found);
+  assert.equal(window.chunks[0].body, receipt.content);
 });

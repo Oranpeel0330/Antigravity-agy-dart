@@ -118,15 +118,26 @@ function responseText(value) {
 
 function deliveredBody(step, target, cwd) {
   if ([step, step.result, step.content, step.toolResult, step.tool_result, step.toolResponse, step.tool_response].some(failed)) return "";
-  const text = responseText(target.child ? target.summary : step.content ?? step.result?.content ?? step.text);
-  if (typeof text !== "string" || !text.trim() ||
-      /^(?:\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|(?:tool|read|operation) (?:was )?(?:failed|cancelled|canceled|denied)\b))|(?:^## (?:Slice|Outline):[^\n]*\nERROR:)/im.test(text)) return "";
+  let text = responseText(target.child ? target.summary : step.content ?? step.result?.content ?? step.text);
+  if (typeof text !== "string" || !text.trim()) return "";
   const namedPaths = [step.file_path, step.filePath, step.absolutePath].filter((p) => typeof p === "string");
   if (target.name === "read_slices") {
-    const headers = [...text.matchAll(/^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)\r?$/gm)];
-    if (!headers.length) return "";
-    namedPaths.push(...headers.map((m) => m[1]));
-  }
+    const sections = text.split(/(?=^## (?:Slice|Outline): )/m);
+    const successful = [];
+    const paths = [];
+    for (const section of sections) {
+      if (/^## (?:Slice|Outline): [^\n]+\r?\nERROR:/i.test(section)) continue;
+      const head = /^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)\r?$/m.exec(section);
+      if (!head) continue;
+      const expected = target.paths.find(p => !path.relative(path.resolve(cwd, p), path.resolve(cwd, head[1])));
+      if (!expected) return "";
+      paths.push(expected);
+      successful.push(section.trimEnd());
+    }
+    if (!successful.length) return "";
+    target.paths = [...new Set(paths)];
+    if (successful.length !== sections.length) text = successful.join("\n\n");
+  } else if (/^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|(?:tool|read|operation) (?:was )?(?:failed|cancelled|canceled|denied)\b)/i.test(text)) return "";
   if (namedPaths.some((p) => !target.paths.some((expected) => !path.relative(path.resolve(cwd, expected), path.resolve(cwd, p))))) return "";
   return redactSecrets(createOutputPemFilter().push(text, true), { force: true }).text;
 }
@@ -135,6 +146,15 @@ function deliveredBody(step, target, cwd) {
 // proves nothing. Require a host-typed result from Fast (or a Fast-only batch)
 // and the actual top-level renderer framing. Match against every original call,
 // including consumed or excluded calls, so elimination cannot fabricate a link.
+function isNativeReadReply(step, calls) {
+  if (calls.length !== 1 || calls[0]?.name !== "read_file" || step.type !== "GENERIC" ||
+      step.source !== "MODEL" || step.status !== "DONE" || typeof step.content !== "string") return false;
+  const header = /^Created At: ([^\r\n]+)\r?\nCompleted At: ([^\r\n]+)\r?\nShowing lines (\d+)-(\d+) of (\d+)\r?\n\s*(\d+): /.exec(step.content);
+  if (!header || !Number.isFinite(Date.parse(header[1])) || !Number.isFinite(Date.parse(header[2]))) return false;
+  const [, , , start, end, total, first] = header;
+  return start === first && Number(start) > 0 && Number(start) <= Number(end) && Number(end) <= Number(total);
+}
+
 function anonymousFastCall(step, calls, cwd) {
   const typedFast = fastReads.has(step.tool_name);
   if (!typedFast && step.type !== "TOOL_RESULT") return -1;
@@ -146,12 +166,14 @@ function anonymousFastCall(step, calls, cwd) {
   const reported = new Set();
   for (let i = 0; i < lines.length; i++) {
     if (i && !/^## (?:Slice|Outline):/.test(lines[i])) continue;
-    const head = /^## (Slice|Outline): (.+) \((\d+) lines\)$/.exec(lines[i]);
+    const errorHead = /^## (Slice|Outline): (.+)$/.exec(lines[i]);
+    const errorSection = errorHead && /^ERROR:/.test(lines[i + 1] || "");
+    const head = errorSection ? errorHead : /^## (Slice|Outline): (.+) \((\d+) lines\)$/.exec(lines[i]);
     if (!head) return -1;
     const shown = head[2];
     if (/[\x00-\x1f\\]/.test(shown) || path.isAbsolute(shown) || path.win32.isAbsolute(shown) ||
         shown.split("/").some(part => !part || part === "." || part === "..")) return -1;
-    if (head[1] === "Slice") {
+    if (!errorSection && head[1] === "Slice") {
       const range = /^--- L(\d+)-L(\d+) \(of (\d+)\) ---$/.exec(lines[i + 1] || "");
       const first = /^\s*(\d+): /.exec(lines[i + 2] || "");
       if (!range || !first || first[1] !== range[1] || range[3] !== head[3]) return -1;
@@ -436,7 +458,7 @@ export async function prepareReadHistory(store, { conversationId, cwd, brainRoot
       if (!pending.length || !["GENERIC", "TOOL_RESULT"].includes(step.type)) { pending = []; continue; }
       const calls = planner.step.tool_calls;
       const id = resultId(step);
-      const isUnnamedResult = step.type === "TOOL_RESULT" || Boolean(step.tool_name);
+      const isUnnamedResult = step.type === "TOOL_RESULT" || Boolean(step.tool_name) || isNativeReadReply(step, calls);
       let matches;
       if (id == null && calls.length > 1) {
         const index = anonymousFastCall(step, calls, cwd);
@@ -466,7 +488,9 @@ export async function prepareReadHistory(store, { conversationId, cwd, brainRoot
       const body = target && deliveredBody(step, target, cwd);
       if (body) {
         const read = target.child ? null : readOccurrence(calls[i], step, target, body);
-        log.pairs.push({ time: Date.parse(step.created_at) || 0, relative: target.relative, read, ref });
+        const origin = target.child ? { child: target.child, call: target.call } : target.paths;
+        const base = "read-history:" + digest(JSON.stringify([conversationId, ws, origin, body]));
+        log.pairs.push({ time: Date.parse(step.created_at) || 0, step: parseExplicitStepIndex(step), base, relative: target.relative, read, ref });
       }
     }
     const measured = latestMeasuredBoundary(turns);
@@ -490,7 +514,10 @@ export async function prepareReadHistory(store, { conversationId, cwd, brainRoot
   }
   reconcileOccurrences(files);
   const logs = files.filter(f => f.pairs.length).map(({ boundary, boundaryTime, pairs, ...identity }) => ({
-    ...identity, refs: pairs.map(p => p.ref), occurrences: pairs.map(p => p.occurrence ?? null)
+    ...identity,
+    order: pairs.map(p => [p.time, p.step ?? null]),
+    handles: pairs.map(p => p.base ? [p.base, ...(p.occurrence ? [p.occurrence, p.read.group].map(id => "read-history:" + digest(JSON.stringify([p.base, id]))) : [])] : null),
+    refs: pairs.map(p => p.ref), occurrences: pairs.map(p => p.occurrence ?? null)
   }));
   if (!logs.length && !old && !hasUserInstructions) return false;
   store.setTimedMeta(markerKey, JSON.stringify({ ws, ambiguousWorkspace, fileIdentity: "fstat", logs, hasUserInstructions }));
@@ -503,13 +530,22 @@ function readRecord(fd, offset, length) {
   return fs.readSync(fd, buf, 0, length, offset) === length ? buf : null;
 }
 
-async function* deliveredReads({ conversationId, cwd, brainRoots, includeDefaultRoots, marker }) {
+const queryMemo = new WeakMap();
+
+async function* deliveredReads({ conversationId, cwd, brainRoots, includeDefaultRoots, marker }, requested, memo, skipCached) {
   if (marker.ws !== workspaceKey(cwd)) return;
   const dir = resolveConversationBrainDir(conversationId, brainRoots, { includeDefaultRoots });
   const ignore = loadAntigravityIgnore(cwd);
   const seen = new Set();
-  for await (const { entry: log, handle, stat, pathStat } of openedLogs(dir, marker.logs)) {
-    try {
+  const readers = [];
+  const items = [];
+  try {
+    for (const log of marker.logs) {
+      const reader = openedLogs(dir, [log]);
+      readers.push(reader);
+      const opened = (await reader.next()).value;
+      if (!opened) continue;
+      const { handle, stat, pathStat } = opened;
       if (!matchesSnapshot(log, stat)) {
         // Older Windows markers recorded a path-based dev of zero. Require
         // that both the old marker and the newly verified path still agree;
@@ -518,9 +554,25 @@ async function* deliveredReads({ conversationId, cwd, brainRoots, includeDefault
             log.dev !== 0 || pathStat.dev !== 0 || !matchesSnapshot(log, pathStat) ||
             stat.size !== pathStat.size || stat.mtimeMs !== pathStat.mtimeMs) continue;
       }
-      const fd = handle.fd;
+      const stamp = [stat.dev, stat.ino, stat.ctimeMs, stat.mtimeMs, stat.size].join(":");
       for (const [n, ref] of log.refs.entries()) {
+        if (requested && log.handles?.[n] && !log.handles[n].includes(requested)) continue;
+        const [time, step] = log.order?.[n] || [0, null];
+        items.push({ log, n, ref, fd: handle.fd, time, step, stamp });
+      }
+    }
+    items.sort((a, b) => a.time - b.time || (a.step ?? Infinity) - (b.step ?? Infinity) ||
+      b.log.refs.length - a.log.refs.length || a.n - b.n);
+    for (const {log, n, ref, fd, stamp} of items) {
+      try {
         const [startCall, lenCall, startReply, lenReply, i, proof, atMessage, lenMessage, messageProof] = ref;
+        const cacheKey = [stamp, i, proof, messageProof, log.occurrences?.[n]].join(":");
+        const cached = memo?.get(cacheKey);
+        if (cached) {
+          if (seen.has(cached.sourceId)) continue;
+          if (cached.paths.length && !visibleTargets({ paths: cached.paths }, cwd, ignore)) continue;
+          if (skipCached(cached.count)) { seen.add(cached.sourceId); continue; }
+        }
         const a = readRecord(fd, startCall, lenCall);
         const b = readRecord(fd, startReply, lenReply);
         if (!a || !b || digest(a, b) !== proof) continue;
@@ -535,6 +587,7 @@ async function* deliveredReads({ conversationId, cwd, brainRoots, includeDefault
         const target = visibleCall(planner, planner.tool_calls[i], result, { cwd, ignore, conversationId },
           delivery === result ? null : delivery);
         if (!target) continue;
+        const paths = target.paths;
         const body = deliveredBody(delivery, target, cwd);
         if (!body) continue;
         const origin = target.child ? { child: target.child, call: target.call } : target.paths;
@@ -558,10 +611,12 @@ async function* deliveredReads({ conversationId, cwd, brainRoots, includeDefault
         const contentLabel = "Pre-compaction " + target.name + " · " + source + " · historical content (occurrence unspecified)";
         const noOccurrence = !target.child && (!log.occurrences ||
           (!when && !position && callId(planner.tool_calls[i]) == null && resultId(result) == null));
-        yield { sourceId, legacySourceId, groupSourceId, contentLabel, body, kind: target.child ? "subagent_report" : "read_history",
+        yield { cacheKey, paths, sourceId, legacySourceId, groupSourceId, contentLabel, body, kind: target.child ? "subagent_report" : "read_history",
           label: noOccurrence ? contentLabel : ["Pre-compaction " + target.name, source, when, position].filter(Boolean).join(" · ") };
-      }
-    } catch { /* A rotated or incomplete host artifact is unavailable. */ }
+      } catch { /* A rotated or incomplete record is unavailable. */ }
+    }
+  } finally {
+    for (const reader of readers) await reader.return();
   }
 }
 
@@ -569,7 +624,18 @@ export async function searchReadHistory(options, { store, sourceId, queries, res
   const terms = (queries || []).map((q) => q.trim().toLowerCase());
   const skip = res ? Math.max(0, res.offset - res.totalMatches) : 0;
   let matchesSeen = 0;
-  for await (const read of deliveredReads(options)) {
+  const memoKey = JSON.stringify([options.conversationId, options.marker.ws, terms]);
+  let memo;
+  if (!sourceId) {
+    if (queryMemo.get(store)?.key !== memoKey) queryMemo.set(store, {key: memoKey, entries: new Map()});
+    memo = queryMemo.get(store).entries;
+  }
+  const skipCached = count => {
+    if (count && matchesSeen + count > skip && res.hits.length < res.limit) return false;
+    matchesSeen += count;
+    return true;
+  };
+  for await (const read of deliveredReads(options, sourceId, memo, skipCached)) {
     const occurrenceAlias = sourceId && sourceId !== read.sourceId &&
       (sourceId === read.legacySourceId || sourceId === read.groupSourceId);
     if (sourceId && read.sourceId !== sourceId && !occurrenceAlias) continue;
@@ -584,6 +650,7 @@ export async function searchReadHistory(options, { store, sourceId, queries, res
         hasPrev: startOrd > 0, hasNext: endOrd + 1 < chunks.length,
         chunks: chunks.slice(startOrd, endOrd + 1).map((body, i) => ({ body, title: label, ord: startOrd + i })) };
     }
+    const before = matchesSeen;
     for (const [i, body] of chunks.entries()) {
       const lower = body.toLowerCase();
       const matches = terms.filter((q) => lower.includes(q)).length;
@@ -594,6 +661,7 @@ export async function searchReadHistory(options, { store, sourceId, queries, res
       res.hits.push({ sourceId: sourceId || read.sourceId, ord: i, title: label, rrfScore: 0, matches, snippet });
       res.truncatedHits.push(truncated);
     }
+    if (memo && memo.size < 4096) memo.set(read.cacheKey, { sourceId: read.sourceId, paths: read.paths, count: matchesSeen - before });
     if (sourceId) break;
   }
   if (res) res.totalMatches += matchesSeen;

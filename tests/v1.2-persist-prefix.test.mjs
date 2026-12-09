@@ -583,13 +583,13 @@ test("P1-8B: Cross-process L2 SQLite outline cache hits in fresh MCP process #2,
     // Verify L2 DB now stores the outline row
     const inspectStore = new ContextModeStore({ dbPath: tmpDb });
     assert.equal(inspectStore.doctor().cachedOutlines, 1);
+    // Mark the cached symbol so the next process can distinguish an L2 hit from a reparse.
+    inspectStore.db.prepare("UPDATE outline_cache SET symbols_json = replace(symbols_json, ?, ?)").run("alphaService", "cacheWitness");
     inspectStore.close();
 
-    // 2. Prove TRUE cross-process L2 SQLite hit: overwrite disk with exact same byte size & mtime!
+    // Prepare a same-length external rewrite for the invalidation check.
     const srcSameLen = srcV1.replace("alphaService", "gammaService");
     assert.equal(Buffer.byteLength(srcSameLen, "utf8"), origSize);
-    fs.writeFileSync(modFile, srcSameLen, "utf8");
-    fs.utimesSync(modFile, fixedSec, fixedSec);
 
     // Spawn brand-new MCP Process #2 (empty L1 in-memory cache!)
     const c2 = createPersistentMcpClient(serverPath, { AGY_DART_DB_PATH: tmpDb });
@@ -608,9 +608,16 @@ test("P1-8B: Cross-process L2 SQLite outline cache hits in fresh MCP process #2,
       });
       assert.equal(
         r2.result.content[0].text,
-        outline1,
+        outline1.replaceAll("alphaService", "cacheWitness"),
         "Fresh Process #2 must hit L2 SQLite outline_cache and skip reading/parsing disk"
       );
+
+      fs.writeFileSync(modFile, srcSameLen, "utf8");
+      fs.utimesSync(modFile, fixedSec, fixedSec);
+      const refreshed = await c2.request("tools/call", {
+        name: "read_slices", arguments: { cwd: tmpDir, outlines: ["service.js"] }
+      });
+      assert.match(refreshed.result.content[0].text, /gammaService/);
 
       // 3. apply_edits MUST invalidate BOTH L1 and L2 SQLite outline_cache!
       const editRes = await c2.request("tools/call", {

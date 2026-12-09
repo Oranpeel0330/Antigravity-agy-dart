@@ -1185,6 +1185,14 @@ function splitMaskedLineSentences(maskedLine) {
   return out;
 }
 
+function expandFileGrant(sentence) {
+  const parts = sentence.match(/^((?:现在)?(?:允许|可以)(?:修改|编辑|读取|查看)\s*|you (?:may|can) (?:edit|modify|read|view)\s+)(.+)$/i);
+  if (!parts) return [sentence];
+  const targets = parts[2].split(/\s+(?:and|和|与)\s+|\s*、\s*/i);
+  if (targets.length < 2 || targets.some(p => !/^[\p{L}\p{M}\p{N}_.+@/\\\[\]-]+$/u.test(p) || !explicitFileDecision(parts[1] + p)?.file)) return [sentence];
+  return targets.map(p => parts[1] + p);
+}
+
 function extractCandidatesFromRawText(rawText) {
   const tier1Prohibitions = [];
   const tier2ListItems = [];
@@ -1209,6 +1217,10 @@ function extractCandidatesFromRawText(rawText) {
       if (!triggerSeg || isPureQuestionText(triggerSeg)) continue;
       const originalSeg = q.toOriginalText(maskedSeg).trim();
       if (!originalSeg) continue;
+      if (allowEditGrants) {
+        const grants = expandFileGrant(originalSeg);
+        if (grants.length > 1) { tier1Prohibitions.push(...grants); continue; }
+      }
       const decision = classifyRecoveryInstruction(originalSeg);
       if (hasExplicitProhibition(triggerSeg, originalSeg) || (decision && allowEditGrants) ||
           (decision?.kind === "release-condition" && /禁止|不得|不能|must not|do not|don't|until/i.test(triggerSeg)) ||
@@ -1268,7 +1280,10 @@ function extractCandidatesFromRawText(rawText) {
           }
           continue;
         }
-        if (hasExplicitProhibition(triggerBody, itemBody) || (allowEditGrants && classifyRecoveryInstruction(itemBody))) {
+        const grants = allowEditGrants ? expandFileGrant(itemBody) : [itemBody];
+        if (grants.length > 1) {
+          tier1Prohibitions.push(...grants);
+        } else if (hasExplicitProhibition(triggerBody, itemBody) || (allowEditGrants && classifyRecoveryInstruction(itemBody))) {
           tier1Prohibitions.push(itemBody);
         } else {
           tier2ListItems.push(itemBody);
@@ -1332,11 +1347,11 @@ function explicitFileDecision(text) {
     return { kind, action, file: null, grant: true, exclusive };
   }
   if (!file || file.length > 4096 || (!quoted && /\s/.test(file)) ||
-      !/^(?:[A-Za-z]:[\\/]|~[\\/])?[\p{L}\p{M}\p{N}_.+@ /\\-]+$/u.test(file)) return null;
+      !/^(?:[A-Za-z]:[\\/]|~[\\/])?[\p{L}\p{M}\p{N}_.+@ /\\\[\]-]+$/u.test(file)) return null;
   const name = file.split(/[\\/]/).at(-1);
   if (!name || name === "." || name === ".." ||
       (!/[.]/.test(name) && !/[\\/]/.test(file) && !/^(?:Dockerfile|Makefile|LICENSE|README|Gemfile|Rakefile|Procfile)$/i.test(name))) return null;
-  return { kind, action, file: file.replace(/^\.\//, ""), grant: permitted, exclusive };
+  return { kind, action, file: process.platform === "win32" ? file.replace(/\\/g, "/").replace(/^\.\//, "") : file.replace(/^\.\//, ""), grant: permitted, exclusive };
 }
 
 // Keep positive authorization anchored to a complete first-person instruction.

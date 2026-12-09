@@ -945,14 +945,14 @@ test("Opt 6: read_slices({ slices }) bounded 4MB/256KB cache + apply_edits inval
       });
       assert.ok(s1.result.content[0].text.includes("alpha_0001"));
 
-      // Overwrite externally with identical byte size & identical mtime -> must HIT cross-call slice cache
+      // Overwrite externally with identical byte size & identical mtime -> must return the rewritten bytes
       fs.writeFileSync(smallPath, "DELTA_0001\nbeta__0002\ngamma_0003\n", "utf8");
       fs.utimesSync(smallPath, fixedSec, fixedSec);
       const sHit = await client.request("tools/call", {
         name: "read_slices",
         arguments: { cwd: sliceDir, slices: [{ path: "sample.txt", ranges: [[1, 2]] }] }
       });
-      assert.ok(sHit.result.content[0].text.includes("alpha_0001"), "Unchanged (mtimeMs, size) must hit SLICE_LINES_CACHE");
+      assert.ok(sHit.result.content[0].text.includes("DELTA_0001"), "Restoring mtime after a rewrite must not expose stale slices");
 
       // apply_edits writes same-length change and MUST actively invalidate SLICE_LINES_CACHE
       const ed = await client.request("tools/call", {

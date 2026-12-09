@@ -356,7 +356,7 @@ test("T2: read_slices({ outlines }) cross-call LRU cache hits on unchanged (mtim
     });
     assert.equal(r1Repeat.result.content[0].text, t1);
 
-    // 2. Prove true memory LRU hit: overwrite file with identical byte size & exact same mtime -> LRU returns cached symbol!
+    // 2. An external rewrite can preserve size and mtime while changing symbols.
     const sameLenSrc = initialSrc.replace("alphaWorker", "gammaWorker");
     assert.equal(Buffer.byteLength(sameLenSrc, "utf8"), origStat.size);
     fs.writeFileSync(targetFile, sameLenSrc, "utf8");
@@ -366,7 +366,7 @@ test("T2: read_slices({ outlines }) cross-call LRU cache hits on unchanged (mtim
       name: "read_slices",
       arguments: { cwd: tmpDir, outlines: ["sample.js"] }
     });
-    assert.equal(rHit.result.content[0].text, t1, "Identical (mtimeMs, size) must serve from LRU cache");
+    assert.match(rHit.result.content[0].text, /gammaWorker/);
 
     // 3. Modify file (new content, new size & mtimeMs) -> must immediately invalidate cache and reflect new line numbers
     const updatedSrc = [
@@ -1071,8 +1071,8 @@ test("Review hardening: live V8 compile-cache artifacts, Windows case-safe pruni
           arguments: { cwd: lruDir, outlines: ["casesample.js"] }
         });
         assert.ok(
-          oCase.result.content[0].text.includes("origAlpha"),
-          "Windows different-case path must hit the same LRU entry"
+          oCase.result.content[0].text.includes("nextOmega"),
+          "Windows different-case path must reflect the external rewrite"
         );
       }
 

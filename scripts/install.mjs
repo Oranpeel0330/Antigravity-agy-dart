@@ -1103,7 +1103,21 @@ export async function runDoctor(targetDir, { json = false, showStarHint = true }
       if (await pathExists(path.join(globalRoot, "antigravity-plugin-context-mode"))) legacy.push("antigravity-plugin-context-mode");
     }
 
-    const allOk =
+    const integrityIssues = [];
+    const receiptPath = path.join(targetDir, ".agy-dart-runtime.json");
+    const sameVersionSource = targetDir !== REPO_ROOT && readLocalVersion(targetDir) === readLocalVersion(REPO_ROOT);
+    const receipt = await pathExists(receiptPath) ? JSON.parse(await fs.readFile(receiptPath, "utf8")) : null;
+    if (receipt || sameVersionSource) {
+      for (const rel of RUNTIME_FILES.filter(rel => !["hooks.json", "mcp_config.json"].includes(rel))) {
+        const hashFile = async root => createHash("sha256").update(await fs.readFile(path.join(root, rel))).digest("hex");
+        try {
+          const expected = receipt ? receipt[rel] : await hashFile(REPO_ROOT);
+          if (await hashFile(targetDir) !== expected) integrityIssues.push(rel);
+        } catch { integrityIssues.push(rel); }
+      }
+    }
+    if (!json && integrityIssues.length) console.log("Runtime integrity mismatch: " + integrityIssues.join(", "));
+    const allOk = integrityIssues.length === 0 &&
       fastCheck.tools.length === 4 &&
       ctxCheck.tools.length === 8 &&
       hookCheck.bytes > 0 &&
@@ -1126,6 +1140,7 @@ export async function runDoctor(targetDir, { json = false, showStarHint = true }
         JSON.stringify(
           {
             ok: allOk,
+            integrityIssues,
             installed: true,
             targetDir,
             profile: hasDevtools ? "runtime+devtools" : "runtime-only",
@@ -1661,6 +1676,13 @@ async function removeEmptyDir(dir) {
 }
 
 async function copyManifestToTargetDir(srcRoot, dstRoot, manifest, syncMarker = null) {
+  const { acquireTargetsLock, releaseTargetsLock } = await import("./targets/index.mjs");
+  const lock = await acquireTargetsLock(dstRoot + ".install.lock", { action: "install" });
+  try { return await installManifestFiles(srcRoot, dstRoot, manifest, syncMarker); }
+  finally { releaseTargetsLock(lock); }
+}
+
+async function installManifestFiles(srcRoot, dstRoot, manifest, syncMarker) {
   let dstStat = null;
   try {
     dstStat = await fs.stat(dstRoot);
@@ -1683,19 +1705,66 @@ async function copyManifestToTargetDir(srcRoot, dstRoot, manifest, syncMarker = 
     if (!syncMarker) await purgeSymlinksInsideDir(dstRoot);
   }
   await fs.mkdir(dstRoot, { recursive: true });
-  const keepRelSet = new Set();
-  for (const rel of manifest) {
-    const src = path.join(srcRoot, rel);
-    const dst = path.join(dstRoot, rel);
-    if (syncMarker) guardPath(dst);
-    await fs.mkdir(path.dirname(dst), { recursive: true });
-    await fs.copyFile(src, dst);
-    const normRel = rel.replace(/\\/g, "/");
-    keepRelSet.add(process.platform === "win32" ? normRel.toLowerCase() : normRel);
+  const receiptName = ".agy-dart-runtime.json";
+  const keepRelSet = new Set([receiptName]);
+  const stage = await fs.mkdtemp(dstRoot + ".staging-");
+  const applied = [];
+  const createdDirs = [];
+  let keepBackup = false;
+  try {
+    const digests = {};
+    const ordered = [...manifest.filter(rel => rel !== "plugin.json"), "plugin.json"];
+    for (const rel of ordered) {
+      const tmp = path.join(stage, "new", rel);
+      await fs.mkdir(path.dirname(tmp), { recursive: true });
+      await fs.copyFile(path.join(srcRoot, rel), tmp);
+      if (RUNTIME_FILES.includes(rel) && !["hooks.json","mcp_config.json"].includes(rel)) {
+        digests[rel] = createHash("sha256").update(await fs.readFile(tmp)).digest("hex");
+      }
+    }
+    await fs.writeFile(path.join(stage, "new", receiptName), JSON.stringify(digests));
+    for (const rel of [...ordered, receiptName]) {
+      const dst = path.join(dstRoot, rel);
+      if (syncMarker) guardPath(dst);
+      const firstDir = await fs.mkdir(path.dirname(dst), { recursive: true });
+      if (firstDir) {
+        // Windows mkdir may return an extended-length path even for a regular input path.
+        const suffix = path.relative(path.toNamespacedPath(firstDir), path.toNamespacedPath(path.dirname(dst)));
+        let parent = firstDir;
+        createdDirs.push(parent);
+        for (const part of suffix.split(path.sep).filter(Boolean)) {
+          parent = path.join(parent, part);
+          createdDirs.push(parent);
+        }
+      }
+      const backup = path.join(stage, "old", rel);
+      const present = await pathExists(dst);
+      if (present) {
+        await fs.mkdir(path.dirname(backup), { recursive: true });
+        await fs.copyFile(dst, backup);
+      }
+      await fs.rename(path.join(stage, "new", rel), dst);
+      applied.push({ dst, backup, present });
+      keepRelSet.add(process.platform === "win32" ? rel.toLowerCase() : rel);
+    }
+  } catch (failure) {
+    try {
+      for (const { dst, backup, present } of applied.reverse()) {
+        if (present) await fs.rename(backup, dst);
+        else await fs.unlink(dst);
+      }
+      for (const dir of createdDirs.reverse()) await removeEmptyDir(dir);
+    } catch (rollback) {
+      keepBackup = true;
+      throw new AggregateError([failure, rollback], "Install rollback incomplete. Backups: " + stage);
+    }
+    throw failure;
+  } finally {
+    if (!keepBackup) await fs.rm(stage, { recursive: true, force: true });
   }
   if (!syncMarker) return pruneStaleEntries(dstRoot, keepRelSet);
-  await removeSyncedFiles(dstRoot, syncMarker.files.filter(rel => !manifest.includes(rel)));
-  writeFileAtomicSync(path.join(dstRoot, SYNC_MARKER), JSON.stringify({ ...syncMarker, files: manifest }));
+  await removeSyncedFiles(dstRoot, syncMarker.files.filter(rel => rel !== receiptName && !manifest.includes(rel)));
+  writeFileAtomicSync(path.join(dstRoot, SYNC_MARKER), JSON.stringify({ ...syncMarker, files: [...manifest, receiptName] }));
   return [];
 }
 

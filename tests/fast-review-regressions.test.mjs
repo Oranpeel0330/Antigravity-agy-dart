@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { resetConfigCache } from "../context/lib/config.js";
 import { ContextModeStore } from "../context/lib/store.js";
-import { createAgyFastServer, runApplyEdits, runBatchSearch } from "../fast/mcp-server.mjs";
+import { createAgyFastServer, runApplyEdits, runBatchSearch, runReadSlices } from "../fast/mcp-server.mjs";
 import { processPostToolPayload } from "../hooks/post-tool-use.mjs";
 
 async function workspace(t) {
@@ -155,4 +155,42 @@ test("a truncated partial rollback report invalidates and checkpoints only verif
   } finally {
     store.close();
   }
+});
+
+test("overlapping edit candidates require disambiguation", async t => {
+  const cwd = await workspace(t);
+  const file = path.join(cwd, "steps.txt");
+  await fs.writeFile(file, "wait\nwait\nwait\n");
+  const r = await runApplyEdits({cwd, edits:[{path:"steps.txt", hunks:[{target:"wait\nwait",replacement:"done"}]}]});
+  assert.equal(r.isError, true);
+  assert.match(r.text, /target matched 2 times/);
+  assert.equal(await fs.readFile(file,"utf8"), "wait\nwait\nwait\n");
+});
+
+test("ranges share a read and same-time replacement refreshes lines and outline", async t => {
+  const cwd = await workspace(t);
+  await fs.writeFile(process.env.AGY_DART_CONFIG_PATH, JSON.stringify({ outlineDb: false }));
+  resetConfigCache();
+  const file = path.join(cwd, "routes.js"), date = new Date(1700000000000);
+  const write = async (name, symbol) => {
+    await fs.writeFile(name, "function "+symbol+"() {}\n");
+    await fs.utimes(name,date,date);
+  };
+  await write(file,"readAlpha");
+  const real = fs.readFile;
+  let reads = 0;
+  t.mock.method(fs,"readFile", async function(p,...args) {
+    if (p === file) reads++;
+    return real.call(fs,p,...args);
+  });
+  const args = {cwd, outlines:["routes.js"],lineRanges:Array(12).fill("routes.js:1-1")};
+  assert.match((await runReadSlices(args)).text,/readAlpha/);
+  assert.equal(reads,1);
+  assert.match((await runReadSlices(args)).text,/readAlpha/);
+  assert.equal(reads,1,"unchanged slices and outlines must hit the cache");
+  await write(file+".new","readBravo");
+  await fs.rename(file+".new",file);
+  const text = (await runReadSlices(args)).text;
+  assert.match(text,/readBravo/);
+  assert.doesNotMatch(text,/readAlpha/);
 });

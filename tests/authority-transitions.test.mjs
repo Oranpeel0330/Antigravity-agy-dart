@@ -78,3 +78,13 @@ test("conditional, quoted, third-party, interrogative and negative text cannot i
     assert.ok(!result.some(t=>recoveryInstructionKind(t)==="grant"),s);
   }
 });
+
+test("conjoined file grants remain independently revocable and bracketed routes are literal", () => {
+  const path = "app/[slug]/page.tsx";
+  const rules = current("允许修改 notes/alpha.md 和 "+path,"禁止修改 notes/alpha.md");
+  assert.ok(rules.includes("允许修改 "+path));
+  assert.ok(!rules.includes("允许修改 notes/alpha.md"));
+  assert.ok(!current("如果测试通过，允许修改 notes/alpha.md 和 "+path).includes("允许修改 "+path));
+  if (process.platform === "win32")
+    assert.deepEqual(current("禁止修改 app\\docs\\page.tsx","允许修改 app/docs/page.tsx"),["允许修改 app/docs/page.tsx"]);
+});
