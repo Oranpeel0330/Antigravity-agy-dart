@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -534,6 +535,25 @@ func TestStranglerV2RoutingAndMarkers(t *testing.T) {
 		}
 		if _, err := NewPageRenderer(mfs, "1.0.0"); err == nil {
 			t.Fatalf("expected error for %s, got nil", tc.name)
+		}
+	}
+}
+
+func TestV2BundleExportsNativeAndTestHooks(t *testing.T) {
+	data, err := fs.ReadFile(agydart.Dashboard(), "ui/v2/app.js")
+	if err != nil {
+		t.Fatalf("read embedded ui/v2/app.js: %v", err)
+	}
+	bundle := string(data)
+	requiredGlobals := []string{
+		"window.__agyIslandNativePointerEnter",
+		"window.__agyIslandNativePointerLeave",
+		"window.__agyIslandNativeHostHide",
+		"window.apiFetch",
+	}
+	for _, sym := range requiredGlobals {
+		if !strings.Contains(bundle, sym) {
+			t.Fatalf("built ui/v2/app.js missing required global assignment %q", sym)
 		}
 	}
 }

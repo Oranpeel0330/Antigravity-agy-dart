@@ -1,11 +1,16 @@
 import type { JSX } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import type { DashboardState, DashboardStore, SectionId } from '../store';
+import { ExemptionsBand } from './ExemptionsBand';
+import { FramelessIsland } from './FramelessIsland';
+import { GatesHealthBand } from './GatesHealthBand';
 import { KvCacheBand } from './KvCacheBand';
-import { P3Placeholders } from './P3Placeholders';
 import { SafetyAuditBand } from './SafetyAuditBand';
 import { SavingsBand } from './SavingsBand';
+import { SearchInspectorBand } from './SearchInspectorBand';
+import { StarBanner } from './StarBanner';
 import { Topbar } from './Topbar';
+import { WatchdogBand } from './WatchdogBand';
 
 interface AppProps {
   store: DashboardStore;
@@ -83,12 +88,17 @@ export function App({ store }: AppProps): JSX.Element {
 
   return (
     <div class="shell">
+      <FramelessIsland state={state} store={store} />
       <Topbar state={state} store={store} />
       <main class="main-bands">
         <KvCacheBand state={state} store={store} />
+        <StarBanner state={state} store={store} />
         <SafetyAuditBand state={state} store={store} />
+        <WatchdogBand state={state} store={store} />
         <SavingsBand state={state} />
-        <P3Placeholders state={state} />
+        <SearchInspectorBand state={state} store={store} />
+        <ExemptionsBand state={state} store={store} />
+        <GatesHealthBand state={state} store={store} />
       </main>
     </div>
   );

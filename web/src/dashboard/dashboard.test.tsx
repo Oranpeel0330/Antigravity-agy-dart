@@ -62,9 +62,17 @@ function createMockBackend(recorded: CallRecord[]): FetchLike {
           },
           featureRoi: {},
           quota: { available: true, status: 'ok', refreshing: false, fetchedAt: Date.now(), stale: false },
-          paused: false,
+          starPrompt: {
+            shouldShow: true,
+            state: 'pending',
+            lifetimeSavedBytes: 2_500_000,
+            milestoneSavedBytes: 1_000_000,
+          },
+          cutoffBytes: 32768,
+          exemptions: ['.png', '.jpg'],
           cliFilter: true,
           readDedup: true,
+          paused: false,
         });
       case '/api/doctor':
         return jsonResp({
@@ -102,7 +110,40 @@ function createMockBackend(recorded: CallRecord[]): FetchLike {
         return jsonResp({
           ok: true,
           enabled: true,
-          sessions: [],
+          sessions: [
+            {
+              conversationId: 'sess-p2-1',
+              phase: 'TOOL_WAIT',
+              subphase: 'exec',
+              severity: 'stalled',
+              rawSeverity: 'stalled',
+              silentSec: 185,
+              stalledSec: 180,
+              suspectSec: 90,
+              progressPct: 100,
+              causeId: 'tool_silent',
+              incidentKey: 'inc-1',
+              updatedTs: 1_700_000_000,
+              ackedUntilTs: 0,
+              isSubagent: false,
+              selfHealed: false,
+              convTitle: 'Phase P3 Watchdog',
+              cwd: '/repo',
+              workspaceLabel: 'agy-dart',
+              activeTool: 'run_command',
+              activeToolSummary: 'waiting for shell',
+              contextTokens: 96_000,
+              model: 'gemini-3-pro',
+              diagnosis: {
+                label: 'Shell command silent',
+                tips: ['Check shell stdout/stderr', 'Copy rescue brief to restart'],
+              },
+              rescue: {
+                markdown: '# Rescue Brief\nSession `sess-p2-1` stalled in `run_command`.',
+                bytes: 62,
+              },
+            },
+          ],
         });
       case '/api/resume':
         return jsonResp({
@@ -120,8 +161,36 @@ function createMockBackend(recorded: CallRecord[]): FetchLike {
             },
             lastBuild: null,
           },
-          recentSources: [],
-          recentEvents: [],
+          recentSources: [
+            {
+              id: 'src-1',
+              label: 'src/auth.go',
+              kind: 'file',
+              bytesTotal: 12_400,
+              chunkCount: 3,
+              createdAt: '2026-12-09T00:00:00Z',
+            },
+            {
+              id: 'src-empty',
+              label: 'logs/empty.log',
+              kind: 'file',
+              bytesTotal: 512,
+              chunkCount: 0,
+              createdAt: '2026-12-09T00:00:00Z',
+            },
+          ],
+          recentEvents: [
+            {
+              seq: 1,
+              kind: 'cli_filter',
+              key: 'go_test',
+              tool: 'run_command',
+              path: 'go test ./...',
+              sandboxBytes: 40_000,
+              returnedBytes: 4_000,
+              createdAt: '2026-12-09T00:00:00Z',
+            },
+          ],
         });
       case '/api/safety-audit':
         return jsonResp({
@@ -176,7 +245,16 @@ function createMockBackend(recorded: CallRecord[]): FetchLike {
             },
           },
         });
-      case '/api/version':
+      case '/api/version': {
+        if (init?.method === 'POST') {
+          return jsonResp({
+            ok: true,
+            status: 'update_available',
+            currentVersion: '2.5.0',
+            latestVersion: '2.6.0',
+            releaseUrl: 'https://github.com/Oranpeel/agy-dart/releases/tag/v2.6.0',
+          });
+        }
         return jsonResp({
           ok: true,
           status: 'up_to_date',
@@ -192,6 +270,76 @@ function createMockBackend(recorded: CallRecord[]): FetchLike {
             restartRequired: false,
           },
         });
+      }
+      case '/api/auto-update':
+        return jsonResp({ ok: true, enabled: true });
+      case '/api/update':
+        return jsonResp({ ok: true, updated: true, latestVersion: '2.6.0' });
+      case '/api/star-prompt':
+        return jsonResp({ ok: true, state: 'dismissed' });
+      case '/api/search':
+        return jsonResp({
+          ok: true,
+          hits: [
+            {
+              chunkId: 'chk-1',
+              sourceId: 'src-1',
+              title: 'Auth Middleware',
+              snippet: '...agyDartVerifyToken validated cleanly...',
+              rrfScore: 0.912,
+              rankBm25: 1,
+              rankTrigram: 1,
+            },
+          ],
+          totalMatches: 1,
+          returned: 1,
+          offset: 0,
+          limit: 20,
+          hasTruncatedSnippets: false,
+          truncatedHits: [false],
+        });
+      case '/api/source-chunks': {
+        const bodyObj = (parsedBody ?? {}) as { sourceId?: string };
+        if (bodyObj.sourceId === 'src-empty') {
+          return jsonResp({ ok: true, sourceId: 'src-empty', chunks: [] });
+        }
+        return jsonResp({
+          ok: true,
+          sourceId: bodyObj.sourceId || 'src-1',
+          chunks: [
+            {
+              chunkId: 'chk-101',
+              sourceId: 'src-1',
+              chunkIndex: 0,
+              title: 'verifyToken()',
+              body: 'func verifyToken() bool { return true }',
+              bytes: 39,
+              kind: 'code',
+            },
+          ],
+        });
+      }
+      case '/api/remote-notify': {
+        const bodyObj = (parsedBody ?? {}) as { action?: string; channel?: string };
+        if (bodyObj.action === 'test') {
+          return jsonResp({ ok: true, sent: true, channel: bodyObj.channel || 'webhook', latencyMs: 18 });
+        }
+        return jsonResp({
+          ok: true,
+          status: {
+            enabled: true,
+            channel: bodyObj.channel || 'webhook',
+            cooldownSec: 120,
+            events: ['stall', 'safety_monitor', 'watermark_critical', 'keepalive_exhausted'],
+            configured: true,
+            urlHint: 'https://example.com/***',
+            hasToken: true,
+            envLocked: false,
+          },
+        });
+      }
+      case '/api/maintenance':
+        return jsonResp({ ok: true, reclaimedBytes: 8192, deferred: false });
       case '/api/island-state':
       case '/api/island-stream': {
         const snap = {
@@ -427,7 +575,152 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     expect(document.getElementById('metric-data-filtered')?.textContent).toContain('97.7 KB → 24.4 KB');
     expect(document.getElementById('metric-search-chunks')?.textContent).toBe('42');
 
-    // Doctor placeholder health status
+    // Doctor health status
     expect(document.getElementById('doctor-status')?.textContent).toBe('HEALTHY');
+  });
+
+  it('wires Band 2 Stall Watchdog actions and Remote Push Alerts save/test', async () => {
+    const { calls } = setupHarness();
+    await flushUi();
+
+    expect(document.getElementById('watchdog-card')).not.toBeNull();
+    expect(document.getElementById('wd-rescue-box')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('wd-cause-title')?.textContent).toContain('Shell command silent');
+
+    (document.getElementById('wd-snooze-btn') as HTMLButtonElement).click();
+    (document.getElementById('wd-clear-btn') as HTMLButtonElement).click();
+    await flushUi();
+
+    expect(
+      calls.some(
+        (c) => c.path === '/api/watchdog/action' && (c.body as { action?: string })?.action === 'snooze'
+      )
+    ).toBe(true);
+    expect(
+      calls.some(
+        (c) => c.path === '/api/watchdog/action' && (c.body as { action?: string })?.action === 'markIdle'
+      )
+    ).toBe(true);
+
+    const details = document.getElementById('remote-notify-details') as HTMLDetailsElement;
+    details.open = true;
+    (document.getElementById('rn-enable-btn') as HTMLButtonElement).click();
+    const urlInput = document.getElementById('rn-url-input') as HTMLInputElement;
+    urlInput.value = 'https://hooks.example.test/notify';
+    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi(5);
+
+    (document.getElementById('rn-save-btn') as HTMLButtonElement).click();
+    await flushUi();
+    expect(calls.some((c) => c.path === '/api/remote-notify' && (c.body as { action?: string })?.action === 'save')).toBe(true);
+
+    (document.getElementById('rn-test-btn') as HTMLButtonElement).click();
+    await flushUi();
+    expect(calls.some((c) => c.path === '/api/remote-notify' && (c.body as { action?: string })?.action === 'test')).toBe(true);
+    expect(document.getElementById('rn-status-msg')?.textContent).toContain('webhook');
+  });
+
+  it('wires Band 3 Search Inspector, Source Chunks viewer with empty fallback, and Scope Purge', async () => {
+    const { calls } = setupHarness();
+    await flushUi();
+
+    const searchInput = document.getElementById('search-input') as HTMLInputElement;
+    searchInput.value = 'agyDartVerifyToken';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi(2);
+
+    const submitBtn = document.getElementById('search-submit-btn') as HTMLButtonElement;
+    expect(submitBtn.dataset.testid).toBe('search-submit');
+    submitBtn.click();
+    await flushUi();
+
+    expect(document.querySelectorAll('#search-results .result-item').length).toBe(1);
+    expect(document.getElementById('search-results')?.textContent).toContain('Auth Middleware');
+
+    // Clicking recent source loads chunks via /api/source-chunks
+    const srcBtn = document.querySelector('[data-source-id="src-1"]') as HTMLButtonElement;
+    expect(srcBtn).not.toBeNull();
+    srcBtn.click();
+    await flushUi();
+    expect(calls.some((c) => c.path === '/api/source-chunks')).toBe(true);
+    expect(document.getElementById('search-results')?.textContent).toContain('verifyToken()');
+
+    // Empty chunks fallback re-runs executeSearch()
+    const emptyBtn = document.querySelector('[data-source-id="src-empty"]') as HTMLButtonElement;
+    emptyBtn.click();
+    await flushUi();
+    expect(calls.filter((c) => c.path === '/api/search').length).toBeGreaterThanOrEqual(2);
+    expect(document.getElementById('search-results')?.textContent).toContain('Auth Middleware');
+
+    (document.getElementById('purge-btn') as HTMLButtonElement).click();
+    await flushUi();
+    expect(calls.some((c) => c.path === '/api/purge')).toBe(true);
+  });
+
+  it('wires Band 4 Exemptions & Cutoff, Band 5 Gates & Health, Star Banner, and Version Updates', async () => {
+    const { calls } = setupHarness();
+    await flushUi();
+
+    // Star banner action
+    expect(document.getElementById('star-milestone-banner')).not.toBeNull();
+    (document.getElementById('star-banner-dismiss-btn') as HTMLButtonElement).click();
+    await flushUi();
+    expect(calls.some((c) => c.path === '/api/star-prompt')).toBe(true);
+    expect(document.getElementById('star-milestone-banner')).toBeNull();
+
+    // Version check & Update Now + Auto-Update
+    (document.getElementById('version-check-btn') as HTMLButtonElement).click();
+    await flushUi();
+    const updateBtn = document.getElementById('version-update') as HTMLButtonElement;
+    expect(updateBtn).not.toBeNull();
+    updateBtn.click();
+    await flushUi();
+    expect(calls.some((c) => c.path === '/api/update')).toBe(true);
+
+    const autoBtn = document.getElementById('auto-update-install-btn') as HTMLButtonElement;
+    autoBtn.click();
+    await flushUi();
+    expect(calls.some((c) => c.path === '/api/auto-update')).toBe(true);
+    expect(autoBtn.getAttribute('data-enabled')).toBe('1');
+
+    // Band 4 Exemptions & Cutoff
+    const cutoffSelect = document.getElementById('cutoff-select') as HTMLSelectElement;
+    cutoffSelect.value = '65536';
+    cutoffSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushUi();
+    expect(calls.some((c) => c.path === '/api/cutoff')).toBe(true);
+
+    const minCtxInput = document.getElementById('ka-min-ctx-pct-input') as HTMLInputElement;
+    minCtxInput.value = '20';
+    minCtxInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushUi(2);
+    expect(localStorage.getItem('agy-dart-warm-min-ctx-pct')).toBe('20');
+
+    const newExtInput = document.getElementById('new-exempt-input') as HTMLInputElement;
+    newExtInput.value = 'proto';
+    newExtInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi(5);
+    (document.getElementById('add-exempt-btn') as HTMLButtonElement).click();
+    await flushUi();
+    expect(calls.some((c) => c.path === '/api/exemptions')).toBe(true);
+
+    // Band 5 Gates & Storage Health
+    const cliBtn = document.getElementById('toggle-cli-filter-btn') as HTMLButtonElement;
+    expect(cliBtn.getAttribute('data-enabled')).toBe('1');
+    cliBtn.click();
+    await flushUi();
+    expect(cliBtn.getAttribute('data-enabled')).toBe('0');
+    expect(calls.some((c) => c.path === '/api/cli-filter')).toBe(true);
+
+    const dedupBtn = document.getElementById('toggle-read-dedup-btn') as HTMLButtonElement;
+    expect(dedupBtn.getAttribute('data-enabled')).toBe('1');
+    dedupBtn.click();
+    await flushUi();
+    expect(dedupBtn.getAttribute('data-enabled')).toBe('0');
+    expect(calls.some((c) => c.path === '/api/read-dedup')).toBe(true);
+
+    (document.getElementById('vacuum-btn') as HTMLButtonElement).click();
+    await flushUi();
+    expect(calls.some((c) => c.path === '/api/maintenance' && (c.body as { action?: string })?.action === 'vacuum')).toBe(true);
   });
 });

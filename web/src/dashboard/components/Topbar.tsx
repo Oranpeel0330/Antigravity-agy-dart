@@ -103,7 +103,11 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
   const verError = verInfo && 'error' in verInfo ? verInfo.error : '';
 
   const showBanner =
-    !state.versionBannerDismissed && (Boolean(updateAvailable) || Boolean(verError));
+    !state.versionBannerDismissed &&
+    (Boolean(updateAvailable) ||
+      Boolean(verError) ||
+      Boolean(state.versionInstalledMessage) ||
+      Boolean(state.versionUpdateError));
 
   const freshnessText = state.disconnected
     ? t(locale, 'disconnected')
@@ -174,8 +178,9 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
             type="button"
             class={`toggle-chip ${state.autoUpdateEnabled ? 'is-on' : ''}`}
             aria-pressed={state.autoUpdateEnabled}
+            data-enabled={state.autoUpdateEnabled ? '1' : '0'}
             title={t(locale, 'autoUpdateInstallTip')}
-            onClick={() => store.toggleAutoUpdate()}
+            onClick={() => void store.toggleAutoUpdate()}
             data-popout-hide="true"
           >
             {t(locale, 'autoUpdateInstallLabel')}:{' '}
@@ -391,6 +396,7 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
             rel="noopener noreferrer"
             title={t(locale, 'starHeaderTip')}
             data-popout-hide="true"
+            onClick={() => void store.handleStarBannerAction('clicked')}
           >
             <StarIcon />
             <span>{t(locale, 'starHeaderLabel')}</span>
@@ -482,20 +488,35 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
       {showBanner && (
         <div
           id="version-update-banner"
-          class={`version-update-banner ${verError ? 'is-error' : ''}`}
+          class={`version-update-banner ${verError || state.versionUpdateError ? 'is-error' : ''}`}
           role="status"
         >
           <span>
-            {verError
-              ? t(locale, 'errorPrefix', { msg: verError })
-              : verInfo && verInfo.ok && 'currentVersion' in verInfo && 'latestVersion' in verInfo
-                ? t(locale, 'versionAvailable', {
-                    current: verInfo.currentVersion ?? state.version,
-                    latest: verInfo.latestVersion ?? '',
-                  })
-                : t(locale, 'versionUpToDate', { version: state.version })}
+            {state.versionUpdateError
+              ? t(locale, 'errorPrefix', { msg: state.versionUpdateError })
+              : state.versionInstalledMessage
+                ? state.versionInstalledMessage
+                : verError
+                  ? t(locale, 'errorPrefix', { msg: verError })
+                  : verInfo && verInfo.ok && 'currentVersion' in verInfo && 'latestVersion' in verInfo && updateAvailable
+                    ? t(locale, 'versionAvailable', {
+                        current: verInfo.currentVersion ?? state.version,
+                        latest: verInfo.latestVersion ?? '',
+                      })
+                    : t(locale, 'versionUpToDate', { version: state.version })}
           </span>
           <div class="card-actions">
+            {updateAvailable && !state.versionInstalledMessage && (
+              <button
+                id="version-update"
+                type="button"
+                class="btn btn-sm btn-primary"
+                disabled={state.versionInstalling}
+                onClick={() => void store.installUpdate()}
+              >
+                {t(locale, state.versionInstalling ? 'versionUpdatingBtn' : 'versionUpdateBtn')}
+              </button>
+            )}
             {verInfo && verInfo.ok && 'releaseUrl' in verInfo && verInfo.releaseUrl && (
               <a
                 class="btn btn-sm"

@@ -1,254 +1,254 @@
-var be, B, kt, j, je, bt, Tt, Be, de, ae, wt, Ne, Fe, Re, me = {}, ge = [], Dt = /acit|ex(?:s|g|n|p|$)|rph|grid|ows|mnc|ntw|ine[ch]|zoo|^ord|itera/i, Te = Array.isArray;
-function V(t, e) {
-  for (var a in e) t[a] = e[a];
+var Qe, F, ln, ue, Lt, cn, dn, et, Ne, Me, un, ht, lt, ct, $e = {}, Ue = [], Mn = /acit|ex(?:s|g|n|p|$)|rph|grid|ows|mnc|ntw|ine[ch]|zoo|^ord|itera/i, je = Array.isArray;
+function re(t, n) {
+  for (var e in n) t[e] = n[e];
   return t;
 }
-function Ke(t) {
+function ft(t) {
   t && t.parentNode && t.parentNode.removeChild(t);
 }
-function qt(t, e, a) {
-  var o, l, r, d = {};
-  for (r in e) r == "key" ? o = e[r] : r == "ref" ? l = e[r] : d[r] = e[r];
-  if (arguments.length > 2 && (d.children = arguments.length > 3 ? be.call(arguments, 2) : a), typeof t == "function" && t.defaultProps != null) for (r in t.defaultProps) d[r] === void 0 && (d[r] = t.defaultProps[r]);
-  return ue(t, d, o, l, null);
+function In(t, n, e) {
+  var r, s, l, u = {};
+  for (l in n) l == "key" ? r = n[l] : l == "ref" ? s = n[l] : u[l] = n[l];
+  if (arguments.length > 2 && (u.children = arguments.length > 3 ? Qe.call(arguments, 2) : e), typeof t == "function" && t.defaultProps != null) for (l in t.defaultProps) u[l] === void 0 && (u[l] = t.defaultProps[l]);
+  return He(t, u, r, s, null);
 }
-function ue(t, e, a, o, l) {
-  var r = { type: t, props: e, key: a, ref: o, __k: null, __: null, __b: 0, __e: null, __c: null, constructor: void 0, __v: l ?? ++kt, __i: -1, __u: 0 };
-  return l == null && B.vnode != null && B.vnode(r), r;
+function He(t, n, e, r, s) {
+  var l = { type: t, props: n, key: e, ref: r, __k: null, __: null, __b: 0, __e: null, __c: null, constructor: void 0, __v: s ?? ++ln, __i: -1, __u: 0 };
+  return s == null && F.vnode != null && F.vnode(l), l;
 }
-function X(t) {
+function pe(t) {
   return t.children;
 }
-function pe(t, e) {
-  this.props = t, this.context = e;
+function Re(t, n) {
+  this.props = t, this.context = n;
 }
-function Q(t, e) {
-  if (e == null) return t.__ ? Q(t.__, t.__i + 1) : null;
-  for (var a; e < t.__k.length; e++) if ((a = t.__k[e]) != null && a.__e != null) return a.__e;
-  return typeof t.type == "function" ? Q(t) : null;
+function ke(t, n) {
+  if (n == null) return t.__ ? ke(t.__, t.__i + 1) : null;
+  for (var e; n < t.__k.length; n++) if ((e = t.__k[n]) != null && e.__e != null) return e.__e;
+  return typeof t.type == "function" ? ke(t) : null;
 }
-function Gt(t) {
+function Pn(t) {
   if (t.__P && t.__d) {
-    var e = t.__v, a = e.__e, o = [], l = [], r = V({}, e);
-    r.__v = e.__v + 1, B.vnode && B.vnode(r), $e(t.__P, r, e, t.__n, t.__P.namespaceURI, 32 & e.__u ? [a] : null, o, a ?? Q(e), !!(32 & e.__u), l), r.__v = e.__v, r.__.__k[r.__i] = r, Mt(o, r, l), e.__e = e.__ = null, r.__e != a && Ct(r);
+    var n = t.__v, e = n.__e, r = [], s = [], l = re({}, n);
+    l.__v = n.__v + 1, F.vnode && F.vnode(l), mt(t.__P, l, n, t.__n, t.__P.namespaceURI, 32 & n.__u ? [e] : null, r, e ?? ke(n), !!(32 & n.__u), s), l.__v = n.__v, l.__.__k[l.__i] = l, gn(r, l, s), n.__e = n.__ = null, l.__e != e && pn(l);
   }
 }
-function Ct(t) {
-  if ((t = t.__) != null && t.__c != null) return t.__e = t.__c.base = null, t.__k.some(function(e) {
-    if (e != null && e.__e != null) return t.__e = t.__c.base = e.__e;
-  }), Ct(t);
+function pn(t) {
+  if ((t = t.__) != null && t.__c != null) return t.__e = t.__c.base = null, t.__k.some(function(n) {
+    if (n != null && n.__e != null) return t.__e = t.__c.base = n.__e;
+  }), pn(t);
 }
-function Ye(t) {
-  (!t.__d && (t.__d = !0) && j.push(t) && !ye.__r++ || je != B.debounceRendering) && ((je = B.debounceRendering) || bt)(ye);
+function Mt(t) {
+  (!t.__d && (t.__d = !0) && ue.push(t) && !Ge.__r++ || Lt != F.debounceRendering) && ((Lt = F.debounceRendering) || cn)(Ge);
 }
-function ye() {
+function Ge() {
   try {
-    for (var t, e = 1; j.length; ) j.length > e && j.sort(Tt), t = j.shift(), e = j.length, Gt(t);
+    for (var t, n = 1; ue.length; ) ue.length > n && ue.sort(dn), t = ue.shift(), n = ue.length, Pn(t);
   } finally {
-    j.length = ye.__r = 0;
+    ue.length = Ge.__r = 0;
   }
 }
-function St(t, e, a, o, l, r, d, p, f, u, v) {
-  var b, s, h, k, S, w, C = o && o.__k || ge, _ = e.length;
-  for (f = Wt(a, e, C, f, _), b = 0; b < _; b++) (h = a.__k[b]) != null && (s = h.__i != -1 && C[h.__i] || me, h.__i = b, w = $e(t, h, s, l, r, d, p, f, u, v), k = h.__e, h.ref && s.ref != h.ref && (s.ref && De(s.ref, null, h), v.push(h.ref, h.__c || k, h)), S == null && k != null && (S = k), 4 & h.__u ? (f = Et(h, f, t), s.__e && (s.__e = null)) : typeof h.type == "function" && w !== void 0 ? f = w : k && (f = k.nextSibling), h.__u &= -7);
-  return a.__e = S, f;
+function hn(t, n, e, r, s, l, u, h, g, p, y) {
+  var S, f, v, _, E, c, x = r && r.__k || Ue, T = n.length;
+  for (g = On(e, n, x, g, T), S = 0; S < T; S++) (v = e.__k[S]) != null && (f = v.__i != -1 && x[v.__i] || $e, v.__i = S, c = mt(t, v, f, s, l, u, h, g, p, y), _ = v.__e, v.ref && f.ref != v.ref && (f.ref && gt(f.ref, null, v), y.push(v.ref, v.__c || _, v)), E == null && _ != null && (E = _), 4 & v.__u ? (g = fn(v, g, t), f.__e && (f.__e = null)) : typeof v.type == "function" && c !== void 0 ? g = c : _ && (g = _.nextSibling), v.__u &= -7);
+  return e.__e = E, g;
 }
-function Wt(t, e, a, o, l) {
-  var r, d, p, f, u, v = a.length, b = v, s = 0;
-  for (t.__k = new Array(l), r = 0; r < l; r++) (d = e[r]) != null && typeof d != "boolean" && typeof d != "function" ? (typeof d == "string" || typeof d == "number" || typeof d == "bigint" || d.constructor == String ? d = t.__k[r] = ue(null, d, null, null, null) : Te(d) ? d = t.__k[r] = ue(X, { children: d }, null, null, null) : d.constructor === void 0 && d.__b > 0 ? d = t.__k[r] = ue(d.type, d.props, d.key, d.ref ? d.ref : null, d.__v) : t.__k[r] = d, f = r + s, d.__ = t, d.__b = t.__b + 1, p = null, (u = d.__i = Ut(d, a, f, b)) != -1 && (b--, (p = a[u]) && (p.__u |= 2)), p == null || p.__v == null ? (u == -1 && (l > v ? s-- : l < v && s++), typeof d.type != "function" && (d.__u |= 4)) : u != f && (u == f - 1 ? s-- : u == f + 1 ? s++ : (u > f ? s-- : s++, d.__u |= 4))) : t.__k[r] = null;
-  if (b) for (r = 0; r < v; r++) (p = a[r]) != null && (2 & p.__u) == 0 && (p.__e == o && (o = Q(p)), xt(p, p));
-  return o;
+function On(t, n, e, r, s) {
+  var l, u, h, g, p, y = e.length, S = y, f = 0;
+  for (t.__k = new Array(s), l = 0; l < s; l++) (u = n[l]) != null && typeof u != "boolean" && typeof u != "function" ? (typeof u == "string" || typeof u == "number" || typeof u == "bigint" || u.constructor == String ? u = t.__k[l] = He(null, u, null, null, null) : je(u) ? u = t.__k[l] = He(pe, { children: u }, null, null, null) : u.constructor === void 0 && u.__b > 0 ? u = t.__k[l] = He(u.type, u.props, u.key, u.ref ? u.ref : null, u.__v) : t.__k[l] = u, g = l + f, u.__ = t, u.__b = t.__b + 1, h = null, (p = u.__i = An(u, e, g, S)) != -1 && (S--, (h = e[p]) && (h.__u |= 2)), h == null || h.__v == null ? (p == -1 && (s > y ? f-- : s < y && f++), typeof u.type != "function" && (u.__u |= 4)) : p != g && (p == g - 1 ? f-- : p == g + 1 ? f++ : (p > g ? f-- : f++, u.__u |= 4))) : t.__k[l] = null;
+  if (S) for (l = 0; l < y; l++) (h = e[l]) != null && (2 & h.__u) == 0 && (h.__e == r && (r = ke(h)), yn(h, h));
+  return r;
 }
-function Et(t, e, a) {
-  var o, l;
+function fn(t, n, e) {
+  var r, s;
   if (typeof t.type == "function") {
-    for (o = t.__k, l = 0; o && l < o.length; l++) o[l] && (o[l].__ = t, e = Et(o[l], e, a));
-    return e;
+    for (r = t.__k, s = 0; r && s < r.length; s++) r[s] && (r[s].__ = t, n = fn(r[s], n, e));
+    return n;
   }
-  t.__e != e && (e && t.type && !e.parentNode && (e = Q(t)), e = a.insertBefore(t.__e, e || null));
+  t.__e != n && (n && t.type && !n.parentNode && (n = ke(t)), n = e.insertBefore(t.__e, n || null));
   do
-    e = e && e.nextSibling;
-  while (e != null && e.nodeType == 8);
-  return e;
+    n = n && n.nextSibling;
+  while (n != null && n.nodeType == 8);
+  return n;
 }
-function Ut(t, e, a, o) {
-  var l, r, d, p = t.key, f = t.type, u = e[a], v = u != null && (2 & u.__u) == 0;
-  if (u === null && p == null || v && p == u.key && f == u.type) return a;
-  if (o > (v ? 1 : 0)) {
-    for (l = a - 1, r = a + 1; l >= 0 || r < e.length; ) if ((u = e[d = l >= 0 ? l-- : r++]) != null && (2 & u.__u) == 0 && p == u.key && f == u.type) return d;
+function An(t, n, e, r) {
+  var s, l, u, h = t.key, g = t.type, p = n[e], y = p != null && (2 & p.__u) == 0;
+  if (p === null && h == null || y && h == p.key && g == p.type) return e;
+  if (r > (y ? 1 : 0)) {
+    for (s = e - 1, l = e + 1; s >= 0 || l < n.length; ) if ((p = n[u = s >= 0 ? s-- : l++]) != null && (2 & p.__u) == 0 && h == p.key && g == p.type) return u;
   }
   return -1;
 }
-function Je(t, e, a) {
-  e[0] == "-" ? t.setProperty(e, a ?? "") : t[e] = a == null ? "" : typeof a != "number" || Dt.test(e) ? a : a + "px";
+function It(t, n, e) {
+  n[0] == "-" ? t.setProperty(n, e ?? "") : t[n] = e == null ? "" : typeof e != "number" || Mn.test(n) ? e : e + "px";
 }
-function le(t, e, a, o, l) {
-  var r, d;
-  e: if (e == "style") if (typeof a == "string") t.style.cssText = a;
+function Ae(t, n, e, r, s) {
+  var l, u;
+  e: if (n == "style") if (typeof e == "string") t.style.cssText = e;
   else {
-    if (typeof o == "string" && (t.style.cssText = o = ""), o) for (e in o) a && e in a || Je(t.style, e, "");
-    if (a) for (e in a) o && a[e] == o[e] || Je(t.style, e, a[e]);
+    if (typeof r == "string" && (t.style.cssText = r = ""), r) for (n in r) e && n in e || It(t.style, n, "");
+    if (e) for (n in e) r && e[n] == r[n] || It(t.style, n, e[n]);
   }
-  else if (e[0] == "o" && e[1] == "n") r = e != (e = e.replace(wt, "$1")), d = e.toLowerCase(), e = d in t || e == "onFocusOut" || e == "onFocusIn" ? d.slice(2) : e.slice(2), t.l || (t.l = {}), t.l[e + r] = a, a ? o ? a[ae] = o[ae] : (a[ae] = Ne, t.addEventListener(e, r ? Re : Fe, r)) : t.removeEventListener(e, r ? Re : Fe, r);
+  else if (n[0] == "o" && n[1] == "n") l = n != (n = n.replace(un, "$1")), u = n.toLowerCase(), n = u in t || n == "onFocusOut" || n == "onFocusIn" ? u.slice(2) : n.slice(2), t.l || (t.l = {}), t.l[n + l] = e, e ? r ? e[Me] = r[Me] : (e[Me] = ht, t.addEventListener(n, l ? ct : lt, l)) : t.removeEventListener(n, l ? ct : lt, l);
   else {
-    if (l == "http://www.w3.org/2000/svg") e = e.replace(/xlink(H|:h)/, "h").replace(/sName$/, "s");
-    else if (e != "width" && e != "height" && e != "href" && e != "list" && e != "form" && e != "tabIndex" && e != "download" && e != "rowSpan" && e != "colSpan" && e != "role" && e != "popover" && e in t) try {
-      t[e] = a ?? "";
+    if (s == "http://www.w3.org/2000/svg") n = n.replace(/xlink(H|:h)/, "h").replace(/sName$/, "s");
+    else if (n != "width" && n != "height" && n != "href" && n != "list" && n != "form" && n != "tabIndex" && n != "download" && n != "rowSpan" && n != "colSpan" && n != "role" && n != "popover" && n in t) try {
+      t[n] = e ?? "";
       break e;
     } catch {
     }
-    typeof a == "function" || (a == null || a === !1 && e[4] != "-" ? t.removeAttribute(e) : t.setAttribute(e, e == "popover" && a == 1 ? "" : a));
+    typeof e == "function" || (e == null || e === !1 && n[4] != "-" ? t.removeAttribute(n) : t.setAttribute(n, n == "popover" && e == 1 ? "" : e));
   }
 }
-function Ze(t) {
-  return function(e) {
+function Pt(t) {
+  return function(n) {
     if (this.l) {
-      var a = this.l[e.type + t];
-      if (e[de] == null) e[de] = Ne++;
-      else if (e[de] < a[ae]) return;
-      return a(B.event ? B.event(e) : e);
+      var e = this.l[n.type + t];
+      if (n[Ne] == null) n[Ne] = ht++;
+      else if (n[Ne] < e[Me]) return;
+      return e(F.event ? F.event(n) : n);
     }
   };
 }
-function $e(t, e, a, o, l, r, d, p, f, u) {
-  var v, b, s, h, k, S, w, C, _, m, E, P, A, $, x, K, y = e.type;
-  if (e.constructor !== void 0) return null;
-  128 & a.__u && (f = !!(32 & a.__u), r = [p = e.__e = a.__e]), (v = B.__b) && v(e);
-  e: if (typeof y == "function") {
-    b = d.length;
+function mt(t, n, e, r, s, l, u, h, g, p) {
+  var y, S, f, v, _, E, c, x, T, O, M, N, P, K, H, I, k = n.type;
+  if (n.constructor !== void 0) return null;
+  128 & e.__u && (g = !!(32 & e.__u), l = [h = n.__e = e.__e]), (y = F.__b) && y(n);
+  e: if (typeof k == "function") {
+    S = u.length;
     try {
-      if (_ = e.props, m = y.prototype && y.prototype.render, E = (v = y.contextType) && o[v.__c], P = v ? E ? E.props.value : v.__ : o, a.__c ? C = (s = e.__c = a.__c).__ = s.__E : (m ? e.__c = s = new y(_, P) : (e.__c = s = new pe(_, P), s.constructor = y, s.render = zt), E && E.sub(s), s.state || (s.state = {}), s.__n = o, h = s.__d = !0, s.__h = [], s._sb = []), m && s.__s == null && (s.__s = s.state), m && y.getDerivedStateFromProps != null && (s.__s == s.state && (s.__s = V({}, s.__s)), V(s.__s, y.getDerivedStateFromProps(_, s.__s))), k = s.props, S = s.state, s.__v = e, h) m && y.getDerivedStateFromProps == null && s.componentWillMount != null && s.componentWillMount(), m && s.componentDidMount != null && s.__h.push(s.componentDidMount);
+      if (T = n.props, O = k.prototype && k.prototype.render, M = (y = k.contextType) && r[y.__c], N = y ? M ? M.props.value : y.__ : r, e.__c ? x = (f = n.__c = e.__c).__ = f.__E : (O ? n.__c = f = new k(T, N) : (n.__c = f = new Re(T, N), f.constructor = k, f.render = Nn), M && M.sub(f), f.state || (f.state = {}), f.__n = r, v = f.__d = !0, f.__h = [], f._sb = []), O && f.__s == null && (f.__s = f.state), O && k.getDerivedStateFromProps != null && (f.__s == f.state && (f.__s = re({}, f.__s)), re(f.__s, k.getDerivedStateFromProps(T, f.__s))), _ = f.props, E = f.state, f.__v = n, v) O && k.getDerivedStateFromProps == null && f.componentWillMount != null && f.componentWillMount(), O && f.componentDidMount != null && f.__h.push(f.componentDidMount);
       else {
-        if (m && y.getDerivedStateFromProps == null && _ !== k && s.componentWillReceiveProps != null && s.componentWillReceiveProps(_, P), e.__v == a.__v || !s.__e && s.shouldComponentUpdate != null && s.shouldComponentUpdate(_, s.__s, P) === !1) {
-          e.__v != a.__v && (s.props = _, s.state = s.__s, s.__d = !1), e.__e = a.__e, e.__k = a.__k, e.__k.some(function(L) {
-            L && (L.__ = e);
-          }), ge.push.apply(s.__h, s._sb), s._sb = [], s.__h.length && d.push(s), p = Q(a);
+        if (O && k.getDerivedStateFromProps == null && T !== _ && f.componentWillReceiveProps != null && f.componentWillReceiveProps(T, N), n.__v == e.__v || !f.__e && f.shouldComponentUpdate != null && f.shouldComponentUpdate(T, f.__s, N) === !1) {
+          n.__v != e.__v && (f.props = T, f.state = f.__s, f.__d = !1), n.__e = e.__e, n.__k = e.__k, n.__k.some(function(w) {
+            w && (w.__ = n);
+          }), Ue.push.apply(f.__h, f._sb), f._sb = [], f.__h.length && u.push(f), h = ke(e);
           break e;
         }
-        s.componentWillUpdate != null && s.componentWillUpdate(_, s.__s, P), m && s.componentDidUpdate != null && s.__h.push(function() {
-          s.componentDidUpdate(k, S, w);
+        f.componentWillUpdate != null && f.componentWillUpdate(T, f.__s, N), O && f.componentDidUpdate != null && f.__h.push(function() {
+          f.componentDidUpdate(_, E, c);
         });
       }
-      if (s.context = P, s.props = _, s.__P = t, s.__e = !1, A = B.__r, $ = 0, m) s.state = s.__s, s.__d = !1, A && A(e), v = s.render(s.props, s.state, s.context), ge.push.apply(s.__h, s._sb), s._sb = [];
+      if (f.context = N, f.props = T, f.__P = t, f.__e = !1, P = F.__r, K = 0, O) f.state = f.__s, f.__d = !1, P && P(n), y = f.render(f.props, f.state, f.context), Ue.push.apply(f.__h, f._sb), f._sb = [];
       else do
-        s.__d = !1, A && A(e), v = s.render(s.props, s.state, s.context), s.state = s.__s;
-      while (s.__d && ++$ < 25);
-      s.state = s.__s, s.getChildContext != null && (o = V(V({}, o), s.getChildContext())), m && !h && s.getSnapshotBeforeUpdate != null && (w = s.getSnapshotBeforeUpdate(k, S)), x = v != null && v.type === X && v.key == null ? At(v.props.children) : v, p = St(t, Te(x) ? x : [x], e, a, o, l, r, d, p, f, u), s.base = e.__e, e.__u &= -161, s.__h.length && d.push(s), C && (s.__E = s.__ = null);
-    } catch (L) {
-      if (d.length = b, e.__v = null, f || r != null) {
-        if (L.then) {
-          for (e.__u |= f ? 160 : 128; p && p.nodeType == 8 && p.nextSibling; ) p = p.nextSibling;
-          r != null && (r[r.indexOf(p)] = null), e.__e = p;
-        } else if (r != null) for (K = r.length; K--; ) Ke(r[K]);
-      } else e.__e = a.__e;
-      e.__k == null && (e.__k = a.__k || []), L.then || Bt(e), B.__e(L, e, a);
+        f.__d = !1, P && P(n), y = f.render(f.props, f.state, f.context), f.state = f.__s;
+      while (f.__d && ++K < 25);
+      f.state = f.__s, f.getChildContext != null && (r = re(re({}, r), f.getChildContext())), O && !v && f.getSnapshotBeforeUpdate != null && (c = f.getSnapshotBeforeUpdate(_, E)), H = y != null && y.type === pe && y.key == null ? vn(y.props.children) : y, h = hn(t, je(H) ? H : [H], n, e, r, s, l, u, h, g, p), f.base = n.__e, n.__u &= -161, f.__h.length && u.push(f), x && (f.__E = f.__ = null);
+    } catch (w) {
+      if (u.length = S, n.__v = null, g || l != null) {
+        if (w.then) {
+          for (n.__u |= g ? 160 : 128; h && h.nodeType == 8 && h.nextSibling; ) h = h.nextSibling;
+          l != null && (l[l.indexOf(h)] = null), n.__e = h;
+        } else if (l != null) for (I = l.length; I--; ) ft(l[I]);
+      } else n.__e = e.__e;
+      n.__k == null && (n.__k = e.__k || []), w.then || mn(n), F.__e(w, n, e);
     }
-  } else r == null && e.__v == a.__v ? (e.__k = a.__k, e.__e = a.__e) : p = e.__e = Vt(a.__e, e, a, o, l, r, d, f, u);
-  return (v = B.diffed) && v(e), 128 & e.__u ? void 0 : p;
+  } else l == null && n.__v == e.__v ? (n.__k = e.__k, n.__e = e.__e) : h = n.__e = Fn(e.__e, n, e, r, s, l, u, g, p);
+  return (y = F.diffed) && y(n), 128 & n.__u ? void 0 : h;
 }
-function Bt(t) {
-  t && (t.__c && (t.__c.__e = !0), t.__k && t.__k.some(Bt));
+function mn(t) {
+  t && (t.__c && (t.__c.__e = !0), t.__k && t.__k.some(mn));
 }
-function Mt(t, e, a) {
-  for (var o = 0; o < a.length; o++) De(a[o], a[++o], a[++o]);
-  B.__c && B.__c(e, t), t.some(function(l) {
+function gn(t, n, e) {
+  for (var r = 0; r < e.length; r++) gt(e[r], e[++r], e[++r]);
+  F.__c && F.__c(n, t), t.some(function(s) {
     try {
-      t = l.__h, l.__h = [], t.some(function(r) {
-        r.call(l);
+      t = s.__h, s.__h = [], t.some(function(l) {
+        l.call(s);
       });
-    } catch (r) {
-      B.__e(r, l.__v);
+    } catch (l) {
+      F.__e(l, s.__v);
     }
   });
 }
-function At(t) {
-  return typeof t != "object" || t == null || t.__b > 0 ? t : Te(t) ? t.map(At) : t.constructor !== void 0 ? null : V({}, t);
+function vn(t) {
+  return typeof t != "object" || t == null || t.__b > 0 ? t : je(t) ? t.map(vn) : t.constructor !== void 0 ? null : re({}, t);
 }
-function Vt(t, e, a, o, l, r, d, p, f) {
-  var u, v, b, s, h, k, S, w = a.props || me, C = e.props, _ = e.type;
-  if (_ == "svg" ? l = "http://www.w3.org/2000/svg" : _ == "math" ? l = "http://www.w3.org/1998/Math/MathML" : l || (l = "http://www.w3.org/1999/xhtml"), r != null) {
-    for (u = 0; u < r.length; u++) if ((h = r[u]) && "setAttribute" in h == !!_ && (_ ? h.localName == _ : h.nodeType == 3)) {
-      t = h, r[u] = null;
+function Fn(t, n, e, r, s, l, u, h, g) {
+  var p, y, S, f, v, _, E, c = e.props || $e, x = n.props, T = n.type;
+  if (T == "svg" ? s = "http://www.w3.org/2000/svg" : T == "math" ? s = "http://www.w3.org/1998/Math/MathML" : s || (s = "http://www.w3.org/1999/xhtml"), l != null) {
+    for (p = 0; p < l.length; p++) if ((v = l[p]) && "setAttribute" in v == !!T && (T ? v.localName == T : v.nodeType == 3)) {
+      t = v, l[p] = null;
       break;
     }
   }
   if (t == null) {
-    if (_ == null) return document.createTextNode(C);
-    t = document.createElementNS(l, _, C.is && C), p && (B.__m && B.__m(e, r), p = !1), r = null;
+    if (T == null) return document.createTextNode(x);
+    t = document.createElementNS(s, T, x.is && x), h && (F.__m && F.__m(n, l), h = !1), l = null;
   }
-  if (_ == null) w === C || p && t.data == C || (t.data = C);
+  if (T == null) c === x || h && t.data == x || (t.data = x);
   else {
-    if (r = _ == "textarea" && C.defaultValue != null ? null : r && be.call(t.childNodes), !p && r != null) for (w = {}, u = 0; u < t.attributes.length; u++) w[(h = t.attributes[u]).name] = h.value;
-    for (u in w) h = w[u], u == "dangerouslySetInnerHTML" ? b = h : u == "children" || u in C || u == "value" && "defaultValue" in C || u == "checked" && "defaultChecked" in C || le(t, u, null, h, l);
-    for (u in C) h = C[u], u == "children" ? s = h : u == "dangerouslySetInnerHTML" ? v = h : u == "value" ? k = h : u == "checked" ? S = h : p && typeof h != "function" || w[u] === h || le(t, u, h, w[u], l);
-    if (v) p || b && (v.__html == b.__html || v.__html == t.innerHTML) || (t.innerHTML = v.__html), e.__k = [];
-    else if (b && (t.innerHTML = ""), St(e.type == "template" ? t.content : t, Te(s) ? s : [s], e, a, o, _ == "foreignObject" ? "http://www.w3.org/1999/xhtml" : l, r, d, r ? r[0] : a.__k && Q(a, 0), p, f), r != null) for (u = r.length; u--; ) Ke(r[u]);
-    p && _ != "textarea" || (u = "value", _ == "progress" && k == null ? t.removeAttribute("value") : k != null && (k !== t[u] || _ == "progress" && !k || _ == "option" && k != w[u]) && le(t, u, k, w[u], l), u = "checked", S != null && S != t[u] && le(t, u, S, w[u], l));
+    if (l = T == "textarea" && x.defaultValue != null ? null : l && Qe.call(t.childNodes), !h && l != null) for (c = {}, p = 0; p < t.attributes.length; p++) c[(v = t.attributes[p]).name] = v.value;
+    for (p in c) v = c[p], p == "dangerouslySetInnerHTML" ? S = v : p == "children" || p in x || p == "value" && "defaultValue" in x || p == "checked" && "defaultChecked" in x || Ae(t, p, null, v, s);
+    for (p in x) v = x[p], p == "children" ? f = v : p == "dangerouslySetInnerHTML" ? y = v : p == "value" ? _ = v : p == "checked" ? E = v : h && typeof v != "function" || c[p] === v || Ae(t, p, v, c[p], s);
+    if (y) h || S && (y.__html == S.__html || y.__html == t.innerHTML) || (t.innerHTML = y.__html), n.__k = [];
+    else if (S && (t.innerHTML = ""), hn(n.type == "template" ? t.content : t, je(f) ? f : [f], n, e, r, T == "foreignObject" ? "http://www.w3.org/1999/xhtml" : s, l, u, l ? l[0] : e.__k && ke(e, 0), h, g), l != null) for (p = l.length; p--; ) ft(l[p]);
+    h && T != "textarea" || (p = "value", T == "progress" && _ == null ? t.removeAttribute("value") : _ != null && (_ !== t[p] || T == "progress" && !_ || T == "option" && _ != c[p]) && Ae(t, p, _, c[p], s), p = "checked", E != null && E != t[p] && Ae(t, p, E, c[p], s));
   }
   return t;
 }
-function De(t, e, a) {
+function gt(t, n, e) {
   try {
     if (typeof t == "function") {
-      var o = typeof t.__u == "function";
-      o && t.__u(), o && e == null || (t.__u = t(e));
-    } else t.current = e;
-  } catch (l) {
-    B.__e(l, a);
+      var r = typeof t.__u == "function";
+      r && t.__u(), r && n == null || (t.__u = t(n));
+    } else t.current = n;
+  } catch (s) {
+    F.__e(s, e);
   }
 }
-function xt(t, e, a) {
-  var o, l;
-  if (B.unmount && B.unmount(t), (o = t.ref) && (o.current && o.current != t.__e || De(o, null, e)), (o = t.__c) != null) {
-    if (o.componentWillUnmount) try {
-      o.componentWillUnmount();
-    } catch (r) {
-      B.__e(r, e);
+function yn(t, n, e) {
+  var r, s;
+  if (F.unmount && F.unmount(t), (r = t.ref) && (r.current && r.current != t.__e || gt(r, null, n)), (r = t.__c) != null) {
+    if (r.componentWillUnmount) try {
+      r.componentWillUnmount();
+    } catch (l) {
+      F.__e(l, n);
     }
-    o.base = o.__P = o.__n = null;
+    r.base = r.__P = r.__n = null;
   }
-  if (o = t.__k) for (l = 0; l < o.length; l++) o[l] && xt(o[l], e, a || typeof t.type != "function");
-  a || Ke(t.__e), t.__c = t.__ = t.__e = void 0;
+  if (r = t.__k) for (s = 0; s < r.length; s++) r[s] && yn(r[s], n, e || typeof t.type != "function");
+  e || ft(t.__e), t.__c = t.__ = t.__e = void 0;
 }
-function zt(t, e, a) {
-  return this.constructor(t, a);
+function Nn(t, n, e) {
+  return this.constructor(t, e);
 }
-function jt(t, e, a) {
-  var o, l, r, d;
-  e == document && (e = document.documentElement), B.__ && B.__(t, e), l = (o = !1) ? null : e.__k, r = [], d = [], $e(e, t = e.__k = qt(X, null, [t]), l || me, me, e.namespaceURI, l ? null : e.firstChild ? be.call(e.childNodes) : null, r, l ? l.__e : e.firstChild, o, d), Mt(r, t, d), t.props.children = null;
+function Hn(t, n, e) {
+  var r, s, l, u;
+  n == document && (n = document.documentElement), F.__ && F.__(t, n), s = (r = !1) ? null : n.__k, l = [], u = [], mt(n, t = n.__k = In(pe, null, [t]), s || $e, $e, n.namespaceURI, s ? null : n.firstChild ? Qe.call(n.childNodes) : null, l, s ? s.__e : n.firstChild, r, u), gn(l, t, u), t.props.children = null;
 }
-be = ge.slice, B = { __e: function(t, e, a, o) {
-  for (var l, r, d; e = e.__; ) if ((l = e.__c) && !l.__) try {
-    if ((r = l.constructor) && r.getDerivedStateFromError != null && (l.setState(r.getDerivedStateFromError(t)), d = l.__d), l.componentDidCatch != null && (l.componentDidCatch(t, o || {}), d = l.__d), d) return l.__E = l;
-  } catch (p) {
-    t = p;
+Qe = Ue.slice, F = { __e: function(t, n, e, r) {
+  for (var s, l, u; n = n.__; ) if ((s = n.__c) && !s.__) try {
+    if ((l = s.constructor) && l.getDerivedStateFromError != null && (s.setState(l.getDerivedStateFromError(t)), u = s.__d), s.componentDidCatch != null && (s.componentDidCatch(t, r || {}), u = s.__d), u) return s.__E = s;
+  } catch (h) {
+    t = h;
   }
   throw t;
-} }, kt = 0, pe.prototype.setState = function(t, e) {
-  var a;
-  a = this.__s != null && this.__s != this.state ? this.__s : this.__s = V({}, this.state), typeof t == "function" && (t = t(V({}, a), this.props)), t && V(a, t), t != null && this.__v && (e && this._sb.push(e), Ye(this));
-}, pe.prototype.forceUpdate = function(t) {
-  this.__v && (this.__e = !0, t && this.__h.push(t), Ye(this));
-}, pe.prototype.render = X, j = [], bt = typeof Promise == "function" ? Promise.prototype.then.bind(Promise.resolve()) : setTimeout, Tt = function(t, e) {
-  return t.__v.__b - e.__v.__b;
-}, ye.__r = 0, Be = Math.random().toString(8), de = "__d" + Be, ae = "__a" + Be, wt = /(PointerCapture)$|Capture$/i, Ne = 0, Fe = Ze(!1), Re = Ze(!0);
-var Yt = 0;
-function n(t, e, a, o, l, r) {
-  e || (e = {});
-  var d, p, f = e;
-  if ("ref" in f) for (p in f = {}, e) p == "ref" ? d = e[p] : f[p] = e[p];
-  var u = { type: t, props: f, key: a, ref: d, __k: null, __: null, __b: 0, __e: null, __c: null, constructor: void 0, __v: --Yt, __i: -1, __u: 0, __source: l, __self: r };
-  if (typeof t == "function" && (d = t.defaultProps)) for (p in d) f[p] === void 0 && (f[p] = d[p]);
-  return B.vnode && B.vnode(u), u;
+} }, ln = 0, Re.prototype.setState = function(t, n) {
+  var e;
+  e = this.__s != null && this.__s != this.state ? this.__s : this.__s = re({}, this.state), typeof t == "function" && (t = t(re({}, e), this.props)), t && re(e, t), t != null && this.__v && (n && this._sb.push(n), Mt(this));
+}, Re.prototype.forceUpdate = function(t) {
+  this.__v && (this.__e = !0, t && this.__h.push(t), Mt(this));
+}, Re.prototype.render = pe, ue = [], cn = typeof Promise == "function" ? Promise.prototype.then.bind(Promise.resolve()) : setTimeout, dn = function(t, n) {
+  return t.__v.__b - n.__v.__b;
+}, Ge.__r = 0, et = Math.random().toString(8), Ne = "__d" + et, Me = "__a" + et, un = /(PointerCapture)$|Capture$/i, ht = 0, lt = Pt(!1), ct = Pt(!0);
+var Rn = 0;
+function a(t, n, e, r, s, l) {
+  n || (n = {});
+  var u, h, g = n;
+  if ("ref" in g) for (h in g = {}, n) h == "ref" ? u = n[h] : g[h] = n[h];
+  var p = { type: t, props: g, key: e, ref: u, __k: null, __: null, __b: 0, __e: null, __c: null, constructor: void 0, __v: --Rn, __i: -1, __u: 0, __source: s, __self: l };
+  if (typeof t == "function" && (u = t.defaultProps)) for (h in u) g[h] === void 0 && (g[h] = u[h]);
+  return F.vnode && F.vnode(p), p;
 }
-class Jt extends Error {
-  constructor(e, a, o, l) {
-    super(o), this.name = "ApiClientError", this.status = e, this.path = a, this.body = l;
+class Dn extends Error {
+  constructor(n, e, r, s) {
+    super(r), this.name = "ApiClientError", this.status = n, this.path = e, this.body = s;
   }
 }
-class Lt {
-  constructor(e = {}) {
-    this.locationSearch = e.locationSearch, this.doc = e.doc !== void 0 ? e.doc : typeof document < "u" ? document : null, this.explicitSidecarFetch = e.sidecarFetch, this.explicitFetchImpl = e.fetchImpl, this.pollIntervalMs = e.pollIntervalMs ?? 1500;
+class bn {
+  constructor(n = {}) {
+    this.locationSearch = n.locationSearch, this.doc = n.doc !== void 0 ? n.doc : typeof document < "u" ? document : null, this.explicitSidecarFetch = n.sidecarFetch, this.explicitFetchImpl = n.fetchImpl, this.pollIntervalMs = n.pollIntervalMs ?? 1500;
   }
   getSearchString() {
     return this.locationSearch !== void 0 ? this.locationSearch : typeof window < "u" && window.location ? window.location.search ?? "" : "";
@@ -275,262 +275,262 @@ class Lt {
   detectMode() {
     return this.getSidecarFetch() || this.getSidecarToken() ? "sidecar-app" : "standalone";
   }
-  async raw(e, a = {}) {
-    const o = new Headers(a.headers ?? {}), l = this.getSidecarToken(), r = this.getCsrfToken();
-    l && !o.has("X-Sidecar-Token") && o.set("X-Sidecar-Token", l), r && !o.has("X-Agy-Dart-Token") && o.set("X-Agy-Dart-Token", r);
-    const d = (a.method ?? "GET").toUpperCase();
-    let p = a.body;
-    d === "POST" && (o.has("Content-Type") || o.set("Content-Type", "application/json"), p === void 0 && (p = "{}"));
-    const f = { ...a, method: d, headers: o };
-    p !== void 0 && (f.body = p);
-    const u = this.getSidecarFetch();
-    return u ? u(e, f) : this.getFetchImpl()(e, f);
+  async raw(n, e = {}) {
+    const r = new Headers(e.headers ?? {}), s = this.getSidecarToken(), l = this.getCsrfToken();
+    s && !r.has("X-Sidecar-Token") && r.set("X-Sidecar-Token", s), l && !r.has("X-Agy-Dart-Token") && r.set("X-Agy-Dart-Token", l);
+    const u = (e.method ?? "GET").toUpperCase();
+    let h = e.body;
+    u === "POST" && (r.has("Content-Type") || r.set("Content-Type", "application/json"), h === void 0 && (h = "{}"));
+    const g = { ...e, method: u, headers: r };
+    h !== void 0 && (g.body = h);
+    const p = this.getSidecarFetch();
+    return p ? p(n, g) : this.getFetchImpl()(n, g);
   }
-  async request(e, a, o = {}) {
-    const l = await this.raw(e, {
-      ...o,
+  async request(n, e, r = {}) {
+    const s = await this.raw(n, {
+      ...r,
       method: "POST",
-      body: JSON.stringify(a ?? {})
-    }), r = await l.text();
-    let d;
-    if (r)
+      body: JSON.stringify(e ?? {})
+    }), l = await s.text();
+    let u;
+    if (l)
       try {
-        d = JSON.parse(r);
+        u = JSON.parse(l);
       } catch {
-        d = void 0;
+        u = void 0;
       }
-    if (!l.ok) {
-      const p = d, f = p && typeof p.error == "string" && p.error || `HTTP ${l.status} for ${e}`;
-      throw new Jt(l.status, e, f, d ?? r);
+    if (!s.ok) {
+      const h = u, g = h && typeof h.error == "string" && h.error || `HTTP ${s.status} for ${n}`;
+      throw new Dn(s.status, n, g, u ?? l);
     }
-    return d;
+    return u;
   }
-  connectIslandStream(e, a = {}) {
-    let o = !1, l = null, r = null, d = null, p = 1e3;
-    const f = () => {
-      if (l !== null && (clearTimeout(l), l = null), r !== null && (clearTimeout(r), r = null), d) {
+  connectIslandStream(n, e = {}) {
+    let r = !1, s = null, l = null, u = null, h = 1e3;
+    const g = () => {
+      if (s !== null && (clearTimeout(s), s = null), l !== null && (clearTimeout(l), l = null), u) {
         try {
-          d.abort();
+          u.abort();
         } catch {
         }
-        d = null;
+        u = null;
       }
-    }, u = () => {
-      if (o) return;
-      e.onTransportChange?.("polling");
-      const h = async () => {
-        if (!o)
+    }, p = () => {
+      if (r) return;
+      n.onTransportChange?.("polling");
+      const v = async () => {
+        if (!r)
           try {
-            const k = await this.request("/api/island-state", a);
-            o || e.onSnapshot(k);
-          } catch (k) {
-            o || e.onError?.(k);
+            const _ = await this.request("/api/island-state", e);
+            r || n.onSnapshot(_);
+          } catch (_) {
+            r || n.onError?.(_);
           } finally {
-            o || (l = setTimeout(() => {
-              h();
+            r || (s = setTimeout(() => {
+              v();
             }, this.pollIntervalMs));
           }
       };
-      h();
-    }, v = () => {
-      if (o) return;
-      const h = p;
-      p = Math.min(1e4, Math.round(p * 1.8)), r = setTimeout(() => {
-        r = null, o || s();
-      }, h);
-    }, b = () => {
-      const h = new URLSearchParams();
-      a.conversationId && h.set("conversationId", a.conversationId), a.sessionId && h.set("sessionId", a.sessionId), a.scope && h.set("scope", a.scope), a.autoFollow !== void 0 && a.autoFollow !== null && h.set("autoFollow", String(a.autoFollow));
-      const k = h.toString();
-      return k ? `/api/island-stream?${k}` : "/api/island-stream";
-    }, s = async () => {
-      if (o) return;
+      v();
+    }, y = () => {
+      if (r) return;
+      const v = h;
+      h = Math.min(1e4, Math.round(h * 1.8)), l = setTimeout(() => {
+        l = null, r || f();
+      }, v);
+    }, S = () => {
+      const v = new URLSearchParams();
+      e.conversationId && v.set("conversationId", e.conversationId), e.sessionId && v.set("sessionId", e.sessionId), e.scope && v.set("scope", e.scope), e.autoFollow !== void 0 && e.autoFollow !== null && v.set("autoFollow", String(e.autoFollow));
+      const _ = v.toString();
+      return _ ? `/api/island-stream?${_}` : "/api/island-stream";
+    }, f = async () => {
+      if (r) return;
       if (this.getSidecarFetch()) {
-        u();
+        p();
         return;
       }
-      const h = typeof AbortController == "function" ? new AbortController() : null;
-      d = h;
+      const v = typeof AbortController == "function" ? new AbortController() : null;
+      u = v;
       try {
-        const k = new Headers({ Accept: "text/event-stream" }), S = this.getCsrfToken(), w = this.getSidecarToken();
-        S && k.set("X-Agy-Dart-Token", S), w && k.set("X-Sidecar-Token", w);
-        const C = await this.getFetchImpl()(b(), {
+        const _ = new Headers({ Accept: "text/event-stream" }), E = this.getCsrfToken(), c = this.getSidecarToken();
+        E && _.set("X-Agy-Dart-Token", E), c && _.set("X-Sidecar-Token", c);
+        const x = await this.getFetchImpl()(S(), {
           method: "GET",
-          headers: k,
-          signal: h?.signal
+          headers: _,
+          signal: v?.signal
         });
-        if (C.status === 404 || C.status === 405) {
-          u();
+        if (x.status === 404 || x.status === 405) {
+          p();
           return;
         }
-        if (!C.ok || !C.body || typeof C.body.getReader != "function") {
-          v();
+        if (!x.ok || !x.body || typeof x.body.getReader != "function") {
+          y();
           return;
         }
-        e.onTransportChange?.("sse"), p = 1e3;
-        const _ = C.body.getReader(), m = new TextDecoder();
-        let E = "";
-        for (; !o; ) {
-          const { done: P, value: A } = await _.read();
-          if (P) break;
-          if (!A) continue;
-          E += m.decode(A, { stream: !0 });
-          const $ = E.split(/\r?\n/);
-          E = $.pop() ?? "";
-          for (const x of $) {
-            if (!x.startsWith("data:")) continue;
-            const K = x.slice(5).trim();
-            if (K)
+        n.onTransportChange?.("sse"), h = 1e3;
+        const T = x.body.getReader(), O = new TextDecoder();
+        let M = "";
+        for (; !r; ) {
+          const { done: N, value: P } = await T.read();
+          if (N) break;
+          if (!P) continue;
+          M += O.decode(P, { stream: !0 });
+          const K = M.split(/\r?\n/);
+          M = K.pop() ?? "";
+          for (const H of K) {
+            if (!H.startsWith("data:")) continue;
+            const I = H.slice(5).trim();
+            if (I)
               try {
-                const y = JSON.parse(K);
-                e.onSnapshot(y);
-              } catch (y) {
-                e.onError?.(y);
+                const k = JSON.parse(I);
+                n.onSnapshot(k);
+              } catch (k) {
+                n.onError?.(k);
               }
           }
         }
-        o || v();
-      } catch (k) {
-        o || (e.onError?.(k), v());
+        r || y();
+      } catch (_) {
+        r || (n.onError?.(_), y());
       } finally {
-        d === h && (d = null);
+        u === v && (u = null);
       }
     };
-    return s(), {
+    return f(), {
       stop: () => {
-        o = !0, f();
+        r = !0, g();
       }
     };
   }
 }
-var ne, O, Me, Qe, _e = 0, Ot = [], R = B, Xe = R.__b, et = R.__r, tt = R.diffed, at = R.__c, nt = R.unmount, ot = R.__;
-function qe(t, e) {
-  R.__h && R.__h(O, t, _e || e), _e = 0;
-  var a = O.__H || (O.__H = { __: [], __h: [] });
-  return t >= a.__.length && a.__.push({}), a.__[t];
+var Ie, D, tt, Ot, We = 0, kn = [], q = F, At = q.__b, Ft = q.__r, Nt = q.diffed, Ht = q.__c, Rt = q.unmount, Dt = q.__;
+function vt(t, n) {
+  q.__h && q.__h(D, t, We || n), We = 0;
+  var e = D.__H || (D.__H = { __: [], __h: [] });
+  return t >= e.__.length && e.__.push({}), e.__[t];
 }
-function Pt(t) {
-  return _e = 1, Zt(Rt, t);
+function yt(t) {
+  return We = 1, qn(Tn, t);
 }
-function Zt(t, e, a) {
-  var o = qe(ne++, 2);
-  if (o.t = t, !o.__c && (o.__ = [Rt(void 0, e), function(p) {
-    var f = o.__N ? o.__N[0] : o.__[0], u = o.t(f, p);
-    f !== u && (o.__N = [u, o.__[1]], o.__c.setState({}));
-  }], o.__c = O, !O.__f)) {
-    var l = function(p, f, u) {
-      if (!o.__c.__H) return !0;
-      var v = !1, b = o.__c.props !== p;
-      if (o.__c.__H.__.some(function(h) {
-        if (h.__N) {
-          v = !0;
-          var k = h.__[0];
-          h.__ = h.__N, h.__N = void 0, k !== h.__[0] && (b = !0);
+function qn(t, n, e) {
+  var r = vt(Ie++, 2);
+  if (r.t = t, !r.__c && (r.__ = [Tn(void 0, n), function(h) {
+    var g = r.__N ? r.__N[0] : r.__[0], p = r.t(g, h);
+    g !== p && (r.__N = [p, r.__[1]], r.__c.setState({}));
+  }], r.__c = D, !D.__f)) {
+    var s = function(h, g, p) {
+      if (!r.__c.__H) return !0;
+      var y = !1, S = r.__c.props !== h;
+      if (r.__c.__H.__.some(function(v) {
+        if (v.__N) {
+          y = !0;
+          var _ = v.__[0];
+          v.__ = v.__N, v.__N = void 0, _ !== v.__[0] && (S = !0);
         }
-      }), r) {
-        var s = r.call(this, p, f, u);
-        return v ? s || b : s;
+      }), l) {
+        var f = l.call(this, h, g, p);
+        return y ? f || S : f;
       }
-      return !v || b;
+      return !y || S;
     };
-    O.__f = !0;
-    var r = O.shouldComponentUpdate, d = O.componentWillUpdate;
-    O.componentWillUpdate = function(p, f, u) {
+    D.__f = !0;
+    var l = D.shouldComponentUpdate, u = D.componentWillUpdate;
+    D.componentWillUpdate = function(h, g, p) {
       if (this.__e) {
-        var v = r;
-        r = void 0, l(p, f, u), r = v;
+        var y = l;
+        l = void 0, s(h, g, p), l = y;
       }
-      d && d.call(this, p, f, u);
-    }, O.shouldComponentUpdate = l;
+      u && u.call(this, h, g, p);
+    }, D.shouldComponentUpdate = s;
   }
-  return o.__N || o.__;
+  return r.__N || r.__;
 }
-function fe(t, e) {
-  var a = qe(ne++, 3);
-  !R.__s && Ft(a.__H, e) && (a.__ = t, a.u = e, O.__H.__h.push(a));
+function De(t, n) {
+  var e = vt(Ie++, 3);
+  !q.__s && wn(e.__H, n) && (e.__ = t, e.u = n, D.__H.__h.push(e));
 }
-function Qt(t) {
-  return _e = 5, Xt(function() {
+function Kn(t) {
+  return We = 5, $n(function() {
     return { current: t };
   }, []);
 }
-function Xt(t, e) {
-  var a = qe(ne++, 7);
-  return Ft(a.__H, e) && (a.__ = t(), a.__H = e, a.__h = t), a.__;
+function $n(t, n) {
+  var e = vt(Ie++, 7);
+  return wn(e.__H, n) && (e.__ = t(), e.__H = n, e.__h = t), e.__;
 }
-function ea() {
-  for (var t; t = Ot.shift(); ) {
-    var e = t.__H;
-    if (t.__P && e) try {
-      e.__h.some(he), e.__h.some(He), e.__h = [];
-    } catch (a) {
-      e.__h = [], R.__e(a, t.__v);
+function Un() {
+  for (var t; t = kn.shift(); ) {
+    var n = t.__H;
+    if (t.__P && n) try {
+      n.__h.some(qe), n.__h.some(dt), n.__h = [];
+    } catch (e) {
+      n.__h = [], q.__e(e, t.__v);
     }
   }
 }
-R.__b = function(t) {
-  O = null, Xe && Xe(t);
-}, R.__ = function(t, e) {
-  t && e.__k && e.__k.__m && (t.__m = e.__k.__m), ot && ot(t, e);
-}, R.__r = function(t) {
-  et && et(t), ne = 0;
-  var e = (O = t.__c).__H;
-  e && (Me === O ? (e.__h = [], O.__h = [], e.__.some(function(a) {
-    a.__N && (a.__ = a.__N), a.u = a.__N = void 0;
-  })) : (e.__h.some(he), e.__h.some(He), e.__h = [], ne = 0)), Me = O;
-}, R.diffed = function(t) {
-  tt && tt(t);
-  var e = t.__c;
-  e && e.__H && (e.__H.__h.length && (Ot.push(e) !== 1 && Qe === R.requestAnimationFrame || ((Qe = R.requestAnimationFrame) || ta)(ea)), e.__H.__.some(function(a) {
-    a.u && (a.__H = a.u, a.u = void 0);
-  })), Me = O = null;
-}, R.__c = function(t, e) {
-  e.some(function(a) {
+q.__b = function(t) {
+  D = null, At && At(t);
+}, q.__ = function(t, n) {
+  t && n.__k && n.__k.__m && (t.__m = n.__k.__m), Dt && Dt(t, n);
+}, q.__r = function(t) {
+  Ft && Ft(t), Ie = 0;
+  var n = (D = t.__c).__H;
+  n && (tt === D ? (n.__h = [], D.__h = [], n.__.some(function(e) {
+    e.__N && (e.__ = e.__N), e.u = e.__N = void 0;
+  })) : (n.__h.some(qe), n.__h.some(dt), n.__h = [], Ie = 0)), tt = D;
+}, q.diffed = function(t) {
+  Nt && Nt(t);
+  var n = t.__c;
+  n && n.__H && (n.__H.__h.length && (kn.push(n) !== 1 && Ot === q.requestAnimationFrame || ((Ot = q.requestAnimationFrame) || Gn)(Un)), n.__H.__.some(function(e) {
+    e.u && (e.__H = e.u, e.u = void 0);
+  })), tt = D = null;
+}, q.__c = function(t, n) {
+  n.some(function(e) {
     try {
-      a.__h.some(he), a.__h = a.__h.filter(function(o) {
-        return !o.__ || He(o);
+      e.__h.some(qe), e.__h = e.__h.filter(function(r) {
+        return !r.__ || dt(r);
       });
-    } catch (o) {
-      e.some(function(l) {
-        l.__h && (l.__h = []);
-      }), e = [], R.__e(o, a.__v);
+    } catch (r) {
+      n.some(function(s) {
+        s.__h && (s.__h = []);
+      }), n = [], q.__e(r, e.__v);
     }
-  }), at && at(t, e);
-}, R.unmount = function(t) {
-  nt && nt(t);
-  var e, a = t.__c;
-  a && a.__H && (a.__H.__.some(function(o) {
+  }), Ht && Ht(t, n);
+}, q.unmount = function(t) {
+  Rt && Rt(t);
+  var n, e = t.__c;
+  e && e.__H && (e.__H.__.some(function(r) {
     try {
-      he(o);
-    } catch (l) {
-      e = l;
+      qe(r);
+    } catch (s) {
+      n = s;
     }
-  }), a.__H = void 0, e && R.__e(e, a.__v));
+  }), e.__H = void 0, n && q.__e(n, e.__v));
 };
-var it = typeof requestAnimationFrame == "function";
-function ta(t) {
-  var e, a = function() {
-    clearTimeout(o), it && cancelAnimationFrame(e), setTimeout(t);
-  }, o = setTimeout(a, 35);
-  it && (e = requestAnimationFrame(a));
+var qt = typeof requestAnimationFrame == "function";
+function Gn(t) {
+  var n, e = function() {
+    clearTimeout(r), qt && cancelAnimationFrame(n), setTimeout(t);
+  }, r = setTimeout(e, 35);
+  qt && (n = requestAnimationFrame(e));
 }
-function he(t) {
-  var e = O, a = t.__c;
-  typeof a == "function" && (t.__c = void 0, a()), O = e;
+function qe(t) {
+  var n = D, e = t.__c;
+  typeof e == "function" && (t.__c = void 0, e()), D = n;
 }
-function He(t) {
-  var e = O;
-  t.__c = t.__(), O = e;
+function dt(t) {
+  var n = D;
+  t.__c = t.__(), D = n;
 }
-function Ft(t, e) {
-  return !t || t.length !== e.length || e.some(function(a, o) {
-    return a !== t[o];
+function wn(t, n) {
+  return !t || t.length !== n.length || n.some(function(e, r) {
+    return e !== t[r];
   });
 }
-function Rt(t, e) {
-  return typeof e == "function" ? e(t) : e;
+function Tn(t, n) {
+  return typeof n == "function" ? n(t) : n;
 }
-const Ht = "agy-dart-ui-lang", Ae = {
+const Cn = "agy-dart-ui-lang", nt = {
   en: {
     pageTitle: "agy-dart Context Inspector",
     appTitle: "agy-dart Context Guard",
@@ -795,11 +795,233 @@ const Ht = "agy-dart-ui-lang", Ae = {
     inSourcesOne: "in 1 source",
     inSourcesMany: "in {n} sources",
     wdCardTitle: "Stall Guard",
+    wdEnableLabel: "Guard",
+    wdNotifyLabel: "Desktop Alert",
+    wdEnableTip: "Toggle Sidecar Stall Guard monitoring",
+    wdNotifyTip: "Opt-in OS desktop alert when a session appears hung (debounced, OFF by default)",
+    wdSilenceLabel: "Silent Time",
+    wdSevIdle: "Ready",
+    wdSevActive: "Monitoring",
+    wdSevSuspect: "Slow Response",
+    wdSevStalled: "Likely Hung",
+    wdSevSnoozed: "Snoozed",
+    wdSevOff: "Paused",
+    wdPhaseIdle: "Idle",
+    wdPhaseLlm: "AI Thinking",
+    wdPhaseTool: "Running Tool",
+    wdPhaseBg: "Background / Subagent",
+    wdHintIdle: "Idle · Auto-alerts & prepares a rescue handoff if a turn hangs",
+    wdHintIdleBg: "Main turn done · Background tasks still running",
+    wdHintOff: "Monitoring paused · Click Guard switch above to resume",
+    wdBucketLlmLow: "Standard chat",
+    wdBucketLlmHigh: "High context",
+    wdBucketLlmCompact: "Compacting",
+    wdBucketLlmMedia: "High-ctx + images",
+    wdBucketLlmReasoning: "Deep reasoning",
+    wdBucketLlmUltraHigh: "Ultra-long context",
+    wdBucketLlmCompound: "Deep reasoning + long ctx",
+    wdBucketSubagentLlm: "Subagent thinking",
+    wdBucketToolCmd: "Shell command",
+    wdBucketToolMcpLong: "Long MCP task",
+    wdBucketToolMcpFast: "MCP tool",
+    wdBucketToolRead: "Reading file",
+    wdBucketToolHost: "Host tool",
+    wdBucketBg: "Background task",
+    wdTranscriptGrowing: "Still writing",
+    wdSleepGuardTag: "Sleep time adjusted",
+    wdSubagentTag: "subagent",
+    wdCopyRescueBtn: "Copy Rescue Brief",
+    wdViewBriefBtn: "View Brief",
+    wdSnoozeBtn: "Snooze 5m",
+    wdMarkIdleBtn: "Mark Idle",
+    wdOtherAlertPrefix: "Other active alerts:",
+    wdSessionsPrefix: "Tracked sessions:",
+    wdJumpTip: "Click to jump to conversation ({id})",
+    wdCurrentSessionTip: "Current conversation ({id})",
+    wdTimerFmt: "{silent} silent / {thresh} hang limit (warn {warn})",
+    wdDefaultCauseLabel: "Turn stalled",
+    wdDefaultTipCheck: "Inspect the latest active tool or switch to a fresh window with the Rescue Brief.",
+    wdDefaultTipCompact: "Copy the Rescue Brief or Snooze 5m if a long operation is expected.",
+    rnDetailsTitle: "Remote Push Alerts",
+    rnStatusOff: "OFF",
+    rnStatusOn: "ON · {ch}",
+    rnStatusUnconfigured: "ON (incomplete)",
+    rnStatusCircuitOpen: "Paused ({s}s)",
+    rnEnableLabel: "Remote Push",
+    rnChannelLabel: "Channel",
+    rnChannelWebhook: "Webhook",
+    rnChannelTelegram: "Telegram",
+    rnChannelFeishu: "Feishu / Lark",
+    rnChannelDingtalk: "DingTalk",
+    rnChannelBark: "Bark",
+    rnChannelNtfy: "ntfy",
+    rnCooldownLabel: "Cooldown(s)",
+    rnUrlLabel: "HTTPS Webhook URL",
+    rnUrlServerLabel: "HTTPS Server URL (optional)",
+    rnUrlPlaceholder: "https://example.com/webhook",
+    rnUrlBarkPlaceholder: "https://api.day.app",
+    rnUrlNtfyPlaceholder: "https://ntfy.sh",
+    rnTokenSecretLabel: "Signing Secret (optional)",
+    rnTokenBotLabel: "Telegram Bot Token",
+    rnTokenBarkLabel: "Bark Device Key",
+    rnTokenBearerLabel: "Bearer Token (optional)",
+    rnTokenPlaceholder: "Enter secret / token...",
+    rnTokenSavedHint: "Saved (leave blank to keep)",
+    rnClearBtn: "Clear",
+    rnTargetChatLabel: "Telegram Chat ID",
+    rnTargetTopicLabel: "ntfy Topic",
+    rnTargetChatPlaceholder: "-1001234567890",
+    rnTargetTopicPlaceholder: "my-agy-alerts",
+    rnEventsLabel: "Alert Triggers",
+    rnEventStall: "Stall",
+    rnEventSafety: "Safety / 429",
+    rnEventWatermark: "Context Full",
+    rnEventKeepalive: "Keepalive Full",
+    rnSaveBtn: "Save",
+    rnTestBtn: "Send Test Notification",
+    rnTestingBtn: "Sending...",
+    rnPrivacyHint: "One-way HTTPS only · Sends sanitized metadata only (project + short title + alert status), never code or secrets.",
+    rnEnvLockedBadge: "Env override",
+    rnEnvLockedNotice: "Locked by environment variables (AGY_DART_REMOTE_NOTIFY*). Clear env vars to edit here.",
+    rnSavedMsg: "Remote push settings saved.",
+    rnTestOkMsg: "Test notification sent via {ch} ({ms}ms).",
+    rnTestFailMsg: "Test notification failed: {err}",
+    rnSaveFailMsg: "Failed to save: {err}",
     searchTitle: "Search Indexed Files & Outputs",
+    searchSubtitle: "BM25 + Trigram RRF",
+    searchPlaceholder: "Search indexed files, code, logs, errors, symbols...",
+    searchBtn: "Search",
+    loadingChunks: "Loading chunks for source...",
+    searchingFts: "Searching SQLite FTS5...",
+    noMatchingChunks: "No matching chunks found.",
+    searchFailed: "Search failed: {msg}",
+    chunkLabel: "Chunk {i}/{total}",
+    recentSourcesTitle: "Recent Indexed Sources & Interceptions",
+    purgeConvBtn: "Clear Conversation",
+    purgeConvTip: "Clear indexed sources and events for current conversation",
+    purgeAppBtn: "Clear Session",
+    purgeAppTip: "Clear indexed sources and events recorded since app restart",
+    purgeLifetimeBtn: "Reset Lifetime",
+    purgeLifetimeTip: "Clear all stored sources, events, and metrics across all sessions",
+    loadingSources: "Loading sources...",
+    noSourcesView: "No indexed sources or interceptions in current view",
+    filteredPrefix: "Filtered ({key}):",
+    dedupPrefix: "Dedup {tool}:",
+    blockedPrefix: "Blocked {tool}:",
+    triggeredBySubagent: "Triggered by subagent: {agent}",
+    clickToInspectSource: "Click to view indexed chunks in Search Inspector: {label}",
+    chunkOne: "chunk",
+    chunkMany: "chunks",
+    savedWord: "saved",
     exemptTitle: "Exempt File Types",
+    exemptSub: "(Bypass read_file size guard only; keeps read-dedup & cat/curl guards)",
+    attachExemptTip: "Files attached directly in chat messages bypass cutoff restrictions so agents can inspect them in full",
+    attachExemptText: "@ / Drag-drop attachments always exempt",
+    kaMinCtxLabel: "Warm ≥",
+    kaMinCtxNoMin: "(no min)",
+    kaMinCtxTip: "Minimum context window % for default auto-keepalive (default 15%: 512k≈77k, 256k≈38k, 200k=30k; 0% = no minimum; per-window custom overrides bypass this threshold)",
+    cutoffConvLabel: "Cutoff:",
+    cutoffAppLabel: "Session Cutoff:",
+    cutoffLifetimeLabel: "Global Cutoff:",
+    cutoffHostCap: "45 KB (host cap)",
+    cutoffCustomFmt: "{size} (custom)",
+    cutoffNone: "none",
+    resetDefaultsBtn: "Reset Defaults",
+    resetDefaultsTip: "Restore default file categories and clear custom extensions",
+    fileCategoriesLabel: "File Categories (toggle groups):",
+    categoryProtectHint: "Unchecked groups (such as Source Code) are still readable — files over the cutoff guide the AI to inspect outlines and read line slices instead of dumping the whole file.",
+    catSummary: "{active} of {total} active",
+    catTip: "{name} ({count} types: {sample}) — Click to {action}",
+    actionDisable: "disable",
+    actionEnable: "enable",
+    catImages: "Images",
+    catDocuments: "Documents",
+    catCode: "Source Code",
+    catModels3d: "3D Models",
+    catMusic: "Music",
+    catVideo: "Video",
+    catArchives: "Archives",
+    customTypesLabel: "Custom File Types:",
+    customCount: "{n} custom",
+    noCustomExt: "No custom extensions added.",
+    removeCustomTip: "Remove custom exemption",
+    customExtPlaceholder: "Add extension (e.g. .csv, .parquet, .log)...",
+    invalidExtFmt: "Invalid extension format (e.g. .log or .csv)",
+    addBtn: "+ Add",
+    exemptScopeExplainPrefix: "Exemptions and cutoffs save to",
+    exemptScopeExplainSuffix: "scope (Conversation: this chat; Session: until restart; Lifetime: persistent).",
     gatesHealthTitle: "Lifecycle Gates & Engine Health",
+    gatesTitle: "Active Lifecycle Gates",
+    cliFilterLabel: "CLI Filter",
+    readDedupLabel: "Read Dedup",
+    cliFilterTip: "Toggle transparent PreToolUse.overwrite CLI filtering",
+    readDedupTip: "Toggle unchanged read_file session deduplication",
+    gateReadTip: "Prevents huge files from overflowing the LLM context window and guards against unchanged duplicate re-reads",
+    gateReadDisabled: "read_file size cutoff disabled (read-dedup & cat/curl guards stay active)",
+    gateReadEnabled: "Soft-guards >{size} un-paged ({noise} logs/minified, {review} diffs); ≤{lines}-line slices + 2-strike dedup",
+    gateCmdTip: "Transparently filters noisy dev CLI outputs via PreToolUse.overwrite and blocks unbounded raw file dumps",
+    gateCmdLead: "Transparently compacts noisy CLI (",
+    gateCmdMid: ", tests, builds) to ≤8.8 KB + blocks unbounded ",
+    gateCmdOr: " / ",
+    gateLifecycleTip: "Invalidates read-dedup entries on edits and emits zero-prefix-pollution UI-only KV-cache watermark/TTL warnings",
+    gateLifecycleDesc: "Prefix-stable snapshot + edit invalidation + UI-only KV-cache watch",
+    healthTitle: "Engine & Storage Health",
+    vacuumBtn: "Prune & Vacuum",
+    vacuumOnlyBtn: "Compact DB",
+    vacuumOnlyTip: "Compact SQLite database without deleting records (reclaims unused freelist pages)",
+    storageReclaimableFmt: "{size} reclaimable ({pct}%)",
+    vacuumingBtn: "Vacuuming...",
+    vacuumFreedBtn: "Freed {size}",
+    vacuumOkBtn: "Vacuum OK",
+    vacuumDeferredBtn: "WAL Pending",
+    vacuumTip: "Prune stale records (>14d) and run SQLite VACUUM + WAL checkpoint",
     statusHealthy: "HEALTHY",
-    p3PlaceholderNote: "Coming in Phase P3",
+    healthStorage: "STORAGE",
+    healthStorageTip: "Local native SQLite database engine + disk size",
+    healthSearch: "SEARCH MODE",
+    healthSearchTip: "Hybrid search combining Porter BM25 + Trigram RRF with heading-aware Markdown chunking",
+    healthSearchValue: "BM25 + Tri (MD)",
+    healthCap: "INLINE CAP",
+    healthCapTip: "Maximum preview slice of command/script output returned into context",
+    capFormat: "{size} cap",
+    healthCliDedup: "CLI / DEDUP",
+    healthCliDedupTip: "Breakdown of CLI filters and unchanged read-dedup saves in current scope",
+    starBannerRegionLabel: "GitHub Star Milestone",
+    starBannerMsgSavings: "Saved {savedText} of context bloat so far. Antigravity updates fast — Star or Watch releases on GitHub so you never miss compatibility fixes.",
+    starBannerMsgAudit: "Your Prompt Cache audit passed. Antigravity updates fast — Star or Watch releases on GitHub so you never miss compatibility fixes.",
+    starBannerOpenBtn: "★ Star on GitHub",
+    starBannerDismissBtn: "Dismiss",
+    starBannerCopyCliBtn: "Copy gh command",
+    starBannerCopyCliTip: "Copy gh api -X PUT /user/starred/zou172866/Antigravity-agy-dart to clipboard (never executed automatically)",
+    starBannerCopiedNotice: "Copied — run it manually in your terminal.",
+    starBannerCopyFailedNotice: "Copy failed — run manually: {cmd}",
+    islandCapsuleTip: "Hover or click to expand Dynamic Island; drag to reposition",
+    islandDragTip: "Drag to move Dynamic Island",
+    islandCollapseTip: "Collapse back to Dynamic Island",
+    islandLockOnTip: "Expanded card locked open — click to allow auto-collapse",
+    islandLockOffTip: "Lock expanded card open",
+    islandHostOnlyOnTip: "Antigravity-only mode ON — click to keep visible across all apps",
+    islandHostOnlyOffTip: "Always visible across apps — click to show only inside Antigravity",
+    islandQuotaOnTip: "Gemini quota strip ON — click to hide",
+    islandQuotaOffTip: "Gemini quota strip OFF — click to show",
+    islandAutoLaunchOnTip: "Auto-open on Antigravity launch: ON — click to disable",
+    islandAutoLaunchOffTip: "Auto-open on Antigravity launch: OFF — click to enable",
+    islandCloseTip: "Close Dynamic Island",
+    islandCapsuleBusy: "Busy",
+    islandCapsuleReady: "Ready",
+    islandCapsuleExpired: "Exp",
+    popoutCopyPromptBtn: "Prompt",
+    popoutCopyPromptTip: "Generate latest anchors and copy handoff prompt for the active window",
+    popoutCopyBriefBtn: "Live Brief",
+    popoutCopyBriefTip: "Generate and copy real-time factual Markdown brief",
+    popoutCopyCompactBtn: "/compact",
+    popoutCopyCompactTip: "Generate latest anchors and copy single-line /compact focus command",
+    popoutPreviewShow: "Preview Live Brief",
+    popoutPreviewHide: "Hide Preview",
+    popoutHandoffBusy: "Generating...",
+    popoutHandoffNoTarget: "Waiting for active chat...",
+    versionUpdatedTitle: "Updated to v{version}",
+    versionUpdateFailed: "Update failed.",
     diagConnecting: "Connecting to agy-dart diagnostics…",
     diagLoading: "Loading agy-dart diagnostics…",
     diagCancelled: "Diagnostic request cancelled.",
@@ -1073,11 +1295,233 @@ const Ht = "agy-dart-ui-lang", Ae = {
     inSourcesOne: "共 1 个来源",
     inSourcesMany: "共 {n} 个来源",
     wdCardTitle: "防卡死监测",
+    wdEnableLabel: "防卡死",
+    wdNotifyLabel: "桌面弹窗",
+    wdEnableTip: "开关防卡死监测：开启后 AI 长时间卡住无输出会自动预警并准备交接简报",
+    wdNotifyTip: "默认关闭：勾选后，判定疑似卡死时弹出系统桌面通知",
+    wdSilenceLabel: "已无新输出",
+    wdSevIdle: "正常待命",
+    wdSevActive: "正常监测中",
+    wdSevSuspect: "响应偏慢",
+    wdSevStalled: "疑似卡死",
+    wdSevSnoozed: "已延后提醒",
+    wdSevOff: "已关闭",
+    wdPhaseIdle: "空闲",
+    wdPhaseLlm: "AI 思考/输出中",
+    wdPhaseTool: "执行工具中",
+    wdPhaseBg: "后台任务/子代理",
+    wdHintIdle: "对话空闲中 · AI 长时间无输出时会自动预警并备好交接简报",
+    wdHintIdleBg: "主对话已结束 · 后台任务仍在运行",
+    wdHintOff: "已暂停卡死监测 · 点击右上角开关可重新开启",
+    wdBucketLlmLow: "常规对话",
+    wdBucketLlmHigh: "高上下文",
+    wdBucketLlmCompact: "压缩上下文中",
+    wdBucketLlmMedia: "高上下文含图片",
+    wdBucketLlmReasoning: "深度推理",
+    wdBucketLlmUltraHigh: "超长上下文",
+    wdBucketLlmCompound: "深度推理·超长窗",
+    wdBucketSubagentLlm: "子代理推理",
+    wdBucketToolCmd: "终端命令",
+    wdBucketToolMcpLong: "长耗时 MCP",
+    wdBucketToolMcpFast: "MCP 工具",
+    wdBucketToolRead: "读取文件",
+    wdBucketToolHost: "编辑器工具",
+    wdBucketBg: "后台任务",
+    wdTranscriptGrowing: "正在持续输出",
+    wdSleepGuardTag: "已扣减休眠时间",
+    wdSubagentTag: "子代理",
+    wdCopyRescueBtn: "复制抢救简报",
+    wdViewBriefBtn: "展开简报",
+    wdSnoozeBtn: "延后 5 分钟",
+    wdMarkIdleBtn: "标为空闲",
+    wdOtherAlertPrefix: "其他会话告警：",
+    wdSessionsPrefix: "多窗口会话：",
+    wdJumpTip: "点击跳转到该会话（{id}）",
+    wdCurrentSessionTip: "当前会话（{id}）",
+    wdTimerFmt: "已等 {silent} / 超 {thresh} 判定卡死（{warn} 提醒）",
+    wdDefaultCauseLabel: "对话疑似卡死",
+    wdDefaultTipCheck: "检查当前工具状态，或复制抢救简报在新窗口继续。",
+    wdDefaultTipCompact: "若为正常长耗时任务，可点击延后 5 分钟或复制抢救简报。",
+    rnDetailsTitle: "远程推送告警",
+    rnStatusOff: "关",
+    rnStatusOn: "开 · {ch}",
+    rnStatusUnconfigured: "开（未配完整）",
+    rnStatusCircuitOpen: "熔断冷却 ({s}s)",
+    rnEnableLabel: "远程推送",
+    rnChannelLabel: "通道",
+    rnChannelWebhook: "Webhook",
+    rnChannelTelegram: "Telegram",
+    rnChannelFeishu: "飞书 / Lark",
+    rnChannelDingtalk: "钉钉",
+    rnChannelBark: "Bark",
+    rnChannelNtfy: "ntfy",
+    rnCooldownLabel: "冷却(秒)",
+    rnUrlLabel: "HTTPS Webhook 地址",
+    rnUrlServerLabel: "HTTPS 服务地址（可选）",
+    rnUrlPlaceholder: "https://example.com/webhook",
+    rnUrlBarkPlaceholder: "https://api.day.app",
+    rnUrlNtfyPlaceholder: "https://ntfy.sh",
+    rnTokenSecretLabel: "加签密钥（可选）",
+    rnTokenBotLabel: "Telegram Bot Token",
+    rnTokenBarkLabel: "Bark Device Key",
+    rnTokenBearerLabel: "Bearer Token（可选）",
+    rnTokenPlaceholder: "输入密钥或 Token...",
+    rnTokenSavedHint: "已保存（留空保持不变）",
+    rnClearBtn: "清除",
+    rnTargetChatLabel: "Telegram Chat ID",
+    rnTargetTopicLabel: "ntfy Topic",
+    rnTargetChatPlaceholder: "-1001234567890",
+    rnTargetTopicPlaceholder: "my-agy-alerts",
+    rnEventsLabel: "触发告警项",
+    rnEventStall: "卡死超时",
+    rnEventSafety: "后台偷烧/429",
+    rnEventWatermark: "上下文临满",
+    rnEventKeepalive: "续温耗尽",
+    rnSaveBtn: "保存配置",
+    rnTestBtn: "发送测试通知",
+    rnTestingBtn: "发送中...",
+    rnPrivacyHint: "仅单向 HTTPS 推送 · 只发脱敏元数据（项目名 + 短标题 + 告警状态），绝不发送代码或密钥。",
+    rnEnvLockedBadge: "环境变量覆盖",
+    rnEnvLockedNotice: "当前受环境变量（AGY_DART_REMOTE_NOTIFY*）锁定；清除环境变量后可在此编辑。",
+    rnSavedMsg: "远程推送配置已保存。",
+    rnTestOkMsg: "测试通知已通过 {ch} 发送成功（{ms}ms）。",
+    rnTestFailMsg: "测试通知发送失败：{err}",
+    rnSaveFailMsg: "保存失败：{err}",
     searchTitle: "本地索引检索",
+    searchSubtitle: "BM25 + Trigram RRF",
+    searchPlaceholder: "搜索已索引的文件、代码、日志、报错或符号...",
+    searchBtn: "搜索",
+    loadingChunks: "正在加载该来源的分块...",
+    searchingFts: "正在检索 SQLite FTS5...",
+    noMatchingChunks: "未找到匹配分块。",
+    searchFailed: "搜索失败：{msg}",
+    chunkLabel: "分块 {i}/{total}",
+    recentSourcesTitle: "最近索引来源与拦截记录",
+    purgeConvBtn: "清空当前对话",
+    purgeConvTip: "清空当前对话的索引来源与统计事件",
+    purgeAppBtn: "清空本次会话",
+    purgeAppTip: "清空本次应用启动后记录的索引与事件",
+    purgeLifetimeBtn: "重置全部历史",
+    purgeLifetimeTip: "清空所有会话存储的全部索引来源、事件与统计",
+    loadingSources: "正在加载来源...",
+    noSourcesView: "当前范围暂无索引来源或拦截记录",
+    filteredPrefix: "已过滤 ({key})：",
+    dedupPrefix: "去重拦截 {tool}：",
+    blockedPrefix: "已拦截 {tool}：",
+    triggeredBySubagent: "由子 Agent 触发：{agent}",
+    clickToInspectSource: "点击在索引检索中查看分块：{label}",
+    chunkOne: "分块",
+    chunkMany: "分块",
+    savedWord: "已省",
     exemptTitle: "豁免文件类型",
+    exemptSub: "（仅跳过 read_file 体积拦截，保留读去重与 cat/curl 防护）",
+    attachExemptTip: "聊天中通过 @ 或拖拽直接附加的文件始终豁免截断，保证模型完整查看",
+    attachExemptText: "@ / 拖拽附件始终豁免",
+    kaMinCtxLabel: "续温门槛",
+    kaMinCtxNoMin: "（无门槛）",
+    kaMinCtxTip: "默认自动续温的上下文窗口百分比门槛（默认 15%：512k≈77k、256k≈38k、200k=30k；填 0% 无门槛；单窗口手动开启/自定义续温不受此门槛限制）",
+    cutoffConvLabel: "截断阈值：",
+    cutoffAppLabel: "会话阈值：",
+    cutoffLifetimeLabel: "全局阈值：",
+    cutoffHostCap: "45 KB（宿主上限）",
+    cutoffCustomFmt: "{size}（自定义）",
+    cutoffNone: "不限制",
+    resetDefaultsBtn: "恢复默认",
+    resetDefaultsTip: "恢复默认文件分组并清空自定义扩展名",
+    fileCategoriesLabel: "文件分组（点击开关）：",
+    categoryProtectHint: "未勾选分组（如源代码）并非禁止读取，而是在文件超过截断阈值时引导 AI 先看大纲再按行分段精读，防止大文件撑爆上下文。",
+    catSummary: "已启用 {active} / {total} 组",
+    catTip: "{name}（{count} 种：{sample}）— 点击{action}",
+    actionDisable: "关闭",
+    actionEnable: "启用",
+    catImages: "图片",
+    catDocuments: "文档",
+    catCode: "源代码",
+    catModels3d: "3D 模型",
+    catMusic: "音频",
+    catVideo: "视频",
+    catArchives: "压缩包",
+    customTypesLabel: "自定义扩展名：",
+    customCount: "{n} 项自定义",
+    noCustomExt: "暂无自定义扩展名。",
+    removeCustomTip: "移除该自定义豁免",
+    customExtPlaceholder: "添加扩展名（如 .csv, .parquet, .log）...",
+    invalidExtFmt: "扩展名格式无效（例如 .log 或 .csv）",
+    addBtn: "+ 添加",
+    exemptScopeExplainPrefix: "当前写入",
+    exemptScopeExplainSuffix: "范围（当前对话仅本窗口；本次会话重启前有效；历史累计持久化）。",
     gatesHealthTitle: "生命周期护栏与存储健康",
+    gatesTitle: "生命周期护栏状态",
+    cliFilterLabel: "CLI 过滤",
+    readDedupLabel: "读去重",
+    cliFilterTip: "开关透明 CLI 输出降噪（PreToolUse.overwrite）",
+    readDedupTip: "开关同会话未变更文件二次读取去重",
+    gateReadTip: "防止超大文件撑爆上下文，并拦截未修改文件的重复读取",
+    gateReadDisabled: "read_file 体积拦截已关闭（读去重与 cat/curl 防护仍生效）",
+    gateReadEnabled: ">{size} 未分页软护栏（日志/压缩 {noise}，diff/patch {review}）；≤{lines} 行切片 + 二次读去重",
+    gateCmdTip: "通过 PreToolUse.overwrite 透明压缩开发命令输出，并硬拒绝无界整文件打印",
+    gateCmdLead: "透明压缩高频 CLI（",
+    gateCmdMid: "、测试、构建）至 ≤8.8 KB，并拦截无界 ",
+    gateCmdOr: " / ",
+    gateLifecycleTip: "编辑文件自动失效读去重缓存，并通过零前缀污染 UI-only 通道推送 KV-Cache 水位/TTL 预警",
+    gateLifecycleDesc: "前缀稳定启动快照 + 编辑自动失效去重 + 零污染 UI-only 缓存监控",
+    healthTitle: "引擎与存储健康",
+    vacuumBtn: "清理并压缩库",
+    vacuumOnlyBtn: "无损压缩库",
+    vacuumOnlyTip: "仅执行 SQLite VACUUM 回收空洞页（不删除任何已索引记录）",
+    storageReclaimableFmt: "可回收 {size}（{pct}%）",
+    vacuumingBtn: "压缩中...",
+    vacuumFreedBtn: "已释放 {size}",
+    vacuumOkBtn: "压缩完成",
+    vacuumDeferredBtn: "待截断 WAL",
+    vacuumTip: "清理超过 14 天的过期记录并执行 SQLite VACUUM 与 WAL 检查点",
     statusHealthy: "健康",
-    p3PlaceholderNote: "将于 Phase P3 迁入",
+    healthStorage: "存储引擎",
+    healthStorageTip: "本地原生 SQLite 数据库引擎与磁盘占用",
+    healthSearch: "检索模式",
+    healthSearchTip: "Porter BM25 + Trigram RRF 混合检索，支持 Markdown 标题感知分块",
+    healthSearchValue: "BM25 + Tri (MD)",
+    healthCap: "内联上限",
+    healthCapTip: "单次工具/沙盒输出内联返回给模型的最大体积上限",
+    capFormat: "上限 {size}",
+    healthCliDedup: "过滤 / 去重",
+    healthCliDedupTip: "当前范围内 CLI 过滤与未变读去重的生效次数",
+    starBannerRegionLabel: "GitHub Star 里程碑",
+    starBannerMsgSavings: "已为你累计拦下 {savedText} 冗余上下文。Antigravity 更新频繁，去 GitHub 点个 Star / Watch 防下次失效找不到修复版。",
+    starBannerMsgAudit: "Prompt Cache 体检已通过。Antigravity 更新频繁，去 GitHub 点个 Star / Watch 防下次失效找不到修复版。",
+    starBannerOpenBtn: "★ 去 GitHub 点 Star",
+    starBannerDismissBtn: "不再提示",
+    starBannerCopyCliBtn: "复制 gh 命令",
+    starBannerCopyCliTip: "仅将 gh api -X PUT /user/starred/zou172866/Antigravity-agy-dart 复制到剪贴板，绝不自动执行",
+    starBannerCopiedNotice: "已复制，需自行在终端运行",
+    starBannerCopyFailedNotice: "复制失败，可手动执行：{cmd}",
+    islandCapsuleTip: "悬停或点击展开灵动岛卡片；按住可拖动位置",
+    islandDragTip: "按住拖动调整灵动岛位置",
+    islandCollapseTip: "收起回灵动岛胶囊",
+    islandLockOnTip: "已锁定展开 — 点击恢复移开鼠标自动收起",
+    islandLockOffTip: "锁定展开卡片（移开鼠标不自动收起）",
+    islandHostOnlyOnTip: "仅在 Antigravity 内显示：开 — 点击切回全局常驻悬浮",
+    islandHostOnlyOffTip: "全局常驻悬浮中 — 点击切为仅在 Antigravity 内显示",
+    islandQuotaOnTip: "Gemini 额度条：开 — 点击隐藏",
+    islandQuotaOffTip: "Gemini 额度条：关 — 点击显示",
+    islandAutoLaunchOnTip: "启动 Antigravity 时自动打开灵动岛：开 — 点击关闭",
+    islandAutoLaunchOffTip: "启动 Antigravity 时自动打开灵动岛：关 — 点击开启",
+    islandCloseTip: "关闭灵动岛",
+    islandCapsuleBusy: "忙碌",
+    islandCapsuleReady: "就绪",
+    islandCapsuleExpired: "过期",
+    popoutCopyPromptBtn: "交接提示",
+    popoutCopyPromptTip: "自动拉取当前对话最新锚点并复制给当前窗口的交接简报口令",
+    popoutCopyBriefBtn: "实时简报",
+    popoutCopyBriefTip: "自动生成并复制当前对话的最新实时 Markdown 事实简报",
+    popoutCopyCompactBtn: "/compact",
+    popoutCopyCompactTip: "自动拉取最新锚点并复制单行 /compact 焦点压缩指令",
+    popoutPreviewShow: "预览实时简报",
+    popoutPreviewHide: "收起预览",
+    popoutHandoffBusy: "生成中...",
+    popoutHandoffNoTarget: "等待识别当前对话...",
+    versionUpdatedTitle: "已更新至 v{version}",
+    versionUpdateFailed: "更新失败。",
     diagConnecting: "正在连接 agy-dart 诊断…",
     diagLoading: "正在加载 agy-dart 诊断…",
     diagCancelled: "诊断请求已取消。",
@@ -1088,21 +1532,21 @@ const Ht = "agy-dart-ui-lang", Ae = {
     diagCheckFailed: "检查异常"
   }
 };
-function rt(t) {
-  const e = String(t ?? "").trim().toLowerCase();
-  return e === "zh" || e === "en" ? e : null;
+function Kt(t) {
+  const n = String(t ?? "").trim().toLowerCase();
+  return n === "zh" || n === "en" ? n : null;
 }
-function aa(t = {}) {
+function Wn(t = {}) {
   try {
-    const e = t.search ?? (typeof window < "u" ? window.location?.search ?? "" : ""), a = new URLSearchParams(e), o = rt(a.get("lang"));
-    if (o) return o;
+    const n = t.search ?? (typeof window < "u" ? window.location?.search ?? "" : ""), e = new URLSearchParams(n), r = Kt(e.get("lang"));
+    if (r) return r;
   } catch {
   }
   try {
-    const e = t.storage !== void 0 ? t.storage : typeof localStorage < "u" ? localStorage : null;
-    if (e) {
-      const a = rt(e.getItem(Ht));
-      if (a) return a;
+    const n = t.storage !== void 0 ? t.storage : typeof localStorage < "u" ? localStorage : null;
+    if (n) {
+      const e = Kt(n.getItem(Cn));
+      if (e) return e;
     }
   } catch {
   }
@@ -1113,82 +1557,626 @@ function aa(t = {}) {
   }
   return "en";
 }
-function na(t, e = typeof localStorage < "u" ? localStorage : null) {
+function zn(t, n = typeof localStorage < "u" ? localStorage : null) {
   try {
-    e?.setItem(Ht, t);
+    n?.setItem(Cn, t);
   } catch {
   }
 }
-function oa(t, e) {
-  if (!e) return t;
-  let a = t;
-  for (const [o, l] of Object.entries(e))
-    a = a.split(`{${o}}`).join(String(l ?? ""));
-  return a;
+function Vn(t, n) {
+  if (!n) return t;
+  let e = t;
+  for (const [r, s] of Object.entries(n))
+    e = e.split(`{${r}}`).join(String(s ?? ""));
+  return e;
 }
-function i(t, e, a) {
-  const l = (Ae[t] ?? Ae.en)[e] ?? Ae.en[e] ?? e;
-  return oa(l, a);
-}
-function U(t) {
-  const e = Number(t || 0);
-  return !Number.isFinite(e) || e <= 0 ? "0 B" : e < 1024 ? `${e} B` : e < 1024 * 1024 ? `${(e / 1024).toFixed(1)} KB` : `${(e / (1024 * 1024)).toFixed(2)} MB`;
+function o(t, n, e) {
+  const s = (nt[t] ?? nt.en)[n] ?? nt.en[n] ?? n;
+  return Vn(s, e);
 }
 function G(t) {
-  const e = Math.max(0, Math.round(Number(t || 0)));
-  if (e < 60) return `${e}s`;
-  const a = Math.floor(e / 60), o = e % 60;
-  return o === 0 ? `${a}m` : `${a}m${o}s`;
+  const n = Number(t || 0);
+  return !Number.isFinite(n) || n <= 0 ? "0 B" : n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
-function W(t) {
-  const e = Math.max(0, Math.round(Number(t || 0)));
-  return e >= 1e3 ? `${Math.round(e / 1e3)}k` : String(e);
+function X(t) {
+  const n = Math.max(0, Math.round(Number(t || 0)));
+  if (n < 60) return `${n}s`;
+  const e = Math.floor(n / 60), r = n % 60;
+  return r === 0 ? `${e}m` : `${e}m${r}s`;
 }
-function ia(t = typeof document < "u" ? document : null) {
-  const e = t?.querySelector('meta[name="agy-dart-version"]')?.getAttribute("content")?.trim() ?? "";
-  return !e || e === "__AGY_DART_VERSION__" ? "--" : e.startsWith("v") ? e : `v${e}`;
+function ie(t) {
+  const n = Math.max(0, Math.round(Number(t || 0)));
+  return n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
 }
-function ra(t, e, a = Date.now()) {
-  if (!t || t <= 0) return i(e, "quotaJustNow");
-  const o = Math.max(0, Math.floor((a - t) / 1e3));
-  if (o < 60) return i(e, "quotaJustNow");
-  const l = Math.floor(o / 60);
-  return l < 60 ? i(e, "quotaMinsAgo", { m: l }) : i(e, "quotaHoursAgo", { h: Math.floor(l / 60) });
+function Qn(t = typeof document < "u" ? document : null) {
+  const n = t?.querySelector('meta[name="agy-dart-version"]')?.getAttribute("content")?.trim() ?? "";
+  return !n || n === "__AGY_DART_VERSION__" ? "--" : n.startsWith("v") ? n : `v${n}`;
 }
-function st(t, e, a, o = Date.now()) {
+function jn(t, n, e = Date.now()) {
+  if (!t || t <= 0) return o(n, "quotaJustNow");
+  const r = Math.max(0, Math.floor((e - t) / 1e3));
+  if (r < 60) return o(n, "quotaJustNow");
+  const s = Math.floor(r / 60);
+  return s < 60 ? o(n, "quotaMinsAgo", { m: s }) : o(n, "quotaHoursAgo", { h: Math.floor(s / 60) });
+}
+function ze(t, n, e, r = Date.now()) {
   if (!t || t <= 0)
-    return e >= 100 ? i(a, "quotaFullShort") : "--";
-  const l = t - o;
-  if (l <= 0) return i(a, "quotaResetSoon");
-  const r = Math.ceil(l / 6e4);
-  if (r < 60) return `${r}m`;
-  const d = Math.floor(r / 60), p = r % 60;
-  if (d < 24) return p > 0 ? `${d}h${p}m` : `${d}h`;
-  const f = Math.floor(d / 24), u = d % 24;
-  return u > 0 ? `${f}d${u}h` : `${f}d`;
+    return n >= 100 ? o(e, "quotaFullShort") : "--";
+  const s = t - r;
+  if (s <= 0) return o(e, "quotaResetSoon");
+  const l = Math.ceil(s / 6e4);
+  if (l < 60) return `${l}m`;
+  const u = Math.floor(l / 60), h = l % 60;
+  if (u < 24) return h > 0 ? `${u}h${h}m` : `${u}h`;
+  const g = Math.floor(u / 24), p = u % 24;
+  return p > 0 ? `${g}d${p}h` : `${g}d`;
 }
-async function ce(t, e = typeof document < "u" ? document : null) {
+async function Yn(t, n = typeof document < "u" ? document : null) {
   if (!t) return !1;
   if (typeof navigator < "u" && navigator.clipboard && typeof navigator.clipboard.writeText == "function")
     try {
       return await navigator.clipboard.writeText(t), !0;
     } catch {
     }
-  if (e && e.body && typeof e.createElement == "function") {
-    const a = e.createElement("textarea");
-    a.value = t, a.setAttribute("readonly", ""), a.style.position = "fixed", a.style.top = "-9999px", a.style.left = "-9999px", e.body.appendChild(a), a.focus(), a.select();
+  if (n && n.body && typeof n.createElement == "function") {
+    const e = n.createElement("textarea");
+    e.value = t, e.setAttribute("readonly", ""), e.style.position = "fixed", e.style.top = "-9999px", e.style.left = "-9999px", n.body.appendChild(e), e.focus(), e.select();
     try {
-      return !!e.execCommand("copy");
+      return !!n.execCommand("copy");
     } catch {
       return !1;
     } finally {
-      e.body.removeChild(a);
+      n.body.removeChild(e);
     }
   }
   return !1;
 }
-function sa() {
-  return /* @__PURE__ */ n("svg", { width: "13", height: "13", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ n(
+const $t = [
+  {
+    id: "images",
+    labelKey: "catImages",
+    extensions: [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".tiff", ".psd"]
+  },
+  {
+    id: "documents",
+    labelKey: "catDocuments",
+    extensions: [".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".rtf"]
+  },
+  {
+    id: "code",
+    labelKey: "catCode",
+    extensions: [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".rs", ".go", ".java", ".c", ".cpp", ".h", ".cs", ".html", ".css", ".yaml", ".yml", ".sh", ".ps1"]
+  },
+  {
+    id: "models3d",
+    labelKey: "catModels3d",
+    extensions: [".blend", ".fbx", ".obj", ".gltf", ".glb", ".stl", ".dae", ".3ds", ".step", ".iges"]
+  },
+  {
+    id: "music",
+    labelKey: "catMusic",
+    extensions: [".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".midi"]
+  },
+  {
+    id: "video",
+    labelKey: "catVideo",
+    extensions: [".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv", ".wmv", ".m4v"]
+  },
+  {
+    id: "archives",
+    labelKey: "catArchives",
+    extensions: [".zip", ".tar", ".gz", ".7z", ".rar", ".wasm"]
+  }
+], Jn = /* @__PURE__ */ new Set([2048, 4096, 8192, 16384, 32768, 46080, 65536, 0]);
+function Zn({ state: t, store: n }) {
+  const { locale: e } = t, [r, s] = yt(""), l = t.island?.windowTokens ?? t.cacheDiag?.modelProfile?.windowTokens ?? 2e5, u = Math.max(1, Math.round(l / 1e3)), h = Math.round(l * t.warmMinCtxPct / 100 / 1e3), g = t.warmMinCtxPct <= 0 ? o(e, "kaMinCtxNoMin") : `≈${h}k/${u}k`, p = t.scope === "lifetime" ? o(e, "cutoffLifetimeLabel") : t.scope === "app" ? o(e, "cutoffAppLabel") : o(e, "cutoffConvLabel"), y = t.scope === "app" ? o(e, "scopeApp") : t.scope === "lifetime" ? o(e, "scopeLifetime") : o(e, "scopeConv"), S = !Jn.has(t.cutoffBytes), f = async () => {
+    await n.addCustomExemption(r) && s("");
+  };
+  return /* @__PURE__ */ a(
+    "details",
+    {
+      id: "exempt-accordion",
+      "data-band": "exempt",
+      class: "card accordion-band",
+      open: !0,
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("summary", { class: "accordion-summary", children: [
+          /* @__PURE__ */ a("span", { class: "accordion-left", children: [
+            /* @__PURE__ */ a("svg", { class: "accordion-chevron", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M9 5l7 7-7 7" }) }),
+            /* @__PURE__ */ a("h2", { class: "card-title", children: o(e, "exemptTitle") }),
+            /* @__PURE__ */ a("span", { class: "muted-note", children: o(e, "exemptSub") })
+          ] }),
+          /* @__PURE__ */ a("span", { class: "accordion-right", children: [
+            /* @__PURE__ */ a("span", { id: "category-summary", class: "mono muted-note", children: o(e, "catSummary", {
+              active: t.activeCategories.length,
+              total: $t.length
+            }) }),
+            /* @__PURE__ */ a("span", { id: "custom-count", class: "mono muted-note", children: o(e, "customCount", { n: t.customExtensions.length }) })
+          ] })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "accordion-body", children: [
+          /* @__PURE__ */ a("div", { class: "card-head", children: [
+            /* @__PURE__ */ a("span", { class: "muted-note", title: o(e, "attachExemptTip"), children: o(e, "attachExemptText") }),
+            /* @__PURE__ */ a("div", { class: "card-actions", children: [
+              /* @__PURE__ */ a("div", { id: "ka-min-ctx-control", class: "cutoff-control", title: o(e, "kaMinCtxTip"), children: [
+                /* @__PURE__ */ a("span", { id: "ka-min-ctx-label", children: o(e, "kaMinCtxLabel") }),
+                /* @__PURE__ */ a(
+                  "input",
+                  {
+                    id: "ka-min-ctx-pct-input",
+                    type: "number",
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                    class: "cutoff-num-input",
+                    value: String(t.warmMinCtxPct),
+                    onChange: (v) => n.setWarmMinCtxPct(Number(v.target.value || 0))
+                  }
+                ),
+                /* @__PURE__ */ a("span", { class: "mono muted-note", children: "%" }),
+                /* @__PURE__ */ a("span", { id: "ka-min-ctx-k-hint", class: "mono muted-note", children: g })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "cutoff-control", children: [
+                /* @__PURE__ */ a("span", { id: "cutoff-scope-label", children: p }),
+                /* @__PURE__ */ a(
+                  "select",
+                  {
+                    id: "cutoff-select",
+                    class: "cutoff-select",
+                    value: String(t.cutoffBytes),
+                    onChange: (v) => void n.setCutoffBytes(Number(v.target.value || 0)),
+                    children: [
+                      /* @__PURE__ */ a("option", { value: "2048", children: "2 KB" }),
+                      /* @__PURE__ */ a("option", { value: "4096", children: "4 KB" }),
+                      /* @__PURE__ */ a("option", { value: "8192", children: "8 KB" }),
+                      /* @__PURE__ */ a("option", { value: "16384", children: "16 KB" }),
+                      /* @__PURE__ */ a("option", { value: "32768", children: "32 KB" }),
+                      /* @__PURE__ */ a("option", { id: "cutoff-host-opt", value: "46080", children: o(e, "cutoffHostCap") }),
+                      /* @__PURE__ */ a("option", { value: "65536", children: "64 KB" }),
+                      /* @__PURE__ */ a("option", { id: "cutoff-none-opt", value: "0", children: o(e, "cutoffNone") }),
+                      S && /* @__PURE__ */ a("option", { "data-custom-cutoff": "1", value: String(t.cutoffBytes), children: o(e, "cutoffCustomFmt", { size: G(t.cutoffBytes) }) })
+                    ]
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "reset-exempt-btn",
+                  type: "button",
+                  class: "btn btn-ghost btn-sm",
+                  title: o(e, "resetDefaultsTip"),
+                  onClick: () => void n.resetExemptions(),
+                  children: o(e, "resetDefaultsBtn")
+                }
+              )
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "rn-field-label", children: o(e, "fileCategoriesLabel") }),
+          /* @__PURE__ */ a("div", { class: "footnote", children: o(e, "categoryProtectHint") }),
+          /* @__PURE__ */ a("div", { id: "category-toggles", class: "chip-group", children: $t.map((v) => {
+            const _ = t.activeCategories.includes(v.id), E = o(e, v.labelKey), c = v.extensions.slice(0, 6).join(", ") + (v.extensions.length > 6 ? ", ..." : ""), x = o(e, "catTip", {
+              name: E,
+              count: v.extensions.length,
+              sample: c,
+              action: o(e, _ ? "actionDisable" : "actionEnable")
+            });
+            return /* @__PURE__ */ a(
+              "button",
+              {
+                type: "button",
+                "data-cat": v.id,
+                class: `toggle-chip ${_ ? "is-on" : ""}`,
+                "aria-pressed": _,
+                title: x,
+                onClick: () => void n.toggleExemptCategory(v.id),
+                children: [
+                  /* @__PURE__ */ a("span", { class: "toggle-chip-dot", "aria-hidden": "true" }),
+                  /* @__PURE__ */ a("span", { children: E })
+                ]
+              },
+              v.id
+            );
+          }) }),
+          /* @__PURE__ */ a("div", { class: "rn-field-block", children: [
+            /* @__PURE__ */ a("div", { class: "rn-field-label", children: o(e, "customTypesLabel") }),
+            /* @__PURE__ */ a("div", { id: "exempt-tags", class: "chip-group", children: t.customExtensions.length === 0 ? /* @__PURE__ */ a("span", { class: "muted-note", children: o(e, "noCustomExt") }) : t.customExtensions.map((v) => /* @__PURE__ */ a("span", { class: "ext-chip", children: [
+              /* @__PURE__ */ a("span", { children: v }),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  type: "button",
+                  "data-ext": v,
+                  class: "ext-remove",
+                  title: o(e, "removeCustomTip"),
+                  onClick: () => void n.removeCustomExemption(v),
+                  children: "×"
+                }
+              )
+            ] }, v)) }),
+            /* @__PURE__ */ a("div", { class: "input-row", children: [
+              /* @__PURE__ */ a(
+                "input",
+                {
+                  id: "new-exempt-input",
+                  type: "text",
+                  class: "text-input",
+                  placeholder: o(e, "customExtPlaceholder"),
+                  value: r,
+                  onInput: (v) => s(v.target.value),
+                  onKeyDown: (v) => {
+                    v.key === "Enter" && !v.isComposing && f();
+                  }
+                }
+              ),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "add-exempt-btn",
+                  type: "button",
+                  class: "btn",
+                  onClick: () => void f(),
+                  children: o(e, "addBtn")
+                }
+              )
+            ] }),
+            t.exemptError && /* @__PURE__ */ a("div", { class: "muted-note val-danger", children: t.exemptError })
+          ] }),
+          /* @__PURE__ */ a("div", { id: "exempt-scope-explain", class: "footnote", children: [
+            o(e, "exemptScopeExplainPrefix"),
+            " ",
+            /* @__PURE__ */ a("strong", { id: "exempt-scope-note", children: y }),
+            " ",
+            o(e, "exemptScopeExplainSuffix")
+          ] })
+        ] })
+      ]
+    }
+  );
+}
+function Xn({ state: t, store: n }) {
+  if (!t.isFramelessIsland)
+    return null;
+  const { locale: e } = t, r = t.island, s = !!r?.hasUsage, l = s ? Math.max(0, Math.min(100, Math.round(r?.contextPct ?? 0))) : 0, u = (r?.watermark ?? "ok").toLowerCase(), h = u === "critical" || l >= 85 ? "critical" : u === "warn" || u === "high" || l >= 65 ? "warn" : "ok", g = !!r?.isBusy, p = r?.ttlRemainingSec ?? -1, y = g ? o(e, "islandCapsuleBusy") : p === 0 ? o(e, "islandCapsuleExpired") : p > 0 ? X(p) : o(e, "islandCapsuleReady"), S = r?.activeConversationTitle?.trim() || "agy-dart";
+  return /* @__PURE__ */ a(pe, { children: [
+    /* @__PURE__ */ a(
+      "div",
+      {
+        id: "island-capsule-bar",
+        class: "island-capsule-bar",
+        role: "button",
+        tabIndex: 0,
+        title: o(e, "islandCapsuleTip"),
+        "aria-label": "Dynamic Island capsule",
+        onClick: () => n.handleFramelessCapsuleClick(),
+        onMouseDown: (f) => {
+          f.button === 0 && f.target?.id === "island-capsule-dot" && n.handleFramelessDragMouseDown(f.detail);
+        },
+        onKeyDown: (f) => {
+          (f.key === "Enter" || f.key === " ") && (f.preventDefault(), n.expandFramelessIsland({ lock: !0 }));
+        },
+        children: [
+          /* @__PURE__ */ a(
+            "span",
+            {
+              id: "island-capsule-dot",
+              class: `island-capsule-dot ${g ? "is-busy" : ""}`,
+              "data-level": h,
+              "aria-hidden": "true"
+            }
+          ),
+          /* @__PURE__ */ a("span", { id: "island-capsule-pct", class: "island-capsule-pct mono", children: s ? `${l}%` : "--%" }),
+          /* @__PURE__ */ a("span", { class: "island-capsule-track", "aria-hidden": "true", children: /* @__PURE__ */ a(
+            "span",
+            {
+              id: "island-capsule-fill",
+              class: "island-capsule-fill",
+              "data-level": h,
+              style: { width: `${l.toFixed(1)}%` }
+            }
+          ) }),
+          /* @__PURE__ */ a("span", { id: "island-capsule-ttl", class: "island-capsule-ttl mono", children: y })
+        ]
+      }
+    ),
+    /* @__PURE__ */ a("div", { id: "island-frameless-strip", class: "island-frameless-strip", children: [
+      /* @__PURE__ */ a(
+        "div",
+        {
+          id: "island-frameless-drag",
+          class: "island-frameless-drag",
+          title: o(e, "islandDragTip"),
+          onMouseDown: (f) => {
+            f.button === 0 && n.handleFramelessDragMouseDown(f.detail);
+          },
+          onDblClick: () => n.toggleFramelessLock(),
+          children: [
+            /* @__PURE__ */ a(
+              "span",
+              {
+                id: "island-strip-dot",
+                class: `island-capsule-dot ${g ? "is-busy" : ""}`,
+                "data-level": h,
+                "aria-hidden": "true"
+              }
+            ),
+            /* @__PURE__ */ a("span", { id: "island-frameless-title", class: "island-frameless-title", title: S, children: S })
+          ]
+        }
+      ),
+      /* @__PURE__ */ a("div", { class: "island-frameless-actions", children: [
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-collapse-btn",
+            type: "button",
+            class: "island-micro-btn",
+            title: o(e, "islandCollapseTip"),
+            "aria-label": o(e, "islandCollapseTip"),
+            onClick: () => n.collapseFramelessIsland({ force: !0, suppressHoverUntilExit: !0 }),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2.2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M18 15l-6-6-6 6" }) })
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-lock-btn",
+            type: "button",
+            class: "island-micro-btn",
+            "data-active": t.islandLocked ? "1" : "0",
+            "aria-pressed": t.islandLocked,
+            title: o(e, t.islandLocked ? "islandLockOnTip" : "islandLockOffTip"),
+            "aria-label": o(e, t.islandLocked ? "islandLockOnTip" : "islandLockOffTip"),
+            onClick: () => n.toggleFramelessLock(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: [
+              /* @__PURE__ */ a("rect", { x: "5", y: "11", width: "14", height: "9", rx: "2" }),
+              /* @__PURE__ */ a("path", { "stroke-linecap": "round", d: "M8 11V7a4 4 0 118 0v4" })
+            ] })
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-pin-btn",
+            type: "button",
+            class: "island-micro-btn",
+            "data-active": t.popoutPinned ? "1" : "0",
+            "aria-pressed": t.popoutPinned,
+            title: o(e, t.popoutPinned ? "popoutPinOnTip" : "popoutPinOffTip"),
+            "aria-label": o(e, t.popoutPinned ? "popoutPinOnTip" : "popoutPinOffTip"),
+            onClick: () => void n.togglePopoutPin(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M12 17v5m-5-5h10l-1.5-4.5V6a1 1 0 00-1-1h-5a1 1 0 00-1 1v6.5L7 17z" }) })
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-hostonly-btn",
+            type: "button",
+            class: "island-micro-btn",
+            "data-active": t.islandHostOnly ? "1" : "0",
+            "aria-pressed": t.islandHostOnly,
+            title: o(e, t.islandHostOnly ? "islandHostOnlyOnTip" : "islandHostOnlyOffTip"),
+            "aria-label": o(e, t.islandHostOnly ? "islandHostOnlyOnTip" : "islandHostOnlyOffTip"),
+            onClick: () => void n.toggleFramelessHostOnly(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: [
+              /* @__PURE__ */ a("rect", { x: "3", y: "4", width: "18", height: "14", rx: "2" }),
+              /* @__PURE__ */ a("path", { "stroke-linecap": "round", d: "M8 20h8" })
+            ] })
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-quota-btn",
+            type: "button",
+            class: "island-micro-btn",
+            "data-active": t.popoutShowQuota ? "1" : "0",
+            "aria-pressed": t.popoutShowQuota,
+            title: o(e, t.popoutShowQuota ? "islandQuotaOnTip" : "islandQuotaOffTip"),
+            "aria-label": o(e, t.popoutShowQuota ? "islandQuotaOnTip" : "islandQuotaOffTip"),
+            onClick: () => void n.toggleFramelessShowQuota(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M4 18V10m6 8V6m6 12v-5m4 5v-8" }) })
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-autolaunch-btn",
+            type: "button",
+            class: "island-micro-btn",
+            "data-active": t.islandAutoLaunch ? "1" : "0",
+            "aria-pressed": t.islandAutoLaunch,
+            title: o(e, t.islandAutoLaunch ? "islandAutoLaunchOnTip" : "islandAutoLaunchOffTip"),
+            "aria-label": o(e, t.islandAutoLaunch ? "islandAutoLaunchOnTip" : "islandAutoLaunchOffTip"),
+            onClick: () => void n.toggleFramelessAutoLaunch(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M13 3L4 14h7l-1 7 9-11h-7l1-7z" }) })
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-close-btn",
+            type: "button",
+            class: "island-micro-btn is-close",
+            title: o(e, "islandCloseTip"),
+            "aria-label": o(e, "islandCloseTip"),
+            onClick: () => n.closeFramelessIsland(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2.2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", d: "M6 6l12 12M18 6L6 18" }) })
+          }
+        )
+      ] })
+    ] })
+  ] });
+}
+function ea(t) {
+  return t <= 0 ? 0 : Math.min(800, Math.max(50, Math.round(t / 40)));
+}
+function ta({ state: t, store: n }) {
+  const { locale: e } = t, r = !!t.doctor?.ok && t.doctor?.doctor?.integrity === "ok", s = e === "zh" ? "：" : ": ", l = t.doctor?.doctor?.health, u = (l?.dbSizeBytes ?? 0) + (l?.walSizeBytes ?? 0), h = Number(l?.reclaimableBytes ?? 0), g = Number(l?.reclaimablePct ?? 0), p = h > 0 && (h >= 65536 || g >= 10), y = t.stats?.stats?.breakdown, S = y?.cliFilters ?? 0, f = y?.dedups ?? 0, v = t.cutoffBytes === 0 ? o(e, "gateReadDisabled") : o(e, "gateReadEnabled", {
+    size: G(t.cutoffBytes),
+    lines: ea(t.cutoffBytes),
+    noise: "16 KB",
+    review: "128 KB"
+  }), _ = t.maintenanceStatus === "running" ? o(e, "vacuumingBtn") : t.maintenanceStatus === "deferred" ? o(e, "vacuumDeferredBtn") : t.maintenanceStatus === "ok" ? t.maintenanceReclaimedBytes > 0 ? o(e, "vacuumFreedBtn", { size: G(t.maintenanceReclaimedBytes) }) : o(e, "vacuumOkBtn") : o(e, "vacuumBtn");
+  return /* @__PURE__ */ a(
+    "details",
+    {
+      id: "gates-health-accordion",
+      "data-band": "health",
+      class: "card accordion-band",
+      open: !0,
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("summary", { class: "accordion-summary", children: [
+          /* @__PURE__ */ a("span", { class: "accordion-left", children: [
+            /* @__PURE__ */ a("svg", { class: "accordion-chevron", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M9 5l7 7-7 7" }) }),
+            /* @__PURE__ */ a("h2", { class: "card-title", children: o(e, "gatesHealthTitle") })
+          ] }),
+          /* @__PURE__ */ a("span", { class: "accordion-right", children: /* @__PURE__ */ a(
+            "span",
+            {
+              id: "doctor-status",
+              class: `badge ${r ? "is-ok" : t.doctor ? "is-danger" : ""}`,
+              children: t.doctor ? o(e, r ? "statusHealthy" : "diagCheckFailed") : "--"
+            }
+          ) })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "accordion-body", children: [
+          /* @__PURE__ */ a("div", { class: "card-head", children: [
+            /* @__PURE__ */ a("span", { class: "card-title", children: o(e, "gatesTitle") }),
+            /* @__PURE__ */ a("div", { class: "card-actions", children: [
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "toggle-cli-filter-btn",
+                  type: "button",
+                  class: `toggle-chip ${t.cliFilterEnabled ? "is-on" : ""}`,
+                  "data-enabled": t.cliFilterEnabled ? "1" : "0",
+                  "aria-pressed": t.cliFilterEnabled,
+                  title: o(e, "cliFilterTip"),
+                  onClick: () => void n.toggleCliFilter(),
+                  children: [
+                    o(e, "cliFilterLabel"),
+                    s,
+                    o(e, t.cliFilterEnabled ? "stateOn" : "stateOff")
+                  ]
+                }
+              ),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "toggle-read-dedup-btn",
+                  type: "button",
+                  class: `toggle-chip ${t.readDedupEnabled ? "is-on" : ""}`,
+                  "data-enabled": t.readDedupEnabled ? "1" : "0",
+                  "aria-pressed": t.readDedupEnabled,
+                  title: o(e, "readDedupTip"),
+                  onClick: () => void n.toggleReadDedup(),
+                  children: [
+                    o(e, "readDedupLabel"),
+                    s,
+                    o(e, t.readDedupEnabled ? "stateOn" : "stateOff")
+                  ]
+                }
+              )
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "gate-list", children: [
+            /* @__PURE__ */ a("div", { class: "gate-item", title: o(e, "gateReadTip"), children: [
+              /* @__PURE__ */ a("span", { class: "gate-bullet", "aria-hidden": "true" }),
+              /* @__PURE__ */ a("div", { children: [
+                /* @__PURE__ */ a("span", { class: "gate-name", children: "PreToolUse (read_file):" }),
+                /* @__PURE__ */ a("span", { id: "gate-read-cutoff", children: v })
+              ] })
+            ] }),
+            /* @__PURE__ */ a("div", { class: "gate-item", title: o(e, "gateCmdTip"), children: [
+              /* @__PURE__ */ a("span", { class: "gate-bullet", "aria-hidden": "true" }),
+              /* @__PURE__ */ a("div", { children: [
+                /* @__PURE__ */ a("span", { class: "gate-name", children: "PreToolUse (run_command):" }),
+                /* @__PURE__ */ a("span", { children: [
+                  o(e, "gateCmdLead"),
+                  /* @__PURE__ */ a("code", { children: "git" }),
+                  o(e, "gateCmdMid"),
+                  /* @__PURE__ */ a("code", { children: "cat" }),
+                  o(e, "gateCmdOr"),
+                  /* @__PURE__ */ a("code", { children: "Get-Content" })
+                ] })
+              ] })
+            ] }),
+            /* @__PURE__ */ a("div", { class: "gate-item", title: o(e, "gateLifecycleTip"), children: [
+              /* @__PURE__ */ a("span", { class: "gate-bullet", "aria-hidden": "true" }),
+              /* @__PURE__ */ a("div", { children: [
+                /* @__PURE__ */ a("span", { class: "gate-name", children: "SessionStart / PostToolUse / PreInvocation:" }),
+                /* @__PURE__ */ a("span", { children: o(e, "gateLifecycleDesc") })
+              ] })
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "health-divider", children: [
+            /* @__PURE__ */ a("div", { class: "card-head", children: [
+              /* @__PURE__ */ a("span", { class: "card-title", children: o(e, "healthTitle") }),
+              /* @__PURE__ */ a("div", { class: "card-actions", children: [
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "vacuum-only-btn",
+                    type: "button",
+                    class: `btn btn-ghost btn-sm ${p ? "" : "hidden"}`,
+                    title: o(e, "vacuumOnlyTip"),
+                    disabled: t.maintenanceStatus === "running",
+                    onClick: () => void n.runMaintenance("optimize"),
+                    children: o(e, "vacuumOnlyBtn")
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "vacuum-btn",
+                    type: "button",
+                    class: "btn btn-ghost btn-sm",
+                    title: o(e, "vacuumTip"),
+                    disabled: t.maintenanceStatus === "running",
+                    onClick: () => void n.runMaintenance("vacuum"),
+                    children: _
+                  }
+                )
+              ] })
+            ] }),
+            /* @__PURE__ */ a("div", { class: "metrics-grid", children: [
+              /* @__PURE__ */ a("div", { class: "metric-tile", title: o(e, "healthStorageTip"), children: [
+                /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(e, "healthStorage") }),
+                /* @__PURE__ */ a("span", { id: "db-size-label", class: "metric-tile-val tabular", children: u > 0 ? G(u) : "SQLite (WAL)" }),
+                p && /* @__PURE__ */ a("span", { id: "db-reclaimable-sub", class: "metric-tile-desc tabular", children: o(e, "storageReclaimableFmt", {
+                  size: G(h),
+                  pct: Math.round(g)
+                }) })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "metric-tile", title: o(e, "healthSearchTip"), children: [
+                /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(e, "healthSearch") }),
+                /* @__PURE__ */ a("span", { class: "metric-tile-val", children: o(e, "healthSearchValue") })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "metric-tile", title: o(e, "healthCapTip"), children: [
+                /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(e, "healthCap") }),
+                /* @__PURE__ */ a("span", { id: "sandbox-cap", class: "metric-tile-val tabular", children: o(e, "capFormat", { size: "7.9 KB" }) })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "metric-tile", title: o(e, "healthCliDedupTip"), children: [
+                /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(e, "healthCliDedup") }),
+                /* @__PURE__ */ a("span", { id: "cli-dedup-counts", class: "metric-tile-val tabular", children: [
+                  S,
+                  " / ",
+                  f
+                ] })
+              ] })
+            ] })
+          ] })
+        ] })
+      ]
+    }
+  );
+}
+function na() {
+  return /* @__PURE__ */ a("svg", { width: "13", height: "13", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ a(
     "path",
     {
       d: "M8 1.5l1.6 4.4L14 7.5l-4.4 1.6L8 13.5l-1.6-4.4L2 7.5l4.4-1.6L8 1.5z",
@@ -1198,8 +2186,8 @@ function sa() {
     }
   ) });
 }
-function Ge() {
-  return /* @__PURE__ */ n("svg", { width: "13", height: "13", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ n(
+function bt() {
+  return /* @__PURE__ */ a("svg", { width: "13", height: "13", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ a(
     "path",
     {
       d: "M13.2 8a5.2 5.2 0 1 1-1.4-3.55M13.5 2.5v2.6h-2.6",
@@ -1210,9 +2198,9 @@ function Ge() {
     }
   ) });
 }
-function la() {
-  return /* @__PURE__ */ n("svg", { width: "13", height: "13", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: [
-    /* @__PURE__ */ n(
+function aa() {
+  return /* @__PURE__ */ a("svg", { width: "13", height: "13", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: [
+    /* @__PURE__ */ a(
       "path",
       {
         d: "M8 2a6 6 0 1 0 0 12c.9 0 1.4-.5 1.4-1.2 0-.4-.2-.8-.4-1.1-.2-.3-.1-.7.3-.9.5-.2 1.2-.2 2-.2A2.7 2.7 0 0 0 14 7.9 6 6 0 0 0 8 2z",
@@ -1220,13 +2208,13 @@ function la() {
         "stroke-width": "1.3"
       }
     ),
-    /* @__PURE__ */ n("circle", { cx: "5.2", cy: "6.6", r: "0.9", fill: "currentColor" }),
-    /* @__PURE__ */ n("circle", { cx: "8.2", cy: "5", r: "0.9", fill: "currentColor" }),
-    /* @__PURE__ */ n("circle", { cx: "11", cy: "6.8", r: "0.9", fill: "currentColor" })
+    /* @__PURE__ */ a("circle", { cx: "5.2", cy: "6.6", r: "0.9", fill: "currentColor" }),
+    /* @__PURE__ */ a("circle", { cx: "8.2", cy: "5", r: "0.9", fill: "currentColor" }),
+    /* @__PURE__ */ a("circle", { cx: "11", cy: "6.8", r: "0.9", fill: "currentColor" })
   ] });
 }
-function ca() {
-  return /* @__PURE__ */ n("svg", { width: "12", height: "12", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ n(
+function oa() {
+  return /* @__PURE__ */ a("svg", { width: "12", height: "12", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ a(
     "path",
     {
       d: "M8 1.7l1.95 3.95 4.35.63-3.15 3.07.74 4.34L8 11.64l-3.89 2.05.74-4.34L1.7 6.28l4.35-.63L8 1.7z",
@@ -1236,14 +2224,14 @@ function ca() {
     }
   ) });
 }
-function da() {
-  return /* @__PURE__ */ n("svg", { width: "12", height: "12", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: [
-    /* @__PURE__ */ n("rect", { x: "2", y: "3", width: "12", height: "10", rx: "2", stroke: "currentColor", "stroke-width": "1.3" }),
-    /* @__PURE__ */ n("path", { d: "M2 6h12", stroke: "currentColor", "stroke-width": "1.3" })
+function ia() {
+  return /* @__PURE__ */ a("svg", { width: "12", height: "12", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: [
+    /* @__PURE__ */ a("rect", { x: "2", y: "3", width: "12", height: "10", rx: "2", stroke: "currentColor", "stroke-width": "1.3" }),
+    /* @__PURE__ */ a("path", { d: "M2 6h12", stroke: "currentColor", "stroke-width": "1.3" })
   ] });
 }
-function lt() {
-  return /* @__PURE__ */ n("svg", { width: "12", height: "12", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ n(
+function Ut() {
+  return /* @__PURE__ */ a("svg", { width: "12", height: "12", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ a(
     "path",
     {
       d: "M4 4l8 8M12 4l-8 8",
@@ -1253,7 +2241,7 @@ function lt() {
     }
   ) });
 }
-const ct = [
+const Gt = [
   { key: "thinking", label: "Thinking" },
   { key: "file_reads", label: "Files" },
   { key: "tool_results", label: "Tools" },
@@ -1262,393 +2250,480 @@ const ct = [
   { key: "tool_calls", label: "Calls" },
   { key: "media", label: "Media" }
 ];
-function ua({ state: t, store: e }) {
-  const { locale: a } = t, o = t.cacheDiag, l = o, r = t.island, d = t.stats?.stats, p = r?.contextTokens ?? 0, f = r?.windowTokens ?? o?.modelProfile?.windowTokens ?? 2e5, u = typeof r?.contextPct == "number" ? r.contextPct : f > 0 ? p / f * 100 : 0, v = Math.max(0, Math.min(100, Math.round(u))), b = Math.max(v, Math.min(100, Math.round(l?.estimatedGhostPct ?? v))), s = r?.watermark ?? o?.watermark ?? "ok", h = s === "critical", k = s === "high", S = h ? "is-critical" : k ? "is-warn" : "", w = Math.round(f * 0.7 / 1e3), C = Math.round(f * 0.9 / 1e3), _ = h ? i(a, "wmCritical", { k: C }) : k ? i(a, "wmHigh", { k: w }) : i(a, "wmOk"), m = r?.ttlMaxSec ?? o?.cacheTtlSec ?? 300, E = r?.ttlRemainingSec ?? o?.estimatedTtlSec ?? 0, P = !!r?.isBusy, A = E > m * 0.4 ? "hot" : E > 0 ? "warm" : "cold", $ = m > 0 ? Math.max(0, Math.min(100, Math.round(E / m * 100))) : 0, x = l?.idleSec ?? 0, K = P ? i(a, "ttlActiveBadge") : E > 0 ? i(a, "ttlLeftBadge", { rem: G(E) }) : x > 0 ? i(a, "ttlExpiredBadge", { idle: G(x) }) : i(a, "ttlColdBadge"), y = P ? i(a, "ttlActiveBar") : E > 0 ? E < 60 ? i(a, "ttlExpiringBar", { rem: G(E), total: G(m) }) : i(a, "ttlWarmBar", { rem: G(E), total: G(m) }) : x > 0 ? i(a, "ttlExpiredBar", { total: G(m), idle: G(x) }) : `0s / ${G(m)}`, L = d?.tokensKeptOut ?? 0, c = Math.round(d?.savingsPercent ?? 0), g = d?.keptOutBytes ?? 0, M = typeof l?.cacheHitRatePct == "number" ? `${Math.round(l.cacheHitRatePct)}%` : "--", ee = l?.bustCount ?? 0, Se = l?.rePrefillWasteTokens ? W(l.rePrefillWasteTokens) : "0", Ee = v > 0 ? i(a, "ctxSynthActive", {
-    pct: v,
-    tok: W(L),
-    rate: `${c}%`
-  }) : i(a, "ctxSynthIdle", {
-    tok: W(L),
-    rate: `${c}%`
-  }), H = t.resume?.sessionCheckpoint?.lastTest ?? t.resume?.sessionCheckpoint?.lastBuild ?? null, I = H && (!H.ok || H.outcome === "fail" || H.outcome === "timeout") ? H : null;
-  let Y = "", J = i(a, "guidanceNoCheck");
-  if (h)
-    Y = "is-danger", J = i(a, "guidanceCritical");
-  else if (H) {
-    const T = H.checkKey || H.ruleId || H.command || "check";
-    H.outcome === "pass" || H.ok ? (Y = "is-ok", J = i(a, "guidancePassNamed", { name: T })) : H.outcome === "timeout" ? (Y = "is-warn", J = i(a, "guidanceTimeout")) : (Y = "is-danger", J = i(a, "guidanceFailSingleCheck", {
-      name: T
+function ra({ state: t, store: n }) {
+  const { locale: e } = t, r = t.cacheDiag, s = r, l = t.island, u = t.stats?.stats, h = l?.contextTokens ?? 0, g = l?.windowTokens ?? r?.modelProfile?.windowTokens ?? 2e5, p = typeof l?.contextPct == "number" ? l.contextPct : g > 0 ? h / g * 100 : 0, y = Math.max(0, Math.min(100, Math.round(p))), S = Math.max(y, Math.min(100, Math.round(s?.estimatedGhostPct ?? y))), f = l?.watermark ?? r?.watermark ?? "ok", v = f === "critical", _ = f === "high", E = v ? "is-critical" : _ ? "is-warn" : "", c = Math.round(g * 0.7 / 1e3), x = Math.round(g * 0.9 / 1e3), T = v ? o(e, "wmCritical", { k: x }) : _ ? o(e, "wmHigh", { k: c }) : o(e, "wmOk"), O = l?.ttlMaxSec ?? r?.cacheTtlSec ?? 300, M = l?.ttlRemainingSec ?? r?.estimatedTtlSec ?? 0, N = !!l?.isBusy, P = M > O * 0.4 ? "hot" : M > 0 ? "warm" : "cold", K = O > 0 ? Math.max(0, Math.min(100, Math.round(M / O * 100))) : 0, H = s?.idleSec ?? 0, I = N ? o(e, "ttlActiveBadge") : M > 0 ? o(e, "ttlLeftBadge", { rem: X(M) }) : H > 0 ? o(e, "ttlExpiredBadge", { idle: X(H) }) : o(e, "ttlColdBadge"), k = N ? o(e, "ttlActiveBar") : M > 0 ? M < 60 ? o(e, "ttlExpiringBar", { rem: X(M), total: X(O) }) : o(e, "ttlWarmBar", { rem: X(M), total: X(O) }) : H > 0 ? o(e, "ttlExpiredBar", { total: X(O), idle: X(H) }) : `0s / ${X(O)}`, w = u?.tokensKeptOut ?? 0, V = Math.round(u?.savingsPercent ?? 0), se = u?.keptOutBytes ?? 0, U = typeof s?.cacheHitRatePct == "number" ? `${Math.round(s.cacheHitRatePct)}%` : "--", he = s?.bustCount ?? 0, ee = s?.rePrefillWasteTokens ? ie(s.rePrefillWasteTokens) : "0", B = t.quota && "quota" in t.quota ? t.quota.quota : t.island?.quota, m = B?.gemini ?? B?.thirdParty ?? null, R = typeof m?.fiveHour?.remainingPct == "number" ? Math.max(0, Math.min(100, Math.round(m.fiveHour.remainingPct))) : null, ne = typeof m?.weekly?.remainingPct == "number" ? Math.max(0, Math.min(100, Math.round(m.weekly.remainingPct))) : null, te = m?.fiveHour?.resetAtMs ?? 0, we = m?.weekly?.resetAtMs ?? 0, fe = R !== null || ne !== null, ae = (L) => L === null ? "ok" : L <= 15 ? "critical" : L <= 35 ? "warn" : "ok", Te = t.popoutQuickBusyKind ? o(e, "popoutHandoffBusy") : t.popoutQuickCopyStatus === "error" ? o(e, "copyFailedBtn") : t.popoutQuickCopyStatus === "prompt" ? o(e, "handoffPromptCopiedBtn") : t.popoutQuickCopyStatus === "compact" ? o(e, "handoffCompactCopiedBtn") : t.popoutQuickCopyStatus === "brief" ? o(e, "copiedBtn") : !t.island?.activeConversationId && !t.lockedConversationId ? o(e, "popoutHandoffNoTarget") : "", Ce = y > 0 ? o(e, "ctxSynthActive", {
+    pct: y,
+    tok: ie(w),
+    rate: `${V}%`
+  }) : o(e, "ctxSynthIdle", {
+    tok: ie(w),
+    rate: `${V}%`
+  }), Q = t.resume?.sessionCheckpoint?.lastTest ?? t.resume?.sessionCheckpoint?.lastBuild ?? null, j = Q && (!Q.ok || Q.outcome === "fail" || Q.outcome === "timeout") ? Q : null;
+  let me = "", le = o(e, "guidanceNoCheck");
+  if (v)
+    me = "is-danger", le = o(e, "guidanceCritical");
+  else if (Q) {
+    const L = Q.checkKey || Q.ruleId || Q.command || "check";
+    Q.outcome === "pass" || Q.ok ? (me = "is-ok", le = o(e, "guidancePassNamed", { name: L })) : Q.outcome === "timeout" ? (me = "is-warn", le = o(e, "guidanceTimeout")) : (me = "is-danger", le = o(e, "guidanceFailSingleCheck", {
+      name: L
     }));
   }
-  const N = l?.recentTurns ?? [], q = l?.compositionBreakdown ?? {}, te = Object.values(q).reduce(
-    (T, F) => T + Number(F || 0),
+  const ge = s?.recentTurns ?? [], ve = s?.compositionBreakdown ?? {}, Pe = Object.values(ve).reduce(
+    (L, Y) => L + Number(Y || 0),
     0
-  ), oe = A === "cold" ? i(a, "handoffWarmthCold") : A === "hot" || A === "warm" ? i(a, "handoffWarmthWarm") : i(a, "handoffWarmthDefault"), ie = t.handoffCopyStatus === "brief" ? i(a, "copiedBtn") : t.handoffCopyStatus === "error" ? i(a, "copyFailedBtn") : i(a, "copyBriefBtn"), re = t.handoffCopyStatus === "prompt" ? i(a, "handoffPromptCopiedBtn") : i(a, "copyPromptBtn"), se = t.handoffCopyStatus === "compact" ? i(a, "handoffCompactCopiedBtn") : i(a, "copyCompactBtn");
-  return /* @__PURE__ */ n(
+  ), z = P === "cold" ? o(e, "handoffWarmthCold") : P === "hot" || P === "warm" ? o(e, "handoffWarmthWarm") : o(e, "handoffWarmthDefault"), Ze = t.handoffCopyStatus === "brief" ? o(e, "copiedBtn") : t.handoffCopyStatus === "error" ? o(e, "copyFailedBtn") : o(e, "copyBriefBtn"), _e = t.handoffCopyStatus === "prompt" ? o(e, "handoffPromptCopiedBtn") : o(e, "copyPromptBtn"), Se = t.handoffCopyStatus === "compact" ? o(e, "handoffCompactCopiedBtn") : o(e, "copyCompactBtn");
+  return /* @__PURE__ */ a(
     "section",
     {
       id: "kv-cache-card",
       "data-band": "ctx",
-      class: `card ${S}`,
+      class: `card ${E}`,
       "aria-labelledby": "kv-card-heading",
       children: [
-        /* @__PURE__ */ n("div", { class: "card-head", children: [
-          /* @__PURE__ */ n("div", { class: "card-title-group", children: /* @__PURE__ */ n("h2", { id: "kv-card-heading", class: "card-title", children: i(a, "kvCardTitle") }) }),
-          /* @__PURE__ */ n("div", { class: "card-actions", children: [
-            /* @__PURE__ */ n("label", { class: "badge", title: i(a, "kvGlobalKeepaliveTip"), "data-popout-hide": "true", children: [
-              /* @__PURE__ */ n("span", { children: i(a, "kvGlobalKeepaliveLabel") }),
-              /* @__PURE__ */ n(
+        /* @__PURE__ */ a("div", { class: "card-head", children: [
+          /* @__PURE__ */ a("div", { class: "card-title-group", children: /* @__PURE__ */ a("h2", { id: "kv-card-heading", class: "card-title", children: o(e, "kvCardTitle") }) }),
+          /* @__PURE__ */ a("div", { class: "card-actions", children: [
+            /* @__PURE__ */ a("label", { class: "badge", title: o(e, "kvGlobalKeepaliveTip"), "data-popout-hide": "true", children: [
+              /* @__PURE__ */ a("span", { children: o(e, "kvGlobalKeepaliveLabel") }),
+              /* @__PURE__ */ a(
                 "select",
                 {
                   id: "kv-global-keepalive-select",
                   class: "kv-handoff-select",
                   value: String(t.globalKeepaliveMax),
-                  title: i(a, "kvGlobalKeepaliveMaxTip"),
-                  onChange: (T) => void e.setGlobalKeepalive(Number(T.target.value || 0)),
-                  children: [0, 1, 3, 5, 10, 20].map((T) => /* @__PURE__ */ n("option", { value: String(T), children: T === 0 ? i(a, "stateOff") : `${T}×` }, T))
+                  title: o(e, "kvGlobalKeepaliveMaxTip"),
+                  onChange: (L) => void n.setGlobalKeepalive(Number(L.target.value || 0)),
+                  children: [0, 1, 3, 5, 10, 20].map((L) => /* @__PURE__ */ a("option", { value: String(L), children: L === 0 ? o(e, "stateOff") : `${L}×` }, L))
                 }
               )
             ] }),
-            /* @__PURE__ */ n(
+            /* @__PURE__ */ a(
               "button",
               {
                 id: "kv-ttl-notify-btn",
                 type: "button",
                 class: `toggle-chip ${t.ttlNotifyEnabled ? "is-on" : ""}`,
                 "aria-pressed": t.ttlNotifyEnabled,
-                title: i(a, "kvTtlNotifyTip"),
-                onClick: () => void e.toggleTtlNotify(),
+                title: o(e, "kvTtlNotifyTip"),
+                onClick: () => void n.toggleTtlNotify(),
                 "data-popout-hide": "true",
                 children: [
-                  i(a, "kvTtlNotifyLabel"),
+                  o(e, "kvTtlNotifyLabel"),
                   ":",
                   " ",
-                  i(a, t.ttlNotifyEnabled ? "stateOn" : "stateOff")
+                  o(e, t.ttlNotifyEnabled ? "stateOn" : "stateOff")
                 ]
               }
             ),
-            /* @__PURE__ */ n(
+            /* @__PURE__ */ a(
               "button",
               {
                 id: "kv-handoff-btn",
                 type: "button",
-                class: "btn btn-sm btn-primary",
+                class: "btn btn-sm",
                 "aria-expanded": t.handoffOpen,
-                title: i(a, "handoffTipDefault"),
-                onClick: () => void e.toggleHandoffDrawer(),
+                title: o(e, "handoffTipDefault"),
+                onClick: () => void n.toggleHandoffDrawer(),
                 children: [
-                  /* @__PURE__ */ n(sa, {}),
-                  /* @__PURE__ */ n("span", { children: i(a, "handoffBrief") })
+                  /* @__PURE__ */ a(na, {}),
+                  /* @__PURE__ */ a("span", { children: o(e, "handoffBrief") })
                 ]
               }
             )
           ] })
         ] }),
-        /* @__PURE__ */ n("div", { class: `kv-spotlight ${S}`, children: [
-          /* @__PURE__ */ n("div", { class: "kv-spotlight-top", children: [
-            /* @__PURE__ */ n("div", { class: "kv-spotlight-metric", children: [
-              /* @__PURE__ */ n("span", { class: "kv-spotlight-label", children: i(a, "kpiContext") }),
-              /* @__PURE__ */ n("span", { id: "kv-ctx-tokens", class: "kv-hero-tokens tabular", children: [
-                W(p),
+        /* @__PURE__ */ a("div", { class: `kv-spotlight ${E}`, children: [
+          /* @__PURE__ */ a("div", { class: "kv-spotlight-top", children: [
+            /* @__PURE__ */ a("div", { class: "kv-spotlight-metric", children: [
+              /* @__PURE__ */ a("span", { class: "kv-spotlight-label", children: o(e, "kpiContext") }),
+              /* @__PURE__ */ a("span", { id: "kv-ctx-tokens", class: "kv-hero-tokens tabular", children: [
+                ie(h),
                 " / ",
-                W(f)
+                ie(g)
               ] }),
-              /* @__PURE__ */ n("span", { id: "kv-ctx-pct", class: "kv-ctx-pct tabular", children: [
-                v,
+              /* @__PURE__ */ a("span", { id: "kv-ctx-pct", class: "kv-ctx-pct tabular", children: [
+                y,
                 "%"
               ] })
             ] }),
-            /* @__PURE__ */ n("div", { class: "kv-badges-row", children: [
-              /* @__PURE__ */ n(
+            /* @__PURE__ */ a("div", { class: "kv-badges-row", children: [
+              /* @__PURE__ */ a(
                 "span",
                 {
                   id: "kv-watermark-badge",
-                  class: `badge ${h ? "is-danger" : k ? "is-warn" : "is-ok"}`,
-                  children: _
+                  class: `badge ${v ? "is-danger" : _ ? "is-warn" : "is-ok"}`,
+                  children: T
                 }
               ),
-              l?.model && /* @__PURE__ */ n("span", { id: "kv-model-badge", class: "badge", children: l.model }),
-              /* @__PURE__ */ n(
+              s?.model && /* @__PURE__ */ a("span", { id: "kv-model-badge", class: "badge", children: s.model }),
+              /* @__PURE__ */ a(
                 "span",
                 {
                   id: "kv-temp-badge",
-                  class: `badge ${A === "hot" ? "is-ok" : A === "warm" ? "is-warn" : ""}`,
-                  children: i(
-                    a,
-                    A === "hot" ? "tempHot" : A === "warm" ? "tempWarm" : "tempCold"
+                  class: `badge ${P === "hot" ? "is-ok" : P === "warm" ? "is-warn" : ""}`,
+                  children: o(
+                    e,
+                    P === "hot" ? "tempHot" : P === "warm" ? "tempWarm" : "tempCold"
                   )
                 }
               ),
-              /* @__PURE__ */ n("span", { id: "kv-ttl-badge", class: "badge tabular", children: K })
+              /* @__PURE__ */ a("span", { id: "kv-ttl-badge", class: "badge tabular", children: I })
             ] })
           ] }),
-          /* @__PURE__ */ n("div", { class: "kv-dual-track", role: "progressbar", "aria-valuenow": v, "aria-valuemin": 0, "aria-valuemax": 100, children: [
-            /* @__PURE__ */ n("div", { class: "kv-track-ghost", style: { width: `${b}%` } }),
-            /* @__PURE__ */ n(
+          /* @__PURE__ */ a("div", { class: "kv-dual-track", role: "progressbar", "aria-valuenow": y, "aria-valuemin": 0, "aria-valuemax": 100, children: [
+            /* @__PURE__ */ a("div", { class: "kv-track-ghost", style: { width: `${S}%` } }),
+            /* @__PURE__ */ a(
               "div",
               {
-                class: `kv-track-fill ${S}`,
-                style: { width: `${v}%` }
+                class: `kv-track-fill ${E}`,
+                style: { width: `${y}%` }
               }
             )
           ] }),
-          /* @__PURE__ */ n("div", { class: "kv-synth-note", children: Ee })
+          /* @__PURE__ */ a("div", { class: "kv-synth-note", children: Ce })
         ] }),
-        /* @__PURE__ */ n("div", { id: "kv-guidance-bar", class: `kv-guidance-bar ${Y}`, "data-popout-hide": "true", children: [
-          /* @__PURE__ */ n("span", { children: J }),
-          /* @__PURE__ */ n("div", { class: "card-actions", children: [
-            I && /* @__PURE__ */ n(
+        /* @__PURE__ */ a("div", { id: "kv-guidance-bar", class: `kv-guidance-bar ${me}`, "data-popout-hide": "true", children: [
+          /* @__PURE__ */ a("span", { children: le }),
+          /* @__PURE__ */ a("div", { class: "card-actions", children: [
+            j && /* @__PURE__ */ a(
               "button",
               {
                 id: "kv-guidance-error-btn",
                 type: "button",
                 class: "btn btn-sm",
-                onClick: () => e.setErrorViewerOpen(!t.errorViewerOpen),
-                children: i(a, t.errorViewerOpen ? "guidanceHideErrorBtn" : "guidanceViewErrorBtn")
+                onClick: () => n.setErrorViewerOpen(!t.errorViewerOpen),
+                children: o(e, t.errorViewerOpen ? "guidanceHideErrorBtn" : "guidanceViewErrorBtn")
               }
             ),
-            h && /* @__PURE__ */ n(
+            v && /* @__PURE__ */ a(
               "button",
               {
                 type: "button",
                 class: "btn btn-sm btn-warn",
-                onClick: () => void e.toggleHandoffDrawer(),
-                children: i(a, "guidanceCopyHandoffBtn")
+                onClick: () => void n.toggleHandoffDrawer(),
+                children: o(e, "guidanceCopyHandoffBtn")
               }
             )
           ] })
         ] }),
-        t.errorViewerOpen && I && /* @__PURE__ */ n("div", { id: "kv-error-viewer", class: "kv-error-viewer", children: [
-          /* @__PURE__ */ n("div", { class: "kv-handoff-header", children: [
-            /* @__PURE__ */ n("div", { class: "kv-badges-row", children: [
-              /* @__PURE__ */ n("span", { class: "badge is-danger", children: i(a, "errorBadgeLatest") }),
-              (I.checkKey || I.command) && /* @__PURE__ */ n("span", { class: "badge", children: I.checkKey || I.command }),
-              typeof I.exitCode == "number" && /* @__PURE__ */ n("span", { class: "badge tabular", children: i(a, "errorMetaExit", { code: I.exitCode }) })
+        t.errorViewerOpen && j && /* @__PURE__ */ a("div", { id: "kv-error-viewer", class: "kv-error-viewer", children: [
+          /* @__PURE__ */ a("div", { class: "kv-handoff-header", children: [
+            /* @__PURE__ */ a("div", { class: "kv-badges-row", children: [
+              /* @__PURE__ */ a("span", { class: "badge is-danger", children: o(e, "errorBadgeLatest") }),
+              (j.checkKey || j.command) && /* @__PURE__ */ a("span", { class: "badge", children: j.checkKey || j.command }),
+              typeof j.exitCode == "number" && /* @__PURE__ */ a("span", { class: "badge tabular", children: o(e, "errorMetaExit", { code: j.exitCode }) })
             ] }),
-            /* @__PURE__ */ n(
+            /* @__PURE__ */ a(
               "button",
               {
                 id: "kv-error-close-btn",
                 type: "button",
                 class: "btn btn-sm btn-ghost",
-                title: i(a, "errorViewerCloseTip"),
-                onClick: () => e.setErrorViewerOpen(!1),
-                children: /* @__PURE__ */ n(lt, {})
+                title: o(e, "errorViewerCloseTip"),
+                onClick: () => n.setErrorViewerOpen(!1),
+                children: /* @__PURE__ */ a(Ut, {})
               }
             )
           ] }),
-          /* @__PURE__ */ n("pre", { class: "kv-error-excerpt", children: I.failureExcerpt?.trim() || I.summary?.trim() || (typeof I.exitCode == "number" ? i(a, "errorViewerNoExcerpt", { code: I.exitCode }) : i(a, "errorViewerNoExcerptNoCode")) })
+          /* @__PURE__ */ a("pre", { class: "kv-error-excerpt", children: j.failureExcerpt?.trim() || j.summary?.trim() || (typeof j.exitCode == "number" ? o(e, "errorViewerNoExcerpt", { code: j.exitCode }) : o(e, "errorViewerNoExcerptNoCode")) })
         ] }),
-        /* @__PURE__ */ n(
+        /* @__PURE__ */ a(
           "div",
           {
             id: "kv-handoff-drawer",
             class: `kv-handoff-drawer ${t.handoffOpen ? "" : "hidden"}`,
             children: [
-              /* @__PURE__ */ n("div", { class: "kv-handoff-header", children: [
-                /* @__PURE__ */ n("div", { class: "kv-badges-row", children: [
-                  /* @__PURE__ */ n("strong", { children: i(a, "handoffBrief") }),
-                  t.handoffBrief?.truncated && /* @__PURE__ */ n("span", { class: "badge is-warn", children: i(a, "handoffTruncated") })
+              /* @__PURE__ */ a("div", { class: "kv-handoff-header", children: [
+                /* @__PURE__ */ a("div", { class: "kv-badges-row", children: [
+                  /* @__PURE__ */ a("strong", { children: o(e, "handoffBrief") }),
+                  t.handoffBrief?.truncated && /* @__PURE__ */ a("span", { class: "badge is-warn", children: o(e, "handoffTruncated") })
                 ] }),
-                /* @__PURE__ */ n("div", { class: "card-actions", children: [
-                  /* @__PURE__ */ n(
+                /* @__PURE__ */ a("div", { class: "card-actions", children: [
+                  /* @__PURE__ */ a(
                     "button",
                     {
                       id: "kv-handoff-refresh-btn",
                       type: "button",
                       class: "btn btn-sm",
                       disabled: t.handoffLoading,
-                      title: i(a, "handoffRefreshTip"),
-                      onClick: () => void e.loadHandoffBrief(),
+                      title: o(e, "handoffRefreshTip"),
+                      onClick: () => void n.loadHandoffBrief(),
                       children: [
-                        /* @__PURE__ */ n(Ge, {}),
-                        /* @__PURE__ */ n("span", { children: i(a, "refreshBtn") })
+                        /* @__PURE__ */ a(bt, {}),
+                        /* @__PURE__ */ a("span", { children: o(e, "refreshBtn") })
                       ]
                     }
                   ),
-                  /* @__PURE__ */ n(
+                  /* @__PURE__ */ a(
                     "button",
                     {
                       id: "kv-handoff-close-btn",
                       type: "button",
                       class: "btn btn-sm btn-ghost",
-                      title: i(a, "handoffCloseTip"),
-                      onClick: () => e.closeHandoffDrawer(),
-                      children: /* @__PURE__ */ n(lt, {})
+                      title: o(e, "handoffCloseTip"),
+                      onClick: () => n.closeHandoffDrawer(),
+                      children: /* @__PURE__ */ a(Ut, {})
                     }
                   )
                 ] })
               ] }),
-              /* @__PURE__ */ n("div", { class: "kv-handoff-warmth", children: oe }),
-              /* @__PURE__ */ n("div", { class: "kv-handoff-controls", children: [
-                /* @__PURE__ */ n("label", { for: "kv-handoff-greeting", children: i(a, "handoffGreetingLabel") }),
-                /* @__PURE__ */ n(
+              /* @__PURE__ */ a("div", { class: "kv-handoff-warmth", children: z }),
+              /* @__PURE__ */ a("div", { class: "kv-handoff-controls", children: [
+                /* @__PURE__ */ a("label", { for: "kv-handoff-greeting", children: o(e, "handoffGreetingLabel") }),
+                /* @__PURE__ */ a(
                   "select",
                   {
                     id: "kv-handoff-greeting",
                     class: "kv-handoff-select",
                     value: t.handoffGreeting.mode,
-                    title: i(a, "handoffGreetingTip"),
-                    onChange: (T) => e.setHandoffGreetingMode(
-                      T.target.value
+                    title: o(e, "handoffGreetingTip"),
+                    onChange: (L) => n.setHandoffGreetingMode(
+                      L.target.value
                     ),
                     children: [
-                      /* @__PURE__ */ n("option", { value: "baby", children: i(a, "handoffGreetingBaby") }),
-                      /* @__PURE__ */ n("option", { value: "partner", children: i(a, "handoffGreetingPartner") }),
-                      /* @__PURE__ */ n("option", { value: "wingman", children: i(a, "handoffGreetingWingman") }),
-                      /* @__PURE__ */ n("option", { value: "none", children: i(a, "handoffGreetingNone") }),
-                      /* @__PURE__ */ n("option", { value: "custom", children: i(a, "handoffGreetingCustom") })
+                      /* @__PURE__ */ a("option", { value: "baby", children: o(e, "handoffGreetingBaby") }),
+                      /* @__PURE__ */ a("option", { value: "partner", children: o(e, "handoffGreetingPartner") }),
+                      /* @__PURE__ */ a("option", { value: "wingman", children: o(e, "handoffGreetingWingman") }),
+                      /* @__PURE__ */ a("option", { value: "none", children: o(e, "handoffGreetingNone") }),
+                      /* @__PURE__ */ a("option", { value: "custom", children: o(e, "handoffGreetingCustom") })
                     ]
                   }
                 ),
-                t.handoffGreeting.mode === "custom" && /* @__PURE__ */ n(
+                t.handoffGreeting.mode === "custom" && /* @__PURE__ */ a(
                   "input",
                   {
                     id: "kv-handoff-greeting-custom",
                     type: "text",
                     class: "kv-handoff-input",
                     maxLength: 24,
-                    placeholder: i(a, "handoffGreetingCustomPlaceholder"),
-                    title: i(a, "handoffGreetingCustomTip"),
+                    placeholder: o(e, "handoffGreetingCustomPlaceholder"),
+                    title: o(e, "handoffGreetingCustomTip"),
                     value: t.handoffGreeting.custom,
-                    onInput: (T) => e.setHandoffGreetingCustom(T.target.value)
+                    onInput: (L) => n.setHandoffGreetingCustom(L.target.value)
                   }
                 ),
-                /* @__PURE__ */ n(
+                /* @__PURE__ */ a(
                   "button",
                   {
                     id: "kv-handoff-copy-btn",
                     type: "button",
                     class: "btn btn-sm btn-primary",
                     disabled: !t.handoffBrief?.markdown,
-                    title: i(a, "handoffCopyTip"),
-                    onClick: () => void e.copyHandoffBrief(),
-                    children: ie
+                    title: o(e, "handoffCopyTip"),
+                    onClick: () => void n.copyHandoffBrief(),
+                    children: Ze
                   }
                 ),
-                /* @__PURE__ */ n(
+                /* @__PURE__ */ a(
                   "button",
                   {
                     id: "kv-handoff-copy-prompt-btn",
                     type: "button",
                     class: "btn btn-sm",
                     disabled: !t.handoffBrief,
-                    title: i(a, "handoffPromptTip"),
-                    onClick: () => void e.copyHandoffPrompt(),
-                    children: re
+                    title: o(e, "handoffPromptTip"),
+                    onClick: () => void n.copyHandoffPrompt(),
+                    children: _e
                   }
                 ),
-                /* @__PURE__ */ n(
+                /* @__PURE__ */ a(
                   "button",
                   {
                     id: "kv-handoff-copy-compact-btn",
                     type: "button",
                     class: "btn btn-sm",
                     disabled: !t.handoffBrief,
-                    title: i(a, "handoffCompactTip"),
-                    onClick: () => void e.copyCompactCommand(),
-                    children: se
+                    title: o(e, "handoffCompactTip"),
+                    onClick: () => void n.copyCompactCommand(),
+                    children: Se
                   }
                 )
               ] }),
-              /* @__PURE__ */ n("pre", { id: "kv-handoff-preview", class: "kv-handoff-preview", children: t.handoffLoading ? i(a, "handoffGeneratingBody") : t.handoffError ? i(a, "handoffFailBody", { msg: t.handoffError }) : t.handoffBrief?.markdown || i(a, "handoffPlaceholder") })
+              /* @__PURE__ */ a("pre", { id: "kv-handoff-preview", class: "kv-handoff-preview", children: t.handoffLoading ? o(e, "handoffGeneratingBody") : t.handoffError ? o(e, "handoffFailBody", { msg: t.handoffError }) : t.handoffBrief?.markdown || o(e, "handoffPlaceholder") })
             ]
           }
         ),
-        /* @__PURE__ */ n("div", { id: "kv-ttl-bar", class: "kv-ttl-box", children: [
-          /* @__PURE__ */ n("div", { class: "kv-ttl-head", children: [
-            /* @__PURE__ */ n("span", { children: [
-              /* @__PURE__ */ n("strong", { children: i(a, "ttlBarLabel") }),
+        /* @__PURE__ */ a("div", { id: "kv-ttl-bar", class: "kv-ttl-box", children: [
+          /* @__PURE__ */ a("div", { class: "kv-ttl-head", children: [
+            /* @__PURE__ */ a("span", { children: [
+              /* @__PURE__ */ a("strong", { children: o(e, "ttlBarLabel") }),
               " · ",
-              /* @__PURE__ */ n("span", { class: "tabular", children: y })
+              /* @__PURE__ */ a("span", { class: "tabular", children: k })
             ] }),
-            /* @__PURE__ */ n(
+            /* @__PURE__ */ a(
               "button",
               {
                 id: "kv-warm-now-btn",
                 type: "button",
                 class: "btn btn-sm",
                 disabled: t.warmPending,
-                onClick: () => void e.warmCacheNow(),
-                children: i(a, t.warmPending ? "kvWarmPendingBtn" : "kvWarmNowBtn")
+                onClick: () => void n.warmCacheNow(),
+                children: o(e, t.warmPending ? "kvWarmPendingBtn" : "kvWarmNowBtn")
               }
             )
           ] }),
-          /* @__PURE__ */ n("div", { class: "kv-ttl-track", children: /* @__PURE__ */ n(
+          /* @__PURE__ */ a("div", { class: "kv-ttl-track", children: /* @__PURE__ */ a(
             "div",
             {
-              class: `kv-ttl-fill ${E <= 0 ? "is-cold" : E < 60 ? "is-warn" : ""}`,
-              style: { width: `${$}%` }
+              class: `kv-ttl-fill ${M <= 0 ? "is-cold" : M < 60 ? "is-warn" : ""}`,
+              style: { width: `${K}%` }
             }
           ) })
         ] }),
-        /* @__PURE__ */ n("div", { class: "kv-kpi-grid", children: [
-          /* @__PURE__ */ n("div", { class: "kv-kpi-cell", children: [
-            /* @__PURE__ */ n("span", { class: "kv-kpi-label", children: i(a, "kpiCacheHit") }),
-            /* @__PURE__ */ n("span", { id: "kv-kpi-hit", class: "kv-kpi-value tabular", children: M }),
-            /* @__PURE__ */ n("span", { class: "kv-kpi-sub tabular", children: N.length > 0 ? `${N.length} turns` : i(a, "noTranscriptUsage") })
+        t.isPopoutWindow && t.popoutShowQuota && /* @__PURE__ */ a(
+          "button",
+          {
+            id: "popout-quota-strip",
+            type: "button",
+            class: `popout-quota-strip ${fe ? "" : "hidden"}`,
+            "aria-label": o(e, "quotaClickRefreshTip"),
+            title: o(e, "quotaClickRefreshTip"),
+            onClick: () => void n.refreshQuota(),
+            children: [
+              /* @__PURE__ */ a("div", { class: "popout-quota-col", "data-level": ae(R), children: [
+                /* @__PURE__ */ a("div", { class: "popout-quota-head", children: [
+                  /* @__PURE__ */ a("span", { class: "popout-quota-label", children: o(e, "quota5hShort") }),
+                  /* @__PURE__ */ a("span", { class: "popout-quota-val tabular", children: [
+                    R !== null ? `${R}%` : "--",
+                    te > 0 ? ` · ${ze(te, R ?? 0, e)}` : ""
+                  ] })
+                ] }),
+                /* @__PURE__ */ a("span", { class: "popout-quota-track", children: /* @__PURE__ */ a("span", { class: "popout-quota-fill", style: { width: `${R ?? 0}%` } }) })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "popout-quota-col", "data-level": ae(ne), children: [
+                /* @__PURE__ */ a("div", { class: "popout-quota-head", children: [
+                  /* @__PURE__ */ a("span", { class: "popout-quota-label", children: o(e, "quotaWkShort") }),
+                  /* @__PURE__ */ a("span", { class: "popout-quota-val tabular", children: [
+                    ne !== null ? `${ne}%` : "--",
+                    we > 0 ? ` · ${ze(we, ne ?? 0, e)}` : ""
+                  ] })
+                ] }),
+                /* @__PURE__ */ a("span", { class: "popout-quota-track", children: /* @__PURE__ */ a("span", { class: "popout-quota-fill", style: { width: `${ne ?? 0}%` } }) })
+              ] })
+            ]
+          }
+        ),
+        t.isPopoutWindow && /* @__PURE__ */ a("div", { id: "popout-handoff-bar", class: "popout-handoff-bar", children: [
+          /* @__PURE__ */ a("div", { class: "popout-handoff-actions", children: [
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "popout-copy-prompt-btn",
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                disabled: !!t.popoutQuickBusyKind,
+                title: o(e, "popoutCopyPromptTip"),
+                onClick: () => void n.quickCopyPopoutHandoff("prompt"),
+                children: o(e, "popoutCopyPromptBtn")
+              }
+            ),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "popout-copy-brief-btn",
+                type: "button",
+                class: "btn btn-sm",
+                disabled: !!t.popoutQuickBusyKind,
+                title: o(e, "popoutCopyBriefTip"),
+                onClick: () => void n.quickCopyPopoutHandoff("brief"),
+                children: o(e, "popoutCopyBriefBtn")
+              }
+            ),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "popout-copy-compact-btn",
+                type: "button",
+                class: "btn btn-sm",
+                disabled: !!t.popoutQuickBusyKind,
+                title: o(e, "popoutCopyCompactTip"),
+                onClick: () => void n.quickCopyPopoutHandoff("compact"),
+                children: o(e, "popoutCopyCompactBtn")
+              }
+            )
           ] }),
-          /* @__PURE__ */ n("div", { class: "kv-kpi-cell", children: [
-            /* @__PURE__ */ n("span", { class: "kv-kpi-label", children: i(a, "kpiGuardSaved") }),
-            /* @__PURE__ */ n("span", { id: "kv-kpi-saved", class: "kv-kpi-value tabular", children: W(L) }),
-            /* @__PURE__ */ n("span", { class: "kv-kpi-sub tabular", children: [
-              i(a, "guardSavedSub", { rate: `${c}%` }),
-              " · ",
-              U(g)
-            ] })
-          ] }),
-          /* @__PURE__ */ n("div", { class: "kv-kpi-cell", children: [
-            /* @__PURE__ */ n("span", { class: "kv-kpi-label", children: i(a, "kpiCacheBusts") }),
-            /* @__PURE__ */ n("span", { id: "kv-kpi-busts", class: "kv-kpi-value tabular", children: ee }),
-            /* @__PURE__ */ n("span", { class: "kv-kpi-sub", children: l?.latestBustReason || i(a, "bustAwaiting") })
-          ] }),
-          /* @__PURE__ */ n("div", { class: "kv-kpi-cell", children: [
-            /* @__PURE__ */ n("span", { class: "kv-kpi-label", children: i(a, "kpiRePrefillWaste") }),
-            /* @__PURE__ */ n("span", { id: "kv-kpi-waste", class: "kv-kpi-value tabular", children: Se }),
-            /* @__PURE__ */ n("span", { class: "kv-kpi-sub", children: i(a, "ttlBarLabel") })
+          /* @__PURE__ */ a("div", { class: "popout-handoff-footer", children: [
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "popout-preview-toggle-btn",
+                type: "button",
+                class: "popout-preview-toggle",
+                "aria-expanded": t.handoffOpen,
+                onClick: () => void n.toggleHandoffDrawer(),
+                children: o(e, t.handoffOpen ? "popoutPreviewHide" : "popoutPreviewShow")
+              }
+            ),
+            Te && /* @__PURE__ */ a("span", { id: "popout-handoff-status", class: "popout-handoff-status", role: "status", children: Te })
           ] })
         ] }),
-        /* @__PURE__ */ n("div", { class: "kv-subgrid", "data-popout-hide": "true", children: [
-          te > 0 && /* @__PURE__ */ n(X, { children: [
-            /* @__PURE__ */ n("div", { class: "kv-ttl-head", children: /* @__PURE__ */ n("strong", { children: i(a, "compTitle") }) }),
-            /* @__PURE__ */ n("div", { class: "kv-comp-bar", children: ct.map((T) => {
-              const F = Number(q[T.key] ?? 0);
-              if (F <= 0) return null;
-              const D = Math.max(2, Math.round(F / te * 100));
-              return /* @__PURE__ */ n(
+        /* @__PURE__ */ a("div", { class: "kv-kpi-grid", children: [
+          /* @__PURE__ */ a("div", { class: "kv-kpi-cell", children: [
+            /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "kpiCacheHit") }),
+            /* @__PURE__ */ a("span", { id: "kv-kpi-hit", class: "kv-kpi-value tabular", children: U }),
+            /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: ge.length > 0 ? `${ge.length} turns` : o(e, "noTranscriptUsage") })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "kv-kpi-cell", children: [
+            /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "kpiGuardSaved") }),
+            /* @__PURE__ */ a("span", { id: "kv-kpi-saved", class: "kv-kpi-value tabular", children: ie(w) }),
+            /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: [
+              o(e, "guardSavedSub", { rate: `${V}%` }),
+              " · ",
+              G(se)
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "kv-kpi-cell", children: [
+            /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "kpiCacheBusts") }),
+            /* @__PURE__ */ a("span", { id: "kv-kpi-busts", class: "kv-kpi-value tabular", children: he }),
+            /* @__PURE__ */ a("span", { class: "kv-kpi-sub", children: s?.latestBustReason || o(e, "bustAwaiting") })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "kv-kpi-cell", children: [
+            /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "kpiRePrefillWaste") }),
+            /* @__PURE__ */ a("span", { id: "kv-kpi-waste", class: "kv-kpi-value tabular", children: ee }),
+            /* @__PURE__ */ a("span", { class: "kv-kpi-sub", children: o(e, "ttlBarLabel") })
+          ] })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "kv-subgrid", "data-popout-hide": "true", children: [
+          Pe > 0 && /* @__PURE__ */ a(pe, { children: [
+            /* @__PURE__ */ a("div", { class: "kv-ttl-head", children: /* @__PURE__ */ a("strong", { children: o(e, "compTitle") }) }),
+            /* @__PURE__ */ a("div", { class: "kv-comp-bar", children: Gt.map((L) => {
+              const Y = Number(ve[L.key] ?? 0);
+              if (Y <= 0) return null;
+              const i = Math.max(2, Math.round(Y / Pe * 100));
+              return /* @__PURE__ */ a(
                 "div",
                 {
-                  class: `kv-comp-seg-${T.key}`,
-                  style: { width: `${D}%` },
-                  title: `${T.label}: ${W(F)}`
+                  class: `kv-comp-seg-${L.key}`,
+                  style: { width: `${i}%` },
+                  title: `${L.label}: ${ie(Y)}`
                 },
-                T.key
+                L.key
               );
             }) }),
-            /* @__PURE__ */ n("div", { class: "kv-comp-legend", children: ct.map((T) => {
-              const F = Number(q[T.key] ?? 0);
-              return F <= 0 ? null : /* @__PURE__ */ n("span", { class: "kv-comp-legend-item tabular", children: [
-                /* @__PURE__ */ n("span", { class: `kv-comp-dot kv-comp-seg-${T.key}`, "aria-hidden": "true" }),
-                /* @__PURE__ */ n("span", { children: [
-                  T.label,
+            /* @__PURE__ */ a("div", { class: "kv-comp-legend", children: Gt.map((L) => {
+              const Y = Number(ve[L.key] ?? 0);
+              return Y <= 0 ? null : /* @__PURE__ */ a("span", { class: "kv-comp-legend-item tabular", children: [
+                /* @__PURE__ */ a("span", { class: `kv-comp-dot kv-comp-seg-${L.key}`, "aria-hidden": "true" }),
+                /* @__PURE__ */ a("span", { children: [
+                  L.label,
                   " ",
-                  W(F)
+                  ie(Y)
                 ] })
-              ] }, T.key);
+              ] }, L.key);
             }) })
           ] }),
-          N.length > 0 && /* @__PURE__ */ n("div", { children: [
-            /* @__PURE__ */ n("div", { class: "kv-ttl-head", children: /* @__PURE__ */ n("span", { children: i(a, t.palette === "sakura" ? "turnsLegendSakura" : "turnsLegend") }) }),
-            /* @__PURE__ */ n("div", { class: "kv-turns-strip", children: N.slice(-24).map((T, F) => {
-              const D = Math.max(0, Math.min(100, Math.round(T.cacheHitPct ?? 0))), $t = T.busted ? "kv-turn-bar is-bust" : D >= 85 ? "kv-turn-bar" : "kv-turn-bar is-mid";
-              return /* @__PURE__ */ n(
+          ge.length > 0 && /* @__PURE__ */ a("div", { children: [
+            /* @__PURE__ */ a("div", { class: "kv-ttl-head", children: /* @__PURE__ */ a("span", { children: o(e, t.palette === "sakura" ? "turnsLegendSakura" : "turnsLegend") }) }),
+            /* @__PURE__ */ a("div", { class: "kv-turns-strip", children: ge.slice(-24).map((L, Y) => {
+              const i = Math.max(0, Math.min(100, Math.round(L.cacheHitPct ?? 0))), d = L.busted ? "kv-turn-bar is-bust" : i >= 85 ? "kv-turn-bar" : "kv-turn-bar is-mid";
+              return /* @__PURE__ */ a(
                 "div",
                 {
-                  class: $t,
-                  style: { height: `${Math.max(18, D)}%` },
-                  title: `Turn ${F + 1}: ${D}%`
+                  class: d,
+                  style: { height: `${Math.max(18, i)}%` },
+                  title: `Turn ${Y + 1}: ${i}%`
                 },
-                F
+                Y
               );
             }) })
           ] })
@@ -1657,199 +2732,126 @@ function ua({ state: t, store: e }) {
     }
   );
 }
-function pa({ state: t }) {
-  const { locale: e } = t, a = !!t.doctor?.ok && t.doctor?.doctor?.integrity === "ok";
-  return /* @__PURE__ */ n(X, { children: [
-    /* @__PURE__ */ n(
-      "section",
-      {
-        id: "watchdog-card",
-        "data-band": "watchdog",
-        class: "card p3-placeholder-card",
-        "data-popout-hide": "true",
-        children: /* @__PURE__ */ n("div", { class: "card-head", children: [
-          /* @__PURE__ */ n("div", { class: "card-title-group", children: [
-            /* @__PURE__ */ n("h2", { class: "card-title", children: i(e, "wdCardTitle") }),
-            /* @__PURE__ */ n("span", { class: "badge", children: [
-              t.watchdog?.sessions?.length ?? 0,
-              " sessions"
-            ] })
-          ] }),
-          /* @__PURE__ */ n("span", { class: "p3-placeholder-note", children: i(e, "p3PlaceholderNote") })
-        ] })
-      }
-    ),
-    /* @__PURE__ */ n(
-      "section",
-      {
-        id: "search-inspector-card",
-        "data-band": "search",
-        class: "card p3-placeholder-card",
-        "data-popout-hide": "true",
-        children: /* @__PURE__ */ n("div", { class: "card-head", children: [
-          /* @__PURE__ */ n("h2", { class: "card-title", children: i(e, "searchTitle") }),
-          /* @__PURE__ */ n("span", { class: "p3-placeholder-note", children: i(e, "p3PlaceholderNote") })
-        ] })
-      }
-    ),
-    /* @__PURE__ */ n(
-      "details",
-      {
-        id: "exempt-accordion",
-        "data-band": "exempt",
-        class: "card p3-placeholder-card",
-        "data-popout-hide": "true",
-        children: /* @__PURE__ */ n("summary", { class: "accordion-summary", children: [
-          /* @__PURE__ */ n("h2", { class: "card-title", children: i(e, "exemptTitle") }),
-          /* @__PURE__ */ n("span", { class: "p3-placeholder-note", children: i(e, "p3PlaceholderNote") })
-        ] })
-      }
-    ),
-    /* @__PURE__ */ n(
-      "details",
-      {
-        id: "gates-health-accordion",
-        "data-band": "health",
-        class: "card p3-placeholder-card",
-        "data-popout-hide": "true",
-        children: /* @__PURE__ */ n("summary", { class: "accordion-summary", children: [
-          /* @__PURE__ */ n("div", { class: "card-title-group", children: [
-            /* @__PURE__ */ n("h2", { class: "card-title", children: i(e, "gatesHealthTitle") }),
-            /* @__PURE__ */ n(
-              "span",
-              {
-                id: "doctor-status",
-                class: `badge ${a ? "is-ok" : t.doctor ? "is-danger" : ""}`,
-                children: t.doctor ? i(e, a ? "statusHealthy" : "diagCheckFailed") : "--"
-              }
-            )
-          ] }),
-          /* @__PURE__ */ n("span", { class: "p3-placeholder-note", children: i(e, "p3PlaceholderNote") })
-        ] })
-      }
-    )
-  ] });
-}
-const xe = 4400;
-function fa({ state: t, store: e }) {
-  const { locale: a } = t, o = t.safety?.audit, l = o?.status ?? t.safety?.status ?? "not_detected", r = o?.precheckCalls ?? 0, d = o?.heavyCalls ?? 0, p = d > 0 ? Math.round((o?.heavyCharsTotal ?? 0) / d / 1e3) : 0, f = o?.rateLimit429Count ?? 0, u = o?.fallbackEscalationCount ?? 0, v = o?.stage1Total ?? 0, b = o?.recognizedLines ?? 0, s = o?.bytesScanned ?? 0, h = Math.min(100, Math.round(r / xe * 100));
-  let k = "badge", S = i(a, "safetyBadgeNotDetected"), w = i(a, "safetyInlineNotDetected");
-  return l === "disabled" ? (S = i(a, "safetyBadgeDisabled"), w = i(a, "safetyInlineDisabled")) : l === "no_events" ? (k = "badge is-ok", S = i(a, "safetyBadgeNoEvents"), w = i(a, "safetyInlineNoEvents", { bytes: U(s) })) : l === "ok" ? (k = "badge is-ok", S = i(a, "safetyBadgeOk"), w = i(a, "safetyInlineOk", {
-    pre: r,
-    lim: xe,
-    heavy: d
-  })) : l === "warn" || l === "near_limit" ? (k = "badge is-warn", S = i(a, "safetyBadgeWarn"), w = i(a, "safetyInlineWarn", {
-    pre: r,
-    lim: xe,
-    pct: h
-  })) : l === "burst" ? (k = "badge is-warn", S = i(a, "safetyBadgeBurst"), w = i(a, "safetyInlineBurst", { heavy: d })) : l === "avalanche" && (k = "badge is-danger", S = i(a, "safetyBadgeAvalanche"), w = i(a, "safetyInlineAvalanche", {
-    c429: f + u,
-    heavy: d
-  })), /* @__PURE__ */ n(
+const at = 4400;
+function sa({ state: t, store: n }) {
+  const { locale: e } = t, r = t.safety?.audit, s = r?.status ?? t.safety?.status ?? "not_detected", l = r?.precheckCalls ?? 0, u = r?.heavyCalls ?? 0, h = u > 0 ? Math.round((r?.heavyCharsTotal ?? 0) / u / 1e3) : 0, g = r?.rateLimit429Count ?? 0, p = r?.fallbackEscalationCount ?? 0, y = r?.stage1Total ?? 0, S = r?.recognizedLines ?? 0, f = r?.bytesScanned ?? 0, v = Math.min(100, Math.round(l / at * 100));
+  let _ = "badge", E = o(e, "safetyBadgeNotDetected"), c = o(e, "safetyInlineNotDetected");
+  return s === "disabled" ? (E = o(e, "safetyBadgeDisabled"), c = o(e, "safetyInlineDisabled")) : s === "no_events" ? (_ = "badge is-ok", E = o(e, "safetyBadgeNoEvents"), c = o(e, "safetyInlineNoEvents", { bytes: G(f) })) : s === "ok" ? (_ = "badge is-ok", E = o(e, "safetyBadgeOk"), c = o(e, "safetyInlineOk", {
+    pre: l,
+    lim: at,
+    heavy: u
+  })) : s === "warn" || s === "near_limit" ? (_ = "badge is-warn", E = o(e, "safetyBadgeWarn"), c = o(e, "safetyInlineWarn", {
+    pre: l,
+    lim: at,
+    pct: v
+  })) : s === "burst" ? (_ = "badge is-warn", E = o(e, "safetyBadgeBurst"), c = o(e, "safetyInlineBurst", { heavy: u })) : s === "avalanche" && (_ = "badge is-danger", E = o(e, "safetyBadgeAvalanche"), c = o(e, "safetyInlineAvalanche", {
+    c429: g + p,
+    heavy: u
+  })), /* @__PURE__ */ a(
     "section",
     {
       id: "safety-audit-card",
       "data-band": "safety",
       class: "card",
-      "aria-label": i(a, "safetyCardRegionLabel"),
+      "aria-label": o(e, "safetyCardRegionLabel"),
       "data-popout-hide": "true",
       children: [
-        /* @__PURE__ */ n("div", { class: "safety-summary-strip", children: [
-          /* @__PURE__ */ n("div", { class: "card-title-group", children: [
-            /* @__PURE__ */ n("h2", { class: "card-title", children: i(a, "safetyCardTitle") }),
-            /* @__PURE__ */ n("span", { id: "safety-status-badge", class: k, children: S }),
-            /* @__PURE__ */ n("span", { id: "safety-inline-msg", class: "safety-inline-msg", children: w })
+        /* @__PURE__ */ a("div", { class: "safety-summary-strip", children: [
+          /* @__PURE__ */ a("div", { class: "card-title-group", children: [
+            /* @__PURE__ */ a("h2", { class: "card-title", children: o(e, "safetyCardTitle") }),
+            /* @__PURE__ */ a("span", { id: "safety-status-badge", class: _, children: E }),
+            /* @__PURE__ */ a("span", { id: "safety-inline-msg", class: "safety-inline-msg", children: c })
           ] }),
-          /* @__PURE__ */ n("div", { class: "card-actions", children: [
-            /* @__PURE__ */ n(
+          /* @__PURE__ */ a("div", { class: "card-actions", children: [
+            /* @__PURE__ */ a(
               "button",
               {
                 id: "safety-refresh-btn",
                 type: "button",
                 class: "btn btn-sm",
                 disabled: t.safetyRefreshing,
-                title: i(a, "safetyRefreshTip"),
-                onClick: () => void e.refreshSafetyAudit(),
-                children: /* @__PURE__ */ n(Ge, {})
+                title: o(e, "safetyRefreshTip"),
+                onClick: () => void n.refreshSafetyAudit(),
+                children: /* @__PURE__ */ a(bt, {})
               }
             ),
-            /* @__PURE__ */ n(
+            /* @__PURE__ */ a(
               "button",
               {
                 id: "safety-details-toggle-btn",
                 type: "button",
                 class: "btn btn-sm",
                 "aria-expanded": t.safetyDetailsOpen,
-                onClick: () => e.toggleSafetyDetails(),
-                children: i(a, t.safetyDetailsOpen ? "safetyHideBtn" : "safetyDetailsBtn")
+                onClick: () => n.toggleSafetyDetails(),
+                children: o(e, t.safetyDetailsOpen ? "safetyHideBtn" : "safetyDetailsBtn")
               }
             )
           ] })
         ] }),
-        /* @__PURE__ */ n(
+        /* @__PURE__ */ a(
           "div",
           {
             id: "safety-details-body",
             class: `safety-details ${t.safetyDetailsOpen ? "" : "hidden"}`,
             children: [
-              /* @__PURE__ */ n("div", { class: "safety-kpi-grid", children: [
-                /* @__PURE__ */ n("div", { class: "safety-kpi-card", title: i(a, "safetyKpiPrecheckTip"), children: [
-                  /* @__PURE__ */ n("span", { class: "kv-kpi-label", children: i(a, "safetyKpiPrecheck") }),
-                  /* @__PURE__ */ n("span", { id: "safety-kpi-precheck", class: "kv-kpi-value tabular", children: r }),
-                  /* @__PURE__ */ n("span", { class: "kv-kpi-sub tabular", children: i(a, h >= 75 ? "safetyPreSubWarn" : "safetyPreSubOk", {
-                    pct: h
+              /* @__PURE__ */ a("div", { class: "safety-kpi-grid", children: [
+                /* @__PURE__ */ a("div", { class: "safety-kpi-card", title: o(e, "safetyKpiPrecheckTip"), children: [
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "safetyKpiPrecheck") }),
+                  /* @__PURE__ */ a("span", { id: "safety-kpi-precheck", class: "kv-kpi-value tabular", children: l }),
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: o(e, v >= 75 ? "safetyPreSubWarn" : "safetyPreSubOk", {
+                    pct: v
                   }) })
                 ] }),
-                /* @__PURE__ */ n("div", { class: "safety-kpi-card", title: i(a, "safetyKpiHeavyTip"), children: [
-                  /* @__PURE__ */ n("span", { class: "kv-kpi-label", children: i(a, "safetyKpiHeavy") }),
-                  /* @__PURE__ */ n("span", { id: "safety-kpi-heavy", class: "kv-kpi-value tabular", children: i(a, "safetyHeavyCountFmt", { count: d }) }),
-                  /* @__PURE__ */ n("span", { class: "kv-kpi-sub tabular", children: i(a, "safetyAvgCharsFmt", { avgK: p }) })
+                /* @__PURE__ */ a("div", { class: "safety-kpi-card", title: o(e, "safetyKpiHeavyTip"), children: [
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "safetyKpiHeavy") }),
+                  /* @__PURE__ */ a("span", { id: "safety-kpi-heavy", class: "kv-kpi-value tabular", children: o(e, "safetyHeavyCountFmt", { count: u }) }),
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: o(e, "safetyAvgCharsFmt", { avgK: h }) })
                 ] }),
-                /* @__PURE__ */ n("div", { class: "safety-kpi-card", title: i(a, "safetyKpiHiddenTip"), children: [
-                  /* @__PURE__ */ n("span", { class: "kv-kpi-label", children: i(a, "safetyKpiHidden") }),
-                  /* @__PURE__ */ n("span", { id: "safety-kpi-hidden", class: "kv-kpi-value tabular", children: v }),
-                  /* @__PURE__ */ n("span", { class: "kv-kpi-sub tabular", children: i(a, "safetyReqsFmt", { lines: b }) })
+                /* @__PURE__ */ a("div", { class: "safety-kpi-card", title: o(e, "safetyKpiHiddenTip"), children: [
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "safetyKpiHidden") }),
+                  /* @__PURE__ */ a("span", { id: "safety-kpi-hidden", class: "kv-kpi-value tabular", children: y }),
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: o(e, "safetyReqsFmt", { lines: S }) })
                 ] }),
-                /* @__PURE__ */ n("div", { class: "safety-kpi-card", title: i(a, "safetyKpi429Tip"), children: [
-                  /* @__PURE__ */ n("span", { class: "kv-kpi-label", children: i(a, "safetyKpi429") }),
-                  /* @__PURE__ */ n("span", { id: "safety-kpi-429", class: "kv-kpi-value tabular", children: f }),
-                  /* @__PURE__ */ n("span", { class: "kv-kpi-sub tabular", children: i(a, "safety429SubFmt", { esc: u }) })
+                /* @__PURE__ */ a("div", { class: "safety-kpi-card", title: o(e, "safetyKpi429Tip"), children: [
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "safetyKpi429") }),
+                  /* @__PURE__ */ a("span", { id: "safety-kpi-429", class: "kv-kpi-value tabular", children: g }),
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: o(e, "safety429SubFmt", { esc: p }) })
                 ] })
               ] }),
-              o?.truncatedRestart && /* @__PURE__ */ n("div", { class: "safety-advice", children: i(a, "safetyRestartNote") }),
-              /* @__PURE__ */ n("div", { class: "card-actions", children: [
-                /* @__PURE__ */ n(
+              r?.truncatedRestart && /* @__PURE__ */ a("div", { class: "safety-advice", children: o(e, "safetyRestartNote") }),
+              /* @__PURE__ */ a("div", { class: "card-actions", children: [
+                /* @__PURE__ */ a(
                   "button",
                   {
                     id: "safety-handoff-btn",
                     type: "button",
                     class: "btn btn-sm btn-primary",
-                    title: i(a, "safetyHandoffTip"),
-                    onClick: () => void e.toggleHandoffDrawer(),
-                    children: i(a, "safetyHandoffBtn")
+                    title: o(e, "safetyHandoffTip"),
+                    onClick: () => void n.toggleHandoffDrawer(),
+                    children: o(e, "safetyHandoffBtn")
                   }
                 ),
-                /* @__PURE__ */ n(
+                /* @__PURE__ */ a(
                   "button",
                   {
                     id: "safety-copy-btn",
                     type: "button",
                     class: "btn btn-sm",
-                    title: i(a, "safetyCopyReportTip"),
-                    onClick: () => void e.copySafetyRedactedEvidence(),
-                    children: t.safetyCopyStatus === "copied" ? i(a, "safetyCopied") : t.safetyCopyStatus === "error" ? i(a, "safetyCopyFailed") : i(a, "safetyCopyReportBtn")
+                    title: o(e, "safetyCopyReportTip"),
+                    onClick: () => void n.copySafetyRedactedEvidence(),
+                    children: t.safetyCopyStatus === "copied" ? o(e, "safetyCopied") : t.safetyCopyStatus === "error" ? o(e, "safetyCopyFailed") : o(e, "safetyCopyReportBtn")
                   }
                 ),
-                /* @__PURE__ */ n(
+                /* @__PURE__ */ a(
                   "button",
                   {
                     id: "safety-burn-alert-btn",
                     type: "button",
                     class: `toggle-chip ${t.safetyBurnAlertEnabled ? "is-on" : ""}`,
                     "aria-pressed": t.safetyBurnAlertEnabled,
-                    title: i(a, "safetyNotifyTip"),
-                    onClick: () => void e.toggleSafetyBurnAlert(),
-                    children: i(a, t.safetyBurnAlertEnabled ? "safetyNotifyOn" : "safetyNotifyOff")
+                    title: o(e, "safetyNotifyTip"),
+                    onClick: () => void n.toggleSafetyBurnAlert(),
+                    children: o(e, t.safetyBurnAlertEnabled ? "safetyNotifyOn" : "safetyNotifyOff")
                   }
                 )
               ] })
@@ -1860,9 +2862,9 @@ function fa({ state: t, store: e }) {
     }
   );
 }
-function ha({ state: t }) {
-  const { locale: e } = t, a = t.stats?.stats, o = a?.totalRawBytes ?? 0, l = a?.totalReturnedBytes ?? 0, r = a?.keptOutBytes ?? Math.max(0, o - l), d = Math.max(0, Math.min(100, Math.round(a?.savingsPercent ?? 0))), p = o > 0 ? Math.max(0, 100 - d) : 0, f = a?.tokensKeptOut ?? 0, u = a?.chunksCount ?? 0, v = a?.sourcesCount ?? 0;
-  return /* @__PURE__ */ n(
+function la({ state: t }) {
+  const { locale: n } = t, e = t.stats?.stats, r = e?.totalRawBytes ?? 0, s = e?.totalReturnedBytes ?? 0, l = e?.keptOutBytes ?? Math.max(0, r - s), u = Math.max(0, Math.min(100, Math.round(e?.savingsPercent ?? 0))), h = r > 0 ? Math.max(0, 100 - u) : 0, g = e?.tokensKeptOut ?? 0, p = e?.chunksCount ?? 0, y = e?.sourcesCount ?? 0;
+  return /* @__PURE__ */ a(
     "section",
     {
       id: "savings-breakdown-card",
@@ -1871,85 +2873,243 @@ function ha({ state: t }) {
       "aria-labelledby": "savings-heading",
       "data-popout-hide": "true",
       children: [
-        /* @__PURE__ */ n("div", { class: "card-head", children: /* @__PURE__ */ n("div", { class: "card-title-group", children: [
-          /* @__PURE__ */ n("h2", { id: "savings-heading", class: "card-title", children: i(e, "navSavings") }),
-          /* @__PURE__ */ n("span", { id: "savings-pct-badge", class: "badge is-ok tabular", children: i(e, "pctSaved", { rate: `${d}%` }) })
+        /* @__PURE__ */ a("div", { class: "card-head", children: /* @__PURE__ */ a("div", { class: "card-title-group", children: [
+          /* @__PURE__ */ a("h2", { id: "savings-heading", class: "card-title", children: o(n, "navSavings") }),
+          /* @__PURE__ */ a("span", { id: "savings-pct-badge", class: "badge is-ok tabular", children: o(n, "pctSaved", { rate: `${u}%` }) })
         ] }) }),
-        /* @__PURE__ */ n("div", { class: "savings-progress-wrap", title: i(e, "savingsBarTip"), children: [
-          /* @__PURE__ */ n("div", { class: "savings-progress-labels", children: [
-            /* @__PURE__ */ n("span", { children: [
-              i(e, "contextSaved"),
+        /* @__PURE__ */ a("div", { class: "savings-progress-wrap", title: o(n, "savingsBarTip"), children: [
+          /* @__PURE__ */ a("div", { class: "savings-progress-labels", children: [
+            /* @__PURE__ */ a("span", { children: [
+              o(n, "contextSaved"),
               ": ",
-              /* @__PURE__ */ n("strong", { children: U(r) })
+              /* @__PURE__ */ a("strong", { children: G(l) })
             ] }),
-            /* @__PURE__ */ n("span", { children: [
-              i(e, "returnedTip"),
+            /* @__PURE__ */ a("span", { children: [
+              o(n, "returnedTip"),
               ": ",
-              /* @__PURE__ */ n("strong", { children: U(l) })
+              /* @__PURE__ */ a("strong", { children: G(s) })
             ] })
           ] }),
-          /* @__PURE__ */ n("div", { class: "savings-dual-track", children: [
-            /* @__PURE__ */ n(
+          /* @__PURE__ */ a("div", { class: "savings-dual-track", children: [
+            /* @__PURE__ */ a(
               "div",
               {
                 id: "savings-kept-bar",
                 class: "savings-saved-fill",
-                style: { width: `${d}%` },
-                title: `${i(e, "keptOutTip")}: ${U(r)}`
+                style: { width: `${u}%` },
+                title: `${o(n, "keptOutTip")}: ${G(l)}`
               }
             ),
-            /* @__PURE__ */ n(
+            /* @__PURE__ */ a(
               "div",
               {
                 id: "savings-used-bar",
                 class: "savings-used-fill",
-                style: { width: `${p}%` },
-                title: `${i(e, "returnedTip")}: ${U(l)}`
+                style: { width: `${h}%` },
+                title: `${o(n, "returnedTip")}: ${G(s)}`
               }
             )
           ] })
         ] }),
-        /* @__PURE__ */ n("div", { class: "metrics-grid", children: [
-          /* @__PURE__ */ n("div", { class: "metric-tile", title: i(e, "metricReductionTip"), children: [
-            /* @__PURE__ */ n("span", { class: "metric-tile-title", children: i(e, "metricReductionTitle") }),
-            /* @__PURE__ */ n("span", { id: "metric-reduction-rate", class: "metric-tile-val tabular", children: [
-              d,
+        /* @__PURE__ */ a("div", { class: "metrics-grid", children: [
+          /* @__PURE__ */ a("div", { class: "metric-tile", title: o(n, "metricReductionTip"), children: [
+            /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(n, "metricReductionTitle") }),
+            /* @__PURE__ */ a("span", { id: "metric-reduction-rate", class: "metric-tile-val tabular", children: [
+              u,
               "%"
             ] }),
-            /* @__PURE__ */ n("span", { class: "metric-tile-desc", children: i(e, "metricReductionDesc") })
+            /* @__PURE__ */ a("span", { class: "metric-tile-desc", children: o(n, "metricReductionDesc") })
           ] }),
-          /* @__PURE__ */ n("div", { class: "metric-tile", title: i(e, "metricTokensTip"), children: [
-            /* @__PURE__ */ n("span", { class: "metric-tile-title", children: i(e, "metricTokensTitle") }),
-            /* @__PURE__ */ n("span", { id: "metric-tokens-saved", class: "metric-tile-val tabular", children: [
+          /* @__PURE__ */ a("div", { class: "metric-tile", title: o(n, "metricTokensTip"), children: [
+            /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(n, "metricTokensTitle") }),
+            /* @__PURE__ */ a("span", { id: "metric-tokens-saved", class: "metric-tile-val tabular", children: [
               "~",
-              W(f)
+              ie(g)
             ] }),
-            /* @__PURE__ */ n("span", { class: "metric-tile-desc", children: [
-              i(e, "metricTokensDescPrefix"),
+            /* @__PURE__ */ a("span", { class: "metric-tile-desc", children: [
+              o(n, "metricTokensDescPrefix"),
               " ",
-              U(r)
+              G(l)
             ] })
           ] }),
-          /* @__PURE__ */ n("div", { class: "metric-tile", title: i(e, "metricFilteredTip"), children: [
-            /* @__PURE__ */ n("span", { class: "metric-tile-title", children: i(e, "metricFilteredTitle") }),
-            /* @__PURE__ */ n("span", { id: "metric-data-filtered", class: "metric-tile-val tabular", children: [
-              U(o),
+          /* @__PURE__ */ a("div", { class: "metric-tile", title: o(n, "metricFilteredTip"), children: [
+            /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(n, "metricFilteredTitle") }),
+            /* @__PURE__ */ a("span", { id: "metric-data-filtered", class: "metric-tile-val tabular", children: [
+              G(r),
               " → ",
-              U(l)
+              G(s)
             ] }),
-            /* @__PURE__ */ n("span", { class: "metric-tile-desc", children: i(e, "metricFilteredDesc") })
+            /* @__PURE__ */ a("span", { class: "metric-tile-desc", children: o(n, "metricFilteredDesc") })
           ] }),
-          /* @__PURE__ */ n("div", { class: "metric-tile", title: i(e, "metricChunksTip"), children: [
-            /* @__PURE__ */ n("span", { class: "metric-tile-title", children: i(e, "metricChunksTitle") }),
-            /* @__PURE__ */ n("span", { id: "metric-search-chunks", class: "metric-tile-val tabular", children: u }),
-            /* @__PURE__ */ n("span", { class: "metric-tile-desc", children: v === 1 ? i(e, "inSourcesOne") : i(e, "inSourcesMany", { n: v }) })
+          /* @__PURE__ */ a("div", { class: "metric-tile", title: o(n, "metricChunksTip"), children: [
+            /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(n, "metricChunksTitle") }),
+            /* @__PURE__ */ a("span", { id: "metric-search-chunks", class: "metric-tile-val tabular", children: p }),
+            /* @__PURE__ */ a("span", { class: "metric-tile-desc", children: y === 1 ? o(n, "inSourcesOne") : o(n, "inSourcesMany", { n: y }) })
           ] })
         ] })
       ]
     }
   );
 }
-const We = "agy-dart-ui-theme", Ue = "agy-dart-ui-palette", we = [
+function ca(t) {
+  if (!t) return "";
+  const n = t.replace(/\\/g, "/").split("/").filter(Boolean);
+  return n.length <= 3 ? n.join("/") : n.slice(-3).join("/");
+}
+function da({ state: t, store: n }) {
+  const { locale: e } = t, r = t.resume?.recentSources ?? [], s = (t.resume?.recentEvents ?? []).filter(
+    (h) => h.kind === "interception" || h.kind === "cli_filter" || h.kind === "dedup"
+  ), l = t.scope === "app" ? "purgeAppBtn" : t.scope === "lifetime" ? "purgeLifetimeBtn" : "purgeConvBtn", u = t.scope === "app" ? "purgeAppTip" : t.scope === "lifetime" ? "purgeLifetimeTip" : "purgeConvTip";
+  return /* @__PURE__ */ a(
+    "section",
+    {
+      id: "search-inspector-card",
+      "data-band": "search",
+      class: "card",
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("div", { class: "card-head", children: [
+          /* @__PURE__ */ a("div", { class: "card-title-group", children: /* @__PURE__ */ a("h2", { class: "card-title", children: o(e, "searchTitle") }) }),
+          /* @__PURE__ */ a("span", { class: "muted-note", children: o(e, "searchSubtitle") })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "input-row", children: [
+          /* @__PURE__ */ a(
+            "input",
+            {
+              id: "search-input",
+              type: "text",
+              class: "text-input",
+              placeholder: o(e, "searchPlaceholder"),
+              value: t.searchQuery,
+              onInput: (h) => n.setSearchQuery(h.target.value),
+              onKeyDown: (h) => {
+                h.key === "Enter" && !h.isComposing && n.executeSearch();
+              }
+            }
+          ),
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "search-submit-btn",
+              "data-testid": "search-submit",
+              type: "button",
+              class: "btn btn-primary",
+              onClick: () => void n.executeSearch(),
+              children: o(e, "searchBtn")
+            }
+          )
+        ] }),
+        /* @__PURE__ */ a("div", { id: "search-results", class: "search-results", children: [
+          t.searchLoading && /* @__PURE__ */ a("div", { class: "muted-note", children: o(e, t.searchMode === "chunks" ? "loadingChunks" : "searchingFts") }),
+          !t.searchLoading && t.searchError && /* @__PURE__ */ a("div", { class: "muted-note val-danger", children: o(e, "searchFailed", { msg: t.searchError }) }),
+          !t.searchLoading && !t.searchError && t.searchMode === "search" && t.searchHits.length === 0 && /* @__PURE__ */ a("div", { class: "muted-note", children: o(e, "noMatchingChunks") }),
+          !t.searchLoading && !t.searchError && t.searchMode === "search" && t.searchHits.map((h, g) => {
+            const p = h.snippet || "", y = p.length > 260 ? `${p.slice(0, 260)}...` : p;
+            return /* @__PURE__ */ a("div", { class: "result-item", children: [
+              /* @__PURE__ */ a("div", { class: "result-head", children: [
+                /* @__PURE__ */ a("span", { class: "result-title", children: h.title || h.sourceId }),
+                /* @__PURE__ */ a("span", { class: "result-badge", children: [
+                  "RRF: ",
+                  Number(h.rrfScore) || 0
+                ] })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "result-body", children: y })
+            ] }, `${h.sourceId}-${h.ord}-${g}`);
+          }),
+          !t.searchLoading && !t.searchError && t.searchMode === "chunks" && t.searchChunks.map((h, g) => {
+            const p = typeof h.body == "string" ? h.body : String(h.body ?? ""), y = p.length > 380 ? `${p.slice(0, 380)}...` : p;
+            return /* @__PURE__ */ a("div", { class: "result-item", children: [
+              /* @__PURE__ */ a("div", { class: "result-head", children: [
+                /* @__PURE__ */ a("span", { class: "result-title", children: [
+                  h.title || t.searchChunksLabel,
+                  " [",
+                  o(e, "chunkLabel", { i: g + 1, total: t.searchChunks.length }),
+                  "]"
+                ] }),
+                /* @__PURE__ */ a("span", { class: "result-badge", children: [
+                  p.length,
+                  " B"
+                ] })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "result-body", children: y })
+            ] }, `${h.ord}-${g}`);
+          })
+        ] }),
+        /* @__PURE__ */ a("div", { id: "recent-sources-section", class: "health-divider", children: [
+          /* @__PURE__ */ a("div", { class: "card-head", children: [
+            /* @__PURE__ */ a("span", { class: "card-title", children: o(e, "recentSourcesTitle") }),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "purge-btn",
+                type: "button",
+                class: "btn btn-danger-ghost btn-sm",
+                disabled: t.purgeLoading,
+                title: o(e, u),
+                onClick: () => void n.purgeScope(),
+                children: o(e, l)
+              }
+            )
+          ] }),
+          t.purgeError && /* @__PURE__ */ a("div", { class: "muted-note val-danger", children: t.purgeError }),
+          /* @__PURE__ */ a("div", { id: "sources-list", class: "sources-list", children: [
+            !t.resume && /* @__PURE__ */ a("div", { class: "muted-note", children: o(e, "loadingSources") }),
+            t.resume && s.length === 0 && r.length === 0 && /* @__PURE__ */ a("div", { class: "muted-note", children: o(e, "noSourcesView") }),
+            s.map((h) => {
+              const g = h.kind === "cli_filter", p = h.kind === "dedup", y = g ? "is-filter" : p ? "is-dedup" : "is-block", S = g ? "source-action-filter" : p ? "source-action-dedup" : "source-action-block", f = g ? o(e, "filteredPrefix", { key: h.key || "cli" }) : p ? o(e, "dedupPrefix", { tool: h.tool || "" }) : o(e, "blockedPrefix", { tool: h.tool || "" }), v = Math.max(0, Number(h.sandboxBytes || 0) - Number(h.returnedBytes || 0));
+              return /* @__PURE__ */ a("div", { class: "source-row", children: [
+                /* @__PURE__ */ a("div", { class: "source-left", children: [
+                  /* @__PURE__ */ a("span", { class: `source-dot ${y}`, "aria-hidden": "true" }),
+                  /* @__PURE__ */ a("span", { class: "truncate", children: [
+                    /* @__PURE__ */ a("span", { class: S, children: f }),
+                    " ",
+                    /* @__PURE__ */ a("span", { children: ca(h.path || h.tool || "") })
+                  ] })
+                ] }),
+                /* @__PURE__ */ a("div", { class: "source-right tabular", children: [
+                  /* @__PURE__ */ a("span", { class: S, children: G(v) }),
+                  /* @__PURE__ */ a("span", { class: "muted-note", children: o(e, "savedWord") })
+                ] })
+              ] }, `ev-${h.seq}`);
+            }),
+            r.map((h) => {
+              const g = o(e, h.chunkCount === 1 ? "chunkOne" : "chunkMany");
+              return /* @__PURE__ */ a(
+                "button",
+                {
+                  type: "button",
+                  class: "source-row is-clickable",
+                  "data-source-id": h.id,
+                  "data-source-label": h.label,
+                  title: o(e, "clickToInspectSource", { label: h.label }),
+                  onClick: () => void n.inspectSource(h.id, h.label),
+                  children: [
+                    /* @__PURE__ */ a("span", { class: "source-left", children: [
+                      /* @__PURE__ */ a("span", { class: "source-dot is-index", "aria-hidden": "true" }),
+                      /* @__PURE__ */ a("span", { class: "truncate", children: h.label })
+                    ] }),
+                    /* @__PURE__ */ a("span", { class: "source-right tabular", children: [
+                      /* @__PURE__ */ a("span", { children: G(h.bytesTotal) }),
+                      /* @__PURE__ */ a("span", { class: "muted-note", children: [
+                        "(",
+                        h.chunkCount,
+                        " ",
+                        g,
+                        ")"
+                      ] })
+                    ] })
+                  ]
+                },
+                h.id
+              );
+            })
+          ] })
+        ] })
+      ]
+    }
+  );
+}
+const kt = "agy-dart-ui-theme", wt = "agy-dart-ui-palette", Ye = [
   "macaron",
   "sakura",
   "unit00",
@@ -1958,717 +3118,142 @@ const We = "agy-dart-ui-theme", Ue = "agy-dart-ui-palette", we = [
   "echo3",
   "candy",
   "classic"
-], va = ["auto", "light", "mocha"];
-function Ve(t) {
-  const e = String(t ?? "").trim().toLowerCase();
-  return we.includes(e) ? e : "macaron";
+], ua = ["auto", "light", "mocha"];
+function Tt(t) {
+  const n = String(t ?? "").trim().toLowerCase();
+  return Ye.includes(n) ? n : "macaron";
 }
-function ze(t) {
-  const e = String(t ?? "").trim().toLowerCase();
-  return e === "light" || e === "mocha" || e === "auto" ? e : "auto";
+function Ct(t) {
+  const n = String(t ?? "").trim().toLowerCase();
+  return n === "light" || n === "mocha" || n === "auto" ? n : "auto";
 }
-function ke(t, e) {
+function Ve(t, n) {
   if (t === "mocha") return "mocha";
   if (t === "light") return "light";
   try {
-    const a = e ?? (typeof window < "u" && typeof window.matchMedia == "function" ? (o) => window.matchMedia(o) : void 0);
-    if (a && a("(prefers-color-scheme: dark)").matches)
+    const e = n ?? (typeof window < "u" && typeof window.matchMedia == "function" ? (r) => window.matchMedia(r) : void 0);
+    if (e && e("(prefers-color-scheme: dark)").matches)
       return "mocha";
   } catch {
   }
   return "light";
 }
-function ma(t, e, a = !1) {
-  const o = Ve(t), l = e === "mocha";
-  switch (o) {
+function pa(t, n, e = !1) {
+  const r = Tt(t), s = n === "mocha";
+  switch (r) {
     case "classic":
-      return l ? "#09090f" : a ? "#eef2f6" : "#ffffff";
+      return s ? "#09090f" : e ? "#eef2f6" : "#ffffff";
     case "sakura":
-      return l ? "#1A0E14" : "#FFF5F8";
+      return s ? "#1A0E14" : "#FFF5F8";
     case "unit00":
-      return l ? "#0A141E" : "#F8FCFF";
+      return s ? "#0A141E" : "#F8FCFF";
     case "kairos":
-      return l ? "#0E1117" : "#E9EDF3";
+      return s ? "#0E1117" : "#E9EDF3";
     case "pandora":
-      return l ? "#14171D" : "#EDE1C5";
+      return s ? "#14171D" : "#EDE1C5";
     case "echo3":
-      return l ? "#0A0B1E" : "#E4EEF6";
+      return s ? "#0A0B1E" : "#E4EEF6";
     case "candy":
-      return l ? "#111520" : "#F4F4F0";
+      return s ? "#111520" : "#F4F4F0";
     case "macaron":
     default:
-      return l ? "#0F1116" : "#F4F4F0";
+      return s ? "#0F1116" : "#F4F4F0";
   }
 }
-function ga(t = typeof document < "u" ? document : null, e = typeof localStorage < "u" ? localStorage : null) {
-  const a = t?.documentElement?.getAttribute("data-saved-theme-mode")?.trim().toLowerCase() ?? "";
-  if (a === "light" || a === "mocha" || a === "auto")
-    return a;
+function ha(t = typeof document < "u" ? document : null, n = typeof localStorage < "u" ? localStorage : null) {
+  const e = t?.documentElement?.getAttribute("data-saved-theme-mode")?.trim().toLowerCase() ?? "";
+  if (e === "light" || e === "mocha" || e === "auto")
+    return e;
   try {
-    if (e)
-      return ze(e.getItem(We));
+    if (n)
+      return Ct(n.getItem(kt));
   } catch {
   }
   return "auto";
 }
-function ya(t = typeof document < "u" ? document : null, e = typeof localStorage < "u" ? localStorage : null) {
-  const a = t?.documentElement?.getAttribute("data-saved-palette")?.trim().toLowerCase() ?? "";
-  if (we.includes(a))
-    return a;
+function fa(t = typeof document < "u" ? document : null, n = typeof localStorage < "u" ? localStorage : null) {
+  const e = t?.documentElement?.getAttribute("data-saved-palette")?.trim().toLowerCase() ?? "";
+  if (Ye.includes(e))
+    return e;
   try {
-    if (e)
-      return Ve(e.getItem(Ue));
+    if (n)
+      return Tt(n.getItem(wt));
   } catch {
   }
   return "macaron";
 }
-function ve(t, e = {}) {
-  const a = ze(t), o = ke(a, e.matchMediaFn), l = e.doc !== void 0 ? e.doc : typeof document < "u" ? document : null, r = e.storage !== void 0 ? e.storage : typeof localStorage < "u" ? localStorage : null, d = l?.documentElement;
-  if (d && (d.dataset.themeMode = a, d.setAttribute("data-theme", o), (e.persist || d.getAttribute("data-saved-theme-mode")) && d.setAttribute("data-saved-theme-mode", a)), e.persist)
+function Ke(t, n = {}) {
+  const e = Ct(t), r = Ve(e, n.matchMediaFn), s = n.doc !== void 0 ? n.doc : typeof document < "u" ? document : null, l = n.storage !== void 0 ? n.storage : typeof localStorage < "u" ? localStorage : null, u = s?.documentElement;
+  if (u && (u.dataset.themeMode = e, u.setAttribute("data-theme", r), (n.persist || u.getAttribute("data-saved-theme-mode")) && u.setAttribute("data-saved-theme-mode", e)), n.persist)
     try {
-      r?.setItem(We, a);
+      l?.setItem(kt, e);
     } catch {
     }
-  return { themeMode: a, effectiveTheme: o };
+  return { themeMode: e, effectiveTheme: r };
 }
-function Ie(t, e = {}) {
-  const a = Ve(t), o = e.doc !== void 0 ? e.doc : typeof document < "u" ? document : null, l = e.storage !== void 0 ? e.storage : typeof localStorage < "u" ? localStorage : null, r = o?.documentElement;
-  if (r && (r.setAttribute("data-palette", a), (e.persist || r.getAttribute("data-saved-palette")) && r.setAttribute("data-saved-palette", a)), e.persist)
+function ut(t, n = {}) {
+  const e = Tt(t), r = n.doc !== void 0 ? n.doc : typeof document < "u" ? document : null, s = n.storage !== void 0 ? n.storage : typeof localStorage < "u" ? localStorage : null, l = r?.documentElement;
+  if (l && (l.setAttribute("data-palette", e), (n.persist || l.getAttribute("data-saved-palette")) && l.setAttribute("data-saved-palette", e)), n.persist)
     try {
-      l?.setItem(Ue, a);
+      s?.setItem(wt, e);
     } catch {
     }
-  return a;
+  return e;
 }
-function Z(t, e, a = typeof document < "u" ? document : null) {
-  const o = a?.documentElement?.getAttribute("data-popout") === "1", l = ma(t, e, o);
-  if (a) {
-    let r = a.getElementById("theme-color-meta") ?? a.querySelector('meta[name="theme-color"]');
-    !r && a.head && (r = a.createElement("meta"), r.id = "theme-color-meta", r.setAttribute("name", "theme-color"), a.head.appendChild(r)), r?.setAttribute("content", l);
+function be(t, n, e = typeof document < "u" ? document : null) {
+  const r = e?.documentElement?.getAttribute("data-popout") === "1", s = pa(t, n, r);
+  if (e) {
+    let l = e.getElementById("theme-color-meta") ?? e.querySelector('meta[name="theme-color"]');
+    !l && e.head && (l = e.createElement("meta"), l.id = "theme-color-meta", l.setAttribute("name", "theme-color"), e.head.appendChild(l)), l?.setAttribute("content", s);
   }
-  return l;
+  return s;
 }
-function _a(t = {}) {
-  const e = t.doc !== void 0 ? t.doc : typeof document < "u" ? document : null, a = t.storage !== void 0 ? t.storage : typeof localStorage < "u" ? localStorage : null, o = t.win !== void 0 ? t.win : typeof window < "u" ? window : null;
-  let l = ga(e, a), r = ya(e, a);
+function ma(t = {}) {
+  const n = t.doc !== void 0 ? t.doc : typeof document < "u" ? document : null, e = t.storage !== void 0 ? t.storage : typeof localStorage < "u" ? localStorage : null, r = t.win !== void 0 ? t.win : typeof window < "u" ? window : null;
+  let s = ha(n, e), l = fa(n, e);
   try {
-    const u = t.search ?? o?.location?.search ?? "", v = new URLSearchParams(u);
-    if (v.get("popout") === "1" && v.get("frameless") === "1") {
-      const b = v.get("theme")?.trim().toLowerCase();
-      (b === "light" || b === "mocha") && (l = b);
-      const s = v.get("palette")?.trim().toLowerCase();
-      s && we.includes(s) && (r = s);
+    const p = t.search ?? r?.location?.search ?? "", y = new URLSearchParams(p);
+    if (y.get("popout") === "1" && y.get("frameless") === "1") {
+      const S = y.get("theme")?.trim().toLowerCase();
+      (S === "light" || S === "mocha") && (s = S);
+      const f = y.get("palette")?.trim().toLowerCase();
+      f && Ye.includes(f) && (l = f);
     }
   } catch {
   }
-  const d = o && typeof o.matchMedia == "function" ? (u) => o.matchMedia(u) : void 0, { effectiveTheme: p } = ve(l, { doc: e, storage: a, matchMediaFn: d });
-  Ie(r, { doc: e, storage: a }), Z(r, p, e);
-  const f = [];
-  if (o && typeof o.addEventListener == "function") {
-    const u = (v) => {
-      if (v.key === Ue && v.newValue) {
-        r = Ie(v.newValue, { doc: e, storage: a });
-        const b = ke(l, d);
-        Z(r, b, e), t.onChange?.({ themeMode: l, effectiveTheme: b, palette: r });
-      } else if (v.key === We && v.newValue) {
-        const b = ve(v.newValue, { doc: e, storage: a, matchMediaFn: d });
-        l = b.themeMode, Z(r, b.effectiveTheme, e), t.onChange?.({ themeMode: l, effectiveTheme: b.effectiveTheme, palette: r });
+  const u = r && typeof r.matchMedia == "function" ? (p) => r.matchMedia(p) : void 0, { effectiveTheme: h } = Ke(s, { doc: n, storage: e, matchMediaFn: u });
+  ut(l, { doc: n, storage: e }), be(l, h, n);
+  const g = [];
+  if (r && typeof r.addEventListener == "function") {
+    const p = (y) => {
+      if (y.key === wt && y.newValue) {
+        l = ut(y.newValue, { doc: n, storage: e });
+        const S = Ve(s, u);
+        be(l, S, n), t.onChange?.({ themeMode: s, effectiveTheme: S, palette: l });
+      } else if (y.key === kt && y.newValue) {
+        const S = Ke(y.newValue, { doc: n, storage: e, matchMediaFn: u });
+        s = S.themeMode, be(l, S.effectiveTheme, n), t.onChange?.({ themeMode: s, effectiveTheme: S.effectiveTheme, palette: l });
       }
     };
-    if (o.addEventListener("storage", u), f.push(() => o.removeEventListener("storage", u)), typeof o.matchMedia == "function") {
-      const v = o.matchMedia("(prefers-color-scheme: dark)"), b = () => {
-        if (ze(e?.documentElement?.dataset.themeMode ?? l) === "auto") {
-          const h = ve("auto", { doc: e, storage: a, matchMediaFn: d });
-          Z(r, h.effectiveTheme, e), t.onChange?.({ themeMode: h.themeMode, effectiveTheme: h.effectiveTheme, palette: r });
+    if (r.addEventListener("storage", p), g.push(() => r.removeEventListener("storage", p)), typeof r.matchMedia == "function") {
+      const y = r.matchMedia("(prefers-color-scheme: dark)"), S = () => {
+        if (Ct(n?.documentElement?.dataset.themeMode ?? s) === "auto") {
+          const v = Ke("auto", { doc: n, storage: e, matchMediaFn: u });
+          be(l, v.effectiveTheme, n), t.onChange?.({ themeMode: v.themeMode, effectiveTheme: v.effectiveTheme, palette: l });
         }
       };
-      typeof v.addEventListener == "function" && (v.addEventListener("change", b), f.push(() => v.removeEventListener("change", b)));
+      typeof y.addEventListener == "function" && (y.addEventListener("change", S), g.push(() => y.removeEventListener("change", S)));
     }
   }
   return () => {
-    for (const u of f) u();
+    for (const p of g) p();
   };
 }
-const ka = [
-  { id: "kv-cache-card", fullKey: "navCtxOverview", shortKey: "navCtxShort" },
-  { id: "safety-audit-card", fullKey: "navSafetyMonitor", shortKey: "navSafetyShort" },
-  { id: "watchdog-card", fullKey: "navWatchdog", shortKey: "navWatchdogShort" },
-  { id: "savings-breakdown-card", fullKey: "navSavings", shortKey: "navSavingsShort" },
-  { id: "search-inspector-card", fullKey: "navSearch", shortKey: "navSearchShort" },
-  { id: "exempt-accordion", fullKey: "navExempt", shortKey: "navExemptShort" },
-  { id: "gates-health-accordion", fullKey: "navHealth", shortKey: "navHealthShort" }
-], Le = {
-  macaron: "paletteMacaron",
-  sakura: "paletteSakura",
-  unit00: "paletteUnit00",
-  kairos: "paletteKairos",
-  pandora: "palettePandora",
-  echo3: "paletteEcho3",
-  candy: "paletteCandy",
-  classic: "paletteClassic"
-}, dt = {
-  auto: "themeModeAutoShort",
-  light: "themeModeLight",
-  mocha: "themeModeMochaShort"
-}, ut = [
-  { id: "auto", key: "updateSourceAuto" },
-  { id: "official", key: "updateSourceOfficial" },
-  { id: "cn", key: "updateSourceCn" }
-];
-function pt(t) {
-  return t <= 15 ? "quota-mini-fill is-danger" : t <= 35 ? "quota-mini-fill is-warn" : "quota-mini-fill";
-}
-function ba({ state: t, store: e }) {
-  const { locale: a } = t, o = Qt(null), [l, r] = Pt(!1);
-  fe(() => {
-    const y = o.current;
-    if (!y || typeof ResizeObserver > "u") return;
-    const L = new ResizeObserver((c) => {
-      const g = c[0]?.contentRect?.width ?? 800;
-      r(g < 560);
-    });
-    return L.observe(y), () => L.disconnect();
-  }, []);
-  const d = t.quota && "quota" in t.quota ? t.quota.quota : t.island?.quota, p = d?.gemini ?? d?.thirdParty ?? null, f = p?.fiveHour?.remainingPct, u = p?.weekly?.remainingPct, v = p?.fiveHour?.resetAtMs ?? 0, b = p?.weekly?.resetAtMs ?? 0, s = typeof f == "number" || typeof u == "number", h = !!t.island?.keepalive?.enabled, k = t.island?.keepalive?.usedCount ?? 0, S = t.island?.keepalive?.maxCount ?? t.globalKeepaliveMax ?? 0, w = t.island?.activeConversationTitle?.trim() ?? "", C = t.autoFollow ? w ? i(a, "autoFollowOnWithTargetLabel", { target: w }) : i(a, "autoFollowOnLabel") : w ? i(a, "autoFollowLockedWithTargetLabel", { target: w }) : i(a, "autoFollowLockedLabel"), _ = t.versionStatus, E = !!(_ && _.ok && !("error" in _)) && _ && "latestVersion" in _ && !!_.latestVersion && _.latestVersion !== _.currentVersion, P = _ && "error" in _ ? _.error : "", A = !t.versionBannerDismissed && (!!E || !!P), $ = t.disconnected ? i(a, "disconnected") : t.refreshing || t.loading ? i(a, "updating") : i(a, "updatedAt", {
-    t: t.lastUpdatedMs ? new Date(t.lastUpdatedMs).toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit"
-    }) : "--"
-  }), x = t.scope === "app" ? i(a, "scopeBannerApp") : t.scope === "lifetime" ? i(a, "scopeBannerLifetime") : i(a, "scopeBannerConv"), K = t.popoutState === "opening" ? i(a, "popoutOpeningLabel") : t.popoutState === "opened" ? i(a, "popoutOpenedLabel") : t.popoutState === "focused" ? i(a, "popoutFocusedLabel") : t.popoutState === "failed" ? i(a, "popoutFailedLabel") : i(a, "popoutOpenLabel");
-  return /* @__PURE__ */ n("header", { class: "topbar", role: "banner", children: [
-    /* @__PURE__ */ n("div", { class: "topbar-row", children: [
-      /* @__PURE__ */ n("div", { class: "topbar-left", children: [
-        /* @__PURE__ */ n("h1", { class: "brand-title", children: [
-          /* @__PURE__ */ n("span", { class: "brand-dot", "aria-hidden": "true" }),
-          /* @__PURE__ */ n("span", { "data-i18n": "appTitle", children: i(a, "appTitle") })
-        ] }),
-        /* @__PURE__ */ n(
-          "span",
-          {
-            id: "dashboard-version",
-            class: "version-pill",
-            title: i(a, "versionTip"),
-            children: t.version
-          }
-        ),
-        /* @__PURE__ */ n(
-          "button",
-          {
-            id: "version-check-btn",
-            type: "button",
-            class: "btn btn-sm",
-            disabled: t.versionChecking,
-            title: i(a, "versionCheckTip"),
-            onClick: () => void e.checkForUpdates(),
-            "data-popout-hide": "true",
-            children: t.versionChecking ? i(a, "versionCheckingBtn") : E && _ && "latestVersion" in _ && _.latestVersion ? i(a, "versionUpdateAvailableBtn", { version: _.latestVersion }) : i(a, "versionCheckBtn")
-          }
-        ),
-        /* @__PURE__ */ n(
-          "button",
-          {
-            id: "auto-update-install-btn",
-            type: "button",
-            class: `toggle-chip ${t.autoUpdateEnabled ? "is-on" : ""}`,
-            "aria-pressed": t.autoUpdateEnabled,
-            title: i(a, "autoUpdateInstallTip"),
-            onClick: () => e.toggleAutoUpdate(),
-            "data-popout-hide": "true",
-            children: [
-              i(a, "autoUpdateInstallLabel"),
-              ":",
-              " ",
-              i(a, t.autoUpdateEnabled ? "stateOn" : "stateOff")
-            ]
-          }
-        ),
-        /* @__PURE__ */ n("div", { class: "fold-wrap", id: "update-source-fold", "data-popout-hide": "true", children: [
-          /* @__PURE__ */ n(
-            "button",
-            {
-              id: "update-source-btn",
-              type: "button",
-              class: "btn btn-sm",
-              "aria-expanded": t.updateSourceMenuOpen,
-              title: i(a, "updateSourceTip"),
-              onClick: () => e.setUpdateSourceMenuOpen(!t.updateSourceMenuOpen),
-              children: [
-                i(a, "updateSourceTip"),
-                ":",
-                " ",
-                i(
-                  a,
-                  ut.find((y) => y.id === t.updateSource)?.key ?? "updateSourceAuto"
-                )
-              ]
-            }
-          ),
-          t.updateSourceMenuOpen && /* @__PURE__ */ n("div", { class: "fold-menu", id: "update-source-menu", role: "menu", children: [
-            /* @__PURE__ */ n("div", { class: "fold-section-title", children: i(a, "updateSourceTip") }),
-            ut.map((y) => /* @__PURE__ */ n(
-              "button",
-              {
-                type: "button",
-                role: "menuitemradio",
-                "aria-checked": t.updateSource === y.id,
-                class: `appearance-option ${t.updateSource === y.id ? "is-active" : ""}`,
-                onClick: () => e.setUpdateSource(y.id),
-                children: i(a, y.key)
-              },
-              y.id
-            ))
-          ] })
-        ] })
-      ] }),
-      /* @__PURE__ */ n("div", { class: "topbar-right", children: [
-        /* @__PURE__ */ n(
-          "button",
-          {
-            id: "quota-header-card",
-            type: "button",
-            class: "quota-header-card",
-            title: t.quotaRefreshing ? i(a, "quotaTipRefreshing") : t.quotaStale ? i(a, "quotaTipStale") : i(a, "quotaTipSynced", {
-              ago: ra(t.quotaFetchedAtMs, a)
-            }),
-            onClick: () => void e.refreshQuota(),
-            children: [
-              /* @__PURE__ */ n(
-                "span",
-                {
-                  class: `quota-dot ${t.quotaRefreshing ? "is-busy" : t.quotaStale ? "is-stale" : ""}`,
-                  "aria-hidden": "true"
-                }
-              ),
-              s ? /* @__PURE__ */ n(X, { children: [
-                /* @__PURE__ */ n("span", { class: "quota-window-item tabular", children: [
-                  /* @__PURE__ */ n("span", { children: i(a, "quota5hShort") }),
-                  /* @__PURE__ */ n("span", { class: "quota-mini-bar", children: /* @__PURE__ */ n(
-                    "span",
-                    {
-                      class: pt(f ?? 100),
-                      style: { width: `${Math.max(0, Math.min(100, f ?? 100))}%` }
-                    }
-                  ) }),
-                  /* @__PURE__ */ n("span", { children: [
-                    f ?? "--",
-                    "%"
-                  ] }),
-                  /* @__PURE__ */ n("span", { children: st(v, f ?? 100, a) })
-                ] }),
-                /* @__PURE__ */ n("span", { class: "quota-window-item tabular", "data-popout-hide": "true", children: [
-                  /* @__PURE__ */ n("span", { children: i(a, "quotaWkShort") }),
-                  /* @__PURE__ */ n("span", { class: "quota-mini-bar", children: /* @__PURE__ */ n(
-                    "span",
-                    {
-                      class: pt(u ?? 100),
-                      style: { width: `${Math.max(0, Math.min(100, u ?? 100))}%` }
-                    }
-                  ) }),
-                  /* @__PURE__ */ n("span", { children: [
-                    u ?? "--",
-                    "%"
-                  ] }),
-                  /* @__PURE__ */ n("span", { children: st(b, u ?? 100, a) })
-                ] })
-              ] }) : /* @__PURE__ */ n("span", { children: i(a, "quotaClickRefreshTip") })
-            ]
-          }
-        ),
-        /* @__PURE__ */ n(
-          "button",
-          {
-            id: "auto-follow-chip",
-            type: "button",
-            class: `toggle-chip ${t.autoFollow ? "is-on" : ""}`,
-            "aria-pressed": t.autoFollow,
-            title: i(a, t.autoFollow ? "autoFollowOnTip" : "autoFollowLockedTip"),
-            onClick: () => void e.toggleAutoFollow(),
-            children: C
-          }
-        ),
-        /* @__PURE__ */ n(
-          "div",
-          {
-            id: "kv-keepalive-group",
-            class: `keepalive-group ${h ? "is-on" : ""}`,
-            children: [
-              /* @__PURE__ */ n(
-                "button",
-                {
-                  id: "kv-keepalive-toggle-btn",
-                  type: "button",
-                  class: "keepalive-pill-btn",
-                  title: i(a, "kvKeepaliveTip"),
-                  onClick: () => void e.setTtlKeepalive({
-                    enabled: !h,
-                    maxCount: Math.max(1, S || 3)
-                  }),
-                  children: [
-                    /* @__PURE__ */ n("span", { class: "keepalive-dot", "aria-hidden": "true" }),
-                    /* @__PURE__ */ n("span", { children: [
-                      i(a, "kvKeepaliveLabel"),
-                      " (",
-                      k,
-                      "/",
-                      S,
-                      ")"
-                    ] })
-                  ]
-                }
-              ),
-              /* @__PURE__ */ n(
-                "button",
-                {
-                  id: "kv-keepalive-menu-btn",
-                  type: "button",
-                  class: "keepalive-action-btn",
-                  "aria-expanded": t.keepaliveMenuOpen,
-                  onClick: () => e.setKeepaliveMenuOpen(!t.keepaliveMenuOpen),
-                  children: "▾"
-                }
-              ),
-              t.keepaliveMenuOpen && /* @__PURE__ */ n("div", { class: "fold-menu", id: "kv-keepalive-popover", role: "menu", children: [
-                /* @__PURE__ */ n("div", { class: "fold-section-title", children: i(a, "kvKeepaliveMaxTip") }),
-                /* @__PURE__ */ n("div", { class: "theme-mode-row", children: [1, 3, 5, 10].map((y) => /* @__PURE__ */ n(
-                  "button",
-                  {
-                    type: "button",
-                    class: `appearance-option ${S === y ? "is-active" : ""}`,
-                    onClick: () => {
-                      e.setKeepaliveMenuOpen(!1), e.setTtlKeepalive({ enabled: !0, maxCount: y });
-                    },
-                    children: [
-                      y,
-                      "×"
-                    ]
-                  },
-                  y
-                )) }),
-                /* @__PURE__ */ n("div", { class: "theme-mode-row", children: [
-                  /* @__PURE__ */ n(
-                    "button",
-                    {
-                      type: "button",
-                      class: "appearance-option",
-                      onClick: () => {
-                        e.setKeepaliveMenuOpen(!1), e.setTtlKeepalive({ resetCount: !0 });
-                      },
-                      children: i(a, "kvKeepaliveResetTip")
-                    }
-                  ),
-                  /* @__PURE__ */ n(
-                    "button",
-                    {
-                      type: "button",
-                      class: "appearance-option",
-                      onClick: () => {
-                        e.setKeepaliveMenuOpen(!1), e.setTtlKeepalive({ followGlobal: !0 });
-                      },
-                      children: i(a, "kvKeepaliveFollowBtn")
-                    }
-                  )
-                ] })
-              ] })
-            ]
-          }
-        ),
-        t.isPopoutWindow ? /* @__PURE__ */ n(
-          "button",
-          {
-            id: "popout-pin-btn",
-            type: "button",
-            class: `toggle-chip ${t.popoutPinned ? "is-on" : ""}`,
-            "aria-pressed": t.popoutPinned,
-            title: i(a, t.popoutPinned ? "popoutPinOnTip" : "popoutPinOffTip"),
-            onClick: () => void e.togglePopoutPin(),
-            children: t.popoutPinned ? "Pinned" : "Pin"
-          }
-        ) : /* @__PURE__ */ n(
-          "button",
-          {
-            id: "popout-window-btn",
-            type: "button",
-            class: "btn btn-sm",
-            title: i(a, "popoutOpenTip"),
-            onClick: () => void e.openPopoutWindow(),
-            "data-popout-hide": "true",
-            children: [
-              /* @__PURE__ */ n(da, {}),
-              /* @__PURE__ */ n("span", { children: K })
-            ]
-          }
-        ),
-        /* @__PURE__ */ n(
-          "a",
-          {
-            id: "github-star-link",
-            class: "btn btn-sm",
-            href: "https://github.com/Oranpeel/agy-dart",
-            target: "_blank",
-            rel: "noopener noreferrer",
-            title: i(a, "starHeaderTip"),
-            "data-popout-hide": "true",
-            children: [
-              /* @__PURE__ */ n(ca, {}),
-              /* @__PURE__ */ n("span", { children: i(a, "starHeaderLabel") })
-            ]
-          }
-        ),
-        /* @__PURE__ */ n("div", { class: "seg-toggle", role: "group", "aria-label": "Language", children: [
-          /* @__PURE__ */ n(
-            "button",
-            {
-              id: "lang-zh-btn",
-              type: "button",
-              class: `seg-btn ${a === "zh" ? "is-active" : ""}`,
-              "aria-pressed": a === "zh",
-              onClick: () => void e.setLocale("zh"),
-              children: "中文"
-            }
-          ),
-          /* @__PURE__ */ n(
-            "button",
-            {
-              id: "lang-en-btn",
-              type: "button",
-              class: `seg-btn ${a === "en" ? "is-active" : ""}`,
-              "aria-pressed": a === "en",
-              onClick: () => void e.setLocale("en"),
-              children: "EN"
-            }
-          )
-        ] }),
-        /* @__PURE__ */ n("div", { class: "fold-wrap", id: "appearance-menu-fold", children: [
-          /* @__PURE__ */ n(
-            "button",
-            {
-              id: "appearance-menu-btn",
-              type: "button",
-              class: "btn btn-sm",
-              "aria-expanded": t.appearanceMenuOpen,
-              "aria-label": i(a, "appearanceMenuLabel"),
-              title: i(a, "appearanceMenuTip", {
-                palette: i(a, Le[t.palette]),
-                mode: i(a, dt[t.themeMode])
-              }),
-              onClick: () => e.setAppearanceMenuOpen(!t.appearanceMenuOpen),
-              children: [
-                /* @__PURE__ */ n(la, {}),
-                /* @__PURE__ */ n("span", { class: "palette-swatch", "data-swatch": t.palette, "aria-hidden": "true" }),
-                /* @__PURE__ */ n("span", { children: i(a, Le[t.palette]) })
-              ]
-            }
-          ),
-          t.appearanceMenuOpen && /* @__PURE__ */ n("div", { class: "fold-menu", id: "appearance-menu", role: "dialog", children: [
-            /* @__PURE__ */ n("div", { children: [
-              /* @__PURE__ */ n("div", { class: "fold-section-title", children: i(a, "appearancePaletteSection") }),
-              /* @__PURE__ */ n("div", { class: "appearance-grid", children: we.map((y) => /* @__PURE__ */ n(
-                "button",
-                {
-                  id: `appearance-palette-${y}`,
-                  type: "button",
-                  class: `appearance-option ${t.palette === y ? "is-active" : ""}`,
-                  "aria-pressed": t.palette === y,
-                  onClick: () => void e.selectPalette(y),
-                  children: [
-                    /* @__PURE__ */ n("span", { class: "palette-swatch", "data-swatch": y, "aria-hidden": "true" }),
-                    /* @__PURE__ */ n("span", { children: i(a, Le[y]) })
-                  ]
-                },
-                y
-              )) })
-            ] }),
-            /* @__PURE__ */ n("div", { children: [
-              /* @__PURE__ */ n("div", { class: "fold-section-title", children: i(a, "appearanceThemeSection") }),
-              /* @__PURE__ */ n("div", { class: "theme-mode-row", children: va.map((y) => /* @__PURE__ */ n(
-                "button",
-                {
-                  id: `appearance-theme-${y}`,
-                  type: "button",
-                  class: `appearance-option ${t.themeMode === y ? "is-active" : ""}`,
-                  "aria-pressed": t.themeMode === y,
-                  onClick: () => void e.selectThemeMode(y),
-                  children: i(a, dt[y])
-                },
-                y
-              )) })
-            ] })
-          ] })
-        ] })
-      ] })
-    ] }),
-    A && /* @__PURE__ */ n(
-      "div",
-      {
-        id: "version-update-banner",
-        class: `version-update-banner ${P ? "is-error" : ""}`,
-        role: "status",
-        children: [
-          /* @__PURE__ */ n("span", { children: P ? i(a, "errorPrefix", { msg: P }) : _ && _.ok && "currentVersion" in _ && "latestVersion" in _ ? i(a, "versionAvailable", {
-            current: _.currentVersion ?? t.version,
-            latest: _.latestVersion ?? ""
-          }) : i(a, "versionUpToDate", { version: t.version }) }),
-          /* @__PURE__ */ n("div", { class: "card-actions", children: [
-            _ && _.ok && "releaseUrl" in _ && _.releaseUrl && /* @__PURE__ */ n(
-              "a",
-              {
-                class: "btn btn-sm",
-                href: _.releaseUrl,
-                target: "_blank",
-                rel: "noopener noreferrer",
-                children: i(a, "versionReleaseBtn")
-              }
-            ),
-            /* @__PURE__ */ n(
-              "button",
-              {
-                type: "button",
-                class: "btn btn-sm btn-ghost",
-                onClick: () => e.dismissVersionBanner(),
-                children: i(a, "versionDismissBtn")
-              }
-            )
-          ] })
-        ]
-      }
-    ),
-    /* @__PURE__ */ n("div", { class: "topbar-subrow", children: [
-      /* @__PURE__ */ n(
-        "nav",
-        {
-          ref: o,
-          class: `section-jump-strip ${l ? "is-compact" : ""}`,
-          "data-section-jump-strip": "true",
-          "aria-label": i(a, "sectionNavTip"),
-          "data-popout-hide": "true",
-          children: ka.map((y) => {
-            const L = t.activeSection === y.id;
-            return /* @__PURE__ */ n(
-              "a",
-              {
-                href: `#${y.id}`,
-                "data-nav-target": y.id,
-                class: `section-jump-chip ${L ? "is-active" : ""}`,
-                "aria-current": L ? "true" : void 0,
-                onClick: (c) => {
-                  c.preventDefault(), e.jumpToSection(y.id);
-                },
-                children: [
-                  /* @__PURE__ */ n("span", { class: "jump-label-full", children: i(a, y.fullKey) }),
-                  /* @__PURE__ */ n("span", { class: "jump-label-short", children: i(a, y.shortKey) })
-                ]
-              },
-              y.id
-            );
-          })
-        }
-      ),
-      /* @__PURE__ */ n("div", { id: "scope-switcher-row", class: "scope-switcher-row", "data-popout-hide": "true", children: [
-        /* @__PURE__ */ n("div", { class: "scope-label-group", children: [
-          /* @__PURE__ */ n("span", { class: "scope-label", children: i(a, "showingStatsFor") }),
-          /* @__PURE__ */ n("div", { class: "seg-toggle", role: "group", "aria-label": i(a, "showingStatsFor"), children: [
-            ["conversation", "scopeConv", "scopeConvTip"],
-            ["app", "scopeApp", "scopeAppTip"],
-            ["lifetime", "scopeLifetime", "scopeLifetimeTip"]
-          ].map(([y, L, c]) => /* @__PURE__ */ n(
-            "button",
-            {
-              id: `scope-${y}-btn`,
-              type: "button",
-              class: `seg-btn ${t.scope === y ? "is-active" : ""}`,
-              "aria-pressed": t.scope === y,
-              title: i(a, c),
-              onClick: () => void e.setScope(y),
-              children: i(a, L)
-            },
-            y
-          )) }),
-          /* @__PURE__ */ n("span", { class: "scope-banner-badge", children: x })
-        ] }),
-        /* @__PURE__ */ n("div", { class: "freshness-bar", children: [
-          /* @__PURE__ */ n(
-            "span",
-            {
-              class: `freshness-dot ${t.disconnected ? "is-disconnected" : t.refreshing ? "is-busy" : ""}`,
-              "aria-hidden": "true"
-            }
-          ),
-          /* @__PURE__ */ n("span", { id: "last-updated-text", class: "tabular", children: $ }),
-          /* @__PURE__ */ n(
-            "button",
-            {
-              id: "refresh-now-btn",
-              type: "button",
-              class: "btn btn-sm btn-ghost",
-              disabled: t.refreshing,
-              onClick: () => void e.refreshAll(!0),
-              children: [
-                /* @__PURE__ */ n(Ge, {}),
-                /* @__PURE__ */ n("span", { children: i(a, t.refreshing ? "refreshingBtn" : "refreshBtn") })
-              ]
-            }
-          )
-        ] })
-      ] })
-    ] })
-  ] });
-}
-const Ta = [
-  "kv-cache-card",
-  "safety-audit-card",
-  "watchdog-card",
-  "savings-breakdown-card",
-  "search-inspector-card",
-  "exempt-accordion",
-  "gates-health-accordion"
-];
-function wa({ store: t }) {
-  const [e, a] = Pt(() => t.getState());
-  return fe(() => (a(t.getState()), t.subscribe(() => {
-    a(t.getState());
-  })), [t]), fe(() => {
-    const o = (r) => {
-      r.key === "Escape" && (t.setAppearanceMenuOpen(!1), t.setUpdateSourceMenuOpen(!1), t.setKeepaliveMenuOpen(!1));
-    }, l = (r) => {
-      const d = r.target;
-      d && (d.closest("#appearance-menu-fold") || t.setAppearanceMenuOpen(!1), d.closest("#update-source-fold") || t.setUpdateSourceMenuOpen(!1), d.closest("#kv-keepalive-group") || t.setKeepaliveMenuOpen(!1));
-    };
-    return document.addEventListener("keydown", o), document.addEventListener("click", l), () => {
-      document.removeEventListener("keydown", o), document.removeEventListener("click", l);
-    };
-  }, [t]), fe(() => {
-    if (typeof IntersectionObserver > "u") return;
-    const o = new IntersectionObserver(
-      (l) => {
-        for (const r of l)
-          if (r.isIntersecting && r.target.id) {
-            t.setActiveSection(r.target.id);
-            break;
-          }
-      },
-      { rootMargin: "-20% 0px -65% 0px", threshold: 0.01 }
-    );
-    for (const l of Ta) {
-      const r = document.getElementById(l);
-      r && o.observe(r);
-    }
-    return () => o.disconnect();
-  }, [t]), /* @__PURE__ */ n("div", { class: "shell", children: [
-    /* @__PURE__ */ n(ba, { state: e, store: t }),
-    /* @__PURE__ */ n("main", { class: "main-bands", children: [
-      /* @__PURE__ */ n(ua, { state: e, store: t }),
-      /* @__PURE__ */ n(fa, { state: e, store: t }),
-      /* @__PURE__ */ n(ha, { state: e }),
-      /* @__PURE__ */ n(pa, { state: e })
-    ] })
-  ] });
-}
-const It = "agy-dart-handoff-greeting", ft = ["baby", "partner", "wingman", "none", "custom"], Ca = 24, Sa = {
+const _n = "agy-dart-handoff-greeting", Wt = ["baby", "partner", "wingman", "none", "custom"], ga = 24, va = {
   baby: { zh: "宝宝", en: "Sweetie" },
   partner: { zh: "伙伴", en: "Partner" },
   wingman: { zh: "战友", en: "Wingman" }
-}, ht = /^[\s,，、:：!！?？。.\-—~～]+|[\s,，、:：!！?？。.\-—~～]+$/g, Ea = [
+}, zt = /^[\s,，、:：!！?？。.\-—~～]+|[\s,，、:：!！?？。.\-—~～]+$/g, ya = [
   { re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g, replacement: "[REDACTED:ANTHROPIC_KEY]" },
   { re: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/g, replacement: "[REDACTED:OPENAI_KEY]" },
   { re: /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b/g, replacement: "[REDACTED:STRIPE_KEY]" },
@@ -2681,144 +3266,270 @@ const It = "agy-dart-handoff-greeting", ft = ["baby", "partner", "wingman", "non
   { re: /\bpypi-[A-Za-z0-9_-]{30,}\b/g, replacement: "[REDACTED:PYPI_TOKEN]" },
   { re: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, replacement: "[REDACTED:JWT]" }
 ];
-function Nt(t) {
-  const e = t.replace(/[\x00-\x1f\x7f]/g, " ").replace(/["'`「」『』<>]/g, "").replace(/\s+/g, " ").replace(ht, "");
-  return e ? Array.from(e).slice(0, Ca).join("").replace(ht, "") : "";
+function Sn(t) {
+  const n = t.replace(/[\x00-\x1f\x7f]/g, " ").replace(/["'`「」『』<>]/g, "").replace(/\s+/g, " ").replace(zt, "");
+  return n ? Array.from(n).slice(0, ga).join("").replace(zt, "") : "";
 }
-function Ce(t) {
-  const e = { mode: "baby", custom: "" };
+function Je(t) {
+  const n = { mode: "baby", custom: "" };
   if (!t || typeof t != "object" || Array.isArray(t)) {
     if (typeof t == "string") {
-      const d = t.trim();
-      if (!d) return e;
+      const u = t.trim();
+      if (!u) return n;
       try {
-        return Ce(JSON.parse(d));
+        return Je(JSON.parse(u));
       } catch {
-        const p = d.toLowerCase();
-        return ft.includes(p) ? { mode: p, custom: "" } : e;
+        const h = u.toLowerCase();
+        return Wt.includes(h) ? { mode: h, custom: "" } : n;
       }
     }
-    return e;
+    return n;
   }
-  const a = t, o = typeof a.mode == "string" ? a.mode.trim().toLowerCase() : "", l = ft.includes(o) ? o : "baby", r = typeof a.custom == "string" ? Nt(a.custom) : "";
-  return { mode: l, custom: r };
+  const e = t, r = typeof e.mode == "string" ? e.mode.trim().toLowerCase() : "", s = Wt.includes(r) ? r : "baby", l = typeof e.custom == "string" ? Sn(e.custom) : "";
+  return { mode: s, custom: l };
 }
-function Ba(t = typeof localStorage < "u" ? localStorage : null) {
+function ba(t = typeof localStorage < "u" ? localStorage : null) {
   try {
-    const e = t?.getItem(It);
-    if (e) return Ce(e);
+    const n = t?.getItem(_n);
+    if (n) return Je(n);
   } catch {
   }
   return { mode: "baby", custom: "" };
 }
-function vt(t, e = typeof localStorage < "u" ? localStorage : null) {
-  const a = Ce(t);
+function Vt(t, n = typeof localStorage < "u" ? localStorage : null) {
+  const e = Je(t);
   try {
-    e?.setItem(It, JSON.stringify(a));
+    n?.setItem(_n, JSON.stringify(e));
   } catch {
   }
-  return a;
-}
-function Ma(t, e) {
-  const a = Ce(t);
-  if (a.mode === "none") return "";
-  if (a.mode === "custom") return a.custom;
-  const o = Sa[a.mode];
-  return e === "zh" ? o.zh : o.en;
-}
-function mt(t) {
-  let e = t;
-  for (const a of Ea)
-    e = e.replace(a.re, a.replacement);
   return e;
 }
-function z(t) {
-  const e = t.replace(/[\r\n]+/g, " ").trim(), o = (e.match(/`+/g) ?? []).reduce((d, p) => Math.max(d, p.length), 0), l = "`".repeat(o + 1);
-  return e.startsWith("`") || e.endsWith("`") || e.startsWith(" ") && e.endsWith(" ") && e.trim().length > 0 ? `${l} ${e} ${l}` : `${l}${e}${l}`;
+function ka(t, n) {
+  const e = Je(t);
+  if (e.mode === "none") return "";
+  if (e.mode === "custom") return e.custom;
+  const r = va[e.mode];
+  return n === "zh" ? r.zh : r.en;
 }
-function Aa(t, e, a) {
-  const o = e === "zh", l = Ma(a, e), r = [];
+function Qt(t) {
+  let n = t;
+  for (const e of ya)
+    n = n.replace(e.re, e.replacement);
+  return n;
+}
+function de(t) {
+  const n = t.replace(/[\r\n]+/g, " ").trim(), r = (n.match(/`+/g) ?? []).reduce((u, h) => Math.max(u, h.length), 0), s = "`".repeat(r + 1);
+  return n.startsWith("`") || n.endsWith("`") || n.startsWith(" ") && n.endsWith(" ") && n.trim().length > 0 ? `${s} ${n} ${s}` : `${s}${n}${s}`;
+}
+function jt(t, n, e) {
+  const r = n === "zh", s = ka(e, n), l = [];
   if (t.sessionId) {
-    const f = mt(t.sessionId);
-    r.push(o ? `- 检查点 Session：${z(f)}` : `- Checkpoint Session: ${z(f)}`);
+    const g = Qt(t.sessionId);
+    l.push(r ? `- 检查点 Session：${de(g)}` : `- Checkpoint Session: ${de(g)}`);
   }
-  if (t.workspace && r.push(o ? `- 工作区：${z(t.workspace)}` : `- Workspace: ${z(t.workspace)}`), t.branch && r.push(o ? `- Git 分支：${z(t.branch)}` : `- Git Branch: ${z(t.branch)}`), t.checkpoint?.modifiedFiles?.length) {
-    const f = t.checkpoint.modifiedFiles.slice(0, 12).map((u) => z(mt(u))).join(", ");
-    r.push(
-      o ? `- 本轮已改文件（${t.checkpoint.modifiedFileCount} 个）：${f}` : `- Modified Files (${t.checkpoint.modifiedFileCount}): ${f}`
+  if (t.workspace && l.push(r ? `- 工作区：${de(t.workspace)}` : `- Workspace: ${de(t.workspace)}`), t.branch && l.push(r ? `- Git 分支：${de(t.branch)}` : `- Git Branch: ${de(t.branch)}`), t.checkpoint?.modifiedFiles?.length) {
+    const g = t.checkpoint.modifiedFiles.slice(0, 12).map((p) => de(Qt(p))).join(", ");
+    l.push(
+      r ? `- 本轮已改文件（${t.checkpoint.modifiedFileCount} 个）：${g}` : `- Modified Files (${t.checkpoint.modifiedFileCount}): ${g}`
     );
   }
   if (t.recentSources?.length) {
-    const f = t.recentSources.slice(0, 6).map((u) => `${z(u.id)} (${u.label})`).join(", ");
-    r.push(o ? `- 索引句柄：${f}` : `- FTS5 Handles: ${f}`);
+    const g = t.recentSources.slice(0, 6).map((p) => `${de(p.id)} (${p.label})`).join(", ");
+    l.push(r ? `- 索引句柄：${g}` : `- FTS5 Handles: ${g}`);
   }
-  t.openTasks?.length && r.push(
-    o ? `- 待办任务：${t.openTasks.slice(0, 5).join("；")}` : `- Next Open Tasks: ${t.openTasks.slice(0, 5).join("; ")}`
+  t.openTasks?.length && l.push(
+    r ? `- 待办任务：${t.openTasks.slice(0, 5).join("；")}` : `- Next Open Tasks: ${t.openTasks.slice(0, 5).join("; ")}`
   );
-  const d = o ? l ? `${l}，请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），第一句直接以「${l}，」开头，保留下方事实锚点。` : "请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），保留下方事实锚点。" : l ? `${l}, please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the brief itself, starting the first sentence with "${l},", and preserve the factual anchors below.` : "Please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the brief itself, and preserve the factual anchors below.";
-  return r.length === 0 ? d : `${d}
+  const u = r ? s ? `${s}，请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），第一句直接以「${s}，」开头，保留下方事实锚点。` : "请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），保留下方事实锚点。" : s ? `${s}, please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the brief itself, starting the first sentence with "${s},", and preserve the factual anchors below.` : "Please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the brief itself, and preserve the factual anchors below.";
+  return l.length === 0 ? u : `${u}
 
-${o ? "事实锚点与恢复指令：" : "Factual Anchors & Resume Commands:"}
-${r.join(`
+${r ? "事实锚点与恢复指令：" : "Factual Anchors & Resume Commands:"}
+${l.join(`
 `)}`;
 }
-function xa(t, e) {
-  const a = [];
-  t.branch && a.push(`branch=${t.branch}`), t.checkpoint?.modifiedFiles?.length && a.push(`files=${t.checkpoint.modifiedFiles.slice(0, 6).join(",")}`), t.checkpoint?.lastTest && !t.checkpoint.lastTest.ok && a.push(`failingTest=${t.checkpoint.lastTest.command}`), t.checkpoint?.lastBuild && !t.checkpoint.lastBuild.ok && a.push(`failingBuild=${t.checkpoint.lastBuild.command}`), t.sessionId && a.push(`ctx_resume(${t.sessionId})`);
-  const o = a.length > 0 ? ` [${a.join(" | ")}]` : "";
-  return e === "zh" ? `/compact 保留红线约束、已改文件、失败报错与待办，压缩后使用 ctx_resume 恢复${o}` : `/compact preserve constraints, modified files, failing checks & open tasks, then recover via ctx_resume${o}`;
+function Yt(t, n) {
+  const e = [];
+  t.branch && e.push(`branch=${t.branch}`), t.checkpoint?.modifiedFiles?.length && e.push(`files=${t.checkpoint.modifiedFiles.slice(0, 6).join(",")}`), t.checkpoint?.lastTest && !t.checkpoint.lastTest.ok && e.push(`failingTest=${t.checkpoint.lastTest.command}`), t.checkpoint?.lastBuild && !t.checkpoint.lastBuild.ok && e.push(`failingBuild=${t.checkpoint.lastBuild.command}`), t.sessionId && e.push(`ctx_resume(${t.sessionId})`);
+  const r = e.length > 0 ? ` [${e.join(" | ")}]` : "";
+  return n === "zh" ? `/compact 保留红线约束、已改文件、失败报错与待办，压缩后使用 ctx_resume 恢复${r}` : `/compact preserve constraints, modified files, failing checks & open tasks, then recover via ctx_resume${r}`;
 }
-const Kt = "agy-dart-update-source", gt = "agy-dart-auto-update", yt = "agy-dart-ttl-notify", _t = "agy-dart-safety-burn-alert";
-function Oe(t, e, a = !1) {
+function Bn(t = typeof window < "u" ? window : void 0) {
   try {
-    const o = t?.getItem(e);
-    if (o === "1" || o === "true") return !0;
-    if (o === "0" || o === "false") return !1;
+    const n = t?.webkit?.messageHandlers?.agyIsland;
+    if (n && typeof n.postMessage == "function")
+      return n;
   } catch {
   }
-  return a;
+  return null;
 }
-function Pe(t, e, a) {
+function Z(t, n = typeof window < "u" ? window : void 0) {
+  const e = Bn(n);
+  if (!e) return !1;
   try {
-    t?.setItem(e, a ? "1" : "0");
+    return e.postMessage(t), !0;
+  } catch {
+    return !1;
+  }
+}
+function wa(t) {
+  return t === "kairos" || t === "pandora" || t === "echo3";
+}
+function Ta(t = typeof document < "u" ? document : null, n = !0) {
+  const e = n ? 258 : 216;
+  try {
+    const r = t?.querySelector(".shell");
+    if (r) {
+      const s = typeof r.getBoundingClientRect == "function" ? Number(r.getBoundingClientRect()?.height || 0) : 0, l = Number(r.scrollHeight || 0);
+      let u = Math.ceil(Math.max(s, l));
+      const h = t?.getElementById("appearance-menu");
+      if (h && typeof h.getBoundingClientRect == "function") {
+        const g = Number(h.getBoundingClientRect()?.bottom || 0);
+        Number.isFinite(g) && g > u && (u = Math.ceil(g + 6));
+      }
+      if (Number.isFinite(u) && u >= 120)
+        return Math.max(172, Math.min(460, u + 2));
+    }
+  } catch {
+  }
+  return e;
+}
+function Ca(t) {
+  const n = wa(t.palette), e = t.expanded ? 348 : 276, r = t.expanded ? Ta(t.doc ?? null, t.showQuota) : 36, s = n ? 0 : t.expanded ? 16 : 18;
+  return {
+    type: "resize",
+    width: e,
+    height: r,
+    radius: s,
+    expanded: t.expanded,
+    locked: t.locked,
+    animate: t.animate
+  };
+}
+const Jt = [
+  "images",
+  "documents",
+  "models3d",
+  "music",
+  "video",
+  "archives"
+], pt = [
+  "stall",
+  "safety_monitor",
+  "watermark_critical",
+  "keepalive_exhausted"
+], En = "agy-dart-update-source", ot = "agy-dart-auto-update", Zt = "agy-dart-ttl-notify", Xt = "agy-dart-safety-burn-alert", en = "agy-dart-wd-desktop-notify", tn = "agy-dart-warm-min-ctx-pct", it = "agy-dart-exempt-categories", Fe = "agy-dart-exempt-custom", xn = "agy-dart-remote-notify-ui", rt = "agy-dart-star-dismissed", Ln = "gh api -X PUT /user/starred/zou172866/Antigravity-agy-dart";
+function Le(t, n, e = !1) {
+  try {
+    const r = t?.getItem(n);
+    if (r === "1" || r === "true") return !0;
+    if (r === "0" || r === "false") return !1;
+  } catch {
+  }
+  return e;
+}
+function ye(t, n, e) {
+  try {
+    t?.setItem(n, e ? "1" : "0");
   } catch {
   }
 }
-function La(t) {
+function _a(t, n, e, r, s) {
   try {
-    const e = t?.getItem(Kt);
-    if (e === "official" || e === "cn" || e === "auto") return e;
+    const l = t?.getItem(n);
+    if (l != null && l !== "") {
+      const u = Number(l);
+      if (Number.isFinite(u))
+        return Math.max(r, Math.min(s, Math.round(u)));
+    }
+  } catch {
+  }
+  return e;
+}
+function nn(t, n, e) {
+  try {
+    const r = t?.getItem(n);
+    if (r) {
+      const s = JSON.parse(r);
+      if (Array.isArray(s))
+        return s.filter((l) => typeof l == "string");
+    }
+  } catch {
+  }
+  return [...e];
+}
+function Sa(t) {
+  try {
+    const n = t?.getItem(En);
+    if (n === "official" || n === "cn" || n === "auto") return n;
   } catch {
   }
   return "auto";
 }
-function Oa(t = {}) {
-  const e = t.api ?? new Lt(), a = t.doc !== void 0 ? t.doc : typeof document < "u" ? document : null, o = t.storage !== void 0 ? t.storage : typeof localStorage < "u" ? localStorage : null, l = t.pollIntervalMs ?? 5e3, r = a?.documentElement?.getAttribute("data-popout") === "1", d = aa({
-    search: typeof window < "u" ? window.location?.search ?? "" : "",
-    storage: o
+function Ba(t) {
+  const n = {
+    enabled: !1,
+    channel: "webhook",
+    cooldownSec: 300,
+    urlInput: "",
+    tokenInput: "",
+    targetInput: "",
+    events: [...pt],
+    urlHint: "",
+    hasToken: !1,
+    targetHint: "",
+    pendingClearUrl: !1,
+    pendingClearToken: !1,
+    dirty: !1,
+    saving: !1,
+    testing: !1,
+    statusMsg: "",
+    statusKind: "",
+    envLocked: !1,
+    configured: !1,
+    circuitRetryInSec: 0
+  };
+  try {
+    const e = t?.getItem(xn);
+    if (!e) return n;
+    const r = JSON.parse(e);
+    typeof r.enabled == "boolean" && (n.enabled = r.enabled), (r.channel === "webhook" || r.channel === "telegram" || r.channel === "feishu" || r.channel === "dingtalk" || r.channel === "bark" || r.channel === "ntfy") && (n.channel = r.channel), typeof r.cooldownSec == "number" && Number.isFinite(r.cooldownSec) && (n.cooldownSec = Math.max(30, Math.min(3600, Math.floor(r.cooldownSec)))), Array.isArray(r.events) && (n.events = r.events.filter(
+      (s) => pt.includes(s)
+    )), typeof r.urlHint == "string" && (n.urlHint = r.urlHint), typeof r.hasToken == "boolean" && (n.hasToken = r.hasToken), typeof r.targetHint == "string" && (n.targetHint = r.targetHint), typeof r.configured == "boolean" && (n.configured = r.configured);
+  } catch {
+  }
+  return n;
+}
+function Ea(t = {}) {
+  const n = t.api ?? new bn(), e = t.doc !== void 0 ? t.doc : typeof document < "u" ? document : null, r = t.win !== void 0 ? t.win : typeof window < "u" ? window : null, s = t.storage !== void 0 ? t.storage : typeof localStorage < "u" ? localStorage : null, l = t.pollIntervalMs ?? 5e3, u = t.locationSearch ?? r?.location?.search ?? "", h = new URLSearchParams(u), g = e?.documentElement?.getAttribute("data-popout") === "1" || h.get("popout") === "1", p = g && (e?.documentElement?.getAttribute("data-frameless") === "1" || h.get("frameless") === "1");
+  e && g && e.documentElement.setAttribute("data-popout", "1"), e && p && (e.documentElement.setAttribute("data-frameless", "1"), e.documentElement.setAttribute("data-island-state", "collapsed"));
+  const y = Wn({
+    search: u,
+    storage: s
   });
-  let p = "auto", f = "macaron", u = ke("auto"), v = !1;
-  const b = _a({
-    doc: a,
-    storage: o,
-    onChange: ({ themeMode: c, effectiveTheme: g, palette: M }) => {
-      p = c, u = g, f = M, v && (s.themeMode !== c || s.palette !== M || s.effectiveTheme !== g) && m({ themeMode: c, palette: M, effectiveTheme: g });
+  let S = "auto", f = "macaron", v = Ve("auto"), _ = !1;
+  const E = ma({
+    doc: e,
+    storage: s,
+    search: u,
+    win: r,
+    onChange: ({ themeMode: i, effectiveTheme: d, palette: b }) => {
+      S = i, v = d, f = b, _ && (c.themeMode !== i || c.palette !== b || c.effectiveTheme !== d) && m({ themeMode: i, palette: b, effectiveTheme: d });
     }
   });
-  if (a) {
-    const c = a.documentElement.getAttribute("data-theme-mode");
-    (c === "auto" || c === "light" || c === "mocha") && (p = c);
-    const g = a.documentElement.getAttribute("data-theme");
-    (g === "light" || g === "mocha") && (u = g);
-    const M = a.documentElement.getAttribute("data-palette");
-    M && (f = M);
+  if (e) {
+    const i = e.documentElement.getAttribute("data-theme-mode");
+    (i === "auto" || i === "light" || i === "mocha") && (S = i);
+    const d = e.documentElement.getAttribute("data-theme");
+    (d === "light" || d === "mocha") && (v = d);
+    const b = e.documentElement.getAttribute("data-palette");
+    b && (f = b);
   }
-  let s = {
-    version: ia(a),
-    locale: d,
-    themeMode: p,
+  let c = {
+    version: Qn(e),
+    locale: y,
+    themeMode: S,
     palette: f,
-    effectiveTheme: u,
+    effectiveTheme: v,
     scope: "conversation",
     autoFollow: !0,
     lockedConversationId: "",
@@ -2840,237 +3551,558 @@ function Oa(t = {}) {
     appearanceMenuOpen: !1,
     updateSourceMenuOpen: !1,
     keepaliveMenuOpen: !1,
-    updateSource: La(o),
-    autoUpdateEnabled: Oe(o, gt, !1),
+    updateSource: Sa(s),
+    autoUpdateEnabled: Le(s, ot, !1),
     versionChecking: !1,
     versionInstalling: !1,
+    versionInstalledMessage: "",
+    versionUpdateError: "",
     versionBannerDismissed: !1,
     quotaRefreshing: !1,
     quotaStale: !1,
     quotaFetchedAtMs: 0,
     popoutState: "idle",
     popoutPinned: !1,
-    isPopoutWindow: r,
+    isPopoutWindow: g,
+    isFramelessIsland: p,
+    islandExpanded: !1,
+    islandLocked: !1,
+    islandHostOnly: !0,
+    popoutShowQuota: !0,
+    islandAutoLaunch: !1,
+    popoutQuickBusyKind: "",
+    popoutQuickCopyStatus: null,
     globalKeepaliveMax: 0,
-    ttlNotifyEnabled: Oe(o, yt, !1),
+    ttlNotifyEnabled: Le(s, Zt, !1),
     warmPending: !1,
     errorViewerOpen: !1,
     handoffOpen: !1,
     handoffLoading: !1,
     handoffError: "",
     handoffBrief: null,
-    handoffGreeting: Ba(o),
+    handoffGreeting: ba(s),
     handoffCopyStatus: null,
+    starBannerDismissed: Le(s, rt, !1),
+    starCopyStatus: null,
     safetyDetailsOpen: !1,
     safetyRefreshing: !1,
-    safetyBurnAlertEnabled: Oe(o, _t, !1),
-    safetyCopyStatus: null
+    safetyBurnAlertEnabled: Le(s, Xt, !1),
+    safetyCopyStatus: null,
+    watchdogDesktopNotify: Le(s, en, !1),
+    watchdogGuardOverride: null,
+    watchdogCopyStatus: null,
+    remoteNotify: Ba(s),
+    searchQuery: "",
+    searchLoading: !1,
+    searchError: "",
+    searchMode: "idle",
+    searchHits: [],
+    searchChunks: [],
+    searchChunksLabel: "",
+    purgeLoading: !1,
+    purgeError: "",
+    warmMinCtxPct: _a(s, tn, 15, 0, 100),
+    cutoffBytes: 46080,
+    activeCategories: nn(s, it, Jt),
+    customExtensions: nn(s, Fe, []),
+    exemptError: "",
+    cliFilterEnabled: !0,
+    readDedupEnabled: !0,
+    maintenanceStatus: "idle",
+    maintenanceReclaimedBytes: 0
   };
-  a && (a.documentElement.lang = s.locale, a.title = i(s.locale, "pageTitle"), Z(s.palette, s.effectiveTheme, a)), v = !0;
-  const h = /* @__PURE__ */ new Set();
-  let k = null, S = null, w = !1, C = null;
-  function _() {
-    for (const c of h) c();
+  e && (e.documentElement.lang = c.locale, e.title = o(c.locale, "pageTitle"), be(c.palette, c.effectiveTheme, e)), _ = !0;
+  const x = /* @__PURE__ */ new Set();
+  let T = null, O = null, M = null, N = !1, P = null, K = 0, H = 0, I = null, k = null, w = 0, V = 0, se = "", U = -1, he = -1, ee = [];
+  function B() {
+    for (const i of x) i();
   }
-  function m(c) {
-    s = { ...s, ...c }, _();
+  function m(i) {
+    c = { ...c, ...i }, B();
   }
-  function E() {
-    return !s.autoFollow && s.lockedConversationId ? s.lockedConversationId : s.island?.activeConversationId || s.stats?.sessionId || s.cacheDiag?.sessionId || "";
+  function R() {
+    return !c.autoFollow && c.lockedConversationId ? c.lockedConversationId : c.island?.activeConversationId || c.stats?.sessionId || c.cacheDiag?.sessionId || "";
   }
-  async function P(c, g, M, ee) {
+  function ne(i) {
+    try {
+      s?.setItem(
+        xn,
+        JSON.stringify({
+          enabled: i.enabled,
+          channel: i.channel,
+          cooldownSec: i.cooldownSec,
+          events: i.events,
+          urlHint: i.urlHint,
+          hasToken: i.hasToken,
+          targetHint: i.targetHint,
+          configured: i.configured
+        })
+      );
+    } catch {
+    }
+  }
+  async function te(i) {
+    return i ? c.isFramelessIsland && Z({ type: "copyText", text: i }, r ?? void 0) ? !0 : Yn(i, e) : !1;
+  }
+  function we(i = !0, d = !1) {
+    if (!c.isFramelessIsland) return;
+    e && e.documentElement.setAttribute(
+      "data-island-state",
+      c.islandExpanded ? "expanded" : "collapsed"
+    );
+    const b = Ca({
+      expanded: c.islandExpanded,
+      locked: c.islandLocked,
+      palette: c.palette,
+      animate: i,
+      showQuota: c.popoutShowQuota,
+      doc: e
+    }), C = `${b.expanded ? 1 : 0}:${b.locked ? 1 : 0}:${b.width}:${b.height}:${b.radius}`;
+    !d && C === se || (se = C, Z(b, r ?? void 0));
+  }
+  function fe(i = {}) {
+    if (!c.isFramelessIsland) return;
+    k !== null && (clearTimeout(k), k = null), I !== null && (clearTimeout(I), I = null), w = 0;
+    const d = i.lock ? !0 : c.islandLocked;
+    m({ islandExpanded: !0, islandLocked: d }), i.lock && Z({ type: "setLocked", locked: !0 }, r ?? void 0), we(i.animate !== !1, !0);
+  }
+  function ae(i = {}) {
+    if (!c.isFramelessIsland || (I !== null && (clearTimeout(I), I = null), k !== null && (clearTimeout(k), k = null), !i.force && (c.islandLocked || c.popoutQuickBusyKind || c.appearanceMenuOpen)))
+      return;
+    i.force && i.suppressHoverUntilExit && (w = Date.now() + 900);
+    const d = !!(i.force && c.islandLocked);
+    m({
+      islandExpanded: !1,
+      ...d ? { islandLocked: !1 } : {},
+      ...i.force ? { appearanceMenuOpen: !1 } : {}
+    }), d && Z({ type: "setLocked", locked: !1 }, r ?? void 0), we(i.animate !== !1, !0);
+  }
+  function Te() {
+    c.isFramelessIsland && (k !== null && (clearTimeout(k), k = null), !(Date.now() < w) && !c.islandExpanded && I === null && (I = setTimeout(() => {
+      I = null, !(Date.now() < w) && fe({ lock: !1 });
+    }, 110)));
+  }
+  function Ce(i = !1) {
+    if (c.isFramelessIsland && (w = 0, I !== null && (clearTimeout(I), I = null), !(!c.islandExpanded || c.islandLocked))) {
+      if (i) {
+        k !== null && (clearTimeout(k), k = null), ae({ force: !1 });
+        return;
+      }
+      k === null && (k = setTimeout(() => {
+        k = null, ae({ force: !1 });
+      }, 260));
+    }
+  }
+  function Q() {
+    if (!(!c.isFramelessIsland || ee.length > 0)) {
+      if (typeof window < "u" && (!r || r === window) ? (window.__agyIslandNativePointerEnter = () => {
+        Te();
+      }, window.__agyIslandNativePointerLeave = (i = !1) => {
+        Ce(!!i);
+      }, window.__agyIslandNativeHostHide = () => {
+        c.isFramelessIsland && c.islandExpanded && !c.islandLocked && ae({ force: !1, animate: !1 });
+      }, ee.push(() => {
+        try {
+          delete window.__agyIslandNativePointerEnter, delete window.__agyIslandNativePointerLeave, delete window.__agyIslandNativeHostHide;
+        } catch {
+        }
+      })) : r && (r.__agyIslandNativePointerEnter = () => {
+        Te();
+      }, r.__agyIslandNativePointerLeave = (i = !1) => {
+        Ce(!!i);
+      }, r.__agyIslandNativeHostHide = () => {
+        c.isFramelessIsland && c.islandExpanded && !c.islandLocked && ae({ force: !1, animate: !1 });
+      }, ee.push(() => {
+        try {
+          delete r.__agyIslandNativePointerEnter, delete r.__agyIslandNativePointerLeave, delete r.__agyIslandNativeHostHide;
+        } catch {
+        }
+      })), e) {
+        const i = e.documentElement, d = () => Te(), b = () => Ce(!1);
+        i.addEventListener("mouseenter", d), i.addEventListener("mouseleave", b), ee.push(() => {
+          i.removeEventListener("mouseenter", d), i.removeEventListener("mouseleave", b);
+        });
+        const C = ($) => {
+          if (!Bn(r ?? void 0)) return;
+          const oe = $.target?.closest?.("a[href]")?.getAttribute("href")?.trim() ?? "";
+          if (!(!oe || !/^https?:\/\//i.test(oe)))
+            try {
+              const Xe = new URL(oe).origin, J = r?.location?.href ? new URL(r.location.href).origin : "";
+              (!J || Xe !== J) && ($.preventDefault(), Z({ type: "openExternal", url: oe }, r ?? void 0));
+            } catch {
+            }
+        };
+        e.addEventListener("click", C, !0), ee.push(() => e.removeEventListener("click", C, !0));
+        const A = ($) => {
+          if (!($.key !== "Escape" || !c.isFramelessIsland || !c.islandExpanded)) {
+            if (c.appearanceMenuOpen) {
+              m({ appearanceMenuOpen: !1 });
+              return;
+            }
+            $.preventDefault(), ae({ force: !0, suppressHoverUntilExit: !0 });
+          }
+        };
+        e.addEventListener("keydown", A), ee.push(() => e.removeEventListener("keydown", A));
+      }
+      if (r && typeof r.addEventListener == "function") {
+        const i = () => {
+          c.isFramelessIsland && c.islandExpanded && !c.islandLocked && Ce(!1);
+        };
+        r.addEventListener("blur", i), ee.push(() => r.removeEventListener("blur", i));
+      }
+    }
+  }
+  function j() {
+    for (const i of ee) i();
+    ee = [];
+  }
+  function me() {
+    if (!(!c.isPopoutWindow || M || typeof Worker != "function"))
+      try {
+        const i = new Worker("/ui/popout-worker.js");
+        i.onmessage = (d) => {
+          if (d.data?.type && d.data.type !== "tick") return;
+          const b = Date.now();
+          b - H < 900 || (H = b, z(!1));
+        }, i.onerror = () => {
+          le();
+        }, M = i;
+      } catch {
+        M = null;
+      }
+  }
+  function le() {
+    if (M) {
+      try {
+        M.postMessage({ type: "stop" });
+      } catch {
+      }
+      try {
+        M.terminate();
+      } catch {
+      }
+      M = null;
+    }
+  }
+  async function ge(i, d, b, C) {
     await Promise.allSettled([
-      e.request("/api/watchdog/action", {
+      n.request("/api/watchdog/action", {
         action: "setUiAppearance",
-        themeMode: c,
-        palette: g,
-        effectiveTheme: M
+        themeMode: i,
+        palette: d,
+        effectiveTheme: b
       }),
-      e.request("/api/popout", {
+      n.request("/api/popout", {
         action: "setTheme",
-        theme: M,
-        palette: g,
-        lang: ee
+        theme: b,
+        palette: d,
+        lang: C
       })
     ]);
   }
-  let A = !1;
-  async function $() {
-    if (!A) {
-      A = !0;
+  let ve = !1;
+  async function Pe() {
+    if (!ve) {
+      ve = !0;
       try {
-        const c = await e.request("/api/quota");
+        const i = await n.request("/api/quota");
         m({
-          quota: c,
+          quota: i,
           quotaStale: !1,
           quotaFetchedAtMs: Date.now()
         });
       } catch {
       } finally {
-        A = !1;
+        ve = !1;
       }
     }
   }
-  async function x(c = !1) {
-    c && m({ refreshing: !0 });
-    const g = E(), M = s.scope;
-    $();
-    const ee = e.request("/api/stats", {
-      scope: M,
-      ...g ? { sessionId: g } : {}
-    }), Se = e.request("/api/doctor"), Ee = e.request("/api/cache-diag", g ? { sessionId: g } : void 0), H = e.request("/api/watchdog"), I = e.request("/api/resume", g ? { sessionId: g } : void 0), Y = e.request("/api/safety-audit"), J = e.request("/api/version"), [
-      N,
-      q,
-      te,
-      oe,
-      ie,
-      re,
-      se
-    ] = await Promise.allSettled([
-      ee,
-      Se,
+  async function z(i = !1) {
+    i && m({ refreshing: !0 }), H = Date.now();
+    const d = R(), b = c.scope;
+    Pe();
+    const C = n.request("/api/stats", {
+      scope: b,
+      ...d ? { sessionId: d } : {}
+    }), A = n.request("/api/doctor"), $ = n.request("/api/cache-diag", d ? { sessionId: d } : void 0), Be = n.request("/api/watchdog"), Oe = n.request("/api/resume", {
+      scope: b,
+      ...d ? { sessionId: d } : {}
+    }), oe = n.request("/api/safety-audit"), Xe = n.request("/api/version"), [
+      J,
       Ee,
-      H,
-      I,
-      Y,
-      J
-    ]), T = {
+      _t,
+      St,
+      Bt,
+      Et,
+      xt
+    ] = await Promise.allSettled([
+      C,
+      A,
+      $,
+      Be,
+      Oe,
+      oe,
+      Xe
+    ]), W = {
       loading: !1,
       refreshing: !1
     };
-    let F = !1, D = "";
-    N.status === "fulfilled" ? (T.stats = N.value, F = !0, N.value.version && s.version === "--" && (T.version = N.value.version.startsWith("v") ? N.value.version : `v${N.value.version}`)) : D || (D = N.reason instanceof Error ? N.reason.message : String(N.reason)), q.status === "fulfilled" ? (T.doctor = q.value, F = !0) : D || (D = q.reason instanceof Error ? q.reason.message : String(q.reason)), te.status === "fulfilled" && (T.cacheDiag = te.value, F = !0), oe.status === "fulfilled" && (T.watchdog = oe.value, F = !0), ie.status === "fulfilled" && (T.resume = ie.value, F = !0), re.status === "fulfilled" && (T.safety = re.value, F = !0), se.status === "fulfilled" && (T.versionStatus = se.value, F = !0), F ? (T.disconnected = !1, T.lastError = "", T.lastUpdatedMs = Date.now()) : (T.disconnected = !0, T.lastError = D || i(s.locale, "disconnected")), m(T);
+    let ce = !1, xe = "";
+    J.status === "fulfilled" ? (W.stats = J.value, W.cliFilterEnabled = J.value.cliFilter, W.readDedupEnabled = J.value.readDedup, ce = !0, J.value.version && c.version === "--" && (W.version = J.value.version.startsWith("v") ? J.value.version : `v${J.value.version}`)) : xe || (xe = J.reason instanceof Error ? J.reason.message : String(J.reason)), Ee.status === "fulfilled" ? (W.doctor = Ee.value, ce = !0) : xe || (xe = Ee.reason instanceof Error ? Ee.reason.message : String(Ee.reason)), _t.status === "fulfilled" && (W.cacheDiag = _t.value, ce = !0), St.status === "fulfilled" && (W.watchdog = St.value, ce = !0), Bt.status === "fulfilled" && (W.resume = Bt.value, ce = !0), Et.status === "fulfilled" && (W.safety = Et.value, ce = !0), xt.status === "fulfilled" && (W.versionStatus = xt.value, ce = !0), ce ? (W.disconnected = !1, W.lastError = "", W.lastUpdatedMs = Date.now()) : (W.disconnected = !0, W.lastError = xe || o(c.locale, "disconnected")), m(W);
   }
-  function K() {
-    S?.stop(), S = e.connectIslandStream(
+  function Ze(i) {
+    const d = {
+      island: i,
+      loading: !1,
+      disconnected: !1,
+      lastUpdatedMs: Date.now()
+    };
+    typeof i.autoFollow == "boolean" && (d.autoFollow = i.autoFollow);
+    const b = i.status;
+    if (b) {
+      const C = Number.isFinite(b.prefsSeq) ? b.prefsSeq : -1, A = U < 0;
+      (A || C !== U) && (U = C, typeof b.alwaysOnTop == "boolean" && (d.popoutPinned = b.alwaysOnTop, c.isFramelessIsland && (A || b.alwaysOnTop !== c.popoutPinned) && Z({ type: "setPin", enabled: b.alwaysOnTop }, r ?? void 0)), typeof b.hostOnly == "boolean" && (d.islandHostOnly = b.hostOnly, c.isFramelessIsland && (A || b.hostOnly !== c.islandHostOnly) && Z({ type: "setHostOnly", enabled: b.hostOnly }, r ?? void 0)), typeof b.showQuota == "boolean" && (d.popoutShowQuota = b.showQuota), typeof b.autoLaunch == "boolean" && (d.islandAutoLaunch = b.autoLaunch));
+      const $ = Number.isFinite(b.focusSeq) ? b.focusSeq : 0;
+      he >= 0 && $ > he && c.isFramelessIsland && (Z({ type: "focus" }, r ?? void 0), fe({ lock: !1 })), he = $;
+    }
+    return i.quota && (!c.quota || "ok" in c.quota && c.quota.ok) && (d.quota = { ok: !0, quota: i.quota }), d;
+  }
+  function _e() {
+    O?.stop(), O = n.connectIslandStream(
       {
-        onSnapshot: (c) => {
-          const g = {
-            island: c,
-            loading: !1,
-            disconnected: !1,
-            lastUpdatedMs: Date.now()
-          };
-          typeof c.autoFollow == "boolean" && (g.autoFollow = c.autoFollow), c.status?.alwaysOnTop !== void 0 && (g.popoutPinned = !!c.status.alwaysOnTop), c.quota && (!s.quota || "ok" in s.quota && s.quota.ok) && (g.quota = { ok: !0, quota: c.quota }), m(g);
+        onSnapshot: (i) => {
+          m(Ze(i));
         },
         onError: () => {
         }
       },
       {
-        autoFollow: s.autoFollow,
-        ...s.lockedConversationId ? { conversationId: s.lockedConversationId } : {}
+        autoFollow: c.autoFollow,
+        ...c.lockedConversationId ? { conversationId: c.lockedConversationId } : {}
       }
     );
   }
+  function Se(i) {
+    m({ handoffCopyStatus: i }), P && clearTimeout(P), P = setTimeout(() => {
+      m({ handoffCopyStatus: null });
+    }, 2200);
+  }
+  async function L() {
+    const i = R();
+    m({ handoffLoading: !0, handoffError: "" });
+    try {
+      const d = await n.request("/api/handoff", {
+        ...i ? { sessionId: i } : {},
+        mode: "brief"
+      });
+      m({
+        handoffLoading: !1,
+        handoffBrief: d.brief ?? null,
+        handoffError: d.brief ? "" : o(c.locale, "handoffEmpty")
+      });
+    } catch (d) {
+      m({
+        handoffLoading: !1,
+        handoffError: d instanceof Error ? d.message : String(d)
+      });
+    }
+  }
+  async function Y(i) {
+    const d = (i !== void 0 ? i : c.searchQuery).trim();
+    if (!d) return;
+    i !== void 0 && i !== c.searchQuery && m({ searchQuery: i });
+    const b = ++K;
+    m({
+      searchLoading: !0,
+      searchError: "",
+      searchMode: "search",
+      searchChunks: [],
+      searchHits: []
+    });
+    try {
+      const C = R(), A = await n.request("/api/search", {
+        query: d,
+        scope: c.scope,
+        ...C ? { conversationId: C } : {}
+      });
+      if (b !== K) return;
+      m({
+        searchLoading: !1,
+        searchMode: "search",
+        searchHits: Array.isArray(A.hits) ? A.hits : [],
+        searchError: ""
+      });
+    } catch (C) {
+      if (b !== K) return;
+      m({
+        searchLoading: !1,
+        searchMode: "search",
+        searchError: C instanceof Error ? C.message : String(C)
+      });
+    }
+  }
   return {
-    getState: () => s,
-    subscribe: (c) => (h.add(c), () => {
-      h.delete(c);
+    getState: () => c,
+    subscribe: (i) => (x.add(i), () => {
+      x.delete(i);
     }),
     start: () => {
-      w || (w = !0, x(!1), K(), k = setInterval(() => {
-        x(!1);
+      N || (N = !0, Q(), z(!1), _e(), me(), T = setInterval(() => {
+        z(!1);
       }, l));
     },
     stop: () => {
-      w = !1, b(), S?.stop(), S = null, k && (clearInterval(k), k = null), C && (clearTimeout(C), C = null);
+      N = !1, E(), j(), le(), O?.stop(), O = null, I && (clearTimeout(I), I = null), k && (clearTimeout(k), k = null), T && (clearInterval(T), T = null), P && (clearTimeout(P), P = null);
     },
-    refreshAll: x,
-    setLocale: async (c) => {
-      na(c, o), a && (a.documentElement.lang = c, a.title = i(c, "pageTitle")), m({ locale: c }), await Promise.allSettled([
-        e.request("/api/watchdog/action", { action: "setUiLang", lang: c }),
-        e.request("/api/popout", {
+    refreshAll: z,
+    setLocale: async (i) => {
+      zn(i, s), e && (e.documentElement.lang = i, e.title = o(i, "pageTitle")), m({ locale: i }), await Promise.allSettled([
+        n.request("/api/watchdog/action", { action: "setUiLang", lang: i }),
+        n.request("/api/popout", {
           action: "setTheme",
-          theme: s.effectiveTheme,
-          palette: s.palette,
-          lang: c
+          theme: c.effectiveTheme,
+          palette: c.palette,
+          lang: i
         })
       ]);
     },
-    selectPalette: async (c) => {
-      const g = Ie(c, { doc: a, storage: o, persist: !0 }), M = ke(s.themeMode);
-      Z(g, M, a), m({ palette: g, effectiveTheme: M, appearanceMenuOpen: !1 }), await P(s.themeMode, g, M, s.locale);
+    selectPalette: async (i) => {
+      const d = ut(i, { doc: e, storage: s, persist: !0 }), b = Ve(c.themeMode);
+      be(d, b, e), m({ palette: d, effectiveTheme: b, appearanceMenuOpen: !1 }), await ge(c.themeMode, d, b, c.locale);
     },
-    selectThemeMode: async (c) => {
-      const { themeMode: g, effectiveTheme: M } = ve(c, { doc: a, storage: o, persist: !0 });
-      Z(s.palette, M, a), m({ themeMode: g, effectiveTheme: M, appearanceMenuOpen: !1 }), await P(g, s.palette, M, s.locale);
+    selectThemeMode: async (i) => {
+      const { themeMode: d, effectiveTheme: b } = Ke(i, { doc: e, storage: s, persist: !0 });
+      be(c.palette, b, e), m({ themeMode: d, effectiveTheme: b, appearanceMenuOpen: !1 }), await ge(d, c.palette, b, c.locale);
     },
-    setAppearanceMenuOpen: (c) => {
+    setAppearanceMenuOpen: (i) => {
       m({
-        appearanceMenuOpen: c,
-        updateSourceMenuOpen: c ? !1 : s.updateSourceMenuOpen,
-        keepaliveMenuOpen: c ? !1 : s.keepaliveMenuOpen
+        appearanceMenuOpen: i,
+        updateSourceMenuOpen: i ? !1 : c.updateSourceMenuOpen,
+        keepaliveMenuOpen: i ? !1 : c.keepaliveMenuOpen
       });
     },
-    setUpdateSourceMenuOpen: (c) => {
+    setUpdateSourceMenuOpen: (i) => {
       m({
-        updateSourceMenuOpen: c,
-        appearanceMenuOpen: c ? !1 : s.appearanceMenuOpen,
-        keepaliveMenuOpen: c ? !1 : s.keepaliveMenuOpen
+        updateSourceMenuOpen: i,
+        appearanceMenuOpen: i ? !1 : c.appearanceMenuOpen,
+        keepaliveMenuOpen: i ? !1 : c.keepaliveMenuOpen
       });
     },
-    setKeepaliveMenuOpen: (c) => {
+    setKeepaliveMenuOpen: (i) => {
       m({
-        keepaliveMenuOpen: c,
-        appearanceMenuOpen: c ? !1 : s.appearanceMenuOpen,
-        updateSourceMenuOpen: c ? !1 : s.updateSourceMenuOpen
+        keepaliveMenuOpen: i,
+        appearanceMenuOpen: i ? !1 : c.appearanceMenuOpen,
+        updateSourceMenuOpen: i ? !1 : c.updateSourceMenuOpen
       });
     },
-    setUpdateSource: (c) => {
+    setUpdateSource: (i) => {
       try {
-        o?.setItem(Kt, c);
+        s?.setItem(En, i);
       } catch {
       }
-      m({ updateSource: c, updateSourceMenuOpen: !1 });
+      m({ updateSource: i, updateSourceMenuOpen: !1 });
     },
-    toggleAutoUpdate: () => {
-      const c = !s.autoUpdateEnabled;
-      Pe(o, gt, c), m({ autoUpdateEnabled: c });
+    toggleAutoUpdate: async () => {
+      const i = !c.autoUpdateEnabled;
+      ye(s, ot, i), m({ autoUpdateEnabled: i });
+      try {
+        const d = await n.request("/api/auto-update", {
+          enabled: i,
+          ...c.updateSource !== "auto" ? { source: c.updateSource } : {}
+        });
+        m({ autoUpdateEnabled: d.enabled }), ye(s, ot, d.enabled);
+      } catch {
+      }
     },
     checkForUpdates: async () => {
-      m({ versionChecking: !0, versionBannerDismissed: !1 });
+      m({
+        versionChecking: !0,
+        versionBannerDismissed: !1,
+        versionUpdateError: "",
+        versionInstalledMessage: ""
+      });
       try {
-        const c = await e.request("/api/version", { force: !0 });
-        m({ versionStatus: c, versionChecking: !1 });
-      } catch (c) {
-        const g = c instanceof Error ? c.message : i(s.locale, "versionCheckFailed");
+        const i = await n.request("/api/version", {
+          force: !0,
+          fresh: !0,
+          mode: "manual",
+          lang: c.locale,
+          ...c.updateSource !== "auto" ? { source: c.updateSource } : {}
+        });
+        m({ versionStatus: i, versionChecking: !1 });
+      } catch (i) {
+        const d = i instanceof Error ? i.message : o(c.locale, "versionCheckFailed");
         m({
           versionChecking: !1,
           versionStatus: {
             ok: !1,
             status: "error",
-            currentVersion: s.version,
+            currentVersion: c.version,
             reason: "fetch_failed",
-            error: g,
+            error: d,
             state: {
               status: "error",
               busy: !1,
-              currentVersion: s.version,
+              currentVersion: c.version,
               latestVersion: "",
               lastCheckAt: (/* @__PURE__ */ new Date()).toISOString(),
-              lastError: g,
+              lastError: d,
               restartRequired: !1
             }
           }
         });
       }
     },
-    dismissVersionBanner: () => {
-      m({ versionBannerDismissed: !0 });
+    installUpdate: async () => {
+      const i = c.versionStatus, d = i && i.ok && "latestVersion" in i ? i.latestVersion ?? "" : "";
+      if (!(!d || c.versionInstalling)) {
+        m({ versionInstalling: !0, versionUpdateError: "", versionInstalledMessage: "" });
+        try {
+          const b = await n.request("/api/update", {
+            version: d,
+            ...c.updateSource !== "auto" ? { source: c.updateSource } : {}
+          });
+          if ("updated" in b && b.updated) {
+            const C = b.version.startsWith("v") ? b.version : `v${b.version}`;
+            m({
+              versionInstalling: !1,
+              version: C,
+              versionInstalledMessage: o(c.locale, "versionUpdatedTitle", {
+                version: b.version
+              })
+            });
+          } else {
+            const C = "error" in b ? b.error : o(c.locale, "versionUpdateFailed");
+            m({ versionInstalling: !1, versionUpdateError: C });
+          }
+        } catch (b) {
+          m({
+            versionInstalling: !1,
+            versionUpdateError: b instanceof Error ? b.message : o(c.locale, "versionUpdateFailed")
+          });
+        }
+      }
     },
-    setScope: async (c) => {
-      s.scope !== c && (m({ scope: c }), await x(!0));
+    dismissVersionBanner: () => {
+      m({
+        versionBannerDismissed: !0,
+        versionInstalledMessage: "",
+        versionUpdateError: ""
+      });
+    },
+    setScope: async (i) => {
+      c.scope !== i && (m({ scope: i }), await z(!0));
     },
     toggleAutoFollow: async () => {
-      const c = !s.autoFollow, g = c ? "" : E();
-      m({ autoFollow: c, lockedConversationId: g }), K(), await x(!1);
+      const i = !c.autoFollow, d = i ? "" : R();
+      m({ autoFollow: i, lockedConversationId: d }), _e(), await z(!1);
     },
     refreshQuota: async () => {
       m({ quotaRefreshing: !0 });
       try {
-        const c = await e.request("/api/quota", { refresh: !0 });
+        const i = await n.request("/api/quota", { refresh: !0 });
         m({
-          quota: c,
+          quota: i,
           quotaRefreshing: !1,
           quotaStale: !1,
           quotaFetchedAtMs: Date.now()
@@ -3082,194 +4114,1771 @@ function Oa(t = {}) {
     openPopoutWindow: async () => {
       m({ popoutState: "opening" });
       try {
-        await e.request("/api/popout", { action: "open" }), m({ popoutState: "opened" });
+        await n.request("/api/popout", { action: "open" }), m({ popoutState: "opened" });
       } catch {
         m({ popoutState: "failed" });
       }
     },
     togglePopoutPin: async () => {
-      const c = !s.popoutPinned;
-      m({ popoutPinned: c }), await Promise.allSettled([
-        e.request("/api/popout", { action: "setAlwaysOnTop", alwaysOnTop: c })
+      const i = !c.popoutPinned;
+      m({ popoutPinned: i }), c.isFramelessIsland && Z({ type: "setPin", enabled: i }, r ?? void 0), await Promise.allSettled([
+        n.request("/api/popout", { action: "setAlwaysOnTop", enabled: i, alwaysOnTop: i })
       ]);
     },
-    jumpToSection: (c) => {
-      m({ activeSection: c });
-      const g = a?.getElementById(c);
-      g && typeof g.scrollIntoView == "function" && g.scrollIntoView({ behavior: "smooth", block: "start" });
+    jumpToSection: (i) => {
+      m({ activeSection: i });
+      const d = e?.getElementById(i);
+      d && d.tagName === "DETAILS" && (d.open = !0), d && typeof d.scrollIntoView == "function" && d.scrollIntoView({ behavior: "smooth", block: "start" });
     },
-    setActiveSection: (c) => {
-      s.activeSection !== c && m({ activeSection: c });
+    setActiveSection: (i) => {
+      c.activeSection !== i && m({ activeSection: i });
     },
-    setGlobalKeepalive: async (c) => {
-      const g = Math.max(0, Math.min(20, Math.round(c)));
-      m({ globalKeepaliveMax: g }), await Promise.allSettled([
-        e.request("/api/watchdog/action", {
+    setGlobalKeepalive: async (i) => {
+      const d = Math.max(0, Math.min(20, Math.round(i)));
+      m({ globalKeepaliveMax: d }), await Promise.allSettled([
+        n.request("/api/watchdog/action", {
           action: "setGlobalKeepalive",
-          maxCount: g,
-          enabled: g > 0
+          maxCount: d,
+          enabled: d > 0
         })
       ]);
     },
-    setTtlKeepalive: async (c) => {
-      const g = E();
+    setTtlKeepalive: async (i) => {
+      const d = R();
       await Promise.allSettled([
-        e.request("/api/watchdog/action", {
-          action: c.resetCount ? "resetTtlKeepalive" : c.followGlobal ? "resetTtlKeepaliveOverride" : "setTtlKeepalive",
-          ...g ? { conversationId: g } : {},
-          ...c.enabled !== void 0 ? { enabled: c.enabled } : {},
-          ...c.maxCount !== void 0 ? { maxCount: c.maxCount } : {},
-          ...c.intervalSec !== void 0 ? { intervalSec: c.intervalSec } : {},
-          ...c.followGlobal !== void 0 ? { followGlobal: c.followGlobal } : {},
-          ...c.resetCount !== void 0 ? { resetCount: c.resetCount } : {}
+        n.request("/api/watchdog/action", {
+          action: i.resetCount ? "resetTtlKeepalive" : i.followGlobal ? "resetTtlKeepaliveOverride" : "setTtlKeepalive",
+          ...d ? { conversationId: d } : {},
+          ...i.enabled !== void 0 ? { enabled: i.enabled } : {},
+          ...i.maxCount !== void 0 ? { maxCount: i.maxCount } : {},
+          ...i.intervalSec !== void 0 ? { intervalSec: i.intervalSec } : {},
+          ...i.followGlobal !== void 0 ? { followGlobal: i.followGlobal } : {},
+          ...i.resetCount !== void 0 ? { resetCount: i.resetCount } : {}
         })
-      ]), await x(!1);
+      ]), await z(!1);
     },
     toggleTtlNotify: async () => {
-      const c = !s.ttlNotifyEnabled;
-      Pe(o, yt, c), m({ ttlNotifyEnabled: c }), await Promise.allSettled([
-        e.request("/api/watchdog/action", {
+      const i = !c.ttlNotifyEnabled;
+      ye(s, Zt, i), m({ ttlNotifyEnabled: i }), await Promise.allSettled([
+        n.request("/api/watchdog/action", {
           action: "setDesktopNotify",
-          enabled: c
+          enabled: i
         })
       ]);
     },
     warmCacheNow: async () => {
-      const c = E();
+      const i = R();
       m({ warmPending: !0 });
       try {
-        await e.request("/api/watchdog/action", {
+        await n.request("/api/watchdog/action", {
           action: "manualKeepalive",
-          ...c ? { conversationId: c } : {}
+          ...i ? { conversationId: i } : {}
         });
       } catch {
       } finally {
         m({ warmPending: !1 });
       }
-      await x(!1);
+      await z(!1);
     },
-    setErrorViewerOpen: (c) => {
-      m({ errorViewerOpen: c });
+    setErrorViewerOpen: (i) => {
+      m({ errorViewerOpen: i });
     },
     toggleHandoffDrawer: async () => {
-      if (s.handoffOpen) {
+      if (c.handoffOpen) {
         m({ handoffOpen: !1 });
         return;
       }
-      m({ handoffOpen: !0 }), s.handoffBrief || await L();
+      m({ handoffOpen: !0 }), c.handoffBrief || await L();
     },
     closeHandoffDrawer: () => {
       m({ handoffOpen: !1 });
     },
     loadHandoffBrief: L,
-    setHandoffGreetingMode: (c) => {
-      const g = vt(
-        { mode: c, custom: s.handoffGreeting.custom },
-        o
+    setHandoffGreetingMode: (i) => {
+      const d = Vt(
+        { mode: i, custom: c.handoffGreeting.custom },
+        s
       );
-      m({ handoffGreeting: g });
+      m({ handoffGreeting: d });
     },
-    setHandoffGreetingCustom: (c) => {
-      const g = Nt(c), M = vt(
-        { mode: "custom", custom: g },
-        o
+    setHandoffGreetingCustom: (i) => {
+      const d = Sn(i), b = Vt(
+        { mode: "custom", custom: d },
+        s
       );
-      m({ handoffGreeting: M });
+      m({ handoffGreeting: b });
     },
     copyHandoffBrief: async () => {
-      const c = s.handoffBrief?.markdown || "", g = await ce(c, a);
-      y(g ? "brief" : "error");
+      const i = c.handoffBrief?.markdown || "", d = await te(i);
+      Se(d ? "brief" : "error");
     },
     copyHandoffPrompt: async () => {
-      if (!s.handoffBrief) return;
-      const c = Aa(
-        s.handoffBrief,
-        s.locale,
-        s.handoffGreeting
-      ), g = await ce(c, a);
-      y(g ? "prompt" : "error");
+      if (!c.handoffBrief) return;
+      const i = jt(
+        c.handoffBrief,
+        c.locale,
+        c.handoffGreeting
+      ), d = await te(i);
+      Se(d ? "prompt" : "error");
     },
     copyCompactCommand: async () => {
-      if (!s.handoffBrief) return;
-      const c = xa(s.handoffBrief, s.locale), g = await ce(c, a);
-      y(g ? "compact" : "error");
+      if (!c.handoffBrief) return;
+      const i = Yt(c.handoffBrief, c.locale), d = await te(i);
+      Se(d ? "compact" : "error");
     },
     refreshSafetyAudit: async () => {
       m({ safetyRefreshing: !0 });
       try {
-        const c = await e.request("/api/safety-audit");
-        m({ safety: c, safetyRefreshing: !1 });
+        const i = await n.request("/api/safety-audit");
+        m({ safety: i, safetyRefreshing: !1 });
       } catch {
         m({ safetyRefreshing: !1 });
       }
     },
     toggleSafetyDetails: () => {
-      m({ safetyDetailsOpen: !s.safetyDetailsOpen });
+      m({ safetyDetailsOpen: !c.safetyDetailsOpen });
     },
     toggleSafetyBurnAlert: async () => {
-      const c = !s.safetyBurnAlertEnabled;
-      Pe(o, _t, c), m({ safetyBurnAlertEnabled: c }), await Promise.allSettled([
-        e.request("/api/watchdog/action", {
+      const i = !c.safetyBurnAlertEnabled;
+      ye(s, Xt, i), m({ safetyBurnAlertEnabled: i }), await Promise.allSettled([
+        n.request("/api/watchdog/action", {
           action: "setDesktopNotify",
-          enabled: c
+          enabled: i
         })
       ]);
     },
     copySafetyRedactedEvidence: async () => {
-      const c = s.safety?.audit, g = {
-        status: c?.status ?? s.safety?.status ?? "not_detected",
-        parseStatus: c?.parseStatus ?? "unknown",
-        recognizedLines: c?.recognizedLines ?? 0,
-        oversizedLinesSkipped: c?.oversizedLinesSkipped ?? 0,
-        bytesScanned: c?.bytesScanned ?? 0,
-        stage1Total: c?.stage1Total ?? 0,
-        precheckCalls: c?.precheckCalls ?? 0,
-        heavyCalls: c?.heavyCalls ?? 0,
-        heavyCharsTotal: c?.heavyCharsTotal ?? 0,
-        rateLimit429Count: c?.rateLimit429Count ?? 0,
-        fallbackEscalationCount: c?.fallbackEscalationCount ?? 0
-      }, M = await ce(JSON.stringify(g, null, 2), a);
-      m({ safetyCopyStatus: M ? "copied" : "error" }), C && clearTimeout(C), C = setTimeout(() => {
+      const i = c.safety?.audit, d = {
+        status: i?.status ?? c.safety?.status ?? "not_detected",
+        parseStatus: i?.parseStatus ?? "unknown",
+        recognizedLines: i?.recognizedLines ?? 0,
+        oversizedLinesSkipped: i?.oversizedLinesSkipped ?? 0,
+        bytesScanned: i?.bytesScanned ?? 0,
+        stage1Total: i?.stage1Total ?? 0,
+        precheckCalls: i?.precheckCalls ?? 0,
+        heavyCalls: i?.heavyCalls ?? 0,
+        heavyCharsTotal: i?.heavyCharsTotal ?? 0,
+        rateLimit429Count: i?.rateLimit429Count ?? 0,
+        fallbackEscalationCount: i?.fallbackEscalationCount ?? 0
+      }, b = await te(JSON.stringify(d, null, 2));
+      m({ safetyCopyStatus: b ? "copied" : "error" }), P && clearTimeout(P), P = setTimeout(() => {
         m({ safetyCopyStatus: null });
       }, 2200);
+    },
+    // Star Milestone Banner
+    handleStarBannerAction: async (i) => {
+      if (i === "copied_cli") {
+        const d = await te(Ln);
+        m({ starCopyStatus: d ? "copied" : "error" }), setTimeout(() => {
+          ye(s, rt, !0), m({ starCopyStatus: null, starBannerDismissed: !0 });
+        }, 2200);
+      } else
+        ye(s, rt, !0), m({ starBannerDismissed: !0 });
+      await Promise.allSettled([
+        n.request("/api/star-prompt", { state: i, action: i })
+      ]);
+    },
+    // Band 2: Stall Watchdog & Remote Push Alerts
+    toggleWatchdogDesktopNotify: async () => {
+      const i = !c.watchdogDesktopNotify;
+      ye(s, en, i), m({ watchdogDesktopNotify: i }), await Promise.allSettled([
+        n.request("/api/watchdog/action", { action: "setDesktopNotify", enabled: i })
+      ]);
+    },
+    toggleWatchdogGuard: async () => {
+      const d = !(c.watchdogGuardOverride ?? c.watchdog?.enabled ?? !0);
+      m({ watchdogGuardOverride: d }), !d && (c.watchdog?.sessions?.length ?? 0) > 0 && await Promise.allSettled([
+        n.request("/api/watchdog/action", { action: "clearAllActive" })
+      ]);
+    },
+    selectWatchdogSession: async (i) => {
+      const d = i.trim();
+      d && (m({ autoFollow: !1, lockedConversationId: d }), _e(), await Promise.allSettled([
+        n.request("/api/watchdog/action", { action: "focus", conversationId: d })
+      ]), await z(!1));
+    },
+    snoozeWatchdog: async (i) => {
+      const d = i.trim();
+      d && (await Promise.allSettled([
+        n.request("/api/watchdog/action", {
+          action: "snooze",
+          conversationId: d,
+          snoozeSec: 300
+        })
+      ]), await z(!1));
+    },
+    markWatchdogIdle: async (i) => {
+      const d = i.trim();
+      d && (await Promise.allSettled([
+        n.request("/api/watchdog/action", {
+          action: "markIdle",
+          conversationId: d
+        })
+      ]), await z(!1));
+    },
+    copyWatchdogRescueBrief: async () => {
+      let i = c.handoffBrief?.markdown || "";
+      if (!i)
+        try {
+          const b = R(), C = await n.request("/api/handoff", {
+            ...b ? { sessionId: b } : {},
+            mode: "agent"
+          });
+          i = C.brief?.markdown || "", C.brief && m({ handoffBrief: C.brief });
+        } catch {
+          i = "";
+        }
+      const d = i ? await te(i) : !1;
+      m({ watchdogCopyStatus: d ? "copied" : "error" }), setTimeout(() => m({ watchdogCopyStatus: null }), 2e3);
+    },
+    openWatchdogRescueDrawer: async () => {
+      m({ handoffOpen: !0 }), await L();
+      const i = e?.getElementById("kv-handoff-drawer");
+      i && typeof i.scrollIntoView == "function" && i.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    },
+    toggleRemoteNotifyEnabled: () => {
+      if (c.remoteNotify.envLocked) return;
+      const i = { ...c.remoteNotify, enabled: !c.remoteNotify.enabled, dirty: !0 };
+      m({ remoteNotify: i });
+    },
+    setRemoteNotifyChannel: (i) => {
+      c.remoteNotify.envLocked || m({
+        remoteNotify: {
+          ...c.remoteNotify,
+          channel: i,
+          dirty: !0,
+          pendingClearUrl: !1,
+          pendingClearToken: !1
+        }
+      });
+    },
+    setRemoteNotifyCooldown: (i) => {
+      if (c.remoteNotify.envLocked) return;
+      const d = Number.isFinite(i) ? Math.max(30, Math.min(3600, Math.floor(i))) : 300;
+      m({ remoteNotify: { ...c.remoteNotify, cooldownSec: d, dirty: !0 } });
+    },
+    setRemoteNotifyField: (i, d) => {
+      c.remoteNotify.envLocked || m({ remoteNotify: { ...c.remoteNotify, [i]: d, dirty: !0 } });
+    },
+    clearRemoteNotifyUrl: () => {
+      c.remoteNotify.envLocked || m({
+        remoteNotify: {
+          ...c.remoteNotify,
+          urlInput: "",
+          urlHint: "",
+          pendingClearUrl: !0,
+          dirty: !0
+        }
+      });
+    },
+    clearRemoteNotifyToken: () => {
+      c.remoteNotify.envLocked || m({
+        remoteNotify: {
+          ...c.remoteNotify,
+          tokenInput: "",
+          hasToken: !1,
+          pendingClearToken: !0,
+          dirty: !0
+        }
+      });
+    },
+    toggleRemoteNotifyEvent: (i) => {
+      if (c.remoteNotify.envLocked) return;
+      const d = c.remoteNotify.events, b = d.includes(i) ? d.filter((C) => C !== i) : [...d, i];
+      m({ remoteNotify: { ...c.remoteNotify, events: b, dirty: !0 } });
+    },
+    saveRemoteNotify: async () => {
+      const i = c.remoteNotify;
+      if (i.envLocked)
+        return m({
+          remoteNotify: {
+            ...i,
+            statusMsg: o(c.locale, "rnEnvLockedNotice"),
+            statusKind: "err"
+          }
+        }), !1;
+      const d = i.urlInput.trim(), b = i.targetInput.trim(), C = i.tokenInput.trim();
+      m({
+        remoteNotify: { ...i, saving: !0, statusMsg: "", statusKind: "" }
+      });
+      try {
+        await n.request("/api/remote-notify", {
+          action: "save",
+          channel: i.channel,
+          ...d ? { url: d, webhook: d } : {}
+        });
+        const A = i.pendingClearUrl && !d ? "" : d || i.urlHint, $ = i.pendingClearToken && !C ? !1 : !!C || i.hasToken, Be = b || i.targetHint, Oe = !!(A || i.channel === "telegram" && $ && Be), oe = {
+          ...c.remoteNotify,
+          saving: !1,
+          dirty: !1,
+          urlInput: "",
+          tokenInput: "",
+          targetInput: "",
+          urlHint: A,
+          hasToken: $,
+          targetHint: Be,
+          pendingClearUrl: !1,
+          pendingClearToken: !1,
+          configured: Oe,
+          statusMsg: o(c.locale, "rnSavedMsg"),
+          statusKind: "ok"
+        };
+        return ne(oe), m({ remoteNotify: oe }), !0;
+      } catch (A) {
+        const $ = A instanceof Error ? A.message : "network error";
+        return m({
+          remoteNotify: {
+            ...c.remoteNotify,
+            saving: !1,
+            statusMsg: o(c.locale, "rnSaveFailMsg", { err: $ }),
+            statusKind: "err"
+          }
+        }), !1;
+      }
+    },
+    testRemoteNotify: async () => {
+      const i = c.remoteNotify;
+      m({
+        remoteNotify: { ...i, testing: !0, statusMsg: "", statusKind: "" }
+      });
+      const d = i.urlInput.trim() || i.urlHint, b = Date.now();
+      try {
+        await n.request("/api/remote-notify", {
+          action: "test",
+          channel: i.channel,
+          ...d ? { url: d } : {}
+        });
+        const C = Math.max(1, Date.now() - b);
+        m({
+          remoteNotify: {
+            ...c.remoteNotify,
+            testing: !1,
+            statusMsg: o(c.locale, "rnTestOkMsg", { ch: i.channel, ms: C }),
+            statusKind: "ok"
+          }
+        });
+      } catch (C) {
+        const A = C instanceof Error ? C.message : "network error";
+        m({
+          remoteNotify: {
+            ...c.remoteNotify,
+            testing: !1,
+            statusMsg: o(c.locale, "rnTestFailMsg", { err: A }),
+            statusKind: "err"
+          }
+        });
+      }
+    },
+    // Band 3: Search Inspector & Source Chunks
+    setSearchQuery: (i) => {
+      m({ searchQuery: i });
+    },
+    executeSearch: Y,
+    inspectSource: async (i, d) => {
+      const b = ++K;
+      m({
+        searchQuery: d,
+        searchLoading: !0,
+        searchError: "",
+        searchMode: "chunks",
+        searchChunks: [],
+        searchHits: [],
+        searchChunksLabel: d
+      });
+      try {
+        const C = R(), A = await n.request("/api/source-chunks", {
+          sourceId: i,
+          scope: c.scope,
+          ...C ? { conversationId: C } : {}
+        });
+        if (b !== K) return;
+        if (Array.isArray(A.chunks) && A.chunks.length > 0) {
+          m({
+            searchLoading: !1,
+            searchMode: "chunks",
+            searchChunks: A.chunks,
+            searchChunksLabel: d
+          });
+          const $ = e?.getElementById("search-inspector-card");
+          $ && typeof $.scrollIntoView == "function" && $.scrollIntoView({ behavior: "smooth" });
+          return;
+        }
+      } catch {
+        if (b !== K) return;
+      }
+      b === K && await Y(d);
+    },
+    purgeScope: async () => {
+      m({ purgeLoading: !0, purgeError: "" });
+      try {
+        const i = R();
+        await n.request("/api/purge", {
+          scope: c.scope,
+          ...i ? { conversationId: i } : {}
+        }), m({ purgeLoading: !1 }), await z(!0);
+      } catch (i) {
+        m({
+          purgeLoading: !1,
+          purgeError: i instanceof Error ? i.message : String(i)
+        });
+      }
+    },
+    // Band 4: Exempt File Types & Cutoff
+    setWarmMinCtxPct: (i) => {
+      const d = Number.isFinite(i) ? Math.max(0, Math.min(100, Math.round(i))) : 15;
+      try {
+        s?.setItem(tn, String(d));
+      } catch {
+      }
+      m({ warmMinCtxPct: d });
+    },
+    setCutoffBytes: async (i) => {
+      const d = c.cutoffBytes, b = Math.max(0, Math.round(i));
+      m({ cutoffBytes: b, exemptError: "" });
+      try {
+        const C = R(), A = await n.request("/api/cutoff", {
+          cutoffBytes: b,
+          scope: c.scope,
+          ...C ? { conversationId: C } : {}
+        });
+        m({ cutoffBytes: A.cutoffBytes });
+      } catch (C) {
+        m({
+          cutoffBytes: d,
+          exemptError: C instanceof Error ? C.message : String(C)
+        });
+      }
+    },
+    toggleExemptCategory: async (i) => {
+      const d = c.activeCategories, b = d.includes(i) ? d.filter((C) => C !== i) : [...d, i];
+      try {
+        s?.setItem(it, JSON.stringify(b));
+      } catch {
+      }
+      m({ activeCategories: b, exemptError: "" });
+      try {
+        await n.request("/api/exemptions", { action: "toggleCategory", ext: i });
+      } catch (C) {
+        m({
+          activeCategories: d,
+          exemptError: C instanceof Error ? C.message : String(C)
+        });
+      }
+    },
+    addCustomExemption: async (i) => {
+      const d = i.trim();
+      if (!d) return !1;
+      const b = d.startsWith("*.") ? d.slice(1) : d;
+      if (!/^\.?[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$/.test(b))
+        return m({ exemptError: o(c.locale, "invalidExtFmt") }), !1;
+      m({ exemptError: "" });
+      try {
+        const C = await n.request("/api/exemptions", { action: "add", ext: b }), A = Array.isArray(C.exemptions) ? C.exemptions : Array.from(/* @__PURE__ */ new Set([...c.customExtensions, b]));
+        try {
+          s?.setItem(Fe, JSON.stringify(A));
+        } catch {
+        }
+        return m({ customExtensions: A }), !0;
+      } catch (C) {
+        return m({ exemptError: C instanceof Error ? C.message : String(C) }), !1;
+      }
+    },
+    removeCustomExemption: async (i) => {
+      m({ exemptError: "" });
+      try {
+        const d = await n.request("/api/exemptions", { action: "remove", ext: i }), b = Array.isArray(d.exemptions) ? d.exemptions : c.customExtensions.filter((C) => C !== i);
+        try {
+          s?.setItem(Fe, JSON.stringify(b));
+        } catch {
+        }
+        m({ customExtensions: b });
+      } catch (d) {
+        m({ exemptError: d instanceof Error ? d.message : String(d) });
+      }
+    },
+    resetExemptions: async () => {
+      const i = [...Jt];
+      try {
+        s?.setItem(it, JSON.stringify(i)), s?.setItem(Fe, JSON.stringify([]));
+      } catch {
+      }
+      m({ activeCategories: i, customExtensions: [], exemptError: "" }), await Promise.allSettled([n.request("/api/exemptions", { action: "reset" })]);
+    },
+    // Band 5: Lifecycle Gates & Engine Health
+    toggleCliFilter: async () => {
+      const i = c.cliFilterEnabled, d = !i;
+      m({ cliFilterEnabled: d });
+      try {
+        const b = await n.request("/api/cli-filter", { enabled: d });
+        m({ cliFilterEnabled: b.enabled });
+      } catch {
+        m({ cliFilterEnabled: i });
+      }
+    },
+    toggleReadDedup: async () => {
+      const i = c.readDedupEnabled, d = !i;
+      m({ readDedupEnabled: d });
+      try {
+        const b = await n.request("/api/read-dedup", { enabled: d });
+        m({ readDedupEnabled: b.enabled });
+      } catch {
+        m({ readDedupEnabled: i });
+      }
+    },
+    runMaintenance: async (i) => {
+      m({ maintenanceStatus: "running", maintenanceReclaimedBytes: 0 });
+      try {
+        const d = await n.request("/api/maintenance", { action: i });
+        "checkpointStatus" in d ? m({
+          maintenanceStatus: d.checkpointStatus === "busy" ? "deferred" : "ok"
+        }) : m({ maintenanceStatus: "ok" }), await z(!0);
+      } catch {
+        m({ maintenanceStatus: "error" });
+      }
+    },
+    // Frameless Dynamic Island & Popout Companion
+    expandFramelessIsland: fe,
+    collapseFramelessIsland: ae,
+    handleFramelessCapsuleClick: () => {
+      c.isFramelessIsland && (Date.now() < V || (w = 0, fe({ lock: !1 })));
+    },
+    handleFramelessDragMouseDown: (i = 1) => {
+      if (c.isFramelessIsland) {
+        if (c.islandExpanded && i >= 2) {
+          const d = !c.islandLocked;
+          m({ islandLocked: d }), Z({ type: "setLocked", locked: d }, r ?? void 0);
+          return;
+        }
+        V = Date.now() + 350, Z({ type: "startDrag" }, r ?? void 0);
+      }
+    },
+    toggleFramelessLock: () => {
+      if (!c.isFramelessIsland) return;
+      const i = !c.islandLocked;
+      m({ islandLocked: i }), Z({ type: "setLocked", locked: i }, r ?? void 0), i && !c.islandExpanded && fe({ lock: !0 });
+    },
+    toggleFramelessHostOnly: async () => {
+      if (!c.isFramelessIsland) return;
+      const i = !c.islandHostOnly;
+      try {
+        const d = await n.request("/api/popout", { action: "setHostOnly", enabled: i });
+        m({ islandHostOnly: d.hostOnly }), Z({ type: "setHostOnly", enabled: d.hostOnly }, r ?? void 0);
+      } catch {
+      }
+    },
+    toggleFramelessShowQuota: async () => {
+      if (!c.isFramelessIsland) return;
+      const i = !c.popoutShowQuota;
+      try {
+        const d = await n.request("/api/popout", { action: "setShowQuota", enabled: i });
+        m({ popoutShowQuota: d.showQuota }), we(!1, !0);
+      } catch {
+      }
+    },
+    toggleFramelessAutoLaunch: async () => {
+      if (!c.isFramelessIsland) return;
+      const i = !c.islandAutoLaunch;
+      try {
+        const d = await n.request("/api/popout", { action: "setAutoLaunch", enabled: i });
+        m({ islandAutoLaunch: d.autoLaunch });
+      } catch {
+      }
+    },
+    closeFramelessIsland: () => {
+      if (!Z({ type: "close" }, r ?? void 0))
+        try {
+          r?.close?.();
+        } catch {
+        }
+    },
+    quickCopyPopoutHandoff: async (i) => {
+      if (!c.popoutQuickBusyKind) {
+        m({ popoutQuickBusyKind: i });
+        try {
+          c.handoffBrief || await L();
+          const d = c.handoffBrief;
+          if (!d) {
+            m({ popoutQuickBusyKind: "", popoutQuickCopyStatus: "error" });
+            return;
+          }
+          const b = i === "prompt" ? jt(d, c.locale, c.handoffGreeting) : i === "compact" ? Yt(d, c.locale) : d.markdown, C = await te(b);
+          m({
+            popoutQuickBusyKind: "",
+            popoutQuickCopyStatus: C ? i : "error"
+          }), setTimeout(() => m({ popoutQuickCopyStatus: null }), 2e3);
+        } catch {
+          m({ popoutQuickBusyKind: "", popoutQuickCopyStatus: "error" });
+        }
+      }
     }
   };
-  function y(c) {
-    m({ handoffCopyStatus: c }), C && clearTimeout(C), C = setTimeout(() => {
-      m({ handoffCopyStatus: null });
-    }, 2200);
-  }
-  async function L() {
-    const c = E();
-    m({ handoffLoading: !0, handoffError: "" });
-    try {
-      const g = await e.request("/api/handoff", {
-        ...c ? { sessionId: c } : {},
-        mode: "brief"
-      });
-      m({
-        handoffLoading: !1,
-        handoffBrief: g.brief ?? null,
-        handoffError: g.brief ? "" : i(s.locale, "handoffEmpty")
-      });
-    } catch (g) {
-      m({
-        handoffLoading: !1,
-        handoffError: g instanceof Error ? g.message : String(g)
-      });
+}
+function xa({ state: t, store: n }) {
+  const { locale: e } = t, s = t.stats?.starPrompt;
+  if (!!!(s && s.shouldShow && s.state === "pending" && !t.starBannerDismissed))
+    return null;
+  const u = Number(s?.lifetimeSavedBytes ?? s?.milestoneSavedBytes ?? 0), h = u > 0 ? o(e, "starBannerMsgSavings", { savedText: G(u) }) : o(e, "starBannerMsgAudit");
+  return /* @__PURE__ */ a(
+    "section",
+    {
+      id: "star-milestone-banner",
+      class: "star-banner",
+      role: "region",
+      "aria-label": o(e, "starBannerRegionLabel"),
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("div", { id: "star-banner-msg", class: "star-banner-msg", children: h }),
+        /* @__PURE__ */ a("div", { id: "star-banner-actions", class: "star-banner-actions", children: [
+          /* @__PURE__ */ a(
+            "a",
+            {
+              id: "star-banner-open-btn",
+              href: "https://github.com/zou172866/Antigravity-agy-dart",
+              target: "_blank",
+              rel: "noopener noreferrer",
+              class: "btn btn-primary btn-sm",
+              onClick: () => void n.handleStarBannerAction("clicked"),
+              children: o(e, "starBannerOpenBtn")
+            }
+          ),
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "star-banner-dismiss-btn",
+              type: "button",
+              class: "btn btn-ghost btn-sm",
+              onClick: () => void n.handleStarBannerAction("dismissed"),
+              children: o(e, "starBannerDismissBtn")
+            }
+          ),
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "star-banner-copy-cli-btn",
+              type: "button",
+              class: "star-cli-link",
+              title: o(e, "starBannerCopyCliTip"),
+              onClick: () => void n.handleStarBannerAction("copied_cli"),
+              children: o(e, "starBannerCopyCliBtn")
+            }
+          ),
+          t.starCopyStatus && /* @__PURE__ */ a("span", { id: "star-banner-feedback", class: "star-banner-feedback", children: t.starCopyStatus === "copied" ? o(e, "starBannerCopiedNotice") : o(e, "starBannerCopyFailedNotice", { cmd: Ln }) })
+        ] })
+      ]
     }
+  );
+}
+const La = [
+  { id: "kv-cache-card", fullKey: "navCtxOverview", shortKey: "navCtxShort" },
+  { id: "safety-audit-card", fullKey: "navSafetyMonitor", shortKey: "navSafetyShort" },
+  { id: "watchdog-card", fullKey: "navWatchdog", shortKey: "navWatchdogShort" },
+  { id: "savings-breakdown-card", fullKey: "navSavings", shortKey: "navSavingsShort" },
+  { id: "search-inspector-card", fullKey: "navSearch", shortKey: "navSearchShort" },
+  { id: "exempt-accordion", fullKey: "navExempt", shortKey: "navExemptShort" },
+  { id: "gates-health-accordion", fullKey: "navHealth", shortKey: "navHealthShort" }
+], st = {
+  macaron: "paletteMacaron",
+  sakura: "paletteSakura",
+  unit00: "paletteUnit00",
+  kairos: "paletteKairos",
+  pandora: "palettePandora",
+  echo3: "paletteEcho3",
+  candy: "paletteCandy",
+  classic: "paletteClassic"
+}, an = {
+  auto: "themeModeAutoShort",
+  light: "themeModeLight",
+  mocha: "themeModeMochaShort"
+}, on = [
+  { id: "auto", key: "updateSourceAuto" },
+  { id: "official", key: "updateSourceOfficial" },
+  { id: "cn", key: "updateSourceCn" }
+];
+function rn(t) {
+  return t <= 15 ? "quota-mini-fill is-danger" : t <= 35 ? "quota-mini-fill is-warn" : "quota-mini-fill";
+}
+function Ma({ state: t, store: n }) {
+  const { locale: e } = t, r = Kn(null), [s, l] = yt(!1);
+  De(() => {
+    const k = r.current;
+    if (!k || typeof ResizeObserver > "u") return;
+    const w = new ResizeObserver((V) => {
+      const se = V[0]?.contentRect?.width ?? 800;
+      l(se < 560);
+    });
+    return w.observe(k), () => w.disconnect();
+  }, []);
+  const u = t.quota && "quota" in t.quota ? t.quota.quota : t.island?.quota, h = u?.gemini ?? u?.thirdParty ?? null, g = h?.fiveHour?.remainingPct, p = h?.weekly?.remainingPct, y = h?.fiveHour?.resetAtMs ?? 0, S = h?.weekly?.resetAtMs ?? 0, f = typeof g == "number" || typeof p == "number", v = !!t.island?.keepalive?.enabled, _ = t.island?.keepalive?.usedCount ?? 0, E = t.island?.keepalive?.maxCount ?? t.globalKeepaliveMax ?? 0, c = t.island?.activeConversationTitle?.trim() ?? "", x = t.autoFollow ? c ? o(e, "autoFollowOnWithTargetLabel", { target: c }) : o(e, "autoFollowOnLabel") : c ? o(e, "autoFollowLockedWithTargetLabel", { target: c }) : o(e, "autoFollowLockedLabel"), T = t.versionStatus, M = !!(T && T.ok && !("error" in T)) && T && "latestVersion" in T && !!T.latestVersion && T.latestVersion !== T.currentVersion, N = T && "error" in T ? T.error : "", P = !t.versionBannerDismissed && (!!M || !!N || !!t.versionInstalledMessage || !!t.versionUpdateError), K = t.disconnected ? o(e, "disconnected") : t.refreshing || t.loading ? o(e, "updating") : o(e, "updatedAt", {
+    t: t.lastUpdatedMs ? new Date(t.lastUpdatedMs).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    }) : "--"
+  }), H = t.scope === "app" ? o(e, "scopeBannerApp") : t.scope === "lifetime" ? o(e, "scopeBannerLifetime") : o(e, "scopeBannerConv"), I = t.popoutState === "opening" ? o(e, "popoutOpeningLabel") : t.popoutState === "opened" ? o(e, "popoutOpenedLabel") : t.popoutState === "focused" ? o(e, "popoutFocusedLabel") : t.popoutState === "failed" ? o(e, "popoutFailedLabel") : o(e, "popoutOpenLabel");
+  return /* @__PURE__ */ a("header", { class: "topbar", role: "banner", children: [
+    /* @__PURE__ */ a("div", { class: "topbar-row", children: [
+      /* @__PURE__ */ a("div", { class: "topbar-left", children: [
+        /* @__PURE__ */ a("h1", { class: "brand-title", children: [
+          /* @__PURE__ */ a("span", { class: "brand-dot", "aria-hidden": "true" }),
+          /* @__PURE__ */ a("span", { "data-i18n": "appTitle", children: o(e, "appTitle") })
+        ] }),
+        /* @__PURE__ */ a(
+          "span",
+          {
+            id: "dashboard-version",
+            class: "version-pill",
+            title: o(e, "versionTip"),
+            children: t.version
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "version-check-btn",
+            type: "button",
+            class: "btn btn-sm",
+            disabled: t.versionChecking,
+            title: o(e, "versionCheckTip"),
+            onClick: () => void n.checkForUpdates(),
+            "data-popout-hide": "true",
+            children: t.versionChecking ? o(e, "versionCheckingBtn") : M && T && "latestVersion" in T && T.latestVersion ? o(e, "versionUpdateAvailableBtn", { version: T.latestVersion }) : o(e, "versionCheckBtn")
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "auto-update-install-btn",
+            type: "button",
+            class: `toggle-chip ${t.autoUpdateEnabled ? "is-on" : ""}`,
+            "aria-pressed": t.autoUpdateEnabled,
+            "data-enabled": t.autoUpdateEnabled ? "1" : "0",
+            title: o(e, "autoUpdateInstallTip"),
+            onClick: () => void n.toggleAutoUpdate(),
+            "data-popout-hide": "true",
+            children: [
+              o(e, "autoUpdateInstallLabel"),
+              ":",
+              " ",
+              o(e, t.autoUpdateEnabled ? "stateOn" : "stateOff")
+            ]
+          }
+        ),
+        /* @__PURE__ */ a("div", { class: "fold-wrap", id: "update-source-fold", "data-popout-hide": "true", children: [
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "update-source-btn",
+              type: "button",
+              class: "btn btn-sm",
+              "aria-expanded": t.updateSourceMenuOpen,
+              title: o(e, "updateSourceTip"),
+              onClick: () => n.setUpdateSourceMenuOpen(!t.updateSourceMenuOpen),
+              children: [
+                o(e, "updateSourceTip"),
+                ":",
+                " ",
+                o(
+                  e,
+                  on.find((k) => k.id === t.updateSource)?.key ?? "updateSourceAuto"
+                )
+              ]
+            }
+          ),
+          t.updateSourceMenuOpen && /* @__PURE__ */ a("div", { class: "fold-menu", id: "update-source-menu", role: "menu", children: [
+            /* @__PURE__ */ a("div", { class: "fold-section-title", children: o(e, "updateSourceTip") }),
+            on.map((k) => /* @__PURE__ */ a(
+              "button",
+              {
+                type: "button",
+                role: "menuitemradio",
+                "aria-checked": t.updateSource === k.id,
+                class: `appearance-option ${t.updateSource === k.id ? "is-active" : ""}`,
+                onClick: () => n.setUpdateSource(k.id),
+                children: o(e, k.key)
+              },
+              k.id
+            ))
+          ] })
+        ] })
+      ] }),
+      /* @__PURE__ */ a("div", { class: "topbar-right", children: [
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "quota-header-card",
+            type: "button",
+            class: "quota-header-card",
+            title: t.quotaRefreshing ? o(e, "quotaTipRefreshing") : t.quotaStale ? o(e, "quotaTipStale") : o(e, "quotaTipSynced", {
+              ago: jn(t.quotaFetchedAtMs, e)
+            }),
+            onClick: () => void n.refreshQuota(),
+            children: [
+              /* @__PURE__ */ a(
+                "span",
+                {
+                  class: `quota-dot ${t.quotaRefreshing ? "is-busy" : t.quotaStale ? "is-stale" : ""}`,
+                  "aria-hidden": "true"
+                }
+              ),
+              f ? /* @__PURE__ */ a(pe, { children: [
+                /* @__PURE__ */ a("span", { class: "quota-window-item tabular", children: [
+                  /* @__PURE__ */ a("span", { children: o(e, "quota5hShort") }),
+                  /* @__PURE__ */ a("span", { class: "quota-mini-bar", children: /* @__PURE__ */ a(
+                    "span",
+                    {
+                      class: rn(g ?? 100),
+                      style: { width: `${Math.max(0, Math.min(100, g ?? 100))}%` }
+                    }
+                  ) }),
+                  /* @__PURE__ */ a("span", { children: [
+                    g ?? "--",
+                    "%"
+                  ] }),
+                  /* @__PURE__ */ a("span", { children: ze(y, g ?? 100, e) })
+                ] }),
+                /* @__PURE__ */ a("span", { class: "quota-window-item tabular", "data-popout-hide": "true", children: [
+                  /* @__PURE__ */ a("span", { children: o(e, "quotaWkShort") }),
+                  /* @__PURE__ */ a("span", { class: "quota-mini-bar", children: /* @__PURE__ */ a(
+                    "span",
+                    {
+                      class: rn(p ?? 100),
+                      style: { width: `${Math.max(0, Math.min(100, p ?? 100))}%` }
+                    }
+                  ) }),
+                  /* @__PURE__ */ a("span", { children: [
+                    p ?? "--",
+                    "%"
+                  ] }),
+                  /* @__PURE__ */ a("span", { children: ze(S, p ?? 100, e) })
+                ] })
+              ] }) : /* @__PURE__ */ a("span", { children: o(e, "quotaClickRefreshTip") })
+            ]
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "auto-follow-chip",
+            type: "button",
+            class: `toggle-chip ${t.autoFollow ? "is-on" : ""}`,
+            "aria-pressed": t.autoFollow,
+            title: o(e, t.autoFollow ? "autoFollowOnTip" : "autoFollowLockedTip"),
+            onClick: () => void n.toggleAutoFollow(),
+            children: x
+          }
+        ),
+        /* @__PURE__ */ a(
+          "div",
+          {
+            id: "kv-keepalive-group",
+            class: `keepalive-group ${v ? "is-on" : ""}`,
+            children: [
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "kv-keepalive-toggle-btn",
+                  type: "button",
+                  class: "keepalive-pill-btn",
+                  title: o(e, "kvKeepaliveTip"),
+                  onClick: () => void n.setTtlKeepalive({
+                    enabled: !v,
+                    maxCount: Math.max(1, E || 3)
+                  }),
+                  children: [
+                    /* @__PURE__ */ a("span", { class: "keepalive-dot", "aria-hidden": "true" }),
+                    /* @__PURE__ */ a("span", { children: [
+                      o(e, "kvKeepaliveLabel"),
+                      " (",
+                      _,
+                      "/",
+                      E,
+                      ")"
+                    ] })
+                  ]
+                }
+              ),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "kv-keepalive-menu-btn",
+                  type: "button",
+                  class: "keepalive-action-btn",
+                  "aria-expanded": t.keepaliveMenuOpen,
+                  onClick: () => n.setKeepaliveMenuOpen(!t.keepaliveMenuOpen),
+                  children: "▾"
+                }
+              ),
+              t.keepaliveMenuOpen && /* @__PURE__ */ a("div", { class: "fold-menu", id: "kv-keepalive-popover", role: "menu", children: [
+                /* @__PURE__ */ a("div", { class: "fold-section-title", children: o(e, "kvKeepaliveMaxTip") }),
+                /* @__PURE__ */ a("div", { class: "theme-mode-row", children: [1, 3, 5, 10].map((k) => /* @__PURE__ */ a(
+                  "button",
+                  {
+                    type: "button",
+                    class: `appearance-option ${E === k ? "is-active" : ""}`,
+                    onClick: () => {
+                      n.setKeepaliveMenuOpen(!1), n.setTtlKeepalive({ enabled: !0, maxCount: k });
+                    },
+                    children: [
+                      k,
+                      "×"
+                    ]
+                  },
+                  k
+                )) }),
+                /* @__PURE__ */ a("div", { class: "theme-mode-row", children: [
+                  /* @__PURE__ */ a(
+                    "button",
+                    {
+                      type: "button",
+                      class: "appearance-option",
+                      onClick: () => {
+                        n.setKeepaliveMenuOpen(!1), n.setTtlKeepalive({ resetCount: !0 });
+                      },
+                      children: o(e, "kvKeepaliveResetTip")
+                    }
+                  ),
+                  /* @__PURE__ */ a(
+                    "button",
+                    {
+                      type: "button",
+                      class: "appearance-option",
+                      onClick: () => {
+                        n.setKeepaliveMenuOpen(!1), n.setTtlKeepalive({ followGlobal: !0 });
+                      },
+                      children: o(e, "kvKeepaliveFollowBtn")
+                    }
+                  )
+                ] })
+              ] })
+            ]
+          }
+        ),
+        t.isPopoutWindow ? /* @__PURE__ */ a(
+          "button",
+          {
+            id: "popout-pin-btn",
+            type: "button",
+            class: `toggle-chip ${t.popoutPinned ? "is-on" : ""}`,
+            "aria-pressed": t.popoutPinned,
+            title: o(e, t.popoutPinned ? "popoutPinOnTip" : "popoutPinOffTip"),
+            onClick: () => void n.togglePopoutPin(),
+            children: t.popoutPinned ? "Pinned" : "Pin"
+          }
+        ) : /* @__PURE__ */ a(
+          "button",
+          {
+            id: "popout-window-btn",
+            type: "button",
+            class: "btn btn-sm",
+            title: o(e, "popoutOpenTip"),
+            onClick: () => void n.openPopoutWindow(),
+            "data-popout-hide": "true",
+            children: [
+              /* @__PURE__ */ a(ia, {}),
+              /* @__PURE__ */ a("span", { children: I })
+            ]
+          }
+        ),
+        /* @__PURE__ */ a(
+          "a",
+          {
+            id: "github-star-link",
+            class: "btn btn-sm",
+            href: "https://github.com/Oranpeel/agy-dart",
+            target: "_blank",
+            rel: "noopener noreferrer",
+            title: o(e, "starHeaderTip"),
+            "data-popout-hide": "true",
+            onClick: () => void n.handleStarBannerAction("clicked"),
+            children: [
+              /* @__PURE__ */ a(oa, {}),
+              /* @__PURE__ */ a("span", { children: o(e, "starHeaderLabel") })
+            ]
+          }
+        ),
+        /* @__PURE__ */ a("div", { class: "seg-toggle", role: "group", "aria-label": "Language", children: [
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "lang-zh-btn",
+              type: "button",
+              class: `seg-btn ${e === "zh" ? "is-active" : ""}`,
+              "aria-pressed": e === "zh",
+              onClick: () => void n.setLocale("zh"),
+              children: "中文"
+            }
+          ),
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "lang-en-btn",
+              type: "button",
+              class: `seg-btn ${e === "en" ? "is-active" : ""}`,
+              "aria-pressed": e === "en",
+              onClick: () => void n.setLocale("en"),
+              children: "EN"
+            }
+          )
+        ] }),
+        /* @__PURE__ */ a("div", { class: "fold-wrap", id: "appearance-menu-fold", children: [
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "appearance-menu-btn",
+              type: "button",
+              class: "btn btn-sm",
+              "aria-expanded": t.appearanceMenuOpen,
+              "aria-label": o(e, "appearanceMenuLabel"),
+              title: o(e, "appearanceMenuTip", {
+                palette: o(e, st[t.palette]),
+                mode: o(e, an[t.themeMode])
+              }),
+              onClick: () => n.setAppearanceMenuOpen(!t.appearanceMenuOpen),
+              children: [
+                /* @__PURE__ */ a(aa, {}),
+                /* @__PURE__ */ a("span", { class: "palette-swatch", "data-swatch": t.palette, "aria-hidden": "true" }),
+                /* @__PURE__ */ a("span", { children: o(e, st[t.palette]) })
+              ]
+            }
+          ),
+          t.appearanceMenuOpen && /* @__PURE__ */ a("div", { class: "fold-menu", id: "appearance-menu", role: "dialog", children: [
+            /* @__PURE__ */ a("div", { children: [
+              /* @__PURE__ */ a("div", { class: "fold-section-title", children: o(e, "appearancePaletteSection") }),
+              /* @__PURE__ */ a("div", { class: "appearance-grid", children: Ye.map((k) => /* @__PURE__ */ a(
+                "button",
+                {
+                  id: `appearance-palette-${k}`,
+                  type: "button",
+                  class: `appearance-option ${t.palette === k ? "is-active" : ""}`,
+                  "aria-pressed": t.palette === k,
+                  onClick: () => void n.selectPalette(k),
+                  children: [
+                    /* @__PURE__ */ a("span", { class: "palette-swatch", "data-swatch": k, "aria-hidden": "true" }),
+                    /* @__PURE__ */ a("span", { children: o(e, st[k]) })
+                  ]
+                },
+                k
+              )) })
+            ] }),
+            /* @__PURE__ */ a("div", { children: [
+              /* @__PURE__ */ a("div", { class: "fold-section-title", children: o(e, "appearanceThemeSection") }),
+              /* @__PURE__ */ a("div", { class: "theme-mode-row", children: ua.map((k) => /* @__PURE__ */ a(
+                "button",
+                {
+                  id: `appearance-theme-${k}`,
+                  type: "button",
+                  class: `appearance-option ${t.themeMode === k ? "is-active" : ""}`,
+                  "aria-pressed": t.themeMode === k,
+                  onClick: () => void n.selectThemeMode(k),
+                  children: o(e, an[k])
+                },
+                k
+              )) })
+            ] })
+          ] })
+        ] })
+      ] })
+    ] }),
+    P && /* @__PURE__ */ a(
+      "div",
+      {
+        id: "version-update-banner",
+        class: `version-update-banner ${N || t.versionUpdateError ? "is-error" : ""}`,
+        role: "status",
+        children: [
+          /* @__PURE__ */ a("span", { children: t.versionUpdateError ? o(e, "errorPrefix", { msg: t.versionUpdateError }) : t.versionInstalledMessage ? t.versionInstalledMessage : N ? o(e, "errorPrefix", { msg: N }) : T && T.ok && "currentVersion" in T && "latestVersion" in T && M ? o(e, "versionAvailable", {
+            current: T.currentVersion ?? t.version,
+            latest: T.latestVersion ?? ""
+          }) : o(e, "versionUpToDate", { version: t.version }) }),
+          /* @__PURE__ */ a("div", { class: "card-actions", children: [
+            M && !t.versionInstalledMessage && /* @__PURE__ */ a(
+              "button",
+              {
+                id: "version-update",
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                disabled: t.versionInstalling,
+                onClick: () => void n.installUpdate(),
+                children: o(e, t.versionInstalling ? "versionUpdatingBtn" : "versionUpdateBtn")
+              }
+            ),
+            T && T.ok && "releaseUrl" in T && T.releaseUrl && /* @__PURE__ */ a(
+              "a",
+              {
+                class: "btn btn-sm",
+                href: T.releaseUrl,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                children: o(e, "versionReleaseBtn")
+              }
+            ),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm btn-ghost",
+                onClick: () => n.dismissVersionBanner(),
+                children: o(e, "versionDismissBtn")
+              }
+            )
+          ] })
+        ]
+      }
+    ),
+    /* @__PURE__ */ a("div", { class: "topbar-subrow", children: [
+      /* @__PURE__ */ a(
+        "nav",
+        {
+          ref: r,
+          class: `section-jump-strip ${s ? "is-compact" : ""}`,
+          "data-section-jump-strip": "true",
+          "aria-label": o(e, "sectionNavTip"),
+          "data-popout-hide": "true",
+          children: La.map((k) => {
+            const w = t.activeSection === k.id;
+            return /* @__PURE__ */ a(
+              "a",
+              {
+                href: `#${k.id}`,
+                "data-nav-target": k.id,
+                class: `section-jump-chip ${w ? "is-active" : ""}`,
+                "aria-current": w ? "true" : void 0,
+                onClick: (V) => {
+                  V.preventDefault(), n.jumpToSection(k.id);
+                },
+                children: [
+                  /* @__PURE__ */ a("span", { class: "jump-label-full", children: o(e, k.fullKey) }),
+                  /* @__PURE__ */ a("span", { class: "jump-label-short", children: o(e, k.shortKey) })
+                ]
+              },
+              k.id
+            );
+          })
+        }
+      ),
+      /* @__PURE__ */ a("div", { id: "scope-switcher-row", class: "scope-switcher-row", "data-popout-hide": "true", children: [
+        /* @__PURE__ */ a("div", { class: "scope-label-group", children: [
+          /* @__PURE__ */ a("span", { class: "scope-label", children: o(e, "showingStatsFor") }),
+          /* @__PURE__ */ a("div", { class: "seg-toggle", role: "group", "aria-label": o(e, "showingStatsFor"), children: [
+            ["conversation", "scopeConv", "scopeConvTip"],
+            ["app", "scopeApp", "scopeAppTip"],
+            ["lifetime", "scopeLifetime", "scopeLifetimeTip"]
+          ].map(([k, w, V]) => /* @__PURE__ */ a(
+            "button",
+            {
+              id: `scope-${k}-btn`,
+              type: "button",
+              class: `seg-btn ${t.scope === k ? "is-active" : ""}`,
+              "aria-pressed": t.scope === k,
+              title: o(e, V),
+              onClick: () => void n.setScope(k),
+              children: o(e, w)
+            },
+            k
+          )) }),
+          /* @__PURE__ */ a("span", { class: "scope-banner-badge", children: H })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "freshness-bar", children: [
+          /* @__PURE__ */ a(
+            "span",
+            {
+              class: `freshness-dot ${t.disconnected ? "is-disconnected" : t.refreshing ? "is-busy" : ""}`,
+              "aria-hidden": "true"
+            }
+          ),
+          /* @__PURE__ */ a("span", { id: "last-updated-text", class: "tabular", children: K }),
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "refresh-now-btn",
+              type: "button",
+              class: "btn btn-sm btn-ghost",
+              disabled: t.refreshing,
+              onClick: () => void n.refreshAll(!0),
+              children: [
+                /* @__PURE__ */ a(bt, {}),
+                /* @__PURE__ */ a("span", { children: o(e, t.refreshing ? "refreshingBtn" : "refreshBtn") })
+              ]
+            }
+          )
+        ] })
+      ] })
+    ] })
+  ] });
+}
+const Ia = {
+  llm_low_ctx: "wdBucketLlmLow",
+  llm_high_ctx: "wdBucketLlmHigh",
+  llm_compact: "wdBucketLlmCompact",
+  llm_multimodal_high_ctx: "wdBucketLlmMedia",
+  llm_reasoning: "wdBucketLlmReasoning",
+  llm_ultra_high_ctx: "wdBucketLlmUltraHigh",
+  llm_reasoning_compound: "wdBucketLlmCompound",
+  subagent_llm: "wdBucketSubagentLlm",
+  tool_sync_cmd: "wdBucketToolCmd",
+  tool_mcp_long: "wdBucketToolMcpLong",
+  tool_mcp_fast: "wdBucketToolMcpFast",
+  tool_read: "wdBucketToolRead",
+  tool_host: "wdBucketToolHost",
+  subagent_bg: "wdBucketBg"
+}, Pa = {
+  webhook: "rnChannelWebhook",
+  telegram: "rnChannelTelegram",
+  feishu: "rnChannelFeishu",
+  dingtalk: "rnChannelDingtalk",
+  bark: "rnChannelBark",
+  ntfy: "rnChannelNtfy"
+}, Oa = {
+  stall: "rnEventStall",
+  safety_monitor: "rnEventSafety",
+  watermark_critical: "rnEventWatermark",
+  keepalive_exhausted: "rnEventKeepalive"
+};
+function sn(t, n) {
+  switch (n) {
+    case "LLM_INFLIGHT":
+      return o(t, "wdPhaseLlm");
+    case "TOOL_RUNNING":
+      return o(t, "wdPhaseTool");
+    case "SUBAGENT_BG":
+      return o(t, "wdPhaseBg");
+    case "IDLE":
+    default:
+      return o(t, "wdPhaseIdle");
   }
 }
-function Pa(t) {
-  const e = new Lt();
-  window.apiFetch = e.raw.bind(e);
-  const a = Oa({ api: e });
-  return jt(/* @__PURE__ */ n(wa, { store: a }), t), a.start(), a;
+function Aa(t, n) {
+  if (t.length === 0) return null;
+  if (n) {
+    const s = t.find((l) => l.conversationId === n);
+    if (s) return s;
+  }
+  const e = t.find((s) => s.severity === "stalled" || s.severity === "suspect");
+  if (e) return e;
+  const r = t.find((s) => s.phase !== "IDLE");
+  return r || (t[0] ?? null);
+}
+function Fa({ state: t, store: n }) {
+  const { locale: e } = t, r = t.watchdog, s = r, l = t.watchdogGuardOverride ?? (r ? r.enabled : !0), u = s?.desktopNotifyEnabled !== void 0 ? s.desktopNotifyEnabled : t.watchdogDesktopNotify, h = r?.sessions ?? [], g = !t.autoFollow && t.lockedConversationId || t.island?.activeConversationId || t.stats?.sessionId || "", p = l ? Aa(h, g) : null, y = p, S = !p || p.phase === "IDLE", f = p?.severity ?? "idle", v = e === "zh" ? "：" : ": ";
+  let _ = "badge is-ok", E = o(e, "wdSevIdle");
+  l ? !S && p && (f === "stalled" ? (_ = "badge is-danger", E = o(e, "wdSevStalled")) : f === "suspect" ? (_ = "badge is-warn", E = o(e, "wdSevSuspect")) : f === "snoozed" ? (_ = "badge is-accent", E = o(e, "wdSevSnoozed")) : (_ = "badge is-ok", E = o(e, "wdSevActive"))) : (_ = "badge", E = o(e, "wdSevOff"));
+  const c = Math.max(0, Math.round(p?.silentSec ?? 0)), x = Math.max(0, Math.round(p?.stalledSec ?? 0)), T = Math.max(
+    5,
+    Math.round(p?.suspectSec ?? (x > 0 ? x * 0.6 : 60))
+  ), O = x > 0 ? Math.max(0, Math.min(100, c / x * 100)) : 0, M = l && !!(p && p.phase !== "IDLE" && (f === "suspect" || f === "stalled")), N = y?.diagnosis && (e === "zh" ? y.diagnosis.labelZh : y.diagnosis.label) ? (e === "zh" ? y.diagnosis.labelZh : y.diagnosis.label) ?? "" : p ? sn(e, p.phase) : o(e, "wdDefaultCauseLabel"), K = (y?.diagnosis && (e === "zh" ? y.diagnosis.tipsZh : y.diagnosis.tips) ? (e === "zh" ? y.diagnosis.tipsZh : y.diagnosis.tips) ?? [] : [o(e, "wdDefaultTipCheck"), o(e, "wdDefaultTipCompact")]).slice(0, 2), H = l ? h.filter(
+    (B) => B.conversationId !== p?.conversationId && (B.severity === "stalled" || B.severity === "suspect")
+  ) : [], I = h.filter((B) => !B.isSubagent).slice(0, 8), k = I.length >= 2 || I.length >= 1 && I.some((B) => B.conversationId !== g), w = t.remoteNotify, V = w.enabled ? w.circuitRetryInSec > 0 ? o(e, "rnStatusCircuitOpen", { s: w.circuitRetryInSec }) : w.configured ? o(e, "rnStatusOn", { ch: o(e, Pa[w.channel]) }) : o(e, "rnStatusUnconfigured") : o(e, "rnStatusOff"), se = w.enabled ? w.circuitRetryInSec > 0 || !w.configured ? "badge is-warn" : "badge is-ok" : "badge", U = w.channel, he = U !== "telegram", ee = U === "telegram" || U === "ntfy";
+  return /* @__PURE__ */ a(
+    "section",
+    {
+      id: "watchdog-card",
+      "data-band": "watchdog",
+      class: "card",
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("div", { class: "card-head", children: [
+          /* @__PURE__ */ a("div", { class: "card-title-group", children: /* @__PURE__ */ a("h2", { class: "card-title", children: o(e, "wdCardTitle") }) }),
+          /* @__PURE__ */ a("div", { class: "card-actions", children: [
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "wd-notify-btn",
+                type: "button",
+                class: `toggle-chip ${u ? "is-on" : ""}`,
+                "data-enabled": u ? "1" : "0",
+                "aria-pressed": u,
+                title: o(e, "wdNotifyTip"),
+                onClick: () => void n.toggleWatchdogDesktopNotify(),
+                children: [
+                  o(e, "wdNotifyLabel"),
+                  v,
+                  o(e, u ? "stateOn" : "stateOff")
+                ]
+              }
+            ),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "wd-enable-btn",
+                type: "button",
+                class: `toggle-chip ${l ? "is-on" : ""}`,
+                "data-enabled": l ? "1" : "0",
+                "aria-pressed": l,
+                title: o(e, "wdEnableTip"),
+                onClick: () => void n.toggleWatchdogGuard(),
+                children: [
+                  o(e, "wdEnableLabel"),
+                  v,
+                  o(e, l ? "stateOn" : "stateOff")
+                ]
+              }
+            )
+          ] })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "meta-strip", children: [
+          /* @__PURE__ */ a("span", { id: "wd-severity-badge", class: _, children: E }),
+          (!l || S) && /* @__PURE__ */ a("span", { id: "wd-status-hint", class: "wd-status-hint", children: l ? p?.subphase === "stopped_bg_pending" ? o(e, "wdHintIdleBg") : o(e, "wdHintIdle") : o(e, "wdHintOff") }),
+          l && !S && p && /* @__PURE__ */ a(pe, { children: [
+            /* @__PURE__ */ a(
+              "span",
+              {
+                id: "wd-phase-badge",
+                class: `badge ${p.phase === "SUBAGENT_BG" ? "is-accent" : ""}`,
+                children: sn(e, p.phase)
+              }
+            ),
+            /* @__PURE__ */ a(
+              "span",
+              {
+                id: "wd-bucket-badge",
+                class: "badge",
+                title: [p.workspaceLabel, p.convTitle, p.conversationId].filter(Boolean).join(" · "),
+                children: [
+                  (() => {
+                    const B = y?.bucket ? Ia[y.bucket] : void 0;
+                    return B ? o(e, B) : p.subphase || p.phase;
+                  })(),
+                  p.contextTokens > 0 ? ` · ${Math.round(p.contextTokens / 1e3)}k` : "",
+                  p.isSubagent ? ` · ${o(e, "wdSubagentTag")}` : ""
+                ]
+              }
+            ),
+            p.activeTool && /* @__PURE__ */ a(
+              "span",
+              {
+                id: "wd-tool-badge",
+                class: "badge is-accent",
+                title: p.activeToolSummary || p.activeTool,
+                children: [
+                  p.activeTool,
+                  p.activeToolSummary ? `: ${p.activeToolSummary.slice(0, 42)}` : ""
+                ]
+              }
+            )
+          ] }),
+          l && y?.transcriptGrowing && /* @__PURE__ */ a("span", { id: "wd-meta-extra", class: "badge is-ok", children: o(e, "wdTranscriptGrowing") }),
+          l && !y?.transcriptGrowing && (s?.sleepGuard?.triggeredCount ?? 0) > 0 && /* @__PURE__ */ a("span", { id: "wd-meta-extra", class: "badge is-accent", children: o(e, "wdSleepGuardTag") })
+        ] }),
+        l && !S && x > 0 && /* @__PURE__ */ a("div", { id: "wd-timer-row", class: "kv-ttl-box", children: [
+          /* @__PURE__ */ a("div", { class: "kv-ttl-head", children: [
+            /* @__PURE__ */ a("span", { id: "wd-timer-label", children: o(e, "wdSilenceLabel") }),
+            /* @__PURE__ */ a(
+              "span",
+              {
+                id: "wd-timer-text",
+                class: `tabular ${f === "stalled" ? "val-danger" : f === "suspect" ? "val-warn" : "val-ok"}`,
+                children: o(e, "wdTimerFmt", {
+                  silent: X(c),
+                  thresh: X(x),
+                  warn: X(T)
+                })
+              }
+            )
+          ] }),
+          /* @__PURE__ */ a("div", { id: "wd-bar-track", class: "kv-ttl-track", children: /* @__PURE__ */ a(
+            "div",
+            {
+              id: "wd-bar-fill",
+              class: `kv-ttl-fill ${f === "stalled" ? "is-cold" : f === "suspect" ? "is-warn" : ""}`,
+              style: { width: `${O.toFixed(1)}%` }
+            }
+          ) })
+        ] }),
+        M && p && /* @__PURE__ */ a(
+          "div",
+          {
+            id: "wd-rescue-box",
+            class: `wd-rescue-box ${f === "stalled" ? "is-stalled" : ""}`,
+            children: [
+              /* @__PURE__ */ a("div", { id: "wd-cause-title", class: "wd-cause-title", children: [
+                f === "stalled" ? "!" : "~",
+                " ",
+                N
+              ] }),
+              /* @__PURE__ */ a("ol", { id: "wd-tips-list", class: "wd-tips-list", children: K.map((B, m) => /* @__PURE__ */ a("li", { children: B }, m)) }),
+              /* @__PURE__ */ a("div", { class: "wd-actions-row", children: [
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "wd-copy-rescue-btn",
+                    type: "button",
+                    class: "btn btn-primary btn-sm",
+                    onClick: () => void n.copyWatchdogRescueBrief(),
+                    children: t.watchdogCopyStatus === "copied" ? o(e, "copiedBtn") : t.watchdogCopyStatus === "error" ? o(e, "copyFailedBtn") : o(e, "wdCopyRescueBtn")
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "wd-open-rescue-btn",
+                    type: "button",
+                    class: "btn btn-sm",
+                    onClick: () => void n.openWatchdogRescueDrawer(),
+                    children: o(e, "wdViewBriefBtn")
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "wd-snooze-btn",
+                    type: "button",
+                    class: "btn btn-ghost btn-sm",
+                    onClick: () => void n.snoozeWatchdog(p.conversationId),
+                    children: o(e, "wdSnoozeBtn")
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "wd-clear-btn",
+                    type: "button",
+                    class: "btn btn-ghost btn-sm",
+                    onClick: () => void n.markWatchdogIdle(p.conversationId),
+                    children: o(e, "wdMarkIdleBtn")
+                  }
+                )
+              ] })
+            ]
+          }
+        ),
+        H.length > 0 && /* @__PURE__ */ a("div", { id: "wd-other-alerts", class: "wd-other-alerts", children: [
+          /* @__PURE__ */ a("span", { children: o(e, "wdOtherAlertPrefix") }),
+          H.map((B) => {
+            const m = [B.workspaceLabel, B.convTitle].filter(Boolean).join(" · ") || B.conversationId.slice(0, 8), R = o(e, B.severity === "stalled" ? "wdSevStalled" : "wdSevSuspect");
+            return /* @__PURE__ */ a(
+              "button",
+              {
+                type: "button",
+                class: `badge ${B.severity === "stalled" ? "is-danger" : "is-warn"}`,
+                title: B.conversationId,
+                onClick: () => void n.selectWatchdogSession(B.conversationId),
+                children: [
+                  m,
+                  ": ",
+                  R,
+                  " ",
+                  X(B.silentSec)
+                ]
+              },
+              B.conversationId
+            );
+          })
+        ] }),
+        k && /* @__PURE__ */ a("div", { id: "wd-session-switcher", class: "wd-session-switcher", children: [
+          /* @__PURE__ */ a("span", { children: o(e, "wdSessionsPrefix") }),
+          I.map((B) => {
+            const m = B.conversationId === g, R = [B.workspaceLabel, B.convTitle].filter(Boolean).join(" · ") || B.conversationId.slice(0, 8), ne = B.contextTokens >= 1e3 ? ` · ${Math.round(B.contextTokens / 1e3)}k` : "", te = B.severity === "stalled" ? "is-danger" : B.severity === "suspect" ? "is-warn" : B.phase !== "IDLE" ? "is-info" : "";
+            return /* @__PURE__ */ a(
+              "button",
+              {
+                type: "button",
+                class: `wd-session-pill ${te} ${m ? "is-current" : ""}`,
+                "aria-current": m ? "true" : void 0,
+                title: o(e, m ? "wdCurrentSessionTip" : "wdJumpTip", {
+                  id: B.conversationId
+                }),
+                onClick: () => void n.selectWatchdogSession(B.conversationId),
+                children: /* @__PURE__ */ a("span", { class: "truncate", children: [
+                  R,
+                  ne
+                ] })
+              },
+              B.conversationId
+            );
+          })
+        ] }),
+        /* @__PURE__ */ a("details", { id: "remote-notify-details", class: "rn-details", children: [
+          /* @__PURE__ */ a("summary", { class: "rn-summary", children: [
+            /* @__PURE__ */ a("span", { class: "rn-summary-left", children: [
+              /* @__PURE__ */ a("svg", { class: "accordion-chevron", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M9 5l7 7-7 7" }) }),
+              /* @__PURE__ */ a("span", { class: "rn-title", children: o(e, "rnDetailsTitle") })
+            ] }),
+            /* @__PURE__ */ a("span", { class: "rn-summary-right", children: [
+              w.envLocked && /* @__PURE__ */ a("span", { id: "rn-override-badge", class: "badge is-warn", children: o(e, "rnEnvLockedBadge") }),
+              /* @__PURE__ */ a("span", { id: "rn-status-pill", class: se, children: V })
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "rn-body", children: [
+            /* @__PURE__ */ a("div", { class: "rn-row", children: [
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "rn-enable-btn",
+                  type: "button",
+                  class: `toggle-chip ${w.enabled ? "is-on" : ""}`,
+                  "data-enabled": w.enabled ? "1" : "0",
+                  "aria-pressed": w.enabled,
+                  disabled: w.envLocked,
+                  onClick: () => n.toggleRemoteNotifyEnabled(),
+                  children: [
+                    o(e, "rnEnableLabel"),
+                    v,
+                    o(e, w.enabled ? "stateOn" : "stateOff")
+                  ]
+                }
+              ),
+              /* @__PURE__ */ a("label", { class: "rn-inline-field", children: [
+                /* @__PURE__ */ a("span", { class: "rn-field-label", children: o(e, "rnChannelLabel") }),
+                /* @__PURE__ */ a(
+                  "select",
+                  {
+                    id: "rn-channel-select",
+                    class: "cutoff-select",
+                    value: w.channel,
+                    disabled: w.envLocked,
+                    onChange: (B) => n.setRemoteNotifyChannel(
+                      B.target.value
+                    ),
+                    children: [
+                      /* @__PURE__ */ a("option", { value: "webhook", children: o(e, "rnChannelWebhook") }),
+                      /* @__PURE__ */ a("option", { value: "telegram", children: o(e, "rnChannelTelegram") }),
+                      /* @__PURE__ */ a("option", { value: "feishu", children: o(e, "rnChannelFeishu") }),
+                      /* @__PURE__ */ a("option", { value: "dingtalk", children: o(e, "rnChannelDingtalk") }),
+                      /* @__PURE__ */ a("option", { value: "bark", children: o(e, "rnChannelBark") }),
+                      /* @__PURE__ */ a("option", { value: "ntfy", children: o(e, "rnChannelNtfy") })
+                    ]
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ a("label", { class: "rn-inline-field", children: [
+                /* @__PURE__ */ a("span", { class: "rn-field-label", children: o(e, "rnCooldownLabel") }),
+                /* @__PURE__ */ a(
+                  "input",
+                  {
+                    id: "rn-cooldown-input",
+                    type: "number",
+                    min: 30,
+                    max: 3600,
+                    step: 10,
+                    class: "cutoff-num-input rn-num-input",
+                    value: String(w.cooldownSec),
+                    disabled: w.envLocked,
+                    onInput: (B) => n.setRemoteNotifyCooldown(Number(B.target.value || 300))
+                  }
+                )
+              ] })
+            ] }),
+            he && /* @__PURE__ */ a("div", { id: "rn-url-row", class: "rn-field-block", children: [
+              /* @__PURE__ */ a("div", { class: "rn-field-head", children: [
+                /* @__PURE__ */ a("label", { for: "rn-url-input", id: "rn-url-label", class: "rn-field-label", children: o(e, U === "bark" || U === "ntfy" ? "rnUrlServerLabel" : "rnUrlLabel") }),
+                /* @__PURE__ */ a("span", { class: "rn-field-head-right", children: [
+                  w.urlHint && /* @__PURE__ */ a("span", { id: "rn-url-hint", class: "rn-saved-hint", children: w.urlHint }),
+                  w.urlHint && !w.envLocked && /* @__PURE__ */ a(
+                    "button",
+                    {
+                      id: "rn-url-clear-btn",
+                      type: "button",
+                      class: "btn btn-ghost btn-xs",
+                      onClick: () => n.clearRemoteNotifyUrl(),
+                      children: o(e, "rnClearBtn")
+                    }
+                  )
+                ] })
+              ] }),
+              /* @__PURE__ */ a(
+                "input",
+                {
+                  id: "rn-url-input",
+                  type: "url",
+                  autocomplete: "off",
+                  spellcheck: !1,
+                  class: "text-input rn-input",
+                  placeholder: o(
+                    e,
+                    U === "bark" ? "rnUrlBarkPlaceholder" : U === "ntfy" ? "rnUrlNtfyPlaceholder" : "rnUrlPlaceholder"
+                  ),
+                  value: w.urlInput,
+                  disabled: w.envLocked,
+                  onInput: (B) => n.setRemoteNotifyField("urlInput", B.target.value)
+                }
+              )
+            ] }),
+            /* @__PURE__ */ a("div", { id: "rn-token-row", class: "rn-field-block", children: [
+              /* @__PURE__ */ a("div", { class: "rn-field-head", children: [
+                /* @__PURE__ */ a("label", { for: "rn-token-input", id: "rn-token-label", class: "rn-field-label", children: o(
+                  e,
+                  U === "telegram" ? "rnTokenBotLabel" : U === "bark" ? "rnTokenBarkLabel" : U === "ntfy" ? "rnTokenBearerLabel" : "rnTokenSecretLabel"
+                ) }),
+                /* @__PURE__ */ a("span", { class: "rn-field-head-right", children: [
+                  w.hasToken && /* @__PURE__ */ a("span", { id: "rn-token-saved", class: "rn-saved-hint", children: o(e, "rnTokenSavedHint") }),
+                  w.hasToken && !w.envLocked && /* @__PURE__ */ a(
+                    "button",
+                    {
+                      id: "rn-token-clear-btn",
+                      type: "button",
+                      class: "btn btn-ghost btn-xs",
+                      onClick: () => n.clearRemoteNotifyToken(),
+                      children: o(e, "rnClearBtn")
+                    }
+                  )
+                ] })
+              ] }),
+              /* @__PURE__ */ a(
+                "input",
+                {
+                  id: "rn-token-input",
+                  type: "password",
+                  autocomplete: "off",
+                  spellcheck: !1,
+                  class: "text-input rn-input",
+                  placeholder: o(e, "rnTokenPlaceholder"),
+                  value: w.tokenInput,
+                  disabled: w.envLocked,
+                  onInput: (B) => n.setRemoteNotifyField("tokenInput", B.target.value)
+                }
+              )
+            ] }),
+            ee && /* @__PURE__ */ a("div", { id: "rn-target-row", class: "rn-field-block", children: [
+              /* @__PURE__ */ a("div", { class: "rn-field-head", children: [
+                /* @__PURE__ */ a("label", { for: "rn-target-input", id: "rn-target-label", class: "rn-field-label", children: o(e, U === "ntfy" ? "rnTargetTopicLabel" : "rnTargetChatLabel") }),
+                w.targetHint && /* @__PURE__ */ a("span", { id: "rn-target-hint", class: "rn-saved-hint", children: w.targetHint })
+              ] }),
+              /* @__PURE__ */ a(
+                "input",
+                {
+                  id: "rn-target-input",
+                  type: "text",
+                  autocomplete: "off",
+                  spellcheck: !1,
+                  class: "text-input rn-input",
+                  placeholder: o(
+                    e,
+                    U === "ntfy" ? "rnTargetTopicPlaceholder" : "rnTargetChatPlaceholder"
+                  ),
+                  value: w.targetInput,
+                  disabled: w.envLocked,
+                  onInput: (B) => n.setRemoteNotifyField("targetInput", B.target.value)
+                }
+              )
+            ] }),
+            /* @__PURE__ */ a("div", { class: "rn-field-block", children: [
+              /* @__PURE__ */ a("span", { class: "rn-field-label", children: o(e, "rnEventsLabel") }),
+              /* @__PURE__ */ a("div", { class: "chip-group", children: pt.map((B) => {
+                const m = w.events.includes(B);
+                return /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: `rn-ev-${B}`,
+                    type: "button",
+                    class: `toggle-chip ${m ? "is-on" : ""}`,
+                    "data-enabled": m ? "1" : "0",
+                    "aria-pressed": m,
+                    disabled: w.envLocked,
+                    onClick: () => n.toggleRemoteNotifyEvent(B),
+                    children: [
+                      /* @__PURE__ */ a("span", { class: "toggle-chip-dot", "aria-hidden": "true" }),
+                      /* @__PURE__ */ a("span", { children: o(e, Oa[B]) })
+                    ]
+                  },
+                  B
+                );
+              }) })
+            ] }),
+            /* @__PURE__ */ a("div", { class: "rn-actions-row", children: [
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "rn-save-btn",
+                  type: "button",
+                  class: "btn btn-primary btn-sm",
+                  disabled: w.envLocked || w.saving,
+                  onClick: () => void n.saveRemoteNotify(),
+                  children: o(e, "rnSaveBtn")
+                }
+              ),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "rn-test-btn",
+                  type: "button",
+                  class: "btn btn-sm",
+                  disabled: w.testing,
+                  onClick: () => void n.testRemoteNotify(),
+                  children: o(e, w.testing ? "rnTestingBtn" : "rnTestBtn")
+                }
+              )
+            ] }),
+            w.statusMsg && /* @__PURE__ */ a(
+              "div",
+              {
+                id: "rn-status-msg",
+                class: `rn-status-msg ${w.statusKind === "ok" ? "is-ok" : w.statusKind === "err" ? "is-err" : ""}`,
+                role: "status",
+                children: w.statusMsg
+              }
+            ),
+            /* @__PURE__ */ a("div", { class: "footnote", children: o(e, "rnPrivacyHint") })
+          ] })
+        ] })
+      ]
+    }
+  );
+}
+const Na = [
+  "kv-cache-card",
+  "safety-audit-card",
+  "watchdog-card",
+  "savings-breakdown-card",
+  "search-inspector-card",
+  "exempt-accordion",
+  "gates-health-accordion"
+];
+function Ha({ store: t }) {
+  const [n, e] = yt(() => t.getState());
+  return De(() => (e(t.getState()), t.subscribe(() => {
+    e(t.getState());
+  })), [t]), De(() => {
+    const r = (l) => {
+      l.key === "Escape" && (t.setAppearanceMenuOpen(!1), t.setUpdateSourceMenuOpen(!1), t.setKeepaliveMenuOpen(!1));
+    }, s = (l) => {
+      const u = l.target;
+      u && (u.closest("#appearance-menu-fold") || t.setAppearanceMenuOpen(!1), u.closest("#update-source-fold") || t.setUpdateSourceMenuOpen(!1), u.closest("#kv-keepalive-group") || t.setKeepaliveMenuOpen(!1));
+    };
+    return document.addEventListener("keydown", r), document.addEventListener("click", s), () => {
+      document.removeEventListener("keydown", r), document.removeEventListener("click", s);
+    };
+  }, [t]), De(() => {
+    if (typeof IntersectionObserver > "u") return;
+    const r = new IntersectionObserver(
+      (s) => {
+        for (const l of s)
+          if (l.isIntersecting && l.target.id) {
+            t.setActiveSection(l.target.id);
+            break;
+          }
+      },
+      { rootMargin: "-20% 0px -65% 0px", threshold: 0.01 }
+    );
+    for (const s of Na) {
+      const l = document.getElementById(s);
+      l && r.observe(l);
+    }
+    return () => r.disconnect();
+  }, [t]), /* @__PURE__ */ a("div", { class: "shell", children: [
+    /* @__PURE__ */ a(Xn, { state: n, store: t }),
+    /* @__PURE__ */ a(Ma, { state: n, store: t }),
+    /* @__PURE__ */ a("main", { class: "main-bands", children: [
+      /* @__PURE__ */ a(ra, { state: n, store: t }),
+      /* @__PURE__ */ a(xa, { state: n, store: t }),
+      /* @__PURE__ */ a(sa, { state: n, store: t }),
+      /* @__PURE__ */ a(Fa, { state: n, store: t }),
+      /* @__PURE__ */ a(la, { state: n }),
+      /* @__PURE__ */ a(da, { state: n, store: t }),
+      /* @__PURE__ */ a(Zn, { state: n, store: t }),
+      /* @__PURE__ */ a(ta, { state: n, store: t })
+    ] })
+  ] });
+}
+function Ra(t) {
+  const n = new bn();
+  window.apiFetch = n.raw.bind(n);
+  const e = Ea({ api: n });
+  return Hn(/* @__PURE__ */ a(Ha, { store: e }), t), e.start(), e;
 }
 if (typeof document < "u") {
   const t = document.getElementById("app");
-  t && Pa(t);
+  t && Ra(t);
 }
 export {
-  Pa as mountDashboard
+  Ra as mountDashboard
 };

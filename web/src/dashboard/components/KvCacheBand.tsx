@@ -1,7 +1,7 @@
 import type { JSX } from 'preact';
 import type { VerificationSlot } from '../../generated/api-contract';
 import { t } from '../../shared/i18n';
-import { fmtSec, formatBytes, formatTokensCompact } from '../format';
+import { fmtSec, formatBytes, formatQuotaCountdownShort, formatTokensCompact } from '../format';
 import type { HandoffGreetingMode } from '../handoff-prompt';
 import type { DashboardState, DashboardStore } from '../store';
 import { CloseIcon, RefreshIcon, SparkleIcon } from './Icons';
@@ -105,6 +105,41 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
   const rePrefillWaste = diagExtra?.rePrefillWasteTokens
     ? formatTokensCompact(diagExtra.rePrefillWasteTokens)
     : '0';
+
+  const quotaSnap =
+    state.quota && 'quota' in state.quota ? state.quota.quota : state.island?.quota;
+  const quotaPool = quotaSnap?.gemini ?? quotaSnap?.thirdParty ?? null;
+  const quota5hPct =
+    typeof quotaPool?.fiveHour?.remainingPct === 'number'
+      ? Math.max(0, Math.min(100, Math.round(quotaPool.fiveHour.remainingPct)))
+      : null;
+  const quotaWkPct =
+    typeof quotaPool?.weekly?.remainingPct === 'number'
+      ? Math.max(0, Math.min(100, Math.round(quotaPool.weekly.remainingPct)))
+      : null;
+  const quota5hReset = quotaPool?.fiveHour?.resetAtMs ?? 0;
+  const quotaWkReset = quotaPool?.weekly?.resetAtMs ?? 0;
+  const hasPopoutQuota = quota5hPct !== null || quotaWkPct !== null;
+  const quotaLevel = (pct: number | null): string => {
+    if (pct === null) return 'ok';
+    if (pct <= 15) return 'critical';
+    if (pct <= 35) return 'warn';
+    return 'ok';
+  };
+  const popoutQuickStatusText =
+    state.popoutQuickBusyKind
+      ? t(locale, 'popoutHandoffBusy')
+      : state.popoutQuickCopyStatus === 'error'
+        ? t(locale, 'copyFailedBtn')
+        : state.popoutQuickCopyStatus === 'prompt'
+          ? t(locale, 'handoffPromptCopiedBtn')
+          : state.popoutQuickCopyStatus === 'compact'
+            ? t(locale, 'handoffCompactCopiedBtn')
+            : state.popoutQuickCopyStatus === 'brief'
+              ? t(locale, 'copiedBtn')
+              : !state.island?.activeConversationId && !state.lockedConversationId
+                ? t(locale, 'popoutHandoffNoTarget')
+                : '';
 
   const synthNote =
     ctxPct > 0
@@ -229,7 +264,7 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
           <button
             id="kv-handoff-btn"
             type="button"
-            class="btn btn-sm btn-primary"
+            class="btn btn-sm"
             aria-expanded={state.handoffOpen}
             title={t(locale, 'handoffTipDefault')}
             onClick={() => void store.toggleHandoffDrawer()}
@@ -493,6 +528,97 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
           />
         </div>
       </div>
+
+      {/* Popout Companion Quota Strip (?popout=1) */}
+      {state.isPopoutWindow && state.popoutShowQuota && (
+        <button
+          id="popout-quota-strip"
+          type="button"
+          class={`popout-quota-strip ${hasPopoutQuota ? '' : 'hidden'}`}
+          aria-label={t(locale, 'quotaClickRefreshTip')}
+          title={t(locale, 'quotaClickRefreshTip')}
+          onClick={() => void store.refreshQuota()}
+        >
+          <div class="popout-quota-col" data-level={quotaLevel(quota5hPct)}>
+            <div class="popout-quota-head">
+              <span class="popout-quota-label">{t(locale, 'quota5hShort')}</span>
+              <span class="popout-quota-val tabular">
+                {quota5hPct !== null ? `${quota5hPct}%` : '--'}
+                {quota5hReset > 0 ? ` · ${formatQuotaCountdownShort(quota5hReset, quota5hPct ?? 0, locale)}` : ''}
+              </span>
+            </div>
+            <span class="popout-quota-track">
+              <span class="popout-quota-fill" style={{ width: `${quota5hPct ?? 0}%` }} />
+            </span>
+          </div>
+          <div class="popout-quota-col" data-level={quotaLevel(quotaWkPct)}>
+            <div class="popout-quota-head">
+              <span class="popout-quota-label">{t(locale, 'quotaWkShort')}</span>
+              <span class="popout-quota-val tabular">
+                {quotaWkPct !== null ? `${quotaWkPct}%` : '--'}
+                {quotaWkReset > 0 ? ` · ${formatQuotaCountdownShort(quotaWkReset, quotaWkPct ?? 0, locale)}` : ''}
+              </span>
+            </div>
+            <span class="popout-quota-track">
+              <span class="popout-quota-fill" style={{ width: `${quotaWkPct ?? 0}%` }} />
+            </span>
+          </div>
+        </button>
+      )}
+
+      {/* Popout Quick Handoff Bar (?popout=1) */}
+      {state.isPopoutWindow && (
+        <div id="popout-handoff-bar" class="popout-handoff-bar">
+          <div class="popout-handoff-actions">
+            <button
+              id="popout-copy-prompt-btn"
+              type="button"
+              class="btn btn-sm btn-primary"
+              disabled={Boolean(state.popoutQuickBusyKind)}
+              title={t(locale, 'popoutCopyPromptTip')}
+              onClick={() => void store.quickCopyPopoutHandoff('prompt')}
+            >
+              {t(locale, 'popoutCopyPromptBtn')}
+            </button>
+            <button
+              id="popout-copy-brief-btn"
+              type="button"
+              class="btn btn-sm"
+              disabled={Boolean(state.popoutQuickBusyKind)}
+              title={t(locale, 'popoutCopyBriefTip')}
+              onClick={() => void store.quickCopyPopoutHandoff('brief')}
+            >
+              {t(locale, 'popoutCopyBriefBtn')}
+            </button>
+            <button
+              id="popout-copy-compact-btn"
+              type="button"
+              class="btn btn-sm"
+              disabled={Boolean(state.popoutQuickBusyKind)}
+              title={t(locale, 'popoutCopyCompactTip')}
+              onClick={() => void store.quickCopyPopoutHandoff('compact')}
+            >
+              {t(locale, 'popoutCopyCompactBtn')}
+            </button>
+          </div>
+          <div class="popout-handoff-footer">
+            <button
+              id="popout-preview-toggle-btn"
+              type="button"
+              class="popout-preview-toggle"
+              aria-expanded={state.handoffOpen}
+              onClick={() => void store.toggleHandoffDrawer()}
+            >
+              {t(locale, state.handoffOpen ? 'popoutPreviewHide' : 'popoutPreviewShow')}
+            </button>
+            {popoutQuickStatusText && (
+              <span id="popout-handoff-status" class="popout-handoff-status" role="status">
+                {popoutQuickStatusText}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 4 KPI Strip */}
       <div class="kv-kpi-grid">
