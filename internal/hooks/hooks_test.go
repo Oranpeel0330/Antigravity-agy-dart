@@ -849,6 +849,120 @@ func TestPreToolUseShellDumpGuardRecursive(t *testing.T) {
 	}
 }
 
+func TestPreToolUseShellDumpParityRegressions(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "context.db")
+	homeDir := filepath.Join(tmp, "home")
+	wsSub := filepath.Join(tmp, "adv2-ws")
+	_ = os.MkdirAll(homeDir, 0o755)
+	_ = os.MkdirAll(wsSub, 0o755)
+
+	bigBytes := bytes.Repeat([]byte("line of big output\n"), 1200) // >16KB
+	medBytes := bytes.Repeat([]byte("medium line\n"), 900)         // ~10.8KB
+	smallBytes := []byte("small\n")
+
+	_ = os.WriteFile(filepath.Join(tmp, "big.txt"), bigBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, "small.txt"), smallBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, "med.txt"), medBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, "med2.txt"), medBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, "my file.txt"), bigBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(wsSub, "big.txt"), bigBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(wsSub, "small.txt"), smallBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(homeDir, "big_home.txt"), bigBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(homeDir, "small_home.txt"), smallBytes, 0o644)
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                    dbPath,
+			"AGY_DART_SENSITIVE_FILE_GUARD":       "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":     "1",
+			"AGY_DART_DISABLE_CLI_FILTER":         "1",
+			"AGY_DART_DISABLE_TTL_DESKTOP_NOTIFY": "1",
+			"TEMP":                                tmp,
+		},
+		HomeDir: homeDir,
+		CwdDir:  tmp,
+	}
+
+	runDialect := func(dialect, cmdLine string) (map[string]any, string) {
+		t.Helper()
+		var payload map[string]any
+		if dialect == "agy" {
+			payload = map[string]any{
+				"conversationId": "c-parity",
+				"cwd":            tmp,
+				"toolCall": map[string]any{
+					"name": "run_command",
+					"args": map[string]any{"CommandLine": cmdLine},
+				},
+			}
+		} else {
+			payload = map[string]any{
+				"hook_event_name": "PreToolUse",
+				"session_id":      "s-parity",
+				"cwd":             tmp,
+				"tool_name":       "Bash",
+				"tool_input":      map[string]any{"command": cmdLine},
+			}
+		}
+		code, out, errStr := runHookJSON(t, PreToolUse, payload, env)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dialect == "agy" {
+			dec, _ := m["decision"].(string)
+			return m, dec
+		}
+		if hso, ok := m["hookSpecificOutput"].(map[string]any); ok {
+			dec, _ := hso["permissionDecision"].(string)
+			return m, dec
+		}
+		return m, "allow"
+	}
+
+	denyCases := []string{
+		`if ($true) { cat big.txt }`,
+		`foreach ($f in 'big.txt') { cat $f }`,
+		`@{ a = (cat big.txt) }`,
+		`cat $env:TEMP\adv2-ws\big.txt`,
+		`cat ~/big.txt`,
+		`cat ~/big_home.txt`,
+		`cat $f`,
+		`Get-Content med.txt,med2.txt`,
+		`Get-Content med.txt, med2.txt`,
+		`cat med.txt,med2.txt`,
+		"cat my` file.txt",
+		"echo `cat big.txt`",
+	}
+
+	allowCases := []string{
+		`cat small.txt`,
+		`cat $env:TEMP\adv2-ws\small.txt`,
+		`cat ~/small_home.txt`,
+		`cat big.txt | head -n 5`,
+		`cat big.txt | Select-Object -First 5`,
+		`Get-Content big.txt -TotalCount 10`,
+		`cat big.txt > out.txt`,
+		`cat big.txt 2>/dev/null | head -n 5`,
+		`(cat big.txt).Count`,
+		`if ($true) { cat big.txt | head -n 5 }`,
+		`foreach ($f in 'big.txt') { cat $f | Select-String foo }`,
+	}
+
+	for _, dialect := range []string{"agy", "cc"} {
+		for _, cmd := range denyCases {
+			m, dec := runDialect(dialect, cmd)
+			if dec != "deny" {
+				t.Fatalf("[%s] %q expected deny, got dec=%q full=%v", dialect, cmd, dec, m)
+			}
+		}
+		for _, cmd := range allowCases {
+			m, dec := runDialect(dialect, cmd)
+			if dec != "allow" {
+				t.Fatalf("[%s] %q expected allow, got dec=%q full=%v", dialect, cmd, dec, m)
+			}
+		}
+	}
+}
+
 func TestStopRemoteNotifyAllowPrivateURLs(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

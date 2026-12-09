@@ -199,26 +199,56 @@ func maybeCLIRewrite(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) {
 }
 
 var (
-	stderrRedirRE     = regexp.MustCompile(`(?:^|\s)2>>?\s*(?:&\d+|"[^"]*"|'[^']*'|[^\s;|&]+)`)
-	fileDumpVerbRE    = regexp.MustCompile(`(?i)^\s*(cat|type|Get-Content|gc)(?:\.exe)?(?:\s|$|[<>|;&"'])`)
-	psFlagLimiterRE   = regexp.MustCompile(`(?i)(?:^|\s)(?:-Head|-TotalCount|-First|-Tail|-Last)(?:\s+|:)\d+\b`)
-	pipeLimiterRE     = regexp.MustCompile(`(?i)\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b`)
-	stdoutRedirectRE  = regexp.MustCompile(`>\s*[^>]*`)
-	psActionPrefRE    = regexp.MustCompile(`(?i)^(?:silentlycontinue|continue|stop|inquire|ignore|suspend|break|[0-6]|\$[A-Za-z_][A-Za-z0-9_]*)$`)
-	cdSegmentRE       = regexp.MustCompile(`(?i)^(?:cd(?:\s+\/d)?|Set-Location|sl)\s+("[^"]+"|'[^']+'|\S+)\s*$`)
-	cmdExeSlashCRE    = regexp.MustCompile(`(?i)^(?:.*[\\/])?cmd(?:\.exe)?\s+(?:\/[dDsSqQ]\s+)*\/[cC]\s+([\s\S]+)$`)
-	shellLeadRE       = regexp.MustCompile(`(?i)^(?:(?:"[^"]+"|'[^']+'|\S+)[\\/])?(powershell|pwsh|bash|sh|zsh|dash)(?:\.exe)?["']?\s`)
-	agentPluginInstRE = regexp.MustCompile(`(?:^|/)(?:\.gemini/config|\.agents)/plugins/[^/]+/(?:skills|rules|agents)/`)
-	legacyAgentInstRE = regexp.MustCompile(`(?:^|/)\.agent/(?:skills|rules|agents)/`)
+	stderrRedirRE           = regexp.MustCompile(`(?:^|\s)2>>?\s*(?:&\d+|"[^"]*"|'[^']*'|[^\s;|&]+)`)
+	fileDumpVerbRE          = regexp.MustCompile(`(?i)^\s*(cat|type|Get-Content|gc)(?:\.exe)?(?:\s|$|[<>|;&"'])`)
+	psFlagLimiterRE         = regexp.MustCompile(`(?i)(?:^|\s)(?:-Head|-TotalCount|-First|-Tail|-Last)(?:\s+|:)\d+\b`)
+	pipeLimiterRE           = regexp.MustCompile(`(?i)\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b`)
+	outerSummaryLimiterRE   = regexp.MustCompile(`(?i)\|\s*(?:Measure-Object|measure|Group-Object|group|Select-Object\s+[^|;\r\n]*-(?:First|Last|Index)|select\s+[^|;\r\n]*-(?:First|Last|Index)|Out-Null|Set-Content|Out-File)\b`)
+	filteredLoopPipeRE      = regexp.MustCompile(`(?i)\|\s*(?:Select-String|sls)\b`)
+	scalarOutputAfterRE     = regexp.MustCompile(`(?i)^\s*\.(?:Count|Length|Lines|LongLength)\b`)
+	outerLimitedPipeAfterRE = regexp.MustCompile(`(?i)^\s*\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b`)
+	psBraceCaptureRE        = regexp.MustCompile(`(?i)(?:^|[;{])\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:\[[^\]]+\])?\s*@?\s*$`)
+	psParenCaptureRE        = regexp.MustCompile(`(?:^|[;{])\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*@?\s*$`)
+	psMethodCallBeforeRE    = regexp.MustCompile(`(?:::[A-Za-z_][A-Za-z0-9_]*|\.[A-Za-z_][A-Za-z0-9_]*)\s*\([^()]*$`)
+	psMethodOrOpAfterRE     = regexp.MustCompile(`(?i)^\s*(?:\.[A-Za-z_][A-Za-z0-9_]*\s*\(|\[|-(?:c|i)?(?:match|notmatch|like|notlike|eq|ne|contains|in)\b)`)
+	psLoopVarTargetRE       = regexp.MustCompile(`(?i)^\$(?:env:[A-Za-z_][A-Za-z0-9_]*|_|[A-Za-z_][A-Za-z0-9_]*|\([^()]*\)|\{[^{}]+\})(?:\.[A-Za-z_][A-Za-z0-9_]*)*(?:[\\/][^\s"'` + "`" + `<>|*?]+)*$`)
+	psHashEqRE              = regexp.MustCompile(`^\s*=`)
+	psHashBareKeyRE         = regexp.MustCompile(`^([A-Za-z0-9_.$:-]+)\s*=`)
+	psHashDumpVerbRE        = regexp.MustCompile(`(?i)^(?:cat|type|get-content|gc)$`)
+	psHashValLeadRE         = regexp.MustCompile(`(?i)^(?:['"$@({[\d]|-\d|-not\b)`)
+	psHashKwLeadRE          = regexp.MustCompile(`(?i)^(?:true|false|null|if|for|foreach|while|switch|try)\b`)
+	psHashCmdletLeadRE      = regexp.MustCompile(`^[A-Za-z]+-[A-Za-z]+\b`)
+	envTmpPathRE            = regexp.MustCompile(`(?i)^(?:\$\{(?:env:)?(?:TMPDIR|TEMP|TMP)\}|\$(?:env:)?(?:TMPDIR|TEMP|TMP)|%(?:TEMP|TMP)%)(?:[\\/](.*))?$`)
+	envHomePathRE           = regexp.MustCompile(`(?i)^(?:\$\{(?:env:)?(?:HOME|USERPROFILE)\}|\$(?:env:)?(?:HOME|USERPROFILE)|%(?:HOME|USERPROFILE)%)(?:[\\/](.*))?$`)
+	envLocalAppPathRE       = regexp.MustCompile(`(?i)^(?:\$\{(?:env:)?LOCALAPPDATA\}|\$(?:env:)?LOCALAPPDATA|%LOCALAPPDATA%)(?:[\\/](.*))?$`)
+	stdoutRedirectRE        = regexp.MustCompile(`>\s*[^>]*`)
+	psActionPrefRE          = regexp.MustCompile(`(?i)^(?:silentlycontinue|continue|stop|inquire|ignore|suspend|break|[0-6]|\$[A-Za-z_][A-Za-z0-9_]*)$`)
+	cdSegmentRE             = regexp.MustCompile(`(?i)^(?:cd(?:\s+\/d)?|Set-Location|sl)\s+("[^"]+"|'[^']+'|\S+)\s*$`)
+	cmdExeSlashCRE          = regexp.MustCompile(`(?i)^(?:.*[\\/])?cmd(?:\.exe)?\s+(?:\/[dDsSqQ]\s+)*\/[cC]\s+([\s\S]+)$`)
+	shellLeadRE             = regexp.MustCompile(`(?i)^(?:(?:"[^"]+"|'[^']+'|\S+)[\\/])?(powershell|pwsh|bash|sh|zsh|dash)(?:\.exe)?["']?\s`)
+	agentPluginInstRE       = regexp.MustCompile(`(?:^|/)(?:\.gemini/config|\.agents)/plugins/[^/]+/(?:skills|rules|agents)/`)
+	legacyAgentInstRE       = regexp.MustCompile(`(?:^|/)\.agent/(?:skills|rules|agents)/`)
 )
 
 const maxShellDumpInspectDepth = 6
 
-func maybeShellDumpDeny(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) {
-	return inspectShellDumpRecursive(rt, c.CwdRaw, cmd, 0, false)
+type shellDumpContext struct {
+	isScalarOutput         bool
+	isOuterLimitedPipe     bool
+	isCapturedExpr         bool
+	hasOuterSummaryLimiter bool
 }
 
-func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, outerLimited bool) (PreToolVerdict, bool) {
+type nestedShellCmd struct {
+	command string
+	ctx     shellDumpContext
+}
+
+func maybeShellDumpDeny(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) {
+	return inspectShellDumpRecursive(rt, c.CwdRaw, cmd, 0, shellDumpContext{})
+}
+
+func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, parentCtx shellDumpContext) (PreToolVerdict, bool) {
 	if depth >= maxShellDumpInspectDepth {
 		return PreToolVerdict{}, false
 	}
@@ -226,6 +256,9 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, outer
 	if cleanCmd == "" {
 		return PreToolVerdict{}, false
 	}
+
+	unquotedFull := stripQuotedLiterals(cleanCmd)
+	hasOuterSummaryLimiter := outerSummaryLimiterRE.MatchString(unquotedFull)
 
 	segments := splitTopLevelCommandSegments(cleanCmd)
 	if len(segments) == 0 {
@@ -247,14 +280,22 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, outer
 			continue
 		}
 
-		if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, seg, outerLimited); deny {
+		segCtx := parentCtx
+		segCtx.hasOuterSummaryLimiter = parentCtx.hasOuterSummaryLimiter || hasOuterSummaryLimiter
+
+		if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, seg, segCtx); deny {
 			return v, true
 		}
 
 		if depth+1 < maxShellDumpInspectDepth {
-			segHasOuterPipe := hasOuterPipeLimiter(seg)
-			for _, nested := range extractNestedShellCommands(seg) {
-				if v, deny := inspectShellDumpRecursive(rt, activeCwd, nested, depth+1, outerLimited || segHasOuterPipe); deny {
+			for _, nestedItem := range extractNestedShellCommands(seg) {
+				mergedCtx := shellDumpContext{
+					isScalarOutput:         nestedItem.ctx.isScalarOutput || segCtx.isScalarOutput,
+					isOuterLimitedPipe:     nestedItem.ctx.isOuterLimitedPipe || segCtx.isOuterLimitedPipe,
+					isCapturedExpr:         nestedItem.ctx.isCapturedExpr || segCtx.isCapturedExpr,
+					hasOuterSummaryLimiter: segCtx.hasOuterSummaryLimiter || nestedItem.ctx.isOuterLimitedPipe,
+				}
+				if v, deny := inspectShellDumpRecursive(rt, activeCwd, nestedItem.command, depth+1, mergedCtx); deny {
 					return v, true
 				}
 			}
@@ -264,13 +305,82 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, outer
 	return PreToolVerdict{}, false
 }
 
-func hasOuterPipeLimiter(seg string) bool {
-	cmdNoStderr := stderrRedirRE.ReplaceAllString(strings.TrimSpace(seg), " ")
-	unquoted := stripQuotedLiterals(cmdNoStderr)
-	return pipeLimiterRE.MatchString(unquoted) || stdoutRedirectRE.MatchString(unquoted)
+func expandShellDumpPath(rt *Runtime, raw string) string {
+	p := cleanHookPath(raw)
+	if p == "" {
+		return ""
+	}
+	homeDir := func() string {
+		if rt != nil && rt.Env != nil {
+			if h := rt.Env.Home(); h != "" {
+				return h
+			}
+		}
+		if h, err := os.UserHomeDir(); err == nil && h != "" {
+			return h
+		}
+		return ""
+	}
+	tempDir := func() string {
+		if rt != nil && rt.Env != nil {
+			for _, k := range []string{"TMPDIR", "TEMP", "TMP"} {
+				if v, ok := rt.Env.Lookup(k); ok && v != "" {
+					return v
+				}
+			}
+		}
+		return os.TempDir()
+	}
+	localAppDataDir := func() string {
+		if rt != nil && rt.Env != nil {
+			if v, ok := rt.Env.Lookup("LOCALAPPDATA"); ok && v != "" {
+				return v
+			}
+		}
+		if v := os.Getenv("LOCALAPPDATA"); v != "" {
+			return v
+		}
+		if h := homeDir(); h != "" {
+			return filepath.Join(h, "AppData", "Local")
+		}
+		return ""
+	}
+	joinExpandedTail := func(base, tail string) string {
+		if base == "" {
+			return p
+		}
+		parts := strings.FieldsFunc(tail, func(r rune) bool { return r == '/' || r == '\\' })
+		if len(parts) == 0 {
+			return filepath.Clean(base)
+		}
+		args := make([]string, 0, 1+len(parts))
+		args = append(args, base)
+		args = append(args, parts...)
+		return filepath.Join(args...)
+	}
+
+	if p == "~" {
+		if h := homeDir(); h != "" {
+			return filepath.Clean(h)
+		}
+		return p
+	}
+	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		return joinExpandedTail(homeDir(), p[2:])
+	}
+	if m := envTmpPathRE.FindStringSubmatch(p); m != nil {
+		return joinExpandedTail(tempDir(), m[1])
+	}
+	if m := envHomePathRE.FindStringSubmatch(p); m != nil {
+		return joinExpandedTail(homeDir(), m[1])
+	}
+	if m := envLocalAppPathRE.FindStringSubmatch(p); m != nil {
+		return joinExpandedTail(localAppDataDir(), m[1])
+	}
+	return p
 }
 
-func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, outerLimited bool) (PreToolVerdict, bool) {
+func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx shellDumpContext) (PreToolVerdict, bool) {
 	cleanCmd := strings.TrimSpace(seg)
 	if cleanCmd == "" {
 		return PreToolVerdict{}, false
@@ -298,7 +408,7 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, outerLimited
 
 	if strings.EqualFold(rt.Config.SensitiveFileGuard, "deny") {
 		for _, rawTarget := range rawTargets {
-			cleanTarget := cleanHookPath(rawTarget)
+			cleanTarget := expandShellDumpPath(rt, rawTarget)
 			if cleanTarget == "" {
 				continue
 			}
@@ -329,7 +439,8 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, outerLimited
 	}
 
 	unquotedNoStderr := stripQuotedLiterals(cmdNoStderr)
-	hasLimiter := outerLimited ||
+	hasLimiter := parentCtx.isScalarOutput ||
+		parentCtx.isOuterLimitedPipe ||
 		psFlagLimiterRE.MatchString(unquotedNoStderr) ||
 		pipeLimiterRE.MatchString(unquotedNoStderr) ||
 		stdoutRedirectRE.MatchString(unquotedNoStderr)
@@ -337,33 +448,44 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, outerLimited
 		return PreToolVerdict{}, false
 	}
 
+	hasFilteredLoopPipe := filteredLoopPipeRE.MatchString(unquotedNoStderr) || parentCtx.hasOuterSummaryLimiter
+
 	maxBytes := int64(rt.Config.ShellDumpMaxBytes)
 	var cumulativeNonExemptBytes int64
 	for _, rawTarget := range rawTargets {
 		if strings.ContainsAny(rawTarget, "*?") {
 			return Deny(fmt.Sprintf("[agy-dart protection] Wildcard file dump ('%s') risks flooding the context window. Use ctx_execute or append '| Select-Object -First 50'.", rawTarget)), true
 		}
-		cleanTarget := cleanHookPath(rawTarget)
-		if cleanTarget == "" {
-			continue
-		}
-		absPath, err := pathutil.Resolve(cwdRaw, cleanTarget)
-		if err != nil {
-			continue
-		}
-		if isAgentInstructionFile(rawTarget, string(absPath)) {
-			if realPath, rErr := filepath.EvalSymlinks(string(absPath)); rErr != nil || isAgentInstructionFile(realPath, realPath) {
-				continue
+		cleanTarget := expandShellDumpPath(rt, rawTarget)
+		checked := false
+		if cleanTarget != "" {
+			if absPath, err := pathutil.Resolve(cwdRaw, cleanTarget); err == nil {
+				if info, sErr := os.Stat(string(absPath)); sErr == nil {
+					checked = true
+					if isAgentInstructionFile(rawTarget, string(absPath)) {
+						if realPath, rErr := filepath.EvalSymlinks(string(absPath)); rErr != nil || isAgentInstructionFile(realPath, realPath) {
+							continue
+						}
+					}
+					if !info.IsDir() {
+						cumulativeNonExemptBytes += info.Size()
+						if maxBytes > 0 && (info.Size() > maxBytes || cumulativeNonExemptBytes > maxBytes) {
+							reportSize := max(info.Size(), cumulativeNonExemptBytes)
+							return Deny(fmt.Sprintf("[agy-dart protection] Command attempts an un-paged dump of '%s' (%d bytes), exceeding the %d-byte shell dump limit. Use ctx_execute or append '| Select-Object -First 50' / '-Head 50'.", cleanTarget, reportSize, maxBytes)), true
+						}
+					}
+				}
 			}
 		}
-		info, err := os.Stat(string(absPath))
-		if err != nil || info.IsDir() {
-			continue
-		}
-		cumulativeNonExemptBytes += info.Size()
-		if maxBytes > 0 && (info.Size() > maxBytes || cumulativeNonExemptBytes > maxBytes) {
-			reportSize := max(info.Size(), cumulativeNonExemptBytes)
-			return Deny(fmt.Sprintf("[agy-dart protection] Command attempts an un-paged dump of '%s' (%d bytes), exceeding the %d-byte shell dump limit. Use ctx_execute or append '| Select-Object -First 50' / '-Head 50'.", cleanTarget, reportSize, maxBytes)), true
+		if !checked {
+			candidateVar := strings.TrimSpace(cleanTarget)
+			if candidateVar == "" {
+				candidateVar = strings.TrimSpace(rawTarget)
+			}
+			if psLoopVarTargetRE.MatchString(candidateVar) && (parentCtx.isCapturedExpr || hasFilteredLoopPipe) {
+				continue
+			}
+			return Deny(fmt.Sprintf("[agy-dart protection] Command matches an un-paged file dump ('%s') that could flood the context window. Use ctx_execute or append '| Select-Object -First 50' / '| head -n 50'.", rawTarget)), true
 		}
 	}
 
@@ -542,18 +664,120 @@ func unquoteShellScriptArg(raw string) string {
 	return s
 }
 
-func extractNestedShellCommands(seg string) []string {
-	var nested []string
-	pushNested := func(inner string) {
+func classifyBraceBlockStart(cmd string, idx int) string {
+	if idx < 0 || idx >= len(cmd) || cmd[idx] != '{' {
+		return ""
+	}
+	if idx > 0 && cmd[idx-1] == '@' {
+		if idx == 1 {
+			return "hashtable"
+		}
+		prev := cmd[idx-2]
+		isIdent := (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_'
+		if !isIdent {
+			return "hashtable"
+		}
+		return ""
+	}
+	if idx > 0 && cmd[idx-1] == '$' {
+		return ""
+	}
+	if idx == 0 {
+		return "scriptblock"
+	}
+	prev := cmd[idx-1]
+	switch prev {
+	case ' ', '\t', '\r', '\n', '|', ';', '&', '(', '{', '=', ',', ':', ')', '?', '%':
+		return "scriptblock"
+	case '.':
+		if idx == 1 {
+			return "scriptblock"
+		}
+		p2 := cmd[idx-2]
+		if p2 == ' ' || p2 == '\t' || p2 == '\r' || p2 == '\n' || p2 == ';' || p2 == '|' || p2 == '&' || p2 == '(' || p2 == '{' {
+			return "scriptblock"
+		}
+	}
+	return ""
+}
+
+func parsePowerShellHashtableEntries(inner string) ([]string, bool) {
+	if strings.TrimSpace(inner) == "" {
+		return nil, true
+	}
+	rawEntries := splitTopLevelCommandSegments(inner)
+	var values []string
+	for _, rawEntry := range rawEntries {
+		entry := strings.TrimSpace(rawEntry)
+		if entry == "" || strings.HasPrefix(entry, "#") {
+			continue
+		}
+		eqIdx := -1
+		keyWasQuoted := false
+		keyRaw := ""
+		switch entry[0] {
+		case '\'':
+			endQ := scanSingleQuotedEnd(entry, 0)
+			if endQ <= 1 || entry[endQ-1] != '\'' {
+				return nil, false
+			}
+			keyWasQuoted = true
+			keyRaw = entry[1 : endQ-1]
+			rest := entry[endQ:]
+			loc := psHashEqRE.FindStringIndex(rest)
+			if loc == nil || (loc[1] < len(rest) && rest[loc[1]] == '=') {
+				return nil, false
+			}
+			eqIdx = endQ + loc[1]
+		case '"':
+			endQ := scanDoubleQuotedEnd(entry, 0)
+			if endQ <= 1 || entry[endQ-1] != '"' {
+				return nil, false
+			}
+			keyWasQuoted = true
+			keyRaw = entry[1 : endQ-1]
+			rest := entry[endQ:]
+			loc := psHashEqRE.FindStringIndex(rest)
+			if loc == nil || (loc[1] < len(rest) && rest[loc[1]] == '=') {
+				return nil, false
+			}
+			eqIdx = endQ + loc[1]
+		default:
+			m := psHashBareKeyRE.FindStringSubmatchIndex(entry)
+			if m == nil || (m[1] < len(entry) && entry[m[1]] == '=') {
+				return nil, false
+			}
+			keyRaw = entry[m[2]:m[3]]
+			eqIdx = m[1]
+		}
+		rhs := strings.TrimSpace(entry[eqIdx:])
+		if rhs == "" {
+			return nil, false
+		}
+		if !keyWasQuoted &&
+			psHashDumpVerbRE.MatchString(keyRaw) &&
+			!psHashValLeadRE.MatchString(rhs) &&
+			!psHashKwLeadRE.MatchString(rhs) &&
+			!psHashCmdletLeadRE.MatchString(rhs) {
+			return nil, false
+		}
+		values = append(values, rhs)
+	}
+	return values, true
+}
+
+func extractNestedShellCommands(seg string) []nestedShellCmd {
+	var nested []nestedShellCmd
+	pushNested := func(inner string, ctx shellDumpContext) {
 		trimmed := strings.TrimSpace(inner)
 		if trimmed != "" && trimmed != seg && len(trimmed) < len(seg) {
-			nested = append(nested, trimmed)
+			nested = append(nested, nestedShellCmd{command: trimmed, ctx: ctx})
 		}
 	}
 
 	// 1. Inline cmd.exe `/c ...`
 	if m := cmdExeSlashCRE.FindStringSubmatch(seg); m != nil {
-		pushNested(unquoteShellScriptArg(m[1]))
+		pushNested(unquoteShellScriptArg(m[1]), shellDumpContext{})
 	}
 
 	// 2. Inline PowerShell / POSIX shell `-Command` / `-c`
@@ -585,7 +809,7 @@ func extractNestedShellCommands(seg string) []string {
 			tok := seg[tokStart:pos]
 			lowerTok := strings.ToLower(tok)
 			if (isPs && (lowerTok == "-command" || lowerTok == "-c")) || (!isPs && tok == "-c") {
-				pushNested(unquoteShellScriptArg(seg[pos:]))
+				pushNested(unquoteShellScriptArg(seg[pos:]), shellDumpContext{})
 				break
 			}
 			if isPs && psValFlags[lowerTok] {
@@ -630,7 +854,7 @@ func extractNestedShellCommands(seg string) []string {
 				}
 				if seg[j] == '$' && j+1 < innerEnd && seg[j+1] == '(' {
 					if closeParen := findBalancedDelimiterEnd(seg, j+1, '(', ')'); closeParen != -1 && closeParen <= innerEnd {
-						pushNested(seg[j+2 : closeParen-1])
+						pushNested(seg[j+2:closeParen-1], shellDumpContext{})
 						j = closeParen
 						continue
 					}
@@ -645,7 +869,7 @@ func extractNestedShellCommands(seg string) []string {
 						endTick++
 					}
 					if endTick < innerEnd {
-						pushNested(seg[j+1 : endTick])
+						pushNested(seg[j+1:endTick], shellDumpContext{})
 						j = endTick + 1
 						continue
 					}
@@ -657,7 +881,7 @@ func extractNestedShellCommands(seg string) []string {
 		}
 		if ch == '$' && i+1 < n && seg[i+1] == '(' {
 			if closeParen := findBalancedDelimiterEnd(seg, i+1, '(', ')'); closeParen != -1 {
-				pushNested(seg[i+2 : closeParen-1])
+				pushNested(seg[i+2:closeParen-1], shellDumpContext{})
 				i = closeParen
 				continue
 			}
@@ -672,29 +896,67 @@ func extractNestedShellCommands(seg string) []string {
 				endTick++
 			}
 			if endTick < n {
-				pushNested(seg[i+1 : endTick])
+				pushNested(seg[i+1:endTick], shellDumpContext{})
 				i = endTick + 1
 				continue
 			}
 		}
-		if ch == '(' {
-			if closeParen := findBalancedDelimiterEnd(seg, i, '(', ')'); closeParen != -1 {
-				pushNested(seg[i+1 : closeParen-1])
-				i = closeParen
-				continue
-			}
-		}
-		if ch == '&' || (ch == '.' && (i == 0 || seg[i-1] == ' ' || seg[i-1] == '\t' || seg[i-1] == '\r' || seg[i-1] == '\n' || seg[i-1] == ';' || seg[i-1] == '|' || seg[i-1] == '&' || seg[i-1] == '(' || seg[i-1] == '{')) {
-			j := i + 1
-			for j < n && (seg[j] == ' ' || seg[j] == '\t' || seg[j] == '\r' || seg[j] == '\n') {
-				j++
-			}
-			if j < n && seg[j] == '{' {
-				if closeBrace := findBalancedDelimiterEnd(seg, j, '{', '}'); closeBrace != -1 {
-					pushNested(seg[j+1 : closeBrace-1])
+		if ch == '{' {
+			if braceKind := classifyBraceBlockStart(seg, i); braceKind != "" {
+				if closeBrace := findBalancedDelimiterEnd(seg, i, '{', '}'); closeBrace != -1 {
+					inner := strings.TrimSpace(seg[i+1 : closeBrace-1])
+					if inner != "" {
+						beforeBrace := seg[:i]
+						if braceKind == "hashtable" {
+							beforeBrace = seg[:i-1]
+						}
+						afterBrace := seg[closeBrace:]
+						isScalarOutput := scalarOutputAfterRE.MatchString(afterBrace)
+						isOuterLimitedPipe := outerLimitedPipeAfterRE.MatchString(afterBrace)
+						isCapturedExpr := isScalarOutput || isOuterLimitedPipe || psBraceCaptureRE.MatchString(beforeBrace)
+						braceCtx := shellDumpContext{
+							isScalarOutput:     isScalarOutput,
+							isOuterLimitedPipe: isOuterLimitedPipe,
+							isCapturedExpr:     isCapturedExpr,
+						}
+						if braceKind == "hashtable" {
+							if values, valid := parsePowerShellHashtableEntries(inner); valid {
+								for _, rhs := range values {
+									pushNested(rhs, braceCtx)
+								}
+							} else {
+								pushNested(inner, braceCtx)
+							}
+						} else {
+							pushNested(inner, braceCtx)
+						}
+					}
 					i = closeBrace
 					continue
 				}
+			}
+		}
+		if ch == '(' {
+			if closeParen := findBalancedDelimiterEnd(seg, i, '(', ')'); closeParen != -1 {
+				inner := strings.TrimSpace(seg[i+1 : closeParen-1])
+				if inner != "" {
+					beforeParen := seg[:i]
+					afterParen := seg[closeParen:]
+					isScalarOutput := scalarOutputAfterRE.MatchString(afterParen)
+					isOuterLimitedPipe := outerLimitedPipeAfterRE.MatchString(afterParen)
+					isCapturedExpr := isScalarOutput ||
+						isOuterLimitedPipe ||
+						psParenCaptureRE.MatchString(beforeParen) ||
+						psMethodCallBeforeRE.MatchString(beforeParen) ||
+						psMethodOrOpAfterRE.MatchString(afterParen)
+					pushNested(inner, shellDumpContext{
+						isScalarOutput:     isScalarOutput,
+						isOuterLimitedPipe: isOuterLimitedPipe,
+						isCapturedExpr:     isCapturedExpr,
+					})
+				}
+				i = closeParen
+				continue
 			}
 		}
 		i++
