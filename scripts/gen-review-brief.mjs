@@ -336,6 +336,7 @@ const HOOK_ENTRIES = [
 
 const ENGINE_ENTRIES = [
   ["fast/mcp-server.mjs", "`agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 监视一致内存索引与工作区指纹缓存"],
+  ["fast/go-fast-client.mjs", "可选的跨平台 Go 数据面引擎（`native/agy-fast`）常驻 JSON-RPC stdio 客户端（缺省 fail-open，零额外 npm 依赖）"],
   ["fast/rg-bin.mjs", "跨平台 `rg` 路径解析与 Windows Scoop `.shim` 零子进程直连解析模块（供 `mcp-server.mjs` 与 `wsindex/rg-oracle.mjs` 共享）"],
   ["fast/search-shape.mjs", "纯函数搜索结果裁剪、上下文聚合与模糊路径打分模块（供 `mcp-server.mjs` 与 `wsindex/query.mjs` 共享）"],
   ["fast/workspace-index.mjs", "监视一致工作区内存索引门面（最多 4 工作区 LRU、导出 `acquireWorkspace`/`noteWritten`/`closeAllWorkspaces`）"],
@@ -374,6 +375,8 @@ const ENGINE_ENTRIES = [
   ["sidecars/dashboard/island-binary.mjs", "Windows x64 原生 `WinExe` 灵动岛二进制生命周期管理器：按需 CN 镜像拉取、独立域 `agy-dart-island-binary-v1` Ed25519 + SHA-256 + PE `MZ` 校验、`EBUSY` `.exe.old` 安全原子替换与会话级熔断器"],
   ["sidecars/dashboard/popout-island-win.ps1", "Windows 零依赖原生 WPF 无框灵动岛回退宿主脚本（悬浮胶囊 ↔ 同心圆角卡片、横向玻璃温度计进度条与 16 套同步主题：8 套色板 × 浅色/深色）"],
   ["native/island-win/build.ps1", "Windows 原生 C++20 `/MT` 零依赖 `WinExe` 灵动岛一键构建与门禁脚本（动态 `vswhere`/SDK 探测、`cl`/`link`/`rc` 编译、C++ 单测、`dumpbin` 零 VC++ 依赖核验、开源字体合规扫描与 `<= 1.0 MB` 体积闸门，不打包进 npm `.tgz`）"],
+  ["native/agy-fast/build.ps1", "Windows 跨平台纯标准库 Go 数据面引擎（`native/agy-fast`）构建与单测脚本（`CGO_ENABLED=0`，零外部依赖，不打包进 npm `.tgz`）"],
+  ["native/agy-fast/build.sh", "Linux/macOS 跨平台纯标准库 Go 数据面引擎（`native/agy-fast`）构建与单测脚本（`CGO_ENABLED=0`，零外部依赖，不打包进 npm `.tgz`）"],
   ["sidecars/dashboard/popout-island-mac.js", "macOS 零依赖原生无框灵动岛宿主脚本（通过系统内置 `osascript -l JavaScript` 调用 AppKit `NSPanel` 与 WebKit `WKWebView` 承载 `?popout=1&frameless=1`，仅从环境变量读取回环地址）"],
   ["sidecars/dashboard/http-helpers.mjs", "Sidecar 共享 HTTP 响应头大小写无关读取工具（`getHeader`，供 `version-check` 与 `update-archive` 共用）"],
   ["sidecars/dashboard/http-security.mjs", "Sidecar HTTP 回环安全守卫：严格 `Host`/`Origin`/`Referer`/`Sec-Fetch-Site`、CSRF Token 常量时间比对、64 KB 有界 JSON 读取与参数校验"],

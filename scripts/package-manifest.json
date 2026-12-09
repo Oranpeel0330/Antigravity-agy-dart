@@ -15,6 +15,7 @@
     "skills/agy-dart/references/memory-consolidate-playbook.md",
     "skills/agy-dart/examples/filters.json",
     "skills/agy-dart/examples/ctx_trace_summary.py",
+    "fast/go-fast-client.mjs",
     "fast/mcp-server.mjs",
     "fast/rg-bin.mjs",
     "fast/search-shape.mjs",
@@ -133,7 +134,8 @@
     "scripts/gen-review-brief.mjs"
   ],
   "runtimeAssets": [
-    "dsh/plugin.mjs"
+    "dsh/plugin.mjs",
+    "fast/go-fast-client.mjs"
   ],
   "targetModules": [
     "scripts/targets/shared.mjs",
