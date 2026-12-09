@@ -1,10 +1,12 @@
 #include <objbase.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "config.h"
@@ -793,13 +795,16 @@ void TestWinHttpSlotStateAndSseCap() {
     EXPECT(!s.BeginCall());
   }
 
-  // 2. Abort while in-flight (inCall==true) closes immediately to unblock WinHTTP I/O, never double-closes or allows next call
+  // 2. Abort while in-flight (inCall==true) signals abort WITHOUT closing handles cross-thread;
+  //    owning thread closes handles once in EndCall() and never double-closes or allows next call
   {
     island::WinHttpSlotState s;
     EXPECT(s.BeginCall());
-    EXPECT(s.RequestAbortImmediateClose());
-    EXPECT(!s.RequestAbortImmediateClose());
-    EXPECT(!s.EndCall());
+    EXPECT(s.RequestAbort());
+    EXPECT(!s.closed);
+    EXPECT(!s.RequestAbort());
+    EXPECT(s.EndCall());
+    EXPECT(s.closed);
     EXPECT(!s.BeginCall());
     EXPECT(!s.Finish());
   }
@@ -809,10 +814,13 @@ void TestWinHttpSlotStateAndSseCap() {
     island::WinHttpSlotState s;
     EXPECT(s.BeginCall());
     EXPECT(!s.EndCall());
-    EXPECT(!s.RequestAbortImmediateClose());
+    EXPECT(s.RequestAbort());
+    EXPECT(!s.closed);
     EXPECT(!s.BeginCall());
     EXPECT(s.Finish());
+    EXPECT(s.closed);
     EXPECT(!s.Finish());
+    EXPECT(!s.RequestAbort());
   }
 
   // 4. SseParser enforces strict 2 MiB cap including '\n' separator across multi-line data events
@@ -826,6 +834,76 @@ void TestWinHttpSlotStateAndSseCap() {
     parser.FeedBytes(frame, evs);
     EXPECT(evs.size() == 1);
     EXPECT(evs[0].size() == kCap);
+  }
+}
+
+void CALLBACK TestClosingOnlyCallback(
+    HINTERNET,
+    DWORD_PTR dwContext,
+    DWORD dwInternetStatus,
+    LPVOID,
+    DWORD) {
+  if (dwInternetStatus == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING && dwContext != 0) {
+    HANDLE evt = reinterpret_cast<HANDLE>(dwContext);
+    SetEvent(evt);
+  }
+}
+
+void TestWinHttpAsyncPreSendCloseAndNetClientAbort() {
+  // 1. Verify WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING fires promptly even when closing before WinHttpSendRequest
+  HINTERNET hSess = WinHttpOpen(
+    L"agy-dart-test/1.0",
+    WINHTTP_ACCESS_TYPE_NO_PROXY,
+    WINHTTP_NO_PROXY_NAME,
+    WINHTTP_NO_PROXY_BYPASS,
+    WINHTTP_FLAG_ASYNC);
+  EXPECT(hSess != nullptr);
+  if (hSess) {
+    HINTERNET hConn = WinHttpConnect(hSess, L"127.0.0.1", 1, 0);
+    EXPECT(hConn != nullptr);
+    if (hConn) {
+      HINTERNET hReq = WinHttpOpenRequest(
+        hConn, L"GET", L"/api/island-stream", nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+      EXPECT(hReq != nullptr);
+      if (hReq) {
+        HANDLE closingEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        EXPECT(closingEvt != nullptr);
+        if (closingEvt) {
+          DWORD_PTR ctx = reinterpret_cast<DWORD_PTR>(closingEvt);
+          EXPECT(WinHttpSetOption(hReq, WINHTTP_OPTION_CONTEXT_VALUE, &ctx, sizeof(ctx)) != FALSE);
+          WINHTTP_STATUS_CALLBACK prev = WinHttpSetStatusCallback(
+            hReq,
+            &TestClosingOnlyCallback,
+            WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
+            0);
+          EXPECT(prev != WINHTTP_INVALID_STATUS_CALLBACK);
+          EXPECT(WinHttpCloseHandle(hReq) != FALSE);
+          EXPECT(WaitForSingleObject(closingEvt, 2000) == WAIT_OBJECT_0);
+          CloseHandle(closingEvt);
+        } else {
+          WinHttpCloseHandle(hReq);
+        }
+      }
+      WinHttpCloseHandle(hConn);
+    }
+    WinHttpCloseHandle(hSess);
+  }
+
+  // 2. Rapid stream retarget + concurrent worker requests + Stop() completes promptly without race or hang
+  {
+    auto t0 = std::chrono::steady_clock::now();
+    island::NetClient client(L"127.0.0.1", 1, "test-token", nullptr);
+    client.StartStream(true, "");
+    for (int i = 0; i < 8; ++i) {
+      client.UpdateStreamTarget((i % 2) == 0, "conv-" + std::to_string(i));
+      client.FetchSnapshotNowAsync(false);
+      client.PostJsonTaggedAsync(i + 1, "/api/handoff", "{\"mode\":\"agent\"}", 1000);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    client.Stop();
+    auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - t0).count();
+    EXPECT(elapsedMs < 4000);
   }
 }
 
@@ -843,6 +921,7 @@ int main() {
   TestCopyControllerAndTooltips();
   TestMultiDpiTypographyAndLayout();
   TestWinHttpSlotStateAndSseCap();
+  TestWinHttpAsyncPreSendCloseAndNetClientAbort();
 
   std::printf("[island_unit_tests] total=%d passed=%d failed=%d\n", g_total, g_total - g_failed, g_failed);
   return g_failed == 0 ? 0 : 1;

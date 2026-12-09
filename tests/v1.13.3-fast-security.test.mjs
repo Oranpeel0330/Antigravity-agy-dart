@@ -692,6 +692,11 @@ test("H2 (fast-mcp#5 residual): dangling symlink fallback refusal, explicit part
       },
       rename: async (src, dst) => {
         const dstNorm = path.resolve(dst).toLowerCase();
+        if (f1Committed && dstNorm === f1Norm) {
+          const e = new Error("EACCES: rollback write denied");
+          e.code = "EACCES";
+          throw e;
+        }
         if (dstNorm === f2Norm) {
           const e = new Error("ENOSPC: no space left on device");
           e.code = "ENOSPC";

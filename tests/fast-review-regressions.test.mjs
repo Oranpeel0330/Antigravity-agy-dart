@@ -120,6 +120,7 @@ test("a truncated partial rollback report invalidates and checkpoints only verif
   const fsOps = {
     ...fs,
     async rename(src, dst) {
+      if (published && dst === paths[0]) throw new Error("rollback unavailable");
       if (dst === paths[1]) throw Object.assign(new Error("test write failed"), { code: "ENOSPC" });
       await fs.rename(src, dst);
       if (dst === paths[0]) published = true;

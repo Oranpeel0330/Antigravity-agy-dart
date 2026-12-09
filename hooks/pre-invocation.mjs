@@ -746,8 +746,7 @@ async function main() {
       effectiveCfg.postCompactAutoInject ||
       effectiveCfg.ttlDesktopNotify ||
       effectiveCfg.ttlKeepalive ||
-      effectiveCfg.watermarkDesktopNotify === true ||
-      dbExists) &&
+      effectiveCfg.watermarkDesktopNotify === true) &&
     dbExists;
   const guardOnly =
     !effectiveCfg.cacheWatch &&
@@ -1831,7 +1830,7 @@ async function main() {
         activeStore.setTimedMeta(pendingAnchor.key, compactionEpisodeKey);
         if (pendingAnchor.text && !anchorOutputStarted) {
           const step = { systemMessage: { systemMessage: pendingAnchor.text } };
-          const frame = Buffer.from(JSON.stringify({ injectSteps: [step, ...injectSteps] }) + "\n");
+          const frame = Buffer.from(JSON.stringify({ injectSteps: [step] }) + "\n");
           anchorOutputStarted = true;
           for (let offset = 0; offset < frame.length;) {
             const bytes = fs.writeSync(1, frame, offset, frame.length - offset);

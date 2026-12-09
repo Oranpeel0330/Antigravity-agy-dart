@@ -534,6 +534,28 @@ function ensureSafeManagedBinDir(managedBinDir, fsMod, pathMod) {
   }
 }
 
+function cleanupOrphanedOldIslandBinaries(managedBinDir, fsMod, pathMod) {
+  if (!managedBinDir || typeof fsMod?.readdirSync !== "function") return;
+  const prefix = `${ISLAND_BINARY_OLD_NAME}.`;
+  let entries;
+  try {
+    entries = fsMod.readdirSync(managedBinDir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    if (typeof name !== "string") continue;
+    if (name !== ISLAND_BINARY_OLD_NAME && !name.startsWith(prefix)) continue;
+    const candidatePath = pathMod.join(managedBinDir, name);
+    try {
+      const st = fsMod.lstatSync(candidatePath);
+      if (st && !st.isSymbolicLink() && st.isFile()) {
+        fsMod.unlinkSync(candidatePath);
+      }
+    } catch {}
+  }
+}
+
 /**
  * Single-flight, cooldown-guarded downloader & atomic installer for the signed native
  * Windows x64 Dynamic Island executable. Writes `.meta.json` LAST and handles Windows
@@ -589,31 +611,43 @@ export async function ensureNativeIslandBinary({
     return { ok: false, status: "error", reason: "bin_dir_unavailable" };
   }
 
-  // Zero network requests if already verified locally for targetVersion
-  const cached = verifyManagedBinaryOnDisk({
-    managedBinDir,
-    expectedVersion: targetVersion,
-    existsSync: (p) => fsMod.existsSync(p),
-    fsMod,
-    pathMod: effectivePathMod,
-    publicKeyPem,
-    expectedKeyId
-  });
-  if (cached.ok) {
-    return {
-      ok: true,
-      status: "cached",
-      exePath: cached.exePath,
-      metaPath: cached.metaPath,
-      version: targetVersion
-    };
+  const flightKey = platform === "win32" ? managedBinDir.toLowerCase() : managedBinDir;
+  const cooldownKey = `${flightKey}|${targetVersion}`;
+
+  while (true) {
+    const inFlight = _ensureInFlight.get(flightKey);
+    if (inFlight) {
+      if (inFlight.version === targetVersion) {
+        return inFlight.promise;
+      }
+      await inFlight.promise.catch(() => {});
+      continue;
+    }
+
+    // Zero network requests if already verified locally for targetVersion
+    const cached = verifyManagedBinaryOnDisk({
+      managedBinDir,
+      expectedVersion: targetVersion,
+      existsSync: (p) => fsMod.existsSync(p),
+      fsMod,
+      pathMod: effectivePathMod,
+      publicKeyPem,
+      expectedKeyId
+    });
+    if (cached.ok) {
+      cleanupOrphanedOldIslandBinaries(managedBinDir, fsMod, effectivePathMod);
+      return {
+        ok: true,
+        status: "cached",
+        exePath: cached.exePath,
+        metaPath: cached.metaPath,
+        version: targetVersion
+      };
+    }
+    break;
   }
 
-  const flightKey = `${managedBinDir}|${targetVersion}`;
-  const inFlight = _ensureInFlight.get(flightKey);
-  if (inFlight) return inFlight;
-
-  const cooldown = _ensureCooldown.get(flightKey);
+  const cooldown = _ensureCooldown.get(cooldownKey);
   if (!bypassCooldown && cooldown && now() < cooldown.until) {
     return {
       ok: false,
@@ -624,13 +658,14 @@ export async function ensureNativeIslandBinary({
   }
 
   const recordFailure = (reason, extra = {}) => {
-    _ensureCooldown.set(flightKey, {
+    _ensureCooldown.set(cooldownKey, {
       until: now() + ISLAND_BINARY_FAILURE_COOLDOWN_MS,
       reason
     });
     return { ok: false, status: "error", reason, ...extra };
   };
 
+  const flightEntry = { version: targetVersion, promise: null };
   const task = (async () => {
     const effectiveFetch = hasCustomFetch ? fetchImpl : (...args) => fetch(...args);
     const manifestRes = await fetchSignedIslandManifest({
@@ -674,18 +709,35 @@ export async function ensureNativeIslandBinary({
     const tmpExePath = effectivePathMod.join(managedBinDir, `.${ISLAND_BINARY_ASSET_NAME}.${nonce}.tmp`);
     const tmpMetaPath = effectivePathMod.join(managedBinDir, `.${ISLAND_BINARY_META_NAME}.${nonce}.tmp`);
 
+    let swappedOld = false;
+    let activeOldPath = oldPath;
+    let exeReplaced = false;
+    let prevExeBuf = null;
+
     try {
       ensureSafeManagedBinDir(managedBinDir, fsMod, effectivePathMod);
       assertSafeTargetFile(exePath, fsMod);
       assertSafeTargetFile(metaPath, fsMod);
       assertSafeTargetFile(oldPath, fsMod);
 
+      try {
+        const curExeSt = fsMod.lstatSync(exePath);
+        if (
+          curExeSt &&
+          !curExeSt.isSymbolicLink() &&
+          curExeSt.isFile() &&
+          curExeSt.size >= 2 &&
+          curExeSt.size <= ISLAND_BINARY_MAX_BYTES
+        ) {
+          prevExeBuf = fsMod.readFileSync(exePath);
+        }
+      } catch {}
+
       fsMod.writeFileSync(tmpExePath, exeBuf);
 
-      let swappedOld = false;
-      let activeOldPath = oldPath;
       try {
         fsMod.renameSync(tmpExePath, exePath);
+        exeReplaced = true;
       } catch (renameErr) {
         if (renameErr?.code !== "EBUSY" && renameErr?.code !== "EPERM") {
           throw renameErr;
@@ -710,6 +762,7 @@ export async function ensureNativeIslandBinary({
         swappedOld = true;
         try {
           fsMod.renameSync(tmpExePath, exePath);
+          exeReplaced = true;
         } catch (secondRenameErr) {
           // Automatic rollback if moving the replacement .exe into place fails.
           try {
@@ -735,21 +788,17 @@ export async function ensureNativeIslandBinary({
       };
       fsMod.writeFileSync(tmpMetaPath, JSON.stringify(metaObj, null, 2) + "\n", "utf8");
       fsMod.renameSync(tmpMetaPath, metaPath);
+      exeReplaced = false;
 
-      // Best-effort cleanup of .exe.old
+      // Best-effort cleanup of .exe.old and any orphaned .exe.old.<nonce> backups
       if (swappedOld) {
         try {
           fsMod.unlinkSync(activeOldPath);
         } catch {}
       }
-      try {
-        const oldSt = fsMod.lstatSync(oldPath);
-        if (!oldSt.isSymbolicLink() && oldSt.isFile()) {
-          fsMod.unlinkSync(oldPath);
-        }
-      } catch {}
+      cleanupOrphanedOldIslandBinaries(managedBinDir, fsMod, effectivePathMod);
 
-      _ensureCooldown.delete(flightKey);
+      _ensureCooldown.delete(cooldownKey);
       return {
         ok: true,
         status: "installed",
@@ -759,6 +808,23 @@ export async function ensureNativeIslandBinary({
         assetSha256: entry.assetSha256
       };
     } catch (err) {
+      if (exeReplaced) {
+        if (swappedOld) {
+          try {
+            fsMod.renameSync(activeOldPath, exePath);
+            swappedOld = false;
+          } catch {}
+        } else if (prevExeBuf) {
+          try {
+            fsMod.writeFileSync(tmpExePath, prevExeBuf);
+            fsMod.renameSync(tmpExePath, exePath);
+          } catch {}
+        } else {
+          try {
+            fsMod.unlinkSync(exePath);
+          } catch {}
+        }
+      }
       return recordFailure(
         err?.code === "AGY_UNSAFE_TARGET" ? "unsafe_target" : err?.code || "install_failed",
         { error: err instanceof Error ? err.message : String(err) }
@@ -772,9 +838,12 @@ export async function ensureNativeIslandBinary({
       } catch {}
     }
   })().finally(() => {
-    _ensureInFlight.delete(flightKey);
+    if (_ensureInFlight.get(flightKey) === flightEntry) {
+      _ensureInFlight.delete(flightKey);
+    }
   });
 
-  _ensureInFlight.set(flightKey, task);
+  flightEntry.promise = task;
+  _ensureInFlight.set(flightKey, flightEntry);
   return task;
 }

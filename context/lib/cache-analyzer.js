@@ -578,6 +578,21 @@ function canonicalTranscriptCachePath(filePath) {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
+const INCREMENTAL_PREFIX_FINGERPRINT_BYTES = 256;
+
+function readTranscriptPrefixFingerprint(fd, fileSize) {
+  const len = Math.min(INCREMENTAL_PREFIX_FINGERPRINT_BYTES, Math.max(0, Math.floor(Number(fileSize) || 0)));
+  if (len <= 0) return Buffer.alloc(0);
+  const buf = Buffer.allocUnsafe(len);
+  let offset = 0;
+  while (offset < len) {
+    const n = fs.readSync(fd, buf, offset, len - offset, offset);
+    if (n <= 0) break;
+    offset += n;
+  }
+  return offset === len ? buf : buf.subarray(0, offset);
+}
+
 function setIncrementalTranscriptCacheEntry(key, value, maxEntries = INCREMENTAL_TRANSCRIPT_CACHE_MAX_ENTRIES) {
   if (_incrementalTranscriptCache.has(key)) {
     _incrementalTranscriptCache.delete(key);
@@ -906,16 +921,41 @@ export function readTranscriptStepsIncremental(
       } catch {}
     }
 
+    if (actualSize === 0) {
+      _incrementalTranscriptCache.delete(cacheKey);
+      return {
+        ok: true,
+        reason: null,
+        steps: [],
+        fileSize: 0,
+        byteOffset: 0,
+        ino: actualIno,
+        bytesRead: 0,
+        incremental: false,
+        cacheHit: false,
+        linesRead: 0,
+        compactedLines: 0,
+        skippedOversizedLines: 0
+      };
+    }
     if (actualSize > fileCap) {
       return { ...empty, reason: "exceeds_cap", fileSize: actualSize, ino: actualIno };
     }
 
+    const livePrefix = readTranscriptPrefixFingerprint(fd, actualSize);
     const fdSameIno = Boolean(
       cached && (cached.ino === 0 || actualIno === 0 || cached.ino === actualIno)
+    );
+    const prefixMatches = Boolean(
+      cached?.prefixBuf &&
+        cached.prefixBuf.length > 0 &&
+        livePrefix.length >= cached.prefixBuf.length &&
+        livePrefix.subarray(0, cached.prefixBuf.length).equals(cached.prefixBuf)
     );
     const useDelta = Boolean(
       canAppendDelta &&
         fdSameIno &&
+        prefixMatches &&
         actualSize >= cached.byteOffset &&
         actualSize > cached.size
     );
@@ -937,6 +977,7 @@ export function readTranscriptStepsIncremental(
         byteOffset: delta.committedByteOffset,
         size: actualSize,
         mtimeMs: actualMtimeMs,
+        prefixBuf: livePrefix,
         committedSteps: nextCommitted,
         trailingSteps: delta.trailingSteps,
         linesRead: cached.linesRead + delta.linesRead,
@@ -964,7 +1005,7 @@ export function readTranscriptStepsIncremental(
       };
     }
 
-    // Full read fallback (cold cache, inode changed, truncated, or same-size overwrite)
+    // Full read fallback (cold cache, inode changed, truncated, prefix changed, or same-size overwrite)
     const full = parseJsonlFdRange(fd, 0, actualSize, {
       compactOversized,
       toolLineCap,
@@ -977,6 +1018,7 @@ export function readTranscriptStepsIncremental(
       byteOffset: full.committedByteOffset,
       size: actualSize,
       mtimeMs: actualMtimeMs,
+      prefixBuf: livePrefix,
       committedSteps: full.committedSteps,
       trailingSteps: full.trailingSteps,
       linesRead: full.linesRead,

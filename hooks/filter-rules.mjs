@@ -1037,29 +1037,12 @@ export function tryParseSimpleCommand(cmd) {
         i++;
         let closed = false;
         while (i < len) {
-          if (cmd[i] === "\\" && i + 1 < len) {
-            if (cmd[i + 1] === "\\" && i + 2 < len && cmd[i + 2] === '"') {
-              // Escaped trailing backslash before closing quote: `"E:\\repo\\"` -> `E:\repo\`
-              tok += "\\";
-              i += 3;
-              closed = true;
-              break;
-            }
-            if (cmd[i + 1] === '"') {
-              // If another `"` exists later in `cmd`, treat `\"` as escaped quote; otherwise treat `\` as
-              // Windows trailing path separator (`"E:\repo\"`) and `"` as the closing quote.
-              if (cmd.indexOf('"', i + 2) !== -1) {
-                tok += '"';
-                i += 2;
-                continue;
-              }
-              tok += "\\";
-              i += 2;
-              closed = true;
-              break;
-            }
-          }
           if (cmd[i] === '"') {
+            // PowerShell doubled double-quotes (`"foo""bar"`) embed a literal `"` in PowerShell
+            // but concatenate adjacent strings in POSIX shells; reject rather than silently dropping `"`.
+            if (i + 1 < len && cmd[i + 1] === '"') {
+              return null;
+            }
             i++;
             closed = true;
             break;
@@ -1099,6 +1082,7 @@ function hasWindowsCrossShellHazard(innerCmd, targetCwd, env = process.env) {
   let hasUnquotedComma = false;
   let hasStandaloneDoubleDash = false;
   let hasSingleQuotedDoubleQuote = false;
+  let hasDoubledDoubleQuote = false;
 
   let i = 0;
   const len = innerCmd.length;
@@ -1128,21 +1112,12 @@ function hasWindowsCrossShellHazard(innerCmd, targetCwd, env = process.env) {
         tokHasQuote = true;
         i++;
         while (i < len) {
-          if (innerCmd[i] === "\\" && i + 1 < len) {
-            if (innerCmd[i + 1] === "\\" && i + 2 < len && innerCmd[i + 2] === '"') {
-              i += 3;
-              break;
-            }
-            if (innerCmd[i + 1] === '"') {
-              if (innerCmd.indexOf('"', i + 2) !== -1) {
-                i += 2;
-                continue;
-              }
-              i += 2;
-              break;
-            }
-          }
           if (innerCmd[i] === '"') {
+            if (i + 1 < len && innerCmd[i + 1] === '"') {
+              hasDoubledDoubleQuote = true;
+              i += 2;
+              continue;
+            }
             i++;
             break;
           }
@@ -1159,7 +1134,7 @@ function hasWindowsCrossShellHazard(innerCmd, targetCwd, env = process.env) {
     }
   }
 
-  if (hasUnquotedComma) {
+  if (hasUnquotedComma || hasDoubledDoubleQuote) {
     return true;
   }
   if (hasStandaloneDoubleDash || hasSingleQuotedDoubleQuote) {
@@ -1464,16 +1439,14 @@ export function hasUnsafeShellSyntax(cmd) {
   if (/[\r\n\0|;&<>`$()%!{}]/.test(cmd)) return true;
   // PowerShell splatting (`@var`), array/hash/here-string (`@(`, `@{`, `@"`, `@'`), or cmd `@echo`
   if (/(?:^|\s)@|@[({"']/.test(cmd)) return true;
-  // Reject unquoted `#` (PowerShell / POSIX shell comment truncates subsequent arguments)
+  // Reject unquoted `#` (PowerShell / POSIX shell comment truncates subsequent arguments).
+  // Do NOT treat `\` as escaping `"` inside double quotes: on Windows (PowerShell / cmd.exe),
+  // `"C:\dir\"` closes the string at `\"`, so a trailing `#` is an unquoted comment.
   {
     let q = null;
     for (let i = 0; i < cmd.length; i++) {
       const ch = cmd[i];
       if (q) {
-        if (q === '"' && ch === "\\" && i + 1 < cmd.length) {
-          i++;
-          continue;
-        }
         if (ch === q) q = null;
       } else if (ch === "'" || ch === '"') {
         q = ch;
@@ -1481,6 +1454,7 @@ export function hasUnsafeShellSyntax(cmd) {
         return true;
       }
     }
+    if (q !== null) return true;
   }
   // Caret `^`: cmd.exe escape char. Only allow benign git parent-revspec suffixes (e.g. `git diff HEAD^`, `HEAD^1..HEAD`).
   if (cmd.includes("^")) {
@@ -1495,7 +1469,7 @@ export function hasUnsafeShellSyntax(cmd) {
 }
 
 const LEADING_SAFE_CD_RE =
-  /^(cd(?:\s+\/d)?\s+)("(?:[^"`$%()|;&<>!^{}@\0\r\n]+)"|'(?:[^'`$%()|;&<>!^{}@\0\r\n]+)'|[^\s"'`$%()|;&<>!^{}@\0\r\n]+)(\s+&&\s+)([\s\S]+)$/i;
+  /^(cd(?:\s+\/d)?\s+)("(?:[^"`$%()|;&<>!^{}@\0\r\n]+)"|'(?:[^'`$%()|;&<>!^{}@\0\r\n]+)'|[^\s"'`$%()|;&<>!^{}@#\0\r\n]+)(\s+&&\s+)([\s\S]+)$/i;
 const TRAILING_STDERR_REDIRECT_RE = /^([\s\S]+?)\s+(2>&1)$/;
 
 /**
@@ -2481,13 +2455,70 @@ export const FILTER_RULES = [
       return { matched: true, skipTarget: parsed.rest };
     },
     prepareCommand(cmd) {
-      if (/(?:^|\s)--word-diff=color(?=\s|$)/i.test(cmd)) {
-        return {
-          effectiveCommand: cmd.replace(/((?:^|\s))--word-diff=color(?=\s|$)/gi, "$1--word-diff=plain"),
-          note: "normalized --word-diff=color to plain"
-        };
+      if (!cmd || typeof cmd !== "string" || !/--word-diff=color/i.test(cmd)) {
+        return { effectiveCommand: cmd, note: null };
       }
-      return { effectiveCommand: cmd, note: null };
+      const parsed = parseGitSubcommand(cmd);
+      const startOffset = parsed && parsed.subcommand === "diff" ? parsed.subcommandEnd : 0;
+      let i = startOffset;
+      const len = cmd.length;
+      let out = cmd.slice(0, startOffset);
+      let lastEmit = startOffset;
+      let replaced = false;
+      let skipNextValue = false;
+
+      while (i < len) {
+        while (i < len && /\s/.test(cmd[i])) i++;
+        if (i >= len) break;
+        const tokStart = i;
+        let hasQuote = false;
+        while (i < len && !/\s/.test(cmd[i])) {
+          const ch = cmd[i];
+          if (ch === "'" || ch === '"') {
+            hasQuote = true;
+            const q = ch;
+            i++;
+            while (i < len) {
+              if (cmd[i] === q) {
+                if (i + 1 < len && cmd[i + 1] === q) {
+                  i += 2;
+                  continue;
+                }
+                i++;
+                break;
+              }
+              i++;
+            }
+          } else {
+            i++;
+          }
+        }
+        const rawTok = cmd.slice(tokStart, i);
+        if (skipNextValue) {
+          skipNextValue = false;
+          continue;
+        }
+        if (!hasQuote && rawTok === "--") {
+          break;
+        }
+        if (!hasQuote && (rawTok === "-S" || rawTok === "-G" || rawTok === "-O" || rawTok === "--output")) {
+          skipNextValue = true;
+          continue;
+        }
+        if (!hasQuote && /^--word-diff=color$/i.test(rawTok)) {
+          out += cmd.slice(lastEmit, tokStart) + "--word-diff=plain";
+          lastEmit = i;
+          replaced = true;
+        }
+      }
+      if (!replaced) {
+        return { effectiveCommand: cmd, note: null };
+      }
+      out += cmd.slice(lastEmit);
+      return {
+        effectiveCommand: out,
+        note: "normalized --word-diff=color to plain"
+      };
     },
     filter: filterGitDiff
   },

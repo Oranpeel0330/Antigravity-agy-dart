@@ -282,7 +282,7 @@ bool IslandRenderer::EnsureD2DAndWic() {
 }
 
 bool IslandRenderer::EnsureRenderTarget() {
-  if (rt_ && solidBrush_ && wicBitmap_) return true;
+  if (rt_ && solidBrush_ && strokeBrush_ && wicBitmap_) return true;
   if (pixelW_ <= 0 || pixelH_ <= 0) return false;
   if (!EnsureD2DAndWic()) return false;
 
@@ -1442,7 +1442,11 @@ void IslandRenderer::DrawPillView(const IslandState& state, const MorphFrame& mo
       if (fillW > 0.3f) {
         D2D1_RECT_F fillRect = D2D1::RectF(slotRect.left, slotRect.top, slotRect.left + fillW, slotRect.bottom);
         ComPtr<ID2D1LinearGradientBrush> grad = CreateHGrad(fillRect, fill1, fill2);
-        rt_->FillRectangle(fillRect, grad.Get());
+        if (grad) {
+          rt_->FillRectangle(fillRect, grad.Get());
+        } else {
+          rt_->FillRectangle(fillRect, Brush(fill1));
+        }
         // Cel-shaded top highlight & bottom shade
         rt_->FillRectangle(D2D1::RectF(fillRect.left, fillRect.top, fillRect.right, fillRect.top + 1.3f), Brush(0x58FFFFFFu));
         rt_->FillRectangle(D2D1::RectF(fillRect.left, fillRect.bottom - 1.3f, fillRect.right, fillRect.bottom), Brush(0x48000000u));
@@ -1477,7 +1481,8 @@ void IslandRenderer::DrawPillView(const IslandState& state, const MorphFrame& mo
       if (fillW > 0.2f) {
         D2D1_RECT_F fillRect = D2D1::RectF(innerL, innerRect.top, innerL + fillW, innerRect.bottom);
         ComPtr<ID2D1LinearGradientBrush> grad = CreateHGrad(fillRect, fill1, fill2);
-        DrawRightRoundedRect(fillRect, 2.0f, grad.Get(), nullptr, 0.0f, true);
+        ID2D1Brush* fillBrush = grad ? static_cast<ID2D1Brush*>(grad.Get()) : static_cast<ID2D1Brush*>(Brush(fill1));
+        DrawRightRoundedRect(fillRect, 2.0f, fillBrush, nullptr, 0.0f, true);
       }
 
       // PillThermNeck: 5x4 at x+6
@@ -1798,7 +1803,11 @@ void IslandRenderer::DrawExpandedView(
     if (fillW > 0.3f) {
       D2D1_RECT_F fillRect = D2D1::RectF(slotR.left, slotR.top, slotR.left + fillW, slotR.bottom);
       ComPtr<ID2D1LinearGradientBrush> grad = CreateHGrad(fillRect, fill1, fill2);
-      rt_->FillRectangle(fillRect, grad.Get());
+      if (grad) {
+        rt_->FillRectangle(fillRect, grad.Get());
+      } else {
+        rt_->FillRectangle(fillRect, Brush(fill1));
+      }
 
       // Cel-shaded top highlight & bottom shade + leading ink end-cap
       rt_->FillRectangle(D2D1::RectF(fillRect.left, fillRect.top, fillRect.right, fillRect.top + 1.8f), Brush(0x5CFFFFFFu));
@@ -1835,7 +1844,8 @@ void IslandRenderer::DrawExpandedView(
     if (fillW > 0.2f) {
       D2D1_RECT_F fillRect = D2D1::RectF(inL, ty + 4.8f, inL + fillW, ty + 12.2f);
       ComPtr<ID2D1LinearGradientBrush> grad = CreateHGrad(fillRect, fill1, fill2);
-      DrawRightRoundedRect(fillRect, 3.7f, grad.Get(), nullptr, 0.0f, true);
+      ID2D1Brush* fillBrush = grad ? static_cast<ID2D1Brush*>(grad.Get()) : static_cast<ID2D1Brush*>(Brush(fill1));
+      DrawRightRoundedRect(fillRect, 3.7f, fillBrush, nullptr, 0.0f, true);
     }
 
     // ThermNeckBridge: 7x7.4 at x+9
@@ -2169,13 +2179,18 @@ bool IslandRenderer::RenderFrame(
   }
 
   HRESULT hr = rt_->EndDraw();
-  if (FAILED(hr)) return false;
+  if (FAILED(hr)) {
+    pillStaticReady_ = false;
+    HibernateD2D();
+    return false;
+  }
 
   UINT stride = static_cast<UINT>(pixelW_) * 4u;
   UINT bufSize = stride * static_cast<UINT>(pixelH_);
   hr = wicBitmap_->CopyPixels(nullptr, stride, bufSize, static_cast<BYTE*>(dibBits_));
   if (FAILED(hr)) {
     pillStaticReady_ = false;
+    HibernateD2D();
     return false;
   }
   pillStaticReady_ = (!drawExpanded && morph.pillOpacity >= 0.995 && morph.expOpacity <= 0.005);

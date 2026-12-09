@@ -66,13 +66,12 @@ struct WinHttpSlotState {
     return false;
   }
 
-  bool RequestAbortImmediateClose() {
+  // Requests cancellation without closing handles cross-thread.
+  // Handles are always closed exclusively by the owning thread in EndCall() or Finish().
+  bool RequestAbort() {
+    if (abortRequested || closed) return false;
     abortRequested = true;
-    if (inCall && !closed) {
-      closed = true;
-      return true;
-    }
-    return false;
+    return true;
   }
 
   bool Finish() {
@@ -120,8 +119,49 @@ private:
     std::mutex mu;
     HINTERNET hConn = nullptr;
     HINTERNET hReq = nullptr;
+    HANDLE abortEvent = nullptr;
+    HANDLE opEvent = nullptr;
+    HANDLE closingEvent = nullptr;
+    bool callbackRegistered = false;
+    DWORD opStatus = 0;
+    DWORD opBytes = 0;
+    DWORD opError = 0;
     WinHttpSlotState state;
+    char readBuf[8192]{};
+
+    ActiveHttpSlot() = default;
+    ActiveHttpSlot(const ActiveHttpSlot&) = delete;
+    ActiveHttpSlot& operator=(const ActiveHttpSlot&) = delete;
+    ~ActiveHttpSlot() {
+      if (closingEvent) CloseHandle(closingEvent);
+      if (opEvent) CloseHandle(opEvent);
+      if (abortEvent) CloseHandle(abortEvent);
+    }
   };
+
+  static void CALLBACK WinHttpStatusCallback(
+    HINTERNET hInternet,
+    DWORD_PTR dwContext,
+    DWORD dwInternetStatus,
+    LPVOID lpvStatusInformation,
+    DWORD dwStatusInformationLength);
+  static std::shared_ptr<ActiveHttpSlot> CreateAsyncSlot(HINTERNET hConn, HINTERNET hReq);
+  static void CloseSlotHandlesOwned(
+    const std::shared_ptr<ActiveHttpSlot>& slot,
+    HINTERNET hReq,
+    HINTERNET hConn,
+    bool callbackRegistered);
+  static void AbortHttpSlot(const std::shared_ptr<ActiveHttpSlot>& slot);
+  static void CloseHttpSlotOnExit(const std::shared_ptr<ActiveHttpSlot>& slot);
+  template <typename Fn>
+  static bool InvokeWinHttpSync(const std::shared_ptr<ActiveHttpSlot>& slot, Fn&& fn);
+  template <typename StartFn>
+  static bool InvokeWinHttpAsync(
+    const std::shared_ptr<ActiveHttpSlot>& slot,
+    DWORD expectedStatus,
+    DWORD waitTimeoutMs,
+    DWORD* outBytes,
+    StartFn&& startFn);
 
   std::wstring BuildStatePath(std::wstring_view route, bool autoFollow, const std::string& lockedConvId) const;
   void PushEvent(NetEvent ev);

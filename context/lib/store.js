@@ -175,6 +175,7 @@ export class ContextModeStore {
       this.db = null;
     }
     this._writeTxDepth = 0;
+    this._hookBusyAborted = false;
   }
 
   /** Retry helper for transient SQLITE_BUSY / database-locked contention across parallel hooks */

@@ -31,6 +31,7 @@ const [
     isUnifiedMcpEnabled,
     resolveMcpSchemaProfile
   },
+  { buildSafeChildEnv },
   ignoreRulesMod,
   regexSafetyMod,
   failureAnchorsMod
@@ -40,6 +41,7 @@ const [
   import("../context/lib/stable-json.js"),
   import("../context/lib/code-outline.js"),
   import("../context/lib/mcp-rich-schemas.js"),
+  import("../context/lib/executor.js"),
   import("../context/lib/ignore-rules.js").catch(() => null),
   import("../context/lib/regex-safety.js").catch(() => null),
   import("../context/lib/failure-anchors.js").catch(() => null)
@@ -645,7 +647,9 @@ var McpStdioServer = class {
           .find(Boolean) ?? null;
       try {
         const res = await tool.handler(args, { server: this, rpcId: id, hostSessionId, directConvId });
-        const rpcResp = buildBoundedToolRpcResponse(id, res.text, Boolean(res.isError), DEFAULT_INLINE_MAX_BYTES - 1);
+        const rpcResp = res?.wireBounded
+          ? makeToolRpcResponse(id, res.text, Boolean(res.isError))
+          : buildBoundedToolRpcResponse(id, res.text, Boolean(res.isError), DEFAULT_INLINE_MAX_BYTES - 1);
         const finalText = rpcResp.result.content[0].text;
         if (!res.isError && res.telemetry && res.telemetry.rawBytes > 0) {
           try {
@@ -1036,7 +1040,8 @@ var WINDOWS_PS_UNQUOTED_SYNTAX_RE = /(?<![\\`])\$(?:HOME|PWD|null|true|false|_)\
 var WINDOWS_PS_CMDLET_RE = /(?:^|[;|&({\r\n]\s*)(?:Get|Set|New|Remove|Test|Select|Where|ForEach|Sort|Group|Measure|Compare|ConvertTo|ConvertFrom|Export|Import|Invoke|Start|Stop|Restart|Wait|Read|Write|Out|Format|Resolve|Join|Split|Copy|Move|Rename|Clear|Add|Push|Pop|Enable|Disable)-[A-Z][A-Za-z0-9]*\b(?!-)/;
 var EXPLICIT_POWERSHELL_INVOCATION_RE = /^\s*(?:["']?)(?:pwsh|powershell)(?:\.exe)?(?:["']?)(?:\s|$)/i;
 var PS_NON_INVOCATION_TAIL_RE = /^(?:[|;&+}=),*?]|(?:[1-6*])?>|-(?:c|i)?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|replace|split|join|in|notin|contains|notcontains|is|isnot|as|and|or|xor|shl|shr|band|bor|bxor)\b|-f\b|$)/i;
-var PS_UTF8_PREFIX = "try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}; $OutputEncoding = [System.Text.UTF8Encoding]::new($false);";
+var PS_UTF8_PREFIX = "try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}; $OutputEncoding = [System.Text.UTF8Encoding]::new($false); $global:LASTEXITCODE = $null;";
+var PS_EXIT_CODE_EPILOGUE = "$__agyOk = $?; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if (-not $__agyOk) { exit 1 }; exit 0";
 function stripQuotedSpans(command, stripDoubleQuotes) {
   let out = "";
   let quote = null;
@@ -1130,7 +1135,7 @@ function formatPowerShellCommand(command) {
   return command;
 }
 function buildPowerShellUtf8Command(command) {
-  return `${PS_UTF8_PREFIX} ${formatPowerShellCommand(command)}`;
+  return `${PS_UTF8_PREFIX}\n${formatPowerShellCommand(command)}\n${PS_EXIT_CODE_EPILOGUE}`;
 }
 var cachedWindowsPowerShell;
 var cachedWindowsPowerShellExecPath = null;
@@ -1467,7 +1472,8 @@ async function runShellCommandAsync(command, options) {
     if (!forcePs) {
       const parsedDirect = tryParseSingleWindowsDirectCommand(command);
       if (parsedDirect && parsedDirect.hasCmdHazard) {
-        const baseEnv = options?.env ?? process.env;
+        const baseEnv =
+          options?.env !== void 0 && options?.env !== null ? options.env : buildSafeChildEnv(process.env);
         const resolvedExe = resolveNativeWindowsExe(parsedDirect.bin, options?.cwd, baseEnv);
         if (resolvedExe) {
           let execOptions = options;
@@ -1556,6 +1562,8 @@ function spawnAndCollect(commandOrBin, args, shell, options) {
   const startMs = Date.now();
   const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const detached = process.platform !== "win32";
+  const spawnEnv =
+    options?.env !== void 0 && options?.env !== null ? options.env : buildSafeChildEnv(process.env);
   return new Promise((resolve) => {
     let timedOut = false;
     let settled = false;
@@ -1567,7 +1575,7 @@ function spawnAndCollect(commandOrBin, args, shell, options) {
         detached,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: options.env ?? process.env
+        env: spawnEnv
       });
     } catch (err) {
       resolve({
@@ -2964,9 +2972,32 @@ async function rollbackWrittenPlans(written, fsOps = fs2) {
         }
       }
       if (item.existed && item.originalBuffer !== null && item.originalBuffer !== void 0) {
-        await fsOps.writeFile(target, item.originalBuffer);
-        if (item.originalMode !== null && item.originalMode !== void 0 && process.platform !== "win32") {
-          await fsOps.chmod(target, item.originalMode);
+        const rbTmpPath = `${target}.agy-fast-rb-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const RENAME_FALLBACK_CODES = new Set(["EXDEV", "EPERM", "EACCES", "EBUSY"]);
+        try {
+          await fsOps.writeFile(rbTmpPath, item.originalBuffer);
+          if (item.originalMode !== null && item.originalMode !== void 0 && process.platform !== "win32") {
+            await fsOps.chmod(rbTmpPath, item.originalMode);
+          }
+        } catch (stageErr) {
+          try {
+            await fsOps.unlink(rbTmpPath);
+          } catch {}
+          throw stageErr;
+        }
+        try {
+          await fsOps.rename(rbTmpPath, target);
+        } catch (renameErr) {
+          try {
+            await fsOps.unlink(rbTmpPath);
+          } catch {}
+          if (!renameErr || !RENAME_FALLBACK_CODES.has(renameErr.code)) {
+            throw renameErr;
+          }
+          await fsOps.writeFile(target, item.originalBuffer);
+          if (item.originalMode !== null && item.originalMode !== void 0 && process.platform !== "win32") {
+            await fsOps.chmod(target, item.originalMode);
+          }
         }
       } else if (item.existed && item.originalSymlinkTarget !== null && item.originalSymlinkTarget !== void 0) {
         try {
@@ -2998,6 +3029,21 @@ async function rollbackWrittenPlans(written, fsOps = fs2) {
   }
   return failures;
 }
+function resolveEditLocksDir() {
+  const cfgDb = getEffectiveConfig().dbPath;
+  if (typeof cfgDb === "string" && cfgDb.trim() && cfgDb.trim() !== ":memory:") {
+    return path2.join(path2.dirname(path2.resolve(expandHome(cfgDb.trim()))), "edit-locks");
+  }
+  const rawCfg =
+    typeof process.env.AGY_DART_CONFIG_PATH === "string" ? process.env.AGY_DART_CONFIG_PATH.trim() : "";
+  if (rawCfg) {
+    return path2.join(path2.dirname(path2.resolve(expandHome(rawCfg))), "edit-locks");
+  }
+  if (Array.isArray(process.argv) && process.argv.includes("--sandbox-tmp")) {
+    return path2.join(os.tmpdir(), "edit-locks");
+  }
+  return path2.join(os.homedir(), ".agy-dart", "edit-locks");
+}
 async function withFileWriteLocks(keys, deadline, fn) {
   if (keys.length === 0) return fn();
   // Each connection holds a kernel-backed SQLite write lock until closed, including
@@ -3006,8 +3052,9 @@ async function withFileWriteLocks(keys, deadline, fn) {
   const connections = [];
   try {
     try {
+      installSqliteWarningFilter();
       const { DatabaseSync } = await import("node:sqlite");
-      const lockDir = path2.join(os.homedir(), ".agy-dart", "edit-locks");
+      const lockDir = resolveEditLocksDir();
       await fs2.mkdir(lockDir, { recursive: true, mode: 0o700 });
       for (const shard of shards) {
         const db = new DatabaseSync(path2.join(lockDir, shard + ".sqlite"));
@@ -3142,7 +3189,9 @@ async function commitPlannedWrites(plans, options = {}) {
         try {
           await publishNewFile(tmpPath, plan, staged, written, fsOps);
         } finally {
-          await fsOps.unlink(tmpPath);
+          try {
+            await fsOps.unlink(tmpPath);
+          } catch {}
         }
         continue;
       }
@@ -3281,12 +3330,16 @@ async function runApplyEdits(input, options = {}) {
       isError: true
     };
   }
+  const bestEffort = Boolean(input.bestEffort);
   const mergedByPath = /* @__PURE__ */ new Map();
+  const phase1FailedKeys = /* @__PURE__ */ new Set();
+  let phase1FailedUnkeyed = 0;
   const errors = [];
   for (let i = 0; i < editsList.length; i++) {
     const entry = editsList[i];
     if (!entry || typeof entry.path !== "string" || !entry.path.trim()) {
       errors.push(`edits[${i}]: 'path' must be a non-empty string`);
+      phase1FailedUnkeyed++;
       continue;
     }
     const absPath = resolvePath(entry.path, baseCwd);
@@ -3296,20 +3349,28 @@ async function runApplyEdits(input, options = {}) {
       boundary = await validateApplyEditsTargetBoundary(baseCwd, canonicalBase, absPath, relPath);
     } catch (err) {
       errors.push(`${relPath}: ${err instanceof Error ? err.message : String(err)}`);
+      phase1FailedUnkeyed++;
       continue;
     }
     if (boundary.error) {
       errors.push(boundary.error);
+      phase1FailedUnkeyed++;
       continue;
     }
     const canonicalTarget = boundary.canonicalTarget;
+    const mergeKey = normalizeFileCacheKey(canonicalTarget);
+    const markKeyFailed = (msg) => {
+      errors.push(msg);
+      mergedByPath.delete(mergeKey);
+      phase1FailedKeys.add(mergeKey);
+    };
     const writeTargetPath = await resolveWriteTargetPathForItem(absPath, canonicalTarget);
     const sens =
       checkSensitiveFastPath(absPath) ||
       checkSensitiveFastPath(canonicalTarget) ||
       checkSensitiveFastPath(writeTargetPath);
     if (sens) {
-      errors.push(
+      markKeyFailed(
         `${relPath}: blocked sensitive file (${sens.reason}) because sensitiveFileGuard is set to 'deny'`
       );
       continue;
@@ -3317,14 +3378,16 @@ async function runApplyEdits(input, options = {}) {
     const hasCreate = typeof entry.create === "string";
     const hasHunks = Array.isArray(entry.hunks) && entry.hunks.length > 0;
     if (!hasCreate && !hasHunks) {
-      errors.push(`${relPath}: must specify either non-empty 'hunks' or 'create'`);
+      markKeyFailed(`${relPath}: must specify either non-empty 'hunks' or 'create'`);
       continue;
     }
     if (hasCreate && hasHunks) {
-      errors.push(`${relPath}: cannot specify both 'create' and 'hunks' on the same entry`);
+      markKeyFailed(`${relPath}: cannot specify both 'create' and 'hunks' on the same entry`);
       continue;
     }
-    const mergeKey = normalizeFileCacheKey(canonicalTarget);
+    if (phase1FailedKeys.has(mergeKey)) {
+      continue;
+    }
     const existing = mergedByPath.get(mergeKey);
     if (!existing) {
       mergedByPath.set(mergeKey, {
@@ -3339,13 +3402,13 @@ async function runApplyEdits(input, options = {}) {
       });
     } else {
       if (hasCreate || existing.create !== void 0) {
-        errors.push(`${relPath}: duplicate entries cannot mix 'create' with other edits`);
+        markKeyFailed(`${relPath}: duplicate entries cannot mix 'create' with other edits`);
         continue;
       }
       existing.hunks.push(...entry.hunks);
     }
   }
-  if (errors.length > 0) {
+  if (errors.length > 0 && (!bestEffort || mergedByPath.size === 0)) {
     return {
       text: truncateWithByteNotice(
         `Validation failed (0 files modified):
@@ -3356,7 +3419,6 @@ async function runApplyEdits(input, options = {}) {
     };
   }
   const lockKeys = input.dryRun ? [] : [...mergedByPath.keys()];
-  const bestEffort = Boolean(input.bestEffort);
   const lockedOutcome = await withFileWriteLocks(lockKeys, callDeadline, async () => {
     const plans = [];
     for (const item of mergedByPath.values()) {
@@ -3569,7 +3631,7 @@ async function runApplyEdits(input, options = {}) {
     return `- ${p.relPath}: ${action}, lines ${deltaStr}`;
   });
   if (bestEffort && errors.length > 0) {
-    const totalFiles = mergedByPath.size;
+    const totalFiles = mergedByPath.size + phase1FailedKeys.size + phase1FailedUnkeyed;
     const failedFileCount = Math.max(1, totalFiles - plans.length);
     const partialHeader = input.dryRun ? `Partial dry-run (${plans.length}/${totalFiles} file(s) valid; ${failedFileCount} file(s) failed):` : `Partial edit applied (${plans.length}/${totalFiles} file(s) written; ${failedFileCount} file(s) failed \u2014 do NOT re-send applied files):`;
     const partialParts = [
@@ -5674,8 +5736,6 @@ var MAX_OUTLINES = 40;
 var MAX_SLICE_FILES = 30;
 var MAX_OUTLINE_CACHE_ENTRIES = 128;
 var OUTLINE_SYMBOL_CACHE = /* @__PURE__ */ new Map();
-var MAX_OUTLINE_L1_EVICTED_TRACK = 512;
-var OUTLINE_L1_EVICTED_KEYS = /* @__PURE__ */ new Set();
 var MAX_SLICE_CACHE_TOTAL_BYTES = 4 * 1024 * 1024;
 var MAX_SLICE_CACHE_FILE_BYTES = 256 * 1024;
 var SLICE_LINES_CACHE = /* @__PURE__ */ new Map();
@@ -5728,9 +5788,10 @@ async function getOutlineDbStore() {
         const mod = await import("../context/lib/store.js");
         const store = new mod.ContextModeStore({
           dbPath: targetDbPath,
-          hookMode: true,
+          hookMode: false,
           busyTimeoutMs: 250,
-          maxBusyRetries: 1
+          maxBusyRetries: 2,
+          maxRetryDeadlineMs: 500
         });
         store.open();
         outlineDbStore = store;
@@ -5784,7 +5845,13 @@ async function getFastTelemetryStore() {
       installSqliteWarningFilter();
       try {
         const mod = await import("../context/lib/store.js");
-        const st = new mod.ContextModeStore({ dbPath: targetDbPath, hookMode: true, maxBusyRetries: 4, maxRetryDeadlineMs: 800 });
+        const st = new mod.ContextModeStore({
+          dbPath: targetDbPath,
+          hookMode: false,
+          busyTimeoutMs: 250,
+          maxBusyRetries: 2,
+          maxRetryDeadlineMs: 500
+        });
         st.open();
         fastTelemetryStore = st;
         fastTelemetryDbPath = targetDbPath;
@@ -5999,21 +6066,16 @@ function closeOutlineDbStore() {
     }
     outlineDbStore = null;
   }
+  outlineDbPath = "";
   outlineDbInitPromise = null;
 }
 function setOutlineL1Cache(cacheKey, entry) {
-  OUTLINE_L1_EVICTED_KEYS.delete(cacheKey);
   if (OUTLINE_SYMBOL_CACHE.has(cacheKey)) {
     OUTLINE_SYMBOL_CACHE.delete(cacheKey);
   } else if (OUTLINE_SYMBOL_CACHE.size >= MAX_OUTLINE_CACHE_ENTRIES) {
     const oldestKey = OUTLINE_SYMBOL_CACHE.keys().next().value;
     if (oldestKey !== void 0) {
       OUTLINE_SYMBOL_CACHE.delete(oldestKey);
-      if (OUTLINE_L1_EVICTED_KEYS.size >= MAX_OUTLINE_L1_EVICTED_TRACK) {
-        const oldestEvicted = OUTLINE_L1_EVICTED_KEYS.values().next().value;
-        if (oldestEvicted !== void 0) OUTLINE_L1_EVICTED_KEYS.delete(oldestEvicted);
-      }
-      OUTLINE_L1_EVICTED_KEYS.add(oldestKey);
     }
   }
   OUTLINE_SYMBOL_CACHE.set(cacheKey, entry);
@@ -6059,7 +6121,6 @@ async function invalidateFileCaches(absPaths) {
     validPaths.push(p);
     const key = normalizeFileCacheKey(p);
     OUTLINE_SYMBOL_CACHE.delete(key);
-    OUTLINE_L1_EVICTED_KEYS.delete(key);
     deleteSliceCacheKey(key);
   }
   if (validPaths.length === 0 || isOutlineDbDisabled()) return;
@@ -6234,10 +6295,9 @@ async function runReadSlices(input, options = {}) {
             lineCount = cached.lineCount;
             symbols = cached.symbols;
           } else {
-            const wasEvictedFromL1 = OUTLINE_L1_EVICTED_KEYS.delete(cacheKey);
             let l2Hit = null;
             const dbStore = await getOutlineDbStore();
-            if (dbStore && !wasEvictedFromL1) {
+            if (dbStore) {
               try {
                 l2Hit = dbStore.getOutlineCache(absPath, stat.mtimeMs, stat.size, OUTLINE_SCHEMA_VERSION, fileIdentity(stat));
               } catch {
@@ -6972,7 +7032,7 @@ async function createUnifiedAgyDartServer(options = {}) {
     serverName: options?.serverName || "agy-dart",
     instructions: options?.instructions !== void 0 ? options.instructions : FULL_SERVER_INSTRUCTIONS
   });
-  const [{ AsyncLocalStorage }, { ContextModeStore }, { createTools, normalizeSessionId }, workspaceInferMod] =
+  const [{ AsyncLocalStorage }, { ContextModeStore }, { createTools, enforceToolCallWireBudget, normalizeSessionId }, workspaceInferMod] =
     await Promise.all([
       import("node:async_hooks"),
       import("../context/lib/store.js"),
@@ -7065,6 +7125,8 @@ async function createUnifiedAgyDartServer(options = {}) {
   });
   for (const rawDef of RAW_CONTEXT_TOOL_DEFINITIONS) {
     const toolName = rawDef.name;
+    const isHostAttributed =
+      toolName === "ctx_execute" || toolName === "ctx_index" || toolName === "ctx_batch";
     server.registerTool(
       enrichToolDefinition(rawDef, { profile: schemaProfile }),
       async (args, ctx) => {
@@ -7076,32 +7138,46 @@ async function createUnifiedAgyDartServer(options = {}) {
         const explicitPath =
           isExplicitAbsoluteCwdFast(safeArgs.cwd) ||
           (toolName === "ctx_index" && !safeArgs.cwd && isExplicitAbsoluteCwdFast(safeArgs.path));
+        const argSessionId = normalizeSessionId(safeArgs.sessionId);
+        const argConvId = normalizeSessionId(safeArgs.conversationId);
+        const hostSid = normalizeSessionId(ctx.hostSessionId);
+        const hostDirectId = normalizeSessionId(ctx.directConvId);
+        const callSessionId = isHostAttributed
+          ? hostSid || argSessionId || argConvId
+          : argSessionId || argConvId || hostSid;
+        const callDirectConvId = isHostAttributed
+          ? hostDirectId || hostSid || argConvId || argSessionId
+          : argConvId || argSessionId || hostDirectId || hostSid;
         const result = await callCtx.run(
           {
             ws,
-            hostSessionId: normalizeSessionId(safeArgs.sessionId) || ctx.hostSessionId,
-            directConvId:
-              normalizeSessionId(safeArgs.conversationId) ||
-              normalizeSessionId(safeArgs.sessionId) ||
-              ctx.directConvId,
+            hostSessionId: callSessionId,
+            directConvId: callDirectConvId,
             explicitPath
           },
           () => ctxTools[toolName](safeArgs)
         );
+        let rawText;
         if (typeof result === "string") {
-          return { text: result, isError: false };
+          rawText = result;
+        } else if (toolName === "ctx_stats" && result && typeof result === "object") {
+          rawText = JSON.stringify({
+            stats: result.stats,
+            ghost: result.ghost,
+            featureRoi: result.featureRoi
+          });
+        } else {
+          rawText = JSON.stringify(result);
         }
-        if (toolName === "ctx_stats" && result && typeof result === "object") {
-          return {
-            text: JSON.stringify({
-              stats: result.stats,
-              ghost: result.ghost,
-              featureRoi: result.featureRoi
-            }),
-            isError: false
-          };
-        }
-        return { text: JSON.stringify(result), isError: false };
+        const wireId = ctx?.rpcId !== void 0 ? ctx.rpcId : 0;
+        const bounded = enforceToolCallWireBudget(
+          wireId,
+          { content: [{ type: "text", text: rawText }], isError: false },
+          DEFAULT_INLINE_MAX_BYTES
+        );
+        const boundedText =
+          typeof bounded?.content?.[0]?.text === "string" ? bounded.content[0].text : rawText;
+        return { text: boundedText, isError: false, wireBounded: true };
       }
     );
   }

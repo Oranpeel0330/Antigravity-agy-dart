@@ -1241,6 +1241,7 @@ void IslandHost::HandleMenuCommand(UINT cmd) {
 }
 
 void IslandHost::ShowThemeDropdownMenu() {
+  if (closed_ || !hwnd_) return;
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
   PopulateThemeSubmenu(menu, kCmdPaletteBase, kCmdModeBase);
@@ -1262,17 +1263,20 @@ void IslandHost::ShowThemeDropdownMenu() {
   allowActivation_ = true;
   SetForegroundWindow(hwnd_);
   UINT cmd = static_cast<UINT>(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, hwnd_, nullptr));
-  PostMessageW(hwnd_, WM_NULL, 0, 0);
   allowActivation_ = false;
   state_.contextOpen = false;
   DestroyMenu(menu);
+  if (closed_ || !hwnd_) return;
+  PostMessageW(hwnd_, WM_NULL, 0, 0);
 
   HandleMenuCommand(cmd);
+  if (closed_ || !hwnd_) return;
   ScheduleCollapseIfPointerOutside();
   SyncHostVisibility(false);
 }
 
 void IslandHost::ShowContextMenu(POINT screenPt) {
+  if (closed_ || !hwnd_) return;
   HMENU menu = CreatePopupMenu();
   if (!menu) return;
   bool isZh = state_.IsZh();
@@ -1315,12 +1319,14 @@ void IslandHost::ShowContextMenu(POINT screenPt) {
   allowActivation_ = true;
   SetForegroundWindow(hwnd_);
   UINT cmd = static_cast<UINT>(TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, screenPt.x, screenPt.y, hwnd_, nullptr));
-  PostMessageW(hwnd_, WM_NULL, 0, 0);
   allowActivation_ = false;
   state_.contextOpen = false;
   DestroyMenu(menu);
+  if (closed_ || !hwnd_) return;
+  PostMessageW(hwnd_, WM_NULL, 0, 0);
 
   HandleMenuCommand(cmd);
+  if (closed_ || !hwnd_) return;
   ScheduleCollapseIfPointerOutside();
   SyncHostVisibility(false);
 }

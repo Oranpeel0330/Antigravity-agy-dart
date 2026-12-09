@@ -580,8 +580,7 @@ export class FtsMethods {
     const detailedChunks = contentParts ? null : this.chunkContentDetailed(rawText, MAX_CHUNK_BYTES, chunkOptions);
     let chunkCount = detailedChunks?.length ?? 0;
 
-    const deleteOldChunks = this.db.prepare("DELETE FROM chunks WHERE source_id = ?");
-    const deleteOldChunksTri = this.db.prepare("DELETE FROM chunks_tri WHERE source_id = ?");
+    const checkExistingSource = this.db.prepare("SELECT 1 FROM sources WHERE id = ? LIMIT 1");
     const insertSource = this.db.prepare(`
       INSERT OR REPLACE INTO sources (
         id, session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts, content_hash
@@ -599,8 +598,14 @@ export class FtsMethods {
     `);
 
     this._withWriteTx(() => {
-      deleteOldChunks.run(id);
-      deleteOldChunksTri.run(id);
+      const hasExistingSource = Boolean(checkExistingSource.get(id));
+      if (hasExistingSource) {
+        this.db.prepare("DELETE FROM chunks WHERE source_id = ?").run(id);
+        this.db.prepare("DELETE FROM chunks_tri WHERE source_id = ?").run(id);
+        this.db
+          .prepare("INSERT INTO meta(key, value) VALUES ('fts_dirty', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
+          .run();
+      }
       insertSource.run(id, sid, wt, ag, k, lbl, totalBytes, chunkCount, now, isoDate, now, contentHash);
 
       let ord = 0;
@@ -724,8 +729,7 @@ export class FtsMethods {
     }
     const chunkCount = detailedChunks.length;
 
-    const deleteOldChunks = this.db.prepare("DELETE FROM chunks WHERE source_id = ?");
-    const deleteOldChunksTri = this.db.prepare("DELETE FROM chunks_tri WHERE source_id = ?");
+    const checkExistingSource = this.db.prepare("SELECT 1 FROM sources WHERE id = ? LIMIT 1");
     const insertSource = this.db.prepare(`
       INSERT OR REPLACE INTO sources (
         id, session_id, worktree, agent, kind, label, bytes_total, chunk_count, created_ts, created_at, accessed_ts, content_hash
@@ -741,8 +745,14 @@ export class FtsMethods {
     `);
 
     this._withWriteTx(() => {
-      deleteOldChunks.run(id);
-      deleteOldChunksTri.run(id);
+      const hasExistingSource = Boolean(checkExistingSource.get(id));
+      if (hasExistingSource) {
+        this.db.prepare("DELETE FROM chunks WHERE source_id = ?").run(id);
+        this.db.prepare("DELETE FROM chunks_tri WHERE source_id = ?").run(id);
+        this.db
+          .prepare("INSERT INTO meta(key, value) VALUES ('fts_dirty', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
+          .run();
+      }
       insertSource.run(id, sid, wt, ag, k, lbl, totalBytes, chunkCount, now, isoDate, now, contentHash);
       for (let ord = 0; ord < chunkCount; ord++) {
         const ch = detailedChunks[ord];

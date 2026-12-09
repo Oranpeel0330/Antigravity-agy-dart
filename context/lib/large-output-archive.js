@@ -7,6 +7,15 @@ import { createOutputPemFilter } from "./output-pem-filter.js";
 
 const require = createRequire(import.meta.url);
 const SEGMENT = 256 * 1024;
+const DEFAULT_MAX_TOTAL_ARCHIVE_BYTES = 64 * 1024 * 1024;
+
+function formatArchiveCap(bytes) {
+  if (bytes >= 1024 * 1024) {
+    const mib = bytes / (1024 * 1024);
+    return `${Number.isInteger(mib) ? mib : mib.toFixed(1)} MiB`;
+  }
+  return `${bytes} B`;
+}
 
 // Do not separate an authorization/assignment prefix from a value on the next
 // line. Each candidate line is examined at most once per boundary scan.
@@ -39,9 +48,24 @@ export function safeArchiveTail(text) {
 // The empty SQLite filename creates a private temporary database which SQLite
 // deletes on close. No database or write occurs for ordinary-sized output.
 export class LargeOutputArchive {
-  constructor(maxSegmentBytes) {
+  constructor(maxSegmentBytes, maxTotalBytesOrOpts = null) {
     this.remaining = maxSegmentBytes;
     this.maxSegmentBytes = maxSegmentBytes;
+    const rawTotal =
+      maxTotalBytesOrOpts && typeof maxTotalBytesOrOpts === "object"
+        ? maxTotalBytesOrOpts.maxTotalBytes
+        : maxTotalBytesOrOpts;
+    const defaultTotal = Math.max(
+      DEFAULT_MAX_TOTAL_ARCHIVE_BYTES,
+      Number.isFinite(Number(maxSegmentBytes)) && Number(maxSegmentBytes) > 0
+        ? Math.floor(Number(maxSegmentBytes) * 2)
+        : DEFAULT_MAX_TOTAL_ARCHIVE_BYTES
+    );
+    this.maxTotalBytes =
+      rawTotal !== null && rawTotal !== undefined && Number.isFinite(Number(rawTotal)) && Number(rawTotal) > 0
+        ? Math.floor(Number(rawTotal))
+        : defaultTotal;
+    this.totalArchivedBytes = 0;
     this.nextStream = 0;
     this.db = null;
     this.uncheckedBytes = 4 * 1024 * 1024;
@@ -65,7 +89,8 @@ export class LargeOutputArchive {
     const id = ++this.nextStream;
     let ord = 0;
     let pending = "";
-    let nextCheck = SEGMENT;
+    const minCheck = Math.min(SEGMENT, this.maxTotalBytes);
+    let nextCheck = minCheck;
     let redactions = 0;
     const decoder = new StringDecoder("utf8");
     const pem = createOutputPemFilter();
@@ -73,6 +98,10 @@ export class LargeOutputArchive {
       if (!text) return;
       if (Buffer.byteLength(text) > this.maxSegmentBytes) throw new Error("record exceeds segment budget");
       const redacted = redactSecrets(text, { force: true });
+      const savedBytes = Buffer.byteLength(redacted.text);
+      if (this.totalArchivedBytes + savedBytes > this.maxTotalBytes) {
+        throw new Error("archive total byte cap exceeded");
+      }
       redactions += redacted.redactedCount;
       if (this.uncheckedBytes >= 4 * 1024 * 1024) {
         this.uncheckedBytes = 0;
@@ -80,7 +109,8 @@ export class LargeOutputArchive {
         if (disk.bavail * disk.bsize < 64 * 1024 * 1024) throw new Error("temporary archive disk reserve reached");
       }
       this.insert.run(id, ord++, redacted.text);
-      this.uncheckedBytes += Buffer.byteLength(redacted.text);
+      this.totalArchivedBytes += savedBytes;
+      this.uncheckedBytes += savedBytes;
     };
     const flush = (end) => {
       if (this.failed) return;
@@ -91,19 +121,29 @@ export class LargeOutputArchive {
           pending = "";
           return;
         }
-        if (pending.length < nextCheck) return;
+        const nearTotalCap = this.totalArchivedBytes + pending.length * 3 > this.maxTotalBytes;
+        if (pending.length < nextCheck && !nearTotalCap) return;
         const boundary = safeLineBreak(pending);
         if (boundary) {
           save(pending.slice(0, boundary));
           pending = pending.slice(boundary);
         }
-        if (Buffer.byteLength(pending) > this.maxSegmentBytes) throw new Error("record exceeds segment budget");
-        nextCheck = Math.max(SEGMENT, Math.min(this.maxSegmentBytes, pending.length * 2));
+        const pendingBytes = Buffer.byteLength(pending);
+        if (pendingBytes > this.maxSegmentBytes) throw new Error("record exceeds segment budget");
+        if (this.totalArchivedBytes + pendingBytes > this.maxTotalBytes) {
+          throw new Error("archive total byte cap exceeded");
+        }
+        nextCheck = Math.max(minCheck, Math.min(this.maxSegmentBytes, this.maxTotalBytes, pending.length * 2));
       } catch (error) {
         this.failed = true;
-        this.failureReason = error.message === "record exceeds segment budget"
-          ? "a logical record exceeded the safe segment limit" : "temporary archive storage failed";
+        this.failureReason =
+          error.message === "record exceeds segment budget"
+            ? "a logical record exceeded the safe segment limit"
+            : error.message === "archive total byte cap exceeded"
+              ? `output exceeded the temporary archive cap (${formatArchiveCap(this.maxTotalBytes)})`
+              : "temporary archive storage failed";
         pending = "";
+        this.close();
       }
     };
     return {
@@ -114,7 +154,7 @@ export class LargeOutputArchive {
         }
       },
       finish: () => flush(true),
-      parts: () => this.select.iterate(id),
+      parts: () => (this.failed || !this.db ? [][Symbol.iterator]() : this.select.iterate(id)),
       get redactions() { return redactions + pem.redactions; }
     };
   }

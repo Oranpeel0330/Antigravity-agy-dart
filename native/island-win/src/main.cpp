@@ -2,8 +2,9 @@
 #include <objbase.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
-#include <cstdio>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -16,12 +17,84 @@
 
 namespace {
 
+wchar_t g_sehLogPath[MAX_PATH]{};
+std::atomic<bool> g_sehLogPathReady{false};
+
+void AppendAscii(char* dst, size_t cap, size_t& pos, const char* s) {
+  while (*s && pos + 1 < cap) {
+    dst[pos++] = *s++;
+  }
+}
+
+void AppendDec(char* dst, size_t cap, size_t& pos, unsigned val, int width) {
+  char tmp[16]{};
+  int n = 0;
+  do {
+    tmp[n++] = static_cast<char>('0' + (val % 10u));
+    val /= 10u;
+  } while (val > 0 && n < 16);
+  while (n < width && n < 16) {
+    tmp[n++] = '0';
+  }
+  while (n > 0 && pos + 1 < cap) {
+    dst[pos++] = tmp[--n];
+  }
+}
+
+void AppendHex(char* dst, size_t cap, size_t& pos, uint64_t val, int width) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  for (int i = width - 1; i >= 0; --i) {
+    if (pos + 1 >= cap) break;
+    dst[pos++] = kHex[(val >> (static_cast<unsigned>(i) * 4u)) & 0xFu];
+  }
+}
+
 LONG WINAPI IslandUnhandledExceptionFilter(EXCEPTION_POINTERS* info) {
-  char buf[160]{};
+  if (!g_sehLogPathReady.load(std::memory_order_acquire) || g_sehLogPath[0] == L'\0') {
+    return EXCEPTION_EXECUTE_HANDLER;
+  }
+
+  SYSTEMTIME st{};
+  GetSystemTime(&st);
   DWORD code = (info && info->ExceptionRecord) ? info->ExceptionRecord->ExceptionCode : 0;
-  void* addr = (info && info->ExceptionRecord) ? info->ExceptionRecord->ExceptionAddress : nullptr;
-  std::snprintf(buf, sizeof(buf), "SEH exception code=0x%08lX addr=%p", static_cast<unsigned long>(code), addr);
-  island::CrashLog::Log("UnhandledException", buf);
+  uintptr_t addr = (info && info->ExceptionRecord)
+    ? reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress)
+    : 0;
+
+  char buf[256]{};
+  size_t pos = 0;
+  AppendDec(buf, sizeof(buf), pos, st.wYear, 4);
+  AppendAscii(buf, sizeof(buf), pos, "-");
+  AppendDec(buf, sizeof(buf), pos, st.wMonth, 2);
+  AppendAscii(buf, sizeof(buf), pos, "-");
+  AppendDec(buf, sizeof(buf), pos, st.wDay, 2);
+  AppendAscii(buf, sizeof(buf), pos, "T");
+  AppendDec(buf, sizeof(buf), pos, st.wHour, 2);
+  AppendAscii(buf, sizeof(buf), pos, ":");
+  AppendDec(buf, sizeof(buf), pos, st.wMinute, 2);
+  AppendAscii(buf, sizeof(buf), pos, ":");
+  AppendDec(buf, sizeof(buf), pos, st.wSecond, 2);
+  AppendAscii(buf, sizeof(buf), pos, ".");
+  AppendDec(buf, sizeof(buf), pos, st.wMilliseconds, 3);
+  AppendAscii(buf, sizeof(buf), pos, "Z [UnhandledException] SEH exception code=0x");
+  AppendHex(buf, sizeof(buf), pos, static_cast<uint64_t>(code), 8);
+  AppendAscii(buf, sizeof(buf), pos, " addr=0x");
+  AppendHex(buf, sizeof(buf), pos, static_cast<uint64_t>(addr), static_cast<int>(sizeof(uintptr_t) * 2));
+  AppendAscii(buf, sizeof(buf), pos, "\r\n");
+
+  HANDLE hFile = CreateFileW(
+    g_sehLogPath,
+    FILE_APPEND_DATA,
+    FILE_SHARE_READ | FILE_SHARE_WRITE,
+    nullptr,
+    OPEN_ALWAYS,
+    FILE_ATTRIBUTE_NORMAL,
+    nullptr);
+  if (hFile != INVALID_HANDLE_VALUE) {
+    DWORD written = 0;
+    WriteFile(hFile, buf, static_cast<DWORD>(pos), &written, nullptr);
+    CloseHandle(hFile);
+  }
   return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -162,6 +235,11 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     argvPtrs.empty() ? nullptr : argvPtrs.data());
 
   island::CrashLog::Configure(cfg.crashLogPath);
+  if (!cfg.crashLogPath.empty() && cfg.crashLogPath.size() < MAX_PATH) {
+    std::copy(cfg.crashLogPath.begin(), cfg.crashLogPath.end(), g_sehLogPath);
+    g_sehLogPath[cfg.crashLogPath.size()] = L'\0';
+    g_sehLogPathReady.store(true, std::memory_order_release);
+  }
 
   // Strict loopback-only guard (non-demo invalid URL -> exit 2)
   if (!cfg.isDemoMode && cfg.apiPort == 0) {

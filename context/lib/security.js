@@ -425,12 +425,163 @@ const PLACEHOLDER_VALUE_RE =
 const CODE_EXPR_VALUE_RE =
   /^(?:process\.env\.|os\.environ|env\.|config\.|opts\.|options\.|args\.|this\.)/i;
 
+const CODE_CALL_VALUE_RE = /^\s*[A-Za-z_$][\w$.]*\(/;
+
+const PEM_BEGIN_RE = /-----BEGIN ((?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?)-----/g;
+const PEM_ARMOR_HEADER_RE = /^[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|MessageID|Hash|Charset):[ \t]*[^\r\n]*$/i;
+const PEM_BASE64_LINE_RE = /^[ \t]*[A-Za-z0-9+/=_-]+[ \t]*$/;
+const PEM_TRUNCATED_BASE64_LINE_RE = /^([ \t]*[A-Za-z0-9+/=]{16,})(?:\.\.\.|…|[ \t]*\[trunc)/i;
+const PEM_PARTIAL_END_RE = /^[ \t]*-{1,5}END(?:[ A-Z0-9-]{0,48})?[ \t]*$/;
+const PEM_FULL_END_LINE_RE = /^[ \t]*-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----[ \t]*$/;
+
+/**
+ * Linear-time O(N) private key PEM block redactor.
+ * Handles unbounded PEM sizes (>16 KB) without ReDoS AND truncated PEM blocks
+ * whose `-----END ...-----` footer was cut off, while leaving bare marker strings
+ * in source code (without key body content) untouched.
+ */
+function redactPrivateKeyBlocks(text) {
+  if (!text.includes("-----BEGIN ")) {
+    return { text, count: 0 };
+  }
+  PEM_BEGIN_RE.lastIndex = 0;
+  let out = "";
+  let cursor = 0;
+  let count = 0;
+  let match;
+
+  while ((match = PEM_BEGIN_RE.exec(text)) !== null) {
+    const beginStart = match.index;
+    const afterBegin = PEM_BEGIN_RE.lastIndex;
+    const label = match[1];
+    const exactEndMarker = `-----END ${label}-----`;
+
+    // 1. Complete PEM block of arbitrary length (>16 KB supported in linear time)
+    const exactEndIdx = text.indexOf(exactEndMarker, afterBegin);
+    if (exactEndIdx !== -1) {
+      const nextBeginIdx = text.indexOf("-----BEGIN ", afterBegin);
+      if (nextBeginIdx === -1 || nextBeginIdx > exactEndIdx) {
+        const blockEnd = exactEndIdx + exactEndMarker.length;
+        out += text.slice(cursor, beginStart) + "[REDACTED:PRIVATE_KEY]";
+        cursor = blockEnd;
+        count += 1;
+        PEM_BEGIN_RE.lastIndex = blockEnd;
+        continue;
+      }
+    }
+
+    // 2. Truncated PEM block inside a JSON-escaped single-line string (`\\n` / `\\r\\n`)
+    if (text.startsWith("\\n", afterBegin) || text.startsWith("\\r\\n", afterBegin)) {
+      let idx = afterBegin;
+      let hasBody = false;
+      while (idx < text.length) {
+        const ch = text[idx];
+        if (ch === '"' || ch === "'" || ch === "\r" || ch === "\n" || ch === "}") break;
+        if (ch === "\\") {
+          const nxt = text[idx + 1];
+          if (nxt === "n" || nxt === "r" || nxt === "t") {
+            idx += 2;
+            continue;
+          }
+          break;
+        }
+        if (/[A-Za-z0-9+/=]/.test(ch)) {
+          hasBody = true;
+          idx += 1;
+        } else if (/[ _:\t-]/.test(ch)) {
+          idx += 1;
+        } else {
+          break;
+        }
+      }
+      if (hasBody && idx > afterBegin) {
+        out += text.slice(cursor, beginStart) + "[REDACTED:PRIVATE_KEY]";
+        cursor = idx;
+        count += 1;
+        PEM_BEGIN_RE.lastIndex = idx;
+        continue;
+      }
+    }
+
+    // 3. Truncated multi-line PEM block (missing `-----END ...-----` footer)
+    let p = afterBegin;
+    while (p < text.length && (text[p] === " " || text[p] === "\t")) p += 1;
+    if (text[p] === "\r" && text[p + 1] === "\n") p += 2;
+    else if (text[p] === "\n") p += 1;
+
+    if (p > afterBegin && (text[p - 1] === "\n" || text[p - 1] === "\r")) {
+      let lineStart = p;
+      let consumedEnd = afterBegin;
+      let hasBody = false;
+      let seenBase64 = false;
+      while (lineStart < text.length) {
+        const nlIdx = text.indexOf("\n", lineStart);
+        const lineEnd = nlIdx === -1 ? text.length : nlIdx;
+        const rawLine =
+          lineEnd > lineStart && text[lineEnd - 1] === "\r"
+            ? text.slice(lineStart, lineEnd - 1)
+            : text.slice(lineStart, lineEnd);
+        if (rawLine.trim() === "") {
+          if (nlIdx === -1) break;
+          lineStart = nlIdx + 1;
+          continue;
+        }
+        if (PEM_FULL_END_LINE_RE.test(rawLine)) {
+          consumedEnd = lineEnd;
+          hasBody = true;
+          break;
+        }
+        if (!seenBase64 && PEM_ARMOR_HEADER_RE.test(rawLine)) {
+          consumedEnd = lineEnd;
+          hasBody = true;
+        } else if (PEM_BASE64_LINE_RE.test(rawLine)) {
+          seenBase64 = true;
+          consumedEnd = lineEnd;
+          hasBody = true;
+        } else if (PEM_PARTIAL_END_RE.test(rawLine)) {
+          consumedEnd = lineEnd;
+          hasBody = true;
+          break;
+        } else {
+          const truncMatch = PEM_TRUNCATED_BASE64_LINE_RE.exec(rawLine);
+          if (truncMatch) {
+            consumedEnd = lineStart + truncMatch[1].length;
+            hasBody = true;
+          }
+          break;
+        }
+        if (nlIdx === -1) break;
+        lineStart = nlIdx + 1;
+      }
+      if (hasBody && consumedEnd > afterBegin) {
+        out += text.slice(cursor, beginStart) + "[REDACTED:PRIVATE_KEY]";
+        cursor = consumedEnd;
+        count += 1;
+        PEM_BEGIN_RE.lastIndex = consumedEnd;
+        continue;
+      }
+    } else {
+      // 4. Inline single-line truncated PEM with base64 body right after header
+      let idx = afterBegin;
+      while (idx < text.length && (text[idx] === " " || text[idx] === "\t")) idx += 1;
+      const bodyStart = idx;
+      while (idx < text.length && /[A-Za-z0-9+/=]/.test(text[idx])) idx += 1;
+      if (idx - bodyStart >= 8) {
+        out += text.slice(cursor, beginStart) + "[REDACTED:PRIVATE_KEY]";
+        cursor = idx;
+        count += 1;
+        PEM_BEGIN_RE.lastIndex = idx;
+        continue;
+      }
+    }
+  }
+
+  if (count === 0) return { text, count: 0 };
+  out += text.slice(cursor);
+  return { text: out, count };
+}
+
 const SECRET_PATTERNS = [
-  {
-    kind: "PRIVATE_KEY",
-    re: /-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----[\s\S]{1,16384}?-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----/g,
-    replace: () => "[REDACTED:PRIVATE_KEY]"
-  },
   {
     kind: "ANTHROPIC_KEY",
     re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
@@ -483,7 +634,7 @@ const SECRET_PATTERNS = [
   },
   {
     kind: "BEARER_TOKEN",
-    re: /(\bAuthorization\s*:\s*Bearer\s+)([A-Za-z0-9._~+/-]{20,}=*)/gi,
+    re: /(\b(?:Proxy-)?Authorization["']?\s*[:=]\s*["']?Bearer\s+)([A-Za-z0-9._~+/-]{20,}=*)/gi,
     replace: (_m, prefix, token) =>
       PLACEHOLDER_VALUE_RE.test(token) ? `${prefix}${token}` : `${prefix}[REDACTED:BEARER_TOKEN]`
   },
@@ -506,17 +657,35 @@ const SECRET_PATTERNS = [
   },
   {
     kind: "ENV_SECRET",
-    re: /((?:^|[\s,{])["']?(?:[A-Za-z][A-Za-z0-9_]{0,40}_)?(?:api_?key|secret_?key|access_?key|auth_?token|private_?key|client_?secret|db_?password|api_?secret|signing_?secret|access_?token|refresh_?token)["']?\s*[:=]\s*["']?)([^\s"'`,;}\r\n]{12,})(["']?)/gim,
+    re: /((?:^|[\s,{(])["']?(?:[A-Za-z][A-Za-z0-9_-]{0,40}[_-])?(?:api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|api[_-]?secret|signing[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|session[_-]?secret|cookie[_-]?secret|app[_-]?secret|token[_-]?secret|encryption[_-]?key|master[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?token|secret[_-]?token|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd))["']?\s*[:=]\s*["']?)([^\s"'`,;}\r\n]{12,})(["']?)/gim,
     replace: (_m, prefix, val, suffix) => {
+      let cleanVal = val;
+      let cleanSuffix = suffix;
+      let openParens = 0;
+      let closeParens = 0;
+      for (let i = 0; i < cleanVal.length; i++) {
+        if (cleanVal[i] === "(") openParens += 1;
+        else if (cleanVal[i] === ")") closeParens += 1;
+      }
+      while (cleanVal.endsWith(")") && closeParens > openParens) {
+        cleanVal = cleanVal.slice(0, -1);
+        cleanSuffix = `)${cleanSuffix}`;
+        closeParens -= 1;
+      }
+      if (cleanVal.length < 12) {
+        return `${prefix}${val}${suffix}`;
+      }
+      const quoteChar = prefix.endsWith('"') ? '"' : prefix.endsWith("'") ? "'" : "";
+      const isQuoted = Boolean(quoteChar && cleanSuffix.startsWith(quoteChar));
       if (
-        PLACEHOLDER_VALUE_RE.test(val) ||
-        CODE_EXPR_VALUE_RE.test(val) ||
-        /[()]/.test(val) ||
-        val.startsWith("[REDACTED:")
+        PLACEHOLDER_VALUE_RE.test(cleanVal) ||
+        CODE_EXPR_VALUE_RE.test(cleanVal) ||
+        (!isQuoted && CODE_CALL_VALUE_RE.test(cleanVal)) ||
+        cleanVal.startsWith("[REDACTED:")
       ) {
         return `${prefix}${val}${suffix}`;
       }
-      return `${prefix}[REDACTED:SECRET]${suffix}`;
+      return `${prefix}[REDACTED:SECRET]${cleanSuffix}`;
     }
   }
 ];
@@ -562,6 +731,13 @@ export function redactSecrets(text, options = {}) {
   let out = text;
   let redactedCount = 0;
   const matchedKinds = new Set();
+
+  const pemRes = redactPrivateKeyBlocks(out);
+  if (pemRes.count > 0) {
+    out = pemRes.text;
+    redactedCount += pemRes.count;
+    matchedKinds.add("PRIVATE_KEY");
+  }
 
   const applyRule = (rule, re) => {
     re.lastIndex = 0;

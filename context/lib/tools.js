@@ -2017,7 +2017,7 @@ export function createTools({
       };
       const getInstructions = async () => {
         const marker = recoveryMarker();
-        if (!marker?.hasUserInstructions || marker.ambiguousWorkspace) return null;
+        if (!marker?.hasUserInstructions) return null;
         const { workspaceKey } = await import("./read-history.js");
         if (marker.ws !== workspaceKey(cwd)) return null;
         const { extractSessionRecoveryAnchors } = await import("./handoff.js");
@@ -2339,7 +2339,7 @@ export function createTools({
             if (available) resumePayload.hint = "Use ctx_search with a known term to recover pre-compaction file excerpts or delivered subagent reports from this session.";
             if (rules.length && resumePayload.userConstraintsOmitted) {
               const marker = JSON.parse(store.getTimedMeta("read_history:" + confirmedConvCandidate, null));
-              if (marker?.hasUserInstructions && !marker.ambiguousWorkspace && marker.ws === workspaceKey(cwd)) {
+              if (marker?.hasUserInstructions && marker.ws === workspaceKey(cwd)) {
                 const { instructionSource } = await import("./instruction-recovery.js");
                 const { sourceId } = instructionSource(confirmedConvCandidate, marker.ws, anchors);
                 resumePayload.userConstraintLookup = { sourceId, ord: 0,

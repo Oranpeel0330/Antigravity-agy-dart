@@ -273,6 +273,7 @@ export function buildVersionCheckCandidates({ source = "auto", lang = "zh", useS
       ...CN_MIRROR_PREFIXES.map((prefix) => ({
         kind: "manifest",
         url: `${prefix}${LATEST_MANIFEST_RAW_URL}`,
+        staleProne: true,
         trustedHost: false
       })),
       { kind: "manifest", url: LATEST_MANIFEST_JSDELIVR_URL, staleProne: true, trustedHost: false },

@@ -1629,6 +1629,30 @@ function scanSingleQuotedEnd(cmd, openIdx) {
   return len;
 }
 
+function scanPowerShellHereStringEnd(cmd, atIdx) {
+  const len = cmd.length;
+  if (atIdx < 0 || atIdx + 2 >= len || cmd[atIdx] !== "@") return -1;
+  const quote = cmd[atIdx + 1];
+  if (quote !== "'" && quote !== '"') return -1;
+  let k = atIdx + 2;
+  while (k < len && (cmd[k] === " " || cmd[k] === "\t")) k += 1;
+  if (k >= len) return -1;
+  if (cmd[k] === "\r" && cmd[k + 1] === "\n") k += 2;
+  else if (cmd[k] === "\n") k += 1;
+  else return -1;
+
+  const closeDelim = `${quote}@`;
+  while (k < len) {
+    if (cmd.startsWith(closeDelim, k)) {
+      return k + 2;
+    }
+    const nl = cmd.indexOf("\n", k);
+    if (nl === -1) return len;
+    k = nl + 1;
+  }
+  return len;
+}
+
 function stripQuotedCommandLiterals(cmd) {
   if (!cmd) return "";
   let out = "";
@@ -1636,6 +1660,14 @@ function stripQuotedCommandLiterals(cmd) {
   const len = cmd.length;
   while (i < len) {
     const ch = cmd[i];
+    if (ch === "@") {
+      const hsEnd = scanPowerShellHereStringEnd(cmd, i);
+      if (hsEnd !== -1) {
+        out += '""';
+        i = hsEnd;
+        continue;
+      }
+    }
     if (ch === '"') {
       out += '""';
       i = scanDoubleQuotedEnd(cmd, i);
@@ -1659,6 +1691,13 @@ function findBalancedDelimiterEnd(cmd, openIdx, openChar, closeChar) {
   let k = openIdx + 1;
   while (k < len && depth > 0) {
     const ch = cmd[k];
+    if (ch === "@") {
+      const hsEnd = scanPowerShellHereStringEnd(cmd, k);
+      if (hsEnd !== -1) {
+        k = hsEnd;
+        continue;
+      }
+    }
     if (ch === '"') {
       k = scanDoubleQuotedEnd(cmd, k);
       continue;
@@ -1805,6 +1844,13 @@ function splitTopLevelCommandSegments(cmd) {
 
   while (i < len) {
     const ch = cmd[i];
+    if (ch === "@") {
+      const hsEnd = scanPowerShellHereStringEnd(cmd, i);
+      if (hsEnd !== -1) {
+        i = hsEnd;
+        continue;
+      }
+    }
     if (ch === '"') {
       i = scanDoubleQuotedEnd(cmd, i);
       continue;
@@ -1891,6 +1937,94 @@ function splitTopLevelCommandSegments(cmd) {
   return segments;
 }
 
+function splitTopLevelPipelineStages(seg) {
+  if (!seg || typeof seg !== "string") return [];
+  const stages = [];
+  let stageStart = 0;
+  let i = 0;
+  const len = seg.length;
+
+  const pushStage = (endPos) => {
+    let s = stageStart;
+    while (s < endPos && /\s/.test(seg[s])) s += 1;
+    const text = seg.slice(s, endPos).trim();
+    if (text) {
+      stages.push({ start: s, text });
+    }
+  };
+
+  while (i < len) {
+    const ch = seg[i];
+    if (ch === "@") {
+      const hsEnd = scanPowerShellHereStringEnd(seg, i);
+      if (hsEnd !== -1) {
+        i = hsEnd;
+        continue;
+      }
+    }
+    if (ch === '"') {
+      i = scanDoubleQuotedEnd(seg, i);
+      continue;
+    }
+    if (ch === "'") {
+      i = scanSingleQuotedEnd(seg, i);
+      continue;
+    }
+    if (ch === "(") {
+      const closeEnd = findBalancedDelimiterEnd(seg, i, "(", ")");
+      if (closeEnd !== -1) {
+        i = closeEnd;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "{" && classifyBraceBlockStart(seg, i)) {
+      const closeEnd = findBalancedDelimiterEnd(seg, i, "{", "}");
+      if (closeEnd !== -1) {
+        i = closeEnd;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "|" && seg[i + 1] !== "|" && (i === 0 || seg[i - 1] !== "|")) {
+      pushStage(i);
+      i += seg[i + 1] === "&" ? 2 : 1;
+      stageStart = i;
+      continue;
+    }
+    i += 1;
+  }
+  pushStage(len);
+  return stages;
+}
+
+function stripLeadingEnvAssignments(cmd) {
+  if (!cmd || typeof cmd !== "string") return "";
+  let pos = 0;
+  const len = cmd.length;
+  while (pos < len) {
+    while (pos < len && /\s/.test(cmd[pos])) pos += 1;
+    if (pos >= len) break;
+    const rest = cmd.slice(pos);
+    const assignMatch = /^[A-Za-z_][A-Za-z0-9_]*=/.exec(rest);
+    if (!assignMatch) break;
+    let k = pos + assignMatch[0].length;
+    while (k < len && !/\s/.test(cmd[k])) {
+      if (cmd[k] === '"') k = scanDoubleQuotedEnd(cmd, k);
+      else if (cmd[k] === "'") k = scanSingleQuotedEnd(cmd, k);
+      else if (cmd[k] === "\\" && k + 1 < len) k += 2;
+      else k += 1;
+    }
+    let nextPos = k;
+    while (nextPos < len && /\s/.test(cmd[nextPos])) nextPos += 1;
+    if (nextPos >= len || nextPos === k) break;
+    pos = nextPos;
+  }
+  return cmd.slice(pos).trim();
+}
+
 function parseLeadingLooseGitSubcommand(cmd) {
   if (!cmd || typeof cmd !== "string") return null;
   let i = 0;
@@ -1956,8 +2090,9 @@ function inspectSingleCommandSegment({
   secMod,
   parentContext = null
 }) {
-  const cleanCmd = cleanStringArg(commandLine);
-  if (!cleanCmd) return { shouldDeny: false };
+  const rawCleanCmd = cleanStringArg(commandLine);
+  if (!rawCleanCmd) return { shouldDeny: false };
+  const cleanCmd = stripLeadingEnvAssignments(rawCleanCmd) || rawCleanCmd;
 
   // 1. Unbounded git log (catches arbitrary global options like `git -c core.pager=cat log` or `git --no-optional-locks log`)
   const gitParsed = (parseGitSubcommandFn ? parseGitSubcommandFn(cleanCmd) : null) || parseLeadingLooseGitSubcommand(cleanCmd);
@@ -2233,56 +2368,98 @@ function extractNestedShellCommands(seg) {
     }
   };
 
+  const leadSeg = stripLeadingEnvAssignments(seg) || seg;
+
   // 1. Inline cmd.exe `/c ...`
-  const cmdMatch = /^(?:.*[\\/])?cmd(?:\.exe)?\s+(?:\/[dDsSqQ]\s+)*\/[cC]\s+([\s\S]+)$/i.exec(seg);
+  const cmdMatch = /^(?:.*[\\/])?cmd(?:\.exe)?\s+(?:\/[dDsSqQ]\s+)*\/[cC]\s+([\s\S]+)$/i.exec(leadSeg);
   if (cmdMatch && cmdMatch[1]) {
     const inner = unquoteShellScriptArg(cmdMatch[1]);
     pushNested(inner);
   }
 
-  // 2. Inline PowerShell / POSIX shell `-Command` / `-c`
-  const shLead = /^(?:(?:"[^"]+"|'[^']+'|\S+)[\\/])?(powershell|pwsh|bash|sh|zsh|dash)(?:\.exe)?(?=["']?\s)/i.exec(seg);
+  // 2. Inline PowerShell / POSIX shell `-Command` / `-c` (including combined POSIX flags like `-lc`, `-ec`, `-o pipefail -lc`)
+  const shLead = /^(?:(?:"[^"]+"|'[^']+'|\S+)[\\/])?(powershell|pwsh|bash|sh|zsh|dash)(?:\.exe)?(?=["']?\s)/i.exec(leadSeg);
   if (shLead) {
     const isPs = /^p(?:owershell|wsh)$/i.test(shLead[1]);
     const psValFlags = new Set(["-executionpolicy", "-ep", "-windowstyle", "-w", "-outputformat", "-of", "-inputformat", "-if"]);
     let pos = shLead[0].length;
-    if (seg[pos] === '"' || seg[pos] === "'") pos += 1;
-    const len = seg.length;
-    while (pos < len) {
-      while (pos < len && /\s/.test(seg[pos])) pos += 1;
-      if (pos >= len) break;
+    if (leadSeg[pos] === '"' || leadSeg[pos] === "'") pos += 1;
+    const len = leadSeg.length;
+    const readShellToken = () => {
+      while (pos < len && /\s/.test(leadSeg[pos])) pos += 1;
+      if (pos >= len) return "";
       const tokStart = pos;
-      while (pos < len && !/\s/.test(seg[pos])) {
-        if (seg[pos] === '"') pos = scanDoubleQuotedEnd(seg, pos);
-        else if (seg[pos] === "'") pos = scanSingleQuotedEnd(seg, pos);
+      while (pos < len && !/\s/.test(leadSeg[pos])) {
+        if (leadSeg[pos] === '"') pos = scanDoubleQuotedEnd(leadSeg, pos);
+        else if (leadSeg[pos] === "'") pos = scanSingleQuotedEnd(leadSeg, pos);
+        else if (leadSeg[pos] === "\\" && pos + 1 < len) pos += 2;
         else pos += 1;
       }
-      const tok = seg.slice(tokStart, pos);
+      return leadSeg.slice(tokStart, pos);
+    };
+    while (pos < len) {
+      const tok = readShellToken();
+      if (!tok) break;
       const lowerTok = tok.toLowerCase();
-      if ((isPs && (lowerTok === "-command" || lowerTok === "-c")) || (!isPs && tok === "-c")) {
-        const rawRest = seg.slice(pos).trim();
+      if (isPs && (lowerTok === "-command" || lowerTok === "-c")) {
+        const rawRest = leadSeg.slice(pos).trim();
         const inner = unquoteShellScriptArg(rawRest);
         pushNested(inner);
         break;
       }
+      if (!isPs && /^-[A-Za-z]*c[A-Za-z]*$/.test(tok)) {
+        const scriptTok = readShellToken();
+        const inner = unquoteShellScriptArg(scriptTok);
+        pushNested(inner);
+        break;
+      }
       if (isPs && psValFlags.has(lowerTok)) {
-        while (pos < len && /\s/.test(seg[pos])) pos += 1;
-        while (pos < len && !/\s/.test(seg[pos])) {
-          if (seg[pos] === '"') pos = scanDoubleQuotedEnd(seg, pos);
-          else if (seg[pos] === "'") pos = scanSingleQuotedEnd(seg, pos);
-          else pos += 1;
-        }
+        readShellToken();
         continue;
       }
-      if (!tok.startsWith("-")) break;
+      if (!isPs && (tok === "-o" || tok === "+o")) {
+        readShellToken();
+        continue;
+      }
+      if (tok === "--") break;
+      if (!tok.startsWith("-") && (!isPs ? !tok.startsWith("+") : true)) break;
     }
   }
 
-  // 3. Command substitutions `$(...)` (outside single quotes, including inside `"..."`) and unquoted `(...)`
+  // 3. Command substitutions `$(...)` (outside single quotes, including inside `"..."` and `@"..."@`) and unquoted `(...)`
   const len = seg.length;
   let i = 0;
   while (i < len) {
     const ch = seg[i];
+    if (ch === "@") {
+      const hsEnd = scanPowerShellHereStringEnd(seg, i);
+      if (hsEnd !== -1) {
+        if (seg[i + 1] === '"') {
+          let bodyStart = i + 2;
+          while (bodyStart < hsEnd && seg[bodyStart] !== "\n") bodyStart += 1;
+          bodyStart = Math.min(hsEnd, bodyStart + 1);
+          const bodyEnd = hsEnd >= 2 && seg.startsWith('"@', hsEnd - 2) ? hsEnd - 2 : hsEnd;
+          let j = bodyStart;
+          while (j < bodyEnd) {
+            if (seg[j] === "`" && j + 1 < bodyEnd) {
+              j += 2;
+              continue;
+            }
+            if (seg[j] === "$" && seg[j + 1] === "(") {
+              const sub = extractBalancedParens(seg, j + 1);
+              if (sub) {
+                if (sub.inner) pushNested(sub.inner);
+                j = sub.endIdx;
+                continue;
+              }
+            }
+            j += 1;
+          }
+        }
+        i = hsEnd;
+        continue;
+      }
+    }
     if (ch === "'") {
       i = scanSingleQuotedEnd(seg, i);
       continue;
@@ -2423,16 +2600,21 @@ function inspectCommandRecursive({
     const segContext = parentContext
       ? { ...parentContext, hasOuterSummaryLimiter: Boolean(parentContext.hasOuterSummaryLimiter || hasOuterSummaryLimiter) }
       : { hasOuterSummaryLimiter };
-    const res = inspectSingleCommandSegment({
-      commandLine: seg,
-      cwd: activeCwd,
-      sessionId,
-      shellDumpMaxBytes,
-      sensitiveGuardMode: effSensMode,
-      secMod,
-      parentContext: segContext
-    });
-    if (res.shouldDeny) return res;
+    const pipeStages = splitTopLevelPipelineStages(seg);
+    const stagesToInspect = pipeStages.length > 0 ? pipeStages : [{ start: 0, text: seg }];
+    for (const stage of stagesToInspect) {
+      const stageWithDownstream = stage.start === 0 ? seg : seg.slice(stage.start);
+      const res = inspectSingleCommandSegment({
+        commandLine: stageWithDownstream,
+        cwd: activeCwd,
+        sessionId,
+        shellDumpMaxBytes,
+        sensitiveGuardMode: effSensMode,
+        secMod,
+        parentContext: segContext
+      });
+      if (res.shouldDeny) return res;
+    }
 
     if (depth < 5) {
       const nestedCmds = extractNestedShellCommands(seg);
@@ -2498,13 +2680,15 @@ function normalizePreToolPayload(rawPayload) {
     bridgeToolName = String(payload.tool_name || "");
     const lowerTool = bridgeToolName.toLowerCase();
     const start = Math.max(1, Number(bridgeInput.offset) || 1);
+    const rawLimit = Number(bridgeInput.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : 0;
     if (lowerTool === "read") {
       payload.toolCall = {
         name: "read_file",
         args: {
           Path: bridgeInput.file_path ?? bridgeInput.path,
-          ...(bridgeInput.offset || bridgeInput.limit ? { StartLine: start } : {}),
-          ...(bridgeInput.limit > 0 ? { EndLine: start + bridgeInput.limit - 1 } : {})
+          ...(bridgeInput.offset || limit > 0 ? { StartLine: start } : {}),
+          ...(limit > 0 ? { EndLine: start + limit - 1 } : {})
         }
       };
     } else if (lowerTool === "bash" || lowerTool === "pwsh") {
@@ -2585,16 +2769,49 @@ export async function evaluatePreToolPayload(rawPayload) {
         (args.EndPage !== undefined && args.EndPage !== null && String(args.EndPage).trim() !== "") ||
         (args.startPage !== undefined && args.startPage !== null && String(args.startPage).trim() !== "") ||
         (args.endPage !== undefined && args.endPage !== null && String(args.endPage).trim() !== ""));
-    if (
-      !guardActive &&
-      (isUserAttachedFile(rawFilePath, absPath) ||
-        isAgentInstructionFile(rawFilePath, absPath) ||
-        BINARY_EXTENSIONS.has(ext) ||
-        isViewFilePageRange)
-    ) {
+    const isTier0Allow =
+      isUserAttachedFile(rawFilePath, absPath) ||
+      isAgentInstructionFile(rawFilePath, absPath) ||
+      BINARY_EXTENSIONS.has(ext) ||
+      isViewFilePageRange;
+    if (!guardActive && isTier0Allow) {
       return done({ decision: "allow" });
     }
-    preParsedRead = { rawFilePath, filePath, absPath, ext, isViewFilePageRange };
+    let rawStat = null;
+    try {
+      rawStat = fs.statSync(absPath, { bigint: true });
+    } catch {}
+    if (!rawStat || !rawStat.isFile()) {
+      return done({ decision: "allow" });
+    }
+    const stat = {
+      size: Number(rawStat.size),
+      mtimeMs: Number(rawStat.mtimeNs / 1000n) / 1000,
+      ctimeMs: Number(rawStat.ctimeNs / 1000n) / 1000,
+      ino: String(rawStat.ino)
+    };
+    const readCtx = createFileReadContext(absPath, stat.size);
+    let sensitiveMatch = null;
+    if (guardActive) {
+      const sec = await ensureSecurityModule();
+      const guardMode = sec.getSensitiveFileGuardMode();
+      if (guardMode === "warn" || guardMode === "deny") {
+        const realAbsPath = readCtx.getRealPath();
+        const sensDirect = sec.detectSensitiveFile(absPath);
+        const sensReal =
+          realAbsPath !== absPath ? sec.detectSensitiveFile(realAbsPath) : { sensitive: false, reason: null };
+        const sens = sensDirect.sensitive ? sensDirect : sensReal;
+        if (sens.sensitive) {
+          sensitiveMatch = { sens, guardMode };
+        }
+      }
+    }
+    if (!sensitiveMatch) {
+      if (isTier0Allow || isBinaryFile(absPath, ext, readCtx)) {
+        return done({ decision: "allow" });
+      }
+    }
+    preParsedRead = { rawFilePath, filePath, absPath, ext, isViewFilePageRange, stat, readCtx, sensitiveMatch };
   }
 
   const storeCtx = createCallStoreContext();
@@ -2745,7 +2962,7 @@ export async function evaluatePreToolPayload(rawPayload) {
 
   // 1. Guard read_file / view_file (unless disabled via env/config for ultra-low-latency mode B)
   if (preParsedRead) {
-    const { filePath, absPath, ext } = preParsedRead;
+    const { filePath, absPath, ext, stat, readCtx, sensitiveMatch } = preParsedRead;
     const rawStartLine = parseLineArg(args.StartLine ?? args.startLine ?? args.start_line);
     const startLine = rawStartLine !== null && rawStartLine >= 1 ? rawStartLine : 1;
     const rawEndLine = parseLineArg(args.EndLine ?? args.endLine ?? args.end_line);
@@ -2768,96 +2985,70 @@ export async function evaluatePreToolPayload(rawPayload) {
     });
 
     try {
-      let rawStat = null;
-      try {
-        rawStat = fs.statSync(absPath, { bigint: true });
-      } catch {}
-      if (rawStat) {
-        if (!rawStat.isFile()) {
-          return done({ decision: "allow" });
-        }
-        const stat = {
-          size: Number(rawStat.size),
-          mtimeMs: Number(rawStat.mtimeNs / 1000n) / 1000,
-          ctimeMs: Number(rawStat.ctimeNs / 1000n) / 1000,
-          ino: String(rawStat.ino)
-        };
-        const readCtx = createFileReadContext(absPath, stat.size);
-
+      if (stat) {
         // Optional sensitive credential file read guard (ALWAYS runs BEFORE Tier 0, exemptions & size guard)
-        const rawSensMode = effectiveCfg.sensitiveFileGuard || "off";
-        if (rawSensMode === "warn" || rawSensMode === "deny") {
-          const sec = await ensureSecurityModule();
-          const guardMode = sec.getSensitiveFileGuardMode();
-          if (guardMode === "warn" || guardMode === "deny") {
-            const realAbsPath = readCtx.getRealPath();
-            const sensDirect = sec.detectSensitiveFile(absPath);
-            const sensReal =
-              realAbsPath !== absPath ? sec.detectSensitiveFile(realAbsPath) : { sensitive: false, reason: null };
-            const sens = sensDirect.sensitive ? sensDirect : sensReal;
-            if (sens.sensitive) {
-              const confirmKey = `sensitive_read_confirm:${confirmScope.scopeKey}:${normKey}`;
-              if (guardMode === "deny") {
-                const reason =
-                  `[agy-dart sensitive-file] Reading '${filePath}' (${sens.reason}) is blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny to keep raw secrets out of LLM context.`;
-                recordInterception({
-                  sessionId,
-                  agent: agentName,
-                  cwd,
-                  toolName,
-                  path: filePath,
-                  size: stat.size,
-                  reason,
-                  key: "sensitive_file",
-                  storeCtx
-                });
-                await touchWatchdogPreTool("deny");
-                return done({ decision: "deny", reason });
-              }
-              const sensTtlMs =
-                confirmScope.ttlMs === LARGE_READ_CONFIRM_TTL_MS
-                  ? SENSITIVE_READ_CONFIRM_TTL_MS
-                  : SENSITIVE_READ_CONFIRM_SHORT_TTL_MS;
-              let confirmed = false;
-              let sensMetaReadOk = false;
-              try {
-                confirmed = Boolean(storeCtx.getStore().getTimedMeta(confirmKey, "", sensTtlMs));
-                sensMetaReadOk = true;
-              } catch {
-                // Fail-open on DB lock/read-only error for warn confirmation state
-                // without skipping subsequent Section 1a large-file guards.
-              }
-              if (sensMetaReadOk && !confirmed) {
-                let sensTokenSaved = false;
-                try {
-                  storeCtx.getStore().setTimedMeta(confirmKey, "1");
-                  sensTokenSaved = true;
-                } catch {
-                  // Fail-open if 2-strike warn token cannot be persisted; continue to Section 1a.
-                }
-                if (sensTokenSaved) {
-                  const reason =
-                    `[agy-dart sensitive-file] '${filePath}' looks like a sensitive file (${sens.reason}). Avoid pulling raw credentials into LLM context (or use ctx_index which redacts common secrets). Call ${toolName} once more if you intentionally need to inspect it.`;
-                  recordInterception({
-                    sessionId,
-                    agent: agentName,
-                    cwd,
-                    toolName,
-                    path: filePath,
-                    size: stat.size,
-                    reason,
-                    key: "sensitive_file_warn",
-                    storeCtx
-                  });
-                  await touchWatchdogPreTool("deny");
-                  return done({ decision: "deny", reason });
-                }
-              } else if (sensMetaReadOk && confirmed && confirmScope.consumeOnAllow) {
-                try {
-                  storeCtx.getStore().deleteMeta(confirmKey);
-                } catch {}
-              }
+        if (sensitiveMatch) {
+          const { sens, guardMode } = sensitiveMatch;
+          const confirmKey = `sensitive_read_confirm:${confirmScope.scopeKey}:${normKey}`;
+          if (guardMode === "deny") {
+            const reason =
+              `[agy-dart sensitive-file] Reading '${filePath}' (${sens.reason}) is blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny to keep raw secrets out of LLM context.`;
+            recordInterception({
+              sessionId,
+              agent: agentName,
+              cwd,
+              toolName,
+              path: filePath,
+              size: stat.size,
+              reason,
+              key: "sensitive_file",
+              storeCtx
+            });
+            await touchWatchdogPreTool("deny");
+            return done({ decision: "deny", reason });
+          }
+          const sensTtlMs =
+            confirmScope.ttlMs === LARGE_READ_CONFIRM_TTL_MS
+              ? SENSITIVE_READ_CONFIRM_TTL_MS
+              : SENSITIVE_READ_CONFIRM_SHORT_TTL_MS;
+          let confirmed = false;
+          let sensMetaReadOk = false;
+          try {
+            confirmed = Boolean(storeCtx.getStore().getTimedMeta(confirmKey, "", sensTtlMs));
+            sensMetaReadOk = true;
+          } catch {
+            // Fail-open on DB lock/read-only error for warn confirmation state
+            // without skipping subsequent Section 1a large-file guards.
+          }
+          if (sensMetaReadOk && !confirmed) {
+            let sensTokenSaved = false;
+            try {
+              storeCtx.getStore().setTimedMeta(confirmKey, "1");
+              sensTokenSaved = true;
+            } catch {
+              // Fail-open if 2-strike warn token cannot be persisted; continue to Section 1a.
             }
+            if (sensTokenSaved) {
+              const reason =
+                `[agy-dart sensitive-file] '${filePath}' looks like a sensitive file (${sens.reason}). Avoid pulling raw credentials into LLM context (or use ctx_index which redacts common secrets). Call ${toolName} once more if you intentionally need to inspect it.`;
+              recordInterception({
+                sessionId,
+                agent: agentName,
+                cwd,
+                toolName,
+                path: filePath,
+                size: stat.size,
+                reason,
+                key: "sensitive_file_warn",
+                storeCtx
+              });
+              await touchWatchdogPreTool("deny");
+              return done({ decision: "deny", reason });
+            }
+          } else if (sensMetaReadOk && confirmed && confirmScope.consumeOnAllow) {
+            try {
+              storeCtx.getStore().deleteMeta(confirmKey);
+            } catch {}
           }
         }
 

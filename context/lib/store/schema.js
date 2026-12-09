@@ -92,7 +92,7 @@ export function getDefaultDbPath() {
 export function sanitizeFtsQuery(query) {
   if (!query || typeof query !== "string") return "";
   const cleaned = query.trim().replace(/[\x00-\x1f]/g, " ");
-  const tokens = cleaned.match(/[a-zA-Z0-9_\u0080-\uffff]+/g);
+  const tokens = cleaned.match(/[\p{L}\p{N}_]+/gu);
   if (!tokens || tokens.length === 0) return "";
   return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(" ");
 }
@@ -100,7 +100,8 @@ export function sanitizeFtsQuery(query) {
 /** Sanitize query specifically for trigram index (must have at least 3 characters) */
 export function sanitizeTrigramQuery(query) {
   if (!query || typeof query !== "string") return "";
-  const tokens = query.match(/[a-zA-Z0-9_\u0080-\uffff]{3,}/g);
+  const cleaned = query.trim().replace(/[\x00-\x1f]/g, " ");
+  const tokens = cleaned.match(/[\p{L}\p{N}_]{3,}/gu);
   if (!tokens || tokens.length === 0) return "";
   return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(" ");
 }

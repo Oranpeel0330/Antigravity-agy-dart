@@ -1,10 +1,10 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { getConfigSnapshot, getEffectiveConfig, parseUiLang } from "../config.js";
-import { parseAnnotationArchivedStatus, readConversationParentId } from "../watchdog-lease.js";
 import { normalizeWorktreePathForMatch, worktreeMatchExpr } from "./fts.js";
 import {
   DEFAULT_ACTIVE_CATEGORIES,
@@ -12,6 +12,21 @@ import {
   DEFAULT_EXEMPT_EXTENSIONS,
   FILE_CATEGORIES
 } from "./schema.js";
+
+// Lazy-load summary/annotation parsers ONLY when historical summary sweeps actually run,
+// preserving hook startup isolation so loading store.js never pulls watchdog modules.
+let watchdogSummariesMod = null;
+let watchdogSummariesRequire = null;
+
+function getWatchdogSummariesSync() {
+  if (!watchdogSummariesMod) {
+    if (!watchdogSummariesRequire) {
+      watchdogSummariesRequire = createRequire(import.meta.url);
+    }
+    watchdogSummariesMod = watchdogSummariesRequire("../watchdog-summaries.js");
+  }
+  return watchdogSummariesMod;
+}
 
 const STORE_HEADLESS_FINISH_RE = /\bWhen you are done,\s*call the finish tool with your result\./i;
 const STORE_PRIMARY_HOST_AGENT_RE = /^(?:antigravity|main|default|primary|chat|user|assistant|cascade|coordinator)$/i;
@@ -150,6 +165,7 @@ function readStoreAnnotationArchived(agRoot, cid) {
     const buf = Buffer.allocUnsafe(toRead);
     const bytesRead = fs.readSync(fd, buf, 0, toRead, 0);
     if (bytesRead <= 0) return null;
+    const { parseAnnotationArchivedStatus } = getWatchdogSummariesSync();
     return parseAnnotationArchivedStatus(buf.subarray(0, bytesRead).toString("utf8"));
   } catch {
     return null;
@@ -200,6 +216,7 @@ function querySummaryDbRow(sdb, cid, schemaState = null, { agRoot = "" } = {}) {
   }
   if (lastErr) throw lastErr;
   const annArchived = agRoot ? readStoreAnnotationArchived(agRoot, cid) : null;
+  const { readConversationParentId } = getWatchdogSummariesSync();
   const parentId = readConversationParentId(sdb, cid, row?.parent_conversation_id);
   if (!row && !parentId) {
     if (annArchived === true || (annArchived === null && readStoreFtsArchived(sdb, cid) === true)) {
@@ -1271,7 +1288,7 @@ export class SettingsMaintenanceMethods {
           DELETE FROM outline_cache;
           DELETE FROM ghost_interceptions;
           DELETE FROM session_checkpoints;
-          DELETE FROM meta WHERE key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'compact_anchor_injected:%' OR key LIKE 'read_history:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'conv_ctx_tokens:%' OR key LIKE 'ctx_tx_stat:%' OR key LIKE 'session_workspace:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%' OR key GLOB 'idle_wakeup:*' OR key GLOB 'idle_wakeup_guard:*';
+          DELETE FROM meta WHERE key IN ('fts_dirty', 'last_auto_vacuum_check_ts') OR key LIKE 'large_read_confirm:%' OR key LIKE 'sensitive_read_confirm:%' OR key LIKE 'claude_read_pending:%' OR key LIKE 'cache_alert:%' OR key LIKE 'compact_invalidated:%' OR key LIKE 'compact_anchor_injected:%' OR key LIKE 'read_history:%' OR key LIKE 'conv_turn_seq:%' OR key LIKE 'conv_ctx_tokens:%' OR key LIKE 'ctx_tx_stat:%' OR key LIKE 'session_workspace:%' OR key LIKE 'watchdog_lease:%' OR key LIKE 'memory_distill_fp:%' OR key LIKE 'memory_archived:%' OR key GLOB 'idle_wakeup:*' OR key GLOB 'idle_wakeup_guard:*';
         `);
       });
       this._invalidateExplicitKeepaliveCache();
@@ -1312,6 +1329,11 @@ export class SettingsMaintenanceMethods {
           if (hasChunksTri) {
             this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
           }
+        }
+        if (sourceIds.length > 0 && (hasChunks || hasChunksTri)) {
+          this.db
+            .prepare("INSERT INTO meta(key, value) VALUES ('fts_dirty', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
+            .run();
         }
         this.db.prepare("DELETE FROM sources WHERE created_at >= ? OR created_ts >= ?").run(sinceIso, sinceNum);
         this.db.prepare("DELETE FROM events WHERE created_at >= ?").run(sinceIso);
@@ -1360,8 +1382,15 @@ export class SettingsMaintenanceMethods {
             this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
           }
         }
+        let deletedWtChunks = sourceIds.length > 0 && (hasChunks || hasChunksTri);
         if (hasChunks) {
-          this.db.prepare(`DELETE FROM chunks WHERE ${wtExpr}`).run(normWt);
+          const resWtChunks = this.db.prepare(`DELETE FROM chunks WHERE ${wtExpr}`).run(normWt);
+          if (resWtChunks.changes > 0) deletedWtChunks = true;
+        }
+        if (deletedWtChunks) {
+          this.db
+            .prepare("INSERT INTO meta(key, value) VALUES ('fts_dirty', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
+            .run();
         }
         this.db.prepare(`DELETE FROM sources WHERE ${wtExpr}`).run(normWt);
         this.db.prepare(`DELETE FROM events WHERE ${wtExpr}`).run(normWt);
@@ -1392,12 +1421,15 @@ export class SettingsMaintenanceMethods {
       this._withWriteTx(() => {
         const hasChunks = this._tableExists("chunks");
         const hasChunksTri = this._tableExists("chunks_tri");
+        let deletedSessionChunks = false;
         for (const targetSid of targetIds) {
           if (hasChunks) {
-            this.db.prepare("DELETE FROM chunks WHERE session_id = ?").run(targetSid);
+            const cRes = this.db.prepare("DELETE FROM chunks WHERE session_id = ?").run(targetSid);
+            if (cRes.changes > 0) deletedSessionChunks = true;
           }
           if (hasChunksTri) {
-            this.db.prepare("DELETE FROM chunks_tri WHERE session_id = ?").run(targetSid);
+            const triRes = this.db.prepare("DELETE FROM chunks_tri WHERE session_id = ?").run(targetSid);
+            if (triRes.changes > 0) deletedSessionChunks = true;
           }
           this.db.prepare("DELETE FROM sources WHERE session_id = ?").run(targetSid);
           this.db.prepare("DELETE FROM events WHERE session_id = ?").run(targetSid);
@@ -1436,6 +1468,11 @@ export class SettingsMaintenanceMethods {
               `sensitive_read_confirm:conv:${escSid}:%`,
               `sensitive_read_confirm:sub:${escSid}:%`
             );
+        }
+        if (deletedSessionChunks) {
+          this.db
+            .prepare("INSERT INTO meta(key, value) VALUES ('fts_dirty', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
+            .run();
         }
         const pendingClaudeRows = this.db
           .prepare("SELECT key, value FROM meta WHERE key LIKE 'claude_read_pending:%'")
@@ -1541,6 +1578,11 @@ export class SettingsMaintenanceMethods {
           }
         }
       }
+      if (ok && !busy && isFull) {
+        try {
+          this.db.prepare("DELETE FROM meta WHERE key = 'fts_dirty'").run();
+        } catch {}
+      }
       return {
         ok,
         busy,
@@ -1569,6 +1611,7 @@ export class SettingsMaintenanceMethods {
     const hasExplicitMinBytes = opts.minReclaimableBytes !== undefined;
     const hasExplicitMinPct = opts.minReclaimablePct !== undefined;
     const hasExplicitAbsBytes = opts.absReclaimableBytes !== undefined;
+    const hasExplicitThresholds = hasExplicitMinBytes || hasExplicitMinPct || hasExplicitAbsBytes;
     const minReclaimableBytes = hasExplicitMinBytes ? opts.minReclaimableBytes : 2 * 1024 * 1024;
     const minReclaimablePct = hasExplicitMinPct ? opts.minReclaimablePct : 20;
     const absReclaimableBytes = hasExplicitAbsBytes
@@ -1578,68 +1621,122 @@ export class SettingsMaintenanceMethods {
         : 8 * 1024 * 1024;
     const cooldownMs = opts.cooldownMs !== undefined ? opts.cooldownMs : 24 * 3600 * 1000;
     const force = Boolean(opts.force);
+    const meetsThreshold = (health) =>
+      health.reclaimableBytes >= absReclaimableBytes ||
+      (health.reclaimableBytes >= minReclaimableBytes && health.reclaimablePct >= minReclaimablePct);
+    const buildCooldownResult = (initialHealth) => {
+      let checkpointStatus = "skipped";
+      let afterHealth = initialHealth;
+      if (initialHealth.walSizeBytes >= 1024 * 1024) {
+        const cp = this._runWalTruncateCheckpoint();
+        checkpointStatus = cp.status;
+        afterHealth = this.getStorageHealth();
+      }
+      const bytesBefore = initialHealth.dbSizeBytes + initialHealth.walSizeBytes;
+      const bytesAfter = afterHealth.dbSizeBytes + afterHealth.walSizeBytes;
+      return {
+        ok: true,
+        vacuumed: false,
+        reason: "cooldown",
+        checkpointStatus,
+        bytesBefore,
+        bytesAfter,
+        reclaimedBytes: Math.max(0, bytesBefore - bytesAfter),
+        storageHealth: afterHealth
+      };
+    };
     try {
       this.open();
       const initialHealth = this.getStorageHealth();
       const now = Date.now();
       if (!force && cooldownMs > 0 && initialHealth.lastVacuumTs > 0 && now - initialHealth.lastVacuumTs < cooldownMs) {
-        let checkpointStatus = "skipped";
-        let afterHealth = initialHealth;
-        if (initialHealth.walSizeBytes >= 1024 * 1024) {
-          const cp = this._runWalTruncateCheckpoint();
-          checkpointStatus = cp.status;
-          afterHealth = this.getStorageHealth();
-        }
-        const bytesBefore = initialHealth.dbSizeBytes + initialHealth.walSizeBytes;
-        const bytesAfter = afterHealth.dbSizeBytes + afterHealth.walSizeBytes;
-        return {
-          ok: true,
-          vacuumed: false,
-          reason: "cooldown",
-          checkpointStatus,
-          bytesBefore,
-          bytesAfter,
-          reclaimedBytes: Math.max(0, bytesBefore - bytesAfter),
-          storageHealth: afterHealth
-        };
+        return buildCooldownResult(initialHealth);
       }
-      // Compact FTS5 tombstones into real SQLite freelist pages before checking thresholds / VACUUM
-      const ftsRes = this.optimizeFtsIndexes({ full: true });
-      if (!ftsRes?.ok || ftsRes?.busy) {
-        const errMsg = ftsRes?.error || (ftsRes?.busy ? "database is locked" : "fts_optimize_failed");
-        if (force) {
+
+      const ftsDirty = this.getMeta("fts_dirty", "0") === "1";
+      let before = initialHealth;
+      if (force) {
+        const ftsRes = this.optimizeFtsIndexes({ full: true });
+        if (!ftsRes?.ok || ftsRes?.busy) {
+          const errMsg = ftsRes?.error || (ftsRes?.busy ? "database is locked" : "fts_optimize_failed");
           const ftsErr = new Error(errMsg);
           ftsErr.code = "ERR_SQLITE_ERROR";
           throw ftsErr;
         }
-        return {
-          ok: false,
-          vacuumed: false,
-          reason: ftsRes?.busy ? "busy" : "fts_failed",
-          error: errMsg,
-          checkpointStatus: "skipped",
-          bytesBefore: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
-          bytesAfter: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
-          reclaimedBytes: 0,
-          storageHealth: initialHealth
-        };
-      }
-      const before = this.getStorageHealth();
-      if (!force) {
-        const meetsThreshold =
-          before.reclaimableBytes >= absReclaimableBytes ||
-          (before.reclaimableBytes >= minReclaimableBytes && before.reclaimablePct >= minReclaimablePct);
-        if (!meetsThreshold) {
-          return {
-            ok: true,
-            vacuumed: false,
-            reason: "below_threshold",
-            checkpointStatus: "skipped",
-            bytesBefore: before.dbSizeBytes + before.walSizeBytes,
-            bytesAfter: before.dbSizeBytes + before.walSizeBytes,
-            reclaimedBytes: 0,
-            storageHealth: before
-          };
+        before = this.getStorageHealth();
+      } else {
+        const initialMeets = meetsThreshold(initialHealth);
+        if (!initialMeets) {
+          const lastCheckRaw = this.getMeta("last_auto_vacuum_check_ts", null);
+          const lastCheckTs =
+            lastCheckRaw !== null && Number.isFinite(Number(lastCheckRaw)) && Number(lastCheckRaw) > 0
+              ? Math.floor(Number(lastCheckRaw))
+              : 0;
+          if (!hasExplicitThresholds && cooldownMs > 0 && lastCheckTs > 0 && now - lastCheckTs < cooldownMs) {
+            return buildCooldownResult(initialHealth);
+          }
+
+          const minTargetBytes = Math.min(absReclaimableBytes, minReclaimableBytes);
+          const maxPotentialBytes =
+            Math.max(initialHealth.dbSizeBytes, initialHealth.pageCount * initialHealth.pageSize) +
+            initialHealth.walSizeBytes;
+          if (ftsDirty && maxPotentialBytes >= minTargetBytes) {
+            const ftsRes = this.optimizeFtsIndexes({ full: true });
+            if (!ftsRes?.ok || ftsRes?.busy) {
+              const errMsg = ftsRes?.error || (ftsRes?.busy ? "database is locked" : "fts_optimize_failed");
+              return {
+                ok: false,
+                vacuumed: false,
+                reason: ftsRes?.busy ? "busy" : "fts_failed",
+                error: errMsg,
+                checkpointStatus: "skipped",
+                bytesBefore: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
+                bytesAfter: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
+                reclaimedBytes: 0,
+                storageHealth: initialHealth
+              };
+            }
+            before = this.getStorageHealth();
+          }
+
+          if (!meetsThreshold(before)) {
+            if (!hasExplicitThresholds) {
+              this._runWriteOp(() => {
+                this.db
+                  .prepare(
+                    "INSERT INTO meta(key, value) VALUES ('last_auto_vacuum_check_ts', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+                  )
+                  .run(String(now));
+              }, 1);
+            }
+            return {
+              ok: true,
+              vacuumed: false,
+              reason: "below_threshold",
+              checkpointStatus: "skipped",
+              bytesBefore: before.dbSizeBytes + before.walSizeBytes,
+              bytesAfter: before.dbSizeBytes + before.walSizeBytes,
+              reclaimedBytes: 0,
+              storageHealth: before
+            };
+          }
+        } else if (ftsDirty) {
+          const ftsRes = this.optimizeFtsIndexes({ full: true });
+          if (!ftsRes?.ok || ftsRes?.busy) {
+            const errMsg = ftsRes?.error || (ftsRes?.busy ? "database is locked" : "fts_optimize_failed");
+            return {
+              ok: false,
+              vacuumed: false,
+              reason: ftsRes?.busy ? "busy" : "fts_failed",
+              error: errMsg,
+              checkpointStatus: "skipped",
+              bytesBefore: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
+              bytesAfter: initialHealth.dbSizeBytes + initialHealth.walSizeBytes,
+              reclaimedBytes: 0,
+              storageHealth: initialHealth
+            };
+          }
+          before = this.getStorageHealth();
         }
       }
       const bytesBefore = initialHealth.dbSizeBytes + initialHealth.walSizeBytes;
@@ -4506,6 +4603,11 @@ export class SettingsMaintenanceMethods {
         }
         this.db.prepare(`DELETE FROM sources WHERE id IN (${placeholders})`).run(...batch);
       }
+      if (staleSources.length > 0 && (hasChunks || hasChunksTri)) {
+        this.db
+          .prepare("INSERT INTO meta(key, value) VALUES ('fts_dirty', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
+          .run();
+      }
 
       const evRes = this.db.prepare("DELETE FROM events WHERE created_at < ?").run(cutoffIso);
       const readRes = this.db.prepare("DELETE FROM file_reads WHERE read_ts < ?").run(readsCutoffTs);
@@ -4557,9 +4659,14 @@ export class SettingsMaintenanceMethods {
               delMetaStmt.run(row.key);
               continue;
             }
+            const validIntervalSec =
+              parsedObj.intervalSec !== undefined && parsedObj.intervalSec !== null
+                ? this._normalizeKeepaliveIntervalSec(parsedObj.intervalSec)
+                : null;
             const hasExplicitOverride =
               typeof parsedObj.enabled === "boolean" ||
-              (typeof parsedObj.maxCount === "number" && Number.isFinite(parsedObj.maxCount) && parsedObj.maxCount >= 1);
+              (typeof parsedObj.maxCount === "number" && Number.isFinite(parsedObj.maxCount) && parsedObj.maxCount >= 1) ||
+              validIntervalSec !== null;
             const isStaleKa = entryTs <= 0 || entryTs < (days === 0 ? cutoffTs : leaseCutoffTs);
             if (!hasExplicitOverride) {
               if (isStaleKa) {
@@ -4589,6 +4696,7 @@ export class SettingsMaintenanceMethods {
                     typeof parsedObj.maxCount === "number" && Number.isFinite(parsedObj.maxCount) && parsedObj.maxCount >= 1
                       ? Math.min(20, Math.max(1, Math.floor(parsedObj.maxCount)))
                       : null,
+                  intervalSec: validIntervalSec,
                   usedCount: 0,
                   lastIdleAnchorTs: 0,
                   lastSentTs: 0,
@@ -4744,6 +4852,11 @@ export class SettingsMaintenanceMethods {
               this.db.prepare(`DELETE FROM chunks_tri WHERE source_id IN (${placeholders})`).run(...batch);
             }
             this.db.prepare(`DELETE FROM sources WHERE id IN (${placeholders})`).run(...batch);
+          }
+          if (hasChunks || hasChunksTri) {
+            this.db
+              .prepare("INSERT INTO meta(key, value) VALUES ('fts_dirty', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
+              .run();
           }
         });
       };

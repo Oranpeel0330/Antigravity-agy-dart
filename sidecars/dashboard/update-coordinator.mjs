@@ -66,12 +66,17 @@ export function createUpdateCoordinator({
 
   function getDefaultPluginUpdater() {
     if (!_defaultPluginUpdater) {
-      _defaultPluginUpdater = createPluginUpdater({
+      const baseUpdater = createPluginUpdater({
         sidecarDirectory,
         checkVersion: getDefaultVersionChecker(),
         defaultSource: "auto",
         getDefaultLang: resolveDefaultUpdateLang
       });
+      _defaultPluginUpdater = (version, opts) =>
+        baseUpdater(version, {
+          ...(opts && typeof opts === "object" ? opts : {}),
+          requireVerifiedAsset: true
+        });
     }
     return _defaultPluginUpdater;
   }

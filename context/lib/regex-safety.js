@@ -630,24 +630,34 @@ export function isSafeRegex(source, flags = "i") {
   const MAX_NONDET_CHOICE_BITS = 12;
   let nonDetChoiceBits = 0;
   let unanchoredVarRepeatCharged = false;
+  let unanchoredFixedOverlapCharged = false;
   let anchoredOverlapPenaltyCharged = false;
   let barrierBypassCount = 0;
-  // Track optional / ambiguous choices seen before a later overlapping variable repeat
-  // so patterns like `a?a?a?a?a+!` or `(?:a|)a?a?a?a+!` cannot bypass overlap penalties.
+  // Track optional / ambiguous choices seen before a later overlapping variable or fixed repeat
+  // so patterns like `a?a?a?a?a+!` or `a?a?...a{12}!` cannot bypass overlap penalties.
   let preOptionalChoices = [];
   // Allow at most one start-anchored non-dotAll `\s+.*` / `\s+.+` idiom per branch (e.g. `^\s*(?:FAIL|PASS)\s+.*\(12ms\)$`),
   // never unanchored (which is O(N^3)), never multiline/dotAll, and never inside lookarounds or repeating groups.
   let spaceWildcardUsed = false;
 
   const clonePreOpt = (list) =>
-    list.map((e) => ({ cs: csClone(e.cs), bits: e.bits, unanchored: e.unanchored, upgraded: e.upgraded }));
+    list.map((e) => ({
+      cs: csClone(e.cs),
+      bits: e.bits,
+      unanchored: e.unanchored,
+      upgraded: e.upgraded,
+      overlapCount: e.overlapCount || 0
+    }));
 
   const mergePreOptionalInto = (target, src) => {
     for (const item of src) {
-      const dup = target.some(
+      const dup = target.find(
         (t) => t.bits === item.bits && t.unanchored === item.unanchored && csEquals(t.cs, item.cs)
       );
-      if (dup) continue;
+      if (dup) {
+        dup.overlapCount = Math.max(dup.overlapCount || 0, item.overlapCount || 0);
+        continue;
+      }
       if (target.length >= 16) {
         // Never drop budget tracking past cap: conservatively fold into last bucket
         const last = target[target.length - 1];
@@ -655,8 +665,15 @@ export function isSafeRegex(source, flags = "i") {
         last.bits = Math.min(MAX_NONDET_CHOICE_BITS, last.bits + item.bits);
         last.unanchored = last.unanchored || item.unanchored;
         last.upgraded = false;
+        last.overlapCount = Math.max(last.overlapCount || 0, item.overlapCount || 0);
       } else {
-        target.push({ cs: csClone(item.cs), bits: item.bits, unanchored: item.unanchored, upgraded: false });
+        target.push({
+          cs: csClone(item.cs),
+          bits: item.bits,
+          unanchored: item.unanchored,
+          upgraded: false,
+          overlapCount: item.overlapCount || 0
+        });
       }
     }
   };
@@ -699,6 +716,8 @@ export function isSafeRegex(source, flags = "i") {
     branchMaxNonDetBits: nonDetChoiceBits,
     incomingUnanchoredCharged: unanchoredVarRepeatCharged,
     branchAnyUnanchoredCharged: unanchoredVarRepeatCharged,
+    incomingUnanchoredFixedOverlapCharged: unanchoredFixedOverlapCharged,
+    branchAnyUnanchoredFixedOverlapCharged: unanchoredFixedOverlapCharged,
     incomingAnchoredOverlapCharged: anchoredOverlapPenaltyCharged,
     branchAnyAnchoredOverlapCharged: anchoredOverlapPenaltyCharged,
     incomingBarrierBypass: barrierBypassCount,
@@ -726,7 +745,39 @@ export function isSafeRegex(source, flags = "i") {
       last.upgraded = false;
       return;
     }
-    preOptionalChoices.push({ cs: csClone(cs), bits, unanchored, upgraded: false });
+    preOptionalChoices.push({ cs: csClone(cs), bits, unanchored, upgraded: false, overlapCount: 0 });
+  };
+
+  const chargeFixedOverlapInteraction = (targetCs, repeatCount, isAnchored) => {
+    if (!targetCs || csIsEmpty(targetCs) || preOptionalChoices.length === 0 || repeatCount <= 0) {
+      return true;
+    }
+    if (!isAnchored) {
+      let anyUnanchoredOverlap = false;
+      for (const entry of preOptionalChoices) {
+        if (!entry.unanchored || !csOverlaps(entry.cs, targetCs)) continue;
+        anyUnanchoredOverlap = true;
+        entry.overlapCount = (entry.overlapCount || 0) + repeatCount;
+        if (!entry.upgraded && entry.overlapCount >= 2) {
+          entry.upgraded = true;
+          if (!consumeNonDetBits(entry.bits)) return false;
+        }
+      }
+      if (anyUnanchoredOverlap && repeatCount >= 2 && !unanchoredFixedOverlapCharged) {
+        unanchoredFixedOverlapCharged = true;
+        const bonus = Math.min(4, Math.ceil(Math.log2(repeatCount)));
+        if (!consumeNonDetBits(bonus)) return false;
+      }
+    } else if (repeatCount >= 2 && !spaceWildcardUsed && !anchoredOverlapPenaltyCharged) {
+      for (const entry of preOptionalChoices) {
+        if (csOverlaps(entry.cs, targetCs)) {
+          anchoredOverlapPenaltyCharged = true;
+          if (!consumeNonDetBits(4)) return false;
+          break;
+        }
+      }
+    }
+    return true;
   };
 
   const chargeVarRepeatInteraction = (repeatCs, isAnchored) => {
@@ -772,8 +823,17 @@ export function isSafeRegex(source, flags = "i") {
         const mult = barrierBypassCount >= 3 && prevOverlapsCs(activePrev, choiceCs) ? 3 : 2;
         return consumeNonDetBits(baseBits * mult);
       }
+      let overlappingOptBits = 0;
+      if (choiceCs && !csIsEmpty(choiceCs)) {
+        for (const entry of preOptionalChoices) {
+          if (entry.unanchored && csOverlaps(entry.cs, choiceCs)) {
+            overlappingOptBits += entry.bits;
+          }
+        }
+      }
       recordPreOptionalChoice(choiceCs, baseBits, true);
-      return consumeNonDetBits(baseBits);
+      const effectiveBits = overlappingOptBits >= 6 ? baseBits * 2 : baseBits;
+      return consumeNonDetBits(effectiveBits);
     }
     if (spaceWildcardUsed && prevOverlapsCs(activePrev, choiceCs)) {
       return consumeNonDetBits(baseBits * 2);
@@ -847,12 +907,15 @@ export function isSafeRegex(source, flags = "i") {
           : unionPrevLists(retained, nextList);
         if (!q.minZero) top.curEmpty = false;
       } else if (!q.minZero) {
+        const repeatCount = Number.isFinite(q.min) && q.min > 0 ? q.min : 1;
+        if (!chargeFixedOverlapInteraction(atomCs, repeatCount, top.curAnchoredStart)) return false;
         top.curPrev = filterOverlappingPrev(top.curPrev, atomCs);
         top.curEmpty = false;
       } else if (!chargeOptionalChoice(atomCs, 1, top.curPrev, top.curAnchoredStart)) {
         return false;
       }
     } else {
+      if (!chargeFixedOverlapInteraction(atomCs, 1, top.curAnchoredStart)) return false;
       top.curPrev = filterOverlappingPrev(top.curPrev, atomCs);
       top.curEmpty = false;
     }
@@ -956,12 +1019,15 @@ export function isSafeRegex(source, flags = "i") {
       // Record branch maxima and reset per-branch budgets back to frame entry for the next alternative
       top.branchMaxNonDetBits = Math.max(top.branchMaxNonDetBits, nonDetChoiceBits);
       top.branchAnyUnanchoredCharged = top.branchAnyUnanchoredCharged || unanchoredVarRepeatCharged;
+      top.branchAnyUnanchoredFixedOverlapCharged =
+        top.branchAnyUnanchoredFixedOverlapCharged || unanchoredFixedOverlapCharged;
       top.branchAnyAnchoredOverlapCharged = top.branchAnyAnchoredOverlapCharged || anchoredOverlapPenaltyCharged;
       top.branchMaxBarrierBypass = Math.max(top.branchMaxBarrierBypass, barrierBypassCount);
       top.branchAnySpaceWildcard = top.branchAnySpaceWildcard || spaceWildcardUsed;
       mergePreOptionalInto(top.branchMergedPreOptionalChoices, preOptionalChoices);
       nonDetChoiceBits = top.incomingNonDetBits;
       unanchoredVarRepeatCharged = top.incomingUnanchoredCharged;
+      unanchoredFixedOverlapCharged = top.incomingUnanchoredFixedOverlapCharged;
       anchoredOverlapPenaltyCharged = top.incomingAnchoredOverlapCharged;
       barrierBypassCount = top.incomingBarrierBypass;
       spaceWildcardUsed = top.incomingSpaceWildcard;
@@ -982,6 +1048,8 @@ export function isSafeRegex(source, flags = "i") {
       if (frame.hasAlternation) {
         nonDetChoiceBits = Math.max(frame.branchMaxNonDetBits, nonDetChoiceBits);
         unanchoredVarRepeatCharged = frame.branchAnyUnanchoredCharged || unanchoredVarRepeatCharged;
+        unanchoredFixedOverlapCharged =
+          frame.branchAnyUnanchoredFixedOverlapCharged || unanchoredFixedOverlapCharged;
         anchoredOverlapPenaltyCharged = frame.branchAnyAnchoredOverlapCharged || anchoredOverlapPenaltyCharged;
         barrierBypassCount = Math.max(frame.branchMaxBarrierBypass, barrierBypassCount);
         spaceWildcardUsed = frame.branchAnySpaceWildcard || spaceWildcardUsed;
@@ -1114,6 +1182,12 @@ export function isSafeRegex(source, flags = "i") {
             if (!chargeOptionalChoice(optGroupCs, 1, frame.incomingPrev, parent.curAnchoredStart)) return false;
             mergedPrev = unionPrevLists(mergedPrev, frame.incomingPrev);
           } else {
+            if (q && q.isRepeating && frame.hasAtoms) {
+              const groupRepeatCount = Number.isFinite(q.min) && q.min > 0 ? q.min : 2;
+              if (!chargeFixedOverlapInteraction(frame.allChars, groupRepeatCount, parent.curAnchoredStart)) {
+                return false;
+              }
+            }
             if (frame.allBranchesAnchored) {
               parent.curAnchoredStart = true;
             }

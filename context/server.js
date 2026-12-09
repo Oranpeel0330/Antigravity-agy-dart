@@ -6,8 +6,11 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import { enableVersionedCompileCache } from "../hooks/compile-cache.mjs";
+import { enableVersionedCompileCache, suppressSqliteExperimentalWarning } from "../hooks/compile-cache.mjs";
 
+try {
+  suppressSqliteExperimentalWarning();
+} catch {}
 try {
   enableVersionedCompileCache();
 } catch {}
@@ -17,6 +20,7 @@ const [
   { ContextModeStore },
   { createTools, enforceToolCallWireBudget, normalizeSessionId },
   { getEffectiveConfig },
+  { isSecretRedactionEnabled, redactSecrets },
   {
     FULL_SERVER_INSTRUCTIONS,
     RAW_CONTEXT_TOOL_DEFINITIONS,
@@ -29,6 +33,7 @@ const [
   import("./lib/store.js"),
   import("./lib/tools.js"),
   import("./lib/config.js"),
+  import("./lib/security.js"),
   import("./lib/mcp-rich-schemas.js"),
   import("./lib/workspace-infer.js").catch(() => ({}))
 ]);
@@ -834,11 +839,15 @@ rl.on("line", async (line) => {
             formatToolCallResponse(toolName, result, { uiSupported: clientSupportsMcpUi })
           );
         } catch (toolErr) {
+          const rawErrMsg = toolErr?.message || String(toolErr);
+          const safeErrMsg = isSecretRedactionEnabled()
+            ? redactSecrets(rawErrMsg, { enabled: true }).text
+            : rawErrMsg;
           sendToolCallResponse(id, {
             content: [
               {
                 type: "text",
-                text: `Tool error (${toolName}): ${toolErr.message || String(toolErr)}`
+                text: `Tool error (${toolName}): ${safeErrMsg}`
               }
             ],
             isError: true
@@ -853,7 +862,11 @@ rl.on("line", async (line) => {
       }
     }
   } catch (handlerErr) {
-    sendError(id, -32603, "Internal server error", String(handlerErr));
+    const rawHandlerErr = String(handlerErr);
+    const safeHandlerErr = isSecretRedactionEnabled()
+      ? redactSecrets(rawHandlerErr, { enabled: true }).text
+      : rawHandlerErr;
+    sendError(id, -32603, "Internal server error", safeHandlerErr);
   } finally {
     inFlightCalls = Math.max(0, inFlightCalls - 1);
     maybeCloseStoreOnDrain();

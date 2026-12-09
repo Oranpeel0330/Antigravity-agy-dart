@@ -7,6 +7,7 @@
 import { DEFAULT_CACHE_TTL_SEC } from "./profiles.js";
 
 const EMPIRICAL_TTL_TRIGGER_RATIO = 1.1;
+const EXTENDED_1H_SINGLE_SAMPLE_MIN_SEC = 480;
 export const TTL_CALIBRATION_MAX_AGE_MS = 14 * 24 * 3600 * 1000;
 const TTL_CALIBRATION_RECENT_MS = 7 * 24 * 3600 * 1000;
 export const TTL_WARM_SAMPLE_MIN_SEC = 180;
@@ -475,15 +476,35 @@ export function estimateCalibratedTtl(
 
   const L = computeWarmLowerBound(allWarm);
   const U = computeColdUpperBound(coldAboveFloor);
+  const triggerThresholdSec = profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO;
+  const distinctWarmConvs = new Set(
+    allWarm
+      .filter((s) => s.gapSec > triggerThresholdSec && s.conv)
+      .map((s) => s.conv)
+  ).size;
+  const extended1hQualified =
+    isExtended1h &&
+    L !== null &&
+    L > triggerThresholdSec &&
+    (L > EXTENDED_1H_SINGLE_SAMPLE_MIN_SEC || distinctWarmConvs >= 2);
 
-  if (isExtended1h && L !== null && L > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO) {
+  if (extended1hQualified) {
     const distinctColdShort = new Set(
       coldAboveFloor.filter((c) => c.gapSec < 3600 && c.conv).map((c) => c.conv)
     );
     if (U === null || distinctColdShort.size < 2) {
       const est = L <= 3600 ? 3600 : ceilTo60(L);
       const sessL = computeWarmLowerBound(sessWarm);
-      const origin = hasHistoryData && !(sessL !== null && sessL > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO && histWarm.length === 0)
+      const sessDistinctWarmConvs = new Set(
+        sessWarm
+          .filter((s) => s.gapSec > triggerThresholdSec && s.conv)
+          .map((s) => s.conv)
+      ).size;
+      const sessionTriggered1h =
+        sessL !== null &&
+        sessL > triggerThresholdSec &&
+        (sessL > EXTENDED_1H_SINGLE_SAMPLE_MIN_SEC || sessDistinctWarmConvs >= 2);
+      const origin = hasHistoryData && !(sessionTriggered1h && histWarm.length === 0)
         ? (histWarm.length > 0 ? "history" : "session")
         : "session";
       return {
@@ -508,7 +529,7 @@ export function estimateCalibratedTtl(
 
   if (L !== null && U !== null) {
     if (L < U) {
-      if (L > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO) {
+      if (L > triggerThresholdSec && (!isExtended1h || extended1hQualified)) {
         const floorL = Math.max(profileTtl, roundTo60(L));
         const rawTarget = roundTo60(L + 0.35 * (U - L));
         estimated = clampNum(rawTarget, L, Math.max(L, U - 60));
@@ -544,7 +565,7 @@ export function estimateCalibratedTtl(
       }
 
       if (lRec !== null && uRec !== null && lRec < uRec) {
-        if (lRec > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO) {
+        if (lRec > triggerThresholdSec && (!isExtended1h || extended1hQualified)) {
           const floorRec = Math.max(profileTtl, roundTo60(lRec));
           const rawTarget = roundTo60(lRec + 0.35 * (uRec - lRec));
           estimated = clampNum(rawTarget, floorRec, Math.max(floorRec, uRec - 60));
@@ -557,11 +578,12 @@ export function estimateCalibratedTtl(
         const capU = uRec ?? U;
         const effectiveWarmBound = lRec !== null ? lRec : lRec7d;
         const hasDownwardConvergence =
-          lRec7d !== null && lRec7d > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO && capU < lRec7d;
+          lRec7d !== null && lRec7d > triggerThresholdSec && capU < lRec7d;
         if (
-          L > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO &&
+          L > triggerThresholdSec &&
+          (!isExtended1h || extended1hQualified) &&
           effectiveWarmBound !== null &&
-          effectiveWarmBound > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO &&
+          effectiveWarmBound > triggerThresholdSec &&
           capU > profileTtl &&
           (lRec !== null || hasDownwardConvergence)
         ) {
@@ -592,7 +614,7 @@ export function estimateCalibratedTtl(
       }
     }
   } else if (L !== null) {
-    if (L > profileTtl * EMPIRICAL_TTL_TRIGGER_RATIO) {
+    if (L > triggerThresholdSec && (!isExtended1h || extended1hQualified)) {
       const roundedFloor = ceilTo60(L);
       estimated = isExtended1h ? (L <= 3600 ? 3600 : roundedFloor) : Math.min(TTL_IMPLICIT_MAX_CAP_SEC, roundedFloor);
       confidence = allWarm.length >= 3 ? "high" : "medium";

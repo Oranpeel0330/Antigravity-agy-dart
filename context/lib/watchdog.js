@@ -181,6 +181,7 @@ export const DEFAULT_PENDING_JUMP_TTL_MS = 20_000;
 export const DEFAULT_TICK_COALESCE_MS = 1500;
 
 export const DEFAULT_STALE_LEASE_MS = 2 * 60 * 60 * 1000; // 2 hours
+export const MAX_ARCHIVED_DISTILLED_ENTRIES = 2048;
 
 const RESERVED_CHECKPOINT_SESSION_IDS = new Set([
   "default",
@@ -2231,9 +2232,31 @@ export class WatchdogMonitor {
     return false;
   }
 
+  _rememberArchivedDistilled(conversationId) {
+    if (!conversationId) return;
+    if (this._archivedDistilled.has(conversationId)) {
+      this._archivedDistilled.delete(conversationId);
+    } else {
+      const cap =
+        Number.isFinite(Number(this._maxArchivedDistilled)) && Number(this._maxArchivedDistilled) >= 1
+          ? Math.floor(Number(this._maxArchivedDistilled))
+          : MAX_ARCHIVED_DISTILLED_ENTRIES;
+      while (this._archivedDistilled.size >= cap) {
+        const oldest = this._archivedDistilled.values().next().value;
+        if (oldest === undefined) break;
+        this._archivedDistilled.delete(oldest);
+      }
+    }
+    this._archivedDistilled.add(conversationId);
+  }
+
   _maybeDistillArchivedConversation(store, conversationId, leaseInput = null, { summary = null } = {}) {
     if (!store || !conversationId) return;
-    if (this._archivedDistilled.has(conversationId)) return;
+    if (this._archivedDistilled.has(conversationId)) {
+      this._archivedDistilled.delete(conversationId);
+      this._archivedDistilled.add(conversationId);
+      return;
+    }
     const cfg = this.getConfig() || {};
     if (!cfg.memoryBank || cfg.memoryAutoDistill === false) return;
     const metaKey = `memory_archived:${conversationId}`;
@@ -2245,13 +2268,13 @@ export class WatchdogMonitor {
             ? store.getMeta(metaKey, "")
             : "";
       if (seen) {
-        this._archivedDistilled.add(conversationId);
+        this._rememberArchivedDistilled(conversationId);
         return;
       }
     } catch {}
 
     const markArchivedDistilled = (persistToStore = true) => {
-      this._archivedDistilled.add(conversationId);
+      this._rememberArchivedDistilled(conversationId);
       if (!persistToStore) return;
       try {
         if (typeof store.setTimedMeta === "function") store.setTimedMeta(metaKey, "1");
@@ -4658,10 +4681,14 @@ export class WatchdogMonitor {
         uiLang,
         sleepJumpMs
       });
+      let finalEvaluated = evaluated;
       if (updatedLeasesById.size > 0) {
         for (const [cid, enriched] of updatedLeasesById.entries()) {
           this._lastEvaluated.set(cid, this._buildIdleEvaluation(enriched, nowWallMs));
         }
+        finalEvaluated = leases
+          .map((l) => this._lastEvaluated.get(l.conversationId))
+          .filter(Boolean);
       }
       this._evaluateIdleTtlNotifications(store, leases, {
         nowWallMs,
@@ -4707,7 +4734,7 @@ export class WatchdogMonitor {
         uiLang,
         uiLangSource: langInfo.source,
         serverNowMs: nowWallMs,
-        evaluated
+        evaluated: finalEvaluated
       };
     }
 
@@ -4811,10 +4838,6 @@ export class WatchdogMonitor {
       );
     }
 
-    const evaluated = leases
-      .map((l) => evaluatedById.get(l.conversationId))
-      .filter(Boolean);
-
     for (const id of this._convState.keys()) {
       if (!seenIds.has(id)) this._convState.delete(id);
     }
@@ -4874,6 +4897,10 @@ export class WatchdogMonitor {
       uiLang,
       sleepJumpMs
     });
+
+    const evaluated = leases
+      .map((l) => evaluatedById.get(l.conversationId))
+      .filter(Boolean);
 
     this._lastEvaluated.clear();
     for (const item of evaluated) {
@@ -6419,14 +6446,20 @@ export class WatchdogMonitor {
     return { ok: true, conversationId: safeId, snoozedUntilTs: updated?.ackedUntilTs || 0 };
   }
 
-  markIdle(conversationId, reason = "user_marked_idle") {
+  markIdle(conversationId, reason = "user_marked_idle", { expectedUpdatedTs, expectedPhase } = {}) {
     const store = this.getStore?.();
     const safeId = sanitizeConversationId(conversationId);
     if (!store || !safeId) return { ok: false, error: "Valid conversationId is required" };
     const lease = readWatchdogLease(store, safeId);
     if (!lease) return { ok: true, conversationId: safeId, phase: WATCHDOG_PHASES.IDLE };
     const now = this.nowFn();
-    writeWatchdogLease(store, {
+    const casUpdatedTs =
+      expectedUpdatedTs !== undefined && Number.isFinite(Number(expectedUpdatedTs))
+        ? Number(expectedUpdatedTs)
+        : lease.updatedTs;
+    const casPhase =
+      typeof expectedPhase === "string" && expectedPhase ? expectedPhase : lease.phase;
+    const cas = writeWatchdogLeaseIfUnchanged(store, casUpdatedTs, casPhase, {
       ...lease,
       phase: WATCHDOG_PHASES.IDLE,
       subphase: "user_cleared",
@@ -6444,6 +6477,26 @@ export class WatchdogMonitor {
       hookEvent: "UserAck",
       ackedUntilTs: 0
     });
+    if (!cas?.written) {
+      if (!cas?.current) {
+        const st = this._convState.get(safeId);
+        if (st) {
+          st.rescueBriefKey = "";
+          st.rescueBrief = null;
+          st.sleepGraceMs = 0;
+          st.lastTranscriptGrowthTs = 0;
+        }
+        this.tick();
+        return { ok: true, conversationId: safeId, phase: WATCHDOG_PHASES.IDLE };
+      }
+      this.tick();
+      return {
+        ok: false,
+        error: "Watchdog lease changed concurrently; retry clear",
+        conversationId: safeId,
+        phase: cas.current.phase
+      };
+    }
     const st = this._convState.get(safeId);
     if (st) {
       st.rescueBriefKey = "";

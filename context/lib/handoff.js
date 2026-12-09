@@ -1185,12 +1185,38 @@ function splitMaskedLineSentences(maskedLine) {
   return out;
 }
 
-function expandFileGrant(sentence) {
-  const parts = sentence.match(/^((?:现在)?(?:允许|可以)(?:修改|编辑|读取|查看)\s*|you (?:may|can) (?:edit|modify|read|view)\s+)(.+)$/i);
+function expandFileDecision(sentence, { allowGrants = true } = {}) {
+  const scopePrefix = "(?:(?:这次交接|这次|此次|本次|本轮|这一轮|这轮)(?:先)?[，,：:\\s]*|(?:for|in) (?:this|the current) (?:round|turn|task)[,:]?\\s+)?";
+  const banRe = new RegExp(
+    `^(${scopePrefix}(?:(?:现在|请)?(?:禁止|严禁|不要|不得|切勿|不能|不再允许|不允许|不可以|不可)(?:再)?(?:编辑|修改|改动|改|动|读取|查看)\\s*|(?:(?:please|now)\\s+)?(?:you )?(?:do not|don't|never|must not|may no longer|are no longer authorized to|are not allowed to) (?:edit|modify|touch|read|view)\\s+|(?:I (?:now )?)?(?:revoke|withdraw|rescind) (?:your |the )?(?:permission|authorization) to (?:edit|modify|read|view)\\s+))(.+)$`,
+    "i"
+  );
+  const grantRe = new RegExp(
+    `^(${scopePrefix}(?:(?:现在|现已)?(?:允许|可以)(?:编辑|修改|改动|改|读取|查看)\\s*|(?:you (?:may|can) (?:now )?|you are (?:now )?(?:allowed|authorized) to )(?:edit|modify|read|view)\\s+))(.+)$`,
+    "i"
+  );
+  const parts = sentence.match(banRe) || (allowGrants ? sentence.match(grantRe) : null);
   if (!parts) return [sentence];
-  const targets = parts[2].split(/\s+(?:and|和|与)\s+|\s*、\s*/i);
-  if (targets.length < 2 || targets.some(p => !/^[\p{L}\p{M}\p{N}_.+@/\\\[\]-]+$/u.test(p) || !explicitFileDecision(parts[1] + p)?.file)) return [sentence];
+  const rest = normalizeConstraintDedupKey(parts[2]);
+  const targets = rest.split(/(?:\s*,\s*(?:and|or)\s+|\s+(?:and|or|和|与|及)\s+|\s*[、,]\s*)/i).map(t => t.trim()).filter(Boolean);
+  const isTargetToken = p => /^`[^`\r\n]+`$|^"[^"\r\n]+"$|^'[^'\r\n]+'$|^[\p{L}\p{M}\p{N}_.+@/\\\[\]-]+$/u.test(p);
+  if (targets.length < 2 || targets.some(p => !isTargetToken(p) || !explicitFileDecision(parts[1] + p)?.file)) return [sentence];
   return targets.map(p => parts[1] + p);
+}
+
+function normalizeDecisionFilePath(rawFile) {
+  let p = process.platform === "win32" ? rawFile.replace(/\\/g, "/") : rawFile;
+  p = p.replace(/\/{2,}/g, "/");
+  p = p.replace(/\/(?:\.\/)+/g, "/");
+  p = p.replace(/^(?:\.\/)+/, "");
+  return p;
+}
+
+function isReportedStatementHeader(trimmed) {
+  if (/^(?:(?:正如|就像|如|按|照)?我(?:们)?(?:刚才|刚刚|之前|此前|前面|先前|上面|已经|曾)?(?:所)?(?:说过|曾说|说道|写道|说)|(?:(?:as|like)\s+)?(?:i|we)(?:\s+(?:already|previously|earlier|just|have|had))?\s+(?:said|say|wrote|stated|state))\s*[:：]/i.test(trimmed)) {
+    return false;
+  }
+  return /^(?:(?:示例|举例|原文|引用|转述|会议纪要|文档(?:记载|写道)|[^。！？：:\n]{1,40}(?:曾说|说道|写道|说))|(?:example|quotation|quote|meeting notes|[^.!?:\n]{1,60}\b(?:said|says?|wrote)|(?:the\s+|this\s+|that\s+|a\s+|an\s+|our\s+|their\s+|his\s+|her\s+)?(?:doc(?:ument)?s?|spec(?:ification)?s?|polic(?:y|ies)|reports?|notes?|memos?|emails?|mail|messages?|comments?|tickets?|issues?|prs?|rfcs?|manuals?|guides?|readmes?|wikis?|articles?|posts?|minutes|guidelines?|logs?|records?|contracts?|teammates?|colleagues?|managers?|reviewers?|clients?|customers?|authors?|he|she|it|they|someone|somebody)\s+states?))\s*[:：]/i.test(trimmed);
 }
 
 function extractCandidatesFromRawText(rawText) {
@@ -1209,6 +1235,15 @@ function extractCandidatesFromRawText(rawText) {
   let inConstraintList = false;
   let inReportedBlock = false;
 
+  const shouldCollectDecision = (decision, triggerText) => {
+    if (!decision) return false;
+    if (decision.kind === "grant") return allowEditGrants;
+    if (decision.kind === "release-condition") {
+      return allowEditGrants || /禁止|不得|不能|must not|do not|don't|until/i.test(triggerText);
+    }
+    return true;
+  };
+
   const collectProhibitionSentences = (lineText, precomputedMask = null) => {
     const q = precomputedMask || maskQuotedSpansForLine(lineText);
     const maskedSentences = splitMaskedLineSentences(q.masked);
@@ -1217,14 +1252,10 @@ function extractCandidatesFromRawText(rawText) {
       if (!triggerSeg || isPureQuestionText(triggerSeg)) continue;
       const originalSeg = q.toOriginalText(maskedSeg).trim();
       if (!originalSeg) continue;
-      if (allowEditGrants) {
-        const grants = expandFileGrant(originalSeg);
-        if (grants.length > 1) { tier1Prohibitions.push(...grants); continue; }
-      }
+      const expanded = expandFileDecision(originalSeg, { allowGrants: allowEditGrants });
+      if (expanded.length > 1) { tier1Prohibitions.push(...expanded); continue; }
       const decision = classifyRecoveryInstruction(originalSeg);
-      if (hasExplicitProhibition(triggerSeg, originalSeg) || (decision && allowEditGrants) ||
-          (decision?.kind === "release-condition" && /禁止|不得|不能|must not|do not|don't|until/i.test(triggerSeg)) ||
-          decision?.kind === "restriction" || decision?.kind === "scope-condition") {
+      if (hasExplicitProhibition(triggerSeg, originalSeg) || shouldCollectDecision(decision, triggerSeg)) {
         tier1Prohibitions.push(originalSeg);
       }
     }
@@ -1246,7 +1277,7 @@ function extractCandidatesFromRawText(rawText) {
     }
     // A quoted policy or another person's statement may itself contain perfectly
     // formed commands. Attribute the paragraph to its speaker, not to the user.
-    const reportHeader = /^(?:(?:示例|举例|原文|引用|转述|会议纪要|文档(?:记载|写道)|[^。！？：:\n]{1,40}(?:曾说|说道|写道|说))|(?:example|quotation|quote|meeting notes|[^.!?:\n]{1,60}\b(?:said|says?|wrote|states?)))\s*[:：]/i.test(trimmed);
+    const reportHeader = isReportedStatementHeader(trimmed);
     if (reportHeader) {
       inReportedBlock = true;
       inConstraintList = false;
@@ -1280,10 +1311,10 @@ function extractCandidatesFromRawText(rawText) {
           }
           continue;
         }
-        const grants = allowEditGrants ? expandFileGrant(itemBody) : [itemBody];
-        if (grants.length > 1) {
-          tier1Prohibitions.push(...grants);
-        } else if (hasExplicitProhibition(triggerBody, itemBody) || (allowEditGrants && classifyRecoveryInstruction(itemBody))) {
+        const expanded = expandFileDecision(itemBody, { allowGrants: allowEditGrants });
+        if (expanded.length > 1) {
+          tier1Prohibitions.push(...expanded);
+        } else if (hasExplicitProhibition(triggerBody, itemBody) || shouldCollectDecision(classifyRecoveryInstruction(itemBody), triggerBody)) {
           tier1Prohibitions.push(itemBody);
         } else {
           tier2ListItems.push(itemBody);
@@ -1326,7 +1357,7 @@ function explicitFileDecision(text) {
   if (!clean || clean.length > 4608 || /[\r\n?？]/u.test(text) || /(?:吗|么|呢)$/u.test(clean)) return null;
   const grant = /^(?:现在|现已)?(?:允许|可以)(?:编辑|修改|改动|改|读取|查看)\s*|^(?:you (?:may|can) (?:now )?|you are (?:now )?(?:allowed|authorized) to )(?:edit|modify|read|view)\s+/i;
   const only = /^(?:(?:只|仅)(?:允许|可以|能|可)?(?:编辑|修改|改动|改)\s*|(?:you (?:may|can) )?(?:only (?:edit|modify)|(?:edit|modify) only)\s+)/i;
-  const ban = /^(?:现在|请)?(?:禁止|严禁|不要|不得|切勿|不能|不再允许|不允许|不可以|不可)(?:再)?(?:编辑|修改|改动|改|读取|查看)\s*|^(?:you )?(?:do not|don't|never|must not|may no longer|are no longer authorized to|are not allowed to) (?:edit|modify|read|view)\s+/i;
+  const ban = /^(?:现在|请)?(?:禁止|严禁|不要|不得|切勿|不能|不再允许|不允许|不可以|不可)(?:再)?(?:编辑|修改|改动|改|动|读取|查看)\s*|^(?:(?:please|now)\s+)?(?:you )?(?:do not|don't|never|must not|may no longer|are no longer authorized to|are not allowed to) (?:edit|modify|touch|read|view)\s+/i;
   const zhWithdraw = clean.match(/^(?:我(?:现在|已)?|现在)?(?:撤销|撤回|收回|取消)(?:你)?(?:对)?\s*(.+?)\s*的(编辑|修改|读取|查看|读|写)(?:权限|许可|授权)$/u) ||
     clean.match(/^(.+?)\s*的(编辑|修改|读取|查看|读|写)(?:权限|许可|授权)(?:现已|已|已经)(?:撤销|撤回|收回|取消)$/u);
   const enWithdraw = clean.match(/^(?:I (?:now )?)?(?:revoke|withdraw|rescind) (?:your |the )?(?:permission|authorization) to (edit|modify|read|view) (.+)$/i) ||
@@ -1348,10 +1379,11 @@ function explicitFileDecision(text) {
   }
   if (!file || file.length > 4096 || (!quoted && /\s/.test(file)) ||
       !/^(?:[A-Za-z]:[\\/]|~[\\/])?[\p{L}\p{M}\p{N}_.+@ /\\\[\]-]+$/u.test(file)) return null;
-  const name = file.split(/[\\/]/).at(-1);
-  if (!name || name === "." || name === ".." ||
-      (!/[.]/.test(name) && !/[\\/]/.test(file) && !/^(?:Dockerfile|Makefile|LICENSE|README|Gemfile|Rakefile|Procfile)$/i.test(name))) return null;
-  return { kind, action, file: process.platform === "win32" ? file.replace(/\\/g, "/").replace(/^\.\//, "") : file.replace(/^\.\//, ""), grant: permitted, exclusive };
+  const normalizedFile = normalizeDecisionFilePath(file);
+  const name = normalizedFile.split(/[\\/]/).at(-1);
+  if (!normalizedFile || !name || name === "." || name === ".." ||
+      (!/[.]/.test(name) && !/[\\/]/.test(normalizedFile) && !/^(?:Dockerfile|Makefile|LICENSE|README|Gemfile|Rakefile|Procfile)$/i.test(name))) return null;
+  return { kind, action, file: normalizedFile, grant: permitted, exclusive };
 }
 
 // Keep positive authorization anchored to a complete first-person instruction.
@@ -1375,16 +1407,31 @@ function classifyRecoveryInstruction(text) {
     s.match(/^(?:only (?:while|after|before)|while|until|after|before) (?:the )?(batch|phase)\s+([\w.+-]{1,100})(?=\s|,)/i);
   if (condition && /(?:允许|可以|禁止|不得|授权|\b(?:may|authorized|allowed|must not|do not)\b)/i.test(s))
     return { kind: "scope-condition", action: "phase", target: phaseKey(condition) };
-  const namedRelease = s.match(/^(?:我(?:现在|现已|已)?(?:明确|正式)?(批准|授权|同意|允许|没有批准|未批准|不批准|不允许)|(?:现在)?(禁止|不得|严禁|不要))发布(?:候选版本|版本)\s+([\w.+-]{1,128})$/u) ||
-    s.match(/^(?:I (?:now |hereby )?(?:explicitly )?(approve|authorize|do not approve|do not authorize)(?: (?:the )?release of)?|((?:do not|never|you may(?: now)?) (?:publish|release|ship))) (?:the )?(?:release candidate|candidate|version)\s+([\w.+-]{1,128})$/i);
-  if (namedRelease) {
-    const denied = /没有|未|不|禁止|不得|严禁|不要|do not|never/i.test(namedRelease[1] || namedRelease[2]);
-    return {kind: denied ? "revocation" : "grant", action:"release", target:"named:" + namedRelease[3]};
+  const zhNamedRelease =
+    s.match(/^(?:我(?:现在|现已|已)?(?:明确|正式)?(批准|授权|同意|允许|没有批准|没有授权|未批准|未授权|不批准|不允许|撤销授权|撤销批准|撤回授权|撤回批准)|(?:现在)?(禁止|不得|严禁|不要|撤销授权|撤销批准|撤回授权|撤回批准))发布(候选版本|版本)\s+([\w.+-]{1,128})$/u) ||
+    s.match(/^(?:我(?:现在|现已|已)?(?:明确|正式)?)?(撤销|撤回|收回|取消)(?:对)?(?:发布)?(候选版本|版本)\s+([\w.+-]{1,128})\s*的(?:发布)?(?:授权|批准|许可)$/u) ||
+    s.match(/^(?:我(?:现在|现已|已)?(?:明确|正式)?)?(撤销|撤回)(?:发布)?(候选版本|版本)\s+([\w.+-]{1,128})$/u);
+  if (zhNamedRelease) {
+    const isShortZh = zhNamedRelease.length === 4;
+    const verb = isShortZh ? zhNamedRelease[1] : (zhNamedRelease[1] || zhNamedRelease[2]);
+    const kindWord = isShortZh ? zhNamedRelease[2] : zhNamedRelease[3];
+    const id = isShortZh ? zhNamedRelease[3] : zhNamedRelease[4];
+    const denied = /没有|未|不|禁止|不得|严禁|不要|撤销|撤回|收回|取消/i.test(verb);
+    const releaseType = kindWord === "候选版本" ? "candidate" : "version";
+    return { kind: denied ? "revocation" : "grant", action: "release", target: "named:" + id, releaseType };
   }
-  const release = s.match(/^(?:我(?:现在|现已|已)?(?:明确|正式)?(?:批准|授权|同意|允许|没有批准|没有授权|未批准|未授权|不批准|不允许|撤销授权)|(?:现在)?(?:禁止|不得|不要|严禁))(?:此次|本次)?发布(本次候选版本|此次候选版本|这个候选版本|该候选版本|当前版本|本次版本|版本|候选版本)?$/) ||
-    s.match(/^(?:I (?:now |hereby )?(?:explicitly )?(?:approve|authorize|do not approve|do not authorize|withdraw approval for) (?:the )?release(?: of)?|do not (?:release|publish|ship)|you (?:may|can) (?:now )?(?:release|publish|ship))(?: (this release candidate|the release candidate|this version|the current version))?$/i);
+  const enNamedRelease = s.match(/^(?:I (?:now |hereby )?(?:explicitly )?(approve|authorize|do not approve|do not authorize|withdraw approval for|revoke(?: (?:approval|authorization) (?:for|to))?)(?: (?:the )?release(?: of)?)?|((?:do not|never|you may(?: now)?) (?:publish|release|ship)|(?:withdraw approval for|revoke(?: (?:approval|authorization) (?:for|to))?)(?: (?:the )?release(?: of)?)?)) (?:the )?(release candidate|candidate|version)\s+([\w.+-]{1,128})$/i);
+  if (enNamedRelease) {
+    const denied = /do not|never|withdraw|revoke/i.test(enNamedRelease[1] || enNamedRelease[2]);
+    const releaseType = /candidate/i.test(enNamedRelease[3]) ? "candidate" : "version";
+    return { kind: denied ? "revocation" : "grant", action: "release", target: "named:" + enNamedRelease[4], releaseType };
+  }
+  const release = s.match(/^(?:我(?:现在|现已|已)?(?:明确|正式)?(?:批准|授权|同意|允许|没有批准|没有授权|未批准|未授权|不批准|不允许|撤销授权|撤销批准|撤回授权|撤回批准)|(?:现在)?(?:禁止|不得|不要|严禁|撤销授权|撤销批准|撤回授权|撤回批准))(?:此次|本次)?发布(本次候选版本|此次候选版本|这个候选版本|该候选版本|当前版本|本次版本|版本|候选版本)?$/) ||
+    s.match(/^(?:我(?:现在|现已|已)?(?:明确|正式)?)?(?:撤销|撤回|收回|取消)(?:对)?(本次候选版本|此次候选版本|这个候选版本|该候选版本|当前版本|本次版本|版本|候选版本)的(?:发布)?(?:授权|批准|许可)$/) ||
+    s.match(/^(?:I (?:now |hereby )?(?:explicitly )?(?:approve|authorize|do not approve|do not authorize|withdraw approval for|revoke(?: (?:approval|authorization) for)?) (?:the )?release(?: of)?|do not (?:release|publish|ship)|you (?:may|can) (?:now )?(?:release|publish|ship)|(?:withdraw approval for|revoke(?: (?:approval|authorization) for)?) (?:the )?release(?: of)?)(?: (this release candidate|the release candidate|this version|the current version))?$/i) ||
+    s.match(/^(?:I (?:now |hereby )?(?:explicitly )?)?(?:withdraw approval for|revoke(?: (?:approval|authorization) for)?) (this release candidate|the release candidate|this version|the current version)$/i);
   if (release) {
-    const denied = /没有(?:批准|授权)|未(?:批准|授权)|不批准|不允许|撤销|禁止|不得|不要|严禁|do not |withdraw/i.test(s);
+    const denied = /没有(?:批准|授权)|未(?:批准|授权)|不批准|不允许|撤销|撤回|收回|取消|禁止|不得|不要|严禁|do not |withdraw|revoke/i.test(s);
     const target = !release[1] ? "" : /候选版本|candidate/i.test(release[1]) ? "candidate" : "version";
     return { kind: denied ? "revocation" : "grant", action: "release", target };
   }
@@ -1504,12 +1551,15 @@ function selectNewestUserConstraints(
   }
   const displayedEntries = Array.isArray(displayedTexts) ? displayedTexts : [];
   const latestFiles = new Set();
+  const latestFilesLower = process.platform === "win32" ? new Set() : null;
+  const latestNegativeFilesLower = process.platform === "win32" ? new Set() : null;
   const latestReleases = new Map();
   const phaseStates = new Map();
   const conditionalPhases = new Set();
   const maxSubjects = Math.max(32, itemLimit * 2);
   let newerExclusiveScope = false;
   let previousSourceAuthorityRevoked = false;
+  let previousSourceAuthorityRevokedPriorTurns = false;
   let newerTestStatus = false;
   const listItems = new Map();
   let seenHumanTurn = false;
@@ -1560,6 +1610,7 @@ function selectNewestUserConstraints(
     const { tier1Prohibitions, tier2ListItems } = extractCandidatesFromRawText(rawText);
     // Keep the order of independent constraints, but resolve repeated decisions right-to-left,
     // including two opposite instructions in the same user turn.
+    let revokedSourceInThisTurn = false;
     for (let i = tier1Prohibitions.length - 1; i >= 0; i--) {
       const seg = tier1Prohibitions[i];
       if (historical && replyOnlyInstruction(seg)) { tier1Prohibitions[i] = null; continue; }
@@ -1585,9 +1636,22 @@ function selectNewestUserConstraints(
         if (newerTestStatus) tier1Prohibitions[i] = null;
         newerTestStatus = true;
       }
-      if (decision.action === "previous-source-edit") previousSourceAuthorityRevoked = true;
+      if (decision.action === "previous-source-edit") {
+        previousSourceAuthorityRevoked = true;
+        revokedSourceInThisTurn = true;
+      }
       if (decision.action === "release" && (decision.kind === "grant" || decision.kind === "revocation")) {
-        if (latestReleases.has(decision.target) || (decision.kind === "grant" && latestReleases.get("") === "revocation")) tier1Prohibitions[i] = null;
+        const supersededByTypeRevocation =
+          decision.kind === "grant" &&
+          Boolean(decision.releaseType) &&
+          latestReleases.get(decision.releaseType) === "revocation";
+        if (
+          latestReleases.has(decision.target) ||
+          (decision.kind === "grant" && latestReleases.get("") === "revocation") ||
+          supersededByTypeRevocation
+        ) {
+          tier1Prohibitions[i] = null;
+        }
         if (!latestReleases.has(decision.target)) latestReleases.set(decision.target, decision.kind);
       }
       if (entry.authorityUnverified && (decision.kind === "grant" || decision.kind === "scope" || decision.kind === "test-status")) {
@@ -1597,13 +1661,35 @@ function selectNewestUserConstraints(
       if (decision.action !== "edit" && decision.action !== "read") continue;
       const edit = decision.action === "edit";
       const subject = decision.action + "\0" + decision.file;
-      const sourceGrant = edit && decision.grant && decision.file && /^(?:src|lib|source)[/\\]/i.test(decision.file);
-      const revoked = previousSourceAuthorityRevoked && sourceGrant;
-      if ((decision.file && latestFiles.has(subject)) || (edit && newerExclusiveScope && decision.grant) || revoked) tier1Prohibitions[i] = null;
-      if (decision.file) latestFiles.add(subject);
+      const lowerSubject = latestFilesLower && decision.file ? subject.toLowerCase() : null;
+      const isDocFile = Boolean(decision.file) && (/^(?:docs?|documentation)[/\\]/i.test(decision.file) || /\.(?:md|mdx|txt|rst|adoc)$/i.test(decision.file));
+      const revokedBySourceWithdrawal =
+        edit &&
+        Boolean(decision.file) &&
+        !isDocFile &&
+        ((decision.kind === "grant" && previousSourceAuthorityRevoked) ||
+          (decision.kind === "scope" && previousSourceAuthorityRevokedPriorTurns));
+      const supersededByExact = Boolean(decision.file && latestFiles.has(subject));
+      const supersededByWinCase = Boolean(
+        lowerSubject &&
+        (decision.grant
+          ? latestFilesLower.has(lowerSubject)
+          : latestNegativeFilesLower.has(lowerSubject))
+      );
+      if (supersededByExact || supersededByWinCase || (edit && newerExclusiveScope && decision.grant) || revokedBySourceWithdrawal) {
+        tier1Prohibitions[i] = null;
+      }
+      if (decision.file) {
+        latestFiles.add(subject);
+        if (lowerSubject) {
+          latestFilesLower.add(lowerSubject);
+          if (!decision.grant) latestNegativeFilesLower.add(lowerSubject);
+        }
+      }
       if (decision.exclusive) newerExclusiveScope = true;
       if (!preserveWhole && decision.grant && Buffer.byteLength(seg) > Math.min(perItemCap, totalCap - usedBytes)) tier1Prohibitions[i] = null;
     }
+    if (revokedSourceInThisTurn) previousSourceAuthorityRevokedPriorTurns = true;
     for (const seg of tier1Prohibitions) {
       if (!seg) continue;
       if (!preserveWhole && explicitFileDecision(seg)?.grant && Buffer.byteLength(seg) > totalCap - usedBytes) continue;
