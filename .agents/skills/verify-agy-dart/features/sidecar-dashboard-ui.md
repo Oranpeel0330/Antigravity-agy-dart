@@ -41,4 +41,3 @@ Preconditions:
 - On Chinese (`zh-CN`) OS locales, `i18n.js` defaults to `zh` when `localStorage['agy-dart-ui-lang']` is empty; do not assume the initial UI language is English.
 - `search-state.js` displays `"Searching SQLite FTS5..."` / `"正在检索 SQLite FTS5..."` while `POST /api/search` is in flight; wait until that placeholder disappears before reading `#search-results`.
 - `context/ui/diagnostics.html` is **not** served by `agy-dart sidecar` (any HTTP route for it returns `404`); it is an MCP App resource (`ui://agy-dart/diagnostics.html`).
-- Known product defects observed on `bf96d4c` (do not mask or allowlist in verification): `index.html` requests missing `/ui/favicon.svg` (`404`); `app.js` sends `action: "setUiAppearance"` to `POST /api/watchdog/action` (`500`); `theme-nav.js` sends `action: "setTheme"` to `POST /api/popout` (`400`); and `search-state.js` reads `data.hits` instead of `data.result.hits` from `POST /api/search`.

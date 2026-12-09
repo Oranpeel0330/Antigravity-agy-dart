@@ -293,10 +293,35 @@ func seedSearchFixture(binPath string, env []string, fixtureDir string) error {
 	return nil
 }
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *lockedBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
 type sidecarProc struct {
 	cmd     *exec.Cmd
 	baseURL string
-	stderr  *bytes.Buffer
+	stderr  *lockedBuffer
+	mu      sync.Mutex
+	stopped bool
 }
 
 func startSidecarServer(binPath string, env []string, dir string) (*sidecarProc, error) {
@@ -307,8 +332,8 @@ func startSidecarServer(binPath string, env []string, dir string) (*sidecarProc,
 	if err != nil {
 		return nil, err
 	}
-	var errBuf bytes.Buffer
-	cmd.Stderr = &errBuf
+	errBuf := &lockedBuffer{}
+	cmd.Stderr = errBuf
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -345,17 +370,23 @@ func startSidecarServer(binPath string, env []string, dir string) (*sidecarProc,
 		_ = cmd.Wait()
 		return nil, fmt.Errorf("sidecar exited without listen URL (stderr=%q)", errBuf.String())
 	}
-	return &sidecarProc{cmd: cmd, baseURL: baseURL, stderr: &errBuf}, nil
+	return &sidecarProc{cmd: cmd, baseURL: baseURL, stderr: errBuf}, nil
 }
 
 func (s *sidecarProc) stop() int {
 	if s == nil || s.cmd == nil {
 		return 0
 	}
-	if s.cmd.Process != nil {
-		_ = s.cmd.Process.Kill()
+	s.mu.Lock()
+	alreadyStopped := s.stopped
+	s.stopped = true
+	s.mu.Unlock()
+	if !alreadyStopped {
+		if s.cmd.Process != nil {
+			_ = s.cmd.Process.Kill()
+		}
+		_ = s.cmd.Wait()
 	}
-	_ = s.cmd.Wait()
 	if s.stderr != nil {
 		return s.stderr.Len()
 	}
@@ -365,7 +396,9 @@ func (s *sidecarProc) stop() int {
 type browserProc struct {
 	cmd     *exec.Cmd
 	cdpPort int
-	stderr  bytes.Buffer
+	stderr  lockedBuffer
+	mu      sync.Mutex
+	stopped bool
 }
 
 func startHeadlessBrowser(browserBin, profileDir string) (*browserProc, error) {
@@ -417,6 +450,13 @@ func startHeadlessBrowser(browserBin, profileDir string) (*browserProc, error) {
 
 func (b *browserProc) stop() {
 	if b == nil || b.cmd == nil {
+		return
+	}
+	b.mu.Lock()
+	alreadyStopped := b.stopped
+	b.stopped = true
+	b.mu.Unlock()
+	if alreadyStopped {
 		return
 	}
 	if b.cmd.Process != nil {
@@ -1086,7 +1126,7 @@ func driveBrowserSidecarApp(browserBin, tmpDir, baseURL, token string) (map[stri
 	}, nil
 }
 
-func runUI() error {
+func runUI() (retErr error) {
 	opts, err := parseUIFlags()
 	if err != nil {
 		return err
@@ -1098,6 +1138,51 @@ func runUI() error {
 	if err := os.MkdirAll(opts.evidenceDir, 0o755); err != nil {
 		return fmt.Errorf("create evidence dir: %w", err)
 	}
+
+	runtimePath := filepath.Join(opts.evidenceDir, opts.prefix+"--ui-runtime.json")
+	artifacts := map[string]string{}
+	interactions := []map[string]any{}
+	assertionFailures := []string{}
+	runtimeReport := map[string]any{
+		"status":            "FAIL",
+		"browser":           browserBin,
+		"consoleErrors":     []string{},
+		"exceptions":        []string{},
+		"failedRequests":    []string{},
+		"httpErrors":        []map[string]any{},
+		"assertionFailures": assertionFailures,
+		"interactions":      interactions,
+		"artifacts":         artifacts,
+	}
+	var activeCDP *cdpClient
+	var stdStderr, appStderr int
+	wroteRuntime := false
+	writeRuntime := func(status string) error {
+		runtimeReport["status"] = status
+		if activeCDP != nil {
+			cErrs, ex, fReqs, hErrs, rCount := activeCDP.telemetrySnapshot()
+			runtimeReport["requestCount"] = rCount
+			runtimeReport["consoleErrors"] = cErrs
+			runtimeReport["exceptions"] = ex
+			runtimeReport["failedRequests"] = fReqs
+			runtimeReport["httpErrors"] = hErrs
+		}
+		runtimeReport["interactions"] = interactions
+		runtimeReport["assertionFailures"] = assertionFailures
+		runtimeReport["artifacts"] = artifacts
+		runtimeReport["stderrBytesTotal"] = stdStderr + appStderr
+		b, _ := json.MarshalIndent(runtimeReport, "", "  ")
+		wroteRuntime = true
+		return os.WriteFile(runtimePath, append(b, '\n'), 0o644)
+	}
+	defer func() {
+		if !wroteRuntime {
+			if retErr != nil {
+				runtimeReport["error"] = retErr.Error()
+			}
+			_ = writeRuntime("FAIL")
+		}
+	}()
 
 	tmpDir, err := os.MkdirTemp("", "agy-ui-verify-*")
 	if err != nil {
@@ -1137,7 +1222,10 @@ func runUI() error {
 	if err != nil {
 		return err
 	}
-	defer sidecar.stop()
+	runtimeReport["standaloneURL"] = sidecar.baseURL + "/"
+	defer func() {
+		stdStderr = sidecar.stop()
+	}()
 
 	profileDir := filepath.Join(tmpDir, "browser-profile")
 	bp, err := startHeadlessBrowser(browserBin, profileDir)
@@ -1158,6 +1246,7 @@ func runUI() error {
 	if err != nil {
 		return err
 	}
+	activeCDP = cdp
 	defer cdp.close()
 
 	for _, dom := range []string{"Page.enable", "Runtime.enable", "Network.enable", "DOM.enable", "Accessibility.enable"} {
@@ -1212,12 +1301,11 @@ func runUI() error {
 	if err := cdp.captureScreenshot(beforePNG); err != nil {
 		return fmt.Errorf("before-action screenshot: %w", err)
 	}
+	artifacts["beforeScreenshot"] = beforePNG
 	if err := cdp.captureARIASnapshot(beforeARIA); err != nil {
 		return fmt.Errorf("before-action ARIA snapshot: %w", err)
 	}
-
-	var interactions []map[string]any
-	var assertionFailures []string
+	artifacts["beforeAria"] = beforeARIA
 
 	// 1. Language Toggle (handles either initial 'zh' or 'en' OS locale)
 	initZh, _ := cdp.eval(`document.getElementById('lang-zh-btn')?.classList.contains('is-active') === true`)
@@ -1371,14 +1459,22 @@ func runUI() error {
 	if err := cdp.captureScreenshot(afterPNG); err != nil {
 		return fmt.Errorf("after-action screenshot: %w", err)
 	}
+	artifacts["afterScreenshot"] = afterPNG
 	if err := cdp.captureARIASnapshot(afterARIA); err != nil {
 		return fmt.Errorf("after-action ARIA snapshot: %w", err)
 	}
+	artifacts["afterAria"] = afterARIA
 
 	consoleErrs, exceptions, failedReqs, httpErrs, reqCount := cdp.telemetrySnapshot()
+	runtimeReport["requestCount"] = reqCount
+	runtimeReport["consoleErrors"] = consoleErrs
+	runtimeReport["exceptions"] = exceptions
+	runtimeReport["failedRequests"] = failedReqs
+	runtimeReport["httpErrors"] = httpErrs
+	activeCDP = nil
 	cdp.close()
 	bp.stop()
-	stdStderr := sidecar.stop()
+	stdStderr = sidecar.stop()
 
 	// SidecarApp mode real-browser verification
 	appHome := filepath.Join(tmpDir, "sidecar-app-home")
@@ -1395,39 +1491,16 @@ func runUI() error {
 	if err != nil {
 		return err
 	}
-	defer appSidecar.stop()
+	defer func() {
+		appStderr = appSidecar.stop()
+	}()
 	appRes, err := driveBrowserSidecarApp(browserBin, tmpDir, appSidecar.baseURL, "verify-ui-tok")
-	appStderr := appSidecar.stop()
+	appStderr = appSidecar.stop()
+	if appRes != nil {
+		runtimeReport["sidecarAppCheck"] = appRes
+	}
 	if err != nil {
 		return err
-	}
-
-	runtimePath := filepath.Join(opts.evidenceDir, opts.prefix+"--ui-runtime.json")
-	runtimeReport := map[string]any{
-		"status":            "PASS",
-		"browser":           browserBin,
-		"standaloneURL":     sidecar.baseURL + "/",
-		"requestCount":      reqCount,
-		"consoleErrors":     consoleErrs,
-		"exceptions":        exceptions,
-		"failedRequests":    failedReqs,
-		"httpErrors":        httpErrs,
-		"assertionFailures": assertionFailures,
-		"interactions":      interactions,
-		"sidecarAppCheck":   appRes,
-		"stderrBytesTotal":  stdStderr + appStderr,
-		"artifacts": map[string]string{
-			"beforeScreenshot": beforePNG,
-			"beforeAria":       beforeARIA,
-			"afterScreenshot":  afterPNG,
-			"afterAria":        afterARIA,
-		},
-	}
-
-	writeRuntime := func(status string) error {
-		runtimeReport["status"] = status
-		b, _ := json.MarshalIndent(runtimeReport, "", "  ")
-		return os.WriteFile(runtimePath, append(b, '\n'), 0o644)
 	}
 
 	if stdStderr+appStderr != 0 {
@@ -1438,6 +1511,10 @@ func runUI() error {
 		_ = writeRuntime("FAIL")
 		return fmt.Errorf("browser runtime or assertion errors detected (console=%v exceptions=%v failed=%v httpErrors=%v assertions=%v); see %s",
 			consoleErrs, exceptions, failedReqs, httpErrs, assertionFailures, runtimePath)
+	}
+	if code, ok := appRes["apiStatsStatus"].(float64); !ok || int(code) != 200 {
+		_ = writeRuntime("FAIL")
+		return fmt.Errorf("sidecarApp /api/stats returned %v, want 200; see %s", appRes["apiStatsStatus"], runtimePath)
 	}
 	if appErrs, _ := appRes["httpErrors"].([]map[string]any); len(appErrs) > 0 {
 		_ = writeRuntime("FAIL")
