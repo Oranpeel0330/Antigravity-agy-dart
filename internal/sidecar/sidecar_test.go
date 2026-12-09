@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -268,6 +270,7 @@ func TestSidecarAppMatrixAndHostRPC(t *testing.T) {
 	h, _, host, _ := newTestSetup(t, ModeSidecarApp, uiTok)
 
 	reqGet := httptest.NewRequest("GET", "/api/stats", nil)
+	reqGet.Host = "127.0.0.1:8765"
 	recGet := httptest.NewRecorder()
 	h.ServeHTTP(recGet, reqGet)
 	if recGet.Code != 405 {
@@ -275,6 +278,7 @@ func TestSidecarAppMatrixAndHostRPC(t *testing.T) {
 	}
 
 	reqNoTok := httptest.NewRequest("POST", "/api/stats", strings.NewReader(`{}`))
+	reqNoTok.Host = "127.0.0.1:8765"
 	recNoTok := httptest.NewRecorder()
 	h.ServeHTTP(recNoTok, reqNoTok)
 	if recNoTok.Code != 401 {
@@ -282,6 +286,7 @@ func TestSidecarAppMatrixAndHostRPC(t *testing.T) {
 	}
 
 	reqOK := httptest.NewRequest("POST", "/api/stats", strings.NewReader(`{}`))
+	reqOK.Host = "127.0.0.1:8765"
 	reqOK.Header.Set("X-Sidecar-Token", uiTok)
 	recOK := httptest.NewRecorder()
 	h.ServeHTTP(recOK, reqOK)
@@ -290,6 +295,7 @@ func TestSidecarAppMatrixAndHostRPC(t *testing.T) {
 	}
 
 	reqPreload := httptest.NewRequest("GET", "/preload.js", nil)
+	reqPreload.Host = "127.0.0.1:8765"
 	recPreload := httptest.NewRecorder()
 	h.ServeHTTP(recPreload, reqPreload)
 	if recPreload.Code != 200 || !strings.Contains(recPreload.Body.String(), "custom-preload") {
@@ -297,6 +303,7 @@ func TestSidecarAppMatrixAndHostRPC(t *testing.T) {
 	}
 
 	reqMeta := httptest.NewRequest("POST", "/_sidecar/get-conversation-metadata?token="+uiTok, strings.NewReader(`{"conversationId":"conv-42"}`))
+	reqMeta.Host = "127.0.0.1:8765"
 	recMeta := httptest.NewRecorder()
 	h.ServeHTTP(recMeta, reqMeta)
 	if recMeta.Code != 200 || !strings.Contains(recMeta.Body.String(), "Fake Conversation") {
@@ -307,6 +314,7 @@ func TestSidecarAppMatrixAndHostRPC(t *testing.T) {
 	}
 
 	reqPop := httptest.NewRequest("POST", "/api/popout", strings.NewReader(`{"action":"open"}`))
+	reqPop.Host = "127.0.0.1:8765"
 	reqPop.Header.Set("X-Sidecar-Token", uiTok)
 	recPop := httptest.NewRecorder()
 	h.ServeHTTP(recPop, reqPop)
@@ -361,6 +369,7 @@ func TestPageRendererAndCSP(t *testing.T) {
 
 	hSidecar, _, _, _ := newTestSetup(t, ModeSidecarApp, tok)
 	reqS := httptest.NewRequest("GET", "/", nil)
+	reqS.Host = "127.0.0.1:8765"
 	recS := httptest.NewRecorder()
 	hSidecar.ServeHTTP(recS, reqS)
 	if strings.Contains(recS.Header().Get("Content-Security-Policy"), "frame-ancestors") {
@@ -678,5 +687,172 @@ func TestScoreFocusWindow(t *testing.T) {
 	}
 	if sc := scoreFocusWindow("myproj - Antigravity", "antigravity.exe", "Antigravity"); sc <= 0 {
 		t.Fatalf("expected default Antigravity hint to match, got %d", sc)
+	}
+}
+
+func TestSidecarAppSecurityAndNoTokenLeak(t *testing.T) {
+	const uiTok = "uitoken-SECRET-0123456789abcdef"
+	h, _, _, _ := newTestSetup(t, ModeSidecarApp, uiTok)
+
+	// 1. GET / with allowed loopback Host must return 200 and NEVER embed uiTok.
+	reqOK := httptest.NewRequest("GET", "/", nil)
+	reqOK.Host = "127.0.0.1:8765"
+	recOK := httptest.NewRecorder()
+	h.ServeHTTP(recOK, reqOK)
+	if recOK.Code != 200 {
+		t.Fatalf("GET / with loopback Host: got %d, want 200", recOK.Code)
+	}
+	if strings.Contains(recOK.Body.String(), uiTok) {
+		t.Fatalf("GET / leaked ANTIGRAVITY_SIDECAR_UI_TOKEN into rendered HTML")
+	}
+
+	// 2. Host, Origin, Referer, and Sec-Fetch-Site guards must reject attacker requests on GET / and POST /api/*.
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		host   string
+		hdrs   map[string]string
+	}{
+		{
+			name:   "GET / bad Host",
+			method: "GET",
+			path:   "/",
+			host:   "attacker.example:8765",
+		},
+		{
+			name:   "GET /preload.js bad Host",
+			method: "GET",
+			path:   "/preload.js",
+			host:   "attacker.example:8765",
+		},
+		{
+			name:   "POST /api/doctor bad Host",
+			method: "POST",
+			path:   "/api/doctor",
+			host:   "attacker.example:8765",
+			hdrs:   map[string]string{"X-Sidecar-Token": uiTok, "Content-Type": "application/json"},
+		},
+		{
+			name:   "POST /api/doctor bad Origin",
+			method: "POST",
+			path:   "/api/doctor",
+			host:   "127.0.0.1:8765",
+			hdrs:   map[string]string{"Origin": "http://attacker.example:8765", "X-Sidecar-Token": uiTok, "Content-Type": "application/json"},
+		},
+		{
+			name:   "POST /api/doctor bad Referer",
+			method: "POST",
+			path:   "/api/doctor",
+			host:   "127.0.0.1:8765",
+			hdrs:   map[string]string{"Referer": "http://attacker.example/page", "X-Sidecar-Token": uiTok, "Content-Type": "application/json"},
+		},
+		{
+			name:   "POST /api/doctor cross-site Sec-Fetch-Site",
+			method: "POST",
+			path:   "/api/doctor",
+			host:   "127.0.0.1:8765",
+			hdrs:   map[string]string{"Sec-Fetch-Site": "cross-site", "X-Sidecar-Token": uiTok, "Content-Type": "application/json"},
+		},
+	} {
+		var body io.Reader
+		if tc.method == "POST" {
+			body = strings.NewReader("{}")
+		}
+		req := httptest.NewRequest(tc.method, tc.path, body)
+		req.Host = tc.host
+		for k, v := range tc.hdrs {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != 403 {
+			t.Fatalf("%s: got %d (%s), want 403", tc.name, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), uiTok) {
+			t.Fatalf("%s: response leaked uiTok", tc.name)
+		}
+	}
+}
+
+func TestMainPopoutExplicitPort(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPort := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	runMainAndReadURL := func(extraEnv map[string]string) string {
+		t.Helper()
+		tmp := t.TempDir()
+		vars := map[string]string{
+			"HOME":                            tmp,
+			"USERPROFILE":                     tmp,
+			"AGY_DART_DB_PATH":                filepath.Join(tmp, "context.db"),
+			"AGY_DART_CONFIG_PATH":            filepath.Join(tmp, "config.json"),
+			"AGY_DART_DISABLE_POPOUT_SPAWN":   "1",
+			"AGY_DART_DISABLE_LIVENESS_GUARD": "1",
+		}
+		for k, v := range extraEnv {
+			vars[k] = v
+		}
+		pr, pw := io.Pipe()
+		var errBuf bytes.Buffer
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = Main(ctx, proc.Stdio{In: strings.NewReader(""), Out: pw, Err: &errBuf}, config.MapEnv{Vars: vars}, Options{Popout: true})
+			_ = pw.Close()
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+
+		sc := bufio.NewScanner(pr)
+		urlCh := make(chan string, 1)
+		go func() {
+			for sc.Scan() {
+				line := sc.Text()
+				if idx := strings.Index(line, "http://127.0.0.1:"); idx >= 0 {
+					urlCh <- strings.TrimSpace(line[idx:])
+					return
+				}
+			}
+			close(urlCh)
+		}()
+
+		select {
+		case u := <-urlCh:
+			cancel()
+			<-done
+			if u == "" {
+				t.Fatalf("Main exited without listen URL (stderr=%q)", errBuf.String())
+			}
+			return u
+		case <-time.After(10 * time.Second):
+			cancel()
+			<-done
+			t.Fatalf("timed out waiting for Main listen URL (stderr=%q)", errBuf.String())
+			return ""
+		}
+	}
+
+	gotExplicit := runMainAndReadURL(map[string]string{
+		"AGY_DART_DASHBOARD_PORT": strconv.Itoa(wantPort),
+		"PORT":                    strconv.Itoa(wantPort),
+	})
+	wantURL := fmt.Sprintf("http://127.0.0.1:%d", wantPort)
+	if gotExplicit != wantURL {
+		t.Fatalf("sidecar --popout with explicit AGY_DART_DASHBOARD_PORT+PORT: got %q, want %q", gotExplicit, wantURL)
+	}
+
+	gotEphemeral := runMainAndReadURL(map[string]string{
+		"PORT": strconv.Itoa(wantPort),
+	})
+	if gotEphemeral == wantURL {
+		t.Fatalf("sidecar --popout without AGY_DART_DASHBOARD_PORT should bind ephemeral port, not %q", wantURL)
 	}
 }

@@ -149,8 +149,8 @@ func Main(ctx context.Context, stdio proc.Stdio, env config.Env, opts Options) i
 			return 1
 		}
 		listenPort = opts.Port
-		if listenPort == 0 && !opts.Popout {
-			listenPort = ResolveStandalonePort(env, false)
+		if listenPort == 0 {
+			listenPort = ResolveStandalonePort(env, opts.Popout)
 		}
 		front = StandaloneFront(string(tok))
 	}

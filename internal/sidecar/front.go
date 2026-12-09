@@ -104,6 +104,7 @@ type Front struct {
 	Name             string
 	Mode             Mode
 	Token            string
+	PageToken        string
 	Methods          func(Kind) []string
 	Serves           func(Kind) bool
 	Guards           []Guard
@@ -120,9 +121,10 @@ const (
 
 func StandaloneFront(token string) Front {
 	return Front{
-		Name:  "standalone",
-		Mode:  ModeStandalone,
-		Token: token,
+		Name:      "standalone",
+		Mode:      ModeStandalone,
+		Token:     token,
+		PageToken: token,
 		Methods: func(k Kind) []string {
 			switch k {
 			case KindRead:
@@ -165,10 +167,12 @@ func SidecarAppFront(uiToken string, preloadFn func() []byte) Front {
 			return []byte("/* sidecar preload fallback */\n")
 		}
 	}
+	csrfTok, _ := GenerateToken()
 	return Front{
-		Name:  "sidecar-app",
-		Mode:  ModeSidecarApp,
-		Token: uiToken,
+		Name:      "sidecar-app",
+		Mode:      ModeSidecarApp,
+		Token:     uiToken,
+		PageToken: string(csrfTok),
 		Methods: func(k Kind) []string {
 			switch k {
 			case KindRead, KindMutate, KindHostRPC:
@@ -186,6 +190,10 @@ func SidecarAppFront(uiToken string, preloadFn func() []byte) Front {
 		Preload:      preloadFn,
 		NotFoundBody: "Not found",
 		Guards: []Guard{
+			guardHost,
+			guardOrigin,
+			guardReferer,
+			guardSecFetchSite,
 			guardSidecarToken(uiToken),
 			guardSidecarMethod,
 			guardBodyLength,
@@ -494,7 +502,7 @@ func NewHandler(
 				app, hasApp = appearanceFn()
 			}
 			popout := r.URL.Query().Get("popout") == "1"
-			html := page.Render(app, hasApp, Token(f.Token), popout)
+			html := page.Render(app, hasApp, Token(f.PageToken), popout)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
