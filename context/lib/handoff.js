@@ -1530,6 +1530,7 @@ function selectNewestUserConstraints(
     displayedTexts = null,
     preserveWhole = false,
     stopAtCount = false,
+    previewCap = null,
     onIncomplete = null
   } = {}
 ) {
@@ -1566,6 +1567,8 @@ function selectNewestUserConstraints(
   let overflow = false;
 
   let usedBytes = 0;
+  let previewCount = 0;
+  let previewBytes = 0;
   const acceptCandidate = ({ seg, stepIndex, tsMs }) => {
     const remaining = totalCap - usedBytes;
     const capForItem = Math.min(perItemCap, remaining);
@@ -1586,6 +1589,15 @@ function selectNewestUserConstraints(
 
     seen.add(segDedupKey);
     usedBytes += bytes;
+    if (
+      previewCap &&
+      previewCount < previewCap.maxItems &&
+      bytes <= previewCap.maxItemBytes &&
+      previewBytes + bytes <= previewCap.maxTotalBytes
+    ) {
+      previewCount += 1;
+      previewBytes += bytes;
+    }
     results.push({
       text: flattened,
       normKey: flattened,
@@ -1698,7 +1710,12 @@ function selectNewestUserConstraints(
     // If many unrenderable or already displayed decisions consume the working set, stop before
     // older conflicting instructions instead of retaining arbitrarily many path strings.
     if (latestFiles.size + latestReleases.size + conditionalPhases.size >= maxSubjects) { onIncomplete?.(); break; }
-    if (overflow || ((stopAtCount || !preserveWhole) && results.length >= itemLimit) ||
+    const previewSatisfied = Boolean(
+      previewCap &&
+      previewCount >= previewCap.maxItems &&
+      results.length > previewCount
+    );
+    if (overflow || previewSatisfied || ((stopAtCount || !preserveWhole) && results.length >= itemLimit) ||
         (!preserveWhole && results.length > 0 && totalCap - usedBytes < 24)) break;
     if (excluded) continue;
     for (const seg of tier2ListItems) {
@@ -2087,17 +2104,71 @@ function* readRecoveryUserMessages(filePath, scan, conversationId) {
   }
 }
 
+function readLastNonEmptyLine(filePath, maxTailBytes = 65536) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const size = fs.fstatSync(fd).size;
+    if (size <= 0) return { size: 0, raw: "" };
+    const start = Math.max(0, size - maxTailBytes);
+    const len = size - start;
+    const buf = Buffer.allocUnsafe(len);
+    if (fs.readSync(fd, buf, 0, len, start) !== len) return { size, raw: "" };
+    let end = len;
+    while (end > 0 && (buf[end - 1] === 10 || buf[end - 1] === 13)) end -= 1;
+    if (end <= 0) return { size, raw: "" };
+    const nl = buf.lastIndexOf(10, end - 1);
+    const lineStart = nl >= 0 ? nl + 1 : 0;
+    return { size, raw: buf.subarray(lineStart, end).toString("utf8").trim() };
+  } catch {
+    return { size: 0, raw: "" };
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function transcriptFullCoversActiveTail(activePath, fullPath) {
+  const activeTail = readLastNonEmptyLine(activePath);
+  const fullTail = readLastNonEmptyLine(fullPath);
+  if (!activeTail.raw || !fullTail.raw || fullTail.size < activeTail.size) return false;
+  if (activeTail.raw === fullTail.raw) return true;
+  try {
+    const a = JSON.parse(activeTail.raw);
+    const f = JSON.parse(fullTail.raw);
+    if (!a || !f || typeof a !== "object" || typeof f !== "object") return false;
+    if (a.type && f.type && a.type !== f.type) return false;
+    const aIdx = toFiniteNumber(a.step_index ?? a.stepIndex);
+    const fIdx = toFiniteNumber(f.step_index ?? f.stepIndex);
+    if (aIdx !== null && fIdx !== null) return fIdx >= aIdx;
+    const aTs = Date.parse(a.created_at ?? a.createdAt ?? a.timestamp ?? "");
+    const fTs = Date.parse(f.created_at ?? f.createdAt ?? f.timestamp ?? "");
+    if (Number.isFinite(aTs) && Number.isFinite(fTs)) return fTs >= aTs;
+  } catch {}
+  return false;
+}
+
 function* confirmedRecoveryMessages(conversationId, brainRoots, convDirInfo, includeDefaultRoots, scan) {
   const active = findPreferredTranscriptForConversation(conversationId, { extraRoots: brainRoots, convDirInfo, includeDefaultRoots });
   if (!active) return;
+  if (path.basename(active) === "transcript.jsonl") {
+    const relative = path.relative(convDirInfo.dir, active).split(path.sep);
+    relative[relative.length - 1] = "transcript_full.jsonl";
+    const full = resolveConversationOwnedFile(convDirInfo, relative);
+    if (full && transcriptFullCoversActiveTail(active, full.path)) {
+      // When transcript_full.jsonl already covers the active tail, scan it directly
+      // so the 16 MiB cold scan budget is not wasted re-reading the overlapping tail.
+      yield* readRecoveryUserMessages(full.path, scan, conversationId);
+      return;
+    }
+    yield* readRecoveryUserMessages(active, scan, conversationId);
+    // A compact transcript can keep only the checkpoint and current turns. Its verified sibling
+    // may still contain older user evidence; never let that older copy override the active file.
+    if (full) yield* readRecoveryUserMessages(full.path, scan, conversationId);
+    return;
+  }
   yield* readRecoveryUserMessages(active, scan, conversationId);
-  if (path.basename(active) !== "transcript.jsonl") return;
-  // A compact transcript can keep only the checkpoint and current turns. Its verified sibling
-  // may still contain older user evidence; never let that older copy override the active file.
-  const relative = path.relative(convDirInfo.dir, active).split(path.sep);
-  relative[relative.length - 1] = "transcript_full.jsonl";
-  const full = resolveConversationOwnedFile(convDirInfo, relative);
-  if (full) yield* readRecoveryUserMessages(full.path, scan, conversationId);
 }
 
 /**
@@ -2120,9 +2191,17 @@ export function extractSessionRecoveryAnchors(
     const scan = { remaining: 16 * 1024 * 1024, authorityUnverified: false,
       gap() { this.authorityUnverified = true; incomplete = true; } };
     const recovered = selectNewestUserConstraints(confirmedRecoveryMessages(conversationId, brainRoots, convDirInfo, includeDefaultRoots, scan), {
-      maxItems: constraintDetail ? 256 : MAX_USER_CONSTRAINTS + 1,
+      maxItems: 256,
       maxItemBytes: 8192, maxTotalBytes: constraintDetail ? 256 * 1024 : 40 * 1024,
-      preserveWhole: true, stopAtCount: !constraintDetail, onIncomplete: () => { incomplete = true; }
+      preserveWhole: true, stopAtCount: false,
+      previewCap: constraintDetail
+        ? null
+        : {
+            maxItems: MAX_USER_CONSTRAINTS,
+            maxItemBytes: MAX_USER_CONSTRAINT_ITEM_BYTES,
+            maxTotalBytes: MAX_USER_CONSTRAINT_TOTAL_BYTES
+          },
+      onIncomplete: () => { incomplete = true; }
     });
     const brainInfo = inspectBrainArtifactsForConversation(conversationId, brainRoots, convDirInfo, {
       includeDefaultRoots

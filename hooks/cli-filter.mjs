@@ -8,7 +8,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { enableVersionedCompileCache } from "./compile-cache.mjs";
+import { fileURLToPath } from "node:url";
+import { enableVersionedCompileCache, isSameFilePath } from "./compile-cache.mjs";
 
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024; // 2 MB cap per stream to prevent OOM
 const MAX_OVERFLOW_TAIL_BYTES = 64 * 1024; // 64 KiB bounded tail ring buffer for >2 MiB streams
@@ -156,6 +157,18 @@ function decodeCapturedStream(headChunks, tailBuffer, total) {
   return decodeUtf8TrimIncomplete(headChunks, overflow > MAX_OVERFLOW_TAIL_BYTES);
 }
 
+export function normalizePowerShellExecCommand(execCmd) {
+  const trimmed = String(execCmd || "").trim();
+  if (!trimmed) return trimmed;
+  // In PowerShell, a command starting with a quoted executable path (`"./scripts/build.cmd"` or
+  // `'./scripts/build.cmd' arg`) evaluates as a string literal (printing the path and exiting 0)
+  // or fails to parse arguments unless invoked with the call operator `& `.
+  if (/^(?:"[^"\r\n]+"|'[^'\r\n]+')(?:\s|$)/.test(trimmed)) {
+    return `& ${trimmed}`;
+  }
+  return trimmed;
+}
+
 function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
   const resolveWinExe = helpers.resolveWindowsExeOnPath;
   const resolveWinSysExe = helpers.resolveWindowsSystemExecutable;
@@ -227,8 +240,9 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
             existsSync: fs.existsSync
           })
         : "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    const psExecCmd = normalizePowerShellExecCommand(execCmd);
     const psCommand = usePowerShell
-      ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::InputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n${execCmd}\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }\nif (-not $?) { exit 1 }\nexit 0`
+      ? `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::InputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8\n${psExecCmd}\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }\nif (-not $?) { exit 1 }\nexit 0`
       : null;
 
     const child = directWinExe
@@ -784,7 +798,11 @@ async function main() {
   process.exit(res.exitCode);
 }
 
-main().catch((err) => {
-  process.stderr.write(`agy-dart cli-filter error: ${err?.message || err}\n`);
-  process.exit(1);
-});
+const __selfPath = path.resolve(fileURLToPath(import.meta.url));
+const isDirectRun = Boolean(process.argv[1] && isSameFilePath(process.argv[1], __selfPath));
+if (isDirectRun) {
+  main().catch((err) => {
+    process.stderr.write(`agy-dart cli-filter error: ${err?.message || err}\n`);
+    process.exit(1);
+  });
+}

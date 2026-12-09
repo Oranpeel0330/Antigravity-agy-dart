@@ -11,11 +11,15 @@ import { extractMatchCenteredSnippetWithMeta, normalizeWorktreePathForMatch } fr
 // A native read delivers at most 46 KB and Fast at most 8.8 KB. Allow JSON
 // escaping and host metadata. An oversized/malformed record breaks call pairing.
 const MAX_RECORD = 1024 * 1024;
-async function* transcriptSteps(handle, size) {
-  if (!size) return;
+const DEFAULT_MAX_SCAN_BYTES = 32 * 1024 * 1024;
+
+async function* transcriptSteps(handle, size, { startOffset = 0 } = {}) {
+  if (!size || startOffset >= size) return;
+  const effectiveStart = startOffset > 0 ? startOffset - 1 : 0;
   const parts = [];
   let length = 0;
-  let offset = 0;
+  let offset = effectiveStart;
+  let skippingPartialLine = startOffset > 0;
   const parse = () => {
     if (length > MAX_RECORD) return null;
     try {
@@ -24,21 +28,25 @@ async function* transcriptSteps(handle, size) {
     }
     catch { return null; }
   };
-  for await (const buf of handle.createReadStream({ start: 0, end: size - 1, autoClose: false })) {
+  for await (const buf of handle.createReadStream({ start: effectiveStart, end: size - 1, autoClose: false })) {
     for (let start = 0; start < buf.length;) {
       const newline = buf.indexOf(10, start);
       const end = newline === -1 ? buf.length : newline;
       length += end - start;
-      if (length <= MAX_RECORD) parts.push(buf.subarray(start, end));
+      if (!skippingPartialLine && length <= MAX_RECORD) parts.push(buf.subarray(start, end));
       if (newline === -1) break;
-      yield parse();
+      if (skippingPartialLine) {
+        skippingPartialLine = false;
+      } else {
+        yield parse();
+      }
       offset += length + 1;
       parts.length = 0;
       length = 0;
       start = end + 1;
     }
   }
-  if (length) yield parse();
+  if (!skippingPartialLine && length) yield parse();
 }
 
 function objectArgs(value) {
@@ -48,9 +56,18 @@ function objectArgs(value) {
 
 const fastReads = new Set(["read_slices", "mcp_agy-dart_fast_read_slices", "mcp__agy-dart_fast__read_slices"]);
 
+function stripDefaultApiPrefix(rawName) {
+  if (typeof rawName !== "string") return "";
+  return rawName.startsWith("default_api:") ? rawName.slice("default_api:".length) : rawName;
+}
+
+function normalizeToolCallName(call) {
+  return stripDefaultApiPrefix(call?.name ?? call?.function?.name);
+}
+
 function declaredTargets(call) {
-  let name = call?.name;
-  let args = objectArgs(call?.args ?? call?.arguments ?? call?.input);
+  let name = normalizeToolCallName(call);
+  let args = objectArgs(call?.args ?? call?.arguments ?? call?.input ?? call?.function?.arguments);
   if (name === "call_mcp_tool") {
     if ((args.ServerName ?? args.serverName) !== "agy-dart_fast" ||
         (args.ToolName ?? args.toolName) !== "read_slices") return null;
@@ -147,16 +164,23 @@ function deliveredBody(step, target, cwd) {
 // and the actual top-level renderer framing. Match against every original call,
 // including consumed or excluded calls, so elimination cannot fabricate a link.
 function isNativeReadReply(step, calls) {
-  if (calls.length !== 1 || calls[0]?.name !== "read_file" || step.type !== "GENERIC" ||
+  const firstCallName = normalizeToolCallName(calls[0]);
+  if (calls.length !== 1 || (firstCallName !== "read_file" && firstCallName !== "view_file") || step.type !== "GENERIC" ||
       step.source !== "MODEL" || step.status !== "DONE" || typeof step.content !== "string") return false;
-  const header = /^Created At: ([^\r\n]+)\r?\nCompleted At: ([^\r\n]+)\r?\nShowing lines (\d+)-(\d+) of (\d+)\r?\n\s*(\d+): /.exec(step.content);
+  const header =
+    /^Created At: ([^\r\n]+)\r?\nCompleted At: ([^\r\n]+)\r?\n(?:Showing lines (\d+)-(\d+) of (\d+)|Partial read \(lines (\d+)-(\d+) of (\d+)\)\. Showing bytes [^\r\n]*)\r?\n\s*(\d+): /.exec(
+      step.content
+    );
   if (!header || !Number.isFinite(Date.parse(header[1])) || !Number.isFinite(Date.parse(header[2]))) return false;
-  const [, , , start, end, total, first] = header;
+  const start = header[3] ?? header[6];
+  const end = header[4] ?? header[7];
+  const total = header[5] ?? header[8];
+  const first = header[9];
   return start === first && Number(start) > 0 && Number(start) <= Number(end) && Number(end) <= Number(total);
 }
 
 function anonymousFastCall(step, calls, cwd) {
-  const typedFast = fastReads.has(step.tool_name);
+  const typedFast = fastReads.has(stripDefaultApiPrefix(step.tool_name));
   if (!typedFast && step.type !== "TOOL_RESULT") return -1;
   const targets = calls.map(declaredTargets);
   if (!typedFast && targets.some(t => t?.name !== "read_slices")) return -1;
@@ -303,7 +327,9 @@ function visibleCall(planner, call, result, options, message = null) {
   if (report) return { ...report, relative: !planner.cwd && !result.cwd && !message?.cwd };
   if (message) return null;
   const targets = declaredTargets(call);
-  if (!targets || (result.tool_name && ![call.name, targets.name].includes(result.tool_name))) return null;
+  const callName = normalizeToolCallName(call);
+  const resToolName = stripDefaultApiPrefix(result.tool_name);
+  if (!targets || (result.tool_name && ![call.name, callName, targets.name].includes(result.tool_name) && ![callName, targets.name].includes(resToolName))) return null;
   if ([planner.cwd, result.cwd, targets.cwd].some((p) => p && (typeof p !== "string" || path.relative(options.cwd, p)))) return null;
   const paths = visibleTargets(targets, options.cwd, options.ignore);
   if (!paths) return null;
@@ -408,7 +434,7 @@ function reconcileOccurrences(files) {
 
 // ctx_resume creates an offset index. It stores no path, tool arguments, returned text or query.
 // A checkpoint in a compact sibling bounds the full log only when both supply host timestamps.
-export async function prepareReadHistory(store, { conversationId, cwd, brainRoots, includeDefaultRoots, hasUserInstructions = false }) {
+export async function prepareReadHistory(store, { conversationId, cwd, brainRoots, includeDefaultRoots, hasUserInstructions = false, maxScanBytes = DEFAULT_MAX_SCAN_BYTES }) {
   const dir = resolveConversationBrainDir(conversationId, brainRoots, { includeDefaultRoots });
   const markerKey = key(conversationId);
   const previous = store.getTimedMeta(markerKey, null);
@@ -420,15 +446,23 @@ export async function prepareReadHistory(store, { conversationId, cwd, brainRoot
   let latestCheckpointTime = 0;
   const ignore = loadAntigravityIgnore(cwd);
   const entries = locations.map((_, location) => ({ location }));
+  let remainingScanBytes =
+    Number.isFinite(Number(maxScanBytes)) && Number(maxScanBytes) > 0
+      ? Math.floor(Number(maxScanBytes))
+      : DEFAULT_MAX_SCAN_BYTES;
   for await (const { entry: { location }, handle, stat } of openedLogs(dir, entries)) {
+    if (remainingScanBytes <= 0) break;
     const { dev, ino, birthtimeMs, size, mtimeMs } = stat;
+    const scanStartOffset = size > remainingScanBytes ? size - remainingScanBytes : 0;
+    const bytesToScan = Math.max(0, size - scanStartOffset);
+    remainingScanBytes = Math.max(0, remainingScanBytes - bytesToScan);
     const log = { location, dev, ino, birthtimeMs, size, mtimeMs, boundary: -1, boundaryTime: 0, pairs: [] };
     const turns = [];
     const launches = new Map();
     let planner = null;
     let pending = [];
     let fileCheckpointTime = 0;
-    for await (const record of transcriptSteps(handle, size)) {
+    for await (const record of transcriptSteps(handle, size, { startOffset: scanStartOffset })) {
       const step = record?.step;
       if (!ownedStep(step, conversationId)) { pending = []; continue; }
       if (typeof step.cwd === "string" && path.isAbsolute(step.cwd) && path.relative(cwd, step.cwd)) ambiguousWorkspace = true;

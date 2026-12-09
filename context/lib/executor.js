@@ -129,7 +129,7 @@ const SAFE_CHILD_ENV_ALLOWLIST = new Set([
 
 const PROXY_CREDENTIAL_GUARD_KEYS = new Set(["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]);
 
-/** Detect embedded credentials (e.g. `user:pass@host`) in proxy environment variable values. */
+/** Detect embedded credentials (e.g. `user:pass@host` or `token@host`) in proxy environment variable values. */
 export function hasEmbeddedProxyCredentials(rawValue) {
   if (typeof rawValue !== "string") return false;
   const trimmed = rawValue.trim();
@@ -141,12 +141,12 @@ export function hasEmbeddedProxyCredentials(rawValue) {
       return true;
     }
   } catch {
-    // Fall back to authority inspection for malformed URLs (e.g. unencoded `@` in password)
+    // Fall back to authority inspection for malformed URLs (e.g. unencoded `@`, spaces, or invalid port)
   }
   const withoutScheme = trimmed.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "");
   const authority = withoutScheme.split(/[/?#]/, 1)[0];
   const lastAt = authority.lastIndexOf("@");
-  return lastAt > 0 && authority.slice(0, lastAt).includes(":");
+  return lastAt > 0;
 }
 
 const SENSITIVE_ENV_KEY_RE =
@@ -185,6 +185,7 @@ export function buildSafeChildEnv(baseEnv = process.env, { allowlist = null, ext
       const upper = k.toUpperCase();
       const strVal = String(v);
       let allowedByDefault = SAFE_CHILD_ENV_ALLOWLIST.has(upper) || upper.startsWith("LC_");
+      // Strip credentialed proxy URLs by default; explicit user `execEnvAllowlist` opt-in still permits authenticating corporate proxies.
       if (allowedByDefault && PROXY_CREDENTIAL_GUARD_KEYS.has(upper) && hasEmbeddedProxyCredentials(strVal)) {
         allowedByDefault = false;
       }
@@ -915,7 +916,9 @@ export async function executeCode({
 
   // 3. PowerShell
   const PS_UTF8_PRELUDE =
-    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;";
+    "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; $OutputEncoding = [System.Text.Encoding]::UTF8;";
+  const PS_INLINE_EXIT_EPILOGUE =
+    "$__agyOk = $?; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if (-not $__agyOk) { exit 1 }; exit 0";
   const hasLeadingPsParamBlock = (txt) => /^\s*(?:<#[\s\S]*?#>|\s|#[^\r\n]*)*param\s*\(/i.test(txt);
   const withPsUtf8Prelude = (txt) => {
     if (!txt || !txt.trim() || hasLeadingPsParamBlock(txt)) return txt;
@@ -981,9 +984,12 @@ export async function executeCode({
     const psScript = scriptText || "";
     const leadingParam = hasLeadingPsParamBlock(psScript);
     if (safeArgs.length === 0 && !leadingParam) {
+      const inlineCommand = psScript.trim()
+        ? `${PS_UTF8_PRELUDE} $global:LASTEXITCODE = $null;\n${psScript}\n${PS_INLINE_EXIT_EPILOGUE}`
+        : PS_UTF8_PRELUDE;
       return runWithBudget({
         cmd: bin,
-        args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", withPsUtf8Prelude(psScript)],
+        args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", inlineCommand],
         cwd: workdir,
         timeoutMs,
         maxBytes: effMaxBytes,

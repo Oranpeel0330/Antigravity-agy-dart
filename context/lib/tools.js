@@ -1278,6 +1278,25 @@ export async function fetchUrlText(urlStr, timeoutOrOptions = 15000) {
             req.destroy();
             return;
           }
+          const rawContentType = String(res.headers?.["content-type"] || "")
+            .split(";")[0]
+            .trim()
+            .toLowerCase();
+          if (
+            rawContentType &&
+            (/^(?:image|audio|video|font)\//.test(rawContentType) ||
+              rawContentType === "application/octet-stream" ||
+              rawContentType === "application/pdf" ||
+              rawContentType === "application/zip" ||
+              rawContentType === "application/wasm")
+          ) {
+            finishReject(new Error(`Refusing to index binary URL content (Content-Type: ${rawContentType})`));
+            res.destroy();
+            req.destroy();
+            return;
+          }
+          const BINARY_SNIFF_BYTES = 8192;
+          let sniffedBytes = 0;
           const chunks = [];
           let total = 0;
           let truncatedByLimit = false;
@@ -1301,6 +1320,17 @@ export async function fetchUrlText(urlStr, timeoutOrOptions = 15000) {
           };
           res.on("data", (c) => {
             if (settled) return;
+            if (sniffedBytes < BINARY_SNIFF_BYTES && c.byteLength > 0) {
+              const probeLen = Math.min(c.byteLength, BINARY_SNIFF_BYTES - sniffedBytes);
+              const probeSlice = probeLen < c.byteLength ? c.subarray(0, probeLen) : c;
+              if (probeSlice.includes(0)) {
+                finishReject(new Error("Refusing to index binary URL content (NUL byte detected in response body)"));
+                res.destroy();
+                req.destroy();
+                return;
+              }
+              sniffedBytes += probeLen;
+            }
             if (total < maxBodyBytes) {
               const remain = maxBodyBytes - total;
               if (c.byteLength > remain) {

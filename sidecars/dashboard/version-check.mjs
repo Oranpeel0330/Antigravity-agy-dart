@@ -692,7 +692,7 @@ export async function fetchSignedIslandManifest({
       }
       const data = await readBoundedJsonResponse(res, MAX_MANIFEST_BYTES, signal);
       const parsed = parseStaticReleaseManifest(data, {
-        requireSignature: candidate.trustedHost !== true,
+        requireSignature: true,
         publicKeyPem,
         expectedKeyId
       });
@@ -822,7 +822,7 @@ export function createVersionChecker({
           }
           const data = await readBoundedJsonResponse(res, MAX_MANIFEST_BYTES, signal);
           const parsed = parseStaticReleaseManifest(data, {
-            requireSignature: candidate.trustedHost !== true,
+            requireSignature: true,
             publicKeyPem: manifestPublicKeyPem,
             expectedKeyId: manifestExpectedKeyId
           });

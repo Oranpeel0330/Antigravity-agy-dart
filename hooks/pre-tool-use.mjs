@@ -696,7 +696,7 @@ export function classifyFileTier(
     return { tier: "noise", isMinifiedContent };
   }
 
-  if (REVIEW_DIFF_EXTENSIONS.has(lowerExt)) {
+  if (REVIEW_DIFF_EXTENSIONS.has(lowerExt) && REVIEW_DIFF_EXTENSIONS.has(realExt)) {
     return { tier: "review", isMinifiedContent: false };
   }
 
@@ -770,8 +770,17 @@ export function isAgentInstructionFile(filePath, absPath) {
 
 function isBinaryFile(absPath, ext, readCtx = null) {
   const lowerExt = (ext || "").toLowerCase();
-  if (KNOWN_TEXT_EXTENSIONS.has(lowerExt)) return false;
-  if (BINARY_EXTENSIONS.has(lowerExt)) return true;
+  let realAbsPath = absPath;
+  if (readCtx) {
+    realAbsPath = readCtx.getRealPath();
+  } else {
+    try {
+      realAbsPath = fs.realpathSync(absPath);
+    } catch {}
+  }
+  const realExt = realAbsPath !== absPath ? path.extname(realAbsPath).toLowerCase() : lowerExt;
+  if (KNOWN_TEXT_EXTENSIONS.has(lowerExt) && KNOWN_TEXT_EXTENSIONS.has(realExt)) return false;
+  if (BINARY_EXTENSIONS.has(lowerExt) && BINARY_EXTENSIONS.has(realExt)) return true;
   try {
     if (readCtx && readCtx._bufLoaded && readCtx._buf) {
       const cached = readCtx._buf;
@@ -2769,10 +2778,15 @@ export async function evaluatePreToolPayload(rawPayload) {
         (args.EndPage !== undefined && args.EndPage !== null && String(args.EndPage).trim() !== "") ||
         (args.startPage !== undefined && args.startPage !== null && String(args.startPage).trim() !== "") ||
         (args.endPage !== undefined && args.endPage !== null && String(args.endPage).trim() !== ""));
+    let realAbsPath = absPath;
+    try {
+      realAbsPath = fs.realpathSync(absPath);
+    } catch {}
+    const realExt = realAbsPath !== absPath ? path.extname(realAbsPath).toLowerCase() : ext;
     const isTier0Allow =
-      isUserAttachedFile(rawFilePath, absPath) ||
-      isAgentInstructionFile(rawFilePath, absPath) ||
-      BINARY_EXTENSIONS.has(ext) ||
+      (isUserAttachedFile(rawFilePath, absPath) && isUserAttachedFile(realAbsPath, realAbsPath)) ||
+      (isAgentInstructionFile(rawFilePath, absPath) && isAgentInstructionFile(realAbsPath, realAbsPath)) ||
+      (BINARY_EXTENSIONS.has(ext) && BINARY_EXTENSIONS.has(realExt)) ||
       isViewFilePageRange;
     if (!guardActive && isTier0Allow) {
       return done({ decision: "allow" });
@@ -2796,10 +2810,10 @@ export async function evaluatePreToolPayload(rawPayload) {
       const sec = await ensureSecurityModule();
       const guardMode = sec.getSensitiveFileGuardMode();
       if (guardMode === "warn" || guardMode === "deny") {
-        const realAbsPath = readCtx.getRealPath();
+        const sensRealAbsPath = readCtx.getRealPath();
         const sensDirect = sec.detectSensitiveFile(absPath);
         const sensReal =
-          realAbsPath !== absPath ? sec.detectSensitiveFile(realAbsPath) : { sensitive: false, reason: null };
+          sensRealAbsPath !== absPath ? sec.detectSensitiveFile(sensRealAbsPath) : { sensitive: false, reason: null };
         const sens = sensDirect.sensitive ? sensDirect : sensReal;
         if (sens.sensitive) {
           sensitiveMatch = { sens, guardMode };
@@ -2811,7 +2825,7 @@ export async function evaluatePreToolPayload(rawPayload) {
         return done({ decision: "allow" });
       }
     }
-    preParsedRead = { rawFilePath, filePath, absPath, ext, isViewFilePageRange, stat, readCtx, sensitiveMatch };
+    preParsedRead = { rawFilePath, filePath, absPath, ext, isViewFilePageRange, isTier0Allow, stat, readCtx, sensitiveMatch };
   }
 
   const storeCtx = createCallStoreContext();
@@ -3053,12 +3067,7 @@ export async function evaluatePreToolPayload(rawPayload) {
         }
 
         // Tier 0: unconditional allow (attachments, instruction files, binary files, view_file page ranges)
-        if (
-          isUserAttachedFile(preParsedRead.rawFilePath, absPath) ||
-          isAgentInstructionFile(preParsedRead.rawFilePath, absPath) ||
-          BINARY_EXTENSIONS.has(ext) ||
-          preParsedRead.isViewFilePageRange
-        ) {
+        if (preParsedRead.isTier0Allow) {
           return done({ decision: "allow" });
         }
 

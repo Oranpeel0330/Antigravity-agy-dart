@@ -985,7 +985,6 @@ export class FtsMethods {
     const lookupChunkByRowidStmt = this.db.prepare("SELECT body, title FROM chunks WHERE rowid = ? LIMIT 1");
     const lookupTriByRowidStmt = this.db.prepare("SELECT body FROM chunks_tri WHERE rowid = ? LIMIT 1");
     const lookupTitleStmt = this.db.prepare("SELECT title FROM chunks WHERE source_id = ? AND ord = ? LIMIT 1");
-    const touchSourceStmt = this.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?");
     const nowTs = Date.now();
     const touchedSources = new Set();
 
@@ -1012,9 +1011,8 @@ export class FtsMethods {
           if (row && row.title) hit.title = row.title;
         } catch {}
       }
-      if (hit.sourceId && !touchedSources.has(hit.sourceId)) {
+      if (hit.sourceId) {
         touchedSources.add(hit.sourceId);
-        try { touchSourceStmt.run(nowTs, hit.sourceId); } catch {}
       }
       const { snippet, truncated } = extractMatchCenteredSnippetWithMeta(hit.body || "", queryList, SNIPPET_MAX_BYTES);
       truncatedHits.push(Boolean(truncated));
@@ -1027,6 +1025,8 @@ export class FtsMethods {
         snippet
       };
     });
+
+    this._touchSourcesAccessed(touchedSources, nowTs);
 
     return {
       hits: formatted,
@@ -1496,6 +1496,37 @@ export class FtsMethods {
       .all(sourceId);
   }
 
+  /** Batch-update `sources.accessed_ts` in a single statement for deduplicated source IDs */
+  _touchSourcesAccessed(sourceIds, nowTs = Date.now()) {
+    if (!sourceIds) return;
+    const ids = [];
+    const seen = new Set();
+    for (const rawId of sourceIds) {
+      if (typeof rawId !== "string" || !rawId || seen.has(rawId)) continue;
+      seen.add(rawId);
+      ids.push(rawId);
+    }
+    if (ids.length === 0) return;
+    try {
+      if (ids.length <= 400) {
+        const placeholders = ids.map(() => "?").join(",");
+        this.db
+          .prepare(`UPDATE sources SET accessed_ts = ? WHERE id IN (${placeholders}) AND COALESCE(accessed_ts, 0) < ?`)
+          .run(nowTs, ...ids, nowTs);
+        return;
+      }
+      this._withWriteTx(() => {
+        for (let i = 0; i < ids.length; i += 400) {
+          const batch = ids.slice(i, i + 400);
+          const placeholders = batch.map(() => "?").join(",");
+          this.db
+            .prepare(`UPDATE sources SET accessed_ts = ? WHERE id IN (${placeholders}) AND COALESCE(accessed_ts, 0) < ?`)
+            .run(nowTs, ...batch, nowTs);
+        }
+      });
+    } catch {}
+  }
+
   /**
    * Retrieve a target chunk and optional neighboring chunks by `sourceId + ord`,
    * enforcing the same session / worktree / memory visibility boundary as `search()`.
@@ -1567,10 +1598,6 @@ export class FtsMethods {
     }
 
     const totalChunks = Number(src.chunk_count) || 0;
-    try {
-      this.db.prepare("UPDATE sources SET accessed_ts = ? WHERE id = ?").run(Date.now(), src.id);
-    } catch {}
-
     if (totalChunks <= 0 || rawOrd >= totalChunks) {
       return {
         sourceId: src.id,
@@ -1593,6 +1620,7 @@ export class FtsMethods {
         "SELECT ord, body, title FROM chunks WHERE source_id = ? AND ord >= ? AND ord <= ? ORDER BY ord ASC"
       )
       .all(src.id, startOrd, endOrd);
+    this._touchSourcesAccessed([src.id]);
 
     return {
       sourceId: src.id,

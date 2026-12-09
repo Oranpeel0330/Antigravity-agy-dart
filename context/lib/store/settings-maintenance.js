@@ -1211,7 +1211,7 @@ export class SettingsMaintenanceMethods {
     };
   }
 
-  _vacuumAndTruncate({ recordTimestamp = true } = {}) {
+  _vacuumAndTruncate({ recordTimestamp = true, skipTimestampOnBusyCheckpoint = false } = {}) {
     try {
       this.db.exec("VACUUM;");
     } catch (err) {
@@ -1222,6 +1222,29 @@ export class SettingsMaintenanceMethods {
         reason: isBusy ? "vacuum_busy" : "vacuum_failed",
         error: msg,
         checkpointStatus: "skipped"
+      };
+    }
+    if (recordTimestamp && skipTimestampOnBusyCheckpoint) {
+      const cp = this._runWalTruncateCheckpoint();
+      if (cp.status !== "completed") {
+        return {
+          vacuumed: true,
+          checkpointStatus: cp.status,
+          ...(cp.error ? { checkpointError: cp.error } : {})
+        };
+      }
+      let tsWritten = false;
+      try {
+        this.setMeta("last_vacuum_ts", String(Date.now()));
+        tsWritten = true;
+      } catch {
+        // Timestamp write failure must not fail a completed VACUUM + WAL truncate
+      }
+      const finalCp = tsWritten ? this._runWalTruncateCheckpoint() : cp;
+      return {
+        vacuumed: true,
+        checkpointStatus: finalCp.status,
+        ...(finalCp.error ? { checkpointError: finalCp.error } : {})
       };
     }
     if (recordTimestamp) {
@@ -1740,7 +1763,7 @@ export class SettingsMaintenanceMethods {
         }
       }
       const bytesBefore = initialHealth.dbSizeBytes + initialHealth.walSizeBytes;
-      const vacRes = this._vacuumAndTruncate({ recordTimestamp: true });
+      const vacRes = this._vacuumAndTruncate({ recordTimestamp: true, skipTimestampOnBusyCheckpoint: true });
       const after = this.getStorageHealth();
       const bytesAfter = after.dbSizeBytes + after.walSizeBytes;
       if (!vacRes.vacuumed) {

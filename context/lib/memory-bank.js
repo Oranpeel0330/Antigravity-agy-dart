@@ -457,28 +457,83 @@ function readLockSnapshot(lockPath) {
   };
 }
 
-function tryAcquireReclaimGuard(reclaimGuardPath, now, token) {
+function getLockSnapshotAgeMs(snap, now) {
+  const ts =
+    snap.acquiredAt > 0 && snap.mtimeMs > 0
+      ? Math.min(snap.acquiredAt, snap.mtimeMs)
+      : snap.acquiredAt || snap.mtimeMs || 0;
+  return Math.max(0, now - ts);
+}
+
+function releaseReclaimGuard(reclaimGuardPath, token) {
+  if (!token) return;
+  try {
+    const snap = readLockSnapshot(reclaimGuardPath);
+    if (!snap.isSymlink && snap.ownerToken === token) {
+      unlinkWithWinRetrySync(reclaimGuardPath, 3);
+    }
+  } catch {}
+}
+
+function tryAcquireReclaimGuard(reclaimGuardPath, nowFnOrTs, token) {
+  const getNow = typeof nowFnOrTs === "function" ? nowFnOrTs : () => nowFnOrTs;
   for (let i = 0; i < 2; i++) {
+    const now = getNow();
     try {
       const fd = fs.openSync(reclaimGuardPath, "wx", 0o600);
+      let wroteGuard = false;
       try {
         fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token, acquiredAt: now }), "utf8");
+        try {
+          fs.fsyncSync(fd);
+        } catch {}
+        wroteGuard = true;
       } finally {
         try {
           fs.closeSync(fd);
         } catch {}
+        if (!wroteGuard) {
+          unlinkWithWinRetrySync(reclaimGuardPath, 2);
+        }
       }
+      if (!wroteGuard) return false;
       return true;
     } catch (err) {
       if (err?.code !== "EEXIST") return false;
       try {
-        const gSt = fs.lstatSync(reclaimGuardPath);
-        if (gSt.isSymbolicLink()) return false;
-        if (Math.max(0, now - (gSt.mtimeMs || 0)) >= RECLAIM_LOCK_STALE_MS) {
-          unlinkWithWinRetrySync(reclaimGuardPath, 2);
+        const gSnap = readLockSnapshot(reclaimGuardPath);
+        if (gSnap.isSymlink) return false;
+        if (getLockSnapshotAgeMs(gSnap, now) >= RECLAIM_LOCK_STALE_MS) {
+          // Re-verify identity & staleness right before evicting so a concurrently acquired live guard is never removed
+          const verifyNow = getNow();
+          const cur = readLockSnapshot(reclaimGuardPath);
+          if (cur.isSymlink) return false;
+          const sameIdentity = gSnap.ownerToken
+            ? cur.ownerToken === gSnap.ownerToken
+            : !cur.ownerToken && cur.ino === gSnap.ino && cur.mtimeMs === gSnap.mtimeMs;
+          if (!sameIdentity || getLockSnapshotAgeMs(cur, verifyNow) < RECLAIM_LOCK_STALE_MS) {
+            return false;
+          }
+          const staleMovePath = path.join(
+            path.dirname(reclaimGuardPath),
+            `${MEMORY_RECLAIM_LOCK_FILENAME}.stale.${token}`
+          );
+          try {
+            fs.renameSync(reclaimGuardPath, staleMovePath);
+            unlinkWithWinRetrySync(staleMovePath, 2);
+            continue;
+          } catch (renameErr) {
+            if (renameErr?.code === "ENOENT") {
+              continue;
+            }
+            return false;
+          }
+        }
+      } catch (statErr) {
+        if (statErr?.code === "ENOENT") {
           continue;
         }
-      } catch {}
+      }
       return false;
     }
   }
@@ -588,7 +643,7 @@ export function acquireMemoryLock(
           ageMs >= safePidGrace &&
           !isPidAliveFn(snap.ownerPid);
         if (isExpired || isDeadOwner) {
-          if (tryAcquireReclaimGuard(reclaimGuardPath, now, token)) {
+          if (tryAcquireReclaimGuard(reclaimGuardPath, nowFn, token)) {
             try {
               const verifyNow = nowFn();
               const cur = readLockSnapshot(lockPath);
@@ -619,7 +674,7 @@ export function acquireMemoryLock(
                 reclaimed = true;
               }
             } finally {
-              unlinkWithWinRetrySync(reclaimGuardPath, 3);
+              releaseReclaimGuard(reclaimGuardPath, token);
             }
           }
         }
@@ -792,6 +847,77 @@ function writeFileAtomicWithRetrySync(filePath, content, { maxRetries = 6 } = {}
       } catch {}
     }
   }
+}
+
+function updateMemoryFileWhileLocked(
+  resolvedRoot,
+  resolvedFile,
+  mutatorFn,
+  {
+    workspaceSlug = "",
+    workspaceHash = "",
+    preserveForeignWorkspaceHeader = false,
+    expectedRev = null,
+    nowFn = Date.now
+  } = {}
+) {
+  if (!ensureSafeChildInRoot(resolvedRoot, resolvedFile)) {
+    return { ok: false, reason: "unsafe_path" };
+  }
+  if (detectSensitiveFile(resolvedFile).sensitive) {
+    return { ok: false, reason: "sensitive_path" };
+  }
+  const current = readMemoryFileState(resolvedFile);
+  if (current.invalid) {
+    return { ok: false, reason: "invalid_target_file" };
+  }
+  if (expectedRev !== null && expectedRev !== undefined && current.rev !== expectedRev) {
+    return {
+      ok: false,
+      conflict: true,
+      reason: "cas_revision_mismatch",
+      expectedRev,
+      actualRev: current.rev
+    };
+  }
+  const mutated = mutatorFn(current.body, {
+    rev: current.rev,
+    exists: current.exists,
+    updatedAt: current.updatedAt,
+    hasHeader: current.hasHeader,
+    workspaceSlug: current.workspaceSlug,
+    workspaceHash: current.workspaceHash
+  });
+  if (!mutated || mutated.changed === false) {
+    return {
+      ok: true,
+      changed: false,
+      rev: current.rev,
+      filePath: resolvedFile
+    };
+  }
+  const redacted = redactSecrets(String(mutated.body || ""), { force: true });
+  const nextRev = current.rev + 1;
+  const updatedAt = new Date(nowFn()).toISOString();
+  const keepHeader = preserveForeignWorkspaceHeader && current.exists;
+  const headerSlug = keepHeader ? current.workspaceSlug : workspaceSlug;
+  const headerHash = keepHeader ? current.workspaceHash : workspaceHash;
+  const fullText = formatMemoryFileWithHeader(redacted.text, {
+    rev: nextRev,
+    updatedAt,
+    workspaceSlug: headerSlug,
+    workspaceHash: headerHash
+  });
+  writeFileAtomicWithRetrySync(resolvedFile, fullText);
+  return {
+    ok: true,
+    changed: true,
+    rev: nextRev,
+    updatedAt,
+    bytes: Buffer.byteLength(fullText, "utf8"),
+    redactedCount: redacted.redactedCount,
+    filePath: resolvedFile
+  };
 }
 
 /**
@@ -3029,91 +3155,103 @@ export function applyConsolidatedMemory({
     return { ok: false, reason: "mkdir_failed" };
   }
 
-  // Note: updateMemoryFileWithCas acquires withMemoryLock internally; never nest inside an outer lock.
-  const writeRes = updateMemoryFileWithCas(
-    topicPath,
-    () => ({ changed: true, body: redacted.text }),
-    {
-      memoryRoot: root.memoryRoot,
-      workspaceSlug: root.workspaceSlug,
-      workspaceHash: root.workspaceHash,
-      expectedRev: normalizedExpectedRev,
-      lockTimeoutMs,
-      nowFn
-    }
-  );
-  if (!writeRes.ok) {
-    return {
-      ...writeRes,
-      topic: rawTopic,
-      memoryRoot: root.memoryRoot
-    };
-  }
-
-  const retiredTopics = [];
-  if (cleanRetireList.length > 0) {
-    const retireLockRes = withMemoryLock(
-      root.memoryRoot,
-      () => {
-        for (const slug of cleanRetireList) {
-          const retirePath = path.join(root.topicsDir, `${slug}.md`);
-          if (!ensureSafeChildInRoot(root.topicsDir, retirePath) || detectSensitiveFile(retirePath).sensitive) {
-            continue;
-          }
-          try {
-            const st = fs.lstatSync(retirePath);
-            if (st.isSymbolicLink() || !st.isFile()) continue;
-            if (unlinkWithWinRetrySync(retirePath)) {
-              retiredTopics.push(slug);
-            }
-          } catch {}
+  // Hold a single `.memory.lock` session across all 3 disk operations:
+  // (1) write consolidated topic with CAS -> (2) retire superseded topics -> (3) rebuild MEMORY.md
+  const txLockRes = withMemoryLock(
+    root.memoryRoot,
+    () => {
+      const writeRes = updateMemoryFileWhileLocked(
+        root.memoryRoot,
+        topicPath,
+        () => ({ changed: true, body: redacted.text }),
+        {
+          workspaceSlug: root.workspaceSlug,
+          workspaceHash: root.workspaceHash,
+          expectedRev: normalizedExpectedRev,
+          nowFn
         }
-        return { ok: true };
-      },
-      { timeoutMs: lockTimeoutMs, nowFn }
-    );
-    if (!retireLockRes.ok) {
-      return {
-        ok: false,
-        reason: retireLockRes.reason || "lock_timeout",
-        topic: rawTopic,
-        rev: writeRes.rev,
-        retiredTopics,
-        memoryRoot: root.memoryRoot
-      };
-    }
-  }
-
-  const indexRes = updateMemoryFileWithCas(
-    root.indexPath,
-    (currentBody) => {
-      const nextBody = buildMemoryIndexBody(root.topicsDir, {
-        workspaceSlug: root.workspaceSlug,
-        maxIndexLines
-      });
-      if (currentBody.trim() === nextBody.trim()) {
-        return { changed: false, body: currentBody };
+      );
+      if (!writeRes.ok) {
+        return {
+          ok: false,
+          errorPayload: {
+            ...writeRes,
+            topic: rawTopic,
+            memoryRoot: root.memoryRoot
+          }
+        };
       }
-      return { changed: true, body: nextBody };
+
+      const retiredTopics = [];
+      for (const slug of cleanRetireList) {
+        const retirePath = path.join(root.topicsDir, `${slug}.md`);
+        if (!ensureSafeChildInRoot(root.topicsDir, retirePath) || detectSensitiveFile(retirePath).sensitive) {
+          continue;
+        }
+        try {
+          const st = fs.lstatSync(retirePath);
+          if (st.isSymbolicLink() || !st.isFile()) continue;
+          if (unlinkWithWinRetrySync(retirePath)) {
+            retiredTopics.push(slug);
+          }
+        } catch {}
+      }
+
+      const indexRes = updateMemoryFileWhileLocked(
+        root.memoryRoot,
+        root.indexPath,
+        (currentBody) => {
+          const nextBody = buildMemoryIndexBody(root.topicsDir, {
+            workspaceSlug: root.workspaceSlug,
+            maxIndexLines
+          });
+          if (currentBody.trim() === nextBody.trim()) {
+            return { changed: false, body: currentBody };
+          }
+          return { changed: true, body: nextBody };
+        },
+        {
+          workspaceSlug: root.workspaceSlug,
+          workspaceHash: root.workspaceHash,
+          nowFn
+        }
+      );
+      if (!indexRes.ok) {
+        return {
+          ok: false,
+          errorPayload: {
+            ok: false,
+            reason: indexRes.reason || "index_write_failed",
+            topic: rawTopic,
+            rev: writeRes.rev,
+            retiredTopics,
+            memoryRoot: root.memoryRoot
+          }
+        };
+      }
+
+      return { ok: true, writeRes, retiredTopics, indexRes };
     },
-    {
-      memoryRoot: root.memoryRoot,
-      workspaceSlug: root.workspaceSlug,
-      workspaceHash: root.workspaceHash,
-      lockTimeoutMs,
-      nowFn
-    }
+    { timeoutMs: lockTimeoutMs, nowFn }
   );
-  if (!indexRes.ok) {
+
+  if (!txLockRes.ok) {
     return {
       ok: false,
-      reason: indexRes.reason || "index_write_failed",
+      reason: txLockRes.reason || "lock_timeout",
       topic: rawTopic,
-      rev: writeRes.rev,
-      retiredTopics,
       memoryRoot: root.memoryRoot
     };
   }
+  if (!txLockRes.value?.ok) {
+    return txLockRes.value?.errorPayload || {
+      ok: false,
+      reason: "consolidation_failed",
+      topic: rawTopic,
+      memoryRoot: root.memoryRoot
+    };
+  }
+  const { writeRes, retiredTopics, indexRes } = txLockRes.value;
 
   let ftsSync = null;
   if (store) {

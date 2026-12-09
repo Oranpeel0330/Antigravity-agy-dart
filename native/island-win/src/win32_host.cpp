@@ -74,6 +74,88 @@ UINT QueryDpiCompat(HWND hwnd) {
 
 } // namespace
 
+struct MixedDpiDragState {
+  UINT dpi = 96;
+  double winLeftDip = 0.0;
+  double winTopDip = 0.0;
+  bool dragPending = false;
+  bool dragMoved = false;
+  POINT dragStartScreenPt{};
+  double dragStartWinLeftDip = 0.0;
+  double dragStartWinTopDip = 0.0;
+
+  int DipToPx(double dip) const {
+    return static_cast<int>(std::llround(dip * static_cast<double>(dpi) / 96.0));
+  }
+
+  double PxToDip(int px) const {
+    return static_cast<double>(px) * 96.0 / static_cast<double>(dpi);
+  }
+};
+
+inline void BeginMixedDpiDrag(MixedDpiDragState& s, POINT cursorScreenPt, const RECT* currentWinRect) {
+  if (currentWinRect) {
+    s.winLeftDip = s.PxToDip(currentWinRect->left);
+    s.winTopDip = s.PxToDip(currentWinRect->top);
+  }
+  s.dragPending = true;
+  s.dragMoved = false;
+  s.dragStartScreenPt = cursorScreenPt;
+  s.dragStartWinLeftDip = s.winLeftDip;
+  s.dragStartWinTopDip = s.winTopDip;
+}
+
+inline bool StepMixedDpiDragMove(MixedDpiDragState& s, POINT cursorScreenPt, POINT& outTargetPx) {
+  if (!s.dragPending) return false;
+  const int dxPx = cursorScreenPt.x - s.dragStartScreenPt.x;
+  const int dyPx = cursorScreenPt.y - s.dragStartScreenPt.y;
+  const double dxDip = s.PxToDip(dxPx);
+  const double dyDip = s.PxToDip(dyPx);
+  if (!s.dragMoved && (std::abs(dxDip) > 3.0 || std::abs(dyDip) > 3.0)) {
+    s.dragMoved = true;
+  }
+  if (!s.dragMoved) return false;
+  const int startPxX = s.DipToPx(s.dragStartWinLeftDip);
+  const int startPxY = s.DipToPx(s.dragStartWinTopDip);
+  outTargetPx.x = startPxX + dxPx;
+  outTargetPx.y = startPxY + dyPx;
+  s.winLeftDip = s.PxToDip(outTargetPx.x);
+  s.winTopDip = s.PxToDip(outTargetPx.y);
+  return true;
+}
+
+inline bool ApplyMixedDpiChange(MixedDpiDragState& s, UINT newDpi, const RECT* suggested) {
+  if (newDpi < 72 || newDpi > 480 || newDpi == s.dpi) return false;
+  const UINT oldDpi = s.dpi;
+  const double oldWinLeftPx = s.winLeftDip * static_cast<double>(oldDpi) / 96.0;
+  const double oldWinTopPx = s.winTopDip * static_cast<double>(oldDpi) / 96.0;
+  const double oldDragStartLeftPx = s.dragStartWinLeftDip * static_cast<double>(oldDpi) / 96.0;
+  const double oldDragStartTopPx = s.dragStartWinTopDip * static_cast<double>(oldDpi) / 96.0;
+  s.dpi = newDpi;
+
+  if (s.dragPending && s.dragMoved) {
+    // Keep active drag anchored in physical screen pixels across mixed-DPI monitor boundaries
+    // so WM_DPICHANGED never applies old-DPI origin in new-DPI space or teleports the island.
+    s.winLeftDip = oldWinLeftPx * 96.0 / static_cast<double>(s.dpi);
+    s.winTopDip = oldWinTopPx * 96.0 / static_cast<double>(s.dpi);
+    s.dragStartWinLeftDip = oldDragStartLeftPx * 96.0 / static_cast<double>(s.dpi);
+    s.dragStartWinTopDip = oldDragStartTopPx * 96.0 / static_cast<double>(s.dpi);
+  } else {
+    if (suggested) {
+      s.winLeftDip = s.PxToDip(suggested->left);
+      s.winTopDip = s.PxToDip(suggested->top);
+    } else {
+      s.winLeftDip = oldWinLeftPx * 96.0 / static_cast<double>(s.dpi);
+      s.winTopDip = oldWinTopPx * 96.0 / static_cast<double>(s.dpi);
+    }
+    if (s.dragPending) {
+      s.dragStartWinLeftDip = s.winLeftDip;
+      s.dragStartWinTopDip = s.winTopDip;
+    }
+  }
+  return true;
+}
+
 IslandHost* IslandHost::s_activeHost = nullptr;
 std::atomic<bool> IslandHost::s_fgNotifyQueued{false};
 
@@ -1520,17 +1602,18 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       if (dragPending_) {
         POINT curPt{};
         GetCursorPos(&curPt);
-        double dxDip = PxToDip(curPt.x - dragStartScreenPt_.x);
-        double dyDip = PxToDip(curPt.y - dragStartScreenPt_.y);
-        if (!dragMoved_ && (std::abs(dxDip) > 3.0 || std::abs(dyDip) > 3.0)) {
-          dragMoved_ = true;
+        MixedDpiDragState drag{
+          dpi_, winLeftDip_, winTopDip_, dragPending_, dragMoved_,
+          dragStartScreenPt_, dragStartWinLeftDip_, dragStartWinTopDip_
+        };
+        POINT targetPx{};
+        if (StepMixedDpiDragMove(drag, curPt, targetPx)) {
+          dragMoved_ = drag.dragMoved;
           state_.isDragging = true;
-        }
-        if (dragMoved_) {
-          winLeftDip_ = dragStartWinLeftDip_ + dxDip;
-          winTopDip_ = dragStartWinTopDip_ + dyDip;
+          winLeftDip_ = drag.winLeftDip;
+          winTopDip_ = drag.winTopDip;
           spring_.SetWindowPositionImmediate(winLeftDip_, winTopDip_);
-          SetWindowPos(hwnd, nullptr, DipToPx(winLeftDip_), DipToPx(winTopDip_), 0, 0,
+          SetWindowPos(hwnd, nullptr, targetPx.x, targetPx.y, 0, 0,
                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
         return 0;
@@ -1654,11 +1737,25 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         EnsureAnimTimer();
       }
       spring_.CancelWindowSnap();
-      dragPending_ = true;
-      dragMoved_ = false;
-      GetCursorPos(&dragStartScreenPt_);
-      dragStartWinLeftDip_ = winLeftDip_;
-      dragStartWinTopDip_ = winTopDip_;
+      POINT startPt{};
+      GetCursorPos(&startPt);
+      RECT winRect{};
+      const RECT* curRectPtr = GetWindowRect(hwnd, &winRect) ? &winRect : nullptr;
+      MixedDpiDragState drag{
+        dpi_, winLeftDip_, winTopDip_, dragPending_, dragMoved_,
+        dragStartScreenPt_, dragStartWinLeftDip_, dragStartWinTopDip_
+      };
+      BeginMixedDpiDrag(drag, startPt, curRectPtr);
+      winLeftDip_ = drag.winLeftDip;
+      winTopDip_ = drag.winTopDip;
+      dragPending_ = drag.dragPending;
+      dragMoved_ = drag.dragMoved;
+      dragStartScreenPt_ = drag.dragStartScreenPt;
+      dragStartWinLeftDip_ = drag.dragStartWinLeftDip;
+      dragStartWinTopDip_ = drag.dragStartWinTopDip;
+      if (curRectPtr) {
+        spring_.SetWindowPositionImmediate(winLeftDip_, winTopDip_);
+      }
       return 0;
     }
 
@@ -1742,15 +1839,20 @@ LRESULT IslandHost::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     case WM_DPICHANGED: {
       UINT newDpi = HIWORD(wParam);
-      if (newDpi >= 72 && newDpi <= 480 && newDpi != dpi_) {
-        dpi_ = newDpi;
+      MixedDpiDragState drag{
+        dpi_, winLeftDip_, winTopDip_, dragPending_, dragMoved_,
+        dragStartScreenPt_, dragStartWinLeftDip_, dragStartWinTopDip_
+      };
+      const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
+      if (ApplyMixedDpiChange(drag, newDpi, suggested)) {
+        dpi_ = drag.dpi;
+        winLeftDip_ = drag.winLeftDip;
+        winTopDip_ = drag.winTopDip;
+        dragStartWinLeftDip_ = drag.dragStartWinLeftDip;
+        dragStartWinTopDip_ = drag.dragStartWinTopDip;
+        spring_.SetWindowPositionImmediate(winLeftDip_, winTopDip_);
         RebuildPaletteBitmaps();
         renderer_.EnsureSurface(stageDipW_, ActiveSurfaceHeightDip(), dpi_);
-        if (const RECT* suggested = reinterpret_cast<const RECT*>(lParam)) {
-          winLeftDip_ = PxToDip(suggested->left);
-          winTopDip_ = PxToDip(suggested->top);
-          spring_.SetWindowPositionImmediate(winLeftDip_, winTopDip_);
-        }
         RenderAndPresent();
       }
       return 0;

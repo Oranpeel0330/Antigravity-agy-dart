@@ -4349,10 +4349,6 @@ async function runTextOrRegexWithRg(query, searchRoot, baseCwd, ignoreInfo = nul
   if (query.caseSensitive === false) {
     args.push("--ignore-case");
   }
-  if (query.glob) {
-    if (query.glob.startsWith(".") || query.glob.includes("/.")) args.push("--hidden");
-    args.push(`--glob=${query.glob}`);
-  }
   const normRoot = toPosixPath(searchRoot);
   for (const dir of [
     "node_modules",
@@ -4368,6 +4364,10 @@ async function runTextOrRegexWithRg(query, searchRoot, baseCwd, ignoreInfo = nul
     if (!normRoot.split("/").includes(dir)) {
       args.push(`--glob=!**/${dir}/**`);
     }
+  }
+  if (query.glob) {
+    if (query.glob.startsWith(".") || query.glob.includes("/.")) args.push("--hidden");
+    args.push(`--glob=${query.glob}`);
   }
   const runRg = async (runArgs, opts) => {
     const res = await execBinaryAsync("rg", runArgs, {
@@ -4715,9 +4715,20 @@ async function runTextOrRegexWithNode(query, searchRoot, baseCwd, ignoreInfo = n
     const includeHidden = Boolean(
       rawGlob && !globNegated && (rawGlob.startsWith(".") || rawGlob.includes("/."))
     );
+    let effectiveIgnoreDirs = DEFAULT_IGNORE_DIRS;
+    if (rawGlob && !globNegated) {
+      const globSegs = new Set(rawGlob.split("/").filter(Boolean));
+      let removed = false;
+      const filtered = new Set(DEFAULT_IGNORE_DIRS);
+      for (const seg of globSegs) {
+        if (filtered.delete(seg)) removed = true;
+      }
+      if (removed) effectiveIgnoreDirs = filtered;
+    }
     const walked = await walkFiles(searchRoot, {
       maxFiles: 8e3,
       includeHidden,
+      ignoreDirs: effectiveIgnoreDirs,
       ignoreMatcher: effIgnore,
       ignoreBaseDir: baseCwd,
       fileFilter: globMatchesFile
@@ -4856,7 +4867,13 @@ async function runFuzzyQuery(query, searchRoot, baseCwd, isFileTarget, ignoreInf
   if (effIgnore.hasRules && isWorkspacePathIgnored(effIgnore, baseCwd, searchRoot, !isFileTarget)) {
     return "(no files matched)";
   }
+  const denySensitive = getEffectiveConfig().sensitiveFileGuard === "deny";
+  if (isFileTarget && denySensitive && checkSensitiveFastPath(searchRoot)) {
+    return "(no files matched)";
+  }
   const matchesType = fileTypeMatcher(query.fileType);
+  const isAllowedFuzzyFile = (relPosix) =>
+    matchesType(relPosix) && (!denySensitive || !checkSensitiveFastPath(path3.join(searchRoot, relPosix)));
   const maxResults = clampInt(query.maxResults ?? 30, 1, 200);
   const walked = isFileTarget
     ? { files: [searchRoot], truncated: false }
@@ -4864,9 +4881,11 @@ async function runFuzzyQuery(query, searchRoot, baseCwd, isFileTarget, ignoreInf
         maxFiles: 8e3,
         ignoreMatcher: effIgnore,
         ignoreBaseDir: baseCwd,
-        fileFilter: matchesType
+        fileFilter: isAllowedFuzzyFile
       });
-  const candidates = walked.files.filter(matchesType).map((file) => relativeFile(baseCwd, path3.resolve(searchRoot, file)));
+  const candidates = (isFileTarget ? walked.files.filter(matchesType) : walked.files).map((file) =>
+    relativeFile(baseCwd, path3.resolve(searchRoot, file))
+  );
   const { matches, totalMatched } = rankFuzzyPaths(pattern, candidates, maxResults);
   const body = matches.map((match) => match.path).join("\n") || "(no files matched)";
   const footer = walked.truncated || totalMatched > maxResults ? `
@@ -4965,6 +4984,7 @@ async function runGlobQuery(query, searchRoot, baseCwd, isFileTarget, trackCtx =
   const matcher = globToRegExp(pattern);
   const matchBasename = !pattern.includes("/");
   const includeHidden = pattern.startsWith(".") || pattern.includes("/.");
+  const denySensitive = getEffectiveConfig().sensitiveFileGuard === "deny";
   const recordGlobPaths = (relList) => {
     if (!trackCtx) return;
     for (const rel of relList) {
@@ -4973,6 +4993,9 @@ async function runGlobQuery(query, searchRoot, baseCwd, isFileTarget, trackCtx =
     }
   };
   if (isFileTarget) {
+    if (denySensitive && checkSensitiveFastPath(searchRoot)) {
+      return "(no files matched)";
+    }
     const rel = toPosixPath(path3.relative(baseCwd, searchRoot)) || path3.basename(searchRoot);
     const base = path3.basename(searchRoot);
     const matched = matcher.test(rel) || matchBasename && matcher.test(base);
@@ -5002,6 +5025,9 @@ ${rel}`;
     ignoreMatcher: effIgnore,
     ignoreBaseDir: baseCwd,
     fileFilter: (relPosix) => {
+      if (denySensitive && checkSensitiveFastPath(path3.join(searchRoot, relPosix))) {
+        return false;
+      }
       if (matcher.test(relPosix)) return true;
       if (matchBasename) {
         const base = relPosix.split("/").pop() ?? relPosix;
@@ -5022,6 +5048,9 @@ ${rel}`;
       ignoreMatcher: effIgnore,
       ignoreBaseDir: baseCwd,
       fileFilter: (relPosix) => {
+        if (denySensitive && checkSensitiveFastPath(path3.join(searchRoot, relPosix))) {
+          return false;
+        }
         const base = relPosix.split("/").pop() ?? relPosix;
         return fallback.match(relPosix, base);
       }
@@ -5649,7 +5678,7 @@ async function runBatchSearch(input, options = {}) {
     const worktreeFp = await computeWorktreeFingerprint(baseCwd, queriesList, useRg);
     if (worktreeFp !== null) {
       const canonicalQueriesJson = JSON.stringify(stableSortObject(queriesList));
-      cacheKey = `${normalizeFileCacheKey(baseCwd)}|${maxChars}|${maxBytes}|${useRg}|${canonicalQueriesJson}|${worktreeFp}`;
+      cacheKey = `${normalizeFileCacheKey(baseCwd)}|${maxChars}|${maxBytes}|${useRg}|${getEffectiveConfig().sensitiveFileGuard}|${canonicalQueriesJson}|${worktreeFp}`;
     }
     const cached = cacheKey && BATCH_SEARCH_CACHE.get(cacheKey);
     if (cached) {

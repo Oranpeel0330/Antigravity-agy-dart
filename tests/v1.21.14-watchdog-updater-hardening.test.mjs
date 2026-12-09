@@ -749,14 +749,17 @@ test("v1.21.14-4b: default manual handlePluginUpdate enforces requireVerifiedAss
   globalThis.fetch = async (url) => {
     const s = String(url);
     fetchedUrls.push(s);
-    if (s === LATEST_MANIFEST_RAW_URL) {
-      // Trusted host manifest WITHOUT verified assetUrl / assetSha256 (would previously fall back to unverified GitHub tarball!)
+    if (s === LATEST_MANIFEST_RAW_URL || s === LATEST_MANIFEST_JSDELIVR_URL) {
+      return makeJsonRes(404, { message: "Not Found" }, s);
+    }
+    if (s === LATEST_RELEASE_API) {
+      // GitHub release API WITHOUT verified digested .tgz asset (would previously fall back to unverified GitHub tarball!)
       return makeJsonRes(
         200,
         {
-          version: "9.9.9",
-          tag: "v9.9.9",
-          publishedAt: "2026-12-09T10:00:00Z"
+          tag_name: "v9.9.9",
+          published_at: "2026-12-09T10:00:00Z",
+          assets: []
         },
         s
       );
@@ -785,7 +788,7 @@ test("v1.21.14-4b: default manual handlePluginUpdate enforces requireVerifiedAss
   assert.equal(res.reason, "noVerifiedAsset", "Manual /api/update must reject releases without verified SHA-256 asset");
   assert.deepEqual(
     fetchedUrls,
-    [LATEST_MANIFEST_RAW_URL],
+    [LATEST_MANIFEST_RAW_URL, LATEST_MANIFEST_JSDELIVR_URL, LATEST_RELEASE_API],
     "Zero archive/tarball download requests may occur when asset is unverified"
   );
 });

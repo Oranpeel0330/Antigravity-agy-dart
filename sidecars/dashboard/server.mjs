@@ -1562,6 +1562,7 @@ export async function ensurePopoutCompanionServer({
   versionChecker = null,
   pluginUpdater = null,
   quotaCoordinator = null,
+  onUpdated = null,
   onAutoInstallEnabled = null,
   safetyAuditOptions = null,
   popoutOptions = null
@@ -1592,6 +1593,7 @@ export async function ensurePopoutCompanionServer({
         versionChecker,
         pluginUpdater,
         quotaCoordinator,
+        onUpdated,
         onAutoInstallEnabled,
         popoutOptions
       });
@@ -6399,6 +6401,7 @@ export function createStandaloneServer({
   versionChecker = null,
   pluginUpdater = null,
   quotaCoordinator = null,
+  onUpdated = null,
   onAutoInstallEnabled = null,
   reuseRuntime = false,
   popoutOptions = null,
@@ -7042,7 +7045,7 @@ export function createStandaloneServer({
             sendJson(res, 200, auRes);
           }
         } else if (url.pathname === UPDATE_ROUTE) {
-          const updRes = await handlePluginUpdate(data, pluginUpdater || getDefaultPluginUpdater());
+          const updRes = await handlePluginUpdate(data, pluginUpdater || getDefaultPluginUpdater(), onUpdated);
           if (updRes.ok === false && updRes.status === 400) {
             sendJson(res, 400, { error: updRes.error });
           } else {
@@ -7084,6 +7087,34 @@ export function createStandaloneServer({
     writable: false
   });
   return srv;
+}
+
+export function createUpdatedRestartScheduler({
+  isShuttingDown = () => false,
+  getMonitor = () => _watchdogMonitor,
+  shutdownCleanly = () => {},
+  delayMs = 450,
+  pollMs = 250,
+  maxWaitMs = 15_000,
+  setTimeoutFn = setTimeout
+} = {}) {
+  let scheduled = false;
+  return function scheduleUpdatedRestart() {
+    if (scheduled || isShuttingDown()) return;
+    scheduled = true;
+    const scheduleExit = (waitedMs = 0) => {
+      if (isShuttingDown()) return;
+      const mon = getMonitor?.();
+      if (mon?._keepaliveInFlight && mon._keepaliveInFlight.size > 0 && waitedMs < maxWaitMs) {
+        const id = setTimeoutFn(() => scheduleExit(waitedMs + pollMs), pollMs);
+        id?.unref?.();
+        return;
+      }
+      void shutdownCleanly(0);
+    };
+    const id = setTimeoutFn(() => scheduleExit(0), delayMs);
+    id?.unref?.();
+  };
 }
 
 export function createCleanShutdown({
@@ -7380,6 +7411,7 @@ if (isDirectRun) {
               resolveUrl: () =>
                 ensurePopoutCompanionServer({
                   quotaCoordinator: defaultQuotaCoordinator,
+                  onUpdated: scheduleUpdatedRestart,
                   onAutoInstallEnabled: triggerBackgroundAutoUpdate
                 }),
               isShuttingDown: () => shuttingDown,
@@ -7449,12 +7481,46 @@ if (isDirectRun) {
     const explicitPort =
       typeof process.env.AGY_DART_DASHBOARD_PORT === "string" && process.env.AGY_DART_DASHBOARD_PORT.trim() !== "";
     const port = wantsPopout && !explicitPort ? 0 : resolveStandalonePort(process.env);
+    let standaloneShuttingDown = false;
+    let standaloneServer = null;
+    const shutdownStandaloneCleanly = createCleanShutdown({
+      isBusy: () =>
+        hasActiveUpdateMarker(path.join(__dirname, "../..", UPDATE_MARKER_NAME)) ||
+        Boolean(_watchdogMonitor?._keepaliveInFlight && _watchdogMonitor._keepaliveInFlight.size > 0),
+      onClose: async () => {
+        standaloneShuttingDown = true;
+        _sidecarShuttingDown = true;
+        stopWatchdogMonitor();
+        if (standaloneServer) {
+          await new Promise((resolve) => {
+            try {
+              standaloneServer.close(() => resolve());
+              standaloneServer.closeAllConnections?.();
+            } catch {
+              resolve();
+            }
+          });
+        }
+        closeRuntimeStore();
+      }
+    });
+    const scheduleStandaloneUpdatedRestart = createUpdatedRestartScheduler({
+      isShuttingDown: () => standaloneShuttingDown,
+      getMonitor: () => _watchdogMonitor,
+      shutdownCleanly: () => {
+        standaloneShuttingDown = true;
+        _sidecarShuttingDown = true;
+        return shutdownStandaloneCleanly(0);
+      }
+    });
     const server = createStandaloneServer({
       safetyRemotePollMs: 30_000,
+      onUpdated: scheduleStandaloneUpdatedRestart,
       watchdogOptions: {
         keepaliveSendFn: ({ conversationId, message }) => sendSidecarKeepaliveMessage(conversationId, message)
       }
     });
+    standaloneServer = server;
     server.listen(port, "127.0.0.1", () => {
       const addr = server.address();
       const boundPort = typeof addr === "object" && addr ? addr.port : port;
@@ -7778,6 +7844,7 @@ export function registerSidecarRoutes(
           versionChecker,
           pluginUpdater,
           quotaCoordinator: activeQuota,
+          onUpdated,
           onAutoInstallEnabled,
           safetyAuditOptions,
           popoutOptions

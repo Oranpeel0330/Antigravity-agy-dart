@@ -140,22 +140,33 @@ export class SchemaMethods {
     if (!this.db) return;
     const busyMs = Number.isFinite(this.busyTimeoutMs) && this.busyTimeoutMs >= 0 ? Math.floor(this.busyTimeoutMs) : 5000;
     const initStart = Date.now();
-    try {
+    const runPragma = (fn) => {
+      try {
+        fn();
+      } catch (err) {
+        const msg = String(err?.message || err || "");
+        const isBusy = err?.code === "ERR_SQLITE_ERROR" && /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg);
+        if (this.hookMode && isBusy && this.maxRetryDeadlineMs > 0 && Date.now() - initStart >= this.maxRetryDeadlineMs) {
+          throw err;
+        }
+        // Fallback if PRAGMA configuration is restricted
+      }
+    };
+    runPragma(() => {
       this.db.exec(`PRAGMA busy_timeout = ${busyMs};`);
+    });
+    runPragma(() => {
       const jmRow = this.db.prepare("PRAGMA journal_mode").get();
       if (!jmRow || String(jmRow.journal_mode || "").toLowerCase() !== "wal") {
         this.db.exec("PRAGMA journal_mode = WAL;");
       }
+    });
+    runPragma(() => {
       this.db.exec("PRAGMA synchronous = NORMAL;");
+    });
+    runPragma(() => {
       this.db.exec("PRAGMA wal_autocheckpoint = 250;");
-    } catch (err) {
-      const msg = String(err?.message || err || "");
-      const isBusy = err?.code === "ERR_SQLITE_ERROR" && /database is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(msg);
-      if (this.hookMode && isBusy && this.maxRetryDeadlineMs > 0 && Date.now() - initStart >= this.maxRetryDeadlineMs) {
-        throw err;
-      }
-      // Fallback if PRAGMA configuration is restricted
-    }
+    });
 
     // Hot-path fast skip for short-lived hook processes when DB is already at current schema & all upgraded columns exist
     try {

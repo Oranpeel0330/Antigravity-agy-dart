@@ -963,6 +963,8 @@ async function main() {
     let postCompactLatestCtxTokens = 0;
     let txStatMtimeMs = 0;
     let txStatSize = 0;
+    let txStatIno = 0;
+    let txStatDev = 0;
     if (transcriptPath && fs.existsSync(transcriptPath)) {
       let txStatSig = "";
       try {
@@ -970,6 +972,8 @@ async function main() {
         if (txStat.isFile() && txStat.size > 0) {
           txStatMtimeMs = txStat.mtimeMs;
           txStatSize = txStat.size;
+          txStatIno = txStat.ino;
+          txStatDev = txStat.dev;
           txStatSig = `${txStat.size}:${Math.round(txStat.mtimeMs)}:${transcriptPath}`;
         }
       } catch {}
@@ -1825,7 +1829,8 @@ async function main() {
         if (previous === compactionEpisodeKey) return;
         if (previous && transcriptPath) {
           const current = fs.statSync(transcriptPath);
-          if (current.size !== txStatSize || current.mtimeMs !== txStatMtimeMs) return;
+          const sameFile = (!txStatIno || current.ino === txStatIno) && (!txStatDev || current.dev === txStatDev);
+          if (!sameFile || current.size < txStatSize) return;
         }
         activeStore.setTimedMeta(pendingAnchor.key, compactionEpisodeKey);
         if (pendingAnchor.text && !anchorOutputStarted) {

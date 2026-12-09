@@ -16,6 +16,7 @@
 #include "spring.h"
 #include "state.h"
 #include "themes.h"
+#include "win32_host.cpp"
 
 namespace {
 
@@ -907,6 +908,116 @@ void TestWinHttpAsyncPreSendCloseAndNetClientAbort() {
   }
 }
 
+void TestMixedDpiDragContinuity() {
+  // 1. Active drag across 96 -> 144 -> 96 DPI monitor seam must track physical pixels 1:1 with zero teleportation
+  {
+    island::MixedDpiDragState s;
+    s.dpi = 96;
+    RECT startRect{1700, 20, 2110, 88};
+    island::BeginMixedDpiDrag(s, POINT{1850, 50}, &startRect);
+    EXPECT(s.dragPending && !s.dragMoved);
+    EXPECT(s.DipToPx(s.winLeftDip) == 1700 && s.DipToPx(s.winTopDip) == 20);
+
+    // Sub-threshold jitter (<= 3 DIP) must not start dragging
+    POINT target{};
+    EXPECT(!island::StepMixedDpiDragMove(s, POINT{1852, 51}, target));
+    EXPECT(!s.dragMoved);
+
+    // Drag right +200 px onto 144 DPI monitor boundary
+    EXPECT(island::StepMixedDpiDragMove(s, POINT{2050, 50}, target));
+    EXPECT(s.dragMoved);
+    EXPECT(target.x == 1900 && target.y == 20);
+
+    // WM_DPICHANGED fires (96 -> 144 DPI); even if OS passes a shifted suggested rect, active drag stays anchored
+    RECT suggested144{1840, 20, 2455, 122};
+    EXPECT(island::ApplyMixedDpiChange(s, 144, &suggested144));
+    EXPECT(s.dpi == 144);
+    EXPECT(s.DipToPx(s.winLeftDip) == 1900 && s.DipToPx(s.winTopDip) == 20);
+    EXPECT(s.DipToPx(s.dragStartWinLeftDip) == 1700 && s.DipToPx(s.dragStartWinTopDip) == 20);
+
+    // Immediate +1 px move after DPI transition must move by exactly +1 px (previously teleported +850 px)
+    EXPECT(island::StepMixedDpiDragMove(s, POINT{2051, 50}, target));
+    EXPECT(target.x == 1901 && target.y == 20);
+    EXPECT(s.DipToPx(s.winLeftDip) == 1901 && s.DipToPx(s.winTopDip) == 20);
+
+    // Continue dragging deeper into 144 DPI monitor (+650 px, +30 px)
+    EXPECT(island::StepMixedDpiDragMove(s, POINT{2500, 80}, target));
+    EXPECT(target.x == 2350 && target.y == 50);
+
+    // Drag back left across seam toward 96 DPI monitor (+100 px, +10 px from original press)
+    EXPECT(island::StepMixedDpiDragMove(s, POINT{1950, 60}, target));
+    EXPECT(target.x == 1800 && target.y == 30);
+
+    // WM_DPICHANGED fires (144 -> 96 DPI)
+    RECT suggested96{1800, 30, 2210, 98};
+    EXPECT(island::ApplyMixedDpiChange(s, 96, &suggested96));
+    EXPECT(s.dpi == 96);
+    EXPECT(s.DipToPx(s.winLeftDip) == 1800 && s.DipToPx(s.winTopDip) == 30);
+    EXPECT(s.DipToPx(s.dragStartWinLeftDip) == 1700 && s.DipToPx(s.dragStartWinTopDip) == 20);
+
+    // Return to exact starting cursor position -> exact original physical coordinates (0 px round-trip drift)
+    EXPECT(island::StepMixedDpiDragMove(s, POINT{1850, 50}, target));
+    EXPECT(target.x == 1700 && target.y == 20);
+  }
+
+  // 2. Multi-hop DPI transitions (96 -> 120 -> 144 -> 192 -> 96) on negative left-monitor coordinates
+  {
+    island::MixedDpiDragState s;
+    s.dpi = 96;
+    RECT negStart{-1501, -45, -1091, 23};
+    island::BeginMixedDpiDrag(s, POINT{-1350, -15}, &negStart);
+
+    POINT target{};
+    EXPECT(island::StepMixedDpiDragMove(s, POINT{-1250, -5}, target));
+    EXPECT(target.x == -1401 && target.y == -35);
+
+    const UINT hops[] = {120, 144, 192, 96};
+    int curX = -1250;
+    int curY = -5;
+    for (UINT nextDpi : hops) {
+      EXPECT(island::ApplyMixedDpiChange(s, nextDpi, nullptr));
+      EXPECT(s.dpi == nextDpi);
+      curX += 17;
+      curY -= 3;
+      EXPECT(island::StepMixedDpiDragMove(s, POINT{curX, curY}, target));
+      EXPECT(target.x == -1501 + (curX - (-1350)));
+      EXPECT(target.y == -45 + (curY - (-15)));
+    }
+  }
+
+  // 3. Pre-threshold DPI change (dragPending && !dragMoved) rebases start origin cleanly
+  {
+    island::MixedDpiDragState s;
+    s.dpi = 96;
+    RECT startRect{500, 100, 910, 168};
+    island::BeginMixedDpiDrag(s, POINT{650, 120}, &startRect);
+    RECT suggested144{510, 105, 1125, 207};
+    EXPECT(island::ApplyMixedDpiChange(s, 144, &suggested144));
+    EXPECT(s.DipToPx(s.winLeftDip) == 510 && s.DipToPx(s.winTopDip) == 105);
+    EXPECT(s.DipToPx(s.dragStartWinLeftDip) == 510 && s.DipToPx(s.dragStartWinTopDip) == 105);
+
+    POINT target{};
+    EXPECT(island::StepMixedDpiDragMove(s, POINT{670, 130}, target));
+    EXPECT(target.x == 530 && target.y == 115);
+  }
+
+  // 4. Non-drag WM_DPICHANGED honors suggested rect, falls back to physical preservation when null, rejects out-of-range DPI
+  {
+    island::MixedDpiDragState s;
+    s.dpi = 96;
+    s.winLeftDip = 400.0;
+    s.winTopDip = 50.0;
+    RECT suggested{420, 60, 1035, 162};
+    EXPECT(island::ApplyMixedDpiChange(s, 144, &suggested));
+    EXPECT(s.DipToPx(s.winLeftDip) == 420 && s.DipToPx(s.winTopDip) == 60);
+    EXPECT(island::ApplyMixedDpiChange(s, 96, nullptr));
+    EXPECT(s.DipToPx(s.winLeftDip) == 420 && s.DipToPx(s.winTopDip) == 60);
+    EXPECT(!island::ApplyMixedDpiChange(s, 96, &suggested));
+    EXPECT(!island::ApplyMixedDpiChange(s, 48, &suggested));
+    EXPECT(!island::ApplyMixedDpiChange(s, 600, &suggested));
+  }
+}
+
 } // namespace
 
 int main() {
@@ -922,6 +1033,7 @@ int main() {
   TestMultiDpiTypographyAndLayout();
   TestWinHttpSlotStateAndSseCap();
   TestWinHttpAsyncPreSendCloseAndNetClientAbort();
+  TestMixedDpiDragContinuity();
 
   std::printf("[island_unit_tests] total=%d passed=%d failed=%d\n", g_total, g_total - g_failed, g_failed);
   return g_failed == 0 ? 0 : 1;
