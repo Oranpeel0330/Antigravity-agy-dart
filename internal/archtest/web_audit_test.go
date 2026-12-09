@@ -324,6 +324,10 @@ func auditInstalledWebLicenses(t *testing.T, nodeModulesDir string, rootDeps, ro
 			continue
 		}
 		runtimeSet[name] = true
+		if len(installed[name]) == 0 {
+			t.Errorf("runtime dependency %q is not installed in web/node_modules", name)
+			continue
+		}
 		for _, inst := range installed[name] {
 			for _, child := range inst.Deps {
 				if !runtimeSet[child] {
