@@ -14,6 +14,7 @@ import (
 	"agy-dart/internal/diag"
 	"agy-dart/internal/hostapi"
 	"agy-dart/internal/identity"
+	"agy-dart/internal/keepalive"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/notify"
 	"agy-dart/internal/pathutil"
@@ -58,28 +59,28 @@ type Deps struct {
 }
 
 type SessionStatus struct {
-	ConversationID    identity.ConvID
-	Phase             lease.Phase
-	Subphase          string
-	Severity          lease.Severity
-	RawSeverity       lease.Severity
-	SilentSec         int
-	StalledSec        int
-	SuspectSec        int
-	ProgressPct       float64
-	CauseID           string
-	IncidentKey       string
-	UpdatedTs         int64
-	AckedUntilTs      int64
-	IsSubagent        bool
-	SelfHealed        bool
-	ConvTitle         string
-	Cwd               string
-	WorkspaceLabel    string
-	ActiveTool        string
-	ActiveToolSummary string
-	ContextTokens     int
-	Model             string
+	ConversationID    identity.ConvID `json:"conversationId"`
+	Phase             lease.Phase     `json:"phase"`
+	Subphase          string          `json:"subphase"`
+	Severity          lease.Severity  `json:"severity"`
+	RawSeverity       lease.Severity  `json:"rawSeverity"`
+	SilentSec         int             `json:"silentSec"`
+	StalledSec        int             `json:"stalledSec"`
+	SuspectSec        int             `json:"suspectSec"`
+	ProgressPct       float64         `json:"progressPct"`
+	CauseID           string          `json:"causeId"`
+	IncidentKey       string          `json:"incidentKey"`
+	UpdatedTs         int64           `json:"updatedTs"`
+	AckedUntilTs      int64           `json:"ackedUntilTs"`
+	IsSubagent        bool            `json:"isSubagent"`
+	SelfHealed        bool            `json:"selfHealed"`
+	ConvTitle         string          `json:"convTitle"`
+	Cwd               string          `json:"cwd"`
+	WorkspaceLabel    string          `json:"workspaceLabel"`
+	ActiveTool        string          `json:"activeTool"`
+	ActiveToolSummary string          `json:"activeToolSummary"`
+	ContextTokens     int             `json:"contextTokens"`
+	Model             string          `json:"model"`
 }
 
 type Status struct {
@@ -92,6 +93,15 @@ type Status struct {
 	Sessions        map[identity.ConvID]SessionStatus
 }
 
+type KeepaliveSnapshot struct {
+	ConversationID   identity.ConvID `json:"conversationId"`
+	Enabled          bool            `json:"enabled"`
+	UsedCount        int             `json:"usedCount"`
+	MaxCount         int             `json:"maxCount"`
+	IntervalSec      int             `json:"intervalSec"`
+	IsCustomOverride bool            `json:"isCustomOverride"`
+}
+
 type UserActionKind string
 
 const (
@@ -100,6 +110,7 @@ const (
 	ActionClearAllActive   UserActionKind = "clearAllActive"
 	ActionManualKeepalive  UserActionKind = "manualKeepalive"
 	ActionSetConvKeepalive UserActionKind = "setConvKeepalive"
+	ActionSetTTLKeepalive  UserActionKind = "setTtlKeepalive"
 	ActionSetGlobalKA      UserActionKind = "setGlobalKeepalive"
 	ActionSetDesktopNotify UserActionKind = "setDesktopNotify"
 	ActionSetUIAppearance  UserActionKind = "setUiAppearance"
@@ -116,17 +127,20 @@ type UserAction struct {
 	SkipOSFocus    bool
 	Enabled        *bool
 	MaxCount       *int
+	IntervalSec    *int
+	FollowGlobal   bool
+	ResetCount     bool
 	UIAppearance   *store.UIAppearance
 }
 
 type ActionResult struct {
-	OK             bool
-	ConversationID identity.ConvID
-	SnoozedUntilTs int64
-	Phase          lease.Phase
-	ClearedCount   int
-	Focused        bool
-	Error          string
+	OK             bool            `json:"ok"`
+	ConversationID identity.ConvID `json:"conversationId,omitempty"`
+	SnoozedUntilTs int64           `json:"snoozedUntilTs,omitempty"`
+	Phase          lease.Phase     `json:"phase"`
+	ClearedCount   int             `json:"clearedCount,omitempty"`
+	Focused        bool            `json:"focused,omitempty"`
+	Error          string          `json:"error,omitempty"`
 }
 
 type Monitor struct {
@@ -142,6 +156,7 @@ type Monitor struct {
 	mu             sync.RWMutex
 	clock          driftClock
 	convMem        map[identity.ConvID]*convMemState
+	kaOverrides    map[identity.ConvID]store.KeepaliveConvState
 	lastStatus     Status
 	statCalls      atomic.Int64
 	keepaliveBusy  atomic.Int32
@@ -183,6 +198,7 @@ func New(deps Deps) *Monitor {
 		staleLeaseMs:  staleMs,
 		orphanTurn0Ms: orphanMs,
 		convMem:       make(map[identity.ConvID]*convMemState),
+		kaOverrides:   make(map[identity.ConvID]store.KeepaliveConvState),
 		lastStatus: Status{
 			Sessions: make(map[identity.ConvID]SessionStatus),
 		},
@@ -235,6 +251,91 @@ func (m *Monitor) Snapshot() Status {
 
 func (m *Monitor) KeepaliveBusy() bool {
 	return m.keepaliveBusy.Load() > 0
+}
+
+func (m *Monitor) KeepaliveInfo(convID identity.ConvID) KeepaliveSnapshot {
+	targetConv := convID
+	if targetConv.IsDefaultOrEmpty() {
+		targetConv = identity.ConvID("__unbound__")
+	}
+	var cfg config.Snapshot
+	if m.deps.Config != nil {
+		cfg = m.deps.Config.Current()
+	}
+
+	var convEnabled *bool
+	var convMax *int
+	var convInterval *int
+	var isSubagent bool
+	var hasOverride bool
+
+	if m.deps.DB != nil {
+		if ks, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyKeepaliveConv(targetConv)); err == nil && ok {
+			convEnabled = ks.Enabled
+			convMax = ks.MaxCount
+			convInterval = ks.IntervalSec
+			hasOverride = ks.Enabled != nil || ks.MaxCount != nil || ks.IntervalSec != nil
+		}
+		if targetConv != "__unbound__" {
+			if l, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyWatchdogLease(targetConv)); err == nil && ok {
+				isSubagent = l.IsSubagent
+			}
+		}
+	}
+
+	m.mu.RLock()
+	if !hasOverride {
+		if ks, ok := m.kaOverrides[targetConv]; ok {
+			convEnabled = ks.Enabled
+			convMax = ks.MaxCount
+			convInterval = ks.IntervalSec
+			hasOverride = ks.Enabled != nil || ks.MaxCount != nil || ks.IntervalSec != nil
+		}
+	}
+	usedCount := 0
+	if cm, ok := m.convMem[targetConv]; ok {
+		usedCount = cm.Keepalive.UsedCount
+	}
+	globalMax := 0
+	globalExplicit := m.globalKASet
+	if m.globalKASet && m.globalKAMax != nil {
+		globalMax = *m.globalKAMax
+	}
+	if st, ok := m.lastStatus.Sessions[targetConv]; ok && st.IsSubagent {
+		isSubagent = true
+	}
+	m.mu.RUnlock()
+
+	cfgExplicit := false
+	if m.deps.Config != nil {
+		cfgExplicit = cfg.SourceOf("ttlKeepalive") != config.SourceDefault ||
+			cfg.SourceOf("ttlKeepaliveMaxCount") != config.SourceDefault
+	}
+
+	policy := keepalive.Resolve(keepalive.Sources{
+		IsSubagent:        isSubagent,
+		ConvEnabled:       convEnabled,
+		ConvMax:           convMax,
+		GlobalMax:         globalMax,
+		GlobalMaxExplicit: globalExplicit,
+		ConfigEnabled:     cfg.TTLKeepalive,
+		ConfigMaxCount:    cfg.TTLKeepaliveMaxCount,
+		ConfigExplicit:    cfgExplicit,
+	})
+
+	intervalSec := cfg.TTLKeepaliveIntervalSec
+	if convInterval != nil {
+		intervalSec = *convInterval
+	}
+
+	return KeepaliveSnapshot{
+		ConversationID:   targetConv,
+		Enabled:          policy.Enabled,
+		UsedCount:        usedCount,
+		MaxCount:         policy.MaxCount,
+		IntervalSec:      intervalSec,
+		IsCustomOverride: !isSubagent && hasOverride,
+	}
 }
 
 func (m *Monitor) Tick(ctx context.Context) Status {
@@ -357,6 +458,13 @@ func (m *Monitor) observe(ctx context.Context, leases []store.LeaseRow, nowWall 
 				if ks, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyKeepaliveConv(cid)); err == nil && ok {
 					o.KeepaliveConv = &ks
 				}
+			} else {
+				m.mu.RLock()
+				if ks, ok := m.kaOverrides[cid]; ok {
+					cp := ks
+					o.KeepaliveConv = &cp
+				}
+				m.mu.RUnlock()
 			}
 			if m.deps.Host != nil {
 				if sum, ok := m.deps.Host.Summary(cid); ok && sum.Found {
@@ -716,14 +824,93 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 			return ActionResult{OK: false, Error: "Valid conversationId is required"}, errors.New("invalid conversationId")
 		}
 		st := store.KeepaliveConvState{
-			Enabled:   a.Enabled,
-			MaxCount:  a.MaxCount,
-			UpdatedTs: now,
+			Enabled:     a.Enabled,
+			MaxCount:    a.MaxCount,
+			IntervalSec: a.IntervalSec,
+			UpdatedTs:   now,
 		}
 		if err := store.SetMeta(m.deps.DB.Q, store.KeyKeepaliveConv(a.ConversationID), st); err != nil {
 			return ActionResult{OK: false, Error: err.Error()}, err
 		}
+		m.mu.Lock()
+		m.kaOverrides[a.ConversationID] = st
+		m.mu.Unlock()
 		return ActionResult{OK: true, ConversationID: a.ConversationID}, nil
+
+	case ActionSetTTLKeepalive:
+		targetConv := a.ConversationID
+		if targetConv.IsDefaultOrEmpty() {
+			targetConv = identity.ConvID("__unbound__")
+		}
+		if a.FollowGlobal {
+			if m.deps.DB != nil {
+				if err := store.DelMeta(m.deps.DB.Q, store.KeyKeepaliveConv(targetConv)); err != nil {
+					return ActionResult{OK: false, Error: err.Error()}, err
+				}
+			}
+			m.mu.Lock()
+			delete(m.kaOverrides, targetConv)
+			m.mu.Unlock()
+			return ActionResult{OK: true, ConversationID: targetConv}, nil
+		}
+		if a.MaxCount != nil && (*a.MaxCount < 1 || *a.MaxCount > 20) {
+			return ActionResult{OK: false, Error: "Invalid 'maxCount' value: expected integer between 1 and 20"}, errors.New("invalid maxCount")
+		}
+		if a.IntervalSec != nil && *a.IntervalSec != 0 && (*a.IntervalSec < 60 || *a.IntervalSec > 3600) {
+			return ActionResult{OK: false, Error: "Invalid 'intervalSec' value: expected 0 (auto), integer between 60 and 3600, or null"}, errors.New("invalid intervalSec")
+		}
+		var st store.KeepaliveConvState
+		if m.deps.DB != nil {
+			if existing, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyKeepaliveConv(targetConv)); err == nil && ok {
+				st = existing
+			}
+		} else {
+			m.mu.RLock()
+			if existing, ok := m.kaOverrides[targetConv]; ok {
+				st = existing
+			}
+			m.mu.RUnlock()
+		}
+		wasEnabled := m.KeepaliveInfo(targetConv).Enabled
+		if a.MaxCount != nil {
+			v := *a.MaxCount
+			st.MaxCount = &v
+			if a.Enabled == nil && !wasEnabled {
+				t := true
+				st.Enabled = &t
+			}
+		}
+		if a.IntervalSec != nil {
+			v := *a.IntervalSec
+			st.IntervalSec = &v
+			if a.Enabled == nil && !wasEnabled && v >= 60 {
+				t := true
+				st.Enabled = &t
+			}
+		}
+		if a.Enabled != nil {
+			v := *a.Enabled
+			st.Enabled = &v
+		} else if a.MaxCount == nil && a.IntervalSec == nil {
+			next := !wasEnabled
+			st.Enabled = &next
+		}
+		st.UpdatedTs = now
+		if m.deps.DB != nil {
+			if err := store.SetMeta(m.deps.DB.Q, store.KeyKeepaliveConv(targetConv), st); err != nil {
+				return ActionResult{OK: false, Error: err.Error()}, err
+			}
+		}
+		m.mu.Lock()
+		m.kaOverrides[targetConv] = st
+		if a.ResetCount {
+			if cm, ok := m.convMem[targetConv]; ok {
+				cm.Keepalive.UsedCount = 0
+				cm.Keepalive.PendingAck = false
+			}
+		}
+		m.mu.Unlock()
+		return ActionResult{OK: true, ConversationID: targetConv}, nil
 
 	case ActionSetGlobalKA:
 		m.mu.Lock()

@@ -1,6 +1,7 @@
 package lease
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -31,6 +32,41 @@ func (s Severity) String() string {
 	default:
 		return "unknown"
 	}
+}
+
+func ParseSeverity(s string) (Severity, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "idle":
+		return SeverityIdle, true
+	case "active":
+		return SeverityActive, true
+	case "suspect":
+		return SeveritySuspect, true
+	case "stalled":
+		return SeverityStalled, true
+	case "snoozed":
+		return SeveritySnoozed, true
+	default:
+		return SeverityIdle, false
+	}
+}
+
+func (s Severity) MarshalJSON() ([]byte, error) {
+	return json.Marshal(s.String())
+}
+
+func (s *Severity) UnmarshalJSON(data []byte) error {
+	var str string
+	if err := json.Unmarshal(data, &str); err != nil {
+		return err
+	}
+	parsed, ok := ParseSeverity(str)
+	if !ok {
+		*s = SeverityIdle
+		return nil
+	}
+	*s = parsed
+	return nil
 }
 
 type ThresholdConfig struct {

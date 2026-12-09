@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +18,8 @@ import (
 	"agy-dart/internal/handoff"
 	"agy-dart/internal/hostapi"
 	"agy-dart/internal/identity"
+	"agy-dart/internal/keepalive"
+	"agy-dart/internal/lease"
 	"agy-dart/internal/notify"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/quota"
@@ -77,6 +82,9 @@ func NewService(deps ServiceDeps) *Service {
 		s.cliFilter = snap.CLIFilter
 		s.readDedup = snap.ReadDedup
 		s.exemptions = append([]string(nil), snap.ExemptExtensions...)
+	}
+	if deps.Popout != nil {
+		deps.Popout.AttachRuntime(deps.DB, deps.Config)
 	}
 	s.stream = NewIslandStreamHub(MaxIslandStreamClients)
 	return s
@@ -221,6 +229,36 @@ func boolField(data map[string]any, key string) (bool, bool, error) {
 		}
 	}
 	return false, false, badRequest(fmt.Sprintf("Field '%s' must be a boolean", key))
+}
+
+func strictBoolField(data map[string]any, key string) (bool, bool, error) {
+	v, ok := data[key]
+	if !ok {
+		return false, false, nil
+	}
+	b, isBool := v.(bool)
+	if !isBool {
+		return false, false, badRequest(fmt.Sprintf("Field '%s' must be a boolean", key))
+	}
+	return b, true, nil
+}
+
+func parseAutoFollowFlag(raw any) bool {
+	if raw == nil {
+		return true
+	}
+	switch v := raw.(type) {
+	case bool:
+		return v
+	case string:
+		s := strings.ToLower(strings.TrimSpace(v))
+		if s == "" {
+			return true
+		}
+		return s != "0" && s != "false" && s != "no"
+	default:
+		return true
+	}
 }
 
 func resolveSessionScope(data map[string]any) (scope string, sess identity.SessionID) {
@@ -518,40 +556,278 @@ func (s *Service) handleIslandState(ctx context.Context, _ *http.Request, data m
 	if err := validateStringFields(data, "conversationId", "sessionId", "scope"); err != nil {
 		return nil, err
 	}
-	return s.buildIslandSnapshot(ctx, strField(data, "conversationId")), nil
+	autoFollow := parseAutoFollowFlag(data["autoFollow"])
+	return s.buildIslandSnapshot(ctx, strField(data, "conversationId"), autoFollow), nil
 }
 
-func (s *Service) buildIslandSnapshot(ctx context.Context, convID string) map[string]any {
+func isReservedIslandConvID(id string) bool {
+	low := strings.ToLower(strings.TrimSpace(id))
+	return low == "" || low == "default" || low == "__unbound__" || low == "all" || low == "app" || low == "lifetime"
+}
+
+func isSafeConvIDValue(id string) bool {
+	if id == "" || len(id) > 160 || strings.Contains(id, "..") {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) buildIslandSnapshot(ctx context.Context, convID string, autoFollow bool) map[string]any {
 	var popSt PopoutStatus
 	if s.deps.Popout != nil {
 		popSt = s.deps.Popout.Status()
+	} else {
+		popSt = PopoutStatus{
+			OK:          true,
+			WindowTitle: PopoutWindowTitle,
+			ShowQuota:   true,
+			HostOnly:    true,
+			Theme:       "light",
+			Palette:     "macaron",
+			Lang:        "en",
+		}
 	}
 	var qSnap quota.Snapshot
 	if s.deps.Quota != nil {
 		qSnap = s.deps.Quota.Snapshot(ctx)
 	}
-	activePhase := "IDLE"
+
+	sessions := make([]watchdog.SessionStatus, 0)
 	if s.deps.Watchdog != nil {
 		snap := s.deps.Watchdog.Snapshot()
-		if convID != "" {
-			if st, ok := snap.Sessions[identity.ConvID(convID)]; ok {
-				activePhase = string(st.Phase)
+		sessions = make([]watchdog.SessionStatus, 0, len(snap.Sessions))
+		for _, st := range snap.Sessions {
+			sessions = append(sessions, st)
+		}
+		sort.Slice(sessions, func(i, j int) bool {
+			if sessions[i].UpdatedTs != sessions[j].UpdatedTs {
+				return sessions[i].UpdatedTs > sessions[j].UpdatedTs
+			}
+			return sessions[i].ConversationID < sessions[j].ConversationID
+		})
+	}
+
+	resolvedConvID := ""
+	if !isReservedIslandConvID(convID) && isSafeConvIDValue(convID) {
+		resolvedConvID = convID
+	} else if autoFollow {
+		var bestIdle string
+		for _, st := range sessions {
+			if st.IsSubagent || st.Subphase == "stale_cleanup" || st.Subphase == "disabled" {
+				continue
+			}
+			cid := string(st.ConversationID)
+			if isReservedIslandConvID(cid) {
+				continue
+			}
+			if st.Phase != lease.Idle {
+				resolvedConvID = cid
+				break
+			}
+			if bestIdle == "" {
+				bestIdle = cid
+			}
+		}
+		if resolvedConvID == "" {
+			resolvedConvID = bestIdle
+		}
+		if resolvedConvID == "" && s.deps.DB != nil {
+			if pt, ok, err := store.GetMeta(s.deps.DB.Q, store.KeyLastPrimaryTurn()); err == nil && ok {
+				if !isReservedIslandConvID(pt.ConversationID) && isSafeConvIDValue(pt.ConversationID) {
+					resolvedConvID = pt.ConversationID
+				}
 			}
 		}
 	}
+
+	var matchedSession *watchdog.SessionStatus
+	for i := range sessions {
+		if string(sessions[i].ConversationID) == resolvedConvID && !sessions[i].IsSubagent {
+			matchedSession = &sessions[i]
+			break
+		}
+	}
+	if matchedSession == nil && resolvedConvID != "" {
+		for i := range sessions {
+			if string(sessions[i].ConversationID) == resolvedConvID {
+				matchedSession = &sessions[i]
+				break
+			}
+		}
+	}
+
+	var l lease.Lease
+	var hasLease bool
+	if resolvedConvID != "" && s.deps.DB != nil {
+		if loaded, ok, err := store.GetMeta(s.deps.DB.Q, store.KeyWatchdogLease(identity.ConvID(resolvedConvID))); err == nil && ok {
+			l = loaded
+			hasLease = true
+		}
+	}
+
+	activePhase := "IDLE"
+	activeTitle := ""
+	if matchedSession != nil {
+		if p := matchedSession.Phase.String(); p != "" {
+			activePhase = p
+		}
+		activeTitle = strings.TrimSpace(matchedSession.ConvTitle)
+		if activeTitle == "" {
+			activeTitle = strings.TrimSpace(matchedSession.WorkspaceLabel)
+		}
+	} else if hasLease {
+		if p := l.Phase.String(); p != "" {
+			activePhase = p
+		}
+		activeTitle = strings.TrimSpace(l.ConvTitle)
+		if activeTitle == "" {
+			activeTitle = strings.TrimSpace(l.WorkspaceLabel)
+		}
+	}
+	if activeTitle == "" && resolvedConvID != "" && s.deps.Host != nil {
+		if sum, ok := s.deps.Host.Summary(identity.ConvID(resolvedConvID)); ok && sum.Found {
+			activeTitle = strings.TrimSpace(sum.Title)
+		}
+	}
+	isBusy := activePhase == "LLM_INFLIGHT" || activePhase == "TOOL_RUNNING" || activePhase == "SUBAGENT_BG"
+
+	windowTokens := 200000
+	ttlMaxSec := 300
+	var warnTokens, critTokens int
+	if s.deps.Config != nil {
+		cfg := s.deps.Config.Current()
+		if cfg.WindowTokens != nil && *cfg.WindowTokens > 0 {
+			windowTokens = int(*cfg.WindowTokens)
+		}
+		if cfg.CacheTTLSec != nil && *cfg.CacheTTLSec >= 30 {
+			ttlMaxSec = int(*cfg.CacheTTLSec)
+		}
+		if cfg.WarnTokens != nil && *cfg.WarnTokens > 0 {
+			warnTokens = int(*cfg.WarnTokens)
+		}
+		if cfg.CriticalTokens != nil && *cfg.CriticalTokens > 0 {
+			critTokens = int(*cfg.CriticalTokens)
+		}
+	}
+	if hasLease {
+		if l.WindowTokens > 0 {
+			windowTokens = l.WindowTokens
+		}
+		if l.CacheTtlSec >= 30 {
+			ttlMaxSec = l.CacheTtlSec
+		}
+		if l.WarnTokens > 0 {
+			warnTokens = l.WarnTokens
+		}
+		if l.CriticalTokens > 0 {
+			critTokens = l.CriticalTokens
+		}
+	}
+
+	contextTokens := 0
+	if matchedSession != nil && matchedSession.ContextTokens > 0 {
+		contextTokens = matchedSession.ContextTokens
+	} else if hasLease && l.ContextTokens > 0 {
+		contextTokens = l.ContextTokens
+	} else if resolvedConvID != "" && s.deps.DB != nil {
+		if timedTok, ok, err := store.GetMeta(s.deps.DB.Q, store.KeyCtxTokens(identity.ConvID(resolvedConvID))); err == nil && ok && timedTok.V > 0 {
+			contextTokens = int(timedTok.V)
+		}
+	}
+
+	hasUsage := contextTokens > 0
+	contextPct := 0
+	watermark := "ok"
+	ttlRemainingSec := -1
+	if hasUsage {
+		if windowTokens > 0 {
+			contextPct = int(math.Round(float64(contextTokens*100) / float64(windowTokens)))
+			if contextPct < 0 {
+				contextPct = 0
+			} else if contextPct > 100 {
+				contextPct = 100
+			}
+		}
+		if critTokens <= 0 {
+			critTokens = (windowTokens * 80) / 100
+		}
+		if warnTokens <= 0 {
+			warnTokens = (windowTokens * 65) / 100
+		}
+		if hasLease && (l.Watermark == "critical" || l.Watermark == "warn") {
+			watermark = l.Watermark
+		} else if contextTokens >= critTokens {
+			watermark = "critical"
+		} else if contextTokens >= warnTokens {
+			watermark = "warn"
+		}
+		if hasLease {
+			timing := keepalive.ComputeTiming(l, ttlMaxSec, time.Now().UnixMilli())
+			if timing.Valid {
+				if timing.RemSec > 0 {
+					ttlRemainingSec = timing.RemSec
+				} else {
+					ttlRemainingSec = 0
+				}
+			}
+		}
+	}
+
+	keepaliveObj := map[string]any{
+		"enabled":   false,
+		"usedCount": 0,
+		"maxCount":  1,
+	}
+	if s.deps.Watchdog != nil {
+		kaTarget := identity.ConvID(resolvedConvID)
+		if kaTarget == "" {
+			kaTarget = identity.ConvID("__unbound__")
+		}
+		ka := s.deps.Watchdog.KeepaliveInfo(kaTarget)
+		maxC := ka.MaxCount
+		if maxC < 1 {
+			maxC = 1
+		} else if maxC > 20 {
+			maxC = 20
+		}
+		keepaliveObj = map[string]any{
+			"enabled":   ka.Enabled,
+			"usedCount": ka.UsedCount,
+			"maxCount":  maxC,
+		}
+	}
+
 	return map[string]any{
-		"ok":                   true,
-		"status":               popSt,
-		"activeConversationId": convID,
-		"activePhase":          activePhase,
-		"isBusy":               activePhase != "IDLE" && activePhase != "",
-		"watermark":            "ok",
-		"quota":                qSnap,
+		"ok":                      true,
+		"status":                  popSt,
+		"autoFollow":              autoFollow,
+		"activeConversationId":    resolvedConvID,
+		"activeConversationTitle": activeTitle,
+		"activePhase":             activePhase,
+		"isBusy":                  isBusy,
+		"hasUsage":                hasUsage,
+		"contextTokens":           contextTokens,
+		"windowTokens":            windowTokens,
+		"contextPct":              contextPct,
+		"watermark":               watermark,
+		"ttlRemainingSec":         ttlRemainingSec,
+		"ttlMaxSec":               ttlMaxSec,
+		"keepalive":               keepaliveObj,
+		"quota":                   qSnap,
+		"sessions":                sessions,
 	}
 }
 
 func (s *Service) handleIslandStream(ctx context.Context, w http.ResponseWriter, r *http.Request, _ Front) {
-	convID := r.URL.Query().Get("conversationId")
+	convID := strings.TrimSpace(r.URL.Query().Get("conversationId"))
+	autoFollow := parseAutoFollowFlag(r.URL.Query().Get("autoFollow"))
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		WriteJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
@@ -569,7 +845,7 @@ func (s *Service) handleIslandStream(ctx context.Context, w http.ResponseWriter,
 	defer s.stream.remove(client)
 
 	writeSnapshot := func() bool {
-		payload := s.buildIslandSnapshot(ctx, convID)
+		payload := s.buildIslandSnapshot(ctx, convID, autoFollow)
 		raw, err := json.Marshal(payload)
 		if err != nil {
 			return false
@@ -742,25 +1018,88 @@ func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[stri
 	}, nil
 }
 
+func versionStatusFromState(st update.State) string {
+	switch st.Status {
+	case "error":
+		return "error"
+	case "checked":
+		if st.LatestVersion != "" {
+			curVer, errCur := update.ParseSemVer(st.CurrentVersion)
+			latVer, errLat := update.ParseSemVer(st.LatestVersion)
+			if errCur == nil && errLat == nil && latVer.Compare(curVer) > 0 {
+				return "update"
+			}
+		}
+		return "current"
+	case "updated":
+		return "current"
+	default:
+		return "idle"
+	}
+}
+
 func (s *Service) handleVersion(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {
-	if err := validateStringFields(data, "source"); err != nil {
+	if err := validateStringFields(data, "source", "mode", "lang"); err != nil {
 		return nil, err
 	}
 	if s.deps.Update == nil {
-		return map[string]any{"ok": true, "currentVersion": buildinfo.Version}, nil
+		return map[string]any{
+			"ok":             true,
+			"status":         "idle",
+			"currentVersion": buildinfo.Version,
+			"state": update.State{
+				Status:         "idle",
+				CurrentVersion: buildinfo.Version,
+			},
+		}, nil
 	}
 	force, _, err := boolField(data, "force")
 	if err != nil {
 		return nil, err
 	}
-	if !force {
-		return map[string]any{"ok": true, "state": s.deps.Update.State()}, nil
-	}
-	rel, err := s.deps.Update.Check(ctx, update.Source(strField(data, "source")))
+	fresh, _, err := boolField(data, "fresh")
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": true, "release": rel, "state": s.deps.Update.State()}, nil
+	if !force && !fresh {
+		st := s.deps.Update.State()
+		return map[string]any{
+			"ok":             true,
+			"status":         versionStatusFromState(st),
+			"currentVersion": st.CurrentVersion,
+			"latestVersion":  st.LatestVersion,
+			"state":          st,
+		}, nil
+	}
+	rel, err := s.deps.Update.Check(ctx, update.Source(strField(data, "source")))
+	st := s.deps.Update.State()
+	if err != nil {
+		if errors.Is(err, update.ErrInvalidSource) {
+			return nil, badRequest(err.Error())
+		}
+		return map[string]any{
+			"ok":             false,
+			"status":         "error",
+			"currentVersion": st.CurrentVersion,
+			"reason":         "network",
+			"error":          err.Error(),
+			"state":          st,
+		}, nil
+	}
+	status := "current"
+	if rel.HasUpdate {
+		status = "update"
+	}
+	return map[string]any{
+		"ok":             true,
+		"status":         status,
+		"currentVersion": st.CurrentVersion,
+		"latestVersion":  rel.Version,
+		"releaseTag":     rel.Tag,
+		"releaseUrl":     rel.ReleaseURL,
+		"release":        rel,
+		"state":          st,
+	}, nil
 }
 
 func (s *Service) handleQuota(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {
@@ -1017,6 +1356,13 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 		if _, err := s.deps.Watchdog.Act(ctx, ua); err != nil {
 			return nil, err
 		}
+		if s.deps.Popout != nil {
+			eff := strings.ToLower(strField(data, "effectiveTheme"))
+			if eff == "" && validEffectiveThemes[app.Theme] {
+				eff = app.Theme
+			}
+			s.deps.Popout.SyncAppearance(eff, app.Palette, "", true)
+		}
 		return map[string]any{
 			"ok": true,
 			"uiAppearance": map[string]any{
@@ -1038,15 +1384,78 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 		app.Lang = lang
 		ua.UIAppearance = &app
 		if s.deps.Watchdog == nil {
+			if s.deps.Popout != nil {
+				s.deps.Popout.SyncAppearance("", "", lang, true)
+			}
 			return map[string]any{"ok": true, "action": action, "uiLang": lang}, nil
 		}
 		if _, err := s.deps.Watchdog.Act(ctx, ua); err != nil {
 			return nil, err
 		}
+		if s.deps.Popout != nil {
+			s.deps.Popout.SyncAppearance("", "", lang, true)
+		}
 		return map[string]any{
 			"ok":           true,
 			"uiLang":       lang,
 			"uiLangSource": "sqlite",
+		}, nil
+
+	case watchdog.ActionSetTTLKeepalive:
+		rawConv := strField(data, "conversationId")
+		if rawConv != "" && !isReservedIslandConvID(rawConv) && !isSafeConvIDValue(rawConv) {
+			return nil, badRequest("Invalid 'conversationId' value")
+		}
+		if rawEnabled, exists := data["enabled"]; exists {
+			if rawEnabled == nil {
+				return nil, badRequest("Field 'enabled' must be a boolean")
+			}
+			en, _, err := boolField(data, "enabled")
+			if err != nil {
+				return nil, err
+			}
+			ua.Enabled = &en
+		}
+		if rawMax, exists := data["maxCount"]; exists {
+			n, err := parseStrictKeepaliveInt(rawMax, 1, 20, "Invalid 'maxCount' value: expected integer between 1 and 20")
+			if err != nil {
+				return nil, err
+			}
+			ua.MaxCount = &n
+		}
+		if rawInterval, exists := data["intervalSec"]; exists && rawInterval != nil {
+			n, err := parseStrictKeepaliveInterval(rawInterval)
+			if err != nil {
+				return nil, err
+			}
+			ua.IntervalSec = &n
+		}
+		if fg, hasFg, err := boolField(data, "followGlobal"); err != nil {
+			return nil, err
+		} else if hasFg {
+			ua.FollowGlobal = fg
+		}
+		if rc, hasRc, err := boolField(data, "resetCount"); err != nil {
+			return nil, err
+		} else if hasRc {
+			ua.ResetCount = rc
+		}
+		if s.deps.Watchdog == nil {
+			return map[string]any{"ok": true, "action": action, "conversationId": string(ua.ConversationID)}, nil
+		}
+		res, err := s.deps.Watchdog.Act(ctx, ua)
+		if err != nil {
+			return nil, badRequest(err.Error())
+		}
+		ka := s.deps.Watchdog.KeepaliveInfo(res.ConversationID)
+		return map[string]any{
+			"ok":                      true,
+			"action":                  action,
+			"conversationId":          string(res.ConversationID),
+			"isCustomOverride":        ka.IsCustomOverride,
+			"ttlKeepaliveEnabled":     ka.Enabled,
+			"ttlKeepaliveMaxCount":    ka.MaxCount,
+			"ttlKeepaliveIntervalSec": ka.IntervalSec,
 		}, nil
 	}
 
@@ -1054,6 +1463,49 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 		return map[string]any{"ok": true, "action": action}, nil
 	}
 	return s.deps.Watchdog.Act(ctx, ua)
+}
+
+func parseStrictKeepaliveInt(raw any, minVal, maxVal int, errMsg string) (int, error) {
+	switch v := raw.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+			return 0, badRequest(errMsg)
+		}
+		n := int(v)
+		if n < minVal || n > maxVal {
+			return 0, badRequest(errMsg)
+		}
+		return n, nil
+	case int:
+		if v < minVal || v > maxVal {
+			return 0, badRequest(errMsg)
+		}
+		return v, nil
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0, badRequest(errMsg)
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil || n < minVal || n > maxVal {
+			return 0, badRequest(errMsg)
+		}
+		return n, nil
+	default:
+		return 0, badRequest(errMsg)
+	}
+}
+
+func parseStrictKeepaliveInterval(raw any) (int, error) {
+	const errMsg = "Invalid 'intervalSec' value: expected 0 (auto), integer between 60 and 3600, or null"
+	n, err := parseStrictKeepaliveInt(raw, 0, 3600, errMsg)
+	if err != nil {
+		return 0, err
+	}
+	if n != 0 && n < 60 {
+		return 0, badRequest(errMsg)
+	}
+	return n, nil
 }
 
 func (s *Service) handleRemoteNotify(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {
@@ -1110,6 +1562,19 @@ func (s *Service) handlePopout(ctx context.Context, _ *http.Request, data map[st
 	if s.deps.Popout == nil {
 		return PopoutStatus{OK: false, Error: "popout unavailable"}, nil
 	}
+	action := strings.ToLower(strField(data, "action"))
+	var enabledPtr *bool
+	switch action {
+	case "setalwaysontop", "setshowquota", "sethostonly", "setautolaunch":
+		en, hasEn, err := strictBoolField(data, "enabled")
+		if err != nil {
+			return nil, err
+		}
+		if !hasEn {
+			return nil, badRequest("Field 'enabled' must be a boolean")
+		}
+		enabledPtr = &en
+	}
 	var pinPtr *bool
 	if v, ok, err := boolField(data, "alwaysOnTop"); err != nil {
 		return nil, err
@@ -1118,6 +1583,7 @@ func (s *Service) handlePopout(ctx context.Context, _ *http.Request, data map[st
 	}
 	res := s.deps.Popout.Handle(ctx, PopoutRequest{
 		Action:      strField(data, "action"),
+		Enabled:     enabledPtr,
 		AlwaysOnTop: pinPtr,
 		Theme:       strField(data, "theme"),
 		Palette:     strField(data, "palette"),

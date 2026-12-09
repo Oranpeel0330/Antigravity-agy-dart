@@ -342,6 +342,11 @@ func planKeepalive(cid identity.ConvID, l lease.Lease, obs convObservation, mem 
 		effectiveTTLSec = 300
 	}
 
+	intervalSec := in.Config.TTLKeepaliveIntervalSec
+	if obs.KeepaliveConv != nil && obs.KeepaliveConv.IntervalSec != nil {
+		intervalSec = *obs.KeepaliveConv.IntervalSec
+	}
+
 	dec := keepalive.Decide(kaState, keepalive.Inputs{
 		Lease:             l,
 		Policy:            policy,
@@ -352,7 +357,7 @@ func planKeepalive(cid identity.ConvID, l lease.Lease, obs convObservation, mem 
 		LeadSec:           in.Config.TTLKeepaliveLeadSec,
 		MinRemainSec:      in.Config.TTLKeepaliveMinRemainSec,
 		DeliveryCompSec:   5,
-		IntervalSec:       in.Config.TTLKeepaliveIntervalSec,
+		IntervalSec:       intervalSec,
 		MinTokens:         in.Config.TTLKeepaliveMinTokens,
 		Killed:            obs.Killed,
 		Archived:          obs.Archived,

@@ -64,13 +64,13 @@ type Release struct {
 }
 
 type State struct {
-	Status          string
-	Busy            bool
-	CurrentVersion  string
-	LatestVersion   string
-	LastCheckAt     time.Time
-	LastError       string
-	RestartRequired bool
+	Status          string    `json:"status"`
+	Busy            bool      `json:"busy"`
+	CurrentVersion  string    `json:"currentVersion"`
+	LatestVersion   string    `json:"latestVersion"`
+	LastCheckAt     time.Time `json:"lastCheckAt"`
+	LastError       string    `json:"lastError"`
+	RestartRequired bool      `json:"restartRequired"`
 }
 
 type FetchFunc func(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error)

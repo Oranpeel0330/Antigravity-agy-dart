@@ -327,9 +327,10 @@ type AutoUpdateState struct {
 }
 
 type KeepaliveConvState struct {
-	Enabled   *bool `json:"enabled,omitempty"`
-	MaxCount  *int  `json:"maxCount,omitempty"`
-	UpdatedTs int64 `json:"updatedTs,omitempty"`
+	Enabled     *bool `json:"enabled,omitempty"`
+	MaxCount    *int  `json:"maxCount,omitempty"`
+	IntervalSec *int  `json:"intervalSec,omitempty"`
+	UpdatedTs   int64 `json:"updatedTs,omitempty"`
 }
 
 type PendingJump struct {
@@ -422,6 +423,18 @@ func KeyAutoUpdateState() MetaKey[AutoUpdateState] {
 
 func KeyKeepaliveConv(c identity.ConvID) MetaKey[KeepaliveConvState] {
 	return jsonOf[KeepaliveConvState]("cache:ttl_keepalive_state:" + string(c))
+}
+
+func KeyIslandShowQuota() MetaKey[string] {
+	return raw("island_show_quota")
+}
+
+func KeyIslandHostOnly() MetaKey[string] {
+	return raw("island_host_only")
+}
+
+func KeyIslandAutoLaunch() MetaKey[string] {
+	return raw("island_auto_launch")
 }
 
 func KeyKeepaliveColdTrip(profileID string) MetaKey[int64] {
