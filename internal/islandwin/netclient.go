@@ -18,9 +18,10 @@ const (
 	// MaxResponseBytes caps a buffered HTTP response body and the total size of
 	// one multi-line SSE event (including the "\n" separators between data lines).
 	MaxResponseBytes = 2 * 1024 * 1024
-	// MaxSSELineBytes caps one raw SSE line; bytes past the cap are discarded
-	// until the next "\n".
-	MaxSSELineBytes = 64 * 1024
+	// MaxSSELineBytes caps one raw SSE line at 1 MiB (matching ApplySnapshotJSON's
+	// 1 MiB snapshot cap so single-line sidecar snapshots are never truncated);
+	// bytes past the cap are discarded until the next "\n".
+	MaxSSELineBytes = 1024 * 1024
 )
 
 const (

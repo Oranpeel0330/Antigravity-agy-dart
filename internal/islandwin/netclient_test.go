@@ -224,15 +224,15 @@ func TestSseCapAndCancel(t *testing.T) {
 	t.Run("SseParserEventCap", func(t *testing.T) {
 		var p SseParser
 		full := MaxSSELineBytes - len("data:")
-		// 32 full lines plus separators leave room for exactly one more short
-		// line: 32*full + 31 + 1 + rest == MaxResponseBytes.
-		rest := MaxResponseBytes - (32*full + 31) - 1
+		// 2 full 1 MiB lines plus separators leave room for exactly one more short
+		// line: 2*full + 1 + 1 + rest == MaxResponseBytes.
+		rest := MaxResponseBytes - (2*full + 1) - 1
 		if rest <= 0 || rest > full {
 			t.Fatalf("bad fixture arithmetic: rest=%d", rest)
 		}
 		var got []string
 		line := []byte("data:" + strings.Repeat("y", full) + "\n")
-		for i := 0; i < 32; i++ {
+		for i := 0; i < 2; i++ {
 			got = append(got, p.FeedBytes(line)...)
 		}
 		got = append(got, p.FeedBytes([]byte("data:"+strings.Repeat("z", rest)+"\n"))...)
@@ -252,6 +252,65 @@ func TestSseCapAndCancel(t *testing.T) {
 		}
 		if got := p.FeedBytes([]byte("data: small\n\n")); fmt.Sprint(got) != "[small]" {
 			t.Fatalf("event after capped event = %q, want [small]", got)
+		}
+	})
+
+	t.Run("LargeSingleLineSnapshotPasses1MiB", func(t *testing.T) {
+		var p SseParser
+		bigTitle := strings.Repeat("s", 128*1024)
+		snapJSON := fmt.Sprintf(`{"ok":true,"activeConversationId":"conv-big","activeConversationTitle":"%s","hasUsage":true,"contextTokens":42000,"windowTokens":200000,"contextPct":21}`, bigTitle)
+		evs := p.FeedBytes([]byte("event: snapshot\ndata: " + snapJSON + "\n\n"))
+		if len(evs) != 1 || len(evs[0]) != len(snapJSON) {
+			t.Fatalf("expected intact 128 KiB snapshot, got %d events (len=%d vs %d)", len(evs), len(evs[0]), len(snapJSON))
+		}
+		st := NewIslandState()
+		oc := st.ApplySnapshotJSON(evs[0], 1700000000000)
+		if !oc.Applied || st.ActiveConvID != "conv-big" || len(st.ActiveConvTitle) != len(bigTitle) {
+			t.Fatalf("ApplySnapshotJSON failed on 128 KiB SSE frame: oc=%+v conv=%q titleLen=%d", oc, st.ActiveConvID, len(st.ActiveConvTitle))
+		}
+	})
+
+	t.Run("ProxyBypass", func(t *testing.T) {
+		t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+		t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+		t.Setenv("ALL_PROXY", "http://127.0.0.1:1")
+		t.Setenv("NO_PROXY", "")
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/island-stream":
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				fmt.Fprint(w, "data: {\"ok\":true,\"proxyBypass\":true}\n\n")
+				if fl, ok := w.(http.Flusher); ok {
+					fl.Flush()
+				}
+				<-r.Context().Done()
+			case "/api/handoff":
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"ok":true}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		host, port := hostPort(t, srv.URL)
+		w := newEventWaiter()
+		c := NewNetClient(host, port, "tok", w.onNotify)
+		w.client = c
+		defer c.Stop()
+
+		c.StartStream(true, "")
+		ev, seen, ok := w.waitFor(2*time.Second, isKind(NetEventSnapshot))
+		if !ok || !strings.Contains(ev.Payload, `"proxyBypass":true`) {
+			t.Fatalf("SSE did not bypass broken proxy: ok=%v ev=%+v seen=%+v", ok, ev, seen)
+		}
+		c.PostJSONTaggedAsync(7, "/api/handoff", `{}`, 2000)
+		postEv, seen, ok := w.waitFor(2*time.Second, isKind(NetEventPostResult))
+		if !ok || postEv.ReqID != 7 || !postEv.OK {
+			t.Fatalf("POST did not bypass broken proxy: ok=%v ev=%+v seen=%+v", ok, postEv, seen)
 		}
 	})
 
@@ -688,9 +747,31 @@ func TestNetClientLiveSidecarStream(t *testing.T) {
 	}
 	t.Logf("step 3: retargeted snapshot after %v: %.200s", time.Since(start), ev.Payload)
 
-	// 4. Tagged POST to /api/handoff.
+	st := NewIslandState()
+	st.AutoFollow = false
+	st.LockedConvID = "conv-live-target-1"
+	oc := st.ApplySnapshotJSON(ev.Payload, NowUTCMs())
+	if !oc.Applied || st.ResolveTargetConvID() != "conv-live-target-1" {
+		t.Fatalf("step 3: ApplySnapshotJSON on live sidecar frame failed: oc=%+v target=%q", oc, st.ResolveTargetConvID())
+	}
+
+	// 4. Tagged POST to /api/handoff wired through CopyActionController.
+	ctrl := NewCopyActionController()
+	var copiedText string
+	writeClip := func(text string) bool {
+		copiedText = text
+		return true
+	}
+	trig := ctrl.Trigger(FlashButtonCopyBrief, st, true, writeClip)
+	if !trig.StartRequest || trig.Request.Route != "/api/handoff" {
+		t.Fatalf("step 4: CopyActionController.Trigger = %+v", trig)
+	}
+	reqBody, err := json.Marshal(trig.Request.Payload)
+	if err != nil {
+		t.Fatalf("step 4: marshal copy payload: %v", err)
+	}
 	start = time.Now()
-	c.PostJSONTaggedAsync(42, "/api/handoff", `{"scope":"conversation","conversationId":"conv-live-target-1","mode":"full"}`, 5000)
+	c.PostJSONTaggedAsync(42, trig.Request.Route, string(reqBody), 5000)
 	ev, seen, ok = w.waitFor(6*time.Second, isKind(NetEventPostResult))
 	if !ok {
 		t.Fatalf("step 4: no PostResult; events=%+v", seen)
@@ -698,7 +779,27 @@ func TestNetClientLiveSidecarStream(t *testing.T) {
 	if ev.ReqID != 42 || !ev.OK || !strings.Contains(ev.Payload, `"ok":true`) {
 		t.Fatalf("step 4: PostResult = {ReqID:%d OK:%v Payload:%.300s}", ev.ReqID, ev.OK, ev.Payload)
 	}
-	t.Logf("step 4: handoff PostResult reqID=%d ok=%v after %v (%d bytes)", ev.ReqID, ev.OK, time.Since(start), len(ev.Payload))
+	var handoffResp map[string]any
+	if err := json.Unmarshal([]byte(ev.Payload), &handoffResp); err != nil {
+		t.Fatalf("step 4: unmarshal live handoff response: %v", err)
+	}
+	if _, hasMD := handoffResp["markdown"]; !hasMD {
+		handoffResp["scope"] = "conversation"
+		handoffResp["conversationId"] = "conv-live-target-1"
+		if briefObj, ok := handoffResp["brief"].(map[string]any); ok {
+			if md, _ := briefObj["markdown"].(string); strings.TrimSpace(md) != "" {
+				handoffResp["markdown"] = md
+			}
+		}
+	}
+	copyDone := ctrl.OnHTTPResponse(trig.Request.OpSeq, handoffResp, st, writeClip)
+	if ctrl.IsPending() || !copyDone.HasFlash {
+		t.Fatalf("step 4: CopyActionController.OnHTTPResponse did not settle: pending=%v eff=%+v", ctrl.IsPending(), copyDone)
+	}
+	if md, _ := handoffResp["markdown"].(string); strings.TrimSpace(md) != "" && copiedText != md {
+		t.Fatalf("step 4: clipboard text mismatch: got %d bytes, want %d bytes", len(copiedText), len(md))
+	}
+	t.Logf("step 4: handoff PostResult reqID=%d ok=%v after %v (%d bytes, copied=%d bytes)", ev.ReqID, ev.OK, time.Since(start), len(ev.Payload), len(copiedText))
 
 	// 5. Stop returns promptly and every client goroutine exits.
 	start = time.Now()
@@ -710,6 +811,74 @@ func TestNetClientLiveSidecarStream(t *testing.T) {
 	}
 	n := waitGoroutines(t, baseline, 3*time.Second)
 	t.Logf("step 5: Stop in %v; goroutines %d (baseline %d)", elapsed, n, baseline)
+}
+
+func TestNetClientConcurrentStress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/island-stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			cid := r.URL.Query().Get("conversationId")
+			fmt.Fprintf(w, "data: {\"ok\":true,\"activeConversationId\":%q}\n\n", cid)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/island-state":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true,"activeConversationId":"state-1"}`)
+		case "/api/handoff":
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"ok":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	time.Sleep(50 * time.Millisecond)
+	baseline := runtime.NumGoroutine()
+
+	host, port := hostPort(t, srv.URL)
+	var notified atomic.Int64
+	c := NewNetClient(host, port, "stress-tok", func() { notified.Add(1) })
+	c.StartStream(true, "")
+
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				c.UpdateStreamTarget(i%2 == 0, fmt.Sprintf("conv-%d-%d", id, i))
+				c.FetchSnapshotNowAsync(i%3 == 0)
+				c.PostJSONTaggedAsync(id*100+i+1, "/api/handoff", `{"mode":"full"}`, 2000)
+				_ = c.DrainEvents()
+				time.Sleep(2 * time.Millisecond)
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	var stopWg sync.WaitGroup
+	start := time.Now()
+	for i := 0; i < 2; i++ {
+		stopWg.Add(1)
+		go func() {
+			defer stopWg.Done()
+			c.Stop()
+		}()
+	}
+	stopWg.Wait()
+	if elapsed := time.Since(start); elapsed >= 2*time.Second {
+		t.Fatalf("concurrent Stop took %v", elapsed)
+	}
+	if notified.Load() == 0 {
+		t.Error("expected at least one notification during stress run")
+	}
+	waitGoroutines(t, baseline+2, 3*time.Second)
 }
 
 type writerFunc func([]byte) (int, error)

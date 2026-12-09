@@ -94,6 +94,117 @@ func TestSpringPhysics(t *testing.T) {
 	}
 }
 
+func TestSpringSecondaryMethods(t *testing.T) {
+	sp := NewSpringEngine()
+	sp.ResetClock(0.0)
+
+	// Collapse transition: expand -> SetExpanded(false) settles back to pill with zero residual.
+	sp.SnapShell(true)
+	if !sp.TargetExpanded() || !near(sp.Frame().ShellW, CardW) || !near(sp.Frame().ExpOpacity, 1.0) {
+		t.Fatalf("snapped expanded frame = %+v", sp.Frame())
+	}
+	sp.SetExpanded(false)
+	if sp.TargetExpanded() || !sp.NeedsAnimationLoop() {
+		t.Fatal("SetExpanded(false) did not start collapse animation")
+	}
+	tm := 0.0
+	for i := 0; i < 150; i++ {
+		tm += 0.016
+		sp.Step(tm)
+	}
+	if sp.NeedsAnimationLoop() {
+		t.Error("collapse did not settle")
+	}
+	if f := sp.Frame(); !near(f.ShellW, PillW) || !near(f.ShellH, PillH) || !near(f.ShellR, 18.0) ||
+		!near(f.PillOpacity, 1.0) || !near(f.ExpOpacity, 0.0) {
+		t.Errorf("collapsed frame = %+v", f)
+	}
+
+	// IsLocalPointInside: center, padding edge, and outside.
+	cx := StageW * 0.5
+	cy := BaseTopMargin + PillH*0.5
+	if !sp.IsLocalPointInside(cx, cy, 0) {
+		t.Error("center point must be inside pill")
+	}
+	pillLeft := (StageW - PillW) * 0.5
+	if sp.IsLocalPointInside(pillLeft-2.0, cy, 0) {
+		t.Error("point left of pill must be outside with pad=0")
+	}
+	if !sp.IsLocalPointInside(pillLeft-2.0, cy, 4.0) {
+		t.Error("point within padding must be inside")
+	}
+
+	// PulseNudge activates width spring and settles back to PillW.
+	sp.PulseNudge(260.0)
+	if !sp.IsAnySpringActive() {
+		t.Error("PulseNudge did not activate width spring")
+	}
+	tm += 0.016
+	if r := sp.Step(tm); !r.VisualChanged || near(sp.Frame().ShellW, PillW) {
+		t.Errorf("PulseNudge first step did not move width: r=%+v shellW=%v", r, sp.Frame().ShellW)
+	}
+	for i := 0; i < 160; i++ {
+		tm += 0.016
+		sp.Step(tm)
+	}
+	if sp.IsAnySpringActive() || !near(sp.Frame().ShellW, PillW) {
+		t.Errorf("PulseNudge did not settle to PillW: active=%v shellW=%v", sp.IsAnySpringActive(), sp.Frame().ShellW)
+	}
+
+	// SetGaugeTargets (snap, includeExpanded=false, animated, and PauseGaugeSprings).
+	sp.SetGaugeTargets(12.0, 40.0, 20.0, true, true)
+	if f := sp.Frame(); !near(f.PillFillW, 12.0) || !near(f.HeroFillW, 40.0) || !near(f.TTLFillW, 20.0) {
+		t.Errorf("snapped gauges = %+v", f)
+	}
+	sp.SetGaugeTargets(24.0, 99.0, 88.0, true, false)
+	if f := sp.Frame(); !near(f.PillFillW, 24.0) || !near(f.HeroFillW, 40.0) || !near(f.TTLFillW, 20.0) {
+		t.Errorf("includeExpanded=false must leave hero/ttl untouched: %+v", f)
+	}
+	sp.SetGaugeTargets(60.0, 120.0, 50.0, false, true)
+	if !sp.IsAnySpringActive() {
+		t.Error("animated SetGaugeTargets did not activate gauge springs")
+	}
+	for i := 0; i < 160; i++ {
+		tm += 0.016
+		sp.Step(tm)
+	}
+	if f := sp.Frame(); sp.IsAnySpringActive() || !near(f.PillFillW, 60.0) || !near(f.HeroFillW, 120.0) || !near(f.TTLFillW, 50.0) {
+		t.Errorf("animated gauges did not settle: active=%v frame=%+v", sp.IsAnySpringActive(), f)
+	}
+	sp.SetGaugeTargets(10.0, 10.0, 10.0, false, true)
+	sp.PauseGaugeSprings()
+	if sp.IsAnySpringActive() {
+		t.Error("PauseGaugeSprings did not deactivate gauge springs")
+	}
+
+	// Window position snap, animated move, and CancelWindowSnap.
+	sp.SetWindowPositionImmediate(100.0, 20.0)
+	if f := sp.Frame(); !near(f.WinLeft, 100.0) || !near(f.WinTop, 20.0) {
+		t.Errorf("SetWindowPositionImmediate = (%v,%v)", f.WinLeft, f.WinTop)
+	}
+	sp.SnapWindowTo(100.0, 20.0, 300.0, 50.0, false)
+	if f := sp.Frame(); sp.IsAnySpringActive() || !near(f.WinLeft, 300.0) || !near(f.WinTop, 50.0) {
+		t.Errorf("SnapWindowTo(animate=false) = active:%v (%v,%v)", sp.IsAnySpringActive(), f.WinLeft, f.WinTop)
+	}
+	sp.SnapWindowTo(300.0, 50.0, 420.0, 80.0, true)
+	tm += 0.016
+	if r := sp.Step(tm); !r.WindowMoved {
+		t.Error("animated SnapWindowTo did not report WindowMoved")
+	}
+	sp.CancelWindowSnap()
+	if sp.IsAnySpringActive() {
+		t.Error("CancelWindowSnap did not stop window springs")
+	}
+	sp.SnapWindowTo(300.0, 50.0, 420.0, 80.0, true)
+	for i := 0; i < 160; i++ {
+		tm += 0.016
+		sp.Step(tm)
+	}
+	if f := sp.Frame(); sp.IsAnySpringActive() || !near(f.WinLeft, 420.0) || !near(f.WinTop, 80.0) {
+		t.Errorf("animated SnapWindowTo did not settle: active=%v (%v,%v)", sp.IsAnySpringActive(), f.WinLeft, f.WinTop)
+	}
+}
+
 func BenchmarkSpringStep(b *testing.B) {
 	b.Run("expand", func(b *testing.B) {
 		sp := NewSpringEngine()

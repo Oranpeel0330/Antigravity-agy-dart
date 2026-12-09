@@ -1,11 +1,14 @@
 package islandwin
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // TestLoopbackValidation ports TestLoopbackValidation from
@@ -246,6 +249,33 @@ func TestLoadConfigFromEnvValues(t *testing.T) {
 	}
 }
 
+func TestLoadConfigFromEnvUTF8TruncationAndFallbackSep(t *testing.T) {
+	// 126 ASCII bytes + 3-byte '中' straddles byte 128; must drop the partial rune.
+	straddle := strings.Repeat("a", 126) + "中b"
+	cfg := LoadConfigFromEnv(nil, mapEnv(map[string]string{EnvConvID: straddle}))
+	if !utf8.ValidString(cfg.InitConvID) {
+		t.Fatalf("InitConvID is not valid UTF-8: %q", cfg.InitConvID)
+	}
+	if len(cfg.InitConvID) != 126 || cfg.InitConvID != strings.Repeat("a", 126) {
+		t.Errorf("straddling InitConvID = len %d (%q), want 126 ASCII bytes", len(cfg.InitConvID), cfg.InitConvID)
+	}
+
+	// 125 ASCII bytes + 3-byte '中' == exact 128 bytes; must keep the rune intact.
+	exact := strings.Repeat("a", 125) + "中z"
+	cfgExact := LoadConfigFromEnv(nil, mapEnv(map[string]string{EnvConvID: exact}))
+	if !utf8.ValidString(cfgExact.InitConvID) || len(cfgExact.InitConvID) != 128 || cfgExact.InitConvID != strings.Repeat("a", 125)+"中" {
+		t.Errorf("exact-128 InitConvID = len %d (%q)", len(cfgExact.InitConvID), cfgExact.InitConvID)
+	}
+
+	// POSIX fallbackDir uses '/' instead of mixing '\', while Windows keeps '\'.
+	if got := ResolveSafeCrashLogPath("", "/tmp"); got != "/tmp/"+CrashLogFileName {
+		t.Errorf("POSIX fallback = %q, want /tmp/%s", got, CrashLogFileName)
+	}
+	if got := ResolveSafeCrashLogPath("", `C:\TempFallback`); got != `C:\TempFallback\`+CrashLogFileName {
+		t.Errorf("Windows fallback = %q", got)
+	}
+}
+
 func TestLoadConfigFromEnvInvalidFallsBack(t *testing.T) {
 	cfg := LoadConfigFromEnv([]string{"--dock=bottom", "--token=x"}, mapEnv(map[string]string{
 		EnvAPIBase:     "https://evil.example:443",
@@ -380,5 +410,42 @@ func TestCrashLogProcessWide(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || !strings.HasSuffix(string(data), " [main] boom\r\n") {
 		t.Fatalf("global log = %q, %v", data, err)
+	}
+}
+
+func TestCrashLogConcurrentStress(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stress.log")
+	var l CrashLogger
+	l.Configure(path)
+
+	const workers = 8
+	const perWorker = 60
+	payload := strings.Repeat("x", 380) // 8*60*~420B > 190 KiB, triggers multiple 128 KiB rollovers
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			src := fmt.Sprintf("w%d", id)
+			for i := 0; i < perWorker; i++ {
+				l.Log(src, payload)
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read stress log: %v", err)
+	}
+	if len(data) == 0 {
+		t.Fatal("stress log is empty")
+	}
+	if int64(len(data)) > CrashLogMaxBytes+1024 {
+		t.Fatalf("stress log size %d exceeded rollover bound %d", len(data), CrashLogMaxBytes+1024)
+	}
+	if !strings.HasSuffix(string(data), "\r\n") {
+		t.Fatal("stress log does not end with CRLF")
 	}
 }

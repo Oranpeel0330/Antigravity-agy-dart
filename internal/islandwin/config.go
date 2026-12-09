@@ -261,7 +261,11 @@ func ResolveSafeCrashLogPath(raw, fallbackDir string) string {
 		baseDir = os.TempDir()
 	}
 	if baseDir != "" && !isSep(baseDir[len(baseDir)-1]) {
-		baseDir += `\`
+		sep := `\`
+		if strings.ContainsRune(baseDir, '/') && !strings.ContainsRune(baseDir, '\\') {
+			sep = "/"
+		}
+		baseDir += sep
 	}
 	fallback := baseDir + CrashLogFileName
 
