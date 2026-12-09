@@ -33,16 +33,29 @@ func TestGlobMatchAndGitignoreRules(t *testing.T) {
 }
 
 func TestSensitiveAndBinaryDetection(t *testing.T) {
-	for _, p := range []string{
-		".env", "dir/.env.local", "prod.env", ".envrc", "secrets.yaml", "secrets.json", "secrets.toml",
-		"keys/server.pem", "app.keystore", "id_rsa", ".ssh/id_ed25519", ".aws/credentials", ".kube/config",
-		".git-credentials", "_netrc", "credentials.json", "service_account_prod.json", "application_default_credentials.json",
-	} {
+	// Table-driven parity test aligned 1-to-1 with context/lib/security.js detectSensitiveNormalizedPath.
+	sensitiveCases := []string{
+		".env", "dir/.env.local", "prod.env", ".envrc",
+		"secret.yaml", "secret.yml", "secret.json", "secret.toml",
+		"secrets.yaml", "secrets.yml", "secrets.json", "secrets.toml",
+		"keys/server.pem", "tls.key", "cert.p12", "cert.pfx", "store.jks", "app.keystore",
+		"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".ssh/id_custom", "home/.ssh/id_ed25519",
+		".npmrc", ".pypirc", ".netrc", "_netrc", ".git-credentials",
+		".aws/credentials", "sub/.aws/credentials", ".kube/config", "sub/.kube/config",
+		"credentials.json", "application_default_credentials.json",
+		"service-account.json", "service-account-prod.json", "service_account_prod.json", "serviceaccount.json",
+	}
+	for _, p := range sensitiveCases {
 		if !IsSensitivePath(p) {
 			t.Fatalf("expected sensitive: %s", p)
 		}
 	}
-	for _, p := range []string{".env.example", ".env.template", "src/index.ts", "README.md"} {
+	safeCases := []string{
+		".env.example", ".env.sample", ".env.template", ".env.schema", ".env.dist", ".env.defaults",
+		"example.env", "sample.env", "app.example.env",
+		".ssh/id_rsa.pub", "src/index.ts", "README.md", "package.json",
+	}
+	for _, p := range safeCases {
 		if IsSensitivePath(p) {
 			t.Fatalf("expected non-sensitive: %s", p)
 		}

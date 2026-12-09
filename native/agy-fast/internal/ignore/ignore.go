@@ -5,6 +5,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -225,7 +226,16 @@ func IsLikelyBinary(buf []byte) bool {
 	return ctrl*10 > n*3
 }
 
-var safeDotenvSuffixes = []string{".example", ".sample", ".template", ".schema", ".dist", ".defaults"}
+var (
+	safeDotenvSuffixes = []string{".example", ".sample", ".template", ".schema", ".dist", ".defaults"}
+	safeDotenvStemRe   = regexp.MustCompile(`(?:^|[._-])(?:example|sample|template|schema|dist|defaults)$`)
+	sshPrivKeyRe       = regexp.MustCompile(`^id_(?:rsa|ed25519|ecdsa|dsa)$`)
+	sshDirKeyRe        = regexp.MustCompile(`(?:^|/)\.ssh/id_`)
+	awsCredRe          = regexp.MustCompile(`(?:^|/)\.aws/credentials$`)
+	kubeConfigRe       = regexp.MustCompile(`(?:^|/)\.kube/config$`)
+	serviceAccountRe   = regexp.MustCompile(`^service[-_]?account.*\.json$`)
+	secretsFileRe      = regexp.MustCompile(`^secrets?\.(?:ya?ml|json|toml)$`)
+)
 
 func hasSafeDotenvSuffix(name string) bool {
 	for _, suf := range safeDotenvSuffixes {
@@ -236,44 +246,39 @@ func hasSafeDotenvSuffix(name string) bool {
 	return false
 }
 
-// IsSensitivePath matches common credential/secret file paths (aligned with context/lib/security.js).
+// IsSensitivePath matches every rule in context/lib/security.js detectSensitiveNormalizedPath.
 func IsSensitivePath(relPosix string) bool {
 	low := strings.ToLower(strings.ReplaceAll(relPosix, "\\", "/"))
 	low = strings.TrimPrefix(low, "./")
 	base := path.Base(low)
-	if base == ".env" || strings.HasPrefix(base, ".env.") || strings.HasSuffix(base, ".env") || base == ".envrc" {
+	ext := path.Ext(base)
+
+	if base == ".env" || strings.HasPrefix(base, ".env.") {
 		return !hasSafeDotenvSuffix(base)
 	}
-	if strings.Contains(base, ".env.") && !hasSafeDotenvSuffix(base) {
+	if base == ".envrc" {
 		return true
 	}
-	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"} {
-		if strings.HasSuffix(base, ext) {
-			return true
-		}
+	if ext == ".env" {
+		stem := strings.TrimSuffix(base, ".env")
+		return !safeDotenvStemRe.MatchString(stem)
 	}
-	if strings.HasPrefix(base, "service_account") && strings.HasSuffix(base, ".json") {
+	switch ext {
+	case ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore":
 		return true
 	}
-	if strings.HasPrefix(base, "secrets.") {
-		for _, ext := range []string{".yaml", ".yml", ".json", ".toml", ".ini", ".env"} {
-			if strings.HasSuffix(base, ext) && !hasSafeDotenvSuffix(base) {
-				return true
-			}
-		}
+	if sshPrivKeyRe.MatchString(base) || (sshDirKeyRe.MatchString(low) && !strings.HasSuffix(base, ".pub")) {
+		return true
 	}
 	switch base {
-	case "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
-		".npmrc", ".pypirc", ".netrc", "_netrc", ".git-credentials",
-		"credentials.json", "service-account.json", "application_default_credentials.json":
+	case ".npmrc", ".pypirc", ".netrc", "_netrc", ".git-credentials",
+		"credentials.json", "application_default_credentials.json":
 		return true
 	}
-	if strings.Contains("/"+low, "/.aws/credentials") ||
-		strings.Contains("/"+low, "/.kube/config") ||
-		strings.Contains("/"+low, "/.ssh/id_") {
-		return true
-	}
-	return false
+	return awsCredRe.MatchString(low) ||
+		kubeConfigRe.MatchString(low) ||
+		serviceAccountRe.MatchString(base) ||
+		secretsFileRe.MatchString(base)
 }
 
 // IsPathExcluded checks hidden segments, DefaultPrunedDirs, and root ignore rules for a relative POSIX path.
