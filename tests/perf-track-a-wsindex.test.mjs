@@ -1082,4 +1082,19 @@ test("rg-bin resolves Windows Scoop shims without args and preserves parity on l
     assert.equal(viaRg.isError, false);
     assert.equal(viaRg.text, viaNode.text, `parity mismatch for ${JSON.stringify(q)}`);
   }
+
+  // UTF-8 BOM and UTF-16LE BOM files must delegate back to rg so BOM is stripped and UTF-16 matches are not dropped.
+  const bomDir = path.join(root, "bom-ws");
+  fs.mkdirSync(bomDir, { recursive: true });
+  fs.writeFileSync(path.join(bomDir, "bom8.txt"), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("BomNeedle at start\n", "utf8")]));
+  fs.writeFileSync(path.join(bomDir, "u16.txt"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("hello BomNeedle\n", "utf16le")]));
+  fs.writeFileSync(path.join(bomDir, "plain.txt"), "plain BomNeedle\n", "utf8");
+  const bomRes = await withoutIndex(() =>
+    fast.runBatchSearch({ cwd: bomDir, queries: [{ type: "text", pattern: "BomNeedle" }] })
+  );
+  assert.equal(bomRes.isError, false);
+  assert.ok(bomRes.text.includes("bom8.txt"), "UTF-8 BOM file must be reported");
+  assert.ok(!bomRes.text.includes("\uFEFF"), "UTF-8 BOM must be stripped just like rg");
+  assert.ok(bomRes.text.includes("u16.txt") && bomRes.text.includes("hello BomNeedle"), "UTF-16LE BOM file must not be dropped");
+  assert.ok(bomRes.text.includes("plain.txt"), "plain UTF-8 file must still match");
 });

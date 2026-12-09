@@ -102,8 +102,8 @@ function attachLazyPrototypeMethods(TargetClass, methodNames, loadMixin) {
   let loaded = false;
   const ensureLoaded = () => {
     if (loaded) return;
-    loaded = true;
     attachPrototypeMethods(TargetClass, loadMixin());
+    loaded = true;
   };
   for (const name of methodNames) {
     Object.defineProperty(TargetClass.prototype, name, {

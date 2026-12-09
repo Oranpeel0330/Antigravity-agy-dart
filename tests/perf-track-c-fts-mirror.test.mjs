@@ -569,6 +569,16 @@ module.registerHooks({
   assert.equal(out.returned, 1, "lazy FTS methods must index and search normally");
   assert.equal(out.hasCpFn, true, "lazy checkpoint methods must work normally");
   assert.equal(out.ssrfBlocked, true, "lazy dns/net SSRF validation must still block loopback");
+
+  // Verify every FtsMethods and CheckpointMethods prototype key is registered on ContextModeStore.prototype.
+  const { FtsMethods } = await import("../context/lib/store/fts.js");
+  const { CheckpointMethods } = await import("../context/lib/store/checkpoints.js");
+  for (const Mixin of [FtsMethods, CheckpointMethods]) {
+    for (const key of Object.getOwnPropertyNames(Mixin.prototype)) {
+      if (key === "constructor") continue;
+      assert.equal(typeof ContextModeStore.prototype[key], "function", `missing lazy/attached prototype method ${key}`);
+    }
+  }
 });
 
 
