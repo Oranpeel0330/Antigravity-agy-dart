@@ -10,12 +10,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	agydart "agy-dart"
 	"agy-dart/internal/config"
 	"agy-dart/internal/store"
+	"agy-dart/internal/update"
 )
 
 type PopoutRequest struct {
@@ -461,7 +464,7 @@ func (m *PopoutManager) Handle(ctx context.Context, req PopoutRequest) PopoutSta
 			st.SuppressedInTest = true
 			return st
 		}
-		browserName, launchErr := m.launchCompanionProcess(popURL, token, req)
+		browserName, launchErr := m.launchCompanionProcess(ctx, baseURL, popURL, token, req)
 		if launchErr != nil {
 			return PopoutStatus{OK: false, PopoutURL: popURL, Error: launchErr.Error()}
 		}
@@ -488,40 +491,136 @@ func isLoopbackHTTPURL(raw string) bool {
 	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
-func (m *PopoutManager) launchCompanionProcess(popURL, token string, req PopoutRequest) (string, error) {
-	home := m.env.Home()
-	extraEnv := []string{
-		"AGY_DART_ISLAND_URL=" + popURL,
-		"AGY_DART_ISLAND_TOKEN=" + token,
+func bool01(v bool) string {
+	if v {
+		return "1"
 	}
-	if req.Theme != "" {
-		extraEnv = append(extraEnv, "AGY_DART_ISLAND_THEME="+req.Theme)
+	return "0"
+}
+
+// buildWindowsIslandEnv produces the exact environment contract read by native/island-win/src/config.cpp.
+// Tokens and API base URLs are passed strictly via process environment, never CLI argv.
+func buildWindowsIslandEnv(baseURL, token string, st PopoutStatus, req PopoutRequest, parentPID int) []string {
+	theme := st.Theme
+	if t := strings.ToLower(strings.TrimSpace(req.Theme)); validEffectiveThemes[t] {
+		theme = t
 	}
-	if req.Palette != "" {
-		extraEnv = append(extraEnv, "AGY_DART_ISLAND_PALETTE="+req.Palette)
+	palette := st.Palette
+	if p := strings.ToLower(strings.TrimSpace(req.Palette)); validUIPalettes[p] {
+		palette = p
 	}
-	if req.Lang != "" {
-		extraEnv = append(extraEnv, "AGY_DART_ISLAND_LANG="+req.Lang)
+	lang := st.Lang
+	if l := strings.ToLower(strings.TrimSpace(req.Lang)); validUILocales[l] {
+		lang = l
+	}
+	pin := st.AlwaysOnTop
+	if req.AlwaysOnTop != nil {
+		pin = *req.AlwaysOnTop
+	}
+	showQuota := st.ShowQuota
+	if req.ShowQuota != nil {
+		showQuota = *req.ShowQuota
+	}
+	hostOnly := st.HostOnly
+	if req.FocusOnly != nil {
+		hostOnly = *req.FocusOnly
+	}
+	autoLaunch := st.AutoLaunch
+	if req.AutoLaunch != nil {
+		autoLaunch = *req.AutoLaunch
 	}
 
+	env := []string{
+		"AGY_DART_ISLAND_API_BASE=" + strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		"AGY_DART_ISLAND_TOKEN=" + token,
+		"AGY_DART_ISLAND_THEME=" + theme,
+		"AGY_DART_ISLAND_PALETTE=" + palette,
+		"AGY_DART_ISLAND_LANG=" + lang,
+		"AGY_DART_ISLAND_PIN=" + bool01(pin),
+		"AGY_DART_ISLAND_SHOW_QUOTA=" + bool01(showQuota),
+		"AGY_DART_ISLAND_HOST_ONLY=" + bool01(hostOnly),
+		"AGY_DART_ISLAND_AUTO_LAUNCH=" + bool01(autoLaunch),
+	}
+	if parentPID > 1 {
+		env = append(env, "AGY_DART_ISLAND_PARENT_PID="+strconv.Itoa(parentPID))
+	}
+	return env
+}
+
+// buildMacOSIslandEnv produces the exact environment contract read by sidecars/dashboard/popout-island-mac.js.
+// Target URL and preferences are passed strictly via process environment, never CLI argv.
+func buildMacOSIslandEnv(baseURL, token string, st PopoutStatus, req PopoutRequest, parentPID int) []string {
+	theme := st.Theme
+	if t := strings.ToLower(strings.TrimSpace(req.Theme)); validEffectiveThemes[t] {
+		theme = t
+	}
+	palette := st.Palette
+	if p := strings.ToLower(strings.TrimSpace(req.Palette)); validUIPalettes[p] {
+		palette = p
+	}
+	lang := st.Lang
+	if l := strings.ToLower(strings.TrimSpace(req.Lang)); validUILocales[l] {
+		lang = l
+	}
+	pin := st.AlwaysOnTop
+	if req.AlwaysOnTop != nil {
+		pin = *req.AlwaysOnTop
+	}
+	hostOnly := st.HostOnly
+	if req.FocusOnly != nil {
+		hostOnly = *req.FocusOnly
+	}
+
+	q := url.Values{}
+	q.Set("popout", "1")
+	q.Set("frameless", "1")
+	if theme != "" {
+		q.Set("theme", theme)
+	}
+	if palette != "" {
+		q.Set("palette", palette)
+	}
+	if lang != "" {
+		q.Set("lang", lang)
+	}
+	if token != "" {
+		q.Set("token", token)
+	}
+	islandURL := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/?" + q.Encode()
+
+	env := []string{
+		"AGY_DART_ISLAND_URL=" + islandURL,
+		"AGY_DART_ISLAND_PIN=" + bool01(pin),
+		"AGY_DART_ISLAND_HOST_ONLY=" + bool01(hostOnly),
+	}
+	if parentPID > 1 {
+		env = append(env, "AGY_DART_ISLAND_PARENT_PID="+strconv.Itoa(parentPID))
+	}
+	return env
+}
+
+func (m *PopoutManager) launchCompanionProcess(ctx context.Context, baseURL, popURL, token string, req PopoutRequest) (string, error) {
+	home := m.env.Home()
+	st := m.Status()
+	parentPID := os.Getpid()
+
 	if runtime.GOOS == "windows" && strings.ToLower(req.Browser) != "browser" {
-		if home != "" {
-			nativeExe := filepath.Join(home, ".agy-dart", "bin", "agy-dart-island-win-x64.exe")
-			if _, err := os.Stat(nativeExe); err == nil {
-				cmd := exec.Command(nativeExe, "--url", popURL)
-				cmd.Env = append(os.Environ(), extraEnv...)
-				if err := cmd.Start(); err == nil {
-					return "native-island-win", nil
+		if home != "" && runtime.GOARCH == "amd64" {
+			nativeExe := filepath.Join(home, ".agy-dart", "bin", update.IslandWinX64AssetName)
+			if _, err := os.Stat(nativeExe); err != nil {
+				if v, ok := m.env.Lookup("AGY_DART_DISABLE_ISLAND_DOWNLOAD"); !ok || v != "1" {
+					dlCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+					coord := update.NewCoordinator(update.WithLang(st.Lang))
+					_, _ = coord.EnsureIslandWinX64(dlCtx, nativeExe, update.SourceAuto)
+					cancel()
 				}
 			}
-		}
-		if script := agydart.PopoutIslandWinScript(); len(script) > 0 {
-			tmpScript := filepath.Join(os.TempDir(), fmt.Sprintf("agy-dart-island-%d.ps1", os.Getpid()))
-			if err := os.WriteFile(tmpScript, script, 0o600); err == nil {
-				cmd := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tmpScript, "-Url", popURL)
-				cmd.Env = append(os.Environ(), extraEnv...)
+			if _, err := os.Stat(nativeExe); err == nil {
+				// Never pass tokens or API URLs via CLI argv; config.cpp reads AGY_DART_ISLAND_* env vars.
+				cmd := exec.Command(nativeExe)
+				cmd.Env = append(os.Environ(), buildWindowsIslandEnv(baseURL, token, st, req, parentPID)...)
 				if err := cmd.Start(); err == nil {
-					return "wpf-island-win", nil
+					return "native-island-win", nil
 				}
 			}
 		}
@@ -529,10 +628,11 @@ func (m *PopoutManager) launchCompanionProcess(popURL, token string, req PopoutR
 
 	if runtime.GOOS == "darwin" && strings.ToLower(req.Browser) != "browser" {
 		if script := agydart.PopoutIslandMacScript(); len(script) > 0 {
-			tmpScript := filepath.Join(os.TempDir(), fmt.Sprintf("agy-dart-island-%d.js", os.Getpid()))
+			tmpScript := filepath.Join(os.TempDir(), fmt.Sprintf("agy-dart-island-%d.js", parentPID))
 			if err := os.WriteFile(tmpScript, script, 0o600); err == nil {
-				cmd := exec.Command("osascript", "-l", "JavaScript", tmpScript, popURL)
-				cmd.Env = append(os.Environ(), extraEnv...)
+				// Never pass target URL or token via CLI argv; popout-island-mac.js reads AGY_DART_ISLAND_URL env var.
+				cmd := exec.Command("osascript", "-l", "JavaScript", tmpScript)
+				cmd.Env = append(os.Environ(), buildMacOSIslandEnv(baseURL, token, st, req, parentPID)...)
 				if err := cmd.Start(); err == nil {
 					return "macos-wkwebview", nil
 				}
@@ -547,7 +647,6 @@ func (m *PopoutManager) launchCompanionProcess(popURL, token string, req PopoutR
 				arg = popURL
 			}
 			cmd := exec.Command(p, arg)
-			cmd.Env = append(os.Environ(), extraEnv...)
 			if err := cmd.Start(); err == nil {
 				return candidate, nil
 			}
