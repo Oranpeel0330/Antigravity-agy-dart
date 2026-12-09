@@ -302,6 +302,13 @@ func TestSseCapAndCancel(t *testing.T) {
 		w.client = c
 		defer c.Stop()
 
+		if c.transport == nil || c.client.Transport != c.transport {
+			t.Fatalf("NetClient must use its dedicated transport, got client.Transport=%T transport=%p", c.client.Transport, c.transport)
+		}
+		if c.transport.Proxy != nil {
+			t.Fatal("NetClient transport.Proxy must be nil (must not fall back to http.ProxyFromEnvironment)")
+		}
+
 		c.StartStream(true, "")
 		ev, seen, ok := w.waitFor(2*time.Second, isKind(NetEventSnapshot))
 		if !ok || !strings.Contains(ev.Payload, `"proxyBypass":true`) {
