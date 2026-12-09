@@ -100,6 +100,9 @@ export class Workspace {
   start({ prefetchRg = true, waitForBuild = true } = {}) {
     this.prefetchRg = prefetchRg;
     if (!waitForBuild) this.coldDeadline = 0;
+    if (process.platform !== "win32") {
+      return this.die("recursive watch is only verified on Windows");
+    }
     if (!path.isAbsolute(this.root) || (CASE_INSENSITIVE_FS && this.root.startsWith("\\\\"))) {
       return this.die("not a local absolute path");
     }
@@ -162,25 +165,15 @@ export class Workspace {
     const identity = fs.statSync(this.root, { bigint: true, throwIfNoEntry: false });
     if (!identity || !identity.isDirectory()) return false;
     this.rootIdentity = identity;
-    try {
-      const watcher = fs.watch(this.root, { recursive: true, persistent: false });
-      watcher.on("error", () => {
-        this.eventSeq += 1;
-        this.overflow = true;
-      });
-      watcher.on("change", (_eventType, filename) => this.onRootEvent(filename));
-      watcher.unref();
-      this.watcher = watcher;
-      this.hasRecursiveWatch = true;
-    } catch (err) {
-      // On platforms without recursive fs.watch support, stay live via noteWritten + stat checks.
-      if (err?.code === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM" || err?.code === "ENOSYS") {
-        this.hasRecursiveWatch = false;
-        return true;
-      }
-      if (CASE_INSENSITIVE_FS) throw err;
-      this.hasRecursiveWatch = false;
-    }
+    const watcher = fs.watch(this.root, { recursive: true, persistent: false });
+    watcher.on("error", () => {
+      this.eventSeq += 1;
+      this.overflow = true;
+    });
+    watcher.on("change", (_eventType, filename) => this.onRootEvent(filename));
+    watcher.unref();
+    this.watcher = watcher;
+    this.hasRecursiveWatch = true;
     return true;
   }
 
