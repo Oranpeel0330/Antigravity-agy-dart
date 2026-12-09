@@ -620,7 +620,9 @@ func (r *IslandRenderer) EnsureSurface(stageDipW, stageDipH int, dpi uint32) boo
 	shrinkingFromExpanded := r.stageDipH > CompactPillStageH && stageDipH <= CompactPillStageH
 	r.releaseSurface()
 	if shrinkingFromExpanded {
-		r.HibernateD2D()
+		// Release expanded-card COM caches without a process-wide working-set
+		// trim, since ensureRenderTarget immediately rebuilds D2D for the pill.
+		r.hibernateD2D(false)
 	}
 
 	screen := GetDC(0)
@@ -652,6 +654,10 @@ func (r *IslandRenderer) EnsureSurface(stageDipW, stageDipH int, dpi uint32) boo
 // RenderFrame rebuilds everything (factories, fonts, comic outlines). It
 // then returns freed memory to the OS and trims the working set.
 func (r *IslandRenderer) HibernateD2D() {
+	r.hibernateD2D(true)
+}
+
+func (r *IslandRenderer) hibernateD2D(trim bool) {
 	r.releaseRenderTarget()
 	r.clearComicCache()
 	r.collector.reset(0)
@@ -668,11 +674,13 @@ func (r *IslandRenderer) HibernateD2D() {
 	r.sc.u16 = nil
 	heapCompact()
 	debug.FreeOSMemory()
-	// Released DirectWrite/Direct2D heap pages stay resident in the native
-	// heaps (~10 MB after CJK text rendering); trimming moves them to the
-	// standby list so the idle island holds < 1 MB of private working set.
-	// The next RenderFrame pays ~2 ms of soft faults on top of the rebuild.
-	trimWorkingSet()
+	if trim {
+		// Released DirectWrite/Direct2D heap pages stay resident in the native
+		// heaps (~10 MB after CJK text rendering); trimming moves them to the
+		// standby list so the idle island holds < 1 MB of private working set.
+		// The next RenderFrame pays ~2 ms of soft faults on top of the rebuild.
+		trimWorkingSet()
+	}
 }
 
 func (r *IslandRenderer) getTextFormat(fontSize float32, weight, hAlign, vAlign uint32, ellipsis bool) IDWriteTextFormat {
@@ -789,6 +797,7 @@ func (r *IslandRenderer) getOrBuildComicGeo(text string, fontSize float32, heavy
 	}
 	if c.failHR != 0 {
 		r.noteHR(c.failHR)
+		return nil
 	}
 	geo, hr := c.buildCombinedGeometry()
 	r.noteHR(hr)

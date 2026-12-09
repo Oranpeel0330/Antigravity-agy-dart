@@ -268,7 +268,76 @@ func trimWorkingSet() {
 	procSetProcessWSSizeEx.Call(proc, ^uintptr(0), ^uintptr(0), 0)
 }
 
-// processMemoryCountersEx2 is PROCESS_MEMORY_COUNTERS_EX2 (Windows 10 1809+).
+// arm64CallFrame is read by winArm64CallTrampoline; keep the field offsets
+// (ints 0, floats 64, nstack 128, stack 136) in sync with com_arm64.s.
+type arm64CallFrame struct {
+	ints   [8]uintptr
+	floats [8]uint64
+	nstack uintptr
+	stack  [comMaxArgs]uintptr
+}
+
+// packArm64CallFrame lays out fn(obj, args...) according to AAPCS64: integer
+// arguments take X0..X7, float32 arguments take V0..V7, D2D1_POINT_2F (a
+// two-float HFA) takes two consecutive V registers (or spills to stack if
+// fewer than two V registers remain, marking V registers exhausted), and
+// remaining arguments spill to 8-byte stack slots in order.
+func packArm64CallFrame(obj uintptr, sig uint64, args []uintptr) arm64CallFrame {
+	var f arm64CallFrame
+	f.ints[0] = obj
+	ni, nf, ns := 1, 0, 0
+	for i, v := range args {
+		switch argKind((sig >> (2 * uint(i))) & 3) {
+		case argFloat:
+			if nf < 8 {
+				f.floats[nf] = uint64(uint32(v))
+				nf++
+			} else {
+				f.stack[ns] = uintptr(uint32(v))
+				ns++
+			}
+		case argPoint:
+			if nf <= 6 {
+				f.floats[nf] = uint64(uint32(v))
+				f.floats[nf+1] = uint64(uint32(uint64(v) >> 32))
+				nf += 2
+			} else {
+				nf = 8
+				f.stack[ns] = v
+				ns++
+			}
+		default:
+			if ni < 8 {
+				f.ints[ni] = v
+				ni++
+			} else {
+				f.stack[ns] = v
+				ns++
+			}
+		}
+	}
+	f.nstack = uintptr(ns)
+	return f
+}
+
+// processMemoryCountersEx is PROCESS_MEMORY_COUNTERS_EX (available on all
+// supported Windows versions).
+type processMemoryCountersEx struct {
+	CB                         uint32
+	PageFaultCount             uint32
+	PeakWorkingSetSize         uintptr
+	WorkingSetSize             uintptr
+	QuotaPeakPagedPoolUsage    uintptr
+	QuotaPagedPoolUsage        uintptr
+	QuotaPeakNonPagedPoolUsage uintptr
+	QuotaNonPagedPoolUsage     uintptr
+	PagefileUsage              uintptr
+	PeakPagefileUsage          uintptr
+	PrivateUsage               uintptr
+}
+
+// processMemoryCountersEx2 is PROCESS_MEMORY_COUNTERS_EX2 (requires Windows
+// 10/11 22H2 with the September 2023 cumulative update or newer).
 type processMemoryCountersEx2 struct {
 	CB                         uint32
 	PageFaultCount             uint32
@@ -293,18 +362,27 @@ type ProcessMemory struct {
 }
 
 // GetProcessMemoryInfo reads WorkingSetSize, PrivateWorkingSetSize and
-// PrivateUsage of the current process.
+// PrivateUsage of the current process. It queries PROCESS_MEMORY_COUNTERS_EX2
+// first and falls back to PROCESS_MEMORY_COUNTERS_EX on older Windows hosts.
 func GetProcessMemoryInfo() (ProcessMemory, bool) {
 	proc, _, _ := procGetCurrentProcess.Call()
-	var c processMemoryCountersEx2
-	c.CB = uint32(unsafe.Sizeof(c))
-	r, _, _ := procGetProcessMemoryInfo.Call(proc, uintptr(unsafe.Pointer(&c)), uintptr(c.CB))
-	if r == 0 {
-		return ProcessMemory{}, false
+	var c2 processMemoryCountersEx2
+	c2.CB = uint32(unsafe.Sizeof(c2))
+	if r, _, _ := procGetProcessMemoryInfo.Call(proc, uintptr(unsafe.Pointer(&c2)), uintptr(c2.CB)); r != 0 {
+		return ProcessMemory{
+			WorkingSet:        uint64(c2.WorkingSetSize),
+			WorkingSetPrivate: uint64(c2.PrivateWorkingSetSize),
+			PrivateUsage:      uint64(c2.PrivateUsage),
+		}, true
 	}
-	return ProcessMemory{
-		WorkingSet:        uint64(c.WorkingSetSize),
-		WorkingSetPrivate: uint64(c.PrivateWorkingSetSize),
-		PrivateUsage:      uint64(c.PrivateUsage),
-	}, true
+	var c1 processMemoryCountersEx
+	c1.CB = uint32(unsafe.Sizeof(c1))
+	if r, _, _ := procGetProcessMemoryInfo.Call(proc, uintptr(unsafe.Pointer(&c1)), uintptr(c1.CB)); r != 0 {
+		return ProcessMemory{
+			WorkingSet:        uint64(c1.WorkingSetSize),
+			WorkingSetPrivate: uint64(c1.WorkingSetSize),
+			PrivateUsage:      uint64(c1.PrivateUsage),
+		}, true
+	}
+	return ProcessMemory{}, false
 }

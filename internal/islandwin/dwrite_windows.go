@@ -431,10 +431,11 @@ func (c *glyphOutlineCollector) drawGlyphRun(ox, oy float32, runPtr uintptr) uin
 	}
 	c.tx = translationMatrix(ox, oy)
 	txGeo, thr := c.factory.CreateTransformedGeometry(uintptr(path), &c.tx)
-	if thr == 0 && txGeo != 0 {
+	if thr != 0 {
+		return c.fail(thr)
+	}
+	if txGeo != 0 {
 		c.geos = append(c.geos, uintptr(txGeo))
-	} else if thr != 0 {
-		c.fail(thr)
 	}
 	return hrSOK
 }

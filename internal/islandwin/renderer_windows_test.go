@@ -754,3 +754,77 @@ func BenchmarkRenderBusyHalo(b *testing.B) {
 		}
 	}
 }
+
+func TestPackArm64CallFrame(t *testing.T) {
+	// Struct offsets must match com_arm64.s (ints=0, floats=64, nstack=128, stack=136).
+	var zero arm64CallFrame
+	if got := unsafe.Offsetof(zero.ints); got != 0 {
+		t.Fatalf("ints offset = %d, want 0", got)
+	}
+	if got := unsafe.Offsetof(zero.floats); got != 64 {
+		t.Fatalf("floats offset = %d, want 64", got)
+	}
+	if got := unsafe.Offsetof(zero.nstack); got != 128 {
+		t.Fatalf("nstack offset = %d, want 128", got)
+	}
+	if got := unsafe.Offsetof(zero.stack); got != 136 {
+		t.Fatalf("stack offset = %d, want 136", got)
+	}
+
+	// DrawLine(this, point0, point1, brush, strokeWidth, strokeStyle):
+	// ints: [this, brush, strokeStyle], floats: [p0.x, p0.y, p1.x, p1.y, width], nstack: 0.
+	p0 := packPoint2F(1.5, 2.5)
+	p1 := packPoint2F(3.5, 4.5)
+	drawLineSig := sig(argPoint, argPoint, argInt, argFloat, argInt)
+	f := packArm64CallFrame(0x100, drawLineSig, []uintptr{p0, p1, 0x200, f32(2.25), 0x300})
+	if f.ints[0] != 0x100 || f.ints[1] != 0x200 || f.ints[2] != 0x300 {
+		t.Fatalf("DrawLine ints = %#x", f.ints[:3])
+	}
+	wantFloats := []float32{1.5, 2.5, 3.5, 4.5, 2.25}
+	for i, w := range wantFloats {
+		if got := math.Float32frombits(uint32(f.floats[i])); got != w {
+			t.Fatalf("DrawLine floats[%d] = %v, want %v", i, got, w)
+		}
+	}
+	if f.nstack != 0 {
+		t.Fatalf("DrawLine nstack = %d, want 0", f.nstack)
+	}
+
+	// Integer spill past X0..X7 (this + 9 int args -> 2 on stack).
+	intArgs := []uintptr{1, 2, 3, 4, 5, 6, 7, 8, 9}
+	fi := packArm64CallFrame(0xAA, 0, intArgs)
+	if fi.ints[0] != 0xAA || fi.ints[7] != 7 || fi.nstack != 2 || fi.stack[0] != 8 || fi.stack[1] != 9 {
+		t.Fatalf("int spill frame = ints:%v nstack:%d stack:%v", fi.ints, fi.nstack, fi.stack[:3])
+	}
+
+	// HFA point when 7 float regs are already used (nf=7): point cannot split
+	// across V7 and stack, so it spills intact to stack and exhausts V regs,
+	// forcing a subsequent float onto the stack too.
+	s7 := sig(argFloat, argFloat, argFloat, argFloat, argFloat, argFloat, argFloat, argPoint, argFloat)
+	pSpill := packPoint2F(11.0, 12.0)
+	f7 := packArm64CallFrame(0xBB, s7, []uintptr{
+		f32(1), f32(2), f32(3), f32(4), f32(5), f32(6), f32(7), pSpill, f32(99),
+	})
+	if f7.nstack != 2 || f7.stack[0] != pSpill || f7.stack[1] != f32(99) {
+		t.Fatalf("HFA boundary spill = nstack:%d stack[0]=%#x stack[1]=%#x (want %#x, %#x)",
+			f7.nstack, f7.stack[0], f7.stack[1], pSpill, f32(99))
+	}
+	if f7.floats[7] != 0 {
+		t.Fatalf("V7 must stay unused when HFA spills, got %#x", f7.floats[7])
+	}
+}
+
+func TestGetProcessMemoryInfoFallback(t *testing.T) {
+	pm, ok := GetProcessMemoryInfo()
+	if !ok || pm.WorkingSet == 0 || pm.PrivateUsage == 0 {
+		t.Fatalf("GetProcessMemoryInfo() = %+v, ok=%v", pm, ok)
+	}
+	// Verify legacy PROCESS_MEMORY_COUNTERS_EX struct layout directly against Win32 API.
+	proc, _, _ := procGetCurrentProcess.Call()
+	var c1 processMemoryCountersEx
+	c1.CB = uint32(unsafe.Sizeof(c1))
+	r, _, _ := procGetProcessMemoryInfo.Call(proc, uintptr(unsafe.Pointer(&c1)), uintptr(c1.CB))
+	if r == 0 || c1.WorkingSetSize == 0 || c1.PrivateUsage == 0 {
+		t.Fatalf("PROCESS_MEMORY_COUNTERS_EX fallback call failed: r=%d ws=%d priv=%d", r, c1.WorkingSetSize, c1.PrivateUsage)
+	}
+}
