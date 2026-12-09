@@ -153,6 +153,7 @@ type Monitor struct {
 	orphanTurn0Ms int64
 
 	tickMu         sync.Mutex
+	kaMu           sync.Mutex
 	mu             sync.RWMutex
 	clock          driftClock
 	convMem        map[identity.ConvID]*convMemState
@@ -823,6 +824,8 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 		if m.deps.DB == nil || a.ConversationID.IsDefaultOrEmpty() {
 			return ActionResult{OK: false, Error: "Valid conversationId is required"}, errors.New("invalid conversationId")
 		}
+		m.kaMu.Lock()
+		defer m.kaMu.Unlock()
 		st := store.KeepaliveConvState{
 			Enabled:     a.Enabled,
 			MaxCount:    a.MaxCount,
@@ -842,6 +845,8 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 		if targetConv.IsDefaultOrEmpty() {
 			targetConv = identity.ConvID("__unbound__")
 		}
+		m.kaMu.Lock()
+		defer m.kaMu.Unlock()
 		if a.FollowGlobal {
 			if m.deps.DB != nil {
 				if err := store.DelMeta(m.deps.DB.Q, store.KeyKeepaliveConv(targetConv)); err != nil {
@@ -859,47 +864,55 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 		if a.IntervalSec != nil && *a.IntervalSec != 0 && (*a.IntervalSec < 60 || *a.IntervalSec > 3600) {
 			return ActionResult{OK: false, Error: "Invalid 'intervalSec' value: expected 0 (auto), integer between 60 and 3600, or null"}, errors.New("invalid intervalSec")
 		}
+		wasEnabled := m.KeepaliveInfo(targetConv).Enabled
 		var st store.KeepaliveConvState
-		if m.deps.DB != nil {
-			if existing, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyKeepaliveConv(targetConv)); err == nil && ok {
+		applyFields := func(existing store.KeepaliveConvState, hasExisting bool) store.KeepaliveConvState {
+			if hasExisting {
 				st = existing
+			}
+			if a.MaxCount != nil {
+				v := *a.MaxCount
+				st.MaxCount = &v
+				if a.Enabled == nil && !wasEnabled {
+					t := true
+					st.Enabled = &t
+				}
+			}
+			if a.IntervalSec != nil {
+				v := *a.IntervalSec
+				st.IntervalSec = &v
+				if a.Enabled == nil && !wasEnabled && v >= 60 {
+					t := true
+					st.Enabled = &t
+				}
+			}
+			if a.Enabled != nil {
+				v := *a.Enabled
+				st.Enabled = &v
+			} else if a.MaxCount == nil && a.IntervalSec == nil {
+				next := !wasEnabled
+				st.Enabled = &next
+			}
+			st.UpdatedTs = now
+			return st
+		}
+		if m.deps.DB != nil {
+			key := store.KeyKeepaliveConv(targetConv)
+			if err := m.deps.DB.Update(ctx, func(tx *store.Tx) error {
+				existing, ok, err := store.GetMeta(tx.Q, key)
+				if err != nil {
+					return err
+				}
+				next := applyFields(existing, ok)
+				return store.SetMeta(tx.Q, key, next)
+			}); err != nil {
+				return ActionResult{OK: false, Error: err.Error()}, err
 			}
 		} else {
 			m.mu.RLock()
-			if existing, ok := m.kaOverrides[targetConv]; ok {
-				st = existing
-			}
+			existing, ok := m.kaOverrides[targetConv]
 			m.mu.RUnlock()
-		}
-		wasEnabled := m.KeepaliveInfo(targetConv).Enabled
-		if a.MaxCount != nil {
-			v := *a.MaxCount
-			st.MaxCount = &v
-			if a.Enabled == nil && !wasEnabled {
-				t := true
-				st.Enabled = &t
-			}
-		}
-		if a.IntervalSec != nil {
-			v := *a.IntervalSec
-			st.IntervalSec = &v
-			if a.Enabled == nil && !wasEnabled && v >= 60 {
-				t := true
-				st.Enabled = &t
-			}
-		}
-		if a.Enabled != nil {
-			v := *a.Enabled
-			st.Enabled = &v
-		} else if a.MaxCount == nil && a.IntervalSec == nil {
-			next := !wasEnabled
-			st.Enabled = &next
-		}
-		st.UpdatedTs = now
-		if m.deps.DB != nil {
-			if err := store.SetMeta(m.deps.DB.Q, store.KeyKeepaliveConv(targetConv), st); err != nil {
-				return ActionResult{OK: false, Error: err.Error()}, err
-			}
+			st = applyFields(existing, ok)
 		}
 		m.mu.Lock()
 		m.kaOverrides[targetConv] = st

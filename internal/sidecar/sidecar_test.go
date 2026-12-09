@@ -1672,3 +1672,82 @@ func TestIslandStateAndStreamEnrichedSnapshot(t *testing.T) {
 		t.Fatalf("expected non-null empty sessions array, got %s", string(emptyJSON))
 	}
 }
+
+func TestSetTTLKeepaliveConcurrentAndNullInterval(t *testing.T) {
+	const tok = "ka-race-token-123"
+	_, _, _, db := newTestSetup(t, ModeStandalone, tok)
+
+	env := config.MapEnv{Vars: map[string]string{"AGY_DART_DISABLE_POPOUT_SPAWN": "1"}}
+	cfg := config.NewProvider(env)
+	wd := watchdog.New(watchdog.Deps{DB: db, Config: cfg})
+	svc := NewService(ServiceDeps{DB: db, Watchdog: wd, Config: cfg, Env: env})
+	assets := agydart.Dashboard()
+	page, err := NewPageRenderer(assets, "9.9.9-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(svc.Routes(), StandaloneFront(tok), assets, page, nil)
+
+	postAction := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/watchdog/action", strings.NewReader(payload))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	for i := 0; i < 40; i++ {
+		convID := fmt.Sprintf("race-conv-%d", i)
+		if rec := postAction(fmt.Sprintf(`{"action":"setTtlKeepalive","conversationId":%q,"enabled":true}`, convID)); rec.Code != http.StatusOK {
+			t.Fatalf("enable %s: got %d (%s)", convID, rec.Code, rec.Body.String())
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var rec1, rec2 *httptest.ResponseRecorder
+		go func() {
+			defer wg.Done()
+			<-start
+			rec1 = postAction(fmt.Sprintf(`{"action":"setTtlKeepalive","conversationId":%q,"maxCount":9}`, convID))
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			rec2 = postAction(fmt.Sprintf(`{"action":"setTtlKeepalive","conversationId":%q,"intervalSec":600}`, convID))
+		}()
+		close(start)
+		wg.Wait()
+		if rec1.Code != http.StatusOK || rec2.Code != http.StatusOK {
+			t.Fatalf("concurrent setTtlKeepalive %s: codes=%d,%d bodies=%s | %s", convID, rec1.Code, rec2.Code, rec1.Body.String(), rec2.Body.String())
+		}
+
+		saved, ok, err := store.GetMeta(db.Q, store.KeyKeepaliveConv(identity.ConvID(convID)))
+		if err != nil || !ok {
+			t.Fatalf("GetMeta %s: ok=%v err=%v", convID, ok, err)
+		}
+		if saved.MaxCount == nil || *saved.MaxCount != 9 || saved.IntervalSec == nil || *saved.IntervalSec != 600 || saved.Enabled == nil || !*saved.Enabled {
+			t.Fatalf("lost update on %s: saved=%+v", convID, saved)
+		}
+	}
+
+	// intervalSec: null resets interval to 0 (auto) without toggling enabled off.
+	recNull := postAction(`{"action":"setTtlKeepalive","conversationId":"race-conv-0","intervalSec":null}`)
+	if recNull.Code != http.StatusOK {
+		t.Fatalf("intervalSec null: got %d (%s)", recNull.Code, recNull.Body.String())
+	}
+	var nullResp struct {
+		OK          bool `json:"ok"`
+		Enabled     bool `json:"ttlKeepaliveEnabled"`
+		MaxCount    int  `json:"ttlKeepaliveMaxCount"`
+		IntervalSec int  `json:"ttlKeepaliveIntervalSec"`
+	}
+	if err := json.Unmarshal(recNull.Body.Bytes(), &nullResp); err != nil {
+		t.Fatal(err)
+	}
+	if !nullResp.OK || !nullResp.Enabled || nullResp.MaxCount != 9 || nullResp.IntervalSec != 0 {
+		t.Fatalf("unexpected intervalSec:null response: %+v (body=%s)", nullResp, recNull.Body.String())
+	}
+}

@@ -1423,12 +1423,17 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 			}
 			ua.MaxCount = &n
 		}
-		if rawInterval, exists := data["intervalSec"]; exists && rawInterval != nil {
-			n, err := parseStrictKeepaliveInterval(rawInterval)
-			if err != nil {
-				return nil, err
+		if rawInterval, exists := data["intervalSec"]; exists {
+			if rawInterval == nil {
+				zero := 0
+				ua.IntervalSec = &zero
+			} else {
+				n, err := parseStrictKeepaliveInterval(rawInterval)
+				if err != nil {
+					return nil, err
+				}
+				ua.IntervalSec = &n
 			}
-			ua.IntervalSec = &n
 		}
 		if fg, hasFg, err := boolField(data, "followGlobal"); err != nil {
 			return nil, err
