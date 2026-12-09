@@ -6,6 +6,7 @@ import pathNodeTop from "node:path";
 import { performance as perfNode } from "node:perf_hooks";
 import { fileURLToPath as fileURLToPathTop } from "node:url";
 import { enableVersionedCompileCache } from "../hooks/compile-cache.mjs";
+import { resolveRgBinary } from "./rg-bin.mjs";
 import { chooseCountedFiles, createNodeMatchAccumulator, rankFuzzyPaths, shapeChosenMatches } from "./search-shape.mjs";
 if (Array.isArray(process.argv) && process.argv.includes("--sandbox-tmp")) {
   const tmpRoot = osNodeTop.tmpdir();
@@ -1730,16 +1731,89 @@ function spawnAndCollect(commandOrBin, args, shell, options) {
     });
   });
 }
-var cachedRgAvailable = null;
-async function isRipgrepAvailable() {
-  if (cachedRgAvailable !== null) return cachedRgAvailable;
-  const res = await execBinaryAsync("rg", ["--version"], {
-    cwd: process.cwd(),
-    timeoutMs: 2e3,
-    maxOutputBytes: 4096
-  });
-  cachedRgAvailable = !res.error && res.exitCode === 0;
-  return cachedRgAvailable;
+var cachedRgFailedPath = null;
+function isRipgrepAvailable() {
+  const info = resolveRgBinary();
+  return info.found && cachedRgFailedPath !== info.pathKey;
+}
+function isAsciiOnlyText(str) {
+  for (let i = 0; i < str.length; i++) {
+    if (str.charCodeAt(i) >= 128) return false;
+  }
+  return true;
+}
+function isAsciiOnlyBuffer(buf) {
+  for (let i = 0; i < buf.length; i++) {
+    if (buf[i] >= 128) return false;
+  }
+  return true;
+}
+async function collectLiteralPass2InNode(chosen, query, baseCwd, { perFileCap, contextLines, isFileTarget }) {
+  const caseInsensitive = query.caseSensitive === false;
+  const pattern = query.pattern;
+  if (query.type !== "text" || query.multiline || !pattern || pattern.includes("\n") || pattern.includes("\r")) {
+    return null;
+  }
+  if (chosen.length > 24 || (caseInsensitive && !isAsciiOnlyText(pattern))) {
+    return null;
+  }
+  const needle = caseInsensitive ? pattern.toLowerCase() : pattern;
+  const byFile = /* @__PURE__ */ new Map();
+  let abortedToRg = false;
+  await Promise.all(
+    chosen.map(async (item) => {
+      if (abortedToRg) return;
+      const absFile = path3.resolve(baseCwd, item.rawFile);
+      let buf;
+      try {
+        buf = await fs3.readFile(absFile);
+      } catch (err) {
+        if (!isFileTarget && (err?.code === "ENOENT" || err?.code === "EACCES" || err?.code === "EISDIR")) {
+          return;
+        }
+        abortedToRg = true;
+        return;
+      }
+      if (buf.length > 2 * 1024 * 1024 || isLikelyBinary(buf)) return;
+      if (caseInsensitive && !isAsciiOnlyBuffer(buf)) {
+        abortedToRg = true;
+        return;
+      }
+      const content = buf.toString("utf8");
+      const lines = content.split(/\r?\n/);
+      if (lines.length > 0 && lines.at(-1) === "") lines.pop();
+      const lineMap = /* @__PURE__ */ new Map();
+      const matchCap = perFileCap + 1;
+      let matchCount = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const hay = caseInsensitive ? line.toLowerCase() : line;
+        const hitIdx = hay.indexOf(needle);
+        if (hitIdx === -1) continue;
+        matchCount += 1;
+        const from = Math.max(0, i - contextLines);
+        const to = Math.min(lines.length - 1, i + contextLines);
+        for (let j = from; j <= to; j++) {
+          const ln = j + 1;
+          if (j === i) {
+            const entry = { lineNumber: ln, text: line, isMatch: true };
+            if (line.length > SEARCH_LINE_CHARS) {
+              entry.matchStart = hitIdx;
+              entry.matchEnd = hitIdx + needle.length;
+            }
+            lineMap.set(ln, entry);
+          } else if (!lineMap.has(ln)) {
+            lineMap.set(ln, { lineNumber: ln, text: lines[j], isMatch: false });
+          }
+        }
+        if (matchCount >= matchCap) break;
+      }
+      if (lineMap.size > 0) {
+        byFile.set(item.relFile, lineMap);
+      }
+    })
+  );
+  return abortedToRg ? null : byFile;
 }
 
 // src/utils/fs-utils.ts
@@ -4329,13 +4403,15 @@ async function runTextOrRegexWithRg(query, searchRoot, baseCwd, ignoreInfo = nul
       args.push(`--glob=!**/${dir}/**`);
     }
   }
+  const rgInfo = resolveRgBinary();
   const runRg = async (runArgs, opts) => {
-    const res = await execBinaryAsync("rg", runArgs, {
+    const res = await execBinaryAsync(rgInfo.bin, runArgs, {
       cwd: baseCwd,
       timeoutMs: 15e3,
       maxOutputBytes: 2 * 1024 * 1024
     });
     if (res.error) {
+      cachedRgFailedPath = rgInfo.pathKey;
       throw new Error(`rg spawn error: ${res.error}`);
     }
     if (res.exitCode === 2 && !(opts?.allowPartialError && !res.stderr.trim())) {
@@ -4432,6 +4508,20 @@ async function runTextOrRegexWithRg(query, searchRoot, baseCwd, ignoreInfo = nul
     if (chosen.length === 0) {
       return { files: [], totalMatches: 0, truncated };
     }
+  }
+  const nodeByFile = await collectLiteralPass2InNode(chosen, query, baseCwd, {
+    perFileCap,
+    contextLines,
+    isFileTarget
+  });
+  if (nodeByFile) {
+    return shapeChosenMatches(chosen, (relFile) => nodeByFile.get(relFile)?.values() ?? [], {
+      maxResults,
+      perFileCap,
+      contextLines,
+      multiline: false,
+      truncated
+    });
   }
   const toRgArgPath = (rawFile) => {
     const rel = path3.relative(baseCwd, rawFile);
@@ -5612,12 +5702,7 @@ async function runBatchSearchFromIndex(input, options, queriesList, baseCwd) {
   let view = await coherentViewFor(baseCwd);
   if (!view) return null;
   const needsTextSearch = queriesList.some((q) => q?.type === "text" || q?.type === "regex");
-  const needRgProbe = needsTextSearch && !options.forceNodeFallback && cachedRgAvailable === null;
-  const useRg = needsTextSearch && !options.forceNodeFallback && await isRipgrepAvailable();
-  if (needRgProbe) {
-    view = await coherentViewFor(baseCwd);
-    if (!view) return null;
-  }
+  const useRg = needsTextSearch && !options.forceNodeFallback && isRipgrepAvailable();
   if (!searchScopeOutgrowsResultCache(view, queriesList, baseCwd)) {
     // Same conditions runBatchSearch uses to decide whether BATCH_SEARCH_CACHE applies. Where it
     // does, a repeated query within the TTL gets the cached text, so the call stays on that path.
@@ -5728,7 +5813,7 @@ async function runBatchSearchImpl(input, options = {}) {
   const bypassCache = queriesList.some((q) => q?.type === "git" || q?.type === "fuzzy" || q?.sortBy === "mtime");
   const ttlMs = bypassCache ? 0 : getSearchCacheTtlMs();
   const needsTextSearch = queriesList.some((q) => q?.type === "text" || q?.type === "regex");
-  const useRg = needsTextSearch && !options.forceNodeFallback && await isRipgrepAvailable();
+  const useRg = needsTextSearch && !options.forceNodeFallback && isRipgrepAvailable();
   let cacheKey = null;
   const queryTypesKey = [...new Set(queriesList.map((q) => String(q?.type || "text")))].sort().join(",");
   const queryPathSummary = redactSecrets(

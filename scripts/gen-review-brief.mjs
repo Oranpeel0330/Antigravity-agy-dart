@@ -336,6 +336,7 @@ const HOOK_ENTRIES = [
 
 const ENGINE_ENTRIES = [
   ["fast/mcp-server.mjs", "`agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 监视一致内存索引与工作区指纹缓存"],
+  ["fast/rg-bin.mjs", "跨平台 `rg` 路径解析与 Windows Scoop `.shim` 零子进程直连解析模块（供 `mcp-server.mjs` 与 `wsindex/rg-oracle.mjs` 共享）"],
   ["fast/search-shape.mjs", "纯函数搜索结果裁剪、上下文聚合与模糊路径打分模块（供 `mcp-server.mjs` 与 `wsindex/query.mjs` 共享）"],
   ["fast/workspace-index.mjs", "监视一致工作区内存索引门面（最多 4 工作区 LRU、导出 `acquireWorkspace`/`noteWritten`/`closeAllWorkspaces`）"],
   ["fast/wsindex/codec.mjs", "工作区索引纯叶模块：Worker↔主线程协议常量与位标志、预算边界、词/折表、Bloom 过滤、文件分类与 `rg` 选档参数"],

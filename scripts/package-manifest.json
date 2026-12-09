@@ -16,6 +16,7 @@
     "skills/agy-dart/examples/filters.json",
     "skills/agy-dart/examples/ctx_trace_summary.py",
     "fast/mcp-server.mjs",
+    "fast/rg-bin.mjs",
     "fast/search-shape.mjs",
     "fast/session-start.mjs",
     "fast/workspace-index.mjs",

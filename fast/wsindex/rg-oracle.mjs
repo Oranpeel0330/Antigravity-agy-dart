@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resolveRgCommand } from "../rg-bin.mjs";
 import { BOUNDS, RG_IGNORE_NAMES, isWinDeletedWatchName, rgSelectionArgs } from "./codec.mjs";
 
 export class RgOracle {
@@ -153,7 +154,7 @@ export class RgOracle {
     return new Promise((resolve) => {
       let child;
       try {
-        child = spawn("rg", [...args, "--files", "--null", "--", searchRootAbs], {
+        child = spawn(resolveRgCommand(), [...args, "--files", "--null", "--", searchRootAbs], {
           cwd: this.host.root,
           windowsHide: true,
           stdio: ["ignore", "pipe", "ignore"]

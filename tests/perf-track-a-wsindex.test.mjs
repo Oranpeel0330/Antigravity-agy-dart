@@ -1030,3 +1030,56 @@ test("reconcile during Stage-1 to Stage-2 window and Stage-2 worker failure neve
     ws2.dispose();
   }
 });
+
+test("rg-bin resolves Windows Scoop shims without args and preserves parity on literal Pass-2 fast path", async (t) => {
+  const { resolveRgBinary, resolveScoopShimTarget } = await import("../fast/rg-bin.mjs");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-rgbin-"));
+  t.after(() => {
+    wsIndex.closeAllWorkspaces();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  const shimDir = path.join(root, "shims");
+  const realDir = path.join(root, "real");
+  fs.mkdirSync(shimDir, { recursive: true });
+  fs.mkdirSync(realDir, { recursive: true });
+  const shimExe = path.join(shimDir, "rg.exe");
+  const realExe = path.join(realDir, "rg.exe");
+  fs.writeFileSync(shimExe, "stub");
+  fs.writeFileSync(realExe, "real");
+  fs.writeFileSync(path.join(shimDir, "rg.shim"), `path = "${realExe}"\n`);
+
+  assert.equal(resolveScoopShimTarget(shimExe), realExe);
+  const resolved = resolveRgBinary({ PATH: shimDir }, "win32");
+  assert.equal(resolved.bin, realExe);
+  assert.equal(resolved.found, true);
+  assert.equal(resolved.unshimmed, true);
+
+  // Shims with extra args must stay on the shim binary so args are not dropped.
+  fs.writeFileSync(path.join(shimDir, "rg.shim"), `path = "${realExe}"\nargs = --hidden\n`);
+  assert.equal(resolveScoopShimTarget(shimExe), null);
+  assert.equal(resolveRgBinary({ PATH: shimDir }, "win32").bin, shimExe);
+  assert.equal(resolveRgBinary({ PATH: path.join(root, "empty") }, "win32").found, false);
+
+  // Literal Pass-2 Node fast path matches forceNodeFallback across contextLines, long lines, and case-insensitive UTF-8.
+  const wsDir = path.join(root, "ws");
+  fs.mkdirSync(wsDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(wsDir, "a.txt"),
+    `before\n${"p".repeat(260)}AlphaNeedle${"q".repeat(260)}\nafter\nalphaNeedle\n`,
+    "utf8"
+  );
+  fs.writeFileSync(path.join(wsDir, "unicode.txt"), "café AlphaNeedle\nſample needle\n", "utf8");
+  for (const q of [
+    { type: "text", pattern: "AlphaNeedle", contextLines: 1, maxResults: 10 },
+    { type: "text", pattern: "alphaneedle", caseSensitive: false, contextLines: 1, maxResults: 10 },
+    { type: "text", pattern: "AlphaNeedle", path: "a.txt", contextLines: 1, maxResults: 1 }
+  ]) {
+    const viaRg = await withoutIndex(() => fast.runBatchSearch({ cwd: wsDir, queries: [q] }));
+    const viaNode = await withoutIndex(() =>
+      fast.runBatchSearch({ cwd: wsDir, queries: [q] }, { forceNodeFallback: true })
+    );
+    assert.equal(viaRg.isError, false);
+    assert.equal(viaRg.text, viaNode.text, `parity mismatch for ${JSON.stringify(q)}`);
+  }
+});
