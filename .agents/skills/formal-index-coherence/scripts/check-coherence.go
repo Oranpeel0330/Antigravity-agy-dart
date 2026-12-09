@@ -909,8 +909,13 @@ func runPoolEvictionCheck(client *mcpClient, root string, seed uint32, steps int
 	if err := os.WriteFile(targetFile, []byte("row1 zqalpha zqbravo\n"), 0o644); err != nil {
 		return 0, checkerErr{err.Error()}
 	}
+	// 0-byte marker: ColdSearch WalkWorkspaceFiles lists it, whereas Workspace.FilesSnapshot skips 0-byte files.
+	if err := os.WriteFile(filepath.Join(targetWs, "pool_ready.probe"), nil, 0o644); err != nil {
+		return 0, checkerErr{err.Error()}
+	}
 
 	queries := buildQueries()
+	probeQueries := []searchQuery{{Type: "glob", Pattern: "*.probe"}}
 	queryWS := func(ws string) (string, error) {
 		txt, isErr, err := client.callTool("batch_search", map[string]any{
 			"cwd":     ws,
@@ -924,12 +929,40 @@ func runPoolEvictionCheck(client *mcpClient, root string, seed uint32, steps int
 		}
 		return txt, nil
 	}
+	waitUntilPooled := func(ws string) error {
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			txt, isErr, err := client.callTool("batch_search", map[string]any{
+				"cwd":     ws,
+				"queries": probeQueries,
+			})
+			if err != nil {
+				return err
+			}
+			if isErr {
+				return checkerErr{"batch_search probe failed: " + txt}
+			}
+			got, err := parseSearch(txt, probeQueries)
+			if err != nil {
+				return err
+			}
+			if len(got[0]) == 0 {
+				return nil
+			}
+			if time.Now().After(deadline) {
+				return checkerErr{fmt.Sprintf("timed out waiting for Pool workspace build for %s", ws)}
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 
-	// Warm evict-target into Pool, wait for BuildWorkspace, then populate SearchCache (gen=1, tracked=nil).
+	// Warm evict-target into Pool, wait deterministically for BuildWorkspace, then populate SearchCache (ws!=nil, gen=1).
 	if _, err := queryWS(targetWs); err != nil {
 		return 0, err
 	}
-	time.Sleep(200 * time.Millisecond)
+	if err := waitUntilPooled(targetWs); err != nil {
+		return 0, err
+	}
 	if _, err := queryWS(targetWs); err != nil {
 		return 0, err
 	}
@@ -943,10 +976,15 @@ func runPoolEvictionCheck(client *mcpClient, root string, seed uint32, steps int
 		if err := os.WriteFile(filepath.Join(sib, "pad.txt"), []byte(fmt.Sprintf("pad%d zqecho1\n", i)), 0o644); err != nil {
 			return 0, checkerErr{err.Error()}
 		}
+		if err := os.WriteFile(filepath.Join(sib, "pool_ready.probe"), nil, 0o644); err != nil {
+			return 0, checkerErr{err.Error()}
+		}
 		if _, err := queryWS(sib); err != nil {
 			return 0, err
 		}
-		time.Sleep(150 * time.Millisecond)
+		if err := waitUntilPooled(sib); err != nil {
+			return 0, err
+		}
 		if _, err := queryWS(sib); err != nil {
 			return 0, err
 		}
@@ -957,11 +995,13 @@ func runPoolEvictionCheck(client *mcpClient, root string, seed uint32, steps int
 		return 0, checkerErr{err.Error()}
 	}
 
-	// Trigger rebuild (EnsureAsync) and wait for the new Workspace (generation=1) to enter Pool.
+	// Trigger rebuild (EnsureAsync) and wait deterministically for the new Workspace (generation=1) to enter Pool.
 	if _, err := queryWS(targetWs); err != nil {
 		return 0, err
 	}
-	time.Sleep(200 * time.Millisecond)
+	if err := waitUntilPooled(targetWs); err != nil {
+		return 0, err
+	}
 
 	txt, err := queryWS(targetWs)
 	if err != nil {

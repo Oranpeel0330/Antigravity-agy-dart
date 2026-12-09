@@ -36,7 +36,10 @@ CONSTANTS
     DvBeforeContent,      \* refresh reads data_version before the rows
     OwnWriteInvalidate,   \* own-connection commit invalidates the mirror
     SyncBeforeCacheGet,   \* batch_search runs ws.Sync() before SearchCache.Get
-    ClearCacheOnApplyEdits \* apply_edits calls d.Cache.Clear() before returning
+    ClearCacheOnApplyEdits, \* apply_edits calls d.Cache.Clear() before returning
+    MonotonicWsID,        \* BuildWorkspace assigns a monotonic Workspace.id for cache keys
+    PreReadStat,          \* ColdSearch caches pre-read os.Stat snapshot and re-verifies before Put
+    CacheEpochGuard       \* SearchCache.Clear() bumps epoch; PutIfEpoch rejects stale epochs
 
 VARIABLES
     \* --- disk and OS watcher --------------------------------------------
@@ -79,27 +82,37 @@ VARIABLES
     capDv, capVer,\* values captured by the first step of a mirror read
     dbServed,     \* version the completed read returned
     dbNeed,       \* dbVer when the read checked data_version (ghost)
-    \* --- Part 3: Pool + Workspace.generation + SearchCache (443209a) ----
+    \* --- Part 3: Pool + Workspace.id/generation + SearchCache -------------
     cDiskVer,     \* [Files -> Nat] content version on disk
     cDiskSig,     \* [Files -> Nat] stat signature on disk
     cDiskBin,     \* [Files -> BOOLEAN] whether file is binary on disk
     cWrites,      \* disk writes so far in Part 3
     cWsPresent,   \* Workspace is currently in Pool (not evicted)
+    cWsID,        \* Workspace.id (monotonic per BuildWorkspace when MonotonicWsID=TRUE)
+    cNextWsID,    \* process-wide monotonic nextWorkspaceID counter
+    cWsBuildSeq,  \* Pool.Revision(root): bumped on Pool build and Pool eviction
     cWsGen,       \* Workspace.generation (starts at 1 in BuildWorkspace)
     cWsIdxVer,    \* [Files -> Nat] version held in Workspace
     cWsIdxSig,    \* [Files -> Nat] stat signature held in Workspace
     cWsBin,       \* [Files -> BOOLEAN] whether Workspace skipped as binary
     cWsBinSig,    \* [Files -> Nat] skippedBinary stat signature in Workspace
     cEvicts,      \* Pool LRU evictions so far
+    cCacheEpoch,  \* SearchCache.epoch (bumped on Clear)
     cScValid,     \* SearchCache holds an entry for the modeled query
+    cScWsID,      \* Workspace.id key stored in SearchCache (0 when ws == nil)
     cScGen,       \* generation key stored in SearchCache (0 when ws == nil)
+    cScBuildSeq,  \* Pool.Revision(root) stored in SearchCache for cold (ws == nil) keys
     cScVer,       \* [Files -> Nat] cached result versions
     cScBin,       \* [Files -> BOOLEAN] cached binary mask
     cScTracked,   \* TRUE iff cached with tracked stats (ws == nil path)
-    cScTrackSig,  \* [Files -> Nat] stat signatures recorded by collectTrackedPaths
+    cScTrackSig,  \* [Files -> Nat] stat signatures stored in SearchCache
     cPhase,       \* "idle" | "miss_read" | "miss_put" | "done"
     cCapWs,       \* whether ws != nil when batch_search checked cache
+    cCapWsID,     \* ws.ID() captured before search.Run
     cCapGen,      \* ws.Generation() captured before search.Run
+    cCapBuildSeq, \* Pool.Revision(root) captured before search.Run
+    cCapCacheEpoch, \* d.Cache.Epoch() captured before search.Run
+    cCapPreSig,   \* [Files -> Nat] pre-read stat snapshot captured before search.Run
     cRunVer,      \* [Files -> Nat] versions read by search.Run
     cRunBin,      \* [Files -> BOOLEAN] binary flags seen by search.Run
     cServedVer,   \* [Files -> Nat] versions returned by completed batch_search
@@ -114,11 +127,13 @@ fileVars == <<ver, sig, writes, pending, overflow, overflows, idxVer, idxSig,
               served, owed, need, unresolved, qOvf>>
 dbVars   == <<dbVer, dataVersion, commits, mirrorVer, mirrorDv, mirrorValid,
               dbPhase, capDv, capVer, dbServed, dbNeed>>
-cacheVars == <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cWsGen,
-               cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig, cEvicts, cScValid,
-               cScGen, cScVer, cScBin, cScTracked, cScTrackSig, cPhase,
-               cCapWs, cCapGen, cRunVer, cRunBin, cServedVer, cServedBin,
-               cOwedVer, cOwedBin, cNeedVer, cNeedBin>>
+cacheVars == <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cWsID,
+               cNextWsID, cWsBuildSeq, cWsGen, cWsIdxVer, cWsIdxSig, cWsBin,
+               cWsBinSig, cEvicts, cCacheEpoch, cScValid, cScWsID, cScGen,
+               cScBuildSeq, cScVer, cScBin, cScTracked, cScTrackSig, cPhase,
+               cCapWs, cCapWsID, cCapGen, cCapBuildSeq, cCapCacheEpoch,
+               cCapPreSig, cRunVer, cRunBin, cServedVer, cServedBin, cOwedVer,
+               cOwedBin, cNeedVer, cNeedBin>>
 vars     == <<fileVars, dbVars, cacheVars>>
 
 Zero    == [f \in Files |-> 0]
@@ -137,12 +152,13 @@ Init ==
     /\ mirrorVer = 0 /\ mirrorDv = 0 /\ mirrorValid = TRUE
     /\ dbPhase = "idle" /\ capDv = 0 /\ capVer = 0 /\ dbServed = 0 /\ dbNeed = 0
     /\ cDiskVer = Zero /\ cDiskSig = Zero /\ cDiskBin = NoBin /\ cWrites = 0
-    /\ cWsPresent = FALSE /\ cWsGen = 0
+    /\ cWsPresent = FALSE /\ cWsID = 0 /\ cNextWsID = 0 /\ cWsBuildSeq = 0 /\ cWsGen = 0
     /\ cWsIdxVer = Zero /\ cWsIdxSig = Zero /\ cWsBin = NoBin /\ cWsBinSig = Zero
-    /\ cEvicts = 0
-    /\ cScValid = FALSE /\ cScGen = 0 /\ cScVer = Zero /\ cScBin = NoBin
+    /\ cEvicts = 0 /\ cCacheEpoch = 0
+    /\ cScValid = FALSE /\ cScWsID = 0 /\ cScGen = 0 /\ cScBuildSeq = 0 /\ cScVer = Zero /\ cScBin = NoBin
     /\ cScTracked = FALSE /\ cScTrackSig = Zero
-    /\ cPhase = "idle" /\ cCapWs = FALSE /\ cCapGen = 0
+    /\ cPhase = "idle" /\ cCapWs = FALSE /\ cCapWsID = 0 /\ cCapGen = 0
+    /\ cCapBuildSeq = 0 /\ cCapCacheEpoch = 0 /\ cCapPreSig = Zero
     /\ cRunVer = Zero /\ cRunBin = NoBin
     /\ cServedVer = Zero /\ cServedBin = NoBin
     /\ cOwedVer = Zero /\ cOwedBin = NoBin /\ cNeedVer = Zero /\ cNeedBin = NoBin
@@ -342,10 +358,12 @@ CacheExternalWrite(f) ==
         /\ cDiskBin' = [cDiskBin EXCEPT ![f] = isBin]
         /\ cOwedVer' = IF ~stealth THEN [cOwedVer EXCEPT ![f] = cDiskVer[f] + 1] ELSE cOwedVer
         /\ cOwedBin' = IF ~stealth THEN [cOwedBin EXCEPT ![f] = isBin] ELSE cOwedBin
-    /\ UNCHANGED <<cWsPresent, cWsGen, cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig,
-                   cEvicts, cScValid, cScGen, cScVer, cScBin, cScTracked,
-                   cScTrackSig, cPhase, cCapWs, cCapGen, cRunVer, cRunBin,
-                   cServedVer, cServedBin, cNeedVer, cNeedBin>>
+    /\ UNCHANGED <<cWsPresent, cWsID, cNextWsID, cWsBuildSeq, cWsGen, cWsIdxVer,
+                   cWsIdxSig, cWsBin, cWsBinSig, cEvicts, cCacheEpoch, cScValid,
+                   cScWsID, cScGen, cScBuildSeq, cScVer, cScBin, cScTracked,
+                   cScTrackSig, cPhase, cCapWs, cCapWsID, cCapGen, cCapBuildSeq,
+                   cCapCacheEpoch, cCapPreSig, cRunVer, cRunBin, cServedVer,
+                   cServedBin, cNeedVer, cNeedBin>>
     /\ UNCHANGED <<fileVars, dbVars>>
 
 \* apply_edits commits to disk, calls Pool.Invalidate, and calls d.Cache.Clear().
@@ -364,10 +382,12 @@ CacheApplyEdits(f) ==
                   /\ cWsGen' = cWsGen + 1
              ELSE UNCHANGED <<cWsIdxVer, cWsIdxSig, cWsGen>>
     /\ cScValid' = IF ClearCacheOnApplyEdits THEN FALSE ELSE cScValid
-    /\ UNCHANGED <<cDiskBin, cWsPresent, cWsBin, cWsBinSig, cEvicts,
-                   cScGen, cScVer, cScBin, cScTracked, cScTrackSig,
-                   cPhase, cCapWs, cCapGen, cRunVer, cRunBin,
-                   cServedVer, cServedBin, cNeedVer, cNeedBin>>
+    /\ cCacheEpoch' = IF ClearCacheOnApplyEdits THEN cCacheEpoch + 1 ELSE cCacheEpoch
+    /\ UNCHANGED <<cDiskBin, cWsPresent, cWsID, cNextWsID, cWsBuildSeq, cWsBin,
+                   cWsBinSig, cEvicts, cScWsID, cScGen, cScBuildSeq, cScVer,
+                   cScBin, cScTracked, cScTrackSig, cPhase, cCapWs, cCapWsID,
+                   cCapGen, cCapBuildSeq, cCapCacheEpoch, cCapPreSig, cRunVer,
+                   cRunBin, cServedVer, cServedBin, cNeedVer, cNeedBin>>
     /\ UNCHANGED <<fileVars, dbVars>>
 
 \* Pool.putLocked evicts the workspace when another workspace enters a full 4-slot Pool.
@@ -376,18 +396,24 @@ CachePoolEvict ==
     /\ cWsPresent
     /\ cEvicts < MaxPoolEvicts
     /\ cWsPresent' = FALSE
+    /\ cWsBuildSeq' = cWsBuildSeq + 1
     /\ cEvicts' = cEvicts + 1
-    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsGen,
-                   cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig,
-                   cScValid, cScGen, cScVer, cScBin, cScTracked, cScTrackSig,
-                   cPhase, cCapWs, cCapGen, cRunVer, cRunBin,
-                   cServedVer, cServedBin, cOwedVer, cOwedBin, cNeedVer, cNeedBin>>
+    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsID, cNextWsID,
+                   cWsGen, cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig,
+                   cCacheEpoch, cScValid, cScWsID, cScGen, cScBuildSeq, cScVer,
+                   cScBin, cScTracked, cScTrackSig, cPhase, cCapWs, cCapWsID,
+                   cCapGen, cCapBuildSeq, cCapCacheEpoch, cCapPreSig, cRunVer,
+                   cRunBin, cServedVer, cServedBin, cOwedVer, cOwedBin,
+                   cNeedVer, cNeedBin>>
     /\ UNCHANGED <<fileVars, dbVars>>
 
-\* BuildWorkspace builds a Workspace from disk and initializes generation := 1.
+\* BuildWorkspace builds a Workspace from disk, assigns monotonic id, and initializes generation := 1.
 CachePoolBuild ==
     /\ ~cWsPresent
     /\ cWsPresent' = TRUE
+    /\ cNextWsID' = IF MonotonicWsID THEN cNextWsID + 1 ELSE cNextWsID
+    /\ cWsID' = IF MonotonicWsID THEN cNextWsID + 1 ELSE 1
+    /\ cWsBuildSeq' = cWsBuildSeq + 1
     /\ cWsGen' = 1
     /\ cWsIdxVer' = cDiskVer
     /\ cWsIdxSig' = cDiskSig
@@ -395,13 +421,15 @@ CachePoolBuild ==
     /\ cWsBinSig' = cDiskSig
     /\ cOwedVer' = cDiskVer
     /\ cOwedBin' = cDiskBin
-    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cEvicts,
-                   cScValid, cScGen, cScVer, cScBin, cScTracked, cScTrackSig,
-                   cPhase, cCapWs, cCapGen, cRunVer, cRunBin,
+    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cEvicts, cCacheEpoch,
+                   cScValid, cScWsID, cScGen, cScBuildSeq, cScVer, cScBin,
+                   cScTracked, cScTrackSig, cPhase, cCapWs, cCapWsID, cCapGen,
+                   cCapBuildSeq, cCapCacheEpoch, cCapPreSig, cRunVer, cRunBin,
                    cServedVer, cServedBin, cNeedVer, cNeedBin>>
     /\ UNCHANGED <<fileVars, dbVars>>
 
-\* batch_search step 1: optionally run ws.Sync(), compute key with ws.Generation(), check SearchCache.
+\* batch_search step 1: optionally run ws.Sync(), compute key with ws.ID()/ws.Generation(),
+\* check SearchCache, and on miss capture cacheEpoch, Pool.Revision, and pre-read stats (if ws == nil).
 CacheSearchStart ==
     /\ cPhase \in {"idle", "done"}
     /\ LET changed == {f \in Files :
@@ -409,10 +437,12 @@ CacheSearchStart ==
                            THEN (cWsBinSig[f] # cDiskSig[f])
                            ELSE (cWsIdxSig[f] # cDiskSig[f] \/ cDiskBin[f])}
            doSync  == cWsPresent /\ SyncBeforeCacheGet /\ (changed # {})
+           nextWs  == IF cWsPresent THEN cWsID ELSE 0
            nextGen == IF ~cWsPresent THEN 0
                       ELSE IF doSync THEN cWsGen + 1 ELSE cWsGen
+           coldSeqOK == cWsPresent \/ (~MonotonicWsID) \/ (cScBuildSeq = cWsBuildSeq)
            trackedOK == (~cScTracked) \/ (\A f \in Files : cScTrackSig[f] = cDiskSig[f])
-           hit == cScValid /\ (cScGen = nextGen) /\ trackedOK
+           hit == cScValid /\ (cScWsID = nextWs) /\ (cScGen = nextGen) /\ coldSeqOK /\ trackedOK
        IN  /\ IF doSync
                 THEN /\ cWsIdxVer' = [f \in Files |-> IF f \in changed THEN cDiskVer[f] ELSE cWsIdxVer[f]]
                      /\ cWsIdxSig' = [f \in Files |-> IF f \in changed THEN cDiskSig[f] ELSE cWsIdxSig[f]]
@@ -426,14 +456,20 @@ CacheSearchStart ==
                 THEN /\ cServedVer' = cScVer
                      /\ cServedBin' = cScBin
                      /\ cPhase' = "done"
-                     /\ UNCHANGED <<cCapWs, cCapGen>>
+                     /\ UNCHANGED <<cCapWs, cCapWsID, cCapGen, cCapBuildSeq,
+                                    cCapCacheEpoch, cCapPreSig>>
                 ELSE /\ cCapWs' = cWsPresent
+                     /\ cCapWsID' = nextWs
                      /\ cCapGen' = nextGen
+                     /\ cCapBuildSeq' = cWsBuildSeq
+                     /\ cCapCacheEpoch' = cCacheEpoch
+                     /\ cCapPreSig' = IF cWsPresent THEN Zero ELSE cDiskSig
                      /\ cPhase' = "miss_read"
                      /\ UNCHANGED <<cServedVer, cServedBin>>
-    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cEvicts,
-                   cScValid, cScGen, cScVer, cScBin, cScTracked, cScTrackSig,
-                   cRunVer, cRunBin, cOwedVer, cOwedBin>>
+    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cWsID,
+                   cNextWsID, cWsBuildSeq, cEvicts, cCacheEpoch, cScValid,
+                   cScWsID, cScGen, cScBuildSeq, cScVer, cScBin, cScTracked,
+                   cScTrackSig, cRunVer, cRunBin, cOwedVer, cOwedBin>>
     /\ UNCHANGED <<fileVars, dbVars>>
 
 \* batch_search step 2a: search.Run reads fresh disk / ReadFreshContent.
@@ -448,28 +484,40 @@ CacheSearchRun ==
                         THEN TRUE
                         ELSE cDiskBin[f]]
     /\ cPhase' = "miss_put"
-    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cWsGen,
-                   cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig, cEvicts,
-                   cScValid, cScGen, cScVer, cScBin, cScTracked, cScTrackSig,
-                   cCapWs, cCapGen, cServedVer, cServedBin,
-                   cOwedVer, cOwedBin, cNeedVer, cNeedBin>>
+    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cWsID,
+                   cNextWsID, cWsBuildSeq, cWsGen, cWsIdxVer, cWsIdxSig, cWsBin,
+                   cWsBinSig, cEvicts, cCacheEpoch, cScValid, cScWsID, cScGen,
+                   cScBuildSeq, cScVer, cScBin, cScTracked, cScTrackSig, cCapWs,
+                   cCapWsID, cCapGen, cCapBuildSeq, cCapCacheEpoch, cCapPreSig,
+                   cServedVer, cServedBin, cOwedVer, cOwedBin, cNeedVer, cNeedBin>>
     /\ UNCHANGED <<fileVars, dbVars>>
 
-\* batch_search step 2b: mcp.Fitted writes SearchCache (tracked=nil if ws!=nil, else stats disk now).
+\* batch_search step 2b: mcp.Fitted verifies pre-read stats + Pool.Revision (if ws==nil) and PutIfEpoch.
 CacheSearchPut ==
     /\ cPhase = "miss_put"
-    /\ cScValid' = TRUE
-    /\ cScGen' = cCapGen
-    /\ cScVer' = cRunVer
-    /\ cScBin' = cRunBin
-    /\ cScTracked' = ~cCapWs
-    /\ cScTrackSig' = IF cCapWs THEN Zero ELSE cDiskSig
+    /\ LET epochOK   == (~CacheEpochGuard) \/ (cCacheEpoch = cCapCacheEpoch)
+           preStatOK == (~PreReadStat) \/ cCapWs \/ (\A f \in Files : cCapPreSig[f] = cDiskSig[f])
+           poolRevOK == (~PreReadStat) \/ cCapWs \/ (cWsBuildSeq = cCapBuildSeq)
+           doPut     == epochOK /\ preStatOK /\ poolRevOK
+           putSig    == IF PreReadStat THEN cCapPreSig ELSE cDiskSig
+       IN  IF doPut
+             THEN /\ cScValid'    = TRUE
+                  /\ cScWsID'     = cCapWsID
+                  /\ cScGen'      = cCapGen
+                  /\ cScBuildSeq' = cCapBuildSeq
+                  /\ cScVer'      = cRunVer
+                  /\ cScBin'      = cRunBin
+                  /\ cScTracked'  = ~cCapWs
+                  /\ cScTrackSig' = IF cCapWs THEN Zero ELSE putSig
+             ELSE UNCHANGED <<cScValid, cScWsID, cScGen, cScBuildSeq, cScVer,
+                             cScBin, cScTracked, cScTrackSig>>
     /\ cServedVer' = cRunVer
     /\ cServedBin' = cRunBin
     /\ cPhase' = "done"
-    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cWsGen,
-                   cWsIdxVer, cWsIdxSig, cWsBin, cWsBinSig, cEvicts,
-                   cCapWs, cCapGen, cRunVer, cRunBin,
+    /\ UNCHANGED <<cDiskVer, cDiskSig, cDiskBin, cWrites, cWsPresent, cWsID,
+                   cNextWsID, cWsBuildSeq, cWsGen, cWsIdxVer, cWsIdxSig, cWsBin,
+                   cWsBinSig, cEvicts, cCacheEpoch, cCapWs, cCapWsID, cCapGen,
+                   cCapBuildSeq, cCapCacheEpoch, cCapPreSig, cRunVer, cRunBin,
                    cOwedVer, cOwedBin, cNeedVer, cNeedBin>>
     /\ UNCHANGED <<fileVars, dbVars>>
 

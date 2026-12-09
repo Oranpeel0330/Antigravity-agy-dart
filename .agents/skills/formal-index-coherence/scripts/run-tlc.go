@@ -28,6 +28,9 @@ var guards = map[string]string{
 	"OwnWriteInvalidate":     "CrossProcessDataVersionCoherence",
 	"SyncBeforeCacheGet":     "SearchCacheCoherence",
 	"ClearCacheOnApplyEdits": "SearchCacheCoherence",
+	"MonotonicWsID":          "SearchCacheCoherence",
+	"PreReadStat":            "SearchCacheCoherence",
+	"CacheEpochGuard":        "SearchCacheCoherence",
 }
 
 var guardOrder = []string{
@@ -40,6 +43,9 @@ var guardOrder = []string{
 	"OwnWriteInvalidate",
 	"SyncBeforeCacheGet",
 	"ClearCacheOnApplyEdits",
+	"MonotonicWsID",
+	"PreReadStat",
+	"CacheEpochGuard",
 }
 
 var guardCfg = map[string]string{
@@ -52,6 +58,9 @@ var guardCfg = map[string]string{
 	"OwnWriteInvalidate":     "IndexCoherence.cfg",
 	"SyncBeforeCacheGet":     "IndexCoherenceCache.cfg",
 	"ClearCacheOnApplyEdits": "IndexCoherenceCache.cfg",
+	"MonotonicWsID":          "IndexCoherenceCache.cfg",
+	"PreReadStat":            "IndexCoherenceCache.cfg",
+	"CacheEpochGuard":        "IndexCoherenceCache.cfg",
 }
 
 func die(msg string) {
