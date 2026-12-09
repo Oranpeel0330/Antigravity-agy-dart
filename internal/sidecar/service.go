@@ -45,8 +45,9 @@ type ServiceDeps struct {
 }
 
 type Service struct {
-	deps   ServiceDeps
-	stream *IslandStreamHub
+	deps      ServiceDeps
+	stream    *IslandStreamHub
+	startedTs int64
 
 	mu         sync.Mutex
 	paused     bool
@@ -67,6 +68,7 @@ func NewService(deps ServiceDeps) *Service {
 	}
 	s := &Service{
 		deps:      deps,
+		startedTs: time.Now().UnixMilli(),
 		cliFilter: true,
 		readDedup: true,
 	}
@@ -673,20 +675,61 @@ func (s *Service) handleSearch(_ context.Context, _ *http.Request, data map[stri
 		queries = []string{q}
 	}
 	if s.deps.DB == nil {
-		return map[string]any{"ok": true, "hits": []any{}}, nil
+		return map[string]any{
+			"ok":                   true,
+			"hits":                 []any{},
+			"totalMatches":         0,
+			"returned":             0,
+			"offset":               0,
+			"limit":                10,
+			"hasTruncatedSnippets": false,
+			"truncatedHits":        []bool{},
+		}, nil
 	}
 	scope, sess := resolveSessionScope(data)
+	ftsScope := scope
+	var sinceTs int64
+	switch scope {
+	case "lifetime":
+		ftsScope = "all"
+	case "app":
+		ftsScope = "all"
+		sinceTs = s.startedTs
+	default:
+		// Unbound standalone search (no conversationId/sessionId) spans workspace-anonymous and default chunks.
+		if strField(data, "conversationId") == "" && strField(data, "sessionId") == "" {
+			ftsScope = "all"
+		}
+	}
 	res, err := s.deps.DB.Q.Search(store.SearchQuery{
 		Queries:   queries,
 		SourceID:  strField(data, "sourceId"),
 		SessionID: sess,
-		Scope:     scope,
+		Scope:     ftsScope,
+		SinceTs:   sinceTs,
 		Limit:     10,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"ok": true, "result": res}, nil
+	hits := res.Hits
+	if hits == nil {
+		hits = []store.Hit{}
+	}
+	truncatedHits := res.TruncatedHits
+	if truncatedHits == nil {
+		truncatedHits = []bool{}
+	}
+	return map[string]any{
+		"ok":                   true,
+		"hits":                 hits,
+		"totalMatches":         res.TotalMatches,
+		"returned":             res.Returned,
+		"offset":               res.Offset,
+		"limit":                res.Limit,
+		"hasTruncatedSnippets": res.HasTruncatedSnippet,
+		"truncatedHits":        truncatedHits,
+	}, nil
 }
 
 func (s *Service) handleVersion(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {
@@ -866,6 +909,37 @@ func (s *Service) handleReadDedup(_ context.Context, _ *http.Request, data map[s
 	return map[string]any{"ok": true, "enabled": cur}, nil
 }
 
+var (
+	validUIThemeModes    = map[string]bool{"auto": true, "light": true, "mocha": true}
+	validEffectiveThemes = map[string]bool{"light": true, "mocha": true}
+	validUIPalettes      = map[string]bool{
+		"macaron": true,
+		"sakura":  true,
+		"unit00":  true,
+		"kairos":  true,
+		"pandora": true,
+		"echo3":   true,
+		"candy":   true,
+		"classic": true,
+	}
+)
+
+func (s *Service) currentUIAppearance() store.UIAppearance {
+	var app store.UIAppearance
+	if s.deps.DB != nil {
+		if existing, ok, err := store.GetMeta(s.deps.DB.Q, store.KeyUIAppearance()); err == nil && ok {
+			app = existing
+		}
+	}
+	if app.Theme == "" {
+		app.Theme = "auto"
+	}
+	if app.Palette == "" {
+		app.Palette = "macaron"
+	}
+	return app
+}
+
 func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {
 	if err := validateStringFields(data, "action", "conversationId"); err != nil {
 		return nil, err
@@ -874,13 +948,102 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 	if action == "" {
 		return nil, badRequest("action is required")
 	}
+
+	ua := watchdog.UserAction{
+		Kind:           watchdog.UserActionKind(action),
+		ConversationID: identity.ConvID(strField(data, "conversationId")),
+	}
+
+	switch ua.Kind {
+	case watchdog.ActionSetUIAppearance:
+		if err := validateStringFields(data, "themeMode", "theme", "palette", "effectiveTheme"); err != nil {
+			return nil, err
+		}
+		hasThemeMode := data["themeMode"] != nil
+		hasTheme := data["theme"] != nil
+		hasPalette := data["palette"] != nil
+		if !hasThemeMode && !hasTheme && !hasPalette {
+			return nil, badRequest("Expected at least one of 'themeMode' or 'palette'")
+		}
+		app := s.currentUIAppearance()
+		if hasThemeMode {
+			tm := strings.ToLower(strField(data, "themeMode"))
+			if !validUIThemeModes[tm] {
+				return nil, badRequest("Invalid 'themeMode' value: expected one of auto, light, mocha")
+			}
+			app.Theme = tm
+		} else if hasTheme {
+			tm := strings.ToLower(strField(data, "theme"))
+			if !validUIThemeModes[tm] {
+				return nil, badRequest("Invalid 'theme' value: expected one of auto, light, mocha")
+			}
+			app.Theme = tm
+		}
+		if hasPalette {
+			pal := strings.ToLower(strField(data, "palette"))
+			if !validUIPalettes[pal] {
+				return nil, badRequest("Invalid 'palette' value: expected a supported palette")
+			}
+			app.Palette = pal
+		}
+		if data["effectiveTheme"] != nil {
+			eff := strings.ToLower(strField(data, "effectiveTheme"))
+			if !validEffectiveThemes[eff] {
+				return nil, badRequest("Invalid 'effectiveTheme' value: expected 'light' or 'mocha'")
+			}
+		}
+		ua.UIAppearance = &app
+		if s.deps.Watchdog == nil {
+			return map[string]any{
+				"ok":     true,
+				"action": action,
+				"uiAppearance": map[string]any{
+					"themeMode": app.Theme,
+					"palette":   app.Palette,
+					"source":    "sqlite",
+				},
+			}, nil
+		}
+		if _, err := s.deps.Watchdog.Act(ctx, ua); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok": true,
+			"uiAppearance": map[string]any{
+				"themeMode": app.Theme,
+				"palette":   app.Palette,
+				"source":    "sqlite",
+			},
+		}, nil
+
+	case watchdog.ActionSetUILang:
+		if err := validateStringFields(data, "lang"); err != nil {
+			return nil, err
+		}
+		lang := strings.ToLower(strField(data, "lang"))
+		if lang != "zh" && lang != "en" {
+			return nil, badRequest("Invalid 'lang' value: expected 'zh' or 'en'")
+		}
+		app := s.currentUIAppearance()
+		app.Lang = lang
+		ua.UIAppearance = &app
+		if s.deps.Watchdog == nil {
+			return map[string]any{"ok": true, "action": action, "uiLang": lang}, nil
+		}
+		if _, err := s.deps.Watchdog.Act(ctx, ua); err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok":           true,
+			"uiLang":       lang,
+			"uiLangSource": "sqlite",
+		}, nil
+	}
+
 	if s.deps.Watchdog == nil {
 		return map[string]any{"ok": true, "action": action}, nil
 	}
-	return s.deps.Watchdog.Act(ctx, watchdog.UserAction{
-		Kind:           watchdog.UserActionKind(action),
-		ConversationID: identity.ConvID(strField(data, "conversationId")),
-	})
+	return s.deps.Watchdog.Act(ctx, ua)
 }
 
 func (s *Service) handleRemoteNotify(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {

@@ -37,6 +37,8 @@ type PopoutStatus struct {
 	WindowTitle          string `json:"windowTitle"`
 	Mode                 string `json:"mode,omitempty"`
 	Browser              string `json:"browser,omitempty"`
+	Theme                string `json:"theme,omitempty"`
+	Palette              string `json:"palette,omitempty"`
 	SuppressedInTest     bool   `json:"suppressedInTest,omitempty"`
 	Error                string `json:"error,omitempty"`
 }
@@ -48,6 +50,8 @@ type PopoutManager struct {
 	alwaysOnTop bool
 	popoutMode  string
 	browser     string
+	theme       string
+	palette     string
 	baseURL     string
 	token       string
 	companionLn net.Listener
@@ -89,6 +93,8 @@ func (m *PopoutManager) Status() PopoutStatus {
 		WindowTitle:          PopoutWindowTitle,
 		Mode:                 m.popoutMode,
 		Browser:              m.browser,
+		Theme:                m.theme,
+		Palette:              m.palette,
 	}
 }
 
@@ -146,7 +152,27 @@ func (m *PopoutManager) Handle(ctx context.Context, req PopoutRequest) PopoutSta
 		m.mu.Unlock()
 	}
 	switch action {
-	case "status", "pin", "theme":
+	case "status", "pin":
+		return m.Status()
+	case "theme", "settheme":
+		theme := strings.ToLower(strings.TrimSpace(req.Theme))
+		palette := strings.ToLower(strings.TrimSpace(req.Palette))
+		if action == "settheme" || theme != "" {
+			if !validEffectiveThemes[theme] {
+				return PopoutStatus{OK: false, Error: "Field 'theme' must be 'light' or 'mocha'"}
+			}
+		}
+		if palette != "" && !validUIPalettes[palette] {
+			return PopoutStatus{OK: false, Error: "Field 'palette' must be a supported palette"}
+		}
+		m.mu.Lock()
+		if theme != "" {
+			m.theme = theme
+		}
+		if palette != "" {
+			m.palette = palette
+		}
+		m.mu.Unlock()
 		return m.Status()
 	case "close":
 		m.Close()

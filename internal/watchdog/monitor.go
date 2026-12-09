@@ -103,6 +103,7 @@ const (
 	ActionSetGlobalKA      UserActionKind = "setGlobalKeepalive"
 	ActionSetDesktopNotify UserActionKind = "setDesktopNotify"
 	ActionSetUIAppearance  UserActionKind = "setUiAppearance"
+	ActionSetUILang        UserActionKind = "setUiLang"
 	ActionFocus            UserActionKind = "focus"
 )
 
@@ -740,6 +741,15 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 	case ActionSetUIAppearance:
 		if m.deps.DB == nil || a.UIAppearance == nil {
 			return ActionResult{OK: false, Error: "Store and UIAppearance required"}, errors.New("invalid uiAppearance action")
+		}
+		if err := store.SetMeta(m.deps.DB.Q, store.KeyUIAppearance(), *a.UIAppearance); err != nil {
+			return ActionResult{OK: false, Error: err.Error()}, err
+		}
+		return ActionResult{OK: true}, nil
+
+	case ActionSetUILang:
+		if m.deps.DB == nil || a.UIAppearance == nil || a.UIAppearance.Lang == "" {
+			return ActionResult{OK: false, Error: "Store and UIAppearance.Lang required"}, errors.New("invalid uiLang action")
 		}
 		if err := store.SetMeta(m.deps.DB.Q, store.KeyUIAppearance(), *a.UIAppearance); err != nil {
 			return ActionResult{OK: false, Error: err.Error()}, err

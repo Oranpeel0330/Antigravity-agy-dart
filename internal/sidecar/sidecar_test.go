@@ -856,3 +856,218 @@ func TestMainPopoutExplicitPort(t *testing.T) {
 		t.Fatalf("sidecar --popout without AGY_DART_DASHBOARD_PORT should bind ephemeral port, not %q", wantURL)
 	}
 }
+
+func TestSidecarFaviconSVG(t *testing.T) {
+	const tok = "favicon-token-123456"
+	for _, mode := range []Mode{ModeStandalone, ModeSidecarApp} {
+		h, _, _, _ := newTestSetup(t, mode, tok)
+		req := httptest.NewRequest("GET", "/ui/favicon.svg", nil)
+		req.Host = "127.0.0.1:8765"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s GET /ui/favicon.svg: got %d, want 200", mode, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "image/svg+xml") {
+			t.Fatalf("%s GET /ui/favicon.svg Content-Type: got %q, want image/svg+xml", mode, ct)
+		}
+		if !strings.Contains(rec.Body.String(), "<svg") {
+			t.Fatalf("%s GET /ui/favicon.svg body missing <svg", mode)
+		}
+	}
+}
+
+func TestWatchdogActionSetUIAppearanceAndLang(t *testing.T) {
+	const tok = "wd-appearance-token-123"
+	db := newTestDB(t)
+	assets := agydart.Dashboard()
+	page, err := NewPageRenderer(assets, "9.9.9-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wd := watchdog.New(watchdog.Deps{DB: db})
+	svc := NewService(ServiceDeps{
+		DB:       db,
+		Watchdog: wd,
+	})
+	appearanceFn := func() (store.UIAppearance, bool) {
+		app, ok, err := store.GetMeta(db.Q, store.KeyUIAppearance())
+		return app, err == nil && ok
+	}
+	h := NewHandler(svc.Routes(), StandaloneFront(tok), assets, page, appearanceFn)
+
+	postAction := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/watchdog/action", strings.NewReader(payload))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := postAction(`{"action":"setUiAppearance","themeMode":"mocha","palette":"sakura","effectiveTheme":"mocha"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST setUiAppearance: got %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var appResp struct {
+		OK           bool `json:"ok"`
+		UIAppearance struct {
+			ThemeMode string `json:"themeMode"`
+			Palette   string `json:"palette"`
+		} `json:"uiAppearance"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &appResp); err != nil {
+		t.Fatal(err)
+	}
+	if !appResp.OK || appResp.UIAppearance.ThemeMode != "mocha" || appResp.UIAppearance.Palette != "sakura" {
+		t.Fatalf("unexpected setUiAppearance response: %s", rec.Body.String())
+	}
+
+	recLang := postAction(`{"action":"setUiLang","lang":"en"}`)
+	if recLang.Code != http.StatusOK {
+		t.Fatalf("POST setUiLang: got %d (%s), want 200", recLang.Code, recLang.Body.String())
+	}
+
+	saved, ok, err := store.GetMeta(db.Q, store.KeyUIAppearance())
+	if err != nil || !ok {
+		t.Fatalf("GetMeta ui:appearance failed: ok=%v err=%v", ok, err)
+	}
+	if saved.Theme != "mocha" || saved.Palette != "sakura" || saved.Lang != "en" {
+		t.Fatalf("persisted UIAppearance = %+v, want theme=mocha palette=sakura lang=en", saved)
+	}
+
+	if badRec := postAction(`{"action":"setUiAppearance","themeMode":"invalid"}`); badRec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid themeMode: got %d, want 400", badRec.Code)
+	}
+	if badLang := postAction(`{"action":"setUiLang","lang":"fr"}`); badLang.Code != http.StatusBadRequest {
+		t.Fatalf("invalid lang: got %d, want 400", badLang.Code)
+	}
+}
+
+func TestPopoutSetTheme(t *testing.T) {
+	const tok = "popout-theme-token-123"
+	h, _, _, _ := newTestSetup(t, ModeStandalone, tok)
+
+	postPopout := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/popout", strings.NewReader(payload))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := postPopout(`{"action":"setTheme","theme":"mocha","palette":"sakura"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/popout setTheme: got %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var st struct {
+		OK      bool   `json:"ok"`
+		Theme   string `json:"theme"`
+		Palette string `json:"palette"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.OK || st.Theme != "mocha" || st.Palette != "sakura" {
+		t.Fatalf("unexpected setTheme response: %s", rec.Body.String())
+	}
+
+	recStatus := postPopout(`{"action":"status"}`)
+	if recStatus.Code != http.StatusOK {
+		t.Fatalf("POST /api/popout status: got %d", recStatus.Code)
+	}
+	var stAfter struct {
+		Theme   string `json:"theme"`
+		Palette string `json:"palette"`
+	}
+	if err := json.Unmarshal(recStatus.Body.Bytes(), &stAfter); err != nil {
+		t.Fatal(err)
+	}
+	if stAfter.Theme != "mocha" || stAfter.Palette != "sakura" {
+		t.Fatalf("popout status did not preserve theme/palette: %s", recStatus.Body.String())
+	}
+
+	if bad := postPopout(`{"action":"setTheme","theme":"neon"}`); bad.Code != http.StatusBadRequest {
+		t.Fatalf("invalid popout theme: got %d, want 400", bad.Code)
+	}
+}
+
+func TestSearchResponseShapeMatchesUI(t *testing.T) {
+	const tok = "search-shape-token-123"
+	h, _, _, db := newTestSetup(t, ModeStandalone, tok)
+
+	if _, err := db.IndexContent(store.IndexInput{
+		SessionID: identity.AnonymousSession("/tmp/ui-verify-fixture"),
+		Kind:      "file",
+		Label:     "ui-verify-seed",
+		Content:   "# Sidecar UI Verify Fixture\n\nUnique token for dashboard search: agyDartVerifyToken.\n",
+	}); err != nil {
+		t.Fatalf("IndexContent: %v", err)
+	}
+
+	postSearch := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/search", strings.NewReader(payload))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := postSearch(`{"query":"agyDartVerifyToken","scope":"conversation","conversationId":""}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/search: got %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK   bool `json:"ok"`
+		Hits []struct {
+			SourceID string  `json:"sourceId"`
+			Title    string  `json:"title"`
+			RRFScore float64 `json:"rrfScore"`
+			Snippet  string  `json:"snippet"`
+		} `json:"hits"`
+		TotalMatches int `json:"totalMatches"`
+		Returned     int `json:"returned"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || len(resp.Hits) == 0 {
+		t.Fatalf("expected top-level hits for seeded token, got body=%s", rec.Body.String())
+	}
+	hit := resp.Hits[0]
+	if hit.SourceID == "" || hit.Title == "" || hit.RRFScore <= 0 || !strings.Contains(hit.Snippet, "agyDartVerifyToken") {
+		t.Fatalf("unexpected hit payload: %+v", hit)
+	}
+
+	// Verify bound conversation scope isolates unrelated sessions.
+	recBound := postSearch(`{"query":"agyDartVerifyToken","scope":"conversation","conversationId":"other-conv"}`)
+	if recBound.Code != http.StatusOK || !strings.Contains(recBound.Body.String(), `"hits":[]`) {
+		t.Fatalf("expected bound conversation isolation with empty hits, got code=%d body=%s", recBound.Code, recBound.Body.String())
+	}
+
+	// Verify lifetime scope searches across sessions.
+	recLife := postSearch(`{"query":"agyDartVerifyToken","scope":"lifetime","conversationId":"other-conv"}`)
+	if recLife.Code != http.StatusOK {
+		t.Fatalf("POST /api/search lifetime: got %d (%s)", recLife.Code, recLife.Body.String())
+	}
+	var lifeResp struct {
+		Hits []json.RawMessage `json:"hits"`
+	}
+	if err := json.Unmarshal(recLife.Body.Bytes(), &lifeResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(lifeResp.Hits) == 0 {
+		t.Fatalf("expected lifetime search hits, got %s", recLife.Body.String())
+	}
+
+	// Verify non-matching query still returns non-null JSON array [] for hits.
+	recEmpty := postSearch(`{"query":"nonExistentTokenXYZ987","scope":"conversation","conversationId":""}`)
+	if recEmpty.Code != http.StatusOK || !strings.Contains(recEmpty.Body.String(), `"hits":[]`) {
+		t.Fatalf("expected non-null empty hits array, got code=%d body=%s", recEmpty.Code, recEmpty.Body.String())
+	}
+}
