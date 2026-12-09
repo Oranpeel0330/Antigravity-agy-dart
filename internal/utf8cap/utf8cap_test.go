@@ -41,6 +41,14 @@ func TestEscapedLenMatchesEncodingJSON(t *testing.T) {
 			t.Errorf("EscapedLen(%q) = %d, want %d", tc, got, want)
 		}
 	}
+
+	// Exhaustively verify every single ASCII byte 0x00..0x7F.
+	for b := 0; b < 0x80; b++ {
+		s := string([]byte{byte(b)})
+		if got, want := EscapedLen(s), actualJSONEscapedLen(s); got != want {
+			t.Errorf("EscapedLen(0x%02x) = %d, want %d", b, got, want)
+		}
+	}
 }
 
 func TestTruncate(t *testing.T) {

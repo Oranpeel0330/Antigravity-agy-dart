@@ -290,3 +290,80 @@ func TestRootsListChangedAfterStdinClosedDoesNotReopenSession(t *testing.T) {
 		t.Fatalf("expected closed session error from ListRoots, got %v", err)
 	}
 }
+
+func TestEncodeBoundedPreservesHTMLAndRequestID(t *testing.T) {
+	html := strings.Repeat(`<div class="row">&nbsp;</div>`+"\n", 600)
+	fr := encodeBounded(json.RawMessage("42"), Text(html), DefaultWireCap)
+
+	if len(fr)+1 > DefaultWireCap {
+		t.Fatalf("wire frame + newline exceeded %d bytes: got %d", DefaultWireCap, len(fr)+1)
+	}
+	if strings.Contains(string(fr), `\u003c`) || strings.Contains(string(fr), `\u003e`) || strings.Contains(string(fr), `\u0026`) {
+		t.Fatalf("expected unescaped HTML characters on wire, got: %s", string(fr[:200]))
+	}
+
+	var resp struct {
+		ID     int `json:"id"`
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(fr, &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if resp.ID != 42 {
+		t.Fatalf("expected id=42, got %d", resp.ID)
+	}
+	if len(resp.Result.Content) != 1 || resp.Result.Content[0].Text == "" {
+		t.Fatalf("expected non-empty truncated text, got %+v", resp.Result.Content)
+	}
+	if !strings.HasPrefix(html, resp.Result.Content[0].Text) {
+		t.Fatalf("expected truncated text to be a prefix of original html")
+	}
+}
+
+func TestEncodeBoundedSpecialCharsAndFallbackID(t *testing.T) {
+	special := strings.Repeat("a\u2028b\u2029c\"d\\e\x01f\x1fg🚀中<>&", 400)
+	fr := encodeBounded(json.RawMessage(`"req-special"`), Text(special), DefaultWireCap)
+
+	if len(fr)+1 > DefaultWireCap {
+		t.Fatalf("wire frame + newline exceeded %d bytes: got %d", DefaultWireCap, len(fr)+1)
+	}
+	var resp struct {
+		ID     string `json:"id"`
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(fr, &resp); err != nil {
+		t.Fatalf("unmarshal special response: %v", err)
+	}
+	if resp.ID != "req-special" {
+		t.Fatalf("expected id=req-special, got %q", resp.ID)
+	}
+	if len(resp.Result.Content) != 1 || resp.Result.Content[0].Text == "" {
+		t.Fatalf("expected non-empty truncated special text")
+	}
+
+	// Oversized request ID itself exceeds capBytes: only then may fallback use id: null.
+	hugeID := json.RawMessage(fmt.Sprintf("%q", strings.Repeat("x", DefaultWireCap)))
+	hugeFr := encodeBounded(hugeID, Text("hello"), DefaultWireCap)
+	if !strings.Contains(string(hugeFr), `"id":null`) {
+		t.Fatalf("expected null id when id itself exceeds capBytes, got %s", string(hugeFr))
+	}
+
+	// Small cap where empty envelope with valid id fits: preserves id even when text budget is 0.
+	emptyEnv, err := marshalToolEnvelope(json.RawMessage("77"), "", false, nil)
+	if err != nil {
+		t.Fatalf("marshalToolEnvelope: %v", err)
+	}
+	tightCap := len(emptyEnv) + 1
+	tightFr := encodeBounded(json.RawMessage("77"), Text("cannot-fit"), tightCap)
+	if !strings.Contains(string(tightFr), `"id":77`) {
+		t.Fatalf("expected id=77 to be preserved at tight cap, got %s", string(tightFr))
+	}
+}

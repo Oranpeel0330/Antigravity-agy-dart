@@ -89,7 +89,13 @@ func marshalToolEnvelope(id json.RawMessage, text string, isError bool, structur
 			IsError:           isError,
 		},
 	}
-	return json.Marshal(env)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(env); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func encodeBounded(id json.RawMessage, r Reply, capBytes int) frame {
@@ -136,15 +142,20 @@ func encodeBounded(id json.RawMessage, r Reply, capBytes int) frame {
 		}
 	}
 
-	emptyWithFlag, _ := marshalToolEnvelope(id, "", p.IsError, nil)
-	textBudget := capBytes - len(emptyWithFlag) - 1
-	if textBudget < 0 {
-		textBudget = 0
-	}
-	truncated := utf8cap.TruncateEscaped(p.Text, utf8cap.Budget(textBudget))
-	wire, err = marshalToolEnvelope(id, truncated, p.IsError, nil)
-	if err == nil && len(wire)+1 <= capBytes {
-		return frame(wire)
+	emptyWithFlag, emptyErr := marshalToolEnvelope(id, "", p.IsError, nil)
+	if emptyErr == nil {
+		textBudget := capBytes - len(emptyWithFlag) - 1
+		if textBudget < 0 {
+			textBudget = 0
+		}
+		truncated := utf8cap.TruncateEscaped(p.Text, utf8cap.Budget(textBudget))
+		wire, err = marshalToolEnvelope(id, truncated, p.IsError, nil)
+		if err == nil && len(wire)+1 <= capBytes {
+			return frame(wire)
+		}
+		if len(emptyWithFlag)+1 <= capBytes {
+			return frame(emptyWithFlag)
+		}
 	}
 
 	fallback, _ := marshalToolEnvelope(json.RawMessage("null"), "", p.IsError, nil)
