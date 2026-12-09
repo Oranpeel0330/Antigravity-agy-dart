@@ -1774,7 +1774,17 @@ async function collectLiteralPass2InNode(chosen, query, baseCwd, { perFileCap, c
         abortedToRg = true;
         return;
       }
-      if (buf.length > 2 * 1024 * 1024 || isLikelyBinary(buf)) return;
+      if (buf.length > 2 * 1024 * 1024) {
+        abortedToRg = true;
+        return;
+      }
+      const hasBom =
+        (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) ||
+        (buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff)));
+      if (hasBom || isLikelyBinary(buf)) {
+        abortedToRg = true;
+        return;
+      }
       if (caseInsensitive && !isAsciiOnlyBuffer(buf)) {
         abortedToRg = true;
         return;
