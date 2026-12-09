@@ -62,6 +62,7 @@ type Workspace struct {
 	byRel        map[string]int
 	postings     map[uint32][]uint32
 	nonASCIIFids []uint32
+	orderDirty   bool
 	corpusBytes  int64
 	buildMs      float64
 	walkMs       float64
@@ -364,6 +365,12 @@ func (ws *Workspace) RecordHit() {
 	ws.mu.Unlock()
 }
 
+func (ws *Workspace) OrderDirty() bool {
+	ws.mu.RLock()
+	defer ws.mu.RUnlock()
+	return ws.orderDirty
+}
+
 func (ws *Workspace) FilesSnapshot() []FileRecord {
 	ws.mu.RLock()
 	defer ws.mu.RUnlock()
@@ -502,6 +509,7 @@ func (ws *Workspace) Invalidate(paths []string) error {
 		ws.byRel = rebuilt.byRel
 		ws.postings = rebuilt.postings
 		ws.nonASCIIFids = rebuilt.nonASCIIFids
+		ws.orderDirty = false
 		ws.corpusBytes = rebuilt.corpusBytes
 		ws.buildMs = rebuilt.buildMs
 		ws.walkMs = rebuilt.walkMs
@@ -548,6 +556,7 @@ func (ws *Workspace) Invalidate(paths []string) error {
 		if !exists {
 			fid = len(ws.files)
 			ws.byRel[relPosix] = fid
+			ws.orderDirty = true
 			ws.files = append(ws.files, FileRecord{
 				RelPosix:    relPosix,
 				AbsPath:     abs,
@@ -799,9 +808,11 @@ func LoadSnapshot(filePath string, expectedRoot string, budgetBytes int64) (*Wor
 }
 
 type buildFlight struct {
-	done chan struct{}
-	ws   *Workspace
-	err  error
+	done               chan struct{}
+	ws                 *Workspace
+	err                error
+	pendingFullRebuild bool
+	pendingInvalidates []string
 }
 
 // Pool manages up to MaxWorkspaces LRU workspaces across all platforms with singleflight builds.
@@ -872,17 +883,78 @@ func (p *Pool) startFlightLocked(key, root string) (*buildFlight, bool) {
 	budget := p.budgetBytes
 	go func() {
 		ws, err := BuildWorkspace(root, budget)
-		fl.ws = ws
-		fl.err = err
-		if err == nil && ws != nil {
-			p.Put(ws)
+		for err == nil && ws != nil {
+			p.mu.Lock()
+			full := fl.pendingFullRebuild
+			paths := fl.pendingInvalidates
+			fl.pendingFullRebuild = false
+			fl.pendingInvalidates = nil
+			if !full && len(paths) == 0 {
+				// Atomically publish ws and remove inflight under p.mu so no invalidate slips between.
+				p.putLocked(key, ws)
+				delete(p.inflight, key)
+				fl.ws = ws
+				p.mu.Unlock()
+				close(fl.done)
+				return
+			}
+			p.mu.Unlock()
+			if full {
+				err = ws.Invalidate(nil)
+			} else {
+				err = ws.Invalidate(paths)
+			}
 		}
 		p.mu.Lock()
+		fl.ws = ws
+		fl.err = err
 		delete(p.inflight, key)
 		p.mu.Unlock()
 		close(fl.done)
 	}()
 	return fl, true
+}
+
+func (p *Pool) putLocked(key string, ws *Workspace) {
+	if _, exists := p.entries[key]; !exists && len(p.entries) >= p.maxCount {
+		var oldestKey string
+		var oldestSeq uint64
+		for k, v := range p.entries {
+			if oldestKey == "" || v.lastSeq < oldestSeq {
+				oldestKey = k
+				oldestSeq = v.lastSeq
+			}
+		}
+		if oldestKey != "" {
+			delete(p.entries, oldestKey)
+		}
+	}
+	p.seq++
+	ws.lastSeq = p.seq
+	p.entries[key] = ws
+}
+
+// Invalidate applies path invalidation to a built workspace OR queues it onto an in-flight build
+// so writes arriving during EnsureAsync are applied atomically before the workspace goes live.
+func (p *Pool) Invalidate(root string, paths []string) error {
+	key := NormalizeRoot(root)
+	p.mu.Lock()
+	if fl, ok := p.inflight[key]; ok {
+		if len(paths) == 0 {
+			fl.pendingFullRebuild = true
+			fl.pendingInvalidates = nil
+		} else if !fl.pendingFullRebuild {
+			fl.pendingInvalidates = append(fl.pendingInvalidates, paths...)
+		}
+		p.mu.Unlock()
+		return nil
+	}
+	ws := p.entries[key]
+	p.mu.Unlock()
+	if ws != nil {
+		return ws.Invalidate(paths)
+	}
+	return nil
 }
 
 func (p *Pool) EnsureAsync(root string) {

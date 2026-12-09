@@ -186,11 +186,8 @@ func handleRPC(pool *index.Pool, req rpcRequest) (resp rpcResponse, shouldExit b
 		if err := json.Unmarshal(req.Params, &p); err != nil || strings.TrimSpace(p.Cwd) == "" {
 			return fail(-32602, "invalid invalidate params"), false
 		}
-		ws := pool.Get(p.Cwd)
-		if ws != nil {
-			if err := ws.Invalidate(p.Paths); err != nil {
-				return fail(-32000, err.Error()), false
-			}
+		if err := pool.Invalidate(p.Cwd, p.Paths); err != nil {
+			return fail(-32000, err.Error()), false
 		}
 		return ok(map[string]any{"ok": true}), false
 	case "stats":
@@ -224,6 +221,7 @@ func runBench(root string, needle string, budgetBytes int64) error {
 	const runs = 30
 	warmSamples := make([]float64, runs)
 	var warmRes search.Result
+	tWarmTotal0 := time.Now()
 	for i := 0; i < runs; i++ {
 		t0 := time.Now()
 		warmRes, err = search.RunIndexed(ws, q)
@@ -232,6 +230,7 @@ func runBench(root string, needle string, budgetBytes int64) error {
 		}
 		warmSamples[i] = float64(time.Since(t0).Nanoseconds()) / 1e6
 	}
+	warmAvgMs := float64(time.Since(tWarmTotal0).Nanoseconds()) / float64(runs) / 1e6
 	runtime.GC()
 	st := ws.Stats()
 	// Sort warmSamples for p50/min
@@ -245,23 +244,24 @@ func runBench(root string, needle string, budgetBytes int64) error {
 		warmSamples[j+1] = v
 	}
 	out := map[string]any{
-		"root":          root,
-		"needle":        needle,
-		"mode":          st.Mode,
-		"files":         st.FileCount,
-		"corpusMB":      float64(st.CorpusBytes) / (1024 * 1024),
-		"trigramKeys":   st.TrigramKeys,
-		"coldMs":        coldMs,
-		"walkMs":        st.WalkMs,
-		"buildMs":       st.BuildMs,
-		"warmMinMs":     warmSamples[0],
-		"warmP50Ms":     warmSamples[len(warmSamples)/2],
-		"warmMaxMs":     warmSamples[len(warmSamples)-1],
-		"coldMatches":   coldRes.TotalMatches,
-		"warmMatches":   warmRes.TotalMatches,
-		"parity":        coldRes.TotalMatches == warmRes.TotalMatches && len(coldRes.Files) == len(warmRes.Files),
-		"heapAllocMB":   st.HeapAllocMB,
-		"sysMB":         st.SysMB,
+		"root":        root,
+		"needle":      needle,
+		"mode":        st.Mode,
+		"files":       st.FileCount,
+		"corpusMB":    float64(st.CorpusBytes) / (1024 * 1024),
+		"trigramKeys": st.TrigramKeys,
+		"coldMs":      coldMs,
+		"walkMs":      st.WalkMs,
+		"buildMs":     st.BuildMs,
+		"warmAvgMs":   warmAvgMs,
+		"warmMinMs":   warmSamples[0],
+		"warmP50Ms":   warmSamples[len(warmSamples)/2],
+		"warmMaxMs":   warmSamples[len(warmSamples)-1],
+		"coldMatches": coldRes.TotalMatches,
+		"warmMatches": warmRes.TotalMatches,
+		"parity":      coldRes.TotalMatches == warmRes.TotalMatches && len(coldRes.Files) == len(warmRes.Files),
+		"heapAllocMB": st.HeapAllocMB,
+		"sysMB":       st.SysMB,
 	}
 	return json.NewEncoder(os.Stdout).Encode(out)
 }

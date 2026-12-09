@@ -89,3 +89,33 @@ func TestPoolGetOrBuildSingleflight(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolInvalidateQueuedDuringInflightBuild(t *testing.T) {
+	pool := NewPool(4, 48*1024*1024)
+	dir := t.TempDir()
+	// Create enough files so EnsureAsync is genuinely in flight when Invalidate arrives.
+	for i := 0; i < 300; i++ {
+		sub := filepath.Join(dir, "d"+string(rune('0'+(i%10))))
+		_ = os.MkdirAll(sub, 0o755)
+		p := filepath.Join(sub, "file_"+string(rune('a'+(i/26)%26))+string(rune('a'+i%26))+".js")
+		if err := os.WriteFile(p, []byte("export const filler = 1;\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool.EnsureAsync(dir)
+	created := filepath.Join(dir, "created_mid_build.js")
+	if err := os.WriteFile(created, []byte("export const MidBuildSentinelToken = 777;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.Invalidate(dir, []string{created}); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := pool.GetOrBuild(dir)
+	if err != nil || ws == nil {
+		t.Fatalf("GetOrBuild failed: %v", err)
+	}
+	cands, ok := ws.LookupCandidates("MidBuildSentinelToken", true)
+	if !ok || len(cands) != 1 {
+		t.Fatalf("created file invalidated mid-build was dropped: ok=%v cands=%v", ok, cands)
+	}
+}

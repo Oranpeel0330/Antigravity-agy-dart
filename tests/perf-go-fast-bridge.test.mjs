@@ -139,4 +139,46 @@ test("fast/mcp-server.mjs opt-in AGY_DART_USE_GO_FAST=1 routes batch_search, for
   assert.equal(r3.isError, false);
   assert.equal(probe3.engines, undefined, "missing Go binary must fail open to JS path");
   assert.ok(r3.text.includes("GoMcpUpdatedToken"));
+
+  // 4. Production asyncBuild path (NO _goFastWaitIndex): Call 1 starts async build, apply_edits creates a file
+  //    mid-build and forwards invalidate, and once the index goes live the created file is indexed (never dropped).
+  delete process.env.AGY_DART_GO_FAST_BIN;
+  const asyncRoot = fs.mkdtempSync(path.join(os.tmpdir(), "agy-gofast-async-"));
+  t.after(() => fs.rmSync(asyncRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
+  for (let i = 0; i < 400; i++) {
+    fs.writeFileSync(path.join(asyncRoot, `f_${String(i).padStart(4, "0")}.js`), `export const filler_${i} = ${i};\n`);
+  }
+  const coldProbe = {};
+  const coldRes = await fast.runBatchSearch(
+    { cwd: asyncRoot, queries: [{ type: "text", pattern: "filler_0" }] },
+    { _goFastProbe: coldProbe }
+  );
+  assert.equal(coldRes.isError, false);
+  assert.deepEqual(coldProbe.engines, ["cold-parallel"]);
+  const createRes = await fast.runApplyEdits({
+    cwd: asyncRoot,
+    edits: [{ path: "created_during_build.js", create: "export const AsyncMidBuildNeedle = 999;\n" }]
+  });
+  assert.equal(createRes.isError, false);
+  let settledIndexed = false;
+  let finalText = "";
+  for (let i = 0; i < 100; i++) {
+    const p = {};
+    const res = await fast.runBatchSearch(
+      { cwd: asyncRoot, queries: [{ type: "text", pattern: "AsyncMidBuildNeedle" }] },
+      { _goFastProbe: p }
+    );
+    assert.equal(res.isError, false);
+    finalText = res.text;
+    if (p.engines?.[0] === "index-full") {
+      settledIndexed = true;
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  assert.equal(settledIndexed, true, "asyncBuild workspace must become live");
+  assert.ok(
+    finalText.includes("created_during_build.js") && finalText.includes("AsyncMidBuildNeedle"),
+    "file created via apply_edits during asyncBuild must never be dropped once index goes live"
+  );
 });
