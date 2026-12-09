@@ -9,7 +9,7 @@ export const BOUNDS = Object.freeze({
   maxBarrierRounds: 64,
   maxRgScopes: 12,
   coldWaitMs: 2500,
-  sliceMs: 6,
+  sliceMs: 36,
   rgTimeoutMs: 15000,
   rgListBytes: 32 * 1024 * 1024,
   evictionCooldownMs: 60000,
