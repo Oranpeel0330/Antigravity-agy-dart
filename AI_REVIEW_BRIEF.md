@@ -5,7 +5,7 @@
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 114 个（合计 159,851 行） · 测试套件 130 个 / 928 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 114 个（合计 159,856 行） · 测试套件 130 个 / 928 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -182,7 +182,7 @@ flowchart TB
 | `fast/wsindex/varint-index.mjs` | 947 | 单进程时间片无损 `delta-varint` 三元组倒排索引构建与候选查找器（零 `worker_threads`、零原始文件内容驻留、扁平 TypedArray 开放定址构建表并在 `finally` 立即归还 OS 内存） |
 | `fast/wsindex/rg-oracle.mjs` | 370 | `rg --files` 范围真值预言机（紧凑 `Uint32Array` 位集）与外部忽略控制文件监视器（`.gitignore`/worktree/全局 excludes） |
 | `fast/wsindex/workspace.mjs` | 641 | 跨平台工作区生命周期状态机、`fs.watch` 脏路径屏障、构建期增量变更队列与增量覆写协调器 |
-| `fast/wsindex/query.mjs` | 712 | 三元组候选集交集查询、OS 页缓存 SIMD `Buffer.indexOf` 精确行确认、压缩路径 `glob`/`fuzzy` 检索与 `read_slices` 零驻留透传 |
+| `fast/wsindex/query.mjs` | 717 | 三元组候选集交集查询、OS 页缓存 SIMD `Buffer.indexOf` 精确行确认、压缩路径 `glob`/`fuzzy` 检索与 `read_slices` 零驻留透传 |
 | `fast/wsindex/rg-dialect.mjs` | 281 | 受闭 ripgrep 正则语法翻译、必需字面量提取与行级安全降级判定器 |
 | `fast/benchmark.mjs` | 1,863 | 离线轨迹基准 CLI（devtools）：`analyze`、`compare`、`cache`、`cache simulate` |
 | `fast/session-start.mjs` | 817 | 上游工作区结构与 Git 状态快照生成器（由 `hooks/session-start.mjs` 封装调用，已禁自动更新） |
