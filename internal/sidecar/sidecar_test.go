@@ -481,9 +481,26 @@ func TestHostLivenessGuardTwoMissTrigger(t *testing.T) {
 	reasonMu.Unlock()
 }
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
 func TestMainSidecarAppPrintsListeningLine(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	var outBuf, errBuf bytes.Buffer
+	var outBuf, errBuf syncBuffer
 	home := t.TempDir()
 	env := config.MapEnv{
 		HomeDir: home,

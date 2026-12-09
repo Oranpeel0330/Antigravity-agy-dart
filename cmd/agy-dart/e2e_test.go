@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -70,12 +71,35 @@ func isolatedEnv(homeDir, dbPath, cfgPath string, extra ...string) []string {
 	return out
 }
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncBuffer) Len() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Len()
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
 type mcpProcClient struct {
 	t      *testing.T
 	cmd    *exec.Cmd
 	inW    io.WriteCloser
 	outR   *bufio.Reader
-	errBuf *bytes.Buffer
+	errBuf *syncBuffer
 	nextID int
 	useCL  bool
 }
@@ -93,7 +117,7 @@ func startMCPBinary(t *testing.T, bin string, env []string, dir string, useConte
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
 	}
-	var errBuf bytes.Buffer
+	var errBuf syncBuffer
 	cmd.Stderr = &errBuf
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start %v: %v", args, err)
@@ -690,7 +714,7 @@ func TestE2EBinary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("stdout pipe: %v", err)
 		}
-		var errBuf bytes.Buffer
+		var errBuf syncBuffer
 		cmd.Stderr = &errBuf
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start sidecar: %v", err)
@@ -943,7 +967,7 @@ func TestE2ESidecarAppMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
 	}
-	var errBuf bytes.Buffer
+	var errBuf syncBuffer
 	cmd.Stderr = &errBuf
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start sidecar app mode: %v", err)

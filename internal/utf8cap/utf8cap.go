@@ -1,11 +1,29 @@
 package utf8cap
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 	"unicode/utf8"
 )
 
 const MaxWireBytes = 8800
+
+var invalidByteEscapedLen = detectInvalidByteEscapedLen()
+
+func detectInvalidByteEscapedLen() int {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode("\xff"); err != nil {
+		return 6
+	}
+	raw := strings.TrimSuffix(buf.String(), "\n")
+	if len(raw) >= 2 {
+		return len(raw) - 2
+	}
+	return 6
+}
 
 // Budget counts bytes of JSON-escaped UTF-8: what a string costs inside a JSON string on the wire.
 type Budget int
@@ -23,8 +41,8 @@ func runeEscapedLen(r rune, size int) int {
 		}
 	}
 	if r == utf8.RuneError && size == 1 {
-		// encoding/json replaces invalid UTF-8 bytes with raw 3-byte UTF-8 U+FFFD.
-		return 3
+		// Go 1.26 encoding/json escapes invalid UTF-8 bytes as 6-byte \ufffd; Go 1.27 emits raw 3-byte U+FFFD.
+		return invalidByteEscapedLen
 	}
 	if r == '\u2028' || r == '\u2029' {
 		return 6

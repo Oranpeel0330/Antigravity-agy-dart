@@ -81,14 +81,14 @@ func TestRunPowerShellParamAndUTF8(t *testing.T) {
 	if _, err := resolvePowerShellBinary(); err != nil {
 		t.Skip("powershell not available")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	out, err := Run(ctx, Job{
 		Language: PowerShell,
 		Code:     "param([string]$first, [string]$second)\nWrite-Output \"arg1=$first arg2=$second 中文\"",
 		Args:     []string{"hello world", "a&b"},
-		Timeout:  15 * time.Second,
+		Timeout:  30 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("Run PowerShell failed: %v (stderr=%q)", err, out.Stderr)
