@@ -1,32 +1,35 @@
-# Invariants and Packaging (`scripts/*.mjs`)
+# Invariants, Sidecar, and Installer
 
-`agy-dart` enforces packaging isolation, `AI_REVIEW_BRIEF.md` sync, Turn-0 prefix token budgets, and prompt-cache hygiene via deterministic repository scripts.
+`agy-dart` enforces Go formatting, package-layer DAG, license allowlist, Turn-0 prefix budgets, prompt-cache audits, HTTP sidecar auth (SidecarApp and Standalone), and installer lifecycle in a single binary.
 
 ## Sub-features
 
-- `inv-verify-pkg`: Static import-graph check (`npm run verify:pkg`) proving zero missing runtime modules and zero devtools leaks.
-- `inv-brief-check`: Drift guard (`npm run brief:check`) confirming `AI_REVIEW_BRIEF.md` matches current file counts, line counts, and test counts.
-- `inv-prefix-budget`: Turn-0 budget and canonical `tools/list` check (`npm run prefix:budget`).
-- `inv-cache-audit`: Offline prompt-cache audit (`node scripts/cache-audit.mjs --workspace . --no-live`).
+- `inv-gofmt-vet-test`: `gofmt -l`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go test -count=1 ./...` (including `internal/archtest`).
+- `inv-audit-prefix-budget`: `agy-dart audit prefix-budget --json` verifies Turn-0 token budget and canonical MCP tool fingerprints.
+- `inv-audit-cache`: `agy-dart audit cache --workspace . --no-live --json` verifies embedded bundle and offline cache audit.
+- `inv-sidecar-http`: `agy-dart sidecar` in both SidecarApp (`X-Sidecar-Token`, 401/200) and Standalone (`X-Agy-Dart-Token`, 403/200) modes with `GET /` 200 and 0-byte `stderr`.
+- `inv-installer-lifecycle`: Inside fake `HOME`/`USERPROFILE`, `agy-dart install --target agy --json` -> `agy-dart doctor --target agy --json` -> `agy-dart uninstall --target agy --json`.
 
 ## How to get to it (user POV)
 
-- Run the npm scripts or node commands directly from the `agy-dart` repository root.
+- Run `gofmt`, `go vet`, `go test` from the `agy-dart` repo root.
+- Run `go run .agents/skills/verify-agy-dart/scripts/drive-verify.go --evidence-dir <dir>` to verify `version`, `audit`, `sidecar`, and `installer` end-to-end against isolated temp directories.
 
-## Driving it with Node.js CLI
+## Driving it with Go CLI
 
 Preconditions:
 
 - Current working directory is the `agy-dart` repository root (or target worktree).
-- Node.js `>= 22.16.0` is available in `PATH`.
+- Go toolchain is available in `PATH` with `CGO_ENABLED=0`.
+- `HOME`, `USERPROFILE`, `AGY_DART_DB_PATH`, and `AGY_DART_CONFIG_PATH` are isolated inside `TMP_DIR`.
 
-- **Verify package graph.** Run `npm run verify:pkg`. Observable result: exit code `0` and stdout reports zero missing runtime modules and zero devtools leaked.
-- **Check review brief drift.** Run `npm run brief:check`. Observable result: exit code `0` with zero drift reported.
-- **Check Turn-0 prefix budget.** Run `npm run prefix:budget`. Observable result: exit code `0` with Turn-0 tokens within budget and canonical MCP fingerprints verified.
-- **Run offline cache audit.** Run `node scripts/cache-audit.mjs --workspace . --no-live`. Observable result: exit code `0` with workspace cache audit summary.
-- **Evidence.** Capture stdout, stderr, and exit code `0` for each command into `<evidence-dir>/invariants-check.txt` (or per-command files).
+- **Static & unit invariants.** Run `gofmt -l .agents/skills cmd internal embed.go embed_test.go`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go test -count=1 ./...`. Observable result: `gofmt -l` prints nothing; `go vet` and `go test` exit `0`.
+- **Audit CLI.** Run `agy-dart audit prefix-budget --json` and `agy-dart audit cache --workspace <repo> --no-live --json`. Observable result: exit code `0` and valid JSON reports.
+- **Sidecar HTTP modes.** Start `agy-dart sidecar` in SidecarApp mode (`ANTIGRAVITY_SIDECAR_WEB_PORT=0`, `ANTIGRAVITY_SIDECAR_UI_TOKEN=...`, `AGY_DART_DISABLE_POPOUT_SPAWN=1`, `AGY_DART_DISABLE_LIVENESS_GUARD=1`) and Standalone mode (`PORT=0`, `AGY_DART_DISABLE_LIVENESS_GUARD=1`). Observable result: `GET /` returns `200`, unauthenticated `POST /api/stats` returns `401` (SidecarApp) or `403` (Standalone), authenticated `POST /api/stats` returns `200`, and `stderr` is `0` bytes.
+- **Installer lifecycle.** Run `install --target agy --json`, `doctor --target agy --json` (`"ok": true`), and `uninstall --target agy --json` inside fake `HOME`. Observable result: all exit `0` without touching `~/.gemini/` or `~/.agy-dart/`.
+- **Evidence.** Save outputs to `<evidence-dir>/<prefix>--sidecar.json` and `<evidence-dir>/<prefix>--cli-audit-installer.json`.
 
 ## Gotchas
 
-- `npm run brief:check` will fail if tracked source files or tests were added/modified without updating `AI_REVIEW_BRIEF.md` via `npm run brief:sync`.
-- Running `node scripts/cache-audit.mjs` without `--no-live` may probe host directories; always pass `--workspace . --no-live` for isolated repo checks.
+- Running `agy-dart audit cache` without `--no-live` probes live host directories; always pass `--workspace <repo> --no-live` for isolated checks.
+- Always set `AGY_DART_DISABLE_LIVENESS_GUARD=1` (and `AGY_DART_DISABLE_POPOUT_SPAWN=1` for SidecarApp) when driving `agy-dart sidecar` in headless verification.

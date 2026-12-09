@@ -604,6 +604,9 @@ func runPathQuery(files []index.FileRecord, subPrefix string, q Query, maxResult
 	pat := q.Pattern
 	var matches []index.FileRecord
 	for _, rec := range files {
+		if rec.Size < 0 {
+			continue
+		}
 		if q.DenySensitive && (rec.Sensitive || security.IsSensitivePath(rec.RelPosix)) {
 			continue
 		}

@@ -558,6 +558,74 @@ func pathsContainIgnoreFile(paths []pathutil.Abs) bool {
 	return false
 }
 
+func (ws *Workspace) Sync() error {
+	ws.mu.RLock()
+	root := string(ws.root)
+	matcher := ws.matcher
+	snapshot := make([]FileRecord, len(ws.files))
+	copy(snapshot, ws.files)
+	byRel := make(map[string]int, len(ws.byRel))
+	for k, v := range ws.byRel {
+		byRel[k] = v
+	}
+	ws.mu.RUnlock()
+
+	seen := make([]bool, len(snapshot))
+	var changed []pathutil.Abs
+	pruned := ignore.Pruned(ignore.ProfileWalk)
+
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if p == root {
+			return nil
+		}
+		rel, rErr := filepath.Rel(root, p)
+		if rErr != nil {
+			return nil
+		}
+		relPosix := filepath.ToSlash(rel)
+		base := d.Name()
+		if d.IsDir() {
+			if _, skip := pruned[base]; skip || strings.HasPrefix(base, ".") || (matcher != nil && matcher.Ignored(relPosix, true)) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.HasPrefix(base, ".") || (matcher != nil && matcher.Ignored(relPosix, false)) {
+			return nil
+		}
+		info, iErr := d.Info()
+		if iErr != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxFileBytes {
+			if fid, ok := byRel[relPosix]; ok && snapshot[fid].Size >= 0 {
+				seen[fid] = true
+				changed = append(changed, pathutil.Abs(p))
+			}
+			return nil
+		}
+		if fid, ok := byRel[relPosix]; ok {
+			seen[fid] = true
+			if snapshot[fid].Size < 0 || snapshot[fid].ModTime != info.ModTime().UnixNano() || snapshot[fid].Size != info.Size() {
+				changed = append(changed, pathutil.Abs(p))
+			}
+		} else {
+			changed = append(changed, pathutil.Abs(p))
+		}
+		return nil
+	})
+
+	for fid, rec := range snapshot {
+		if !seen[fid] && rec.Size >= 0 {
+			changed = append(changed, rec.AbsPath)
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	return ws.Invalidate(changed)
+}
+
 func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 	if len(paths) == 0 || pathsContainIgnoreFile(paths) {
 		rebuilt, err := BuildWorkspace(ws.root, ws.budgetBytes)
@@ -590,7 +658,7 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		if strings.HasPrefix(base, ".") || (ws.matcher != nil && ws.matcher.Ignored(relPosix, false)) {
 			if fid, exists := ws.byRel[relPosix]; exists {
 				ws.files[fid].Content = nil
-				ws.files[fid].Size = 0
+				ws.files[fid].Size = -1
 				ws.files[fid].ModTime = 0
 			}
 			continue
@@ -600,7 +668,7 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		if statErr != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > MaxFileBytes {
 			if exists {
 				ws.files[fid].Content = nil
-				ws.files[fid].Size = 0
+				ws.files[fid].Size = -1
 				ws.files[fid].ModTime = 0
 			}
 			continue

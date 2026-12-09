@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 
+	"agy-dart/internal/ignore"
 	"agy-dart/internal/index"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/pathutil"
@@ -176,6 +178,8 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		ws = d.Pool.Get(root.Real())
 		if ws == nil {
 			d.Pool.EnsureAsync(root.Real())
+		} else {
+			_ = ws.Sync()
 		}
 	}
 
@@ -238,19 +242,21 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
 		text := fitSectionsWaterFill(sections, maxChars, b, "\n\n")
-		if cacheKey != "" && !hasQueryError && d.Cache != nil && len(trackedSet) > 0 {
-			tracked := make([]trackedFileStat, 0, len(trackedSet))
-			for abs := range trackedSet {
-				if st, sErr := os.Stat(abs); sErr == nil {
-					tracked = append(tracked, trackedFileStat{
-						absPath: abs,
-						mtimeNs: st.ModTime().UnixNano(),
-						size:    st.Size(),
-					})
+		if cacheKey != "" && !hasQueryError && d.Cache != nil {
+			if collectTrackedPaths(string(root.Real()), trackedSet, 512) {
+				tracked := make([]trackedFileStat, 0, len(trackedSet))
+				for abs := range trackedSet {
+					if st, sErr := os.Stat(abs); sErr == nil {
+						tracked = append(tracked, trackedFileStat{
+							absPath: abs,
+							mtimeNs: st.ModTime().UnixNano(),
+							size:    st.Size(),
+						})
+					}
 				}
-			}
-			if len(tracked) > 0 {
-				d.Cache.Put(cacheKey, text, rawBytes, tracked)
+				if len(tracked) > 0 {
+					d.Cache.Put(cacheKey, text, rawBytes, tracked)
+				}
 			}
 		}
 		d.recordEvent(store.Event{
@@ -266,6 +272,33 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		})
 		return mcp.Payload{Text: text}
 	})
+}
+
+func collectTrackedPaths(root string, out map[string]struct{}, limit int) bool {
+	if limit <= 0 {
+		return false
+	}
+	pruned := ignore.Pruned(ignore.ProfileWalk)
+	count := 0
+	exceeded := false
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if p != root && d.IsDir() {
+			if _, skip := pruned[d.Name()]; skip {
+				return filepath.SkipDir
+			}
+		}
+		out[p] = struct{}{}
+		count++
+		if count > limit {
+			exceeded = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return !exceeded
 }
 
 func formatSearchResult(q search.Query, res search.Result) string {

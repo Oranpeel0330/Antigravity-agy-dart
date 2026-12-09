@@ -5,13 +5,14 @@
 
 ## Baseline Preconditions
 
-- Create a disposable temporary directory `TMP_DIR` per run and export:
+- Create a disposable temporary directory `TMP_DIR` per run and compile `<TMP_DIR>/agy-dart(.exe)` with `CGO_ENABLED=0 go build -ldflags="-s -w" -o <TMP_DIR>/agy-dart(.exe) ./cmd/agy-dart`.
+- Strip inherited `ANTIGRAVITY_*`, `AGY_DART_*`, `SIDECAR_*`, and `PORT` variables and export for every child process:
+  - `HOME=<TMP_DIR>/home`
+  - `USERPROFILE=<TMP_DIR>/home`
   - `AGY_DART_DB_PATH=<TMP_DIR>/context.db`
   - `AGY_DART_CONFIG_PATH=<TMP_DIR>/config.json`
-  - `AGY_DART_DISABLE_COMPILE_CACHE=1`
 - Seed `<TMP_DIR>/config.json` (`{"dbPath":"<TMP_DIR>/context.db"}`) and `<TMP_DIR>/fixture/` (`sample.js`, `sample.md`) so runs never share state or mutate repo files.
-- Confirm Node.js `>= 22.16.0` is active (`node -v`).
-- Call `ctx_doctor` on the spawned `context/server.js` instance and assert `dbPath` points inside `TMP_DIR`. If it points to `~/.agy-dart/context.db`, abort immediately.
+- Call `ctx_doctor` on the spawned `agy-dart mcp context` instance and assert `dbPath` points inside `TMP_DIR`. If it points to `~/.agy-dart/context.db`, abort immediately.
 
 ## Operating Conventions
 
@@ -39,7 +40,7 @@ Each feature file begins with an H1 and a short paragraph describing what the ca
 
 ## Features
 
-- [MCP Fast Server](./mcp-fast.md): `initialize`, `tools/list`, `batch_search`, `read_slices`, 0-byte stderr, and `<= 8,800 B` wire cap.
-- [MCP Context Server](./mcp-context.md): `initialize`, `tools/list`, `ctx_doctor`, `ctx_index`, `ctx_search`, DB isolation, 0-byte stderr, and `<= 8,800 B` wire cap.
-- [Lifecycle Hooks](./lifecycle-hooks.md): `pre-tool-use.mjs` and `stop.mjs` stdin/stdout JSON contracts, fail-open, and zero mid-turn prefix pollution.
-- [Invariants and Packaging](./invariants-and-packaging.md): `verify:pkg`, `brief:check`, `prefix:budget`, and `cache-audit`.
+- [MCP Fast Server](./mcp-fast.md): `initialize`, `tools/list`, `batch_search`, `read_slices`, `apply_edits`, `run_checks`, 0-byte stderr, and `<= 8,800 B` wire cap.
+- [MCP Context Server](./mcp-context.md): `initialize`, `tools/list`, `ctx_doctor`, `ctx_index`, `ctx_search`, `ctx_execute`, `ctx_stats`, `ctx_purge`, DB isolation, 0-byte stderr, and `<= 8,800 B` wire cap.
+- [Lifecycle Hooks](./lifecycle-hooks.md): `pre-tool-use` and `stop` stdin/stdout JSON contracts, compound/nested shell dump deny, `AGENTS.md` 0-SQLite allow, and zero mid-turn prefix pollution.
+- [Invariants, Sidecar, and Installer](./invariants-and-packaging.md): `gofmt`, `go vet`, `go test`, `audit prefix-budget`, `audit cache`, `sidecar` HTTP modes, and fake-HOME `install`/`doctor`/`uninstall`.
