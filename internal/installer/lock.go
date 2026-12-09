@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -88,12 +89,19 @@ func newUUIDv4() string {
 	return string(out[:])
 }
 
+func isDarwinSystemRootSymlink(cur, target string) bool {
+	if runtime.GOOS != "darwin" || cur == target {
+		return false
+	}
+	return cur == "/var" || cur == "/tmp" || cur == "/etc"
+}
+
 func guardNoSymlinkChain(p string) error {
 	cleaned := filepath.Clean(p)
 	for cur := cleaned; ; {
 		info, err := os.Lstat(cur)
 		if err == nil {
-			if info.Mode()&os.ModeSymlink != 0 {
+			if info.Mode()&os.ModeSymlink != 0 && !isDarwinSystemRootSymlink(cur, cleaned) {
 				return fmt.Errorf("refusing symlinked path: %s", cur)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {

@@ -1056,6 +1056,9 @@ func hasSymlinkComponent(p string) bool {
 			return true
 		}
 		if st.Mode()&os.ModeSymlink != 0 {
+			if runtime.GOOS == "darwin" && cur != clean && (cur == "/var" || cur == "/tmp" || cur == "/etc") {
+				continue
+			}
 			return true
 		}
 	}
