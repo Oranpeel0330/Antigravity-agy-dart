@@ -17,7 +17,11 @@ func scoreFocusWindow(title, procBase, hint string) int {
 	hintLower := strings.ToLower(strings.TrimSpace(hint))
 
 	hasAntigravityTitle := strings.Contains(titleLower, "antigravity")
-	if !isAllowedFocusProcess(procLower) && !hasAntigravityTitle {
+	if procLower != "" {
+		if !isAllowedFocusProcess(procLower) {
+			return 0
+		}
+	} else if !hasAntigravityTitle {
 		return 0
 	}
 	if hintLower != "" && hintLower != "antigravity" && !strings.Contains(titleLower, hintLower) {

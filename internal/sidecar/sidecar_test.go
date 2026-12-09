@@ -665,6 +665,9 @@ func TestScoreFocusWindow(t *testing.T) {
 	if sc := scoreFocusWindow("myproj - Google Chrome", "chrome.exe", "myproj"); sc != 0 {
 		t.Fatalf("expected chrome.exe to be rejected (score 0), got %d", sc)
 	}
+	if sc := scoreFocusWindow("myproj - Antigravity docs - Google Chrome", "chrome.exe", "myproj"); sc != 0 {
+		t.Fatalf("expected chrome.exe tab mentioning Antigravity to be rejected (score 0), got %d", sc)
+	}
 	agyScore := scoreFocusWindow("myproj - Antigravity", "antigravity.exe", "myproj")
 	elecScore := scoreFocusWindow("myproj - Antigravity", "electron.exe", "myproj")
 	if agyScore <= elecScore || elecScore <= 0 {

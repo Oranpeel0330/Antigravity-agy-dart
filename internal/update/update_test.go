@@ -307,3 +307,30 @@ func TestWindowsRenameAsideSwapBinary(t *testing.T) {
 		t.Fatalf("expected old binary renamed aside to %s.old, got %q err=%v", exePath, string(old), err)
 	}
 }
+
+func TestApplyRefusesNonSingleBinaryForGoExecutable(t *testing.T) {
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, "agy-dart.exe")
+	if err := os.WriteFile(exePath, []byte("go-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("legacy-node-tarball")
+	sum := sha256.Sum256(payload)
+	coord := NewCoordinator(
+		WithExecutablePath(exePath),
+		WithInstallDir(dir),
+		WithRequireSignature(false),
+		WithFetcher(func(context.Context, string, int64) ([]byte, error) {
+			return payload, nil
+		}),
+	)
+	err := coord.Apply(context.Background(), Release{
+		Version:      "2.0.0",
+		AssetURL:     "https://github.com/example/repo/releases/download/v2.0.0/node.tar.gz",
+		AssetSHA256:  hex.EncodeToString(sum[:]),
+		SingleBinary: false,
+	})
+	if !errors.Is(err, ErrNonSingleBinaryRelease) {
+		t.Fatalf("expected ErrNonSingleBinaryRelease, got %v", err)
+	}
+}

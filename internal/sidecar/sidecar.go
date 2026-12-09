@@ -96,10 +96,14 @@ func Main(ctx context.Context, stdio proc.Stdio, env config.Env, opts Options) i
 
 	hostClient := hostapi.New(hostapi.Options{})
 	wd := watchdog.New(buildWatchdogDeps(env, cfgProv, db, hostClient, opts))
-	upd := update.NewCoordinator(
+	updOpts := []update.Option{
 		update.WithCurrentVersion(buildinfo.Version),
 		update.WithStore(db),
-	)
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		updOpts = append(updOpts, update.WithExecutablePath(exe))
+	}
+	upd := update.NewCoordinator(updOpts...)
 	qOpts := []quota.Option{quota.WithEnv(os.Environ())}
 	if db != nil {
 		qOpts = append(qOpts, quota.WithCacheStore(&storeQuotaCache{db: db}))

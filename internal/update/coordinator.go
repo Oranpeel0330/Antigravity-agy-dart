@@ -34,9 +34,10 @@ var CNMirrorPrefixes = []string{
 }
 
 var (
-	ErrUpdateBusy    = errors.New("update: operation already in progress")
-	ErrNoUpdate      = errors.New("update: already at latest version")
-	ErrInvalidSource = errors.New("update: invalid update source")
+	ErrUpdateBusy             = errors.New("update: operation already in progress")
+	ErrNoUpdate               = errors.New("update: already at latest version")
+	ErrInvalidSource          = errors.New("update: invalid update source")
+	ErrNonSingleBinaryRelease = errors.New("update: refusing to overwrite single-binary installation with non-singleBinary release")
 )
 
 type Source string
@@ -317,6 +318,10 @@ func (c *Coordinator) doApply(ctx context.Context, release Release) error {
 	}
 	if dlErr != nil {
 		return dlErr
+	}
+
+	if c.executablePath != "" && !release.SingleBinary {
+		return ErrNonSingleBinaryRelease
 	}
 
 	if release.SingleBinary && !isGzipStream(payload) {
