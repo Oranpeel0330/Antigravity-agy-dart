@@ -12,6 +12,7 @@ var safeChildEnvAllowlist = map[string]bool{
 	"PATH":                    true,
 	"PATHEXT":                 true,
 	"COMSPEC":                 true,
+	"PSMODULEPATH":            true,
 	"SYSTEMROOT":              true,
 	"SYSTEMDRIVE":             true,
 	"WINDIR":                  true,

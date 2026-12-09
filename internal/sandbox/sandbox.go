@@ -465,6 +465,17 @@ func buildPowerShellInlineSpec(code string, args []string, workdir string, child
 	spec.Env = mergeEnv(childEnv, psVars)
 	spec.Dir = workdir
 	spec.Stdin = stdin
+	if stdin != nil {
+		filtered := make([]string, 0, len(spec.Args))
+		for i := 0; i < len(spec.Args); i++ {
+			if spec.Args[i] == "-InputFormat" && i+1 < len(spec.Args) {
+				i++
+				continue
+			}
+			filtered = append(filtered, spec.Args[i])
+		}
+		spec.Args = filtered
+	}
 	spec.Capture = capture
 	spec.Timeout = timeout
 	return spec, cleanup, nil
@@ -509,16 +520,21 @@ func invokePowerShellFileSpec(targetPath string, args []string, workdir string, 
 		clearTargets = append(clearTargets, "Env:"+key)
 		psArgItems[i] = "$env:" + key
 	}
-	const prelude = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;"
+	const prelude = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; $OutputEncoding = [System.Text.Encoding]::UTF8;"
 	wrapper := fmt.Sprintf(
 		"%s $__agyFile = $env:__AGY_PS_FILE; $__agyArgs = @(%s); Remove-Item %s -ErrorAction SilentlyContinue; $global:LASTEXITCODE = $null; & $__agyFile @__agyArgs; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if (-not $?) { exit 1 }",
 		prelude,
 		strings.Join(psArgItems, ", "),
 		strings.Join(clearTargets, ", "),
 	)
+	psArgs := []string{"-NoProfile", "-NonInteractive"}
+	if stdin == nil {
+		psArgs = append(psArgs, "-InputFormat", "None")
+	}
+	psArgs = append(psArgs, "-ExecutionPolicy", "Bypass", "-Command", wrapper)
 	return proc.Spec{
 		Path:    psBin,
-		Args:    []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapper},
+		Args:    psArgs,
 		Dir:     workdir,
 		Env:     mergeEnv(childEnv, psVars),
 		Stdin:   stdin,

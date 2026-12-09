@@ -213,7 +213,7 @@ func Go(l *diag.Log, fn func()) {
 	}()
 }
 
-const psUTF8Prelude = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;"
+const psUTF8Prelude = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; $OutputEncoding = [System.Text.Encoding]::UTF8;"
 
 var leadingPsParamRe = regexp.MustCompile(`(?is)^\s*(?:<#[\s\S]*?#>|\s|#[^\r\n]*)*param\s*\(`)
 
@@ -290,7 +290,7 @@ func StagePowerShellScript(code string, args []string, scratchDir string) (Spec,
 
 	return Spec{
 		Path: psBin,
-		Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", wrapper},
+		Args: []string{"-NoProfile", "-NonInteractive", "-InputFormat", "None", "-ExecutionPolicy", "Bypass", "-Command", wrapper},
 		Env:  env,
 	}, cleanup, nil
 }
