@@ -5,6 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 
 import { resetConfigCache } from "../context/lib/config.js";
 import {
@@ -13,7 +14,8 @@ import {
   createStandaloneServer,
   createUpdatedRestartScheduler,
   ensurePopoutCompanionServer,
-  isPluginUpdateBusy
+  isPluginUpdateBusy,
+  shouldAutoExitStandaloneOnUpdate
 } from "../sidecars/dashboard/server.mjs";
 import {
   ISLAND_WIN_X64_ASSET_NAME,
@@ -364,4 +366,54 @@ test("v1.21.14-w2-2: createStandaloneServer and ensurePopoutCompanionServer wire
   fakeKeepalives.clear();
   timers.shift().fn();
   assert.deepEqual(shutdownCodes, [0]);
+});
+
+test("v1.21.14-w2-3: standalone auto-exit guards unsupervised CLI runs and formatVersionError maps noVerifiedAsset in EN/ZH", () => {
+  // 1. Only host-supervised standalone fallback (all 3 Antigravity sidecar env vars, non-popout) should auto-exit on update
+  assert.equal(shouldAutoExitStandaloneOnUpdate({}), false);
+  assert.equal(shouldAutoExitStandaloneOnUpdate({ ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:42100" }), false);
+  assert.equal(
+    shouldAutoExitStandaloneOnUpdate({
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:42100",
+      ANTIGRAVITY_CSRF_TOKEN: "tok",
+      ANTIGRAVITY_SIDECAR_WEB_PORT: "   "
+    }),
+    false
+  );
+  const supervisedEnv = {
+    ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:42100",
+    ANTIGRAVITY_CSRF_TOKEN: "tok",
+    ANTIGRAVITY_SIDECAR_WEB_PORT: "42101"
+  };
+  assert.equal(shouldAutoExitStandaloneOnUpdate(supervisedEnv), true);
+  assert.equal(shouldAutoExitStandaloneOnUpdate(supervisedEnv, { wantsPopout: true }), false);
+
+  // 2. i18n EN/ZH parity + formatVersionError runtime mapping for noVerifiedAsset
+  const uiDir = path.resolve(import.meta.dirname, "../sidecars/dashboard/ui");
+  const i18nSrc = fs.readFileSync(path.join(uiDir, "i18n.js"), "utf8");
+  const appSrc = fs.readFileSync(path.join(uiDir, "app.js"), "utf8");
+  const i18n = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
+
+  assert.deepEqual(Object.keys(i18n.en).sort(), Object.keys(i18n.zh).sort(), "EN/ZH i18n key sets must stay aligned");
+  assert.equal(typeof i18n.en.versionErrNoVerifiedAsset, "string");
+  assert.equal(typeof i18n.zh.versionErrNoVerifiedAsset, "string");
+  assert.notEqual(i18n.en.versionErrNoVerifiedAsset, i18n.en.versionErrInstall);
+  assert.notEqual(i18n.zh.versionErrNoVerifiedAsset, i18n.zh.versionErrInstall);
+
+  const fnMatch = appSrc.match(/function formatVersionError\(payload,\s*isUpdate\)\s*\{[\s\S]*?\n\s{4}\}/);
+  assert.ok(fnMatch, "formatVersionError must exist in sidecars/dashboard/ui/app.js");
+
+  for (const lang of ["en", "zh"]) {
+    const dict = i18n[lang];
+    const formatVersionError = vm.runInNewContext(
+      `${fnMatch[0]}\n;formatVersionError;`,
+      {
+        t: (key) => dict[key] || key,
+        formatVersionRateLimit: () => dict.versionErrRateLimit
+      }
+    );
+    const rendered = formatVersionError({ reason: "noVerifiedAsset" }, true);
+    assert.equal(rendered, dict.versionErrNoVerifiedAsset);
+    assert.notEqual(rendered, dict.versionErrInstall);
+  }
 });

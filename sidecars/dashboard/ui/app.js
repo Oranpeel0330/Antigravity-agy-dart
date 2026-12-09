@@ -11208,6 +11208,7 @@
         redirect: 'versionErrRedirect',
         size: 'versionErrSize',
         integrity: 'versionErrIntegrity',
+        noVerifiedAsset: 'versionErrNoVerifiedAsset',
         archive: 'versionErrArchive',
         version: 'versionErrArchive',
         incomplete: 'versionErrArchive',

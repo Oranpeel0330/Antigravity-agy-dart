@@ -7089,6 +7089,18 @@ export function createStandaloneServer({
   return srv;
 }
 
+export function shouldAutoExitStandaloneOnUpdate(env = process.env, { wantsPopout = false } = {}) {
+  if (wantsPopout) return false;
+  return Boolean(
+    typeof env?.ANTIGRAVITY_LS_ADDRESS === "string" &&
+      env.ANTIGRAVITY_LS_ADDRESS.trim() &&
+      typeof env?.ANTIGRAVITY_CSRF_TOKEN === "string" &&
+      env.ANTIGRAVITY_CSRF_TOKEN.trim() &&
+      typeof env?.ANTIGRAVITY_SIDECAR_WEB_PORT === "string" &&
+      env.ANTIGRAVITY_SIDECAR_WEB_PORT.trim()
+  );
+}
+
 export function createUpdatedRestartScheduler({
   isShuttingDown = () => false,
   getMonitor = () => _watchdogMonitor,
@@ -7515,7 +7527,9 @@ if (isDirectRun) {
     });
     const server = createStandaloneServer({
       safetyRemotePollMs: 30_000,
-      onUpdated: scheduleStandaloneUpdatedRestart,
+      onUpdated: shouldAutoExitStandaloneOnUpdate(process.env, { wantsPopout })
+        ? scheduleStandaloneUpdatedRestart
+        : null,
       watchdogOptions: {
         keepaliveSendFn: ({ conversationId, message }) => sendSidecarKeepaliveMessage(conversationId, message)
       }
