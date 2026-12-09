@@ -4,10 +4,19 @@
  *  2. Lightweight configurable credential & secret redaction before indexing/return
  *  3. Sensitive credential file path detector for optional PreToolUse / ctx_index reminders
  */
-import dns from "node:dns";
-import net from "node:net";
 import path from "node:path";
-import { getEffectiveConfig } from "./config.js";
+import { getEffectiveConfig, getFastSecurityFlags } from "./config.js";
+
+let netModulePromise = null;
+let dnsModulePromise = null;
+function loadNetModule() {
+  netModulePromise ??= import("node:net");
+  return netModulePromise;
+}
+function loadDnsModule() {
+  dnsModulePromise ??= import("node:dns");
+  return dnsModulePromise;
+}
 
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
@@ -235,7 +244,8 @@ export async function validateFetchTarget(urlStr, options = {}) {
     typeof options.allowPrivate === "boolean"
       ? options.allowPrivate
       : Boolean(getEffectiveConfig().allowPrivateUrls);
-  const lookupFn = options.lookupFn || dns.promises.lookup;
+  const { default: net } = await loadNetModule();
+  const lookupFn = options.lookupFn || (await loadDnsModule()).default.promises.lookup;
 
   let parsed;
   try {
@@ -416,7 +426,7 @@ export function sanitizeUrlForDisplay(urlStr) {
 
 /** Check whether secret redaction is active (enabled by default; disable via config/env) */
 export function isSecretRedactionEnabled() {
-  return getEffectiveConfig().secretRedaction !== false;
+  return getFastSecurityFlags().secretRedaction !== false;
 }
 
 const PLACEHOLDER_VALUE_RE =
@@ -528,6 +538,11 @@ for (const rule of SECRET_PATTERNS) {
   }
 }
 
+// Necessary-condition pre-check covering every built-in SECRET_PATTERNS rule (case-insensitive).
+// If this fails, zero built-in rules can match, skipping all 16 replace passes in a single scan.
+const ANY_BUILTIN_SECRET_HINT_RE =
+  /-----BEGIN |sk-|_live_|gh[pousr]_|github_pat_|AIza|A[KS]IA|xox[baprs]-|hf_|npm_|pypi-|Bearer\s|eyJ|:\/\/|(?:api_?key|secret_?key|access_?key|auth_?token|private_?key|client_?secret|db_?password|api_?secret|signing_?secret|access_?token|refresh_?token)/i;
+
 // WeakMap cache for caller-supplied extraPatterns (always cloned so caller RegExp is never mutated)
 const EXTRA_GLOBAL_RE_CACHE = new WeakMap();
 
@@ -576,12 +591,19 @@ export function redactSecrets(text, options = {}) {
     });
   };
 
-  for (const rule of SECRET_PATTERNS) {
-    if (!rule || !(rule.re instanceof RegExp)) continue;
-    applyRule(rule, rule.re);
+  const hasExtra = Array.isArray(opts.extraPatterns) && opts.extraPatterns.length > 0;
+  if (text.length < 11 || !ANY_BUILTIN_SECRET_HINT_RE.test(text)) {
+    if (!hasExtra) {
+      return { text, redactedCount: 0, matchedKinds: [] };
+    }
+  } else {
+    for (const rule of SECRET_PATTERNS) {
+      if (!rule || !(rule.re instanceof RegExp)) continue;
+      applyRule(rule, rule.re);
+    }
   }
 
-  if (Array.isArray(opts.extraPatterns) && opts.extraPatterns.length > 0) {
+  if (hasExtra) {
     for (const rule of opts.extraPatterns) {
       if (!rule || !(rule.re instanceof RegExp)) continue;
       applyRule(rule, getCachedExtraGlobalRegExp(rule.re));
@@ -597,7 +619,7 @@ export function redactSecrets(text, options = {}) {
 
 /** Optional sensitive-file guard mode for PreToolUse: "off" (default) | "warn" | "deny" */
 export function getSensitiveFileGuardMode() {
-  return getEffectiveConfig().sensitiveFileGuard || "off";
+  return getFastSecurityFlags().sensitiveFileGuard || "off";
 }
 
 const SAFE_DOTENV_SUFFIXES = [".example", ".sample", ".template", ".schema", ".dist", ".defaults"];

@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { getEffectiveConfig } from "../config.js";
 import { truncateUtf8Safe } from "../stable-json.js";
+import { CTRL_CHAR_RE, PORTER_QUERY_TOK_RE, SHORT_CJK_EXACT_RE, TRI_QUERY_TOK_RE } from "./fts-text.js";
 
 export const MAX_CHUNK_BYTES = 4096;
 export const SNIPPET_MAX_BYTES = 800;
@@ -88,35 +89,27 @@ export function getDefaultDbPath() {
   return path.join(dir, "context.db");
 }
 
-/** Sanitize an input query string for safe FTS5 queries */
 export function sanitizeFtsQuery(query) {
   if (!query || typeof query !== "string") return "";
-  const cleaned = query.trim().replace(/[\x00-\x1f]/g, " ");
-  const tokens = cleaned.match(/[a-zA-Z0-9_\u0080-\uffff]+/g);
+  const cleaned = query.trim().replace(CTRL_CHAR_RE, " ");
+  const tokens = cleaned.match(PORTER_QUERY_TOK_RE);
   if (!tokens || tokens.length === 0) return "";
   return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(" ");
 }
 
-/** Sanitize query specifically for trigram index (must have at least 3 characters) */
 export function sanitizeTrigramQuery(query) {
   if (!query || typeof query !== "string") return "";
-  const tokens = query.match(/[a-zA-Z0-9_\u0080-\uffff]{3,}/g);
+  const tokens = query.match(TRI_QUERY_TOK_RE);
   if (!tokens || tokens.length === 0) return "";
   return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(" ");
 }
 
-const SHORT_CJK_EXACT_RE = /^[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]{2}$/;
 const SHORT_CJK_EXTRACT_RE =
   /[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]+/g;
 
-/**
- * Extract normalized lowercase substring terms when a query contains at least one
- * 2-character CJK/Kana/Hangul token (which FTS5 trigram skips at <3 chars and
- * unicode61 misses inside unspaced CJK sentences). Returns [] otherwise.
- */
 export function extractShortCjkQueryTerms(query) {
   if (!query || typeof query !== "string") return [];
-  const cleaned = query.trim().replace(/[\x00-\x1f]/g, " ");
+  const cleaned = query.trim().replace(CTRL_CHAR_RE, " ");
   if (!cleaned) return [];
   const rawTokens = cleaned.match(SHORT_CJK_EXTRACT_RE);
   if (!rawTokens || rawTokens.length === 0) return [];

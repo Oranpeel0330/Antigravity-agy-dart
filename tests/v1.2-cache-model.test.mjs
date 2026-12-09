@@ -775,9 +775,17 @@ test("P0-2.6: Live PreInvocation hook, Sidecar dashboard (/api/cache-diag + inde
         new vm.Script(m[1]);
       }
     } finally {
-      serverProc.kill("SIGTERM");
+      await new Promise((resolve) => {
+        if (serverProc.exitCode !== null || serverProc.signalCode !== null) return resolve();
+        const t = setTimeout(resolve, 2000);
+        serverProc.once("close", () => {
+          clearTimeout(t);
+          resolve();
+        });
+        serverProc.kill("SIGTERM");
+      });
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 80 });
   }
 });

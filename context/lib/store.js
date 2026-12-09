@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -22,8 +23,7 @@ import {
   sanitizeTrigramQuery,
   truncateUtf8Bytes
 } from "./store/schema.js";
-import { FtsMethods } from "./store/fts.js";
-import { CheckpointMethods } from "./store/checkpoints.js";
+import { AccessTouchQueue } from "./store/access-touch-queue.js";
 import { ReadMethods } from "./store/reads.js";
 import {
   CACHE_AUDIT_PASSED_META_KEY,
@@ -86,6 +86,8 @@ export {
   truncateUtf8Bytes
 };
 
+const require = createRequire(import.meta.url);
+
 function attachPrototypeMethods(TargetClass, ...MixinClasses) {
   for (const Mixin of MixinClasses) {
     for (const key of Object.getOwnPropertyNames(Mixin.prototype)) {
@@ -95,6 +97,61 @@ function attachPrototypeMethods(TargetClass, ...MixinClasses) {
     }
   }
 }
+
+function attachLazyPrototypeMethods(TargetClass, methodNames, loadMixin) {
+  let loaded = false;
+  const ensureLoaded = () => {
+    if (loaded) return;
+    attachPrototypeMethods(TargetClass, loadMixin());
+    loaded = true;
+  };
+  for (const name of methodNames) {
+    Object.defineProperty(TargetClass.prototype, name, {
+      configurable: true,
+      writable: true,
+      value: function lazyStoreMethod(...args) {
+        ensureLoaded();
+        return TargetClass.prototype[name].apply(this, args);
+      }
+    });
+  }
+}
+
+const FTS_METHOD_NAMES = [
+  "adoptLegacyWorkspaceData",
+  "_splitOversizedLine",
+  "_isMarkdownContent",
+  "chunkContentDetailed",
+  "chunkContent",
+  "indexContent",
+  "indexDocuments",
+  "_getFtsMirror",
+  "_resolveSessionFamilyCached",
+  "_normalizeSearchArgs",
+  "search",
+  "_searchSql",
+  "recordEvent",
+  "_resolveValidClaimOwner",
+  "claimExecutionReceipts",
+  "claimFastToolEvent",
+  "claimFastToolClaims",
+  "getResumeState",
+  "getEventBySeq",
+  "getSourceChunks",
+  "getChunkWindow"
+];
+
+const CHECKPOINT_METHOD_NAMES = [
+  "recordModifiedFiles",
+  "recordVerificationResult",
+  "getSessionCheckpoint",
+  "hasNonDefaultCheckpoints",
+  "getRepoCache",
+  "setRepoCache",
+  "getOutlineCache",
+  "setOutlineCache",
+  "deleteOutlineCache"
+];
 
 export class ContextModeStore {
   constructor(optionsOrDbPath) {
@@ -128,8 +185,75 @@ export class ContextModeStore {
           : 0;
     this._hookBusyAborted = false;
     this._writeTxDepth = 0;
+    this._txFlushedTouches = null;
     this.db = null;
     this.sourceCounter = 0;
+    this._stmtCache = new Map();
+    this._localWriteGen = 0;
+    this._ftsMirror = null;
+    this._sessionFamilyCache = null;
+    this._accessTouchQueue = new AccessTouchQueue(this);
+  }
+
+  isOpen() {
+    return Boolean(this.db);
+  }
+
+  isHealthy() {
+    return !this._hookBusyAborted;
+  }
+
+  isInTransaction() {
+    return this._writeTxDepth > 0 || this.db?.isTransaction === true;
+  }
+
+  _hasTrackedWriteTx() {
+    return this._txFlushedTouches !== null;
+  }
+
+  _recordTxFlushedTouches(batch) {
+    if (batch && this._txFlushedTouches) this._txFlushedTouches.push(batch);
+  }
+
+  _txFlushedTouchCount() {
+    if (!this._txFlushedTouches) return 0;
+    let total = 0;
+    for (let i = 0; i < this._txFlushedTouches.length; i++) {
+      total += this._txFlushedTouches[i].length;
+    }
+    return total;
+  }
+
+  _touchSource(sourceId, ts) {
+    this._accessTouchQueue.touch(sourceId, ts);
+  }
+
+  noteNonFtsWrite(tcBefore, tcAfter) {
+    this._ftsMirror?.noteNonFtsWrite(tcBefore, tcAfter);
+  }
+
+  /** Per-connection prepared statement cache (cleared on close) */
+  _stmt(sql) {
+    if (!this.db) this.open();
+    let stmt = this._stmtCache.get(sql);
+    if (!stmt) {
+      if (this._stmtCache.size >= 256) {
+        this._stmtCache.clear();
+      }
+      stmt = this.db.prepare(sql);
+      this._stmtCache.set(sql, stmt);
+    }
+    return stmt;
+  }
+
+  _bumpLocalWriteGen() {
+    this._localWriteGen = (this._localWriteGen + 1) | 0;
+  }
+
+  _flushAccessTouches() {
+    if (this._accessTouchQueue && this._accessTouchQueue.hasPending()) {
+      this._accessTouchQueue.flush();
+    }
   }
 
   /** Open or initialize SQLite database */
@@ -148,6 +272,7 @@ export class ContextModeStore {
     try {
       this.initSchema();
     } catch (err) {
+      this._stmtCache.clear();
       try {
         this.db.close();
       } catch {}
@@ -166,6 +291,17 @@ export class ContextModeStore {
   }
 
   close() {
+    if (this.db) {
+      this._flushAccessTouches();
+    }
+    if (this._accessTouchQueue) {
+      this._accessTouchQueue.cancel();
+    }
+    if (this._stmtCache) {
+      this._stmtCache.clear();
+    }
+    this._ftsMirror = null;
+    this._sessionFamilyCache = null;
     if (this.db) {
       try {
         this.db.close();
@@ -227,6 +363,7 @@ export class ContextModeStore {
   _withWriteTx(fn, maxAttempts = null) {
     if (this._writeTxDepth > 0 || this.db?.isTransaction === true) {
       const sp = `sp_agy_${this._writeTxDepth + 1}`;
+      const touchMark = this._txFlushedTouches ? this._txFlushedTouches.length : -1;
       this.db.exec(`SAVEPOINT ${sp}`);
       this._writeTxDepth += 1;
       try {
@@ -234,6 +371,9 @@ export class ContextModeStore {
         this.db.exec(`RELEASE SAVEPOINT ${sp}`);
         return res;
       } catch (err) {
+        if (touchMark >= 0 && this._txFlushedTouches) {
+          this._txFlushedTouches.length = touchMark;
+        }
         try {
           this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
           this.db.exec(`RELEASE SAVEPOINT ${sp}`);
@@ -246,9 +386,20 @@ export class ContextModeStore {
     return this._withBusyRetry(() => {
       this.db.exec("BEGIN IMMEDIATE");
       this._writeTxDepth += 1;
+      this._txFlushedTouches = [];
       try {
+        if (this._accessTouchQueue && this._accessTouchQueue.hasPending()) {
+          this._recordTxFlushedTouches(this._accessTouchQueue.flushInTx());
+        }
         const res = fn();
         this.db.exec("COMMIT");
+        const batches = this._txFlushedTouches;
+        this._txFlushedTouches = null;
+        if (batches && this._accessTouchQueue) {
+          for (let i = 0; i < batches.length; i++) {
+            this._accessTouchQueue.confirmFlushed(batches[i]);
+          }
+        }
         return res;
       } catch (err) {
         try {
@@ -256,6 +407,7 @@ export class ContextModeStore {
         } catch {}
         throw err;
       } finally {
+        this._txFlushedTouches = null;
         this._writeTxDepth -= 1;
       }
     }, maxAttempts);
@@ -265,8 +417,8 @@ export class ContextModeStore {
 attachPrototypeMethods(
   ContextModeStore,
   SchemaMethods,
-  FtsMethods,
-  CheckpointMethods,
   ReadMethods,
   SettingsMaintenanceMethods
 );
+attachLazyPrototypeMethods(ContextModeStore, FTS_METHOD_NAMES, () => require("./store/fts.js").FtsMethods);
+attachLazyPrototypeMethods(ContextModeStore, CHECKPOINT_METHOD_NAMES, () => require("./store/checkpoints.js").CheckpointMethods);

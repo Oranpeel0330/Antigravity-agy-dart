@@ -761,15 +761,7 @@ export function getConfigSnapshot(options = {}) {
   pick("criticalTokens", parsePositiveNumber(env?.AGY_DART_CRITICAL_TOKENS), parsePositiveNumber(cfg.criticalTokens));
 
   // 6. Security controls
-  let redactionEnv;
-  if (parseEnvBool(env?.AGY_DART_DISABLE_SECRET_REDACTION) === true) {
-    redactionEnv = false;
-  } else {
-    redactionEnv =
-      parseEnvBool(env?.AGY_DART_SECRET_REDACTION) ??
-      parseDisableEnvFlag(env?.AGY_DART_DISABLE_SECRET_REDACTION);
-  }
-  pick("secretRedaction", redactionEnv, cfgBool("secretRedaction"));
+  pick("secretRedaction", resolveSecretRedactionEnv(env), cfgBool("secretRedaction"));
   pick(
     "sensitiveFileGuard",
     parseGuardMode(env?.AGY_DART_SENSITIVE_FILE_GUARD),
@@ -1113,6 +1105,40 @@ export function getConfigSnapshot(options = {}) {
 
 export function getEffectiveConfig(options = {}) {
   return getConfigSnapshot(options).values;
+}
+
+function resolveSecretRedactionEnv(env) {
+  if (parseEnvBool(env?.AGY_DART_DISABLE_SECRET_REDACTION) === true) return false;
+  return (
+    parseEnvBool(env?.AGY_DART_SECRET_REDACTION) ??
+    parseDisableEnvFlag(env?.AGY_DART_DISABLE_SECRET_REDACTION)
+  );
+}
+
+export function getFastSecurityFlags(env = process.env) {
+  const configPath = getConfigPath(env);
+  if (
+    activeScopedSnapshot &&
+    activeScopedSnapshot.env === env &&
+    (!activeScopedSnapshot.configPath || activeScopedSnapshot.configPath === configPath)
+  ) {
+    const snap = activeScopedSnapshot.snapshot || getConfigSnapshot({ env, configPath });
+    const v = snap.values;
+    return { secretRedaction: v.secretRedaction, sensitiveFileGuard: v.sensitiveFileGuard };
+  }
+  const cfg = loadConfigFile(configPath).data || {};
+  const redactionEnv = resolveSecretRedactionEnv(env);
+  const secretRedaction =
+    redactionEnv !== undefined
+      ? redactionEnv
+      : typeof cfg.secretRedaction === "boolean"
+        ? cfg.secretRedaction
+        : CONFIG_DEFAULTS.secretRedaction;
+  const sensitiveFileGuard =
+    parseGuardMode(env?.AGY_DART_SENSITIVE_FILE_GUARD) ??
+    parseGuardMode(cfg.sensitiveFileGuard) ??
+    CONFIG_DEFAULTS.sensitiveFileGuard;
+  return { secretRedaction, sensitiveFileGuard };
 }
 
 export function formatEffectiveConfigLines(snapshot = getConfigSnapshot(), extra = {}) {

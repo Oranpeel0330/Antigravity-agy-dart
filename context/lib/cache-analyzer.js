@@ -58,6 +58,15 @@ import {
   TTL_SAMPLE_MAX_SEC,
   TTL_WARM_SAMPLE_MIN_SEC
 } from "./cache/usage-normalizer.js";
+import {
+  analyzeWithPrefixLedger,
+  assertMatchesFullReplay,
+  isIncrementalAnalyzerDisabled,
+  isIncrementalAuditEnabled,
+  JournaledMap,
+  JournaledSet,
+  NowProbe
+} from "./cache/prefix-ledger.js";
 
 import {
   DEFAULT_CACHE_TTL_SEC,
@@ -1433,6 +1442,31 @@ const BG_TASK_SENDER_RE = /\bsender=([^\s\]]+\/task-[^\s\]]+)/i;
 const REAL_CODE_ERROR_TEXT_RE =
   /(?:Encountered error in step execution|Atomic edit aborted|Partial edit applied|Tool error \(|Verify \[FAIL|## \[FAIL|## \[ERROR|(?:^|\n)\s*(?:AssertionError|TypeError|SyntaxError|ReferenceError|RangeError|ImportError|ModuleNotFoundError|ValueError|NameError|AttributeError|KeyError|IndexError|FileNotFoundError|RuntimeError|IndentationError|ZeroDivisionError|ZodError|ValidationError|CompileError|ParseError|✖\s+(?!0\s+problems?\b)|✘\s*\[ERROR\]|not ok\s+\d+|FAIL(?:ED)?\s+\S|E\s+assert\b|Assertion\s+failed\b|Traceback \(most recent call last\):|FATAL ERROR:|Compilation failed\b|Build failed\b|Transform failed\b|error(?:\[E\d{4}\]|\s+(?:TS|CS)\d{4})\s*:|Syntax error\b|ℹ\s+fail\s+[1-9]\d*\b)|(?:^|\n)\s*[^\n]+?(?:\(\d+,\d+\)|:\d+(?::\d+)?)\s*[-:]\s*error(?:\s+[A-Z]+\d+)?\s*:|(?:^|\n)\s*Error:\s+(?!.*(?:timed?\s*out\b|deadline\s+exceeded\b|超时)))/m;
 
+// Cheap necessary conditions, tried first so clean output never reaches the costly patterns they guard.
+// REAL_CODE_ERROR_TEXT_RE: each alternative contains one of these case-sensitive seeds; its lower-case
+// "error" forms follow "Encountered ", "Tool " or "Syntax ", lead a line, or follow "-" or ":".
+const REAL_CODE_ERROR_SEED_RE =
+  /Error|ERROR|FAIL|failed|Atomic edit aborted|Partial edit applied|not ok|assert|Traceback|[\u2716\u2718\u2139]|(?<=(?:^|[-:dlx\n\r\u2028\u2029])\s*)error/;
+const FAILED_WORD_RE = /failed/i;
+const FAILURE_LINE_SEED_RE = /Error|FAIL|not ok|\u2716/;
+
+/** Whether a line starting with this code unit can be one stripHarnessMetaLinesForErrorScan drops. */
+function canLeadHarnessMetaLine(code) {
+  switch (code | 0x20) {
+    case 0x61: // a
+    case 0x63: // c
+    case 0x65: // e
+    case 0x68: // h
+    case 0x6c: // l
+    case 0x6e: // n
+    case 0x73: // s
+    case 0x74: // t
+      return true;
+    default:
+      return code === 0x5b; // [
+  }
+}
+
 const SPECIFIC_ERROR_KIND_RE =
   /\b(ModuleNotFoundError|ImportError|SyntaxError|IndentationError|NameError|AttributeError|TypeError|ValueError|KeyError|IndexError|ReferenceError|RangeError|AssertionError|FileNotFoundError|PermissionError|ZeroDivisionError|RuntimeError|ZodError|ValidationError|TS\d{4}|error\[E\d{4}\])\b/i;
 
@@ -2086,29 +2120,61 @@ function evaluateRunChecksResult(text, activeCandidateFiles = null) {
 
 function stripHarnessMetaLinesForErrorScan(rawText) {
   if (!rawText || typeof rawText !== "string") return "";
-  const lines = rawText
-    .replace(/\x1b\[[0-9;]*m/g, "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .split("\n");
-  const kept = [];
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed) continue;
-    if (/^(?:Created At|Completed At|Task|Status|Task Description):\s+/i.test(trimmed)) continue;
-    if (/^\[Message\]\s+(?:timestamp|sender|priority|content)=/i.test(trimmed)) continue;
-    if (/^A pre-tool hook changed the arguments of this tool call before it ran\b/i.test(trimmed)) continue;
-    if (/^(?:The tool's output was truncated|Here is a preview with the middle of the output truncated)/i.test(trimmed)) {
-      continue;
+  let clean = rawText;
+  if (clean.indexOf("\x1b") !== -1) clean = clean.replace(/\x1b\[[0-9;]*m/g, "");
+  if (clean.indexOf("\r") !== -1) clean = clean.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const len = clean.length;
+  // Single-pass indexOf('\n') scan: only allocate kept[] if at least one line is dropped.
+  let pos = 0;
+  let kept = null;
+  let lastKeptEnd = 0;
+  while (pos <= len) {
+    let nl = clean.indexOf("\n", pos);
+    const lineEnd = nl === -1 ? len : nl;
+    let firstNs = pos;
+    while (firstNs < lineEnd) {
+      const c = clean.charCodeAt(firstNs);
+      if (c === 32 || (c >= 9 && c <= 13)) firstNs++;
+      else if (c >= 128 && /\s/.test(clean[firstNs])) firstNs++;
+      else break;
     }
-    if (/^(?:Command\s+)?exited with code\s+\d+\.?$/i.test(trimmed)) continue;
-    if (/^(?:Command output|Log output):\s*$/i.test(trimmed)) continue;
-    if (/^No output from the command\.?$/i.test(trimmed)) continue;
-    if (/^Log:\s+(?:file:\/\/\/?\S.*|\[[^\]]+\]\(file:\/\/[^)]+\)|(?:[a-zA-Z]:[\\/]|\/)[^\n]*\.(?:log|txt))$/i.test(trimmed)) {
-      continue;
+    let drop = firstNs === lineEnd;
+    if (!drop && canLeadHarnessMetaLine(clean.charCodeAt(firstNs))) {
+      let lastNs = lineEnd;
+      while (lastNs > firstNs) {
+        const c = clean.charCodeAt(lastNs - 1);
+        if (c === 32 || (c >= 9 && c <= 13)) lastNs--;
+        else if (c >= 128 && /\s/.test(clean[lastNs - 1])) lastNs--;
+        else break;
+      }
+      const trimmed = clean.slice(firstNs, lastNs);
+      if (
+        /^(?:Created At|Completed At|Task|Status|Task Description):\s+/i.test(trimmed) ||
+        /^\[Message\]\s+(?:timestamp|sender|priority|content)=/i.test(trimmed) ||
+        /^A pre-tool hook changed the arguments of this tool call before it ran\b/i.test(trimmed) ||
+        /^(?:The tool's output was truncated|Here is a preview with the middle of the output truncated)/i.test(trimmed) ||
+        /^(?:Command\s+)?exited with code\s+\d+\.?$/i.test(trimmed) ||
+        /^(?:Command output|Log output):\s*$/i.test(trimmed) ||
+        /^No output from the command\.?$/i.test(trimmed) ||
+        /^Log:\s+(?:file:\/\/\/?\S.*|\[[^\]]+\]\(file:\/\/[^)]+\)|(?:[a-zA-Z]:[\\/]|\/)[^\n]*\.(?:log|txt))$/i.test(trimmed)
+      ) {
+        drop = true;
+      }
     }
-    kept.push(rawLine);
+    if (drop) {
+      if (kept === null) {
+        kept = [];
+        if (lastKeptEnd > 0) kept.push(clean.slice(0, lastKeptEnd));
+      }
+    } else if (kept !== null) {
+      kept.push(clean.slice(pos, lineEnd));
+    } else {
+      lastKeptEnd = lineEnd;
+    }
+    if (nl === -1) break;
+    pos = nl + 1;
   }
+  if (kept === null) return clean.trim();
   return kept.join("\n").trim();
 }
 
@@ -2161,8 +2227,8 @@ function splitTrustedHarnessMetadataAndBody(rawText, hasOutputSection, headerPar
 
 function hasRealCodeErrorInCleanedText(cleaned) {
   if (!cleaned) return false;
-  if (REAL_CODE_ERROR_TEXT_RE.test(cleaned)) return true;
-  if (/\b([1-9]\d*)\s+failed\b/i.test(cleaned)) return true;
+  if (REAL_CODE_ERROR_SEED_RE.test(cleaned) && REAL_CODE_ERROR_TEXT_RE.test(cleaned)) return true;
+  if (FAILED_WORD_RE.test(cleaned) && /\b([1-9]\d*)\s+failed\b/i.test(cleaned)) return true;
   return false;
 }
 
@@ -2477,12 +2543,14 @@ function isStepFailureResult(step, bareTool = "", scanCtx = null, precomputed = 
     return true;
   }
   if (
+    FAILURE_LINE_SEED_RE.test(text) &&
     /(?:^|\n)\s*(?:AssertionError|TypeError|SyntaxError|ReferenceError|ImportError|ModuleNotFoundError|ValueError|NameError|AttributeError|KeyError|IndexError|FileNotFoundError|RuntimeError|IndentationError|ZeroDivisionError|ZodError|✖\s+|not ok\s+\d+|FAIL\s+\S)/m.test(
       text
     )
   ) {
     return true;
   }
+  if (!FAILED_WORD_RE.test(text)) return false;
   const failCountMatch = text.match(/\b(\d+)\s+failed\b/i);
   if (failCountMatch && Number(failCountMatch[1]) > 0) {
     return true;
@@ -3062,6 +3130,29 @@ function createRawCompositionBuckets() {
   };
 }
 
+function cloneRawCompositionBuckets(rawBuckets) {
+  const out = {};
+  for (const key of COMPOSITION_KEYS) {
+    out[key] = { ...rawBuckets[key] };
+  }
+  return out;
+}
+
+/** Deep copy of plain JSON-like data, so a returned diagnostic never aliases fold state. */
+function cloneJsonLike(value) {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    const out = new Array(value.length);
+    for (let k = 0; k < value.length; k++) out[k] = cloneJsonLike(value[k]);
+    return out;
+  }
+  const out = {};
+  for (const key in value) {
+    out[key] = cloneJsonLike(value[key]);
+  }
+  return out;
+}
+
 function finalizeContextComposition(rawBuckets) {
   let totalBytes = 0;
   let totalEstTokens = 0;
@@ -3473,10 +3564,9 @@ export function inspectTranscriptCompaction(transcriptPath, options = {}) {
  * hit rates, model-aware dynamic watermarks & TTL, cache-bust attribution, wasted re-prefill
  * tokens, doom-loop / oscillation monitoring, recent 15-turn hit trend, and top-3 context deltas.
  */
-export function analyzeTranscriptCache(steps, options = {}) {
+function createTranscriptFold(options, isTailTruncated, journal, nowProbe) {
   const explicitTtlSec =
     Number.isFinite(options.ttlSec) && options.ttlSec > 0 ? options.ttlSec : null;
-  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const explicitWindowTokens =
     Number.isFinite(options.windowTokens) && options.windowTokens > 0 ? options.windowTokens : null;
   const explicitMaxTokenLimit =
@@ -3512,10 +3602,20 @@ export function analyzeTranscriptCache(steps, options = {}) {
     Number(options.highReasoningSoftCompactRatio) >= 0
       ? Number(options.highReasoningSoftCompactRatio)
       : HIGH_REASONING_SOFT_COMPACT_RATIO;
-  const historicalTtlByProfile =
-    options.historicalTtlByProfile && typeof options.historicalTtlByProfile === "object"
-      ? options.historicalTtlByProfile
-      : null;
+  let historicalTtlByProfile = null;
+  let editPathOptions = null;
+  const rebindOptions = (opts) => {
+    historicalTtlByProfile =
+      opts.historicalTtlByProfile && typeof opts.historicalTtlByProfile === "object"
+        ? opts.historicalTtlByProfile
+        : null;
+    if (!editPathOptions || editPathOptions.workspaceCwd !== opts.workspaceCwd) {
+      editPathOptions = { workspaceCwd: opts.workspaceCwd };
+    }
+  };
+  rebindOptions(options);
+  const makeMap = () => (journal ? new JournaledMap(journal) : new Map());
+  const makeSet = () => (journal ? new JournaledSet(journal) : new Set());
   const optionConvId = typeof options.conversationId === "string" ? options.conversationId.trim() : "";
 
   const hostIdleWakeups = emptyHostIdleWakeups();
@@ -3542,6 +3642,35 @@ export function analyzeTranscriptCache(steps, options = {}) {
   const turnBillingItems = [];
   const stepCostItems = [];
   const deltaAttributions = [];
+  const compareDeltaAttribution = (a, b) => b.deltaTokens - a.deltaTokens || a.stepIndex - b.stepIndex;
+  // First three of the stable sort of `deltaAttributions`, maintained while every entry orders consistently.
+  let topDeltaAttributions = [];
+  let deltaOrderIsTotal = true;
+  const pushDeltaAttribution = (entry) => {
+    deltaAttributions.push(entry);
+    if (!deltaOrderIsTotal) return;
+    const indexType = typeof entry.stepIndex;
+    if (
+      !Number.isFinite(entry.deltaTokens) ||
+      (indexType !== "number" && indexType !== "string") ||
+      !Number.isFinite(Number(entry.stepIndex))
+    ) {
+      deltaOrderIsTotal = false;
+      return;
+    }
+    let pos = topDeltaAttributions.length;
+    while (pos > 0 && compareDeltaAttribution(topDeltaAttributions[pos - 1], entry) > 0) pos -= 1;
+    if (pos >= 3) return;
+    const next = topDeltaAttributions.slice(0, pos);
+    next.push(entry);
+    for (let k = pos; k < topDeltaAttributions.length && next.length < 3; k++) next.push(topDeltaAttributions[k]);
+    topDeltaAttributions = next;
+  };
+  // Where finalize resumes its in-order cost sums; replaced, never edited, so a savepoint can keep the old one.
+  let billingPrefix = EMPTY_BILLING_PREFIX;
+  let stepCostPrefix = EMPTY_STEP_COST_PREFIX;
+  // Index in `turnMeta` where the prior-context-match scan resumes: every run before it has its recovery turn.
+  let priorMatchScanFrom = 0;
 
   let turnsWithUsage = 0;
   let reportedCacheTurns = 0;
@@ -3576,8 +3705,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
     }
     return "";
   };
-  const transcriptMaxTokenLimitByModel = new Map();
-  const transcriptMaxOutputTokensByModel = new Map();
+  const transcriptMaxTokenLimitByModel = makeMap();
+  const transcriptMaxOutputTokensByModel = makeMap();
   let pendingTranscriptMaxTokenLimit = null;
   let pendingTranscriptMaxOutputTokens = null;
   let seenAnyModelKey = false;
@@ -3587,10 +3716,10 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let multimodalHighCtxTurns = 0;
   let duplicateReadCount = 0;
   let maxWarmHitGapSec = null;
-  const maxWarmGapByProfile = new Map();
-  const seen1hWriteByProfile = new Map();
-  const warmObsByProfile = new Map();
-  const coldObsByProfile = new Map();
+  const maxWarmGapByProfile = makeMap();
+  const seen1hWriteByProfile = makeMap();
+  const warmObsByProfile = makeMap();
+  const coldObsByProfile = makeMap();
 
   const pushProfileObservation = (map, profileId, entry) => {
     let arr = map.get(profileId);
@@ -3598,6 +3727,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       arr = [];
       map.set(profileId, arr);
     }
+    journal?.noteArrayLength(arr, arr.length);
     arr.push(entry);
   };
 
@@ -3614,8 +3744,6 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let hasSeenPlanner = false;
   let inToolLoop = false;
   let prevTurnTools = [];
-  const isTailTruncated =
-    Boolean(options.isTailSlice) || (Array.isArray(steps) && TAIL_TRUNCATED_STEP_ARRAYS.has(steps));
   let preFirstPrimaryEstTokens = 0;
   let initialPrimaryPrefixTokens = 0;
   let capturedInitialPrimaryPrefix = false;
@@ -3633,25 +3761,80 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let prevCompactModel = "";
   let seenPrimaryCompactTurn = false;
 
-  const seenReadSignatures = new Set();
+  const seenReadSignatures = makeSet();
 
   // Doom-loop & edit<->fail oscillation tracking
   const LOOP_WINDOW_SIZE = 12;
   const recentCallWindow = []; // { fingerprint, label }
   let editEpoch = 0;
-  const lastPassCheckEpoch = new Map();
-  let pendingEditFiles = new Set();
-  const sessionEditedFiles = new Set();
-  const fileLastEditEpoch = new Map(); // normPath -> editEpoch
-  const fileOscState = new Map(); // normPath -> { label, failCycles, oscCount, seenErrorKinds, bestPassedCount, lastFailEditEpoch, lastFailStep }
-  const pendingBgChecks = new Map(); // taskId -> { cmdStr, launchEditEpoch, launchStep, canConverge, filesAtLaunch: Set<string> }
-  const deferredBgPasses = new Map(); // launchEditEpoch -> max launchStep of passed checks waiting for same-epoch siblings
-  const epochBgFailedStep = new Map(); // launchEditEpoch -> max settlement step index of a real check failure in that epoch
+  const lastPassCheckEpoch = makeMap();
+  const pendingEditFiles = makeSet();
+  const sessionEditedFiles = makeSet();
+  const fileLastEditEpoch = makeMap(); // normPath -> editEpoch
+  const fileOscState = makeMap(); // normPath -> { label, failCycles, oscCount, seenErrorKinds, bestPassedCount, lastFailEditEpoch, lastFailStep }
+  const pendingBgChecks = makeMap(); // taskId -> { cmdStr, launchEditEpoch, launchStep, canConverge, filesAtLaunch: Set<string> }
+  const deferredBgPasses = makeMap(); // launchEditEpoch -> max launchStep of passed checks waiting for same-epoch siblings
+  const epochBgFailedStep = makeMap(); // launchEditEpoch -> max settlement step index of a real check failure in that epoch
   let checkSeq = 0;
   let latestCheck = null;
-  const checkSlots = new Map(); // checkKey -> latest confirmed pass/fail record for that specific check identity
+  const checkSlots = makeMap(); // checkKey -> latest confirmed pass/fail record for that specific check identity
   const checkHistory = []; // bounded chronological check settlements (including stale late background notices)
   const MAX_CHECK_HISTORY = 20;
+
+  // Views over `checkSlots`, kept in step with it so no caller scans every slot. Each record put into a
+  // slot carries the highest `seq` so far, so the record `checksByKind` reports for a kind is its newest
+  // failing slot, or its newest slot when none fails.
+  const failingCheckSlots = makeMap(); // checkKey -> slot record whose outcome is "fail"
+  const failingSlotCountByKind = makeMap(); // kind -> number of failing slots
+  const checkKindWinners = makeMap(); // kind -> record for checksByKind, kinds in first-slot order
+  let checkKindViewStale = false; // true: rebuild the two kind views from `checkSlots` before reading them
+  const putCheckSlot = (key, rec) => {
+    const prev = checkSlots.get(key);
+    checkSlots.set(key, rec);
+    const isFail = rec.outcome === "fail";
+    const wasFail = Boolean(prev && prev.outcome === "fail");
+    if (isFail) failingCheckSlots.set(key, rec);
+    else if (wasFail) failingCheckSlots.delete(key);
+    if (checkKindViewStale) return;
+    const kind = rec.kind || "check";
+    if (prev && (prev.kind || "check") !== kind) {
+      checkKindViewStale = true;
+      return;
+    }
+    let fails = failingSlotCountByKind.get(kind) || 0;
+    if (isFail !== wasFail) {
+      fails += isFail ? 1 : -1;
+      failingSlotCountByKind.set(kind, fails);
+    }
+    if (isFail || fails === 0) checkKindWinners.set(kind, rec);
+    else if (checkKindWinners.get(kind) === prev) checkKindViewStale = true;
+  };
+  const dropCheckSlot = (key) => {
+    const prev = checkSlots.get(key);
+    if (!checkSlots.delete(key)) return;
+    if (prev && prev.outcome === "fail") failingCheckSlots.delete(key);
+    // Removing a slot can change which kind comes first and which record a kind reports.
+    checkKindViewStale = true;
+  };
+  const refreshCheckKindViews = () => {
+    if (!checkKindViewStale) return;
+    checkKindWinners.clear();
+    failingSlotCountByKind.clear();
+    for (const rec of checkSlots.values()) {
+      if (!rec) continue;
+      const kind = rec.kind || "check";
+      if (rec.outcome === "fail") failingSlotCountByKind.set(kind, (failingSlotCountByKind.get(kind) || 0) + 1);
+      const cur = checkKindWinners.get(kind);
+      if (
+        !cur ||
+        (rec.outcome === "fail" && cur.outcome !== "fail") ||
+        (rec.outcome === cur.outcome && (rec.seq || 0) > (cur.seq || 0))
+      ) {
+        checkKindWinners.set(kind, rec);
+      }
+    }
+    checkKindViewStale = false;
+  };
 
   const pushCheckHistory = (entry) => {
     if (!entry) return;
@@ -3662,8 +3845,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
   };
 
   const resolveMissingRunChecksFailures = (passEpoch, passStepIndex, passBatchIds = [], passTotalCount = 0) => {
-    for (const [k, slot] of Array.from(checkSlots.entries())) {
-      if (slot && slot.outcome === "fail" && slot.missingDetails) {
+    for (const [k, slot] of Array.from(failingCheckSlots.entries())) {
+      if (slot.missingDetails) {
         if ((slot.editEpoch ?? 0) > passEpoch) continue;
         if (slot.editEpoch === passEpoch && (slot.stepIndex ?? -1) >= passStepIndex && passStepIndex >= 0) {
           continue;
@@ -3671,7 +3854,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         if (!doesBatchPassResolveMissingFailure(passBatchIds, slot, { passTotalCount })) {
           continue;
         }
-        checkSlots.delete(k);
+        dropCheckSlot(k);
       }
     }
   };
@@ -3779,7 +3962,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         seq: checkSeq,
         at: at || null
       };
-      checkSlots.set(identity.checkKey, rec);
+      putCheckSlot(identity.checkKey, rec);
       latestCheck = rec;
       pushCheckHistory({ ...rec, _identity: undefined, _batchIdentities: undefined, stale: false, staleReason: null });
       return;
@@ -3795,15 +3978,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
         return;
       }
     }
-    for (const [slotKey, slot] of Array.from(checkSlots.entries())) {
-      if (!slot || slot.outcome !== "fail") continue;
+    for (const [slotKey, slot] of Array.from(failingCheckSlots.entries())) {
       const failId = slot._identity || extractCheckIdentity(slot.kind, slot.name, slot.command, { missingDetails: slot.missingDetails });
       if (!effectivePassIds.some((pid) => doesPassResolveFailure(pid, failId))) continue;
       if ((slot.editEpoch ?? 0) > recEpoch) continue;
       if (slot.editEpoch === recEpoch && (slot.stepIndex ?? -1) >= stepIndex && stepIndex >= 0) {
         continue;
       }
-      checkSlots.delete(slotKey);
+      dropCheckSlot(slotKey);
     }
     const rec = {
       outcome: "pass",
@@ -3826,7 +4008,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       seq: checkSeq,
       at: at || null
     };
-    checkSlots.set(identity.checkKey, rec);
+    putCheckSlot(identity.checkKey, rec);
     if (
       !(latestCheck && latestCheck.outcome === "fail" && latestCheck.stepIndex === stepIndex && stepIndex >= 0) &&
       !(latestCheck && (latestCheck.editEpoch ?? 0) > recEpoch)
@@ -3859,6 +4041,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
         fileOscState.set(f, st);
         continue;
       }
+      st = { ...st, seenErrorKinds: new Set(st.seenErrorKinds) };
+      fileOscState.set(f, st);
       st.failCycles += 1;
       st.lastFailEditEpoch = Math.max(st.lastFailEditEpoch ?? 0, failEditEpoch);
       st.lastFailStep = Math.max(st.lastFailStep ?? -1, failStep);
@@ -4146,12 +4330,10 @@ export function analyzeTranscriptCache(steps, options = {}) {
   const subRaw = createRawSubagentCounters();
   let pendingToolCalls = [];
   let pendingCallCursor = 0;
-  const pendingCallsById = new Map();
+  const pendingCallsById = makeMap();
 
-  const { steps: normalizedSteps, duplicateStepCount } = deduplicateTranscriptSteps(steps);
-
-  // Per-call and per-step memoization caches scoped to this analyzeTranscriptCache pass
-  const callDescCache = new WeakMap();
+  // Per-call and per-step memoization caches, dropped by releaseStepMemo once their steps are folded for good
+  let callDescCache = new WeakMap();
   const getCallDesc = (call) => {
     if (!call || typeof call !== "object") return describeToolCall(call);
     let cached = callDescCache.get(call);
@@ -4162,7 +4344,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     return cached;
   };
 
-  const stepScanCtxCache = new WeakMap();
+  let stepScanCtxCache = new WeakMap();
   const getStepScanCtx = (stepObj) => {
     if (!stepObj || typeof stepObj !== "object") return createStepScanContext(stepObj);
     let ctx = stepScanCtxCache.get(stepObj);
@@ -4173,7 +4355,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     return ctx;
   };
 
-  const stepClassCache = new WeakMap();
+  let stepClassCache = new WeakMap();
   const getStepClassSlot = (stepObj, bareTool = "") => {
     const key = bareTool || "";
     const ctx = getStepScanCtx(stepObj);
@@ -4233,9 +4415,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
     return slot.failed;
   };
 
-  for (let i = 0; i < normalizedSteps.length; i++) {
+  const foldStep = (normalizedSteps, i) => {
     const step = normalizedSteps[i];
-    if (!step || typeof step !== "object") continue;
+    if (!step || typeof step !== "object") return;
 
     const stepIsSubagent = isSubagentStep(step);
     const stepModel = extractStepModel(step);
@@ -4364,7 +4546,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       pendingToolCalls = [];
       pendingCallCursor = 0;
       pendingCallsById.clear();
-      continue;
+      return;
     }
 
     const isExplicitCompactStep = detectExplicitCompactionStep(step);
@@ -4458,7 +4640,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         subRaw.subagentResultEstTokens += subSysMeasure.estTokens;
         subRaw.subagentTrafficEstTokens += subSysMeasure.estTokens;
       }
-      continue;
+      return;
     }
 
     if (step.type === "GENERIC" || step.type === "TOOL_RESULT") {
@@ -4511,7 +4693,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           subRaw.subagentTrafficEstTokens += stepMediaEstTokens;
         }
       }
-      continue;
+      return;
     }
 
     if (step.type !== "PLANNER_RESPONSE") {
@@ -4559,7 +4741,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           }
         }
       }
-      continue;
+      return;
     }
 
     // Track primary vs subagent planner turn & reset pending tool calls for following results
@@ -4577,7 +4759,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       hostIdleWakeups.estimatedInputTokens += turnUsage.contextTokens;
       const inputUsage = { ...turnUsage, outputTokens: 0, thinkingTokens: 0 };
       hostIdleWakeups.estimatedCostUsd += computeStepCostUsd(inputUsage, stepModel || activeConfigModel,
-        parseTimeMs(step.created_at) ?? nowMs).totalUsd;
+        parseTimeMs(step.created_at) ?? nowProbe.fallback()).totalUsd;
       hostIdleWakeups.latestAt = step.created_at ?? hostIdleWakeups.latestAt;
     }
     hostIdleWakeupSincePrev = false;
@@ -4706,14 +4888,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
             typeof matchedResult.content === "string" ? matchedResult.content : "",
             matchedResult.exit_code ?? matchedResult.exitCode
           );
-        const edited = extractCallEditPaths(call, options);
+        const edited = extractCallEditPaths(call, editPathOptions);
         const applyEditsEval =
           isApplyEditsCall && matchedResult && !callCanceled && !callIsBgLaunch
             ? evaluateApplyEditsResult({
                 resultStep: matchedResult,
                 effArgs: eff.args,
                 candidateEditedPaths: edited,
-                options,
+                options: editPathOptions,
                 hasVerify: isCheckCall,
                 isFailed: memoIsStepFailure(matchedResult, desc.bareTool),
                 isTimeoutOnly: memoIsStepTimeoutOnly(matchedResult, desc.bareTool)
@@ -5257,8 +5439,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           !turnCheckTimedOutOnly &&
           turnCheckEvents.length > 0 &&
           turnCheckEvents.every((ev) => ev.outcome === "pass") &&
-          Array.from(checkSlots.values()).some((slot) => {
-            if (!slot || slot.outcome !== "fail") return false;
+          Array.from(failingCheckSlots.values()).some((slot) => {
             const failId =
               slot._identity ||
               extractCheckIdentity(slot.kind, slot.name, slot.command, { missingDetails: slot.missingDetails });
@@ -5359,7 +5540,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           thinkingTokens: safeThinking
         },
         model: model || prevModel || "",
-        atMs: tMs ?? lastPlannerMs ?? nowMs
+        atMs: tMs ?? lastPlannerMs ?? nowProbe.fallback()
       });
     }
 
@@ -5408,7 +5589,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       if (tMs !== null) lastPlannerMs = tMs;
 
       const activeTurnProfile = resolveModelProfile(model || prevModel || currentModel, {
-        atMs: tMs ?? lastPlannerMs ?? nowMs
+        atMs: tMs ?? lastPlannerMs ?? nowProbe.fallback()
       });
       const activeMinCacheable = activeTurnProfile.minCacheableTokens ?? MIN_CACHEABLE_CONTEXT_TOKENS;
       if (safeCacheCreate1h > 0) {
@@ -5476,7 +5657,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
                     : Math.round(100 / toolCount)
               }));
           }
-          deltaAttributions.push(entry);
+          pushDeltaAttribution(entry);
         }
       }
 
@@ -5526,7 +5707,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
             if (gapSec < SHORT_GAP_MIN_SEC) {
               shortGapColdSummary.shortGapHotCount += 1;
             } else if (gapSec < upperSec) {
-              pushShortGapWindow({ qualifying: false, hot: true, gapSec, atMs: tMs ?? nowMs });
+              pushShortGapWindow({ qualifying: false, hot: true, gapSec, atMs: tMs ?? nowProbe.fallback() });
               if (gapSec >= SHORT_GAP_RELEASE_HOT_GAP_SEC) {
                 shortGapColdSummary.hotReleaseStreak += 1;
               }
@@ -5543,7 +5724,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
             if (gapSec >= TTL_WARM_SAMPLE_MIN_SEC && gapSec <= TTL_SAMPLE_MAX_SEC) {
               pushProfileObservation(warmObsByProfile, activeTurnProfile.id, {
                 gapSec,
-                atMs: tMs ?? nowMs
+                atMs: tMs ?? nowProbe.fallback()
               });
             }
           }
@@ -5556,7 +5737,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
             sessionWarmSamples: warmObsByProfile.get(activeTurnProfile.id) || [],
             sessionColdSamples: coldObsByProfile.get(activeTurnProfile.id) || [],
             historyRecord: historicalTtlByProfile ? historicalTtlByProfile[activeTurnProfile.id] : null,
-            nowMs: tMs ?? nowMs,
+            nowMs: tMs ?? nowProbe.fallback(),
             convId: optionConvId
           });
           const turnTtlSec = turnCal.ttlSec;
@@ -5580,7 +5761,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           ) {
             pushProfileObservation(coldObsByProfile, activeTurnProfile.id, {
               gapSec,
-              atMs: tMs ?? nowMs
+              atMs: tMs ?? nowProbe.fallback()
             });
           }
 
@@ -5619,7 +5800,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
               gapSec >= SHORT_GAP_MIN_SEC &&
               gapSec < upperSec
             ) {
-              const sampleAtMs = tMs ?? nowMs;
+              const sampleAtMs = tMs ?? nowProbe.fallback();
               shortGapColdSummary.count += 1;
               if (gapSec <= 60) {
                 shortGapColdSummary.under60sCount += 1;
@@ -5797,513 +5978,758 @@ export function analyzeTranscriptCache(steps, options = {}) {
     }
 
     prevTurnTools = currTurnTools;
-  }
+  };
 
-  // Optional cross-turn observation (display-only; never alters primary causes, waste, or TTL calibration).
-  // Enabled only on validated gemini-4-512k profile in v1; basic read-state breakdown applies to all backends.
-  const isEligiblePriorMatchCold = (m) =>
-    Boolean(
-      m &&
-      !m.isSubagent &&
-      m.isBust &&
-      m.cacheReadReported &&
-      m.cacheReadTokens === 0 &&
-      (m.bustCause === "prefix_drift" || m.bustCause === "ttl_idle_expiry")
-    );
-  const isPriorMatchSegmentClean = (m) =>
-    Boolean(
-      m &&
-      !m.isSubagent &&
-      !m.subagentSincePrev &&
-      !m.missingUsagePlannerSincePrev &&
-      !m.compactionInSegment &&
-      !m.mediaInSegment &&
-      !m.systemMsgInSegment
-    );
-  for (let idx = 0; idx < turnMeta.length; ) {
-    if (!isEligiblePriorMatchCold(turnMeta[idx])) {
-      idx += 1;
-      continue;
-    }
-    let runEnd = idx;
-    while (runEnd + 1 < turnMeta.length && isEligiblePriorMatchCold(turnMeta[runEnd + 1])) {
-      runEnd += 1;
-    }
-    const runLen = runEnd - idx + 1;
-    const refIdx = idx - 1;
-    const recIdx = runEnd + 1;
-    if (runLen >= 1 && runLen <= 2 && refIdx >= 0 && recIdx < turnMeta.length) {
-      const ref = turnMeta[refIdx];
-      const colds = runLen === 1 ? [turnMeta[idx]] : [turnMeta[idx], turnMeta[idx + 1]];
-      const rec = turnMeta[recIdx];
-      const refModel = ref.rawModel;
-      const isEnabledProfile =
-        Boolean(refModel) && PRIOR_CONTEXT_MATCH_ENABLED_PROFILES.has(resolveModelProfile(refModel).id);
-      const refIsValid =
-        !ref.isSubagent &&
-        Boolean(ref.cacheReadReported) &&
-        !(isTailTruncated && refIdx === 0 && ref.cacheReadTokens === 0);
-      if (
-        isEnabledProfile &&
-        refIsValid &&
-        colds.every((c) => isPriorMatchSegmentClean(c) && c.rawModel === refModel) &&
-        isPriorMatchSegmentClean(rec) &&
-        rec.rawModel === refModel &&
-        rec.cacheReadReported &&
-        rec.cacheReadTokens > 0 &&
-        rec.wasWarmHit
-      ) {
-        const P = ref.ctxTokens;
-        const R = rec.cacheReadTokens;
+  const finalize = (nowMs, duplicateStepCount) => {
+    // Optional cross-turn observation (display-only; never alters primary causes, waste, or TTL calibration).
+    // Enabled only on validated gemini-4-512k profile in v1; basic read-state breakdown applies to all backends.
+    const isEligiblePriorMatchCold = (m) =>
+      Boolean(
+        m &&
+        !m.isSubagent &&
+        m.isBust &&
+        m.cacheReadReported &&
+        m.cacheReadTokens === 0 &&
+        (m.bustCause === "prefix_drift" || m.bustCause === "ttl_idle_expiry")
+      );
+    const isPriorMatchSegmentClean = (m) =>
+      Boolean(
+        m &&
+        !m.isSubagent &&
+        !m.subagentSincePrev &&
+        !m.missingUsagePlannerSincePrev &&
+        !m.compactionInSegment &&
+        !m.mediaInSegment &&
+        !m.systemMsgInSegment
+      );
+    let priorMatchIdx = priorMatchScanFrom;
+    while (priorMatchIdx < turnMeta.length) {
+      const idx = priorMatchIdx;
+      if (!isEligiblePriorMatchCold(turnMeta[idx])) {
+        priorMatchIdx += 1;
+        continue;
+      }
+      let runEnd = idx;
+      while (runEnd + 1 < turnMeta.length && isEligiblePriorMatchCold(turnMeta[runEnd + 1])) {
+        runEnd += 1;
+      }
+      // A run that reaches the last turn has no recovery turn yet; scan it again when turns are appended.
+      if (runEnd + 1 >= turnMeta.length) break;
+      const runLen = runEnd - idx + 1;
+      const refIdx = idx - 1;
+      const recIdx = runEnd + 1;
+      if (runLen >= 1 && runLen <= 2 && refIdx >= 0 && recIdx < turnMeta.length) {
+        const ref = turnMeta[refIdx];
+        const colds = runLen === 1 ? [turnMeta[idx]] : [turnMeta[idx], turnMeta[idx + 1]];
+        const rec = turnMeta[recIdx];
+        const refModel = ref.rawModel;
+        const isEnabledProfile =
+          Boolean(refModel) && PRIOR_CONTEXT_MATCH_ENABLED_PROFILES.has(resolveModelProfile(refModel).id);
+        const refIsValid =
+          !ref.isSubagent &&
+          Boolean(ref.cacheReadReported) &&
+          !(isTailTruncated && refIdx === 0 && ref.cacheReadTokens === 0);
         if (
-          (R === P || R === P + 1) &&
-          colds.every((c) => R < c.ctxTokens - PRIOR_CONTEXT_MATCH_TAIL_SLACK)
+          isEnabledProfile &&
+          refIsValid &&
+          colds.every((c) => isPriorMatchSegmentClean(c) && c.rawModel === refModel) &&
+          isPriorMatchSegmentClean(rec) &&
+          rec.rawModel === refModel &&
+          rec.cacheReadReported &&
+          rec.cacheReadTokens > 0 &&
+          rec.wasWarmHit
         ) {
-          const match = {
-            referenceStepIndex: ref.stepIndex,
-            recoveryStepIndex: rec.stepIndex
-          };
-          const firstCold = turnMeta[idx];
-          allTurns[firstCold.turnIndex].priorContextMatch = match;
-          if (firstCold.bustEntry) {
-            firstCold.bustEntry.priorContextMatch = { ...match };
+          const P = ref.ctxTokens;
+          const R = rec.cacheReadTokens;
+          if (
+            (R === P || R === P + 1) &&
+            colds.every((c) => R < c.ctxTokens - PRIOR_CONTEXT_MATCH_TAIL_SLACK)
+          ) {
+            const match = {
+              referenceStepIndex: ref.stepIndex,
+              recoveryStepIndex: rec.stepIndex
+            };
+            const firstCold = turnMeta[idx];
+            journal?.noteAddedProperty(allTurns[firstCold.turnIndex], "priorContextMatch");
+            allTurns[firstCold.turnIndex].priorContextMatch = match;
+            if (firstCold.bustEntry) {
+              journal?.noteAddedProperty(firstCold.bustEntry, "priorContextMatch");
+              firstCold.bustEntry.priorContextMatch = { ...match };
+            }
           }
         }
       }
+      priorMatchIdx = runEnd + 1;
     }
-    idx = runEnd + 1;
-  }
+    priorMatchScanFrom = priorMatchIdx;
 
-  // Resolve model-aware profile, per-conversation maxTokenLimit, empirical TTL, and API cost model
-  const matchedProfile = resolveModelProfile(currentModel, { atMs: lastPlannerMs ?? nowMs });
-  const currentModelKey = normalizeModelConfigKey(currentModel);
-  const resolvedTranscriptMaxTokenLimit = currentModelKey
-    ? (transcriptMaxTokenLimitByModel.get(currentModelKey) ?? null)
-    : pendingTranscriptMaxTokenLimit;
-  const resolvedTranscriptMaxOutputTokens = currentModelKey
-    ? (transcriptMaxOutputTokensByModel.get(currentModelKey) ?? null)
-    : pendingTranscriptMaxOutputTokens;
-  let windowTokens;
-  let windowSource;
-  if (explicitWindowTokens !== null) {
-    windowTokens = explicitWindowTokens;
-    windowSource = "explicit";
-  } else if (explicitMaxTokenLimit !== null) {
-    windowTokens = explicitMaxTokenLimit;
-    windowSource = "explicit";
-  } else if (resolvedTranscriptMaxTokenLimit !== null) {
-    windowTokens = resolvedTranscriptMaxTokenLimit;
-    windowSource = "transcript";
-  } else {
-    windowTokens = matchedProfile.windowTokens;
-    windowSource = "profile";
-  }
-
-  const activeProfileMaxWarmGap = maxWarmGapByProfile.get(matchedProfile.id) ?? null;
-  const activeHas1hWrite = Boolean(seen1hWriteByProfile.get(matchedProfile.id));
-  const ttlEstResult = estimateCalibratedTtl(matchedProfile, {
-    explicitTtlSec,
-    sessionMaxWarmGapSec: activeProfileMaxWarmGap,
-    sessionHas1hWrite: activeHas1hWrite,
-    sessionWarmSamples: warmObsByProfile.get(matchedProfile.id) || [],
-    sessionColdSamples: coldObsByProfile.get(matchedProfile.id) || [],
-    historyRecord: historicalTtlByProfile ? historicalTtlByProfile[matchedProfile.id] : null,
-    nowMs,
-    convId: optionConvId
-  });
-  const ttlSec = ttlEstResult.ttlSec;
-  const ttlSource = ttlEstResult.ttlSource;
-  const ttlCalibration = ttlEstResult.ttlCalibration;
-
-  const ttlObservations = {};
-  const observedProfileIds = new Set([
-    ...warmObsByProfile.keys(),
-    ...coldObsByProfile.keys(),
-    ...seen1hWriteByProfile.keys()
-  ]);
-  for (const pid of observedProfileIds) {
-    const w = warmObsByProfile.get(pid) || [];
-    const c = coldObsByProfile.get(pid) || [];
-    const s1h = Boolean(seen1hWriteByProfile.get(pid));
-    if (w.length > 0 || c.length > 0 || s1h) {
-      ttlObservations[pid] = {
-        profileId: pid,
-        warm: w.slice(-20),
-        cold: c.slice(-20),
-        seen1hWrite: s1h
-      };
+    // Resolve model-aware profile, per-conversation maxTokenLimit, empirical TTL, and API cost model
+    const matchedProfile = resolveModelProfile(currentModel, { atMs: lastPlannerMs ?? nowMs });
+    const currentModelKey = normalizeModelConfigKey(currentModel);
+    const resolvedTranscriptMaxTokenLimit = currentModelKey
+      ? (transcriptMaxTokenLimitByModel.get(currentModelKey) ?? null)
+      : pendingTranscriptMaxTokenLimit;
+    const resolvedTranscriptMaxOutputTokens = currentModelKey
+      ? (transcriptMaxOutputTokensByModel.get(currentModelKey) ?? null)
+      : pendingTranscriptMaxOutputTokens;
+    let windowTokens;
+    let windowSource;
+    if (explicitWindowTokens !== null) {
+      windowTokens = explicitWindowTokens;
+      windowSource = "explicit";
+    } else if (explicitMaxTokenLimit !== null) {
+      windowTokens = explicitMaxTokenLimit;
+      windowSource = "explicit";
+    } else if (resolvedTranscriptMaxTokenLimit !== null) {
+      windowTokens = resolvedTranscriptMaxTokenLimit;
+      windowSource = "transcript";
+    } else {
+      windowTokens = matchedProfile.windowTokens;
+      windowSource = "profile";
     }
-  }
 
-  const cacheDiscountRate = explicitDiscountRate ?? matchedProfile.cacheDiscountRate;
-  const baseWriteMult = matchedProfile.cacheWriteMultiplier ?? DEFAULT_CACHE_WRITE_MULTIPLIER;
-  const longWriteMult = matchedProfile.cacheWrite1hMultiplier ?? baseWriteMult;
-  let cacheWriteMultiplier;
-  if (explicitWriteMultiplier !== null) {
-    cacheWriteMultiplier = explicitWriteMultiplier;
-  } else if (cacheCreation1hTokensTotal > 0 && cacheCreationTokensTotal > 0) {
-    const tokens1h = Math.min(cacheCreation1hTokensTotal, cacheCreationTokensTotal);
-    const tokens5m = cacheCreationTokensTotal - tokens1h;
-    cacheWriteMultiplier = Number(
-      ((tokens5m * baseWriteMult + tokens1h * longWriteMult) / cacheCreationTokensTotal).toFixed(4)
-    );
-  } else if (ttlSec >= 3600) {
-    cacheWriteMultiplier = longWriteMult;
-  } else {
-    cacheWriteMultiplier = baseWriteMult;
-  }
-
-  const inputPricePer1M = explicitInputPricePer1M ?? matchedProfile.inputPer1M ?? DEFAULT_INPUT_PRICE_PER_1M;
-  const rawReservedOutput =
-    explicitMaxOutputTokens ??
-    resolvedTranscriptMaxOutputTokens ??
-    (Number.isFinite(matchedProfile.reservedOutputTokens) && matchedProfile.reservedOutputTokens > 0
-      ? matchedProfile.reservedOutputTokens
-      : 0);
-  const maxAllowedReserved = Math.max(0, Math.floor(windowTokens * 0.5) - 1);
-  const effectiveReservedOutputTokens =
-    Number.isFinite(rawReservedOutput) && rawReservedOutput > 0
-      ? Math.min(Math.round(rawReservedOutput), maxAllowedReserved)
-      : 0;
-  const effectiveInputWindowTokens = Math.max(4096, windowTokens - effectiveReservedOutputTokens);
-
-  const warnTokens = explicitWarnTokens ?? Math.round(effectiveInputWindowTokens * WARN_WINDOW_RATIO);
-  const criticalTokens = explicitCriticalTokens ?? Math.round(effectiveInputWindowTokens * CRITICAL_WINDOW_RATIO);
-  const coldCompactTokens = explicitColdCompactTokens ?? Math.round(effectiveInputWindowTokens * COLD_COMPACT_WINDOW_RATIO);
-  const delayHotMinTokens = explicitDelayHotTokens ?? Math.round(effectiveInputWindowTokens * DELAY_HOT_WINDOW_RATIO);
-  const contextUtilization =
-    effectiveInputWindowTokens > 0
-      ? Number((currentContextTokens / effectiveInputWindowTokens).toFixed(4))
-      : 0;
-
-  const matchedMinCacheable = matchedProfile.minCacheableTokens ?? MIN_CACHEABLE_CONTEXT_TOKENS;
-  const modelProfile = {
-    id: matchedProfile.id,
-    windowTokens,
-    reservedOutputTokens: effectiveReservedOutputTokens,
-    effectiveInputWindowTokens,
-    windowSource,
-    defaultTtlSec: matchedProfile.ttlSec,
-    cacheDiscountRate,
-    inputPer1M: inputPricePer1M,
-    minCacheableTokens: matchedMinCacheable,
-    minTurnDeltaForFullCache: matchedProfile.minTurnDeltaForFullCache ?? 0,
-    cacheWriteMultiplier: baseWriteMult,
-    cacheWrite1hMultiplier: longWriteMult
-  };
-
-  const totalInputAll = cachedTokensTotal + uncachedInputTokensTotal + cacheCreationTokensTotal;
-  const reportedInputTokensTotal = Math.max(0, totalInputAll - unreportedCacheInputTokensTotal);
-  const weightedHitRate = reportedInputTokensTotal > 0 ? cachedTokensTotal / reportedInputTokensTotal : 0;
-  const avgTurnHitRate = hitRateCount > 0 ? hitRateSum / hitRateCount : 0;
-  const bustCount = Object.values(bustsByCause).reduce((a, b) => a + b, 0);
-
-  const idleSeconds =
-    lastPlannerMs !== null ? Math.max(0, Math.round((nowMs - lastPlannerMs) / 1000)) : null;
-  const ttlRemainingSec =
-    idleSeconds !== null ? Math.max(0, ttlSec - idleSeconds) : null;
-
-  let ttlStatus = "cold";
-  if (!awaitingPostCompactPlanner && currentContextTokens >= matchedMinCacheable && idleSeconds !== null) {
-    if (idleSeconds >= ttlSec) ttlStatus = "expired";
-    else if (ttlRemainingSec <= 60) ttlStatus = "expiring";
-    else ttlStatus = "warm";
-  }
-
-  let watermark = "ok";
-  if (currentContextTokens >= criticalTokens) watermark = "critical";
-  else if (currentContextTokens >= warnTokens) watermark = "warn";
-
-  // Sum USD costs per-turn using each turn's active model profile (prevents 10x-50x skew across model_switch)
-  let actualUsdRaw = 0;
-  let baselineUncachedUsdRaw = 0;
-  let reportedActualUsdRaw = 0;
-  let reportedBaselineUncachedUsdRaw = 0;
-  let wastedUsdRaw = 0;
-  for (const item of turnBillingItems) {
-    const p = item.profile;
-    const tDiscount = explicitDiscountRate ?? p.cacheDiscountRate;
-    const tBaseWrite = p.cacheWriteMultiplier ?? DEFAULT_CACHE_WRITE_MULTIPLIER;
-    const tLongWrite = p.cacheWrite1hMultiplier ?? tBaseWrite;
-    const pMaxGap = maxWarmGapByProfile.get(p.id) ?? null;
-    const pHas1h = Boolean(seen1hWriteByProfile.get(p.id));
-    const pCal = estimateCalibratedTtl(p, {
+    const activeProfileMaxWarmGap = maxWarmGapByProfile.get(matchedProfile.id) ?? null;
+    const activeHas1hWrite = Boolean(seen1hWriteByProfile.get(matchedProfile.id));
+    const ttlEstResult = estimateCalibratedTtl(matchedProfile, {
       explicitTtlSec,
-      sessionMaxWarmGapSec: pMaxGap,
-      sessionHas1hWrite: pHas1h,
-      sessionWarmSamples: warmObsByProfile.get(p.id) || [],
-      sessionColdSamples: coldObsByProfile.get(p.id) || [],
-      historyRecord: historicalTtlByProfile ? historicalTtlByProfile[p.id] : null,
+      sessionMaxWarmGapSec: activeProfileMaxWarmGap,
+      sessionHas1hWrite: activeHas1hWrite,
+      sessionWarmSamples: warmObsByProfile.get(matchedProfile.id) || [],
+      sessionColdSamples: coldObsByProfile.get(matchedProfile.id) || [],
+      historyRecord: historicalTtlByProfile ? historicalTtlByProfile[matchedProfile.id] : null,
       nowMs,
       convId: optionConvId
     });
-    const pTtlSec = pCal.ttlSec;
-    let tWriteMult;
+    const ttlSec = ttlEstResult.ttlSec;
+    const ttlSource = ttlEstResult.ttlSource;
+    const ttlCalibration = ttlEstResult.ttlCalibration;
+
+    const ttlObservations = {};
+    const observedProfileIds = new Set([
+      ...warmObsByProfile.keys(),
+      ...coldObsByProfile.keys(),
+      ...seen1hWriteByProfile.keys()
+    ]);
+    for (const pid of observedProfileIds) {
+      const w = warmObsByProfile.get(pid) || [];
+      const c = coldObsByProfile.get(pid) || [];
+      const s1h = Boolean(seen1hWriteByProfile.get(pid));
+      if (w.length > 0 || c.length > 0 || s1h) {
+        ttlObservations[pid] = {
+          profileId: pid,
+          warm: w.slice(-20).map((o) => ({ ...o })),
+          cold: c.slice(-20).map((o) => ({ ...o })),
+          seen1hWrite: s1h
+        };
+      }
+    }
+
+    const cacheDiscountRate = explicitDiscountRate ?? matchedProfile.cacheDiscountRate;
+    const baseWriteMult = matchedProfile.cacheWriteMultiplier ?? DEFAULT_CACHE_WRITE_MULTIPLIER;
+    const longWriteMult = matchedProfile.cacheWrite1hMultiplier ?? baseWriteMult;
+    let cacheWriteMultiplier;
     if (explicitWriteMultiplier !== null) {
-      tWriteMult = explicitWriteMultiplier;
-    } else if (item.safeCacheCreate1h > 0 && item.safeCacheCreate > 0) {
-      const c1h = Math.min(item.safeCacheCreate1h, item.safeCacheCreate);
-      const c5m = item.safeCacheCreate - c1h;
-      tWriteMult = (c5m * tBaseWrite + c1h * tLongWrite) / item.safeCacheCreate;
-    } else if (pTtlSec >= 3600) {
-      tWriteMult = tLongWrite;
-    } else {
-      tWriteMult = tBaseWrite;
-    }
-    const tPricePerToken = (explicitInputPricePer1M ?? p.inputPer1M ?? DEFAULT_INPUT_PRICE_PER_1M) / 1e6;
-    const tAll = item.safeIn + item.safeCache + item.safeCacheCreate;
-    const tEquiv = item.safeIn + (1 - tDiscount) * item.safeCache + tWriteMult * item.safeCacheCreate;
-    actualUsdRaw += tEquiv * tPricePerToken;
-    baselineUncachedUsdRaw += tAll * tPricePerToken;
-    if (item.cacheReadReported !== false) {
-      reportedActualUsdRaw += tEquiv * tPricePerToken;
-      reportedBaselineUncachedUsdRaw += tAll * tPricePerToken;
-    }
-    if (item.turnWastedTokens > 0) {
-      const tUncachedWaste = Math.max(0, item.turnWastedTokens - item.turnWastedRewritten);
-      wastedUsdRaw +=
-        (tUncachedWaste * tDiscount + item.turnWastedRewritten * (tWriteMult - (1 - tDiscount))) * tPricePerToken;
-    }
-  }
-
-  const estimatedCostSavingsPct =
-    reportedBaselineUncachedUsdRaw > 0
-      ? Number((((reportedBaselineUncachedUsdRaw - reportedActualUsdRaw) / reportedBaselineUncachedUsdRaw) * 100).toFixed(1))
-      : unreportedCacheTurns > 0 && reportedCacheTurns === 0
-        ? 0
-        : estimateCostSavingsPct(
-            cachedTokensTotal,
-            Math.max(0, uncachedInputTokensTotal - unreportedCacheInputTokensTotal),
-            cacheDiscountRate,
-            Math.max(0, cacheCreationTokensTotal - unreportedCacheCreationTokensTotal),
-            cacheWriteMultiplier
-          );
-
-  const estimatedInputCostUsd = roundUsd(actualUsdRaw);
-  const estimatedSavedUsd = roundUsd(reportedBaselineUncachedUsdRaw - reportedActualUsdRaw);
-  const estimatedWastedUsd = roundUsd(wastedUsdRaw);
-
-  // Evaluate doom-loop / oscillation watch from trailing tool window
-  const windowSize = recentCallWindow.length;
-  const fpCounts = new Map();
-  const fpLabel = new Map();
-  for (const item of recentCallWindow) {
-    fpCounts.set(item.fingerprint, (fpCounts.get(item.fingerprint) || 0) + 1);
-    if (!fpLabel.has(item.fingerprint)) fpLabel.set(item.fingerprint, item.label);
-  }
-  let maxRepeatCount = 0;
-  let topRepeatedCall = null;
-  for (const [fp, cnt] of fpCounts.entries()) {
-    if (cnt > maxRepeatCount) {
-      maxRepeatCount = cnt;
-      topRepeatedCall = fpLabel.get(fp) || null;
-    }
-  }
-  const repeatRate = windowSize > 0 ? Number(((windowSize - fpCounts.size) / windowSize).toFixed(4)) : 0;
-  const repeatCritical = maxRepeatCount >= 4 || (windowSize >= 6 && repeatRate >= 0.5 && maxRepeatCount >= 3);
-  const repeatWarn = !repeatCritical && maxRepeatCount >= 3;
-  let editFailOscillations = 0;
-  for (const st of fileOscState.values()) {
-    if (st.oscCount > editFailOscillations) editFailOscillations = st.oscCount;
-  }
-  const oscCritical = editFailOscillations >= 3;
-  const oscWarn = !oscCritical && editFailOscillations >= 2;
-  const hasRepeat = repeatCritical || repeatWarn;
-  const hasOsc = oscCritical || oscWarn;
-  const loopStatus = repeatCritical || oscCritical ? "critical" : repeatWarn || oscWarn ? "warn" : "ok";
-  const loopReason =
-    hasRepeat && hasOsc
-      ? "repeat_and_oscillation"
-      : hasOsc
-        ? "edit_fail_oscillation"
-        : hasRepeat
-          ? "repeat_loop"
-          : null;
-  const oscillatingFiles = Array.from(fileOscState.values())
-    .filter((st) => st.oscCount >= 2)
-    .sort((a, b) => b.oscCount - a.oscCount || b.failCycles - a.failCycles)
-    .slice(0, 3)
-    .map((st) => st.label);
-
-  const loopWatch = {
-    status: loopStatus,
-    windowSize,
-    repeatRate,
-    maxRepeatCount,
-    topRepeatedCall: maxRepeatCount >= 2 ? topRepeatedCall : null,
-    editFailOscillations,
-    oscillatingFiles,
-    reason: loopReason
-  };
-
-  let sessionTotalUsdRaw = 0;
-  let sessionThinkingUsdRaw = 0;
-  for (const sc of stepCostItems) {
-    const stepCost = computeStepCostUsd(sc.usage, sc.model || currentModel || modelProfile.id, sc.atMs);
-    sessionTotalUsdRaw += stepCost.totalUsd;
-    sessionThinkingUsdRaw += stepCost.thinkingUsd;
-  }
-  const thinkingCostSharePct =
-    sessionTotalUsdRaw > 0
-      ? Number(
-          Math.min(100, Math.max(0, (sessionThinkingUsdRaw / sessionTotalUsdRaw) * 100)).toFixed(1)
-        )
-      : 0;
-  const highReasoning = isHighReasoningModel(currentModel || modelProfile.id || "");
-  const { cacheTemperature, compactAdvice } = computeCacheWarmth({
-    currentContextTokens,
-    idleSeconds,
-    ttlSec,
-    weightedHitRate,
-    warnTokens,
-    criticalTokens,
-    coldCompactTokens,
-    delayHotMinTokens,
-    minCacheableTokens: matchedMinCacheable,
-    compactionCount,
-    postCompactRetentionRatio,
-    loopCritical: loopWatch.status === "critical",
-    highReasoning,
-    thinkingCostSharePct,
-    effectiveInputWindowTokens,
-    highReasoningSoftCompactRatio: explicitHighReasoningSoftCompactRatio
-  });
-
-  const stripInternalCheckFields = (rec) => {
-    if (!rec || typeof rec !== "object") return null;
-    const { _identity, _batchIdentities, ...clean } = rec;
-    return clean;
-  };
-  const unresolvedFailures = Array.from(checkSlots.values())
-    .filter((r) => r && r.outcome === "fail")
-    .sort((a, b) => (b.seq || 0) - (a.seq || 0))
-    .map((r) => stripInternalCheckFields(r));
-  const latestRealFailure = unresolvedFailures[0] || null;
-  const checksByKind = {};
-  for (const rec of checkSlots.values()) {
-    if (!rec) continue;
-    const k = rec.kind || "check";
-    const cur = checksByKind[k];
-    if (!cur) {
-      checksByKind[k] = stripInternalCheckFields(rec);
-    } else if (rec.outcome === "fail" && cur.outcome !== "fail") {
-      checksByKind[k] = stripInternalCheckFields(rec);
-    } else if (rec.outcome === cur.outcome && (rec.seq || 0) > (cur.seq || 0)) {
-      checksByKind[k] = stripInternalCheckFields(rec);
-    }
-  }
-  const checkStatus = {
-    latestCheck: stripInternalCheckFields(latestCheck),
-    latestRealFailure: latestRealFailure ? { ...latestRealFailure } : null,
-    unresolvedFailures,
-    checksByKind,
-    history: checkHistory.map((h) => stripInternalCheckFields(h)).filter(Boolean),
-    hasConfirmedResult: Boolean(latestCheck)
-  };
-  const hasActiveCheckIssue = Boolean(
-    checkStatus.latestCheck?.outcome === "timeout" ||
-      checkStatus.latestCheck?.outcome === "fail" ||
-      checkStatus.unresolvedFailures.length > 0 ||
-      editFailOscillations >= 2
-  );
-  const effectiveCompactAdvice =
-    compactAdvice === "delay_hot_cache" && hasActiveCheckIssue ? "none" : compactAdvice;
-
-  const recentTurns = allTurns.slice(-15);
-  const topContextDeltas = deltaAttributions
-    .sort((a, b) => b.deltaTokens - a.deltaTokens || a.stepIndex - b.stepIndex)
-    .slice(0, 3);
-  const contextComposition = finalizeContextComposition(compRaw);
-  const subagentBreakdown = finalizeSubagentBreakdown(subRaw, contextComposition.totalEstTokens);
-
-  return {
-    turnsWithUsage,
-    reportedCacheTurns,
-    unreportedCacheTurns,
-    unreportedCacheInputTokensTotal,
-    unreportedCacheCreationTokensTotal,
-    reportedInputTokensTotal,
-    duplicateStepCount,
-    inToolLoop,
-    warmTurns,
-    cacheableTurns: hitRateCount,
-    cachedTokensTotal,
-    uncachedInputTokensTotal,
-    cacheCreationTokensTotal,
-    outputTokensTotal,
-    thinkingTokensTotal,
-    weightedHitRate: Number(weightedHitRate.toFixed(4)),
-    avgTurnHitRate: Number(avgTurnHitRate.toFixed(4)),
-    currentContextTokens,
-    peakContextTokens,
-    watermark,
-    warnTokens,
-    criticalTokens,
-    coldCompactTokens,
-    delayHotMinTokens,
-    contextUtilization,
-    windowSource,
-    modelProfile,
-    cacheDiscountRate,
-    cacheWriteMultiplier,
-    inputPricePer1M,
-    currentModel: currentModel || null,
-    lastPlannerAt: lastPlannerMs ? new Date(lastPlannerMs).toISOString() : null,
-    idleSeconds,
-    cacheTtlSec: ttlSec,
-    ttlSource,
-    ttlCalibration,
-    ttlObservations,
-    maxWarmHitGapSec,
-    ttlRemainingSec,
-    ttlStatus,
-    cacheTemperature,
-    compactAdvice: effectiveCompactAdvice,
-    estimatedCostSavingsPct,
-    estimatedInputCostUsd,
-    estimatedSavedUsd,
-    estimatedWastedUsd,
-    bustCount,
-    hostIdleWakeups,
-    bustsByCause,
-    driftBreakdown,
-    shortGapColdSummary: (() => {
-      shortGapColdSummary.recentQualifyingCount = eligibleWindow.filter((e) => e.qualifying).length;
-      const fresh =
-        shortGapColdSummary.lastQualifyingAtMs !== null &&
-        nowMs - shortGapColdSummary.lastQualifyingAtMs <= SHORT_GAP_RECENT_MS;
-      shortGapColdSummary.recentChurn = Boolean(
-        fresh &&
-          shortGapColdSummary.recentQualifyingCount >= 2 &&
-          shortGapColdSummary.hotReleaseStreak < 2
+      cacheWriteMultiplier = explicitWriteMultiplier;
+    } else if (cacheCreation1hTokensTotal > 0 && cacheCreationTokensTotal > 0) {
+      const tokens1h = Math.min(cacheCreation1hTokensTotal, cacheCreationTokensTotal);
+      const tokens5m = cacheCreationTokensTotal - tokens1h;
+      cacheWriteMultiplier = Number(
+        ((tokens5m * baseWriteMult + tokens1h * longWriteMult) / cacheCreationTokensTotal).toFixed(4)
       );
-      shortGapColdSummary.attribution =
-        shortGapColdSummary.count === 0
-          ? "none"
-          : shortGapColdSummary.shortGapHotCount >= 1 && shortGapColdSummary.under60sCount >= 1
-            ? "server_cliff_likely"
-            : "unknown";
-      return shortGapColdSummary;
-    })(),
-    wastedTokensTotal,
-    totalMediaCount,
-    multimodalHighCtxTurns,
-    duplicateReadCount,
-    loopWatch,
-    checkStatus,
-    contextComposition,
-    subagentBreakdown,
-    recentTurns,
-    topContextDeltas,
-    recentBusts: recentBusts.slice(-10),
-    latestCompactionEvent,
-    compactionCount,
-    compactionEpisodeKey,
-    postCompactRetentionRatio,
-    thinkingCostSharePct,
-    ctxResumeCalledAfterCompact,
-    ctxResumeDeliveredAfterCompact
+    } else if (ttlSec >= 3600) {
+      cacheWriteMultiplier = longWriteMult;
+    } else {
+      cacheWriteMultiplier = baseWriteMult;
+    }
+
+    const inputPricePer1M = explicitInputPricePer1M ?? matchedProfile.inputPer1M ?? DEFAULT_INPUT_PRICE_PER_1M;
+    const rawReservedOutput =
+      explicitMaxOutputTokens ??
+      resolvedTranscriptMaxOutputTokens ??
+      (Number.isFinite(matchedProfile.reservedOutputTokens) && matchedProfile.reservedOutputTokens > 0
+        ? matchedProfile.reservedOutputTokens
+        : 0);
+    const maxAllowedReserved = Math.max(0, Math.floor(windowTokens * 0.5) - 1);
+    const effectiveReservedOutputTokens =
+      Number.isFinite(rawReservedOutput) && rawReservedOutput > 0
+        ? Math.min(Math.round(rawReservedOutput), maxAllowedReserved)
+        : 0;
+    const effectiveInputWindowTokens = Math.max(4096, windowTokens - effectiveReservedOutputTokens);
+
+    const warnTokens = explicitWarnTokens ?? Math.round(effectiveInputWindowTokens * WARN_WINDOW_RATIO);
+    const criticalTokens = explicitCriticalTokens ?? Math.round(effectiveInputWindowTokens * CRITICAL_WINDOW_RATIO);
+    const coldCompactTokens = explicitColdCompactTokens ?? Math.round(effectiveInputWindowTokens * COLD_COMPACT_WINDOW_RATIO);
+    const delayHotMinTokens = explicitDelayHotTokens ?? Math.round(effectiveInputWindowTokens * DELAY_HOT_WINDOW_RATIO);
+    const contextUtilization =
+      effectiveInputWindowTokens > 0
+        ? Number((currentContextTokens / effectiveInputWindowTokens).toFixed(4))
+        : 0;
+
+    const matchedMinCacheable = matchedProfile.minCacheableTokens ?? MIN_CACHEABLE_CONTEXT_TOKENS;
+    const modelProfile = {
+      id: matchedProfile.id,
+      windowTokens,
+      reservedOutputTokens: effectiveReservedOutputTokens,
+      effectiveInputWindowTokens,
+      windowSource,
+      defaultTtlSec: matchedProfile.ttlSec,
+      cacheDiscountRate,
+      inputPer1M: inputPricePer1M,
+      minCacheableTokens: matchedMinCacheable,
+      minTurnDeltaForFullCache: matchedProfile.minTurnDeltaForFullCache ?? 0,
+      cacheWriteMultiplier: baseWriteMult,
+      cacheWrite1hMultiplier: longWriteMult
+    };
+
+    const totalInputAll = cachedTokensTotal + uncachedInputTokensTotal + cacheCreationTokensTotal;
+    const reportedInputTokensTotal = Math.max(0, totalInputAll - unreportedCacheInputTokensTotal);
+    const weightedHitRate = reportedInputTokensTotal > 0 ? cachedTokensTotal / reportedInputTokensTotal : 0;
+    const avgTurnHitRate = hitRateCount > 0 ? hitRateSum / hitRateCount : 0;
+    const bustCount = Object.values(bustsByCause).reduce((a, b) => a + b, 0);
+
+    const idleSeconds =
+      lastPlannerMs !== null ? Math.max(0, Math.round((nowMs - lastPlannerMs) / 1000)) : null;
+    const ttlRemainingSec =
+      idleSeconds !== null ? Math.max(0, ttlSec - idleSeconds) : null;
+
+    let ttlStatus = "cold";
+    if (!awaitingPostCompactPlanner && currentContextTokens >= matchedMinCacheable && idleSeconds !== null) {
+      if (idleSeconds >= ttlSec) ttlStatus = "expired";
+      else if (ttlRemainingSec <= 60) ttlStatus = "expiring";
+      else ttlStatus = "warm";
+    }
+
+    let watermark = "ok";
+    if (currentContextTokens >= criticalTokens) watermark = "critical";
+    else if (currentContextTokens >= warnTokens) watermark = "warn";
+
+    // Sum USD costs per-turn using each turn's active model profile (prevents 10x-50x skew across model_switch)
+    // The sums run in turn order, so they resume after the turns billed by the previous call. Of
+    // everything outside a turn's own billing item, only "does this profile's calibrated TTL reach
+    // one hour" feeds its amount; the resume point is kept only while that answer holds for every
+    // profile billed so far.
+    const longTtlNow = new Map();
+    const hasLongTtl = (p, signature) => {
+      let isLong = longTtlNow.get(signature);
+      if (isLong === undefined) {
+        isLong =
+          estimateCalibratedTtl(p, {
+            explicitTtlSec,
+            sessionMaxWarmGapSec: maxWarmGapByProfile.get(p.id) ?? null,
+            sessionHas1hWrite: Boolean(seen1hWriteByProfile.get(p.id)),
+            sessionWarmSamples: warmObsByProfile.get(p.id) || [],
+            sessionColdSamples: coldObsByProfile.get(p.id) || [],
+            historyRecord: historicalTtlByProfile ? historicalTtlByProfile[p.id] : null,
+            nowMs,
+            convId: optionConvId
+          }).ttlSec >= 3600;
+        longTtlNow.set(signature, isLong);
+      }
+      return isLong;
+    };
+    let billed = billingPrefix;
+    for (const [signature, entry] of billed.longTtlBySignature) {
+      if (hasLongTtl(entry.profile, signature) !== entry.isLong) {
+        billed = EMPTY_BILLING_PREFIX;
+        break;
+      }
+    }
+    let actualUsdRaw = billed.actualUsdRaw;
+    let baselineUncachedUsdRaw = billed.baselineUncachedUsdRaw;
+    let reportedActualUsdRaw = billed.reportedActualUsdRaw;
+    let reportedBaselineUncachedUsdRaw = billed.reportedBaselineUncachedUsdRaw;
+    let wastedUsdRaw = billed.wastedUsdRaw;
+    let longTtlBySignature = billed.longTtlBySignature;
+    for (let billIdx = billed.count; billIdx < turnBillingItems.length; billIdx++) {
+      const item = turnBillingItems[billIdx];
+      const p = item.profile;
+      const tDiscount = explicitDiscountRate ?? p.cacheDiscountRate;
+      const tBaseWrite = p.cacheWriteMultiplier ?? DEFAULT_CACHE_WRITE_MULTIPLIER;
+      const tLongWrite = p.cacheWrite1hMultiplier ?? tBaseWrite;
+      const signature = ttlProfileSignature(p);
+      const pHasLongTtl = hasLongTtl(p, signature);
+      if (!longTtlBySignature.has(signature)) {
+        if (longTtlBySignature === billed.longTtlBySignature) longTtlBySignature = new Map(longTtlBySignature);
+        longTtlBySignature.set(signature, { profile: p, isLong: pHasLongTtl });
+      }
+      let tWriteMult;
+      if (explicitWriteMultiplier !== null) {
+        tWriteMult = explicitWriteMultiplier;
+      } else if (item.safeCacheCreate1h > 0 && item.safeCacheCreate > 0) {
+        const c1h = Math.min(item.safeCacheCreate1h, item.safeCacheCreate);
+        const c5m = item.safeCacheCreate - c1h;
+        tWriteMult = (c5m * tBaseWrite + c1h * tLongWrite) / item.safeCacheCreate;
+      } else if (pHasLongTtl) {
+        tWriteMult = tLongWrite;
+      } else {
+        tWriteMult = tBaseWrite;
+      }
+      const tPricePerToken = (explicitInputPricePer1M ?? p.inputPer1M ?? DEFAULT_INPUT_PRICE_PER_1M) / 1e6;
+      const tAll = item.safeIn + item.safeCache + item.safeCacheCreate;
+      const tEquiv = item.safeIn + (1 - tDiscount) * item.safeCache + tWriteMult * item.safeCacheCreate;
+      actualUsdRaw += tEquiv * tPricePerToken;
+      baselineUncachedUsdRaw += tAll * tPricePerToken;
+      if (item.cacheReadReported !== false) {
+        reportedActualUsdRaw += tEquiv * tPricePerToken;
+        reportedBaselineUncachedUsdRaw += tAll * tPricePerToken;
+      }
+      if (item.turnWastedTokens > 0) {
+        const tUncachedWaste = Math.max(0, item.turnWastedTokens - item.turnWastedRewritten);
+        wastedUsdRaw +=
+          (tUncachedWaste * tDiscount + item.turnWastedRewritten * (tWriteMult - (1 - tDiscount))) * tPricePerToken;
+      }
+    }
+    if (billed.count !== turnBillingItems.length || billed !== billingPrefix) {
+      billingPrefix = {
+        count: turnBillingItems.length,
+        actualUsdRaw,
+        baselineUncachedUsdRaw,
+        reportedActualUsdRaw,
+        reportedBaselineUncachedUsdRaw,
+        wastedUsdRaw,
+        longTtlBySignature
+      };
+    }
+
+    const estimatedCostSavingsPct =
+      reportedBaselineUncachedUsdRaw > 0
+        ? Number((((reportedBaselineUncachedUsdRaw - reportedActualUsdRaw) / reportedBaselineUncachedUsdRaw) * 100).toFixed(1))
+        : unreportedCacheTurns > 0 && reportedCacheTurns === 0
+          ? 0
+          : estimateCostSavingsPct(
+              cachedTokensTotal,
+              Math.max(0, uncachedInputTokensTotal - unreportedCacheInputTokensTotal),
+              cacheDiscountRate,
+              Math.max(0, cacheCreationTokensTotal - unreportedCacheCreationTokensTotal),
+              cacheWriteMultiplier
+            );
+
+    const estimatedInputCostUsd = roundUsd(actualUsdRaw);
+    const estimatedSavedUsd = roundUsd(reportedBaselineUncachedUsdRaw - reportedActualUsdRaw);
+    const estimatedWastedUsd = roundUsd(wastedUsdRaw);
+
+    // Evaluate doom-loop / oscillation watch from trailing tool window
+    const windowSize = recentCallWindow.length;
+    const fpCounts = new Map();
+    const fpLabel = new Map();
+    for (const item of recentCallWindow) {
+      fpCounts.set(item.fingerprint, (fpCounts.get(item.fingerprint) || 0) + 1);
+      if (!fpLabel.has(item.fingerprint)) fpLabel.set(item.fingerprint, item.label);
+    }
+    let maxRepeatCount = 0;
+    let topRepeatedCall = null;
+    for (const [fp, cnt] of fpCounts.entries()) {
+      if (cnt > maxRepeatCount) {
+        maxRepeatCount = cnt;
+        topRepeatedCall = fpLabel.get(fp) || null;
+      }
+    }
+    const repeatRate = windowSize > 0 ? Number(((windowSize - fpCounts.size) / windowSize).toFixed(4)) : 0;
+    const repeatCritical = maxRepeatCount >= 4 || (windowSize >= 6 && repeatRate >= 0.5 && maxRepeatCount >= 3);
+    const repeatWarn = !repeatCritical && maxRepeatCount >= 3;
+    let editFailOscillations = 0;
+    for (const st of fileOscState.values()) {
+      if (st.oscCount > editFailOscillations) editFailOscillations = st.oscCount;
+    }
+    const oscCritical = editFailOscillations >= 3;
+    const oscWarn = !oscCritical && editFailOscillations >= 2;
+    const hasRepeat = repeatCritical || repeatWarn;
+    const hasOsc = oscCritical || oscWarn;
+    const loopStatus = repeatCritical || oscCritical ? "critical" : repeatWarn || oscWarn ? "warn" : "ok";
+    const loopReason =
+      hasRepeat && hasOsc
+        ? "repeat_and_oscillation"
+        : hasOsc
+          ? "edit_fail_oscillation"
+          : hasRepeat
+            ? "repeat_loop"
+            : null;
+    const oscillatingFiles = Array.from(fileOscState.values())
+      .filter((st) => st.oscCount >= 2)
+      .sort((a, b) => b.oscCount - a.oscCount || b.failCycles - a.failCycles)
+      .slice(0, 3)
+      .map((st) => st.label);
+
+    const loopWatch = {
+      status: loopStatus,
+      windowSize,
+      repeatRate,
+      maxRepeatCount,
+      topRepeatedCall: maxRepeatCount >= 2 ? topRepeatedCall : null,
+      editFailOscillations,
+      oscillatingFiles,
+      reason: loopReason
+    };
+
+    // Summed in step order and resumed like the billing sums. A step that reported no model is priced
+    // with the session's current one, so the resume point survives such a step only while that holds;
+    // a step without a finite timestamp is priced by the wall clock and is never carried over.
+    const fallbackCostModel = currentModel || modelProfile.id;
+    const costed =
+      stepCostPrefix.usedFallbackModel && stepCostPrefix.fallbackModel !== fallbackCostModel
+        ? EMPTY_STEP_COST_PREFIX
+        : stepCostPrefix;
+    let sessionTotalUsdRaw = costed.totalUsdRaw;
+    let sessionThinkingUsdRaw = costed.thinkingUsdRaw;
+    let resumeCount = costed.count;
+    let resumeTotalUsdRaw = sessionTotalUsdRaw;
+    let resumeThinkingUsdRaw = sessionThinkingUsdRaw;
+    let resumeUsedFallbackModel = costed.usedFallbackModel;
+    let canResumeAfter = true;
+    for (let costIdx = costed.count; costIdx < stepCostItems.length; costIdx++) {
+      const sc = stepCostItems[costIdx];
+      const stepCost = computeStepCostUsd(sc.usage, sc.model || fallbackCostModel, sc.atMs);
+      sessionTotalUsdRaw += stepCost.totalUsd;
+      sessionThinkingUsdRaw += stepCost.thinkingUsd;
+      if (canResumeAfter && Number.isFinite(sc.atMs)) {
+        resumeCount = costIdx + 1;
+        resumeTotalUsdRaw = sessionTotalUsdRaw;
+        resumeThinkingUsdRaw = sessionThinkingUsdRaw;
+        if (!sc.model) resumeUsedFallbackModel = true;
+      } else {
+        canResumeAfter = false;
+      }
+    }
+    if (resumeCount !== stepCostPrefix.count || costed !== stepCostPrefix) {
+      stepCostPrefix = {
+        count: resumeCount,
+        totalUsdRaw: resumeTotalUsdRaw,
+        thinkingUsdRaw: resumeThinkingUsdRaw,
+        usedFallbackModel: resumeUsedFallbackModel,
+        fallbackModel: fallbackCostModel
+      };
+    }
+    const thinkingCostSharePct =
+      sessionTotalUsdRaw > 0
+        ? Number(
+            Math.min(100, Math.max(0, (sessionThinkingUsdRaw / sessionTotalUsdRaw) * 100)).toFixed(1)
+          )
+        : 0;
+    const highReasoning = isHighReasoningModel(currentModel || modelProfile.id || "");
+    const { cacheTemperature, compactAdvice } = computeCacheWarmth({
+      currentContextTokens,
+      idleSeconds,
+      ttlSec,
+      weightedHitRate,
+      warnTokens,
+      criticalTokens,
+      coldCompactTokens,
+      delayHotMinTokens,
+      minCacheableTokens: matchedMinCacheable,
+      compactionCount,
+      postCompactRetentionRatio,
+      loopCritical: loopWatch.status === "critical",
+      highReasoning,
+      thinkingCostSharePct,
+      effectiveInputWindowTokens,
+      highReasoningSoftCompactRatio: explicitHighReasoningSoftCompactRatio
+    });
+
+    const stripInternalCheckFields = (rec) => {
+      if (!rec || typeof rec !== "object") return null;
+      const clean = {};
+      for (const k in rec) {
+        if (k === "_identity" || k === "_batchIdentities") continue;
+        const v = rec[k];
+        clean[k] = Array.isArray(v) ? cloneJsonLike(v) : v;
+      }
+      return clean;
+    };
+    const unresolvedFailures = Array.from(failingCheckSlots.values())
+      .sort((a, b) => (b.seq || 0) - (a.seq || 0))
+      .map((r) => stripInternalCheckFields(r));
+    const latestRealFailure = unresolvedFailures[0] || null;
+    refreshCheckKindViews();
+    const checksByKind = {};
+    for (const [k, rec] of checkKindWinners) {
+      checksByKind[k] = stripInternalCheckFields(rec);
+    }
+    const checkStatus = {
+      latestCheck: stripInternalCheckFields(latestCheck),
+      latestRealFailure: latestRealFailure ? { ...latestRealFailure } : null,
+      unresolvedFailures,
+      checksByKind,
+      history: checkHistory.map((h) => stripInternalCheckFields(h)).filter(Boolean),
+      hasConfirmedResult: Boolean(latestCheck)
+    };
+    const hasActiveCheckIssue = Boolean(
+      checkStatus.latestCheck?.outcome === "timeout" ||
+        checkStatus.latestCheck?.outcome === "fail" ||
+        checkStatus.unresolvedFailures.length > 0 ||
+        editFailOscillations >= 2
+    );
+    const effectiveCompactAdvice =
+      compactAdvice === "delay_hot_cache" && hasActiveCheckIssue ? "none" : compactAdvice;
+
+    const recentTurns = allTurns.slice(-15).map(cloneJsonLike);
+    const topContextDeltas = (
+      deltaOrderIsTotal
+        ? topDeltaAttributions
+        : deltaAttributions.slice().sort(compareDeltaAttribution).slice(0, 3)
+    ).map(cloneJsonLike);
+    const contextComposition = finalizeContextComposition(cloneRawCompositionBuckets(compRaw));
+    const subagentBreakdown = finalizeSubagentBreakdown(subRaw, contextComposition.totalEstTokens);
+
+    return {
+      turnsWithUsage,
+      reportedCacheTurns,
+      unreportedCacheTurns,
+      unreportedCacheInputTokensTotal,
+      unreportedCacheCreationTokensTotal,
+      reportedInputTokensTotal,
+      duplicateStepCount,
+      inToolLoop,
+      warmTurns,
+      cacheableTurns: hitRateCount,
+      cachedTokensTotal,
+      uncachedInputTokensTotal,
+      cacheCreationTokensTotal,
+      outputTokensTotal,
+      thinkingTokensTotal,
+      weightedHitRate: Number(weightedHitRate.toFixed(4)),
+      avgTurnHitRate: Number(avgTurnHitRate.toFixed(4)),
+      currentContextTokens,
+      peakContextTokens,
+      watermark,
+      warnTokens,
+      criticalTokens,
+      coldCompactTokens,
+      delayHotMinTokens,
+      contextUtilization,
+      windowSource,
+      modelProfile,
+      cacheDiscountRate,
+      cacheWriteMultiplier,
+      inputPricePer1M,
+      currentModel: currentModel || null,
+      lastPlannerAt: lastPlannerMs ? new Date(lastPlannerMs).toISOString() : null,
+      idleSeconds,
+      cacheTtlSec: ttlSec,
+      ttlSource,
+      ttlCalibration,
+      ttlObservations,
+      maxWarmHitGapSec,
+      ttlRemainingSec,
+      ttlStatus,
+      cacheTemperature,
+      compactAdvice: effectiveCompactAdvice,
+      estimatedCostSavingsPct,
+      estimatedInputCostUsd,
+      estimatedSavedUsd,
+      estimatedWastedUsd,
+      bustCount,
+      hostIdleWakeups: { ...hostIdleWakeups },
+      bustsByCause: { ...bustsByCause },
+      driftBreakdown: { ...driftBreakdown },
+      shortGapColdSummary: (() => {
+        const summary = { ...shortGapColdSummary };
+        summary.recentQualifyingCount = eligibleWindow.filter((e) => e.qualifying).length;
+        const fresh =
+          summary.lastQualifyingAtMs !== null &&
+          nowMs - summary.lastQualifyingAtMs <= SHORT_GAP_RECENT_MS;
+        summary.recentChurn = Boolean(
+          fresh &&
+            summary.recentQualifyingCount >= 2 &&
+            summary.hotReleaseStreak < 2
+        );
+        summary.attribution =
+          summary.count === 0
+            ? "none"
+            : summary.shortGapHotCount >= 1 && summary.under60sCount >= 1
+              ? "server_cliff_likely"
+              : "unknown";
+        return summary;
+      })(),
+      wastedTokensTotal,
+      totalMediaCount,
+      multimodalHighCtxTurns,
+      duplicateReadCount,
+      loopWatch,
+      checkStatus,
+      contextComposition,
+      subagentBreakdown,
+      recentTurns,
+      topContextDeltas,
+      recentBusts: recentBusts.slice(-10).map(cloneJsonLike),
+      latestCompactionEvent: latestCompactionEvent ? { ...latestCompactionEvent } : latestCompactionEvent,
+      compactionCount,
+      compactionEpisodeKey,
+      postCompactRetentionRatio,
+      thinkingCostSharePct,
+      ctxResumeCalledAfterCompact,
+      ctxResumeDeliveredAfterCompact
+    };
   };
+
+  const releaseStepMemo = () => {
+    callDescCache = new WeakMap();
+    stepScanCtxCache = new WeakMap();
+    stepClassCache = new WeakMap();
+  };
+
+  // Every reassigned binding of the fold, in one order shared by readScalars and writeScalars.
+  // tests/perf-track-b-transcript.test.mjs fails when a `let` above is missing from either list.
+  const readScalars = () => [
+    turnsWithUsage, reportedCacheTurns, unreportedCacheTurns, unreportedCacheInputTokensTotal,
+    unreportedCacheCreationTokensTotal, warmTurns, cachedTokensTotal, uncachedInputTokensTotal,
+    cacheCreationTokensTotal, cacheCreation1hTokensTotal, outputTokensTotal, thinkingTokensTotal,
+    wastedTokensTotal, wastedRewrittenTokens, hitRateSum, hitRateCount, peakContextTokens,
+    currentContextTokens, currentModel, pendingTranscriptMaxTokenLimit, pendingTranscriptMaxOutputTokens,
+    seenAnyModelKey, activeConfigModel, lastPlannerMs, totalMediaCount, multimodalHighCtxTurns,
+    duplicateReadCount, maxWarmHitGapSec, prevCtxTokens, prevModel, prevPlannerMs, mediaLoadedSincePrev,
+    hostIdleWakeupSincePrev, mixedIdleTraffic, systemMsgSincePrev, subagentSincePrevUsage,
+    missingUsagePlannerSincePrev, compactionSincePrevUsage, hasSeenPlanner, inToolLoop, prevTurnTools,
+    preFirstPrimaryEstTokens, initialPrimaryPrefixTokens, capturedInitialPrimaryPrefix,
+    awaitingPostCompactPlanner, latestCompactionEvent, compactionCount, compactionEpisodeKey,
+    pendingCompactEpisodeOpen, pendingCompactPreCtx, postCompactRetentionRatio,
+    ctxResumeCalledAfterCompact, ctxResumeDeliveredAfterCompact, prevCompactPrimaryCtx, prevCompactSubCtx, prevCompactModel,
+    seenPrimaryCompactTurn, editEpoch, checkSeq, latestCheck, pendingToolCalls, pendingCallCursor,
+    topDeltaAttributions, deltaOrderIsTotal, priorMatchScanFrom, billingPrefix, stepCostPrefix,
+    checkKindViewStale
+  ];
+  const writeScalars = (values) => {
+    [
+      turnsWithUsage, reportedCacheTurns, unreportedCacheTurns, unreportedCacheInputTokensTotal,
+      unreportedCacheCreationTokensTotal, warmTurns, cachedTokensTotal, uncachedInputTokensTotal,
+      cacheCreationTokensTotal, cacheCreation1hTokensTotal, outputTokensTotal, thinkingTokensTotal,
+      wastedTokensTotal, wastedRewrittenTokens, hitRateSum, hitRateCount, peakContextTokens,
+      currentContextTokens, currentModel, pendingTranscriptMaxTokenLimit, pendingTranscriptMaxOutputTokens,
+      seenAnyModelKey, activeConfigModel, lastPlannerMs, totalMediaCount, multimodalHighCtxTurns,
+      duplicateReadCount, maxWarmHitGapSec, prevCtxTokens, prevModel, prevPlannerMs, mediaLoadedSincePrev,
+      hostIdleWakeupSincePrev, mixedIdleTraffic, systemMsgSincePrev, subagentSincePrevUsage,
+      missingUsagePlannerSincePrev, compactionSincePrevUsage, hasSeenPlanner, inToolLoop, prevTurnTools,
+      preFirstPrimaryEstTokens, initialPrimaryPrefixTokens, capturedInitialPrimaryPrefix,
+      awaitingPostCompactPlanner, latestCompactionEvent, compactionCount, compactionEpisodeKey,
+      pendingCompactEpisodeOpen, pendingCompactPreCtx, postCompactRetentionRatio,
+      ctxResumeCalledAfterCompact, ctxResumeDeliveredAfterCompact, prevCompactPrimaryCtx, prevCompactSubCtx, prevCompactModel,
+      seenPrimaryCompactTurn, editEpoch, checkSeq, latestCheck, pendingToolCalls, pendingCallCursor,
+      topDeltaAttributions, deltaOrderIsTotal, priorMatchScanFrom, billingPrefix, stepCostPrefix,
+      checkKindViewStale
+    ] = values;
+  };
+
+  // Members the journal does not cover: counters edited in place, bounded windows that shift,
+  // and append-only logs (restored by length). A savepoint is always taken right before a
+  // PLANNER_RESPONSE, which replaces `pendingToolCalls` before touching any of its entries.
+  let saved = null;
+  const savepoint = () => {
+    saved = {
+      scalars: readScalars(),
+      hostIdleWakeups: { ...hostIdleWakeups },
+      bustsByCause: { ...bustsByCause },
+      driftBreakdown: { ...driftBreakdown },
+      shortGapColdSummary: { ...shortGapColdSummary },
+      compRaw: cloneRawCompositionBuckets(compRaw),
+      subRaw: { ...subRaw },
+      eligibleWindow: eligibleWindow.slice(),
+      recentCallWindow: recentCallWindow.slice(),
+      checkHistory: checkHistory.slice(),
+      recentBustsLength: recentBusts.length,
+      allTurnsLength: allTurns.length,
+      turnMetaLength: turnMeta.length,
+      turnBillingItemsLength: turnBillingItems.length,
+      stepCostItemsLength: stepCostItems.length,
+      deltaAttributionsLength: deltaAttributions.length
+    };
+    journal.begin();
+  };
+  const refill = (target, source) => {
+    target.length = 0;
+    for (let k = 0; k < source.length; k++) target.push(source[k]);
+  };
+  const rollback = () => {
+    journal.rollback();
+    writeScalars(saved.scalars);
+    Object.assign(hostIdleWakeups, saved.hostIdleWakeups);
+    Object.assign(bustsByCause, saved.bustsByCause);
+    Object.assign(driftBreakdown, saved.driftBreakdown);
+    Object.assign(shortGapColdSummary, saved.shortGapColdSummary);
+    for (const key of COMPOSITION_KEYS) Object.assign(compRaw[key], saved.compRaw[key]);
+    Object.assign(subRaw, saved.subRaw);
+    refill(eligibleWindow, saved.eligibleWindow);
+    refill(recentCallWindow, saved.recentCallWindow);
+    refill(checkHistory, saved.checkHistory);
+    recentBusts.length = saved.recentBustsLength;
+    allTurns.length = saved.allTurnsLength;
+    turnMeta.length = saved.turnMetaLength;
+    turnBillingItems.length = saved.turnBillingItemsLength;
+    stepCostItems.length = saved.stepCostItemsLength;
+    deltaAttributions.length = saved.deltaAttributionsLength;
+    saved = null;
+    releaseStepMemo();
+  };
+  const commit = () => {
+    journal.commit();
+    saved = null;
+  };
+
+  return { foldStep, finalize, savepoint, rollback, commit, releaseStepMemo, rebindOptions };
+}
+
+const EMPTY_BILLING_PREFIX = Object.freeze({
+  count: 0,
+  actualUsdRaw: 0,
+  baselineUncachedUsdRaw: 0,
+  reportedActualUsdRaw: 0,
+  reportedBaselineUncachedUsdRaw: 0,
+  wastedUsdRaw: 0,
+  longTtlBySignature: new Map()
+});
+const EMPTY_STEP_COST_PREFIX = Object.freeze({
+  count: 0,
+  totalUsdRaw: 0,
+  thinkingUsdRaw: 0,
+  usedFallbackModel: false,
+  fallbackModel: ""
+});
+
+/** Every profile field `estimateCalibratedTtl` reads: equal signatures calibrate to the same TTL. */
+function ttlProfileSignature(profile) {
+  return `${profile.id}|${profile.ttlSec}|${profile.cacheWriteMultiplier}|${profile.cacheWrite1hMultiplier}`;
+}
+
+function isTailTruncatedStepArray(steps) {
+  return Array.isArray(steps) && TAIL_TRUNCATED_STEP_ARRAYS.has(steps);
+}
+
+/** Replay every step through a fresh fold: the reference answer the prefix ledger must equal. */
+function analyzeTranscriptCacheFull(steps, options, nowMs) {
+  const fold = createTranscriptFold(
+    options,
+    Boolean(options.isTailSlice) || isTailTruncatedStepArray(steps),
+    null,
+    new NowProbe(nowMs)
+  );
+  const { steps: normalizedSteps, duplicateStepCount } = deduplicateTranscriptSteps(steps);
+  for (let i = 0; i < normalizedSteps.length; i++) {
+    fold.foldStep(normalizedSteps, i);
+  }
+  return fold.finalize(nowMs, duplicateStepCount);
+}
+
+const PREFIX_LEDGER_HOST = Object.freeze({
+  isTailTruncated: isTailTruncatedStepArray,
+  createFold: (options, tailTruncatedArray, journal, nowProbe) =>
+    createTranscriptFold(options, Boolean(options.isTailSlice) || tailTruncatedArray, journal, nowProbe)
+});
+
+/**
+ * Diagnose KV-cache behaviour of one transcript. Passing the same `steps` array again with
+ * steps appended folds only the appended steps (see cache/prefix-ledger.js); the result always
+ * equals a full replay.
+ */
+export function analyzeTranscriptCache(steps, options = {}) {
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  if (Array.isArray(steps) && options !== null && typeof options === "object" && !isIncrementalAnalyzerDisabled()) {
+    const result = analyzeWithPrefixLedger(steps, options, nowMs, PREFIX_LEDGER_HOST);
+    if (result !== undefined) {
+      if (isIncrementalAuditEnabled()) {
+        assertMatchesFullReplay(result, analyzeTranscriptCacheFull(steps, options, nowMs));
+      }
+      return result;
+    }
+  }
+  return analyzeTranscriptCacheFull(steps, options, nowMs);
 }
 
 /** Aggregate KV-cache diagnostics across multiple transcript step arrays */
