@@ -391,9 +391,9 @@ test("read_slices answers equal the unindexed answers, and odd files go to the o
     repeated.push(again.answered);
   }
   if (INDEXED) {
-    // An outline is answered from the index only once the old path has put it in the outline cache.
-    assert.deepEqual(first, [false, true, true, true, true, true, false, false, false, false]);
-    assert.deepEqual(repeated, [true, true, true, true, true, true, false, false, false, false]);
+    // textFileAt returns null so read_slices stays on SLICE_LINES_CACHE + OS page cache (0 B workspace RAM).
+    assert.deepEqual(first, first.map(() => false));
+    assert.deepEqual(repeated, repeated.map(() => false));
   }
 });
 
@@ -425,7 +425,7 @@ test("read_slices keeps the cache behaviour of the old path across a series of c
   const corpus = { "sample.txt": "alpha_0001\nbeta__0002\ngamma_0003\n" };
   const indexedRoot = makeRoot(corpus);
   await settle(indexedRoot);
-  const indexed = await run(indexedRoot, INDEXED ? true : null);
+  const indexed = await run(indexedRoot, INDEXED ? false : null);
   const plainRoot = makeRoot(corpus);
   const plain = await withoutIndex(() => run(plainRoot, false));
   assert.deepEqual(indexed, plain);
@@ -525,15 +525,14 @@ test("a write is visible to the very next call, with no wait in between", { skip
   assert.ok(!edit.isError, edit.text);
   await expectText("marker5", ["keep.md"]);
   const read = await slices(root, { lineRanges: ["keep.md:1-1"] });
-  assert.equal(read.answered, true);
+  assert.equal(read.answered, false);
   assert.match(read.text, /1: marker5 edited/);
   fs.writeFileSync(path.join(root, "keep.md"), "marker6 direct\nsecond\n");
-  // The changed file is no longer in the outline cache, so the old path outlines it once.
   const reread = await slices(root, { outlines: ["keep.md"], lineRanges: ["keep.md:1-2"] });
   assert.equal(reread.answered, false);
   assert.match(reread.text, /1: marker6 direct\n2: second/);
   const rereadAgain = await slices(root, { outlines: ["keep.md"], lineRanges: ["keep.md:1-2"] });
-  assert.equal(rereadAgain.answered, true);
+  assert.equal(rereadAgain.answered, false);
   assert.equal(rereadAgain.text, reread.text);
 
   // The ripgrep backend: a new file changes ripgrep's file set, so the first answer comes from ripgrep itself.
@@ -834,7 +833,7 @@ test("cold-start policy: read_slices never triggers build, first batch_search st
     { _indexProbe: readProbe2 }
   );
   assert.equal(rRead2.isError, false);
-  if (INDEXED) assert.equal(readProbe2.answered, true, "read_slices must borrow the live index once built");
+  if (INDEXED) assert.equal(readProbe2.answered, false, "read_slices delegates cleanly to SLICE_LINES_CACHE (0 B workspace RAM)");
 
   // 5. 0 ms burst Call 2 cancels the 35 ms idle timer, runs unindexed with zero contention,
   //    then flushes immediately after Call 2 so Call 3 hits the live index.
@@ -940,94 +939,108 @@ test("stdio batch_search never drops an in-flight response on stdin EOF while wa
   }
 });
 
-test("reconcile during Stage-1 to Stage-2 window and Stage-2 worker failure never return empty matches", async () => {
-  if (!INDEXED) return;
+test("varint-index: mid-build noteWritten coherence, >48 MiB corpus without raw-content cap, and buffer detachment", async () => {
   const { Workspace } = await import("../fast/wsindex/workspace.mjs");
+  const { detachBuffer } = await import("../fast/wsindex/codec.mjs");
   const { resolveSearchDir, searchLines } = await import("../fast/wsindex/query.mjs");
+
+  const ownBuf = new Uint32Array(4096);
+  assert.equal(ownBuf.buffer.byteLength, 16384);
+  detachBuffer(ownBuf);
+  assert.equal(ownBuf.buffer.byteLength, 0, "owned TypedArray backing ArrayBuffer must detach to 0 bytes");
+
+  const pooled = Buffer.allocUnsafe(32);
+  const pooledBackingLen = pooled.buffer.byteLength;
+  detachBuffer(pooled);
+  assert.equal(pooled.buffer.byteLength, pooledBackingLen, "shared Buffer pool slice must never be detached");
+
   const files = {};
   for (let i = 0; i < 400; i++) {
     files[`src/f${String(i).padStart(3, "0")}.js`] =
       `export const item_${i} = ${i};\n` + "export function pad(a, b) { return a + b; }\n".repeat(40);
   }
-  files["src/needle.js"] = "export const needleZebraQuux = 42;\n";
-  const root = makeRoot(files);
-  const oldTime = new Date(Date.now() - 10_000);
-  for (const rel of Object.keys(files)) {
-    fs.utimesSync(path.join(root, rel), oldTime, oldTime);
-  }
+  files["src/target.js"] = "export const beforeMidBuild = 1;\n";
+  const midRoot = makeRoot(files);
 
-  // 1. Force watcher overflow while tokensReady is false (Stage-1 live, Stage-2 not mounted)
-  //    and verify full reconcile tokenizes unchanged Stage-1 records instead of returning 0 matches.
-  const ws1 = new Workspace(root, new Set());
-  ws1.start({ waitForBuild: true, prefetchRg: false });
+  const wsMid = new Workspace(midRoot, new Set());
+  wsMid.start({ waitForBuild: true, prefetchRg: false });
   try {
-    await ws1.settled();
-    // Simulate being in the Stage-1 -> Stage-2 window (all records present, none tokenized yet).
-    ws1.tokenIndex.reset();
-    for (const rec of ws1.files.values()) {
-      rec.slot = -1;
-      rec.postCount = 0;
-    }
-    ws1.tokensReady = false;
-    ws1.overflow = true;
-
-    const v1 = await ws1.view({ waitRg: false });
-    assert.equal(v1, null, "overflow must transition workspace to stale and kick off reconcile");
-    await ws1.settled();
-
-    const v2 = await ws1.view({ waitRg: false });
-    assert.ok(v2, "reconciled workspace must become live again");
-    assert.equal(v2.tokensReady, true, "reconcile must restore tokensReady=true");
-    const dir = resolveSearchDir(v2, root);
-    const res = searchLines(v2, {
+    assert.equal(wsMid.state, "building");
+    const targetAbs = path.join(midRoot, "src", "target.js");
+    const addedAbs = path.join(midRoot, "src", "added-mid.js");
+    fs.writeFileSync(targetAbs, "export const midBuildUpdatedNeedle = 42;\n");
+    fs.writeFileSync(addedAbs, "export const midBuildAddedNeedle = 99;\n");
+    wsMid.noteWritten(targetAbs);
+    wsMid.noteWritten(addedAbs);
+    await wsMid.settled();
+    assert.equal(wsMid.state, "live");
+    const v = await wsMid.view({ waitRg: false });
+    assert.ok(v, "workspace must be live after mid-build writes");
+    const dir = resolveSearchDir(v, midRoot);
+    const updatedRes = searchLines(v, {
       type: "text",
-      pattern: "needleZebraQuux",
+      pattern: "midBuildUpdatedNeedle",
       ignoreCase: false,
       usesRg: false,
       maxResults: 20,
       contextLines: 0,
       outputMode: "content",
       dir,
-      searchRootAbs: root
+      searchRootAbs: midRoot
     });
-    assert.ok(res && res.totalMatches === 1 && res.files.length === 1, "reconciled index must find needleZebraQuux");
-  } finally {
-    ws1.dispose();
-  }
-
-  // 2. Terminate the Stage-2 Worker mid-window (if still active) or run Stage-2 exit path and
-  //    verify workspace falls back to reindexOnly and serves exact matches.
-  const ws2 = new Workspace(root, new Set());
-  ws2.start({ waitForBuild: false, prefetchRg: false });
-  try {
-    for (let i = 0; i < 200 && ws2.state === "building"; i++) {
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    if (ws2.activeWorker && !ws2.tokensReady) {
-      await ws2.activeWorker.terminate();
-      for (let i = 0; i < 200 && (!ws2.tokensReady || ws2.state !== "live"); i++) {
-        await new Promise((r) => setTimeout(r, 10));
-      }
-    } else {
-      await ws2.settled();
-    }
-    const v = await ws2.view({ waitRg: false });
-    assert.ok(v && v.tokensReady, "Stage-2 failure fallback must restore tokensReady=true");
-    const dir = resolveSearchDir(v, root);
-    const res = searchLines(v, {
+    assert.ok(updatedRes && updatedRes.totalMatches === 1 && updatedRes.files[0].file === "src/target.js");
+    const addedRes = searchLines(v, {
       type: "text",
-      pattern: "needleZebraQuux",
+      pattern: "midBuildAddedNeedle",
       ignoreCase: false,
       usesRg: false,
       maxResults: 20,
       contextLines: 0,
       outputMode: "content",
       dir,
-      searchRootAbs: root
+      searchRootAbs: midRoot
     });
-    assert.ok(res && res.totalMatches === 1, "index after Stage-2 fallback must find needleZebraQuux");
+    assert.ok(addedRes && addedRes.totalMatches === 1 && addedRes.files[0].file === "src/added-mid.js");
   } finally {
-    ws2.dispose();
+    wsMid.dispose();
+  }
+
+  // >48 MiB raw corpus (52 MiB across 260 files) must build cleanly without hitting a 48 MiB raw-content cap.
+  const bigRoot = path.join(SANDBOX, `ws-big-${++rootSeq}`);
+  fs.mkdirSync(path.join(bigRoot, "pkg"), { recursive: true });
+  const chunkLine = "export function repeatedServiceHelper(alpha, beta, gamma) { return alpha + beta + gamma; }\n";
+  const bigBody = chunkLine.repeat(2200); // ~200 KiB per file * 260 = ~52 MiB
+  for (let i = 0; i < 260; i++) {
+    const suffix = i === 187 ? "\nexport const needleOver48MiB = 777;\n" : `\nexport const slot_${i} = ${i};\n`;
+    fs.writeFileSync(path.join(bigRoot, "pkg", `mod_${String(i).padStart(3, "0")}.js`), bigBody + suffix);
+  }
+  const wsBig = new Workspace(bigRoot, new Set());
+  wsBig.start({ waitForBuild: true, prefetchRg: false });
+  try {
+    await wsBig.settled();
+    assert.equal(wsBig.state, "live", `>48 MiB corpus must stay live, got reason=${wsBig.deadReason}`);
+    const stats = wsBig.snapshotStats();
+    assert.equal(stats.files, 260);
+    assert.ok(stats.indexBytes > 0 && stats.indexBytes < 2 * 1024 * 1024, `compact indexBytes=${stats.indexBytes} must be < 2 MiB for 52 MiB corpus`);
+    const v = await wsBig.view({ waitRg: false });
+    const dir = resolveSearchDir(v, bigRoot);
+    const hit = searchLines(v, {
+      type: "text",
+      pattern: "needleOver48MiB",
+      ignoreCase: false,
+      usesRg: false,
+      maxResults: 10,
+      contextLines: 0,
+      outputMode: "content",
+      dir,
+      searchRootAbs: bigRoot
+    });
+    assert.ok(hit && hit.totalMatches === 1 && hit.files[0].file === "pkg/mod_187.js");
+    const dictRef = wsBig.index.dictTris;
+    wsBig.dispose();
+    assert.equal(dictRef.buffer.byteLength, 0, "dispose() must detach retained index TypedArrays");
+  } finally {
+    wsBig.dispose();
   }
 });
 

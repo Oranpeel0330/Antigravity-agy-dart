@@ -3,7 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { resolveRgCommand } from "../rg-bin.mjs";
-import { BOUNDS, RG_IGNORE_NAMES, isWinDeletedWatchName, rgSelectionArgs } from "./codec.mjs";
+import { BOUNDS, RG_IGNORE_NAMES, isWinDeletedWatchName, normalizeRel, rgSelectionArgs } from "./codec.mjs";
+
+const CASE_INSENSITIVE_FS = process.platform === "win32";
 
 export class RgOracle {
   constructor(host) {
@@ -55,15 +57,25 @@ export class RgOracle {
 
   scopeSpec(searchRootAbs, typeGlobs, glob) {
     const ignore = this.host.ignore;
-    const ignoreFilePath = ignore.hasRules && ignore.ignoreFilePath ? ignore.ignoreFilePath : null;
+    // Only pass --ignore-file to rg when negation rules exist; otherwise filter in JS so rg never
+    // needs cwd=this.host.root (which locks the directory against fs.rmSync on Windows).
+    const passIgnoreToRg = Boolean(ignore.hasRules && ignore.ignoreFilePath && this.host.ignoreHasNegation);
+    const ignoreFilePath = passIgnoreToRg ? ignore.ignoreFilePath : null;
+    const needsRootCwd = Boolean(ignoreFilePath || (glob && glob.includes("/")));
     return {
-      key: JSON.stringify([searchRootAbs, ignoreFilePath, typeGlobs ?? null, glob ?? null]),
+      key: JSON.stringify([
+        searchRootAbs,
+        ignore.hasRules ? ignore.fingerprint : null,
+        typeGlobs ?? null,
+        glob ?? null
+      ]),
       args: rgSelectionArgs({
         ignoreFilePath,
         typeGlobs,
         glob,
         searchRootPosix: searchRootAbs.split(path.sep).join("/")
-      })
+      }),
+      needsRootCwd
     };
   }
 
@@ -73,7 +85,7 @@ export class RgOracle {
     const pending = this.scopes.get(defSpec.key);
     if (!pending || pending.gen !== this.gen || pending.state !== "pending" || !pending.done) return;
     // Keep the bounded wait timer ref'd while a caller is awaiting view(); pending.done only
-    // observes unref'd background handles (rg child + Worker), so unref'ing this timer too
+    // observes unref'd background handles (rg child), so unref'ing this timer too
     // would let Node's event loop drain mid-request on stdin EOF or standalone calls.
     let timer;
     try {
@@ -90,7 +102,7 @@ export class RgOracle {
 
   startRootPrefetch(dataReady = null) {
     const spec = this.scopeSpec(this.host.root, null, undefined);
-    this.rgScope(spec.key, spec.args, this.host.root, dataReady);
+    this.rgScope(spec.key, spec.args, this.host.root, dataReady, spec.needsRootCwd);
     return this.scopes.get(spec.key) ?? null;
   }
 
@@ -98,18 +110,18 @@ export class RgOracle {
     if (existingScope && existingScope.gen === this.gen && existingScope.done) {
       await existingScope.done;
     }
-    if (this.host.state !== "live" || !this.trusted || this.host.foreignFiles > 0) return;
+    if (this.host.state !== "live" || !this.trusted || this.host.hasUtf16Files()) return;
     const spec = this.scopeSpec(this.host.root, null, undefined);
     const cur = this.scopes.get(spec.key);
     if (!cur || cur.gen !== this.gen || cur.state === "failed") {
-      this.rgScope(spec.key, spec.args, this.host.root);
+      this.rgScope(spec.key, spec.args, this.host.root, null, spec.needsRootCwd);
       const next = this.scopes.get(spec.key);
       if (next?.done) await next.done;
     }
   }
 
-  rgScope(key, args, searchRootAbs, dataReady = null) {
-    if (!this.trusted || this.host.foreignFiles > 0) return null;
+  rgScope(key, args, searchRootAbs, dataReady = null, needsRootCwd = true) {
+    if (!this.trusted || this.host.hasUtf16Files()) return null;
     const have = this.scopes.get(key);
     if (have && have.gen === this.gen) {
       if (have.state !== "ready") return null;
@@ -123,39 +135,66 @@ export class RgOracle {
     const scope = { gen: this.gen, state: "pending", members: null, done: null };
     this.scopes.set(key, scope);
     const listPromise = dataReady
-      ? Promise.all([this.listRgFiles(args, searchRootAbs), dataReady]).then(([paths]) => paths)
-      : this.listRgFiles(args, searchRootAbs);
+      ? Promise.all([this.listRgFiles(args, searchRootAbs, needsRootCwd), dataReady]).then(([paths]) => paths)
+      : this.listRgFiles(args, searchRootAbs, needsRootCwd);
     scope.done = listPromise.then((paths) => {
       if (this.scopes.get(key) !== scope) return;
-      if (!paths || scope.gen !== this.gen || !this.trusted || this.host.foreignFiles > 0) {
+      const index = this.host.index;
+      if (!paths || !index || scope.gen !== this.gen || !this.trusted || this.host.hasUtf16Files()) {
         scope.state = "failed";
         return;
       }
-      const members = new Set();
-      const { rootPrefix, rootPrefixLower, files } = this.host;
-      for (const p of paths) {
-        const lower = p.toLowerCase();
-        const rec = lower.startsWith(rootPrefixLower)
-          ? files.get(lower.slice(rootPrefix.length).split(path.sep).join("/"))
-          : undefined;
-        if (!rec) {
-          scope.state = "failed";
-          return;
+      const bits = new Uint32Array(Math.ceil(index.fileCount / 32));
+      let added = null;
+      let count = 0;
+      const { root, rootPrefix, rootPrefixLower } = this.host;
+      for (const rawPath of paths) {
+        const abs = path.isAbsolute(rawPath) ? rawPath : path.resolve(root, rawPath);
+        let rel;
+        if (CASE_INSENSITIVE_FS) {
+          if (!abs.toLowerCase().startsWith(rootPrefixLower)) {
+            scope.state = "failed";
+            return;
+          }
+          rel = normalizeRel(abs.slice(rootPrefix.length));
+        } else {
+          if (!abs.startsWith(rootPrefix)) {
+            scope.state = "failed";
+            return;
+          }
+          rel = abs.slice(rootPrefix.length);
         }
-        members.add(rec);
+        if (this.host.isIgnoredRel(rel)) continue;
+        const fid = index.findFidByRelInsensitive(rel);
+        if (fid !== -1 && !index.deletedFids.has(fid)) {
+          bits[fid >>> 5] |= 1 << (fid & 31);
+          count += 1;
+          continue;
+        }
+        const addedRel = index.findAddedRelInsensitive(rel);
+        if (addedRel !== null) {
+          if (!added) added = new Set();
+          added.add(addedRel);
+          count += 1;
+          continue;
+        }
+        scope.state = "failed";
+        return;
       }
-      scope.members = members;
+      scope.members = { bits, added, count };
       scope.state = "ready";
     });
     return null;
   }
 
-  listRgFiles(args, searchRootAbs) {
+  listRgFiles(args, searchRootAbs, needsRootCwd = true) {
     return new Promise((resolve) => {
       let child;
       try {
+        // Avoid pinning this.host.root as child CWD on Windows when rg does not need CWD anchoring.
+        const childCwd = needsRootCwd ? this.host.root : os.tmpdir();
         child = spawn(resolveRgCommand(), [...args, "--files", "--null", "--", searchRootAbs], {
-          cwd: this.host.root,
+          cwd: childCwd,
           windowsHide: true,
           stdio: ["ignore", "pipe", "ignore"]
         });
@@ -225,7 +264,7 @@ export class RgOracle {
       try {
         const w = fs.watch(dir, { persistent: false }, (_eventType, filename) => {
           const name = filename === null || filename === undefined ? null : String(filename);
-          if (name !== null && isWinDeletedWatchName(name)) {
+          if (name !== null && CASE_INSENSITIVE_FS && isWinDeletedWatchName(name)) {
             try {
               w.close();
             } catch {}
@@ -258,7 +297,10 @@ export class RgOracle {
       const st = fs.statSync(dotGit, { throwIfNoEntry: false });
       if (!st) return;
       if (st.isDirectory()) {
-        if (!dotGit.toLowerCase().startsWith(this.host.rootPrefixLower)) watchGitDir(dotGit);
+        const insideRoot = CASE_INSENSITIVE_FS
+          ? dotGit.toLowerCase().startsWith(this.host.rootPrefixLower)
+          : dotGit.startsWith(this.host.rootPrefix);
+        if (!insideRoot) watchGitDir(dotGit);
         return;
       }
       try {
