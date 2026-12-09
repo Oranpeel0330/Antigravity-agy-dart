@@ -82,13 +82,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.13/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.14/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.13/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.14/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -96,13 +96,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.13 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.14 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.13 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.14 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -177,6 +177,13 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.21.14
+
+- **极速批处理与执行器加固**：修复长驻 `fast` MCP 单例因瞬时 SQLite 忙锁永久置位 `_hookBusyAborted` 的毒化问题，恢复 L1 淘汰后的 SQLite L2 大纲缓存命中；修复 Windows PowerShell 5.1 下 `run_checks`/`apply_edits(verify)`/`ctx_execute` 的 `$LASTEXITCODE` 假 PASS 与退出码塌缩，并对 `fast` 子进程过滤敏感凭据环境变量；修复 `apply_edits` Phase 1 `bestEffort`、原子回滚与沙盒锁路径，为 `glob`/`fuzzy` 补齐敏感路径守卫并修正 `rg` 显式 `glob` 优先级。
+- **SQLite、安全脱敏与 ReDoS 防护**：移除 `settings-maintenance.js` 顶层静态导入 `watchdog-lease.js` 恢复全线 Hook 懒加载隔离；消除 FTS5 新写入全表 `DELETE`、合并只读 `accessed_ts` 批量提交并修复中文全角标点检索 0 命中；加固 `maybeAutoVacuum`、`pruneByTtl`（保留 `intervalSec`）及 `memory-bank.js` 回收锁归属校验与单锁原子整理；补全 `context/server.js` 报错脱敏、PEM/Bearer/带括号密码脱敏缺口与非锚定可选+固定量词 ReDoS 校验。
+- **Hooks、CLI 改写与压后恢复**：修复 `handoff.js` 含条件句吞撤回、仅撤回 `src/` 前缀、具名发布撤回、多文件禁令与 Windows 路径大小写归一缺陷；封堵 `filter-rules.mjs`/`cli-filter.mjs` 的 `cd #foo` 注释变执行、Windows 尾斜杠与 PowerShell 引号脚本问题；对齐 `pre-tool-use.mjs` 符号链接真实目标分级，清除 `pre-invocation.mjs` `guardOnly` 重言式并避免压后锚点叠加 `user_markdown`，为归档与历史扫描增加字节封顶并拦截 `ctx_index(url)` 二进制响应。
+- **看门狗、自更新与 Windows 原生灵动岛**：CN 镜像统一标记 `staleProne: true` 防止旧版清单冻结升级，所有静态清单（含 `raw.githubusercontent.com`）强制 Ed25519 验签，实时手动 `/api/update` 对齐 SHA-256 校验并补齐独立模式重启钩子；收紧 Claude 5m→1h 单样本晋升门槛、为增量日志续读增加前 256 B 指纹校验；重构 Windows C++20 `WinExe` 灵动岛异步 WinHTTP 句柄生命周期、无锁零堆 SEH 崩溃日志、右键弹窗重入守卫、Direct2D 设备丢失自恢复与跨 DPI 多显示器连续拖拽。
 
 ### v1.21.13
 
