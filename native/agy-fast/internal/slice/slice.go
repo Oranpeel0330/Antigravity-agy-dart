@@ -40,35 +40,49 @@ func Read(ws *index.Workspace, req Request) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return Response{}, err
+	}
+	realRoot = filepath.Clean(realRoot)
+
 	target := req.Path
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(absRoot, target)
 	}
 	target = filepath.Clean(target)
-	rel, err := filepath.Rel(absRoot, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	relLogical, err := filepath.Rel(absRoot, target)
+	if err != nil || relLogical == ".." || strings.HasPrefix(relLogical, ".."+string(filepath.Separator)) || filepath.IsAbs(relLogical) {
 		return Response{}, errors.New("path escapes workspace boundary")
 	}
-	relPosix := filepath.ToSlash(rel)
-	if req.DenySensitive && ignore.IsSensitivePath(relPosix) {
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return Response{}, err
+	}
+	realTarget = filepath.Clean(realTarget)
+	relReal, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) || filepath.IsAbs(relReal) {
+		return Response{}, errors.New("path escapes workspace boundary via symlink or junction")
+	}
+
+	relPosix := filepath.ToSlash(relLogical)
+	realRelPosix := filepath.ToSlash(relReal)
+	if req.DenySensitive && (ignore.IsSensitivePath(relPosix) || ignore.IsSensitivePath(realRelPosix)) {
 		return Response{}, errors.New("sensitive file denied")
 	}
 
 	var data []byte
 	fromIndex := false
 	if ws != nil {
-		for i, rec := range ws.FilesSnapshot() {
-			if rec.RelPosix == relPosix {
-				if _, fresh, ok := ws.ReadFreshContent(i); ok {
-					data = fresh
-					fromIndex = rec.Content != nil
-				}
-				break
+		if fid, ok := ws.LookupByRel(realRelPosix); ok {
+			if rec, fresh, freshOk := ws.ReadFreshContent(fid); freshOk {
+				data = fresh
+				fromIndex = rec.Content != nil
 			}
 		}
 	}
 	if data == nil {
-		st, sErr := os.Stat(target)
+		st, sErr := os.Stat(realTarget)
 		if sErr != nil {
 			return Response{}, sErr
 		}
@@ -78,7 +92,7 @@ func Read(ws *index.Workspace, req Request) (Response, error) {
 		if st.Size() > ignore.MaxFileBytes {
 			return Response{}, errors.New("file exceeds 2 MiB slice limit")
 		}
-		b, rErr := os.ReadFile(target)
+		b, rErr := os.ReadFile(realTarget)
 		if rErr != nil {
 			return Response{}, rErr
 		}

@@ -217,7 +217,7 @@ func RunIndexed(ws *index.Workspace, q Query) (Result, error) {
 
 	var candFids []uint32
 	if q.Type == "text" {
-		if cands, ok := ws.LookupCandidates(q.Pattern); ok {
+		if cands, ok := ws.LookupCandidates(q.Pattern, q.isCaseSensitive()); ok {
 			candFids = cands
 		}
 	}

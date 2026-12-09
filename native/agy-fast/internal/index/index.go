@@ -31,12 +31,13 @@ const (
 )
 
 type FileRecord struct {
-	RelPosix string
-	AbsPath  string
-	Size     int64
-	ModTime  int64
-	Sensitive bool
-	Content  []byte // nil in trigram-only mode or evicted
+	RelPosix    string
+	AbsPath     string
+	Size        int64
+	ModTime     int64
+	Sensitive   bool
+	HasNonASCII bool
+	Content     []byte // nil in trigram-only mode or evicted
 }
 
 type Stats struct {
@@ -53,19 +54,20 @@ type Stats struct {
 }
 
 type Workspace struct {
-	mu          sync.RWMutex
-	root        string
-	budgetBytes int64
-	mode        Mode
-	files       []FileRecord
-	byRel       map[string]int
-	postings    map[uint32][]uint32
-	corpusBytes int64
-	buildMs     float64
-	walkMs      float64
-	cacheHits   uint64
-	lastSeq     uint64
-	matcher     *ignore.Matcher
+	mu           sync.RWMutex
+	root         string
+	budgetBytes  int64
+	mode         Mode
+	files        []FileRecord
+	byRel        map[string]int
+	postings     map[uint32][]uint32
+	nonASCIIFids []uint32
+	corpusBytes  int64
+	buildMs      float64
+	walkMs       float64
+	cacheHits    uint64
+	lastSeq      uint64
+	matcher      *ignore.Matcher
 }
 
 func NormalizeRoot(root string) string {
@@ -122,6 +124,24 @@ func WalkWorkspaceFiles(root string, includeHidden bool) ([]string, *ignore.Matc
 	})
 	sort.Strings(rels)
 	return rels, matcher, err
+}
+
+func hasNonASCIIBytes(b []byte) bool {
+	for _, c := range b {
+		if c >= 0x80 {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 func asciiLower(b byte) byte {
@@ -234,11 +254,12 @@ func BuildWorkspace(root string, budgetBytes int64) (*Workspace, error) {
 				}
 				localBytes += int64(len(data))
 				rec := FileRecord{
-					RelPosix:  m.rel,
-					AbsPath:   m.abs,
-					Size:      int64(len(data)),
-					ModTime:   m.modTime,
-					Sensitive: m.sensitive,
+					RelPosix:    m.rel,
+					AbsPath:     m.abs,
+					Size:        int64(len(data)),
+					ModTime:     m.modTime,
+					Sensitive:   m.sensitive,
+					HasNonASCII: hasNonASCIIBytes(data),
 				}
 				if keepContent {
 					rec.Content = data
@@ -257,6 +278,7 @@ func BuildWorkspace(root string, budgetBytes int64) (*Workspace, error) {
 	compact := make([]FileRecord, 0, len(files))
 	remap := make([]int32, len(files))
 	byRel := make(map[string]int, len(files))
+	var nonASCIIFids []uint32
 	for oldIdx, rec := range files {
 		if rec.RelPosix == "" {
 			remap[oldIdx] = -1
@@ -265,6 +287,9 @@ func BuildWorkspace(root string, budgetBytes int64) (*Workspace, error) {
 		newIdx := len(compact)
 		remap[oldIdx] = int32(newIdx)
 		byRel[rec.RelPosix] = newIdx
+		if rec.HasNonASCII {
+			nonASCIIFids = append(nonASCIIFids, uint32(newIdx))
+		}
 		compact = append(compact, rec)
 	}
 
@@ -289,16 +314,17 @@ func BuildWorkspace(root string, budgetBytes int64) (*Workspace, error) {
 	}
 
 	ws := &Workspace{
-		root:        absRoot,
-		budgetBytes: budgetBytes,
-		mode:        mode,
-		files:       compact,
-		byRel:       byRel,
-		postings:    postings,
-		corpusBytes: corpusBytes,
-		buildMs:     float64(time.Since(t0).Microseconds()) / 1000.0,
-		walkMs:      float64(tWalk.Microseconds()) / 1000.0,
-		matcher:     matcher,
+		root:         absRoot,
+		budgetBytes:  budgetBytes,
+		mode:         mode,
+		files:        compact,
+		byRel:        byRel,
+		postings:     postings,
+		nonASCIIFids: nonASCIIFids,
+		corpusBytes:  corpusBytes,
+		buildMs:      float64(time.Since(t0).Microseconds()) / 1000.0,
+		walkMs:       float64(tWalk.Microseconds()) / 1000.0,
+		matcher:      matcher,
 	}
 	return ws, nil
 }
@@ -346,10 +372,21 @@ func (ws *Workspace) FilesSnapshot() []FileRecord {
 	return out
 }
 
+func (ws *Workspace) LookupByRel(relPosix string) (int, bool) {
+	ws.mu.RLock()
+	defer ws.mu.RUnlock()
+	fid, ok := ws.byRel[relPosix]
+	return fid, ok
+}
+
 // LookupCandidates returns sorted file indices containing every trigram in needle (ASCII-lowered).
-// Returns (nil, false) when needle has fewer than 3 bytes (caller should scan all files).
-func (ws *Workspace) LookupCandidates(needle string) ([]uint32, bool) {
+// For case-insensitive queries: non-ASCII needles fall back to full scan, and ASCII needles union
+// in any file with non-ASCII bytes (covering Unicode case folding such as Kelvin sign U+212A -> k).
+func (ws *Workspace) LookupCandidates(needle string, caseSensitive bool) ([]uint32, bool) {
 	if len(needle) < 3 {
+		return nil, false
+	}
+	if !caseSensitive && !isASCIIString(needle) {
 		return nil, false
 	}
 	ws.mu.RLock()
@@ -365,6 +402,11 @@ func (ws *Workspace) LookupCandidates(needle string) ([]uint32, bool) {
 		seenTri[tri] = true
 		l := ws.postings[tri]
 		if len(l) == 0 {
+			if !caseSensitive && len(ws.nonASCIIFids) > 0 {
+				out := make([]uint32, len(ws.nonASCIIFids))
+				copy(out, ws.nonASCIIFids)
+				return out, true
+			}
 			return []uint32{}, true
 		}
 		lists = append(lists, l)
@@ -378,7 +420,31 @@ func (ws *Workspace) LookupCandidates(needle string) ([]uint32, bool) {
 	for i := 1; i < len(lists) && len(cur) > 0; i++ {
 		cur = intersectSorted(cur, lists[i])
 	}
+	if !caseSensitive && len(ws.nonASCIIFids) > 0 {
+		cur = unionSorted(cur, ws.nonASCIIFids)
+	}
 	return cur, true
+}
+
+func unionSorted(a, b []uint32) []uint32 {
+	out := make([]uint32, 0, len(a)+len(b))
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		if a[i] == b[j] {
+			out = append(out, a[i])
+			i++
+			j++
+		} else if a[i] < b[j] {
+			out = append(out, a[i])
+			i++
+		} else {
+			out = append(out, b[j])
+			j++
+		}
+	}
+	out = append(out, a[i:]...)
+	out = append(out, b[j:]...)
+	return out
 }
 
 func intersectSorted(a, b []uint32) []uint32 {
@@ -435,6 +501,7 @@ func (ws *Workspace) Invalidate(paths []string) error {
 		ws.files = rebuilt.files
 		ws.byRel = rebuilt.byRel
 		ws.postings = rebuilt.postings
+		ws.nonASCIIFids = rebuilt.nonASCIIFids
 		ws.corpusBytes = rebuilt.corpusBytes
 		ws.buildMs = rebuilt.buildMs
 		ws.walkMs = rebuilt.walkMs
@@ -455,7 +522,15 @@ func (ws *Workspace) Invalidate(paths []string) error {
 			continue
 		}
 		relPosix := filepath.ToSlash(rel)
-		st, statErr := os.Stat(abs)
+		if ignore.IsPathExcluded(relPosix, ws.matcher, false) {
+			if fid, exists := ws.byRel[relPosix]; exists {
+				ws.files[fid].Content = nil
+				ws.files[fid].Size = 0
+				ws.files[fid].ModTime = 0
+			}
+			continue
+		}
+		st, statErr := os.Lstat(abs)
 		fid, exists := ws.byRel[relPosix]
 		if statErr != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > ignore.MaxFileBytes {
 			if exists {
@@ -469,19 +544,25 @@ func (ws *Workspace) Invalidate(paths []string) error {
 		if readErr != nil || len(data) == 0 || ignore.IsLikelyBinary(data) {
 			continue
 		}
+		nonASCII := hasNonASCIIBytes(data)
 		if !exists {
 			fid = len(ws.files)
 			ws.byRel[relPosix] = fid
 			ws.files = append(ws.files, FileRecord{
-				RelPosix:  relPosix,
-				AbsPath:   abs,
-				Size:      int64(len(data)),
-				ModTime:   st.ModTime().UnixNano(),
-				Sensitive: ignore.IsSensitivePath(relPosix),
+				RelPosix:    relPosix,
+				AbsPath:     abs,
+				Size:        int64(len(data)),
+				ModTime:     st.ModTime().UnixNano(),
+				Sensitive:   ignore.IsSensitivePath(relPosix),
+				HasNonASCII: nonASCII,
 			})
 		} else {
 			ws.files[fid].Size = int64(len(data))
 			ws.files[fid].ModTime = st.ModTime().UnixNano()
+			ws.files[fid].HasNonASCII = nonASCII
+		}
+		if nonASCII {
+			ws.nonASCIIFids = insertSortedUnique(ws.nonASCIIFids, uint32(fid))
 		}
 		if ws.mode == ModeFull {
 			ws.files[fid].Content = data
@@ -635,6 +716,9 @@ func LoadSnapshot(filePath string, expectedRoot string, budgetBytes int64) (*Wor
 	if err := binary.Read(br, binary.LittleEndian, &fileCount); err != nil {
 		return nil, err
 	}
+	if fileCount > 500000 {
+		return nil, errors.New("snapshot fileCount exceeds safety limit")
+	}
 	files := make([]FileRecord, fileCount)
 	byRel := make(map[string]int, fileCount)
 	var corpusBytes int64
@@ -642,6 +726,9 @@ func LoadSnapshot(filePath string, expectedRoot string, budgetBytes int64) (*Wor
 		rel, err := readStr()
 		if err != nil {
 			return nil, err
+		}
+		if rel == "" || rel == ".." || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") || filepath.IsAbs(rel) {
+			return nil, errors.New("invalid relative path in snapshot")
 		}
 		var sz, mt int64
 		if err := binary.Read(br, binary.LittleEndian, &sz); err != nil {
@@ -651,18 +738,26 @@ func LoadSnapshot(filePath string, expectedRoot string, budgetBytes int64) (*Wor
 			return nil, err
 		}
 		files[i] = FileRecord{
-			RelPosix:  rel,
-			AbsPath:   filepath.Join(root, filepath.FromSlash(rel)),
-			Size:      sz,
-			ModTime:   mt,
-			Sensitive: ignore.IsSensitivePath(rel),
+			RelPosix:    rel,
+			AbsPath:     filepath.Join(root, filepath.FromSlash(rel)),
+			Size:        sz,
+			ModTime:     mt,
+			Sensitive:   ignore.IsSensitivePath(rel),
+			HasNonASCII: true, // conservative on snapshot restore so case-insensitive ASCII queries remain sound
 		}
 		byRel[rel] = int(i)
 		corpusBytes += sz
 	}
+	nonASCIIFids := make([]uint32, fileCount)
+	for i := uint32(0); i < fileCount; i++ {
+		nonASCIIFids[i] = i
+	}
 	var triCount uint32
 	if err := binary.Read(br, binary.LittleEndian, &triCount); err != nil {
 		return nil, err
+	}
+	if triCount > 2000000 {
+		return nil, errors.New("snapshot triCount exceeds safety limit")
 	}
 	postings := make(map[uint32][]uint32, triCount)
 	for i := uint32(0); i < triCount; i++ {
@@ -673,10 +768,16 @@ func LoadSnapshot(filePath string, expectedRoot string, budgetBytes int64) (*Wor
 		if err := binary.Read(br, binary.LittleEndian, &n); err != nil {
 			return nil, err
 		}
+		if n > fileCount {
+			return nil, errors.New("snapshot posting list exceeds fileCount")
+		}
 		fids := make([]uint32, n)
 		for j := uint32(0); j < n; j++ {
 			if err := binary.Read(br, binary.LittleEndian, &fids[j]); err != nil {
 				return nil, err
+			}
+			if fids[j] >= fileCount {
+				return nil, errors.New("snapshot fid out of range")
 			}
 		}
 		postings[tri] = fids
@@ -685,14 +786,15 @@ func LoadSnapshot(filePath string, expectedRoot string, budgetBytes int64) (*Wor
 		budgetBytes = DefaultFullBudgetBytes
 	}
 	return &Workspace{
-		root:        root,
-		budgetBytes: budgetBytes,
-		mode:        ModeTrigramOnly,
-		files:       files,
-		byRel:       byRel,
-		postings:    postings,
-		corpusBytes: corpusBytes,
-		matcher:     ignore.LoadForRoot(root),
+		root:         root,
+		budgetBytes:  budgetBytes,
+		mode:         ModeTrigramOnly,
+		files:        files,
+		byRel:        byRel,
+		postings:     postings,
+		nonASCIIFids: nonASCIIFids,
+		corpusBytes:  corpusBytes,
+		matcher:      ignore.LoadForRoot(root),
 	}, nil
 }
 

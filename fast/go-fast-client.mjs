@@ -41,6 +41,7 @@ export class GoFastClient {
       windowsHide: true
     });
     this.proc = child;
+    child.stdin.on("error", () => {});
     child.stderr.on("data", (chunk) => {
       this.stderrBytes += chunk.length;
     });
@@ -87,6 +88,9 @@ export class GoFastClient {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        try {
+          this.proc?.kill();
+        } catch {}
         reject(new Error(`agy-fast timeout on ${method}`));
       }, this.timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
@@ -112,6 +116,10 @@ export class GoFastClient {
     try {
       child.stdin.end();
     } catch {}
+    if (child.exitCode !== null || child.signalCode !== null) {
+      this.proc = null;
+      return;
+    }
     await new Promise((resolve) => {
       const t = setTimeout(() => {
         try {

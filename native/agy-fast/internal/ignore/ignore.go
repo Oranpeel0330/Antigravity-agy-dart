@@ -227,28 +227,81 @@ func IsLikelyBinary(buf []byte) bool {
 
 var safeDotenvSuffixes = []string{".example", ".sample", ".template", ".schema", ".dist", ".defaults"}
 
+func hasSafeDotenvSuffix(name string) bool {
+	for _, suf := range safeDotenvSuffixes {
+		if strings.HasSuffix(name, suf) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsSensitivePath matches common credential/secret file paths (aligned with context/lib/security.js).
 func IsSensitivePath(relPosix string) bool {
 	low := strings.ToLower(strings.ReplaceAll(relPosix, "\\", "/"))
+	low = strings.TrimPrefix(low, "./")
 	base := path.Base(low)
-	if base == ".env" || strings.HasPrefix(base, ".env.") || base == ".envrc" {
-		for _, suf := range safeDotenvSuffixes {
-			if strings.HasSuffix(base, suf) {
-				return false
-			}
-		}
+	if base == ".env" || strings.HasPrefix(base, ".env.") || strings.HasSuffix(base, ".env") || base == ".envrc" {
+		return !hasSafeDotenvSuffix(base)
+	}
+	if strings.Contains(base, ".env.") && !hasSafeDotenvSuffix(base) {
 		return true
 	}
-	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".jks", ".kdbx"} {
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"} {
 		if strings.HasSuffix(base, ext) {
 			return true
 		}
 	}
+	if strings.HasPrefix(base, "service_account") && strings.HasSuffix(base, ".json") {
+		return true
+	}
+	if strings.HasPrefix(base, "secrets.") {
+		for _, ext := range []string{".yaml", ".yml", ".json", ".toml", ".ini", ".env"} {
+			if strings.HasSuffix(base, ext) && !hasSafeDotenvSuffix(base) {
+				return true
+			}
+		}
+	}
 	switch base {
-	case "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", ".npmrc", ".pypirc", ".netrc", "credentials.json", "service-account.json":
+	case "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+		".npmrc", ".pypirc", ".netrc", "_netrc", ".git-credentials",
+		"credentials.json", "service-account.json", "application_default_credentials.json":
+		return true
+	}
+	if strings.Contains("/"+low, "/.aws/credentials") ||
+		strings.Contains("/"+low, "/.kube/config") ||
+		strings.Contains("/"+low, "/.ssh/id_") {
 		return true
 	}
 	return false
+}
+
+// IsPathExcluded checks hidden segments, DefaultPrunedDirs, and root ignore rules for a relative POSIX path.
+func IsPathExcluded(relPosix string, matcher *Matcher, includeHidden bool) bool {
+	relPosix = strings.TrimPrefix(strings.ReplaceAll(relPosix, "\\", "/"), "/")
+	if relPosix == "" || relPosix == "." || relPosix == ".." || strings.HasPrefix(relPosix, "../") {
+		return true
+	}
+	parts := strings.Split(relPosix, "/")
+	for i, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." {
+			return true
+		}
+		isDir := i < len(parts)-1
+		if isDir && DefaultPrunedDirs[seg] {
+			return true
+		}
+		if !includeHidden && strings.HasPrefix(seg, ".") {
+			return true
+		}
+		if isDir && matcher != nil {
+			prefix := strings.Join(parts[:i+1], "/")
+			if matcher.IsIgnored(prefix, true) {
+				return true
+			}
+		}
+	}
+	return matcher != nil && matcher.IsIgnored(relPosix, false)
 }
 
 var fileTypeExts = map[string][]string{

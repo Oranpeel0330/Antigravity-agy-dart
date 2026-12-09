@@ -148,3 +148,82 @@ func TestSnapshotRoundTripAndSliceSecurity(t *testing.T) {
 		t.Fatalf("unexpected slice result: %+v err=%v", sRes, err)
 	}
 }
+
+func TestJudgeBlockersSensitiveJunctionInvalidateAndUnicodeFold(t *testing.T) {
+	root := setupFixtureRepo(t)
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("OUTSIDE SECRET\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "prod.env"), []byte("TOKEN=LeakProbe123\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secrets.yaml"), []byte("api_key: LeakProbe123\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "node_modules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nmFile := filepath.Join(root, "node_modules", "m.js")
+	if err := os.WriteFile(nmFile, []byte("const LeakProbe123 = 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "unicode.txt"), []byte("ÄBCD value\n\u212Aey kelvin\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wsFull, err := index.BuildWorkspace(root, 48*1024*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsTri, err := index.BuildWorkspace(root, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Invalidate must NOT admit hidden (.env), ignored (ignored.log), or pruned (node_modules/m.js) paths.
+	badPaths := []string{filepath.Join(root, ".env"), filepath.Join(root, "ignored.log"), nmFile}
+	if err := wsFull.Invalidate(badPaths); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsTri.Invalidate(badPaths); err != nil {
+		t.Fatal(err)
+	}
+	for _, ws := range []*index.Workspace{wsFull, wsTri} {
+		r, err := search.RunIndexed(ws, search.Query{Type: "text", Pattern: "LeakProbe123", DenySensitive: true})
+		if err != nil || r.TotalMatches != 0 {
+			t.Fatalf("sensitive/ignored/pruned leaked on %s: res=%+v err=%v", ws.Mode(), r, err)
+		}
+		if _, err := slice.Read(ws, slice.Request{Cwd: root, Path: "prod.env", Ranges: []slice.Range{{Start: 1, End: 1}}, DenySensitive: true}); err == nil {
+			t.Fatal("expected prod.env slice denied")
+		}
+		if _, err := slice.Read(ws, slice.Request{Cwd: root, Path: "secrets.yaml", Ranges: []slice.Range{{Start: 1, End: 1}}, DenySensitive: true}); err == nil {
+			t.Fatal("expected secrets.yaml slice denied")
+		}
+	}
+
+	// 2. Non-ASCII case-insensitive parity across cold, full, and trigram-only tiers (umlaut + Kelvin sign).
+	caseFalse := false
+	for _, pat := range []string{"äbcd", "key"} {
+		q := search.Query{Type: "text", Pattern: pat, CaseSensitive: &caseFalse, DenySensitive: true}
+		cold, err := search.ColdSearch(root, q)
+		if err != nil || cold.TotalMatches != 1 {
+			t.Fatalf("cold unicode fold failed for %q: res=%+v err=%v", pat, cold, err)
+		}
+		for _, ws := range []*index.Workspace{wsFull, wsTri} {
+			got, err := search.RunIndexed(ws, q)
+			if err != nil || got.TotalMatches != cold.TotalMatches {
+				t.Fatalf("%s unicode fold mismatch for %q: got=%+v cold=%+v err=%v", ws.Mode(), pat, got, cold, err)
+			}
+		}
+	}
+
+	// 3. Symlink/junction escape in slice.Read must be blocked.
+	linkPath := filepath.Join(root, "extlink")
+	if os.Symlink(outside, linkPath) == nil {
+		if _, err := slice.Read(wsFull, slice.Request{Cwd: root, Path: "extlink/secret.txt", Ranges: []slice.Range{{Start: 1, End: 1}}}); err == nil {
+			t.Fatal("expected symlink escape error in slice.Read")
+		}
+	}
+}

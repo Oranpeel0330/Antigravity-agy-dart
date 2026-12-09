@@ -118,13 +118,19 @@ func serve(r io.Reader, w io.Writer) error {
 	}
 }
 
-func handleRPC(pool *index.Pool, req rpcRequest) (rpcResponse, bool) {
+func handleRPC(pool *index.Pool, req rpcRequest) (resp rpcResponse, shouldExit bool) {
 	ok := func(res any) rpcResponse {
 		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}
 	}
 	fail := func(code int, msg string) rpcResponse {
 		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: code, Message: msg}}
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			resp = fail(-32603, fmt.Sprintf("internal error: %v", r))
+			shouldExit = false
+		}
+	}()
 
 	switch req.Method {
 	case "ping":

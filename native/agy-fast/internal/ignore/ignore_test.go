@@ -33,7 +33,11 @@ func TestGlobMatchAndGitignoreRules(t *testing.T) {
 }
 
 func TestSensitiveAndBinaryDetection(t *testing.T) {
-	for _, p := range []string{".env", "dir/.env.local", ".envrc", "keys/server.pem", "id_rsa", "credentials.json"} {
+	for _, p := range []string{
+		".env", "dir/.env.local", "prod.env", ".envrc", "secrets.yaml", "secrets.json", "secrets.toml",
+		"keys/server.pem", "app.keystore", "id_rsa", ".ssh/id_ed25519", ".aws/credentials", ".kube/config",
+		".git-credentials", "_netrc", "credentials.json", "service_account_prod.json", "application_default_credentials.json",
+	} {
 		if !IsSensitivePath(p) {
 			t.Fatalf("expected sensitive: %s", p)
 		}
