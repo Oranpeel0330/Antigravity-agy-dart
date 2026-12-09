@@ -252,6 +252,10 @@ func IsSensitivePath(relPosix string) bool {
 	low = strings.TrimPrefix(low, "./")
 	base := path.Base(low)
 	ext := path.Ext(base)
+	// Align with Node path.posix.extname: dotfiles with a single leading dot (e.g. ".pem") have no extension.
+	if strings.HasPrefix(base, ".") && strings.Count(base, ".") == 1 {
+		ext = ""
+	}
 
 	if base == ".env" || strings.HasPrefix(base, ".env.") {
 		return !hasSafeDotenvSuffix(base)

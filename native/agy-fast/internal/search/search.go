@@ -228,6 +228,16 @@ func RunIndexed(ws *index.Workspace, q Query) (Result, error) {
 			candFids[i] = uint32(i)
 		}
 	}
+	// Keep candidate order deterministic by RelPosix even after Invalidate appends new files.
+	if len(candFids) > 1 {
+		sort.Slice(candFids, func(i, j int) bool {
+			ai, aj := int(candFids[i]), int(candFids[j])
+			if ai < 0 || ai >= len(files) || aj < 0 || aj >= len(files) {
+				return ai < aj
+			}
+			return files[ai].RelPosix < files[aj].RelPosix
+		})
+	}
 
 	summary := q.OutputMode == "count" || q.OutputMode == "files_with_matches"
 	res := Result{Engine: engine}

@@ -9,10 +9,7 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 export function resolveGoFastBinary(env = process.env, repoRoot = REPO_ROOT) {
   const override = typeof env?.AGY_DART_GO_FAST_BIN === "string" ? env.AGY_DART_GO_FAST_BIN.trim() : "";
   const exeName = process.platform === "win32" ? "agy-fast.exe" : "agy-fast";
-  const candidates = [
-    override,
-    path.join(repoRoot, "native", "agy-fast", "dist", exeName)
-  ].filter(Boolean);
+  const candidates = override ? [override] : [path.join(repoRoot, "native", "agy-fast", "dist", exeName)];
   for (const cand of candidates) {
     try {
       if (fs.statSync(cand).isFile()) return cand;
@@ -22,10 +19,12 @@ export function resolveGoFastBinary(env = process.env, repoRoot = REPO_ROOT) {
 }
 
 export class GoFastClient {
-  constructor(binaryPath, { env = process.env, timeoutMs = 15000 } = {}) {
+  constructor(binaryPath, { env = process.env, timeoutMs = 15000, buildTimeoutMs = 60000 } = {}) {
     this.binaryPath = binaryPath;
     this.env = env;
     this.timeoutMs = timeoutMs;
+    const envBuildTimeout = Number(env?.AGY_DART_GO_FAST_BUILD_TIMEOUT_MS);
+    this.buildTimeoutMs = Number.isFinite(envBuildTimeout) && envBuildTimeout > 0 ? envBuildTimeout : buildTimeoutMs;
     this.proc = null;
     this.nextId = 1;
     this.pending = new Map();
@@ -81,10 +80,16 @@ export class GoFastClient {
     child.on("close", (code) => failAll(new Error(`agy-fast exited (${code})`)));
   }
 
-  request(method, params = {}) {
+  request(method, params = {}, options = {}) {
     this.start();
     const id = this.nextId++;
     const payload = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
+    const effectiveTimeout =
+      Number.isFinite(options?.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : method === "search" && params?.waitIndex
+          ? this.buildTimeoutMs
+          : this.timeoutMs;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -92,7 +97,7 @@ export class GoFastClient {
           this.proc?.kill();
         } catch {}
         reject(new Error(`agy-fast timeout on ${method}`));
-      }, this.timeoutMs);
+      }, effectiveTimeout);
       this.pending.set(id, { resolve, reject, timer });
       try {
         this.proc.stdin.write(payload);

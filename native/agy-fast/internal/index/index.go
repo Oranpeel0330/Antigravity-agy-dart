@@ -798,14 +798,20 @@ func LoadSnapshot(filePath string, expectedRoot string, budgetBytes int64) (*Wor
 	}, nil
 }
 
-// Pool manages up to MaxWorkspaces LRU workspaces across all platforms.
+type buildFlight struct {
+	done chan struct{}
+	ws   *Workspace
+	err  error
+}
+
+// Pool manages up to MaxWorkspaces LRU workspaces across all platforms with singleflight builds.
 type Pool struct {
 	mu          sync.Mutex
 	maxCount    int
 	budgetBytes int64
 	seq         uint64
 	entries     map[string]*Workspace
-	building    map[string]bool
+	inflight    map[string]*buildFlight
 }
 
 func NewPool(maxCount int, budgetBytes int64) *Pool {
@@ -819,7 +825,7 @@ func NewPool(maxCount int, budgetBytes int64) *Pool {
 		maxCount:    maxCount,
 		budgetBytes: budgetBytes,
 		entries:     make(map[string]*Workspace),
-		building:    make(map[string]bool),
+		inflight:    make(map[string]*buildFlight),
 	}
 }
 
@@ -857,36 +863,50 @@ func (p *Pool) Put(ws *Workspace) {
 	p.entries[key] = ws
 }
 
-func (p *Pool) EnsureAsync(root string) {
-	key := NormalizeRoot(root)
-	p.mu.Lock()
-	if p.entries[key] != nil || p.building[key] {
-		p.mu.Unlock()
-		return
+func (p *Pool) startFlightLocked(key, root string) (*buildFlight, bool) {
+	if fl, ok := p.inflight[key]; ok {
+		return fl, false
 	}
-	p.building[key] = true
+	fl := &buildFlight{done: make(chan struct{})}
+	p.inflight[key] = fl
 	budget := p.budgetBytes
-	p.mu.Unlock()
-
 	go func() {
 		ws, err := BuildWorkspace(root, budget)
-		p.mu.Lock()
-		delete(p.building, key)
-		p.mu.Unlock()
+		fl.ws = ws
+		fl.err = err
 		if err == nil && ws != nil {
 			p.Put(ws)
 		}
+		p.mu.Lock()
+		delete(p.inflight, key)
+		p.mu.Unlock()
+		close(fl.done)
 	}()
+	return fl, true
+}
+
+func (p *Pool) EnsureAsync(root string) {
+	key := NormalizeRoot(root)
+	p.mu.Lock()
+	if p.entries[key] != nil {
+		p.mu.Unlock()
+		return
+	}
+	p.startFlightLocked(key, root)
+	p.mu.Unlock()
 }
 
 func (p *Pool) GetOrBuild(root string) (*Workspace, error) {
-	if ws := p.Get(root); ws != nil {
+	key := NormalizeRoot(root)
+	p.mu.Lock()
+	if ws := p.entries[key]; ws != nil {
+		p.seq++
+		ws.lastSeq = p.seq
+		p.mu.Unlock()
 		return ws, nil
 	}
-	ws, err := BuildWorkspace(root, p.budgetBytes)
-	if err != nil {
-		return nil, err
-	}
-	p.Put(ws)
-	return ws, nil
+	fl, _ := p.startFlightLocked(key, root)
+	p.mu.Unlock()
+	<-fl.done
+	return fl.ws, fl.err
 }

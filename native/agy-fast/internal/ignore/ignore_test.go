@@ -53,7 +53,7 @@ func TestSensitiveAndBinaryDetection(t *testing.T) {
 	safeCases := []string{
 		".env.example", ".env.sample", ".env.template", ".env.schema", ".env.dist", ".env.defaults",
 		"example.env", "sample.env", "app.example.env",
-		".ssh/id_rsa.pub", "src/index.ts", "README.md", "package.json",
+		".pem", ".key", ".ssh/id_rsa.pub", "src/index.ts", "README.md", "package.json",
 	}
 	for _, p := range safeCases {
 		if IsSensitivePath(p) {

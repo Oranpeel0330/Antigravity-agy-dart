@@ -5,7 +5,7 @@
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 118 个（合计 160,389 行） · 测试套件 131 个 / 929 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.12` · 核心追踪文件 118 个（合计 160,579 行） · 测试套件 131 个 / 930 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -174,8 +174,8 @@ flowchart TB
 
 | 文件 | 行数 | 核心职责与关键导出 |
 | :--- | ---: | :--- |
-| `fast/mcp-server.mjs` | 7,691 | `agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 监视一致内存索引与工作区指纹缓存 |
-| `fast/go-fast-client.mjs` | 139 | 可选的跨平台 Go 数据面引擎（`native/agy-fast`）常驻 JSON-RPC stdio 客户端（缺省 fail-open，零额外 npm 依赖） |
+| `fast/mcp-server.mjs` | 7,876 | `agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 监视一致内存索引与工作区指纹缓存 |
+| `fast/go-fast-client.mjs` | 144 | 可选的跨平台 Go 数据面引擎（`native/agy-fast`）常驻 JSON-RPC stdio 客户端（缺省 fail-open，零额外 npm 依赖） |
 | `fast/rg-bin.mjs` | 108 | 跨平台 `rg` 路径解析与 Windows Scoop `.shim` 零子进程直连解析模块（供 `mcp-server.mjs` 与 `wsindex/rg-oracle.mjs` 共享） |
 | `fast/search-shape.mjs` | 223 | 纯函数搜索结果裁剪、上下文聚合与模糊路径打分模块（供 `mcp-server.mjs` 与 `wsindex/query.mjs` 共享） |
 | `fast/workspace-index.mjs` | 71 | 监视一致工作区内存索引门面（最多 4 工作区 LRU、导出 `acquireWorkspace`/`noteWritten`/`closeAllWorkspaces`） |
@@ -312,7 +312,7 @@ WAL 模式 + `busy_timeout = 5000` + `synchronous = NORMAL` + `_withBusyRetry` �
 ```bash
 # 1. 全量 131 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
 npm test
-# 预期基线：929/929 PASS, 0 fail
+# 预期基线：930/930 PASS, 0 fail
 
 # 2. 静态 Import 图打包完整性与 runtime/devtools 隔离校验
 npm run verify:pkg

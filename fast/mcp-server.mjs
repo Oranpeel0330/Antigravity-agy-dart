@@ -93,6 +93,72 @@ const wsIndexState = {
         this.mod.closeAllWorkspaces();
       } catch {}
     }
+    goFastState.close();
+  }
+};
+
+const goFastState = {
+  mod: null,
+  loading: null,
+  client: null,
+  binPath: null,
+  roots: new Set(),
+  isEnabled() {
+    return process.env.AGY_DART_USE_GO_FAST === "1";
+  },
+  async ensureClient() {
+    if (!this.isEnabled()) return null;
+    if (this.mod === false) return null;
+    if (!this.mod) {
+      this.loading ??= import("./go-fast-client.mjs").then(
+        (m) => {
+          this.mod = m;
+          return m;
+        },
+        () => (this.mod = false)
+      );
+      await this.loading;
+      if (!this.mod) return null;
+    }
+    const bin = this.mod.resolveGoFastBinary(process.env);
+    if (!bin) {
+      if (this.client) {
+        this.close();
+      }
+      return null;
+    }
+    if (this.client && this.binPath === bin) {
+      return this.client;
+    }
+    if (this.client) {
+      await this.client.close().catch(() => {});
+    }
+    this.binPath = bin;
+    this.client = new this.mod.GoFastClient(bin, { env: process.env });
+    return this.client;
+  },
+  async invalidatePaths(absPaths) {
+    if (!this.client || this.roots.size === 0 || !Array.isArray(absPaths) || absPaths.length === 0) return;
+    const uniquePaths = [...new Set(absPaths.filter((p) => typeof p === "string" && p.trim()))];
+    if (uniquePaths.length === 0) return;
+    const tasks = [];
+    for (const root of this.roots) {
+      const rootNorm = normalizeCompareDirFast(root);
+      const matched = uniquePaths.filter((p) => isSameOrSubDirFast(normalizeCompareDirFast(p), rootNorm));
+      if (matched.length > 0) {
+        tasks.push(this.client.request("invalidate", { cwd: root, paths: matched }).catch(() => {}));
+      }
+    }
+    if (tasks.length > 0) await Promise.all(tasks);
+  },
+  close() {
+    this.roots.clear();
+    const c = this.client;
+    this.client = null;
+    this.binPath = null;
+    if (c) {
+      c.close().catch(() => {});
+    }
   }
 };
 
@@ -3728,6 +3794,7 @@ async function runApplyEdits(input, options = {}) {
       } catch (err) {
         // Synchronous, before any await: a rollback may have left some targets changed.
         noteWorkspaceWrites(plans.flatMap((p) => [p.absPath, p.writeTargetPath]));
+        await goFastState.invalidatePaths(plans.flatMap((p) => [p.absPath, p.writeTargetPath]));
         await invalidateFileCaches(plans.flatMap((p) => [p.absPath, p.writeTargetPath]));
         const errMsg = err instanceof Error ? err.message : String(err);
         const rbFailures = Array.isArray(err?.rollbackFailures) ? err.rollbackFailures : [];
@@ -3752,6 +3819,7 @@ async function runApplyEdits(input, options = {}) {
       }
       // Synchronous, before any await: the index must not serve these files as they were.
       noteWorkspaceWrites(plans.flatMap((p) => [p.absPath, p.writeTargetPath]));
+      await goFastState.invalidatePaths(plans.flatMap((p) => [p.absPath, p.writeTargetPath]));
       await invalidateFileCaches(plans.flatMap((p) => [p.absPath, p.writeTargetPath]));
     }
     return { plans, earlyReturn: null };
@@ -5787,6 +5855,121 @@ async function runBatchSearch(input, options = {}) {
     }
   }
 }
+async function runBatchSearchFromGoFast(input, options, queriesList, baseCwd) {
+  if (!goFastState.isEnabled() || options.forceNodeFallback) return null;
+  let rootSt;
+  try {
+    rootSt = await fs3.stat(baseCwd);
+    if (!rootSt.isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  const secFlags = getFastSecurityFlags();
+  const denySensitive = secFlags.sensitiveFileGuard === "deny";
+  const goQueries = [];
+  for (const rawQ of queriesList) {
+    if (!rawQ || typeof rawQ !== "object") return null;
+    const type = rawQ.type;
+    if (!["text", "regex", "glob", "fuzzy"].includes(type)) return null;
+    if (typeof rawQ.pattern !== "string" || !rawQ.pattern || rawQ.pattern.includes("\n") || rawQ.pattern.includes("\r")) {
+      return null;
+    }
+    if (rawQ.multiline || rawQ.sortBy === "mtime") return null;
+    if (rawQ.outputMode !== void 0 && !["content", "files_with_matches", "count"].includes(rawQ.outputMode)) {
+      return null;
+    }
+    if (type === "regex") {
+      const flags = rawQ.caseSensitive === false ? "i" : "";
+      if (rawQ.pattern.length > 512 || !isSafeRegex(rawQ.pattern, flags)) return null;
+    }
+    let relSub = "";
+    if (typeof rawQ.path === "string" && rawQ.path.trim()) {
+      const resolvedSub = resolvePath(rawQ.path, baseCwd);
+      let subSt;
+      try {
+        subSt = await fs3.stat(resolvedSub);
+      } catch {
+        return null;
+      }
+      if (!subSt.isDirectory()) return null;
+      const rel = path3.relative(baseCwd, resolvedSub);
+      if (rel.startsWith("..") || path3.isAbsolute(rel)) return null;
+      relSub = toPosixPath(rel);
+    }
+    goQueries.push({
+      type,
+      pattern: rawQ.pattern,
+      ...(relSub ? { path: relSub } : {}),
+      ...(rawQ.glob ? { glob: String(rawQ.glob).replace(/\\/g, "/") } : {}),
+      ...(rawQ.fileType ? { fileType: String(rawQ.fileType) } : {}),
+      ...(typeof rawQ.caseSensitive === "boolean" ? { caseSensitive: rawQ.caseSensitive } : {}),
+      contextLines: clampInt(rawQ.contextLines ?? 0, 0, 5),
+      maxResults: clampInt(rawQ.maxResults ?? 40, 1, 200),
+      outputMode: rawQ.outputMode || "content",
+      denySensitive
+    });
+  }
+  const client = await goFastState.ensureClient();
+  if (!client) return null;
+  let resp;
+  try {
+    resp = await client.request("search", {
+      cwd: baseCwd,
+      queries: goQueries,
+      waitIndex: Boolean(options._goFastWaitIndex),
+      asyncBuild: true
+    });
+  } catch {
+    return null;
+  }
+  if (!resp || !Array.isArray(resp.results) || resp.results.length !== queriesList.length) return null;
+  goFastState.roots.add(baseCwd);
+  if (options._goFastProbe) {
+    options._goFastProbe.engines = resp.results.map((r) => r.engine);
+  }
+  const statsCtx = { extraCompactedBytes: 0 };
+  const sections = resp.results.map((res, idx) => {
+    const q = queriesList[idx];
+    const header = `## Query ${idx + 1} [${q.type}] ${q.pattern}${q.path ? ` (in ${q.path})` : ""}`;
+    const files = Array.isArray(res.files) ? res.files : [];
+    if (q.type === "glob" || q.type === "fuzzy") {
+      const lines = files.map((f) => f.file);
+      if (res.truncated) lines.push(`... [truncated; showing ${files.length} files]`);
+      return `${header}\n${lines.join("\n") || "(no matches)"}`;
+    }
+    if (q.outputMode === "count" || q.outputMode === "files_with_matches") {
+      const lines = files.map((f) =>
+        q.outputMode === "count" ? `${f.file}: ${f.count} matching lines` : f.file
+      );
+      if (res.truncated) lines.push(`... [truncated; showing ${files.length} files]`);
+      return `${header}\n${lines.join("\n") || "(no matches)"}`;
+    }
+    return `${header}\n${formatFileMatches(files, res.totalMatches || 0, Boolean(res.truncated), statsCtx)}`;
+  });
+  const maxChars = clampIntWithDefault(input.maxChars, 8500, 500, DEFAULT_INLINE_MAX_BYTES);
+  const maxBytes = toolTextByteBudget(options.rpcId);
+  let rawSearchBytes = statsCtx.extraCompactedBytes + (sections.length > 1 ? (sections.length - 1) * 2 : 0);
+  for (let i = 0; i < sections.length; i++) rawSearchBytes += Buffer.byteLength(sections[i], "utf8");
+  const queryPathSummary = redactSecrets(
+    queriesList
+      .slice(0, 3)
+      .map((q) => `${q?.type || "text"}:${String(q?.pattern || "").slice(0, 32)}`)
+      .join(", "),
+    { enabled: secFlags.secretRedaction !== false }
+  ).text.slice(0, 120);
+  return {
+    text: fitSectionsToByteBudget(sections, maxChars, maxBytes, "\n\n"),
+    isError: false,
+    telemetry: {
+      kind: "fast_search",
+      key: [...new Set(queriesList.map((q) => String(q?.type || "text")))].sort().join(","),
+      path: queryPathSummary,
+      worktree: baseCwd,
+      rawBytes: rawSearchBytes,
+      ok: 1
+    }
+  };
+}
 async function runBatchSearchImpl(input, options = {}) {
   const coercedQueries = coerceArrayToolField(input.queries, "queries", { optional: false });
   if (coercedQueries.error || !coercedQueries.items || coercedQueries.items.length === 0) {
@@ -5807,6 +5990,8 @@ async function runBatchSearchImpl(input, options = {}) {
     return { text: wsRes.error, isError: true };
   }
   const baseCwd = wsRes.cwd;
+  const goFastRes = await runBatchSearchFromGoFast(input, options, queriesList, baseCwd);
+  if (goFastRes) return goFastRes;
   const indexed = await runBatchSearchFromIndex(input, options, queriesList, baseCwd);
   if (indexed) return indexed;
   try {

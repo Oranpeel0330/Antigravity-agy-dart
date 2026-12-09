@@ -52,3 +52,40 @@ func TestPoolLRUEvictionAndSnapshotRejection(t *testing.T) {
 		t.Fatal("expected error on snapshot root mismatch")
 	}
 }
+
+func TestPoolGetOrBuildSingleflight(t *testing.T) {
+	pool := NewPool(4, 48*1024*1024)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "s.js"), []byte("export const sf = 1;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const n = 8
+	results := make(chan *Workspace, n)
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			ws, err := pool.GetOrBuild(dir)
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- ws
+		}()
+	}
+	var first *Workspace
+	for i := 0; i < n; i++ {
+		select {
+		case err := <-errs:
+			t.Fatalf("GetOrBuild error: %v", err)
+		case ws := <-results:
+			if ws == nil {
+				t.Fatal("nil workspace")
+			}
+			if first == nil {
+				first = ws
+			} else if ws != first {
+				t.Fatal("concurrent GetOrBuild did not coalesce onto singleflight workspace")
+			}
+		}
+	}
+}
