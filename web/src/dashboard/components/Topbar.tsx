@@ -8,7 +8,7 @@ import {
   formatQuotaCountdownShort,
 } from '../format';
 import type { DashboardState, DashboardStore, SectionId, UpdateSourceMode } from '../store';
-import { PaletteIcon, RefreshIcon, StarIcon, WindowPopoutIcon } from './Icons';
+import { PaletteGlyph, RefreshIcon, StarIcon, WindowPopoutIcon } from './Icons';
 
 interface TopbarProps {
   state: DashboardState;
@@ -436,8 +436,7 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
               })}
               onClick={() => store.setAppearanceMenuOpen(!state.appearanceMenuOpen)}
             >
-              <PaletteIcon />
-              <span class="palette-swatch" data-swatch={state.palette} aria-hidden="true" />
+              <PaletteGlyph palette={state.palette} />
               <span>{t(locale, PALETTE_LABEL_KEYS[state.palette])}</span>
             </button>
 
@@ -455,8 +454,11 @@ export function Topbar({ state, store }: TopbarProps): JSX.Element {
                         aria-pressed={state.palette === pal}
                         onClick={() => void store.selectPalette(pal)}
                       >
-                        <span class="palette-swatch" data-swatch={pal} aria-hidden="true" />
-                        <span>{t(locale, PALETTE_LABEL_KEYS[pal])}</span>
+                        <span class="appearance-swatch" aria-hidden="true">
+                          <PaletteGlyph palette={pal} />
+                        </span>
+                        <span class="appearance-option-label">{t(locale, PALETTE_LABEL_KEYS[pal])}</span>
+                        <span class="appearance-option-check" aria-hidden="true">{state.palette === pal ? '✓' : ''}</span>
                       </button>
                     ))}
                   </div>

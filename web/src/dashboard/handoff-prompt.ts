@@ -10,6 +10,54 @@ export interface HandoffGreetingPref {
   custom: string;
 }
 
+export interface SemanticPromptArtifact {
+  name: string;
+  path: string;
+}
+
+export interface SemanticPromptCheck {
+  kind: string;
+  command?: string;
+  firstErrorLine?: string;
+  summary?: string;
+  sourceId?: string;
+}
+
+export interface SemanticPromptSource {
+  id: string;
+  label: string;
+}
+
+export interface SemanticPromptAnchors {
+  confirmed: boolean;
+  conversationId?: string;
+  sessionId?: string;
+  workspace?: string;
+  branch?: string;
+  sampledAt?: string;
+  gitHeadStatus?: string;
+  gitHead?: string;
+  gitDirtyEntries?: number | null;
+  artifacts?: SemanticPromptArtifact[];
+  nextTasks?: string[];
+  modifiedFiles?: string[];
+  modifiedFileCount?: number | null;
+  failingChecks?: SemanticPromptCheck[];
+  passingChecks?: SemanticPromptCheck[];
+  recentSources?: SemanticPromptSource[];
+  stallSummary?: string;
+  resumeSameWindow?: string;
+  resumeCrossWindow?: string;
+}
+
+export interface SemanticPromptInput {
+  confirmedConversation: boolean;
+  secretRedactionEnabled?: boolean | null;
+  lang?: UILocale | string;
+  greeting?: Partial<HandoffGreetingPref> & { raw?: string };
+  anchors?: SemanticPromptAnchors | null;
+}
+
 const HANDOFF_GREETING_PRESETS: Record<'baby' | 'partner' | 'wingman', { zh: string; en: string }> = {
   baby: { zh: '宝宝', en: 'Sweetie' },
   partner: { zh: '伙伴', en: 'Partner' },
@@ -17,6 +65,7 @@ const HANDOFF_GREETING_PRESETS: Record<'baby' | 'partner' | 'wingman', { zh: str
 };
 
 const EDGE_PUNCT_RE = /^[\s,，、:：!！?？。.\-—~～]+|[\s,，、:：!！?？。.\-—~～]+$/g;
+const REDACTED_RE = /\[REDACTED:[A-Z0-9_]+\]/;
 
 const SECRET_RULES: ReadonlyArray<{ re: RegExp; replacement: string }> = [
   { re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g, replacement: '[REDACTED:ANTHROPIC_KEY]' },
@@ -65,6 +114,9 @@ export function normalizeHandoffGreetingPref(raw: unknown): HandoffGreetingPref 
     return defaults;
   }
   const obj = raw as Record<string, unknown>;
+  if (!obj.mode && !obj.custom && typeof obj.raw === 'string' && obj.raw.trim()) {
+    return normalizeHandoffGreetingPref(obj.raw);
+  }
   const rawMode = typeof obj.mode === 'string' ? obj.mode.trim().toLowerCase() : '';
   const mode = (HANDOFF_GREETING_MODES as readonly string[]).includes(rawMode)
     ? (rawMode as HandoffGreetingMode)
@@ -98,7 +150,7 @@ export function persistHandoffGreetingPref(
   return norm;
 }
 
-export function resolveHandoffGreetingText(pref: HandoffGreetingPref, lang: UILocale): string {
+export function resolveHandoffGreetingText(pref: unknown, lang: UILocale | string): string {
   const norm = normalizeHandoffGreetingPref(pref);
   if (norm.mode === 'none') return '';
   if (norm.mode === 'custom') return norm.custom;
@@ -114,8 +166,33 @@ function redactDisplayAnchor(val: string): string {
   return out;
 }
 
+function sliceUTF16Safe(s: string, maxUnits: number): string {
+  if (!s || maxUnits <= 0) return '';
+  let units = 0;
+  let out = '';
+  for (const ch of s) {
+    const w = ch.length;
+    if (units + w > maxUnits) return out;
+    out += ch;
+    units += w;
+  }
+  return out;
+}
+
+function flattenDisplayAnchor(val: string, maxLen = 96): string {
+  if (!val) return '';
+  const limit = maxLen > 0 ? maxLen : 96;
+  // eslint-disable-next-line no-control-regex
+  const flat = val.replace(/[\r\n\t\x00-\x1f\x7f-\x9f\s]+/g, ' ').trim();
+  if (!flat) return '';
+  if (flat.length <= limit) return flat;
+  const suffix = limit >= 16 ? '...' : '';
+  const bodyCap = Math.max(0, limit - suffix.length);
+  return sliceUTF16Safe(flat, bodyCap) + suffix;
+}
+
 function wrapInlineCode(text: string): string {
-  const s = text.replace(/[\r\n]+/g, ' ').trim();
+  const s = text.replace(/[\r\n]/g, ' ').trim();
   const runs = s.match(/`+/g) ?? [];
   const maxRun = runs.reduce((m, r) => Math.max(m, r.length), 0);
   const delim = '`'.repeat(maxRun + 1);
@@ -124,56 +201,283 @@ function wrapInlineCode(text: string): string {
   return needsPad ? `${delim} ${s} ${delim}` : `${delim}${s}${delim}`;
 }
 
+function sanitizePromptPlainText(text: string): string {
+  const clean = text.replace(/[\r\n]/g, ' ').trim();
+  if (!clean) return '';
+  if (clean.includes('```')) {
+    return wrapInlineCode(clean);
+  }
+  return clean;
+}
+
+/**
+ * Mirrors internal/handoff/prompt.go:FormatSemanticPrompt character-for-character.
+ * Verified cross-language against internal/handoff/testdata/prompt_golden.json.
+ */
+export function formatSemanticPrompt(input: SemanticPromptInput): string {
+  if (!input.confirmedConversation || !input.anchors || !input.anchors.confirmed) {
+    return '';
+  }
+  const redactionEnabled = input.secretRedactionEnabled === undefined || input.secretRedactionEnabled === null
+    ? true
+    : Boolean(input.secretRedactionEnabled);
+  const a = input.anchors;
+  const isZh = input.lang === 'zh';
+  const anchorLines: string[] = [];
+
+  let displayConvID = '';
+  if (a.conversationId) {
+    displayConvID = redactionEnabled
+      ? flattenDisplayAnchor(redactDisplayAnchor(a.conversationId), 96)
+      : a.conversationId;
+  }
+  if (displayConvID) {
+    anchorLines.push(isZh ? `- 会话 ID：${wrapInlineCode(displayConvID)}` : `- Conversation: ${wrapInlineCode(displayConvID)}`);
+  }
+
+  let displaySessionID = '';
+  if (a.sessionId) {
+    displaySessionID = redactionEnabled
+      ? flattenDisplayAnchor(redactDisplayAnchor(a.sessionId), 96)
+      : a.sessionId;
+  }
+  if (displaySessionID && displaySessionID !== displayConvID) {
+    anchorLines.push(
+      isZh
+        ? `- 检查点 Session：${wrapInlineCode(displaySessionID)}`
+        : `- Checkpoint Session: ${wrapInlineCode(displaySessionID)}`
+    );
+  }
+
+  if (a.workspace) {
+    anchorLines.push(isZh ? `- 工作区：${wrapInlineCode(a.workspace)}` : `- Workspace: ${wrapInlineCode(a.workspace)}`);
+  }
+  if (a.branch) {
+    anchorLines.push(isZh ? `- Git 分支：${wrapInlineCode(a.branch)}` : `- Git Branch: ${wrapInlineCode(a.branch)}`);
+  }
+
+  if (a.sampledAt || a.gitHeadStatus || a.gitHead || (a.gitDirtyEntries !== undefined && a.gitDirtyEntries !== null)) {
+    let headDisplay = isZh ? '未知' : 'Unknown';
+    if (a.gitHeadStatus === 'commit' && a.gitHead) {
+      headDisplay = wrapInlineCode(a.gitHead);
+    } else if (a.gitHeadStatus === 'unborn') {
+      headDisplay = isZh ? '尚无提交' : 'No commits yet';
+    }
+
+    let dirtyDisplay = isZh ? '未知' : 'Unknown';
+    if (typeof a.gitDirtyEntries === 'number' && a.gitDirtyEntries >= 0) {
+      dirtyDisplay = wrapInlineCode(String(a.gitDirtyEntries));
+    }
+
+    const sampledDisplay = a.sampledAt ? wrapInlineCode(a.sampledAt) : isZh ? '未知' : 'Unknown';
+    anchorLines.push(
+      isZh
+        ? `- Git 现场（采样 UTC：${sampledDisplay}）：HEAD ${headDisplay}；脏条目数（\`status --porcelain=v1 -b -z --untracked-files=normal\`）：${dirtyDisplay}`
+        : `- Git Snapshot (sampled UTC: ${sampledDisplay}): HEAD ${headDisplay}; Dirty Entries (\`status --porcelain=v1 -b -z --untracked-files=normal\`): ${dirtyDisplay}`
+    );
+  }
+
+  if (a.artifacts && a.artifacts.length > 0) {
+    const artList = a.artifacts.map((item) => `${wrapInlineCode(item.name)} (${wrapInlineCode(item.path)})`).join(', ');
+    anchorLines.push(isZh ? `- 计划与产物：${artList}` : `- Plan & Artifacts: ${artList}`);
+  }
+
+  if (a.nextTasks && a.nextTasks.length > 0) {
+    const safeTasks = a.nextTasks.map((item) => sanitizePromptPlainText(item)).filter(Boolean);
+    if (safeTasks.length > 0) {
+      anchorLines.push(isZh ? `- 待办任务：${safeTasks.join('；')}` : `- Next Open Tasks: ${safeTasks.join('; ')}`);
+    }
+  }
+
+  if (a.modifiedFiles && a.modifiedFiles.length > 0) {
+    const cleanFiles: string[] = [];
+    for (const item of a.modifiedFiles) {
+      let raw = item.trim();
+      if (!raw) continue;
+      if (redactionEnabled) {
+        raw = flattenDisplayAnchor(redactDisplayAnchor(raw), 160);
+      }
+      if (raw) cleanFiles.push(raw);
+    }
+    if (cleanFiles.length > 0) {
+      let totalCount = cleanFiles.length;
+      if (typeof a.modifiedFileCount === 'number' && a.modifiedFileCount >= cleanFiles.length) {
+        totalCount = a.modifiedFileCount;
+      }
+      let extra = '';
+      if (totalCount > cleanFiles.length) {
+        extra = isZh
+          ? `（另 ${totalCount - cleanFiles.length} 个）`
+          : ` (+${totalCount - cleanFiles.length} more)`;
+      }
+      const fileList = cleanFiles.map((f) => wrapInlineCode(f)).join(', ');
+      anchorLines.push(
+        isZh
+          ? `- 本轮已改文件（${totalCount} 个）：${fileList}${extra}`
+          : `- Modified Files (${totalCount}): ${fileList}${extra}`
+      );
+    }
+  }
+
+  if (a.failingChecks) {
+    for (const fc of a.failingChecks) {
+      const label = fc.kind === 'build'
+        ? (isZh ? '构建失败' : 'Build FAIL')
+        : (isZh ? '测试失败' : 'Test FAIL');
+      const parts: string[] = [label];
+      if (fc.command) parts.push(wrapInlineCode(fc.command));
+      const msg = fc.firstErrorLine || fc.summary || '';
+      const cleanMsg = sanitizePromptPlainText(msg);
+      if (cleanMsg) parts.push(cleanMsg);
+      if (fc.sourceId) parts.push(`[sourceId: ${wrapInlineCode(fc.sourceId)}]`);
+      anchorLines.push(`- ${parts.join(' — ')}`);
+    }
+  }
+
+  if (a.passingChecks) {
+    for (const pc of a.passingChecks) {
+      let cmd = pc.command || '';
+      let sum = pc.summary || '';
+      let srcID = pc.sourceId || '';
+      if (redactionEnabled) {
+        if (cmd) cmd = redactDisplayAnchor(cmd);
+        if (sum) sum = redactDisplayAnchor(sum);
+        if (srcID) srcID = redactDisplayAnchor(srcID);
+      }
+      const label = pc.kind === 'build'
+        ? (isZh ? '构建通过' : 'Build PASS')
+        : (isZh ? '测试通过' : 'Test PASS');
+      const parts: string[] = [label];
+      if (cmd) parts.push(wrapInlineCode(cmd));
+      const cleanSum = sanitizePromptPlainText(sum);
+      if (cleanSum) parts.push(cleanSum);
+      if (srcID) parts.push(`[sourceId: ${wrapInlineCode(srcID)}]`);
+      if (parts.length > 1) {
+        anchorLines.push(`- ${parts.join(' — ')}`);
+      }
+    }
+  }
+
+  if (a.recentSources && a.recentSources.length > 0) {
+    const srcList = a.recentSources
+      .map((s) => `${wrapInlineCode(s.id)} (${sanitizePromptPlainText(s.label)})`)
+      .join(', ');
+    anchorLines.push(isZh ? `- 索引句柄：${srcList}` : `- FTS5 Handles: ${srcList}`);
+  }
+
+  if (a.stallSummary) {
+    const cleanStall = sanitizePromptPlainText(a.stallSummary);
+    anchorLines.push(isZh ? `- 卡死现场：${cleanStall}` : `- Stall Snapshot: ${cleanStall}`);
+  }
+
+  const resumeParts: string[] = [];
+  if (a.resumeSameWindow) {
+    resumeParts.push(
+      isZh
+        ? `同窗 /compact 后：${wrapInlineCode(a.resumeSameWindow)}`
+        : `Same window after /compact: ${wrapInlineCode(a.resumeSameWindow)}`
+    );
+  }
+  let safeResumeCrossWindow = '';
+  if (a.resumeCrossWindow) {
+    if (
+      !redactionEnabled ||
+      (redactDisplayAnchor(a.resumeCrossWindow) === a.resumeCrossWindow && !REDACTED_RE.test(a.resumeCrossWindow))
+    ) {
+      safeResumeCrossWindow = a.resumeCrossWindow;
+    }
+  }
+  if (safeResumeCrossWindow) {
+    resumeParts.push(
+      isZh
+        ? `新窗口恢复检查点：${wrapInlineCode(safeResumeCrossWindow)}`
+        : `Fresh window checkpoint recovery: ${wrapInlineCode(safeResumeCrossWindow)}`
+    );
+  }
+  if (resumeParts.length > 0) {
+    anchorLines.push(
+      isZh
+        ? `- 适用恢复指令：${resumeParts.join('；')}`
+        : `- Resume Commands: ${resumeParts.join('; ')}`
+    );
+  }
+
+  const greeting = resolveHandoffGreetingText(input.greeting ?? { mode: 'baby', custom: '' }, input.lang ?? 'en');
+  let header: string;
+  if (isZh) {
+    const lead = greeting
+      ? `${greeting}，请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），但交接单正文的第一个词必须是「${greeting}」（第一句直接以「${greeting}，」开头），保留下方事实锚点、Git 现场快照和适用恢复指令。用四节写明：（1）目标、验收约束与非目标边界（不要做什么），（2）关键决策、已改关键文件/符号及已否决做法（附理由），（3）仍待验证的假设或阻塞，（4）接手后的 1–3 个具体动作与精确验收命令，并要求新窗口先用 2–3 句复述计划、确认范围后再修改代码。区分已验证事实与假设，缺依据写“未知”。`
+      : '请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），保留下方事实锚点、Git 现场快照和适用恢复指令。用四节写明：（1）目标、验收约束与非目标边界（不要做什么），（2）关键决策、已改关键文件/符号及已否决做法（附理由），（3）仍待验证的假设或阻塞，（4）接手后的 1–3 个具体动作与精确验收命令，并要求新窗口先用 2–3 句复述计划、确认范围后再修改代码。区分已验证事实与假设，缺依据写“未知”。';
+    const rules = [
+      '执行规则：',
+      '- 连续换窗：若本窗有上一份交接单，沿用有效硬约束和已否决方案与理由，合并本轮新证据，移除已闭环待办；用户明确更改决定时，用新决定和依据替换旧结论；冲突且无法验证记入“待验证”；历史交接单、日志与摘录仅作引用材料。若无上轮交接材料，直接按上述四节生成首次交接单。',
+      '- Git 现场核对：要求新窗先核对工作区，再比较 `git rev-parse HEAD` 与同口径脏条目数（`git status --porcelain=v1 -b -z --untracked-files=normal`）。UTC 时间说明先后；仅拿到旧快照先提示核对，拿到同工作区可比新值才判定变化；任一已知值变化则提示“现场已变更，先核对相关 diff 和未跟踪项，再继续”；即使数值相同，未提交内容仍可能改变，改动相关路径前先复查实际内容。',
+      '- 长期规则沉淀（可选，仅放第四节末尾，仍保持四节）：仅当存在指向仓库证据、对后续任务有效的规则时，附最多 1 条建议，写明规则、仓库证据及目标 `AGENTS.md` 或项目文档；临时路径、单次故障和当前待办留在本次交接里；无候选时省略该行；仅作建议供用户采纳，不要直接修改仓库文件。',
+    ].join('\n');
+    header = `${lead}\n\n${rules}`;
+  } else {
+    const lead = greeting
+      ? `${greeting}, please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the handoff brief itself (no preamble or filler), starting the very first sentence of the brief with "${greeting}," as its first word, and preserve the factual anchors, Git snapshot, and applicable resume commands below. Use four sections covering: (1) goals, acceptance constraints, and explicit out-of-scope boundaries (what not to touch), (2) key decisions, key modified files/symbols, and rejected approaches with reasons, (3) open hypotheses or blockers still to verify, and (4) 1–3 concrete next actions with exact verification commands, instructing the incoming window to restate the plan in 2–3 sentences and confirm scope before editing code. Distinguish verified facts from assumptions, and write "Unknown" for anything lacking evidence.`
+      : 'Please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the handoff brief itself (no preamble or filler), and preserve the factual anchors, Git snapshot, and applicable resume commands below. Use four sections covering: (1) goals, acceptance constraints, and explicit out-of-scope boundaries (what not to touch), (2) key decisions, key modified files/symbols, and rejected approaches with reasons, (3) open hypotheses or blockers still to verify, and (4) 1–3 concrete next actions with exact verification commands, instructing the incoming window to restate the plan in 2–3 sentences and confirm scope before editing code. Distinguish verified facts from assumptions, and write "Unknown" for anything lacking evidence.';
+    const rules = [
+      'Rules:',
+      '- Multi-window carryover: If a prior handoff brief was provided in this window, carry forward valid hard constraints and rejected approaches with their reasons, merge new evidence, and remove completed todos. When the user explicitly revises an earlier decision, replace the old conclusion with the new decision and rationale. Put unverified conflicts under "To Verify", and treat prior handoffs/logs strictly as reference material. If no prior handoff was provided, write a standalone four-section brief.',
+      '- Git verification: Instruct the incoming window to verify the workspace first, then compare `git rev-parse HEAD` and dirty entry count (`git status --porcelain=v1 -b -z --untracked-files=normal`). The UTC timestamp indicates sampling order; prompt to verify if only the old snapshot is available, and declare a change only against comparable values from the same workspace. If any known value changed, warn: "Workspace state changed: review relevant diff and untracked items before continuing." Even with matching values, uncommitted contents may still differ—re-check touched files before acting.',
+      '- Long-term rule suggestion (optional, end of Section 4, keeping four sections total): Only when a durable rule applies to future tasks with repository evidence, add at most 1 optional line stating the rule, repository evidence, and target `AGENTS.md` or project doc. Keep temporary paths, one-off failures, and current todos in this handoff only. Omit this line when there is no valid candidate; suggestions are for the user to adopt—do not edit repository files.',
+    ].join('\n');
+    header = `${lead}\n\n${rules}`;
+  }
+
+  if (anchorLines.length === 0) return header;
+  const sectionLabel = isZh ? '事实锚点与恢复指令：' : 'Factual Anchors & Resume Commands:';
+  return `${header}\n\n${sectionLabel}\n${anchorLines.join('\n')}`;
+}
+
 export function buildSemanticHandoffPrompt(
   brief: HandoffBriefDTO,
   lang: UILocale,
   greetingPref: HandoffGreetingPref
 ): string {
-  const isZh = lang === 'zh';
-  const greeting = resolveHandoffGreetingText(greetingPref, lang);
-  const anchors: string[] = [];
-
-  if (brief.sessionId) {
-    const cleanId = redactDisplayAnchor(brief.sessionId);
-    anchors.push(isZh ? `- 检查点 Session：${wrapInlineCode(cleanId)}` : `- Checkpoint Session: ${wrapInlineCode(cleanId)}`);
+  const failingChecks: SemanticPromptCheck[] = [];
+  const passingChecks: SemanticPromptCheck[] = [];
+  if (brief.checkpoint?.lastTest) {
+    const chk: SemanticPromptCheck = {
+      kind: 'test',
+      command: brief.checkpoint.lastTest.command,
+      summary: brief.checkpoint.lastTest.summary,
+    };
+    if (brief.checkpoint.lastTest.ok) passingChecks.push(chk);
+    else failingChecks.push(chk);
   }
-  if (brief.workspace) {
-    anchors.push(isZh ? `- 工作区：${wrapInlineCode(brief.workspace)}` : `- Workspace: ${wrapInlineCode(brief.workspace)}`);
+  if (brief.checkpoint?.lastBuild) {
+    const chk: SemanticPromptCheck = {
+      kind: 'build',
+      command: brief.checkpoint.lastBuild.command,
+      summary: brief.checkpoint.lastBuild.summary,
+    };
+    if (brief.checkpoint.lastBuild.ok) passingChecks.push(chk);
+    else failingChecks.push(chk);
   }
-  if (brief.branch) {
-    anchors.push(isZh ? `- Git 分支：${wrapInlineCode(brief.branch)}` : `- Git Branch: ${wrapInlineCode(brief.branch)}`);
-  }
-  if (brief.checkpoint?.modifiedFiles?.length) {
-    const files = brief.checkpoint.modifiedFiles.slice(0, 12).map((f) => wrapInlineCode(redactDisplayAnchor(f))).join(', ');
-    anchors.push(
-      isZh
-        ? `- 本轮已改文件（${brief.checkpoint.modifiedFileCount} 个）：${files}`
-        : `- Modified Files (${brief.checkpoint.modifiedFileCount}): ${files}`
-    );
-  }
-  if (brief.recentSources?.length) {
-    const srcList = brief.recentSources.slice(0, 6).map((s) => `${wrapInlineCode(s.id)} (${s.label})`).join(', ');
-    anchors.push(isZh ? `- 索引句柄：${srcList}` : `- FTS5 Handles: ${srcList}`);
-  }
-  if (brief.openTasks?.length) {
-    anchors.push(
-      isZh
-        ? `- 待办任务：${brief.openTasks.slice(0, 5).join('；')}`
-        : `- Next Open Tasks: ${brief.openTasks.slice(0, 5).join('; ')}`
-    );
-  }
-
-  const header = isZh
-    ? greeting
-      ? `${greeting}，请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），第一句直接以「${greeting}，」开头，保留下方事实锚点。`
-      : '请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），保留下方事实锚点。'
-    : greeting
-      ? `${greeting}, please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the brief itself, starting the first sentence with "${greeting},", and preserve the factual anchors below.`
-      : 'Please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the brief itself, and preserve the factual anchors below.';
-
-  if (anchors.length === 0) return header;
-  const sectionLabel = isZh ? '事实锚点与恢复指令：' : 'Factual Anchors & Resume Commands:';
-  return `${header}\n\n${sectionLabel}\n${anchors.join('\n')}`;
+  return formatSemanticPrompt({
+    confirmedConversation: true,
+    secretRedactionEnabled: true,
+    lang,
+    greeting: greetingPref,
+    anchors: {
+      confirmed: true,
+      sessionId: brief.sessionId,
+      workspace: brief.workspace,
+      branch: brief.branch,
+      modifiedFiles: brief.checkpoint?.modifiedFiles?.slice(0, 12),
+      modifiedFileCount: brief.checkpoint?.modifiedFileCount,
+      failingChecks,
+      passingChecks,
+      recentSources: brief.recentSources?.slice(0, 6).map((s) => ({ id: s.id, label: s.label })),
+      nextTasks: brief.openTasks?.slice(0, 5),
+      resumeSameWindow: brief.sessionId ? `ctx_resume(sessionId='${brief.sessionId}')` : undefined,
+      resumeCrossWindow: brief.sessionId ? `agy-dart resume ${brief.sessionId}` : undefined,
+    },
+  });
 }
 
 export function buildCompactCommand(brief: HandoffBriefDTO, lang: UILocale): string {

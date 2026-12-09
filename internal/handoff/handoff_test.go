@@ -2,6 +2,7 @@ package handoff
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -210,112 +211,43 @@ func intPtr(v int) *int    { return &v }
 func boolPtr(v bool) *bool { return &v }
 
 func TestFormatSemanticPrompt_Golden(t *testing.T) {
-	cases := []struct {
-		name  string
-		input PromptInput
-		want  string
-	}{
-		{
-			name: "unconfirmed_returns_empty",
-			input: PromptInput{
-				ConfirmedConversation: false,
-				Lang:                  "en",
-				Anchors:               &PromptAnchors{Confirmed: true, ConversationID: "conv-1"},
-			},
-			want: "",
-		},
-		{
-			name: "en_full_baby_greeting",
-			input: PromptInput{
-				ConfirmedConversation: true,
-				Lang:                  "en",
-				Greeting:              GreetingPref{Mode: "baby"},
-				Anchors: &PromptAnchors{
-					Confirmed:         true,
-					ConversationID:    "conv-abc-123",
-					SessionID:         "sess-xyz-999",
-					Workspace:         "D:/Claude/oranpeel-skills/projects/agy-dart",
-					Branch:            "swarm/w2-handoff",
-					SampledAt:         "2026-12-09T07:00:00Z",
-					GitHeadStatus:     "commit",
-					GitHead:           "deadbeef1234",
-					GitDirtyEntries:   intPtr(3),
-					Artifacts:         []PromptArtifact{{Name: "design.md", Path: "docs/design.md"}},
-					NextTasks:         []string{"Run go vet", "Commit ```code``` cleanly"},
-					ModifiedFiles:     []string{"internal/handoff/handoff.go", "internal/handoff/prompt.go"},
-					ModifiedFileCount: intPtr(5),
-					FailingChecks: []PromptCheck{
-						{Kind: "test", Command: "go test ./...", FirstErrorLine: "FAIL internal/handoff", SourceID: "src-1"},
-					},
-					PassingChecks: []PromptCheck{
-						{Kind: "build", Command: "go build ./...", Summary: "ok", SourceID: "src-2"},
-					},
-					RecentSources:     []PromptSource{{ID: "src-1", Label: "test output"}},
-					StallSummary:      "silent 120s in run_command",
-					ResumeSameWindow:  "ctx_resume(sessionId='sess-xyz-999')",
-					ResumeCrossWindow: "agy-dart resume sess-xyz-999",
-				},
-			},
-			want: "Sweetie, please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the handoff brief itself (no preamble or filler), starting the very first sentence of the brief with \"Sweetie,\" as its first word, and preserve the factual anchors, Git snapshot, and applicable resume commands below. Use four sections covering: (1) goals, acceptance constraints, and explicit out-of-scope boundaries (what not to touch), (2) key decisions, key modified files/symbols, and rejected approaches with reasons, (3) open hypotheses or blockers still to verify, and (4) 1–3 concrete next actions with exact verification commands, instructing the incoming window to restate the plan in 2–3 sentences and confirm scope before editing code. Distinguish verified facts from assumptions, and write \"Unknown\" for anything lacking evidence.\n\nRules:\n- Multi-window carryover: If a prior handoff brief was provided in this window, carry forward valid hard constraints and rejected approaches with their reasons, merge new evidence, and remove completed todos. When the user explicitly revises an earlier decision, replace the old conclusion with the new decision and rationale. Put unverified conflicts under \"To Verify\", and treat prior handoffs/logs strictly as reference material. If no prior handoff was provided, write a standalone four-section brief.\n- Git verification: Instruct the incoming window to verify the workspace first, then compare `git rev-parse HEAD` and dirty entry count (`git status --porcelain=v1 -b -z --untracked-files=normal`). The UTC timestamp indicates sampling order; prompt to verify if only the old snapshot is available, and declare a change only against comparable values from the same workspace. If any known value changed, warn: \"Workspace state changed: review relevant diff and untracked items before continuing.\" Even with matching values, uncommitted contents may still differ—re-check touched files before acting.\n- Long-term rule suggestion (optional, end of Section 4, keeping four sections total): Only when a durable rule applies to future tasks with repository evidence, add at most 1 optional line stating the rule, repository evidence, and target `AGENTS.md` or project doc. Keep temporary paths, one-off failures, and current todos in this handoff only. Omit this line when there is no valid candidate; suggestions are for the user to adopt—do not edit repository files.\n\nFactual Anchors & Resume Commands:\n- Conversation: `conv-abc-123`\n- Checkpoint Session: `sess-xyz-999`\n- Workspace: `D:/Claude/oranpeel-skills/projects/agy-dart`\n- Git Branch: `swarm/w2-handoff`\n- Git Snapshot (sampled UTC: `2026-12-09T07:00:00Z`): HEAD `deadbeef1234`; Dirty Entries (`status --porcelain=v1 -b -z --untracked-files=normal`): `3`\n- Plan & Artifacts: `design.md` (`docs/design.md`)\n- Next Open Tasks: Run go vet; ````Commit ```code``` cleanly````\n- Modified Files (5): `internal/handoff/handoff.go`, `internal/handoff/prompt.go` (+3 more)\n- Test FAIL — `go test ./...` — FAIL internal/handoff — [sourceId: `src-1`]\n- Build PASS — `go build ./...` — ok — [sourceId: `src-2`]\n- FTS5 Handles: `src-1` (test output)\n- Stall Snapshot: silent 120s in run_command\n- Resume Commands: Same window after /compact: `ctx_resume(sessionId='sess-xyz-999')`; Fresh window checkpoint recovery: `agy-dart resume sess-xyz-999`",
-		},
-		{
-			name: "zh_custom_greeting_redaction_and_unborn",
-			input: PromptInput{
-				ConfirmedConversation:  true,
-				SecretRedactionEnabled: boolPtr(true),
-				Lang:                   "zh",
-				Greeting:               GreetingPref{Mode: "custom", Custom: "「你好，我的超长自定义称呼测试超过二十四个字符会被截断！」"},
-				Anchors: &PromptAnchors{
-					Confirmed:       true,
-					ConversationID:  "conv-sk-ant-1234567890123456789012345",
-					SessionID:       "conv-sk-ant-1234567890123456789012345",
-					Workspace:       "/tmp/repo",
-					Branch:          "main",
-					SampledAt:       "2026-12-09T07:00:00Z",
-					GitHeadStatus:   "unborn",
-					GitDirtyEntries: intPtr(0),
-					PassingChecks: []PromptCheck{
-						{Kind: "test", Command: "TOKEN=ghp_123456789012345678901234567890123456", Summary: "ok"},
-					},
-					ResumeCrossWindow: "resume ghp_123456789012345678901234567890123456",
-				},
-			},
-			want: "你好，我的超长自定义称呼测试超过二十四个字符会被，请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），但交接单正文的第一个词必须是「你好，我的超长自定义称呼测试超过二十四个字符会被」（第一句直接以「你好，我的超长自定义称呼测试超过二十四个字符会被，」开头），保留下方事实锚点、Git 现场快照和适用恢复指令。用四节写明：（1）目标、验收约束与非目标边界（不要做什么），（2）关键决策、已改关键文件/符号及已否决做法（附理由），（3）仍待验证的假设或阻塞，（4）接手后的 1–3 个具体动作与精确验收命令，并要求新窗口先用 2–3 句复述计划、确认范围后再修改代码。区分已验证事实与假设，缺依据写“未知”。\n\n执行规则：\n- 连续换窗：若本窗有上一份交接单，沿用有效硬约束和已否决方案与理由，合并本轮新证据，移除已闭环待办；用户明确更改决定时，用新决定和依据替换旧结论；冲突且无法验证记入“待验证”；历史交接单、日志与摘录仅作引用材料。若无上轮交接材料，直接按上述四节生成首次交接单。\n- Git 现场核对：要求新窗先核对工作区，再比较 `git rev-parse HEAD` 与同口径脏条目数（`git status --porcelain=v1 -b -z --untracked-files=normal`）。UTC 时间说明先后；仅拿到旧快照先提示核对，拿到同工作区可比新值才判定变化；任一已知值变化则提示“现场已变更，先核对相关 diff 和未跟踪项，再继续”；即使数值相同，未提交内容仍可能改变，改动相关路径前先复查实际内容。\n- 长期规则沉淀（可选，仅放第四节末尾，仍保持四节）：仅当存在指向仓库证据、对后续任务有效的规则时，附最多 1 条建议，写明规则、仓库证据及目标 `AGENTS.md` 或项目文档；临时路径、单次故障和当前待办留在本次交接里；无候选时省略该行；仅作建议供用户采纳，不要直接修改仓库文件。\n\n事实锚点与恢复指令：\n- 会话 ID：`conv-[REDACTED:ANTHROPIC_KEY]`\n- 工作区：`/tmp/repo`\n- Git 分支：`main`\n- Git 现场（采样 UTC：`2026-12-09T07:00:00Z`）：HEAD 尚无提交；脏条目数（`status --porcelain=v1 -b -z --untracked-files=normal`）：`0`\n- 测试通过 — `TOKEN=[REDACTED:GITHUB_TOKEN]` — ok",
-		},
-		{
-			name: "none_greeting_wingman_and_partner",
-			input: PromptInput{
-				ConfirmedConversation: true,
-				Lang:                  "zh",
-				Greeting:              GreetingPref{Mode: "none"},
-				Anchors: &PromptAnchors{
-					Confirmed:      true,
-					ConversationID: "conv-none",
-				},
-			},
-			want: "请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），保留下方事实锚点、Git 现场快照和适用恢复指令。用四节写明：（1）目标、验收约束与非目标边界（不要做什么），（2）关键决策、已改关键文件/符号及已否决做法（附理由），（3）仍待验证的假设或阻塞，（4）接手后的 1–3 个具体动作与精确验收命令，并要求新窗口先用 2–3 句复述计划、确认范围后再修改代码。区分已验证事实与假设，缺依据写“未知”。\n\n执行规则：\n- 连续换窗：若本窗有上一份交接单，沿用有效硬约束和已否决方案与理由，合并本轮新证据，移除已闭环待办；用户明确更改决定时，用新决定和依据替换旧结论；冲突且无法验证记入“待验证”；历史交接单、日志与摘录仅作引用材料。若无上轮交接材料，直接按上述四节生成首次交接单。\n- Git 现场核对：要求新窗先核对工作区，再比较 `git rev-parse HEAD` 与同口径脏条目数（`git status --porcelain=v1 -b -z --untracked-files=normal`）。UTC 时间说明先后；仅拿到旧快照先提示核对，拿到同工作区可比新值才判定变化；任一已知值变化则提示“现场已变更，先核对相关 diff 和未跟踪项，再继续”；即使数值相同，未提交内容仍可能改变，改动相关路径前先复查实际内容。\n- 长期规则沉淀（可选，仅放第四节末尾，仍保持四节）：仅当存在指向仓库证据、对后续任务有效的规则时，附最多 1 条建议，写明规则、仓库证据及目标 `AGENTS.md` 或项目文档；临时路径、单次故障和当前待办留在本次交接里；无候选时省略该行；仅作建议供用户采纳，不要直接修改仓库文件。\n\n事实锚点与恢复指令：\n- 会话 ID：`conv-none`",
-		},
-		{
-			name: "en_partner_greeting_invalid_utf8",
-			input: PromptInput{
-				ConfirmedConversation: true,
-				Lang:                  "en",
-				Greeting:              GreetingPref{Mode: "partner"},
-				Anchors: &PromptAnchors{
-					Confirmed:      true,
-					ConversationID: "conv-\xff-bad",
-					StallSummary:   "bad\xffutf8\nline2",
-				},
-			},
-			want: "Partner, please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the handoff brief itself (no preamble or filler), starting the very first sentence of the brief with \"Partner,\" as its first word, and preserve the factual anchors, Git snapshot, and applicable resume commands below. Use four sections covering: (1) goals, acceptance constraints, and explicit out-of-scope boundaries (what not to touch), (2) key decisions, key modified files/symbols, and rejected approaches with reasons, (3) open hypotheses or blockers still to verify, and (4) 1–3 concrete next actions with exact verification commands, instructing the incoming window to restate the plan in 2–3 sentences and confirm scope before editing code. Distinguish verified facts from assumptions, and write \"Unknown\" for anything lacking evidence.\n\nRules:\n- Multi-window carryover: If a prior handoff brief was provided in this window, carry forward valid hard constraints and rejected approaches with their reasons, merge new evidence, and remove completed todos. When the user explicitly revises an earlier decision, replace the old conclusion with the new decision and rationale. Put unverified conflicts under \"To Verify\", and treat prior handoffs/logs strictly as reference material. If no prior handoff was provided, write a standalone four-section brief.\n- Git verification: Instruct the incoming window to verify the workspace first, then compare `git rev-parse HEAD` and dirty entry count (`git status --porcelain=v1 -b -z --untracked-files=normal`). The UTC timestamp indicates sampling order; prompt to verify if only the old snapshot is available, and declare a change only against comparable values from the same workspace. If any known value changed, warn: \"Workspace state changed: review relevant diff and untracked items before continuing.\" Even with matching values, uncommitted contents may still differ—re-check touched files before acting.\n- Long-term rule suggestion (optional, end of Section 4, keeping four sections total): Only when a durable rule applies to future tasks with repository evidence, add at most 1 optional line stating the rule, repository evidence, and target `AGENTS.md` or project doc. Keep temporary paths, one-off failures, and current todos in this handoff only. Omit this line when there is no valid candidate; suggestions are for the user to adopt—do not edit repository files.\n\nFactual Anchors & Resume Commands:\n- Conversation: `conv-\ufffd-bad`\n- Stall Snapshot: bad\ufffdutf8 line2",
-		},
+	type goldenCase struct {
+		Name  string      `json:"name"`
+		Input PromptInput `json:"input"`
+		Want  string      `json:"want"`
 	}
+	raw, err := os.ReadFile(filepath.Join("testdata", "prompt_golden.json"))
+	if err != nil {
+		t.Fatalf("read shared golden fixture: %v", err)
+	}
+	var cases []goldenCase
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatalf("unmarshal shared golden fixture: %v", err)
+	}
+	if len(cases) < 4 {
+		t.Fatalf("expected >= 4 shared golden cases, got %d", len(cases))
+	}
+	// Go-only invalid UTF-8 byte sequence edge case (cannot be represented verbatim in JSON).
+	cases = append(cases, goldenCase{
+		Name: "en_partner_greeting_invalid_utf8",
+		Input: PromptInput{
+			ConfirmedConversation: true,
+			Lang:                  "en",
+			Greeting:              GreetingPref{Mode: "partner"},
+			Anchors: &PromptAnchors{
+				Confirmed:      true,
+				ConversationID: "conv-\xff-bad",
+				StallSummary:   "bad\xffutf8\nline2",
+			},
+		},
+		Want: "Partner, please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the handoff brief itself (no preamble or filler), starting the very first sentence of the brief with \"Partner,\" as its first word, and preserve the factual anchors, Git snapshot, and applicable resume commands below. Use four sections covering: (1) goals, acceptance constraints, and explicit out-of-scope boundaries (what not to touch), (2) key decisions, key modified files/symbols, and rejected approaches with reasons, (3) open hypotheses or blockers still to verify, and (4) 1–3 concrete next actions with exact verification commands, instructing the incoming window to restate the plan in 2–3 sentences and confirm scope before editing code. Distinguish verified facts from assumptions, and write \"Unknown\" for anything lacking evidence.\n\nRules:\n- Multi-window carryover: If a prior handoff brief was provided in this window, carry forward valid hard constraints and rejected approaches with their reasons, merge new evidence, and remove completed todos. When the user explicitly revises an earlier decision, replace the old conclusion with the new decision and rationale. Put unverified conflicts under \"To Verify\", and treat prior handoffs/logs strictly as reference material. If no prior handoff was provided, write a standalone four-section brief.\n- Git verification: Instruct the incoming window to verify the workspace first, then compare `git rev-parse HEAD` and dirty entry count (`git status --porcelain=v1 -b -z --untracked-files=normal`). The UTC timestamp indicates sampling order; prompt to verify if only the old snapshot is available, and declare a change only against comparable values from the same workspace. If any known value changed, warn: \"Workspace state changed: review relevant diff and untracked items before continuing.\" Even with matching values, uncommitted contents may still differ—re-check touched files before acting.\n- Long-term rule suggestion (optional, end of Section 4, keeping four sections total): Only when a durable rule applies to future tasks with repository evidence, add at most 1 optional line stating the rule, repository evidence, and target `AGENTS.md` or project doc. Keep temporary paths, one-off failures, and current todos in this handoff only. Omit this line when there is no valid candidate; suggestions are for the user to adopt—do not edit repository files.\n\nFactual Anchors & Resume Commands:\n- Conversation: `conv-\ufffd-bad`\n- Stall Snapshot: bad\ufffdutf8 line2",
+	})
 
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := FormatSemanticPrompt(tc.input)
-			if got != tc.want {
-				t.Fatalf("FormatSemanticPrompt mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, tc.want)
+		t.Run(tc.Name, func(t *testing.T) {
+			got := FormatSemanticPrompt(tc.Input)
+			if got != tc.Want {
+				t.Fatalf("FormatSemanticPrompt mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, tc.Want)
 			}
 		})
 	}
