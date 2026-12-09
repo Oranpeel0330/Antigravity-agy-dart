@@ -1071,3 +1071,63 @@ func TestSearchResponseShapeMatchesUI(t *testing.T) {
 		t.Fatalf("expected non-null empty hits array, got code=%d body=%s", recEmpty.Code, recEmpty.Body.String())
 	}
 }
+
+func TestSourceChunksResponseShapeMatchesUI(t *testing.T) {
+	const tok = "source-chunks-token-123"
+	h, _, _, db := newTestSetup(t, ModeStandalone, tok)
+
+	ref, err := db.IndexContent(store.IndexInput{
+		SessionID: identity.AnonymousSession("/tmp/source-chunks-fixture"),
+		Kind:      "file",
+		Label:     "chunk-seed.md",
+		Content:   "# Chunk Seed\n\nBody text for source chunks inspector.\n",
+	})
+	if err != nil {
+		t.Fatalf("IndexContent: %v", err)
+	}
+
+	postChunks := func(payload string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/source-chunks", strings.NewReader(payload))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Standalone UI sends only {"sourceId": ...} and reads top-level data.chunks.
+	rec := postChunks(`{"sourceId":"` + ref.SourceID + `"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/source-chunks: got %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK       bool   `json:"ok"`
+		SourceID string `json:"sourceId"`
+		Chunks   []struct {
+			Title string `json:"title"`
+			Body  string `json:"body"`
+		} `json:"chunks"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.OK || resp.SourceID != ref.SourceID || len(resp.Chunks) == 0 {
+		t.Fatalf("expected top-level chunks for seeded sourceId, got body=%s", rec.Body.String())
+	}
+	if !strings.Contains(resp.Chunks[0].Body, "Body text for source chunks inspector.") {
+		t.Fatalf("unexpected chunk body: %+v", resp.Chunks[0])
+	}
+
+	// Bound conversationId must isolate sources belonging to another session.
+	recBound := postChunks(`{"sourceId":"` + ref.SourceID + `","conversationId":"other-conv"}`)
+	if recBound.Code != http.StatusOK || !strings.Contains(recBound.Body.String(), `"chunks":[]`) {
+		t.Fatalf("expected bound conversation isolation with empty chunks, got code=%d body=%s", recBound.Code, recBound.Body.String())
+	}
+
+	// Unknown sourceId returns non-null empty chunks array.
+	recMissing := postChunks(`{"sourceId":"non-existent-source-id"}`)
+	if recMissing.Code != http.StatusOK || !strings.Contains(recMissing.Body.String(), `"chunks":[]`) {
+		t.Fatalf("expected non-null empty chunks for missing sourceId, got code=%d body=%s", recMissing.Code, recMissing.Body.String())
+	}
+}

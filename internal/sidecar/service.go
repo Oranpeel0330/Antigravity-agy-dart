@@ -391,18 +391,28 @@ func (s *Service) handleSourceChunks(_ context.Context, _ *http.Request, data ma
 	if s.deps.DB == nil {
 		return map[string]any{"ok": true, "sourceId": sourceID, "chunks": []any{}}, nil
 	}
-	_, sess := resolveSessionScope(data)
+	scope, sess := resolveSessionScope(data)
+	storeScope := "session"
+	if scope == "lifetime" || scope == "app" || (strField(data, "conversationId") == "" && strField(data, "sessionId") == "") {
+		storeScope = "all"
+	}
 	res, err := s.deps.DB.Q.ChunkWindow(store.ChunkWindowQuery{
 		SourceID:  sourceID,
 		SessionID: sess,
-		Around:    2,
+		Scope:     storeScope,
+		Around:    3,
 	})
 	if err != nil {
 		return nil, err
 	}
+	chunks := []store.Chunk{}
+	if res != nil && len(res.Chunks) > 0 {
+		chunks = res.Chunks
+	}
 	return map[string]any{
-		"ok":     true,
-		"result": res,
+		"ok":       true,
+		"sourceId": sourceID,
+		"chunks":   chunks,
 	}, nil
 }
 
