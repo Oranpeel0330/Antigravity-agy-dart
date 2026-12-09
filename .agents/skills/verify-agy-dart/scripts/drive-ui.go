@@ -1263,6 +1263,31 @@ func runUI() (retErr error) {
 		return err
 	}
 
+	// 0a. Verify GET / HTML has zero inline on*= handlers and strict CSP (script-src 'self' without 'unsafe-inline')
+	rootResp, err := (&http.Client{Timeout: 5 * time.Second}).Get(sidecar.baseURL + "/")
+	if err != nil {
+		return fmt.Errorf("GET / preflight failed: %w", err)
+	}
+	rootHTMLBytes, _ := io.ReadAll(rootResp.Body)
+	_ = rootResp.Body.Close()
+	rootCSP := rootResp.Header.Get("Content-Security-Policy")
+	inlineHandlerRe := regexp.MustCompile(`(?i)\bon[a-z]+\s*=`)
+	hasInlineHandler := inlineHandlerRe.Match(rootHTMLBytes)
+	cspHasScriptSelf := strings.Contains(rootCSP, "script-src 'self'")
+	cspHasUnsafeInline := strings.Contains(rootCSP, "'unsafe-inline'")
+	cspPassed := rootResp.StatusCode == http.StatusOK && !hasInlineHandler && cspHasScriptSelf && !cspHasUnsafeInline
+	if !cspPassed {
+		assertionFailures = append(assertionFailures, fmt.Sprintf("csp_and_no_inline_handlers: status=%d hasInlineHandler=%v csp=%q", rootResp.StatusCode, hasInlineHandler, rootCSP))
+	}
+	interactions = append(interactions, map[string]any{
+		"step":               "csp_and_no_inline_handlers",
+		"csp":                rootCSP,
+		"hasInlineHandlers":  hasInlineHandler,
+		"cspHasScriptSelf":   cspHasScriptSelf,
+		"cspHasUnsafeInline": cspHasUnsafeInline,
+		"passed":             cspPassed,
+	})
+
 	if _, err := cdp.call("Page.navigate", map[string]any{"url": sidecar.baseURL + "/"}); err != nil {
 		return err
 	}
@@ -1286,6 +1311,30 @@ func runUI() (retErr error) {
 	})()`, uiWaitTimeout); err != nil {
 		return err
 	}
+
+	// Verify .shell computed fontFamily stays 'Source Han Sans CN' even when preload.js sets body.style.fontFamily
+	shellFontVal, err := cdp.eval(`(() => {
+		const prev = document.body.style.fontFamily;
+		document.body.style.fontFamily = 'Arial, sans-serif';
+		const shell = document.querySelector('.shell');
+		const ff = shell ? getComputedStyle(shell).fontFamily : '';
+		document.body.style.fontFamily = prev;
+		return ff;
+	})()`)
+	if err != nil {
+		return err
+	}
+	shellFontStr := strings.TrimSpace(fmt.Sprint(shellFontVal))
+	shellFontNorm := strings.TrimLeft(strings.ReplaceAll(shellFontStr, `"`, ""), "' ")
+	shellFontPassed := strings.HasPrefix(shellFontNorm, "Source Han Sans CN")
+	if !shellFontPassed {
+		assertionFailures = append(assertionFailures, fmt.Sprintf("shell_font_override_guard: computed .shell fontFamily=%q, want prefix 'Source Han Sans CN'", shellFontStr))
+	}
+	interactions = append(interactions, map[string]any{
+		"step":               "shell_font_override_guard",
+		"computedFontFamily": shellFontStr,
+		"passed":             shellFontPassed,
+	})
 
 	// Verify positive/negative markers on /json/list after navigation.
 	navTargets, err := listCDPTargets(bp.cdpPort)
@@ -1346,7 +1395,19 @@ func runUI() (retErr error) {
 	if _, err := cdp.eval(`document.getElementById('appearance-menu-btn').click()`); err != nil {
 		return err
 	}
+	if err := cdp.waitUntil("appearance menu opened for palette", `Boolean(document.getElementById('appearance-palette-sakura'))`, uiWaitTimeout); err != nil {
+		return err
+	}
 	if _, err := cdp.eval(`document.getElementById('appearance-palette-sakura').click()`); err != nil {
+		return err
+	}
+	if err := cdp.waitUntil("palette=sakura", `document.documentElement.getAttribute('data-palette') === 'sakura'`, uiWaitTimeout); err != nil {
+		return err
+	}
+	if _, err := cdp.eval(`if (!document.getElementById('appearance-theme-mocha')) document.getElementById('appearance-menu-btn').click()`); err != nil {
+		return err
+	}
+	if err := cdp.waitUntil("appearance menu opened for theme", `Boolean(document.getElementById('appearance-theme-mocha'))`, uiWaitTimeout); err != nil {
 		return err
 	}
 	if _, err := cdp.eval(`document.getElementById('appearance-theme-mocha').click()`); err != nil {
@@ -1420,12 +1481,14 @@ func runUI() (retErr error) {
 		"passed":        true,
 	})
 
-	// 6. Local FTS5 Search (#search-input + executeSearch)
+	// 6. Local FTS5 Search (#search-input + #search-submit-btn [data-testid="search-submit"])
 	if _, err := cdp.eval(`(() => {
 		const inp = document.getElementById('search-input');
 		inp.value = 'agyDartVerifyToken';
 		inp.dispatchEvent(new Event('input', { bubbles: true }));
-		document.querySelector('#search-inspector-card button[onclick="executeSearch()"]').click();
+		const btn = document.querySelector('#search-submit-btn[data-testid="search-submit"]');
+		if (!btn) throw new Error('missing #search-submit-btn[data-testid="search-submit"]');
+		btn.click();
 	})()`); err != nil {
 		return err
 	}
@@ -1454,6 +1517,42 @@ func runUI() (retErr error) {
 		"passed":        searchPassed,
 	})
 
+	// 7. Source Chunks Inspect (/api/source-chunks via #sources-list in lifetime scope)
+	if _, err := cdp.eval(`document.getElementById('scope-lifetime-btn').click()`); err != nil {
+		return err
+	}
+	if err := cdp.waitUntil("recent seeded source visible in #sources-list", `Boolean(document.querySelector('#sources-list button.source-row.is-clickable[data-source-id]'))`, uiWaitTimeout); err != nil {
+		return err
+	}
+	clickedSourceLabel, _ := cdp.eval(`(() => {
+		const btn = document.querySelector('#sources-list button.source-row.is-clickable[data-source-id]');
+		const label = btn?.getAttribute('data-source-label') || '';
+		btn.click();
+		return label;
+	})()`)
+	if err := cdp.waitUntil("source chunks rendered", `(() => {
+		const el = document.getElementById('search-results');
+		const txt = el?.textContent?.trim() || '';
+		return txt !== '' && !txt.startsWith('Loading') && !txt.startsWith('正在加载') && txt.includes('agyDartVerifyToken');
+	})()`, uiWaitTimeout); err != nil {
+		return err
+	}
+	chunkCountRaw, _ := cdp.eval(`document.querySelectorAll('#search-results .result-item').length`)
+	chunkCount := 0
+	if n, ok := chunkCountRaw.(float64); ok {
+		chunkCount = int(n)
+	}
+	chunksPassed := chunkCount > 0
+	if !chunksPassed {
+		assertionFailures = append(assertionFailures, fmt.Sprintf("source_chunks: expected .result-item chunks for %v, got 0", clickedSourceLabel))
+	}
+	interactions = append(interactions, map[string]any{
+		"step":        "source_chunks",
+		"sourceLabel": clickedSourceLabel,
+		"chunkDOM":    chunkCount,
+		"passed":      chunksPassed,
+	})
+
 	afterPNG := filepath.Join(opts.evidenceDir, opts.prefix+"--ui-after-action.png")
 	afterARIA := filepath.Join(opts.evidenceDir, opts.prefix+"--ui-after-aria.txt")
 	if err := cdp.captureScreenshot(afterPNG); err != nil {
@@ -1464,6 +1563,42 @@ func runUI() (retErr error) {
 		return fmt.Errorf("after-action ARIA snapshot: %w", err)
 	}
 	artifacts["afterAria"] = afterARIA
+
+	// 8. Frameless Dynamic Island Mode (?popout=1&frameless=1)
+	if _, err := cdp.call("Page.navigate", map[string]any{"url": sidecar.baseURL + "/?popout=1&frameless=1"}); err != nil {
+		return err
+	}
+	if err := cdp.waitUntil("frameless island mounted", `(() => {
+		const html = document.documentElement;
+		return document.readyState === 'complete' &&
+			html.getAttribute('data-popout') === '1' &&
+			html.getAttribute('data-frameless') === '1' &&
+			Boolean(document.getElementById('island-capsule-bar')) &&
+			Boolean(document.getElementById('island-frameless-strip'));
+	})()`, uiWaitTimeout); err != nil {
+		return err
+	}
+	if _, err := cdp.eval(`document.getElementById('island-capsule-bar').click()`); err != nil {
+		return err
+	}
+	if err := cdp.waitUntil("frameless island expanded", `(() => {
+		const html = document.documentElement;
+		const strip = document.getElementById('island-frameless-strip');
+		const r = strip ? strip.getBoundingClientRect() : null;
+		return html.getAttribute('data-island-state') === 'expanded' && Boolean(r && r.width > 0 && r.height > 0);
+	})()`, uiWaitTimeout); err != nil {
+		return err
+	}
+	popoutPNG := filepath.Join(opts.evidenceDir, opts.prefix+"--ui-popout.png")
+	if err := cdp.captureScreenshot(popoutPNG); err != nil {
+		return fmt.Errorf("popout screenshot: %w", err)
+	}
+	artifacts["popoutScreenshot"] = popoutPNG
+	interactions = append(interactions, map[string]any{
+		"step":       "frameless_popout",
+		"screenshot": popoutPNG,
+		"passed":     true,
+	})
 
 	consoleErrs, exceptions, failedReqs, httpErrs, reqCount := cdp.telemetrySnapshot()
 	runtimeReport["requestCount"] = reqCount
@@ -1543,6 +1678,7 @@ func runUI() (retErr error) {
 		"beforeAria":       beforeARIA,
 		"afterScreenshot":  afterPNG,
 		"afterAria":        afterARIA,
+		"popoutScreenshot": popoutPNG,
 		"consoleErrors":    len(consoleErrs),
 		"exceptions":       len(exceptions),
 		"failedRequests":   len(failedReqs),

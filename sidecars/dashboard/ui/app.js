@@ -1,12263 +1,5887 @@
-
-    const CAT_I18N_KEYS = {
-      images: 'catImages',
-      documents: 'catDocuments',
-      code: 'catCode',
-      models3d: 'catModels3d',
-      music: 'catMusic',
-      video: 'catVideo',
-      archives: 'catArchives'
-    };
-
-    const SEG_I18N_KEYS = {
-      thinking: 'segThinking',
-      fileReads: 'segFileReads',
-      toolResults: 'segToolResults',
-      assistant: 'segAssistant',
-      user: 'segUser',
-      toolCalls: 'segToolCalls',
-      media: 'segMedia'
-    };
-
-    const SOURCE_I18N_KEYS = {
-      empirical: 'srcEmpirical',
-      explicit: 'srcExplicit',
-      profile: 'srcProfile',
-      transcript: 'srcTranscript',
-      history: 'srcHistory',
-      session: 'srcSession'
-    };
-
-    const BUST_CAUSE_I18N_KEYS = {
-      ttl_idle_expiry: 'bustTtl',
-      compaction_or_truncation: 'bustCompact',
-      model_switch: 'bustModel',
-      system_injection: 'bustSysMsg',
-      multimodal_media: 'bustMedia',
-      prefix_drift: 'bustDrift'
-    };
-
-    const BUST_READ_STATE_I18N_KEYS = {
-      zero: 'bustReadZero',
-      partial: 'bustReadPartial',
-      unreported: 'bustReadUnreported'
-    };
-
-    let currentLang = detectInitialLang();
-    let currentScope = 'conversation';
-    let cachedStats = null;
-    let cachedCutoffMeta = null;
-    let cachedGhost = null;
-    let cachedKv = null;
-    let cachedResume = null;
-    let cachedDoctor = null;
-    let cachedSafetyAudit = null;
-    let safetyUserExpanded = null;
-    let safetyHandoffGuided = false;
-    let safetyHandoffAutoCopied = false;
-    let safetyAuditTimer = null;
-    let safetyAuditInitDone = false;
-    let lastSafetyAuditFetchMs = 0;
-    let cachedCompactAdvice = 'none';
-    let cachedLastUpdatedDate = null;
-    let cachedDisconnectedErr = null;
-    let cachedConvId = '';
-    let selectedConvOverride = '';
-    let inferredFallbackConvId = '';
-    let workspaceMismatchNativeId = '';
-    let workspaceMismatchNativeCwd = '';
-    let workspaceMismatchNativeWsLabel = '';
-    let lastNotifiedWorkspaceKey = '';
-    let pendingWorkspaceReconcile = false;
-    let wsChangeSeq = 0;
-    let cachedHostWorkspacePaths = null;
-    let hostWorkspaceInitStarted = false;
-    const HOST_WORKSPACE_TIMEOUT_MS = 200;
-    const CONSUMED_JUMPS_STORAGE_KEY = 'agy-dart-consumed-jumps';
-    const consumedJumpIds = new Set();
+var Qe, F, cn, pe, Mt, dn, un, tt, Ne, Ie, pn, ft, ct, dt, $e = {}, Ue = [], In = /acit|ex(?:s|g|n|p|$)|rph|grid|ows|mnc|ntw|ine[ch]|zoo|^ord|itera/i, je = Array.isArray;
+function re(t, n) {
+  for (var e in n) t[e] = n[e];
+  return t;
+}
+function mt(t) {
+  t && t.parentNode && t.parentNode.removeChild(t);
+}
+function Pn(t, n, e) {
+  var r, s, l, u = {};
+  for (l in n) l == "key" ? r = n[l] : l == "ref" ? s = n[l] : u[l] = n[l];
+  if (arguments.length > 2 && (u.children = arguments.length > 3 ? Qe.call(arguments, 2) : e), typeof t == "function" && t.defaultProps != null) for (l in t.defaultProps) u[l] === void 0 && (u[l] = t.defaultProps[l]);
+  return He(t, u, r, s, null);
+}
+function He(t, n, e, r, s) {
+  var l = { type: t, props: n, key: e, ref: r, __k: null, __: null, __b: 0, __e: null, __c: null, constructor: void 0, __v: s ?? ++cn, __i: -1, __u: 0 };
+  return s == null && F.vnode != null && F.vnode(l), l;
+}
+function he(t) {
+  return t.children;
+}
+function Re(t, n) {
+  this.props = t, this.context = n;
+}
+function ke(t, n) {
+  if (n == null) return t.__ ? ke(t.__, t.__i + 1) : null;
+  for (var e; n < t.__k.length; n++) if ((e = t.__k[n]) != null && e.__e != null) return e.__e;
+  return typeof t.type == "function" ? ke(t) : null;
+}
+function On(t) {
+  if (t.__P && t.__d) {
+    var n = t.__v, e = n.__e, r = [], s = [], l = re({}, n);
+    l.__v = n.__v + 1, F.vnode && F.vnode(l), gt(t.__P, l, n, t.__n, t.__P.namespaceURI, 32 & n.__u ? [e] : null, r, e ?? ke(n), !!(32 & n.__u), s), l.__v = n.__v, l.__.__k[l.__i] = l, vn(r, l, s), n.__e = n.__ = null, l.__e != e && hn(l);
+  }
+}
+function hn(t) {
+  if ((t = t.__) != null && t.__c != null) return t.__e = t.__c.base = null, t.__k.some(function(n) {
+    if (n != null && n.__e != null) return t.__e = t.__c.base = n.__e;
+  }), hn(t);
+}
+function It(t) {
+  (!t.__d && (t.__d = !0) && pe.push(t) && !Ge.__r++ || Mt != F.debounceRendering) && ((Mt = F.debounceRendering) || dn)(Ge);
+}
+function Ge() {
+  try {
+    for (var t, n = 1; pe.length; ) pe.length > n && pe.sort(un), t = pe.shift(), n = pe.length, On(t);
+  } finally {
+    pe.length = Ge.__r = 0;
+  }
+}
+function fn(t, n, e, r, s, l, u, h, g, p, y) {
+  var S, f, v, _, E, c, x = r && r.__k || Ue, T = n.length;
+  for (g = An(e, n, x, g, T), S = 0; S < T; S++) (v = e.__k[S]) != null && (f = v.__i != -1 && x[v.__i] || $e, v.__i = S, c = gt(t, v, f, s, l, u, h, g, p, y), _ = v.__e, v.ref && f.ref != v.ref && (f.ref && vt(f.ref, null, v), y.push(v.ref, v.__c || _, v)), E == null && _ != null && (E = _), 4 & v.__u ? (g = mn(v, g, t), f.__e && (f.__e = null)) : typeof v.type == "function" && c !== void 0 ? g = c : _ && (g = _.nextSibling), v.__u &= -7);
+  return e.__e = E, g;
+}
+function An(t, n, e, r, s) {
+  var l, u, h, g, p, y = e.length, S = y, f = 0;
+  for (t.__k = new Array(s), l = 0; l < s; l++) (u = n[l]) != null && typeof u != "boolean" && typeof u != "function" ? (typeof u == "string" || typeof u == "number" || typeof u == "bigint" || u.constructor == String ? u = t.__k[l] = He(null, u, null, null, null) : je(u) ? u = t.__k[l] = He(he, { children: u }, null, null, null) : u.constructor === void 0 && u.__b > 0 ? u = t.__k[l] = He(u.type, u.props, u.key, u.ref ? u.ref : null, u.__v) : t.__k[l] = u, g = l + f, u.__ = t, u.__b = t.__b + 1, h = null, (p = u.__i = Fn(u, e, g, S)) != -1 && (S--, (h = e[p]) && (h.__u |= 2)), h == null || h.__v == null ? (p == -1 && (s > y ? f-- : s < y && f++), typeof u.type != "function" && (u.__u |= 4)) : p != g && (p == g - 1 ? f-- : p == g + 1 ? f++ : (p > g ? f-- : f++, u.__u |= 4))) : t.__k[l] = null;
+  if (S) for (l = 0; l < y; l++) (h = e[l]) != null && (2 & h.__u) == 0 && (h.__e == r && (r = ke(h)), bn(h, h));
+  return r;
+}
+function mn(t, n, e) {
+  var r, s;
+  if (typeof t.type == "function") {
+    for (r = t.__k, s = 0; r && s < r.length; s++) r[s] && (r[s].__ = t, n = mn(r[s], n, e));
+    return n;
+  }
+  t.__e != n && (n && t.type && !n.parentNode && (n = ke(t)), n = e.insertBefore(t.__e, n || null));
+  do
+    n = n && n.nextSibling;
+  while (n != null && n.nodeType == 8);
+  return n;
+}
+function Fn(t, n, e, r) {
+  var s, l, u, h = t.key, g = t.type, p = n[e], y = p != null && (2 & p.__u) == 0;
+  if (p === null && h == null || y && h == p.key && g == p.type) return e;
+  if (r > (y ? 1 : 0)) {
+    for (s = e - 1, l = e + 1; s >= 0 || l < n.length; ) if ((p = n[u = s >= 0 ? s-- : l++]) != null && (2 & p.__u) == 0 && h == p.key && g == p.type) return u;
+  }
+  return -1;
+}
+function Pt(t, n, e) {
+  n[0] == "-" ? t.setProperty(n, e ?? "") : t[n] = e == null ? "" : typeof e != "number" || In.test(n) ? e : e + "px";
+}
+function Ae(t, n, e, r, s) {
+  var l, u;
+  e: if (n == "style") if (typeof e == "string") t.style.cssText = e;
+  else {
+    if (typeof r == "string" && (t.style.cssText = r = ""), r) for (n in r) e && n in e || Pt(t.style, n, "");
+    if (e) for (n in e) r && e[n] == r[n] || Pt(t.style, n, e[n]);
+  }
+  else if (n[0] == "o" && n[1] == "n") l = n != (n = n.replace(pn, "$1")), u = n.toLowerCase(), n = u in t || n == "onFocusOut" || n == "onFocusIn" ? u.slice(2) : n.slice(2), t.l || (t.l = {}), t.l[n + l] = e, e ? r ? e[Ie] = r[Ie] : (e[Ie] = ft, t.addEventListener(n, l ? dt : ct, l)) : t.removeEventListener(n, l ? dt : ct, l);
+  else {
+    if (s == "http://www.w3.org/2000/svg") n = n.replace(/xlink(H|:h)/, "h").replace(/sName$/, "s");
+    else if (n != "width" && n != "height" && n != "href" && n != "list" && n != "form" && n != "tabIndex" && n != "download" && n != "rowSpan" && n != "colSpan" && n != "role" && n != "popover" && n in t) try {
+      t[n] = e ?? "";
+      break e;
+    } catch {
+    }
+    typeof e == "function" || (e == null || e === !1 && n[4] != "-" ? t.removeAttribute(n) : t.setAttribute(n, n == "popover" && e == 1 ? "" : e));
+  }
+}
+function Ot(t) {
+  return function(n) {
+    if (this.l) {
+      var e = this.l[n.type + t];
+      if (n[Ne] == null) n[Ne] = ft++;
+      else if (n[Ne] < e[Ie]) return;
+      return e(F.event ? F.event(n) : n);
+    }
+  };
+}
+function gt(t, n, e, r, s, l, u, h, g, p) {
+  var y, S, f, v, _, E, c, x, T, O, L, N, P, q, H, I, k = n.type;
+  if (n.constructor !== void 0) return null;
+  128 & e.__u && (g = !!(32 & e.__u), l = [h = n.__e = e.__e]), (y = F.__b) && y(n);
+  e: if (typeof k == "function") {
+    S = u.length;
     try {
-      if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.getItem === 'function') {
-        const rawStored = sessionStorage.getItem(CONSUMED_JUMPS_STORAGE_KEY);
-        if (rawStored) {
-          const parsedStored = JSON.parse(rawStored);
-          if (Array.isArray(parsedStored)) {
-            parsedStored.slice(-32).forEach((id) => {
-              if (typeof id === 'string' && id) consumedJumpIds.add(id);
-            });
-          }
+      if (T = n.props, O = k.prototype && k.prototype.render, L = (y = k.contextType) && r[y.__c], N = y ? L ? L.props.value : y.__ : r, e.__c ? x = (f = n.__c = e.__c).__ = f.__E : (O ? n.__c = f = new k(T, N) : (n.__c = f = new Re(T, N), f.constructor = k, f.render = Hn), L && L.sub(f), f.state || (f.state = {}), f.__n = r, v = f.__d = !0, f.__h = [], f._sb = []), O && f.__s == null && (f.__s = f.state), O && k.getDerivedStateFromProps != null && (f.__s == f.state && (f.__s = re({}, f.__s)), re(f.__s, k.getDerivedStateFromProps(T, f.__s))), _ = f.props, E = f.state, f.__v = n, v) O && k.getDerivedStateFromProps == null && f.componentWillMount != null && f.componentWillMount(), O && f.componentDidMount != null && f.__h.push(f.componentDidMount);
+      else {
+        if (O && k.getDerivedStateFromProps == null && T !== _ && f.componentWillReceiveProps != null && f.componentWillReceiveProps(T, N), n.__v == e.__v || !f.__e && f.shouldComponentUpdate != null && f.shouldComponentUpdate(T, f.__s, N) === !1) {
+          n.__v != e.__v && (f.props = T, f.state = f.__s, f.__d = !1), n.__e = e.__e, n.__k = e.__k, n.__k.some(function(w) {
+            w && (w.__ = n);
+          }), Ue.push.apply(f.__h, f._sb), f._sb = [], f.__h.length && u.push(f), h = ke(e);
+          break e;
         }
+        f.componentWillUpdate != null && f.componentWillUpdate(T, f.__s, N), O && f.componentDidUpdate != null && f.__h.push(function() {
+          f.componentDidUpdate(_, E, c);
+        });
       }
-    } catch {}
-    const claimingJumpIds = new Set();
-    const localOriginatedJumpIds = new Set();
-    function rememberBoundedId(setObj, id, maxSize = 64) {
-      if (!id) return;
-      setObj.add(id);
-      if (setObj.size > maxSize) {
-        const oldest = setObj.values().next().value;
-        if (oldest !== undefined) setObj.delete(oldest);
+      if (f.context = N, f.props = T, f.__P = t, f.__e = !1, P = F.__r, q = 0, O) f.state = f.__s, f.__d = !1, P && P(n), y = f.render(f.props, f.state, f.context), Ue.push.apply(f.__h, f._sb), f._sb = [];
+      else do
+        f.__d = !1, P && P(n), y = f.render(f.props, f.state, f.context), f.state = f.__s;
+      while (f.__d && ++q < 25);
+      f.state = f.__s, f.getChildContext != null && (r = re(re({}, r), f.getChildContext())), O && !v && f.getSnapshotBeforeUpdate != null && (c = f.getSnapshotBeforeUpdate(_, E)), H = y != null && y.type === he && y.key == null ? yn(y.props.children) : y, h = fn(t, je(H) ? H : [H], n, e, r, s, l, u, h, g, p), f.base = n.__e, n.__u &= -161, f.__h.length && u.push(f), x && (f.__E = f.__ = null);
+    } catch (w) {
+      if (u.length = S, n.__v = null, g || l != null) {
+        if (w.then) {
+          for (n.__u |= g ? 160 : 128; h && h.nodeType == 8 && h.nextSibling; ) h = h.nextSibling;
+          l != null && (l[l.indexOf(h)] = null), n.__e = h;
+        } else if (l != null) for (I = l.length; I--; ) mt(l[I]);
+      } else n.__e = e.__e;
+      n.__k == null && (n.__k = e.__k || []), w.then || gn(n), F.__e(w, n, e);
+    }
+  } else l == null && n.__v == e.__v ? (n.__k = e.__k, n.__e = e.__e) : h = n.__e = Nn(e.__e, n, e, r, s, l, u, g, p);
+  return (y = F.diffed) && y(n), 128 & n.__u ? void 0 : h;
+}
+function gn(t) {
+  t && (t.__c && (t.__c.__e = !0), t.__k && t.__k.some(gn));
+}
+function vn(t, n, e) {
+  for (var r = 0; r < e.length; r++) vt(e[r], e[++r], e[++r]);
+  F.__c && F.__c(n, t), t.some(function(s) {
+    try {
+      t = s.__h, s.__h = [], t.some(function(l) {
+        l.call(s);
+      });
+    } catch (l) {
+      F.__e(l, s.__v);
+    }
+  });
+}
+function yn(t) {
+  return typeof t != "object" || t == null || t.__b > 0 ? t : je(t) ? t.map(yn) : t.constructor !== void 0 ? null : re({}, t);
+}
+function Nn(t, n, e, r, s, l, u, h, g) {
+  var p, y, S, f, v, _, E, c = e.props || $e, x = n.props, T = n.type;
+  if (T == "svg" ? s = "http://www.w3.org/2000/svg" : T == "math" ? s = "http://www.w3.org/1998/Math/MathML" : s || (s = "http://www.w3.org/1999/xhtml"), l != null) {
+    for (p = 0; p < l.length; p++) if ((v = l[p]) && "setAttribute" in v == !!T && (T ? v.localName == T : v.nodeType == 3)) {
+      t = v, l[p] = null;
+      break;
+    }
+  }
+  if (t == null) {
+    if (T == null) return document.createTextNode(x);
+    t = document.createElementNS(s, T, x.is && x), h && (F.__m && F.__m(n, l), h = !1), l = null;
+  }
+  if (T == null) c === x || h && t.data == x || (t.data = x);
+  else {
+    if (l = T == "textarea" && x.defaultValue != null ? null : l && Qe.call(t.childNodes), !h && l != null) for (c = {}, p = 0; p < t.attributes.length; p++) c[(v = t.attributes[p]).name] = v.value;
+    for (p in c) v = c[p], p == "dangerouslySetInnerHTML" ? S = v : p == "children" || p in x || p == "value" && "defaultValue" in x || p == "checked" && "defaultChecked" in x || Ae(t, p, null, v, s);
+    for (p in x) v = x[p], p == "children" ? f = v : p == "dangerouslySetInnerHTML" ? y = v : p == "value" ? _ = v : p == "checked" ? E = v : h && typeof v != "function" || c[p] === v || Ae(t, p, v, c[p], s);
+    if (y) h || S && (y.__html == S.__html || y.__html == t.innerHTML) || (t.innerHTML = y.__html), n.__k = [];
+    else if (S && (t.innerHTML = ""), fn(n.type == "template" ? t.content : t, je(f) ? f : [f], n, e, r, T == "foreignObject" ? "http://www.w3.org/1999/xhtml" : s, l, u, l ? l[0] : e.__k && ke(e, 0), h, g), l != null) for (p = l.length; p--; ) mt(l[p]);
+    h && T != "textarea" || (p = "value", T == "progress" && _ == null ? t.removeAttribute("value") : _ != null && (_ !== t[p] || T == "progress" && !_ || T == "option" && _ != c[p]) && Ae(t, p, _, c[p], s), p = "checked", E != null && E != t[p] && Ae(t, p, E, c[p], s));
+  }
+  return t;
+}
+function vt(t, n, e) {
+  try {
+    if (typeof t == "function") {
+      var r = typeof t.__u == "function";
+      r && t.__u(), r && n == null || (t.__u = t(n));
+    } else t.current = n;
+  } catch (s) {
+    F.__e(s, e);
+  }
+}
+function bn(t, n, e) {
+  var r, s;
+  if (F.unmount && F.unmount(t), (r = t.ref) && (r.current && r.current != t.__e || vt(r, null, n)), (r = t.__c) != null) {
+    if (r.componentWillUnmount) try {
+      r.componentWillUnmount();
+    } catch (l) {
+      F.__e(l, n);
+    }
+    r.base = r.__P = r.__n = null;
+  }
+  if (r = t.__k) for (s = 0; s < r.length; s++) r[s] && bn(r[s], n, e || typeof t.type != "function");
+  e || mt(t.__e), t.__c = t.__ = t.__e = void 0;
+}
+function Hn(t, n, e) {
+  return this.constructor(t, e);
+}
+function Rn(t, n, e) {
+  var r, s, l, u;
+  n == document && (n = document.documentElement), F.__ && F.__(t, n), s = (r = !1) ? null : n.__k, l = [], u = [], gt(n, t = n.__k = Pn(he, null, [t]), s || $e, $e, n.namespaceURI, s ? null : n.firstChild ? Qe.call(n.childNodes) : null, l, s ? s.__e : n.firstChild, r, u), vn(l, t, u), t.props.children = null;
+}
+Qe = Ue.slice, F = { __e: function(t, n, e, r) {
+  for (var s, l, u; n = n.__; ) if ((s = n.__c) && !s.__) try {
+    if ((l = s.constructor) && l.getDerivedStateFromError != null && (s.setState(l.getDerivedStateFromError(t)), u = s.__d), s.componentDidCatch != null && (s.componentDidCatch(t, r || {}), u = s.__d), u) return s.__E = s;
+  } catch (h) {
+    t = h;
+  }
+  throw t;
+} }, cn = 0, Re.prototype.setState = function(t, n) {
+  var e;
+  e = this.__s != null && this.__s != this.state ? this.__s : this.__s = re({}, this.state), typeof t == "function" && (t = t(re({}, e), this.props)), t && re(e, t), t != null && this.__v && (n && this._sb.push(n), It(this));
+}, Re.prototype.forceUpdate = function(t) {
+  this.__v && (this.__e = !0, t && this.__h.push(t), It(this));
+}, Re.prototype.render = he, pe = [], dn = typeof Promise == "function" ? Promise.prototype.then.bind(Promise.resolve()) : setTimeout, un = function(t, n) {
+  return t.__v.__b - n.__v.__b;
+}, Ge.__r = 0, tt = Math.random().toString(8), Ne = "__d" + tt, Ie = "__a" + tt, pn = /(PointerCapture)$|Capture$/i, ft = 0, ct = Ot(!1), dt = Ot(!0);
+var Dn = 0;
+function a(t, n, e, r, s, l) {
+  n || (n = {});
+  var u, h, g = n;
+  if ("ref" in g) for (h in g = {}, n) h == "ref" ? u = n[h] : g[h] = n[h];
+  var p = { type: t, props: g, key: e, ref: u, __k: null, __: null, __b: 0, __e: null, __c: null, constructor: void 0, __v: --Dn, __i: -1, __u: 0, __source: s, __self: l };
+  if (typeof t == "function" && (u = t.defaultProps)) for (h in u) g[h] === void 0 && (g[h] = u[h]);
+  return F.vnode && F.vnode(p), p;
+}
+class qn extends Error {
+  constructor(n, e, r, s) {
+    super(r), this.name = "ApiClientError", this.status = n, this.path = e, this.body = s;
+  }
+}
+class kn {
+  constructor(n = {}) {
+    this.locationSearch = n.locationSearch, this.doc = n.doc !== void 0 ? n.doc : typeof document < "u" ? document : null, this.explicitSidecarFetch = n.sidecarFetch, this.explicitFetchImpl = n.fetchImpl, this.pollIntervalMs = n.pollIntervalMs ?? 1500;
+  }
+  getSearchString() {
+    return this.locationSearch !== void 0 ? this.locationSearch : typeof window < "u" && window.location ? window.location.search ?? "" : "";
+  }
+  getSidecarFetch() {
+    if (this.explicitSidecarFetch !== void 0)
+      return this.explicitSidecarFetch ?? void 0;
+    if (typeof window < "u" && typeof window.sidecar?.fetch == "function")
+      return window.sidecar.fetch.bind(window.sidecar);
+  }
+  getFetchImpl() {
+    return this.explicitFetchImpl ? this.explicitFetchImpl : globalThis.fetch.bind(globalThis);
+  }
+  getSidecarToken() {
+    try {
+      return new URLSearchParams(this.getSearchString()).get("token") ?? "";
+    } catch {
+      return "";
+    }
+  }
+  getCsrfToken() {
+    return this.doc?.querySelector('meta[name="agy-dart-token"]')?.getAttribute("content") ?? "";
+  }
+  detectMode() {
+    return this.getSidecarFetch() || this.getSidecarToken() ? "sidecar-app" : "standalone";
+  }
+  async raw(n, e = {}) {
+    const r = new Headers(e.headers ?? {}), s = this.getSidecarToken(), l = this.getCsrfToken();
+    s && !r.has("X-Sidecar-Token") && r.set("X-Sidecar-Token", s), l && !r.has("X-Agy-Dart-Token") && r.set("X-Agy-Dart-Token", l);
+    const u = (e.method ?? "GET").toUpperCase();
+    let h = e.body;
+    u === "POST" && (r.has("Content-Type") || r.set("Content-Type", "application/json"), h === void 0 && (h = "{}"));
+    const g = { ...e, method: u, headers: r };
+    h !== void 0 && (g.body = h);
+    const p = this.getSidecarFetch();
+    return p ? p(n, g) : this.getFetchImpl()(n, g);
+  }
+  async request(n, e, r = {}) {
+    const s = await this.raw(n, {
+      ...r,
+      method: "POST",
+      body: JSON.stringify(e ?? {})
+    }), l = await s.text();
+    let u;
+    if (l)
+      try {
+        u = JSON.parse(l);
+      } catch {
+        u = void 0;
       }
-      if (setObj === consumedJumpIds) {
+    if (!s.ok) {
+      const h = u, g = h && typeof h.error == "string" && h.error || `HTTP ${s.status} for ${n}`;
+      throw new qn(s.status, n, g, u ?? l);
+    }
+    return u;
+  }
+  connectIslandStream(n, e = {}) {
+    let r = !1, s = null, l = null, u = null, h = 1e3;
+    const g = () => {
+      if (s !== null && (clearTimeout(s), s = null), l !== null && (clearTimeout(l), l = null), u) {
         try {
-          if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.setItem === 'function') {
-            sessionStorage.setItem(CONSUMED_JUMPS_STORAGE_KEY, JSON.stringify(Array.from(consumedJumpIds).slice(-32)));
-          }
-        } catch {}
+          u.abort();
+        } catch {
+        }
+        u = null;
       }
-    }
-    let pendingJumpFallbackTimer = null;
-    let pendingJumpFallbackId = '';
-    let focusFollowupTimer = null;
-    let jumpPillFlashTimer = null;
-    let lastFlashedPillEl = null;
-    let jumpActionSeq = 0;
-    let cachedHandoffData = null;
-    let cachedHandoffSnapshot = null;
-    let handoffLoading = false;
-    let cachedWatchdog = null;
-    let cachedQuotaState = null;
-    let quotaManualRefreshing = false;
-    let lastQuotaResetAutoTriggerMs = 0;
-    let wdLiveState = null;
-    let wdLiveTimer = null;
-    let wdCopyResetTimer = null;
-    let isProtectionPaused = false;
-    let kvTtlState = null;
-    let kvTtlTimer = null;
-    let pollTimer = null;
-    let popoutTickerWorker = null;
-    let lastAutoPollTriggerMs = 0;
-    let consecutiveRefreshFailures = 0;
-    let statsLastSuccessAt = 0;
-    let statsConsecutiveFailures = 0;
-    let statsLastError = null;
-    let kvLastSuccessAt = 0;
-    let kvConsecutiveFailures = 0;
-    let kvLastError = null;
-    let hostSwitchWatchTimer = null;
-    let containerRevealObserver = null;
-    let lastContainerWasHidden = false;
-    let hostSwitchListenersBound = false;
-    let lastDoctorFetchMs = 0;
-    const DOCTOR_AUTO_POLL_INTERVAL_MS = 15000;
-    const HOST_SWITCH_WATCH_MS = 200;
-    let handoffDrawerOpen = false;
-    let lastHandoffMarkdown = '';
-    let handoffCopyResetTimer = null;
-    let handoffPromptCopyResetTimer = null;
-    let handoffCompactCopyResetTimer = null;
-    let guidanceHandoffCopyResetTimer = null;
-    const HANDOFF_PROMPT_SHARED = globalThis.__AGY_DART_HANDOFF_PROMPT__;
-    const HANDOFF_GREETING_MODES = HANDOFF_PROMPT_SHARED.HANDOFF_GREETING_MODES;
-    const HANDOFF_GREETING_CUSTOM_MAX_CHARS = HANDOFF_PROMPT_SHARED.HANDOFF_GREETING_CUSTOM_MAX_CHARS;
-    const HANDOFF_GREETING_PRESETS = HANDOFF_PROMPT_SHARED.HANDOFF_GREETING_PRESETS;
-
-    function sanitizeHandoffGreetingCustomClient(raw) {
-      return HANDOFF_PROMPT_SHARED.sanitizeHandoffGreetingCustom(raw);
-    }
-
-    function normalizeHandoffGreetingPrefClient(raw) {
-      return HANDOFF_PROMPT_SHARED.normalizeHandoffGreetingPref(raw);
-    }
-
-    function readStoredHandoffGreetingPref() {
+    }, p = () => {
+      if (r) return;
+      n.onTransportChange?.("polling");
+      const v = async () => {
+        if (!r)
+          try {
+            const _ = await this.request("/api/island-state", e);
+            r || n.onSnapshot(_);
+          } catch (_) {
+            r || n.onError?.(_);
+          } finally {
+            r || (s = setTimeout(() => {
+              v();
+            }, this.pollIntervalMs));
+          }
+      };
+      v();
+    }, y = () => {
+      if (r) return;
+      const v = h;
+      h = Math.min(1e4, Math.round(h * 1.8)), l = setTimeout(() => {
+        l = null, r || f();
+      }, v);
+    }, S = () => {
+      const v = new URLSearchParams();
+      e.conversationId && v.set("conversationId", e.conversationId), e.sessionId && v.set("sessionId", e.sessionId), e.scope && v.set("scope", e.scope), e.autoFollow !== void 0 && e.autoFollow !== null && v.set("autoFollow", String(e.autoFollow));
+      const _ = v.toString();
+      return _ ? `/api/island-stream?${_}` : "/api/island-stream";
+    }, f = async () => {
+      if (r) return;
+      if (this.detectMode() === "sidecar-app") {
+        p();
+        return;
+      }
+      const v = typeof AbortController == "function" ? new AbortController() : null;
+      u = v;
       try {
-        if (typeof localStorage !== 'undefined' && localStorage) {
-          const raw = localStorage.getItem(HANDOFF_GREETING_STORAGE_KEY);
-          if (raw) return normalizeHandoffGreetingPrefClient(raw);
+        const _ = new Headers({ Accept: "text/event-stream" }), E = this.getCsrfToken(), c = this.getSidecarToken();
+        E && _.set("X-Agy-Dart-Token", E), c && _.set("X-Sidecar-Token", c);
+        const x = await this.getFetchImpl()(S(), {
+          method: "GET",
+          headers: _,
+          signal: v?.signal
+        });
+        if (x.status === 404 || x.status === 405) {
+          p();
+          return;
         }
-      } catch {}
-      return { mode: 'baby', custom: '' };
-    }
-
-    function persistHandoffGreetingPrefLocal(pref) {
-      const norm = normalizeHandoffGreetingPrefClient(pref);
-      try {
-        if (typeof localStorage !== 'undefined' && localStorage) {
-          localStorage.setItem(HANDOFF_GREETING_STORAGE_KEY, JSON.stringify(norm));
+        if (!x.ok || !x.body || typeof x.body.getReader != "function") {
+          y();
+          return;
         }
-      } catch {}
-      return norm;
-    }
-
-    let cachedHandoffGreeting = readStoredHandoffGreetingPref();
-    let lastSyncedHandoffGreeting = null;
-    let handoffGreetingActionSeq = 0;
-    let inFlightHandoffGreetingCount = 0;
-    let handoffGreetingCustomDirty = false;
-    let handoffGreetingCustomDebounceTimer = null;
-    let uiAppearanceActionSeq = 0;
-    let inFlightUiAppearanceCount = 0;
-    let autoSyncedInitialAppearance = false;
-    let lastSyncedUiAppearanceKey = '';
-    let errorViewerOpen = false;
-    let currentGuidanceErrorDetail = null;
-    let currentGuidanceErrorIsPrevious = false;
-    let handoffFetchSeq = 0;
-    let rescueCopySeq = 0;
-    let lastObservedWatchdogIncidentKey = '';
-    let refreshSeq = 0;
-    let watchdogRenderSeq = 0;
-    let watchdogActionSeq = 0;
-    let inFlightWatchdogActionCount = 0;
-    let latestStartedWatchdogActionSeq = 0;
-    let latestAppliedWatchdogActionSeq = 0;
-    let sawOutOfOrderWatchdogAction = false;
-    let pendingCustomOverrideConvId = '';
-    const GITHUB_REPO_URL = 'https://github.com/zou172866/Antigravity-agy-dart';
-    const GITHUB_RELEASES_URL = GITHUB_REPO_URL + '/releases';
-    const GH_STAR_CLI_CMD = 'gh api -X PUT /user/starred/zou172866/Antigravity-agy-dart';
-    let cachedStarPrompt = null;
-    let starPromptResolvedLocally = false;
-    let starCopyHideTimer = null;
-    let versionReloadTimer = null;
-    const versionCheckState = {
-      checking: false,
-      updating: false,
-      updated: false,
-      manual: false,
-      available: null,
-      lastCheck: null,
-      lastUpdate: null,
-      refreshedNoticeVersion: '',
-      dismissedVersion: '',
-      dismissedAutoNoticeVersion: '',
-      autoUpdatedNotice: null,
-      autoUpdateInstall: { enabled: false, source: 'default' },
-      autoUpdateToggling: false,
-      reloadPending: false
+        n.onTransportChange?.("sse"), h = 1e3;
+        const T = x.body.getReader(), O = new TextDecoder();
+        let L = "";
+        for (; !r; ) {
+          const { done: N, value: P } = await T.read();
+          if (N) break;
+          if (!P) continue;
+          L += O.decode(P, { stream: !0 });
+          const q = L.split(/\r?\n/);
+          L = q.pop() ?? "";
+          for (const H of q) {
+            if (!H.startsWith("data:")) continue;
+            const I = H.slice(5).trim();
+            if (I)
+              try {
+                const k = JSON.parse(I);
+                n.onSnapshot(k);
+              } catch (k) {
+                n.onError?.(k);
+              }
+          }
+        }
+        r || y();
+      } catch (_) {
+        r || (n.onError?.(_), y());
+      } finally {
+        u === v && (u = null);
+      }
     };
-
-    const POPOUT_WINDOW_TITLE = 'agy-dart Companion';
-    const POPOUT_POLL_INTERVAL_MS = 1200;
-    const POPOUT_HANDOFF_FRESH_MS = 5000;
-    const AUTO_REFRESH_TIMEOUT_MS = 6500;
-    const WAKEUP_PREEMPT_STALE_MS = 1500;
-    const POPOUT_NEW_SEEN_STORAGE_KEY = 'agy-dart-popout-new-seen';
-    const HOST_FOCUS_INTERACT_DEBOUNCE_MS = 800;
-    function readPopoutNewSeen() {
-      try {
-        if (typeof localStorage !== 'undefined' && localStorage) {
-          return localStorage.getItem(POPOUT_NEW_SEEN_STORAGE_KEY) === '1';
-        }
-      } catch {}
-      return false;
-    }
-    function markPopoutNewSeen() {
-      popoutNewSeen = true;
-      try {
-        if (typeof localStorage !== 'undefined' && localStorage) {
-          localStorage.setItem(POPOUT_NEW_SEEN_STORAGE_KEY, '1');
-        }
-      } catch {}
-    }
-    let popoutNewSeen = readPopoutNewSeen();
-    let popoutOpening = false;
-    let popoutAlwaysOnTop = false;
-    let popoutAlwaysOnTopSupported = false;
-    let popoutShowQuota = true;
-    let popoutPinBusy = false;
-    let framelessIslandExpanded = false;
-    let framelessIslandLocked = false;
-    let framelessHostOnly = true;
-    let framelessAutoLaunch = false;
-    let framelessLastPrefsSeq = -1;
-    let framelessLastFocusSeq = -1;
-    let framelessHoverExpandTimer = null;
-    let framelessHoverCollapseTimer = null;
-    let framelessResizeTimer = null;
-    let framelessSseAbortController = null;
-    let framelessSseReconnectTimer = null;
-    let framelessSseBackoffMs = 1000;
-    let framelessSseRunning = false;
-    let framelessListenersBound = false;
-    let framelessResizeObserver = null;
-    let framelessLastBoundsKey = '';
-    let framelessActiveTitle = '';
-    let framelessDragSuppressClickUntil = 0;
-    let framelessSuppressHoverExpandUntil = 0;
-    let framelessSuppressDblClickUntil = 0;
-    let framelessMouseEnterHandler = null;
-    let framelessMouseLeaveHandler = null;
-    let framelessExternalClickHandler = null;
-    let framelessAppearanceToggleHandler = null;
-    let framelessKeydownHandler = null;
-    let framelessWindowBlurHandler = null;
-    let popoutFeedbackTimer = null;
-    let popoutFeedbackTipKey = '';
-    let popoutFeedbackLabelKey = '';
-    let lastHandoffLoadedMs = 0;
-    let popoutQuickHandoffBusyKind = '';
-    let popoutQuickPromptResetTimer = null;
-    let popoutQuickBriefResetTimer = null;
-    let popoutQuickCompactResetTimer = null;
-    let popoutQuickActionSeq = 0;
-    let lastAppliedHostFocusTs = 0;
-    let lastAutoFollowAnchorTs = 0;
-    let pendingHostFocusEvent = false;
-    let lastHostFocusInteractMs = 0;
-    let lastHostFocusInteractConvId = '';
-    let lastDocHiddenForFocus = typeof document !== 'undefined' ? Boolean(document.hidden) : false;
-    const knownHostFocusTitles = new Map();
-
-    function rememberHostFocusTitle(convId, title) {
-      const cid = typeof convId === 'string' ? convId.trim() : '';
-      const clean = typeof title === 'string' ? title.trim() : '';
-      if (!cid || !clean) return;
-      if (knownHostFocusTitles.has(cid)) {
-        knownHostFocusTitles.delete(cid);
-      } else if (knownHostFocusTitles.size >= 32) {
-        const oldest = knownHostFocusTitles.keys().next().value;
-        if (oldest !== undefined) knownHostFocusTitles.delete(oldest);
+    return f(), {
+      stop: () => {
+        r = !0, g();
       }
-      knownHostFocusTitles.set(cid, clean);
-    }
-
-    function isPopoutCompanionMode() {
-      try {
-        const params = new URLSearchParams(window.location?.search || '');
-        return params.get('popout') === '1';
-      } catch {
-        return false;
+    };
+  }
+}
+var Pe, R, nt, At, We = 0, wn = [], D = F, Ft = D.__b, Nt = D.__r, Ht = D.diffed, Rt = D.__c, Dt = D.unmount, qt = D.__;
+function yt(t, n) {
+  D.__h && D.__h(R, t, We || n), We = 0;
+  var e = R.__H || (R.__H = { __: [], __h: [] });
+  return t >= e.__.length && e.__.push({}), e.__[t];
+}
+function bt(t) {
+  return We = 1, Kn(Cn, t);
+}
+function Kn(t, n, e) {
+  var r = yt(Pe++, 2);
+  if (r.t = t, !r.__c && (r.__ = [Cn(void 0, n), function(h) {
+    var g = r.__N ? r.__N[0] : r.__[0], p = r.t(g, h);
+    g !== p && (r.__N = [p, r.__[1]], r.__c.setState({}));
+  }], r.__c = R, !R.__f)) {
+    var s = function(h, g, p) {
+      if (!r.__c.__H) return !0;
+      var y = !1, S = r.__c.props !== h;
+      if (r.__c.__H.__.some(function(v) {
+        if (v.__N) {
+          y = !0;
+          var _ = v.__[0];
+          v.__ = v.__N, v.__N = void 0, _ !== v.__[0] && (S = !0);
+        }
+      }), l) {
+        var f = l.call(this, h, g, p);
+        return y ? f || S : f;
       }
-    }
-
-    function isFramelessIslandMode() {
-      if (!isPopoutCompanionMode()) return false;
-      try {
-        const params = new URLSearchParams(window.location?.search || '');
-        if (params.get('frameless') === '1') return true;
-      } catch {}
-      try {
-        const rootEl = typeof document !== 'undefined' ? document.documentElement : null;
-        if (rootEl && typeof rootEl.getAttribute === 'function' && rootEl.getAttribute('data-frameless') === '1') {
-          return true;
-        }
-      } catch {}
-      return false;
-    }
-
-    function getFramelessNativeBridge() {
-      try {
-        const handler =
-          typeof window !== 'undefined' &&
-          window.webkit &&
-          window.webkit.messageHandlers &&
-          window.webkit.messageHandlers.agyIsland;
-        if (handler && typeof handler.postMessage === 'function') {
-          return handler;
-        }
-      } catch {}
-      return null;
-    }
-
-    function postFramelessIslandMessage(payload) {
-      const bridge = getFramelessNativeBridge();
-      if (!bridge || !payload || typeof payload !== 'object') return false;
-      try {
-        bridge.postMessage(payload);
-        return true;
-      } catch {
-        return false;
+      return !y || S;
+    };
+    R.__f = !0;
+    var l = R.shouldComponentUpdate, u = R.componentWillUpdate;
+    R.componentWillUpdate = function(h, g, p) {
+      if (this.__e) {
+        var y = l;
+        l = void 0, s(h, g, p), l = y;
       }
+      u && u.call(this, h, g, p);
+    }, R.shouldComponentUpdate = s;
+  }
+  return r.__N || r.__;
+}
+function De(t, n) {
+  var e = yt(Pe++, 3);
+  !D.__s && Tn(e.__H, n) && (e.__ = t, e.u = n, R.__H.__h.push(e));
+}
+function $n(t) {
+  return We = 5, Un(function() {
+    return { current: t };
+  }, []);
+}
+function Un(t, n) {
+  var e = yt(Pe++, 7);
+  return Tn(e.__H, n) && (e.__ = t(), e.__H = n, e.__h = t), e.__;
+}
+function Gn() {
+  for (var t; t = wn.shift(); ) {
+    var n = t.__H;
+    if (t.__P && n) try {
+      n.__h.some(qe), n.__h.some(ut), n.__h = [];
+    } catch (e) {
+      n.__h = [], D.__e(e, t.__v);
     }
-
-    function isFramelessComicPalette() {
-      return currentPaletteMode === 'kairos' || currentPaletteMode === 'pandora' || currentPaletteMode === 'echo3';
-    }
-
-    function measureFramelessExpandedHeight() {
-      const fallback = popoutShowQuota ? 258 : 216;
-      try {
-        const shell = typeof document !== 'undefined' && typeof document.querySelector === 'function'
-          ? document.querySelector('.shell')
-          : null;
-        if (shell) {
-          const rectH = typeof shell.getBoundingClientRect === 'function' ? Number(shell.getBoundingClientRect()?.height || 0) : 0;
-          const scrollH = Number(shell.scrollHeight || 0);
-          let raw = Math.ceil(Math.max(rectH, scrollH));
-          const fold = document.getElementById('appearance-menu-fold');
-          const popover = fold && fold.open ? document.getElementById('appearance-menu-popover') : null;
-          if (popover && typeof popover.getBoundingClientRect === 'function') {
-            const popRect = popover.getBoundingClientRect();
-            const popBottom = Number(popRect?.bottom || 0);
-            if (Number.isFinite(popBottom) && popBottom > raw) {
-              raw = Math.ceil(popBottom + 6);
-            }
-          }
-          if (Number.isFinite(raw) && raw >= 120) {
-            return Math.max(172, Math.min(460, raw + 2));
-          }
-        }
-      } catch {}
-      return fallback;
-    }
-
-    function syncFramelessIslandBounds({ animate = true, force = false } = {}) {
-      if (!isFramelessIslandMode()) return false;
-      const comic = isFramelessComicPalette();
-      const width = framelessIslandExpanded ? 348 : 276;
-      const height = framelessIslandExpanded ? measureFramelessExpandedHeight() : 36;
-      const radius = comic ? 0 : (framelessIslandExpanded ? 16 : 18);
-      const key = `${framelessIslandExpanded ? 1 : 0}:${framelessIslandLocked ? 1 : 0}:${width}:${height}:${radius}`;
-      if (!force && key === framelessLastBoundsKey) return false;
-      framelessLastBoundsKey = key;
-      return postFramelessIslandMessage({
-        type: 'resize',
-        width,
-        height,
-        radius,
-        expanded: framelessIslandExpanded,
-        locked: framelessIslandLocked,
-        animate: Boolean(animate)
+  }
+}
+D.__b = function(t) {
+  R = null, Ft && Ft(t);
+}, D.__ = function(t, n) {
+  t && n.__k && n.__k.__m && (t.__m = n.__k.__m), qt && qt(t, n);
+}, D.__r = function(t) {
+  Nt && Nt(t), Pe = 0;
+  var n = (R = t.__c).__H;
+  n && (nt === R ? (n.__h = [], R.__h = [], n.__.some(function(e) {
+    e.__N && (e.__ = e.__N), e.u = e.__N = void 0;
+  })) : (n.__h.some(qe), n.__h.some(ut), n.__h = [], Pe = 0)), nt = R;
+}, D.diffed = function(t) {
+  Ht && Ht(t);
+  var n = t.__c;
+  n && n.__H && (n.__H.__h.length && (wn.push(n) !== 1 && At === D.requestAnimationFrame || ((At = D.requestAnimationFrame) || Wn)(Gn)), n.__H.__.some(function(e) {
+    e.u && (e.__H = e.u, e.u = void 0);
+  })), nt = R = null;
+}, D.__c = function(t, n) {
+  n.some(function(e) {
+    try {
+      e.__h.some(qe), e.__h = e.__h.filter(function(r) {
+        return !r.__ || ut(r);
       });
+    } catch (r) {
+      n.some(function(s) {
+        s.__h && (s.__h = []);
+      }), n = [], D.__e(r, e.__v);
     }
-
-    function scheduleFramelessBoundsRecheck(delayMs = 36) {
-      if (!isFramelessIslandMode()) return;
-      if (framelessResizeTimer !== null) {
-        clearTimeout(framelessResizeTimer);
-        framelessResizeTimer = null;
-      }
-      framelessResizeTimer = setTimeout(() => {
-        framelessResizeTimer = null;
-        if (isFramelessIslandMode() && framelessIslandExpanded) {
-          syncFramelessIslandBounds({ animate: false });
-        }
-      }, delayMs);
+  }), Rt && Rt(t, n);
+}, D.unmount = function(t) {
+  Dt && Dt(t);
+  var n, e = t.__c;
+  e && e.__H && (e.__H.__.some(function(r) {
+    try {
+      qe(r);
+    } catch (s) {
+      n = s;
     }
-
-    function renderFramelessControls() {
-      if (!isFramelessIslandMode()) return;
-      const rootEl = typeof document !== 'undefined' ? document.documentElement : null;
-      if (rootEl && typeof rootEl.setAttribute === 'function') {
-        rootEl.setAttribute('data-frameless', '1');
-        rootEl.setAttribute('data-island-state', framelessIslandExpanded ? 'expanded' : 'collapsed');
-      }
-      const capsuleBar = document.getElementById('island-capsule-bar');
-      const stripEl = document.getElementById('island-frameless-strip');
-      if (capsuleBar) setElClass(capsuleBar, 'hidden', framelessIslandExpanded);
-      if (stripEl) setElClass(stripEl, 'hidden', !framelessIslandExpanded);
-
-      const syncMicroBtn = (id, active, onKey, offKey) => {
-        const el = document.getElementById(id);
-        if (!el) return;
-        const tip = t(active ? onKey : offKey);
-        el.title = tip;
-        if (el.dataset) el.dataset.active = active ? '1' : '0';
-        if (typeof el.setAttribute === 'function') {
-          el.setAttribute('data-active', active ? '1' : '0');
-          el.setAttribute('aria-label', tip);
-          el.setAttribute('aria-pressed', active ? 'true' : 'false');
-        }
-      };
-
-      syncMicroBtn('island-lock-btn', framelessIslandLocked, 'islandLockOnTip', 'islandLockOffTip');
-      syncMicroBtn('island-pin-btn', popoutAlwaysOnTop, 'popoutPinOnTip', 'popoutPinOffTip');
-      syncMicroBtn('island-hostonly-btn', framelessHostOnly, 'islandHostOnlyOnTip', 'islandHostOnlyOffTip');
-      syncMicroBtn('island-quota-btn', popoutShowQuota, 'islandQuotaOnTip', 'islandQuotaOffTip');
-      syncMicroBtn('island-autolaunch-btn', framelessAutoLaunch, 'islandAutoLaunchOnTip', 'islandAutoLaunchOffTip');
-
-      const collapseBtn = document.getElementById('island-collapse-btn');
-      if (collapseBtn) {
-        const collapseTip = t('islandCollapseTip');
-        collapseBtn.title = collapseTip;
-        if (typeof collapseBtn.setAttribute === 'function') collapseBtn.setAttribute('aria-label', collapseTip);
-      }
-      const closeBtn = document.getElementById('island-close-btn');
-      if (closeBtn) {
-        const closeTip = t('islandCloseTip');
-        closeBtn.title = closeTip;
-        if (typeof closeBtn.setAttribute === 'function') closeBtn.setAttribute('aria-label', closeTip);
-      }
-      const dragEl = document.getElementById('island-frameless-drag');
-      if (dragEl) dragEl.title = t('islandDragTip');
-      if (capsuleBar) capsuleBar.title = t('islandCapsuleTip');
+  }), e.__H = void 0, n && D.__e(n, e.__v));
+};
+var Kt = typeof requestAnimationFrame == "function";
+function Wn(t) {
+  var n, e = function() {
+    clearTimeout(r), Kt && cancelAnimationFrame(n), setTimeout(t);
+  }, r = setTimeout(e, 35);
+  Kt && (n = requestAnimationFrame(e));
+}
+function qe(t) {
+  var n = R, e = t.__c;
+  typeof e == "function" && (t.__c = void 0, e()), R = n;
+}
+function ut(t) {
+  var n = R;
+  t.__c = t.__(), R = n;
+}
+function Tn(t, n) {
+  return !t || t.length !== n.length || n.some(function(e, r) {
+    return e !== t[r];
+  });
+}
+function Cn(t, n) {
+  return typeof n == "function" ? n(t) : n;
+}
+const _n = "agy-dart-ui-lang", at = {
+  en: {
+    pageTitle: "agy-dart Context Inspector",
+    appTitle: "agy-dart Context Guard",
+    themeModeAuto: "Auto (System)",
+    themeModeAutoShort: "Auto",
+    themeModeLight: "Light",
+    themeModeMocha: "Mocha Dark",
+    themeModeMochaShort: "Dark",
+    paletteMacaron: "Macaron",
+    paletteSakura: "Sakura Snow",
+    paletteUnit00: "Unit-00",
+    paletteKairos: "Kairos (BL4)",
+    palettePandora: "Pandora (BL2)",
+    paletteEcho3: "ECHO-3 (BL3)",
+    paletteCandy: "Candy Window",
+    paletteClassic: "Classic",
+    appearanceMenuLabel: "Appearance & theme",
+    appearanceMenuTip: "Appearance: {palette} · {mode} (click to choose)",
+    appearancePaletteSection: "Palette",
+    appearanceThemeSection: "Mode",
+    sectionNavTip: "Jump to section",
+    navCtxShort: "Ctx",
+    navSafetyShort: "Safe",
+    navWatchdogShort: "Stall",
+    navSavingsShort: "Save",
+    navSearchShort: "Find",
+    navExemptShort: "Exmt",
+    navHealthShort: "Hlth",
+    navCtxOverview: "Context Overview",
+    navSafetyMonitor: "Safety Monitor",
+    navWatchdog: "Stall Guard",
+    navSavings: "Context Savings",
+    navSearch: "Local Search",
+    navExempt: "Exempt File Types",
+    navHealth: "Gates & Health",
+    scopeConv: "Conversation",
+    scopeConvTip: "Active conversation metrics",
+    scopeApp: "Session",
+    scopeAppTip: "Current app session (since restart)",
+    scopeLifetime: "Lifetime",
+    scopeLifetimeTip: "All-time cumulative metrics",
+    showingStatsFor: "Scope:",
+    scopeBannerConv: "CONVERSATION",
+    scopeBannerApp: "SESSION",
+    scopeBannerLifetime: "LIFETIME (ALL-TIME)",
+    disconnected: "Disconnected",
+    updating: "Updating...",
+    updatedAt: "Updated {t}",
+    errorPrefix: "Error: {msg}",
+    refreshBtn: "Refresh",
+    refreshingBtn: "Refreshing…",
+    versionTip: "Current agy-dart Version",
+    versionCheckBtn: "Check Update",
+    versionCheckTip: "Check for agy-dart updates on GitHub Releases",
+    versionCheckingBtn: "Checking...",
+    versionUpdateAvailableBtn: "Update v{version}",
+    versionChecking: "Checking GitHub Releases for updates...",
+    versionUpToDate: "agy-dart is up to date (v{version}).",
+    versionAvailable: "New version available: v{current} → v{latest}",
+    versionUpdateBtn: "Update Now",
+    versionUpdatingBtn: "Updating...",
+    versionReleaseBtn: "Release Notes",
+    versionDismissBtn: "Dismiss",
+    versionCheckFailed: "Could not check for updates.",
+    autoUpdateInstallLabel: "Auto-Update",
+    autoUpdateInstallTip: "Off by default. When enabled, silently installs same-major GitHub Releases with verified SHA-256 packages.",
+    updateSourceAuto: "Auto",
+    updateSourceOfficial: "Official",
+    updateSourceCn: "CN Mirror",
+    updateSourceTip: "Update Source",
+    quota5hShort: "5h",
+    quotaWkShort: "Wk",
+    quotaClickRefreshTip: "Gemini quota — click to refresh",
+    quotaTip5hLine: "Gemini 5h quota: {pct}%{reset}",
+    quotaTipWkLine: "Gemini weekly quota: {pct}%{reset}",
+    quotaTipSynced: "Last synced: {ago} · Click to refresh",
+    quotaTipRefreshing: "Refreshing Gemini quota...",
+    quotaTipStale: "Last refresh failed · Click to retry",
+    quotaResetSoon: "Soon",
+    quotaFullShort: "Full",
+    quotaJustNow: "just now",
+    quotaMinsAgo: "{m}m ago",
+    quotaHoursAgo: "{h}h ago",
+    autoFollowOnLabel: "Auto-Follow: ON",
+    autoFollowOnWithTargetLabel: "Auto-Follow · {target}",
+    autoFollowOnTip: "Auto-following latest active window — click to lock onto current conversation",
+    autoFollowLockedLabel: "Locked · Auto-Follow",
+    autoFollowLockedWithTargetLabel: "Locked · {target}",
+    autoFollowLockedTip: "Locked to selected conversation — click to resume auto-following",
+    popoutOpenTip: "Open Auto-Follow Companion Window (stays open across all conversations)",
+    popoutOpeningTip: "Opening companion window...",
+    popoutOpenLabel: "Mini Window",
+    popoutOpeningLabel: "Opening...",
+    popoutOpenedLabel: "Opened",
+    popoutFocusedLabel: "Focused",
+    popoutFailedLabel: "Failed",
+    popoutNewBadge: "NEW",
+    popoutPinOnTip: "Pinned on top — click to unpin companion window",
+    popoutPinOffTip: "Pin companion window on top of other windows",
+    starHeaderLabel: "Star",
+    starHeaderTip: "Star or Watch Releases on GitHub for Antigravity compatibility fixes",
+    kvCardTitle: "KV-Cache & Context Watermark",
+    kvGlobalKeepaliveLabel: "Global Warm",
+    kvGlobalKeepaliveTip: "Global default cache keepalive count (0 = off by default for uncustomized windows; 1–20 = auto-warm count)",
+    kvGlobalKeepaliveMaxTip: "Set global default keepalive count (0–20; 0 turns off default keepalive)",
+    kvKeepaliveLabel: "Auto-Keepalive",
+    kvKeepaliveCustomLabel: "Window Warm",
+    kvKeepaliveTip: "Off by default. Sends an OK-only message about 60s before est. expiry and skips when margin is tight.",
+    kvKeepaliveMaxTip: "Max auto-keepalive count for this conversation window (1–20)",
+    kvKeepaliveIntervalAuto: "Auto",
+    kvKeepaliveInterval4m: "Fixed 4min",
+    kvKeepaliveInterval9m: "Fixed 9min",
+    kvKeepaliveInterval15m: "Fixed 15min",
+    kvKeepaliveIntervalCustom: "Custom",
+    kvKeepaliveIntervalTip: "Keepalive trigger schedule for this window",
+    kvKeepaliveIntervalCustomTip: "Custom fixed keepalive interval in minutes (1–60)",
+    kvKeepaliveFollowBtn: "Global",
+    kvKeepaliveFollowTip: "Clear custom setting and follow global default",
+    kvKeepaliveResetTip: "Reset used keepalive count back to 0",
+    kvTtlNotifyLabel: "TTL Alert",
+    kvTtlNotifyTip: "Show desktop alerts for expiring high-context caches in windows with warming enabled.",
+    kvWarmNowBtn: "Warm 1×",
+    kvWarmPendingBtn: "Warming...",
+    handoffBrief: "Handoff Brief",
+    handoffTipDefault: "Generate cache-friendly compaction / session-switch Handoff Brief",
+    handoffRefreshTip: "Regenerate brief from latest workspace & checkpoint state",
+    handoffCloseTip: "Close Handoff Brief preview",
+    handoffPlaceholder: "Click Handoff Brief to generate snapshot...",
+    handoffGenerating: "Generating...",
+    handoffGeneratingBody: "Generating cache-friendly handoff brief...",
+    handoffEmpty: "(empty handoff brief)",
+    handoffTruncated: "truncated",
+    handoffError: "Error",
+    handoffFailBody: "Failed to build handoff brief: {msg}",
+    handoffWarmthCold: "Cache is cold — copy the Fact Brief directly before /compact or opening a new window.",
+    handoffWarmthWarm: "Cache is still warm — if switching windows, copy the Handoff Prompt for the current model.",
+    handoffWarmthDefault: "Copy the Fact Brief for deterministic state, or the Handoff Prompt to have the current model summarize.",
+    handoffGreetingLabel: "Greeting:",
+    handoffGreetingTip: "Opening greeting used in the handoff prompt",
+    handoffGreetingBaby: "Sweetie (Default)",
+    handoffGreetingPartner: "Partner (Neutral)",
+    handoffGreetingWingman: "Wingman (Encouraging)",
+    handoffGreetingNone: "None (Neutral)",
+    handoffGreetingCustom: "Custom...",
+    handoffGreetingCustomPlaceholder: "Custom greeting (empty = none)",
+    handoffGreetingCustomTip: "Enter a custom greeting (up to 24 chars; leave empty for no greeting)",
+    copyBriefBtn: "Copy Fact Brief",
+    copyPromptBtn: "Copy Handoff Prompt",
+    copyCompactBtn: "Copy /compact Command",
+    copiedBtn: "Copied!",
+    handoffPromptCopiedBtn: "Prompt Copied!",
+    handoffCompactCopiedBtn: "/compact Copied!",
+    copyFailedBtn: "Copy failed",
+    handoffCopyTip: "Copy deterministic factual Markdown handoff brief to clipboard",
+    handoffPromptTip: "Copy semantic handoff instruction with factual anchors",
+    handoffCompactTip: "Copy single-line /compact focus command",
+    kpiContext: "CURRENT CONTEXT",
+    kpiCacheHit: "CACHE HIT",
+    kpiGuardSaved: "GUARD SAVED",
+    kpiCacheBusts: "CACHE BUSTS",
+    kpiRePrefillWaste: "RE-PREFILL WASTE",
+    guardSavedSub: "{rate} filtered",
+    ctxSynthIdle: "Guard saved ~{tok} tok ({rate}) in this conversation",
+    ctxSynthActive: "Window {pct}% used · Guard saved ~{tok} tok ({rate})",
+    wmOk: "OK",
+    wmHigh: "HIGH >={k}k",
+    wmCritical: "CRITICAL >={k}k",
+    tempHot: "HOT",
+    tempWarm: "WARM",
+    tempCold: "COLD",
+    ttlBarLabel: "Prompt Cache TTL",
+    ttlActiveBar: "Turn active · refreshes on completion",
+    ttlActiveBadge: "TTL: turn active",
+    ttlWarmBar: "Est. {rem} / {total}",
+    ttlExpiredBar: "0s / {total} · Est. expired ({idle} idle)",
+    ttlExpiredBadge: "TTL EXPIRED ({idle} idle)",
+    ttlExpiringBar: "Est. {rem} / {total} · Expiring soon",
+    ttlLeftBadge: "TTL ~{rem} left",
+    ttlColdBadge: "TTL: cold",
+    guidanceNoCheck: "No check result yet.",
+    guidancePass: "The latest check passed — you can keep going.",
+    guidancePassNamed: "{name} passed — you can keep going.",
+    guidanceFailSingleCheck: "Latest check ({name}) failed. Inspect the latest error first.",
+    guidanceTimeout: "Check timed out — outcome is still unknown. You can re-run this check.",
+    guidanceCritical: "This conversation is nearly full. Copy the Handoff Brief to capture where you are before compacting.",
+    guidanceViewErrorBtn: "View Error",
+    guidanceHideErrorBtn: "Hide Error",
+    guidanceCopyHandoffBtn: "Copy Handoff Brief",
+    errorBadgeLatest: "Latest error",
+    errorBadgePrevious: "Previous real failure",
+    errorViewerCloseTip: "Close error details",
+    errorMetaExit: "exit {code}",
+    errorViewerNoExcerpt: "(No raw error output captured; check exited with code {code})",
+    errorViewerNoExcerptNoCode: "(No raw error output captured)",
+    compTitle: "Context Composition",
+    turnsLegend: "green ≥85% · blue ≥50% · red bust",
+    turnsLegendSakura: "pink ≥85% · peach ≥50% · berry bust",
+    bustAwaiting: "Bust attribution: awaiting transcript...",
+    noTranscriptUsage: "No transcript token usage recorded yet.",
+    stateOn: "ON",
+    stateOff: "OFF",
+    safetyCardTitle: "Safety Check",
+    safetyCardRegionLabel: "Safety Monitor Audit",
+    safetyChecking: "Checking background safety logs...",
+    safetyDetailsBtn: "Details",
+    safetyHideBtn: "Hide",
+    safetyRefreshTip: "Re-scan local Antigravity logs for hidden background checks",
+    safetyKpiPrecheck: "5H ROUTINE CHECKS",
+    safetyKpiPrecheckTip: "Routine background safety checks in the last 5h (~4,400 triggers 429 heavy fallback)",
+    safetyKpiHeavy: "HEAVY REVIEWS",
+    safetyKpiHeavyTip: "Full-model background re-reviews (up to ~300K chars each)",
+    safetyKpiHidden: "STAGE 1 / LINES",
+    safetyKpiHiddenTip: "Stage-1 safety triggers and recognized audit log lines",
+    safetyKpi429: "429 & ESCALATIONS",
+    safetyKpi429Tip: "HTTP 429 rate-limit hits and fallback escalations",
+    safetyHandoffBtn: "Pack Progress & New Chat",
+    safetyHandoffTip: "Pack current progress into a short summary so you can continue in a fresh chat",
+    safetyCopyReportBtn: "Copy Evidence (Redacted)",
+    safetyCopyReportTip: "Copy privacy-scrubbed audit evidence (for bug reports)",
+    safetyCopied: "Copied redacted audit evidence",
+    safetyCopyFailed: "Copy failed",
+    safetyNotifyOff: "Burn Alert: OFF",
+    safetyNotifyOn: "Burn Alert: ON",
+    safetyNotifyTip: "Opt-in OS desktop alert when background safety actively bursts or hits 429",
+    safetyBadgeNotDetected: "No Logs",
+    safetyBadgeNoEvents: "No Events",
+    safetyBadgeDisabled: "Disabled",
+    safetyBadgeOk: "OK",
+    safetyBadgeWarn: "Near Limit",
+    safetyBadgeBurst: "Bursting",
+    safetyBadgeAvalanche: "429 Burst",
+    safetyInlineOk: "Normal ({pre}/{lim} routine checks · {heavy} heavy reviews)",
+    safetyInlineWarn: "Routine checks at {pre}/{lim} ({pct}%) — approaching rate limit",
+    safetyInlineBurst: "Detected {heavy} heavy background reviews — consider starting a fresh chat",
+    safetyInlineAvalanche: "Hit {c429} rate-limit/escalation events with {heavy} heavy reviews",
+    safetyInlineNotDetected: "No local Antigravity safety logs detected yet",
+    safetyInlineNoEvents: "Scanned {bytes} · no background safety events recorded",
+    safetyInlineDisabled: "Safety audit disabled in settings",
+    safetyRestartNote: "Desktop log rotation/restart truncation detected; cursor state preserved.",
+    safetyHeavyCountFmt: "{count}",
+    safetyAvgCharsFmt: "avg {avgK}K chars",
+    safetyReqsFmt: "{lines} lines parsed",
+    safetyPreSubOk: "{pct}% used",
+    safetyPreSubWarn: "{pct}% (high)",
+    safety429SubFmt: "fallback: {esc}",
+    savingsBarTip: "Context Savings: Kept out of context (Green) vs Returned to context (Red)",
+    contextSaved: "Context Saved",
+    keptOutTip: "Kept out of context",
+    returnedTip: "Returned to context",
+    pctSaved: "{rate} saved",
+    metricReductionTip: "Percentage of large files and command outputs kept out of context",
+    metricReductionTitle: "Reduction Rate",
+    metricReductionDesc: "Window preserved",
+    metricTokensTip: "Calculated tokens saved (~4 bytes per token) by keeping large files and outputs out of context",
+    metricTokensTitle: "Tokens Preserved",
+    metricTokensDescPrefix: "Reduced by",
+    metricFilteredTip: "Total raw data intercepted versus the compact slice actually returned into context",
+    metricFilteredTitle: "Data Filtered",
+    metricFilteredDesc: "Raw → Returned",
+    metricChunksTip: "Searchable content segments indexed locally so the model can retrieve exact details on demand",
+    metricChunksTitle: "Search Index Chunks",
+    inSourcesOne: "in 1 source",
+    inSourcesMany: "in {n} sources",
+    wdCardTitle: "Stall Guard",
+    wdEnableLabel: "Guard",
+    wdNotifyLabel: "Desktop Alert",
+    wdEnableTip: "Toggle Sidecar Stall Guard monitoring",
+    wdNotifyTip: "Opt-in OS desktop alert when a session appears hung (debounced, OFF by default)",
+    wdSilenceLabel: "Silent Time",
+    wdSevIdle: "Ready",
+    wdSevActive: "Monitoring",
+    wdSevSuspect: "Slow Response",
+    wdSevStalled: "Likely Hung",
+    wdSevSnoozed: "Snoozed",
+    wdSevOff: "Paused",
+    wdPhaseIdle: "Idle",
+    wdPhaseLlm: "AI Thinking",
+    wdPhaseTool: "Running Tool",
+    wdPhaseBg: "Background / Subagent",
+    wdHintIdle: "Idle · Auto-alerts & prepares a rescue handoff if a turn hangs",
+    wdHintIdleBg: "Main turn done · Background tasks still running",
+    wdHintOff: "Monitoring paused · Click Guard switch above to resume",
+    wdBucketLlmLow: "Standard chat",
+    wdBucketLlmHigh: "High context",
+    wdBucketLlmCompact: "Compacting",
+    wdBucketLlmMedia: "High-ctx + images",
+    wdBucketLlmReasoning: "Deep reasoning",
+    wdBucketLlmUltraHigh: "Ultra-long context",
+    wdBucketLlmCompound: "Deep reasoning + long ctx",
+    wdBucketSubagentLlm: "Subagent thinking",
+    wdBucketToolCmd: "Shell command",
+    wdBucketToolMcpLong: "Long MCP task",
+    wdBucketToolMcpFast: "MCP tool",
+    wdBucketToolRead: "Reading file",
+    wdBucketToolHost: "Host tool",
+    wdBucketBg: "Background task",
+    wdTranscriptGrowing: "Still writing",
+    wdSleepGuardTag: "Sleep time adjusted",
+    wdSubagentTag: "subagent",
+    wdCopyRescueBtn: "Copy Rescue Brief",
+    wdViewBriefBtn: "View Brief",
+    wdSnoozeBtn: "Snooze 5m",
+    wdMarkIdleBtn: "Mark Idle",
+    wdOtherAlertPrefix: "Other active alerts:",
+    wdSessionsPrefix: "Tracked sessions:",
+    wdJumpTip: "Click to jump to conversation ({id})",
+    wdCurrentSessionTip: "Current conversation ({id})",
+    wdTimerFmt: "{silent} silent / {thresh} hang limit (warn {warn})",
+    wdDefaultCauseLabel: "Turn stalled",
+    wdDefaultTipCheck: "Inspect the latest active tool or switch to a fresh window with the Rescue Brief.",
+    wdDefaultTipCompact: "Copy the Rescue Brief or Snooze 5m if a long operation is expected.",
+    rnDetailsTitle: "Remote Push Alerts",
+    rnStatusOff: "OFF",
+    rnStatusOn: "ON · {ch}",
+    rnStatusUnconfigured: "ON (incomplete)",
+    rnStatusCircuitOpen: "Paused ({s}s)",
+    rnEnableLabel: "Remote Push",
+    rnChannelLabel: "Channel",
+    rnChannelWebhook: "Webhook",
+    rnChannelTelegram: "Telegram",
+    rnChannelFeishu: "Feishu / Lark",
+    rnChannelDingtalk: "DingTalk",
+    rnChannelBark: "Bark",
+    rnChannelNtfy: "ntfy",
+    rnCooldownLabel: "Cooldown(s)",
+    rnUrlLabel: "HTTPS Webhook URL",
+    rnUrlServerLabel: "HTTPS Server URL (optional)",
+    rnUrlPlaceholder: "https://example.com/webhook",
+    rnUrlBarkPlaceholder: "https://api.day.app",
+    rnUrlNtfyPlaceholder: "https://ntfy.sh",
+    rnTokenSecretLabel: "Signing Secret (optional)",
+    rnTokenBotLabel: "Telegram Bot Token",
+    rnTokenBarkLabel: "Bark Device Key",
+    rnTokenBearerLabel: "Bearer Token (optional)",
+    rnTokenPlaceholder: "Enter secret / token...",
+    rnTokenSavedHint: "Saved (leave blank to keep)",
+    rnClearBtn: "Clear",
+    rnTargetChatLabel: "Telegram Chat ID",
+    rnTargetTopicLabel: "ntfy Topic",
+    rnTargetChatPlaceholder: "-1001234567890",
+    rnTargetTopicPlaceholder: "my-agy-alerts",
+    rnEventsLabel: "Alert Triggers",
+    rnEventStall: "Stall",
+    rnEventSafety: "Safety / 429",
+    rnEventWatermark: "Context Full",
+    rnEventKeepalive: "Keepalive Full",
+    rnSaveBtn: "Save",
+    rnTestBtn: "Send Test Notification",
+    rnTestingBtn: "Sending...",
+    rnPrivacyHint: "One-way HTTPS only · Sends sanitized metadata only (project + short title + alert status), never code or secrets.",
+    rnEnvLockedBadge: "Env override",
+    rnEnvLockedNotice: "Locked by environment variables (AGY_DART_REMOTE_NOTIFY*). Clear env vars to edit here.",
+    rnSavedMsg: "Remote push settings saved.",
+    rnTestOkMsg: "Test notification sent via {ch} ({ms}ms).",
+    rnTestFailMsg: "Test notification failed: {err}",
+    rnSaveFailMsg: "Failed to save: {err}",
+    searchTitle: "Search Indexed Files & Outputs",
+    searchSubtitle: "BM25 + Trigram RRF",
+    searchPlaceholder: "Search indexed files, code, logs, errors, symbols...",
+    searchBtn: "Search",
+    loadingChunks: "Loading chunks for source...",
+    searchingFts: "Searching SQLite FTS5...",
+    noMatchingChunks: "No matching chunks found.",
+    searchFailed: "Search failed: {msg}",
+    chunkLabel: "Chunk {i}/{total}",
+    recentSourcesTitle: "Recent Indexed Sources & Interceptions",
+    purgeConvBtn: "Clear Conversation",
+    purgeConvTip: "Clear indexed sources and events for current conversation",
+    purgeAppBtn: "Clear Session",
+    purgeAppTip: "Clear indexed sources and events recorded since app restart",
+    purgeLifetimeBtn: "Reset Lifetime",
+    purgeLifetimeTip: "Clear all stored sources, events, and metrics across all sessions",
+    loadingSources: "Loading sources...",
+    noSourcesView: "No indexed sources or interceptions in current view",
+    filteredPrefix: "Filtered ({key}):",
+    dedupPrefix: "Dedup {tool}:",
+    blockedPrefix: "Blocked {tool}:",
+    triggeredBySubagent: "Triggered by subagent: {agent}",
+    clickToInspectSource: "Click to view indexed chunks in Search Inspector: {label}",
+    chunkOne: "chunk",
+    chunkMany: "chunks",
+    savedWord: "saved",
+    exemptTitle: "Exempt File Types",
+    exemptSub: "(Bypass read_file size guard only; keeps read-dedup & cat/curl guards)",
+    attachExemptTip: "Files attached directly in chat messages bypass cutoff restrictions so agents can inspect them in full",
+    attachExemptText: "@ / Drag-drop attachments always exempt",
+    kaMinCtxLabel: "Warm ≥",
+    kaMinCtxNoMin: "(no min)",
+    kaMinCtxTip: "Minimum context window % for default auto-keepalive (default 15%: 512k≈77k, 256k≈38k, 200k=30k; 0% = no minimum; per-window custom overrides bypass this threshold)",
+    cutoffConvLabel: "Cutoff:",
+    cutoffAppLabel: "Session Cutoff:",
+    cutoffLifetimeLabel: "Global Cutoff:",
+    cutoffHostCap: "45 KB (host cap)",
+    cutoffCustomFmt: "{size} (custom)",
+    cutoffNone: "none",
+    resetDefaultsBtn: "Reset Defaults",
+    resetDefaultsTip: "Restore default file categories and clear custom extensions",
+    fileCategoriesLabel: "File Categories (toggle groups):",
+    categoryProtectHint: "Unchecked groups (such as Source Code) are still readable — files over the cutoff guide the AI to inspect outlines and read line slices instead of dumping the whole file.",
+    catSummary: "{active} of {total} active",
+    catTip: "{name} ({count} types: {sample}) — Click to {action}",
+    actionDisable: "disable",
+    actionEnable: "enable",
+    catImages: "Images",
+    catDocuments: "Documents",
+    catCode: "Source Code",
+    catModels3d: "3D Models",
+    catMusic: "Music",
+    catVideo: "Video",
+    catArchives: "Archives",
+    customTypesLabel: "Custom File Types:",
+    customCount: "{n} custom",
+    noCustomExt: "No custom extensions added.",
+    removeCustomTip: "Remove custom exemption",
+    customExtPlaceholder: "Add extension (e.g. .csv, .parquet, .log)...",
+    invalidExtFmt: "Invalid extension format (e.g. .log or .csv)",
+    addBtn: "+ Add",
+    exemptScopeExplainPrefix: "Exemptions and cutoffs save to",
+    exemptScopeExplainSuffix: "scope (Conversation: this chat; Session: until restart; Lifetime: persistent).",
+    gatesHealthTitle: "Lifecycle Gates & Engine Health",
+    gatesTitle: "Active Lifecycle Gates",
+    cliFilterLabel: "CLI Filter",
+    readDedupLabel: "Read Dedup",
+    cliFilterTip: "Toggle transparent PreToolUse.overwrite CLI filtering",
+    readDedupTip: "Toggle unchanged read_file session deduplication",
+    gateReadTip: "Prevents huge files from overflowing the LLM context window and guards against unchanged duplicate re-reads",
+    gateReadDisabled: "read_file size cutoff disabled (read-dedup & cat/curl guards stay active)",
+    gateReadEnabled: "Soft-guards >{size} un-paged ({noise} logs/minified, {review} diffs); ≤{lines}-line slices + 2-strike dedup",
+    gateCmdTip: "Transparently filters noisy dev CLI outputs via PreToolUse.overwrite and blocks unbounded raw file dumps",
+    gateCmdLead: "Transparently compacts noisy CLI (",
+    gateCmdMid: ", tests, builds) to ≤8.8 KB + blocks unbounded ",
+    gateCmdOr: " / ",
+    gateLifecycleTip: "Invalidates read-dedup entries on edits and emits zero-prefix-pollution UI-only KV-cache watermark/TTL warnings",
+    gateLifecycleDesc: "Prefix-stable snapshot + edit invalidation + UI-only KV-cache watch",
+    healthTitle: "Engine & Storage Health",
+    vacuumBtn: "Prune & Vacuum",
+    vacuumOnlyBtn: "Compact DB",
+    vacuumOnlyTip: "Compact SQLite database without deleting records (reclaims unused freelist pages)",
+    storageReclaimableFmt: "{size} reclaimable ({pct}%)",
+    vacuumingBtn: "Vacuuming...",
+    vacuumFreedBtn: "Freed {size}",
+    vacuumOkBtn: "Vacuum OK",
+    vacuumDeferredBtn: "WAL Pending",
+    vacuumTip: "Prune stale records (>14d) and run SQLite VACUUM + WAL checkpoint",
+    statusHealthy: "HEALTHY",
+    healthStorage: "STORAGE",
+    healthStorageTip: "Local native SQLite database engine + disk size",
+    healthSearch: "SEARCH MODE",
+    healthSearchTip: "Hybrid search combining Porter BM25 + Trigram RRF with heading-aware Markdown chunking",
+    healthSearchValue: "BM25 + Tri (MD)",
+    healthCap: "INLINE CAP",
+    healthCapTip: "Maximum preview slice of command/script output returned into context",
+    capFormat: "{size} cap",
+    healthCliDedup: "CLI / DEDUP",
+    healthCliDedupTip: "Breakdown of CLI filters and unchanged read-dedup saves in current scope",
+    starBannerRegionLabel: "GitHub Star Milestone",
+    starBannerMsgSavings: "Saved {savedText} of context bloat so far. Antigravity updates fast — Star or Watch releases on GitHub so you never miss compatibility fixes.",
+    starBannerMsgAudit: "Your Prompt Cache audit passed. Antigravity updates fast — Star or Watch releases on GitHub so you never miss compatibility fixes.",
+    starBannerOpenBtn: "★ Star on GitHub",
+    starBannerDismissBtn: "Dismiss",
+    starBannerCopyCliBtn: "Copy gh command",
+    starBannerCopyCliTip: "Copy gh api -X PUT /user/starred/zou172866/Antigravity-agy-dart to clipboard (never executed automatically)",
+    starBannerCopiedNotice: "Copied — run it manually in your terminal.",
+    starBannerCopyFailedNotice: "Copy failed — run manually: {cmd}",
+    islandCapsuleTip: "Hover or click to expand Dynamic Island; drag to reposition",
+    islandDragTip: "Drag to move Dynamic Island",
+    islandCollapseTip: "Collapse back to Dynamic Island",
+    islandLockOnTip: "Expanded card locked open — click to allow auto-collapse",
+    islandLockOffTip: "Lock expanded card open",
+    islandHostOnlyOnTip: "Antigravity-only mode ON — click to keep visible across all apps",
+    islandHostOnlyOffTip: "Always visible across apps — click to show only inside Antigravity",
+    islandQuotaOnTip: "Gemini quota strip ON — click to hide",
+    islandQuotaOffTip: "Gemini quota strip OFF — click to show",
+    islandAutoLaunchOnTip: "Auto-open on Antigravity launch: ON — click to disable",
+    islandAutoLaunchOffTip: "Auto-open on Antigravity launch: OFF — click to enable",
+    islandCloseTip: "Close Dynamic Island",
+    islandCapsuleBusy: "Busy",
+    islandCapsuleReady: "Ready",
+    islandCapsuleExpired: "Exp",
+    popoutCopyPromptBtn: "Prompt",
+    popoutCopyPromptTip: "Generate latest anchors and copy handoff prompt for the active window",
+    popoutCopyBriefBtn: "Live Brief",
+    popoutCopyBriefTip: "Generate and copy real-time factual Markdown brief",
+    popoutCopyCompactBtn: "/compact",
+    popoutCopyCompactTip: "Generate latest anchors and copy single-line /compact focus command",
+    popoutPreviewShow: "Preview Live Brief",
+    popoutPreviewHide: "Hide Preview",
+    popoutHandoffBusy: "Generating...",
+    popoutHandoffNoTarget: "Waiting for active chat...",
+    versionUpdatedTitle: "Updated to v{version}",
+    versionUpdateFailed: "Update failed.",
+    diagConnecting: "Connecting to agy-dart diagnostics…",
+    diagLoading: "Loading agy-dart diagnostics…",
+    diagCancelled: "Diagnostic request cancelled.",
+    diagTitle: "agy-dart Diagnostics",
+    diagStatsTitle: "agy-dart Context Stats",
+    diagHealthTitle: "agy-dart Runtime Health",
+    diagHealthy: "Healthy",
+    diagCheckFailed: "Check Failed"
+  },
+  zh: {
+    pageTitle: "agy-dart 上下文检查器",
+    appTitle: "agy-dart 上下文护栏",
+    themeModeAuto: "跟随系统",
+    themeModeAutoShort: "自动",
+    themeModeLight: "浅色",
+    themeModeMocha: "摩卡暗色",
+    themeModeMochaShort: "暗黑",
+    paletteMacaron: "马卡龙",
+    paletteSakura: "樱雪",
+    paletteUnit00: "零号机",
+    paletteKairos: "凯洛斯 (BL4)",
+    palettePandora: "潘多拉 (BL2)",
+    paletteEcho3: "ECHO-3 (BL3)",
+    paletteCandy: "糖果橱窗",
+    paletteClassic: "经典",
+    appearanceMenuLabel: "主题与外观",
+    appearanceMenuTip: "外观：{palette} · {mode}（点击展开选择）",
+    appearancePaletteSection: "主题配色",
+    appearanceThemeSection: "明暗模式",
+    sectionNavTip: "快速跳转板块",
+    navCtxShort: "总览",
+    navSafetyShort: "安检",
+    navWatchdogShort: "卡死",
+    navSavingsShort: "节省",
+    navSearchShort: "检索",
+    navExemptShort: "豁免",
+    navHealthShort: "健康",
+    navCtxOverview: "本次对话上下文总览",
+    navSafetyMonitor: "后台安检监测",
+    navWatchdog: "防卡死监测",
+    navSavings: "上下文节省率",
+    navSearch: "本地索引检索",
+    navExempt: "豁免文件类型",
+    navHealth: "生命周期护栏与存储健康",
+    scopeConv: "当前对话",
+    scopeConvTip: "当前对话窗口的统计指标",
+    scopeApp: "本次会话",
+    scopeAppTip: "自 Antigravity 启动以来的统计指标",
+    scopeLifetime: "历史累计",
+    scopeLifetimeTip: "全历史累计统计指标",
+    showingStatsFor: "统计范围：",
+    scopeBannerConv: "当前对话",
+    scopeBannerApp: "本次会话",
+    scopeBannerLifetime: "历史累计（全部）",
+    disconnected: "连接已断开",
+    updating: "更新中...",
+    updatedAt: "更新于 {t}",
+    errorPrefix: "错误：{msg}",
+    refreshBtn: "刷新",
+    refreshingBtn: "刷新中…",
+    versionTip: "当前 agy-dart 版本",
+    versionCheckBtn: "检查更新",
+    versionCheckTip: "从 GitHub Releases 检查 agy-dart 新版本",
+    versionCheckingBtn: "检查中...",
+    versionUpdateAvailableBtn: "更新 v{version}",
+    versionChecking: "正在向 GitHub Releases 检查更新…",
+    versionUpToDate: "当前已是最新版本（v{version}）。",
+    versionAvailable: "发现新版本：v{current} → v{latest}",
+    versionUpdateBtn: "立即更新",
+    versionUpdatingBtn: "正在更新...",
+    versionReleaseBtn: "查看更新说明",
+    versionDismissBtn: "关闭",
+    versionCheckFailed: "检查更新失败。",
+    autoUpdateInstallLabel: "自动更新",
+    autoUpdateInstallTip: "默认关闭。开启后仅对同主版本且带 SHA-256 校验的 GitHub Release 静默升级。",
+    updateSourceAuto: "自动",
+    updateSourceOfficial: "官方源",
+    updateSourceCn: "国内镜像",
+    updateSourceTip: "更新源",
+    quota5hShort: "5h",
+    quotaWkShort: "周",
+    quotaClickRefreshTip: "Gemini 剩余额度 — 点击立即刷新",
+    quotaTip5hLine: "Gemini 5小时额度：{pct}%{reset}",
+    quotaTipWkLine: "Gemini 周额度：{pct}%{reset}",
+    quotaTipSynced: "上次同步：{ago} · 点击刷新",
+    quotaTipRefreshing: "正在刷新 Gemini 额度...",
+    quotaTipStale: "上次刷新失败 · 点击重试",
+    quotaResetSoon: "即将重置",
+    quotaFullShort: "满额",
+    quotaJustNow: "刚刚",
+    quotaMinsAgo: "{m} 分钟前",
+    quotaHoursAgo: "{h} 小时前",
+    autoFollowOnLabel: "自动跟随：开",
+    autoFollowOnWithTargetLabel: "自动跟随 · {target}",
+    autoFollowOnTip: "自动跟随最新活跃窗口 — 点击锁定当前对话",
+    autoFollowLockedLabel: "已锁定 · 点此恢复跟随",
+    autoFollowLockedWithTargetLabel: "已锁定 · {target}",
+    autoFollowLockedTip: "当前锁定在手动选择的对话 — 点击恢复自动跟随",
+    popoutOpenTip: "一键弹出「自动跟随独立小窗」（切任意新旧对话都常驻显示）",
+    popoutOpeningTip: "正在打开独立小窗...",
+    popoutOpenLabel: "悬浮小窗",
+    popoutOpeningLabel: "打开中...",
+    popoutOpenedLabel: "已打开",
+    popoutFocusedLabel: "已置前",
+    popoutFailedLabel: "打开失败",
+    popoutNewBadge: "NEW",
+    popoutPinOnTip: "已始终置顶 — 点击取消独立小窗置顶",
+    popoutPinOffTip: "点击让独立小窗始终置顶浮在最前",
+    starHeaderLabel: "Star",
+    starHeaderTip: "去 GitHub 点 Star / Watch Releases 跟进 Antigravity 兼容修复",
+    kvCardTitle: "本次对话上下文总览",
+    kvGlobalKeepaliveLabel: "全局加热",
+    kvGlobalKeepaliveTip: "全局默认缓存续温次数（0 = 默认关闭；1–20 = 默认自动加热次数）",
+    kvGlobalKeepaliveMaxTip: "设置全局默认续温次数（0–20 次；填 0 关闭默认自动加热）",
+    kvKeepaliveLabel: "自动续温",
+    kvKeepaliveCustomLabel: "本窗续温",
+    kvKeepaliveTip: "默认关闭。在预计到期前约 60 秒发送仅回复 OK 的消息，余量过窄时自动跳过。",
+    kvKeepaliveMaxTip: "当前对话允许自动续温的最大次数（1–20 次）",
+    kvKeepaliveIntervalAuto: "动态(现方案)",
+    kvKeepaliveInterval4m: "固定 4min",
+    kvKeepaliveInterval9m: "固定 9min",
+    kvKeepaliveInterval15m: "固定 15min",
+    kvKeepaliveIntervalCustom: "自定义",
+    kvKeepaliveIntervalTip: "本窗口续温触发策略",
+    kvKeepaliveIntervalCustomTip: "自定义固定续温间隔（1–60 分钟）",
+    kvKeepaliveFollowBtn: "随全局",
+    kvKeepaliveFollowTip: "清除本窗口独立覆盖，恢复跟随全局设置",
+    kvKeepaliveResetTip: "手动将当前对话已续温次数重置为 0",
+    kvTtlNotifyLabel: "临期提醒",
+    kvTtlNotifyTip: "为开启续温的窗口显示高上下文缓存临期桌面提醒。",
+    kvWarmNowBtn: "续温 1×",
+    kvWarmPendingBtn: "续温中...",
+    handoffBrief: "交接简报",
+    handoffTipDefault: "生成缓存友好的上下文压缩 / 跨窗口交接简报",
+    handoffRefreshTip: "基于最新工作区与检查点重新生成简报",
+    handoffCloseTip: "收起交接简报预览",
+    handoffPlaceholder: "点击右上角「交接简报」生成当前会话快照...",
+    handoffGenerating: "生成中...",
+    handoffGeneratingBody: "正在生成交接简报...",
+    handoffEmpty: "（空交接简报）",
+    handoffTruncated: "已截断",
+    handoffError: "出错",
+    handoffFailBody: "生成交接简报失败：{msg}",
+    handoffWarmthCold: "缓存已冷 — 优先直接复制「事实简报」用于 /compact 或新窗口接手。",
+    handoffWarmthWarm: "缓存尚热 — 准备换窗时可复制「给当前窗口的交接指令」让当前模型总结。",
+    handoffWarmthDefault: "可直接复制「事实简报」，或在换窗前复制「交接指令」给当前模型整理。",
+    handoffGreetingLabel: "指令称呼：",
+    handoffGreetingTip: "交接指令开头与生成交接单首句使用的称呼风格",
+    handoffGreetingBaby: "宝宝（默认）",
+    handoffGreetingPartner: "伙伴（中性鼓励）",
+    handoffGreetingWingman: "战友（并肩鼓励）",
+    handoffGreetingNone: "无称呼（纯通用）",
+    handoffGreetingCustom: "自定义...",
+    handoffGreetingCustomPlaceholder: "输入称呼（留空=无称呼）",
+    handoffGreetingCustomTip: "输入自定义称呼（最多 24 字；留空则按无称呼处理）",
+    copyBriefBtn: "复制事实简报",
+    copyPromptBtn: "复制给当前窗口的交接指令",
+    copyCompactBtn: "复制 /compact 压缩指令",
+    copiedBtn: "已复制",
+    handoffPromptCopiedBtn: "指令已复制",
+    handoffCompactCopiedBtn: "压缩指令已复制",
+    copyFailedBtn: "复制失败",
+    handoffCopyTip: "复制由本地事实确定的 Markdown 交接简报到剪贴板",
+    handoffPromptTip: "复制含本次快照事实锚点的语义交接指令",
+    handoffCompactTip: "复制单行 /compact 焦点指令",
+    kpiContext: "当前上下文",
+    kpiCacheHit: "缓存命中率",
+    kpiGuardSaved: "已挡冗余",
+    kpiCacheBusts: "缓存失效",
+    kpiRePrefillWaste: "重填浪费",
+    guardSavedSub: "已省 {rate}",
+    ctxSynthIdle: "本次对话护栏已挡住 ~{tok} tok 冗余（节省 {rate}）",
+    ctxSynthActive: "窗口已用 {pct}% · 护栏已挡住 ~{tok} tok 冗余（节省 {rate}）",
+    wmOk: "正常",
+    wmHigh: "偏高 >={k}k",
+    wmCritical: "告急 >={k}k",
+    tempHot: "热缓存",
+    tempWarm: "温缓存",
+    tempCold: "冷缓存",
+    ttlBarLabel: "提示词缓存 TTL",
+    ttlActiveBar: "执行中 · 本轮完成后刷新",
+    ttlActiveBadge: "TTL：执行中",
+    ttlWarmBar: "预计 {rem} / {total}",
+    ttlExpiredBar: "0s / {total} · 预计已过期（空闲 {idle}）",
+    ttlExpiredBadge: "TTL 已过期（空闲 {idle}）",
+    ttlExpiringBar: "预计 {rem} / {total} · 即将过期",
+    ttlLeftBadge: "TTL 约剩 {rem}",
+    ttlColdBadge: "TTL：冷态",
+    guidanceNoCheck: "还没有检查结果。",
+    guidancePass: "刚才的检查通过了，可以接着做。",
+    guidancePassNamed: "{name} 通过了，可以接着做。",
+    guidanceFailSingleCheck: "最近一次检查（{name}）没过。先看最近一次报错。",
+    guidanceTimeout: "检查超时，结果还不知道。可以重跑这项检查。",
+    guidanceCritical: "这段对话快满了。先复制交接简报，记下做到哪儿，再压缩。",
+    guidanceViewErrorBtn: "看报错",
+    guidanceHideErrorBtn: "收起报错",
+    guidanceCopyHandoffBtn: "复制交接简报",
+    errorBadgeLatest: "最近一次报错",
+    errorBadgePrevious: "上一次真实报错",
+    errorViewerCloseTip: "收起报错详情",
+    errorMetaExit: "退出码 {code}",
+    errorViewerNoExcerpt: "（未捕获到原始报错输出；检查退出码 {code}）",
+    errorViewerNoExcerptNoCode: "（未捕获到原始报错输出）",
+    compTitle: "上下文构成",
+    turnsLegend: "绿 ≥85% · 蓝 ≥50% · 红 失效",
+    turnsLegendSakura: "粉 ≥85% · 桃 ≥50% · 莓 失效",
+    bustAwaiting: "失效归因：等待会话轨迹...",
+    noTranscriptUsage: "暂未记录到会话 Token 用量。",
+    stateOn: "开",
+    stateOff: "关",
+    safetyCardTitle: "后台安检监测",
+    safetyCardRegionLabel: "后台安检监测",
+    safetyChecking: "正在查看后台安检日志...",
+    safetyDetailsBtn: "详情",
+    safetyHideBtn: "收起",
+    safetyRefreshTip: "立即重新扫描本机 Antigravity 后台安检日志",
+    safetyKpiPrecheck: "近 5h 常规安检",
+    safetyKpiPrecheckTip: "近 5 小时后台轻量预检次数；超过约 4,400 次容易撞限流触发大模型重审",
+    safetyKpiHeavy: "大模型白审",
+    safetyKpiHeavyTip: "后台升级拉大模型重审长聊天记录的次数与平均字符数",
+    safetyKpiHidden: "一级触发 / 已解析行",
+    safetyKpiHiddenTip: "一级安检触发数与已识别日志行数",
+    safetyKpi429: "429 与升级次数",
+    safetyKpi429Tip: "HTTP 429 限流命中与降级重审次数",
+    safetyHandoffBtn: "整理进度，换新对话",
+    safetyHandoffTip: "把当前对话做到哪了自动整理成一小段文字，换新对话继续干",
+    safetyCopyReportBtn: "复制排查证据（已去隐私）",
+    safetyCopyReportTip: "仅在需要反馈问题时一键复制脱敏证据",
+    safetyCopied: "已复制脱敏审计证据",
+    safetyCopyFailed: "复制失败",
+    safetyNotifyOff: "偷烧弹窗提醒：关",
+    safetyNotifyOn: "偷烧弹窗提醒：开",
+    safetyNotifyTip: "开启后，一旦后台安检狂烧额度或撞上 429，立刻弹桌面通知提醒换新窗",
+    safetyBadgeNotDetected: "无日志",
+    safetyBadgeNoEvents: "无记录",
+    safetyBadgeDisabled: "已关闭",
+    safetyBadgeOk: "正常",
+    safetyBadgeWarn: "快到上限",
+    safetyBadgeBurst: "正在偷烧额度",
+    safetyBadgeAvalanche: "429 疯狂偷烧",
+    safetyInlineOk: "运行正常（常规安检 {pre}/{lim} 次 · 大模型重审 {heavy} 次）",
+    safetyInlineWarn: "常规安检已达 {pre}/{lim}（{pct}%），快到限流红线，建议放缓并发",
+    safetyInlineBurst: "检测到 {heavy} 次后台大模型重审，建议换新对话止血",
+    safetyInlineAvalanche: "已触发 {c429} 次 429 限流/升级，伴随 {heavy} 次大模型重审",
+    safetyInlineNotDetected: "暂未检测到本机反重力安检日志（不影响正常使用）",
+    safetyInlineNoEvents: "已扫描 {bytes} · 暂无后台安检事件记录",
+    safetyInlineDisabled: "已在设置中关闭监测",
+    safetyRestartNote: "提示：检测到桌面端日志截断/重启，agy-dart 游标状态已保留。",
+    safetyHeavyCountFmt: "{count} 次",
+    safetyAvgCharsFmt: "均 {avgK}K 字符",
+    safetyReqsFmt: "已解析 {lines} 行",
+    safetyPreSubOk: "已用 {pct}%（安全）",
+    safetyPreSubWarn: "已用 {pct}%（偏高）",
+    safety429SubFmt: "升级：{esc} 次",
+    savingsBarTip: "上下文节省比例：已挡在上下文外（绿） vs 实际注入上下文（红）",
+    contextSaved: "上下文节省率",
+    keptOutTip: "已挡在上下文外",
+    returnedTip: "实际注入上下文",
+    pctSaved: "已省 {rate}",
+    metricReductionTip: "大文件与命令输出被挡在上下文之外的体积比例",
+    metricReductionTitle: "压缩节省率",
+    metricReductionDesc: "上下文留存比例",
+    metricTokensTip: "按约 4 字节 / Token 估算通过拦截与过滤节省的 Token 数",
+    metricTokensTitle: "已省 Token",
+    metricTokensDescPrefix: "已减少注入",
+    metricFilteredTip: "原始拦截数据总量对比实际注入模型的精简内容",
+    metricFilteredTitle: "已过滤数据",
+    metricFilteredDesc: "原始拦截 → 实际注入",
+    metricChunksTip: "已写入本地 SQLite FTS5 索引的分块数，支持按需精准检索",
+    metricChunksTitle: "本地索引分块",
+    inSourcesOne: "共 1 个来源",
+    inSourcesMany: "共 {n} 个来源",
+    wdCardTitle: "防卡死监测",
+    wdEnableLabel: "防卡死",
+    wdNotifyLabel: "桌面弹窗",
+    wdEnableTip: "开关防卡死监测：开启后 AI 长时间卡住无输出会自动预警并准备交接简报",
+    wdNotifyTip: "默认关闭：勾选后，判定疑似卡死时弹出系统桌面通知",
+    wdSilenceLabel: "已无新输出",
+    wdSevIdle: "正常待命",
+    wdSevActive: "正常监测中",
+    wdSevSuspect: "响应偏慢",
+    wdSevStalled: "疑似卡死",
+    wdSevSnoozed: "已延后提醒",
+    wdSevOff: "已关闭",
+    wdPhaseIdle: "空闲",
+    wdPhaseLlm: "AI 思考/输出中",
+    wdPhaseTool: "执行工具中",
+    wdPhaseBg: "后台任务/子代理",
+    wdHintIdle: "对话空闲中 · AI 长时间无输出时会自动预警并备好交接简报",
+    wdHintIdleBg: "主对话已结束 · 后台任务仍在运行",
+    wdHintOff: "已暂停卡死监测 · 点击右上角开关可重新开启",
+    wdBucketLlmLow: "常规对话",
+    wdBucketLlmHigh: "高上下文",
+    wdBucketLlmCompact: "压缩上下文中",
+    wdBucketLlmMedia: "高上下文含图片",
+    wdBucketLlmReasoning: "深度推理",
+    wdBucketLlmUltraHigh: "超长上下文",
+    wdBucketLlmCompound: "深度推理·超长窗",
+    wdBucketSubagentLlm: "子代理推理",
+    wdBucketToolCmd: "终端命令",
+    wdBucketToolMcpLong: "长耗时 MCP",
+    wdBucketToolMcpFast: "MCP 工具",
+    wdBucketToolRead: "读取文件",
+    wdBucketToolHost: "编辑器工具",
+    wdBucketBg: "后台任务",
+    wdTranscriptGrowing: "正在持续输出",
+    wdSleepGuardTag: "已扣减休眠时间",
+    wdSubagentTag: "子代理",
+    wdCopyRescueBtn: "复制抢救简报",
+    wdViewBriefBtn: "展开简报",
+    wdSnoozeBtn: "延后 5 分钟",
+    wdMarkIdleBtn: "标为空闲",
+    wdOtherAlertPrefix: "其他会话告警：",
+    wdSessionsPrefix: "多窗口会话：",
+    wdJumpTip: "点击跳转到该会话（{id}）",
+    wdCurrentSessionTip: "当前会话（{id}）",
+    wdTimerFmt: "已等 {silent} / 超 {thresh} 判定卡死（{warn} 提醒）",
+    wdDefaultCauseLabel: "对话疑似卡死",
+    wdDefaultTipCheck: "检查当前工具状态，或复制抢救简报在新窗口继续。",
+    wdDefaultTipCompact: "若为正常长耗时任务，可点击延后 5 分钟或复制抢救简报。",
+    rnDetailsTitle: "远程推送告警",
+    rnStatusOff: "关",
+    rnStatusOn: "开 · {ch}",
+    rnStatusUnconfigured: "开（未配完整）",
+    rnStatusCircuitOpen: "熔断冷却 ({s}s)",
+    rnEnableLabel: "远程推送",
+    rnChannelLabel: "通道",
+    rnChannelWebhook: "Webhook",
+    rnChannelTelegram: "Telegram",
+    rnChannelFeishu: "飞书 / Lark",
+    rnChannelDingtalk: "钉钉",
+    rnChannelBark: "Bark",
+    rnChannelNtfy: "ntfy",
+    rnCooldownLabel: "冷却(秒)",
+    rnUrlLabel: "HTTPS Webhook 地址",
+    rnUrlServerLabel: "HTTPS 服务地址（可选）",
+    rnUrlPlaceholder: "https://example.com/webhook",
+    rnUrlBarkPlaceholder: "https://api.day.app",
+    rnUrlNtfyPlaceholder: "https://ntfy.sh",
+    rnTokenSecretLabel: "加签密钥（可选）",
+    rnTokenBotLabel: "Telegram Bot Token",
+    rnTokenBarkLabel: "Bark Device Key",
+    rnTokenBearerLabel: "Bearer Token（可选）",
+    rnTokenPlaceholder: "输入密钥或 Token...",
+    rnTokenSavedHint: "已保存（留空保持不变）",
+    rnClearBtn: "清除",
+    rnTargetChatLabel: "Telegram Chat ID",
+    rnTargetTopicLabel: "ntfy Topic",
+    rnTargetChatPlaceholder: "-1001234567890",
+    rnTargetTopicPlaceholder: "my-agy-alerts",
+    rnEventsLabel: "触发告警项",
+    rnEventStall: "卡死超时",
+    rnEventSafety: "后台偷烧/429",
+    rnEventWatermark: "上下文临满",
+    rnEventKeepalive: "续温耗尽",
+    rnSaveBtn: "保存配置",
+    rnTestBtn: "发送测试通知",
+    rnTestingBtn: "发送中...",
+    rnPrivacyHint: "仅单向 HTTPS 推送 · 只发脱敏元数据（项目名 + 短标题 + 告警状态），绝不发送代码或密钥。",
+    rnEnvLockedBadge: "环境变量覆盖",
+    rnEnvLockedNotice: "当前受环境变量（AGY_DART_REMOTE_NOTIFY*）锁定；清除环境变量后可在此编辑。",
+    rnSavedMsg: "远程推送配置已保存。",
+    rnTestOkMsg: "测试通知已通过 {ch} 发送成功（{ms}ms）。",
+    rnTestFailMsg: "测试通知发送失败：{err}",
+    rnSaveFailMsg: "保存失败：{err}",
+    searchTitle: "本地索引检索",
+    searchSubtitle: "BM25 + Trigram RRF",
+    searchPlaceholder: "搜索已索引的文件、代码、日志、报错或符号...",
+    searchBtn: "搜索",
+    loadingChunks: "正在加载该来源的分块...",
+    searchingFts: "正在检索 SQLite FTS5...",
+    noMatchingChunks: "未找到匹配分块。",
+    searchFailed: "搜索失败：{msg}",
+    chunkLabel: "分块 {i}/{total}",
+    recentSourcesTitle: "最近索引来源与拦截记录",
+    purgeConvBtn: "清空当前对话",
+    purgeConvTip: "清空当前对话的索引来源与统计事件",
+    purgeAppBtn: "清空本次会话",
+    purgeAppTip: "清空本次应用启动后记录的索引与事件",
+    purgeLifetimeBtn: "重置全部历史",
+    purgeLifetimeTip: "清空所有会话存储的全部索引来源、事件与统计",
+    loadingSources: "正在加载来源...",
+    noSourcesView: "当前范围暂无索引来源或拦截记录",
+    filteredPrefix: "已过滤 ({key})：",
+    dedupPrefix: "去重拦截 {tool}：",
+    blockedPrefix: "已拦截 {tool}：",
+    triggeredBySubagent: "由子 Agent 触发：{agent}",
+    clickToInspectSource: "点击在索引检索中查看分块：{label}",
+    chunkOne: "分块",
+    chunkMany: "分块",
+    savedWord: "已省",
+    exemptTitle: "豁免文件类型",
+    exemptSub: "（仅跳过 read_file 体积拦截，保留读去重与 cat/curl 防护）",
+    attachExemptTip: "聊天中通过 @ 或拖拽直接附加的文件始终豁免截断，保证模型完整查看",
+    attachExemptText: "@ / 拖拽附件始终豁免",
+    kaMinCtxLabel: "续温门槛",
+    kaMinCtxNoMin: "（无门槛）",
+    kaMinCtxTip: "默认自动续温的上下文窗口百分比门槛（默认 15%：512k≈77k、256k≈38k、200k=30k；填 0% 无门槛；单窗口手动开启/自定义续温不受此门槛限制）",
+    cutoffConvLabel: "截断阈值：",
+    cutoffAppLabel: "会话阈值：",
+    cutoffLifetimeLabel: "全局阈值：",
+    cutoffHostCap: "45 KB（宿主上限）",
+    cutoffCustomFmt: "{size}（自定义）",
+    cutoffNone: "不限制",
+    resetDefaultsBtn: "恢复默认",
+    resetDefaultsTip: "恢复默认文件分组并清空自定义扩展名",
+    fileCategoriesLabel: "文件分组（点击开关）：",
+    categoryProtectHint: "未勾选分组（如源代码）并非禁止读取，而是在文件超过截断阈值时引导 AI 先看大纲再按行分段精读，防止大文件撑爆上下文。",
+    catSummary: "已启用 {active} / {total} 组",
+    catTip: "{name}（{count} 种：{sample}）— 点击{action}",
+    actionDisable: "关闭",
+    actionEnable: "启用",
+    catImages: "图片",
+    catDocuments: "文档",
+    catCode: "源代码",
+    catModels3d: "3D 模型",
+    catMusic: "音频",
+    catVideo: "视频",
+    catArchives: "压缩包",
+    customTypesLabel: "自定义扩展名：",
+    customCount: "{n} 项自定义",
+    noCustomExt: "暂无自定义扩展名。",
+    removeCustomTip: "移除该自定义豁免",
+    customExtPlaceholder: "添加扩展名（如 .csv, .parquet, .log）...",
+    invalidExtFmt: "扩展名格式无效（例如 .log 或 .csv）",
+    addBtn: "+ 添加",
+    exemptScopeExplainPrefix: "当前写入",
+    exemptScopeExplainSuffix: "范围（当前对话仅本窗口；本次会话重启前有效；历史累计持久化）。",
+    gatesHealthTitle: "生命周期护栏与存储健康",
+    gatesTitle: "生命周期护栏状态",
+    cliFilterLabel: "CLI 过滤",
+    readDedupLabel: "读去重",
+    cliFilterTip: "开关透明 CLI 输出降噪（PreToolUse.overwrite）",
+    readDedupTip: "开关同会话未变更文件二次读取去重",
+    gateReadTip: "防止超大文件撑爆上下文，并拦截未修改文件的重复读取",
+    gateReadDisabled: "read_file 体积拦截已关闭（读去重与 cat/curl 防护仍生效）",
+    gateReadEnabled: ">{size} 未分页软护栏（日志/压缩 {noise}，diff/patch {review}）；≤{lines} 行切片 + 二次读去重",
+    gateCmdTip: "通过 PreToolUse.overwrite 透明压缩开发命令输出，并硬拒绝无界整文件打印",
+    gateCmdLead: "透明压缩高频 CLI（",
+    gateCmdMid: "、测试、构建）至 ≤8.8 KB，并拦截无界 ",
+    gateCmdOr: " / ",
+    gateLifecycleTip: "编辑文件自动失效读去重缓存，并通过零前缀污染 UI-only 通道推送 KV-Cache 水位/TTL 预警",
+    gateLifecycleDesc: "前缀稳定启动快照 + 编辑自动失效去重 + 零污染 UI-only 缓存监控",
+    healthTitle: "引擎与存储健康",
+    vacuumBtn: "清理并压缩库",
+    vacuumOnlyBtn: "无损压缩库",
+    vacuumOnlyTip: "仅执行 SQLite VACUUM 回收空洞页（不删除任何已索引记录）",
+    storageReclaimableFmt: "可回收 {size}（{pct}%）",
+    vacuumingBtn: "压缩中...",
+    vacuumFreedBtn: "已释放 {size}",
+    vacuumOkBtn: "压缩完成",
+    vacuumDeferredBtn: "待截断 WAL",
+    vacuumTip: "清理超过 14 天的过期记录并执行 SQLite VACUUM 与 WAL 检查点",
+    statusHealthy: "健康",
+    healthStorage: "存储引擎",
+    healthStorageTip: "本地原生 SQLite 数据库引擎与磁盘占用",
+    healthSearch: "检索模式",
+    healthSearchTip: "Porter BM25 + Trigram RRF 混合检索，支持 Markdown 标题感知分块",
+    healthSearchValue: "BM25 + Tri (MD)",
+    healthCap: "内联上限",
+    healthCapTip: "单次工具/沙盒输出内联返回给模型的最大体积上限",
+    capFormat: "上限 {size}",
+    healthCliDedup: "过滤 / 去重",
+    healthCliDedupTip: "当前范围内 CLI 过滤与未变读去重的生效次数",
+    starBannerRegionLabel: "GitHub Star 里程碑",
+    starBannerMsgSavings: "已为你累计拦下 {savedText} 冗余上下文。Antigravity 更新频繁，去 GitHub 点个 Star / Watch 防下次失效找不到修复版。",
+    starBannerMsgAudit: "Prompt Cache 体检已通过。Antigravity 更新频繁，去 GitHub 点个 Star / Watch 防下次失效找不到修复版。",
+    starBannerOpenBtn: "★ 去 GitHub 点 Star",
+    starBannerDismissBtn: "不再提示",
+    starBannerCopyCliBtn: "复制 gh 命令",
+    starBannerCopyCliTip: "仅将 gh api -X PUT /user/starred/zou172866/Antigravity-agy-dart 复制到剪贴板，绝不自动执行",
+    starBannerCopiedNotice: "已复制，需自行在终端运行",
+    starBannerCopyFailedNotice: "复制失败，可手动执行：{cmd}",
+    islandCapsuleTip: "悬停或点击展开灵动岛卡片；按住可拖动位置",
+    islandDragTip: "按住拖动调整灵动岛位置",
+    islandCollapseTip: "收起回灵动岛胶囊",
+    islandLockOnTip: "已锁定展开 — 点击恢复移开鼠标自动收起",
+    islandLockOffTip: "锁定展开卡片（移开鼠标不自动收起）",
+    islandHostOnlyOnTip: "仅在 Antigravity 内显示：开 — 点击切回全局常驻悬浮",
+    islandHostOnlyOffTip: "全局常驻悬浮中 — 点击切为仅在 Antigravity 内显示",
+    islandQuotaOnTip: "Gemini 额度条：开 — 点击隐藏",
+    islandQuotaOffTip: "Gemini 额度条：关 — 点击显示",
+    islandAutoLaunchOnTip: "启动 Antigravity 时自动打开灵动岛：开 — 点击关闭",
+    islandAutoLaunchOffTip: "启动 Antigravity 时自动打开灵动岛：关 — 点击开启",
+    islandCloseTip: "关闭灵动岛",
+    islandCapsuleBusy: "忙碌",
+    islandCapsuleReady: "就绪",
+    islandCapsuleExpired: "过期",
+    popoutCopyPromptBtn: "交接提示",
+    popoutCopyPromptTip: "自动拉取当前对话最新锚点并复制给当前窗口的交接简报口令",
+    popoutCopyBriefBtn: "实时简报",
+    popoutCopyBriefTip: "自动生成并复制当前对话的最新实时 Markdown 事实简报",
+    popoutCopyCompactBtn: "/compact",
+    popoutCopyCompactTip: "自动拉取最新锚点并复制单行 /compact 焦点压缩指令",
+    popoutPreviewShow: "预览实时简报",
+    popoutPreviewHide: "收起预览",
+    popoutHandoffBusy: "生成中...",
+    popoutHandoffNoTarget: "等待识别当前对话...",
+    versionUpdatedTitle: "已更新至 v{version}",
+    versionUpdateFailed: "更新失败。",
+    diagConnecting: "正在连接 agy-dart 诊断…",
+    diagLoading: "正在加载 agy-dart 诊断…",
+    diagCancelled: "诊断请求已取消。",
+    diagTitle: "agy-dart 诊断",
+    diagStatsTitle: "agy-dart 上下文统计",
+    diagHealthTitle: "agy-dart 运行时健康",
+    diagHealthy: "健康",
+    diagCheckFailed: "检查异常"
+  }
+};
+function $t(t) {
+  const n = String(t ?? "").trim().toLowerCase();
+  return n === "zh" || n === "en" ? n : null;
+}
+function zn(t = {}) {
+  try {
+    const n = t.search ?? (typeof window < "u" ? window.location?.search ?? "" : ""), e = new URLSearchParams(n), r = $t(e.get("lang"));
+    if (r) return r;
+  } catch {
+  }
+  try {
+    const n = t.storage !== void 0 ? t.storage : typeof localStorage < "u" ? localStorage : null;
+    if (n) {
+      const e = $t(n.getItem(_n));
+      if (e) return e;
     }
-
-    function renderFramelessCapsule() {
-      if (!isFramelessIslandMode()) return;
-      const pctEl = document.getElementById('island-capsule-pct');
-      const fillEl = document.getElementById('island-capsule-fill');
-      const ttlEl = document.getElementById('island-capsule-ttl');
-      const dotEl = document.getElementById('island-capsule-dot');
-      const stripDotEl = document.getElementById('island-strip-dot');
-      const titleEl = document.getElementById('island-frameless-title');
-
-      const rawPct = Number(cachedKv?.contextPercent);
-      const hasPct = Boolean(cachedKv?.transcriptFound && cachedKv?.turnsWithUsage && Number.isFinite(rawPct));
-      const clampedPct = hasPct ? Math.max(0, Math.min(100, rawPct)) : 0;
-      let level = 'ok';
-      const wm = String(cachedKv?.watermark || '').toLowerCase();
-      if (wm === 'critical' || clampedPct >= 85) level = 'critical';
-      else if (wm === 'warn' || wm === 'high' || clampedPct >= 65) level = 'warn';
-
-      const busy = isCurrentConversationTurnActive();
-      if (pctEl) pctEl.textContent = hasPct ? `${Math.round(clampedPct)}%` : '--%';
-      if (fillEl) {
-        fillEl.style.width = `${clampedPct.toFixed(1)}%`;
-        if (typeof fillEl.setAttribute === 'function') fillEl.setAttribute('data-level', level);
-      }
-      for (const d of [dotEl, stripDotEl]) {
-        if (!d) continue;
-        if (typeof d.setAttribute === 'function') d.setAttribute('data-level', level);
-        setElClass(d, 'is-busy', busy);
-      }
-
-      if (ttlEl) {
-        const snap = kvTtlState ? computeLocalTtlSnapshot(kvTtlState) : null;
-        if (busy) {
-          ttlEl.textContent = t('islandCapsuleBusy');
-        } else if (snap && snap.ttlStatus === 'expired') {
-          ttlEl.textContent = t('islandCapsuleExpired');
-        } else if (snap && Number.isFinite(snap.remainingSec)) {
-          ttlEl.textContent = fmtSec(snap.remainingSec);
-        } else {
-          ttlEl.textContent = t('islandCapsuleReady');
-        }
-      }
-
-      if (titleEl) {
-        const resolvedTitle =
-          (typeof framelessActiveTitle === 'string' && framelessActiveTitle.trim()) ||
-          (() => {
-            try {
-              const activeId = getActiveConversationId();
-              if (activeId && typeof resolveConversationTargetLabel === 'function') {
-                return resolveConversationTargetLabel(activeId, cachedWatchdog) || '';
-              }
-            } catch {}
-            return '';
-          })() ||
-          'agy-dart';
-        titleEl.textContent = resolvedTitle;
-        titleEl.title = resolvedTitle;
-      }
+  } catch {
+  }
+  try {
+    if ((t.navigatorLanguage ?? (typeof navigator < "u" ? navigator.language ?? "" : "")).trim().toLowerCase().startsWith("zh"))
+      return "zh";
+  } catch {
+  }
+  return "en";
+}
+function Vn(t, n = typeof localStorage < "u" ? localStorage : null) {
+  try {
+    n?.setItem(_n, t);
+  } catch {
+  }
+}
+function Qn(t, n) {
+  if (!n) return t;
+  let e = t;
+  for (const [r, s] of Object.entries(n))
+    e = e.split(`{${r}}`).join(String(s ?? ""));
+  return e;
+}
+function o(t, n, e) {
+  const s = (at[t] ?? at.en)[n] ?? at.en[n] ?? n;
+  return Qn(s, e);
+}
+function W(t) {
+  const n = Number(t || 0);
+  return !Number.isFinite(n) || n <= 0 ? "0 B" : n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+function ee(t) {
+  const n = Math.max(0, Math.round(Number(t || 0)));
+  if (n < 60) return `${n}s`;
+  const e = Math.floor(n / 60), r = n % 60;
+  return r === 0 ? `${e}m` : `${e}m${r}s`;
+}
+function ie(t) {
+  const n = Math.max(0, Math.round(Number(t || 0)));
+  return n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
+}
+function jn(t = typeof document < "u" ? document : null) {
+  const n = t?.querySelector('meta[name="agy-dart-version"]')?.getAttribute("content")?.trim() ?? "";
+  return !n || n === "__AGY_DART_VERSION__" ? "--" : n.startsWith("v") ? n : `v${n}`;
+}
+function Yn(t, n, e = Date.now()) {
+  if (!t || t <= 0) return o(n, "quotaJustNow");
+  const r = Math.max(0, Math.floor((e - t) / 1e3));
+  if (r < 60) return o(n, "quotaJustNow");
+  const s = Math.floor(r / 60);
+  return s < 60 ? o(n, "quotaMinsAgo", { m: s }) : o(n, "quotaHoursAgo", { h: Math.floor(s / 60) });
+}
+function ze(t, n, e, r = Date.now()) {
+  if (!t || t <= 0)
+    return n >= 100 ? o(e, "quotaFullShort") : "--";
+  const s = t - r;
+  if (s <= 0) return o(e, "quotaResetSoon");
+  const l = Math.ceil(s / 6e4);
+  if (l < 60) return `${l}m`;
+  const u = Math.floor(l / 60), h = l % 60;
+  if (u < 24) return h > 0 ? `${u}h${h}m` : `${u}h`;
+  const g = Math.floor(u / 24), p = u % 24;
+  return p > 0 ? `${g}d${p}h` : `${g}d`;
+}
+async function Jn(t, n = typeof document < "u" ? document : null) {
+  if (!t) return !1;
+  if (typeof navigator < "u" && navigator.clipboard && typeof navigator.clipboard.writeText == "function")
+    try {
+      return await navigator.clipboard.writeText(t), !0;
+    } catch {
     }
-
-    function expandFramelessIsland({ lock = false, animate = true } = {}) {
-      if (!isFramelessIslandMode()) return;
-      if (framelessHoverCollapseTimer !== null) {
-        clearTimeout(framelessHoverCollapseTimer);
-        framelessHoverCollapseTimer = null;
-      }
-      if (framelessHoverExpandTimer !== null) {
-        clearTimeout(framelessHoverExpandTimer);
-        framelessHoverExpandTimer = null;
-      }
-      framelessSuppressHoverExpandUntil = 0;
-      framelessIslandExpanded = true;
-      if (lock) {
-        framelessIslandLocked = true;
-        postFramelessIslandMessage({ type: 'setLocked', locked: true });
-      }
-      renderFramelessControls();
-      renderFramelessCapsule();
-      syncFramelessIslandBounds({ animate, force: true });
-      scheduleFramelessBoundsRecheck(40);
+  if (n && n.body && typeof n.createElement == "function") {
+    const e = n.createElement("textarea");
+    e.value = t, e.setAttribute("readonly", ""), e.style.position = "fixed", e.style.top = "-9999px", e.style.left = "-9999px", n.body.appendChild(e), e.focus(), e.select();
+    try {
+      return !!n.execCommand("copy");
+    } catch {
+      return !1;
+    } finally {
+      n.body.removeChild(e);
     }
-
-    function collapseFramelessIsland({ force = false, animate = true, suppressHoverUntilExit = false } = {}) {
-      if (!isFramelessIslandMode()) return;
-      if (framelessHoverExpandTimer !== null) {
-        clearTimeout(framelessHoverExpandTimer);
-        framelessHoverExpandTimer = null;
-      }
-      if (framelessHoverCollapseTimer !== null) {
-        clearTimeout(framelessHoverCollapseTimer);
-        framelessHoverCollapseTimer = null;
-      }
-      const appearanceFold = document.getElementById('appearance-menu-fold');
-      if (!force) {
-        if (framelessIslandLocked || popoutQuickHandoffBusyKind || (appearanceFold && appearanceFold.open)) {
-          return;
-        }
-      } else {
-        if (appearanceFold && appearanceFold.open) {
-          if (typeof appearanceMenu !== 'undefined' && typeof appearanceMenu.close === 'function') {
-            appearanceMenu.close(false);
-          } else {
-            appearanceFold.open = false;
-          }
-        }
-        if (suppressHoverUntilExit) {
-          framelessSuppressHoverExpandUntil = Date.now() + 900;
-        }
-      }
-      framelessIslandExpanded = false;
-      if (force && framelessIslandLocked) {
-        framelessIslandLocked = false;
-        postFramelessIslandMessage({ type: 'setLocked', locked: false });
-      }
-      renderFramelessControls();
-      renderFramelessCapsule();
-      syncFramelessIslandBounds({ animate, force: true });
-    }
-
-    function handleFramelessCapsuleClick(ev) {
-      if (!isFramelessIslandMode()) return;
-      if (Date.now() < framelessDragSuppressClickUntil) {
-        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-        return;
-      }
-      framelessSuppressHoverExpandUntil = 0;
-      expandFramelessIsland({ lock: false });
-    }
-
-    function handleFramelessDragMouseDown(ev) {
-      if (!isFramelessIslandMode() || !ev || ev.button !== 0) return;
-      const isStripDrag = Boolean(ev.currentTarget && ev.currentTarget.id === 'island-frameless-drag');
-      if (isStripDrag && Number(ev.detail) >= 2) {
-        if (typeof ev.preventDefault === 'function') ev.preventDefault();
-        framelessSuppressDblClickUntil = Date.now() + 400;
-        toggleFramelessIslandLock();
-        return;
-      }
-      if (!getFramelessNativeBridge()) return;
-      const isCapsuleDotDrag = Boolean(ev.target && ev.target.id === 'island-capsule-dot');
-      if (isStripDrag || isCapsuleDotDrag) {
-        framelessDragSuppressClickUntil = Date.now() + 350;
-        postFramelessIslandMessage({ type: 'startDrag' });
-      }
-    }
-
-    function handleFramelessDragDoubleClick(ev) {
-      if (!isFramelessIslandMode()) return;
-      if (Date.now() < framelessSuppressDblClickUntil) {
-        if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-        return;
-      }
-      toggleFramelessIslandLock();
-    }
-
-    function toggleFramelessIslandLock() {
-      if (!isFramelessIslandMode()) return;
-      framelessIslandLocked = !framelessIslandLocked;
-      postFramelessIslandMessage({ type: 'setLocked', locked: framelessIslandLocked });
-      if (framelessIslandLocked && !framelessIslandExpanded) {
-        expandFramelessIsland({ lock: true });
-      } else {
-        renderFramelessControls();
-      }
-    }
-
-    async function toggleFramelessHostOnly() {
-      if (!isFramelessIslandMode()) return;
-      const next = !framelessHostOnly;
-      try {
-        const res = await apiFetch('/api/popout', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'setHostOnly', enabled: next })
-        });
-        const data = res && res.ok ? await res.json().catch(() => null) : null;
-        if (data && data.ok) {
-          framelessHostOnly = Boolean(data.hostOnly);
-          postFramelessIslandMessage({ type: 'setHostOnly', enabled: framelessHostOnly });
-          renderFramelessControls();
-        }
-      } catch {}
-    }
-
-    async function toggleFramelessShowQuota() {
-      if (!isFramelessIslandMode()) return;
-      const next = !popoutShowQuota;
-      try {
-        const res = await apiFetch('/api/popout', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'setShowQuota', enabled: next })
-        });
-        const data = res && res.ok ? await res.json().catch(() => null) : null;
-        if (data && data.ok) {
-          popoutShowQuota = Boolean(data.showQuota);
-          if (typeof renderQuotaUi === 'function') renderQuotaUi();
-          renderFramelessControls();
-          scheduleFramelessBoundsRecheck(24);
-        }
-      } catch {}
-    }
-
-    async function toggleFramelessAutoLaunch() {
-      if (!isFramelessIslandMode()) return;
-      const next = !framelessAutoLaunch;
-      try {
-        const res = await apiFetch('/api/popout', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'setAutoLaunch', enabled: next })
-        });
-        const data = res && res.ok ? await res.json().catch(() => null) : null;
-        if (data && data.ok) {
-          framelessAutoLaunch = Boolean(data.autoLaunch);
-          renderFramelessControls();
-        }
-      } catch {}
-    }
-
-    function closeFramelessIsland() {
-      if (!postFramelessIslandMessage({ type: 'close' })) {
-        try {
-          window.close?.();
-        } catch {}
-      }
-    }
-
-    function applyIslandStreamPayload(payload) {
-      if (!isFramelessIslandMode() || !payload || typeof payload !== 'object') return false;
-      if (typeof payload.activeConversationTitle === 'string') {
-        framelessActiveTitle = payload.activeConversationTitle.trim();
-      }
-      const st = payload.status && typeof payload.status === 'object' ? payload.status : null;
-      if (st) {
-        const nextPrefsSeq = Number.isFinite(Number(st.prefsSeq)) ? Number(st.prefsSeq) : -1;
-        const firstSync = framelessLastPrefsSeq < 0;
-        if (firstSync || nextPrefsSeq !== framelessLastPrefsSeq) {
-          framelessLastPrefsSeq = nextPrefsSeq;
-          if (typeof st.alwaysOnTopSupported === 'boolean') {
-            popoutAlwaysOnTopSupported = st.alwaysOnTopSupported;
-          }
-          if (typeof st.alwaysOnTop === 'boolean' && (firstSync || st.alwaysOnTop !== popoutAlwaysOnTop)) {
-            popoutAlwaysOnTop = st.alwaysOnTop;
-            postFramelessIslandMessage({ type: 'setPin', enabled: popoutAlwaysOnTop });
-          }
-          if (typeof st.hostOnly === 'boolean' && (firstSync || st.hostOnly !== framelessHostOnly)) {
-            framelessHostOnly = st.hostOnly;
-            postFramelessIslandMessage({ type: 'setHostOnly', enabled: framelessHostOnly });
-          }
-          if (typeof st.showQuota === 'boolean' && st.showQuota !== popoutShowQuota) {
-            popoutShowQuota = st.showQuota;
-            if (typeof renderQuotaUi === 'function') renderQuotaUi();
-            scheduleFramelessBoundsRecheck(24);
-          }
-          if (typeof st.autoLaunch === 'boolean') {
-            framelessAutoLaunch = st.autoLaunch;
-          }
-          const targetTheme = st.theme === 'mocha' ? 'mocha' : st.theme === 'light' ? 'light' : '';
-          const rawPalette = typeof st.palette === 'string' ? st.palette.trim().toLowerCase() : '';
-          const targetPalette =
-            rawPalette && typeof PALETTE_ORDER !== 'undefined' && Array.isArray(PALETTE_ORDER) && PALETTE_ORDER.includes(rawPalette)
-              ? rawPalette
-              : '';
-          if (targetTheme && typeof applyThemeMode === 'function' && resolveEffectiveTheme(currentThemeMode) !== targetTheme) {
-            applyThemeMode(targetTheme, false, { skipPopoutSync: true });
-          }
-          if (targetPalette && typeof applyPaletteMode === 'function' && currentPaletteMode !== targetPalette) {
-            applyPaletteMode(targetPalette, false, { skipPopoutSync: true });
-          }
-          const syncedTheme = targetTheme || (typeof resolveEffectiveTheme === 'function' ? resolveEffectiveTheme(currentThemeMode) : '');
-          const syncedPalette = targetPalette || currentPaletteMode;
-          if (syncedTheme && syncedPalette) {
-            lastSyncedPopoutChromeKey = `${syncedPalette}:${syncedTheme}`;
-          }
-          if ((st.lang === 'zh' || st.lang === 'en') && st.lang !== currentLang && typeof setLanguage === 'function') {
-            setLanguage(st.lang, false);
-            scheduleFramelessBoundsRecheck(30);
-          }
-        }
-        const nextFocusSeq = Number.isFinite(Number(st.focusSeq)) ? Number(st.focusSeq) : 0;
-        if (framelessLastFocusSeq >= 0 && nextFocusSeq > framelessLastFocusSeq) {
-          postFramelessIslandMessage({ type: 'focus' });
-          expandFramelessIsland({ lock: false });
-        }
-        framelessLastFocusSeq = nextFocusSeq;
-      }
-      renderFramelessControls();
-      renderFramelessCapsule();
-      return true;
-    }
-
-    function stopFramelessIslandStream() {
-      framelessSseRunning = false;
-      if (framelessSseReconnectTimer !== null) {
-        clearTimeout(framelessSseReconnectTimer);
-        framelessSseReconnectTimer = null;
-      }
-      if (framelessSseAbortController) {
-        try {
-          framelessSseAbortController.abort();
-        } catch {}
-        framelessSseAbortController = null;
-      }
-    }
-
-    async function startFramelessIslandStream() {
-      if (!isFramelessIslandMode() || window.sidecar || framelessSseRunning) return;
-      if (typeof AbortController !== 'function' || typeof TextDecoder !== 'function') return;
-      framelessSseRunning = true;
-
-      const scheduleReconnect = () => {
-        if (!framelessSseRunning) return;
-        const delay = framelessSseBackoffMs;
-        framelessSseBackoffMs = Math.min(10000, Math.round(framelessSseBackoffMs * 1.8));
-        framelessSseReconnectTimer = setTimeout(() => {
-          framelessSseReconnectTimer = null;
-          if (framelessSseRunning) void connectLoop();
-        }, delay);
-      };
-
-      const openIslandEventStream = (signal) => {
-        const csrfToken = getCsrfToken();
-        const headers = new Headers({ Accept: 'text/event-stream' });
-        if (csrfToken) headers.set('X-Agy-Dart-Token', csrfToken);
-        return fetch('/api/island-stream', { headers, signal });
-      };
-
-      const connectLoop = async () => {
-        if (!framelessSseRunning) return;
-        const controller = new AbortController();
-        framelessSseAbortController = controller;
-        try {
-          const res = await openIslandEventStream(controller.signal);
-          if (!res || !res.ok || !res.body || typeof res.body.getReader !== 'function') {
-            scheduleReconnect();
-            return;
-          }
-          framelessSseBackoffMs = 1000;
-          const reader = res.body.getReader();
-          const decoder = new TextDecoder();
-          let buffer = '';
-          while (framelessSseRunning) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value) {
-              buffer += decoder.decode(value, { stream: true });
-              const lines = buffer.split(/\r?\n/);
-              buffer = lines.pop() || '';
-              for (const line of lines) {
-                if (!line.startsWith('data:')) continue;
-                const rawJson = line.slice(5).trim();
-                if (!rawJson) continue;
-                let parsed = null;
-                try {
-                  parsed = JSON.parse(rawJson);
-                } catch {}
-                if (parsed) {
-                  try {
-                    applyIslandStreamPayload(parsed);
-                  } catch (applyErr) {
-                    console.error('Failed to apply island stream payload', applyErr);
+  }
+  return !1;
+}
+const Ut = [
+  {
+    id: "images",
+    labelKey: "catImages",
+    extensions: [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".tiff", ".psd"]
+  },
+  {
+    id: "documents",
+    labelKey: "catDocuments",
+    extensions: [".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".odt", ".rtf"]
+  },
+  {
+    id: "code",
+    labelKey: "catCode",
+    extensions: [".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".py", ".rs", ".go", ".java", ".c", ".cpp", ".h", ".cs", ".html", ".css", ".yaml", ".yml", ".sh", ".ps1"]
+  },
+  {
+    id: "models3d",
+    labelKey: "catModels3d",
+    extensions: [".blend", ".fbx", ".obj", ".gltf", ".glb", ".stl", ".dae", ".3ds", ".step", ".iges"]
+  },
+  {
+    id: "music",
+    labelKey: "catMusic",
+    extensions: [".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".midi"]
+  },
+  {
+    id: "video",
+    labelKey: "catVideo",
+    extensions: [".mp4", ".mov", ".avi", ".mkv", ".webm", ".flv", ".wmv", ".m4v"]
+  },
+  {
+    id: "archives",
+    labelKey: "catArchives",
+    extensions: [".zip", ".tar", ".gz", ".7z", ".rar", ".wasm"]
+  }
+], Zn = /* @__PURE__ */ new Set([2048, 4096, 8192, 16384, 32768, 46080, 65536, 0]);
+function Xn({ state: t, store: n }) {
+  const { locale: e } = t, [r, s] = bt(""), l = t.island?.windowTokens ?? t.cacheDiag?.modelProfile?.windowTokens ?? 2e5, u = Math.max(1, Math.round(l / 1e3)), h = Math.round(l * t.warmMinCtxPct / 100 / 1e3), g = t.warmMinCtxPct <= 0 ? o(e, "kaMinCtxNoMin") : `≈${h}k/${u}k`, p = t.scope === "lifetime" ? o(e, "cutoffLifetimeLabel") : t.scope === "app" ? o(e, "cutoffAppLabel") : o(e, "cutoffConvLabel"), y = t.scope === "app" ? o(e, "scopeApp") : t.scope === "lifetime" ? o(e, "scopeLifetime") : o(e, "scopeConv"), S = !Zn.has(t.cutoffBytes), f = async () => {
+    await n.addCustomExemption(r) && s("");
+  };
+  return /* @__PURE__ */ a(
+    "details",
+    {
+      id: "exempt-accordion",
+      "data-band": "exempt",
+      class: "card accordion-band",
+      open: !0,
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("summary", { class: "accordion-summary", children: [
+          /* @__PURE__ */ a("span", { class: "accordion-left", children: [
+            /* @__PURE__ */ a("svg", { class: "accordion-chevron", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M9 5l7 7-7 7" }) }),
+            /* @__PURE__ */ a("h2", { class: "card-title", children: o(e, "exemptTitle") }),
+            /* @__PURE__ */ a("span", { class: "muted-note", children: o(e, "exemptSub") })
+          ] }),
+          /* @__PURE__ */ a("span", { class: "accordion-right", children: [
+            /* @__PURE__ */ a("span", { id: "category-summary", class: "mono muted-note", children: o(e, "catSummary", {
+              active: t.activeCategories.length,
+              total: Ut.length
+            }) }),
+            /* @__PURE__ */ a("span", { id: "custom-count", class: "mono muted-note", children: o(e, "customCount", { n: t.customExtensions.length }) })
+          ] })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "accordion-body", children: [
+          /* @__PURE__ */ a("div", { class: "card-head", children: [
+            /* @__PURE__ */ a("span", { class: "muted-note", title: o(e, "attachExemptTip"), children: o(e, "attachExemptText") }),
+            /* @__PURE__ */ a("div", { class: "card-actions", children: [
+              /* @__PURE__ */ a("div", { id: "ka-min-ctx-control", class: "cutoff-control", title: o(e, "kaMinCtxTip"), children: [
+                /* @__PURE__ */ a("span", { id: "ka-min-ctx-label", children: o(e, "kaMinCtxLabel") }),
+                /* @__PURE__ */ a(
+                  "input",
+                  {
+                    id: "ka-min-ctx-pct-input",
+                    type: "number",
+                    min: 0,
+                    max: 100,
+                    step: 1,
+                    class: "cutoff-num-input",
+                    value: String(t.warmMinCtxPct),
+                    onChange: (v) => n.setWarmMinCtxPct(Number(v.target.value || 0))
                   }
-                }
-              }
-            }
-          }
-          scheduleReconnect();
-        } catch {
-          if (framelessSseRunning) scheduleReconnect();
-        } finally {
-          if (framelessSseAbortController === controller) {
-            framelessSseAbortController = null;
-          }
-        }
-      };
-
-      void connectLoop();
-    }
-
-    function handleFramelessPointerEnter() {
-      if (!isFramelessIslandMode()) return;
-      if (framelessHoverCollapseTimer !== null) {
-        clearTimeout(framelessHoverCollapseTimer);
-        framelessHoverCollapseTimer = null;
-      }
-      if (Date.now() < framelessSuppressHoverExpandUntil) {
-        return;
-      }
-      if (!framelessIslandExpanded && framelessHoverExpandTimer === null) {
-        framelessHoverExpandTimer = setTimeout(() => {
-          framelessHoverExpandTimer = null;
-          if (Date.now() < framelessSuppressHoverExpandUntil) return;
-          expandFramelessIsland({ lock: false });
-        }, 110);
-      }
-    }
-
-    function handleFramelessPointerLeave(immediate = false) {
-      if (!isFramelessIslandMode()) return;
-      framelessSuppressHoverExpandUntil = 0;
-      if (framelessHoverExpandTimer !== null) {
-        clearTimeout(framelessHoverExpandTimer);
-        framelessHoverExpandTimer = null;
-      }
-      if (!framelessIslandExpanded || framelessIslandLocked) return;
-      if (immediate) {
-        if (framelessHoverCollapseTimer !== null) {
-          clearTimeout(framelessHoverCollapseTimer);
-          framelessHoverCollapseTimer = null;
-        }
-        collapseFramelessIsland({ force: false });
-        return;
-      }
-      if (framelessHoverCollapseTimer === null) {
-        framelessHoverCollapseTimer = setTimeout(() => {
-          framelessHoverCollapseTimer = null;
-          collapseFramelessIsland({ force: false });
-        }, 260);
-      }
-    }
-
-    function bindFramelessIslandListeners() {
-      if (!isFramelessIslandMode() || framelessListenersBound || typeof document === 'undefined') return;
-      framelessListenersBound = true;
-      const rootEl = document.documentElement;
-      if (rootEl && typeof rootEl.addEventListener === 'function') {
-        framelessMouseEnterHandler = () => {
-          handleFramelessPointerEnter();
-        };
-        framelessMouseLeaveHandler = () => {
-          handleFramelessPointerLeave(false);
-        };
-        rootEl.addEventListener('mouseenter', framelessMouseEnterHandler);
-        rootEl.addEventListener('mouseleave', framelessMouseLeaveHandler);
-      }
-      if (typeof window !== 'undefined') {
-        window.__agyIslandNativePointerEnter = () => {
-          handleFramelessPointerEnter();
-        };
-        window.__agyIslandNativePointerLeave = (immediate = false) => {
-          handleFramelessPointerLeave(Boolean(immediate));
-        };
-        window.__agyIslandNativeHostHide = () => {
-          if (isFramelessIslandMode() && framelessIslandExpanded && !framelessIslandLocked) {
-            collapseFramelessIsland({ force: false, animate: false });
-          }
-        };
-        if (typeof window.addEventListener === 'function') {
-          framelessWindowBlurHandler = () => {
-            if (isFramelessIslandMode() && framelessIslandExpanded && !framelessIslandLocked) {
-              handleFramelessPointerLeave(false);
-            }
-          };
-          window.addEventListener('blur', framelessWindowBlurHandler);
-        }
-      }
-      if (typeof document.addEventListener === 'function') {
-        framelessExternalClickHandler = (ev) => {
-          if (!ev || !getFramelessNativeBridge()) return;
-          let node = ev.target || null;
-          while (node && node.tagName && String(node.tagName).toUpperCase() !== 'A') {
-            node = node.parentElement || null;
-          }
-          if (!node) return;
-          const href = typeof node.getAttribute === 'function' ? String(node.getAttribute('href') || '').trim() : String(node.href || '').trim();
-          if (!href || !/^https?:\/\//i.test(href)) return;
-          try {
-            const targetOrigin = new URL(href).origin;
-            const curOrigin = window?.location?.href ? new URL(window.location.href).origin : '';
-            if (!curOrigin || targetOrigin !== curOrigin) {
-              if (typeof ev.preventDefault === 'function') ev.preventDefault();
-              postFramelessIslandMessage({ type: 'openExternal', url: href });
-            }
-          } catch {}
-        };
-        document.addEventListener('click', framelessExternalClickHandler, true);
-        framelessKeydownHandler = (ev) => {
-          if (!ev || ev.key !== 'Escape' || ev.defaultPrevented || !isFramelessIslandMode() || !framelessIslandExpanded) return;
-          const appearanceFold = document.getElementById('appearance-menu-fold');
-          if (appearanceFold && appearanceFold.open) {
-            if (typeof appearanceMenu !== 'undefined' && typeof appearanceMenu.close === 'function') {
-              appearanceMenu.close(true);
-            } else {
-              appearanceFold.open = false;
-            }
-            if (typeof ev.preventDefault === 'function') ev.preventDefault();
-            scheduleFramelessBoundsRecheck(24);
-            return;
-          }
-          if (typeof ev.preventDefault === 'function') ev.preventDefault();
-          collapseFramelessIsland({ force: true, suppressHoverUntilExit: true });
-        };
-        document.addEventListener('keydown', framelessKeydownHandler);
-      }
-      const fold = document.getElementById('appearance-menu-fold');
-      if (fold && typeof fold.addEventListener === 'function') {
-        framelessAppearanceToggleHandler = () => {
-          if (isFramelessIslandMode() && framelessIslandExpanded) {
-            scheduleFramelessBoundsRecheck(24);
-          }
-        };
-        fold.addEventListener('toggle', framelessAppearanceToggleHandler);
-      }
-      const shell = typeof document.querySelector === 'function' ? document.querySelector('.shell') : null;
-      if (shell && typeof ResizeObserver === 'function') {
-        try {
-          framelessResizeObserver = new ResizeObserver(() => {
-            if (isFramelessIslandMode() && framelessIslandExpanded) {
-              syncFramelessIslandBounds({ animate: false });
-            }
-          });
-          framelessResizeObserver.observe(shell);
-        } catch {
-          framelessResizeObserver = null;
-        }
-      }
-    }
-
-    function unbindFramelessIslandListeners() {
-      const rootEl = typeof document !== 'undefined' ? document.documentElement : null;
-      if (rootEl && typeof rootEl.removeEventListener === 'function') {
-        if (framelessMouseEnterHandler) rootEl.removeEventListener('mouseenter', framelessMouseEnterHandler);
-        if (framelessMouseLeaveHandler) rootEl.removeEventListener('mouseleave', framelessMouseLeaveHandler);
-      }
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-        if (framelessExternalClickHandler) document.removeEventListener('click', framelessExternalClickHandler, true);
-        if (framelessKeydownHandler) document.removeEventListener('keydown', framelessKeydownHandler);
-      }
-      if (typeof window !== 'undefined') {
-        if (typeof window.removeEventListener === 'function' && framelessWindowBlurHandler) {
-          window.removeEventListener('blur', framelessWindowBlurHandler);
-        }
-        try {
-          delete window.__agyIslandNativePointerEnter;
-          delete window.__agyIslandNativePointerLeave;
-          delete window.__agyIslandNativeHostHide;
-        } catch {}
-      }
-      if (framelessResizeObserver && typeof framelessResizeObserver.disconnect === 'function') {
-        try {
-          framelessResizeObserver.disconnect();
-        } catch {}
-      }
-      const fold = typeof document !== 'undefined' && typeof document.getElementById === 'function'
-        ? document.getElementById('appearance-menu-fold')
-        : null;
-      if (fold && typeof fold.removeEventListener === 'function' && framelessAppearanceToggleHandler) {
-        fold.removeEventListener('toggle', framelessAppearanceToggleHandler);
-      }
-      framelessMouseEnterHandler = null;
-      framelessMouseLeaveHandler = null;
-      framelessExternalClickHandler = null;
-      framelessAppearanceToggleHandler = null;
-      framelessKeydownHandler = null;
-      framelessWindowBlurHandler = null;
-      framelessResizeObserver = null;
-      framelessListenersBound = false;
-    }
-
-    let bridgedHostConvId = '';
-    let lastObservedLocationSearch = typeof window !== 'undefined' ? String(window.location?.search || '') : '';
-
-    function getNativeHostConversationId() {
-      const curSearch = typeof window !== 'undefined' ? String(window.location?.search || '') : '';
-      if (curSearch !== lastObservedLocationSearch) {
-        lastObservedLocationSearch = curSearch;
-        bridgedHostConvId = '';
-      }
-      if (bridgedHostConvId) {
-        return bridgedHostConvId;
-      }
-      try {
-        const params = new URLSearchParams(curSearch);
-        const raw = params.get('conversationId') || window.sidecar?.conversationId || '';
-        return typeof raw === 'string' ? raw.trim() : '';
-      } catch {
-        const raw = window.sidecar?.conversationId || '';
-        return typeof raw === 'string' ? raw.trim() : '';
-      }
-    }
-
-    function getEffectiveNativeConversationId() {
-      const nativeId = getNativeHostConversationId();
-      if (!nativeId) return '';
-      if (workspaceMismatchNativeId && nativeId === workspaceMismatchNativeId) {
-        return '';
-      }
-      return nativeId;
-    }
-
-    let lastSeenNativeConvId = getNativeHostConversationId();
-    let hostSwitchEpoch = 0;
-    let handoffInFlightRequest = null;
-    let pendingServerAheadSync = null;
-    let handoffDrawerTargetedAlert = false;
-    let handoffDrawerTargetedConvId = '';
-    let handoffDrawerTargetedEnded = false;
-    let handoffDrawerSelectionSeq = 0;
-
-    function resetHandoffDrawerTargetMode({ bumpSelection = true } = {}) {
-      handoffDrawerTargetedAlert = false;
-      handoffDrawerTargetedConvId = '';
-      handoffDrawerTargetedEnded = false;
-      if (bumpSelection) {
-        ++handoffDrawerSelectionSeq;
-      }
-    }
-    const RESERVED_SWITCHER_CONV_IDS = new Set([
-      '',
-      'default',
-      'all',
-      'lifetime',
-      'app',
-      '__unbound__',
-      'unknown',
-      'none',
-      'null',
-      'undefined'
-    ]);
-
-    function isSpecificConversationId(id) {
-      if (typeof id !== 'string') return false;
-      const trimmed = id.trim();
-      if (!trimmed || trimmed.length > 128) return false;
-      if (trimmed === '.' || trimmed === '..' || trimmed.includes('..')) return false;
-      if (RESERVED_SWITCHER_CONV_IDS.has(trimmed.toLowerCase())) return false;
-      return /^[A-Za-z0-9._-]+$/.test(trimmed);
-    }
-
-    function isValidSwitcherConvId(id) {
-      return isSpecificConversationId(id);
-    }
-
-    function isDisqualifiedSession(convId, wd = cachedWatchdog) {
-      const cid = typeof convId === 'string' ? convId.trim() : '';
-      if (!cid || !wd || typeof wd !== 'object') return false;
-      const popoutMode = isPopoutCompanionMode();
-      const matchesDisqualified = (s) =>
-        Boolean(s && s.conversationId === cid && (s.isSubagent || (popoutMode && s.isCliSession)));
-      if (Array.isArray(wd.sessions) && wd.sessions.some(matchesDisqualified)) return true;
-      if (wd.current && matchesDisqualified(wd.current)) return true;
-      return false;
-    }
-
-    function getConfirmedConversationId(wd = cachedWatchdog) {
-      if (isSpecificConversationId(selectedConvOverride)) {
-        const id = selectedConvOverride.trim();
-        if (!isDisqualifiedSession(id, wd)) {
-          return id;
-        }
-      }
-      const nativeId = getEffectiveNativeConversationId();
-      if (isSpecificConversationId(nativeId)) {
-        if (!isDisqualifiedSession(nativeId, wd)) {
-          return nativeId;
-        }
-      }
-      if (isPopoutCompanionMode() && isSpecificConversationId(inferredFallbackConvId)) {
-        const id = inferredFallbackConvId.trim();
-        if (!isDisqualifiedSession(id, wd)) {
-          return id;
-        }
-      }
-      return '';
-    }
-
-    function isCurrentConversationConfirmed() {
-      return currentScope === 'conversation' && Boolean(getConfirmedConversationId());
-    }
-
-    function syncNativeHostConversation({ reloadIfOpen = handoffDrawerOpen } = {}) {
-      const nativeId = getNativeHostConversationId();
-      if (nativeId !== lastSeenNativeConvId) {
-        const prevNative = lastSeenNativeConvId;
-        lastSeenNativeConvId = nativeId;
-        ++hostSwitchEpoch;
-        selectedConvOverride = '';
-        inferredFallbackConvId = '';
-        if (window.sidecar && isSpecificConversationId(nativeId)) {
-          pendingHostFocusEvent = true;
-          lastHostFocusInteractMs = Date.now();
-          lastHostFocusInteractConvId = nativeId;
-        }
-        workspaceMismatchNativeId = '';
-        workspaceMismatchNativeCwd = '';
-        workspaceMismatchNativeWsLabel = '';
-        pendingWorkspaceReconcile = false;
-        pendingCustomOverrideConvId = '';
-        windowCustomIntervalOpen = false;
-        sawOutOfOrderWatchdogAction = false;
-        lastObservedWatchdogIncidentKey = '';
-        resetManualWarmState();
-        resetHandoffDrawerTargetMode();
-        ++watchdogActionSeq;
-        ++searchRequestSeq;
-        clearHandoffSnapshot({ resetPreview: true, reloadIfOpen });
-        resetPanelGuidanceState();
-        updateWatchdogIncidentButtons();
-        renderSessionSwitcher(cachedWatchdog);
-        if (!prevNative && nativeId) {
-          const gm = cachedGlobalKeepalive.globalMaxCount;
-          const fm = cachedGlobalKeepalive.fallbackMaxCount;
-          const gi = cachedGlobalKeepalive.globalIntervalSec;
-          unboundKeepaliveState = {
-            enabled: gm >= 1,
-            maxCount: gm >= 1 ? gm : fm,
-            globalMaxCount: gm,
-            fallbackMaxCount: fm,
-            intervalSec: gi,
-            globalIntervalSec: gi,
-            isCustomOverride: false,
-            usedCount: 0,
-            lastError: ''
-          };
-        }
-      }
-      return nativeId;
-    }
-
-    function getActiveConversationId() {
-      const nativeId = syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      const effectiveNativeId =
-        workspaceMismatchNativeId && nativeId === workspaceMismatchNativeId ? '' : nativeId;
-      return selectedConvOverride || effectiveNativeId || (!window.sidecar ? inferredFallbackConvId : '');
-    }
-
-    function decodeWorkspaceUriClient(raw) {
-      if (typeof raw !== 'string') return '';
-      let s = raw.trim();
-      if (!s) return '';
-      if (/^file:\/\//i.test(s)) {
-        s = s.replace(/^file:\/\/\/?/i, '');
-        s = s.replace(/^([a-zA-Z])%3[aA](?=\/|$)/, '$1:');
-        try {
-          s = decodeURIComponent(s);
-        } catch {}
-        if (!/^[a-zA-Z]:/.test(s) && !s.startsWith('/')) {
-          s = '/' + s;
-        }
-      }
-      s = s.replace(/\\/g, '/').replace(/\/+$/, '');
-      if (/^[a-zA-Z]:/.test(s)) {
-        return s.toLowerCase();
-      }
-      return s;
-    }
-
-    function resolveRefinedCwdWithWorkspaceLabel(normCwd, workspaceLabel) {
-      if (!normCwd || typeof workspaceLabel !== 'string' || !workspaceLabel.trim()) return '';
-      const wsNorm = workspaceLabel.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-      const slashIdx = wsNorm.indexOf('/');
-      if (slashIdx <= 0) return '';
-      const wsParent = wsNorm.slice(0, slashIdx).trim();
-      const wsSub = wsNorm.slice(slashIdx + 1).trim();
-      if (!wsParent || !wsSub) return '';
-      const cwdParts = normCwd.split('/').filter(Boolean);
-      const cwdLeaf = cwdParts.length > 0 ? cwdParts[cwdParts.length - 1] : '';
-      const cmpA = /^[a-z]:/.test(normCwd) ? cwdLeaf.toLowerCase() : cwdLeaf;
-      const cmpB = /^[a-z]:/.test(normCwd) ? wsParent.toLowerCase() : wsParent;
-      if (cmpA && cmpA === cmpB) {
-        const subNorm = /^[a-z]:/.test(normCwd) ? wsSub.toLowerCase() : wsSub;
-        return `${normCwd}/${subNorm}`;
-      }
-      return '';
-    }
-
-    function classifyWorkspaceCwdMatch(wsList, cwd, workspaceLabel = '') {
-      const normCwd = decodeWorkspaceUriClient(cwd);
-      if (!normCwd || !Array.isArray(wsList) || wsList.length === 0) return 'none';
-      const refinedCwd = resolveRefinedCwdWithWorkspaceLabel(normCwd, workspaceLabel);
-      let sawAncestor = false;
-      for (const rawWs of wsList) {
-        const normWs = decodeWorkspaceUriClient(rawWs);
-        if (!normWs) continue;
-        if (normCwd === normWs || (refinedCwd && refinedCwd === normWs)) {
-          return 'exact';
-        }
-        if (normCwd.startsWith(normWs + '/') || (refinedCwd && refinedCwd.startsWith(normWs + '/'))) {
-          sawAncestor = true;
-        }
-      }
-      return sawAncestor ? 'ancestor' : 'none';
-    }
-
-    function doesWorkspaceMatchCwd(wsList, cwd, workspaceLabel = '') {
-      return classifyWorkspaceCwdMatch(wsList, cwd, workspaceLabel) !== 'none';
-    }
-
-    function findWatchdogSessionById(convId, wd = cachedWatchdog) {
-      if (!convId || !wd || typeof wd !== 'object') return null;
-      if (Array.isArray(wd.sessions)) {
-        const found = wd.sessions.find((s) => s && s.conversationId === convId);
-        if (found) return found;
-      }
-      if (wd.current && wd.current.conversationId === convId) {
-        return wd.current;
-      }
-      return null;
-    }
-
-    function pickUniqueWorkspacePrimarySession(wsList, wd = cachedWatchdog) {
-      if (!Array.isArray(wsList) || wsList.length === 0 || !wd || !Array.isArray(wd.sessions)) return null;
-      const matching = wd.sessions.filter(
-        (s) =>
-          s &&
-          !s.isSubagent &&
-          isValidSwitcherConvId(s.conversationId) &&
-          s.cwd &&
-          doesWorkspaceMatchCwd(wsList, s.cwd, s.workspaceLabel || '')
-      );
-      if (matching.length === 0) return null;
-      const activeMatching = matching.filter((s) => s.phase && s.phase !== 'IDLE');
-      if (activeMatching.length === 1) return activeMatching[0];
-      if (activeMatching.length === 0 && matching.length === 1) return matching[0];
-      return null;
-    }
-
-    function reconcileActiveConversationWithWorkspace(
-      wsList,
-      { triggerRefresh = false, wd = cachedWatchdog, workspaceChanged = false, fromFreshWatchdog = false } = {}
-    ) {
-      if (!Array.isArray(wsList) || wsList.length === 0 || !wd || typeof wd !== 'object') {
-        return false;
-      }
-      const rawNativeId = getNativeHostConversationId();
-      const pj = wd.pendingJump && typeof wd.pendingJump === 'object' ? wd.pendingJump : null;
-      if (
-        pj &&
-        selectedConvOverride &&
-        pj.conversationId === selectedConvOverride &&
-        pj.cwd &&
-        doesWorkspaceMatchCwd(wsList, pj.cwd, pj.workspaceLabel || '')
-      ) {
-        pendingWorkspaceReconcile = false;
-        return false;
-      }
-
-      const prevOverride = selectedConvOverride;
-      const prevMismatch = workspaceMismatchNativeId;
-
-      if (workspaceMismatchNativeId && rawNativeId && workspaceMismatchNativeId === rawNativeId) {
-        const nativeSess = findWatchdogSessionById(rawNativeId, wd);
-        const checkCwd = nativeSess?.cwd || workspaceMismatchNativeCwd;
-        const checkLabel = nativeSess?.workspaceLabel || workspaceMismatchNativeWsLabel || '';
-        if (checkCwd && doesWorkspaceMatchCwd(wsList, checkCwd, checkLabel)) {
-          workspaceMismatchNativeId = '';
-          workspaceMismatchNativeCwd = '';
-          workspaceMismatchNativeWsLabel = '';
-        }
-      }
-
-      if (selectedConvOverride && workspaceChanged) {
-        const selSess = findWatchdogSessionById(selectedConvOverride, wd);
-        if (selSess && selSess.cwd && !doesWorkspaceMatchCwd(wsList, selSess.cwd, selSess.workspaceLabel || '')) {
-          selectedConvOverride = '';
-        }
-      }
-
-      if (rawNativeId && (!workspaceMismatchNativeId || workspaceMismatchNativeId !== rawNativeId)) {
-        const nativeSess = findWatchdogSessionById(rawNativeId, wd);
-        if (nativeSess && nativeSess.cwd && !doesWorkspaceMatchCwd(wsList, nativeSess.cwd, nativeSess.workspaceLabel || '')) {
-          workspaceMismatchNativeId = rawNativeId;
-          workspaceMismatchNativeCwd = nativeSess.cwd;
-          workspaceMismatchNativeWsLabel = nativeSess.workspaceLabel || '';
-        }
-      }
-
-      if (
-        workspaceMismatchNativeId &&
-        rawNativeId === workspaceMismatchNativeId &&
-        !selectedConvOverride
-      ) {
-        const uniqueMatch = pickUniqueWorkspacePrimarySession(wsList, wd);
-        if (uniqueMatch && uniqueMatch.conversationId !== rawNativeId) {
-          selectedConvOverride = uniqueMatch.conversationId;
-        }
-      }
-
-      const changed = selectedConvOverride !== prevOverride || workspaceMismatchNativeId !== prevMismatch;
-      if (fromFreshWatchdog) {
-        pendingWorkspaceReconcile = false;
-      } else if (changed && !workspaceChanged && Array.isArray(wd.sessions) && wd.sessions.length > 0) {
-        pendingWorkspaceReconcile = false;
-      }
-      if (!changed) return false;
-
-      ++hostSwitchEpoch;
-      pendingCustomOverrideConvId = '';
-      windowCustomIntervalOpen = false;
-      sawOutOfOrderWatchdogAction = false;
-      lastObservedWatchdogIncidentKey = '';
-      resetManualWarmState();
-      resetHandoffDrawerTargetMode();
-      ++watchdogActionSeq;
-      ++searchRequestSeq;
-      clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: handoffDrawerOpen });
-      resetPanelGuidanceState();
-      updateWatchdogIncidentButtons();
-      renderSessionSwitcher(wd);
-      if (triggerRefresh) {
-        refreshData(false, { queueIfInFlight: true, forceRestart: true });
-      }
-      return true;
-    }
-
-    function markNativeHostFocusEvent({ triggerRefresh = false, force = false } = {}) {
-      if (!window.sidecar) return false;
-      const convId = getActiveConversationId();
-      if (!isSpecificConversationId(convId)) return false;
-      const nowMs = Date.now();
-      if (
-        !force &&
-        convId === lastHostFocusInteractConvId &&
-        nowMs - lastHostFocusInteractMs < HOST_FOCUS_INTERACT_DEBOUNCE_MS
-      ) {
-        return false;
-      }
-      lastHostFocusInteractMs = nowMs;
-      lastHostFocusInteractConvId = convId;
-      pendingHostFocusEvent = true;
-      if (triggerRefresh) {
-        refreshData(false, { queueIfInFlight: true });
-      }
-      return true;
-    }
-
-    function isStaleRetiredWatchdogSession(sess) {
-      if (!sess || typeof sess !== 'object') return false;
-      return sess.subphase === 'stale_cleanup' || sess.subphase === 'disabled';
-    }
-
-    function getSessionUserTurnTs(sess) {
-      if (!sess || typeof sess !== 'object') return 0;
-      const explicitUserTurn = Number(sess.lastUserTurnTs || 0);
-      if (sess.lastTurnSynthetic === true) {
-        return Number.isFinite(explicitUserTurn) && explicitUserTurn > 0 ? explicitUserTurn : 0;
-      }
-      if (Number.isFinite(explicitUserTurn) && explicitUserTurn > 0) return explicitUserTurn;
-      const started = Number(sess.startedTs || 0);
-      if (Number.isFinite(started) && started > 0) return started;
-      const act = Number(sess.lastActivityTs || 0);
-      return Number.isFinite(act) && act > 0 ? act : 0;
-    }
-
-    function getSessionDisplayLabel(sess, fallbackId = '') {
-      if (sess && typeof sess === 'object') {
-        const title = typeof sess.convTitle === 'string' ? sess.convTitle.trim() : '';
-        const ws = typeof sess.workspaceLabel === 'string' ? sess.workspaceLabel.trim() : '';
-        if (title) return title;
-        if (ws) return ws;
-      }
-      const cleanId = typeof fallbackId === 'string' ? fallbackId.trim() : '';
-      if (cleanId && knownHostFocusTitles.has(cleanId)) {
-        return knownHostFocusTitles.get(cleanId);
-      }
-      return cleanId ? cleanId.slice(0, 8) : '';
-    }
-
-    function maybeAdvanceStandaloneFallbackConversation(wd) {
-      if (
-        window.sidecar ||
-        getNativeHostConversationId() ||
-        !wd ||
-        typeof wd !== 'object'
-      ) {
-        return false;
-      }
-      const allSessions = wd.enabled !== false && Array.isArray(wd.sessions) ? wd.sessions : [];
-      const popoutMode = isPopoutCompanionMode();
-      let clearedDisqualifiedOverride = false;
-      if (selectedConvOverride) {
-        const overrideIsDisqualified = allSessions.some(
-          (s) =>
-            s &&
-            s.conversationId === selectedConvOverride &&
-            (s.isSubagent || (popoutMode && s.isCliSession))
-        );
-        if (!overrideIsDisqualified) {
-          return false;
-        }
-        selectedConvOverride = '';
-        clearedDisqualifiedOverride = true;
-      }
-      const nonSubagent = allSessions.filter((s) => s && !s.isSubagent && isValidSwitcherConvId(s.conversationId));
-      const nonCliPrimary = nonSubagent.filter((s) => !s.isCliSession);
-      const primary = popoutMode
-        ? nonCliPrimary
-        : (nonCliPrimary.length > 0 ? nonCliPrimary : nonSubagent);
-      const eligible = primary.filter((s) => !isStaleRetiredWatchdogSession(s));
-      const pool = eligible.length > 0 ? eligible : primary;
-
-      const sortedPool = [...pool].sort((a, b) => {
-        const turnDiff = getSessionUserTurnTs(b) - getSessionUserTurnTs(a);
-        if (turnDiff !== 0) return turnDiff;
-        const aActive = a.phase && a.phase !== 'IDLE' && a.lastTurnSynthetic !== true ? 1 : 0;
-        const bActive = b.phase && b.phase !== 'IDLE' && b.lastTurnSynthetic !== true ? 1 : 0;
-        if (bActive !== aActive) return bActive - aActive;
-        return Number(b.lastActivityTs || 0) - Number(a.lastActivityTs || 0);
-      });
-
-      const topTurnSess = sortedPool.find((s) => getSessionUserTurnTs(s) > 0) || sortedPool[0] || null;
-      const topTurnTs = topTurnSess ? getSessionUserTurnTs(topTurnSess) : 0;
-
-      const rawHostFocus = wd.lastHostFocused && typeof wd.lastHostFocused === 'object' ? wd.lastHostFocused : null;
-      const hostFocusId = rawHostFocus && isValidSwitcherConvId(rawHostFocus.conversationId)
-        ? rawHostFocus.conversationId.trim()
-        : '';
-      const hostFocusTs = hostFocusId ? Number(rawHostFocus.ts || 0) : 0;
-      const hostFocusTitle = rawHostFocus && typeof rawHostFocus.title === 'string' ? rawHostFocus.title.trim() : '';
-      if (hostFocusId && hostFocusTitle) {
-        rememberHostFocusTitle(hostFocusId, hostFocusTitle);
-      }
-      const hostFocusIsDisqualified = hostFocusId
-        ? allSessions.some(
-            (s) =>
-              s &&
-              s.conversationId === hostFocusId &&
-              (s.isSubagent || (popoutMode && s.isCliSession))
-          )
-        : false;
-      const validHostFocus = Boolean(
-        hostFocusId && Number.isFinite(hostFocusTs) && hostFocusTs > 0 && !hostFocusIsDisqualified
-      );
-      const currentIsDisqualified = Boolean(
-        inferredFallbackConvId &&
-          allSessions.some(
-            (s) =>
-              s &&
-              s.conversationId === inferredFallbackConvId &&
-              (s.isSubagent || (popoutMode && s.isCliSession))
-          )
-      );
-      if (currentIsDisqualified || clearedDisqualifiedOverride) {
-        lastAutoFollowAnchorTs = 0;
-      }
-
-      let targetConvId = '';
-      let nextAnchorTs = lastAutoFollowAnchorTs;
-      let switchedViaHostFocus = false;
-
-      const hostFocusBeatsTopTurn = inferredFallbackConvId && !currentIsDisqualified
-        ? hostFocusTs >= topTurnTs - 500 || topTurnTs <= lastAutoFollowAnchorTs
-        : hostFocusTs >= topTurnTs;
-      if (
-        validHostFocus &&
-        (currentIsDisqualified || clearedDisqualifiedOverride || (hostFocusTs > lastAppliedHostFocusTs && hostFocusBeatsTopTurn))
-      ) {
-        lastAppliedHostFocusTs = Math.max(lastAppliedHostFocusTs, hostFocusTs);
-        if (hostFocusTs > nextAnchorTs) nextAnchorTs = hostFocusTs;
-        if (hostFocusId !== inferredFallbackConvId || clearedDisqualifiedOverride) {
-          targetConvId = hostFocusId;
-          switchedViaHostFocus = true;
-        }
-      }
-
-      if (!targetConvId && topTurnSess) {
-        const curSess = inferredFallbackConvId && !currentIsDisqualified
-          ? primary.find((s) => s.conversationId === inferredFallbackConvId) || null
-          : null;
-        const curTurnTs = curSess ? getSessionUserTurnTs(curSess) : 0;
-        const effectiveAnchorTs = Math.max(lastAutoFollowAnchorTs, curTurnTs, lastAppliedHostFocusTs);
-
-        if (!inferredFallbackConvId || currentIsDisqualified || clearedDisqualifiedOverride) {
-          targetConvId = topTurnSess.conversationId;
-          nextAnchorTs = Math.max(nextAnchorTs, topTurnTs);
-        } else if (
-          topTurnSess.conversationId !== inferredFallbackConvId &&
-          !isStaleRetiredWatchdogSession(topTurnSess) &&
-          topTurnTs > effectiveAnchorTs
-        ) {
-          targetConvId = topTurnSess.conversationId;
-          nextAnchorTs = Math.max(nextAnchorTs, topTurnTs);
-        } else if (curTurnTs > lastAutoFollowAnchorTs) {
-          lastAutoFollowAnchorTs = curTurnTs;
-        }
-      }
-
-      if (!targetConvId) {
-        if (!currentIsDisqualified && !clearedDisqualifiedOverride) {
-          return false;
-        }
-        inferredFallbackConvId = '';
-        lastAutoFollowAnchorTs = 0;
-        ++hostSwitchEpoch;
-        ++watchdogActionSeq;
-        ++searchRequestSeq;
-        lastObservedWatchdogIncidentKey = '';
-        resetManualWarmState();
-        resetHandoffDrawerTargetMode();
-        clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: false });
-        resetPanelGuidanceState();
-        updateWatchdogIncidentButtons();
-        renderSessionSwitcher(wd);
-        renderAutoFollowChip(wd);
-        updatePopoutHandoffControls();
-        return true;
-      }
-
-      if (targetConvId === inferredFallbackConvId && !clearedDisqualifiedOverride) {
-        return false;
-      }
-
-      inferredFallbackConvId = targetConvId;
-      lastAutoFollowAnchorTs = Math.max(lastAutoFollowAnchorTs, nextAnchorTs);
-      if (switchedViaHostFocus) {
-        lastAppliedHostFocusTs = Math.max(lastAppliedHostFocusTs, hostFocusTs);
-      }
-      ++hostSwitchEpoch;
-      ++watchdogActionSeq;
-      ++searchRequestSeq;
-      lastObservedWatchdogIncidentKey = '';
-      resetManualWarmState();
-      resetHandoffDrawerTargetMode();
-      clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: handoffDrawerOpen });
-      resetPanelGuidanceState();
-      updateWatchdogIncidentButtons();
-      renderSessionSwitcher(wd);
-      renderAutoFollowChip(wd);
-      updatePopoutHandoffControls();
-      scheduleMicrotaskSafe(() => refreshData(false, { queueIfInFlight: true }));
-      return true;
-    }
-
-    function renderAutoFollowChip(wd = cachedWatchdog) {
-      const chip = document.getElementById('auto-follow-chip');
-      if (!chip) return;
-      const inStandaloneAutoFollow = !window.sidecar && !getNativeHostConversationId();
-      if (!inStandaloneAutoFollow) {
-        chip.classList?.add?.('hidden');
-        return;
-      }
-      chip.classList?.remove?.('hidden');
-      const isLocked = Boolean(selectedConvOverride);
-      const activeConvId = isLocked ? selectedConvOverride : inferredFallbackConvId;
-      const sessions = wd && Array.isArray(wd.sessions) ? wd.sessions : [];
-      if (wd && wd.lastHostFocused && typeof wd.lastHostFocused === 'object') {
-        rememberHostFocusTitle(wd.lastHostFocused.conversationId, wd.lastHostFocused.title);
-      }
-      const activeSess = activeConvId ? sessions.find((s) => s && s.conversationId === activeConvId) || null : null;
-      const targetLabel = activeConvId ? getSessionDisplayLabel(activeSess, activeConvId) : '';
-      if (chip.dataset) {
-        chip.dataset.mode = isLocked ? 'locked' : 'auto';
-        chip.dataset.target = activeConvId || '';
-      }
-      const popoutCompact = isPopoutCompanionMode();
-      if (isLocked) {
-        chip.classList?.remove?.('is-on');
-        chip.classList?.add?.('is-locked');
-        chip.textContent = popoutCompact
-          ? t('popoutAutoFollowLockedShort')
-          : targetLabel
-            ? t('autoFollowLockedWithTargetLabel', { target: targetLabel })
-            : t('autoFollowLockedLabel');
-        const tip = targetLabel
-          ? t('autoFollowLockedWithTargetTip', { target: targetLabel })
-          : t('autoFollowLockedTip');
-        chip.title = tip;
-        if (typeof chip.setAttribute === 'function') {
-          chip.setAttribute('aria-label', tip);
-          chip.setAttribute('aria-pressed', 'true');
-        }
-      } else {
-        chip.classList?.add?.('is-on');
-        chip.classList?.remove?.('is-locked');
-        chip.textContent = popoutCompact
-          ? t('popoutAutoFollowOnShort')
-          : targetLabel
-            ? t('autoFollowOnWithTargetLabel', { target: targetLabel })
-            : t('autoFollowOnLabel');
-        const tip = targetLabel
-          ? t('autoFollowOnWithTargetTip', { target: targetLabel })
-          : t('autoFollowOnTip');
-        chip.title = tip;
-        if (typeof chip.setAttribute === 'function') {
-          chip.setAttribute('aria-label', tip);
-          chip.setAttribute('aria-pressed', 'false');
-        }
-      }
-      updatePopoutHandoffControls();
-      renderFramelessCapsule();
-    }
-
-    function setElClass(el, cls, active) {
-      if (!el || !el.classList) return;
-      if (active) {
-        el.classList.add?.(cls);
-      } else {
-        el.classList.remove?.(cls);
-      }
-    }
-
-    function renderPopoutControls() {
-      const popoutMode = isPopoutCompanionMode();
-      const rootEl = typeof document !== 'undefined' ? document.documentElement : null;
-      if (rootEl) {
-        if (popoutMode) {
-          if (typeof rootEl.setAttribute === 'function') rootEl.setAttribute('data-popout', '1');
-        } else if (typeof rootEl.removeAttribute === 'function') {
-          rootEl.removeAttribute('data-popout');
-        }
-      }
-      if (popoutMode) {
-        try {
-          document.title = POPOUT_WINDOW_TITLE;
-        } catch {}
-      }
-      const openBtn = document.getElementById('popout-window-btn');
-      const openLabel = document.getElementById('popout-window-label');
-      const newBadge = document.getElementById('popout-window-new-badge');
-      if (openBtn) {
-        if (popoutMode) {
-          setElClass(openBtn, 'hidden', true);
-        } else {
-          setElClass(openBtn, 'hidden', false);
-          setElClass(openBtn, 'is-busy', popoutOpening);
-          const tipKey = popoutOpening
-            ? 'popoutOpeningTip'
-            : (popoutFeedbackTipKey || 'popoutOpenTip');
-          const tip = t(tipKey);
-          openBtn.title = tip;
-          if (typeof openBtn.setAttribute === 'function') openBtn.setAttribute('aria-label', tip);
-          if (openLabel) {
-            const labelKey = popoutOpening
-              ? 'popoutOpeningLabel'
-              : (popoutFeedbackLabelKey || 'popoutOpenLabel');
-            openLabel.textContent = t(labelKey);
-          }
-          if (newBadge) {
-            newBadge.textContent = t('popoutNewBadge');
-            setElClass(newBadge, 'hidden', Boolean(popoutNewSeen || popoutOpening || popoutFeedbackLabelKey));
-          }
-        }
-      }
-      const pinBtn = document.getElementById('popout-pin-btn');
-      if (pinBtn) {
-        const showPin = popoutMode && popoutAlwaysOnTopSupported;
-        setElClass(pinBtn, 'hidden', !showPin);
-        setElClass(pinBtn, 'is-pinned', popoutAlwaysOnTop);
-        setElClass(pinBtn, 'is-busy', popoutPinBusy);
-        if (pinBtn.dataset) {
-          pinBtn.dataset.pinned = popoutAlwaysOnTop ? '1' : '0';
-        }
-        const tip = t(popoutAlwaysOnTop ? 'popoutPinOnTip' : 'popoutPinOffTip');
-        pinBtn.title = tip;
-        if (typeof pinBtn.setAttribute === 'function') {
-          pinBtn.setAttribute('aria-label', tip);
-          pinBtn.setAttribute('aria-pressed', popoutAlwaysOnTop ? 'true' : 'false');
-        }
-      }
-      updatePopoutHandoffControls();
-      renderFramelessControls();
-    }
-
-    function resolveCompactCommandText(snap, lang) {
-      const safeLang = lang === 'en' ? 'en' : 'zh';
-      const cmdObj = snap && snap.compactCommand && typeof snap.compactCommand === 'object' ? snap.compactCommand : null;
-      const direct = cmdObj && typeof cmdObj[safeLang] === 'string' && cmdObj[safeLang].trim()
-        ? cmdObj[safeLang].trim()
-        : cmdObj && typeof cmdObj.zh === 'string' && cmdObj.zh.trim()
-          ? cmdObj.zh.trim()
-          : cmdObj && typeof cmdObj.en === 'string' && cmdObj.en.trim()
-            ? cmdObj.en.trim()
-            : '';
-      if (direct) return direct.replace(/[\r\n]+/g, ' ');
-      return safeLang === 'en'
-        ? '/compact Preserve current task goal, user constraints, modified files, and failing checks; Drop exploratory reads and stale logs; call ctx_resume({}) after compacting and continue.'
-        : '/compact 保留当前任务目标、用户红线约束、已修改文件与未通过测试；丢弃中间翻文件与旧试错日志；压缩后调用 ctx_resume({}) 继续当前任务。';
-    }
-
-    function updatePopoutHandoffControls() {
-      const promptBtn = document.getElementById('popout-copy-prompt-btn');
-      const briefBtn = document.getElementById('popout-copy-brief-btn');
-      const compactBtn = document.getElementById('popout-copy-compact-btn');
-      const toggleBtn = document.getElementById('popout-preview-toggle-btn');
-      const toggleLabel = document.getElementById('popout-preview-toggle-label');
-      const statusEl = document.getElementById('popout-handoff-status');
-      const confirmedConv = getConfirmedConversationId();
-      const isBusy = Boolean(popoutQuickHandoffBusyKind);
-
-      if (promptBtn) {
-        promptBtn.disabled = isBusy || !confirmedConv;
-        promptBtn.title = confirmedConv ? t('popoutCopyPromptTip') : t('popoutHandoffPromptUnavailable');
-        if (popoutQuickHandoffBusyKind === 'prompt') {
-          promptBtn.textContent = t('popoutHandoffBusy');
-        } else if (popoutQuickPromptResetTimer === null) {
-          promptBtn.textContent = t('popoutCopyPromptBtn');
-        }
-      }
-
-      if (briefBtn) {
-        briefBtn.disabled = isBusy || !confirmedConv;
-        briefBtn.title = confirmedConv ? t('popoutCopyBriefTip') : t('popoutHandoffNoTarget');
-        if (popoutQuickHandoffBusyKind === 'brief') {
-          briefBtn.textContent = t('popoutHandoffBusy');
-        } else if (popoutQuickBriefResetTimer === null) {
-          briefBtn.textContent = t('popoutCopyBriefBtn');
-        }
-      }
-
-      if (compactBtn) {
-        compactBtn.disabled = isBusy || !confirmedConv;
-        compactBtn.title = confirmedConv ? t('popoutCopyCompactTip') : t('popoutHandoffNoTarget');
-        if (popoutQuickHandoffBusyKind === 'compact') {
-          compactBtn.textContent = t('popoutHandoffBusy');
-        } else if (popoutQuickCompactResetTimer === null) {
-          compactBtn.textContent = t('popoutCopyCompactBtn');
-        }
-      }
-
-      if (toggleBtn) {
-        if (typeof toggleBtn.setAttribute === 'function') {
-          toggleBtn.setAttribute('aria-expanded', handoffDrawerOpen ? 'true' : 'false');
-        }
-      }
-      if (toggleLabel) {
-        toggleLabel.textContent = handoffDrawerOpen ? t('popoutPreviewHide') : t('popoutPreviewShow');
-      }
-
-      if (statusEl) {
-        if (!confirmedConv) {
-          statusEl.className = 'popout-handoff-status';
-          statusEl.textContent = t('popoutHandoffNoTarget');
-        } else if (cachedCompactAdvice === 'handoff_fresh_window') {
-          statusEl.className = 'popout-handoff-status is-danger';
-          statusEl.textContent = t('handoffCueFreshWindow');
-        } else if (cachedCompactAdvice === 'critical_compact') {
-          statusEl.className = 'popout-handoff-status is-danger';
-          statusEl.textContent = t('handoffCueCompact');
-        } else if (cachedCompactAdvice === 'high_reasoning_purify') {
-          statusEl.className = 'popout-handoff-status is-warn';
-          statusEl.textContent = t('handoffCuePurify');
-        } else if (cachedCompactAdvice === 'opportunistic_cold_compact') {
-          statusEl.className = 'popout-handoff-status is-warn';
-          statusEl.textContent = t('handoffCueCold');
-        } else {
-          statusEl.className = 'popout-handoff-status hidden';
-          statusEl.textContent = '';
-        }
-      }
-    }
-
-    async function quickCopyPopoutHandoff(kind) {
-      const normKind = kind === 'prompt' ? 'prompt' : kind === 'compact' ? 'compact' : 'brief';
-      if (popoutQuickHandoffBusyKind) {
-        return { ok: false, reason: 'busy' };
-      }
-      syncNativeHostConversation({ reloadIfOpen: false });
-      const reqSeq = ++popoutQuickActionSeq;
-      const reqHostEpoch = hostSwitchEpoch;
-      const reqScope = currentScope;
-      const reqConfirmedConv = getConfirmedConversationId();
-      if (!reqConfirmedConv) {
-        updatePopoutHandoffControls();
-        return { ok: false, reason: 'no_target' };
-      }
-
-      const snapFresh =
-        isHandoffSnapshotCurrent(cachedHandoffSnapshot) &&
-        lastHandoffLoadedMs > 0 &&
-        Date.now() - lastHandoffLoadedMs < POPOUT_HANDOFF_FRESH_MS;
-
-      const flashQuickCopyBtn = (labelKey) => {
-        const btn = document.getElementById(
-          normKind === 'prompt'
-            ? 'popout-copy-prompt-btn'
-            : normKind === 'compact'
-              ? 'popout-copy-compact-btn'
-              : 'popout-copy-brief-btn'
-        );
-        if (!btn) return;
-        btn.textContent = t(labelKey);
-        if (normKind === 'prompt') {
-          if (popoutQuickPromptResetTimer !== null) clearTimeout(popoutQuickPromptResetTimer);
-          popoutQuickPromptResetTimer = setTimeout(() => {
-            popoutQuickPromptResetTimer = null;
-            updatePopoutHandoffControls();
-          }, 2000);
-        } else if (normKind === 'compact') {
-          if (popoutQuickCompactResetTimer !== null) clearTimeout(popoutQuickCompactResetTimer);
-          popoutQuickCompactResetTimer = setTimeout(() => {
-            popoutQuickCompactResetTimer = null;
-            updatePopoutHandoffControls();
-          }, 2000);
-        } else {
-          if (popoutQuickBriefResetTimer !== null) clearTimeout(popoutQuickBriefResetTimer);
-          popoutQuickBriefResetTimer = setTimeout(() => {
-            popoutQuickBriefResetTimer = null;
-            updatePopoutHandoffControls();
-          }, 2000);
-        }
-      };
-
-      popoutQuickHandoffBusyKind = normKind;
-      updatePopoutHandoffControls();
-
-      try {
-        if (!snapFresh) {
-          await loadHandoffBrief({ forceRefresh: true });
-        }
-        syncNativeHostConversation({ reloadIfOpen: false });
-        if (
-          popoutQuickActionSeq !== reqSeq ||
-          hostSwitchEpoch !== reqHostEpoch ||
-          currentScope !== reqScope ||
-          getConfirmedConversationId() !== reqConfirmedConv
-        ) {
-          return { ok: false, reason: 'stale_target' };
-        }
-        if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) {
-          flashQuickCopyBtn('copyFailedBtn');
-          return { ok: false, reason: 'load_failed' };
-        }
-        const snap = cachedHandoffSnapshot;
-        let text = '';
-        if (normKind === 'prompt') {
-          const hasPrompt =
-            snap.confirmedConversation === true &&
-            Boolean(snap.anchors && snap.anchors.confirmed === true);
-          if (!hasPrompt) {
-            flashQuickCopyBtn('copyFailedBtn');
-            return { ok: false, reason: 'prompt_unavailable' };
-          }
-          if (cachedHandoffGreeting.mode === 'custom' && handoffGreetingCustomDirty) {
-            void commitHandoffGreetingCustom(cachedHandoffGreeting.custom, { fromDebounce: true });
-          }
-          text = buildSemanticHandoffPrompt(snap, currentLang);
-        } else if (normKind === 'compact') {
-          text = resolveCompactCommandText(snap, currentLang);
-        } else {
-          text = snap?.markdown || '';
-        }
-        if (!text) {
-          flashQuickCopyBtn('copyFailedBtn');
-          return { ok: false, reason: 'empty' };
-        }
-        const copied = await copyTextToClipboard(text);
-        if (
-          popoutQuickActionSeq !== reqSeq ||
-          hostSwitchEpoch !== reqHostEpoch ||
-          getConfirmedConversationId() !== reqConfirmedConv
-        ) {
-          return { ok: false, reason: 'stale_target' };
-        }
-        flashQuickCopyBtn(
-          copied
-            ? (normKind === 'prompt'
-                ? 'handoffPromptCopiedBtn'
-                : normKind === 'compact'
-                  ? 'handoffCompactCopiedBtn'
-                  : 'copiedBtn')
-            : 'copyFailedBtn'
-        );
-        return {
-          ok: copied,
-          kind: normKind,
-          text,
-          conversationId: snap?.conversationId || reqConfirmedConv
-        };
-      } finally {
-        if (popoutQuickActionSeq === reqSeq) {
-          popoutQuickHandoffBusyKind = '';
-        }
-        updatePopoutHandoffControls();
-      }
-    }
-
-    function flashPopoutOpenTip(msgKey, durationMs = 2500, labelKey = '') {
-      const openBtn = document.getElementById('popout-window-btn');
-      if (!openBtn) return;
-      if (popoutFeedbackTimer !== null) {
-        clearTimeout(popoutFeedbackTimer);
-        popoutFeedbackTimer = null;
-      }
-      popoutFeedbackTipKey = msgKey || '';
-      popoutFeedbackLabelKey = labelKey || '';
-      renderPopoutControls();
-      popoutFeedbackTimer = setTimeout(() => {
-        popoutFeedbackTimer = null;
-        popoutFeedbackTipKey = '';
-        popoutFeedbackLabelKey = '';
-        renderPopoutControls();
-      }, durationMs);
-    }
-
-    async function initPopoutUi() {
-      renderPopoutControls();
-      renderAutoFollowChip(cachedWatchdog);
-      if (!isPopoutCompanionMode()) return;
-      if (isFramelessIslandMode()) {
-        bindFramelessIslandListeners();
-        renderFramelessControls();
-        renderFramelessCapsule();
-        syncFramelessIslandBounds({ animate: false, force: true });
-      }
-      try {
-        const res = await apiFetch('/api/popout', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'status' })
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data && data.ok) {
-          if (typeof data.alwaysOnTop === 'boolean') popoutAlwaysOnTop = data.alwaysOnTop;
-          if (typeof data.alwaysOnTopSupported === 'boolean') popoutAlwaysOnTopSupported = data.alwaysOnTopSupported;
-          if (typeof data.showQuota === 'boolean') {
-            popoutShowQuota = data.showQuota;
-            if (typeof renderQuotaUi === 'function') renderQuotaUi();
-          }
-          if (typeof data.hostOnly === 'boolean') framelessHostOnly = data.hostOnly;
-          if (typeof data.autoLaunch === 'boolean') framelessAutoLaunch = data.autoLaunch;
-          if (Number.isFinite(Number(data.prefsSeq))) framelessLastPrefsSeq = Number(data.prefsSeq);
-          if (Number.isFinite(Number(data.focusSeq))) framelessLastFocusSeq = Number(data.focusSeq);
-          if (isFramelessIslandMode()) {
-            const initTheme = data.theme === 'mocha' ? 'mocha' : data.theme === 'light' ? 'light' : '';
-            const rawInitPal = typeof data.palette === 'string' ? data.palette.trim().toLowerCase() : '';
-            const initPalette =
-              rawInitPal && typeof PALETTE_ORDER !== 'undefined' && Array.isArray(PALETTE_ORDER) && PALETTE_ORDER.includes(rawInitPal)
-                ? rawInitPal
-                : '';
-            if (initTheme && typeof applyThemeMode === 'function' && resolveEffectiveTheme(currentThemeMode) !== initTheme) {
-              applyThemeMode(initTheme, false, { skipPopoutSync: true });
-            }
-            if (initPalette && typeof applyPaletteMode === 'function' && currentPaletteMode !== initPalette) {
-              applyPaletteMode(initPalette, false, { skipPopoutSync: true });
-            }
-            if ((data.lang === 'zh' || data.lang === 'en') && data.lang !== currentLang && typeof setLanguage === 'function') {
-              setLanguage(data.lang, false);
-            }
-            postFramelessIslandMessage({ type: 'setPin', enabled: popoutAlwaysOnTop });
-            postFramelessIslandMessage({ type: 'setHostOnly', enabled: framelessHostOnly });
-          }
-          const seededFocus = data.lastHostFocused && typeof data.lastHostFocused === 'object' ? data.lastHostFocused : null;
-          const seededId = seededFocus && isValidSwitcherConvId(seededFocus.conversationId)
-            ? seededFocus.conversationId.trim()
-            : '';
-          const seededTs = seededId ? Number(seededFocus.ts || 0) : 0;
-          if (seededId && typeof seededFocus.title === 'string' && seededFocus.title.trim()) {
-            rememberHostFocusTitle(seededId, seededFocus.title);
-          }
-          if (
-            seededId &&
-            Number.isFinite(seededTs) &&
-            seededTs > 0 &&
-            !window.sidecar &&
-            !selectedConvOverride &&
-            !getNativeHostConversationId() &&
-            !inferredFallbackConvId
-          ) {
-            inferredFallbackConvId = seededId;
-            lastAppliedHostFocusTs = Math.max(lastAppliedHostFocusTs, seededTs);
-            lastAutoFollowAnchorTs = Math.max(lastAutoFollowAnchorTs, seededTs);
-            ++hostSwitchEpoch;
-            renderAutoFollowChip(cachedWatchdog);
-            if (cachedConvId !== seededId) {
-              scheduleMicrotaskSafe(() => refreshData(false, { queueIfInFlight: true }));
-            }
-          }
-          renderPopoutControls();
-          if (isFramelessIslandMode()) {
-            if (typeof syncThemeColorMeta === 'function') {
-              const chromeState = syncThemeColorMeta();
-              if (chromeState && chromeState.palette && chromeState.theme) {
-                lastSyncedPopoutChromeKey = `${chromeState.palette}:${chromeState.theme}`;
-              }
-            }
-          } else if (popoutAlwaysOnTopSupported && typeof syncPopoutWindowChromeTheme === 'function') {
-            syncPopoutWindowChromeTheme(true);
-          }
-        }
-      } catch {} finally {
-        if (isFramelessIslandMode()) {
-          void startFramelessIslandStream();
-        }
-      }
-    }
-
-    async function openPopoutCompanion() {
-      if (popoutOpening) return;
-      markPopoutNewSeen();
-      popoutOpening = true;
-      popoutFeedbackTipKey = '';
-      popoutFeedbackLabelKey = '';
-      if (popoutFeedbackTimer !== null) {
-        clearTimeout(popoutFeedbackTimer);
-        popoutFeedbackTimer = null;
-      }
-      renderPopoutControls();
-      let feedbackKey = '';
-      let feedbackLabelKey = '';
-      let feedbackMs = 2500;
-      try {
-        const activeConv = getActiveConversationId();
-        const effectiveTheme = typeof resolveEffectiveTheme === 'function' ? resolveEffectiveTheme(currentThemeMode) : 'light';
-        const effectivePalette = typeof normalizePaletteMode === 'function' ? normalizePaletteMode(currentPaletteMode) : 'macaron';
-        const effectiveLang = currentLang === 'zh' ? 'zh' : 'en';
-        const openBody = {
-          action: 'open',
-          theme: effectiveTheme,
-          palette: effectivePalette,
-          lang: effectiveLang,
-          ...(isValidSwitcherConvId(activeConv) ? { conversationId: activeConv.trim() } : {})
-        };
-        const res = await apiFetch('/api/popout', {
-          method: 'POST',
-          body: JSON.stringify(openBody)
-        });
-        let data = null;
-        try {
-          data = await res.json();
-        } catch {}
-        if (res.ok && data && data.ok) {
-          if (typeof data.alwaysOnTop === 'boolean') popoutAlwaysOnTop = data.alwaysOnTop;
-          if (typeof data.alwaysOnTopSupported === 'boolean') popoutAlwaysOnTopSupported = data.alwaysOnTopSupported;
-          if (typeof data.showQuota === 'boolean') {
-            popoutShowQuota = data.showQuota;
-            if (typeof renderQuotaUi === 'function') renderQuotaUi();
-          }
-          if (data.focusedExisting) {
-            feedbackKey = 'popoutFocusedTip';
-            feedbackLabelKey = 'popoutFocusedLabel';
-          } else {
-            feedbackKey = 'popoutOpenTip';
-            feedbackLabelKey = 'popoutOpenedLabel';
-            feedbackMs = 2000;
-          }
-        } else {
-          const firefoxProfileTips = {
-            firefox_profile_in_use: 'popoutFirefoxProfileBusy',
-            firefox_profile_unavailable: 'popoutFirefoxProfileUnavailable',
-            firefox_profile_prepare_failed: 'popoutFirefoxProfileUnavailable'
-          };
-          feedbackKey = firefoxProfileTips[data?.error] || 'popoutOpenFailed';
-          feedbackLabelKey = 'popoutFailedLabel';
-          feedbackMs = 3000;
-        }
-      } catch (e) {
-        console.error('Failed to open popout companion window', e);
-        feedbackKey = 'popoutOpenFailed';
-        feedbackLabelKey = 'popoutFailedLabel';
-        feedbackMs = 3000;
-      } finally {
-        popoutOpening = false;
-        if (feedbackKey || feedbackLabelKey) {
-          flashPopoutOpenTip(feedbackKey, feedbackMs, feedbackLabelKey);
-        } else {
-          renderPopoutControls();
-        }
-      }
-    }
-
-    async function togglePopoutAlwaysOnTop() {
-      if (popoutPinBusy || !isPopoutCompanionMode()) return;
-      popoutPinBusy = true;
-      const nextEnabled = !popoutAlwaysOnTop;
-      renderPopoutControls();
-      try {
-        const res = await apiFetch('/api/popout', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'setAlwaysOnTop', enabled: nextEnabled })
-        });
-        let data = null;
-        try {
-          data = await res.json();
-        } catch {}
-        if (res.ok && data) {
-          if (typeof data.alwaysOnTopSupported === 'boolean') {
-            popoutAlwaysOnTopSupported = data.alwaysOnTopSupported;
-          }
-          if (data.ok) {
-            popoutAlwaysOnTop = typeof data.alwaysOnTop === 'boolean' ? data.alwaysOnTop : Boolean(data.pinned);
-            if (isFramelessIslandMode()) {
-              postFramelessIslandMessage({ type: 'setPin', enabled: popoutAlwaysOnTop });
-            }
-          }
-        }
-      } catch (e) {
-        console.error('Failed to toggle popout always-on-top', e);
-      } finally {
-        popoutPinBusy = false;
-        renderPopoutControls();
-      }
-    }
-
-    function toggleStandaloneAutoFollow() {
-      if (window.sidecar || getNativeHostConversationId()) return;
-      if (selectedConvOverride) {
-        resumeStandaloneAutoFollow();
-        return;
-      }
-      const curTarget = getActiveConversationId();
-      if (isValidSwitcherConvId(curTarget)) {
-        selectedConvOverride = curTarget.trim();
-        ++hostSwitchEpoch;
-        renderSessionSwitcher(cachedWatchdog);
-        renderAutoFollowChip(cachedWatchdog);
-        refreshData(false, { queueIfInFlight: true });
-        return;
-      }
-      resumeStandaloneAutoFollow();
-    }
-
-    function resumeStandaloneAutoFollow() {
-      if (window.sidecar || getNativeHostConversationId()) return;
-      if (!selectedConvOverride) {
-        const switched = maybeAdvanceStandaloneFallbackConversation(cachedWatchdog);
-        if (!switched) {
-          refreshData(false, { queueIfInFlight: true });
-        }
-        return;
-      }
-      selectedConvOverride = '';
-      inferredFallbackConvId = '';
-      lastAppliedHostFocusTs = 0;
-      lastAutoFollowAnchorTs = 0;
-      ++hostSwitchEpoch;
-      ++refreshSeq;
-      ++watchdogActionSeq;
-      ++searchRequestSeq;
-      pendingCustomOverrideConvId = '';
-      windowCustomIntervalOpen = false;
-      sawOutOfOrderWatchdogAction = false;
-      lastObservedWatchdogIncidentKey = '';
-      resetManualWarmState();
-      resetHandoffDrawerTargetMode();
-      clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: handoffDrawerOpen });
-      resetPanelGuidanceState();
-      updateWatchdogIncidentButtons();
-      renderSessionSwitcher(cachedWatchdog);
-      renderAutoFollowChip(cachedWatchdog);
-      const switched = maybeAdvanceStandaloneFallbackConversation(cachedWatchdog);
-      if (!switched) {
-        refreshData(false, { queueIfInFlight: true, forceRestart: true });
-      }
-    }
-
-    async function resolveHostWorkspacePaths() {
-      if (!window.sidecar || typeof window.sidecar.getWorkspaceUris !== 'function') {
-        return [];
-      }
-      if (!hostWorkspaceInitStarted) {
-        hostWorkspaceInitStarted = true;
-        if (typeof window.sidecar.onWorkspaceChange === 'function') {
-          try {
-            window.sidecar.onWorkspaceChange((uris) => {
-              if (Array.isArray(uris)) {
-                const myWsSeq = ++wsChangeSeq;
-                const nextPaths = uris.map(decodeWorkspaceUriClient).filter(Boolean);
-                const prevKey = lastNotifiedWorkspaceKey;
-                const nextKey = Array.from(new Set(nextPaths)).sort().join('|');
-                cachedHostWorkspacePaths = nextPaths;
-                if (nextKey) lastNotifiedWorkspaceKey = nextKey;
-                const workspaceChanged = Boolean(nextKey && prevKey && prevKey !== nextKey);
-                if (workspaceChanged) {
-                  pendingWorkspaceReconcile = true;
-                }
-                const runReconcile = () => {
-                  if (myWsSeq !== wsChangeSeq) return;
-                  const livePaths = Array.isArray(cachedHostWorkspacePaths) ? cachedHostWorkspacePaths : [];
-                  let reconciled = false;
-                  if (livePaths.length > 0 && (workspaceChanged || pendingWorkspaceReconcile || !selectedConvOverride)) {
-                    reconciled = reconcileActiveConversationWithWorkspace(livePaths, {
-                      triggerRefresh: true,
-                      workspaceChanged,
-                      fromFreshWatchdog: false
-                    });
+                ),
+                /* @__PURE__ */ a("span", { class: "mono muted-note", children: "%" }),
+                /* @__PURE__ */ a("span", { id: "ka-min-ctx-k-hint", class: "mono muted-note", children: g })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "cutoff-control", children: [
+                /* @__PURE__ */ a("span", { id: "cutoff-scope-label", children: p }),
+                /* @__PURE__ */ a(
+                  "select",
+                  {
+                    id: "cutoff-select",
+                    class: "cutoff-select",
+                    value: String(t.cutoffBytes),
+                    onChange: (v) => void n.setCutoffBytes(Number(v.target.value || 0)),
+                    children: [
+                      /* @__PURE__ */ a("option", { value: "2048", children: "2 KB" }),
+                      /* @__PURE__ */ a("option", { value: "4096", children: "4 KB" }),
+                      /* @__PURE__ */ a("option", { value: "8192", children: "8 KB" }),
+                      /* @__PURE__ */ a("option", { value: "16384", children: "16 KB" }),
+                      /* @__PURE__ */ a("option", { value: "32768", children: "32 KB" }),
+                      /* @__PURE__ */ a("option", { id: "cutoff-host-opt", value: "46080", children: o(e, "cutoffHostCap") }),
+                      /* @__PURE__ */ a("option", { value: "65536", children: "64 KB" }),
+                      /* @__PURE__ */ a("option", { id: "cutoff-none-opt", value: "0", children: o(e, "cutoffNone") }),
+                      S && /* @__PURE__ */ a("option", { "data-custom-cutoff": "1", value: String(t.cutoffBytes), children: o(e, "cutoffCustomFmt", { size: W(t.cutoffBytes) }) })
+                    ]
                   }
-                  if (workspaceChanged && !reconciled) {
-                    refreshData(false, { queueIfInFlight: true, forceRestart: true });
-                  }
-                };
-                if (cachedWatchdog && cachedWatchdog.pendingJump) {
-                  Promise.resolve(consumePendingJumpIfEligible(cachedWatchdog)).then(runReconcile, runReconcile);
-                } else {
-                  runReconcile();
+                )
+              ] }),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "reset-exempt-btn",
+                  type: "button",
+                  class: "btn btn-ghost btn-sm",
+                  title: o(e, "resetDefaultsTip"),
+                  onClick: () => void n.resetExemptions(),
+                  children: o(e, "resetDefaultsBtn")
                 }
-              }
+              )
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "rn-field-label", children: o(e, "fileCategoriesLabel") }),
+          /* @__PURE__ */ a("div", { class: "footnote", children: o(e, "categoryProtectHint") }),
+          /* @__PURE__ */ a("div", { id: "category-toggles", class: "chip-group", children: Ut.map((v) => {
+            const _ = t.activeCategories.includes(v.id), E = o(e, v.labelKey), c = v.extensions.slice(0, 6).join(", ") + (v.extensions.length > 6 ? ", ..." : ""), x = o(e, "catTip", {
+              name: E,
+              count: v.extensions.length,
+              sample: c,
+              action: o(e, _ ? "actionDisable" : "actionEnable")
             });
-          } catch {}
-        }
-      }
-      if (Array.isArray(cachedHostWorkspacePaths)) {
-        return cachedHostWorkspacePaths;
-      }
-      try {
-        let guardTimer = null;
-        const urisPromise = Promise.resolve(window.sidecar.getWorkspaceUris()).then(
-          (uris) => {
-            const decoded = Array.isArray(uris) ? uris.map(decodeWorkspaceUriClient).filter(Boolean) : [];
-            if (!Array.isArray(cachedHostWorkspacePaths)) {
-              cachedHostWorkspacePaths = decoded;
-            }
-            const decodedKey = Array.from(new Set(decoded)).sort().join('|');
-            if (decodedKey && !lastNotifiedWorkspaceKey) {
-              lastNotifiedWorkspaceKey = decodedKey;
-            }
-            const livePaths = Array.isArray(cachedHostWorkspacePaths) ? cachedHostWorkspacePaths : decoded;
-            if (cachedWatchdog && livePaths.length > 0 && (pendingWorkspaceReconcile || !selectedConvOverride)) {
-              reconcileActiveConversationWithWorkspace(livePaths, {
-                triggerRefresh: true,
-                wd: cachedWatchdog,
-                workspaceChanged: pendingWorkspaceReconcile
-              });
-            }
-            return { timedOut: false, decoded: livePaths };
-          },
-          () => ({ timedOut: true, decoded: [] })
-        );
-        const timeoutPromise = new Promise((resolve) => {
-          guardTimer = setTimeout(() => {
-            guardTimer = null;
-            resolve({ timedOut: true, decoded: [] });
-          }, HOST_WORKSPACE_TIMEOUT_MS);
-        });
-        const winner = await Promise.race([urisPromise, timeoutPromise]);
-        if (guardTimer !== null) clearTimeout(guardTimer);
-        return winner.decoded;
-      } catch {
-        return [];
-      }
+            return /* @__PURE__ */ a(
+              "button",
+              {
+                type: "button",
+                "data-cat": v.id,
+                class: `toggle-chip ${_ ? "is-on" : ""}`,
+                "aria-pressed": _,
+                title: x,
+                onClick: () => void n.toggleExemptCategory(v.id),
+                children: [
+                  /* @__PURE__ */ a("span", { class: "toggle-chip-dot", "aria-hidden": "true" }),
+                  /* @__PURE__ */ a("span", { children: E })
+                ]
+              },
+              v.id
+            );
+          }) }),
+          /* @__PURE__ */ a("div", { class: "rn-field-block", children: [
+            /* @__PURE__ */ a("div", { class: "rn-field-label", children: o(e, "customTypesLabel") }),
+            /* @__PURE__ */ a("div", { id: "exempt-tags", class: "chip-group", children: t.customExtensions.length === 0 ? /* @__PURE__ */ a("span", { class: "muted-note", children: o(e, "noCustomExt") }) : t.customExtensions.map((v) => /* @__PURE__ */ a("span", { class: "ext-chip", children: [
+              /* @__PURE__ */ a("span", { children: v }),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  type: "button",
+                  "data-ext": v,
+                  class: "ext-remove",
+                  title: o(e, "removeCustomTip"),
+                  onClick: () => void n.removeCustomExemption(v),
+                  children: "×"
+                }
+              )
+            ] }, v)) }),
+            /* @__PURE__ */ a("div", { class: "input-row", children: [
+              /* @__PURE__ */ a(
+                "input",
+                {
+                  id: "new-exempt-input",
+                  type: "text",
+                  class: "text-input",
+                  placeholder: o(e, "customExtPlaceholder"),
+                  value: r,
+                  onInput: (v) => s(v.target.value),
+                  onKeyDown: (v) => {
+                    v.key === "Enter" && !v.isComposing && f();
+                  }
+                }
+              ),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "add-exempt-btn",
+                  type: "button",
+                  class: "btn",
+                  onClick: () => void f(),
+                  children: o(e, "addBtn")
+                }
+              )
+            ] }),
+            t.exemptError && /* @__PURE__ */ a("div", { class: "muted-note val-danger", children: t.exemptError })
+          ] }),
+          /* @__PURE__ */ a("div", { id: "exempt-scope-explain", class: "footnote", children: [
+            o(e, "exemptScopeExplainPrefix"),
+            " ",
+            /* @__PURE__ */ a("strong", { id: "exempt-scope-note", children: y }),
+            " ",
+            o(e, "exemptScopeExplainSuffix")
+          ] })
+        ] })
+      ]
     }
-
-    function t(key, vars) {
-      const dict = I18N[currentLang] || I18N.en;
-      let str = Object.prototype.hasOwnProperty.call(dict, key)
-        ? dict[key]
-        : (Object.prototype.hasOwnProperty.call(I18N.en, key) ? I18N.en[key] : key);
-      if (vars && typeof vars === 'object') {
-        for (const [k, v] of Object.entries(vars)) {
-          str = str.replaceAll(`{${k}}`, String(v ?? ''));
-        }
-      }
-      return str;
-    }
-
-    function tCat(catId, fallback) {
-      const k = CAT_I18N_KEYS[catId];
-      return k ? t(k) : (fallback || catId);
-    }
-
-    function tSeg(segKey, fallback) {
-      const k = SEG_I18N_KEYS[segKey];
-      return k ? t(k) : (fallback || segKey);
-    }
-
-    function fmtSourceLabel(src) {
-      const raw = String(src || '').trim();
-      if (!raw) return '';
-      const k = SOURCE_I18N_KEYS[raw];
-      return k ? t(k) : raw;
-    }
-
-    function fmtBustCause(cause) {
-      const raw = String(cause || '').trim();
-      if (!raw) return '';
-      const k = Object.prototype.hasOwnProperty.call(BUST_CAUSE_I18N_KEYS, raw) ? BUST_CAUSE_I18N_KEYS[raw] : null;
-      return k ? t(k) : raw;
-    }
-
-    function fmtBustReadState(state) {
-      const raw = String(state || '').trim();
-      if (!raw) return '';
-      const k = Object.prototype.hasOwnProperty.call(BUST_READ_STATE_I18N_KEYS, raw) ? BUST_READ_STATE_I18N_KEYS[raw] : null;
-      return k ? t(k) : '';
-    }
-
-    function isNonNegFiniteCount(val) {
-      return typeof val === 'number' && Number.isFinite(val) && val >= 0;
-    }
-
-    function hasValidDriftBreakdown(db, expectedTotal = null) {
-      if (
-        !db ||
-        typeof db !== 'object' ||
-        !isNonNegFiniteCount(db.zeroRead) ||
-        !isNonNegFiniteCount(db.partialRead) ||
-        !isNonNegFiniteCount(db.unreportedRead)
-      ) {
-        return false;
-      }
-      if (expectedTotal !== null) {
-        return db.zeroRead + db.partialRead + db.unreportedRead === expectedTotal;
-      }
-      return true;
-    }
-
-    function hasValidPriorContextMatch(pm) {
-      return Boolean(
-        pm &&
-        typeof pm === 'object' &&
-        isNonNegFiniteCount(pm.referenceStepIndex) &&
-        isNonNegFiniteCount(pm.recoveryStepIndex)
-      );
-    }
-
-    function fmtTurnBustDetail(turnItem, turns, turnIdx, isMultiSession = false) {
-      if (!turnItem || !turnItem.isBust) return '';
-      const causeLabel = fmtBustCause(turnItem.bustCause);
-      const parts = [];
-      if (turnItem.bustCause === 'prefix_drift') {
-        const rsLabel = fmtBustReadState(turnItem.bustReadState);
-        if (rsLabel) parts.push(rsLabel);
-      }
-      const pm = turnItem.priorContextMatch;
-      if (hasValidPriorContextMatch(pm)) {
-        const refStep = pm.referenceStepIndex;
-        const prevTurn = !isMultiSession && turnIdx > 0 ? turns[turnIdx - 1] : null;
-        const refLabel =
-          prevTurn && isNonNegFiniteCount(prevTurn.stepIndex) && prevTurn.stepIndex === refStep && isNonNegFiniteCount(prevTurn.turn)
-            ? t('turnRefNum', { turn: prevTurn.turn })
-            : t('stepRefNum', { step: refStep });
-        parts.push(t('priorContextMatchNote', { ref: refLabel }));
-      }
-      const causeWithDetail =
-        parts.length > 0
-          ? t('turnBustCauseWithDetail', { cause: causeLabel, detail: parts.join(t('turnBustDetailSep')) })
-          : causeLabel;
-      return t('turnBustTag', { cause: causeWithDetail });
-    }
-
-    function updateLangButtons() {
-      const zhBtn = document.getElementById('lang-zh-btn');
-      const enBtn = document.getElementById('lang-en-btn');
-      if (zhBtn) zhBtn.className = currentLang === 'zh' ? 'seg-btn is-active' : 'seg-btn';
-      if (enBtn) enBtn.className = currentLang === 'en' ? 'seg-btn is-active' : 'seg-btn';
-    }
-
-    function applyStaticTranslations() {
-      try {
-        if (document.documentElement) {
-          document.documentElement.lang = currentLang === 'zh' ? 'zh-CN' : 'en';
-        }
-        document.title = isPopoutCompanionMode() ? POPOUT_WINDOW_TITLE : t('pageTitle');
-      } catch {}
-      if (typeof document.querySelectorAll !== 'function') return;
-      document.querySelectorAll('[data-i18n]').forEach((el) => {
-        const key = el.getAttribute('data-i18n');
-        if (key) el.textContent = t(key);
-      });
-      document.querySelectorAll('[data-i18n-html]').forEach((el) => {
-        const key = el.getAttribute('data-i18n-html');
-        if (key) el.innerHTML = t(key);
-      });
-      document.querySelectorAll('[data-i18n-title]').forEach((el) => {
-        const key = el.getAttribute('data-i18n-title');
-        if (key) el.title = t(key);
-      });
-      document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
-        const key = el.getAttribute('data-i18n-placeholder');
-        if (key) el.placeholder = t(key);
-      });
-      document.querySelectorAll('[data-i18n-aria-label]').forEach((el) => {
-        const key = el.getAttribute('data-i18n-aria-label');
-        if (key && typeof el.setAttribute === 'function') el.setAttribute('aria-label', t(key));
-      });
-    }
-
-    function updateScopeUiTexts() {
-      const purgeBtn = document.getElementById('purge-btn');
-      const cutoffLabel = document.getElementById('cutoff-scope-label');
-      if (currentScope === 'conversation') {
-        if (purgeBtn) {
-          purgeBtn.innerText = t('purgeConvBtn');
-          purgeBtn.title = t('purgeConvTip');
-        }
-        if (cutoffLabel) cutoffLabel.innerText = t('cutoffConvLabel');
-      } else if (currentScope === 'app') {
-        if (purgeBtn) {
-          purgeBtn.innerText = t('purgeAppBtn');
-          purgeBtn.title = t('purgeAppTip');
-        }
-        if (cutoffLabel) cutoffLabel.innerText = t('cutoffAppLabel');
-      } else {
-        if (purgeBtn) {
-          purgeBtn.innerText = t('purgeLifetimeBtn');
-          purgeBtn.title = t('purgeLifetimeTip');
-        }
-        if (cutoffLabel) cutoffLabel.innerText = t('cutoffLifetimeLabel');
-      }
-
-      const scopeName =
-        currentScope === 'conversation'
-          ? t('scopeConv')
-          : currentScope === 'app'
-            ? t('scopeApp')
-            : t('scopeLifetime');
-      const explainEl = document.getElementById('exempt-scope-explain');
-      if (explainEl) {
-        explainEl.innerHTML = t('scopeExplainHtml', { scope: escapeHtml(scopeName) });
-      } else {
-        const scopeNote = document.getElementById('exempt-scope-note');
-        if (scopeNote) scopeNote.innerText = scopeName;
-      }
-    }
-
-    function isKvCacheStale() {
-      return kvConsecutiveFailures >= 2;
-    }
-
-    function formatKvStaleNotice() {
-      const errText = kvLastError ? String(kvLastError) : 'cache-diag failed';
-      const lastOkStr = kvLastSuccessAt ? new Date(kvLastSuccessAt).toLocaleTimeString() : '';
-      if (currentLang === 'zh') {
-        return lastOkStr
-          ? `缓存数据已过期（连续 ${kvConsecutiveFailures} 次刷新失败：${errText}；上次成功 ${lastOkStr}）`
-          : `缓存数据已过期（连续 ${kvConsecutiveFailures} 次刷新失败：${errText}）`;
-      }
-      return lastOkStr
-        ? `Cache data stale (${kvConsecutiveFailures} consecutive failures: ${errText}; last ok ${lastOkStr})`
-        : `Cache data stale (${kvConsecutiveFailures} consecutive failures: ${errText})`;
-    }
-
-    function renderPopoutRefreshHealth() {
-      const statsStale = Boolean(isPopoutCompanionMode() && consecutiveRefreshFailures >= 2 && cachedDisconnectedErr);
-      const kvStale = Boolean(kvConsecutiveFailures >= 2 && kvLastError);
-      const isStale = statsStale || kvStale;
-      const refreshBtn = document.getElementById('refresh-btn');
-      if (refreshBtn) {
-        setElClass(refreshBtn, 'is-stale', isStale);
-        if (statsStale) {
-          refreshBtn.title = t('errorPrefix', { msg: cachedDisconnectedErr });
-        } else if (kvStale) {
-          refreshBtn.title = formatKvStaleNotice();
-        } else {
-          refreshBtn.title = t('refreshTip');
-        }
-      }
-      if (isPopoutCompanionMode()) {
-        const boxEl = document.getElementById('ctx-overview-box');
-        if (boxEl && !kvStale) {
-          setElClass(boxEl, 'is-stale', statsStale);
-          if (statsStale) {
-            boxEl.title = t('errorPrefix', { msg: cachedDisconnectedErr });
-            if (boxEl.dataset) boxEl.dataset.statsStaleTitle = '1';
-          } else if (boxEl.dataset?.statsStaleTitle === '1') {
-            boxEl.title = '';
-            boxEl.dataset.statsStaleTitle = '0';
-          }
-        }
-      }
-    }
-
-    function renderKvCacheHealth() {
-      const stale = isKvCacheStale();
-      const notice = stale ? formatKvStaleNotice() : '';
-      const cardEl = document.getElementById('kv-cache-card');
-      const boxEl = document.getElementById('ctx-overview-box');
-      const synthEl = document.getElementById('kv-ctx-synth-note');
-      const wmEl = document.getElementById('kv-watermark-badge');
-      if (cardEl) {
-        setElClass(cardEl, 'is-stale', stale);
-        if (cardEl.dataset) {
-          cardEl.dataset.kvStale = stale ? '1' : '0';
-          cardEl.dataset.kvFailures = String(kvConsecutiveFailures);
-        }
-        if (stale) {
-          cardEl.title = notice;
-          if (cardEl.dataset) cardEl.dataset.kvStaleTitle = '1';
-        } else if (cardEl.dataset?.kvStaleTitle === '1') {
-          cardEl.title = '';
-          cardEl.dataset.kvStaleTitle = '0';
-        }
-      }
-      if (boxEl) {
-        setElClass(boxEl, 'is-stale', stale);
-        if (boxEl.dataset) {
-          boxEl.dataset.kvStale = stale ? '1' : '0';
-        }
-      }
-      if (wmEl) {
-        setElClass(wmEl, 'is-stale', stale);
-        if (stale) {
-          if (wmEl.dataset && wmEl.dataset.kvSavedTitle === undefined) {
-            wmEl.dataset.kvSavedTitle = wmEl.title || '';
-          }
-          wmEl.title = notice;
-        } else if (wmEl.dataset && wmEl.dataset.kvSavedTitle !== undefined) {
-          wmEl.title = wmEl.dataset.kvSavedTitle;
-          delete wmEl.dataset.kvSavedTitle;
-        }
-      }
-      if (synthEl) {
-        setElClass(synthEl, 'is-stale', stale);
-        if (stale) {
-          const baseText =
-            synthEl.dataset && synthEl.dataset.kvBaseText !== undefined
-              ? synthEl.dataset.kvBaseText
-              : String(synthEl.textContent || '');
-          if (synthEl.dataset && synthEl.dataset.kvBaseText === undefined) {
-            synthEl.dataset.kvBaseText = baseText;
-          }
-          synthEl.textContent = baseText && baseText !== '--' ? `${baseText} · ${notice}` : notice;
-          synthEl.title = notice;
-        } else if (synthEl.dataset && synthEl.dataset.kvBaseText !== undefined) {
-          synthEl.textContent = synthEl.dataset.kvBaseText;
-          delete synthEl.dataset.kvBaseText;
-          synthEl.title = '';
-        }
-      }
-      renderPopoutRefreshHealth();
-    }
-
-    function renderTelemetryBanner() {
-      renderPopoutRefreshHealth();
-      const bannerEl = document.getElementById('telemetry-banner');
-      const srcEl = document.getElementById('telemetry-source');
-      const updEl = document.getElementById('last-updated-text');
-      if (cachedDisconnectedErr) {
-        if (bannerEl) {
-          setElVisible(bannerEl, true);
-          if (typeof bannerEl.removeAttribute === 'function') bannerEl.removeAttribute('hidden');
-          if (bannerEl.dataset) bannerEl.dataset.disconnected = '1';
-        }
-        if (updEl) updEl.innerText = t('errorPrefix', { msg: cachedDisconnectedErr });
-        if (srcEl) {
-          srcEl.innerHTML = `${escapeHtml(t('showingStatsFor'))} <span class="text-err">${escapeHtml(t('disconnected'))}</span>`;
-        }
-        return;
-      }
-      if (bannerEl) {
-        setElVisible(bannerEl, false);
-        if (typeof bannerEl.setAttribute === 'function') bannerEl.setAttribute('hidden', '');
-        if (bannerEl.dataset) bannerEl.dataset.disconnected = '0';
-      }
-      if (updEl) {
-        updEl.innerText = cachedLastUpdatedDate
-          ? t('updatedAt', { t: cachedLastUpdatedDate.toLocaleTimeString() })
-          : t('updating');
-      }
-      let scopeLabel = t('scopeBannerConv');
-      if (currentScope === 'app') {
-        const bootStr = cachedStats?.appStartTime
-          ? new Date(cachedStats.appStartTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-          : '';
-        scopeLabel = bootStr
-          ? `${t('scopeBannerApp')} (${t('scopeBannerSince', { t: bootStr })})`
-          : t('scopeBannerApp');
-      } else if (currentScope === 'lifetime') {
-        scopeLabel = t('scopeBannerLifetime');
-      } else if (cachedConvId) {
-        scopeLabel = `${t('scopeBannerConv')} (${cachedConvId.slice(0, 8)}...)`;
-      }
-      if (srcEl) {
-        srcEl.innerHTML = `
-          ${escapeHtml(t('showingStatsFor'))} <span class="telemetry-source-val">${escapeHtml(scopeLabel)}</span>
-        `;
-      }
-    }
-
-    function renderHandoffMeta() {
-      const metaEl = document.getElementById('kv-handoff-meta');
-      if (!metaEl || !cachedHandoffData) return;
-      const sizeLabel = formatBytes(Number(cachedHandoffData.bytes || 0));
-      const truncTag = cachedHandoffData.truncated ? ` · ${t('handoffTruncated')}` : '';
-      const sumPart = cachedHandoffData.summary ? ` · ${cachedHandoffData.summary}` : '';
-      metaEl.textContent = `${sizeLabel}${truncTag}${sumPart}`;
-    }
-
-    let userSwitchedLang = false;
-    let autoSyncedInitialZh = false;
-
-    async function syncUiLangToServer(lang) {
-      try {
-        await sendWatchdogAction({ action: 'setUiLang', lang });
-      } catch {}
-    }
-
-    function setLanguage(lang, syncServer = false) {
-      const next = lang === 'zh' ? 'zh' : 'en';
-      currentLang = next;
-      if (syncServer) {
-        userSwitchedLang = true;
-      }
-      try {
-        if (typeof localStorage !== 'undefined' && localStorage) {
-          localStorage.setItem(LANG_STORAGE_KEY, next);
-        }
-      } catch {}
-      applyLanguageUi();
-      if (syncServer) {
-        syncUiLangToServer(next);
-      }
-    }
-
-
-    function applyLanguageUi() {
-      updateLangButtons();
-      applyStaticTranslations();
-      updateThemeButton();
-      renderPopoutControls();
-      renderAutoFollowChip(cachedWatchdog);
-      updateSectionJumpTooltips();
-      updateActiveBadge(isProtectionPaused);
-      updateScopeUiTexts();
-      updateHandoffButtonStyle(cachedCompactAdvice);
-      renderHandoffGreetingControls();
-      renderTelemetryBanner();
-      renderKvCacheHealth();
-      if (cachedRemoteNotify) {
-        renderRemoteNotifyPanel(cachedRemoteNotify, { forceLabelsOnly: true });
-      } else {
-        updateFeaturePill('rn-enable-btn', t('rnEnableLabel'), remoteNotifyDraftEnabled);
-      }
-      if (cachedQuotaState) {
-        renderQuotaUi(cachedQuotaState);
-      }
-      if (cachedStats) {
-        updateCutoffDropdown(cachedStats);
-        updateExemptionsList(cachedStats);
-        updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), cachedStats.cliFilterEnabled !== false);
-        updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), cachedStats.readDedupEnabled !== false);
-        renderCoreSettingsOverrides(cachedStats);
-        renderStorageHealth(cachedDoctor?.storageHealth || cachedStats.storageHealth);
-        renderGhostEfficiency(cachedStats.ghost);
-        if (cachedStats.sandboxCapBytes) {
-          const capEl = document.getElementById('sandbox-cap');
-          if (capEl) capEl.innerText = t('capFormat', { size: formatBytes(cachedStats.sandboxCapBytes) });
-        }
-        const totalRaw = Number(cachedStats.totalRawBytes || 0);
-        const totalRet = Number(cachedStats.totalReturnedBytes || 0);
-        const keptOut = Number(cachedStats.keptOutBytes !== undefined ? cachedStats.keptOutBytes : Math.max(0, totalRaw - totalRet));
-        const rawRate = totalRaw > 0 ? ((keptOut / totalRaw) * 100) : Number(cachedStats.savingsPercent || 0);
-        const rateStr = rawRate.toFixed(1) + '%';
-        const sources = Number(cachedStats.sourcesCount || 0);
-        const srcCntEl = document.getElementById('sources-count');
-        if (srcCntEl) srcCntEl.innerText = sources === 1 ? t('inSourcesOne') : t('inSourcesMany', { n: sources });
-        const badgeEl = document.getElementById('comparison-badge');
-        if (badgeEl) badgeEl.innerText = t('pctSaved', { rate: totalRaw > 0 || rawRate > 0 ? rateStr : '0.0%' });
-      } else {
-        const cutoffSelect = document.getElementById('cutoff-select');
-        if (cutoffSelect && Array.isArray(cutoffSelect.options)) {
-          for (const opt of cutoffSelect.options) {
-            if (opt.value === '46080') opt.textContent = t('cutoffHostCap');
-            else if (opt.value === '0') opt.textContent = t('cutoffNone');
-            else if (opt.dataset && opt.dataset.customCutoff === '1') {
-              opt.textContent = t('cutoffCustomFmt', { size: formatBytes(Number(opt.value)) });
-            }
-          }
-        }
-        const rawCutoffVal = cutoffSelect && cutoffSelect.value !== undefined && cutoffSelect.value !== ''
-          ? Number(cutoffSelect.value)
-          : 46080;
-        renderGateReadCutoff(Number.isFinite(rawCutoffVal) ? rawCutoffVal : 46080, cachedCutoffMeta);
-        if (cachedGhost) {
-          renderGhostEfficiency(cachedGhost);
-        }
-        const cliBtn = document.getElementById('toggle-cli-filter-btn');
-        const dedupBtn = document.getElementById('toggle-read-dedup-btn');
-        updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), cliBtn?.dataset?.enabled !== '0');
-        updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), dedupBtn?.dataset?.enabled !== '0');
-      }
-      if (cachedDoctor) {
-        const docEl = document.getElementById('doctor-status');
-        if (docEl && cachedDoctor.status) {
-          docEl.innerText = cachedDoctor.status === 'HEALTHY' ? t('statusHealthy') : cachedDoctor.status;
-        }
-      } else {
-        const docEl = document.getElementById('doctor-status');
-        if (docEl && (docEl.innerText === 'HEALTHY' || docEl.innerText === '健康')) {
-          docEl.innerText = t('statusHealthy');
-        }
-      }
-      if (cachedResume) {
-        renderRecentSourcesAndEvents(cachedResume);
-      }
-      if (cachedSafetyAudit) {
-        renderSafetyAuditCard(cachedSafetyAudit);
-      }
-      if (cachedKv) {
-        renderKvCacheCard(cachedKv);
-      } else {
-        renderSynthesizedContextSummary();
-        renderPanelGuidance();
-        if (kvTtlState) {
-          renderLocalTtlCountdown();
-        }
-      }
-      if (cachedWatchdog) {
-        renderWatchdogCard(cachedWatchdog, { preserveEpoch: true });
-        if (
-          !shouldAcceptKeepalivePayload(cachedWatchdog.ttlKeepalive) &&
-          !shouldAcceptKeepalivePayload(cachedKv?.ttlKeepalive)
-        ) {
-          renderKeepaliveControls(window.sidecar && !getActiveConversationId() ? unboundKeepaliveState : null);
-        }
-      } else {
-        const wdEnableBtn = document.getElementById('wd-enable-btn');
-        const wdNotifyBtn = document.getElementById('wd-notify-btn');
-        const kvTtlNotifyBtn = document.getElementById('kv-ttl-notify-btn');
-        updateFeaturePill('wd-enable-btn', t('wdEnableLabel'), wdEnableBtn?.dataset?.enabled !== '0');
-        updateFeaturePill('wd-notify-btn', t('wdNotifyLabel'), wdNotifyBtn?.dataset?.enabled === '1');
-        updateFeaturePill('kv-ttl-notify-btn', t('kvTtlNotifyLabel'), kvTtlNotifyBtn?.dataset?.enabled === '1');
-        renderGlobalKeepaliveControls(
-          cachedGlobalKeepalive.globalMaxCount,
-          cachedGlobalKeepalive.fallbackMaxCount,
-          cachedGlobalKeepalive.globalIntervalSec
-        );
-        renderKeepaliveMinContextControls(cachedGlobalKeepalive.minContextPct);
-        renderKeepaliveControls(null);
-        const sevBadge = document.getElementById('wd-severity-badge');
-        const phaseBadge = document.getElementById('wd-phase-badge');
-        const statusHint = document.getElementById('wd-status-hint');
-        if (sevBadge) {
-          sevBadge.className = 'meta-tag is-ok';
-          sevBadge.textContent = t('wdSevIdle');
-        }
-        if (phaseBadge) phaseBadge.classList.add('hidden');
-        if (statusHint) {
-          statusHint.textContent = t('wdHintIdle');
-          statusHint.classList.remove('hidden');
-        }
-        renderSessionSwitcher(null);
-      }
-      if (handoffDrawerOpen && handoffDrawerTargetedAlert && handoffDrawerTargetedEnded && !cachedHandoffData) {
-        renderTargetedHandoffAlertEndedUi();
-      } else {
-        if (cachedHandoffData) {
-          renderHandoffMeta();
-        }
-        renderHandoffWarmthHint();
-        updateHandoffActionButtons();
-        const previewEl = document.getElementById('kv-handoff-preview');
-        if (previewEl && lastHandoffMarkdown) {
-          previewEl.textContent = lastHandoffMarkdown;
-        }
-      }
-      if (cachedStats && cachedStats.starPrompt) {
-        renderStarMilestoneBanner(cachedStats.starPrompt);
-      }
-      updateAutoUpdateInstallBtn();
-      renderVersionUpdateUi();
-      renderUpdateSourceUi();
-    }
-
-    function renderStarMilestoneBanner(sp) {
-      const banner = document.getElementById('star-milestone-banner');
-      if (!banner) return;
-      if (!sp || typeof sp !== 'object') {
-        if (starCopyHideTimer === null) banner.classList.add('hidden');
-        return;
-      }
-      cachedStarPrompt = sp;
-      if (sp.state && sp.state !== 'pending') {
-        starPromptResolvedLocally = true;
-      }
-      if (starPromptResolvedLocally || !sp.shouldShow || sp.state !== 'pending') {
-        if (starCopyHideTimer === null) banner.classList.add('hidden');
-        return;
-      }
-      const msgEl = document.getElementById('star-banner-msg');
-      if (msgEl) {
-        const savedBytes = Number(sp.lifetimeSavedBytes || sp.milestoneSavedBytes || 0);
-        msgEl.textContent =
-          savedBytes > 0
-            ? t('starBannerMsgSavings', { savedText: formatBytes(savedBytes) })
-            : t('starBannerMsgAudit');
-      }
-      banner.classList.remove('hidden');
-    }
-
-    async function persistStarPromptState(state) {
-      try {
-        const res = await apiFetch('/api/star-prompt', {
-          method: 'POST',
-          body: JSON.stringify({ state })
-        });
-        if (res && res.ok) {
-          const data = await res.json();
-          if (data && data.starPrompt) {
-            cachedStarPrompt = data.starPrompt;
-            if (cachedStats) cachedStats.starPrompt = data.starPrompt;
-          }
-        }
-      } catch {}
-    }
-
-    function hideStarBannerNow() {
-      const banner = document.getElementById('star-milestone-banner');
-      if (banner) banner.classList.add('hidden');
-    }
-
-    function handleHeaderStarClick() {
-      if (cachedStarPrompt && cachedStarPrompt.state === 'pending' && !starPromptResolvedLocally) {
-        starPromptResolvedLocally = true;
-        if (starCopyHideTimer !== null) {
-          clearTimeout(starCopyHideTimer);
-          starCopyHideTimer = null;
-        }
-        hideStarBannerNow();
-        persistStarPromptState('clicked');
-      }
-    }
-
-    function handleStarBannerOpen() {
-      starPromptResolvedLocally = true;
-      if (starCopyHideTimer !== null) {
-        clearTimeout(starCopyHideTimer);
-        starCopyHideTimer = null;
-      }
-      hideStarBannerNow();
-      persistStarPromptState('clicked');
-    }
-
-    function handleStarBannerDismiss() {
-      starPromptResolvedLocally = true;
-      if (starCopyHideTimer !== null) {
-        clearTimeout(starCopyHideTimer);
-        starCopyHideTimer = null;
-      }
-      hideStarBannerNow();
-      persistStarPromptState('dismissed');
-    }
-
-    async function handleStarBannerCopyCli() {
-      starPromptResolvedLocally = true;
-      let copied = false;
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        try {
-          await navigator.clipboard.writeText(GH_STAR_CLI_CMD);
-          copied = true;
-        } catch {}
-      }
-      if (!copied && typeof document.createElement === 'function' && document.body) {
-        const ta = document.createElement('textarea');
-        ta.value = GH_STAR_CLI_CMD;
-        ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed';
-        ta.style.top = '-9999px';
-        ta.style.left = '-9999px';
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        try {
-          copied = Boolean(document.execCommand('copy'));
-        } catch {
-          copied = false;
-        } finally {
-          document.body.removeChild(ta);
-        }
-      }
-      persistStarPromptState('copied_cli');
-      const fb = document.getElementById('star-banner-feedback');
-      if (fb) {
-        fb.textContent = copied
-          ? t('starBannerCopiedNotice')
-          : t('starBannerCopyFailedNotice', { cmd: GH_STAR_CLI_CMD });
-        fb.classList.remove('hidden');
-      }
-      if (starCopyHideTimer !== null) clearTimeout(starCopyHideTimer);
-      starCopyHideTimer = setTimeout(() => {
-        starCopyHideTimer = null;
-        if (fb) fb.classList.add('hidden');
-        hideStarBannerNow();
-      }, 2500);
-    }
-
-    function updateActiveBadge(isPaused) {
-      isProtectionPaused = Boolean(isPaused);
-      const btn = document.getElementById('toggle-active-btn');
-      const dot = document.getElementById('active-dot');
-      const text = document.getElementById('active-text');
-      if (!btn || !dot || !text) return;
-
-      if (isProtectionPaused) {
-        btn.className = 'status-btn is-paused';
-        btn.title = t('pausedTip');
-        dot.className = 'status-dot is-paused';
-        text.innerText = t('pausedText');
-      } else {
-        btn.className = 'status-btn is-active';
-        btn.title = t('activeTip');
-        dot.className = 'status-dot is-active';
-        text.innerText = t('activeText');
-      }
-    }
-
-    let activeToggleSeq = 0;
-
-    async function toggleActiveState() {
-      const mySeq = ++activeToggleSeq;
-      const reqHostEpoch = hostSwitchEpoch;
-      ++refreshSeq;
-      const mutScope = currentScope;
-      const prevPaused = isProtectionPaused;
-      const nextPaused = !prevPaused;
-      updateActiveBadge(nextPaused);
-      try {
-        const convId = getActiveConversationId();
-
-        const res = await apiFetch('/api/toggle-active', {
-          method: 'POST',
-          body: JSON.stringify({ scope: mutScope, conversationId: convId, paused: nextPaused })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        if (mySeq !== activeToggleSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        if (currentScope === mutScope && data && data.isPaused !== undefined) {
-          updateActiveBadge(data.isPaused);
-        }
-      } catch (e) {
-        console.error('Failed to toggle active state', e);
-        if (mySeq === activeToggleSeq && hostSwitchEpoch === reqHostEpoch && currentScope === mutScope) {
-          updateActiveBadge(prevPaused);
-        }
-      }
-    }
-
-    function applyScopeSelection(scope) {
-      currentScope = scope;
-      const convBtn = document.getElementById('scope-conv-btn');
-      const appBtn = document.getElementById('scope-app-btn');
-      const lifetimeBtn = document.getElementById('scope-lifetime-btn');
-
-      if (convBtn) convBtn.className = scope === 'conversation' ? 'seg-btn is-active' : 'seg-btn';
-      if (appBtn) appBtn.className = scope === 'app' ? 'seg-btn is-active' : 'seg-btn';
-      if (lifetimeBtn) lifetimeBtn.className = scope === 'lifetime' ? 'seg-btn is-active' : 'seg-btn';
-
-      updateScopeUiTexts();
-
-      if (cachedQuotaState) {
-        renderQuotaUi(cachedQuotaState);
-      }
-      if (cachedStats) {
-        updateCutoffDropdown(cachedStats);
-        updateExemptionsList(cachedStats);
-      }
-    }
-
-    function setScope(scope) {
-      applyScopeSelection(scope);
-
-      ++watchdogActionSeq;
-      ++searchRequestSeq;
-      lastObservedWatchdogIncidentKey = '';
-      resetManualWarmState();
-      resetHandoffDrawerTargetMode();
-      clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: handoffDrawerOpen });
-      resetPanelGuidanceState();
-      updateWatchdogIncidentButtons();
-      renderSessionSwitcher(cachedWatchdog);
-      renderManualWarmControls();
-
-      refreshData(true);
-    }
-
-    function calculateMaxLineRange(bytes) {
-      const b = Number(bytes || 0);
-      if (b <= 0) return 0;
-      return Math.min(800, Math.max(50, Math.round(b / 40)));
-    }
-
-    function formatBytes(bytes) {
-      const b = Number(bytes || 0);
-      if (b <= 0) return "0 B";
-      if (b < 1024) return b + " B";
-      if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
-      return (b / (1024 * 1024)).toFixed(2) + " MB";
-    }
-
-    function escapeHtml(val) {
-      return String(val ?? "")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
-    }
-
-    function getCsrfToken() {
-      return document.querySelector('meta[name="agy-dart-token"]')?.getAttribute('content') || '';
-    }
-
-    async function apiFetch(path, options = {}) {
-      const params = new URLSearchParams(window.location.search);
-      const token = params.get('token');
-      const csrfToken = getCsrfToken();
-
-      const finalUrl = path;
-
-      const headers = new Headers(options.headers || {});
-      if (token && !headers.has('X-Sidecar-Token')) {
-        headers.set('X-Sidecar-Token', token);
-      }
-      if (csrfToken && !headers.has('X-Agy-Dart-Token')) {
-        headers.set('X-Agy-Dart-Token', csrfToken);
-      }
-      const method = (options.method || 'GET').toUpperCase();
-      let body = options.body;
-      if (method === 'POST') {
-        if (!headers.has('Content-Type')) {
-          headers.set('Content-Type', 'application/json');
-        }
-        if (body === undefined) {
-          body = '{}';
-        }
-      }
-
-      const fetchOpts = { ...options, method, headers };
-      if (body !== undefined) fetchOpts.body = body;
-
-      if (window.sidecar && typeof window.sidecar.fetch === 'function') {
-        return window.sidecar.fetch(finalUrl, fetchOpts);
-      }
-      return fetch(finalUrl, fetchOpts);
-    }
-
-    function renderGateReadCutoff(activeCutoff, s) {
-      const gateReadCutoff = document.getElementById('gate-read-cutoff');
-      if (!gateReadCutoff) return;
-      const guardMode = (s && s.readGuardMode) || 'soft';
-      if (activeCutoff === 0 || guardMode === 'off') {
-        gateReadCutoff.innerText = t('gateReadDisabled');
-      } else {
-        const fmtTier = (b) => {
-          const n = Number(b || 0);
-          if (n <= 0) return t('tierOff');
-          return n % 1024 === 0 ? `${n / 1024} KB` : formatBytes(n);
-        };
-        const maxLines = calculateMaxLineRange(activeCutoff);
-        const noiseStr = fmtTier(s && s.noiseMaxReadBytes !== undefined ? s.noiseMaxReadBytes : 16384);
-        const reviewStr = fmtTier(s && s.reviewMaxReadBytes !== undefined ? s.reviewMaxReadBytes : 131072);
-        const key = guardMode === 'strict' ? 'gateReadStrict' : 'gateReadEnabled';
-        gateReadCutoff.innerText = t(key, { size: formatBytes(activeCutoff), lines: maxLines, noise: noiseStr, review: reviewStr });
-      }
-    }
-
-    function updateCutoffDropdown(s) {
-      if (s && typeof s === 'object') cachedCutoffMeta = s;
-      const cutoffSelect = document.getElementById('cutoff-select');
-      const DEFAULT_CUTOFF_VAL = 46080;
-      let activeCutoff = DEFAULT_CUTOFF_VAL;
-      if (currentScope === 'lifetime') {
-        activeCutoff = s.globalCutoffBytes !== undefined && s.globalCutoffBytes !== null ? s.globalCutoffBytes : DEFAULT_CUTOFF_VAL;
-      } else if (currentScope === 'app') {
-        activeCutoff = s.appCutoffBytes !== undefined && s.appCutoffBytes !== null ? s.appCutoffBytes : (s.globalCutoffBytes ?? DEFAULT_CUTOFF_VAL);
-      } else {
-        activeCutoff = s.conversationCutoffBytes !== undefined && s.conversationCutoffBytes !== null ? s.conversationCutoffBytes : (s.cutoffBytes ?? DEFAULT_CUTOFF_VAL);
-      }
-
-      if (!cutoffSelect) {
-        renderGateReadCutoff(activeCutoff, s);
-        renderCutoffOverrideBadge(activeCutoff, s);
-        return;
-      }
-
-      const targetVal = String(activeCutoff);
-      let matched = false;
-      const existingCustom = typeof cutoffSelect.querySelector === 'function'
-        ? cutoffSelect.querySelector('option[data-custom-cutoff="1"]')
-        : null;
-      const cutoffOptions = cutoffSelect.options ? Array.from(cutoffSelect.options) : [];
-      for (const opt of cutoffOptions) {
-        if (opt.value === '46080') opt.textContent = t('cutoffHostCap');
-        else if (opt.value === '0') opt.textContent = t('cutoffNone');
-      }
-      for (const opt of cutoffOptions) {
-        if (opt.value === targetVal && !(opt.dataset && opt.dataset.customCutoff === '1')) {
-          cutoffSelect.value = targetVal;
-          matched = true;
-          break;
-        }
-      }
-      if (matched) {
-        if (existingCustom && typeof cutoffSelect.removeChild === 'function') {
-          try { cutoffSelect.removeChild(existingCustom); } catch {}
-        }
-      } else if (targetVal === '0') {
-        cutoffSelect.value = '0';
-      } else if (typeof document.createElement === 'function' && typeof cutoffSelect.appendChild === 'function') {
-        const customOpt = existingCustom || document.createElement('option');
-        customOpt.value = targetVal;
-        customOpt.textContent = t('cutoffCustomFmt', { size: formatBytes(activeCutoff) });
-        if (typeof customOpt.setAttribute === 'function') customOpt.setAttribute('data-custom-cutoff', '1');
-        if (customOpt.dataset) customOpt.dataset.customCutoff = '1';
-        if (!existingCustom) {
-          cutoffSelect.appendChild(customOpt);
-          if (Array.isArray(cutoffSelect.options) && !cutoffSelect.options.includes(customOpt)) {
-            cutoffSelect.options.push(customOpt);
-          }
-        }
-        cutoffSelect.value = targetVal;
-      } else {
-        cutoffSelect.value = targetVal;
-      }
-      if (cutoffSelect.dataset) cutoffSelect.dataset.lastConfirmedCutoff = cutoffSelect.value;
-
-      renderGateReadCutoff(activeCutoff, s);
-      renderCutoffOverrideBadge(activeCutoff, s);
-    }
-
-    function renderCutoffOverrideBadge(activeCutoff, s) {
-      const badge = document.getElementById('cutoff-override-badge');
-      if (!badge) return;
-      const meta = s && typeof s === 'object' ? s : {};
-      const scopeSource =
-        currentScope === 'lifetime'
-          ? (meta.globalCutoffSource || meta.cutoffSource || '')
-          : currentScope === 'app'
-            ? (meta.appCutoffSource || meta.cutoffSource || '')
-            : (meta.conversationCutoffSource || meta.cutoffSource || '');
-      const overrideSource =
-        scopeSource === 'env' || scopeSource === 'config'
-          ? scopeSource
-          : currentScope === 'lifetime' && (meta.cutoffOverriddenBy === 'env' || meta.cutoffOverriddenBy === 'config')
-            ? meta.cutoffOverriddenBy
-            : null;
-      if (!overrideSource) {
-        badge.textContent = '';
-        badge.title = '';
-        if (badge.dataset) delete badge.dataset.overrideSource;
-        badge.classList?.add('hidden');
-        return;
-      }
-      const srcLabel = overrideSource === 'env' ? t('cutoffSourceEnv') : t('cutoffSourceConfig');
-      const fmtCutoff = (b) => (Number(b) === 0 ? t('cutoffNone') : formatBytes(Number(b)));
-      const effText = fmtCutoff(activeCutoff);
-      badge.textContent = t('cutoffOverrideBadge', { source: srcLabel });
-      if (
-        currentScope === 'lifetime' &&
-        meta.savedGlobalCutoffBytes !== null &&
-        meta.savedGlobalCutoffBytes !== undefined
-      ) {
-        badge.title = t('cutoffOverrideTip', {
-          source: srcLabel,
-          effective: effText,
-          saved: fmtCutoff(meta.savedGlobalCutoffBytes)
-        });
-      } else {
-        badge.title = t('cutoffOverrideTipNoSaved', {
-          source: srcLabel,
-          effective: effText
-        });
-      }
-      if (badge.dataset) badge.dataset.overrideSource = overrideSource;
-      badge.classList?.remove('hidden');
-    }
-
-    function renderCoreSettingsOverrides(s) {
-      const info = s && s.settingsInfo && typeof s.settingsInfo === 'object' ? s.settingsInfo : null;
-      const applyBadge = (elId, item, fmtVal) => {
-        const badge = document.getElementById(elId);
-        if (!badge) return;
-        const overrideSource = item && (item.overriddenBy === 'env' || item.overriddenBy === 'config')
-          ? item.overriddenBy
-          : null;
-        if (!overrideSource) {
-          badge.textContent = '';
-          badge.title = '';
-          if (badge.dataset) delete badge.dataset.overrideSource;
-          badge.classList?.add('hidden');
-          return;
-        }
-        const srcLabel = overrideSource === 'env' ? t('cutoffSourceEnv') : t('cutoffSourceConfig');
-        const effVal = fmtVal(item.effective, item);
-        const savedRaw = item.saved !== undefined ? item.saved : item.savedMaxCount;
-        const savedVal = savedRaw === null || savedRaw === undefined ? '--' : fmtVal(savedRaw, item);
-        badge.textContent = t('settingOverrideBadge', { source: srcLabel });
-        badge.title = t('settingOverrideTip', {
-          source: srcLabel,
-          effective: effVal,
-          saved: savedVal
-        });
-        if (badge.dataset) badge.dataset.overrideSource = overrideSource;
-        badge.classList?.remove('hidden');
-      };
-      const fmtBool = (v) => (v ? t('stateOn') : t('stateOff'));
-      const fmtKa = (v, item) => {
-        const count = typeof v === 'number' ? v : Number(item?.effectiveMaxCount || 0);
-        return count > 0 ? `×${count}` : t('stateOff');
-      };
-      applyBadge('cli-filter-override-badge', info?.cliFilter, fmtBool);
-      applyBadge('read-dedup-override-badge', info?.readDedup, fmtBool);
-      applyBadge('wd-override-badge', info?.watchdog, fmtBool);
-      applyBadge('ka-override-badge', info?.ttlKeepalive, fmtKa);
-    }
-
-    function renderStorageHealth(storageHealth) {
-      const subEl = document.getElementById('db-reclaimable-sub');
-      const compactBtn = document.getElementById('vacuum-only-btn');
-      const reclaimBytes = Number(storageHealth?.reclaimableBytes || 0);
-      const reclaimPct = Number(storageHealth?.reclaimablePct || 0);
-      const showFragmentation = reclaimBytes > 0 && (reclaimBytes >= 65536 || reclaimPct >= 10);
-      if (subEl) {
-        if (showFragmentation) {
-          subEl.textContent = t('storageReclaimableFmt', {
-            size: formatBytes(reclaimBytes),
-            pct: Math.round(reclaimPct)
-          });
-          subEl.classList?.remove('hidden');
-        } else {
-          subEl.textContent = '';
-          subEl.classList?.add('hidden');
-        }
-      }
-      if (compactBtn) {
-        if (showFragmentation) compactBtn.classList?.remove('hidden');
-        else compactBtn.classList?.add('hidden');
-      }
-    }
-
-    let cutoffMutationSeq = 0;
-    const CUTOFF_STATS_FIELDS = [
-      'cutoffBytes',
-      'globalCutoffBytes',
-      'appCutoffBytes',
-      'conversationCutoffBytes',
-      'hasAppCutoffOverride',
-      'hasConversationCutoffOverride',
-      'cutoffSource',
-      'globalCutoffSource',
-      'appCutoffSource',
-      'conversationCutoffSource',
-      'savedGlobalCutoffBytes',
-      'cutoffOverriddenBy'
-    ];
-
-    async function changeCutoff(newVal) {
-      const myCutoffSeq = ++cutoffMutationSeq;
-      const reqHostEpoch = hostSwitchEpoch;
-      ++refreshSeq;
-      const mutScope = currentScope;
-      const cutoffSelect = document.getElementById('cutoff-select');
-      const prevSelectVal = cutoffSelect ? (cutoffSelect.dataset?.lastConfirmedCutoff ?? '46080') : null;
-      const prevCutoffFields = cachedStats
-        ? CUTOFF_STATS_FIELDS.map((k) => [k, Object.prototype.hasOwnProperty.call(cachedStats, k), cachedStats[k]])
-        : null;
-      try {
-        const convId = getActiveConversationId();
-        const cutoffBytes = newVal === '0' || newVal === 0 ? 0 : parseInt(newVal, 10);
-
-        if (cutoffSelect) cutoffSelect.value = String(cutoffBytes);
-        renderGateReadCutoff(cutoffBytes, cachedStats);
-        if (cachedStats) {
-          if (mutScope === 'lifetime') {
-            cachedStats.globalCutoffBytes = cutoffBytes;
-            cachedStats.appCutoffBytes = cutoffBytes;
-            if (!cachedStats.hasConversationCutoffOverride) {
-              cachedStats.conversationCutoffBytes = cutoffBytes;
-              cachedStats.cutoffBytes = cutoffBytes;
-            }
-          } else if (mutScope === 'app') {
-            cachedStats.appCutoffBytes = cutoffBytes;
-            cachedStats.hasAppCutoffOverride = true;
-          } else {
-            cachedStats.conversationCutoffBytes = cutoffBytes;
-            cachedStats.cutoffBytes = cutoffBytes;
-            cachedStats.hasConversationCutoffOverride = true;
-          }
-        }
-
-        const res = await apiFetch('/api/cutoff', {
-          method: 'POST',
-          body: JSON.stringify({ cutoff: cutoffBytes, scope: mutScope, conversationId: convId })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const respData = await res.json().catch(() => null);
-        if (myCutoffSeq !== cutoffMutationSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        if (respData && cachedStats) {
-          if (respData.globalCutoffBytes !== undefined) cachedStats.globalCutoffBytes = respData.globalCutoffBytes;
-          if (respData.appCutoffBytes !== undefined) cachedStats.appCutoffBytes = respData.appCutoffBytes;
-          if (respData.conversationCutoffBytes !== undefined) cachedStats.conversationCutoffBytes = respData.conversationCutoffBytes;
-          if (respData.globalCutoffSource !== undefined) cachedStats.globalCutoffSource = respData.globalCutoffSource;
-          if (respData.appCutoffSource !== undefined) cachedStats.appCutoffSource = respData.appCutoffSource;
-          if (respData.conversationCutoffSource !== undefined) cachedStats.conversationCutoffSource = respData.conversationCutoffSource;
-          if (respData.savedGlobalCutoffBytes !== undefined) cachedStats.savedGlobalCutoffBytes = respData.savedGlobalCutoffBytes;
-          if (respData.effectiveSource !== undefined) cachedStats.cutoffSource = respData.effectiveSource;
-          cachedStats.cutoffOverriddenBy = respData.overriddenBy ?? null;
-          if (respData.effectiveCutoffBytes !== undefined && mutScope === currentScope) {
-            cachedStats.cutoffBytes = respData.effectiveCutoffBytes;
-          }
-        }
-        if (currentScope === mutScope && respData && (respData.overriddenBy || cachedStats)) {
-          if (cachedStats) {
-            updateCutoffDropdown(cachedStats);
-          } else if (respData.effectiveCutoffBytes !== undefined) {
-            updateCutoffDropdown({
-              cutoffBytes: respData.effectiveCutoffBytes,
-              globalCutoffBytes: respData.globalCutoffBytes ?? respData.effectiveCutoffBytes,
-              appCutoffBytes: respData.appCutoffBytes ?? respData.effectiveCutoffBytes,
-              conversationCutoffBytes: respData.conversationCutoffBytes ?? respData.effectiveCutoffBytes,
-              cutoffSource: respData.effectiveSource,
-              globalCutoffSource: respData.globalCutoffSource ?? respData.effectiveSource,
-              appCutoffSource: respData.appCutoffSource,
-              conversationCutoffSource: respData.conversationCutoffSource,
-              savedGlobalCutoffBytes: respData.savedGlobalCutoffBytes ?? respData.savedCutoffBytes,
-              cutoffOverriddenBy: respData.overriddenBy ?? null
-            });
-          }
-        }
-        if (currentScope === mutScope && cutoffSelect && cutoffSelect.dataset) cutoffSelect.dataset.lastConfirmedCutoff = cutoffSelect.value;
-        refreshData(true);
-      } catch (err) {
-        console.error("Failed to update cutoff:", err);
-        if (myCutoffSeq !== cutoffMutationSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        if (cachedStats && prevCutoffFields) {
-          for (const [k, existed, val] of prevCutoffFields) {
-            if (existed) cachedStats[k] = val;
-            else delete cachedStats[k];
-          }
-        }
-        if (currentScope === mutScope) {
-          if (cachedStats) {
-            updateCutoffDropdown(cachedStats);
-          } else if (cutoffSelect && prevSelectVal !== null) {
-            cutoffSelect.value = prevSelectVal;
-            const restoredBytes = prevSelectVal === '0' ? 0 : (parseInt(prevSelectVal, 10) || 46080);
-            updateCutoffDropdown({ cutoffBytes: restoredBytes, appCutoffBytes: restoredBytes, globalCutoffBytes: restoredBytes, conversationCutoffBytes: restoredBytes });
-          }
-        }
-      }
-    }
-
-    const DEFAULT_CATEGORIES_META = [
-      { id: 'images', name: 'Images', extensions: ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico', '.tiff', '.psd'] },
-      { id: 'documents', name: 'Documents', extensions: ['.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.odt', '.rtf'] },
-      { id: 'code', name: 'Source Code', extensions: ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.rs', '.go', '.java', '.c', '.cpp', '.h', '.cs', '.html', '.css', '.yaml', '.yml', '.sh', '.ps1'] },
-      { id: 'models3d', name: '3D Models', extensions: ['.blend', '.fbx', '.obj', '.gltf', '.glb', '.stl', '.dae', '.3ds', '.step', '.iges'] },
-      { id: 'music', name: 'Music', extensions: ['.mp3', '.wav', '.ogg', '.flac', '.aac', '.m4a', '.wma', '.midi'] },
-      { id: 'video', name: 'Video', extensions: ['.mp4', '.mov', '.avi', '.mkv', '.webm', '.flv', '.wmv', '.m4v'] },
-      { id: 'archives', name: 'Archives', extensions: ['.zip', '.tar', '.gz', '.7z', '.rar', '.wasm'] }
-    ];
-
-    const DEFAULT_ACTIVE_CATEGORIES = ['images', 'documents', 'models3d', 'music', 'video', 'archives'];
-
-    function getActiveCategories(s) {
-      if (!s) return [...DEFAULT_ACTIVE_CATEGORIES];
-      let list = null;
-      if (currentScope === 'lifetime') {
-        list = s.globalExemptCategories;
-      } else if (currentScope === 'app') {
-        list = s.appExemptCategories || s.globalExemptCategories;
-      } else {
-        list = s.conversationExemptCategories || s.exemptCategories;
-      }
-      return Array.isArray(list) ? list : [...DEFAULT_ACTIVE_CATEGORIES];
-    }
-
-    function setActiveCategories(s, cats, scope = currentScope) {
-      if (!s) return;
-      if (scope === currentScope) s.exemptCategories = cats;
-      if (scope === 'lifetime') {
-        s.globalExemptCategories = cats;
-      } else if (scope === 'app') {
-        s.appExemptCategories = cats;
-      } else {
-        s.conversationExemptCategories = cats;
-      }
-    }
-
-    function updateExemptionsList(s) {
-      const categoriesContainer = document.getElementById('category-toggles');
-      const catSummary = document.getElementById('category-summary');
-      const categoriesList = s && s.fileCategories && s.fileCategories.length ? s.fileCategories : DEFAULT_CATEGORIES_META;
-      const activeCats = getActiveCategories(s);
-
-      if (categoriesContainer) {
-        categoriesContainer.innerHTML = categoriesList.map(cat => {
-          const isActive = activeCats.includes(cat.id);
-          const extCount = cat.extensions ? cat.extensions.length : 0;
-          const extSample = cat.extensions ? cat.extensions.slice(0, 6).join(', ') + (cat.extensions.length > 6 ? ', ...' : '') : '';
-          const localizedName = tCat(cat.id, cat.name);
-          const tooltip = escapeHtml(t('catTip', {
-            name: localizedName,
-            count: extCount,
-            sample: extSample,
-            action: isActive ? t('actionDisable') : t('actionEnable')
-          }));
-          const safeId = escapeHtml(cat.id);
-          const safeName = escapeHtml(localizedName);
-
-          return `
-            <button data-cat="${safeId}" onclick="toggleCategory(this.dataset.cat)"
-                    class="toggle-chip ${isActive ? 'is-on' : ''}"
-                    title="${tooltip}">
-              <span class="toggle-chip-dot"></span>
-              <span>${safeName}</span>
-            </button>
-          `;
-        }).join('');
-      }
-
-      if (catSummary) {
-        catSummary.innerText = t('catSummary', { active: activeCats.length, total: categoriesList.length });
-      }
-
-      const tagsContainer = document.getElementById('exempt-tags');
-      const customCount = document.getElementById('custom-count');
-      let customList = [];
-      if (s) {
-        if (currentScope === 'lifetime') {
-          customList = s.globalCustomExtensions || [];
-        } else if (currentScope === 'app') {
-          customList = s.appCustomExtensions || s.globalCustomExtensions || [];
-        } else {
-          customList = s.conversationCustomExtensions || s.customExtensions || [];
-        }
-      }
-
-      if (tagsContainer) {
-        if (customList && customList.length > 0) {
-          tagsContainer.innerHTML = customList.map(ext => {
-            const safeExt = escapeHtml(ext);
-            return `
-            <span class="ext-chip">
-              <span>${safeExt}</span>
-              <button data-ext="${safeExt}" onclick="removeExemption(this.dataset.ext)" class="ext-remove" title="${escapeHtml(t('removeCustomTip'))}">×</button>
-            </span>
-          `;
-          }).join('');
-        } else {
-          tagsContainer.innerHTML = `<span class="muted-note">${escapeHtml(t('noCustomExt'))}</span>`;
-        }
-      }
-
-      if (customCount) {
-        customCount.innerText = t('customCount', { n: customList.length });
-      }
-    }
-
-    let exemptMutationSeq = 0;
-
-    async function toggleCategory(categoryId) {
-      const mySeq = ++exemptMutationSeq;
-      const reqHostEpoch = hostSwitchEpoch;
-      ++refreshSeq;
-      const mutScope = currentScope;
-      if (!cachedStats) cachedStats = {};
-      const activeCats = getActiveCategories(cachedStats);
-      const isCurrentlyActive = activeCats.includes(categoryId);
-      const nextEnabled = !isCurrentlyActive;
-      const nextActive = isCurrentlyActive
-        ? activeCats.filter(c => c !== categoryId)
-        : [...activeCats, categoryId];
-
-      setActiveCategories(cachedStats, nextActive, mutScope);
-      updateExemptionsList(cachedStats);
-
-      const convId = getActiveConversationId();
-      try {
-        const res = await apiFetch('/api/exemptions', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'toggleCategory', category: categoryId, enabled: nextEnabled, scope: mutScope, conversationId: convId })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        if (mySeq !== exemptMutationSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        if (data && data.exemptCategories) {
-          setActiveCategories(cachedStats, data.exemptCategories, mutScope);
-          if (currentScope === mutScope) updateExemptionsList(cachedStats);
-        }
-      } catch (err) {
-        console.error("Failed to toggle category:", err);
-        if (mySeq !== exemptMutationSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        setActiveCategories(cachedStats, activeCats, mutScope);
-        if (currentScope === mutScope) {
-          updateExemptionsList(cachedStats);
-        }
-      }
-    }
-
-    async function addExemption() {
-      const input = document.getElementById('new-exempt-input');
-      const val = input.value.trim();
-      if (!val) return;
-      const cleanExt = val.startsWith('*.') ? val.slice(1) : val;
-      if (!/^\.?[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$/.test(cleanExt)) {
-        alert(t('alertAddExemptFail', { msg: t('invalidExtFmt') }));
-        return;
-      }
-
-      ++refreshSeq;
-      const convId = getActiveConversationId();
-
-      try {
-        const res = await apiFetch('/api/exemptions', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'add', ext: cleanExt, scope: currentScope, conversationId: convId })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        input.value = '';
-        refreshData(true);
-      } catch (err) {
-        alert(t('alertAddExemptFail', { msg: err.message }));
-      }
-    }
-
-    async function removeExemption(ext) {
-      ++refreshSeq;
-      const convId = getActiveConversationId();
-
-      try {
-        const res = await apiFetch('/api/exemptions', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'remove', ext, scope: currentScope, conversationId: convId })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        refreshData(true);
-      } catch (err) {
-        alert(t('alertRemoveExemptFail', { msg: err.message }));
-      }
-    }
-
-    async function resetExemptions() {
-      if (!confirm(t('confirmResetExempt'))) return;
-      ++refreshSeq;
-      const convId = getActiveConversationId();
-
-      try {
-        const res = await apiFetch('/api/exemptions', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'reset', scope: currentScope, conversationId: convId })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        refreshData(true);
-      } catch (err) {
-        alert(t('alertResetExemptFail', { msg: err.message }));
-      }
-    }
-
-    function renderRecentSourcesAndEvents(r) {
-      if (!r) return;
-      const recentSec = document.getElementById('recent-sources-section');
-      if (recentSec && recentSec.classList && recentSec.classList.contains('hidden')) return;
-      const sourcesDiv = document.getElementById('sources-list');
-      if (!sourcesDiv) return;
-
-      function formatItemPath(p) {
-        if (!p) return "";
-        const normalized = p.replace(/\\/g, "/");
-        const parts = normalized.split("/").filter(Boolean);
-        if (parts.length <= 3) return parts.join("/");
-        return parts.slice(-3).join("/");
-      }
-
-      const items = [];
-      if (r.recentEvents && r.recentEvents.length > 0) {
-        const guardEvents = r.recentEvents.filter(ev => ev.kind === 'interception' || ev.kind === 'cli_filter' || ev.kind === 'dedup');
-        for (const ev of guardEvents) {
-          const displayPath = escapeHtml(formatItemPath(ev.path || ev.tool));
-          const rawTitle = escapeHtml(`${ev.path || ev.tool}`);
-          const saved = Math.max(0, Number(ev.sandbox_bytes || 0) - Number(ev.returned_bytes || 0));
-          const safeAgent = escapeHtml(ev.agent || '');
-          const agentBadge = (ev.agent && ev.agent !== 'antigravity' && ev.agent !== 'primary')
-            ? `<span class="agent-tag" title="${escapeHtml(t('triggeredBySubagent', { agent: ev.agent }))}">${safeAgent}</span>`
-            : '';
-          const isFilter = ev.kind === 'cli_filter';
-          const isDedup = ev.kind === 'dedup';
-          const dotCls = isFilter ? 'is-filter' : isDedup ? 'is-dedup' : 'is-block';
-          const labelCls = isFilter ? 'source-action-filter' : isDedup ? 'source-action-dedup' : 'source-action-block';
-          const actionText = escapeHtml(
-            isFilter
-              ? t('filteredPrefix', { key: ev.key || 'cli' })
-              : isDedup
-                ? t('dedupPrefix', { tool: ev.tool })
-                : t('blockedPrefix', { tool: ev.tool })
-          );
-          items.push(`
-            <div class="source-row" title="${actionText} ${rawTitle}">
-              <div class="source-left">
-                <span class="source-dot ${dotCls}"></span>
-                ${agentBadge}
-                <span class="truncate">
-                  <span class="${labelCls}">${actionText}</span>
-                  <span>${displayPath}</span>
-                </span>
-              </div>
-              <div class="source-right">
-                <span class="${labelCls}">${formatBytes(saved)}</span>
-                <span class="muted-note">${escapeHtml(t('savedWord'))}</span>
-              </div>
-            </div>
-          `);
-        }
-      }
-
-      if (r.recentSources && r.recentSources.length > 0) {
-        for (const src of r.recentSources) {
-          const safeId = escapeHtml(src.id);
-          const safeLabel = escapeHtml(src.label);
-          const chunkCount = Number(src.chunk_count) || 0;
-          const bytesTotal = Number(src.bytes_total) || 0;
-          const chunkWord = chunkCount === 1 ? t('chunkOne') : t('chunkMany');
-          items.push(`
-            <div data-source-id="${safeId}" data-source-label="${safeLabel}" onclick="inspectSourceEl(this)"
-                 class="source-row is-clickable"
-                 title="${escapeHtml(t('clickToInspectSource', { label: src.label }))}">
-              <div class="source-left">
-                <span class="source-dot is-index"></span>
-                <span class="truncate">${safeLabel}</span>
-              </div>
-              <div class="source-right">
-                <span>${formatBytes(bytesTotal)}</span>
-                <span class="muted-note">(${chunkCount} ${escapeHtml(chunkWord)})</span>
-                <svg class="btn-icon muted-note" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7" />
-                </svg>
-              </div>
-            </div>
-          `);
-        }
-      }
-
-      if (items.length > 0) {
-        sourcesDiv.innerHTML = items.join('');
-      } else {
-        sourcesDiv.innerHTML = `<div class="muted-note">${escapeHtml(t('noSourcesView'))}</div>`;
-      }
-    }
-
-    let autoRefreshInFlight = false;
-    let autoRefreshPromise = null;
-    let autoRefreshTargetKey = '';
-    let autoRefreshStartedMs = 0;
-    let activeRefreshPromise = null;
-    let activeRefreshStartedMs = 0;
-    let autoRefreshTimeoutTimer = null;
-    let activeRefreshTargetKey = '';
-    let activeAutoRefreshAbortController = null;
-    let pendingFollowUpAutoRefresh = false;
-    let lastWakeupStartedMs = 0;
-    let lastWakeupTargetKey = '';
-
-    function getCurrentRefreshTargetKey() {
-      const convId = getActiveConversationId();
-      const confirmed = isCurrentConversationConfirmed() ? '1' : '0';
-      return `${currentScope}|${convId}|${confirmed}|${hostSwitchEpoch}`;
-    }
-
-    function clearAutoRefreshTimeout() {
-      if (autoRefreshTimeoutTimer !== null) {
-        clearTimeout(autoRefreshTimeoutTimer);
-        autoRefreshTimeoutTimer = null;
-      }
-    }
-
-    function abortInFlightAutoRefresh() {
-      clearAutoRefreshTimeout();
-      if (activeAutoRefreshAbortController) {
-        try { activeAutoRefreshAbortController.abort(); } catch {}
-        activeAutoRefreshAbortController = null;
-      }
-      activeRefreshTargetKey = '';
-      activeRefreshPromise = null;
-      activeRefreshStartedMs = 0;
-    }
-
-    function scheduleMicrotaskSafe(fn) {
-      if (typeof queueMicrotask === 'function') {
-        queueMicrotask(fn);
-      } else {
-        Promise.resolve().then(fn);
-      }
-    }
-
-    function refreshData(manual = false, { queueIfInFlight = false, forceRestart = false, includeDoctor = false, fromStartup = false } = {}) {
-      if (manual && !fromStartup && (pollTimer === null || (isPopoutCompanionMode() && !popoutTickerWorker))) {
-        startDashboardPolling();
-      }
-      if (manual && !fromStartup && kvTtlState && kvTtlTimer === null) {
-        ensureKvTtlTimerAlive();
-      }
-      if (
-        manual &&
-        !fromStartup &&
-        cachedQuotaState &&
-        (cachedQuotaState.available || cachedQuotaState.status === 'error' || cachedQuotaState.status === 'idle')
-      ) {
-        void refreshQuotaData(true);
-      }
-      const nowMs = Date.now();
-      const nextTargetKey = getCurrentRefreshTargetKey();
-      const hasAnyInFlight = Boolean(autoRefreshInFlight || activeRefreshPromise || activeAutoRefreshAbortController);
-      const currentInFlightTarget = activeRefreshTargetKey || autoRefreshTargetKey;
-      const targetChanged = Boolean(
-        hasAnyInFlight &&
-        currentInFlightTarget &&
-        currentInFlightTarget !== nextTargetKey
-      );
-      const inFlightStartedMs = autoRefreshInFlight ? autoRefreshStartedMs : activeRefreshStartedMs;
-      const isStaleInFlight = Boolean(
-        !manual &&
-        hasAnyInFlight &&
-        inFlightStartedMs > 0 &&
-        nowMs - inFlightStartedMs >= AUTO_REFRESH_TIMEOUT_MS
-      );
-      const shouldPreempt = Boolean(hasAnyInFlight && (manual || forceRestart || targetChanged || isStaleInFlight));
-      if (shouldPreempt) {
-        abortInFlightAutoRefresh();
-        pendingFollowUpAutoRefresh = false;
-        if (autoRefreshInFlight) {
-          autoRefreshInFlight = false;
-          autoRefreshPromise = null;
-          autoRefreshTargetKey = '';
-          autoRefreshStartedMs = 0;
-        }
-      } else if (!manual && autoRefreshInFlight && autoRefreshPromise) {
-        if (queueIfInFlight) {
-          pendingFollowUpAutoRefresh = true;
-        }
-        return autoRefreshPromise;
-      } else if (!manual && activeRefreshPromise) {
-        if (queueIfInFlight) {
-          pendingFollowUpAutoRefresh = true;
-        }
-        return activeRefreshPromise;
-      } else if (activeAutoRefreshAbortController) {
-        abortInFlightAutoRefresh();
-      }
-      const controller = typeof AbortController === 'function' ? new AbortController() : null;
-      activeRefreshTargetKey = nextTargetKey;
-      activeRefreshStartedMs = nowMs;
-      lastAutoPollTriggerMs = nowMs;
-      if (!manual) {
-        autoRefreshInFlight = true;
-        autoRefreshTargetKey = nextTargetKey;
-        autoRefreshStartedMs = nowMs;
-      }
-      if (controller) {
-        activeAutoRefreshAbortController = controller;
-      }
-      let followUpAutoRefresh = false;
-      let timeoutRef = null;
-      const run = executeRefreshData(
-        manual,
-        () => {
-          followUpAutoRefresh = true;
+  );
+}
+function ea({ state: t, store: n }) {
+  if (!t.isFramelessIsland)
+    return null;
+  const { locale: e } = t, r = t.island, s = !!r?.hasUsage, l = s ? Math.max(0, Math.min(100, Math.round(r?.contextPct ?? 0))) : 0, u = (r?.watermark ?? "ok").toLowerCase(), h = u === "critical" || l >= 85 ? "critical" : u === "warn" || u === "high" || l >= 65 ? "warn" : "ok", g = !!r?.isBusy, p = r?.ttlRemainingSec ?? -1, y = g ? o(e, "islandCapsuleBusy") : p === 0 ? o(e, "islandCapsuleExpired") : p > 0 ? ee(p) : o(e, "islandCapsuleReady"), S = r?.activeConversationTitle?.trim() || "agy-dart";
+  return /* @__PURE__ */ a(he, { children: [
+    /* @__PURE__ */ a(
+      "div",
+      {
+        id: "island-capsule-bar",
+        class: "island-capsule-bar",
+        role: "button",
+        tabIndex: 0,
+        title: o(e, "islandCapsuleTip"),
+        "aria-label": "Dynamic Island capsule",
+        onClick: () => n.handleFramelessCapsuleClick(),
+        onMouseDown: (f) => {
+          f.button === 0 && f.target?.id === "island-capsule-dot" && n.handleFramelessDragMouseDown(f.detail);
         },
-        controller ? controller.signal : null,
-        { includeDoctor, fromStartup }
-      ).finally(() => {
-        const wasActiveRun = activeRefreshPromise === run || (!manual && autoRefreshPromise === run);
-        if (timeoutRef !== null && autoRefreshTimeoutTimer === timeoutRef) {
-          clearTimeout(timeoutRef);
-          autoRefreshTimeoutTimer = null;
-        }
-        if (activeRefreshPromise === run) {
-          activeRefreshPromise = null;
-          activeRefreshStartedMs = 0;
-        }
-        if (!manual && autoRefreshPromise === run) {
-          autoRefreshInFlight = false;
-          autoRefreshPromise = null;
-          autoRefreshTargetKey = '';
-          autoRefreshStartedMs = 0;
-        }
-        if (controller && activeAutoRefreshAbortController === controller) {
-          activeAutoRefreshAbortController = null;
-          activeRefreshTargetKey = '';
-        } else if (!controller && activeRefreshTargetKey === nextTargetKey && !autoRefreshInFlight && !activeRefreshPromise) {
-          activeRefreshTargetKey = '';
-        }
-        if (wasActiveRun && (followUpAutoRefresh || pendingFollowUpAutoRefresh)) {
-          pendingFollowUpAutoRefresh = false;
-          scheduleMicrotaskSafe(() => refreshData(false));
-        }
-      });
-      activeRefreshPromise = run;
-      if (!manual) autoRefreshPromise = run;
-      if (typeof setTimeout === 'function') {
-        clearAutoRefreshTimeout();
-        timeoutRef = setTimeout(() => {
-          if (autoRefreshTimeoutTimer === timeoutRef) {
-            autoRefreshTimeoutTimer = null;
-          }
-          const stillSameAuto = !manual && autoRefreshPromise === run;
-          const stillSameActive = activeRefreshPromise === run;
-          const stillSameCtrl = Boolean(controller && activeAutoRefreshAbortController === controller);
-          if (!stillSameAuto && !stillSameActive && !stillSameCtrl) return;
-          if (stillSameActive) {
-            activeRefreshPromise = null;
-            activeRefreshStartedMs = 0;
-          }
-          if (stillSameAuto) {
-            autoRefreshInFlight = false;
-            autoRefreshPromise = null;
-            autoRefreshTargetKey = '';
-            autoRefreshStartedMs = 0;
-          }
-          if (stillSameCtrl) {
-            try { controller.abort(); } catch {}
-            activeAutoRefreshAbortController = null;
-            activeRefreshTargetKey = '';
-          }
-          consecutiveRefreshFailures += 1;
-          cachedDisconnectedErr = 'Request timed out';
-          renderTelemetryBanner();
-        }, AUTO_REFRESH_TIMEOUT_MS);
-        autoRefreshTimeoutTimer = timeoutRef;
+        onKeyDown: (f) => {
+          (f.key === "Enter" || f.key === " ") && (f.preventDefault(), n.expandFramelessIsland({ lock: !0 }));
+        },
+        children: [
+          /* @__PURE__ */ a(
+            "span",
+            {
+              id: "island-capsule-dot",
+              class: `island-capsule-dot ${g ? "is-busy" : ""}`,
+              "data-level": h,
+              "aria-hidden": "true"
+            }
+          ),
+          /* @__PURE__ */ a("span", { id: "island-capsule-pct", class: "island-capsule-pct mono", children: s ? `${l}%` : "--%" }),
+          /* @__PURE__ */ a("span", { class: "island-capsule-track", "aria-hidden": "true", children: /* @__PURE__ */ a(
+            "span",
+            {
+              id: "island-capsule-fill",
+              class: "island-capsule-fill",
+              "data-level": h,
+              style: { width: `${l.toFixed(1)}%` }
+            }
+          ) }),
+          /* @__PURE__ */ a("span", { id: "island-capsule-ttl", class: "island-capsule-ttl mono", children: y })
+        ]
       }
-      return run;
-    }
-
-    async function executeRefreshData(manual = false, scheduleFollowUpAutoRefresh = null, abortSignal = null, { includeDoctor = false, fromStartup = false } = {}) {
-      const reqSeq = ++refreshSeq;
-      const reqWdRenderSeq = watchdogRenderSeq;
-      const reqScope = currentScope;
-      let reqNativeId = getNativeHostConversationId();
-      let reqConfirmedConv = getConfirmedConversationId();
-      let reqHostEpoch = hostSwitchEpoch;
-      const isStale = () => {
-        if (abortSignal && abortSignal.aborted) {
-          return true;
-        }
-        if (getNativeHostConversationId() !== reqNativeId) {
-          syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-          if (typeof scheduleFollowUpAutoRefresh === 'function') {
-            scheduleFollowUpAutoRefresh();
-          }
-          return true;
-        }
-        return (
-          reqSeq !== refreshSeq ||
-          hostSwitchEpoch !== reqHostEpoch ||
-          currentScope !== reqScope ||
-          getConfirmedConversationId() !== reqConfirmedConv
-        );
-      };
-      const refreshIcon = document.getElementById('refresh-icon');
-      if (manual && refreshIcon) refreshIcon.classList.add('spinning');
-
-      try {
-        const convId = getActiveConversationId();
-        reqNativeId = getNativeHostConversationId();
-        reqConfirmedConv = getConfirmedConversationId();
-        reqHostEpoch = hostSwitchEpoch;
-        const confirmedConv = isCurrentConversationConfirmed();
-        cachedConvId = convId;
-        let shouldSendHostFocus = false;
-        if (window.sidecar && isSpecificConversationId(convId)) {
-          if (pendingHostFocusEvent) {
-            pendingHostFocusEvent = false;
-            shouldSendHostFocus = true;
-          } else if (manual && !fromStartup) {
-            shouldSendHostFocus = true;
-          } else if (
-            fromStartup &&
-            typeof document !== 'undefined' &&
-            document.hidden !== true &&
-            typeof document.hasFocus === 'function' &&
-            document.hasFocus()
-          ) {
-            shouldSendHostFocus = true;
-          }
-        }
-        const scopeBody = JSON.stringify({ scope: reqScope, conversationId: convId, conversationConfirmed: confirmedConv });
-        const kaScopeBody = window.sidecar
-          ? JSON.stringify({
-              scope: reqScope,
-              conversationId: convId,
-              conversationConfirmed: confirmedConv,
-              fromSidecarHost: true,
-              ...(shouldSendHostFocus ? { hostFocusEvent: true } : {})
-            })
-          : scopeBody;
-
-        const makePostOpts = (body) =>
-          abortSignal ? { method: 'POST', body, signal: abortSignal } : { method: 'POST', body };
-
-        const popoutSlim = isPopoutCompanionMode();
-        const shouldFetchDoctor =
-          !popoutSlim &&
-          (manual ||
-            includeDoctor ||
-            !cachedDoctor ||
-            Date.now() - lastDoctorFetchMs >= DOCTOR_AUTO_POLL_INTERVAL_MS);
-
-        let wdAppliedInRefresh = false;
-        let kvAppliedInRefresh = false;
-        let statsFailed = false;
-
-        const statsP = (async () => {
-          try {
-            const statsRes = await apiFetch('/api/stats', makePostOpts(kaScopeBody));
-            if (!statsRes.ok) throw new Error(`Stats HTTP ${statsRes.status}`);
-            const s = await statsRes.json();
-            if (isStale()) return;
-            cachedStats = s;
-            if (Object.prototype.hasOwnProperty.call(s, 'quota')) {
-              const incomingQ = s.quota;
-              const prevQ = cachedQuotaState;
-              const isNewerOrStateChange =
-                !prevQ ||
-                !incomingQ ||
-                Boolean(incomingQ.available) !== Boolean(prevQ.available) ||
-                Number(incomingQ.fetchedAt || 0) >= Number(prevQ.fetchedAt || 0);
-              if (isNewerOrStateChange) {
-                cachedQuotaState = incomingQ;
-                renderQuotaUi(cachedQuotaState);
+    ),
+    /* @__PURE__ */ a("div", { id: "island-frameless-strip", class: "island-frameless-strip", children: [
+      /* @__PURE__ */ a(
+        "div",
+        {
+          id: "island-frameless-drag",
+          class: "island-frameless-drag",
+          title: o(e, "islandDragTip"),
+          onMouseDown: (f) => {
+            f.button === 0 && n.handleFramelessDragMouseDown(f.detail);
+          },
+          onDblClick: () => n.toggleFramelessLock(),
+          children: [
+            /* @__PURE__ */ a(
+              "span",
+              {
+                id: "island-strip-dot",
+                class: `island-capsule-dot ${g ? "is-busy" : ""}`,
+                "data-level": h,
+                "aria-hidden": "true"
               }
-            }
-            renderStarMilestoneBanner(s.starPrompt);
-            if (s.autoUpdateInstall && typeof s.autoUpdateInstall === 'object') {
-              versionCheckState.autoUpdateInstall = s.autoUpdateInstall;
-              updateAutoUpdateInstallBtn();
-            }
-            if (s.autoUpdateNotice && s.autoUpdateNotice.version) {
-              if (versionCheckState.dismissedAutoNoticeVersion !== s.autoUpdateNotice.version) {
-                versionCheckState.autoUpdatedNotice = s.autoUpdateNotice;
-                renderVersionUpdateUi();
-              }
-            } else if (versionCheckState.autoUpdatedNotice) {
-              versionCheckState.autoUpdatedNotice = null;
-              renderVersionUpdateUi();
-            }
-
-            updateCutoffDropdown(s);
-            updateExemptionsList(s);
-            if (s.isPaused !== undefined) {
-              updateActiveBadge(s.isPaused);
-            }
-            updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), s.cliFilterEnabled !== false);
-            updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), s.readDedupEnabled !== false);
-            renderCoreSettingsOverrides(s);
-            if (s.storageHealth) {
-              renderStorageHealth(s.storageHealth);
-            }
-            if (s.breakdown) {
-              const cdEl = document.getElementById('cli-dedup-counts');
-              if (cdEl) cdEl.innerText = `${Number(s.breakdown.cliFilters) || 0} / ${Number(s.breakdown.dedups) || 0}`;
-            }
-            renderGhostEfficiency(s.ghost);
-            if (s.version) {
-              const verEl = document.getElementById('dashboard-version');
-              if (verEl) verEl.innerText = s.version.startsWith('v') ? s.version : `v${s.version}`;
-            }
-
-            if (s.sandboxCapBytes) {
-              document.getElementById('sandbox-cap').innerText = t('capFormat', { size: formatBytes(s.sandboxCapBytes) });
-            }
-
-            const totalRaw = Number(s.totalRawBytes || 0);
-            const totalRet = Number(s.totalReturnedBytes || 0);
-            const keptOut = Number(s.keptOutBytes !== undefined ? s.keptOutBytes : Math.max(0, totalRaw - totalRet));
-            const rawRate = totalRaw > 0 ? ((keptOut / totalRaw) * 100) : Number(s.savingsPercent || 0);
-            const rateStr = rawRate.toFixed(1) + "%";
-            const tokensPreserved = Number(s.tokensKeptOut !== undefined ? s.tokensKeptOut : Math.round(keptOut / 4));
-            const chunks = Number(s.chunksCount || 0);
-            const sources = Number(s.sourcesCount || 0);
-
-            document.getElementById('reduction-rate').innerText = rateStr;
-            document.getElementById('tokens-preserved').innerText = "~" + tokensPreserved.toLocaleString();
-            document.getElementById('kept-out-kb').innerText = formatBytes(keptOut);
-            document.getElementById('total-raw').innerText = formatBytes(totalRaw);
-            document.getElementById('total-returned').innerText = formatBytes(totalRet);
-            document.getElementById('chunks-count').innerText = chunks;
-            document.getElementById('sources-count').innerText = sources === 1 ? t('inSourcesOne') : t('inSourcesMany', { n: sources });
-
-            const badgeEl = document.getElementById('comparison-badge');
-            const savedFillEl = document.getElementById('bar-saved-fill');
-            const usedFillEl = document.getElementById('bar-used-fill');
-
-            if (totalRaw > 0) {
-              const savedPct = Math.max(0, Math.min(100, rawRate));
-              const usedPct = Math.max(0, 100 - savedPct);
-
-              if (badgeEl) badgeEl.innerText = t('pctSaved', { rate: rateStr });
-              if (savedFillEl) savedFillEl.style.width = `${savedPct}%`;
-              if (usedFillEl) usedFillEl.style.width = `${usedPct}%`;
-            } else {
-              const savedPct = Math.max(0, Math.min(100, rawRate));
-              if (badgeEl) badgeEl.innerText = t('pctSaved', { rate: rawRate > 0 ? rateStr : '0.0%' });
-              if (savedFillEl) savedFillEl.style.width = `${savedPct}%`;
-              if (usedFillEl) usedFillEl.style.width = '0%';
-            }
-            renderSynthesizedContextSummary({ preserveCtxWhenMissing: !kvAppliedInRefresh });
-            statsConsecutiveFailures = 0;
-            statsLastError = null;
-            statsLastSuccessAt = Date.now();
-            cachedLastUpdatedDate = new Date();
-            if (consecutiveRefreshFailures === 0) {
-              cachedDisconnectedErr = null;
-              renderTelemetryBanner();
-            }
-          } catch (err) {
-            statsFailed = true;
-            if (isStale()) return;
-            console.error("Telemetry refresh failed:", err);
-            statsConsecutiveFailures += 1;
-            statsLastError = String(err?.message || err || 'Stats refresh failed');
-            consecutiveRefreshFailures += 1;
-            cachedDisconnectedErr = statsLastError;
-            renderTelemetryBanner();
+            ),
+            /* @__PURE__ */ a("span", { id: "island-frameless-title", class: "island-frameless-title", title: S, children: S })
+          ]
+        }
+      ),
+      /* @__PURE__ */ a("div", { class: "island-frameless-actions", children: [
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-collapse-btn",
+            type: "button",
+            class: "island-micro-btn",
+            title: o(e, "islandCollapseTip"),
+            "aria-label": o(e, "islandCollapseTip"),
+            onClick: () => n.collapseFramelessIsland({ force: !0, suppressHoverUntilExit: !0 }),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2.2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M18 15l-6-6-6 6" }) })
           }
-        })();
-
-        const docP = shouldFetchDoctor
-          ? (async () => {
-              try {
-                const docRes = await apiFetch('/api/doctor', makePostOpts('{}'));
-                if (docRes && docRes.ok) {
-                  const d = await docRes.json();
-                  if (isStale() || statsFailed) return;
-                  cachedDoctor = d;
-                  lastDoctorFetchMs = Date.now();
-                  if (d.status) {
-                    document.getElementById('doctor-status').innerText = d.status === 'HEALTHY' ? t('statusHealthy') : d.status;
-                  }
-                  const dbSizeEl = document.getElementById('db-size-label');
-                  if (dbSizeEl && d.dbSizeBytes !== undefined) {
-                    const totalDb = Number(d.dbSizeBytes || 0) + Number(d.walSizeBytes || 0);
-                    dbSizeEl.innerText = `SQLite (${formatBytes(totalDb)})`;
-                  }
-                  if (d.storageHealth || d.reclaimableBytes !== undefined) {
-                    renderStorageHealth(d.storageHealth || d);
-                  }
-                }
-              } catch {}
-            })()
-          : Promise.resolve();
-
-        const kvP = (async () => {
-          try {
-            const kvRes = await apiFetch('/api/cache-diag', makePostOpts(kaScopeBody));
-            if (isStale()) return;
-            if (!kvRes || !kvRes.ok) {
-              kvConsecutiveFailures += 1;
-              kvLastError = kvRes ? `Cache diag HTTP ${kvRes.status}` : 'Cache diag request failed';
-              renderKvCacheHealth();
-              return;
-            }
-            const kv = await kvRes.json();
-            if (isStale()) return;
-            if (!kv || kv.ok === false) {
-              kvConsecutiveFailures += 1;
-              kvLastError = String(kv?.error || 'Cache diagnostics unavailable');
-              renderKvCacheHealth();
-              return;
-            }
-            if (statsFailed) return;
-            kvConsecutiveFailures = 0;
-            kvLastError = null;
-            kvLastSuccessAt = Date.now();
-            if (wdAppliedInRefresh && cachedWatchdog && cachedWatchdog.enabled === false) {
-              kv.conversationActive = false;
-            }
-            cachedKv = kv;
-            kvAppliedInRefresh = true;
-            if (
-              wdAppliedInRefresh &&
-              kv.ttlKeepalive?.coldMissTripped === true &&
-              cachedWatchdog?.ttlKeepalive &&
-              cachedWatchdog.ttlKeepalive.coldMissTripped === false &&
-              cachedWatchdog.ttlKeepalive.conversationId &&
-              cachedWatchdog.ttlKeepalive.conversationId === kv.ttlKeepalive.conversationId &&
-              cachedWatchdog.ttlKeepalive.lastSentTs === kv.ttlKeepalive.lastSentTs
-            ) {
-              cachedWatchdog.ttlKeepalive = { ...cachedWatchdog.ttlKeepalive, coldMissTripped: true };
-            }
-            const preferredFallbackConvId =
-              !kv.ttlKeepalive?.isSubagent &&
-              typeof kv.ttlKeepalive?.conversationId === 'string' &&
-              kv.ttlKeepalive.conversationId &&
-              kv.ttlKeepalive.conversationId !== '__unbound__'
-                ? kv.ttlKeepalive.conversationId
-                : !kv.ttlKeepalive?.isSubagent && typeof kv.resolvedConversationId === 'string'
-                  ? kv.resolvedConversationId
-                  : '';
-            if (
-              !window.sidecar &&
-              !convId &&
-              (!isPopoutCompanionMode() || wdAppliedInRefresh) &&
-              preferredFallbackConvId &&
-              preferredFallbackConvId !== 'default' &&
-              !isDisqualifiedSession(preferredFallbackConvId, cachedWatchdog) &&
-              inferredFallbackConvId !== preferredFallbackConvId
-            ) {
-              inferredFallbackConvId = preferredFallbackConvId;
-              renderSessionSwitcher(cachedWatchdog);
-              if (typeof scheduleFollowUpAutoRefresh === 'function') {
-                scheduleFollowUpAutoRefresh();
-              } else {
-                scheduleMicrotaskSafe(() => refreshData(false));
-              }
-            }
-            renderKvCacheCard(kv);
-            renderKvCacheHealth();
-          } catch (err) {
-            if (isStale()) return;
-            kvConsecutiveFailures += 1;
-            kvLastError = String(err?.message || err || 'Cache diag failed');
-            renderKvCacheHealth();
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-lock-btn",
+            type: "button",
+            class: "island-micro-btn",
+            "data-active": t.islandLocked ? "1" : "0",
+            "aria-pressed": t.islandLocked,
+            title: o(e, t.islandLocked ? "islandLockOnTip" : "islandLockOffTip"),
+            "aria-label": o(e, t.islandLocked ? "islandLockOnTip" : "islandLockOffTip"),
+            onClick: () => n.toggleFramelessLock(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: [
+              /* @__PURE__ */ a("rect", { x: "5", y: "11", width: "14", height: "9", rx: "2" }),
+              /* @__PURE__ */ a("path", { "stroke-linecap": "round", d: "M8 11V7a4 4 0 118 0v4" })
+            ] })
           }
-        })();
-
-        const wdP = (async () => {
-          try {
-            const wdRes = await apiFetch('/api/watchdog', makePostOpts(kaScopeBody));
-            if (wdRes && wdRes.ok) {
-              const wd = await wdRes.json();
-              if (isStale() || statsFailed || watchdogRenderSeq !== reqWdRenderSeq) return;
-              wdAppliedInRefresh = true;
-              if (wd.enabled === false) {
-                if (cachedKv) cachedKv.conversationActive = false;
-                if (kvTtlState) kvTtlState.conversationActive = false;
-              }
-              if (
-                kvAppliedInRefresh &&
-                cachedKv?.ttlKeepalive?.coldMissTripped === true &&
-                wd.ttlKeepalive &&
-                wd.ttlKeepalive.coldMissTripped === false &&
-                wd.ttlKeepalive.conversationId &&
-                wd.ttlKeepalive.conversationId === cachedKv.ttlKeepalive.conversationId &&
-                wd.ttlKeepalive.lastSentTs === cachedKv.ttlKeepalive.lastSentTs
-              ) {
-                wd.ttlKeepalive = { ...wd.ttlKeepalive, coldMissTripped: true };
-              }
-              wd._hostEpoch = reqHostEpoch;
-              renderWatchdogCard(wd, { expectedEpoch: reqHostEpoch });
-            }
-          } catch {}
-        })();
-
-        const resumeP = popoutSlim
-          ? Promise.resolve()
-          : (async () => {
-              try {
-                const resumeRes = await apiFetch('/api/resume', makePostOpts(kaScopeBody));
-                if (resumeRes && resumeRes.ok) {
-                  const r = await resumeRes.json();
-                  if (isStale() || statsFailed) return;
-                  cachedResume = r;
-                  renderRecentSourcesAndEvents(r);
-                  renderPanelGuidance();
-                }
-              } catch {}
-            })();
-
-        await Promise.all([statsP, docP, kvP, wdP, resumeP]);
-        if (!isStale() && !statsFailed) {
-          consecutiveRefreshFailures = 0;
-          cachedDisconnectedErr = null;
-          renderTelemetryBanner();
-        }
-
-      } catch (err) {
-        if (isStale()) return;
-        console.error("Telemetry refresh failed:", err);
-        consecutiveRefreshFailures += 1;
-        cachedDisconnectedErr = String(err?.message || err || 'Telemetry refresh failed');
-        renderTelemetryBanner();
-      } finally {
-        if (refreshIcon && reqSeq === refreshSeq) {
-          setTimeout(() => refreshIcon.classList.remove('spinning'), 400);
-        }
-      }
-    }
-
-    function formatCompactK(n) {
-      const v = Number(n) || 0;
-      if (v >= 1000000) return `${(v / 1000000).toFixed(1)}M`;
-      if (v >= 1000) return `${Math.round(v / 1000)}K`;
-      return String(v);
-    }
-
-    function formatHumanSafetyDuration(sec, lang) {
-      const s = Math.max(0, Math.round(Number(sec) || 0));
-      if (lang === 'zh') {
-        if (s < 60) return `${s} 秒`;
-        if (s < 3600) {
-          const m = Math.floor(s / 60);
-          const r = s % 60;
-          return r > 0 ? `${m} 分 ${r} 秒` : `${m} 分钟`;
-        }
-        const h = Math.floor(s / 3600);
-        const m = Math.floor((s % 3600) / 60);
-        return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
-      }
-      if (s < 60) return `${s}s`;
-      if (s < 3600) {
-        const m = Math.floor(s / 60);
-        const r = s % 60;
-        return r > 0 ? `${m}m ${r}s` : `${m}m`;
-      }
-      const h = Math.floor(s / 3600);
-      const m = Math.floor((s % 3600) / 60);
-      return m > 0 ? `${h}h ${m}m` : `${h}h`;
-    }
-
-    function formatSafetyTokensByLang(n, lang) {
-      const v = Number(n) || 0;
-      if (lang === 'zh' && v >= 10000) {
-        if (v >= 1000000) return `${Math.round(v / 10000)}万`;
-        return `${(v / 10000).toFixed(1).replace(/\.0$/, '')}万`;
-      }
-      return formatCompactK(v);
-    }
-
-    function formatSafetyAvgCharsByLang(chars, lang) {
-      const v = Number(chars) || 0;
-      if (lang === 'zh') {
-        if (v <= 0) return '约 0 字';
-        if (v >= 10000) return `均长约 ${Math.round(v / 10000)} 万字`;
-        if (v >= 1000) return `均长约 ${(v / 10000).toFixed(1)} 万字`;
-        return `均长 ${v} 字`;
-      }
-      return `avg ${Math.round(v / 1000)}K chars`;
-    }
-
-    function formatSafetyReasonLabel(reason, lang) {
-      const key = String(reason || '').trim();
-      const mapZh = {
-        unknown_command: '复杂终端命令',
-        edit_file: '编辑文件',
-        write_file: '新建/写文件',
-        call_mcp_tool: '调用插件工具',
-        absolute_path: '跨路径访问',
-        run_command: '执行命令',
-        unsupported_tool: '未列白名单工具',
-        read_file: '读取文件'
-      };
-      const mapEn = {
-        unknown_command: 'complex shell cmd',
-        edit_file: 'edit_file',
-        write_file: 'write_file',
-        call_mcp_tool: 'MCP tool',
-        absolute_path: 'outside path',
-        run_command: 'run_command',
-        unsupported_tool: 'non-allowlisted tool',
-        read_file: 'read_file'
-      };
-      if (lang === 'zh' && mapZh[key]) return mapZh[key];
-      if (lang !== 'zh' && mapEn[key]) return mapEn[key];
-      return key;
-    }
-
-    function renderSafetyAuditCard(data) {
-      const card = document.getElementById('safety-audit-card');
-      if (!card || !data || typeof data !== 'object') return;
-      const badgeEl = document.getElementById('safety-status-badge');
-      const inlineEl = document.getElementById('safety-inline-summary');
-      const detailsEl = document.getElementById('safety-details-body');
-      const toggleBtn = document.getElementById('safety-toggle-btn');
-      const adviceEl = document.getElementById('safety-advice-box');
-      const diagEl = document.getElementById('safety-diagnosis-text');
-      const preEl = document.getElementById('safety-kpi-prechecks');
-      const preSubEl = document.getElementById('safety-kpi-prechecks-sub');
-      const heavyEl = document.getElementById('safety-kpi-heavy');
-      const heavySubEl = document.getElementById('safety-kpi-heavy-sub');
-      const hiddenEl = document.getElementById('safety-kpi-hidden');
-      const hiddenSubEl = document.getElementById('safety-kpi-hidden-sub');
-      const kpi429El = document.getElementById('safety-kpi-429');
-      const kpi429SubEl = document.getElementById('safety-kpi-429-sub');
-      const reasonsEl = document.getElementById('safety-reasons-row');
-      const restartEl = document.getElementById('safety-restart-note');
-      const handoffBtn = document.getElementById('safety-handoff-btn');
-
-      const status = String(data.status || 'not_detected');
-      const severity = String(data.severity || 'none');
-      const w = data.window || {};
-      const sr = data.streamRequests || {};
-      const src = data.sources || {};
-      const winH = Number(data.windowHours || 5);
-      const recent5m = Number(w.recentHeavyBurst5m || 0);
-      const heavyCount = Number(w.heavyReviewCount || 0);
-      const preCount = Number(w.precheckCount || 0);
-      const preLimit = Number(w.precheckLimit || 4400);
-      const prePct = Number(w.precheckUtilizationPct || 0);
-      const c429 = Number(w.rateLimit429Count || 0) + Number(w.fallbackEscalationCount || 0);
-      const isCalmRecently = status === 'heavy_burst_or_sticky' && recent5m === 0;
-      const isAlerting =
-        severity === 'warn' ||
-        severity === 'critical' ||
-        status === '429_avalanche' ||
-        status === 'heavy_burst_or_sticky' ||
-        status === 'approaching_quota';
-      const isActiveCritical =
-        status === '429_avalanche' ||
-        (status === 'heavy_burst_or_sticky' && !isCalmRecently && severity === 'critical');
-
-      card.classList.remove('is-warn', 'is-critical');
-      if (isActiveCritical) {
-        card.classList.add('is-critical');
-      } else if (isAlerting) {
-        card.classList.add('is-warn');
-      }
-
-      if (badgeEl) {
-        badgeEl.classList.remove('is-ok', 'is-warn', 'is-danger', 'is-info');
-        if (status === '429_avalanche') {
-          badgeEl.textContent = t('safetyBadgeAvalanche');
-          badgeEl.classList.add('is-danger');
-        } else if (status === 'heavy_burst_or_sticky') {
-          if (isCalmRecently) {
-            badgeEl.textContent = t('safetyBadgeCalm');
-            badgeEl.classList.add('is-warn');
-          } else {
-            badgeEl.textContent = t('safetyBadgeBurst');
-            badgeEl.classList.add(isActiveCritical ? 'is-danger' : 'is-warn');
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-pin-btn",
+            type: "button",
+            class: "island-micro-btn",
+            "data-active": t.popoutPinned ? "1" : "0",
+            "aria-pressed": t.popoutPinned,
+            title: o(e, t.popoutPinned ? "popoutPinOnTip" : "popoutPinOffTip"),
+            "aria-label": o(e, t.popoutPinned ? "popoutPinOnTip" : "popoutPinOffTip"),
+            onClick: () => void n.togglePopoutPin(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M12 17v5m-5-5h10l-1.5-4.5V6a1 1 0 00-1-1h-5a1 1 0 00-1 1v6.5L7 17z" }) })
           }
-        } else if (status === 'approaching_quota') {
-          badgeEl.textContent = t('safetyBadgeWarn');
-          badgeEl.classList.add('is-warn');
-        } else if (status === 'ok') {
-          badgeEl.textContent = t('safetyBadgeOk');
-          badgeEl.classList.add('is-ok');
-        } else if (status === 'disabled') {
-          badgeEl.textContent = t('safetyBadgeDisabled');
-        } else if (status === 'no_safety_events') {
-          badgeEl.textContent = t('safetyBadgeNoEvents');
-        } else {
-          badgeEl.textContent = t('safetyBadgeNotDetected');
-        }
-      }
-
-      const hiddenPctStr = sr.hiddenSharePct !== null && sr.hiddenSharePct !== undefined ? `${sr.hiddenSharePct}%` : '--%';
-      const avgCharsLabel = formatSafetyAvgCharsByLang(w.heavyAvgChars || 0, currentLang);
-      const hasFalseAlarmPct =
-        Number(w.heavyTriggeredFalse || 0) > 0 &&
-        w.heavyFalseAlarmRatePct !== null &&
-        w.heavyFalseAlarmRatePct !== undefined;
-      const falsePart = hasFalseAlarmPct ? t('safetyFalsePart', { pct: w.heavyFalseAlarmRatePct }) : '';
-
-      let inlineText = '';
-      let adviceText = '';
-      let diagMsg = '';
-      if (status === '429_avalanche') {
-        inlineText = t('safetyInlineAvalanche', { h: winH, heavy: heavyCount });
-        adviceText = t('safetyAdviceAvalanche');
-        diagMsg = t('safetyDiagAvalanche', { h: winH, c429, heavy: heavyCount, avgChars: avgCharsLabel });
-      } else if (status === 'heavy_burst_or_sticky' && isCalmRecently) {
-        inlineText = t('safetyInlineCalm', { h: winH, heavy: heavyCount, hidden: hiddenPctStr });
-        adviceText = t('safetyAdviceCalm');
-        diagMsg = t('safetyDiagCalm', { h: winH, heavy: heavyCount, falsePart, avgChars: avgCharsLabel });
-      } else if (status === 'heavy_burst_or_sticky') {
-        inlineText = t('safetyInlineBurst', { h: winH, recent: recent5m, heavy: heavyCount });
-        adviceText = t('safetyAdviceBurst');
-        diagMsg = t('safetyDiagBurst', { h: winH, recent: recent5m, heavy: heavyCount, falsePart, avgChars: avgCharsLabel });
-      } else if (status === 'approaching_quota') {
-        inlineText = t('safetyInlineWarn', {
-          h: winH,
-          pre: preCount.toLocaleString(),
-          lim: preLimit.toLocaleString(),
-          pct: prePct
-        });
-        adviceText = t('safetyAdviceWarn');
-        diagMsg = t('safetyDiagWarn', {
-          h: winH,
-          pre: preCount.toLocaleString(),
-          lim: preLimit.toLocaleString(),
-          pct: prePct
-        });
-      } else if (status === 'ok') {
-        inlineText = t('safetyInlineOk', {
-          pre: preCount.toLocaleString(),
-          lim: preLimit.toLocaleString(),
-          h: winH,
-          hidden: hiddenPctStr
-        });
-        adviceText = t('safetyAdviceOk');
-        diagMsg = t('safetyDiagOk', {
-          h: winH,
-          pre: preCount.toLocaleString(),
-          lim: preLimit.toLocaleString(),
-          heavy: heavyCount
-        });
-      } else if (status === 'no_safety_events') {
-        inlineText = t('safetyInlineNoEvents', {
-          files: Number(src.filesScanned || 0),
-          h: winH
-        });
-        adviceText = t('safetyAdviceQuiet');
-        diagMsg = inlineText;
-      } else if (status === 'disabled') {
-        inlineText = t('safetyInlineDisabled');
-        adviceText = '';
-        diagMsg = inlineText;
-      } else {
-        inlineText = t('safetyInlineNotDetected');
-        adviceText = t('safetyAdviceQuiet');
-        diagMsg = inlineText;
-      }
-
-      const shouldExpand = safetyUserExpanded !== null ? safetyUserExpanded : isAlerting;
-      if (inlineEl) {
-        inlineEl.textContent = inlineText;
-        if (inlineEl.classList) {
-          if (shouldExpand) inlineEl.classList.add('hidden');
-          else inlineEl.classList.remove('hidden');
-        }
-      }
-      if (detailsEl && detailsEl.classList) {
-        if (shouldExpand) detailsEl.classList.remove('hidden');
-        else detailsEl.classList.add('hidden');
-      }
-      if (toggleBtn) {
-        toggleBtn.textContent = shouldExpand ? t('safetyHideBtn') : t('safetyDetailsBtn');
-      }
-
-      if (adviceEl) {
-        adviceEl.textContent = adviceText;
-        if (adviceEl.classList) {
-          if (adviceText) adviceEl.classList.remove('hidden');
-          else adviceEl.classList.add('hidden');
-        }
-      }
-      if (diagEl) diagEl.textContent = diagMsg;
-
-      if (preEl) {
-        preEl.textContent = `${preCount.toLocaleString()} / ${preLimit.toLocaleString()}`;
-      }
-      if (preSubEl) {
-        preSubEl.textContent = t(prePct >= 80 ? 'safetyPreSubWarn' : 'safetyPreSubOk', { pct: prePct });
-      }
-      if (heavyEl) {
-        heavyEl.textContent = t('safetyHeavyCountFmt', { count: heavyCount });
-      }
-      if (heavySubEl) {
-        if (hasFalseAlarmPct) {
-          heavySubEl.textContent = t('safetyFalseAlarmFmt', {
-            pct: w.heavyFalseAlarmRatePct,
-            avgChars: avgCharsLabel
-          });
-        } else {
-          heavySubEl.textContent = t('safetyAvgCharsFmt', { avgChars: avgCharsLabel });
-        }
-      }
-      if (hiddenEl) {
-        hiddenEl.textContent = hiddenPctStr;
-      }
-      if (hiddenSubEl) {
-        hiddenSubEl.textContent = t('safetyReqsFmt', {
-          hidden: Number(sr.hiddenTotal || 0).toLocaleString(),
-          total: Number(sr.total || 0).toLocaleString()
-        });
-      }
-      if (kpi429El) {
-        const durLabel = formatHumanSafetyDuration(w.totalLatencySec || 0, currentLang);
-        kpi429El.textContent = c429 > 0 ? t('safetyWaitWith429Fmt', { dur: durLabel, c429 }) : durLabel;
-      }
-      if (kpi429SubEl) {
-        kpi429SubEl.textContent = t('safetyEstTokFmt', {
-          low: formatSafetyTokensByLang(w.estimatedHiddenInputTokensLow || 0, currentLang),
-          high: formatSafetyTokensByLang(w.estimatedHiddenInputTokensHigh || 0, currentLang)
-        });
-      }
-
-      if (reasonsEl) {
-        const reasons = Array.isArray(data.triggerReasons) ? data.triggerReasons.slice(0, 6) : [];
-        if (reasons.length > 0) {
-          reasonsEl.innerHTML = reasons
-            .map((r) => {
-              const label = formatSafetyReasonLabel(r.reason, currentLang);
-              return `<span class="safety-reason-chip" title="${escapeHtml(r.reason)}">${escapeHtml(label)} · ${Number(r.count)} (${Number(r.pct)}%)</span>`;
-            })
-            .join('');
-          reasonsEl.classList.remove('hidden');
-        } else {
-          reasonsEl.innerHTML = '';
-          reasonsEl.classList.add('hidden');
-        }
-      }
-
-      if (restartEl) {
-        const truncs = Number(src.restartTruncationsDetected || 0);
-        if (truncs > 0) {
-          restartEl.textContent = t('safetyRestartNote', {
-            count: truncs,
-            h: winH
-          });
-          restartEl.classList.remove('hidden');
-        } else {
-          restartEl.textContent = '';
-          restartEl.classList.add('hidden');
-        }
-      }
-
-      if (handoffBtn && handoffBtn.classList) {
-        if (isAlerting) handoffBtn.classList.remove('hidden');
-        else handoffBtn.classList.add('hidden');
-      }
-
-      renderSafetyDesktopNotifyChip(data.desktopNotify);
-      renderSafetyContextSynergyTip();
-    }
-
-    function renderSafetyDesktopNotifyChip(info) {
-      const btn = document.getElementById('safety-notify-btn');
-      if (!btn) return;
-      const enabled = Boolean(info && info.enabled === true);
-      btn.dataset.enabled = enabled ? '1' : '0';
-      btn.textContent = enabled ? t('safetyNotifyOn') : t('safetyNotifyOff');
-      btn.classList.remove('is-on');
-      if (enabled) btn.classList.add('is-on');
-      const isEnvLocked = info && info.source === 'env';
-      btn.disabled = Boolean(isEnvLocked);
-    }
-
-    let safetyAuditRequestSeq = 0;
-
-    async function toggleSafetyDesktopNotify() {
-      const myReqSeq = ++safetyAuditRequestSeq;
-      const reqHostEpoch = hostSwitchEpoch;
-      const btn = document.getElementById('safety-notify-btn');
-      const curEnabled = btn ? btn.dataset.enabled === '1' : Boolean(cachedSafetyAudit?.desktopNotify?.enabled);
-      try {
-        const res = await apiFetch('/api/safety-audit', {
-          method: 'POST',
-          body: JSON.stringify({ setDesktopNotify: !curEnabled })
-        });
-        if (!res.ok) return;
-        const sa = await res.json();
-        if (myReqSeq !== safetyAuditRequestSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        cachedSafetyAudit = sa;
-        renderSafetyAuditCard(sa);
-      } catch {}
-    }
-
-    function renderSafetyContextSynergyTip() {
-      const tipEl = document.getElementById('kv-safety-synergy-tip');
-      if (!tipEl || !tipEl.classList) return;
-      const curTokens = Number(cachedKv?.currentContextTokens || 0);
-      const winTokens = Number(cachedKv?.modelProfile?.windowTokens || 200000);
-      const pct = winTokens > 0 ? (curTokens / winTokens) * 100 : 0;
-      const isLongChat = Boolean(cachedKv && cachedKv.transcriptFound && (curTokens >= 120000 || pct >= 60));
-
-      const sa = cachedSafetyAudit;
-      const heavyCnt = Number(sa?.window?.heavyReviewCount || 0);
-      const hiddenPct = Number(sa?.streamRequests?.hiddenSharePct || 0);
-      const isSafetyHeavy = Boolean(
-        sa &&
-          (sa.status === '429_avalanche' ||
-            sa.status === 'heavy_burst_or_sticky' ||
-            heavyCnt >= 3 ||
-            hiddenPct >= 40)
-      );
-
-      if (isLongChat && isSafetyHeavy) {
-        tipEl.textContent = t('safetySynergyTip', { curK: Math.round(curTokens / 1000) });
-        tipEl.classList.remove('hidden');
-      } else {
-        tipEl.textContent = '';
-        tipEl.classList.add('hidden');
-      }
-    }
-
-    function toggleSafetyAuditDetails() {
-      const detailsEl = document.getElementById('safety-details-body');
-      const isHidden = detailsEl && detailsEl.classList && typeof detailsEl.classList.contains === 'function'
-        ? detailsEl.classList.contains('hidden')
-        : true;
-      safetyUserExpanded = isHidden;
-      if (cachedSafetyAudit) {
-        renderSafetyAuditCard(cachedSafetyAudit);
-      } else if (detailsEl && detailsEl.classList) {
-        if (isHidden) detailsEl.classList.remove('hidden');
-        else detailsEl.classList.add('hidden');
-      }
-    }
-
-    function scheduleInitialSafetyAudit() {
-      if (safetyAuditInitDone || isPopoutCompanionMode()) return;
-      safetyAuditInitDone = true;
-      safetyAuditTimer = setTimeout(() => {
-        safetyAuditTimer = null;
-        if (typeof document === 'undefined' || document.hidden !== true) {
-          return refreshSafetyAudit(false);
-        }
-      }, 400);
-    }
-
-    async function refreshSafetyAudit(force = true) {
-      const myReqSeq = ++safetyAuditRequestSeq;
-      const reqHostEpoch = hostSwitchEpoch;
-      lastSafetyAuditFetchMs = Date.now();
-      try {
-        const res = await apiFetch('/api/safety-audit', {
-          method: 'POST',
-          body: JSON.stringify({ forceRefresh: Boolean(force) })
-        });
-        if (!res.ok) return;
-        const sa = await res.json();
-        if (myReqSeq !== safetyAuditRequestSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        cachedSafetyAudit = sa;
-        renderSafetyAuditCard(sa);
-      } catch {}
-    }
-
-    async function openSafetyHandoffBrief() {
-      safetyHandoffGuided = true;
-      safetyHandoffAutoCopied = false;
-      toggleHandoffDrawer(true);
-      await loadHandoffBrief({ forceRefresh: true });
-      const md = cachedHandoffSnapshot?.markdown || '';
-      if (md) {
-        try {
-          safetyHandoffAutoCopied = Boolean(await copyTextToClipboard(md));
-        } catch {
-          safetyHandoffAutoCopied = false;
-        }
-      }
-      renderHandoffWarmthHint();
-    }
-
-    async function copySafetyAuditReport() {
-      const fb = document.getElementById('safety-action-feedback');
-      try {
-        const res = await apiFetch('/api/safety-audit', {
-          method: 'POST',
-          body: JSON.stringify({ includeMarkdown: true })
-        });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const sa = await res.json();
-        const md = typeof sa.markdown === 'string' && sa.markdown ? sa.markdown : JSON.stringify(sa, null, 2);
-        const ok = await copyTextToClipboard(md);
-        if (fb) {
-          fb.textContent = ok ? t('safetyCopied') : t('safetyCopyFailed');
-          fb.classList.remove('hidden');
-          setTimeout(() => fb.classList.add('hidden'), 2600);
-        }
-      } catch {
-        if (fb) {
-          fb.textContent = t('safetyCopyFailed');
-          fb.classList.remove('hidden');
-          setTimeout(() => fb.classList.add('hidden'), 2600);
-        }
-      }
-    }
-
-    function updateFeaturePill(elId, label, enabled) {
-      const btn = document.getElementById(elId);
-      if (!btn) return;
-      btn.dataset.enabled = enabled ? '1' : '0';
-      const sep = currentLang === 'zh' ? '：' : ': ';
-      btn.className = enabled ? 'toggle-chip is-on' : 'toggle-chip';
-      btn.innerText = `${label}${sep}${enabled ? t('stateOn') : t('stateOff')}`;
-    }
-
-    let cliFilterToggleSeq = 0;
-    let readDedupToggleSeq = 0;
-
-    async function toggleCliFilter() {
-      const mySeq = ++cliFilterToggleSeq;
-      const reqHostEpoch = hostSwitchEpoch;
-      ++refreshSeq;
-      const mutScope = currentScope;
-      const btn = document.getElementById('toggle-cli-filter-btn');
-      const prev = btn?.dataset.enabled === '1';
-      const next = !prev;
-      updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), next);
-      const convId = getActiveConversationId();
-      try {
-        const res = await apiFetch('/api/cli-filter', {
-          method: 'POST',
-          body: JSON.stringify({ enabled: next, scope: mutScope, conversationId: convId })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json().catch(() => null);
-        if (mySeq !== cliFilterToggleSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        if (currentScope === mutScope && data && typeof data.cliFilterEnabled === 'boolean') {
-          updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), data.cliFilterEnabled);
-          if (cachedStats) cachedStats.cliFilterEnabled = data.cliFilterEnabled;
-        }
-        refreshData(false);
-      } catch (e) {
-        console.error(e);
-        if (mySeq === cliFilterToggleSeq && hostSwitchEpoch === reqHostEpoch && currentScope === mutScope) {
-          updateFeaturePill('toggle-cli-filter-btn', t('cliFilterLabel'), prev);
-        }
-      }
-    }
-
-    async function toggleReadDedup() {
-      const mySeq = ++readDedupToggleSeq;
-      const reqHostEpoch = hostSwitchEpoch;
-      ++refreshSeq;
-      const mutScope = currentScope;
-      const btn = document.getElementById('toggle-read-dedup-btn');
-      const prev = btn?.dataset.enabled === '1';
-      const next = !prev;
-      updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), next);
-      const convId = getActiveConversationId();
-      try {
-        const res = await apiFetch('/api/read-dedup', {
-          method: 'POST',
-          body: JSON.stringify({ enabled: next, scope: mutScope, conversationId: convId })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json().catch(() => null);
-        if (mySeq !== readDedupToggleSeq || hostSwitchEpoch !== reqHostEpoch) return;
-        if (currentScope === mutScope && data && typeof data.readDedupEnabled === 'boolean') {
-          updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), data.readDedupEnabled);
-          if (cachedStats) cachedStats.readDedupEnabled = data.readDedupEnabled;
-        }
-        refreshData(false);
-      } catch (e) {
-        console.error(e);
-        if (mySeq === readDedupToggleSeq && hostSwitchEpoch === reqHostEpoch && currentScope === mutScope) {
-          updateFeaturePill('toggle-read-dedup-btn', t('readDedupLabel'), prev);
-        }
-      }
-    }
-
-    function fmtSec(sec) {
-      if (sec === null || sec === undefined) return '--';
-      const s = Math.max(0, Math.round(sec));
-      if (s >= 3600) {
-        const h = Math.floor(s / 3600);
-        const m = Math.floor((s % 3600) / 60);
-        return m > 0 ? `${h}h ${m}m` : `${h}h`;
-      }
-      const m = Math.floor(s / 60);
-      const r = s % 60;
-      return m > 0 ? `${m}m ${r}s` : `${r}s`;
-    }
-
-    function fmtUsd(val) {
-      const n = Number(val);
-      if (!Number.isFinite(n) || n === 0) return '$0.00';
-      const abs = Math.abs(n);
-      const sign = n < 0 ? '-' : '';
-      if (abs < 0.01) return `${sign}$${abs.toFixed(4)}`;
-      return `${sign}$${abs.toFixed(2)}`;
-    }
-
-    function resolveGhostRecommendationText(ghost) {
-      if (!ghost) return '';
-      if (ghost.recommendationCode === 'raise_to_host_45k') return t('ghostRecRaise45k');
-      if (ghost.recommendationCode === 'use_outlines_or_exempt') return t('ghostRecAtHostCap');
-      if (typeof ghost.recommendation === 'string' && ghost.recommendation) {
-        if (ghost.recommendation.includes('switching to 45 KB')) return t('ghostRecRaise45k');
-        if (ghost.recommendation.includes('45 KB host cap') || ghost.recommendation.includes('switching to 64 KB')) {
-          return t('ghostRecAtHostCap');
-        }
-        return ghost.recommendation;
-      }
-      return '';
-    }
-
-    function renderGhostEfficiency(ghost) {
-      cachedGhost = ghost || null;
-      const rowEl = document.getElementById('kv-ghost-row');
-      const effEl = document.getElementById('kv-ghost-efficiency');
-      const recEl = document.getElementById('kv-ghost-recalls');
-      const tipEl = document.getElementById('kv-ghost-recommendation');
-      if (!rowEl) return;
-      if (!ghost || !ghost.totalBlocked) {
-        rowEl.classList.add('hidden');
-        return;
-      }
-      rowEl.classList.remove('hidden');
-      const effPct = Math.round(Number(ghost.evictionEfficiency ?? 1) * 100);
-      const isHostCapNote = ghost.recommendationCode === 'use_outlines_or_exempt';
-      if (effEl) {
-        effEl.innerText = t('guardEfficiency', { pct: effPct });
-        effEl.className = effPct < 65 && !isHostCapNote ? 'val-warn' : 'val-ok';
-      }
-      if (recEl) {
-        recEl.innerText = t('guardRecalls', { rec: ghost.ghostRecalls || 0, tot: ghost.totalBlocked });
-      }
-      if (tipEl) {
-        const recText = resolveGhostRecommendationText(ghost);
-        if (recText) {
-          tipEl.innerText = recText;
-          tipEl.className = isHostCapNote ? 'muted-note' : 'muted-note val-warn';
-          if (tipEl.classList) {
-            tipEl.classList.remove('hidden');
-            if (isHostCapNote && typeof tipEl.classList.remove === 'function') tipEl.classList.remove('val-warn');
-            else if (!isHostCapNote && typeof tipEl.classList.add === 'function') tipEl.classList.add('val-warn');
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-hostonly-btn",
+            type: "button",
+            class: "island-micro-btn",
+            "data-active": t.islandHostOnly ? "1" : "0",
+            "aria-pressed": t.islandHostOnly,
+            title: o(e, t.islandHostOnly ? "islandHostOnlyOnTip" : "islandHostOnlyOffTip"),
+            "aria-label": o(e, t.islandHostOnly ? "islandHostOnlyOnTip" : "islandHostOnlyOffTip"),
+            onClick: () => void n.toggleFramelessHostOnly(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: [
+              /* @__PURE__ */ a("rect", { x: "3", y: "4", width: "18", height: "14", rx: "2" }),
+              /* @__PURE__ */ a("path", { "stroke-linecap": "round", d: "M8 20h8" })
+            ] })
           }
-        } else {
-          tipEl.innerText = '';
-          tipEl.className = 'hidden muted-note val-warn';
-          if (tipEl.classList && typeof tipEl.classList.add === 'function') tipEl.classList.add('hidden');
-        }
-      }
-    }
-
-    function updateHandoffButtonStyle(compactAdvice) {
-      cachedCompactAdvice = String(compactAdvice || 'none');
-      const btn = document.getElementById('kv-handoff-btn');
-      const cue = document.getElementById('kv-handoff-cue');
-      if (!btn) return;
-      const advice = cachedCompactAdvice;
-      if (advice === 'handoff_fresh_window') {
-        btn.className = 'btn btn-secondary btn-sm is-danger';
-        btn.title = t('handoffTipFreshWindow');
-        if (cue) {
-          cue.textContent = t('handoffCueFreshWindow');
-          cue.className = 'cue-tag';
-        }
-      } else if (advice === 'critical_compact') {
-        btn.className = 'btn btn-secondary btn-sm is-warn';
-        btn.title = t('handoffTipCritical');
-        if (cue) {
-          cue.textContent = t('handoffCueCompact');
-          cue.className = 'cue-tag';
-        }
-      } else if (advice === 'high_reasoning_purify') {
-        btn.className = 'btn btn-secondary btn-sm is-warn';
-        btn.title = t('handoffTipPurify');
-        if (cue) {
-          cue.textContent = t('handoffCuePurify');
-          cue.className = 'cue-tag';
-        }
-      } else if (advice === 'opportunistic_cold_compact') {
-        btn.className = 'btn btn-secondary btn-sm is-warn';
-        btn.title = t('handoffTipCold');
-        if (cue) {
-          cue.textContent = t('handoffCueCold');
-          cue.className = 'cue-tag';
-        }
-      } else {
-        btn.className = 'btn btn-secondary btn-sm';
-        btn.title = t('handoffTipDefault');
-        if (cue) {
-          cue.textContent = '';
-          cue.className = 'hidden';
-        }
-      }
-      updatePopoutHandoffControls();
-    }
-
-    function stopKvTtlTimer() {
-      if (kvTtlTimer !== null) {
-        clearInterval(kvTtlTimer);
-        kvTtlTimer = null;
-      }
-    }
-
-    function computeLocalTtlSnapshot(state, nowMs = Date.now()) {
-      if (!state || !Number.isFinite(state.lastPlannerMs) || !(state.cacheTtlSec > 0)) {
-        return null;
-      }
-      const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
-      const offset = Number.isFinite(state.clockOffsetMs) ? state.clockOffsetMs : 0;
-      const estServerNow = safeNow + offset;
-      const elapsedExact = Math.max(0, (estServerNow - state.lastPlannerMs) / 1000);
-      const idleSeconds = Math.max(0, Math.round(elapsedExact));
-      const remainingExact = Math.max(0, state.cacheTtlSec - elapsedExact);
-      const remainingSec = Math.max(0, state.cacheTtlSec - idleSeconds);
-      const pct = Math.max(0, Math.min(100, (remainingExact / state.cacheTtlSec) * 100));
-      let ttlStatus = 'warm';
-      if (idleSeconds >= state.cacheTtlSec || remainingSec <= 0) ttlStatus = 'expired';
-      else if (remainingSec <= 60) ttlStatus = 'expiring';
-      let cacheTemperature = 'cold';
-      if (idleSeconds < Math.min(60, state.cacheTtlSec)) cacheTemperature = 'hot';
-      else if (idleSeconds < state.cacheTtlSec) cacheTemperature = 'warm';
-      return {
-        idleSeconds,
-        remainingSec,
-        cacheTtlSec: state.cacheTtlSec,
-        pct: Number(pct.toFixed(2)),
-        ttlStatus,
-        cacheTemperature
-      };
-    }
-
-    function isCurrentConversationTurnActive(kvOverride = null) {
-      if (cachedWatchdog && cachedWatchdog.enabled === false) {
-        return false;
-      }
-      if (kvOverride && kvOverride.conversationActive === true) {
-        return true;
-      }
-      const wdActive = cachedWatchdog?.enabled !== false;
-      const curWd = wdActive ? (cachedWatchdog?.current || null) : null;
-      const activeId = getActiveConversationId();
-      const targetId = activeId || kvOverride?.resolvedConversationId || cachedKv?.resolvedConversationId || '';
-      const sessions = wdActive && Array.isArray(cachedWatchdog?.sessions) ? cachedWatchdog.sessions : [];
-      if (targetId) {
-        const activeChild = sessions.some(
-          (s) =>
-            s &&
-            s.isSubagent &&
-            (s.parentConversationId === targetId || s.rootSessionId === targetId) &&
-            (s.phase !== 'IDLE' || s.subphase === 'stopped_bg_pending')
-        );
-        if (activeChild) return true;
-      }
-      const hasActiveChildInWd = Boolean(
-        targetId &&
-          sessions.some(
-            (s) =>
-              s &&
-              s.conversationId !== targetId &&
-              ((s.phase && s.phase !== 'IDLE') || s.subphase === 'stopped_bg_pending') &&
-              (s.parentConversationId === targetId || s.rootSessionId === targetId)
-          )
-      );
-      if (hasActiveChildInWd) return true;
-      if (curWd && (!targetId || curWd.conversationId === targetId)) {
-        if (curWd.phase && curWd.phase !== 'IDLE') return true;
-        if (curWd.subphase === 'stopped_bg_pending') return true;
-        if (curWd.phase === 'IDLE') return Boolean(cachedKv?.conversationActive === true);
-      }
-      if (targetId) {
-        const matchedSess = sessions.find((s) => s && s.conversationId === targetId);
-        if (matchedSess) {
-          if (matchedSess.phase && matchedSess.phase !== 'IDLE') return true;
-          if (matchedSess.subphase === 'stopped_bg_pending') return true;
-          if (matchedSess.phase === 'IDLE') return Boolean(cachedKv?.conversationActive === true);
-        }
-      }
-      return Boolean(wdActive && (cachedKv?.conversationActive === true || kvTtlState?.conversationActive === true));
-    }
-
-    function renderLocalTtlCountdown() {
-      const rowEl = document.getElementById('kv-ttl-bar-row');
-      const labelEl = document.getElementById('kv-ttl-bar-label');
-      const textEl = document.getElementById('kv-ttl-bar-text');
-      const trackEl = document.getElementById('kv-ttl-bar-track');
-      const fillEl = document.getElementById('kv-ttl-bar-fill');
-      const ttlEl = document.getElementById('kv-ttl-badge');
-      const tempEl = document.getElementById('kv-temp-badge');
-
-      const snap = computeLocalTtlSnapshot(kvTtlState);
-      if (!snap || !kvTtlState) {
-        if (rowEl) rowEl.classList.add('hidden');
-        if (fillEl) fillEl.style.width = '0%';
-        renderManualWarmControls(null, false);
-        stopKvTtlTimer();
-        return;
-      }
-
-      if (rowEl) rowEl.classList.remove('hidden');
-      const popoutCompact = isPopoutCompanionMode();
-      const hasCustomTtlSrc = Boolean(kvTtlState.ttlSource && kvTtlState.ttlSource !== 'profile');
-      const ttlSrcLabel = hasCustomTtlSrc ? fmtSourceLabel(kvTtlState.ttlSource) : '';
-      const ttlSrcTag = ttlSrcLabel ? (currentLang === 'zh' ? `（${ttlSrcLabel}）` : ` (${ttlSrcLabel})`) : '';
-      if (labelEl) {
-        const fullTtlLabel = `${t('ttlBarLabel')}${ttlSrcTag}`;
-        labelEl.textContent = popoutCompact ? t('popoutTtlBarLabel') : fullTtlLabel;
-        labelEl.title = fullTtlLabel;
-      }
-
-      const turnActive = isCurrentConversationTurnActive();
-      if (turnActive) {
-        if (fillEl) {
-          fillEl.style.width = '100%';
-          fillEl.className = 'ttl-fill is-active';
-        }
-        if (trackEl) trackEl.className = 'ttl-track is-active';
-        if (textEl) {
-          const fullActiveText = t('ttlActiveBar');
-          textEl.className = 'ttl-text-info';
-          textEl.textContent = popoutCompact ? t('popoutTtlActiveBar') : fullActiveText;
-          textEl.title = popoutCompact ? fullActiveText : '';
-        }
-        if (ttlEl) {
-          ttlEl.className = 'meta-tag is-info';
-          ttlEl.textContent = t('ttlActiveBadge');
-        }
-        if (tempEl && snap.cacheTemperature === 'cold') {
-          tempEl.className = 'meta-tag is-info';
-          tempEl.textContent = t('tempWarm');
-        }
-        if (cachedCompactAdvice === 'opportunistic_cold_compact' || cachedCompactAdvice === 'high_reasoning_purify') {
-          updateHandoffButtonStyle('none');
-        }
-        renderManualWarmControls(snap, true);
-        return;
-      }
-
-      if (snap.ttlStatus === 'expired') {
-        if (fillEl) {
-          fillEl.style.width = '0%';
-          fillEl.className = 'ttl-fill is-expired';
-        }
-        if (trackEl) trackEl.className = 'ttl-track is-expired';
-        if (textEl) {
-          const fullExpiredText = t('ttlExpiredBar', { total: fmtSec(snap.cacheTtlSec), idle: fmtSec(snap.idleSeconds) });
-          textEl.className = 'ttl-text-danger';
-          textEl.textContent = popoutCompact
-            ? t('popoutTtlExpiredBar', { idle: fmtSec(snap.idleSeconds) })
-            : fullExpiredText;
-          textEl.title = popoutCompact ? fullExpiredText : '';
-        }
-        if (ttlEl) {
-          ttlEl.className = 'meta-tag is-danger';
-          ttlEl.textContent = t('ttlExpiredBadge', { idle: fmtSec(snap.idleSeconds) });
-        }
-      } else if (snap.ttlStatus === 'expiring') {
-        if (fillEl) {
-          fillEl.style.width = `${snap.pct}%`;
-          fillEl.className = 'ttl-fill is-expiring bg-amber-400';
-        }
-        if (trackEl) trackEl.className = 'ttl-track is-expiring';
-        if (textEl) {
-          const fullExpiringText = t('ttlExpiringBar', { rem: fmtSec(snap.remainingSec), total: fmtSec(snap.cacheTtlSec) });
-          textEl.className = 'ttl-text-warn';
-          textEl.textContent = popoutCompact
-            ? t('popoutTtlExpiringBar', { rem: fmtSec(snap.remainingSec) })
-            : fullExpiringText;
-          textEl.title = popoutCompact ? fullExpiringText : '';
-        }
-        if (ttlEl) {
-          ttlEl.className = 'meta-tag is-warn';
-          ttlEl.textContent = t('ttlLeftBadge', { rem: fmtSec(snap.remainingSec) });
-        }
-      } else {
-        if (fillEl) {
-          fillEl.style.width = `${snap.pct}%`;
-          fillEl.className = 'ttl-fill';
-        }
-        if (trackEl) trackEl.className = 'ttl-track';
-        if (textEl) {
-          const fullWarmText = t('ttlWarmBar', { rem: fmtSec(snap.remainingSec), total: fmtSec(snap.cacheTtlSec) });
-          textEl.className = 'ttl-text-ok';
-          textEl.textContent = popoutCompact
-            ? t('popoutTtlWarmBar', { rem: fmtSec(snap.remainingSec), total: fmtSec(snap.cacheTtlSec) })
-            : fullWarmText;
-          textEl.title = popoutCompact ? fullWarmText : '';
-        }
-        if (ttlEl) {
-          ttlEl.className = 'meta-tag is-info';
-          ttlEl.textContent = t('ttlLeftBadge', { rem: fmtSec(snap.remainingSec) });
-        }
-      }
-
-      if (tempEl) {
-        if (snap.cacheTemperature === 'hot') {
-          tempEl.className = 'meta-tag is-ok';
-          tempEl.textContent = t('tempHot');
-        } else if (snap.cacheTemperature === 'warm') {
-          tempEl.className = 'meta-tag is-info';
-          tempEl.textContent = t('tempWarm');
-        } else {
-          tempEl.className = 'meta-tag';
-          tempEl.textContent = t('tempCold');
-        }
-      }
-
-      if (snap.ttlStatus === 'expired') {
-        if (
-          kvTtlState.compactAdvice === 'handoff_fresh_window' ||
-          kvTtlState.compactAdvice === 'high_reasoning_purify'
-        ) {
-          if (cachedCompactAdvice !== kvTtlState.compactAdvice) {
-            updateHandoffButtonStyle(kvTtlState.compactAdvice);
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-quota-btn",
+            type: "button",
+            class: "island-micro-btn",
+            "data-active": t.popoutShowQuota ? "1" : "0",
+            "aria-pressed": t.popoutShowQuota,
+            title: o(e, t.popoutShowQuota ? "islandQuotaOnTip" : "islandQuotaOffTip"),
+            "aria-label": o(e, t.popoutShowQuota ? "islandQuotaOnTip" : "islandQuotaOffTip"),
+            onClick: () => void n.toggleFramelessShowQuota(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M4 18V10m6 8V6m6 12v-5m4 5v-8" }) })
           }
-        } else if (
-          kvTtlState.compactAdvice !== 'critical_compact' &&
-          kvTtlState.currentContextTokens >= kvTtlState.coldCompactTokens
-        ) {
-          updateHandoffButtonStyle('opportunistic_cold_compact');
-        }
-      }
-      renderManualWarmControls(snap, false);
-      renderFramelessCapsule();
-    }
-
-    function syncKvTtlState(kv) {
-      const alignedKa =
-        kv?.ttlKeepalive && shouldAcceptKeepalivePayload(kv.ttlKeepalive) ? kv.ttlKeepalive : null;
-      const useAlignedLeaseTiming = Boolean(
-        alignedKa &&
-          alignedKa.hasLease === true &&
-          alignedKa.leasePhase === 'IDLE' &&
-          alignedKa.leaseSubphase === 'stopped' &&
-          Number.isFinite(Number(alignedKa.cacheOriginTs)) &&
-          Number(alignedKa.cacheOriginTs) > 0 &&
-          Number.isFinite(Number(alignedKa.effectiveTtlSec)) &&
-          Number(alignedKa.effectiveTtlSec) > 0
-      );
-      const lastMs = useAlignedLeaseTiming
-        ? Math.floor(Number(alignedKa.cacheOriginTs))
-        : (kv && kv.lastPlannerAt ? Date.parse(kv.lastPlannerAt) : NaN);
-      const ttlSec = useAlignedLeaseTiming
-        ? Math.floor(Number(alignedKa.effectiveTtlSec))
-        : Number(kv?.cacheTtlSec);
-      const ctxTokens = Number(kv?.currentContextTokens || 0);
-      if (!kv || !kv.transcriptFound || !kv.turnsWithUsage || !Number.isFinite(lastMs) || !(ttlSec > 0) || ctxTokens < 4000) {
-        kvTtlState = null;
-        stopKvTtlTimer();
-        const rowEl = document.getElementById('kv-ttl-bar-row');
-        const fillEl = document.getElementById('kv-ttl-bar-fill');
-        if (rowEl) rowEl.classList.add('hidden');
-        if (fillEl) fillEl.style.width = '0%';
-        renderManualWarmControls(null, false);
-        return;
-      }
-      const serverNow = Number(kv.serverNowMs);
-      let clockOffsetMs;
-      if (Number.isFinite(kv._clockOffsetMs)) {
-        clockOffsetMs = kv._clockOffsetMs;
-      } else {
-        clockOffsetMs = Number.isFinite(serverNow) && serverNow > 0 ? serverNow - Date.now() : 0;
-        kv._clockOffsetMs = clockOffsetMs;
-      }
-      kvTtlState = {
-        lastPlannerMs: lastMs,
-        cacheTtlSec: ttlSec,
-        clockOffsetMs,
-        currentContextTokens: ctxTokens,
-        coldCompactTokens: Number(kv.coldCompactTokens) > 0 ? Number(kv.coldCompactTokens) : 60000,
-        compactAdvice: kv.compactAdvice || 'none',
-        conversationActive: kv.conversationActive === true,
-        ttlSource: kv.ttlSource || 'profile',
-        maxWarmHitGapSec: kv.maxWarmHitGapSec ?? null
-      };
-      renderLocalTtlCountdown();
-      if (kvTtlTimer === null) {
-        kvTtlTimer = setInterval(renderLocalTtlCountdown, 1000);
-      }
-    }
-
-    async function copyTextToClipboard(text) {
-      if (!text) return false;
-      if (isFramelessIslandMode() && postFramelessIslandMessage({ type: 'copyText', text: String(text) })) {
-        return true;
-      }
-      let copied = false;
-      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        try {
-          await navigator.clipboard.writeText(text);
-          copied = true;
-        } catch {}
-      }
-      if (!copied) {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        if (typeof ta.setAttribute === 'function') {
-          ta.setAttribute('readonly', '');
-        }
-        ta.style.position = 'fixed';
-        ta.style.top = '-9999px';
-        ta.style.left = '-9999px';
-        document.body.appendChild(ta);
-        if (typeof ta.focus === 'function') ta.focus();
-        if (typeof ta.select === 'function') ta.select();
-        try {
-          copied = Boolean(document.execCommand('copy'));
-        } catch {
-          copied = false;
-        } finally {
-          document.body.removeChild(ta);
-        }
-      }
-      return copied;
-    }
-
-    function hasHandoffConfirmMeta(data) {
-      return Boolean(
-        data &&
-          typeof data === 'object' &&
-          (data.confirmedConversation !== undefined ||
-            data.anchors !== undefined ||
-            data.mode === 'agent')
-      );
-    }
-
-    const CLIENT_CONV_ID_SECRET_RULES = HANDOFF_PROMPT_SHARED.CLIENT_CONV_ID_SECRET_RULES;
-
-    function redactConvIdForDisplayAnchor(id) {
-      return HANDOFF_PROMPT_SHARED.redactConvIdForDisplayAnchor(id);
-    }
-
-    function flattenDisplayAnchorClient(val, maxBytes = 96) {
-      return HANDOFF_PROMPT_SHARED.flattenDisplayAnchor(val, maxBytes);
-    }
-
-    function isConversationDisplayAnchorValid(anchorConvId, targetConv, redactionEnabled = true) {
-      if (typeof anchorConvId !== 'string' || !anchorConvId) return false;
-      if (!isSpecificConversationId(targetConv)) return false;
-      const expectedRedacted = flattenDisplayAnchorClient(redactConvIdForDisplayAnchor(targetConv), 96);
-      const expectedRaw = flattenDisplayAnchorClient(targetConv, 96);
-      if (redactionEnabled === false) {
-        return anchorConvId === expectedRaw;
-      }
-      return anchorConvId === expectedRedacted;
-    }
-
-    function isHandoffPayloadAttributionValid(
-      rawData,
-      {
-        expectedScope = currentScope,
-        expectedConfirmed = isCurrentConversationConfirmed(),
-        expectedConfirmedConv = getConfirmedConversationId(),
-        requireScope = false,
-        requireDisplayAnchor = false
-      } = {}
-    ) {
-      if (!rawData || typeof rawData !== 'object' || rawData.ok === false) {
-        return false;
-      }
-      const targetScope = typeof expectedScope === 'string' && expectedScope ? expectedScope : currentScope;
-      if (rawData.scope === undefined) {
-        if (requireScope) {
-          return false;
-        }
-      } else if (typeof rawData.scope !== 'string' || !rawData.scope || rawData.scope !== targetScope) {
-        return false;
-      }
-      const expectConfirmed = Boolean(expectedConfirmed);
-      const targetConv = expectConfirmed && typeof expectedConfirmedConv === 'string' ? expectedConfirmedConv : '';
-      if (expectConfirmed && (targetScope !== 'conversation' || !isSpecificConversationId(targetConv))) {
-        return false;
-      }
-      const anchorsObj = rawData.anchors && typeof rawData.anchors === 'object' ? rawData.anchors : null;
-      const bothConfirmed =
-        rawData.confirmedConversation === true &&
-        Boolean(anchorsObj && anchorsObj.confirmed === true);
-      if (expectConfirmed) {
-        if (!bothConfirmed) {
-          return false;
-        }
-        // 1. Full attribution ID check: exact match on payload's own conversationId required;
-        //    display anchors and outer context can never substitute for a missing full ID.
-        if (typeof rawData.conversationId !== 'string' || rawData.conversationId !== targetConv) {
-          return false;
-        }
-        // 2. Display anchor check: validate against generator's active redaction setting + 96-byte truncation rules.
-        const redactionEnabled = rawData.secretRedactionEnabled !== false;
-        if (anchorsObj && anchorsObj.conversationId !== undefined) {
-          if (!isConversationDisplayAnchorValid(anchorsObj.conversationId, targetConv, redactionEnabled)) {
-            return false;
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-autolaunch-btn",
+            type: "button",
+            class: "island-micro-btn",
+            "data-active": t.islandAutoLaunch ? "1" : "0",
+            "aria-pressed": t.islandAutoLaunch,
+            title: o(e, t.islandAutoLaunch ? "islandAutoLaunchOnTip" : "islandAutoLaunchOffTip"),
+            "aria-label": o(e, t.islandAutoLaunch ? "islandAutoLaunchOnTip" : "islandAutoLaunchOffTip"),
+            onClick: () => void n.toggleFramelessAutoLaunch(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M13 3L4 14h7l-1 7 9-11h-7l1-7z" }) })
           }
-        } else if (requireDisplayAnchor) {
-          return false;
-        }
-        return true;
-      }
-      // Unconfirmed / aggregate / overview expectation: reject any confirmation claim or conversation anchor,
-      // while preserving legacy anchorless (pre-agent) brief compatibility.
-      if (
-        Boolean(rawData.confirmedConversation) ||
-        Boolean(anchorsObj?.confirmed) ||
-        Boolean(anchorsObj?.conversationId)
-      ) {
-        return false;
-      }
-      return true;
-    }
-
-    function getMatchingRescueBrief() {
-      if (currentScope !== 'conversation') return null;
-      if (!cachedWatchdog || cachedWatchdog.enabled === false || cachedWatchdog._hostEpoch !== hostSwitchEpoch) {
-        return null;
-      }
-      if (
-        cachedWatchdog.scope !== undefined &&
-        (typeof cachedWatchdog.scope !== 'string' || cachedWatchdog.scope !== 'conversation')
-      ) {
-        return null;
-      }
-      const cur = cachedWatchdog.current || null;
-      const brief = cur?.rescueBrief || null;
-      if (!brief || typeof brief !== 'object' || typeof brief.markdown !== 'string' || !brief.markdown) return null;
-      const confirmedId = getConfirmedConversationId();
-      if (confirmedId) {
-        if (!cur.conversationId || cur.conversationId !== confirmedId) {
-          return null;
-        }
-        if (
-          !isHandoffPayloadAttributionValid(brief, {
-            expectedScope: 'conversation',
-            expectedConfirmed: true,
-            expectedConfirmedConv: confirmedId,
-            requireScope: false,
-            requireDisplayAnchor: true
-          })
-        ) {
-          return null;
-        }
-        return {
-          ...brief,
-          conversationId: brief.conversationId,
-          hasStallContext: true,
-          confirmedConversation: true
-        };
-      }
-      // Without a confirmed conversation, never expose rich v1.7.3 rescue briefs,
-      // unbound host-tab briefs, explicit reserved/unsafe native IDs, or inferred-only fallback briefs.
-      const nativeId = getNativeHostConversationId();
-      const isRichBrief = hasHandoffConfirmMeta(brief);
-      if (window.sidecar || (nativeId && !isSpecificConversationId(nativeId)) || inferredFallbackConvId || isRichBrief) {
-        return null;
-      }
-      if (
-        !isHandoffPayloadAttributionValid(brief, {
-          expectedScope: 'conversation',
-          expectedConfirmed: false,
-          expectedConfirmedConv: '',
-          requireScope: false,
-          requireDisplayAnchor: false
-        })
-      ) {
-        return null;
-      }
-      // Legacy v1.4 standalone fallback (pre-agent brief without anchors)
-      return {
-        ...brief,
-        conversationId: brief.conversationId || cur.conversationId || '',
-        hasStallContext: true,
-        confirmedConversation: false
-      };
-    }
-
-    function renderHandoffWarmthHint() {
-      const hintEl = document.getElementById('kv-handoff-warmth-hint');
-      if (!hintEl) return;
-      if (handoffDrawerTargetedAlert && handoffDrawerTargetedEnded) {
-        hintEl.className = 'handoff-warmth-hint is-warn';
-        hintEl.textContent = t('handoffWarmthAlertEnded');
-        return;
-      }
-      const curWd = cachedWatchdog?.current || null;
-      const alignedStall = Boolean(
-        isWatchdogIncidentAlignedWithTarget({ requireActive: true }) &&
-          curWd &&
-          (curWd.severity === 'stalled' || curWd.severity === 'suspect')
-      );
-      const snapCurrent = isHandoffSnapshotCurrent(cachedHandoffSnapshot);
-      const isStalled = Boolean(
-        alignedStall ||
-          (snapCurrent &&
-            (cachedHandoffSnapshot?.hasStallContext || cachedHandoffSnapshot?.anchors?.stallSummary))
-      );
-      const isConfirmed = Boolean(
-        cachedHandoffSnapshot
-          ? cachedHandoffSnapshot.confirmedConversation === true
-          : isCurrentConversationConfirmed()
-      );
-      let temp = cachedKv?.cacheTemperature || '';
-      if (kvTtlState) {
-        const snap = computeLocalTtlSnapshot(kvTtlState, Date.now());
-        if (snap && snap.cacheTemperature) temp = snap.cacheTemperature;
-      }
-      if (isStalled) {
-        hintEl.className = 'handoff-warmth-hint is-danger';
-        hintEl.textContent = t('handoffWarmthStall');
-      } else if (safetyHandoffGuided) {
-        hintEl.className = 'handoff-warmth-hint is-warn';
-        hintEl.textContent = safetyHandoffAutoCopied ? t('safetyHandoffStepCopied') : t('safetyHandoffStepManual');
-      } else if (!isConfirmed) {
-        hintEl.className = 'handoff-warmth-hint is-warn';
-        hintEl.textContent = t('handoffWarmthOverview');
-      } else if (temp === 'cold') {
-        hintEl.className = 'handoff-warmth-hint';
-        hintEl.textContent = t('handoffWarmthCold');
-      } else if (temp === 'hot' || temp === 'warm') {
-        hintEl.className = 'handoff-warmth-hint';
-        hintEl.textContent = t('handoffWarmthWarm');
-      } else {
-        hintEl.className = 'handoff-warmth-hint';
-        hintEl.textContent = t('handoffWarmthDefault');
-      }
-    }
-
-    function computeWatchdogIncidentKey(cur) {
-      if (!cur || typeof cur !== 'object' || cur.phase === 'IDLE') return '';
-      const sev = cur.rawSeverity || cur.severity || '';
-      if (sev !== 'suspect' && sev !== 'stalled') return '';
-      if (typeof cur.incidentKey === 'string' && cur.incidentKey) {
-        return cur.incidentKey;
-      }
-      if (typeof cur.rescueBrief?.incidentKey === 'string' && cur.rescueBrief.incidentKey) {
-        return cur.rescueBrief.incidentKey;
-      }
-      const cid = typeof cur.conversationId === 'string' ? cur.conversationId : '';
-      const ts = cur.phaseChangedTs || cur.startedTs || '';
-      const phase = cur.phase || '';
-      const cause = cur.diagnosis?.causeId || 'unknown';
-      return cid ? `${cid}:${ts}:${phase}:${sev}:${cause}` : '';
-    }
-
-    function getCurrentWatchdogIncidentKey() {
-      if (!cachedWatchdog || cachedWatchdog.enabled === false) return '';
-      if (!isWatchdogIncidentAlignedWithTarget({ requireActive: false })) return '';
-      return computeWatchdogIncidentKey(cachedWatchdog.current || null);
-    }
-
-    function getCurrentWatchdogCardConversationId() {
-      if (!cachedWatchdog || cachedWatchdog.enabled === false) return '';
-      if (!isWatchdogIncidentAlignedWithTarget({ requireActive: false })) return '';
-      const cid = cachedWatchdog.current?.conversationId;
-      return typeof cid === 'string' ? cid : '';
-    }
-
-    function isWatchdogIncidentAlignedWithTarget({ requireActive = false } = {}) {
-      if (!cachedWatchdog || cachedWatchdog.enabled === false || cachedWatchdog._hostEpoch !== hostSwitchEpoch) {
-        return false;
-      }
-      const cur = cachedWatchdog.current || null;
-      if (!cur || !cur.conversationId) return false;
-      if (requireActive && cur.phase === 'IDLE') return false;
-      if (currentScope !== 'conversation') {
-        const wdScope = typeof cachedWatchdog.scope === 'string' && cachedWatchdog.scope ? cachedWatchdog.scope : 'conversation';
-        return wdScope === currentScope;
-      }
-      if (
-        cachedWatchdog.scope !== undefined &&
-        (typeof cachedWatchdog.scope !== 'string' || cachedWatchdog.scope !== 'conversation')
-      ) {
-        return false;
-      }
-      const confirmedId = getConfirmedConversationId();
-      if (confirmedId) {
-        return cur.conversationId === confirmedId;
-      }
-      if (window.sidecar) {
-        return false;
-      }
-      const nativeId = getNativeHostConversationId();
-      if (nativeId && !isSpecificConversationId(nativeId)) {
-        return false;
-      }
-      const activeId = selectedConvOverride || inferredFallbackConvId || '';
-      return !activeId || cur.conversationId === activeId;
-    }
-
-    function getActiveWatchdogCardTarget() {
-      if (!isWatchdogIncidentAlignedWithTarget({ requireActive: true })) {
-        return { stallConversationId: '', incidentKey: '' };
-      }
-      const stallConversationId = getCurrentWatchdogCardConversationId();
-      const incidentKey = getCurrentWatchdogIncidentKey();
-      if (!stallConversationId || !incidentKey) {
-        return { stallConversationId: '', incidentKey: '' };
-      }
-      return { stallConversationId, incidentKey };
-    }
-
-    function updateWatchdogIncidentButtons() {
-      const aligned = isWatchdogIncidentAlignedWithTarget({ requireActive: true });
-      for (const id of ['wd-copy-rescue-btn', 'wd-open-rescue-btn', 'wd-snooze-btn', 'wd-clear-btn']) {
-        const el = document.getElementById(id);
-        if (el) el.disabled = !aligned;
-      }
-    }
-
-    function isHandoffSnapshotCurrent(snap) {
-      if (handoffLoading || !snap || typeof snap !== 'object') return false;
-      if (typeof snap.markdown !== 'string' || !snap.markdown) return false;
-      if (snap._hostEpoch !== undefined && snap._hostEpoch !== hostSwitchEpoch) return false;
-      const expectedConfirmed = isCurrentConversationConfirmed();
-      const expectedConv = getConfirmedConversationId();
-      if (
-        !isHandoffPayloadAttributionValid(snap, {
-          expectedScope: currentScope,
-          expectedConfirmed,
-          expectedConfirmedConv: expectedConv,
-          requireScope: true,
-          requireDisplayAnchor: true
-        })
-      ) {
-        return false;
-      }
-      const snapScope = typeof snap.scope === 'string' && snap.scope ? snap.scope : 'conversation';
-      if (snapScope !== currentScope) return false;
-      if (snap.confirmedConversation !== expectedConfirmed) return false;
-      const curIncident = getCurrentWatchdogIncidentKey();
-      if (snapScope !== 'conversation') {
-        if (snap.stallConversationId) {
-          if (!isWatchdogIncidentAlignedWithTarget({ requireActive: true })) return false;
-          if (!curIncident) return false;
-          if (getCurrentWatchdogCardConversationId() !== snap.stallConversationId) return false;
-          if ((snap.incidentKey || '') !== curIncident) return false;
-          return true;
-        }
-        if (snap._cardIncidentKey !== undefined && (snap._cardIncidentKey || '') !== curIncident) {
-          return false;
-        }
-        return true;
-      }
-      if ((snap.incidentKey || '') !== curIncident) {
-        return false;
-      }
-      return true;
-    }
-
-    function updateHandoffActionButtons() {
-      const copyBtn = document.getElementById('kv-handoff-copy-btn');
-      const promptBtn = document.getElementById('kv-handoff-prompt-btn');
-      const compactBtn = document.getElementById('kv-handoff-compact-btn');
-      const snap = cachedHandoffSnapshot;
-      const hasFact = isHandoffSnapshotCurrent(snap);
-      const hasPrompt =
-        hasFact &&
-        snap.confirmedConversation === true &&
-        Boolean(snap.anchors && snap.anchors.confirmed === true);
-      if (copyBtn) {
-        copyBtn.disabled = !hasFact;
-        copyBtn.title = t('handoffCopyTip');
-        if (handoffCopyResetTimer === null) {
-          copyBtn.textContent = t('copyBriefBtn');
-        }
-      }
-      if (promptBtn) {
-        promptBtn.disabled = !hasPrompt;
-        promptBtn.title = hasPrompt ? t('handoffPromptTip') : t('handoffPromptDisabledOverview');
-        if (handoffPromptCopyResetTimer === null) {
-          promptBtn.textContent = t('copyPromptBtn');
-        }
-      }
-      if (compactBtn) {
-        compactBtn.disabled = !hasFact;
-        compactBtn.title = t('handoffCompactTip');
-        if (handoffCompactCopyResetTimer === null) {
-          compactBtn.textContent = t('copyCompactBtn');
-        }
-      }
-      updatePopoutHandoffControls();
-    }
-
-    function isPendingServerAheadSyncMatch(nextIncidentKey, nextStallConvId = '') {
-      const pending = pendingServerAheadSync;
-      if (!pending || pending.seq !== handoffFetchSeq) return false;
-      return (
-        currentScope === pending.scope &&
-        hostSwitchEpoch === pending.hostEpoch &&
-        isCurrentConversationConfirmed() === pending.confirmed &&
-        getConfirmedConversationId() === pending.confirmedConv &&
-        (!pending.stallConversationId || nextStallConvId === pending.stallConversationId) &&
-        nextIncidentKey === pending.incidentKey
-      );
-    }
-
-    function renderTargetedHandoffAlertEndedUi() {
-      const previewEl = document.getElementById('kv-handoff-preview');
-      const metaEl = document.getElementById('kv-handoff-meta');
-      if (previewEl) {
-        previewEl.textContent = t('handoffAlertEndedBody');
-      }
-      if (metaEl) {
-        metaEl.textContent = t('handoffAlertEndedMeta');
-      }
-      renderHandoffWarmthHint();
-      updateHandoffActionButtons();
-    }
-
-    function markTargetedHandoffAlertEnded() {
-      ++handoffFetchSeq;
-      ++rescueCopySeq;
-      handoffLoading = false;
-      handoffInFlightRequest = null;
-      pendingServerAheadSync = null;
-      cachedHandoffSnapshot = null;
-      cachedHandoffData = null;
-      lastHandoffMarkdown = '';
-      if (handoffCopyResetTimer !== null) {
-        clearTimeout(handoffCopyResetTimer);
-        handoffCopyResetTimer = null;
-      }
-      if (handoffPromptCopyResetTimer !== null) {
-        clearTimeout(handoffPromptCopyResetTimer);
-        handoffPromptCopyResetTimer = null;
-      }
-      if (handoffCompactCopyResetTimer !== null) {
-        clearTimeout(handoffCompactCopyResetTimer);
-        handoffCompactCopyResetTimer = null;
-      }
-      handoffDrawerTargetedAlert = true;
-      handoffDrawerTargetedEnded = true;
-      renderTargetedHandoffAlertEndedUi();
-    }
-
-    function clearHandoffSnapshot({ resetPreview = true, reloadIfOpen = false } = {}) {
-      ++handoffFetchSeq;
-      ++rescueCopySeq;
-      ++popoutQuickActionSeq;
-      popoutQuickHandoffBusyKind = '';
-      lastHandoffLoadedMs = 0;
-      handoffLoading = false;
-      handoffInFlightRequest = null;
-      pendingServerAheadSync = null;
-      cachedHandoffSnapshot = null;
-      cachedHandoffData = null;
-      lastHandoffMarkdown = '';
-      if (handoffCopyResetTimer !== null) {
-        clearTimeout(handoffCopyResetTimer);
-        handoffCopyResetTimer = null;
-      }
-      if (handoffPromptCopyResetTimer !== null) {
-        clearTimeout(handoffPromptCopyResetTimer);
-        handoffPromptCopyResetTimer = null;
-      }
-      if (handoffCompactCopyResetTimer !== null) {
-        clearTimeout(handoffCompactCopyResetTimer);
-        handoffCompactCopyResetTimer = null;
-      }
-      if (popoutQuickPromptResetTimer !== null) {
-        clearTimeout(popoutQuickPromptResetTimer);
-        popoutQuickPromptResetTimer = null;
-      }
-      if (popoutQuickBriefResetTimer !== null) {
-        clearTimeout(popoutQuickBriefResetTimer);
-        popoutQuickBriefResetTimer = null;
-      }
-      if (popoutQuickCompactResetTimer !== null) {
-        clearTimeout(popoutQuickCompactResetTimer);
-        popoutQuickCompactResetTimer = null;
-      }
-      const isTargetedAggregateDrawer = Boolean(
-        handoffDrawerOpen && handoffDrawerTargetedAlert && currentScope !== 'conversation'
-      );
-      const nextTarget = isTargetedAggregateDrawer
-        ? getActiveWatchdogCardTarget()
-        : { stallConversationId: '', incidentKey: '' };
-      if (isTargetedAggregateDrawer && !nextTarget.stallConversationId) {
-        handoffDrawerTargetedEnded = true;
-        if (resetPreview) {
-          renderTargetedHandoffAlertEndedUi();
-        } else {
-          renderHandoffWarmthHint();
-          updateHandoffActionButtons();
-        }
-        return;
-      }
-      if (isTargetedAggregateDrawer && nextTarget.stallConversationId) {
-        handoffDrawerTargetedConvId = nextTarget.stallConversationId;
-        handoffDrawerTargetedEnded = false;
-      } else {
-        handoffDrawerTargetedEnded = false;
-      }
-      if (resetPreview) {
-        const previewEl = document.getElementById('kv-handoff-preview');
-        const metaEl = document.getElementById('kv-handoff-meta');
-        if (previewEl) {
-          previewEl.textContent = reloadIfOpen ? t('handoffGeneratingBody') : t('handoffPlaceholder');
-        }
-        if (metaEl) {
-          metaEl.textContent = reloadIfOpen ? t('handoffGenerating') : '--';
-        }
-      }
-      renderHandoffWarmthHint();
-      updateHandoffActionButtons();
-      if (reloadIfOpen && handoffDrawerOpen) {
-        if (isTargetedAggregateDrawer) {
-          loadHandoffBrief({
-            forceRefresh: true,
-            stallConversationId: nextTarget.stallConversationId,
-            expectedIncidentKey: nextTarget.incidentKey
-          });
-          return;
-        }
-        loadHandoffBrief({ forceRefresh: true });
-      }
-    }
-
-    function resetInvalidHandoffDrawerUi() {
-      handoffLoading = false;
-      pendingServerAheadSync = null;
-      cachedHandoffSnapshot = null;
-      cachedHandoffData = null;
-      lastHandoffMarkdown = '';
-      const previewEl = document.getElementById('kv-handoff-preview');
-      const metaEl = document.getElementById('kv-handoff-meta');
-      if (previewEl) {
-        previewEl.textContent = t('handoffPlaceholder');
-      }
-      if (metaEl) {
-        metaEl.textContent = '--';
-      }
-      renderHandoffWarmthHint();
-      updateHandoffActionButtons();
-    }
-
-    function applyHandoffSnapshot(
-      data,
-      {
-        source = 'api',
-        scope = currentScope,
-        expectedConfirmed = isCurrentConversationConfirmed(),
-        expectedConfirmedConv = getConfirmedConversationId(),
-        requireScope,
-        requireDisplayAnchor = true,
-        incidentKey,
-        stallConversationId,
-        _cardIncidentKey
-      } = {}
-    ) {
-      const isHttpSource = source === 'api' || source === 'rescue_api';
-      const enforceScope = requireScope !== undefined ? Boolean(requireScope) : isHttpSource;
-      if (
-        !isHandoffPayloadAttributionValid(data, {
-          expectedScope: scope,
-          expectedConfirmed,
-          expectedConfirmedConv,
-          requireScope: enforceScope,
-          requireDisplayAnchor: Boolean(requireDisplayAnchor)
-        })
-      ) {
-        resetInvalidHandoffDrawerUi();
-        return null;
-      }
-      const md = typeof data?.markdown === 'string' ? data.markdown : '';
-      const anchors = data && data.anchors && typeof data.anchors === 'object' ? data.anchors : null;
-      const confirmed = data?.confirmedConversation === true && Boolean(anchors && anchors.confirmed === true);
-      const snapScope = typeof data?.scope === 'string' && data.scope ? data.scope : scope;
-      const snapConvId = typeof data?.conversationId === 'string' && data.conversationId ? data.conversationId : '';
-      const resolvedIncidentKey =
-        incidentKey !== undefined
-          ? (typeof incidentKey === 'string' ? incidentKey : '')
-          : (typeof data?.incidentKey === 'string' ? data.incidentKey : '');
-      const resolvedStallConvId =
-        stallConversationId !== undefined
-          ? (typeof stallConversationId === 'string' ? stallConversationId : '')
-          : (typeof data?.stallConversationId === 'string' ? data.stallConversationId : '');
-      const resolvedCardIncidentKey =
-        _cardIncidentKey !== undefined
-          ? (typeof _cardIncidentKey === 'string' ? _cardIncidentKey : '')
-          : (typeof data?._cardIncidentKey === 'string'
-              ? data._cardIncidentKey
-              : getCurrentWatchdogIncidentKey());
-      const snap = {
-        ...data,
-        scope: snapScope,
-        markdown: md,
-        summary: typeof data?.summary === 'string' ? data.summary : '',
-        bytes: Number(data?.bytes || 0),
-        truncated: Boolean(data?.truncated),
-        anchors,
-        confirmedConversation: confirmed,
-        conversationId: snapConvId,
-        stallConversationId: resolvedStallConvId,
-        incidentKey: resolvedIncidentKey,
-        _cardIncidentKey: resolvedCardIncidentKey,
-        _hostEpoch: hostSwitchEpoch,
-        source
-      };
-      handoffLoading = false;
-      lastHandoffLoadedMs = Date.now();
-      cachedHandoffSnapshot = snap;
-      cachedHandoffData = snap;
-      lastHandoffMarkdown = md;
-      const previewEl = document.getElementById('kv-handoff-preview');
-      if (previewEl) {
-        previewEl.textContent = lastHandoffMarkdown || t('handoffEmpty');
-      }
-      renderHandoffMeta();
-      renderHandoffWarmthHint();
-      updateHandoffActionButtons();
-      return snap;
-    }
-
-    function wrapInlineCodeClient(text) {
-      return HANDOFF_PROMPT_SHARED.wrapInlineCode(text);
-    }
-
-    function sanitizePromptPlainText(text) {
-      return HANDOFF_PROMPT_SHARED.sanitizePromptPlainText(text);
-    }
-
-    function resolveHandoffGreetingText(pref = cachedHandoffGreeting, lang = currentLang) {
-      return HANDOFF_PROMPT_SHARED.resolveHandoffGreetingText(pref, lang);
-    }
-
-    function renderHandoffGreetingControls(pref = cachedHandoffGreeting) {
-      const norm = normalizeHandoffGreetingPrefClient(pref);
-      const selectEl = document.getElementById('kv-handoff-greeting-select');
-      const customInput = document.getElementById('kv-handoff-greeting-custom');
-      const optKeyMap = {
-        baby: 'handoffGreetingBaby',
-        partner: 'handoffGreetingPartner',
-        wingman: 'handoffGreetingWingman',
-        none: 'handoffGreetingNone',
-        custom: 'handoffGreetingCustom'
-      };
-      if (selectEl) {
-        selectEl.value = norm.mode;
-        selectEl.title = t('handoffGreetingTip');
-        if (selectEl.options && typeof selectEl.options.length === 'number') {
-          for (let i = 0; i < selectEl.options.length; i += 1) {
-            const opt = selectEl.options[i];
-            const key = opt && optKeyMap[opt.value];
-            if (key) opt.textContent = t(key);
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "island-close-btn",
+            type: "button",
+            class: "island-micro-btn is-close",
+            title: o(e, "islandCloseTip"),
+            "aria-label": o(e, "islandCloseTip"),
+            onClick: () => n.closeFramelessIsland(),
+            children: /* @__PURE__ */ a("svg", { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2.2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", d: "M6 6l12 12M18 6L6 18" }) })
           }
-        }
-      }
-      if (customInput) {
-        setElClass(customInput, 'hidden', norm.mode !== 'custom');
-        customInput.placeholder = t('handoffGreetingCustomPlaceholder');
-        customInput.title = t('handoffGreetingCustomTip');
-        const isFocused = typeof document !== 'undefined' && document.activeElement === customInput;
-        if (!isFocused && !handoffGreetingCustomDirty) {
-          customInput.value = norm.custom;
-        }
-      }
-    }
-
-    function syncHandoffGreetingFromPayload(rawPref) {
-      if (!rawPref || typeof rawPref !== 'object') return;
-      if (inFlightHandoffGreetingCount > 0 || handoffGreetingCustomDirty) return;
-      const customInput = document.getElementById('kv-handoff-greeting-custom');
-      if (customInput && typeof document !== 'undefined' && document.activeElement === customInput) {
-        return;
-      }
-      if (rawPref.source !== 'sqlite') return;
-      const next = normalizeHandoffGreetingPrefClient(rawPref);
-      lastSyncedHandoffGreeting = { mode: next.mode, custom: next.custom };
-      const changed =
-        next.mode !== cachedHandoffGreeting.mode || next.custom !== cachedHandoffGreeting.custom;
-      if (!changed) return;
-      cachedHandoffGreeting = persistHandoffGreetingPrefLocal(next);
-      renderHandoffGreetingControls(cachedHandoffGreeting);
-    }
-
-    async function syncHandoffGreetingToServer(nextPref, { includeCustom = true } = {}) {
-      const mySeq = ++handoffGreetingActionSeq;
-      inFlightHandoffGreetingCount += 1;
-      lastSyncedHandoffGreeting = {
-        mode: nextPref.mode,
-        custom: includeCustom ? nextPref.custom : (lastSyncedHandoffGreeting?.custom ?? nextPref.custom)
-      };
-      try {
-        const res = await sendWatchdogAction({
-          action: 'setHandoffGreeting',
-          mode: nextPref.mode,
-          ...(includeCustom ? { custom: nextPref.custom } : {})
-        });
-        if (mySeq !== handoffGreetingActionSeq || handoffGreetingCustomDirty) return res;
-        const serverPref = res?.handoffGreeting || res?.status?.handoffGreeting;
-        if (res && res.ok === true && serverPref) {
-          const synced = normalizeHandoffGreetingPrefClient(serverPref);
-          cachedHandoffGreeting = persistHandoffGreetingPrefLocal(synced);
-          lastSyncedHandoffGreeting = { mode: synced.mode, custom: synced.custom };
-          renderHandoffGreetingControls(cachedHandoffGreeting);
-        } else if (!res || res.ok !== true) {
-          lastSyncedHandoffGreeting = null;
-        }
-        return res;
-      } catch {
-        if (mySeq === handoffGreetingActionSeq) {
-          lastSyncedHandoffGreeting = null;
-        }
-        return { ok: false };
-      } finally {
-        inFlightHandoffGreetingCount = Math.max(0, inFlightHandoffGreetingCount - 1);
-      }
-    }
-
-    async function changeHandoffGreetingMode(rawMode) {
-      const mode = typeof rawMode === 'string' ? rawMode.trim().toLowerCase() : '';
-      if (!HANDOFF_GREETING_MODES.includes(mode)) return;
-      if (handoffGreetingCustomDebounceTimer !== null) {
-        clearTimeout(handoffGreetingCustomDebounceTimer);
-        handoffGreetingCustomDebounceTimer = null;
-      }
-      const prev = { ...cachedHandoffGreeting };
-      const wasDirty = handoffGreetingCustomDirty;
-      const customInput = document.getElementById('kv-handoff-greeting-custom');
-      const nextCustom =
-        mode === 'custom' && customInput && typeof customInput.value === 'string' && wasDirty
-          ? sanitizeHandoffGreetingCustomClient(customInput.value)
-          : prev.custom;
-      const next = persistHandoffGreetingPrefLocal({ mode, custom: nextCustom });
-      cachedHandoffGreeting = next;
-      handoffGreetingCustomDirty = false;
-      renderHandoffGreetingControls(next);
-      if (mode === 'custom' && customInput && typeof customInput.focus === 'function') {
-        try {
-          customInput.focus();
-        } catch {}
-      }
-      return syncHandoffGreetingToServer(next, { includeCustom: wasDirty });
-    }
-
-    function handleHandoffGreetingCustomInput(rawValue) {
-      ++handoffGreetingActionSeq;
-      const cleaned = sanitizeHandoffGreetingCustomClient(String(rawValue ?? ''));
-      handoffGreetingCustomDirty = true;
-      cachedHandoffGreeting = persistHandoffGreetingPrefLocal({
-        mode: 'custom',
-        custom: cleaned
-      });
-      if (handoffGreetingCustomDebounceTimer !== null) {
-        clearTimeout(handoffGreetingCustomDebounceTimer);
-      }
-      handoffGreetingCustomDebounceTimer = setTimeout(() => {
-        handoffGreetingCustomDebounceTimer = null;
-        if (cachedHandoffGreeting.mode === 'custom' && handoffGreetingCustomDirty) {
-          void commitHandoffGreetingCustom(cachedHandoffGreeting.custom, { fromDebounce: true });
-        }
-      }, 450);
-    }
-
-    async function commitHandoffGreetingCustom(rawValue, { fromDebounce = false } = {}) {
-      if (handoffGreetingCustomDebounceTimer !== null) {
-        clearTimeout(handoffGreetingCustomDebounceTimer);
-        handoffGreetingCustomDebounceTimer = null;
-      }
-      const wasDirty = handoffGreetingCustomDirty;
-      const cleaned = sanitizeHandoffGreetingCustomClient(String(rawValue ?? ''));
-      const customInput = document.getElementById('kv-handoff-greeting-custom');
-      if (customInput && !fromDebounce) {
-        customInput.value = cleaned;
-      }
-      const next = persistHandoffGreetingPrefLocal({
-        mode: 'custom',
-        custom: cleaned
-      });
-      cachedHandoffGreeting = next;
-      handoffGreetingCustomDirty = false;
-      renderHandoffGreetingControls(next);
-      if (
-        !wasDirty &&
-        lastSyncedHandoffGreeting &&
-        lastSyncedHandoffGreeting.mode === 'custom' &&
-        lastSyncedHandoffGreeting.custom === cleaned
-      ) {
-        return { ok: true, skipped: true };
-      }
-      return syncHandoffGreetingToServer(next, { includeCustom: true });
-    }
-
-    async function syncUiAppearanceToServer(pref = null) {
-      if (typeof apiFetch !== 'function') return { ok: false, skipped: true };
-      const themeMode =
-        typeof normalizeThemeMode === 'function'
-          ? normalizeThemeMode(pref && pref.themeMode !== undefined ? pref.themeMode : currentThemeMode)
-          : 'auto';
-      const palette =
-        typeof normalizePaletteMode === 'function'
-          ? normalizePaletteMode(pref && pref.palette !== undefined ? pref.palette : currentPaletteMode)
-          : 'macaron';
-      const effectiveTheme =
-        pref && (pref.effectiveTheme === 'mocha' || pref.effectiveTheme === 'light')
-          ? pref.effectiveTheme
-          : typeof resolveEffectiveTheme === 'function'
-            ? resolveEffectiveTheme(themeMode)
-            : 'light';
-      const key = `${themeMode}:${palette}:${effectiveTheme}`;
-      if (key === lastSyncedUiAppearanceKey) return { ok: true, skipped: true };
-      const mySeq = ++uiAppearanceActionSeq;
-      inFlightUiAppearanceCount += 1;
-      lastSyncedUiAppearanceKey = key;
-      try {
-        const res = await apiFetch('/api/watchdog/action', {
-          method: 'POST',
-          body: JSON.stringify({
-            action: 'setUiAppearance',
-            themeMode,
-            palette,
-            effectiveTheme
-          })
-        });
-        if (!res || !res.ok) {
-          if (mySeq === uiAppearanceActionSeq) lastSyncedUiAppearanceKey = '';
-          return { ok: false };
-        }
-        let data = null;
-        try {
-          data = await res.json();
-        } catch {}
-        if (mySeq !== uiAppearanceActionSeq) return data || { ok: true };
-        const saved = data && (data.uiAppearance || data.status?.uiAppearance);
-        if (saved && typeof saved === 'object') {
-          const syncedMode = typeof normalizeThemeMode === 'function' ? normalizeThemeMode(saved.themeMode) : themeMode;
-          const syncedPalette = typeof normalizePaletteMode === 'function' ? normalizePaletteMode(saved.palette) : palette;
-          const syncedEffective = syncedMode === 'light' || syncedMode === 'mocha' ? syncedMode : effectiveTheme;
-          lastSyncedUiAppearanceKey = `${syncedMode}:${syncedPalette}:${syncedEffective}`;
-        }
-        return data || { ok: true };
-      } catch {
-        if (mySeq === uiAppearanceActionSeq) lastSyncedUiAppearanceKey = '';
-        return { ok: false };
-      } finally {
-        inFlightUiAppearanceCount = Math.max(0, inFlightUiAppearanceCount - 1);
-      }
-    }
-
-    function syncUiAppearanceFromPayload(rawPref) {
-      if (!rawPref || typeof rawPref !== 'object') return;
-      if (inFlightUiAppearanceCount > 0) return;
-      if (typeof isFramelessIslandMode === 'function' && isFramelessIslandMode()) return;
-      if (rawPref.source !== 'sqlite') {
-        if (
-          rawPref.source === 'default' &&
-          !autoSyncedInitialAppearance &&
-          typeof hasLocalSavedAppearance === 'function' &&
-          hasLocalSavedAppearance()
-        ) {
-          autoSyncedInitialAppearance = true;
-          void syncUiAppearanceToServer({
-            themeMode: currentThemeMode,
-            palette: currentPaletteMode
-          });
-        }
-        return;
-      }
-      const nextMode =
-        typeof normalizeThemeMode === 'function' ? normalizeThemeMode(rawPref.themeMode) : 'auto';
-      const nextPalette =
-        typeof normalizePaletteMode === 'function' ? normalizePaletteMode(rawPref.palette) : 'macaron';
-      if (nextMode === 'light' || nextMode === 'mocha') {
-        lastSyncedUiAppearanceKey = `${nextMode}:${nextPalette}:${nextMode}`;
-      } else {
-        const expectedAutoEffective = typeof resolveEffectiveTheme === 'function' ? resolveEffectiveTheme('auto') : 'light';
-        const expectedChromeKey = `${nextPalette}:${expectedAutoEffective}`;
-        lastSyncedUiAppearanceKey =
-          lastSyncedPopoutChromeKey === expectedChromeKey ? `${nextMode}:${nextPalette}:${expectedAutoEffective}` : '';
-      }
-      const themeChanged = typeof applyThemeMode === 'function' && currentThemeMode !== nextMode;
-      const paletteChanged = typeof applyPaletteMode === 'function' && currentPaletteMode !== nextPalette;
-      if (themeChanged) {
-        applyThemeMode(nextMode, false, { skipPopoutSync: true, mirrorLocal: true });
-      }
-      if (paletteChanged) {
-        applyPaletteMode(nextPalette, false, { skipPopoutSync: true, mirrorLocal: true });
-      }
-      if ((themeChanged || paletteChanged) && typeof syncThemeColorMeta === 'function') {
-        const chromeState = syncThemeColorMeta();
-        if (chromeState && chromeState.palette && chromeState.theme) {
-          lastSyncedPopoutChromeKey = `${chromeState.palette}:${chromeState.theme}`;
-        }
-      }
-    }
-
-    function buildSemanticHandoffPrompt(snapshot, lang = currentLang, greetingPref = cachedHandoffGreeting) {
-      return HANDOFF_PROMPT_SHARED.formatSemanticHandoffPrompt(snapshot, lang, greetingPref);
-    }
-
-    async function loadHandoffBrief({ forceRefresh = false, stallConversationId, expectedIncidentKey, _retryDepth = 0 } = {}) {
-      const previewEl = document.getElementById('kv-handoff-preview');
-      const metaEl = document.getElementById('kv-handoff-meta');
-      // Sync native conversation transition BEFORE incrementing handoffFetchSeq to avoid re-entrant double fetch
-      syncNativeHostConversation({ reloadIfOpen: false });
-      const effectiveNativeId = getEffectiveNativeConversationId();
-      const activeConv = selectedConvOverride || effectiveNativeId || (!window.sidecar ? inferredFallbackConvId : '');
-      const reqScope = currentScope;
-      const reqHostEpoch = hostSwitchEpoch;
-      let reqStallConvId = '';
-      if (reqScope !== 'conversation') {
-        if (typeof stallConversationId === 'string') {
-          reqStallConvId = stallConversationId.trim();
-          if (reqStallConvId && handoffDrawerTargetedAlert) {
-            handoffDrawerTargetedConvId = reqStallConvId;
-            handoffDrawerTargetedEnded = false;
-          }
-        } else if (handoffDrawerTargetedAlert) {
-          const activeTarget = getActiveWatchdogCardTarget();
-          if (activeTarget.stallConversationId && activeTarget.incidentKey) {
-            reqStallConvId = activeTarget.stallConversationId;
-            handoffDrawerTargetedConvId = activeTarget.stallConversationId;
-            handoffDrawerTargetedEnded = false;
-          } else {
-            markTargetedHandoffAlertEnded();
-            return null;
-          }
-        }
-      }
-      const reqIncidentKey =
-        reqStallConvId && typeof expectedIncidentKey === 'string'
-          ? expectedIncidentKey
-          : getCurrentWatchdogIncidentKey();
-      if (!forceRefresh) {
-        const rescue = getMatchingRescueBrief();
-        if (rescue) {
-          ++handoffFetchSeq;
-          handoffInFlightRequest = null;
-          return applyHandoffSnapshot(rescue, {
-            source: 'rescue',
-            scope: 'conversation',
-            expectedConfirmed: isCurrentConversationConfirmed(),
-            expectedConfirmedConv: getConfirmedConversationId(),
-            incidentKey: rescue.incidentKey || reqIncidentKey
-          });
-        }
-      }
-      const reqSeq = ++handoffFetchSeq;
-      const confirmed = isCurrentConversationConfirmed();
-      const confirmedConv = getConfirmedConversationId();
-      const convId = reqScope === 'conversation' ? (confirmed ? confirmedConv : activeConv) : '';
-
-      handoffLoading = true;
-      cachedHandoffSnapshot = null;
-      cachedHandoffData = null;
-      lastHandoffMarkdown = '';
-      renderHandoffWarmthHint();
-      updateHandoffActionButtons();
-      if (metaEl) metaEl.textContent = t('handoffGenerating');
-      if (previewEl) {
-        previewEl.textContent = t('handoffGeneratingBody');
-      }
-      const reloadForCurrentTarget = () => {
-        if (handoffDrawerTargetedAlert && currentScope !== 'conversation') {
-          const nextTarget = getActiveWatchdogCardTarget();
-          if (nextTarget.stallConversationId && nextTarget.incidentKey) {
-            handoffDrawerTargetedConvId = nextTarget.stallConversationId;
-            handoffDrawerTargetedEnded = false;
-            return loadHandoffBrief({
-              forceRefresh: true,
-              stallConversationId: nextTarget.stallConversationId,
-              expectedIncidentKey: nextTarget.incidentKey,
-              _retryDepth: _retryDepth + 1
-            });
-          }
-          markTargetedHandoffAlertEnded();
-          return null;
-        }
-        return loadHandoffBrief({ forceRefresh: true, _retryDepth: _retryDepth + 1 });
-      };
-      const rawFetch = (async () => {
-        try {
-          const reqBody = {
-            scope: reqScope,
-            conversationId: convId,
-            ...(reqStallConvId ? { stallConversationId: reqStallConvId } : {}),
-            mode: 'agent',
-            conversationConfirmed: confirmed,
-            ...(window.sidecar ? { fromSidecarHost: true } : {})
-          };
-          const res = await apiFetch('/api/handoff', {
-            method: 'POST',
-            body: JSON.stringify(reqBody)
-          });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return await res.json();
-        } finally {
-          if (handoffInFlightRequest && handoffInFlightRequest.seq === reqSeq) {
-            handoffInFlightRequest = null;
-          }
-        }
-      })();
-      const runFetch = (async () => {
-        try {
-          const data = await rawFetch;
-          syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-          if (reqSeq !== handoffFetchSeq) {
-            return null;
-          }
-          const curIncident = getCurrentWatchdogIncidentKey();
-          const curCardConvId = getCurrentWatchdogCardConversationId();
-          const hasDataIncident = Boolean(data && typeof data.incidentKey === 'string');
-          const dataIncident = hasDataIncident ? data.incidentKey : '';
-          const dataStallConvId = typeof data?.stallConversationId === 'string' ? data.stallConversationId : '';
-          const targetMismatch =
-            hostSwitchEpoch !== reqHostEpoch ||
-            currentScope !== reqScope ||
-            isCurrentConversationConfirmed() !== confirmed ||
-            getConfirmedConversationId() !== confirmedConv ||
-            (Boolean(reqStallConvId) &&
-              (!isWatchdogIncidentAlignedWithTarget({ requireActive: true }) ||
-                !curIncident ||
-                curCardConvId !== reqStallConvId));
-          const attributionValid = isHandoffPayloadAttributionValid(data, {
-            expectedScope: reqScope,
-            expectedConfirmed: confirmed,
-            expectedConfirmedConv: confirmedConv,
-            requireScope: true,
-            requireDisplayAnchor: true
-          });
-          if (!targetMismatch && !attributionValid) {
-            resetInvalidHandoffDrawerUi();
-            return null;
-          }
-          const clientIncidentChanged = curIncident !== reqIncidentKey;
-          const serverAheadIncidentMismatch =
-            !targetMismatch &&
-            !clientIncidentChanged &&
-            ((reqScope === 'conversation' && confirmed) || Boolean(reqStallConvId)) &&
-            (
-              (Boolean(reqStallConvId) && dataStallConvId !== reqStallConvId) ||
-              (dataIncident !== '' && dataIncident !== curIncident) ||
-              (hasDataIncident && dataIncident === '' && curIncident !== '')
-            );
-          const incidentMismatch =
-            clientIncidentChanged ||
-            serverAheadIncidentMismatch ||
-            ((reqScope === 'conversation' || Boolean(reqStallConvId)) &&
-              dataIncident !== '' &&
-              dataIncident !== curIncident);
-          if (targetMismatch || incidentMismatch) {
-            if (handoffDrawerOpen) {
-              if (serverAheadIncidentMismatch) {
-                if (_retryDepth < 1) {
-                  // Server Watchdog transitioned ahead of client's 5s poll: refresh Watchdog
-                  // state first instead of applying stale cachedWatchdog or blindly retrying.
-                  const wasAutoRefreshing = autoRefreshInFlight;
-                  const syncMarker = {
-                    seq: reqSeq,
-                    scope: reqScope,
-                    hostEpoch: reqHostEpoch,
-                    confirmed,
-                    confirmedConv,
-                    stallConversationId: reqStallConvId,
-                    incidentKey: dataIncident
-                  };
-                  pendingServerAheadSync = syncMarker;
-                  try {
-                    await refreshData(false);
-                    if (
-                      wasAutoRefreshing &&
-                      reqSeq === handoffFetchSeq &&
-                      (getCurrentWatchdogIncidentKey() !== dataIncident ||
-                        (reqStallConvId && getCurrentWatchdogCardConversationId() !== reqStallConvId))
-                    ) {
-                      if (handoffDrawerOpen) {
-                        await refreshData(false);
-                      } else {
-                        refreshData(false);
-                      }
-                    }
-                  } catch {
-                  } finally {
-                    if (pendingServerAheadSync === syncMarker) {
-                      pendingServerAheadSync = null;
-                    }
-                  }
-                  syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-                  if (reqSeq !== handoffFetchSeq) {
-                    return null;
-                  }
-                  if (!handoffDrawerOpen) {
-                    clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: false });
-                    return null;
-                  }
-                  const refreshedIncident = getCurrentWatchdogIncidentKey();
-                  const refreshedCardConvId = getCurrentWatchdogCardConversationId();
-                  const refreshedTargetOk =
-                    hostSwitchEpoch === reqHostEpoch &&
-                    currentScope === reqScope &&
-                    isCurrentConversationConfirmed() === confirmed &&
-                    getConfirmedConversationId() === confirmedConv &&
-                    isHandoffPayloadAttributionValid(data, {
-                      expectedScope: reqScope,
-                      expectedConfirmed: confirmed,
-                      expectedConfirmedConv: confirmedConv,
-                      requireScope: true,
-                      requireDisplayAnchor: true
-                    }) &&
-                    (!reqStallConvId ||
-                      (isWatchdogIncidentAlignedWithTarget({ requireActive: true }) &&
-                        Boolean(refreshedIncident) &&
-                        refreshedCardConvId === reqStallConvId &&
-                        dataStallConvId === reqStallConvId));
-                  if (refreshedTargetOk && refreshedIncident === dataIncident) {
-                    const refreshedRescue = getMatchingRescueBrief();
-                    if (refreshedRescue) {
-                      ++handoffFetchSeq;
-                      return applyHandoffSnapshot(refreshedRescue, {
-                        source: 'rescue',
-                        scope: 'conversation',
-                        expectedConfirmed: confirmed,
-                        expectedConfirmedConv: confirmedConv,
-                        incidentKey: refreshedRescue.incidentKey || refreshedIncident
-                      });
-                    }
-                    return applyHandoffSnapshot(data, {
-                      source: 'api',
-                      scope: reqScope,
-                      expectedConfirmed: confirmed,
-                      expectedConfirmedConv: confirmedConv,
-                      incidentKey: dataIncident,
-                      ...(reqStallConvId ? { stallConversationId: dataStallConvId } : {})
-                    });
-                  }
-                  return reloadForCurrentTarget();
-                }
-              } else {
-                const rescue = getMatchingRescueBrief();
-                if (rescue) {
-                  ++handoffFetchSeq;
-                  return applyHandoffSnapshot(rescue, {
-                    source: 'rescue',
-                    scope: 'conversation',
-                    expectedConfirmed: isCurrentConversationConfirmed(),
-                    expectedConfirmedConv: getConfirmedConversationId(),
-                    incidentKey: rescue.incidentKey || curIncident
-                  });
-                }
-                if (_retryDepth < 1) {
-                  return reloadForCurrentTarget();
-                }
-              }
-            } else if (serverAheadIncidentMismatch) {
-              refreshData(false);
-            }
-            clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: false });
-            return null;
-          }
-          const resolvedIncidentKey =
-            ((reqScope === 'conversation' && confirmed) || Boolean(reqStallConvId)) && hasDataIncident
-              ? dataIncident
-              : reqScope !== 'conversation' && !reqStallConvId
-                ? dataIncident
-                : dataIncident || curIncident;
-          return applyHandoffSnapshot(data, {
-            source: 'api',
-            scope: reqScope,
-            expectedConfirmed: confirmed,
-            expectedConfirmedConv: confirmedConv,
-            incidentKey: resolvedIncidentKey,
-            ...(reqStallConvId ? { stallConversationId: dataStallConvId } : {}),
-            _cardIncidentKey: curIncident
-          });
-        } catch (err) {
-          if (reqSeq !== handoffFetchSeq) return null;
-          handoffLoading = false;
-          cachedHandoffSnapshot = null;
-          cachedHandoffData = null;
-          lastHandoffMarkdown = '';
-          renderHandoffWarmthHint();
-          updateHandoffActionButtons();
-          if (metaEl) metaEl.textContent = t('handoffError');
-          if (previewEl) previewEl.textContent = t('handoffFailBody', { msg: err?.message || String(err) });
-          return null;
-        } finally {
-          if (handoffInFlightRequest && handoffInFlightRequest.seq === reqSeq) {
-            handoffInFlightRequest = null;
-          }
-        }
-      })();
-      handoffInFlightRequest = {
-        seq: reqSeq,
-        scope: reqScope,
-        hostEpoch: reqHostEpoch,
-        confirmed,
-        confirmedConv,
-        conversationId: convId,
-        stallConversationId: reqStallConvId,
-        incidentKey: reqIncidentKey,
-        rawPromise: rawFetch,
-        promise: runFetch
-      };
-      return runFetch;
-    }
-
-    function toggleHandoffDrawer(forceState) {
-      const drawer = document.getElementById('kv-handoff-drawer');
-      if (!drawer) return;
-      const switchEndedTargetedToOverview =
-        typeof forceState !== 'boolean' &&
-        handoffDrawerOpen &&
-        handoffDrawerTargetedAlert &&
-        handoffDrawerTargetedEnded;
-      const nextOpen =
-        typeof forceState === 'boolean'
-          ? forceState
-          : switchEndedTargetedToOverview
-            ? true
-            : !handoffDrawerOpen;
-      handoffDrawerOpen = nextOpen;
-      resetHandoffDrawerTargetMode();
-      if (handoffDrawerOpen) {
-        drawer.classList.remove('hidden');
-        loadHandoffBrief({ forceRefresh: false });
-        if (typeof drawer.scrollIntoView === 'function') {
-          drawer.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        }
-      } else {
-        drawer.classList.add('hidden');
-        safetyHandoffGuided = false;
-        safetyHandoffAutoCopied = false;
-        const wasLoading = handoffLoading;
-        ++handoffFetchSeq;
-        handoffLoading = false;
-        pendingServerAheadSync = null;
-        if (wasLoading) {
-          const previewEl = document.getElementById('kv-handoff-preview');
-          const metaEl = document.getElementById('kv-handoff-meta');
-          if (previewEl) previewEl.textContent = t('handoffPlaceholder');
-          if (metaEl) metaEl.textContent = '--';
-          renderHandoffWarmthHint();
-          updateHandoffActionButtons();
-        }
-      }
-      updatePopoutHandoffControls();
-    }
-
-    async function copyHandoffBrief() {
-      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) return;
-      const btn = document.getElementById('kv-handoff-copy-btn');
-      const text = cachedHandoffSnapshot?.markdown || '';
-      if (!text) return;
-      const copied = await copyTextToClipboard(text);
-      if (btn) {
-        btn.textContent = copied ? t('copiedBtn') : t('copyFailedBtn');
-        if (handoffCopyResetTimer !== null) clearTimeout(handoffCopyResetTimer);
-        handoffCopyResetTimer = setTimeout(() => {
-          btn.textContent = t('copyBriefBtn');
-          handoffCopyResetTimer = null;
-        }, 2000);
-      }
-    }
-
-    async function copyHandoffPrompt() {
-      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) return;
-      const btn = document.getElementById('kv-handoff-prompt-btn');
-      if (cachedHandoffGreeting.mode === 'custom' && handoffGreetingCustomDirty) {
-        void commitHandoffGreetingCustom(cachedHandoffGreeting.custom, { fromDebounce: true });
-      }
-      const promptText = buildSemanticHandoffPrompt(cachedHandoffSnapshot, currentLang);
-      if (!promptText) return;
-      const copied = await copyTextToClipboard(promptText);
-      if (btn) {
-        btn.textContent = copied ? t('handoffPromptCopiedBtn') : t('copyFailedBtn');
-        if (handoffPromptCopyResetTimer !== null) clearTimeout(handoffPromptCopyResetTimer);
-        handoffPromptCopyResetTimer = setTimeout(() => {
-          btn.textContent = t('copyPromptBtn');
-          handoffPromptCopyResetTimer = null;
-        }, 2000);
-      }
-    }
-
-    async function copyCompactCommand() {
-      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) return;
-      const btn = document.getElementById('kv-handoff-compact-btn');
-      const cmdText = resolveCompactCommandText(cachedHandoffSnapshot, currentLang);
-      if (!cmdText) return;
-      const copied = await copyTextToClipboard(cmdText);
-      if (btn) {
-        btn.textContent = copied ? t('handoffCompactCopiedBtn') : t('copyFailedBtn');
-        if (handoffCompactCopyResetTimer !== null) clearTimeout(handoffCompactCopyResetTimer);
-        handoffCompactCopyResetTimer = setTimeout(() => {
-          btn.textContent = t('copyCompactBtn');
-          handoffCompactCopyResetTimer = null;
-        }, 2000);
-      }
-    }
-
-    const KV_COMPOSITION_SEGMENTS = [
-      { key: 'thinking', label: 'Thinking', bgClass: 'seg-bg-thinking' },
-      { key: 'fileReads', label: 'File Reads', bgClass: 'seg-bg-fileReads' },
-      { key: 'toolResults', label: 'Tool Outputs', bgClass: 'seg-bg-toolResults' },
-      { key: 'assistant', label: 'Assistant', bgClass: 'seg-bg-assistant' },
-      { key: 'user', label: 'User', bgClass: 'seg-bg-user' },
-      { key: 'toolCalls', label: 'Tool Calls', bgClass: 'seg-bg-toolCalls' },
-      { key: 'media', label: 'Media', bgClass: 'seg-bg-media' }
-    ];
-
-    function fmtEstTokShort(tok) {
-      const n = Number(tok);
-      if (!Number.isFinite(n) || n <= 0) return '0';
-      if (n >= 1000000) return `${(n / 1000000).toFixed(2)}M`;
-      if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
-      return String(Math.round(n));
-    }
-
-    function toFiniteNonNeg(val) {
-      if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
-      const n = Number(val);
-      return Number.isFinite(n) && n >= 0 ? n : null;
-    }
-
-    function renderContextComposition(comp, sub, apiContextTokens = null) {
-      const rowEl = document.getElementById('kv-composition-row');
-      const labelEl = document.getElementById('kv-composition-label');
-      const totalEl = document.getElementById('kv-composition-total');
-      const barEl = document.getElementById('kv-composition-bar');
-      const legendEl = document.getElementById('kv-composition-legend');
-      const subBadgeEl = document.getElementById('kv-subagent-badge');
-
-      const rawTotal = comp ? toFiniteNonNeg(comp.totalEstTokens) : null;
-      const totalEstTokens = rawTotal !== null && rawTotal > 0 ? Math.round(rawTotal) : 0;
-
-      if (rowEl && barEl && legendEl) {
-        if (totalEstTokens <= 0) {
-          rowEl.classList.add('hidden');
-          barEl.innerHTML = '';
-          legendEl.innerHTML = '';
-          if (labelEl) labelEl.textContent = t('compTitle');
-          if (totalEl) totalEl.textContent = '--';
-        } else {
-          const activeSegs = [];
-          for (const seg of KV_COMPOSITION_SEGMENTS) {
-            const bucket = comp[seg.key];
-            const rawEstTok = bucket ? toFiniteNonNeg(bucket.estTokens) : null;
-            const estTok = rawEstTok !== null && rawEstTok > 0 ? Math.round(rawEstTok) : 0;
-            if (estTok <= 0) continue;
-            const exactPct = Math.max(0, Math.min(100, (estTok / totalEstTokens) * 100));
-            const explicitPct = bucket ? toFiniteNonNeg(bucket.pct) : null;
-            const rawPct = explicitPct !== null ? Math.min(100, explicitPct) : Number(exactPct.toFixed(1));
-            const rawMediaCnt = seg.key === 'media' ? toFiniteNonNeg(bucket?.mediaCount ?? comp.mediaCount) : null;
-            const mediaCnt = rawMediaCnt !== null ? Math.round(rawMediaCnt) : 0;
-            activeSegs.push({
-              ...seg,
-              label: tSeg(seg.key, seg.label),
-              estTokens: estTok,
-              widthPct: exactPct,
-              pct: rawPct,
-              mediaCount: mediaCnt
-            });
-          }
-
-          if (activeSegs.length === 0) {
-            rowEl.classList.add('hidden');
-            barEl.innerHTML = '';
-            legendEl.innerHTML = '';
-            if (labelEl) labelEl.textContent = t('compTitle');
-            if (totalEl) totalEl.textContent = '--';
-          } else {
-            rowEl.classList.remove('hidden');
-            const domSeg = KV_COMPOSITION_SEGMENTS.find((s) => s.key === comp.dominantCategory) || null;
-            const rawTotalBytes = toFiniteNonNeg(comp.totalBytes);
-            const safeTotalBytes = rawTotalBytes !== null ? Math.round(rawTotalBytes) : 0;
-            if (labelEl) {
-              labelEl.textContent = domSeg ? t('compTop', { name: tSeg(domSeg.key, domSeg.label) }) : t('compTitle');
-            }
-            if (totalEl) {
-              const safeApiCtx = toFiniteNonNeg(apiContextTokens);
-              const inferredPrefixTok =
-                safeApiCtx !== null && safeApiCtx > totalEstTokens ? Math.round(safeApiCtx - totalEstTokens) : 0;
-              if (inferredPrefixTok >= 1000) {
-                totalEl.textContent = t('estTokWithPrefixShort', {
-                  tok: fmtEstTokShort(totalEstTokens),
-                  prefix: fmtEstTokShort(inferredPrefixTok)
-                });
-                totalEl.title = t('compTotalWithApiTip', {
-                  tok: totalEstTokens.toLocaleString(),
-                  bytes: safeTotalBytes.toLocaleString(),
-                  api: Math.round(safeApiCtx).toLocaleString(),
-                  prefix: inferredPrefixTok.toLocaleString()
-                });
-              } else {
-                totalEl.textContent = t('estTokShort', { tok: fmtEstTokShort(totalEstTokens) });
-                totalEl.title = t('compTotalTip', {
-                  tok: totalEstTokens.toLocaleString(),
-                  bytes: safeTotalBytes.toLocaleString()
-                });
-              }
-            }
-            barEl.innerHTML = activeSegs
-              .map((s) => {
-                const mediaNote = s.key === 'media' && s.mediaCount > 0 ? ` (${s.mediaCount} ${s.mediaCount === 1 ? t('itemOne') : t('itemMany')})` : '';
-                const tip = escapeHtml(`${s.label}${mediaNote}: ~${s.estTokens.toLocaleString()} ${t('estTokUnit')} (${s.pct.toFixed(1)}%)`);
-                return `<div class="comp-seg ${s.bgClass}" style="width:${s.widthPct.toFixed(2)}%" title="${tip}"></div>`;
-              })
-              .join('');
-            legendEl.innerHTML = activeSegs
-              .map((s) => {
-                const mediaNote = s.key === 'media' && s.mediaCount > 0 ? ` (${s.mediaCount})` : '';
-                const tip = escapeHtml(`${s.label}${mediaNote}: ~${s.estTokens.toLocaleString()} ${t('estTokUnit')} (${s.pct.toFixed(1)}%)`);
-                const labelSafe = escapeHtml(`${s.label}${mediaNote}`);
-                const pctSafe = escapeHtml(`${s.pct.toFixed(1)}%`);
-                const tokSafe = escapeHtml(fmtEstTokShort(s.estTokens));
-                return `<span class="comp-legend-item" title="${tip}"><span class="comp-dot ${s.bgClass}"></span><span>${labelSafe}</span><span class="mono">${pctSafe}</span><span class="muted-note mono">(${tokSafe})</span></span>`;
-              })
-              .join('');
-          }
-        }
-      }
-
-      if (subBadgeEl) {
-        const subDeleg = Math.round(toFiniteNonNeg(sub?.subagentDelegations) ?? 0);
-        const subTurns = Math.round(toFiniteNonNeg(sub?.subagentTurns) ?? 0);
-        const priTurns = Math.round(toFiniteNonNeg(sub?.primaryTurns) ?? 0);
-        const priTools = Math.round(toFiniteNonNeg(sub?.primaryToolCalls) ?? 0);
-        const subTools = Math.round(toFiniteNonNeg(sub?.subagentToolCalls) ?? 0);
-        const subTrafficTok = Math.round(
-          toFiniteNonNeg(sub?.subagentTrafficEstTokens) ??
-          toFiniteNonNeg(sub?.subagentResultEstTokens) ??
-          0
-        );
-        const subShare = Math.min(100, toFiniteNonNeg(sub?.subagentSharePct) ?? 0);
-
-        if (subDeleg > 0 || subTurns > 0) {
-          const countPart = subDeleg > 0
-            ? (subDeleg === 1 ? t('subagentCountOne') : t('subagentCountMany', { n: subDeleg }))
-            : (subTurns === 1 ? t('subTurnCountOne') : t('subTurnCountMany', { n: subTurns }));
-          const sharePart = subShare > 0 ? ` (${Math.round(subShare)}%)` : '';
-          subBadgeEl.textContent = t('subagentsLabel', { count: countPart, share: sharePart });
-          subBadgeEl.title = t('subagentTip', {
-            deleg: subDeleg,
-            priT: priTurns,
-            subT: subTurns,
-            priC: priTools,
-            subC: subTools,
-            tok: subTrafficTok.toLocaleString(),
-            share: subShare.toFixed(1)
-          });
-          subBadgeEl.classList.remove('hidden');
-        } else {
-          subBadgeEl.textContent = '';
-          subBadgeEl.title = '';
-          subBadgeEl.classList.add('hidden');
-        }
-      }
-    }
-
-    const BORDERLANDS_PALETTES = new Set(['kairos', 'pandora', 'echo3']);
-    let blHudLastConvKey = '';
-    let blHudLastTokens = null;
-    let blHudGhostConvKey = '';
-    let blHudLastGuidanceConvKey = '';
-    let blHudLastGuidanceTone = null;
-    let blHudActiveHitClass = '';
-    let blHudPopTimer = null;
-    let blHudHitTimer = null;
-    let blHudActiveFloatEl = null;
-    let blHudFloatTimer = null;
-
-    function isBorderlandsPaletteActive() {
-      const domPal =
-        typeof document !== 'undefined' &&
-        document.documentElement &&
-        typeof document.documentElement.getAttribute === 'function'
-          ? String(document.documentElement.getAttribute('data-palette') || '').trim().toLowerCase()
-          : '';
-      if (domPal) return BORDERLANDS_PALETTES.has(domPal);
-      if (typeof currentPaletteMode === 'string') {
-        return BORDERLANDS_PALETTES.has(currentPaletteMode.trim().toLowerCase());
-      }
-      return false;
-    }
-
-    function prefersReducedMotion() {
-      try {
-        if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-          return Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
-        }
-      } catch {}
-      return false;
-    }
-
-    function isBorderlandsHudMotionActive() {
-      if (!isBorderlandsPaletteActive()) return false;
-      if (typeof isPopoutCompanionMode === 'function' && isPopoutCompanionMode()) return false;
-      const popAttr =
-        typeof document !== 'undefined' &&
-        document.documentElement &&
-        typeof document.documentElement.getAttribute === 'function'
-          ? document.documentElement.getAttribute('data-popout')
-          : null;
-      if (popAttr === '1') return false;
-      if (prefersReducedMotion()) return false;
-      return true;
-    }
-
-    function resolveBorderlandsHudConvKey(kv = cachedKv) {
-      const explicit =
-        (kv && (kv.resolvedConversationId || kv.conversationId || kv.ttlKeepalive?.conversationId)) || '';
-      if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
-      const active = typeof getActiveConversationId === 'function' ? getActiveConversationId() : '';
-      if (typeof active === 'string' && active.trim()) return active.trim();
-      if (typeof cachedConvId === 'string' && cachedConvId.trim()) return cachedConvId.trim();
-      return '__default__';
-    }
-
-    function removeBorderlandsFloatNode(node) {
-      if (!node) return;
-      try {
-        if (typeof node.remove === 'function') {
-          node.remove();
-        } else if (node.parentNode && typeof node.parentNode.removeChild === 'function') {
-          node.parentNode.removeChild(node);
-        }
-      } catch {}
-    }
-
-    function clearBorderlandsHudEffects() {
-      if (blHudPopTimer !== null) {
-        clearTimeout(blHudPopTimer);
-        blHudPopTimer = null;
-      }
-      if (blHudHitTimer !== null) {
-        clearTimeout(blHudHitTimer);
-        blHudHitTimer = null;
-      }
-      if (blHudFloatTimer !== null) {
-        clearTimeout(blHudFloatTimer);
-        blHudFloatTimer = null;
-      }
-      if (blHudActiveFloatEl) {
-        removeBorderlandsFloatNode(blHudActiveFloatEl);
-        blHudActiveFloatEl = null;
-      }
-      blHudActiveHitClass = '';
-      if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
-        const ctxEl = document.getElementById('kv-ctx-tokens');
-        if (ctxEl && ctxEl.classList) ctxEl.classList.remove('bl-pop');
-        const barEl = document.getElementById('kv-guidance-bar');
-        if (barEl && barEl.classList) barEl.classList.remove('bl-hit-nudge', 'bl-hit-shake');
-      }
-    }
-
-    function resetBorderlandsHudMotionState() {
-      clearBorderlandsHudEffects();
-      blHudLastConvKey = '';
-      blHudLastTokens = null;
-      blHudGhostConvKey = '';
-      blHudLastGuidanceConvKey = '';
-      blHudLastGuidanceTone = null;
-    }
-
-    function formatBorderlandsTokenDelta(delta) {
-      const absK = Math.abs(delta) / 1000;
-      const numStr = absK >= 100 ? String(Math.round(absK)) : absK.toFixed(1).replace(/\.0$/, '');
-      return delta < 0 ? `\u2212${numStr}k` : `+${numStr}k`;
-    }
-
-    function triggerBorderlandsTokenPopAndFloat(ctxEl, delta, watermark) {
-      if (!ctxEl || !isBorderlandsHudMotionActive()) return;
-      if (ctxEl.classList) {
-        ctxEl.classList.remove('bl-pop');
-        if (typeof ctxEl.offsetWidth === 'number') {
-          void ctxEl.offsetWidth;
-        }
-        ctxEl.classList.add('bl-pop');
-        if (blHudPopTimer !== null) clearTimeout(blHudPopTimer);
-        const clearPop = () => {
-          if (ctxEl.classList) ctxEl.classList.remove('bl-pop');
-          if (blHudPopTimer !== null) {
-            clearTimeout(blHudPopTimer);
-            blHudPopTimer = null;
-          }
-        };
-        if (typeof ctxEl.addEventListener === 'function') {
-          ctxEl.addEventListener('animationend', clearPop, { once: true });
-        }
-        blHudPopTimer = setTimeout(clearPop, 500);
-      }
-
-      if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
-      const host =
-        ctxEl.parentElement ||
-        (typeof document.querySelector === 'function' ? document.querySelector('.ctx-hero-main') : null);
-      if (!host || typeof host.appendChild !== 'function') return;
-
-      if (blHudFloatTimer !== null) {
-        clearTimeout(blHudFloatTimer);
-        blHudFloatTimer = null;
-      }
-      if (blHudActiveFloatEl) {
-        removeBorderlandsFloatNode(blHudActiveFloatEl);
-        blHudActiveFloatEl = null;
-      }
-
-      const span = document.createElement('span');
-      const variant = delta < 0 ? ' is-heal' : watermark === 'critical' ? ' is-crit' : '';
-      span.className = `bl-float-num${variant}`;
-      span.textContent = formatBorderlandsTokenDelta(delta);
-      if (typeof span.setAttribute === 'function') {
-        span.setAttribute('aria-hidden', 'true');
-      }
-      host.appendChild(span);
-      blHudActiveFloatEl = span;
-
-      const cleanupFloat = () => {
-        removeBorderlandsFloatNode(span);
-        if (blHudActiveFloatEl === span) {
-          blHudActiveFloatEl = null;
-        }
-        if (blHudFloatTimer !== null) {
-          clearTimeout(blHudFloatTimer);
-          blHudFloatTimer = null;
-        }
-      };
-      if (typeof span.addEventListener === 'function') {
-        span.addEventListener('animationend', cleanupFloat, { once: true });
-      }
-      blHudFloatTimer = setTimeout(cleanupFloat, 1300);
-    }
-
-    function triggerBorderlandsGuidanceHit(barEl, hitClass) {
-      if (!barEl || !hitClass || !barEl.classList || !isBorderlandsHudMotionActive()) return;
-      barEl.classList.remove('bl-hit-nudge', 'bl-hit-shake');
-      if (typeof barEl.offsetWidth === 'number') {
-        void barEl.offsetWidth;
-      }
-      barEl.classList.add(hitClass);
-      blHudActiveHitClass = hitClass;
-      if (blHudHitTimer !== null) clearTimeout(blHudHitTimer);
-      const clearHit = () => {
-        if (barEl.classList) barEl.classList.remove('bl-hit-nudge', 'bl-hit-shake');
-        if (blHudActiveHitClass === hitClass) blHudActiveHitClass = '';
-        if (blHudHitTimer !== null) {
-          clearTimeout(blHudHitTimer);
-          blHudHitTimer = null;
-        }
-      };
-      if (typeof barEl.addEventListener === 'function') {
-        barEl.addEventListener('animationend', clearHit, { once: true });
-      }
-      blHudHitTimer = setTimeout(clearHit, 560);
-    }
-
-    function renderSynthesizedContextSummary({ preserveCtxWhenMissing = false } = {}) {
-      const boxEl = document.getElementById('ctx-overview-box');
-      const pctEl = document.getElementById('kv-ctx-pct');
-      const barFillEl = document.getElementById('kv-ctx-bar-fill');
-      const barGhostEl = document.getElementById('kv-ctx-bar-ghost');
-      const synthEl = document.getElementById('kv-ctx-synth-note');
-      const savedSumEl = document.getElementById('kv-saved-summary');
-      const savedSubEl = document.getElementById('kv-saved-sub');
-
-      const totalRaw = Number(cachedStats?.totalRawBytes || 0);
-      const totalRet = Number(cachedStats?.totalReturnedBytes || 0);
-      const keptOut = Number(
-        cachedStats?.keptOutBytes !== undefined ? cachedStats.keptOutBytes : Math.max(0, totalRaw - totalRet)
-      );
-      const rawRate = totalRaw > 0 ? (keptOut / totalRaw) * 100 : Number(cachedStats?.savingsPercent || 0);
-      const safeRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 0;
-      const rateStr = `${safeRate.toFixed(1)}%`;
-      const tokensPreserved = Math.max(
-        0,
-        Math.round(
-          Number(cachedStats?.tokensKeptOut !== undefined ? cachedStats.tokensKeptOut : Math.round(keptOut / 4)) || 0
         )
-      );
-
-      if (savedSumEl) {
-        savedSumEl.innerText = `~${tokensPreserved.toLocaleString()} tok`;
-      }
-      if (savedSubEl) {
-        savedSubEl.innerText = t('guardSavedSub', { rate: rateStr });
-      }
-      if (preserveCtxWhenMissing && !cachedKv) {
-        renderKvCacheHealth();
-        return;
-      }
-
-      const hasKv = Boolean(cachedKv && cachedKv.transcriptFound && cachedKv.turnsWithUsage);
-      const curTok = hasKv ? Math.max(0, Number(cachedKv.currentContextTokens || 0)) : 0;
-      const winTok =
-        hasKv && Number(cachedKv.modelProfile?.windowTokens) > 0
-          ? Number(cachedKv.modelProfile.windowTokens)
-          : 200000;
-      const pctVal = hasKv && winTok > 0 ? Math.max(0, Math.min(100, (curTok / winTok) * 100)) : 0;
-      const pctStr = pctVal.toFixed(1);
-      const wm = hasKv ? String(cachedKv.watermark || 'ok') : 'ok';
-
-      if (boxEl) {
-        boxEl.className =
-          wm === 'critical'
-            ? 'ctx-overview-box is-critical'
-            : wm === 'warn'
-              ? 'ctx-overview-box is-warn'
-              : 'ctx-overview-box is-ok';
-      }
-      if (pctEl) {
-        pctEl.textContent = hasKv ? `${pctStr}%` : '0%';
-        pctEl.className =
-          wm === 'critical'
-            ? 'ctx-hero-pct is-critical'
-            : wm === 'warn'
-              ? 'ctx-hero-pct is-warn'
-              : 'ctx-hero-pct';
-      }
-      if (barFillEl) {
-        barFillEl.style.width = `${pctStr}%`;
-        barFillEl.className =
-          wm === 'critical'
-            ? 'ctx-usage-fill is-critical'
-            : wm === 'warn'
-              ? 'ctx-usage-fill is-warn'
-              : 'ctx-usage-fill';
-      }
-      if (barGhostEl) {
-        if (isBorderlandsHudMotionActive()) {
-          const ghostWidth = `${pctStr}%`;
-          if (!hasKv) {
-            if (barGhostEl.classList) barGhostEl.classList.add('is-snap');
-            barGhostEl.style.width = '0%';
-            if (typeof barGhostEl.offsetWidth === 'number') void barGhostEl.offsetWidth;
-            if (barGhostEl.classList) barGhostEl.classList.remove('is-snap');
-            blHudGhostConvKey = '';
-          } else {
-            const convKey = resolveBorderlandsHudConvKey(cachedKv);
-            if (blHudGhostConvKey !== convKey) {
-              if (barGhostEl.classList) barGhostEl.classList.add('is-snap');
-              barGhostEl.style.width = ghostWidth;
-              if (typeof barGhostEl.offsetWidth === 'number') void barGhostEl.offsetWidth;
-              if (barGhostEl.classList) barGhostEl.classList.remove('is-snap');
-              blHudGhostConvKey = convKey;
-            } else if (barGhostEl.style.width !== ghostWidth) {
-              if (barGhostEl.classList) barGhostEl.classList.remove('is-snap');
-              barGhostEl.style.width = ghostWidth;
+      ] })
+    ] })
+  ] });
+}
+function ta(t) {
+  return t <= 0 ? 0 : Math.min(800, Math.max(50, Math.round(t / 40)));
+}
+function na({ state: t, store: n }) {
+  const { locale: e } = t, r = !!t.doctor?.ok && t.doctor?.doctor?.integrity === "ok", s = e === "zh" ? "：" : ": ", l = t.doctor?.doctor?.health, u = (l?.dbSizeBytes ?? 0) + (l?.walSizeBytes ?? 0), h = Number(l?.reclaimableBytes ?? 0), g = Number(l?.reclaimablePct ?? 0), p = h > 0 && (h >= 65536 || g >= 10), y = t.stats?.stats?.breakdown, S = y?.cliFilters ?? 0, f = y?.dedups ?? 0, v = t.cutoffBytes === 0 ? o(e, "gateReadDisabled") : o(e, "gateReadEnabled", {
+    size: W(t.cutoffBytes),
+    lines: ta(t.cutoffBytes),
+    noise: "16 KB",
+    review: "128 KB"
+  }), _ = t.maintenanceStatus === "running" ? o(e, "vacuumingBtn") : t.maintenanceStatus === "deferred" ? o(e, "vacuumDeferredBtn") : t.maintenanceStatus === "ok" ? t.maintenanceReclaimedBytes > 0 ? o(e, "vacuumFreedBtn", { size: W(t.maintenanceReclaimedBytes) }) : o(e, "vacuumOkBtn") : o(e, "vacuumBtn");
+  return /* @__PURE__ */ a(
+    "details",
+    {
+      id: "gates-health-accordion",
+      "data-band": "health",
+      class: "card accordion-band",
+      open: !0,
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("summary", { class: "accordion-summary", children: [
+          /* @__PURE__ */ a("span", { class: "accordion-left", children: [
+            /* @__PURE__ */ a("svg", { class: "accordion-chevron", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M9 5l7 7-7 7" }) }),
+            /* @__PURE__ */ a("h2", { class: "card-title", children: o(e, "gatesHealthTitle") })
+          ] }),
+          /* @__PURE__ */ a("span", { class: "accordion-right", children: /* @__PURE__ */ a(
+            "span",
+            {
+              id: "doctor-status",
+              class: `badge ${r ? "is-ok" : t.doctor ? "is-danger" : ""}`,
+              children: t.doctor ? o(e, r ? "statusHealthy" : "diagCheckFailed") : "--"
             }
-          }
-        } else {
-          blHudGhostConvKey = '';
-        }
-      }
-      if (synthEl) {
-        const nextBase = hasKv
-          ? t('ctxSynthActive', { pct: pctStr, tok: tokensPreserved.toLocaleString(), rate: rateStr })
-          : t('ctxSynthIdle', { tok: tokensPreserved.toLocaleString(), rate: rateStr });
-        synthEl.textContent = nextBase;
-        if (synthEl.dataset) {
-          delete synthEl.dataset.kvBaseText;
-        }
-      }
-      renderKvCacheHealth();
+          ) })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "accordion-body", children: [
+          /* @__PURE__ */ a("div", { class: "card-head", children: [
+            /* @__PURE__ */ a("span", { class: "card-title", children: o(e, "gatesTitle") }),
+            /* @__PURE__ */ a("div", { class: "card-actions", children: [
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "toggle-cli-filter-btn",
+                  type: "button",
+                  class: `toggle-chip ${t.cliFilterEnabled ? "is-on" : ""}`,
+                  "data-enabled": t.cliFilterEnabled ? "1" : "0",
+                  "aria-pressed": t.cliFilterEnabled,
+                  title: o(e, "cliFilterTip"),
+                  onClick: () => void n.toggleCliFilter(),
+                  children: [
+                    o(e, "cliFilterLabel"),
+                    s,
+                    o(e, t.cliFilterEnabled ? "stateOn" : "stateOff")
+                  ]
+                }
+              ),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "toggle-read-dedup-btn",
+                  type: "button",
+                  class: `toggle-chip ${t.readDedupEnabled ? "is-on" : ""}`,
+                  "data-enabled": t.readDedupEnabled ? "1" : "0",
+                  "aria-pressed": t.readDedupEnabled,
+                  title: o(e, "readDedupTip"),
+                  onClick: () => void n.toggleReadDedup(),
+                  children: [
+                    o(e, "readDedupLabel"),
+                    s,
+                    o(e, t.readDedupEnabled ? "stateOn" : "stateOff")
+                  ]
+                }
+              )
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "gate-list", children: [
+            /* @__PURE__ */ a("div", { class: "gate-item", title: o(e, "gateReadTip"), children: [
+              /* @__PURE__ */ a("span", { class: "gate-bullet", "aria-hidden": "true" }),
+              /* @__PURE__ */ a("div", { children: [
+                /* @__PURE__ */ a("span", { class: "gate-name", children: "PreToolUse (read_file):" }),
+                /* @__PURE__ */ a("span", { id: "gate-read-cutoff", children: v })
+              ] })
+            ] }),
+            /* @__PURE__ */ a("div", { class: "gate-item", title: o(e, "gateCmdTip"), children: [
+              /* @__PURE__ */ a("span", { class: "gate-bullet", "aria-hidden": "true" }),
+              /* @__PURE__ */ a("div", { children: [
+                /* @__PURE__ */ a("span", { class: "gate-name", children: "PreToolUse (run_command):" }),
+                /* @__PURE__ */ a("span", { children: [
+                  o(e, "gateCmdLead"),
+                  /* @__PURE__ */ a("code", { children: "git" }),
+                  o(e, "gateCmdMid"),
+                  /* @__PURE__ */ a("code", { children: "cat" }),
+                  o(e, "gateCmdOr"),
+                  /* @__PURE__ */ a("code", { children: "Get-Content" })
+                ] })
+              ] })
+            ] }),
+            /* @__PURE__ */ a("div", { class: "gate-item", title: o(e, "gateLifecycleTip"), children: [
+              /* @__PURE__ */ a("span", { class: "gate-bullet", "aria-hidden": "true" }),
+              /* @__PURE__ */ a("div", { children: [
+                /* @__PURE__ */ a("span", { class: "gate-name", children: "SessionStart / PostToolUse / PreInvocation:" }),
+                /* @__PURE__ */ a("span", { children: o(e, "gateLifecycleDesc") })
+              ] })
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "health-divider", children: [
+            /* @__PURE__ */ a("div", { class: "card-head", children: [
+              /* @__PURE__ */ a("span", { class: "card-title", children: o(e, "healthTitle") }),
+              /* @__PURE__ */ a("div", { class: "card-actions", children: [
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "vacuum-only-btn",
+                    type: "button",
+                    class: `btn btn-ghost btn-sm ${p ? "" : "hidden"}`,
+                    title: o(e, "vacuumOnlyTip"),
+                    disabled: t.maintenanceStatus === "running",
+                    onClick: () => void n.runMaintenance("optimize"),
+                    children: o(e, "vacuumOnlyBtn")
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "vacuum-btn",
+                    type: "button",
+                    class: "btn btn-ghost btn-sm",
+                    title: o(e, "vacuumTip"),
+                    disabled: t.maintenanceStatus === "running",
+                    onClick: () => void n.runMaintenance("vacuum"),
+                    children: _
+                  }
+                )
+              ] })
+            ] }),
+            /* @__PURE__ */ a("div", { class: "metrics-grid", children: [
+              /* @__PURE__ */ a("div", { class: "metric-tile", title: o(e, "healthStorageTip"), children: [
+                /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(e, "healthStorage") }),
+                /* @__PURE__ */ a("span", { id: "db-size-label", class: "metric-tile-val tabular", children: u > 0 ? W(u) : "SQLite (WAL)" }),
+                p && /* @__PURE__ */ a("span", { id: "db-reclaimable-sub", class: "metric-tile-desc tabular", children: o(e, "storageReclaimableFmt", {
+                  size: W(h),
+                  pct: Math.round(g)
+                }) })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "metric-tile", title: o(e, "healthSearchTip"), children: [
+                /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(e, "healthSearch") }),
+                /* @__PURE__ */ a("span", { class: "metric-tile-val", children: o(e, "healthSearchValue") })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "metric-tile", title: o(e, "healthCapTip"), children: [
+                /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(e, "healthCap") }),
+                /* @__PURE__ */ a("span", { id: "sandbox-cap", class: "metric-tile-val tabular", children: o(e, "capFormat", { size: "7.9 KB" }) })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "metric-tile", title: o(e, "healthCliDedupTip"), children: [
+                /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(e, "healthCliDedup") }),
+                /* @__PURE__ */ a("span", { id: "cli-dedup-counts", class: "metric-tile-val tabular", children: [
+                  S,
+                  " / ",
+                  f
+                ] })
+              ] })
+            ] })
+          ] })
+        ] })
+      ]
     }
-
-    function resetPanelGuidanceState() {
-      cachedKv = null;
-      cachedResume = null;
-      errorViewerOpen = false;
-      currentGuidanceErrorDetail = null;
-      currentGuidanceErrorIsPrevious = false;
-      resetBorderlandsHudMotionState();
-      if (guidanceHandoffCopyResetTimer !== null) {
-        clearTimeout(guidanceHandoffCopyResetTimer);
-        guidanceHandoffCopyResetTimer = null;
-      }
-      renderPanelGuidance(null, null);
+  );
+}
+function aa() {
+  return /* @__PURE__ */ a("svg", { width: "13", height: "13", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ a(
+    "path",
+    {
+      d: "M8 1.5l1.6 4.4L14 7.5l-4.4 1.6L8 13.5l-1.6-4.4L2 7.5l4.4-1.6L8 1.5z",
+      stroke: "currentColor",
+      "stroke-width": "1.35",
+      "stroke-linejoin": "round"
     }
-
-    function stripCheckDurationSuffixClient(raw) {
-      const collapsed = String(raw || '').replace(/\s+/g, ' ').trim();
-      if (!collapsed) return '';
-      return collapsed.replace(/\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$/i, '').trim();
+  ) });
+}
+function kt() {
+  return /* @__PURE__ */ a("svg", { width: "13", height: "13", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ a(
+    "path",
+    {
+      d: "M13.2 8a5.2 5.2 0 1 1-1.4-3.55M13.5 2.5v2.6h-2.6",
+      stroke: "currentColor",
+      "stroke-width": "1.4",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round"
     }
-
-    function formatPassedCheckDisplayName(rec) {
-      if (!rec || typeof rec !== 'object') return '';
-      if (Array.isArray(rec.batchNames) && rec.batchNames.length > 1) {
-        const cleanBatch = rec.batchNames
-          .map((n) => stripCheckDurationSuffixClient(n))
-          .filter((n) => n && !/^(?:check|checks|verify|run_checks)$/i.test(n));
-        if (cleanBatch.length > 0) {
-          const sep = currentLang === 'zh' ? '、' : ', ';
-          const shown = cleanBatch.slice(0, 3).join(sep);
-          const label = cleanBatch.length > 3 ? `${shown} +${cleanBatch.length - 3}` : shown;
-          return label.length > 64 ? `${label.slice(0, 61)}...` : label;
-        }
+  ) });
+}
+function oa() {
+  return /* @__PURE__ */ a("svg", { width: "13", height: "13", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: [
+    /* @__PURE__ */ a(
+      "path",
+      {
+        d: "M8 2a6 6 0 1 0 0 12c.9 0 1.4-.5 1.4-1.2 0-.4-.2-.8-.4-1.1-.2-.3-.1-.7.3-.9.5-.2 1.2-.2 2-.2A2.7 2.7 0 0 0 14 7.9 6 6 0 0 0 8 2z",
+        stroke: "currentColor",
+        "stroke-width": "1.3"
       }
-      const raw = stripCheckDurationSuffixClient(rec.name || rec.command || '');
-      if (!raw || /^(?:check|checks|verify|run_checks)$/i.test(raw)) return '';
-      return raw.length > 64 ? `${raw.slice(0, 61)}...` : raw;
+    ),
+    /* @__PURE__ */ a("circle", { cx: "5.2", cy: "6.6", r: "0.9", fill: "currentColor" }),
+    /* @__PURE__ */ a("circle", { cx: "8.2", cy: "5", r: "0.9", fill: "currentColor" }),
+    /* @__PURE__ */ a("circle", { cx: "11", cy: "6.8", r: "0.9", fill: "currentColor" })
+  ] });
+}
+function ia() {
+  return /* @__PURE__ */ a("svg", { width: "12", height: "12", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ a(
+    "path",
+    {
+      d: "M8 1.7l1.95 3.95 4.35.63-3.15 3.07.74 4.34L8 11.64l-3.89 2.05.74-4.34L1.7 6.28l4.35-.63L8 1.7z",
+      stroke: "currentColor",
+      "stroke-width": "1.3",
+      "stroke-linejoin": "round"
     }
-
-    function buildCheckpointCheckFallback(resumeData) {
-      const cp = resumeData && typeof resumeData === 'object' ? resumeData.sessionCheckpoint : null;
-      if (!cp || typeof cp !== 'object') return null;
-      const items = [];
-      const preservedFailures = [];
-      const pushPreservedFailure = (fallbackKind, pf) => {
-        if (!pf || typeof pf !== 'object') return;
-        const pfKind = pf.kind || fallbackKind || 'test';
-        const pfTs = pf.at ? Date.parse(pf.at) : 0;
-        const pfSummary = String(pf.summary || '');
-        const pfExcerpt = String(pf.failureExcerpt || '');
-        const pfMissing = Boolean(pf.missingDetails);
-        preservedFailures.push({
-          outcome: 'fail',
-          kind: pfKind,
-          checkKey: pf.checkKey || '',
-          name: pfMissing && !pf.command ? (pfSummary || 'run_checks') : (stripCheckDurationSuffixClient(pf.name || '') || pf.command || (pfKind === 'build' ? 'build' : 'test')),
-          command: pf.command || '',
-          exitCode: pfMissing ? null : (pf.exitCode ?? 1),
-          firstErrorLine: pf.firstErrorLine || '',
-          errorExcerpt: pfExcerpt || (pfMissing ? '' : pfSummary),
-          missingDetails: pfMissing,
-          missingFailureCount: pfMissing ? Math.max(1, Number(pf.missingFailureCount || 1)) : 0,
-          summaryHeader: pfSummary,
-          files: [],
-          at: pf.at || null,
-          _ts: Number.isFinite(pfTs) ? pfTs : 0
-        });
-      };
-      const pushSlot = (kind, slot) => {
-        if (!slot || typeof slot !== 'object') return;
-        const ts = slot.at ? Date.parse(slot.at) : 0;
-        const summaryStr = String(slot.summary || '');
-        const excerptStr = String(slot.failureExcerpt || '');
-        const hasExplicitTimeout = slot.outcome === 'timeout' || slot.timedOut === true;
-        const hasLegacyTimeout =
-          !slot.ok &&
-          !slot.outcome &&
-          (/(?:Verify \[TIMEOUT\b|\(timed out\)|## \[TIMEOUT\b)/i.test(summaryStr) ||
-            (/^\s*(?:TIMED OUT|Command timed out\b)/i.test(excerptStr) &&
-              !/\b(?:AssertionError|TypeError|ReferenceError|SyntaxError|error\s+TS\d+|FAIL\b)/i.test(excerptStr)));
-        const isTimeout = Boolean(hasExplicitTimeout || hasLegacyTimeout);
-        const outcome = slot.ok ? 'pass' : isTimeout ? 'timeout' : 'fail';
-        let missingDetails = Boolean(slot.missingDetails);
-        let missingFailureCount = Math.max(0, Number(slot.missingFailureCount || 0));
-        if (outcome === 'fail' && !excerptStr && !missingDetails) {
-          const sumFailMatch = summaryStr.match(/^Checks:\s*\d+\/\d+\s+passed,\s*(\d+)\s+failed/i);
-          if (sumFailMatch && Number(sumFailMatch[1]) > 0) {
-            missingDetails = true;
-            missingFailureCount = Number(sumFailMatch[1]);
-          }
-        }
-        items.push({
-          outcome,
-          kind,
-          checkKey: slot.checkKey || '',
-          name: missingDetails && !slot.command ? (summaryStr || 'run_checks') : (slot.command || (kind === 'build' ? 'build' : 'test')),
-          command: slot.command || '',
-          ...(Array.isArray(slot.batchNames) && slot.batchNames.length > 0 ? { batchNames: slot.batchNames.slice(0, 4) } : {}),
-          exitCode: outcome === 'timeout' ? (slot.exitCode === 124 ? 124 : null) : (slot.exitCode ?? (slot.ok ? 0 : 1)),
-          firstErrorLine: outcome === 'fail' ? (slot.firstErrorLine || '') : '',
-          errorExcerpt: outcome === 'fail' ? (excerptStr || (missingDetails ? '' : summaryStr)) : '',
-          missingDetails: outcome === 'fail' ? missingDetails : false,
-          missingFailureCount: outcome === 'fail' && missingDetails ? Math.max(1, missingFailureCount || 1) : 0,
-          summaryHeader: summaryStr,
-          files: [],
-          at: slot.at || null,
-          _ts: Number.isFinite(ts) ? ts : 0
-        });
-        if (Array.isArray(slot.unresolvedFailures) && slot.unresolvedFailures.length > 0) {
-          for (const pf of slot.unresolvedFailures) {
-            pushPreservedFailure(kind, pf);
-          }
-        } else if (outcome === 'timeout' && slot.previousFailure && typeof slot.previousFailure === 'object') {
-          pushPreservedFailure(kind, slot.previousFailure);
-        }
-      };
-      pushSlot('test', cp.lastTest);
-      pushSlot('build', cp.lastBuild);
-      if (items.length === 0) return null;
-      items.sort((a, b) => b._ts - a._ts);
-      const rawFailures = [...preservedFailures, ...items.filter((item) => item.outcome === 'fail')].sort(
-        (a, b) => b._ts - a._ts
-      );
-      const seenFailKeys = new Set();
-      const unresolvedFailures = [];
-      for (const f of rawFailures) {
-        const dedup = f.checkKey || `${f.kind}:${f.command || f.name}:${f.missingDetails ? 'm' : 'r'}`;
-        if (seenFailKeys.has(dedup)) continue;
-        seenFailKeys.add(dedup);
-        unresolvedFailures.push(f);
-      }
-      return {
-        latestCheck: items[0],
-        latestRealFailure: unresolvedFailures[0] || null,
-        unresolvedFailures,
-        hasConfirmedResult: true
-      };
+  ) });
+}
+function ra() {
+  return /* @__PURE__ */ a("svg", { width: "12", height: "12", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: [
+    /* @__PURE__ */ a("rect", { x: "2", y: "3", width: "12", height: "10", rx: "2", stroke: "currentColor", "stroke-width": "1.3" }),
+    /* @__PURE__ */ a("path", { d: "M2 6h12", stroke: "currentColor", "stroke-width": "1.3" })
+  ] });
+}
+function Gt() {
+  return /* @__PURE__ */ a("svg", { width: "12", height: "12", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true", children: /* @__PURE__ */ a(
+    "path",
+    {
+      d: "M4 4l8 8M12 4l-8 8",
+      stroke: "currentColor",
+      "stroke-width": "1.5",
+      "stroke-linecap": "round"
     }
-
-    function resolvePanelGuidanceState(kvInput = cachedKv, resumeInput = cachedResume) {
-      const kv = kvInput && typeof kvInput === 'object' ? kvInput : null;
-      const hasTx = Boolean(kv && kv.transcriptFound && kv.turnsWithUsage);
-      const isConvScope = currentScope === 'conversation';
-      const isConfirmed = isCurrentConversationConfirmed();
-
-      let checkStatus =
-        isConvScope && kv?.checkStatus && typeof kv.checkStatus === 'object'
-          ? kv.checkStatus
-          : null;
-      const cpFallback = isConvScope && isConfirmed ? buildCheckpointCheckFallback(resumeInput) : null;
-      if ((!checkStatus || !checkStatus.hasConfirmedResult) && cpFallback) {
-        checkStatus = cpFallback;
-      }
-
-      const latestCheck = checkStatus?.latestCheck || null;
-      let unresolvedFailures = Array.isArray(checkStatus?.unresolvedFailures)
-        ? checkStatus.unresolvedFailures.filter(Boolean)
-        : [];
-      let latestRealFailure = checkStatus?.latestRealFailure || unresolvedFailures[0] || null;
-
-      if (latestRealFailure && !latestRealFailure.errorExcerpt && cpFallback?.latestRealFailure?.errorExcerpt) {
-        latestRealFailure = {
-          ...latestRealFailure,
-          errorExcerpt: cpFallback.latestRealFailure.errorExcerpt,
-          firstErrorLine: latestRealFailure.firstErrorLine || cpFallback.latestRealFailure.firstErrorLine || ''
-        };
-      }
-
-      const lw = kv?.loopWatch || null;
-      const oscCount = Number(lw?.editFailOscillations || 0);
-      const oscFile =
-        (Array.isArray(lw?.oscillatingFiles) && lw.oscillatingFiles[0]) ||
-        (Array.isArray(latestRealFailure?.files) && latestRealFailure.files[0]) ||
-        '';
-      const isCritical = Boolean(hasTx && kv.watermark === 'critical');
-
-      // Priority 1: Context critical watermark always wins
-      if (isCritical) {
-        const failDetail = latestRealFailure || (latestCheck?.outcome === 'fail' ? latestCheck : null);
-        return {
-          kind: kv.compactAdvice === 'handoff_fresh_window' ? 'fresh_window' : 'critical',
-          tone: 'is-danger',
-          text: kv.compactAdvice === 'handoff_fresh_window' ? t('guidanceFreshWindow') : t('guidanceCritical'),
-          showHandoffBtn: true,
-          errorDetail: failDetail,
-          errorIsPrevious: Boolean(failDetail && latestCheck?.outcome === 'timeout')
-        };
-      }
-
-      // Priority 2: Latest check only timed out
-      if (latestCheck && latestCheck.outcome === 'timeout') {
-        return {
-          kind: 'timeout',
-          tone: 'is-warn',
-          text: t('guidanceTimeout'),
-          showHandoffBtn: false,
-          errorDetail: latestRealFailure,
-          errorIsPrevious: true
-        };
-      }
-
-      // Priority 3: Same file edited >= 2 rounds with real failures, or any unresolved real failure
-      const hasRealFailure = Boolean(
-        oscCount >= 2 ||
-          (latestCheck && latestCheck.outcome === 'fail') ||
-          unresolvedFailures.length > 0
-      );
-      if (hasRealFailure) {
-        const failDetail =
-          latestRealFailure ||
-          (latestCheck?.outcome === 'fail' ? latestCheck : null) || {
-            name: oscFile || 'check',
-            command: '',
-            exitCode: 1,
-            firstErrorLine: '',
-            errorExcerpt: '',
-            files: oscFile ? [oscFile] : []
-          };
-        const isMissingDetailsFailure = Boolean(
-          failDetail.missingDetails && !failDetail.errorExcerpt && !failDetail.firstErrorLine
-        );
-        let text = '';
-        if (isMissingDetailsFailure) {
-          const missCount = Math.max(1, Number(failDetail.missingFailureCount || unresolvedFailures.length || 1));
-          if (latestCheck && latestCheck.outcome === 'pass') {
-            text = t('guidanceFailPrevBatchMissingDetails');
-          } else {
-            text =
-              missCount === 1
-                ? t('guidanceFailMissingDetailsOne')
-                : t('guidanceFailMissingDetailsMany', { n: missCount });
-          }
-        } else if (oscCount >= 2) {
-          if (oscCount === 2) {
-            text = oscFile
-              ? t('guidanceFailTwoRoundsFile', { file: oscFile })
-              : t('guidanceFailTwoRounds');
-          } else {
-            text = oscFile
-              ? t('guidanceFailManyRoundsFile', { file: oscFile, n: oscCount })
-              : t('guidanceFailManyRounds', { n: oscCount });
-          }
-        } else {
-          const checkName = stripCheckDurationSuffixClient(latestRealFailure?.name || latestCheck?.name || '');
-          if (latestCheck && latestCheck.outcome === 'pass' && checkName) {
-            text = t('guidanceFailUnresolvedCheck', { name: checkName });
-          } else {
-            text = checkName
-              ? t('guidanceFailSingleCheck', { name: checkName })
-              : t('guidanceFailSingle');
-          }
-        }
-        return {
-          kind: 'fail',
-          tone: 'is-danger',
-          text,
-          showHandoffBtn: false,
-          errorDetail: failDetail,
-          errorIsPrevious: false
-        };
-      }
-
-      // Priority 3.5: Warn/Ok watermark fresh-window or high-reasoning purify guidance (never masks active check failures)
-      if (hasTx && (kv.watermark === 'warn' || kv.watermark === 'ok')) {
-        if (kv.compactAdvice === 'handoff_fresh_window') {
-          return {
-            kind: 'fresh_window',
-            tone: 'is-danger',
-            text: t('guidanceFreshWindow'),
-            showHandoffBtn: true,
-            errorDetail: null,
-            errorIsPrevious: false
-          };
-        }
-        if (kv.compactAdvice === 'high_reasoning_purify') {
-          return {
-            kind: 'purify',
-            tone: 'is-warn',
-            text: t('guidancePurify'),
-            showHandoffBtn: true,
-            errorDetail: null,
-            errorIsPrevious: false
-          };
-        }
-      }
-
-      // Priority 4: Latest related check passed (and no unresolved failures)
-      if (latestCheck && latestCheck.outcome === 'pass') {
-        const passedName = formatPassedCheckDisplayName(latestCheck);
-        return {
-          kind: 'pass',
-          tone: 'is-ok',
-          text: passedName ? t('guidancePassNamed', { name: passedName }) : t('guidancePass'),
-          showHandoffBtn: false,
-          errorDetail: null,
-          errorIsPrevious: false
-        };
-      }
-
-      // Priority 5: No confirmed check result in current session
-      return {
-        kind: 'none',
-        tone: 'is-neutral',
-        text: t('guidanceNoCheck'),
-        showHandoffBtn: false,
-        errorDetail: null,
-        errorIsPrevious: false
-      };
-    }
-
-    function renderErrorViewer() {
-      const viewerEl = document.getElementById('kv-error-viewer');
-      const badgeEl = document.getElementById('kv-error-badge');
-      const nameEl = document.getElementById('kv-error-check-name');
-      const metaEl = document.getElementById('kv-error-meta');
-      const preEl = document.getElementById('kv-error-excerpt');
-      const errBtn = document.getElementById('kv-guidance-error-btn');
-
-      const detail = currentGuidanceErrorDetail;
-      if (!detail) {
-        errorViewerOpen = false;
-        if (viewerEl) viewerEl.classList.add('hidden');
-        if (nameEl) { nameEl.textContent = '--'; nameEl.title = ''; }
-        if (metaEl) { metaEl.textContent = ''; metaEl.classList.add('hidden'); }
-        if (preEl) preEl.textContent = '';
-        if (errBtn) {
-          errBtn.classList.add('hidden');
-          errBtn.textContent = t('guidanceViewErrorBtn');
-        }
-        return;
-      }
-
-      if (errBtn) {
-        errBtn.classList.remove('hidden');
-        errBtn.textContent = errorViewerOpen ? t('guidanceHideErrorBtn') : t('guidanceViewErrorBtn');
-      }
-      if (!viewerEl) return;
-      if (!errorViewerOpen) {
-        viewerEl.classList.add('hidden');
-        return;
-      }
-
-      if (badgeEl) {
-        badgeEl.className = currentGuidanceErrorIsPrevious ? 'meta-tag is-warn' : 'meta-tag is-danger';
-        badgeEl.textContent = currentGuidanceErrorIsPrevious ? t('errorBadgePrevious') : t('errorBadgeLatest');
-      }
-      if (nameEl) {
-        nameEl.textContent = detail.name || detail.summaryHeader || detail.command || 'check';
-        nameEl.title = detail.command || detail.summaryHeader || detail.name || '';
-      }
-      if (metaEl) {
-        const metaParts = [];
-        if (typeof detail.exitCode === 'number' && Number.isFinite(detail.exitCode)) {
-          metaParts.push(t('errorMetaExit', { code: detail.exitCode }));
-        }
-        if (Array.isArray(detail.files) && detail.files.length > 0) {
-          metaParts.push(t('errorMetaFile', { file: detail.files.join(', ') }));
-        }
-        if (metaParts.length > 0) {
-          metaEl.textContent = metaParts.join(' · ');
-          metaEl.classList.remove('hidden');
-        } else {
-          metaEl.textContent = '';
-          metaEl.classList.add('hidden');
-        }
-      }
-      if (preEl) {
-        const excerpt =
-          (typeof detail.errorExcerpt === 'string' && detail.errorExcerpt.trim()) ||
-          (typeof detail.firstErrorLine === 'string' && detail.firstErrorLine.trim()) ||
-          '';
-        preEl.textContent =
-          excerpt ||
-          (detail.missingDetails
-            ? t('errorViewerMissingDetails', { n: Math.max(1, Number(detail.missingFailureCount || 1)) })
-            : typeof detail.exitCode === 'number' && Number.isFinite(detail.exitCode)
-              ? t('errorViewerNoExcerpt', { code: detail.exitCode })
-              : t('errorViewerNoExcerptNoCode'));
-      }
-      viewerEl.classList.remove('hidden');
-    }
-
-    function toggleErrorViewer(forceState) {
-      if (!currentGuidanceErrorDetail) {
-        errorViewerOpen = false;
-        renderErrorViewer();
-        return;
-      }
-      errorViewerOpen = typeof forceState === 'boolean' ? forceState : !errorViewerOpen;
-      renderErrorViewer();
-    }
-
-    function renderPanelGuidance(kvOverride = cachedKv, resumeOverride = cachedResume) {
-      const state = resolvePanelGuidanceState(kvOverride, resumeOverride);
-      const barEl = document.getElementById('kv-guidance-bar');
-      const textEl = document.getElementById('kv-guidance-text');
-      const actionsEl = document.getElementById('kv-guidance-actions');
-      const errBtn = document.getElementById('kv-guidance-error-btn');
-      const handoffBtn = document.getElementById('kv-guidance-handoff-btn');
-
-      currentGuidanceErrorDetail = state.errorDetail || null;
-      currentGuidanceErrorIsPrevious = Boolean(state.errorIsPrevious);
-      if (!currentGuidanceErrorDetail) {
-        errorViewerOpen = false;
-      }
-
-      if (barEl) {
-        const motionActive = isBorderlandsHudMotionActive();
-        const hasPayload = Boolean(kvOverride || resumeOverride);
-        const convKey = hasPayload ? resolveBorderlandsHudConvKey(kvOverride) : '';
-        let nextHitClass = '';
-        if (!motionActive) {
-          blHudLastGuidanceConvKey = '';
-          blHudLastGuidanceTone = null;
-          blHudActiveHitClass = '';
-          if (blHudHitTimer !== null) {
-            clearTimeout(blHudHitTimer);
-            blHudHitTimer = null;
-          }
-        } else if (!hasPayload) {
-          blHudLastGuidanceConvKey = '';
-          blHudLastGuidanceTone = null;
-          blHudActiveHitClass = '';
-          if (blHudHitTimer !== null) {
-            clearTimeout(blHudHitTimer);
-            blHudHitTimer = null;
-          }
-        } else if (blHudLastGuidanceConvKey !== convKey || blHudLastGuidanceTone === null) {
-          blHudLastGuidanceConvKey = convKey;
-          blHudLastGuidanceTone = state.tone;
-          blHudActiveHitClass = '';
-          if (blHudHitTimer !== null) {
-            clearTimeout(blHudHitTimer);
-            blHudHitTimer = null;
-          }
-        } else if (blHudLastGuidanceTone !== state.tone) {
-          blHudLastGuidanceTone = state.tone;
-          if (state.tone === 'is-warn') {
-            nextHitClass = 'bl-hit-nudge';
-          } else if (state.tone === 'is-danger') {
-            nextHitClass = 'bl-hit-shake';
-          } else {
-            blHudActiveHitClass = '';
-            if (blHudHitTimer !== null) {
-              clearTimeout(blHudHitTimer);
-              blHudHitTimer = null;
-            }
-          }
-        }
-        const preserveHit =
-          !nextHitClass &&
-          motionActive &&
-          blHudHitTimer !== null &&
-          blHudActiveHitClass &&
-          (state.tone === 'is-warn' || state.tone === 'is-danger');
-        barEl.className = preserveHit ? `guidance-bar ${state.tone} ${blHudActiveHitClass}` : `guidance-bar ${state.tone}`;
-        if (barEl.dataset) barEl.dataset.guidanceKind = state.kind;
-        if (nextHitClass) {
-          triggerBorderlandsGuidanceHit(barEl, nextHitClass);
-        }
-      }
-      if (textEl) {
-        textEl.textContent = state.text;
-      }
-      const hasErrBtn = Boolean(currentGuidanceErrorDetail);
-      const hasHandoffBtn = Boolean(state.showHandoffBtn);
-      if (actionsEl) {
-        if (hasErrBtn || hasHandoffBtn) actionsEl.classList.remove('hidden');
-        else actionsEl.classList.add('hidden');
-      }
-      if (errBtn) {
-        if (hasErrBtn) errBtn.classList.remove('hidden');
-        else errBtn.classList.add('hidden');
-      }
-      if (handoffBtn) {
-        if (hasHandoffBtn) {
-          handoffBtn.classList.remove('hidden');
-          if (guidanceHandoffCopyResetTimer === null) {
-            handoffBtn.textContent = t('guidanceCopyHandoffBtn');
-          }
-        } else {
-          handoffBtn.classList.add('hidden');
-        }
-      }
-      renderErrorViewer();
-      return state;
-    }
-
-    async function copyGuidanceHandoffBrief() {
-      syncNativeHostConversation({ reloadIfOpen: false });
-      const reqHostEpoch = hostSwitchEpoch;
-      const reqScope = currentScope;
-      const reqConfirmedConv = getConfirmedConversationId();
-      const btn = document.getElementById('kv-guidance-handoff-btn');
-
-      if (!isHandoffSnapshotCurrent(cachedHandoffSnapshot)) {
-        await loadHandoffBrief({ forceRefresh: false });
-      }
-      syncNativeHostConversation({ reloadIfOpen: false });
-      if (
-        hostSwitchEpoch !== reqHostEpoch ||
-        currentScope !== reqScope ||
-        getConfirmedConversationId() !== reqConfirmedConv ||
-        !isHandoffSnapshotCurrent(cachedHandoffSnapshot)
-      ) {
-        return { ok: false, markdown: '' };
-      }
-      const text = cachedHandoffSnapshot?.markdown || '';
-      if (!text) return { ok: false, markdown: '' };
-      const copied = await copyTextToClipboard(text);
-      if (btn) {
-        btn.textContent = copied ? t('copiedBtn') : t('copyFailedBtn');
-        if (guidanceHandoffCopyResetTimer !== null) clearTimeout(guidanceHandoffCopyResetTimer);
-        guidanceHandoffCopyResetTimer = setTimeout(() => {
-          btn.textContent = t('guidanceCopyHandoffBtn');
-          guidanceHandoffCopyResetTimer = null;
-        }, 2000);
-      }
-      return {
-        ok: copied,
-        markdown: text,
-        conversationId: cachedHandoffSnapshot?.conversationId || ''
-      };
-    }
-
-    function renderKvCacheCard(kv) {
-      if (!kv) return;
-      cachedKv = kv;
-      const hitEl = document.getElementById('kv-hit-rate');
-      const ctxEl = document.getElementById('kv-ctx-tokens');
-      const bustEl = document.getElementById('kv-bust-count');
-      const wasteEl = document.getElementById('kv-wasted-tokens');
-      const wmEl = document.getElementById('kv-watermark-badge');
-      const tempEl = document.getElementById('kv-temp-badge');
-      const ttlEl = document.getElementById('kv-ttl-badge');
-      const modelEl = document.getElementById('kv-model-badge');
-      const savingsEl = document.getElementById('kv-cost-savings');
-      const loopBadgeEl = document.getElementById('kv-loop-badge');
-      const loopRowEl = document.getElementById('kv-loop-row');
-      const turnsRowEl = document.getElementById('kv-turns-chart-row');
-      const turnsLabelEl = document.getElementById('kv-turns-chart-label');
-      const turnsBarsEl = document.getElementById('kv-turns-bars');
-      const deltasRowEl = document.getElementById('kv-top-deltas-row');
-      const causesEl = document.getElementById('kv-bust-causes');
-      const idleRow = document.getElementById('kv-idle-wakeups');
-      if (idleRow) {
-        const blocked = Number(kv.idleWakeupProtection?.idleWakeupBlockedCount) || 0;
-        const fallback = Number(kv.idleWakeupProtection?.idleWakeupSpinFallbackCount) || 0;
-        const charged = Number(kv.hostIdleWakeups?.count) || 0;
-        const observed = Number(kv.idleWakeupProtection?.idleWakeupObservedCount) || 0;
-        if (blocked || fallback || charged || observed) idleRow.classList.remove('hidden');
-        else idleRow.classList.add('hidden');
-        idleRow.textContent = t('idleWakeupSummary', { blocked, fallback, charged, observed });
-      }
-
-      if (kv.ttlDesktopNotifyEnabled !== undefined) {
-        updateFeaturePill('kv-ttl-notify-btn', t('kvTtlNotifyLabel'), kv.ttlDesktopNotifyEnabled === true);
-      }
-      if (
-        kv.globalTtlKeepaliveMaxCount !== undefined ||
-        kv.ttlKeepalive?.globalMaxCount !== undefined ||
-        kv.globalTtlKeepaliveMinContextPct !== undefined ||
-        kv.ttlKeepalive?.minContextPct !== undefined ||
-        kv.globalTtlKeepaliveIntervalSec !== undefined ||
-        kv.ttlKeepalive?.globalIntervalSec !== undefined
-      ) {
-        syncGlobalKeepaliveFromPayload(
-          kv.globalTtlKeepaliveMaxCount ?? kv.ttlKeepalive?.globalMaxCount,
-          kv.fallbackTtlKeepaliveMaxCount ?? kv.ttlKeepalive?.fallbackMaxCount,
-          kv.globalTtlKeepaliveMinContextPct ?? kv.ttlKeepalive?.minContextPct,
-          kv.globalTtlKeepaliveIntervalSec ?? kv.ttlKeepalive?.globalIntervalSec
-        );
-      }
-      if (kv.ttlKeepalive) {
-        if (shouldAcceptKeepalivePayload(kv.ttlKeepalive)) {
-          if (cachedWatchdog) {
-            cachedWatchdog.ttlKeepalive = kv.ttlKeepalive;
-          }
-          renderKeepaliveControls(kv.ttlKeepalive);
-        } else if (window.sidecar && !getActiveConversationId()) {
-          renderKeepaliveControls(unboundKeepaliveState);
-        }
-      }
-      renderKeepaliveMinContextControls(
-        inFlightMinCtxActionCount > 0
-          ? cachedGlobalKeepalive.minContextPct
-          : (kv.globalTtlKeepaliveMinContextPct ?? kv.ttlKeepalive?.minContextPct),
-        kv.modelProfile?.windowTokens ?? kv.ttlKeepalive?.windowTokens
-      );
-
-      if (!kv.transcriptFound || !kv.turnsWithUsage) {
-        blHudLastTokens = null;
-        blHudLastConvKey = '';
-        blHudGhostConvKey = '';
-        if (hitEl) { hitEl.innerText = '--%'; hitEl.title = ''; }
-        if (ctxEl) { ctxEl.innerText = '0 tok'; ctxEl.title = ''; }
-        if (bustEl) bustEl.innerText = '0';
-        if (wasteEl) { wasteEl.innerText = '0'; wasteEl.title = ''; }
-        if (wmEl) {
-          wmEl.className = 'meta-tag is-ok';
-          wmEl.innerText = t('wmOk');
-          wmEl.title = '';
-        }
-        if (tempEl) {
-          tempEl.className = 'meta-tag';
-          tempEl.innerText = t('tempCold');
-        }
-        if (ttlEl) {
-          ttlEl.className = 'meta-tag';
-          ttlEl.innerText = 'TTL: --';
-          ttlEl.title = '';
-        }
-        if (modelEl) modelEl.classList.add('hidden');
-        if (savingsEl) { savingsEl.classList.add('hidden'); savingsEl.title = ''; }
-        if (loopBadgeEl) loopBadgeEl.classList.add('hidden');
-        if (loopRowEl) loopRowEl.classList.add('hidden');
-        const shortGapRowElEmpty = document.getElementById('kv-short-gap-row');
-        if (shortGapRowElEmpty) {
-          shortGapRowElEmpty.classList.add('hidden');
-          shortGapRowElEmpty.innerHTML = '';
-        }
-        if (turnsRowEl) turnsRowEl.classList.add('hidden');
-        if (deltasRowEl) deltasRowEl.classList.add('hidden');
-        if (causesEl) causesEl.innerHTML = `<span class="muted-note">${escapeHtml(t('noTranscriptUsage'))}</span>`;
-        renderSynthesizedContextSummary();
-        renderContextComposition(
-          kv.transcriptFound ? kv.contextComposition : null,
-          kv.transcriptFound ? kv.subagentBreakdown : null
-        );
-        syncKvTtlState(null);
-        updateHandoffButtonStyle('none');
-        renderPanelGuidance(kv);
-        renderSafetyContextSynergyTip();
-        return;
-      }
-
-      const warnK = Math.round((kv.warnTokens || 130000) / 1000);
-      const critK = Math.round((kv.criticalTokens || 160000) / 1000);
-      const winK = kv.modelProfile?.windowTokens ? Math.round(kv.modelProfile.windowTokens / 1000) : 200;
-      const winSrc = kv.windowSource || kv.modelProfile?.windowSource || 'profile';
-      const ttlSrc = kv.ttlSource || 'profile';
-      const winSrcLabel = fmtSourceLabel(winSrc);
-      const ttlSrcLabel = fmtSourceLabel(ttlSrc);
-      const writeMult = Number(kv.cacheWriteMultiplier || kv.modelProfile?.cacheWriteMultiplier || 1);
-
-      const unreportedTurns = isNonNegFiniteCount(kv.unreportedCacheTurns) ? Math.floor(kv.unreportedCacheTurns) : 0;
-      const unreportedTok = isNonNegFiniteCount(kv.unreportedCacheInputTokensTotal) ? Math.floor(kv.unreportedCacheInputTokensTotal) : 0;
-      const reportedTurns = isNonNegFiniteCount(kv.reportedCacheTurns)
-        ? Math.floor(kv.reportedCacheTurns)
-        : Math.max(0, (Number(kv.turnsWithUsage) || 0) - unreportedTurns);
-      const allUnreported = unreportedTurns > 0 && reportedTurns === 0;
-      const samplingMode = String(kv.transcriptSampling?.mode || (kv.transcriptSampling?.isTailSampled ? 'tail' : 'full'));
-      const samplingLabel =
-        samplingMode === 'compact_full'
-          ? t('samplingCompactFull')
-          : samplingMode === 'stream_full'
-            ? t('samplingStreamFull')
-            : samplingMode === 'tail'
-              ? t('samplingTail')
-              : t('samplingFull');
-
-      if (hitEl) {
-        if (allUnreported) {
-          hitEl.innerText = '--%';
-          hitEl.title = t('hitRateTipAllUnreported', { sampling: samplingLabel, n: unreportedTurns });
-        } else {
-          hitEl.innerText = `${(Number(kv.weightedHitRate || 0) * 100).toFixed(1)}%`;
-          const cachedTok = Number(kv.cachedTokensTotal || 0);
-          const totalAllTok = cachedTok + Number(kv.uncachedInputTokensTotal || 0) + Number(kv.cacheCreationTokensTotal || 0);
-          const reportedPromptTok = isNonNegFiniteCount(kv.reportedInputTokensTotal)
-            ? Math.floor(kv.reportedInputTokensTotal)
-            : Math.max(0, totalAllTok - unreportedTok);
-          const unrepPart = unreportedTurns > 0 ? t('hitRateTipUnreportedPart', { n: unreportedTurns }) : '';
-          hitEl.title = t('hitRateTipSingle', {
-            sampling: samplingLabel,
-            cached: cachedTok.toLocaleString(),
-            total: reportedPromptTok.toLocaleString(),
-            turns: reportedTurns,
-            unreported: unrepPart
-          });
-        }
-      }
-      if (ctxEl) {
-        const curTokens = Math.max(0, Number(kv.currentContextTokens || 0));
-        const curK = Math.round(curTokens / 1000);
-        ctxEl.innerText = `${curK}k / ${winK}k`;
-        ctxEl.title = t('ctxTip', {
-          cur: curTokens.toLocaleString(),
-          win: (kv.modelProfile?.windowTokens || 200000).toLocaleString(),
-          src: winSrcLabel
-        });
-        if (isBorderlandsHudMotionActive()) {
-          const convKey = resolveBorderlandsHudConvKey(kv);
-          if (blHudLastConvKey !== convKey || blHudLastTokens === null) {
-            blHudLastConvKey = convKey;
-            blHudLastTokens = curTokens;
-          } else {
-            const delta = curTokens - blHudLastTokens;
-            blHudLastTokens = curTokens;
-            if (Math.abs(delta) >= 1000) {
-              triggerBorderlandsTokenPopAndFloat(ctxEl, delta, kv.watermark);
-            }
-          }
-        } else {
-          if (blHudLastTokens !== null || blHudActiveFloatEl) {
-            clearBorderlandsHudEffects();
-          }
-          blHudLastConvKey = '';
-          blHudLastTokens = null;
-        }
-      }
-      if (bustEl) bustEl.innerText = String(kv.bustCount || 0);
-      if (wasteEl) {
-        wasteEl.innerText = `${Math.round((kv.wastedTokensTotal || 0) / 1000)}k tok`;
-        const wastedUsd = Number(kv.estimatedWastedUsd || 0);
-        wasteEl.title = wastedUsd > 0
-          ? t('wasteTipUsd', { usd: fmtUsd(wastedUsd), tok: (kv.wastedTokensTotal || 0).toLocaleString() })
-          : t('wasteTipTok', { tok: (kv.wastedTokensTotal || 0).toLocaleString() });
-      }
-
-      if (wmEl) {
-        const popoutCompact = isPopoutCompanionMode();
-        if (kv.watermark === 'critical') {
-          wmEl.className = 'meta-tag is-danger';
-          wmEl.innerText = popoutCompact ? t('popoutWmCritical') : t('wmCritical', { k: critK });
-        } else if (kv.watermark === 'warn') {
-          wmEl.className = 'meta-tag is-warn';
-          wmEl.innerText = popoutCompact ? t('popoutWmHigh') : t('wmHigh', { k: warnK });
-        } else {
-          wmEl.className = 'meta-tag is-ok';
-          wmEl.innerText = t('wmOk');
-        }
-        wmEl.title = t('wmTip', { win: winK, src: winSrcLabel, warn: warnK, crit: critK });
-      }
-
-      if (tempEl) {
-        const temp = String(kv.cacheTemperature || 'cold').toLowerCase();
-        if (temp === 'hot') {
-          tempEl.className = 'meta-tag is-ok';
-          tempEl.innerText = t('tempHot');
-        } else if (temp === 'warm') {
-          tempEl.className = 'meta-tag is-info';
-          tempEl.innerText = t('tempWarm');
-        } else {
-          tempEl.className = 'meta-tag';
-          tempEl.innerText = t('tempCold');
-        }
-      }
-
-      if (modelEl) {
-        if (kv.modelProfile?.id) {
-          modelEl.innerText = `${kv.modelProfile.id}`;
-          modelEl.title = t('modelTip', {
-            model: kv.currentModel || 'default',
-            win: winK,
-            src: winSrcLabel,
-            disc: Math.round((kv.cacheDiscountRate ?? 0.9) * 100),
-            mult: writeMult.toFixed(2)
-          });
-          modelEl.classList.remove('hidden');
-        } else {
-          modelEl.classList.add('hidden');
-        }
-      }
-
-      if (savingsEl) {
-        const pct = Number(kv.estimatedCostSavingsPct || 0);
-        const savedUsd = Number(kv.estimatedSavedUsd);
-        const hasUsd = Number.isFinite(savedUsd) && Math.abs(savedUsd) >= 0.005;
-        if (hasUsd) {
-          savingsEl.innerText = savedUsd >= 0
-            ? t('estSavedUsd', { pct: Math.round(pct), usd: fmtUsd(savedUsd) })
-            : t('estNegUsd', { pct: Math.round(pct), usd: fmtUsd(savedUsd) });
-        } else {
-          savingsEl.innerText = t('estSavedPct', { pct: Math.round(pct) });
-        }
-        savingsEl.className = pct < 0 ? 'meta-tag is-warn' : 'meta-tag is-ok';
-        const writeHint = kv.cacheCreationTokensTotal ? t('savingsWritesPart', { k: Math.round(kv.cacheCreationTokensTotal / 1000) }) : '';
-        savingsEl.title = t('savingsTip', {
-          cost: fmtUsd(kv.estimatedInputCostUsd || 0),
-          saved: fmtUsd(kv.estimatedSavedUsd || 0),
-          mult: writeMult.toFixed(2),
-          writes: writeHint
-        });
-        savingsEl.classList.remove('hidden');
-      }
-
-      const kvTurnActive = isCurrentConversationTurnActive(kv);
-      if (ttlEl) {
-        if (kvTurnActive) {
-          ttlEl.className = 'meta-tag is-info';
-          ttlEl.innerText = t('ttlActiveBadge');
-        } else if (kv.ttlStatus === 'expired') {
-          ttlEl.className = 'meta-tag is-danger';
-          ttlEl.innerText = t('ttlExpiredBadge', { idle: fmtSec(kv.idleSeconds) });
-        } else if (kv.ttlStatus === 'expiring') {
-          ttlEl.className = 'meta-tag is-warn';
-          ttlEl.innerText = t('ttlLeftBadge', { rem: fmtSec(kv.ttlRemainingSec) });
-        } else if (kv.ttlStatus === 'warm') {
-          ttlEl.className = 'meta-tag is-info';
-          ttlEl.innerText = t('ttlLeftBadge', { rem: fmtSec(kv.ttlRemainingSec) });
-        } else {
-          ttlEl.className = 'meta-tag';
-          ttlEl.innerText = t('ttlColdBadge');
-        }
-        const gapTip = kv.maxWarmHitGapSec ? t('ttlGapPart', { gap: fmtSec(kv.maxWarmHitGapSec) }) : '';
-        let calTip = '';
-        const cal = kv.ttlCalibration;
-        if (cal && (cal.warmSamples > 0 || cal.coldSamples > 0 || cal.origin === 'history' || cal.origin === 'session')) {
-          const boundParts = [];
-          if (cal.maxWarmGapSec) boundParts.push(`>=${fmtSec(cal.maxWarmGapSec)}`);
-          if (cal.minColdMissGapSec) boundParts.push(`<${fmtSec(cal.minColdMissGapSec)}`);
-          const boundsTxt = boundParts.length > 0 ? ` [${boundParts.join(', ')}]` : '';
-          calTip = t('ttlCalPart', {
-            origin: fmtSourceLabel(cal.origin || ttlSrc),
-            w: cal.warmSamples || 0,
-            c: cal.coldSamples || 0,
-            bounds: boundsTxt
-          });
-        }
-        ttlEl.title = t('ttlTip', { ttl: fmtSec(kv.cacheTtlSec), src: ttlSrcLabel, gap: gapTip, cal: calTip });
-      }
-
-      renderSynthesizedContextSummary();
-      renderFramelessCapsule();
-      updateHandoffButtonStyle(
-        kvTurnActive &&
-          (kv.compactAdvice === 'opportunistic_cold_compact' || kv.compactAdvice === 'high_reasoning_purify')
-          ? 'none'
-          : kv.compactAdvice
-      );
-      syncKvTtlState(kv);
-      const isMultiSessionKv = Number(kv.sessions) > 1;
-      renderContextComposition(
-        kv.contextComposition,
-        kv.subagentBreakdown,
-        isMultiSessionKv ? null : kv.currentContextTokens
-      );
-
-      const lw = kv.loopWatch;
-      const guidanceState = renderPanelGuidance(kv);
-      renderSafetyContextSynergyTip();
-      const showRepeatLoopRow = Boolean(
-        lw &&
-          (lw.status === 'warn' || lw.status === 'critical') &&
-          (lw.reason === 'repeat_loop' || lw.reason === 'repeat_and_oscillation') &&
-          lw.maxRepeatCount >= 3
-      );
-      if (lw && (lw.status === 'warn' || lw.status === 'critical')) {
-        const isCrit = lw.status === 'critical';
-        if (loopBadgeEl) {
-          loopBadgeEl.className = isCrit ? 'meta-tag is-danger' : 'meta-tag is-warn';
-          loopBadgeEl.innerText = lw.editFailOscillations >= 2
-            ? t('oscillationBadge', { n: lw.editFailOscillations })
-            : t('loopBadge', { n: lw.maxRepeatCount });
-          loopBadgeEl.classList.remove('hidden');
-        }
-        if (loopRowEl) {
-          if (showRepeatLoopRow || guidanceState?.kind === 'none') {
-            const parts = [];
-            if (lw.editFailOscillations >= 2) {
-              const fTxt = Array.isArray(lw.oscillatingFiles) && lw.oscillatingFiles.length > 0 ? ` (${lw.oscillatingFiles.join(', ')})` : '';
-              parts.push(t('oscillationPart', { n: lw.editFailOscillations, files: fTxt }));
-            }
-            const showRepeat = lw.reason === 'repeat_loop' || lw.reason === 'repeat_and_oscillation';
-            if (showRepeat && lw.maxRepeatCount >= 3) {
-              parts.push(t('repeatPart', { pct: Math.round((lw.repeatRate || 0) * 100), tool: lw.topRepeatedCall || 'tool', n: lw.maxRepeatCount }));
-            }
-            const statusLabel = isCrit ? t('loopStatusCritical') : t('loopStatusWarn');
-            loopRowEl.className = isCrit ? 'alert-strip is-danger' : 'alert-strip is-warn';
-            loopRowEl.innerText = t('convergenceWatch', { status: statusLabel, parts: parts.join(' + ') });
-            loopRowEl.classList.remove('hidden');
-          } else {
-            loopRowEl.classList.add('hidden');
-          }
-        }
-      } else {
-        if (loopBadgeEl) loopBadgeEl.classList.add('hidden');
-        if (loopRowEl) loopRowEl.classList.add('hidden');
-      }
-
-      const turns = Array.isArray(kv.recentTurns) ? kv.recentTurns : [];
-      if (turnsRowEl && turnsBarsEl) {
-        if (turns.length > 0) {
-          turnsRowEl.classList.remove('hidden');
-          if (turnsLabelEl) turnsLabelEl.innerText = t('recentTurnsLabel', { n: turns.length });
-          turnsBarsEl.innerHTML = turns.map((turnItem, turnIdx) => {
-            const isUnreportedTurn = turnItem.cacheReadReported === false || turnItem.hitRate === null;
-            const deltaStr = Number(turnItem.deltaTokens || 0) >= 0 ? `+${Math.round((turnItem.deltaTokens || 0) / 1000)}k` : `${Math.round((turnItem.deltaTokens || 0) / 1000)}k`;
-            if (isUnreportedTurn) {
-              const tip = escapeHtml(
-                t('turnBarUnreportedTip', {
-                  turn: turnItem.turn,
-                  ctx: Math.round((turnItem.ctxTokens || 0) / 1000),
-                  delta: deltaStr,
-                  tool: turnItem.triggerTool ? ` | ${turnItem.triggerTool}` : ''
-                })
-              );
-              return `<div class="turn-bar-col" title="${tip}"><div class="turn-bar is-unreported" style="height:28%"></div></div>`;
-            }
-            const pctVal = Math.max(0, Math.min(100, Math.round(Number(turnItem.hitRate || 0) * 100)));
-            const hPct = Math.max(10, pctVal);
-            const cls = turnItem.isBust
-              ? 'is-bust'
-              : pctVal >= 85
-                ? 'is-good'
-                : pctVal >= 50
-                  ? 'is-mid'
-                  : 'is-low';
-            const tip = escapeHtml(
-              t('turnBarTip', {
-                turn: turnItem.turn,
-                pct: pctVal,
-                ctx: Math.round((turnItem.ctxTokens || 0) / 1000),
-                delta: deltaStr,
-                tool: turnItem.triggerTool ? ` | ${turnItem.triggerTool}` : '',
-                bust: fmtTurnBustDetail(turnItem, turns, turnIdx, isMultiSessionKv)
-              })
-            );
-            return `<div class="turn-bar-col" title="${tip}"><div class="turn-bar ${cls}" style="height:${hPct}%"></div></div>`;
-          }).join('');
-        } else {
-          turnsRowEl.classList.add('hidden');
-        }
-      }
-
-      if (deltasRowEl) {
-        const deltas = Array.isArray(kv.topContextDeltas) ? kv.topContextDeltas : [];
-        if (deltas.length > 0) {
-          deltasRowEl.classList.remove('hidden');
-          deltasRowEl.innerHTML =
-            `<span class="muted-note">${escapeHtml(t('topGrowth'))}</span>` +
-            deltas.map((d) => {
-              const deltaNum = Number(d.deltaTokens || 0);
-              const kStr = `+${(deltaNum / 1000).toFixed(1)}k`;
-              const safeLbl = escapeHtml(d.label || d.tool || 'tool');
-              const turnNum = Number(d.turn || 0);
-              const rawCount = toFiniteNonNeg(d.toolCount);
-              const toolCount = rawCount !== null ? Math.round(rawCount) : 1;
-              let tipText = t('turnDeltaTip', { turn: turnNum, delta: deltaNum.toLocaleString() });
-              if (toolCount > 1) {
-                const pTools = Array.isArray(d.parallelTools) ? d.parallelTools : [];
-                const breakdown = pTools
-                  .slice(0, 6)
-                  .map((pt) => {
-                    const pLbl = String(pt?.label || pt?.tool || 'tool');
-                    const pShare = toFiniteNonNeg(pt?.sharePct);
-                    return pShare !== null ? `${pLbl} ~${Math.round(pShare)}%` : pLbl;
-                  })
-                  .join(', ');
-                tipText = breakdown
-                  ? t('turnDeltaParallelTip', {
-                      turn: turnNum,
-                      count: toolCount,
-                      delta: deltaNum.toLocaleString(),
-                      breakdown
-                    })
-                  : t('turnDeltaParallelFallbackTip', {
-                      turn: turnNum,
-                      count: toolCount,
-                      delta: deltaNum.toLocaleString()
-                    });
+  ) });
+}
+const Wt = [
+  { key: "thinking", label: "Thinking" },
+  { key: "file_reads", label: "Files" },
+  { key: "tool_results", label: "Tools" },
+  { key: "assistant", label: "Assistant" },
+  { key: "user", label: "User" },
+  { key: "tool_calls", label: "Calls" },
+  { key: "media", label: "Media" }
+];
+function sa({ state: t, store: n }) {
+  const { locale: e } = t, r = t.cacheDiag, s = r, l = t.island, u = t.stats?.stats, h = l?.contextTokens ?? 0, g = l?.windowTokens ?? r?.modelProfile?.windowTokens ?? 2e5, p = typeof l?.contextPct == "number" ? l.contextPct : g > 0 ? h / g * 100 : 0, y = Math.max(0, Math.min(100, Math.round(p))), S = Math.max(y, Math.min(100, Math.round(s?.estimatedGhostPct ?? y))), f = l?.watermark ?? r?.watermark ?? "ok", v = f === "critical", _ = f === "high", E = v ? "is-critical" : _ ? "is-warn" : "", c = Math.round(g * 0.7 / 1e3), x = Math.round(g * 0.9 / 1e3), T = v ? o(e, "wmCritical", { k: x }) : _ ? o(e, "wmHigh", { k: c }) : o(e, "wmOk"), O = l?.ttlMaxSec ?? r?.cacheTtlSec ?? 300, L = l?.ttlRemainingSec ?? r?.estimatedTtlSec ?? 0, N = !!l?.isBusy, P = L > O * 0.4 ? "hot" : L > 0 ? "warm" : "cold", q = O > 0 ? Math.max(0, Math.min(100, Math.round(L / O * 100))) : 0, H = s?.idleSec ?? 0, I = N ? o(e, "ttlActiveBadge") : L > 0 ? o(e, "ttlLeftBadge", { rem: ee(L) }) : H > 0 ? o(e, "ttlExpiredBadge", { idle: ee(H) }) : o(e, "ttlColdBadge"), k = N ? o(e, "ttlActiveBar") : L > 0 ? L < 60 ? o(e, "ttlExpiringBar", { rem: ee(L), total: ee(O) }) : o(e, "ttlWarmBar", { rem: ee(L), total: ee(O) }) : H > 0 ? o(e, "ttlExpiredBar", { total: ee(O), idle: ee(H) }) : `0s / ${ee(O)}`, w = u?.tokensKeptOut ?? 0, j = Math.round(u?.savingsPercent ?? 0), se = u?.keptOutBytes ?? 0, U = typeof s?.cacheHitRatePct == "number" ? `${Math.round(s.cacheHitRatePct)}%` : "--", fe = s?.bustCount ?? 0, te = s?.rePrefillWasteTokens ? ie(s.rePrefillWasteTokens) : "0", B = t.quota && "quota" in t.quota ? t.quota.quota : t.island?.quota, m = B?.gemini ?? B?.thirdParty ?? null, Y = typeof m?.fiveHour?.remainingPct == "number" ? Math.max(0, Math.min(100, Math.round(m.fiveHour.remainingPct))) : null, K = typeof m?.weekly?.remainingPct == "number" ? Math.max(0, Math.min(100, Math.round(m.weekly.remainingPct))) : null, we = m?.fiveHour?.resetAtMs ?? 0, ne = m?.weekly?.resetAtMs ?? 0, _e = Y !== null || K !== null, le = (M) => M === null ? "ok" : M <= 15 ? "critical" : M <= 35 ? "warn" : "ok", ae = t.popoutQuickBusyKind ? o(e, "popoutHandoffBusy") : t.popoutQuickCopyStatus === "error" ? o(e, "copyFailedBtn") : t.popoutQuickCopyStatus === "prompt" ? o(e, "handoffPromptCopiedBtn") : t.popoutQuickCopyStatus === "compact" ? o(e, "handoffCompactCopiedBtn") : t.popoutQuickCopyStatus === "brief" ? o(e, "copiedBtn") : !t.island?.activeConversationId && !t.lockedConversationId ? o(e, "popoutHandoffNoTarget") : "", Se = y > 0 ? o(e, "ctxSynthActive", {
+    pct: y,
+    tok: ie(w),
+    rate: `${j}%`
+  }) : o(e, "ctxSynthIdle", {
+    tok: ie(w),
+    rate: `${j}%`
+  }), G = t.resume?.sessionCheckpoint?.lastTest ?? t.resume?.sessionCheckpoint?.lastBuild ?? null, J = G && (!G.ok || G.outcome === "fail" || G.outcome === "timeout") ? G : null;
+  let me = "", ge = o(e, "guidanceNoCheck");
+  if (v)
+    me = "is-danger", ge = o(e, "guidanceCritical");
+  else if (G) {
+    const M = G.checkKey || G.ruleId || G.command || "check";
+    G.outcome === "pass" || G.ok ? (me = "is-ok", ge = o(e, "guidancePassNamed", { name: M })) : G.outcome === "timeout" ? (me = "is-warn", ge = o(e, "guidanceTimeout")) : (me = "is-danger", ge = o(e, "guidanceFailSingleCheck", {
+      name: M
+    }));
+  }
+  const ve = s?.recentTurns ?? [], Te = s?.compositionBreakdown ?? {}, Ce = Object.values(Te).reduce(
+    (M, z) => M + Number(z || 0),
+    0
+  ), Ze = P === "cold" ? o(e, "handoffWarmthCold") : P === "hot" || P === "warm" ? o(e, "handoffWarmthWarm") : o(e, "handoffWarmthDefault"), Q = t.handoffCopyStatus === "brief" ? o(e, "copiedBtn") : t.handoffCopyStatus === "error" ? o(e, "copyFailedBtn") : o(e, "copyBriefBtn"), Xe = t.handoffCopyStatus === "prompt" ? o(e, "handoffPromptCopiedBtn") : o(e, "copyPromptBtn"), Be = t.handoffCopyStatus === "compact" ? o(e, "handoffCompactCopiedBtn") : o(e, "copyCompactBtn");
+  return /* @__PURE__ */ a(
+    "section",
+    {
+      id: "kv-cache-card",
+      "data-band": "ctx",
+      class: `card ${E}`,
+      "aria-labelledby": "kv-card-heading",
+      children: [
+        /* @__PURE__ */ a("div", { class: "card-head", children: [
+          /* @__PURE__ */ a("div", { class: "card-title-group", children: /* @__PURE__ */ a("h2", { id: "kv-card-heading", class: "card-title", children: o(e, "kvCardTitle") }) }),
+          /* @__PURE__ */ a("div", { class: "card-actions", children: [
+            /* @__PURE__ */ a("label", { class: "badge", title: o(e, "kvGlobalKeepaliveTip"), "data-popout-hide": "true", children: [
+              /* @__PURE__ */ a("span", { children: o(e, "kvGlobalKeepaliveLabel") }),
+              /* @__PURE__ */ a(
+                "select",
+                {
+                  id: "kv-global-keepalive-select",
+                  class: "kv-handoff-select",
+                  value: String(t.globalKeepaliveMax),
+                  title: o(e, "kvGlobalKeepaliveMaxTip"),
+                  onChange: (M) => void n.setGlobalKeepalive(Number(M.target.value || 0)),
+                  children: [0, 1, 3, 5, 10, 20].map((M) => /* @__PURE__ */ a("option", { value: String(M), children: M === 0 ? o(e, "stateOff") : `${M}×` }, M))
+                }
+              )
+            ] }),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "kv-ttl-notify-btn",
+                type: "button",
+                class: `toggle-chip ${t.ttlNotifyEnabled ? "is-on" : ""}`,
+                "aria-pressed": t.ttlNotifyEnabled,
+                title: o(e, "kvTtlNotifyTip"),
+                onClick: () => void n.toggleTtlNotify(),
+                "data-popout-hide": "true",
+                children: [
+                  o(e, "kvTtlNotifyLabel"),
+                  ":",
+                  " ",
+                  o(e, t.ttlNotifyEnabled ? "stateOn" : "stateOff")
+                ]
               }
-              return `<span class="delta-chip" title="${escapeHtml(tipText)}"><strong>${kStr}</strong> ${safeLbl}</span>`;
-            }).join('');
-        } else {
-          deltasRowEl.classList.add('hidden');
-        }
-      }
-
-      if (causesEl) {
-        const c = kv.bustsByCause || {};
-        const dupCnt = Number(kv.duplicateReadCount) || 0;
-        const driftCnt = Number(c.prefix_drift) || 0;
-        const db = kv.driftBreakdown;
-        let driftSpanHtml = `<span>${escapeHtml(t('bustDrift'))} <strong>${driftCnt}</strong></span>`;
-        if (hasValidDriftBreakdown(db, driftCnt)) {
-          const detailText = t('bustDriftBreakdown', {
-            zero: Number(db.zeroRead),
-            partial: Number(db.partialRead),
-            unreported: Number(db.unreportedRead)
-          });
-          const driftTip = escapeHtml(t('bustDriftTip', { detail: detailText }));
-          const inlineDetail = driftCnt > 0 ? `<span class="muted-note">${escapeHtml(t('bustDriftInline', { detail: detailText }))}</span>` : '';
-          driftSpanHtml = `<span title="${driftTip}">${escapeHtml(t('bustDrift'))} <strong>${driftCnt}</strong>${inlineDetail}</span>`;
-        }
-        const turnNumByStep = new Map();
-        if (!isMultiSessionKv) {
-          for (const item of turns) {
-            if (item && isNonNegFiniteCount(item.stepIndex) && isNonNegFiniteCount(item.turn)) {
-              if (turnNumByStep.has(item.stepIndex)) {
-                turnNumByStep.set(item.stepIndex, null);
-              } else {
-                turnNumByStep.set(item.stepIndex, item.turn);
+            ),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "kv-handoff-btn",
+                type: "button",
+                class: "btn btn-sm",
+                "aria-expanded": t.handoffOpen,
+                title: o(e, "handoffTipDefault"),
+                onClick: () => void n.toggleHandoffDrawer(),
+                children: [
+                  /* @__PURE__ */ a(aa, {}),
+                  /* @__PURE__ */ a("span", { children: o(e, "handoffBrief") })
+                ]
               }
-            }
-          }
-        }
-        const fmtStepOrTurn = (stepVal) => {
-          const mapped = turnNumByStep.get(stepVal);
-          if (isNonNegFiniteCount(mapped)) return t('turnRefNum', { turn: mapped });
-          return t('stepRefNum', { step: stepVal });
-        };
-        const priorKeyOf = (b) =>
-          `${b.at ?? ''}|${isNonNegFiniteCount(b.stepIndex) ? b.stepIndex : '?'}|${b.priorContextMatch.referenceStepIndex}|${b.priorContextMatch.recoveryStepIndex}`;
-        const bustPriors = Array.isArray(kv.recentBusts)
-          ? kv.recentBusts.filter((b) => b && hasValidPriorContextMatch(b.priorContextMatch))
-          : [];
-        const bustPriorCounts = new Map();
-        for (const b of bustPriors) {
-          const k = priorKeyOf(b);
-          bustPriorCounts.set(k, (bustPriorCounts.get(k) || 0) + 1);
-        }
-        const extraTurnPriors = [];
-        for (const item of turns) {
-          if (!item || !hasValidPriorContextMatch(item.priorContextMatch)) continue;
-          const k = priorKeyOf(item);
-          const rem = bustPriorCounts.get(k) || 0;
-          if (rem > 0) {
-            bustPriorCounts.set(k, rem - 1);
-          } else {
-            extraTurnPriors.push(item);
-          }
-        }
-        const priorMatches = [...extraTurnPriors, ...bustPriors];
-        const priorChipHtml =
-          priorMatches.length > 0
-            ? `<span title="${escapeHtml(
-                priorMatches
-                  .map((b) =>
-                    t('priorContextMatchTipItem', {
-                      bust: isNonNegFiniteCount(b.stepIndex) ? fmtStepOrTurn(b.stepIndex) : t('stepRefNum', { step: '?' }),
-                      ref: fmtStepOrTurn(b.priorContextMatch.referenceStepIndex),
-                      rec: fmtStepOrTurn(b.priorContextMatch.recoveryStepIndex)
-                    })
+            )
+          ] })
+        ] }),
+        /* @__PURE__ */ a("div", { class: `kv-spotlight ${E}`, children: [
+          /* @__PURE__ */ a("div", { class: "kv-spotlight-top", children: [
+            /* @__PURE__ */ a("div", { class: "kv-spotlight-metric", children: [
+              /* @__PURE__ */ a("span", { class: "kv-spotlight-label", children: o(e, "kpiContext") }),
+              /* @__PURE__ */ a("span", { id: "kv-ctx-tokens", class: "kv-hero-tokens tabular", children: [
+                ie(h),
+                " / ",
+                ie(g)
+              ] }),
+              /* @__PURE__ */ a("span", { id: "kv-ctx-pct", class: "kv-ctx-pct tabular", children: [
+                y,
+                "%"
+              ] })
+            ] }),
+            /* @__PURE__ */ a("div", { class: "kv-badges-row", children: [
+              /* @__PURE__ */ a(
+                "span",
+                {
+                  id: "kv-watermark-badge",
+                  class: `badge ${v ? "is-danger" : _ ? "is-warn" : "is-ok"}`,
+                  children: T
+                }
+              ),
+              s?.model && /* @__PURE__ */ a("span", { id: "kv-model-badge", class: "badge", children: s.model }),
+              /* @__PURE__ */ a(
+                "span",
+                {
+                  id: "kv-temp-badge",
+                  class: `badge ${P === "hot" ? "is-ok" : P === "warm" ? "is-warn" : ""}`,
+                  children: o(
+                    e,
+                    P === "hot" ? "tempHot" : P === "warm" ? "tempWarm" : "tempCold"
                   )
-                  .join(t('turnBustDetailSep'))
-              )}">${escapeHtml(t('priorContextMatchChip'))} <strong>${priorMatches.length}</strong></span>`
-            : '';
-        const unreportedChipHtml =
-          unreportedTurns > 0
-            ? `<span class="muted-note" title="${escapeHtml(t('bustUnreportedTip', { n: unreportedTurns, tok: unreportedTok.toLocaleString() }))}">${escapeHtml(t('bustUnreportedChip'))} <strong>${unreportedTurns}</strong></span>`
-            : '';
-        causesEl.innerHTML = [
-          `<span class="muted-note">${escapeHtml(t('bustsLabel'))}</span>`,
-          `<span>${escapeHtml(t('bustTtl'))} <strong>${Number(c.ttl_idle_expiry) || 0}</strong></span>`,
-          `<span>${escapeHtml(t('bustCompact'))} <strong>${Number(c.compaction_or_truncation) || 0}</strong></span>`,
-          `<span>${escapeHtml(t('bustModel'))} <strong>${Number(c.model_switch) || 0}</strong></span>`,
-          `<span>${escapeHtml(t('bustSysMsg'))} <strong>${Number(c.system_injection) || 0}</strong></span>`,
-          `<span>${escapeHtml(t('bustMedia'))} <strong>${Number(c.multimodal_media) || 0}</strong></span>`,
-          driftSpanHtml,
-          priorChipHtml,
-          unreportedChipHtml,
-          dupCnt > 0 ? `<span class="val-warn">${escapeHtml(t('bustDupReads'))} <strong>${dupCnt}</strong></span>` : '',
-          kv.cacheCreationTokensTotal ? `<span title="${escapeHtml(t('bustWritesTip', { mult: writeMult.toFixed(2) }))}">${escapeHtml(t('bustWrites'))} <strong>${Math.round(kv.cacheCreationTokensTotal / 1000)}k</strong></span>` : '',
-          kv.thinkingTokensTotal ? `<span title="${escapeHtml(t('bustThinkTip'))}">${escapeHtml(t('bustThink'))} <strong>${Math.round(kv.thinkingTokensTotal / 1000)}k</strong></span>` : ''
-        ].filter(Boolean).join('');
-      }
-      const shortGapRowEl = document.getElementById('kv-short-gap-row');
-      if (shortGapRowEl) {
-        const sg = kv.shortGapColdSummary && typeof kv.shortGapColdSummary === 'object' ? kv.shortGapColdSummary : null;
-        const sgCountRaw = sg ? Number(sg.count) : 0;
-        const sgCount = Number.isFinite(sgCountRaw) && sgCountRaw > 0 ? Math.floor(sgCountRaw) : 0;
-        if (sgCount > 0) {
-          const sgMinRaw = Number(sg.minGapSec);
-          const sgMin = Number.isFinite(sgMinRaw) && sgMinRaw >= 0 ? Math.round(sgMinRaw) : 0;
-          const sgKey = sg.attribution === 'server_cliff_likely' ? 'shortGapColdCliff' : 'shortGapColdUnknown';
-          shortGapRowEl.innerHTML = `<span>${escapeHtml(t(sgKey, { count: sgCount, minGap: sgMin }))}</span>`;
-          shortGapRowEl.classList.remove('hidden');
-        } else {
-          shortGapRowEl.classList.add('hidden');
-          shortGapRowEl.innerHTML = '';
-        }
-      }
-      if (handoffDrawerOpen) {
-        renderHandoffWarmthHint();
-      }
-    }
-
-    function stopWdLiveTimer() {
-      if (wdLiveTimer !== null) {
-        clearInterval(wdLiveTimer);
-        wdLiveTimer = null;
-      }
-    }
-
-    function renderWatchdogLocalTick() {
-      const timerRow = document.getElementById('wd-timer-row');
-      const timerText = document.getElementById('wd-timer-text');
-      const barTrack = document.getElementById('wd-bar-track');
-      const barFill = document.getElementById('wd-bar-fill');
-      const sevBadge = document.getElementById('wd-severity-badge');
-
-      if (!wdLiveState || !wdLiveState.stalledSec || wdLiveState.phase === 'IDLE') {
-        if (timerRow) timerRow.classList.add('hidden');
-        stopWdLiveTimer();
-        return;
-      }
-
-      const nowClientMs = Date.now();
-      if (Number.isFinite(wdLiveState.lastTickClientMs)) {
-        const tickDeltaMs = nowClientMs - wdLiveState.lastTickClientMs;
-        if (tickDeltaMs > 15000 || tickDeltaMs < -5000) {
-          // Guard client tab against OS sleep/resume wall-clock jumps until Sidecar poll reconciles
-          wdLiveState.sleepJumpOffsetMs = (wdLiveState.sleepJumpOffsetMs || 0) + (tickDeltaMs - 1000);
-        }
-      }
-      wdLiveState.lastTickClientMs = nowClientMs;
-      const elapsedLocalSec = Math.max(
-        0,
-        Math.round((nowClientMs - wdLiveState.syncedAtClientMs - (wdLiveState.sleepJumpOffsetMs || 0)) / 1000)
-      );
-      const silentSec = Math.max(0, (wdLiveState.baseSilentSec || 0) + elapsedLocalSec);
-      const suspectSec = wdLiveState.suspectSec || Math.max(5, Math.round(wdLiveState.stalledSec * 0.6));
-      const stalledSec = wdLiveState.stalledSec;
-      const pct = Math.max(0, Math.min(100, (silentSec / stalledSec) * 100));
-
-      let liveSev = wdLiveState.severity || 'active';
-      if (liveSev !== 'snoozed') {
-        if (silentSec >= stalledSec) liveSev = 'stalled';
-        else if (silentSec >= suspectSec) liveSev = 'suspect';
-        else liveSev = 'active';
-      }
-
-      if (timerRow) timerRow.classList.remove('hidden');
-      if (timerText) {
-        timerText.textContent = t('wdTimerFmt', {
-          silent: fmtSec(silentSec),
-          thresh: fmtSec(stalledSec),
-          warn: fmtSec(suspectSec)
-        });
-        timerText.className = liveSev === 'stalled' ? 'ttl-text-danger' : liveSev === 'suspect' ? 'ttl-text-warn' : 'ttl-text-ok';
-      }
-      if (barFill) {
-        barFill.style.width = `${pct.toFixed(1)}%`;
-        barFill.className = liveSev === 'stalled' ? 'ttl-fill is-expired' : liveSev === 'suspect' ? 'ttl-fill is-expiring' : 'ttl-fill';
-      }
-      if (barTrack) {
-        barTrack.className = liveSev === 'stalled' ? 'ttl-track is-expired' : liveSev === 'suspect' ? 'ttl-track is-expiring' : 'ttl-track';
-      }
-      if (sevBadge && wdLiveState.enabled) {
-        if (liveSev === 'stalled') {
-          sevBadge.className = 'meta-tag is-danger';
-          sevBadge.textContent = t('wdSevStalled');
-        } else if (liveSev === 'suspect') {
-          sevBadge.className = 'meta-tag is-warn';
-          sevBadge.textContent = t('wdSevSuspect');
-        } else if (liveSev === 'snoozed') {
-          sevBadge.className = 'meta-tag is-info';
-          sevBadge.textContent = t('wdSevSnoozed');
-        } else {
-          sevBadge.className = 'meta-tag is-ok';
-          sevBadge.textContent = t('wdSevActive');
-        }
-      }
-    }
-
-    const WD_BUCKET_I18N_KEYS = {
-      llm_low_ctx: 'wdBucketLlmLow',
-      llm_high_ctx: 'wdBucketLlmHigh',
-      llm_compact: 'wdBucketLlmCompact',
-      llm_multimodal_high_ctx: 'wdBucketLlmMedia',
-      llm_reasoning: 'wdBucketLlmReasoning',
-      llm_ultra_high_ctx: 'wdBucketLlmUltraHigh',
-      llm_reasoning_compound: 'wdBucketLlmCompound',
-      subagent_llm: 'wdBucketSubagentLlm',
-      tool_sync_cmd: 'wdBucketToolCmd',
-      tool_mcp_long: 'wdBucketToolMcpLong',
-      tool_mcp_fast: 'wdBucketToolMcpFast',
-      tool_read: 'wdBucketToolRead',
-      tool_host: 'wdBucketToolHost',
-      subagent_bg: 'wdBucketBg'
-    };
-
-    function formatWdBucketLabel(bucket, fallback) {
-      const key = bucket && WD_BUCKET_I18N_KEYS[bucket];
-      if (key) return t(key);
-      return fallback || bucket || '';
-    }
-
-    function formatWdPhaseLabel(phase) {
-      if (phase === 'LLM_INFLIGHT') return t('wdPhaseLlm');
-      if (phase === 'TOOL_RUNNING') return t('wdPhaseTool');
-      if (phase === 'SUBAGENT_BG') return t('wdPhaseBg');
-      return t('wdPhaseIdle');
-    }
-
-    function renderSessionSwitcher(wd = cachedWatchdog) {
-      renderAutoFollowChip(wd);
-      const sessionSwitcher = document.getElementById('wd-session-switcher');
-      if (!sessionSwitcher) return;
-      const MAX_SWITCHER_ENTRIES = 8;
-      const confirmedId = getConfirmedConversationId(wd);
-      const wdEnabled = Boolean(wd && wd.enabled !== false);
-      const curId = confirmedId || getActiveConversationId() || (wdEnabled ? wd.current?.conversationId : '') || '';
-      const leaseList = [];
-      const leaseMap = new Map();
-
-      if (wdEnabled && Array.isArray(wd.sessions)) {
-        for (const s of wd.sessions) {
-          if (!s || s.isSubagent || !isValidSwitcherConvId(s.conversationId)) continue;
-          const cid = s.conversationId.trim();
-          if (leaseMap.has(cid)) continue;
-          const normalized = { ...s, conversationId: cid };
-          leaseMap.set(cid, normalized);
-          leaseList.push(normalized);
-        }
-      }
-
-      const entries = [];
-      const seen = new Set();
-      const priorityIds = [selectedConvOverride, confirmedId, !window.sidecar ? inferredFallbackConvId : ''];
-      for (const cand of priorityIds) {
-        if (entries.length >= MAX_SWITCHER_ENTRIES) break;
-        if (!isValidSwitcherConvId(cand)) continue;
-        const cid = cand.trim();
-        if (seen.has(cid) || isDisqualifiedSession(cid, wd)) continue;
-        seen.add(cid);
-        if (leaseMap.has(cid)) {
-          entries.push(leaseMap.get(cid));
-          continue;
-        }
-        const kvMatches = Boolean(
-          cachedKv &&
-            (cachedKv.resolvedConversationId === cid || cachedKv.ttlKeepalive?.conversationId === cid)
-        );
-        entries.push({
-          conversationId: cid,
-          workspaceLabel: '',
-          convTitle: knownHostFocusTitles.get(cid) || '',
-          cwd: '',
-          phase: 'IDLE',
-          severity: 'idle',
-          contextTokens: kvMatches ? Number(cachedKv.currentContextTokens || 0) : 0,
-          watermark: kvMatches ? (cachedKv.watermark || '') : '',
-          isSubagent: false
-        });
-      }
-
-      for (const s of leaseList) {
-        if (entries.length >= MAX_SWITCHER_ENTRIES) break;
-        if (seen.has(s.conversationId)) continue;
-        seen.add(s.conversationId);
-        entries.push(s);
-      }
-
-      const needsConfirmEntry = entries.length >= 1 && (!isCurrentConversationConfirmed() || Boolean(selectedConvOverride));
-      const shouldShowSwitcher =
-        entries.length >= 2 ||
-        needsConfirmEntry ||
-        entries.some((s) => String(s.conversationId) !== curId);
-
-      if (shouldShowSwitcher) {
-        sessionSwitcher.classList.remove('hidden');
-        sessionSwitcher.innerHTML =
-          `<span class="wd-session-label">${escapeHtml(t('wdSessionsPrefix'))}</span>` +
-          entries
-            .slice(0, MAX_SWITCHER_ENTRIES)
-            .map((s) => {
-              const rawId = String(s.conversationId || '');
-              const safeId = escapeHtml(rawId);
-              const safeCwd = escapeHtml(s.cwd || '');
-              const safeWsLabel = escapeHtml(s.workspaceLabel || '');
-              const isCurrent = Boolean(confirmedId && rawId === confirmedId);
-              const labelText = [s.workspaceLabel, s.convTitle]
-                .map((v) => (typeof v === 'string' ? v.trim() : ''))
-                .filter(Boolean)
-                .join(' · ') || rawId.slice(0, 8);
-              const ctxK = Number(s.contextTokens) >= 1000 ? ` · ${Math.round(Number(s.contextTokens) / 1000)}k` : '';
-              let toneCls = '';
-              if (s.severity === 'stalled' || s.watermark === 'critical') toneCls = ' is-danger';
-              else if (s.severity === 'suspect' || s.watermark === 'warn') toneCls = ' is-warn';
-              else if (s.phase && s.phase !== 'IDLE') toneCls = ' is-info';
-              const curCls = isCurrent ? ' is-current' : '';
-              const tipText = escapeHtml(
-                isCurrent ? t('wdCurrentSessionTip', { id: rawId }) : t('wdJumpTip', { id: rawId })
-              );
-              const curAttr = isCurrent ? ' aria-current="true"' : '';
-              return `<button type="button" class="wd-session-pill${toneCls}${curCls}" data-jump-conv="${safeId}" data-jump-cwd="${safeCwd}" data-jump-ws="${safeWsLabel}" title="${tipText}"${curAttr}><span class="wd-session-pill-text">${escapeHtml(labelText)}${escapeHtml(ctxK)}</span></button>`;
-            })
-            .join('');
-      } else {
-        sessionSwitcher.classList.add('hidden');
-        sessionSwitcher.innerHTML = '';
-      }
-    }
-
-    function renderWatchdogCard(wd, { preserveEpoch = false, expectedEpoch = null } = {}) {
-      if (!wd) return;
-      let hostSwitched = false;
-      if (!preserveEpoch) {
-        const prevEpoch = hostSwitchEpoch;
-        syncNativeHostConversation({ reloadIfOpen: false });
-        hostSwitched = hostSwitchEpoch !== prevEpoch;
-        const stampedEpoch = Number.isFinite(expectedEpoch)
-          ? expectedEpoch
-          : Number.isFinite(wd._hostEpoch)
-            ? wd._hostEpoch
-            : null;
-        if (stampedEpoch !== null && stampedEpoch !== hostSwitchEpoch) {
-          updateWatchdogIncidentButtons();
-          if (hostSwitched && handoffDrawerOpen) {
-            clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: true });
-          }
-          return;
-        }
-        const storedWd = { ...wd };
-        Object.defineProperty(storedWd, '_hostEpoch', {
-          value: hostSwitchEpoch,
-          writable: true,
-          configurable: true,
-          enumerable: false
-        });
-        cachedWatchdog = storedWd;
-        ++watchdogRenderSeq;
-      }
-      if (!preserveEpoch && wd.handoffGreeting) {
-        syncHandoffGreetingFromPayload(wd.handoffGreeting);
-      }
-      if (!preserveEpoch && wd.uiAppearance) {
-        syncUiAppearanceFromPayload(wd.uiAppearance);
-      }
-      const sevBadge = document.getElementById('wd-severity-badge');
-      const statusHint = document.getElementById('wd-status-hint');
-      const phaseBadge = document.getElementById('wd-phase-badge');
-      const bucketBadge = document.getElementById('wd-bucket-badge');
-      const toolBadge = document.getElementById('wd-tool-badge');
-      const metaExtra = document.getElementById('wd-meta-extra');
-      const timerRow = document.getElementById('wd-timer-row');
-      const rescueBox = document.getElementById('wd-rescue-box');
-      const causeTitle = document.getElementById('wd-cause-title');
-      const tipsList = document.getElementById('wd-tips-list');
-      const otherAlerts = document.getElementById('wd-other-alerts');
-
-      const runPostJumpWorkspaceReconcile = () => {
-        if (
-          preserveEpoch ||
-          !window.sidecar ||
-          !Array.isArray(cachedHostWorkspacePaths) ||
-          cachedHostWorkspacePaths.length === 0 ||
-          (!pendingWorkspaceReconcile && selectedConvOverride)
-        ) {
-          return false;
-        }
-        return reconcileActiveConversationWithWorkspace(cachedHostWorkspacePaths, {
-          triggerRefresh: true,
-          wd,
-          workspaceChanged: pendingWorkspaceReconcile,
-          fromFreshWatchdog: true
-        });
-      };
-      if (wd.pendingJump && !preserveEpoch) {
-        const myEpochAtJump = hostSwitchEpoch;
-        const renderedWd = cachedWatchdog;
-        Promise.resolve(consumePendingJumpIfEligible(wd)).then(() => {
-          if (cachedWatchdog !== renderedWd || hostSwitchEpoch !== myEpochAtJump) return;
-          runPostJumpWorkspaceReconcile();
-        });
-      } else {
-        consumePendingJumpIfEligible(wd);
-        if (runPostJumpWorkspaceReconcile()) {
-          return;
-        }
-      }
-      if (!preserveEpoch && maybeAdvanceStandaloneFallbackConversation(wd)) {
-        return;
-      }
-
-      updateFeaturePill('wd-enable-btn', t('wdEnableLabel'), wd.enabled !== false);
-      updateFeaturePill('wd-notify-btn', t('wdNotifyLabel'), wd.desktopNotifyEnabled === true);
-      if (wd.remoteNotify && typeof wd.remoteNotify === 'object') {
-        renderRemoteNotifyPanel(wd.remoteNotify);
-      }
-      if (wd.ttlDesktopNotifyEnabled !== undefined) {
-        updateFeaturePill('kv-ttl-notify-btn', t('kvTtlNotifyLabel'), wd.ttlDesktopNotifyEnabled === true);
-      }
-      if (
-        wd.globalTtlKeepaliveMaxCount !== undefined ||
-        wd.ttlKeepalive?.globalMaxCount !== undefined ||
-        wd.globalTtlKeepaliveMinContextPct !== undefined ||
-        wd.ttlKeepalive?.minContextPct !== undefined ||
-        wd.globalTtlKeepaliveIntervalSec !== undefined ||
-        wd.ttlKeepalive?.globalIntervalSec !== undefined
-      ) {
-        syncGlobalKeepaliveFromPayload(
-          wd.globalTtlKeepaliveMaxCount ?? wd.ttlKeepalive?.globalMaxCount,
-          wd.fallbackTtlKeepaliveMaxCount ?? wd.ttlKeepalive?.fallbackMaxCount,
-          wd.globalTtlKeepaliveMinContextPct ?? wd.ttlKeepalive?.minContextPct,
-          wd.globalTtlKeepaliveIntervalSec ?? wd.ttlKeepalive?.globalIntervalSec
-        );
-      }
-      if (wd.ttlKeepalive) {
-        if (shouldAcceptKeepalivePayload(wd.ttlKeepalive)) {
-          if (cachedKv) {
-            cachedKv.ttlKeepalive = wd.ttlKeepalive;
-          }
-          if (
-            wd.ttlKeepalive.hasLease === true &&
-            wd.ttlKeepalive.leasePhase === 'IDLE' &&
-            wd.ttlKeepalive.leaseSubphase === 'stopped' &&
-            Number.isFinite(Number(wd.ttlKeepalive.cacheOriginTs)) &&
-            Number(wd.ttlKeepalive.cacheOriginTs) > 0 &&
-            Number.isFinite(Number(wd.ttlKeepalive.effectiveTtlSec)) &&
-            Number(wd.ttlKeepalive.effectiveTtlSec) > 0
-          ) {
-            if (kvTtlState) {
-              kvTtlState.lastPlannerMs = Math.floor(Number(wd.ttlKeepalive.cacheOriginTs));
-              kvTtlState.cacheTtlSec = Math.floor(Number(wd.ttlKeepalive.effectiveTtlSec));
-              if (Number.isFinite(Number(wd.serverNowMs)) && Number(wd.serverNowMs) > 0) {
-                kvTtlState.clockOffsetMs = Number(wd.serverNowMs) - Date.now();
+                }
+              ),
+              /* @__PURE__ */ a("span", { id: "kv-ttl-badge", class: "badge tabular", children: I })
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "kv-dual-track", role: "progressbar", "aria-valuenow": y, "aria-valuemin": 0, "aria-valuemax": 100, children: [
+            /* @__PURE__ */ a("div", { class: "kv-track-ghost", style: { width: `${S}%` } }),
+            /* @__PURE__ */ a(
+              "div",
+              {
+                class: `kv-track-fill ${E}`,
+                style: { width: `${y}%` }
               }
-            } else if (cachedKv) {
-              syncKvTtlState(cachedKv);
+            )
+          ] }),
+          /* @__PURE__ */ a("div", { class: "kv-synth-note", children: Se })
+        ] }),
+        /* @__PURE__ */ a("div", { id: "kv-guidance-bar", class: `kv-guidance-bar ${me}`, "data-popout-hide": "true", children: [
+          /* @__PURE__ */ a("span", { children: ge }),
+          /* @__PURE__ */ a("div", { class: "card-actions", children: [
+            J && /* @__PURE__ */ a(
+              "button",
+              {
+                id: "kv-guidance-error-btn",
+                type: "button",
+                class: "btn btn-sm",
+                onClick: () => n.setErrorViewerOpen(!t.errorViewerOpen),
+                children: o(e, t.errorViewerOpen ? "guidanceHideErrorBtn" : "guidanceViewErrorBtn")
+              }
+            ),
+            v && /* @__PURE__ */ a(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm btn-warn",
+                onClick: () => void n.toggleHandoffDrawer(),
+                children: o(e, "guidanceCopyHandoffBtn")
+              }
+            )
+          ] })
+        ] }),
+        t.errorViewerOpen && J && /* @__PURE__ */ a("div", { id: "kv-error-viewer", class: "kv-error-viewer", children: [
+          /* @__PURE__ */ a("div", { class: "kv-handoff-header", children: [
+            /* @__PURE__ */ a("div", { class: "kv-badges-row", children: [
+              /* @__PURE__ */ a("span", { class: "badge is-danger", children: o(e, "errorBadgeLatest") }),
+              (J.checkKey || J.command) && /* @__PURE__ */ a("span", { class: "badge", children: J.checkKey || J.command }),
+              typeof J.exitCode == "number" && /* @__PURE__ */ a("span", { class: "badge tabular", children: o(e, "errorMetaExit", { code: J.exitCode }) })
+            ] }),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "kv-error-close-btn",
+                type: "button",
+                class: "btn btn-sm btn-ghost",
+                title: o(e, "errorViewerCloseTip"),
+                onClick: () => n.setErrorViewerOpen(!1),
+                children: /* @__PURE__ */ a(Gt, {})
+              }
+            )
+          ] }),
+          /* @__PURE__ */ a("pre", { class: "kv-error-excerpt", children: J.failureExcerpt?.trim() || J.summary?.trim() || (typeof J.exitCode == "number" ? o(e, "errorViewerNoExcerpt", { code: J.exitCode }) : o(e, "errorViewerNoExcerptNoCode")) })
+        ] }),
+        /* @__PURE__ */ a(
+          "div",
+          {
+            id: "kv-handoff-drawer",
+            class: `kv-handoff-drawer ${t.handoffOpen ? "" : "hidden"}`,
+            children: [
+              /* @__PURE__ */ a("div", { class: "kv-handoff-header", children: [
+                /* @__PURE__ */ a("div", { class: "kv-badges-row", children: [
+                  /* @__PURE__ */ a("strong", { children: o(e, "handoffBrief") }),
+                  t.handoffBrief?.truncated && /* @__PURE__ */ a("span", { class: "badge is-warn", children: o(e, "handoffTruncated") })
+                ] }),
+                /* @__PURE__ */ a("div", { class: "card-actions", children: [
+                  /* @__PURE__ */ a(
+                    "button",
+                    {
+                      id: "kv-handoff-refresh-btn",
+                      type: "button",
+                      class: "btn btn-sm",
+                      disabled: t.handoffLoading,
+                      title: o(e, "handoffRefreshTip"),
+                      onClick: () => void n.loadHandoffBrief(),
+                      children: [
+                        /* @__PURE__ */ a(kt, {}),
+                        /* @__PURE__ */ a("span", { children: o(e, "refreshBtn") })
+                      ]
+                    }
+                  ),
+                  /* @__PURE__ */ a(
+                    "button",
+                    {
+                      id: "kv-handoff-close-btn",
+                      type: "button",
+                      class: "btn btn-sm btn-ghost",
+                      title: o(e, "handoffCloseTip"),
+                      onClick: () => n.closeHandoffDrawer(),
+                      children: /* @__PURE__ */ a(Gt, {})
+                    }
+                  )
+                ] })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "kv-handoff-warmth", children: Ze }),
+              /* @__PURE__ */ a("div", { class: "kv-handoff-controls", children: [
+                /* @__PURE__ */ a("label", { for: "kv-handoff-greeting", children: o(e, "handoffGreetingLabel") }),
+                /* @__PURE__ */ a(
+                  "select",
+                  {
+                    id: "kv-handoff-greeting",
+                    class: "kv-handoff-select",
+                    value: t.handoffGreeting.mode,
+                    title: o(e, "handoffGreetingTip"),
+                    onChange: (M) => n.setHandoffGreetingMode(
+                      M.target.value
+                    ),
+                    children: [
+                      /* @__PURE__ */ a("option", { value: "baby", children: o(e, "handoffGreetingBaby") }),
+                      /* @__PURE__ */ a("option", { value: "partner", children: o(e, "handoffGreetingPartner") }),
+                      /* @__PURE__ */ a("option", { value: "wingman", children: o(e, "handoffGreetingWingman") }),
+                      /* @__PURE__ */ a("option", { value: "none", children: o(e, "handoffGreetingNone") }),
+                      /* @__PURE__ */ a("option", { value: "custom", children: o(e, "handoffGreetingCustom") })
+                    ]
+                  }
+                ),
+                t.handoffGreeting.mode === "custom" && /* @__PURE__ */ a(
+                  "input",
+                  {
+                    id: "kv-handoff-greeting-custom",
+                    type: "text",
+                    class: "kv-handoff-input",
+                    maxLength: 24,
+                    placeholder: o(e, "handoffGreetingCustomPlaceholder"),
+                    title: o(e, "handoffGreetingCustomTip"),
+                    value: t.handoffGreeting.custom,
+                    onInput: (M) => n.setHandoffGreetingCustom(M.target.value)
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "kv-handoff-copy-btn",
+                    type: "button",
+                    class: "btn btn-sm btn-primary",
+                    disabled: !t.handoffBrief?.markdown,
+                    title: o(e, "handoffCopyTip"),
+                    onClick: () => void n.copyHandoffBrief(),
+                    children: Q
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "kv-handoff-copy-prompt-btn",
+                    type: "button",
+                    class: "btn btn-sm",
+                    disabled: !t.handoffBrief,
+                    title: o(e, "handoffPromptTip"),
+                    onClick: () => void n.copyHandoffPrompt(),
+                    children: Xe
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "kv-handoff-copy-compact-btn",
+                    type: "button",
+                    class: "btn btn-sm",
+                    disabled: !t.handoffBrief,
+                    title: o(e, "handoffCompactTip"),
+                    onClick: () => void n.copyCompactCommand(),
+                    children: Be
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ a("pre", { id: "kv-handoff-preview", class: "kv-handoff-preview", children: t.handoffLoading ? o(e, "handoffGeneratingBody") : t.handoffError ? o(e, "handoffFailBody", { msg: t.handoffError }) : t.handoffBrief?.markdown || o(e, "handoffPlaceholder") })
+            ]
+          }
+        ),
+        /* @__PURE__ */ a("div", { id: "kv-ttl-bar", class: "kv-ttl-box", children: [
+          /* @__PURE__ */ a("div", { class: "kv-ttl-head", children: [
+            /* @__PURE__ */ a("span", { children: [
+              /* @__PURE__ */ a("strong", { children: o(e, "ttlBarLabel") }),
+              " · ",
+              /* @__PURE__ */ a("span", { class: "tabular", children: k })
+            ] }),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "kv-warm-now-btn",
+                type: "button",
+                class: "btn btn-sm",
+                disabled: t.warmPending,
+                onClick: () => void n.warmCacheNow(),
+                children: o(e, t.warmPending ? "kvWarmPendingBtn" : "kvWarmNowBtn")
+              }
+            )
+          ] }),
+          /* @__PURE__ */ a("div", { class: "kv-ttl-track", children: /* @__PURE__ */ a(
+            "div",
+            {
+              class: `kv-ttl-fill ${L <= 0 ? "is-cold" : L < 60 ? "is-warn" : ""}`,
+              style: { width: `${q}%` }
             }
+          ) })
+        ] }),
+        t.isPopoutWindow && t.popoutShowQuota && /* @__PURE__ */ a(
+          "button",
+          {
+            id: "popout-quota-strip",
+            type: "button",
+            class: `popout-quota-strip ${_e ? "" : "hidden"}`,
+            "aria-label": o(e, "quotaClickRefreshTip"),
+            title: o(e, "quotaClickRefreshTip"),
+            onClick: () => void n.refreshQuota(),
+            children: [
+              /* @__PURE__ */ a("div", { class: "popout-quota-col", "data-level": le(Y), children: [
+                /* @__PURE__ */ a("div", { class: "popout-quota-head", children: [
+                  /* @__PURE__ */ a("span", { class: "popout-quota-label", children: o(e, "quota5hShort") }),
+                  /* @__PURE__ */ a("span", { class: "popout-quota-val tabular", children: [
+                    Y !== null ? `${Y}%` : "--",
+                    we > 0 ? ` · ${ze(we, Y ?? 0, e)}` : ""
+                  ] })
+                ] }),
+                /* @__PURE__ */ a("span", { class: "popout-quota-track", children: /* @__PURE__ */ a("span", { class: "popout-quota-fill", style: { width: `${Y ?? 0}%` } }) })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "popout-quota-col", "data-level": le(K), children: [
+                /* @__PURE__ */ a("div", { class: "popout-quota-head", children: [
+                  /* @__PURE__ */ a("span", { class: "popout-quota-label", children: o(e, "quotaWkShort") }),
+                  /* @__PURE__ */ a("span", { class: "popout-quota-val tabular", children: [
+                    K !== null ? `${K}%` : "--",
+                    ne > 0 ? ` · ${ze(ne, K ?? 0, e)}` : ""
+                  ] })
+                ] }),
+                /* @__PURE__ */ a("span", { class: "popout-quota-track", children: /* @__PURE__ */ a("span", { class: "popout-quota-fill", style: { width: `${K ?? 0}%` } }) })
+              ] })
+            ]
           }
-          renderKeepaliveControls(wd.ttlKeepalive);
-        } else if (window.sidecar && !getActiveConversationId()) {
-          renderKeepaliveControls(unboundKeepaliveState);
-        }
-      }
-      renderKeepaliveMinContextControls(
-        inFlightMinCtxActionCount > 0
-          ? cachedGlobalKeepalive.minContextPct
-          : (wd.globalTtlKeepaliveMinContextPct ?? wd.ttlKeepalive?.minContextPct),
-        cachedKv?.modelProfile?.windowTokens ?? wd.ttlKeepalive?.windowTokens ?? wd.current?.windowTokens
-      );
-      let shouldAutoSwitchLang = '';
-      if (!preserveEpoch && wd.uiLangSource === 'default' && currentLang === 'zh' && !autoSyncedInitialZh) {
-        autoSyncedInitialZh = true;
-        syncUiLangToServer('zh');
-      } else if (
-        !preserveEpoch &&
-        wd.uiLangSource &&
-        wd.uiLangSource !== 'default' &&
-        (wd.uiLang === 'zh' || wd.uiLang === 'en') &&
-        !userSwitchedLang &&
-        currentLang !== wd.uiLang
-      ) {
-        shouldAutoSwitchLang = wd.uiLang;
-      }
-
-      const nextIncidentKey =
-        wd.enabled === false || !isWatchdogIncidentAlignedWithTarget({ requireActive: false })
-          ? ''
-          : computeWatchdogIncidentKey(wd.current || null);
-      const nextCardConvId =
-        wd.enabled === false || !isWatchdogIncidentAlignedWithTarget({ requireActive: false })
-          ? ''
-          : (typeof wd.current?.conversationId === 'string' ? wd.current.conversationId : '');
-      const incidentChanged = !preserveEpoch && nextIncidentKey !== lastObservedWatchdogIncidentKey;
-      const deferredToServerAheadSync =
-        !preserveEpoch && !hostSwitched && isPendingServerAheadSyncMatch(nextIncidentKey, nextCardConvId);
-      if (!preserveEpoch) {
-        lastObservedWatchdogIncidentKey = nextIncidentKey;
-        if (incidentChanged) {
-          ++rescueCopySeq;
-          if (!deferredToServerAheadSync) {
-            ++handoffFetchSeq;
-          }
-        }
-      }
-
-      if (wd.enabled === false) {
-        wdLiveState = null;
-        stopWdLiveTimer();
-        if (sevBadge) { sevBadge.className = 'meta-tag'; sevBadge.textContent = t('wdSevOff'); }
-        if (phaseBadge) phaseBadge.classList.add('hidden');
-        if (statusHint) { statusHint.textContent = t('wdHintOff'); statusHint.classList.remove('hidden'); }
-        if (bucketBadge) bucketBadge.classList.add('hidden');
-        if (toolBadge) toolBadge.classList.add('hidden');
-        if (metaExtra) metaExtra.classList.add('hidden');
-        if (timerRow) timerRow.classList.add('hidden');
-        if (rescueBox) rescueBox.classList.add('hidden');
-        if (otherAlerts) otherAlerts.classList.add('hidden');
-        renderSessionSwitcher(wd);
-        updateWatchdogIncidentButtons();
-        if (kvTtlState) {
-          renderLocalTtlCountdown();
-        }
-        if (!preserveEpoch && !deferredToServerAheadSync) {
-          const isLegacyUnconfirmedRescueOnly = Boolean(
-            !isCurrentConversationConfirmed() &&
-              !handoffLoading &&
-              cachedHandoffSnapshot &&
-              cachedHandoffSnapshot.source === 'rescue' &&
-              cachedHandoffSnapshot.mode !== 'agent' &&
-              !cachedHandoffSnapshot.anchors
-          );
-          if (
-            incidentChanged ||
-            hostSwitched ||
-            (cachedHandoffSnapshot && cachedHandoffSnapshot.markdown && !isHandoffSnapshotCurrent(cachedHandoffSnapshot))
-          ) {
-            clearHandoffSnapshot({
-              resetPreview: true,
-              reloadIfOpen: handoffDrawerOpen && !isLegacyUnconfirmedRescueOnly
-            });
-          } else if (handoffDrawerOpen) {
-            renderHandoffWarmthHint();
-            updateHandoffActionButtons();
-          }
-        }
-        if (shouldAutoSwitchLang) {
-          setLanguage(shouldAutoSwitchLang, false);
-        }
-        return;
-      }
-
-      const cur = wd.current || null;
-      if (!cur || cur.phase === 'IDLE') {
-        wdLiveState = null;
-        stopWdLiveTimer();
-        if (sevBadge) { sevBadge.className = 'meta-tag is-ok'; sevBadge.textContent = t('wdSevIdle'); }
-        if (phaseBadge) phaseBadge.classList.add('hidden');
-        if (statusHint) {
-          statusHint.textContent = cur?.subphase === 'stopped_bg_pending' ? t('wdHintIdleBg') : t('wdHintIdle');
-          statusHint.classList.remove('hidden');
-        }
-        if (bucketBadge) bucketBadge.classList.add('hidden');
-        if (toolBadge) toolBadge.classList.add('hidden');
-        if (metaExtra) {
-          if (wd.sleepGuard?.triggeredCount > 0) {
-            metaExtra.textContent = t('wdSleepGuardTag');
-            metaExtra.className = 'meta-tag is-info';
-            metaExtra.classList.remove('hidden');
-          } else {
-            metaExtra.classList.add('hidden');
-          }
-        }
-        if (timerRow) timerRow.classList.add('hidden');
-        if (rescueBox) rescueBox.classList.add('hidden');
-      } else {
-        if (statusHint) {
-          statusHint.textContent = '';
-          statusHint.classList.add('hidden');
-        }
-        if (phaseBadge) {
-          phaseBadge.textContent = formatWdPhaseLabel(cur.phase);
-          phaseBadge.className = cur.phase === 'SUBAGENT_BG' ? 'meta-tag is-info' : 'meta-tag';
-        }
-        if (bucketBadge) {
-          const ctxPart = cur.contextTokens > 0 ? ` · ${Math.round(cur.contextTokens / 1000)}k` : '';
-          const subPart = cur.isSubagent ? ` · ${t('wdSubagentTag')}` : '';
-          const bucketText = formatWdBucketLabel(cur.bucket, cur.subphase || cur.phase);
-          bucketBadge.textContent = `${bucketText}${ctxPart}${subPart}`;
-          bucketBadge.title = [cur.workspaceLabel, cur.convTitle, cur.conversationId].filter(Boolean).join(' · ');
-          bucketBadge.classList.remove('hidden');
-        }
-        if (toolBadge) {
-          if (cur.activeTool) {
-            const sum = cur.activeToolSummary ? `: ${cur.activeToolSummary.slice(0, 42)}` : '';
-            toolBadge.textContent = `${cur.activeTool}${sum}`;
-            toolBadge.title = cur.activeToolSummary || cur.activeTool;
-            toolBadge.classList.remove('hidden');
-          } else {
-            toolBadge.classList.add('hidden');
-          }
-        }
-        if (metaExtra) {
-          if (cur.transcriptGrowing) {
-            metaExtra.textContent = t('wdTranscriptGrowing');
-            metaExtra.className = 'meta-tag is-ok';
-            metaExtra.classList.remove('hidden');
-          } else if (wd.sleepGuard?.triggeredCount > 0) {
-            metaExtra.textContent = t('wdSleepGuardTag');
-            metaExtra.className = 'meta-tag is-info';
-            metaExtra.classList.remove('hidden');
-          } else {
-            metaExtra.classList.add('hidden');
-          }
-        }
-
-        const syncedAtClientMs = Number.isFinite(wd._syncedAtClientMs) ? wd._syncedAtClientMs : Date.now();
-        wd._syncedAtClientMs = syncedAtClientMs;
-        wdLiveState = {
-          enabled: true,
-          conversationId: cur.conversationId,
-          phase: cur.phase,
-          severity: cur.severity,
-          baseSilentSec: Number(cur.silentSec || 0),
-          suspectSec: Number(cur.suspectSec || 0),
-          stalledSec: Number(cur.stalledSec || 0),
-          syncedAtClientMs,
-          lastTickClientMs: Date.now(),
-          sleepJumpOffsetMs: 0
-        };
-        renderWatchdogLocalTick();
-        if (wdLiveTimer === null) {
-          wdLiveTimer = setInterval(renderWatchdogLocalTick, 1000);
-        }
-
-        if (rescueBox && (cur.severity === 'suspect' || cur.severity === 'stalled')) {
-          rescueBox.className = cur.severity === 'stalled' ? 'wd-rescue-box is-stalled' : 'wd-rescue-box';
-          const diag = cur.diagnosis || null;
-          if (causeTitle) {
-            const label = diag ? (currentLang === 'zh' ? diag.labelZh : diag.label) : formatWdPhaseLabel(cur.phase);
-            causeTitle.textContent = `${cur.severity === 'stalled' ? '!' : '~'} ${label}`;
-          }
-          if (tipsList) {
-            const tips = diag ? (currentLang === 'zh' ? diag.tipsZh : diag.tips) : [];
-            tipsList.innerHTML = (Array.isArray(tips) ? tips : [])
-              .slice(0, 2)
-              .map((tip) => `<li>${escapeHtml(tip)}</li>`)
-              .join('');
-          }
-        } else if (rescueBox) {
-          rescueBox.classList.add('hidden');
-        }
-      }
-
-      if (otherAlerts) {
-        const curId = cur?.conversationId || '';
-        const others = (Array.isArray(wd.alertingSessions) ? wd.alertingSessions : []).filter(
-          (s) => s.conversationId && s.conversationId !== curId
-        );
-        if (others.length > 0) {
-          otherAlerts.classList.remove('hidden');
-          otherAlerts.innerHTML =
-            `<span>${escapeHtml(t('wdOtherAlertPrefix'))}</span>` +
-            others
-              .map((s) => {
-                const rawId = String(s.conversationId || '');
-                const labelText = [s.workspaceLabel, s.convTitle]
-                  .map((v) => (typeof v === 'string' ? v.trim() : ''))
-                  .filter(Boolean)
-                  .join(' · ') || rawId.slice(0, 8);
-                const displayLabel = escapeHtml(labelText);
-                const fullIdTitle = escapeHtml(rawId);
-                const safeCwd = escapeHtml(s.cwd || '');
-                const safeWsLabel = escapeHtml(s.workspaceLabel || '');
-                const sevTag = escapeHtml(s.severity === 'stalled' ? t('wdSevStalled') : t('wdSevSuspect'));
-                const cls = s.severity === 'stalled' ? 'meta-tag is-danger' : 'meta-tag is-warn';
-                const subMark = s.isSubagent ? ` (${escapeHtml(t('wdSubagentTag'))})` : '';
-                return `<span class="${cls} wd-jump-pill is-clickable" role="button" tabindex="0" data-jump-conv="${fullIdTitle}" data-jump-cwd="${safeCwd}" data-jump-ws="${safeWsLabel}" title="${fullIdTitle}">${displayLabel}${subMark}: ${sevTag} ${escapeHtml(fmtSec(s.silentSec))}</span>`;
-              })
-              .join('');
-        } else {
-          otherAlerts.classList.add('hidden');
-          otherAlerts.innerHTML = '';
-        }
-      }
-
-      renderSessionSwitcher(wd);
-      updateWatchdogIncidentButtons();
-      if (kvTtlState) {
-        renderLocalTtlCountdown();
-      }
-      if (!preserveEpoch && !deferredToServerAheadSync) {
-        const nextRescue = getMatchingRescueBrief();
-        const nextRescueKey = nextRescue ? (nextRescue.incidentKey || nextIncidentKey) : '';
-        if (handoffDrawerOpen && nextRescue) {
-          const snapAlreadyMatchesRescue = Boolean(
-            cachedHandoffSnapshot &&
-              (cachedHandoffSnapshot.source === 'rescue' || cachedHandoffSnapshot.source === 'rescue_api') &&
-              cachedHandoffSnapshot.conversationId === nextRescue.conversationId &&
-              (cachedHandoffSnapshot.incidentKey || '') === nextRescueKey &&
-              cachedHandoffSnapshot.markdown === nextRescue.markdown &&
-              isHandoffSnapshotCurrent(cachedHandoffSnapshot)
-          );
-          if (!snapAlreadyMatchesRescue) {
-            ++handoffFetchSeq;
-            handoffInFlightRequest = null;
-            applyHandoffSnapshot(nextRescue, {
-              source: 'rescue',
-              scope: 'conversation',
-              expectedConfirmed: isCurrentConversationConfirmed(),
-              expectedConfirmedConv: getConfirmedConversationId(),
-              incidentKey: nextRescueKey
-            });
-          }
-        } else if (
-          incidentChanged ||
-          (cachedHandoffSnapshot && cachedHandoffSnapshot.markdown && !isHandoffSnapshotCurrent(cachedHandoffSnapshot))
-        ) {
-          const isLegacyUnconfirmedRescueOnly = Boolean(
-            !isCurrentConversationConfirmed() &&
-              !handoffLoading &&
-              cachedHandoffSnapshot &&
-              cachedHandoffSnapshot.source === 'rescue' &&
-              cachedHandoffSnapshot.mode !== 'agent' &&
-              !cachedHandoffSnapshot.anchors
-          );
-          if (
-            !handoffDrawerOpen &&
-            nextRescue &&
-            cachedHandoffSnapshot &&
-            (!cachedHandoffSnapshot.conversationId || nextRescue.conversationId === cachedHandoffSnapshot.conversationId)
-          ) {
-            ++handoffFetchSeq;
-            handoffInFlightRequest = null;
-            applyHandoffSnapshot(nextRescue, {
-              source: 'rescue',
-              scope: 'conversation',
-              expectedConfirmed: isCurrentConversationConfirmed(),
-              expectedConfirmedConv: getConfirmedConversationId(),
-              incidentKey: nextRescueKey
-            });
-          } else {
-            clearHandoffSnapshot({
-              resetPreview: true,
-              reloadIfOpen: handoffDrawerOpen && !isLegacyUnconfirmedRescueOnly
-            });
-          }
-        } else if (hostSwitched && handoffDrawerOpen) {
-          clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: true });
-        } else if (handoffDrawerOpen) {
-          renderHandoffWarmthHint();
-          updateHandoffActionButtons();
-        }
-      }
-      if (shouldAutoSwitchLang) {
-        setLanguage(shouldAutoSwitchLang, false);
-      }
+        ),
+        t.isPopoutWindow && /* @__PURE__ */ a("div", { id: "popout-handoff-bar", class: "popout-handoff-bar", children: [
+          /* @__PURE__ */ a("div", { class: "popout-handoff-actions", children: [
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "popout-copy-prompt-btn",
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                disabled: !!t.popoutQuickBusyKind,
+                title: o(e, "popoutCopyPromptTip"),
+                onClick: () => void n.quickCopyPopoutHandoff("prompt"),
+                children: o(e, "popoutCopyPromptBtn")
+              }
+            ),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "popout-copy-brief-btn",
+                type: "button",
+                class: "btn btn-sm",
+                disabled: !!t.popoutQuickBusyKind,
+                title: o(e, "popoutCopyBriefTip"),
+                onClick: () => void n.quickCopyPopoutHandoff("brief"),
+                children: o(e, "popoutCopyBriefBtn")
+              }
+            ),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "popout-copy-compact-btn",
+                type: "button",
+                class: "btn btn-sm",
+                disabled: !!t.popoutQuickBusyKind,
+                title: o(e, "popoutCopyCompactTip"),
+                onClick: () => void n.quickCopyPopoutHandoff("compact"),
+                children: o(e, "popoutCopyCompactBtn")
+              }
+            )
+          ] }),
+          /* @__PURE__ */ a("div", { class: "popout-handoff-footer", children: [
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "popout-preview-toggle-btn",
+                type: "button",
+                class: "popout-preview-toggle",
+                "aria-expanded": t.handoffOpen,
+                onClick: () => void n.toggleHandoffDrawer(),
+                children: o(e, t.handoffOpen ? "popoutPreviewHide" : "popoutPreviewShow")
+              }
+            ),
+            ae && /* @__PURE__ */ a("span", { id: "popout-handoff-status", class: "popout-handoff-status", role: "status", children: ae })
+          ] })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "kv-kpi-grid", children: [
+          /* @__PURE__ */ a("div", { class: "kv-kpi-cell", children: [
+            /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "kpiCacheHit") }),
+            /* @__PURE__ */ a("span", { id: "kv-kpi-hit", class: "kv-kpi-value tabular", children: U }),
+            /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: ve.length > 0 ? `${ve.length} turns` : o(e, "noTranscriptUsage") })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "kv-kpi-cell", children: [
+            /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "kpiGuardSaved") }),
+            /* @__PURE__ */ a("span", { id: "kv-kpi-saved", class: "kv-kpi-value tabular", children: ie(w) }),
+            /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: [
+              o(e, "guardSavedSub", { rate: `${j}%` }),
+              " · ",
+              W(se)
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "kv-kpi-cell", children: [
+            /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "kpiCacheBusts") }),
+            /* @__PURE__ */ a("span", { id: "kv-kpi-busts", class: "kv-kpi-value tabular", children: fe }),
+            /* @__PURE__ */ a("span", { class: "kv-kpi-sub", children: s?.latestBustReason || o(e, "bustAwaiting") })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "kv-kpi-cell", children: [
+            /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "kpiRePrefillWaste") }),
+            /* @__PURE__ */ a("span", { id: "kv-kpi-waste", class: "kv-kpi-value tabular", children: te }),
+            /* @__PURE__ */ a("span", { class: "kv-kpi-sub", children: o(e, "ttlBarLabel") })
+          ] })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "kv-subgrid", "data-popout-hide": "true", children: [
+          Ce > 0 && /* @__PURE__ */ a(he, { children: [
+            /* @__PURE__ */ a("div", { class: "kv-ttl-head", children: /* @__PURE__ */ a("strong", { children: o(e, "compTitle") }) }),
+            /* @__PURE__ */ a("div", { class: "kv-comp-bar", children: Wt.map((M) => {
+              const z = Number(Te[M.key] ?? 0);
+              if (z <= 0) return null;
+              const ce = Math.max(2, Math.round(z / Ce * 100));
+              return /* @__PURE__ */ a(
+                "div",
+                {
+                  class: `kv-comp-seg-${M.key}`,
+                  style: { width: `${ce}%` },
+                  title: `${M.label}: ${ie(z)}`
+                },
+                M.key
+              );
+            }) }),
+            /* @__PURE__ */ a("div", { class: "kv-comp-legend", children: Wt.map((M) => {
+              const z = Number(Te[M.key] ?? 0);
+              return z <= 0 ? null : /* @__PURE__ */ a("span", { class: "kv-comp-legend-item tabular", children: [
+                /* @__PURE__ */ a("span", { class: `kv-comp-dot kv-comp-seg-${M.key}`, "aria-hidden": "true" }),
+                /* @__PURE__ */ a("span", { children: [
+                  M.label,
+                  " ",
+                  ie(z)
+                ] })
+              ] }, M.key);
+            }) })
+          ] }),
+          ve.length > 0 && /* @__PURE__ */ a("div", { children: [
+            /* @__PURE__ */ a("div", { class: "kv-ttl-head", children: /* @__PURE__ */ a("span", { children: o(e, t.palette === "sakura" ? "turnsLegendSakura" : "turnsLegend") }) }),
+            /* @__PURE__ */ a("div", { class: "kv-turns-strip", children: ve.slice(-24).map((M, z) => {
+              const ce = Math.max(0, Math.min(100, Math.round(M.cacheHitPct ?? 0))), i = M.busted ? "kv-turn-bar is-bust" : ce >= 85 ? "kv-turn-bar" : "kv-turn-bar is-mid";
+              return /* @__PURE__ */ a(
+                "div",
+                {
+                  class: i,
+                  style: { height: `${Math.max(18, ce)}%` },
+                  title: `Turn ${z + 1}: ${ce}%`
+                },
+                z
+              );
+            }) })
+          ] })
+        ] })
+      ]
     }
-
-    function clearPendingJumpFallbackTimer() {
-      if (pendingJumpFallbackTimer !== null) {
-        clearTimeout(pendingJumpFallbackTimer);
-        pendingJumpFallbackTimer = null;
-      }
-      pendingJumpFallbackId = '';
+  );
+}
+const ot = 4400;
+function la({ state: t, store: n }) {
+  const { locale: e } = t, r = t.safety?.audit, s = r?.status ?? t.safety?.status ?? "not_detected", l = r?.precheckCalls ?? 0, u = r?.heavyCalls ?? 0, h = u > 0 ? Math.round((r?.heavyCharsTotal ?? 0) / u / 1e3) : 0, g = r?.rateLimit429Count ?? 0, p = r?.fallbackEscalationCount ?? 0, y = r?.stage1Total ?? 0, S = r?.recognizedLines ?? 0, f = r?.bytesScanned ?? 0, v = Math.min(100, Math.round(l / ot * 100));
+  let _ = "badge", E = o(e, "safetyBadgeNotDetected"), c = o(e, "safetyInlineNotDetected");
+  return s === "disabled" ? (E = o(e, "safetyBadgeDisabled"), c = o(e, "safetyInlineDisabled")) : s === "no_events" ? (_ = "badge is-ok", E = o(e, "safetyBadgeNoEvents"), c = o(e, "safetyInlineNoEvents", { bytes: W(f) })) : s === "ok" ? (_ = "badge is-ok", E = o(e, "safetyBadgeOk"), c = o(e, "safetyInlineOk", {
+    pre: l,
+    lim: ot,
+    heavy: u
+  })) : s === "warn" || s === "near_limit" ? (_ = "badge is-warn", E = o(e, "safetyBadgeWarn"), c = o(e, "safetyInlineWarn", {
+    pre: l,
+    lim: ot,
+    pct: v
+  })) : s === "burst" ? (_ = "badge is-warn", E = o(e, "safetyBadgeBurst"), c = o(e, "safetyInlineBurst", { heavy: u })) : s === "avalanche" && (_ = "badge is-danger", E = o(e, "safetyBadgeAvalanche"), c = o(e, "safetyInlineAvalanche", {
+    c429: g + p,
+    heavy: u
+  })), /* @__PURE__ */ a(
+    "section",
+    {
+      id: "safety-audit-card",
+      "data-band": "safety",
+      class: "card",
+      "aria-label": o(e, "safetyCardRegionLabel"),
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("div", { class: "safety-summary-strip", children: [
+          /* @__PURE__ */ a("div", { class: "card-title-group", children: [
+            /* @__PURE__ */ a("h2", { class: "card-title", children: o(e, "safetyCardTitle") }),
+            /* @__PURE__ */ a("span", { id: "safety-status-badge", class: _, children: E }),
+            /* @__PURE__ */ a("span", { id: "safety-inline-msg", class: "safety-inline-msg", children: c })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "card-actions", children: [
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "safety-refresh-btn",
+                type: "button",
+                class: "btn btn-sm",
+                disabled: t.safetyRefreshing,
+                title: o(e, "safetyRefreshTip"),
+                onClick: () => void n.refreshSafetyAudit(),
+                children: /* @__PURE__ */ a(kt, {})
+              }
+            ),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "safety-details-toggle-btn",
+                type: "button",
+                class: "btn btn-sm",
+                "aria-expanded": t.safetyDetailsOpen,
+                onClick: () => n.toggleSafetyDetails(),
+                children: o(e, t.safetyDetailsOpen ? "safetyHideBtn" : "safetyDetailsBtn")
+              }
+            )
+          ] })
+        ] }),
+        /* @__PURE__ */ a(
+          "div",
+          {
+            id: "safety-details-body",
+            class: `safety-details ${t.safetyDetailsOpen ? "" : "hidden"}`,
+            children: [
+              /* @__PURE__ */ a("div", { class: "safety-kpi-grid", children: [
+                /* @__PURE__ */ a("div", { class: "safety-kpi-card", title: o(e, "safetyKpiPrecheckTip"), children: [
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "safetyKpiPrecheck") }),
+                  /* @__PURE__ */ a("span", { id: "safety-kpi-precheck", class: "kv-kpi-value tabular", children: l }),
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: o(e, v >= 75 ? "safetyPreSubWarn" : "safetyPreSubOk", {
+                    pct: v
+                  }) })
+                ] }),
+                /* @__PURE__ */ a("div", { class: "safety-kpi-card", title: o(e, "safetyKpiHeavyTip"), children: [
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "safetyKpiHeavy") }),
+                  /* @__PURE__ */ a("span", { id: "safety-kpi-heavy", class: "kv-kpi-value tabular", children: o(e, "safetyHeavyCountFmt", { count: u }) }),
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: o(e, "safetyAvgCharsFmt", { avgK: h }) })
+                ] }),
+                /* @__PURE__ */ a("div", { class: "safety-kpi-card", title: o(e, "safetyKpiHiddenTip"), children: [
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "safetyKpiHidden") }),
+                  /* @__PURE__ */ a("span", { id: "safety-kpi-hidden", class: "kv-kpi-value tabular", children: y }),
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: o(e, "safetyReqsFmt", { lines: S }) })
+                ] }),
+                /* @__PURE__ */ a("div", { class: "safety-kpi-card", title: o(e, "safetyKpi429Tip"), children: [
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-label", children: o(e, "safetyKpi429") }),
+                  /* @__PURE__ */ a("span", { id: "safety-kpi-429", class: "kv-kpi-value tabular", children: g }),
+                  /* @__PURE__ */ a("span", { class: "kv-kpi-sub tabular", children: o(e, "safety429SubFmt", { esc: p }) })
+                ] })
+              ] }),
+              r?.truncatedRestart && /* @__PURE__ */ a("div", { class: "safety-advice", children: o(e, "safetyRestartNote") }),
+              /* @__PURE__ */ a("div", { class: "card-actions", children: [
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "safety-handoff-btn",
+                    type: "button",
+                    class: "btn btn-sm btn-primary",
+                    title: o(e, "safetyHandoffTip"),
+                    onClick: () => void n.toggleHandoffDrawer(),
+                    children: o(e, "safetyHandoffBtn")
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "safety-copy-btn",
+                    type: "button",
+                    class: "btn btn-sm",
+                    title: o(e, "safetyCopyReportTip"),
+                    onClick: () => void n.copySafetyRedactedEvidence(),
+                    children: t.safetyCopyStatus === "copied" ? o(e, "safetyCopied") : t.safetyCopyStatus === "error" ? o(e, "safetyCopyFailed") : o(e, "safetyCopyReportBtn")
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "safety-burn-alert-btn",
+                    type: "button",
+                    class: `toggle-chip ${t.safetyBurnAlertEnabled ? "is-on" : ""}`,
+                    "aria-pressed": t.safetyBurnAlertEnabled,
+                    title: o(e, "safetyNotifyTip"),
+                    onClick: () => void n.toggleSafetyBurnAlert(),
+                    children: o(e, t.safetyBurnAlertEnabled ? "safetyNotifyOn" : "safetyNotifyOff")
+                  }
+                )
+              ] })
+            ]
+          }
+        )
+      ]
     }
-
-    async function ackPendingJumpOnServer(jumpId) {
-      if (!jumpId) return;
-      try {
-        await apiFetch('/api/watchdog/action', {
-          method: 'POST',
-          keepalive: true,
-          body: JSON.stringify({
-            scope: currentScope,
-            conversationId: getActiveConversationId(),
-            conversationConfirmed: isCurrentConversationConfirmed(),
-            ...(window.sidecar ? { fromSidecarHost: true } : {}),
-            action: 'ackJump',
-            jumpId
+  );
+}
+function ca({ state: t }) {
+  const { locale: n } = t, e = t.stats?.stats, r = e?.totalRawBytes ?? 0, s = e?.totalReturnedBytes ?? 0, l = e?.keptOutBytes ?? Math.max(0, r - s), u = Math.max(0, Math.min(100, Math.round(e?.savingsPercent ?? 0))), h = r > 0 ? Math.max(0, 100 - u) : 0, g = e?.tokensKeptOut ?? 0, p = e?.chunksCount ?? 0, y = e?.sourcesCount ?? 0;
+  return /* @__PURE__ */ a(
+    "section",
+    {
+      id: "savings-breakdown-card",
+      "data-band": "savings",
+      class: "card",
+      "aria-labelledby": "savings-heading",
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("div", { class: "card-head", children: /* @__PURE__ */ a("div", { class: "card-title-group", children: [
+          /* @__PURE__ */ a("h2", { id: "savings-heading", class: "card-title", children: o(n, "navSavings") }),
+          /* @__PURE__ */ a("span", { id: "savings-pct-badge", class: "badge is-ok tabular", children: o(n, "pctSaved", { rate: `${u}%` }) })
+        ] }) }),
+        /* @__PURE__ */ a("div", { class: "savings-progress-wrap", title: o(n, "savingsBarTip"), children: [
+          /* @__PURE__ */ a("div", { class: "savings-progress-labels", children: [
+            /* @__PURE__ */ a("span", { children: [
+              o(n, "contextSaved"),
+              ": ",
+              /* @__PURE__ */ a("strong", { children: W(l) })
+            ] }),
+            /* @__PURE__ */ a("span", { children: [
+              o(n, "returnedTip"),
+              ": ",
+              /* @__PURE__ */ a("strong", { children: W(s) })
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "savings-dual-track", children: [
+            /* @__PURE__ */ a(
+              "div",
+              {
+                id: "savings-kept-bar",
+                class: "savings-saved-fill",
+                style: { width: `${u}%` },
+                title: `${o(n, "keptOutTip")}: ${W(l)}`
+              }
+            ),
+            /* @__PURE__ */ a(
+              "div",
+              {
+                id: "savings-used-bar",
+                class: "savings-used-fill",
+                style: { width: `${h}%` },
+                title: `${o(n, "returnedTip")}: ${W(s)}`
+              }
+            )
+          ] })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "metrics-grid", children: [
+          /* @__PURE__ */ a("div", { class: "metric-tile", title: o(n, "metricReductionTip"), children: [
+            /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(n, "metricReductionTitle") }),
+            /* @__PURE__ */ a("span", { id: "metric-reduction-rate", class: "metric-tile-val tabular", children: [
+              u,
+              "%"
+            ] }),
+            /* @__PURE__ */ a("span", { class: "metric-tile-desc", children: o(n, "metricReductionDesc") })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "metric-tile", title: o(n, "metricTokensTip"), children: [
+            /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(n, "metricTokensTitle") }),
+            /* @__PURE__ */ a("span", { id: "metric-tokens-saved", class: "metric-tile-val tabular", children: [
+              "~",
+              ie(g)
+            ] }),
+            /* @__PURE__ */ a("span", { class: "metric-tile-desc", children: [
+              o(n, "metricTokensDescPrefix"),
+              " ",
+              W(l)
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "metric-tile", title: o(n, "metricFilteredTip"), children: [
+            /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(n, "metricFilteredTitle") }),
+            /* @__PURE__ */ a("span", { id: "metric-data-filtered", class: "metric-tile-val tabular", children: [
+              W(r),
+              " → ",
+              W(s)
+            ] }),
+            /* @__PURE__ */ a("span", { class: "metric-tile-desc", children: o(n, "metricFilteredDesc") })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "metric-tile", title: o(n, "metricChunksTip"), children: [
+            /* @__PURE__ */ a("span", { class: "metric-tile-title", children: o(n, "metricChunksTitle") }),
+            /* @__PURE__ */ a("span", { id: "metric-search-chunks", class: "metric-tile-val tabular", children: p }),
+            /* @__PURE__ */ a("span", { class: "metric-tile-desc", children: y === 1 ? o(n, "inSourcesOne") : o(n, "inSourcesMany", { n: y }) })
+          ] })
+        ] })
+      ]
+    }
+  );
+}
+function da(t) {
+  if (!t) return "";
+  const n = t.replace(/\\/g, "/").split("/").filter(Boolean);
+  return n.length <= 3 ? n.join("/") : n.slice(-3).join("/");
+}
+function ua({ state: t, store: n }) {
+  const { locale: e } = t, r = t.resume?.recentSources ?? [], s = (t.resume?.recentEvents ?? []).filter(
+    (h) => h.kind === "interception" || h.kind === "cli_filter" || h.kind === "dedup"
+  ), l = t.scope === "app" ? "purgeAppBtn" : t.scope === "lifetime" ? "purgeLifetimeBtn" : "purgeConvBtn", u = t.scope === "app" ? "purgeAppTip" : t.scope === "lifetime" ? "purgeLifetimeTip" : "purgeConvTip";
+  return /* @__PURE__ */ a(
+    "section",
+    {
+      id: "search-inspector-card",
+      "data-band": "search",
+      class: "card",
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("div", { class: "card-head", children: [
+          /* @__PURE__ */ a("div", { class: "card-title-group", children: /* @__PURE__ */ a("h2", { class: "card-title", children: o(e, "searchTitle") }) }),
+          /* @__PURE__ */ a("span", { class: "muted-note", children: o(e, "searchSubtitle") })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "input-row", children: [
+          /* @__PURE__ */ a(
+            "input",
+            {
+              id: "search-input",
+              type: "text",
+              class: "text-input",
+              placeholder: o(e, "searchPlaceholder"),
+              value: t.searchQuery,
+              onInput: (h) => n.setSearchQuery(h.target.value),
+              onKeyDown: (h) => {
+                h.key === "Enter" && !h.isComposing && n.executeSearch();
+              }
+            }
+          ),
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "search-submit-btn",
+              "data-testid": "search-submit",
+              type: "button",
+              class: "btn btn-primary",
+              onClick: () => void n.executeSearch(),
+              children: o(e, "searchBtn")
+            }
+          )
+        ] }),
+        /* @__PURE__ */ a("div", { id: "search-results", class: "search-results", children: [
+          t.searchLoading && /* @__PURE__ */ a("div", { class: "muted-note", children: o(e, t.searchMode === "chunks" ? "loadingChunks" : "searchingFts") }),
+          !t.searchLoading && t.searchError && /* @__PURE__ */ a("div", { class: "muted-note val-danger", children: o(e, "searchFailed", { msg: t.searchError }) }),
+          !t.searchLoading && !t.searchError && t.searchMode === "search" && t.searchHits.length === 0 && /* @__PURE__ */ a("div", { class: "muted-note", children: o(e, "noMatchingChunks") }),
+          !t.searchLoading && !t.searchError && t.searchMode === "search" && t.searchHits.map((h, g) => {
+            const p = h.snippet || "", y = p.length > 260 ? `${p.slice(0, 260)}...` : p;
+            return /* @__PURE__ */ a("div", { class: "result-item", children: [
+              /* @__PURE__ */ a("div", { class: "result-head", children: [
+                /* @__PURE__ */ a("span", { class: "result-title", children: h.title || h.sourceId }),
+                /* @__PURE__ */ a("span", { class: "result-badge", children: [
+                  "RRF: ",
+                  Number(h.rrfScore) || 0
+                ] })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "result-body", children: y })
+            ] }, `${h.sourceId}-${h.ord}-${g}`);
+          }),
+          !t.searchLoading && !t.searchError && t.searchMode === "chunks" && t.searchChunks.map((h, g) => {
+            const p = typeof h.body == "string" ? h.body : String(h.body ?? ""), y = p.length > 380 ? `${p.slice(0, 380)}...` : p;
+            return /* @__PURE__ */ a("div", { class: "result-item", children: [
+              /* @__PURE__ */ a("div", { class: "result-head", children: [
+                /* @__PURE__ */ a("span", { class: "result-title", children: [
+                  h.title || t.searchChunksLabel,
+                  " [",
+                  o(e, "chunkLabel", { i: g + 1, total: t.searchChunks.length }),
+                  "]"
+                ] }),
+                /* @__PURE__ */ a("span", { class: "result-badge", children: [
+                  p.length,
+                  " B"
+                ] })
+              ] }),
+              /* @__PURE__ */ a("div", { class: "result-body", children: y })
+            ] }, `${h.ord}-${g}`);
           })
-        });
-      } catch {}
-    }
-
-    async function jumpToConversation(convId, opts = {}) {
-      const targetId = typeof convId === 'string' ? convId.trim() : '';
-      if (!isSpecificConversationId(targetId)) return { ok: false };
-      const myJumpSeq = ++jumpActionSeq;
-
-      const pillEl = opts?.pillEl || null;
-      if (pillEl && pillEl.classList && typeof pillEl.classList.add === 'function') {
-        if (lastFlashedPillEl && lastFlashedPillEl !== pillEl && lastFlashedPillEl.classList) {
-          try { lastFlashedPillEl.classList.remove('is-jumped'); } catch {}
-        }
-        lastFlashedPillEl = pillEl;
-        pillEl.classList.add('is-jumped');
-        if (jumpPillFlashTimer !== null) clearTimeout(jumpPillFlashTimer);
-        jumpPillFlashTimer = setTimeout(() => {
-          try { pillEl.classList.remove('is-jumped'); } catch {}
-          if (lastFlashedPillEl === pillEl) lastFlashedPillEl = null;
-          jumpPillFlashTimer = null;
-        }, 900);
-      }
-
-      const nativeId = getNativeHostConversationId();
-      const hasHostToggle = typeof window.sidecar?.ui?.toggleConversation === 'function';
-
-      if (opts && opts.fromPendingJump) {
-        if (opts.jumpId) {
-          rememberBoundedId(consumedJumpIds, opts.jumpId);
-        }
-        const nextOverride = targetId === nativeId ? '' : targetId;
-        const clearedMismatch = Boolean(targetId === nativeId && workspaceMismatchNativeId === nativeId);
-        const convChanged = selectedConvOverride !== nextOverride || clearedMismatch;
-        const scopeChanged = currentScope !== 'conversation';
-        selectedConvOverride = nextOverride;
-        if (clearedMismatch) {
-          workspaceMismatchNativeId = '';
-          workspaceMismatchNativeCwd = '';
-          workspaceMismatchNativeWsLabel = '';
-        }
-        pendingCustomOverrideConvId = '';
-        sawOutOfOrderWatchdogAction = false;
-        ++watchdogActionSeq;
-        ++searchRequestSeq;
-        if (scopeChanged) {
-          applyScopeSelection('conversation');
-        }
-        if (convChanged || scopeChanged) {
-          ++hostSwitchEpoch;
-          ++refreshSeq;
-          lastObservedWatchdogIncidentKey = '';
-          resetManualWarmState();
-          resetHandoffDrawerTargetMode();
-          clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: handoffDrawerOpen });
-          resetPanelGuidanceState();
-          updateWatchdogIncidentButtons();
-          renderSessionSwitcher(cachedWatchdog);
-        }
-        const ackPromise = opts.jumpId ? ackPendingJumpOnServer(opts.jumpId) : Promise.resolve();
-        if (hasHostToggle) {
-          try {
-            window.sidecar.ui.toggleConversation(targetId);
-          } catch {}
-        }
-        await ackPromise;
-        if (myJumpSeq === jumpActionSeq) {
-          refreshData(false, { queueIfInFlight: true });
-        }
-        return { ok: true, conversationId: targetId, fromPendingJump: true };
-      }
-
-      if (hasHostToggle) {
-        try {
-          window.sidecar.ui.toggleConversation(targetId);
-        } catch {}
-      }
-
-      let sameWorkspaceConfirmed = false;
-      let crossWorkspaceConfirmed = false;
-      const targetCwd = typeof opts?.cwd === 'string' ? opts.cwd : '';
-      const targetWsLabel = typeof opts?.workspaceLabel === 'string' ? opts.workspaceLabel : '';
-      if (hasHostToggle && targetCwd) {
-        const wsList = await resolveHostWorkspacePaths();
-        if (wsList.length > 0) {
-          sameWorkspaceConfirmed = doesWorkspaceMatchCwd(wsList, targetCwd, targetWsLabel);
-          crossWorkspaceConfirmed = !sameWorkspaceConfirmed;
-        }
-      }
-      if (!crossWorkspaceConfirmed && myJumpSeq === jumpActionSeq) {
-        const nextOverride = targetId === nativeId ? '' : targetId;
-        const clearedMismatch = Boolean(targetId === nativeId && workspaceMismatchNativeId === nativeId);
-        const convChanged = selectedConvOverride !== nextOverride || clearedMismatch;
-        const scopeChanged = currentScope !== 'conversation';
-        selectedConvOverride = nextOverride;
-        if (clearedMismatch) {
-          workspaceMismatchNativeId = '';
-          workspaceMismatchNativeCwd = '';
-          workspaceMismatchNativeWsLabel = '';
-        }
-        pendingCustomOverrideConvId = '';
-        sawOutOfOrderWatchdogAction = false;
-        ++watchdogActionSeq;
-        ++searchRequestSeq;
-        if (scopeChanged) {
-          applyScopeSelection('conversation');
-        }
-        if (convChanged || scopeChanged) {
-          ++hostSwitchEpoch;
-          ++refreshSeq;
-          lastObservedWatchdogIncidentKey = '';
-          resetManualWarmState();
-          resetHandoffDrawerTargetMode();
-          clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: handoffDrawerOpen });
-          resetPanelGuidanceState();
-          updateWatchdogIncidentButtons();
-          renderSessionSwitcher(cachedWatchdog);
-        }
-      }
-
-      try {
-        ++refreshSeq;
-        const reqHostEpoch = hostSwitchEpoch;
-        const bodyPayload = {
-          scope: currentScope,
-          conversationId: targetId,
-          conversationConfirmed: currentScope === 'conversation' && !crossWorkspaceConfirmed,
-          ...(window.sidecar ? { fromSidecarHost: true } : {}),
-          action: 'focusConversation'
-        };
-        if (sameWorkspaceConfirmed) {
-          bodyPayload.skipOsFocus = true;
-        }
-        const res = await apiFetch('/api/watchdog/action', {
-          method: 'POST',
-          body: JSON.stringify(bodyPayload)
-        });
-        if (res.ok) {
-          const data = await res.json();
-          syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-          const createdJumpId = data?.pendingJump?.jumpId || '';
-          if (createdJumpId) {
-            rememberBoundedId(localOriginatedJumpIds, createdJumpId);
-            if (sameWorkspaceConfirmed) {
-              rememberBoundedId(consumedJumpIds, createdJumpId);
-              await ackPendingJumpOnServer(createdJumpId);
-            }
-          }
-          if (data && data.status && !crossWorkspaceConfirmed && myJumpSeq === jumpActionSeq && hostSwitchEpoch === reqHostEpoch) {
-            renderWatchdogCard(
-              { ...data.status, scope: data.status.scope || currentScope, _hostEpoch: reqHostEpoch },
-              { expectedEpoch: reqHostEpoch }
-            );
-          }
-        }
-      } catch (e) {
-        console.error(e);
-      }
-
-      if (myJumpSeq === jumpActionSeq) {
-        refreshData(false, { queueIfInFlight: true });
-      }
-      return { ok: true, conversationId: targetId };
-    }
-
-    async function consumePendingJumpIfEligible(wd) {
-      const pj = wd && wd.pendingJump && typeof wd.pendingJump === 'object' ? wd.pendingJump : null;
-      if (!pj || !pj.jumpId || !pj.conversationId) {
-        clearPendingJumpFallbackTimer();
-        return false;
-      }
-      if (consumedJumpIds.has(pj.jumpId) || claimingJumpIds.has(pj.jumpId)) {
-        return false;
-      }
-      if (typeof window.sidecar?.ui?.toggleConversation !== 'function') {
-        return false;
-      }
-      if (localOriginatedJumpIds.has(pj.jumpId)) {
-        const startJumpSeq = jumpActionSeq;
-        const startHostEpoch = hostSwitchEpoch;
-        const wsList = await resolveHostWorkspacePaths();
-        if (jumpActionSeq !== startJumpSeq || hostSwitchEpoch !== startHostEpoch) {
-          return false;
-        }
-        if (pj.cwd && doesWorkspaceMatchCwd(wsList, pj.cwd, pj.workspaceLabel || '')) {
-          rememberBoundedId(consumedJumpIds, pj.jumpId);
-          const nativeId = getNativeHostConversationId();
-          const nextOverride = pj.conversationId === nativeId ? '' : pj.conversationId;
-          const clearedMismatch = Boolean(pj.conversationId === nativeId && workspaceMismatchNativeId === nativeId);
-          const changedConv = selectedConvOverride !== nextOverride || clearedMismatch;
-          const changedScope = currentScope !== 'conversation';
-          if (changedScope) {
-            applyScopeSelection('conversation');
-          }
-          if (changedConv || changedScope) {
-            selectedConvOverride = nextOverride;
-            if (clearedMismatch) {
-              workspaceMismatchNativeId = '';
-              workspaceMismatchNativeCwd = '';
-              workspaceMismatchNativeWsLabel = '';
-            }
-            pendingCustomOverrideConvId = '';
-            sawOutOfOrderWatchdogAction = false;
-            ++hostSwitchEpoch;
-            ++watchdogActionSeq;
-            ++searchRequestSeq;
-            ++refreshSeq;
-            lastObservedWatchdogIncidentKey = '';
-            resetManualWarmState();
-            resetHandoffDrawerTargetMode();
-            clearHandoffSnapshot({ resetPreview: true, reloadIfOpen: handoffDrawerOpen });
-            resetPanelGuidanceState();
-            updateWatchdogIncidentButtons();
-            renderSessionSwitcher(cachedWatchdog);
-          }
-          await ackPendingJumpOnServer(pj.jumpId);
-          if (changedConv || changedScope) {
-            refreshData(false, { queueIfInFlight: true });
-          }
-        }
-        return false;
-      }
-
-      claimingJumpIds.add(pj.jumpId);
-      try {
-        const wsList = await resolveHostWorkspacePaths();
-        if (consumedJumpIds.has(pj.jumpId)) return false;
-
-        if (pj.cwd && wsList.length > 0) {
-          const matchKind = classifyWorkspaceCwdMatch(wsList, pj.cwd, pj.workspaceLabel || '');
-          const isWindowFocused = typeof document?.hasFocus !== 'function' || document.hasFocus();
-          if (matchKind === 'exact' || (matchKind === 'ancestor' && isWindowFocused)) {
-            clearPendingJumpFallbackTimer();
-            await jumpToConversation(pj.conversationId, {
-              fromPendingJump: true,
-              jumpId: pj.jumpId,
-              cwd: pj.cwd,
-              workspaceLabel: pj.workspaceLabel || ''
-            });
-            return true;
-          }
-        }
-      } finally {
-        claimingJumpIds.delete(pj.jumpId);
-      }
-
-      if (typeof document !== 'undefined' && document.hidden === true) {
-        return false;
-      }
-      if (pendingJumpFallbackId === pj.jumpId && pendingJumpFallbackTimer !== null) {
-        return false;
-      }
-      clearPendingJumpFallbackTimer();
-      const targetJumpId = pj.jumpId;
-      pendingJumpFallbackId = targetJumpId;
-      pendingJumpFallbackTimer = setTimeout(async () => {
-        pendingJumpFallbackTimer = null;
-        pendingJumpFallbackId = '';
-        if (consumedJumpIds.has(targetJumpId) || localOriginatedJumpIds.has(targetJumpId)) return;
-        try {
-          const checkRes = await apiFetch('/api/watchdog', {
-            method: 'POST',
-            body: JSON.stringify({
-              scope: currentScope,
-              conversationId: getActiveConversationId(),
-              conversationConfirmed: isCurrentConversationConfirmed(),
-              ...(window.sidecar ? { fromSidecarHost: true } : {})
+        ] }),
+        /* @__PURE__ */ a("div", { id: "recent-sources-section", class: "health-divider", children: [
+          /* @__PURE__ */ a("div", { class: "card-head", children: [
+            /* @__PURE__ */ a("span", { class: "card-title", children: o(e, "recentSourcesTitle") }),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "purge-btn",
+                type: "button",
+                class: "btn btn-danger-ghost btn-sm",
+                disabled: t.purgeLoading,
+                title: o(e, u),
+                onClick: () => void n.purgeScope(),
+                children: o(e, l)
+              }
+            )
+          ] }),
+          t.purgeError && /* @__PURE__ */ a("div", { class: "muted-note val-danger", children: t.purgeError }),
+          /* @__PURE__ */ a("div", { id: "sources-list", class: "sources-list", children: [
+            !t.resume && /* @__PURE__ */ a("div", { class: "muted-note", children: o(e, "loadingSources") }),
+            t.resume && s.length === 0 && r.length === 0 && /* @__PURE__ */ a("div", { class: "muted-note", children: o(e, "noSourcesView") }),
+            s.map((h) => {
+              const g = h.kind === "cli_filter", p = h.kind === "dedup", y = g ? "is-filter" : p ? "is-dedup" : "is-block", S = g ? "source-action-filter" : p ? "source-action-dedup" : "source-action-block", f = g ? o(e, "filteredPrefix", { key: h.key || "cli" }) : p ? o(e, "dedupPrefix", { tool: h.tool || "" }) : o(e, "blockedPrefix", { tool: h.tool || "" }), v = Math.max(0, Number(h.sandboxBytes || 0) - Number(h.returnedBytes || 0));
+              return /* @__PURE__ */ a("div", { class: "source-row", children: [
+                /* @__PURE__ */ a("div", { class: "source-left", children: [
+                  /* @__PURE__ */ a("span", { class: `source-dot ${y}`, "aria-hidden": "true" }),
+                  /* @__PURE__ */ a("span", { class: "truncate", children: [
+                    /* @__PURE__ */ a("span", { class: S, children: f }),
+                    " ",
+                    /* @__PURE__ */ a("span", { children: da(h.path || h.tool || "") })
+                  ] })
+                ] }),
+                /* @__PURE__ */ a("div", { class: "source-right tabular", children: [
+                  /* @__PURE__ */ a("span", { class: S, children: W(v) }),
+                  /* @__PURE__ */ a("span", { class: "muted-note", children: o(e, "savedWord") })
+                ] })
+              ] }, `ev-${h.seq}`);
+            }),
+            r.map((h) => {
+              const g = o(e, h.chunkCount === 1 ? "chunkOne" : "chunkMany");
+              return /* @__PURE__ */ a(
+                "button",
+                {
+                  type: "button",
+                  class: "source-row is-clickable",
+                  "data-source-id": h.id,
+                  "data-source-label": h.label,
+                  title: o(e, "clickToInspectSource", { label: h.label }),
+                  onClick: () => void n.inspectSource(h.id, h.label),
+                  children: [
+                    /* @__PURE__ */ a("span", { class: "source-left", children: [
+                      /* @__PURE__ */ a("span", { class: "source-dot is-index", "aria-hidden": "true" }),
+                      /* @__PURE__ */ a("span", { class: "truncate", children: h.label })
+                    ] }),
+                    /* @__PURE__ */ a("span", { class: "source-right tabular", children: [
+                      /* @__PURE__ */ a("span", { children: W(h.bytesTotal) }),
+                      /* @__PURE__ */ a("span", { class: "muted-note", children: [
+                        "(",
+                        h.chunkCount,
+                        " ",
+                        g,
+                        ")"
+                      ] })
+                    ] })
+                  ]
+                },
+                h.id
+              );
             })
-          });
-          if (!checkRes.ok) return;
-          const latestWd = await checkRes.json();
-          const latestPj = latestWd?.pendingJump;
-          if (!latestPj || latestPj.jumpId !== targetJumpId || !latestPj.conversationId) {
-            return;
-          }
-          await jumpToConversation(latestPj.conversationId, {
-            fromPendingJump: true,
-            jumpId: latestPj.jumpId,
-            cwd: latestPj.cwd || '',
-            workspaceLabel: latestPj.workspaceLabel || ''
-          });
-        } catch {}
-      }, 1200);
-      return false;
+          ] })
+        ] })
+      ]
     }
-
-    function findJumpTargetEl(startEl) {
-      if (!startEl) return null;
-      if (typeof startEl.closest === 'function') {
-        return startEl.closest('[data-jump-conv]');
+  );
+}
+const wt = "agy-dart-ui-theme", Tt = "agy-dart-ui-palette", Ye = [
+  "macaron",
+  "sakura",
+  "unit00",
+  "kairos",
+  "pandora",
+  "echo3",
+  "candy",
+  "classic"
+], pa = ["auto", "light", "mocha"];
+function Ct(t) {
+  const n = String(t ?? "").trim().toLowerCase();
+  return Ye.includes(n) ? n : "macaron";
+}
+function _t(t) {
+  const n = String(t ?? "").trim().toLowerCase();
+  return n === "light" || n === "mocha" || n === "auto" ? n : "auto";
+}
+function Ve(t, n) {
+  if (t === "mocha") return "mocha";
+  if (t === "light") return "light";
+  try {
+    const e = n ?? (typeof window < "u" && typeof window.matchMedia == "function" ? (r) => window.matchMedia(r) : void 0);
+    if (e && e("(prefers-color-scheme: dark)").matches)
+      return "mocha";
+  } catch {
+  }
+  return "light";
+}
+function ha(t, n, e = !1) {
+  const r = Ct(t), s = n === "mocha";
+  switch (r) {
+    case "classic":
+      return s ? "#09090f" : e ? "#eef2f6" : "#ffffff";
+    case "sakura":
+      return s ? "#1A0E14" : "#FFF5F8";
+    case "unit00":
+      return s ? "#0A141E" : "#F8FCFF";
+    case "kairos":
+      return s ? "#0E1117" : "#E9EDF3";
+    case "pandora":
+      return s ? "#14171D" : "#EDE1C5";
+    case "echo3":
+      return s ? "#0A0B1E" : "#E4EEF6";
+    case "candy":
+      return s ? "#111520" : "#F4F4F0";
+    case "macaron":
+    default:
+      return s ? "#0F1116" : "#F4F4F0";
+  }
+}
+function fa(t = typeof document < "u" ? document : null, n = typeof localStorage < "u" ? localStorage : null) {
+  const e = t?.documentElement?.getAttribute("data-saved-theme-mode")?.trim().toLowerCase() ?? "";
+  if (e === "light" || e === "mocha" || e === "auto")
+    return e;
+  try {
+    if (n)
+      return _t(n.getItem(wt));
+  } catch {
+  }
+  return "auto";
+}
+function ma(t = typeof document < "u" ? document : null, n = typeof localStorage < "u" ? localStorage : null) {
+  const e = t?.documentElement?.getAttribute("data-saved-palette")?.trim().toLowerCase() ?? "";
+  if (Ye.includes(e))
+    return e;
+  try {
+    if (n)
+      return Ct(n.getItem(Tt));
+  } catch {
+  }
+  return "macaron";
+}
+function Ke(t, n = {}) {
+  const e = _t(t), r = Ve(e, n.matchMediaFn), s = n.doc !== void 0 ? n.doc : typeof document < "u" ? document : null, l = n.storage !== void 0 ? n.storage : typeof localStorage < "u" ? localStorage : null, u = s?.documentElement;
+  if (u && (u.dataset.themeMode = e, u.setAttribute("data-theme", r), (n.persist || u.getAttribute("data-saved-theme-mode")) && u.setAttribute("data-saved-theme-mode", e)), n.persist)
+    try {
+      l?.setItem(wt, e);
+    } catch {
+    }
+  return { themeMode: e, effectiveTheme: r };
+}
+function pt(t, n = {}) {
+  const e = Ct(t), r = n.doc !== void 0 ? n.doc : typeof document < "u" ? document : null, s = n.storage !== void 0 ? n.storage : typeof localStorage < "u" ? localStorage : null, l = r?.documentElement;
+  if (l && (l.setAttribute("data-palette", e), (n.persist || l.getAttribute("data-saved-palette")) && l.setAttribute("data-saved-palette", e)), n.persist)
+    try {
+      s?.setItem(Tt, e);
+    } catch {
+    }
+  return e;
+}
+function be(t, n, e = typeof document < "u" ? document : null) {
+  const r = e?.documentElement?.getAttribute("data-popout") === "1", s = ha(t, n, r);
+  if (e) {
+    let l = e.getElementById("theme-color-meta") ?? e.querySelector('meta[name="theme-color"]');
+    !l && e.head && (l = e.createElement("meta"), l.id = "theme-color-meta", l.setAttribute("name", "theme-color"), e.head.appendChild(l)), l?.setAttribute("content", s);
+  }
+  return s;
+}
+function ga(t = {}) {
+  const n = t.doc !== void 0 ? t.doc : typeof document < "u" ? document : null, e = t.storage !== void 0 ? t.storage : typeof localStorage < "u" ? localStorage : null, r = t.win !== void 0 ? t.win : typeof window < "u" ? window : null;
+  let s = fa(n, e), l = ma(n, e);
+  try {
+    const p = t.search ?? r?.location?.search ?? "", y = new URLSearchParams(p);
+    if (y.get("popout") === "1" && y.get("frameless") === "1") {
+      const S = y.get("theme")?.trim().toLowerCase();
+      (S === "light" || S === "mocha") && (s = S);
+      const f = y.get("palette")?.trim().toLowerCase();
+      f && Ye.includes(f) && (l = f);
+    }
+  } catch {
+  }
+  const u = r && typeof r.matchMedia == "function" ? (p) => r.matchMedia(p) : void 0, { effectiveTheme: h } = Ke(s, { doc: n, storage: e, matchMediaFn: u });
+  pt(l, { doc: n, storage: e }), be(l, h, n);
+  const g = [];
+  if (r && typeof r.addEventListener == "function") {
+    const p = (y) => {
+      if (y.key === Tt && y.newValue) {
+        l = pt(y.newValue, { doc: n, storage: e });
+        const S = Ve(s, u);
+        be(l, S, n), t.onChange?.({ themeMode: s, effectiveTheme: S, palette: l });
+      } else if (y.key === wt && y.newValue) {
+        const S = Ke(y.newValue, { doc: n, storage: e, matchMediaFn: u });
+        s = S.themeMode, be(l, S.effectiveTheme, n), t.onChange?.({ themeMode: s, effectiveTheme: S.effectiveTheme, palette: l });
       }
-      let curEl = startEl;
-      while (curEl && curEl !== document) {
-        if (curEl.dataset && curEl.dataset.jumpConv) return curEl;
-        if (typeof curEl.getAttribute === 'function') {
-          const attr = curEl.getAttribute('data-jump-conv');
-          if (attr) return curEl;
+    };
+    if (r.addEventListener("storage", p), g.push(() => r.removeEventListener("storage", p)), typeof r.matchMedia == "function") {
+      const y = r.matchMedia("(prefers-color-scheme: dark)"), S = () => {
+        if (_t(n?.documentElement?.dataset.themeMode ?? s) === "auto") {
+          const v = Ke("auto", { doc: n, storage: e, matchMediaFn: u });
+          be(l, v.effectiveTheme, n), t.onChange?.({ themeMode: v.themeMode, effectiveTheme: v.effectiveTheme, palette: l });
         }
-        curEl = curEl.parentElement || curEl.parentNode || null;
-      }
-      return null;
+      };
+      typeof y.addEventListener == "function" && (y.addEventListener("change", S), g.push(() => y.removeEventListener("change", S)));
     }
+  }
+  return () => {
+    for (const p of g) p();
+  };
+}
+const Sn = "agy-dart-handoff-greeting", zt = ["baby", "partner", "wingman", "none", "custom"], va = 24, ya = {
+  baby: { zh: "宝宝", en: "Sweetie" },
+  partner: { zh: "伙伴", en: "Partner" },
+  wingman: { zh: "战友", en: "Wingman" }
+}, Vt = /^[\s,，、:：!！?？。.\-—~～]+|[\s,，、:：!！?？。.\-—~～]+$/g, ba = [
+  { re: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g, replacement: "[REDACTED:ANTHROPIC_KEY]" },
+  { re: /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b/g, replacement: "[REDACTED:OPENAI_KEY]" },
+  { re: /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b/g, replacement: "[REDACTED:STRIPE_KEY]" },
+  { re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b/g, replacement: "[REDACTED:GITHUB_TOKEN]" },
+  { re: /\bAIza[0-9A-Za-z_-]{30,}\b/g, replacement: "[REDACTED:GOOGLE_API_KEY]" },
+  { re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, replacement: "[REDACTED:AWS_ACCESS_KEY]" },
+  { re: /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/g, replacement: "[REDACTED:SLACK_TOKEN]" },
+  { re: /\bhf_[A-Za-z0-9]{25,}\b/g, replacement: "[REDACTED:HF_TOKEN]" },
+  { re: /\bnpm_[A-Za-z0-9]{30,}\b/g, replacement: "[REDACTED:NPM_TOKEN]" },
+  { re: /\bpypi-[A-Za-z0-9_-]{30,}\b/g, replacement: "[REDACTED:PYPI_TOKEN]" },
+  { re: /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, replacement: "[REDACTED:JWT]" }
+];
+function Bn(t) {
+  const n = t.replace(/[\x00-\x1f\x7f]/g, " ").replace(/["'`「」『』<>]/g, "").replace(/\s+/g, " ").replace(Vt, "");
+  return n ? Array.from(n).slice(0, va).join("").replace(Vt, "") : "";
+}
+function Je(t) {
+  const n = { mode: "baby", custom: "" };
+  if (!t || typeof t != "object" || Array.isArray(t)) {
+    if (typeof t == "string") {
+      const u = t.trim();
+      if (!u) return n;
+      try {
+        return Je(JSON.parse(u));
+      } catch {
+        const h = u.toLowerCase();
+        return zt.includes(h) ? { mode: h, custom: "" } : n;
+      }
+    }
+    return n;
+  }
+  const e = t, r = typeof e.mode == "string" ? e.mode.trim().toLowerCase() : "", s = zt.includes(r) ? r : "baby", l = typeof e.custom == "string" ? Bn(e.custom) : "";
+  return { mode: s, custom: l };
+}
+function ka(t = typeof localStorage < "u" ? localStorage : null) {
+  try {
+    const n = t?.getItem(Sn);
+    if (n) return Je(n);
+  } catch {
+  }
+  return { mode: "baby", custom: "" };
+}
+function Qt(t, n = typeof localStorage < "u" ? localStorage : null) {
+  const e = Je(t);
+  try {
+    n?.setItem(Sn, JSON.stringify(e));
+  } catch {
+  }
+  return e;
+}
+function wa(t, n) {
+  const e = Je(t);
+  if (e.mode === "none") return "";
+  if (e.mode === "custom") return e.custom;
+  const r = ya[e.mode];
+  return n === "zh" ? r.zh : r.en;
+}
+function jt(t) {
+  let n = t;
+  for (const e of ba)
+    n = n.replace(e.re, e.replacement);
+  return n;
+}
+function ue(t) {
+  const n = t.replace(/[\r\n]+/g, " ").trim(), r = (n.match(/`+/g) ?? []).reduce((u, h) => Math.max(u, h.length), 0), s = "`".repeat(r + 1);
+  return n.startsWith("`") || n.endsWith("`") || n.startsWith(" ") && n.endsWith(" ") && n.trim().length > 0 ? `${s} ${n} ${s}` : `${s}${n}${s}`;
+}
+function Yt(t, n, e) {
+  const r = n === "zh", s = wa(e, n), l = [];
+  if (t.sessionId) {
+    const g = jt(t.sessionId);
+    l.push(r ? `- 检查点 Session：${ue(g)}` : `- Checkpoint Session: ${ue(g)}`);
+  }
+  if (t.workspace && l.push(r ? `- 工作区：${ue(t.workspace)}` : `- Workspace: ${ue(t.workspace)}`), t.branch && l.push(r ? `- Git 分支：${ue(t.branch)}` : `- Git Branch: ${ue(t.branch)}`), t.checkpoint?.modifiedFiles?.length) {
+    const g = t.checkpoint.modifiedFiles.slice(0, 12).map((p) => ue(jt(p))).join(", ");
+    l.push(
+      r ? `- 本轮已改文件（${t.checkpoint.modifiedFileCount} 个）：${g}` : `- Modified Files (${t.checkpoint.modifiedFileCount}): ${g}`
+    );
+  }
+  if (t.recentSources?.length) {
+    const g = t.recentSources.slice(0, 6).map((p) => `${ue(p.id)} (${p.label})`).join(", ");
+    l.push(r ? `- 索引句柄：${g}` : `- FTS5 Handles: ${g}`);
+  }
+  t.openTasks?.length && l.push(
+    r ? `- 待办任务：${t.openTasks.slice(0, 5).join("；")}` : `- Next Open Tasks: ${t.openTasks.slice(0, 5).join("; ")}`
+  );
+  const u = r ? s ? `${s}，请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），第一句直接以「${s}，」开头，保留下方事实锚点。` : "请为新窗口写一份可直接使用的 Markdown 交接单，控制在 800 字以内。仅输出交接单正文（不要寒暄或解释），保留下方事实锚点。" : s ? `${s}, please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the brief itself, starting the first sentence with "${s},", and preserve the factual anchors below.` : "Please write a ready-to-use Markdown handoff brief for a fresh window in under 800 words. Output only the brief itself, and preserve the factual anchors below.";
+  return l.length === 0 ? u : `${u}
 
-    function handleWatchdogJumpEvent(ev) {
-      if (!ev) return;
-      if (ev.type === 'keydown' && ev.key !== 'Enter' && ev.key !== ' ') {
+${r ? "事实锚点与恢复指令：" : "Factual Anchors & Resume Commands:"}
+${l.join(`
+`)}`;
+}
+function Jt(t, n) {
+  const e = [];
+  t.branch && e.push(`branch=${t.branch}`), t.checkpoint?.modifiedFiles?.length && e.push(`files=${t.checkpoint.modifiedFiles.slice(0, 6).join(",")}`), t.checkpoint?.lastTest && !t.checkpoint.lastTest.ok && e.push(`failingTest=${t.checkpoint.lastTest.command}`), t.checkpoint?.lastBuild && !t.checkpoint.lastBuild.ok && e.push(`failingBuild=${t.checkpoint.lastBuild.command}`), t.sessionId && e.push(`ctx_resume(${t.sessionId})`);
+  const r = e.length > 0 ? ` [${e.join(" | ")}]` : "";
+  return n === "zh" ? `/compact 保留红线约束、已改文件、失败报错与待办，压缩后使用 ctx_resume 恢复${r}` : `/compact preserve constraints, modified files, failing checks & open tasks, then recover via ctx_resume${r}`;
+}
+function En(t = typeof window < "u" ? window : void 0) {
+  try {
+    const n = t?.webkit?.messageHandlers?.agyIsland;
+    if (n && typeof n.postMessage == "function")
+      return n;
+  } catch {
+  }
+  return null;
+}
+function X(t, n = typeof window < "u" ? window : void 0) {
+  const e = En(n);
+  if (!e) return !1;
+  try {
+    return e.postMessage(t), !0;
+  } catch {
+    return !1;
+  }
+}
+function Ta(t) {
+  return t === "kairos" || t === "pandora" || t === "echo3";
+}
+function Ca(t = typeof document < "u" ? document : null, n = !0) {
+  const e = n ? 258 : 216;
+  try {
+    const r = t?.querySelector(".shell");
+    if (r) {
+      const s = typeof r.getBoundingClientRect == "function" ? Number(r.getBoundingClientRect()?.height || 0) : 0, l = Number(r.scrollHeight || 0);
+      let u = Math.ceil(Math.max(s, l));
+      const h = t?.getElementById("appearance-menu");
+      if (h && typeof h.getBoundingClientRect == "function") {
+        const g = Number(h.getBoundingClientRect()?.bottom || 0);
+        Number.isFinite(g) && g > u && (u = Math.ceil(g + 6));
+      }
+      if (Number.isFinite(u) && u >= 120)
+        return Math.max(172, Math.min(460, u + 2));
+    }
+  } catch {
+  }
+  return e;
+}
+function _a(t) {
+  const n = Ta(t.palette), e = t.expanded ? 348 : 276, r = t.expanded ? Ca(t.doc ?? null, t.showQuota) : 36, s = n ? 0 : t.expanded ? 16 : 18;
+  return {
+    type: "resize",
+    width: e,
+    height: r,
+    radius: s,
+    expanded: t.expanded,
+    locked: t.locked,
+    animate: t.animate
+  };
+}
+const Zt = [
+  "images",
+  "documents",
+  "models3d",
+  "music",
+  "video",
+  "archives"
+], ht = [
+  "stall",
+  "safety_monitor",
+  "watermark_critical",
+  "keepalive_exhausted"
+], xn = "agy-dart-update-source", it = "agy-dart-auto-update", Xt = "agy-dart-ttl-notify", en = "agy-dart-safety-burn-alert", tn = "agy-dart-wd-desktop-notify", nn = "agy-dart-warm-min-ctx-pct", rt = "agy-dart-exempt-categories", Fe = "agy-dart-exempt-custom", Ln = "agy-dart-remote-notify-ui", st = "agy-dart-star-dismissed", Mn = "gh api -X PUT /user/starred/zou172866/Antigravity-agy-dart";
+function Me(t, n, e = !1) {
+  try {
+    const r = t?.getItem(n);
+    if (r === "1" || r === "true") return !0;
+    if (r === "0" || r === "false") return !1;
+  } catch {
+  }
+  return e;
+}
+function ye(t, n, e) {
+  try {
+    t?.setItem(n, e ? "1" : "0");
+  } catch {
+  }
+}
+function Sa(t, n, e, r, s) {
+  try {
+    const l = t?.getItem(n);
+    if (l != null && l !== "") {
+      const u = Number(l);
+      if (Number.isFinite(u))
+        return Math.max(r, Math.min(s, Math.round(u)));
+    }
+  } catch {
+  }
+  return e;
+}
+function an(t, n, e) {
+  try {
+    const r = t?.getItem(n);
+    if (r) {
+      const s = JSON.parse(r);
+      if (Array.isArray(s))
+        return s.filter((l) => typeof l == "string");
+    }
+  } catch {
+  }
+  return [...e];
+}
+function Ba(t) {
+  try {
+    const n = t?.getItem(xn);
+    if (n === "official" || n === "cn" || n === "auto") return n;
+  } catch {
+  }
+  return "auto";
+}
+function Ea(t) {
+  const n = {
+    enabled: !1,
+    channel: "webhook",
+    cooldownSec: 300,
+    urlInput: "",
+    tokenInput: "",
+    targetInput: "",
+    events: [...ht],
+    urlHint: "",
+    hasToken: !1,
+    targetHint: "",
+    pendingClearUrl: !1,
+    pendingClearToken: !1,
+    dirty: !1,
+    saving: !1,
+    testing: !1,
+    statusMsg: "",
+    statusKind: "",
+    envLocked: !1,
+    configured: !1,
+    circuitRetryInSec: 0
+  };
+  try {
+    const e = t?.getItem(Ln);
+    if (!e) return n;
+    const r = JSON.parse(e);
+    typeof r.enabled == "boolean" && (n.enabled = r.enabled), (r.channel === "webhook" || r.channel === "telegram" || r.channel === "feishu" || r.channel === "dingtalk" || r.channel === "bark" || r.channel === "ntfy") && (n.channel = r.channel), typeof r.cooldownSec == "number" && Number.isFinite(r.cooldownSec) && (n.cooldownSec = Math.max(30, Math.min(3600, Math.floor(r.cooldownSec)))), Array.isArray(r.events) && (n.events = r.events.filter(
+      (s) => ht.includes(s)
+    )), typeof r.urlHint == "string" && (n.urlHint = r.urlHint), typeof r.hasToken == "boolean" && (n.hasToken = r.hasToken), typeof r.targetHint == "string" && (n.targetHint = r.targetHint), typeof r.configured == "boolean" && (n.configured = r.configured);
+  } catch {
+  }
+  return n;
+}
+function xa(t = {}) {
+  const n = t.api ?? new kn(), e = t.doc !== void 0 ? t.doc : typeof document < "u" ? document : null, r = t.win !== void 0 ? t.win : typeof window < "u" ? window : null, s = t.storage !== void 0 ? t.storage : typeof localStorage < "u" ? localStorage : null, l = t.pollIntervalMs ?? 5e3, u = t.locationSearch ?? r?.location?.search ?? "", h = new URLSearchParams(u), g = e?.documentElement?.getAttribute("data-popout") === "1" || h.get("popout") === "1", p = g && (e?.documentElement?.getAttribute("data-frameless") === "1" || h.get("frameless") === "1");
+  e && g && e.documentElement.setAttribute("data-popout", "1"), e && p && (e.documentElement.setAttribute("data-frameless", "1"), e.documentElement.setAttribute("data-island-state", "collapsed"));
+  const y = zn({
+    search: u,
+    storage: s
+  });
+  let S = "auto", f = "macaron", v = Ve("auto"), _ = !1;
+  const E = ga({
+    doc: e,
+    storage: s,
+    search: u,
+    win: r,
+    onChange: ({ themeMode: i, effectiveTheme: d, palette: b }) => {
+      S = i, v = d, f = b, _ && (c.themeMode !== i || c.palette !== b || c.effectiveTheme !== d) && m({ themeMode: i, palette: b, effectiveTheme: d });
+    }
+  });
+  if (e) {
+    const i = e.documentElement.getAttribute("data-theme-mode");
+    (i === "auto" || i === "light" || i === "mocha") && (S = i);
+    const d = e.documentElement.getAttribute("data-theme");
+    (d === "light" || d === "mocha") && (v = d);
+    const b = e.documentElement.getAttribute("data-palette");
+    b && (f = b);
+  }
+  let c = {
+    version: jn(e),
+    locale: y,
+    themeMode: S,
+    palette: f,
+    effectiveTheme: v,
+    scope: "conversation",
+    autoFollow: !0,
+    lockedConversationId: "",
+    activeSection: "kv-cache-card",
+    loading: !0,
+    refreshing: !1,
+    disconnected: !1,
+    lastError: "",
+    lastUpdatedMs: 0,
+    stats: null,
+    doctor: null,
+    cacheDiag: null,
+    watchdog: null,
+    resume: null,
+    safety: null,
+    quota: null,
+    island: null,
+    versionStatus: null,
+    appearanceMenuOpen: !1,
+    updateSourceMenuOpen: !1,
+    keepaliveMenuOpen: !1,
+    updateSource: Ba(s),
+    autoUpdateEnabled: Me(s, it, !1),
+    versionChecking: !1,
+    versionInstalling: !1,
+    versionInstalledMessage: "",
+    versionUpdateError: "",
+    versionBannerDismissed: !1,
+    quotaRefreshing: !1,
+    quotaStale: !1,
+    quotaFetchedAtMs: 0,
+    popoutState: "idle",
+    popoutPinned: !1,
+    isPopoutWindow: g,
+    isFramelessIsland: p,
+    islandExpanded: !1,
+    islandLocked: !1,
+    islandHostOnly: !0,
+    popoutShowQuota: !0,
+    islandAutoLaunch: !1,
+    popoutQuickBusyKind: "",
+    popoutQuickCopyStatus: null,
+    globalKeepaliveMax: 0,
+    ttlNotifyEnabled: Me(s, Xt, !1),
+    warmPending: !1,
+    errorViewerOpen: !1,
+    handoffOpen: !1,
+    handoffLoading: !1,
+    handoffError: "",
+    handoffBrief: null,
+    handoffGreeting: ka(s),
+    handoffCopyStatus: null,
+    starBannerDismissed: Me(s, st, !1),
+    starCopyStatus: null,
+    safetyDetailsOpen: !1,
+    safetyRefreshing: !1,
+    safetyBurnAlertEnabled: Me(s, en, !1),
+    safetyCopyStatus: null,
+    watchdogDesktopNotify: Me(s, tn, !1),
+    watchdogGuardOverride: null,
+    watchdogCopyStatus: null,
+    remoteNotify: Ea(s),
+    searchQuery: "",
+    searchLoading: !1,
+    searchError: "",
+    searchMode: "idle",
+    searchHits: [],
+    searchChunks: [],
+    searchChunksLabel: "",
+    purgeLoading: !1,
+    purgeError: "",
+    warmMinCtxPct: Sa(s, nn, 15, 0, 100),
+    cutoffBytes: 46080,
+    activeCategories: an(s, rt, Zt),
+    customExtensions: an(s, Fe, []),
+    exemptError: "",
+    cliFilterEnabled: !0,
+    readDedupEnabled: !0,
+    maintenanceStatus: "idle",
+    maintenanceReclaimedBytes: 0
+  };
+  e && (e.documentElement.lang = c.locale, e.title = o(c.locale, "pageTitle"), be(c.palette, c.effectiveTheme, e)), _ = !0;
+  const x = /* @__PURE__ */ new Set();
+  let T = null, O = null, L = null, N = !1, P = null, q = 0, H = 0, I = null, k = null, w = 0, j = 0, se = "", U = -1, fe = -1, te = [];
+  function B() {
+    for (const i of x) i();
+  }
+  function m(i) {
+    c = { ...c, ...i }, B();
+  }
+  function Y(i) {
+    return !!(i && i !== "default" && i !== "all" && i !== "app");
+  }
+  function K() {
+    return !c.autoFollow && c.lockedConversationId ? c.lockedConversationId : Y(c.island?.activeConversationId) ? c.island.activeConversationId : Y(c.stats?.sessionId) ? c.stats.sessionId : Y(c.cacheDiag?.sessionId) ? c.cacheDiag.sessionId : "";
+  }
+  function we(i) {
+    try {
+      s?.setItem(
+        Ln,
+        JSON.stringify({
+          enabled: i.enabled,
+          channel: i.channel,
+          cooldownSec: i.cooldownSec,
+          events: i.events,
+          urlHint: i.urlHint,
+          hasToken: i.hasToken,
+          targetHint: i.targetHint,
+          configured: i.configured
+        })
+      );
+    } catch {
+    }
+  }
+  async function ne(i) {
+    return i ? c.isFramelessIsland && X({ type: "copyText", text: i }, r ?? void 0) ? !0 : Jn(i, e) : !1;
+  }
+  function _e(i = !0, d = !1) {
+    if (!c.isFramelessIsland) return;
+    e && e.documentElement.setAttribute(
+      "data-island-state",
+      c.islandExpanded ? "expanded" : "collapsed"
+    );
+    const b = _a({
+      expanded: c.islandExpanded,
+      locked: c.islandLocked,
+      palette: c.palette,
+      animate: i,
+      showQuota: c.popoutShowQuota,
+      doc: e
+    }), C = `${b.expanded ? 1 : 0}:${b.locked ? 1 : 0}:${b.width}:${b.height}:${b.radius}`;
+    !d && C === se || (se = C, X(b, r ?? void 0));
+  }
+  function le(i = {}) {
+    if (!c.isFramelessIsland) return;
+    k !== null && (clearTimeout(k), k = null), I !== null && (clearTimeout(I), I = null), w = 0;
+    const d = i.lock ? !0 : c.islandLocked;
+    m({ islandExpanded: !0, islandLocked: d }), i.lock && X({ type: "setLocked", locked: !0 }, r ?? void 0), _e(i.animate !== !1, !0);
+  }
+  function ae(i = {}) {
+    if (!c.isFramelessIsland || (I !== null && (clearTimeout(I), I = null), k !== null && (clearTimeout(k), k = null), !i.force && (c.islandLocked || c.popoutQuickBusyKind || c.appearanceMenuOpen)))
+      return;
+    i.force && i.suppressHoverUntilExit && (w = Date.now() + 900);
+    const d = !!(i.force && c.islandLocked);
+    m({
+      islandExpanded: !1,
+      ...d ? { islandLocked: !1 } : {},
+      ...i.force ? { appearanceMenuOpen: !1 } : {}
+    }), d && X({ type: "setLocked", locked: !1 }, r ?? void 0), _e(i.animate !== !1, !0);
+  }
+  function Se() {
+    c.isFramelessIsland && (k !== null && (clearTimeout(k), k = null), !(Date.now() < w) && !c.islandExpanded && I === null && (I = setTimeout(() => {
+      I = null, !(Date.now() < w) && le({ lock: !1 });
+    }, 110)));
+  }
+  function G(i = !1) {
+    if (c.isFramelessIsland && (w = 0, I !== null && (clearTimeout(I), I = null), !(!c.islandExpanded || c.islandLocked))) {
+      if (i) {
+        k !== null && (clearTimeout(k), k = null), ae({ force: !1 });
         return;
       }
-      const pill = findJumpTargetEl(ev.target);
-      if (!pill) return;
-      const convId =
-        (pill.dataset && pill.dataset.jumpConv) ||
-        (typeof pill.getAttribute === 'function' ? pill.getAttribute('data-jump-conv') : '') ||
-        '';
-      const cwd =
-        (pill.dataset && pill.dataset.jumpCwd) ||
-        (typeof pill.getAttribute === 'function' ? pill.getAttribute('data-jump-cwd') : '') ||
-        '';
-      const workspaceLabel =
-        (pill.dataset && pill.dataset.jumpWs) ||
-        (typeof pill.getAttribute === 'function' ? pill.getAttribute('data-jump-ws') : '') ||
-        '';
-      if (!convId) return;
-      if (ev.type === 'keydown' && typeof ev.preventDefault === 'function') {
-        ev.preventDefault();
-      }
-      jumpToConversation(convId, { cwd, workspaceLabel, pillEl: pill });
+      k === null && (k = setTimeout(() => {
+        k = null, ae({ force: !1 });
+      }, 260));
     }
-
-    function bindWatchdogJumpListeners() {
-      for (const id of ['wd-other-alerts', 'wd-session-switcher']) {
-        const el = document.getElementById(id);
-        if (el && typeof el.addEventListener === 'function') {
-          el.addEventListener('click', handleWatchdogJumpEvent);
-          el.addEventListener('keydown', handleWatchdogJumpEvent);
-        }
-      }
-    }
-
-    async function copyWatchdogRescueBrief() {
-      const btn = document.getElementById('wd-copy-rescue-btn');
-      syncNativeHostConversation({ reloadIfOpen: false });
-      updateWatchdogIncidentButtons();
-      if (!isWatchdogIncidentAlignedWithTarget()) {
-        return;
-      }
-      const effectiveNativeId = getEffectiveNativeConversationId();
-      const activeConv = selectedConvOverride || effectiveNativeId || (!window.sidecar ? inferredFallbackConvId : '');
-      const rescue = getMatchingRescueBrief();
-      const reqIncidentKey = getCurrentWatchdogIncidentKey();
-      const reqHostEpoch = hostSwitchEpoch;
-      const reqScope = currentScope;
-      const reqStallConvId = reqScope !== 'conversation' ? getCurrentWatchdogCardConversationId() : '';
-      if (reqScope !== 'conversation' && (!reqStallConvId || !reqIncidentKey)) {
-        return;
-      }
-      const startedWithDrawerOpen = handoffDrawerOpen;
-      const startedWithDrawerTargeted = handoffDrawerTargetedAlert;
-      const startedWithDrawerTargetedConvId = handoffDrawerTargetedConvId;
-      const reqDrawerSelectionSeq = handoffDrawerSelectionSeq;
-      const reqFetchSeq = handoffFetchSeq;
-      let md = rescue?.markdown || '';
-      if (!md) {
-        const myCopySeq = ++rescueCopySeq;
-        const confirmed = isCurrentConversationConfirmed();
-        const confirmedConv = getConfirmedConversationId();
-        const convId = reqScope === 'conversation' ? (confirmed ? confirmedConv : activeConv) : '';
-        const matchingInFlight =
-          handoffInFlightRequest &&
-          handoffInFlightRequest.rawPromise &&
-          handoffInFlightRequest.scope === reqScope &&
-          handoffInFlightRequest.hostEpoch === reqHostEpoch &&
-          handoffInFlightRequest.confirmed === confirmed &&
-          handoffInFlightRequest.confirmedConv === confirmedConv &&
-          (handoffInFlightRequest.conversationId || '') === convId &&
-          (handoffInFlightRequest.stallConversationId || '') === reqStallConvId &&
-          (handoffInFlightRequest.incidentKey || '') === (reqIncidentKey || '')
-            ? handoffInFlightRequest
-            : null;
-        const reusedInFlight = Boolean(matchingInFlight);
-        let data = null;
+  }
+  function J() {
+    if (!(!c.isFramelessIsland || te.length > 0)) {
+      if (typeof window < "u" && (!r || r === window) ? (window.__agyIslandNativePointerEnter = () => {
+        Se();
+      }, window.__agyIslandNativePointerLeave = (i = !1) => {
+        G(!!i);
+      }, window.__agyIslandNativeHostHide = () => {
+        c.isFramelessIsland && c.islandExpanded && !c.islandLocked && ae({ force: !1, animate: !1 });
+      }, te.push(() => {
         try {
-          if (matchingInFlight) {
-            data = await matchingInFlight.rawPromise;
-          } else {
-            const res = await apiFetch('/api/handoff', {
-              method: 'POST',
-              body: JSON.stringify({
-                scope: reqScope,
-                conversationId: convId,
-                ...(reqStallConvId ? { stallConversationId: reqStallConvId } : {}),
-                mode: 'agent',
-                includeStall: true,
-                conversationConfirmed: confirmed,
-                ...(window.sidecar ? { fromSidecarHost: true } : {})
-              })
-            });
-            if (res.ok) {
-              data = await res.json();
+          delete window.__agyIslandNativePointerEnter, delete window.__agyIslandNativePointerLeave, delete window.__agyIslandNativeHostHide;
+        } catch {
+        }
+      })) : r && (r.__agyIslandNativePointerEnter = () => {
+        Se();
+      }, r.__agyIslandNativePointerLeave = (i = !1) => {
+        G(!!i);
+      }, r.__agyIslandNativeHostHide = () => {
+        c.isFramelessIsland && c.islandExpanded && !c.islandLocked && ae({ force: !1, animate: !1 });
+      }, te.push(() => {
+        try {
+          delete r.__agyIslandNativePointerEnter, delete r.__agyIslandNativePointerLeave, delete r.__agyIslandNativeHostHide;
+        } catch {
+        }
+      })), e) {
+        const i = e.documentElement, d = () => Se(), b = () => G(!1);
+        i.addEventListener("mouseenter", d), i.addEventListener("mouseleave", b), te.push(() => {
+          i.removeEventListener("mouseenter", d), i.removeEventListener("mouseleave", b);
+        });
+        const C = ($) => {
+          if (!En(r ?? void 0)) return;
+          const oe = $.target?.closest?.("a[href]")?.getAttribute("href")?.trim() ?? "";
+          if (!(!oe || !/^https?:\/\//i.test(oe)))
+            try {
+              const et = new URL(oe).origin, Z = r?.location?.href ? new URL(r.location.href).origin : "";
+              (!Z || et !== Z) && ($.preventDefault(), X({ type: "openExternal", url: oe }, r ?? void 0));
+            } catch {
             }
-          }
-        } catch {}
-        if (data && typeof data === 'object' && data.ok !== false) {
-          syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-          const curIncidentKey = getCurrentWatchdogIncidentKey();
-          const curCardConvId = getCurrentWatchdogCardConversationId();
-          const hasDataIncidentKey = Boolean(typeof data.incidentKey === 'string');
-          const dataIncidentKey = hasDataIncidentKey ? data.incidentKey : '';
-          const dataStallConvId = typeof data?.stallConversationId === 'string' ? data.stallConversationId : '';
-          const recoveredMismatch =
-            ((reqScope === 'conversation' && confirmed) || Boolean(reqStallConvId)) &&
-            hasDataIncidentKey &&
-            dataIncidentKey === '' &&
-            curIncidentKey !== '';
-          const targetedStallMismatch =
-            Boolean(reqStallConvId) &&
-            (dataStallConvId !== reqStallConvId || dataIncidentKey !== curIncidentKey);
-          const serverIncidentMismatch =
-            recoveredMismatch ||
-            targetedStallMismatch ||
-            Boolean(dataIncidentKey && dataIncidentKey !== curIncidentKey);
-          const stillTargetsRequest =
-            myCopySeq === rescueCopySeq &&
-            hostSwitchEpoch === reqHostEpoch &&
-            currentScope === reqScope &&
-            isCurrentConversationConfirmed() === confirmed &&
-            getConfirmedConversationId() === confirmedConv &&
-            isWatchdogIncidentAlignedWithTarget({ requireActive: Boolean(reqStallConvId || reqIncidentKey) }) &&
-            curIncidentKey === reqIncidentKey &&
-            (!reqStallConvId || curCardConvId === reqStallConvId);
-          if (
-            !stillTargetsRequest ||
-            !isHandoffPayloadAttributionValid(data, {
-              expectedScope: reqScope,
-              expectedConfirmed: confirmed,
-              expectedConfirmedConv: confirmedConv,
-              requireScope: true,
-              requireDisplayAnchor: true
-            })
-          ) {
-            return;
-          }
-          if (serverIncidentMismatch) {
-            refreshData(false);
-            return;
-          }
-          md = typeof data.markdown === 'string' ? data.markdown : '';
-          const canUpdateOpenDrawer = Boolean(
-            !reusedInFlight &&
-              md &&
-              startedWithDrawerOpen &&
-              handoffDrawerOpen &&
-              !handoffLoading &&
-              handoffDrawerSelectionSeq === reqDrawerSelectionSeq &&
-              handoffFetchSeq === reqFetchSeq &&
-              (!reqStallConvId ||
-                (startedWithDrawerTargeted &&
-                  handoffDrawerTargetedAlert &&
-                  !handoffDrawerTargetedEnded &&
-                  (!startedWithDrawerTargetedConvId || startedWithDrawerTargetedConvId === reqStallConvId) &&
-                  (!handoffDrawerTargetedConvId || handoffDrawerTargetedConvId === reqStallConvId)))
-          );
-          if (canUpdateOpenDrawer) {
-            ++handoffFetchSeq;
-            handoffInFlightRequest = null;
-            const resolvedRescueIncidentKey =
-              ((reqScope === 'conversation' && confirmed) || Boolean(reqStallConvId)) && hasDataIncidentKey
-                ? dataIncidentKey
-                : dataIncidentKey || curIncidentKey;
-            applyHandoffSnapshot(data, {
-              source: 'rescue_api',
-              scope: reqScope,
-              expectedConfirmed: confirmed,
-              expectedConfirmedConv: confirmedConv,
-              incidentKey: resolvedRescueIncidentKey,
-              ...(reqStallConvId ? { stallConversationId: dataStallConvId } : {})
-            });
-          }
-        }
-      }
-      if (!md) return;
-      const copied = await copyTextToClipboard(md);
-      if (btn) {
-        btn.textContent = copied ? t('copiedBtn') : t('copyFailedBtn');
-        if (wdCopyResetTimer !== null) clearTimeout(wdCopyResetTimer);
-        wdCopyResetTimer = setTimeout(() => {
-          btn.textContent = t('wdCopyRescueBtn');
-          wdCopyResetTimer = null;
-        }, 2000);
-      }
-    }
-
-    function openWatchdogRescueDrawer() {
-      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      updateWatchdogIncidentButtons();
-      if (!isWatchdogIncidentAlignedWithTarget()) {
-        return;
-      }
-      const rescue = getMatchingRescueBrief();
-      if (rescue && rescue.markdown) {
-        resetHandoffDrawerTargetMode();
-        ++handoffFetchSeq;
-        const drawer = document.getElementById('kv-handoff-drawer');
-        if (drawer) {
-          handoffDrawerOpen = true;
-          drawer.classList.remove('hidden');
-        }
-        const rescueIncidentKey = rescue.incidentKey || getCurrentWatchdogIncidentKey();
-        applyHandoffSnapshot(rescue, {
-          source: 'rescue',
-          scope: 'conversation',
-          expectedConfirmed: isCurrentConversationConfirmed(),
-          expectedConfirmedConv: getConfirmedConversationId(),
-          incidentKey: rescueIncidentKey
-        });
-        if (drawer && typeof drawer.scrollIntoView === 'function') {
-          drawer.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        }
-        return;
-      }
-      if (currentScope !== 'conversation') {
-        const activeTarget = getActiveWatchdogCardTarget();
-        if (!activeTarget.stallConversationId || !activeTarget.incidentKey) {
-          return;
-        }
-        const drawer = document.getElementById('kv-handoff-drawer');
-        if (drawer) {
-          handoffDrawerOpen = true;
-          drawer.classList.remove('hidden');
-        }
-        handoffDrawerTargetedAlert = true;
-        handoffDrawerTargetedConvId = activeTarget.stallConversationId;
-        handoffDrawerTargetedEnded = false;
-        ++handoffDrawerSelectionSeq;
-        loadHandoffBrief({
-          forceRefresh: true,
-          stallConversationId: activeTarget.stallConversationId,
-          expectedIncidentKey: activeTarget.incidentKey
-        });
-        if (drawer && typeof drawer.scrollIntoView === 'function') {
-          drawer.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        }
-        return;
-      }
-      toggleHandoffDrawer(true);
-    }
-
-    async function sendWatchdogAction(payload) {
-      const act = payload?.action || '';
-      const isIncidentAct = act === 'ack' || act === 'snooze' || act === 'clear' || act === 'markIdle';
-      const isManualWarmAct = act === 'manualTtlKeepalive';
-      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      updateWatchdogIncidentButtons();
-      if (
-        isIncidentAct &&
-        !isWatchdogIncidentAlignedWithTarget({ requireActive: act === 'ack' || act === 'snooze' })
-      ) {
-        return { ok: false, cancelled: true, reason: 'watchdog_target_unaligned' };
-      }
-      if (
-        isManualWarmAct &&
-        (!isCurrentConversationConfirmed() ||
-          !payload?.conversationId ||
-          payload.conversationId !== getConfirmedConversationId())
-      ) {
-        return { ok: false, cancelled: true, reason: 'manual_warm_target_unaligned' };
-      }
-
-      const reqActionSeq = ++watchdogActionSeq;
-      latestStartedWatchdogActionSeq = reqActionSeq;
-      inFlightWatchdogActionCount += 1;
-      if (inFlightWatchdogActionCount > 1) {
-        sawOutOfOrderWatchdogAction = true;
-      }
-      ++refreshSeq;
-      const reqScope = currentScope;
-      const reqNativeId = getNativeHostConversationId();
-      const reqHostEpoch = hostSwitchEpoch;
-      const activeId = getActiveConversationId();
-      const confirmedId = getConfirmedConversationId();
-      const curWd = cachedWatchdog?.current || null;
-      const fallbackPrimaryConv =
-        cachedWatchdog?.ttlKeepalive?.conversationId ||
-        (!curWd?.isSubagent ? curWd?.conversationId : '') ||
-        '';
-      const convId = isIncidentAct
-        ? (curWd?.conversationId || '')
-        : (activeId || (window.sidecar ? '' : fallbackPrimaryConv));
-      const confirmed = isIncidentAct
-        ? Boolean(reqScope === 'conversation' && confirmedId && convId === confirmedId)
-        : isCurrentConversationConfirmed();
-      try {
-        const res = await apiFetch('/api/watchdog/action', {
-          method: 'POST',
-          body: JSON.stringify({
-            scope: reqScope,
-            conversationId: convId,
-            conversationConfirmed: confirmed,
-            ...payload,
-            ...(window.sidecar ? { fromSidecarHost: true } : {})
-          })
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-        if (
-          reqActionSeq !== watchdogActionSeq ||
-          hostSwitchEpoch !== reqHostEpoch ||
-          currentScope !== reqScope ||
-          getNativeHostConversationId() !== reqNativeId ||
-          (isIncidentAct &&
-            (isCurrentConversationConfirmed() !== confirmed ||
-              (confirmed && getConfirmedConversationId() !== convId)))
-        ) {
-          if (latestStartedWatchdogActionSeq === watchdogActionSeq) {
-            sawOutOfOrderWatchdogAction = true;
-          }
-          return data;
-        }
-        latestAppliedWatchdogActionSeq = reqActionSeq;
-        pendingCustomOverrideConvId = '';
-        if (inFlightWatchdogActionCount > 1 && latestStartedWatchdogActionSeq === watchdogActionSeq) {
-          sawOutOfOrderWatchdogAction = true;
-        }
-        if (data && data.status) {
-          const nextWd = { ...data.status, scope: data.status.scope || reqScope, _hostEpoch: reqHostEpoch };
-          if (
-            data.status.enabled === false ||
-            payload?.action === 'clear' ||
-            payload?.action === 'markIdle' ||
-            (data.status.current &&
-              data.status.current.phase === 'IDLE' &&
-              data.status.current.subphase !== 'stopped_bg_pending')
-          ) {
-            if (cachedKv) cachedKv.conversationActive = false;
-            if (kvTtlState) kvTtlState.conversationActive = false;
-          }
-          if (cachedKv && data.status.ttlKeepalive && shouldAcceptKeepalivePayload(data.status.ttlKeepalive)) {
-            cachedKv.ttlKeepalive = data.status.ttlKeepalive;
-          }
-          renderWatchdogCard(nextWd, { expectedEpoch: reqHostEpoch });
-        } else {
-          refreshData(false);
-        }
-        return data;
-      } catch (err) {
-        if (
-          (reqActionSeq !== watchdogActionSeq || inFlightWatchdogActionCount > 1) &&
-          latestStartedWatchdogActionSeq === watchdogActionSeq
-        ) {
-          sawOutOfOrderWatchdogAction = true;
-        }
-        throw err;
-      } finally {
-        inFlightWatchdogActionCount = Math.max(0, inFlightWatchdogActionCount - 1);
-        if (inFlightWatchdogActionCount === 0) {
-          pendingCustomOverrideConvId = '';
-          if (sawOutOfOrderWatchdogAction && latestStartedWatchdogActionSeq === watchdogActionSeq) {
-            sawOutOfOrderWatchdogAction = false;
-            refreshData(true);
-          }
-        }
-      }
-    }
-
-    async function snoozeWatchdogAlert() {
-      try {
-        await sendWatchdogAction({ action: 'ack', snoozeSec: 300 });
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    async function markWatchdogIdle() {
-      try {
-        await sendWatchdogAction({ action: 'clear' });
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    async function toggleWatchdogEnabled() {
-      const btn = document.getElementById('wd-enable-btn');
-      const next = btn?.dataset?.enabled !== '1';
-      try {
-        await sendWatchdogAction({ action: 'setEnabled', enabled: next });
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    async function toggleWatchdogNotify() {
-      const btn = document.getElementById('wd-notify-btn');
-      const next = btn?.dataset?.enabled !== '1';
-      try {
-        await sendWatchdogAction({ action: 'setDesktopNotify', enabled: next });
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    let cachedRemoteNotify = null;
-    let remoteNotifyDirty = false;
-    let remoteNotifyPendingClearToken = false;
-    let remoteNotifyPendingClearUrl = false;
-    let remoteNotifyDraftEnabled = false;
-    let remoteNotifyDraftEvents = ['stall', 'safety_monitor', 'watermark_critical', 'keepalive_exhausted'];
-    const REMOTE_NOTIFY_EVENT_KEYS = ['stall', 'safety_monitor', 'watermark_critical', 'keepalive_exhausted'];
-
-    function markRemoteNotifyDirty() {
-      remoteNotifyDirty = true;
-    }
-
-    function getRemoteChannelLabel(ch) {
-      const map = {
-        webhook: 'rnChannelWebhook',
-        telegram: 'rnChannelTelegram',
-        feishu: 'rnChannelFeishu',
-        dingtalk: 'rnChannelDingtalk',
-        bark: 'rnChannelBark',
-        ntfy: 'rnChannelNtfy'
-      };
-      return t(map[ch] || 'rnChannelWebhook');
-    }
-
-    function setClassFlag(el, cls, on) {
-      if (!el || !el.classList) return;
-      if (on) el.classList.add(cls);
-      else el.classList.remove(cls);
-    }
-
-    function syncRemoteChannelFields(channel) {
-      const ch = channel || 'webhook';
-      const urlRow = document.getElementById('rn-url-row');
-      const urlLabel = document.getElementById('rn-url-label');
-      const urlInput = document.getElementById('rn-url-input');
-      const tokenRow = document.getElementById('rn-token-row');
-      const tokenLabel = document.getElementById('rn-token-label');
-      const targetRow = document.getElementById('rn-target-row');
-      const targetLabel = document.getElementById('rn-target-label');
-      const targetInput = document.getElementById('rn-target-input');
-
-      setClassFlag(urlRow, 'hidden', ch === 'telegram');
-      if (urlLabel) {
-        urlLabel.textContent = ch === 'bark' || ch === 'ntfy' ? t('rnUrlServerLabel') : t('rnUrlLabel');
-      }
-      if (urlInput) {
-        urlInput.placeholder =
-          ch === 'bark' ? t('rnUrlBarkPlaceholder') : ch === 'ntfy' ? t('rnUrlNtfyPlaceholder') : t('rnUrlPlaceholder');
-      }
-
-      if (tokenRow && tokenRow.classList) tokenRow.classList.remove('hidden');
-      if (tokenLabel) {
-        tokenLabel.textContent =
-          ch === 'telegram'
-            ? t('rnTokenBotLabel')
-            : ch === 'bark'
-              ? t('rnTokenBarkLabel')
-              : ch === 'ntfy'
-                ? t('rnTokenBearerLabel')
-                : t('rnTokenSecretLabel');
-      }
-
-      const showTarget = ch === 'telegram' || ch === 'ntfy';
-      setClassFlag(targetRow, 'hidden', !showTarget);
-      if (targetLabel) {
-        targetLabel.textContent = ch === 'ntfy' ? t('rnTargetTopicLabel') : t('rnTargetChatLabel');
-      }
-      if (targetInput) {
-        targetInput.placeholder = ch === 'ntfy' ? t('rnTargetTopicPlaceholder') : t('rnTargetChatPlaceholder');
-      }
-    }
-
-    function renderRemoteNotifyEventChips() {
-      for (const evKey of REMOTE_NOTIFY_EVENT_KEYS) {
-        const btn = document.getElementById(`rn-ev-${evKey}`);
-        if (!btn) continue;
-        const on = remoteNotifyDraftEvents.includes(evKey);
-        if (btn.dataset) btn.dataset.enabled = on ? '1' : '0';
-        setClassFlag(btn, 'is-on', on);
-      }
-    }
-
-    function setRemoteNotifyStatusMessage(msg, kind = '') {
-      const el = document.getElementById('rn-status-msg');
-      if (!el) return;
-      if (!msg) {
-        el.textContent = '';
-        el.className = 'rn-status-msg hidden';
-        return;
-      }
-      el.textContent = msg;
-      el.className = `rn-status-msg${kind === 'ok' ? ' is-ok' : kind === 'err' ? ' is-err' : ''}`;
-    }
-
-    function renderRemoteNotifySavedHints(rn, activeChannel) {
-      const sameChannel = !rn || activeChannel === (rn.channel || 'webhook');
-      const envLocked = Boolean(rn?.envLocked);
-
-      const urlHint = document.getElementById('rn-url-hint');
-      const urlClearBtn = document.getElementById('rn-url-clear-btn');
-      const hasUrlVisible = Boolean(sameChannel && rn?.hasUrl && rn?.urlPreview && !remoteNotifyPendingClearUrl);
-      if (urlHint) {
-        urlHint.textContent = hasUrlVisible ? rn.urlPreview : '';
-        setClassFlag(urlHint, 'hidden', !hasUrlVisible);
-      }
-      setClassFlag(urlClearBtn, 'hidden', !hasUrlVisible || envLocked);
-
-      const tokenSaved = document.getElementById('rn-token-saved');
-      const tokenClearBtn = document.getElementById('rn-token-clear-btn');
-      const hasTokenVisible = Boolean(sameChannel && rn?.hasToken && !remoteNotifyPendingClearToken);
-      setClassFlag(tokenSaved, 'hidden', !hasTokenVisible);
-      setClassFlag(tokenClearBtn, 'hidden', !hasTokenVisible || envLocked);
-
-      const targetHint = document.getElementById('rn-target-hint');
-      const hasTargetVisible = Boolean(sameChannel && rn?.hasTarget && rn?.targetPreview);
-      if (targetHint) {
-        targetHint.textContent = hasTargetVisible ? rn.targetPreview : '';
-        setClassFlag(targetHint, 'hidden', !hasTargetVisible);
-      }
-    }
-
-    function applyRemoteNotifyLockState(envLocked) {
-      const locked = Boolean(envLocked);
-      const ids = [
-        'rn-enable-btn',
-        'rn-channel-select',
-        'rn-cooldown-input',
-        'rn-url-input',
-        'rn-token-input',
-        'rn-target-input',
-        'rn-save-btn'
-      ];
-      for (const id of ids) {
-        const el = document.getElementById(id);
-        if (el) el.disabled = locked;
-      }
-      for (const evKey of REMOTE_NOTIFY_EVENT_KEYS) {
-        const btn = document.getElementById(`rn-ev-${evKey}`);
-        if (btn) btn.disabled = locked;
-      }
-    }
-
-    function renderRemoteNotifyPanel(rn, { forceLabelsOnly = false } = {}) {
-      if (!rn || typeof rn !== 'object') return;
-      cachedRemoteNotify = rn;
-
-      const pill = document.getElementById('rn-status-pill');
-      const overrideBadge = document.getElementById('rn-override-badge');
-      const circuit = rn.circuit || null;
-      if (pill) {
-        if (!rn.enabled) {
-          pill.textContent = t('rnStatusOff');
-          pill.className = 'meta-tag';
-        } else if (circuit && circuit.state === 'open') {
-          pill.textContent = t('rnStatusCircuitOpen', { s: circuit.retryInSec || 60 });
-          pill.className = 'meta-tag is-warn';
-        } else if (!rn.configured) {
-          pill.textContent = t('rnStatusUnconfigured');
-          pill.className = 'meta-tag is-warn';
-        } else {
-          pill.textContent = t('rnStatusOn', { ch: getRemoteChannelLabel(rn.channel) });
-          pill.className = 'meta-tag is-ok';
-        }
-      }
-      if (overrideBadge) {
-        if (rn.envLocked) {
-          overrideBadge.textContent = t('rnEnvLockedBadge');
-          setClassFlag(overrideBadge, 'hidden', false);
-        } else {
-          overrideBadge.textContent = '';
-          setClassFlag(overrideBadge, 'hidden', true);
-        }
-      }
-
-      const details = document.getElementById('remote-notify-details');
-      const shouldSyncInputs = !forceLabelsOnly && !(details && details.open && remoteNotifyDirty);
-      if (shouldSyncInputs) {
-        remoteNotifyDirty = false;
-        remoteNotifyDraftEnabled = Boolean(rn.enabled);
-        remoteNotifyDraftEvents = Array.isArray(rn.events) ? [...rn.events] : [...REMOTE_NOTIFY_EVENT_KEYS];
-        remoteNotifyPendingClearToken = false;
-        remoteNotifyPendingClearUrl = false;
-        const chSel = document.getElementById('rn-channel-select');
-        if (chSel && rn.channel) chSel.value = rn.channel;
-        const cdInput = document.getElementById('rn-cooldown-input');
-        if (cdInput && Number.isFinite(Number(rn.cooldownSec))) cdInput.value = String(rn.cooldownSec);
-        const urlEl = document.getElementById('rn-url-input');
-        const tokEl = document.getElementById('rn-token-input');
-        const tgtEl = document.getElementById('rn-target-input');
-        if (urlEl) urlEl.value = '';
-        if (tokEl) tokEl.value = '';
-        if (tgtEl) tgtEl.value = '';
-      }
-
-      const activeChannel = document.getElementById('rn-channel-select')?.value || rn.channel || 'webhook';
-      renderRemoteNotifySavedHints(rn, activeChannel);
-      applyRemoteNotifyLockState(rn.envLocked);
-      updateFeaturePill('rn-enable-btn', t('rnEnableLabel'), remoteNotifyDraftEnabled);
-      renderRemoteNotifyEventChips();
-      syncRemoteChannelFields(activeChannel);
-    }
-
-    function onRemoteNotifyChannelChange() {
-      remoteNotifyDirty = true;
-      remoteNotifyPendingClearToken = false;
-      remoteNotifyPendingClearUrl = false;
-      const ch = document.getElementById('rn-channel-select')?.value || 'webhook';
-      syncRemoteChannelFields(ch);
-      renderRemoteNotifySavedHints(cachedRemoteNotify, ch);
-    }
-
-    function toggleRemoteNotifyEnabled() {
-      if (cachedRemoteNotify?.envLocked) return;
-      remoteNotifyDirty = true;
-      remoteNotifyDraftEnabled = !remoteNotifyDraftEnabled;
-      updateFeaturePill('rn-enable-btn', t('rnEnableLabel'), remoteNotifyDraftEnabled);
-    }
-
-    function toggleRemoteNotifyEvent(evKey) {
-      if (cachedRemoteNotify?.envLocked) return;
-      if (!REMOTE_NOTIFY_EVENT_KEYS.includes(evKey)) return;
-      remoteNotifyDirty = true;
-      const idx = remoteNotifyDraftEvents.indexOf(evKey);
-      if (idx >= 0) remoteNotifyDraftEvents.splice(idx, 1);
-      else remoteNotifyDraftEvents.push(evKey);
-      renderRemoteNotifyEventChips();
-    }
-
-    function clearRemoteNotifyUrl() {
-      if (cachedRemoteNotify?.envLocked) return;
-      remoteNotifyDirty = true;
-      remoteNotifyPendingClearUrl = true;
-      const urlInput = document.getElementById('rn-url-input');
-      if (urlInput) urlInput.value = '';
-      const urlHint = document.getElementById('rn-url-hint');
-      const urlClearBtn = document.getElementById('rn-url-clear-btn');
-      if (urlHint) urlHint.textContent = '';
-      setClassFlag(urlHint, 'hidden', true);
-      setClassFlag(urlClearBtn, 'hidden', true);
-    }
-
-    function clearRemoteNotifyToken() {
-      if (cachedRemoteNotify?.envLocked) return;
-      remoteNotifyDirty = true;
-      remoteNotifyPendingClearToken = true;
-      const tokenInput = document.getElementById('rn-token-input');
-      if (tokenInput) tokenInput.value = '';
-      const tokenSaved = document.getElementById('rn-token-saved');
-      const tokenClearBtn = document.getElementById('rn-token-clear-btn');
-      setClassFlag(tokenSaved, 'hidden', true);
-      setClassFlag(tokenClearBtn, 'hidden', true);
-    }
-
-    async function saveRemoteNotifyConfig() {
-      if (cachedRemoteNotify?.envLocked) {
-        setRemoteNotifyStatusMessage(t('rnEnvLockedNotice'), 'err');
-        return;
-      }
-      const ch = document.getElementById('rn-channel-select')?.value || 'webhook';
-      const urlVal = (document.getElementById('rn-url-input')?.value || '').trim();
-      const tokenVal = (document.getElementById('rn-token-input')?.value || '').trim();
-      const targetVal = (document.getElementById('rn-target-input')?.value || '').trim();
-      const cdRaw = Number(document.getElementById('rn-cooldown-input')?.value || 300);
-      const cooldownSec = Number.isFinite(cdRaw) ? Math.min(3600, Math.max(30, Math.floor(cdRaw))) : 300;
-      const payload = {
-        action: 'save',
-        enabled: remoteNotifyDraftEnabled,
-        channel: ch,
-        events: [...remoteNotifyDraftEvents],
-        cooldownSec
-      };
-      if (remoteNotifyPendingClearUrl && !urlVal) payload.clearUrl = true;
-      else if (urlVal) payload.url = urlVal;
-      if (remoteNotifyPendingClearToken && !tokenVal) payload.clearToken = true;
-      else if (tokenVal) payload.token = tokenVal;
-      if (targetVal) payload.target = targetVal;
-
-      setRemoteNotifyStatusMessage('');
-      try {
-        const res = await apiFetch('/api/remote-notify', {
-          method: 'POST',
-          body: JSON.stringify(payload)
-        });
-        const body = await res.json().catch(() => ({}));
-        if (!res.ok || body.ok === false) {
-          setRemoteNotifyStatusMessage(t('rnSaveFailMsg', { err: body.error || `HTTP ${res.status}` }), 'err');
-          return;
-        }
-        remoteNotifyDirty = false;
-        remoteNotifyPendingClearToken = false;
-        remoteNotifyPendingClearUrl = false;
-        const urlEl = document.getElementById('rn-url-input');
-        const tokEl = document.getElementById('rn-token-input');
-        const tgtEl = document.getElementById('rn-target-input');
-        if (urlEl) urlEl.value = '';
-        if (tokEl) tokEl.value = '';
-        if (tgtEl) tgtEl.value = '';
-        if (body.remoteNotify) renderRemoteNotifyPanel(body.remoteNotify);
-        setRemoteNotifyStatusMessage(t('rnSavedMsg'), 'ok');
-      } catch (e) {
-        setRemoteNotifyStatusMessage(t('rnSaveFailMsg', { err: e?.message || 'network error' }), 'err');
-      }
-    }
-
-    async function sendTestRemoteNotify() {
-      const btn = document.getElementById('rn-test-btn');
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = t('rnTestingBtn');
-      }
-      setRemoteNotifyStatusMessage('');
-      try {
-        if (remoteNotifyDirty && !cachedRemoteNotify?.envLocked) {
-          await saveRemoteNotifyConfig();
-          if (remoteNotifyDirty) return;
-        }
-        const res = await apiFetch('/api/remote-notify', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'test' })
-        });
-        const body = await res.json().catch(() => ({}));
-        if (body.remoteNotify) renderRemoteNotifyPanel(body.remoteNotify);
-        if (!res.ok || body.ok === false) {
-          setRemoteNotifyStatusMessage(t('rnTestFailMsg', { err: body.error || body.reason || `HTTP ${res.status}` }), 'err');
-          return;
-        }
-        setRemoteNotifyStatusMessage(
-          t('rnTestOkMsg', { ch: getRemoteChannelLabel(body.channel || cachedRemoteNotify?.channel), ms: Number(body.latencyMs || 0) }),
-          'ok'
-        );
-      } catch (e) {
-        setRemoteNotifyStatusMessage(t('rnTestFailMsg', { err: e?.message || 'network error' }), 'err');
-      } finally {
-        if (btn) {
-          btn.disabled = false;
-          btn.textContent = t('rnTestBtn');
-        }
-      }
-    }
-
-    const KEEPALIVE_INTERVAL_PRESETS = [0, 240, 540, 900];
-    let cachedGlobalKeepalive = { globalMaxCount: 0, fallbackMaxCount: 1, minContextPct: 15, globalIntervalSec: 0 };
-    let globalCustomIntervalOpen = false;
-    let windowCustomIntervalOpen = false;
-    let minCtxActionSeq = 0;
-    let inFlightMinCtxActionCount = 0;
-    let unboundKeepaliveState = {
-      enabled: false,
-      maxCount: 1,
-      globalMaxCount: 0,
-      fallbackMaxCount: 1,
-      intervalSec: 0,
-      globalIntervalSec: 0,
-      isCustomOverride: false,
-      usedCount: 0,
-      coldMissTripped: false,
-      lastError: ''
-    };
-
-    function normalizeKeepaliveIntervalSecClient(raw, fallback = 0) {
-      if (raw === null || raw === undefined || raw === '') return fallback;
-      const n = Number(raw);
-      if (!Number.isFinite(n)) return fallback;
-      const floored = Math.floor(n);
-      if (floored <= 0) return 0;
-      return Math.min(3600, Math.max(60, floored));
-    }
-
-    function syncKeepaliveIntervalOptionLabels(prefix) {
-      const mapping = [
-        ['0', 'kvKeepaliveIntervalAuto'],
-        ['240', 'kvKeepaliveInterval4m'],
-        ['540', 'kvKeepaliveInterval9m'],
-        ['900', 'kvKeepaliveInterval15m'],
-        ['custom', 'kvKeepaliveIntervalCustom']
-      ];
-      for (const [suffix, key] of mapping) {
-        const opt = document.getElementById(`${prefix}-opt-${suffix}`);
-        if (opt) opt.textContent = t(key);
-      }
-    }
-
-    function resolveActiveWindowCapTokens(explicitWinTokens) {
-      const candidates = [
-        explicitWinTokens,
-        cachedKv?.modelProfile?.windowTokens,
-        cachedKv?.ttlKeepalive?.windowTokens,
-        cachedWatchdog?.ttlKeepalive?.windowTokens,
-        cachedWatchdog?.current?.windowTokens
-      ];
-      for (const c of candidates) {
-        const n = Number(c);
-        if (Number.isFinite(n) && n >= 8000) return Math.floor(n);
-      }
-      return 200000;
-    }
-
-    function renderKeepaliveMinContextControls(rawPct, rawWinTokens) {
-      const pctInput = document.getElementById('ka-min-ctx-pct-input');
-      const hintEl = document.getElementById('ka-min-ctx-k-hint');
-      const ctrlEl = document.getElementById('ka-min-ctx-control');
-      const lblEl = document.getElementById('ka-min-ctx-label');
-      const pct = Number.isFinite(Number(rawPct))
-        ? Math.min(100, Math.max(0, Math.floor(Number(rawPct))))
-        : cachedGlobalKeepalive.minContextPct;
-      const winTokens = resolveActiveWindowCapTokens(rawWinTokens);
-      if (lblEl) lblEl.textContent = t('kaMinCtxLabel');
-      if (ctrlEl) ctrlEl.title = t('kaMinCtxTip');
-      if (pctInput && document.activeElement !== pctInput) {
-        pctInput.value = String(pct);
-      }
-      if (hintEl) {
-        if (pct <= 0) {
-          hintEl.textContent = t('kaMinCtxNoMin');
-        } else {
-          const minTok = Math.round((winTokens * pct) / 100);
-          const kNum = Math.round(minTok / 1000);
-          const kStr = kNum > 0 ? `${kNum}k` : `${(minTok / 1000).toFixed(1)}k`;
-          const winK = Math.round(winTokens / 1000);
-          hintEl.textContent = `≈${kStr}/${winK}k`;
-        }
-      }
-    }
-
-    async function changeTtlKeepaliveMinContextPct(rawVal) {
-      const prevPct = cachedGlobalKeepalive.minContextPct;
-      const pctInput = document.getElementById('ka-min-ctx-pct-input');
-      const trimmed = rawVal === null || rawVal === undefined ? '' : String(rawVal).trim();
-      if (trimmed === '' || !Number.isFinite(Number(trimmed))) {
-        if (pctInput) pctInput.value = String(prevPct);
-        renderKeepaliveMinContextControls(prevPct);
-        return;
-      }
-      const parsed = Math.min(100, Math.max(0, Math.floor(Number(trimmed))));
-      if (pctInput) pctInput.value = String(parsed);
-      cachedGlobalKeepalive = { ...cachedGlobalKeepalive, minContextPct: parsed };
-      renderKeepaliveMinContextControls(parsed);
-      const myMinCtxSeq = ++minCtxActionSeq;
-      inFlightMinCtxActionCount += 1;
-      const expectedSeq = watchdogActionSeq + 1;
-      try {
-        const data = await sendWatchdogAction({
-          action: 'setTtlKeepaliveMinContextPct',
-          minContextPct: parsed
-        });
-        const effPct = data?.globalTtlKeepaliveMinContextPct ?? data?.status?.globalTtlKeepaliveMinContextPct;
-        if (myMinCtxSeq === minCtxActionSeq && Number.isFinite(Number(effPct))) {
-          const snapped = Math.min(100, Math.max(0, Math.floor(Number(effPct))));
-          cachedGlobalKeepalive = { ...cachedGlobalKeepalive, minContextPct: snapped };
-          if (pctInput) pctInput.value = String(snapped);
-          renderKeepaliveMinContextControls(snapped);
-        }
-      } catch (e) {
-        console.error(e);
-        if (myMinCtxSeq === minCtxActionSeq && watchdogActionSeq === expectedSeq) {
-          cachedGlobalKeepalive = { ...cachedGlobalKeepalive, minContextPct: prevPct };
-          if (pctInput) pctInput.value = String(prevPct);
-          renderKeepaliveMinContextControls(prevPct);
-        }
-      } finally {
-        inFlightMinCtxActionCount = Math.max(0, inFlightMinCtxActionCount - 1);
-      }
-    }
-
-    function syncGlobalKeepaliveFromPayload(rawGlobalMax, rawFallbackMax, rawMinContextPct, rawGlobalIntervalSec) {
-      const nextGlobal = Number.isFinite(Number(rawGlobalMax))
-        ? Math.min(20, Math.max(0, Math.floor(Number(rawGlobalMax))))
-        : cachedGlobalKeepalive.globalMaxCount;
-      const nextFallback = Number.isFinite(Number(rawFallbackMax)) && Number(rawFallbackMax) >= 1
-        ? Math.min(20, Math.max(1, Math.floor(Number(rawFallbackMax))))
-        : nextGlobal >= 1
-          ? nextGlobal
-          : cachedGlobalKeepalive.fallbackMaxCount;
-      const nextMinPct =
-        inFlightMinCtxActionCount > 0
-          ? cachedGlobalKeepalive.minContextPct
-          : Number.isFinite(Number(rawMinContextPct))
-            ? Math.min(100, Math.max(0, Math.floor(Number(rawMinContextPct))))
-            : cachedGlobalKeepalive.minContextPct;
-      const nextGlobalInterval =
-        rawGlobalIntervalSec !== undefined && rawGlobalIntervalSec !== null
-          ? normalizeKeepaliveIntervalSecClient(rawGlobalIntervalSec, cachedGlobalKeepalive.globalIntervalSec)
-          : cachedGlobalKeepalive.globalIntervalSec;
-      cachedGlobalKeepalive = {
-        globalMaxCount: nextGlobal,
-        fallbackMaxCount: nextFallback,
-        minContextPct: nextMinPct,
-        globalIntervalSec: nextGlobalInterval
-      };
-      if (!unboundKeepaliveState.isCustomOverride) {
-        unboundKeepaliveState = {
-          ...unboundKeepaliveState,
-          enabled: nextGlobal >= 1,
-          maxCount: nextGlobal >= 1 ? nextGlobal : nextFallback,
-          globalMaxCount: nextGlobal,
-          fallbackMaxCount: nextFallback,
-          intervalSec: nextGlobalInterval,
-          globalIntervalSec: nextGlobalInterval
         };
-      }
-      renderGlobalKeepaliveControls(nextGlobal, nextFallback, nextGlobalInterval);
-      renderKeepaliveMinContextControls(nextMinPct);
-    }
-
-    function renderGlobalKeepaliveControls(rawGlobalMax, rawFallbackMax, rawGlobalIntervalSec) {
-      const btn = document.getElementById('kv-global-keepalive-btn');
-      const grp = document.getElementById('kv-global-keepalive-group');
-      const maxInput = document.getElementById('kv-global-keepalive-max');
-      const intervalSelect = document.getElementById('kv-global-keepalive-interval');
-      const customWrap = document.getElementById('kv-global-keepalive-interval-custom-wrap');
-      const customInput = document.getElementById('kv-global-keepalive-interval-custom');
-      const globalMax = Number.isFinite(Number(rawGlobalMax))
-        ? Math.min(20, Math.max(0, Math.floor(Number(rawGlobalMax))))
-        : cachedGlobalKeepalive.globalMaxCount;
-      const fallbackMax = Number.isFinite(Number(rawFallbackMax)) && Number(rawFallbackMax) >= 1
-        ? Math.min(20, Math.max(1, Math.floor(Number(rawFallbackMax))))
-        : globalMax >= 1
-          ? globalMax
-          : cachedGlobalKeepalive.fallbackMaxCount;
-      const globalInterval =
-        rawGlobalIntervalSec !== undefined && rawGlobalIntervalSec !== null
-          ? normalizeKeepaliveIntervalSecClient(rawGlobalIntervalSec, cachedGlobalKeepalive.globalIntervalSec)
-          : cachedGlobalKeepalive.globalIntervalSec;
-      const isOn = globalMax >= 1;
-      if (btn) {
-        if (btn.dataset) {
-          btn.dataset.max = String(globalMax);
-          btn.dataset.fallback = String(fallbackMax);
-          btn.dataset.interval = String(globalInterval);
-        }
-        btn.className = isOn ? 'toggle-chip is-on' : 'toggle-chip';
-        const label = t('kvGlobalKeepaliveLabel');
-        const sep = currentLang === 'zh' ? '：' : ': ';
-        btn.innerText = isOn ? `${label}${sep}×` : `${label}${sep}${t('stateOff')}`;
-        btn.title = t('kvGlobalKeepaliveTip');
-      }
-      if (grp) {
-        grp.className = isOn
-          ? 'keepalive-group keepalive-global-group is-on'
-          : 'keepalive-group keepalive-global-group';
-      }
-      if (maxInput && document.activeElement !== maxInput) {
-        maxInput.value = String(globalMax);
-      }
-      syncKeepaliveIntervalOptionLabels('kv-global-keepalive-interval');
-      const isPreset = KEEPALIVE_INTERVAL_PRESETS.includes(globalInterval);
-      const showCustom = !isPreset || globalCustomIntervalOpen;
-      if (intervalSelect) {
-        intervalSelect.title = t('kvGlobalKeepaliveIntervalTip');
-        if (document.activeElement !== intervalSelect) {
-          intervalSelect.value = showCustom ? 'custom' : String(globalInterval);
-        }
-      }
-      if (customWrap) {
-        customWrap.title = t('kvKeepaliveIntervalCustomTip');
-        customWrap.className = showCustom
-          ? 'keepalive-interval-custom-wrap'
-          : 'keepalive-interval-custom-wrap hidden';
-      }
-      if (customInput && !isPreset && document.activeElement !== customInput) {
-        customInput.value = String(Math.max(1, Math.min(60, Math.round(globalInterval / 60))));
-      }
-    }
-
-    async function toggleGlobalTtlKeepalive() {
-      const btn = document.getElementById('kv-global-keepalive-btn');
-      const curGlobal = Number.isFinite(Number(btn?.dataset?.max))
-        ? Math.min(20, Math.max(0, Math.floor(Number(btn.dataset.max))))
-        : cachedGlobalKeepalive.globalMaxCount;
-      const curFallback = Number.isFinite(Number(btn?.dataset?.fallback)) && Number(btn?.dataset?.fallback) >= 1
-        ? Math.min(20, Math.max(1, Math.floor(Number(btn.dataset.fallback))))
-        : cachedGlobalKeepalive.fallbackMaxCount;
-      const nextMax = curGlobal >= 1 ? 0 : curFallback;
-      return changeGlobalTtlKeepaliveMax(nextMax);
-    }
-
-    async function changeGlobalTtlKeepaliveMax(rawVal) {
-      const prevGlobalMax = cachedGlobalKeepalive.globalMaxCount;
-      const prevFallbackMax = cachedGlobalKeepalive.fallbackMaxCount;
-      const prevUnbound = { ...unboundKeepaliveState };
-      const prevWindowSnap = snapshotKeepaliveUiState();
-      const trimmed = rawVal === null || rawVal === undefined ? '' : String(rawVal).trim();
-      const maxInput = document.getElementById('kv-global-keepalive-max');
-      if (trimmed === '' || !Number.isFinite(Number(trimmed))) {
-        if (maxInput) maxInput.value = String(prevGlobalMax);
-        return;
-      }
-      const parsed = Math.min(20, Math.max(0, Math.floor(Number(trimmed))));
-      const nextFallback = parsed >= 1 ? parsed : prevFallbackMax;
-      if (maxInput) maxInput.value = String(parsed);
-      syncGlobalKeepaliveFromPayload(parsed, nextFallback);
-      const curTargetId = resolveKeepaliveConversationId() || '__default__';
-      const hasInFlightWindowCustom =
-        Boolean(pendingCustomOverrideConvId) && pendingCustomOverrideConvId === curTargetId;
-      if (!prevWindowSnap.isSubagent && !prevWindowSnap.isCustomOverride && !hasInFlightWindowCustom) {
-        renderKeepaliveControls({
-          ...prevWindowSnap,
-          enabled: parsed >= 1,
-          maxCount: parsed >= 1 ? parsed : nextFallback,
-          globalMaxCount: parsed,
-          fallbackMaxCount: nextFallback
-        });
-      }
-      const expectedSeq = watchdogActionSeq + 1;
-      try {
-        const data = await sendWatchdogAction({
-          action: 'setGlobalTtlKeepalive',
-          maxCount: parsed
-        });
-        if (
-          watchdogActionSeq === expectedSeq &&
-          maxInput &&
-          data &&
-          Number.isFinite(Number(data.globalTtlKeepaliveMaxCount)) &&
-          Number(data.globalTtlKeepaliveMaxCount) !== parsed
-        ) {
-          maxInput.value = String(Math.min(20, Math.max(0, Math.floor(Number(data.globalTtlKeepaliveMaxCount)))));
-        }
-      } catch (e) {
-        console.error(e);
-        if (watchdogActionSeq === expectedSeq) {
-          cachedGlobalKeepalive = {
-            ...cachedGlobalKeepalive,
-            globalMaxCount: prevGlobalMax,
-            fallbackMaxCount: prevFallbackMax
-          };
-          unboundKeepaliveState = prevUnbound;
-          renderGlobalKeepaliveControls(prevGlobalMax, prevFallbackMax, cachedGlobalKeepalive.globalIntervalSec);
-          renderKeepaliveControls(prevWindowSnap);
-        }
-      }
-    }
-
-    async function commitGlobalTtlKeepaliveInterval(nextIntervalSec) {
-      const prevGlobalInterval = cachedGlobalKeepalive.globalIntervalSec;
-      const prevUnbound = { ...unboundKeepaliveState };
-      const prevWindowSnap = snapshotKeepaliveUiState();
-      const parsed = normalizeKeepaliveIntervalSecClient(nextIntervalSec, 0);
-      globalCustomIntervalOpen = false;
-      syncGlobalKeepaliveFromPayload(
-        cachedGlobalKeepalive.globalMaxCount,
-        cachedGlobalKeepalive.fallbackMaxCount,
-        undefined,
-        parsed
-      );
-      const curTargetId = resolveKeepaliveConversationId() || '__default__';
-      const hasInFlightWindowCustom =
-        Boolean(pendingCustomOverrideConvId) && pendingCustomOverrideConvId === curTargetId;
-      if (!prevWindowSnap.isSubagent && !prevWindowSnap.isCustomOverride && !hasInFlightWindowCustom) {
-        renderKeepaliveControls({
-          ...prevWindowSnap,
-          intervalSec: parsed,
-          globalIntervalSec: parsed
-        });
-      }
-      const expectedSeq = watchdogActionSeq + 1;
-      try {
-        const data = await sendWatchdogAction({
-          action: 'setGlobalTtlKeepaliveInterval',
-          intervalSec: parsed
-        });
-        const effInterval = data?.globalTtlKeepaliveIntervalSec ?? data?.status?.globalTtlKeepaliveIntervalSec;
-        if (watchdogActionSeq === expectedSeq && Number.isFinite(Number(effInterval))) {
-          const snapped = normalizeKeepaliveIntervalSecClient(effInterval, parsed);
-          syncGlobalKeepaliveFromPayload(
-            cachedGlobalKeepalive.globalMaxCount,
-            cachedGlobalKeepalive.fallbackMaxCount,
-            undefined,
-            snapped
-          );
-        }
-      } catch (e) {
-        console.error(e);
-        if (watchdogActionSeq === expectedSeq) {
-          cachedGlobalKeepalive = {
-            ...cachedGlobalKeepalive,
-            globalIntervalSec: prevGlobalInterval
-          };
-          unboundKeepaliveState = prevUnbound;
-          renderGlobalKeepaliveControls(
-            cachedGlobalKeepalive.globalMaxCount,
-            cachedGlobalKeepalive.fallbackMaxCount,
-            prevGlobalInterval
-          );
-          renderKeepaliveControls(prevWindowSnap);
-        }
-      }
-    }
-
-    async function changeGlobalTtlKeepaliveInterval(rawPreset) {
-      const str = String(rawPreset ?? '').trim();
-      if (str === 'custom') {
-        globalCustomIntervalOpen = true;
-        const customInput = document.getElementById('kv-global-keepalive-interval-custom');
-        const curSec = cachedGlobalKeepalive.globalIntervalSec;
-        if (customInput) {
-          customInput.value = String(curSec >= 60 ? Math.max(1, Math.min(60, Math.round(curSec / 60))) : 5);
-        }
-        renderGlobalKeepaliveControls(
-          cachedGlobalKeepalive.globalMaxCount,
-          cachedGlobalKeepalive.fallbackMaxCount,
-          curSec
-        );
-        if (customInput && typeof customInput.focus === 'function') customInput.focus();
-        if (customInput && typeof customInput.select === 'function') customInput.select();
-        return;
-      }
-      return commitGlobalTtlKeepaliveInterval(normalizeKeepaliveIntervalSecClient(str, 0));
-    }
-
-    async function changeGlobalTtlKeepaliveCustomMin(rawMin) {
-      const trimmed = rawMin === null || rawMin === undefined ? '' : String(rawMin).trim();
-      const num = Number(trimmed);
-      if (trimmed === '' || !Number.isFinite(num)) {
-        globalCustomIntervalOpen = false;
-        renderGlobalKeepaliveControls(
-          cachedGlobalKeepalive.globalMaxCount,
-          cachedGlobalKeepalive.fallbackMaxCount,
-          cachedGlobalKeepalive.globalIntervalSec
-        );
-        return;
-      }
-      const mins = Math.min(60, Math.max(1, Math.floor(num)));
-      const customInput = document.getElementById('kv-global-keepalive-interval-custom');
-      if (customInput) customInput.value = String(mins);
-      return commitGlobalTtlKeepaliveInterval(mins * 60);
-    }
-
-    function resolveKeepaliveConversationId() {
-      const activeId = getActiveConversationId();
-      if (activeId) return activeId;
-      if (!window.sidecar) {
-        return (
-          cachedWatchdog?.ttlKeepalive?.conversationId ||
-          cachedKv?.ttlKeepalive?.conversationId ||
-          (!cachedWatchdog?.current?.isSubagent ? cachedWatchdog?.current?.conversationId : '') ||
-          ''
-        );
-      }
-      return '__unbound__';
-    }
-
-    function shouldAcceptKeepalivePayload(ka) {
-      if (!ka || typeof ka !== 'object') return false;
-      if (ka.conversationId === undefined) return true;
-      const activeId = getActiveConversationId();
-      if (activeId) {
-        return ka.conversationId === activeId;
-      }
-      if (window.sidecar) {
-        if (ka.conversationId === '__unbound__') {
-          unboundKeepaliveState = { ...unboundKeepaliveState, ...ka };
-          return true;
-        }
-        return false;
-      }
-      return true;
-    }
-
-    function snapshotKeepaliveUiState() {
-      const btn = document.getElementById('kv-keepalive-btn');
-      const maxInput = document.getElementById('kv-keepalive-max');
-      const isSubagent = btn ? btn.dataset?.subagent === '1' : false;
-      const isCustomOverride = !isSubagent && (btn ? btn.dataset?.custom === '1' : false);
-      const coldMissTripped = !isSubagent && (btn ? btn.dataset?.cold === '1' : false);
-      const intervalSec = btn && btn.dataset?.interval !== undefined && btn.dataset?.interval !== ''
-        ? normalizeKeepaliveIntervalSecClient(btn.dataset.interval, cachedGlobalKeepalive.globalIntervalSec)
-        : cachedGlobalKeepalive.globalIntervalSec;
-      return {
-        isSubagent,
-        isCustomOverride,
-        coldMissTripped,
-        enabled: !isSubagent && btn?.dataset?.enabled === '1',
-        maxCount: Math.min(20, Math.max(1, parseInt(btn?.dataset?.max || maxInput?.value || '1', 10) || 1)),
-        intervalSec,
-        usedCount: isSubagent ? 0 : Math.max(0, parseInt(btn?.dataset?.used || '0', 10) || 0)
-      };
-    }
-
-    function renderKeepaliveControls(ka) {
-      const btn = document.getElementById('kv-keepalive-btn');
-      const grp = document.getElementById('kv-keepalive-group');
-      const maxInput = document.getElementById('kv-keepalive-max');
-      const intervalSelect = document.getElementById('kv-keepalive-interval');
-      const customWrap = document.getElementById('kv-keepalive-interval-custom-wrap');
-      const customInput = document.getElementById('kv-keepalive-interval-custom');
-      const followBtn = document.getElementById('kv-keepalive-follow-btn');
-      const resetBtn = document.getElementById('kv-keepalive-reset-btn');
-      if (
-        ka &&
-        (ka.globalMaxCount !== undefined ||
-          ka.fallbackMaxCount !== undefined ||
-          ka.minContextPct !== undefined ||
-          ka.globalIntervalSec !== undefined)
-      ) {
-        syncGlobalKeepaliveFromPayload(
-          ka.globalMaxCount,
-          ka.fallbackMaxCount,
-          ka.minContextPct,
-          ka.globalIntervalSec
-        );
-      }
-      if (!btn) return;
-      const isSubagent = ka ? ka.isSubagent === true : (btn.dataset?.subagent === '1');
-      const isCustom = !isSubagent && (ka ? ka.isCustomOverride === true : (btn.dataset?.custom === '1'));
-      const enabled = !isSubagent && (ka?.enabled ?? (btn.dataset?.enabled === '1'));
-      const maxCount = ka && Number.isFinite(Number(ka.maxCount))
-        ? Math.min(20, Math.max(1, Math.floor(Number(ka.maxCount))))
-        : Math.min(20, Math.max(1, parseInt(btn.dataset?.max || maxInput?.value || '1', 10) || 1));
-      const intervalSec =
-        ka && ka.intervalSec !== undefined && ka.intervalSec !== null
-          ? normalizeKeepaliveIntervalSecClient(ka.intervalSec, cachedGlobalKeepalive.globalIntervalSec)
-          : btn.dataset?.interval !== undefined && btn.dataset?.interval !== ''
-            ? normalizeKeepaliveIntervalSecClient(btn.dataset.interval, cachedGlobalKeepalive.globalIntervalSec)
-            : cachedGlobalKeepalive.globalIntervalSec;
-      const usedCount = isSubagent
-        ? 0
-        : ka && Number.isFinite(Number(ka.usedCount))
-          ? Math.max(0, Math.floor(Number(ka.usedCount)))
-          : Math.max(0, parseInt(btn.dataset?.used || '0', 10) || 0);
-      const coldMissTripped = isSubagent
-        ? false
-        : ka && ka.coldMissTripped !== undefined
-          ? Boolean(ka.coldMissTripped)
-          : (btn.dataset?.cold === '1');
-      if (btn.dataset) {
-        btn.dataset.subagent = isSubagent ? '1' : '0';
-        btn.dataset.custom = isCustom ? '1' : '0';
-        btn.dataset.enabled = enabled ? '1' : '0';
-        btn.dataset.max = String(maxCount);
-        btn.dataset.interval = String(intervalSec);
-        btn.dataset.used = String(usedCount);
-        btn.dataset.cold = coldMissTripped ? '1' : '0';
-      }
-      btn.className = enabled ? 'toggle-chip is-on' : 'toggle-chip';
-      if (grp) {
-        const exhausted = enabled && (usedCount >= maxCount || coldMissTripped);
-        const baseCls = enabled
-          ? (exhausted ? 'keepalive-group is-on is-exhausted' : 'keepalive-group is-on')
-          : 'keepalive-group';
-        grp.className = isCustom ? `${baseCls} is-custom` : baseCls;
-      }
-      const popoutCompact = isPopoutCompanionMode();
-      const label = popoutCompact
-        ? t('popoutKeepaliveShortLabel')
-        : isSubagent
-          ? t('kvKeepaliveLabel')
-          : isCustom
-            ? t('kvKeepaliveCustomLabel')
-            : t('kvKeepaliveLabel');
-      const sep = popoutCompact ? ':' : currentLang === 'zh' ? '：' : ': ';
-      btn.innerText = isSubagent
-        ? `${label}${sep}${t('kvKeepaliveSubagentState')}`
-        : enabled
-          ? `${label}${sep}${usedCount}/${maxCount}${coldMissTripped ? t('kvKeepaliveColdSuffix') : ''}`
-          : `${label}${sep}${t('stateOff')}`;
-      if (isSubagent) {
-        btn.title = t('kvKeepaliveSubagentTip');
-      } else {
-        const baseTip =
-          intervalSec > 0
-            ? t('kvKeepaliveFixedTip', { min: Math.max(1, Math.round(intervalSec / 60)) })
-            : t('kvKeepaliveTip');
-        const coldNote = coldMissTripped ? ` — ${t('kvKeepaliveColdTip')}` : '';
-        let minGateNote = '';
-        if (!coldMissTripped && enabled && !isCustom && cachedKv?.transcriptFound && Number(cachedKv.currentContextTokens) > 0) {
-          const effPct = cachedGlobalKeepalive.minContextPct;
-          const winCap = resolveActiveWindowCapTokens(ka?.windowTokens);
-          const reqMinTok = effPct > 0 ? Math.round((winCap * effPct) / 100) : 0;
-          if (reqMinTok > 0 && Number(cachedKv.currentContextTokens) < reqMinTok) {
-            minGateNote = ` — ${t('kvKeepaliveBelowMinTip', {
-              cur: Math.max(1, Math.round(Number(cachedKv.currentContextTokens) / 1000)),
-              min: Math.max(1, Math.round(reqMinTok / 1000)),
-              pct: effPct
-            })}`;
-          }
-        }
-        const errText = ka && typeof ka.lastError === 'string' ? ka.lastError.trim() : '';
-        const narrowNote =
-          ka?.narrowMarginSkipped === true
-            ? ` — ${t('kvKeepaliveNarrowSkipTip', {
-                rem: fmtSec(ka.narrowMarginRemSec ?? ka.remainingSec ?? 0),
-                minRem: fmtSec(ka.effectiveMinRemainSec ?? ka.minRemainSec ?? 15)
-              })}`
-            : '';
-        const cliffSkipObj = ka?.shortCliffSkip && typeof ka.shortCliffSkip === 'object' ? ka.shortCliffSkip : null;
-        const cliffCntRaw = cliffSkipObj ? Number(cliffSkipObj.count) : 0;
-        const cliffCnt = Number.isFinite(cliffCntRaw) && cliffCntRaw >= 0 ? Math.floor(cliffCntRaw) : 0;
-        const cliffMinRaw = cliffSkipObj ? Number(cliffSkipObj.minGapSec) : 0;
-        const cliffMin = Number.isFinite(cliffMinRaw) && cliffMinRaw >= 0 ? Math.round(cliffMinRaw) : 0;
-        const cliffNote = cliffSkipObj
-          ? ` — ${t('ttlShortCliffSkippedBadge')} (${t('ttlShortCliffSkippedTip', { count: cliffCnt, minGap: cliffMin })})`
-          : '';
-        btn.title = errText
-          ? `${baseTip}${coldNote}${narrowNote}${cliffNote}${minGateNote} (⚠️ ${errText})`
-          : `${baseTip}${coldNote}${narrowNote}${cliffNote}${minGateNote}`;
-      }
-      if (maxInput) {
-        maxInput.disabled = isSubagent;
-        if (document.activeElement !== maxInput) {
-          maxInput.value = String(maxCount);
-        }
-      }
-      syncKeepaliveIntervalOptionLabels('kv-keepalive-interval');
-      const isPreset = KEEPALIVE_INTERVAL_PRESETS.includes(intervalSec);
-      const showCustom = !isSubagent && (!isPreset || windowCustomIntervalOpen);
-      if (intervalSelect) {
-        intervalSelect.disabled = isSubagent;
-        intervalSelect.title = t('kvKeepaliveIntervalTip');
-        if (document.activeElement !== intervalSelect) {
-          intervalSelect.value = showCustom ? 'custom' : String(intervalSec);
-        }
-      }
-      if (customWrap) {
-        customWrap.title = t('kvKeepaliveIntervalCustomTip');
-        customWrap.className = showCustom
-          ? 'keepalive-interval-custom-wrap'
-          : 'keepalive-interval-custom-wrap hidden';
-      }
-      if (customInput) {
-        customInput.disabled = isSubagent;
-        if (!isPreset && document.activeElement !== customInput) {
-          customInput.value = String(Math.max(1, Math.min(60, Math.round(intervalSec / 60))));
-        }
-      }
-      if (followBtn) {
-        followBtn.textContent = t('kvKeepaliveFollowBtn');
-        followBtn.title = t('kvKeepaliveFollowTip');
-        followBtn.className = !isSubagent && isCustom ? 'keepalive-follow-btn' : 'keepalive-follow-btn hidden';
-      }
-      if (resetBtn) {
-        resetBtn.className =
-          !isSubagent && (usedCount > 0 || coldMissTripped)
-            ? 'keepalive-reset-btn'
-            : 'keepalive-reset-btn hidden';
-      }
-      syncManualWarmWaitFromKeepalive(ka);
-      if (kvTtlState) {
-        renderLocalTtlCountdown();
-      } else {
-        renderManualWarmControls(null, false);
-      }
-    }
-
-    const MANUAL_WARM_WAIT_TIMEOUT_MS = 60000;
-    const INELIGIBLE_LEASE_STOP_RE =
-      /^(?:EXECUTOR_TERMINATION_REASON_)?(?:USER_CANCELED|USER_CANCELLED|CANCELED|CANCELLED|ABORTED|ERROR|watchdog_disabled|stale_|orphan_)/i;
-    let manualWarmTimeoutTimer = null;
-    let manualWarmState = {
-      requestInFlight: false,
-      waitingAck: false,
-      convId: '',
-      clickSeq: 0,
-      feedbackKey: '',
-      feedbackParams: null,
-      feedbackRawError: '',
-      feedbackTone: ''
-    };
-
-    function clearManualWarmTimeoutTimer() {
-      if (manualWarmTimeoutTimer !== null) {
-        clearTimeout(manualWarmTimeoutTimer);
-        manualWarmTimeoutTimer = null;
-      }
-    }
-
-    function resetManualWarmState() {
-      clearManualWarmTimeoutTimer();
-      manualWarmState = {
-        requestInFlight: false,
-        waitingAck: false,
-        convId: '',
-        clickSeq: manualWarmState.clickSeq + 1,
-        feedbackKey: '',
-        feedbackParams: null,
-        feedbackRawError: '',
-        feedbackTone: ''
-      };
-    }
-
-    function getManualWarmTargetConversationId() {
-      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      return isCurrentConversationConfirmed() ? getConfirmedConversationId() : '';
-    }
-
-    function resolveCurrentKeepalivePayload(targetConvIdOverride = '') {
-      const wdKa = cachedWatchdog?.ttlKeepalive;
-      const kvKa = cachedKv?.ttlKeepalive;
-      const activeId = targetConvIdOverride || getActiveConversationId();
-      if (activeId) {
-        if (wdKa && wdKa.conversationId === activeId) return wdKa;
-        if (kvKa && kvKa.conversationId === activeId) return kvKa;
-      }
-      if (targetConvIdOverride) return null;
-      if (wdKa && shouldAcceptKeepalivePayload(wdKa)) return wdKa;
-      if (kvKa && shouldAcceptKeepalivePayload(kvKa)) return kvKa;
-      return null;
-    }
-
-    function syncManualWarmWaitFromKeepalive(ka) {
-      if (!manualWarmState.waitingAck || !ka || typeof ka !== 'object') return;
-      const activeId = getManualWarmTargetConversationId();
-      if (!activeId || (manualWarmState.convId && manualWarmState.convId !== activeId)) {
-        resetManualWarmState();
-        return;
-      }
-      if (ka.conversationId && manualWarmState.convId && ka.conversationId !== manualWarmState.convId) {
-        return;
-      }
-      const turnActive = isCurrentConversationTurnActive();
-      const settled =
-        turnActive ||
-        (ka.inFlight === false && ka.pendingAck === false) ||
-        Boolean(ka.coldMissTripped) ||
-        Boolean(typeof ka.lastError === 'string' && ka.lastError.trim());
-      if (settled) {
-        clearManualWarmTimeoutTimer();
-        manualWarmState.waitingAck = false;
-        if (typeof ka.lastError === 'string' && ka.lastError.trim()) {
-          manualWarmState.feedbackKey = 'kvWarmErrNote';
-          manualWarmState.feedbackParams = null;
-          manualWarmState.feedbackRawError = ka.lastError.trim();
-          manualWarmState.feedbackTone = 'danger';
-        } else if (manualWarmState.feedbackKey === 'kvWarmDispatchedNote') {
-          manualWarmState.feedbackKey = '';
-          manualWarmState.feedbackParams = null;
-          manualWarmState.feedbackRawError = '';
-          manualWarmState.feedbackTone = '';
-        }
-      }
-    }
-
-    function mapManualWarmSkipReason(reason, ttlSec) {
-      const ttlLabel = fmtSec(ttlSec > 0 ? ttlSec : 300);
-      switch (reason) {
-        case 'turn_active':
-          return { key: 'kvWarmSkipTurnActive', params: null, tone: 'warn' };
-        case 'cold_miss_tripped':
-          return { key: 'kvWarmSkipCold', params: null, tone: 'danger' };
-        case 'no_lease':
-          return { key: 'kvWarmSkipNoLease', params: null, tone: 'warn' };
-        case 'already_expired':
-          return { key: 'kvWarmSkipExpired', params: { ttl: ttlLabel }, tone: 'danger' };
-        case 'in_flight':
-        case 'pending_ack':
-          return { key: 'kvWarmSkipPending', params: null, tone: 'warn' };
-        case 'cooldown':
-          return { key: 'kvWarmSkipCooldown', params: null, tone: 'warn' };
-        case 'already_dispatched':
-          return { key: 'kvWarmSkipAlreadyDispatched', params: null, tone: 'warn' };
-        case 'idle_cycle_changed':
-          return { key: 'kvWarmSkipCycleChanged', params: null, tone: 'warn' };
-        case 'ineligible_stop_state':
-        case 'ineligible_stop_reason':
-          return { key: 'kvWarmSkipIneligible', params: null, tone: 'warn' };
-        case 'no_time_anchor':
-          return { key: 'kvWarmSkipNoAnchor', params: null, tone: 'warn' };
-        case 'subagent':
-          return { key: 'kvWarmSkipSubagent', params: null, tone: 'warn' };
-        case 'killed':
-          return { key: 'kvWarmSkipKilled', params: null, tone: 'danger' };
-        case 'archived':
-          return { key: 'kvWarmSkipArchived', params: null, tone: 'warn' };
-        case 'unsupported':
-          return { key: 'kvWarmSkipUnsupported', params: null, tone: 'warn' };
-        default:
-          return { key: 'kvWarmErrNote', params: null, rawError: String(reason || 'blocked'), tone: 'warn' };
-      }
-    }
-
-    function evaluateManualWarmUiState(snapOverride = null, turnActiveOverride = null) {
-      const targetConvId = getManualWarmTargetConversationId();
-      const ka = targetConvId ? resolveCurrentKeepalivePayload(targetConvId) : null;
-      const snap = snapOverride || computeLocalTtlSnapshot(kvTtlState);
-      const turnActive = turnActiveOverride !== null ? Boolean(turnActiveOverride) : isCurrentConversationTurnActive();
-      const isBoundSpecific = Boolean(targetConvId && isSpecificConversationId(targetConvId));
-      const isSubagent = Boolean(ka?.isSubagent === true);
-      const unsupported = Boolean(ka && ka.supported === false);
-      if (!kvTtlState || !snap || !isBoundSpecific || isSubagent || unsupported) {
-        return { visible: false, canClick: false, mode: 'hidden', targetConvId, ka, snap, turnActive };
-      }
-      const sameConvWait = Boolean(
-        manualWarmState.convId === targetConvId &&
-          (manualWarmState.requestInFlight || manualWarmState.waitingAck)
-      );
-      const isBusy = Boolean(sameConvWait || ka?.inFlight === true || ka?.pendingAck === true);
-      const isLeaseRunning = Boolean(
-        ka?.hasLease === true &&
-          ((ka.leasePhase && ka.leasePhase !== 'IDLE') || ka.leaseSubphase === 'stopped_bg_pending')
-      );
-      if (turnActive || isLeaseRunning) {
-        return { visible: true, canClick: false, mode: 'active', targetConvId, ka, snap, turnActive: true };
-      }
-      if (isBusy) {
-        return { visible: true, canClick: false, mode: 'pending', targetConvId, ka, snap, turnActive: false };
-      }
-      if (ka?.coldMissTripped === true) {
-        return { visible: true, canClick: false, mode: 'cold', targetConvId, ka, snap, turnActive: false };
-      }
-      if (ka && ka.hasLease === false) {
-        return { visible: true, canClick: false, mode: 'no_lease', targetConvId, ka, snap, turnActive: false };
-      }
-      if (
-        ka?.hasLease === true &&
-        ((ka.leaseSubphase && ka.leaseSubphase !== 'stopped') ||
-          (ka.leaseStopReason && INELIGIBLE_LEASE_STOP_RE.test(ka.leaseStopReason)))
-      ) {
-        return { visible: true, canClick: false, mode: 'ineligible', targetConvId, ka, snap, turnActive: false };
-      }
-      if (snap.ttlStatus === 'expired' || snap.remainingSec <= 0) {
-        return { visible: true, canClick: false, mode: 'expired', targetConvId, ka, snap, turnActive: false };
-      }
-      const effMinRem =
-        ka && Number.isFinite(Number(ka.effectiveMinRemainSec))
-          ? Math.max(0, Math.floor(Number(ka.effectiveMinRemainSec)))
-          : 0;
-      if (effMinRem > 0 && snap.remainingSec <= effMinRem) {
-        return { visible: true, canClick: true, mode: 'tight', targetConvId, ka, snap, turnActive: false, effMinRem };
-      }
-      return { visible: true, canClick: true, mode: 'ready', targetConvId, ka, snap, turnActive: false, effMinRem };
-    }
-
-    function renderManualWarmControls(snapOverride = null, turnActiveOverride = null) {
-      const btn = document.getElementById('kv-warm-now-btn');
-      const skipBadge = document.getElementById('kv-ttl-auto-skip-badge');
-      const noteEl = document.getElementById('kv-warm-now-note');
-      if (!btn && !skipBadge && !noteEl) return;
-
-      const st = evaluateManualWarmUiState(snapOverride, turnActiveOverride);
-      if (!st.visible) {
-        if (btn) {
-          btn.className = 'warm-now-btn hidden';
-          btn.disabled = true;
-          btn.textContent = '';
-          btn.title = '';
-          if (btn.dataset) btn.dataset.mode = 'hidden';
-        }
-        if (skipBadge) {
-          skipBadge.className = 'meta-tag is-warn hidden';
-          skipBadge.textContent = '';
-          skipBadge.title = '';
-        }
-        if (noteEl) {
-          noteEl.className = 'warm-now-note hidden';
-          noteEl.textContent = '';
-        }
-        return;
-      }
-
-      const { ka, snap } = st;
-      const ttlFmt = fmtSec(snap.cacheTtlSec);
-      const remFmt = fmtSec(snap.remainingSec);
-      const delivSec = ka && Number(ka.deliveryLatencyMs) > 0 ? Math.min(20, Math.ceil(Number(ka.deliveryLatencyMs) / 1000)) : 0;
-      const effMinRem =
-        ka && Number.isFinite(Number(ka.effectiveMinRemainSec))
-          ? Math.max(0, Math.floor(Number(ka.effectiveMinRemainSec)))
-          : 15;
-
-      const popoutCompact = isPopoutCompanionMode();
-      if (skipBadge) {
-        const cliffSkip = ka?.shortCliffSkip && typeof ka.shortCliffSkip === 'object' ? ka.shortCliffSkip : null;
-        if (cliffSkip && !st.turnActive) {
-          const cliffCntRaw = Number(cliffSkip.count);
-          const cliffCnt = Number.isFinite(cliffCntRaw) && cliffCntRaw >= 0 ? Math.floor(cliffCntRaw) : 0;
-          const cliffMinRaw = Number(cliffSkip.minGapSec);
-          const cliffMin = Number.isFinite(cliffMinRaw) && cliffMinRaw >= 0 ? Math.round(cliffMinRaw) : 0;
-          skipBadge.className = 'meta-tag is-warn';
-          skipBadge.textContent = popoutCompact ? t('popoutTtlShortCliffBadge') : t('ttlShortCliffSkippedBadge');
-          skipBadge.title = t('ttlShortCliffSkippedTip', { count: cliffCnt, minGap: cliffMin });
-        } else if (ka?.narrowMarginSkipped === true && !st.turnActive && snap.remainingSec > 0) {
-          skipBadge.className = 'meta-tag is-warn';
-          skipBadge.textContent = popoutCompact ? t('popoutTtlAutoSkippedBadge') : t('ttlAutoSkippedBadge');
-          skipBadge.title = t('ttlAutoSkippedTip', { minRem: fmtSec(effMinRem) });
-        } else {
-          skipBadge.className = 'meta-tag is-warn hidden';
-          skipBadge.textContent = '';
-          skipBadge.title = '';
-        }
-      }
-
-      if (btn) {
-        if (btn.dataset) btn.dataset.mode = st.mode;
-        btn.disabled = !st.canClick;
-        if (st.mode === 'active') {
-          btn.className = 'warm-now-btn is-disabled';
-          btn.textContent = t('kvWarmNowBtn');
-          btn.title = t('kvWarmActiveTip');
-        } else if (st.mode === 'pending') {
-          btn.className = 'warm-now-btn is-pending';
-          btn.textContent = t('kvWarmPendingBtn');
-          btn.title = t('kvWarmPendingTip');
-        } else if (st.mode === 'cold') {
-          btn.className = 'warm-now-btn is-blocked';
-          btn.textContent = t('kvWarmColdBtn');
-          btn.title = t('kvWarmColdTip');
-        } else if (st.mode === 'no_lease') {
-          btn.className = 'warm-now-btn is-blocked';
-          btn.textContent = t('kvWarmNoLeaseBtn');
-          btn.title = t('kvWarmNoLeaseTip');
-        } else if (st.mode === 'ineligible') {
-          btn.className = 'warm-now-btn is-blocked';
-          btn.textContent = t('kvWarmBlockedBtn');
-          btn.title = t('kvWarmIneligibleTip');
-        } else if (st.mode === 'expired') {
-          btn.className = 'warm-now-btn is-expired';
-          btn.textContent = popoutCompact ? t('popoutKvWarmExpiredBtn') : t('kvWarmExpiredBtn');
-          btn.title = t('kvWarmExpiredTip', { ttl: ttlFmt });
-        } else if (st.mode === 'tight') {
-          btn.className = 'warm-now-btn is-tight';
-          btn.textContent = popoutCompact ? t('popoutKvWarmTightBtn') : t('kvWarmTightBtn');
-          btn.title = t('kvWarmTightTip', {
-            rem: remFmt,
-            minRem: fmtSec(effMinRem),
-            deliv: fmtSec(delivSec)
-          });
-        } else {
-          btn.className = 'warm-now-btn';
-          btn.textContent = t('kvWarmNowBtn');
-          btn.title = t('kvWarmNowTip', { rem: remFmt, ttl: ttlFmt });
-        }
-      }
-
-      if (noteEl) {
-        let noteText = '';
-        let noteTone = '';
-        const isCurrentFeedback = !manualWarmState.convId || manualWarmState.convId === st.targetConvId;
-        if (isCurrentFeedback && manualWarmState.feedbackKey) {
-          if (manualWarmState.feedbackKey === 'kvWarmErrNote') {
-            noteText = t('kvWarmErrNote', { msg: manualWarmState.feedbackRawError || 'error' });
-          } else {
-            noteText = t(manualWarmState.feedbackKey, manualWarmState.feedbackParams || undefined);
-          }
-          noteTone = manualWarmState.feedbackTone || '';
-        } else if (ka && typeof ka.lastError === 'string' && ka.lastError.trim()) {
-          noteText = t('kvWarmErrNote', { msg: ka.lastError.trim() });
-          noteTone = 'danger';
-        }
-        if (noteText) {
-          noteEl.textContent = noteText;
-          noteEl.className = noteTone === 'danger'
-            ? 'warm-now-note is-danger'
-            : noteTone === 'warn'
-              ? 'warm-now-note is-warn'
-              : 'warm-now-note';
-        } else {
-          noteEl.textContent = '';
-          noteEl.className = 'warm-now-note hidden';
-        }
-      }
-    }
-
-    async function triggerManualTtlKeepalive() {
-      const st = evaluateManualWarmUiState();
-      if (!st.visible) return null;
-      if (manualWarmState.requestInFlight || (manualWarmState.waitingAck && manualWarmState.convId === st.targetConvId)) {
-        return null;
-      }
-      if (!st.canClick) {
-        const mappedReason =
-          st.mode === 'active'
-            ? 'turn_active'
-            : st.mode === 'pending'
-              ? 'pending_ack'
-              : st.mode === 'cold'
-                ? 'cold_miss_tripped'
-                : st.mode === 'no_lease'
-                  ? 'no_lease'
-                  : st.mode === 'expired'
-                    ? 'already_expired'
-                    : 'ineligible_stop_state';
-        const fb = mapManualWarmSkipReason(mappedReason, st.snap?.cacheTtlSec);
-        manualWarmState.convId = st.targetConvId;
-        manualWarmState.feedbackKey = fb.key;
-        manualWarmState.feedbackParams = fb.params;
-        manualWarmState.feedbackRawError = fb.rawError || '';
-        manualWarmState.feedbackTone = fb.tone;
-        renderManualWarmControls(st.snap, st.turnActive);
-        return null;
-      }
-
-      const reqConvId = st.targetConvId;
-      const reqHostEpoch = hostSwitchEpoch;
-      const reqScope = currentScope;
-      const myClickSeq = ++manualWarmState.clickSeq;
-      clearManualWarmTimeoutTimer();
-      manualWarmState = {
-        requestInFlight: true,
-        waitingAck: false,
-        convId: reqConvId,
-        clickSeq: myClickSeq,
-        feedbackKey: 'kvWarmDispatchedNote',
-        feedbackParams: null,
-        feedbackRawError: '',
-        feedbackTone: ''
-      };
-      renderManualWarmControls();
-
-      try {
-        if (!isCurrentConversationConfirmed()) {
-          manualWarmState.requestInFlight = false;
-          return null;
-        }
-        const data = await sendWatchdogAction({
-          action: 'manualTtlKeepalive',
-          conversationId: reqConvId
-        });
-        const isStale =
-          manualWarmState.clickSeq !== myClickSeq ||
-          hostSwitchEpoch !== reqHostEpoch ||
-          currentScope !== reqScope ||
-          getManualWarmTargetConversationId() !== reqConvId;
-        if (isStale || data?.cancelled === true) {
-          if (manualWarmState.clickSeq === myClickSeq) {
-            manualWarmState.requestInFlight = false;
-            manualWarmState.waitingAck = false;
-            manualWarmState.feedbackKey = '';
-            renderManualWarmControls();
-          }
-          return null;
-        }
-        manualWarmState.requestInFlight = false;
-        if (data && data.dispatched === true) {
-          manualWarmState.waitingAck = true;
-          manualWarmState.feedbackKey = 'kvWarmDispatchedNote';
-          manualWarmState.feedbackParams = null;
-          manualWarmState.feedbackRawError = '';
-          manualWarmState.feedbackTone = '';
-          clearManualWarmTimeoutTimer();
-          manualWarmTimeoutTimer = setTimeout(() => {
-            manualWarmTimeoutTimer = null;
-            if (
-              manualWarmState.clickSeq !== myClickSeq ||
-              hostSwitchEpoch !== reqHostEpoch ||
-              getManualWarmTargetConversationId() !== reqConvId
-            ) {
+        e.addEventListener("click", C, !0), te.push(() => e.removeEventListener("click", C, !0));
+        const A = ($) => {
+          if (!($.key !== "Escape" || !c.isFramelessIsland || !c.islandExpanded)) {
+            if (c.appearanceMenuOpen) {
+              m({ appearanceMenuOpen: !1 });
               return;
             }
-            manualWarmState.waitingAck = false;
-            manualWarmState.feedbackKey = 'kvWarmTimeoutNote';
-            manualWarmState.feedbackParams = null;
-            manualWarmState.feedbackRawError = '';
-            manualWarmState.feedbackTone = 'warn';
-            renderManualWarmControls();
-            refreshData(true);
-          }, MANUAL_WARM_WAIT_TIMEOUT_MS);
-          renderManualWarmControls();
-          return data;
-        }
-        const reason = data?.skippedReason || data?.error || 'blocked';
-        const ttlSec = Number(data?.effectiveTtlSec) || Number(kvTtlState?.cacheTtlSec) || 300;
-        const fb = mapManualWarmSkipReason(reason, ttlSec);
-        manualWarmState.waitingAck = false;
-        manualWarmState.feedbackKey = fb.key;
-        manualWarmState.feedbackParams = fb.params;
-        manualWarmState.feedbackRawError = fb.rawError || '';
-        manualWarmState.feedbackTone = fb.tone;
-        renderManualWarmControls();
-        return data;
-      } catch (err) {
-        const isStale =
-          manualWarmState.clickSeq !== myClickSeq ||
-          hostSwitchEpoch !== reqHostEpoch ||
-          currentScope !== reqScope ||
-          getManualWarmTargetConversationId() !== reqConvId;
-        if (isStale) {
-          return null;
-        }
-        manualWarmState.requestInFlight = false;
-        manualWarmState.waitingAck = false;
-        manualWarmState.feedbackKey = 'kvWarmErrNote';
-        manualWarmState.feedbackParams = null;
-        manualWarmState.feedbackRawError = String(err?.message || err || 'request_failed');
-        manualWarmState.feedbackTone = 'danger';
-        renderManualWarmControls();
-        return null;
-      }
-    }
-
-    async function toggleTtlKeepalive() {
-      const prevSnap = snapshotKeepaliveUiState();
-      if (prevSnap.isSubagent) return;
-      const next = !prevSnap.enabled;
-      const targetId = resolveKeepaliveConversationId();
-      pendingCustomOverrideConvId = targetId || '__default__';
-      const optimistic = { ...prevSnap, isCustomOverride: true, enabled: next };
-      if (targetId === '__unbound__') {
-        unboundKeepaliveState = { ...unboundKeepaliveState, ...optimistic };
-      }
-      renderKeepaliveControls(optimistic);
-      const expectedSeq = watchdogActionSeq + 1;
-      try {
-        await sendWatchdogAction({
-          action: 'setTtlKeepalive',
-          enabled: next,
-          ...(targetId ? { conversationId: targetId } : {})
-        });
-      } catch (e) {
-        console.error(e);
-        if (watchdogActionSeq === expectedSeq && resolveKeepaliveConversationId() === targetId) {
-          pendingCustomOverrideConvId = '';
-          if (targetId === '__unbound__') {
-            unboundKeepaliveState = { ...unboundKeepaliveState, ...prevSnap };
+            $.preventDefault(), ae({ force: !0, suppressHoverUntilExit: !0 });
           }
-          renderKeepaliveControls(prevSnap);
-        }
+        };
+        e.addEventListener("keydown", A), te.push(() => e.removeEventListener("keydown", A));
+      }
+      if (r && typeof r.addEventListener == "function") {
+        const i = () => {
+          c.isFramelessIsland && c.islandExpanded && !c.islandLocked && G(!1);
+        };
+        r.addEventListener("blur", i), te.push(() => r.removeEventListener("blur", i));
       }
     }
-
-    async function changeTtlKeepaliveMax(rawVal) {
-      const prevSnap = snapshotKeepaliveUiState();
-      if (prevSnap.isSubagent) return;
-      const trimmed = rawVal === null || rawVal === undefined ? '' : String(rawVal).trim();
-      if (trimmed === '') {
-        return resetTtlKeepaliveOverride();
-      }
-      const maxInput = document.getElementById('kv-keepalive-max');
-      const num = Number(trimmed);
-      if (!Number.isFinite(num)) {
-        if (maxInput) maxInput.value = String(prevSnap.maxCount);
-        return;
-      }
-      const parsed = Math.min(20, Math.max(1, Math.floor(num)));
-      if (maxInput) maxInput.value = String(parsed);
-      const targetId = resolveKeepaliveConversationId();
-      pendingCustomOverrideConvId = targetId || '__default__';
-      const optimistic = { ...prevSnap, isCustomOverride: true, enabled: true, maxCount: parsed };
-      if (targetId === '__unbound__') {
-        unboundKeepaliveState = { ...unboundKeepaliveState, ...optimistic };
-      }
-      renderKeepaliveControls(optimistic);
-      const expectedSeq = watchdogActionSeq + 1;
+  }
+  function me() {
+    for (const i of te) i();
+    te = [];
+  }
+  function ge() {
+    if (!(!c.isPopoutWindow || L || typeof Worker != "function"))
       try {
-        const data = await sendWatchdogAction({
-          action: 'setTtlKeepalive',
-          maxCount: parsed,
-          ...(targetId ? { conversationId: targetId } : {})
-        });
-        const effMax = data?.ttlKeepaliveMaxCount ?? data?.status?.ttlKeepalive?.maxCount;
-        if (
-          watchdogActionSeq === expectedSeq &&
-          resolveKeepaliveConversationId() === targetId &&
-          maxInput &&
-          Number.isFinite(Number(effMax)) &&
-          Number(effMax) !== parsed
-        ) {
-          maxInput.value = String(Math.min(20, Math.max(1, Math.floor(Number(effMax)))));
-        }
-      } catch (e) {
-        console.error(e);
-        if (watchdogActionSeq === expectedSeq && resolveKeepaliveConversationId() === targetId) {
-          pendingCustomOverrideConvId = '';
-          if (maxInput) maxInput.value = String(prevSnap.maxCount);
-          if (targetId === '__unbound__') {
-            unboundKeepaliveState = { ...unboundKeepaliveState, ...prevSnap };
-          }
-          renderKeepaliveControls(prevSnap);
-        }
-      }
-    }
-
-    async function commitTtlKeepaliveInterval(nextIntervalSec) {
-      const prevSnap = snapshotKeepaliveUiState();
-      if (prevSnap.isSubagent) return;
-      const parsed = normalizeKeepaliveIntervalSecClient(nextIntervalSec, 0);
-      windowCustomIntervalOpen = false;
-      const targetId = resolveKeepaliveConversationId();
-      pendingCustomOverrideConvId = targetId || '__default__';
-      const nextEnabled = parsed >= 60 ? true : prevSnap.enabled;
-      const optimistic = {
-        ...prevSnap,
-        isCustomOverride: true,
-        enabled: nextEnabled,
-        intervalSec: parsed
-      };
-      if (targetId === '__unbound__') {
-        unboundKeepaliveState = { ...unboundKeepaliveState, ...optimistic };
-      }
-      renderKeepaliveControls(optimistic);
-      const expectedSeq = watchdogActionSeq + 1;
-      try {
-        const data = await sendWatchdogAction({
-          action: 'setTtlKeepalive',
-          intervalSec: parsed,
-          ...(targetId ? { conversationId: targetId } : {})
-        });
-        const effInterval = data?.ttlKeepaliveIntervalSec ?? data?.status?.ttlKeepalive?.intervalSec;
-        if (
-          watchdogActionSeq === expectedSeq &&
-          resolveKeepaliveConversationId() === targetId &&
-          Number.isFinite(Number(effInterval))
-        ) {
-          const snapped = normalizeKeepaliveIntervalSecClient(effInterval, parsed);
-          renderKeepaliveControls({ ...optimistic, intervalSec: snapped });
-        }
-      } catch (e) {
-        console.error(e);
-        if (watchdogActionSeq === expectedSeq && resolveKeepaliveConversationId() === targetId) {
-          pendingCustomOverrideConvId = '';
-          if (targetId === '__unbound__') {
-            unboundKeepaliveState = { ...unboundKeepaliveState, ...prevSnap };
-          }
-          renderKeepaliveControls(prevSnap);
-        }
-      }
-    }
-
-    async function changeTtlKeepaliveInterval(rawPreset) {
-      const prevSnap = snapshotKeepaliveUiState();
-      if (prevSnap.isSubagent) return;
-      const str = String(rawPreset ?? '').trim();
-      if (str === 'custom') {
-        windowCustomIntervalOpen = true;
-        const customInput = document.getElementById('kv-keepalive-interval-custom');
-        if (customInput) {
-          customInput.value = String(
-            prevSnap.intervalSec >= 60 ? Math.max(1, Math.min(60, Math.round(prevSnap.intervalSec / 60))) : 5
-          );
-        }
-        renderKeepaliveControls(prevSnap);
-        if (customInput && typeof customInput.focus === 'function') customInput.focus();
-        if (customInput && typeof customInput.select === 'function') customInput.select();
-        return;
-      }
-      return commitTtlKeepaliveInterval(normalizeKeepaliveIntervalSecClient(str, 0));
-    }
-
-    async function changeTtlKeepaliveCustomMin(rawMin) {
-      const prevSnap = snapshotKeepaliveUiState();
-      if (prevSnap.isSubagent) return;
-      const trimmed = rawMin === null || rawMin === undefined ? '' : String(rawMin).trim();
-      const num = Number(trimmed);
-      if (trimmed === '' || !Number.isFinite(num)) {
-        windowCustomIntervalOpen = false;
-        renderKeepaliveControls(prevSnap);
-        return;
-      }
-      const mins = Math.min(60, Math.max(1, Math.floor(num)));
-      const customInput = document.getElementById('kv-keepalive-interval-custom');
-      if (customInput) customInput.value = String(mins);
-      return commitTtlKeepaliveInterval(mins * 60);
-    }
-
-    async function resetTtlKeepaliveOverride() {
-      const prevSnap = snapshotKeepaliveUiState();
-      if (prevSnap.isSubagent) return;
-      const targetId = resolveKeepaliveConversationId();
-      pendingCustomOverrideConvId = '';
-      windowCustomIntervalOpen = false;
-      const gm = cachedGlobalKeepalive.globalMaxCount;
-      const fm = cachedGlobalKeepalive.fallbackMaxCount;
-      const gi = cachedGlobalKeepalive.globalIntervalSec;
-      const optimistic = {
-        ...prevSnap,
-        isCustomOverride: false,
-        enabled: gm >= 1,
-        maxCount: gm >= 1 ? gm : fm,
-        intervalSec: gi,
-        globalIntervalSec: gi
-      };
-      const maxInput = document.getElementById('kv-keepalive-max');
-      if (maxInput) maxInput.value = String(optimistic.maxCount);
-      if (targetId === '__unbound__') {
-        unboundKeepaliveState = { ...unboundKeepaliveState, ...optimistic };
-      }
-      renderKeepaliveControls(optimistic);
-      const expectedSeq = watchdogActionSeq + 1;
-      try {
-        await sendWatchdogAction({
-          action: 'resetTtlKeepaliveOverride',
-          ...(targetId ? { conversationId: targetId } : {})
-        });
-      } catch (e) {
-        console.error(e);
-        if (watchdogActionSeq === expectedSeq && resolveKeepaliveConversationId() === targetId) {
-          if (maxInput) maxInput.value = String(prevSnap.maxCount);
-          if (targetId === '__unbound__') {
-            unboundKeepaliveState = { ...unboundKeepaliveState, ...prevSnap };
-          }
-          renderKeepaliveControls(prevSnap);
-        }
-      }
-    }
-
-    async function resetTtlKeepalive() {
-      const prevSnap = snapshotKeepaliveUiState();
-      if (prevSnap.isSubagent) return;
-      const targetId = resolveKeepaliveConversationId();
-      const optimistic = { ...prevSnap, usedCount: 0, coldMissTripped: false };
-      if (targetId === '__unbound__') {
-        unboundKeepaliveState = { ...unboundKeepaliveState, ...optimistic };
-      }
-      renderKeepaliveControls(optimistic);
-      const expectedSeq = watchdogActionSeq + 1;
-      try {
-        await sendWatchdogAction({
-          action: 'resetTtlKeepalive',
-          ...(targetId ? { conversationId: targetId } : {})
-        });
-      } catch (e) {
-        console.error(e);
-        if (watchdogActionSeq === expectedSeq && resolveKeepaliveConversationId() === targetId) {
-          if (targetId === '__unbound__') {
-            unboundKeepaliveState = { ...unboundKeepaliveState, ...prevSnap };
-          }
-          renderKeepaliveControls(prevSnap);
-        }
-      }
-    }
-
-    async function toggleTtlNotify() {
-      const btn = document.getElementById('kv-ttl-notify-btn');
-      const next = btn?.dataset?.enabled !== '1';
-      try {
-        await sendWatchdogAction({ action: 'setTtlDesktopNotify', enabled: next });
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    async function runMaintenanceVacuum() {
-      const btn = document.getElementById('vacuum-btn');
-      if (btn) btn.innerText = t('vacuumingBtn');
-      try {
-        const res = await apiFetch('/api/maintenance', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'vacuum', maxAgeDays: 14 })
-        });
-        const data = await res.json().catch(() => null);
-        if (!res.ok || !data || data.ok === false) {
-          throw new Error(data?.error || data?.reason || `HTTP ${res.status}`);
-        }
-        if (data.vacuumed === false) {
-          if (btn) btn.innerText = t('vacuumBtn');
-          refreshData(true);
-          alert(t('alertMaintPartial', { msg: data.error || data.reason || 'compaction_skipped' }));
-          return;
-        }
-        if (data.checkpointStatus === 'failed') {
-          if (btn) btn.innerText = t('vacuumBtn');
-          refreshData(true);
-          alert(t('alertMaintFail', { msg: data.checkpointError || 'wal_checkpoint_failed' }));
-          return;
-        }
-        if (data.checkpointStatus === 'busy') {
-          if (btn) btn.innerText = t('vacuumDeferredBtn');
-          setTimeout(() => { if (btn) btn.innerText = t('vacuumBtn'); }, 2500);
-          refreshData(true);
-          alert(t('alertVacuumDeferred'));
-          return;
-        }
-        if (btn) btn.innerText = data.reclaimedBytes > 0 ? t('vacuumFreedBtn', { size: formatBytes(data.reclaimedBytes) }) : t('vacuumOkBtn');
-        setTimeout(() => { if (btn) btn.innerText = t('vacuumBtn'); }, 2500);
-        refreshData(true);
-      } catch (err) {
-        if (btn) btn.innerText = t('vacuumBtn');
-        alert(t('alertMaintFail', { msg: err.message }));
-      }
-    }
-
-    async function runStorageVacuumOnly() {
-      const btn = document.getElementById('vacuum-only-btn');
-      if (btn) btn.innerText = t('vacuumingBtn');
-      try {
-        const res = await apiFetch('/api/maintenance', {
-          method: 'POST',
-          body: JSON.stringify({ action: 'vacuum_only' })
-        });
-        const data = await res.json().catch(() => null);
-        if (!res.ok || !data || data.ok === false || data.vacuumed === false) {
-          throw new Error(data?.error || data?.reason || `HTTP ${res.status}`);
-        }
-        if (data.checkpointStatus === 'failed') {
-          if (btn) btn.innerText = t('vacuumOnlyBtn');
-          refreshData(true);
-          alert(t('alertMaintFail', { msg: data.checkpointError || 'wal_checkpoint_failed' }));
-          return;
-        }
-        if (data.checkpointStatus === 'busy') {
-          if (btn) btn.innerText = t('vacuumDeferredBtn');
-          setTimeout(() => { if (btn) btn.innerText = t('vacuumOnlyBtn'); }, 2500);
-          refreshData(true);
-          alert(t('alertVacuumDeferred'));
-          return;
-        }
-        if (btn) btn.innerText = data.reclaimedBytes > 0 ? t('vacuumFreedBtn', { size: formatBytes(data.reclaimedBytes) }) : t('vacuumOkBtn');
-        setTimeout(() => { if (btn) btn.innerText = t('vacuumOnlyBtn'); }, 2500);
-        refreshData(true);
-      } catch (err) {
-        if (btn) btn.innerText = t('vacuumOnlyBtn');
-        alert(t('alertMaintFail', { msg: err.message }));
-      }
-    }
-
-    async function handlePurgeClick() {
-      const convId = getActiveConversationId();
-
-      let confirmMsg = t('confirmPurgeConv');
-      if (currentScope === 'app') {
-        confirmMsg = t('confirmPurgeApp');
-      } else if (currentScope === 'lifetime') {
-        confirmMsg = t('confirmPurgeLifetime');
-      }
-
-      if (!confirm(confirmMsg)) return;
-      ++refreshSeq;
-
-      try {
-        const res = await apiFetch('/api/purge', {
-          method: 'POST',
-          body: JSON.stringify({ scope: currentScope, conversationId: convId })
-        });
-        const data = await res.json().catch(() => null);
-        if (!res.ok || data?.ok === false) {
-          throw new Error(data?.error || data?.reason || `HTTP ${res.status}`);
-        }
-        refreshData(true);
-        if (data?.checkpointStatus === 'busy') {
-          alert(t('alertPurgeDeferred', { msg: 'wal_checkpoint_busy' }));
-        } else if (data?.checkpointStatus === 'failed') {
-          alert(t('alertPurgeDeferred', { msg: data.checkpointError || 'wal_checkpoint_failed' }));
-        } else if (currentScope === 'lifetime' && data?.vacuumed === false) {
-          alert(t('alertPurgeDeferred', { msg: data.error || data.reason || 'vacuum_skipped' }));
-        }
-      } catch (err) {
-        alert(t('alertPurgeFail', { msg: err.message }));
-      }
-    }
-
-    function checkHostConversationSwitch() {
-      if (typeof document !== 'undefined' && document.hidden === true) return false;
-      const prevEpoch = hostSwitchEpoch;
-      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      if (hostSwitchEpoch !== prevEpoch) {
-        refreshData(false, { queueIfInFlight: true, forceRestart: true });
-        return true;
-      }
-      return false;
-    }
-
-    function triggerWakeupRefresh({ forcePreempt = false } = {}) {
-      if (pollTimer === null || (isPopoutCompanionMode() && !popoutTickerWorker)) {
-        startDashboardPolling();
-      }
-      ensureKvTtlTimerAlive();
-      const prevEpoch = hostSwitchEpoch;
-      syncNativeHostConversation({ reloadIfOpen: handoffDrawerOpen });
-      const switchedNow = hostSwitchEpoch !== prevEpoch;
-      const targetKey = getCurrentRefreshTargetKey();
-      const nowMs = Date.now();
-      const inFlightStartedMs = autoRefreshInFlight ? autoRefreshStartedMs : activeRefreshStartedMs;
-      const staleInFlight = Boolean(
-        (autoRefreshInFlight || activeRefreshPromise) &&
-        inFlightStartedMs > 0 &&
-        nowMs - inFlightStartedMs >= WAKEUP_PREEMPT_STALE_MS
-      );
-      const shouldForceRestart = Boolean(switchedNow || forcePreempt || staleInFlight);
-      const duplicateBurstInFlight = Boolean(
-        !shouldForceRestart &&
-        autoRefreshInFlight &&
-        autoRefreshTargetKey === targetKey &&
-        lastWakeupTargetKey === targetKey &&
-        nowMs - lastWakeupStartedMs < 250
-      );
-      const wakeupSeqAtStart = refreshSeq;
-      if (!duplicateBurstInFlight) {
-        lastWakeupStartedMs = nowMs;
-        lastWakeupTargetKey = targetKey;
-        refreshData(false, { queueIfInFlight: true, forceRestart: shouldForceRestart, includeDoctor: true });
-      }
-      if (focusFollowupTimer !== null) clearTimeout(focusFollowupTimer);
-      focusFollowupTimer = setTimeout(() => {
-        focusFollowupTimer = null;
-        if (!isPopoutCompanionMode() && typeof document !== 'undefined' && document.hidden === true) return;
-        if (checkHostConversationSwitch()) return;
-        if (refreshSeq === wakeupSeqAtStart) {
-          refreshData(false, { queueIfInFlight: true });
-        }
-      }, 200);
-    }
-
-    function setElVisible(el, visible) {
-      if (!el) return;
-      if (visible) {
-        el.classList?.remove?.('hidden');
-        el.hidden = false;
-      } else {
-        el.classList?.add?.('hidden');
-        el.hidden = true;
-      }
-    }
-
-    function isSafeReleaseUrl(rawUrl) {
-      if (typeof rawUrl !== 'string') return false;
-      return rawUrl === GITHUB_RELEASES_URL || rawUrl.startsWith(GITHUB_RELEASES_URL + '/tag/');
-    }
-
-    function formatVersionRateLimit(retryAt) {
-      if (!Number.isFinite(retryAt) || retryAt <= 0) return t('versionErrRateLimit');
-      try {
-        const locale = currentLang === 'zh' ? 'zh-CN' : 'en-US';
-        const time = new Intl.DateTimeFormat(locale, {
-          hour: '2-digit',
-          minute: '2-digit',
-          second: '2-digit',
-          hourCycle: 'h23'
-        }).format(retryAt);
-        return t('versionErrRateLimitUntil', { time });
+        const i = new Worker("/ui/popout-worker.js");
+        i.onmessage = (d) => {
+          if (d.data?.type && d.data.type !== "tick") return;
+          const b = Date.now();
+          b - H < 900 || (H = b, Q(!1));
+        }, i.onerror = () => {
+          ve();
+        }, L = i;
       } catch {
-        return t('versionErrRateLimit');
+        L = null;
       }
-    }
-
-    function formatVersionError(payload, isUpdate) {
-      const reason = payload?.reason || '';
-      if (reason === 'rateLimit') return formatVersionRateLimit(payload?.retryAt);
-      if (reason === 'http') return t('versionErrHttp', { status: payload?.httpStatus || '--' });
-      const keyMap = {
-        timeout: 'versionErrTimeout',
-        noRelease: 'versionErrNoRelease',
-        invalidRelease: 'versionErrInvalidRelease',
-        network: 'versionErrNetwork',
-        localVersion: 'versionErrLocalVersion',
-        busy: 'versionErrBusy',
-        releaseChanged: 'versionErrReleaseChanged',
-        releaseCheck: 'versionErrNetwork',
-        download: 'versionErrDownload',
-        redirect: 'versionErrRedirect',
-        size: 'versionErrSize',
-        integrity: 'versionErrIntegrity',
-        noVerifiedAsset: 'versionErrNoVerifiedAsset',
-        archive: 'versionErrArchive',
-        version: 'versionErrArchive',
-        incomplete: 'versionErrArchive',
-        notInstalled: 'versionErrNotInstalled',
-        gitCheckout: 'versionErrGitCheckout',
-        permission: 'versionErrPermission',
-        locked: 'versionErrLocked',
-        pathConflict: 'versionErrInstall',
-        recovery: 'versionErrRecovery'
-      };
-      const base = t(keyMap[reason] || (isUpdate ? 'versionErrInstall' : 'versionErrNetwork'));
-      const restored = isUpdate && payload?.diagnostics?.restored === true ? t('versionErrRestoredSuffix') : '';
-      return base + restored;
-    }
-
-    function updateAutoUpdateInstallBtn() {
-      const btn = document.getElementById('auto-update-install-btn');
-      if (!btn) return;
-      const info = versionCheckState.autoUpdateInstall || { enabled: false, source: 'default' };
-      const enabled = Boolean(info.enabled);
-      const lockedByEnv = info.source === 'env';
-      const sep = currentLang === 'zh' ? '：' : ': ';
-      btn.dataset.enabled = enabled ? '1' : '0';
-      btn.disabled = versionCheckState.autoUpdateToggling || lockedByEnv;
-      btn.className = enabled ? 'toggle-chip is-on' : 'toggle-chip';
-      btn.textContent = `${t('autoUpdateInstallLabel')}${sep}${enabled ? t('stateOn') : t('stateOff')}`;
-      btn.title = lockedByEnv ? t('autoUpdateInstallEnvTip') : t('autoUpdateInstallTip');
-    }
-
-    async function toggleAutoUpdateInstall() {
-      if (versionCheckState.autoUpdateToggling) return null;
-      const curInfo = versionCheckState.autoUpdateInstall || { enabled: false, source: 'default' };
-      if (curInfo.source === 'env') return null;
-      const nextEnabled = !curInfo.enabled;
-      versionCheckState.autoUpdateToggling = true;
-      versionCheckState.autoUpdateInstall = { enabled: nextEnabled, source: 'sqlite' };
-      updateAutoUpdateInstallBtn();
+  }
+  function ve() {
+    if (L) {
       try {
-        const res = await apiFetch('/api/auto-update', {
-          method: 'POST',
-          body: JSON.stringify({ enabled: nextEnabled })
-        });
-        const data = res && res.ok ? await res.json().catch(() => null) : null;
-        if (data?.ok && data.autoUpdateInstall) {
-          versionCheckState.autoUpdateInstall = data.autoUpdateInstall;
-          return data;
-        }
-        versionCheckState.autoUpdateInstall = curInfo;
-        return null;
+        L.postMessage({ type: "stop" });
       } catch {
-        versionCheckState.autoUpdateInstall = curInfo;
-        return null;
+      }
+      try {
+        L.terminate();
+      } catch {
+      }
+      L = null;
+    }
+  }
+  async function Te(i, d, b, C) {
+    await Promise.allSettled([
+      n.request("/api/watchdog/action", {
+        action: "setUiAppearance",
+        themeMode: i,
+        palette: d,
+        effectiveTheme: b
+      }),
+      n.request("/api/popout", {
+        action: "setTheme",
+        theme: b,
+        palette: d,
+        lang: C
+      })
+    ]);
+  }
+  let Ce = !1;
+  async function Ze() {
+    if (!Ce) {
+      Ce = !0;
+      try {
+        const i = await n.request("/api/quota");
+        m({
+          quota: i,
+          quotaStale: !1,
+          quotaFetchedAtMs: Date.now()
+        });
+      } catch {
       } finally {
-        versionCheckState.autoUpdateToggling = false;
-        updateAutoUpdateInstallBtn();
+        Ce = !1;
       }
     }
-
-    function renderVersionUpdateUi() {
-      const btn = document.getElementById('version-check-btn');
-      const btnDot = document.getElementById('version-check-dot');
-      const btnLabel = document.getElementById('version-check-label');
-      const banner = document.getElementById('version-update-banner');
-      const statusEl = document.getElementById('version-status-text');
-      const detailEl = document.getElementById('version-detail-text');
-      const updateBtn = document.getElementById('version-update');
-      const releaseLink = document.getElementById('version-release-link');
-      const dismissBtn = document.getElementById('version-dismiss-btn');
-
-      const avail = versionCheckState.available;
-      const hasUpdate = Boolean(avail && avail.latestVersion);
-      const isDismissed =
-        hasUpdate &&
-        !versionCheckState.updating &&
-        !versionCheckState.updated &&
-        versionCheckState.dismissedVersion === avail.latestVersion &&
-        !versionCheckState.manual &&
-        versionCheckState.lastUpdate?.status !== 'error';
-
-      const autoNotice =
-        versionCheckState.autoUpdatedNotice &&
-        versionCheckState.autoUpdatedNotice.version &&
-        versionCheckState.dismissedAutoNoticeVersion !== versionCheckState.autoUpdatedNotice.version
-          ? versionCheckState.autoUpdatedNotice
-          : null;
-
-      let state = '';
-      if (versionCheckState.updating) state = 'updating';
-      else if (versionCheckState.updated) state = 'updated';
-      else if (versionCheckState.lastUpdate?.status === 'error') state = 'error';
-      else if (hasUpdate && !isDismissed) state = 'available';
-      else if (versionCheckState.checking && versionCheckState.manual) state = 'checking';
-      else if (versionCheckState.manual && versionCheckState.lastCheck?.status === 'error') state = 'check-error';
-      else if (versionCheckState.manual && versionCheckState.lastCheck?.status === 'current') state = 'current';
-      else if (autoNotice) state = 'auto-updated';
-
-      if (btn) {
-        btn.disabled = versionCheckState.checking || versionCheckState.updating;
-        if (hasUpdate && !versionCheckState.updated) btn.classList.add('has-update');
-        else btn.classList.remove('has-update');
-      }
-      setElVisible(btnDot, hasUpdate && !versionCheckState.updated);
-      if (btnLabel) {
-        if (versionCheckState.checking) btnLabel.textContent = t('versionCheckingBtn');
-        else if (versionCheckState.updating) btnLabel.textContent = t('versionUpdatingBtn');
-        else btnLabel.textContent = t('versionCheckBtn');
-      }
-
-      if (!banner) return;
-      banner.dataset.state = state;
-      setElVisible(banner, Boolean(state));
-      if (!state) return;
-
-      let titleText = '';
-      let detailText = '';
-      let showUpdateBtn = false;
-      let updateBtnText = t('versionUpdateBtn');
-      let releaseHref = '';
-      let releaseLabel = t('versionReleaseBtn');
-
-      if (state === 'checking') {
-        titleText = t('versionChecking');
-      } else if (state === 'current') {
-        const ver = versionCheckState.lastCheck?.currentVersion || (cachedStats?.version || '').replace(/^v/, '') || '--';
-        titleText = t('versionUpToDate', { version: ver });
-      } else if (state === 'available') {
-        titleText = t('versionAvailable', {
-          current: avail.currentVersion || '--',
-          latest: avail.latestVersion
-        });
-        if (versionCheckState.refreshedNoticeVersion === avail.latestVersion) {
-          detailText = t('versionRefreshedConfirm', { latest: avail.latestVersion });
-        }
-        showUpdateBtn = true;
-        updateBtnText = t('versionUpdateBtn');
-        releaseHref = isSafeReleaseUrl(avail.releaseUrl) ? avail.releaseUrl : GITHUB_RELEASES_URL;
-      } else if (state === 'updating') {
-        titleText = t('versionUpdatingBtn');
-        detailText = t('versionAvailable', {
-          current: avail?.currentVersion || '--',
-          latest: avail?.latestVersion || '--'
-        });
-      } else if (state === 'updated') {
-        const targetVer = versionCheckState.lastUpdate?.version || avail?.latestVersion || '--';
-        titleText = t('versionUpdatedTitle', { version: targetVer });
-        detailText = versionCheckState.reloadPending
-          ? t('versionUpdatedDetailReloading')
-          : t('versionUpdatedDetailManual');
-      } else if (state === 'auto-updated') {
-        titleText = autoNotice.previousVersion
-          ? t('versionAutoUpdatedTitleFrom', { version: autoNotice.version, prev: autoNotice.previousVersion })
-          : t('versionAutoUpdatedTitle', { version: autoNotice.version });
-        detailText = t('versionAutoUpdatedDetail');
-        releaseHref = isSafeReleaseUrl(autoNotice.releaseUrl) ? autoNotice.releaseUrl : GITHUB_RELEASES_URL;
-      } else if (state === 'check-error') {
-        titleText = t('versionCheckFailed');
-        detailText = formatVersionError(versionCheckState.lastCheck, false);
-        showUpdateBtn = true;
-        updateBtnText = t('versionRetryBtn');
-        if (versionCheckState.lastCheck?.reason === 'rateLimit') {
-          releaseHref = GITHUB_RELEASES_URL;
-          releaseLabel = t('versionManualBtn');
-        }
-      } else if (state === 'error') {
-        titleText = t('versionUpdateFailed');
-        detailText = formatVersionError(versionCheckState.lastUpdate, true);
-        showUpdateBtn = true;
-        updateBtnText = t('versionRetryBtn');
-        releaseHref = isSafeReleaseUrl(avail?.releaseUrl) ? avail.releaseUrl : GITHUB_RELEASES_URL;
-        releaseLabel = t('versionManualBtn');
-      }
-
-      if (statusEl) statusEl.textContent = titleText;
-      if (detailEl) {
-        detailEl.textContent = detailText;
-        setElVisible(detailEl, Boolean(detailText));
-      }
-      if (updateBtn) {
-        updateBtn.textContent = updateBtnText;
-        updateBtn.disabled = versionCheckState.updating || versionCheckState.checking;
-        setElVisible(updateBtn, showUpdateBtn);
-      }
-      if (releaseLink) {
-        if (releaseHref) {
-          releaseLink.href = releaseHref;
-          releaseLink.textContent = releaseLabel;
-        }
-        setElVisible(releaseLink, Boolean(releaseHref));
-      }
-      if (dismissBtn) {
-        dismissBtn.disabled = versionCheckState.updating;
-        dismissBtn.textContent = state === 'auto-updated' ? t('versionAckBtn') : t('versionDismissBtn');
-        setElVisible(dismissBtn, !versionCheckState.updating);
-      }
+  }
+  async function Q(i = !1) {
+    i && m({ refreshing: !0 }), H = Date.now();
+    const d = K(), b = c.scope;
+    Ze();
+    const C = n.request("/api/stats", {
+      scope: b,
+      ...d ? { sessionId: d } : {}
+    }), A = n.request("/api/doctor"), $ = n.request("/api/cache-diag", d ? { sessionId: d } : void 0), Ee = n.request("/api/watchdog"), Oe = n.request("/api/resume", {
+      scope: b,
+      ...d ? { sessionId: d } : {}
+    }), oe = n.request("/api/safety-audit"), et = n.request("/api/version"), [
+      Z,
+      xe,
+      St,
+      Bt,
+      Et,
+      xt,
+      Lt
+    ] = await Promise.allSettled([
+      C,
+      A,
+      $,
+      Ee,
+      Oe,
+      oe,
+      et
+    ]), V = {
+      loading: !1,
+      refreshing: !1
+    };
+    let de = !1, Le = "";
+    Z.status === "fulfilled" ? (V.stats = Z.value, V.cliFilterEnabled = Z.value.cliFilter, V.readDedupEnabled = Z.value.readDedup, de = !0, Z.value.version && c.version === "--" && (V.version = Z.value.version.startsWith("v") ? Z.value.version : `v${Z.value.version}`)) : Le || (Le = Z.reason instanceof Error ? Z.reason.message : String(Z.reason)), xe.status === "fulfilled" ? (V.doctor = xe.value, de = !0) : Le || (Le = xe.reason instanceof Error ? xe.reason.message : String(xe.reason)), St.status === "fulfilled" && (V.cacheDiag = St.value, de = !0), Bt.status === "fulfilled" && (V.watchdog = Bt.value, de = !0), Et.status === "fulfilled" && (V.resume = Et.value, de = !0), xt.status === "fulfilled" && (V.safety = xt.value, de = !0), Lt.status === "fulfilled" && (V.versionStatus = Lt.value, de = !0), de ? (V.disconnected = !1, V.lastError = "", V.lastUpdatedMs = Date.now()) : (V.disconnected = !0, V.lastError = Le || o(c.locale, "disconnected")), m(V);
+  }
+  function Xe(i) {
+    const d = {
+      island: i,
+      loading: !1,
+      disconnected: !1,
+      lastUpdatedMs: Date.now()
+    };
+    typeof i.autoFollow == "boolean" && (d.autoFollow = i.autoFollow);
+    const b = i.status;
+    if (b) {
+      const C = Number.isFinite(b.prefsSeq) ? b.prefsSeq : -1, A = U < 0;
+      (A || C !== U) && (U = C, typeof b.alwaysOnTop == "boolean" && (d.popoutPinned = b.alwaysOnTop, c.isFramelessIsland && (A || b.alwaysOnTop !== c.popoutPinned) && X({ type: "setPin", enabled: b.alwaysOnTop }, r ?? void 0)), typeof b.hostOnly == "boolean" && (d.islandHostOnly = b.hostOnly, c.isFramelessIsland && (A || b.hostOnly !== c.islandHostOnly) && X({ type: "setHostOnly", enabled: b.hostOnly }, r ?? void 0)), typeof b.showQuota == "boolean" && (d.popoutShowQuota = b.showQuota), typeof b.autoLaunch == "boolean" && (d.islandAutoLaunch = b.autoLaunch));
+      const $ = Number.isFinite(b.focusSeq) ? b.focusSeq : 0;
+      fe >= 0 && $ > fe && c.isFramelessIsland && (X({ type: "focus" }, r ?? void 0), le({ lock: !1 })), fe = $;
     }
-
-    function getSavedUpdateSource() {
+    return i.quota && (!c.quota || "ok" in c.quota && c.quota.ok) && (d.quota = { ok: !0, quota: i.quota }), d;
+  }
+  function Be() {
+    O?.stop(), O = n.connectIslandStream(
+      {
+        onSnapshot: (i) => {
+          m(Xe(i));
+        },
+        onError: () => {
+        }
+      },
+      {
+        autoFollow: c.autoFollow,
+        ...c.lockedConversationId ? { conversationId: c.lockedConversationId } : {}
+      }
+    );
+  }
+  function M(i) {
+    m({ handoffCopyStatus: i }), P && clearTimeout(P), P = setTimeout(() => {
+      m({ handoffCopyStatus: null });
+    }, 2200);
+  }
+  async function z() {
+    const i = K();
+    m({ handoffLoading: !0, handoffError: "" });
+    try {
+      const d = await n.request("/api/handoff", {
+        ...i ? { sessionId: i } : {},
+        mode: "brief"
+      });
+      m({
+        handoffLoading: !1,
+        handoffBrief: d.brief ?? null,
+        handoffError: d.brief ? "" : o(c.locale, "handoffEmpty")
+      });
+    } catch (d) {
+      m({
+        handoffLoading: !1,
+        handoffError: d instanceof Error ? d.message : String(d)
+      });
+    }
+  }
+  async function ce(i) {
+    const d = (i !== void 0 ? i : c.searchQuery).trim();
+    if (!d) return;
+    i !== void 0 && i !== c.searchQuery && m({ searchQuery: i });
+    const b = ++q;
+    m({
+      searchLoading: !0,
+      searchError: "",
+      searchMode: "search",
+      searchChunks: [],
+      searchHits: []
+    });
+    try {
+      const C = K(), A = await n.request("/api/search", {
+        query: d,
+        scope: c.scope,
+        ...C ? { conversationId: C } : {}
+      });
+      if (b !== q) return;
+      m({
+        searchLoading: !1,
+        searchMode: "search",
+        searchHits: Array.isArray(A.hits) ? A.hits : [],
+        searchError: ""
+      });
+    } catch (C) {
+      if (b !== q) return;
+      m({
+        searchLoading: !1,
+        searchMode: "search",
+        searchError: C instanceof Error ? C.message : String(C)
+      });
+    }
+  }
+  return {
+    getState: () => c,
+    subscribe: (i) => (x.add(i), () => {
+      x.delete(i);
+    }),
+    start: () => {
+      N || (N = !0, J(), Q(!1), Be(), ge(), T = setInterval(() => {
+        Q(!1);
+      }, l));
+    },
+    stop: () => {
+      N = !1, E(), me(), ve(), O?.stop(), O = null, I && (clearTimeout(I), I = null), k && (clearTimeout(k), k = null), T && (clearInterval(T), T = null), P && (clearTimeout(P), P = null);
+    },
+    refreshAll: Q,
+    setLocale: async (i) => {
+      Vn(i, s), e && (e.documentElement.lang = i, e.title = o(i, "pageTitle")), m({ locale: i }), await Promise.allSettled([
+        n.request("/api/watchdog/action", { action: "setUiLang", lang: i }),
+        n.request("/api/popout", {
+          action: "setTheme",
+          theme: c.effectiveTheme,
+          palette: c.palette,
+          lang: i
+        })
+      ]);
+    },
+    selectPalette: async (i) => {
+      const d = pt(i, { doc: e, storage: s, persist: !0 }), b = Ve(c.themeMode);
+      be(d, b, e), m({ palette: d, effectiveTheme: b, appearanceMenuOpen: !1 }), await Te(c.themeMode, d, b, c.locale);
+    },
+    selectThemeMode: async (i) => {
+      const { themeMode: d, effectiveTheme: b } = Ke(i, { doc: e, storage: s, persist: !0 });
+      be(c.palette, b, e), m({ themeMode: d, effectiveTheme: b, appearanceMenuOpen: !1 }), await Te(d, c.palette, b, c.locale);
+    },
+    setAppearanceMenuOpen: (i) => {
+      m({
+        appearanceMenuOpen: i,
+        updateSourceMenuOpen: i ? !1 : c.updateSourceMenuOpen,
+        keepaliveMenuOpen: i ? !1 : c.keepaliveMenuOpen
+      });
+    },
+    setUpdateSourceMenuOpen: (i) => {
+      m({
+        updateSourceMenuOpen: i,
+        appearanceMenuOpen: i ? !1 : c.appearanceMenuOpen,
+        keepaliveMenuOpen: i ? !1 : c.keepaliveMenuOpen
+      });
+    },
+    setKeepaliveMenuOpen: (i) => {
+      m({
+        keepaliveMenuOpen: i,
+        appearanceMenuOpen: i ? !1 : c.appearanceMenuOpen,
+        updateSourceMenuOpen: i ? !1 : c.updateSourceMenuOpen
+      });
+    },
+    setUpdateSource: (i) => {
       try {
-        const raw = localStorage.getItem('agyDartUpdateSource');
-        return raw === 'official' || raw === 'cn' ? raw : 'auto';
+        s?.setItem(xn, i);
       } catch {
-        return 'auto';
       }
-    }
-
-    function renderUpdateSourceUi() {
-      const src = getSavedUpdateSource();
-      const isZh = typeof currentLang === 'string' && currentLang.toLowerCase().startsWith('zh');
-      const labels = isZh
-        ? { auto: '自动', official: '官方直连', cn: '国内镜像' }
-        : { auto: 'Auto', official: 'Official', cn: 'CN Mirror' };
-      const lbl = typeof document !== 'undefined' && typeof document.getElementById === 'function'
-        ? document.getElementById('update-source-label')
-        : null;
-      if (lbl) lbl.textContent = labels[src] || labels.auto;
-      if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
-        const btns = document.querySelectorAll('#update-source-fold [data-update-source]');
-        if (btns && typeof btns.forEach === 'function') {
-          btns.forEach((btn) => {
-            if (!btn) return;
-            const key = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-update-source') : '';
-            btn.textContent = labels[key] || key;
-            const active = key === src;
-            if (btn.classList) {
-              if (typeof btn.classList.toggle === 'function') btn.classList.toggle('is-on', active);
-              else if (active && typeof btn.classList.add === 'function') btn.classList.add('is-on');
-              else if (!active && typeof btn.classList.remove === 'function') btn.classList.remove('is-on');
-            }
-            if (typeof btn.setAttribute === 'function') {
-              btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-            }
-          });
-        }
-      }
-    }
-
-    function setUpdateSource(source) {
-      const next = source === 'official' || source === 'cn' ? source : 'auto';
+      m({ updateSource: i, updateSourceMenuOpen: !1 });
+    },
+    toggleAutoUpdate: async () => {
+      const i = !c.autoUpdateEnabled;
+      ye(s, it, i), m({ autoUpdateEnabled: i });
       try {
-        localStorage.setItem('agyDartUpdateSource', next);
-      } catch {}
-      renderUpdateSourceUi();
-      const fold = document.getElementById('update-source-fold');
-      if (fold) fold.open = false;
-      const bannerActive =
-        !versionCheckState.checking &&
-        !versionCheckState.updating &&
-        !versionCheckState.updated &&
-        Boolean(
-          versionCheckState.available ||
-            versionCheckState.lastUpdate?.status === 'error' ||
-            (versionCheckState.manual &&
-              (versionCheckState.lastCheck?.status === 'error' || versionCheckState.lastCheck?.status === 'current'))
-        );
-      if (bannerActive) {
-        void checkForUpdates(true, { fresh: true });
-      }
-    }
-
-    async function checkForUpdates(manual = false, { fresh = false } = {}) {
-      if (versionCheckState.checking || versionCheckState.updating) return null;
-      versionCheckState.checking = true;
-      versionCheckState.manual = Boolean(manual);
-      if (manual) {
-        versionCheckState.updated = false;
-        versionCheckState.lastUpdate = null;
-        versionCheckState.refreshedNoticeVersion = '';
-        versionCheckState.dismissedVersion = '';
-      }
-      renderVersionUpdateUi();
-      try {
-        const payload = { mode: manual ? 'manual' : 'auto' };
-        if (fresh) payload.fresh = true;
-        const savedSource = getSavedUpdateSource();
-        if (savedSource !== 'auto') payload.source = savedSource;
-        const uiLang = typeof currentLang === 'string' && currentLang ? currentLang : (navigator.language || '');
-        if (uiLang && !uiLang.toLowerCase().startsWith('zh')) payload.lang = uiLang.slice(0, 16);
-        const res = await apiFetch('/api/version', {
-          method: 'POST',
-          body: JSON.stringify(payload)
+        const d = await n.request("/api/auto-update", {
+          enabled: i,
+          ...c.updateSource !== "auto" ? { source: c.updateSource } : {}
         });
-        const data = res ? await res.json().catch(() => null) : null;
-        if (!data || typeof data.status !== 'string' || !['update', 'current', 'idle', 'error'].includes(data.status)) {
-          if (manual) {
-            versionCheckState.lastCheck = {
-              status: 'error',
-              reason: res && !res.ok && Number.isFinite(res.status) ? 'http' : 'network',
-              ...(res && !res.ok && Number.isFinite(res.status) ? { httpStatus: res.status } : {})
-            };
-          }
-          return null;
-        }
-        versionCheckState.lastCheck = data;
-        if (data.status === 'update' && typeof data.latestVersion === 'string' && data.latestVersion) {
-          versionCheckState.available = data;
-          versionCheckState.updated = false;
-        } else if (data.status === 'current') {
-          versionCheckState.available = null;
-        }
-        return data;
+        m({ autoUpdateEnabled: d.enabled }), ye(s, it, d.enabled);
       } catch {
-        if (manual) {
-          versionCheckState.lastCheck = { status: 'error', reason: 'network' };
-        }
-        return null;
-      } finally {
-        versionCheckState.checking = false;
-        renderVersionUpdateUi();
       }
-    }
-
-    function formatQuotaCountdownShort(resetAtMs, remainingPct, nowMs = Date.now()) {
-      const ts = Number(resetAtMs || 0);
-      if (!Number.isFinite(ts) || ts <= 0) {
-        return Number(remainingPct) >= 100 ? t('quotaFullShort') : '--';
-      }
-      const diffSec = Math.floor((ts - nowMs) / 1000);
-      if (diffSec <= 0) return t('quotaResetSoon');
-      if (diffSec >= 86400) {
-        const d = Math.floor(diffSec / 86400);
-        const h = Math.floor((diffSec % 86400) / 3600);
-        return `${d}d${String(h).padStart(2, '0')}h`;
-      }
-      if (diffSec >= 3600) {
-        const h = Math.floor(diffSec / 3600);
-        const m = Math.floor((diffSec % 3600) / 60);
-        return `${h}h${String(m).padStart(2, '0')}m`;
-      }
-      if (diffSec >= 60) {
-        return `${Math.ceil(diffSec / 60)}m`;
-      }
-      return '<1m';
-    }
-
-    function formatQuotaLocalClock(resetAtMs, nowMs = Date.now()) {
-      const ts = Number(resetAtMs || 0);
-      if (!Number.isFinite(ts) || ts <= 0) return '';
+    },
+    checkForUpdates: async () => {
+      m({
+        versionChecking: !0,
+        versionBannerDismissed: !1,
+        versionUpdateError: "",
+        versionInstalledMessage: ""
+      });
       try {
-        const d = new Date(ts);
-        const now = new Date(nowMs);
-        const hh = String(d.getHours()).padStart(2, '0');
-        const mm = String(d.getMinutes()).padStart(2, '0');
-        if (
-          d.getFullYear() === now.getFullYear() &&
-          d.getMonth() === now.getMonth() &&
-          d.getDate() === now.getDate()
-        ) {
-          return `${hh}:${mm}`;
-        }
-        const mo = String(d.getMonth() + 1).padStart(2, '0');
-        const da = String(d.getDate()).padStart(2, '0');
-        return `${mo}/${da} ${hh}:${mm}`;
-      } catch {
-        return '';
-      }
-    }
-
-    function formatQuotaAgo(fetchedAt, nowMs = Date.now()) {
-      const ts = Number(fetchedAt || 0);
-      if (!Number.isFinite(ts) || ts <= 0) return t('quotaJustNow');
-      const sec = Math.max(0, Math.floor((nowMs - ts) / 1000));
-      if (sec < 60) return t('quotaJustNow');
-      if (sec < 3600) return t('quotaMinsAgo', { m: Math.floor(sec / 60) });
-      return t('quotaHoursAgo', { h: Math.floor(sec / 3600) });
-    }
-
-    function resolveQuotaLevel(bucket) {
-      if (!bucket || typeof bucket !== 'object') return 'ok';
-      if (bucket.level === 'critical' || bucket.level === 'warn' || bucket.level === 'ok') {
-        return bucket.level;
-      }
-      const pct = Number(bucket.remainingPct);
-      if (Number.isFinite(pct)) {
-        if (pct <= 5) return 'critical';
-        if (pct <= 20) return 'warn';
-      }
-      return 'ok';
-    }
-
-    function buildQuotaTooltip(quota, nowMs = Date.now()) {
-      if (!quota || !quota.available || !quota.gemini) return t('quotaClickRefreshTip');
-      const lines = [];
-      const fmtLine = (tplKey, bucket) => {
-        if (!bucket || bucket.disabled) return;
-        const pct = Number.isFinite(Number(bucket.remainingPctExact))
-          ? bucket.remainingPctExact
-          : Number(bucket.remainingPct || 0);
-        let reset = '';
-        if (bucket.resetAtMs > 0) {
-          const at = formatQuotaLocalClock(bucket.resetAtMs, nowMs);
-          const inStr = formatQuotaCountdownShort(bucket.resetAtMs, bucket.remainingPct, nowMs);
-          if (bucket.resetAtMs <= nowMs) {
-            reset = at ? t('quotaTipResetSoonAt', { at }) : '';
-          } else {
-            reset = at ? t('quotaTipResetAt', { at, in: inStr }) : '';
-          }
-        } else if (pct >= 100) {
-          reset = t('quotaTipFullReady');
-        }
-        lines.push(t(tplKey, { pct, reset }));
-      };
-      fmtLine('quotaTip5hLine', quota.gemini.fiveHour);
-      fmtLine('quotaTipWkLine', quota.gemini.weekly);
-      const tp = quota.thirdParty;
-      if (tp && (tp.fiveHour || tp.weekly)) {
-        const p5h = tp.fiveHour && !tp.fiveHour.disabled ? tp.fiveHour.remainingPct : '--';
-        const pwk = tp.weekly && !tp.weekly.disabled ? tp.weekly.remainingPct : '--';
-        lines.push(t('quotaTip3pLine', { p5h, pwk }));
-      }
-      if (quotaManualRefreshing || quota.refreshing) {
-        lines.push(t('quotaTipRefreshing'));
-      } else if (quota.stale) {
-        lines.push(t('quotaTipStale'));
-      } else {
-        lines.push(t('quotaTipSynced', { ago: formatQuotaAgo(quota.fetchedAt, nowMs) }));
-      }
-      return lines.join('\n');
-    }
-
-    function renderQuotaUi(quota = cachedQuotaState, { nowMs = Date.now() } = {}) {
-      const cardEl = document.getElementById('quota-header-card');
-      const popEl = document.getElementById('popout-quota-strip');
-      if (!cardEl && !popEl) return;
-
-      const gem = quota && quota.available && quota.gemini ? quota.gemini : null;
-      const b5h = gem && gem.fiveHour && !gem.fiveHour.disabled ? gem.fiveHour : null;
-      const bWk = gem && gem.weekly && !gem.weekly.disabled ? gem.weekly : null;
-      if (!b5h && !bWk) {
-        if (cardEl) cardEl.classList.add('hidden');
-        if (popEl) popEl.classList.add('hidden');
-        return;
-      }
-
-      const l5h = b5h ? resolveQuotaLevel(b5h) : 'ok';
-      const lWk = bWk ? resolveQuotaLevel(bWk) : 'ok';
-      const cardLevel =
-        l5h === 'critical' || lWk === 'critical'
-          ? 'critical'
-          : l5h === 'warn' || lWk === 'warn'
-            ? 'warn'
-            : 'ok';
-      const isRefreshing = Boolean(quotaManualRefreshing || quota.refreshing);
-      const isStale = Boolean(quota.stale);
-      const tip = buildQuotaTooltip(quota, nowMs);
-
-      const renderRow = (suffix, bucket, level) => {
-        const rowEl = document.getElementById(`quota-row-${suffix}`);
-        const barEl = document.getElementById(`quota-bar-${suffix}`);
-        const pctEl = document.getElementById(`quota-pct-${suffix}`);
-        const rstEl = document.getElementById(`quota-reset-${suffix}`);
-        const popCol = document.getElementById(`popout-quota-col-${suffix}`);
-        const popBar = document.getElementById(`popout-quota-bar-${suffix}`);
-        const popVal = document.getElementById(`popout-quota-val-${suffix}`);
-        if (!bucket) {
-          if (rowEl) rowEl.classList.add('hidden');
-          if (popCol) popCol.classList.add('hidden');
-          return;
-        }
-        const pct = Math.max(0, Math.min(100, Math.round(Number(bucket.remainingPct || 0))));
-        const resetText = formatQuotaCountdownShort(bucket.resetAtMs, pct, nowMs);
-        if (rowEl) {
-          rowEl.classList.remove('hidden');
-          rowEl.setAttribute('data-level', level);
-        }
-        if (barEl) barEl.style.width = `${pct}%`;
-        if (pctEl) pctEl.textContent = `${pct}%`;
-        if (rstEl) rstEl.textContent = resetText;
-
-        if (popCol) {
-          popCol.classList.remove('hidden');
-          popCol.setAttribute('data-level', level);
-        }
-        if (popBar) popBar.style.width = `${pct}%`;
-        if (popVal) {
-          popVal.textContent =
-            resetText && resetText !== '--' ? `${pct}% · ${resetText}` : `${pct}%`;
-        }
-      };
-
-      renderRow('5h', b5h, l5h);
-      renderRow('wk', bWk, lWk);
-
-      const lbl5h = document.getElementById('quota-label-5h');
-      const lblWk = document.getElementById('quota-label-wk');
-      const popLbl5h = document.getElementById('popout-quota-label-5h');
-      const popLblWk = document.getElementById('popout-quota-label-wk');
-      if (lbl5h) lbl5h.textContent = t('quota5hShort');
-      if (lblWk) lblWk.textContent = t('quotaWkShort');
-      if (popLbl5h) popLbl5h.textContent = t('quota5hShort');
-      if (popLblWk) popLblWk.textContent = t('quotaWkShort');
-
-      if (cardEl) {
-        cardEl.classList.remove('hidden');
-        if (isRefreshing) cardEl.classList.add('is-refreshing');
-        else cardEl.classList.remove('is-refreshing');
-        if (isStale) cardEl.classList.add('is-stale');
-        else cardEl.classList.remove('is-stale');
-        cardEl.setAttribute('data-level', cardLevel);
-        cardEl.title = tip;
-        cardEl.setAttribute('aria-busy', isRefreshing ? 'true' : 'false');
-      }
-      if (popEl) {
-        if (isPopoutCompanionMode() && !popoutShowQuota) {
-          popEl.classList.add('hidden');
-        } else {
-          popEl.classList.remove('hidden');
-          if (isRefreshing) popEl.classList.add('is-refreshing');
-          else popEl.classList.remove('is-refreshing');
-          popEl.setAttribute('data-level', cardLevel);
-          popEl.title = tip;
-          popEl.setAttribute('aria-busy', isRefreshing ? 'true' : 'false');
-        }
-        if (isFramelessIslandMode() && framelessIslandExpanded) {
-          scheduleFramelessBoundsRecheck(24);
-        }
-      }
-
-      const crossed =
-        (b5h && b5h.resetAtMs > 0 && nowMs >= b5h.resetAtMs && quota.fetchedAt > 0 && quota.fetchedAt < b5h.resetAtMs) ||
-        (bWk && bWk.resetAtMs > 0 && nowMs >= bWk.resetAtMs && quota.fetchedAt > 0 && quota.fetchedAt < bWk.resetAtMs);
-      if (crossed && !isRefreshing && nowMs - lastQuotaResetAutoTriggerMs >= 180000) {
-        lastQuotaResetAutoTriggerMs = nowMs;
-        void refreshQuotaData(false);
-      }
-    }
-
-    async function refreshQuotaData(manual = true) {
-      if (quotaManualRefreshing) return cachedQuotaState;
-      const reqReason = manual ? 'manual' : 'reset_crossed';
-      quotaManualRefreshing = true;
-      renderQuotaUi(cachedQuotaState);
-      try {
-        const res = await apiFetch('/api/quota', {
-          method: 'POST',
-          body: JSON.stringify({ refresh: true, reason: reqReason })
+        const i = await n.request("/api/version", {
+          force: !0,
+          fresh: !0,
+          mode: "manual",
+          lang: c.locale,
+          ...c.updateSource !== "auto" ? { source: c.updateSource } : {}
         });
-        if (res && res.ok) {
-          const payload = await res.json().catch(() => null);
-          if (payload && payload.quota && typeof payload.quota === 'object') {
-            cachedQuotaState = payload.quota;
-            if (cachedStats && typeof cachedStats === 'object') {
-              cachedStats.quota = payload.quota;
+        m({ versionStatus: i, versionChecking: !1 });
+      } catch (i) {
+        const d = i instanceof Error ? i.message : o(c.locale, "versionCheckFailed");
+        m({
+          versionChecking: !1,
+          versionStatus: {
+            ok: !1,
+            status: "error",
+            currentVersion: c.version,
+            reason: "fetch_failed",
+            error: d,
+            state: {
+              status: "error",
+              busy: !1,
+              currentVersion: c.version,
+              latestVersion: "",
+              lastCheckAt: (/* @__PURE__ */ new Date()).toISOString(),
+              lastError: d,
+              restartRequired: !1
             }
           }
-        }
-      } catch (err) {
-        if (typeof console !== 'undefined' && typeof console.error === 'function') {
-          console.error('Quota refresh failed:', err);
-        }
-      } finally {
-        quotaManualRefreshing = false;
-        renderQuotaUi(cachedQuotaState);
+        });
       }
-      return cachedQuotaState;
-    }
-
-    function handleVersionButtonClick() {
-      return checkForUpdates(true, { fresh: true });
-    }
-
-    function handleVersionUpdateClick() {
-      if (
-        (versionCheckState.manual && versionCheckState.lastCheck?.status === 'error' && !versionCheckState.available) ||
-        (versionCheckState.lastUpdate?.status === 'error' &&
-          (versionCheckState.lastUpdate?.reason === 'releaseChanged' || !versionCheckState.available))
-      ) {
-        return checkForUpdates(true, { fresh: true });
-      }
-      return runPluginUpdate();
-    }
-
-    function pollForUpdatedRestart(targetVersion, attempt = 0) {
-      if (attempt >= 12) {
-        versionCheckState.reloadPending = false;
-        renderVersionUpdateUi();
-        return;
-      }
-      versionReloadTimer = setTimeout(async () => {
-        versionReloadTimer = null;
+    },
+    installUpdate: async () => {
+      const i = c.versionStatus, d = i && i.ok && "latestVersion" in i ? i.latestVersion ?? "" : "";
+      if (!(!d || c.versionInstalling)) {
+        m({ versionInstalling: !0, versionUpdateError: "", versionInstalledMessage: "" });
         try {
-          const res = await apiFetch('/api/stats', {
-            method: 'POST',
-            body: JSON.stringify({ scope: currentScope, conversationId: getActiveConversationId() })
+          const b = await n.request("/api/update", {
+            version: d,
+            ...c.updateSource !== "auto" ? { source: c.updateSource } : {}
           });
-          if (res && res.ok) {
-            const s = await res.json().catch(() => null);
-            const rawVer = typeof s?.version === 'string' ? s.version.replace(/^v/, '') : '';
-            if (rawVer === targetVersion) {
-              if (typeof window?.location?.reload === 'function') {
-                window.location.reload();
-                return;
+          if ("updated" in b && b.updated) {
+            const C = b.version.startsWith("v") ? b.version : `v${b.version}`;
+            m({
+              versionInstalling: !1,
+              version: C,
+              versionInstalledMessage: o(c.locale, "versionUpdatedTitle", {
+                version: b.version
+              })
+            });
+          } else {
+            const C = "error" in b ? b.error : o(c.locale, "versionUpdateFailed");
+            m({ versionInstalling: !1, versionUpdateError: C });
+          }
+        } catch (b) {
+          m({
+            versionInstalling: !1,
+            versionUpdateError: b instanceof Error ? b.message : o(c.locale, "versionUpdateFailed")
+          });
+        }
+      }
+    },
+    dismissVersionBanner: () => {
+      m({
+        versionBannerDismissed: !0,
+        versionInstalledMessage: "",
+        versionUpdateError: ""
+      });
+    },
+    setScope: async (i) => {
+      c.scope !== i && (m({ scope: i }), await Q(!0));
+    },
+    toggleAutoFollow: async () => {
+      const i = !c.autoFollow, d = i ? "" : K();
+      m({ autoFollow: i, lockedConversationId: d }), Be(), await Q(!1);
+    },
+    refreshQuota: async () => {
+      m({ quotaRefreshing: !0 });
+      try {
+        const i = await n.request("/api/quota", { refresh: !0 });
+        m({
+          quota: i,
+          quotaRefreshing: !1,
+          quotaStale: !1,
+          quotaFetchedAtMs: Date.now()
+        });
+      } catch {
+        m({ quotaRefreshing: !1, quotaStale: !0 });
+      }
+    },
+    openPopoutWindow: async () => {
+      m({ popoutState: "opening" });
+      try {
+        await n.request("/api/popout", { action: "open" }), m({ popoutState: "opened" });
+      } catch {
+        m({ popoutState: "failed" });
+      }
+    },
+    togglePopoutPin: async () => {
+      const i = !c.popoutPinned;
+      m({ popoutPinned: i }), c.isFramelessIsland && X({ type: "setPin", enabled: i }, r ?? void 0), await Promise.allSettled([
+        n.request("/api/popout", { action: "setAlwaysOnTop", enabled: i, alwaysOnTop: i })
+      ]);
+    },
+    jumpToSection: (i) => {
+      m({ activeSection: i });
+      const d = e?.getElementById(i);
+      d && d.tagName === "DETAILS" && (d.open = !0), d && typeof d.scrollIntoView == "function" && d.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+    setActiveSection: (i) => {
+      c.activeSection !== i && m({ activeSection: i });
+    },
+    setGlobalKeepalive: async (i) => {
+      const d = Math.max(0, Math.min(20, Math.round(i)));
+      m({ globalKeepaliveMax: d }), await Promise.allSettled([
+        n.request("/api/watchdog/action", {
+          action: "setGlobalKeepalive",
+          maxCount: d,
+          enabled: d > 0
+        })
+      ]);
+    },
+    setTtlKeepalive: async (i) => {
+      const d = K();
+      await Promise.allSettled([
+        n.request("/api/watchdog/action", {
+          action: i.resetCount ? "resetTtlKeepalive" : i.followGlobal ? "resetTtlKeepaliveOverride" : "setTtlKeepalive",
+          ...d ? { conversationId: d } : {},
+          ...i.enabled !== void 0 ? { enabled: i.enabled } : {},
+          ...i.maxCount !== void 0 ? { maxCount: i.maxCount } : {},
+          ...i.intervalSec !== void 0 ? { intervalSec: i.intervalSec } : {},
+          ...i.followGlobal !== void 0 ? { followGlobal: i.followGlobal } : {},
+          ...i.resetCount !== void 0 ? { resetCount: i.resetCount } : {}
+        })
+      ]), await Q(!1);
+    },
+    toggleTtlNotify: async () => {
+      const i = !c.ttlNotifyEnabled;
+      ye(s, Xt, i), m({ ttlNotifyEnabled: i }), await Promise.allSettled([
+        n.request("/api/watchdog/action", {
+          action: "setDesktopNotify",
+          enabled: i
+        })
+      ]);
+    },
+    warmCacheNow: async () => {
+      const i = K();
+      m({ warmPending: !0 });
+      try {
+        await n.request("/api/watchdog/action", {
+          action: "manualKeepalive",
+          ...i ? { conversationId: i } : {}
+        });
+      } catch {
+      } finally {
+        m({ warmPending: !1 });
+      }
+      await Q(!1);
+    },
+    setErrorViewerOpen: (i) => {
+      m({ errorViewerOpen: i });
+    },
+    toggleHandoffDrawer: async () => {
+      if (c.handoffOpen) {
+        m({ handoffOpen: !1 });
+        return;
+      }
+      m({ handoffOpen: !0 }), c.handoffBrief || await z();
+    },
+    closeHandoffDrawer: () => {
+      m({ handoffOpen: !1 });
+    },
+    loadHandoffBrief: z,
+    setHandoffGreetingMode: (i) => {
+      const d = Qt(
+        { mode: i, custom: c.handoffGreeting.custom },
+        s
+      );
+      m({ handoffGreeting: d });
+    },
+    setHandoffGreetingCustom: (i) => {
+      const d = Bn(i), b = Qt(
+        { mode: "custom", custom: d },
+        s
+      );
+      m({ handoffGreeting: b });
+    },
+    copyHandoffBrief: async () => {
+      const i = c.handoffBrief?.markdown || "", d = await ne(i);
+      M(d ? "brief" : "error");
+    },
+    copyHandoffPrompt: async () => {
+      if (!c.handoffBrief) return;
+      const i = Yt(
+        c.handoffBrief,
+        c.locale,
+        c.handoffGreeting
+      ), d = await ne(i);
+      M(d ? "prompt" : "error");
+    },
+    copyCompactCommand: async () => {
+      if (!c.handoffBrief) return;
+      const i = Jt(c.handoffBrief, c.locale), d = await ne(i);
+      M(d ? "compact" : "error");
+    },
+    refreshSafetyAudit: async () => {
+      m({ safetyRefreshing: !0 });
+      try {
+        const i = await n.request("/api/safety-audit");
+        m({ safety: i, safetyRefreshing: !1 });
+      } catch {
+        m({ safetyRefreshing: !1 });
+      }
+    },
+    toggleSafetyDetails: () => {
+      m({ safetyDetailsOpen: !c.safetyDetailsOpen });
+    },
+    toggleSafetyBurnAlert: async () => {
+      const i = !c.safetyBurnAlertEnabled;
+      ye(s, en, i), m({ safetyBurnAlertEnabled: i }), await Promise.allSettled([
+        n.request("/api/watchdog/action", {
+          action: "setDesktopNotify",
+          enabled: i
+        })
+      ]);
+    },
+    copySafetyRedactedEvidence: async () => {
+      const i = c.safety?.audit, d = {
+        status: i?.status ?? c.safety?.status ?? "not_detected",
+        parseStatus: i?.parseStatus ?? "unknown",
+        recognizedLines: i?.recognizedLines ?? 0,
+        oversizedLinesSkipped: i?.oversizedLinesSkipped ?? 0,
+        bytesScanned: i?.bytesScanned ?? 0,
+        stage1Total: i?.stage1Total ?? 0,
+        precheckCalls: i?.precheckCalls ?? 0,
+        heavyCalls: i?.heavyCalls ?? 0,
+        heavyCharsTotal: i?.heavyCharsTotal ?? 0,
+        rateLimit429Count: i?.rateLimit429Count ?? 0,
+        fallbackEscalationCount: i?.fallbackEscalationCount ?? 0
+      }, b = await ne(JSON.stringify(d, null, 2));
+      m({ safetyCopyStatus: b ? "copied" : "error" }), P && clearTimeout(P), P = setTimeout(() => {
+        m({ safetyCopyStatus: null });
+      }, 2200);
+    },
+    // Star Milestone Banner
+    handleStarBannerAction: async (i) => {
+      if (i === "copied_cli") {
+        const d = await ne(Mn);
+        m({ starCopyStatus: d ? "copied" : "error" }), setTimeout(() => {
+          ye(s, st, !0), m({ starCopyStatus: null, starBannerDismissed: !0 });
+        }, 2200);
+      } else
+        ye(s, st, !0), m({ starBannerDismissed: !0 });
+      await Promise.allSettled([
+        n.request("/api/star-prompt", { state: i, action: i })
+      ]);
+    },
+    // Band 2: Stall Watchdog & Remote Push Alerts
+    toggleWatchdogDesktopNotify: async () => {
+      const i = !c.watchdogDesktopNotify;
+      ye(s, tn, i), m({ watchdogDesktopNotify: i }), await Promise.allSettled([
+        n.request("/api/watchdog/action", { action: "setDesktopNotify", enabled: i })
+      ]);
+    },
+    toggleWatchdogGuard: async () => {
+      const d = !(c.watchdogGuardOverride ?? c.watchdog?.enabled ?? !0);
+      m({ watchdogGuardOverride: d }), !d && (c.watchdog?.sessions?.length ?? 0) > 0 && await Promise.allSettled([
+        n.request("/api/watchdog/action", { action: "clearAllActive" })
+      ]);
+    },
+    selectWatchdogSession: async (i) => {
+      const d = i.trim();
+      d && (m({ autoFollow: !1, lockedConversationId: d }), Be(), await Promise.allSettled([
+        n.request("/api/watchdog/action", { action: "focus", conversationId: d })
+      ]), await Q(!1));
+    },
+    snoozeWatchdog: async (i) => {
+      const d = i.trim();
+      d && (await Promise.allSettled([
+        n.request("/api/watchdog/action", {
+          action: "snooze",
+          conversationId: d,
+          snoozeSec: 300
+        })
+      ]), await Q(!1));
+    },
+    markWatchdogIdle: async (i) => {
+      const d = i.trim();
+      d && (await Promise.allSettled([
+        n.request("/api/watchdog/action", {
+          action: "markIdle",
+          conversationId: d
+        })
+      ]), await Q(!1));
+    },
+    copyWatchdogRescueBrief: async () => {
+      let i = c.handoffBrief?.markdown || "";
+      if (!i)
+        try {
+          const b = K(), C = await n.request("/api/handoff", {
+            ...b ? { sessionId: b } : {},
+            mode: "agent"
+          });
+          i = C.brief?.markdown || "", C.brief && m({ handoffBrief: C.brief });
+        } catch {
+          i = "";
+        }
+      const d = i ? await ne(i) : !1;
+      m({ watchdogCopyStatus: d ? "copied" : "error" }), setTimeout(() => m({ watchdogCopyStatus: null }), 2e3);
+    },
+    openWatchdogRescueDrawer: async () => {
+      m({ handoffOpen: !0 }), await z();
+      const i = e?.getElementById("kv-handoff-drawer");
+      i && typeof i.scrollIntoView == "function" && i.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    },
+    toggleRemoteNotifyEnabled: () => {
+      if (c.remoteNotify.envLocked) return;
+      const i = { ...c.remoteNotify, enabled: !c.remoteNotify.enabled, dirty: !0 };
+      m({ remoteNotify: i });
+    },
+    setRemoteNotifyChannel: (i) => {
+      c.remoteNotify.envLocked || m({
+        remoteNotify: {
+          ...c.remoteNotify,
+          channel: i,
+          dirty: !0,
+          pendingClearUrl: !1,
+          pendingClearToken: !1
+        }
+      });
+    },
+    setRemoteNotifyCooldown: (i) => {
+      if (c.remoteNotify.envLocked) return;
+      const d = Number.isFinite(i) ? Math.max(30, Math.min(3600, Math.floor(i))) : 300;
+      m({ remoteNotify: { ...c.remoteNotify, cooldownSec: d, dirty: !0 } });
+    },
+    setRemoteNotifyField: (i, d) => {
+      c.remoteNotify.envLocked || m({ remoteNotify: { ...c.remoteNotify, [i]: d, dirty: !0 } });
+    },
+    clearRemoteNotifyUrl: () => {
+      c.remoteNotify.envLocked || m({
+        remoteNotify: {
+          ...c.remoteNotify,
+          urlInput: "",
+          urlHint: "",
+          pendingClearUrl: !0,
+          dirty: !0
+        }
+      });
+    },
+    clearRemoteNotifyToken: () => {
+      c.remoteNotify.envLocked || m({
+        remoteNotify: {
+          ...c.remoteNotify,
+          tokenInput: "",
+          hasToken: !1,
+          pendingClearToken: !0,
+          dirty: !0
+        }
+      });
+    },
+    toggleRemoteNotifyEvent: (i) => {
+      if (c.remoteNotify.envLocked) return;
+      const d = c.remoteNotify.events, b = d.includes(i) ? d.filter((C) => C !== i) : [...d, i];
+      m({ remoteNotify: { ...c.remoteNotify, events: b, dirty: !0 } });
+    },
+    saveRemoteNotify: async () => {
+      const i = c.remoteNotify;
+      if (i.envLocked)
+        return m({
+          remoteNotify: {
+            ...i,
+            statusMsg: o(c.locale, "rnEnvLockedNotice"),
+            statusKind: "err"
+          }
+        }), !1;
+      const d = i.urlInput.trim(), b = i.targetInput.trim(), C = i.tokenInput.trim();
+      m({
+        remoteNotify: { ...i, saving: !0, statusMsg: "", statusKind: "" }
+      });
+      try {
+        await n.request("/api/remote-notify", {
+          action: "save",
+          channel: i.channel,
+          ...d ? { url: d, webhook: d } : {}
+        });
+        const A = i.pendingClearUrl && !d ? "" : d || i.urlHint, $ = i.pendingClearToken && !C ? !1 : !!C || i.hasToken, Ee = b || i.targetHint, Oe = !!(A || i.channel === "telegram" && $ && Ee), oe = {
+          ...c.remoteNotify,
+          saving: !1,
+          dirty: !1,
+          urlInput: "",
+          tokenInput: "",
+          targetInput: "",
+          urlHint: A,
+          hasToken: $,
+          targetHint: Ee,
+          pendingClearUrl: !1,
+          pendingClearToken: !1,
+          configured: Oe,
+          statusMsg: o(c.locale, "rnSavedMsg"),
+          statusKind: "ok"
+        };
+        return we(oe), m({ remoteNotify: oe }), !0;
+      } catch (A) {
+        const $ = A instanceof Error ? A.message : "network error";
+        return m({
+          remoteNotify: {
+            ...c.remoteNotify,
+            saving: !1,
+            statusMsg: o(c.locale, "rnSaveFailMsg", { err: $ }),
+            statusKind: "err"
+          }
+        }), !1;
+      }
+    },
+    testRemoteNotify: async () => {
+      const i = c.remoteNotify;
+      m({
+        remoteNotify: { ...i, testing: !0, statusMsg: "", statusKind: "" }
+      });
+      const d = i.urlInput.trim() || i.urlHint, b = Date.now();
+      try {
+        await n.request("/api/remote-notify", {
+          action: "test",
+          channel: i.channel,
+          ...d ? { url: d } : {}
+        });
+        const C = Math.max(1, Date.now() - b);
+        m({
+          remoteNotify: {
+            ...c.remoteNotify,
+            testing: !1,
+            statusMsg: o(c.locale, "rnTestOkMsg", { ch: i.channel, ms: C }),
+            statusKind: "ok"
+          }
+        });
+      } catch (C) {
+        const A = C instanceof Error ? C.message : "network error";
+        m({
+          remoteNotify: {
+            ...c.remoteNotify,
+            testing: !1,
+            statusMsg: o(c.locale, "rnTestFailMsg", { err: A }),
+            statusKind: "err"
+          }
+        });
+      }
+    },
+    // Band 3: Search Inspector & Source Chunks
+    setSearchQuery: (i) => {
+      m({ searchQuery: i });
+    },
+    executeSearch: ce,
+    inspectSource: async (i, d) => {
+      const b = ++q;
+      m({
+        searchQuery: d,
+        searchLoading: !0,
+        searchError: "",
+        searchMode: "chunks",
+        searchChunks: [],
+        searchHits: [],
+        searchChunksLabel: d
+      });
+      try {
+        const C = K(), A = await n.request("/api/source-chunks", {
+          sourceId: i,
+          scope: c.scope,
+          ...C ? { conversationId: C } : {}
+        });
+        if (b !== q) return;
+        if (Array.isArray(A.chunks) && A.chunks.length > 0) {
+          m({
+            searchLoading: !1,
+            searchMode: "chunks",
+            searchChunks: A.chunks,
+            searchChunksLabel: d
+          });
+          const $ = e?.getElementById("search-inspector-card");
+          $ && typeof $.scrollIntoView == "function" && $.scrollIntoView({ behavior: "smooth" });
+          return;
+        }
+      } catch {
+        if (b !== q) return;
+      }
+      b === q && await ce(d);
+    },
+    purgeScope: async () => {
+      m({ purgeLoading: !0, purgeError: "" });
+      try {
+        const i = K();
+        await n.request("/api/purge", {
+          scope: c.scope,
+          ...i ? { conversationId: i } : {}
+        }), m({ purgeLoading: !1 }), await Q(!0);
+      } catch (i) {
+        m({
+          purgeLoading: !1,
+          purgeError: i instanceof Error ? i.message : String(i)
+        });
+      }
+    },
+    // Band 4: Exempt File Types & Cutoff
+    setWarmMinCtxPct: (i) => {
+      const d = Number.isFinite(i) ? Math.max(0, Math.min(100, Math.round(i))) : 15;
+      try {
+        s?.setItem(nn, String(d));
+      } catch {
+      }
+      m({ warmMinCtxPct: d });
+    },
+    setCutoffBytes: async (i) => {
+      const d = c.cutoffBytes, b = Math.max(0, Math.round(i));
+      m({ cutoffBytes: b, exemptError: "" });
+      try {
+        const C = K(), A = await n.request("/api/cutoff", {
+          cutoffBytes: b,
+          scope: c.scope,
+          ...C ? { conversationId: C } : {}
+        });
+        m({ cutoffBytes: A.cutoffBytes });
+      } catch (C) {
+        m({
+          cutoffBytes: d,
+          exemptError: C instanceof Error ? C.message : String(C)
+        });
+      }
+    },
+    toggleExemptCategory: async (i) => {
+      const d = c.activeCategories, b = d.includes(i) ? d.filter((C) => C !== i) : [...d, i];
+      try {
+        s?.setItem(rt, JSON.stringify(b));
+      } catch {
+      }
+      m({ activeCategories: b, exemptError: "" });
+      try {
+        await n.request("/api/exemptions", { action: "toggleCategory", ext: i });
+      } catch (C) {
+        m({
+          activeCategories: d,
+          exemptError: C instanceof Error ? C.message : String(C)
+        });
+      }
+    },
+    addCustomExemption: async (i) => {
+      const d = i.trim();
+      if (!d) return !1;
+      const b = d.startsWith("*.") ? d.slice(1) : d;
+      if (!/^\.?[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$/.test(b))
+        return m({ exemptError: o(c.locale, "invalidExtFmt") }), !1;
+      m({ exemptError: "" });
+      try {
+        const C = await n.request("/api/exemptions", { action: "add", ext: b }), A = Array.isArray(C.exemptions) ? C.exemptions : Array.from(/* @__PURE__ */ new Set([...c.customExtensions, b]));
+        try {
+          s?.setItem(Fe, JSON.stringify(A));
+        } catch {
+        }
+        return m({ customExtensions: A }), !0;
+      } catch (C) {
+        return m({ exemptError: C instanceof Error ? C.message : String(C) }), !1;
+      }
+    },
+    removeCustomExemption: async (i) => {
+      m({ exemptError: "" });
+      try {
+        const d = await n.request("/api/exemptions", { action: "remove", ext: i }), b = Array.isArray(d.exemptions) ? d.exemptions : c.customExtensions.filter((C) => C !== i);
+        try {
+          s?.setItem(Fe, JSON.stringify(b));
+        } catch {
+        }
+        m({ customExtensions: b });
+      } catch (d) {
+        m({ exemptError: d instanceof Error ? d.message : String(d) });
+      }
+    },
+    resetExemptions: async () => {
+      const i = [...Zt];
+      try {
+        s?.setItem(rt, JSON.stringify(i)), s?.setItem(Fe, JSON.stringify([]));
+      } catch {
+      }
+      m({ activeCategories: i, customExtensions: [], exemptError: "" }), await Promise.allSettled([n.request("/api/exemptions", { action: "reset" })]);
+    },
+    // Band 5: Lifecycle Gates & Engine Health
+    toggleCliFilter: async () => {
+      const i = c.cliFilterEnabled, d = !i;
+      m({ cliFilterEnabled: d });
+      try {
+        const b = await n.request("/api/cli-filter", { enabled: d });
+        m({ cliFilterEnabled: b.enabled });
+      } catch {
+        m({ cliFilterEnabled: i });
+      }
+    },
+    toggleReadDedup: async () => {
+      const i = c.readDedupEnabled, d = !i;
+      m({ readDedupEnabled: d });
+      try {
+        const b = await n.request("/api/read-dedup", { enabled: d });
+        m({ readDedupEnabled: b.enabled });
+      } catch {
+        m({ readDedupEnabled: i });
+      }
+    },
+    runMaintenance: async (i) => {
+      m({ maintenanceStatus: "running", maintenanceReclaimedBytes: 0 });
+      try {
+        const d = await n.request("/api/maintenance", { action: i });
+        "checkpointStatus" in d ? m({
+          maintenanceStatus: d.checkpointStatus === "busy" ? "deferred" : "ok"
+        }) : m({ maintenanceStatus: "ok" }), await Q(!0);
+      } catch {
+        m({ maintenanceStatus: "error" });
+      }
+    },
+    // Frameless Dynamic Island & Popout Companion
+    expandFramelessIsland: le,
+    collapseFramelessIsland: ae,
+    handleFramelessCapsuleClick: () => {
+      c.isFramelessIsland && (Date.now() < j || (w = 0, le({ lock: !1 })));
+    },
+    handleFramelessDragMouseDown: (i = 1) => {
+      if (c.isFramelessIsland) {
+        if (c.islandExpanded && i >= 2) {
+          const d = !c.islandLocked;
+          m({ islandLocked: d }), X({ type: "setLocked", locked: d }, r ?? void 0);
+          return;
+        }
+        j = Date.now() + 350, X({ type: "startDrag" }, r ?? void 0);
+      }
+    },
+    toggleFramelessLock: () => {
+      if (!c.isFramelessIsland) return;
+      const i = !c.islandLocked;
+      m({ islandLocked: i }), X({ type: "setLocked", locked: i }, r ?? void 0), i && !c.islandExpanded && le({ lock: !0 });
+    },
+    toggleFramelessHostOnly: async () => {
+      if (!c.isFramelessIsland) return;
+      const i = !c.islandHostOnly;
+      try {
+        const d = await n.request("/api/popout", { action: "setHostOnly", enabled: i });
+        m({ islandHostOnly: d.hostOnly }), X({ type: "setHostOnly", enabled: d.hostOnly }, r ?? void 0);
+      } catch {
+      }
+    },
+    toggleFramelessShowQuota: async () => {
+      if (!c.isFramelessIsland) return;
+      const i = !c.popoutShowQuota;
+      try {
+        const d = await n.request("/api/popout", { action: "setShowQuota", enabled: i });
+        m({ popoutShowQuota: d.showQuota }), _e(!1, !0);
+      } catch {
+      }
+    },
+    toggleFramelessAutoLaunch: async () => {
+      if (!c.isFramelessIsland) return;
+      const i = !c.islandAutoLaunch;
+      try {
+        const d = await n.request("/api/popout", { action: "setAutoLaunch", enabled: i });
+        m({ islandAutoLaunch: d.autoLaunch });
+      } catch {
+      }
+    },
+    closeFramelessIsland: () => {
+      if (!X({ type: "close" }, r ?? void 0))
+        try {
+          r?.close?.();
+        } catch {
+        }
+    },
+    quickCopyPopoutHandoff: async (i) => {
+      if (!c.popoutQuickBusyKind) {
+        m({ popoutQuickBusyKind: i });
+        try {
+          c.handoffBrief || await z();
+          const d = c.handoffBrief;
+          if (!d) {
+            m({ popoutQuickBusyKind: "", popoutQuickCopyStatus: "error" });
+            return;
+          }
+          const b = i === "prompt" ? Yt(d, c.locale, c.handoffGreeting) : i === "compact" ? Jt(d, c.locale) : d.markdown, C = await ne(b);
+          m({
+            popoutQuickBusyKind: "",
+            popoutQuickCopyStatus: C ? i : "error"
+          }), setTimeout(() => m({ popoutQuickCopyStatus: null }), 2e3);
+        } catch {
+          m({ popoutQuickBusyKind: "", popoutQuickCopyStatus: "error" });
+        }
+      }
+    }
+  };
+}
+function La({ state: t, store: n }) {
+  const { locale: e } = t, s = t.stats?.starPrompt;
+  if (!!!(s && s.shouldShow && s.state === "pending" && !t.starBannerDismissed))
+    return null;
+  const u = Number(s?.lifetimeSavedBytes ?? s?.milestoneSavedBytes ?? 0), h = u > 0 ? o(e, "starBannerMsgSavings", { savedText: W(u) }) : o(e, "starBannerMsgAudit");
+  return /* @__PURE__ */ a(
+    "section",
+    {
+      id: "star-milestone-banner",
+      class: "star-banner",
+      role: "region",
+      "aria-label": o(e, "starBannerRegionLabel"),
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("div", { id: "star-banner-msg", class: "star-banner-msg", children: h }),
+        /* @__PURE__ */ a("div", { id: "star-banner-actions", class: "star-banner-actions", children: [
+          /* @__PURE__ */ a(
+            "a",
+            {
+              id: "star-banner-open-btn",
+              href: "https://github.com/zou172866/Antigravity-agy-dart",
+              target: "_blank",
+              rel: "noopener noreferrer",
+              class: "btn btn-primary btn-sm",
+              onClick: () => void n.handleStarBannerAction("clicked"),
+              children: o(e, "starBannerOpenBtn")
+            }
+          ),
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "star-banner-dismiss-btn",
+              type: "button",
+              class: "btn btn-ghost btn-sm",
+              onClick: () => void n.handleStarBannerAction("dismissed"),
+              children: o(e, "starBannerDismissBtn")
+            }
+          ),
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "star-banner-copy-cli-btn",
+              type: "button",
+              class: "star-cli-link",
+              title: o(e, "starBannerCopyCliTip"),
+              onClick: () => void n.handleStarBannerAction("copied_cli"),
+              children: o(e, "starBannerCopyCliBtn")
+            }
+          ),
+          t.starCopyStatus && /* @__PURE__ */ a("span", { id: "star-banner-feedback", class: "star-banner-feedback", children: t.starCopyStatus === "copied" ? o(e, "starBannerCopiedNotice") : o(e, "starBannerCopyFailedNotice", { cmd: Mn }) })
+        ] })
+      ]
+    }
+  );
+}
+const Ma = [
+  { id: "kv-cache-card", fullKey: "navCtxOverview", shortKey: "navCtxShort" },
+  { id: "safety-audit-card", fullKey: "navSafetyMonitor", shortKey: "navSafetyShort" },
+  { id: "watchdog-card", fullKey: "navWatchdog", shortKey: "navWatchdogShort" },
+  { id: "savings-breakdown-card", fullKey: "navSavings", shortKey: "navSavingsShort" },
+  { id: "search-inspector-card", fullKey: "navSearch", shortKey: "navSearchShort" },
+  { id: "exempt-accordion", fullKey: "navExempt", shortKey: "navExemptShort" },
+  { id: "gates-health-accordion", fullKey: "navHealth", shortKey: "navHealthShort" }
+], lt = {
+  macaron: "paletteMacaron",
+  sakura: "paletteSakura",
+  unit00: "paletteUnit00",
+  kairos: "paletteKairos",
+  pandora: "palettePandora",
+  echo3: "paletteEcho3",
+  candy: "paletteCandy",
+  classic: "paletteClassic"
+}, on = {
+  auto: "themeModeAutoShort",
+  light: "themeModeLight",
+  mocha: "themeModeMochaShort"
+}, rn = [
+  { id: "auto", key: "updateSourceAuto" },
+  { id: "official", key: "updateSourceOfficial" },
+  { id: "cn", key: "updateSourceCn" }
+];
+function sn(t) {
+  return t <= 15 ? "quota-mini-fill is-danger" : t <= 35 ? "quota-mini-fill is-warn" : "quota-mini-fill";
+}
+function Ia({ state: t, store: n }) {
+  const { locale: e } = t, r = $n(null), [s, l] = bt(!1);
+  De(() => {
+    const k = r.current;
+    if (!k || typeof ResizeObserver > "u") return;
+    const w = new ResizeObserver((j) => {
+      const se = j[0]?.contentRect?.width ?? 800;
+      l(se < 560);
+    });
+    return w.observe(k), () => w.disconnect();
+  }, []);
+  const u = t.quota && "quota" in t.quota ? t.quota.quota : t.island?.quota, h = u?.gemini ?? u?.thirdParty ?? null, g = h?.fiveHour?.remainingPct, p = h?.weekly?.remainingPct, y = h?.fiveHour?.resetAtMs ?? 0, S = h?.weekly?.resetAtMs ?? 0, f = typeof g == "number" || typeof p == "number", v = !!t.island?.keepalive?.enabled, _ = t.island?.keepalive?.usedCount ?? 0, E = t.island?.keepalive?.maxCount ?? t.globalKeepaliveMax ?? 0, c = t.island?.activeConversationTitle?.trim() ?? "", x = t.autoFollow ? c ? o(e, "autoFollowOnWithTargetLabel", { target: c }) : o(e, "autoFollowOnLabel") : c ? o(e, "autoFollowLockedWithTargetLabel", { target: c }) : o(e, "autoFollowLockedLabel"), T = t.versionStatus, L = !!(T && T.ok && !("error" in T)) && T && "latestVersion" in T && !!T.latestVersion && T.latestVersion !== T.currentVersion, N = T && "error" in T ? T.error : "", P = !t.versionBannerDismissed && (!!L || !!N || !!t.versionInstalledMessage || !!t.versionUpdateError), q = t.disconnected ? o(e, "disconnected") : t.refreshing || t.loading ? o(e, "updating") : o(e, "updatedAt", {
+    t: t.lastUpdatedMs ? new Date(t.lastUpdatedMs).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    }) : "--"
+  }), H = t.scope === "app" ? o(e, "scopeBannerApp") : t.scope === "lifetime" ? o(e, "scopeBannerLifetime") : o(e, "scopeBannerConv"), I = t.popoutState === "opening" ? o(e, "popoutOpeningLabel") : t.popoutState === "opened" ? o(e, "popoutOpenedLabel") : t.popoutState === "focused" ? o(e, "popoutFocusedLabel") : t.popoutState === "failed" ? o(e, "popoutFailedLabel") : o(e, "popoutOpenLabel");
+  return /* @__PURE__ */ a("header", { class: "topbar", role: "banner", children: [
+    /* @__PURE__ */ a("div", { class: "topbar-row", children: [
+      /* @__PURE__ */ a("div", { class: "topbar-left", children: [
+        /* @__PURE__ */ a("h1", { class: "brand-title", children: [
+          /* @__PURE__ */ a("span", { class: "brand-dot", "aria-hidden": "true" }),
+          /* @__PURE__ */ a("span", { "data-i18n": "appTitle", children: o(e, "appTitle") })
+        ] }),
+        /* @__PURE__ */ a(
+          "span",
+          {
+            id: "dashboard-version",
+            class: "version-pill",
+            title: o(e, "versionTip"),
+            children: t.version
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "version-check-btn",
+            type: "button",
+            class: "btn btn-sm",
+            disabled: t.versionChecking,
+            title: o(e, "versionCheckTip"),
+            onClick: () => void n.checkForUpdates(),
+            "data-popout-hide": "true",
+            children: t.versionChecking ? o(e, "versionCheckingBtn") : L && T && "latestVersion" in T && T.latestVersion ? o(e, "versionUpdateAvailableBtn", { version: T.latestVersion }) : o(e, "versionCheckBtn")
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "auto-update-install-btn",
+            type: "button",
+            class: `toggle-chip ${t.autoUpdateEnabled ? "is-on" : ""}`,
+            "aria-pressed": t.autoUpdateEnabled,
+            "data-enabled": t.autoUpdateEnabled ? "1" : "0",
+            title: o(e, "autoUpdateInstallTip"),
+            onClick: () => void n.toggleAutoUpdate(),
+            "data-popout-hide": "true",
+            children: [
+              o(e, "autoUpdateInstallLabel"),
+              ":",
+              " ",
+              o(e, t.autoUpdateEnabled ? "stateOn" : "stateOff")
+            ]
+          }
+        ),
+        /* @__PURE__ */ a("div", { class: "fold-wrap", id: "update-source-fold", "data-popout-hide": "true", children: [
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "update-source-btn",
+              type: "button",
+              class: "btn btn-sm",
+              "aria-expanded": t.updateSourceMenuOpen,
+              title: o(e, "updateSourceTip"),
+              onClick: () => n.setUpdateSourceMenuOpen(!t.updateSourceMenuOpen),
+              children: [
+                o(e, "updateSourceTip"),
+                ":",
+                " ",
+                o(
+                  e,
+                  rn.find((k) => k.id === t.updateSource)?.key ?? "updateSourceAuto"
+                )
+              ]
+            }
+          ),
+          t.updateSourceMenuOpen && /* @__PURE__ */ a("div", { class: "fold-menu", id: "update-source-menu", role: "menu", children: [
+            /* @__PURE__ */ a("div", { class: "fold-section-title", children: o(e, "updateSourceTip") }),
+            rn.map((k) => /* @__PURE__ */ a(
+              "button",
+              {
+                type: "button",
+                role: "menuitemradio",
+                "aria-checked": t.updateSource === k.id,
+                class: `appearance-option ${t.updateSource === k.id ? "is-active" : ""}`,
+                onClick: () => n.setUpdateSource(k.id),
+                children: o(e, k.key)
+              },
+              k.id
+            ))
+          ] })
+        ] })
+      ] }),
+      /* @__PURE__ */ a("div", { class: "topbar-right", children: [
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "quota-header-card",
+            type: "button",
+            class: "quota-header-card",
+            title: t.quotaRefreshing ? o(e, "quotaTipRefreshing") : t.quotaStale ? o(e, "quotaTipStale") : o(e, "quotaTipSynced", {
+              ago: Yn(t.quotaFetchedAtMs, e)
+            }),
+            onClick: () => void n.refreshQuota(),
+            children: [
+              /* @__PURE__ */ a(
+                "span",
+                {
+                  class: `quota-dot ${t.quotaRefreshing ? "is-busy" : t.quotaStale ? "is-stale" : ""}`,
+                  "aria-hidden": "true"
+                }
+              ),
+              f ? /* @__PURE__ */ a(he, { children: [
+                /* @__PURE__ */ a("span", { class: "quota-window-item tabular", children: [
+                  /* @__PURE__ */ a("span", { children: o(e, "quota5hShort") }),
+                  /* @__PURE__ */ a("span", { class: "quota-mini-bar", children: /* @__PURE__ */ a(
+                    "span",
+                    {
+                      class: sn(g ?? 100),
+                      style: { width: `${Math.max(0, Math.min(100, g ?? 100))}%` }
+                    }
+                  ) }),
+                  /* @__PURE__ */ a("span", { children: [
+                    g ?? "--",
+                    "%"
+                  ] }),
+                  /* @__PURE__ */ a("span", { children: ze(y, g ?? 100, e) })
+                ] }),
+                /* @__PURE__ */ a("span", { class: "quota-window-item tabular", "data-popout-hide": "true", children: [
+                  /* @__PURE__ */ a("span", { children: o(e, "quotaWkShort") }),
+                  /* @__PURE__ */ a("span", { class: "quota-mini-bar", children: /* @__PURE__ */ a(
+                    "span",
+                    {
+                      class: sn(p ?? 100),
+                      style: { width: `${Math.max(0, Math.min(100, p ?? 100))}%` }
+                    }
+                  ) }),
+                  /* @__PURE__ */ a("span", { children: [
+                    p ?? "--",
+                    "%"
+                  ] }),
+                  /* @__PURE__ */ a("span", { children: ze(S, p ?? 100, e) })
+                ] })
+              ] }) : /* @__PURE__ */ a("span", { children: o(e, "quotaClickRefreshTip") })
+            ]
+          }
+        ),
+        /* @__PURE__ */ a(
+          "button",
+          {
+            id: "auto-follow-chip",
+            type: "button",
+            class: `toggle-chip ${t.autoFollow ? "is-on" : ""}`,
+            "aria-pressed": t.autoFollow,
+            title: o(e, t.autoFollow ? "autoFollowOnTip" : "autoFollowLockedTip"),
+            onClick: () => void n.toggleAutoFollow(),
+            children: x
+          }
+        ),
+        /* @__PURE__ */ a(
+          "div",
+          {
+            id: "kv-keepalive-group",
+            class: `keepalive-group ${v ? "is-on" : ""}`,
+            children: [
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "kv-keepalive-toggle-btn",
+                  type: "button",
+                  class: "keepalive-pill-btn",
+                  title: o(e, "kvKeepaliveTip"),
+                  onClick: () => void n.setTtlKeepalive({
+                    enabled: !v,
+                    maxCount: Math.max(1, E || 3)
+                  }),
+                  children: [
+                    /* @__PURE__ */ a("span", { class: "keepalive-dot", "aria-hidden": "true" }),
+                    /* @__PURE__ */ a("span", { children: [
+                      o(e, "kvKeepaliveLabel"),
+                      " (",
+                      _,
+                      "/",
+                      E,
+                      ")"
+                    ] })
+                  ]
+                }
+              ),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "kv-keepalive-menu-btn",
+                  type: "button",
+                  class: "keepalive-action-btn",
+                  "aria-expanded": t.keepaliveMenuOpen,
+                  onClick: () => n.setKeepaliveMenuOpen(!t.keepaliveMenuOpen),
+                  children: "▾"
+                }
+              ),
+              t.keepaliveMenuOpen && /* @__PURE__ */ a("div", { class: "fold-menu", id: "kv-keepalive-popover", role: "menu", children: [
+                /* @__PURE__ */ a("div", { class: "fold-section-title", children: o(e, "kvKeepaliveMaxTip") }),
+                /* @__PURE__ */ a("div", { class: "theme-mode-row", children: [1, 3, 5, 10].map((k) => /* @__PURE__ */ a(
+                  "button",
+                  {
+                    type: "button",
+                    class: `appearance-option ${E === k ? "is-active" : ""}`,
+                    onClick: () => {
+                      n.setKeepaliveMenuOpen(!1), n.setTtlKeepalive({ enabled: !0, maxCount: k });
+                    },
+                    children: [
+                      k,
+                      "×"
+                    ]
+                  },
+                  k
+                )) }),
+                /* @__PURE__ */ a("div", { class: "theme-mode-row", children: [
+                  /* @__PURE__ */ a(
+                    "button",
+                    {
+                      type: "button",
+                      class: "appearance-option",
+                      onClick: () => {
+                        n.setKeepaliveMenuOpen(!1), n.setTtlKeepalive({ resetCount: !0 });
+                      },
+                      children: o(e, "kvKeepaliveResetTip")
+                    }
+                  ),
+                  /* @__PURE__ */ a(
+                    "button",
+                    {
+                      type: "button",
+                      class: "appearance-option",
+                      onClick: () => {
+                        n.setKeepaliveMenuOpen(!1), n.setTtlKeepalive({ followGlobal: !0 });
+                      },
+                      children: o(e, "kvKeepaliveFollowBtn")
+                    }
+                  )
+                ] })
+              ] })
+            ]
+          }
+        ),
+        t.isPopoutWindow ? /* @__PURE__ */ a(
+          "button",
+          {
+            id: "popout-pin-btn",
+            type: "button",
+            class: `toggle-chip ${t.popoutPinned ? "is-on" : ""}`,
+            "aria-pressed": t.popoutPinned,
+            title: o(e, t.popoutPinned ? "popoutPinOnTip" : "popoutPinOffTip"),
+            onClick: () => void n.togglePopoutPin(),
+            children: t.popoutPinned ? "Pinned" : "Pin"
+          }
+        ) : /* @__PURE__ */ a(
+          "button",
+          {
+            id: "popout-window-btn",
+            type: "button",
+            class: "btn btn-sm",
+            title: o(e, "popoutOpenTip"),
+            onClick: () => void n.openPopoutWindow(),
+            "data-popout-hide": "true",
+            children: [
+              /* @__PURE__ */ a(ra, {}),
+              /* @__PURE__ */ a("span", { children: I })
+            ]
+          }
+        ),
+        /* @__PURE__ */ a(
+          "a",
+          {
+            id: "github-star-link",
+            class: "btn btn-sm",
+            href: "https://github.com/Oranpeel/agy-dart",
+            target: "_blank",
+            rel: "noopener noreferrer",
+            title: o(e, "starHeaderTip"),
+            "data-popout-hide": "true",
+            onClick: () => void n.handleStarBannerAction("clicked"),
+            children: [
+              /* @__PURE__ */ a(ia, {}),
+              /* @__PURE__ */ a("span", { children: o(e, "starHeaderLabel") })
+            ]
+          }
+        ),
+        /* @__PURE__ */ a("div", { class: "seg-toggle", role: "group", "aria-label": "Language", children: [
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "lang-zh-btn",
+              type: "button",
+              class: `seg-btn ${e === "zh" ? "is-active" : ""}`,
+              "aria-pressed": e === "zh",
+              onClick: () => void n.setLocale("zh"),
+              children: "中文"
+            }
+          ),
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "lang-en-btn",
+              type: "button",
+              class: `seg-btn ${e === "en" ? "is-active" : ""}`,
+              "aria-pressed": e === "en",
+              onClick: () => void n.setLocale("en"),
+              children: "EN"
+            }
+          )
+        ] }),
+        /* @__PURE__ */ a("div", { class: "fold-wrap", id: "appearance-menu-fold", children: [
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "appearance-menu-btn",
+              type: "button",
+              class: "btn btn-sm",
+              "aria-expanded": t.appearanceMenuOpen,
+              "aria-label": o(e, "appearanceMenuLabel"),
+              title: o(e, "appearanceMenuTip", {
+                palette: o(e, lt[t.palette]),
+                mode: o(e, on[t.themeMode])
+              }),
+              onClick: () => n.setAppearanceMenuOpen(!t.appearanceMenuOpen),
+              children: [
+                /* @__PURE__ */ a(oa, {}),
+                /* @__PURE__ */ a("span", { class: "palette-swatch", "data-swatch": t.palette, "aria-hidden": "true" }),
+                /* @__PURE__ */ a("span", { children: o(e, lt[t.palette]) })
+              ]
+            }
+          ),
+          t.appearanceMenuOpen && /* @__PURE__ */ a("div", { class: "fold-menu", id: "appearance-menu", role: "dialog", children: [
+            /* @__PURE__ */ a("div", { children: [
+              /* @__PURE__ */ a("div", { class: "fold-section-title", children: o(e, "appearancePaletteSection") }),
+              /* @__PURE__ */ a("div", { class: "appearance-grid", children: Ye.map((k) => /* @__PURE__ */ a(
+                "button",
+                {
+                  id: `appearance-palette-${k}`,
+                  type: "button",
+                  class: `appearance-option ${t.palette === k ? "is-active" : ""}`,
+                  "aria-pressed": t.palette === k,
+                  onClick: () => void n.selectPalette(k),
+                  children: [
+                    /* @__PURE__ */ a("span", { class: "palette-swatch", "data-swatch": k, "aria-hidden": "true" }),
+                    /* @__PURE__ */ a("span", { children: o(e, lt[k]) })
+                  ]
+                },
+                k
+              )) })
+            ] }),
+            /* @__PURE__ */ a("div", { children: [
+              /* @__PURE__ */ a("div", { class: "fold-section-title", children: o(e, "appearanceThemeSection") }),
+              /* @__PURE__ */ a("div", { class: "theme-mode-row", children: pa.map((k) => /* @__PURE__ */ a(
+                "button",
+                {
+                  id: `appearance-theme-${k}`,
+                  type: "button",
+                  class: `appearance-option ${t.themeMode === k ? "is-active" : ""}`,
+                  "aria-pressed": t.themeMode === k,
+                  onClick: () => void n.selectThemeMode(k),
+                  children: o(e, on[k])
+                },
+                k
+              )) })
+            ] })
+          ] })
+        ] })
+      ] })
+    ] }),
+    P && /* @__PURE__ */ a(
+      "div",
+      {
+        id: "version-update-banner",
+        class: `version-update-banner ${N || t.versionUpdateError ? "is-error" : ""}`,
+        role: "status",
+        children: [
+          /* @__PURE__ */ a("span", { children: t.versionUpdateError ? o(e, "errorPrefix", { msg: t.versionUpdateError }) : t.versionInstalledMessage ? t.versionInstalledMessage : N ? o(e, "errorPrefix", { msg: N }) : T && T.ok && "currentVersion" in T && "latestVersion" in T && L ? o(e, "versionAvailable", {
+            current: T.currentVersion ?? t.version,
+            latest: T.latestVersion ?? ""
+          }) : o(e, "versionUpToDate", { version: t.version }) }),
+          /* @__PURE__ */ a("div", { class: "card-actions", children: [
+            L && !t.versionInstalledMessage && /* @__PURE__ */ a(
+              "button",
+              {
+                id: "version-update",
+                type: "button",
+                class: "btn btn-sm btn-primary",
+                disabled: t.versionInstalling,
+                onClick: () => void n.installUpdate(),
+                children: o(e, t.versionInstalling ? "versionUpdatingBtn" : "versionUpdateBtn")
               }
+            ),
+            T && T.ok && "releaseUrl" in T && T.releaseUrl && /* @__PURE__ */ a(
+              "a",
+              {
+                class: "btn btn-sm",
+                href: T.releaseUrl,
+                target: "_blank",
+                rel: "noopener noreferrer",
+                children: o(e, "versionReleaseBtn")
+              }
+            ),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                type: "button",
+                class: "btn btn-sm btn-ghost",
+                onClick: () => n.dismissVersionBanner(),
+                children: o(e, "versionDismissBtn")
+              }
+            )
+          ] })
+        ]
+      }
+    ),
+    /* @__PURE__ */ a("div", { class: "topbar-subrow", children: [
+      /* @__PURE__ */ a(
+        "nav",
+        {
+          ref: r,
+          class: `section-jump-strip ${s ? "is-compact" : ""}`,
+          "data-section-jump-strip": "true",
+          "aria-label": o(e, "sectionNavTip"),
+          "data-popout-hide": "true",
+          children: Ma.map((k) => {
+            const w = t.activeSection === k.id;
+            return /* @__PURE__ */ a(
+              "a",
+              {
+                href: `#${k.id}`,
+                "data-nav-target": k.id,
+                class: `section-jump-chip ${w ? "is-active" : ""}`,
+                "aria-current": w ? "true" : void 0,
+                onClick: (j) => {
+                  j.preventDefault(), n.jumpToSection(k.id);
+                },
+                children: [
+                  /* @__PURE__ */ a("span", { class: "jump-label-full", children: o(e, k.fullKey) }),
+                  /* @__PURE__ */ a("span", { class: "jump-label-short", children: o(e, k.shortKey) })
+                ]
+              },
+              k.id
+            );
+          })
+        }
+      ),
+      /* @__PURE__ */ a("div", { id: "scope-switcher-row", class: "scope-switcher-row", "data-popout-hide": "true", children: [
+        /* @__PURE__ */ a("div", { class: "scope-label-group", children: [
+          /* @__PURE__ */ a("span", { class: "scope-label", children: o(e, "showingStatsFor") }),
+          /* @__PURE__ */ a("div", { class: "seg-toggle", role: "group", "aria-label": o(e, "showingStatsFor"), children: [
+            ["conversation", "scopeConv", "scopeConvTip"],
+            ["app", "scopeApp", "scopeAppTip"],
+            ["lifetime", "scopeLifetime", "scopeLifetimeTip"]
+          ].map(([k, w, j]) => /* @__PURE__ */ a(
+            "button",
+            {
+              id: `scope-${k}-btn`,
+              type: "button",
+              class: `seg-btn ${t.scope === k ? "is-active" : ""}`,
+              "aria-pressed": t.scope === k,
+              title: o(e, j),
+              onClick: () => void n.setScope(k),
+              children: o(e, w)
+            },
+            k
+          )) }),
+          /* @__PURE__ */ a("span", { class: "scope-banner-badge", children: H })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "freshness-bar", children: [
+          /* @__PURE__ */ a(
+            "span",
+            {
+              class: `freshness-dot ${t.disconnected ? "is-disconnected" : t.refreshing ? "is-busy" : ""}`,
+              "aria-hidden": "true"
             }
+          ),
+          /* @__PURE__ */ a("span", { id: "last-updated-text", class: "tabular", children: q }),
+          /* @__PURE__ */ a(
+            "button",
+            {
+              id: "refresh-now-btn",
+              type: "button",
+              class: "btn btn-sm btn-ghost",
+              disabled: t.refreshing,
+              onClick: () => void n.refreshAll(!0),
+              children: [
+                /* @__PURE__ */ a(kt, {}),
+                /* @__PURE__ */ a("span", { children: o(e, t.refreshing ? "refreshingBtn" : "refreshBtn") })
+              ]
+            }
+          )
+        ] })
+      ] })
+    ] })
+  ] });
+}
+const Pa = {
+  llm_low_ctx: "wdBucketLlmLow",
+  llm_high_ctx: "wdBucketLlmHigh",
+  llm_compact: "wdBucketLlmCompact",
+  llm_multimodal_high_ctx: "wdBucketLlmMedia",
+  llm_reasoning: "wdBucketLlmReasoning",
+  llm_ultra_high_ctx: "wdBucketLlmUltraHigh",
+  llm_reasoning_compound: "wdBucketLlmCompound",
+  subagent_llm: "wdBucketSubagentLlm",
+  tool_sync_cmd: "wdBucketToolCmd",
+  tool_mcp_long: "wdBucketToolMcpLong",
+  tool_mcp_fast: "wdBucketToolMcpFast",
+  tool_read: "wdBucketToolRead",
+  tool_host: "wdBucketToolHost",
+  subagent_bg: "wdBucketBg"
+}, Oa = {
+  webhook: "rnChannelWebhook",
+  telegram: "rnChannelTelegram",
+  feishu: "rnChannelFeishu",
+  dingtalk: "rnChannelDingtalk",
+  bark: "rnChannelBark",
+  ntfy: "rnChannelNtfy"
+}, Aa = {
+  stall: "rnEventStall",
+  safety_monitor: "rnEventSafety",
+  watermark_critical: "rnEventWatermark",
+  keepalive_exhausted: "rnEventKeepalive"
+};
+function ln(t, n) {
+  switch (n) {
+    case "LLM_INFLIGHT":
+      return o(t, "wdPhaseLlm");
+    case "TOOL_RUNNING":
+      return o(t, "wdPhaseTool");
+    case "SUBAGENT_BG":
+      return o(t, "wdPhaseBg");
+    case "IDLE":
+    default:
+      return o(t, "wdPhaseIdle");
+  }
+}
+function Fa(t, n) {
+  if (t.length === 0) return null;
+  if (n) {
+    const s = t.find((l) => l.conversationId === n);
+    if (s) return s;
+  }
+  const e = t.find((s) => s.severity === "stalled" || s.severity === "suspect");
+  if (e) return e;
+  const r = t.find((s) => s.phase !== "IDLE");
+  return r || (t[0] ?? null);
+}
+function Na({ state: t, store: n }) {
+  const { locale: e } = t, r = t.watchdog, s = r, l = t.watchdogGuardOverride ?? (r ? r.enabled : !0), u = s?.desktopNotifyEnabled !== void 0 ? s.desktopNotifyEnabled : t.watchdogDesktopNotify, h = r?.sessions ?? [], g = !t.autoFollow && t.lockedConversationId || t.island?.activeConversationId || t.stats?.sessionId || "", p = l ? Fa(h, g) : null, y = p, S = !p || p.phase === "IDLE", f = p?.severity ?? "idle", v = e === "zh" ? "：" : ": ";
+  let _ = "badge is-ok", E = o(e, "wdSevIdle");
+  l ? !S && p && (f === "stalled" ? (_ = "badge is-danger", E = o(e, "wdSevStalled")) : f === "suspect" ? (_ = "badge is-warn", E = o(e, "wdSevSuspect")) : f === "snoozed" ? (_ = "badge is-accent", E = o(e, "wdSevSnoozed")) : (_ = "badge is-ok", E = o(e, "wdSevActive"))) : (_ = "badge", E = o(e, "wdSevOff"));
+  const c = Math.max(0, Math.round(p?.silentSec ?? 0)), x = Math.max(0, Math.round(p?.stalledSec ?? 0)), T = Math.max(
+    5,
+    Math.round(p?.suspectSec ?? (x > 0 ? x * 0.6 : 60))
+  ), O = x > 0 ? Math.max(0, Math.min(100, c / x * 100)) : 0, L = l && !!(p && p.phase !== "IDLE" && (f === "suspect" || f === "stalled")), N = y?.diagnosis && (e === "zh" ? y.diagnosis.labelZh : y.diagnosis.label) ? (e === "zh" ? y.diagnosis.labelZh : y.diagnosis.label) ?? "" : p ? ln(e, p.phase) : o(e, "wdDefaultCauseLabel"), q = (y?.diagnosis && (e === "zh" ? y.diagnosis.tipsZh : y.diagnosis.tips) ? (e === "zh" ? y.diagnosis.tipsZh : y.diagnosis.tips) ?? [] : [o(e, "wdDefaultTipCheck"), o(e, "wdDefaultTipCompact")]).slice(0, 2), H = l ? h.filter(
+    (B) => B.conversationId !== p?.conversationId && (B.severity === "stalled" || B.severity === "suspect")
+  ) : [], I = h.filter((B) => !B.isSubagent).slice(0, 8), k = I.length >= 2 || I.length >= 1 && I.some((B) => B.conversationId !== g), w = t.remoteNotify, j = w.enabled ? w.circuitRetryInSec > 0 ? o(e, "rnStatusCircuitOpen", { s: w.circuitRetryInSec }) : w.configured ? o(e, "rnStatusOn", { ch: o(e, Oa[w.channel]) }) : o(e, "rnStatusUnconfigured") : o(e, "rnStatusOff"), se = w.enabled ? w.circuitRetryInSec > 0 || !w.configured ? "badge is-warn" : "badge is-ok" : "badge", U = w.channel, fe = U !== "telegram", te = U === "telegram" || U === "ntfy";
+  return /* @__PURE__ */ a(
+    "section",
+    {
+      id: "watchdog-card",
+      "data-band": "watchdog",
+      class: "card",
+      "data-popout-hide": "true",
+      children: [
+        /* @__PURE__ */ a("div", { class: "card-head", children: [
+          /* @__PURE__ */ a("div", { class: "card-title-group", children: /* @__PURE__ */ a("h2", { class: "card-title", children: o(e, "wdCardTitle") }) }),
+          /* @__PURE__ */ a("div", { class: "card-actions", children: [
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "wd-notify-btn",
+                type: "button",
+                class: `toggle-chip ${u ? "is-on" : ""}`,
+                "data-enabled": u ? "1" : "0",
+                "aria-pressed": u,
+                title: o(e, "wdNotifyTip"),
+                onClick: () => void n.toggleWatchdogDesktopNotify(),
+                children: [
+                  o(e, "wdNotifyLabel"),
+                  v,
+                  o(e, u ? "stateOn" : "stateOff")
+                ]
+              }
+            ),
+            /* @__PURE__ */ a(
+              "button",
+              {
+                id: "wd-enable-btn",
+                type: "button",
+                class: `toggle-chip ${l ? "is-on" : ""}`,
+                "data-enabled": l ? "1" : "0",
+                "aria-pressed": l,
+                title: o(e, "wdEnableTip"),
+                onClick: () => void n.toggleWatchdogGuard(),
+                children: [
+                  o(e, "wdEnableLabel"),
+                  v,
+                  o(e, l ? "stateOn" : "stateOff")
+                ]
+              }
+            )
+          ] })
+        ] }),
+        /* @__PURE__ */ a("div", { class: "meta-strip", children: [
+          /* @__PURE__ */ a("span", { id: "wd-severity-badge", class: _, children: E }),
+          (!l || S) && /* @__PURE__ */ a("span", { id: "wd-status-hint", class: "wd-status-hint", children: l ? p?.subphase === "stopped_bg_pending" ? o(e, "wdHintIdleBg") : o(e, "wdHintIdle") : o(e, "wdHintOff") }),
+          l && !S && p && /* @__PURE__ */ a(he, { children: [
+            /* @__PURE__ */ a(
+              "span",
+              {
+                id: "wd-phase-badge",
+                class: `badge ${p.phase === "SUBAGENT_BG" ? "is-accent" : ""}`,
+                children: ln(e, p.phase)
+              }
+            ),
+            /* @__PURE__ */ a(
+              "span",
+              {
+                id: "wd-bucket-badge",
+                class: "badge",
+                title: [p.workspaceLabel, p.convTitle, p.conversationId].filter(Boolean).join(" · "),
+                children: [
+                  (() => {
+                    const B = y?.bucket ? Pa[y.bucket] : void 0;
+                    return B ? o(e, B) : p.subphase || p.phase;
+                  })(),
+                  p.contextTokens > 0 ? ` · ${Math.round(p.contextTokens / 1e3)}k` : "",
+                  p.isSubagent ? ` · ${o(e, "wdSubagentTag")}` : ""
+                ]
+              }
+            ),
+            p.activeTool && /* @__PURE__ */ a(
+              "span",
+              {
+                id: "wd-tool-badge",
+                class: "badge is-accent",
+                title: p.activeToolSummary || p.activeTool,
+                children: [
+                  p.activeTool,
+                  p.activeToolSummary ? `: ${p.activeToolSummary.slice(0, 42)}` : ""
+                ]
+              }
+            )
+          ] }),
+          l && y?.transcriptGrowing && /* @__PURE__ */ a("span", { id: "wd-meta-extra", class: "badge is-ok", children: o(e, "wdTranscriptGrowing") }),
+          l && !y?.transcriptGrowing && (s?.sleepGuard?.triggeredCount ?? 0) > 0 && /* @__PURE__ */ a("span", { id: "wd-meta-extra", class: "badge is-accent", children: o(e, "wdSleepGuardTag") })
+        ] }),
+        l && !S && x > 0 && /* @__PURE__ */ a("div", { id: "wd-timer-row", class: "kv-ttl-box", children: [
+          /* @__PURE__ */ a("div", { class: "kv-ttl-head", children: [
+            /* @__PURE__ */ a("span", { id: "wd-timer-label", children: o(e, "wdSilenceLabel") }),
+            /* @__PURE__ */ a(
+              "span",
+              {
+                id: "wd-timer-text",
+                class: `tabular ${f === "stalled" ? "val-danger" : f === "suspect" ? "val-warn" : "val-ok"}`,
+                children: o(e, "wdTimerFmt", {
+                  silent: ee(c),
+                  thresh: ee(x),
+                  warn: ee(T)
+                })
+              }
+            )
+          ] }),
+          /* @__PURE__ */ a("div", { id: "wd-bar-track", class: "kv-ttl-track", children: /* @__PURE__ */ a(
+            "div",
+            {
+              id: "wd-bar-fill",
+              class: `kv-ttl-fill ${f === "stalled" ? "is-cold" : f === "suspect" ? "is-warn" : ""}`,
+              style: { width: `${O.toFixed(1)}%` }
+            }
+          ) })
+        ] }),
+        L && p && /* @__PURE__ */ a(
+          "div",
+          {
+            id: "wd-rescue-box",
+            class: `wd-rescue-box ${f === "stalled" ? "is-stalled" : ""}`,
+            children: [
+              /* @__PURE__ */ a("div", { id: "wd-cause-title", class: "wd-cause-title", children: [
+                f === "stalled" ? "!" : "~",
+                " ",
+                N
+              ] }),
+              /* @__PURE__ */ a("ol", { id: "wd-tips-list", class: "wd-tips-list", children: q.map((B, m) => /* @__PURE__ */ a("li", { children: B }, m)) }),
+              /* @__PURE__ */ a("div", { class: "wd-actions-row", children: [
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "wd-copy-rescue-btn",
+                    type: "button",
+                    class: "btn btn-primary btn-sm",
+                    onClick: () => void n.copyWatchdogRescueBrief(),
+                    children: t.watchdogCopyStatus === "copied" ? o(e, "copiedBtn") : t.watchdogCopyStatus === "error" ? o(e, "copyFailedBtn") : o(e, "wdCopyRescueBtn")
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "wd-open-rescue-btn",
+                    type: "button",
+                    class: "btn btn-sm",
+                    onClick: () => void n.openWatchdogRescueDrawer(),
+                    children: o(e, "wdViewBriefBtn")
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "wd-snooze-btn",
+                    type: "button",
+                    class: "btn btn-ghost btn-sm",
+                    onClick: () => void n.snoozeWatchdog(p.conversationId),
+                    children: o(e, "wdSnoozeBtn")
+                  }
+                ),
+                /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: "wd-clear-btn",
+                    type: "button",
+                    class: "btn btn-ghost btn-sm",
+                    onClick: () => void n.markWatchdogIdle(p.conversationId),
+                    children: o(e, "wdMarkIdleBtn")
+                  }
+                )
+              ] })
+            ]
           }
-        } catch {}
-        pollForUpdatedRestart(targetVersion, attempt + 1);
-      }, 750);
+        ),
+        H.length > 0 && /* @__PURE__ */ a("div", { id: "wd-other-alerts", class: "wd-other-alerts", children: [
+          /* @__PURE__ */ a("span", { children: o(e, "wdOtherAlertPrefix") }),
+          H.map((B) => {
+            const m = [B.workspaceLabel, B.convTitle].filter(Boolean).join(" · ") || B.conversationId.slice(0, 8), Y = o(e, B.severity === "stalled" ? "wdSevStalled" : "wdSevSuspect");
+            return /* @__PURE__ */ a(
+              "button",
+              {
+                type: "button",
+                class: `badge ${B.severity === "stalled" ? "is-danger" : "is-warn"}`,
+                title: B.conversationId,
+                onClick: () => void n.selectWatchdogSession(B.conversationId),
+                children: [
+                  m,
+                  ": ",
+                  Y,
+                  " ",
+                  ee(B.silentSec)
+                ]
+              },
+              B.conversationId
+            );
+          })
+        ] }),
+        k && /* @__PURE__ */ a("div", { id: "wd-session-switcher", class: "wd-session-switcher", children: [
+          /* @__PURE__ */ a("span", { children: o(e, "wdSessionsPrefix") }),
+          I.map((B) => {
+            const m = B.conversationId === g, Y = [B.workspaceLabel, B.convTitle].filter(Boolean).join(" · ") || B.conversationId.slice(0, 8), K = B.contextTokens >= 1e3 ? ` · ${Math.round(B.contextTokens / 1e3)}k` : "", we = B.severity === "stalled" ? "is-danger" : B.severity === "suspect" ? "is-warn" : B.phase !== "IDLE" ? "is-info" : "";
+            return /* @__PURE__ */ a(
+              "button",
+              {
+                type: "button",
+                class: `wd-session-pill ${we} ${m ? "is-current" : ""}`,
+                "aria-current": m ? "true" : void 0,
+                title: o(e, m ? "wdCurrentSessionTip" : "wdJumpTip", {
+                  id: B.conversationId
+                }),
+                onClick: () => void n.selectWatchdogSession(B.conversationId),
+                children: /* @__PURE__ */ a("span", { class: "truncate", children: [
+                  Y,
+                  K
+                ] })
+              },
+              B.conversationId
+            );
+          })
+        ] }),
+        /* @__PURE__ */ a("details", { id: "remote-notify-details", class: "rn-details", children: [
+          /* @__PURE__ */ a("summary", { class: "rn-summary", children: [
+            /* @__PURE__ */ a("span", { class: "rn-summary-left", children: [
+              /* @__PURE__ */ a("svg", { class: "accordion-chevron", fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", "stroke-width": "2", "aria-hidden": "true", children: /* @__PURE__ */ a("path", { "stroke-linecap": "round", "stroke-linejoin": "round", d: "M9 5l7 7-7 7" }) }),
+              /* @__PURE__ */ a("span", { class: "rn-title", children: o(e, "rnDetailsTitle") })
+            ] }),
+            /* @__PURE__ */ a("span", { class: "rn-summary-right", children: [
+              w.envLocked && /* @__PURE__ */ a("span", { id: "rn-override-badge", class: "badge is-warn", children: o(e, "rnEnvLockedBadge") }),
+              /* @__PURE__ */ a("span", { id: "rn-status-pill", class: se, children: j })
+            ] })
+          ] }),
+          /* @__PURE__ */ a("div", { class: "rn-body", children: [
+            /* @__PURE__ */ a("div", { class: "rn-row", children: [
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "rn-enable-btn",
+                  type: "button",
+                  class: `toggle-chip ${w.enabled ? "is-on" : ""}`,
+                  "data-enabled": w.enabled ? "1" : "0",
+                  "aria-pressed": w.enabled,
+                  disabled: w.envLocked,
+                  onClick: () => n.toggleRemoteNotifyEnabled(),
+                  children: [
+                    o(e, "rnEnableLabel"),
+                    v,
+                    o(e, w.enabled ? "stateOn" : "stateOff")
+                  ]
+                }
+              ),
+              /* @__PURE__ */ a("label", { class: "rn-inline-field", children: [
+                /* @__PURE__ */ a("span", { class: "rn-field-label", children: o(e, "rnChannelLabel") }),
+                /* @__PURE__ */ a(
+                  "select",
+                  {
+                    id: "rn-channel-select",
+                    class: "cutoff-select",
+                    value: w.channel,
+                    disabled: w.envLocked,
+                    onChange: (B) => n.setRemoteNotifyChannel(
+                      B.target.value
+                    ),
+                    children: [
+                      /* @__PURE__ */ a("option", { value: "webhook", children: o(e, "rnChannelWebhook") }),
+                      /* @__PURE__ */ a("option", { value: "telegram", children: o(e, "rnChannelTelegram") }),
+                      /* @__PURE__ */ a("option", { value: "feishu", children: o(e, "rnChannelFeishu") }),
+                      /* @__PURE__ */ a("option", { value: "dingtalk", children: o(e, "rnChannelDingtalk") }),
+                      /* @__PURE__ */ a("option", { value: "bark", children: o(e, "rnChannelBark") }),
+                      /* @__PURE__ */ a("option", { value: "ntfy", children: o(e, "rnChannelNtfy") })
+                    ]
+                  }
+                )
+              ] }),
+              /* @__PURE__ */ a("label", { class: "rn-inline-field", children: [
+                /* @__PURE__ */ a("span", { class: "rn-field-label", children: o(e, "rnCooldownLabel") }),
+                /* @__PURE__ */ a(
+                  "input",
+                  {
+                    id: "rn-cooldown-input",
+                    type: "number",
+                    min: 30,
+                    max: 3600,
+                    step: 10,
+                    class: "cutoff-num-input rn-num-input",
+                    value: String(w.cooldownSec),
+                    disabled: w.envLocked,
+                    onInput: (B) => n.setRemoteNotifyCooldown(Number(B.target.value || 300))
+                  }
+                )
+              ] })
+            ] }),
+            fe && /* @__PURE__ */ a("div", { id: "rn-url-row", class: "rn-field-block", children: [
+              /* @__PURE__ */ a("div", { class: "rn-field-head", children: [
+                /* @__PURE__ */ a("label", { for: "rn-url-input", id: "rn-url-label", class: "rn-field-label", children: o(e, U === "bark" || U === "ntfy" ? "rnUrlServerLabel" : "rnUrlLabel") }),
+                /* @__PURE__ */ a("span", { class: "rn-field-head-right", children: [
+                  w.urlHint && /* @__PURE__ */ a("span", { id: "rn-url-hint", class: "rn-saved-hint", children: w.urlHint }),
+                  w.urlHint && !w.envLocked && /* @__PURE__ */ a(
+                    "button",
+                    {
+                      id: "rn-url-clear-btn",
+                      type: "button",
+                      class: "btn btn-ghost btn-xs",
+                      onClick: () => n.clearRemoteNotifyUrl(),
+                      children: o(e, "rnClearBtn")
+                    }
+                  )
+                ] })
+              ] }),
+              /* @__PURE__ */ a(
+                "input",
+                {
+                  id: "rn-url-input",
+                  type: "url",
+                  autocomplete: "off",
+                  spellcheck: !1,
+                  class: "text-input rn-input",
+                  placeholder: o(
+                    e,
+                    U === "bark" ? "rnUrlBarkPlaceholder" : U === "ntfy" ? "rnUrlNtfyPlaceholder" : "rnUrlPlaceholder"
+                  ),
+                  value: w.urlInput,
+                  disabled: w.envLocked,
+                  onInput: (B) => n.setRemoteNotifyField("urlInput", B.target.value)
+                }
+              )
+            ] }),
+            /* @__PURE__ */ a("div", { id: "rn-token-row", class: "rn-field-block", children: [
+              /* @__PURE__ */ a("div", { class: "rn-field-head", children: [
+                /* @__PURE__ */ a("label", { for: "rn-token-input", id: "rn-token-label", class: "rn-field-label", children: o(
+                  e,
+                  U === "telegram" ? "rnTokenBotLabel" : U === "bark" ? "rnTokenBarkLabel" : U === "ntfy" ? "rnTokenBearerLabel" : "rnTokenSecretLabel"
+                ) }),
+                /* @__PURE__ */ a("span", { class: "rn-field-head-right", children: [
+                  w.hasToken && /* @__PURE__ */ a("span", { id: "rn-token-saved", class: "rn-saved-hint", children: o(e, "rnTokenSavedHint") }),
+                  w.hasToken && !w.envLocked && /* @__PURE__ */ a(
+                    "button",
+                    {
+                      id: "rn-token-clear-btn",
+                      type: "button",
+                      class: "btn btn-ghost btn-xs",
+                      onClick: () => n.clearRemoteNotifyToken(),
+                      children: o(e, "rnClearBtn")
+                    }
+                  )
+                ] })
+              ] }),
+              /* @__PURE__ */ a(
+                "input",
+                {
+                  id: "rn-token-input",
+                  type: "password",
+                  autocomplete: "off",
+                  spellcheck: !1,
+                  class: "text-input rn-input",
+                  placeholder: o(e, "rnTokenPlaceholder"),
+                  value: w.tokenInput,
+                  disabled: w.envLocked,
+                  onInput: (B) => n.setRemoteNotifyField("tokenInput", B.target.value)
+                }
+              )
+            ] }),
+            te && /* @__PURE__ */ a("div", { id: "rn-target-row", class: "rn-field-block", children: [
+              /* @__PURE__ */ a("div", { class: "rn-field-head", children: [
+                /* @__PURE__ */ a("label", { for: "rn-target-input", id: "rn-target-label", class: "rn-field-label", children: o(e, U === "ntfy" ? "rnTargetTopicLabel" : "rnTargetChatLabel") }),
+                w.targetHint && /* @__PURE__ */ a("span", { id: "rn-target-hint", class: "rn-saved-hint", children: w.targetHint })
+              ] }),
+              /* @__PURE__ */ a(
+                "input",
+                {
+                  id: "rn-target-input",
+                  type: "text",
+                  autocomplete: "off",
+                  spellcheck: !1,
+                  class: "text-input rn-input",
+                  placeholder: o(
+                    e,
+                    U === "ntfy" ? "rnTargetTopicPlaceholder" : "rnTargetChatPlaceholder"
+                  ),
+                  value: w.targetInput,
+                  disabled: w.envLocked,
+                  onInput: (B) => n.setRemoteNotifyField("targetInput", B.target.value)
+                }
+              )
+            ] }),
+            /* @__PURE__ */ a("div", { class: "rn-field-block", children: [
+              /* @__PURE__ */ a("span", { class: "rn-field-label", children: o(e, "rnEventsLabel") }),
+              /* @__PURE__ */ a("div", { class: "chip-group", children: ht.map((B) => {
+                const m = w.events.includes(B);
+                return /* @__PURE__ */ a(
+                  "button",
+                  {
+                    id: `rn-ev-${B}`,
+                    type: "button",
+                    class: `toggle-chip ${m ? "is-on" : ""}`,
+                    "data-enabled": m ? "1" : "0",
+                    "aria-pressed": m,
+                    disabled: w.envLocked,
+                    onClick: () => n.toggleRemoteNotifyEvent(B),
+                    children: [
+                      /* @__PURE__ */ a("span", { class: "toggle-chip-dot", "aria-hidden": "true" }),
+                      /* @__PURE__ */ a("span", { children: o(e, Aa[B]) })
+                    ]
+                  },
+                  B
+                );
+              }) })
+            ] }),
+            /* @__PURE__ */ a("div", { class: "rn-actions-row", children: [
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "rn-save-btn",
+                  type: "button",
+                  class: "btn btn-primary btn-sm",
+                  disabled: w.envLocked || w.saving,
+                  onClick: () => void n.saveRemoteNotify(),
+                  children: o(e, "rnSaveBtn")
+                }
+              ),
+              /* @__PURE__ */ a(
+                "button",
+                {
+                  id: "rn-test-btn",
+                  type: "button",
+                  class: "btn btn-sm",
+                  disabled: w.testing,
+                  onClick: () => void n.testRemoteNotify(),
+                  children: o(e, w.testing ? "rnTestingBtn" : "rnTestBtn")
+                }
+              )
+            ] }),
+            w.statusMsg && /* @__PURE__ */ a(
+              "div",
+              {
+                id: "rn-status-msg",
+                class: `rn-status-msg ${w.statusKind === "ok" ? "is-ok" : w.statusKind === "err" ? "is-err" : ""}`,
+                role: "status",
+                children: w.statusMsg
+              }
+            ),
+            /* @__PURE__ */ a("div", { class: "footnote", children: o(e, "rnPrivacyHint") })
+          ] })
+        ] })
+      ]
     }
-
-    async function runPluginUpdate() {
-      const targetVersion = versionCheckState.available?.latestVersion;
-      if (!targetVersion || versionCheckState.updating || versionCheckState.checking) return null;
-      versionCheckState.updating = true;
-      versionCheckState.updated = false;
-      versionCheckState.lastUpdate = null;
-      versionCheckState.refreshedNoticeVersion = '';
-      versionCheckState.manual = true;
-      renderVersionUpdateUi();
-      try {
-        const payload = { version: targetVersion, source: getSavedUpdateSource() };
-        const uiLang = typeof currentLang === 'string' && currentLang ? currentLang : (navigator.language || '');
-        if (uiLang) payload.lang = uiLang.slice(0, 16);
-        const res = await apiFetch('/api/update', {
-          method: 'POST',
-          body: JSON.stringify(payload)
-        });
-        const data = res ? await res.json().catch(() => null) : null;
-        if (!data || (data.status !== 'updated' && data.status !== 'error')) {
-          versionCheckState.lastUpdate = { status: 'error', reason: 'install' };
-          return versionCheckState.lastUpdate;
-        }
-        versionCheckState.lastUpdate = data;
-        if (data.status === 'updated') {
-          const nextVer = data.version || targetVersion;
-          versionCheckState.updated = true;
-          versionCheckState.available = null;
-          versionCheckState.reloadPending = Boolean(window?.sidecar);
-          if (versionCheckState.reloadPending) {
-            pollForUpdatedRestart(nextVer, 0);
-          } else {
-            const verEl = document.getElementById('dashboard-version');
-            if (verEl && nextVer) verEl.textContent = 'v' + nextVer;
+  );
+}
+const Ha = [
+  "kv-cache-card",
+  "safety-audit-card",
+  "watchdog-card",
+  "savings-breakdown-card",
+  "search-inspector-card",
+  "exempt-accordion",
+  "gates-health-accordion"
+];
+function Ra({ store: t }) {
+  const [n, e] = bt(() => t.getState());
+  return De(() => (e(t.getState()), t.subscribe(() => {
+    e(t.getState());
+  })), [t]), De(() => {
+    const r = (l) => {
+      l.key === "Escape" && (t.setAppearanceMenuOpen(!1), t.setUpdateSourceMenuOpen(!1), t.setKeepaliveMenuOpen(!1));
+    }, s = (l) => {
+      const u = l.target;
+      u && (u.closest("#appearance-menu-fold") || t.setAppearanceMenuOpen(!1), u.closest("#update-source-fold") || t.setUpdateSourceMenuOpen(!1), u.closest("#kv-keepalive-group") || t.setKeepaliveMenuOpen(!1));
+    };
+    return document.addEventListener("keydown", r), document.addEventListener("click", s), () => {
+      document.removeEventListener("keydown", r), document.removeEventListener("click", s);
+    };
+  }, [t]), De(() => {
+    if (typeof IntersectionObserver > "u") return;
+    const r = new IntersectionObserver(
+      (s) => {
+        for (const l of s)
+          if (l.isIntersecting && l.target.id) {
+            t.setActiveSection(l.target.id);
+            break;
           }
-        } else if (data.status === 'error' && data.reason === 'releaseChanged') {
-          const freshRel =
-            data.latestRelease &&
-            typeof data.latestRelease === 'object' &&
-            typeof data.latestRelease.latestVersion === 'string' &&
-            data.latestRelease.latestVersion
-              ? data.latestRelease
-              : null;
-          if (freshRel) {
-            versionCheckState.available = { status: 'update', ...freshRel };
-            versionCheckState.refreshedNoticeVersion = freshRel.latestVersion;
-            versionCheckState.lastUpdate = null;
-            versionCheckState.dismissedVersion = '';
-          } else if (data.alreadyCurrent === true) {
-            versionCheckState.available = null;
-            versionCheckState.lastUpdate = null;
-            versionCheckState.lastCheck = {
-              ok: true,
-              status: 'current',
-              currentVersion:
-                (typeof data.currentVersion === 'string' && data.currentVersion) ||
-                (cachedStats?.version || '').replace(/^v/, '') ||
-                ''
-            };
-          } else {
-            versionCheckState.available = null;
-          }
-        }
-        return data;
-      } catch {
-        versionCheckState.lastUpdate = { status: 'error', reason: 'network' };
-        return versionCheckState.lastUpdate;
-      } finally {
-        versionCheckState.updating = false;
-        renderVersionUpdateUi();
-      }
+      },
+      { rootMargin: "-20% 0px -65% 0px", threshold: 0.01 }
+    );
+    for (const s of Ha) {
+      const l = document.getElementById(s);
+      l && r.observe(l);
     }
-
-    function dismissVersionBanner() {
-      if (versionCheckState.updating) return;
-      const activeNoticeVer = versionCheckState.autoUpdatedNotice?.version || '';
-      if (versionCheckState.available?.latestVersion) {
-        versionCheckState.dismissedVersion = versionCheckState.available.latestVersion;
-      }
-      if (activeNoticeVer) {
-        versionCheckState.dismissedAutoNoticeVersion = activeNoticeVer;
-        versionCheckState.autoUpdatedNotice = null;
-        void apiFetch('/api/auto-update', {
-          method: 'POST',
-          body: JSON.stringify({ dismissNotice: true })
-        }).catch(() => {});
-      }
-      versionCheckState.manual = false;
-      versionCheckState.updated = false;
-      versionCheckState.lastCheck = null;
-      versionCheckState.lastUpdate = null;
-      versionCheckState.refreshedNoticeVersion = '';
-      renderVersionUpdateUi();
-    }
-
-
-    function handleHostRouteChange() {
-      checkHostConversationSwitch();
-    }
-
-    function handleHostBridgeMessage(ev) {
-      if (!window.sidecar || typeof window.sidecar !== 'object') return;
-      if (
-        typeof window !== 'undefined' &&
-        window.parent &&
-        window.parent !== window &&
-        ev &&
-        ev.source !== undefined &&
-        ev.source !== null &&
-        ev.source !== window.parent
-      ) {
-        return;
-      }
-      const msgType = ev && ev.data && typeof ev.data.type === 'string' ? ev.data.type : '';
-      if (msgType === 'conversation-change' || msgType === 'active-conversation-change') {
-        const nextId =
-          typeof ev.data?.payload?.conversationId === 'string'
-            ? ev.data.payload.conversationId.trim()
-            : typeof ev.data?.conversationId === 'string'
-              ? ev.data.conversationId.trim()
-              : '';
-        if (!isSpecificConversationId(nextId)) return;
-        bridgedHostConvId = nextId;
-        try {
-          window.sidecar.conversationId = nextId;
-        } catch {}
-        if (!checkHostConversationSwitch()) {
-          markNativeHostFocusEvent({ force: true });
-          refreshData(false, { queueIfInFlight: true, forceRestart: true });
-        }
-      }
-    }
-
-    function handleSidecarHostInteraction(ev) {
-      if (!window.sidecar) return;
-      if (ev?.target && typeof ev.target.closest === 'function' && ev.target.closest('#popout-window-btn')) {
-        return;
-      }
-      markNativeHostFocusEvent({ triggerRefresh: true, force: false });
-    }
-
-    function initContainerRevealObserver() {
-      if (
-        containerRevealObserver ||
-        typeof IntersectionObserver !== 'function' ||
-        typeof document === 'undefined' ||
-        !document.body
-      ) {
-        return;
-      }
-      try {
-        containerRevealObserver = new IntersectionObserver((entries) => {
-          const entry = Array.isArray(entries) && entries.length > 0 ? entries[entries.length - 1] : null;
-          if (!entry) return;
-          const isVisible = Boolean(entry.isIntersecting || (entry.intersectionRatio && entry.intersectionRatio > 0));
-          if (!isVisible) {
-            lastContainerWasHidden = true;
-          } else if (lastContainerWasHidden) {
-            lastContainerWasHidden = false;
-            markNativeHostFocusEvent({ force: false });
-            triggerWakeupRefresh();
-          }
-        }, { threshold: 0 });
-        containerRevealObserver.observe(document.body);
-      } catch {
-        containerRevealObserver = null;
-      }
-    }
-
-    function bindHostSwitchListeners() {
-      if (hostSwitchListenersBound) return;
-      hostSwitchListenersBound = true;
-      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-        window.addEventListener('popstate', handleHostRouteChange);
-        window.addEventListener('hashchange', handleHostRouteChange);
-        window.addEventListener('message', handleHostBridgeMessage);
-      }
-      if (window.sidecar && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-        document.addEventListener('pointerdown', handleSidecarHostInteraction, true);
-        document.addEventListener('keydown', handleSidecarHostInteraction, true);
-      }
-    }
-
-    function startHostSwitchWatcher() {
-      if (hostSwitchWatchTimer !== null) return;
-      if (typeof setInterval !== 'function') return;
-      hostSwitchWatchTimer = setInterval(() => {
-        checkHostConversationSwitch();
-      }, HOST_SWITCH_WATCH_MS);
-    }
-
-    function ensureKvTtlTimerAlive() {
-      if (!kvTtlState) return;
-      renderLocalTtlCountdown();
-      if (kvTtlTimer === null && kvTtlState && computeLocalTtlSnapshot(kvTtlState) && typeof setInterval === 'function') {
-        kvTtlTimer = setInterval(renderLocalTtlCountdown, 1000);
-      }
-    }
-
-    function runAutoPollTick({ fromWorker = false } = {}) {
-      const popoutMode = isPopoutCompanionMode();
-      if (!popoutMode && typeof document !== 'undefined' && document.hidden === true) return;
-      const nowMs = Date.now();
-      if (popoutMode) {
-        if (fromWorker && kvTtlState) {
-          renderLocalTtlCountdown();
-        }
-        const minGapMs = Math.max(400, POPOUT_POLL_INTERVAL_MS - 250);
-        const shouldCoalesce = fromWorker || Boolean(popoutTickerWorker);
-        if (
-          shouldCoalesce &&
-          lastAutoPollTriggerMs > 0 &&
-          nowMs >= lastAutoPollTriggerMs &&
-          nowMs - lastAutoPollTriggerMs < minGapMs
-        ) {
-          return;
-        }
-      }
-      lastAutoPollTriggerMs = nowMs;
-      if (cachedQuotaState && cachedQuotaState.available) {
-        renderQuotaUi(cachedQuotaState, { nowMs });
-      }
-      refreshData(false);
-      if (!popoutMode && nowMs - lastSafetyAuditFetchMs >= 15000) {
-        void refreshSafetyAudit(false);
-      }
-    }
-
-    function stopPopoutWorkerTicker() {
-      if (!popoutTickerWorker) return;
-      const worker = popoutTickerWorker;
-      popoutTickerWorker = null;
-      try { worker.postMessage?.({ type: 'stop' }); } catch {}
-      try { worker.terminate?.(); } catch {}
-    }
-
-    function startPopoutWorkerTicker() {
-      if (!isPopoutCompanionMode() || popoutTickerWorker || typeof Worker !== 'function') {
-        return false;
-      }
-      try {
-        const worker = new Worker('/ui/popout-worker.js');
-        worker.onmessage = (ev) => {
-          const msg = ev && ev.data && typeof ev.data === 'object' ? ev.data : null;
-          if (msg && msg.type && msg.type !== 'tick') return;
-          runAutoPollTick({ fromWorker: true });
-        };
-        worker.onerror = () => {
-          stopPopoutWorkerTicker();
-        };
-        popoutTickerWorker = worker;
-        return true;
-      } catch {
-        popoutTickerWorker = null;
-        return false;
-      }
-    }
-
-    function startDashboardPolling() {
-      startHostSwitchWatcher();
-      if (pollTimer === null && typeof setInterval === 'function') {
-        const pollMs = isPopoutCompanionMode() ? POPOUT_POLL_INTERVAL_MS : 3000;
-        pollTimer = setInterval(() => {
-          runAutoPollTick({ fromWorker: false });
-        }, pollMs);
-      }
-      startPopoutWorkerTicker();
-    }
-
-    function teardownDashboardLifecycle() {
-      abortInFlightAutoRefresh();
-      stopPopoutWorkerTicker();
-      stopKvTtlTimer();
-      stopWdLiveTimer();
-      clearPendingJumpFallbackTimer();
-      clearManualWarmTimeoutTimer();
-      if (popoutFeedbackTimer !== null) {
-        clearTimeout(popoutFeedbackTimer);
-        popoutFeedbackTimer = null;
-      }
-      popoutFeedbackTipKey = '';
-      popoutFeedbackLabelKey = '';
-      popoutQuickHandoffBusyKind = '';
-      if (safetyAuditTimer !== null) {
-        clearTimeout(safetyAuditTimer);
-        safetyAuditTimer = null;
-      }
-      if (versionReloadTimer !== null) {
-        clearTimeout(versionReloadTimer);
-        versionReloadTimer = null;
-      }
-      if (focusFollowupTimer !== null) {
-        clearTimeout(focusFollowupTimer);
-        focusFollowupTimer = null;
-      }
-      if (jumpPillFlashTimer !== null) {
-        clearTimeout(jumpPillFlashTimer);
-        jumpPillFlashTimer = null;
-      }
-      if (pollTimer !== null) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      if (hostSwitchWatchTimer !== null) {
-        clearInterval(hostSwitchWatchTimer);
-        hostSwitchWatchTimer = null;
-      }
-      if (handoffCopyResetTimer !== null) {
-        clearTimeout(handoffCopyResetTimer);
-        handoffCopyResetTimer = null;
-      }
-      if (handoffPromptCopyResetTimer !== null) {
-        clearTimeout(handoffPromptCopyResetTimer);
-        handoffPromptCopyResetTimer = null;
-      }
-      if (handoffCompactCopyResetTimer !== null) {
-        clearTimeout(handoffCompactCopyResetTimer);
-        handoffCompactCopyResetTimer = null;
-      }
-      if (handoffGreetingCustomDebounceTimer !== null) {
-        clearTimeout(handoffGreetingCustomDebounceTimer);
-        handoffGreetingCustomDebounceTimer = null;
-      }
-      if (popoutQuickPromptResetTimer !== null) {
-        clearTimeout(popoutQuickPromptResetTimer);
-        popoutQuickPromptResetTimer = null;
-      }
-      if (popoutQuickBriefResetTimer !== null) {
-        clearTimeout(popoutQuickBriefResetTimer);
-        popoutQuickBriefResetTimer = null;
-      }
-      if (popoutQuickCompactResetTimer !== null) {
-        clearTimeout(popoutQuickCompactResetTimer);
-        popoutQuickCompactResetTimer = null;
-      }
-      if (wdCopyResetTimer !== null) {
-        clearTimeout(wdCopyResetTimer);
-        wdCopyResetTimer = null;
-      }
-      if (starCopyHideTimer !== null) {
-        clearTimeout(starCopyHideTimer);
-        starCopyHideTimer = null;
-      }
-      if (sectionNavFlashTimer !== null) {
-        clearTimeout(sectionNavFlashTimer);
-        sectionNavFlashTimer = null;
-      }
-      if (sectionJumpResizeObserver && typeof sectionJumpResizeObserver.disconnect === 'function') {
-        sectionJumpResizeObserver.disconnect();
-        sectionJumpResizeObserver = null;
-      }
-      if (containerRevealObserver && typeof containerRevealObserver.disconnect === 'function') {
-        containerRevealObserver.disconnect();
-        containerRevealObserver = null;
-      }
-      stopFramelessIslandStream();
-      if (framelessHoverExpandTimer !== null) {
-        clearTimeout(framelessHoverExpandTimer);
-        framelessHoverExpandTimer = null;
-      }
-      if (framelessHoverCollapseTimer !== null) {
-        clearTimeout(framelessHoverCollapseTimer);
-        framelessHoverCollapseTimer = null;
-      }
-      if (framelessResizeTimer !== null) {
-        clearTimeout(framelessResizeTimer);
-        framelessResizeTimer = null;
-      }
-      if (framelessResizeObserver && typeof framelessResizeObserver.disconnect === 'function') {
-        framelessResizeObserver.disconnect();
-        framelessResizeObserver = null;
-      }
-      unbindFramelessIslandListeners();
-      lastContainerWasHidden = false;
-      lastWakeupStartedMs = 0;
-      lastWakeupTargetKey = '';
-      sectionJumpListenersBound = false;
-      hostSwitchListenersBound = false;
-      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('scroll', scheduleSectionSpy);
-        window.removeEventListener('resize', scheduleSectionJumpLayout);
-        window.removeEventListener('wheel', clearPinnedJumpSection);
-        window.removeEventListener('touchstart', clearPinnedJumpSection);
-        window.removeEventListener('keydown', handleSectionManualScrollKey);
-        window.removeEventListener('popstate', handleHostRouteChange);
-        window.removeEventListener('hashchange', handleHostRouteChange);
-        window.removeEventListener('message', handleHostBridgeMessage);
-      }
-      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-        document.removeEventListener('pointerdown', handleSidecarHostInteraction, true);
-        document.removeEventListener('keydown', handleSidecarHostInteraction, true);
-      }
-      if (themeMediaQuery && themeMediaQueryHandler) {
-        if (typeof themeMediaQuery.removeEventListener === 'function') {
-          themeMediaQuery.removeEventListener('change', themeMediaQueryHandler);
-        } else if (typeof themeMediaQuery.removeListener === 'function') {
-          themeMediaQuery.removeListener(themeMediaQueryHandler);
-        }
-        themeMediaQuery = null;
-        themeMediaQueryHandler = null;
-      }
-    }
-
-    function resumeDashboardLifecycle() {
-      initThemeSync();
-      initSectionJumpSpy();
-      initContainerRevealObserver();
-      bindHostSwitchListeners();
-      if (isFramelessIslandMode()) {
-        bindFramelessIslandListeners();
-        void startFramelessIslandStream();
-      }
-      triggerWakeupRefresh({ forcePreempt: true });
-    }
-
-    initThemeSync();
-    initSectionJumpSpy();
-    initContainerRevealObserver();
-    bindHostSwitchListeners();
-    bindWatchdogJumpListeners();
-    resolveHostWorkspacePaths();
-    applyLanguageUi();
-    void initPopoutUi();
-    refreshData(true, { fromStartup: true });
-    scheduleInitialSafetyAudit();
-    startDashboardPolling();
-    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', () => {
-        const wasHidden = lastDocHiddenForFocus;
-        lastDocHiddenForFocus = Boolean(document.hidden);
-        if (document.hidden === false) {
-          if (wasHidden) {
-            markNativeHostFocusEvent({ force: false });
-          }
-          triggerWakeupRefresh({ forcePreempt: isPopoutCompanionMode() });
-        }
-      });
-      document.addEventListener('resume', () => {
-        triggerWakeupRefresh({ forcePreempt: true });
-      });
-    }
-    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-      window.addEventListener('focus', () => {
-        markNativeHostFocusEvent({ force: false });
-        triggerWakeupRefresh();
-      });
-      window.addEventListener('beforeunload', teardownDashboardLifecycle);
-      window.addEventListener('pagehide', teardownDashboardLifecycle);
-      window.addEventListener('pageshow', (ev) => {
-        if (ev && ev.persisted) {
-          resumeDashboardLifecycle();
-        }
-      });
-    }
+    return () => r.disconnect();
+  }, [t]), /* @__PURE__ */ a("div", { class: "shell", children: [
+    /* @__PURE__ */ a(ea, { state: n, store: t }),
+    /* @__PURE__ */ a(Ia, { state: n, store: t }),
+    /* @__PURE__ */ a("main", { class: "main-bands", children: [
+      /* @__PURE__ */ a(sa, { state: n, store: t }),
+      /* @__PURE__ */ a(La, { state: n, store: t }),
+      /* @__PURE__ */ a(la, { state: n, store: t }),
+      /* @__PURE__ */ a(Na, { state: n, store: t }),
+      /* @__PURE__ */ a(ca, { state: n }),
+      /* @__PURE__ */ a(ua, { state: n, store: t }),
+      /* @__PURE__ */ a(Xn, { state: n, store: t }),
+      /* @__PURE__ */ a(na, { state: n, store: t })
+    ] })
+  ] });
+}
+function Da(t) {
+  const n = new kn();
+  window.apiFetch = n.raw.bind(n);
+  const e = xa({ api: n });
+  return Rn(/* @__PURE__ */ a(Ra, { store: e }), t), e.start(), e;
+}
+if (typeof document < "u") {
+  const t = document.getElementById("app");
+  t && Da(t);
+}
+export {
+  Da as mountDashboard
+};

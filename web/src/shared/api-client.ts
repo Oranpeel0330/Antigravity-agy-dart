@@ -262,7 +262,9 @@ export class ApiClient {
 
     const connectSse = async () => {
       if (stopped) return;
-      if (this.getSidecarFetch()) {
+      // SidecarAppFront does not serve KindStream (/api/island-stream returns 404),
+      // so skip the SSE probe in sidecar-app mode and poll /api/island-state directly.
+      if (this.detectMode() === 'sidecar-app') {
         startPolling();
         return;
       }

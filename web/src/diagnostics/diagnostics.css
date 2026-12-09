@@ -1,4 +1,4 @@
-@import '../shared/tokens.css';
+@import '../shared/tokens-core.css';
 
 :root {
   color-scheme: light dark;

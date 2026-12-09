@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -352,7 +353,7 @@ func TestPageRendererAndCSP(t *testing.T) {
 	}
 	body := rec.Body.String()
 	for _, want := range []string{
-		`id="dashboard-version">v9.9.9-test</span>`,
+		`<meta name="agy-dart-version" content="v9.9.9-test">`,
 		`data-popout="1"`,
 		`data-saved-theme-mode="mocha"`,
 		`data-saved-palette="macaron"`,
@@ -363,8 +364,12 @@ func TestPageRendererAndCSP(t *testing.T) {
 			t.Fatalf("rendered HTML missing %q", want)
 		}
 	}
-	if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
-		t.Fatalf("Standalone CSP missing frame-ancestors 'none': %q", rec.Header().Get("Content-Security-Policy"))
+	standaloneCSP := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(standaloneCSP, "frame-ancestors 'none'") {
+		t.Fatalf("Standalone CSP missing frame-ancestors 'none': %q", standaloneCSP)
+	}
+	if !strings.Contains(standaloneCSP, "script-src 'self'") || strings.Contains(standaloneCSP, "'unsafe-inline'") {
+		t.Fatalf("Standalone CSP must enforce strict script-src/style-src without 'unsafe-inline': %q", standaloneCSP)
 	}
 	if rec.Header().Get("X-Frame-Options") != "DENY" {
 		t.Fatalf("Standalone missing X-Frame-Options: DENY")
@@ -375,8 +380,12 @@ func TestPageRendererAndCSP(t *testing.T) {
 	reqS.Host = "127.0.0.1:8765"
 	recS := httptest.NewRecorder()
 	hSidecar.ServeHTTP(recS, reqS)
-	if strings.Contains(recS.Header().Get("Content-Security-Policy"), "frame-ancestors") {
+	sidecarCSP := recS.Header().Get("Content-Security-Policy")
+	if strings.Contains(sidecarCSP, "frame-ancestors") {
 		t.Fatalf("SidecarApp CSP must not contain frame-ancestors")
+	}
+	if !strings.Contains(sidecarCSP, "script-src 'self'") || strings.Contains(sidecarCSP, "'unsafe-inline'") {
+		t.Fatalf("SidecarApp CSP must enforce strict script-src/style-src without 'unsafe-inline': %q", sidecarCSP)
 	}
 	if recS.Header().Get("X-Frame-Options") != "" {
 		t.Fatalf("SidecarApp must not set X-Frame-Options")
@@ -430,8 +439,8 @@ func TestIslandStreamSSE(t *testing.T) {
 	}
 }
 
-func TestStranglerV2RoutingAndMarkers(t *testing.T) {
-	const tok = "v2-token-xyz"
+func TestPageRendererExactOnceMarkersAndAssets(t *testing.T) {
+	const tok = "cutover-token-xyz"
 	db := newTestDB(t)
 	if err := store.SetMeta(db.Q, store.KeyUIAppearance(), store.UIAppearance{
 		Theme:   "mocha",
@@ -447,7 +456,7 @@ func TestStranglerV2RoutingAndMarkers(t *testing.T) {
 		return app, true
 	}
 	assets := agydart.Dashboard()
-	page, err := NewPageRenderer(assets, "2.4.6-v2test")
+	page, err := NewPageRenderer(assets, "2.4.6-test")
 	if err != nil {
 		t.Fatalf("NewPageRenderer failed: %v", err)
 	}
@@ -460,57 +469,58 @@ func TestStranglerV2RoutingAndMarkers(t *testing.T) {
 		return rec
 	}
 
-	// 1. Default GET / still serves untouched legacy dashboard.
-	recLegacy := get("/")
-	if recLegacy.Code != http.StatusOK {
-		t.Fatalf("GET / status=%d, want 200", recLegacy.Code)
-	}
-	legacyBody := recLegacy.Body.String()
-	if !strings.Contains(legacyBody, `id="dashboard-version">v2.4.6-v2test</span>`) {
-		t.Fatalf("GET / should serve legacy dashboard version span, got:\n%s", legacyBody)
-	}
-	if strings.Contains(legacyBody, `/ui/v2/app.js`) {
-		t.Fatalf("GET / must NOT load /ui/v2/app.js")
-	}
+	inlineAttrRe := regexp.MustCompile(`(?i)\b(?:on[a-z]+|style)\s*=`)
 
-	// 2. GET /?ui=v2 & /index.html?ui=v2 serve Strangler v2 with injected markers & script order.
-	for _, target := range []string{"/?ui=v2&popout=1", "/index.html?ui=v2&popout=1"} {
-		recV2 := get(target)
-		if recV2.Code != http.StatusOK {
-			t.Fatalf("GET %s status=%d, want 200", target, recV2.Code)
+	// 1. Default GET / and /index.html?popout=1 serve promoted Preact dashboard with exact markers and zero inline handlers/styles.
+	for _, target := range []string{"/?popout=1", "/index.html?popout=1"} {
+		rec := get(target)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d, want 200", target, rec.Code)
 		}
-		v2Body := recV2.Body.String()
+		body := rec.Body.String()
+		if inlineAttrRe.MatchString(body) {
+			t.Fatalf("GET %s contains prohibited inline event handler or style= attribute:\n%s", target, body)
+		}
+		if strings.Contains(body, `/ui/v2/`) {
+			t.Fatalf("GET %s must NOT reference legacy /ui/v2/ strangler path", target)
+		}
 		for _, want := range []string{
-			`<meta name="agy-dart-version" content="2.4.6-v2test">`,
-			`<meta name="agy-dart-token" content="v2-token-xyz">`,
+			`<meta name="agy-dart-version" content="v2.4.6-test">`,
+			`<meta name="agy-dart-token" content="cutover-token-xyz">`,
 			`data-popout="1"`,
 			`data-saved-theme-mode="mocha"`,
 			`data-saved-palette="sakura"`,
 			`<title>` + PopoutWindowTitle + `</title>`,
 			`<script src="/ui/theme-init.js"></script>`,
-			`<link rel="stylesheet" href="/ui/v2/styles.css">`,
+			`<link rel="stylesheet" href="/ui/styles.css">`,
 		} {
-			if !strings.Contains(v2Body, want) {
-				t.Fatalf("GET %s missing %q in:\n%s", target, want, v2Body)
+			if !strings.Contains(body, want) {
+				t.Fatalf("GET %s missing %q in:\n%s", target, want, body)
 			}
 		}
-		preloadIdx := strings.Index(v2Body, `<script src="/preload.js"></script>`)
-		appIdx := strings.Index(v2Body, `<script type="module" src="/ui/v2/app.js"></script>`)
+		preloadIdx := strings.Index(body, `<script src="/preload.js"></script>`)
+		appIdx := strings.Index(body, `<script type="module" src="/ui/app.js"></script>`)
 		if preloadIdx < 0 || appIdx < 0 || preloadIdx >= appIdx {
-			t.Fatalf("GET %s must load /preload.js before /ui/v2/app.js (preload=%d app=%d)", target, preloadIdx, appIdx)
+			t.Fatalf("GET %s must load /preload.js before /ui/app.js (preload=%d app=%d)", target, preloadIdx, appIdx)
 		}
 	}
 
-	// 3. v2 JS & CSS static bundles resolve via embedded FS.
-	for _, assetPath := range []string{"/ui/v2/app.js", "/ui/v2/styles.css"} {
+	// 2. Promoted JS & CSS static bundles resolve via embedded FS; deleted v2 & legacy vanilla JS return 404.
+	for _, assetPath := range []string{"/ui/app.js", "/ui/styles.css", "/ui/theme-init.js", "/ui/popout-worker.js", "/ui/favicon.svg"} {
 		recAsset := get(assetPath)
 		if recAsset.Code != http.StatusOK || recAsset.Body.Len() == 0 {
 			t.Fatalf("GET %s failed: status=%d len=%d", assetPath, recAsset.Code, recAsset.Body.Len())
 		}
 	}
+	for _, removedPath := range []string{"/ui/v2/app.js", "/ui/i18n.js", "/ui/theme-nav.js", "/ui/handoff-prompt.js", "/ui/search-state.js"} {
+		recGone := get(removedPath)
+		if recGone.Code != http.StatusNotFound {
+			t.Fatalf("GET %s should be 404 after P4 cleanup, got %d", removedPath, recGone.Code)
+		}
+	}
 
-	// 4. Fail loudly when required v2 markers do not occur exact-once.
-	validV2 := `<!DOCTYPE html>
+	// 3. Fail loudly when required index.html markers do not occur exact-once.
+	validHTML := `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta name="agy-dart-version" content="__AGY_DART_VERSION__">
@@ -522,16 +532,15 @@ func TestStranglerV2RoutingAndMarkers(t *testing.T) {
 		name string
 		html string
 	}{
-		{"missing version meta", strings.Replace(validV2, v2VersionMetaPlaceholder, "", 1)},
-		{"duplicate version meta", validV2 + v2VersionMetaPlaceholder},
-		{"missing html open", strings.Replace(validV2, v2HTMLOpenMarker, "<html>", 1)},
-		{"missing title", strings.Replace(validV2, v2TitleMarker, "<title>other</title>", 1)},
-		{"duplicate head close", strings.Replace(validV2, v2HeadCloseMarker, "</head></head>", 1)},
+		{"missing version meta", strings.Replace(validHTML, versionMetaPlaceholder, "", 1)},
+		{"duplicate version meta", validHTML + versionMetaPlaceholder},
+		{"missing html open", strings.Replace(validHTML, htmlOpenMarker, "<html>", 1)},
+		{"missing title", strings.Replace(validHTML, titleMarker, "<title>other</title>", 1)},
+		{"duplicate head close", strings.Replace(validHTML, headCloseMarker, "</head></head>", 1)},
 	}
 	for _, tc := range cases {
 		mfs := fstest.MapFS{
-			"index.html":       {Data: []byte(`<span id="dashboard-version">--</span>`)},
-			"ui/v2/index.html": {Data: []byte(tc.html)},
+			"index.html": {Data: []byte(tc.html)},
 		}
 		if _, err := NewPageRenderer(mfs, "1.0.0"); err == nil {
 			t.Fatalf("expected error for %s, got nil", tc.name)
@@ -539,10 +548,10 @@ func TestStranglerV2RoutingAndMarkers(t *testing.T) {
 	}
 }
 
-func TestV2BundleExportsNativeAndTestHooks(t *testing.T) {
-	data, err := fs.ReadFile(agydart.Dashboard(), "ui/v2/app.js")
+func TestBundleExportsNativeAndTestHooks(t *testing.T) {
+	data, err := fs.ReadFile(agydart.Dashboard(), "ui/app.js")
 	if err != nil {
-		t.Fatalf("read embedded ui/v2/app.js: %v", err)
+		t.Fatalf("read embedded ui/app.js: %v", err)
 	}
 	bundle := string(data)
 	requiredGlobals := []string{
@@ -553,7 +562,7 @@ func TestV2BundleExportsNativeAndTestHooks(t *testing.T) {
 	}
 	for _, sym := range requiredGlobals {
 		if !strings.Contains(bundle, sym) {
-			t.Fatalf("built ui/v2/app.js missing required global assignment %q", sym)
+			t.Fatalf("built ui/app.js missing required global assignment %q", sym)
 		}
 	}
 }

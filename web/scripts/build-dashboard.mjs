@@ -7,7 +7,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const webRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(webRoot, '..');
-const outDir = path.join(repoRoot, 'sidecars', 'dashboard', 'ui', 'v2');
+const uiOutDir = path.join(repoRoot, 'sidecars', 'dashboard', 'ui');
+const indexOutPath = path.join(repoRoot, 'sidecars', 'dashboard', 'index.html');
 
 function toLF(text) {
   return text.replace(/\r\n/g, '\n');
@@ -16,7 +17,7 @@ function toLF(text) {
 function assertExactOnce(haystack, needle, label) {
   const count = haystack.split(needle).length - 1;
   if (count !== 1) {
-    throw new Error(`dashboard v2 index.html expected ${label} (${needle}) exactly once, found ${count}`);
+    throw new Error(`dashboard index.html expected ${label} (${needle}) exactly once, found ${count}`);
   }
 }
 
@@ -30,19 +31,18 @@ const INDEX_HTML = toLF(`<!DOCTYPE html>
   <title>agy-dart Context Inspector</title>
   <link rel="icon" type="image/svg+xml" href="/ui/favicon.svg">
   <script src="/ui/theme-init.js"></script>
-  <link rel="stylesheet" href="/ui/v2/styles.css">
+  <link rel="stylesheet" href="/ui/styles.css">
 </head>
 <body>
   <div id="app"></div>
   <script src="/preload.js"></script>
-  <script type="module" src="/ui/v2/app.js"></script>
+  <script type="module" src="/ui/app.js"></script>
 </body>
 </html>
 `);
 
 async function main() {
-  await fs.rm(outDir, { recursive: true, force: true });
-  await fs.mkdir(outDir, { recursive: true });
+  await fs.mkdir(uiOutDir, { recursive: true });
 
   await build({
     root: webRoot,
@@ -53,10 +53,11 @@ async function main() {
       jsxImportSource: 'preact',
     },
     build: {
-      outDir,
+      outDir: uiOutDir,
       emptyOutDir: false,
       sourcemap: false,
       minify: 'esbuild',
+      cssMinify: true,
       target: 'es2020',
       cssCodeSplit: false,
       lib: {
@@ -81,12 +82,12 @@ async function main() {
 
   // Normalize LF endings deterministically on all generated assets.
   for (const name of ['app.js', 'styles.css']) {
-    const filePath = path.join(outDir, name);
+    const filePath = path.join(uiOutDir, name);
     const content = await fs.readFile(filePath, 'utf8');
     await fs.writeFile(filePath, toLF(content), 'utf8');
   }
 
-  // Validate v2 index.html markers & clean output.
+  // Validate index.html markers & clean output.
   assertExactOnce(INDEX_HTML, '<html lang="en">', 'html open tag');
   assertExactOnce(INDEX_HTML, '<title>agy-dart Context Inspector</title>', 'title tag');
   assertExactOnce(
@@ -96,19 +97,19 @@ async function main() {
   );
   assertExactOnce(INDEX_HTML, '</head>', 'head close tag');
   if (/\bstyle\s*=|\bon[a-z]+\s*=/i.test(INDEX_HTML)) {
-    throw new Error('dashboard v2 index.html contains prohibited inline style= or on*= attribute');
+    throw new Error('dashboard index.html contains prohibited inline style= or on*= attribute');
   }
 
-  await fs.writeFile(path.join(outDir, 'index.html'), INDEX_HTML, 'utf8');
+  await fs.writeFile(indexOutPath, INDEX_HTML, 'utf8');
 
   const [htmlStat, jsStat, cssStat] = await Promise.all([
-    fs.stat(path.join(outDir, 'index.html')),
-    fs.stat(path.join(outDir, 'app.js')),
-    fs.stat(path.join(outDir, 'styles.css')),
+    fs.stat(indexOutPath),
+    fs.stat(path.join(uiOutDir, 'app.js')),
+    fs.stat(path.join(uiOutDir, 'styles.css')),
   ]);
 
   console.log(
-    `Built dashboard v2 -> index.html=${htmlStat.size}B, app.js=${jsStat.size}B, styles.css=${cssStat.size}B`
+    `Built dashboard -> index.html=${htmlStat.size}B, app.js=${jsStat.size}B, styles.css=${cssStat.size}B`
   );
 }
 

@@ -238,7 +238,7 @@ describe('ApiClient', () => {
       }
       if (url === '/api/island-state') {
         const headers = new Headers(init?.headers);
-        expect(headers.get('X-Sidecar-Token')).toBe('sc-404');
+        expect(headers.get('X-Agy-Dart-Token')).toBe('csrf-404');
         return new Response(JSON.stringify(snap), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -248,8 +248,8 @@ describe('ApiClient', () => {
     });
 
     const client = createApiClient({
-      locationSearch: '?token=sc-404',
-      doc: makeDocWithMetaToken(''),
+      locationSearch: '',
+      doc: makeDocWithMetaToken('csrf-404'),
       sidecarFetch: null,
       fetchImpl: fetchMock,
       pollIntervalMs: 5000,
@@ -276,5 +276,54 @@ describe('ApiClient', () => {
     expect(calls).toEqual(['GET /api/island-stream?scope=conversation', 'POST /api/island-state']);
     expect(received).toHaveLength(1);
     expect(received[0]!.activeConversationTitle).toBe('Polled Chat');
+  });
+
+  it('skips /api/island-stream SSE and polls /api/island-state directly in SidecarApp mode', async () => {
+    const snap = makeIslandSnapshot({ activeConversationTitle: 'SidecarApp Polled', contextPct: 33 });
+    const calls: string[] = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (url === '/api/island-state') {
+        const headers = new Headers(init?.headers);
+        expect(headers.get('X-Sidecar-Token')).toBe('sc-direct');
+        return new Response(JSON.stringify(snap), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('Unexpected', { status: 500 });
+    });
+
+    const client = createApiClient({
+      locationSearch: '?token=sc-direct',
+      doc: makeDocWithMetaToken(''),
+      sidecarFetch: null,
+      fetchImpl: fetchMock,
+      pollIntervalMs: 5000,
+    });
+
+    const transports: string[] = [];
+    const received: IslandSnapshotResponse[] = [];
+
+    const sub = await new Promise<ReturnType<typeof client.connectIslandStream>>((resolve) => {
+      const s = client.connectIslandStream(
+        {
+          onTransportChange: (tr) => transports.push(tr),
+          onSnapshot: (ev) => {
+            received.push(ev);
+            resolve(s);
+          },
+        },
+        { scope: 'conversation' }
+      );
+    });
+    sub.stop();
+
+    expect(transports).toEqual(['polling']);
+    expect(calls).toEqual(['POST /api/island-state']);
+    expect(received).toHaveLength(1);
+    expect(received[0]!.activeConversationTitle).toBe('SidecarApp Polled');
   });
 });

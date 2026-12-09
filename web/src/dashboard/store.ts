@@ -667,16 +667,24 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     emit();
   }
 
+  function isSpecificSessionId(id: string | undefined): id is string {
+    return Boolean(id && id !== 'default' && id !== 'all' && id !== 'app');
+  }
+
   function currentSessionId(): string {
     if (!state.autoFollow && state.lockedConversationId) {
       return state.lockedConversationId;
     }
-    return (
-      state.island?.activeConversationId ||
-      state.stats?.sessionId ||
-      state.cacheDiag?.sessionId ||
-      ''
-    );
+    if (isSpecificSessionId(state.island?.activeConversationId)) {
+      return state.island!.activeConversationId;
+    }
+    if (isSpecificSessionId(state.stats?.sessionId)) {
+      return state.stats!.sessionId;
+    }
+    if (isSpecificSessionId(state.cacheDiag?.sessionId)) {
+      return state.cacheDiag!.sessionId;
+    }
+    return '';
   }
 
   function persistRemoteNotifyUi(rn: RemoteNotifyDraft): void {
