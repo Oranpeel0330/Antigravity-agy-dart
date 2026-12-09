@@ -7,7 +7,7 @@
 - `inv-gofmt-vet-test`: `gofmt -l`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go test -count=1 ./...` (including `internal/archtest`).
 - `inv-audit-prefix-budget`: `agy-dart audit prefix-budget --json` verifies Turn-0 token budget and canonical MCP tool fingerprints.
 - `inv-audit-cache`: `agy-dart audit cache --workspace . --no-live --json` verifies embedded bundle and offline cache audit.
-- `inv-sidecar-http`: `agy-dart sidecar` in both SidecarApp (`X-Sidecar-Token`, 401/200) and Standalone (`X-Agy-Dart-Token`, 403/200) modes with `GET /` 200 and 0-byte `stderr`.
+- `inv-sidecar-http`: `agy-dart sidecar` in both SidecarApp (`X-Sidecar-Token`/`?token=`, 401/200) and Standalone (`X-Agy-Dart-Token`, 403/200) modes, `Host`/`Origin`/`Referer`/`Sec-Fetch-Site` `403` guards, `GET /` 200, and 0-byte `stderr`.
 - `inv-installer-lifecycle`: Inside fake `HOME`/`USERPROFILE`, `agy-dart install --target agy --json` -> `agy-dart doctor --target agy --json` -> `agy-dart uninstall --target agy --json`.
 
 ## How to get to it (user POV)
@@ -25,11 +25,13 @@ Preconditions:
 
 - **Static & unit invariants.** Run `gofmt -l .agents/skills cmd internal embed.go embed_test.go`, `CGO_ENABLED=0 go vet ./...`, and `CGO_ENABLED=0 go test -count=1 ./...`. Observable result: `gofmt -l` prints nothing; `go vet` and `go test` exit `0`.
 - **Audit CLI.** Run `agy-dart audit prefix-budget --json` and `agy-dart audit cache --workspace <repo> --no-live --json`. Observable result: exit code `0` and valid JSON reports.
-- **Sidecar HTTP modes.** Start `agy-dart sidecar` in SidecarApp mode (`ANTIGRAVITY_SIDECAR_WEB_PORT=0`, `ANTIGRAVITY_SIDECAR_UI_TOKEN=...`, `AGY_DART_DISABLE_POPOUT_SPAWN=1`, `AGY_DART_DISABLE_LIVENESS_GUARD=1`) and Standalone mode (`PORT=0`, `AGY_DART_DISABLE_LIVENESS_GUARD=1`). Observable result: `GET /` returns `200`, unauthenticated `POST /api/stats` returns `401` (SidecarApp) or `403` (Standalone), authenticated `POST /api/stats` returns `200`, and `stderr` is `0` bytes.
+- **Sidecar HTTP modes.** Start `agy-dart sidecar` in SidecarApp mode (all four required env vars: `ANTIGRAVITY_LS_ADDRESS=127.0.0.1:19999`, `ANTIGRAVITY_CSRF_TOKEN=verify-csrf`, `ANTIGRAVITY_SIDECAR_WEB_PORT=0`, `ANTIGRAVITY_SIDECAR_UI_TOKEN=...`, plus `AGY_DART_DISABLE_POPOUT_SPAWN=1`, `AGY_DART_DISABLE_LIVENESS_GUARD=1`) and Standalone mode (`PORT=0`, `AGY_DART_DISABLE_LIVENESS_GUARD=1`). Observable result: `GET /` returns `200`, unauthenticated `POST /api/stats` returns `401` (SidecarApp) or `403` (Standalone), bad `Host`/`Origin` returns `403`, authenticated `POST /api/stats` returns `200`, and `stderr` is `0` bytes.
 - **Installer lifecycle.** Run `install --target agy --json`, `doctor --target agy --json` (`"ok": true`), and `uninstall --target agy --json` inside fake `HOME`. Observable result: all exit `0` without touching `~/.gemini/` or `~/.agy-dart/`.
 - **Evidence.** Save outputs to `<evidence-dir>/<prefix>--sidecar.json` and `<evidence-dir>/<prefix>--cli-audit-installer.json`.
 
 ## Gotchas
 
+- `SidecarApp` mode only activates when all four `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, `ANTIGRAVITY_SIDECAR_WEB_PORT`, and `ANTIGRAVITY_SIDECAR_UI_TOKEN` variables are non-empty and `SIDECAR_FORCE_HTTP != "1"`; omitting any of the four silently falls back to Standalone mode.
+- `AGY_DART_DASHBOARD_PORT` in `--popout` mode (`agy-dart popout` alias) only prevents ephemeral `:0` binding; the port number comes from `PORT` or `ANTIGRAVITY_SIDECAR_WEB_PORT` (default `8765`). `agy-dart dashboard` is an alias for `agy-dart sidecar`.
 - Running `agy-dart audit cache` without `--no-live` probes live host directories; always pass `--workspace <repo> --no-live` for isolated checks.
 - Always set `AGY_DART_DISABLE_LIVENESS_GUARD=1` (and `AGY_DART_DISABLE_POPOUT_SPAWN=1` for SidecarApp) when driving `agy-dart sidecar` in headless verification.

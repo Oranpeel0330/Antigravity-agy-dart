@@ -27,7 +27,8 @@
 - MCP proof includes: JSON-RPC request/response summaries, `stderrByteLength === 0`, `maxWireBytes <= 8800`, and measured roundtrip latency (ms).
 - Hook proof includes: stdin JSON payload, stdout JSON response, `stderrByteLength === 0`, and process exit code.
 - CLI invariant proof includes: exact command, stdout/stderr, and exit code.
-- If a path or entry point cannot be reached, report the exact command tried and the unmet precondition; never report a skipped entry point as verified via another path.
+- UI proof includes: before/after screenshots (`1280x800`), before/after ARIA/AX tree snapshots, zero console errors, zero uncaught exceptions, zero failed network requests or unexpected HTTP `>= 400` responses, and step-by-step interactive DOM/API transition assertions.
+- If a path or entry point cannot be reached, report the exact command/path tried and the unmet precondition as `verified-unreachable`; never report a skipped entry point as verified via another path.
 
 ## Feature Entry Format
 
@@ -41,6 +42,8 @@ Each feature file begins with an H1 and a short paragraph describing what the ca
 ## Features
 
 - [MCP Fast Server](./mcp-fast.md): `initialize`, `tools/list`, `batch_search`, `read_slices`, `apply_edits`, `run_checks`, 0-byte stderr, and `<= 8,800 B` wire cap.
-- [MCP Context Server](./mcp-context.md): `initialize`, `tools/list`, `ctx_doctor`, `ctx_index`, `ctx_search`, `ctx_execute`, `ctx_stats`, `ctx_purge`, DB isolation, 0-byte stderr, and `<= 8,800 B` wire cap.
-- [Lifecycle Hooks](./lifecycle-hooks.md): `pre-tool-use` and `stop` stdin/stdout JSON contracts, compound/nested shell dump deny, `AGENTS.md` 0-SQLite allow, and zero mid-turn prefix pollution.
-- [Invariants, Sidecar, and Installer](./invariants-and-packaging.md): `gofmt`, `go vet`, `go test`, `audit prefix-budget`, `audit cache`, `sidecar` HTTP modes, and fake-HOME `install`/`doctor`/`uninstall`.
+- [MCP Context Server](./mcp-context.md): `initialize`, `tools/list`, `ctx_doctor`, `ctx_index`, `ctx_search`, `ctx_execute`, `ctx_batch`, `ctx_resume`, `ctx_stats`, `ctx_purge`, `ui://agy-dart/diagnostics.html` resource read, DB isolation, 0-byte stderr, and `<= 8,800 B` wire cap.
+- [Lifecycle Hooks and CLI Filter](./lifecycle-hooks.md): `session-start`, `pre-tool-use`, `post-tool-use`, `pre-invocation`, `stop`, `cli-filter`, shell dump deny parity, `AGENTS.md` 0-SQLite allow, fail-open, and zero mid-turn prefix pollution.
+- [Invariants, Sidecar, and Installer](./invariants-and-packaging.md): `gofmt`, `go vet`, `go test`, `audit prefix-budget`, `audit cache`, `sidecar` HTTP/Host/Origin/token guards, and fake-HOME `install`/`doctor`/`uninstall`.
+- [Sidecar Dashboard UI](./sidecar-dashboard-ui.md): real headless Chromium CDP verification of `sidecars/dashboard/` (Standalone + SidecarApp `?token=` mode, before/after screenshots & ARIA snapshots, interactive language/palette/theme/nav/gate/handoff/search checks, console & network telemetry).
+- [MCP App Diagnostics UI](./mcp-app-diagnostics-ui.md): `ui://agy-dart/diagnostics.html` MCP resource delivery (verified live) and external MCP App iframe UI (`verified-unreachable` without an external MCP App host).

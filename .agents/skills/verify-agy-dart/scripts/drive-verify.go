@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -286,8 +287,10 @@ func (c *mcpClient) request(method string, params any) (json.RawMessage, int, fl
 			continue
 		}
 		wireBytes := len(trimmed)
-		if err := assert(wireBytes <= wireBudgetBytes, fmt.Sprintf("%s %s wireBytes %d exceeded %d", c.name, method, wireBytes, wireBudgetBytes)); err != nil {
-			return nil, wireBytes, 0, err
+		if method != "resources/read" {
+			if err := assert(wireBytes <= wireBudgetBytes, fmt.Sprintf("%s %s wireBytes %d exceeded %d", c.name, method, wireBytes, wireBudgetBytes)); err != nil {
+				return nil, wireBytes, 0, err
+			}
 		}
 
 		var peek struct {
@@ -541,12 +544,13 @@ func driveFastServer(binPath string, env []string, fixtureDir string) (map[strin
 		"cwd": fixtureDir,
 		"commands": []map[string]any{
 			{"name": "echo", "command": "echo verify-check-ok"},
+			{"name": "html", "command": `echo "a<b&c>d"`},
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := assert(!isErr && strings.Contains(checkText, "verify-check-ok"), "run_checks failed: "+checkText); err != nil {
+	if err := assert(!isErr && strings.Contains(checkText, "verify-check-ok") && strings.Contains(checkText, "a<b&c>d"), "run_checks failed or HTML-escaped: "+checkText); err != nil {
 		return nil, err
 	}
 
@@ -658,7 +662,7 @@ func driveContextServer(binPath string, env []string, fixtureDir, tmpDir, expect
 	}
 
 	sampleMd := filepath.Join(fixtureDir, "sample.md")
-	idxText, _, isErr, idxWire, idxMs, err := client.callTool("ctx_index", map[string]any{
+	idxText, idxStruct, isErr, idxWire, idxMs, err := client.callTool("ctx_index", map[string]any{
 		"cwd":   fixtureDir,
 		"path":  sampleMd,
 		"label": "verify-fixture",
@@ -668,6 +672,15 @@ func driveContextServer(binPath string, env []string, fixtureDir, tmpDir, expect
 	}
 	if err := assert(!isErr, "ctx_index returned isError: "+idxText); err != nil {
 		return nil, err
+	}
+	sourceID, _ := idxStruct["sourceId"].(string)
+	if sourceID == "" {
+		var parsedIdx struct {
+			SourceID string `json:"sourceId"`
+		}
+		if json.Unmarshal([]byte(idxText), &parsedIdx) == nil {
+			sourceID = parsedIdx.SourceID
+		}
 	}
 
 	srchText, _, isErr, srchWire, srchMs, err := client.callTool("ctx_search", map[string]any{
@@ -680,6 +693,22 @@ func driveContextServer(binPath string, env []string, fixtureDir, tmpDir, expect
 	}
 	if err := assert(!isErr && strings.Contains(srchText, "agyDartVerifyToken"), "ctx_search missing agyDartVerifyToken: "+srchText); err != nil {
 		return nil, err
+	}
+
+	if sourceID != "" {
+		winText, _, isErr, _, _, err := client.callTool("ctx_search", map[string]any{
+			"cwd":           fixtureDir,
+			"sourceId":      sourceID,
+			"ord":           0,
+			"contextChunks": 1,
+			"scope":         "all",
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := assert(!isErr && strings.Contains(winText, "chunk_window"), "ctx_search chunk_window failed: "+winText); err != nil {
+			return nil, err
+		}
 	}
 
 	execText, _, isErr, execWire, execMs, err := client.callTool("ctx_execute", map[string]any{
@@ -695,6 +724,25 @@ func driveContextServer(binPath string, env []string, fixtureDir, tmpDir, expect
 		return nil, err
 	}
 
+	batchText, _, isErr, batchWire, batchMs, err := client.callTool("ctx_batch", map[string]any{
+		"cwd":      fixtureDir,
+		"commands": []string{"echo ctx-batch-verify-ok"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := assert(!isErr && strings.Contains(batchText, "ctx-batch-verify-ok"), "ctx_batch failed: "+batchText); err != nil {
+		return nil, err
+	}
+
+	resumeText, _, isErr, resumeWire, resumeMs, err := client.callTool("ctx_resume", map[string]any{"cwd": fixtureDir})
+	if err != nil {
+		return nil, err
+	}
+	if err := assert(!isErr && resumeText != "", "ctx_resume failed: "+resumeText); err != nil {
+		return nil, err
+	}
+
 	statsText, _, isErr, statsWire, statsMs, err := client.callTool("ctx_stats", map[string]any{"cwd": fixtureDir})
 	if err != nil {
 		return nil, err
@@ -704,14 +752,58 @@ func driveContextServer(binPath string, env []string, fixtureDir, tmpDir, expect
 	}
 
 	purgeText, _, isErr, purgeWire, purgeMs, err := client.callTool("ctx_purge", map[string]any{
-		"cwd":       fixtureDir,
-		"scope":     "session",
-		"sessionId": "verify-session",
+		"cwd":   fixtureDir,
+		"scope": "session",
 	})
 	if err != nil {
 		return nil, err
 	}
 	if err := assert(!isErr && purgeText != "", "ctx_purge failed: "+purgeText); err != nil {
+		return nil, err
+	}
+
+	// Verify MCP App diagnostics resource delivery in a UI-capable session.
+	uiClient, err := startMCP("agy-dart_context_ui", binPath, env, fixtureDir, "mcp", "context")
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if uiClient.cmd.Process != nil && uiClient.cmd.ProcessState == nil {
+			_ = uiClient.cmd.Process.Kill()
+		}
+	}()
+	if _, _, _, err := uiClient.request("initialize", map[string]any{
+		"protocolVersion": "2024-11-05",
+		"capabilities": map[string]any{
+			"extensions": map[string]any{
+				"io.modelcontextprotocol/ui": map[string]any{
+					"mimeTypes": []string{"text/html;profile=mcp-app"},
+				},
+			},
+		},
+		"clientInfo": map[string]any{"name": "verify-agy-dart-ui-res", "version": "1.0.0"},
+	}); err != nil {
+		return nil, err
+	}
+	if err := uiClient.notify("notifications/initialized", map[string]any{}); err != nil {
+		return nil, err
+	}
+	resListRaw, _, _, err := uiClient.request("resources/list", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	if err := assert(strings.Contains(string(resListRaw), "ui://agy-dart/diagnostics.html"), "resources/list missing ui://agy-dart/diagnostics.html"); err != nil {
+		return nil, err
+	}
+	resReadRaw, _, _, err := uiClient.request("resources/read", map[string]any{"uri": "ui://agy-dart/diagnostics.html"})
+	if err != nil {
+		return nil, err
+	}
+	if err := assert(strings.Contains(string(resReadRaw), "agy-dart-diagnostics"), "resources/read missing diagnostics HTML payload"); err != nil {
+		return nil, err
+	}
+	uiStderrLen, _, _, err := uiClient.closeAndCheck()
+	if err != nil {
 		return nil, err
 	}
 
@@ -721,12 +813,13 @@ func driveContextServer(binPath string, env []string, fixtureDir, tmpDir, expect
 	}
 
 	return map[string]any{
-		"status":           "PASS",
-		"stderrByteLength": stderrLen,
-		"maxWireBytes":     maxWire,
-		"wireBudgetBytes":  wireBudgetBytes,
-		"isolatedDbPath":   actualDB,
-		"toolNames":        toolNames,
+		"status":              "PASS",
+		"stderrByteLength":    stderrLen + uiStderrLen,
+		"maxWireBytes":        maxWire,
+		"wireBudgetBytes":     wireBudgetBytes,
+		"isolatedDbPath":      actualDB,
+		"toolNames":           toolNames,
+		"diagnosticsResource": "ui://agy-dart/diagnostics.html",
 		"calls": map[string]any{
 			"initialize":  map[string]any{"elapsedMs": initMs, "wireBytes": initWire, "serverInfo": initResp.Result.ServerInfo},
 			"toolsList":   map[string]any{"elapsedMs": listMs, "wireBytes": listWire, "count": len(toolNames)},
@@ -734,6 +827,8 @@ func driveContextServer(binPath string, env []string, fixtureDir, tmpDir, expect
 			"ctx_index":   map[string]any{"elapsedMs": idxMs, "wireBytes": idxWire, "preview": previewStr(idxText, 400)},
 			"ctx_search":  map[string]any{"elapsedMs": srchMs, "wireBytes": srchWire, "preview": previewStr(srchText, 400)},
 			"ctx_execute": map[string]any{"elapsedMs": execMs, "wireBytes": execWire, "preview": previewStr(execText, 400)},
+			"ctx_batch":   map[string]any{"elapsedMs": batchMs, "wireBytes": batchWire, "preview": previewStr(batchText, 400)},
+			"ctx_resume":  map[string]any{"elapsedMs": resumeMs, "wireBytes": resumeWire, "preview": previewStr(resumeText, 400)},
 			"ctx_stats":   map[string]any{"elapsedMs": statsMs, "wireBytes": statsWire, "preview": previewStr(statsText, 400)},
 			"ctx_purge":   map[string]any{"elapsedMs": purgeMs, "wireBytes": purgeWire, "preview": previewStr(purgeText, 400)},
 		},
@@ -809,6 +904,34 @@ func driveLifecycleHooks(binPath, tmpDir, fixtureDir string) (map[string]any, er
 			wantDec:  "deny",
 		},
 		{
+			name:     "braced_block_cat_deny",
+			sub:      "pre-tool-use",
+			toolName: "run_command",
+			args:     map[string]any{"CommandLine": "{ cat big.log; }"},
+			wantDec:  "deny",
+		},
+		{
+			name:     "comma_list_cat_deny",
+			sub:      "pre-tool-use",
+			toolName: "run_command",
+			args:     map[string]any{"CommandLine": "Get-Content med.txt,med2.txt"},
+			wantDec:  "deny",
+		},
+		{
+			name:     "var_target_cat_deny",
+			sub:      "pre-tool-use",
+			toolName: "run_command",
+			args:     map[string]any{"CommandLine": "cat $f"},
+			wantDec:  "deny",
+		},
+		{
+			name:     "backtick_target_cat_deny",
+			sub:      "pre-tool-use",
+			toolName: "run_command",
+			args:     map[string]any{"CommandLine": "cat my` file.txt"},
+			wantDec:  "deny",
+		},
+		{
 			name:     "paged_head_allow",
 			sub:      "pre-tool-use",
 			toolName: "run_command",
@@ -877,6 +1000,70 @@ func driveLifecycleHooks(binPath, tmpDir, fixtureDir string) (map[string]any, er
 		"stderrByteLength": stopStderr,
 		"stdout":           stopOut,
 	}
+
+	// Verify session-start, post-tool-use, pre-invocation, fail-open, and cli-filter.
+	ssEnv, _ := hookEnv("session_start")
+	ssOut, ssStderr, err := runHook(binPath, "session-start", ssEnv, fixtureDir, map[string]any{
+		"conversationId": "verify-session-start",
+		"cwd":            fixtureDir,
+	})
+	if err != nil {
+		return nil, err
+	}
+	results["session_start"] = map[string]any{"exitCode": 0, "stderrByteLength": ssStderr, "stdout": ssOut}
+
+	ptuEnv, _ := hookEnv("post_tool_use")
+	ptuOut, ptuStderr, err := runHook(binPath, "post-tool-use", ptuEnv, fixtureDir, map[string]any{
+		"conversationId": "verify-post-tool-use",
+		"cwd":            fixtureDir,
+		"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": agentsPath}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	results["post_tool_use"] = map[string]any{"exitCode": 0, "stderrByteLength": ptuStderr, "stdout": ptuOut}
+
+	piEnv, _ := hookEnv("pre_invocation")
+	piOut, piStderr, err := runHook(binPath, "pre-invocation", piEnv, fixtureDir, map[string]any{
+		"conversationId": "verify-pre-invocation",
+		"cwd":            fixtureDir,
+	})
+	if err != nil {
+		return nil, err
+	}
+	results["pre_invocation"] = map[string]any{"exitCode": 0, "stderrByteLength": piStderr, "stdout": piOut}
+
+	foEnv, _ := hookEnv("fail_open")
+	foCmd := exec.Command(binPath, "hook", "pre-tool-use")
+	foCmd.Dir = fixtureDir
+	foCmd.Env = foEnv
+	foCmd.Stdin = strings.NewReader("{bad-json")
+	var foOutBuf, foErrBuf bytes.Buffer
+	foCmd.Stdout = &foOutBuf
+	foCmd.Stderr = &foErrBuf
+	if err := foCmd.Run(); err != nil {
+		return nil, fmt.Errorf("fail_open hook failed: %w", err)
+	}
+	if err := assert(foErrBuf.Len() == 0 && strings.TrimSpace(foOutBuf.String()) == "{}", fmt.Sprintf("fail_open unexpected output stdout=%q stderr=%q", foOutBuf.String(), foErrBuf.String())); err != nil {
+		return nil, err
+	}
+	results["fail_open"] = map[string]any{"exitCode": 0, "stderrByteLength": foErrBuf.Len(), "stdout": strings.TrimSpace(foOutBuf.String())}
+
+	cfEnv, _ := hookEnv("cli_filter")
+	b64Cmd := base64.RawURLEncoding.EncodeToString([]byte("echo cli-filter-verify-ok"))
+	cfCmd := exec.Command(binPath, "cli-filter", "--rule", "generic", "--b64", b64Cmd)
+	cfCmd.Dir = fixtureDir
+	cfCmd.Env = cfEnv
+	var cfOutBuf, cfErrBuf bytes.Buffer
+	cfCmd.Stdout = &cfOutBuf
+	cfCmd.Stderr = &cfErrBuf
+	if err := cfCmd.Run(); err != nil {
+		return nil, fmt.Errorf("cli-filter failed: %w (stderr=%q)", err, cfErrBuf.String())
+	}
+	if err := assert(strings.Contains(cfOutBuf.String(), "cli-filter-verify-ok") && cfOutBuf.Len() <= wireBudgetBytes, fmt.Sprintf("cli-filter unexpected stdout=%q", cfOutBuf.String())); err != nil {
+		return nil, err
+	}
+	results["cli_filter"] = map[string]any{"exitCode": 0, "stdout": strings.TrimSpace(cfOutBuf.String())}
 
 	return map[string]any{
 		"status": "PASS",
@@ -976,6 +1163,31 @@ func driveSidecarMode(binPath string, env []string, dir, mode string, tokenHeade
 		return nil, err
 	}
 
+	// Verify Host and Origin CSRF/rebinding guards reject non-loopback headers (403).
+	reqBadHost, _ := http.NewRequest("GET", baseURL+"/", nil)
+	reqBadHost.Host = "evil.example.com"
+	rBadHost, err := client.Do(reqBadHost)
+	if err != nil {
+		return nil, fmt.Errorf("sidecar (%s) bad Host check: %w", mode, err)
+	}
+	_ = rBadHost.Body.Close()
+	if err := assert(rBadHost.StatusCode == 403, fmt.Sprintf("sidecar (%s) bad Host status=%d, want 403", mode, rBadHost.StatusCode)); err != nil {
+		return nil, err
+	}
+
+	reqBadOrigin, _ := http.NewRequest("POST", baseURL+"/api/stats", strings.NewReader("{}"))
+	reqBadOrigin.Header.Set("Origin", "http://evil.example.com")
+	reqBadOrigin.Header.Set(tokenHeader, tokenValue)
+	reqBadOrigin.Header.Set("Content-Type", "application/json")
+	rBadOrigin, err := client.Do(reqBadOrigin)
+	if err != nil {
+		return nil, fmt.Errorf("sidecar (%s) bad Origin check: %w", mode, err)
+	}
+	_ = rBadOrigin.Body.Close()
+	if err := assert(rBadOrigin.StatusCode == 403, fmt.Sprintf("sidecar (%s) bad Origin status=%d, want 403", mode, rBadOrigin.StatusCode)); err != nil {
+		return nil, err
+	}
+
 	if err := assert(errBuf.Len() == 0, fmt.Sprintf("sidecar (%s) stderr non-zero (%d B): %q", mode, errBuf.Len(), errBuf.String())); err != nil {
 		return nil, err
 	}
@@ -987,6 +1199,8 @@ func driveSidecarMode(binPath string, env []string, dir, mode string, tokenHeade
 		"rootStatus":       respRoot.StatusCode,
 		"noTokenStatus":    rNoTok.StatusCode,
 		"authedStatus":     rOK.StatusCode,
+		"badHostStatus":    rBadHost.StatusCode,
+		"badOriginStatus":  rBadOrigin.StatusCode,
 		"stderrByteLength": errBuf.Len(),
 	}, nil
 }

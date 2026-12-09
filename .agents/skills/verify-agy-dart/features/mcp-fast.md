@@ -9,7 +9,7 @@
 - `fast-read-slices`: Returns symbol outlines (`outlines`) and exact line ranges (`lineRanges`) via `read_slices`.
 - `fast-apply-edits`: Applies deterministic hunk edits via `apply_edits` inside the isolated fixture directory.
 - `fast-run-checks`: Executes shell checks via `run_checks` inside the isolated fixture directory.
-- `fast-wire-budget`: Enforces `len(line) <= 8800` UTF-8 bytes on every outbound JSON-RPC line.
+- `fast-wire-budget`: Enforces `len(line) <= 8800` UTF-8 bytes on every `tools/call` outbound JSON-RPC line (`encodeBounded`), disables Go HTML escaping (`<>&` stay unescaped), and preserves raw JSON request `id`s.
 
 ## How to get to it (user POV)
 
@@ -32,6 +32,7 @@ Preconditions:
 
 ## Gotchas
 
-- `agy-dart mcp fast` auto-detects `Content-Length` vs NDJSON from the first inbound message; do not mix both framing modes on the same stream.
+- `agy-dart mcp fast` detects `Content-Length` vs NDJSON per inbound message and replies in that message's framing; send one `\n`-terminated JSON object per line when driving NDJSON.
+- `run_checks` returns `isError: false` even when a child command exits non-zero or times out; inspect the `Checks: X/Y passed, Z failed` summary text rather than relying solely on `isError`.
 - Always pass `cwd: "<TMP_DIR>/fixture"` so the server never scans the repo or `~/.agy-dart/`.
 - `apply_edits` mutates files on disk; keep any write tests inside `<TMP_DIR>/fixture` and never target repo files.
