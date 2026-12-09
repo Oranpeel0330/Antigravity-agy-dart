@@ -137,7 +137,7 @@ func (c *SearchCache) Delete(key string) {
 }
 
 func (c *SearchCache) Put(key, text string, rawBytes int, tracked []trackedFileStat) {
-	if c == nil || len(tracked) == 0 {
+	if c == nil {
 		return
 	}
 	c.mu.Lock()

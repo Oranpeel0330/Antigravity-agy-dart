@@ -820,6 +820,9 @@ func TestPreToolUseShellDumpGuardRecursive(t *testing.T) {
 		`bash -c "cat big.log"`,
 		`powershell -Command "Get-Content big.log"`,
 		`echo $(cat big.log)`,
+		`& { Get-Content big.log }`,
+		`. { Get-Content big.log }`,
+		`&{Get-Content big.log}`,
 	}
 	for _, cmd := range denyCases {
 		m := runCmd(cmd)
@@ -831,6 +834,8 @@ func TestPreToolUseShellDumpGuardRecursive(t *testing.T) {
 	allowCases := []string{
 		`echo hi && cat big.log | head -n 50`,
 		`bash -c "cat AGENTS.md"`,
+		`& { Get-Content big.log -Head 20 }`,
+		`. { Get-Content big.log -Head 20 }`,
 	}
 	for _, cmd := range allowCases {
 		m := runCmd(cmd)

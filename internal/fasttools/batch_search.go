@@ -147,6 +147,16 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	queryTypesKey := strings.Join(typesList, ",")
 	queryPathSummary := utf8cap.Truncate(strings.Join(summaryParts, ", "), 120)
 
+	var ws *index.Workspace
+	if d.Pool != nil {
+		ws = d.Pool.Get(root.Real())
+		if ws == nil {
+			d.Pool.EnsureAsync(root.Real())
+		} else {
+			_ = ws.Sync()
+		}
+	}
+
 	ttl := d.searchCacheTTL()
 	if bypassCache {
 		ttl = 0
@@ -155,6 +165,9 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	if ttl > 0 && d.Cache != nil {
 		canon, _ := stablejson.Marshal(args.Queries)
 		cacheKey = fmt.Sprintf("%s|%d|%s", pathutil.Key(root.Real()), maxChars, string(canon))
+		if ws != nil {
+			cacheKey = fmt.Sprintf("%s|gen=%d", cacheKey, ws.Generation())
+		}
 		if cachedText, cachedRaw, ok := d.Cache.Get(cacheKey, ttl); ok {
 			d.recordEvent(store.Event{
 				SessionID:     sessID,
@@ -170,16 +183,6 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
 				return mcp.Payload{Text: fitSectionsWaterFill([]string{cachedText}, maxChars, b, "\n\n")}
 			})
-		}
-	}
-
-	var ws *index.Workspace
-	if d.Pool != nil {
-		ws = d.Pool.Get(root.Real())
-		if ws == nil {
-			d.Pool.EnsureAsync(root.Real())
-		} else {
-			_ = ws.Sync()
 		}
 	}
 
@@ -243,7 +246,9 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
 		text := fitSectionsWaterFill(sections, maxChars, b, "\n\n")
 		if cacheKey != "" && !hasQueryError && d.Cache != nil {
-			if collectTrackedPaths(string(root.Real()), trackedSet, 512) {
+			if ws != nil {
+				d.Cache.Put(cacheKey, text, rawBytes, nil)
+			} else if collectTrackedPaths(string(root.Real()), trackedSet, 512) {
 				tracked := make([]trackedFileStat, 0, len(trackedSet))
 				for abs := range trackedSet {
 					if st, sErr := os.Stat(abs); sErr == nil {

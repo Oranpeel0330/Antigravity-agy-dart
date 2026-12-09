@@ -684,6 +684,19 @@ func extractNestedShellCommands(seg string) []string {
 				continue
 			}
 		}
+		if ch == '&' || (ch == '.' && (i == 0 || seg[i-1] == ' ' || seg[i-1] == '\t' || seg[i-1] == '\r' || seg[i-1] == '\n' || seg[i-1] == ';' || seg[i-1] == '|' || seg[i-1] == '&' || seg[i-1] == '(' || seg[i-1] == '{')) {
+			j := i + 1
+			for j < n && (seg[j] == ' ' || seg[j] == '\t' || seg[j] == '\r' || seg[j] == '\n') {
+				j++
+			}
+			if j < n && seg[j] == '{' {
+				if closeBrace := findBalancedDelimiterEnd(seg, j, '{', '}'); closeBrace != -1 {
+					pushNested(seg[j+1 : closeBrace-1])
+					i = closeBrace
+					continue
+				}
+			}
+		}
 		i++
 	}
 

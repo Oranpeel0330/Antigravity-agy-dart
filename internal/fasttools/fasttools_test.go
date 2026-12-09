@@ -425,3 +425,64 @@ func TestApplyEditsRejectsUnconfirmedRoot(t *testing.T) {
 		t.Fatalf("expected unconfirmed root error, got (isErr=%v): %s", isErr, txt)
 	}
 }
+
+func TestBatchSearchCacheWithIndexedOver512Files(t *testing.T) {
+	wsDir := t.TempDir()
+	for i := 0; i < 600; i++ {
+		name := fmt.Sprintf("f_%03d.txt", i)
+		content := fmt.Sprintf("line %d common_token\n", i)
+		if i == 599 {
+			content = "UNIQUE_600_TOK initial\n"
+		}
+		if err := os.WriteFile(filepath.Join(wsDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := workspace.NewResolver(nil, nil)
+	root, _, err := res.Root(context.Background(), wsDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := index.NewPool(4, index.DefaultFullBudgetBytes)
+	ws, err := pool.GetOrBuild(root.Real())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := fasttools.NewSearchCache()
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: res,
+		Pool:      pool,
+		Cache:     cache,
+	})
+
+	txt1, isErr, _ := pc.callTool("batch_search", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Search >512 files first",
+		"queries":     []map[string]any{{"type": "text", "pattern": "UNIQUE_600_TOK"}},
+	})
+	if isErr || !strings.Contains(txt1, "f_599.txt") {
+		t.Fatalf("first batch_search failed: isErr=%v txt=%s", isErr, txt1)
+	}
+
+	txt2, isErr, _ := pc.callTool("batch_search", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Search >512 files cached",
+		"queries":     []map[string]any{{"type": "text", "pattern": "UNIQUE_600_TOK"}},
+	})
+	if isErr || txt2 != txt1 {
+		t.Fatalf("second batch_search mismatch: isErr=%v txt2=%s", isErr, txt2)
+	}
+
+	if err := os.WriteFile(filepath.Join(wsDir, "f_599.txt"), []byte("UNIQUE_600_TOK updated_after_edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	txt3, isErr, _ := pc.callTool("batch_search", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Search >512 files after edit",
+		"queries":     []map[string]any{{"type": "text", "pattern": "UNIQUE_600_TOK"}},
+	})
+	if isErr || !strings.Contains(txt3, "updated_after_edit") || ws.Generation() < 2 {
+		t.Fatalf("expected cache invalidation via generation bump (gen=%d): isErr=%v txt=%s", ws.Generation(), isErr, txt3)
+	}
+}

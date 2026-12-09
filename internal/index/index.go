@@ -57,22 +57,29 @@ type Stats struct {
 	CacheHits   uint64  `json:"cacheHits"`
 }
 
+type fileStatKey struct {
+	modTime int64
+	size    int64
+}
+
 type Workspace struct {
-	mu           sync.RWMutex
-	root         pathutil.Abs
-	budgetBytes  int64
-	mode         Mode
-	files        []FileRecord
-	byRel        map[string]int
-	postings     map[uint32][]uint32
-	nonASCIIFids []uint32
-	orderDirty   bool
-	corpusBytes  int64
-	buildMs      float64
-	walkMs       float64
-	cacheHits    uint64
-	lastSeq      uint64
-	matcher      *ignore.Matcher
+	mu            sync.RWMutex
+	root          pathutil.Abs
+	budgetBytes   int64
+	mode          Mode
+	files         []FileRecord
+	byRel         map[string]int
+	skippedBinary map[string]fileStatKey
+	postings      map[uint32][]uint32
+	nonASCIIFids  []uint32
+	orderDirty    bool
+	corpusBytes   int64
+	buildMs       float64
+	walkMs        float64
+	cacheHits     uint64
+	lastSeq       uint64
+	generation    uint64
+	matcher       *ignore.Matcher
 }
 
 func DefaultBudgetFromEnv() int64 {
@@ -267,6 +274,7 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 	close(jobs)
 
 	localMaps := make([]map[uint32][]uint32, workers)
+	localSkipped := make([]map[string]fileStatKey, workers)
 	var corpusBytes int64
 	var bytesMu sync.Mutex
 	var wg sync.WaitGroup
@@ -282,7 +290,14 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 			for fid := range jobs {
 				m := metas[validIndices[fid]]
 				data, readErr := os.ReadFile(string(m.abs))
-				if readErr != nil || len(data) == 0 || len(data) > MaxFileBytes || ignore.LikelyBinary(data) {
+				if readErr != nil || len(data) == 0 || len(data) > MaxFileBytes {
+					continue
+				}
+				if ignore.LikelyBinary(data) {
+					if localSkipped[wid] == nil {
+						localSkipped[wid] = make(map[string]fileStatKey)
+					}
+					localSkipped[wid][m.rel] = fileStatKey{modTime: m.modTime, size: m.size}
 					continue
 				}
 				localBytes += int64(len(data))
@@ -345,23 +360,38 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 		postings[tri] = fids
 	}
 
+	skippedBinary := make(map[string]fileStatKey)
+	for _, ls := range localSkipped {
+		for rel, key := range ls {
+			skippedBinary[rel] = key
+		}
+	}
+
 	return &Workspace{
-		root:         absRoot,
-		budgetBytes:  budgetBytes,
-		mode:         mode,
-		files:        compact,
-		byRel:        byRel,
-		postings:     postings,
-		nonASCIIFids: nonASCIIFids,
-		corpusBytes:  corpusBytes,
-		buildMs:      float64(time.Since(t0).Microseconds()) / 1000.0,
-		walkMs:       float64(tWalk.Microseconds()) / 1000.0,
-		matcher:      matcher,
+		root:          absRoot,
+		budgetBytes:   budgetBytes,
+		mode:          mode,
+		files:         compact,
+		byRel:         byRel,
+		skippedBinary: skippedBinary,
+		postings:      postings,
+		nonASCIIFids:  nonASCIIFids,
+		corpusBytes:   corpusBytes,
+		buildMs:       float64(time.Since(t0).Microseconds()) / 1000.0,
+		walkMs:        float64(tWalk.Microseconds()) / 1000.0,
+		generation:    1,
+		matcher:       matcher,
 	}, nil
 }
 
 func (ws *Workspace) Root() pathutil.Abs {
 	return ws.root
+}
+
+func (ws *Workspace) Generation() uint64 {
+	ws.mu.RLock()
+	defer ws.mu.RUnlock()
+	return ws.generation
 }
 
 func (ws *Workspace) Mode() Mode {
@@ -568,9 +598,14 @@ func (ws *Workspace) Sync() error {
 	for k, v := range ws.byRel {
 		byRel[k] = v
 	}
+	skippedBin := make(map[string]fileStatKey, len(ws.skippedBinary))
+	for k, v := range ws.skippedBinary {
+		skippedBin[k] = v
+	}
 	ws.mu.RUnlock()
 
 	seen := make([]bool, len(snapshot))
+	seenSkipped := make(map[string]bool, len(skippedBin))
 	var changed []pathutil.Abs
 	pruned := ignore.Pruned(ignore.ProfileWalk)
 
@@ -601,15 +636,28 @@ func (ws *Workspace) Sync() error {
 			if fid, ok := byRel[relPosix]; ok && snapshot[fid].Size >= 0 {
 				seen[fid] = true
 				changed = append(changed, pathutil.Abs(p))
+			} else if _, ok := skippedBin[relPosix]; ok {
+				seenSkipped[relPosix] = true
+				changed = append(changed, pathutil.Abs(p))
 			}
 			return nil
 		}
 		if fid, ok := byRel[relPosix]; ok {
 			seen[fid] = true
-			if snapshot[fid].Size < 0 || snapshot[fid].ModTime != info.ModTime().UnixNano() || snapshot[fid].Size != info.Size() {
+			if snapshot[fid].Size < 0 {
+				if sk, isBin := skippedBin[relPosix]; isBin && sk.modTime == info.ModTime().UnixNano() && sk.size == info.Size() {
+					seenSkipped[relPosix] = true
+					return nil
+				}
+				changed = append(changed, pathutil.Abs(p))
+			} else if snapshot[fid].ModTime != info.ModTime().UnixNano() || snapshot[fid].Size != info.Size() {
 				changed = append(changed, pathutil.Abs(p))
 			}
 		} else {
+			if sk, isBin := skippedBin[relPosix]; isBin && sk.modTime == info.ModTime().UnixNano() && sk.size == info.Size() {
+				seenSkipped[relPosix] = true
+				return nil
+			}
 			changed = append(changed, pathutil.Abs(p))
 		}
 		return nil
@@ -618,6 +666,11 @@ func (ws *Workspace) Sync() error {
 	for fid, rec := range snapshot {
 		if !seen[fid] && rec.Size >= 0 {
 			changed = append(changed, rec.AbsPath)
+		}
+	}
+	for relPosix := range skippedBin {
+		if !seenSkipped[relPosix] {
+			changed = append(changed, pathutil.Abs(filepath.Join(root, filepath.FromSlash(relPosix))))
 		}
 	}
 	if len(changed) == 0 {
@@ -636,12 +689,14 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		ws.mode = rebuilt.mode
 		ws.files = rebuilt.files
 		ws.byRel = rebuilt.byRel
+		ws.skippedBinary = rebuilt.skippedBinary
 		ws.postings = rebuilt.postings
 		ws.nonASCIIFids = rebuilt.nonASCIIFids
 		ws.orderDirty = false
 		ws.corpusBytes = rebuilt.corpusBytes
 		ws.buildMs = rebuilt.buildMs
 		ws.walkMs = rebuilt.walkMs
+		ws.generation++
 		ws.matcher = rebuilt.matcher
 		ws.mu.Unlock()
 		return nil
@@ -649,6 +704,10 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
+	if ws.skippedBinary == nil {
+		ws.skippedBinary = make(map[string]fileStatKey)
+	}
+	changedAny := false
 	for _, raw := range paths {
 		abs, relPosix, ok := ws.toRelPosix(raw)
 		if !ok {
@@ -656,27 +715,59 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		}
 		base := path.Base(relPosix)
 		if strings.HasPrefix(base, ".") || (ws.matcher != nil && ws.matcher.Ignored(relPosix, false)) {
-			if fid, exists := ws.byRel[relPosix]; exists {
+			if fid, exists := ws.byRel[relPosix]; exists && ws.files[fid].Size >= 0 {
 				ws.files[fid].Content = nil
 				ws.files[fid].Size = -1
 				ws.files[fid].ModTime = 0
+				changedAny = true
+			}
+			if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
+				delete(ws.skippedBinary, relPosix)
+				changedAny = true
 			}
 			continue
 		}
 		st, statErr := os.Lstat(string(abs))
 		fid, exists := ws.byRel[relPosix]
 		if statErr != nil || !st.Mode().IsRegular() || st.Size() == 0 || st.Size() > MaxFileBytes {
-			if exists {
+			if exists && ws.files[fid].Size >= 0 {
 				ws.files[fid].Content = nil
 				ws.files[fid].Size = -1
 				ws.files[fid].ModTime = 0
+				changedAny = true
+			}
+			if _, wasBin := ws.skippedBinary[relPosix]; wasBin {
+				delete(ws.skippedBinary, relPosix)
+				changedAny = true
 			}
 			continue
 		}
 		data, readErr := os.ReadFile(string(abs))
-		if readErr != nil || len(data) == 0 || ignore.LikelyBinary(data) {
+		if readErr != nil || len(data) == 0 {
+			if exists && ws.files[fid].Size >= 0 {
+				ws.files[fid].Content = nil
+				ws.files[fid].Size = -1
+				ws.files[fid].ModTime = 0
+				changedAny = true
+			}
 			continue
 		}
+		if ignore.LikelyBinary(data) {
+			key := fileStatKey{modTime: st.ModTime().UnixNano(), size: st.Size()}
+			if prev, wasBin := ws.skippedBinary[relPosix]; !wasBin || prev != key {
+				ws.skippedBinary[relPosix] = key
+				changedAny = true
+			}
+			if exists && ws.files[fid].Size >= 0 {
+				ws.files[fid].Content = nil
+				ws.files[fid].Size = -1
+				ws.files[fid].ModTime = 0
+				changedAny = true
+			}
+			continue
+		}
+		delete(ws.skippedBinary, relPosix)
+		changedAny = true
 		nonASCII := hasNonASCIIBytes(data)
 		if !exists {
 			fid = len(ws.files)
@@ -709,6 +800,9 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		for tri := range tmp {
 			ws.postings[tri] = insertSortedUnique(ws.postings[tri], uint32(fid))
 		}
+	}
+	if changedAny {
+		ws.generation++
 	}
 	return nil
 }
@@ -932,15 +1026,17 @@ func LoadSnapshot(filePath string, expectedRoot pathutil.Abs, budgetBytes int64)
 		budgetBytes = DefaultBudgetFromEnv()
 	}
 	return &Workspace{
-		root:         root,
-		budgetBytes:  budgetBytes,
-		mode:         ModeTrigramOnly,
-		files:        files,
-		byRel:        byRel,
-		postings:     postings,
-		nonASCIIFids: nonASCIIFids,
-		corpusBytes:  corpusBytes,
-		matcher:      ignore.Load(string(root), ignore.ProfileWalk),
+		root:          root,
+		budgetBytes:   budgetBytes,
+		mode:          ModeTrigramOnly,
+		files:         files,
+		byRel:         byRel,
+		skippedBinary: make(map[string]fileStatKey),
+		postings:      postings,
+		nonASCIIFids:  nonASCIIFids,
+		corpusBytes:   corpusBytes,
+		generation:    1,
+		matcher:       ignore.Load(string(root), ignore.ProfileWalk),
 	}, nil
 }
 

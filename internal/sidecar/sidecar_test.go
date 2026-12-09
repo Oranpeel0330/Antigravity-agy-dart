@@ -640,3 +640,23 @@ func TestFocusWindowReturnsErrorWhenNotFound(t *testing.T) {
 		t.Fatal("expected focusWindow to return non-nil error for nonexistent window title")
 	}
 }
+
+func TestScoreFocusWindow(t *testing.T) {
+	if sc := scoreFocusWindow("myproj - Notepad", "notepad.exe", "myproj"); sc != 0 {
+		t.Fatalf("expected notepad.exe to be rejected (score 0), got %d", sc)
+	}
+	if sc := scoreFocusWindow("myproj - Google Chrome", "chrome.exe", "myproj"); sc != 0 {
+		t.Fatalf("expected chrome.exe to be rejected (score 0), got %d", sc)
+	}
+	agyScore := scoreFocusWindow("myproj - Antigravity", "antigravity.exe", "myproj")
+	elecScore := scoreFocusWindow("myproj - Antigravity", "electron.exe", "myproj")
+	if agyScore <= elecScore || elecScore <= 0 {
+		t.Fatalf("expected antigravity.exe (%d) > electron.exe (%d) > 0", agyScore, elecScore)
+	}
+	if sc := scoreFocusWindow("otherproj - Antigravity", "antigravity.exe", "myproj"); sc != 0 {
+		t.Fatalf("expected non-matching hint title to be rejected (score 0), got %d", sc)
+	}
+	if sc := scoreFocusWindow("myproj - Antigravity", "antigravity.exe", "Antigravity"); sc <= 0 {
+		t.Fatalf("expected default Antigravity hint to match, got %d", sc)
+	}
+}

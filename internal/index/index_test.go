@@ -1,10 +1,12 @@
 package index
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agy-dart/internal/pathutil"
 )
@@ -279,5 +281,89 @@ func TestUnicodeFoldingLookupCandidates(t *testing.T) {
 	}
 	if !foundUni {
 		t.Fatal("expected non-ASCII file to be included in case-insensitive ASCII candidate set")
+	}
+}
+
+func TestSyncSkipsUnchangedBinaries(t *testing.T) {
+	dir := t.TempDir()
+	binPayload := []byte{0x00, 0x01, 0x02, 0x03, 0x7f, 0x45, 0x4c, 0x46, 0x00, 0xff, 0xfe, 0x00, 0x10, 0x20, 0x30, 0x40}
+	for i := 0; i < 3000; i++ {
+		name := fmt.Sprintf("bin_%04d.bin", i)
+		if err := os.WriteFile(filepath.Join(dir, name), binPayload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 10; i++ {
+		name := fmt.Sprintf("txt_%02d.txt", i)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(fmt.Sprintf("hello text %d\n", i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := absPath(t, dir)
+	t0 := time.Now()
+	ws, err := BuildWorkspace(root, DefaultFullBudgetBytes)
+	buildDur := time.Since(t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws.Generation() != 1 {
+		t.Fatalf("expected initial generation 1, got %d", ws.Generation())
+	}
+
+	t1 := time.Now()
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	sync1Dur := time.Since(t1)
+	if ws.Generation() != 1 {
+		t.Fatalf("expected generation to stay 1 after no-op Sync, got %d", ws.Generation())
+	}
+
+	t2 := time.Now()
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	sync2Dur := time.Since(t2)
+	if ws.Generation() != 1 {
+		t.Fatalf("expected generation to stay 1 after second no-op Sync, got %d", ws.Generation())
+	}
+	t.Logf("build=%v sync1=%v sync2=%v", buildDur, sync1Dur, sync2Dur)
+	if sync2Dur >= buildDur {
+		t.Fatalf("expected Sync (%v) to be faster than BuildWorkspace (%v)", sync2Dur, buildDur)
+	}
+
+	targetBin := filepath.Join(dir, "bin_0000.bin")
+	if err := os.WriteFile(targetBin, []byte("converted text CONVERTED_BIN_TOKEN\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Generation() != 2 {
+		t.Fatalf("expected generation 2 after binary-to-text conversion, got %d", ws.Generation())
+	}
+	if _, ok := ws.LookupByRel("bin_0000.bin"); !ok {
+		t.Fatal("expected converted bin_0000.bin to be indexed")
+	}
+	cands, ok := ws.LookupCandidates("CONVERTED_BIN_TOKEN", true)
+	if !ok || len(cands) != 1 {
+		t.Fatalf("expected 1 candidate for CONVERTED_BIN_TOKEN, got ok=%v cands=%v", ok, cands)
+	}
+
+	if err := os.Remove(filepath.Join(dir, "bin_0001.bin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Generation() != 3 {
+		t.Fatalf("expected generation 3 after deleting skipped binary, got %d", ws.Generation())
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Generation() != 3 {
+		t.Fatalf("expected generation to remain 3, got %d", ws.Generation())
 	}
 }

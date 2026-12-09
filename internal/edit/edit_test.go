@@ -326,3 +326,31 @@ func TestIsSafeInPlaceFallbackErr(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyInPlaceTargetSafe(t *testing.T) {
+	dir := t.TempDir()
+	reg := filepath.Join(dir, "regular.txt")
+	orig := []byte("original content\n")
+	if err := os.WriteFile(reg, orig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := verifyInPlaceTargetSafe(reg, orig); err != nil {
+		t.Fatalf("expected unchanged regular file to pass, got %v", err)
+	}
+
+	if err := os.WriteFile(reg, []byte("modified externally\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyInPlaceTargetSafe(reg, orig); err == nil {
+		t.Fatal("expected externally modified file to fail verifyInPlaceTargetSafe")
+	}
+
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(reg, link); err != nil {
+		t.Skipf("symlink creation not permitted in this environment: %v", err)
+	}
+	if err := verifyInPlaceTargetSafe(link, []byte("modified externally\n")); err == nil {
+		t.Fatal("expected symlink target to fail verifyInPlaceTargetSafe")
+	}
+}

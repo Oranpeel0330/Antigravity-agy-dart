@@ -595,6 +595,9 @@ func writePlannedFile(f PlannedFile) error {
 
 	if err := os.Rename(tmpName, target); err != nil {
 		if f.Existed && isSafeInPlaceFallbackErr(err) {
+			if verr := verifyInPlaceTargetSafe(target, f.OriginalContent); verr != nil {
+				return verr
+			}
 			if writeErr := os.WriteFile(target, f.NewContent, mode); writeErr != nil {
 				return writeErr
 			}
@@ -603,6 +606,27 @@ func writePlannedFile(f PlannedFile) error {
 		return err
 	}
 	cleanup = false
+	return nil
+}
+
+func verifyInPlaceTargetSafe(target string, expectedOriginal []byte) error {
+	st, err := os.Lstat(target)
+	if err != nil {
+		return fmt.Errorf("in-place fallback refused: %w", err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return errors.New("in-place fallback refused: target is a symlink")
+	}
+	if !st.Mode().IsRegular() {
+		return errors.New("in-place fallback refused: target is not a regular file")
+	}
+	cur, err := os.ReadFile(target)
+	if err != nil {
+		return fmt.Errorf("in-place fallback refused: %w", err)
+	}
+	if !bytes.Equal(cur, expectedOriginal) {
+		return errors.New("in-place fallback refused: file modified externally since plan")
+	}
 	return nil
 }
 
