@@ -6,7 +6,7 @@
   }
 
   html {
-    background: var(--bg);
+    background: var(--bg-canvas);
     color: var(--text-primary);
     color-scheme: light;
     scroll-behavior: smooth;
@@ -21,7 +21,7 @@
     margin: 0;
     padding: 0;
     min-height: 100vh;
-    background: var(--bg);
+    background: var(--bg-canvas);
     color: var(--text-primary);
     font-family: var(--font-sans, 'Source Han Sans CN', sans-serif);
     font-size: 13px;

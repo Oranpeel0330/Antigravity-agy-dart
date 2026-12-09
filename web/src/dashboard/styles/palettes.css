@@ -1,51 +1,63 @@
 @layer palettes {
   /* Per-band accent borders & ambient tints backed by tokens.css palette variables */
   .card[data-band="ctx"] {
-    background: var(--ctx-box-bg, var(--bg-card));
+    background: var(--ctx-box-bg, var(--bg-panel));
     border-color: var(--ctx-box-border, var(--edge-ctx, var(--border)));
     box-shadow: var(--ctx-box-shadow, var(--card-shadow));
   }
 
   .card[data-band="ctx"].is-warn {
-    background: var(--ctx-box-warn-bg, var(--bg-card));
+    background: var(--ctx-box-warn-bg, var(--bg-panel));
     border-color: var(--ctx-box-warn-border, var(--warn-border));
     box-shadow: var(--ctx-box-warn-shadow, var(--card-shadow));
   }
 
   .card[data-band="ctx"].is-critical {
-    background: var(--ctx-box-critical-bg, var(--bg-card));
+    background: var(--ctx-box-critical-bg, var(--bg-panel));
     border-color: var(--ctx-box-critical-border, var(--danger-border));
     box-shadow: var(--ctx-box-critical-shadow, var(--card-shadow));
   }
 
   .card[data-band="safety"] {
-    background: var(--tint-safety, var(--bg-card));
-    border-color: var(--edge-safety, var(--border));
+    background-color: var(--bg-panel);
+    background-image: linear-gradient(180deg, var(--tint-safety, transparent) 0%, var(--bg-panel) 56px);
+    border-color: var(--border);
+    border-top-color: var(--edge-safety, var(--border));
   }
 
   .card[data-band="watchdog"] {
-    background: var(--tint-watchdog, var(--bg-card));
-    border-color: var(--edge-watchdog, var(--border));
+    background-color: var(--bg-panel);
+    background-image: linear-gradient(180deg, var(--tint-watchdog, transparent) 0%, var(--bg-panel) 56px);
+    border-color: var(--border);
+    border-top-color: var(--edge-watchdog, var(--border));
   }
 
   .card[data-band="savings"] {
-    background: var(--tint-savings, var(--bg-card));
-    border-color: var(--edge-savings, var(--border));
+    background-color: var(--bg-panel);
+    background-image: linear-gradient(180deg, var(--tint-savings, transparent) 0%, var(--bg-panel) 56px);
+    border-color: var(--border);
+    border-top-color: var(--edge-savings, var(--border));
   }
 
   .card[data-band="search"] {
-    background: var(--tint-search, var(--bg-card));
-    border-color: var(--edge-search, var(--border));
+    background-color: var(--bg-panel);
+    background-image: linear-gradient(180deg, var(--tint-search, transparent) 0%, var(--bg-panel) 56px);
+    border-color: var(--border);
+    border-top-color: var(--edge-search, var(--border));
   }
 
   .card[data-band="exempt"] {
-    background: var(--tint-exempt, var(--bg-card));
-    border-color: var(--edge-exempt, var(--border));
+    background-color: var(--bg-panel);
+    background-image: linear-gradient(180deg, var(--tint-exempt, transparent) 0%, var(--bg-panel) 56px);
+    border-color: var(--border);
+    border-top-color: var(--edge-exempt, var(--border));
   }
 
   .card[data-band="health"] {
-    background: var(--tint-health, var(--bg-card));
-    border-color: var(--edge-health, var(--border));
+    background-color: var(--bg-panel);
+    background-image: linear-gradient(180deg, var(--tint-health, transparent) 0%, var(--bg-panel) 56px);
+    border-color: var(--border);
+    border-top-color: var(--edge-health, var(--border));
   }
 
   /* Swatch preview dots inside Appearance Menu */
@@ -92,7 +104,7 @@
 
   /* Select option colors in dark mocha mode */
   select option {
-    background: var(--select-option-bg, var(--bg-card));
+    background: var(--select-option-bg, var(--bg-panel));
     color: var(--select-option-fg, var(--text-primary));
   }
 }

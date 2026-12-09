@@ -6,7 +6,7 @@
   "packageManager": "bun@1.4.2",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "lint": "bun scripts/check-no-dangerous-html.mjs",
+    "lint": "bun scripts/check-no-dangerous-html.mjs && bun scripts/check-css-vars.mjs",
     "check:licenses": "bun scripts/check-licenses.mjs",
     "test": "vitest run",
     "build:diagnostics": "bun scripts/build-diagnostics.mjs",

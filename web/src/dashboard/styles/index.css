@@ -1,4 +1,4 @@
-@layer tokens, base, palettes, layout, components, popout;
+@layer tokens, base, layout, components, palettes, popout;
 
 @import "../../shared/tokens.css";
 @import "./base.css";

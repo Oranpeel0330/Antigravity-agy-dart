@@ -716,6 +716,7 @@ type cdpClient struct {
 
 	telMu          sync.Mutex
 	consoleErrors  []string
+	logErrors      []string
 	exceptions     []string
 	failedRequests []string
 	httpErrors     []map[string]any
@@ -808,6 +809,27 @@ func (c *cdpClient) handleEvent(method string, params json.RawMessage) {
 				}
 			}
 			c.consoleErrors = append(c.consoleErrors, strings.Join(parts, " "))
+		}
+	case "Log.entryAdded":
+		var p struct {
+			Entry struct {
+				Source string `json:"source"`
+				Level  string `json:"level"`
+				Text   string `json:"text"`
+				URL    string `json:"url"`
+			} `json:"entry"`
+		}
+		if json.Unmarshal(params, &p) == nil {
+			txt := strings.TrimSpace(p.Entry.Text)
+			lower := strings.ToLower(txt)
+			isCSP := strings.Contains(lower, "content security policy") || strings.Contains(lower, "refused to execute") || strings.Contains(lower, "refused to apply")
+			if p.Entry.Level == "error" || p.Entry.Source == "security" || isCSP {
+				msg := fmt.Sprintf("[%s/%s] %s", p.Entry.Source, p.Entry.Level, txt)
+				if p.Entry.URL != "" {
+					msg += " (" + p.Entry.URL + ")"
+				}
+				c.logErrors = append(c.logErrors, msg)
+			}
 		}
 	case "Runtime.exceptionThrown":
 		var p struct {
@@ -1051,10 +1073,11 @@ func (c *cdpClient) captureARIASnapshot(outPath string) error {
 	return os.WriteFile(outPath, []byte(buf.String()), 0o644)
 }
 
-func (c *cdpClient) telemetrySnapshot() (consoleErrs, exceptions, failedReqs []string, httpErrs []map[string]any, reqCount int) {
+func (c *cdpClient) telemetrySnapshot() (consoleErrs, logErrs, exceptions, failedReqs []string, httpErrs []map[string]any, reqCount int) {
 	c.telMu.Lock()
 	defer c.telMu.Unlock()
 	consoleErrs = append([]string(nil), c.consoleErrors...)
+	logErrs = append([]string(nil), c.logErrors...)
 	exceptions = append([]string(nil), c.exceptions...)
 	failedReqs = append([]string(nil), c.failedRequests...)
 	httpErrs = append([]map[string]any(nil), c.httpErrors...)
@@ -1084,7 +1107,7 @@ func driveBrowserSidecarApp(browserBin, tmpDir, baseURL, token string) (map[stri
 	}
 	defer cdp.close()
 
-	for _, dom := range []string{"Page.enable", "Runtime.enable", "Network.enable"} {
+	for _, dom := range []string{"Page.enable", "Runtime.enable", "Network.enable", "Log.enable"} {
 		if _, err := cdp.call(dom, map[string]any{}); err != nil {
 			return nil, err
 		}
@@ -1114,12 +1137,13 @@ func driveBrowserSidecarApp(browserBin, tmpDir, baseURL, token string) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	consoleErrs, exceptions, failedReqs, httpErrs, reqCount := cdp.telemetrySnapshot()
+	consoleErrs, logErrs, exceptions, failedReqs, httpErrs, reqCount := cdp.telemetrySnapshot()
 	return map[string]any{
 		"url":            baseURL + "/?token=***",
 		"apiStatsStatus": statsStatus,
 		"requestCount":   reqCount,
 		"consoleErrors":  consoleErrs,
+		"logErrors":      logErrs,
 		"exceptions":     exceptions,
 		"failedRequests": failedReqs,
 		"httpErrors":     httpErrs,
@@ -1147,6 +1171,7 @@ func runUI() (retErr error) {
 		"status":            "FAIL",
 		"browser":           browserBin,
 		"consoleErrors":     []string{},
+		"logErrors":         []string{},
 		"exceptions":        []string{},
 		"failedRequests":    []string{},
 		"httpErrors":        []map[string]any{},
@@ -1160,9 +1185,10 @@ func runUI() (retErr error) {
 	writeRuntime := func(status string) error {
 		runtimeReport["status"] = status
 		if activeCDP != nil {
-			cErrs, ex, fReqs, hErrs, rCount := activeCDP.telemetrySnapshot()
+			cErrs, lErrs, ex, fReqs, hErrs, rCount := activeCDP.telemetrySnapshot()
 			runtimeReport["requestCount"] = rCount
 			runtimeReport["consoleErrors"] = cErrs
+			runtimeReport["logErrors"] = lErrs
 			runtimeReport["exceptions"] = ex
 			runtimeReport["failedRequests"] = fReqs
 			runtimeReport["httpErrors"] = hErrs
@@ -1249,7 +1275,7 @@ func runUI() (retErr error) {
 	activeCDP = cdp
 	defer cdp.close()
 
-	for _, dom := range []string{"Page.enable", "Runtime.enable", "Network.enable", "DOM.enable", "Accessibility.enable"} {
+	for _, dom := range []string{"Page.enable", "Runtime.enable", "Network.enable", "Log.enable", "DOM.enable", "Accessibility.enable"} {
 		if _, err := cdp.call(dom, map[string]any{}); err != nil {
 			return err
 		}
@@ -1391,13 +1417,96 @@ func runUI() (retErr error) {
 		"passed":        langPassed,
 	})
 
-	// 2. Appearance Menu (Palette -> sakura, Theme -> mocha)
+	// 2. Appearance Menu (Open popover, capture screenshot, sweep all 8 palettes x 2 themes for opaque surfaces, then set sakura + mocha)
 	if _, err := cdp.eval(`document.getElementById('appearance-menu-btn').click()`); err != nil {
 		return err
 	}
 	if err := cdp.waitUntil("appearance menu opened for palette", `Boolean(document.getElementById('appearance-palette-sakura'))`, uiWaitTimeout); err != nil {
 		return err
 	}
+	appearancePNG := filepath.Join(opts.evidenceDir, opts.prefix+"--ui-appearance-menu.png")
+	if err := cdp.captureScreenshot(appearancePNG); err != nil {
+		return fmt.Errorf("appearance menu screenshot: %w", err)
+	}
+	artifacts["appearanceMenuScreenshot"] = appearancePNG
+
+	surfaceSweepRaw, err := cdp.eval(`(() => {
+		const isOpaque = (color) => {
+			if (!color || color === 'transparent') return false;
+			const m = color.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/);
+			if (!m) return false;
+			return m[4] === undefined ? true : parseFloat(m[4]) >= 0.99;
+		};
+		const palettes = ['macaron', 'sakura', 'unit00', 'kairos', 'pandora', 'echo3', 'candy', 'classic'];
+		const themes = ['light', 'mocha'];
+		const html = document.documentElement;
+		const origPalette = html.getAttribute('data-palette');
+		const origTheme = html.getAttribute('data-theme');
+		const failures = [];
+		const sample = {};
+		for (const p of palettes) {
+			for (const t of themes) {
+				html.setAttribute('data-palette', p);
+				html.setAttribute('data-theme', t);
+				const key = p + '/' + t;
+				const htmlBg = getComputedStyle(html).backgroundColor;
+				const bodyBg = getComputedStyle(document.body).backgroundColor;
+				if (!isOpaque(htmlBg)) failures.push(key + ': html bg=' + htmlBg);
+				if (!isOpaque(bodyBg)) failures.push(key + ': body bg=' + bodyBg);
+				const foldMenu = document.querySelector('#appearance-menu-fold .fold-menu');
+				if (!foldMenu) {
+					failures.push(key + ': missing .fold-menu');
+				} else {
+					const fmBg = getComputedStyle(foldMenu).backgroundColor;
+					if (!isOpaque(fmBg)) failures.push(key + ': .fold-menu bg=' + fmBg);
+					if (key === 'macaron/light' || key === 'sakura/mocha') {
+						sample[key] = { htmlBg, bodyBg, foldMenuBg: fmBg };
+					}
+				}
+				const cards = Array.from(document.querySelectorAll('.card[data-band]'));
+				if (cards.length < 7) failures.push(key + ': expected >=7 .card[data-band], got ' + cards.length);
+				for (const c of cards) {
+					const band = c.getAttribute('data-band') || 'unknown';
+					const cs = getComputedStyle(c);
+					if (band === 'ctx') {
+						const hasGrad = cs.backgroundImage && cs.backgroundImage.includes('gradient(');
+						if (!isOpaque(cs.backgroundColor) && !hasGrad) {
+							failures.push(key + ': card[ctx] unpainted bg=' + cs.backgroundColor + ' img=' + cs.backgroundImage);
+						}
+					} else {
+						if (!isOpaque(cs.backgroundColor)) {
+							failures.push(key + ': card[' + band + '] non-opaque bg=' + cs.backgroundColor);
+						}
+					}
+				}
+			}
+		}
+		if (origPalette) html.setAttribute('data-palette', origPalette);
+		if (origTheme) html.setAttribute('data-theme', origTheme);
+		return { checkedPairs: palettes.length * themes.length, failureCount: failures.length, failures: failures.slice(0, 20), sample };
+	})()`)
+	if err != nil {
+		return err
+	}
+	surfacePassed := false
+	if sm, ok := surfaceSweepRaw.(map[string]any); ok {
+		fc, _ := sm["failureCount"].(float64)
+		surfacePassed = fc == 0
+		if !surfacePassed {
+			assertionFailures = append(assertionFailures, fmt.Sprintf("surface_opacity_and_palettes: %v failures: %v", fc, sm["failures"]))
+		}
+		interactions = append(interactions, map[string]any{
+			"step":         "surface_opacity_and_palettes",
+			"checkedPairs": sm["checkedPairs"],
+			"failureCount": sm["failureCount"],
+			"sample":       sm["sample"],
+			"screenshot":   appearancePNG,
+			"passed":       surfacePassed,
+		})
+	} else {
+		assertionFailures = append(assertionFailures, fmt.Sprintf("surface_opacity_and_palettes: unexpected eval result %T", surfaceSweepRaw))
+	}
+
 	if _, err := cdp.eval(`document.getElementById('appearance-palette-sakura').click()`); err != nil {
 		return err
 	}
@@ -1600,9 +1709,10 @@ func runUI() (retErr error) {
 		"passed":     true,
 	})
 
-	consoleErrs, exceptions, failedReqs, httpErrs, reqCount := cdp.telemetrySnapshot()
+	consoleErrs, logErrs, exceptions, failedReqs, httpErrs, reqCount := cdp.telemetrySnapshot()
 	runtimeReport["requestCount"] = reqCount
 	runtimeReport["consoleErrors"] = consoleErrs
+	runtimeReport["logErrors"] = logErrs
 	runtimeReport["exceptions"] = exceptions
 	runtimeReport["failedRequests"] = failedReqs
 	runtimeReport["httpErrors"] = httpErrs
@@ -1642,10 +1752,10 @@ func runUI() (retErr error) {
 		_ = writeRuntime("FAIL")
 		return fmt.Errorf("sidecar stderr non-zero (%d B)", stdStderr+appStderr)
 	}
-	if len(consoleErrs) > 0 || len(exceptions) > 0 || len(failedReqs) > 0 || len(httpErrs) > 0 || len(assertionFailures) > 0 {
+	if len(consoleErrs) > 0 || len(logErrs) > 0 || len(exceptions) > 0 || len(failedReqs) > 0 || len(httpErrs) > 0 || len(assertionFailures) > 0 {
 		_ = writeRuntime("FAIL")
-		return fmt.Errorf("browser runtime or assertion errors detected (console=%v exceptions=%v failed=%v httpErrors=%v assertions=%v); see %s",
-			consoleErrs, exceptions, failedReqs, httpErrs, assertionFailures, runtimePath)
+		return fmt.Errorf("browser runtime or assertion errors detected (console=%v log=%v exceptions=%v failed=%v httpErrors=%v assertions=%v); see %s",
+			consoleErrs, logErrs, exceptions, failedReqs, httpErrs, assertionFailures, runtimePath)
 	}
 	if code, ok := appRes["apiStatsStatus"].(float64); !ok || int(code) != 200 {
 		_ = writeRuntime("FAIL")
@@ -1658,6 +1768,10 @@ func runUI() (retErr error) {
 	if appConsole, _ := appRes["consoleErrors"].([]string); len(appConsole) > 0 {
 		_ = writeRuntime("FAIL")
 		return fmt.Errorf("sidecarApp browser consoleErrors detected (%v); see %s", appConsole, runtimePath)
+	}
+	if appLogErrs, _ := appRes["logErrors"].([]string); len(appLogErrs) > 0 {
+		_ = writeRuntime("FAIL")
+		return fmt.Errorf("sidecarApp browser logErrors detected (%v); see %s", appLogErrs, runtimePath)
 	}
 	if appEx, _ := appRes["exceptions"].([]string); len(appEx) > 0 {
 		_ = writeRuntime("FAIL")
@@ -1672,18 +1786,20 @@ func runUI() (retErr error) {
 	}
 
 	summary, _ := json.MarshalIndent(map[string]any{
-		"status":           "PASS",
-		"runtimeFile":      runtimePath,
-		"beforeScreenshot": beforePNG,
-		"beforeAria":       beforeARIA,
-		"afterScreenshot":  afterPNG,
-		"afterAria":        afterARIA,
-		"popoutScreenshot": popoutPNG,
-		"consoleErrors":    len(consoleErrs),
-		"exceptions":       len(exceptions),
-		"failedRequests":   len(failedReqs),
-		"httpErrors":       len(httpErrs),
-		"stderrBytesTotal": stdStderr + appStderr,
+		"status":                   "PASS",
+		"runtimeFile":              runtimePath,
+		"beforeScreenshot":         beforePNG,
+		"beforeAria":               beforeARIA,
+		"appearanceMenuScreenshot": appearancePNG,
+		"afterScreenshot":          afterPNG,
+		"afterAria":                afterARIA,
+		"popoutScreenshot":         popoutPNG,
+		"consoleErrors":            len(consoleErrs),
+		"logErrors":                len(logErrs),
+		"exceptions":               len(exceptions),
+		"failedRequests":           len(failedReqs),
+		"httpErrors":               len(httpErrs),
+		"stderrBytesTotal":         stdStderr + appStderr,
 	}, "", "  ")
 	fmt.Println(string(summary))
 	return nil

@@ -175,7 +175,7 @@
     min-width: 220px;
     padding: 10px;
     border-radius: var(--radius-lg);
-    background: var(--bg-card);
+    background: var(--bg-panel);
     border: 1px solid var(--border-strong);
     box-shadow: var(--card-shadow), 0 8px 24px rgba(0, 0, 0, 0.14);
     display: flex;
@@ -506,7 +506,7 @@
 
   /* Generic Card Container */
   .card {
-    background: var(--bg-card);
+    background: var(--bg-panel);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     padding: 12px 14px;
@@ -734,7 +734,7 @@
     margin: 0;
     padding: 8px;
     border-radius: var(--radius-sm);
-    background: var(--bg-card);
+    background: var(--bg-panel);
     border: 1px solid var(--border);
     font-family: var(--font-mono);
     font-size: 11.5px;
@@ -848,7 +848,7 @@
   /* KV 4 KPI Strip */
   .kv-kpi-cell {
     padding: 8px 10px;
-    background: var(--ctx-kpi-cell-bg, var(--bg-card));
+    background: var(--ctx-kpi-cell-bg, var(--bg-panel));
     display: flex;
     flex-direction: column;
     gap: 2px;

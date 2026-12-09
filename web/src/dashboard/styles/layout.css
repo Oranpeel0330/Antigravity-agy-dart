@@ -3,7 +3,7 @@
     width: 100%;
     max-width: 1280px;
     margin: 0 auto;
-    background: var(--shell-bg, var(--bg));
+    background: var(--shell-bg, var(--bg-canvas));
     color: var(--text-primary);
     padding: 0 12px 36px;
     display: flex;

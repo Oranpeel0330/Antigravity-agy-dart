@@ -150,7 +150,7 @@
   html[data-popout="1"][data-frameless="1"] .shell {
     min-height: 0;
     height: auto;
-    background: var(--shell-bg, var(--bg));
+    background: var(--shell-bg, var(--bg-canvas));
     border: 1.5px solid var(--border-strong, var(--border));
     border-radius: 16px;
     overflow: hidden;
