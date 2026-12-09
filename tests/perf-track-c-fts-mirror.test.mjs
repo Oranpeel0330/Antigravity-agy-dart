@@ -520,6 +520,8 @@ test("Track C: store.js lazy-loads fts/fts-mirror/checkpoints and security.js la
   t.after(() => cleanupDir(dir));
 
   const storeUrl = pathToFileURL(path.resolve(process.cwd(), "context/lib/store.js")).href;
+  const ftsUrl = pathToFileURL(path.resolve(process.cwd(), "context/lib/store/fts.js")).href;
+  const cpUrl = pathToFileURL(path.resolve(process.cwd(), "context/lib/store/checkpoints.js")).href;
   const secUrl = pathToFileURL(path.resolve(process.cwd(), "context/lib/security.js")).href;
   const spyPath = path.join(dir, "spy.mjs");
   const dbPath = path.join(dir, "lazy.db");
@@ -545,6 +547,9 @@ module.registerHooks({
       "-e",
       `const { ContextModeStore } = await import(${JSON.stringify(storeUrl)});
        const { redactSecrets, validateFetchTarget } = await import(${JSON.stringify(secUrl)});
+       const stubKeys = Object.getOwnPropertyNames(ContextModeStore.prototype)
+         .filter((k) => ContextModeStore.prototype[k]?.name === "lazyStoreMethod")
+         .sort();
        const s = new ContextModeStore({ dbPath: ${JSON.stringify(dbPath)}, hookMode: true });
        s.open();
        s.isPaused("s1");
@@ -558,7 +563,13 @@ module.registerHooks({
        let ssrfBlocked = false;
        try { await validateFetchTarget("http://127.0.0.1/"); } catch { ssrfBlocked = true; }
        s.close();
-       console.log(JSON.stringify({ before, returned: found.returned, hasCpFn: cp === null || typeof cp === "object", ssrfBlocked }));`
+       const { FtsMethods } = await import(${JSON.stringify(ftsUrl)});
+       const { CheckpointMethods } = await import(${JSON.stringify(cpUrl)});
+       const expectedLazy = [
+         ...Object.getOwnPropertyNames(FtsMethods.prototype),
+         ...Object.getOwnPropertyNames(CheckpointMethods.prototype)
+       ].filter((k) => k !== "constructor").sort();
+       console.log(JSON.stringify({ before, stubKeys, expectedLazy, returned: found.returned, hasCpFn: cp === null || typeof cp === "object", ssrfBlocked }));`
     ],
     { encoding: "utf8", windowsHide: true }
   );
@@ -566,19 +577,14 @@ module.registerHooks({
   const out = JSON.parse(res.stdout.trim());
   assert.equal(out.before.some((u) => /store\/fts\.js|store\/fts-mirror\.js|store\/checkpoints\.js/.test(u)), false);
   assert.equal(out.before.some((u) => u === "node:dns" || u === "node:net"), false);
+  assert.deepEqual(
+    out.stubKeys,
+    out.expectedLazy,
+    "lazy prototype stubs must match FtsMethods + CheckpointMethods bidirectionally in a fresh process"
+  );
   assert.equal(out.returned, 1, "lazy FTS methods must index and search normally");
   assert.equal(out.hasCpFn, true, "lazy checkpoint methods must work normally");
   assert.equal(out.ssrfBlocked, true, "lazy dns/net SSRF validation must still block loopback");
-
-  // Verify every FtsMethods and CheckpointMethods prototype key is registered on ContextModeStore.prototype.
-  const { FtsMethods } = await import("../context/lib/store/fts.js");
-  const { CheckpointMethods } = await import("../context/lib/store/checkpoints.js");
-  for (const Mixin of [FtsMethods, CheckpointMethods]) {
-    for (const key of Object.getOwnPropertyNames(Mixin.prototype)) {
-      if (key === "constructor") continue;
-      assert.equal(typeof ContextModeStore.prototype[key], "function", `missing lazy/attached prototype method ${key}`);
-    }
-  }
 });
 
 
