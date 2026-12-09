@@ -389,7 +389,6 @@ function searchLinesUnchecked(ws, req) {
   let inScopeFid;
   let inScopeAdded;
   if (usesRg) {
-    if (idx.totalPathBytes >= MAX_RG_PATH_BYTES) return null;
     if (idx.utf16Fids.length > 0) return null;
     const spec = ws.rgOracle.scopeSpec(req.searchRootAbs, req.typeGlobs, req.glob);
     scope = ws.rgOracle.rgScope(spec.key, spec.args, req.searchRootAbs, null, spec.needsRootCwd);
@@ -643,10 +642,13 @@ function searchLinesUnchecked(ws, req) {
     const cap = req.outputMode === "count" ? Infinity : 1;
     const files = [];
     let truncated = false;
+    let matchedPathBytes = 0;
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
       const found = loadAndConfirm(entry, cap);
       if (!found) continue;
+      matchedPathBytes += Buffer.byteLength(entry.absPath, "utf8") + 16;
+      if (matchedPathBytes >= MAX_RG_PATH_BYTES) throw DELEGATE;
       if (files.length === maxResults) {
         truncated = true;
         break;
@@ -659,12 +661,15 @@ function searchLinesUnchecked(ws, req) {
   const contextLines = req.contextLines;
   const eventsByRel = new Map();
   let eventBytes = 0;
+  let matchedPathBytes = 0;
 
   function* counted() {
     for (let i = 0; i < entries.length; i++) {
       const entry = entries[i];
       const found = loadAndConfirm(entry, perFileCap + 1);
       if (!found) continue;
+      matchedPathBytes += Buffer.byteLength(entry.absPath, "utf8") + 16;
+      if (matchedPathBytes >= MAX_RG_PATH_BYTES) throw DELEGATE;
       if (contextLines > 0 && found.lines.length > perFileCap) {
         eventsByRel.set(entry.rel, null);
         yield { relFile: entry.rel, count: found.lines.length };
