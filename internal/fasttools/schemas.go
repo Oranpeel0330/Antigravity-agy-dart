@@ -24,16 +24,17 @@ func batchSearchSchema() mcp.Schema {
 			"items": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"type":          map[string]any{"type": "string", "enum": []string{"text", "regex", "glob", "fuzzy", "git"}},
+					"type":          map[string]any{"type": "string", "enum": []string{"text", "regex", "glob", "fuzzy", "git", "symbol", "related"}},
 					"pattern":       map[string]any{"type": "string"},
 					"path":          map[string]any{"type": "string"},
 					"glob":          map[string]any{"type": "string"},
 					"caseSensitive": map[string]any{"type": "boolean"},
 					"fileType":      map[string]any{"type": "string"},
 					"multiline":     map[string]any{"type": "boolean"},
+					"enclosing":     map[string]any{"type": "boolean"},
 					"outputMode":    map[string]any{"type": "string", "enum": []string{"content", "files_with_matches", "count"}},
 					"sortBy":        map[string]any{"type": "string", "enum": []string{"path", "mtime"}},
-					"contextLines":  map[string]any{"type": "integer", "minimum": 0, "maximum": 5},
+					"contextLines":  map[string]any{"type": "integer", "minimum": 0, "maximum": 20},
 					"maxResults":    map[string]any{"type": "integer", "minimum": 1, "maximum": 200},
 				},
 				"required": []string{"type", "pattern"},
@@ -59,8 +60,8 @@ func batchSearchSchema() mcp.Schema {
 				"properties": map[string]any{
 					"type": map[string]any{
 						"type":        "string",
-						"enum":        []string{"text", "regex", "glob", "fuzzy", "git"},
-						"description": "Search mode: 'text' (literal), 'regex' (ReDoS-checked), 'glob' (path pattern), 'fuzzy' (approximate file/symbol), or 'git' (read-only git args).",
+						"enum":        []string{"text", "regex", "glob", "fuzzy", "git", "symbol", "related"},
+						"description": "Search mode: 'text', 'regex', 'glob', 'fuzzy', 'git' (read-only), 'symbol' (definition-first), or 'related' (imports, tests, git co-change).",
 					},
 					"pattern": map[string]any{
 						"type":        "string",
@@ -86,6 +87,10 @@ func batchSearchSchema() mcp.Schema {
 						"type":        "boolean",
 						"description": "Allow regex patterns to match across newline boundaries.",
 					},
+					"enclosing": map[string]any{
+						"type":        "boolean",
+						"description": "Expand matching lines in text/regex/symbol content queries to their enclosing function/class/section block.",
+					},
 					"outputMode": map[string]any{
 						"type":        "string",
 						"enum":        []string{"content", "files_with_matches", "count"},
@@ -99,8 +104,8 @@ func batchSearchSchema() mcp.Schema {
 					"contextLines": map[string]any{
 						"type":        "integer",
 						"minimum":     0,
-						"maximum":     5,
-						"description": "Surrounding context lines (0-5) shown before and after each match.",
+						"maximum":     20,
+						"description": "Surrounding context lines (0-20) shown before and after each match.",
 					},
 					"maxResults": map[string]any{
 						"type":        "integer",

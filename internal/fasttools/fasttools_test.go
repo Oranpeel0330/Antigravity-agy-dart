@@ -5,15 +5,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"agy-dart/internal/fasttools"
 	"agy-dart/internal/identity"
@@ -566,5 +571,266 @@ func TestBatchSearchCacheAfterPoolLRUEvictionAndRebuild(t *testing.T) {
 	})
 	if isErr || !strings.Contains(txt3, "beta_evict_tok updated") {
 		t.Fatalf("expected updated content after rebuild: isErr=%v txt=%s", isErr, txt3)
+	}
+}
+
+func TestReadSlicesAndSearchNonUTF8Encoding(t *testing.T) {
+	wsDir := t.TempDir()
+
+	encodeUTF16LE := func(s string) []byte {
+		u := utf16.Encode([]rune(s))
+		b := make([]byte, 2+len(u)*2)
+		b[0], b[1] = 0xFF, 0xFE
+		for i, v := range u {
+			binary.LittleEndian.PutUint16(b[2+i*2:], v)
+		}
+		return b
+	}
+
+	if err := os.WriteFile(filepath.Join(wsDir, "u16.go"), encodeUTF16LE("package demo\n\nfunc U16Func() {\n\t// 中文注释\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gbContent := "package demo\n\nfunc GbFunc() string {\n\treturn \"你好世界\"\n}\n"
+	gbBytes, err := simplifiedchinese.GB18030.NewEncoder().Bytes([]byte(gbContent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "gb.go"), gbBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "corrupt.txt"), []byte{0xFF, 0x80, 0xFE, '\n'}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: workspace.NewResolver(nil, nil),
+		Cache:     fasttools.NewSearchCache(),
+	})
+
+	txt, isErr, _ := pc.callTool("read_slices", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Read UTF-16 and GB18030 slices",
+		"outlines":    []string{"u16.go", "gb.go"},
+		"lineRanges":  []string{"u16.go:3-5", "gb.go:3-5"},
+	})
+	if isErr {
+		t.Fatalf("read_slices failed: %s", txt)
+	}
+	for _, want := range []string{
+		"u16.go (5 lines) [encoding: utf-16le, read-only]",
+		"gb.go (5 lines) [encoding: gb18030, read-only]",
+		"U16Func",
+		"GbFunc",
+		"// 中文注释",
+		"你好世界",
+	} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("expected %q in read_slices output:\n%s", want, txt)
+		}
+	}
+
+	txtCached, isErr, _ := pc.callTool("read_slices", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Re-read cached GB18030 slice",
+		"outlines":    []string{"gb.go"},
+		"lineRanges":  []string{"gb.go:1-4"},
+	})
+	if isErr || !strings.Contains(txtCached, "[encoding: gb18030, read-only]") {
+		t.Fatalf("expected cached [encoding: gb18030, read-only] label, got isErr=%v\n%s", isErr, txtCached)
+	}
+
+	badTxt, _, _ := pc.callTool("read_slices", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Read corrupt encoding",
+		"lineRanges":  []string{"corrupt.txt:1-1"},
+	})
+	if !strings.Contains(badTxt, "unsupported non-UTF-8 text encoding") {
+		t.Fatalf("expected unsupported non-UTF-8 text encoding error, got:\n%s", badTxt)
+	}
+
+	srchTxt, isErr, _ := pc.callTool("batch_search", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Search non-UTF-8 files",
+		"queries": []map[string]any{
+			{"type": "text", "pattern": "中文注释"},
+			{"type": "text", "pattern": "你好世界"},
+		},
+	})
+	if isErr {
+		t.Fatalf("batch_search failed: %s", srchTxt)
+	}
+	if !strings.Contains(srchTxt, "u16.go [encoding: utf-16le, read-only]") || !strings.Contains(srchTxt, "gb.go [encoding: gb18030, read-only]") {
+		t.Fatalf("expected encoding labels in batch_search:\n%s", srchTxt)
+	}
+}
+
+func TestSmartSearchSymbolEnclosingAndRelated(t *testing.T) {
+	wsDir := t.TempDir()
+	writeF := func(rel, content string) {
+		t.Helper()
+		abs := filepath.Join(wsDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeF("src/dep.ts", "export function helperDep(): number {\n  return 7;\n}\n")
+	writeF("src/core.ts", strings.Join([]string{
+		`import { helperDep } from "./dep";`,
+		"",
+		"export function computeScore(x: number): number {",
+		"  const base = helperDep();",
+		"  // computeScore comment mention",
+		"  return base + x;",
+		"}",
+	}, "\n")+"\n")
+	writeF("src/consumer.ts", strings.Join([]string{
+		`import { computeScore } from "./core";`,
+		"",
+		"export function runConsumer(): number {",
+		"  return computeScore(3);",
+		"}",
+	}, "\n")+"\n")
+	writeF("src/core.test.ts", strings.Join([]string{
+		`import { computeScore } from "./core";`,
+		"computeScore(10);",
+	}, "\n")+"\n")
+
+	var bigGo strings.Builder
+	bigGo.WriteString("package demo\n\nfunc BigBlock() int {\n")
+	for i := 1; i <= 50; i++ {
+		if i == 25 {
+			bigGo.WriteString("\treturn computeScoreFallback()\n")
+		} else {
+			fmt.Fprintf(&bigGo, "\t_ = %d\n", i)
+		}
+	}
+	bigGo.WriteString("}\n")
+	writeF("big.go", bigGo.String())
+
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", wsDir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	runGit("add", "src/core.ts", "src/dep.ts", "src/consumer.ts")
+	runGit("commit", "-m", "initial commit")
+
+	pool := index.NewPool(4, index.DefaultFullBudgetBytes)
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: workspace.NewResolver(nil, nil),
+		Pool:      pool,
+		Cache:     fasttools.NewSearchCache(),
+	})
+
+	symTxt, isErr, wireN := pc.callTool("batch_search", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Symbol search computeScore",
+		"queries": []map[string]any{
+			{"type": "symbol", "pattern": "computeScore", "maxResults": 3},
+		},
+	})
+	if isErr || wireN > utf8cap.MaxWireBytes {
+		t.Fatalf("symbol search failed (isErr=%v wire=%d): %s", isErr, wireN, symTxt)
+	}
+	defIdx := strings.Index(symTxt, "[definitions]")
+	impIdx := strings.Index(symTxt, "[exports/imports]")
+	if defIdx < 0 || impIdx < 0 || defIdx > impIdx {
+		t.Fatalf("expected [definitions] before [exports/imports], got:\n%s", symTxt)
+	}
+	if !strings.Contains(symTxt, "export function computeScore") {
+		t.Fatalf("expected definition line in symbol output:\n%s", symTxt)
+	}
+
+	encTxt, isErr, wireN := pc.callTool("batch_search", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Enclosing block search",
+		"queries": []map[string]any{
+			{"type": "text", "pattern": "helperDep", "enclosing": true},
+			{"type": "text", "pattern": "computeScoreFallback", "enclosing": true},
+		},
+	})
+	if isErr || wireN > utf8cap.MaxWireBytes {
+		t.Fatalf("enclosing search failed (isErr=%v wire=%d): %s", isErr, wireN, encTxt)
+	}
+	if !strings.Contains(encTxt, "[function computeScore L3-L7]") || !strings.Contains(encTxt, "> 4:   const base = helperDep();") {
+		t.Fatalf("expected TS enclosing block with hit marker, got:\n%s", encTxt)
+	}
+	if !strings.Contains(encTxt, "[function BigBlock L3-L54]") || !strings.Contains(encTxt, "  ...") {
+		t.Fatalf("expected bounded >40-line Go enclosing block with ellipsis, got:\n%s", encTxt)
+	}
+
+	relTxt, isErr, wireN := pc.callTool("batch_search", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Related files for core.ts",
+		"queries": []map[string]any{
+			{"type": "related", "pattern": "src/core.ts"},
+		},
+	})
+	if isErr || wireN > utf8cap.MaxWireBytes {
+		t.Fatalf("related search failed (isErr=%v wire=%d): %s", isErr, wireN, relTxt)
+	}
+	for _, want := range []string{
+		"Imports:\n  src/dep.ts",
+		"Imported by:",
+		"src/consumer.ts",
+		"Tests:\n  src/core.test.ts",
+		"Git co-change:",
+		"src/dep.ts (1/1)",
+	} {
+		if !strings.Contains(relTxt, want) {
+			t.Fatalf("expected %q in related output:\n%s", want, relTxt)
+		}
+	}
+
+	var manyUsages strings.Builder
+	for i := 0; i < 210; i++ {
+		fmt.Fprintf(&manyUsages, "call(orphanSym_%d, orphanSym)\n", i)
+	}
+	writeF("src/many_usages.ts", manyUsages.String())
+	if _, err := pool.GetOrBuild(pathutil.Abs(wsDir)); err == nil {
+		_ = pool.Invalidate(pathutil.Abs(wsDir), nil)
+	}
+	capTxt, isErr, _ := pc.callTool("batch_search", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Symbol 200-match cap and count mode",
+		"queries": []map[string]any{
+			{"type": "symbol", "pattern": "orphanSym", "maxResults": 5},
+			{"type": "symbol", "pattern": "computeScore", "outputMode": "count"},
+		},
+	})
+	if isErr {
+		t.Fatalf("symbol cap/count search failed: %s", capTxt)
+	}
+	if !strings.Contains(capTxt, "200-match cap reached with 0 definitions found") || !strings.Contains(capTxt, "src/core.ts: 2 matching lines") {
+		t.Fatalf("expected 200-match cap note and count summary, got:\n%s", capTxt)
+	}
+
+	t.Setenv("AGY_DART_SENSITIVE_FILE_GUARD", "deny")
+	nonGitDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(nonGitDir, "a.go"), []byte("package p\nfunc A() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nonGitDir, ".env"), []byte("SECRET=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nonGitRel, _, _ := pc.callTool("batch_search", map[string]any{
+		"cwd":         nonGitDir,
+		"toolSummary": "Related in non-git and sensitive check",
+		"queries": []map[string]any{
+			{"type": "related", "pattern": "a.go"},
+			{"type": "related", "pattern": ".env"},
+		},
+	})
+	if !strings.Contains(nonGitRel, "Git co-change: (none)") || !strings.Contains(nonGitRel, "sensitive file denied") {
+		t.Fatalf("unexpected non-git / sensitive related output:\n%s", nonGitRel)
 	}
 }

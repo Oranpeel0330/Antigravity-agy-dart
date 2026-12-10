@@ -283,51 +283,7 @@ func clampIntPtr(p *int, def, minV, maxV int) int {
 }
 
 func fitSectionsWaterFill(sections []string, maxChars int, budget utf8cap.Budget, sep string) string {
-	if len(sections) == 0 {
-		return ""
-	}
-	totalLimit := int(budget)
-	if maxChars > 0 && (totalLimit <= 0 || maxChars < totalLimit) {
-		totalLimit = maxChars
-	}
-	if totalLimit <= 0 {
-		return ""
-	}
-
-	sepCost := utf8cap.EscapedLen(sep) * (len(sections) - 1)
-	avail := totalLimit - sepCost
-	if avail <= 0 {
-		return utf8cap.TruncateEscaped(strings.Join(sections, sep), utf8cap.Budget(totalLimit))
-	}
-
-	wants := make([]int, len(sections))
-	totalWant := 0
-	for i, s := range sections {
-		w := utf8cap.EscapedLen(s)
-		wants[i] = w
-		totalWant += w
-	}
-	if totalWant <= avail {
-		return strings.Join(sections, sep)
-	}
-
-	allocs := utf8cap.WaterFill(wants, avail)
-	out := make([]string, len(sections))
-	const truncMarker = "\n... (truncated)"
-	markerCost := utf8cap.EscapedLen(truncMarker)
-	for i, s := range sections {
-		if wants[i] <= allocs[i] {
-			out[i] = s
-			continue
-		}
-		b := allocs[i]
-		if b > markerCost+20 {
-			out[i] = utf8cap.TruncateEscaped(s, utf8cap.Budget(b-markerCost)) + truncMarker
-		} else {
-			out[i] = utf8cap.TruncateEscaped(s, utf8cap.Budget(b))
-		}
-	}
-	return strings.Join(out, sep)
+	return fitSectionsWaterFillCustom(sections, nil, maxChars, budget, sep)
 }
 
 func normalizeCacheKey(p string) string {
