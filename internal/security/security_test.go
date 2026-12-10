@@ -123,6 +123,27 @@ func TestRedactANSIEscapes(t *testing.T) {
 			wantHits:  0,
 			wantExact: "\x1b[31mAuthorization: Bearer your_token_here_1234567890\x1b[0m",
 		},
+		{
+			name:         "csi_colon_256color_and_truecolor",
+			in:           "\x1b[38:5:196mghp_1234567890abcdef1234567890abcdef1234\x1b[0m \x1b[38:2::255:0:0mAKIAIOSFODNN7EXAMPLE\x1b[0m",
+			wantHits:     2,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]", "[REDACTED:AWS_ACCESS_KEY]"},
+			forbidSubstr: []string{"ghp_", "AKIA"},
+		},
+		{
+			name:         "csi_colon_underline_wrapped_and_split",
+			in:           "\x1b[4:3mghp_123456\x1b[4:0m7890abcdef1234567890abcdef1234\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]"},
+			forbidSubstr: []string{"ghp_", "7890abcdef"},
+		},
+		{
+			name:         "tput_sgr0_nf_charset_sequence",
+			in:           "\x1b(B\x1b[mghp_1234567890abcdef1234567890abcdef1234",
+			wantHits:     1,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]"},
+			forbidSubstr: []string{"ghp_"},
+		},
 	}
 
 	for _, tc := range cases {
