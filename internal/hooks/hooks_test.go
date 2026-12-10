@@ -367,6 +367,26 @@ func TestPreInvocationTerminateAnchorUIAlertAndSealedSingleEmit(t *testing.T) {
 		t.Fatalf("expected terminate on idle wakeup, got %v", m)
 	}
 
+	// Next non-blocked invocation must clear stale KeyIdleBlockedTurn for that conversation.
+	nonIdleTx := filepath.Join(tmp, "non-idle.jsonl")
+	_ = os.WriteFile(nonIdleTx, []byte(`{"type":"USER_INPUT","content":"real follow-up"}`+"\n"), 0o644)
+	code2, out2, errStr2 := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "c-idle",
+		"transcriptPath": nonIdleTx,
+		"stepIdx":        0,
+	}, env)
+	assertSingleJSONLineZeroStderr(t, code2, out2, errStr2)
+	dbCheckAbs, _ := pathutil.Resolve("", dbPath)
+	dbCheck, err := store.Open(dbCheckAbs, store.CreateIfMissing, store.HookProfile)
+	if err != nil {
+		t.Fatalf("open dbCheck: %v", err)
+	}
+	if blocked, ok, _ := store.GetMeta(dbCheck.Q, store.KeyIdleBlockedTurn("c-idle")); ok && blocked == "1" {
+		_ = dbCheck.Close()
+		t.Fatalf("expected subsequent non-blocked PreInvocation to clear KeyIdleBlockedTurn")
+	}
+	_ = dbCheck.Close()
+
 	dbAbs, _ := pathutil.Resolve("", dbPath)
 	db, err := store.Open(dbAbs, store.CreateIfMissing, store.HookProfile)
 	if err != nil {

@@ -723,4 +723,87 @@ describe('Dashboard v2 Shell & Core Telemetry Bands', () => {
     await flushUi();
     expect(calls.some((c) => c.path === '/api/maintenance' && (c.body as { action?: string })?.action === 'vacuum')).toBe(true);
   });
+
+  it('hydrates Global Warm from /api/watchdog, skips duplicate writes, and protects against stale polls', async () => {
+    let serverGlobalMax = 5;
+    let resolveDelayedAction!: () => void;
+    let delayNextGlobalAction = false;
+
+    const calls: CallRecord[] = [];
+    const baseFetch = createMockBackend(calls);
+    const wrappedFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const path = new URL(url, 'http://127.0.0.1').pathname;
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      if (path === '/api/watchdog') {
+        calls.push({ path, body });
+        return jsonResp({
+          ok: true,
+          enabled: true,
+          globalTtlKeepaliveMaxCount: serverGlobalMax,
+          sessions: [],
+        });
+      }
+      if (path === '/api/watchdog/action' && body?.action === 'setGlobalKeepalive') {
+        calls.push({ path, body });
+        const nextMax = Number(body.maxCount ?? 0);
+        if (delayNextGlobalAction) {
+          delayNextGlobalAction = false;
+          return new Promise<Response>((resolve) => {
+            resolveDelayedAction = () => {
+              serverGlobalMax = nextMax;
+              resolve(jsonResp({ ok: true, action: 'setGlobalKeepalive', globalTtlKeepaliveMaxCount: nextMax }));
+            };
+          });
+        }
+        serverGlobalMax = nextMax;
+        return jsonResp({ ok: true, action: 'setGlobalKeepalive', globalTtlKeepaliveMaxCount: nextMax });
+      }
+      return baseFetch(input, init);
+    };
+
+    const client = new ApiClient({ fetchImpl: wrappedFetch, doc: document });
+    const store = createDashboardStore({ api: client, doc: document, storage: localStorage, pollIntervalMs: 60_000 });
+    const container = document.createElement('div');
+    container.id = 'app';
+    document.body.appendChild(container);
+    root = container;
+    activeStore = store;
+    render(<App store={store} />, container);
+    store.start();
+
+    // Before initial hydration completes, the select is disabled and setGlobalKeepalive is ignored.
+    const selBefore = document.getElementById('kv-global-keepalive-select') as HTMLSelectElement;
+    expect(selBefore.disabled).toBe(true);
+    await store.setGlobalKeepalive(0);
+    expect(
+      calls.filter(
+        (c) => c.path === '/api/watchdog/action' && (c.body as { action?: string })?.action === 'setGlobalKeepalive'
+      ).length
+    ).toBe(0);
+
+    await flushUi();
+    expect(store.getState().globalKeepaliveHydrated).toBe(true);
+    expect(store.getState().globalKeepaliveMax).toBe(5);
+    expect((document.getElementById('kv-global-keepalive-select') as HTMLSelectElement).disabled).toBe(false);
+    expect((document.getElementById('kv-global-keepalive-select') as HTMLSelectElement).value).toBe('5');
+
+    // Duplicate write of the current value is skipped.
+    await store.setGlobalKeepalive(5);
+    expect(
+      calls.filter(
+        (c) => c.path === '/api/watchdog/action' && (c.body as { action?: string })?.action === 'setGlobalKeepalive'
+      ).length
+    ).toBe(0);
+
+    // While a Global Warm update is in flight, a stale /api/watchdog poll returning 5 must not revert 10.
+    delayNextGlobalAction = true;
+    const inflight = store.setGlobalKeepalive(10);
+    expect(store.getState().globalKeepaliveMax).toBe(10);
+    await store.refreshAll(false);
+    expect(store.getState().globalKeepaliveMax).toBe(10);
+    resolveDelayedAction();
+    await inflight;
+    expect(store.getState().globalKeepaliveMax).toBe(10);
+  });
 });
