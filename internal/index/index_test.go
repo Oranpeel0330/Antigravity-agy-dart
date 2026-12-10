@@ -311,6 +311,12 @@ func TestSyncSkipsUnchangedBinaries(t *testing.T) {
 	if ws.Generation() != 1 {
 		t.Fatalf("expected initial generation 1, got %d", ws.Generation())
 	}
+	if ws.buildFileReads != 3010 {
+		t.Fatalf("expected BuildWorkspace to read all 3010 files once, got %d", ws.buildFileReads)
+	}
+	if gotSkipped := len(ws.skippedBinary); gotSkipped != 3000 {
+		t.Fatalf("expected 3000 skipped binaries recorded, got %d", gotSkipped)
+	}
 
 	t1 := time.Now()
 	if err := ws.Sync(); err != nil {
@@ -319,6 +325,9 @@ func TestSyncSkipsUnchangedBinaries(t *testing.T) {
 	sync1Dur := time.Since(t1)
 	if ws.Generation() != 1 {
 		t.Fatalf("expected generation to stay 1 after no-op Sync, got %d", ws.Generation())
+	}
+	if reads := ws.syncFileReads.Load(); reads != 0 {
+		t.Fatalf("expected 0 file reads on first no-op Sync, got %d", reads)
 	}
 
 	t2 := time.Now()
@@ -329,10 +338,10 @@ func TestSyncSkipsUnchangedBinaries(t *testing.T) {
 	if ws.Generation() != 1 {
 		t.Fatalf("expected generation to stay 1 after second no-op Sync, got %d", ws.Generation())
 	}
-	t.Logf("build=%v sync1=%v sync2=%v", buildDur, sync1Dur, sync2Dur)
-	if sync2Dur >= buildDur {
-		t.Fatalf("expected Sync (%v) to be faster than BuildWorkspace (%v)", sync2Dur, buildDur)
+	if reads := ws.syncFileReads.Load(); reads != 0 {
+		t.Fatalf("expected 0 file reads on second no-op Sync, got %d", reads)
 	}
+	t.Logf("build=%v sync1=%v sync2=%v buildReads=%d syncReads=%d", buildDur, sync1Dur, sync2Dur, ws.buildFileReads, ws.syncFileReads.Load())
 
 	targetBin := filepath.Join(dir, "bin_0000.bin")
 	if err := os.WriteFile(targetBin, []byte("converted text CONVERTED_BIN_TOKEN\n"), 0o644); err != nil {
@@ -343,6 +352,12 @@ func TestSyncSkipsUnchangedBinaries(t *testing.T) {
 	}
 	if ws.Generation() != 2 {
 		t.Fatalf("expected generation 2 after binary-to-text conversion, got %d", ws.Generation())
+	}
+	if reads := ws.syncFileReads.Load(); reads != 1 {
+		t.Fatalf("expected exactly 1 file read after converting 1 binary, got %d", reads)
+	}
+	if gotSkipped := len(ws.skippedBinary); gotSkipped != 2999 {
+		t.Fatalf("expected 2999 remaining skipped binaries, got %d", gotSkipped)
 	}
 	if _, ok := ws.LookupByRel("bin_0000.bin"); !ok {
 		t.Fatal("expected converted bin_0000.bin to be indexed")
@@ -361,11 +376,20 @@ func TestSyncSkipsUnchangedBinaries(t *testing.T) {
 	if ws.Generation() != 3 {
 		t.Fatalf("expected generation 3 after deleting skipped binary, got %d", ws.Generation())
 	}
+	if reads := ws.syncFileReads.Load(); reads != 1 {
+		t.Fatalf("expected 0 additional file reads after deleting skipped binary, got total %d", reads)
+	}
+	if gotSkipped := len(ws.skippedBinary); gotSkipped != 2998 {
+		t.Fatalf("expected 2998 remaining skipped binaries, got %d", gotSkipped)
+	}
 	if err := ws.Sync(); err != nil {
 		t.Fatal(err)
 	}
 	if ws.Generation() != 3 {
 		t.Fatalf("expected generation to remain 3, got %d", ws.Generation())
+	}
+	if reads := ws.syncFileReads.Load(); reads != 1 {
+		t.Fatalf("expected no additional file reads on trailing no-op Sync, got total %d", reads)
 	}
 }
 
