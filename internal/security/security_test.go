@@ -42,6 +42,112 @@ func TestRedact(t *testing.T) {
 	}
 }
 
+func TestRedactANSIEscapes(t *testing.T) {
+	ghSecret := "ghp_1234567890abcdef1234567890abcdef1234"
+	awsSecret := "AKIAIOSFODNN7EXAMPLE"
+	openaiSecret := "sk-proj-abcdefghijklmnopqrstuvwxyz1234"
+
+	cases := []struct {
+		name         string
+		in           string
+		wantHits     int
+		wantSubstr   []string
+		forbidSubstr []string
+		wantExact    string
+	}{
+		{
+			name:         "ansi_wrapped_ghp",
+			in:           "\x1b[31m" + ghSecret + "\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"\x1b[31m[REDACTED:GITHUB_TOKEN]\x1b[0m"},
+			forbidSubstr: []string{"ghp_", "1234567890"},
+		},
+		{
+			name:         "ansi_wrapped_akia",
+			in:           "key=\x1b[33m" + awsSecret + "\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"key=\x1b[33m[REDACTED:AWS_ACCESS_KEY]\x1b[0m"},
+			forbidSubstr: []string{"AKIA", "EXAMPLE"},
+		},
+		{
+			name:         "ansi_wrapped_openai",
+			in:           "\x1b[32m" + openaiSecret + "\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"\x1b[32m[REDACTED:OPENAI_KEY]\x1b[0m"},
+			forbidSubstr: []string{"sk-proj-", "abcdefghijklmnopqrstuvwxyz"},
+		},
+		{
+			name:         "ansi_split_mid_token",
+			in:           "ghp_1234\x1b[0m567890abcdef1234567890abcdef1234",
+			wantHits:     1,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]"},
+			forbidSubstr: []string{"ghp_", "567890abcdef"},
+		},
+		{
+			name:         "256_color_split_openai",
+			in:           "\x1b[38;5;196msk-proj-\x1b[38;5;208mabcdefghijklmnopqrstuvwxyz1234\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"\x1b[38;5;196m[REDACTED:OPENAI_KEY]\x1b[0m"},
+			forbidSubstr: []string{"sk-proj-", "abcdefghijklmnopqrstuvwxyz1234"},
+		},
+		{
+			name:         "osc_hyperlink_bel_and_st",
+			in:           "\x1b]8;;https://example.com\x07\x1b[31m" + ghSecret + "\x1b[0m\x1b]8;;\x07 and \x1b]8;;https://example.com\x1b\\" + awsSecret + "\x1b]8;;\x1b\\",
+			wantHits:     2,
+			wantSubstr:   []string{"\x1b]8;;https://example.com\x07\x1b[31m[REDACTED:GITHUB_TOKEN]\x1b[0m\x1b]8;;\x07", "[REDACTED:AWS_ACCESS_KEY]\x1b]8;;\x1b\\"},
+			forbidSubstr: []string{"ghp_", "AKIA"},
+		},
+		{
+			name:         "two_byte_escape_and_multi_rule",
+			in:           "\x1b[36mAPI_KEY=\x1b[31mghp_1234\x1bM567890abcdef1234567890abcdef1234\x1b[0m \x1b[35mAuthorization: Bearer abcdefghij1234567890\x1b[0m",
+			wantHits:     2,
+			wantSubstr:   []string{"\x1b[36mAPI_KEY=\x1b[31m[REDACTED:GITHUB_TOKEN]\x1b[0m", "\x1b[35mAuthorization: Bearer [REDACTED:BEARER_TOKEN]\x1b[0m"},
+			forbidSubstr: []string{"ghp_", "567890abcdef", "abcdefghij1234567890"},
+		},
+		{
+			name:         "ansi_inside_bearer_span",
+			in:           "Authorization: Bearer \x1b[35mabcdefghij1234567890\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"Authorization: Bearer [REDACTED:BEARER_TOKEN]\x1b[0m"},
+			forbidSubstr: []string{"abcdefghij1234567890"},
+		},
+		{
+			name:      "non_secret_colored_text_untouched",
+			in:        "\x1b[32mPASS\x1b[0m \x1b[38;5;39mbuild ok\x1b[0m \x1b]8;;https://example.com\x07docs\x1b]8;;\x07",
+			wantHits:  0,
+			wantExact: "\x1b[32mPASS\x1b[0m \x1b[38;5;39mbuild ok\x1b[0m \x1b]8;;https://example.com\x07docs\x1b]8;;\x07",
+		},
+		{
+			name:      "placeholder_with_ansi_untouched",
+			in:        "\x1b[31mAuthorization: Bearer your_token_here_1234567890\x1b[0m",
+			wantHits:  0,
+			wantExact: "\x1b[31mAuthorization: Bearer your_token_here_1234567890\x1b[0m",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, hits := Redact(tc.in)
+			if hits != tc.wantHits {
+				t.Fatalf("hits = %d, want %d; out=%q", hits, tc.wantHits, out)
+			}
+			if tc.wantExact != "" && out != tc.wantExact {
+				t.Fatalf("out = %q, want exact %q", out, tc.wantExact)
+			}
+			for _, sub := range tc.wantSubstr {
+				if !strings.Contains(out, sub) {
+					t.Errorf("expected %q in out %q", sub, out)
+				}
+			}
+			for _, bad := range tc.forbidSubstr {
+				if strings.Contains(out, bad) {
+					t.Errorf("secret substring %q leaked in out %q", bad, out)
+				}
+			}
+		})
+	}
+}
+
 func TestPEMStreamFilterChunkSplits(t *testing.T) {
 	payload := "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecret\n-----END RSA PRIVATE KEY-----\nafter"
 

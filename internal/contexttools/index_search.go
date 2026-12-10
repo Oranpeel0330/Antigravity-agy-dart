@@ -189,8 +189,9 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 		textToIndex = filters.StripANSIAndProgress(fetched)
 	} else if expandedPath != "" {
+		isRel := !filepath.IsAbs(expandedPath)
 		absPath := expandedPath
-		if !filepath.IsAbs(absPath) {
+		if isRel {
 			absPath = filepath.Join(string(cr.Logical()), absPath)
 		}
 		absPath = filepath.Clean(absPath)
@@ -199,7 +200,7 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 			return mcp.Errorf("Tool error (ctx_index): File not found: %s", rawPath)
 		}
 		if st.IsDir() {
-			return d.indexDirectory(ctx, db, cr, snap, sessionID, anon, absPath, rawPath, resolvedLabel, args.Glob, args.MaxFiles, args.Depth)
+			return d.indexDirectory(ctx, db, cr, snap, sessionID, anon, absPath, rawPath, resolvedLabel, args.Glob, args.MaxFiles, args.Depth, isRel)
 		}
 		if !st.Mode().IsRegular() {
 			return mcp.Errorf("Tool error (ctx_index): Not a regular file or directory: %s", rawPath)
@@ -209,9 +210,19 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 				formatBytes(st.Size()), formatBytes(maxIndexFileBytes), rawPath)
 		}
 
-		realAbs, escaped := checkSymlinkEscape(absPath, cr)
-		if escaped {
-			return mcp.Errorf("Tool error (ctx_index): Blocked indexing symlink escaping workspace: %s", rawPath)
+		var realAbs string
+		if isRel {
+			resolvedReal, rErr := pathutil.Real(pathutil.Abs(absPath))
+			if rErr != nil || !pathutil.Contains(cr.Real(), resolvedReal) {
+				return mcp.Errorf("Tool error (ctx_index): Blocked indexing symlink escaping workspace: %s", rawPath)
+			}
+			realAbs = string(resolvedReal)
+		} else {
+			var escaped bool
+			realAbs, escaped = checkSymlinkEscape(absPath, cr)
+			if escaped {
+				return mcp.Errorf("Tool error (ctx_index): Blocked indexing symlink escaping workspace: %s", rawPath)
+			}
 		}
 		if security.IsSensitivePath(absPath) || security.IsSensitivePath(realAbs) {
 			if strings.EqualFold(snap.SensitiveFileGuard, "deny") {
@@ -344,10 +355,14 @@ func (d Deps) indexDirectory(
 	anon bool,
 	absDir, rawPath, label, globPattern string,
 	maxFilesArg, depthArg *int,
+	requireInsideWorkspace bool,
 ) mcp.Reply {
 	dirRoot, err := pathutil.ConfirmRoot(absDir)
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_index): %v", err)
+	}
+	if requireInsideWorkspace && !pathutil.Contains(cr.Real(), dirRoot.Real()) {
+		return mcp.Errorf("Tool error (ctx_index): Blocked indexing directory escaping workspace: %s", rawPath)
 	}
 	if isUnsafeBroadDir(dirRoot.Real(), d.env().Home()) {
 		return mcp.Errorf("Tool error (ctx_index): Refusing to index broad root/home directory %q", rawPath)
@@ -401,9 +416,9 @@ func (d Deps) indexDirectory(
 			return nil
 		}
 
-		if entry.Type()&os.ModeSymlink != 0 {
-			realTarget, eErr := filepath.EvalSymlinks(p)
-			if eErr != nil || !pathutil.Contains(dirRoot.Real(), pathutil.Abs(realTarget)) {
+		if entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			realTarget, eErr := pathutil.Real(pathutil.Abs(p))
+			if eErr != nil || !pathutil.Contains(dirRoot.Real(), realTarget) {
 				skipped["symlink"]++
 				if entry.IsDir() {
 					return filepath.SkipDir
@@ -939,8 +954,9 @@ func (d Deps) jitIndexTargets(
 		}
 
 		expanded := pathutil.ExpandHome(rawTarget, d.env().Home())
+		isRel := !filepath.IsAbs(expanded)
 		absPath := expanded
-		if !filepath.IsAbs(absPath) {
+		if isRel {
 			absPath = filepath.Join(string(cr.Logical()), absPath)
 		}
 		absPath = filepath.Clean(absPath)
@@ -954,6 +970,9 @@ func (d Deps) jitIndexTargets(
 			dirRoot, rErr := pathutil.ConfirmRoot(absPath)
 			if rErr != nil {
 				return nil, nil, indexedFresh, rErr
+			}
+			if isRel && !pathutil.Contains(cr.Real(), dirRoot.Real()) {
+				return nil, nil, indexedFresh, fmt.Errorf("Blocked indexing directory escaping workspace: %s", rawTarget)
 			}
 			if isUnsafeBroadDir(dirRoot.Real(), d.env().Home()) {
 				return nil, nil, indexedFresh, fmt.Errorf("Refusing to index broad root/home directory %q", rawTarget)
@@ -994,15 +1013,15 @@ func (d Deps) jitIndexTargets(
 				}
 
 				realTarget := p
-				if entry.Type()&os.ModeSymlink != 0 {
-					rt, eErr := filepath.EvalSymlinks(p)
-					if eErr != nil || !pathutil.Contains(dirRoot.Real(), pathutil.Abs(rt)) {
+				if entry.Type()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+					rt, eErr := pathutil.Real(pathutil.Abs(p))
+					if eErr != nil || !pathutil.Contains(dirRoot.Real(), rt) {
 						if entry.IsDir() {
 							return filepath.SkipDir
 						}
 						return nil
 					}
-					realTarget = rt
+					realTarget = string(rt)
 				}
 
 				if entry.IsDir() {
@@ -1078,9 +1097,19 @@ func (d Deps) jitIndexTargets(
 				formatBytes(st.Size()), formatBytes(maxIndexFileBytes), rawTarget)
 		}
 
-		realAbs, escaped := checkSymlinkEscape(absPath, cr)
-		if escaped {
-			return nil, nil, indexedFresh, fmt.Errorf("Blocked indexing symlink escaping workspace: %s", rawTarget)
+		var realAbs string
+		if isRel {
+			resolvedReal, rErr := pathutil.Real(pathutil.Abs(absPath))
+			if rErr != nil || !pathutil.Contains(cr.Real(), resolvedReal) {
+				return nil, nil, indexedFresh, fmt.Errorf("Blocked indexing symlink escaping workspace: %s", rawTarget)
+			}
+			realAbs = string(resolvedReal)
+		} else {
+			var escaped bool
+			realAbs, escaped = checkSymlinkEscape(absPath, cr)
+			if escaped {
+				return nil, nil, indexedFresh, fmt.Errorf("Blocked indexing symlink escaping workspace: %s", rawTarget)
+			}
 		}
 		if security.IsSensitivePath(absPath) || security.IsSensitivePath(realAbs) {
 			if strings.EqualFold(snap.SensitiveFileGuard, "deny") {
@@ -1214,15 +1243,19 @@ func hasRelativeLocalPath(paths []string, home string) bool {
 }
 
 func checkSymlinkEscape(absPath string, cr pathutil.ConfirmedRoot) (realAbs string, escaped bool) {
-	realAbs = absPath
-	if r, rErr := filepath.EvalSymlinks(absPath); rErr == nil {
-		realAbs = r
-	}
 	inWS := pathutil.Contains(cr.Logical(), pathutil.Abs(absPath)) || pathutil.Contains(cr.Real(), pathutil.Abs(absPath))
+	resolved, rErr := pathutil.Real(pathutil.Abs(absPath))
+	if rErr != nil {
+		if inWS {
+			return absPath, true
+		}
+		return absPath, false
+	}
+	realAbs = string(resolved)
 	if !inWS {
 		return realAbs, false
 	}
-	if !pathutil.Contains(cr.Real(), pathutil.Abs(realAbs)) {
+	if !pathutil.Contains(cr.Real(), resolved) {
 		return realAbs, true
 	}
 	return realAbs, false

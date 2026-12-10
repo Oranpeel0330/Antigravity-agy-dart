@@ -63,10 +63,19 @@ func (sessionStartHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[Sessi
 				_ = store.SetMeta(tx.Q, store.KeyLastMaintenanceTs(), nowMs)
 			}
 		}
-		if c.Cwd != "" && c.ID.Direct != "" && c.ID.Direct != "default" {
+		if c.Cwd != "" && c.ID.Direct != "" && c.ID.Direct != "default" && !pathutil.InsideInstalledPlugin(c.Cwd) {
+			active := true
+			rootID := c.ID.Root
+			if rootID == "" && !isSubagent {
+				rootID = c.ID.Direct
+			}
 			_ = store.SetMeta(tx.Q, store.KeySessionWorkspace(c.ID.Direct), store.SessionWorkspace{
-				Workspace: string(c.Cwd),
-				UpdatedTs: nowMs,
+				Workspace:     string(c.Cwd),
+				Cwd:           string(c.Cwd),
+				Active:        &active,
+				UpdatedTs:     nowMs,
+				IsSubagent:    isSubagent,
+				RootSessionID: rootID,
 			})
 		}
 		return nil

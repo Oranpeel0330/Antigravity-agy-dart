@@ -81,7 +81,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("Error: 'commands' supports at most 12 commands per call.")
 	}
 
-	root, confirmed, err := d.Workspace.Root(ctx, args.Cwd, c.Session)
+	root, confirmed, err := d.resolveWorkspace(ctx, c, args.Cwd, false)
 	if err != nil {
 		return mcp.Errorf("Error: %v", err)
 	}
@@ -240,6 +240,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	var firstFailCwdRel string
 	firstFailTimedOut := false
 	anyOutputTruncated := false
+	anyOutputPartial := false
 	denySensitive := denySensitiveFor(cfg)
 
 	for i, o := range outcomes {
@@ -265,15 +266,18 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			continue
 		}
 
-		combined := combineVerifyOutput(o.output.Stdout, o.output.Stderr)
+		combined := combineCheckInlineOutput(o.output)
 		cleanCombined := filters.StripANSIAndProgress(combined)
 		redactedCombined, _ := security.Redact(cleanCombined)
-		archiveCombined := combineCheckFullOutput(o.output)
+		archiveCombined, isPartial := combineCheckFullOutput(o.output)
 		cleanArchive := filters.StripANSIAndProgress(archiveCombined)
 		redactedArchive, _ := security.Redact(cleanArchive)
 		totalRawBytes += int64(len(combined))
-		if o.output.Truncated {
+		if o.output.Truncated || isPartial {
 			anyOutputTruncated = true
+		}
+		if isPartial {
+			anyOutputPartial = true
 		}
 
 		badge := fmt.Sprintf("FAIL (%s)", filters.FormatExitFailureLabel(o.output.ExitCode, o.output.Signal))
@@ -412,7 +416,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		needArchive := anyOutputTruncated || utf8cap.EscapedLen(fullJoinedInline) > avail
 		if needArchive && d.Store != nil {
 			fullRaw := summaryHeader + "\n\n" + strings.Join(archiveBlocks, "\n\n")
-			if f, ok := archiveOverflowToStore(ctx, d, root, sessID, "run_checks", fullRaw); ok {
+			if f, ok := archiveOverflowToStoreWithMode(ctx, d, root, sessID, "run_checks", fullRaw, anyOutputPartial); ok {
 				if cLen := utf8cap.EscapedLen(f); avail > cLen+200 {
 					archiveFooter = f
 					footerCost = cLen

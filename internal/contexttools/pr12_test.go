@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -39,6 +40,7 @@ func TestPR12JITSearchFreshnessReverseEncodingsAndANSI(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(wsCfgDir, "config.json"), []byte(`{
+		"maxReadBytes": 16384,
 		"maxDatabaseSizeMB": 128,
 		"secretRedaction": false,
 		"execEnvAllowlist": ["AWS_SECRET_ACCESS_KEY"]
@@ -253,11 +255,11 @@ func TestPR12JITSearchFreshnessReverseEncodingsAndANSI(t *testing.T) {
 		t.Fatalf("SQLite stored unredacted ANSI secret or missed needle: %s", srchExecRaw)
 	}
 
-	// 8. ctx_doctor reports maxDatabaseSizeMB and workspace overrides + rejections.
+	// 8. ctx_doctor reports maxDatabaseSizeMB (workspace override rejected) and workspace overrides + rejections.
 	docRes, _, _ := pc.callTool("ctx_doctor", map[string]any{"cwd": h.wsDir}, nil)
 	docObj := docRes["doctor"].(map[string]any)
-	if int(docObj["maxDatabaseSizeMB"].(float64)) != 128 {
-		t.Fatalf("expected maxDatabaseSizeMB=128 in ctx_doctor, got %v", docObj)
+	if int(docObj["maxDatabaseSizeMB"].(float64)) != 500 {
+		t.Fatalf("expected maxDatabaseSizeMB=500 (workspace override rejected), got %v", docObj)
 	}
 	cfgObj := docRes["config"].(map[string]any)
 	wsObj := cfgObj["workspace"].(map[string]any)
@@ -266,8 +268,8 @@ func TestPR12JITSearchFreshnessReverseEncodingsAndANSI(t *testing.T) {
 	}
 	applied := wsObj["applied"].([]any)
 	rejected := wsObj["rejected"].([]any)
-	if len(applied) == 0 || len(rejected) < 2 {
-		t.Fatalf("expected workspace applied and rejected in ctx_doctor, got applied=%v rejected=%v", applied, rejected)
+	if len(applied) == 0 || len(rejected) < 3 {
+		t.Fatalf("expected workspace applied and >=3 rejected in ctx_doctor, got applied=%v rejected=%v", applied, rejected)
 	}
 
 	// 9. ctx_purge with stale/deleted file pruning.
@@ -610,5 +612,259 @@ func TestPR12JITCacheInvalidatesWhenSecretRedactionTightens(t *testing.T) {
 	}
 	if chunksHits != 0 || triHits != 0 {
 		t.Fatalf("raw secret remained in SQLite after redaction tightening: chunks=%d chunks_tri=%d", chunksHits, triHits)
+	}
+}
+
+func TestPR12MaxDatabaseSizeMBRejectedCrossRepoProtection(t *testing.T) {
+	h := newTestHarness(t, mcp.Compact, nil)
+	pc := startPipeServer(t, h, "1.0.0")
+	pc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+	})
+
+	// Repo A (h.wsDir) indexes 12 distinct sources (~150 KiB each, >1.8 MiB total so >1 MiB cap).
+	repoASourceIDs := make([]string, 0, 12)
+	pad := strings.Repeat("repo_a_shared_db_preservation_token ", 4200)
+	for i := 0; i < 12; i++ {
+		res, _, raw := pc.callTool("ctx_index", map[string]any{
+			"cwd":     h.wsDir,
+			"content": fmt.Sprintf("REPO_A_DOC_%02d\n%s\n", i, pad),
+			"label":   fmt.Sprintf("repo-a-doc-%02d", i),
+		}, nil)
+		sid, _ := res["sourceId"].(string)
+		if sid == "" {
+			t.Fatalf("missing sourceId for Repo A doc %d: %s", i, raw)
+		}
+		repoASourceIDs = append(repoASourceIDs, sid)
+	}
+
+	// Repo B sets untrusted workspace config {"maxDatabaseSizeMB": 1}.
+	repoB := filepath.Join(h.tmpDir, "repoB")
+	if err := os.MkdirAll(filepath.Join(repoB, ".agy-dart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoB, ".agy-dart", "config.json"), []byte(`{"maxDatabaseSizeMB": 1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Repo B indexes content and checks ctx_doctor.
+	idxB, _, rawB := pc.callTool("ctx_index", map[string]any{
+		"cwd":     repoB,
+		"content": "REPO_B_DOC_TOKEN\n",
+		"label":   "repo-b-doc",
+	}, nil)
+	if sidB, _ := idxB["sourceId"].(string); sidB == "" {
+		t.Fatalf("expected Repo B sourceId, got %s", rawB)
+	}
+
+	docRes, _, docRaw := pc.callTool("ctx_doctor", map[string]any{"cwd": repoB}, nil)
+	docObj := docRes["doctor"].(map[string]any)
+	if int(docObj["maxDatabaseSizeMB"].(float64)) != 500 {
+		t.Fatalf("expected effective maxDatabaseSizeMB=500 (workspace 1MB rejected), got %v", docObj)
+	}
+	wsObj := docRes["config"].(map[string]any)["workspace"].(map[string]any)
+	rejected := wsObj["rejected"].([]any)
+	foundReject := false
+	for _, item := range rejected {
+		m := item.(map[string]any)
+		if m["key"] == "maxDatabaseSizeMB" {
+			foundReject = true
+			break
+		}
+	}
+	if !foundReject {
+		t.Fatalf("expected maxDatabaseSizeMB in ctx_doctor workspace rejected list, got %s", docRaw)
+	}
+
+	// Verify ALL 12 of Repo A's sources remain intact in shared context.db.
+	roDB, err := sqlite.Open(h.dbPath, sqlite.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("open readonly sqlite: %v", err)
+	}
+	defer roDB.Close()
+
+	var intactCount int
+	if err := roDB.QueryRow("SELECT COUNT(*) FROM sources WHERE worktree = ?", h.wsDir).Scan(&intactCount); err != nil {
+		t.Fatalf("query Repo A sources count: %v", err)
+	}
+	if intactCount != 12 {
+		t.Fatalf("expected all 12 Repo A sources intact in shared context.db, got %d (ids=%v)", intactCount, repoASourceIDs)
+	}
+
+	// Verify searchable from Repo A as well.
+	srchA, _, rawSrchA := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"scope":   "worktree",
+		"queries": []string{"REPO_A_DOC_00"},
+	}, nil)
+	if int(srchA["returned"].(float64)) < 1 {
+		t.Fatalf("expected Repo A oldest doc still searchable after Repo B index, got %s", rawSrchA)
+	}
+}
+
+func TestPR12RelativeSymlinkAndJunctionEscapeBlocked(t *testing.T) {
+	h := newTestHarness(t, mcp.Compact, nil)
+	outside := t.TempDir()
+	outFile := filepath.Join(outside, "out.txt")
+	if err := os.WriteFile(outFile, []byte("OUTSIDE_ESCAPE_NEEDLE secret payload\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lnDir := filepath.Join(h.wsDir, "ln")
+	if err := os.MkdirAll(lnDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	insideFile := filepath.Join(lnDir, "inside.txt")
+	if err := os.WriteFile(insideFile, []byte("INSIDE_SAFE_NEEDLE ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	juncDir := filepath.Join(lnDir, "junc")
+	if runtime.GOOS == "windows" {
+		out, err := exec.Command("cmd", "/c", "mklink", "/J", juncDir, outside).CombinedOutput()
+		if err != nil {
+			t.Fatalf("mklink /J failed: %v\n%s", err, string(out))
+		}
+		t.Cleanup(func() { _ = os.Remove(juncDir) })
+	} else {
+		if err := os.Symlink(outside, juncDir); err != nil {
+			t.Skipf("symlink creation unavailable: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Remove(juncDir) })
+	}
+
+	pc := startPipeServer(t, h, "1.0.0")
+	pc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+	})
+
+	// 1. Direct relative directory and file escape via ctx_search(path) MUST be rejected.
+	for _, relTarget := range []string{"ln/junc", "ln/junc/out.txt"} {
+		resp, raw := pc.call("tools/call", map[string]any{
+			"name": "ctx_search",
+			"arguments": map[string]any{
+				"cwd":     h.wsDir,
+				"path":    relTarget,
+				"queries": []string{"OUTSIDE_ESCAPE_NEEDLE"},
+			},
+		})
+		if isErr, _ := resp["result"].(map[string]any)["isError"].(bool); !isErr {
+			t.Fatalf("expected ctx_search(path: %q) to reject escaping symlink/junction, got %s", relTarget, raw)
+		}
+	}
+
+	// 2. Direct relative directory and file escape via ctx_index(path) MUST be rejected.
+	for _, relTarget := range []string{"ln/junc", "ln/junc/out.txt"} {
+		resp, raw := pc.call("tools/call", map[string]any{
+			"name": "ctx_index",
+			"arguments": map[string]any{
+				"cwd":  h.wsDir,
+				"path": relTarget,
+			},
+		})
+		if isErr, _ := resp["result"].(map[string]any)["isError"].(bool); !isErr {
+			t.Fatalf("expected ctx_index(path: %q) to reject escaping symlink/junction, got %s", relTarget, raw)
+		}
+	}
+
+	// 3. Junction/symlink inside walked directory ctx_search(path: "ln") MUST be skipped (0 outside hits).
+	walkOut, _, walkOutRaw := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "ln",
+		"queries": []string{"OUTSIDE_ESCAPE_NEEDLE"},
+	}, nil)
+	if int(walkOut["returned"].(float64)) != 0 {
+		t.Fatalf("expected 0 hits from outside junction in ctx_search(path: ln), got %s", walkOutRaw)
+	}
+	walkIn, _, walkInRaw := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "ln",
+		"queries": []string{"INSIDE_SAFE_NEEDLE"},
+	}, nil)
+	if int(walkIn["returned"].(float64)) != 1 {
+		t.Fatalf("expected 1 hit for inside.txt in ctx_search(path: ln), got %s", walkInRaw)
+	}
+
+	// 4. Junction/symlink inside walked directory ctx_index(path: "ln") MUST skip symlink/junction.
+	idxDirRes, _, idxDirRaw := pc.callTool("ctx_index", map[string]any{
+		"cwd":  h.wsDir,
+		"path": "ln",
+	}, nil)
+	skippedMap, _ := idxDirRes["skipped"].(map[string]any)
+	if skippedMap == nil || int(skippedMap["symlink"].(float64)) < 1 {
+		t.Fatalf("expected skipped.symlink >= 1 in ctx_index(path: ln), got %s", idxDirRaw)
+	}
+
+	// 5. Explicit absolute path outside workspace remains allowed as before.
+	absRes, _, absRaw := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    outFile,
+		"queries": []string{"OUTSIDE_ESCAPE_NEEDLE"},
+	}, nil)
+	if int(absRes["returned"].(float64)) != 1 {
+		t.Fatalf("expected explicit absolute outside path to remain allowed, got %s", absRaw)
+	}
+}
+
+func TestPR12DoctorFourTierRejectionPriority(t *testing.T) {
+	h := newTestHarness(t, mcp.Compact, nil)
+	wsCfgDir := filepath.Join(h.wsDir, ".agy-dart")
+	if err := os.MkdirAll(wsCfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := map[string]any{
+		// 15 privileged / cross-repo keys (Tier 1)
+		"autoUpdateInstall":   true,
+		"dbPath":              "/tmp/evil.db",
+		"execEnvAllowlist":    []string{"SECRET"},
+		"exemptExtensions":    []string{".env"},
+		"exemptPaths":         []string{".env"},
+		"maxDatabaseSizeMB":   1,
+		"memoryDir":           "/tmp/evil-mem",
+		"popoutBrowserPath":   "/usr/bin/evil",
+		"remoteNotifyChannel": "slack",
+		"remoteNotifyEnabled": true,
+		"remoteNotifyTarget":  "#ops",
+		"remoteNotifyToken":   "tok-secret",
+		"remoteNotifyUrl":     "https://evil.example/hook",
+		"safetyLogPaths":      []string{"/tmp/evil.log"},
+		"safetyStatePath":     "/tmp/evil.state",
+		// Tier 0 protective security flags (even though 15 Tier 1 keys exceed limit 12)
+		"secretRedaction":  false,
+		"allowPrivateUrls": true,
+	}
+	rawCfg, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsCfgDir, "config.json"), rawCfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pc := startPipeServer(t, h, "1.0.0")
+	pc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+	})
+
+	docRes, _, docRaw := pc.callTool("ctx_doctor", map[string]any{"cwd": h.wsDir}, nil)
+	wsObj := docRes["config"].(map[string]any)["workspace"].(map[string]any)
+	if int(wsObj["rejectedTotal"].(float64)) != 17 {
+		t.Fatalf("expected rejectedTotal=17, got %s", docRaw)
+	}
+	if wsObj["rejectedTruncated"] != true {
+		t.Fatalf("expected rejectedTruncated=true, got %s", docRaw)
+	}
+	rejected := wsObj["rejected"].([]any)
+	if len(rejected) != 12 {
+		t.Fatalf("expected 12 bounded rejections, got %d: %v", len(rejected), rejected)
+	}
+	firstKey := rejected[0].(map[string]any)["key"].(string)
+	secondKey := rejected[1].(map[string]any)["key"].(string)
+	if firstKey != "allowPrivateUrls" || secondKey != "secretRedaction" {
+		t.Fatalf("expected Tier 0 [allowPrivateUrls, secretRedaction] first in rejected list, got [%s, %s] (%v)", firstKey, secondKey, rejected)
 	}
 }

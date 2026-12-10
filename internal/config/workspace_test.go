@@ -93,7 +93,17 @@ func TestWorkspaceTightenOnlyConfigLayer(t *testing.T) {
 
 	// Disallowed loosenings / zero-disables / privileged keys MUST be rejected:
 	if snap.MaxDatabaseSizeMB != 200 {
-		t.Fatalf("expected maxDatabaseSizeMB=200 preserved (0 rejected), got %d", snap.MaxDatabaseSizeMB)
+		t.Fatalf("expected maxDatabaseSizeMB=200 preserved (workspace override rejected), got %d", snap.MaxDatabaseSizeMB)
+	}
+	foundMaxDBReject := false
+	for _, rej := range snap.WorkspaceRejections {
+		if rej.Key == "maxDatabaseSizeMB" && rej.Reason == "privileged or non-tightenable key is not allowed in workspace config" {
+			foundMaxDBReject = true
+			break
+		}
+	}
+	if !foundMaxDBReject {
+		t.Fatalf("expected maxDatabaseSizeMB rejected as privileged/non-tightenable, got %+v", snap.WorkspaceRejections)
 	}
 	if snap.ExecTimeoutMs != 120000 {
 		t.Fatalf("expected execTimeoutMs=120000 preserved (250000 raise rejected), got %d", snap.ExecTimeoutMs)
@@ -147,8 +157,21 @@ func TestWorkspaceTightenOnlyConfigLayer(t *testing.T) {
 	}
 	prov := NewProvider(env2)
 	s2 := prov.CurrentForWorkspace(ws2)
-	if !s2.SecretRedaction || s2.AllowPrivateURLs || s2.MaxDatabaseSizeMB != 100 {
+	if !s2.SecretRedaction || s2.AllowPrivateURLs {
 		t.Fatalf("expected fallback .agents/agy-dart.json tightening, got %+v", s2)
+	}
+	if s2.MaxDatabaseSizeMB != 500 || s2.SourceOf("maxDatabaseSizeMB") != SourceDefault {
+		t.Fatalf("expected maxDatabaseSizeMB=100 in workspace config rejected (default 500 preserved), got %d (%v)", s2.MaxDatabaseSizeMB, s2.SourceOf("maxDatabaseSizeMB"))
+	}
+	foundWS2MaxDBReject := false
+	for _, rej := range s2.WorkspaceRejections {
+		if rej.Key == "maxDatabaseSizeMB" && rej.Reason == "privileged or non-tightenable key is not allowed in workspace config" {
+			foundWS2MaxDBReject = true
+			break
+		}
+	}
+	if !foundWS2MaxDBReject {
+		t.Fatalf("expected maxDatabaseSizeMB rejected in fallback workspace config, got %+v", s2.WorkspaceRejections)
 	}
 
 	// Test malformed workspace JSON fails open.

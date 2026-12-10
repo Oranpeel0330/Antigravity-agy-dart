@@ -139,7 +139,7 @@ func newFastRuntime(toolEnv config.Env) *fastRuntime {
 		dbMu sync.Mutex
 		db   *store.DB
 	)
-	storeFn := func() (*store.DB, error) {
+	storeOpenFn := func(pres store.Presence) (*store.DB, error) {
 		dbMu.Lock()
 		defer dbMu.Unlock()
 		if db != nil {
@@ -153,13 +153,19 @@ func newFastRuntime(toolEnv config.Env) *fastRuntime {
 		if err != nil {
 			return nil, err
 		}
-		opened, err := store.Open(absDB, store.CreateIfMissing, store.ServerProfile)
+		opened, err := store.Open(absDB, pres, store.ServerProfile)
 		if err != nil {
 			return nil, err
 		}
 		db = opened
 		return db, nil
 	}
+	storeFn := func() (*store.DB, error) {
+		return storeOpenFn(store.CreateIfMissing)
+	}
+	ws.SetExistingStore(func() (*store.DB, error) {
+		return storeOpenFn(store.MustExist)
+	})
 	closeFn := func() {
 		dbMu.Lock()
 		opened := db

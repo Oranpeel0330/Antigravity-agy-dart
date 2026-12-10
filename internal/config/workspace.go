@@ -24,7 +24,6 @@ var tightenNumericCaps = map[string]bool{
 	"maxLineRange":              true,
 	"maxOutputBytes":            true,
 	"execTimeoutMs":             true,
-	"maxDatabaseSizeMB":         true,
 	"postCompactAnchorMaxBytes": true,
 	"memoryMaxIndexLines":       true,
 	"memoryMaxTopicBytes":       true,

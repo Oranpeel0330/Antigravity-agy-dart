@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
@@ -120,7 +121,11 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 	if convID == "" {
 		convID = "default"
 	}
-	isCompactCmd := transcript.IsSlashCompactText(c.Turn.LastUserInput)
+	isKeepaliveTurn := false
+	if c.ID.Role == identity.Primary && convID != "default" {
+		isKeepaliveTurn = transcript.DetectKeepaliveTurn(tail.Steps, c.Turn.LastUserInput)
+	}
+	isCompactCmd := !isKeepaliveTurn && transcript.IsSlashCompactText(c.Turn.LastUserInput)
 	ctxTokens := c.Turn.ContextTokens
 	if !c.Turn.HasContextTokens && hasTail && tail.Usage.ContextTokens > 0 {
 		ctxTokens = int64(tail.Usage.ContextTokens)
@@ -131,9 +136,27 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 	}
 
 	_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
-		_, _ = store.BumpTurnSeq(tx, convID)
-		if ctxTokens > 0 {
-			_ = store.SetCtxTokens(tx, convID, ctxTokens, nil)
+		if !isKeepaliveTurn {
+			_, _ = store.BumpTurnSeq(tx, convID)
+			if ctxTokens > 0 {
+				_ = store.SetCtxTokens(tx, convID, ctxTokens, nil)
+			}
+			if c.Cwd != "" && convID != "default" && !pathutil.InsideInstalledPlugin(c.Cwd) {
+				active := true
+				isSubagent := c.ID.Role != identity.Primary
+				rootID := c.ID.Root
+				if rootID == "" && !isSubagent {
+					rootID = c.ID.Direct
+				}
+				_ = store.SetMeta(tx.Q, store.KeySessionWorkspace(convID), store.SessionWorkspace{
+					Workspace:     string(c.Cwd),
+					Cwd:           string(c.Cwd),
+					Active:        &active,
+					UpdatedTs:     nowMs,
+					IsSubagent:    isSubagent,
+					RootSessionID: rootID,
+				})
+			}
 		}
 		if rt.Config.StallWatchdog && convID != "default" {
 			_ = store.UpdateLease(tx, convID, func(old lease.Lease) (lease.Lease, bool) {
@@ -147,11 +170,15 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 					stepPtr = &v
 				}
 				subphase := lease.DeriveLLMSubphase(int(ctxTokens), 0, isCompactCmd, modelName)
+				if isKeepaliveTurn {
+					subphase = "ttl_keepalive"
+				}
 				return lease.Transition(old, lease.PreInvocation{
 					InvocationNum: invPtr,
 					InitialSteps:  stepPtr,
 					UserInput:     c.Turn.LastUserInput,
 					IsCompactCmd:  isCompactCmd,
+					Synthetic:     isKeepaliveTurn,
 					Subphase:      subphase,
 					Model:         modelName,
 					ContextTokens: int(ctxTokens),
