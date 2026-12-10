@@ -150,13 +150,13 @@ func stripANSIWithMap(s string) (plain string, plainToRaw []int) {
 		switch s[i+1] {
 		case '[':
 			j := i + 2
-			for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';' || s[j] == '?') {
+			for j < len(s) && s[j] >= 0x30 && s[j] <= 0x3F {
 				j++
 			}
-			for j < len(s) && s[j] >= ' ' && s[j] <= '/' {
+			for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2F {
 				j++
 			}
-			if j < len(s) && s[j] >= '@' && s[j] <= '~' {
+			if j < len(s) && s[j] >= 0x40 && s[j] <= 0x7E {
 				i = j + 1
 				continue
 			}
@@ -179,6 +179,17 @@ func stripANSIWithMap(s string) (plain string, plainToRaw []int) {
 			if oscEnd >= 0 {
 				i = oscEnd
 				continue
+			}
+		default:
+			if s[i+1] >= 0x20 && s[i+1] <= 0x2F {
+				j := i + 1
+				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2F {
+					j++
+				}
+				if j < len(s) && s[j] >= 0x30 && s[j] <= 0x7E {
+					i = j + 1
+					continue
+				}
 			}
 		}
 		i += 2
