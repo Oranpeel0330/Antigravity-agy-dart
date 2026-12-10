@@ -80,8 +80,56 @@ async function main() {
     },
   });
 
+  await build({
+    root: webRoot,
+    configFile: false,
+    logLevel: 'silent',
+    build: {
+      outDir: uiOutDir,
+      emptyOutDir: false,
+      sourcemap: false,
+      minify: 'esbuild',
+      target: 'es2020',
+      lib: {
+        entry: path.join(webRoot, 'src', 'dashboard', 'theme-init.ts'),
+        name: 'agyThemeInit',
+        formats: ['iife'],
+        fileName: () => 'theme-init.js',
+      },
+      rollupOptions: {
+        output: {
+          entryFileNames: 'theme-init.js',
+        },
+      },
+    },
+  });
+
+  await build({
+    root: webRoot,
+    configFile: false,
+    logLevel: 'silent',
+    build: {
+      outDir: uiOutDir,
+      emptyOutDir: false,
+      sourcemap: false,
+      minify: 'esbuild',
+      target: 'es2020',
+      lib: {
+        entry: path.join(webRoot, 'src', 'dashboard', 'popout-worker.ts'),
+        name: 'agyPopoutWorker',
+        formats: ['iife'],
+        fileName: () => 'popout-worker.js',
+      },
+      rollupOptions: {
+        output: {
+          entryFileNames: 'popout-worker.js',
+        },
+      },
+    },
+  });
+
   // Normalize LF endings deterministically on all generated assets.
-  for (const name of ['app.js', 'styles.css']) {
+  for (const name of ['app.js', 'styles.css', 'theme-init.js', 'popout-worker.js']) {
     const filePath = path.join(uiOutDir, name);
     const content = await fs.readFile(filePath, 'utf8');
     await fs.writeFile(filePath, toLF(content), 'utf8');

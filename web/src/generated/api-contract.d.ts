@@ -232,6 +232,18 @@ export interface HostSendMessageRequest {
   projectId?: string;
 }
 
+export interface IslandAsset {
+  version?: string;
+  tag?: string;
+  platform?: string;
+  assetName: string;
+  assetUrl: string;
+  assetSha256: string;
+  signatureAlg: string;
+  signatureKeyId: string;
+  signature: string;
+}
+
 export interface IslandKeepaliveDTO {
   enabled: boolean;
   usedCount: number;
@@ -592,6 +604,7 @@ export interface UpdateRelease {
   signature?: string;
   releaseUrl?: string;
   singleBinary?: boolean;
+  islandWinX64?: IslandAsset | null;
 }
 
 export interface UpdateRequest {
