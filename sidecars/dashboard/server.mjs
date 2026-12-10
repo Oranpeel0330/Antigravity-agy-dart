@@ -2465,6 +2465,57 @@ function getRenderedHtml(csrfToken = SIDECAR_CSRF_TOKEN, { popout = false } = {}
       htmlAttrs.push(`data-saved-theme-mode="${appearance.themeMode}"`);
       htmlAttrs.push(`data-saved-palette="${appearance.palette}"`);
     }
+    if (store && typeof store.getGlobalTtlKeepaliveMaxCount === "function") {
+      const ssrGlobalMax = Math.min(20, Math.max(0, Math.floor(Number(store.getGlobalTtlKeepaliveMaxCount()) || 0)));
+      const ssrFallbackRaw =
+        typeof store.getFallbackNonZeroKeepaliveMaxCount === "function"
+          ? Number(store.getFallbackNonZeroKeepaliveMaxCount())
+          : NaN;
+      const ssrFallbackMax =
+        Number.isFinite(ssrFallbackRaw) && ssrFallbackRaw >= 1
+          ? Math.min(20, Math.max(1, Math.floor(ssrFallbackRaw)))
+          : ssrGlobalMax >= 1
+            ? ssrGlobalMax
+            : 1;
+      const ssrIntervalRaw =
+        typeof store.getGlobalTtlKeepaliveIntervalSec === "function"
+          ? Number(store.getGlobalTtlKeepaliveIntervalSec())
+          : 0;
+      const ssrGlobalInterval =
+        Number.isFinite(ssrIntervalRaw) && ssrIntervalRaw > 0
+          ? Math.min(3600, Math.max(60, Math.floor(ssrIntervalRaw)))
+          : 0;
+      const ssrMinPctRaw =
+        typeof store.getGlobalTtlKeepaliveMinContextPct === "function"
+          ? Number(store.getGlobalTtlKeepaliveMinContextPct())
+          : 15;
+      const ssrMinCtxPct = Number.isFinite(ssrMinPctRaw)
+        ? Math.min(100, Math.max(0, Math.floor(ssrMinPctRaw)))
+        : 15;
+      const isGlobalOn = ssrGlobalMax >= 1;
+      if (isGlobalOn) {
+        html = html.replace(
+          'id="kv-global-keepalive-group" class="keepalive-group keepalive-global-group"',
+          'id="kv-global-keepalive-group" class="keepalive-group keepalive-global-group is-on"'
+        );
+      }
+      html = html.replace(
+        'id="kv-global-keepalive-btn" onclick="toggleGlobalTtlKeepalive()" class="toggle-chip" data-hydrated="0" data-max="0" data-fallback="1" data-interval="0" data-min-pct="15"',
+        `id="kv-global-keepalive-btn" onclick="toggleGlobalTtlKeepalive()" class="${isGlobalOn ? "toggle-chip is-on" : "toggle-chip"}" data-hydrated="1" data-max="${ssrGlobalMax}" data-fallback="${ssrFallbackMax}" data-interval="${ssrGlobalInterval}" data-min-pct="${ssrMinCtxPct}"`
+      );
+      html = html.replace(
+        '>Global Warm: --</button>',
+        `>${isGlobalOn ? "Global Warm: ×" : "Global Warm: OFF"}</button>`
+      );
+      html = html.replace(
+        'id="kv-global-keepalive-max" type="number" min="0" max="20" step="1" value=""',
+        `id="kv-global-keepalive-max" type="number" min="0" max="20" step="1" value="${ssrGlobalMax}"`
+      );
+      html = html.replace(
+        'id="ka-min-ctx-pct-input" type="number" min="0" max="100" step="1" value="15"',
+        `id="ka-min-ctx-pct-input" type="number" min="0" max="100" step="1" value="${ssrMinCtxPct}"`
+      );
+    }
   } catch {}
   if (htmlAttrs.length > 0) {
     html = html.replace('<html lang="en">', `<html lang="en" ${htmlAttrs.join(" ")}>`);

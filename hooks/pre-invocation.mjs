@@ -824,7 +824,7 @@ async function main() {
     const isSubagentConv = Boolean(directConvId && directConvId !== "default" && directConvId !== sessionId);
 
     // The custom Stop belongs to the previous block only until another invocation starts.
-    if (dbExists && directConvId && directConvId !== "default") {
+    if (store && dbExists && directConvId && directConvId !== "default") {
       const blockedTurnKey = `idle_wakeup_guard:${directConvId}:blocked_turn`;
       if (store.getMeta(blockedTurnKey) === "1") store.deleteMeta(blockedTurnKey);
     }

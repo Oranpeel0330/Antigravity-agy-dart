@@ -23,6 +23,7 @@ import {
 import { isSubagentPayload as isSessionStartSubagentPayload } from "../hooks/session-start.mjs";
 import { DatabaseSync } from "node:sqlite";
 import {
+  buildSidecarRootPageResponse,
   closeRuntimeStore,
   createStandaloneServer,
   registerSidecarRoutes,
@@ -6626,5 +6627,423 @@ test("v1.5.4-ka-15: Hardened multi-tool causal cacheOriginTs, clock skew bounds,
     else process.env.AGY_DART_DISABLE_STALL_WATCHDOG = prevDisWdEnv;
     resetConfigCache();
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("v1.21.16-ka-16: Global Warm SSR hydration, pre-hydration click gate, dirty/blur/wheel input guard, same-value short-circuit, unboundKeepaliveState isolation & stale kvP poll immunity", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-ka16-global-guard-"));
+  const dbPath = path.join(tmpDir, "context.db");
+  const cfgPath = path.join(tmpDir, "config.json");
+  fs.writeFileSync(cfgPath, JSON.stringify({ ttlKeepalive: false, ttlKeepaliveMaxCount: 1 }, null, 2));
+
+  const prevDbEnv = process.env.AGY_DART_DB_PATH;
+  const prevCfgEnv = process.env.AGY_DART_CONFIG_PATH;
+  const prevKaEnv = process.env.AGY_DART_TTL_KEEPALIVE;
+  const prevKaMaxEnv = process.env.AGY_DART_TTL_KEEPALIVE_MAX_COUNT;
+  const prevKaIvEnv = process.env.AGY_DART_TTL_KEEPALIVE_INTERVAL_SEC;
+  const prevKaPctEnv = process.env.AGY_DART_TTL_KEEPALIVE_MIN_CONTEXT_PCT;
+
+  process.env.AGY_DART_DB_PATH = dbPath;
+  process.env.AGY_DART_CONFIG_PATH = cfgPath;
+  delete process.env.AGY_DART_TTL_KEEPALIVE;
+  delete process.env.AGY_DART_TTL_KEEPALIVE_MAX_COUNT;
+  delete process.env.AGY_DART_TTL_KEEPALIVE_INTERVAL_SEC;
+  delete process.env.AGY_DART_TTL_KEEPALIVE_MIN_CONTEXT_PCT;
+  closeRuntimeStore();
+  resetConfigCache();
+
+  let srv = null;
+  t.after(async () => {
+    if (srv) {
+      srv.closeAllConnections?.();
+      await new Promise((resolve) => srv.close(resolve));
+      srv = null;
+    }
+    closeRuntimeStore();
+    if (prevDbEnv === undefined) delete process.env.AGY_DART_DB_PATH;
+    else process.env.AGY_DART_DB_PATH = prevDbEnv;
+    if (prevCfgEnv === undefined) delete process.env.AGY_DART_CONFIG_PATH;
+    else process.env.AGY_DART_CONFIG_PATH = prevCfgEnv;
+    if (prevKaEnv === undefined) delete process.env.AGY_DART_TTL_KEEPALIVE;
+    else process.env.AGY_DART_TTL_KEEPALIVE = prevKaEnv;
+    if (prevKaMaxEnv === undefined) delete process.env.AGY_DART_TTL_KEEPALIVE_MAX_COUNT;
+    else process.env.AGY_DART_TTL_KEEPALIVE_MAX_COUNT = prevKaMaxEnv;
+    if (prevKaIvEnv === undefined) delete process.env.AGY_DART_TTL_KEEPALIVE_INTERVAL_SEC;
+    else process.env.AGY_DART_TTL_KEEPALIVE_INTERVAL_SEC = prevKaIvEnv;
+    if (prevKaPctEnv === undefined) delete process.env.AGY_DART_TTL_KEEPALIVE_MIN_CONTEXT_PCT;
+    else process.env.AGY_DART_TTL_KEEPALIVE_MIN_CONTEXT_PCT = prevKaPctEnv;
+    resetConfigCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
+
+  // Seed SQLite with Global Warm ON (3x, 240s, 20% min context)
+  const seedStore = new ContextModeStore({ dbPath });
+  seedStore.setGlobalTtlKeepaliveMaxCount(3);
+  seedStore.setGlobalTtlKeepaliveIntervalSec(240);
+  seedStore.setGlobalTtlKeepaliveMinContextPct(20);
+  seedStore.close();
+
+  const token = "ka16-guard-csrf-token";
+  srv = createStandaloneServer({ csrfToken: token, autoRefreshWatchdog: false });
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const port = srv.address().port;
+  const headers = {
+    "Content-Type": "application/json",
+    "x-agy-dart-token": token,
+    origin: `http://127.0.0.1:${port}`,
+    "sec-fetch-site": "same-origin"
+  };
+
+  const httpRawGet = (urlPath) =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        { host: "127.0.0.1", port, path: urlPath, method: "GET", headers: { "sec-fetch-site": "same-origin" } },
+        (res) => {
+          let body = "";
+          res.setEncoding("utf8");
+          res.on("data", (c) => { body += c; });
+          res.on("end", () => resolve({ status: res.statusCode, body }));
+        }
+      );
+      req.on("error", reject);
+      req.end();
+    });
+
+  // A. SSR HTML injection (standalone GET /, GET /?popout=1, and Sidecar buildSidecarRootPageResponse)
+  const mainPage = await httpRawGet("/");
+  assert.equal(mainPage.status, 200);
+  assert.match(mainPage.body, /id="kv-global-keepalive-group" class="keepalive-group keepalive-global-group is-on"/);
+  assert.match(
+    mainPage.body,
+    /id="kv-global-keepalive-btn"[^>]*class="toggle-chip is-on" data-hydrated="1" data-max="3" data-fallback="3" data-interval="240" data-min-pct="20"[^>]*>Global Warm: ×<\/button>/
+  );
+  assert.match(mainPage.body, /id="kv-global-keepalive-max" type="number" min="0" max="20" step="1" value="3"/);
+  assert.match(mainPage.body, /id="ka-min-ctx-pct-input" type="number" min="0" max="100" step="1" value="20"/);
+
+  const popoutPage = await httpRawGet("/?popout=1");
+  assert.equal(popoutPage.status, 200);
+  assert.ok(popoutPage.body.includes('<html lang="en" data-popout="1">'), "Popout SSR HTML must keep exact data-popout tag");
+  assert.match(popoutPage.body, /data-hydrated="1" data-max="3" data-fallback="3" data-interval="240" data-min-pct="20"/);
+
+  const sidecarHtml = buildSidecarRootPageResponse(null, token);
+  assert.match(sidecarHtml, /data-hydrated="1" data-max="3" data-fallback="3" data-interval="240" data-min-pct="20"/);
+  assert.match(sidecarHtml, /id="kv-global-keepalive-max" type="number" min="0" max="20" step="1" value="3"/);
+
+  // Static index.html input wheel/dirty/blur guards
+  const htmlSrc = readDashboardHtml();
+  const scriptMatch = htmlSrc.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch && scriptMatch[1]);
+  assert.match(htmlSrc, /id="kv-global-keepalive-max"[^>]*oninput="markGlobalKeepaliveMaxDirty\(\)"/);
+  assert.match(htmlSrc, /id="kv-global-keepalive-max"[^>]*onblur="syncGlobalKeepaliveMaxOnBlur\(\)"/);
+  assert.match(htmlSrc, /id="kv-global-keepalive-max"[^>]*onwheel="if\(document\.activeElement===this\)\{this\.blur\(\);\}"/);
+  assert.match(htmlSrc, /id="kv-keepalive-max"[^>]*onwheel="if\(document\.activeElement===this\)\{this\.blur\(\);\}"/);
+  assert.match(htmlSrc, /id="ka-min-ctx-pct-input"[^>]*onwheel="if\(document\.activeElement===this\)\{this\.blur\(\);\}"/);
+
+  const createVmHarness = ({ ssrHydrated = false, sidecar = false, initialConvId = "", fetchHook = null } = {}) => {
+    const elements = new Map();
+    const makeEl = (id) => {
+      const el = {
+        id,
+        textContent: "",
+        innerText: "",
+        innerHTML: "",
+        title: "",
+        value: id === "kv-global-keepalive-max" ? (ssrHydrated ? "3" : "") : "1",
+        disabled: false,
+        className: "",
+        style: {},
+        blurredCount: 0,
+        dataset:
+          id === "kv-global-keepalive-btn"
+            ? ssrHydrated
+              ? { hydrated: "1", max: "3", fallback: "3", interval: "240", minPct: "20" }
+              : { hydrated: "0", max: "0", fallback: "1", interval: "0", minPct: "15" }
+            : id === "kv-keepalive-btn"
+              ? { enabled: "0", used: "0", max: "1", interval: "0", custom: "0", subagent: "0", cold: "0" }
+              : {},
+        options: [],
+        classList: { add() {}, remove() {}, contains() { return false; }, toggle() { return false; } },
+        addEventListener() {},
+        removeEventListener() {},
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        getAttribute() { return ""; },
+        setAttribute() {},
+        focus() { vmDoc.activeElement = el; },
+        blur() {
+          el.blurredCount += 1;
+          if (vmDoc.activeElement === el) vmDoc.activeElement = null;
+        }
+      };
+      return el;
+    };
+    const getEl = (id) => {
+      if (!elements.has(id)) elements.set(id, makeEl(id));
+      return elements.get(id);
+    };
+    let sidecarConvId = initialConvId;
+    const pendingFetches = new Set();
+    const realFetch = (url, opts = {}) => {
+      const p = (async () => {
+        const body = opts.body ? JSON.parse(opts.body) : null;
+        if (fetchHook) {
+          const hooked = await fetchHook(url, body, opts);
+          if (hooked !== undefined) return hooked;
+        }
+        const res = await httpJsonRequest(port, url, {
+          method: opts.method || (body ? "POST" : "GET"),
+          headers,
+          body
+        });
+        return {
+          ok: res.status >= 200 && res.status < 300,
+          status: res.status,
+          json: async () => res.json || {}
+        };
+      })();
+      let tracked;
+      tracked = Promise.resolve(p).catch(() => {}).finally(() => pendingFetches.delete(tracked));
+      pendingFetches.add(tracked);
+      return p;
+    };
+    const drainFetches = async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      while (pendingFetches.size > 0) {
+        await Promise.all([...pendingFetches]);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    };
+    const vmDoc = {
+      hidden: false,
+      activeElement: null,
+      documentElement: { lang: "zh-CN" },
+      getElementById: getEl,
+      querySelector: () => ({ getAttribute: () => token }),
+      querySelectorAll() { return []; },
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    const vmWin = {
+      ...(sidecar
+        ? {
+            sidecar: {
+              get conversationId() { return sidecarConvId; },
+              set conversationId(v) { sidecarConvId = v; },
+              fetch: realFetch,
+              ui: { toggleConversation() {} }
+            }
+          }
+        : {}),
+      location: { search: sidecar ? "" : `?conversationId=${initialConvId || "conv-ka16"}`, href: `http://127.0.0.1:${port}/` },
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    const vmCtx = vm.createContext({
+      window: vmWin,
+      document: vmDoc,
+      localStorage: { getItem: () => "zh", setItem() {} },
+      navigator: { language: "zh-CN", clipboard: { writeText: async () => {} } },
+      fetch: realFetch,
+      Headers,
+      URLSearchParams,
+      setInterval: () => 1,
+      clearInterval() {},
+      setTimeout: () => 1,
+      clearTimeout() {},
+      queueMicrotask,
+      Date,
+      Math,
+      JSON,
+      Number,
+      String,
+      Boolean,
+      Array,
+      Object,
+      Set,
+      Map,
+      Promise,
+      Error,
+      RegExp,
+      parseInt,
+      parseFloat,
+      isFinite,
+      encodeURIComponent,
+      decodeURIComponent,
+      console: { error() {}, log() {}, warn() {} }
+    });
+    vm.runInContext(scriptMatch[1], vmCtx);
+    return { vmCtx, vmDoc, vmWin, getEl, drainFetches };
+  };
+
+  // B. SSR-bootstrapped VM shows authoritative Global Warm immediately before any API fetch resolves
+  {
+    let releaseSsrFetch;
+    const ssrGate = new Promise((r) => { releaseSsrFetch = r; });
+    const { getEl, drainFetches } = createVmHarness({
+      ssrHydrated: true,
+      fetchHook: async () => {
+        await ssrGate;
+        return undefined;
+      }
+    });
+    assert.equal(getEl("kv-global-keepalive-btn").disabled, false);
+    assert.equal(getEl("kv-global-keepalive-btn").innerText, "全局加热：×");
+    assert.equal(getEl("kv-global-keepalive-max").value, "3");
+    assert.equal(getEl("kv-global-keepalive-interval").value, "240");
+    releaseSsrFetch();
+    await drainFetches();
+  }
+
+  // C. Non-SSR VM before first server payload shows neutral '--', disables controls, and blocks all writes
+  {
+    let releaseHydrate;
+    const hydrateGate = new Promise((r) => { releaseHydrate = r; });
+    const preHydrateActions = [];
+    const { vmCtx, vmDoc, getEl, drainFetches } = createVmHarness({
+      ssrHydrated: false,
+      fetchHook: async (url, body) => {
+        if (url === "/api/watchdog/action") {
+          preHydrateActions.push(body);
+        } else {
+          await hydrateGate;
+        }
+        return undefined;
+      }
+    });
+    assert.equal(getEl("kv-global-keepalive-btn").disabled, true);
+    assert.equal(getEl("kv-global-keepalive-btn").innerText, "全局加热：--");
+    assert.equal(getEl("kv-global-keepalive-max").disabled, true);
+    assert.equal(getEl("kv-global-keepalive-max").value, "");
+    assert.equal(getEl("kv-global-keepalive-interval").disabled, true);
+
+    await vmCtx.toggleGlobalTtlKeepalive();
+    await vmCtx.changeGlobalTtlKeepaliveMax("0");
+    await vmCtx.changeGlobalTtlKeepaliveInterval("540");
+    await vmCtx.changeGlobalTtlKeepaliveCustomMin("7");
+    assert.equal(preHydrateActions.length, 0, "Pre-hydration clicks/edits must never issue setGlobalTtlKeepalive writes");
+
+    const checkStore = new ContextModeStore({ dbPath });
+    assert.equal(checkStore.getGlobalTtlKeepaliveMaxCount(), 3, "SQLite global max must remain untouched at 3");
+    checkStore.close();
+
+    // Release hydration and verify controls unlock with server truth
+    releaseHydrate();
+    await drainFetches();
+    assert.equal(getEl("kv-global-keepalive-btn").disabled, false);
+    assert.equal(getEl("kv-global-keepalive-btn").innerText, "全局加热：×");
+    assert.equal(getEl("kv-global-keepalive-max").disabled, false);
+    assert.equal(getEl("kv-global-keepalive-max").value, "3");
+
+    // D. Focused-but-clean sync, dirty edit protection, blur resync, wheel blur, same-value short-circuit & null/"" immunity
+    const maxEl = getEl("kv-global-keepalive-max");
+    maxEl.focus();
+    vmCtx.syncGlobalKeepaliveFromPayload(4, 4, 20, 240, { fromServer: true });
+    assert.equal(maxEl.value, "4", "Focused-without-edit input must still sync server updates");
+
+    vmCtx.markGlobalKeepaliveMaxDirty();
+    maxEl.value = "9";
+    vmCtx.syncGlobalKeepaliveFromPayload(4, 4, 20, 240, { fromServer: true });
+    assert.equal(maxEl.value, "9", "Actively edited dirty input must not be overwritten mid-typing");
+
+    vmCtx.syncGlobalKeepaliveMaxOnBlur();
+    assert.equal(maxEl.value, "4", "Blurring without commit must snap input back to cached global max");
+
+    // Wheel handler blurs focused number input so scrolling never decrements 1 -> 0
+    maxEl.focus();
+    assert.equal(vmDoc.activeElement, maxEl);
+    vm.runInContext(
+      `(function(){ if(document.activeElement===this){this.blur();} }).call(document.getElementById('kv-global-keepalive-max'))`,
+      vmCtx
+    );
+    assert.equal(vmDoc.activeElement, null, "onwheel on focused global max input must blur it");
+    assert.ok(maxEl.blurredCount >= 1);
+
+    // Same-value short-circuit skips redundant POST
+    preHydrateActions.length = 0;
+    await vmCtx.changeGlobalTtlKeepaliveMax("4");
+    await vmCtx.changeGlobalTtlKeepaliveMax("04");
+    assert.equal(preHydrateActions.length, 0, "Same-value changeGlobalTtlKeepaliveMax must short-circuit without POST");
+
+    // null / "" must never coerce to 0 in syncGlobalKeepaliveFromPayload
+    vmCtx.syncGlobalKeepaliveFromPayload(null, null, null, null, { fromServer: true });
+    vmCtx.syncGlobalKeepaliveFromPayload("", "", "", "", { fromServer: true });
+    assert.equal(getEl("kv-global-keepalive-btn").innerText, "全局加热：×");
+    assert.equal(maxEl.value, "4", "null/empty payload fields must never coerce globalMaxCount to 0");
+  }
+
+  // E. Unbound sidecar tab with custom per-window override must NEVER clobber global UI back to 0
+  {
+    const { vmCtx, getEl, drainFetches } = createVmHarness({ ssrHydrated: false, sidecar: true, initialConvId: "" });
+    await drainFetches();
+    assert.equal(getEl("kv-global-keepalive-max").value, "3");
+
+    // Turn global OFF (0), set custom override on unbound tab, then turn global back ON (2)
+    await vmCtx.changeGlobalTtlKeepaliveMax("0");
+    assert.equal(getEl("kv-global-keepalive-max").value, "0");
+    await vmCtx.toggleTtlKeepalive();
+    await vmCtx.changeGlobalTtlKeepaliveMax("2");
+    assert.equal(getEl("kv-global-keepalive-max").value, "2");
+
+    // Feed a foreign-conversation cache-diag/watchdog payload so unbound fallback renders unboundKeepaliveState
+    vmCtx.renderKvCacheCard({
+      ok: true,
+      globalTtlKeepaliveMaxCount: 2,
+      fallbackTtlKeepaliveMaxCount: 2,
+      globalTtlKeepaliveIntervalSec: 240,
+      globalTtlKeepaliveMinContextPct: 20,
+      ttlKeepalive: { conversationId: "foreign-conv", enabled: true, maxCount: 2, globalMaxCount: 2 }
+    });
+    assert.equal(getEl("kv-global-keepalive-btn").innerText, "全局加热：×");
+    assert.equal(getEl("kv-global-keepalive-max").value, "2", "Unbound custom override fallback must not revert global UI to 0");
+  }
+
+  // F. Stale /api/cache-diag poll returning 0 after setGlobalTtlKeepalive(1) must not flash UI back to 0
+  {
+    const stZero = new ContextModeStore({ dbPath });
+    stZero.setGlobalTtlKeepaliveMaxCount(0);
+    stZero.close();
+
+    let holdStaleKvOnce = false;
+    let releaseStaleKv = null;
+    const { vmCtx, getEl, drainFetches } = createVmHarness({
+      ssrHydrated: false,
+      sidecar: false,
+      initialConvId: "conv-ka16-race",
+      fetchHook: async (url, body) => {
+        if (url === "/api/cache-diag" && holdStaleKvOnce) {
+          holdStaleKvOnce = false;
+          // Fetch pre-write snapshot (globalMaxCount = 0) NOW, then hold its delivery until after write completes
+          const preRes = await httpJsonRequest(port, url, { method: "POST", headers, body });
+          await new Promise((r) => { releaseStaleKv = r; });
+          return {
+            ok: preRes.status >= 200 && preRes.status < 300,
+            status: preRes.status,
+            json: async () => preRes.json || {}
+          };
+        }
+        return undefined;
+      }
+    });
+    await drainFetches();
+    assert.equal(getEl("kv-global-keepalive-max").value, "0");
+
+    // Start background poll that captures global=0 on server, then commit global=1 while kvP is still in flight
+    holdStaleKvOnce = true;
+    const pStalePoll = vmCtx.refreshData(false);
+    await flushMicrotasks();
+    await vmCtx.changeGlobalTtlKeepaliveMax("1");
+    assert.equal(getEl("kv-global-keepalive-btn").innerText, "全局加热：×");
+    assert.equal(getEl("kv-global-keepalive-max").value, "1");
+
+    // Release stale kvP response (which carries globalTtlKeepaliveMaxCount: 0)
+    assert.ok(typeof releaseStaleKv === "function", "Stale /api/cache-diag hook should have captured gate");
+    releaseStaleKv();
+    await pStalePoll;
+    await drainFetches();
+
+    assert.equal(getEl("kv-global-keepalive-btn").innerText, "全局加热：×");
+    assert.equal(getEl("kv-global-keepalive-max").value, "1", "Stale /api/cache-diag poll must not overwrite newer global=1");
+    vmCtx.applyLanguageUi();
+    assert.equal(getEl("kv-global-keepalive-max").value, "1", "applyLanguageUi after stale kvP must keep global=1");
   }
 });

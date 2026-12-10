@@ -278,3 +278,22 @@ test("config supports file defaults, env overrides, disabling and cooldown bound
   assert.equal(get({ AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC: "3" }).idleWakeupSpinCooldownSec, 60);
   assert.equal(get({ AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC: "1900" }).idleWakeupSpinCooldownSec, 1800);
 });
+
+test("guardOnly mode with an existing context.db still blocks idle wake-up without null-store crash", t => {
+  const { store, hook, enqueue, conversationId } = mailboxFixture(t);
+  enqueue();
+  const guardOnlyEnv = {
+    AGY_DART_DISABLE_CACHE_WATCH: "1",
+    AGY_DART_DISABLE_STALL_WATCHDOG: "1",
+    AGY_DART_DISABLE_READ_DEDUP: "1",
+    AGY_DART_POST_COMPACT_AUTO_INJECT: "0",
+    AGY_DART_TTL_DESKTOP_NOTIFY: "0",
+    AGY_DART_TTL_KEEPALIVE: "0",
+    AGY_DART_IDLE_WAKEUP_GUARD: "block"
+  };
+  assert.deepEqual(
+    hook("pre-invocation", { invocationNum: 0, initialNumSteps: 2, lastUserInput: "render" }, guardOnlyEnv),
+    { terminationBehavior: "terminate" }
+  );
+  assert.equal(store.getIdleWakeupStats(conversationId).idleWakeupBlockedCount, 1);
+});
