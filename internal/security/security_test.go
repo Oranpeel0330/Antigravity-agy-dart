@@ -229,6 +229,14 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 		{"rev-list", "--stdin"},
 		{"rev-list", "--filter=blob:none", "HEAD"},
 		{"rev-list", "--unknown-flag", "HEAD"},
+		{"log", "-p", "--decorate-refs", "--", "--output=../victim.txt", "HEAD"},
+		{"show", "--decorate-refs", "--", "--output=PWN2"},
+		{"blame", "--since", "--", "--ignore-revs-file=/etc/passwd", "file"},
+		{"blame", "--encoding", "--", "-S", "rev", "file"},
+		{"status", "--column", "--", "-v"},
+		{"grep", "--config=core.pager=sh", "foo"},
+		{"grep", "-c=core.pager=sh", "foo"},
+		{"log", "-c", "MakeWidget"},
 	} {
 		if _, err := ValidateReadOnlyGitArgs(bad); err == nil {
 			t.Errorf("ValidateReadOnlyGitArgs(%v) unexpectedly succeeded", bad)
@@ -236,6 +244,7 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 	}
 
 	for _, good := range [][]string{
+		{"grep", "-c", "MakeWidget"},
 		{"grep", "-c", "foo"},
 		{"grep", "-cn", "foo"},
 		{"grep", "-ci", "foo"},
@@ -257,6 +266,18 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 	toks, err := TokenizeGitArgs(`log -n 5 --format="%h %s"`)
 	if err != nil || len(toks) != 4 || toks[3] != "--format=%h %s" {
 		t.Fatalf("TokenizeGitArgs unexpected: %+v err=%v", toks, err)
+	}
+	winToks, err := TokenizeGitArgs(`log --oneline -- lib\widget.go`)
+	if err != nil || len(winToks) != 4 || winToks[3] != `lib\widget.go` {
+		t.Fatalf("TokenizeGitArgs Windows path unexpected: %+v err=%v", winToks, err)
+	}
+	quotedToks, err := TokenizeGitArgs(`grep "hello world" C:\repo\lib\widget.go`)
+	if err != nil || len(quotedToks) != 3 || quotedToks[1] != "hello world" || quotedToks[2] != `C:\repo\lib\widget.go` {
+		t.Fatalf("TokenizeGitArgs quoted pattern + Windows path unexpected: %+v err=%v", quotedToks, err)
+	}
+	escapedToks, err := TokenizeGitArgs(`grep "say \"hi\" \\x" 'a\b'`)
+	if err != nil || len(escapedToks) != 3 || escapedToks[1] != `say "hi" \x` || escapedToks[2] != `a\b` {
+		t.Fatalf("TokenizeGitArgs quote escaping unexpected: %+v err=%v", escapedToks, err)
 	}
 	if _, err := TokenizeGitArgs(`grep "unterminated`); err == nil {
 		t.Fatal("expected unterminated quote error")

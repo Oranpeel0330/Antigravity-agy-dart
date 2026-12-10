@@ -145,28 +145,24 @@ var (
 	}
 )
 
-// TokenizeGitArgs splits a shell-style argument string while honoring single/double quotes and backslash escapes.
+// TokenizeGitArgs splits a shell-style argument string while honoring single/double quotes.
+// Backslashes are kept literal outside quotes and inside single quotes (preserving Windows paths
+// such as lib\widget.go); inside double quotes, \" and \\ are unescaped.
 func TokenizeGitArgs(input string) ([]string, error) {
 	var tokens []string
 	var cur strings.Builder
 	hasCur := false
 	var quote byte
-	escape := false
 
 	for i := 0; i < len(input); i++ {
 		ch := input[i]
-		if escape {
-			cur.WriteByte(ch)
-			hasCur = true
-			escape = false
-			continue
-		}
-		if ch == '\\' && quote != '\'' {
-			escape = true
-			hasCur = true
-			continue
-		}
 		if quote != 0 {
+			if quote == '"' && ch == '\\' && i+1 < len(input) && (input[i+1] == '"' || input[i+1] == '\\') {
+				cur.WriteByte(input[i+1])
+				i++
+				hasCur = true
+				continue
+			}
 			if ch == quote {
 				quote = 0
 			} else {
@@ -189,10 +185,6 @@ func TokenizeGitArgs(input string) ([]string, error) {
 			continue
 		}
 		cur.WriteByte(ch)
-		hasCur = true
-	}
-	if escape {
-		cur.WriteByte('\\')
 		hasCur = true
 	}
 	if quote != 0 {
@@ -222,9 +214,6 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 
 	rest := append([]string(nil), tokens[1:]...)
 	for i, arg := range rest {
-		if arg == "--" {
-			break
-		}
 		if arg == "&&" || arg == "||" || arg == ";" || arg == "|" {
 			return nil, fmt.Errorf("shell operator %q is not allowed in read-only git query", arg)
 		}
@@ -256,9 +245,6 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 	switch subcmd {
 	case "status":
 		for _, arg := range rest {
-			if arg == "--" {
-				break
-			}
 			flagName := arg
 			if eq := strings.IndexByte(arg, '='); eq != -1 {
 				flagName = arg[:eq]
@@ -269,9 +255,6 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 		}
 	case "blame":
 		for _, arg := range rest {
-			if arg == "--" {
-				break
-			}
 			flagName := arg
 			if eq := strings.IndexByte(arg, '='); eq != -1 {
 				flagName = arg[:eq]
