@@ -146,6 +146,24 @@ func (s *Session) InitRoots() []string {
 	return append([]string(nil), s.initRoots...)
 }
 
+func (s *Session) handleRootsListChanged() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	ended := s.stdinEnded
+	if !ended {
+		s.supportsRoots = true
+		s.initRoots = nil
+	}
+	s.mu.Unlock()
+	if ended {
+		return
+	}
+	atomic.AddUint64(&s.rootsEpoch, 1)
+	s.cancelPendingRoots(errors.New("roots_changed"))
+}
+
 func (s *Session) RootsEpoch() uint64 {
 	if s == nil {
 		return 0
@@ -405,6 +423,19 @@ func tryDeliverPendingResponse(sess *Session, obj map[string]json.RawMessage) bo
 	return true
 }
 
+func extractMethod(obj map[string]json.RawMessage) (method string, hasID bool) {
+	idRaw, ok := obj["id"]
+	hasID = ok && len(bytes.TrimSpace(idRaw)) > 0
+	methodRaw, hasMethod := obj["method"]
+	if !hasMethod {
+		return "", hasID
+	}
+	if err := json.Unmarshal(methodRaw, &method); err != nil {
+		return "", hasID
+	}
+	return method, hasID
+}
+
 func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, useCL bool, send func(outboundMsg) bool, inFlight *sync.WaitGroup, sem chan struct{}) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -418,6 +449,17 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 			return
 		}
 		if tryDeliverPendingResponse(sess, obj) {
+			return
+		}
+		method, hasID := extractMethod(obj)
+		if !hasID && method == "notifications/roots/list_changed" {
+			sess.handleRootsListChanged()
+			return
+		}
+		if hasID && method == "initialize" {
+			if resp := s.handleMessage(ctx, sess, trimmed); resp != nil {
+				send(outboundMsg{payload: resp, useContentLength: useCL})
+			}
 			return
 		}
 
@@ -499,17 +541,7 @@ func (s *Server) handleMessage(ctx context.Context, sess *Session, raw []byte) f
 	hasID := len(bytes.TrimSpace(msg.ID)) > 0
 	if !hasID {
 		if msg.Method == "notifications/roots/list_changed" {
-			sess.mu.Lock()
-			ended := sess.stdinEnded
-			if !ended {
-				sess.supportsRoots = true
-			}
-			sess.mu.Unlock()
-			if ended {
-				return nil
-			}
-			atomic.AddUint64(&sess.rootsEpoch, 1)
-			sess.cancelPendingRoots(errors.New("roots_changed"))
+			sess.handleRootsListChanged()
 		}
 		return nil
 	}
@@ -580,7 +612,8 @@ func (s *Server) handleInitialize(sess *Session, id json.RawMessage, paramsRaw j
 	}
 	if params.RootURI != "" {
 		initRoots = append(initRoots, params.RootURI)
-	} else if params.RootPath != "" {
+	}
+	if params.RootPath != "" {
 		initRoots = append(initRoots, params.RootPath)
 	}
 

@@ -407,6 +407,22 @@ func TestResolverRelativeCwdResolvesAgainstActiveWorkspaceAndFailsFastInsidePlug
 		}
 	}
 
+	// 1b. Even when relative "src" does NOT exist inside plugin dir, Resolve must return clean inside-plugin guidance (not raw OS error).
+	pluginCwdNoSrc := filepath.Join(t.TempDir(), ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(pluginCwdNoSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envNoSrc := config.MapEnv{
+		Vars:    map[string]string{},
+		HomeDir: t.TempDir(),
+		CwdDir:  pluginCwdNoSrc,
+	}
+	resNoSrc := NewResolver(config.NewProvider(envNoSrc), envNoSrc)
+	_, errNoSrc := resNoSrc.Resolve(context.Background(), ResolveOptions{CwdArg: "src"})
+	if errNoSrc == nil || !strings.Contains(errNoSrc.Error(), "inside plugin directory") || !strings.Contains(errNoSrc.Error(), "Pass the active workspace absolute path in 'cwd'") {
+		t.Fatalf("cwd='src' inside plugin dir without src/: expected inside-plugin guidance, got err=%v", errNoSrc)
+	}
+
 	// 2. Active workspace from roots/list -> relative "src" and "." resolve against wsDir!
 	wsDir := t.TempDir()
 	wsSrc := filepath.Join(wsDir, "src")
@@ -469,5 +485,111 @@ func TestResolverRelativeCwdResolvesAgainstActiveWorkspaceAndFailsFastInsidePlug
 	})
 	if err != nil || !gotSQLite.Confirmed || pathutil.Key(gotSQLite.Root.Logical()) != pathutil.Key(pathutil.Abs(wsSrc2)) {
 		t.Fatalf("relative cwd='src' with SQLite session failed: got=%+v err=%v", gotSQLite, err)
+	}
+}
+
+type scriptedInitRootsLister struct {
+	scriptedRootsLister
+	initRoots []string
+}
+
+func (s *scriptedInitRootsLister) InitRoots() []string {
+	return append([]string(nil), s.initRoots...)
+}
+
+func TestResolverInitRootsPrecedenceAmbiguityAndListChanged(t *testing.T) {
+	pluginBase := t.TempDir()
+	pluginCwd := filepath.Join(pluginBase, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(pluginCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wsA := t.TempDir()
+	wsB := t.TempDir()
+	wsC := t.TempDir()
+
+	dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "state.db"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	active := true
+	if err := store.SetMeta(db.Q, store.KeySessionWorkspace("conv-B"), store.SessionWorkspace{
+		Cwd:       wsB,
+		Active:    &active,
+		UpdatedTs: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		Vars:    map[string]string{},
+		HomeDir: t.TempDir(),
+		CwdDir:  pluginCwd,
+	}
+
+	// 1. Single initRoot beats unrelated SQLite session B and skips ListRoots even if ListRoots would return -32601.
+	res := NewResolver(config.NewProvider(env), env)
+	res.SetExistingStore(func() (*store.DB, error) { return db, nil })
+	rl := &scriptedInitRootsLister{
+		initRoots: []string{wsA},
+		scriptedRootsLister: scriptedRootsLister{
+			replies: []scriptedRootsReply{
+				{err: errors.New("roots/list error -32601: Method not found")},
+			},
+		},
+	}
+	gotA, err := res.Resolve(context.Background(), ResolveOptions{
+		Roots:            rl,
+		ConversationID:   "conv-B",
+		RequireConfirmed: true,
+	})
+	if err != nil || !gotA.Confirmed || pathutil.Key(gotA.Root.Logical()) != pathutil.Key(pathutil.Abs(wsA)) {
+		t.Fatalf("expected initRoots wsA without SQLite hijacking, got=%+v err=%v", gotA, err)
+	}
+	if rl.calls != 0 {
+		t.Fatalf("expected 0 ListRoots calls when initRoots provides unique root, got %d", rl.calls)
+	}
+
+	// 2. Multiple valid initRoots fails fast with ambiguous workspace error.
+	resAmb := NewResolver(config.NewProvider(env), env)
+	resAmb.SetExistingStore(func() (*store.DB, error) { return db, nil })
+	rlAmb := &scriptedInitRootsLister{
+		initRoots: []string{wsA, wsB},
+	}
+	ambRes, errAmb := resAmb.Resolve(context.Background(), ResolveOptions{
+		Roots:            rlAmb,
+		ConversationID:   "conv-B",
+		RequireConfirmed: true,
+	})
+	if errAmb == nil || !strings.Contains(errAmb.Error(), "2 active workspaces detected") || len(ambRes.AmbiguousDirs) != 2 {
+		t.Fatalf("expected ambiguous error for 2 initRoots, got res=%+v err=%v", ambRes, errAmb)
+	}
+
+	// 3. After notifications/roots/list_changed clears initRoots and bumps epoch, ListRoots takes over (or fails fast).
+	rl.initRoots = nil
+	rl.epoch = 1
+	rl.replies = []scriptedRootsReply{
+		{roots: []string{wsC}},
+		{roots: []string{}},
+	}
+	gotC, err := res.Resolve(context.Background(), ResolveOptions{
+		Roots:            rl,
+		ConversationID:   "conv-B",
+		RequireConfirmed: true,
+	})
+	if err != nil || pathutil.Key(gotC.Root.Logical()) != pathutil.Key(pathutil.Abs(wsC)) || rl.calls != 1 {
+		t.Fatalf("expected post-list_changed ListRoots to resolve wsC, got=%+v calls=%d err=%v", gotC, rl.calls, err)
+	}
+
+	rl.epoch = 2
+	_, errEmpty := res.Resolve(context.Background(), ResolveOptions{
+		Roots:            rl,
+		ConversationID:   "conv-B",
+		RequireConfirmed: true,
+	})
+	if errEmpty == nil || !strings.Contains(errEmpty.Error(), "roots/list_changed") {
+		t.Fatalf("expected post-list_changed empty roots error, got err=%v", errEmpty)
 	}
 }

@@ -931,15 +931,15 @@ func TestMCPApplyEditsRelativeCwdInsidePluginDir(t *testing.T) {
 		return rootsHandlerResult{roots: activeRoots}
 	}
 
-	// Without active workspace, relative cwd "src" and "." fail fast inside plugin dir.
-	for _, rel := range []string{"src", "."} {
+	// Without active workspace, relative cwd "src", nonexistent "missing-src", and "." fail fast inside plugin dir.
+	for _, rel := range []string{"src", "missing-src", "."} {
 		txt, isErr, _ := pc.callTool("apply_edits", map[string]any{
 			"cwd":         rel,
 			"toolSummary": "Relative cwd without active workspace",
 			"edits":       []map[string]any{{"path": "bad.txt", "create": "nope\n"}},
 		})
-		if !isErr || !strings.Contains(txt, "inside plugin directory") {
-			t.Fatalf("cwd=%q without active workspace: expected inside-plugin error, got isErr=%v: %s", rel, isErr, txt)
+		if !isErr || !strings.Contains(txt, "inside plugin directory") || !strings.Contains(txt, "Pass the active workspace absolute path in 'cwd'") {
+			t.Fatalf("cwd=%q without active workspace: expected inside-plugin guidance, got isErr=%v: %s", rel, isErr, txt)
 		}
 	}
 
@@ -967,5 +967,317 @@ func TestMCPApplyEditsRelativeCwdInsidePluginDir(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(projectA, "dot.txt")); err != nil || string(data) != "at-root\n" {
 		t.Fatalf("expected projectA/dot.txt, err=%v data=%q", err, string(data))
+	}
+}
+
+func (c *pipeClient) readToolResponseExpectOK(toolName string) string {
+	c.t.Helper()
+	for {
+		line, err := c.outR.ReadBytes('\n')
+		if err != nil {
+			c.t.Fatalf("read response: %v", err)
+		}
+		trimmed := bytes.TrimSpace(line)
+		var peek struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(trimmed, &peek) == nil && peek.Method == "roots/list" {
+			c.rootsCalls++
+			var replyPayload map[string]any
+			if c.onRoots != nil {
+				res := c.onRoots(c.rootsCalls)
+				if res.delay > 0 {
+					time.Sleep(res.delay)
+				}
+				if res.err != nil {
+					replyPayload = map[string]any{
+						"jsonrpc": "2.0",
+						"id":      peek.ID,
+						"error":   res.err,
+					}
+				} else {
+					items := make([]map[string]string, 0, len(res.roots))
+					for _, r := range res.roots {
+						items = append(items, map[string]string{"uri": r})
+					}
+					replyPayload = map[string]any{
+						"jsonrpc": "2.0",
+						"id":      peek.ID,
+						"result":  map[string]any{"roots": items},
+					}
+				}
+			}
+			reply, _ := json.Marshal(replyPayload)
+			_, _ = c.inW.Write(append(reply, '\n'))
+			continue
+		}
+		var resp struct {
+			Error *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				IsError bool `json:"isError"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(trimmed, &resp); err != nil {
+			c.t.Fatalf("unmarshal %s response: %v\nraw: %s", toolName, err, string(trimmed))
+		}
+		if resp.Error != nil || resp.Result.IsError {
+			c.t.Fatalf("%s returned error: rpcErr=%+v isErr=%v raw=%s", toolName, resp.Error, resp.Result.IsError, string(trimmed))
+		}
+		if len(resp.Result.Content) > 0 {
+			return resp.Result.Content[0].Text
+		}
+		return ""
+	}
+}
+
+func TestMCPApplyEditsPipelinedListChangedSameWriteZeroStaleWrites(t *testing.T) {
+	pluginBase := t.TempDir()
+	pluginCwd := filepath.Join(pluginBase, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(pluginCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectA := t.TempDir()
+	projectB := t.TempDir()
+
+	env := config.MapEnv{
+		Vars:    map[string]string{},
+		HomeDir: t.TempDir(),
+		CwdDir:  pluginCwd,
+	}
+	res := workspace.NewResolver(config.NewProvider(env), env)
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: res,
+	})
+
+	currentRoot := projectB
+	pc.onRoots = func(_ int) rootsHandlerResult {
+		return rootsHandlerResult{roots: []string{toFileURI(currentRoot)}}
+	}
+
+	pc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{"roots": map[string]any{"listChanged": true}},
+	})
+
+	// Prime cache with projectB.
+	_, isErr, _ := pc.callTool("apply_edits", map[string]any{
+		"toolSummary": "Prime cache with projectB",
+		"edits":       []map[string]any{{"path": "prime.txt", "create": "b\n"}},
+	})
+	if isErr {
+		t.Fatalf("priming apply_edits failed")
+	}
+
+	// Send notifications/roots/list_changed + apply_edits back-to-back in a single Write for 60 iterations.
+	for i := 0; i < 60; i++ {
+		var prevRoot string
+		if i%2 == 0 {
+			currentRoot = projectA
+			prevRoot = projectB
+		} else {
+			currentRoot = projectB
+			prevRoot = projectA
+		}
+		fileName := fmt.Sprintf("iter_%03d.txt", i)
+
+		notifBytes, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "notifications/roots/list_changed",
+		})
+		pc.nextID++
+		callBytes, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      pc.nextID,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "apply_edits",
+				"arguments": map[string]any{
+					"toolSummary": "Pipelined list_changed edit",
+					"edits":       []map[string]any{{"path": fileName, "create": "ok\n"}},
+				},
+			},
+		})
+		var combined bytes.Buffer
+		combined.Write(notifBytes)
+		combined.WriteByte('\n')
+		combined.Write(callBytes)
+		combined.WriteByte('\n')
+		if _, err := pc.inW.Write(combined.Bytes()); err != nil {
+			t.Fatalf("write pipelined frame iter %d: %v", i, err)
+		}
+
+		_ = pc.readToolResponseExpectOK("apply_edits")
+
+		if _, err := os.Stat(filepath.Join(prevRoot, fileName)); err == nil {
+			t.Fatalf("iter %d: stale write occurred to old root %s/%s", i, prevRoot, fileName)
+		}
+		if data, err := os.ReadFile(filepath.Join(currentRoot, fileName)); err != nil || string(data) != "ok\n" {
+			t.Fatalf("iter %d: expected write to %s/%s, err=%v data=%q", i, currentRoot, fileName, err, string(data))
+		}
+	}
+}
+
+func TestMCPApplyEditsInitRootsPrecedenceAndListChanged(t *testing.T) {
+	pluginBase := t.TempDir()
+	pluginCwd := filepath.Join(pluginBase, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(pluginCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectB := t.TempDir()
+	projectC := t.TempDir()
+
+	dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "state.db"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	active := true
+	if err := store.SetMeta(db.Q, store.KeySessionWorkspace("unrelated-B"), store.SessionWorkspace{
+		Cwd:       projectB,
+		Active:    &active,
+		UpdatedTs: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		Vars:    map[string]string{"AGY_DART_ROOTS_TIMEOUT_MS": "60"},
+		HomeDir: t.TempDir(),
+		CwdDir:  pluginCwd,
+	}
+
+	// Test both rootUri and workspaceFolders across -32601, empty, and timeout roots/list behavior.
+	for _, initMode := range []string{"rootUri", "workspaceFolders"} {
+		for _, rootsMode := range []string{"unsupported", "empty", "timeout"} {
+			t.Run(initMode+"_"+rootsMode, func(t *testing.T) {
+				projectA := t.TempDir()
+				res := workspace.NewResolver(config.NewProvider(env), env)
+				res.SetExistingStore(func() (*store.DB, error) { return db, nil })
+				pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+					Workspace: res,
+					Store:     func() (*store.DB, error) { return db, nil },
+				})
+				pc.onRoots = func(_ int) rootsHandlerResult {
+					switch rootsMode {
+					case "unsupported":
+						return rootsHandlerResult{
+							err: &struct {
+								Code    int    `json:"code"`
+								Message string `json:"message"`
+							}{Code: -32601, Message: "Method not found"},
+						}
+					case "empty":
+						return rootsHandlerResult{roots: []string{}}
+					default:
+						return rootsHandlerResult{delay: 250 * time.Millisecond}
+					}
+				}
+
+				initParams := map[string]any{
+					"protocolVersion": "2025-03-26",
+					"capabilities":    map[string]any{},
+				}
+				if initMode == "rootUri" {
+					initParams["rootUri"] = toFileURI(projectA)
+				} else {
+					initParams["workspaceFolders"] = []map[string]any{{"uri": toFileURI(projectA), "name": "A"}}
+				}
+				pc.call("initialize", initParams)
+
+				txt, isErr, _ := pc.callTool("apply_edits", map[string]any{
+					"toolSummary": "Write using initialize root",
+					"edits":       []map[string]any{{"path": "out.txt", "create": "from-init\n"}},
+				})
+				if isErr {
+					t.Fatalf("apply_edits failed: %s", txt)
+				}
+				if pc.rootsCalls != 0 {
+					t.Fatalf("expected 0 roots/list calls when initialize provides root, got %d", pc.rootsCalls)
+				}
+				if data, err := os.ReadFile(filepath.Join(projectA, "out.txt")); err != nil || string(data) != "from-init\n" {
+					t.Fatalf("expected projectA/out.txt, err=%v data=%q", err, string(data))
+				}
+				if _, err := os.Stat(filepath.Join(projectB, "out.txt")); !os.IsNotExist(err) {
+					t.Fatalf("unrelated projectB/out.txt must NOT be written")
+				}
+			})
+		}
+	}
+
+	// Ambiguous initialize workspaceFolders (2 valid roots) -> fails fast without writing to B.
+	projectA := t.TempDir()
+	resAmb := workspace.NewResolver(config.NewProvider(env), env)
+	resAmb.SetExistingStore(func() (*store.DB, error) { return db, nil })
+	pcAmb := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: resAmb,
+		Store:     func() (*store.DB, error) { return db, nil },
+	})
+	pcAmb.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+		"workspaceFolders": []map[string]any{
+			{"uri": toFileURI(projectA), "name": "A"},
+			{"uri": toFileURI(projectC), "name": "C"},
+		},
+	})
+	txtAmb, isErrAmb, _ := pcAmb.callTool("apply_edits", map[string]any{
+		"toolSummary": "Ambiguous init roots",
+		"edits":       []map[string]any{{"path": "amb.txt", "create": "nope\n"}},
+	})
+	if !isErrAmb || !strings.Contains(txtAmb, "2 active workspaces detected") {
+		t.Fatalf("expected ambiguous error for 2 workspaceFolders, got isErr=%v: %s", isErrAmb, txtAmb)
+	}
+
+	// initialize rootUri=A followed by notifications/roots/list_changed -> clears initRoots and switches to C (or fails fast).
+	resSwitch := workspace.NewResolver(config.NewProvider(env), env)
+	resSwitch.SetExistingStore(func() (*store.DB, error) { return db, nil })
+	pcSwitch := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: resSwitch,
+		Store:     func() (*store.DB, error) { return db, nil },
+	})
+	phase := 0
+	pcSwitch.onRoots = func(_ int) rootsHandlerResult {
+		if phase == 0 {
+			return rootsHandlerResult{roots: []string{toFileURI(projectC)}}
+		}
+		return rootsHandlerResult{roots: []string{}}
+	}
+	pcSwitch.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{"roots": map[string]any{"listChanged": true}},
+		"rootUri":         toFileURI(projectA),
+	})
+	pcSwitch.notify("notifications/roots/list_changed", nil)
+	txtC, isErrC, _ := pcSwitch.callTool("apply_edits", map[string]any{
+		"toolSummary": "Switch from initRoot A to C",
+		"edits":       []map[string]any{{"path": "switched.txt", "create": "to-C\n"}},
+	})
+	if isErrC {
+		t.Fatalf("expected switch to projectC after list_changed, got: %s", txtC)
+	}
+	if data, err := os.ReadFile(filepath.Join(projectC, "switched.txt")); err != nil || string(data) != "to-C\n" {
+		t.Fatalf("expected projectC/switched.txt, err=%v data=%q", err, string(data))
+	}
+	if _, err := os.Stat(filepath.Join(projectA, "switched.txt")); !os.IsNotExist(err) {
+		t.Fatalf("stale initRoot projectA/switched.txt must NOT be written after list_changed")
+	}
+
+	phase = 1
+	pcSwitch.notify("notifications/roots/list_changed", nil)
+	txtFail, isErrFail, _ := pcSwitch.callTool("apply_edits", map[string]any{
+		"toolSummary": "Fail fast on empty roots after list_changed",
+		"edits":       []map[string]any{{"path": "fail.txt", "create": "nope\n"}},
+	})
+	if !isErrFail || !strings.Contains(txtFail, "roots/list_changed") {
+		t.Fatalf("expected fail-fast error after list_changed empty roots, got isErr=%v: %s", isErrFail, txtFail)
 	}
 }

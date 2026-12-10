@@ -367,3 +367,37 @@ func TestEncodeBoundedSpecialCharsAndFallbackID(t *testing.T) {
 		t.Fatalf("expected id=77 to be preserved at tight cap, got %s", string(tightFr))
 	}
 }
+
+func TestSessionInitRootsNilAndClearedOnListChanged(t *testing.T) {
+	var nilSess *Session
+	if got := nilSess.InitRoots(); got != nil {
+		t.Fatalf("expected nil InitRoots on nil Session, got %+v", got)
+	}
+
+	srv := NewServer(Options{Name: "test", Version: "1.0.0"})
+	sess := newSession(func(outboundMsg) bool { return true })
+	_ = srv.handleInitialize(sess, json.RawMessage("1"), json.RawMessage(`{
+		"protocolVersion":"2025-03-26",
+		"rootUri":"file:///workspace/alpha",
+		"workspaceFolders":[{"uri":"file:///workspace/beta"}]
+	}`))
+
+	roots := sess.InitRoots()
+	if len(roots) != 2 || roots[0] != "file:///workspace/beta" || roots[1] != "file:///workspace/alpha" {
+		t.Fatalf("unexpected InitRoots: %+v", roots)
+	}
+	// Mutating returned slice must not mutate session state.
+	roots[0] = "mutated"
+	if got := sess.InitRoots(); got[0] != "file:///workspace/beta" {
+		t.Fatalf("InitRoots did not return a defensive copy: %+v", got)
+	}
+
+	// Batch containing notifications/roots/list_changed clears initRoots and bumps rootsEpoch in-order.
+	srv.handleMessage(context.Background(), sess, []byte(`{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}`))
+	if got := sess.InitRoots(); len(got) != 0 {
+		t.Fatalf("expected InitRoots cleared after notifications/roots/list_changed, got %+v", got)
+	}
+	if sess.RootsEpoch() != 1 || !sess.SupportsRoots() {
+		t.Fatalf("expected rootsEpoch=1 and supportsRoots=true, got epoch=%d supports=%v", sess.RootsEpoch(), sess.SupportsRoots())
+	}
+}
