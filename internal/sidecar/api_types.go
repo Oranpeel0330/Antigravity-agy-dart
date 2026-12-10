@@ -488,11 +488,12 @@ type HandoffResponse struct {
 }
 
 type WatchdogResponse struct {
-	OK            bool                     `json:"ok"`
-	Enabled       bool                     `json:"enabled"`
-	LastTickTs    *int64                   `json:"lastTickTs,omitempty"`
-	KeepaliveBusy *bool                    `json:"keepaliveBusy,omitempty"`
-	Sessions      []watchdog.SessionStatus `json:"sessions"`
+	OK                         bool                     `json:"ok"`
+	Enabled                    bool                     `json:"enabled"`
+	LastTickTs                 *int64                   `json:"lastTickTs,omitempty"`
+	KeepaliveBusy              *bool                    `json:"keepaliveBusy,omitempty"`
+	GlobalTtlKeepaliveMaxCount *int                     `json:"globalTtlKeepaliveMaxCount,omitempty"`
+	Sessions                   []watchdog.SessionStatus `json:"sessions"`
 }
 
 type SafetyLogCursorDTO struct {
