@@ -161,14 +161,19 @@ func (d Deps) resolveCwd(ctx context.Context, c mcp.Call, argCwd string, require
 		rl = c.Session
 	}
 	if d.Workspace != nil {
-		cr, confirmed, err := d.Workspace.Root(ctx, argCwd, rl)
+		res, err := d.Workspace.Resolve(ctx, workspace.ResolveOptions{
+			CwdArg:               argCwd,
+			Roots:                rl,
+			ConversationID:       c.Meta.ConversationID,
+			RootConversationID:   c.Meta.RootConversationID,
+			ParentConversationID: c.Meta.ParentConversationID,
+			SessionID:            c.Meta.SessionID,
+			RequireConfirmed:     requireConfirmed,
+		})
 		if err != nil {
 			return pathutil.ConfirmedRoot{}, false, err
 		}
-		if requireConfirmed && !confirmed {
-			return pathutil.ConfirmedRoot{}, false, fmt.Errorf("workspace root could not be confirmed; pass an active workspace absolute path in 'cwd'")
-		}
-		return cr, confirmed, nil
+		return res.Root, res.Confirmed, nil
 	}
 	target := strings.TrimSpace(argCwd)
 	if target == "" {
@@ -187,7 +192,13 @@ func (d Deps) resolveCwd(ctx context.Context, c mcp.Call, argCwd string, require
 	if err != nil {
 		return pathutil.ConfirmedRoot{}, false, err
 	}
-	confirmed := strings.TrimSpace(argCwd) != ""
+	confirmed := strings.TrimSpace(argCwd) != "" && filepath.IsAbs(target)
+	if !confirmed && pathutil.InsideInstalledPlugin(cr.Real()) {
+		return pathutil.ConfirmedRoot{}, false, fmt.Errorf(
+			"Workspace root could not be determined (server cwd is inside plugin directory '%s'). Pass the active workspace absolute path in 'cwd'.",
+			cr.Real(),
+		)
+	}
 	if requireConfirmed && !confirmed {
 		return pathutil.ConfirmedRoot{}, false, fmt.Errorf("workspace root could not be confirmed; pass an active workspace absolute path in 'cwd'")
 	}

@@ -284,8 +284,25 @@ type PendingRange struct {
 }
 
 type SessionWorkspace struct {
-	Workspace string `json:"workspace"`
-	UpdatedTs int64  `json:"updatedTs"`
+	Workspace     string          `json:"workspace,omitempty"`
+	Cwd           string          `json:"cwd,omitempty"`
+	Active        *bool           `json:"active,omitempty"`
+	UpdatedTs     int64           `json:"updatedTs"`
+	IsSubagent    bool            `json:"isSubagent,omitempty"`
+	RootSessionID identity.ConvID `json:"rootSessionId,omitempty"`
+}
+
+// Dir returns the workspace directory from either Node ("cwd") or Go ("workspace") JSON shapes.
+func (s SessionWorkspace) Dir() string {
+	if strings.TrimSpace(s.Cwd) != "" {
+		return s.Cwd
+	}
+	return s.Workspace
+}
+
+// IsActive reports whether the session workspace record is explicitly marked active.
+func (s SessionWorkspace) IsActive() bool {
+	return s.Active != nil && *s.Active
 }
 
 type LastPrimaryTurn struct {
