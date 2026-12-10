@@ -67,7 +67,20 @@ func Resolve(base, p string) (Abs, error) {
 
 const maxReparseHops = 40
 
+func isWindowsVolumeGUIDPath(p string) bool {
+	lower := strings.ToLower(p)
+	return strings.HasPrefix(lower, `\\?\volume{`) ||
+		strings.HasPrefix(lower, `//?/volume{`) ||
+		strings.HasPrefix(lower, `\??\volume{`)
+}
+
 func normalizeWindowsLinkTarget(prefix, target string) string {
+	if isWindowsVolumeGUIDPath(target) {
+		if strings.HasPrefix(target, `\??\`) {
+			return `\\?\` + target[4:]
+		}
+		return target
+	}
 	if len(target) >= 8 && strings.EqualFold(target[:8], `\??\UNC\`) {
 		target = `\\` + target[8:]
 	} else if strings.HasPrefix(target, `\??\`) {
@@ -140,6 +153,9 @@ func realWindows(p Abs) (Abs, error) {
 				target, err := os.Readlink(prefix)
 				if err != nil {
 					return "", err
+				}
+				if isWindowsVolumeGUIDPath(target) {
+					continue
 				}
 				resolvedTarget := normalizeWindowsLinkTarget(prefix, target)
 				if i+1 < len(segs) {
