@@ -13,6 +13,7 @@ import (
 
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/security"
+	"agy-dart/internal/sqlite"
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
@@ -278,4 +279,336 @@ func TestPR12JITSearchFreshnessReverseEncodingsAndANSI(t *testing.T) {
 		t.Fatalf("ctx_purge failed: %v", purgeRes)
 	}
 	_ = json.RawMessage(nil)
+}
+
+func TestPR12F1JITIsolationIdenticalFilesAndCtxIndex(t *testing.T) {
+	h := newTestHarness(t, mcp.Compact, nil)
+	pc := startPipeServer(t, h, "1.0.0")
+	pc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+	})
+
+	// 1. Two identical files a/__init__.py and b/__init__.py.
+	dirA := filepath.Join(h.wsDir, "pkg_a")
+	dirB := filepath.Join(h.wsDir, "pkg_b")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fileA := filepath.Join(dirA, "__init__.py")
+	fileB := filepath.Join(dirB, "__init__.py")
+	origInit := "SHARED_INIT_TOKEN = 'v1'\n"
+	if err := os.WriteFile(fileA, []byte(origInit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, []byte(origInit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	resA1, _, _ := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "pkg_a/__init__.py",
+		"queries": []string{"SHARED_INIT_TOKEN"},
+	}, nil)
+	resB1, _, _ := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "pkg_b/__init__.py",
+		"queries": []string{"SHARED_INIT_TOKEN"},
+	}, nil)
+	hitsA1 := resA1["hits"].([]any)
+	hitsB1 := resB1["hits"].([]any)
+	if len(hitsA1) != 1 || len(hitsB1) != 1 {
+		t.Fatalf("expected 1 hit each for identical files, got a=%v b=%v", resA1, resB1)
+	}
+	srcA := hitsA1[0].(map[string]any)["sourceId"].(string)
+	srcB := hitsB1[0].(map[string]any)["sourceId"].(string)
+	if srcA == srcB {
+		t.Fatalf("identical JIT files must not share sourceId: %s", srcA)
+	}
+
+	// Edit only pkg_a/__init__.py.
+	if err := os.WriteFile(fileA, []byte("EDITED_A_ONLY_TOKEN = 'v2_longer_payload'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resA2, _, rawA2 := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "pkg_a/__init__.py",
+		"queries": []string{"EDITED_A_ONLY_TOKEN"},
+	}, nil)
+	if int(resA2["returned"].(float64)) != 1 || !strings.Contains(rawA2, "EDITED_A_ONLY_TOKEN") {
+		t.Fatalf("expected edited pkg_a/__init__.py to see new token, got %s", rawA2)
+	}
+	resB2, _, rawB2 := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "pkg_b/__init__.py",
+		"queries": []string{"SHARED_INIT_TOKEN"},
+	}, nil)
+	if int(resB2["returned"].(float64)) != 1 || !strings.Contains(rawB2, "SHARED_INIT_TOKEN") {
+		t.Fatalf("editing pkg_a/__init__.py clobbered pkg_b/__init__.py: %s", rawB2)
+	}
+
+	// 2. Array [a, b] and directory with 3 identical files where 1 is edited.
+	pairDir := filepath.Join(h.wsDir, "pair")
+	if err := os.MkdirAll(pairDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p1 := filepath.Join(pairDir, "one.txt")
+	p2 := filepath.Join(pairDir, "two.txt")
+	p3 := filepath.Join(pairDir, "three.txt")
+	identBody := "TRIPLE_IDENTICAL_NEEDLE\n"
+	for _, p := range []string{p1, p2, p3} {
+		if err := os.WriteFile(p, []byte(identBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	arrInit, _, _ := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    []string{"pair/one.txt", "pair/two.txt"},
+		"queries": []string{"TRIPLE_IDENTICAL_NEEDLE"},
+		"limit":   10,
+	}, nil)
+	if int(arrInit["returned"].(float64)) != 2 {
+		t.Fatalf("expected 2 hits for identical array pair, got %v", arrInit)
+	}
+	dirInit, _, _ := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "pair",
+		"queries": []string{"TRIPLE_IDENTICAL_NEEDLE"},
+		"limit":   10,
+	}, nil)
+	if int(dirInit["returned"].(float64)) != 3 {
+		t.Fatalf("expected 3 hits for identical dir files, got %v", dirInit)
+	}
+	if err := os.WriteFile(p1, []byte("REPLACED_ONE_ONLY_TOKEN_EXTENDED\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dirAfter, _, _ := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "pair",
+		"queries": []string{"TRIPLE_IDENTICAL_NEEDLE"},
+		"limit":   10,
+	}, nil)
+	if int(dirAfter["returned"].(float64)) != 2 {
+		t.Fatalf("expected 2 untouched files to still match TRIPLE_IDENTICAL_NEEDLE, got %v", dirAfter)
+	}
+
+	// 3. ctx_index(content: X) + JIT file with content X -> editing file must leave ctx_index intact.
+	sharedText := "CTX_INDEX_SHARED_CONTENT_X\n"
+	idxManual, _, _ := pc.callTool("ctx_index", map[string]any{
+		"cwd":     h.wsDir,
+		"content": sharedText,
+		"label":   "manual-x",
+	}, nil)
+	manualSrcID := idxManual["sourceId"].(string)
+
+	jitCopyPath := filepath.Join(h.wsDir, "jit_copy.txt")
+	if err := os.WriteFile(jitCopyPath, []byte(sharedText), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jitRes1, _, _ := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "jit_copy.txt",
+		"queries": []string{"CTX_INDEX_SHARED_CONTENT_X"},
+	}, nil)
+	jitSrcID := jitRes1["hits"].([]any)[0].(map[string]any)["sourceId"].(string)
+	if jitSrcID == manualSrcID {
+		t.Fatalf("JIT file reused ctx_index sourceId %s", manualSrcID)
+	}
+
+	// Also verify reverse order: JIT-index first, then ctx_index(content: Y) does not attach onto JIT source.
+	jitFirstPath := filepath.Join(h.wsDir, "jit_first.txt")
+	sharedTextY := "CTX_INDEX_SHARED_CONTENT_Y\n"
+	if err := os.WriteFile(jitFirstPath, []byte(sharedTextY), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jitFirstRes, _, _ := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "jit_first.txt",
+		"queries": []string{"CTX_INDEX_SHARED_CONTENT_Y"},
+	}, nil)
+	jitFirstSrcID := jitFirstRes["hits"].([]any)[0].(map[string]any)["sourceId"].(string)
+	idxManualY, _, _ := pc.callTool("ctx_index", map[string]any{
+		"cwd":     h.wsDir,
+		"content": sharedTextY,
+		"label":   "manual-y",
+	}, nil)
+	manualYSrcID := idxManualY["sourceId"].(string)
+	if manualYSrcID == jitFirstSrcID {
+		t.Fatalf("ctx_index attached onto JIT sourceId %s", jitFirstSrcID)
+	}
+
+	// Edit both JIT files -> both manual ctx_index sources MUST remain intact!
+	if err := os.WriteFile(jitCopyPath, []byte("JIT_COPY_REPLACED_CONTENT_12345\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(jitFirstPath, []byte("JIT_FIRST_REPLACED_CONTENT_12345\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    []string{"jit_copy.txt", "jit_first.txt"},
+		"queries": []string{"JIT_COPY_REPLACED_CONTENT_12345", "JIT_FIRST_REPLACED_CONTENT_12345"},
+	}, nil)
+
+	manualCheckX, _, rawManualX := pc.callTool("ctx_search", map[string]any{
+		"cwd":      h.wsDir,
+		"sourceId": manualSrcID,
+		"queries":  []string{"CTX_INDEX_SHARED_CONTENT_X"},
+	}, nil)
+	if int(manualCheckX["returned"].(float64)) != 1 || !strings.Contains(rawManualX, "CTX_INDEX_SHARED_CONTENT_X") {
+		t.Fatalf("editing JIT file clobbered ctx_index source %s: %s", manualSrcID, rawManualX)
+	}
+	manualCheckY, _, rawManualY := pc.callTool("ctx_search", map[string]any{
+		"cwd":      h.wsDir,
+		"sourceId": manualYSrcID,
+		"queries":  []string{"CTX_INDEX_SHARED_CONTENT_Y"},
+	}, nil)
+	if int(manualCheckY["returned"].(float64)) != 1 || !strings.Contains(rawManualY, "CTX_INDEX_SHARED_CONTENT_Y") {
+		t.Fatalf("editing JIT file clobbered reverse-order ctx_index source %s: %s", manualYSrcID, rawManualY)
+	}
+}
+
+func TestPR12DoctorBoundedWorkspaceRejections(t *testing.T) {
+	h := newTestHarness(t, mcp.Compact, nil)
+	wsCfgDir := filepath.Join(h.wsDir, ".agy-dart")
+	if err := os.MkdirAll(wsCfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgMap := make(map[string]any, 52)
+	for i := 0; i < 50; i++ {
+		key := fmt.Sprintf("aaa_unknown_%02d_%s", i, strings.Repeat("x", 86))
+		cfgMap[key] = strings.Repeat("v", 120)
+	}
+	cfgMap["secretRedaction"] = false
+	cfgMap["maxReadBytes"] = 4096
+	rawCfg, err := json.Marshal(cfgMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsCfgDir, "config.json"), rawCfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pc := startPipeServer(t, h, "1.0.0")
+	pc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+	})
+
+	docRes, _, docRaw := pc.callTool("ctx_doctor", map[string]any{"cwd": h.wsDir}, nil)
+	if docRes["wireTruncated"] == true {
+		t.Fatalf("ctx_doctor collapsed to wireTruncated on 50 unknown keys: %s", docRaw)
+	}
+	cfgObj, ok := docRes["config"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing config object in ctx_doctor: %s", docRaw)
+	}
+	wsObj, ok := cfgObj["workspace"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing config.workspace in ctx_doctor: %s", docRaw)
+	}
+	if int(wsObj["rejectedTotal"].(float64)) != 51 {
+		t.Fatalf("expected rejectedTotal=51, got %v", wsObj)
+	}
+	if wsObj["rejectedTruncated"] != true {
+		t.Fatalf("expected rejectedTruncated=true, got %v", wsObj)
+	}
+	rejected := wsObj["rejected"].([]any)
+	if len(rejected) == 0 || len(rejected) > 12 {
+		t.Fatalf("expected bounded rejected list (1..12), got %d", len(rejected))
+	}
+	foundSecretReject := false
+	for _, item := range rejected {
+		m := item.(map[string]any)
+		if m["key"] == "secretRedaction" {
+			foundSecretReject = true
+			break
+		}
+	}
+	if !foundSecretReject {
+		t.Fatalf("expected secretRedaction rejection to remain visible among bounded rejections: %v", rejected)
+	}
+}
+
+func TestPR12JITCacheInvalidatesWhenSecretRedactionTightens(t *testing.T) {
+	h := newTestHarness(t, mcp.Compact, map[string]string{
+		"AGY_DART_SECRET_REDACTION": "0",
+	})
+	pc := startPipeServer(t, h, "1.0.0")
+	pc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+	})
+
+	secret := "sk-ant-api03-jitredactiontighten1234567890abcd"
+	secFile := filepath.Join(h.wsDir, "token.txt")
+	if err := os.WriteFile(secFile, []byte("REDACT_TIGHTEN_NEEDLE "+secret+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. JIT-index while secretRedaction is false (wire transport still redacts, SQLite stores raw).
+	res1, _, raw1 := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "token.txt",
+		"queries": []string{"REDACT_TIGHTEN_NEEDLE"},
+	}, nil)
+	if int(res1["returned"].(float64)) != 1 || strings.Contains(raw1, secret) {
+		t.Fatalf("expected hit (wire-redacted) on initial JIT search, got %s", raw1)
+	}
+	srcID := res1["hits"].([]any)[0].(map[string]any)["sourceId"].(string)
+
+	roDB, err := sqlite.Open(h.dbPath, sqlite.Options{ReadOnly: true})
+	if err != nil {
+		t.Fatalf("open readonly sqlite: %v", err)
+	}
+	defer roDB.Close()
+
+	var preChunks, preTri int
+	if err := roDB.QueryRow("SELECT COUNT(*) FROM chunks WHERE body LIKE ?", "%"+secret+"%").Scan(&preChunks); err != nil {
+		t.Fatalf("query pre chunks: %v", err)
+	}
+	if err := roDB.QueryRow("SELECT COUNT(*) FROM chunks_tri WHERE body LIKE ?", "%"+secret+"%").Scan(&preTri); err != nil {
+		t.Fatalf("query pre chunks_tri: %v", err)
+	}
+	if preChunks == 0 || preTri == 0 {
+		t.Fatalf("expected unredacted rows in SQLite while secretRedaction=false: chunks=%d chunks_tri=%d", preChunks, preTri)
+	}
+
+	// 2. Tighten secretRedaction -> true via workspace config WITHOUT modifying token.txt (same mtime/size).
+	wsCfgDir := filepath.Join(h.wsDir, ".agy-dart")
+	if err := os.MkdirAll(wsCfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsCfgDir, "config.json"), []byte(`{"secretRedaction":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res2, _, raw2 := pc.callTool("ctx_search", map[string]any{
+		"cwd":     h.wsDir,
+		"path":    "token.txt",
+		"queries": []string{"REDACT_TIGHTEN_NEEDLE"},
+	}, nil)
+	if int(res2["returned"].(float64)) != 1 || strings.Contains(raw2, secret) {
+		t.Fatalf("expected JIT cache invalidation and redaction when secretRedaction tightens to true, got %s", raw2)
+	}
+	srcID2 := res2["hits"].([]any)[0].(map[string]any)["sourceId"].(string)
+	if srcID2 != srcID {
+		t.Fatalf("expected dedicated sourceId %s to be replaced in-place, got %s", srcID, srcID2)
+	}
+
+	// 3. Verify SQLite chunks and chunks_tri contain ZERO raw secrets.
+	var chunksHits, triHits int
+	if err := roDB.QueryRow("SELECT COUNT(*) FROM chunks WHERE body LIKE ?", "%"+secret+"%").Scan(&chunksHits); err != nil {
+		t.Fatalf("query chunks: %v", err)
+	}
+	if err := roDB.QueryRow("SELECT COUNT(*) FROM chunks_tri WHERE body LIKE ?", "%"+secret+"%").Scan(&triHits); err != nil {
+		t.Fatalf("query chunks_tri: %v", err)
+	}
+	if chunksHits != 0 || triHits != 0 {
+		t.Fatalf("raw secret remained in SQLite after redaction tightening: chunks=%d chunks_tri=%d", chunksHits, triHits)
+	}
 }

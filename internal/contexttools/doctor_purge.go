@@ -20,7 +20,14 @@ import (
 	"agy-dart/internal/utf8cap"
 )
 
-const maxDoctorBytes = 8400
+const (
+	maxDoctorBytes      = 7800
+	maxDoctorApplied    = 24
+	maxDoctorRejections = 12
+	maxDoctorKeyLen     = 64
+	maxDoctorValLen     = 64
+	maxDoctorReasonLen  = 96
+)
 
 type doctorArgs struct {
 	Cwd string `json:"cwd"`
@@ -199,22 +206,26 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		"overrides": overridesOut,
 	}
 	var wsConfigObj map[string]any
+	var boundedWSRej []config.WorkspaceRejection
 	if snap.WorkspaceConfigPath != "" || snap.WorkspaceFileExists || snap.WorkspaceConfigError != "" || len(snap.WorkspaceRejections) > 0 {
-		wsApplied := snap.WorkspaceApplied
-		if wsApplied == nil {
-			wsApplied = []string{}
-		}
-		wsRej := snap.WorkspaceRejections
-		if wsRej == nil {
-			wsRej = []config.WorkspaceRejection{}
-		}
+		wsApplied, appliedTruncated := boundWorkspaceApplied(snap.WorkspaceApplied, maxDoctorApplied, maxDoctorKeyLen)
+		var rejTruncated bool
+		boundedWSRej, rejTruncated = boundWorkspaceRejections(snap.WorkspaceRejections, maxDoctorRejections)
 		wsConfigObj = map[string]any{
-			"path":     snap.WorkspaceConfigPath,
-			"exists":   snap.WorkspaceFileExists,
-			"loaded":   snap.WorkspaceFileExists && snap.WorkspaceConfigError == "",
-			"error":    snap.WorkspaceConfigError,
-			"applied":  wsApplied,
-			"rejected": wsRej,
+			"path":          snap.WorkspaceConfigPath,
+			"exists":        snap.WorkspaceFileExists,
+			"loaded":        snap.WorkspaceFileExists && snap.WorkspaceConfigError == "",
+			"error":         truncateDoctorStr(snap.WorkspaceConfigError, 200),
+			"applied":       wsApplied,
+			"rejected":      boundedWSRej,
+			"rejectedTotal": len(snap.WorkspaceRejections),
+		}
+		if appliedTruncated {
+			wsConfigObj["appliedTotal"] = len(snap.WorkspaceApplied)
+			wsConfigObj["appliedTruncated"] = true
+		}
+		if rejTruncated {
+			wsConfigObj["rejectedTruncated"] = true
 		}
 		configObj["workspace"] = wsConfigObj
 	}
@@ -240,28 +251,33 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		{Key: "runtimes", Value: runtimes},
 	}
 
-	if raw, mErr := fields.MarshalJSON(); mErr == nil && len(raw) > maxDoctorBytes {
+	doctorTooLarge := func() bool {
+		raw, mErr := fields.MarshalJSON()
+		return mErr == nil && utf8cap.EscapedLen(string(raw)) > maxDoctorBytes
+	}
+
+	if doctorTooLarge() {
 		trimmedRej := append([]filters.Rejection(nil), rejected...)
 		for len(trimmedRej) > 0 {
 			trimmedRej = trimmedRej[:len(trimmedRej)-1]
 			projectFilters["rejected"] = trimmedRej
 			projectFilters["rejectedTruncated"] = true
-			if r2, _ := fields.MarshalJSON(); len(r2) <= maxDoctorBytes {
+			if !doctorTooLarge() {
 				break
 			}
 		}
-		if r2, _ := fields.MarshalJSON(); len(r2) > maxDoctorBytes && wsConfigObj != nil {
-			trimmedWSRej := append([]config.WorkspaceRejection(nil), snap.WorkspaceRejections...)
+		if doctorTooLarge() && wsConfigObj != nil {
+			trimmedWSRej := append([]config.WorkspaceRejection(nil), boundedWSRej...)
 			for len(trimmedWSRej) > 0 {
 				trimmedWSRej = trimmedWSRej[:len(trimmedWSRej)-1]
 				wsConfigObj["rejected"] = trimmedWSRej
 				wsConfigObj["rejectedTruncated"] = true
-				if r3, _ := fields.MarshalJSON(); len(r3) <= maxDoctorBytes {
+				if !doctorTooLarge() {
 					break
 				}
 			}
 		}
-		if r2, _ := fields.MarshalJSON(); len(r2) > maxDoctorBytes {
+		if doctorTooLarge() {
 			memObj["dir"] = utf8cap.Truncate(memDir, 64)
 		}
 	}
@@ -390,4 +406,85 @@ func (d Deps) callPurge(ctx context.Context, c mcp.Call) mcp.Reply {
 		fields = append(fields, stablejson.Field{Key: "evictedSources", Value: evictedSources})
 	}
 	return newShedReply(fields)
+}
+
+func truncateDoctorStr(s string, maxLen int) string {
+	if maxLen <= 0 || len(s) <= maxLen {
+		return s
+	}
+	if maxLen <= 3 {
+		return utf8cap.Truncate(s, maxLen)
+	}
+	return utf8cap.Truncate(s, maxLen-3) + "..."
+}
+
+func boundDoctorValue(v any, maxLen int) any {
+	if v == nil {
+		return nil
+	}
+	switch tv := v.(type) {
+	case bool, float64, int, int64:
+		return tv
+	case string:
+		return truncateDoctorStr(tv, maxLen)
+	default:
+		b, err := json.Marshal(tv)
+		if err != nil {
+			return "[unserializable]"
+		}
+		if len(b) <= maxLen {
+			return tv
+		}
+		return truncateDoctorStr(string(b), maxLen)
+	}
+}
+
+func boundWorkspaceApplied(applied []string, limit, maxKeyLen int) ([]string, bool) {
+	if len(applied) == 0 {
+		return []string{}, false
+	}
+	truncated := len(applied) > limit
+	n := len(applied)
+	if n > limit {
+		n = limit
+	}
+	out := make([]string, n)
+	for i := 0; i < n; i++ {
+		out[i] = truncateDoctorStr(applied[i], maxKeyLen)
+	}
+	return out, truncated
+}
+
+func boundWorkspaceRejections(rejections []config.WorkspaceRejection, limit int) ([]config.WorkspaceRejection, bool) {
+	if len(rejections) == 0 {
+		return []config.WorkspaceRejection{}, false
+	}
+	// Prioritize policy/tightening/privileged-key rejections ahead of generic unknown-key rejections
+	// so adversarial floods of unknown keys cannot hide security rejections.
+	var priority, unknown []config.WorkspaceRejection
+	for _, r := range rejections {
+		if r.Reason == "unknown or unsupported key in workspace config" {
+			unknown = append(unknown, r)
+		} else {
+			priority = append(priority, r)
+		}
+	}
+	ordered := make([]config.WorkspaceRejection, 0, len(rejections))
+	ordered = append(ordered, priority...)
+	ordered = append(ordered, unknown...)
+
+	truncated := len(ordered) > limit
+	n := len(ordered)
+	if n > limit {
+		n = limit
+	}
+	out := make([]config.WorkspaceRejection, n)
+	for i := 0; i < n; i++ {
+		out[i] = config.WorkspaceRejection{
+			Key:    truncateDoctorStr(ordered[i].Key, maxDoctorKeyLen),
+			Value:  boundDoctorValue(ordered[i].Value, maxDoctorValLen),
+			Reason: truncateDoctorStr(ordered[i].Reason, maxDoctorReasonLen),
+		}
+	}
+	return out, truncated
 }

@@ -344,6 +344,7 @@ type JITSourceMeta struct {
 	MtimeNs     int64  `json:"mtimeNs"`
 	Size        int64  `json:"size"`
 	ContentHash string `json:"contentHash,omitempty"`
+	Redacted    bool   `json:"redacted"`
 }
 
 func KeySchemaVersion() MetaKey[string] {

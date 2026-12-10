@@ -52,6 +52,7 @@ type IndexInput struct {
 	SourceID   string
 	IsMarkdown *bool
 	Dedup      bool
+	JIT        bool
 }
 
 type SourceRef struct {
@@ -314,13 +315,13 @@ func (q Q) IndexContent(in IndexInput) (SourceRef, error) {
 	totalBytes := len(in.Content)
 	now := time.Now().UnixMilli()
 
-	if in.Dedup && in.SourceID == "" && totalBytes > 0 {
+	if in.Dedup && !in.JIT && in.SourceID == "" && totalBytes > 0 {
 		var existing SourceRef
 		err := q.qe.QueryRow(
 			fmt.Sprintf(`
 				SELECT id, label, bytes_total, chunk_count
 				FROM sources
-				WHERE session_id = ? AND %s AND content_hash = ?
+				WHERE session_id = ? AND %s AND content_hash = ? AND substr(id, 1, 4) != 'jit_'
 				ORDER BY accessed_ts DESC
 				LIMIT 1
 			`, worktreeMatchSQL("worktree")),
@@ -343,7 +344,11 @@ func (q Q) IndexContent(in IndexInput) (SourceRef, error) {
 		var rb [3]byte
 		_, _ = rand.Read(rb[:])
 		cnt := sourceCounter.Add(1)
-		id = fmt.Sprintf("s_%d_%x_%d", now, rb, cnt)
+		prefix := "s_"
+		if in.JIT {
+			prefix = "jit_"
+		}
+		id = fmt.Sprintf("%s%d_%x_%d", prefix, now, rb, cnt)
 	}
 	isoDate := time.UnixMilli(now).UTC().Format(time.RFC3339Nano)
 	chunks := ChunkContentDetailed(in.Content, MaxChunkBytes, lbl, in.IsMarkdown)

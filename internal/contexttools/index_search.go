@@ -893,10 +893,17 @@ func (d Deps) jitIndexTargets(
 
 			mk := jitMetaKey(sessionID, string(cr.Logical()), "url:"+safeURL)
 			prev, ok, _ := store.GetMeta(db.Q, mk)
-			if ok && prev.SourceID != "" && prev.ContentHash == contentHash && db.SourceExists(prev.SourceID) {
+			redactionStale := snap.SecretRedaction && !prev.Redacted
+			hasDedicatedID := ok && prev.SourceID != "" && strings.HasPrefix(prev.SourceID, "jit_") && db.SourceExists(prev.SourceID)
+			if hasDedicatedID && !redactionStale && prev.ContentHash == contentHash {
 				db.TouchSource(prev.SourceID, d.now().UnixMilli())
 				addID(prev.SourceID)
 				continue
+			}
+
+			prevID := ""
+			if hasDedicatedID {
+				prevID = prev.SourceID
 			}
 
 			var ref store.SourceRef
@@ -909,8 +916,9 @@ func (d Deps) jitIndexTargets(
 					Kind:      "web",
 					Label:     safeURL,
 					Content:   processed,
-					SourceID:  prev.SourceID,
-					Dedup:     prev.SourceID == "" && !anon,
+					SourceID:  prevID,
+					Dedup:     false,
+					JIT:       true,
 				})
 				if iErr != nil {
 					return iErr
@@ -918,6 +926,7 @@ func (d Deps) jitIndexTargets(
 				return store.SetMeta(tx.Q, mk, store.JITSourceMeta{
 					SourceID:    ref.SourceID,
 					ContentHash: contentHash,
+					Redacted:    snap.SecretRedaction,
 				})
 			}); uErr != nil {
 				return nil, nil, indexedFresh, uErr
@@ -1108,7 +1117,9 @@ func (d Deps) jitIndexFile(
 ) (sourceID string, indexedFresh bool, err error) {
 	mk := jitMetaKey(sessionID, string(cr.Logical()), "file:"+normalizeJITPath(realAbs))
 	prev, ok, _ := store.GetMeta(db.Q, mk)
-	if ok && prev.SourceID != "" && prev.MtimeNs == mtimeNs && prev.Size == size && db.SourceExists(prev.SourceID) {
+	redactionStale := snap.SecretRedaction && !prev.Redacted
+	hasDedicatedID := ok && prev.SourceID != "" && strings.HasPrefix(prev.SourceID, "jit_") && db.SourceExists(prev.SourceID)
+	if hasDedicatedID && !redactionStale && prev.MtimeNs == mtimeNs && prev.Size == size {
 		db.TouchSource(prev.SourceID, d.now().UnixMilli())
 		return prev.SourceID, false, nil
 	}
@@ -1133,7 +1144,7 @@ func (d Deps) jitIndexFile(
 	}
 
 	prevID := ""
-	if ok && prev.SourceID != "" && db.SourceExists(prev.SourceID) {
+	if hasDedicatedID {
 		prevID = prev.SourceID
 	}
 
@@ -1148,7 +1159,8 @@ func (d Deps) jitIndexFile(
 			Label:     label,
 			Content:   textToIndex,
 			SourceID:  prevID,
-			Dedup:     prevID == "" && !anon,
+			Dedup:     false,
+			JIT:       true,
 		})
 		if iErr != nil {
 			return iErr
@@ -1158,11 +1170,12 @@ func (d Deps) jitIndexFile(
 			MtimeNs:     mtimeNs,
 			Size:        size,
 			ContentHash: ref.ContentHash,
+			Redacted:    snap.SecretRedaction,
 		})
 	}); uErr != nil {
 		return "", false, uErr
 	}
-	return ref.SourceID, !ref.Deduplicated, nil
+	return ref.SourceID, true, nil
 }
 
 func jitMetaKey(sessionID identity.SessionID, worktree, target string) store.MetaKey[store.JITSourceMeta] {

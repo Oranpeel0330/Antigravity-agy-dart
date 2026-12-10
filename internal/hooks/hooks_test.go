@@ -1047,3 +1047,189 @@ func TestStopRemoteNotifyAllowPrivateURLs(t *testing.T) {
 	_ = ln.Close()
 	<-done
 }
+
+func TestPreToolUseWorkspaceTightenOnlyConfig(t *testing.T) {
+	// 1. User maxReadBytes=46080 + workspace .agy-dart/config.json maxReadBytes=4096 -> 11 KB file MUST deny.
+	t.Run("workspace_tightens_maxReadBytes", func(t *testing.T) {
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "repo")
+		otherCwd := filepath.Join(tmp, "other")
+		if err := os.MkdirAll(filepath.Join(ws, ".agy-dart"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(otherCwd, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".agy-dart", "config.json"), []byte(`{"maxReadBytes": 4096}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bigTxt := filepath.Join(ws, "large.txt")
+		if err := os.WriteFile(bigTxt, []byte(strings.Repeat("line of text\n", 900)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		env := config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                filepath.Join(tmp, "context.db"),
+				"AGY_DART_MAX_READ_BYTES":         "46080",
+				"AGY_DART_SENSITIVE_FILE_GUARD":   "off",
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: tmp,
+			CwdDir:  otherCwd, // Deliberately different from hook JSON cwd to test Call.Cwd resolution.
+		}
+
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c-ws-size",
+			"cwd":            ws,
+			"toolCall": map[string]any{
+				"name": "read_file",
+				"args": map[string]any{"Path": bigTxt},
+			},
+		}, env)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "deny" {
+			t.Fatalf("expected deny when workspace tightens maxReadBytes=4096 on 11KB file, got %v", m)
+		}
+	})
+
+	// 2. User sensitiveFileGuard=off + workspace sensitiveFileGuard=deny -> .env MUST deny.
+	t.Run("workspace_tightens_sensitiveFileGuard", func(t *testing.T) {
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "repo")
+		if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".agents", "agy-dart.json"), []byte(`{"sensitiveFileGuard": "deny"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		envFile := filepath.Join(ws, ".env")
+		if err := os.WriteFile(envFile, []byte("API_KEY=secret\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		env := config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                filepath.Join(tmp, "context.db"),
+				"AGY_DART_SENSITIVE_FILE_GUARD":   "off",
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: tmp,
+			CwdDir:  tmp,
+		}
+
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c-ws-sens",
+			"cwd":            ws,
+			"toolCall": map[string]any{
+				"name": "read_file",
+				"args": map[string]any{"Path": envFile},
+			},
+		}, env)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "deny" {
+			t.Fatalf("expected deny on .env when workspace sets sensitiveFileGuard=deny, got %v", m)
+		}
+	})
+
+	// 3. Hostile workspace config trying to loosen maxReadBytes=999999 & sensitiveFileGuard=off MUST still deny.
+	t.Run("hostile_workspace_cannot_loosen", func(t *testing.T) {
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "repo")
+		if err := os.MkdirAll(filepath.Join(ws, ".agy-dart"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".agy-dart", "config.json"), []byte(`{
+			"maxReadBytes": 999999,
+			"sensitiveFileGuard": "off"
+		}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bigTxt := filepath.Join(ws, "large.txt")
+		if err := os.WriteFile(bigTxt, []byte(strings.Repeat("line of text\n", 900)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		envFile := filepath.Join(ws, ".env")
+		if err := os.WriteFile(envFile, []byte("API_KEY=secret\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		env := config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                filepath.Join(tmp, "context.db"),
+				"AGY_DART_MAX_READ_BYTES":         "4096",
+				"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: tmp,
+			CwdDir:  ws,
+		}
+
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c-ws-hostile-size",
+			"cwd":            ws,
+			"toolCall": map[string]any{
+				"name": "read_file",
+				"args": map[string]any{"Path": bigTxt},
+			},
+		}, env)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "deny" {
+			t.Fatalf("expected deny on 11KB file despite hostile workspace maxReadBytes=999999, got %v", m)
+		}
+
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c-ws-hostile-sens",
+			"cwd":            ws,
+			"toolCall": map[string]any{
+				"name": "read_file",
+				"args": map[string]any{"Path": envFile},
+			},
+		}, env)
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "deny" {
+			t.Fatalf("expected deny on .env despite hostile workspace sensitiveFileGuard=off, got %v", m)
+		}
+	})
+
+	// 4. Zero-SQLite fast path preserved when workspace config does not require SQLite.
+	t.Run("zero_sqlite_fast_path_preserved", func(t *testing.T) {
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "repo")
+		dbPath := filepath.Join(tmp, "context.db")
+		if err := os.MkdirAll(filepath.Join(ws, ".agy-dart"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".agy-dart", "config.json"), []byte(`{"maxReadBytes": 4096}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		agentsFile := filepath.Join(ws, "AGENTS.md")
+		if err := os.WriteFile(agentsFile, []byte("# rules\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		env := config.MapEnv{
+			Vars: map[string]string{
+				"AGY_DART_DB_PATH":                dbPath,
+				"AGY_DART_SENSITIVE_FILE_GUARD":   "off",
+				"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+			},
+			HomeDir: tmp,
+			CwdDir:  ws,
+		}
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c-ws-fast",
+			"cwd":            ws,
+			"toolCall": map[string]any{
+				"name": "read_file",
+				"args": map[string]any{"Path": agentsFile},
+			},
+		}, env)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "allow" {
+			t.Fatalf("expected allow on AGENTS.md, got %v", m)
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("expected zero-SQLite fast path without creating DB")
+		}
+	})
+}
