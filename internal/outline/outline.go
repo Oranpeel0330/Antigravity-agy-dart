@@ -19,6 +19,28 @@ type Symbol struct {
 	Children  []Symbol
 }
 
+// FlatSymbol pairs a Symbol with its 1-based nesting depth for enclosing lookups.
+type FlatSymbol struct {
+	Symbol
+	Depth int
+}
+
+// Flatten flattens a hierarchical symbol slice while preserving nesting depth.
+func Flatten(syms []Symbol) []FlatSymbol {
+	var out []FlatSymbol
+	var walk func(list []Symbol, depth int)
+	walk = func(list []Symbol, depth int) {
+		for _, s := range list {
+			out = append(out, FlatSymbol{Symbol: s, Depth: depth})
+			if len(s.Children) > 0 {
+				walk(s.Children, depth+1)
+			}
+		}
+	}
+	walk(syms, 1)
+	return out
+}
+
 func Symbols(relPath string, src []byte, maxDepth int) []Symbol {
 	if len(src) == 0 {
 		return nil
@@ -88,13 +110,21 @@ func splitLines(s string) []string {
 }
 
 func Render(relPath string, lineCount int, syms []Symbol, budget utf8cap.Budget) string {
+	return RenderWithEncoding(relPath, "", lineCount, syms, budget)
+}
+
+func RenderWithEncoding(relPath, encoding string, lineCount int, syms []Symbol, budget utf8cap.Budget) string {
 	limit := int(budget)
 	if limit <= 0 {
 		return ""
 	}
-	header := fmt.Sprintf("%s (%d lines):", relPath, lineCount)
+	encSuffix := ""
+	if tag := utf8cap.FormatReadOnlyEncodingTag(encoding); tag != "" {
+		encSuffix = " " + tag
+	}
+	header := fmt.Sprintf("%s (%d lines)%s:", relPath, lineCount, encSuffix)
 	if len(syms) == 0 {
-		header = fmt.Sprintf("%s (%d lines): (no symbols)", relPath, lineCount)
+		header = fmt.Sprintf("%s (%d lines)%s: (no symbols)", relPath, lineCount, encSuffix)
 	}
 	if utf8cap.EscapedLen(header) > limit {
 		return utf8cap.TruncateEscaped(header, budget)

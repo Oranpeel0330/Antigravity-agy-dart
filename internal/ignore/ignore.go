@@ -1,19 +1,19 @@
 package ignore
 
 import (
-	"bytes"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+
+	"agy-dart/internal/utf8cap"
 )
 
 const (
 	MaxIgnoreFileBytes = 256 * 1024
 	maxTotalRules      = 16384
-	binaryProbeBytes   = 8192
 )
 
 type Profile uint8
@@ -587,24 +587,7 @@ func matchGlobSegment(pat, s string) bool {
 }
 
 func LikelyBinary(head []byte) bool {
-	n := len(head)
-	if n == 0 {
-		return false
-	}
-	if n > binaryProbeBytes {
-		n = binaryProbeBytes
-	}
-	probe := head[:n]
-	if bytes.IndexByte(probe, 0) >= 0 {
-		return true
-	}
-	ctrl := 0
-	for _, b := range probe {
-		if b < 0x20 && b != '\t' && b != '\n' && b != '\r' && b != '\f' {
-			ctrl++
-		}
-	}
-	return ctrl*10 > n*3
+	return utf8cap.IsLikelyBinary(head)
 }
 
 var fileTypeExts = map[string][]string{
