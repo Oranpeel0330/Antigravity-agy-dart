@@ -740,32 +740,32 @@ func TestPR12RelativeSymlinkAndJunctionEscapeBlocked(t *testing.T) {
 		"capabilities":    map[string]any{},
 	})
 
-	// 1. Direct relative directory and file escape via ctx_search(path) MUST be rejected.
-	for _, relTarget := range []string{"ln/junc", "ln/junc/out.txt"} {
+	// 1. Direct relative AND workspace-contained absolute directory/file escape via ctx_search(path) MUST be rejected.
+	for _, target := range []string{"ln/junc", "ln/junc/out.txt", juncDir, filepath.Join(juncDir, "out.txt")} {
 		resp, raw := pc.call("tools/call", map[string]any{
 			"name": "ctx_search",
 			"arguments": map[string]any{
 				"cwd":     h.wsDir,
-				"path":    relTarget,
+				"path":    target,
 				"queries": []string{"OUTSIDE_ESCAPE_NEEDLE"},
 			},
 		})
 		if isErr, _ := resp["result"].(map[string]any)["isError"].(bool); !isErr {
-			t.Fatalf("expected ctx_search(path: %q) to reject escaping symlink/junction, got %s", relTarget, raw)
+			t.Fatalf("expected ctx_search(path: %q) to reject escaping symlink/junction, got %s", target, raw)
 		}
 	}
 
-	// 2. Direct relative directory and file escape via ctx_index(path) MUST be rejected.
-	for _, relTarget := range []string{"ln/junc", "ln/junc/out.txt"} {
+	// 2. Direct relative AND workspace-contained absolute directory/file escape via ctx_index(path) MUST be rejected.
+	for _, target := range []string{"ln/junc", "ln/junc/out.txt", juncDir, filepath.Join(juncDir, "out.txt")} {
 		resp, raw := pc.call("tools/call", map[string]any{
 			"name": "ctx_index",
 			"arguments": map[string]any{
 				"cwd":  h.wsDir,
-				"path": relTarget,
+				"path": target,
 			},
 		})
 		if isErr, _ := resp["result"].(map[string]any)["isError"].(bool); !isErr {
-			t.Fatalf("expected ctx_index(path: %q) to reject escaping symlink/junction, got %s", relTarget, raw)
+			t.Fatalf("expected ctx_index(path: %q) to reject escaping symlink/junction, got %s", target, raw)
 		}
 	}
 
