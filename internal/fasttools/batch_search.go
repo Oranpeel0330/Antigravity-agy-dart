@@ -112,7 +112,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("Error: 'queries' supports at most 20 queries per call.")
 	}
 
-	root, _, err := d.Workspace.Root(ctx, args.Cwd, c.Session)
+	root, err := d.resolveWorkspace(ctx, c, args.Cwd, false)
 	if err != nil {
 		return mcp.Errorf("Error: %v", err)
 	}

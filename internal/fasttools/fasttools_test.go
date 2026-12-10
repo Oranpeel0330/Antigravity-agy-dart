@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"agy-dart/internal/config"
 	"agy-dart/internal/fasttools"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/index"
@@ -566,5 +567,92 @@ func TestBatchSearchCacheAfterPoolLRUEvictionAndRebuild(t *testing.T) {
 	})
 	if isErr || !strings.Contains(txt3, "beta_evict_tok updated") {
 		t.Fatalf("expected updated content after rebuild: isErr=%v txt=%s", isErr, txt3)
+	}
+}
+
+func TestFastToolsFailFastInsidePluginDirAndResolveSQLiteFallback(t *testing.T) {
+	pluginBase := t.TempDir()
+	pluginCwd := filepath.Join(pluginBase, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(pluginCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := config.MapEnv{
+		Vars:    map[string]string{},
+		HomeDir: t.TempDir(),
+		CwdDir:  pluginCwd,
+	}
+	res := workspace.NewResolver(config.NewProvider(env), env)
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: res,
+	})
+
+	cases := []struct {
+		tool string
+		args map[string]any
+	}{
+		{
+			tool: "batch_search",
+			args: map[string]any{
+				"toolSummary": "Search inside plugin guard",
+				"queries":     []map[string]any{{"type": "text", "pattern": "hello"}},
+			},
+		},
+		{
+			tool: "read_slices",
+			args: map[string]any{
+				"toolSummary": "Read inside plugin guard",
+				"outlines":    []string{"README.md"},
+			},
+		},
+		{
+			tool: "run_checks",
+			args: map[string]any{
+				"toolSummary": "Run checks inside plugin guard",
+				"commands":    []string{"echo hi"},
+			},
+		},
+		{
+			tool: "apply_edits",
+			args: map[string]any{
+				"toolSummary": "Edit inside plugin guard",
+				"edits":       []map[string]any{{"path": "foo.txt", "create": "x"}},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		txt, isErr, _ := pc.callTool(tc.tool, tc.args)
+		if !isErr || !strings.Contains(txt, "inside plugin directory") || !strings.Contains(txt, "'cwd'") {
+			t.Fatalf("%s: expected fail-fast inside-plugin error telling caller to pass cwd, got (isErr=%v): %s", tc.tool, isErr, txt)
+		}
+	}
+
+	// When an existing SQLite store has a unique active primary workspace, omitted cwd resolves cleanly.
+	wsDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsDir, "note.txt"), []byte("unique_ws_token\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "state.db"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	active := true
+	if err := store.SetMeta(db.Q, store.KeySessionWorkspace("conv-fast-1"), store.SessionWorkspace{
+		Cwd:       wsDir,
+		Active:    &active,
+		UpdatedTs: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res.SetExistingStore(func() (*store.DB, error) { return db, nil })
+
+	txt, isErr, _ := pc.callTool("batch_search", map[string]any{
+		"toolSummary": "Search via active workspace fallback",
+		"queries":     []map[string]any{{"type": "text", "pattern": "unique_ws_token"}},
+	})
+	if isErr || !strings.Contains(txt, "unique_ws_token") {
+		t.Fatalf("expected batch_search to resolve via unique active workspace, got (isErr=%v): %s", isErr, txt)
 	}
 }
