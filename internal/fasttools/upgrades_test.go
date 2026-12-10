@@ -236,14 +236,17 @@ func TestRunChecksFailFastCWatchHydrateCrashAndOverflow(t *testing.T) {
 		t.Fatalf("expected CI=[1] default and CI=[] explicit override, got:\n%s", ciTxt)
 	}
 
-	// 4. Watch-mode timeout hint + Crash diagnostics (POSIX 137 & NTSTATUS 3221225477).
+	// 4. Watch-mode timeout hint + Crash diagnostics (POSIX 137; live Windows NTSTATUS on Windows).
+	diagCmds := []any{
+		map[string]any{"name": "watch-to", "command": sleepAndFailWatchCmd(4), "timeoutSec": 1},
+		map[string]any{"name": "oom-137", "command": exitCodeCmd("137")},
+	}
+	if runtime.GOOS == "windows" {
+		diagCmds = append(diagCmds, map[string]any{"name": "nt-access", "command": exitCodeCmd("-1073741819")})
+	}
 	diagTxt, isErr, _ := pc.callTool("run_checks", map[string]any{
-		"cwd": wsDir,
-		"commands": []any{
-			map[string]any{"name": "watch-to", "command": sleepAndFailWatchCmd(4), "timeoutSec": 1},
-			map[string]any{"name": "oom-137", "command": exitCodeCmd("137")},
-			map[string]any{"name": "nt-access", "command": exitCodeCmd("-1073741819")},
-		},
+		"cwd":      wsDir,
+		"commands": diagCmds,
 	})
 	if isErr {
 		t.Fatalf("diag run_checks failed: %s", diagTxt)
@@ -254,8 +257,10 @@ func TestRunChecksFailFastCWatchHydrateCrashAndOverflow(t *testing.T) {
 	if !strings.Contains(diagTxt, "SIGKILL / exit 137") {
 		t.Fatalf("expected exit 137 SIGKILL/OOM label, got:\n%s", diagTxt)
 	}
-	if !strings.Contains(diagTxt, "0xC0000005") || !strings.Contains(diagTxt, "STATUS_ACCESS_VIOLATION") {
-		t.Fatalf("expected Windows NTSTATUS ACCESS_VIOLATION diagnostic, got:\n%s", diagTxt)
+	if runtime.GOOS == "windows" {
+		if !strings.Contains(diagTxt, "0xC0000005") || !strings.Contains(diagTxt, "STATUS_ACCESS_VIOLATION") {
+			t.Fatalf("expected Windows NTSTATUS ACCESS_VIOLATION diagnostic, got:\n%s", diagTxt)
+		}
 	}
 
 	// 5. Overflow archiving into SQLite FTS5 with secret redaction & NO spill files.
