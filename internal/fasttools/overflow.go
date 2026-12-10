@@ -19,16 +19,27 @@ func scrubHeadSeam(raw string) string {
 	if norm == "" {
 		return ""
 	}
+	var out string
 	if strings.HasSuffix(norm, "\n") {
-		return strings.TrimRight(norm, "\n")
+		out = strings.TrimRight(norm, "\n")
+	} else if idx := strings.LastIndexByte(norm, '\n'); idx >= 0 {
+		out = strings.TrimRight(norm[:idx], "\n")
+	} else if sp := strings.LastIndexAny(norm, " \t\r"); sp >= 0 {
+		out = strings.TrimRight(norm[:sp], " \t\r")
 	}
-	if idx := strings.LastIndexByte(norm, '\n'); idx >= 0 {
-		return strings.TrimRight(norm[:idx], "\n")
+	if out == "" {
+		return ""
 	}
-	if sp := strings.LastIndexAny(norm, " \t\r"); sp >= 0 {
-		return strings.TrimRight(norm[:sp], " \t\r")
+	// Drop any unclosed PEM block at the tail of head so multi-line private keys
+	// sliced across [middle omitted] never survive as raw unredacted lines.
+	if bIdx := strings.LastIndex(out, "-----BEGIN "); bIdx >= 0 && bIdx > strings.LastIndex(out, "-----END ") {
+		lineStart := strings.LastIndexByte(out[:bIdx], '\n')
+		if lineStart < 0 {
+			return ""
+		}
+		out = strings.TrimRight(out[:lineStart], "\n")
 	}
-	return ""
+	return out
 }
 
 func scrubTailSeam(raw string) string {
@@ -36,16 +47,30 @@ func scrubTailSeam(raw string) string {
 	if norm == "" {
 		return ""
 	}
+	var out string
 	if strings.HasPrefix(norm, "\n") {
-		return strings.Trim(norm, "\n")
+		out = strings.Trim(norm, "\n")
+	} else if idx := strings.IndexByte(norm, '\n'); idx >= 0 {
+		out = strings.Trim(norm[idx+1:], "\n")
+	} else if sp := strings.IndexAny(norm, " \t\r"); sp >= 0 {
+		out = strings.TrimLeft(norm[sp:], " \t\r")
 	}
-	if idx := strings.IndexByte(norm, '\n'); idx >= 0 {
-		return strings.Trim(norm[idx+1:], "\n")
+	if out == "" {
+		return ""
 	}
-	if sp := strings.IndexAny(norm, " \t\r"); sp >= 0 {
-		return strings.TrimLeft(norm[sp:], " \t\r")
+	// Drop any orphaned PEM tail ending before its own BEGIN marker so partial
+	// multi-line private key bodies are never stored unredacted in SQLite.
+	if eIdx := strings.Index(out, "-----END "); eIdx >= 0 {
+		bIdx := strings.Index(out, "-----BEGIN ")
+		if bIdx < 0 || eIdx < bIdx {
+			lineEnd := strings.IndexByte(out[eIdx:], '\n')
+			if lineEnd < 0 {
+				return ""
+			}
+			out = strings.Trim(out[eIdx+lineEnd+1:], "\n")
+		}
 	}
-	return ""
+	return out
 }
 
 func combineCheckInlineOutput(o sandbox.Output) string {

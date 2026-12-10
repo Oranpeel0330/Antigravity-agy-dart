@@ -200,7 +200,8 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 			return mcp.Errorf("Tool error (ctx_index): File not found: %s", rawPath)
 		}
 		if st.IsDir() {
-			return d.indexDirectory(ctx, db, cr, snap, sessionID, anon, absPath, rawPath, resolvedLabel, args.Glob, args.MaxFiles, args.Depth, isRel)
+			insideWS := isRel || (cr.Logical() != "" && pathutil.Contains(cr.Logical(), pathutil.Abs(absPath)))
+			return d.indexDirectory(ctx, db, cr, snap, sessionID, anon, absPath, rawPath, resolvedLabel, args.Glob, args.MaxFiles, args.Depth, insideWS)
 		}
 		if !st.Mode().IsRegular() {
 			return mcp.Errorf("Tool error (ctx_index): Not a regular file or directory: %s", rawPath)
@@ -971,7 +972,8 @@ func (d Deps) jitIndexTargets(
 			if rErr != nil {
 				return nil, nil, indexedFresh, rErr
 			}
-			if isRel && !pathutil.Contains(cr.Real(), dirRoot.Real()) {
+			insideWS := isRel || (cr.Logical() != "" && pathutil.Contains(cr.Logical(), pathutil.Abs(absPath)))
+			if insideWS && !pathutil.Contains(cr.Real(), dirRoot.Real()) {
 				return nil, nil, indexedFresh, fmt.Errorf("Blocked indexing directory escaping workspace: %s", rawTarget)
 			}
 			if isUnsafeBroadDir(dirRoot.Real(), d.env().Home()) {
