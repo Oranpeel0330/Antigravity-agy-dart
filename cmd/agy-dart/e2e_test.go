@@ -1362,7 +1362,7 @@ func islandE2EBinary(t *testing.T) func(t *testing.T, mutexSuffix string, extra 
 				env = append(env, kv)
 			}
 		}
-		cmd := exec.Command(bin, "island", "--dock", "top-right")
+		cmd := exec.Command(bin, "island", "--dock=top-right")
 		cmd.Dir = tmp
 		cmd.Env = append(env,
 			"AGY_DART_ISLAND_LOG_PATH="+crashLog,

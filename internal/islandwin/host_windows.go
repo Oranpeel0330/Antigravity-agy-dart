@@ -1050,6 +1050,7 @@ func (h *IslandHost) hideForBackground() {
 	h.stopAnimTimer()
 	h.cancelIdleHibernate()
 	h.renderer.HibernateD2D()
+	h.trimDue = true
 	st.HostHidden = true
 	h.syncUITickTimer()
 	procShowWindow.Call(h.hwnd, swHide)
@@ -1690,6 +1691,7 @@ func (h *IslandHost) createHostWindow() bool {
 		0, 0, h.hinst, 0)
 	h.hwnd = hwnd
 	if hwnd == 0 {
+		activeHost.CompareAndSwap(h, nil)
 		return false
 	}
 	h.geo.DPI = queryWindowDPI(hwnd)
@@ -1772,6 +1774,7 @@ func (h *IslandHost) wndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) u
 		if ApplyMixedDpiChange(&h.geo, highWord(wParam), suggested) {
 			h.spring.SetWindowPositionImmediate(h.geo.WinLeftDip, h.geo.WinTopDip)
 			h.destroyPaletteDots() // the next menu rebuilds them at the new size
+			h.trimDue = true
 			h.renderAndPresent()
 		}
 		return 0
@@ -2091,6 +2094,10 @@ func (h *IslandHost) shutdown(fromWmDestroy bool) {
 	destroyWindow(h.tooltipHwnd)
 	h.tooltipHwnd = 0
 	h.destroyPaletteDots()
+	if h.prewarmed != nil {
+		h.prewarmed.Wait()
+		h.prewarmed = nil
+	}
 	h.renderer.Shutdown()
 	activeHost.CompareAndSwap(h, nil)
 	hwnd := h.hwnd
@@ -2147,6 +2154,7 @@ func (h *IslandHost) Run() int {
 	windowOK := h.createHostWindow()
 	if h.prewarmed != nil {
 		h.prewarmed.Wait()
+		h.prewarmed = nil
 	}
 	// Initialize fills in whatever prewarm could not create and records why.
 	if !h.renderer.Initialize() {

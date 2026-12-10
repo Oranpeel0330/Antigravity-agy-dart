@@ -295,6 +295,41 @@ func TestHostIdleMemoryTimers(t *testing.T) {
 	if h.renderer.d2dFactory == 0 || !h.trimTimerActive {
 		t.Error("the frame after hibernation did not rebuild Direct2D and arm the trim")
 	}
+
+	// Complete the trim, then verify hostOnly background-hide -> reveal re-arms settle trim.
+	h.onTimer(timerSettleTrim)
+	if h.trimDue || h.trimTimerActive {
+		t.Fatal("settle trim did not clear before hideForBackground check")
+	}
+	origDemo, origHostOnly := h.state.IsDemoMode, h.state.HostOnly
+	h.state.IsDemoMode = false
+	h.state.HostOnly = true
+	if !h.isHostForegroundActive() {
+		h.hideForBackground()
+		if !h.state.HostHidden || !h.trimDue {
+			t.Fatalf("hideForBackground: HostHidden=%v trimDue=%v, want both true", h.state.HostHidden, h.trimDue)
+		}
+		h.revealFromHidden(false)
+		if h.state.HostHidden || !h.trimTimerActive {
+			t.Fatalf("revealFromHidden: HostHidden=%v trimTimerActive=%v, want false/true", h.state.HostHidden, h.trimTimerActive)
+		}
+	}
+	h.state.IsDemoMode, h.state.HostOnly = origDemo, origHostOnly
+
+	// Complete the trim, then verify a DPI change re-arms settle trim.
+	h.onTimer(timerSettleTrim)
+	if h.trimDue || h.trimTimerActive {
+		t.Fatal("settle trim did not clear before wmDpiChanged check")
+	}
+	newDPI := uintptr(144)
+	if h.geo.DPI == 144 {
+		newDPI = 120
+	}
+	h.wndProc(h.hwnd, wmDpiChanged, (newDPI<<16)|newDPI, 0)
+	if !h.trimTimerActive {
+		t.Error("wmDpiChanged did not re-arm settle trim after surface rebuild")
+	}
+
 	if n, hr := h.renderer.ComErrorCount(); n != 0 {
 		t.Errorf("%d COM errors, last 0x%08X", n, hr)
 	}
