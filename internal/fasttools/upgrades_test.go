@@ -954,6 +954,21 @@ func TestPartialCaptureSeamScrubbingAndFooter(t *testing.T) {
 	if !strings.Contains(pemCombined, "prefix ok") || !strings.Contains(pemCombined, "suffix ok") {
 		t.Fatalf("expected surrounding non-PEM lines preserved, got:\n%s", pemCombined)
 	}
+
+	// Non-key banners like "-----BEGIN TEST REPORT-----" / "-----END TEST REPORT-----"
+	// MUST NOT wipe normal log output across the seam.
+	bannerHead := "-----BEGIN TEST REPORT-----\n" + strings.Repeat("log line ok\n", 200) + "FAIL: important_test\npartial_tail_line"
+	bannerTail := "partial_head_line\nTAIL_KEEP_BEFORE\n-----END TEST REPORT-----\nTAIL_KEEP_AFTER\n"
+	bannerCombined, _ := fasttools.CombineCheckFullOutputForTest(sandbox.Output{
+		Stdout:     bannerHead,
+		StdoutTail: bannerTail,
+		Truncated:  true,
+	})
+	for _, want := range []string{"-----BEGIN TEST REPORT-----", "FAIL: important_test", "TAIL_KEEP_BEFORE", "-----END TEST REPORT-----", "TAIL_KEEP_AFTER"} {
+		if !strings.Contains(bannerCombined, want) {
+			t.Fatalf("non-PEM banner wiped expected output %q:\n%s", want, bannerCombined)
+		}
+	}
 }
 
 func TestApplyEditsVerifyCwdBlocksWindowsJunction(t *testing.T) {
@@ -999,5 +1014,57 @@ func TestApplyEditsVerifyCwdBlocksWindowsJunction(t *testing.T) {
 	}
 	if string(after) != orig {
 		t.Fatalf("target file was modified despite verify.cwd Windows junction escape:\n%s", string(after))
+	}
+
+	// Volume GUID junction (mklink /J ws\vjunc \\?\Volume{...}\...\outside) MUST also be blocked
+	// for both apply_edits file creation and verify.cwd.
+	outsideReal, rErr := pathutil.Real(pathutil.Abs(outsideDir))
+	if rErr != nil {
+		t.Fatalf("Real(outsideDir) failed: %v", rErr)
+	}
+	volDrive := filepath.VolumeName(string(outsideReal))
+	if len(volDrive) == 2 && volDrive[1] == ':' {
+		volOut, vErr := exec.Command("mountvol", volDrive+`\`, "/L").CombinedOutput()
+		volGUID := strings.TrimSpace(string(volOut))
+		if vErr == nil && strings.HasPrefix(strings.ToLower(volGUID), `\\?\volume{`) {
+			relWithoutDrive := strings.TrimLeft(string(outsideReal)[len(volDrive):], `\`)
+			volTarget := strings.TrimRight(volGUID, `\`) + `\` + relWithoutDrive
+			vjnPath := filepath.Join(wsDir, "vjunc")
+			outV, mkErr := exec.Command("cmd", "/c", "mklink", "/J", vjnPath, volTarget).CombinedOutput()
+			if mkErr != nil {
+				t.Fatalf("mklink /J volume GUID failed: %v\n%s", mkErr, string(outV))
+			}
+			t.Cleanup(func() { _ = os.Remove(vjnPath) })
+
+			createTxt, createIsErr, _ := pc.callTool("apply_edits", map[string]any{
+				"cwd": wsDir,
+				"edits": []any{
+					map[string]any{
+						"path":   "vjunc/pwn.txt",
+						"create": "pwned\n",
+					},
+				},
+			})
+			if !createIsErr {
+				t.Fatalf("expected apply_edits create through Volume GUID junction to fail, got:\n%s", createTxt)
+			}
+			if _, statErr := os.Stat(filepath.Join(outsideDir, "pwn.txt")); statErr == nil {
+				t.Fatalf("apply_edits created file outside workspace through Volume GUID junction")
+			}
+
+			verTxt, verIsErr, _ := pc.callTool("apply_edits", map[string]any{
+				"cwd":    wsDir,
+				"verify": map[string]any{"command": "echo SHOULD_NOT_RUN", "cwd": "vjunc"},
+				"edits": []any{
+					map[string]any{
+						"path":  "app.go",
+						"hunks": []any{map[string]any{"target": "return 1", "replacement": "return 2"}},
+					},
+				},
+			})
+			if !verIsErr || !strings.Contains(verTxt, "0 files modified") || !strings.Contains(verTxt, "AGY_DART_ALLOW_OUTSIDE_VERIFY_CWD=1") {
+				t.Fatalf("expected verify.cwd Volume GUID junction escape rejection, got isErr=%v:\n%s", verIsErr, verTxt)
+			}
+		}
 	}
 }
