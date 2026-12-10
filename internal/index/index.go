@@ -2,6 +2,7 @@ package index
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -19,12 +20,15 @@ import (
 
 	"agy-dart/internal/ignore"
 	"agy-dart/internal/pathutil"
+	"agy-dart/internal/utf8cap"
 )
 
 const (
 	DefaultFullBudgetBytes = 48 * 1024 * 1024
 	DefaultMaxWorkspaces   = 4
 	MaxFileBytes           = 4 * 1024 * 1024
+	DefaultWalkTimeout     = 12 * time.Second
+	DefaultWalkMaxDirs     = 20_000
 	snapshotMagic          = "AGYFST02"
 )
 
@@ -42,7 +46,19 @@ type FileRecord struct {
 	ModTime     int64
 	Sensitive   bool
 	HasNonASCII bool
+	Encoding    string
 	Content     []byte
+}
+
+type WalkOptions struct {
+	Timeout time.Duration
+	MaxDirs int
+}
+
+type WalkResult struct {
+	Files     []string
+	Matcher   *ignore.Matcher
+	Truncated bool
 }
 
 type Stats struct {
@@ -127,20 +143,50 @@ func isSensitivePath(relPosix string) bool {
 }
 
 func WalkWorkspaceFiles(root pathutil.Abs, includeHidden bool) ([]string, *ignore.Matcher, error) {
+	res, err := WalkWorkspaceFilesCtx(context.Background(), root, includeHidden, WalkOptions{})
+	return res.Files, res.Matcher, err
+}
+
+func WalkWorkspaceFilesCtx(ctx context.Context, root pathutil.Abs, includeHidden bool, opts WalkOptions) (WalkResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = DefaultWalkTimeout
+	}
+	maxDirs := opts.MaxDirs
+	if maxDirs <= 0 {
+		maxDirs = DefaultWalkMaxDirs
+	}
+	walkCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	absRoot, err := pathutil.Resolve("", string(root))
 	if err != nil {
-		return nil, nil, err
+		return WalkResult{}, err
 	}
 	rootStr := string(absRoot)
 	matcher := ignore.Load(rootStr, ignore.ProfileWalk)
 	matcher.SetIncludeHidden(includeHidden)
 
 	var rels []string
+	dirsVisited := 0
+	truncated := false
 	err = filepath.WalkDir(rootStr, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkCtx.Err() != nil {
+			truncated = true
+			return filepath.SkipAll
+		}
 		if walkErr != nil {
 			return nil
 		}
 		if p == rootStr {
+			dirsVisited++
+			if dirsVisited > maxDirs {
+				truncated = true
+				return filepath.SkipAll
+			}
 			return nil
 		}
 		name := d.Name()
@@ -152,6 +198,11 @@ func WalkWorkspaceFiles(root pathutil.Abs, includeHidden bool) ([]string, *ignor
 		if d.IsDir() {
 			if matcher.Ignored(relPosix, true) {
 				return filepath.SkipDir
+			}
+			dirsVisited++
+			if dirsVisited > maxDirs {
+				truncated = true
+				return filepath.SkipAll
 			}
 			return nil
 		}
@@ -168,7 +219,11 @@ func WalkWorkspaceFiles(root pathutil.Abs, includeHidden bool) ([]string, *ignor
 		return nil
 	})
 	sort.Strings(rels)
-	return rels, matcher, err
+	return WalkResult{
+		Files:     rels,
+		Matcher:   matcher,
+		Truncated: truncated,
+	}, err
 }
 
 func hasNonASCIIBytes(b []byte) bool {
@@ -297,27 +352,32 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 				if readErr != nil || len(data) == 0 || len(data) > MaxFileBytes {
 					continue
 				}
-				if ignore.LikelyBinary(data) {
-					if localSkipped[wid] == nil {
-						localSkipped[wid] = make(map[string]fileStatKey)
+				dec, decErr := utf8cap.DecodeText(data)
+				if decErr != nil {
+					if errors.Is(decErr, utf8cap.ErrBinaryFile) {
+						if localSkipped[wid] == nil {
+							localSkipped[wid] = make(map[string]fileStatKey)
+						}
+						localSkipped[wid][m.rel] = fileStatKey{modTime: m.modTime, size: m.size}
 					}
-					localSkipped[wid][m.rel] = fileStatKey{modTime: m.modTime, size: m.size}
 					continue
 				}
-				localBytes += int64(len(data))
+				textBytes := dec.Data
+				localBytes += int64(len(textBytes))
 				rec := FileRecord{
 					RelPosix:    m.rel,
 					AbsPath:     m.abs,
-					Size:        int64(len(data)),
+					Size:        m.size,
 					ModTime:     m.modTime,
 					Sensitive:   m.sensitive,
-					HasNonASCII: hasNonASCIIBytes(data),
+					HasNonASCII: hasNonASCIIBytes(textBytes),
+					Encoding:    dec.Encoding,
 				}
 				if keepContent {
-					rec.Content = data
+					rec.Content = textBytes
 				}
 				files[fid] = rec
-				extractFileTrigrams(data, seen, fid+1, lm, uint32(fid))
+				extractFileTrigrams(textBytes, seen, fid+1, lm, uint32(fid))
 			}
 			bytesMu.Lock()
 			corpusBytes += localBytes
@@ -566,10 +626,15 @@ func (ws *Workspace) ReadFreshContent(fid int) (FileRecord, []byte, bool) {
 		return rec, rec.Content, true
 	}
 	data, err := os.ReadFile(string(rec.AbsPath))
-	if err != nil || len(data) == 0 || ignore.LikelyBinary(data) {
+	if err != nil || len(data) == 0 {
 		return rec, nil, false
 	}
-	return rec, data, true
+	dec, decErr := utf8cap.DecodeText(data)
+	if decErr != nil {
+		return rec, nil, false
+	}
+	rec.Encoding = dec.Encoding
+	return rec, dec.Data, true
 }
 
 func (ws *Workspace) toRelPosix(raw pathutil.Abs) (pathutil.Abs, string, bool) {
@@ -764,11 +829,14 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 			}
 			continue
 		}
-		if ignore.LikelyBinary(data) {
-			key := fileStatKey{modTime: st.ModTime().UnixNano(), size: st.Size()}
-			if prev, wasBin := ws.skippedBinary[relPosix]; !wasBin || prev != key {
-				ws.skippedBinary[relPosix] = key
-				changedAny = true
+		dec, decErr := utf8cap.DecodeText(data)
+		if decErr != nil {
+			if errors.Is(decErr, utf8cap.ErrBinaryFile) {
+				key := fileStatKey{modTime: st.ModTime().UnixNano(), size: st.Size()}
+				if prev, wasBin := ws.skippedBinary[relPosix]; !wasBin || prev != key {
+					ws.skippedBinary[relPosix] = key
+					changedAny = true
+				}
 			}
 			if exists && ws.files[fid].Size >= 0 {
 				ws.files[fid].Content = nil
@@ -780,7 +848,8 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		}
 		delete(ws.skippedBinary, relPosix)
 		changedAny = true
-		nonASCII := hasNonASCIIBytes(data)
+		textBytes := dec.Data
+		nonASCII := hasNonASCIIBytes(textBytes)
 		if !exists {
 			fid = len(ws.files)
 			ws.byRel[relPosix] = fid
@@ -788,27 +857,29 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 			ws.files = append(ws.files, FileRecord{
 				RelPosix:    relPosix,
 				AbsPath:     abs,
-				Size:        int64(len(data)),
+				Size:        st.Size(),
 				ModTime:     st.ModTime().UnixNano(),
 				Sensitive:   isSensitivePath(relPosix),
 				HasNonASCII: nonASCII,
+				Encoding:    dec.Encoding,
 			})
 		} else {
-			ws.files[fid].Size = int64(len(data))
+			ws.files[fid].Size = st.Size()
 			ws.files[fid].ModTime = st.ModTime().UnixNano()
 			ws.files[fid].HasNonASCII = nonASCII
+			ws.files[fid].Encoding = dec.Encoding
 		}
 		if nonASCII {
 			ws.nonASCIIFids = insertSortedUnique(ws.nonASCIIFids, uint32(fid))
 		}
 		if ws.mode == ModeFull {
-			ws.files[fid].Content = data
+			ws.files[fid].Content = textBytes
 		} else {
 			ws.files[fid].Content = nil
 		}
 		seen := make(map[uint32]int, 256)
 		tmp := make(map[uint32][]uint32, 256)
-		extractFileTrigrams(data, seen, 1, tmp, uint32(fid))
+		extractFileTrigrams(textBytes, seen, 1, tmp, uint32(fid))
 		for tri := range tmp {
 			ws.postings[tri] = insertSortedUnique(ws.postings[tri], uint32(fid))
 		}

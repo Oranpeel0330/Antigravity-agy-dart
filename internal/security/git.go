@@ -74,9 +74,135 @@ var (
 	allowedTagValueFlags    = map[string]bool{"--sort": true, "--format": true}
 	allowedTagShortChars    = map[byte]bool{'l': true, 'i': true}
 
-	tagNFlagRE   = regexp.MustCompile(`^-n\d*$`)
-	remoteNameRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	tagNFlagRE          = regexp.MustCompile(`^-n\d*$`)
+	remoteNameRE        = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	grepStickyNumRE     = regexp.MustCompile(`^\d+[kKmMgG]?$`)
+	grepSeparateNumRE   = regexp.MustCompile(`^[+-]?\d+[kKmMgG]?$`)
+	revListNumRE        = regexp.MustCompile(`^\d+$`)
+	allowedGrepLongBool = map[string]bool{
+		"--cached": true, "--untracked": true, "--no-exclude-standard": true, "--exclude-standard": true,
+		"--text": true, "--no-textconv": true, "--ignore-case": true, "--word-regexp": true,
+		"--invert-match": true, "--full-name": true, "--extended-regexp": true, "--basic-regexp": true,
+		"--perl-regexp": true, "--fixed-strings": true, "--line-number": true, "--no-line-number": true,
+		"--column": true, "--no-column": true, "--files-with-matches": true, "--name-only": true,
+		"--files-without-match": true, "--null": true, "--only-matching": true, "--count": true,
+		"--all-match": true, "--quiet": true, "--heading": true, "--no-heading": true,
+		"--break": true, "--no-break": true, "--show-function": true, "--function-context": true,
+		"--recurse-submodules": true, "--no-recurse-submodules": true, "--recursive": true, "--no-recursive": true,
+		"--and": true, "--or": true, "--not": true, "--no-color": true, "--line-buffered": true,
+	}
+	allowedGrepLongOptArg = map[string]bool{
+		"--color": true,
+	}
+	allowedGrepLongNumeric = map[string]bool{
+		"--context": true, "--before-context": true, "--after-context": true,
+		"--max-count": true, "--max-depth": true, "--threads": true,
+	}
+	allowedGrepLongValue = map[string]bool{
+		"--regexp": true, "--file": true, "--parent-basename": true,
+	}
+	allowedGrepShortBoolChars = map[byte]bool{
+		'v': true, 'i': true, 'w': true, 'a': true, 'I': true, 'r': true,
+		'E': true, 'G': true, 'F': true, 'P': true, 'n': true, 'h': true,
+		'H': true, 'l': true, 'L': true, 'z': true, 'o': true, 'c': true,
+		'p': true, 'W': true, 'q': true,
+		'0': true, '1': true, '2': true, '3': true, '4': true,
+		'5': true, '6': true, '7': true, '8': true, '9': true,
+	}
+	allowedCatFileShortFlags = map[string]bool{
+		"-t": true, "-s": true, "-p": true, "-e": true,
+	}
+	allowedCatFileLongFlags = map[string]bool{
+		"--allow-unknown-type": true, "--use-mailmap": true, "--no-use-mailmap": true,
+		"--mailmap": true, "--no-mailmap": true,
+	}
+	allowedRevListLongBool = map[string]bool{
+		"--all": true, "--branches": true, "--tags": true, "--remotes": true,
+		"--first-parent": true, "--merges": true, "--no-merges": true, "--count": true,
+		"--oneline": true, "--abbrev-commit": true, "--no-abbrev-commit": true, "--header": true,
+		"--parents": true, "--children": true, "--left-right": true, "--cherry-pick": true,
+		"--cherry-mark": true, "--cherry": true, "--boundary": true, "--topo-order": true,
+		"--date-order": true, "--author-date-order": true, "--reverse": true, "--objects": true,
+		"--objects-edge": true, "--objects-edge-aggressive": true, "--in-commit-order": true,
+		"--not": true, "--ancestry-path": true, "--simplify-by-decoration": true, "--sparse": true,
+		"--full-history": true, "--dense": true, "--remove-empty": true, "--follow": true,
+		"--quiet": true, "--no-walk": true, "--do-walk": true, "--graph": true,
+		"--timestamp": true, "--relative-date": true, "--all-match": true,
+		"--regexp-ignore-case": true, "--extended-regexp": true, "--fixed-strings": true,
+		"--invert-grep": true,
+	}
+	allowedRevListLongOptArg = map[string]bool{
+		"--branches": true, "--tags": true, "--remotes": true, "--abbrev": true,
+		"--pretty": true, "--no-walk": true,
+	}
+	allowedRevListLongNumeric = map[string]bool{
+		"--max-count": true, "--skip": true, "--min-parents": true, "--max-parents": true,
+	}
+	allowedRevListLongValue = map[string]bool{
+		"--since": true, "--after": true, "--until": true, "--before": true,
+		"--author": true, "--committer": true, "--grep": true, "--format": true,
+		"--encoding": true, "--date": true, "--glob": true, "--exclude": true,
+	}
 )
+
+// TokenizeGitArgs splits a shell-style argument string while honoring single/double quotes and backslash escapes.
+func TokenizeGitArgs(input string) ([]string, error) {
+	var tokens []string
+	var cur strings.Builder
+	hasCur := false
+	var quote byte
+	escape := false
+
+	for i := 0; i < len(input); i++ {
+		ch := input[i]
+		if escape {
+			cur.WriteByte(ch)
+			hasCur = true
+			escape = false
+			continue
+		}
+		if ch == '\\' && quote != '\'' {
+			escape = true
+			hasCur = true
+			continue
+		}
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			} else {
+				cur.WriteByte(ch)
+			}
+			hasCur = true
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			hasCur = true
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			if hasCur {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+				hasCur = false
+			}
+			continue
+		}
+		cur.WriteByte(ch)
+		hasCur = true
+	}
+	if escape {
+		cur.WriteByte('\\')
+		hasCur = true
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unterminated quote in git query")
+	}
+	if hasCur {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens, nil
+}
 
 func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 	tokens := rawArgs
@@ -96,6 +222,12 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 
 	rest := append([]string(nil), tokens[1:]...)
 	for i, arg := range rest {
+		if arg == "--" {
+			break
+		}
+		if arg == "&&" || arg == "||" || arg == ";" || arg == "|" {
+			return nil, fmt.Errorf("shell operator %q is not allowed in read-only git query", arg)
+		}
 		prev := ""
 		if i > 0 {
 			prev = rest[i-1]
@@ -114,7 +246,9 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 				}
 			}
 		}
-		if forbiddenGitGlobalFlags[flagName] || forbiddenPrefix || (!isSortOrFormatVal && strings.HasPrefix(arg, "-c") && len(arg) > 2) {
+		// `git grep` uses `-c` as `--count` (git only accepts `-c <key>=<val>` before the subcommand).
+		isGrepCountShortFlag := subcmd == "grep" && strings.HasPrefix(arg, "-c") && !strings.Contains(arg, "=")
+		if !isGrepCountShortFlag && (forbiddenGitGlobalFlags[flagName] || forbiddenPrefix || (!isSortOrFormatVal && strings.HasPrefix(arg, "-c") && len(arg) > 2)) {
 			return nil, fmt.Errorf("flag %q is not allowed in read-only git query", arg)
 		}
 	}
@@ -160,6 +294,18 @@ func ValidateReadOnlyGitArgs(rawArgs []string) ([]string, error) {
 		var err error
 		rest, err = validateRemoteArgs(rest)
 		if err != nil {
+			return nil, err
+		}
+	case "grep":
+		if err := validateGrepArgs(rest); err != nil {
+			return nil, err
+		}
+	case "cat-file":
+		if err := validateCatFileArgs(rest); err != nil {
+			return nil, err
+		}
+	case "rev-list":
+		if err := validateRevListArgs(rest); err != nil {
 			return nil, err
 		}
 	}
@@ -344,4 +490,173 @@ func validateRemoteArgs(rest []string) ([]string, error) {
 		return out, nil
 	}
 	return rest, nil
+}
+
+func validateGrepArgs(rest []string) error {
+	expectValue := false
+	expectNumericValue := false
+	for _, arg := range rest {
+		if expectValue {
+			expectValue = false
+			continue
+		}
+		if expectNumericValue {
+			expectNumericValue = false
+			if !grepSeparateNumRE.MatchString(arg) {
+				return fmt.Errorf("flag %q is not allowed in read-only git grep query", arg)
+			}
+			continue
+		}
+		if arg == "--" {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			eqIdx := strings.IndexByte(arg, '=')
+			flagName := arg
+			val := ""
+			if eqIdx != -1 {
+				flagName = arg[:eqIdx]
+				val = arg[eqIdx+1:]
+			}
+			if eqIdx != -1 {
+				if allowedGrepLongNumeric[flagName] {
+					if !grepStickyNumRE.MatchString(val) {
+						return fmt.Errorf("flag %q is not allowed in read-only git grep query", arg)
+					}
+					continue
+				}
+				if !allowedGrepLongOptArg[flagName] && !allowedGrepLongValue[flagName] {
+					return fmt.Errorf("flag %q is not allowed in read-only git grep query", arg)
+				}
+				continue
+			}
+			if allowedGrepLongNumeric[flagName] {
+				expectNumericValue = true
+				continue
+			}
+			if allowedGrepLongValue[flagName] {
+				expectValue = true
+				continue
+			}
+			if !allowedGrepLongBool[flagName] && !allowedGrepLongOptArg[flagName] {
+				return fmt.Errorf("flag %q is not allowed in read-only git grep query", arg)
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			chars := arg[1:]
+			for i := 0; i < len(chars); i++ {
+				ch := chars[i]
+				if ch == 'A' || ch == 'B' || ch == 'C' || ch == 'm' {
+					tail := chars[i+1:]
+					if tail != "" {
+						if !grepStickyNumRE.MatchString(tail) {
+							return fmt.Errorf("flag %q is not allowed in read-only git grep query", arg)
+						}
+					} else {
+						expectNumericValue = true
+					}
+					break
+				}
+				if ch == 'e' || ch == 'f' {
+					if i == len(chars)-1 {
+						expectValue = true
+					}
+					break
+				}
+				if !allowedGrepShortBoolChars[ch] {
+					return fmt.Errorf("flag %q is not allowed in read-only git grep query", arg)
+				}
+			}
+		}
+	}
+	if expectValue || expectNumericValue {
+		return fmt.Errorf("git grep flag missing expected value")
+	}
+	return nil
+}
+
+func validateCatFileArgs(rest []string) error {
+	for _, arg := range rest {
+		if arg == "--" {
+			break
+		}
+		if strings.HasPrefix(arg, "-") {
+			if !allowedCatFileShortFlags[arg] && !allowedCatFileLongFlags[arg] {
+				return fmt.Errorf("flag %q is not allowed in read-only git cat-file query", arg)
+			}
+		}
+	}
+	return nil
+}
+
+func validateRevListArgs(rest []string) error {
+	expectValue := false
+	expectNumericValue := false
+	for _, arg := range rest {
+		if expectValue {
+			expectValue = false
+			continue
+		}
+		if expectNumericValue {
+			expectNumericValue = false
+			if !revListNumRE.MatchString(arg) {
+				return fmt.Errorf("flag %q is not allowed in read-only git rev-list query", arg)
+			}
+			continue
+		}
+		if arg == "--" {
+			break
+		}
+		if strings.HasPrefix(arg, "--") {
+			eqIdx := strings.IndexByte(arg, '=')
+			flagName := arg
+			val := ""
+			if eqIdx != -1 {
+				flagName = arg[:eqIdx]
+				val = arg[eqIdx+1:]
+			}
+			if eqIdx != -1 {
+				if allowedRevListLongNumeric[flagName] {
+					if !revListNumRE.MatchString(val) {
+						return fmt.Errorf("flag %q is not allowed in read-only git rev-list query", arg)
+					}
+					continue
+				}
+				if !allowedRevListLongOptArg[flagName] && !allowedRevListLongValue[flagName] {
+					return fmt.Errorf("flag %q is not allowed in read-only git rev-list query", arg)
+				}
+				continue
+			}
+			if allowedRevListLongNumeric[flagName] {
+				expectNumericValue = true
+				continue
+			}
+			if allowedRevListLongValue[flagName] {
+				expectValue = true
+				continue
+			}
+			if !allowedRevListLongBool[flagName] && !allowedRevListLongOptArg[flagName] {
+				return fmt.Errorf("flag %q is not allowed in read-only git rev-list query", arg)
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			if arg == "-n" {
+				expectNumericValue = true
+				continue
+			}
+			if strings.HasPrefix(arg, "-n") && revListNumRE.MatchString(arg[2:]) {
+				continue
+			}
+			if revListNumRE.MatchString(arg[1:]) {
+				continue
+			}
+			return fmt.Errorf("flag %q is not allowed in read-only git rev-list query", arg)
+		}
+	}
+	if expectValue || expectNumericValue {
+		return fmt.Errorf("git rev-list flag missing expected value")
+	}
+	return nil
 }

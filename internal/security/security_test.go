@@ -215,10 +215,51 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 		{"remote", "add", "x", "https://example.com"},
 		{"status", "-v"},
 		{"blame", "-S", "rev", "file"},
+		{"grep", "-O", "cat", "foo"},
+		{"grep", "--open-files-in-pager=sh", "foo"},
+		{"grep", "--ext-diff", "foo"},
+		{"grep", "--textconv", "foo"},
+		{"grep", "--no-index", "foo", "/etc/passwd"},
+		{"grep", "-m0xf", "foo"},
+		{"grep", "-m", "-0xf", "foo"},
+		{"grep", "--unknown-flag", "foo"},
+		{"cat-file", "--textconv", "HEAD:a"},
+		{"cat-file", "-textconv", "HEAD:a"},
+		{"cat-file", "--batch"},
+		{"rev-list", "--stdin"},
+		{"rev-list", "--filter=blob:none", "HEAD"},
+		{"rev-list", "--unknown-flag", "HEAD"},
 	} {
 		if _, err := ValidateReadOnlyGitArgs(bad); err == nil {
 			t.Errorf("ValidateReadOnlyGitArgs(%v) unexpectedly succeeded", bad)
 		}
+	}
+
+	for _, good := range [][]string{
+		{"grep", "-c", "foo"},
+		{"grep", "-cn", "foo"},
+		{"grep", "-ci", "foo"},
+		{"grep", "-cl", "foo"},
+		{"grep", "-A3", "foo"},
+		{"grep", "-m", "5", "foo"},
+		{"grep", "--count", "foo"},
+		{"grep", "--context=2", "foo"},
+		{"cat-file", "-p", "HEAD"},
+		{"cat-file", "--allow-unknown-type", "-t", "HEAD"},
+		{"rev-list", "-n", "5", "HEAD"},
+		{"rev-list", "--count", "--first-parent", "HEAD"},
+	} {
+		if _, err := ValidateReadOnlyGitArgs(good); err != nil {
+			t.Errorf("ValidateReadOnlyGitArgs(%v) failed: %v", good, err)
+		}
+	}
+
+	toks, err := TokenizeGitArgs(`log -n 5 --format="%h %s"`)
+	if err != nil || len(toks) != 4 || toks[3] != "--format=%h %s" {
+		t.Fatalf("TokenizeGitArgs unexpected: %+v err=%v", toks, err)
+	}
+	if _, err := TokenizeGitArgs(`grep "unterminated`); err == nil {
+		t.Fatal("expected unterminated quote error")
 	}
 }
 

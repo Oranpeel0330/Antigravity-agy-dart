@@ -2,6 +2,7 @@ package search
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -227,5 +228,119 @@ func TestKindGit(t *testing.T) {
 		GitArgs: []string{"-c", "core.pager=cat", "status"},
 	}); err == nil {
 		t.Fatal("expected unsafe -c flag to be rejected")
+	}
+
+	resCount, err := Run(context.Background(), nil, pathutil.Abs(dir), Query{
+		Kind:    KindGit,
+		Pattern: "grep -c hello",
+	})
+	if err != nil || !strings.Contains(resCount.GitOutput, "hello.txt:1") {
+		t.Fatalf("expected git grep -c hello to succeed, got out=%q err=%v", resCount.GitOutput, err)
+	}
+}
+
+func TestNoiseExclusionsAndOptInsAndContextLines20(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"src/main.go":        "package main\nfunc main() { _ = \"NOISE_HIT\" }\n",
+		"package-lock.json":  `{"name":"NOISE_HIT"}` + "\n",
+		"pnpm-lock.yaml":     "NOISE_HIT: 1\n",
+		"yarn.lock":          "NOISE_HIT\n",
+		"bun.lock":           "NOISE_HIT\n",
+		"Cargo.lock":         "NOISE_HIT\n",
+		"go.sum":             "NOISE_HIT v1.0.0\n",
+		"uv.lock":            "NOISE_HIT\n",
+		"poetry.lock":        "NOISE_HIT\n",
+		"composer.lock":      "NOISE_HIT\n",
+		"Gemfile.lock":       "NOISE_HIT\n",
+		"Podfile.lock":       "NOISE_HIT\n",
+		"static/app.min.js":  "var x='NOISE_HIT';\n",
+		"static/app.min.css": ".a{content:'NOISE_HIT'}\n",
+		"static/app.min.mjs": "export const x='NOISE_HIT';\n",
+		"static/app.min.cjs": "exports.x='NOISE_HIT';\n",
+		"static/app.js.map":  `{"sources":["NOISE_HIT"]}` + "\n",
+	}
+	for rel, content := range files {
+		abs := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bun.lockb"), []byte("NOISE_HIT\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var longBuf strings.Builder
+	for i := 1; i <= 35; i++ {
+		if i == 18 {
+			fmt.Fprintf(&longBuf, "line %02d TARGET_CTX_20\n", i)
+		} else {
+			fmt.Fprintf(&longBuf, "line %02d filler\n", i)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "src", "long.txt"), []byte(longBuf.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := index.BuildWorkspace(pathutil.Abs(dir), 32<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, runner := range []struct {
+		name string
+		fn   func(Query) (Result, error)
+	}{
+		{"indexed", func(q Query) (Result, error) { return RunIndexed(ws, q) }},
+		{"cold", func(q Query) (Result, error) { return ColdSearch(dir, q) }},
+	} {
+		t.Run(runner.name, func(t *testing.T) {
+			for _, kind := range []Kind{KindText, KindRegex, KindSymbol} {
+				res, err := runner.fn(Query{Kind: kind, Pattern: "NOISE_HIT"})
+				if err != nil {
+					t.Fatalf("kind %s failed: %v", kind, err)
+				}
+				if len(res.Files) != 1 || res.Files[0].File != "src/main.go" {
+					t.Fatalf("kind %s expected only src/main.go (noise excluded), got %+v", kind, res.Files)
+				}
+			}
+
+			// Opt-in via Glob
+			resLock, err := runner.fn(Query{Kind: KindText, Pattern: "NOISE_HIT", Glob: "*.lock"})
+			if err != nil || len(resLock.Files) == 0 {
+				t.Fatalf("expected *.lock glob opt-in to match lockfiles, got %+v err=%v", resLock.Files, err)
+			}
+			resSum, err := runner.fn(Query{Kind: KindText, Pattern: "NOISE_HIT", Glob: "go.sum"})
+			if err != nil || len(resSum.Files) != 1 || resSum.Files[0].File != "go.sum" {
+				t.Fatalf("expected go.sum glob opt-in, got %+v err=%v", resSum.Files, err)
+			}
+			resMin, err := runner.fn(Query{Kind: KindText, Pattern: "NOISE_HIT", Glob: "*.min.js"})
+			if err != nil || len(resMin.Files) != 1 || resMin.Files[0].File != "static/app.min.js" {
+				t.Fatalf("expected *.min.js glob opt-in, got %+v err=%v", resMin.Files, err)
+			}
+			resMap, err := runner.fn(Query{Kind: KindText, Pattern: "NOISE_HIT", Glob: "*.map"})
+			if err != nil || len(resMap.Files) != 1 || resMap.Files[0].File != "static/app.js.map" {
+				t.Fatalf("expected *.map glob opt-in, got %+v err=%v", resMap.Files, err)
+			}
+
+			// Opt-in via SubPath targeting specific file
+			resSub, err := runner.fn(Query{Kind: KindText, Pattern: "NOISE_HIT", SubPath: "package-lock.json"})
+			if err != nil || len(resSub.Files) != 1 || resSub.Files[0].File != "package-lock.json" {
+				t.Fatalf("expected SubPath targeting specific lockfile to opt in, got %+v err=%v", resSub.Files, err)
+			}
+
+			// ContextLines up to 20
+			resCtx15, err := runner.fn(Query{Kind: KindText, Pattern: "TARGET_CTX_20", ContextLines: 15})
+			if err != nil || len(resCtx15.Files) != 1 || len(resCtx15.Files[0].Lines) != 31 {
+				t.Fatalf("expected 31 lines for ContextLines=15, got %+v err=%v", resCtx15.Files, err)
+			}
+			resCtx25, err := runner.fn(Query{Kind: KindText, Pattern: "TARGET_CTX_20", ContextLines: 25})
+			if err != nil || len(resCtx25.Files) != 1 || len(resCtx25.Files[0].Lines) != 35 {
+				t.Fatalf("expected 35 lines (clamped to 20 before/after), got %+v err=%v", resCtx25.Files, err)
+			}
+		})
 	}
 }

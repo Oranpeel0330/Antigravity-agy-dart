@@ -5,17 +5,20 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"agy-dart/internal/ignore"
 	"agy-dart/internal/index"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
+	"agy-dart/internal/utf8cap"
 )
 
 const maxFileBytes = 2 << 20
@@ -28,6 +31,8 @@ const (
 	KindGlob
 	KindFuzzy
 	KindGit
+	KindSymbol
+	KindRelated
 )
 
 func (k Kind) String() string {
@@ -42,6 +47,10 @@ func (k Kind) String() string {
 		return "fuzzy"
 	case KindGit:
 		return "git"
+	case KindSymbol:
+		return "symbol"
+	case KindRelated:
+		return "related"
 	default:
 		return "unknown"
 	}
@@ -59,6 +68,10 @@ func ParseKind(s string) (Kind, error) {
 		return KindFuzzy, nil
 	case "git":
 		return KindGit, nil
+	case "symbol":
+		return KindSymbol, nil
+	case "related":
+		return KindRelated, nil
 	default:
 		return KindText, fmt.Errorf("unknown search kind %q", s)
 	}
@@ -126,9 +139,10 @@ type LineMatch struct {
 }
 
 type FileMatch struct {
-	File  string      `json:"file"`
-	Count int         `json:"count"`
-	Lines []LineMatch `json:"lines,omitempty"`
+	File     string      `json:"file"`
+	Count    int         `json:"count"`
+	Encoding string      `json:"encoding,omitempty"`
+	Lines    []LineMatch `json:"lines,omitempty"`
 }
 
 type Result struct {
@@ -156,8 +170,8 @@ func clampContext(v int) int {
 	if v < 0 {
 		return 0
 	}
-	if v > 5 {
-		return 5
+	if v > 20 {
+		return 20
 	}
 	return v
 }
@@ -175,6 +189,91 @@ func normalizeSubPath(root, sub string) string {
 		return ""
 	}
 	return strings.TrimSuffix(filepath.ToSlash(rel), "/")
+}
+
+var (
+	defaultLockfiles = map[string]bool{
+		"package-lock.json": true,
+		"pnpm-lock.yaml":    true,
+		"yarn.lock":         true,
+		"bun.lock":          true,
+		"bun.lockb":         true,
+		"cargo.lock":        true,
+		"go.sum":            true,
+		"uv.lock":           true,
+		"poetry.lock":       true,
+		"composer.lock":     true,
+		"gemfile.lock":      true,
+		"podfile.lock":      true,
+	}
+	defaultMinifiedSuffixes = []string{".min.js", ".min.css", ".min.mjs", ".min.cjs"}
+	globTargetsLockRE       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])lock(?:file|b|(?:$|[^a-z0-9/\\]))|go\.sum|\.sum\b`)
+	globTargetsMinRE        = regexp.MustCompile(`(?i)\.min(?:\.|[*?[{}]|,|$)|\.\{(?:[^}]*,)?min(?:\.|[*?[{]|[,}])`)
+	globTargetsMapRE        = regexp.MustCompile(`(?i)\.map(?:[^a-z0-9]|$)|\.\{(?:[^}]*,)?map(?:[*?[{]|[,}])`)
+)
+
+type noiseExcludeFlags struct {
+	lockfiles  bool
+	minified   bool
+	sourcemaps bool
+}
+
+func resolveNoiseExcludeFlags(q Query, targetsSingleFile bool) noiseExcludeFlags {
+	if targetsSingleFile {
+		return noiseExcludeFlags{}
+	}
+	if q.Kind != KindText && q.Kind != KindRegex && q.Kind != KindSymbol {
+		return noiseExcludeFlags{}
+	}
+	positiveGlob := ""
+	if q.Glob != "" && !strings.HasPrefix(q.Glob, "!") {
+		positiveGlob = q.Glob
+	}
+	ft := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(q.FileType), "."))
+	return noiseExcludeFlags{
+		lockfiles:  !(positiveGlob != "" && globTargetsLockRE.MatchString(positiveGlob)) && ft != "lock" && ft != "lockb" && ft != "sum",
+		minified:   !(positiveGlob != "" && globTargetsMinRE.MatchString(positiveGlob)),
+		sourcemaps: !(positiveGlob != "" && globTargetsMapRE.MatchString(positiveGlob)) && ft != "map",
+	}
+}
+
+func (f noiseExcludeFlags) excludes(relPosix string) bool {
+	if !f.lockfiles && !f.minified && !f.sourcemaps {
+		return false
+	}
+	lower := strings.ToLower(path.Base(relPosix))
+	if f.lockfiles && defaultLockfiles[lower] {
+		return true
+	}
+	if f.minified {
+		for _, suf := range defaultMinifiedSuffixes {
+			if strings.HasSuffix(lower, suf) {
+				return true
+			}
+		}
+	}
+	if f.sourcemaps && strings.HasSuffix(lower, ".map") {
+		return true
+	}
+	return false
+}
+
+// BuildSymbolRegexPattern wraps sym in word boundaries when edges are identifier characters.
+func BuildSymbolRegexPattern(sym string) string {
+	if sym == "" {
+		return ""
+	}
+	prefix := ""
+	first := sym[0]
+	if (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || (first >= '0' && first <= '9') || first == '_' {
+		prefix = `\b`
+	}
+	suffix := ""
+	last := sym[len(sym)-1]
+	if (last >= 'A' && last <= 'Z') || (last >= 'a' && last <= 'z') || (last >= '0' && last <= '9') || last == '_' {
+		suffix = `\b`
+	}
+	return prefix + regexp.QuoteMeta(sym) + suffix
 }
 
 func matchesPathFilter(relPosix, subPrefix string, q Query) bool {
@@ -209,6 +308,17 @@ type compiledMatcher struct {
 }
 
 func compileQueryMatcher(q Query) (compiledMatcher, error) {
+	if q.Kind == KindSymbol {
+		sym := strings.TrimSpace(q.Pattern)
+		if sym == "" {
+			return compiledMatcher{}, fmt.Errorf("symbol 'pattern' must be a non-empty identifier")
+		}
+		re, err := security.CompileUserRegex(BuildSymbolRegexPattern(sym), q.CaseSensitive, false)
+		if err != nil {
+			return compiledMatcher{}, fmt.Errorf("ERROR: %w", err)
+		}
+		return compiledMatcher{re: re, lineFn: re.MatchString, isRegex: true}, nil
+	}
 	if q.Kind == KindRegex {
 		re, err := security.CompileUserRegex(q.Pattern, q.CaseSensitive, q.Multiline)
 		if err != nil {
@@ -332,7 +442,11 @@ func Run(ctx context.Context, ws *index.Workspace, root pathutil.Abs, q Query) (
 	if q.Kind == KindGit {
 		args := q.GitArgs
 		if len(args) == 0 && strings.TrimSpace(q.Pattern) != "" {
-			args = strings.Fields(q.Pattern)
+			var tErr error
+			args, tErr = security.TokenizeGitArgs(strings.TrimSpace(q.Pattern))
+			if tErr != nil {
+				return Result{}, tErr
+			}
 		}
 		r := root
 		if r == "" && ws != nil {
@@ -340,10 +454,13 @@ func Run(ctx context.Context, ws *index.Workspace, root pathutil.Abs, q Query) (
 		}
 		return RunGit(ctx, r, args, q.MaxResults)
 	}
+	if q.Kind == KindRelated {
+		return Result{}, fmt.Errorf("related query is handled at the fasttools layer")
+	}
 	if ws != nil {
 		return RunIndexed(ws, q)
 	}
-	return ColdSearch(string(root), q)
+	return ColdSearchCtx(ctx, string(root), q)
 }
 
 func RunIndexed(ws *index.Workspace, q Query) (Result, error) {
@@ -355,6 +472,15 @@ func RunIndexed(ws *index.Workspace, q Query) (Result, error) {
 		perFileCap = 50
 	}
 	subPrefix := normalizeSubPath(string(ws.Root()), q.SubPath)
+	targetsFile := false
+	if subPrefix != "" {
+		if _, ok := ws.LookupByRel(subPrefix); ok {
+			targetsFile = true
+		} else if st, sErr := os.Stat(filepath.Join(string(ws.Root()), filepath.FromSlash(subPrefix))); sErr == nil && st.Mode().IsRegular() {
+			targetsFile = true
+		}
+	}
+	noise := resolveNoiseExcludeFlags(q, targetsFile)
 	engine := "index-" + string(ws.Mode())
 
 	if q.Kind == KindGlob || q.Kind == KindFuzzy {
@@ -403,10 +529,13 @@ func RunIndexed(ws *index.Workspace, q Query) (Result, error) {
 		if q.DenySensitive && (rec.Sensitive || security.IsSensitivePath(rec.RelPosix)) {
 			continue
 		}
+		if noise.excludes(rec.RelPosix) {
+			continue
+		}
 		if !matchesPathFilter(rec.RelPosix, subPrefix, q) {
 			continue
 		}
-		_, data, ok := ws.ReadFreshContent(fid)
+		freshRec, data, ok := ws.ReadFreshContent(fid)
 		if !ok {
 			continue
 		}
@@ -423,18 +552,22 @@ func RunIndexed(ws *index.Workspace, q Query) (Result, error) {
 		if cnt == 0 {
 			continue
 		}
+		enc := ""
+		if freshRec.Encoding != "" && freshRec.Encoding != "utf-8" {
+			enc = freshRec.Encoding
+		}
 		if summary {
 			if len(res.Files) >= maxResults {
 				res.Truncated = true
 				break
 			}
-			res.Files = append(res.Files, FileMatch{File: rec.RelPosix, Count: cnt})
+			res.Files = append(res.Files, FileMatch{File: rec.RelPosix, Count: cnt, Encoding: enc})
 			continue
 		}
 		if fileTrunc {
 			res.Truncated = true
 		}
-		res.Files = append(res.Files, FileMatch{File: rec.RelPosix, Count: cnt, Lines: lines})
+		res.Files = append(res.Files, FileMatch{File: rec.RelPosix, Count: cnt, Encoding: enc, Lines: lines})
 		res.TotalMatches += cnt
 		if res.TotalMatches >= maxResults {
 			res.Truncated = true
@@ -445,6 +578,13 @@ func RunIndexed(ws *index.Workspace, q Query) (Result, error) {
 }
 
 func ColdSearch(root string, q Query) (Result, error) {
+	return ColdSearchCtx(context.Background(), root, q)
+}
+
+func ColdSearchCtx(ctx context.Context, root string, q Query) (Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return Result{}, err
@@ -456,10 +596,19 @@ func ColdSearch(root string, q Query) (Result, error) {
 		perFileCap = 50
 	}
 	subPrefix := normalizeSubPath(absRoot, q.SubPath)
-	rels, _, err := index.WalkWorkspaceFiles(pathutil.Abs(absRoot), false)
+	targetsFile := false
+	if subPrefix != "" {
+		if st, sErr := os.Stat(filepath.Join(absRoot, filepath.FromSlash(subPrefix))); sErr == nil && st.Mode().IsRegular() {
+			targetsFile = true
+		}
+	}
+	noise := resolveNoiseExcludeFlags(q, targetsFile)
+
+	walkRes, err := index.WalkWorkspaceFilesCtx(ctx, pathutil.Abs(absRoot), false, index.WalkOptions{})
 	if err != nil {
 		return Result{}, err
 	}
+	rels := walkRes.Files
 
 	if q.Kind == KindGlob || q.Kind == KindFuzzy {
 		recs := make([]index.FileRecord, len(rels))
@@ -476,7 +625,11 @@ func ColdSearch(root string, q Query) (Result, error) {
 				Sensitive: security.IsSensitivePath(rel),
 			}
 		}
-		return runPathQuery(recs, subPrefix, q, maxResults, "cold-parallel"), nil
+		res := runPathQuery(recs, subPrefix, q, maxResults, "cold-parallel")
+		if walkRes.Truncated {
+			res.Truncated = true
+		}
+		return res, nil
 	}
 
 	matcher, err := compileQueryMatcher(q)
@@ -487,6 +640,9 @@ func ColdSearch(root string, q Query) (Result, error) {
 	filtered := make([]string, 0, len(rels))
 	for _, rel := range rels {
 		if q.DenySensitive && security.IsSensitivePath(rel) {
+			continue
+		}
+		if noise.excludes(rel) {
 			continue
 		}
 		if matchesPathFilter(rel, subPrefix, q) {
@@ -515,12 +671,17 @@ func ColdSearch(root string, q Query) (Result, error) {
 
 	var mu sync.Mutex
 	var hits []hit
+	var timedOut atomic.Bool
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
+				if ctx.Err() != nil {
+					timedOut.Store(true)
+					return
+				}
 				rel := filtered[idx]
 				abs := filepath.Join(absRoot, filepath.FromSlash(rel))
 				st, sErr := os.Stat(abs)
@@ -528,18 +689,26 @@ func ColdSearch(root string, q Query) (Result, error) {
 					continue
 				}
 				data, rErr := os.ReadFile(abs)
-				if rErr != nil || len(data) == 0 || ignore.LikelyBinary(data) {
+				if rErr != nil || len(data) == 0 {
 					continue
 				}
-				lines, cnt, fTrunc := matchContentLines(data, q, matcher, perFileCap, contextLines)
+				dec, decErr := utf8cap.DecodeText(data)
+				if decErr != nil {
+					continue
+				}
+				lines, cnt, fTrunc := matchContentLines(dec.Data, q, matcher, perFileCap, contextLines)
 				if cnt == 0 {
 					continue
+				}
+				enc := ""
+				if dec.Encoding != "" && dec.Encoding != "utf-8" {
+					enc = dec.Encoding
 				}
 				mu.Lock()
 				hits = append(hits, hit{
 					idx:       idx,
 					mtime:     st.ModTime().UnixNano(),
-					fm:        FileMatch{File: rel, Count: cnt, Lines: lines},
+					fm:        FileMatch{File: rel, Count: cnt, Encoding: enc, Lines: lines},
 					truncated: fTrunc,
 				})
 				mu.Unlock()
@@ -555,7 +724,7 @@ func ColdSearch(root string, q Query) (Result, error) {
 	})
 
 	summary := q.Output == OutputCount || q.Output == OutputFilesWithMatches
-	res := Result{Engine: "cold-parallel"}
+	res := Result{Engine: "cold-parallel", Truncated: walkRes.Truncated || timedOut.Load()}
 	for _, h := range hits {
 		if summary {
 			if len(res.Files) >= maxResults {

@@ -1,6 +1,7 @@
 package index
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -425,5 +426,40 @@ func TestWorkspaceIDMonotonicAcrossRebuildsAndSnapshots(t *testing.T) {
 	}
 	if restored.ID() <= ws1Rebuilt.ID() {
 		t.Fatalf("expected snapshot workspace to receive fresh monotonic ID: restored=%d <= rebuilt=%d", restored.ID(), ws1Rebuilt.ID())
+	}
+}
+
+func TestWalkWorkspaceFilesCtxBudgets(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 10; i++ {
+		sub := filepath.Join(dir, fmt.Sprintf("d%02d", i))
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sub, "f.txt"), []byte("hello\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := absPath(t, dir)
+	resDirCap, err := WalkWorkspaceFilesCtx(context.Background(), root, false, WalkOptions{MaxDirs: 4})
+	if err != nil {
+		t.Fatalf("WalkWorkspaceFilesCtx maxDirs failed: %v", err)
+	}
+	if !resDirCap.Truncated {
+		t.Fatalf("expected Truncated=true when MaxDirs=4 on 11-dir tree")
+	}
+	if len(resDirCap.Files) == 0 || len(resDirCap.Files) >= 10 {
+		t.Fatalf("expected non-empty partial sorted prefix under MaxDirs=4, got %v", resDirCap.Files)
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	resTimeout, err := WalkWorkspaceFilesCtx(canceledCtx, root, false, WalkOptions{})
+	if err != nil {
+		t.Fatalf("WalkWorkspaceFilesCtx canceled ctx failed: %v", err)
+	}
+	if !resTimeout.Truncated {
+		t.Fatalf("expected Truncated=true on canceled context")
 	}
 }
