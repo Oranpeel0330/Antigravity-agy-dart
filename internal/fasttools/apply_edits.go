@@ -180,12 +180,9 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("%s", err.Error())
 	}
 
-	root, confirmed, err := d.Workspace.Root(ctx, args.Cwd, c.Session)
+	root, err := d.resolveWorkspace(ctx, c, args.Cwd, true)
 	if err != nil {
 		return mcp.Errorf("Validation failed (0 files modified): %v", err)
-	}
-	if !confirmed {
-		return mcp.Errorf("Validation failed (0 files modified): workspace root could not be confirmed; pass an explicit 'cwd'.")
 	}
 	if pathutil.InsideInstalledPlugin(root.Real()) {
 		return mcp.Errorf("Validation failed (0 files modified): writes to protected plugin directory (%s) are forbidden.", root.Real())
