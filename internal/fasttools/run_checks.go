@@ -3,10 +3,12 @@ package fasttools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"agy-dart/internal/filters"
@@ -22,6 +24,7 @@ type runChecksArgs struct {
 	Cwd         string                         `json:"cwd"`
 	Commands    mcp.HostArray[json.RawMessage] `json:"commands"`
 	Concurrency *int                           `json:"concurrency"`
+	FailFast    bool                           `json:"failFast"`
 	TimeoutSec  *int                           `json:"timeoutSec"`
 	OutputMode  string                         `json:"outputMode"`
 	MaxChars    *int                           `json:"maxChars"`
@@ -43,11 +46,13 @@ type normalizedCheck struct {
 }
 
 type checkOutcome struct {
-	spec             normalizedCheck
-	skippedForBudget bool
-	passed           bool
-	output           sandbox.Output
-	err              error
+	spec                normalizedCheck
+	skippedForBudget    bool
+	skippedByFailFast   bool
+	cancelledByFailFast bool
+	passed              bool
+	output              sandbox.Output
+	err                 error
 }
 
 func newRunChecksTool(d Deps) mcp.Tool {
@@ -134,43 +139,64 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 
 	wallStart := time.Now()
 	outcomes := make([]checkOutcome, len(specs))
-	sem := make(chan struct{}, concurrency)
+	checkEnv := sandbox.BuildNonInteractiveCheckEnv(nil)
+
+	runCtx, cancelFailFast := context.WithCancel(ctx)
+	defer cancelFailFast()
+
+	workerCount := concurrency
+	if workerCount > len(specs) {
+		workerCount = len(specs)
+	}
+	var nextIdx atomic.Int32
 	var wg sync.WaitGroup
-
-	for i, sp := range specs {
+	for w := 0; w < workerCount; w++ {
 		wg.Add(1)
-		go func(idx int, nc normalizedCheck) {
+		go func() {
 			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				outcomes[idx] = checkOutcome{spec: nc, skippedForBudget: true}
-				return
-			}
-			defer func() { <-sem }()
+			for {
+				idx := int(nextIdx.Add(1) - 1)
+				if idx >= len(specs) {
+					return
+				}
+				nc := specs[idx]
 
-			remaining := time.Until(callDeadline)
-			if remaining < 500*time.Millisecond {
-				outcomes[idx] = checkOutcome{spec: nc, skippedForBudget: true}
-				return
-			}
-			effTimeout := nc.timeout
-			if remaining < effTimeout {
-				effTimeout = remaining
-			}
-			if effTimeout < 100*time.Millisecond {
-				effTimeout = 100 * time.Millisecond
-			}
+				if ctx.Err() != nil {
+					outcomes[idx] = checkOutcome{spec: nc, skippedForBudget: true}
+					continue
+				}
+				if args.FailFast && runCtx.Err() != nil {
+					outcomes[idx] = checkOutcome{spec: nc, skippedByFailFast: true}
+					continue
+				}
+				remaining := time.Until(callDeadline)
+				if remaining < 500*time.Millisecond {
+					outcomes[idx] = checkOutcome{spec: nc, skippedForBudget: true}
+					continue
+				}
+				effTimeout := nc.timeout
+				if remaining < effTimeout {
+					effTimeout = remaining
+				}
+				if effTimeout < 100*time.Millisecond {
+					effTimeout = 100 * time.Millisecond
+				}
 
-			out, execErr := sandbox.ShellExec(ctx, nc.command, nc.dir, effTimeout)
-			passed := execErr == nil && !out.TimedOut && out.ExitCode == 0
-			outcomes[idx] = checkOutcome{
-				spec:   nc,
-				passed: passed,
-				output: out,
-				err:    execErr,
+				out, execErr := sandbox.ShellExecWithEnv(runCtx, nc.command, nc.dir, effTimeout, checkEnv)
+				cancelled := args.FailFast && !out.TimedOut && ctx.Err() == nil && errors.Is(execErr, context.Canceled)
+				passed := execErr == nil && !out.TimedOut && out.ExitCode == 0 && !cancelled
+				if !passed && !cancelled && args.FailFast {
+					cancelFailFast()
+				}
+				outcomes[idx] = checkOutcome{
+					spec:                nc,
+					cancelledByFailFast: cancelled,
+					passed:              passed,
+					output:              out,
+					err:                 execErr,
+				}
 			}
-		}(i, sp)
+		}()
 	}
 	wg.Wait()
 
@@ -200,27 +226,58 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 
 	blocks := make([]string, len(outcomes))
+	archiveBlocks := make([]string, len(outcomes))
 	var totalRawBytes int64
 	var summaryNames []string
 	var firstFailExcerpt string
 	var firstFailCmd string
 	var firstFailExit int
+	var firstFailRaw string
+	var firstFailCwdRel string
 	firstFailTimedOut := false
+	anyOutputTruncated := false
+	anyOutputPartial := false
+	denySensitive := d.denySensitive()
 
 	for i, o := range outcomes {
 		if i < 3 {
 			summaryNames = append(summaryNames, o.spec.name)
 		}
+		if o.skippedByFailFast {
+			line := fmt.Sprintf("- [SKIPPED] %s (`%s`): skipped (failFast)", o.spec.name, o.spec.command)
+			blocks[i] = line
+			archiveBlocks[i] = line
+			continue
+		}
+		if o.cancelledByFailFast {
+			line := fmt.Sprintf("- [CANCELLED %dms] %s (`%s`): cancelled (failFast)", o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command)
+			blocks[i] = line
+			archiveBlocks[i] = line
+			continue
+		}
 		if o.skippedForBudget {
-			blocks[i] = fmt.Sprintf("## [SKIPPED] %s\n$ %s\n[NOT RUN: %ds MCP call budget exhausted]", o.spec.name, o.spec.command, budgetSecDisplay)
+			line := fmt.Sprintf("## [SKIPPED] %s\n$ %s\n[NOT RUN: %ds MCP call budget exhausted]", o.spec.name, o.spec.command, budgetSecDisplay)
+			blocks[i] = line
+			archiveBlocks[i] = line
 			continue
 		}
 
-		combined := combineVerifyOutput(o.output.Stdout, o.output.Stderr)
+		combined := combineCheckInlineOutput(o.output)
+		cleanCombined := filters.StripANSIAndProgress(combined)
+		redactedCombined, _ := security.Redact(cleanCombined)
+		archiveCombined, isPartial := combineCheckFullOutput(o.output)
+		cleanArchive := filters.StripANSIAndProgress(archiveCombined)
+		redactedArchive, _ := security.Redact(cleanArchive)
 		totalRawBytes += int64(len(combined))
+		if o.output.Truncated || isPartial {
+			anyOutputTruncated = true
+		}
+		if isPartial {
+			anyOutputPartial = true
+		}
 
-		badge := fmt.Sprintf("FAIL (exit %d)", o.output.ExitCode)
-		isSpawnErr := o.err != nil && o.output.ExitCode == 0 && !o.output.TimedOut
+		badge := fmt.Sprintf("FAIL (%s)", filters.FormatExitFailureLabel(o.output.ExitCode, o.output.Signal))
+		isSpawnErr := o.err != nil && o.output.ExitCode == 0 && !o.output.TimedOut && o.output.Signal == ""
 		if isSpawnErr {
 			badge = "ERROR"
 		} else if o.output.TimedOut {
@@ -238,40 +295,82 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		if outputMode == "full" {
 			if isSpawnErr {
 				body = fmt.Sprintf("spawn error: %v", o.err)
-			} else if strings.TrimSpace(combined) == "" {
+			} else if strings.TrimSpace(redactedCombined) == "" {
 				body = "(no output)"
 			} else {
-				body = combined
+				body = redactedCombined
 			}
-			blocks[i] = fmt.Sprintf("## [%s] %s (%dms)\n$ %s\n%s%s", badge, o.spec.name, o.output.Elapsed.Milliseconds(), o.spec.command, truncNotice, body)
 		} else {
 			if isSpawnErr {
 				body = fmt.Sprintf("spawn error: %v", o.err)
 			} else if o.passed {
 				if rule, ok := filters.Match(filters.Builtin(), o.spec.command, security.ShellAuto); ok {
-					body = filters.Apply(rule, []byte(combined), o.output.ExitCode, utf8cap.Budget(maxChars))
+					body = filters.Apply(rule, []byte(redactedCombined), o.output.ExitCode, utf8cap.Budget(maxChars))
+					if len(redactedCombined) > maxChars && len(body) < len(redactedCombined) {
+						anyOutputTruncated = true
+					}
 				} else {
-					body = filters.TruncateHeadTailUTF8(filters.StripANSIAndProgress(combined), maxChars, "\n... [output truncated] ...\n")
+					body = filters.TruncateHeadTailUTF8(redactedCombined, maxChars, "\n... [output truncated] ...\n")
+					if len(redactedCombined) > maxChars {
+						anyOutputTruncated = true
+					}
 				}
 			} else {
-				compacted, _ := filters.CompactFailureWithErrorAnchors(filters.StripANSIAndProgress(combined), maxChars)
-				body = compacted
+				if compacted, compTrunc := filters.CompactFailureWithErrorAnchors(redactedCombined, maxChars); compacted != "" {
+					body = compacted
+					if compTrunc {
+						anyOutputTruncated = true
+					}
+				} else if redactedCombined != "" {
+					body = filters.TruncateHeadTailUTF8(redactedCombined, maxChars, "\n... [output truncated] ...\n")
+					if len(redactedCombined) > maxChars {
+						anyOutputTruncated = true
+					}
+				}
 			}
 			if strings.TrimSpace(body) == "" {
 				body = "(no output)"
 			}
-			if o.passed {
-				blocks[i] = fmt.Sprintf("- [PASS %dms] %s (`%s`): %s%s", o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice, body)
-			} else {
-				blocks[i] = fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s%s", badge, o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice, body)
+		}
+		body, _ = security.Redact(body)
+
+		if o.output.TimedOut {
+			if watchHint := filters.DetectWatchModeHint(o.spec.command); watchHint != "" {
+				body = strings.TrimRight(body, "\n") + "\n" + watchHint
+			}
+		} else if !o.passed && !isSpawnErr {
+			if crashNote := filters.CrashDiagnosticNote(o.output.ExitCode, o.output.Signal); crashNote != "" {
+				body = strings.TrimRight(body, "\n") + "\n" + crashNote
 			}
 		}
+
+		if outputMode == "full" {
+			blocks[i] = fmt.Sprintf("## [%s] %s (%dms)\n$ %s\n%s%s", badge, o.spec.name, o.output.Elapsed.Milliseconds(), o.spec.command, truncNotice, body)
+		} else if o.passed {
+			blocks[i] = fmt.Sprintf("- [PASS %dms] %s (`%s`): %s%s", o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice, body)
+		} else {
+			blocks[i] = fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s%s", badge, o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice, body)
+		}
+
+		archBody := redactedArchive
+		if isSpawnErr {
+			archBody = fmt.Sprintf("spawn error: %v", o.err)
+		} else if strings.TrimSpace(archBody) == "" {
+			archBody = "(no output)"
+		}
+		archiveBlocks[i] = fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s", badge, o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, archBody)
 
 		if !o.passed && firstFailCmd == "" {
 			firstFailCmd = o.spec.command
 			firstFailExcerpt = body
 			firstFailExit = o.output.ExitCode
 			firstFailTimedOut = o.output.TimedOut
+			if !isSpawnErr && !o.output.TimedOut {
+				firstFailRaw = redactedArchive
+				if sp, spErr := root.ResolveSafe(string(o.spec.dir)); spErr == nil {
+					firstFailCwdRel = sp.Rel()
+				}
+			}
 		}
 	}
 
@@ -301,13 +400,28 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		Worktree:       string(root.Real()),
 	})
 
+	fullJoinedInline := summaryHeader + "\n\n" + strings.Join(blocks, "\n\n")
+
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
 		avail := int(b)
 		if maxChars < avail || avail <= 0 {
 			avail = maxChars
 		}
+		archiveFooter := ""
+		footerCost := 0
+		needArchive := anyOutputTruncated || utf8cap.EscapedLen(fullJoinedInline) > avail
+		if needArchive && d.Store != nil {
+			fullRaw := summaryHeader + "\n\n" + strings.Join(archiveBlocks, "\n\n")
+			if f, ok := archiveOverflowToStoreWithMode(ctx, d, root, sessID, "run_checks", fullRaw, anyOutputPartial); ok {
+				if cLen := utf8cap.EscapedLen(f); avail > cLen+200 {
+					archiveFooter = f
+					footerCost = cLen
+				}
+			}
+		}
+
 		headerCost := utf8cap.EscapedLen(summaryHeader) + 2
-		bodyBudget := avail - headerCost
+		bodyBudget := (avail - footerCost) - headerCost
 		if bodyBudget < 200 {
 			bodyBudget = 200
 		}
@@ -315,6 +429,21 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		text := summaryHeader
 		if fittedBody != "" {
 			text = summaryHeader + "\n\n" + fittedBody
+		}
+		if firstFailRaw != "" && outputMode != "full" {
+			hydAvail := (avail - footerCost) - utf8cap.EscapedLen(text) - 2
+			if hydAvail >= 140 {
+				if hyd := filters.HydrateErrorContext(firstFailRaw, root, firstFailCwdRel, hydAvail, denySensitive); hyd != "" {
+					text += "\n\n" + hyd
+				}
+			}
+		}
+		if archiveFooter != "" {
+			limit := int(b)
+			if avail < limit || limit <= 0 {
+				limit = avail
+			}
+			text = appendArchiveFooterWithinBudget(text, archiveFooter, limit)
 		}
 		if utf8cap.EscapedLen(text) > int(b) {
 			text = utf8cap.TruncateEscaped(text, b)

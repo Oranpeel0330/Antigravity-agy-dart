@@ -517,6 +517,72 @@ func TestE2EBinary(t *testing.T) {
 		pc.closeAndAssertZeroStderr()
 	})
 
+	t.Run("MCPFastAndContext_OverflowSourceIDWithoutConvID", func(t *testing.T) {
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "ws")
+		_ = os.MkdirAll(ws, 0o755)
+		dbPath := filepath.Join(tmp, "context.db")
+		cfgPath := filepath.Join(tmp, "config.json")
+		env := isolatedEnv(tmp, dbPath, cfgPath)
+
+		// 1. Run agy-dart mcp fast with NO conversationId/sessionId metadata.
+		fastPC := startMCPBinary(t, bin, env, ws, false, "mcp", "fast")
+		_, _ = fastPC.call("initialize", map[string]any{
+			"protocolVersion": "2025-03-26",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "e2e", "version": "1.0"},
+		})
+
+		var bigCmd string
+		if runtime.GOOS == "windows" {
+			bigCmd = `1..180 | ForEach-Object { Write-Output "$_ E2E_OVERFLOW_NEEDLE_XYZ" }`
+		} else {
+			bigCmd = `i=1; while [ "$i" -le 180 ]; do echo "$i E2E_OVERFLOW_NEEDLE_XYZ"; i=$((i+1)); done`
+		}
+		chkTxt, isErr, wire := fastPC.callTool("run_checks", map[string]any{
+			"cwd":      ws,
+			"maxChars": 1200,
+			"commands": []map[string]any{{"name": "overflow", "command": bigCmd}},
+		})
+		if isErr || wire > utf8cap.MaxWireBytes {
+			t.Fatalf("run_checks overflow failed err=%v wire=%d:\n%s", isErr, wire, chkTxt)
+		}
+		re := regexp.MustCompile(`ctx_search\(sourceId:\s*"([^"]+)"\)`)
+		m := re.FindStringSubmatch(chkTxt)
+		if m == nil {
+			t.Fatalf("expected archive sourceId footer in run_checks output:\n%s", chkTxt)
+		}
+		sourceID := m[1]
+		fastPC.closeAndAssertZeroStderr()
+
+		// 2. Query agy-dart mcp context with NO conversationId metadata (only cwd).
+		ctxPC := startMCPBinary(t, bin, env, ws, false, "mcp", "context")
+		_, _ = ctxPC.call("initialize", map[string]any{
+			"protocolVersion": "2025-03-26",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "e2e", "version": "1.0"},
+		})
+
+		srchTxt, isErr, _ := ctxPC.callTool("ctx_search", map[string]any{
+			"cwd":      ws,
+			"sourceId": sourceID,
+			"queries":  []string{"E2E_OVERFLOW_NEEDLE_XYZ"},
+		})
+		if isErr || !strings.Contains(srchTxt, "E2E_OVERFLOW_NEEDLE_XYZ") {
+			t.Fatalf("ctx_search(sourceId, queries) without convId failed err=%v:\n%s", isErr, srchTxt)
+		}
+
+		ordTxt, isErr, _ := ctxPC.callTool("ctx_search", map[string]any{
+			"cwd":      ws,
+			"sourceId": sourceID,
+			"ord":      0,
+		})
+		if isErr || !strings.Contains(ordTxt, `"found":true`) || !strings.Contains(ordTxt, "E2E_OVERFLOW_NEEDLE_XYZ") {
+			t.Fatalf("ctx_search(sourceId, ord=0) without convId failed err=%v:\n%s", isErr, ordTxt)
+		}
+		ctxPC.closeAndAssertZeroStderr()
+	})
+
 	t.Run("MCPUnified_SandboxTmp_12ToolsFullProfile", func(t *testing.T) {
 		tmp := t.TempDir()
 		env := isolatedEnv(tmp, filepath.Join(tmp, "unused.db"), filepath.Join(tmp, "config.json"))
@@ -553,6 +619,72 @@ func TestE2EBinary(t *testing.T) {
 			t.Fatalf("unified tools not sorted lexicographically: %v", names)
 		}
 		pc.closeAndAssertZeroStderr()
+	})
+
+	t.Run("MCPFastAndContext_OverflowSourceIDWithoutConvID", func(t *testing.T) {
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "ws")
+		_ = os.MkdirAll(ws, 0o755)
+		dbPath := filepath.Join(tmp, "context.db")
+		cfgPath := filepath.Join(tmp, "config.json")
+		env := isolatedEnv(tmp, dbPath, cfgPath)
+
+		// 1. Run agy-dart mcp fast with NO conversationId/sessionId metadata.
+		fastPC := startMCPBinary(t, bin, env, ws, false, "mcp", "fast")
+		_, _ = fastPC.call("initialize", map[string]any{
+			"protocolVersion": "2025-03-26",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "e2e", "version": "1.0"},
+		})
+
+		var bigCmd string
+		if runtime.GOOS == "windows" {
+			bigCmd = `1..180 | ForEach-Object { Write-Output "$_ E2E_OVERFLOW_NEEDLE_XYZ" }`
+		} else {
+			bigCmd = `i=1; while [ "$i" -le 180 ]; do echo "$i E2E_OVERFLOW_NEEDLE_XYZ"; i=$((i+1)); done`
+		}
+		chkTxt, isErr, wire := fastPC.callTool("run_checks", map[string]any{
+			"cwd":      ws,
+			"maxChars": 1200,
+			"commands": []map[string]any{{"name": "overflow", "command": bigCmd}},
+		})
+		if isErr || wire > utf8cap.MaxWireBytes {
+			t.Fatalf("run_checks overflow failed err=%v wire=%d:\n%s", isErr, wire, chkTxt)
+		}
+		re := regexp.MustCompile(`ctx_search\(sourceId:\s*"([^"]+)"\)`)
+		m := re.FindStringSubmatch(chkTxt)
+		if m == nil {
+			t.Fatalf("expected archive sourceId footer in run_checks output:\n%s", chkTxt)
+		}
+		sourceID := m[1]
+		fastPC.closeAndAssertZeroStderr()
+
+		// 2. Query agy-dart mcp context with NO conversationId metadata (only cwd).
+		ctxPC := startMCPBinary(t, bin, env, ws, false, "mcp", "context")
+		_, _ = ctxPC.call("initialize", map[string]any{
+			"protocolVersion": "2025-03-26",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "e2e", "version": "1.0"},
+		})
+
+		srchTxt, isErr, _ := ctxPC.callTool("ctx_search", map[string]any{
+			"cwd":      ws,
+			"sourceId": sourceID,
+			"queries":  []string{"E2E_OVERFLOW_NEEDLE_XYZ"},
+		})
+		if isErr || !strings.Contains(srchTxt, "E2E_OVERFLOW_NEEDLE_XYZ") {
+			t.Fatalf("ctx_search(sourceId, queries) without convId failed err=%v:\n%s", isErr, srchTxt)
+		}
+
+		ordTxt, isErr, _ := ctxPC.callTool("ctx_search", map[string]any{
+			"cwd":      ws,
+			"sourceId": sourceID,
+			"ord":      0,
+		})
+		if isErr || !strings.Contains(ordTxt, `"found":true`) || !strings.Contains(ordTxt, "E2E_OVERFLOW_NEEDLE_XYZ") {
+			t.Fatalf("ctx_search(sourceId, ord=0) without convId failed err=%v:\n%s", isErr, ordTxt)
+		}
+		ctxPC.closeAndAssertZeroStderr()
 	})
 
 	t.Run("LifecycleHooks_All5_FastPath_Guards", func(t *testing.T) {
