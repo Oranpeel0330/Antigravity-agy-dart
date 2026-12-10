@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"agy-dart/internal/config"
 	"agy-dart/internal/filters"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/memorybank"
@@ -38,11 +39,14 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_doctor): %v", err)
 	}
-	cr, _, err := d.resolveCwd(ctx, c, args.Cwd, false)
+	cr, confirmed, err := d.resolveCwd(ctx, c, args.Cwd, false)
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_doctor): %v", err)
 	}
 	snap := d.snapshot()
+	if confirmed {
+		snap = d.snapshotFor(string(cr.Logical()))
+	}
 	_, _ = d.resolveSession(c, cr, false, "", "")
 
 	db, err := d.openStore()
@@ -60,13 +64,14 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		statusStr = "DEGRADED"
 	}
 	doctorObj := map[string]any{
-		"ok":            isHealthy,
-		"status":        statusStr,
-		"dbPath":        docSummary.DBPath,
-		"schemaVersion": docSummary.SchemaVersion,
-		"userVersion":   docSummary.UserVersion,
-		"integrity":     docSummary.Integrity,
-		"health":        docSummary.Health,
+		"ok":                isHealthy,
+		"status":            statusStr,
+		"dbPath":            docSummary.DBPath,
+		"schemaVersion":     docSummary.SchemaVersion,
+		"userVersion":       docSummary.UserVersion,
+		"integrity":         docSummary.Integrity,
+		"maxDatabaseSizeMB": snap.MaxDatabaseSizeMB,
+		"health":            docSummary.Health,
 	}
 
 	rules, rejected := filters.LoadProject(cr.Logical())
@@ -193,6 +198,26 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		"error":     snap.ConfigError,
 		"overrides": overridesOut,
 	}
+	var wsConfigObj map[string]any
+	if snap.WorkspaceConfigPath != "" || snap.WorkspaceFileExists || snap.WorkspaceConfigError != "" || len(snap.WorkspaceRejections) > 0 {
+		wsApplied := snap.WorkspaceApplied
+		if wsApplied == nil {
+			wsApplied = []string{}
+		}
+		wsRej := snap.WorkspaceRejections
+		if wsRej == nil {
+			wsRej = []config.WorkspaceRejection{}
+		}
+		wsConfigObj = map[string]any{
+			"path":     snap.WorkspaceConfigPath,
+			"exists":   snap.WorkspaceFileExists,
+			"loaded":   snap.WorkspaceFileExists && snap.WorkspaceConfigError == "",
+			"error":    snap.WorkspaceConfigError,
+			"applied":  wsApplied,
+			"rejected": wsRej,
+		}
+		configObj["workspace"] = wsConfigObj
+	}
 
 	runtimes := map[string]any{
 		"go":       runtime.Version(),
@@ -223,6 +248,17 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 			projectFilters["rejectedTruncated"] = true
 			if r2, _ := fields.MarshalJSON(); len(r2) <= maxDoctorBytes {
 				break
+			}
+		}
+		if r2, _ := fields.MarshalJSON(); len(r2) > maxDoctorBytes && wsConfigObj != nil {
+			trimmedWSRej := append([]config.WorkspaceRejection(nil), snap.WorkspaceRejections...)
+			for len(trimmedWSRej) > 0 {
+				trimmedWSRej = trimmedWSRej[:len(trimmedWSRej)-1]
+				wsConfigObj["rejected"] = trimmedWSRej
+				wsConfigObj["rejectedTruncated"] = true
+				if r3, _ := fields.MarshalJSON(); len(r3) <= maxDoctorBytes {
+					break
+				}
 			}
 		}
 		if r2, _ := fields.MarshalJSON(); len(r2) > maxDoctorBytes {
@@ -283,9 +319,13 @@ func (d Deps) callPurge(ctx context.Context, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("Tool error (ctx_purge): invalid scope %q", scopeStr)
 	}
 
-	cr, _, err := d.resolveCwd(ctx, c, args.Cwd, scope == store.PurgeWorktree)
+	cr, confirmed, err := d.resolveCwd(ctx, c, args.Cwd, scope == store.PurgeWorktree)
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_purge): %v", err)
+	}
+	snap := d.snapshot()
+	if confirmed {
+		snap = d.snapshotFor(string(cr.Logical()))
 	}
 	sessionID, _ := d.resolveSession(c, cr, false, args.SessionID, "")
 
@@ -320,13 +360,19 @@ func (d Deps) callPurge(ctx context.Context, c mcp.Call) mcp.Reply {
 
 	vacuumed := false
 	checkpointStatus := ""
-	if vacuum {
+	var prunedDeleted, evictedSources int64
+	maxDBBytes := int64(snap.MaxDatabaseSizeMB) * 1024 * 1024
+	if vacuum || scope == store.PurgeStale || maxDBBytes > 0 {
 		if mRes, mErr := db.Maintain(ctx, store.Maintenance{
-			WALCheckpoint: true,
-			Vacuum:        true,
+			WALCheckpoint: vacuum,
+			Vacuum:        vacuum,
+			PruneDeleted:  vacuum || scope == store.PurgeStale,
+			MaxDBBytes:    maxDBBytes,
 		}); mErr == nil {
 			vacuumed = mRes.Vacuumed
 			checkpointStatus = mRes.CheckpointStatus
+			prunedDeleted = mRes.PrunedDeleted
+			evictedSources = mRes.EvictedSources
 		}
 	}
 
@@ -336,6 +382,12 @@ func (d Deps) callPurge(ctx context.Context, c mcp.Call) mcp.Reply {
 		{Key: "deletedRows", Value: res.DeletedRows},
 		{Key: "vacuumed", Value: vacuumed},
 		{Key: "checkpointStatus", Value: checkpointStatus},
+	}
+	if prunedDeleted > 0 {
+		fields = append(fields, stablejson.Field{Key: "prunedDeleted", Value: prunedDeleted})
+	}
+	if evictedSources > 0 {
+		fields = append(fields, stablejson.Field{Key: "evictedSources", Value: evictedSources})
 	}
 	return newShedReply(fields)
 }

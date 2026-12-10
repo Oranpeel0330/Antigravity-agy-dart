@@ -253,13 +253,17 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("Error: limits exceeded (max %d outlines and %d slice files per call).", maxOutlines, maxSliceFiles)
 	}
 
-	root, _, err := d.Workspace.Root(ctx, args.Cwd, c.Session)
+	root, confirmed, err := d.Workspace.Root(ctx, args.Cwd, c.Session)
 	if err != nil {
 		return mcp.Errorf("Error: %v", err)
 	}
+	cfg := d.currentConfig()
+	if confirmed {
+		cfg = d.currentConfigFor(string(root.Logical()))
+	}
 	maxChars := clampIntPtr(args.MaxChars, 8500, 1000, defaultInlineCap)
-	denySensitive := d.denySensitive()
-	useOutlineDB := d.currentConfig().OutlineDB
+	denySensitive := denySensitiveFor(cfg)
+	useOutlineDB := cfg.OutlineDB
 	sessID := d.sessionID(c, root)
 
 	var ws *index.Workspace

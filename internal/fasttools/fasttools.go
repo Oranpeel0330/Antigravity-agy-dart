@@ -206,13 +206,27 @@ func (d Deps) currentConfig() config.Snapshot {
 	return config.Load(nil)
 }
 
-func (d Deps) denySensitive() bool {
-	guard := strings.ToLower(strings.TrimSpace(d.currentConfig().SensitiveFileGuard))
+func (d Deps) currentConfigFor(workspaceDir string) config.Snapshot {
+	if strings.TrimSpace(workspaceDir) == "" {
+		return d.currentConfig()
+	}
+	if d.Config != nil {
+		return d.Config.CurrentForWorkspace(workspaceDir)
+	}
+	return config.LoadWithWorkspace(nil, workspaceDir)
+}
+
+func denySensitiveFor(snap config.Snapshot) bool {
+	guard := strings.ToLower(strings.TrimSpace(snap.SensitiveFileGuard))
 	return guard != "off" && guard != "allow" && guard != "ignore"
 }
 
-func (d Deps) searchCacheTTL() time.Duration {
-	ms := d.currentConfig().SearchCacheTTLMs
+func (d Deps) denySensitive() bool {
+	return denySensitiveFor(d.currentConfig())
+}
+
+func searchCacheTTLFor(snap config.Snapshot) time.Duration {
+	ms := snap.SearchCacheTTLMs
 	if ms < 0 {
 		return 0
 	}
@@ -220,6 +234,10 @@ func (d Deps) searchCacheTTL() time.Duration {
 		return defaultSearchTTLMs * time.Millisecond
 	}
 	return time.Duration(ms) * time.Millisecond
+}
+
+func (d Deps) searchCacheTTL() time.Duration {
+	return searchCacheTTLFor(d.currentConfig())
 }
 
 func (d Deps) sessionID(c mcp.Call, root pathutil.ConfirmedRoot) identity.SessionID {

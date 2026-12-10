@@ -81,9 +81,13 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("Error: 'commands' supports at most 12 commands per call.")
 	}
 
-	root, _, err := d.Workspace.Root(ctx, args.Cwd, c.Session)
+	root, confirmed, err := d.Workspace.Root(ctx, args.Cwd, c.Session)
 	if err != nil {
 		return mcp.Errorf("Error: %v", err)
+	}
+	cfg := d.currentConfig()
+	if confirmed {
+		cfg = d.currentConfigFor(string(root.Logical()))
 	}
 
 	concurrency := clampIntPtr(args.Concurrency, 4, 1, 8)
@@ -236,7 +240,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	var firstFailCwdRel string
 	firstFailTimedOut := false
 	anyOutputTruncated := false
-	denySensitive := d.denySensitive()
+	denySensitive := denySensitiveFor(cfg)
 
 	for i, o := range outcomes {
 		if i < 3 {
