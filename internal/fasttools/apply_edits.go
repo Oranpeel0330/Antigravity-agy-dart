@@ -385,14 +385,15 @@ func resolveApplyEditsVerifyDir(root pathutil.ConfirmedRoot, verifyCwd string) (
 }
 
 type applyEditsVerifyOutput struct {
-	section      string
-	fullArchive  string
-	rawCombined  string
-	verifyRel    string
-	truncated    bool
-	failed       bool
-	timedOut     bool
-	notRunNotice bool
+	section        string
+	fullArchive    string
+	rawCombined    string
+	verifyRel      string
+	truncated      bool
+	partialArchive bool
+	failed         bool
+	timedOut       bool
+	notRunNotice   bool
 }
 
 func fitApplyEditsResponse(
@@ -435,7 +436,7 @@ func fitApplyEditsResponse(
 
 	archiveFooter := ""
 	if wasTruncated && d.Store != nil {
-		if f, ok := archiveOverflowToStore(ctx, d, root, sessID, "apply_edits_verify", verifyOut.fullArchive); ok {
+		if f, ok := archiveOverflowToStoreWithMode(ctx, d, root, sessID, "apply_edits_verify", verifyOut.fullArchive, verifyOut.partialArchive); ok {
 			archiveFooter = f
 		}
 	}
@@ -566,14 +567,14 @@ func runApplyEditsVerify(
 		failed = true
 	}
 
-	combined := combineVerifyOutput(out.Stdout, out.Stderr)
-	archiveCombined := combineCheckFullOutput(out)
+	combined := combineCheckInlineOutput(out)
+	archiveCombined, partialArchive := combineCheckFullOutput(out)
 	cleanCombined := filters.StripANSIAndProgress(combined)
 	redactedCombined, _ := security.Redact(cleanCombined)
 	cleanArchive := filters.StripANSIAndProgress(archiveCombined)
 	redactedArchive, _ := security.Redact(cleanArchive)
 	var body string
-	truncated := out.Truncated
+	truncated := out.Truncated || partialArchive
 	if out.ExitCode == 0 && !out.TimedOut {
 		if rule, ok := filters.Match(filters.Builtin(), spec.Command, security.ShellAuto); ok {
 			body = filters.Apply(rule, []byte(redactedCombined), out.ExitCode, utf8cap.Budget(maxVerifyChars))
@@ -633,26 +634,15 @@ func runApplyEditsVerify(
 	section := fmt.Sprintf("Verify [%s in %dms] `%s`:\n%s%s", status, out.Elapsed.Milliseconds(), cmdEcho, truncNotice, body)
 	fullArchive := fmt.Sprintf("Verify [%s in %dms] `%s`:\n%s", status, out.Elapsed.Milliseconds(), cmdEcho, redactedArchive)
 	return &applyEditsVerifyOutput{
-		section:     section,
-		fullArchive: fullArchive,
-		rawCombined: redactedArchive,
-		verifyRel:   verifyRel,
-		truncated:   truncated,
-		failed:      failed,
-		timedOut:    out.TimedOut,
+		section:        section,
+		fullArchive:    fullArchive,
+		rawCombined:    redactedArchive,
+		verifyRel:      verifyRel,
+		truncated:      truncated,
+		partialArchive: partialArchive,
+		failed:         failed,
+		timedOut:       out.TimedOut,
 	}, nil
-}
-
-func combineVerifyOutput(stdout, stderr string) string {
-	outNorm := strings.TrimRight(strings.ReplaceAll(stdout, "\r\n", "\n"), "\n")
-	errNorm := strings.TrimRight(strings.ReplaceAll(stderr, "\r\n", "\n"), "\n")
-	if outNorm == "" {
-		return errNorm
-	}
-	if errNorm == "" {
-		return outNorm
-	}
-	return outNorm + "\n" + errNorm
 }
 
 func inferVerifyKind(cmd string) string {
