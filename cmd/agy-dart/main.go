@@ -23,6 +23,7 @@ import (
 	"agy-dart/internal/hostapi"
 	"agy-dart/internal/index"
 	"agy-dart/internal/installer"
+	"agy-dart/internal/islandwin"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/outline"
 	"agy-dart/internal/pathutil"
@@ -75,6 +76,8 @@ func runWithEnv(args []string, io proc.Stdio, env config.Env) int {
 			Pin:     cmd.Pin,
 			Browser: browser,
 		})
+	case cli.RoleIsland:
+		return islandwin.Main(cmd.RawArgs[1:], io, env)
 	case cli.RoleInstall, cli.RoleUninstall, cli.RoleDoctor, cli.RoleStatus, cli.RoleMode, cli.RoleToolLoading:
 		return runInstaller(cmd, io, env)
 	case cli.RoleOutline:
