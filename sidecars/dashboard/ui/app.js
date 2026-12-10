@@ -3867,6 +3867,7 @@
     async function executeRefreshData(manual = false, scheduleFollowUpAutoRefresh = null, abortSignal = null, { includeDoctor = false, fromStartup = false } = {}) {
       const reqSeq = ++refreshSeq;
       const reqWdRenderSeq = watchdogRenderSeq;
+      const reqAppliedWdActionSeq = latestAppliedWatchdogActionSeq;
       const reqScope = currentScope;
       let reqNativeId = getNativeHostConversationId();
       let reqConfirmedConv = getConfirmedConversationId();
@@ -4146,7 +4147,17 @@
                 scheduleMicrotaskSafe(() => refreshData(false));
               }
             }
-            renderKvCacheCard(kv);
+            const kvStaleForKeepalive = latestAppliedWatchdogActionSeq !== reqAppliedWdActionSeq;
+            if (kvStaleForKeepalive) {
+              if (cachedWatchdog?.ttlKeepalive) {
+                kv.ttlKeepalive = cachedWatchdog.ttlKeepalive;
+              }
+              kv.globalTtlKeepaliveMaxCount = cachedGlobalKeepalive.globalMaxCount;
+              kv.fallbackTtlKeepaliveMaxCount = cachedGlobalKeepalive.fallbackMaxCount;
+              kv.globalTtlKeepaliveMinContextPct = cachedGlobalKeepalive.minContextPct;
+              kv.globalTtlKeepaliveIntervalSec = cachedGlobalKeepalive.globalIntervalSec;
+            }
+            renderKvCacheCard(kv, { skipKeepaliveControls: kvStaleForKeepalive });
             renderKvCacheHealth();
           } catch (err) {
             if (isStale()) return;
@@ -7466,7 +7477,7 @@
       };
     }
 
-    function renderKvCacheCard(kv) {
+    function renderKvCacheCard(kv, { skipKeepaliveControls = false } = {}) {
       if (!kv) return;
       cachedKv = kv;
       const hitEl = document.getElementById('kv-hit-rate');
@@ -7499,37 +7510,40 @@
       if (kv.ttlDesktopNotifyEnabled !== undefined) {
         updateFeaturePill('kv-ttl-notify-btn', t('kvTtlNotifyLabel'), kv.ttlDesktopNotifyEnabled === true);
       }
-      if (
-        kv.globalTtlKeepaliveMaxCount !== undefined ||
-        kv.ttlKeepalive?.globalMaxCount !== undefined ||
-        kv.globalTtlKeepaliveMinContextPct !== undefined ||
-        kv.ttlKeepalive?.minContextPct !== undefined ||
-        kv.globalTtlKeepaliveIntervalSec !== undefined ||
-        kv.ttlKeepalive?.globalIntervalSec !== undefined
-      ) {
-        syncGlobalKeepaliveFromPayload(
-          kv.globalTtlKeepaliveMaxCount ?? kv.ttlKeepalive?.globalMaxCount,
-          kv.fallbackTtlKeepaliveMaxCount ?? kv.ttlKeepalive?.fallbackMaxCount,
-          kv.globalTtlKeepaliveMinContextPct ?? kv.ttlKeepalive?.minContextPct,
-          kv.globalTtlKeepaliveIntervalSec ?? kv.ttlKeepalive?.globalIntervalSec
+      if (!skipKeepaliveControls) {
+        if (
+          kv.globalTtlKeepaliveMaxCount !== undefined ||
+          kv.ttlKeepalive?.globalMaxCount !== undefined ||
+          kv.globalTtlKeepaliveMinContextPct !== undefined ||
+          kv.ttlKeepalive?.minContextPct !== undefined ||
+          kv.globalTtlKeepaliveIntervalSec !== undefined ||
+          kv.ttlKeepalive?.globalIntervalSec !== undefined
+        ) {
+          syncGlobalKeepaliveFromPayload(
+            kv.globalTtlKeepaliveMaxCount ?? kv.ttlKeepalive?.globalMaxCount,
+            kv.fallbackTtlKeepaliveMaxCount ?? kv.ttlKeepalive?.fallbackMaxCount,
+            kv.globalTtlKeepaliveMinContextPct ?? kv.ttlKeepalive?.minContextPct,
+            kv.globalTtlKeepaliveIntervalSec ?? kv.ttlKeepalive?.globalIntervalSec,
+            { fromServer: true }
+          );
+        }
+        if (kv.ttlKeepalive) {
+          if (shouldAcceptKeepalivePayload(kv.ttlKeepalive)) {
+            if (cachedWatchdog) {
+              cachedWatchdog.ttlKeepalive = kv.ttlKeepalive;
+            }
+            renderKeepaliveControls(kv.ttlKeepalive);
+          } else if (window.sidecar && !getActiveConversationId()) {
+            renderKeepaliveControls(unboundKeepaliveState);
+          }
+        }
+        renderKeepaliveMinContextControls(
+          inFlightMinCtxActionCount > 0
+            ? cachedGlobalKeepalive.minContextPct
+            : (kv.globalTtlKeepaliveMinContextPct ?? kv.ttlKeepalive?.minContextPct),
+          kv.modelProfile?.windowTokens ?? kv.ttlKeepalive?.windowTokens
         );
       }
-      if (kv.ttlKeepalive) {
-        if (shouldAcceptKeepalivePayload(kv.ttlKeepalive)) {
-          if (cachedWatchdog) {
-            cachedWatchdog.ttlKeepalive = kv.ttlKeepalive;
-          }
-          renderKeepaliveControls(kv.ttlKeepalive);
-        } else if (window.sidecar && !getActiveConversationId()) {
-          renderKeepaliveControls(unboundKeepaliveState);
-        }
-      }
-      renderKeepaliveMinContextControls(
-        inFlightMinCtxActionCount > 0
-          ? cachedGlobalKeepalive.minContextPct
-          : (kv.globalTtlKeepaliveMinContextPct ?? kv.ttlKeepalive?.minContextPct),
-        kv.modelProfile?.windowTokens ?? kv.ttlKeepalive?.windowTokens
-      );
 
       if (!kv.transcriptFound || !kv.turnsWithUsage) {
         blHudLastTokens = null;
@@ -8329,7 +8343,8 @@
           wd.globalTtlKeepaliveMaxCount ?? wd.ttlKeepalive?.globalMaxCount,
           wd.fallbackTtlKeepaliveMaxCount ?? wd.ttlKeepalive?.fallbackMaxCount,
           wd.globalTtlKeepaliveMinContextPct ?? wd.ttlKeepalive?.minContextPct,
-          wd.globalTtlKeepaliveIntervalSec ?? wd.ttlKeepalive?.globalIntervalSec
+          wd.globalTtlKeepaliveIntervalSec ?? wd.ttlKeepalive?.globalIntervalSec,
+          { fromServer: true }
         );
       }
       if (wd.ttlKeepalive) {
@@ -9721,10 +9736,16 @@
 
     const KEEPALIVE_INTERVAL_PRESETS = [0, 240, 540, 900];
     let cachedGlobalKeepalive = { globalMaxCount: 0, fallbackMaxCount: 1, minContextPct: 15, globalIntervalSec: 0 };
+    let globalKeepaliveHydrated = false;
+    let globalKeepaliveMaxDirty = false;
     let globalCustomIntervalOpen = false;
     let windowCustomIntervalOpen = false;
     let minCtxActionSeq = 0;
     let inFlightMinCtxActionCount = 0;
+    let globalKeepaliveActionSeq = 0;
+    let inFlightGlobalKeepaliveActionCount = 0;
+    let globalIntervalActionSeq = 0;
+    let inFlightGlobalIntervalActionCount = 0;
     let unboundKeepaliveState = {
       enabled: false,
       maxCount: 1,
@@ -9737,6 +9758,56 @@
       coldMissTripped: false,
       lastError: ''
     };
+
+    function parseFiniteIntInRange(raw, min, max) {
+      if (raw === null || raw === undefined || typeof raw === 'boolean' || typeof raw === 'object') return null;
+      if (typeof raw === 'string' && raw.trim() === '') return null;
+      const n = Number(raw);
+      if (!Number.isFinite(n)) return null;
+      return Math.min(max, Math.max(min, Math.floor(n)));
+    }
+
+    function bootstrapGlobalKeepaliveFromDom() {
+      const btn = document.getElementById('kv-global-keepalive-btn');
+      if (!btn || btn.dataset?.hydrated !== '1') return false;
+      const ssrMax = parseFiniteIntInRange(btn.dataset.max, 0, 20);
+      if (ssrMax === null) return false;
+      const ssrFallback = parseFiniteIntInRange(btn.dataset.fallback, 1, 20) ?? (ssrMax >= 1 ? ssrMax : 1);
+      const ssrInterval = normalizeKeepaliveIntervalSecClient(btn.dataset.interval, 0);
+      const ssrMinPct = parseFiniteIntInRange(btn.dataset.minPct, 0, 100) ?? cachedGlobalKeepalive.minContextPct;
+      globalKeepaliveHydrated = true;
+      cachedGlobalKeepalive = {
+        globalMaxCount: ssrMax,
+        fallbackMaxCount: ssrFallback,
+        minContextPct: ssrMinPct,
+        globalIntervalSec: ssrInterval
+      };
+      unboundKeepaliveState = {
+        ...unboundKeepaliveState,
+        enabled: ssrMax >= 1,
+        maxCount: ssrMax >= 1 ? ssrMax : ssrFallback,
+        globalMaxCount: ssrMax,
+        fallbackMaxCount: ssrFallback,
+        intervalSec: ssrInterval,
+        globalIntervalSec: ssrInterval
+      };
+      return true;
+    }
+
+    function markGlobalKeepaliveMaxDirty() {
+      globalKeepaliveMaxDirty = true;
+    }
+
+    function syncGlobalKeepaliveMaxOnBlur() {
+      globalKeepaliveMaxDirty = false;
+      const maxInput = document.getElementById('kv-global-keepalive-max');
+      if (!maxInput) return;
+      if (!globalKeepaliveHydrated) {
+        maxInput.value = '';
+        return;
+      }
+      maxInput.value = String(cachedGlobalKeepalive.globalMaxCount);
+    }
 
     function normalizeKeepaliveIntervalSecClient(raw, fallback = 0) {
       if (raw === null || raw === undefined || raw === '') return fallback;
@@ -9843,23 +9914,43 @@
       }
     }
 
-    function syncGlobalKeepaliveFromPayload(rawGlobalMax, rawFallbackMax, rawMinContextPct, rawGlobalIntervalSec) {
-      const nextGlobal = Number.isFinite(Number(rawGlobalMax))
-        ? Math.min(20, Math.max(0, Math.floor(Number(rawGlobalMax))))
-        : cachedGlobalKeepalive.globalMaxCount;
-      const nextFallback = Number.isFinite(Number(rawFallbackMax)) && Number(rawFallbackMax) >= 1
-        ? Math.min(20, Math.max(1, Math.floor(Number(rawFallbackMax))))
-        : nextGlobal >= 1
-          ? nextGlobal
-          : cachedGlobalKeepalive.fallbackMaxCount;
+    function syncGlobalKeepaliveFromPayload(
+      rawGlobalMax,
+      rawFallbackMax,
+      rawMinContextPct,
+      rawGlobalIntervalSec,
+      { fromServer = false, forceApplyGlobal = false, forceApplyInterval = false } = {}
+    ) {
+      const parsedGlobal = parseFiniteIntInRange(rawGlobalMax, 0, 20);
+      const parsedFallback = parseFiniteIntInRange(rawFallbackMax, 1, 20);
+      const parsedMinPct = parseFiniteIntInRange(rawMinContextPct, 0, 100);
+      const hasInterval = rawGlobalIntervalSec !== undefined && rawGlobalIntervalSec !== null && rawGlobalIntervalSec !== '';
+      if (fromServer && parsedGlobal !== null) {
+        globalKeepaliveHydrated = true;
+      }
+      const blockGlobalFromPoll = fromServer && !forceApplyGlobal && inFlightGlobalKeepaliveActionCount > 0;
+      const blockIntervalFromPoll = fromServer && !forceApplyInterval && inFlightGlobalIntervalActionCount > 0;
+      const nextGlobal = blockGlobalFromPoll
+        ? cachedGlobalKeepalive.globalMaxCount
+        : parsedGlobal !== null
+          ? parsedGlobal
+          : cachedGlobalKeepalive.globalMaxCount;
+      const nextFallback = blockGlobalFromPoll
+        ? cachedGlobalKeepalive.fallbackMaxCount
+        : parsedFallback !== null
+          ? parsedFallback
+          : nextGlobal >= 1
+            ? nextGlobal
+            : cachedGlobalKeepalive.fallbackMaxCount;
       const nextMinPct =
         inFlightMinCtxActionCount > 0
           ? cachedGlobalKeepalive.minContextPct
-          : Number.isFinite(Number(rawMinContextPct))
-            ? Math.min(100, Math.max(0, Math.floor(Number(rawMinContextPct))))
+          : parsedMinPct !== null
+            ? parsedMinPct
             : cachedGlobalKeepalive.minContextPct;
-      const nextGlobalInterval =
-        rawGlobalIntervalSec !== undefined && rawGlobalIntervalSec !== null
+      const nextGlobalInterval = blockIntervalFromPoll
+        ? cachedGlobalKeepalive.globalIntervalSec
+        : hasInterval
           ? normalizeKeepaliveIntervalSecClient(rawGlobalIntervalSec, cachedGlobalKeepalive.globalIntervalSec)
           : cachedGlobalKeepalive.globalIntervalSec;
       cachedGlobalKeepalive = {
@@ -9878,6 +9969,13 @@
           intervalSec: nextGlobalInterval,
           globalIntervalSec: nextGlobalInterval
         };
+      } else {
+        unboundKeepaliveState = {
+          ...unboundKeepaliveState,
+          globalMaxCount: nextGlobal,
+          fallbackMaxCount: nextFallback,
+          globalIntervalSec: nextGlobalInterval
+        };
       }
       renderGlobalKeepaliveControls(nextGlobal, nextFallback, nextGlobalInterval);
       renderKeepaliveMinContextControls(nextMinPct);
@@ -9890,28 +9988,64 @@
       const intervalSelect = document.getElementById('kv-global-keepalive-interval');
       const customWrap = document.getElementById('kv-global-keepalive-interval-custom-wrap');
       const customInput = document.getElementById('kv-global-keepalive-interval-custom');
-      const globalMax = Number.isFinite(Number(rawGlobalMax))
-        ? Math.min(20, Math.max(0, Math.floor(Number(rawGlobalMax))))
-        : cachedGlobalKeepalive.globalMaxCount;
-      const fallbackMax = Number.isFinite(Number(rawFallbackMax)) && Number(rawFallbackMax) >= 1
-        ? Math.min(20, Math.max(1, Math.floor(Number(rawFallbackMax))))
-        : globalMax >= 1
-          ? globalMax
-          : cachedGlobalKeepalive.fallbackMaxCount;
+      const parsedGlobal = parseFiniteIntInRange(rawGlobalMax, 0, 20);
+      const parsedFallback = parseFiniteIntInRange(rawFallbackMax, 1, 20);
+      const globalMax = parsedGlobal !== null ? parsedGlobal : cachedGlobalKeepalive.globalMaxCount;
+      const fallbackMax =
+        parsedFallback !== null
+          ? parsedFallback
+          : globalMax >= 1
+            ? globalMax
+            : cachedGlobalKeepalive.fallbackMaxCount;
       const globalInterval =
-        rawGlobalIntervalSec !== undefined && rawGlobalIntervalSec !== null
+        rawGlobalIntervalSec !== undefined && rawGlobalIntervalSec !== null && rawGlobalIntervalSec !== ''
           ? normalizeKeepaliveIntervalSecClient(rawGlobalIntervalSec, cachedGlobalKeepalive.globalIntervalSec)
           : cachedGlobalKeepalive.globalIntervalSec;
+      const label = t('kvGlobalKeepaliveLabel');
+      const sep = currentLang === 'zh' ? '：' : ': ';
+      syncKeepaliveIntervalOptionLabels('kv-global-keepalive-interval');
+      if (!globalKeepaliveHydrated) {
+        if (btn) {
+          btn.disabled = true;
+          if (btn.dataset) {
+            btn.dataset.hydrated = '0';
+          }
+          btn.className = 'toggle-chip';
+          btn.innerText = `${label}${sep}--`;
+          btn.title = t('kvGlobalKeepaliveTip');
+        }
+        if (grp) {
+          grp.className = 'keepalive-group keepalive-global-group';
+        }
+        if (maxInput) {
+          maxInput.disabled = true;
+          if (!globalKeepaliveMaxDirty) {
+            maxInput.value = '';
+          }
+        }
+        if (intervalSelect) {
+          intervalSelect.disabled = true;
+          intervalSelect.title = t('kvGlobalKeepaliveIntervalTip');
+        }
+        if (customWrap) {
+          customWrap.className = 'keepalive-interval-custom-wrap hidden';
+        }
+        if (customInput) {
+          customInput.disabled = true;
+        }
+        return;
+      }
       const isOn = globalMax >= 1;
       if (btn) {
+        btn.disabled = false;
         if (btn.dataset) {
+          btn.dataset.hydrated = '1';
           btn.dataset.max = String(globalMax);
           btn.dataset.fallback = String(fallbackMax);
           btn.dataset.interval = String(globalInterval);
+          btn.dataset.minPct = String(cachedGlobalKeepalive.minContextPct);
         }
         btn.className = isOn ? 'toggle-chip is-on' : 'toggle-chip';
-        const label = t('kvGlobalKeepaliveLabel');
-        const sep = currentLang === 'zh' ? '：' : ': ';
         btn.innerText = isOn ? `${label}${sep}×` : `${label}${sep}${t('stateOff')}`;
         btn.title = t('kvGlobalKeepaliveTip');
       }
@@ -9920,13 +10054,16 @@
           ? 'keepalive-group keepalive-global-group is-on'
           : 'keepalive-group keepalive-global-group';
       }
-      if (maxInput && document.activeElement !== maxInput) {
-        maxInput.value = String(globalMax);
+      if (maxInput) {
+        maxInput.disabled = false;
+        if (!globalKeepaliveMaxDirty || document.activeElement !== maxInput) {
+          maxInput.value = String(globalMax);
+        }
       }
-      syncKeepaliveIntervalOptionLabels('kv-global-keepalive-interval');
       const isPreset = KEEPALIVE_INTERVAL_PRESETS.includes(globalInterval);
       const showCustom = !isPreset || globalCustomIntervalOpen;
       if (intervalSelect) {
+        intervalSelect.disabled = false;
         intervalSelect.title = t('kvGlobalKeepaliveIntervalTip');
         if (document.activeElement !== intervalSelect) {
           intervalSelect.value = showCustom ? 'custom' : String(globalInterval);
@@ -9938,35 +10075,47 @@
           ? 'keepalive-interval-custom-wrap'
           : 'keepalive-interval-custom-wrap hidden';
       }
-      if (customInput && !isPreset && document.activeElement !== customInput) {
-        customInput.value = String(Math.max(1, Math.min(60, Math.round(globalInterval / 60))));
+      if (customInput) {
+        customInput.disabled = false;
+        if (!isPreset && document.activeElement !== customInput) {
+          customInput.value = String(Math.max(1, Math.min(60, Math.round(globalInterval / 60))));
+        }
       }
     }
 
     async function toggleGlobalTtlKeepalive() {
-      const btn = document.getElementById('kv-global-keepalive-btn');
-      const curGlobal = Number.isFinite(Number(btn?.dataset?.max))
-        ? Math.min(20, Math.max(0, Math.floor(Number(btn.dataset.max))))
-        : cachedGlobalKeepalive.globalMaxCount;
-      const curFallback = Number.isFinite(Number(btn?.dataset?.fallback)) && Number(btn?.dataset?.fallback) >= 1
-        ? Math.min(20, Math.max(1, Math.floor(Number(btn.dataset.fallback))))
-        : cachedGlobalKeepalive.fallbackMaxCount;
+      if (!globalKeepaliveHydrated) {
+        refreshData(false);
+        return null;
+      }
+      const curGlobal = cachedGlobalKeepalive.globalMaxCount;
+      const curFallback = cachedGlobalKeepalive.fallbackMaxCount;
       const nextMax = curGlobal >= 1 ? 0 : curFallback;
       return changeGlobalTtlKeepaliveMax(nextMax);
     }
 
     async function changeGlobalTtlKeepaliveMax(rawVal) {
+      globalKeepaliveMaxDirty = false;
+      const maxInput = document.getElementById('kv-global-keepalive-max');
+      if (!globalKeepaliveHydrated) {
+        if (maxInput) maxInput.value = '';
+        refreshData(false);
+        return null;
+      }
       const prevGlobalMax = cachedGlobalKeepalive.globalMaxCount;
       const prevFallbackMax = cachedGlobalKeepalive.fallbackMaxCount;
       const prevUnbound = { ...unboundKeepaliveState };
       const prevWindowSnap = snapshotKeepaliveUiState();
       const trimmed = rawVal === null || rawVal === undefined ? '' : String(rawVal).trim();
-      const maxInput = document.getElementById('kv-global-keepalive-max');
       if (trimmed === '' || !Number.isFinite(Number(trimmed))) {
         if (maxInput) maxInput.value = String(prevGlobalMax);
-        return;
+        return null;
       }
       const parsed = Math.min(20, Math.max(0, Math.floor(Number(trimmed))));
+      if (parsed === prevGlobalMax && inFlightGlobalKeepaliveActionCount === 0) {
+        if (maxInput) maxInput.value = String(prevGlobalMax);
+        return null;
+      }
       const nextFallback = parsed >= 1 ? parsed : prevFallbackMax;
       if (maxInput) maxInput.value = String(parsed);
       syncGlobalKeepaliveFromPayload(parsed, nextFallback);
@@ -9982,24 +10131,36 @@
           fallbackMaxCount: nextFallback
         });
       }
+      const myGlobalSeq = ++globalKeepaliveActionSeq;
+      inFlightGlobalKeepaliveActionCount += 1;
       const expectedSeq = watchdogActionSeq + 1;
       try {
         const data = await sendWatchdogAction({
           action: 'setGlobalTtlKeepalive',
           maxCount: parsed
         });
-        if (
-          watchdogActionSeq === expectedSeq &&
-          maxInput &&
-          data &&
-          Number.isFinite(Number(data.globalTtlKeepaliveMaxCount)) &&
-          Number(data.globalTtlKeepaliveMaxCount) !== parsed
-        ) {
-          maxInput.value = String(Math.min(20, Math.max(0, Math.floor(Number(data.globalTtlKeepaliveMaxCount)))));
+        const effGlobal = parseFiniteIntInRange(
+          data?.globalTtlKeepaliveMaxCount ?? data?.status?.globalTtlKeepaliveMaxCount,
+          0,
+          20
+        );
+        const effFallback = parseFiniteIntInRange(
+          data?.fallbackTtlKeepaliveMaxCount ?? data?.status?.fallbackTtlKeepaliveMaxCount,
+          1,
+          20
+        );
+        if (myGlobalSeq === globalKeepaliveActionSeq && effGlobal !== null) {
+          syncGlobalKeepaliveFromPayload(effGlobal, effFallback, undefined, undefined, {
+            fromServer: true,
+            forceApplyGlobal: true
+          });
+          if (maxInput && effGlobal !== parsed) {
+            maxInput.value = String(effGlobal);
+          }
         }
       } catch (e) {
         console.error(e);
-        if (watchdogActionSeq === expectedSeq) {
+        if (myGlobalSeq === globalKeepaliveActionSeq && watchdogActionSeq === expectedSeq) {
           cachedGlobalKeepalive = {
             ...cachedGlobalKeepalive,
             globalMaxCount: prevGlobalMax,
@@ -10009,10 +10170,16 @@
           renderGlobalKeepaliveControls(prevGlobalMax, prevFallbackMax, cachedGlobalKeepalive.globalIntervalSec);
           renderKeepaliveControls(prevWindowSnap);
         }
+      } finally {
+        inFlightGlobalKeepaliveActionCount = Math.max(0, inFlightGlobalKeepaliveActionCount - 1);
       }
     }
 
     async function commitGlobalTtlKeepaliveInterval(nextIntervalSec) {
+      if (!globalKeepaliveHydrated) {
+        refreshData(false);
+        return null;
+      }
       const prevGlobalInterval = cachedGlobalKeepalive.globalIntervalSec;
       const prevUnbound = { ...unboundKeepaliveState };
       const prevWindowSnap = snapshotKeepaliveUiState();
@@ -10034,6 +10201,8 @@
           globalIntervalSec: parsed
         });
       }
+      const myIntervalSeq = ++globalIntervalActionSeq;
+      inFlightGlobalIntervalActionCount += 1;
       const expectedSeq = watchdogActionSeq + 1;
       try {
         const data = await sendWatchdogAction({
@@ -10041,18 +10210,19 @@
           intervalSec: parsed
         });
         const effInterval = data?.globalTtlKeepaliveIntervalSec ?? data?.status?.globalTtlKeepaliveIntervalSec;
-        if (watchdogActionSeq === expectedSeq && Number.isFinite(Number(effInterval))) {
+        if (myIntervalSeq === globalIntervalActionSeq && Number.isFinite(Number(effInterval))) {
           const snapped = normalizeKeepaliveIntervalSecClient(effInterval, parsed);
           syncGlobalKeepaliveFromPayload(
             cachedGlobalKeepalive.globalMaxCount,
             cachedGlobalKeepalive.fallbackMaxCount,
             undefined,
-            snapped
+            snapped,
+            { fromServer: true, forceApplyInterval: true }
           );
         }
       } catch (e) {
         console.error(e);
-        if (watchdogActionSeq === expectedSeq) {
+        if (myIntervalSeq === globalIntervalActionSeq && watchdogActionSeq === expectedSeq) {
           cachedGlobalKeepalive = {
             ...cachedGlobalKeepalive,
             globalIntervalSec: prevGlobalInterval
@@ -10065,10 +10235,16 @@
           );
           renderKeepaliveControls(prevWindowSnap);
         }
+      } finally {
+        inFlightGlobalIntervalActionCount = Math.max(0, inFlightGlobalIntervalActionCount - 1);
       }
     }
 
     async function changeGlobalTtlKeepaliveInterval(rawPreset) {
+      if (!globalKeepaliveHydrated) {
+        refreshData(false);
+        return null;
+      }
       const str = String(rawPreset ?? '').trim();
       if (str === 'custom') {
         globalCustomIntervalOpen = true;
@@ -10090,6 +10266,10 @@
     }
 
     async function changeGlobalTtlKeepaliveCustomMin(rawMin) {
+      if (!globalKeepaliveHydrated) {
+        refreshData(false);
+        return null;
+      }
       const trimmed = rawMin === null || rawMin === undefined ? '' : String(rawMin).trim();
       const num = Number(trimmed);
       if (trimmed === '' || !Number.isFinite(num)) {
@@ -10169,6 +10349,7 @@
       const resetBtn = document.getElementById('kv-keepalive-reset-btn');
       if (
         ka &&
+        ka !== unboundKeepaliveState &&
         (ka.globalMaxCount !== undefined ||
           ka.fallbackMaxCount !== undefined ||
           ka.minContextPct !== undefined ||
@@ -12228,6 +12409,7 @@
     bindHostSwitchListeners();
     bindWatchdogJumpListeners();
     resolveHostWorkspacePaths();
+    bootstrapGlobalKeepaliveFromDom();
     applyLanguageUi();
     void initPopoutUi();
     refreshData(true, { fromStartup: true });

@@ -82,13 +82,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.12/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.12/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -102,7 +102,7 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.12 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.16 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -178,6 +178,49 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
 ## 更新日志
+
+### v1.21.16
+
+- **全局加热不再重载闪现「关 0」或被滚轮/误触降回 0**：面板重载首帧直接显示数据库里已保存的全局加热状态，首包返回前禁止拿静态默认值误写回 `0`；输入框聚焦未改动时照常跟进同步、重复提交同值直接跳过，并在滚轮滚动页面时自动失焦，避免把次数 `1` 误滚成 `0`。
+- **修复空白标签页与后台轮询把全局加热界面刷回 0 的竞态**：在尚未绑定会话的新标签页里单独调过续温开关，或修改全局次数期间恰逢定时刷新回包，都不会再把全局加热显示覆写成 `0`。
+- **修复极简配置下后台空闲唤醒守卫被跳过的问题**：当手动关闭其余监控项、仅保留后台空闲唤醒守卫且本地已有历史数据库时，守卫现在会正常拦截空闲唤醒。
+
+### v1.21.15
+
+- **手动打开的网页面板和独立小窗更新后不再断连报错**：如果你用命令手动开着监控网页或悬浮窗，在里面点完在线升级后，服务会继续稳稳运行，不会突然退出导致页面刷出“无法连接”；Antigravity 右侧边栏托管的面板仍会自动无缝重启。
+- **在线升级遇到“缺少校验包”时提示更清楚**：如果新版尚未带齐 SHA-256 校验包，面板会直接用中英文指引你去 GitHub Releases 手动更新，不再误报“本地文件替换失败”。
+
+<details>
+<summary>技术细节</summary>
+
+- 在 `sidecars/dashboard/server.mjs` 收紧独立 HTTP 模式自动退出守卫（`shouldAutoExitStandaloneOnUpdate`），仅在宿主托管三要素齐全且非 `--popout` 时自动退出。
+- 在 `sidecars/dashboard/ui/i18n.js` 与 `sidecars/dashboard/ui/app.js` 补全 `noVerifiedAsset` 的中英文错误映射（`versionErrNoVerifiedAsset`）。
+
+</details>
+
+### v1.21.14
+
+- **一次全面体检与加固（稳定性、安全与 Windows 原生灵动岛）**：
+  - **Windows 跑测试与脚本结果更准**：修好 PowerShell 5.1 下测试明明挂了却误显示“通过”的问题，并防止测试子进程带出本机敏感环境变量。
+  - **大文件缓存与中文搜索更好用**：修好长时间运行后偶尔卡死缓存、大文件目录缓存失效的问题；修好搜索带中文全角标点时查不出结果的 Bug，本地数据库清理与写入也更轻更快。
+  - **压缩后记权限更严密**：你定过的“别改某几个文件 / 取消某个发布授权 / 某条件下不许改”这类约束，在压缩对话后不再漏记；命令过滤和敏感文件拦截堵住了几处符号链接和特殊注释绕过漏洞。
+  - **国内镜像升级更安全及时**：国内镜像不再因为缓存旧清单而卡住看不到新版，所有更新清单与手动升级包全部强制验签，防止下到旧包或未校验包。
+  - **Windows 原生灵动岛更稳**：修好多显示器不同缩放比例下跨屏拖拽卡顿或跳位的问题，避免右键菜单连点卡住、显卡设备重置后变白屏，偶发崩溃也能干净留日志。
+
+<details>
+<summary>技术细节</summary>
+
+- **极速批处理与执行器**：移除长驻 `fast` MCP 存储因瞬时 SQLite 忙锁永久置位 `_hookBusyAborted` 的毒化问题，恢复 L1 淘汰后的 L2 SQLite 大纲缓存命中；修复 Windows PowerShell 5.1 下 `run_checks` / `apply_edits(verify)` / `ctx_execute` 的 `$LASTEXITCODE` 假 PASS；过滤 `fast` 子进程凭据环境变量；修复 `apply_edits` Phase 1 `bestEffort`、原子回滚与沙盒锁目录，为 `glob`/`fuzzy` 补齐敏感路径守卫并修正 `rg` 显式 `glob` 优先级。
+- **SQLite、脱敏与正则安全**：移除 `settings-maintenance.js` 顶层导入 `watchdog-lease.js` 恢复 Hook 懒加载隔离；消除 FTS5 新写入全表 `DELETE`、批量合并 `accessed_ts` 更新并修复全角标点分词；加固 `maybeAutoVacuum`、`pruneByTtl`（保留 `intervalSec`）及 `memory-bank.js` 回收锁归属校验；补全 `context/server.js` 报错脱敏、PEM/Bearer/带括号密码脱敏缺口与 ReDoS 校验。
+- **Hooks、命令改写与压后恢复**：修复 `handoff.js` 条件句、非 `src/` 目录、具名发布撤回、多文件禁令与 Windows 路径大小写归一缺陷；封堵 `filter-rules.mjs` / `cli-filter.mjs` 的 `cd #foo` 注释变执行、Windows 尾斜杠与 PowerShell 引号脚本问题；对齐 `pre-tool-use.mjs` 符号链接真实目标分级，清除 `pre-invocation.mjs` `guardOnly` 重言式并避免压后锚点叠加 `user_markdown`，为大输出归档增加字节上限并拦截 `ctx_index(url)` 二进制响应。
+- **看门狗、自更新与 WinExe 灵动岛**：CN 镜像统一标记 `staleProne: true`，所有静态清单强制 Ed25519 验签，实时手动 `/api/update` 对齐 SHA-256 校验；收紧 Claude 5m→1h 单样本晋升门槛、增量日志续读增加前 256 B 指纹校验；重构 `WinExe` 灵动岛异步 WinHTTP 句柄生命周期、无锁零堆 SEH 崩溃日志、右键弹窗重入守卫、Direct2D 设备丢失自恢复与跨 DPI 多屏拖拽。
+
+</details>
+
+### v1.21.13
+
+- **连续压缩后不再丢失之前读过的文件**：就算连着压缩好几次对话，插件依然能把你之前让 AI 读过的单文件内容找回来；批量读文件时个别文件失败，其余成功项也会正常保留。
+- **按文件精细撤回授权，升级被占用文件自动回滚**：之前一口气放行多个文件、后来只撤回其中一个时，压缩后不会连带清掉其他文件；升级遇到正在运行的文件被锁定时自动回滚，`doctor` 也能查出新旧混装的异常文件。
 
 ### v1.21.12
 

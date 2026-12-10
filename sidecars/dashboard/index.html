@@ -113,7 +113,7 @@
               <button id="kv-keepalive-btn" onclick="toggleTtlKeepalive()" class="toggle-chip" data-enabled="0" data-used="0" data-max="1" data-interval="0" data-custom="0" data-cold="0" data-i18n-title="kvKeepaliveTip" title="Off by default. When enabled, sends a message requesting an OK reply about 60s before cache expiry. Each reply uses model input.">Auto-Keepalive: OFF</button>
               <label class="keepalive-max-wrap" data-i18n-title="kvKeepaliveMaxTip" title="Max auto-keepalive count for this conversation window (1–20; clear input to follow global)">
                 <span>&times;</span>
-                <input id="kv-keepalive-max" type="number" min="1" max="20" step="1" value="1" class="keepalive-max-input" onchange="changeTtlKeepaliveMax(this.value)" onkeydown="if(event.key==='Enter'){const b=document.getElementById('kv-keepalive-btn');if(b&&b.dataset?.custom!=='1'&&String(this.value).trim()===String(b.dataset?.max||'')){changeTtlKeepaliveMax(this.value);}this.blur();}" />
+                <input id="kv-keepalive-max" type="number" min="1" max="20" step="1" value="1" class="keepalive-max-input" onchange="changeTtlKeepaliveMax(this.value)" onwheel="if(document.activeElement===this){this.blur();}" onkeydown="if(event.key==='Enter'){const b=document.getElementById('kv-keepalive-btn');if(b&&b.dataset?.custom!=='1'&&String(this.value).trim()===String(b.dataset?.max||'')){changeTtlKeepaliveMax(this.value);}this.blur();}" />
               </label>
               <span class="keepalive-interval-wrap">
                 <select id="kv-keepalive-interval" class="keepalive-interval-select" onchange="changeTtlKeepaliveInterval(this.value)" data-i18n-title="kvKeepaliveIntervalTip" title="Keepalive trigger schedule for this window: Auto (existing adaptive TTL scheme), fixed interval (4min / 9min / 15min), or custom minutes (1–60min)">
@@ -236,9 +236,9 @@
           </div>
           <div class="band-actions">
             <div id="kv-global-keepalive-group" class="keepalive-group keepalive-global-group">
-              <button id="kv-global-keepalive-btn" onclick="toggleGlobalTtlKeepalive()" class="toggle-chip" data-max="0" data-fallback="1" data-interval="0" data-i18n-title="kvGlobalKeepaliveTip" title="Global default cache keepalive count (0 = off by default for uncustomized windows; 1–20 = auto-warm count)">Global Warm: OFF</button>
+              <button id="kv-global-keepalive-btn" onclick="toggleGlobalTtlKeepalive()" class="toggle-chip" data-hydrated="0" data-max="0" data-fallback="1" data-interval="0" data-min-pct="15" data-i18n-title="kvGlobalKeepaliveTip" title="Global default cache keepalive count (0 = off by default for uncustomized windows; 1–20 = auto-warm count)">Global Warm: --</button>
               <label class="keepalive-max-wrap" data-i18n-title="kvGlobalKeepaliveMaxTip" title="Set global default keepalive count (0–20; 0 turns off default keepalive)">
-                <input id="kv-global-keepalive-max" type="number" min="0" max="20" step="1" value="0" class="keepalive-max-input" onchange="changeGlobalTtlKeepaliveMax(this.value)" onkeydown="if(event.key==='Enter'){this.blur();}" />
+                <input id="kv-global-keepalive-max" type="number" min="0" max="20" step="1" value="" placeholder="--" class="keepalive-max-input" oninput="markGlobalKeepaliveMaxDirty()" onchange="changeGlobalTtlKeepaliveMax(this.value)" onblur="syncGlobalKeepaliveMaxOnBlur()" onwheel="if(document.activeElement===this){this.blur();}" onkeydown="if(event.key==='Enter'){this.blur();}" />
               </label>
               <select id="kv-global-keepalive-interval" class="keepalive-interval-select" onchange="changeGlobalTtlKeepaliveInterval(this.value)" data-i18n-title="kvGlobalKeepaliveIntervalTip" title="Global default keepalive schedule for uncustomized windows: Auto (adaptive TTL), fixed interval (4min / 9min / 15min), or custom minutes (1–60min)">
                 <option id="kv-global-keepalive-interval-opt-0" value="0" data-i18n="kvKeepaliveIntervalAuto">Auto</option>
@@ -725,7 +725,7 @@
           <div class="band-actions">
             <div id="ka-min-ctx-control" class="cutoff-control" data-i18n-title="kaMinCtxTip" title="Minimum context window % for default auto-keepalive (default 15%: 512k≈77k, 256k≈38k, 200k=30k; 0% = no minimum; per-window custom overrides bypass this threshold)">
               <span id="ka-min-ctx-label" data-i18n="kaMinCtxLabel">Warm &ge;</span>
-              <input id="ka-min-ctx-pct-input" type="number" min="0" max="100" step="1" value="15" class="cutoff-num-input" onchange="changeTtlKeepaliveMinContextPct(this.value)" onkeydown="if(event.key==='Enter'){this.blur();}" />
+              <input id="ka-min-ctx-pct-input" type="number" min="0" max="100" step="1" value="15" class="cutoff-num-input" onchange="changeTtlKeepaliveMinContextPct(this.value)" onwheel="if(document.activeElement===this){this.blur();}" onkeydown="if(event.key==='Enter'){this.blur();}" />
               <span class="mono muted-note">%</span>
               <span id="ka-min-ctx-k-hint" class="mono muted-note">&asymp;30k/200k</span>
             </div>
