@@ -129,37 +129,167 @@ var secretRules = []secretRule{
 	},
 }
 
+func stripANSIWithMap(s string) (plain string, plainToRaw []int) {
+	var b strings.Builder
+	b.Grow(len(s))
+	plainToRaw = make([]int, 0, len(s))
+
+	for i := 0; i < len(s); {
+		if s[i] != '\x1b' {
+			b.WriteByte(s[i])
+			plainToRaw = append(plainToRaw, i)
+			i++
+			continue
+		}
+		if i+1 >= len(s) {
+			b.WriteByte(s[i])
+			plainToRaw = append(plainToRaw, i)
+			i++
+			continue
+		}
+		switch s[i+1] {
+		case '[':
+			j := i + 2
+			for j < len(s) && ((s[j] >= '0' && s[j] <= '9') || s[j] == ';' || s[j] == '?') {
+				j++
+			}
+			for j < len(s) && s[j] >= ' ' && s[j] <= '/' {
+				j++
+			}
+			if j < len(s) && s[j] >= '@' && s[j] <= '~' {
+				i = j + 1
+				continue
+			}
+		case ']':
+			j := i + 2
+			oscEnd := -1
+			for j < len(s) {
+				if s[j] == '\x07' {
+					oscEnd = j + 1
+					break
+				}
+				if s[j] == '\x1b' {
+					if j+1 < len(s) && s[j+1] == '\\' {
+						oscEnd = j + 2
+					}
+					break
+				}
+				j++
+			}
+			if oscEnd >= 0 {
+				i = oscEnd
+				continue
+			}
+		}
+		i += 2
+	}
+	return b.String(), plainToRaw
+}
+
+func applyRulePlain(out string, rule secretRule) (string, int, bool) {
+	matches := rule.re.FindAllStringSubmatchIndex(out, -1)
+	if len(matches) == 0 {
+		return out, 0, false
+	}
+	var b strings.Builder
+	b.Grow(len(out))
+	last := 0
+	hits := 0
+	for _, idx := range matches {
+		b.WriteString(out[last:idx[0]])
+		full := out[idx[0]:idx[1]]
+		sub := make([]string, len(idx)/2)
+		for i := 0; i < len(idx)/2; i++ {
+			if idx[2*i] >= 0 {
+				sub[i] = out[idx[2*i]:idx[2*i+1]]
+			}
+		}
+		rep := rule.replace(full, sub)
+		if rep != full {
+			hits++
+		}
+		b.WriteString(rep)
+		last = idx[1]
+	}
+	b.WriteString(out[last:])
+	return b.String(), hits, hits > 0
+}
+
 func Redact(s string) (out string, hits int) {
-	if len(s) < 11 || !anySecretHintRE.MatchString(s) {
+	if len(s) < 11 {
 		return s, 0
 	}
+	if !strings.ContainsRune(s, '\x1b') {
+		if !anySecretHintRE.MatchString(s) {
+			return s, 0
+		}
+		out = s
+		for _, rule := range secretRules {
+			nextOut, ruleHits, _ := applyRulePlain(out, rule)
+			out = nextOut
+			hits += ruleHits
+		}
+		return out, hits
+	}
+
+	plain, plainToRaw := stripANSIWithMap(s)
+	if len(plain) < 11 || !anySecretHintRE.MatchString(plain) {
+		return s, 0
+	}
+
 	out = s
 	for _, rule := range secretRules {
-		matches := rule.re.FindAllStringSubmatchIndex(out, -1)
+		if !strings.ContainsRune(out, '\x1b') {
+			nextOut, ruleHits, _ := applyRulePlain(out, rule)
+			out = nextOut
+			hits += ruleHits
+			continue
+		}
+		matches := rule.re.FindAllStringSubmatchIndex(plain, -1)
 		if len(matches) == 0 {
 			continue
 		}
 		var b strings.Builder
 		b.Grow(len(out))
 		last := 0
+		changed := false
 		for _, idx := range matches {
-			b.WriteString(out[last:idx[0]])
-			full := out[idx[0]:idx[1]]
+			if idx[0] < 0 || idx[1] <= idx[0] {
+				continue
+			}
+			full := plain[idx[0]:idx[1]]
 			sub := make([]string, len(idx)/2)
 			for i := 0; i < len(idx)/2; i++ {
 				if idx[2*i] >= 0 {
-					sub[i] = out[idx[2*i]:idx[2*i+1]]
+					sub[i] = plain[idx[2*i]:idx[2*i+1]]
 				}
 			}
 			rep := rule.replace(full, sub)
-			if rep != full {
-				hits++
+			if rep == full {
+				continue
 			}
+			rawStart := plainToRaw[idx[0]]
+			rawEnd := plainToRaw[idx[1]-1] + 1
+			if rawStart < last || rawEnd > len(out) || rawEnd <= rawStart {
+				continue
+			}
+			b.WriteString(out[last:rawStart])
 			b.WriteString(rep)
-			last = idx[1]
+			last = rawEnd
+			hits++
+			changed = true
+		}
+		if !changed {
+			continue
 		}
 		b.WriteString(out[last:])
 		out = b.String()
+		if strings.ContainsRune(out, '\x1b') {
+			plain, plainToRaw = stripANSIWithMap(out)
+		}
+	}
+	if hits == 0 {
+		return s, 0
 	}
 	return out, hits
 }

@@ -65,9 +65,112 @@ func Resolve(base, p string) (Abs, error) {
 	return Abs(filepath.Clean(stripExtendedPrefix(abs))), nil
 }
 
+const maxReparseHops = 40
+
+func normalizeWindowsLinkTarget(prefix, target string) string {
+	if len(target) >= 8 && strings.EqualFold(target[:8], `\??\UNC\`) {
+		target = `\\` + target[8:]
+	} else if strings.HasPrefix(target, `\??\`) {
+		rest := target[4:]
+		if len(rest) >= 2 && isASCIIAlpha(rest[0]) && rest[1] == ':' {
+			target = rest
+		} else {
+			target = `\\?\` + rest
+		}
+	}
+	target = stripExtendedPrefix(target)
+	if filepath.IsAbs(target) || strings.HasPrefix(target, `\\`) {
+		return filepath.Clean(target)
+	}
+	if strings.HasPrefix(target, `\`) || strings.HasPrefix(target, `/`) {
+		vol := filepath.VolumeName(prefix)
+		return filepath.Clean(vol + target)
+	}
+	return filepath.Clean(filepath.Join(filepath.Dir(prefix), target))
+}
+
+func splitWindowsRootAndSegments(p string) (string, []string) {
+	clean := filepath.Clean(stripExtendedPrefix(p))
+	vol := filepath.VolumeName(clean)
+	rest := clean[len(vol):]
+	root := vol
+	if strings.HasPrefix(rest, `\`) || strings.HasPrefix(rest, `/`) {
+		root += `\`
+		rest = strings.TrimLeft(rest, `\/`)
+	}
+	if rest == "" {
+		return root, nil
+	}
+	segs := strings.FieldsFunc(rest, func(r rune) bool {
+		return r == '\\' || r == '/'
+	})
+	return root, segs
+}
+
+func realWindows(p Abs) (Abs, error) {
+	cur := filepath.Clean(stripExtendedPrefix(string(p)))
+	for hop := 0; hop <= maxReparseHops; hop++ {
+		root, segs := splitWindowsRootAndSegments(cur)
+		if len(segs) == 0 {
+			if _, err := os.Lstat(cur); err != nil {
+				return "", err
+			}
+			resolved, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return "", err
+			}
+			return Abs(filepath.Clean(stripExtendedPrefix(resolved))), nil
+		}
+		prefix := root
+		rewritten := false
+		for i, seg := range segs {
+			if prefix == "" || strings.HasSuffix(prefix, `\`) {
+				prefix += seg
+			} else {
+				prefix += `\` + seg
+			}
+			fi, err := os.Lstat(prefix)
+			if err != nil {
+				return "", err
+			}
+			if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+				if hop == maxReparseHops {
+					return "", fmt.Errorf("pathutil: too many symlinks or junctions resolving %q", p)
+				}
+				target, err := os.Readlink(prefix)
+				if err != nil {
+					return "", err
+				}
+				resolvedTarget := normalizeWindowsLinkTarget(prefix, target)
+				if i+1 < len(segs) {
+					parts := make([]string, 0, 1+len(segs)-i-1)
+					parts = append(parts, resolvedTarget)
+					parts = append(parts, segs[i+1:]...)
+					cur = filepath.Clean(filepath.Join(parts...))
+				} else {
+					cur = resolvedTarget
+				}
+				rewritten = true
+				break
+			}
+		}
+		if !rewritten {
+			resolved, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return "", err
+			}
+			return Abs(filepath.Clean(stripExtendedPrefix(resolved))), nil
+		}
+	}
+	return "", fmt.Errorf("pathutil: too many symlinks or junctions resolving %q", p)
+}
+
 func Real(p Abs) (Abs, error) {
 	if p == "" {
 		return "", errors.New("pathutil: empty path")
+	}
+	if runtime.GOOS == "windows" {
+		return realWindows(p)
 	}
 	resolved, err := filepath.EvalSymlinks(string(p))
 	if err != nil {

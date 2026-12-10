@@ -1632,3 +1632,84 @@ func TestMCPApplyEditsInitRootsPrecedenceAndListChanged(t *testing.T) {
 		t.Fatalf("expected fail-fast error after list_changed empty roots, got isErr=%v: %s", isErrFail, txtFail)
 	}
 }
+
+func TestBatchSearchAndReadSlicesRedactANSISecrets(t *testing.T) {
+	wsDir := t.TempDir()
+	logContent := strings.Join([]string{
+		"line1: \x1b[32mOK_LABEL\x1b[0m",
+		"line2: \x1b[31mghp_1234567890abcdef1234567890abcdef1234\x1b[0m",
+		"line3: ghp_9876\x1b[0m543210abcdef1234567890abcdef1234",
+		"line4: \x1b[38;5;196msk-proj-\x1b[0mabcdefghijklmnopqrstuvwxyz1234",
+		"line5: \x1b[33mAKIAIOSFODNN7EXAMPLE\x1b[0m",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(wsDir, "ansi_secrets.log"), []byte(logContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: workspace.NewResolver(nil, nil),
+		Cache:     fasttools.NewSearchCache(),
+	})
+
+	searchTxt, isErr, _ := pc.callTool("batch_search", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Search ANSI log file",
+		"queries": []map[string]any{
+			{"type": "text", "pattern": "line", "path": "ansi_secrets.log"},
+		},
+	})
+	if isErr {
+		t.Fatalf("batch_search failed: %s", searchTxt)
+	}
+	for _, want := range []string{
+		"\x1b[32mOK_LABEL\x1b[0m",
+		"[REDACTED:GITHUB_TOKEN]",
+		"[REDACTED:OPENAI_KEY]",
+		"[REDACTED:AWS_ACCESS_KEY]",
+	} {
+		if !strings.Contains(searchTxt, want) {
+			t.Fatalf("batch_search missing %q:\n%s", want, searchTxt)
+		}
+	}
+	for _, leaked := range []string{
+		"ghp_1234567890",
+		"ghp_9876",
+		"543210abcdef",
+		"sk-proj-",
+		"AKIAIOSFODNN7EXAMPLE",
+	} {
+		if strings.Contains(searchTxt, leaked) {
+			t.Fatalf("batch_search leaked %q:\n%s", leaked, searchTxt)
+		}
+	}
+
+	sliceTxt, isErr, _ := pc.callTool("read_slices", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Read ANSI log slices",
+		"lineRanges":  []string{"ansi_secrets.log:1-5"},
+	})
+	if isErr {
+		t.Fatalf("read_slices failed: %s", sliceTxt)
+	}
+	for _, want := range []string{
+		"\x1b[32mOK_LABEL\x1b[0m",
+		"[REDACTED:GITHUB_TOKEN]",
+		"[REDACTED:OPENAI_KEY]",
+		"[REDACTED:AWS_ACCESS_KEY]",
+	} {
+		if !strings.Contains(sliceTxt, want) {
+			t.Fatalf("read_slices missing %q:\n%s", want, sliceTxt)
+		}
+	}
+	for _, leaked := range []string{
+		"ghp_1234567890",
+		"ghp_9876",
+		"543210abcdef",
+		"sk-proj-",
+		"AKIAIOSFODNN7EXAMPLE",
+	} {
+		if strings.Contains(sliceTxt, leaked) {
+			t.Fatalf("read_slices leaked %q:\n%s", leaked, sliceTxt)
+		}
+	}
+}
