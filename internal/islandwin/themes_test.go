@@ -17,7 +17,7 @@ func mustSnap(t *testing.T, raw string) map[string]any {
 }
 
 // TestThemesAndFormatters is ported 1:1 from
-// native/island-win/tests/unit_tests.cpp TestThemesAndFormatters.
+// the C++ island's unit_tests.cpp TestThemesAndFormatters.
 func TestThemesAndFormatters(t *testing.T) {
 	expect := func(cond bool, what string) {
 		t.Helper()

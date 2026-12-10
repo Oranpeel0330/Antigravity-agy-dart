@@ -173,6 +173,35 @@ func generateTestEd25519Keypair(t *testing.T) (string, ed25519.PrivateKey) {
 	return string(pemBytes), priv
 }
 
+// TestRepoLatestJSONMatchesSchema keeps the published manifest installable:
+// its signature must verify, and only known schema fields (plus the legacy
+// islandWinX64 entry kept for uncached v1.21.x clients until the next
+// single-binary release) may appear in latest.json.
+func TestRepoLatestJSONMatchesSchema(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "latest.json"))
+	if err != nil {
+		t.Fatalf("read repo latest.json: %v", err)
+	}
+	var manifest struct {
+		Release
+		PublishedAt  string          `json:"publishedAt"`
+		AssetFormat  string          `json:"assetFormat"`
+		IslandWinX64 json.RawMessage `json:"islandWinX64,omitempty"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&manifest); err != nil {
+		t.Fatalf("latest.json does not match the update schema: %v", err)
+	}
+	var release Release
+	if err := json.Unmarshal(raw, &release); err != nil {
+		t.Fatalf("Release must ignore legacy islandWinX64 field: %v", err)
+	}
+	if err := VerifyManifestSignature(release, DefaultPublicKeyPEM, ManifestKeyID); err != nil {
+		t.Fatalf("latest.json signature: %v", err)
+	}
+}
+
 func TestSHA256AndEd25519Verification(t *testing.T) {
 	data := []byte("release-payload-bytes")
 	sum := sha256.Sum256(data)

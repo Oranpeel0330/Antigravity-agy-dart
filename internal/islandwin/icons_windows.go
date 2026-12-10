@@ -3,7 +3,7 @@
 package islandwin
 
 // The seven vector icons are drawn on a 24x24 design grid scaled into box,
-// ported 1:1 from native/island-win/src/renderer.cpp.
+// ported 1:1 from the C++ island's renderer.cpp.
 
 type iconGrid struct {
 	box    D2D1RectF

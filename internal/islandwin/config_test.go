@@ -12,7 +12,7 @@ import (
 )
 
 // TestLoopbackValidation ports TestLoopbackValidation from
-// native/island-win/tests/unit_tests.cpp.
+// the C++ island's unit_tests.cpp.
 func TestLoopbackValidation(t *testing.T) {
 	accept := []struct {
 		raw  string
@@ -54,7 +54,7 @@ func TestLoopbackValidation(t *testing.T) {
 }
 
 // TestLogAndDirPathValidation ports TestLogAndDirPathValidation from
-// native/island-win/tests/unit_tests.cpp.
+// the C++ island's unit_tests.cpp.
 func TestLogAndDirPathValidation(t *testing.T) {
 	const fbDir = `C:\TempFallback`
 	const fbExpected = `C:\TempFallback\agy-dart-island-crash.log`
@@ -133,7 +133,7 @@ func TestLogAndDirPathValidation(t *testing.T) {
 }
 
 // TestHostProcessImagePath ports TestHostProcessImagePath from
-// native/island-win/tests/unit_tests.cpp.
+// the C++ island's unit_tests.cpp.
 func TestHostProcessImagePath(t *testing.T) {
 	hosts := []string{
 		`C:\Program Files\Antigravity\Antigravity.exe`,
