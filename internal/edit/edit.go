@@ -59,6 +59,7 @@ type PlannedFile struct {
 	Overwrite       bool
 	HunkCount       int
 	LineDelta       int
+	ShiftedHunks    []string
 	OriginalContent []byte
 	OriginalMode    os.FileMode
 	NewContent      []byte
@@ -71,10 +72,11 @@ type Plan struct {
 }
 
 type AppliedFile struct {
-	Path      string
-	Created   bool
-	HunkCount int
-	LineDelta int
+	Path         string
+	Created      bool
+	HunkCount    int
+	LineDelta    int
+	ShiftedHunks []string
 }
 
 type Receipt struct {
@@ -251,7 +253,7 @@ func prepareHunks(item *mergedItem) (PlannedFile, []FileError) {
 	eol := detectDominantEOL(rawStr)
 	norm := strings.ReplaceAll(rawStr, "\r\n", "\n")
 
-	newNorm, appliedMatches, errs := applyHunksInMemory(norm, item.hunks, item.relPath)
+	newNorm, appliedMatches, shiftedHunks, errs := applyHunksInMemory(norm, item.hunks, item.relPath)
 	if len(errs) > 0 {
 		return PlannedFile{}, errs
 	}
@@ -268,6 +270,7 @@ func prepareHunks(item *mergedItem) (PlannedFile, []FileError) {
 		Existed:         true,
 		HunkCount:       appliedMatches,
 		LineDelta:       countLines(newNorm) - countLines(norm),
+		ShiftedHunks:    shiftedHunks,
 		OriginalContent: raw,
 		OriginalMode:    st.Mode().Perm(),
 		NewContent:      []byte(finalStr),
@@ -281,10 +284,11 @@ type textSpan struct {
 	hunkIndex   int
 }
 
-func applyHunksInMemory(norm string, hunks []Hunk, displayPath string) (string, int, []FileError) {
+func applyHunksInMemory(norm string, hunks []Hunk, displayPath string) (string, int, []string, []FileError) {
 	lineStarts := computeLineStarts(norm)
 	var spans []textSpan
 	var errs []FileError
+	var shiftedHunks []string
 
 	for idx, h := range hunks {
 		if h.Target == "" {
@@ -319,6 +323,15 @@ func applyHunksInMemory(norm string, hunks []Hunk, displayPath string) (string, 
 		}
 
 		if len(foundOffsets) == 0 {
+			if !h.ReplaceAll && (h.StartLine > 0 || h.EndLine > 0) {
+				if shiftOff, shiftLabel, _, shiftOK := findUniqueGlobalAutoShift(norm, normTarget, lineStarts, h.StartLine, h.EndLine); shiftOK {
+					foundOffsets = []int{shiftOff}
+					shiftedHunks = append(shiftedHunks, shiftLabel)
+				}
+			}
+		}
+
+		if len(foundOffsets) == 0 {
 			rangeNote := ""
 			if h.StartLine > 0 || h.EndLine > 0 {
 				s := h.StartLine
@@ -331,12 +344,7 @@ func applyHunksInMemory(norm string, hunks []Hunk, displayPath string) (string, 
 				}
 				rangeNote = fmt.Sprintf(" within lines %d-%d", s, e)
 			}
-			hint := ""
-			if h.StartLine > 0 || h.EndLine > 0 {
-				if gIdx := strings.Index(norm, normTarget); gIdx >= 0 {
-					hint = fmt.Sprintf(" Exact match found outside range at L%d — adjust startLine/endLine or omit them.", offsetToLine(lineStarts, gIdx))
-				}
-			}
+			hint := buildTargetNotFoundDiagnostic(norm, normTarget, lineStarts, h.StartLine, h.EndLine)
 			errs = append(errs, FileError{
 				Path:    displayPath,
 				Message: fmt.Sprintf("hunk #%d: target text not found%s.%s", idx+1, rangeNote, hint),
@@ -373,7 +381,7 @@ func applyHunksInMemory(norm string, hunks []Hunk, displayPath string) (string, 
 	}
 
 	if len(errs) > 0 {
-		return norm, 0, errs
+		return norm, 0, nil, errs
 	}
 
 	sort.Slice(spans, func(i, j int) bool {
@@ -394,7 +402,7 @@ func applyHunksInMemory(norm string, hunks []Hunk, displayPath string) (string, 
 		}
 	}
 	if len(errs) > 0 {
-		return norm, 0, errs
+		return norm, 0, nil, errs
 	}
 
 	var b strings.Builder
@@ -405,7 +413,7 @@ func applyHunksInMemory(norm string, hunks []Hunk, displayPath string) (string, 
 		cursor = sp.end
 	}
 	b.WriteString(norm[cursor:])
-	return b.String(), len(spans), nil
+	return b.String(), len(spans), shiftedHunks, nil
 }
 
 func computeLineStarts(s string) []int {
@@ -414,6 +422,9 @@ func computeLineStarts(s string) []int {
 		if s[i] == '\n' {
 			starts = append(starts, i+1)
 		}
+	}
+	if len(s) > 0 && starts[len(starts)-1] == len(s) {
+		starts = starts[:len(starts)-1]
 	}
 	return starts
 }
@@ -488,10 +499,11 @@ func commitWithWriter(p Plan, mode CommitMode, writer func(PlannedFile) error) R
 		}
 		for _, f := range p.Files {
 			r.Applied = append(r.Applied, AppliedFile{
-				Path:      f.RelPath,
-				Created:   f.Created,
-				HunkCount: f.HunkCount,
-				LineDelta: f.LineDelta,
+				Path:         f.RelPath,
+				Created:      f.Created,
+				HunkCount:    f.HunkCount,
+				LineDelta:    f.LineDelta,
+				ShiftedHunks: append([]string(nil), f.ShiftedHunks...),
 			})
 		}
 		if len(r.Errors) > 0 && len(r.Applied) == 0 {
@@ -517,10 +529,11 @@ func commitWithWriter(p Plan, mode CommitMode, writer func(PlannedFile) error) R
 				continue
 			}
 			r.Applied = append(r.Applied, AppliedFile{
-				Path:      f.RelPath,
-				Created:   f.Created,
-				HunkCount: f.HunkCount,
-				LineDelta: f.LineDelta,
+				Path:         f.RelPath,
+				Created:      f.Created,
+				HunkCount:    f.HunkCount,
+				LineDelta:    f.LineDelta,
+				ShiftedHunks: append([]string(nil), f.ShiftedHunks...),
 			})
 		}
 		if len(r.Applied) == 0 && len(r.Errors) > 0 {
@@ -548,10 +561,11 @@ func commitWithWriter(p Plan, mode CommitMode, writer func(PlannedFile) error) R
 	}
 	for _, f := range written {
 		r.Applied = append(r.Applied, AppliedFile{
-			Path:      f.RelPath,
-			Created:   f.Created,
-			HunkCount: f.HunkCount,
-			LineDelta: f.LineDelta,
+			Path:         f.RelPath,
+			Created:      f.Created,
+			HunkCount:    f.HunkCount,
+			LineDelta:    f.LineDelta,
+			ShiftedHunks: append([]string(nil), f.ShiftedHunks...),
 		})
 	}
 	return r

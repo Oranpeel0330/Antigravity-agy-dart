@@ -171,6 +171,7 @@ type Spec struct {
 
 type Result struct {
 	ExitCode int
+	Signal   string
 	TimedOut bool
 	Stdout   Captured
 	Stderr   Captured
@@ -195,6 +196,7 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 
 	return Result{
 		ExitCode: exitCode,
+		Signal:   exitSignalFromErr(err),
 		TimedOut: timedOut,
 		Stdout:   outCap.snapshot(),
 		Stderr:   errCap.snapshot(),

@@ -335,3 +335,7 @@ func exitCodeFromErr(err error) int {
 	}
 	return -1
 }
+
+func exitSignalFromErr(error) string {
+	return ""
+}
