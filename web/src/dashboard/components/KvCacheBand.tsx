@@ -234,13 +234,19 @@ export function KvCacheBand({ state, store }: KvCacheBandProps): JSX.Element {
             <select
               id="kv-global-keepalive-select"
               class="kv-handoff-select"
-              value={String(state.globalKeepaliveMax)}
+              disabled={!state.globalKeepaliveHydrated}
+              value={state.globalKeepaliveHydrated ? String(state.globalKeepaliveMax) : ''}
               title={t(locale, 'kvGlobalKeepaliveMaxTip')}
               onChange={(ev) =>
                 void store.setGlobalKeepalive(Number((ev.target as HTMLSelectElement).value || 0))
               }
             >
-              {[0, 1, 3, 5, 10, 20].map((n) => (
+              {!state.globalKeepaliveHydrated && <option value="">--</option>}
+              {(state.globalKeepaliveHydrated &&
+              ![0, 1, 3, 5, 10, 20].includes(state.globalKeepaliveMax)
+                ? [0, 1, 3, 5, 10, 20, state.globalKeepaliveMax].sort((a, b) => a - b)
+                : [0, 1, 3, 5, 10, 20]
+              ).map((n) => (
                 <option key={n} value={String(n)}>
                   {n === 0 ? t(locale, 'stateOff') : `${n}×`}
                 </option>
