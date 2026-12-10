@@ -212,7 +212,16 @@ func TestRunChecksFailFastCWatchHydrateCrashAndOverflow(t *testing.T) {
 		t.Fatalf("expected cancelled sibling with cancelled (failFast), got:\n%s", ffParTxt)
 	}
 
-	// 3. Default CI=1 + explicit CI="" override inside command.
+	// 3. Default CI=1 (when parent env has CI unset) + explicit CI="" override inside command.
+	prevCI, hadCI := os.LookupEnv("CI")
+	_ = os.Unsetenv("CI")
+	t.Cleanup(func() {
+		if hadCI {
+			_ = os.Setenv("CI", prevCI)
+		} else {
+			_ = os.Unsetenv("CI")
+		}
+	})
 	ciTxt, isErr, _ := pc.callTool("run_checks", map[string]any{
 		"cwd": wsDir,
 		"commands": []any{
