@@ -19,16 +19,16 @@ import (
 )
 
 type PopoutRequest struct {
-	Action      string `json:"action"`
-	Enabled     *bool  `json:"enabled,omitempty"`
-	FocusOnly   *bool  `json:"hostOnly,omitempty"`
-	AlwaysOnTop *bool  `json:"alwaysOnTop,omitempty"`
-	Theme       string `json:"theme,omitempty"`
-	Palette     string `json:"palette,omitempty"`
-	Lang        string `json:"lang,omitempty"`
-	ShowQuota   *bool  `json:"showQuota,omitempty"`
-	AutoLaunch  *bool  `json:"autoLaunch,omitempty"`
-	Browser     string `json:"browser,omitempty"`
+	Action      PopoutAction `json:"action"`
+	Enabled     *bool        `json:"enabled,omitempty"`
+	FocusOnly   *bool        `json:"hostOnly,omitempty"`
+	AlwaysOnTop *bool        `json:"alwaysOnTop,omitempty"`
+	Theme       string       `json:"theme,omitempty"`
+	Palette     string       `json:"palette,omitempty"`
+	Lang        string       `json:"lang,omitempty"`
+	ShowQuota   *bool        `json:"showQuota,omitempty"`
+	AutoLaunch  *bool        `json:"autoLaunch,omitempty"`
+	Browser     string       `json:"browser,omitempty"`
 }
 
 type PopoutStatus struct {
@@ -121,7 +121,7 @@ func (m *PopoutManager) SyncAppearance(theme, palette, lang string, bumpPrefs bo
 		changed = true
 	}
 	l := strings.ToLower(strings.TrimSpace(lang))
-	if (l == "zh" || l == "en") && m.lang != l {
+	if validUILocales[l] && m.lang != l {
 		m.lang = l
 		changed = true
 	}
@@ -231,31 +231,31 @@ func (m *PopoutManager) resolveAppearanceLocked() (theme, palette, lang string) 
 			palette = "macaron"
 		}
 	}
-	if lang != "zh" && lang != "en" {
+	if !validUILocales[lang] {
 		if m.env != nil {
 			for _, k := range []string{"AGY_DART_UI_LANG", "AGY_DART_LANG"} {
 				if v, ok := m.env.Lookup(k); ok {
 					low := strings.ToLower(strings.TrimSpace(v))
-					if low == "zh" || low == "en" {
+					if validUILocales[low] {
 						lang = low
 						break
 					}
 				}
 			}
 		}
-		if lang != "zh" && lang != "en" && hasApp {
+		if !validUILocales[lang] && hasApp {
 			low := strings.ToLower(strings.TrimSpace(app.Lang))
-			if low == "zh" || low == "en" {
+			if validUILocales[low] {
 				lang = low
 			}
 		}
-		if lang != "zh" && lang != "en" && m.cfg != nil {
+		if !validUILocales[lang] && m.cfg != nil {
 			low := strings.ToLower(strings.TrimSpace(m.cfg.Current().UILang))
-			if low == "zh" || low == "en" {
+			if validUILocales[low] {
 				lang = low
 			}
 		}
-		if lang != "zh" && lang != "en" {
+		if !validUILocales[lang] {
 			lang = "en"
 		}
 	}
@@ -337,7 +337,7 @@ func (m *PopoutManager) Close() {
 }
 
 func (m *PopoutManager) Handle(ctx context.Context, req PopoutRequest) PopoutStatus {
-	action := strings.ToLower(strings.TrimSpace(req.Action))
+	action := strings.ToLower(strings.TrimSpace(string(req.Action)))
 	if action == "" {
 		action = "status"
 	}

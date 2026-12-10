@@ -759,11 +759,17 @@ func TestE2EBinary(t *testing.T) {
 			t.Fatalf("GET / status = %d", resp.StatusCode)
 		}
 		htmlStr := string(body)
-		if !strings.Contains(htmlStr, buildinfo.Version) {
-			t.Fatalf("GET / missing version %q", buildinfo.Version)
+		wantVerMeta := `<meta name="agy-dart-version" content="v` + strings.TrimPrefix(buildinfo.Version, "v") + `">`
+		if !strings.Contains(htmlStr, wantVerMeta) {
+			t.Fatalf("GET / missing version meta %q", wantVerMeta)
 		}
-		if csp := resp.Header.Get("Content-Security-Policy"); csp == "" {
-			t.Fatalf("GET / missing CSP header")
+		inlineAttrRe := regexp.MustCompile(`(?i)\bon[a-z]+\s*=`)
+		if inlineAttrRe.MatchString(htmlStr) {
+			t.Fatalf("GET / contains prohibited inline on*= attribute")
+		}
+		csp := resp.Header.Get("Content-Security-Policy")
+		if csp == "" || !strings.Contains(csp, "script-src 'self'") || strings.Contains(csp, "'unsafe-inline'") {
+			t.Fatalf("GET / CSP must enforce strict script-src/style-src without 'unsafe-inline', got %q", csp)
 		}
 		tokRe := regexp.MustCompile(`<meta[^>]+name=["']agy-dart-token["'][^>]+content=["']([^"']+)["']`)
 		m := tokRe.FindStringSubmatch(htmlStr)

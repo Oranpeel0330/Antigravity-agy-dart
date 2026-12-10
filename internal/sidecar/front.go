@@ -115,7 +115,7 @@ type Front struct {
 }
 
 const (
-	SidecarPageCSP    = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'"
+	SidecarPageCSP    = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'"
 	StandalonePageCSP = SidecarPageCSP + "; frame-ancestors 'none'"
 )
 
