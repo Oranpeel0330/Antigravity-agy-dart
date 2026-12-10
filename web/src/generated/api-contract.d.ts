@@ -715,6 +715,7 @@ export interface WatchdogResponse {
   enabled: boolean;
   lastTickTs?: number | null;
   keepaliveBusy?: boolean | null;
+  globalTtlKeepaliveMaxCount?: number | null;
   sessions: WatchdogSessionStatus[];
 }
 

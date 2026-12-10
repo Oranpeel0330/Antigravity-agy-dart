@@ -132,6 +132,11 @@ export function ExemptionsBand({ state, store }: ExemptionsBandProps): JSX.Eleme
                 step={1}
                 class="cutoff-num-input"
                 value={String(state.warmMinCtxPct)}
+                onWheel={(ev) => {
+                  if (document.activeElement === ev.currentTarget) {
+                    ev.currentTarget.blur();
+                  }
+                }}
                 onChange={(ev) =>
                   store.setWarmMinCtxPct(Number((ev.target as HTMLInputElement).value || 0))
                 }
