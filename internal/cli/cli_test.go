@@ -23,6 +23,12 @@ func TestSilentStderrContract(t *testing.T) {
 		RoleAudit,
 		RoleBenchmark,
 		RoleIsland,
+		RoleSearch,
+		RoleSlice,
+		RoleEdit,
+		RoleCheck,
+		RoleSwarmBrief,
+		RoleMCPConfig,
 		RoleUnknown,
 	}
 	for _, r := range loud {
@@ -224,6 +230,63 @@ func TestParseRolesAndFlags(t *testing.T) {
 			name:    "unknown command",
 			args:    []string{"nope"},
 			wantErr: true,
+		},
+		{
+			name: "search inline",
+			args: []string{"search", "foo", "--type", "regex", "--path", "internal", "--glob", "*.go"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleSearch || len(c.Positionals) != 1 || c.Positionals[0] != "foo" || c.SearchType != "regex" || c.SearchPath != "internal" || c.SearchGlob != "*.go" {
+					t.Fatalf("unexpected search cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name: "edit inline",
+			args: []string{"edit", "--path", "a.go", "--old", "v1", "--new", "", "--replace-all", "--start-line", "2", "--end-line", "9", "--diff", "--dry-run", "--verify", "go test ./..."},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleEdit || len(c.EditSpecs) != 1 || c.EditSpecs[0].Path != "a.go" || len(c.EditSpecs[0].Hunks) != 1 {
+					t.Fatalf("unexpected edit cmd: %+v", c)
+				}
+				h := c.EditSpecs[0].Hunks[0]
+				if h.Target != "v1" || h.Replacement != "" || !h.HasRepl || !h.ReplaceAll || h.StartLine != 2 || h.EndLine != 9 {
+					t.Fatalf("unexpected edit hunk: %+v", h)
+				}
+				if !c.EditDiff || !c.EditDryRun || c.EditVerify != "go test ./..." {
+					t.Fatalf("unexpected edit flags: %+v", c)
+				}
+			},
+		},
+		{
+			name:    "edit rejects mixing --path/--old with --json",
+			args:    []string{"edit", "--json", `{"edits":[]}`, "--path", "a.go", "--old", "a", "--new", "b"},
+			wantErr: true,
+		},
+		{
+			name: "mcp filtering and schema compat",
+			args: []string{"mcp", "unified", "--profile", "readonly", "--tools", "batch_search,ctx_search", "--schema-compat", "minimal"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleMCP || c.MCPServer != "unified" || c.Profile != "readonly" || c.ToolsRaw != "batch_search,ctx_search" || c.SchemaCompat != "minimal" {
+					t.Fatalf("unexpected mcp cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name: "mcp-config defaults and flags",
+			args: []string{"mcp-config", "--host", "claude", "--server", "fast", "--profile", "minimal", "--schema-compat", "minimal", "--rules"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleMCPConfig || c.Host != "claude" || c.MCPConfigServer != "fast" || c.Profile != "minimal" || c.SchemaCompat != "minimal" || !c.Rules {
+					t.Fatalf("unexpected mcp-config cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name: "install bin-shim flags",
+			args: []string{"install", "--bin-shim", "--bin-shim-dir", "/tmp/bin"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleInstall || !c.BinShim || c.BinShimDir != "/tmp/bin" {
+					t.Fatalf("unexpected install bin-shim cmd: %+v", c)
+				}
+			},
 		},
 	}
 

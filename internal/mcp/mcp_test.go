@@ -367,3 +367,93 @@ func TestEncodeBoundedSpecialCharsAndFallbackID(t *testing.T) {
 		t.Fatalf("expected id=77 to be preserved at tight cap, got %s", string(tightFr))
 	}
 }
+
+func TestSchemaCompatMinimalStripsConstraintsAndPreservesProps(t *testing.T) {
+	rawSchema := json.RawMessage(`{
+		"type":"object",
+		"additionalProperties":false,
+		"properties":{
+			"minimum":{"type":"string","minLength":1,"maxLength":20,"description":"prop named minimum"},
+			"items":{"type":"array","minItems":1,"maxItems":10,"items":{"type":"integer","minimum":0,"maximum":99,"enum":[0,1]}}
+		},
+		"required":["items"]
+	}`)
+	tools := []Tool{
+		{
+			Name:        "sample",
+			Description: "Sample tool",
+			Schema:      Schema{Compact: rawSchema},
+			Call:        func(_ context.Context, _ Call) Reply { return Text("ok") },
+		},
+	}
+
+	callToolsList := func(compat SchemaCompat) map[string]any {
+		srv := NewServer(Options{
+			Name:         "test-compat",
+			Version:      "1.0.0",
+			SchemaCompat: compat,
+			Tools:        tools,
+		})
+		var inBuf, outBuf bytes.Buffer
+		inBuf.WriteString(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
+		if code := srv.ServeStream(context.Background(), &inBuf, &outBuf); code != 0 {
+			t.Fatalf("ServeStream exit=%d", code)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(outBuf.Bytes()), &doc); err != nil {
+			t.Fatalf("unmarshal tools/list: %v (%s)", err, outBuf.String())
+		}
+		return doc
+	}
+
+	stdDoc := callToolsList(SchemaCompatStandard)
+	stdBytes, _ := json.Marshal(stdDoc)
+	if !strings.Contains(string(stdBytes), `"additionalProperties"`) || !strings.Contains(string(stdBytes), `"minItems"`) {
+		t.Fatalf("standard mode must preserve constraints: %s", stdBytes)
+	}
+
+	minDoc := callToolsList(SchemaCompatMinimal)
+	minBytes, _ := json.Marshal(minDoc)
+	minStr := string(minBytes)
+	for _, forbidden := range []string{`"maximum"`, `"minItems"`, `"maxItems"`, `"minLength"`, `"maxLength"`, `"additionalProperties"`} {
+		if strings.Contains(minStr, forbidden) {
+			t.Fatalf("minimal mode must strip %s, got: %s", forbidden, minStr)
+		}
+	}
+	res := minDoc["result"].(map[string]any)
+	toolList := res["tools"].([]any)
+	schema := toolList[0].(map[string]any)["inputSchema"].(map[string]any)
+	props := schema["properties"].(map[string]any)
+	if _, ok := props["minimum"]; !ok {
+		t.Fatalf("minimal mode must preserve property literally named 'minimum': %v", props)
+	}
+	itemsProp := props["items"].(map[string]any)
+	itemInner := itemsProp["items"].(map[string]any)
+	if _, hasMin := itemInner["minimum"]; hasMin {
+		t.Fatalf("minimal mode must strip nested 'minimum' constraint: %v", itemInner)
+	}
+	if _, hasEnum := itemInner["enum"]; !hasEnum {
+		t.Fatalf("minimal mode must preserve 'enum': %v", itemInner)
+	}
+	if _, hasReq := schema["required"]; !hasReq {
+		t.Fatalf("minimal mode must preserve 'required': %v", schema)
+	}
+}
+
+func TestFilteredServerRejectsUnregisteredToolCalls(t *testing.T) {
+	srv := NewServer(Options{
+		Name:    "filtered",
+		Version: "1.0.0",
+		Tools: []Tool{
+			{Name: "allowed_tool", Call: func(_ context.Context, _ Call) Reply { return Text("ok") }},
+		},
+	})
+	var inBuf, outBuf bytes.Buffer
+	inBuf.WriteString(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"filtered_out_tool","arguments":{}}}` + "\n")
+	if code := srv.ServeStream(context.Background(), &inBuf, &outBuf); code != 0 {
+		t.Fatalf("ServeStream exit=%d", code)
+	}
+	if !strings.Contains(outBuf.String(), "Unknown tool: filtered_out_tool") || !strings.Contains(outBuf.String(), `-32602`) {
+		t.Fatalf("expected Unknown tool error, got: %s", outBuf.String())
+	}
+}

@@ -2,10 +2,15 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"agy-dart/internal/buildinfo"
+	"agy-dart/internal/config"
 	"agy-dart/internal/proc"
 )
 
@@ -57,5 +62,284 @@ func TestRunHookFailOpen(t *testing.T) {
 	}
 	if errBuf.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", errBuf.String())
+	}
+}
+
+func TestSwarmBriefUnder1KB(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := run([]string{"swarm-brief"}, proc.Stdio{
+		In:  strings.NewReader(""),
+		Out: &out,
+		Err: &errBuf,
+	})
+	if code != 0 || errBuf.Len() != 0 {
+		t.Fatalf("swarm-brief failed code=%d stderr=%q", code, errBuf.String())
+	}
+	text := out.String()
+	if len(text) >= 1024 {
+		t.Fatalf("swarm-brief must be < 1024 bytes, got %d bytes:\n%s", len(text), text)
+	}
+	for _, want := range []string{"search", "slice", "edit", "check", "outline", "--json-b64", "--from-file", "--stdin", "--path", "--old", "--new"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("swarm-brief missing %q:\n%s", want, text)
+		}
+	}
+}
+
+func TestDirectFastCLISubcommandsAndExitCodes(t *testing.T) {
+	ws := t.TempDir()
+	targetFile := filepath.Join(ws, "hello.go")
+	if err := os.WriteFile(targetFile, []byte("package demo\n\nfunc Greet() string {\n\treturn \"old_token\"\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, ".agy-dart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".agy-dart", "config.json"), []byte(`{"sensitiveFileGuard":"deny"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("API_KEY=sk-ant-api03-1234567890abcdefghijklmnop\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		HomeDir: ws,
+		CwdDir:  ws,
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH": filepath.Join(ws, "test.db"),
+		},
+	}
+
+	runCmd := func(stdin string, args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := runWithEnv(args, proc.Stdio{
+			In:  strings.NewReader(stdin),
+			Out: &out,
+			Err: &errBuf,
+		}, env)
+		return code, out.String(), errBuf.String()
+	}
+
+	// 1. search positional + --type
+	code, out, errStr := runCmd("", "search", "old_token", "--type", "text", "--cwd", ws)
+	if code != 0 || errStr != "" || !strings.Contains(out, "old_token") {
+		t.Fatalf("search positional failed code=%d err=%q out=%q", code, errStr, out)
+	}
+
+	// 2. slice positional + --outline
+	code, out, errStr = runCmd("", "slice", "hello.go:1-4", "--outline", "hello.go")
+	if code != 0 || errStr != "" || !strings.Contains(out, "Greet") {
+		t.Fatalf("slice failed code=%d err=%q out=%q", code, errStr, out)
+	}
+
+	// 3. slice sensitive-file guard preserved from workspace config
+	code, out, _ = runCmd("", "slice", ".env:1-2")
+	if !strings.Contains(strings.ToLower(out), "sensitive") && !strings.Contains(strings.ToLower(out), "blocked") && !strings.Contains(strings.ToLower(out), "denied") {
+		t.Fatalf("expected sensitive-file guard to block .env in CLI slice, got code=%d out=%q", code, out)
+	}
+
+	// 4. edit inline --dry-run --diff
+	code, out, errStr = runCmd("", "edit", "--path", "hello.go", "--old", "old_token", "--new", "new_token", "--dry-run", "--diff")
+	if code != 0 || errStr != "" || !strings.Contains(out, "-	return \"old_token\"") {
+		t.Fatalf("edit dry-run diff failed code=%d err=%q out=%q", code, errStr, out)
+	}
+	rawHello, _ := os.ReadFile(targetFile)
+	if !strings.Contains(string(rawHello), "old_token") {
+		t.Fatalf("dry-run modified file unexpectedly")
+	}
+
+	// 5. edit via URL-unpadded --json-b64
+	editJSON := `{"edits":[{"path":"hello.go","hunks":[{"target":"old_token","replacement":"new_token"}]}]}`
+	b64URL := base64.RawURLEncoding.EncodeToString([]byte(editJSON))
+	code, out, errStr = runCmd("", "edit", "--json-b64", b64URL)
+	if code != 0 || errStr != "" {
+		t.Fatalf("edit --json-b64 failed code=%d err=%q out=%q", code, errStr, out)
+	}
+	rawHello, _ = os.ReadFile(targetFile)
+	if !strings.Contains(string(rawHello), "new_token") {
+		t.Fatalf("edit --json-b64 did not update file: %q", string(rawHello))
+	}
+
+	// 6. edit via --from-file and --stdin
+	editsPath := filepath.Join(ws, "edits.json")
+	if err := os.WriteFile(editsPath, []byte(`{"edits":[{"path":"hello.go","hunks":[{"target":"new_token","replacement":"file_token"}]}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errStr = runCmd("", "edit", "--from-file", editsPath)
+	if code != 0 || errStr != "" {
+		t.Fatalf("edit --from-file failed code=%d err=%q", code, errStr)
+	}
+	code, out, errStr = runCmd(`{"queries":[{"type":"text","pattern":"file_token"}]}`, "search", "--stdin", "--sandbox-tmp")
+	if code != 0 || errStr != "" || !strings.Contains(out, "file_token") {
+		t.Fatalf("search --stdin --sandbox-tmp failed code=%d err=%q out=%q", code, errStr, out)
+	}
+
+	// 7. check positional
+	code, out, errStr = runCmd("", "check", "go version")
+	if code != 0 || errStr != "" || !strings.Contains(out, "Checks:") {
+		t.Fatalf("check failed code=%d err=%q out=%q", code, errStr, out)
+	}
+
+	// 8. Exit code 1 when tool returns isError: true
+	code, out, _ = runCmd("", "edit", "--path", "hello.go", "--old", "DOES_NOT_EXIST", "--new", "x")
+	if code != 1 {
+		t.Fatalf("expected exit 1 on failed edit tool, got %d (out=%q)", code, out)
+	}
+
+	// 9. Exit code 2 on CLI arg / JSON parse error
+	for _, badArgs := range [][]string{
+		{"search"},
+		{"search", "--json", "{bad"},
+		{"edit", "--from-file", filepath.Join(ws, "missing.json")},
+		{"edit", "--json", `{"edits":[]}`, "--path", "hello.go", "--old", "a", "--new", "b"},
+		{"search", "--stdin"},
+	} {
+		c, _, e := runCmd("", badArgs...)
+		if c != 2 || e == "" {
+			t.Fatalf("args %v expected exit 2 + stderr, got code=%d stderr=%q", badArgs, c, e)
+		}
+	}
+}
+
+func TestMCPFilteringAndSchemaCompatEnforcement(t *testing.T) {
+	ws := t.TempDir()
+	env := config.MapEnv{
+		HomeDir: ws,
+		CwdDir:  ws,
+		Vars:    map[string]string{"AGY_DART_DB_PATH": filepath.Join(ws, "mcp.db")},
+	}
+
+	// 1. Readonly profile rejects mutating tools in tools/list AND tools/call.
+	in := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"apply_edits","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_checks","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ctx_execute","arguments":{}}}`,
+	}, "\n") + "\n"
+	var out, errBuf bytes.Buffer
+	code := runWithEnv([]string{"mcp", "unified", "--profile", "readonly", "--schema-compat", "minimal"}, proc.Stdio{
+		In:  strings.NewReader(in),
+		Out: &out,
+		Err: &errBuf,
+	}, env)
+	if code != 0 || errBuf.Len() != 0 {
+		t.Fatalf("mcp unified readonly failed code=%d stderr=%q", code, errBuf.String())
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("expected 5 JSON-RPC responses, got %d:\n%s", len(lines), out.String())
+	}
+
+	byID := make(map[int]string, len(lines))
+	for _, line := range lines {
+		var hdr struct {
+			ID int `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(line), &hdr); err != nil {
+			t.Fatalf("unmarshal response id: %v (%s)", err, line)
+		}
+		byID[hdr.ID] = line
+	}
+
+	var listResp struct {
+		Result struct {
+			Tools []struct {
+				Name        string         `json:"name"`
+				InputSchema map[string]any `json:"inputSchema"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(byID[2]), &listResp); err != nil {
+		t.Fatalf("unmarshal tools/list: %v (%s)", err, byID[2])
+	}
+	gotNames := make([]string, 0, len(listResp.Result.Tools))
+	for _, tl := range listResp.Result.Tools {
+		gotNames = append(gotNames, tl.Name)
+	}
+	wantReadonly := []string{"batch_search", "ctx_doctor", "ctx_search", "ctx_stats", "read_slices"}
+	if strings.Join(gotNames, ",") != strings.Join(wantReadonly, ",") {
+		t.Fatalf("readonly tools = %v, want %v", gotNames, wantReadonly)
+	}
+	if strings.Contains(byID[2], `"minItems"`) || strings.Contains(byID[2], `"minimum"`) || strings.Contains(byID[2], `"maximum"`) {
+		t.Fatalf("schema-compat minimal leaked constraint keywords: %s", byID[2])
+	}
+
+	for idx, toolName := range []string{"apply_edits", "run_checks", "ctx_execute"} {
+		respLine := byID[3+idx]
+		if !strings.Contains(respLine, "Unknown tool: "+toolName) {
+			t.Fatalf("expected tools/call %s to be rejected under readonly, got: %s", toolName, respLine)
+		}
+	}
+
+	// 2. Combining --profile readonly with mutating --tools must fail with exit 2.
+	var badOut, badErr bytes.Buffer
+	code = runWithEnv([]string{"mcp", "unified", "--profile", "readonly", "--tools", "apply_edits"}, proc.Stdio{
+		In:  strings.NewReader(""),
+		Out: &badOut,
+		Err: &badErr,
+	}, env)
+	if code != 2 || !strings.Contains(badErr.String(), "disallowed") {
+		t.Fatalf("expected exit 2 for disallowed tool under readonly, got code=%d stderr=%q", code, badErr.String())
+	}
+
+	// 3. Env fallbacks AGY_DART_TOOLS + AGY_DART_SCHEMA_COMPAT
+	envFallback := config.MapEnv{
+		HomeDir: ws,
+		CwdDir:  ws,
+		Vars: map[string]string{
+			"AGY_DART_TOOLS":         "batch_search",
+			"AGY_DART_SCHEMA_COMPAT": "minimal",
+		},
+	}
+	var envOut, envErr bytes.Buffer
+	code = runWithEnv([]string{"mcp", "fast"}, proc.Stdio{
+		In:  strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n"),
+		Out: &envOut,
+		Err: &envErr,
+	}, envFallback)
+	if code != 0 || !strings.Contains(envOut.String(), `"batch_search"`) || strings.Contains(envOut.String(), `"apply_edits"`) || strings.Contains(envOut.String(), `"minItems"`) {
+		t.Fatalf("env fallback filtering failed code=%d out=%s", code, envOut.String())
+	}
+}
+
+func TestMCPConfigOutput(t *testing.T) {
+	for _, host := range []string{"generic", "claude", "codex", "cursor", "agy"} {
+		var out, errBuf bytes.Buffer
+		code := run([]string{"mcp-config", "--host", host, "--server", "fast", "--profile", "minimal", "--schema-compat", "minimal"}, proc.Stdio{
+			In:  strings.NewReader(""),
+			Out: &out,
+			Err: &errBuf,
+		})
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("mcp-config host=%s failed code=%d stderr=%q", host, code, errBuf.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+			t.Fatalf("mcp-config host=%s invalid JSON: %v\n%s", host, err, out.String())
+		}
+		if host == "codex" {
+			if _, ok := doc["mcp_servers"]; !ok {
+				t.Fatalf("codex host missing mcp_servers: %s", out.String())
+			}
+		} else {
+			if _, ok := doc["mcpServers"]; !ok {
+				t.Fatalf("host %s missing mcpServers: %s", host, out.String())
+			}
+		}
+		if !strings.Contains(out.String(), `"--profile"`) || !strings.Contains(out.String(), `"--schema-compat"`) {
+			t.Fatalf("expected non-default flags in args for host=%s: %s", host, out.String())
+		}
+	}
+
+	var rulesOut, rulesErr bytes.Buffer
+	code := run([]string{"mcp-config", "--rules-only", "--profile", "readonly"}, proc.Stdio{
+		In:  strings.NewReader(""),
+		Out: &rulesOut,
+		Err: &rulesErr,
+	})
+	if code != 0 || rulesErr.Len() != 0 || !strings.Contains(rulesOut.String(), "batch_search") || strings.Contains(rulesOut.String(), "apply_edits") {
+		t.Fatalf("mcp-config --rules-only --profile readonly unexpected: code=%d err=%q out=%s", code, rulesErr.String(), rulesOut.String())
 	}
 }

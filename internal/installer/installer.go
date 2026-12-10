@@ -39,6 +39,8 @@ type Options struct {
 	Project      pathutil.Abs
 	JSON         bool
 	Purge        bool
+	BinShim      bool
+	BinShimDir   string
 	SourceBinary string
 	ProbePID     func(int) bool
 }
@@ -281,6 +283,18 @@ func Install(ctx context.Context, env config.Env, opts Options) (Result, error) 
 		}
 	}
 
+	var shimDir pathutil.Abs
+	if opts.BinShim {
+		var serr error
+		shimDir, serr = resolveBinShimDir(l, env, opts)
+		if serr != nil {
+			return Result{}, serr
+		}
+		if err := checkBinShimPreconditions(shimDir); err != nil {
+			return Result{}, err
+		}
+	}
+
 	totalChanged := 0
 	var appliedNames []TargetName
 	for _, t := range targets {
@@ -305,6 +319,14 @@ func Install(ctx context.Context, env config.Env, opts Options) (Result, error) 
 		if err := persistGlobalModeCutoff(env, opts.Mode); err != nil {
 			return Result{}, err
 		}
+	}
+
+	if opts.BinShim {
+		shimChanged, serr := installBinShims(shimDir, shimTargetBinary(l, targets))
+		if serr != nil {
+			return Result{}, serr
+		}
+		totalChanged += shimChanged
 	}
 
 	return Result{
@@ -348,6 +370,18 @@ func Uninstall(ctx context.Context, env config.Env, opts Options) (Result, error
 	}
 
 	cleanupSharedRuntimeIfUnused(l)
+
+	if opts.BinShim {
+		shimDir, serr := resolveBinShimDir(l, env, opts)
+		if serr != nil {
+			return Result{}, serr
+		}
+		shimChanged, uerr := uninstallBinShims(shimDir)
+		if uerr != nil {
+			return Result{}, uerr
+		}
+		totalChanged += shimChanged
+	}
 
 	return Result{
 		OK:         true,

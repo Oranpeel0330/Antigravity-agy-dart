@@ -1573,3 +1573,116 @@ func TestE2EIsland(t *testing.T) {
 		wantCleanRun(t, exitCode(first), firstErr, crashLog)
 	})
 }
+
+func TestE2ESwarmCLIAndMCPFiltering(t *testing.T) {
+	bin, _ := buildE2EBinary(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcFile := filepath.Join(ws, "app.go")
+	if err := os.WriteFile(srcFile, []byte("package app\n\nfunc Value() string { return \"needle_v1\" }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := isolatedEnv(tmp, filepath.Join(tmp, "context.db"), filepath.Join(tmp, "config.json"))
+
+	runBin := func(stdin string, args ...string) (int, string, string) {
+		t.Helper()
+		c := exec.Command(bin, args...)
+		c.Dir = ws
+		c.Env = env
+		if stdin != "" {
+			c.Stdin = strings.NewReader(stdin)
+		}
+		var out, errBuf bytes.Buffer
+		c.Stdout = &out
+		c.Stderr = &errBuf
+		err := c.Run()
+		code := 0
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else {
+				t.Fatalf("exec %v failed: %v", args, err)
+			}
+		}
+		return code, out.String(), errBuf.String()
+	}
+
+	// 1. swarm-brief < 1KB
+	code, out, errStr := runBin("", "swarm-brief")
+	if code != 0 || errStr != "" || len(out) >= 1024 {
+		t.Fatalf("swarm-brief failed code=%d len=%d stderr=%q", code, len(out), errStr)
+	}
+
+	// 2. Direct search, slice, edit, check
+	code, out, errStr = runBin("", "search", "needle_v1")
+	if code != 0 || errStr != "" || !strings.Contains(out, "needle_v1") {
+		t.Fatalf("search failed code=%d err=%q out=%q", code, errStr, out)
+	}
+	code, out, errStr = runBin("", "slice", "app.go:1-3")
+	if code != 0 || errStr != "" || !strings.Contains(out, "Value") {
+		t.Fatalf("slice failed code=%d err=%q out=%q", code, errStr, out)
+	}
+	b64 := base64.StdEncoding.EncodeToString([]byte(`{"edits":[{"path":"app.go","hunks":[{"target":"needle_v1","replacement":"needle_v2"}]}]}`))
+	code, out, errStr = runBin("", "edit", "--json-b64", b64)
+	if code != 0 || errStr != "" {
+		t.Fatalf("edit failed code=%d err=%q out=%q", code, errStr, out)
+	}
+	code, out, errStr = runBin("", "check", "go version")
+	if code != 0 || errStr != "" || !strings.Contains(out, "Checks:") {
+		t.Fatalf("check failed code=%d err=%q out=%q", code, errStr, out)
+	}
+	if code, _, _ = runBin("", "edit", "--path", "app.go", "--old", "missing", "--new", "x"); code != 1 {
+		t.Fatalf("expected exit 1 for failed edit, got %d", code)
+	}
+	if code, _, _ = runBin("", "search", "--json", "{bad"); code != 2 {
+		t.Fatalf("expected exit 2 for bad JSON, got %d", code)
+	}
+
+	// 3. mcp-config valid JSON
+	code, out, errStr = runBin("", "mcp-config", "--host", "generic", "--profile", "readonly", "--schema-compat", "minimal")
+	if code != 0 || errStr != "" {
+		t.Fatalf("mcp-config failed code=%d stderr=%q", code, errStr)
+	}
+	var cfgDoc map[string]any
+	if err := json.Unmarshal([]byte(out), &cfgDoc); err != nil {
+		t.Fatalf("mcp-config invalid JSON: %v\n%s", err, out)
+	}
+
+	// 4. mcp unified --profile readonly --schema-compat minimal (0B stderr + tools/call enforcement)
+	mcpIn := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"apply_edits","arguments":{}}}`,
+	}, "\n") + "\n"
+	code, out, errStr = runBin(mcpIn, "mcp", "unified", "--profile", "readonly", "--schema-compat", "minimal")
+	if code != 0 || errStr != "" {
+		t.Fatalf("mcp readonly failed code=%d stderr=%q", code, errStr)
+	}
+	if !strings.Contains(out, `"Unknown tool: apply_edits"`) || strings.Contains(out, `"minItems"`) {
+		t.Fatalf("unexpected mcp readonly output: %s", out)
+	}
+
+	// 5. Opt-in bin-shim install & uninstall
+	shimDir := filepath.Join(tmp, "shims")
+	code, _, errStr = runBin("", "install", "--bin-shim", "--bin-shim-dir", shimDir)
+	if code != 0 {
+		t.Fatalf("install --bin-shim failed code=%d stderr=%q", code, errStr)
+	}
+	shimFile := filepath.Join(shimDir, "agy-dart")
+	if runtime.GOOS == "windows" {
+		shimFile = filepath.Join(shimDir, "agy-dart.cmd")
+	}
+	if _, err := os.Stat(shimFile); err != nil {
+		t.Fatalf("expected shim %s to exist: %v", shimFile, err)
+	}
+	code, _, errStr = runBin("", "uninstall", "--bin-shim", "--bin-shim-dir", shimDir)
+	if code != 0 {
+		t.Fatalf("uninstall --bin-shim failed code=%d stderr=%q", code, errStr)
+	}
+	if _, err := os.Stat(shimFile); !os.IsNotExist(err) {
+		t.Fatalf("expected shim %s removed on uninstall", shimFile)
+	}
+}
