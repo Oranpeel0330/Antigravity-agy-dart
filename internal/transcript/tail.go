@@ -296,10 +296,104 @@ func LastUserInput(path pathutil.Abs) (string, bool) {
 const idleNoticePreamble = "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to."
 
 var (
-	reIdleHeader = regexp.MustCompile(`^\[Message\]\s+timestamp=\S+\s+sender=system\s+(?:priority=\S+\s+)?content=`)
-	reIdleNotice = regexp.MustCompile(`^\[Notice\]\s+The conversation has been idle for (\d+)m with background tasks or subagents still running\.(?: You can check their status or stop anything that is stuck or no longer needed\.)?$`)
-	reUUID       = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+	reIdleHeader      = regexp.MustCompile(`^\[Message\]\s+timestamp=\S+\s+sender=system\s+(?:priority=\S+\s+)?content=`)
+	reIdleNotice      = regexp.MustCompile(`^\[Notice\]\s+The conversation has been idle for (\d+)m with background tasks or subagents still running\.(?: You can check their status or stop anything that is stuck or no longer needed\.)?$`)
+	reUUID            = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
+	reKeepalivePrompt = regexp.MustCompile(`(?i)\[agy-dart TTL(?:保活| Keepalive)(?:\s|\])|^Keepalive ping\s*\(ignore;\s*reply with a single dot\)\.?$`)
 )
+
+// IsKeepalivePrompt reports whether text matches an agy-dart Node or Go TTL keepalive prompt.
+func IsKeepalivePrompt(text string) bool {
+	body := strings.TrimSpace(UnwrapUserRequestText(text))
+	if body == "" {
+		return false
+	}
+	return reKeepalivePrompt.MatchString(body)
+}
+
+// DetectKeepaliveTurn mirrors hooks/pre-invocation.mjs keepalive detection across lastUserInput
+// and trailing transcript steps after the last PLANNER_RESPONSE.
+func DetectKeepaliveTurn(steps []json.RawMessage, lastUserInput string) bool {
+	if IsKeepalivePrompt(lastUserInput) {
+		return true
+	}
+	if len(steps) == 0 {
+		return false
+	}
+	lastPlanner := -1
+	parsed := make([]map[string]any, len(steps))
+	for i, raw := range steps {
+		var m map[string]any
+		if json.Unmarshal(raw, &m) == nil && m != nil {
+			parsed[i] = m
+			t := strings.TrimPrefix(strings.ToUpper(strField(m, "type")), "CORTEX_STEP_TYPE_")
+			if t == "PLANNER_RESPONSE" {
+				lastPlanner = i
+			}
+		}
+	}
+	matchedKeepalive := false
+	sawUserStep := false
+	for i := lastPlanner + 1; i < len(parsed); i++ {
+		st := parsed[i]
+		if st == nil {
+			continue
+		}
+		t := strings.TrimPrefix(strings.ToUpper(strField(st, "type")), "CORTEX_STEP_TYPE_")
+		if t != "USER_INPUT" && t != "SYSTEM_MESSAGE" {
+			continue
+		}
+		if t == "SYSTEM_MESSAGE" && isUIOnlySystemStep(st) {
+			continue
+		}
+		txt := extractTrailingStepText(st)
+		if txt == "" {
+			continue
+		}
+		if IsKeepalivePrompt(txt) {
+			matchedKeepalive = true
+		} else if t == "USER_INPUT" {
+			sawUserStep = true
+		}
+	}
+	return matchedKeepalive && !sawUserStep
+}
+
+func isUIOnlySystemStep(st map[string]any) bool {
+	sysObj := mapField(st, "systemMessage")
+	if sysObj == nil {
+		sysObj = mapField(st, "system_message")
+	}
+	if sysObj == nil {
+		return false
+	}
+	msgStr, hasMsg := sysObj["systemMessage"].(string)
+	if !hasMsg || msgStr != "" {
+		return false
+	}
+	meta := mapField(sysObj, "metadata")
+	if meta == nil {
+		return false
+	}
+	md, _ := meta["user_markdown"].(string)
+	return md != ""
+}
+
+func extractTrailingStepText(st map[string]any) string {
+	for _, key := range []string{"user_input", "content", "text"} {
+		if s := strings.TrimSpace(extractStepText(st[key])); s != "" {
+			return s
+		}
+	}
+	if ui := mapField(st, "userInput"); ui != nil {
+		if items, ok := ui["items"]; ok {
+			if s := strings.TrimSpace(extractStepText(items)); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
 
 func matchIdleNoticeText(text string) (int, bool) {
 	body := strings.TrimSpace(text)

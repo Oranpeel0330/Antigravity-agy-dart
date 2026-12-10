@@ -2,6 +2,7 @@ package fasttools
 
 import (
 	"container/list"
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -236,8 +237,28 @@ func searchCacheTTLFor(snap config.Snapshot) time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-func (d Deps) searchCacheTTL() time.Duration {
-	return searchCacheTTLFor(d.currentConfig())
+func (d Deps) resolveWorkspace(ctx context.Context, c mcp.Call, cwdArg string, requireConfirmed bool) (pathutil.ConfirmedRoot, bool, error) {
+	wsRes := d.Workspace
+	if wsRes == nil {
+		wsRes = workspace.NewResolver(d.Config, nil)
+	}
+	var rl workspace.RootsLister
+	if c.Session != nil {
+		rl = c.Session
+	}
+	res, err := wsRes.Resolve(ctx, workspace.ResolveOptions{
+		CwdArg:               cwdArg,
+		Roots:                rl,
+		ConversationID:       c.Meta.ConversationID,
+		RootConversationID:   c.Meta.RootConversationID,
+		ParentConversationID: c.Meta.ParentConversationID,
+		SessionID:            c.Meta.SessionID,
+		RequireConfirmed:     requireConfirmed,
+	})
+	if err != nil {
+		return pathutil.ConfirmedRoot{}, false, err
+	}
+	return res.Root, res.Confirmed, nil
 }
 
 func (d Deps) sessionID(c mcp.Call, root pathutil.ConfirmedRoot) identity.SessionID {

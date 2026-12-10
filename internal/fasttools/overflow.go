@@ -14,27 +14,98 @@ import (
 	"agy-dart/internal/utf8cap"
 )
 
-func combineCheckFullOutput(o sandbox.Output) string {
-	outFull := strings.TrimRight(strings.ReplaceAll(o.Stdout, "\r\n", "\n"), "\n")
-	if o.StdoutTail != "" {
-		tail := strings.TrimRight(strings.ReplaceAll(o.StdoutTail, "\r\n", "\n"), "\n")
-		outFull = outFull + "\n... [middle omitted] ...\n" + tail
+func scrubHeadSeam(raw string) string {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	if norm == "" {
+		return ""
 	}
-	errFull := strings.TrimRight(strings.ReplaceAll(o.Stderr, "\r\n", "\n"), "\n")
-	if o.StderrTail != "" {
-		tail := strings.TrimRight(strings.ReplaceAll(o.StderrTail, "\r\n", "\n"), "\n")
-		errFull = errFull + "\n... [middle omitted] ...\n" + tail
+	if strings.HasSuffix(norm, "\n") {
+		return strings.TrimRight(norm, "\n")
 	}
-	if outFull == "" {
-		return errFull
+	if idx := strings.LastIndexByte(norm, '\n'); idx >= 0 {
+		return strings.TrimRight(norm[:idx], "\n")
 	}
-	if errFull == "" {
-		return outFull
+	if sp := strings.LastIndexAny(norm, " \t\r"); sp >= 0 {
+		return strings.TrimRight(norm[:sp], " \t\r")
 	}
-	return outFull + "\n" + errFull
+	return ""
 }
 
-const overflowArchiveReserve = 96
+func scrubTailSeam(raw string) string {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	if norm == "" {
+		return ""
+	}
+	if strings.HasPrefix(norm, "\n") {
+		return strings.Trim(norm, "\n")
+	}
+	if idx := strings.IndexByte(norm, '\n'); idx >= 0 {
+		return strings.Trim(norm[idx+1:], "\n")
+	}
+	if sp := strings.IndexAny(norm, " \t\r"); sp >= 0 {
+		return strings.TrimLeft(norm[sp:], " \t\r")
+	}
+	return ""
+}
+
+func combineCheckInlineOutput(o sandbox.Output) string {
+	var outNorm string
+	if o.StdoutTail != "" || (o.Truncated && o.StderrTail == "") {
+		outNorm = scrubHeadSeam(o.Stdout)
+	} else {
+		outNorm = strings.TrimRight(strings.ReplaceAll(o.Stdout, "\r\n", "\n"), "\n")
+	}
+	var errNorm string
+	if o.StderrTail != "" || (o.Truncated && o.StdoutTail == "") {
+		errNorm = scrubHeadSeam(o.Stderr)
+	} else {
+		errNorm = strings.TrimRight(strings.ReplaceAll(o.Stderr, "\r\n", "\n"), "\n")
+	}
+	if outNorm == "" {
+		return errNorm
+	}
+	if errNorm == "" {
+		return outNorm
+	}
+	return outNorm + "\n" + errNorm
+}
+
+func combineStreamWithSeam(head, tail string, truncatedNoTail bool) string {
+	if tail != "" {
+		h := scrubHeadSeam(head)
+		t := scrubTailSeam(tail)
+		switch {
+		case h != "" && t != "":
+			return h + "\n... [middle omitted] ...\n" + t
+		case h != "":
+			return h + "\n... [middle omitted] ..."
+		case t != "":
+			return "... [middle omitted] ...\n" + t
+		default:
+			return ""
+		}
+	}
+	if truncatedNoTail {
+		return scrubHeadSeam(head)
+	}
+	return strings.TrimRight(strings.ReplaceAll(head, "\r\n", "\n"), "\n")
+}
+
+func combineCheckFullOutput(o sandbox.Output) (string, bool) {
+	partial := o.Truncated || o.StdoutTail != "" || o.StderrTail != ""
+	truncNoTail := o.Truncated && o.StdoutTail == "" && o.StderrTail == ""
+	outFull := combineStreamWithSeam(o.Stdout, o.StdoutTail, truncNoTail)
+	errFull := combineStreamWithSeam(o.Stderr, o.StderrTail, truncNoTail)
+	if outFull == "" {
+		return errFull, partial
+	}
+	if errFull == "" {
+		return outFull, partial
+	}
+	return outFull + "\n" + errFull, partial
+}
+
+const overflowArchiveReserve = 128
 
 func archiveOverflowToStore(
 	ctx context.Context,
@@ -43,6 +114,18 @@ func archiveOverflowToStore(
 	sessID identity.SessionID,
 	label string,
 	rawContent string,
+) (footer string, ok bool) {
+	return archiveOverflowToStoreWithMode(ctx, d, root, sessID, label, rawContent, false)
+}
+
+func archiveOverflowToStoreWithMode(
+	ctx context.Context,
+	d Deps,
+	root pathutil.ConfirmedRoot,
+	sessID identity.SessionID,
+	label string,
+	rawContent string,
+	partialCapture bool,
 ) (footer string, ok bool) {
 	if d.Store == nil || strings.TrimSpace(rawContent) == "" {
 		return "", false
@@ -75,6 +158,9 @@ func archiveOverflowToStore(
 	})
 	if err != nil || ref.SourceID == "" {
 		return "", false
+	}
+	if partialCapture {
+		return fmt.Sprintf("\n... [captured output archived (middle omitted): ctx_search(sourceId: %q)]", ref.SourceID), true
 	}
 	return fmt.Sprintf("\n... [full output archived: ctx_search(sourceId: %q)]", ref.SourceID), true
 }

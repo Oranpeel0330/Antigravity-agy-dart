@@ -1,9 +1,11 @@
 package fasttools_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -15,8 +17,10 @@ import (
 	"agy-dart/internal/identity"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/pathutil"
+	"agy-dart/internal/sandbox"
 	"agy-dart/internal/sqlite"
 	"agy-dart/internal/store"
+	"agy-dart/internal/utf8cap"
 )
 
 var sourceIDBadgeRE = regexp.MustCompile(`ctx_search\(sourceId:\s*"([^"]+)"\)`)
@@ -784,5 +788,182 @@ func TestBatchSearchCachedArchiveFooterAndAnonymousSession(t *testing.T) {
 	})
 	if err != nil || len(sr.Hits) == 0 {
 		t.Fatalf("archived overflow not searchable under AnonymousSession %q (err=%v, hits=%d)", expectedSess, err, len(sr.Hits))
+	}
+}
+
+func TestPartialCaptureSeamScrubbingAndFooter(t *testing.T) {
+	wsDir := t.TempDir()
+	dbDir := t.TempDir()
+	storeFn := openTestStore(t, dbDir)
+	root, err := pathutil.ConfirmRoot(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessID := identity.AnonymousSession(string(root.Real()))
+	deps := fasttools.Deps{Budget: 30 * time.Second, Store: storeFn}
+
+	fullSecret := "ghp_1234567890abcdef1234567890abcdef1234"
+	headHalf := fullSecret[:20] // "ghp_1234567890abcdef"
+	tailHalf := fullSecret[20:] // "1234567890abcdef1234"
+
+	cases := []struct {
+		name      string
+		output    sandbox.Output
+		wantHead  string
+		wantTail  string
+		wantErrIn string
+	}{
+		{
+			name: "multiline_head_tail_secret_sliced_at_seam",
+			output: sandbox.Output{
+				Stdout:     "SAFE_HEAD_LINE_1\nSAFE_HEAD_LINE_2\ntoken=" + headHalf,
+				StdoutTail: tailHalf + "\nSAFE_TAIL_LINE_1\nSAFE_TAIL_LINE_2\n",
+				Stderr:     "ERR_HEAD_OK\nauth=" + headHalf,
+				StderrTail: tailHalf + "\nERR_TAIL_OK\n",
+				Truncated:  true,
+			},
+			wantHead:  "SAFE_HEAD_LINE_1",
+			wantTail:  "SAFE_TAIL_LINE_1",
+			wantErrIn: "ERR_TAIL_OK",
+		},
+		{
+			name: "single_huge_line_without_newlines",
+			output: sandbox.Output{
+				Stdout:     "SINGLE_HEAD_TOKEN token=" + headHalf,
+				StdoutTail: tailHalf + " SINGLE_TAIL_TOKEN",
+				Truncated:  true,
+			},
+			wantHead: "SINGLE_HEAD_TOKEN",
+			wantTail: "SINGLE_TAIL_TOKEN",
+		},
+	}
+
+	db, err := storeFn()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inline := fasttools.CombineCheckInlineOutputForTest(tc.output)
+			if strings.Contains(inline, "ghp_") {
+				t.Fatalf("inline output leaked partial secret at seam:\n%s", inline)
+			}
+
+			combined, partial := fasttools.CombineCheckFullOutputForTest(tc.output)
+			if !partial {
+				t.Fatalf("expected partial=true for tail-captured output")
+			}
+			if !strings.Contains(combined, tc.wantHead) || !strings.Contains(combined, tc.wantTail) {
+				t.Fatalf("expected preserved safe head/tail in combined output:\n%s", combined)
+			}
+			if tc.wantErrIn != "" && !strings.Contains(combined, tc.wantErrIn) {
+				t.Fatalf("expected preserved stderr tail %q in combined output:\n%s", tc.wantErrIn, combined)
+			}
+			if strings.Contains(combined, "ghp_") || strings.Contains(combined, headHalf) || strings.Contains(combined, tailHalf) {
+				t.Fatalf("combined output retained sliced secret fragment across seam:\n%s", combined)
+			}
+
+			footer, ok := fasttools.ArchiveOverflowToStoreWithModeForTest(context.Background(), deps, root, sessID, "run_checks", combined, partial)
+			if !ok {
+				t.Fatalf("archiveOverflowToStoreWithMode returned ok=false")
+			}
+			if !strings.Contains(footer, "captured output archived (middle omitted): ctx_search(sourceId: ") {
+				t.Fatalf("expected partial capture footer wording, got %q", footer)
+			}
+			m := sourceIDBadgeRE.FindStringSubmatch(footer)
+			if m == nil {
+				t.Fatalf("missing sourceId in footer: %q", footer)
+			}
+			sourceID := m[1]
+
+			// Verify ZERO ghp_ fragment (even partial) exists in SQLite chunks / chunks_tri.
+			rawDB, oErr := sqlite.Open(db.DBPath(), sqlite.Options{ReadOnly: true})
+			if oErr != nil {
+				t.Fatalf("open readonly sqlite: %v", oErr)
+			}
+			for _, tbl := range []string{"chunks", "chunks_tri"} {
+				var cnt int
+				q := fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE source_id = ? AND (body LIKE '%%ghp_%%' OR body LIKE ? OR body LIKE ?)", tbl)
+				if err := rawDB.QueryRow(q, sourceID, "%"+headHalf+"%", "%"+tailHalf+"%").Scan(&cnt); err != nil || cnt != 0 {
+					_ = rawDB.Close()
+					t.Fatalf("secret fragment found in SQLite %s for sourceId %s (cnt=%d, err=%v)", tbl, sourceID, cnt, err)
+				}
+			}
+			_ = rawDB.Close()
+
+			// Verify wire response stays <= 8,800 B even with a huge body and longer partial footer.
+			hugeBody := strings.Repeat("A", 9500)
+			budget := utf8cap.Budget(utf8cap.MaxWireBytes - 200)
+			wireText := fasttools.FitPartialVerifyResponseForTest(context.Background(), deps, root, sessID, "Applied 1 edit", tc.output, hugeBody, budget)
+			if !strings.Contains(wireText, "captured output archived (middle omitted)") {
+				t.Fatalf("expected partial archive footer in fitted response, got:\n%s", wireText)
+			}
+			envelope, mErr := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      1,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": wireText}},
+				},
+			})
+			if mErr != nil {
+				t.Fatal(mErr)
+			}
+			if len(envelope) > utf8cap.MaxWireBytes {
+				t.Fatalf("wire response exceeded %d bytes: got %d", utf8cap.MaxWireBytes, len(envelope))
+			}
+		})
+	}
+
+	// Non-partial overflow still keeps the full output archived wording.
+	fullFooter, ok := fasttools.ArchiveOverflowToStoreWithModeForTest(context.Background(), deps, root, sessID, "run_checks", "FULL_OUTPUT_LINE_OK\n", false)
+	if !ok || !strings.Contains(fullFooter, "full output archived: ctx_search(sourceId: ") {
+		t.Fatalf("expected full output archived footer when partial=false, got ok=%v footer=%q", ok, fullFooter)
+	}
+}
+
+func TestApplyEditsVerifyCwdBlocksWindowsJunction(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-only directory junction test")
+	}
+
+	wsDir := t.TempDir()
+	outsideDir := t.TempDir()
+	targetFile := filepath.Join(wsDir, "app.go")
+	orig := "package app\n\nfunc Value() int { return 1 }\n"
+	if err := os.WriteFile(targetFile, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	jnPath := filepath.Join(wsDir, "out_jn")
+	out, err := exec.Command("cmd", "/c", "mklink", "/J", jnPath, outsideDir).CombinedOutput()
+	if err != nil {
+		t.Fatalf("mklink /J failed: %v\n%s", err, string(out))
+	}
+	t.Cleanup(func() { _ = os.Remove(jnPath) })
+
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{Budget: 30 * time.Second})
+	respTxt, isErr, wire := pc.callTool("apply_edits", map[string]any{
+		"cwd":    wsDir,
+		"verify": map[string]any{"command": "echo SHOULD_NOT_RUN", "cwd": "out_jn"},
+		"edits": []any{
+			map[string]any{
+				"path":  "app.go",
+				"hunks": []any{map[string]any{"target": "return 1", "replacement": "return 2"}},
+			},
+		},
+	})
+	if wire > utf8cap.MaxWireBytes {
+		t.Fatalf("wire exceeded %d: %d", utf8cap.MaxWireBytes, wire)
+	}
+	if !isErr || !strings.Contains(respTxt, "0 files modified") || !strings.Contains(respTxt, "AGY_DART_ALLOW_OUTSIDE_VERIFY_CWD=1") {
+		t.Fatalf("expected verify.cwd Windows junction escape rejection before edits, got isErr=%v:\n%s", isErr, respTxt)
+	}
+	after, readErr := os.ReadFile(targetFile)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(after) != orig {
+		t.Fatalf("target file was modified despite verify.cwd Windows junction escape:\n%s", string(after))
 	}
 }
