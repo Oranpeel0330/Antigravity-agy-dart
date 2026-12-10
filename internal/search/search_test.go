@@ -237,6 +237,17 @@ func TestKindGit(t *testing.T) {
 	if err != nil || !strings.Contains(resCount.GitOutput, "hello.txt:1") {
 		t.Fatalf("expected git grep -c hello to succeed, got out=%q err=%v", resCount.GitOutput, err)
 	}
+
+	resNoMatch, err := Run(context.Background(), nil, pathutil.Abs(dir), Query{
+		Kind:    KindGit,
+		Pattern: "grep -n DEFINITELY_NOT_FOUND_PATTERN",
+	})
+	if err != nil {
+		t.Fatalf("expected git grep with zero matches to return nil error, got: %v", err)
+	}
+	if resNoMatch.GitOutput != "" || resNoMatch.TotalMatches != 0 {
+		t.Fatalf("expected empty git grep result on zero matches, got: %+v", resNoMatch)
+	}
 }
 
 func TestNoiseExclusionsAndOptInsAndContextLines20(t *testing.T) {

@@ -2,7 +2,9 @@ package search
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -12,6 +14,15 @@ import (
 )
 
 const defaultGitTimeout = 10 * time.Second
+
+func isGitGrepCommand(safeArgs []string) bool {
+	for i, a := range safeArgs {
+		if a == "--no-pager" && i+1 < len(safeArgs) {
+			return safeArgs[i+1] == "grep"
+		}
+	}
+	return false
+}
 
 func RunGit(ctx context.Context, root pathutil.Abs, rawArgs []string, maxResults int) (Result, error) {
 	if root == "" {
@@ -31,23 +42,27 @@ func RunGit(ctx context.Context, root pathutil.Abs, rawArgs []string, maxResults
 		Args: safeArgs,
 		Dir:  string(root),
 	})
-	if err != nil {
-		return Result{}, err
-	}
 	if out.TimedOut {
 		return Result{}, fmt.Errorf("git command timed out")
 	}
 	stdout := out.Stdout.String()
 	stderr := strings.TrimSpace(out.Stderr.String())
 	if out.ExitCode != 0 {
-		// git grep exits 1 with empty stderr when no matches are found.
-		if out.ExitCode == 1 && stderr == "" && stdout == "" {
+		// git grep exits 1 with empty stdout/stderr when no matches are found.
+		var exitErr *exec.ExitError
+		if out.ExitCode == 1 && stderr == "" && stdout == "" && isGitGrepCommand(safeArgs) && (err == nil || errors.As(err, &exitErr)) {
 			return Result{Engine: "git"}, nil
 		}
 		if stderr != "" {
 			return Result{}, fmt.Errorf("git exited %d: %s", out.ExitCode, stderr)
 		}
+		if err != nil {
+			return Result{}, err
+		}
 		return Result{}, fmt.Errorf("git exited %d", out.ExitCode)
+	}
+	if err != nil {
+		return Result{}, err
 	}
 
 	limit := clampInt(maxResults, 40, 1, 200)
