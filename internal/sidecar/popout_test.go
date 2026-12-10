@@ -48,6 +48,9 @@ func TestMain(m *testing.M) {
 }
 
 func reportIslandLaunch(path string) int {
+	if path == "" {
+		return 1
+	}
 	rep := islandLaunchReport{Args: os.Args[1:], Env: map[string]string{}}
 	for k, v := range envSliceToMap(os.Environ()) {
 		if strings.HasPrefix(k, "AGY_DART_ISLAND_") {
@@ -275,5 +278,28 @@ func TestBuildMacOSIslandEnv_MatchesJXAContract(t *testing.T) {
 	}
 	if emitted["AGY_DART_ISLAND_PARENT_PID"] != "7777" {
 		t.Errorf("AGY_DART_ISLAND_PARENT_PID = %q, want 7777", emitted["AGY_DART_ISLAND_PARENT_PID"])
+	}
+}
+
+func TestReportIslandLaunchEmptyPathDoesNotWriteTmp(t *testing.T) {
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	tmp := t.TempDir()
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	if rc := reportIslandLaunch(""); rc != 1 {
+		t.Fatalf("reportIslandLaunch(\"\") = %d, want 1", rc)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("reportIslandLaunch(\"\") created stray files: %v", entries)
 	}
 }

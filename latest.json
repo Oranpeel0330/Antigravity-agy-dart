@@ -8,5 +8,13 @@
   "assetFormat": "tgz",
   "signatureAlg": "ed25519",
   "signatureKeyId": "v1",
-  "signature": "5kQvOW5wW45XYNAJJJT1LdCMMpz34n9wP/vST2gSlSAtRFoZXYeb1ehWfyNhy8G3ox5GUl2WwFfnFAA2ig3HCw=="
+  "signature": "5kQvOW5wW45XYNAJJJT1LdCMMpz34n9wP/vST2gSlSAtRFoZXYeb1ehWfyNhy8G3ox5GUl2WwFfnFAA2ig3HCw==",
+  "islandWinX64": {
+    "assetName": "agy-dart-island-win-x64.exe",
+    "assetUrl": "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v1.21.15/agy-dart-island-win-x64.exe",
+    "assetSha256": "75a16bea08413c50659061a9de2889a74a42f3e56bce3acda3b496f13925042a",
+    "signatureAlg": "ed25519",
+    "signatureKeyId": "v1",
+    "signature": "GHOSTOZLT23ipnyHk6wByDLc8m7riCTUjIAUYhaURcX9LBH/kYBYbtUSG5srJbq0dAxJRMvRfb3131p/qeCwCg=="
+  }
 }
