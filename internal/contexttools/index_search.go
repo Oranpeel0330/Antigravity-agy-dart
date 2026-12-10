@@ -190,11 +190,11 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 		textToIndex = filters.StripANSIAndProgress(fetched)
 	} else if expandedPath != "" {
 		isRel := !filepath.IsAbs(expandedPath)
-		absPath := expandedPath
-		if isRel {
-			absPath = filepath.Join(string(cr.Logical()), absPath)
+		resolvedAbs, rErr := pathutil.Resolve(string(cr.Logical()), expandedPath)
+		if rErr != nil {
+			return mcp.Errorf("Tool error (ctx_index): %v", rErr)
 		}
-		absPath = filepath.Clean(absPath)
+		absPath := string(resolvedAbs)
 		st, sErr := os.Stat(absPath)
 		if sErr != nil {
 			return mcp.Errorf("Tool error (ctx_index): File not found: %s", rawPath)
@@ -956,11 +956,11 @@ func (d Deps) jitIndexTargets(
 
 		expanded := pathutil.ExpandHome(rawTarget, d.env().Home())
 		isRel := !filepath.IsAbs(expanded)
-		absPath := expanded
-		if isRel {
-			absPath = filepath.Join(string(cr.Logical()), absPath)
+		resolvedAbs, rErr := pathutil.Resolve(string(cr.Logical()), expanded)
+		if rErr != nil {
+			return nil, nil, indexedFresh, rErr
 		}
-		absPath = filepath.Clean(absPath)
+		absPath := string(resolvedAbs)
 
 		st, sErr := os.Stat(absPath)
 		if sErr != nil {
@@ -1245,8 +1245,12 @@ func hasRelativeLocalPath(paths []string, home string) bool {
 }
 
 func checkSymlinkEscape(absPath string, cr pathutil.ConfirmedRoot) (realAbs string, escaped bool) {
-	inWS := pathutil.Contains(cr.Logical(), pathutil.Abs(absPath)) || pathutil.Contains(cr.Real(), pathutil.Abs(absPath))
-	resolved, rErr := pathutil.Real(pathutil.Abs(absPath))
+	normAbs := pathutil.Abs(absPath)
+	if r, err := pathutil.Resolve("", absPath); err == nil {
+		normAbs = r
+	}
+	inWS := pathutil.Contains(cr.Logical(), normAbs) || pathutil.Contains(cr.Real(), normAbs)
+	resolved, rErr := pathutil.Real(normAbs)
 	if rErr != nil {
 		if inWS {
 			return absPath, true

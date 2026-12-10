@@ -741,7 +741,11 @@ func TestPR12RelativeSymlinkAndJunctionEscapeBlocked(t *testing.T) {
 	})
 
 	// 1. Direct relative AND workspace-contained absolute directory/file escape via ctx_search(path) MUST be rejected.
-	for _, target := range []string{"ln/junc", "ln/junc/out.txt", juncDir, filepath.Join(juncDir, "out.txt")} {
+	escapeTargets := []string{"ln/junc", "ln/junc/out.txt", juncDir, filepath.Join(juncDir, "out.txt")}
+	if runtime.GOOS == "windows" {
+		escapeTargets = append(escapeTargets, `\\?\`+juncDir, `\\?\`+filepath.Join(juncDir, "out.txt"))
+	}
+	for _, target := range escapeTargets {
 		resp, raw := pc.call("tools/call", map[string]any{
 			"name": "ctx_search",
 			"arguments": map[string]any{
@@ -756,7 +760,7 @@ func TestPR12RelativeSymlinkAndJunctionEscapeBlocked(t *testing.T) {
 	}
 
 	// 2. Direct relative AND workspace-contained absolute directory/file escape via ctx_index(path) MUST be rejected.
-	for _, target := range []string{"ln/junc", "ln/junc/out.txt", juncDir, filepath.Join(juncDir, "out.txt")} {
+	for _, target := range escapeTargets {
 		resp, raw := pc.call("tools/call", map[string]any{
 			"name": "ctx_index",
 			"arguments": map[string]any{
