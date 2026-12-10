@@ -743,6 +743,7 @@ func maskQuotedSpansForLine(line string) maskedLine {
 	const tokenSuffix = "\uE001"
 
 	var out strings.Builder
+	out.Grow(len(line))
 	var saved []savedSpan
 	var missingQuoteMask uint32
 	var missingBacktickMask uint32
@@ -750,7 +751,8 @@ func maskQuotedSpansForLine(line string) maskedLine {
 	chunkStart := 0
 	n := len(line)
 	for i := 0; i < n; {
-		if line[i] == '`' {
+		b := line[i]
+		if b == '`' {
 			runEnd := i + 1
 			for runEnd < n && line[runEnd] == '`' {
 				runEnd++
@@ -802,6 +804,10 @@ func maskQuotedSpansForLine(line string) maskedLine {
 			continue
 		}
 
+		if b < utf8.RuneSelf && b != '"' && b != '\'' {
+			i++
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(line[i:])
 		spec, ok := quotePairs[r]
 		if !ok || (missingQuoteMask&spec.bit) != 0 {
@@ -876,7 +882,10 @@ func (m maskedLine) replaceTokens(seg string, useRaw bool) string {
 		return seg
 	}
 	var b strings.Builder
+	b.Grow(len(seg))
 	pos := 0
+	prefixLen := len(m.tokenPrefix)
+	suffixLen := len(m.tokenSuffix)
 	for {
 		rel := strings.Index(seg[pos:], m.tokenPrefix)
 		if rel < 0 {
@@ -885,22 +894,37 @@ func (m maskedLine) replaceTokens(seg string, useRaw bool) string {
 		}
 		start := pos + rel
 		b.WriteString(seg[pos:start])
-		numStart := start + len(m.tokenPrefix)
+		numStart := start + prefixLen
 		endRel := strings.Index(seg[numStart:], m.tokenSuffix)
 		if endRel < 0 {
 			b.WriteString(seg[start:])
 			break
 		}
 		numStr := seg[numStart : numStart+endRel]
-		idx, err := strconv.Atoi(numStr)
-		if err != nil || idx < 0 || idx >= len(m.saved) {
-			b.WriteString(seg[start : numStart+endRel+len(m.tokenSuffix)])
+		idx := -1
+		if len(numStr) > 0 && len(numStr) <= 9 {
+			v := 0
+			ok := true
+			for k := 0; k < len(numStr); k++ {
+				c := numStr[k]
+				if c < '0' || c > '9' {
+					ok = false
+					break
+				}
+				v = v*10 + int(c-'0')
+			}
+			if ok {
+				idx = v
+			}
+		}
+		if idx < 0 || idx >= len(m.saved) {
+			b.WriteString(seg[start : numStart+endRel+suffixLen])
 		} else if useRaw {
 			b.WriteString(m.saved[idx].raw)
 		} else {
 			b.WriteString(m.saved[idx].shell)
 		}
-		pos = numStart + endRel + len(m.tokenSuffix)
+		pos = numStart + endRel + suffixLen
 	}
 	return b.String()
 }
@@ -925,6 +949,10 @@ func splitMaskedLineSentences(masked string) []string {
 	start := 0
 	n := len(trimmed)
 	for i := 0; i < n; {
+		if trimmed[i] < utf8.RuneSelf && trimmed[i] != ';' {
+			i++
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(trimmed[i:])
 		if r == '。' || r == '！' || r == '？' || r == '；' || r == ';' {
 			seg := strings.TrimSpace(trimmed[start:i])
@@ -1145,10 +1173,16 @@ func ExtractUserConstraints(texts []string) []string {
 			}
 
 			lineMask := maskQuotedSpansForLine(trimmed)
-			triggerLine := strings.TrimSpace(lineMask.toTriggerText(lineMask.masked))
-			if isConstraintListHeader(triggerLine) {
-				inConstraintList = true
-				continue
+			if strings.HasPrefix(trimmed, "#") ||
+				strings.HasSuffix(trimmed, ":") ||
+				strings.HasSuffix(trimmed, "：") ||
+				strings.HasSuffix(trimmed, ":**") ||
+				strings.HasSuffix(trimmed, "：**") {
+				triggerLine := strings.TrimSpace(lineMask.toTriggerText(lineMask.masked))
+				if isConstraintListHeader(triggerLine) {
+					inConstraintList = true
+					continue
+				}
 			}
 
 			for _, sub := range splitInlineMixedBullets(lineMask.masked) {
@@ -1158,12 +1192,19 @@ func ExtractUserConstraints(texts []string) []string {
 					if trig == "" {
 						continue
 					}
+					hasProhib := reProhibitionZH.MatchString(trig) || reProhibitionEN.MatchString(trig)
+					kind := transcript.ClassifyInstructionKind(trig)
+					if !hasProhib &&
+						kind != transcript.InstructionRestriction &&
+						kind != transcript.InstructionRevocation &&
+						kind != transcript.InstructionScope {
+						continue
+					}
 					orig := strings.TrimSpace(lineMask.toOriginalText(maskedSeg))
 					if orig == "" {
 						continue
 					}
-					kind := transcript.ClassifyInstructionKind(trig)
-					if hasExplicitProhibition(trig, orig) ||
+					if (hasProhib && reObjectClue.MatchString(orig)) ||
 						kind == transcript.InstructionRestriction ||
 						kind == transcript.InstructionRevocation ||
 						kind == transcript.InstructionScope {
