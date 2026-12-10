@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 
 	"agy-dart/internal/utf8cap"
@@ -396,6 +397,115 @@ func findFirstTopBraceOnLine(line string, inBlockCmt *bool) int {
 }
 
 var pyHeaderKeywordRE = regexp.MustCompile(`^[ \t]*(?:async\s+def|def|class)\b`)
+var pyDataclassFieldRE = regexp.MustCompile(`^[A-Za-z_]\w*\s*:`)
+
+type pyMemberChunk struct {
+	line int
+	text string
+}
+
+func pyBracketDelta(line string) int {
+	delta := 0
+	var q byte
+	for j := 0; j < len(line); j++ {
+		ch := line[j]
+		if q != 0 {
+			if ch == '\\' {
+				j++
+				continue
+			}
+			if ch == q {
+				q = 0
+			}
+			continue
+		}
+		if ch == '#' {
+			break
+		}
+		if ch == '\'' || ch == '"' {
+			q = ch
+			continue
+		}
+		switch ch {
+		case '(', '[', '{':
+			delta++
+		case ')', ']', '}':
+			delta--
+		}
+	}
+	return delta
+}
+
+func extractDataclassFields(lines []string, sym Symbol, hdrEnd int) []pyMemberChunk {
+	if !strings.Contains(sym.Detail, "@dataclass") {
+		return nil
+	}
+	classIdx := max(0, hdrEnd-1)
+	for k := max(0, sym.StartLine-1); k < min(len(lines), sym.EndLine); k++ {
+		if pyHeaderKeywordRE.MatchString(lines[k]) {
+			classIdx = k
+			break
+		}
+	}
+	classInd := leadingIndentCols(lines[classIdx])
+	inChild := func(line1 int) bool {
+		for _, c := range sym.Children {
+			if line1 >= c.StartLine && line1 <= c.EndLine {
+				return true
+			}
+		}
+		return false
+	}
+
+	var out []pyMemberChunk
+	var docQuote string
+	maxLine := min(len(lines), sym.EndLine)
+	for i := hdrEnd; i < maxLine && len(out) < 20; i++ {
+		if inChild(i + 1) {
+			continue
+		}
+		line := lines[i]
+		t := strings.TrimSpace(line)
+		if docQuote != "" {
+			if strings.Contains(t, docQuote) {
+				docQuote = ""
+			}
+			continue
+		}
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if strings.HasPrefix(t, `"""`) || strings.HasPrefix(t, `'''`) {
+			q := t[:3]
+			if strings.Count(t, q) < 2 {
+				docQuote = q
+			}
+			continue
+		}
+		if leadingIndentCols(line) <= classInd {
+			break
+		}
+		if !pyDataclassFieldRE.MatchString(t) {
+			continue
+		}
+		startLine := i + 1
+		fieldLines := []string{line}
+		depth := pyBracketDelta(line)
+		for depth > 0 && i+1 < maxLine && len(fieldLines) < 3 {
+			if inChild(i + 2) {
+				break
+			}
+			i++
+			fieldLines = append(fieldLines, lines[i])
+			depth += pyBracketDelta(lines[i])
+		}
+		if depth > 0 {
+			fieldLines[len(fieldLines)-1] = strings.TrimRight(fieldLines[len(fieldLines)-1], " \t\r") + " ..."
+		}
+		out = append(out, pyMemberChunk{line: startLine, text: strings.Join(fieldLines, "\n")})
+	}
+	return out
+}
 
 func collapsePythonCallable(lines []string, startLine, endLine int, isClass bool) ([]string, int) {
 	startIdx := max(0, startLine-1)
@@ -527,7 +637,7 @@ func buildSkeletonBlocks(lines []string, syms []Symbol, lang skeletonLang) []ske
 			}
 			ind := leadingWS(lines[max(0, min(len(lines)-1, sym.StartLine-1))])
 			hasClosing := lang != skelPy && sym.EndLine > hdrEnd
-			var memberChunks []string
+			var orderedMembers []pyMemberChunk
 			mPrev := hdrEnd
 			for _, c := range sym.Children {
 				cDoc := extractPrecedingDoc(lines, max(0, c.StartLine-1), mPrev, lang)
@@ -539,10 +649,25 @@ func buildSkeletonBlocks(lines []string, syms []Symbol, lang skeletonLang) []ske
 				} else {
 					cBody, _ = collapseBraceCallable(lines, c.StartLine, c.EndLine, false)
 				}
-				memberChunks = append(memberChunks, strings.Join(append(cDoc, cBody...), "\n"))
+				orderedMembers = append(orderedMembers, pyMemberChunk{
+					line: c.StartLine,
+					text: strings.Join(append(cDoc, cBody...), "\n"),
+				})
 				if c.EndLine > mPrev {
 					mPrev = c.EndLine
 				}
+			}
+			if lang == skelPy {
+				if fields := extractDataclassFields(lines, sym, hdrEnd); len(fields) > 0 {
+					orderedMembers = append(orderedMembers, fields...)
+					sort.SliceStable(orderedMembers, func(i, j int) bool {
+						return orderedMembers[i].line < orderedMembers[j].line
+					})
+				}
+			}
+			memberChunks := make([]string, len(orderedMembers))
+			for idx, m := range orderedMembers {
+				memberChunks[idx] = m.text
 			}
 			var chunkLines []string
 			chunkLines = append(chunkLines, docLines...)

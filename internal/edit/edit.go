@@ -344,7 +344,7 @@ func applyHunksInMemory(norm string, hunks []Hunk, displayPath string) (string, 
 				}
 				rangeNote = fmt.Sprintf(" within lines %d-%d", s, e)
 			}
-			hint := buildTargetNotFoundDiagnostic(norm, normTarget, lineStarts, h.StartLine, h.EndLine)
+			hint := buildTargetNotFoundDiagnostic(norm, normTarget, lineStarts, h.StartLine, h.EndLine, h.ReplaceAll)
 			errs = append(errs, FileError{
 				Path:    displayPath,
 				Message: fmt.Sprintf("hunk #%d: target text not found%s.%s", idx+1, rangeNote, hint),

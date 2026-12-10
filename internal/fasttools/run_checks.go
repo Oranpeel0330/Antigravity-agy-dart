@@ -262,7 +262,11 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 
 		combined := combineVerifyOutput(o.output.Stdout, o.output.Stderr)
+		cleanCombined := filters.StripANSIAndProgress(combined)
+		redactedCombined, _ := security.Redact(cleanCombined)
 		archiveCombined := combineCheckFullOutput(o.output)
+		cleanArchive := filters.StripANSIAndProgress(archiveCombined)
+		redactedArchive, _ := security.Redact(cleanArchive)
 		totalRawBytes += int64(len(combined))
 		if o.output.Truncated {
 			anyOutputTruncated = true
@@ -287,31 +291,44 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		if outputMode == "full" {
 			if isSpawnErr {
 				body = fmt.Sprintf("spawn error: %v", o.err)
-			} else if strings.TrimSpace(combined) == "" {
+			} else if strings.TrimSpace(redactedCombined) == "" {
 				body = "(no output)"
 			} else {
-				body = combined
+				body = redactedCombined
 			}
 		} else {
 			if isSpawnErr {
 				body = fmt.Sprintf("spawn error: %v", o.err)
 			} else if o.passed {
 				if rule, ok := filters.Match(filters.Builtin(), o.spec.command, security.ShellAuto); ok {
-					body = filters.Apply(rule, []byte(combined), o.output.ExitCode, utf8cap.Budget(maxChars))
+					body = filters.Apply(rule, []byte(redactedCombined), o.output.ExitCode, utf8cap.Budget(maxChars))
+					if len(redactedCombined) > maxChars && len(body) < len(redactedCombined) {
+						anyOutputTruncated = true
+					}
 				} else {
-					body = filters.TruncateHeadTailUTF8(filters.StripANSIAndProgress(combined), maxChars, "\n... [output truncated] ...\n")
+					body = filters.TruncateHeadTailUTF8(redactedCombined, maxChars, "\n... [output truncated] ...\n")
+					if len(redactedCombined) > maxChars {
+						anyOutputTruncated = true
+					}
 				}
 			} else {
-				compacted, compTrunc := filters.CompactFailureWithErrorAnchors(filters.StripANSIAndProgress(combined), maxChars)
-				body = compacted
-				if compTrunc {
-					anyOutputTruncated = true
+				if compacted, compTrunc := filters.CompactFailureWithErrorAnchors(redactedCombined, maxChars); compacted != "" {
+					body = compacted
+					if compTrunc {
+						anyOutputTruncated = true
+					}
+				} else if redactedCombined != "" {
+					body = filters.TruncateHeadTailUTF8(redactedCombined, maxChars, "\n... [output truncated] ...\n")
+					if len(redactedCombined) > maxChars {
+						anyOutputTruncated = true
+					}
 				}
 			}
 			if strings.TrimSpace(body) == "" {
 				body = "(no output)"
 			}
 		}
+		body, _ = security.Redact(body)
 
 		if o.output.TimedOut {
 			if watchHint := filters.DetectWatchModeHint(o.spec.command); watchHint != "" {
@@ -331,7 +348,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			blocks[i] = fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s%s", badge, o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice, body)
 		}
 
-		archBody := archiveCombined
+		archBody := redactedArchive
 		if isSpawnErr {
 			archBody = fmt.Sprintf("spawn error: %v", o.err)
 		} else if strings.TrimSpace(archBody) == "" {
@@ -345,7 +362,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			firstFailExit = o.output.ExitCode
 			firstFailTimedOut = o.output.TimedOut
 			if !isSpawnErr && !o.output.TimedOut {
-				firstFailRaw = archiveCombined
+				firstFailRaw = redactedArchive
 				if sp, spErr := root.ResolveSafe(string(o.spec.dir)); spErr == nil {
 					firstFailCwdRel = sp.Rel()
 				}

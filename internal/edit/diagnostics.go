@@ -154,7 +154,7 @@ func classifyWhitespaceDiff(fileLines, targetLines []string) string {
 	}
 }
 
-func buildTargetNotFoundDiagnostic(norm, normTarget string, lineStarts []int, startLine, endLine int) string {
+func buildTargetNotFoundDiagnostic(norm, normTarget string, lineStarts []int, startLine, endLine int, replaceAll bool) string {
 	var notes []string
 
 	if strings.ContainsRune(normTarget, '→') {
@@ -162,16 +162,45 @@ func buildTargetNotFoundDiagnostic(norm, normTarget string, lineStarts []int, st
 	}
 
 	if startLine > 0 || endLine > 0 {
-		if gIdx := strings.Index(norm, normTarget); gIdx >= 0 {
-			mLine := offsetToLine(lineStarts, gIdx)
-			reqStart := max(1, startLine)
-			reqEnd := endLine
-			if reqEnd == 0 {
-				reqEnd = len(lineStarts)
+		var matches []int
+		pos := 0
+		for pos <= len(norm)-len(normTarget) {
+			relIdx := strings.Index(norm[pos:], normTarget)
+			if relIdx < 0 {
+				break
 			}
-			mEnd := offsetToLine(lineStarts, max(gIdx, gIdx+len(normTarget)-1))
-			drift := computeDriftDistance(reqStart, reqEnd, mLine, mEnd)
-			notes = append(notes, fmt.Sprintf("Exact match found outside range at L%d (drift %d lines > %d auto-shift limit) — adjust startLine/endLine or omit them.", mLine, drift, maxAutoShiftLines))
+			absIdx := pos + relIdx
+			matches = append(matches, absIdx)
+			pos = absIdx + max(1, len(normTarget))
+		}
+		if len(matches) > 1 {
+			var hitLines []string
+			for i, off := range matches {
+				if i >= 5 {
+					break
+				}
+				hitLines = append(hitLines, strconv.Itoa(offsetToLine(lineStarts, off)))
+			}
+			notes = append(notes, fmt.Sprintf("Target matched %d times outside range (lines: %s); auto-shift skipped because match is not unique — adjust startLine/endLine or omit them.", len(matches), strings.Join(hitLines, ", ")))
+		} else if len(matches) == 1 {
+			gIdx := matches[0]
+			mLine := offsetToLine(lineStarts, gIdx)
+			if replaceAll {
+				notes = append(notes, fmt.Sprintf("Exact match found outside range at L%d (auto-shift disabled for replaceAll: true) — adjust startLine/endLine or omit them.", mLine))
+			} else if len(normTarget) > 1 && gIdx+1 <= len(norm)-len(normTarget) && strings.Index(norm[gIdx+1:], normTarget) >= 0 {
+				notes = append(notes, fmt.Sprintf("Match found outside range at L%d, but auto-shift skipped due to overlapping match — adjust startLine/endLine or provide more context.", mLine))
+			} else {
+				reqStart := max(1, startLine)
+				reqEnd := endLine
+				if reqEnd == 0 {
+					reqEnd = len(lineStarts)
+				}
+				mEnd := offsetToLine(lineStarts, max(gIdx, gIdx+len(normTarget)-1))
+				drift := computeDriftDistance(reqStart, reqEnd, mLine, mEnd)
+				if drift > maxAutoShiftLines {
+					notes = append(notes, fmt.Sprintf("Exact match found outside range at L%d (drift %d lines > %d auto-shift limit) — adjust startLine/endLine or omit them.", mLine, drift, maxAutoShiftLines))
+				}
+			}
 		}
 	}
 

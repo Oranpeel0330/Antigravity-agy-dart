@@ -63,6 +63,9 @@ func stripGenericSuffix(name string) string {
 	if idx := strings.IndexByte(s, '<'); idx > 0 {
 		s = strings.TrimSpace(s[:idx])
 	}
+	if idx := strings.IndexByte(s, '['); idx > 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
 	return s
 }
 
@@ -92,13 +95,16 @@ func flattenIndexedSymbols(syms []outline.Symbol, parentQual string, out *[]inde
 			bare = sym.Name
 		}
 		qual := bare
+		bareName := bare
 		if parentQual != "" {
 			qual = parentQual + "." + bare
+		} else if dot := strings.LastIndexByte(bare, '.'); dot > 0 && dot+1 < len(bare) {
+			bareName = bare[dot+1:]
 		}
 		*out = append(*out, indexedSymbol{
 			sym:      sym,
 			qualName: qual,
-			bareName: bare,
+			bareName: bareName,
 		})
 		if len(sym.Children) > 0 {
 			childParent := normalizeContainerName(qual)

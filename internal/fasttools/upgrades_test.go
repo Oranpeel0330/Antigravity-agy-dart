@@ -1,6 +1,7 @@
 package fasttools_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,7 +12,10 @@ import (
 	"time"
 
 	"agy-dart/internal/fasttools"
+	"agy-dart/internal/identity"
 	"agy-dart/internal/mcp"
+	"agy-dart/internal/pathutil"
+	"agy-dart/internal/sqlite"
 	"agy-dart/internal/store"
 )
 
@@ -468,5 +472,317 @@ func TestToolSchemasExposeNewUpgradeFields(t *testing.T) {
 				t.Fatalf("profile %v missing schema field %s", profile, field)
 			}
 		}
+	}
+}
+
+func TestReadSlicesGoRustTSQualifiedMethods(t *testing.T) {
+	wsDir := t.TempDir()
+	goSrc := `package demo
+
+type A struct{}
+type B struct{}
+type Box[T any] struct{ V T }
+
+func (a *A) Run() string {
+	return "go-A"
+}
+
+func (b B) Run() string {
+	return "go-B"
+}
+
+func (g *Box[T]) Run() string {
+	return "go-Box"
+}
+`
+	rsSrc := `pub struct A;
+
+impl A {
+    pub fn run(&self) -> &'static str {
+        "rust-A"
+    }
+}
+
+pub struct Boxed<T>(T);
+
+impl<T: Clone> Display for Boxed<T> {
+    fn run(&self) -> &'static str {
+        "rust-Boxed"
+    }
+}
+`
+	tsSrc := `export class A {
+  run(): string {
+    return "ts-A";
+  }
+}
+`
+	if err := os.WriteFile(filepath.Join(wsDir, "two.go"), []byte(goSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "r.rs"), []byte(rsSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "t.ts"), []byte(tsSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{Budget: 30 * time.Second})
+
+	symTxt, isErr, wire := pc.callTool("read_slices", map[string]any{
+		"cwd":     wsDir,
+		"symbols": []string{"two.go::A.Run,B.Run", "r.rs::A.run", "t.ts::A.run"},
+	})
+	if isErr || wire > 8800 {
+		t.Fatalf("read_slices symbols error=%v wire=%d:\n%s", isErr, wire, symTxt)
+	}
+	if strings.Contains(symTxt, "[not found]") {
+		t.Fatalf("expected all qualified symbols found, got:\n%s", symTxt)
+	}
+	for _, want := range []string{`return "go-A"`, `return "go-B"`, `"rust-A"`, `return "ts-A";`} {
+		if !strings.Contains(symTxt, want) {
+			t.Fatalf("expected %q in symbol slice output:\n%s", want, symTxt)
+		}
+	}
+
+	// Bare method name Run still works cleanly in Go.
+	bareTxt, isErr, _ := pc.callTool("read_slices", map[string]any{
+		"cwd":     wsDir,
+		"symbols": []string{"two.go::Run"},
+	})
+	if isErr || !strings.Contains(bareTxt, `return "go-A"`) || !strings.Contains(bareTxt, `return "go-B"`) {
+		t.Fatalf("expected bare Go Run query to match receiver methods:\n%s", bareTxt)
+	}
+}
+
+func TestANSISecretRedactionAndNoSensitiveHydrationUnderDefaultConfig(t *testing.T) {
+	wsDir := t.TempDir()
+	dbDir := t.TempDir()
+	storeFn := openTestStore(t, dbDir)
+
+	// Sensitive files for hydration boundary check under default config (sensitiveFileGuard: "off").
+	if err := os.MkdirAll(filepath.Join(wsDir, "conf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".env"), []byte("DOTENV_SECRET=root_env_secret_123\nSECOND_SECRET=line2_secret_456\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "conf", ".env"), []byte("CONF_SECRET=conf_env_secret_789\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, ".env.local"), []byte("LOCAL_SECRET=local_env_secret_abc\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "id.pem"), []byte("-----BEGIN PRIVATE KEY-----\nPEM_SECRET_BODY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "ok.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Budget: 30 * time.Second,
+		Store:  storeFn,
+	})
+
+	// 1. ANSI-wrapped secrets in run_checks (compact + full) and SQLite chunks/chunks_tri.
+	ghToken := "ghp_1234567890abcdef1234567890abcdef1234"
+	awsKey := "AKIAIOSFODNN7EXAMPLE"
+	var bigSecretCmd string
+	if runtime.GOOS == "windows" {
+		scriptPath := filepath.Join(wsDir, "emit_ansi.ps1")
+		scriptBody := fmt.Sprintf("$e = [char]27\n1..160 | ForEach-Object { Write-Output \"$_ ANSI_NEEDLE $e[31m%s$e[0m $e[32m%s$e[0m\" }\n", ghToken, awsKey)
+		if err := os.WriteFile(scriptPath, []byte(scriptBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		bigSecretCmd = `& .\emit_ansi.ps1`
+	} else {
+		scriptPath := filepath.Join(wsDir, "emit_ansi.sh")
+		scriptBody := fmt.Sprintf("i=1; while [ \"$i\" -le 160 ]; do printf '%%d ANSI_NEEDLE \\033[31m%s\\033[0m \\033[32m%s\\033[0m\\n' \"$i\"; i=$((i+1)); done\n", ghToken, awsKey)
+		if err := os.WriteFile(scriptPath, []byte(scriptBody), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		bigSecretCmd = `sh ./emit_ansi.sh`
+	}
+
+	for _, mode := range []string{"compact", "full"} {
+		outTxt, isErr, wire := pc.callTool("run_checks", map[string]any{
+			"cwd":        wsDir,
+			"outputMode": mode,
+			"maxChars":   1500,
+			"commands": []any{
+				map[string]any{"name": "ansi-sec-" + mode, "command": bigSecretCmd},
+			},
+		})
+		if isErr || wire > 8800 {
+			t.Fatalf("run_checks (%s) failed err=%v wire=%d:\n%s", mode, isErr, wire, outTxt)
+		}
+		if strings.Contains(outTxt, "ghp_") || strings.Contains(outTxt, "AKIA") {
+			t.Fatalf("raw secret leaked in run_checks %s output:\n%s", mode, outTxt)
+		}
+		m := sourceIDBadgeRE.FindStringSubmatch(outTxt)
+		if m == nil {
+			t.Fatalf("expected archive footer in %s output:\n%s", mode, outTxt)
+		}
+		db, _ := storeFn()
+		sr, sErr := db.Search(store.SearchQuery{
+			Queries:  []string{"ANSI_NEEDLE"},
+			SourceID: m[1],
+			Worktree: wsDir,
+			Scope:    "all",
+		})
+		if sErr != nil || len(sr.Hits) == 0 {
+			t.Fatalf("expected archived ANSI_NEEDLE in %s mode (err=%v, hits=%d)", mode, sErr, len(sr.Hits))
+		}
+		rawDB, oErr := sqlite.Open(db.DBPath(), sqlite.Options{ReadOnly: true})
+		if oErr != nil {
+			t.Fatalf("open readonly sqlite: %v", oErr)
+		}
+		var cnt int
+		if err := rawDB.QueryRow(
+			"SELECT COUNT(*) FROM chunks WHERE source_id = ? AND (body LIKE '%ghp_%' OR body LIKE '%AKIA%')",
+			m[1],
+		).Scan(&cnt); err != nil || cnt != 0 {
+			_ = rawDB.Close()
+			t.Fatalf("raw secret found in SQLite chunks for sourceId %s (cnt=%d, err=%v)", m[1], cnt, err)
+		}
+		if err := rawDB.QueryRow(
+			"SELECT COUNT(*) FROM chunks_tri WHERE source_id = ? AND (body LIKE '%ghp_%' OR body LIKE '%AKIA%')",
+			m[1],
+		).Scan(&cnt); err != nil || cnt != 0 {
+			_ = rawDB.Close()
+			t.Fatalf("raw secret found in SQLite chunks_tri for sourceId %s (cnt=%d, err=%v)", m[1], cnt, err)
+		}
+		_ = rawDB.Close()
+	}
+
+	// Also verify apply_edits(verify) strips ANSI before redaction.
+	editTxt, isErr, wire := pc.callTool("apply_edits", map[string]any{
+		"cwd":            wsDir,
+		"maxVerifyChars": 1000,
+		"verify":         map[string]any{"command": bigSecretCmd},
+		"edits": []any{
+			map[string]any{
+				"path":  "ok.txt",
+				"hunks": []any{map[string]any{"target": "hello", "replacement": "hello!"}},
+			},
+		},
+	})
+	if isErr || wire > 8800 {
+		t.Fatalf("apply_edits ansi verify failed err=%v wire=%d:\n%s", isErr, wire, editTxt)
+	}
+	if strings.Contains(editTxt, "ghp_") || strings.Contains(editTxt, "AKIA") {
+		t.Fatalf("raw secret leaked in apply_edits(verify) output:\n%s", editTxt)
+	}
+
+	// 2. Error hydration under default config MUST NOT hydrate sensitive files.
+	absEnv := filepath.Join(wsDir, ".env")
+	var sensErrCmd string
+	if runtime.GOOS == "windows" {
+		sensErrCmd = fmt.Sprintf(`Write-Output './.env:1: err1'; Write-Output 'conf/.env:1: err2'; Write-Output %q; Write-Output '.env.local:1: err4'; Write-Output 'id.pem:1: err5'; exit 1`, absEnv+":2: err3")
+	} else {
+		sensErrCmd = fmt.Sprintf(`printf './.env:1: err1\nconf/.env:1: err2\n%s:2: err3\n.env.local:1: err4\nid.pem:1: err5\n' && exit 1`, absEnv)
+	}
+	hydTxt, isErr, _ := pc.callTool("run_checks", map[string]any{
+		"cwd": wsDir,
+		"commands": []any{
+			map[string]any{"name": "sens-hyd", "command": sensErrCmd},
+		},
+	})
+	if isErr {
+		t.Fatalf("run_checks protocol error: %s", hydTxt)
+	}
+	for _, leak := range []string{"DOTENV_SECRET", "SECOND_SECRET", "CONF_SECRET", "LOCAL_SECRET", "PEM_SECRET_BODY", "Error context:"} {
+		if strings.Contains(hydTxt, leak) {
+			t.Fatalf("sensitive file hydrated under default config (%q):\n%s", leak, hydTxt)
+		}
+	}
+	// Small failure must NOT be archived unnecessarily.
+	if strings.Contains(hydTxt, "ctx_search(sourceId:") {
+		t.Fatalf("small failure must not be archived to SQLite:\n%s", hydTxt)
+	}
+}
+
+func TestBatchSearchCachedArchiveFooterAndAnonymousSession(t *testing.T) {
+	for _, k := range []string{"ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_PARENT_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CONVERSATION_ID"} {
+		t.Setenv(k, "")
+	}
+	wsDir := t.TempDir()
+	dbDir := t.TempDir()
+	storeFn := openTestStore(t, dbDir)
+
+	var sb strings.Builder
+	for i := 0; i < 160; i++ {
+		fmt.Fprintf(&sb, "row %03d CACHE_FOOTER_NEEDLE padding_text_value\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "big.txt"), []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Budget: 30 * time.Second,
+		Cache:  fasttools.NewSearchCache(),
+		Store:  storeFn,
+	})
+
+	// Send call with NO _meta (no conversationId/sessionId) to exercise AnonymousSession alignment.
+	callNoMeta := func(name string, args any) string {
+		t.Helper()
+		raw, n := pc.call("tools/call", map[string]any{
+			"name":      name,
+			"arguments": args,
+		})
+		if n > 8800 {
+			t.Fatalf("wire exceeded 8800: %d", n)
+		}
+		var resp struct {
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil || len(resp.Result.Content) == 0 {
+			t.Fatalf("bad response: %s (%v)", string(raw), err)
+		}
+		return resp.Result.Content[0].Text
+	}
+
+	reqArgs := map[string]any{
+		"cwd":      wsDir,
+		"maxChars": 1200,
+		"queries": []any{
+			map[string]any{"type": "text", "pattern": "CACHE_FOOTER_NEEDLE", "maxResults": 100},
+		},
+	}
+	txt1 := callNoMeta("batch_search", reqArgs)
+	m1 := sourceIDBadgeRE.FindStringSubmatch(txt1)
+	if m1 == nil {
+		t.Fatalf("first batch_search overflow missing archive footer:\n%s", txt1)
+	}
+
+	// Second identical call hits SearchCache and MUST retain the archive footer.
+	txt2 := callNoMeta("batch_search", reqArgs)
+	m2 := sourceIDBadgeRE.FindStringSubmatch(txt2)
+	if m2 == nil || m2[1] != m1[1] {
+		t.Fatalf("cached batch_search lost archive footer:\nfirst:\n%s\nsecond:\n%s", txt1, txt2)
+	}
+
+	// Confirm indexed under AnonymousSession(realRoot), NOT "default".
+	cr, err := pathutil.ConfirmRoot(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedSess := identity.AnonymousSession(string(cr.Real()))
+	db, _ := storeFn()
+	sr, err := db.Search(store.SearchQuery{
+		Queries:   []string{"CACHE_FOOTER_NEEDLE"},
+		SourceID:  m1[1],
+		SessionID: expectedSess,
+		Worktree:  string(cr.Real()),
+		Scope:     "session",
+	})
+	if err != nil || len(sr.Hits) == 0 {
+		t.Fatalf("archived overflow not searchable under AnonymousSession %q (err=%v, hits=%d)", expectedSess, err, len(sr.Hits))
 	}
 }

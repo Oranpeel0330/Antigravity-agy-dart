@@ -1955,7 +1955,7 @@ func extractShell(lines []string) []Symbol {
 // --- CSS / SCSS / Less / PostCSS ---
 
 var (
-	cssAtRuleRE      = regexp.MustCompile(`(?i)^@(layer|media|keyframes|supports|container|font-face|theme)\b([^{;]*)`)
+	cssAtRuleRE      = regexp.MustCompile(`(?i)^@(layer|media|keyframes|supports|container|font-face|theme|mixin)\b([^{;]*)`)
 	cssTokenBlockRE  = regexp.MustCompile(`^(:root\b|html(?:\[[^\]]+\]|\.[A-Za-z_-][\w-]*)?(?:\s|[,{])|\[data-theme[^\]]*\]|body\b)[^{;]*\{`)
 	cssSectionCmtRE  = regexp.MustCompile(`^/\*\s*[=\-*#]*\s*([^*/=][^*/]{1,70}?)\s*[=\-*#]*\s*\*/$`)
 	cssSectionTextRE = regexp.MustCompile(`[A-Za-z0-9\x{4e00}-\x{9fff}]`)

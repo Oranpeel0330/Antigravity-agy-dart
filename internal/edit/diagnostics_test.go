@@ -80,7 +80,7 @@ func TestAutoShiftRecoveryAndRejections(t *testing.T) {
 		t.Fatalf("expected >50-line drift to be rejected with drift note, got %v", errs)
 	}
 
-	// 3. Ambiguous global duplicate within 50 lines (L80-85 -> L105 & L110) -> rejected!
+	// 3. Ambiguous global duplicate within 50 lines (L80-85 -> L105 & L110) -> rejected with non-unique reason, NOT drift > 50!
 	if _, errs := Prepare(root, []Edit{{
 		Path: "code.go",
 		Hunks: []Hunk{{
@@ -91,9 +91,11 @@ func TestAutoShiftRecoveryAndRejections(t *testing.T) {
 		}},
 	}}); len(errs) == 0 {
 		t.Fatal("expected ambiguous global match to be rejected")
+	} else if strings.Contains(errs[0].Message, "auto-shift limit") || !strings.Contains(errs[0].Message, "not unique") {
+		t.Fatalf("expected non-unique rejection reason without auto-shift limit noise, got: %s", errs[0].Message)
 	}
 
-	// 4. replaceAll: true missing its range -> strictly rejected!
+	// 4. replaceAll: true missing its range -> strictly rejected with replaceAll reason, NOT drift > 50!
 	if _, errs := Prepare(root, []Edit{{
 		Path: "code.go",
 		Hunks: []Hunk{{
@@ -105,6 +107,8 @@ func TestAutoShiftRecoveryAndRejections(t *testing.T) {
 		}},
 	}}); len(errs) == 0 {
 		t.Fatal("expected replaceAll outside range to stay rejected")
+	} else if strings.Contains(errs[0].Message, "auto-shift limit") || !strings.Contains(errs[0].Message, "replaceAll") {
+		t.Fatalf("expected replaceAll rejection reason without auto-shift limit noise, got: %s", errs[0].Message)
 	}
 }
 

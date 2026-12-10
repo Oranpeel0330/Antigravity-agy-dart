@@ -390,10 +390,33 @@ func collapseSpaces(s string) string {
 }
 
 var (
-	goFuncRE   = regexp.MustCompile(`^func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(`)
+	goFuncRE   = regexp.MustCompile(`^func\s+(?:\(([^)]+)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(`)
 	goTypeRE   = regexp.MustCompile(`^type\s+([A-Za-z_]\w*)\s+(struct|interface)\b`)
 	goTypeAlRE = regexp.MustCompile(`^type\s+([A-Za-z_]\w*)\b`)
+	goIdentRE  = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 )
+
+func extractGoReceiverType(recv string) string {
+	s := strings.TrimSpace(recv)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(s, '['); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return ""
+	}
+	last := strings.TrimLeft(fields[len(fields)-1], "*")
+	if dot := strings.LastIndexByte(last, '.'); dot >= 0 {
+		last = last[dot+1:]
+	}
+	if goIdentRE.MatchString(last) {
+		return last
+	}
+	return ""
+}
 
 func extractGo(lines []string) []Symbol {
 	var syms []Symbol
@@ -405,13 +428,19 @@ func extractGo(lines []string) []Symbol {
 		if m := goFuncRE.FindStringSubmatch(lines[i]); m != nil {
 			end := findBraceEnd(lines, i)
 			kind := "function"
-			if strings.HasPrefix(lines[i], "func (") {
+			symName := m[2]
+			sig := compactSig(m[2], lines, i+1, end)
+			if recvType := extractGoReceiverType(m[1]); recvType != "" {
 				kind = "method"
+				symName = recvType + "." + m[2]
+				if sig != "" {
+					sig = recvType + "." + sig
+				}
 			}
 			syms = append(syms, Symbol{
-				Name:      m[1],
+				Name:      symName,
 				Kind:      kind,
-				Signature: compactSig(m[1], lines, i+1, end),
+				Signature: sig,
 				StartLine: i + 1,
 				EndLine:   end,
 			})
@@ -740,13 +769,167 @@ func extractPython(lines []string) []Symbol {
 }
 
 var (
-	rsStructRE = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)`)
-	rsEnumRE   = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_]\w*)`)
-	rsTraitRE  = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_]\w*)`)
-	rsImplRE   = regexp.MustCompile(`^(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(?:[A-Za-z_]\w*(?:::\w+)*(?:<[^>]*>)?\s+for\s+)?([A-Za-z_]\w*)`)
-	rsFnRE     = regexp.MustCompile(`^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\(`)
-	rsModRE    = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{`)
+	rsStructRE    = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)`)
+	rsEnumRE      = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_]\w*)`)
+	rsTraitRE     = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_]\w*)`)
+	rsImplStartRE = regexp.MustCompile(`^(?:unsafe\s+)?impl(?:\s|<|$)`)
+	rsFnRE        = regexp.MustCompile(`^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:extern(?:\s+"[^"]*")?\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<|\()`)
+	rsModRE       = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{`)
 )
+
+func rustHasBodyBrace(lines []string, startIdx int) (bool, int) {
+	inBlockCmt := false
+	maxScan := min(len(lines), startIdx+15)
+	for i := startIdx; i < maxScan; i++ {
+		line := lines[i]
+		var q byte
+		for j := 0; j < len(line); j++ {
+			ch := line[j]
+			var nxt byte
+			if j+1 < len(line) {
+				nxt = line[j+1]
+			}
+			if inBlockCmt {
+				if ch == '*' && nxt == '/' {
+					inBlockCmt = false
+					j++
+				}
+				continue
+			}
+			if q != 0 {
+				if ch == '\\' {
+					j++
+					continue
+				}
+				if ch == q {
+					q = 0
+				}
+				continue
+			}
+			if ch == '/' && nxt == '/' {
+				break
+			}
+			if ch == '/' && nxt == '*' {
+				inBlockCmt = true
+				j++
+				continue
+			}
+			if ch == '"' {
+				q = ch
+				continue
+			}
+			if ch == '{' {
+				return true, 0
+			}
+			if ch == ';' {
+				return false, i + 1
+			}
+		}
+	}
+	return false, startIdx + 1
+}
+
+func skipBalancedAngles(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "<") {
+		return s
+	}
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<':
+			depth++
+		case '>':
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(s[i+1:])
+			}
+		}
+	}
+	return s
+}
+
+func findTopLevelKeyword(s, kw string) int {
+	angles, parens, brackets := 0, 0, 0
+	for i := 0; i <= len(s)-len(kw); i++ {
+		switch s[i] {
+		case '<':
+			angles++
+		case '>':
+			if angles > 0 {
+				angles--
+			}
+		case '(':
+			parens++
+		case ')':
+			if parens > 0 {
+				parens--
+			}
+		case '[':
+			brackets++
+		case ']':
+			if brackets > 0 {
+				brackets--
+			}
+		}
+		if angles == 0 && parens == 0 && brackets == 0 && strings.HasPrefix(s[i:], kw) {
+			return i
+		}
+	}
+	return -1
+}
+
+func parseRustImplTarget(lines []string, startIdx int) (string, bool) {
+	if startIdx < 0 || startIdx >= len(lines) || !rsImplStartRE.MatchString(lines[startIdx]) {
+		return "", false
+	}
+	var hdr strings.Builder
+	maxScan := min(len(lines), startIdx+10)
+	for i := startIdx; i < maxScan; i++ {
+		if i > startIdx {
+			hdr.WriteByte(' ')
+		}
+		line := lines[i]
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = line[:idx]
+		}
+		if bIdx := strings.IndexByte(line, '{'); bIdx >= 0 {
+			hdr.WriteString(strings.TrimSpace(line[:bIdx]))
+			break
+		}
+		hdr.WriteString(strings.TrimSpace(line))
+	}
+	s := strings.TrimSpace(hdr.String())
+	if strings.HasPrefix(s, "unsafe") {
+		s = strings.TrimSpace(strings.TrimPrefix(s, "unsafe"))
+	}
+	if !strings.HasPrefix(s, "impl") {
+		return "", false
+	}
+	s = strings.TrimSpace(strings.TrimPrefix(s, "impl"))
+	s = skipBalancedAngles(s)
+	if wIdx := findTopLevelKeyword(s, " where "); wIdx >= 0 {
+		s = strings.TrimSpace(s[:wIdx])
+	}
+	if fIdx := findTopLevelKeyword(s, " for "); fIdx >= 0 {
+		s = strings.TrimSpace(s[fIdx+len(" for "):])
+	}
+	if aIdx := strings.IndexByte(s, '<'); aIdx >= 0 {
+		s = strings.TrimSpace(s[:aIdx])
+	}
+	s = strings.TrimLeft(s, "&* \t")
+	if strings.HasPrefix(s, "mut ") {
+		s = strings.TrimSpace(strings.TrimPrefix(s, "mut "))
+	}
+	if col := strings.LastIndex(s, "::"); col >= 0 {
+		s = s[col+2:]
+	}
+	s = strings.TrimSpace(s)
+	if !goIdentRE.MatchString(s) {
+		return "", false
+	}
+	return s, true
+}
 
 func extractRust(lines []string) []Symbol {
 	var syms []Symbol
@@ -762,18 +945,22 @@ func extractRust(lines []string) []Symbol {
 			{rsModRE, "module"},
 		} {
 			if m := spec.re.FindStringSubmatch(line); m != nil {
-				end := findBraceEnd(lines, i)
+				hasBrace, stmtEnd := rustHasBodyBrace(lines, i)
+				end := stmtEnd
+				if hasBrace {
+					end = findBraceEnd(lines, i)
+				}
 				syms = append(syms, Symbol{Name: m[1], Kind: spec.kind, StartLine: i + 1, EndLine: end})
 				i = end - 1
 				goto nextLine
 			}
 		}
-		if m := rsImplRE.FindStringSubmatch(line); m != nil {
+		if implTarget, ok := parseRustImplTarget(lines, i); ok {
 			end := findBraceEnd(lines, i)
 			var children []Symbol
-			for j := i + 1; j < end-1; j++ {
+			for j := i + 1; j < end; j++ {
 				if fm := rsFnRE.FindStringSubmatch(lines[j]); fm != nil {
-					fEnd := findBraceEnd(lines, j)
+					fEnd := min(findBraceEnd(lines, j), end)
 					children = append(children, Symbol{
 						Name:      fm[1],
 						Kind:      "method",
@@ -784,7 +971,7 @@ func extractRust(lines []string) []Symbol {
 					j = fEnd - 1
 				}
 			}
-			syms = append(syms, Symbol{Name: m[1], Kind: "impl", StartLine: i + 1, EndLine: end, Children: children})
+			syms = append(syms, Symbol{Name: implTarget, Kind: "impl", StartLine: i + 1, EndLine: end, Children: children})
 			i = end - 1
 			continue
 		}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"agy-dart/internal/filters"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/sandbox"
@@ -50,7 +51,11 @@ func archiveOverflowToStore(
 	if err != nil || db == nil {
 		return "", false
 	}
-	redacted, _ := security.Redact(rawContent)
+	cleaned := filters.StripANSIAndProgress(rawContent)
+	if strings.TrimSpace(cleaned) == "" {
+		return "", false
+	}
+	redacted, _ := security.Redact(cleaned)
 	if strings.TrimSpace(redacted) == "" {
 		return "", false
 	}

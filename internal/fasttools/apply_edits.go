@@ -572,27 +572,37 @@ func runApplyEditsVerify(
 	combined := combineVerifyOutput(out.Stdout, out.Stderr)
 	archiveCombined := combineCheckFullOutput(out)
 	cleanCombined := filters.StripANSIAndProgress(combined)
+	redactedCombined, _ := security.Redact(cleanCombined)
+	cleanArchive := filters.StripANSIAndProgress(archiveCombined)
+	redactedArchive, _ := security.Redact(cleanArchive)
 	var body string
 	truncated := out.Truncated
 	if out.ExitCode == 0 && !out.TimedOut {
 		if rule, ok := filters.Match(filters.Builtin(), spec.Command, security.ShellAuto); ok {
-			body = filters.Apply(rule, []byte(combined), out.ExitCode, utf8cap.Budget(maxVerifyChars))
+			body = filters.Apply(rule, []byte(redactedCombined), out.ExitCode, utf8cap.Budget(maxVerifyChars))
 		} else {
-			body = filters.TruncateHeadTailUTF8(cleanCombined, maxVerifyChars, "\n... [output truncated] ...\n")
+			body = filters.TruncateHeadTailUTF8(redactedCombined, maxVerifyChars, "\n... [output truncated] ...\n")
 		}
 	} else {
-		compacted, compTrunc := filters.CompactFailureWithErrorAnchors(cleanCombined, maxVerifyChars)
-		body = compacted
-		if compTrunc {
-			truncated = true
+		if compacted, compTrunc := filters.CompactFailureWithErrorAnchors(redactedCombined, maxVerifyChars); compacted != "" {
+			body = compacted
+			if compTrunc {
+				truncated = true
+			}
+		} else if redactedCombined != "" {
+			body = filters.TruncateHeadTailUTF8(redactedCombined, maxVerifyChars, "\n... [output truncated] ...\n")
+			if len(redactedCombined) > maxVerifyChars {
+				truncated = true
+			}
 		}
 	}
-	if utf8cap.EscapedLen(filters.StripANSIAndProgress(archiveCombined)) > utf8cap.EscapedLen(body) && utf8cap.EscapedLen(cleanCombined) > maxVerifyChars {
+	if utf8cap.EscapedLen(redactedArchive) > utf8cap.EscapedLen(body) && utf8cap.EscapedLen(redactedCombined) > maxVerifyChars {
 		truncated = true
 	}
 	if strings.TrimSpace(body) == "" {
 		body = "(no output)"
 	}
+	body, _ = security.Redact(body)
 
 	if out.TimedOut {
 		if watchHint := filters.DetectWatchModeHint(spec.Command); watchHint != "" {
@@ -624,11 +634,11 @@ func runApplyEditsVerify(
 		truncNotice = "[middle process output omitted]\n"
 	}
 	section := fmt.Sprintf("Verify [%s in %dms] `%s`:\n%s%s", status, out.Elapsed.Milliseconds(), cmdEcho, truncNotice, body)
-	fullArchive := fmt.Sprintf("Verify [%s in %dms] `%s`:\n%s", status, out.Elapsed.Milliseconds(), cmdEcho, archiveCombined)
+	fullArchive := fmt.Sprintf("Verify [%s in %dms] `%s`:\n%s", status, out.Elapsed.Milliseconds(), cmdEcho, redactedArchive)
 	return &applyEditsVerifyOutput{
 		section:     section,
 		fullArchive: fullArchive,
-		rawCombined: archiveCombined,
+		rawCombined: redactedArchive,
 		verifyRel:   verifyRel,
 		truncated:   truncated,
 		failed:      failed,

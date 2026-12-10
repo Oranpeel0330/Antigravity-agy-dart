@@ -139,6 +139,11 @@ verify_health() {
   --accent: #09f;
 }
 
+@mixin flex-center($dir: row) {
+  display: flex;
+  flex-direction: $dir;
+}
+
 @media (min-width: 768px) {
   .container {
     width: 720px;
@@ -149,7 +154,7 @@ verify_health() {
   display: grid;
 }
 `,
-			contains: []string{"Layout Tokens", ":root", "(min-width: 768px)"},
+			contains: []string{"Layout Tokens", ":root", "@mixin flex-center($dir: row)", "(min-width: 768px)"},
 		},
 		{
 			name:    "html",
@@ -326,11 +331,24 @@ class Service:
 	if !strings.Contains(skel, "Skeleton: pkg/service.py") {
 		t.Fatalf("missing Skeleton header:\n%s", skel)
 	}
-	if !strings.Contains(skel, "@dataclass") || !strings.Contains(skel, "def run(self, count: int) -> bool:") {
-		t.Fatalf("expected signature/decorator preserved in skeleton:\n%s", skel)
+	if !strings.Contains(skel, "@dataclass") || !strings.Contains(skel, "name: str") || !strings.Contains(skel, "def run(self, count: int) -> bool:") {
+		t.Fatalf("expected signature/decorator/dataclass field preserved in skeleton:\n%s", skel)
 	}
 	if strings.Contains(skel, "y = x * 2") {
 		t.Fatalf("expected body collapsed in skeleton mode:\n%s", skel)
+	}
+
+	dcOnlySrc := `from dataclasses import dataclass
+
+@dataclass
+class Config:
+    host: str
+    port: int = 8080
+`
+	dcSyms := Symbols("pkg/config.py", []byte(dcOnlySrc), 2)
+	dcSkel := RenderSkeleton("pkg/config.py", []byte(dcOnlySrc), dcSyms, utf8cap.Budget(8000))
+	if !strings.Contains(dcSkel, "host: str") || !strings.Contains(dcSkel, "port: int = 8080") {
+		t.Fatalf("expected pure-field dataclass fields preserved in skeleton:\n%s", dcSkel)
 	}
 
 	goSrc := `package demo

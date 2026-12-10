@@ -223,14 +223,31 @@ func (d Deps) searchCacheTTL() time.Duration {
 }
 
 func (d Deps) sessionID(c mcp.Call, root pathutil.ConfirmedRoot) identity.SessionID {
+	for _, raw := range []string{
+		c.Meta.RootConversationID,
+		c.Meta.ParentConversationID,
+		c.Meta.ConversationID,
+		c.Meta.SessionID,
+	} {
+		if cid := identity.SanitizeConvID(raw); cid != "" {
+			return identity.SessionID(cid)
+		}
+	}
 	id := identity.Classify(identity.Bag{
 		ConversationID:       c.Meta.ConversationID,
 		RootConversationID:   c.Meta.RootConversationID,
 		ParentConversationID: c.Meta.ParentConversationID,
 		SessionID:            c.Meta.SessionID,
 	})
-	if id.Session != "" {
+	if id.Session != "" && id.Session != "default" {
 		return id.Session
+	}
+	for _, k := range []string{"ANTIGRAVITY_ROOT_CONVERSATION_ID", "ANTIGRAVITY_PARENT_CONVERSATION_ID", "ANTIGRAVITY_CONVERSATION_ID", "CONVERSATION_ID"} {
+		if v, ok := os.LookupEnv(k); ok {
+			if cid := identity.SanitizeConvID(v); cid != "" {
+				return identity.SessionID(cid)
+			}
+		}
 	}
 	return identity.AnonymousSession(string(root.Real()))
 }

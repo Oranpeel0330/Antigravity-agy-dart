@@ -193,6 +193,17 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				ReturnedBytes: len(cachedText),
 			})
 			return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
+				limit := int(b)
+				if maxChars > 0 && (limit <= 0 || maxChars < limit) {
+					limit = maxChars
+				}
+				if limit > 0 && utf8cap.EscapedLen(cachedText) > limit {
+					if idx := strings.LastIndex(cachedText, "\n... [full output archived: ctx_search(sourceId: "); idx >= 0 {
+						body := cachedText[:idx]
+						footer := cachedText[idx:]
+						return mcp.Payload{Text: appendArchiveFooterWithinBudget(body, footer, limit)}
+					}
+				}
 				return mcp.Payload{Text: fitSectionsWaterFill([]string{cachedText}, maxChars, b, "\n\n")}
 			})
 		}
@@ -326,8 +337,8 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			if footer, ok := archiveOverflowToStore(ctx, d, root, sessID, "batch_search", fullJoined); ok && effLimit > utf8cap.EscapedLen(footer)+120 {
 				footerCost := utf8cap.EscapedLen(footer)
 				packed := fitSectionsWaterFillCustom(sections, customFits, effLimit-footerCost, utf8cap.Budget(effLimit-footerCost), "\n\n")
-				cacheText = packed
 				text = appendArchiveFooterWithinBudget(packed, footer, effLimit)
+				cacheText = text
 			}
 		}
 		_ = cacheText

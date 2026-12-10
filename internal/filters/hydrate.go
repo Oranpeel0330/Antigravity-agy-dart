@@ -78,7 +78,7 @@ func resolveSiteInRoot(root pathutil.ConfirmedRoot, cwdRel, rawPath string) (pat
 	if !filepath.IsAbs(clean) && cwdRel != "" && cwdRel != "." {
 		joined := path.Join(filepath.ToSlash(cwdRel), filepath.ToSlash(clean))
 		if sp, err := root.ResolveSafe(joined); err == nil {
-			if st, sErr := os.Stat(string(sp.Real())); sErr == nil && st.Mode().IsRegular() {
+			if st, sErr := os.Stat(string(sp.Real())); sErr == nil && st.Mode().IsRegular() && st.Size() <= maxHydrateFileBytes {
 				return sp, true
 			}
 		}
@@ -97,7 +97,10 @@ func resolveSiteInRoot(root pathutil.ConfirmedRoot, cwdRel, rawPath string) (pat
 // HydrateErrorContext extracts up to 3 +/-2 line source frames for parsed
 // compiler/test error locations inside workspace bounds, skipping if code
 // frames already appear in output, target is sensitive, or maxBytes is too tight.
+// Sensitive paths are always skipped regardless of denySensitive because error
+// hydration reads unrequested file lines automatically.
 func HydrateErrorContext(output string, root pathutil.ConfirmedRoot, cwdRel string, maxBytes int, denySensitive bool) string {
+	_ = denySensitive
 	if maxBytes < 140 || strings.TrimSpace(output) == "" {
 		return ""
 	}
@@ -121,12 +124,15 @@ func HydrateErrorContext(output string, root pathutil.ConfirmedRoot, cwdRel stri
 		if len(snippets) >= maxHydrateSites {
 			break
 		}
+		if security.IsSensitivePath(site.rawPath) {
+			continue
+		}
 		sp, ok := resolveSiteInRoot(root, cwdRel, site.rawPath)
 		if !ok {
 			continue
 		}
 		rel := sp.Rel()
-		if denySensitive && (security.IsSensitivePath(rel) || security.IsSensitivePath(string(sp.Real()))) {
+		if security.IsSensitivePath(rel) || security.IsSensitivePath(string(sp.Real())) {
 			continue
 		}
 		dedupeKey := fmt.Sprintf("%s:%d", rel, site.line)

@@ -85,9 +85,37 @@ func TestHydrateErrorContextBoundariesAndFrames(t *testing.T) {
 		t.Fatalf("expected skip when existing code frames present, got:\n%s", got)
 	}
 
-	// Sensitive file + outside workspace file -> skipped.
-	blocked := ".env:1: API_KEY problem\n" + outsideFile + ":1:1: escape"
-	if got := HydrateErrorContext(blocked, root, "", 2000, true); got != "" {
-		t.Fatalf("expected sensitive and escaping paths skipped, got:\n%s", got)
+	// Sensitive files MUST be skipped even under default config (denySensitive = false).
+	if err := os.MkdirAll(filepath.Join(ws, "conf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, sens := range []string{".env.local", "id.pem", filepath.Join("conf", ".env")} {
+		if err := os.WriteFile(filepath.Join(ws, sens), []byte("SECRET_TOKEN=leaked_value\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	absEnv := filepath.Join(ws, ".env")
+	blocked := strings.Join([]string{
+		".env:1: API_KEY problem",
+		"./.env:1: API_KEY problem",
+		"conf/.env:1: API_KEY problem",
+		absEnv + ":2: LINE2 problem",
+		".env.local:1: SECRET problem",
+		"id.pem:1: KEY problem",
+		outsideFile + ":1:1: escape",
+	}, "\n")
+	if got := HydrateErrorContext(blocked, root, "", 2000, false); got != "" {
+		t.Fatalf("expected sensitive and escaping paths skipped even when denySensitive=false, got:\n%s", got)
+	}
+}
+
+func TestCompactFailureSmallOutputNotMarkedTruncated(t *testing.T) {
+	small := "FAIL: one short error\nexit 1"
+	out, trunc := CompactFailureWithErrorAnchors(small, 2000)
+	if out == "" {
+		t.Fatal("expected small failure output returned")
+	}
+	if trunc {
+		t.Fatalf("small failure output must not be marked truncated (got trunc=true)")
 	}
 }
