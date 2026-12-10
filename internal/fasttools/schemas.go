@@ -183,6 +183,7 @@ func applyEditsSchema() mcp.Schema {
 		},
 		"dryRun":           map[string]any{"type": "boolean"},
 		"bestEffort":       map[string]any{"type": "boolean"},
+		"diff":             map[string]any{"type": "boolean"},
 		"verify":           map[string]any{"type": "string"},
 		"verifyTimeoutSec": map[string]any{"type": "integer", "minimum": 1, "maximum": 170},
 		"maxVerifyChars":   map[string]any{"type": "integer", "minimum": 1},
@@ -259,6 +260,10 @@ func applyEditsSchema() mcp.Schema {
 		"bestEffort": map[string]any{
 			"type":        "boolean",
 			"description": "Commit valid file edits even if sibling files fail validation (default false).",
+		},
+		"diff": map[string]any{
+			"type":        "boolean",
+			"description": "Append compact +/-2-line unified diff hunks in remaining inline budget (default false).",
 		},
 		"verify": map[string]any{
 			"type":        "string",
@@ -337,6 +342,15 @@ func readSlicesSchema() mcp.Schema {
 			"maxItems": 30,
 			"items":    map[string]any{"type": "string"},
 		},
+		"mode": map[string]any{
+			"type": "string",
+			"enum": []string{"outline", "skeleton"},
+		},
+		"symbols": map[string]any{
+			"type":     "array",
+			"maxItems": 30,
+			"items":    map[string]any{"type": "string"},
+		},
 		"maxChars":    map[string]any{"type": "integer", "minimum": 1},
 		"toolSummary": map[string]any{"type": "string"},
 	}
@@ -396,6 +410,20 @@ func readSlicesSchema() mcp.Schema {
 				"description": "Compact range spec formatted as 'path:start-end[,start2-end2]'.",
 			},
 		},
+		"mode": map[string]any{
+			"type":        "string",
+			"enum":        []string{"outline", "skeleton"},
+			"description": "Outline display mode: 'outline' (default symbol tree) or 'skeleton' (signatures/types without bodies).",
+		},
+		"symbols": map[string]any{
+			"type":        "array",
+			"maxItems":    30,
+			"description": "Up to 30 symbol slice specs in 'path::sym1,Cls.method' format for direct symbol-body reading.",
+			"items": map[string]any{
+				"type":        "string",
+				"description": "File path and comma-separated symbol names ('path::sym1,Cls.m').",
+			},
+		},
 		"maxChars": map[string]any{
 			"type":        "integer",
 			"minimum":     1,
@@ -445,6 +473,7 @@ func runChecksSchema() mcp.Schema {
 			},
 		},
 		"concurrency": map[string]any{"type": "integer", "minimum": 1, "maximum": 8},
+		"failFast":    map[string]any{"type": "boolean"},
 		"timeoutSec":  map[string]any{"type": "integer", "minimum": 1, "maximum": 170},
 		"outputMode":  map[string]any{"type": "string", "enum": []string{"compact", "full"}},
 		"maxChars":    map[string]any{"type": "integer", "minimum": 1},
@@ -492,6 +521,10 @@ func runChecksSchema() mcp.Schema {
 			"minimum":     1,
 			"maximum":     8,
 			"description": "Maximum parallel commands (1-8, default 4).",
+		},
+		"failFast": map[string]any{
+			"type":        "boolean",
+			"description": "Stop queuing and cancel in-flight sibling commands on the first failure/error/timeout.",
 		},
 		"timeoutSec": map[string]any{
 			"type":        "integer",

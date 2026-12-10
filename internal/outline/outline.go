@@ -14,6 +14,7 @@ type Symbol struct {
 	Name      string
 	Kind      string
 	Signature string
+	Detail    string `json:"Detail,omitempty"`
 	StartLine int
 	EndLine   int
 	Children  []Symbol
@@ -49,7 +50,13 @@ func Symbols(relPath string, src []byte, maxDepth int) []Symbol {
 	if len(lines) == 0 {
 		return nil
 	}
-	ext := strings.ToLower(path.Ext(relPath))
+	slashPath := strings.ReplaceAll(relPath, "\\", "/")
+	base := strings.ToLower(path.Base(slashPath))
+	ext := strings.ToLower(path.Ext(slashPath))
+	if base == "dockerfile" || base == "containerfile" ||
+		strings.HasPrefix(base, "dockerfile.") || strings.HasPrefix(base, "containerfile.") {
+		ext = ".dockerfile"
+	}
 	var syms []Symbol
 	switch ext {
 	case ".go":
@@ -72,6 +79,30 @@ func Symbols(relPath string, src []byte, maxDepth int) []Symbol {
 		syms = extractJSON(lines)
 	case ".yaml", ".yml":
 		syms = extractYAML(lines)
+	case ".sql":
+		syms = extractSQL(lines)
+	case ".proto":
+		syms = extractProto(lines)
+	case ".graphql", ".gql", ".graphqls":
+		syms = extractGraphQL(lines)
+	case ".tf", ".tfvars", ".hcl":
+		syms = extractTerraform(lines)
+	case ".dockerfile", ".containerfile":
+		syms = extractDockerfile(lines)
+	case ".sh", ".bash", ".zsh":
+		syms = extractShell(lines)
+	case ".css", ".scss", ".less", ".pcss":
+		syms = extractCSS(lines, false)
+	case ".html", ".htm":
+		syms = extractHTML(lines)
+	case ".vue":
+		syms = extractSFC(lines, "vue")
+	case ".svelte":
+		syms = extractSFC(lines, "svelte")
+	case ".astro":
+		syms = extractAstro(lines)
+	case ".swift":
+		syms = extractSwift(lines)
 	case ".patch", ".diff":
 		syms = extractDiff(lines)
 	default:
@@ -146,6 +177,9 @@ func RenderWithEncoding(relPath, encoding string, lineCount int, syms []Symbol, 
 			line = fmt.Sprintf("\n%sL%d-%d %s %s", indent, s.StartLine, s.EndLine, s.Kind, label)
 		} else {
 			line = fmt.Sprintf("\n%sL%d %s %s", indent, s.StartLine, s.Kind, label)
+		}
+		if s.Detail != "" {
+			line += " " + s.Detail
 		}
 		cost := utf8cap.EscapedLen(line)
 		if used+cost > limit {
@@ -531,31 +565,138 @@ func findIndentEnd(lines []string, startIdx, baseIndent int) int {
 	return end
 }
 
+func leadingIndentCols(line string) int {
+	for i := 0; i < len(line); i++ {
+		if line[i] != ' ' && line[i] != '\t' {
+			return indentWidth(line[:i])
+		}
+	}
+	return indentWidth(line)
+}
+
+func consumePyDecoratorExpr(lines []string, startIdx int) int {
+	depth := 0
+	var quote byte
+	triple := false
+	for idx := startIdx; idx < len(lines) && idx < startIdx+30; idx++ {
+		line := lines[idx]
+		for j := 0; j < len(line); j++ {
+			ch := line[j]
+			if quote != 0 {
+				if triple {
+					if ch == '\\' {
+						j++
+						continue
+					}
+					if j+2 < len(line) && line[j] == quote && line[j+1] == quote && line[j+2] == quote {
+						quote = 0
+						triple = false
+						j += 2
+					}
+					continue
+				}
+				if ch == '\\' {
+					j++
+					continue
+				}
+				if ch == quote {
+					quote = 0
+				}
+				continue
+			}
+			if ch == '#' {
+				break
+			}
+			if ch == '\'' || ch == '"' {
+				if j+2 < len(line) && line[j+1] == ch && line[j+2] == ch {
+					quote = ch
+					triple = true
+					j += 2
+				} else {
+					quote = ch
+				}
+				continue
+			}
+			switch ch {
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				if depth > 0 {
+					depth--
+				}
+			}
+		}
+		if quote == 0 && depth == 0 {
+			return idx
+		}
+	}
+	return startIdx
+}
+
 func extractPython(lines []string) []Symbol {
 	var syms []Symbol
+	decStart := -1
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		if m := pyClassRE.FindStringSubmatch(line); m != nil {
+			symStart := i + 1
+			detail := ""
+			if decStart >= 0 {
+				symStart = decStart + 1
+				detail = extractPythonDecoratorDetail(lines, decStart, i)
+			}
+			decStart = -1
 			ind := indentWidth(m[1])
 			end := findIndentEnd(lines, i, ind)
 			var children []Symbol
+			methDecStart := -1
+			methDecInd := -1
 			for j := i + 1; j < end; j++ {
-				if dm := pyDefRE.FindStringSubmatch(lines[j]); dm != nil && indentWidth(dm[1]) > ind {
+				mLine := lines[j]
+				if dm := pyDefRE.FindStringSubmatch(mLine); dm != nil && indentWidth(dm[1]) > ind {
+					mSymStart := j + 1
+					mDetail := ""
+					if methDecStart >= 0 && methDecInd == indentWidth(dm[1]) {
+						mSymStart = methDecStart + 1
+						mDetail = extractPythonDecoratorDetail(lines, methDecStart, j)
+					}
+					methDecStart = -1
+					methDecInd = -1
 					dEnd := findIndentEnd(lines, j, indentWidth(dm[1]))
 					children = append(children, Symbol{
 						Name:      dm[2],
 						Kind:      "method",
 						Signature: compactSig(dm[2], lines, j+1, dEnd),
-						StartLine: j + 1,
+						Detail:    mDetail,
+						StartLine: mSymStart,
 						EndLine:   dEnd,
 					})
 					j = dEnd - 1
+					continue
 				}
+				mTrim := strings.TrimSpace(mLine)
+				if mTrim == "" || strings.HasPrefix(mTrim, "#") {
+					continue
+				}
+				if strings.HasPrefix(mTrim, "@") {
+					mInd := leadingIndentCols(mLine)
+					if mInd > ind {
+						if methDecStart < 0 || methDecInd != mInd {
+							methDecStart = j
+							methDecInd = mInd
+						}
+						j = min(end-1, consumePyDecoratorExpr(lines, j))
+						continue
+					}
+				}
+				methDecStart = -1
+				methDecInd = -1
 			}
 			syms = append(syms, Symbol{
 				Name:      m[2],
 				Kind:      "class",
-				StartLine: i + 1,
+				Detail:    detail,
+				StartLine: symStart,
 				EndLine:   end,
 				Children:  children,
 			})
@@ -563,16 +704,37 @@ func extractPython(lines []string) []Symbol {
 			continue
 		}
 		if m := pyDefRE.FindStringSubmatch(line); m != nil && indentWidth(m[1]) == 0 {
+			symStart := i + 1
+			detail := ""
+			if decStart >= 0 {
+				symStart = decStart + 1
+				detail = extractPythonDecoratorDetail(lines, decStart, i)
+			}
+			decStart = -1
 			end := findIndentEnd(lines, i, 0)
 			syms = append(syms, Symbol{
 				Name:      m[2],
 				Kind:      "function",
 				Signature: compactSig(m[2], lines, i+1, end),
-				StartLine: i + 1,
+				Detail:    detail,
+				StartLine: symStart,
 				EndLine:   end,
 			})
 			i = end - 1
+			continue
 		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "@") && leadingIndentCols(line) == 0 {
+			if decStart < 0 {
+				decStart = i
+			}
+			i = consumePyDecoratorExpr(lines, i)
+			continue
+		}
+		decStart = -1
 	}
 	return syms
 }
