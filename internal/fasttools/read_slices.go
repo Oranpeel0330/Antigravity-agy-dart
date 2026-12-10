@@ -231,7 +231,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("Error: limits exceeded (max %d outlines and %d slice files per call).", maxOutlines, maxSliceFiles)
 	}
 
-	root, _, err := d.Workspace.Root(ctx, args.Cwd, c.Session)
+	root, err := d.resolveWorkspace(ctx, c, args.Cwd, false)
 	if err != nil {
 		return mcp.Errorf("Error: %v", err)
 	}
