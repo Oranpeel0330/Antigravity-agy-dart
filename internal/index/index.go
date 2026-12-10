@@ -727,18 +727,22 @@ func (ws *Workspace) Sync() error {
 		if fid, ok := byRel[relPosix]; ok {
 			seen[fid] = true
 			if snapshot[fid].Size < 0 {
-				if sk, isBin := skippedBin[relPosix]; isBin && sk.modTime == info.ModTime().UnixNano() && sk.size == info.Size() {
+				if sk, isBin := skippedBin[relPosix]; isBin {
 					seenSkipped[relPosix] = true
-					return nil
+					if sk.modTime == info.ModTime().UnixNano() && sk.size == info.Size() {
+						return nil
+					}
 				}
 				changed = append(changed, pathutil.Abs(p))
 			} else if snapshot[fid].ModTime != info.ModTime().UnixNano() || snapshot[fid].Size != info.Size() {
 				changed = append(changed, pathutil.Abs(p))
 			}
 		} else {
-			if sk, isBin := skippedBin[relPosix]; isBin && sk.modTime == info.ModTime().UnixNano() && sk.size == info.Size() {
+			if sk, isBin := skippedBin[relPosix]; isBin {
 				seenSkipped[relPosix] = true
-				return nil
+				if sk.modTime == info.ModTime().UnixNano() && sk.size == info.Size() {
+					return nil
+				}
 			}
 			changed = append(changed, pathutil.Abs(p))
 		}
