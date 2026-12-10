@@ -3,6 +3,7 @@ package fasttools
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"agy-dart/internal/filters"
@@ -12,6 +13,13 @@ import (
 	"agy-dart/internal/security"
 	"agy-dart/internal/store"
 	"agy-dart/internal/utf8cap"
+)
+
+const maxPEMSeamWindowBytes = 16512
+
+var (
+	pemBeginPrivateKeyRE = regexp.MustCompile(`-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----`)
+	pemEndPrivateKeyRE   = regexp.MustCompile(`-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----`)
 )
 
 func scrubHeadSeam(raw string) string {
@@ -30,14 +38,28 @@ func scrubHeadSeam(raw string) string {
 	if out == "" {
 		return ""
 	}
-	// Drop any unclosed PEM block at the tail of head so multi-line private keys
-	// sliced across [middle omitted] never survive as raw unredacted lines.
-	if bIdx := strings.LastIndex(out, "-----BEGIN "); bIdx >= 0 && bIdx > strings.LastIndex(out, "-----END ") {
-		lineStart := strings.LastIndexByte(out[:bIdx], '\n')
-		if lineStart < 0 {
-			return ""
+	// Drop any unclosed PEM private-key block near the tail of head (bounded to
+	// maxPEMSeamWindowBytes) so multi-line private keys sliced across [middle omitted]
+	// never survive as raw lines while benign non-key headers cannot wipe logs.
+	winStart := len(out) - maxPEMSeamWindowBytes
+	if winStart < 0 {
+		winStart = 0
+	}
+	tailWin := out[winStart:]
+	if begins := pemBeginPrivateKeyRE.FindAllStringIndex(tailWin, -1); len(begins) > 0 {
+		lastBegin := begins[len(begins)-1][0]
+		lastEnd := -1
+		if ends := pemEndPrivateKeyRE.FindAllStringIndex(tailWin, -1); len(ends) > 0 {
+			lastEnd = ends[len(ends)-1][0]
 		}
-		out = strings.TrimRight(out[:lineStart], "\n")
+		if lastBegin > lastEnd {
+			bIdx := winStart + lastBegin
+			lineStart := strings.LastIndexByte(out[:bIdx], '\n')
+			if lineStart < 0 {
+				return ""
+			}
+			out = strings.TrimRight(out[:lineStart], "\n")
+		}
 	}
 	return out
 }
@@ -58,11 +80,17 @@ func scrubTailSeam(raw string) string {
 	if out == "" {
 		return ""
 	}
-	// Drop any orphaned PEM tail ending before its own BEGIN marker so partial
-	// multi-line private key bodies are never stored unredacted in SQLite.
-	if eIdx := strings.Index(out, "-----END "); eIdx >= 0 {
-		bIdx := strings.Index(out, "-----BEGIN ")
-		if bIdx < 0 || eIdx < bIdx {
+	// Drop any orphaned PEM private-key tail ending near the start of tail before its
+	// own BEGIN marker so partial multi-line private key bodies are never stored unredacted.
+	winEnd := len(out)
+	if winEnd > maxPEMSeamWindowBytes {
+		winEnd = maxPEMSeamWindowBytes
+	}
+	headWin := out[:winEnd]
+	if eLoc := pemEndPrivateKeyRE.FindStringIndex(headWin); eLoc != nil {
+		bLoc := pemBeginPrivateKeyRE.FindStringIndex(headWin)
+		if bLoc == nil || eLoc[0] < bLoc[0] {
+			eIdx := eLoc[0]
 			lineEnd := strings.IndexByte(out[eIdx:], '\n')
 			if lineEnd < 0 {
 				return ""
