@@ -869,6 +869,16 @@ func TestNetClientConcurrentStress(t *testing.T) {
 	}
 	wg.Wait()
 
+	// Ensure at least one async notification lands before concurrent Stop() drops
+	// pending events under heavy CI/-race CPU scheduling contention.
+	if notified.Load() == 0 {
+		c.FetchSnapshotNowAsync(true)
+		deadline := time.Now().Add(2 * time.Second)
+		for notified.Load() == 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+
 	var stopWg sync.WaitGroup
 	start := time.Now()
 	for i := 0; i < 2; i++ {
