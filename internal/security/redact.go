@@ -244,59 +244,66 @@ func Redact(s string) (out string, hits int) {
 	}
 
 	plain, plainToRaw := stripANSIWithMap(s)
-	if len(plain) < 11 || !anySecretHintRE.MatchString(plain) {
-		return s, 0
-	}
-
 	out = s
-	for _, rule := range secretRules {
-		if !strings.ContainsRune(out, '\x1b') {
+	if len(plain) >= 11 && anySecretHintRE.MatchString(plain) {
+		for _, rule := range secretRules {
+			if !strings.ContainsRune(out, '\x1b') {
+				nextOut, ruleHits, _ := applyRulePlain(out, rule)
+				out = nextOut
+				hits += ruleHits
+				continue
+			}
+			matches := rule.re.FindAllStringSubmatchIndex(plain, -1)
+			if len(matches) == 0 {
+				continue
+			}
+			var b strings.Builder
+			b.Grow(len(out))
+			last := 0
+			changed := false
+			for _, idx := range matches {
+				if idx[0] < 0 || idx[1] <= idx[0] {
+					continue
+				}
+				full := plain[idx[0]:idx[1]]
+				sub := make([]string, len(idx)/2)
+				for i := 0; i < len(idx)/2; i++ {
+					if idx[2*i] >= 0 {
+						sub[i] = plain[idx[2*i]:idx[2*i+1]]
+					}
+				}
+				rep := rule.replace(full, sub)
+				if rep == full {
+					continue
+				}
+				rawStart := plainToRaw[idx[0]]
+				rawEnd := plainToRaw[idx[1]-1] + 1
+				if rawStart < last || rawEnd > len(out) || rawEnd <= rawStart {
+					continue
+				}
+				b.WriteString(out[last:rawStart])
+				b.WriteString(rep)
+				last = rawEnd
+				hits++
+				changed = true
+			}
+			if !changed {
+				continue
+			}
+			b.WriteString(out[last:])
+			out = b.String()
+			if strings.ContainsRune(out, '\x1b') {
+				plain, plainToRaw = stripANSIWithMap(out)
+			}
+		}
+	}
+	// Second pass directly on raw text catches secrets embedded inside OSC payloads
+	// (e.g. OSC 8 hyperlinks or OSC 0 titles) or immediately following an unrecognized ESC.
+	if anySecretHintRE.MatchString(out) {
+		for _, rule := range secretRules {
 			nextOut, ruleHits, _ := applyRulePlain(out, rule)
 			out = nextOut
 			hits += ruleHits
-			continue
-		}
-		matches := rule.re.FindAllStringSubmatchIndex(plain, -1)
-		if len(matches) == 0 {
-			continue
-		}
-		var b strings.Builder
-		b.Grow(len(out))
-		last := 0
-		changed := false
-		for _, idx := range matches {
-			if idx[0] < 0 || idx[1] <= idx[0] {
-				continue
-			}
-			full := plain[idx[0]:idx[1]]
-			sub := make([]string, len(idx)/2)
-			for i := 0; i < len(idx)/2; i++ {
-				if idx[2*i] >= 0 {
-					sub[i] = plain[idx[2*i]:idx[2*i+1]]
-				}
-			}
-			rep := rule.replace(full, sub)
-			if rep == full {
-				continue
-			}
-			rawStart := plainToRaw[idx[0]]
-			rawEnd := plainToRaw[idx[1]-1] + 1
-			if rawStart < last || rawEnd > len(out) || rawEnd <= rawStart {
-				continue
-			}
-			b.WriteString(out[last:rawStart])
-			b.WriteString(rep)
-			last = rawEnd
-			hits++
-			changed = true
-		}
-		if !changed {
-			continue
-		}
-		b.WriteString(out[last:])
-		out = b.String()
-		if strings.ContainsRune(out, '\x1b') {
-			plain, plainToRaw = stripANSIWithMap(out)
 		}
 	}
 	if hits == 0 {

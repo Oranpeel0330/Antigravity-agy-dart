@@ -144,6 +144,27 @@ func TestRedactANSIEscapes(t *testing.T) {
 			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]"},
 			forbidSubstr: []string{"ghp_"},
 		},
+		{
+			name:         "osc8_hyperlink_url_password_redacted",
+			in:           "\x1b]8;;https://bob:hunter2secret@x.example/p\x07link\x1b]8;;\x07",
+			wantHits:     1,
+			wantSubstr:   []string{"https://bob:[REDACTED:URL_PASS]@x.example/p"},
+			forbidSubstr: []string{"hunter2secret"},
+		},
+		{
+			name:         "osc0_window_title_token_redacted",
+			in:           "\x1b]0;ghp_1234567890abcdef1234567890abcdef1234\x07",
+			wantHits:     1,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]"},
+			forbidSubstr: []string{"ghp_"},
+		},
+		{
+			name:         "bare_esc_before_token_redacted",
+			in:           "\x1bghp_1234567890abcdef1234567890abcdef1234",
+			wantHits:     1,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]"},
+			forbidSubstr: []string{"ghp_"},
+		},
 	}
 
 	for _, tc := range cases {
