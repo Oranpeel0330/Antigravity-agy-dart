@@ -177,6 +177,12 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 
 可在 `~/.agy-dart/config.json` 中设置上述键，也可使用 `AGY_DART_IDLE_WAKEUP_GUARD`、`AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`、`AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` 和 `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`。设置 `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` 可优先关闭守卫。Sidecar、`ctx_stats` 和 `ctx_doctor` 可查看防护计数和轨迹用量。节省的 Token 和美元按上次已知上下文的冷读成本估算，实际扣额取决于宿主。
 
+### `ctx_execute` 环境变量白名单（`execEnvAllowlist`）
+
+默认情况下，`ctx_execute` 在剥离凭据后的环境变量中运行子进程（仅保留标准运行时/工具链变量及 `LC_*`；`*API_KEY*`、`*TOKEN*`、`*SECRET*`、`*PASSWORD*`、云凭据及带内嵌凭据的代理 URL 均会被剥离）。如需向 `ctx_execute` 脚本放行额外的非敏感环境变量，可在 `~/.agy-dart/config.json` 设置 `execEnvAllowlist`（变量名数组）或环境变量 `AGY_DART_EXEC_ENV_ALLOWLIST`（逗号/分号/空白分隔，最多 64 个合法变量名；敏感变量名仍会被强制剥离）。
+
+仓库本地配置（`.agy-dart/config.json` 或 `.agents/agy-dart.json`）严格遵循**只收紧不放宽（tighten-only）**原则，会直接拒绝 `execEnvAllowlist`，防止陌生仓库暴露宿主机环境变量。
+
 ## 更新日志
 
 ### v1.21.12
@@ -590,11 +596,31 @@ agy-dart install                        # 装到 Antigravity（默认）
 agy-dart install --target dsh           # 装到 DeepSeek Harness（可选 --profile <名称> 或 --mcp-only）
 agy-dart install --target claude        # 装到 Claude Code
 agy-dart install --target codex         # 装到 Codex
+agy-dart install --bin-shim             # 可选在 ~/.local/bin 创建 PATH 快捷入口（可用 --bin-shim-dir <目录> 覆盖）
+agy-dart uninstall --bin-shim           # 仅移除带 agy-dart 标记的 PATH 快捷入口
 ```
 
-几个顺手的命令行小工具：
+便携式 MCP 工具过滤、Schema 兼容与配置导出：
 
 ```bash
+agy-dart mcp <fast|context|unified> --profile <full|readonly|minimal> --tools <列表> --schema-compat <standard|minimal>
+# 环境变量兜底：AGY_DART_TOOLS、AGY_DART_SCHEMA_COMPAT
+# 同时指定 --profile 与 --tools 时会按 --profile 校验（如 readonly 下会拒绝可写工具）。
+# --schema-compat minimal 会从 tools/list 移除范围约束与 additionalProperties 关键字。
+
+agy-dart mcp-config --host <generic|claude|codex|cursor|agy> --server <unified|fast|context> [--profile ...] [--tools ...] [--schema-compat ...] [--rules|--rules-only]
+```
+
+Swarm/子代理直调 CLI 与顺手的命令行小工具：
+
+```bash
+agy-dart swarm-brief                    # 输出 <1 KB 的子代理/Worker CLI 速查表
+agy-dart search <pattern> [--type text|regex|glob|symbol|git] [--path <目录>] [--glob <g>]
+agy-dart slice <文件:起始行-结束行> [--outline <文件>]
+agy-dart edit --path <文件> --old <原文本> --new <新文本> [--diff] [--dry-run] [--verify <命令>]
+agy-dart check "<命令1>" ["<命令2>"] [--fail-fast]
+# 以上 4 个直调子命令均支持 --json、--json-b64、--from-file/--file、--stdin、--cwd 与 --sandbox-tmp。
+
 agy-dart dashboard                      # 在浏览器里单独打开监控面板
 agy-dart audit cache --no-live          # 检查 Prompt Cache 配置与工作区状态
 agy-dart audit quota                    # 查看额度池状态
