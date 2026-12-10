@@ -132,10 +132,10 @@ func TestDirectFastCLISubcommandsAndExitCodes(t *testing.T) {
 		t.Fatalf("slice failed code=%d err=%q out=%q", code, errStr, out)
 	}
 
-	// 3. slice sensitive-file guard preserved from workspace config
+	// 3. slice sensitive-file guard preserved from workspace config -> exit 1
 	code, out, _ = runCmd("", "slice", ".env:1-2")
-	if !strings.Contains(strings.ToLower(out), "sensitive") && !strings.Contains(strings.ToLower(out), "blocked") && !strings.Contains(strings.ToLower(out), "denied") {
-		t.Fatalf("expected sensitive-file guard to block .env in CLI slice, got code=%d out=%q", code, out)
+	if code != 1 || (!strings.Contains(strings.ToLower(out), "sensitive") && !strings.Contains(strings.ToLower(out), "blocked") && !strings.Contains(strings.ToLower(out), "denied")) {
+		t.Fatalf("expected sensitive-file guard to block .env with exit 1 in CLI slice, got code=%d out=%q", code, out)
 	}
 
 	// 4. edit inline --dry-run --diff
@@ -341,5 +341,97 @@ func TestMCPConfigOutput(t *testing.T) {
 	})
 	if code != 0 || rulesErr.Len() != 0 || !strings.Contains(rulesOut.String(), "batch_search") || strings.Contains(rulesOut.String(), "apply_edits") {
 		t.Fatalf("mcp-config --rules-only --profile readonly unexpected: code=%d err=%q out=%s", code, rulesErr.String(), rulesOut.String())
+	}
+}
+
+func TestDirectFastCLISliceAndCheckExitCodes(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".agy-dart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".agy-dart", "config.json"), []byte(`{"sensitiveFileGuard":"deny"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("SECRET=sk-ant-api03-1234567890abcdefghijklmnop\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "valid.go"), []byte("package demo\n\nfunc Greet() string {\n\treturn \"ok\"\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "app.log"), []byte("INFO: boot\nERROR: fake log line\nINFO: done\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		HomeDir: ws,
+		CwdDir:  ws,
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH": filepath.Join(ws, "test.db"),
+		},
+	}
+
+	runCmd := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := runWithEnv(args, proc.Stdio{
+			In:  strings.NewReader(""),
+			Out: &out,
+			Err: &errBuf,
+		}, env)
+		return code, out.String(), errBuf.String()
+	}
+
+	// slice: denied .env -> exit 1
+	if code, out, errStr := runCmd("slice", ".env:1-2"); code != 1 || errStr != "" || !strings.Contains(out, "ERROR:") {
+		t.Fatalf("slice denied .env: got code=%d err=%q out=%q, want exit 1", code, errStr, out)
+	}
+
+	// slice: nonexistent file -> exit 1
+	if code, out, errStr := runCmd("slice", "missing.go:1-2"); code != 1 || errStr != "" || !strings.Contains(out, "ERROR:") {
+		t.Fatalf("slice missing file: got code=%d err=%q out=%q, want exit 1", code, errStr, out)
+	}
+
+	// slice: --outline nonexistent file -> exit 1
+	if code, out, errStr := runCmd("slice", "--outline", "missing.go"); code != 1 || errStr != "" || !strings.Contains(out, "ERROR:") {
+		t.Fatalf("slice --outline missing file: got code=%d err=%q out=%q, want exit 1", code, errStr, out)
+	}
+
+	// slice: all requested symbols [not found] -> exit 1
+	if code, out, errStr := runCmd("slice", "valid.go::MissingSym"); code != 1 || errStr != "" || !strings.Contains(out, "--- [not found]") {
+		t.Fatalf("slice missing symbol: got code=%d err=%q out=%q, want exit 1", code, errStr, out)
+	}
+
+	// slice: valid file whose content contains "ERROR: fake log line" -> exit 0
+	if code, out, errStr := runCmd("slice", "app.log:1-3"); code != 0 || errStr != "" || !strings.Contains(out, "ERROR: fake log line") {
+		t.Fatalf("slice file containing ERROR line: got code=%d err=%q out=%q, want exit 0", code, errStr, out)
+	}
+
+	// slice: mixed [valid.go:1-2, missing.go:1-2] -> exit 0
+	if code, out, errStr := runCmd("slice", "valid.go:1-2", "missing.go:1-2"); code != 0 || errStr != "" || !strings.Contains(out, "package demo") || !strings.Contains(out, "ERROR:") {
+		t.Fatalf("slice mixed valid+missing: got code=%d err=%q out=%q, want exit 0", code, errStr, out)
+	}
+
+	// slice: mixed symbol match + not found -> exit 0
+	if code, out, errStr := runCmd("slice", "valid.go::Greet,MissingSym"); code != 0 || errStr != "" || !strings.Contains(out, "func Greet") || !strings.Contains(out, "--- [not found]") {
+		t.Fatalf("slice mixed symbol: got code=%d err=%q out=%q, want exit 0", code, errStr, out)
+	}
+
+	// slice: --outline valid file -> exit 0
+	if code, out, errStr := runCmd("slice", "--outline", "valid.go"); code != 0 || errStr != "" || !strings.Contains(out, "Greet") {
+		t.Fatalf("slice --outline valid: got code=%d err=%q out=%q, want exit 0", code, errStr, out)
+	}
+
+	// check: failing command -> exit 1 with structured summary printed to stdout
+	if code, out, errStr := runCmd("check", "exit 1"); code != 1 || errStr != "" || !strings.Contains(out, "Checks: 0/1 passed, 1 failed") {
+		t.Fatalf("check failing command: got code=%d err=%q out=%q, want exit 1 with Checks: 0/1 passed, 1 failed", code, errStr, out)
+	}
+
+	// check: mixed passing and failing commands -> exit 1
+	if code, out, errStr := runCmd("check", "go version", "exit 1"); code != 1 || errStr != "" || !strings.Contains(out, "Checks: 1/2 passed, 1 failed") {
+		t.Fatalf("check mixed commands: got code=%d err=%q out=%q, want exit 1 with Checks: 1/2 passed, 1 failed", code, errStr, out)
+	}
+
+	// check: passing command -> exit 0
+	if code, out, errStr := runCmd("check", "go version"); code != 0 || errStr != "" || !strings.Contains(out, "Checks: 1/1 passed") {
+		t.Fatalf("check passing command: got code=%d err=%q out=%q, want exit 0", code, errStr, out)
 	}
 }

@@ -1585,6 +1585,9 @@ func TestE2ESwarmCLIAndMCPFiltering(t *testing.T) {
 	if err := os.WriteFile(srcFile, []byte("package app\n\nfunc Value() string { return \"needle_v1\" }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(ws, "error.log"), []byte("line 1\nERROR: fake log line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	env := isolatedEnv(tmp, filepath.Join(tmp, "context.db"), filepath.Join(tmp, "config.json"))
 
 	runBin := func(stdin string, args ...string) (int, string, string) {
@@ -1633,6 +1636,15 @@ func TestE2ESwarmCLIAndMCPFiltering(t *testing.T) {
 	code, out, errStr = runBin("", "check", "go version")
 	if code != 0 || errStr != "" || !strings.Contains(out, "Checks:") {
 		t.Fatalf("check failed code=%d err=%q out=%q", code, errStr, out)
+	}
+	if code, out, errStr = runBin("", "check", "exit 1"); code != 1 || errStr != "" || !strings.Contains(out, "Checks: 0/1 passed, 1 failed") {
+		t.Fatalf("expected exit 1 for failing check, got code=%d err=%q out=%q", code, errStr, out)
+	}
+	if code, out, errStr = runBin("", "slice", "missing.go:1-2"); code != 1 || errStr != "" || !strings.Contains(out, "ERROR:") {
+		t.Fatalf("expected exit 1 for missing slice, got code=%d err=%q out=%q", code, errStr, out)
+	}
+	if code, out, errStr = runBin("", "slice", "error.log:1-2"); code != 0 || errStr != "" || !strings.Contains(out, "ERROR: fake log line") {
+		t.Fatalf("expected exit 0 for slice containing ERROR text, got code=%d err=%q out=%q", code, errStr, out)
 	}
 	if code, _, _ = runBin("", "edit", "--path", "app.go", "--old", "missing", "--new", "x"); code != 1 {
 		t.Fatalf("expected exit 1 for failed edit, got %d", code)

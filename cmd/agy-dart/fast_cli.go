@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -117,7 +118,99 @@ func runFastToolCLI(cmd cli.Command, stdio proc.Stdio, env config.Env) int {
 	if res.IsError {
 		return 1
 	}
+	switch cmd.Role {
+	case cli.RoleSlice:
+		if sliceResponseAllFailed(text) {
+			return 1
+		}
+	case cli.RoleCheck:
+		if !checkSummaryAllPassed(text) {
+			return 1
+		}
+	}
 	return 0
+}
+
+func sliceResponseAllFailed(text string) bool {
+	norm := strings.ReplaceAll(text, "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+	successes := 0
+	failures := 0
+	for i, line := range lines {
+		if i > 0 && lines[i-1] != "" {
+			continue
+		}
+		next := ""
+		if i+1 < len(lines) {
+			next = lines[i+1]
+		}
+		switch {
+		case strings.HasPrefix(line, "## Slice: "),
+			strings.HasPrefix(line, "## Outline: "),
+			strings.HasPrefix(line, "## Skeleton: "):
+			if strings.HasPrefix(next, "ERROR: ") {
+				failures++
+			} else {
+				successes++
+			}
+		case strings.HasPrefix(line, "## Symbol Slice: "):
+			if strings.HasPrefix(next, "ERROR: ") || strings.HasPrefix(next, "--- [not found]") {
+				failures++
+			} else {
+				successes++
+			}
+		case strings.HasPrefix(line, "--- [not found]"):
+			failures++
+		case isOutlineSuccessHeader(line):
+			successes++
+		}
+	}
+	return failures > 0 && successes == 0
+}
+
+func isOutlineSuccessHeader(line string) bool {
+	if strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "... ") {
+		return false
+	}
+	idx := strings.Index(line, " lines)")
+	if idx <= 0 {
+		return false
+	}
+	openParen := strings.LastIndexByte(line[:idx], '(')
+	if openParen <= 0 {
+		return false
+	}
+	digits := line[openParen+1 : idx]
+	if digits == "" {
+		return false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	tail := line[idx+len(" lines)"):]
+	return tail == ":" || tail == ": (no symbols)" ||
+		(strings.HasPrefix(tail, " [") && (strings.HasSuffix(tail, "]:") || strings.HasSuffix(tail, "]: (no symbols)")))
+}
+
+func checkSummaryAllPassed(text string) bool {
+	firstLine, _, _ := strings.Cut(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	if !strings.HasPrefix(firstLine, "Checks: ") {
+		return false
+	}
+	rest := strings.TrimPrefix(firstLine, "Checks: ")
+	slash := strings.IndexByte(rest, '/')
+	passedIdx := strings.Index(rest, " passed")
+	if slash <= 0 || passedIdx <= slash {
+		return false
+	}
+	passed, err1 := strconv.Atoi(rest[:slash])
+	total, err2 := strconv.Atoi(rest[slash+1 : passedIdx])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return total > 0 && passed == total
 }
 
 func canonicalFastToolName(role cli.Role) string {
