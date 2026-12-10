@@ -88,13 +88,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.15/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.15/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -102,13 +102,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.15 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.16 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.15 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.16 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -222,6 +222,12 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.21.16
+
+- **全局加热不再重载闪现「关 0」或被滚轮/误触降回 0**：面板重载首帧直接显示数据库里已保存的全局加热状态，首包返回前禁止拿静态默认值误写回 `0`；输入框聚焦未改动时照常跟进同步、重复提交同值直接跳过，并在滚轮滚动页面时自动失焦，避免把次数 `1` 误滚成 `0`。
+- **修复空白标签页与后台轮询把全局加热界面刷回 0 的竞态**：在尚未绑定会话的新标签页里单独调过续温开关，或修改全局次数期间恰逢定时刷新回包，都不会再把全局加热显示覆写成 `0`。
+- **修复极简配置下后台空闲唤醒守卫被跳过的问题**：当手动关闭其余监控项、仅保留后台空闲唤醒守卫且本地已有历史数据库时，守卫现在会正常拦截空闲唤醒。
 
 ### v1.21.15
 

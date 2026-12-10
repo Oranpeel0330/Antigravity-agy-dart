@@ -88,13 +88,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.15/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.15/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -102,13 +102,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.21.15 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.21.16 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.15 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.16 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -222,6 +222,12 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.21.16
+
+- **Global Warm no longer flashes OFF or gets accidentally reset to 0**: Reloading the side panel now renders your real saved Global Warm setting right away instead of flashing `OFF / 0`, disables clicks until the first server status arrives, skips duplicate writes, and blurs focused number inputs on mouse-wheel scroll so scrolling down the panel never decrements `1` to `0`.
+- **Fixed multi-tab and polling UI races**: Customizing keepalive on a fresh unbound tab or polling cache diagnostics during an edit can no longer overwrite the Global Warm display back to `0`.
+- **Fixed minimal-config idle wake-up guard edge case**: Turning off all optional monitoring features while keeping the background idle wake-up guard enabled on an existing database no longer skips the guard.
 
 ### v1.21.15
 
