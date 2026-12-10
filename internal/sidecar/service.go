@@ -538,12 +538,14 @@ func (s *Service) handleWatchdog(_ context.Context, _ *http.Request, data map[st
 	}
 	lastTick := snap.LastTickTs
 	busy := snap.KeepaliveBusy
+	globalMax := snap.GlobalKeepaliveMax
 	return WatchdogResponse{
-		OK:            true,
-		Enabled:       snap.WatchdogEnabled,
-		LastTickTs:    &lastTick,
-		KeepaliveBusy: &busy,
-		Sessions:      sessions,
+		OK:                         true,
+		Enabled:                    snap.WatchdogEnabled,
+		LastTickTs:                 &lastTick,
+		KeepaliveBusy:              &busy,
+		GlobalTtlKeepaliveMaxCount: &globalMax,
+		Sessions:                   sessions,
 	}, nil
 }
 
@@ -1438,6 +1440,41 @@ func (s *Service) handleWatchdogAction(ctx context.Context, _ *http.Request, dat
 			TTLKeepaliveEnabled:     &kaEn,
 			TTLKeepaliveMaxCount:    &kaMax,
 			TTLKeepaliveIntervalSec: &kaIv,
+		}, nil
+
+	case watchdog.ActionSetGlobalKA:
+		if rawMax, exists := data["maxCount"]; exists {
+			n, err := parseStrictKeepaliveInt(rawMax, 0, 20, "Invalid 'maxCount' value: expected integer between 0 and 20")
+			if err != nil {
+				return nil, err
+			}
+			ua.MaxCount = &n
+		}
+		if rawEnabled, exists := data["enabled"]; exists {
+			if rawEnabled == nil {
+				return nil, badRequest("Field 'enabled' must be a boolean")
+			}
+			en, _, err := boolField(data, "enabled")
+			if err != nil {
+				return nil, err
+			}
+			ua.Enabled = &en
+		}
+		if s.deps.Watchdog == nil {
+			maxVal := 0
+			if ua.MaxCount != nil {
+				maxVal = *ua.MaxCount
+			}
+			return map[string]any{"ok": true, "action": action, "globalTtlKeepaliveMaxCount": maxVal}, nil
+		}
+		if _, err := s.deps.Watchdog.Act(ctx, ua); err != nil {
+			return nil, badRequest(err.Error())
+		}
+		snap := s.deps.Watchdog.Snapshot()
+		return map[string]any{
+			"ok":                         true,
+			"action":                     action,
+			"globalTtlKeepaliveMaxCount": snap.GlobalKeepaliveMax,
 		}, nil
 
 	case watchdog.ActionSetTTLKeepalive:
