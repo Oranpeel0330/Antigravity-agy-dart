@@ -1890,3 +1890,75 @@ func TestSetTTLKeepaliveConcurrentAndNullInterval(t *testing.T) {
 		t.Fatalf("unexpected intervalSec:null response: %+v (body=%s)", nullResp, recNull.Body.String())
 	}
 }
+
+func TestSetGlobalKeepalivePersistsAcrossRestartAndHydratesWatchdog(t *testing.T) {
+	const tok = "tok-global-ka"
+	_, _, _, db := newTestSetup(t, ModeStandalone, tok)
+
+	env := config.MapEnv{Vars: map[string]string{"AGY_DART_DISABLE_POPOUT_SPAWN": "1"}}
+	cfgProv := config.NewProvider(env)
+	assets := agydart.Dashboard()
+	page, err := NewPageRenderer(assets, "9.9.9-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeHandler := func() http.Handler {
+		mon := watchdog.New(watchdog.Deps{DB: db, Config: cfgProv})
+		svc := NewService(ServiceDeps{DB: db, Config: cfgProv, Watchdog: mon, Env: env})
+		return NewHandler(svc.Routes(), StandaloneFront(tok), assets, page, nil)
+	}
+
+	post := func(h http.Handler, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:4242"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	h1 := makeHandler()
+	recSet := post(h1, "/api/watchdog/action", `{"action":"setGlobalKeepalive","maxCount":5,"enabled":true}`)
+	if recSet.Code != http.StatusOK {
+		t.Fatalf("setGlobalKeepalive 5: got %d (%s)", recSet.Code, recSet.Body.String())
+	}
+	var setResp struct {
+		OK                         bool `json:"ok"`
+		GlobalTtlKeepaliveMaxCount int  `json:"globalTtlKeepaliveMaxCount"`
+	}
+	if err := json.Unmarshal(recSet.Body.Bytes(), &setResp); err != nil {
+		t.Fatal(err)
+	}
+	if !setResp.OK || setResp.GlobalTtlKeepaliveMaxCount != 5 {
+		t.Fatalf("unexpected setGlobalKeepalive response: %+v", setResp)
+	}
+
+	// Simulate fresh Monitor + Service reload backed by the same SQLite DB.
+	h2 := makeHandler()
+	recWd := post(h2, "/api/watchdog", `{}`)
+	if recWd.Code != http.StatusOK {
+		t.Fatalf("/api/watchdog after reload: got %d (%s)", recWd.Code, recWd.Body.String())
+	}
+	var wdResp struct {
+		OK                         bool `json:"ok"`
+		GlobalTtlKeepaliveMaxCount int  `json:"globalTtlKeepaliveMaxCount"`
+	}
+	if err := json.Unmarshal(recWd.Body.Bytes(), &wdResp); err != nil {
+		t.Fatal(err)
+	}
+	if !wdResp.OK || wdResp.GlobalTtlKeepaliveMaxCount != 5 {
+		t.Fatalf("expected hydrated globalTtlKeepaliveMaxCount=5 after reload, got %+v (body=%s)", wdResp, recWd.Body.String())
+	}
+
+	// Setting maxCount=0 turns global keepalive off and persists 0.
+	recOff := post(h2, "/api/watchdog/action", `{"action":"setGlobalKeepalive","maxCount":0,"enabled":false}`)
+	if recOff.Code != http.StatusOK {
+		t.Fatalf("setGlobalKeepalive 0: got %d (%s)", recOff.Code, recOff.Body.String())
+	}
+	saved, ok, err := store.GetMeta(db.Q, store.KeyKeepaliveGlobalMax())
+	if err != nil || !ok || saved != 0 {
+		t.Fatalf("expected persisted global max 0, got saved=%d ok=%v err=%v", saved, ok, err)
+	}
+}

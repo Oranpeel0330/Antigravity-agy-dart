@@ -82,13 +82,13 @@ Built as a **100% pure-Go (`CGO_ENABLED=0`) single binary** with an embedded SQL
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.12/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.12/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -102,7 +102,7 @@ Clone https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, bu
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.12 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.16 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -178,6 +178,49 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
 ## Changelog
+
+### v1.21.16
+
+- **Global Warm no longer flashes OFF or gets accidentally reset to 0**: Reloading the side panel now renders your real saved Global Warm setting right away instead of flashing `OFF / 0`, disables clicks until the first server status arrives, skips duplicate writes, and blurs focused number inputs on mouse-wheel scroll so scrolling down the panel never decrements `1` to `0`.
+- **Fixed multi-tab and polling UI races**: Customizing keepalive on a fresh unbound tab or polling cache diagnostics during an edit can no longer overwrite the Global Warm display back to `0`.
+- **Fixed minimal-config idle wake-up guard edge case**: Turning off all optional monitoring features while keeping the background idle wake-up guard enabled on an existing database no longer skips the guard.
+
+### v1.21.15
+
+- **Manually opened web dashboard and popout windows no longer disconnect after updating**: If you launch the dashboard or popout companion manually from the terminal, running an in-app update now leaves the server running instead of exiting with `ERR_CONNECTION_REFUSED`; Antigravity-managed sidecar panels still restart automatically.
+- **Clearer message when a release lacks a verified package**: If an online update cannot find a SHA-256-verified archive, the panel now guides you straight to GitHub Releases instead of misreporting a local file replacement failure.
+
+<details>
+<summary>Technical details</summary>
+
+- Restricted automatic post-update exit in `sidecars/dashboard/server.mjs` via `shouldAutoExitStandaloneOnUpdate` so only host-supervised standalone sidecar sessions exit automatically.
+- Added dedicated EN/ZH UI messages (`versionErrNoVerifiedAsset`) and `noVerifiedAsset` mapping in `sidecars/dashboard/ui/i18n.js` and `sidecars/dashboard/ui/app.js`.
+
+</details>
+
+### v1.21.14
+
+- **Comprehensive reliability, security, and Windows Dynamic Island hardening**:
+  - **Accurate Windows PowerShell test/script results**: Fixed false `[PASS]` results and swallowed exit codes under Windows PowerShell 5.1, and stripped sensitive env secrets from fast helper subprocesses.
+  - **Faster, more reliable search & caching**: Fixed long-lived cache lock stalls, restored disk outline cache hits, fixed zero-hit searches containing fullwidth CJK punctuation, and tightened local SQLite maintenance.
+  - **Tighter post-compaction permission tracking & security guards**: Preserved complex file-level revocations and bans across `/compact`, closed symlink and shell-comment filter bypasses, and expanded secret redaction.
+  - **Safer, fresher mirror updates**: Prevented stale CN mirrors from freezing upgrades, enforced Ed25519 + SHA-256 verification across all static manifests and manual live updates.
+  - **Smoother Windows Native Dynamic Island**: Fixed multi-monitor mixed-DPI dragging, menu click re-entrancy, Direct2D recovery after GPU resets, and safer crash logging.
+
+<details>
+<summary>Technical details</summary>
+
+- **Fast MCP & Execution**: Removed permanent `hookMode` `_hookBusyAborted` SQLite lock latching on long-lived `fast` stores, restored L2 SQLite outline cache hits after L1 eviction, fixed Windows PowerShell 5.1 `$LASTEXITCODE` propagation across `run_checks` / `apply_edits(verify)` / `ctx_execute`, sanitized child env secrets, fixed `apply_edits` Phase 1 `bestEffort` + atomic rollback + sandbox lock dir, enforced `checkSensitiveFastPath` on `glob`/`fuzzy`, and fixed explicit `rg` `glob` precedence.
+- **SQLite, Redaction & ReDoS**: Restored hook lazy-load isolation by removing top-level `watchdog-lease.js` import from `settings-maintenance.js`, eliminated unnecessary FTS5 full-table `DELETE` scans on fresh inserts, batched `accessed_ts` writes, fixed CJK fullwidth punctuation tokenization, hardened `maybeAutoVacuum` / `pruneByTtl` / `memory-bank.js` lock ownership, redacted `context/server.js` errors, closed PEM/Bearer/password redaction gaps, and blocked unanchored optional+fixed ReDoS patterns.
+- **Hooks, CLI Filter & Compaction Recovery**: Fixed `handoff.js` revocation drops (conditional clauses, non-`src/` dirs, named release withdrawals, multi-file bans, Windows case normalization), closed `cd #foo && ...` and trailing backslash / PowerShell quoting hazards, aligned `realpathSync` symlink checks across `pre-tool-use.mjs`, removed `pre-invocation.mjs` `guardOnly` tautology, bounded archive/history scans, and blocked binary payloads in `ctx_index(url)`.
+- **Watchdog, Updater & WinExe Island**: Marked CN update mirrors `staleProne: true`, enforced Ed25519 on all static manifests and SHA-256 on live `/api/update`, tightened Claude 5m→1h TTL promotion, added 256 B incremental transcript fingerprinting, and hardened WinExe async WinHTTP lifecycle, lock-free SEH crash logging, modal menu guards, D2D recovery, and mixed-DPI dragging.
+
+</details>
+
+### v1.21.13
+
+- **Keep native file reads across back-to-back compactions**: Even after multiple `/compact` runs, previously read files remain recoverable; partial batch reads still preserve successful entries.
+- **Per-file permission revocation & safer upgrades**: Revoking edit permission on one file keeps grants on other files intact; interrupted upgrades over locked runtime files roll back automatically, and `doctor` detects mixed-version installs.
 
 ### v1.21.12
 
