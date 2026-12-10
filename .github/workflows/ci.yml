@@ -83,30 +83,40 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  build-island-win:
+  verify-island-win:
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build native WinExe Dynamic Island and run C++ gates
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build agy-dart for windows/amd64 and cross-compile windows/arm64
         shell: pwsh
         run: |
-          pwsh -NoProfile -File native/island-win/build.ps1 -OutDir native/island-win/dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:CGO_ENABLED = '0'
+          $env:GOOS = 'windows'
+          foreach ($arch in 'amd64', 'arm64') {
+            $env:GOARCH = $arch
+            go build -ldflags="-s -w" -o "dist/agy-dart-windows-$arch.exe" ./cmd/agy-dart
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Run deterministic headless smoke tests
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = (Resolve-Path 'native/island-win/dist/agy-dart-island-win-x64.exe').Path
+          $exe = (Resolve-Path 'dist/agy-dart-windows-amd64.exe').Path
           $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("agy-island-smoke-" + [Guid]::NewGuid().ToString('N'))
           New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
 
           function Start-IslandProcess {
             param([hashtable]$EnvOverrides)
-            $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
+            $psi = [System.Diagnostics.ProcessStartInfo]::new($exe, 'island')
             $psi.UseShellExecute = $false
             $psi.CreateNoWindow = $true
             foreach ($k in @($psi.Environment.Keys | Where-Object { $_ -like 'AGY_DART_ISLAND_*' })) {
@@ -216,14 +226,6 @@ jobs:
           } finally {
             Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
           }
-
-      - name: Upload native Windows Dynamic Island binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: agy-dart-island-win-x64
-          path: native/island-win/dist/agy-dart-island-win-x64.exe
-          if-no-files-found: error
-          retention-days: 14
 
   verify-island-mac:
     runs-on: macos-15-intel

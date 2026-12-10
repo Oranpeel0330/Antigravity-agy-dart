@@ -2,7 +2,7 @@
 
 package islandwin
 
-// run_windows.go ports native/island-win/src/main.cpp: process-wide setup,
+// run_windows.go ports the C++ island's main.cpp: process-wide setup,
 // the loopback guard, the offline theme dump and the single-instance mutex
 // around IslandHost.Run.
 

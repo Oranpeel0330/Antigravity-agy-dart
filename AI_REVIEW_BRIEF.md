@@ -27,7 +27,7 @@
 
 - **单一二进制入口（`cmd/agy-dart/main.go`）**：通过子命令分发至 `hook`、`cli-filter`、`mcp`（`fast` / `context` / `unified`）、`sidecar`、`install` / `uninstall` / `doctor` / `status` / `mode` / `tool-loading`、`outline`、`audit`（`cache` / `quota` / `memory` / `prefix-budget`）、`benchmark`、`version`。
 - **内嵌静态资源（`embed.go`）**：将 `sidecars/dashboard/index.html`、`sidecars/dashboard/ui/*`、`popout-island-mac.js`、`context/ui/diagnostics.html`、`skills/`、`rules/`、`dsh/plugin.mjs`、`plugin.json` 直接打包进 Go 二进制。
-- **独立原生伴侣进程**：Windows C++20 `/MT` 软件 Direct2D 灵动岛（`native/island-win/`）与 macOS JXA AppKit/WKWebView 灵动岛（`sidecars/dashboard/popout-island-mac.js`）。
+- **独立伴侣进程**：Windows 纯 Go 软件 Direct2D 灵动岛（`internal/islandwin/`，由 Sidecar 以 `agy-dart island` 子进程启动，支持 `amd64` 与 `arm64`，零下载）与 macOS JXA AppKit/WKWebView 灵动岛（`sidecars/dashboard/popout-island-mac.js`）。
 
 ---
 

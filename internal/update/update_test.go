@@ -173,6 +173,28 @@ func generateTestEd25519Keypair(t *testing.T) (string, ed25519.PrivateKey) {
 	return string(pemBytes), priv
 }
 
+// TestRepoLatestJSONMatchesSchema keeps the published manifest installable:
+// its signature must verify, and it must not carry assets no client reads.
+func TestRepoLatestJSONMatchesSchema(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "latest.json"))
+	if err != nil {
+		t.Fatalf("read repo latest.json: %v", err)
+	}
+	var manifest struct {
+		Release
+		PublishedAt string `json:"publishedAt"`
+		AssetFormat string `json:"assetFormat"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&manifest); err != nil {
+		t.Fatalf("latest.json does not match the update schema: %v", err)
+	}
+	if err := VerifyManifestSignature(manifest.Release, DefaultPublicKeyPEM, ManifestKeyID); err != nil {
+		t.Fatalf("latest.json signature: %v", err)
+	}
+}
+
 func TestSHA256AndEd25519Verification(t *testing.T) {
 	data := []byte("release-payload-bytes")
 	sum := sha256.Sum256(data)

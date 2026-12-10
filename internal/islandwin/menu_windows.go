@@ -3,7 +3,7 @@
 package islandwin
 
 // menu_windows.go ports the native popup menus of
-// native/island-win/src/win32_host.cpp: the theme drop-down of the expanded
+// the C++ island's win32_host.cpp: the theme drop-down of the expanded
 // card and the right-click context menu.
 
 import (

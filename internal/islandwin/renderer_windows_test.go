@@ -74,7 +74,7 @@ func requireNoComErrors(tb testing.TB, r *IslandRenderer) {
 	}
 }
 
-// Port of TestRendererBusyHaloAndHibernate (native/island-win/tests/unit_tests.cpp:417-493).
+// Port of TestRendererBusyHaloAndHibernate (the C++ island's unit_tests.cpp:417-493).
 func TestRendererBusyHaloAndHibernate(t *testing.T) {
 	r := newTestRenderer(t)
 	st := newDemoState()
@@ -376,7 +376,7 @@ type themeDump struct {
 	comicOK  bool
 }
 
-// renderThemeDump mirrors RunDemoDumpMode in native/island-win/src/main.cpp:
+// renderThemeDump mirrors RunDemoDumpMode in the C++ island's main.cpp:
 // both shots of a theme share one 410 x minWinH stage at 192 DPI.
 func renderThemeDump(t *testing.T, r *IslandRenderer, dir string) []themeDump {
 	t.Helper()

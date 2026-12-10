@@ -1,6 +1,6 @@
 package islandwin
 
-// spring.go is a 1:1 port of native/island-win/src/spring.{h,cpp}: the
+// spring.go is a 1:1 port of the C++ island's spring.{h,cpp}: the
 // damped-spring morph engine that drives the pill <-> card shell, gauge
 // fills, window snapping and the busy halo pulse. Step is allocation free.
 

@@ -1,6 +1,8 @@
 // Package islandwin hosts the pure-Go Windows Dynamic Island ("agy-dart island").
+// "The C++ island" in its comments is the standalone program this port
+// replaced; its sources remain in git history.
 //
-// config.go is a 1:1 port of native/island-win/src/config.{h,cpp}: it parses
+// config.go is a 1:1 port of the C++ island's config.{h,cpp}: it parses
 // the AGY_DART_ISLAND_* environment contract, validates every untrusted
 // value (loopback-only API base, drive-rooted local paths, mutex suffixes)
 // and owns the 128 KiB rolling crash log. It is platform independent and

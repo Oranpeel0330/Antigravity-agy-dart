@@ -10,7 +10,7 @@ import (
 )
 
 // ThemeDef is one palette/mode combination of the island. Colors are ARGB
-// (0xAARRGGBB). Ported 1:1 from native/island-win/src/themes.h.
+// (0xAARRGGBB). Ported 1:1 from the C++ island's themes.h.
 type ThemeDef struct {
 	Key     string
 	Palette string

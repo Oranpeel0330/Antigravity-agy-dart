@@ -2,7 +2,7 @@
 
 package islandwin
 
-// host_windows.go ports native/island-win/src/win32_host.{h,cpp}: the
+// host_windows.go ports the C++ island's win32_host.{h,cpp}: the
 // frameless, non-activating layered window that owns the spring engine, the
 // renderer, the sidecar client and every Win32 timer of the island. All
 // methods run on the one OS thread that called Run.
