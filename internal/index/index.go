@@ -80,24 +80,26 @@ type fileStatKey struct {
 }
 
 type Workspace struct {
-	mu            sync.RWMutex
-	id            uint64
-	root          pathutil.Abs
-	budgetBytes   int64
-	mode          Mode
-	files         []FileRecord
-	byRel         map[string]int
-	skippedBinary map[string]fileStatKey
-	postings      map[uint32][]uint32
-	nonASCIIFids  []uint32
-	orderDirty    bool
-	corpusBytes   int64
-	buildMs       float64
-	walkMs        float64
-	cacheHits     uint64
-	lastSeq       uint64
-	generation    uint64
-	matcher       *ignore.Matcher
+	mu             sync.RWMutex
+	id             uint64
+	root           pathutil.Abs
+	budgetBytes    int64
+	mode           Mode
+	files          []FileRecord
+	byRel          map[string]int
+	skippedBinary  map[string]fileStatKey
+	postings       map[uint32][]uint32
+	nonASCIIFids   []uint32
+	orderDirty     bool
+	corpusBytes    int64
+	buildMs        float64
+	walkMs         float64
+	cacheHits      uint64
+	lastSeq        uint64
+	generation     uint64
+	matcher        *ignore.Matcher
+	buildFileReads int64
+	syncFileReads  atomic.Int64
 }
 
 var nextWorkspaceID atomic.Uint64
@@ -335,6 +337,7 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 	localMaps := make([]map[uint32][]uint32, workers)
 	localSkipped := make([]map[string]fileStatKey, workers)
 	var corpusBytes int64
+	var buildReads atomic.Int64
 	var bytesMu sync.Mutex
 	var wg sync.WaitGroup
 
@@ -348,6 +351,7 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 			var localBytes int64
 			for fid := range jobs {
 				m := metas[validIndices[fid]]
+				buildReads.Add(1)
 				data, readErr := os.ReadFile(string(m.abs))
 				if readErr != nil || len(data) == 0 || len(data) > MaxFileBytes {
 					continue
@@ -432,20 +436,21 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 	}
 
 	return &Workspace{
-		id:            nextWorkspaceID.Add(1),
-		root:          absRoot,
-		budgetBytes:   budgetBytes,
-		mode:          mode,
-		files:         compact,
-		byRel:         byRel,
-		skippedBinary: skippedBinary,
-		postings:      postings,
-		nonASCIIFids:  nonASCIIFids,
-		corpusBytes:   corpusBytes,
-		buildMs:       float64(time.Since(t0).Microseconds()) / 1000.0,
-		walkMs:        float64(tWalk.Microseconds()) / 1000.0,
-		generation:    1,
-		matcher:       matcher,
+		id:             nextWorkspaceID.Add(1),
+		root:           absRoot,
+		budgetBytes:    budgetBytes,
+		mode:           mode,
+		files:          compact,
+		byRel:          byRel,
+		skippedBinary:  skippedBinary,
+		postings:       postings,
+		nonASCIIFids:   nonASCIIFids,
+		corpusBytes:    corpusBytes,
+		buildMs:        float64(time.Since(t0).Microseconds()) / 1000.0,
+		walkMs:         float64(tWalk.Microseconds()) / 1000.0,
+		generation:     1,
+		matcher:        matcher,
+		buildFileReads: buildReads.Load(),
 	}, nil
 }
 
@@ -775,6 +780,7 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		ws.walkMs = rebuilt.walkMs
 		ws.generation++
 		ws.matcher = rebuilt.matcher
+		ws.syncFileReads.Add(rebuilt.buildFileReads)
 		ws.mu.Unlock()
 		return nil
 	}
@@ -819,6 +825,7 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 			}
 			continue
 		}
+		ws.syncFileReads.Add(1)
 		data, readErr := os.ReadFile(string(abs))
 		if readErr != nil || len(data) == 0 {
 			if exists && ws.files[fid].Size >= 0 {

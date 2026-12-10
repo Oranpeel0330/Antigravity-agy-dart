@@ -1027,8 +1027,9 @@ func isObjectClueASCII(b byte) bool {
 		b == '_' || b == '.' || b == '/' || b == '\\' || b == '-'
 }
 
-// hasObjectClue is the exact non-regex equivalent of reObjectClue:
-// `[A-Za-z0-9_./\\-]{2,}|[\x{4e00}-\x{9fff}]{2,}`.
+// hasObjectClue checks for at least two consecutive ASCII object-clue characters
+// ([A-Za-z0-9_./\\-]{2,}) or two consecutive CJK ideographs ([\u4e00-\u9fff]{2,}),
+// without Unicode case-folding extras (e.g. U+017F ſ, U+212A K).
 func hasObjectClue(s string) bool {
 	asciiRun := 0
 	cjkRun := 0
