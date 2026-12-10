@@ -120,6 +120,14 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 	if convID == "" {
 		convID = "default"
 	}
+	// The custom Stop belongs to the previous blocked turn only until another invocation starts.
+	if convID != "default" {
+		if blocked, ok, _ := store.GetMeta(db.Q, store.KeyIdleBlockedTurn(convID)); ok && blocked == "1" {
+			_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
+				return store.DelMeta(tx.Q, store.KeyIdleBlockedTurn(convID))
+			})
+		}
+	}
 	isCompactCmd := transcript.IsSlashCompactText(c.Turn.LastUserInput)
 	ctxTokens := c.Turn.ContextTokens
 	if !c.Turn.HasContextTokens && hasTail && tail.Usage.ContextTokens > 0 {

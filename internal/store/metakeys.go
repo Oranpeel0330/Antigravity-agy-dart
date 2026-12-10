@@ -425,6 +425,14 @@ func KeyKeepaliveConv(c identity.ConvID) MetaKey[KeepaliveConvState] {
 	return jsonOf[KeepaliveConvState]("cache:ttl_keepalive_state:" + string(c))
 }
 
+func KeyKeepaliveGlobalMax() MetaKey[int64] {
+	return int64Str("cache:ttl_keepalive_global_max_count")
+}
+
+func KeyKeepaliveLastNonZeroMax() MetaKey[int64] {
+	return int64Str("cache:ttl_keepalive_last_nonzero_max")
+}
+
 func KeyIslandShowQuota() MetaKey[string] {
 	return raw("island_show_quota")
 }
