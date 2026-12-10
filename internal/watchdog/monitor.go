@@ -84,13 +84,14 @@ type SessionStatus struct {
 }
 
 type Status struct {
-	WatchdogEnabled bool
-	LastTickTs      int64
-	SleepGuardCount int
-	LastSleepJumpMs int64
-	StatCalls       int64
-	KeepaliveBusy   bool
-	Sessions        map[identity.ConvID]SessionStatus
+	WatchdogEnabled    bool
+	LastTickTs         int64
+	SleepGuardCount    int
+	LastSleepJumpMs    int64
+	StatCalls          int64
+	KeepaliveBusy      bool
+	GlobalKeepaliveMax int
+	Sessions           map[identity.ConvID]SessionStatus
 }
 
 type KeepaliveSnapshot struct {
@@ -236,13 +237,60 @@ func (m *Monitor) pollIntervalMs() int64 {
 	return ms
 }
 
+func clampGlobalKeepaliveMax(v int) int {
+	if v < 0 {
+		return 0
+	}
+	if v > 20 {
+		return 20
+	}
+	return v
+}
+
+func (m *Monitor) resolveGlobalKeepaliveMax(cfg config.Snapshot) (int, bool) {
+	if m.deps.Config != nil {
+		if cfg.SourceOf("ttlKeepalive") == config.SourceEnv && !cfg.TTLKeepalive {
+			return 0, true
+		}
+		if cfg.SourceOf("ttlKeepaliveMaxCount") == config.SourceEnv {
+			return clampGlobalKeepaliveMax(cfg.TTLKeepaliveMaxCount), true
+		}
+	}
+	m.mu.RLock()
+	inMemSet := m.globalKASet
+	var inMemVal int
+	if inMemSet && m.globalKAMax != nil {
+		inMemVal = clampGlobalKeepaliveMax(*m.globalKAMax)
+	}
+	m.mu.RUnlock()
+	if inMemSet {
+		return inMemVal, true
+	}
+	if m.deps.DB != nil {
+		if raw, ok, err := store.GetMeta(m.deps.DB.Q, store.KeyKeepaliveGlobalMax()); err == nil && ok {
+			return clampGlobalKeepaliveMax(int(raw)), true
+		}
+	}
+	if !cfg.TTLKeepalive {
+		return 0, false
+	}
+	return clampGlobalKeepaliveMax(cfg.TTLKeepaliveMaxCount), false
+}
+
 func (m *Monitor) Snapshot() Status {
+	var cfg config.Snapshot
+	if m.deps.Config != nil {
+		cfg = m.deps.Config.Current()
+	}
+	globalMax, _ := m.resolveGlobalKeepaliveMax(cfg)
+
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	cp := m.lastStatus
 	cp.StatCalls = m.statCalls.Load()
 	cp.KeepaliveBusy = m.KeepaliveBusy()
+	cp.GlobalKeepaliveMax = globalMax
 	cp.Sessions = make(map[identity.ConvID]SessionStatus, len(m.lastStatus.Sessions))
 	for k, v := range m.lastStatus.Sessions {
 		cp.Sessions[k] = v
@@ -297,15 +345,12 @@ func (m *Monitor) KeepaliveInfo(convID identity.ConvID) KeepaliveSnapshot {
 	if cm, ok := m.convMem[targetConv]; ok {
 		usedCount = cm.Keepalive.UsedCount
 	}
-	globalMax := 0
-	globalExplicit := m.globalKASet
-	if m.globalKASet && m.globalKAMax != nil {
-		globalMax = *m.globalKAMax
-	}
 	if st, ok := m.lastStatus.Sessions[targetConv]; ok && st.IsSubagent {
 		isSubagent = true
 	}
 	m.mu.RUnlock()
+
+	globalMax, globalExplicit := m.resolveGlobalKeepaliveMax(cfg)
 
 	cfgExplicit := false
 	if m.deps.Config != nil {
@@ -402,11 +447,16 @@ func (m *Monitor) Tick(ctx context.Context) Status {
 	if m.desktopOver != nil {
 		desktopEnabled = *m.desktopOver
 	}
-	globalKAMax := m.globalKAMax
-	globalKASet := m.globalKASet
 	sleepGuardCount := m.clock.sleepGuardCount
 	lastSleepJumpMs := m.clock.lastSleepJumpMs
 	m.mu.Unlock()
+
+	resolvedGlobalMax, globalKASet := m.resolveGlobalKeepaliveMax(cfg)
+	var globalKAMax *int
+	if globalKASet {
+		v := resolvedGlobalMax
+		globalKAMax = &v
+	}
 
 	planRes := plan(planInput{
 		WatchdogEnabled:      cfg.StallWatchdog,
@@ -428,13 +478,14 @@ func (m *Monitor) Tick(ctx context.Context) Status {
 	m.apply(ctx, planRes.Actions, nowWall)
 
 	status := Status{
-		WatchdogEnabled: cfg.StallWatchdog,
-		LastTickTs:      nowWall,
-		SleepGuardCount: sleepGuardCount,
-		LastSleepJumpMs: lastSleepJumpMs,
-		StatCalls:       m.statCalls.Load(),
-		KeepaliveBusy:   m.KeepaliveBusy(),
-		Sessions:        planRes.Evaluations,
+		WatchdogEnabled:    cfg.StallWatchdog,
+		LastTickTs:         nowWall,
+		SleepGuardCount:    sleepGuardCount,
+		LastSleepJumpMs:    lastSleepJumpMs,
+		StatCalls:          m.statCalls.Load(),
+		KeepaliveBusy:      m.KeepaliveBusy(),
+		GlobalKeepaliveMax: resolvedGlobalMax,
+		Sessions:           planRes.Evaluations,
 	}
 
 	m.mu.Lock()
@@ -926,8 +977,28 @@ func (m *Monitor) Act(ctx context.Context, a UserAction) (ActionResult, error) {
 		return ActionResult{OK: true, ConversationID: targetConv}, nil
 
 	case ActionSetGlobalKA:
+		nextVal := 0
+		if a.MaxCount != nil {
+			nextVal = clampGlobalKeepaliveMax(*a.MaxCount)
+		} else if a.Enabled != nil && *a.Enabled {
+			nextVal = 1
+		}
+		if m.deps.DB != nil {
+			if err := m.deps.DB.Update(ctx, func(tx *store.Tx) error {
+				if err := store.SetMeta(tx.Q, store.KeyKeepaliveGlobalMax(), int64(nextVal)); err != nil {
+					return err
+				}
+				if nextVal >= 1 {
+					return store.SetMeta(tx.Q, store.KeyKeepaliveLastNonZeroMax(), int64(nextVal))
+				}
+				return nil
+			}); err != nil {
+				return ActionResult{OK: false, Error: err.Error()}, err
+			}
+		}
 		m.mu.Lock()
-		m.globalKAMax = a.MaxCount
+		v := nextVal
+		m.globalKAMax = &v
 		m.globalKASet = true
 		m.mu.Unlock()
 		return ActionResult{OK: true}, nil
