@@ -29,6 +29,12 @@ var installedPluginPathRE = regexp.MustCompile(
 )
 
 func stripExtendedPrefix(p string) string {
+	if isWindowsVolumeGUIDPath(p) {
+		if strings.HasPrefix(p, `\??\`) {
+			return `\\?\` + p[4:]
+		}
+		return p
+	}
 	if len(p) >= 8 && strings.EqualFold(p[:8], `\\?\UNC\`) {
 		return `\\` + p[8:]
 	}
@@ -65,15 +71,18 @@ func Resolve(base, p string) (Abs, error) {
 	return Abs(filepath.Clean(stripExtendedPrefix(abs))), nil
 }
 
+func isWindowsVolumeGUIDPath(p string) bool {
+	lower := strings.ToLower(p)
+	return strings.HasPrefix(lower, `\\?\volume{`) ||
+		strings.HasPrefix(lower, `//?/volume{`) ||
+		strings.HasPrefix(lower, `\??\volume{`)
+}
+
 func Real(p Abs) (Abs, error) {
 	if p == "" {
 		return "", errors.New("pathutil: empty path")
 	}
-	resolved, err := filepath.EvalSymlinks(string(p))
-	if err != nil {
-		return "", err
-	}
-	return Abs(filepath.Clean(stripExtendedPrefix(resolved))), nil
+	return realPath(p)
 }
 
 func ConfirmRoot(raw string) (ConfirmedRoot, error) {

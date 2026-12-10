@@ -676,7 +676,6 @@ func cleanStringList(items []string, limit int) []string {
 var (
 	reProhibitionZH = regexp.MustCompile(`禁止|不得|不能|不要|不可|切勿|严禁|不许|勿|仅限|只能|必须先|务必先`)
 	reProhibitionEN = regexp.MustCompile(`(?i)\b(?:do not|don't|never|must not|mustn't|cannot|can't|forbid|prohibit|disallow|avoid|until|unless)\b`)
-	reObjectClue    = regexp.MustCompile(`(?i)[A-Za-z0-9_./\\-]{2,}|[\x{4e00}-\x{9fff}]{2,}`)
 	reListHeaderZH  = regexp.MustCompile(`(?:约束|限制|禁区|禁止|规则|边界|原则|要求|注意事项)`)
 	reListHeaderEN  = regexp.MustCompile(`(?i)\b(?:constraints?|rules?|restrictions?|boundaries|forbidden|requirements?|do not|don't)\b`)
 )
@@ -684,17 +683,18 @@ var (
 type quotePair struct {
 	open  rune
 	close rune
+	shell string
 	bit   uint32
 }
 
 var quotePairs = map[rune]quotePair{
-	'"':      {open: '"', close: '"', bit: 1 << 0},
-	'\'':     {open: '\'', close: '\'', bit: 1 << 1},
-	'\u201c': {open: '\u201c', close: '\u201d', bit: 1 << 2},
-	'\u2018': {open: '\u2018', close: '\u2019', bit: 1 << 3},
-	'「':      {open: '「', close: '」', bit: 1 << 4},
-	'『':      {open: '『', close: '』', bit: 1 << 5},
-	'«':      {open: '«', close: '»', bit: 1 << 6},
+	'"':      {open: '"', close: '"', shell: `""`, bit: 1 << 0},
+	'\'':     {open: '\'', close: '\'', shell: `''`, bit: 1 << 1},
+	'\u201c': {open: '\u201c', close: '\u201d', shell: "\u201c\u201d", bit: 1 << 2},
+	'\u2018': {open: '\u2018', close: '\u2019', shell: "\u2018\u2019", bit: 1 << 3},
+	'「':      {open: '「', close: '」', shell: "「」", bit: 1 << 4},
+	'『':      {open: '『', close: '』', shell: "『』", bit: 1 << 5},
+	'«':      {open: '«', close: '»', shell: "«»", bit: 1 << 6},
 }
 
 type savedSpan struct {
@@ -703,6 +703,7 @@ type savedSpan struct {
 }
 
 type maskedLine struct {
+	original    string
 	masked      string
 	tokenPrefix string
 	tokenSuffix string
@@ -743,14 +744,17 @@ func maskQuotedSpansForLine(line string) maskedLine {
 	const tokenSuffix = "\uE001"
 
 	var out strings.Builder
+	out.Grow(len(line))
 	var saved []savedSpan
 	var missingQuoteMask uint32
 	var missingBacktickMask uint32
+	var numBuf [20]byte
 
 	chunkStart := 0
 	n := len(line)
 	for i := 0; i < n; {
-		if line[i] == '`' {
+		b := line[i]
+		if b == '`' {
 			runEnd := i + 1
 			for runEnd < n && line[runEnd] == '`' {
 				runEnd++
@@ -789,19 +793,32 @@ func maskQuotedSpansForLine(line string) maskedLine {
 				out.WriteString(line[chunkStart:i])
 			}
 			idx := len(saved)
-			ticks := line[i:runEnd]
+			var shell string
+			switch tickLen {
+			case 1:
+				shell = "``"
+			case 2:
+				shell = "````"
+			default:
+				ticks := line[i:runEnd]
+				shell = ticks + ticks
+			}
 			saved = append(saved, savedSpan{
 				raw:   line[i : closeStart+tickLen],
-				shell: ticks + ticks,
+				shell: shell,
 			})
 			out.WriteString(tokenPrefix)
-			out.WriteString(strconv.Itoa(idx))
+			out.Write(strconv.AppendInt(numBuf[:0], int64(idx), 10))
 			out.WriteString(tokenSuffix)
 			i = closeStart + tickLen
 			chunkStart = i
 			continue
 		}
 
+		if b < utf8.RuneSelf && b != '"' && b != '\'' {
+			i++
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(line[i:])
 		spec, ok := quotePairs[r]
 		if !ok || (missingQuoteMask&spec.bit) != 0 {
@@ -848,22 +865,23 @@ func maskQuotedSpansForLine(line string) maskedLine {
 		idx := len(saved)
 		saved = append(saved, savedSpan{
 			raw:   line[i:closeEnd],
-			shell: string(spec.open) + string(spec.close),
+			shell: spec.shell,
 		})
 		out.WriteString(tokenPrefix)
-		out.WriteString(strconv.Itoa(idx))
+		out.Write(strconv.AppendInt(numBuf[:0], int64(idx), 10))
 		out.WriteString(tokenSuffix)
 		i = closeEnd
 		chunkStart = i
 	}
 
 	if len(saved) == 0 {
-		return maskedLine{masked: line}
+		return maskedLine{original: line, masked: line}
 	}
 	if chunkStart < n {
 		out.WriteString(line[chunkStart:])
 	}
 	return maskedLine{
+		original:    line,
 		masked:      out.String(),
 		tokenPrefix: tokenPrefix,
 		tokenSuffix: tokenSuffix,
@@ -876,7 +894,10 @@ func (m maskedLine) replaceTokens(seg string, useRaw bool) string {
 		return seg
 	}
 	var b strings.Builder
+	b.Grow(len(seg))
 	pos := 0
+	prefixLen := len(m.tokenPrefix)
+	suffixLen := len(m.tokenSuffix)
 	for {
 		rel := strings.Index(seg[pos:], m.tokenPrefix)
 		if rel < 0 {
@@ -885,28 +906,162 @@ func (m maskedLine) replaceTokens(seg string, useRaw bool) string {
 		}
 		start := pos + rel
 		b.WriteString(seg[pos:start])
-		numStart := start + len(m.tokenPrefix)
+		numStart := start + prefixLen
 		endRel := strings.Index(seg[numStart:], m.tokenSuffix)
 		if endRel < 0 {
 			b.WriteString(seg[start:])
 			break
 		}
 		numStr := seg[numStart : numStart+endRel]
-		idx, err := strconv.Atoi(numStr)
-		if err != nil || idx < 0 || idx >= len(m.saved) {
-			b.WriteString(seg[start : numStart+endRel+len(m.tokenSuffix)])
+		idx := -1
+		if len(numStr) > 0 && len(numStr) <= 9 {
+			v := 0
+			ok := true
+			for k := 0; k < len(numStr); k++ {
+				c := numStr[k]
+				if c < '0' || c > '9' {
+					ok = false
+					break
+				}
+				v = v*10 + int(c-'0')
+			}
+			if ok {
+				idx = v
+			}
+		}
+		if idx < 0 || idx >= len(m.saved) {
+			b.WriteString(seg[start : numStart+endRel+suffixLen])
 		} else if useRaw {
 			b.WriteString(m.saved[idx].raw)
 		} else {
 			b.WriteString(m.saved[idx].shell)
 		}
-		pos = numStart + endRel + len(m.tokenSuffix)
+		pos = numStart + endRel + suffixLen
 	}
 	return b.String()
 }
 
-func (m maskedLine) toTriggerText(seg string) string  { return m.replaceTokens(seg, false) }
-func (m maskedLine) toOriginalText(seg string) string { return m.replaceTokens(seg, true) }
+func (m maskedLine) toTriggerText(seg string) string { return m.replaceTokens(seg, false) }
+func (m maskedLine) toOriginalText(seg string) string {
+	if seg == m.masked && m.original != "" {
+		return m.original
+	}
+	return m.replaceTokens(seg, true)
+}
+
+// toMatchText replaces masked-span tokens with a single non-word separator ';'
+// and collapses consecutive token/whitespace runs into one ';', preserving exact
+// word-boundary and phrase-separation semantics for prohibition/classification regexes
+// while shrinking backtick/quote-heavy inputs to O(non-quoted text).
+func (m maskedLine) toMatchText(seg string) string {
+	if len(m.saved) == 0 || m.tokenPrefix == "" {
+		return seg
+	}
+	var b strings.Builder
+	prefixLen := len(m.tokenPrefix)
+	suffixLen := len(m.tokenSuffix)
+	pos := 0
+	prevWasSep := false
+	for {
+		rel := strings.Index(seg[pos:], m.tokenPrefix)
+		if rel < 0 {
+			if pos < len(seg) {
+				b.WriteString(seg[pos:])
+			}
+			break
+		}
+		start := pos + rel
+		between := seg[pos:start]
+		if !prevWasSep || strings.Trim(between, " \t") != "" {
+			b.WriteString(between)
+			prevWasSep = false
+		}
+		numStart := start + prefixLen
+		endRel := strings.Index(seg[numStart:], m.tokenSuffix)
+		if endRel < 0 {
+			b.WriteString(seg[start:])
+			break
+		}
+		numStr := seg[numStart : numStart+endRel]
+		idx := -1
+		if len(numStr) > 0 && len(numStr) <= 9 {
+			v := 0
+			ok := true
+			for k := 0; k < len(numStr); k++ {
+				c := numStr[k]
+				if c < '0' || c > '9' {
+					ok = false
+					break
+				}
+				v = v*10 + int(c-'0')
+			}
+			if ok {
+				idx = v
+			}
+		}
+		if idx < 0 || idx >= len(m.saved) {
+			b.WriteString(seg[start : numStart+endRel+suffixLen])
+			prevWasSep = false
+		} else if !prevWasSep {
+			b.WriteByte(';')
+			prevWasSep = true
+		}
+		pos = numStart + endRel + suffixLen
+	}
+	return b.String()
+}
+
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return true
+		}
+	}
+	return false
+}
+
+func isObjectClueASCII(b byte) bool {
+	return (b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') ||
+		b == '_' || b == '.' || b == '/' || b == '\\' || b == '-'
+}
+
+// hasObjectClue checks for at least two consecutive ASCII object-clue characters
+// ([A-Za-z0-9_./\\-]{2,}) or two consecutive CJK ideographs ([\u4e00-\u9fff]{2,}),
+// without Unicode case-folding extras (e.g. U+017F ſ, U+212A K).
+func hasObjectClue(s string) bool {
+	asciiRun := 0
+	cjkRun := 0
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			cjkRun = 0
+			if isObjectClueASCII(b) {
+				asciiRun++
+				if asciiRun >= 2 {
+					return true
+				}
+			} else {
+				asciiRun = 0
+			}
+			i++
+			continue
+		}
+		asciiRun = 0
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r >= 0x4e00 && r <= 0x9fff {
+			cjkRun++
+			if cjkRun >= 2 {
+				return true
+			}
+		} else {
+			cjkRun = 0
+		}
+		i += size
+	}
+	return false
+}
 
 func isASCIIWordByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
@@ -925,6 +1080,11 @@ func splitMaskedLineSentences(masked string) []string {
 	start := 0
 	n := len(trimmed)
 	for i := 0; i < n; {
+		b := trimmed[i]
+		if b != ';' && b != 0xE3 && b != 0xEF {
+			i++
+			continue
+		}
 		r, size := utf8.DecodeRuneInString(trimmed[i:])
 		if r == '。' || r == '！' || r == '？' || r == '；' || r == ';' {
 			seg := strings.TrimSpace(trimmed[start:i])
@@ -1047,13 +1207,27 @@ func splitInlineMixedBullets(line string) []string {
 	n := len(trimmed)
 	for i := 0; i < n; i++ {
 		if i > 0 && (trimmed[i] == ' ' || trimmed[i] == '\t') {
-			rest := strings.TrimLeft(trimmed[i:], " \t")
+			j := i + 1
+			for j < n && (trimmed[j] == ' ' || trimmed[j] == '\t') {
+				j++
+			}
+			if j >= n {
+				break
+			}
+			c := trimmed[j]
+			if c != '-' && c != '*' && c != '+' && c != '(' && (c < '0' || c > '9') && c < utf8.RuneSelf {
+				i = j - 1
+				continue
+			}
+			rest := trimmed[j:]
 			if _, ok := stripBulletPrefix(rest); ok {
 				if seg := strings.TrimSpace(trimmed[start:i]); seg != "" {
 					items = append(items, seg)
 				}
-				start = n - len(rest)
+				start = j
 				i = start
+			} else {
+				i = j - 1
 			}
 		}
 	}
@@ -1087,10 +1261,10 @@ func hasExplicitProhibition(triggerText, originalText string) bool {
 	if triggerText == "" || originalText == "" {
 		return false
 	}
-	if !reProhibitionZH.MatchString(triggerText) && !reProhibitionEN.MatchString(triggerText) {
+	if (!hasNonASCII(triggerText) || !reProhibitionZH.MatchString(triggerText)) && !reProhibitionEN.MatchString(triggerText) {
 		return false
 	}
-	return reObjectClue.MatchString(originalText)
+	return hasObjectClue(originalText)
 }
 
 func ExtractUserConstraints(texts []string) []string {
@@ -1129,7 +1303,7 @@ func ExtractUserConstraints(texts []string) []string {
 							continue
 						}
 						q := maskQuotedSpansForLine(subBody)
-						trig := strings.TrimSpace(q.toTriggerText(q.masked))
+						trig := strings.TrimSpace(q.toMatchText(q.masked))
 						if trig == "" {
 							continue
 						}
@@ -1145,29 +1319,51 @@ func ExtractUserConstraints(texts []string) []string {
 			}
 
 			lineMask := maskQuotedSpansForLine(trimmed)
-			triggerLine := strings.TrimSpace(lineMask.toTriggerText(lineMask.masked))
-			if isConstraintListHeader(triggerLine) {
-				inConstraintList = true
-				continue
+			if strings.HasPrefix(trimmed, "#") ||
+				strings.HasSuffix(trimmed, ":") ||
+				strings.HasSuffix(trimmed, "：") ||
+				strings.HasSuffix(trimmed, ":**") ||
+				strings.HasSuffix(trimmed, "：**") {
+				triggerLine := strings.TrimSpace(lineMask.toTriggerText(lineMask.masked))
+				if isConstraintListHeader(triggerLine) {
+					inConstraintList = true
+					continue
+				}
 			}
 
 			for _, sub := range splitInlineMixedBullets(lineMask.masked) {
 				subClean, _ := stripBulletPrefix(sub)
 				for _, maskedSeg := range splitMaskedLineSentences(subClean) {
-					trig := strings.TrimSpace(lineMask.toTriggerText(maskedSeg))
+					trig := strings.TrimSpace(lineMask.toMatchText(maskedSeg))
 					if trig == "" {
 						continue
 					}
-					orig := strings.TrimSpace(lineMask.toOriginalText(maskedSeg))
-					if orig == "" {
+					hasProhib := (hasNonASCII(trig) && reProhibitionZH.MatchString(trig)) || reProhibitionEN.MatchString(trig)
+					if hasProhib {
+						orig := strings.TrimSpace(lineMask.toOriginalText(maskedSeg))
+						if orig == "" {
+							continue
+						}
+						if hasObjectClue(orig) {
+							tier1 = append(tier1, orig)
+							continue
+						}
+						kind := transcript.ClassifyInstructionKind(trig)
+						if kind == transcript.InstructionRestriction ||
+							kind == transcript.InstructionRevocation ||
+							kind == transcript.InstructionScope {
+							tier1 = append(tier1, orig)
+						}
 						continue
 					}
 					kind := transcript.ClassifyInstructionKind(trig)
-					if hasExplicitProhibition(trig, orig) ||
-						kind == transcript.InstructionRestriction ||
+					if kind == transcript.InstructionRestriction ||
 						kind == transcript.InstructionRevocation ||
 						kind == transcript.InstructionScope {
-						tier1 = append(tier1, orig)
+						orig := strings.TrimSpace(lineMask.toOriginalText(maskedSeg))
+						if orig != "" {
+							tier1 = append(tier1, orig)
+						}
 					}
 				}
 			}

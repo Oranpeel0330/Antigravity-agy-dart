@@ -17,7 +17,8 @@ var (
 	zeroErrorKVRE      = regexp.MustCompile(`(?i)\b(?:errors?|fail(?:ed|ures?)?)\s*[:=]?\s*0(?:\s+(?:pass(?:ed)?|fail(?:ed|ures?)?|errors?|warnings?|skipped?|ignored|todo|total|ok|tests?|suites?|assertions?|duration)\b|[.,;)\]\}|/(]|$)`)
 	failureTimeoutRE   = regexp.MustCompile(`(?i)\btimed\s+out\b`)
 	ansiOSCSequenceRE  = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	ansiCSISequenceRE  = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	ansiCSISequenceRE  = regexp.MustCompile(`\x1b\[[0-9:;<=>?]*[ -/]*[@-~]`)
+	ansiNFSequenceRE   = regexp.MustCompile(`\x1b[ -/]+[0-~]`)
 	ansiShortEscapeRE  = regexp.MustCompile(`\x1b[@-Z\\-_]`)
 )
 
@@ -30,6 +31,7 @@ func StripANSIAndProgress(text string) string {
 	}
 	clean := ansiOSCSequenceRE.ReplaceAllString(text, "")
 	clean = ansiCSISequenceRE.ReplaceAllString(clean, "")
+	clean = ansiNFSequenceRE.ReplaceAllString(clean, "")
 	clean = ansiShortEscapeRE.ReplaceAllString(clean, "")
 	clean = strings.ReplaceAll(clean, "\r\n", "\n")
 	if strings.ContainsRune(clean, '\r') {

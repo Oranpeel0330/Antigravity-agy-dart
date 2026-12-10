@@ -63,6 +63,22 @@ func TestPrepareRejectsEscapesAmbiguousAndOverlap(t *testing.T) {
 	}}); len(errs) == 0 {
 		t.Fatal("expected out-of-bounds line range to fail")
 	}
+
+	// Non-UTF-8 files (GB18030 / UTF-16LE) must remain strictly rejected for hunk edits.
+	if err := os.WriteFile(filepath.Join(dir, "gb.txt"), []byte{0xC4, 0xE3, 0xBA, 0xC3, '\n'}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "u16.txt"), []byte{0xFF, 0xFE, 'h', 0x00, 'i', 0x00}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, nonUTF8 := range []string{"gb.txt", "u16.txt"} {
+		if _, errs := Prepare(root, []Edit{{
+			Path:  nonUTF8,
+			Hunks: []Hunk{{Target: "hi", Replacement: "bye"}},
+		}}); len(errs) == 0 || !strings.Contains(errs[0].Message, "unsupported non-UTF-8") {
+			t.Fatalf("expected edit rejection for non-UTF-8 file %s, got %+v", nonUTF8, errs)
+		}
+	}
 }
 
 func TestCommitAtomicRollbackAndBestEffortAndDryRun(t *testing.T) {

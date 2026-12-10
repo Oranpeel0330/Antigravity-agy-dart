@@ -133,7 +133,7 @@ The following modules were authored from scratch under the MIT License for `agy-
 
 ## 5. Go Compile-Time / Statically Linked Modules
 
-The `agy-dart` Go binary compiles and statically links the following 4 Go modules (MIT / MIT-0 / BSD-3-Clause, verified via `go list -m all`):
+The `agy-dart` Go binary compiles and statically links the following 5 Go modules (MIT / MIT-0 / BSD-3-Clause, verified via `go list -m all`):
 
 | Module | Version | License | Purpose |
 | :--- | :--- | :---: | :--- |
@@ -141,6 +141,7 @@ The `agy-dart` Go binary compiles and statically links the following 4 Go module
 | **[github.com/ncruces/go-sqlite3-wasm/v6](https://github.com/ncruces/go-sqlite3-wasm/v6)** | `v6.7.35401` | MIT-0 | Embedded SQLite3 WebAssembly binary |
 | **[github.com/ncruces/julianday](https://github.com/ncruces/julianday)** | `v1.0.0` | MIT | Julian day number conversion for SQLite |
 | **[golang.org/x/sys](https://pkg.go.dev/golang.org/x/sys)** | `v0.50.0` | BSD-3-Clause | Low-level OS system call wrappers |
+| **[golang.org/x/text](https://pkg.go.dev/golang.org/x/text)** | `v0.45.0` | BSD-3-Clause | Pure-Go UTF-16 & GB18030 text decoders |
 
 ---
 
