@@ -207,13 +207,27 @@ func (d Deps) currentConfig() config.Snapshot {
 	return config.Load(nil)
 }
 
-func (d Deps) denySensitive() bool {
-	guard := strings.ToLower(strings.TrimSpace(d.currentConfig().SensitiveFileGuard))
+func (d Deps) currentConfigFor(workspaceDir string) config.Snapshot {
+	if strings.TrimSpace(workspaceDir) == "" {
+		return d.currentConfig()
+	}
+	if d.Config != nil {
+		return d.Config.CurrentForWorkspace(workspaceDir)
+	}
+	return config.LoadWithWorkspace(nil, workspaceDir)
+}
+
+func denySensitiveFor(snap config.Snapshot) bool {
+	guard := strings.ToLower(strings.TrimSpace(snap.SensitiveFileGuard))
 	return guard != "off" && guard != "allow" && guard != "ignore"
 }
 
-func (d Deps) searchCacheTTL() time.Duration {
-	ms := d.currentConfig().SearchCacheTTLMs
+func (d Deps) denySensitive() bool {
+	return denySensitiveFor(d.currentConfig())
+}
+
+func searchCacheTTLFor(snap config.Snapshot) time.Duration {
+	ms := snap.SearchCacheTTLMs
 	if ms < 0 {
 		return 0
 	}
@@ -223,7 +237,7 @@ func (d Deps) searchCacheTTL() time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
-func (d Deps) resolveWorkspace(ctx context.Context, c mcp.Call, cwdArg string, requireConfirmed bool) (pathutil.ConfirmedRoot, error) {
+func (d Deps) resolveWorkspace(ctx context.Context, c mcp.Call, cwdArg string, requireConfirmed bool) (pathutil.ConfirmedRoot, bool, error) {
 	wsRes := d.Workspace
 	if wsRes == nil {
 		wsRes = workspace.NewResolver(d.Config, nil)
@@ -242,9 +256,9 @@ func (d Deps) resolveWorkspace(ctx context.Context, c mcp.Call, cwdArg string, r
 		RequireConfirmed:     requireConfirmed,
 	})
 	if err != nil {
-		return pathutil.ConfirmedRoot{}, err
+		return pathutil.ConfirmedRoot{}, false, err
 	}
-	return res.Root, nil
+	return res.Root, res.Confirmed, nil
 }
 
 func (d Deps) sessionID(c mcp.Call, root pathutil.ConfirmedRoot) identity.SessionID {

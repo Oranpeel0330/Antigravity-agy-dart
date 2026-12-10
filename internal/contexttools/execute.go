@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"agy-dart/internal/filters"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/sandbox"
@@ -42,7 +43,7 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_execute): %v", err)
 	}
-	snap := d.snapshot()
+	snap := d.snapshotFor(string(cr.Logical()))
 	sessionID, _ := d.resolveSession(c, cr, true, args.SessionID, "")
 
 	expandedFile := strings.TrimSpace(args.File)
@@ -129,6 +130,7 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 	rawCombined += timeoutHint
 
+	rawCombined = filters.StripANSIAndProgress(rawCombined)
 	fullOutput := rawCombined
 	redactedCount := out.PEMRedactions
 	if snap.SecretRedaction {
@@ -290,7 +292,7 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_batch): %v", err)
 	}
-	snap := d.snapshot()
+	snap := d.snapshotFor(string(cr.Logical()))
 	sessionID, _ := d.resolveSession(c, cr, true, "", "")
 
 	timeout := time.Duration(snap.ExecTimeoutMs) * time.Millisecond
@@ -312,6 +314,7 @@ func (d Deps) callBatch(ctx context.Context, c mcp.Call) mcp.Reply {
 			sec += "\n[stderr]\n" + res.Stderr
 		}
 		sec += "\n"
+		sec = filters.StripANSIAndProgress(sec)
 		if snap.SecretRedaction {
 			var hits int
 			sec, hits = security.Redact(sec)

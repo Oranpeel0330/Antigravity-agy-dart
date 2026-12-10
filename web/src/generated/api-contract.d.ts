@@ -48,6 +48,9 @@ export interface Chunk {
   ord: number;
   title: string;
   body: string;
+  startLine?: number;
+  endLine?: number;
+  scope?: string;
 }
 
 export interface CutoffRequest {
@@ -193,6 +196,9 @@ export interface Hit {
   rrfScore: number;
   matches: number;
   snippet: string;
+  startLine?: number;
+  endLine?: number;
+  context?: string;
 }
 
 export interface HostConversationMetaDTO {
@@ -277,6 +283,8 @@ export interface MaintenanceResult {
   ftsOptimized: boolean;
   vacuumed: boolean;
   checkpointStatus: string;
+  prunedDeleted?: number;
+  evictedSources?: number;
   storageHealth: StorageHealth;
 }
 

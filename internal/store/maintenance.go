@@ -83,6 +83,8 @@ type Maintenance struct {
 	FullOptimize  bool
 	Vacuum        bool
 	WALCheckpoint bool
+	PruneDeleted  bool
+	MaxDBBytes    int64
 }
 
 type MaintenanceResult struct {
@@ -90,6 +92,8 @@ type MaintenanceResult struct {
 	FTSOptimized     bool          `json:"ftsOptimized"`
 	Vacuumed         bool          `json:"vacuumed"`
 	CheckpointStatus string        `json:"checkpointStatus"`
+	PrunedDeleted    int64         `json:"prunedDeleted,omitempty"`
+	EvictedSources   int64         `json:"evictedSources,omitempty"`
 	Health           StorageHealth `json:"storageHealth"`
 }
 
@@ -377,6 +381,7 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 			"INSERT INTO chunks(chunks) VALUES('rebuild')",
 			"DELETE FROM chunks_tri",
 			"INSERT INTO chunks_tri(chunks_tri) VALUES('rebuild')",
+			"DELETE FROM chunk_meta",
 			"DELETE FROM sources",
 			"DELETE FROM events",
 			"DELETE FROM file_reads",
@@ -399,6 +404,7 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 			   OR key LIKE 'watchdog_lease:%'
 			   OR key LIKE 'memory_distill_fp:%'
 			   OR key LIKE 'memory_archived:%'
+			   OR key LIKE 'jit_idx:%'
 			   OR key GLOB 'idle_wakeup:*'
 			   OR key GLOB 'idle_wakeup_guard:*'`,
 		} {
@@ -417,6 +423,7 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 		repoExpr := worktreeMatchSQL("workspace_dir")
 		for _, stmt := range []string{
 			fmt.Sprintf("DELETE FROM chunks_tri WHERE source_id IN (SELECT id FROM sources WHERE %s)", wtExpr),
+			fmt.Sprintf("DELETE FROM chunk_meta WHERE source_id IN (SELECT id FROM sources WHERE %s)", wtExpr),
 			fmt.Sprintf("DELETE FROM chunks WHERE %s", wtExpr),
 			fmt.Sprintf("DELETE FROM sources WHERE %s", wtExpr),
 			fmt.Sprintf("DELETE FROM events WHERE %s", wtExpr),
@@ -431,6 +438,9 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 
 	case PurgeSession:
 		sid := normSessionID(p.SessionID)
+		if err := execCount("DELETE FROM chunk_meta WHERE source_id IN (SELECT id FROM sources WHERE session_id = ?)", sid); err != nil {
+			return PurgeResult{}, err
+		}
 		for _, tbl := range []string{"chunks", "chunks_tri", "sources", "events", "file_reads", "file_snapshots", "ghost_interceptions", "session_checkpoints"} {
 			if err := execCount(fmt.Sprintf("DELETE FROM %s WHERE session_id = ?", tbl), sid); err != nil {
 				return PurgeResult{}, err
@@ -469,6 +479,7 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 		}{
 			{"DELETE FROM chunks WHERE source_id IN (SELECT id FROM sources WHERE accessed_ts < ?)", cutoffMs},
 			{"DELETE FROM chunks_tri WHERE source_id IN (SELECT id FROM sources WHERE accessed_ts < ?)", cutoffMs},
+			{"DELETE FROM chunk_meta WHERE source_id IN (SELECT id FROM sources WHERE accessed_ts < ?)", cutoffMs},
 			{"DELETE FROM sources WHERE accessed_ts < ?", cutoffMs},
 			{"DELETE FROM events WHERE created_at < ?", cutoffIso},
 			{"DELETE FROM file_reads WHERE read_ts < ?", cutoffMs},
@@ -486,11 +497,246 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 	}
 }
 
+func (db *DB) PruneDeletedFiles(ctx context.Context) (int64, error) {
+	if db == nil || db.raw == nil {
+		return 0, errors.New("store: db is closed")
+	}
+	rows, err := db.raw.QueryContext(ctx, "SELECT id, label FROM sources WHERE kind = 'file'")
+	if err != nil {
+		return 0, err
+	}
+	var missingIDs []string
+	for rows.Next() {
+		var id, label string
+		if sErr := rows.Scan(&id, &label); sErr != nil {
+			_ = rows.Close()
+			return 0, sErr
+		}
+		trimmed := strings.TrimSpace(label)
+		if trimmed == "" || strings.Contains(trimmed, "://") || !isAbsoluteLocalPath(trimmed) {
+			continue
+		}
+		if _, stErr := os.Stat(trimmed); errors.Is(stErr, os.ErrNotExist) {
+			missingIDs = append(missingIDs, id)
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return 0, rErr
+	}
+	_ = rows.Close()
+
+	if len(missingIDs) == 0 {
+		return 0, nil
+	}
+
+	if err := db.Update(ctx, func(tx *Tx) error {
+		for _, id := range missingIDs {
+			if err := deleteSourceCascade(tx.Q, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return 0, err
+	}
+	return int64(len(missingIDs)), nil
+}
+
+func isAbsoluteLocalPath(p string) bool {
+	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) {
+		return true
+	}
+	if len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
+		return true
+	}
+	return false
+}
+
+func deleteSourceCascade(q Q, sourceID string) error {
+	for _, stmt := range []string{
+		"DELETE FROM chunks WHERE source_id = ?",
+		"DELETE FROM chunks_tri WHERE source_id = ?",
+		"DELETE FROM chunk_meta WHERE source_id = ?",
+		"DELETE FROM sources WHERE id = ?",
+	} {
+		if _, err := q.qe.Exec(stmt, sourceID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (db *DB) EnforceMaxSize(ctx context.Context, maxBytes int64) (int64, error) {
+	if db == nil || db.raw == nil {
+		return 0, errors.New("store: db is closed")
+	}
+	if maxBytes <= 0 {
+		return 0, nil
+	}
+
+	targetBytes := (maxBytes * 85) / 100
+	if targetBytes < 1 {
+		targetBytes = maxBytes
+	}
+
+	var totalEvicted int64
+	for pass := 0; pass < 5; pass++ {
+		if err := ctx.Err(); err != nil {
+			return totalEvicted, err
+		}
+		health, err := db.FragmentationInfo()
+		if err != nil {
+			return totalEvicted, err
+		}
+		totalSize := health.DBSizeBytes + health.WALSizeBytes
+		if totalSize <= maxBytes {
+			return totalEvicted, nil
+		}
+
+		// Checkpoint WAL first so uncheckpointed WAL pages do not inflate totalSize.
+		if health.WALSizeBytes > 0 {
+			if _, cpErr := db.raw.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); cpErr == nil {
+				if h2, hErr := db.FragmentationInfo(); hErr == nil {
+					health = h2
+					totalSize = health.DBSizeBytes + health.WALSizeBytes
+					if totalSize <= maxBytes {
+						return totalEvicted, nil
+					}
+				}
+			}
+		}
+
+		// Reclaim existing freelist/WAL bloat first if that alone brings us below target.
+		if health.ReclaimableBytes >= 32*1024 && (health.DBSizeBytes-health.ReclaimableBytes) <= targetBytes {
+			if err := db.checkpointAndVacuum(ctx); err != nil {
+				return totalEvicted, err
+			}
+			continue
+		}
+
+		needToFree := totalSize - targetBytes
+		var passEvicted int64
+		var hasMore bool
+		err = db.Update(ctx, func(tx *Tx) error {
+			rows, qErr := tx.qe.Query(`
+				SELECT id, bytes_total
+				FROM sources
+				WHERE session_id NOT LIKE 'memory:%' AND kind != 'memory'
+				ORDER BY accessed_ts ASC, created_ts ASC, rowid ASC
+			`)
+			if qErr != nil {
+				return qErr
+			}
+			type candidate struct {
+				id    string
+				bytes int64
+			}
+			var cands []candidate
+			var totalCandBytes int64
+			for rows.Next() {
+				var c candidate
+				if sErr := rows.Scan(&c.id, &c.bytes); sErr != nil {
+					_ = rows.Close()
+					return sErr
+				}
+				if c.bytes < 1 {
+					c.bytes = 1
+				}
+				cands = append(cands, c)
+				totalCandBytes += c.bytes
+			}
+			if rErr := rows.Err(); rErr != nil {
+				_ = rows.Close()
+				return rErr
+			}
+			_ = rows.Close()
+
+			if len(cands) == 0 || totalCandBytes <= 0 {
+				return nil
+			}
+
+			var estFreed int64
+			for i, c := range cands {
+				if dErr := deleteSourceCascade(tx.Q, c.id); dErr != nil {
+					return dErr
+				}
+				passEvicted++
+				estShare := (totalSize * c.bytes) / totalCandBytes
+				if estShare < 4096 {
+					estShare = 4096
+				}
+				estFreed += estShare
+				if estFreed >= needToFree {
+					hasMore = i+1 < len(cands)
+					break
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return totalEvicted, err
+		}
+		totalEvicted += passEvicted
+
+		if passEvicted == 0 {
+			// Nothing left to evict; checkpoint/vacuum if reclaimable space exists, then stop.
+			if health.WALSizeBytes > 0 || health.ReclaimableBytes >= 32*1024 {
+				_ = db.checkpointAndVacuum(ctx)
+			}
+			return totalEvicted, nil
+		}
+
+		after, _ := db.FragmentationInfo()
+		if after.ReclaimableBytes >= 32*1024 || after.ReclaimablePct >= 5.0 || (after.DBSizeBytes+after.WALSizeBytes) > maxBytes {
+			if err := db.checkpointAndVacuum(ctx); err != nil {
+				return totalEvicted, err
+			}
+		}
+		if !hasMore {
+			return totalEvicted, nil
+		}
+	}
+	return totalEvicted, nil
+}
+
+func (db *DB) checkpointAndVacuum(ctx context.Context) error {
+	_, _ = db.raw.ExecContext(ctx, "INSERT INTO chunks(chunks) VALUES('optimize')")
+	_, _ = db.raw.ExecContext(ctx, "INSERT INTO chunks_tri(chunks_tri) VALUES('optimize')")
+	if _, err := db.raw.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		return err
+	}
+	if _, err := db.raw.ExecContext(ctx, "VACUUM"); err != nil {
+		return err
+	}
+	_ = SetMeta(db.Q, KeyLastVacuumTs(), time.Now().UnixMilli())
+	_, err := db.raw.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	return err
+}
+
 func (db *DB) Maintain(ctx context.Context, m Maintenance) (MaintenanceResult, error) {
 	if db == nil || db.raw == nil {
 		return MaintenanceResult{}, errors.New("store: db is closed")
 	}
 	res := MaintenanceResult{OK: true, CheckpointStatus: "skipped"}
+
+	if m.PruneDeleted {
+		pruned, err := db.PruneDeletedFiles(ctx)
+		if err != nil {
+			res.OK = false
+			return res, err
+		}
+		res.PrunedDeleted = pruned
+	}
+
+	if m.MaxDBBytes > 0 {
+		evicted, err := db.EnforceMaxSize(ctx, m.MaxDBBytes)
+		if err != nil {
+			res.OK = false
+			return res, err
+		}
+		res.EvictedSources = evicted
+	}
 
 	if m.OptimizeFTS {
 		for _, tbl := range []string{"chunks", "chunks_tri"} {
