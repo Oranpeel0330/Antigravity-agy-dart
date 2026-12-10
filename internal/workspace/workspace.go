@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -23,10 +24,19 @@ const (
 	installedPluginProbe = 400 * time.Millisecond
 	minRootsTimeout      = 50 * time.Millisecond
 	maxRootsTimeout      = 15000 * time.Millisecond
+	rootsRetryBackoff    = 30 * time.Second
 )
 
 type RootsLister interface {
 	ListRoots(ctx context.Context) ([]string, error)
+}
+
+type rootsEpochProvider interface {
+	RootsEpoch() uint64
+}
+
+type rootsSupportProvider interface {
+	SupportsRoots() bool
 }
 
 // ResolveOptions configures workspace resolution with optional call metadata and confirmation requirements.
@@ -47,6 +57,7 @@ type ResolveResult struct {
 	Located       bool
 	AmbiguousDirs []string
 	InsidePlugin  bool
+	pluginDir     pathutil.Abs
 }
 
 type Resolver struct {
@@ -56,10 +67,15 @@ type Resolver struct {
 	extraPluginRoots []pathutil.Abs
 	nowFn            func() int64
 
-	mu          sync.Mutex
-	cachedRoot  pathutil.ConfirmedRoot
-	hasCached   bool
-	rootsFailed bool
+	mu                sync.Mutex
+	cachedRoot        pathutil.ConfirmedRoot
+	hasCached         bool
+	lastRootsEpoch    uint64
+	rootsInvalidated  bool
+	rootsUnsupported  bool
+	rootsTimeoutCount int
+	rootsRetryAfter   time.Time
+	lastRootsFailure  string
 }
 
 func NewResolver(cfg *config.Provider, env config.Env) *Resolver {
@@ -88,7 +104,11 @@ func (r *Resolver) Invalidate() {
 	r.mu.Lock()
 	r.cachedRoot = pathutil.ConfirmedRoot{}
 	r.hasCached = false
-	r.rootsFailed = false
+	r.rootsInvalidated = false
+	r.rootsUnsupported = false
+	r.rootsTimeoutCount = 0
+	r.rootsRetryAfter = time.Time{}
+	r.lastRootsFailure = ""
 	r.mu.Unlock()
 }
 
@@ -111,9 +131,13 @@ func (r *Resolver) Resolve(ctx context.Context, opts ResolveOptions) (ResolveRes
 		return res, err
 	}
 	if !res.Confirmed && res.InsidePlugin {
+		errDir := res.Root.Real()
+		if res.pluginDir != "" {
+			errDir = res.pluginDir
+		}
 		return res, fmt.Errorf(
 			"Workspace root could not be determined (server cwd is inside plugin directory '%s'). Pass the active workspace absolute path in 'cwd'.",
-			res.Root.Real(),
+			errDir,
 		)
 	}
 	if opts.RequireConfirmed && !res.Confirmed {
@@ -123,6 +147,26 @@ func (r *Resolver) Resolve(ctx context.Context, opts ResolveOptions) (ResolveRes
 		)
 	}
 	return res, nil
+}
+
+func isNilRootsLister(rl RootsLister) bool {
+	if rl == nil {
+		return true
+	}
+	v := reflect.ValueOf(rl)
+	switch v.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+func (r *Resolver) nowTime(nowFn func() int64) time.Time {
+	if nowFn != nil {
+		return time.UnixMilli(nowFn())
+	}
+	return time.Now()
 }
 
 func (r *Resolver) resolveRaw(ctx context.Context, opts ResolveOptions) (ResolveResult, error) {
@@ -143,32 +187,95 @@ func (r *Resolver) resolveRaw(ctx context.Context, opts ResolveOptions) (Resolve
 		if expanded == "" {
 			expanded = pathutil.ExpandHome(trimmed, home)
 		}
-		isExplicitAbs := filepath.IsAbs(expanded)
-		if !isExplicitAbs && procCwd != "" {
-			expanded = filepath.Join(procCwd, expanded)
+		if filepath.IsAbs(expanded) {
+			cr, err := pathutil.ConfirmRoot(expanded)
+			if err != nil {
+				return ResolveResult{}, err
+			}
+			inside := pathutil.InsideInstalledPlugin(cr.Real(), extraPlugin...)
+			var pDir pathutil.Abs
+			if inside {
+				pDir = cr.Real()
+			}
+			return ResolveResult{Root: cr, Confirmed: true, Located: true, InsidePlugin: inside, pluginDir: pDir}, nil
 		}
-		cr, err := pathutil.ConfirmRoot(expanded)
+		baseRes, err := r.resolveBase(ctx, opts, home, procCwd, extraPlugin, storeFn, nowFn)
+		if err != nil {
+			return baseRes, err
+		}
+		joined := filepath.Join(string(baseRes.Root.Logical()), expanded)
+		cr, err := pathutil.ConfirmRoot(joined)
 		if err != nil {
 			return ResolveResult{}, err
 		}
-		inside := pathutil.InsideInstalledPlugin(cr.Real(), extraPlugin...)
-		if isExplicitAbs {
-			return ResolveResult{Root: cr, Confirmed: true, Located: true, InsidePlugin: inside}, nil
+		crInside := pathutil.InsideInstalledPlugin(cr.Real(), extraPlugin...)
+		inside := baseRes.InsidePlugin || crInside
+		var pDir pathutil.Abs
+		if crInside {
+			pDir = cr.Real()
+		} else if baseRes.InsidePlugin {
+			pDir = baseRes.Root.Real()
 		}
-		return ResolveResult{Root: cr, Confirmed: false, Located: false, InsidePlugin: inside}, nil
+		return ResolveResult{
+			Root:         cr,
+			Confirmed:    baseRes.Confirmed,
+			Located:      baseRes.Located,
+			InsidePlugin: inside,
+			pluginDir:    pDir,
+		}, nil
 	}
 
+	return r.resolveBase(ctx, opts, home, procCwd, extraPlugin, storeFn, nowFn)
+}
+
+func (r *Resolver) resolveBase(
+	ctx context.Context,
+	opts ResolveOptions,
+	home, procCwd string,
+	extraPlugin []pathutil.Abs,
+	storeFn func() (*store.DB, error),
+	nowFn func() int64,
+) (ResolveResult, error) {
 	if agyWs, ok := r.env.Lookup("ANTIGRAVITY_WORKSPACE_ROOT"); ok && strings.TrimSpace(agyWs) != "" {
 		if cr, err := r.confirmNonPluginDir(agyWs, home, extraPlugin); err == nil {
 			return ResolveResult{Root: cr, Confirmed: true, Located: true}, nil
 		}
 	}
 
+	rl := opts.Roots
+	if isNilRootsLister(rl) {
+		rl = nil
+	}
+
+	var ep rootsEpochProvider
+	var hasEpoch bool
+	var curEpoch uint64
+	if rl != nil {
+		if p, ok := rl.(rootsEpochProvider); ok {
+			ep = p
+			hasEpoch = true
+			curEpoch = p.RootsEpoch()
+		}
+	}
+
 	r.mu.Lock()
+	if hasEpoch && curEpoch != r.lastRootsEpoch {
+		r.cachedRoot = pathutil.ConfirmedRoot{}
+		r.hasCached = false
+		r.rootsInvalidated = true
+		r.rootsUnsupported = false
+		r.rootsTimeoutCount = 0
+		r.rootsRetryAfter = time.Time{}
+		r.lastRootsFailure = ""
+		r.lastRootsEpoch = curEpoch
+	}
 	hasCached := r.hasCached
 	cached := r.cachedRoot
-	rootsFailed := r.rootsFailed
+	rootsInvalidated := r.rootsInvalidated
+	rootsUnsupported := r.rootsUnsupported
+	retryAfter := r.rootsRetryAfter
 	r.mu.Unlock()
+
 	if hasCached {
 		return ResolveResult{Root: cached, Confirmed: true, Located: true}, nil
 	}
@@ -178,37 +285,137 @@ func (r *Resolver) resolveRaw(ctx context.Context, opts ResolveOptions) (Resolve
 		if absCwd, err := pathutil.Resolve("", procCwd); err == nil {
 			procInsidePlugin = pathutil.InsideInstalledPlugin(absCwd, extraPlugin...)
 		}
+		if !procInsidePlugin {
+			if cr, err := pathutil.ConfirmRoot(procCwd); err == nil {
+				procInsidePlugin = pathutil.InsideInstalledPlugin(cr.Real(), extraPlugin...)
+			}
+		}
 	}
 
-	if opts.Roots != nil && !rootsFailed {
-		timeout := r.rootsTimeout(procInsidePlugin)
-		probeCtx, cancel := context.WithTimeout(ctx, timeout)
-		rawRoots, err := opts.Roots.ListRoots(probeCtx)
-		cancel()
-		if err == nil && len(rawRoots) > 0 {
-			valid := collectValidRoots(rawRoots, home, extraPlugin)
-			if len(valid) == 1 {
-				r.mu.Lock()
-				r.cachedRoot = valid[0]
-				r.hasCached = true
-				r.mu.Unlock()
-				return ResolveResult{Root: valid[0], Confirmed: true, Located: true}, nil
-			}
-			if len(valid) > 1 {
-				dirs := make([]string, len(valid))
-				for i, cr := range valid {
-					dirs[i] = string(cr.Logical())
-				}
-				return ResolveResult{AmbiguousDirs: dirs, InsidePlugin: procInsidePlugin}, fmt.Errorf(
-					"Workspace root could not be determined (%d active workspaces detected). Pass the active workspace absolute path in 'cwd'.",
-					len(dirs),
-				)
-			}
-		} else {
-			r.mu.Lock()
-			r.rootsFailed = true
-			r.mu.Unlock()
+	explicitSupportsRoots := false
+	if rl != nil {
+		if sp, ok := rl.(rootsSupportProvider); ok && sp.SupportsRoots() {
+			explicitSupportsRoots = true
 		}
+	}
+
+	now := r.nowTime(nowFn)
+	var rootsChangedInFlight bool
+	var probeFailureReason string
+	if rl != nil && !rootsUnsupported && (rootsInvalidated || retryAfter.IsZero() || !now.Before(retryAfter)) {
+		for attempt := 0; attempt < 2; attempt++ {
+			var attemptEpoch uint64
+			if hasEpoch {
+				attemptEpoch = ep.RootsEpoch()
+			}
+			shortProbe := procInsidePlugin && !explicitSupportsRoots && !rootsInvalidated
+			timeout := r.rootsTimeout(shortProbe)
+			probeCtx, cancel := context.WithTimeout(ctx, timeout)
+			rawRoots, err := rl.ListRoots(probeCtx)
+			timedOut := errors.Is(probeCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+			cancel()
+
+			if hasEpoch {
+				newEpoch := ep.RootsEpoch()
+				if newEpoch != attemptEpoch {
+					r.mu.Lock()
+					r.cachedRoot = pathutil.ConfirmedRoot{}
+					r.hasCached = false
+					r.rootsInvalidated = true
+					r.rootsUnsupported = false
+					r.rootsTimeoutCount = 0
+					r.rootsRetryAfter = time.Time{}
+					r.lastRootsFailure = ""
+					r.lastRootsEpoch = newEpoch
+					r.mu.Unlock()
+					rootsInvalidated = true
+					explicitSupportsRoots = true
+					if attempt == 0 && ctx.Err() == nil {
+						continue
+					}
+					rootsChangedInFlight = true
+					probeFailureReason = "roots_changed"
+					break
+				}
+			}
+
+			if err == nil {
+				valid := collectValidRoots(rawRoots, home, extraPlugin)
+				if len(valid) == 1 {
+					r.mu.Lock()
+					r.cachedRoot = valid[0]
+					r.hasCached = true
+					r.rootsInvalidated = false
+					r.rootsUnsupported = false
+					r.rootsTimeoutCount = 0
+					r.rootsRetryAfter = time.Time{}
+					r.lastRootsFailure = ""
+					r.mu.Unlock()
+					return ResolveResult{Root: valid[0], Confirmed: true, Located: true}, nil
+				}
+				if len(valid) > 1 {
+					dirs := make([]string, len(valid))
+					for i, cr := range valid {
+						dirs[i] = string(cr.Logical())
+					}
+					r.mu.Lock()
+					r.rootsTimeoutCount = 0
+					r.rootsRetryAfter = time.Time{}
+					r.lastRootsFailure = "ambiguous_roots"
+					r.mu.Unlock()
+					return ResolveResult{AmbiguousDirs: dirs, InsidePlugin: procInsidePlugin}, fmt.Errorf(
+						"Workspace root could not be determined (%d active workspaces detected). Pass the active workspace absolute path in 'cwd'.",
+						len(dirs),
+					)
+				}
+				r.mu.Lock()
+				r.rootsTimeoutCount = 0
+				r.rootsRetryAfter = time.Time{}
+				r.lastRootsFailure = "roots_empty"
+				r.mu.Unlock()
+				probeFailureReason = "roots_empty"
+				break
+			}
+
+			if strings.Contains(err.Error(), "-32601") {
+				r.mu.Lock()
+				r.rootsUnsupported = true
+				r.rootsTimeoutCount = 0
+				r.rootsRetryAfter = time.Time{}
+				r.lastRootsFailure = "roots_error"
+				r.mu.Unlock()
+				probeFailureReason = "roots_error"
+				break
+			}
+			if ctx.Err() != nil {
+				probeFailureReason = "roots_error"
+				break
+			}
+			r.mu.Lock()
+			r.rootsTimeoutCount++
+			if r.rootsTimeoutCount >= 2 {
+				r.rootsRetryAfter = now.Add(rootsRetryBackoff)
+			}
+			if timedOut || errors.Is(err, context.DeadlineExceeded) {
+				probeFailureReason = "roots_timeout"
+			} else {
+				probeFailureReason = "roots_error"
+			}
+			r.lastRootsFailure = probeFailureReason
+			r.mu.Unlock()
+			break
+		}
+	}
+
+	r.mu.Lock()
+	stillInvalidated := r.rootsInvalidated
+	lastFailure := r.lastRootsFailure
+	r.mu.Unlock()
+	if stillInvalidated {
+		if probeFailureReason != "" {
+			lastFailure = probeFailureReason
+		}
+		return ResolveResult{InsidePlugin: procInsidePlugin}, rootsInvalidatedError(rootsChangedInFlight, lastFailure)
 	}
 
 	if storeFn != nil {
@@ -271,7 +478,29 @@ func (r *Resolver) resolveRaw(ctx context.Context, opts ResolveOptions) (Resolve
 		return ResolveResult{}, err
 	}
 	inside := procInsidePlugin || pathutil.InsideInstalledPlugin(cr.Real(), extraPlugin...)
-	return ResolveResult{Root: cr, Confirmed: false, Located: false, InsidePlugin: inside}, nil
+	var pDir pathutil.Abs
+	if inside {
+		pDir = cr.Real()
+	}
+	return ResolveResult{Root: cr, Confirmed: false, Located: false, InsidePlugin: inside, pluginDir: pDir}, nil
+}
+
+func rootsInvalidatedError(rootsChanged bool, reason string) error {
+	detail := "workspace root was invalidated and could not be re-confirmed"
+	switch {
+	case rootsChanged || reason == "roots_changed":
+		detail = "workspace roots changed while resolving"
+	case reason == "roots_empty":
+		detail = "host reported no open workspace roots after roots/list_changed"
+	case reason == "roots_timeout":
+		detail = "host roots/list timed out after roots/list_changed"
+	case reason == "roots_error":
+		detail = "host roots/list failed after roots/list_changed"
+	}
+	return fmt.Errorf(
+		"Workspace root could not be determined (%s). Pass the active workspace absolute path in 'cwd'.",
+		detail,
+	)
 }
 
 func (r *Resolver) collectSessionIDs(opts ResolveOptions) []string {

@@ -120,28 +120,43 @@ func newSession(sendFn func(outboundMsg) bool) *Session {
 }
 
 func (s *Session) SupportsUI() bool {
+	if s == nil {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.supportsUI
 }
 
 func (s *Session) SupportsRoots() bool {
+	if s == nil {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.supportsRoots
 }
 
 func (s *Session) InitRoots() []string {
+	if s == nil {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.initRoots...)
 }
 
 func (s *Session) RootsEpoch() uint64 {
+	if s == nil {
+		return 0
+	}
 	return atomic.LoadUint64(&s.rootsEpoch)
 }
 
 func (s *Session) ListRoots(ctx context.Context) ([]string, error) {
+	if s == nil {
+		return nil, errors.New("mcp session closed")
+	}
 	s.mu.Lock()
 	if s.stdinEnded || s.sendFn == nil {
 		s.mu.Unlock()

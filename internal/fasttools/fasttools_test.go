@@ -27,13 +27,24 @@ import (
 	"agy-dart/internal/workspace"
 )
 
+type rootsHandlerResult struct {
+	roots []string
+	err   *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	delay time.Duration
+}
+
 type pipeClient struct {
-	t      *testing.T
-	inW    *io.PipeWriter
-	outR   *bufio.Reader
-	outRC  io.Closer
-	doneCh chan int
-	nextID int
+	t          *testing.T
+	inW        *io.PipeWriter
+	outR       *bufio.Reader
+	outRC      io.Closer
+	doneCh     chan int
+	nextID     int
+	rootsCalls int
+	onRoots    func(callNum int) rootsHandlerResult
 }
 
 func startTestMCP(t *testing.T, profile mcp.Profile, deps fasttools.Deps) *pipeClient {
@@ -100,15 +111,60 @@ func (c *pipeClient) call(method string, params any) (json.RawMessage, int) {
 			Method string          `json:"method"`
 		}
 		if json.Unmarshal(trimmed, &peek) == nil && peek.Method == "roots/list" {
-			reply, _ := json.Marshal(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      peek.ID,
-				"result":  map[string]any{"roots": []any{}},
-			})
+			c.rootsCalls++
+			var replyPayload map[string]any
+			if c.onRoots != nil {
+				res := c.onRoots(c.rootsCalls)
+				if res.delay > 0 {
+					time.Sleep(res.delay)
+				}
+				if res.err != nil {
+					replyPayload = map[string]any{
+						"jsonrpc": "2.0",
+						"id":      peek.ID,
+						"error":   res.err,
+					}
+				} else {
+					items := make([]map[string]string, 0, len(res.roots))
+					for _, r := range res.roots {
+						items = append(items, map[string]string{"uri": r})
+					}
+					replyPayload = map[string]any{
+						"jsonrpc": "2.0",
+						"id":      peek.ID,
+						"result":  map[string]any{"roots": items},
+					}
+				}
+			} else {
+				replyPayload = map[string]any{
+					"jsonrpc": "2.0",
+					"id":      peek.ID,
+					"result":  map[string]any{"roots": []any{}},
+				}
+			}
+			reply, _ := json.Marshal(replyPayload)
 			_, _ = c.inW.Write(append(reply, '\n'))
 			continue
 		}
 		return json.RawMessage(trimmed), len(trimmed)
+	}
+}
+
+func (c *pipeClient) notify(method string, params any) {
+	c.t.Helper()
+	msg := map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+	}
+	if params != nil {
+		msg["params"] = params
+	}
+	b, err := json.Marshal(msg)
+	if err != nil {
+		c.t.Fatalf("marshal notification: %v", err)
+	}
+	if _, err := c.inW.Write(append(b, '\n')); err != nil {
+		c.t.Fatalf("write notification: %v", err)
 	}
 }
 
@@ -654,5 +710,262 @@ func TestFastToolsFailFastInsidePluginDirAndResolveSQLiteFallback(t *testing.T) 
 	})
 	if isErr || !strings.Contains(txt, "unique_ws_token") {
 		t.Fatalf("expected batch_search to resolve via unique active workspace, got (isErr=%v): %s", isErr, txt)
+	}
+}
+
+func toFileURI(dir string) string {
+	slash := filepath.ToSlash(dir)
+	if strings.HasPrefix(slash, "/") {
+		return "file://" + slash
+	}
+	return "file:///" + slash
+}
+
+func TestMCPApplyEditsScenarioARootsListChangedBeatsSQLiteSession(t *testing.T) {
+	pluginBase := t.TempDir()
+	pluginCwd := filepath.Join(pluginBase, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(pluginCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectA := t.TempDir()
+	projectB := t.TempDir()
+
+	dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "state.db"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	env := config.MapEnv{
+		Vars:    map[string]string{},
+		HomeDir: t.TempDir(),
+		CwdDir:  pluginCwd,
+	}
+	res := workspace.NewResolver(config.NewProvider(env), env)
+	res.SetExistingStore(func() (*store.DB, error) { return db, nil })
+
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: res,
+		Store:     func() (*store.DB, error) { return db, nil },
+	})
+	var rootsPhase int
+	pc.onRoots = func(_ int) rootsHandlerResult {
+		switch rootsPhase {
+		case 0:
+			return rootsHandlerResult{roots: []string{}}
+		case 1:
+			return rootsHandlerResult{roots: []string{toFileURI(projectA)}}
+		default:
+			return rootsHandlerResult{roots: []string{}}
+		}
+	}
+
+	pc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{"roots": map[string]any{"listChanged": true}},
+	})
+
+	// Call 1: first roots/list returns [] -> fails fast inside plugin dir (no active SQLite yet).
+	txt1, isErr1, _ := pc.callTool("apply_edits", map[string]any{
+		"toolSummary": "Initial edit before roots",
+		"edits":       []map[string]any{{"path": "z.txt", "create": "from-call-1\n"}},
+	})
+	if !isErr1 || !strings.Contains(txt1, "inside plugin directory") {
+		t.Fatalf("expected call 1 inside-plugin fail-fast, got isErr=%v: %s", isErr1, txt1)
+	}
+	if pc.rootsCalls != 1 {
+		t.Fatalf("expected 1 roots/list request after call 1, got %d", pc.rootsCalls)
+	}
+
+	// Unrelated session B becomes active in SQLite.
+	active := true
+	if err := store.SetMeta(db.Q, store.KeySessionWorkspace("unrelated-B"), store.SessionWorkspace{
+		Cwd:       projectB,
+		Active:    &active,
+		UpdatedTs: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Host sends notifications/roots/list_changed and now returns projectA.
+	rootsPhase = 1
+	pc.notify("notifications/roots/list_changed", nil)
+	// Give the server reader goroutine a brief moment to process the notification before the next call
+	// (or verify even immediately after a tiny sync call like ping).
+	pc.call("ping", map[string]any{})
+
+	txt2, isErr2, _ := pc.callTool("apply_edits", map[string]any{
+		"toolSummary": "Edit after roots/list_changed",
+		"edits":       []map[string]any{{"path": "z.txt", "create": "written-to-A\n"}},
+	})
+	if isErr2 {
+		t.Fatalf("expected call 2 apply_edits to write into projectA, got error: %s", txt2)
+	}
+	if pc.rootsCalls != 2 {
+		t.Fatalf("expected 2 roots/list requests after list_changed, got %d", pc.rootsCalls)
+	}
+	if data, err := os.ReadFile(filepath.Join(projectA, "z.txt")); err != nil || string(data) != "written-to-A\n" {
+		t.Fatalf("expected projectA/z.txt written, err=%v data=%q", err, string(data))
+	}
+	if _, err := os.Stat(filepath.Join(projectB, "z.txt")); !os.IsNotExist(err) {
+		t.Fatalf("unrelated projectB/z.txt must NOT be written (statErr=%v)", err)
+	}
+
+	// Post-list_changed empty roots/list must fail and must NOT fall back to unrelated SQLite session B.
+	rootsPhase = 2
+	pc.notify("notifications/roots/list_changed", nil)
+	pc.call("ping", map[string]any{})
+	txt3, isErr3, _ := pc.callTool("apply_edits", map[string]any{
+		"toolSummary": "Edit after post-list_changed empty roots",
+		"edits":       []map[string]any{{"path": "z2.txt", "create": "should-fail\n"}},
+	})
+	if !isErr3 || !strings.Contains(txt3, "roots/list_changed") {
+		t.Fatalf("expected post-list_changed empty error, got isErr=%v: %s", isErr3, txt3)
+	}
+	if _, err := os.Stat(filepath.Join(projectB, "z2.txt")); !os.IsNotExist(err) {
+		t.Fatalf("unrelated projectB/z2.txt must NOT be written after list_changed failure")
+	}
+}
+
+func TestMCPApplyEditsScenarioBTransientRootsRecoveryWithoutListChanged(t *testing.T) {
+	pluginBase := t.TempDir()
+	pluginCwd := filepath.Join(pluginBase, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(pluginCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	normalCwd := t.TempDir()
+
+	for _, loc := range []struct {
+		name string
+		cwd  string
+	}{
+		{name: "normal_dir", cwd: normalCwd},
+		{name: "plugin_dir", cwd: pluginCwd},
+	} {
+		for _, kind := range []string{"empty", "timeout", "error"} {
+			t.Run(loc.name+"_"+kind, func(t *testing.T) {
+				projectA := t.TempDir()
+				env := config.MapEnv{
+					Vars: map[string]string{
+						"AGY_DART_ROOTS_TIMEOUT_MS": "60",
+					},
+					HomeDir: t.TempDir(),
+					CwdDir:  loc.cwd,
+				}
+				res := workspace.NewResolver(config.NewProvider(env), env)
+				pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+					Workspace: res,
+				})
+				pc.onRoots = func(callNum int) rootsHandlerResult {
+					if callNum == 1 {
+						switch kind {
+						case "empty":
+							return rootsHandlerResult{roots: []string{}}
+						case "timeout":
+							return rootsHandlerResult{delay: 250 * time.Millisecond}
+						case "error":
+							return rootsHandlerResult{
+								err: &struct {
+									Code    int    `json:"code"`
+									Message string `json:"message"`
+								}{Code: -32000, Message: "temporary failure"},
+							}
+						}
+					}
+					return rootsHandlerResult{roots: []string{toFileURI(projectA)}}
+				}
+
+				pc.call("initialize", map[string]any{
+					"protocolVersion": "2025-03-26",
+					"capabilities":    map[string]any{"roots": map[string]any{"listChanged": true}},
+				})
+
+				// Call 1 fails due to unconfirmed fallback after empty/timeout/error roots/list.
+				_, isErr1, _ := pc.callTool("apply_edits", map[string]any{
+					"toolSummary": "First call transient roots failure",
+					"edits":       []map[string]any{{"path": "ok.txt", "create": "v1\n"}},
+				})
+				if !isErr1 || pc.rootsCalls != 1 {
+					t.Fatalf("expected call 1 error and rootsCalls=1, got isErr=%v rootsCalls=%d", isErr1, pc.rootsCalls)
+				}
+
+				// Call 2 (NO list_changed) re-queries roots/list and succeeds!
+				txt2, isErr2, _ := pc.callTool("apply_edits", map[string]any{
+					"toolSummary": "Second call recovers",
+					"edits":       []map[string]any{{"path": "ok.txt", "create": "recovered\n"}},
+				})
+				if isErr2 || pc.rootsCalls != 2 {
+					t.Fatalf("expected call 2 recovery with rootsCalls=2, got isErr=%v rootsCalls=%d txt=%s", isErr2, pc.rootsCalls, txt2)
+				}
+				if data, err := os.ReadFile(filepath.Join(projectA, "ok.txt")); err != nil || string(data) != "recovered\n" {
+					t.Fatalf("expected projectA/ok.txt written, err=%v data=%q", err, string(data))
+				}
+			})
+		}
+	}
+}
+
+func TestMCPApplyEditsRelativeCwdInsidePluginDir(t *testing.T) {
+	pluginBase := t.TempDir()
+	pluginCwd := filepath.Join(pluginBase, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(filepath.Join(pluginCwd, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectA := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(projectA, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		Vars:    map[string]string{},
+		HomeDir: t.TempDir(),
+		CwdDir:  pluginCwd,
+	}
+	res := workspace.NewResolver(config.NewProvider(env), env)
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: res,
+	})
+	var activeRoots []string
+	pc.onRoots = func(_ int) rootsHandlerResult {
+		return rootsHandlerResult{roots: activeRoots}
+	}
+
+	// Without active workspace, relative cwd "src" and "." fail fast inside plugin dir.
+	for _, rel := range []string{"src", "."} {
+		txt, isErr, _ := pc.callTool("apply_edits", map[string]any{
+			"cwd":         rel,
+			"toolSummary": "Relative cwd without active workspace",
+			"edits":       []map[string]any{{"path": "bad.txt", "create": "nope\n"}},
+		})
+		if !isErr || !strings.Contains(txt, "inside plugin directory") {
+			t.Fatalf("cwd=%q without active workspace: expected inside-plugin error, got isErr=%v: %s", rel, isErr, txt)
+		}
+	}
+
+	// With active workspace via roots/list, relative "src" and "." resolve against projectA.
+	activeRoots = []string{toFileURI(projectA)}
+	txtSrc, isErrSrc, _ := pc.callTool("apply_edits", map[string]any{
+		"cwd":         "src",
+		"toolSummary": "Relative src cwd against active workspace",
+		"edits":       []map[string]any{{"path": "rel.txt", "create": "in-src\n"}},
+	})
+	if isErrSrc {
+		t.Fatalf("relative cwd='src' failed: %s", txtSrc)
+	}
+	if data, err := os.ReadFile(filepath.Join(projectA, "src", "rel.txt")); err != nil || string(data) != "in-src\n" {
+		t.Fatalf("expected projectA/src/rel.txt, err=%v data=%q", err, string(data))
+	}
+
+	txtDot, isErrDot, _ := pc.callTool("apply_edits", map[string]any{
+		"cwd":         ".",
+		"toolSummary": "Relative dot cwd against active workspace",
+		"edits":       []map[string]any{{"path": "dot.txt", "create": "at-root\n"}},
+	})
+	if isErrDot {
+		t.Fatalf("relative cwd='.' failed: %s", txtDot)
+	}
+	if data, err := os.ReadFile(filepath.Join(projectA, "dot.txt")); err != nil || string(data) != "at-root\n" {
+		t.Fatalf("expected projectA/dot.txt, err=%v data=%q", err, string(data))
 	}
 }

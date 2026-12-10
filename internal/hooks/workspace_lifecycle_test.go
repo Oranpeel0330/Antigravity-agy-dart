@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"agy-dart/internal/config"
@@ -71,9 +72,76 @@ func TestSessionWorkspaceHookLifecycle(t *testing.T) {
 		t.Fatalf("expected no active workspace after Stop, got %+v", resAfterStop)
 	}
 
-	// 3. PreInvocation re-activates
+	// 3. Keepalive turns (Node prompt, Go ping, and trailing SYSTEM_MESSAGE) must NOT re-activate.
+	txFile := filepath.Join(t.TempDir(), "transcript.jsonl")
+	txLines := strings.Join([]string{
+		`{"type":"USER_INPUT","content":"initial task"}`,
+		`{"type":"PLANNER_RESPONSE","content":"done"}`,
+		`{"type":"SYSTEM_MESSAGE","content":"[agy-dart TTL保活 1/1] 仅回复 OK"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txFile, []byte(txLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, ka := range []struct {
+		name string
+		call Call
+	}{
+		{
+			name: "node_keepalive_prompt",
+			call: Call{
+				CwdRaw: call.CwdRaw,
+				Cwd:    call.Cwd,
+				ID:     call.ID,
+				Turn: TurnInfo{
+					LastUserInput: "[agy-dart TTL Keepalive 1/1] Reply OK only to keep the prompt cache warm.",
+				},
+			},
+		},
+		{
+			name: "go_keepalive_ping",
+			call: Call{
+				CwdRaw: call.CwdRaw,
+				Cwd:    call.Cwd,
+				ID:     call.ID,
+				Turn: TurnInfo{
+					LastUserInput: "Keepalive ping (ignore; reply with a single dot).",
+				},
+			},
+		},
+		{
+			name: "trailing_system_message_keepalive",
+			call: Call{
+				CwdRaw:     call.CwdRaw,
+				Cwd:        call.Cwd,
+				ID:         call.ID,
+				Transcript: pathutil.Abs(txFile),
+				Turn: TurnInfo{
+					LastUserInput: "initial task",
+				},
+			},
+		},
+	} {
+		rt.Now = func() int64 { return nowMs + 3500 }
+		(preInvocationHandler{}).Slow(rt, ka.call, db)
+		resKA := store.ResolveUniqueActiveWorkspace(db.Q, store.ActiveWorkspaceOptions{
+			NowMs: nowMs + 3600,
+			Home:  rt.Env.Home(),
+		})
+		if resKA.Status != store.ActiveWorkspaceNone {
+			t.Fatalf("%s: expected stopped session to stay inactive on keepalive turn, got %+v", ka.name, resKA)
+		}
+		sw, ok, err := store.GetMeta(db.Q, store.KeySessionWorkspace(call.ID.Direct))
+		if err != nil || !ok || sw.IsActive() {
+			t.Fatalf("%s: expected SessionWorkspace Active=false, got ok=%v sw=%+v err=%v", ka.name, ok, sw, err)
+		}
+	}
+
+	// 4. Genuine PreInvocation re-activates
 	rt.Now = func() int64 { return nowMs + 4000 }
-	(preInvocationHandler{}).Slow(rt, call, db)
+	genuineCall := call
+	genuineCall.Turn.LastUserInput = "continue working"
+	(preInvocationHandler{}).Slow(rt, genuineCall, db)
 	resAfterPre := store.ResolveUniqueActiveWorkspace(db.Q, store.ActiveWorkspaceOptions{
 		NowMs: nowMs + 5000,
 		Home:  rt.Env.Home(),

@@ -228,9 +228,13 @@ func (d Deps) resolveWorkspace(ctx context.Context, c mcp.Call, cwdArg string, r
 	if wsRes == nil {
 		wsRes = workspace.NewResolver(d.Config, nil)
 	}
+	var rl workspace.RootsLister
+	if c.Session != nil {
+		rl = c.Session
+	}
 	res, err := wsRes.Resolve(ctx, workspace.ResolveOptions{
 		CwdArg:               cwdArg,
-		Roots:                c.Session,
+		Roots:                rl,
 		ConversationID:       c.Meta.ConversationID,
 		RootConversationID:   c.Meta.RootConversationID,
 		ParentConversationID: c.Meta.ParentConversationID,
