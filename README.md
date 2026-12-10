@@ -177,6 +177,12 @@ Native `run_command` calls with an explicit `NotificationTimeoutSeconds` of at l
 
 Set these keys in `~/.agy-dart/config.json` or use `AGY_DART_IDLE_WAKEUP_GUARD`, `AGY_DART_IDLE_WAKEUP_SPIN_COOLDOWN_SEC`, `AGY_DART_IDLE_WAKEUP_DESKTOP_NOTIFY` and `AGY_DART_DAEMON_AUTO_PROMOTE_MIN_TIMEOUT_SEC`. `AGY_DART_DISABLE_IDLE_WAKEUP_GUARD=1` overrides the mode. The Sidecar, `ctx_stats` and `ctx_doctor` expose guard counts and transcript-based usage. Saved tokens and USD estimate the cost of rereading the last known context. Actual quota usage depends on the host.
 
+### `ctx_execute` Environment Allowlist (`execEnvAllowlist`)
+
+By default, `ctx_execute` runs child processes with a credential-stripped environment (only standard runtime/toolchain variables plus `LC_*` are inherited; sensitive keys like `*API_KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, cloud credentials, and proxy URLs with embedded credentials are stripped). To pass additional non-sensitive variables to `ctx_execute` scripts, set `execEnvAllowlist` in `~/.agy-dart/config.json` (array of variable names) or `AGY_DART_EXEC_ENV_ALLOWLIST` (comma/semicolon/whitespace-separated names; up to 64 valid names, sensitive names are still stripped).
+
+Repo-local configs (`.agy-dart/config.json` or `.agents/agy-dart.json`) are strictly **tighten-only** and reject `execEnvAllowlist` so an untrusted repository cannot expose extra host environment variables.
+
 ## Changelog
 
 ### v1.21.16
@@ -633,11 +639,31 @@ agy-dart install                        # Install for Antigravity (default)
 agy-dart install --target dsh           # Install for DeepSeek Harness (optional --profile <name> or --mcp-only)
 agy-dart install --target claude        # Install for Claude Code
 agy-dart install --target codex         # Install for Codex
+agy-dart install --bin-shim             # Opt-in PATH shim in ~/.local/bin (override with --bin-shim-dir <dir>)
+agy-dart uninstall --bin-shim           # Remove agy-dart-managed PATH shims only
 ```
 
-Handy CLI utilities:
+Portable MCP server & config options:
 
 ```bash
+agy-dart mcp <fast|context|unified> --profile <full|readonly|minimal> --tools <list> --schema-compat <standard|minimal>
+# Env fallbacks: AGY_DART_TOOLS, AGY_DART_SCHEMA_COMPAT
+# When both --profile and --tools are set, --tools is validated against --profile (disallowed mutating tools fail under readonly).
+# --schema-compat minimal strips JSON Schema range/additionalProperties keywords from tools/list.
+
+agy-dart mcp-config --host <generic|claude|codex|cursor|agy> --server <unified|fast|context> [--profile ...] [--tools ...] [--schema-compat ...] [--rules|--rules-only]
+```
+
+Direct Swarm/Subagent CLI & handy utilities:
+
+```bash
+agy-dart swarm-brief                    # Print <1 KB worker/subagent CLI cheat sheet
+agy-dart search <pattern> [--type text|regex|glob|symbol|git] [--path <dir>] [--glob <g>]
+agy-dart slice <file:start-end> [--outline <file>]
+agy-dart edit --path <file> --old <target> --new <repl> [--diff] [--dry-run] [--verify <cmd>]
+agy-dart check "<cmd1>" ["<cmd2>"] [--fail-fast]
+# All 4 direct CLI commands also accept --json, --json-b64, --from-file/--file, --stdin, --cwd, and --sandbox-tmp.
+
 agy-dart dashboard                      # Open the live dashboard standalone in a browser
 agy-dart audit cache --no-live          # Audit Prompt Cache config and workspace assets
 agy-dart audit quota                    # Check quota pool status

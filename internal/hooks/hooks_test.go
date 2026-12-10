@@ -1253,3 +1253,107 @@ func TestPreToolUseWorkspaceTightenOnlyConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestSessionStartRuleSizeWarningAndNormalZeroExtra(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".cursor", "rules"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Normal files <= 24,000 B -> zero warning emitted.
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), bytes.Repeat([]byte("a"), 24000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".cursor", "rules", "small.mdc"), []byte("small"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapNormal := buildStartupSnapshot(context.Background(), pathutil.Abs(ws), true)
+	if strings.Contains(snapNormal, "Rule size warning:") {
+		t.Fatalf("expected no warning when rule files <= 24000B, got %q", snapNormal)
+	}
+
+	// Exceeding 24,000 B -> compact warning emitted.
+	if err := os.WriteFile(filepath.Join(ws, ".cursor", "rules", "huge.mdc"), bytes.Repeat([]byte("b"), 24501), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapWarn := buildStartupSnapshot(context.Background(), pathutil.Abs(ws), true)
+	if !strings.Contains(snapWarn, "Rule size warning:") || !strings.Contains(snapWarn, ".cursor/rules/huge.mdc (24501B") || !strings.Contains(snapWarn, "24000B") {
+		t.Fatalf("expected rule size warning for huge.mdc, got %q", snapWarn)
+	}
+	if len(snapWarn) > startupMaxChars {
+		t.Fatalf("snapshot exceeded startupMaxChars (%d > %d)", len(snapWarn), startupMaxChars)
+	}
+}
+
+func TestSessionStartGitStatusTimeoutFallbackUno(t *testing.T) {
+	calls := 0
+	sawUno := false
+	got := readGitSnapshotWithRunner(context.Background(), t.TempDir(), "git", func(_ context.Context, spec proc.Spec) (proc.Result, error) {
+		calls++
+		hasUno := false
+		for _, a := range spec.Args {
+			if a == "-uno" {
+				hasUno = true
+				break
+			}
+		}
+		if calls == 1 {
+			if hasUno {
+				t.Fatalf("first git status call should not use -uno")
+			}
+			return proc.Result{TimedOut: true}, context.DeadlineExceeded
+		}
+		sawUno = hasUno
+		var out proc.Captured
+		out.Head = []byte("## feat/test...origin/feat/test\n M tracked.go\n")
+		return proc.Result{ExitCode: 0, Stdout: out}, nil
+	})
+	if calls != 2 || !sawUno {
+		t.Fatalf("expected retry with -uno on timeout (calls=%d, sawUno=%v)", calls, sawUno)
+	}
+	if !strings.Contains(got, "Git: branch `feat/test`") || !strings.Contains(got, "Working tree: 1 modified (untracked omitted on timeout)") {
+		t.Fatalf("unexpected git fallback output: %q", got)
+	}
+}
+
+func TestSessionStartProjectDetectionAnchoredTOML(t *testing.T) {
+	ws := t.TempDir()
+	pyproject := `# [tool.ruff]
+# [tool.poetry]
+[project]
+name = "demo-py" # inline comment
+# [tool.mypy]
+[tool.pytest.ini_options]
+addopts = "-q"
+[tool.uv]
+`
+	cargo := `# [workspace]
+[package]
+name = "demo-rs"
+version = "0.1.0"
+`
+	if err := os.WriteFile(filepath.Join(ws, "pyproject.toml"), []byte(pyproject), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "Cargo.toml"), []byte(cargo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	summary := strings.Join(detectProjectSummary(ws), "\n")
+	if !strings.Contains(summary, "pyproject.toml (demo-py; pytest, uv)") {
+		t.Fatalf("unexpected pyproject summary: %q", summary)
+	}
+	if strings.Contains(summary, "ruff") || strings.Contains(summary, "poetry") || strings.Contains(summary, "mypy") {
+		t.Fatalf("commented tools must NOT match: %q", summary)
+	}
+	if !strings.Contains(summary, "Cargo.toml (demo-rs)") || strings.Contains(summary, "workspace") {
+		t.Fatalf("unexpected Cargo.toml summary (commented [workspace] must NOT match): %q", summary)
+	}
+
+	ws2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws2, "Cargo.toml"), []byte("[workspace]\nmembers = [\"a\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	summary2 := strings.Join(detectProjectSummary(ws2), "\n")
+	if !strings.Contains(summary2, "Cargo.toml (workspace)") {
+		t.Fatalf("expected Cargo.toml (workspace), got %q", summary2)
+	}
+}

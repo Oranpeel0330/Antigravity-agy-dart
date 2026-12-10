@@ -453,3 +453,83 @@ func TestMainJSONOutput(t *testing.T) {
 		t.Fatalf("unexpected Main result: %+v", res)
 	}
 }
+
+func TestOptInBinShimInstallAndUninstall(t *testing.T) {
+	ctx := context.Background()
+	env, srcBin := testEnvAndSourceBin(t)
+	defaultShimDir := filepath.Join(env.HomeDir, ".local", "bin")
+
+	// 1. Strictly opt-in: without --bin-shim, ~/.local/bin must NOT be created or touched.
+	if _, err := Install(ctx, env, Options{Targets: []TargetName{TargetAgy}, SourceBinary: srcBin}); err != nil {
+		t.Fatalf("Install without BinShim: %v", err)
+	}
+	if _, err := os.Stat(defaultShimDir); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to remain untouched when BinShim is false", defaultShimDir)
+	}
+
+	// 2. With BinShim: true (default ~/.local/bin), creates shims with marker.
+	res, err := Install(ctx, env, Options{Targets: []TargetName{TargetAgy}, BinShim: true, SourceBinary: srcBin})
+	if err != nil {
+		t.Fatalf("Install with BinShim: %v", err)
+	}
+	if !res.OK || res.Changed == 0 {
+		t.Fatalf("unexpected Install result: %+v", res)
+	}
+	for _, name := range shimFileNamesForOS() {
+		p := filepath.Join(defaultShimDir, name)
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("expected shim %s to exist: %v", p, err)
+		}
+		if !strings.Contains(string(raw), binShimMarker) {
+			t.Fatalf("shim %s missing marker %q: %s", p, binShimMarker, string(raw))
+		}
+	}
+
+	// 3. Uninstall with BinShim: true removes only marker-bearing shims.
+	if _, err := Uninstall(ctx, env, Options{Targets: []TargetName{TargetAgy}, BinShim: true}); err != nil {
+		t.Fatalf("Uninstall with BinShim: %v", err)
+	}
+	for _, name := range shimFileNamesForOS() {
+		p := filepath.Join(defaultShimDir, name)
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expected shim %s to be removed on Uninstall --bin-shim", p)
+		}
+	}
+
+	// 4. Custom --bin-shim-dir: refuse to overwrite non-agy-dart file, and uninstall must NOT remove foreign file.
+	customDir := filepath.Join(t.TempDir(), "custom-bin")
+	if err := os.MkdirAll(customDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	foreignPath := filepath.Join(customDir, shimFileNamesForOS()[0])
+	foreignContent := "#!/bin/sh\necho keep-me\n"
+	if err := os.WriteFile(foreignPath, []byte(foreignContent), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Install(ctx, env, Options{
+		Targets:      []TargetName{TargetAgy},
+		BinShim:      true,
+		BinShimDir:   customDir,
+		SourceBinary: srcBin,
+	})
+	if err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
+		t.Fatalf("expected refusal to overwrite foreign file, got %v", err)
+	}
+	gotForeign, _ := os.ReadFile(foreignPath)
+	if string(gotForeign) != foreignContent {
+		t.Fatalf("foreign file was modified: %q", string(gotForeign))
+	}
+
+	if _, err := Uninstall(ctx, env, Options{
+		Targets:    []TargetName{TargetAgy},
+		BinShim:    true,
+		BinShimDir: customDir,
+	}); err != nil {
+		t.Fatalf("Uninstall --bin-shim with foreign file: %v", err)
+	}
+	gotForeign, err = os.ReadFile(foreignPath)
+	if err != nil || string(gotForeign) != foreignContent {
+		t.Fatalf("uninstall must NEVER remove non-agy-dart file: err=%v content=%q", err, string(gotForeign))
+	}
+}

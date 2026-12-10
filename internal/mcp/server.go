@@ -75,11 +75,19 @@ type Resource struct {
 	UIOnly      bool
 }
 
+type SchemaCompat uint8
+
+const (
+	SchemaCompatStandard SchemaCompat = iota
+	SchemaCompatMinimal
+)
+
 type Options struct {
 	Name         string
 	Version      string
 	Instructions string
 	Profile      Profile
+	SchemaCompat SchemaCompat
 	Tools        []Tool
 	Resources    []Resource
 	WireCap      int
@@ -708,6 +716,9 @@ func (s *Server) handleToolsList(sess *Session, id json.RawMessage) frame {
 		if schemaObj == nil {
 			schemaObj = map[string]any{"type": "object", "properties": map[string]any{}}
 		}
+		if s.opts.SchemaCompat == SchemaCompatMinimal {
+			schemaObj = stripMinimalSchemaConstraints(schemaObj)
+		}
 		def := map[string]any{
 			"name":        t.Name,
 			"inputSchema": schemaObj,
@@ -739,6 +750,48 @@ func (s *Server) handleToolsList(sess *Session, id json.RawMessage) frame {
 		return s.makeErrorFrame(id, -32603, err.Error())
 	}
 	return frame(b)
+}
+
+var minimalStripKeywords = map[string]bool{
+	"minimum":              true,
+	"maximum":              true,
+	"minItems":             true,
+	"maxItems":             true,
+	"minLength":            true,
+	"maxLength":            true,
+	"additionalProperties": true,
+}
+
+func stripMinimalSchemaConstraints(v any) any {
+	switch node := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(node))
+		for k, val := range node {
+			if minimalStripKeywords[k] {
+				continue
+			}
+			if k == "properties" {
+				if props, ok := val.(map[string]any); ok {
+					cleanProps := make(map[string]any, len(props))
+					for pk, pv := range props {
+						cleanProps[pk] = stripMinimalSchemaConstraints(pv)
+					}
+					out[k] = cleanProps
+					continue
+				}
+			}
+			out[k] = stripMinimalSchemaConstraints(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(node))
+		for i, item := range node {
+			out[i] = stripMinimalSchemaConstraints(item)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func (s *Server) handleResourcesList(sess *Session, id json.RawMessage) frame {

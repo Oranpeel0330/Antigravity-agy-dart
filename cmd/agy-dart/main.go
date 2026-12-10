@@ -82,6 +82,12 @@ func runWithEnv(args []string, io proc.Stdio, env config.Env) int {
 		return runInstaller(cmd, io, env)
 	case cli.RoleOutline:
 		return runOutline(cmd, io, env)
+	case cli.RoleSearch, cli.RoleSlice, cli.RoleEdit, cli.RoleCheck:
+		return runFastToolCLI(cmd, io, env)
+	case cli.RoleSwarmBrief:
+		return runSwarmBrief(cmd, io)
+	case cli.RoleMCPConfig:
+		return runMCPConfig(cmd, io, env)
 	case cli.RoleAudit:
 		return runAudit(cmd, io, env)
 	case cli.RoleBenchmark:
@@ -112,12 +118,22 @@ func runHook(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	return hooks.Run(ev, io, env)
 }
 
-func runMCP(cmd cli.Command, io proc.Stdio, env config.Env) int {
-	mcpEnv := config.WithSandboxTmp(env, cmd.SandboxTmp)
-	cfgProv := config.NewProvider(mcpEnv)
+type fastRuntime struct {
+	cfgProv  *config.Provider
+	fastDeps fasttools.Deps
+	closeFn  func()
+}
+
+func (r *fastRuntime) close() {
+	if r != nil && r.closeFn != nil {
+		r.closeFn()
+	}
+}
+
+func newFastRuntime(toolEnv config.Env) *fastRuntime {
+	cfgProv := config.NewProvider(toolEnv)
 	pool := index.NewPool(0, 0)
-	ws := workspace.NewResolver(cfgProv, mcpEnv)
-	host := hostapi.New(hostapi.Options{})
+	ws := workspace.NewResolver(cfgProv, toolEnv)
 
 	var (
 		dbMu sync.Mutex
@@ -133,7 +149,7 @@ func runMCP(cmd cli.Command, io proc.Stdio, env config.Env) int {
 		if snap.DBPath == "" {
 			return nil, fmt.Errorf("store path is not configured")
 		}
-		absDB, err := pathutil.Resolve(mcpEnv.Cwd(), snap.DBPath)
+		absDB, err := pathutil.Resolve(toolEnv.Cwd(), snap.DBPath)
 		if err != nil {
 			return nil, err
 		}
@@ -150,7 +166,7 @@ func runMCP(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	ws.SetExistingStore(func() (*store.DB, error) {
 		return storeOpenFn(store.MustExist)
 	})
-	defer func() {
+	closeFn := func() {
 		dbMu.Lock()
 		opened := db
 		db = nil
@@ -158,23 +174,52 @@ func runMCP(cmd cli.Command, io proc.Stdio, env config.Env) int {
 		if opened != nil {
 			_ = opened.Close()
 		}
-	}()
+	}
+	return &fastRuntime{
+		cfgProv: cfgProv,
+		fastDeps: fasttools.Deps{
+			Config:    cfgProv,
+			Pool:      pool,
+			Workspace: ws,
+			Store:     storeFn,
+		},
+		closeFn: closeFn,
+	}
+}
+
+func runMCP(cmd cli.Command, io proc.Stdio, env config.Env) int {
+	mcpEnv := config.WithSandboxTmp(env, cmd.SandboxTmp)
+	allowedNames, _, err := resolveAllowedToolNames(
+		cmd.MCPServer,
+		cmd.Profile,
+		cmd.ToolsRaw,
+		cmd.ToolsSet,
+		mcpEnv,
+		true,
+	)
+	if err != nil {
+		_, _ = fmt.Fprintf(io.Err, "agy-dart mcp: %v\n", err)
+		return 2
+	}
+	schemaCompat, _, err := resolveSchemaCompat(cmd, mcpEnv, true)
+	if err != nil {
+		_, _ = fmt.Fprintf(io.Err, "agy-dart mcp: %v\n", err)
+		return 2
+	}
+
+	rt := newFastRuntime(mcpEnv)
+	defer rt.close()
+	host := hostapi.New(hostapi.Options{})
 
 	profile := mcp.Compact
 	if cmd.SchemaProfile == "full" {
 		profile = mcp.Full
 	}
 
-	fastDeps := fasttools.Deps{
-		Config:    cfgProv,
-		Pool:      pool,
-		Workspace: ws,
-		Store:     storeFn,
-	}
 	ctxDeps := contexttools.Deps{
-		Config:    cfgProv,
-		Workspace: ws,
-		Store:     storeFn,
+		Config:    rt.cfgProv,
+		Workspace: rt.fastDeps.Workspace,
+		Store:     rt.fastDeps.Store,
 		Host:      host,
 		Profile:   profile,
 		Env:       mcpEnv,
@@ -185,22 +230,24 @@ func runMCP(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	}
 
 	opts := mcp.Options{
-		Version: buildinfo.Version,
-		Profile: profile,
+		Version:      buildinfo.Version,
+		Profile:      profile,
+		SchemaCompat: schemaCompat,
 	}
 	switch cmd.MCPServer {
 	case "fast":
 		opts.Name = "agy-dart_fast"
-		opts.Tools = fasttools.Tools(fastDeps)
+		opts.Tools = filterMCPTools(fasttools.Tools(rt.fastDeps), allowedNames)
 	case "context":
 		opts.Name = "agy-dart_context"
 		opts.Instructions = instructions
-		opts.Tools = contexttools.Tools(ctxDeps)
+		opts.Tools = filterMCPTools(contexttools.Tools(ctxDeps), allowedNames)
 		opts.Resources = contexttools.Resources(buildinfo.Version)
 	case "unified":
 		opts.Name = "agy-dart"
 		opts.Instructions = instructions
-		opts.Tools = append(fasttools.Tools(fastDeps), contexttools.Tools(ctxDeps)...)
+		all := append(fasttools.Tools(rt.fastDeps), contexttools.Tools(ctxDeps)...)
+		opts.Tools = filterMCPTools(all, allowedNames)
 		opts.Resources = contexttools.Resources(buildinfo.Version)
 	default:
 		_, _ = fmt.Fprintf(io.Err, "agy-dart: unknown mcp server %q\n", cmd.MCPServer)
@@ -262,6 +309,8 @@ func runInstaller(cmd cli.Command, io proc.Stdio, env config.Env) int {
 		Project:     projectAbs,
 		JSON:        cmd.JSON,
 		Purge:       cmd.Purge,
+		BinShim:     cmd.BinShim,
+		BinShimDir:  cmd.BinShimDir,
 	})
 }
 

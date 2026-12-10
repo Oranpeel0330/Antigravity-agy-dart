@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,10 +23,12 @@ import (
 )
 
 const (
-	staticCoopNote    = "agy-dart active: workspace context"
-	maintenanceTTLMs  = 14 * 24 * 60 * 60 * 1000
-	startupMaxChars   = 800
-	startupGitTimeout = 800 * time.Millisecond
+	staticCoopNote     = "agy-dart active: workspace context"
+	maintenanceTTLMs   = 14 * 24 * 60 * 60 * 1000
+	startupMaxChars    = 800
+	startupGitTimeout  = 800 * time.Millisecond
+	ruleFileMaxBytes   = 24000
+	maxRuleScanEntries = 32
 )
 
 type sessionStartHandler struct{}
@@ -125,6 +128,8 @@ func buildStartupSnapshot(ctx context.Context, root pathutil.Abs, omitGit bool) 
 		return ""
 	}
 
+	ruleWarning := formatRuleSizeWarning(detectOversizedRuleFiles(dir))
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "[agy-dart startup snapshot] Workspace: %s\n", dir)
 
@@ -135,17 +140,121 @@ func buildStartupSnapshot(ctx context.Context, root pathutil.Abs, omitGit bool) 
 		}
 	}
 
+	layoutLine := ""
 	if layout := topLevelLayout(dir); layout != "" {
-		fmt.Fprintf(&b, "Layout (top level): %s\n", layout)
+		layoutLine = fmt.Sprintf("Layout (top level): %s\n", layout)
 	}
 
+	gitBlock := ""
 	if !omitGit {
-		if gitBlock := readGitSnapshot(ctx, dir); gitBlock != "" {
-			b.WriteString(gitBlock)
+		gitBlock = readGitSnapshot(ctx, dir)
+	}
+
+	if ruleWarning != "" {
+		reserve := len(ruleWarning) + 1 + len(gitBlock)
+		maxLayout := startupMaxChars - b.Len() - reserve
+		if layoutLine != "" {
+			if maxLayout > 30 && len(layoutLine) > maxLayout {
+				layoutLine = utf8cap.Truncate(strings.TrimRight(layoutLine, "\n"), maxLayout-4) + "...\n"
+			} else if maxLayout <= 30 {
+				layoutLine = ""
+			}
 		}
 	}
 
+	if layoutLine != "" {
+		b.WriteString(layoutLine)
+	}
+	if ruleWarning != "" {
+		b.WriteString(ruleWarning)
+		b.WriteByte('\n')
+	}
+	if gitBlock != "" {
+		b.WriteString(gitBlock)
+	}
+
 	return utf8cap.Truncate(strings.TrimRight(b.String(), "\n"), startupMaxChars)
+}
+
+type oversizedRuleFile struct {
+	relPath string
+	bytes   int64
+}
+
+func detectOversizedRuleFiles(dir string) []oversizedRuleFile {
+	var out []oversizedRuleFile
+	checkFile := func(relPosix string, absPath string) {
+		st, err := os.Stat(absPath)
+		if err != nil || !st.Mode().IsRegular() || st.Size() <= ruleFileMaxBytes {
+			return
+		}
+		out = append(out, oversizedRuleFile{relPath: relPosix, bytes: st.Size()})
+	}
+
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"} {
+		checkFile(name, filepath.Join(dir, name))
+	}
+
+	ruleDirs := []struct {
+		rel string
+		ext string
+	}{
+		{rel: ".agent/rules", ext: ".md"},
+		{rel: ".agents/rules", ext: ".md"},
+		{rel: ".cursor/rules", ext: ".mdc"},
+	}
+	for _, rd := range ruleDirs {
+		absDir := filepath.Join(dir, filepath.FromSlash(rd.rel))
+		entries, err := os.ReadDir(absDir)
+		if err != nil {
+			continue
+		}
+		scanned := 0
+		for _, ent := range entries {
+			if scanned >= maxRuleScanEntries {
+				break
+			}
+			scanned++
+			if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), rd.ext) {
+				continue
+			}
+			checkFile(rd.rel+"/"+ent.Name(), filepath.Join(absDir, ent.Name()))
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].bytes != out[j].bytes {
+			return out[i].bytes > out[j].bytes
+		}
+		return out[i].relPath < out[j].relPath
+	})
+	return out
+}
+
+func formatRuleSizeWarning(files []oversizedRuleFile) string {
+	if len(files) == 0 {
+		return ""
+	}
+	if len(files) == 1 {
+		f := files[0]
+		return fmt.Sprintf("Rule size warning: %s (%dB > %dB Antigravity truncation cap)", f.relPath, f.bytes, ruleFileMaxBytes)
+	}
+	const maxListed = 2
+	shown := files
+	extra := 0
+	if len(files) > maxListed {
+		shown = files[:maxListed]
+		extra = len(files) - maxListed
+	}
+	parts := make([]string, 0, len(shown))
+	for _, f := range shown {
+		parts = append(parts, fmt.Sprintf("%s (%dB)", f.relPath, f.bytes))
+	}
+	more := ""
+	if extra > 0 {
+		more = fmt.Sprintf(" (+%d more)", extra)
+	}
+	return fmt.Sprintf("Rule size warning: %s%s (>%dB Antigravity truncation cap)", strings.Join(parts, ", "), more, ruleFileMaxBytes)
 }
 
 func detectProjectSummary(dir string) []string {
@@ -169,7 +278,164 @@ func detectProjectSummary(dir string) []string {
 			}
 		}
 	}
+	if data, err := os.ReadFile(filepath.Join(dir, "pyproject.toml")); err == nil {
+		out = append(out, parsePyprojectSummary(string(data)))
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "Cargo.toml")); err == nil {
+		out = append(out, parseCargoSummary(string(data)))
+	}
 	return out
+}
+
+func stripTOMLComment(raw string) string {
+	var quote byte
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if quote != 0 {
+			if quote == '"' && ch == '\\' && i+1 < len(raw) {
+				i++
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+			continue
+		}
+		if ch == '#' {
+			return strings.TrimSpace(raw[:i])
+		}
+	}
+	return strings.TrimSpace(raw)
+}
+
+func parseTOMLStringField(cleanLine, key string) (string, bool) {
+	if !strings.HasPrefix(cleanLine, key) {
+		return "", false
+	}
+	rest := cleanLine[len(key):]
+	if rest == "" || (rest[0] != ' ' && rest[0] != '\t' && rest[0] != '=') {
+		return "", false
+	}
+	rest = strings.TrimLeft(rest, " \t")
+	if !strings.HasPrefix(rest, "=") {
+		return "", false
+	}
+	val := strings.TrimSpace(rest[1:])
+	if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+		return val[1 : len(val)-1], true
+	}
+	return "", false
+}
+
+func matchTOMLTableHeader(cleanLine, prefix string) bool {
+	if !strings.HasPrefix(cleanLine, "[") {
+		return false
+	}
+	inner := cleanLine[1:]
+	if strings.HasPrefix(inner, "[") {
+		inner = inner[1:]
+	}
+	inner = strings.TrimLeft(inner, " \t")
+	if !strings.HasPrefix(inner, prefix) {
+		return false
+	}
+	tail := inner[len(prefix):]
+	return tail == "" || tail[0] == ']' || tail[0] == '.' || tail[0] == ' ' || tail[0] == '\t'
+}
+
+func parsePyprojectSummary(raw string) string {
+	section := ""
+	projName := ""
+	knownTools := []string{"pytest", "ruff", "mypy", "poetry", "uv"}
+	seenTool := make(map[string]bool)
+	var tools []string
+
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		clean := stripTOMLComment(line)
+		if clean == "" {
+			continue
+		}
+		if strings.HasPrefix(clean, "[") {
+			if matchTOMLTableHeader(clean, "project") {
+				section = "project"
+			} else {
+				section = "other"
+				for _, tool := range knownTools {
+					if matchTOMLTableHeader(clean, "tool."+tool) {
+						section = "tool"
+						if !seenTool[tool] {
+							seenTool[tool] = true
+							tools = append(tools, tool)
+						}
+						break
+					}
+				}
+			}
+			continue
+		}
+		if section == "project" && projName == "" {
+			if name, ok := parseTOMLStringField(clean, "name"); ok && name != "" {
+				projName = name
+			}
+		}
+	}
+
+	var meta []string
+	if projName != "" {
+		meta = append(meta, projName)
+	}
+	if len(tools) > 0 {
+		meta = append(meta, strings.Join(tools, ", "))
+	}
+	if len(meta) == 0 {
+		return "pyproject.toml"
+	}
+	return fmt.Sprintf("pyproject.toml (%s)", strings.Join(meta, "; "))
+}
+
+func parseCargoSummary(raw string) string {
+	section := ""
+	isWorkspace := false
+	pkgName := ""
+
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		clean := stripTOMLComment(line)
+		if clean == "" {
+			continue
+		}
+		if strings.HasPrefix(clean, "[") {
+			switch {
+			case matchTOMLTableHeader(clean, "workspace"):
+				isWorkspace = true
+				section = "workspace"
+			case matchTOMLTableHeader(clean, "package"):
+				section = "package"
+			default:
+				section = "other"
+			}
+			continue
+		}
+		if section == "package" && pkgName == "" {
+			if name, ok := parseTOMLStringField(clean, "name"); ok && name != "" {
+				pkgName = name
+			}
+		}
+	}
+
+	switch {
+	case isWorkspace && pkgName != "":
+		return fmt.Sprintf("Cargo.toml (%s, workspace)", pkgName)
+	case isWorkspace:
+		return "Cargo.toml (workspace)"
+	case pkgName != "":
+		return fmt.Sprintf("Cargo.toml (%s)", pkgName)
+	default:
+		return "Cargo.toml"
+	}
 }
 
 func topLevelLayout(dir string) string {
@@ -200,22 +466,42 @@ func topLevelLayout(dir string) string {
 	return strings.Join(all, ", ")
 }
 
+type gitRunner func(ctx context.Context, spec proc.Spec) (proc.Result, error)
+
 func readGitSnapshot(ctx context.Context, dir string) string {
 	gitBin, err := exec.LookPath("git")
 	if err != nil {
 		return ""
 	}
+	return readGitSnapshotWithRunner(ctx, dir, gitBin, proc.Run)
+}
+
+func readGitSnapshotWithRunner(ctx context.Context, dir, gitBin string, run gitRunner) string {
 	args, err := security.ValidateReadOnlyGitArgs([]string{"status", "--porcelain=v1", "-b"})
 	if err != nil {
 		return ""
 	}
-	res, err := proc.Run(ctx, proc.Spec{
+	res, err := run(ctx, proc.Spec{
 		Path:    gitBin,
 		Args:    append([]string{"-C", dir}, args...),
 		Timeout: startupGitTimeout,
 		Capture: proc.Capture{HeadMax: 8192},
 	})
-	if err != nil || res.ExitCode != 0 {
+	usedTrackedOnly := false
+	if (err != nil && errors.Is(err, context.DeadlineExceeded)) || res.TimedOut {
+		unoArgs, uerr := security.ValidateReadOnlyGitArgs([]string{"status", "--porcelain=v1", "-b", "-uno"})
+		if uerr != nil {
+			return ""
+		}
+		res, err = run(ctx, proc.Spec{
+			Path:    gitBin,
+			Args:    append([]string{"-C", dir}, unoArgs...),
+			Timeout: startupGitTimeout,
+			Capture: proc.Capture{HeadMax: 8192},
+		})
+		usedTrackedOnly = true
+	}
+	if err != nil || res.TimedOut || res.ExitCode != 0 {
 		return ""
 	}
 
@@ -237,10 +523,14 @@ func readGitSnapshot(ctx context.Context, dir string) string {
 			dirty++
 		}
 	}
+	suffix := ""
+	if usedTrackedOnly {
+		suffix = " (untracked omitted on timeout)"
+	}
 	if dirty == 0 {
-		out.WriteString("Working tree: clean\n")
+		fmt.Fprintf(&out, "Working tree: clean%s\n", suffix)
 	} else {
-		fmt.Fprintf(&out, "Working tree: %d modified\n", dirty)
+		fmt.Fprintf(&out, "Working tree: %d modified%s\n", dirty, suffix)
 	}
 	return out.String()
 }
