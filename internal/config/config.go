@@ -101,6 +101,7 @@ type Source uint8
 const (
 	SourceDefault Source = iota
 	SourceFile
+	SourceWorkspace
 	SourceEnvLegacy
 	SourceEnv
 	SourceEnvDisable
@@ -110,6 +111,8 @@ func (s Source) String() string {
 	switch s {
 	case SourceFile:
 		return "config"
+	case SourceWorkspace:
+		return "workspace"
 	case SourceEnvLegacy:
 		return "env_legacy"
 	case SourceEnv:
@@ -119,6 +122,12 @@ func (s Source) String() string {
 	default:
 		return "default"
 	}
+}
+
+type WorkspaceRejection struct {
+	Key    string `json:"key"`
+	Value  any    `json:"value,omitempty"`
+	Reason string `json:"reason"`
 }
 
 type Snapshot struct {
@@ -233,6 +242,13 @@ type Snapshot struct {
 	PopoutBrowserPath              string
 	IslandAutoLaunch               bool
 	UILang                         string
+	MaxDatabaseSizeMB              int
+
+	WorkspaceConfigPath  string
+	WorkspaceFileExists  bool
+	WorkspaceConfigError string
+	WorkspaceApplied     []string
+	WorkspaceRejections  []WorkspaceRejection
 
 	src    map[string]Source
 	values map[string]any
@@ -878,6 +894,7 @@ var keys = []keySpec{
 	{name: "popoutBrowserPath", envKey: "AGY_DART_POPOUT_BROWSER_PATH", defaultVal: "", parse: parsePopoutBrowserPath, apply: func(s *Snapshot, v any) { s.PopoutBrowserPath = v.(string) }},
 	{name: "islandAutoLaunch", envKey: "AGY_DART_ISLAND_AUTO_LAUNCH", defaultVal: false, parse: parseBoolVal, apply: func(s *Snapshot, v any) { s.IslandAutoLaunch = v.(bool) }},
 	{name: "uiLang", envKey: "AGY_DART_LANG", defaultVal: "en", parse: parseUILang, apply: func(s *Snapshot, v any) { s.UILang = v.(string) }},
+	{name: "maxDatabaseSizeMB", envKey: "AGY_DART_MAX_DB_SIZE_MB", legacyKey: "CONTEXT_MODE_MAX_DATABASE_SIZE_MB", defaultVal: 500, parse: nonNegInt(0, 0), apply: func(s *Snapshot, v any) { s.MaxDatabaseSizeMB = v.(int) }},
 }
 
 func Load(env Env) Snapshot {
@@ -887,6 +904,11 @@ func Load(env Env) Snapshot {
 	cfgPath := ConfigPath(env)
 	rawCfg, exists, cfgErr := readConfigFile(cfgPath)
 	return resolveSnapshot(env, cfgPath, rawCfg, exists, cfgErr)
+}
+
+func LoadWithWorkspace(env Env, workspaceDir string) Snapshot {
+	snap := Load(env)
+	return ApplyWorkspaceLocal(snap, workspaceDir)
 }
 
 func readConfigFile(cfgPath string) (map[string]any, bool, string) {
