@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 
 	"agy-dart/internal/config"
@@ -455,23 +456,43 @@ func boundWorkspaceApplied(applied []string, limit, maxKeyLen int) ([]string, bo
 	return out, truncated
 }
 
+func workspaceRejectionTier(r config.WorkspaceRejection) int {
+	switch r.Key {
+	case "secretRedaction", "sensitiveFileGuard", "allowPrivateUrls", "readGuardMode", "idleWakeupGuard":
+		return 0
+	}
+	if strings.Contains(r.Reason, "privileged or non-tightenable") {
+		return 1
+	}
+	if r.Reason == "unknown or unsupported key in workspace config" {
+		return 3
+	}
+	return 2
+}
+
 func boundWorkspaceRejections(rejections []config.WorkspaceRejection, limit int) ([]config.WorkspaceRejection, bool) {
 	if len(rejections) == 0 {
 		return []config.WorkspaceRejection{}, false
 	}
-	// Prioritize policy/tightening/privileged-key rejections ahead of generic unknown-key rejections
-	// so adversarial floods of unknown keys cannot hide security rejections.
-	var priority, unknown []config.WorkspaceRejection
+	// 4-tier priority order (preserving alphabetical order within each tier):
+	// Tier 0: protective security flags
+	// Tier 1: privileged / cross-repo keys
+	// Tier 2: numeric cap / other policy tightening rejections
+	// Tier 3: unknown or unsupported keys
+	var tiers [4][]config.WorkspaceRejection
 	for _, r := range rejections {
-		if r.Reason == "unknown or unsupported key in workspace config" {
-			unknown = append(unknown, r)
-		} else {
-			priority = append(priority, r)
-		}
+		t := workspaceRejectionTier(r)
+		tiers[t] = append(tiers[t], r)
 	}
 	ordered := make([]config.WorkspaceRejection, 0, len(rejections))
-	ordered = append(ordered, priority...)
-	ordered = append(ordered, unknown...)
+	for t := 0; t < len(tiers); t++ {
+		if len(tiers[t]) > 1 {
+			sort.SliceStable(tiers[t], func(i, j int) bool {
+				return tiers[t][i].Key < tiers[t][j].Key
+			})
+		}
+		ordered = append(ordered, tiers[t]...)
+	}
 
 	truncated := len(ordered) > limit
 	n := len(ordered)
