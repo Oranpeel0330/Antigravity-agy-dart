@@ -339,6 +339,13 @@ type PendingJump struct {
 	Source         string `json:"source,omitempty"`
 }
 
+type JITSourceMeta struct {
+	SourceID    string `json:"sourceId"`
+	MtimeNs     int64  `json:"mtimeNs"`
+	Size        int64  `json:"size"`
+	ContentHash string `json:"contentHash,omitempty"`
+}
+
 func KeySchemaVersion() MetaKey[string] {
 	return raw("schema_version")
 }
@@ -455,6 +462,10 @@ func KeyLastVacuumTs() MetaKey[int64] {
 
 func KeyQuotaCache() MetaKey[string] {
 	return raw("quota_cache_v1")
+}
+
+func KeyJITSource(keyHash string) MetaKey[JITSourceMeta] {
+	return jsonOf[JITSourceMeta]("jit_idx:" + keyHash)
 }
 
 var convScopedExact = []func(identity.ConvID) string{
