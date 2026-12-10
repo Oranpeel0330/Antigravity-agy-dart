@@ -164,6 +164,7 @@ export interface DashboardState {
   popoutQuickCopyStatus: 'prompt' | 'brief' | 'compact' | 'error' | null;
 
   // Keepalive & Band 1 interactive states
+  globalKeepaliveHydrated: boolean;
   globalKeepaliveMax: number;
   ttlNotifyEnabled: boolean;
   warmPending: boolean;
@@ -585,6 +586,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     popoutQuickBusyKind: '',
     popoutQuickCopyStatus: null,
 
+    globalKeepaliveHydrated: false,
     globalKeepaliveMax: 0,
     ttlNotifyEnabled: readBoolPref(storage, TTL_NOTIFY_KEY, false),
     warmPending: false,
@@ -646,6 +648,8 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
   let started = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
   let searchRequestSeq = 0;
+  let globalKeepaliveActionSeq = 0;
+  let inFlightGlobalKeepaliveCount = 0;
   let lastAutoPollMs = 0;
 
   // Frameless Island runtime timers & listeners
@@ -1015,6 +1019,7 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
   async function refreshAll(manual = false): Promise<void> {
     if (manual) patch({ refreshing: true });
     lastAutoPollMs = Date.now();
+    const reqGlobalKeepaliveSeq = globalKeepaliveActionSeq;
     const sessionId = currentSessionId();
     const scope = state.scope;
 
@@ -1088,6 +1093,16 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
 
     if (watchdogRes.status === 'fulfilled') {
       next.watchdog = watchdogRes.value;
+      next.globalKeepaliveHydrated = true;
+      const rawGlobalMax = watchdogRes.value.globalTtlKeepaliveMaxCount;
+      if (
+        typeof rawGlobalMax === 'number' &&
+        Number.isFinite(rawGlobalMax) &&
+        inFlightGlobalKeepaliveCount === 0 &&
+        globalKeepaliveActionSeq === reqGlobalKeepaliveSeq
+      ) {
+        next.globalKeepaliveMax = Math.max(0, Math.min(20, Math.floor(rawGlobalMax)));
+      }
       anySuccess = true;
     }
 
@@ -1508,15 +1523,23 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
       }
     },
     setGlobalKeepalive: async (maxCount) => {
+      if (!state.globalKeepaliveHydrated) return;
       const clamped = Math.max(0, Math.min(20, Math.round(maxCount)));
+      if (clamped === state.globalKeepaliveMax) return;
+      globalKeepaliveActionSeq += 1;
+      inFlightGlobalKeepaliveCount += 1;
       patch({ globalKeepaliveMax: clamped });
-      await Promise.allSettled([
-        api.request('/api/watchdog/action', {
-          action: 'setGlobalKeepalive' as WatchdogAction,
-          maxCount: clamped,
-          enabled: clamped > 0,
-        }),
-      ]);
+      try {
+        await Promise.allSettled([
+          api.request('/api/watchdog/action', {
+            action: 'setGlobalKeepalive' as WatchdogAction,
+            maxCount: clamped,
+            enabled: clamped > 0,
+          }),
+        ]);
+      } finally {
+        inFlightGlobalKeepaliveCount = Math.max(0, inFlightGlobalKeepaliveCount - 1);
+      }
     },
     setTtlKeepalive: async (opts) => {
       const convId = currentSessionId();
