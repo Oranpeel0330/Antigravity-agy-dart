@@ -1124,6 +1124,91 @@ func TestMCPApplyEditsPipelinedListChangedSameWriteZeroStaleWrites(t *testing.T)
 	}
 }
 
+func TestMCPApplyEditsBatchArrayListChangedSameWriteZeroStaleWrites(t *testing.T) {
+	pluginBase := t.TempDir()
+	pluginCwd := filepath.Join(pluginBase, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(pluginCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectA := t.TempDir()
+	projectB := t.TempDir()
+
+	env := config.MapEnv{
+		Vars:    map[string]string{},
+		HomeDir: t.TempDir(),
+		CwdDir:  pluginCwd,
+	}
+	res := workspace.NewResolver(config.NewProvider(env), env)
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: res,
+	})
+
+	currentRoot := projectB
+	pc.onRoots = func(_ int) rootsHandlerResult {
+		return rootsHandlerResult{roots: []string{toFileURI(currentRoot)}}
+	}
+
+	pc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{"roots": map[string]any{"listChanged": true}},
+	})
+
+	_, isErr, _ := pc.callTool("apply_edits", map[string]any{
+		"toolSummary": "Prime cache with projectB",
+		"edits":       []map[string]any{{"path": "prime.txt", "create": "b\n"}},
+	})
+	if isErr {
+		t.Fatalf("priming apply_edits failed")
+	}
+
+	for i := 0; i < 100; i++ {
+		var prevRoot string
+		if i%2 == 0 {
+			currentRoot = projectA
+			prevRoot = projectB
+		} else {
+			currentRoot = projectB
+			prevRoot = projectA
+		}
+		fileName := fmt.Sprintf("batch_iter_%03d.txt", i)
+
+		batchNotifBytes, _ := json.Marshal([]map[string]any{{
+			"jsonrpc": "2.0",
+			"method":  "notifications/roots/list_changed",
+		}})
+		pc.nextID++
+		callBytes, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      pc.nextID,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "apply_edits",
+				"arguments": map[string]any{
+					"toolSummary": "Batch array pipelined list_changed edit",
+					"edits":       []map[string]any{{"path": fileName, "create": "ok\n"}},
+				},
+			},
+		})
+		var combined bytes.Buffer
+		combined.Write(batchNotifBytes)
+		combined.WriteByte('\n')
+		combined.Write(callBytes)
+		combined.WriteByte('\n')
+		if _, err := pc.inW.Write(combined.Bytes()); err != nil {
+			t.Fatalf("write batch pipelined frame iter %d: %v", i, err)
+		}
+
+		_ = pc.readToolResponseExpectOK("apply_edits")
+
+		if _, err := os.Stat(filepath.Join(prevRoot, fileName)); err == nil {
+			t.Fatalf("iter %d: stale write occurred to old root %s/%s after batch-array list_changed", i, prevRoot, fileName)
+		}
+		if data, err := os.ReadFile(filepath.Join(currentRoot, fileName)); err != nil || string(data) != "ok\n" {
+			t.Fatalf("iter %d: expected write to %s/%s, err=%v data=%q", i, currentRoot, fileName, err, string(data))
+		}
+	}
+}
+
 func TestMCPApplyEditsInitRootsPrecedenceAndListChanged(t *testing.T) {
 	pluginBase := t.TempDir()
 	pluginCwd := filepath.Join(pluginBase, ".gemini", "config", "plugins", "agy-dart")

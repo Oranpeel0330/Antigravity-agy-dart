@@ -491,6 +491,57 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 			send(outboundMsg{payload: s.makeErrorFrame(json.RawMessage("null"), -32600, "Invalid Request: empty batch"), useContentLength: useCL})
 			return
 		}
+		// Run control items (pending responses, notifications/roots/list_changed, initialize)
+		// synchronously on the read loop before returning so subsequent frames cannot outrun them.
+		type batchSlot struct {
+			item json.RawMessage
+			done bool
+			resp frame
+		}
+		slots := make([]batchSlot, len(batch))
+		hasAsync := false
+		for i, item := range batch {
+			slots[i].item = item
+			itemTrim := bytes.TrimSpace(item)
+			if len(itemTrim) > 0 && itemTrim[0] == '{' {
+				var obj map[string]json.RawMessage
+				if json.Unmarshal(itemTrim, &obj) == nil {
+					if tryDeliverPendingResponse(sess, obj) {
+						slots[i].done = true
+						continue
+					}
+					method, hasID := extractMethod(obj)
+					if !hasID && method == "notifications/roots/list_changed" {
+						sess.handleRootsListChanged()
+						slots[i].done = true
+						continue
+					}
+					if hasID && method == "initialize" {
+						slots[i].resp = s.handleMessage(ctx, sess, itemTrim)
+						slots[i].done = true
+						continue
+					}
+				}
+			}
+			hasAsync = true
+		}
+		emitBatchResps := func() {
+			resps := make([]json.RawMessage, 0, len(slots))
+			for _, sl := range slots {
+				if sl.resp != nil {
+					resps = append(resps, json.RawMessage(sl.resp))
+				}
+			}
+			if len(resps) > 0 {
+				if b, err := encodeControl(resps); err == nil {
+					send(outboundMsg{payload: b, useContentLength: useCL})
+				}
+			}
+		}
+		if !hasAsync {
+			emitBatchResps()
+			return
+		}
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
@@ -502,21 +553,13 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 				<-sem
 				inFlight.Done()
 			}()
-			resps := make([]frame, 0, len(batch))
-			for _, item := range batch {
-				if r := s.handleMessage(ctx, sess, item); r != nil {
-					resps = append(resps, r)
+			for i := range slots {
+				if slots[i].done {
+					continue
 				}
+				slots[i].resp = s.handleMessage(ctx, sess, slots[i].item)
 			}
-			if len(resps) > 0 {
-				rawList := make([]json.RawMessage, len(resps))
-				for i, r := range resps {
-					rawList[i] = json.RawMessage(r)
-				}
-				if b, err := encodeControl(rawList); err == nil {
-					send(outboundMsg{payload: b, useContentLength: useCL})
-				}
-			}
+			emitBatchResps()
 		}()
 		return
 	}

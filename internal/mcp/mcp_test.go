@@ -401,3 +401,55 @@ func TestSessionInitRootsNilAndClearedOnListChanged(t *testing.T) {
 		t.Fatalf("expected rootsEpoch=1 and supportsRoots=true, got epoch=%d supports=%v", sess.RootsEpoch(), sess.SupportsRoots())
 	}
 }
+
+func TestDispatchBatchControlItemsRunSynchronouslyAndPreserveOrder(t *testing.T) {
+	var seenInitRoots []string
+	srv := NewServer(Options{
+		Name:    "test",
+		Version: "1.0.0",
+		Tools: []Tool{{
+			Name:        "inspect_roots",
+			Description: "inspect",
+			Call: func(_ context.Context, c Call) Reply {
+				seenInitRoots = c.Session.InitRoots()
+				return Text("ok")
+			},
+		}},
+	})
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	codeCh := make(chan int, 1)
+	go func() {
+		codeCh <- srv.ServeStream(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	batchReq := `[{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","rootUri":"file:///ws/batch-alpha"}},{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect_roots","arguments":{}}}]` + "\n"
+	if _, err := inW.Write([]byte(batchReq)); err != nil {
+		t.Fatal(err)
+	}
+
+	br := bufio.NewReader(outR)
+	line, err := br.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read batch response: %v", err)
+	}
+	var resps []struct {
+		ID int `json:"id"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(line), &resps); err != nil {
+		t.Fatalf("unmarshal batch response %q: %v", string(line), err)
+	}
+	if len(resps) != 2 || resps[0].ID != 1 || resps[1].ID != 2 {
+		t.Fatalf("expected ordered [id=1, id=2], got %+v", resps)
+	}
+	if len(seenInitRoots) != 1 || seenInitRoots[0] != "file:///ws/batch-alpha" {
+		t.Fatalf("expected tools/call in batch to observe initialize rootUri, got %+v", seenInitRoots)
+	}
+
+	_ = inW.Close()
+	if code := <-codeCh; code != 0 {
+		t.Fatalf("ServeStream exit code = %d, want 0", code)
+	}
+}
