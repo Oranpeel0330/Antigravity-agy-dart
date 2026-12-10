@@ -934,6 +934,26 @@ func TestPartialCaptureSeamScrubbingAndFooter(t *testing.T) {
 	if !ok || !strings.Contains(fullFooter, "full output archived: ctx_search(sourceId: ") {
 		t.Fatalf("expected full output archived footer when partial=false, got ok=%v footer=%q", ok, fullFooter)
 	}
+
+	// Multi-line PEM private key split right across the Head/Tail seam must NOT leave raw key lines in SQLite.
+	pemHead := "prefix ok\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCSEAMHEAD001\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCSEAMHEAD002"
+	pemTail := "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCSEAMTAIL001\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCSEAMTAIL002\n-----END PRIVATE KEY-----\nsuffix ok\n"
+	pemCombined, pemPartial := fasttools.CombineCheckFullOutputForTest(sandbox.Output{
+		Stdout:     pemHead,
+		StdoutTail: pemTail,
+		Truncated:  true,
+	})
+	if !pemPartial {
+		t.Fatalf("expected partial=true for PEM seam split")
+	}
+	for _, leaked := range []string{"BEGIN PRIVATE KEY", "END PRIVATE KEY", "SEAMHEAD001", "SEAMHEAD002", "SEAMTAIL001", "SEAMTAIL002"} {
+		if strings.Contains(pemCombined, leaked) {
+			t.Fatalf("multi-line PEM fragment %q leaked across seam:\n%s", leaked, pemCombined)
+		}
+	}
+	if !strings.Contains(pemCombined, "prefix ok") || !strings.Contains(pemCombined, "suffix ok") {
+		t.Fatalf("expected surrounding non-PEM lines preserved, got:\n%s", pemCombined)
+	}
 }
 
 func TestApplyEditsVerifyCwdBlocksWindowsJunction(t *testing.T) {
