@@ -2278,6 +2278,9 @@ function getPassingOutputFormatter(command, cwd, filterMod = null) {
   const id = filterMod?.matchFilterRule(command, { cwd, builtinOnly: true })?.rule.id;
   if (id === "test-runner" || id === "playwright") return filterMod.compactPassingTestOutput;
   if (id === "build-lint") return filterMod.compactPassingBuildOutput;
+  if (id === "gradle" && typeof filterMod?.compactPassingGradleOutput === "function") {
+    return (text, maxBytes, maxChars) => filterMod.compactPassingGradleOutput(text, maxBytes, maxChars, { command });
+  }
   return formatGenericPassingOutput;
 }
 function formatGenericPassingOutput(output, maxBytes, maxChars) {
@@ -6927,7 +6930,7 @@ var SERVER_VERSION = (() => {
     const pkg = JSON.parse(fsSyncNode.readFileSync(pathNodeTop.join(FAST_PLUGIN_ROOT, "package.json"), "utf8"));
     if (pkg && typeof pkg.version === "string" && pkg.version.trim()) return pkg.version.trim();
   } catch {}
-  return "1.21.23";
+  return "1.21.24";
 })();
 function isExplicitAbsoluteCwdFast(raw) {
   if (typeof raw !== "string") return false;

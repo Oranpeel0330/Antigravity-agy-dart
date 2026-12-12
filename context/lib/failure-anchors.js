@@ -8,6 +8,7 @@ import { truncateUtf8Safe } from "./stable-json.js";
 export const FAIL_ERROR_LINE_RE =
   /(?:(?:^|\b)(?:error|err!|fail(?:ed|ure)?|fatal|panic|exception|traceback|assertionerror|syntaxerror|typeerror|referenceerror|rangeerror|enoent|eacces|econnrefused|not\s+ok|segmentation fault|segfault)(?:\b|:|$)|(?:^|\s)[✖✗](?:\s|$)|\bERR_[A-Z0-9_]{3,}\b)/i;
 const PASCAL_ERROR_CLASS_RE = /\b[A-Z][A-Za-z0-9_]*(?:Error|Exception)\b(?:\s*[:\[(]|$)/;
+const KOTLIN_ERROR_LINE_RE = /^\s*e:\s+(?:file:\/\/\/|[^\r\n]+\.kts?:\s*(?:\d+|\(\d+,\s*\d+\)))/;
 const ZERO_ERROR_CLAUSE_RE =
   /\b(?:0\s+(?:errors?|fail(?:ed|ures?)?)\b|(?:errors?|fail(?:ed|ures?)?)\s*[:=]?\s*0(?=$|\.(?=\s|$)|\s*[,;)\]\}|/(]|\s+(?:pass(?:ed)?|fail(?:ed|ures?)?|errors?|warnings?|skipped?|ignored|todo|total|ok|tests?|suites?|assertions?|duration)\b|\s*$))/gi;
 const FAILURE_EXCERPT_TIMEOUT_RE = /\btimed\s+out\b/i;
@@ -19,6 +20,7 @@ export function isFailureAnchorLine(line, { includeTimeout = false } = {}) {
   return (
     FAIL_ERROR_LINE_RE.test(cleaned) ||
     PASCAL_ERROR_CLASS_RE.test(cleaned) ||
+    KOTLIN_ERROR_LINE_RE.test(cleaned) ||
     Boolean(includeTimeout && FAILURE_EXCERPT_TIMEOUT_RE.test(cleaned))
   );
 }

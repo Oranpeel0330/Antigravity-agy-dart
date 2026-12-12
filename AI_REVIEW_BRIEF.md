@@ -1,11 +1,11 @@
 # `agy-dart` — AI 审阅技术简报（AI Review Brief）
 
 <!-- AUTO:INTRO:START -->
-> **本文档用途**：面向代码审阅 AI / 架构审计 AI / 安全审查 AI 的高密度项目总览与审阅路线图。对应当前版本 `v1.21.23`。代码行数、模块映射与测试数量由 `scripts/gen-review-brief.mjs` 自动同步并受 `--check` 漂移守卫保护。
+> **本文档用途**：面向代码审阅 AI / 架构审计 AI / 安全审查 AI 的高密度项目总览与审阅路线图。对应当前版本 `v1.21.24`。代码行数、模块映射与测试数量由 `scripts/gen-review-brief.mjs` 自动同步并受 `--check` 漂移守卫保护。
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.23` · 核心追踪文件 102 个（合计 154,758 行） · 测试套件 144 个 / 992 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.21.24` · 核心追踪文件 102 个（合计 155,199 行） · 测试套件 145 个 / 999 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -107,7 +107,7 @@ flowchart TB
 | 文件 | 行数 | 核心职责与关键导出 |
 | :--- | ---: | :--- |
 | `context/lib/check-identity.js` | 1,520 | 共享检查命令身份识别、Shell 子句拆解与测试/构建收敛判定模块（供 `cache-analyzer`、`checkpoints` 与 `post-tool-use` 统一复用） |
-| `context/lib/failure-anchors.js` | 311 | 零重依赖错误锚点提取与 UTF-8 安全尾部截断子模块（供 `tools.js`、`handoff.js` 与 `filter-rules.mjs` 共享，避免常驻 MCP 静态加载完整降噪规则库） |
+| `context/lib/failure-anchors.js` | 313 | 零重依赖错误锚点提取与 UTF-8 安全尾部截断子模块（供 `tools.js`、`handoff.js` 与 `filter-rules.mjs` 共享，避免常驻 MCP 静态加载完整降噪规则库） |
 | `context/lib/regex-safety.js` | 1,284 | 零依赖正则 ReDoS 安全检测模块（供 `fast/mcp-server.mjs` 与 `filter-rules.mjs` 共享，避免常驻 MCP 启动加载 162 KB 降噪规则库） |
 | `context/lib/workspace-infer.js` | 179 | 轻量工作区路径推断与安全目录校验子模块（供 `context/server.js` 与 `handoff.js` 共享，避免常驻 MCP 静态拖入 `cache-analyzer`/`watchdog-lease`） |
 | `context/lib/conversation-identity.js` | 175 | 钩子与看门狗共享的主会话、Battle Mode 分支和子代理身份判定 |
@@ -135,7 +135,7 @@ flowchart TB
 | `context/lib/ignore-rules.js` | 464 | 零依赖 `.antigravityignore` 线性解析与段级通配匹配器（支持注释、目录尾 `/`、根锚定、`*`/`**`/`?`、`!` 反向放行与 64 KiB 有界缓存） |
 | `context/lib/repo-skeleton.js` | 1,209 | `git HEAD` 缓存的核心依赖枢纽扫描（JS/TS + JSONC `tsconfig` `paths`、Python、Rust、Go `go.mod`、Vue/Svelte、Dart、Java） |
 | `context/lib/json-crusher.js` | 873 | 零依赖可逆 JSON/JSONL 结构化粉碎器：提取 Schema/空值统计 + 首尾样本 + 异常项，附带 FTS5 `sourceId` |
-| `context/lib/tools.js` | 2,708 | `agy-dart_context` 8 个 MCP 工具实现；`dedup: true`、`smartCrushJson`、`featureRoi`、生效配置诊断与 `<= 8.8 KB` UTF-8 封顶 |
+| `context/lib/tools.js` | 2,753 | `agy-dart_context` 8 个 MCP 工具实现；`dedup: true`、`smartCrushJson`、`featureRoi`、生效配置诊断与 `<= 8.8 KB` UTF-8 封顶 |
 | `context/lib/security.js` | 901 | `validateFetchTarget`（SSRF 逐跳 DNS + IPv4/IPv6 + IP Pinning）、`redactSecrets`、`detectSensitiveFile` |
 | `context/lib/handoff.js` | 3,825 | 缓存友好交接摘要与卡死抢救简报生成器：`buildHandoffBrief`（含 `stallContext` 抢救快照、分支 + `git diff --stat`、`sessionCheckpoint`、FTS5 句柄、脱敏与 UTF-8 封顶） |
 | `context/lib/memory-bank.js` | 4,165 | 零 LLM 跨窗口 Markdown 记忆库引擎：`MEMORY.md` 索引 + `topics/*.md` 分层、独占文件锁 + 修订号 CAS 原子写、强制密钥脱敏与增量 SQLite FTS5 同步 |
@@ -157,12 +157,12 @@ flowchart TB
 
 | 文件 | 行数 | 核心职责与关键导出 |
 | :--- | ---: | :--- |
-| `hooks/filter-rules.mjs` | 3,015 | CLI 降噪规则库：安全拆解单层 `cd [/d] <path> && <cmd>` + `2>&1`、拦截 cmd/PS 危险语法（`%`/`!`/`{}`/`@`/非 git `^`）、11 类内置规则（含三阶段上下文保真 `filterGitDiff`、报错锚点保真 `compactFailureWithErrorAnchors` 与 `gh pr view` 防误伤）、`.agy-dart/filters.json` ReDoS 防护与大 JSON 粉碎 |
+| `hooks/filter-rules.mjs` | 3,351 | CLI 降噪规则库：安全拆解单层 `cd [/d] <path> && <cmd>` / PowerShell `Set-Location [-Path|-LiteralPath] <path>; <cmd>` + 零回溯 `2>&1`、拦截 cmd/PS 危险语法（`%`/`!`/`{}`/`@`/非 git `^`/PS 通配符与 PSDrive）、12 类内置规则（含 `gradle`/`gradlew`、三阶段上下文保真 `filterGitDiff`、报错锚点保真 `compactFailureWithErrorAnchors` 与 `gh pr view` 防误伤）、项目 `.agy-dart/filters.json` 与全局 `~/.agy-dart/filters.json`（按 `id` 覆盖合并）ReDoS 防护与大 JSON 粉碎 |
 | `hooks/pre-tool-use.mjs` | 4,551 | 统一 `PreToolUse` 网关：0-SQLite 快路径 → 敏感文件守卫（TTL + 5 分支隔离）→ 读缓存优先防三连拒（含静默压缩首轮兜底）→ 四层读分级（噪声/压缩 16 KB、常规源码 45 KiB / 800 行 2-strike、`.patch`/`.diff` 128 KB + `ByteOffset` 续读 + 线性 `exemptPaths`）→ 独立 `shellDumpMaxBytes` `run_command` 守卫、透明 `overwrite` 与看门狗 `TOOL_RUNNING`/`SUBAGENT_BG` 租约更新 |
 | `hooks/pre-invocation.mjs` | 1,950 | 零前缀污染 `PreInvocation` 守卫：尾读 `transcript.jsonl`，输出水位/热缓存延迟/TTL 预警/多模态悬崖/死循环/思考烧额（`thinking_burn`）6 类常规告警（均 `systemMessage: ""` + `metadata.user_markdown`）；仅在 v1.20 `/compact` 冷边界后按单次去重契约一次性注入无 `metadata` 的硬锚点 `systemMessage`，推进 `diffRead`/`readDedup` 轮次与 `/compact` 即时失效，并写入 `LLM_INFLIGHT` 看门狗租约 |
 | `hooks/post-tool-use.mjs` | 1,662 | 编辑触发单文件 `file_reads` 失效（保快照）并记录 `modifiedFiles`；`ctx_resume` 同时清共享与直接对话快照；写入测试/构建结论到 `sessionCheckpoint`；工具完成后刷新看门狗租约回到 `LLM_INFLIGHT`/`SUBAGENT_BG` |
 | `hooks/stop.mjs` | 524 | 轻量 `Stop` 钩子（<5ms、零 stderr、Fail-Open，遵循官方 `{"decision":"allow"}` 与 `terminationReason`/`fullyIdle`/`error` 契约）：对话轮次结束时将 `watchdog_lease:<convId>` 切换为 `IDLE` |
-| `hooks/cli-filter.mjs` | 809 | `PreToolUse.overwrite` 执行代理：Windows `cmd.exe`/`powershell.exe` 精确透传退出码、密钥脱敏、原输出入 FTS5、降噪并死守 `<= 8.8 KB` |
+| `hooks/cli-filter.mjs` | 829 | `PreToolUse.overwrite` 执行代理：Windows `cmd.exe`/`powershell.exe` 精确透传退出码、密钥脱敏、原输出入 FTS5、降噪并死守 `<= 8.8 KB` |
 | `hooks/session-start.mjs` | 389 | 前缀稳定启动钩子：支持 `stablePrefixOnly` 与子 Agent 自动省略易变 Git 尾段（并在子进程隔离禁用 Git） |
 | `hooks/compile-cache.mjs` | 498 | 版本化 V8 编译缓存管理（默认保留最近 1 版、自动跳过 `NODE_TEST_CONTEXT`/`os.tmpdir()` 并设 250 文件上限）、跨 Node 22/24 `suppressSqliteExperimentalWarning()` 零 stderr 护栏，以及全钩子共享轻量工具（`readStdin`/`parseHookPayload`/`isSameFilePath`/`resolveSessionId`/`resolveDirectConversationId`） |
 
@@ -170,11 +170,11 @@ flowchart TB
 
 | 文件 | 行数 | 核心职责与关键导出 |
 | :--- | ---: | :--- |
-| `fast/mcp-server.mjs` | 7,386 | `agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 工作区指纹缓存 |
+| `fast/mcp-server.mjs` | 7,389 | `agy-dart_fast` 4 工具批处理引擎：V8 编译缓存、`read_slices` L1+L2 SQLite `outline_cache`（含原生 `.patch`/`.diff` 变更大纲）与 4 MB 切片缓存、`batch_search` 工作区指纹缓存 |
 | `fast/benchmark.mjs` | 1,863 | 离线轨迹基准 CLI（devtools）：`analyze`、`compare`、`cache`、`cache simulate` |
 | `fast/session-start.mjs` | 817 | 上游工作区结构与 Git 状态快照生成器（由 `hooks/session-start.mjs` 封装调用，已禁自动更新） |
-| `context/server.js` | 897 | `agy-dart_context` MCP stdio 服务端：紧凑 JSON 输出、出站 JSON-RPC `<= 8,800 B` 线长硬封顶、按客户端 `io.modelcontextprotocol/ui` 渐进式暴露 `ui://agy-dart/diagnostics.html` 内联 MCP App 卡片与 `structuredContent`，保留非 UI 端冻结规范排序 `TOOL_DEFINITIONS` |
-| `context/ui/diagnostics.html` | 847 | 零依赖单文件 SEP-1865 MCP App 内联诊断卡片：自动跟随宿主主题与 CSS 变量，可视化渲染 `ctx_stats` 节省率/Feature ROI 与 `ctx_doctor` 运行健康状态 |
+| `context/server.js` | 900 | `agy-dart_context` MCP stdio 服务端：紧凑 JSON 输出、出站 JSON-RPC `<= 8,800 B` 线长硬封顶、按客户端 `io.modelcontextprotocol/ui` 渐进式暴露 `ui://agy-dart/diagnostics.html` 内联 MCP App 卡片与 `structuredContent`，保留非 UI 端冻结规范排序 `TOOL_DEFINITIONS` |
+| `context/ui/diagnostics.html` | 854 | 零依赖单文件 SEP-1865 MCP App 内联诊断卡片：自动跟随宿主主题与 CSS 变量，可视化渲染 `ctx_stats` 节省率/Feature ROI 与 `ctx_doctor` 运行健康状态 |
 | `dsh/plugin.mjs` | 369 | DSH 原生工具桥接插件：透明挂接 pre/execute/result 钩子，失败/取消读自动失效待定缓存并保持 fail-open |
 | `bin/agy-dart.mjs` | 75 | 统一 CLI 入口（devtools）：派发 install/doctor/dashboard/popout/benchmark/cache-audit/prefix-budget/memory/retro/harness/outline |
 | `install.ps1` | 87 | Windows 一键安装/诊断/状态/模式切换 PowerShell 引导脚本（支持远程 `irm | iex` 与本地 `scripts/install.mjs` 路由，非交互） |
@@ -185,7 +185,7 @@ flowchart TB
 | `scripts/retro-audit.mjs` | 1,879 | 跨会话双向复盘引擎 `npm run retro:audit`（devtools）：Stage A 本地 0-Token 只读扫描近期三端 Transcript、严格 `USER_INPUT` 纠偏隔离、工作区规则消融减法候选（`ablation_candidates`）与零纠偏多步 Skill 沉淀候选（`skill_candidates`）、强制脱敏、`<= 6 KB` 摘要与零外链离线 HTML 报告 |
 | `scripts/harness-audit.mjs` | 1,286 | 提示词与 Harness 消融静态体检 `agy-dart audit harness` / `npm run harness:audit`（devtools）：本地 0-LLM 只读扫描规则/Skill/Hook 中的泛化强调口号、悬空复查仪式、强制派工/每步审查、超长微步骤/臃肿文件与自相矛盾指令，内置安全/格式硬契约豁免与模型档位 Goldilocks 边界提示 |
 | `scripts/hook-bootstrap.mjs` | 76 | 安装和自更新共用的生命周期钩子启动命令生成器 |
-| `scripts/install.mjs` | 2,169 | 跨平台安装/卸载/模式切换/`doctor` 健康自检：消费 `scripts/package-manifest.json` 导出 `RUNTIME_FILES`（默认）与 `DEVTOOLS_FILES`（`--with-devtools`），校验 5 大 Hook 与 Watchdog 并输出生效配置 |
+| `scripts/install.mjs` | 2,194 | 跨平台安装/卸载/模式切换/`doctor` 健康自检：消费 `scripts/package-manifest.json` 导出 `RUNTIME_FILES`（默认）与 `DEVTOOLS_FILES`（`--with-devtools`），校验 5 大 Hook 与 Watchdog 并输出生效配置 |
 | `scripts/targets/index.mjs` | 493 | 多宿主安装/卸载/`doctor` 路由器与并发安全安装互斥锁（token + 新建宽限窗口 + `.reclaim` 失效锁回收） |
 | `scripts/targets/shared.mjs` | 302 | 多宿主共享运行时同步、托管文件哈希、退役清理与安装收据管理 |
 | `scripts/targets/antigravity.mjs` | 8 | Antigravity 宿主适配器：委派主安装器并透传子进程退出状态 |
@@ -281,7 +281,7 @@ WAL 模式 + `busy_timeout = 5000` + `synchronous = NORMAL` + `_withBusyRetry` �
 
 1. **Sidecar 鉴权、CSRF 与 DNS Rebinding**：审查 `sidecars/dashboard/server.mjs` 与 `index.html`：确认全部独立 HTTP `/api/*` 端点（含 GET 与 POST）均强制校验随机 `X-Agy-Dart-Token`（`timingSafeEqual`）、拦截 `/api/*` 上的 `Sec-Fetch-Site: cross-site` 与 `same-site`、所有写端点与 `/api/search` 仅限 `POST` + `application/json`、全站校验 `Host` 仅限 loopback 且 `Origin` 同端口防跨端口与 DNS Rebinding、`64 KB` 请求体硬上限（含 `Content-Length` 前置拒绝与 `Connection: close`）、自定义扩展名入库净化与前端全量 `escapeHtml`（含 `scopeLabel`），并确认 `SidecarApp` 模式下全部 `/api/*` 路由（含只读与写接口）均注册为仅限 `POST`（禁止 `GET`）、`index.html` 对全部 `/api/*` 调用统一发 `POST`，以确保 `sidecar_sdk` 强制执行 `X-Sidecar-Token` 鉴权。
 2. **三态文件读缓存基线归属与新鲜度**：审查 `hooks/pre-tool-use.mjs` + `hooks/post-tool-use.mjs` + `hooks/pre-invocation.mjs` + `context/lib/store/reads.js`：验证 `diffRead` 默认关闭、按直接 `conversationId` 隔离（子 Agent/fork 永不串读父快照或污染父 `file_reads`）、`bumpConversationTurnSeq` 多进程 `BEGIN IMMEDIATE` 原子递增、非读轮次由 `PreInvocation` 同步推进（即使 `cacheWatch: false` 时仍正常推进 `conv_turn_seq`）、`ctx_resume` 同时清空共享与直接对话快照，以及 Myers Diff 往返正确性（`apply(diff(a,b), a) === b`）。
-3. **Shell 注入、跨 Shell 语义漂移与退出码一致性**：审查 `hooks/filter-rules.mjs` 的 `hasUnsafeShellSyntax`（拦截管道/重定向/子 Shell/NUL/`%`/`!`/`{}`/`@`/非 git `^`）与 `unwrapSafeCompoundCommand`（含单/双引号与无引号 `cd` 路径全量拒绝 `!`/`^`/`{}`/`@`/`\0`）、`isSafeRegex` 指数与分组/非相邻多项式 ReDoS 防护，以及 `hooks/cli-filter.mjs` 在 `cmd.exe` vs `powershell.exe` 下的退出码透传。
+3. **Shell 注入、跨 Shell 语义漂移与退出码一致性**：审查 `hooks/filter-rules.mjs` 的 `hasUnsafeShellSyntax`（拦截管道/重定向/子 Shell/NUL/`%`/`!`/`{}`/`@`/非 git `^`）与 `unwrapSafeCompoundCommand`（含单/双引号与无引号 `cd` / `Set-Location` 路径全量拒绝 `!`/`^`/`{}`/`@`/`\0` 及 PS 未引号 `,`/通配符/PSDrive/`+` 与零回溯尾部 `2>&1` 拆解）、`isSafeRegex` 指数与分组/非相邻多项式 ReDoS 防护，以及 `hooks/cli-filter.mjs` 在 `cmd.exe` vs `powershell.exe` 下的退出码透传。
 4. **Hook 冷/热启动延迟预算与零 stderr 约束**：审查 `hooks/pre-tool-use.mjs` 0-SQLite 快路径与 SQLite 读缓存路径的 p50/p95 延迟断言，以及 `hooks/compile-cache.mjs` 顶层立即挂载 `suppressSqliteExperimentalWarning()` 解决静态 ESM import 提升顺序问题，在 Node 22.x/24.x CI 矩阵下保证 0 字节 `stderr`。
 5. **Token 统计口径、成本数学与估算校准**：审查 `context/lib/cache-analyzer.js` 的 `extractStepTokenUsage`（防重复累加）、`context/lib/cache/profiles.js` 与 `cache-simulator.js` 的写溢价和 Cutoff 单调性，以及 `scripts/prefix-budget.mjs`（读取统一 `config.json` 的 `stablePrefixOnly`、超预算/上界或非规范 `tools/list` 时以退出码 `1` 卡口 CI，并支持 `--calibrate` / `--auto-transcript` 真实 `usageMetadata` 回归校准）。
 6. **缓存失效、SSRF/ReDoS 与打包图完整性**：审查 `fast/mcp-server.mjs` 的 L1/L2 失效、`context/lib/security.js` 与 `context/lib/tools.js` 的 IPv4 映射 IPv6 + 端到端两跳重定向 TTL=0 DNS Rebinding IP Pinning、`hooks/filter-rules.mjs` 的 ReDoS 校验，以及 `scripts/verify-package-graph.mjs` 的静态 Import 图闭环检验（含 ASI 无分号/多行 ESM 导入导出，验证 `RUNTIME_FILES` vs `DEVTOOLS_FILES`）。
@@ -294,9 +294,9 @@ WAL 模式 + `busy_timeout = 5000` + `synchronous = NORMAL` + `_withBusyRetry` �
 
 <!-- AUTO:VERIFY_BASELINE:START -->
 ```bash
-# 1. 全量 144 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
+# 1. 全量 145 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
 npm test
-# 预期基线：992/992 PASS, 0 fail
+# 预期基线：999/999 PASS, 0 fail
 
 # 2. 静态 Import 图打包完整性与 runtime/devtools 隔离校验
 npm run verify:pkg

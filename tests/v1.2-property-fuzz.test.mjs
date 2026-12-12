@@ -417,7 +417,9 @@ test("Property 3: Shell syntax hardening (cmd %, !, ^; PowerShell {}, @) + unwra
   // Fuzz unwrapSafeCompoundCommand: never throws, and any accepted innerCommand passes !hasUnsafeShellSyntax
   const rng = createRng(0xbadc0de);
   const pieces = [
-    "cd ", "cd /d ", "\"sub dir\"", "'sub'", "pkg", "..", " && ", " || ", " ; ", " | ",
+    "cd ", "cd /d ", "Set-Location ", "Set-Location -Path ", "Set-Location -LiteralPath ",
+    "\"sub dir\"", "'sub'", "pkg", "..", "a,b", "app[1]", "Env:", "+", "-",
+    " && ", " || ", " ; ", "; ", ";", " | ",
     "npm test", "git diff HEAD^", "pytest -v", " 2>&1", " > out.txt", "%TEMP%", "!VAR!",
     "{a}", "@(1)", "@foo", "$(id)", "`id`", "\n", "\0", "^&"
   ];
@@ -432,6 +434,14 @@ test("Property 3: Shell syntax hardening (cmd %, !, ^; PowerShell {}, @) + unwra
       assert.equal(uw.innerCommand.includes("\0"), false);
     }
   }
+
+  // Linear-time ReDoS check on long adversarial Set-Location / trailing-2>&1 strings
+  const tSl = performance.now();
+  assert.equal(unwrapSafeCompoundCommand("Set-Location " + "a".repeat(20000) + " ".repeat(20000))?.cdPath, null);
+  assert.equal(unwrapSafeCompoundCommand("Set-Location " + "a".repeat(20000) + " ".repeat(20000) + ";"), null);
+  assert.equal(unwrapSafeCompoundCommand("Set-Location " + "a".repeat(20000) + " ".repeat(20000) + "x2>&1"), null);
+  assert.equal(unwrapSafeCompoundCommand("Set-Location sub; npm" + " ".repeat(20000) + "test")?.cdPath, "sub");
+  assert.ok(performance.now() - tSl < 100, "Adversarial Set-Location inputs must complete in O(N)");
 });
 
 test("Property 4: Myers unified diff roundtrip applyUnifiedDiff(a, computeUnifiedDiff(a, b)) === b across 120 random & boundary cases", () => {
@@ -668,12 +678,17 @@ test("Round-3 P1-5 & P2-7: Custom regex command-length & multi-line budgets + cd
     assert.ok(dtLines < 600, `applyFilterRule 20x8192 lines must stay within time budget, took ${dtLines.toFixed(1)}ms`);
     assert.ok(heavyRes.filteredBytes <= 7900);
 
-    // P2-7: applyFilterRule unwraps `cd child && ...` to select child's matching rule on duplicate id
+    // P2-7: applyFilterRule unwraps `cd child && ...` and `Set-Location child; ...` to select child's matching rule on duplicate id
     const cdRes = applyFilterRule("custom:shared", "PARENT line\nCHILD line\n", "", 0, {
       cwd: tmpDir,
       command: "cd child && child-only run"
     });
     assert.ok(cdRes.filteredText.includes("CHILD line") && !cdRes.filteredText.includes("PARENT line"));
+    const setLocRes = applyFilterRule("custom:shared", "PARENT line\nCHILD line\n", "", 0, {
+      cwd: tmpDir,
+      command: "Set-Location child; child-only run"
+    });
+    assert.ok(setLocRes.filteredText.includes("CHILD line") && !setLocRes.filteredText.includes("PARENT line"));
 
     // P2-7: Stale cache entry evicted when filters.json becomes malformed with identical size & mtime
     const staleDir = path.join(tmpDir, "stale");

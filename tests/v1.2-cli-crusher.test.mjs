@@ -18,7 +18,7 @@ import {
   parseGitSubcommand,
   unwrapSafeCompoundCommand
 } from "../hooks/filter-rules.mjs";
-import { inspectCommand } from "../hooks/pre-tool-use.mjs";
+import { evaluatePreToolPayload, inspectCommand } from "../hooks/pre-tool-use.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -989,4 +989,305 @@ test("Git global option parsing (-C, --no-pager, -P, --git-dir, --work-tree) cov
     inspectCommand({ commandLine: "git -C log status", cwd: ROOT, sessionId: "s-git" }).shouldDeny,
     false
   );
+});
+
+test("filter-rules + cli-filter.mjs: PowerShell single leading Set-Location <safe_path>; unwraps safely, enforces PS semantic guards, and executes E2E", async () => {
+  // 1. Positive unwrap & built-in rule matching (exact prefix preserved)
+  const m1 = matchFilterRule('Set-Location "packages\\my app"; npm test');
+  assert.equal(m1?.rule.id, "test-runner");
+  assert.equal(m1?.effectiveCommand, 'Set-Location "packages\\my app"; npm test');
+
+  const m2 = matchFilterRule("Set-Location 'packages\\my app' ; npm test 2>&1");
+  assert.equal(m2?.rule.id, "test-runner");
+  assert.equal(m2?.effectiveCommand, "Set-Location 'packages\\my app' ; npm test 2>&1");
+
+  const m3 = matchFilterRule("set-location android;npm test");
+  assert.equal(m3?.rule.id, "test-runner");
+  assert.equal(m3?.effectiveCommand, "set-location android;npm test");
+
+  const m4 = matchFilterRule("Set-Location packages/web; git log 2>&1");
+  assert.equal(m4?.rule.id, "git-log");
+  assert.equal(m4?.effectiveCommand, "Set-Location packages/web; git log -n 30 2>&1");
+  assert.ok(m4?.note);
+
+  const m5 = matchFilterRule('Set-Location -Path "C:\\my repo\\packages\\api"; node --test a.test.mjs 2>&1');
+  assert.equal(m5?.rule.id, "test-runner");
+  assert.equal(m5?.effectiveCommand, 'Set-Location -Path "C:\\my repo\\packages\\api"; node --test a.test.mjs 2>&1');
+
+  const m6 = matchFilterRule('Set-Location -LiteralPath "app[1]"; npm test');
+  assert.equal(m6?.rule.id, "test-runner");
+  assert.equal(m6?.effectiveCommand, 'Set-Location -LiteralPath "app[1]"; npm test');
+
+  const uw1 = unwrapSafeCompoundCommand('Set-Location android; .\\gradlew.bat :app:testDebugUnitTest');
+  assert.deepEqual(uw1, {
+    cdPrefix: "Set-Location android; ",
+    cdPath: "android",
+    innerCommand: ".\\gradlew.bat :app:testDebugUnitTest",
+    hasStderrRedirect: false,
+    trailingRedirect: ""
+  });
+  assert.equal(unwrapSafeCompoundCommand('Set-Location "a,b"; npm test')?.cdPath, "a,b");
+  assert.equal(unwrapSafeCompoundCommand('Set-Location "dir#1"; git status')?.cdPath, "dir#1");
+  assert.equal(unwrapSafeCompoundCommand('Set-Location "packages\\my app\\"; npm test')?.cdPath, "packages\\my app\\");
+  assert.equal(unwrapSafeCompoundCommand("Set-Location C:\\; git status")?.cdPath, "C:\\");
+  assert.equal(unwrapSafeCompoundCommand("Set-Location e:\\work\\agy-dart; git status")?.cdPath, "e:\\work\\agy-dart");
+  assert.equal(unwrapSafeCompoundCommand("Set-Location D:/proj; git status")?.cdPath, "D:/proj");
+  assert.equal(unwrapSafeCompoundCommand("Set-Location ~; git status")?.cdPath, "~");
+  assert.equal(unwrapSafeCompoundCommand("Set-Location ~\\repo; git status")?.cdPath, "~\\repo");
+  assert.equal(unwrapSafeCompoundCommand("Set-Location ~/repo; git status")?.cdPath, "~/repo");
+
+  // 2. Negative / security / PowerShell cross-shell semantic drift rejections
+  const mustReject = [
+    // Preserve existing cd/; prohibition and avoid POSIX `sl` or PS 5.1 invalid `&&`
+    "cd android; npm test",
+    "cd /d android; npm test",
+    "sl android; npm test",
+    "Set-Location android && npm test",
+    "Set-Location android || npm test",
+    "Set-Location /d android; npm test",
+    // Empty, flag-like, or PS location-history targets
+    "Set-Location; npm test",
+    'Set-Location ""; npm test',
+    'Set-Location "   "; npm test',
+    "Set-Location ''; npm test",
+    "Set-Location -; npm test",
+    'Set-Location "-"; npm test',
+    "Set-Location +; npm test",
+    "Set-Location '+'; npm test",
+    'Set-Location "+"; npm test',
+    "Set-Location -Path; npm test",
+    "Set-Location -LiteralPath; npm test",
+    "Set-Location -Path -; npm test",
+    "Set-Location -Path +; npm test",
+    "Set-Location -PassThru android; npm test",
+    "Set-Location android -PassThru; npm test",
+    // PowerShell unquoted comma (array), unquoted `#` (comment), and wildcards
+    "Set-Location a,b; npm test",
+    "Set-Location #foo; git status",
+    "Set-Location pack*; npm test",
+    'Set-Location "pack*"; npm test',
+    "Set-Location 'dir?'; npm test",
+    "Set-Location app[1]; npm test",
+    'Set-Location "app[1]"; npm test',
+    'Set-Location -Path "app[1]"; npm test',
+    'Set-Location -LiteralPath "app*"; npm test',
+    // PowerShell providers / PSDrives / drive-relative / extra colon
+    "Set-Location Env:; npm test",
+    "Set-Location HKLM:\\Software; npm test",
+    'Set-Location "HKLM:\\Software"; npm test',
+    "Set-Location Cert:\\CurrentUser; npm test",
+    "Set-Location FileSystem::C:\\work; npm test",
+    "Set-Location C:; npm test",
+    "Set-Location C:subdir; npm test",
+    "Set-Location C:\\work:ads; npm test",
+    // Expansion, escape, comment, or quote-doubling hazards
+    "Set-Location $env:TEMP; npm test",
+    'Set-Location "$env:TEMP"; npm test',
+    "Set-Location $(whoami); npm test",
+    "Set-Location %TEMP%; npm test",
+    "Set-Location `pwd`; npm test",
+    "Set-Location ~otheruser; npm test",
+    'Set-Location "foo""bar"; npm test',
+    "Set-Location 'foo''bar'; npm test",
+    'Set-Location "foo\\" # bar"; npm test',
+    // Extra chaining, pipes, redirects, subshells, or skip flags
+    "Set-Location a; Set-Location b; npm test",
+    "Set-Location android;; npm test",
+    "Set-Location android; npm test; echo done",
+    "Set-Location android; npm test && echo done",
+    "Set-Location android; npm test | Select-Object -First 20",
+    "Set-Location android; npm test > out.txt",
+    "Set-Location android; npm test 2>&1 > out.txt",
+    "Set-Location android; npm test 2>&1 2>&1",
+    "(Set-Location android; npm test)",
+    "Set-Location android; git status --porcelain",
+    "Set-Location android; npm test -- --json",
+    "Set-Location android; "
+  ];
+  for (const cmd of mustReject) {
+    assert.equal(matchFilterRule(cmd), null, `Expected Set-Location command to return null: ${cmd}`);
+  }
+
+  // 3. Subdirectory `.agy-dart/filters.json` resolution + live `cli-filter.mjs` E2E execution
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dart-setloc-e2e-"));
+  const androidDir = path.join(tmpDir, "android");
+  const pkgAppDir = path.join(tmpDir, "packages", "my app");
+  const tmpDb = path.join(tmpDir, "context.db");
+  fs.mkdirSync(path.join(androidDir, ".agy-dart"), { recursive: true });
+  fs.mkdirSync(pkgAppDir, { recursive: true });
+
+  fs.writeFileSync(
+    path.join(androidDir, ".agy-dart", "filters.json"),
+    JSON.stringify({
+      rules: [
+        {
+          id: "android-node",
+          match: "^node\\s+check\\.mjs\\b",
+          keep: "ANDROID_ERR|ANDROID_OK",
+          drop: "^verbose:",
+          maxLines: 20,
+          preserveTailOnFail: true
+        }
+      ]
+    }),
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(androidDir, "check.mjs"),
+    `console.log(("verbose: noise " + "k".repeat(40) + "\\n").repeat(30) + "ANDROID_ERR: unit test failed\\n"); process.exit(7);\n`,
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(pkgAppDir, "pass.test.mjs"),
+    `import test from "node:test"; import assert from "node:assert/strict";\nfor (let i = 0; i < 60; i++) test("case #" + i + " " + "z".repeat(160), () => assert.equal(1, 1));\n`,
+    "utf8"
+  );
+
+  const enc = (s) => `b:${Buffer.from(s, "utf8").toString("base64url")}`;
+  const cleanEnv = {
+    ...process.env,
+    AGY_DART_DB_PATH: tmpDb,
+    AGY_DART_DISABLE_COMPILE_CACHE: "1"
+  };
+  delete cleanEnv.NODE_TEST_CONTEXT;
+
+  const runCliFilter = (ruleId, command, sessionId = "setloc-e2e-sess") =>
+    spawnSync(
+      process.execPath,
+      [
+        path.join(ROOT, "hooks", "cli-filter.mjs"),
+        "--rule",
+        ruleId,
+        "--b64",
+        enc(command),
+        "--orig-b64",
+        enc(command),
+        "--session",
+        enc(sessionId)
+      ],
+      { cwd: tmpDir, encoding: "utf8", windowsHide: true, env: cleanEnv }
+    );
+
+  try {
+    // 3a. Exact Issue #32 command unwraps Set-Location, hits built-in `gradle` rule, and preserves prefix
+    const gradleCmd = "Set-Location android; .\\gradlew.bat :app:testDebugUnitTest";
+    const gradleMatch = matchFilterRule(gradleCmd, { cwd: tmpDir });
+    assert.equal(gradleMatch?.rule.id, "gradle");
+    assert.equal(gradleMatch?.effectiveCommand, gradleCmd);
+
+    // 3b. Cross-platform live E2E with subdirectory `.agy-dart/filters.json` & exact exit code 7
+    const subCmd = "Set-Location android; node check.mjs 2>&1";
+    const subMatch = matchFilterRule(subCmd, { cwd: tmpDir });
+    assert.equal(subMatch?.rule.id, "custom:android-node");
+    const subRes = runCliFilter(subMatch.rule.id, subMatch.effectiveCommand, "setloc-sub-sess");
+    assert.equal(subRes.status, 7, `Expected exit 7, got ${subRes.status}: ${subRes.stderr}`);
+    assert.ok(subRes.stdout.includes("ANDROID_ERR: unit test failed"), subRes.stdout);
+    assert.ok(!subRes.stdout.includes("verbose: noise"), "Subdir custom rule must drop verbose lines");
+
+    // Verify worktree propagation into SQLite events
+    const store = new ContextModeStore({ dbPath: tmpDb });
+    try {
+      store.open();
+      const ev = store.db
+        .prepare("SELECT worktree FROM events WHERE session_id = ? AND kind = 'cli_filter' ORDER BY seq DESC LIMIT 1")
+        .get("setloc-sub-sess");
+      assert.equal(ev?.worktree, path.resolve(androidDir));
+    } finally {
+      store.close();
+    }
+
+    // 3c. Cross-platform quoted subdir with space + built-in test-runner
+    const pkgCmd = 'Set-Location "packages/my app"; node --test pass.test.mjs 2>&1';
+    const pkgMatch = matchFilterRule(pkgCmd, { cwd: tmpDir });
+    assert.equal(pkgMatch?.rule.id, "test-runner");
+    const pkgRes = runCliFilter(pkgMatch.rule.id, pkgMatch.effectiveCommand, "setloc-pkg-sess");
+    assert.equal(pkgRes.status, 0, pkgRes.stderr);
+    assert.ok(pkgRes.stdout.includes("PASS (exit 0)"), pkgRes.stdout);
+
+    // 3d. Nonexistent Set-Location target fails fast with exit 1 without executing inner command
+    const badRes = runCliFilter("test-runner", 'Set-Location "missing_subdir"; node --test pass.test.mjs', "setloc-bad-sess");
+    assert.equal(badRes.status, 1);
+    assert.ok(badRes.stdout.includes("missing_subdir") || badRes.stderr.includes("missing_subdir"));
+
+    // 3e. Windows live E2E for `Set-Location android; .\gradlew.bat :app:testDebugUnitTest` (pass + non-zero exit)
+    if (process.platform === "win32") {
+      fs.writeFileSync(
+        path.join(androidDir, "gradlew.bat"),
+        [
+          "@echo off",
+          "for /L %%i in (1,1,30) do echo ^> Task :noise%%i:compileJava UP-TO-DATE",
+          "echo TASK_ARG=%1",
+          "if \"%1\"==\":app:failTask\" (",
+          "  echo BUILD FAILED: synthetic gradle error",
+          "  exit /b 17",
+          ")",
+          "echo BUILD SUCCESSFUL in 1s",
+          "exit /b 0"
+        ].join("\r\n") + "\r\n",
+        "utf8"
+      );
+      const winPass = runCliFilter(gradleMatch.rule.id, gradleMatch.effectiveCommand, "setloc-win-gradle-pass");
+      assert.equal(winPass.status, 0, `Expected gradlew.bat pass exit 0, got ${winPass.status}: ${winPass.stderr}`);
+      assert.ok(winPass.stdout.includes("TASK_ARG=:app:testDebugUnitTest"), winPass.stdout);
+      assert.ok(winPass.stdout.includes("BUILD SUCCESSFUL"), winPass.stdout);
+      assert.ok(!winPass.stdout.includes("> Task :noise1:compileJava UP-TO-DATE"), "Built-in gradle rule must filter noisy UP-TO-DATE task lines");
+
+      const gradleFailCmd = "Set-Location android; .\\gradlew.bat :app:failTask";
+      const gradleFailMatch = matchFilterRule(gradleFailCmd, { cwd: tmpDir });
+      assert.equal(gradleFailMatch?.rule.id, "gradle");
+      const winFail = runCliFilter(gradleFailMatch.rule.id, gradleFailMatch.effectiveCommand, "setloc-win-gradle-fail");
+      assert.equal(winFail.status, 17, `Expected exact gradlew.bat exit 17, got ${winFail.status}: ${winFail.stderr}`);
+      assert.ok(winFail.stdout.includes("BUILD FAILED: synthetic gradle error"), winFail.stdout);
+    }
+
+    // 3f. Real PreToolUse hook rewrites built-in (incl. gradle) & subdir custom Set-Location commands and still hard-denies raw dumps
+    const hugeAndroidLog = path.join(androidDir, "huge.log");
+    fs.writeFileSync(hugeAndroidLog, "log line 0123456789abcdef\n".repeat(1200), "utf8");
+    const prevDbPath = process.env.AGY_DART_DB_PATH;
+    const prevCfgPath = process.env.AGY_DART_CONFIG_PATH;
+    process.env.AGY_DART_DB_PATH = tmpDb;
+    process.env.AGY_DART_CONFIG_PATH = path.join(tmpDir, "missing-cfg.json");
+    try {
+      const ptuBuiltin = await evaluatePreToolPayload({
+        conversationId: "setloc-ptu-sess",
+        cwd: tmpDir,
+        toolCall: { name: "run_command", args: { CommandLine: 'Set-Location "packages\\my app"; npm test', WaitMsBeforeAsync: 5000 } }
+      });
+      assert.equal(ptuBuiltin.verdict.decision, "allow");
+      assert.ok(ptuBuiltin.verdict.overwrite?.CommandLine?.includes("cli-filter.mjs"));
+      assert.ok(ptuBuiltin.verdict.overwrite?.CommandLine?.includes("--rule test-runner"));
+
+      const ptuGradle = await evaluatePreToolPayload({
+        conversationId: "setloc-ptu-sess",
+        cwd: tmpDir,
+        toolCall: { name: "run_command", args: { CommandLine: gradleCmd, WaitMsBeforeAsync: 5000 } }
+      });
+      assert.equal(ptuGradle.verdict.decision, "allow");
+      assert.ok(ptuGradle.verdict.overwrite?.CommandLine?.includes("cli-filter.mjs"));
+      assert.ok(ptuGradle.verdict.overwrite?.CommandLine?.includes("--rule gradle"));
+
+      const ptuCustom = await evaluatePreToolPayload({
+        conversationId: "setloc-ptu-sess",
+        cwd: tmpDir,
+        toolCall: { name: "run_command", args: { CommandLine: subCmd, WaitMsBeforeAsync: 5000 } }
+      });
+      assert.equal(ptuCustom.verdict.decision, "allow");
+      assert.ok(ptuCustom.verdict.overwrite?.CommandLine?.includes("cli-filter.mjs"));
+      assert.ok(ptuCustom.verdict.overwrite?.CommandLine?.includes("--rule custom:android-node"));
+
+      const ptuDeny = await evaluatePreToolPayload({
+        conversationId: "setloc-ptu-sess",
+        cwd: tmpDir,
+        toolCall: { name: "run_command", args: { CommandLine: "Set-Location -Path android; cat huge.log", WaitMsBeforeAsync: 5000 } }
+      });
+      assert.equal(ptuDeny.verdict.decision, "deny", "Hard-deny shell dump guard must still fire after Set-Location -Path unwrap");
+    } finally {
+      if (prevDbPath === undefined) delete process.env.AGY_DART_DB_PATH;
+      else process.env.AGY_DART_DB_PATH = prevDbPath;
+      if (prevCfgPath === undefined) delete process.env.AGY_DART_CONFIG_PATH;
+      else process.env.AGY_DART_CONFIG_PATH = prevCfgPath;
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });

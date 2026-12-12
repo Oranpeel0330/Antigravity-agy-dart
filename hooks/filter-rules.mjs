@@ -1470,12 +1470,14 @@ export function hasUnsafeShellSyntax(cmd) {
 
 const LEADING_SAFE_CD_RE =
   /^(cd(?:\s+\/d)?\s+)("(?:[^"`$%()|;&<>!^{}@\0\r\n]+)"|'(?:[^'`$%()|;&<>!^{}@\0\r\n]+)'|[^\s"'`$%()|;&<>!^{}@#\0\r\n]+)(\s+&&\s+)([\s\S]+)$/i;
-const TRAILING_STDERR_REDIRECT_RE = /^([\s\S]+?)\s+(2>&1)$/;
+const LEADING_SAFE_SET_LOCATION_RE =
+  /^(Set-Location(?:\s+-(?:Literal)?Path)?\s+)("(?:[^"`$%()|;&<>!^{}@\0\r\n]+)"|'(?:[^'`$%()|;&<>!^{}@\0\r\n]+)'|[^\s"'`$%()|;&<>!^{}@#,\0\r\n]+)(\s*;\s*)(\S[\s\S]*)$/i;
 
 /**
- * Safely unwrap optional single leading `cd [/d] <safe_path> && ` and optional
- * single trailing `2>&1`. Rejects subshells, extra chaining, pipes, file redirects,
- * backticks, `$()`, NUL bytes, and unsafe cd targets.
+ * Safely unwrap optional single leading `cd [/d] <safe_path> && ` or PowerShell
+ * `Set-Location [-Path|-LiteralPath] <safe_path>; ` and optional single trailing `2>&1`.
+ * Rejects subshells, extra chaining, pipes, file redirects, backticks, `$()`, NUL bytes,
+ * unsafe targets (flags, history `+/-`, unquoted `,`/`#`, wildcards, PSDrives/drive-relative `:`).
  * Returns { cdPrefix, cdPath, innerCommand, hasStderrRedirect, trailingRedirect } or null.
  */
 export function unwrapSafeCompoundCommand(commandLine) {
@@ -1489,8 +1491,11 @@ export function unwrapSafeCompoundCommand(commandLine) {
   let rest = trimmed;
 
   const cdMatch = LEADING_SAFE_CD_RE.exec(trimmed);
-  if (cdMatch) {
-    const rawTarget = cdMatch[2];
+  const setLocMatch = cdMatch ? null : LEADING_SAFE_SET_LOCATION_RE.exec(trimmed);
+  const dirMatch = cdMatch || setLocMatch;
+  if (dirMatch) {
+    const isSetLocation = Boolean(setLocMatch);
+    const rawTarget = dirMatch[2];
     let unquoted = rawTarget;
     if (
       (rawTarget.startsWith('"') && rawTarget.endsWith('"')) ||
@@ -1499,34 +1504,51 @@ export function unwrapSafeCompoundCommand(commandLine) {
       unquoted = rawTarget.slice(1, -1);
     }
     if (!unquoted.trim()) return null;
-    // Reject `cd -` / `cd "-"` (depends on shell OLDPWD) or unknown cd flags
+    // Reject `cd -` / `Set-Location -` (OLDPWD / location history) or flag-like targets
     if (unquoted.startsWith("-")) return null;
+    // Reject PowerShell location-history forward navigation (`Set-Location +`)
+    if (isSetLocation && unquoted === "+") return null;
     // Reject `cd ~otheruser` (only `~`, `~/...`, `~\...` are safely expanded)
     if (unquoted.startsWith("~") && unquoted !== "~" && !unquoted.startsWith("~/") && !unquoted.startsWith("~\\")) {
       return null;
     }
-    // Reject bare `cd /d && ...` (backtracked flag with no target) or Windows glued `cd /dC:\x` / `cd /d\foo`
-    if (
+    if (isSetLocation) {
+      // Reject PowerShell provider/PSDrive (`Env:`, `HKLM:\...`, `FileSystem::...`) and drive-relative (`C:`, `C:sub`) paths
+      if (unquoted.includes(":") && !/^[A-Za-z]:[\\/][^:]*$/.test(unquoted)) {
+        return null;
+      }
+      // PowerShell expands `*`, `?`, `[`, `]` as wildcards even inside quotes unless `-LiteralPath` is used
+      const isLiteralPath = /\s+-LiteralPath\s+$/i.test(dirMatch[1]);
+      if ((isLiteralPath ? /[*?]/ : /[*?[\]]/).test(unquoted)) {
+        return null;
+      }
+    } else if (
+      // Reject bare `cd /d && ...` (backtracked flag with no target) or Windows glued `cd /dC:\x` / `cd /d\foo`
       unquoted.toLowerCase() === "/d" ||
       /^\/d(?:[A-Za-z]:|\\)/i.test(unquoted) ||
       (process.platform === "win32" && /^\/d[^/]/i.test(unquoted))
     ) {
       return null;
     }
-    cdPrefix = `${cdMatch[1]}${rawTarget}${cdMatch[3]}`;
+    cdPrefix = `${dirMatch[1]}${rawTarget}${dirMatch[3]}`;
     cdPath = unquoted;
-    rest = cdMatch[4].trim();
+    rest = dirMatch[4].trim();
   }
 
   let innerCommand = rest;
   let hasStderrRedirect = false;
   let trailingRedirect = "";
 
-  const redirMatch = TRAILING_STDERR_REDIRECT_RE.exec(rest);
-  if (redirMatch) {
-    innerCommand = redirMatch[1].trim();
-    hasStderrRedirect = true;
-    trailingRedirect = " 2>&1";
+  if (rest.endsWith("2>&1")) {
+    const before = rest.slice(0, -4);
+    if (before && /\s$/.test(before)) {
+      const stripped = before.trim();
+      if (stripped) {
+        innerCommand = stripped;
+        hasStderrRedirect = true;
+        trailingRedirect = " 2>&1";
+      }
+    }
   }
 
   if (!innerCommand || hasUnsafeShellSyntax(innerCommand)) {
@@ -1542,8 +1564,9 @@ export function unwrapSafeCompoundCommand(commandLine) {
   };
 }
 
-const SKIP_FLAGS_RE =
-  /(?:^|\s)(?:--help|-h|--version|-V|--watch|-w|--ui|--interactive|-i|--json|--porcelain(?:=\S+)?|--short|-s|--stat|--numstat|--shortstat|--name-only|--name-status|--format(?:=\S+)?|--pretty(?:=\S+)?|--reporter(?:=|\s+)json|(?:--output|-o)(?:=|\s+)(?:json|yaml|jsonpath\S*|go-template\S*)|-o(?:json|yaml))(?=\s|$)/;
+const SKIP_FLAGS_CORE_RE =
+  /(?:^|\s)(?:--help|-h|--version|-V|--watch|-w|--ui|--interactive|--json|--porcelain(?:=\S+)?|--short|--stat|--numstat|--shortstat|--name-only|--name-status|--format(?:=\S+)?|--pretty(?:=\S+)?|--reporter(?:=|\s+)json|(?:--output|-o)(?:=|\s+)(?:json|yaml|jsonpath\S*|go-template\S*)|-o(?:json|yaml))(?=\s|$)/;
+const SKIP_SHORT_IS_FLAGS_RE = /(?:^|\s)(?:-i|-s)(?=\s|$)/;
 
 /** Rule 1: git status */
 function filterGitStatus(combined, exitCode) {
@@ -2105,6 +2128,184 @@ function filterPlaywright(combined, exitCode, ctx) {
   return collapsed || combined;
 }
 
+const GRADLE_NOISY_TASK_RE =
+  /^\s*>\s*Task\s+\S+\s+(?:UP-TO-DATE|FROM-CACHE|NO-SOURCE|SKIPPED)\s*$/i;
+const GRADLE_BARE_TASK_RE = /^\s*>\s*Task\s+\S+\s*$/;
+const GRADLE_FAILED_TASK_RE = /^\s*>\s*Task\s+\S+\s+FAILED\s*$/i;
+const GRADLE_DOWNLOAD_OR_TRANSFORM_RE =
+  /^\s*(?:Download(?:ing|ed)?\s+https?:\/\/|Progress\s*\(|>\s*Transform\s+)/i;
+const GRADLE_PROGRESS_BAR_RE =
+  /^\s*(?:<[=-]+>\s*\d+%\s+(?:INITIALIZING|CONFIGURING|EXECUTING|WAITING)\b|>\s*IDLE\s*$)/i;
+const GRADLE_BOILERPLATE_RE =
+  /^\s*(?:>\s*Configure project\b|Starting a Gradle Daemon\b|Reusing configuration cache\.|Configuration cache entry (?:reused|stored)\.|Calculating task graph as no cached configuration is available\b)/i;
+const GRADLE_TRY_HEADER_RE = /^\s*\*\s*Try:\s*$/;
+const GRADLE_TRY_ADVICE_RE =
+  /^\s*>\s*(?:Run with --(?:stacktrace|info|debug|scan)\b|Get more help at https?:\/\/help\.gradle\.org)/i;
+const GRADLE_MILESTONE_RE =
+  /^\s*(?:BUILD\s+(?:SUCCESSFUL|FAILED)\b|\d+\s+actionable\s+tasks?:|\d+\s+tests?\s+completed\b)/i;
+const GRADLE_FAILURE_SECTION_RE =
+  /^\s*(?:FAILURE:\s+Build failed|\*\s*(?:What went wrong|Where|Exception is):)/i;
+const GRADLE_KOTLIN_DIAG_RE = /^\s*[ew]:\s+\S/;
+const GRADLE_REPORT_TASK_RE =
+  /(?:^|\s|:)(?:dependencies|dependencyInsight|tasks|projects|properties|help|components|model|outgoingVariants|resolvableConfigurations)(?=\s|$)/i;
+const GRADLE_INTERNAL_STACK_FRAME_RE =
+  /^\s+at\s+(?:org\.gradle\.internal\.|org\.gradle\.execution\.|org\.gradle\.process\.|org\.gradle\.api\.internal\.|org\.codehaus\.groovy\.|groovy\.lang\.|java\.base\/(?:jdk\.internal\.reflect\.|java\.lang\.reflect\.)|sun\.reflect\.)/;
+
+function isGradleDiagnosticLine(line) {
+  return GRADLE_KOTLIN_DIAG_RE.test(line) || GRADLE_FAILED_TASK_RE.test(line) || isCommandDiagnostic(line);
+}
+
+function stripGradleNoiseLines(text) {
+  const rawLines = text.split("\n").map((l) => l.trimEnd());
+  const stage1 = [];
+  for (const line of rawLines) {
+    if (!line.trim()) {
+      if (stage1.length > 0 && stage1[stage1.length - 1] !== "") stage1.push("");
+      continue;
+    }
+    if (GRADLE_NOISY_TASK_RE.test(line)) continue;
+    if (GRADLE_PROGRESS_BAR_RE.test(line)) continue;
+    if (
+      (GRADLE_DOWNLOAD_OR_TRANSFORM_RE.test(line) || GRADLE_BOILERPLATE_RE.test(line)) &&
+      !isGradleDiagnosticLine(line)
+    ) {
+      continue;
+    }
+    stage1.push(line);
+  }
+
+  // Drop bare `> Task :mod:name` headers that produced no output before the next task or build summary
+  const stage2 = [];
+  for (let i = 0; i < stage1.length; i++) {
+    const line = stage1[i];
+    if (GRADLE_BARE_TASK_RE.test(line)) {
+      let nextNonEmpty = "";
+      for (let j = i + 1; j < stage1.length; j++) {
+        if (stage1[j].trim()) {
+          nextNonEmpty = stage1[j];
+          break;
+        }
+      }
+      if (
+        !nextNonEmpty ||
+        GRADLE_BARE_TASK_RE.test(nextNonEmpty) ||
+        GRADLE_FAILED_TASK_RE.test(nextNonEmpty) ||
+        GRADLE_MILESTONE_RE.test(nextNonEmpty) ||
+        GRADLE_FAILURE_SECTION_RE.test(nextNonEmpty)
+      ) {
+        continue;
+      }
+    }
+    if (!line.trim() && (stage2.length === 0 || stage2[stage2.length - 1] === "")) continue;
+    stage2.push(line);
+  }
+  while (stage2.length > 0 && !stage2[stage2.length - 1].trim()) stage2.pop();
+  return { rawLineCount: rawLines.filter((l) => l.trim()).length, lines: stage2 };
+}
+
+function compactGradleFailureOverflow(lines) {
+  // 1. Strip boilerplate `* Try:` advice block to free budget for real errors & stack traces
+  const noTry = [];
+  let inTryBlock = false;
+  for (const line of lines) {
+    if (GRADLE_TRY_HEADER_RE.test(line)) {
+      inTryBlock = true;
+      continue;
+    }
+    if (inTryBlock) {
+      if (!line.trim() || GRADLE_TRY_ADVICE_RE.test(line)) continue;
+      inTryBlock = false;
+    }
+    noTry.push(line);
+  }
+
+  // 2. Fold long runs (>= 4) of internal Gradle/JDK/Groovy reflection frames while keeping user frames & Caused by
+  const folded = [];
+  let i = 0;
+  while (i < noTry.length) {
+    if (GRADLE_INTERNAL_STACK_FRAME_RE.test(noTry[i])) {
+      let j = i;
+      while (j < noTry.length && GRADLE_INTERNAL_STACK_FRAME_RE.test(noTry[j])) j++;
+      const runLen = j - i;
+      if (runLen >= 4) {
+        folded.push(noTry[i], `    ... [${runLen - 1} internal gradle/jdk frames omitted]`);
+      } else {
+        for (let k = i; k < j; k++) folded.push(noTry[k]);
+      }
+      i = j;
+      continue;
+    }
+    folded.push(noTry[i]);
+    i++;
+  }
+  return folded;
+}
+
+function extractGradleTaskArgs(command) {
+  if (typeof command !== "string" || !command.trim()) return "";
+  const unwrapped = unwrapSafeCompoundCommand(command.trim());
+  const inner = unwrapped ? unwrapped.innerCommand : command.trim();
+  return inner.replace(/^(?:\.[\\/])?(?:gradlew|gradle)(?:\.bat|\.cmd|\.exe)?(?:\s+|$)/i, "");
+}
+
+export function compactPassingGradleOutput(text, maxBytes, maxChars = maxBytes, options = {}) {
+  const fits = (value) => value.length <= maxChars && Buffer.byteLength(value, "utf8") <= maxBytes;
+  const { rawLineCount, lines } = stripGradleNoiseLines(text);
+  const cleaned = lines.join("\n").trim();
+  if (cleaned && fits(cleaned)) return cleaned;
+  const taskArgs = extractGradleTaskArgs(options?.command || "");
+  if (taskArgs && GRADLE_REPORT_TASK_RE.test(taskArgs)) {
+    return fitBuildOutputEnds(cleaned || text, maxBytes, maxChars);
+  }
+  const nonEmpty = lines.filter((l) => l.trim());
+  if (nonEmpty.length === 0) return fitBuildOutputEnds(text, maxBytes, maxChars);
+
+  const last = nonEmpty.length - 1;
+  const diagFlags = nonEmpty.map((l) => isGradleDiagnosticLine(l));
+  const keepIdx = new Set([last]);
+  for (let i = 0; i < nonEmpty.length; i++) {
+    if (diagFlags[i] || GRADLE_MILESTONE_RE.test(nonEmpty[i])) {
+      keepIdx.add(i);
+      if (diagFlags[i]) {
+        if (i + 1 < nonEmpty.length && !GRADLE_BARE_TASK_RE.test(nonEmpty[i + 1])) keepIdx.add(i + 1);
+        for (let prev = i - 1; prev >= 0; prev--) {
+          if (GRADLE_BARE_TASK_RE.test(nonEmpty[prev])) {
+            keepIdx.add(prev);
+            break;
+          }
+          if (GRADLE_MILESTONE_RE.test(nonEmpty[prev])) break;
+        }
+      }
+    }
+  }
+  const highlights = nonEmpty.filter((_, i) => keepIdx.has(i));
+  const header = `OK (exit 0) — ${rawLineCount} raw lines compacted:\n`;
+  const summary = header + highlights.join("\n");
+  if (highlights.length > 0 && fits(summary)) return summary;
+  return fitBuildOutputEnds(highlights.length > 0 ? highlights.join("\n") : cleaned || text, maxBytes, maxChars);
+}
+
+/** Rule 12: Gradle / Gradle Wrapper (./gradlew, .\gradlew.bat, gradle) */
+function filterGradle(combined, exitCode, ctx = {}) {
+  const maxBytes = Number.isFinite(ctx?.maxBytes) && ctx.maxBytes > 0 ? ctx.maxBytes : MAX_FILTERED_OUTPUT_BYTES;
+  if (exitCode === 0) {
+    return compactPassingGradleOutput(combined, maxBytes, maxBytes, { command: ctx?.command || "" });
+  }
+  const { lines } = stripGradleNoiseLines(combined);
+  const deduped = [];
+  for (const line of lines) {
+    if (line.trim() && deduped[deduped.length - 1] === line) continue;
+    deduped.push(line);
+  }
+  const candidate = deduped.join("\n").trim();
+  if (!candidate) return combined;
+  if (Buffer.byteLength(candidate, "utf8") <= maxBytes) {
+    return candidate;
+  }
+  const compacted = compactGradleFailureOverflow(deduped).join("\n").trim();
+  return compacted || candidate;
+}
+
 /** Apply a declarative project rule from .agy-dart/filters.json */
 function filterDeclarativeRule(ruleDef, combined, exitCode, ctx = {}) {
   const rawLines = combined.split("\n").map((l) => l.trimEnd());
@@ -2359,15 +2560,50 @@ function parseProjectFilterFile(absPath) {
   return { exists: true, stat, error: null, compiled, rejected };
 }
 
+function normalizeFilterPathKey(absPath) {
+  const resolved = path.resolve(absPath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function resolveGlobalHomeDir(env = process.env, platform = process.platform) {
+  const candidate =
+    platform === "win32"
+      ? env?.USERPROFILE || env?.HOME || ""
+      : env?.HOME || env?.USERPROFILE || "";
+  if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  return os.homedir();
+}
+
 /**
- * Inspect `<cwd>/.agy-dart/filters.json` for diagnostics (`doctor` / `ctx_doctor`),
- * surfacing file-level parse/size errors and individual rules rejected by `isSafeRegex` or ID validation.
+ * Resolve the user-global filters.json path (`~/.agy-dart/filters.json`),
+ * honoring explicit `options.globalFiltersPath` or `AGY_DART_FILTERS_PATH` overrides.
  */
-export function inspectProjectFilterRules(cwd = process.cwd()) {
-  if (!cwd || typeof cwd !== "string") {
+export function getGlobalFilterRulesPath(options = {}) {
+  const env = options?.env || process.env;
+  const platform = options?.platform || process.platform;
+  const rawCustom =
+    typeof options?.globalFiltersPath === "string" && options.globalFiltersPath.trim()
+      ? options.globalFiltersPath.trim()
+      : typeof env?.AGY_DART_FILTERS_PATH === "string" && env.AGY_DART_FILTERS_PATH.trim()
+        ? env.AGY_DART_FILTERS_PATH.trim()
+        : "";
+  const home = resolveGlobalHomeDir(env, platform);
+  if (rawCustom) {
+    let expanded = rawCustom;
+    if (expanded === "~") expanded = home;
+    else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+      expanded = path.join(home, expanded.slice(2));
+    }
+    return path.resolve(expanded);
+  }
+  if (!home) return "";
+  return path.join(path.resolve(home), ".agy-dart", "filters.json");
+}
+
+function inspectFilterRulesFile(absPath) {
+  if (!absPath || typeof absPath !== "string") {
     return { path: "", exists: false, error: null, loadedCount: 0, loadedIds: [], rejectedCount: 0, rejected: [] };
   }
-  const absPath = path.join(path.resolve(cwd), ".agy-dart", "filters.json");
   const parsed = parseProjectFilterFile(absPath);
   return {
     path: absPath,
@@ -2380,6 +2616,67 @@ export function inspectProjectFilterRules(cwd = process.cwd()) {
   };
 }
 
+function loadFilterRulesFile(absPath) {
+  if (!absPath || typeof absPath !== "string") return [];
+  const cacheKey = normalizeFilterPathKey(absPath);
+
+  let stat;
+  try {
+    stat = fs.statSync(absPath);
+  } catch {
+    projectRulesCache.delete(cacheKey);
+    return [];
+  }
+
+  if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_PROJECT_RULES_FILE_BYTES) {
+    projectRulesCache.delete(cacheKey);
+    return [];
+  }
+
+  const cached = projectRulesCache.get(cacheKey);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.rules;
+  }
+
+  const parsed = parseProjectFilterFile(absPath);
+  if (parsed.error) {
+    projectRulesCache.delete(cacheKey);
+    return [];
+  }
+
+  if (projectRulesCache.size >= MAX_PROJECT_RULES_CACHE_ENTRIES) {
+    const oldestKey = projectRulesCache.keys().next().value;
+    if (oldestKey !== undefined) projectRulesCache.delete(oldestKey);
+  }
+  projectRulesCache.set(cacheKey, {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    rules: parsed.compiled
+  });
+
+  return parsed.compiled;
+}
+
+/**
+ * Inspect `<cwd>/.agy-dart/filters.json` for diagnostics (`doctor` / `ctx_doctor`),
+ * surfacing file-level parse/size errors and individual rules rejected by `isSafeRegex` or ID validation.
+ */
+export function inspectProjectFilterRules(cwd = process.cwd()) {
+  if (!cwd || typeof cwd !== "string") {
+    return { path: "", exists: false, error: null, loadedCount: 0, loadedIds: [], rejectedCount: 0, rejected: [] };
+  }
+  const absPath = path.join(path.resolve(cwd), ".agy-dart", "filters.json");
+  return inspectFilterRulesFile(absPath);
+}
+
+/**
+ * Inspect user-global `~/.agy-dart/filters.json` (or `AGY_DART_FILTERS_PATH`) for diagnostics.
+ */
+export function inspectGlobalFilterRules(options = {}) {
+  const absPath = getGlobalFilterRulesPath(options);
+  return inspectFilterRulesFile(absPath);
+}
+
 /**
  * Load declarative project-level filter rules from `<cwd>/.agy-dart/filters.json`.
  * Cached by `absPath + mtimeMs + size`, max 64 KB, max 20 rules, strictly fail-open
@@ -2388,42 +2685,16 @@ export function inspectProjectFilterRules(cwd = process.cwd()) {
 export function loadProjectFilterRules(cwd = process.cwd()) {
   if (!cwd || typeof cwd !== "string") return [];
   const absPath = path.join(path.resolve(cwd), ".agy-dart", "filters.json");
+  return loadFilterRulesFile(absPath);
+}
 
-  let stat;
-  try {
-    stat = fs.statSync(absPath);
-  } catch {
-    projectRulesCache.delete(absPath);
-    return [];
-  }
-
-  if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_PROJECT_RULES_FILE_BYTES) {
-    projectRulesCache.delete(absPath);
-    return [];
-  }
-
-  const cached = projectRulesCache.get(absPath);
-  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    return cached.rules;
-  }
-
-  const parsed = parseProjectFilterFile(absPath);
-  if (parsed.error) {
-    projectRulesCache.delete(absPath);
-    return [];
-  }
-
-  if (projectRulesCache.size >= MAX_PROJECT_RULES_CACHE_ENTRIES) {
-    const oldestKey = projectRulesCache.keys().next().value;
-    if (oldestKey !== undefined) projectRulesCache.delete(oldestKey);
-  }
-  projectRulesCache.set(absPath, {
-    mtimeMs: stat.mtimeMs,
-    size: stat.size,
-    rules: parsed.compiled
-  });
-
-  return parsed.compiled;
+/**
+ * Load declarative user-global filter rules from `~/.agy-dart/filters.json`
+ * (or `AGY_DART_FILTERS_PATH`), using the same safety limits and cache as project rules.
+ */
+export function loadGlobalFilterRules(options = {}) {
+  const absPath = getGlobalFilterRulesPath(options);
+  return loadFilterRulesFile(absPath);
 }
 
 export const FILTER_RULES = [
@@ -2642,6 +2913,14 @@ export const FILTER_RULES = [
       return false;
     },
     filter: filterPlaywright
+  },
+  {
+    id: "gradle",
+    preserveTailOnFail: true,
+    allowShortIS: true,
+    pattern: /^(?:\.[\\/])?(?:gradlew|gradle)(?:\.bat|\.cmd|\.exe)?(?:\s|$)/i,
+    skipFlags: /(?:^|\s)(?:-v|-t|--continuous|--status|--stop|--scan|init)(?=\s|$)/,
+    filter: filterGradle
   }
 ];
 
@@ -2651,8 +2930,9 @@ function rewrapCompound(unwrapped, effectiveInner) {
 
 /**
  * Determine whether a CommandLine should be transparently rewritten through cli-filter.mjs.
- * Supports optional safe single leading `cd [/d] <path> &&` and trailing `2>&1`.
- * Checks built-in rules first, then valid repo-level `.agy-dart/filters.json` rules.
+ * Supports optional safe single leading `cd [/d] <path> &&` or `Set-Location [-Path|-LiteralPath] <path>;` and trailing `2>&1`.
+ * Checks built-in rules first, then repo-level `.agy-dart/filters.json`, then user-global `~/.agy-dart/filters.json`
+ * (with project rules overriding global rules by `id`).
  * Returns { rule, effectiveCommand, note } or null if command should run untouched.
  */
 export function matchFilterRule(commandLine, options = {}) {
@@ -2664,7 +2944,8 @@ export function matchFilterRule(commandLine, options = {}) {
   const unwrapped = unwrapSafeCompoundCommand(trimmed);
   if (!unwrapped) return null;
   const inner = unwrapped.innerCommand;
-  if (SKIP_FLAGS_RE.test(inner)) return null;
+  if (SKIP_FLAGS_CORE_RE.test(inner)) return null;
+  const hasShortISFlag = SKIP_SHORT_IS_FLAGS_RE.test(inner);
 
   const baseCwd = options?.cwd || process.cwd();
   const effectiveTargetCwd = unwrapped.cdPath ? resolveCdTargetCwd(baseCwd, unwrapped.cdPath) : baseCwd;
@@ -2677,6 +2958,9 @@ export function matchFilterRule(commandLine, options = {}) {
     for (const rule of FILTER_RULES) {
       const matchResult = typeof rule.match === "function" ? rule.match(inner) : rule.pattern.test(inner);
       if (matchResult) {
+        if (hasShortISFlag && !rule.allowShortIS) {
+          return null;
+        }
         const skipTarget =
           typeof matchResult === "object" && typeof matchResult.skipTarget === "string"
             ? matchResult.skipTarget
@@ -2702,25 +2986,31 @@ export function matchFilterRule(commandLine, options = {}) {
   }
 
   if (options.builtinOnly) return null;
+  if (hasShortISFlag) return null;
 
-  // Enforce command-line length budget before matching custom project regexes
+  // Enforce command-line length budget before matching custom declarative regexes
   if (inner.length > MAX_CUSTOM_MATCH_CMD_CHARS) return null;
 
-  // Fallback to project-level declarative rules (.agy-dart/filters.json)
-  // Prefer the unwrapped `cd <path>` target directory first, then fall back to caller cwd.
+  // Fallback to project-level declarative rules (.agy-dart/filters.json), then global ~/.agy-dart/filters.json.
+  // Prefer the unwrapped `cd`/`Set-Location` target directory first, then fall back to caller cwd, then global
+  // (project rules override global rules sharing the same `id`).
   const searchCwds = [];
   if (unwrapped.cdPath) {
     const targetCwd = resolveCdTargetCwd(baseCwd, unwrapped.cdPath);
     if (targetCwd) searchCwds.push(targetCwd);
   }
   const resolvedBase = path.resolve(baseCwd);
-  if (!searchCwds.some((d) => path.resolve(d) === resolvedBase)) {
+  if (!searchCwds.some((d) => normalizeFilterPathKey(d) === normalizeFilterPathKey(resolvedBase))) {
     searchCwds.push(resolvedBase);
   }
   const matchDeadline = Date.now() + 25;
+  const projectRuleIds = new Set();
+  const searchedProjectFileKeys = new Set();
   for (const dir of searchCwds) {
+    searchedProjectFileKeys.add(normalizeFilterPathKey(path.join(path.resolve(dir), ".agy-dart", "filters.json")));
     const projectRules = loadProjectFilterRules(dir);
     for (const rule of projectRules) {
+      projectRuleIds.add(rule.rawId);
       if (Date.now() > matchDeadline) return null;
       if (rule.pattern.test(inner)) {
         return {
@@ -2728,6 +3018,24 @@ export function matchFilterRule(commandLine, options = {}) {
           effectiveCommand: rewrapCompound(unwrapped, inner),
           note: null
         };
+      }
+    }
+  }
+
+  if (options.includeGlobal !== false) {
+    const globalPath = getGlobalFilterRulesPath(options);
+    if (globalPath && !searchedProjectFileKeys.has(normalizeFilterPathKey(globalPath))) {
+      const globalRules = loadFilterRulesFile(globalPath);
+      for (const rule of globalRules) {
+        if (projectRuleIds.has(rule.rawId)) continue;
+        if (Date.now() > matchDeadline) return null;
+        if (rule.pattern.test(inner)) {
+          return {
+            rule,
+            effectiveCommand: rewrapCompound(unwrapped, inner),
+            note: null
+          };
+        }
       }
     }
   }
@@ -2772,15 +3080,27 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
       const targetCwd = resolveCdTargetCwd(cwd, unwrappedCmd.cdPath);
       if (targetCwd) searchDirs.push(targetCwd);
     }
-    if (!searchDirs.some((d) => path.resolve(d) === path.resolve(cwd))) {
+    if (!searchDirs.some((d) => normalizeFilterPathKey(d) === normalizeFilterPathKey(cwd))) {
       searchDirs.push(cwd);
     }
-    if (options.fallbackCwd && !searchDirs.some((d) => path.resolve(d) === path.resolve(options.fallbackCwd))) {
+    if (
+      options.fallbackCwd &&
+      !searchDirs.some((d) => normalizeFilterPathKey(d) === normalizeFilterPathKey(options.fallbackCwd))
+    ) {
       searchDirs.push(options.fallbackCwd);
     }
+    const projectRuleIds = new Set();
+    const searchedProjectFileKeys = new Set();
+    const loadedProjectRulesByDir = [];
+    for (const dir of searchDirs) {
+      searchedProjectFileKeys.add(normalizeFilterPathKey(path.join(path.resolve(dir), ".agy-dart", "filters.json")));
+      const rules = loadProjectFilterRules(dir);
+      loadedProjectRulesByDir.push(rules);
+      for (const r of rules) projectRuleIds.add(r.rawId);
+    }
     if (innerCmd && innerCmd.length <= MAX_CUSTOM_MATCH_CMD_CHARS) {
-      for (const dir of searchDirs) {
-        const candidate = loadProjectFilterRules(dir).find((r) => r.id === ruleId && r.pattern.test(innerCmd));
+      for (const rules of loadedProjectRulesByDir) {
+        const candidate = rules.find((r) => r.id === ruleId && r.pattern.test(innerCmd));
         if (candidate) {
           rule = candidate;
           break;
@@ -2788,11 +3108,27 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
       }
     }
     if (!rule) {
-      for (const dir of searchDirs) {
-        const candidate = loadProjectFilterRules(dir).find((r) => r.id === ruleId);
+      for (const rules of loadedProjectRulesByDir) {
+        const candidate = rules.find((r) => r.id === ruleId);
         if (candidate) {
           rule = candidate;
           break;
+        }
+      }
+    }
+    if (!rule && options.includeGlobal !== false) {
+      const globalPath = getGlobalFilterRulesPath(options);
+      if (globalPath && !searchedProjectFileKeys.has(normalizeFilterPathKey(globalPath))) {
+        const globalRules = loadFilterRulesFile(globalPath);
+        if (innerCmd && innerCmd.length <= MAX_CUSTOM_MATCH_CMD_CHARS) {
+          const candidate = globalRules.find(
+            (r) => !projectRuleIds.has(r.rawId) && r.id === ruleId && r.pattern.test(innerCmd)
+          );
+          if (candidate) rule = candidate;
+        }
+        if (!rule) {
+          const candidate = globalRules.find((r) => !projectRuleIds.has(r.rawId) && r.id === ruleId);
+          if (candidate) rule = candidate;
         }
       }
     }
@@ -2955,7 +3291,7 @@ export function applyFilterRule(ruleId, rawStdout, rawStderr, exitCode = 0, opti
         }
         if (extra) filtered = filtered ? filtered + "\n" + extra : extra;
       }
-    } else if (ruleId === "build-lint" && !crushedJson) {
+    } else if ((ruleId === "build-lint" || ruleId === "gradle") && !crushedJson) {
       filtered = fitBuildOutputEnds(filtered, bodyBudget);
     } else if (rule && !rule.custom && !crushedJson) {
       filtered = truncateHeadTailUtf8Safe(filtered, bodyBudget, "\n... [middle output omitted] ...\n");

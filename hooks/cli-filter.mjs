@@ -550,7 +550,7 @@ function extractCompactVerdict(
     }
     return lines[lines.length - 1].slice(0, 200);
   }
-  const passPriorityRe = /(?:pass|passed|tests\s+\d+|ok\b|built|compiled|0\s+errors|succeeded|done)/i;
+  const passPriorityRe = /(?:pass|passed|tests\s+\d+|ok\b|built|compiled|0\s+errors|succeeded|build\s+successful|actionable\s+tasks|done)/i;
   for (let i = lines.length - 1; i >= 0; i--) {
     if (passPriorityRe.test(lines[i])) return lines[i].slice(0, 200);
   }
@@ -694,7 +694,13 @@ async function main() {
         returnedBytes: filtered.filteredBytes
       });
     }
-    if (ruleId === "test-runner" || ruleId === "playwright" || ruleId === "build-lint" || ruleId === "docker-build") {
+    if (
+      ruleId === "test-runner" ||
+      ruleId === "playwright" ||
+      ruleId === "build-lint" ||
+      ruleId === "docker-build" ||
+      ruleId === "gradle"
+    ) {
       const outTruncated = Boolean(res.outTruncated);
       const errTruncated = Boolean(res.errTruncated);
       const anyTruncated = outTruncated || errTruncated;
@@ -762,8 +768,22 @@ async function main() {
           requireFailureAnchor = res.exitCode !== 0;
         }
       }
+      const gradleTaskArgs = (() => {
+        if (ruleId !== "gradle") return "";
+        const raw = String(safeOriginalCommand || res.innerCommand || "").trim();
+        const unwrapped = typeof unwrapSafeCompoundCommand === "function" ? unwrapSafeCompoundCommand(raw) : null;
+        const inner = unwrapped ? unwrapped.innerCommand : raw;
+        return inner
+          .replace(/^(?:\.[\\/])?(?:gradlew|gradle)(?:\.bat|\.cmd|\.exe)?(?:\s+|$)/i, "")
+          .replace(/(?:^|\s)(?:-p|--project-dir)(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)/g, " ");
+      })();
+      const isGradleTest =
+        ruleId === "gradle" &&
+        /(?:^|\s|:)(?!(?:compile|assemble|bundle|package|process|generate|merge|kapt|ksp))[a-z0-9_-]*tests?[a-z0-9_-]*(?=\s|$)|(?:^|\s|:)check(?=\s|$)/i.test(
+          gradleTaskArgs
+        );
       store.recordVerificationResult(effectiveSessionId, {
-        kind: ruleId === "test-runner" || ruleId === "playwright" ? "test" : "build",
+        kind: ruleId === "test-runner" || ruleId === "playwright" || isGradleTest ? "test" : "build",
         command: safeOriginalCommand,
         ruleId,
         exitCode: res.exitCode,

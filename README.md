@@ -90,13 +90,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.23/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.24/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.23/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.24/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.21.23 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.21.24 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.23 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.24 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -224,6 +224,24 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.21.24
+
+Windows PowerShell directory switches using `Set-Location <dir>; <cmd>` now unwrap safely for automatic CLI filtering. You can also share custom filter rules across projects via a global user filters file, and Gradle / Gradle Wrapper builds and tests are now filtered out of the box while keeping errors and stack traces. Update from the agy-dart Context panel or rerun the installer.
+
+- **Windows PowerShell 切目录命令直接生效**：使用单条 `Set-Location <目录>; <命令>` 切到子目录跑构建或测试时，现在可以自动识别并启用输出过滤（同时拒绝通配符、环境变量驱动器等不安全语法，避免语义漂移）。
+- **跨项目共用全局自定义过滤规则**：新增用户级全局过滤配置（默认位于 `~/.agy-dart/filters.json`），不用在每个仓库重复维护同一份规则；项目级与全局规则自动合并，同 ID 规则由项目覆盖全局，诊断面板也会同步展示加载状态。
+- **开箱支持 Gradle / Gradlew 输出降噪**：内置覆盖 `./gradlew`、`.\gradlew.bat` 与 `gradle` 命令，自动剔除大段 `UP-TO-DATE` / `FROM-CACHE` / 下载进度噪声；构建或单测失败时保留编译错误（含 Kotlin）、失败用例与核心堆栈，查询类任务（如 `dependencies` / `tasks`）保留头尾正文。
+
+**升级** 在 Antigravity 的 agy-dart Context 面板点击「检查更新」→「立即更新」，或重新运行安装命令。
+
+<details>
+<summary>技术说明 / Technical notes</summary>
+
+- Issue #32：安全解包单条前导 `Set-Location [-Path|-LiteralPath] <safe_path>;` 与零回溯尾部 `2>&1`，拦截位置历史 `+`/`-`、未引号逗号、通配符、`PSDrive` 与盘符相对路径。
+- Issue #33：新增 `getGlobalFilterRulesPath`（支持 `AGY_DART_FILTERS_PATH`）、`loadGlobalFilterRules`、`inspectGlobalFilterRules` 与第 12 条内置规则 `gradle`（放行 `-i`/`-s`，跳过 `-v`/`-t`/`--continuous`/`--status`/`--stop`/`--scan`/`init`），并将 Gradle 结果接入验证检查点与 `run_checks`。
+
+</details>
 
 ### v1.21.23
 

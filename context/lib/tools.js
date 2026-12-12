@@ -2523,8 +2523,9 @@ export function createTools({
       const doc = store.doctor();
       const cfgSnap = getConfigSnapshot();
       let projectFilters = { exists: false, error: null, loadedCount: 0, rejectedCount: 0, rejected: [] };
+      let globalFilters = { exists: false, error: null, loadedCount: 0, rejectedCount: 0, rejected: [] };
       try {
-        const { inspectProjectFilterRules } = await import("../../hooks/filter-rules.mjs");
+        const { inspectProjectFilterRules, inspectGlobalFilterRules } = await import("../../hooks/filter-rules.mjs");
         const diag = inspectProjectFilterRules(cwd);
         projectFilters = {
           path: diag.path,
@@ -2534,6 +2535,23 @@ export function createTools({
           rejectedCount: diag.rejectedCount,
           rejected: diag.rejected
         };
+        if (typeof inspectGlobalFilterRules === "function") {
+          const gDiag = inspectGlobalFilterRules();
+          const normPath = (p) =>
+            p ? (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p)) : "";
+          const sameAsProject = Boolean(
+            diag.path && gDiag.path && normPath(diag.path) === normPath(gDiag.path)
+          );
+          globalFilters = {
+            path: gDiag.path,
+            exists: gDiag.exists,
+            error: gDiag.error,
+            loadedCount: gDiag.loadedCount,
+            rejectedCount: gDiag.rejectedCount,
+            rejected: gDiag.rejected,
+            ...(sameAsProject ? { sameAsProject: true } : {})
+          };
+        }
       } catch {}
       const sessionId = getSessionId(cwd, { optional: true });
       const cutoffInfo = store.getCutoffInfo(sessionId);
@@ -2648,6 +2666,7 @@ export function createTools({
           )
         },
         projectFilters,
+        globalFilters,
         runtimes: {
           node: process.version,
           platform: process.platform,
@@ -2659,22 +2678,48 @@ export function createTools({
       // Hard invariant: keep serialized ctx_doctor JSON (even with MCP envelope) strictly <= 8.8 KB
       const maxDoctorBytes = Math.min(MAX_MCP_JSON_BYTES, 8400);
       if (Buffer.byteLength(JSON.stringify(out, null, 2), "utf8") > maxDoctorBytes) {
-        const trimmedRejected = Array.isArray(out.projectFilters.rejected)
+        const trimmedProj = Array.isArray(out.projectFilters.rejected)
           ? out.projectFilters.rejected.slice()
           : [];
+        const trimmedGlob = Array.isArray(out.globalFilters.rejected)
+          ? out.globalFilters.rejected.slice()
+          : [];
+        let projTruncated = false;
+        let globTruncated = false;
+        const buildTrimmed = () => ({
+          ...out,
+          projectFilters: {
+            ...out.projectFilters,
+            rejected: trimmedProj,
+            ...(projTruncated ? { rejectedTruncated: true } : {})
+          },
+          globalFilters: {
+            ...out.globalFilters,
+            rejected: trimmedGlob,
+            ...(globTruncated ? { rejectedTruncated: true } : {})
+          }
+        });
         while (
-          trimmedRejected.length > 0 &&
-          Buffer.byteLength(
-            JSON.stringify({ ...out, projectFilters: { ...out.projectFilters, rejected: trimmedRejected, rejectedTruncated: true } }, null, 2),
-            "utf8"
-          ) > maxDoctorBytes
+          (trimmedProj.length > 0 || trimmedGlob.length > 0) &&
+          Buffer.byteLength(JSON.stringify(buildTrimmed(), null, 2), "utf8") > maxDoctorBytes
         ) {
-          trimmedRejected.pop();
+          if (trimmedGlob.length >= trimmedProj.length && trimmedGlob.length > 0) {
+            trimmedGlob.pop();
+            globTruncated = true;
+          } else if (trimmedProj.length > 0) {
+            trimmedProj.pop();
+            projTruncated = true;
+          }
         }
         out.projectFilters = {
           ...out.projectFilters,
-          rejected: trimmedRejected,
-          rejectedTruncated: true
+          rejected: trimmedProj,
+          ...(projTruncated ? { rejectedTruncated: true } : {})
+        };
+        out.globalFilters = {
+          ...out.globalFilters,
+          rejected: trimmedGlob,
+          ...(globTruncated ? { rejectedTruncated: true } : {})
         };
       }
       if (Buffer.byteLength(JSON.stringify(out, null, 2), "utf8") > maxDoctorBytes && safetyReport && formatSafetyCompactFn) {

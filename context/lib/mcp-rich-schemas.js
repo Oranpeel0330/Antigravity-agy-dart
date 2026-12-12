@@ -356,10 +356,10 @@ export const RICH_TOOL_OVERRIDES = Object.freeze({
   },
   ctx_doctor: {
     description: [
-      "Audit local SQLite WAL/FTS5 health, active config overrides, read-guard thresholds, project filter rules, and Node.js runtime status.",
-      "Use when: troubleshooting indexing, config provenance, or .agy-dart/filters.json rules. Prefer ctx_stats for byte/token savings and feature ROI.",
-      "Params: cwd binds workspace-local filters.json validation, memory-bank status, and session cutoffs; omitting cwd falls back to the active workspace root while still running global DB and runtime audits.",
-      "Behavior & output: read-only; masks notification tokens and sensitive overrides before returning <=8.8 KB JSON { doctor, features, readGuard, readDedup, thinkingBurn, config, projectFilters, memoryBank, remoteNotify, safetyMonitor, runtimes }."
+      "Audit local SQLite WAL/FTS5 health, active config overrides, read-guard thresholds, project/global filter rules, and Node.js runtime status.",
+      "Use when: troubleshooting indexing, config provenance, or .agy-dart/filters.json (~/.agy-dart/filters.json) rules. Prefer ctx_stats for byte/token savings and feature ROI.",
+      "Params: cwd binds workspace-local filters.json validation, memory-bank status, and session cutoffs; omitting cwd falls back to the active workspace root while still running global filters, DB, and runtime audits.",
+      "Behavior & output: read-only; masks notification tokens and sensitive overrides before returning <=8.8 KB JSON { doctor, features, readGuard, readDedup, thinkingBurn, config, projectFilters, globalFilters, memoryBank, remoteNotify, safetyMonitor, runtimes }."
     ].join("\n"),
     propertyDescriptions: {
       cwd: "Optional absolute workspace directory for workspace-local diagnostics."

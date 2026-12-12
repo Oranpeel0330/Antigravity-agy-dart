@@ -67,53 +67,53 @@ test("1. skills/agy-dart/examples/filters.json passes inspectProjectFilterRules 
     assert.equal(compiled.length, diag.loadedCount);
 
     // Every starter rule MUST be dispatched by matchFilterRule() as custom:* (never shadowed by built-in FILTER_RULES)
-    const gradleHit = matchFilterRule("./gradlew assembleRelease", { cwd: tmp.dir });
-    assert.equal(gradleHit?.rule?.id, "custom:jvm-gradle-maven-build");
-    const winGradleHit = matchFilterRule(".\\gradlew.bat test", { cwd: tmp.dir });
-    assert.equal(winGradleHit?.rule?.id, "custom:jvm-gradle-maven-build");
+    const mavenHit = matchFilterRule("./mvnw package", { cwd: tmp.dir });
+    assert.equal(mavenHit?.rule?.id, "custom:jvm-maven-build");
+    const winMavenHit = matchFilterRule(".\\mvnw.cmd test", { cwd: tmp.dir });
+    assert.equal(winMavenHit?.rule?.id, "custom:jvm-maven-build");
     const cmakeHit = matchFilterRule("cmake --build build", { cwd: tmp.dir });
     assert.equal(cmakeHit?.rule?.id, "custom:cmake-ninja-bazel-build");
     const dockerTransferHit = matchFilterRule("docker compose pull", { cwd: tmp.dir });
     assert.equal(dockerTransferHit?.rule?.id, "custom:docker-registry-transfer");
 
-    // Exercise Gradle rule with 120 noisy UP-TO-DATE/FROM-CACHE/NO-SOURCE/SKIPPED lines:
-    // noisy task lines MUST NOT crowd out trailing compiler warnings or BUILD SUCCESSFUL
-    const noisyGradleLines = [];
+    // Exercise Maven rule with 120 noisy [INFO] Downloading/Building lines:
+    // noisy progress lines MUST NOT crowd out trailing compiler warnings or BUILD SUCCESS
+    const noisyMavenLines = [];
     for (let i = 1; i <= 120; i++) {
-      const status = i % 4 === 0 ? "FROM-CACHE" : i % 4 === 1 ? "UP-TO-DATE" : i % 4 === 2 ? "NO-SOURCE" : "SKIPPED";
-      noisyGradleLines.push(`> Task :module-${i}:compileJava ${status}`);
+      const msg =
+        i % 3 === 0
+          ? `[INFO] Downloading from central: https://repo.maven.apache.org/mod-${i}.jar`
+          : i % 3 === 1
+            ? `[INFO] Downloaded from central: https://repo.maven.apache.org/mod-${i}.jar (12 kB)`
+            : `[INFO] Building module-${i} 1.0.0`;
+      noisyMavenLines.push(msg);
     }
-    noisyGradleLines.push(
-      "src/Main.java:14: warning: [deprecation] oldApi() has been deprecated",
-      "w: file:///src/App.kt:8:5: Parameter 'unused' is never used",
-      "BUILD SUCCESSFUL in 4s",
-      "122 actionable tasks: 2 executed, 120 up-to-date"
+    noisyMavenLines.push(
+      "[WARNING] src/Main.java:[14,5] [deprecation] oldApi() has been deprecated",
+      "[INFO] Tests run: 42, Failures: 0, Errors: 0, Skipped: 0",
+      "[INFO] BUILD SUCCESS"
     );
-    const filteredGradleOk = gradleHit.rule.filter(noisyGradleLines.join("\n"), 0, {});
-    assert.ok(!filteredGradleOk.includes("UP-TO-DATE"), "Noisy UP-TO-DATE lines must be dropped, not kept");
-    assert.ok(!filteredGradleOk.includes("FROM-CACHE"), "Noisy FROM-CACHE lines must be dropped");
-    assert.ok(!filteredGradleOk.includes("NO-SOURCE"), "Noisy NO-SOURCE lines must be dropped");
-    assert.ok(!filteredGradleOk.includes("SKIPPED"), "Noisy SKIPPED lines must be dropped");
-    assert.ok(filteredGradleOk.includes("warning: [deprecation] oldApi()"), filteredGradleOk);
-    assert.ok(filteredGradleOk.includes("w: file:///src/App.kt:8:5"), filteredGradleOk);
-    assert.ok(filteredGradleOk.includes("BUILD SUCCESSFUL in 4s"), filteredGradleOk);
-    assert.ok(filteredGradleOk.includes("122 actionable tasks:"), filteredGradleOk);
+    const filteredMavenOk = mavenHit.rule.filter(noisyMavenLines.join("\n"), 0, {});
+    assert.ok(!filteredMavenOk.includes("Downloading from central"), "Noisy Downloading lines must be dropped");
+    assert.ok(!filteredMavenOk.includes("Downloaded from central"), "Noisy Downloaded lines must be dropped");
+    assert.ok(!filteredMavenOk.includes("Building module-1 "), "Noisy Building module lines must be dropped");
+    assert.ok(filteredMavenOk.includes("[WARNING] src/Main.java:[14,5]"), filteredMavenOk);
+    assert.ok(filteredMavenOk.includes("Tests run: 42"), filteredMavenOk);
+    assert.ok(filteredMavenOk.includes("BUILD SUCCESS"), filteredMavenOk);
 
-    // Failing Gradle build with 100 UP-TO-DATE lines keeps FAILED task, error, and BUILD FAILED
-    const gradleFailLines = [];
-    for (let i = 1; i <= 100; i++) gradleFailLines.push(`> Task :mod${i}:classes UP-TO-DATE`);
-    gradleFailLines.push(
-      "> Task :app:compileJava FAILED",
-      "src/App.java:22: error: cannot find symbol",
-      "BUILD FAILED in 2s"
+    // Failing Maven build with 100 Downloading lines keeps [ERROR] and BUILD FAILURE
+    const mavenFailLines = [];
+    for (let i = 1; i <= 100; i++) mavenFailLines.push(`[INFO] Downloading from central: https://repo.maven.apache.org/dep-${i}.pom`);
+    mavenFailLines.push(
+      "[ERROR] /repo/src/App.java:[22,10] cannot find symbol",
+      "[INFO] BUILD FAILURE"
     );
-    const filteredGradleFail = gradleHit.rule.filter(gradleFailLines.join("\n"), 1, {
-      cleanedStderr: "src/App.java:22: error: cannot find symbol"
+    const filteredMavenFail = mavenHit.rule.filter(mavenFailLines.join("\n"), 1, {
+      cleanedStderr: "[ERROR] /repo/src/App.java:[22,10] cannot find symbol"
     });
-    assert.ok(!filteredGradleFail.includes("UP-TO-DATE"), filteredGradleFail);
-    assert.ok(filteredGradleFail.includes("> Task :app:compileJava FAILED"), filteredGradleFail);
-    assert.ok(filteredGradleFail.includes("error: cannot find symbol"), filteredGradleFail);
-    assert.ok(filteredGradleFail.includes("BUILD FAILED in 2s"), filteredGradleFail);
+    assert.ok(!filteredMavenFail.includes("Downloading from central"), filteredMavenFail);
+    assert.ok(filteredMavenFail.includes("[ERROR] /repo/src/App.java:[22,10]"), filteredMavenFail);
+    assert.ok(filteredMavenFail.includes("BUILD FAILURE"), filteredMavenFail);
 
     // Exercise Bazel build with 100 Target // lines: Build completed must NOT be crowded out
     const bazelHit = matchFilterRule("bazel build //...", { cwd: tmp.dir });

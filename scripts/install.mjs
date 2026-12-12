@@ -1067,6 +1067,7 @@ export async function runDoctor(targetDir, { json = false, showStarHint = true }
     } catch {}
 
     let filterDiag = null;
+    let globalFilterDiag = null;
     try {
       const frModPath = path.join(targetDir, "hooks", "filter-rules.mjs");
       const frMod = await import(pathToFileURL((await pathExists(frModPath)) ? frModPath : path.join(REPO_ROOT, "hooks", "filter-rules.mjs")).href);
@@ -1077,6 +1078,12 @@ export async function runDoctor(targetDir, { json = false, showStarHint = true }
         } else if (path.resolve(targetDir) !== path.resolve(process.cwd())) {
           const targetDiag = frMod.inspectProjectFilterRules(targetDir);
           if (targetDiag.exists) filterDiag = targetDiag;
+        }
+      }
+      if (typeof frMod.inspectGlobalFilterRules === "function") {
+        const gDiag = frMod.inspectGlobalFilterRules();
+        if (gDiag.exists) {
+          globalFilterDiag = gDiag;
         }
       }
     } catch {}
@@ -1165,6 +1172,7 @@ export async function runDoctor(targetDir, { json = false, showStarHint = true }
             manifests: hasPluginJson && hasMcpConfig,
             config: configSnapshotSummary,
             projectFilters: filterDiag,
+            globalFilters: globalFilterDiag,
             legacyPlugins: legacy
           },
           null,
@@ -1212,18 +1220,35 @@ export async function runDoctor(targetDir, { json = false, showStarHint = true }
       if (Buffer.byteLength(s, "utf8") <= maxBytes) return s;
       return Buffer.from(s, "utf8").subarray(0, maxBytes).toString("utf8").replace(/\uFFFD+$/, "");
     };
-    if (filterDiag && filterDiag.exists) {
-      const safeFilterPath = sanitizeTerminalText(filterDiag.path, 240);
-      if (filterDiag.error) {
-        console.log(`  - Project filters : ERROR (${sanitizeTerminalText(filterDiag.error, 80)}) at ${safeFilterPath}`);
-      } else {
-        console.log(`  - Project filters : ${filterDiag.loadedCount} loaded, ${filterDiag.rejectedCount} rejected (${safeFilterPath})`);
-        for (const rej of filterDiag.rejected) {
-          console.log(
-            `      ! rejected [${sanitizeTerminalText(rej.id, 48)}] (${sanitizeTerminalText(rej.field, 24)}: ${sanitizeTerminalText(rej.reason, 48)})`
-          );
-        }
+    const MAX_DOCTOR_PRINT_REJECTED = 5;
+    const printFilterDiagSection = (label, diag) => {
+      const safePath = sanitizeTerminalText(diag.path, 240);
+      if (diag.error) {
+        console.log(`  - ${label} : ERROR (${sanitizeTerminalText(diag.error, 80)}) at ${safePath}`);
+        return;
       }
+      console.log(`  - ${label} : ${diag.loadedCount} loaded, ${diag.rejectedCount} rejected (${safePath})`);
+      const shown = Array.isArray(diag.rejected) ? diag.rejected.slice(0, MAX_DOCTOR_PRINT_REJECTED) : [];
+      for (const rej of shown) {
+        console.log(
+          `      ! rejected [${sanitizeTerminalText(rej.id, 48)}] (${sanitizeTerminalText(rej.field, 24)}: ${sanitizeTerminalText(rej.reason, 48)})`
+        );
+      }
+      const extra = Array.isArray(diag.rejected) ? diag.rejected.length - shown.length : 0;
+      if (extra > 0) {
+        console.log(`      ... (+${extra} more rejected; pass --json for full list)`);
+      }
+    };
+    if (filterDiag && filterDiag.exists) {
+      printFilterDiagSection("Project filters", filterDiag);
+    }
+    const normFilterKey = (p) => (p ? (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p)) : "");
+    if (
+      globalFilterDiag &&
+      globalFilterDiag.exists &&
+      (!filterDiag || !filterDiag.exists || normFilterKey(globalFilterDiag.path) !== normFilterKey(filterDiag.path))
+    ) {
+      printFilterDiagSection("Global filters ", globalFilterDiag);
     }
 
     // Friendly warning if standalone legacy plugins coexist globally

@@ -35,7 +35,7 @@ Longer scripts: write `<Artifact Directory Path>/scratch/agy_ctx_trace.py` (`<ap
 }
 ```
 
-Return only needed counts/errors. Foreground commands filter to `<=8.8 KB` inline (exit code + searchable redacted log). Project filters: `.agy-dart/filters.json` (see `examples/filters.json`, `examples/ctx_trace_summary.py`).
+Return only needed counts/errors. Foreground commands filter to `<=8.8 KB` inline (exit code + searchable redacted log). Custom filters: `.agy-dart/filters.json` (project) or `~/.agy-dart/filters.json` (global fallback; see `examples/filters.json`, `examples/ctx_trace_summary.py`).
 
 ## Indexed retrieval and recovery
 

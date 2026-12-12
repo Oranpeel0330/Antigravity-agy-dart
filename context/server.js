@@ -392,6 +392,7 @@ function buildCompactDoctorModelSummary(result) {
   const sm = result?.safetyMonitor || {};
   const cfg = result?.config || {};
   const pf = result?.projectFilters || {};
+  const gf = result?.globalFilters || {};
   const isHealthy = Boolean(d.allOk === true || d.ok === true || String(d.status || "").toUpperCase() === "HEALTHY");
   return {
     ok: isHealthy,
@@ -410,6 +411,8 @@ function buildCompactDoctorModelSummary(result) {
     ...(cfg.error ? { configError: cfg.error } : {}),
     projectFiltersLoaded: pf.loadedCount || 0,
     projectFiltersRejected: pf.rejectedCount || 0,
+    globalFiltersLoaded: gf.loadedCount || 0,
+    globalFiltersRejected: gf.rejectedCount || 0,
     uiRendered: true
   };
 }
