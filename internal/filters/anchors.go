@@ -124,7 +124,7 @@ func CompactFailureWithErrorAnchors(text string, maxBytes int) (string, bool) {
 	}
 	normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	if len(normalized) <= maxBytes {
-		return normalized, true
+		return normalized, false
 	}
 	rawLines := strings.Split(normalized, "\n")
 	numLines := len(rawLines)

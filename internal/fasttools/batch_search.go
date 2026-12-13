@@ -193,6 +193,17 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				ReturnedBytes: len(cachedText),
 			})
 			return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
+				limit := int(b)
+				if maxChars > 0 && (limit <= 0 || maxChars < limit) {
+					limit = maxChars
+				}
+				if limit > 0 && utf8cap.EscapedLen(cachedText) > limit {
+					if idx := strings.LastIndex(cachedText, "\n... [full output archived: ctx_search(sourceId: "); idx >= 0 {
+						body := cachedText[:idx]
+						footer := cachedText[idx:]
+						return mcp.Payload{Text: appendArchiveFooterWithinBudget(body, footer, limit)}
+					}
+				}
 				return mcp.Payload{Text: fitSectionsWaterFill([]string{cachedText}, maxChars, b, "\n\n")}
 			})
 		}
@@ -311,15 +322,31 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 	wg.Wait()
 
-	rawBytes := len(strings.Join(sections, "\n\n"))
+	fullJoined := strings.Join(sections, "\n\n")
+	rawBytes := len(fullJoined)
+	fullEscaped := utf8cap.EscapedLen(fullJoined)
 
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
+		effLimit := int(b)
+		if maxChars > 0 && (effLimit <= 0 || maxChars < effLimit) {
+			effLimit = maxChars
+		}
 		text := fitSectionsWaterFillCustom(sections, customFits, maxChars, b, "\n\n")
+		cacheText := text
+		if effLimit > 0 && (fullEscaped > effLimit || utf8cap.EscapedLen(text) < fullEscaped) {
+			if footer, ok := archiveOverflowToStore(ctx, d, root, sessID, "batch_search", fullJoined); ok && effLimit > utf8cap.EscapedLen(footer)+120 {
+				footerCost := utf8cap.EscapedLen(footer)
+				packed := fitSectionsWaterFillCustom(sections, customFits, effLimit-footerCost, utf8cap.Budget(effLimit-footerCost), "\n\n")
+				text = appendArchiveFooterWithinBudget(packed, footer, effLimit)
+				cacheText = text
+			}
+		}
+		_ = cacheText
 		if cacheKey != "" && !hasQueryError.Load() && d.Cache != nil {
 			if ws != nil {
-				d.Cache.PutIfEpoch(cacheEpoch, cacheKey, text, rawBytes, nil)
+				d.Cache.PutIfEpoch(cacheEpoch, cacheKey, cacheText, rawBytes, nil)
 			} else if preStatsOK && len(preStats) > 0 && (d.Pool == nil || d.Pool.Revision(root.Real()) == poolRev) && trackedStatsUnchanged(preStats) {
-				d.Cache.PutIfEpoch(cacheEpoch, cacheKey, text, rawBytes, preStats)
+				d.Cache.PutIfEpoch(cacheEpoch, cacheKey, cacheText, rawBytes, preStats)
 			}
 		}
 		d.recordEvent(store.Event{

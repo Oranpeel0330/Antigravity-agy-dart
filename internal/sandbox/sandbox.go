@@ -118,6 +118,7 @@ type Job struct {
 type Output struct {
 	OK            bool
 	ExitCode      int
+	Signal        string
 	TimedOut      bool
 	Stdout        string
 	Stderr        string
@@ -143,6 +144,16 @@ func ShellExec(ctx context.Context, command string, dir pathutil.Abs, timeout ti
 		Code:     command,
 		Dir:      dir,
 		Timeout:  timeout,
+	})
+}
+
+func ShellExecWithEnv(ctx context.Context, command string, dir pathutil.Abs, timeout time.Duration, env []string) (Output, error) {
+	return Run(ctx, Job{
+		Language: Shell,
+		Code:     command,
+		Dir:      dir,
+		Timeout:  timeout,
+		Env:      env,
 	})
 }
 
@@ -245,6 +256,7 @@ func finalizeOutput(res proc.Result, runErr error, maxBytes int, archive *LargeO
 	return Output{
 		OK:            exitCode == 0 && !res.TimedOut && runErr == nil,
 		ExitCode:      exitCode,
+		Signal:        res.Signal,
 		TimedOut:      res.TimedOut,
 		Stdout:        outFiltered.head,
 		Stderr:        stderrText,

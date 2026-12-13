@@ -24,7 +24,7 @@ import (
 const (
 	maxOutlines         = 40
 	maxSliceFiles       = 30
-	outlineCacheVersion = "go-v1"
+	outlineCacheVersion = "go-v2"
 	maxOutlineL1Entries = 128
 	maxSliceCacheBytes  = 4 * 1024 * 1024
 	maxSliceCacheFileB  = 256 * 1024
@@ -36,6 +36,8 @@ type readSlicesArgs struct {
 	Outlines   mcp.HostArray[string]   `json:"outlines"`
 	Slices     mcp.HostArray[sliceArg] `json:"slices"`
 	LineRanges mcp.HostArray[string]   `json:"lineRanges"`
+	Mode       string                  `json:"mode"`
+	Symbols    mcp.HostArray[string]   `json:"symbols"`
 	MaxChars   *int                    `json:"maxChars"`
 }
 
@@ -201,6 +203,26 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	if len(args.LineRanges) > maxSliceFiles {
 		return mcp.Errorf("Error: limits exceeded (max %d lineRanges entries per call).", maxSliceFiles)
 	}
+	if len(args.Symbols) > maxSliceFiles {
+		return mcp.Errorf("Error: limits exceeded (max %d symbols entries per call).", maxSliceFiles)
+	}
+
+	outlineMode := strings.ToLower(strings.TrimSpace(args.Mode))
+	if outlineMode == "" {
+		outlineMode = "outline"
+	}
+	if outlineMode != "outline" && outlineMode != "skeleton" {
+		return mcp.Errorf("Error: invalid mode %q (expected 'outline' or 'skeleton').", args.Mode)
+	}
+
+	parsedSymbols := make([]symbolSpec, 0, len(args.Symbols))
+	for i, spec := range args.Symbols {
+		parsed, err := parseSymbolSpec(spec)
+		if err != nil {
+			return mcp.Errorf("Error in symbols[%d]: %v", i, err)
+		}
+		parsedSymbols = append(parsedSymbols, parsed)
+	}
 
 	parsedSlices := make([]slice.Request, 0, len(args.Slices)+len(args.LineRanges))
 	for _, sa := range args.Slices {
@@ -224,8 +246,8 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		})
 	}
 
-	if len(args.Outlines) == 0 && len(parsedSlices) == 0 {
-		return mcp.Errorf("Error: provide at least one entry in 'outlines', 'slices', or 'lineRanges'.")
+	if len(args.Outlines) == 0 && len(parsedSlices) == 0 && len(parsedSymbols) == 0 {
+		return mcp.Errorf("Error: provide at least one entry in 'outlines', 'slices', 'lineRanges', or 'symbols'.")
 	}
 	if len(args.Outlines) > maxOutlines || len(parsedSlices) > maxSliceFiles {
 		return mcp.Errorf("Error: limits exceeded (max %d outlines and %d slice files per call).", maxOutlines, maxSliceFiles)
@@ -270,6 +292,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			encoding  string
 			lineCount int
 			symbols   []outline.Symbol
+			data      []byte
 			preview   string
 		}
 		results := make([]outlineRes, len(args.Outlines))
@@ -279,13 +302,14 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			wg.Add(1)
 			go func(idx int, p string) {
 				defer wg.Done()
-				res := outlineOneFile(d, root, ws, p, denySensitive, useOutlineDB)
+				res := outlineOneFile(d, root, ws, p, denySensitive, useOutlineDB, outlineMode)
 				results[idx] = outlineRes{
 					ok:        res.ok,
 					relPath:   res.relPath,
 					encoding:  res.encoding,
 					lineCount: res.lineCount,
 					symbols:   res.symbols,
+					data:      res.data,
 					preview:   res.preview,
 				}
 				if res.ok {
@@ -298,7 +322,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		wg.Wait()
 
 		poolBudget := maxChars - max(0, len(args.Outlines)-1)*2
-		if len(parsedSlices) > 0 {
+		if len(parsedSlices) > 0 || len(parsedSymbols) > 0 {
 			poolBudget = max(600, maxChars*55/100)
 		} else if poolBudget < 600 {
 			poolBudget = 600
@@ -317,7 +341,11 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			if b < 160 {
 				b = 160
 			}
-			sections = append(sections, outline.RenderWithEncoding(r.relPath, r.encoding, r.lineCount, r.symbols, utf8cap.Budget(b)))
+			if outlineMode == "skeleton" {
+				sections = append(sections, outline.RenderSkeletonWithEncoding(r.relPath, r.encoding, r.data, r.symbols, utf8cap.Budget(b)))
+			} else {
+				sections = append(sections, outline.RenderWithEncoding(r.relPath, r.encoding, r.lineCount, r.symbols, utf8cap.Budget(b)))
+			}
 		}
 	}
 
@@ -346,15 +374,46 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 	}
 
+	if len(parsedSymbols) > 0 {
+		symBlocks := make([][]string, len(parsedSymbols))
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		for i, spec := range parsedSymbols {
+			wg.Add(1)
+			go func(idx int, s symbolSpec) {
+				defer wg.Done()
+				blocks, ck, sz, rel := readOneSymbolSpec(d, root, ws, s, denySensitive, useOutlineDB)
+				symBlocks[idx] = blocks
+				if sz > 0 {
+					mu.Lock()
+					recordMeasured(ck, sz, rel)
+					mu.Unlock()
+				}
+			}(i, spec)
+		}
+		wg.Wait()
+		for _, blocks := range symBlocks {
+			sections = append(sections, blocks...)
+		}
+	}
+
 	var totalRawBytes int64
 	for _, sz := range measured {
 		totalRawBytes += sz
 	}
-	modeKey := "slice"
-	if len(args.Outlines) > 0 && len(parsedSlices) > 0 {
-		modeKey = "outline+slice"
-	} else if len(args.Outlines) > 0 {
-		modeKey = "outline"
+	var modeParts []string
+	if len(args.Outlines) > 0 {
+		modeParts = append(modeParts, outlineMode)
+	}
+	if len(parsedSlices) > 0 {
+		modeParts = append(modeParts, "slice")
+	}
+	if len(parsedSymbols) > 0 {
+		modeParts = append(modeParts, "symbol")
+	}
+	modeKey := strings.Join(modeParts, "+")
+	if modeKey == "" {
+		modeKey = "slice"
 	}
 
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
@@ -377,15 +436,47 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 type singleOutlineResult struct {
 	ok        bool
 	relPath   string
+	safePath  pathutil.SafePath
 	encoding  string
 	cacheKey  string
 	fileSize  int64
 	lineCount int
 	symbols   []outline.Symbol
+	data      []byte
 	preview   string
 }
 
-func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, rawPath string, denySensitive, useOutlineDB bool) singleOutlineResult {
+func loadOutlineSourceText(ws *index.Workspace, sp pathutil.SafePath, rel string) ([]byte, string, error) {
+	if ws != nil {
+		if fid, ok := ws.LookupByRel(rel); ok {
+			if rec, fresh, freshOk := ws.ReadFreshContent(fid); freshOk {
+				enc := "utf-8"
+				if rec.Encoding != "" {
+					enc = rec.Encoding
+				}
+				return fresh, enc, nil
+			}
+		}
+	}
+	b, rErr := os.ReadFile(string(sp.Real()))
+	if rErr != nil {
+		return nil, "", rErr
+	}
+	dec, decErr := utf8cap.DecodeText(b)
+	if decErr != nil {
+		return nil, "", decErr
+	}
+	return dec.Data, dec.Encoding, nil
+}
+
+func renderOutlinePreview(rel, encoding string, lineCount int, syms []outline.Symbol, data []byte, mode string) string {
+	if mode == "skeleton" {
+		return outline.RenderSkeletonWithEncoding(rel, encoding, data, syms, utf8cap.Budget(defaultInlineCap))
+	}
+	return outline.RenderWithEncoding(rel, encoding, lineCount, syms, utf8cap.Budget(defaultInlineCap))
+}
+
+func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, rawPath string, denySensitive, useOutlineDB bool, mode string) singleOutlineResult {
 	sp, err := root.ResolveSafe(rawPath)
 	if err != nil {
 		rel := filepath.ToSlash(rawPath)
@@ -393,17 +484,17 @@ func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, ra
 	}
 	rel := sp.Rel()
 	if denySensitive && (security.IsSensitivePath(rel) || security.IsSensitivePath(string(sp.Real()))) {
-		return singleOutlineResult{relPath: rel, preview: fmt.Sprintf("## Outline: %s\nERROR: blocked sensitive file because sensitiveFileGuard is set to 'deny'", rel)}
+		return singleOutlineResult{relPath: rel, safePath: sp, preview: fmt.Sprintf("## Outline: %s\nERROR: blocked sensitive file because sensitiveFileGuard is set to 'deny'", rel)}
 	}
 	st, sErr := os.Stat(string(sp.Real()))
 	if sErr != nil {
-		return singleOutlineResult{relPath: rel, preview: fmt.Sprintf("## Outline: %s\nERROR: %v", rel, sErr)}
+		return singleOutlineResult{relPath: rel, safePath: sp, preview: fmt.Sprintf("## Outline: %s\nERROR: %v", rel, sErr)}
 	}
 	if !st.Mode().IsRegular() {
-		return singleOutlineResult{relPath: rel, preview: fmt.Sprintf("## Outline: %s\nERROR: not a regular file", rel)}
+		return singleOutlineResult{relPath: rel, safePath: sp, preview: fmt.Sprintf("## Outline: %s\nERROR: not a regular file", rel)}
 	}
 	if st.Size() > maxOutlineReadBytes {
-		return singleOutlineResult{relPath: rel, preview: fmt.Sprintf("## Outline: %s\nERROR: file exceeds 10 MiB outline limit", rel)}
+		return singleOutlineResult{relPath: rel, safePath: sp, preview: fmt.Sprintf("## Outline: %s\nERROR: file exceeds 10 MiB outline limit", rel)}
 	}
 
 	ck := normalizeCacheKey(string(sp.Real()))
@@ -412,15 +503,25 @@ func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, ra
 	fSize := st.Size()
 
 	if lc, enc, syms, ok := getOutlineL1(ck, mtimeNs, fSize); ok {
+		var data []byte
+		if mode == "skeleton" {
+			var lErr error
+			data, _, lErr = loadOutlineSourceText(ws, sp, rel)
+			if lErr != nil {
+				return singleOutlineResult{relPath: rel, safePath: sp, preview: fmt.Sprintf("## Skeleton: %s\nERROR: %v", rel, lErr)}
+			}
+		}
 		return singleOutlineResult{
 			ok:        true,
 			relPath:   rel,
+			safePath:  sp,
 			encoding:  enc,
 			cacheKey:  ck,
 			fileSize:  fSize,
 			lineCount: lc,
 			symbols:   syms,
-			preview:   outline.RenderWithEncoding(rel, enc, lc, syms, utf8cap.Budget(defaultInlineCap)),
+			data:      data,
+			preview:   renderOutlinePreview(rel, enc, lc, syms, data, mode),
 		}
 	}
 
@@ -432,15 +533,25 @@ func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, ra
 				var syms []outline.Symbol
 				if json.Unmarshal(rawJSON, &syms) == nil {
 					putOutlineL1(ck, mtimeNs, fSize, lc, "utf-8", syms)
+					var data []byte
+					if mode == "skeleton" {
+						var lErr error
+						data, _, lErr = loadOutlineSourceText(ws, sp, rel)
+						if lErr != nil {
+							return singleOutlineResult{relPath: rel, safePath: sp, preview: fmt.Sprintf("## Skeleton: %s\nERROR: %v", rel, lErr)}
+						}
+					}
 					return singleOutlineResult{
 						ok:        true,
 						relPath:   rel,
+						safePath:  sp,
 						encoding:  "utf-8",
 						cacheKey:  ck,
 						fileSize:  fSize,
 						lineCount: lc,
 						symbols:   syms,
-						preview:   outline.RenderWithEncoding(rel, "utf-8", lc, syms, utf8cap.Budget(defaultInlineCap)),
+						data:      data,
+						preview:   renderOutlinePreview(rel, "utf-8", lc, syms, data, mode),
 					}
 				}
 			}
@@ -488,12 +599,14 @@ func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, ra
 	return singleOutlineResult{
 		ok:        true,
 		relPath:   rel,
+		safePath:  sp,
 		encoding:  encoding,
 		cacheKey:  ck,
 		fileSize:  fSize,
 		lineCount: lc,
 		symbols:   syms,
-		preview:   outline.RenderWithEncoding(rel, encoding, lc, syms, utf8cap.Budget(defaultInlineCap)),
+		data:      data,
+		preview:   renderOutlinePreview(rel, encoding, lc, syms, data, mode),
 	}
 }
 

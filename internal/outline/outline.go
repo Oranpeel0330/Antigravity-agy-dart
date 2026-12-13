@@ -14,6 +14,7 @@ type Symbol struct {
 	Name      string
 	Kind      string
 	Signature string
+	Detail    string `json:"Detail,omitempty"`
 	StartLine int
 	EndLine   int
 	Children  []Symbol
@@ -49,7 +50,13 @@ func Symbols(relPath string, src []byte, maxDepth int) []Symbol {
 	if len(lines) == 0 {
 		return nil
 	}
-	ext := strings.ToLower(path.Ext(relPath))
+	slashPath := strings.ReplaceAll(relPath, "\\", "/")
+	base := strings.ToLower(path.Base(slashPath))
+	ext := strings.ToLower(path.Ext(slashPath))
+	if base == "dockerfile" || base == "containerfile" ||
+		strings.HasPrefix(base, "dockerfile.") || strings.HasPrefix(base, "containerfile.") {
+		ext = ".dockerfile"
+	}
 	var syms []Symbol
 	switch ext {
 	case ".go":
@@ -72,6 +79,30 @@ func Symbols(relPath string, src []byte, maxDepth int) []Symbol {
 		syms = extractJSON(lines)
 	case ".yaml", ".yml":
 		syms = extractYAML(lines)
+	case ".sql":
+		syms = extractSQL(lines)
+	case ".proto":
+		syms = extractProto(lines)
+	case ".graphql", ".gql", ".graphqls":
+		syms = extractGraphQL(lines)
+	case ".tf", ".tfvars", ".hcl":
+		syms = extractTerraform(lines)
+	case ".dockerfile", ".containerfile":
+		syms = extractDockerfile(lines)
+	case ".sh", ".bash", ".zsh":
+		syms = extractShell(lines)
+	case ".css", ".scss", ".less", ".pcss":
+		syms = extractCSS(lines, false)
+	case ".html", ".htm":
+		syms = extractHTML(lines)
+	case ".vue":
+		syms = extractSFC(lines, "vue")
+	case ".svelte":
+		syms = extractSFC(lines, "svelte")
+	case ".astro":
+		syms = extractAstro(lines)
+	case ".swift":
+		syms = extractSwift(lines)
 	case ".patch", ".diff":
 		syms = extractDiff(lines)
 	default:
@@ -146,6 +177,9 @@ func RenderWithEncoding(relPath, encoding string, lineCount int, syms []Symbol, 
 			line = fmt.Sprintf("\n%sL%d-%d %s %s", indent, s.StartLine, s.EndLine, s.Kind, label)
 		} else {
 			line = fmt.Sprintf("\n%sL%d %s %s", indent, s.StartLine, s.Kind, label)
+		}
+		if s.Detail != "" {
+			line += " " + s.Detail
 		}
 		cost := utf8cap.EscapedLen(line)
 		if used+cost > limit {
@@ -356,10 +390,33 @@ func collapseSpaces(s string) string {
 }
 
 var (
-	goFuncRE   = regexp.MustCompile(`^func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(`)
+	goFuncRE   = regexp.MustCompile(`^func\s+(?:\(([^)]+)\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(`)
 	goTypeRE   = regexp.MustCompile(`^type\s+([A-Za-z_]\w*)\s+(struct|interface)\b`)
 	goTypeAlRE = regexp.MustCompile(`^type\s+([A-Za-z_]\w*)\b`)
+	goIdentRE  = regexp.MustCompile(`^[A-Za-z_]\w*$`)
 )
+
+func extractGoReceiverType(recv string) string {
+	s := strings.TrimSpace(recv)
+	if s == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(s, '['); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	fields := strings.Fields(s)
+	if len(fields) == 0 {
+		return ""
+	}
+	last := strings.TrimLeft(fields[len(fields)-1], "*")
+	if dot := strings.LastIndexByte(last, '.'); dot >= 0 {
+		last = last[dot+1:]
+	}
+	if goIdentRE.MatchString(last) {
+		return last
+	}
+	return ""
+}
 
 func extractGo(lines []string) []Symbol {
 	var syms []Symbol
@@ -371,13 +428,19 @@ func extractGo(lines []string) []Symbol {
 		if m := goFuncRE.FindStringSubmatch(lines[i]); m != nil {
 			end := findBraceEnd(lines, i)
 			kind := "function"
-			if strings.HasPrefix(lines[i], "func (") {
+			symName := m[2]
+			sig := compactSig(m[2], lines, i+1, end)
+			if recvType := extractGoReceiverType(m[1]); recvType != "" {
 				kind = "method"
+				symName = recvType + "." + m[2]
+				if sig != "" {
+					sig = recvType + "." + sig
+				}
 			}
 			syms = append(syms, Symbol{
-				Name:      m[1],
+				Name:      symName,
 				Kind:      kind,
-				Signature: compactSig(m[1], lines, i+1, end),
+				Signature: sig,
 				StartLine: i + 1,
 				EndLine:   end,
 			})
@@ -531,31 +594,138 @@ func findIndentEnd(lines []string, startIdx, baseIndent int) int {
 	return end
 }
 
+func leadingIndentCols(line string) int {
+	for i := 0; i < len(line); i++ {
+		if line[i] != ' ' && line[i] != '\t' {
+			return indentWidth(line[:i])
+		}
+	}
+	return indentWidth(line)
+}
+
+func consumePyDecoratorExpr(lines []string, startIdx int) int {
+	depth := 0
+	var quote byte
+	triple := false
+	for idx := startIdx; idx < len(lines) && idx < startIdx+30; idx++ {
+		line := lines[idx]
+		for j := 0; j < len(line); j++ {
+			ch := line[j]
+			if quote != 0 {
+				if triple {
+					if ch == '\\' {
+						j++
+						continue
+					}
+					if j+2 < len(line) && line[j] == quote && line[j+1] == quote && line[j+2] == quote {
+						quote = 0
+						triple = false
+						j += 2
+					}
+					continue
+				}
+				if ch == '\\' {
+					j++
+					continue
+				}
+				if ch == quote {
+					quote = 0
+				}
+				continue
+			}
+			if ch == '#' {
+				break
+			}
+			if ch == '\'' || ch == '"' {
+				if j+2 < len(line) && line[j+1] == ch && line[j+2] == ch {
+					quote = ch
+					triple = true
+					j += 2
+				} else {
+					quote = ch
+				}
+				continue
+			}
+			switch ch {
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				if depth > 0 {
+					depth--
+				}
+			}
+		}
+		if quote == 0 && depth == 0 {
+			return idx
+		}
+	}
+	return startIdx
+}
+
 func extractPython(lines []string) []Symbol {
 	var syms []Symbol
+	decStart := -1
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		if m := pyClassRE.FindStringSubmatch(line); m != nil {
+			symStart := i + 1
+			detail := ""
+			if decStart >= 0 {
+				symStart = decStart + 1
+				detail = extractPythonDecoratorDetail(lines, decStart, i)
+			}
+			decStart = -1
 			ind := indentWidth(m[1])
 			end := findIndentEnd(lines, i, ind)
 			var children []Symbol
+			methDecStart := -1
+			methDecInd := -1
 			for j := i + 1; j < end; j++ {
-				if dm := pyDefRE.FindStringSubmatch(lines[j]); dm != nil && indentWidth(dm[1]) > ind {
+				mLine := lines[j]
+				if dm := pyDefRE.FindStringSubmatch(mLine); dm != nil && indentWidth(dm[1]) > ind {
+					mSymStart := j + 1
+					mDetail := ""
+					if methDecStart >= 0 && methDecInd == indentWidth(dm[1]) {
+						mSymStart = methDecStart + 1
+						mDetail = extractPythonDecoratorDetail(lines, methDecStart, j)
+					}
+					methDecStart = -1
+					methDecInd = -1
 					dEnd := findIndentEnd(lines, j, indentWidth(dm[1]))
 					children = append(children, Symbol{
 						Name:      dm[2],
 						Kind:      "method",
 						Signature: compactSig(dm[2], lines, j+1, dEnd),
-						StartLine: j + 1,
+						Detail:    mDetail,
+						StartLine: mSymStart,
 						EndLine:   dEnd,
 					})
 					j = dEnd - 1
+					continue
 				}
+				mTrim := strings.TrimSpace(mLine)
+				if mTrim == "" || strings.HasPrefix(mTrim, "#") {
+					continue
+				}
+				if strings.HasPrefix(mTrim, "@") {
+					mInd := leadingIndentCols(mLine)
+					if mInd > ind {
+						if methDecStart < 0 || methDecInd != mInd {
+							methDecStart = j
+							methDecInd = mInd
+						}
+						j = min(end-1, consumePyDecoratorExpr(lines, j))
+						continue
+					}
+				}
+				methDecStart = -1
+				methDecInd = -1
 			}
 			syms = append(syms, Symbol{
 				Name:      m[2],
 				Kind:      "class",
-				StartLine: i + 1,
+				Detail:    detail,
+				StartLine: symStart,
 				EndLine:   end,
 				Children:  children,
 			})
@@ -563,28 +733,203 @@ func extractPython(lines []string) []Symbol {
 			continue
 		}
 		if m := pyDefRE.FindStringSubmatch(line); m != nil && indentWidth(m[1]) == 0 {
+			symStart := i + 1
+			detail := ""
+			if decStart >= 0 {
+				symStart = decStart + 1
+				detail = extractPythonDecoratorDetail(lines, decStart, i)
+			}
+			decStart = -1
 			end := findIndentEnd(lines, i, 0)
 			syms = append(syms, Symbol{
 				Name:      m[2],
 				Kind:      "function",
 				Signature: compactSig(m[2], lines, i+1, end),
-				StartLine: i + 1,
+				Detail:    detail,
+				StartLine: symStart,
 				EndLine:   end,
 			})
 			i = end - 1
+			continue
 		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "@") && leadingIndentCols(line) == 0 {
+			if decStart < 0 {
+				decStart = i
+			}
+			i = consumePyDecoratorExpr(lines, i)
+			continue
+		}
+		decStart = -1
 	}
 	return syms
 }
 
 var (
-	rsStructRE = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)`)
-	rsEnumRE   = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_]\w*)`)
-	rsTraitRE  = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_]\w*)`)
-	rsImplRE   = regexp.MustCompile(`^(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(?:[A-Za-z_]\w*(?:::\w+)*(?:<[^>]*>)?\s+for\s+)?([A-Za-z_]\w*)`)
-	rsFnRE     = regexp.MustCompile(`^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\(`)
-	rsModRE    = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{`)
+	rsStructRE    = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Za-z_]\w*)`)
+	rsEnumRE      = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?enum\s+([A-Za-z_]\w*)`)
+	rsTraitRE     = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_]\w*)`)
+	rsImplStartRE = regexp.MustCompile(`^(?:unsafe\s+)?impl(?:\s|<|$)`)
+	rsFnRE        = regexp.MustCompile(`^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:extern(?:\s+"[^"]*")?\s+)?fn\s+([A-Za-z_]\w*)\s*(?:<|\()`)
+	rsModRE       = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*\{`)
 )
+
+func rustHasBodyBrace(lines []string, startIdx int) (bool, int) {
+	inBlockCmt := false
+	maxScan := min(len(lines), startIdx+15)
+	for i := startIdx; i < maxScan; i++ {
+		line := lines[i]
+		var q byte
+		for j := 0; j < len(line); j++ {
+			ch := line[j]
+			var nxt byte
+			if j+1 < len(line) {
+				nxt = line[j+1]
+			}
+			if inBlockCmt {
+				if ch == '*' && nxt == '/' {
+					inBlockCmt = false
+					j++
+				}
+				continue
+			}
+			if q != 0 {
+				if ch == '\\' {
+					j++
+					continue
+				}
+				if ch == q {
+					q = 0
+				}
+				continue
+			}
+			if ch == '/' && nxt == '/' {
+				break
+			}
+			if ch == '/' && nxt == '*' {
+				inBlockCmt = true
+				j++
+				continue
+			}
+			if ch == '"' {
+				q = ch
+				continue
+			}
+			if ch == '{' {
+				return true, 0
+			}
+			if ch == ';' {
+				return false, i + 1
+			}
+		}
+	}
+	return false, startIdx + 1
+}
+
+func skipBalancedAngles(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "<") {
+		return s
+	}
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<':
+			depth++
+		case '>':
+			depth--
+			if depth == 0 {
+				return strings.TrimSpace(s[i+1:])
+			}
+		}
+	}
+	return s
+}
+
+func findTopLevelKeyword(s, kw string) int {
+	angles, parens, brackets := 0, 0, 0
+	for i := 0; i <= len(s)-len(kw); i++ {
+		switch s[i] {
+		case '<':
+			angles++
+		case '>':
+			if angles > 0 {
+				angles--
+			}
+		case '(':
+			parens++
+		case ')':
+			if parens > 0 {
+				parens--
+			}
+		case '[':
+			brackets++
+		case ']':
+			if brackets > 0 {
+				brackets--
+			}
+		}
+		if angles == 0 && parens == 0 && brackets == 0 && strings.HasPrefix(s[i:], kw) {
+			return i
+		}
+	}
+	return -1
+}
+
+func parseRustImplTarget(lines []string, startIdx int) (string, bool) {
+	if startIdx < 0 || startIdx >= len(lines) || !rsImplStartRE.MatchString(lines[startIdx]) {
+		return "", false
+	}
+	var hdr strings.Builder
+	maxScan := min(len(lines), startIdx+10)
+	for i := startIdx; i < maxScan; i++ {
+		if i > startIdx {
+			hdr.WriteByte(' ')
+		}
+		line := lines[i]
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = line[:idx]
+		}
+		if bIdx := strings.IndexByte(line, '{'); bIdx >= 0 {
+			hdr.WriteString(strings.TrimSpace(line[:bIdx]))
+			break
+		}
+		hdr.WriteString(strings.TrimSpace(line))
+	}
+	s := strings.TrimSpace(hdr.String())
+	if strings.HasPrefix(s, "unsafe") {
+		s = strings.TrimSpace(strings.TrimPrefix(s, "unsafe"))
+	}
+	if !strings.HasPrefix(s, "impl") {
+		return "", false
+	}
+	s = strings.TrimSpace(strings.TrimPrefix(s, "impl"))
+	s = skipBalancedAngles(s)
+	if wIdx := findTopLevelKeyword(s, " where "); wIdx >= 0 {
+		s = strings.TrimSpace(s[:wIdx])
+	}
+	if fIdx := findTopLevelKeyword(s, " for "); fIdx >= 0 {
+		s = strings.TrimSpace(s[fIdx+len(" for "):])
+	}
+	if aIdx := strings.IndexByte(s, '<'); aIdx >= 0 {
+		s = strings.TrimSpace(s[:aIdx])
+	}
+	s = strings.TrimLeft(s, "&* \t")
+	if strings.HasPrefix(s, "mut ") {
+		s = strings.TrimSpace(strings.TrimPrefix(s, "mut "))
+	}
+	if col := strings.LastIndex(s, "::"); col >= 0 {
+		s = s[col+2:]
+	}
+	s = strings.TrimSpace(s)
+	if !goIdentRE.MatchString(s) {
+		return "", false
+	}
+	return s, true
+}
 
 func extractRust(lines []string) []Symbol {
 	var syms []Symbol
@@ -600,18 +945,22 @@ func extractRust(lines []string) []Symbol {
 			{rsModRE, "module"},
 		} {
 			if m := spec.re.FindStringSubmatch(line); m != nil {
-				end := findBraceEnd(lines, i)
+				hasBrace, stmtEnd := rustHasBodyBrace(lines, i)
+				end := stmtEnd
+				if hasBrace {
+					end = findBraceEnd(lines, i)
+				}
 				syms = append(syms, Symbol{Name: m[1], Kind: spec.kind, StartLine: i + 1, EndLine: end})
 				i = end - 1
 				goto nextLine
 			}
 		}
-		if m := rsImplRE.FindStringSubmatch(line); m != nil {
+		if implTarget, ok := parseRustImplTarget(lines, i); ok {
 			end := findBraceEnd(lines, i)
 			var children []Symbol
-			for j := i + 1; j < end-1; j++ {
+			for j := i + 1; j < end; j++ {
 				if fm := rsFnRE.FindStringSubmatch(lines[j]); fm != nil {
-					fEnd := findBraceEnd(lines, j)
+					fEnd := min(findBraceEnd(lines, j), end)
 					children = append(children, Symbol{
 						Name:      fm[1],
 						Kind:      "method",
@@ -622,7 +971,7 @@ func extractRust(lines []string) []Symbol {
 					j = fEnd - 1
 				}
 			}
-			syms = append(syms, Symbol{Name: m[1], Kind: "impl", StartLine: i + 1, EndLine: end, Children: children})
+			syms = append(syms, Symbol{Name: implTarget, Kind: "impl", StartLine: i + 1, EndLine: end, Children: children})
 			i = end - 1
 			continue
 		}
