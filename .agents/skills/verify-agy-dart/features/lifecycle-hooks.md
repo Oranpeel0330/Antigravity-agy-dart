@@ -7,7 +7,7 @@
 - `hook-pre-tool-use-dump-deny`: Denies compound/nested shell dump commands (`echo hi && cat big.log`, `bash -c "cat big.log"`), braced blocks (`{ cat big.log; }`), tilde/env/var targets (`cat ~/big.log`, `cat $HOME/big.log`, `cat $f`), comma-separated lists (`Get-Content med.txt,med2.txt`), and unescaped backtick target names over `run_command`.
 - `hook-pre-tool-use-paged-allow`: Allows bounded/paged commands (`echo hi && cat big.log | head -n 50`).
 - `hook-agents-md-zero-sqlite`: Allows `read_file` on `AGENTS.md` without creating a SQLite DB (`0-SQLite` fast path) when `SensitiveFileGuard` is empty/off.
-- `hook-session-start-post-preinv`: Exercises `session-start` (`injectSteps`), `post-tool-use` (`{}`), and `pre-invocation` (`{}` or compaction anchor; also clears stale `IdleWakeupGuard` `blocked_turn` state on new non-blocked turns).
+- `hook-session-start-post-preinv`: Exercises `session-start` (`injectSteps`), `post-tool-use` (`{}`), and `pre-invocation` (`{}` or cold-boundary `[agy-dart post-compact anchor]` with 0 `metadata`, provenance/guidance notice, active skills, disk-verified hot files with deleted worktree paths pruned, failing checks, open tasks, and exact `sessionId` footer; also clears stale `IdleWakeupGuard` `blocked_turn` state on new non-blocked turns).
 - `hook-stop-zero-sqlite`: Evaluates `stop` payloads with no existing DB and emits exact `{"decision":"allow"}` with no `reason` field, no DB created, and 0-byte `stderr`.
 - `hook-fail-open`: Malformed stdin JSON to `pre-tool-use` exits `0` with `{}` and `0`-byte `stderr`.
 - `cli-filter-generic`: Runs `agy-dart cli-filter --rule generic --b64 <base64url>` and returns bounded child output (`<= 8800` B) with child exit code preserved.
