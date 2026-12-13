@@ -194,6 +194,8 @@ func buildPwshWorkerBootstrap(port int, token string) string {
 	return fmt.Sprintf(`%s
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
+$__agyOrigOut = [Console]::Out
+$__agyOrigErr = [Console]::Error
 $__agyInitDir = [System.Environment]::CurrentDirectory
 $__agyEnvCmp = if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) { [System.StringComparer]::OrdinalIgnoreCase } else { [System.StringComparer]::Ordinal }
 $__agyBaseEnv = New-Object 'System.Collections.Generic.Dictionary[string,string]' ($__agyEnvCmp)
@@ -210,24 +212,8 @@ if ($__d.Length -gt 0) { Set-Location -LiteralPath $__d }
 $global:LASTEXITCODE = $null
 $__rc = 0
 try {
-	& $__p *>&1 | ForEach-Object {
-		if ($_ -is [System.Management.Automation.ErrorRecord]) {
-			if ($_.FullyQualifiedErrorId -eq 'NativeCommandError' -or $_.FullyQualifiedErrorId -eq 'NativeCommandErrorMessage') {
-				[Console]::Error.WriteLine($_.Exception.Message)
-			} else {
-				[Console]::Error.WriteLine(($_ | Out-String -Width 4096).TrimEnd())
-			}
-		} elseif ($_ -is [System.Management.Automation.WarningRecord]) {
-			[Console]::Error.WriteLine('WARNING: ' + $_.Message)
-		} elseif ($_ -is [System.Management.Automation.VerboseRecord]) {
-			[Console]::Out.WriteLine('VERBOSE: ' + $_.Message)
-		} elseif ($_ -is [System.Management.Automation.InformationRecord]) {
-			[Console]::Out.WriteLine($_.ToString())
-		} elseif ($_ -is [string]) {
-			[Console]::Out.WriteLine($_)
-		} elseif ($null -ne $_) {
-			[Console]::Out.WriteLine(($_ | Out-String -Width 4096).TrimEnd())
-		}
+	& $__p | Out-String -Stream -Width 512 | ForEach-Object {
+		if ($null -ne $_) { [Console]::Out.WriteLine($_.TrimEnd()) }
 	}
 	$__ok = $?
 	if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
@@ -236,10 +222,8 @@ try {
 		$__rc = 1
 	}
 } catch {
-	[Console]::Error.WriteLine(($_ | Out-String -Width 4096).TrimEnd())
+	[Console]::Error.WriteLine(($_ | Out-String -Width 512).TrimEnd())
 	$__rc = 1
-} finally {
-	try { Get-Job -ErrorAction SilentlyContinue | Remove-Job -Force -ErrorAction SilentlyContinue } catch {}
 }
 $__rc
 '@
@@ -269,17 +253,31 @@ while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 		$__agyPS.Runspace = $__agyRS
 		[void]$__agyPS.AddScript($__agyWrapper).AddArgument($__agyScript).AddArgument($__agyDir)
 		$__agyRes = $__agyPS.Invoke()
+		foreach ($__agyInfo in $__agyPS.Streams.Information) {
+			$__agyMD = $__agyInfo.MessageData
+			if ($__agyMD -is [System.Management.Automation.HostInformationMessage]) {
+				if ($__agyMD.NoNewline) { $__agyOrigOut.Write($__agyMD.Message) } else { $__agyOrigOut.WriteLine($__agyMD.Message) }
+			} else {
+				$__agyOrigOut.WriteLine($__agyInfo.ToString())
+			}
+		}
+		foreach ($__agyVb in $__agyPS.Streams.Verbose) { $__agyOrigOut.WriteLine('VERBOSE: ' + $__agyVb.Message) }
+		foreach ($__agyWn in $__agyPS.Streams.Warning) { $__agyOrigErr.WriteLine('WARNING: ' + $__agyWn.Message) }
+		foreach ($__agyEr in $__agyPS.Streams.Error) {
+			if ($__agyEr.FullyQualifiedErrorId -eq 'NativeCommandError' -or $__agyEr.FullyQualifiedErrorId -eq 'NativeCommandErrorMessage') {
+				$__agyOrigErr.WriteLine($__agyEr.Exception.Message)
+			} else {
+				$__agyOrigErr.WriteLine(($__agyEr | Out-String -Width 512).TrimEnd())
+			}
+		}
 		if ($__agyRes.Count -gt 0) {
 			$__agyCode = [int]$__agyRes[$__agyRes.Count - 1]
 		}
-		if ($__agyPS.HadErrors) {
-			foreach ($__agyEr in $__agyPS.Streams.Error) {
-				[Console]::Error.WriteLine(($__agyEr | Out-String -Width 4096).TrimEnd())
-			}
-			if ($__agyCode -eq 0) { $__agyCode = 1 }
+		if ($__agyPS.InvocationStateInfo.State -eq 'Failed' -and $__agyCode -eq 0) {
+			$__agyCode = 1
 		}
 	} catch {
-		[Console]::Error.WriteLine($_.ToString())
+		$__agyOrigErr.WriteLine($_.ToString())
 		$__agyCode = 1
 	} finally {
 		if ($null -ne $__agyPS) { try { $__agyPS.Dispose() } catch {} }
@@ -299,11 +297,12 @@ while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 			}
 		}
 		try { [System.Environment]::CurrentDirectory = $__agyInitDir } catch {}
-		[Console]::Out.Flush()
-		[Console]::Error.WriteLine($__agyErrS)
-		[Console]::Error.Flush()
-		[Console]::WriteLine($__agyOutS + ':' + $__agyCode)
-		[Console]::Out.Flush()
+		try { [Console]::SetOut($__agyOrigOut); [Console]::SetError($__agyOrigErr) } catch {}
+		$__agyOrigOut.Flush()
+		$__agyOrigErr.WriteLine($__agyErrS)
+		$__agyOrigErr.Flush()
+		$__agyOrigOut.WriteLine($__agyOutS + ':' + $__agyCode)
+		$__agyOrigOut.Flush()
 	}
 }
 $__agyClient.Close()
@@ -407,8 +406,12 @@ func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshW
 	// concurrently with a short deadline so an unrelated local connection cannot stall startup.
 	ctrlCh := make(chan net.Conn, 1)
 	handshakeDone := make(chan struct{})
+	var verifyWG sync.WaitGroup
 	go func() {
-		defer close(handshakeDone)
+		defer func() {
+			verifyWG.Wait()
+			close(handshakeDone)
+		}()
 		if tcpLn, ok := ln.(*net.TCPListener); ok {
 			_ = tcpLn.SetDeadline(time.Now().Add(15 * time.Second))
 		}
@@ -417,7 +420,9 @@ func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshW
 			if aErr != nil {
 				return
 			}
+			verifyWG.Add(1)
 			go func(conn net.Conn) {
+				defer verifyWG.Done()
 				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 				line, rErr := bufio.NewReader(conn).ReadString('\n')
 				_ = conn.SetReadDeadline(time.Time{})

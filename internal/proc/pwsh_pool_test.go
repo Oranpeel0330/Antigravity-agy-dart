@@ -310,6 +310,74 @@ func TestPowerShellPoolRunspaceIsolationErrorsWarningsAndBreak(t *testing.T) {
 			if err != nil || strings.TrimSpace(resLong.Stdout.String()) != longStr {
 				t.Fatalf("long line wrapped or truncated: got %q (len=%d)", strings.TrimSpace(resLong.Stdout.String()), len(strings.TrimSpace(resLong.Stdout.String())))
 			}
+
+			// N1: Multi-object output must format as ONE single table without repeated headers or 4096-col padding.
+			resTable, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `1..3 | ForEach-Object { [pscustomobject]@{Id=$_; Name="n$_"} }`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			if err != nil || resTable.ExitCode != 0 {
+				t.Fatalf("table call failed: exit=%d err=%v stderr=%q", resTable.ExitCode, err, resTable.Stderr.String())
+			}
+			tblOut := resTable.Stdout.String()
+			if strings.Count(tblOut, "Id Name") != 1 || !strings.Contains(tblOut, "n1") || !strings.Contains(tblOut, "n3") || len(tblOut) > 200 {
+				t.Fatalf("expected single compact table (header once, <=200B), got len=%d:\n%q", len(tblOut), tblOut)
+			}
+
+			// Watch List #3: Write-Host -NoNewline must preserve no-newline semantics.
+			resHost, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `Write-Host -NoNewline 'a'; Write-Host 'b'`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			if err != nil || strings.TrimSpace(resHost.Stdout.String()) != "ab" {
+				t.Fatalf("Write-Host -NoNewline broken: exit=%d err=%v out=%q", resHost.ExitCode, err, resHost.Stdout.String())
+			}
+
+			// Watch List #2: [Console]::SetOut([IO.TextWriter]::Null) must not hang sentinel framing or break next call.
+			resSetOut, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `[Console]::SetOut([System.IO.TextWriter]::Null); Write-Output 'silenced'`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    5 * time.Second,
+			})
+			if err != nil || resSetOut.TimedOut {
+				t.Fatalf("Console.SetOut broke framing: exit=%d timedOut=%v err=%v", resSetOut.ExitCode, resSetOut.TimedOut, err)
+			}
+			resAfterSetOut, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `Write-Output 'restored-stdout'`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    5 * time.Second,
+			})
+			if err != nil || strings.TrimSpace(resAfterSetOut.Stdout.String()) != "restored-stdout" {
+				t.Fatalf("stdout not restored after Console.SetOut: exit=%d err=%v out=%q", resAfterSetOut.ExitCode, err, resAfterSetOut.Stdout.String())
+			}
+
+			// N2: Cold worker with redirected empty USERPROFILE must return exit 0 on first call.
+			ClosePowerShellPool()
+			fakeHome := t.TempDir()
+			isoEnv := make([]string, 0, len(os.Environ())+2)
+			for _, kv := range os.Environ() {
+				if strings.HasPrefix(strings.ToUpper(kv), "USERPROFILE=") || strings.HasPrefix(strings.ToUpper(kv), "HOME=") {
+					continue
+				}
+				isoEnv = append(isoEnv, kv)
+			}
+			isoEnv = append(isoEnv, "USERPROFILE="+fakeHome, "HOME="+fakeHome)
+			resColdIso, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `'x'`,
+				Dir:        dir,
+				Env:        isoEnv,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			if err != nil || resColdIso.ExitCode != 0 || strings.TrimSpace(resColdIso.Stdout.String()) != "x" {
+				t.Fatalf("cold call with redirected USERPROFILE failed: exit=%d err=%v out=%q stderr=%q", resColdIso.ExitCode, err, resColdIso.Stdout.String(), resColdIso.Stderr.String())
+			}
 		})
 	}
 }
