@@ -1489,6 +1489,19 @@ func TestPostCompactAnchorRehydrationAndZeroHotPollution(t *testing.T) {
 		t.Fatalf("keepalive Turn-0 must emit {}, got %v", mKeep)
 	}
 
+	// Pending /compact Turn-0 MUST NOT emit a premature anchor (avoids double-anchor on manual /compact).
+	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "conv-rehyd",
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  0,
+		"lastUserInput":  "/compact",
+	}, env)
+	mSlash := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if len(mSlash) != 0 {
+		t.Fatalf("pending /compact Turn-0 must emit {}, got %v", mSlash)
+	}
+
 	// Real cold Turn-0 emits Anchor with Provenance, Guidance, Redlines, Active skills, Hot files (deleted worktree pruned), Open tasks, exact sessionId, and 0 metadata.
 	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
 		"conversationId": "conv-rehyd",

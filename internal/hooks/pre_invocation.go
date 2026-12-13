@@ -249,7 +249,7 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 			})
 
 			isTurn0 := !c.Turn.HasInvocationNum || c.Turn.InvocationNum == 0
-			if rt.Config.PostCompactAutoInject && isTurn0 && !isKeepaliveTurn {
+			if rt.Config.PostCompactAutoInject && isTurn0 && !isKeepaliveTurn && !isCompactCmd {
 				anchorKey := store.KeyCompactAnchorInjected(convID)
 				alreadyDone := false
 				if rawPrev, hasPrev, err := store.GetMeta(db.Q, anchorKey); err == nil && hasPrev {

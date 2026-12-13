@@ -644,12 +644,19 @@ func ProbeHotFilesOnDisk(files []HotFile, workspaceRoot string, snapshotHashes m
 
 		abs, absErr := pathutil.Resolve("", p)
 		insideWS := true
+		var realPath string
+		if absErr == nil {
+			if rp, rErr := pathutil.Real(abs); rErr == nil {
+				realPath = string(rp)
+				if isSensitiveRehydratePath(realPath) {
+					continue
+				}
+			}
+		}
 		if wsAbs != "" {
 			insideWS = absErr == nil && pathutil.Contains(wsAbs, abs)
-			if insideWS && wsReal != "" {
-				if rp, rErr := pathutil.Real(abs); rErr == nil {
-					insideWS = pathutil.Contains(wsReal, rp)
-				}
+			if insideWS && wsReal != "" && realPath != "" {
+				insideWS = pathutil.Contains(wsReal, pathutil.Abs(realPath))
 			}
 		}
 		if !insideWS {
@@ -674,8 +681,11 @@ func ProbeHotFilesOnDisk(files []HotFile, workspaceRoot string, snapshotHashes m
 			continue
 		}
 
+		// Snapshot hashes are captured only on reads; after the agent edits a file,
+		// comparing against a pre-edit read snapshot would falsely flag its own edit
+		// as MODIFIED_EXTERNALLY. Only compare read-only files (EditCount == 0).
 		baseline, hasBaseline := lookupSnapshotHash(snapshotHashes, p, hf.Path)
-		if hasBaseline && info.Size() <= maxHashProbeBytes {
+		if hf.EditCount == 0 && hasBaseline && info.Size() <= maxHashProbeBytes {
 			h := sha256.New()
 			_, _ = h.Write(head[:n])
 			_, copyErr := io.Copy(h, io.LimitReader(f, maxHashProbeBytes-int64(n)))

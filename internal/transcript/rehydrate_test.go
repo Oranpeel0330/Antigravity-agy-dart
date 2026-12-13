@@ -239,6 +239,7 @@ func TestProbeHotFilesOnDiskStatusesWorktreePruningAndSensitivePrecision(t *test
 
 	unchangedPath := writeFile(filepath.Join(ws, "internal", "unchanged.go"), "package a\nfunc A() {}\n")
 	modifiedPath := writeFile(filepath.Join(ws, "internal", "modified.go"), "package b\nfunc B2() {}\n")
+	agentEditedPath := writeFile(filepath.Join(ws, "internal", "agent_edited.go"), "package c\nfunc C2() {}\n")
 	secretMgrPath := writeFile(filepath.Join(ws, "internal", "secret_manager.go"), "package sec\nfunc Load() {}\n")
 	securityPath := writeFile(filepath.Join(ws, "internal", "security.go"), "package sec\nfunc Check() {}\n")
 	outsidePath := writeFile(filepath.Join(outsideDir, "external.md"), "# external doc\n")
@@ -249,17 +250,20 @@ func TestProbeHotFilesOnDiskStatusesWorktreePruningAndSensitivePrecision(t *test
 
 	sumUnchanged := sha256.Sum256([]byte("package a\nfunc A() {}\n"))
 	sumOldMod := sha256.Sum256([]byte("package b\nfunc B1() {}\n"))
+	sumOldAgentEdit := sha256.Sum256([]byte("package c\nfunc C1() {}\n"))
 	snapHashes := map[string]string{
-		canonicalPathKey(unchangedPath): hex.EncodeToString(sumUnchanged[:]),
-		canonicalPathKey(modifiedPath):  hex.EncodeToString(sumOldMod[:]),
+		canonicalPathKey(unchangedPath):   hex.EncodeToString(sumUnchanged[:]),
+		canonicalPathKey(modifiedPath):    hex.EncodeToString(sumOldMod[:]),
+		canonicalPathKey(agentEditedPath): hex.EncodeToString(sumOldAgentEdit[:]),
 	}
 
 	candidates := []HotFile{
-		{Path: "internal/unchanged.go", AbsPath: unchangedPath, Role: "edited"},
+		{Path: "internal/unchanged.go", AbsPath: unchangedPath, Role: "read"},
 		{Path: "internal/modified.go", AbsPath: modifiedPath, Role: "read"},
+		{Path: "internal/agent_edited.go", AbsPath: agentEditedPath, Role: "edited", EditCount: 1},
 		{Path: "internal/secret_manager.go", AbsPath: secretMgrPath, Role: "read"},
 		{Path: "internal/security.go", AbsPath: securityPath, Role: "read"},
-		{Path: ".agents/worktrees/gone/stale.go", AbsPath: deletedWorktreePath, Role: "edited"},
+		{Path: ".agents/worktrees/gone/stale.go", AbsPath: deletedWorktreePath, Role: "edited", EditCount: 1},
 		{Path: ".env", AbsPath: envPath, Role: "read"},
 		{Path: "auth.json", AbsPath: authJSONPath, Role: "read"},
 		{Path: "prod_secret.json", AbsPath: secretJSONPath, Role: "read"},
@@ -274,6 +278,9 @@ func TestProbeHotFilesOnDiskStatusesWorktreePruningAndSensitivePrecision(t *test
 	}
 	if byPath["internal/modified.go"].DiskStatus != DiskStatusModifiedExternal {
 		t.Fatalf("expected MODIFIED_EXTERNALLY, got %+v", byPath["internal/modified.go"])
+	}
+	if byPath["internal/agent_edited.go"].DiskStatus != DiskStatusOK {
+		t.Fatalf("agent-edited file must be OK (not falsely MODIFIED_EXTERNALLY against pre-edit read hash), got %+v", byPath["internal/agent_edited.go"])
 	}
 	if byPath["internal/secret_manager.go"].DiskStatus != DiskStatusOK || byPath["internal/security.go"].DiskStatus != DiskStatusOK {
 		t.Fatalf("source code files secret_manager.go / security.go must NOT be falsely blocked: %+v", probed)
