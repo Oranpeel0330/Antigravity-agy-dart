@@ -1,9 +1,12 @@
 package hooks
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
@@ -18,6 +21,7 @@ const (
 	defaultContextWarnTokens     = 130000
 	defaultContextCriticalTokens = 160000
 	defaultAnchorMaxBytes        = 1500
+	maxCompactEpisodeHistory     = 64
 )
 
 var errAnchorAlreadyInjected = errors.New("compact anchor already injected for episode")
@@ -36,17 +40,24 @@ func isGuardOnlyConfig(rt *Runtime) bool {
 
 func (preInvocationHandler) Gate(rt *Runtime) Step[PreInvocationVerdict] {
 	if isGuardOnlyConfig(rt) && strings.EqualFold(rt.Config.IdleWakeupGuard, "off") {
-		return Done(NoOp())
+		if !rt.Config.ReadDedup || !rt.DBExists() {
+			return Done(NoOp())
+		}
 	}
 	return Continue[PreInvocationVerdict]()
 }
 
 func (preInvocationHandler) Fast(rt *Runtime, c Call) Step[PreInvocationVerdict] {
 	if isGuardOnlyConfig(rt) {
-		if strings.EqualFold(rt.Config.IdleWakeupGuard, "off") || c.Transcript == "" {
+		idleOff := strings.EqualFold(rt.Config.IdleWakeupGuard, "off")
+		needDedupClear := rt.Config.ReadDedup && rt.DBExists()
+		if idleOff && !needDedupClear {
 			return Done(NoOp())
 		}
 		if !rt.DBExists() {
+			if idleOff || c.Transcript == "" {
+				return Done(NoOp())
+			}
 			tail, err := transcript.ReadTail(c.Transcript, 128<<10)
 			if err != nil {
 				return Done(NoOp())
@@ -63,6 +74,12 @@ func (preInvocationHandler) Fast(rt *Runtime, c Call) Step[PreInvocationVerdict]
 				return Done(Terminate())
 			}
 			return Done(NoOp())
+		}
+		if idleOff && needDedupClear {
+			if c.Transcript == "" && (c.ID.Direct == "" || c.ID.Direct == "default") {
+				return Done(NoOp())
+			}
+			return NeedStore[PreInvocationVerdict](store.MustExist)
 		}
 	}
 	return Continue[PreInvocationVerdict]()
@@ -198,30 +215,54 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 
 	if hasTail {
 		if sig, ok := transcript.ExtractCompactionSignal(tail.Steps); ok {
-			episodeKey := fmt.Sprintf("%s:%d:%s", sig.Kind, sig.StepIndex, sig.Stamp)
-			prevInv, hasPrevInv, _ := store.GetMeta(db.Q, store.KeyCompactInvalidated(convID))
-			if !hasPrevInv || prevInv != episodeKey {
-				_ = db.ClearSessionReads(c.ID.Session)
-				_ = store.SetMeta(db.Q, store.KeyCompactInvalidated(convID), episodeKey)
-			}
+			episodeKey := computeEpisodeKey(sig)
+			invKey := store.KeyCompactInvalidated(convID)
+			_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
+				rawPrev, hasPrev, err := store.GetMeta(tx.Q, invKey)
+				if err != nil {
+					return err
+				}
+				hist := parseCompactEpisodeHistory(rawPrev, hasPrev)
+				if hist.hasSeen(episodeKey) {
+					return nil
+				}
+				if err := tx.ClearSessionReads(c.ID.Session); err != nil {
+					return err
+				}
+				if convID != "default" && identity.SessionID(convID) != c.ID.Session {
+					if err := tx.ClearSessionReads(identity.SessionID(convID)); err != nil {
+						return err
+					}
+				}
+				hist.record(episodeKey, sig)
+				return store.SetMeta(tx.Q, invKey, hist.encode())
+			})
 
 			isTurn0 := !c.Turn.HasInvocationNum || c.Turn.InvocationNum == 0
-			if rt.Config.PostCompactAutoInject && isTurn0 {
-				anchorText := buildAnchorForSession(db, c, txPath, rt.Config.PostCompactAnchorMaxBytes)
-				if anchorText != "" {
-					anchorKey := store.KeyCompactAnchorInjected(convID)
-					return Outcome[PreInvocationVerdict]{
-						Verdict: Anchor(anchorText),
-						Sealed: func(tx *store.Tx) error {
-							prev, ok, err := store.GetMeta(tx.Q, anchorKey)
-							if err != nil {
-								return err
-							}
-							if ok && prev == episodeKey {
-								return errAnchorAlreadyInjected
-							}
-							return store.SetMeta(tx.Q, anchorKey, episodeKey)
-						},
+			if rt.Config.PostCompactAutoInject && isTurn0 && !isKeepaliveTurn {
+				anchorKey := store.KeyCompactAnchorInjected(convID)
+				alreadyDone := false
+				if rawPrev, hasPrev, err := store.GetMeta(db.Q, anchorKey); err == nil && hasPrev {
+					alreadyDone = parseCompactEpisodeHistory(rawPrev, true).isSeenOrStale(episodeKey, sig)
+				}
+				if !alreadyDone {
+					anchorText := buildAnchorForSession(db, c, txPath, rt.Config.PostCompactAnchorMaxBytes)
+					if anchorText != "" {
+						return Outcome[PreInvocationVerdict]{
+							Verdict: Anchor(anchorText),
+							Sealed: func(tx *store.Tx) error {
+								rawPrev, ok, err := store.GetMeta(tx.Q, anchorKey)
+								if err != nil {
+									return err
+								}
+								hist := parseCompactEpisodeHistory(rawPrev, ok)
+								if hist.isSeenOrStale(episodeKey, sig) {
+									return errAnchorAlreadyInjected
+								}
+								hist.record(episodeKey, sig)
+								return store.SetMeta(tx.Q, anchorKey, hist.encode())
+							},
+						}
 					}
 				}
 			}
@@ -311,4 +352,122 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes i
 	}
 	clipped := utf8cap.Truncate(body, bodyBudget)
 	return utf8cap.Truncate(header+"\n"+clipped+"…\n"+footer, maxBytes)
+}
+
+func computeEpisodeKey(sig transcript.CompactionSignal) string {
+	if sig.HasExplicitStepIndex {
+		return fmt.Sprintf("%s:%d:%s", sig.Kind, sig.StepIndex, sig.Stamp)
+	}
+	return fmt.Sprintf("%s:nos:%s", sig.Kind, sig.Stamp)
+}
+
+type compactEpisodeHistory struct {
+	V          int      `json:"v"`
+	Seen       []string `json:"seen"`
+	MaxStep    int      `json:"maxStep,omitempty"`
+	HasMaxStep bool     `json:"hasMaxStep,omitempty"`
+	MaxAt      string   `json:"maxAt,omitempty"`
+}
+
+func parseCompactEpisodeHistory(raw string, exists bool) compactEpisodeHistory {
+	h := compactEpisodeHistory{V: 1}
+	if !exists {
+		return h
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return h
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var parsed compactEpisodeHistory
+		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+			if parsed.V == 0 {
+				parsed.V = 1
+			}
+			return parsed
+		}
+	}
+	h.Seen = []string{trimmed}
+	return h
+}
+
+func (h compactEpisodeHistory) hasSeen(key string) bool {
+	return slices.Contains(h.Seen, key)
+}
+
+func compareEpisodeTimestamps(a, b string) (int, bool) {
+	a = strings.TrimSpace(a)
+	b = strings.TrimSpace(b)
+	if a == "" || b == "" {
+		return 0, false
+	}
+	ta, errA := time.Parse(time.RFC3339Nano, a)
+	tb, errB := time.Parse(time.RFC3339Nano, b)
+	if errA == nil && errB == nil {
+		if ta.Before(tb) {
+			return -1, true
+		}
+		if ta.After(tb) {
+			return 1, true
+		}
+		return 0, true
+	}
+	switch {
+	case a < b:
+		return -1, true
+	case a > b:
+		return 1, true
+	default:
+		return 0, true
+	}
+}
+
+func (h compactEpisodeHistory) isSeenOrStale(key string, sig transcript.CompactionSignal) bool {
+	if h.hasSeen(key) {
+		return true
+	}
+	if cmp, ok := compareEpisodeTimestamps(sig.At, h.MaxAt); ok {
+		if cmp < 0 {
+			return true
+		}
+		if cmp > 0 {
+			return false
+		}
+	}
+	if sig.HasExplicitStepIndex && h.HasMaxStep && sig.StepIndex < h.MaxStep {
+		return true
+	}
+	return false
+}
+
+func (h *compactEpisodeHistory) record(key string, sig transcript.CompactionSignal) {
+	if !h.hasSeen(key) {
+		h.Seen = append(h.Seen, key)
+		if len(h.Seen) > maxCompactEpisodeHistory {
+			h.Seen = h.Seen[len(h.Seen)-maxCompactEpisodeHistory:]
+		}
+	}
+	if sig.HasExplicitStepIndex && (!h.HasMaxStep || sig.StepIndex > h.MaxStep) {
+		h.MaxStep = sig.StepIndex
+		h.HasMaxStep = true
+	}
+	if sig.At != "" {
+		if h.MaxAt == "" {
+			h.MaxAt = sig.At
+		} else if cmp, ok := compareEpisodeTimestamps(sig.At, h.MaxAt); ok && cmp > 0 {
+			h.MaxAt = sig.At
+		}
+	}
+}
+
+func (h compactEpisodeHistory) encode() string {
+	h.V = 1
+	b, err := json.Marshal(h)
+	if err != nil {
+		if len(h.Seen) > 0 {
+			return h.Seen[len(h.Seen)-1]
+		}
+		return ""
+	}
+	return string(b)
 }

@@ -20,6 +20,7 @@ import (
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
 	"agy-dart/internal/store"
+	"agy-dart/internal/transcript"
 )
 
 func runHookJSON(t *testing.T, ev Event, payload any, env config.MapEnv) (int, string, string) {
@@ -1355,5 +1356,69 @@ version = "0.1.0"
 	summary2 := strings.Join(detectProjectSummary(ws2), "\n")
 	if !strings.Contains(summary2, "Cargo.toml (workspace)") {
 		t.Fatalf("expected Cargo.toml (workspace), got %q", summary2)
+	}
+}
+
+func TestCompactEpisodeHistoryMonotonicAndLegacyCompat(t *testing.T) {
+	sig1 := transcript.CompactionSignal{
+		Kind:                 transcript.CompactionExplicit,
+		StepIndex:            2,
+		HasExplicitStepIndex: true,
+		At:                   "2026-01-01T00:02:00Z",
+		Stamp:                "exp:at:2026-01-01T00:02:00Z:aaa",
+	}
+	sig2 := transcript.CompactionSignal{
+		Kind:                 transcript.CompactionExplicit,
+		StepIndex:            8,
+		HasExplicitStepIndex: true,
+		At:                   "2026-01-01T00:08:00Z",
+		Stamp:                "exp:at:2026-01-01T00:08:00Z:bbb",
+	}
+	sigLagging := transcript.CompactionSignal{
+		Kind:                 transcript.CompactionExplicit,
+		StepIndex:            4,
+		HasExplicitStepIndex: true,
+		At:                   "2026-01-01T00:04:00Z",
+		Stamp:                "exp:at:2026-01-01T00:04:00Z:ccc",
+	}
+	sigRewindNewBranch := transcript.CompactionSignal{
+		Kind:                 transcript.CompactionExplicit,
+		StepIndex:            5,
+		HasExplicitStepIndex: true,
+		At:                   "2026-01-01T01:05:00Z",
+		Stamp:                "exp:at:2026-01-01T01:05:00Z:ddd",
+	}
+
+	// Legacy raw scalar string from older SQLite rows must still match as seen.
+	k1 := computeEpisodeKey(sig1)
+	legacy := parseCompactEpisodeHistory(k1, true)
+	if !legacy.hasSeen(k1) || !legacy.isSeenOrStale(k1, sig1) {
+		t.Fatalf("legacy scalar history did not recognize seen key %q", k1)
+	}
+
+	var hist compactEpisodeHistory
+	hist.record(k1, sig1)
+	k2 := computeEpisodeKey(sig2)
+	if hist.isSeenOrStale(k2, sig2) {
+		t.Fatalf("newer episode %q must not be marked stale", k2)
+	}
+	hist.record(k2, sig2)
+
+	reloaded := parseCompactEpisodeHistory(hist.encode(), true)
+	if !reloaded.isSeenOrStale(k1, sig1) {
+		t.Fatalf("rewind to already-seen ep1 must be rejected")
+	}
+	if !reloaded.isSeenOrStale(computeEpisodeKey(sigLagging), sigLagging) {
+		t.Fatalf("lagging older episode must be rejected by monotonic high-water")
+	}
+	if reloaded.isSeenOrStale(computeEpisodeKey(sigRewindNewBranch), sigRewindNewBranch) {
+		t.Fatalf("strictly newer timestamp on new post-rewind branch should be accepted")
+	}
+
+	// StableEpisodeKey: when HasExplicitStepIndex is false, episodeKey ignores slice index.
+	noIdxA := transcript.CompactionSignal{Kind: transcript.CompactionExplicit, StepIndex: 3, HasExplicitStepIndex: false, Stamp: "exp:at:2026-01-01T00:02:00Z:aaa"}
+	noIdxB := transcript.CompactionSignal{Kind: transcript.CompactionExplicit, StepIndex: 1, HasExplicitStepIndex: false, Stamp: "exp:at:2026-01-01T00:02:00Z:aaa"}
+	if computeEpisodeKey(noIdxA) != computeEpisodeKey(noIdxB) {
+		t.Fatalf("implicit-index episodeKey drifted: %q vs %q", computeEpisodeKey(noIdxA), computeEpisodeKey(noIdxB))
 	}
 }

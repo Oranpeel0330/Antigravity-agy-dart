@@ -386,8 +386,24 @@ func extractStepText(val any) string {
 	return ""
 }
 
+func isBrowserSessionCheckpoint(step map[string]any) bool {
+	if step == nil {
+		return false
+	}
+	txt := firstNonEmptyStr(extractStepText(step["content"]), extractStepText(step["text"]))
+	if txt == "" {
+		return false
+	}
+	trimmed := strings.TrimSpace(txt)
+	return strings.HasPrefix(trimmed, "# Browser Session Checkpoint") ||
+		strings.Contains(trimmed, "\n# Browser Session Checkpoint")
+}
+
 func detectExplicitCompactionStep(step map[string]any) bool {
 	if step == nil {
+		return false
+	}
+	if isBrowserSessionCheckpoint(step) {
 		return false
 	}
 	typeStr := strField(step, "type")
@@ -432,16 +448,26 @@ func parseExplicitStepIndex(step map[string]any) (int, bool) {
 	return 0, false
 }
 
+func extractStepCreatedAt(step map[string]any) string {
+	if step == nil {
+		return ""
+	}
+	if at := firstNonEmptyStr(strField(step, "created_at"), strField(step, "createdAt"), strField(step, "timestamp")); at != "" {
+		return at
+	}
+	if meta := mapField(step, "metadata"); meta != nil {
+		return firstNonEmptyStr(strField(meta, "createdAt"), strField(meta, "created_at"), strField(meta, "timestamp"))
+	}
+	return ""
+}
+
 func buildCompactionSignal(kind CompactionKind, step map[string]any, idx int, prevCtx, currCtx int, detail string) CompactionSignal {
 	explicitIdx, hasExplicit := parseExplicitStepIndex(step)
 	stepIdx := idx
 	if hasExplicit {
 		stepIdx = explicitIdx
 	}
-	at := strField(step, "created_at")
-	if at == "" {
-		at = strField(step, "timestamp")
-	}
+	at := extractStepCreatedAt(step)
 	typeStr := strField(step, "type")
 	d := strings.TrimSpace(detail)
 	if len(d) > 160 {
@@ -471,7 +497,7 @@ func buildCompactionSignal(kind CompactionKind, step map[string]any, idx int, pr
 		case hasExplicit:
 			stamp = fmt.Sprintf("%s:step:%d:%s", tag, stepIdx, detailHash)
 		default:
-			stamp = fmt.Sprintf("%s:sig:%d:%s", tag, prevCtx, detailHash)
+			stamp = fmt.Sprintf("%s:sig:%d:%s", tag, currCtx, detailHash)
 		}
 	}
 

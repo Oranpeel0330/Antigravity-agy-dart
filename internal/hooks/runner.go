@@ -201,18 +201,13 @@ func runHandler[V verdict](ev Event, h Handler[V], ioStreams proc.Stdio, env con
 
 	out := h.Slow(rt, c, db)
 	if out.Sealed != nil {
-		txErr := db.UpdateOnce(rt.Ctx, func(tx *store.Tx) error {
-			if err := out.Sealed(tx); err != nil {
-				return err
-			}
-			return emitOnce(out.Verdict.render(c.Dialect, &c))
-		})
+		txErr := db.UpdateOnce(rt.Ctx, out.Sealed)
 		if txErr != nil {
 			dlog.Err("sealed_tx", txErr)
-		}
-		if !emitted {
 			_ = emitOnce(failOpenBytes(ev))
+			return 0
 		}
+		_ = emitOnce(out.Verdict.render(c.Dialect, &c))
 		return 0
 	}
 

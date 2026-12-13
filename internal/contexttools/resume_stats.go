@@ -58,9 +58,13 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	_ = db.Update(ctx, func(tx *store.Tx) error {
-		_ = tx.InvalidateReads(sessionID, nil)
+		if err := tx.ClearSessionReads(sessionID); err != nil {
+			return err
+		}
 		if directConvID != "" && identity.SessionID(directConvID) != sessionID {
-			_ = tx.InvalidateReads(identity.SessionID(directConvID), nil)
+			if err := tx.ClearSessionReads(identity.SessionID(directConvID)); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

@@ -1305,13 +1305,29 @@ func checkReadDedup(rc readCtx) (PreToolVerdict, bool) {
 		FileSize:  rc.info.Size(),
 	}
 	win := store.DedupWindow{
-		MaxAgeMs:   defaultDiffReadMaxAgeMs,
-		MaxStepGap: rc.rt.Config.ReadDedupMaxSteps,
-		MaxTurnGap: int64(rc.rt.Config.ReadDedupMaxTurns),
+		MaxAgeMs:       defaultDiffReadMaxAgeMs,
+		MaxStepGap:     rc.rt.Config.ReadDedupMaxSteps,
+		MaxTurnGap:     int64(rc.rt.Config.ReadDedupMaxTurns),
+		MaxDeltaTokens: int64(rc.rt.Config.ReadDedupMaxDeltaTokens),
 	}
 	if rc.call.Turn.HasStepIdx {
 		s := rc.call.Turn.StepIdx
 		win.CurrentStepIdx = &s
+	}
+	convID := rc.call.ID.Direct
+	if convID == "" {
+		convID = "default"
+	}
+	if ts, ok, err := store.GetMeta(rc.db.Q, store.KeyTurnSeq(convID)); err == nil && ok && ts.V >= 0 {
+		v := ts.V
+		win.CurrentTurnSeq = &v
+	}
+	if rc.call.Turn.HasContextTokens && rc.call.Turn.ContextTokens > 0 {
+		v := rc.call.Turn.ContextTokens
+		win.CurrentContextTokens = &v
+	} else if ct, ok, err := store.GetMeta(rc.db.Q, store.KeyCtxTokens(convID)); err == nil && ok && ct.V > 0 {
+		v := ct.V
+		win.CurrentContextTokens = &v
 	}
 	hit, err := rc.db.FindDuplicateRead(rk, win)
 	if err != nil || hit == nil {
@@ -1487,6 +1503,29 @@ func isExemptRead(exemptPaths, exemptExts []string, relPosix string) bool {
 
 func recordAllowedRead(rc readCtx) {
 	mtimeMs := float64(rc.info.ModTime().UnixMilli())
+	var readStep *int
+	if rc.call.Turn.HasStepIdx {
+		s := rc.call.Turn.StepIdx
+		readStep = &s
+	}
+	convID := rc.call.ID.Direct
+	if convID == "" {
+		convID = "default"
+	}
+	var readTurnSeq *int64
+	if ts, ok, err := store.GetMeta(rc.db.Q, store.KeyTurnSeq(convID)); err == nil && ok && ts.V >= 0 {
+		v := ts.V
+		readTurnSeq = &v
+	}
+	var readCtxTokens *int64
+	if rc.call.Turn.HasContextTokens && rc.call.Turn.ContextTokens > 0 {
+		v := rc.call.Turn.ContextTokens
+		readCtxTokens = &v
+	} else if ct, ok, err := store.GetMeta(rc.db.Q, store.KeyCtxTokens(convID)); err == nil && ok && ct.V > 0 {
+		v := ct.V
+		readCtxTokens = &v
+	}
+
 	if rc.isClaude && rc.call.Tool.ToolUseID != "" {
 		var endPtr *int
 		if rc.endLine > 0 {
@@ -1498,13 +1537,16 @@ func recordAllowedRead(rc readCtx) {
 			TrackDedup: rc.rt.Config.ReadDedup,
 			Offset:     rc.startLine,
 			Read: store.PendingRange{
-				SessionID: string(rc.call.ID.Session),
-				FilePath:  string(rc.abs),
-				StartLine: rc.startLine,
-				EndLine:   endPtr,
-				MtimeMs:   mtimeMs,
-				FileSize:  rc.info.Size(),
-				ByteEst:   rc.info.Size(),
+				SessionID:     string(rc.call.ID.Session),
+				FilePath:      string(rc.abs),
+				StartLine:     rc.startLine,
+				EndLine:       endPtr,
+				MtimeMs:       mtimeMs,
+				FileSize:      rc.info.Size(),
+				ByteEst:       rc.info.Size(),
+				StepIdx:       readStep,
+				TurnSeq:       readTurnSeq,
+				ContextTokens: readCtxTokens,
 			},
 		})
 		return
@@ -1512,14 +1554,17 @@ func recordAllowedRead(rc readCtx) {
 
 	if rc.rt.Config.ReadDedup {
 		_ = rc.db.RecordRead(store.FileRead{
-			SessionID: rc.call.ID.Session,
-			FilePath:  string(rc.abs),
-			StartLine: rc.startLine,
-			EndLine:   rc.endLine,
-			MtimeMs:   mtimeMs,
-			FileSize:  rc.info.Size(),
-			ByteEst:   rc.info.Size(),
-			ReadTs:    rc.nowMs,
+			SessionID:         rc.call.ID.Session,
+			FilePath:          string(rc.abs),
+			StartLine:         rc.startLine,
+			EndLine:           rc.endLine,
+			MtimeMs:           mtimeMs,
+			FileSize:          rc.info.Size(),
+			ByteEst:           rc.info.Size(),
+			ReadTs:            rc.nowMs,
+			ReadStep:          readStep,
+			ReadTurnSeq:       readTurnSeq,
+			ReadContextTokens: readCtxTokens,
 		})
 	}
 	if rc.rt.Config.DiffRead && rc.info.Size() <= 512*1024 {
@@ -1536,6 +1581,7 @@ func recordAllowedRead(rc readCtx) {
 				RawBytes:  len(data),
 				Content:   string(data),
 				UpdatedTs: rc.nowMs,
+				ReadStep:  readStep,
 			})
 		}
 	}
