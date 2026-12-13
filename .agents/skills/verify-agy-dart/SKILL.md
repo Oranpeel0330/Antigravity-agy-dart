@@ -39,7 +39,7 @@ Use this skill to verify `agy-dart` end-to-end against real compiled `agy-dart` 
 2. Start `<TMP_DIR>/agy-dart sidecar` with isolated env plus `PORT=0`, `AGY_DART_DISABLE_LIVENESS_GUARD=1`, and `AGY_DART_DISABLE_POPOUT_SPAWN=1` (for SidecarApp mode, additionally set all four of `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, `ANTIGRAVITY_SIDECAR_WEB_PORT=0`, `ANTIGRAVITY_SIDECAR_UI_TOKEN=<token>`). Capture the printed `http://127.0.0.1:<port>` listen URL and track the server PID.
 3. Launch Chromium/Chrome/Edge with `--headless=new --disable-gpu --no-first-run --no-default-browser-check --remote-debugging-port=0 --user-data-dir=<TMP_DIR>/browser-profile --window-size=1280,800 about:blank` and track the browser PID.
 4. Read the actual CDP port from `<TMP_DIR>/browser-profile/DevToolsActivePort` (or `DevTools listening on ws://...` on stderr) and navigate via CDP `Page.navigate` to `http://127.0.0.1:<port>/` (or `/?token=<token>` in SidecarApp mode).
-5. Readiness: do not treat an open TCP port as ready. Confirm `document.readyState === 'complete'`, `.shell` exists, `html[data-theme]` and `html[data-palette]` are set, `meta[name="agy-dart-token"]` is present, `#dashboard-version` starts with `v`, `typeof window.apiFetch === 'function'`, `#last-updated-text !== 'Updating...'`, and `#doctor-status` is non-empty.
+5. Readiness: do not treat an open TCP port as ready. Confirm `document.readyState === 'complete'`, `.shell` exists, `html[data-theme]` and `html[data-palette]` are set, `meta[name="agy-dart-token"]` is present, `#dashboard-version` starts with `v`, `typeof window.apiFetch === 'function'`, `#last-updated-text` is neither `'Updating...'` nor `'更新中...'`, and `#doctor-status` is non-empty and `!== '--'`.
 
 ## Doctor
 
@@ -83,7 +83,7 @@ Target selection rules:
 Every verification run must produce concrete evidence in `--evidence-dir` (outside git):
 
 - Backend (`drive-verify.go`): JSON proofs (`<prefix>--version.json`, `--mcp-fast.json`, `--mcp-context.json`, `--lifecycle-hooks.json`, `--sidecar.json`, `--cli-audit-installer.json`, `--summary.json`) recording requests, responses, exit code, `stderrByteLength === 0`, and `maxWireBytes <= 8800`.
-- Frontend UI (`drive-ui.go`): `<prefix>--ui-before-action.png`, `<prefix>--ui-before-aria.txt`, `<prefix>--ui-after-action.png`, `<prefix>--ui-after-aria.txt`, `<prefix>--ui-popout.png`, and `<prefix>--ui-runtime.json` (console errors, uncaught exceptions, failed network requests, HTTP `>= 400` responses, CSP/font/interaction assertions, and SidecarApp `?token=` check).
+- Frontend UI (`drive-ui.go`): `<prefix>--ui-before-action.png`, `<prefix>--ui-before-aria.txt`, `<prefix>--ui-appearance-menu.png`, `<prefix>--ui-after-action.png`, `<prefix>--ui-after-aria.txt`, `<prefix>--ui-popout.png`, and `<prefix>--ui-runtime.json` (console errors, uncaught exceptions, failed network requests, HTTP `>= 400` responses, CSP/font/interaction assertions, and SidecarApp `?token=` check).
 - Confirm all evidence files remain in `--evidence-dir` after cleanup completes.
 
 ## Cleanup

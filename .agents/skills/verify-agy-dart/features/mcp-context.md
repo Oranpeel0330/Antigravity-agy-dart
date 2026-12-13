@@ -5,11 +5,11 @@
 ## Sub-features
 
 - `context-handshake`: Completes MCP `initialize` + `notifications/initialized` + `tools/list` with all 8 sorted `ctx_*` tools (`ctx_batch`..`ctx_stats`) and 0-byte `stderr`.
-- `context-doctor-isolation`: Confirms via `ctx_doctor` that `dbPath` resolves inside `TMP_DIR`, proving zero leakage to `~/.agy-dart/context.db`.
-- `context-index-search`: Indexes a Markdown fixture with `ctx_index` and retrieves ranked FTS5 snippets and `chunk_window` expansions with `ctx_search`.
-- `context-execute-batch-resume-stats-purge`: Runs `ctx_execute`, `ctx_batch`, `ctx_resume` (clearing stale session read caches and returning wire-budgeted `activeSkills`/`hotFiles` when a transcript is located, preserving recovery fields ahead of `recentEvents`/`recentSources`), `ctx_stats`, and `ctx_purge` against the isolated DB and matching workspace session.
-- `context-mcp-app-resource`: Advertises `io.modelcontextprotocol/ui` (`text/html;profile=mcp-app`) in `initialize` capabilities and reads `ui://agy-dart/diagnostics.html` via `resources/list` + `resources/read`.
-- `context-wire-budget`: Enforces `len(line) <= 8800` UTF-8 bytes on every `tools/call` outbound JSON-RPC line (`encodeBounded`), disables Go HTML escaping, and preserves raw JSON request `id`s.
+- `context-doctor-isolation`: Confirms via `ctx_doctor` that `dbPath` resolves inside `TMP_DIR` (zero leakage to `~/.agy-dart/context.db`), inspects `globalFilters` (`~/.agy-dart/filters.json`), and returns cached `runtimes.tools` (`DetectRuntimes` 60s `PATH`-keyed TTL cache).
+- `context-index-search`: Indexes a Markdown fixture (or directory/URL/raw content, accepting explicit `sessionId`) with `ctx_index` and retrieves ranked FTS5 snippets (including `reverse`, JIT `path`, `splitWordHits`/`verifiedLineJoins`, `user-instructions:*` host-identity guard, and lossless `byteOffset`/`nextByteOffset` `chunk_window` pagination) with `ctx_search`.
+- `context-execute-batch-resume-stats-purge`: Runs `ctx_execute` (intent-scored error-preserving preview, JSON/JSONL crusher, in-flight `ExecutionSnapshot`), `ctx_batch` (failure and match-pagination notices), `ctx_resume` (clearing stale session read caches, returning wire-budgeted `activeSkills`/`hotFiles`/`userConstraints`/`openTasks`, or read-only `seq` fetch), `ctx_stats`, and `ctx_purge` against the isolated DB and matching workspace session.
+- `context-mcp-app-resource`: Advertises `io.modelcontextprotocol/ui` (`text/html;profile=mcp-app`) in `initialize` capabilities, reads `ui://agy-dart/diagnostics.html` via `resources/list` + `resources/read`, and emits compact `uiRendered: true` + `structuredContent` payloads on `ctx_doctor`/`ctx_stats`.
+- `context-wire-budget`: Enforces `len(wire) + 1 <= 8800` UTF-8 bytes (`<= 8800` B including trailing `\n`) on every `tools/call` outbound JSON-RPC line (`encodeBounded`), applies secret redaction on text and `structuredContent`, disables Go HTML escaping, and preserves raw JSON request `id`s.
 
 ## How to get to it (user POV)
 
@@ -22,19 +22,20 @@ Preconditions:
 
 - `<TMP_DIR>/agy-dart(.exe)` is compiled from `./cmd/agy-dart` with `CGO_ENABLED=0`.
 - `TMP_DIR` exists with `home/`, `config.json`, and `fixture/sample.md`.
-- `HOME`, `USERPROFILE`, `AGY_DART_DB_PATH`, and `AGY_DART_CONFIG_PATH` are set inside `TMP_DIR`, with `ANTIGRAVITY_*`, `AGY_DART_*`, `SIDECAR_*`, and `PORT` stripped.
+- `HOME`, `USERPROFILE`, `AGY_DART_DB_PATH`, and `AGY_DART_CONFIG_PATH` are set inside `TMP_DIR`, with `ANTIGRAVITY_*`, `AGY_DART_*`, `SIDECAR_*`, `CONVERSATION_ID`, and `PORT` stripped.
 
 - **Handshake.** Send `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"verify-agy-dart","version":"1.0.0"}}}` followed by `{"jsonrpc":"2.0","method":"notifications/initialized"}` and `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`. Observable result: `id: 1` returns `result.serverInfo`; `id: 2` returns `result.tools` sorted with all 8 `ctx_*` tools; `stderr` is `0` bytes.
 - **Doctor isolation.** Call `ctx_doctor` with `{"cwd":"<TMP_DIR>/fixture"}`. Observable result: `result.isError` is not `true` and `doctor.dbPath` resolves inside `TMP_DIR`.
 - **Index and search.** Call `ctx_index` on `<TMP_DIR>/fixture/sample.md`, then `ctx_search` for `agyDartVerifyToken`, and follow up with chunk-window lookup (`sourceId`, `ord: 0`, `contextChunks: 1`). Observable result: `ctx_search` returns `agyDartVerifyToken` and `mode: "chunk_window"` with `<= 8800` UTF-8 bytes.
-- **Execute, batch, resume, stats, purge.** Call `ctx_execute` (`language: "shell"`, `code: "echo ctx-execute-verify-ok"`), `ctx_batch` (`commands: ["echo batch-verify-ok"]`), `ctx_resume`, `ctx_stats`, and `ctx_purge` (`scope: "session"`, omitting `sessionId` or matching the same `sessionId` used by `ctx_index`/`ctx_execute`). Observable result: all succeed with `isError: false`, `<= 8800` UTF-8 bytes, and `0`-byte `stderr`.
+- **Execute, batch, resume, stats, purge.** Call `ctx_execute` (`{"cwd":"<TMP_DIR>/fixture","language":"shell","code":"echo ctx-execute-verify-ok"}`), `ctx_batch` (`{"cwd":"<TMP_DIR>/fixture","commands":["echo ctx-batch-verify-ok"]}`), `ctx_resume` (`{"cwd":"<TMP_DIR>/fixture"}`), `ctx_stats` (`{"cwd":"<TMP_DIR>/fixture"}`), and `ctx_purge` (`{"cwd":"<TMP_DIR>/fixture","scope":"session"}`, omitting `sessionId` or matching the same `sessionId` used by `ctx_index`/`ctx_execute`). Observable result: all succeed with `isError: false`, `<= 8800` UTF-8 bytes, and `0`-byte `stderr`.
 - **MCP App diagnostics resource.** In an `initialize` session advertising `capabilities.extensions["io.modelcontextprotocol/ui"].mimeTypes = ["text/html;profile=mcp-app"]`, call `resources/list` and `resources/read` with `{"uri":"ui://agy-dart/diagnostics.html"}`. Observable result: `ui://agy-dart/diagnostics.html` is listed with MIME `text/html;profile=mcp-app` and returns embedded HTML.
 - **Evidence.** Save all responses, `stderrByteLength: 0`, and `maxWireBytes <= 8800` to `<evidence-dir>/<prefix>--mcp-context.json`.
 
 ## Gotchas
 
 - `agy-dart mcp context` detects `Content-Length` vs NDJSON per inbound message and replies in that message's framing; send one JSON object per `\n`-terminated line for NDJSON.
-- Omitting `sessionId` resolves to `workspace:<real_cwd>`; pass matching `cwd` (or matching `sessionId`) to `ctx_purge` so it actually purges the verified session's records.
+- `ctx_execute` and `ctx_batch` require a confirmed workspace root (`requireConfirmed = true`); always pass `"cwd": "<TMP_DIR>/fixture"` in standalone stdio runs or they fail with an unconfirmed workspace error.
+- Omitting `sessionId` resolves to `workspace:<real_cwd>` only when `CONVERSATION_ID` is also unset; strip `CONVERSATION_ID` and pass matching `cwd` (or matching `sessionId`) to `ctx_purge`. Note that `ctx_index` accepts `sessionId` at runtime (`indexArgs.SessionID`), though `internal/contexttools/schemas.go` omits `sessionId` from `ctx_index`'s `inputSchema` (strict schema-validating clients may strip it), and `ctx_batch` does not accept `sessionId`.
 - `AGY_DART_MCP_APP_HTML` overrides the embedded `diagnostics.html` if it points to a regular `.html`/`.htm` file `<= 2 MiB`; unset or strip `AGY_DART_*` in isolated runs.
 - Any non-zero `stderr` byte count is a regression.
 - `ctx_index` with `url` enforces SSRF DNS pinning and blocks private/loopback IPs unless `allowPrivateUrls` is explicitly enabled; use local fixture files for baseline verification.
