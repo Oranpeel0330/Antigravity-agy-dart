@@ -19,7 +19,10 @@ import (
 )
 
 var guards = map[string]string{
-	"Turn0Gate":                "NoMidTurnAnchorPollution",
+	"StaleEpisodeGate":         "NoStaleCompactionAnchor",
+	"ResumeSuppressesAnchor":   "NoAnchorAfterCtxResume",
+	"SlashCompactDeferGate":    "NoAnchorOnPendingSlashCompact",
+	"PrimarySessionGate":       "NoNonPrimaryAnchor",
 	"SealedAnchorDedup":        "SingleShotAnchorPerEpisode",
 	"CommitBeforeEmit":         "SingleShotAnchorPerEpisode",
 	"InvalidateOnCompact":      "NoStaleReadDedupAfterCompact",
@@ -32,7 +35,10 @@ var guards = map[string]string{
 }
 
 var guardOrder = []string{
-	"Turn0Gate",
+	"StaleEpisodeGate",
+	"ResumeSuppressesAnchor",
+	"SlashCompactDeferGate",
+	"PrimarySessionGate",
 	"SealedAnchorDedup",
 	"CommitBeforeEmit",
 	"InvalidateOnCompact",
@@ -122,7 +128,7 @@ func main() {
 	flag.StringVar(&jarPath, "jar", defaultJarPath(), "path to tla2tools.jar (or set TLA2TOOLS_JAR / TLA2TOOLS)")
 	flag.BoolVar(&mutants, "mutants", false, "check every broken variant; each must violate its property")
 	flag.StringVar(&breakGuard, "break", "", "check one broken variant (Guard = FALSE) and print its trace")
-	flag.BoolVar(&current, "current", false, "run CompactionRecoveryCurrent.cfg modeling the unfixed a5323ea baseline")
+	flag.BoolVar(&current, "current", false, "run CompactionRecoveryCurrent.cfg aligned to current sync commit 8e0e2ae")
 	flag.StringVar(&specDir, "spec-dir", filepath.Join(".agents", "skills", "formal-compaction-recovery", "spec"), "directory containing CompactionRecovery.tla and .cfg files")
 	flag.Parse()
 
@@ -166,7 +172,7 @@ func main() {
 	code := 0
 	switch {
 	case current:
-		fmt.Println("=== CompactionRecoveryCurrent.cfg (faithful a5323ea code snapshot)")
+		fmt.Println("=== CompactionRecoveryCurrent.cfg (aligned to sync commit 8e0e2ae)")
 		res := runTLC(workDir, absJar, "CompactionRecoveryCurrent.cfg", "1")
 		fmt.Println(strings.TrimRight(res.out, "\r\n"))
 		if !res.passed {
@@ -175,7 +181,7 @@ func main() {
 		if code == 0 {
 			fmt.Println("\nPASS: TLC found no violation in CompactionRecoveryCurrent.cfg")
 		} else {
-			fmt.Printf("\nFAIL: CompactionRecoveryCurrent.cfg violated %s (reflects unfixed a5323ea defects)\n", res.violated)
+			fmt.Printf("\nFAIL: CompactionRecoveryCurrent.cfg violated %s\n", res.violated)
 		}
 	case breakGuard != "":
 		fmt.Printf("=== broken variant: %s = FALSE (must violate %s)\n", breakGuard, guards[breakGuard])

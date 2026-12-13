@@ -25,13 +25,13 @@ Two checks, both needed:
 
 ## Does your change touch it
 
-Run both checks when a diff touches any of these. Sync commit: `a5323ea`
+Run both checks when a diff touches any of these. Sync commit: `8e0e2ae`
 
 | Code | Model step or check |
 |---|---|
 | `internal/fasttools/batch_search.go`, `internal/fasttools/fasttools.go` (`SearchCache`), `internal/search/`, `internal/index/` (`Pool`, `Workspace.ID`, `Workspace.Generation`, `Pool.Revision`, `skippedBinary`, `Sync`, `Invalidate`) | `BarrierRead` with `StatSweep`; `CacheSpec` (`CacheSearchStart`, `CachePoolEvict`, `CachePoolBuild`, `SyncBeforeCacheGet`, `MonotonicWsID`, `PreReadStat`, `CacheEpochGuard`); checker |
 | `internal/fasttools/read_slices.go`, `internal/slice/` | `BarrierRead` with `StatSweep`; checker |
-| `internal/fasttools/apply_edits.go`, `internal/edit/` | `ApplyEditsWrite` then `ApplyEditsInvalidate`; `CacheApplyEdits` (`ClearCacheOnApplyEdits`); checker |
+| `internal/fasttools/apply_edits.go`, `internal/fasttools/run_checks.go`, `internal/edit/` | `ApplyEditsWrite` then `ApplyEditsInvalidate`; `CacheApplyEdits` (`ClearCacheOnApplyEdits`; `apply_edits` verify and `run_checks` also call `d.Cache.Clear()`); checker |
 | any new watcher use, dirty set, generation or epoch counter, persistent index in `internal/index/` or `internal/fasttools/` | `WatcherDeliver`, `WatcherOverflow`, `dirty`, `gen`, `epoch`, `BarrierCommitAndServe` |
 | any in-process copy of rows from `internal/store/` or `internal/contexttools/`, any use of `PRAGMA data_version` to skip a query | `MirrorCheck`, `MirrorRefreshAndServe`, `OwnCommit`, `ExternalCommit` |
 
@@ -106,6 +106,6 @@ Never weaken a property, drop a mutant or add a wait between the write and the q
 - Assumed, not verified: the OS reports every dropped watcher event as an overflow or error that reaches the process; stat signatures are never reused for different content.
 - Known gap: an external same-size write that also keeps the mtime is invisible to `stat`. The model does not promise freshness for it until its watcher event arrives. `check-coherence.go --stealth` exercises this case.
 - `check-coherence.go` runs steps one after another in one process on workspaces of at most 8 small text files (plus `bin/sample.bin` for binary/text transitions and a 5-workspace `Pool` eviction check). It does not interleave a query concurrently with a write, does not exercise watcher timing, and does not touch SQLite.
-- Not covered at all: incremental transcript reading, outline caches (`outlineL1` and SQLite outline cache), `sliceL1` same-mtime-tick cache, `run_checks`.
+- Not covered at all: incremental transcript reading, outline caches (`outlineL1` and SQLite outline cache), `sliceL1` same-mtime-tick cache, `run_checks` (beyond its `d.Cache.Clear()`), `batch_search` `related` query bypass (`bypassCache = true`), and `.worktrees` ignore-rule pruning (`internal/ignore/ignore.go`).
 
 If later changes were not rechecked, use `/maintain-formal-verification-skill` to bring this skill back in line with the code.

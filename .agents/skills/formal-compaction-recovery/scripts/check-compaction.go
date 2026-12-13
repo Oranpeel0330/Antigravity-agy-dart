@@ -905,6 +905,83 @@ func checkGuardOnlyConfigClearsReads(bin, tmp string) error {
 	return nil
 }
 
+func checkStaleEpisodeAndCtxResumeSuppression(bin, tmp string) error {
+	// Subcase A: CompactionEpisodeStale=true (non-aborted primary step after compaction) -> NoOp.
+	sA, err := newScenarioEnv(bin, tmp, "s11a-stale-ep", nil)
+	if err != nil {
+		return err
+	}
+	if err := sA.seedModifiedFile("conv-s11a"); err != nil {
+		return err
+	}
+	txA := filepath.Join(sA.root, "stale-tx.jsonl")
+	staleLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":0,"created_at":"2026-01-01T00:00:00Z","content":"Keep invariants intact"}`,
+		`{"type":"CHECKPOINT","step_index":2,"created_at":"2026-01-01T00:02:00Z","content":"# Resuming from a compaction"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":3,"created_at":"2026-01-01T00:03:00Z","content":"Already continued past compaction"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txA, []byte(staleLines), 0o644); err != nil {
+		return err
+	}
+	insA, rawA, err := sA.preInv("conv-s11a", txA, 1, nil)
+	if err != nil {
+		return err
+	}
+	if insA.isAnchor {
+		return fmt.Errorf("stale compaction episode emitted Anchor (violates StaleEpisodeGate / NoStaleCompactionAnchor): %v", rawA)
+	}
+
+	// Subcase B: CtxResumeDeliveredAfterCompact=true (successful TOOL_RESULT for ctx_resume) -> NoOp.
+	sB, err := newScenarioEnv(bin, tmp, "s11b-resume-sup", nil)
+	if err != nil {
+		return err
+	}
+	if err := sB.seedModifiedFile("conv-s11b"); err != nil {
+		return err
+	}
+	txB := filepath.Join(sB.root, "resume-tx.jsonl")
+	resumeLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":0,"created_at":"2026-01-01T00:00:00Z","content":"Keep invariants intact"}`,
+		`{"type":"CHECKPOINT","step_index":2,"created_at":"2026-01-01T00:02:00Z","content":"# Resuming from a compaction"}`,
+		`{"type":"TOOL_RESULT","step_index":3,"tool_name":"ctx_resume","created_at":"2026-01-01T00:03:00Z","content":"{\"ok\":true}"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txB, []byte(resumeLines), 0o644); err != nil {
+		return err
+	}
+	insB, rawB, err := sB.preInv("conv-s11b", txB, 1, nil)
+	if err != nil {
+		return err
+	}
+	if insB.isAnchor {
+		return fmt.Errorf("post-ctx_resume compaction emitted duplicate Anchor (violates ResumeSuppressesAnchor / NoAnchorAfterCtxResume): %v", rawB)
+	}
+
+	// Subcase C: Turn-0 /compact command (isPendingSlashCompact) -> NoOp.
+	sC, err := newScenarioEnv(bin, tmp, "s11c-slash-compact", nil)
+	if err != nil {
+		return err
+	}
+	if err := sC.seedModifiedFile("conv-s11c"); err != nil {
+		return err
+	}
+	txC := filepath.Join(sC.root, "slash-tx.jsonl")
+	slashLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":0,"created_at":"2026-01-01T00:00:00Z","content":"Keep invariants intact"}`,
+		`{"type":"CHECKPOINT","step_index":2,"created_at":"2026-01-01T00:02:00Z","content":"# Resuming from a compaction"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txC, []byte(slashLines), 0o644); err != nil {
+		return err
+	}
+	insC, rawC, err := sC.preInv("conv-s11c", txC, 0, map[string]any{"lastUserInput": "/compact"})
+	if err != nil {
+		return err
+	}
+	if insC.isAnchor {
+		return fmt.Errorf("pending Turn-0 /compact emitted Anchor (violates SlashCompactDeferGate / NoAnchorOnPendingSlashCompact): %v", rawC)
+	}
+	return nil
+}
+
 func checkRandomizedLifecycle(bin, tmp string, seed uint32, steps int) error {
 	s, err := newScenarioEnv(bin, tmp, "s10-random", nil)
 	if err != nil {
@@ -1151,6 +1228,7 @@ func main() {
 		{"rewind-no-stale-replay", func() error { return checkRewindNoStaleReplay(bin, tmp) }},
 		{"rewind-same-step-invalidation", func() error { return checkRewindSameStepInvalidation(bin, tmp) }},
 		{"guard-only-config-clears-reads", func() error { return checkGuardOnlyConfigClearsReads(bin, tmp) }},
+		{"stale-episode-and-ctx-resume-suppression", func() error { return checkStaleEpisodeAndCtxResumeSuppression(bin, tmp) }},
 		{"randomized-lifecycle-trace", func() error { return checkRandomizedLifecycle(bin, tmp, seed, stepsFlag) }},
 	}
 

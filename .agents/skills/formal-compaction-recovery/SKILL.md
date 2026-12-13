@@ -7,7 +7,7 @@ description: "Load before changing or reviewing compaction detection, post-compa
 
 After context compaction (or an explicit `ctx_resume`), agy-dart promises two things:
 
-1. Re-orient the model once at the cold boundary (`invocationNum == 0`) with a metadata-free `[agy-dart post-compact anchor]`, without polluting mid-turn or hot-turn prefixes.
+1. Re-orient the model once at the first fresh post-compaction invocation (Turn 0 or mid-turn continuation) with a metadata-free `[agy-dart post-compact anchor]`, while suppressing stale episodes (`CompactionEpisodeStale`), post-`ctx_resume` deliveries (`CtxResumeDeliveredAfterCompact`), pending Turn-0 `/compact` turns, and non-primary/subagent/keepalive sessions.
 2. Clear pre-compact `file_reads` and `file_snapshots` before the next `read_file` runs, so files evicted by compaction are never falsely blocked as "duplicate reads unchanged in context."
 
 Concurrence, commit rollbacks, transcripts exceeding `ReadTail`'s 256 KiB window, and rewinds across compaction episodes break these promises silently. Unit tests rarely hit those orderings, so this skill checks the design exhaustively in a small TLA+ model and drives the real compiled `agy-dart` binary across deterministic edge cases and randomized traces.
@@ -16,10 +16,13 @@ Concurrence, commit rollbacks, transcripts exceeding `ReadTail`'s 256 KiB window
 
 | Property | Plain meaning | Harm if broken |
 |---|---|---|
-| `NoMidTurnAnchorPollution` | A post-compact anchor is only emitted at the cold Turn-0 boundary (`invocationNum == 0`), never on a mid-turn invocation (`invocationNum > 0`). | Injecting a system message mid-turn busts the hot KV-cache prefix and increases token cost. |
+| `NoStaleCompactionAnchor` | Once primary post-compaction activity advances past the compaction step (`CompactionEpisodeStale == true`), `PreInvocation` seals the episode as `NoOp` and never injects an anchor. | Injecting an anchor into an already-active hot turn busts the KV-cache prefix and replays outdated recovery. |
+| `NoAnchorAfterCtxResume` | Once a successful `ctx_resume` tool result lands after compaction (`CtxResumeDeliveredAfterCompact == true`), `PreInvocation` seals the episode as `NoOp` instead of emitting a duplicate anchor. | The agent receives redundant recovery payloads and unnecessary prefix invalidation. |
+| `NoAnchorOnPendingSlashCompact` | When the user submits `/compact` on Turn 0 (`isPendingSlashCompact`), `PreInvocation` never injects a stale anchor for the previous compaction before the new compaction runs. | Old pre-compact state is injected right into the `/compact` turn itself. |
+| `NoNonPrimaryAnchor` | Subagent sessions (`Role != Primary`), keepalive turns, `default`, and `workspace:*` sessions never receive a `[agy-dart post-compact anchor]`. | Subagents or keepalive pings get polluted with the parent conversation's compaction anchor. |
 | `NoHotTurnAnchorInjection` | Appending normal hot turns (even past `ReadTail`'s 256 KiB sliding window) never causes an already-anchored compaction episode to emit another anchor. | Every hot turn after 256 KiB re-injects the anchor and invalidates KV-cache. |
 | `NoStaleEpisodeReplay` | Rewinding to an earlier compaction episode (or a lagging process arriving after a newer compaction) never re-injects an anchor for an older episode. | Stale pre-rewind constraints are re-injected and overwrite the latest dedup key. |
-| `SingleShotAnchorPerEpisode` | Each logical compaction episode emits at most one anchor across concurrent `PreInvocation` calls and commit failures. | Duplicate `[agy-dart post-compact anchor]` steps clutter context and bust KV-cache. |
+| `SingleShotAnchorPerEpisode` | Each logical compaction episode emits at most one anchor across concurrent `PreInvocation` calls (Turn 0 or mid-turn) and commit failures. | Duplicate `[agy-dart post-compact anchor]` steps clutter context and bust KV-cache. |
 | `NoStaleReadDedupAfterCompact` | Once `PreInvocation` completes for a compaction episode (including >256 KiB transcripts and guard-only configs with `ReadDedup` enabled), pre-compact `file_reads` never cause a post-compact `read_file` to be denied as a duplicate. | The agent cannot re-read files it genuinely lost during compaction until it retries to trip bypass. |
 | `NoPostCompactReadWipe` | A lagging `PreInvocation` from the same compaction episode never clears fresh post-compact `file_reads` recorded after recovery already completed. | Read-deduplication protection is silently lost for freshly read post-compact files. |
 | `NoStaleReadDedupAfterResume` | After MCP `ctx_resume({})` returns, pre-resume `file_reads` never falsely block the next `read_file` (even without a `PostToolUse` hook). | Agents in MCP-only hosts or subagent sessions get falsely denied when re-reading files after `ctx_resume`. |
@@ -38,16 +41,16 @@ Two checks, both needed:
 
 ## Does your change touch it
 
-Run both checks when a diff touches any of these. Sync commit: `a7a21d9`
+Run both checks when a diff touches any of these. Sync commit: `8e0e2ae`
 
 Only advance the sync commit after confirming `spec/CompactionRecovery.tla` and `scripts/check-compaction.go` still faithfully describe the new commit's code.
 
 | Code | Model step or check |
 |---|---|
-| `internal/hooks/pre_invocation.go` (`isGuardOnlyConfig`, `Gate`, `Fast`, `Slow`, `buildAnchorForSession`, `computeEpisodeKey`, `compactEpisodeHistory`, `isTurn0`, `KeyCompactInvalidated`, `KeyCompactAnchorInjected`, `ClearSessionReads`, `Sealed`, `Anchor`, `UIAlert`, `NoOp`) | `PreInvStart`, `PreInvDelayedInvalidate`, `PreInvSealAndEmit`; `Turn0Gate`, `SealedAnchorDedup`, `InvalidateOnCompact`, `GateRespectsReadDedup`, `AtomicInvalidateAndMark`, `StableEpisodeKey`, `MonotonicEpisodeHistory`; checker |
+| `internal/hooks/pre_invocation.go` (`isGuardOnlyConfig`, `Gate`, `Fast`, `Slow`, `buildAnchorForSession`, `computeEpisodeKey`, `compactEpisodeHistory`, `isValidAnchorInvocation`, `isPendingSlashCompact`, `isPrimaryConv`, `isKeepaliveTurn`, `KeyCompactInvalidated`, `KeyCompactAnchorInjected`, `ClearSessionReads`, `Sealed`, `Anchor`, `UIAlert`, `NoOp`) | `PreInvStart`, `PreInvDelayedInvalidate`, `PreInvSealAndEmit`; `StaleEpisodeGate`, `ResumeSuppressesAnchor`, `SlashCompactDeferGate`, `PrimarySessionGate`, `SealedAnchorDedup`, `InvalidateOnCompact`, `GateRespectsReadDedup`, `AtomicInvalidateAndMark`, `StableEpisodeKey`, `MonotonicEpisodeHistory`; checker |
 | `internal/hooks/runner.go` (`runHandler`, `UpdateOnce`, `emitOnce`), `internal/store/store.go` (`runImmediateOnce`, `COMMIT`/`ROLLBACK`) | `PreInvSealAndEmit`, `PreInvEmitThenCommitFails`; `CommitBeforeEmit`; checker |
 | `internal/hooks/verdict.go` (`PreInvocationVerdict.render`, `Anchor`, `UIAlert`, `StopVerdict.render`), `internal/hooks/stop.go` | Wire checks in `check-compaction.go` (`stop-hook-wire-invariant`, `uialert-vs-anchor-separation`, 0-metadata anchor) |
-| `internal/transcript/tail.go` (`ReadTail` 256 KiB window), `internal/transcript/usage.go` (`ExtractCompactionSignal`, `buildCompactionSignal`, `detectExplicitCompactionStep`, `extractStepCreatedAt`), `internal/transcript/analyzer.go`, `internal/transcript/history.go` (`RecoverUserInstructions`), `internal/transcript/rehydrate.go` (`ScanActiveSegment`, `ProbeHotFilesOnDisk`, `ProbeActiveSkillsOnDisk`, `BuildInlineRehydration`) | `GrowPastTailWindow`, `HotTurnTailShift`, `ObservedEp`, `ComputedKey`; `TailSeekGuard`, `StableEpisodeKey`; checker (`large-transcript-tail-seek`, `rewind-same-step-invalidation`) and `rehydrate_test.go` |
+| `internal/transcript/tail.go` (`ReadTail` 256 KiB window), `internal/transcript/usage.go` (`ExtractCompactionSignal`, `buildCompactionSignal`, `CompactionEpisodeStale`, `CtxResumeDeliveredAfterCompact`, `isCtxResumeSuccessStep`, `detectExplicitCompactionStep`, `extractStepCreatedAt`), `internal/transcript/analyzer.go`, `internal/transcript/history.go` (`RecoverUserInstructions`), `internal/transcript/rehydrate.go` (`ScanActiveSegment`, `ProbeHotFilesOnDisk`, `ProbeActiveSkillsOnDisk`, `BuildInlineRehydration`) | `GrowPastTailWindow`, `HotTurnTailShift`, `MarkEpisodeStale`, `ObservedEp`, `ComputedKey`; `TailSeekGuard`, `StableEpisodeKey`, `StaleEpisodeGate`, `ResumeSuppressesAnchor`; checker (`large-transcript-tail-seek`, `rewind-same-step-invalidation`, `stale-episode-and-ctx-resume-suppression`) and `rehydrate_test.go` |
 | `internal/store/reads.go` (`ClearSessionReads`, `SnapshotHashes`, `InvalidateReads`, `RecordRead`, `FindDuplicateRead`), `internal/store/metakeys.go` (`KeyCompactInvalidated`, `KeyCompactAnchorInjected`), `internal/store/checkpoints.go` | `PreToolRead`, `CtxResume`, `readCacheEp`, `invMeta`, `anchorMeta`; checker |
 | `internal/hooks/pre_tool_use.go` (`checkReadDedup`, `recordAllowedRead`), `internal/hooks/post_tool_use.go` (`extractInvalidationTargets` for `ctx_resume`) | `PreToolRead`; checker (`cold-boundary-single-shot`, `rewind-same-step-invalidation`, `randomized-lifecycle-trace`) |
 | `internal/contexttools/resume_stats.go` (`callResume`), `internal/contexttools/shed.go` (`longestSliceField`), `internal/config/config.go` (`PostCompactAnchorMaxBytes`, `PostCompactInlineMaxTokens`) | `CtxResume`; `ResumeClearsSessionReads`; checker (`ctx-resume-cache-invalidation-and-wirecap`, `randomized-lifecycle-trace`) |
@@ -67,10 +70,10 @@ go run .agents/skills/formal-compaction-recovery/scripts/check-compaction.go
 
 | Command | Passes when | Time on the reference machine (8 cores) |
 |---|---|---|
-| `run-tlc.go` | last line is `PASS: TLC found no violation in any configuration`. `CompactionRecovery.cfg`: 1,170 distinct states (6,722 generated, depth 14); `CompactionRecoveryDeep.cfg`: 10,265 distinct states (61,773 generated, depth 19). | 2 s |
-| `run-tlc.go --mutants` | ten `CAUGHT` lines. Each sets one guard to `FALSE` and must violate the exact property that guards it. | 9 s |
-| `run-tlc.go --current` | runs `CompactionRecoveryCurrent.cfg` (aligned to `a7a21d9` with all 10 guards `TRUE`). Passes (`PASS: TLC found no violation in any configuration`). | 1 s |
-| `check-compaction.go` | last line starts with `PASS:` and exit code 0 (10/10 checks). | 4 s |
+| `run-tlc.go` | last line is `PASS: TLC found no violation in any configuration`. `CompactionRecovery.cfg`: 20,931 distinct states (211,733 generated, depth 17); `CompactionRecoveryDeep.cfg`: 326,766 distinct states (3,429,691 generated, depth 22). | 3 s |
+| `run-tlc.go --mutants` | thirteen `CAUGHT` lines. Each sets one guard to `FALSE` and must violate the exact property that guards it. | 13 s |
+| `run-tlc.go --current` | runs `CompactionRecoveryCurrent.cfg` (aligned to `8e0e2ae` with all 13 guards `TRUE`). Passes (`PASS: TLC found no violation in CompactionRecoveryCurrent.cfg`). | 1 s |
+| `check-compaction.go` | last line starts with `PASS:` and exit code 0 (11/11 checks, including `stale-episode-and-ctx-resume-suppression`). | 4 s |
 
 The TLC state counts change only when `CompactionRecovery.tla` or a `.cfg` changes; a different count with unchanged files means a different TLC version.
 
@@ -81,9 +84,12 @@ It redirects `HOME`, `USERPROFILE`, `AGY_DART_DB_PATH`, and `AGY_DART_CONFIG_PAT
 
 Guards are constants in `CompactionRecovery.cfg`, all `TRUE` in the target design. Each is a rule the implementation must keep.
 
-| Guard | Rule for the code | What happens without it | Status at `a7a21d9` |
+| Guard | Rule for the code | What happens without it | Status at `8e0e2ae` |
 |---|---|---|---|
-| `Turn0Gate` | Inject `Anchor` only when `invocationNum == 0` (cold boundary). | Mid-turn invocations inject an anchor and bust the hot KV-cache prefix. | Enforced (`pre_invocation.go`: `isTurn0 && !isKeepaliveTurn`) |
+| `StaleEpisodeGate` | When `sig.CompactionEpisodeStale` is `TRUE`, seal `KeyCompactAnchorInjected` and emit `NoOp` without injecting an anchor. | Hot post-compaction turns inject a stale anchor and bust KV-cache. | Enforced (`pre_invocation.go:264-276`, `usage.go:ExtractCompactionSignal`) |
+| `ResumeSuppressesAnchor` | When `sig.CtxResumeDeliveredAfterCompact` is `TRUE`, seal `KeyCompactAnchorInjected` and emit `NoOp` without emitting a duplicate anchor. | Both `ctx_resume` and `PreInvocation` deliver recovery for the same compaction. | Enforced (`pre_invocation.go:264-276`, `usage.go:isCtxResumeSuccessStep`) |
+| `SlashCompactDeferGate` | Skip anchor injection when `isPendingSlashCompact` (`!isMidTurnContinuation && isCompactCmd`) is `TRUE`. | Submitting `/compact` on Turn 0 injects a stale anchor for the prior compaction. | Enforced (`pre_invocation.go:253,257`) |
+| `PrimarySessionGate` | Inject `Anchor` only when `isPrimaryConv && !isKeepaliveTurn` (`Role == Primary`, non-default, non-`workspace:*`). | Subagents or keepalive pings receive the primary conversation's anchor. | Enforced (`pre_invocation.go:254-257`) |
 | `SealedAnchorDedup` | Check and set `KeyCompactAnchorInjected` atomically inside `BEGIN IMMEDIATE` (`UpdateOnce` + `Sealed`). | Concurrent Turn-0 `PreInvocation` processes both emit an anchor for the same episode. | Enforced (`pre_invocation.go`: `Sealed` tx) |
 | `CommitBeforeEmit` | Commit `KeyCompactAnchorInjected` before writing the `Anchor` JSON to stdout. | If `COMMIT` fails after `emitOnce`, SQLite rolls back the mark while stdout already delivered the anchor; the next Turn-0 call emits a second anchor. | Enforced (`runner.go`: `db.UpdateOnce` commits before `emitOnce`) |
 | `InvalidateOnCompact` | Clear session `file_reads` and `file_snapshots` when a new compaction episode is detected. | Post-compact `read_file` hits stale pre-compact `file_reads` and is falsely denied as a duplicate. | Enforced (`pre_invocation.go`: `tx.ClearSessionReads`) |
@@ -98,7 +104,7 @@ Guards are constants in `CompactionRecovery.cfg`, all `TRUE` in the target desig
 
 All 6 pre-existing findings from baseline `a5323ea` (`ReadTail` missing seek, `ctx_resume` no-op `InvalidateReads(nil)`, scalar `KeyCompactAnchorInjected` rewind replay, `metadata.createdAt` + `ReadStep` rollback omission, `Gate` short-circuiting `ReadDedup`, and non-atomic invalidation / emit-before-`COMMIT`) were fixed in `30836b9`.
 
-Commit `a7a21d9` adds segment-scoped post-compaction rehydration (`internal/transcript/rehydrate.go`), disk verification (`ProbeHotFilesOnDisk`, `ProbeActiveSkillsOnDisk`), opt-in bounded inline rehydration (`BuildInlineRehydration`, gated by `postCompactInlineMaxTokens`, default `0`), priority-budgeted `[agy-dart post-compact anchor]` assembly (`DefaultPostCompactAnchorMaxBytes = 2600`, clamped `400..4000`), and `activeSkills`/`hotFiles` enrichment in `ctx_resume` with priority-preserving `<= 8800 B` wire shedding.
+Commit `b2f11c1` (upstream `v1.21.17`–`v1.21.23` parity, verified in `internal/hooks/v1_21_17_recovery_test.go`) deliberately replaced the Turn-0-only `Turn0Gate` (`NoMidTurnAnchorPollution`) contract with mid-turn cold-boundary single-shot injection guarded by `StaleEpisodeGate` (`CompactionEpisodeStale`), `ResumeSuppressesAnchor` (`CtxResumeDeliveredAfterCompact`), `SlashCompactDeferGate` (`isPendingSlashCompact`), and `PrimarySessionGate` (`isPrimaryConv && !isKeepaliveTurn`). `CompactionRecovery.tla`, `run-tlc.go`, and `check-compaction.go` (scenario 11 `stale-episode-and-ctx-resume-suppression`) were updated at sync commit `8e0e2ae`.
 
 ## Reading a result
 
@@ -128,6 +134,6 @@ Never weaken a property, drop a mutant, or add sleeps to get a pass.
 - Abstracted, not modeled in TLC: `buildAnchorForSession` byte-truncation (`DefaultPostCompactAnchorMaxBytes`), `ScanActiveSegment` / `ProbeHotFilesOnDisk` / `BuildInlineRehydration` ranking and disk probing (covered by unit tests in `internal/transcript/rehydrate_test.go`, hook integration tests in `internal/hooks/hooks_test.go`, and real-transcript dry-runs), `security.Redact`, `RecoverUserInstructions` regex classification, `IdleWakeupGuard` cooldowns, and cross-workspace collisions when `convID == "default"` (`c.ID.Direct == ""`).
 - Assumed, not verified: SQLite `BEGIN IMMEDIATE` enforces mutual exclusion across OS processes on the host filesystem, and the OS delivers stdout writes intact once emitted.
 - `check-compaction.go` runs deterministic edge checks plus a single-process seeded randomized trace (default 24 steps) and a 6-worker concurrent `PreInvocation` race. It does not inject `SQLITE_BUSY` or force `COMMIT` failure after stdout write (those failure modes are covered exhaustively by TLC via `AtomicInvalidateAndMark` and `CommitBeforeEmit`).
-- Not covered at all: `fasttools` / workspace index / `SearchCache` coherence (covered by `formal-index-coherence`), sidecar stall watchdog lease transitions, `ctx_execute` / `ctx_search` FTS5 indexing, and memory bank auto-distill content.
+- Not covered at all: `fasttools` / workspace index / `SearchCache` coherence (covered by `formal-index-coherence`), sidecar stall watchdog lease transitions, `post_tool_use.go` `ClearFailuresOnCommit` on `git commit`, `store/checkpoints.go` `ExecutionSnapshot` / `UnresolvedFailures`, `ctx_execute` / `ctx_search` FTS5 indexing (`fts_seam.go`), and memory bank auto-distill content.
 
 If later changes were not rechecked, use `/maintain-formal-verification-skill` to bring this skill back in line with the code.
