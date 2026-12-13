@@ -5,6 +5,8 @@
 
 ## Directory Boundaries
 - `cmd/agy-dart/`: Single-binary CLI entrypoint (`hook`, `cli-filter`, `mcp`, `sidecar`, `install`, `uninstall`, `doctor`, `status`, `mode`, `tool-loading`, `outline`, `audit`, `benchmark`, `version`) and E2E tests (`e2e_test.go`).
+- `cmd/gen-ui-types/`: Pure-Go reflection generator emitting `web/src/generated/api-contract.d.ts` from `internal/sidecar` DTOs.
+- `web/`: Dev-time TypeScript + Preact frontend workspace (`bun.lock`, zero runtime Node/Bun dependency) compiling into `sidecars/dashboard/{index.html,ui/app.js,ui/styles.css}` and `context/ui/diagnostics.html`.
 - `internal/`: All Go subsystems (`archtest`, `buildinfo`, `cli`, `clifilter`, `config`, `contexttools`, `devtools`, `diag`, `fasttools`, `filters`, `handoff`, `hooks`, `hostapi`, `identity`, `index`, `installer`, `lease`, `mcp`, `memorybank`, `outline`, `pathutil`, `proc`, `quota`, `remotefs`, `search`, `security`, `sidecar`, `stablejson`, `store`, `transcript`, `utf8cap`, `watchdog`, `workspace`).
 - `embed.go`: Embeds `sidecars/dashboard/index.html`, `sidecars/dashboard/ui/`, `popout-island-win.ps1`, `popout-island-mac.js`, `context/ui/diagnostics.html`, `skills/`, `rules/`, `dsh/plugin.mjs`, and `plugin.json` directly into the binary.
 - `rules/AGENTS.md`: End-user always-on prefix (strict `prefix:budget`); **never** mix repo dev notes here.
