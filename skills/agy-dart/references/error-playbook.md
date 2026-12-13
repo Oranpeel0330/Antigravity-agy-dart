@@ -28,10 +28,10 @@ Read on demand when hitting guard blocks, edit rollbacks, rejected filter rules,
 
 ## 2. `.agy-dart/filters.json` Rejected Rules
 
-Project CLI filters live in `<workspace>/.agy-dart/filters.json` (fail-open). Inspect with `ctx_doctor` / `doctor`.
+Custom CLI filters live in `<workspace>/.agy-dart/filters.json` (project) and `~/.agy-dart/filters.json` (user-global fallback; override path via `AGY_DART_FILTERS_PATH`), both fail-open. Inspect with `ctx_doctor` / `doctor`.
 - **File errors**: `not_a_file`/`empty_file`, `file_too_large` (`>64 KB`), `invalid_json`/`invalid_schema` (needs `{"rules":[...]}`), `too_many_rules` (`>20`).
 - **Rule errors**: `invalid_id`/`duplicate_id` (`/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/`), `missing_match`/`invalid_keep`/`invalid_drop`, `unsafe_or_invalid_regex` (`isSafeRegex()` blocks nested quantifiers `(a+)+`, overlapping alternations `(a|aa)+`, backreferences `\1`, bounds `min>100`/`max>200`). Fix with anchored literals/char classes per `examples/filters.json`.
-- **Order & safety**: built-in rules run before project rules; `keep` runs before `drop` (keep `keep` narrow so noisy lines do not fill `maxLines`); non-zero exits keep stderr/error anchors (`preserveTailOnFail: true`).
+- **Order & safety**: built-in rules (incl. `gradle`/`gradlew`) run first, then hard-deny guards, then project `.agy-dart/filters.json`, then global `~/.agy-dart/filters.json` (distinct IDs merge; a valid project rule overrides a global rule with the same `id`). `keep` runs before `drop` (keep `keep` narrow so noisy lines do not fill `maxLines`); non-zero exits keep stderr/error anchors (`preserveTailOnFail: true`).
 
 ## 3. `apply_edits` Rollback & Target Mismatch
 

@@ -1,6 +1,6 @@
 # `agy-dart` — AI 审阅技术简报（AI Review Brief）
 
-> **本文档用途**：面向代码审阅 AI / 架构审计 AI / 安全审查 AI 的高密度项目总览与审阅路线图。对应纯 Go 单一可执行文件架构（`CGO_ENABLED=0`）。
+> **本文档用途**：面向代码审阅 AI / 架构审计 AI / 安全审查 AI 的高密度项目总览与审阅路线图。对应纯 Go 单一可执行文件架构（`CGO_ENABLED=0`，功能对标上游 `v1.21.24`）。
 
 ---
 
@@ -38,13 +38,13 @@
 | `cmd/agy-dart/` | CLI 分发入口与黑盒 E2E 测试（`TestE2EBinary`、`TestE2ESidecarAppMode`、`TestE2EHookContract`、`TestE2EAuditAndBenchmark`、`TestE2EIsland`） |
 | `internal/cli/` | 命令行参数解析与 `SilentStderr()` 角色隔离 |
 | `internal/hooks/` | `session-start`、`pre-tool-use`（含 N1 复合命令拦截与敏感文件防护）、`post-tool-use`、`pre-invocation`、`stop` |
-| `internal/clifilter/` & `internal/filters/` | 声明式 CLI 输出压缩规则与自调用防重入（F7） |
+| `internal/clifilter/` & `internal/filters/` | 声明式 CLI 输出压缩规则（含内置 `gradle`、全局 `~/.agy-dart/filters.json`、TAP 指令保真）与自调用防重入（F7） |
 | `internal/fasttools/` & `internal/search/` & `internal/index/` | `batch_search`、`apply_edits`、`read_slices`、`run_checks` 與工作区索引 |
 | `internal/contexttools/` & `internal/mcp/` | `ctx_batch`、`ctx_execute`、`ctx_index`、`ctx_search`、`ctx_stats`、`ctx_doctor`、`ctx_purge`、`ctx_resume` |
 | `internal/store/` | 纯 Go SQLite WAL + FTS5（Porter + Trigram RRF，schema v3 / `user_version = 156`） |
 | `internal/sidecar/` & `internal/watchdog/` & `internal/quota/` | Sidecar Web UI 服务器、Stall Watchdog、配额监测與灵动岛联动 |
 | `internal/islandwin/` | Windows 纯 Go 软件 Direct2D 灵动岛核心域、渲染器与 Win32 宿主（`amd64`/`arm64`） |
-| `internal/devtools/` & `internal/transcript/` | `audit`（`cache`/`quota`/`memory`/`prefix-budget`）與 `benchmark`（`cache`） |
+| `internal/devtools/` & `internal/transcript/` & `internal/checkid/` | `audit`（`cache`/`quota`/`memory`/`prefix-budget`/`harness`/`retro`）、`benchmark`（`cache`）与检查命令身份判定 |
 | `internal/installer/` | 跨宿主安装器（Antigravity、DeepSeek Harness、Claude Code、Codex） |
 | `internal/archtest/` | 架构边界与包依赖不变量静态测试 |
 
@@ -59,5 +59,6 @@ CGO_ENABLED=0 go test -count=1 ./...
 CGO_ENABLED=0 go build -ldflags="-s -w" -o agy-dart ./cmd/agy-dart
 ./agy-dart audit prefix-budget --json
 ./agy-dart audit cache --workspace . --no-live --json
+./agy-dart audit harness --workspace . --json
 ./agy-dart benchmark cache --local --recent 5 --json
 ```

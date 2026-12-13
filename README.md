@@ -21,6 +21,8 @@ Zero extra dependencies · Works automatically in the background · Built-in rig
 
 [How to Install](#how-to-install) · [Sponsors](#sponsors--support) · [Community & Consulting](#community--custom-workflows) · [Pair with agy-cmd](https://github.com/zou172866/Antigravity-agy-cmd) · [Changelog](#changelog) · [Security](SECURITY.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md)
 
+**Standalone Codex plugin** · [Download GTP-dart 0.1.0 with the classic Windows island (ZIP)](https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/main/gtp-dart/GTP-dart-0.1.0-classic-island.zip) · [Install and use](https://github.com/zou172866/Antigravity-agy-dart/tree/main/gtp-dart#english)
+
 </div>
 
 <p align="center">
@@ -82,13 +84,13 @@ Built as a **100% pure-Go (`CGO_ENABLED=0`) single binary** with an embedded SQL
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.24/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.24/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -102,7 +104,7 @@ Clone https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, bu
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.16 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.24 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -184,6 +186,120 @@ By default, `ctx_execute` runs child processes with a credential-stripped enviro
 Repo-local configs (`.agy-dart/config.json` or `.agents/agy-dart.json`) are strictly **tighten-only** and reject `execEnvAllowlist` so an untrusted repository cannot expose extra host environment variables.
 
 ## Changelog
+
+### v1.21.24
+
+Windows PowerShell directory switches using `Set-Location <dir>; <cmd>` now unwrap safely for automatic CLI filtering. You can also share custom filter rules across projects via a global user filters file, and Gradle / Gradle Wrapper builds and tests are now filtered out of the box while keeping errors and stack traces. Update from the agy-dart Context panel or rerun the installer.
+
+- **Windows PowerShell 切目录命令直接生效**：使用单条 `Set-Location <目录>; <命令>` 切到子目录跑构建或测试时，现在可以自动识别并启用输出过滤（同时拒绝通配符、环境变量驱动器等不安全语法，避免语义漂移）。
+- **跨项目共用全局自定义过滤规则**：新增用户级全局过滤配置（默认位于 `~/.agy-dart/filters.json`），不用在每个仓库重复维护同一份规则；项目级与全局规则自动合并，同 ID 规则由项目覆盖全局，诊断面板也会同步展示加载状态。
+- **开箱支持 Gradle / Gradlew 输出降噪**：内置覆盖 `./gradlew`、`.\gradlew.bat` 与 `gradle` 命令，自动剔除大段 `UP-TO-DATE` / `FROM-CACHE` / 下载进度噪声；构建或单测失败时保留编译错误（含 Kotlin）、失败用例与核心堆栈，查询类任务（如 `dependencies` / `tasks`）保留头尾正文。
+
+**升级** 在 Antigravity 的 agy-dart Context 面板点击「检查更新」→「立即更新」，或重新运行安装命令。
+
+<details>
+<summary>技术说明 / Technical notes</summary>
+
+- Issue #32：安全解包单条前导 `Set-Location [-Path|-LiteralPath] <safe_path>;` 与零回溯尾部 `2>&1`，拦截位置历史 `+`/`-`、未引号逗号、通配符、`PSDrive` 与盘符相对路径。
+- Issue #33：新增 `getGlobalFilterRulesPath`（支持 `AGY_DART_FILTERS_PATH`）、`loadGlobalFilterRules`、`inspectGlobalFilterRules` 与第 12 条内置规则 `gradle`（放行 `-i`/`-s`，跳过 `-v`/`-t`/`--continuous`/`--status`/`--stop`/`--scan`/`init`），并将 Gradle 结果接入验证检查点与 `run_checks`。
+
+</details>
+
+### v1.21.23
+
+After compaction, agy-dart recognizes more requests to pause edits or releases and flags unclear withdrawals for confirmation. Long instructions can be read in parts. Summaries of batch checks prioritize conflicting rollout decisions, including a single denial among repeated approvals. Update from the agy-dart Context panel or rerun the installer.
+
+- 压缩会话后，插件能识别“先别发版了，等我消息”“这个文件先别动”和“刚才说可以改那句不算了”等更正。撤回对象不清楚时，会提示再次确认，避免沿用旧授权。
+- 超过 8 KiB 的单条指令现在可以分段找回。预览放不下时会提示继续读取，恢复不完整时也会说明。
+- 压缩批量检查日志时，会优先保留相互冲突的上线判断。即使进度序号不断变化，也更容易看到中间出现的一次禁止上线。
+
+**升级** 在 Antigravity 的 agy-dart Context 面板点击「检查更新」→「立即更新」，或重新运行安装命令。
+
+<details>
+<summary>技术说明 / Technical notes</summary>
+
+- 自动预览最多显示 3 条约束。需要展开时，使用 `ctx_resume` 返回的会话和来源信息，通过 `ctx_search` 逐页读取。恢复明细最多 256 条、合计 256 KiB。
+- `run_checks` 仍受输出长度限制。命令执行成功不代表已获上线许可，涉及修改或发布时请核对最新授权。
+
+</details>
+
+### v1.21.22
+
+After compaction, agy-dart recognizes more conversational Chinese corrections to editing and release permissions. Batch checks keep short multi-line results, including rollout flags. Filtered test logs retain skip and to-do reasons. Update from the agy-dart Context panel or rerun the installer.
+
+- 会话压缩后，能识别更多口语化更正，例如“先别发版了，等我点头”和“源码先别动了，只能改测试”。撤销指定文件或版本的许可时，会保留其他文件或版本的独立许可。
+- 批量检查会保留预算内的多行短回执，方便核对服务名、上线开关和检查数量。超长输出会提示省略，并优先保留诊断和布尔值。
+- 测试日志会保留跳过和待办的原因，便于区分哪些用例已通过、哪些仍需处理。
+
+**升级** 在 Antigravity 的 agy-dart Context 面板点击「检查更新」→「立即更新」，或重新运行安装命令。
+
+<details>
+<summary>技术说明 / Technical notes</summary>
+
+- 压缩后的提示和 `ctx_resume` 使用相同的授权判断规则。涉及修改和发布时，仍应核对用户的最新指令。
+- `run_checks` 和 `apply_edits` 的验证输出受字符数和字节数限制。命令退出成功仅表示退出码为零，上线许可仍需核对业务字段。
+- 测试过滤保留 TAP 的 `# SKIP` 和 `# TODO` 原因以及实际失败信息。超长日志仍可能部分省略。
+
+</details>
+
+### v1.21.21
+
+Compaction now handles more permission withdrawals and preserves task qualifications. Log search recovers more split terms, including short Chinese phrases. Batch previews show omitted matches and command failures. Upgrade from the agy-dart Context panel or run the installer again.
+
+- 压缩后更准确地保留“撤销授权”“改为只读”和“先不要发布”等更正。单条指令过长时，恢复结果会保留遗漏提示和其他待办。
+- 从任务清单中排除代码块里的示例，并保留缩进续行里的操作限制。
+- 改善跨段报错和中文短语的检索。指定来源时，其他项目的日志不再挤占补查名额。标签过长时优先显示正文。
+- 批量命令的结果有省略时会标明命中总数和续查位置。筛选后无匹配也会提示命令失败。执行中的快照会分开相邻命令的输出。
+
+**升级** 在 Antigravity 的 agy-dart Context 面板点击「检查更新」→「立即更新」，或重新运行安装命令。
+
+<details>
+<summary>技术说明 / Technical notes</summary>
+
+- `ctx_resume` 在无法完整恢复用户约束时保留提示。执行涉及授权的操作前，仍应核对用户最新原话。
+- `ctx_batch` 提示还有匹配时，沿用原查询和来源，把提示中的 `offset` 传给 `ctx_search`。原有工具参数和索引格式不变。
+- 跨段补查只用于普通检索没有命中的单个关键词。检索有候选数和字节上限，仅在能校验原文的情况下跨段匹配。
+
+</details>
+
+### v1.21.20
+
+After compaction, expand omitted instructions and see when a task list is incomplete. Search across log boundaries, page through heavily escaped text, and recover partial redacted output after an interruption. Some long records can still exceed storage limits.
+
+**Upgrade** Use Check for updates in the agy-dart Context panel or run the installer again.
+
+- 压缩后能继续展开未显示的禁改指令。待办列表有省略时，会提醒你查看完整清单。
+- 超长单行输出超过归档上限时，尽量保留可安全显示的首尾片段。命令执行期间会暂存已脱敏的部分输出，方便服务意外退出后回查。
+- 改善跨块错误名的检索，支持逐段读完含大量引号、反斜杠或换行的内容。空的密钥字段下方有明确报错时，减少误遮盖。
+
+**升级** 在 Antigravity 右侧 agy-dart Context 面板点击「检查更新」→「立即更新」，或重新运行安装命令。
+
+<details>
+<summary>技术说明 / Technical notes</summary>
+
+- `ctx_resume` 在需要展开指令时返回会话标识。调用 `ctx_search` 可同时传入 `sessionId`、`sourceId` 和 `ord`。恢复前会校验工作区及指令内容，指令变化后需要重新获取。
+- 展开单块时若收到 `nextByteOffset`，沿用 `sourceId` 和 `ord`，将该值传给 `byteOffset` 继续读取。现有调用方式仍可使用。
+- 执行中的快照仅保留部分经过脱敏的完整行。进程过早退出、没有完整行或磁盘不可用时，可能没有快照。超限输出也可能缺失中间内容。需要完整保留的命令请同时写入日志文件。
+
+</details>
+
+### v1.21.19
+
+- **Faster & more reliable Windows command execution**: On Windows systems with PowerShell 7 installed (such as Windows Server 2025), default shell and batch commands now automatically prefer the trusted PowerShell 7 binary (falling back seamlessly to Windows PowerShell 5.1 when unavailable) and avoid opening unused stdin pipes, eliminating cold-start slowdowns and timeouts while staying immune to working-directory binary hijacking.
+- **Cross-platform PowerShell backslash path handling**: Running PowerShell `Get-Content` / `gc` with backslash relative paths on Linux or macOS no longer triggers false denials on small files, while still blocking oversized dumps and sensitive files (such as `.env`) across both literal and normalized paths.
+- **Full-matrix CI reliability**: Hardened cross-platform test stability across Linux, Windows, and macOS on both Node.js 22 and Node.js 24.
+
+### v1.21.18
+
+- **New 0-LLM Prompt & Harness Ablation Audit (`agy-dart audit harness` / `audit prompt`)**: Locally scans workspace and plugin rules, Skills, and hooks in milliseconds to surface outdated weak-model scaffolding—over-emphatic slogan density, ungrounded "double-check" rituals, forced specialist hand-offs / per-step reviewer loops, long micromanaged step recipes, monolithic bloat, and conflicting directives—while exempting hard security/schema/budget boundaries and reminding you of model-tier trade-offs.
+- **Bidirectional cross-session retrospective (`agy-dart audit retro`)**: Alongside friction-driven rule suggestions, offline retro reports now highlight stale/over-scaffolded workspace rules ready for ablation pruning and surface recurring zero-correction multi-step workflows suited for distilling into concise Skills, staying strictly within the `<= 6 KB` UTF-8 summary budget and zero-external-link offline HTML rules.
+
+### v1.21.17
+
+- **Post-compact recovery now passes the exact conversation `sessionId` (`#30`)**: The post-compact anchor prompt now guides the AI to call `ctx_resume({ sessionId: "<id>" })` instead of bare `ctx_resume({})`, so shared multi-window hosts recover your current conversation's user instructions and checkpoint instead of falling back to another window's shared workspace bucket.
+- **Immediate mid-turn compaction recovery without late stale replays (`#31`)**: When auto-compaction fires mid-turn during a long tool chain, the recovery anchor now injects once on the very next continuation step (staying silent afterwards so hot KV-cache is preserved), and any uninjected episode expires cleanly once a turn finishes so later unrelated chats never replay stale file lists or old errors.
+- **Multi-window isolation and automatic decay for zombie check failures (`#31`)**: Post-compact anchors never fall back to shared `workspace:<hash>` buckets when a conversation ID is known; flag-corrected CLI retries (`--flag old` → `--flag new`), broad test suite passes after ad-hoc negative probes, clean `git commit` runs, and multi-turn aging now clear stale ghost failures so hot-cache compaction advice is never stuck indefinitely.
+- **Clearer `cache-audit` skill & host built-in baseline accounting**: `npm run cache:audit` now discovers `~/.agents/skills/` (with symlink deduplication and `--workspace-only` isolation) and separates Antigravity's read-only built-in skills (`hostBaseline`) with zero score penalty.
 
 ### v1.21.16
 
@@ -668,6 +784,8 @@ agy-dart dashboard                      # Open the live dashboard standalone in 
 agy-dart audit cache --no-live          # Audit Prompt Cache config and workspace assets
 agy-dart audit quota                    # Check quota pool status
 agy-dart audit memory                   # Audit memory bank index and topics
+agy-dart audit harness --workspace .    # Static ablation audit for outdated prompt/hook scaffolding
+agy-dart audit retro --workspace .      # Bidirectional retro audit (ablation + skill candidates)
 agy-dart audit prefix-budget --json     # Inspect Turn-0 prefix budget & SHA-256 tool fingerprints
 agy-dart benchmark cache --local        # Replay recent local transcripts for cache hit metrics
 agy-dart outline <file>                 # Print a file's function/class map with line numbers
@@ -686,11 +804,6 @@ CGO_ENABLED=0 go build -ldflags="-s -w" ./cmd/agy-dart
 ./agy-dart audit prefix-budget --json              # Estimate Turn-0 prefix & tool schema fingerprints
 ./agy-dart audit cache --workspace . --no-live --json
 ```
-
-After adding, removing, or editing modules or tests, keep these three places in sync so local checks stay green:
-- **Installer file list** (`scripts/install.mjs`): update `RUNTIME_FILES` (installed by default) or `DEVTOOLS_FILES` (`--with-devtools`) whenever files are added or removed, or `npm run verify:pkg` will fail.
-- **Test count check** (`tests/v1.2-hardening.test.mjs`): when the test count changes, update the hardcoded `computeBriefMetrics(ROOT).testCases` number to match `npm test`.
-- **Review brief** (`AI_REVIEW_BRIEF.md`): after changing tracked source files or test counts, run `node scripts/gen-review-brief.mjs --write` to refresh the numbers, then verify with `npm run brief:check`.
 
 </details>
 
