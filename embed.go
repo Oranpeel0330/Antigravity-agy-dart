@@ -8,7 +8,7 @@ import (
 	"regexp"
 )
 
-//go:embed all:sidecars/dashboard/index.html all:sidecars/dashboard/ui sidecars/dashboard/popout-island-win.ps1 sidecars/dashboard/popout-island-mac.js
+//go:embed all:sidecars/dashboard/index.html all:sidecars/dashboard/ui sidecars/dashboard/popout-island-mac.js
 var dashboard embed.FS
 
 //go:embed context/ui/diagnostics.html
@@ -46,14 +46,6 @@ func Diagnostics(version string) []byte {
 
 func Bundle() fs.FS {
 	return bundle
-}
-
-func PopoutIslandWinScript() []byte {
-	data, err := dashboard.ReadFile("sidecars/dashboard/popout-island-win.ps1")
-	if err != nil {
-		panic(fmt.Sprintf("agydart: read popout-island-win.ps1: %v", err))
-	}
-	return data
 }
 
 func PopoutIslandMacScript() []byte {

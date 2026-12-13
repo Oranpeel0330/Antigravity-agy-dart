@@ -76,7 +76,6 @@ func TestDashboardAssets(t *testing.T) {
 	required := []string{
 		"index.html",
 		"ui/app.js",
-		"popout-island-win.ps1",
 		"popout-island-mac.js",
 	}
 	for _, name := range required {
@@ -89,10 +88,6 @@ func TestDashboardAssets(t *testing.T) {
 		}
 	}
 
-	winScript := PopoutIslandWinScript()
-	if len(winScript) == 0 {
-		t.Fatal("PopoutIslandWinScript is empty")
-	}
 	macScript := PopoutIslandMacScript()
 	if len(macScript) == 0 {
 		t.Fatal("PopoutIslandMacScript is empty")
