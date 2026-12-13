@@ -28,7 +28,7 @@ function yamlDouble(v) {
 }
 
 function getManagedPaths(home) {
-  const runtime = path.join(home, ".agy-dart", "runtime");
+  const runtime = path.join(home, ".agy-dart", "dsh-runtime");
   return {
     node: process.execPath,
     fast: path.join(runtime, "fast", "mcp-server.mjs"),

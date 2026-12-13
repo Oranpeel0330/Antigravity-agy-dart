@@ -366,7 +366,7 @@ test("Wave1-B1 (M07): DSH multi-profile tracking keeps shared runtime alive unti
   await runTargets(ROOT, ["uninstall", "--target", "dsh", "--profile", "web"], home);
   assert.equal(fs.readFileSync(webPatch, "utf8"), "[]\n");
   assert.match(fs.readFileSync(desktopPatch, "utf8"), /id: agy-dart-native/);
-  assert.equal(fs.existsSync(path.join(home, ".agy-dart", "runtime")), true, "Runtime must survive while desktop profile remains");
+  assert.equal(fs.existsSync(path.join(home, ".agy-dart", "dsh-runtime")), true, "Runtime must survive while desktop profile remains");
   assert.deepEqual(listRecordedProfiles(home), ["desktop"]);
   await runTargets(ROOT, ["doctor", "--target", "dsh"], home);
 
@@ -377,7 +377,7 @@ test("Wave1-B1 (M07): DSH multi-profile tracking keeps shared runtime alive unti
   assert.equal(fs.readFileSync(desktopPatch, "utf8"), "[]\n");
   assert.equal(fs.readFileSync(webPatch, "utf8"), "[]\n");
   assert.equal(fs.existsSync(path.join(home, ".agy-dart", "dsh-install.json")), false);
-  assert.equal(fs.existsSync(path.join(home, ".agy-dart", "runtime")), false, "Runtime cleaned once all profiles uninstalled");
+  assert.equal(fs.existsSync(path.join(home, ".agy-dart", "dsh-runtime")), false, "Runtime cleaned once all profiles uninstalled");
 });
 
 test("Wave1-B1 (M08): targets.lock reclaims dead-PID stale lock safely under race, respects fresh empty-file window & EPERM", async (t) => {

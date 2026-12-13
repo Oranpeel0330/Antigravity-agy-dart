@@ -337,6 +337,7 @@ const ENGINE_ENTRIES = [
   ["context/server.js", "`agy-dart_context` MCP stdio 服务端：紧凑 JSON 输出、出站 JSON-RPC `<= 8,800 B` 线长硬封顶、按客户端 `io.modelcontextprotocol/ui` 渐进式暴露 `ui://agy-dart/diagnostics.html` 内联 MCP App 卡片与 `structuredContent`，保留非 UI 端冻结规范排序 `TOOL_DEFINITIONS`"],
   ["context/ui/diagnostics.html", "零依赖单文件 SEP-1865 MCP App 内联诊断卡片：自动跟随宿主主题与 CSS 变量，可视化渲染 `ctx_stats` 节省率/Feature ROI 与 `ctx_doctor` 运行健康状态"],
   ["dsh/plugin.mjs", "DSH 原生工具桥接插件：透明挂接 pre/execute/result 钩子，失败/取消读自动失效待定缓存并保持 fail-open"],
+  ["dsh/recovery.mjs", "DSH 当前会话压缩后恢复用户约束、核对来源并按会话分页读取"],
   ["bin/agy-dart.mjs", "统一 CLI 入口（devtools）：派发 install/doctor/dashboard/popout/benchmark/cache-audit/prefix-budget/memory/retro/harness/outline"],
   ["install.ps1", "Windows 一键安装/诊断/状态/模式切换 PowerShell 引导脚本（支持远程 `irm | iex` 与本地 `scripts/install.mjs` 路由，非交互）"],
   ["install.sh", "macOS / Linux 一键安装与管理 POSIX `sh` 引导脚本（支持远程 `curl | sh` 与本地 `scripts/install.mjs` 透传，非交互）"],

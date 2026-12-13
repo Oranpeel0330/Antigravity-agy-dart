@@ -806,6 +806,10 @@ node bin/agy-dart.mjs install --target claude        # Install for Claude Code
 node bin/agy-dart.mjs install --target codex         # Install for Codex
 ```
 
+DSH uses `~/.agy-dart/dsh-runtime`. Upgrade each existing profile with `node bin/agy-dart.mjs install --target dsh --profile desktop`, replacing `desktop` with the profile name. This leaves the old shared runtime in place for other tools. Keep `--mcp-only` if you want MCP servers alone.
+
+The native DSH plugin links tool calls to the active session. After compaction, it previews recent user constraints from that session. Recovery scans up to 8,192 events and 256 KiB of user text. For partial previews, use `ctx_resume` and follow any `ctx_search` instructions. Confirm unclear permissions with the user. MCP-only installs skip these native hooks.
+
 Handy CLI utilities:
 
 ```bash

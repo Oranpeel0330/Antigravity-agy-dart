@@ -309,12 +309,14 @@ test("v1.7.7 --target dsh installs, preserves user cordis.patch.yml, handles emp
   await runTargets(src, ["uninstall", "--target", "dsh"], home);
   assert.equal(fs.readFileSync(webPatch, "utf8"), emptyDoc);
 
-  // 3. Coexistence with codex keeps shared runtime alive until all hosts uninstall
+  // 3. Removing Codex only removes its runtime, leaving the DSH install intact.
   fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
   await runTargets(src, ["install", "--target", "dsh,codex"], home);
   await runTargets(src, ["uninstall", "--target", "codex"], home);
-  assert.equal(fs.existsSync(path.join(home, ".agy-dart", "runtime")), true);
+  assert.equal(fs.existsSync(path.join(home, ".agy-dart", "runtime")), false);
+  assert.equal(fs.existsSync(path.join(home, ".agy-dart", "dsh-runtime")), true);
   await runTargets(src, ["doctor", "--target", "dsh"], home);
   await runTargets(src, ["uninstall", "--target", "dsh"], home);
+  assert.equal(fs.existsSync(path.join(home, ".agy-dart", "dsh-runtime")), false);
   assert.equal(fs.existsSync(path.join(home, ".agy-dart", "runtime")), false);
 });

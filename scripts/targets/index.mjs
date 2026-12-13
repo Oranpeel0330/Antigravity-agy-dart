@@ -6,7 +6,7 @@ import * as claude from "./claude-code.mjs";
 import * as codex from "./codex.mjs";
 import * as dsh from "./dsh.mjs";
 import * as agy from "./antigravity.mjs";
-import { cleanupRuntime, guardPath, manageFiles, read, serverCommands, syncSharedRuntime } from "./shared.mjs";
+import { cleanupRuntime, guardPath, manageFiles, read, runtimeForTarget, serverCommands, syncSharedRuntime } from "./shared.mjs";
 import { RUNTIME_FILES, DEVTOOLS_FILES, FILES_TO_COPY, checkNodeAndSqlite, isProjectPathArgument, verifyMcpServer } from "../install.mjs";
 
 const DEFAULT_FRESH_LOCK_GRACE_MS = 2000;
@@ -455,7 +455,7 @@ export async function runTargets(src, argv, home = os.homedir(), options = {}) {
         agy.run(src, parsed.agyArgs);
         continue;
       }
-      const runtime = path.join(home, ".agy-dart/runtime");
+      const runtime = runtimeForTarget(home, name);
       const specs = adapters[name].specs(home, src, runtime, {
         profile: parsed.profile,
         mcpOnly: parsed.mcpOnly,
@@ -464,12 +464,13 @@ export async function runTargets(src, argv, home = os.homedir(), options = {}) {
       if (action === "install") {
         const withDevtools = parsed.withDevtools;
         syncSharedRuntime(src, home, withDevtools ? FILES_TO_COPY : RUNTIME_FILES, {
+          host: name,
           preserveFiles: withDevtools ? [] : DEVTOOLS_FILES
         });
         manageFiles(home, name, specs, action);
       } else if (action === "uninstall") {
         manageFiles(home, name, specs, action);
-        cleanupRuntime(home);
+        cleanupRuntime(home, name);
       } else {
         for (const spec of specs) {
           const raw = read(spec.file);

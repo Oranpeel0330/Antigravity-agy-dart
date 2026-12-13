@@ -23,8 +23,11 @@ export function writeFileAtomicSync(file, data) {
     fs.renameSync(tmp, file);
   } finally { fs.rmSync(tmp, { force: true }); }
 }
-export function syncSharedRuntime(srcRoot, homeDir, manifest, { preserveFiles = [] } = {}) {
-  const dir = path.join(homeDir, ".agy-dart", "runtime");
+export function runtimeForTarget(home, host) {
+  return path.join(home, ".agy-dart", host === "dsh" ? "dsh-runtime" : "runtime");
+}
+export function syncSharedRuntime(srcRoot, homeDir, manifest, { preserveFiles = [], host } = {}) {
+  const dir = runtimeForTarget(homeDir, host);
   const marker = path.join(dir, ".installed-files.json");
   if (fs.existsSync(dir) && read(marker) === null && fs.readdirSync(dir).length) throw Error("Unmanaged runtime: " + dir);
   const normRel = (rel) => {
@@ -280,10 +283,22 @@ export function skillSpecs(home, dir, src) {
   for (const auxDir of ["references", "examples", "scripts", "resources"]) walk(auxDir, 1);
   return relFiles.map((rel) => skillFileSpec(home, dir, src, rel));
 }
-export function cleanupRuntime(home) {
+export function cleanupRuntime(home, host) {
   const base = path.join(home,".agy-dart");
-  if (["claude","codex","dsh"].some(host => read(path.join(base,host+"-install.json")) !== null)) return;
-  const dir = path.join(base,"runtime"), marker = path.join(dir,".installed-files.json");
+  const owners = host === "dsh" ? ["dsh"] : ["claude", "codex", "opencode"];
+  if (owners.some(name => read(path.join(base, name + "-install.json")) !== null)) return;
+  if (host !== "dsh") {
+    // An unconverted profile may still point at the original shared runtime.
+    const raw = read(path.join(base, "dsh-install.json"));
+    if (raw !== null) {
+      let receipt;
+      try { receipt = JSON.parse(raw); } catch { return; }
+      if (receipt?.version !== 2 || !receipt.files) return;
+      const profiles = Object.entries(receipt.files).filter(([file]) => path.basename(file) === "cordis.patch.yml");
+      if (!profiles.length || profiles.some(([, entry]) => entry?.undo?.dedicated !== true || entry.transition)) return;
+    }
+  }
+  const dir = runtimeForTarget(home, host), marker = path.join(dir,".installed-files.json");
   const list = read(marker);
   if (!list) return;
   const parents = new Set();

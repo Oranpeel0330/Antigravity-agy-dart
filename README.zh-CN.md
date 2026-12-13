@@ -804,6 +804,10 @@ node bin/agy-dart.mjs install --target claude        # 装到 Claude Code
 node bin/agy-dart.mjs install --target codex         # 装到 Codex
 ```
 
+DSH 使用独立目录 `~/.agy-dart/dsh-runtime`。升级已有配置时，逐个运行 `node bin/agy-dart.mjs install --target dsh --profile desktop`，把 `desktop` 换成对应的配置名。旧共享目录会保留，供其他工具继续使用。仅使用 MCP 的配置请保留 `--mcp-only`。
+
+DSH 原生插件会把工具调用关联到当前会话。压缩后，插件最多回看 8,192 个事件、256 KiB 用户文本，预览本会话中识别出的用户约束。预览不完整时，可用 `ctx_resume` 查看恢复结果，再按提示用 `ctx_search` 分页读取。授权不明确时应向用户确认。仅安装 MCP 时不会启用这些原生功能。
+
 几个顺手的命令行小工具：
 
 ```bash

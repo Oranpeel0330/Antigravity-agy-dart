@@ -901,8 +901,9 @@ export function specs(home, src, runtime, options = {}) {
       : [resolveProfileName(home, options.profile)];
   const explicitMcpOnly = typeof options.mcpOnly === "boolean" ? options.mcpOnly : undefined;
 
-  function expectedPatchEntries(executable = process.execPath, mcpOnly = Boolean(explicitMcpOnly)) {
-    const servers = serverCommands(runtime, executable);
+  const legacyRuntime = path.join(home, ".agy-dart", "runtime");
+  function expectedPatchEntries(executable = process.execPath, mcpOnly = Boolean(explicitMcpOnly), root = runtime) {
+    const servers = serverCommands(root, executable);
     const entries = [
       {
         id: "mcp-agy-dart-fast",
@@ -930,7 +931,7 @@ export function specs(home, src, runtime, options = {}) {
     if (!mcpOnly) {
       entries.push({
         id: "agy-dart-native",
-        name: path.join(runtime, "dsh", "plugin.mjs")
+        name: path.join(root, "dsh", "plugin.mjs")
       });
     }
     return [{ insert: entries }];
@@ -978,7 +979,7 @@ export function specs(home, src, runtime, options = {}) {
     }
   }
 
-  function ownedRange(raw, executable = process.execPath, mcpOnly) {
+  function ownedRange(raw, executable = process.execPath, mcpOnly, allowLegacy = false) {
     const startIdx = raw.indexOf(start);
     if (startIdx < 0) return null;
     const offset = raw.lastIndexOf("\n", startIdx) + 1;
@@ -1027,10 +1028,9 @@ export function specs(home, src, runtime, options = {}) {
 
     const body = raw.slice(bodyStart, endLineStart);
     const parsed = parseYamlBlock(body);
-    const expectedCandidates =
-      typeof mcpOnly === "boolean"
-        ? [expectedPatchEntries(executable, mcpOnly)]
-        : [expectedPatchEntries(executable, false), expectedPatchEntries(executable, true)];
+    const modes = typeof mcpOnly === "boolean" ? [mcpOnly] : [false, true];
+    const roots = allowLegacy ? [runtime, legacyRuntime] : [runtime];
+    const expectedCandidates = roots.flatMap(root => modes.map(mode => expectedPatchEntries(executable, mode, root)));
     if (parsed === null || !expectedCandidates.some((expected) => deepEqualYaml(parsed, expected))) {
       throw Error("Conflicting agy-dart DSH patch block");
     }
@@ -1038,7 +1038,8 @@ export function specs(home, src, runtime, options = {}) {
   }
 
   function remove(raw, undo = {}) {
-    const range = ownedRange(raw, undo.executable, undo.mcpOnly);
+    // Only a prior installer receipt can authorize migration of a reformatted block.
+    const range = ownedRange(raw, undo.executable, undo.mcpOnly, !undo.dedicated && Boolean(undo.executable));
     if (!range) {
       checkUnmanaged(raw);
       return raw;
@@ -1096,6 +1097,7 @@ export function specs(home, src, runtime, options = {}) {
             rendered,
             {
               replacedEmptyArray: true,
+              dedicated: runtime !== legacyRuntime,
               hadTrailingNewline: Boolean(emptyMatch[3]),
               executable: process.execPath,
               mcpOnly,
@@ -1107,6 +1109,7 @@ export function specs(home, src, runtime, options = {}) {
         const addedNewline = raw.length > 0 && !raw.endsWith("\n");
         return insertConfig(raw, raw.length, (addedNewline ? newline : "") + rendered, {
           addedNewline,
+          dedicated: runtime !== legacyRuntime,
           executable: process.execPath,
           mcpOnly,
           profile

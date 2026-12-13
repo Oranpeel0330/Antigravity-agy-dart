@@ -73,6 +73,7 @@
     "hooks/cli-filter.mjs",
     "hooks/filter-rules.mjs",
     "dsh/plugin.mjs",
+    "dsh/recovery.mjs",
     "sidecars/dashboard/sidecar.json",
     "sidecars/dashboard/server.mjs",
     "sidecars/dashboard/index.html",
