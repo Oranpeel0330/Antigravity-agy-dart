@@ -25,6 +25,12 @@ const (
 	RoleAudit
 	RoleBenchmark
 	RoleIsland
+	RoleSearch
+	RoleSlice
+	RoleEdit
+	RoleCheck
+	RoleSwarmBrief
+	RoleMCPConfig
 )
 
 func (r Role) String() string {
@@ -59,6 +65,18 @@ func (r Role) String() string {
 		return "benchmark"
 	case RoleIsland:
 		return "island"
+	case RoleSearch:
+		return "search"
+	case RoleSlice:
+		return "slice"
+	case RoleEdit:
+		return "edit"
+	case RoleCheck:
+		return "check"
+	case RoleSwarmBrief:
+		return "swarm-brief"
+	case RoleMCPConfig:
+		return "mcp-config"
 	default:
 		return "unknown"
 	}
@@ -81,6 +99,66 @@ type Command struct {
 	SandboxTmp       bool
 	SchemaProfile    string
 	SchemaProfileSet bool
+	ToolsRaw         string
+	ToolsSet         bool
+	SchemaCompat     string
+	SchemaCompatSet  bool
+
+	Host            string
+	MCPConfigServer string
+	Rules           bool
+	RulesOnly       bool
+
+	BinShim    bool
+	BinShimDir string
+
+	Cwd         string
+	MaxChars    int
+	HasMaxChars bool
+	JSONRaw     string
+	JSONRawSet  bool
+	JSONB64     string
+	JSONB64Set  bool
+	FromFile    string
+	FromFileSet bool
+	Stdin       bool
+
+	SearchType          string
+	SearchPath          string
+	SearchGlob          string
+	SearchFileType      string
+	SearchOutputMode    string
+	SearchSortBy        string
+	SearchContext       int
+	SearchHasContext    bool
+	SearchMaxResults    int
+	SearchHasMaxResults bool
+	SearchIgnoreCase    bool
+	SearchCaseSensitive bool
+	SearchMultiline     bool
+	SearchEnclosing     bool
+
+	SliceOutlines []string
+	SliceSymbols  []string
+	SliceMode     string
+
+	EditSpecs          []EditFileSpec
+	EditDiff           bool
+	EditDiffSet        bool
+	EditDryRun         bool
+	EditDryRunSet      bool
+	EditBestEffort     bool
+	EditBestEffortSet  bool
+	EditVerify         string
+	EditVerifySet      bool
+	EditVerifyTimeout  int
+	EditMaxVerifyChars int
+
+	CheckFailFast    bool
+	CheckFailFastSet bool
+	CheckOutputMode  string
+	CheckConcurrency int
+	CheckTimeoutSec  int
 
 	Rule    string
 	B64     string
@@ -169,6 +247,38 @@ func Parse(args []string) (Command, error) {
 		// a newer launcher never keeps an older island from starting.
 		cmd.Role = RoleIsland
 		return cmd, nil
+	case "search":
+		cmd.Role = RoleSearch
+		if err := parseFastToolCLI(&cmd, rest); err != nil {
+			return cmd, err
+		}
+		return cmd, nil
+	case "slice":
+		cmd.Role = RoleSlice
+		if err := parseFastToolCLI(&cmd, rest); err != nil {
+			return cmd, err
+		}
+		return cmd, nil
+	case "edit":
+		cmd.Role = RoleEdit
+		if err := parseFastToolCLI(&cmd, rest); err != nil {
+			return cmd, err
+		}
+		return cmd, nil
+	case "check":
+		cmd.Role = RoleCheck
+		if err := parseFastToolCLI(&cmd, rest); err != nil {
+			return cmd, err
+		}
+		return cmd, nil
+	case "swarm-brief":
+		cmd.Role = RoleSwarmBrief
+	case "mcp-config":
+		cmd.Role = RoleMCPConfig
+		cmd.Host = "generic"
+		cmd.MCPConfigServer = "unified"
+		cmd.SchemaProfile = "full"
+		cmd.SchemaCompat = "standard"
 	default:
 		return Command{Role: RoleUnknown}, fmt.Errorf("unknown command %q", sub)
 	}
@@ -228,6 +338,51 @@ func Parse(args []string) (Command, error) {
 				return cmd, err
 			}
 			cmd.Profile = v
+		case "--tools":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			cmd.ToolsRaw = v
+			cmd.ToolsSet = true
+		case "--schema-compat":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			norm := strings.ToLower(strings.TrimSpace(v))
+			if norm != "standard" && norm != "minimal" {
+				return cmd, fmt.Errorf("invalid --schema-compat %q (want standard|minimal)", v)
+			}
+			cmd.SchemaCompat = norm
+			cmd.SchemaCompatSet = true
+		case "--host":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			cmd.Host = strings.ToLower(strings.TrimSpace(v))
+		case "--server":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			cmd.MCPConfigServer = strings.ToLower(strings.TrimSpace(v))
+		case "--rules":
+			cmd.Rules = true
+		case "--rules-only":
+			cmd.RulesOnly = true
+		case "--bin-shim":
+			cmd.BinShim = true
+		case "--bin-shim-dir":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return cmd, fmt.Errorf("flag --bin-shim-dir requires a non-empty directory path")
+			}
+			cmd.BinShimDir = v
 		case "--mcp-only":
 			cmd.MCPOnly = true
 		case "--json":
@@ -348,6 +503,48 @@ func Parse(args []string) (Command, error) {
 			}
 		default:
 			return cmd, fmt.Errorf("unknown mcp server %q", cmd.MCPServer)
+		}
+		if cmd.Profile != "" {
+			p := strings.ToLower(strings.TrimSpace(cmd.Profile))
+			if p != "full" && p != "readonly" && p != "minimal" {
+				return cmd, fmt.Errorf("invalid --profile %q (want full|readonly|minimal)", cmd.Profile)
+			}
+			cmd.Profile = p
+		}
+	case RoleMCPConfig:
+		if len(cmd.Positionals) > 0 {
+			return cmd, fmt.Errorf("unexpected positional argument %q for mcp-config (use --server)", cmd.Positionals[0])
+		}
+		switch cmd.Host {
+		case "generic", "claude", "codex", "cursor", "agy":
+		default:
+			return cmd, fmt.Errorf("invalid --host %q (want generic|claude|codex|cursor|agy)", cmd.Host)
+		}
+		switch cmd.MCPConfigServer {
+		case "unified", "fast", "context":
+			if cmd.MCPConfigServer != "unified" && !cmd.SchemaProfileSet {
+				cmd.SchemaProfile = "compact"
+			}
+		default:
+			return cmd, fmt.Errorf("invalid --server %q (want unified|fast|context)", cmd.MCPConfigServer)
+		}
+		if cmd.Profile != "" {
+			p := strings.ToLower(strings.TrimSpace(cmd.Profile))
+			if p != "full" && p != "readonly" && p != "minimal" {
+				return cmd, fmt.Errorf("invalid --profile %q (want full|readonly|minimal)", cmd.Profile)
+			}
+			cmd.Profile = p
+		}
+	case RoleSwarmBrief:
+		if len(cmd.Positionals) > 0 {
+			return cmd, fmt.Errorf("unexpected positional argument %q for swarm-brief", cmd.Positionals[0])
+		}
+		if cmd.Profile != "" {
+			p := strings.ToLower(strings.TrimSpace(cmd.Profile))
+			if p != "full" && p != "readonly" && p != "minimal" {
+				return cmd, fmt.Errorf("invalid --profile %q (want full|readonly|minimal)", cmd.Profile)
+			}
+			cmd.Profile = p
 		}
 	case RoleMode:
 		if cmd.Mode == "" && len(cmd.Positionals) > 0 {

@@ -175,10 +175,10 @@ func TestReadOnlyWALAllowsReadsRejectsWritesAndSkipsCheckpoint(t *testing.T) {
 
 func TestChildProcessZeroByteStderr(t *testing.T) {
 	if os.Getenv("AGY_DART_TEST_SQLITE_STDERR") == "1" {
-		dbPath := filepath.Join(os.TempDir(), fmt.Sprintf("agy-sqlite-stderr-%d.db", os.Getpid()))
-		defer os.Remove(dbPath)
-		defer os.Remove(dbPath + "-wal")
-		defer os.Remove(dbPath + "-shm")
+		dbPath := os.Getenv("AGY_DART_TEST_SQLITE_DB")
+		if dbPath == "" {
+			dbPath = filepath.Join(os.TempDir(), fmt.Sprintf("agy-sqlite-stderr-%d.db", os.Getpid()))
+		}
 
 		db, err := Open(dbPath, Options{})
 		if err != nil {
@@ -197,8 +197,12 @@ func TestChildProcessZeroByteStderr(t *testing.T) {
 		os.Exit(0)
 	}
 
+	dbPath := filepath.Join(t.TempDir(), "stderr-test.db")
 	cmd := exec.Command(os.Args[0], "-test.run=^TestChildProcessZeroByteStderr$")
-	cmd.Env = append(os.Environ(), "AGY_DART_TEST_SQLITE_STDERR=1")
+	cmd.Env = append(os.Environ(),
+		"AGY_DART_TEST_SQLITE_STDERR=1",
+		"AGY_DART_TEST_SQLITE_DB="+dbPath,
+	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

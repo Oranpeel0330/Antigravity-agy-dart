@@ -371,7 +371,7 @@ func buildSpec(j Job, workdir string, childEnv []string, timeout time.Duration, 
 		if err != nil {
 			return proc.Spec{}, nil, err
 		}
-		pyEnv := BuildSafeChildEnv(childEnv, nil, map[string]string{
+		pyEnv := BuildSafeChildEnv(childEnv, j.EnvAllowlist, map[string]string{
 			"PYTHONIOENCODING": "utf-8",
 			"PYTHONUTF8":       "1",
 		})
