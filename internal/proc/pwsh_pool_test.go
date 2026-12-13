@@ -114,9 +114,9 @@ func TestPowerShellPoolStateIsolationStdinEOFAndTimeoutFlush(t *testing.T) {
 
 	dir := t.TempDir()
 
-	// 1. Mutate env, global var, function, alias, startup function/alias overrides, PSDefaultParameterValues, StrictMode, and ErrorActionPreference in call A.
+	// 1. Mutate env, global var, function, alias, startup function/alias overrides, shadow Remove-Item, PSDefaultParameterValues, StrictMode, and ErrorActionPreference in call A.
 	resA, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
-		Code:       "$env:AGY_POOL_LEAK='secretA'; $global:agyLeakVar='globA'; function global:Get-AgyLeak { 'fnA' }; Set-Alias -Name agyleak -Value Write-Output; Set-Alias -Name ls -Value Write-Output -Scope Global -Force -Option AllScope; function global:mkdir { 'hijacked-mkdir' }; Set-StrictMode -Version Latest; $global:PSDefaultParameterValues['Out-String:Width']=7; $global:ErrorActionPreference='Stop'; Write-Output 'set'",
+		Code:       "$env:AGY_POOL_LEAK='secretA'; $global:agyLeakVar='globA'; function global:Get-AgyLeak { 'fnA' }; function global:Remove-Item { 'noop' }; Set-Alias -Name agyleak -Value Write-Output; Set-Alias -Name ls -Value Write-Output -Scope Global -Force -Option AllScope; function global:mkdir { 'hijacked-mkdir' }; Set-StrictMode -Version Latest; $global:PSDefaultParameterValues['Out-String:Width']=7; $global:ErrorActionPreference='Stop'; Write-Output 'set'",
 		Dir:        dir,
 		PreferPwsh: true,
 		Timeout:    15 * time.Second,
@@ -125,9 +125,9 @@ func TestPowerShellPoolStateIsolationStdinEOFAndTimeoutFlush(t *testing.T) {
 		t.Fatalf("call A failed: exit=%d err=%v stderr=%q", resA.ExitCode, err, resA.Stderr.String())
 	}
 
-	// 2. Call B must observe zero leaked state from call A (including restored startup alias/function & cleared PSDefaultParameterValues).
+	// 2. Call B must observe zero leaked state from call A (including un-hijacked Remove-Item, restored startup alias/function & cleared PSDefaultParameterValues).
 	resB, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
-		Code:       `"env=[$env:AGY_POOL_LEAK] var=[$global:agyLeakVar] eap=[$ErrorActionPreference] fn=[$(Get-Command Get-AgyLeak -EA SilentlyContinue | % Name)] alias=[$(Get-Alias agyleak -EA SilentlyContinue | % Name)] ls=[$((Get-Alias ls -EA SilentlyContinue).Definition)] mkdirHijack=[$((Get-Item Function:\mkdir -EA SilentlyContinue).Definition -eq 'hijacked-mkdir')] pdpv=[$($global:PSDefaultParameterValues.Count)]"`,
+		Code:       `"env=[$env:AGY_POOL_LEAK] var=[$global:agyLeakVar] eap=[$ErrorActionPreference] fn=[$(Get-Command Get-AgyLeak -EA SilentlyContinue | % Name)] rmType=[$((Get-Command Remove-Item).CommandType)] alias=[$(Get-Alias agyleak -EA SilentlyContinue | % Name)] ls=[$((Get-Alias ls -EA SilentlyContinue).Definition)] mkdirHijack=[$((Get-Item Function:\mkdir -EA SilentlyContinue).Definition -eq 'hijacked-mkdir')] pdpv=[$($global:PSDefaultParameterValues.Count)]"`,
 		Dir:        dir,
 		PreferPwsh: true,
 		Timeout:    15 * time.Second,
@@ -136,7 +136,7 @@ func TestPowerShellPoolStateIsolationStdinEOFAndTimeoutFlush(t *testing.T) {
 		t.Fatalf("call B failed: exit=%d err=%v stderr=%q", resB.ExitCode, err, resB.Stderr.String())
 	}
 	gotB := strings.TrimSpace(resB.Stdout.String())
-	if strings.Contains(gotB, "Write-Output") || strings.Contains(gotB, "mkdirHijack=[True]") || !strings.Contains(gotB, "env=[] var=[] eap=[Continue] fn=[] alias=[]") || !strings.Contains(gotB, "pdpv=[0]") {
+	if strings.Contains(gotB, "noop") || strings.Contains(gotB, "Write-Output") || strings.Contains(gotB, "mkdirHijack=[True]") || !strings.Contains(gotB, "rmType=[Cmdlet]") || !strings.Contains(gotB, "env=[] var=[] eap=[Continue] fn=[]") || !strings.Contains(gotB, "alias=[]") || !strings.Contains(gotB, "pdpv=[0]") {
 		t.Fatalf("state leaked across pooled calls: got %q", gotB)
 	}
 

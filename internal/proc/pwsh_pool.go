@@ -251,7 +251,7 @@ while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 		[Console]::Error.WriteLine($_.ToString())
 		$__agyCode = 1
 	} finally {
-		Set-StrictMode -Off
+		Microsoft.PowerShell.Core\Set-StrictMode -Off
 		$global:ErrorActionPreference = 'Continue'
 		$ErrorActionPreference = 'Continue'
 		$global:ProgressPreference = 'SilentlyContinue'
@@ -278,46 +278,46 @@ while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 				[System.Environment]::SetEnvironmentVariable($__agyE.Key, $__agyE.Value)
 			}
 		}
-		foreach ($__agyV in (Get-Variable -Scope Global -ErrorAction SilentlyContinue)) {
+		foreach ($__agyV in (Microsoft.PowerShell.Utility\Get-Variable -Scope Global -ErrorAction SilentlyContinue)) {
 			if (-not $__agyBaseVars.Contains($__agyV.Name)) {
-				Remove-Variable -Name $__agyV.Name -Scope Global -Force -ErrorAction SilentlyContinue
+				Microsoft.PowerShell.Utility\Remove-Variable -Name $__agyV.Name -Scope Global -Force -ErrorAction SilentlyContinue
 			}
 		}
 		$__agyCurFuncs = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
-		foreach ($__agyF in (Get-ChildItem Function:\ -ErrorAction SilentlyContinue)) {
+		foreach ($__agyF in (Microsoft.PowerShell.Management\Get-ChildItem Function:\ -ErrorAction SilentlyContinue)) {
 			$__agyCurFuncs[$__agyF.Name] = [string]$__agyF.Definition
 			$__agyVal = $null
 			if (-not $__agyBaseFuncs.TryGetValue($__agyF.Name, [ref]$__agyVal)) {
-				Remove-Item -LiteralPath ('Function:\' + $__agyF.Name) -Force -ErrorAction SilentlyContinue
+				Microsoft.PowerShell.Management\Remove-Item -LiteralPath ('Function:\' + $__agyF.Name) -Force -ErrorAction SilentlyContinue
 			} elseif ([string]$__agyF.Definition -ne $__agyVal) {
-				Set-Item -LiteralPath ('Function:\' + $__agyF.Name) -Value $__agyVal -Force -ErrorAction SilentlyContinue
+				Microsoft.PowerShell.Management\Set-Item -LiteralPath ('Function:\' + $__agyF.Name) -Value $__agyVal -Force -ErrorAction SilentlyContinue
 			}
 		}
 		foreach ($__agyE in $__agyBaseFuncs.GetEnumerator()) {
 			if (-not $__agyCurFuncs.ContainsKey($__agyE.Key)) {
-				Set-Item -LiteralPath ('Function:\' + $__agyE.Key) -Value $__agyE.Value -Force -ErrorAction SilentlyContinue
+				Microsoft.PowerShell.Management\Set-Item -LiteralPath ('Function:\' + $__agyE.Key) -Value $__agyE.Value -Force -ErrorAction SilentlyContinue
 			}
 		}
 		$__agyCurAliases = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
-		foreach ($__agyA in (Get-ChildItem Alias:\ -ErrorAction SilentlyContinue)) {
+		foreach ($__agyA in (Microsoft.PowerShell.Management\Get-ChildItem Alias:\ -ErrorAction SilentlyContinue)) {
 			$__agyCurAliases[$__agyA.Name] = [string]$__agyA.Definition
 			$__agyVal = $null
 			if (-not $__agyBaseAliases.TryGetValue($__agyA.Name, [ref]$__agyVal)) {
-				Remove-Item -LiteralPath ('Alias:\' + $__agyA.Name) -Force -ErrorAction SilentlyContinue
+				Microsoft.PowerShell.Management\Remove-Item -LiteralPath ('Alias:\' + $__agyA.Name) -Force -ErrorAction SilentlyContinue
 			} elseif ([string]$__agyA.Definition -ne $__agyVal) {
-				Remove-Item -LiteralPath ('Alias:\' + $__agyA.Name) -Force -ErrorAction SilentlyContinue
-				Set-Alias -Name $__agyA.Name -Value $__agyVal -Scope Global -Force -Option $__agyBaseAliasOpts[$__agyA.Name] -ErrorAction SilentlyContinue
+				Microsoft.PowerShell.Management\Remove-Item -LiteralPath ('Alias:\' + $__agyA.Name) -Force -ErrorAction SilentlyContinue
+				Microsoft.PowerShell.Utility\Set-Alias -Name $__agyA.Name -Value $__agyVal -Scope Global -Force -Option $__agyBaseAliasOpts[$__agyA.Name] -ErrorAction SilentlyContinue
 			}
 		}
 		foreach ($__agyE in $__agyBaseAliases.GetEnumerator()) {
 			if (-not $__agyCurAliases.ContainsKey($__agyE.Key)) {
-				Set-Alias -Name $__agyE.Key -Value $__agyE.Value -Scope Global -Force -Option $__agyBaseAliasOpts[$__agyE.Key] -ErrorAction SilentlyContinue
+				Microsoft.PowerShell.Utility\Set-Alias -Name $__agyE.Key -Value $__agyE.Value -Scope Global -Force -Option $__agyBaseAliasOpts[$__agyE.Key] -ErrorAction SilentlyContinue
 			}
 		}
-		while ((Get-Location -Stack -ErrorAction SilentlyContinue).Count -gt 0) {
-			Pop-Location -ErrorAction SilentlyContinue
+		while ((Microsoft.PowerShell.Management\Get-Location -Stack -ErrorAction SilentlyContinue).Count -gt 0) {
+			Microsoft.PowerShell.Management\Pop-Location -ErrorAction SilentlyContinue
 		}
-		try { Set-Location -LiteralPath $__agyInitDir -ErrorAction SilentlyContinue } catch {}
+		try { Microsoft.PowerShell.Management\Set-Location -LiteralPath $__agyInitDir -ErrorAction SilentlyContinue } catch {}
 		[Console]::Out.Flush()
 		[Console]::Error.WriteLine($__agyErrS)
 		[Console]::Error.Flush()
