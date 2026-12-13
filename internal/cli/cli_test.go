@@ -288,6 +288,57 @@ func TestParseRolesAndFlags(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "audit cache v1.21.17 flags",
+			args: []string{"audit", "cache", "--config-dir", "/tmp/cfg", "--workspace-only", "--skills-only", "--json"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleAudit || c.AuditTarget != "cache" || c.ConfigDir != "/tmp/cfg" || !c.WorkspaceOnly || !c.SkillsOnly || !c.JSON {
+					t.Fatalf("unexpected audit cache cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name: "audit harness with flags",
+			args: []string{"audit", "harness", "--workspace", "/tmp/ws", "--config-dir", "/tmp/cfg", "--workspace-only", "--max-bytes", "4096", "--json"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleAudit || c.AuditTarget != "harness" || c.Workspace != "/tmp/ws" || c.ConfigDir != "/tmp/cfg" || !c.WorkspaceOnly || c.MaxBytes != 4096 || !c.JSON {
+					t.Fatalf("unexpected audit harness cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name: "audit prompt alias maps to harness",
+			args: []string{"audit", "prompt", "--help"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleAudit || c.AuditTarget != "harness" || !c.Help {
+					t.Fatalf("unexpected audit prompt cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name:    "audit harness rejects small --max-bytes",
+			args:    []string{"audit", "harness", "--max-bytes", "100"},
+			wantErr: true,
+		},
+		{
+			name: "audit retro with all flags",
+			args: []string{"audit", "retro", "--days", "7", "--recent", "15", "-w", "/tmp/ws", "--format", "json", "--html", "/tmp/retro.html", "--brain-root", "/tmp/b1", "--brain-root", "/tmp/b2", "--memory-dir", "/tmp/mem", "--safety-state", "/tmp/safety.json"},
+			check: func(t *testing.T, c Command) {
+				if c.Role != RoleAudit || c.AuditTarget != "retro" || c.Days != 7 || c.Recent != 15 || c.Workspace != "/tmp/ws" || c.Format != "json" || !c.JSON || c.HTMLPath != "/tmp/retro.html" || len(c.BrainRoots) != 2 || c.BrainRoots[0] != "/tmp/b1" || c.BrainRoots[1] != "/tmp/b2" || c.MemoryDir != "/tmp/mem" || c.SafetyState != "/tmp/safety.json" {
+					t.Fatalf("unexpected audit retro cmd: %+v", c)
+				}
+			},
+		},
+		{
+			name:    "audit retro rejects bad --format",
+			args:    []string{"audit", "retro", "--format", "yaml"},
+			wantErr: true,
+		},
+		{
+			name:    "audit retro rejects bad --days",
+			args:    []string{"audit", "retro", "--days", "0"},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range tests {

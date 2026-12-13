@@ -198,6 +198,37 @@ func estimateTokens(n int) int {
 	return (n + 3) / 4
 }
 
+func isCJKCodePoint(r rune) bool {
+	return (r >= 0x2E80 && r <= 0x9FFF) ||
+		(r >= 0xAC00 && r <= 0xD7AF) ||
+		(r >= 0xF900 && r <= 0xFAFF) ||
+		(r >= 0xFE30 && r <= 0xFE4F) ||
+		(r >= 0xFF00 && r <= 0xFFEF) ||
+		(r >= 0x20000 && r <= 0x2FA1F)
+}
+
+// EstimateTokensText estimates token count using quarter-token codepoint weighting:
+// ASCII <=0x7F (+1), CJK/Kana/Hangul/Fullwidth (+5), astral >0xFFFF (+6), other BMP (+4).
+func EstimateTokensText(s string) int {
+	if s == "" {
+		return 0
+	}
+	q := 0
+	for _, r := range s {
+		switch {
+		case r <= 0x7F:
+			q++
+		case isCJKCodePoint(r):
+			q += 5
+		case r > 0xFFFF:
+			q += 6
+		default:
+			q += 4
+		}
+	}
+	return (q + 3) / 4
+}
+
 func formatPrefixBudgetMarkdown(rep PrefixBudgetReport) string {
 	status := "PASS"
 	if !rep.WithinBudget {

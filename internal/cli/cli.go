@@ -186,6 +186,17 @@ type Command struct {
 	AuditTarget     string
 	BenchmarkTarget string
 	Workspace       string
+	ConfigDir       string
+	WorkspaceOnly   bool
+	SkillsOnly      bool
+	MaxBytes        int
+	Days            int
+	Format          string
+	HTMLPath        string
+	BrainRoots      []string
+	MemoryDir       string
+	SafetyState     string
+	Help            bool
 	SafetyAudit     bool
 	NoLive          bool
 	Consolidate     bool
@@ -415,12 +426,102 @@ func Parse(args []string) (Command, error) {
 			cmd.Depth = d
 		case "--map":
 			cmd.Map = true
-		case "--workspace":
+		case "--workspace", "-w":
 			v, err := nextVal()
 			if err != nil {
 				return cmd, err
 			}
+			if strings.TrimSpace(v) == "" {
+				return cmd, fmt.Errorf("flag %s requires a non-empty directory path", name)
+			}
 			cmd.Workspace = v
+		case "--config-dir":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return cmd, fmt.Errorf("flag --config-dir requires a non-empty directory path")
+			}
+			cmd.ConfigDir = v
+		case "--workspace-only":
+			cmd.WorkspaceOnly = true
+		case "--skills-only":
+			cmd.SkillsOnly = true
+		case "--max-bytes":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1024 {
+				return cmd, fmt.Errorf("invalid --max-bytes %q (must be integer >= 1024)", v)
+			}
+			if n > 32768 {
+				n = 32768
+			}
+			cmd.MaxBytes = n
+		case "--days":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return cmd, fmt.Errorf("invalid --days %q", v)
+			}
+			cmd.Days = n
+		case "--format":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			norm := strings.ToLower(strings.TrimSpace(v))
+			if norm != "md" && norm != "json" {
+				return cmd, fmt.Errorf("invalid --format %q (want md|json)", v)
+			}
+			cmd.Format = norm
+			if norm == "json" {
+				cmd.JSON = true
+			}
+		case "--html":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return cmd, fmt.Errorf("flag --html requires a non-empty path")
+			}
+			cmd.HTMLPath = v
+		case "--brain-root":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return cmd, fmt.Errorf("flag --brain-root requires a non-empty directory path")
+			}
+			cmd.BrainRoots = append(cmd.BrainRoots, v)
+		case "--memory-dir":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return cmd, fmt.Errorf("flag --memory-dir requires a non-empty directory path")
+			}
+			cmd.MemoryDir = v
+		case "--safety-state":
+			v, err := nextVal()
+			if err != nil {
+				return cmd, err
+			}
+			if strings.TrimSpace(v) == "" {
+				return cmd, fmt.Errorf("flag --safety-state requires a non-empty path")
+			}
+			cmd.SafetyState = v
+		case "-h", "--help":
+			cmd.Help = true
 		case "--safety-audit":
 			cmd.SafetyAudit = true
 		case "--no-live":
@@ -560,12 +661,17 @@ func Parse(args []string) (Command, error) {
 		}
 	case RoleAudit:
 		if len(cmd.Positionals) == 0 {
-			return cmd, fmt.Errorf("audit requires target (cache|quota|memory|prefix-budget)")
+			if cmd.Help {
+				return cmd, nil
+			}
+			return cmd, fmt.Errorf("audit requires target (cache|quota|memory|prefix-budget|harness|prompt|retro)")
 		}
 		target := cmd.Positionals[0]
 		switch target {
-		case "cache", "quota", "memory", "prefix-budget":
+		case "cache", "quota", "memory", "prefix-budget", "retro":
 			cmd.AuditTarget = target
+		case "harness", "prompt":
+			cmd.AuditTarget = "harness"
 		default:
 			return cmd, fmt.Errorf("unknown audit target %q", target)
 		}

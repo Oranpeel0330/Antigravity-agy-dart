@@ -279,3 +279,174 @@ func TestRunBenchmarkWithFixtureAndEmpty(t *testing.T) {
 		t.Fatalf("unexpected wasted refill or hit rate: %+v", rep)
 	}
 }
+
+func TestEstimateTokensTextCJKWeighting(t *testing.T) {
+	if got := EstimateTokensText(""); got != 0 {
+		t.Fatalf("empty string = %d, want 0", got)
+	}
+	// Pure ASCII: 8 chars -> q=8 -> (8+3)/4 = 2
+	if got := EstimateTokensText("abcdefgh"); got != 2 {
+		t.Fatalf("8 ASCII = %d, want 2", got)
+	}
+	// 4 CJK chars -> q=20 -> (20+3)/4 = 5
+	if got := EstimateTokensText("中文测试"); got != 5 {
+		t.Fatalf("4 CJK = %d, want 5", got)
+	}
+	// 1 emoji (>0xFFFF) -> q=6 -> (6+3)/4 = 2
+	if got := EstimateTokensText("🚀"); got != 2 {
+		t.Fatalf("1 astral emoji = %d, want 2", got)
+	}
+	// 2 other BMP (Cyrillic) -> q=8 -> (8+3)/4 = 2
+	if got := EstimateTokensText("ЖД"); got != 2 {
+		t.Fatalf("2 BMP non-CJK = %d, want 2", got)
+	}
+}
+
+func writeTestSkill(t *testing.T, rootDir, skillDirName, content string, auxFiles map[string]string) string {
+	t.Helper()
+	dir := filepath.Join(rootDir, skillDirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for rel, body := range auxFiles {
+		dest := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestCacheAuditGlobalAgentsSkillsAndHostBuiltinBaseline(t *testing.T) {
+	home := t.TempDir()
+	geminiDir := filepath.Join(home, ".gemini")
+	configDir := filepath.Join(geminiDir, "config")
+	ws := filepath.Join(home, "workspace")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Global ~/.agents/skills
+	writeTestSkill(
+		t,
+		filepath.Join(home, ".agents", "skills"),
+		"agents-clean",
+		"---\nname: agents-clean\ndescription: Concise global agents skill.\n---\n\n# Body\n",
+		map[string]string{"references/guide.md": "# Guide\n"},
+	)
+
+	// Only antigravity-ide built-in skills first -> fallback to antigravity-ide
+	ideBuiltin := filepath.Join(geminiDir, "antigravity-ide", "builtin", "skills")
+	writeTestSkill(t, ideBuiltin, "ide-only", "---\nname: ide-only\ndescription: IDE built-in.\n---\n\n# IDE\n", nil)
+
+	env := config.MapEnv{
+		HomeDir: home,
+		CwdDir:  ws,
+		Vars:    map[string]string{"AGY_DART_CONFIG_PATH": filepath.Join(home, "missing.json")},
+	}
+
+	repIDE, err := AuditCache(context.Background(), env, CacheAuditOptions{
+		WorkspaceDir: ws,
+		ConfigDir:    configDir,
+		NoLive:       true,
+	})
+	if err != nil {
+		t.Fatalf("AuditCache(IDE): %v", err)
+	}
+	if len(repIDE.GlobalAgentsSkills) != 1 || repIDE.GlobalAgentsSkills[0].Scope != "global-agents" {
+		t.Fatalf("expected 1 global-agents skill, got %+v", repIDE.GlobalAgentsSkills)
+	}
+	if repIDE.HostBaseline == nil || repIDE.HostBaseline.Surface != "antigravity-ide" || repIDE.HostBaseline.SkillCount != 1 {
+		t.Fatalf("expected antigravity-ide fallback, got %+v", repIDE.HostBaseline)
+	}
+	if !repIDE.HostBaseline.ReadOnly || repIDE.HostBaseline.AffectsScore {
+		t.Fatalf("host baseline must be readOnly=true, affectsScore=false: %+v", repIDE.HostBaseline)
+	}
+
+	// Add 18 skills under antigravity/builtin/skills -> prefers antigravity without double-counting IDE, tests 15-row cap + rollup
+	desktopBuiltin := filepath.Join(geminiDir, "antigravity", "builtin", "skills")
+	writeTestSkill(t, desktopBuiltin, "builtin-no-fm", "# No FM\n", nil)
+	writeTestSkill(t, desktopBuiltin, "builtin-aux", "---\nname: builtin-aux\ndescription: With aux.\n---\n\n# Body\n", map[string]string{"references/app.md": "# Ref\n"})
+	for i := 0; i < 16; i++ {
+		name := "builtin-pack-" + string(rune('a'+i))
+		writeTestSkill(t, desktopBuiltin, name, "---\nname: "+name+"\ndescription: "+strings.Repeat("Built-in description ", 6)+"\n---\n\n# Body\n", nil)
+	}
+
+	repFull, err := AuditCache(context.Background(), env, CacheAuditOptions{
+		WorkspaceDir: ws,
+		ConfigDir:    configDir,
+		NoLive:       true,
+	})
+	if err != nil {
+		t.Fatalf("AuditCache(full): %v", err)
+	}
+	if repFull.HostBaseline == nil || repFull.HostBaseline.Surface != "antigravity" || repFull.HostBaseline.SkillCount != 18 {
+		t.Fatalf("expected antigravity with 18 skills (no IDE double count), got %+v", repFull.HostBaseline)
+	}
+	if repFull.HostBuiltinSkillTokens != repFull.HostBaseline.FrontmatterTokens || repFull.HostBuiltinSkillTokens <= 0 {
+		t.Fatalf("unexpected HostBuiltinSkillTokens: %d vs %d", repFull.HostBuiltinSkillTokens, repFull.HostBaseline.FrontmatterTokens)
+	}
+	if repFull.EstimatedCombinedTurn0Tokens <= repFull.HostBuiltinSkillTokens {
+		t.Fatalf("expected EstimatedCombinedTurn0Tokens > HostBuiltinSkillTokens (includes global-agents): %d vs %d",
+			repFull.EstimatedCombinedTurn0Tokens, repFull.HostBuiltinSkillTokens)
+	}
+
+	md := formatCacheAuditMarkdown(repFull)
+	for _, want := range []string{
+		"Host Built-in Baseline (Read-Only · 0 Penalty)",
+		"### 1.1 Host Built-in Baseline (Read-Only · 0 Penalty)",
+		"<featured_plugins>",
+		"+3 more",
+		"HOST BASELINE",
+	} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("cache audit markdown missing %q:\n%s", want, md)
+		}
+	}
+
+	// WorkspaceOnly skips host baseline and ~/.agents/skills
+	repWSOnly, err := AuditCache(context.Background(), env, CacheAuditOptions{
+		WorkspaceDir:  ws,
+		ConfigDir:     configDir,
+		WorkspaceOnly: true,
+		NoLive:        true,
+	})
+	if err != nil {
+		t.Fatalf("AuditCache(wsOnly): %v", err)
+	}
+	if len(repWSOnly.GlobalAgentsSkills) != 0 {
+		t.Fatalf("workspace-only must skip ~/.agents/skills, got %+v", repWSOnly.GlobalAgentsSkills)
+	}
+	if repWSOnly.HostBaseline == nil || !repWSOnly.HostBaseline.Skipped || repWSOnly.HostBaseline.SkippedReason != "workspace_only" || repWSOnly.HostBaseline.SkillCount != 0 {
+		t.Fatalf("workspace-only must skip host baseline, got %+v", repWSOnly.HostBaseline)
+	}
+	if strings.Contains(formatCacheAuditMarkdown(repWSOnly), "### 1.1 Host Built-in Baseline") {
+		t.Fatal("workspace-only markdown must not emit Host Built-in Baseline section")
+	}
+
+	// Non-standard ConfigDir must not leak into host baseline or sibling .agents/skills
+	customCfg := filepath.Join(home, "custom-cfg")
+	if err := os.MkdirAll(customCfg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repCustom, err := AuditCache(context.Background(), env, CacheAuditOptions{
+		WorkspaceDir: ws,
+		ConfigDir:    customCfg,
+		SkillsOnly:   true,
+	})
+	if err != nil {
+		t.Fatalf("AuditCache(customCfg): %v", err)
+	}
+	if repCustom.HostBaseline == nil || repCustom.HostBaseline.SkillCount != 0 || len(repCustom.GlobalAgentsSkills) != 0 {
+		t.Fatalf("non-standard configDir must stay isolated: hb=%+v ga=%+v", repCustom.HostBaseline, repCustom.GlobalAgentsSkills)
+	}
+}

@@ -405,6 +405,20 @@ func writeTree(io proc.Stdio, nodes []outline.TreeNode, indent string) {
 }
 
 func runAudit(cmd cli.Command, io proc.Stdio, env config.Env) int {
+	if cmd.Help {
+		switch cmd.AuditTarget {
+		case "harness":
+			_, _ = fmt.Fprintln(io.Out, devtools.HarnessAuditHelp())
+			return 0
+		case "retro":
+			_, _ = fmt.Fprintln(io.Out, devtools.RetroAuditHelp())
+			return 0
+		case "":
+			_, _ = fmt.Fprintln(io.Out, "Usage: agy-dart audit <cache|quota|memory|prefix-budget|harness|prompt|retro> [options]")
+			return 0
+		}
+	}
+
 	var (
 		out string
 		err error
@@ -412,11 +426,14 @@ func runAudit(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	switch cmd.AuditTarget {
 	case "cache":
 		out, err = devtools.RunCacheAudit(context.Background(), env, devtools.CacheAuditOptions{
-			WorkspaceDir: cmd.Workspace,
-			SafetyAudit:  cmd.SafetyAudit,
-			NoLive:       cmd.NoLive,
-			JSON:         cmd.JSON,
-			Recent:       cmd.Recent,
+			WorkspaceDir:  cmd.Workspace,
+			ConfigDir:     cmd.ConfigDir,
+			WorkspaceOnly: cmd.WorkspaceOnly,
+			SkillsOnly:    cmd.SkillsOnly,
+			SafetyAudit:   cmd.SafetyAudit,
+			NoLive:        cmd.NoLive,
+			JSON:          cmd.JSON,
+			Recent:        cmd.Recent,
 		})
 	case "quota":
 		out, err = devtools.RunQuotaAudit(context.Background(), env, devtools.QuotaAuditOptions{
@@ -426,6 +443,7 @@ func runAudit(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	case "memory":
 		out, err = devtools.RunMemoryAudit(context.Background(), env, devtools.MemoryAuditOptions{
 			WorkspaceDir: cmd.Workspace,
+			MemoryDir:    cmd.MemoryDir,
 			Consolidate:  cmd.Consolidate,
 			JSON:         cmd.JSON,
 		})
@@ -455,6 +473,28 @@ func runAudit(cmd cli.Command, io proc.Stdio, env config.Env) int {
 			SkillMarkdown:       skillMD,
 			ContextInstructions: contexttools.CompactInstructions,
 			JSON:                cmd.JSON,
+		})
+	case "harness":
+		out, err = devtools.RunHarnessAudit(context.Background(), env, devtools.HarnessAuditOptions{
+			Workspace:     cmd.Workspace,
+			ConfigDir:     cmd.ConfigDir,
+			WorkspaceOnly: cmd.WorkspaceOnly,
+			MaxBytes:      cmd.MaxBytes,
+			JSON:          cmd.JSON,
+			Env:           env,
+		})
+	case "retro":
+		out, err = devtools.RunRetroAudit(context.Background(), env, devtools.RetroAuditOptions{
+			Days:            cmd.Days,
+			Recent:          cmd.Recent,
+			Workspace:       cmd.Workspace,
+			Format:          cmd.Format,
+			JSON:            cmd.JSON,
+			HTMLPath:        cmd.HTMLPath,
+			BrainRoots:      cmd.BrainRoots,
+			MemoryDir:       cmd.MemoryDir,
+			SafetyStatePath: cmd.SafetyState,
+			Env:             env,
 		})
 	default:
 		_, _ = fmt.Fprintf(io.Err, "agy-dart audit: unknown target %q\n", cmd.AuditTarget)
