@@ -337,10 +337,10 @@ func RecoverUserInstructions(transcriptPath pathutil.Abs) (InstructionRecoveryRe
 			incomplete = true
 			continue
 		}
-		t := strings.ToUpper(strField(m, "type"))
+		t := strings.TrimPrefix(strings.ToUpper(strField(m, "type")), "CORTEX_STEP_TYPE_")
 		role := strings.ToLower(strField(m, "role"))
 		if t == "USER_INPUT" || role == "user" {
-			rawTxt := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["user_input"]), extractStepText(m["text"]))
+			rawTxt := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["user_input"]), extractStepText(m["text"]), extractTrailingStepText(m))
 			txt := strings.TrimSpace(UnwrapUserRequestText(rawTxt))
 			if txt == "" || IsSlashCompactText(txt) {
 				if IsSlashCompactText(txt) {
@@ -352,7 +352,7 @@ func RecoverUserInstructions(transcriptPath pathutil.Abs) (InstructionRecoveryRe
 				Text:      txt,
 				Kind:      ClassifyInstructionKind(txt),
 				StepIndex: stepIdx,
-				At:        firstNonEmptyStr(strField(m, "created_at"), strField(m, "timestamp")),
+				At:        extractStepCreatedAt(m),
 			})
 		}
 	}

@@ -28,6 +28,18 @@ type statsArgs struct {
 	SessionID string `json:"sessionId"`
 }
 
+type resumeActiveSkill struct {
+	Path         string `json:"path"`
+	LastReadStep int    `json:"lastReadStep"`
+}
+
+type resumeHotFile struct {
+	Path       string `json:"path"`
+	Role       string `json:"role"`
+	LineRange  string `json:"lineRange,omitempty"`
+	DiskStatus string `json:"diskStatus,omitempty"`
+}
+
 func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	args, err := parseArgs[resumeArgs](c.Args)
 	if err != nil {
@@ -57,7 +69,11 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		})
 	}
 
+	var snapshotHashes map[string]string
 	_ = db.Update(ctx, func(tx *store.Tx) error {
+		if h, hErr := tx.SnapshotHashes(sessionID); hErr == nil && len(h) > 0 {
+			snapshotHashes = h
+		}
 		if err := tx.ClearSessionReads(sessionID); err != nil {
 			return err
 		}
@@ -86,10 +102,49 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 			tPath = located
 		}
 	}
+
+	var activeSkills []resumeActiveSkill
+	var hotFiles []resumeHotFile
+	var openTasks []string
+	if tPath != "" {
+		wsRoot := string(cr.Logical())
+		if rep, sErr := transcript.ScanActiveSegment(tPath, transcript.SegmentScanOptions{
+			WorkspaceRoot:   wsRoot,
+			Cwd:             wsRoot,
+			MaxActiveSkills: 12,
+			MaxHotFiles:     24,
+		}); sErr == nil {
+			openTasks = rep.OpenTasks
+			probedSkills := transcript.ProbeActiveSkillsOnDisk(rep.ActiveSkills, wsRoot)
+			for i, sk := range probedSkills {
+				if i >= 4 {
+					break
+				}
+				activeSkills = append(activeSkills, resumeActiveSkill{
+					Path:         sk.Path,
+					LastReadStep: sk.LastReadStep,
+				})
+			}
+			probedHot := transcript.ProbeHotFilesOnDisk(rep.HotFiles, wsRoot, snapshotHashes)
+			for i, hf := range probedHot {
+				if i >= 6 {
+					break
+				}
+				hotFiles = append(hotFiles, resumeHotFile{
+					Path:       hf.Path,
+					Role:       hf.Role,
+					LineRange:  hf.LineRange(),
+					DiskStatus: string(hf.DiskStatus),
+				})
+			}
+		}
+	}
+
 	brief := handoff.BuildBrief(ctx, db.Q, handoff.BriefOptions{
 		SessionID:          sessionID,
 		Workspace:          string(cr.Logical()),
 		TranscriptPath:     tPath,
+		OpenTasks:          openTasks,
 		MaxBytes:           4096,
 		RecentSourcesLimit: 5,
 	})
@@ -110,6 +165,12 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 	if len(brief.UserConstraints) > 0 {
 		fields = append(fields, stablejson.Field{Key: "userConstraints", Value: brief.UserConstraints})
+	}
+	if len(activeSkills) > 0 {
+		fields = append(fields, stablejson.Field{Key: "activeSkills", Value: activeSkills})
+	}
+	if len(hotFiles) > 0 {
+		fields = append(fields, stablejson.Field{Key: "hotFiles", Value: hotFiles})
 	}
 	if len(brief.OpenTasks) > 0 {
 		fields = append(fields, stablejson.Field{Key: "openTasks", Value: brief.OpenTasks})

@@ -28,6 +28,8 @@ var (
 
 	reSystemMsgPreamble = regexp.MustCompile(`(?i)The following is a <SYSTEM_MESSAGE> not actually sent by the user\.[^\n]*`)
 	reSystemMsgBlock    = regexp.MustCompile(`(?is)<SYSTEM_MESSAGE>.*?</SYSTEM_MESSAGE>`)
+	reT3InstrBlock      = regexp.MustCompile(`(?is)<t3_code_instructions>.*?</t3_code_instructions>`)
+	reT3InstrTrunc      = regexp.MustCompile(`(?is)<t3_code_instructions>[\s\S]*$`)
 	reUserReqBlock      = regexp.MustCompile(`(?is)<USER_REQUEST>(.*?)</USER_REQUEST>`)
 	reSlashCompact      = regexp.MustCompile(`(?i)^\s*/compact(?:\s|$)`)
 	reExplicitCompact   = regexp.MustCompile(`(?i)(?:COMPACT|TRUNCAT|CHECKPOINT|CONTEXT_SUMMARY|CONVERSATION_SUMMARY|CONTEXT_RESET)`)
@@ -320,20 +322,27 @@ func UnwrapUserRequestText(text string) string {
 	if text == "" {
 		return ""
 	}
-	if !strings.Contains(strings.ToLower(text), "<user_request>") {
-		return text
+	cleaned := reT3InstrBlock.ReplaceAllString(text, "")
+	cleaned = reT3InstrTrunc.ReplaceAllString(cleaned, "")
+	if !strings.Contains(strings.ToLower(cleaned), "<user_request>") {
+		return strings.TrimSpace(cleaned)
 	}
-	withoutSystem := reSystemMsgPreamble.ReplaceAllString(text, "")
+	withoutSystem := reSystemMsgPreamble.ReplaceAllString(cleaned, "")
 	withoutSystem = reSystemMsgBlock.ReplaceAllString(withoutSystem, "")
 	matches := reUserReqBlock.FindAllStringSubmatch(withoutSystem, -1)
 	if len(matches) == 0 {
-		return withoutSystem
+		stripped := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(withoutSystem, "<USER_REQUEST>", ""), "</USER_REQUEST>", ""))
+		return stripped
 	}
 	parts := make([]string, 0, len(matches))
 	for _, m := range matches {
 		if len(m) > 1 {
-			if t := strings.TrimSpace(m[1]); t != "" {
-				parts = append(parts, t)
+			inner := strings.TrimSpace(m[1])
+			if strings.Contains(strings.ToLower(inner), "<user_request>") {
+				inner = UnwrapUserRequestText(inner)
+			}
+			if inner != "" {
+				parts = append(parts, inner)
 			}
 		}
 	}
