@@ -32,21 +32,18 @@ func newFramer(r io.Reader) *framer {
 
 func (f *framer) Next() (msg []byte, useContentLength bool, err error) {
 	for {
-		for {
-			b, peekErr := f.r.Peek(1)
-			if peekErr != nil {
-				return nil, false, peekErr
-			}
-			if b[0] != '\r' && b[0] != '\n' {
-				break
-			}
-			_, _ = f.r.ReadByte()
+		line, lErr := f.readNDJSONLine()
+		if lErr != nil {
+			return nil, false, lErr
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
 		}
 
-		peek, _ := f.r.Peek(16)
-		lower := strings.ToLower(string(peek))
+		lower := strings.ToLower(string(trimmed))
 		if strings.HasPrefix(lower, "content-length:") || strings.HasPrefix(lower, "content-type:") {
-			headerBytes, hErr := f.readHeaders()
+			headerBytes, hErr := f.readRemainingHeaders(trimmed)
 			if hErr != nil {
 				return nil, true, hErr
 			}
@@ -64,35 +61,26 @@ func (f *framer) Next() (msg []byte, useContentLength bool, err error) {
 			return body, true, nil
 		}
 
-		line, lErr := f.readNDJSONLine()
-		if lErr != nil {
-			return nil, false, lErr
-		}
-		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 {
-			continue
-		}
 		return trimmed, false, nil
 	}
 }
 
-func (f *framer) readHeaders() ([]byte, error) {
+func (f *framer) readRemainingHeaders(firstLine []byte) ([]byte, error) {
 	var buf bytes.Buffer
+	buf.Write(firstLine)
 	for {
-		b, err := f.r.ReadByte()
+		line, err := f.readNDJSONLine()
 		if err != nil {
 			return nil, err
 		}
-		buf.WriteByte(b)
+		trimmed := bytes.TrimRight(line, "\r\n")
+		if len(trimmed) == 0 {
+			return buf.Bytes(), nil
+		}
+		buf.WriteByte('\n')
+		buf.Write(trimmed)
 		if buf.Len() > maxHeaderBytes {
 			return nil, &framingErr{code: -32600, message: "Invalid Request: oversized header", useContentLength: true}
-		}
-		raw := buf.Bytes()
-		if bytes.HasSuffix(raw, []byte("\r\n\r\n")) {
-			return raw[:len(raw)-4], nil
-		}
-		if bytes.HasSuffix(raw, []byte("\n\n")) {
-			return raw[:len(raw)-2], nil
 		}
 	}
 }
