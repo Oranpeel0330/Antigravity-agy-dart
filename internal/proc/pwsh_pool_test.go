@@ -378,6 +378,68 @@ func TestPowerShellPoolRunspaceIsolationErrorsWarningsAndBreak(t *testing.T) {
 			if err != nil || resColdIso.ExitCode != 0 || strings.TrimSpace(resColdIso.Stdout.String()) != "x" {
 				t.Fatalf("cold call with redirected USERPROFILE failed: exit=%d err=%v out=%q stderr=%q", resColdIso.ExitCode, err, resColdIso.Stdout.String(), resColdIso.Stderr.String())
 			}
+
+			// N3a: Live interleaving order between Write-Host, native stdout, and pipeline strings.
+			interleaveCmd := `Write-Host 'Building...'; Write-Output 'native-out'; Write-Host 'Done'`
+			if runtime.GOOS == "windows" {
+				interleaveCmd = `Write-Host 'Building...'; cmd /c echo native-out; Write-Host 'Done'`
+			}
+			resOrder, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       interleaveCmd,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			if err != nil || resOrder.ExitCode != 0 {
+				t.Fatalf("interleave failed: exit=%d err=%v stderr=%q", resOrder.ExitCode, err, resOrder.Stderr.String())
+			}
+			outOrder := resOrder.Stdout.String()
+			iB := strings.Index(outOrder, "Building...")
+			iN := strings.Index(outOrder, "native-out")
+			iD := strings.Index(outOrder, "Done")
+			if !(iB >= 0 && iN > iB && iD > iN) {
+				t.Fatalf("stream interleaving out of order: %q", outOrder)
+			}
+
+			// N3b: Non-success streams (Write-Host/Write-Error/Write-Warning) must flush live before timeout.
+			resLiveTmo, _ := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `Write-Host 'progress-1'; Write-Error 'early-failure'; Write-Warning 'early-warn'; Start-Sleep -Seconds 20`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    1500 * time.Millisecond,
+			})
+			if !resLiveTmo.TimedOut {
+				t.Fatalf("expected timeout for live-stream probe")
+			}
+			if !strings.Contains(resLiveTmo.Stdout.String(), "progress-1") {
+				t.Fatalf("Write-Host lost on timeout: stdout=%q", resLiveTmo.Stdout.String())
+			}
+			if !strings.Contains(resLiveTmo.Stderr.String(), "early-failure") || !strings.Contains(resLiveTmo.Stderr.String(), "WARNING: early-warn") {
+				t.Fatalf("Write-Error/Write-Warning lost on timeout: stderr=%q", resLiveTmo.Stderr.String())
+			}
+
+			// Watch List #1 & #3: Trailing whitespace on plain strings preserved; Write-Error precedes throw.
+			resTrail, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       "Write-Output 'a   '; Write-Output \"b`t\"",
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			if err != nil || !strings.Contains(resTrail.Stdout.String(), "a   ") || !strings.Contains(resTrail.Stdout.String(), "b\t") {
+				t.Fatalf("trailing whitespace stripped from plain string: exit=%d err=%v out=%q", resTrail.ExitCode, err, resTrail.Stdout.String())
+			}
+			resThrowOrder, _ := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `Write-Error 'first-err'; throw 'boom-err'`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			errThrow := resThrowOrder.Stderr.String()
+			iFirst := strings.Index(errThrow, "first-err")
+			iBoom := strings.Index(errThrow, "boom-err")
+			if !(iFirst >= 0 && iBoom > iFirst) {
+				t.Fatalf("stderr order inverted on throw: %q", errThrow)
+			}
 		})
 	}
 }
