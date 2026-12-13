@@ -16,7 +16,7 @@ import (
 	"unsafe"
 )
 
-// Ported 1:1 from native/island-win/src/renderer.{h,cpp}. Layout math keeps
+// Ported 1:1 from the C++ island's renderer.{h,cpp}. Layout math keeps
 // the C++ float (float32) arithmetic so geometry matches the native island.
 
 const fontFamilyName = "Source Han Sans CN"

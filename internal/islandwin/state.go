@@ -1,6 +1,6 @@
 package islandwin
 
-// state.go is a 1:1 port of native/island-win/src/state.{h,cpp} lines 1-588:
+// state.go is a 1:1 port of the C++ island's state.{h,cpp} lines 1-588:
 // the island view-model, the sidecar snapshot reducer (ApplySnapshotJSON),
 // quota bookkeeping and the legacy /api/status + /api/watchdog merge. It is
 // platform independent; JSON values follow encoding/json's generic decoding
@@ -791,7 +791,7 @@ func normalizeWatermark(raw string) string {
 	return "ok"
 }
 
-// Native JSON parser limits (native/island-win/src/json.h).
+// Native JSON parser limits (the C++ island's json.h).
 const (
 	maxSnapshotJSONBytes = 1 << 20
 	maxSnapshotJSONDepth = 32

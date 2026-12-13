@@ -7,7 +7,7 @@ import (
 )
 
 // fullSnapshotJSON is snapshot 1 of TestStateMachineAndSse
-// (native/island-win/tests/unit_tests.cpp:360-365).
+// (the C++ island's unit_tests.cpp:360-365).
 const fullSnapshotJSON = `{"ok":true,"status":{"alwaysOnTop":false,"prefsSeq":5,"focusSeq":1,"showQuota":false,"hostOnly":true,"palette":"kairos","theme":"mocha","lang":"en"},` +
 	`"activeConversationId":"c1","activeConversationTitle":"Fix\r\nBug","activePhase":"LLM_INFLIGHT","isBusy":true,` +
 	`"hasUsage":true,"contextTokens":120000,"windowTokens":200000,"contextPct":60,"watermark":"warn","ttlRemainingSec":180,"ttlMaxSec":300,` +

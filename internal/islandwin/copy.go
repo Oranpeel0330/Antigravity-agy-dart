@@ -1,7 +1,7 @@
 package islandwin
 
 // copy.go is a 1:1 port of the copy-button controller in
-// native/island-win/src/state.{h,cpp} (state.h:69-137, state.cpp:589-912):
+// the C++ island's state.{h,cpp} (state.h:69-137, state.cpp:589-912):
 // it turns Prompt / Live Brief / compact clicks into /api/handoff requests
 // and UI effects, and drops every response that arrives after a timeout,
 // a newer click or a target/language change.

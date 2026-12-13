@@ -8,7 +8,7 @@ import (
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
 
 // TestSpringPhysics ports TestSpringPhysics from
-// native/island-win/tests/unit_tests.cpp.
+// the C++ island's unit_tests.cpp.
 func TestSpringPhysics(t *testing.T) {
 	sp := NewSpringEngine()
 	sp.ResetClock(0.0)
