@@ -114,9 +114,9 @@ func TestPowerShellPoolStateIsolationStdinEOFAndTimeoutFlush(t *testing.T) {
 
 	dir := t.TempDir()
 
-	// 1. Mutate env, global var, function, alias, and ErrorActionPreference in call A.
+	// 1. Mutate env, global var, function, alias, startup function/alias overrides, PSDefaultParameterValues, StrictMode, and ErrorActionPreference in call A.
 	resA, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
-		Code:       "$env:AGY_POOL_LEAK='secretA'; $global:agyLeakVar='globA'; function global:Get-AgyLeak { 'fnA' }; Set-Alias -Name agyleak -Value Write-Output; $global:ErrorActionPreference='Stop'; Write-Output 'set'",
+		Code:       "$env:AGY_POOL_LEAK='secretA'; $global:agyLeakVar='globA'; function global:Get-AgyLeak { 'fnA' }; Set-Alias -Name agyleak -Value Write-Output; Set-Alias -Name ls -Value Write-Output -Scope Global -Force -Option AllScope; function global:mkdir { 'hijacked-mkdir' }; Set-StrictMode -Version Latest; $global:PSDefaultParameterValues['Out-String:Width']=7; $global:ErrorActionPreference='Stop'; Write-Output 'set'",
 		Dir:        dir,
 		PreferPwsh: true,
 		Timeout:    15 * time.Second,
@@ -125,9 +125,9 @@ func TestPowerShellPoolStateIsolationStdinEOFAndTimeoutFlush(t *testing.T) {
 		t.Fatalf("call A failed: exit=%d err=%v stderr=%q", resA.ExitCode, err, resA.Stderr.String())
 	}
 
-	// 2. Call B must observe zero leaked state from call A.
+	// 2. Call B must observe zero leaked state from call A (including restored startup alias/function & cleared PSDefaultParameterValues).
 	resB, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
-		Code:       `"env=[$env:AGY_POOL_LEAK] var=[$global:agyLeakVar] eap=[$ErrorActionPreference] fn=[$(Get-Command Get-AgyLeak -EA SilentlyContinue | % Name)] alias=[$(Get-Alias agyleak -EA SilentlyContinue | % Name)]"`,
+		Code:       `"env=[$env:AGY_POOL_LEAK] var=[$global:agyLeakVar] eap=[$ErrorActionPreference] fn=[$(Get-Command Get-AgyLeak -EA SilentlyContinue | % Name)] alias=[$(Get-Alias agyleak -EA SilentlyContinue | % Name)] ls=[$((Get-Alias ls -EA SilentlyContinue).Definition)] mkdirHijack=[$((Get-Item Function:\mkdir -EA SilentlyContinue).Definition -eq 'hijacked-mkdir')] pdpv=[$($global:PSDefaultParameterValues.Count)]"`,
 		Dir:        dir,
 		PreferPwsh: true,
 		Timeout:    15 * time.Second,
@@ -135,9 +135,9 @@ func TestPowerShellPoolStateIsolationStdinEOFAndTimeoutFlush(t *testing.T) {
 	if err != nil || resB.ExitCode != 0 {
 		t.Fatalf("call B failed: exit=%d err=%v stderr=%q", resB.ExitCode, err, resB.Stderr.String())
 	}
-	wantB := "env=[] var=[] eap=[Continue] fn=[] alias=[]"
-	if got := strings.TrimSpace(resB.Stdout.String()); got != wantB {
-		t.Fatalf("state leaked across pooled calls: got %q, want %q", got, wantB)
+	gotB := strings.TrimSpace(resB.Stdout.String())
+	if strings.Contains(gotB, "Write-Output") || strings.Contains(gotB, "mkdirHijack=[True]") || !strings.Contains(gotB, "env=[] var=[] eap=[Continue] fn=[] alias=[]") || !strings.Contains(gotB, "pdpv=[0]") {
+		t.Fatalf("state leaked across pooled calls: got %q", gotB)
 	}
 
 	// 3. Stdin readers must see immediate EOF, not hang until timeout.

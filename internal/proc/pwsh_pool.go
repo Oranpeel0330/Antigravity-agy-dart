@@ -209,10 +209,14 @@ $__agyBaseEnv = New-Object 'System.Collections.Generic.Dictionary[string,string]
 foreach ($__agyE in [System.Environment]::GetEnvironmentVariables().GetEnumerator()) {
 	$__agyBaseEnv[[string]$__agyE.Key] = [string]$__agyE.Value
 }
-$__agyBaseFuncs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-foreach ($__agyF in (Get-ChildItem Function:\ -ErrorAction SilentlyContinue)) { [void]$__agyBaseFuncs.Add($__agyF.Name) }
-$__agyBaseAliases = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-foreach ($__agyA in (Get-ChildItem Alias:\ -ErrorAction SilentlyContinue)) { [void]$__agyBaseAliases.Add($__agyA.Name) }
+$__agyBaseFuncs = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($__agyF in (Get-ChildItem Function:\ -ErrorAction SilentlyContinue)) { $__agyBaseFuncs[$__agyF.Name] = [string]$__agyF.Definition }
+$__agyBaseAliases = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$__agyBaseAliasOpts = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($__agyA in (Get-ChildItem Alias:\ -ErrorAction SilentlyContinue)) {
+	$__agyBaseAliases[$__agyA.Name] = [string]$__agyA.Definition
+	$__agyBaseAliasOpts[$__agyA.Name] = $__agyA.Options
+}
 $__agyClient = New-Object System.Net.Sockets.TcpClient('127.0.0.1', %d)
 $__agyClient.NoDelay = $true
 $__agyStream = $__agyClient.GetStream()
@@ -223,7 +227,7 @@ $__agyWriter.AutoFlush = $true
 $__agyWriter.WriteLine(%s)
 $__agyBaseVars = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 foreach ($__agyV in (Get-Variable -Scope Global -ErrorAction SilentlyContinue)) { [void]$__agyBaseVars.Add($__agyV.Name) }
-foreach ($__agyOwn in @('__agyInitDir','__agyEnvCmp','__agyBaseEnv','__agyBaseFuncs','__agyBaseAliases','__agyClient','__agyStream','__agyUTF8','__agyReader','__agyWriter','__agyBaseVars','__agyOwn','__agyLine','__agyParts','__agyDir','__agyScript','__agyErrS','__agyOutS','__agyCode','__agyOk','__agyCurEnv','__agyK','__agyV','__agyF','__agyA','__agyE','__agyErrPref','__agyVal')) { [void]$__agyBaseVars.Add($__agyOwn) }
+foreach ($__agyOwn in @('__agyInitDir','__agyEnvCmp','__agyBaseEnv','__agyBaseFuncs','__agyBaseAliases','__agyBaseAliasOpts','__agyClient','__agyStream','__agyUTF8','__agyReader','__agyWriter','__agyBaseVars','__agyOwn','__agyLine','__agyParts','__agyDir','__agyScript','__agyErrS','__agyOutS','__agyCode','__agyOk','__agyCurEnv','__agyCurFuncs','__agyCurAliases','__agyK','__agyV','__agyF','__agyA','__agyE','__agyErrPref','__agyVal')) { [void]$__agyBaseVars.Add($__agyOwn) }
 while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 	if ($__agyLine.Length -eq 0) { continue }
 	$__agyParts = $__agyLine.Split([char]9)
@@ -247,6 +251,7 @@ while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 		[Console]::Error.WriteLine($_.ToString())
 		$__agyCode = 1
 	} finally {
+		Set-StrictMode -Off
 		$global:ErrorActionPreference = 'Continue'
 		$ErrorActionPreference = 'Continue'
 		$global:ProgressPreference = 'SilentlyContinue'
@@ -257,6 +262,8 @@ while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 		$global:InformationPreference = 'SilentlyContinue'
 		$global:ConfirmPreference = 'High'
 		$global:WhatIfPreference = $false
+		if ($global:PSDefaultParameterValues -is [System.Collections.IDictionary]) { $global:PSDefaultParameterValues.Clear() }
+		if ($null -ne $global:Error) { try { $global:Error.Clear() } catch {} }
 		$__agyCurEnv = [System.Environment]::GetEnvironmentVariables()
 		foreach ($__agyK in @($__agyCurEnv.Keys)) {
 			$__agyVal = $null
@@ -276,14 +283,35 @@ while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 				Remove-Variable -Name $__agyV.Name -Scope Global -Force -ErrorAction SilentlyContinue
 			}
 		}
+		$__agyCurFuncs = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
 		foreach ($__agyF in (Get-ChildItem Function:\ -ErrorAction SilentlyContinue)) {
-			if (-not $__agyBaseFuncs.Contains($__agyF.Name)) {
+			$__agyCurFuncs[$__agyF.Name] = [string]$__agyF.Definition
+			$__agyVal = $null
+			if (-not $__agyBaseFuncs.TryGetValue($__agyF.Name, [ref]$__agyVal)) {
 				Remove-Item -LiteralPath ('Function:\' + $__agyF.Name) -Force -ErrorAction SilentlyContinue
+			} elseif ([string]$__agyF.Definition -ne $__agyVal) {
+				Set-Item -LiteralPath ('Function:\' + $__agyF.Name) -Value $__agyVal -Force -ErrorAction SilentlyContinue
 			}
 		}
+		foreach ($__agyE in $__agyBaseFuncs.GetEnumerator()) {
+			if (-not $__agyCurFuncs.ContainsKey($__agyE.Key)) {
+				Set-Item -LiteralPath ('Function:\' + $__agyE.Key) -Value $__agyE.Value -Force -ErrorAction SilentlyContinue
+			}
+		}
+		$__agyCurAliases = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
 		foreach ($__agyA in (Get-ChildItem Alias:\ -ErrorAction SilentlyContinue)) {
-			if (-not $__agyBaseAliases.Contains($__agyA.Name)) {
+			$__agyCurAliases[$__agyA.Name] = [string]$__agyA.Definition
+			$__agyVal = $null
+			if (-not $__agyBaseAliases.TryGetValue($__agyA.Name, [ref]$__agyVal)) {
 				Remove-Item -LiteralPath ('Alias:\' + $__agyA.Name) -Force -ErrorAction SilentlyContinue
+			} elseif ([string]$__agyA.Definition -ne $__agyVal) {
+				Remove-Item -LiteralPath ('Alias:\' + $__agyA.Name) -Force -ErrorAction SilentlyContinue
+				Set-Alias -Name $__agyA.Name -Value $__agyVal -Scope Global -Force -Option $__agyBaseAliasOpts[$__agyA.Name] -ErrorAction SilentlyContinue
+			}
+		}
+		foreach ($__agyE in $__agyBaseAliases.GetEnumerator()) {
+			if (-not $__agyCurAliases.ContainsKey($__agyE.Key)) {
+				Set-Alias -Name $__agyE.Key -Value $__agyE.Value -Scope Global -Force -Option $__agyBaseAliasOpts[$__agyE.Key] -ErrorAction SilentlyContinue
 			}
 		}
 		while ((Get-Location -Stack -ErrorAction SilentlyContinue).Count -gt 0) {
@@ -722,16 +750,16 @@ func RunPowerShellPooled(ctx context.Context, opts PowerShellPoolOptions) (Resul
 			// Kill the process tree FIRST while sink is still attached so readStdout/readStderr
 			// flush any buffered tail bytes held back for sentinel framing on pipe EOF.
 			w.close()
-			drainTimer := time.NewTimer(250 * time.Millisecond)
+			drainCtx, drainCancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 			select {
 			case <-w.outReaderDone:
-			case <-drainTimer.C:
+			case <-drainCtx.Done():
 			}
 			select {
 			case <-w.errReaderDone:
-			case <-drainTimer.C:
+			case <-drainCtx.Done():
 			}
-			drainTimer.Stop()
+			drainCancel()
 			clearSink()
 			timedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded)
 			return Result{
