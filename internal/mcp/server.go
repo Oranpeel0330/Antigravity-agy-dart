@@ -120,28 +120,61 @@ func newSession(sendFn func(outboundMsg) bool) *Session {
 }
 
 func (s *Session) SupportsUI() bool {
+	if s == nil {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.supportsUI
 }
 
 func (s *Session) SupportsRoots() bool {
+	if s == nil {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.supportsRoots
 }
 
 func (s *Session) InitRoots() []string {
+	if s == nil {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.initRoots...)
 }
 
+func (s *Session) handleRootsListChanged() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	ended := s.stdinEnded
+	if !ended {
+		s.supportsRoots = true
+		s.initRoots = nil
+	}
+	s.mu.Unlock()
+	if ended {
+		return
+	}
+	atomic.AddUint64(&s.rootsEpoch, 1)
+	s.cancelPendingRoots(errors.New("roots_changed"))
+}
+
 func (s *Session) RootsEpoch() uint64 {
+	if s == nil {
+		return 0
+	}
 	return atomic.LoadUint64(&s.rootsEpoch)
 }
 
 func (s *Session) ListRoots(ctx context.Context) ([]string, error) {
+	if s == nil {
+		return nil, errors.New("mcp session closed")
+	}
 	s.mu.Lock()
 	if s.stdinEnded || s.sendFn == nil {
 		s.mu.Unlock()
@@ -390,6 +423,19 @@ func tryDeliverPendingResponse(sess *Session, obj map[string]json.RawMessage) bo
 	return true
 }
 
+func extractMethod(obj map[string]json.RawMessage) (method string, hasID bool) {
+	idRaw, ok := obj["id"]
+	hasID = ok && len(bytes.TrimSpace(idRaw)) > 0
+	methodRaw, hasMethod := obj["method"]
+	if !hasMethod {
+		return "", hasID
+	}
+	if err := json.Unmarshal(methodRaw, &method); err != nil {
+		return "", hasID
+	}
+	return method, hasID
+}
+
 func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, useCL bool, send func(outboundMsg) bool, inFlight *sync.WaitGroup, sem chan struct{}) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -403,6 +449,17 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 			return
 		}
 		if tryDeliverPendingResponse(sess, obj) {
+			return
+		}
+		method, hasID := extractMethod(obj)
+		if !hasID && method == "notifications/roots/list_changed" {
+			sess.handleRootsListChanged()
+			return
+		}
+		if hasID && method == "initialize" {
+			if resp := s.handleMessage(ctx, sess, trimmed); resp != nil {
+				send(outboundMsg{payload: resp, useContentLength: useCL})
+			}
 			return
 		}
 
@@ -434,6 +491,57 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 			send(outboundMsg{payload: s.makeErrorFrame(json.RawMessage("null"), -32600, "Invalid Request: empty batch"), useContentLength: useCL})
 			return
 		}
+		// Run control items (pending responses, notifications/roots/list_changed, initialize)
+		// synchronously on the read loop before returning so subsequent frames cannot outrun them.
+		type batchSlot struct {
+			item json.RawMessage
+			done bool
+			resp frame
+		}
+		slots := make([]batchSlot, len(batch))
+		hasAsync := false
+		for i, item := range batch {
+			slots[i].item = item
+			itemTrim := bytes.TrimSpace(item)
+			if len(itemTrim) > 0 && itemTrim[0] == '{' {
+				var obj map[string]json.RawMessage
+				if json.Unmarshal(itemTrim, &obj) == nil {
+					if tryDeliverPendingResponse(sess, obj) {
+						slots[i].done = true
+						continue
+					}
+					method, hasID := extractMethod(obj)
+					if !hasID && method == "notifications/roots/list_changed" {
+						sess.handleRootsListChanged()
+						slots[i].done = true
+						continue
+					}
+					if hasID && method == "initialize" {
+						slots[i].resp = s.handleMessage(ctx, sess, itemTrim)
+						slots[i].done = true
+						continue
+					}
+				}
+			}
+			hasAsync = true
+		}
+		emitBatchResps := func() {
+			resps := make([]json.RawMessage, 0, len(slots))
+			for _, sl := range slots {
+				if sl.resp != nil {
+					resps = append(resps, json.RawMessage(sl.resp))
+				}
+			}
+			if len(resps) > 0 {
+				if b, err := encodeControl(resps); err == nil {
+					send(outboundMsg{payload: b, useContentLength: useCL})
+				}
+			}
+		}
+		if !hasAsync {
+			emitBatchResps()
+			return
+		}
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
@@ -445,21 +553,13 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 				<-sem
 				inFlight.Done()
 			}()
-			resps := make([]frame, 0, len(batch))
-			for _, item := range batch {
-				if r := s.handleMessage(ctx, sess, item); r != nil {
-					resps = append(resps, r)
+			for i := range slots {
+				if slots[i].done {
+					continue
 				}
+				slots[i].resp = s.handleMessage(ctx, sess, slots[i].item)
 			}
-			if len(resps) > 0 {
-				rawList := make([]json.RawMessage, len(resps))
-				for i, r := range resps {
-					rawList[i] = json.RawMessage(r)
-				}
-				if b, err := encodeControl(rawList); err == nil {
-					send(outboundMsg{payload: b, useContentLength: useCL})
-				}
-			}
+			emitBatchResps()
 		}()
 		return
 	}
@@ -484,17 +584,7 @@ func (s *Server) handleMessage(ctx context.Context, sess *Session, raw []byte) f
 	hasID := len(bytes.TrimSpace(msg.ID)) > 0
 	if !hasID {
 		if msg.Method == "notifications/roots/list_changed" {
-			sess.mu.Lock()
-			ended := sess.stdinEnded
-			if !ended {
-				sess.supportsRoots = true
-			}
-			sess.mu.Unlock()
-			if ended {
-				return nil
-			}
-			atomic.AddUint64(&sess.rootsEpoch, 1)
-			sess.cancelPendingRoots(errors.New("roots_changed"))
+			sess.handleRootsListChanged()
 		}
 		return nil
 	}
@@ -565,7 +655,8 @@ func (s *Server) handleInitialize(sess *Session, id json.RawMessage, paramsRaw j
 	}
 	if params.RootURI != "" {
 		initRoots = append(initRoots, params.RootURI)
-	} else if params.RootPath != "" {
+	}
+	if params.RootPath != "" {
 		initRoots = append(initRoots, params.RootPath)
 	}
 

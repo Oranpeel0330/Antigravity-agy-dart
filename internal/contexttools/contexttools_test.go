@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"agy-dart/internal/config"
 	"agy-dart/internal/identity"
@@ -597,5 +598,96 @@ func TestCrushJSONAndShedReplyWireBudget(t *testing.T) {
 
 	if !isAnonymousSession(identity.AnonymousSession(t.TempDir())) {
 		t.Fatalf("expected AnonymousSession to be classified as anonymous")
+	}
+}
+
+func TestContextToolsFailFastInsidePluginDirAndResolveSQLiteFallback(t *testing.T) {
+	tmpDir := t.TempDir()
+	pluginCwd := filepath.Join(tmpDir, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(pluginCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := pathutil.Abs(filepath.Join(tmpDir, "context.db"))
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"HOME":             tmpDir,
+			"USERPROFILE":      tmpDir,
+			"AGY_DART_DB_PATH": string(dbPath),
+		},
+		HomeDir: tmpDir,
+		CwdDir:  pluginCwd,
+	}
+	cfgProv := config.NewProvider(env)
+	wsRes := workspace.NewResolver(cfgProv, env)
+	wsRes.SetExistingStore(func() (*store.DB, error) {
+		return store.Open(dbPath, store.MustExist, store.ServerProfile)
+	})
+
+	var storeDB *store.DB
+	defer func() {
+		if storeDB != nil {
+			_ = storeDB.Close()
+		}
+	}()
+	deps := Deps{
+		Config:    cfgProv,
+		Workspace: wsRes,
+		Profile:   mcp.Compact,
+		Env:       env,
+		Store: func() (*store.DB, error) {
+			if storeDB != nil {
+				return storeDB, nil
+			}
+			opened, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+			if err != nil {
+				return nil, err
+			}
+			storeDB = opened
+			return storeDB, nil
+		},
+	}
+
+	// Zero active workspaces and no DB -> fail fast inside plugin dir, without creating DB.
+	var doctorTool mcp.Tool
+	for _, tl := range Tools(deps) {
+		if tl.Name == "ctx_doctor" {
+			doctorTool = tl
+			break
+		}
+	}
+	reply := doctorTool.Call(context.Background(), mcp.Call{Args: json.RawMessage(`{}`)})
+	payload := reply.Fit(utf8cap.MaxWireBytes)
+	if !payload.IsError || !strings.Contains(payload.Text, "inside plugin directory") || !strings.Contains(payload.Text, "'cwd'") {
+		t.Fatalf("expected ctx_doctor fail-fast inside plugin dir, got: %+v", payload)
+	}
+	if _, statErr := os.Stat(string(dbPath)); !os.IsNotExist(statErr) {
+		t.Fatalf("0-SQLite invariant violated in contexttools: DB file created (statErr=%v)", statErr)
+	}
+
+	// Create DB with session workspace for explicit meta ConversationID -> resolves cleanly.
+	db, err := deps.Store()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wsDir := t.TempDir()
+	active := true
+	if err := store.SetMeta(db.Q, store.KeySessionWorkspace("conv-ctx-1"), store.SessionWorkspace{
+		Cwd:       wsDir,
+		Active:    &active,
+		UpdatedTs: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wsRes.SetExistingStore(func() (*store.DB, error) { return db, nil })
+
+	replyOK := doctorTool.Call(context.Background(), mcp.Call{
+		Args: json.RawMessage(`{}`),
+		Meta: mcp.Meta{ConversationID: "conv-ctx-1"},
+	})
+	payloadOK := replyOK.Fit(utf8cap.MaxWireBytes)
+	if payloadOK.IsError {
+		t.Fatalf("expected ctx_doctor to resolve via session workspace, got error: %+v", payloadOK)
 	}
 }

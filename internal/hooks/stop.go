@@ -173,6 +173,35 @@ func (h stopHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[StopVerdict
 		policy := keepalive.Resolve(keepaliveSources(rt.Config, detectedSubagent, convEnabled, convMax))
 		_ = policy
 
+		if sw, ok, _ := store.GetMeta(tx.Q, store.KeySessionWorkspace(c.ID.Direct)); ok {
+			inactive := false
+			sw.Active = &inactive
+			sw.UpdatedTs = nowMs
+			if sw.Cwd == "" && sw.Workspace != "" {
+				sw.Cwd = sw.Workspace
+			}
+			if sw.Workspace == "" && sw.Cwd != "" {
+				sw.Workspace = sw.Cwd
+			}
+			if detectedSubagent && !sw.IsSubagent {
+				sw.IsSubagent = true
+			}
+			if sw.RootSessionID == "" && c.ID.Root != "" {
+				sw.RootSessionID = c.ID.Root
+			}
+			_ = store.SetMeta(tx.Q, store.KeySessionWorkspace(c.ID.Direct), sw)
+		} else if c.Cwd != "" && !pathutil.InsideInstalledPlugin(c.Cwd) {
+			inactive := false
+			_ = store.SetMeta(tx.Q, store.KeySessionWorkspace(c.ID.Direct), store.SessionWorkspace{
+				Workspace:     string(c.Cwd),
+				Cwd:           string(c.Cwd),
+				Active:        &inactive,
+				UpdatedTs:     nowMs,
+				IsSubagent:    detectedSubagent,
+				RootSessionID: c.ID.Root,
+			})
+		}
+
 		return store.UpdateLease(tx, c.ID.Direct, func(old lease.Lease) (lease.Lease, bool) {
 			if old.UpdatedTs == 0 && !rt.Config.StallWatchdog && !rt.Config.TTLDesktopNotify && !watermarkNotifyActive && !policy.Enabled && !detectedSubagent {
 				return old, false
@@ -297,7 +326,7 @@ func (h stopHandler) runMemoryAutoDistill(rt *Runtime, c Call, db *store.DB, exi
 	}
 	if workDir == "" {
 		if sw, ok, _ := store.GetMeta(db.Q, store.KeySessionWorkspace(c.ID.Direct)); ok {
-			workDir = sw.Workspace
+			workDir = sw.Dir()
 		}
 	}
 	if workDir == "" {
