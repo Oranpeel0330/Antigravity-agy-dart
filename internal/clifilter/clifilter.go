@@ -249,15 +249,22 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 	rawBytes := len(rawCombined)
 
 	rule := resolveRule(inv.Rule, inv.Command, execCwd, callerCwd, env)
+
+	db, sourceID := indexRawBeforeFilter(cfg, inv, safeOrig, execCwd, rawCombined, rawBytes, res)
+	if db != nil {
+		defer func() { _ = db.Close() }()
+	}
+
 	budget := utf8cap.Budget(utf8cap.MaxWireBytes - 1)
 	filtered := filters.ApplyWithOptions(rule, []byte(rawCombined), res.ExitCode, budget, filters.FilterOptions{
-		Command: inv.Command,
+		Command:  inv.Command,
+		SourceID: sourceID,
 	})
-	if redOut+redErr > 0 && filtered != "" {
+	if redOut+redErr > 0 && filtered != "" && len(filtered) > int(budget) {
 		filtered = utf8cap.Truncate(filtered, int(budget))
 	}
 
-	recordTelemetry(cfg, inv, safeOrig, execCwd, rawCombined, rawBytes, filtered, res)
+	recordTelemetry(db, cfg, inv, safeOrig, execCwd, rawCombined, rawBytes, filtered, res, sourceID)
 
 	if filtered != "" {
 		if !strings.HasSuffix(filtered, "\n") {
@@ -445,35 +452,31 @@ func isVerificationRule(ruleID, cmd string) (kind string, ok bool) {
 	}
 }
 
-func recordTelemetry(
+func indexRawBeforeFilter(
 	cfg config.Snapshot,
 	inv Invocation,
 	safeOrig string,
 	cwd string,
 	rawCombined string,
 	rawBytes int,
-	filtered string,
 	res proc.Result,
-) {
+) (*store.DB, string) {
 	needFTS := rawBytes >= ftsIndexMinBytes || (res.ExitCode != 0 && rawBytes >= ftsIndexFailBytes)
-	needEvent := rawBytes > 0 || filtered != rawCombined
-	vKind, needVerify := isVerificationRule(inv.Rule, safeOrig)
-	if !needFTS && !needEvent && !needVerify {
-		return
+	_, needVerify := isVerificationRule(inv.Rule, safeOrig)
+	if !needFTS && rawBytes == 0 && !needVerify {
+		return nil, ""
 	}
 	if cfg.DBPath == "" {
-		return
+		return nil, ""
 	}
 	dbPath, err := pathutil.Resolve("", cfg.DBPath)
 	if err != nil {
-		return
+		return nil, ""
 	}
 	db, err := store.Open(dbPath, store.CreateIfMissing, store.HookProfile)
 	if err != nil {
-		return
+		return nil, ""
 	}
-	defer func() { _ = db.Close() }()
-
 	var sourceID string
 	if needFTS {
 		label := fmt.Sprintf("cli:%s %s", orDefault(inv.Rule, "cmd"), utf8cap.Truncate(safeOrig, 60))
@@ -488,6 +491,41 @@ func recordTelemetry(
 		}); idxErr == nil {
 			sourceID = ref.SourceID
 		}
+	}
+	return db, sourceID
+}
+
+func recordTelemetry(
+	db *store.DB,
+	cfg config.Snapshot,
+	inv Invocation,
+	safeOrig string,
+	cwd string,
+	rawCombined string,
+	rawBytes int,
+	filtered string,
+	res proc.Result,
+	sourceID string,
+) {
+	needEvent := rawBytes > 0 || filtered != rawCombined
+	vKind, needVerify := isVerificationRule(inv.Rule, safeOrig)
+	if !needEvent && !needVerify {
+		return
+	}
+	if db == nil {
+		if cfg.DBPath == "" {
+			return
+		}
+		dbPath, err := pathutil.Resolve("", cfg.DBPath)
+		if err != nil {
+			return
+		}
+		opened, err := store.Open(dbPath, store.CreateIfMissing, store.HookProfile)
+		if err != nil {
+			return
+		}
+		defer func() { _ = opened.Close() }()
+		db = opened
 	}
 
 	if needEvent {

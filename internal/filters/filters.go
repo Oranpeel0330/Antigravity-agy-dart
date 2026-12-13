@@ -3,6 +3,7 @@ package filters
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -450,51 +451,105 @@ func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts
 		return fitBudget(cleaned, utf8cap.Budget(maxBytes))
 	}
 
+	sourceID := strings.TrimSpace(inOpts.SourceID)
+	sourceHint := ""
+	if sourceID != "" {
+		sourceHint = fmt.Sprintf(" full output indexed as %s (query via agy-dart_context ctx_search)", sourceID)
+	}
+
 	reserveFooter := 240
-	if l := 160 + len(r.ID); l > reserveFooter {
+	if l := 160 + len(r.ID) + len(sourceHint); l > reserveFooter {
 		reserveFooter = l
 	}
-	bodyBudget := maxBytes - reserveFooter
-	if bodyBudget < 256 {
-		bodyBudget = 256
+	jsonCrushThreshold := maxBytes - 300
+	if jsonCrushThreshold < 512 {
+		jsonCrushThreshold = 512
 	}
-	if bodyBudget > maxBytes {
-		bodyBudget = maxBytes
+	crushBudget := maxBytes - reserveFooter
+	if crushBudget < 256 {
+		crushBudget = 256
+	}
+	if crushBudget > maxBytes {
+		crushBudget = maxBytes
 	}
 
 	opts := &FilterOptions{
 		Command:  inOpts.Command,
-		MaxBytes: bodyBudget,
-		SourceID: inOpts.SourceID,
+		MaxBytes: crushBudget,
+		SourceID: sourceID,
 		Notes:    append([]string(nil), inOpts.Notes...),
 	}
-	filtered := cleaned
-	if r.filterFn != nil {
-		filtered = r.filterFn(cleaned, exitCode, opts)
-	} else if r.Custom {
-		filtered = filterDeclarativeRule(r, cleaned, exitCode)
-	}
-	if filtered == "" && cleaned != "" {
-		filtered = cleaned
+
+	filtered := ""
+	crushedJSON := false
+	truncated := false
+	hasExplicitLineFilters := r.Custom && (r.KeepPattern != nil || r.DropPattern != nil)
+	if !hasExplicitLineFilters && len(cleaned) > jsonCrushThreshold && IsJSONLike(cleaned) {
+		if crushed, ok := CrushJSONWithOptions(cleaned, CrushOptions{
+			MaxBytes: crushBudget,
+			SourceID: sourceID,
+		}); ok && crushed.Crushed {
+			filtered = crushed.Text
+			crushedJSON = true
+			opts.Notes = append(opts.Notes, "json-crushed")
+		}
 	}
 
-	if len(opts.Notes) == 0 && filtered == cleaned && cleanedBytes <= maxBytes {
+	if !crushedJSON {
+		if r.filterFn != nil {
+			filtered = r.filterFn(cleaned, exitCode, opts)
+		} else if r.Custom {
+			filtered = filterDeclarativeRule(r, cleaned, exitCode)
+		} else {
+			filtered = cleaned
+		}
+		if filtered == "" && cleaned != "" {
+			filtered = cleaned
+		}
+		if len(filtered) > jsonCrushThreshold && IsJSONLike(filtered) {
+			if crushed, ok := CrushJSONWithOptions(filtered, CrushOptions{
+				MaxBytes: crushBudget,
+				SourceID: sourceID,
+			}); ok && crushed.Crushed {
+				filtered = crushed.Text
+				crushedJSON = true
+				opts.Notes = append(opts.Notes, "json-crushed")
+			}
+		}
+	}
+
+	if len(opts.Notes) == 0 && !crushedJSON && filtered == cleaned && cleanedBytes <= maxBytes {
 		return fitBudget(cleaned, utf8cap.Budget(maxBytes))
 	}
 
-	truncated := false
 	keepTail := exitCode != 0 && r.ID != ""
-	reserve := 180
-	if exitCode != 0 {
-		reserve = 200
+	computeBodyBudget := func() int {
+		reserve := 180
+		if exitCode != 0 {
+			reserve = 200
+		}
+		reserve += len(r.ID) + len(strings.Join(opts.Notes, ", ")) + len(sourceHint)
+		if reserve < reserveFooter {
+			reserve = reserveFooter
+		}
+		avail := maxBytes - reserve
+		if avail < 0 {
+			return 0
+		}
+		return avail
 	}
-	reserve += len(r.ID) + len(strings.Join(opts.Notes, ", "))
-	if reserve < reserveFooter {
-		reserve = reserveFooter
-	}
-	bodyBudget = maxBytes - reserve
-	if bodyBudget < 0 {
-		bodyBudget = 0
+	bodyBudget := computeBodyBudget()
+
+	templateFolded := false
+	skipTemplateFold := r.ID == "git-diff" || r.ID == "git-status"
+	if !crushedJSON && !skipTemplateFold && len(filtered) > bodyBudget && !IsJSONLike(filtered) {
+		if tpl := CollapseRepetitiveLogTemplates(filtered); tpl.Folded {
+			filtered = tpl.Text
+			templateFolded = true
+			truncated = true
+			opts.Notes = append(opts.Notes, "template-folded")
+			bodyBudget = computeBodyBudget()
+		}
 	}
 
 	if len(filtered) > bodyBudget {
@@ -562,9 +617,9 @@ func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts
 					}
 				}
 			}
-		} else if r.ID == "build-lint" || r.ID == "gradle" {
+		} else if (r.ID == "build-lint" || r.ID == "gradle") && !crushedJSON {
 			filtered = fitBuildOutputEnds(filtered, bodyBudget)
-		} else if !r.Custom {
+		} else if !r.Custom && !crushedJSON {
 			filtered = TruncateHeadTailUTF8(filtered, bodyBudget, "\n... [middle output omitted] ...\n")
 		} else {
 			filtered = utf8cap.Truncate(filtered, bodyBudget)
@@ -577,11 +632,11 @@ func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts
 	if savedBytes < 0 {
 		savedBytes = 0
 	}
-	wasFiltered := truncated || savedBytes >= 256 || len(opts.Notes) > 0
+	wasFiltered := truncated || crushedJSON || templateFolded || savedBytes >= 256 || len(opts.Notes) > 0
 	if wasFiltered {
 		pct := 0
 		if rawBytes > 0 {
-			pct = (savedBytes * 100) / rawBytes
+			pct = int(math.Round(float64(savedBytes) * 100.0 / float64(rawBytes)))
 		}
 		metaParts := []string{
 			fmt.Sprintf("rule=%s", r.ID),
@@ -592,22 +647,69 @@ func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts
 		if truncated {
 			capTag = ", capped <=8.8KB"
 		}
-		footer := fmt.Sprintf("\n[agy-dart cli-filter: %s%s]", strings.Join(metaParts, ", "), capTag)
-		if len(filtered)+len(footer) <= maxBytes {
-			filtered += footer
-		} else {
-			rem := maxBytes - len(footer)
-			if rem < 0 {
-				rem = 0
-			}
-			if keepTail {
-				filtered = TruncateHeadTailUTF8(filtered, rem, "") + footer
-			} else {
-				filtered = utf8cap.Truncate(filtered, rem) + footer
-			}
+		sourceSuffix := ""
+		if sourceHint != "" {
+			sourceSuffix = ";" + sourceHint
 		}
+		footer := fmt.Sprintf("\n[agy-dart cli-filter: %s%s%s]", strings.Join(metaParts, ", "), capTag, sourceSuffix)
+		preserveTail := keepTail || (!r.Custom && !crushedJSON)
+		return fitBodyWithFooter(filtered, footer, utf8cap.Budget(maxBytes), preserveTail)
 	}
 	return fitBudget(filtered, utf8cap.Budget(maxBytes))
+}
+
+func fitBodyWithFooter(body, footer string, b utf8cap.Budget, keepTail bool) string {
+	body = utf8cap.WellFormed(body)
+	footer = utf8cap.WellFormed(footer)
+	limit := int(b)
+	if limit <= 0 {
+		return ""
+	}
+	footerEsc := utf8cap.EscapedLen(footer)
+	footerRaw := len(footer)
+	if footerEsc >= limit || footerRaw >= limit {
+		return fitBudget(footer, b)
+	}
+	if len(body)+footerRaw <= limit && utf8cap.EscapedLen(body)+footerEsc <= limit {
+		return body + footer
+	}
+
+	remEsc := limit - footerEsc
+	remRaw := limit - footerRaw
+	target := remRaw
+	if remEsc < target {
+		target = remEsc
+	}
+	cur := body
+	marker := "\n... [middle output omitted] ...\n"
+	if keepTail && strings.Contains(cur, "\n... [middle output omitted] ...\n") {
+		// Preserve both ends while shrinking to fit the JSON-escaped wire budget.
+		marker = "\n... [middle output omitted] ...\n"
+	}
+	for iter := 0; iter < 6 && target > 0; iter++ {
+		if keepTail {
+			cur = TruncateHeadTailUTF8(body, target, marker)
+		} else {
+			cur = utf8cap.Truncate(body, target)
+		}
+		curEsc := utf8cap.EscapedLen(cur)
+		if len(cur)+footerRaw <= limit && curEsc+footerEsc <= limit {
+			return cur + footer
+		}
+		over := curEsc - remEsc
+		if rawOver := len(cur) - remRaw; rawOver > over {
+			over = rawOver
+		}
+		if over <= 0 {
+			over = 16
+		}
+		target -= over + 16
+	}
+	cur = utf8cap.TruncateEscaped(body, utf8cap.Budget(remEsc))
+	if len(cur) > remRaw {
+		cur = utf8cap.Truncate(cur, remRaw)
+	}
+	return cur + footer
 }
 
 func fitBudget(s string, b utf8cap.Budget) string {
