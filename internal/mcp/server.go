@@ -572,6 +572,10 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 		return
 	}
 
+	if !json.Valid(trimmed) {
+		send(outboundMsg{payload: s.makeErrorFrame(json.RawMessage("null"), -32700, "Parse error"), useContentLength: useCL})
+		return
+	}
 	send(outboundMsg{payload: s.makeErrorFrame(json.RawMessage("null"), -32600, "Invalid Request"), useContentLength: useCL})
 }
 

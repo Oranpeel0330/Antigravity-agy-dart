@@ -241,7 +241,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			dq, qErr := arg.toDomain(denySensitive)
 			if qErr != nil {
 				hasQueryError.Store(true)
-				sections[idx] = header + "\nERROR: " + qErr.Error()
+				sections[idx] = header + "\n" + formatQueryErrorLine(qErr)
 				return
 			}
 
@@ -249,7 +249,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				sec, rErr := runRelatedQuery(searchCtx, header, dq.Pattern, root, ws, denySensitive)
 				if rErr != nil {
 					hasQueryError.Store(true)
-					sections[idx] = header + "\nERROR: " + rErr.Error()
+					sections[idx] = header + "\n" + formatQueryErrorLine(rErr)
 					return
 				}
 				sections[idx] = sec.text
@@ -282,7 +282,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			res, rErr := search.Run(searchCtx, ws, root.Real(), execQuery)
 			if rErr != nil {
 				hasQueryError.Store(true)
-				sections[idx] = header + "\nERROR: " + rErr.Error()
+				sections[idx] = header + "\n" + formatQueryErrorLine(rErr)
 				return
 			}
 
@@ -532,4 +532,12 @@ func formatSearchResult(q search.Query, res search.Result) string {
 		}
 		return b.String()
 	}
+}
+
+func formatQueryErrorLine(err error) string {
+	msg := err.Error()
+	if strings.HasPrefix(msg, "ERROR: ") {
+		return msg
+	}
+	return "ERROR: " + msg
 }
