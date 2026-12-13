@@ -103,3 +103,84 @@ func TestPowerShellPoolReuseExitCodesCwdAndTimeout(t *testing.T) {
 		t.Fatalf("run6 marker file missing: %v", statErr)
 	}
 }
+
+func TestPowerShellPoolStateIsolationStdinEOFAndTimeoutFlush(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		if _, err := ResolvePowerShellBinary(true, nil); err != nil {
+			t.Skip("pwsh not installed on non-windows")
+		}
+	}
+	defer ClosePowerShellPool()
+
+	dir := t.TempDir()
+
+	// 1. Mutate env, global var, function, alias, and ErrorActionPreference in call A.
+	resA, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+		Code:       "$env:AGY_POOL_LEAK='secretA'; $global:agyLeakVar='globA'; function global:Get-AgyLeak { 'fnA' }; Set-Alias -Name agyleak -Value Write-Output; $global:ErrorActionPreference='Stop'; Write-Output 'set'",
+		Dir:        dir,
+		PreferPwsh: true,
+		Timeout:    15 * time.Second,
+	})
+	if err != nil || resA.ExitCode != 0 {
+		t.Fatalf("call A failed: exit=%d err=%v stderr=%q", resA.ExitCode, err, resA.Stderr.String())
+	}
+
+	// 2. Call B must observe zero leaked state from call A.
+	resB, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+		Code:       `"env=[$env:AGY_POOL_LEAK] var=[$global:agyLeakVar] eap=[$ErrorActionPreference] fn=[$(Get-Command Get-AgyLeak -EA SilentlyContinue | % Name)] alias=[$(Get-Alias agyleak -EA SilentlyContinue | % Name)]"`,
+		Dir:        dir,
+		PreferPwsh: true,
+		Timeout:    15 * time.Second,
+	})
+	if err != nil || resB.ExitCode != 0 {
+		t.Fatalf("call B failed: exit=%d err=%v stderr=%q", resB.ExitCode, err, resB.Stderr.String())
+	}
+	wantB := "env=[] var=[] eap=[Continue] fn=[] alias=[]"
+	if got := strings.TrimSpace(resB.Stdout.String()); got != wantB {
+		t.Fatalf("state leaked across pooled calls: got %q, want %q", got, wantB)
+	}
+
+	// 3. Stdin readers must see immediate EOF, not hang until timeout.
+	stdinCmd := "[Console]::In.ReadLine() | Out-Null; Write-Output 'eof-ok'"
+	if runtime.GOOS == "windows" {
+		stdinCmd = `findstr foo; Write-Output "rc=$LASTEXITCODE"`
+	}
+	t0 := time.Now()
+	resEOF, _ := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+		Code:       stdinCmd,
+		Dir:        dir,
+		PreferPwsh: true,
+		Timeout:    5 * time.Second,
+	})
+	if resEOF.TimedOut || time.Since(t0) > 3*time.Second {
+		t.Fatalf("stdin reader hung in pooled worker: timedOut=%v elapsed=%v", resEOF.TimedOut, time.Since(t0))
+	}
+	if runtime.GOOS == "windows" && !strings.Contains(resEOF.Stdout.String(), "rc=1") {
+		t.Fatalf("expected rc=1 from findstr EOF, got stdout=%q stderr=%q", resEOF.Stdout.String(), resEOF.Stderr.String())
+	}
+
+	// 4. Short flushed stdout (<27B sentinel window) must survive timeout (warm and cold).
+	for _, tc := range []struct {
+		name string
+		cold bool
+	}{
+		{name: "warm", cold: false},
+		{name: "cold", cold: true},
+	} {
+		if tc.cold {
+			ClosePowerShellPool()
+		}
+		resShort, _ := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+			Code:       "[Console]::Out.WriteLine('partial-before'); [Console]::Out.Flush(); Start-Sleep -Seconds 5",
+			Dir:        dir,
+			PreferPwsh: true,
+			Timeout:    1 * time.Second,
+		})
+		if !resShort.TimedOut {
+			t.Fatalf("%s: expected timeout on sleep, got timedOut=false", tc.name)
+		}
+		if !strings.Contains(resShort.Stdout.String(), "partial-before") {
+			t.Fatalf("%s: partial stdout lost on timeout: stdout=%q", tc.name, resShort.Stdout.String())
+		}
+	}
+}

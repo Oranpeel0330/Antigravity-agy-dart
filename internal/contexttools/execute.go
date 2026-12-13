@@ -123,7 +123,7 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 	if execSnap != nil {
 		execSnap.EndCommand()
 	}
-	if runErr != nil && out.Stderr == "" && out.Stdout == "" {
+	if runErr != nil && !out.TimedOut && out.ExitCode < 0 && out.Stderr == "" && out.Stdout == "" {
 		return mcp.Errorf("Tool error (ctx_execute): %v", runErr)
 	}
 

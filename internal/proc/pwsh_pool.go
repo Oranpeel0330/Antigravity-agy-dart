@@ -1,14 +1,17 @@
 package proc
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"sort"
@@ -17,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
 )
 
 const (
@@ -79,7 +83,7 @@ func envFingerprint(env []string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (m *pwshPoolManager) acquire(key pwshPoolKey, env []string) (*pwshWorker, error) {
+func (m *pwshPoolManager) acquire(ctx context.Context, key pwshPoolKey, env []string) (*pwshWorker, error) {
 	m.mu.Lock()
 	list := m.idle[key]
 	for len(list) > 0 {
@@ -99,7 +103,7 @@ func (m *pwshPoolManager) acquire(key pwshPoolKey, env []string) (*pwshWorker, e
 	delete(m.idle, key)
 	m.mu.Unlock()
 
-	return spawnPwshWorker(key, env)
+	return spawnPwshWorker(ctx, key, env)
 }
 
 func (m *pwshPoolManager) release(w *pwshWorker) {
@@ -172,58 +176,180 @@ type pwshRunSink struct {
 }
 
 type pwshWorker struct {
-	key      pwshPoolKey
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	killFn   func()
-	waitCh   chan struct{}
-	dead     atomic.Bool
-	lastUsed time.Time
+	key           pwshPoolKey
+	cmd           *exec.Cmd
+	ctrl          net.Conn
+	killFn        func()
+	waitCh        chan struct{}
+	outReaderDone chan struct{}
+	errReaderDone chan struct{}
+	dead          atomic.Bool
+	lastUsed      time.Time
 
 	sinkMu sync.Mutex
 	sink   *pwshRunSink
 }
 
-func spawnPwshWorker(key pwshPoolKey, env []string) (*pwshWorker, error) {
+func encodePSCommandUTF16LE(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	b := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		b[2*i] = byte(v)
+		b[2*i+1] = byte(v >> 8)
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+func buildPwshWorkerBootstrap(port int, token string) string {
+	return fmt.Sprintf(`%s
+$ProgressPreference = 'SilentlyContinue'
+$__agyInitDir = (Get-Location).Path
+$__agyEnvCmp = if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) { [System.StringComparer]::OrdinalIgnoreCase } else { [System.StringComparer]::Ordinal }
+$__agyBaseEnv = New-Object 'System.Collections.Generic.Dictionary[string,string]' ($__agyEnvCmp)
+foreach ($__agyE in [System.Environment]::GetEnvironmentVariables().GetEnumerator()) {
+	$__agyBaseEnv[[string]$__agyE.Key] = [string]$__agyE.Value
+}
+$__agyBaseFuncs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($__agyF in (Get-ChildItem Function:\ -ErrorAction SilentlyContinue)) { [void]$__agyBaseFuncs.Add($__agyF.Name) }
+$__agyBaseAliases = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($__agyA in (Get-ChildItem Alias:\ -ErrorAction SilentlyContinue)) { [void]$__agyBaseAliases.Add($__agyA.Name) }
+$__agyClient = New-Object System.Net.Sockets.TcpClient('127.0.0.1', %d)
+$__agyClient.NoDelay = $true
+$__agyStream = $__agyClient.GetStream()
+$__agyUTF8 = New-Object System.Text.UTF8Encoding($false)
+$__agyReader = New-Object System.IO.StreamReader($__agyStream, $__agyUTF8)
+$__agyWriter = New-Object System.IO.StreamWriter($__agyStream, $__agyUTF8)
+$__agyWriter.AutoFlush = $true
+$__agyWriter.WriteLine(%s)
+$__agyBaseVars = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($__agyV in (Get-Variable -Scope Global -ErrorAction SilentlyContinue)) { [void]$__agyBaseVars.Add($__agyV.Name) }
+foreach ($__agyOwn in @('__agyInitDir','__agyEnvCmp','__agyBaseEnv','__agyBaseFuncs','__agyBaseAliases','__agyClient','__agyStream','__agyUTF8','__agyReader','__agyWriter','__agyBaseVars','__agyOwn','__agyLine','__agyParts','__agyDir','__agyScript','__agyErrS','__agyOutS','__agyCode','__agyOk','__agyCurEnv','__agyK','__agyV','__agyF','__agyA','__agyE','__agyErrPref','__agyVal')) { [void]$__agyBaseVars.Add($__agyOwn) }
+while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
+	if ($__agyLine.Length -eq 0) { continue }
+	$__agyParts = $__agyLine.Split([char]9)
+	if ($__agyParts.Length -lt 4) { continue }
+	$__agyDir = if ($__agyParts[0].Length -gt 0) { $__agyUTF8.GetString([Convert]::FromBase64String($__agyParts[0])) } else { '' }
+	$__agyScript = $__agyUTF8.GetString([Convert]::FromBase64String($__agyParts[1]))
+	$__agyErrS = $__agyParts[2]
+	$__agyOutS = $__agyParts[3]
+	$global:LASTEXITCODE = $null
+	$__agyCode = 0
+	try {
+		if ($__agyDir.Length -gt 0) { Set-Location -LiteralPath $__agyDir }
+		& $__agyScript
+		$__agyOk = $?
+		if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+			$__agyCode = [int]$LASTEXITCODE
+		} elseif (-not $__agyOk) {
+			$__agyCode = 1
+		}
+	} catch {
+		[Console]::Error.WriteLine($_.ToString())
+		$__agyCode = 1
+	} finally {
+		$global:ErrorActionPreference = 'Continue'
+		$ErrorActionPreference = 'Continue'
+		$global:ProgressPreference = 'SilentlyContinue'
+		$ProgressPreference = 'SilentlyContinue'
+		$global:WarningPreference = 'Continue'
+		$global:VerbosePreference = 'SilentlyContinue'
+		$global:DebugPreference = 'SilentlyContinue'
+		$global:InformationPreference = 'SilentlyContinue'
+		$global:ConfirmPreference = 'High'
+		$global:WhatIfPreference = $false
+		$__agyCurEnv = [System.Environment]::GetEnvironmentVariables()
+		foreach ($__agyK in @($__agyCurEnv.Keys)) {
+			$__agyVal = $null
+			if (-not $__agyBaseEnv.TryGetValue([string]$__agyK, [ref]$__agyVal)) {
+				[System.Environment]::SetEnvironmentVariable([string]$__agyK, $null)
+			} elseif ([string]$__agyCurEnv[$__agyK] -ne $__agyVal) {
+				[System.Environment]::SetEnvironmentVariable([string]$__agyK, $__agyVal)
+			}
+		}
+		foreach ($__agyE in $__agyBaseEnv.GetEnumerator()) {
+			if (-not $__agyCurEnv.Contains($__agyE.Key)) {
+				[System.Environment]::SetEnvironmentVariable($__agyE.Key, $__agyE.Value)
+			}
+		}
+		foreach ($__agyV in (Get-Variable -Scope Global -ErrorAction SilentlyContinue)) {
+			if (-not $__agyBaseVars.Contains($__agyV.Name)) {
+				Remove-Variable -Name $__agyV.Name -Scope Global -Force -ErrorAction SilentlyContinue
+			}
+		}
+		foreach ($__agyF in (Get-ChildItem Function:\ -ErrorAction SilentlyContinue)) {
+			if (-not $__agyBaseFuncs.Contains($__agyF.Name)) {
+				Remove-Item -LiteralPath ('Function:\' + $__agyF.Name) -Force -ErrorAction SilentlyContinue
+			}
+		}
+		foreach ($__agyA in (Get-ChildItem Alias:\ -ErrorAction SilentlyContinue)) {
+			if (-not $__agyBaseAliases.Contains($__agyA.Name)) {
+				Remove-Item -LiteralPath ('Alias:\' + $__agyA.Name) -Force -ErrorAction SilentlyContinue
+			}
+		}
+		while ((Get-Location -Stack -ErrorAction SilentlyContinue).Count -gt 0) {
+			Pop-Location -ErrorAction SilentlyContinue
+		}
+		try { Set-Location -LiteralPath $__agyInitDir -ErrorAction SilentlyContinue } catch {}
+		[Console]::Out.Flush()
+		[Console]::Error.WriteLine($__agyErrS)
+		[Console]::Error.Flush()
+		[Console]::WriteLine($__agyOutS + ':' + $__agyCode)
+		[Console]::Out.Flush()
+	}
+}
+$__agyClient.Close()
+`, psUTF8Prelude, port, quotePSLiteral(token))
+}
+
+func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshWorker, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("proc: pwsh control listen: %w", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	token := newPoolNonce() + newPoolNonce()
+	bootstrap := buildPwshWorkerBootstrap(port, token)
+
 	cmd := exec.Command(
 		key.bin,
 		"-NoLogo",
 		"-NoProfile",
 		"-NonInteractive",
 		"-ExecutionPolicy", "Bypass",
-		"-Command", "-",
+		"-EncodedCommand", encodePSCommandUTF16LE(bootstrap),
 	)
+	// Anchor the worker process in OS temp dir and leave Stdin nil (NUL / /dev/null)
+	// so native commands and [Console]::In receive immediate EOF instead of blocking.
+	cmd.Dir = os.TempDir()
+	cmd.Stdin = nil
 	if len(env) > 0 {
 		cmd.Env = env
 	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, fmt.Errorf("proc: pwsh stdin pipe: %w", err)
-	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		_ = stdin.Close()
+		_ = ln.Close()
 		return nil, fmt.Errorf("proc: pwsh stdout pipe: %w", err)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		_ = stdin.Close()
+		_ = ln.Close()
 		return nil, fmt.Errorf("proc: pwsh stderr pipe: %w", err)
 	}
 
 	killFn, err := startPersistentProcess(cmd)
 	if err != nil {
-		_ = stdin.Close()
+		_ = ln.Close()
 		return nil, fmt.Errorf("proc: start persistent pwsh: %w", err)
 	}
 
 	w := &pwshWorker{
-		key:      key,
-		cmd:      cmd,
-		stdin:    stdin,
-		killFn:   killFn,
-		waitCh:   make(chan struct{}),
-		lastUsed: time.Now(),
+		key:           key,
+		cmd:           cmd,
+		killFn:        killFn,
+		waitCh:        make(chan struct{}),
+		outReaderDone: make(chan struct{}),
+		errReaderDone: make(chan struct{}),
+		lastUsed:      time.Now(),
 	}
 
 	go func() {
@@ -235,12 +361,51 @@ func spawnPwshWorker(key pwshPoolKey, env []string) (*pwshWorker, error) {
 	go w.readStdout(stdout)
 	go w.readStderr(stderr)
 
-	// Initialize UTF-8 console encoding once for the worker lifetime.
-	initCmd := psUTF8Prelude + " $ProgressPreference = 'SilentlyContinue'\n"
-	if _, err := io.WriteString(w.stdin, initCmd); err != nil {
+	// Accept the single authenticated loopback control connection, then close the listener.
+	var ctrl net.Conn
+	acceptDone := make(chan struct{})
+	go func() {
+		defer close(acceptDone)
+		if tcpLn, ok := ln.(*net.TCPListener); ok {
+			_ = tcpLn.SetDeadline(time.Now().Add(15 * time.Second))
+		}
+		for {
+			c, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+			line, rErr := bufio.NewReader(c).ReadString('\n')
+			_ = c.SetReadDeadline(time.Time{})
+			if rErr == nil && strings.TrimSpace(line) == token {
+				ctrl = c
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+
+	select {
+	case <-acceptDone:
+	case <-w.waitCh:
+		_ = ln.Close()
+		<-acceptDone
+	case <-ctx.Done():
+		_ = ln.Close()
 		w.close()
-		return nil, fmt.Errorf("proc: init persistent pwsh: %w", err)
+		<-acceptDone
+		return nil, ctx.Err()
 	}
+	_ = ln.Close()
+
+	if ctrl == nil {
+		w.close()
+		return nil, fmt.Errorf("proc: persistent pwsh failed control handshake")
+	}
+	if tcpConn, ok := ctrl.(*net.TCPConn); ok {
+		_ = tcpConn.SetNoDelay(true)
+	}
+	w.ctrl = ctrl
 	return w, nil
 }
 
@@ -261,8 +426,8 @@ func (w *pwshWorker) close() {
 		return
 	}
 	w.dead.Store(true)
-	if w.stdin != nil {
-		_ = w.stdin.Close()
+	if w.ctrl != nil {
+		_ = w.ctrl.Close()
 	}
 	if w.killFn != nil {
 		w.killFn()
@@ -281,6 +446,7 @@ func (w *pwshWorker) activeSink() *pwshRunSink {
 }
 
 func (w *pwshWorker) readStdout(r io.Reader) {
+	defer close(w.outReaderDone)
 	tmp := make([]byte, pwshReadChunkBytes)
 	var pending []byte
 	for {
@@ -352,6 +518,7 @@ func (w *pwshWorker) drainStdoutBuffer(s *pwshRunSink, buf []byte) []byte {
 }
 
 func (w *pwshWorker) readStderr(r io.Reader) {
+	defer close(w.errReaderDone)
 	tmp := make([]byte, pwshReadChunkBytes)
 	var pending []byte
 	for {
@@ -462,11 +629,6 @@ func RunPowerShellPooled(ctx context.Context, opts PowerShellPoolOptions) (Resul
 	if err := ctx.Err(); err != nil {
 		return Result{ExitCode: -1, TimedOut: errors.Is(err, context.DeadlineExceeded)}, err
 	}
-	if opts.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
-		defer cancel()
-	}
 
 	psBin, err := ResolvePowerShellBinary(opts.PreferPwsh, opts.Env)
 	if err != nil {
@@ -485,9 +647,18 @@ func RunPowerShellPooled(ctx context.Context, opts PowerShellPoolOptions) (Resul
 
 	start := time.Now()
 	key := pwshPoolKey{bin: psBin, envHash: envFingerprint(env)}
-	w, err := defaultPwshPool.acquire(key, env)
+	w, err := defaultPwshPool.acquire(ctx, key, env)
 	if err != nil {
-		return Result{ExitCode: -1, Elapsed: time.Since(start)}, err
+		return Result{ExitCode: -1, TimedOut: errors.Is(err, context.DeadlineExceeded), Elapsed: time.Since(start)}, err
+	}
+
+	// Start the per-script execution timeout AFTER worker acquisition so cold
+	// pwsh startup does not consume the caller's script timeout budget (e.g. 1s).
+	execCtx := ctx
+	if opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		execCtx, cancel = context.WithTimeout(ctx, opts.Timeout)
+		defer cancel()
 	}
 
 	nonce := newPoolNonce()
@@ -517,19 +688,14 @@ func RunPowerShellPooled(ctx context.Context, opts PowerShellPoolOptions) (Resul
 		w.sinkMu.Unlock()
 	}
 
-	var dirPrefix string
-	if strings.TrimSpace(opts.Dir) != "" {
-		dirPrefix = "Set-Location -LiteralPath " + quotePSLiteral(opts.Dir) + "; "
+	dirB64 := ""
+	if trimmedDir := strings.TrimSpace(opts.Dir); trimmedDir != "" {
+		dirB64 = base64.StdEncoding.EncodeToString([]byte(trimmedDir))
 	}
-	frame := fmt.Sprintf(
-		"%s$global:LASTEXITCODE = $null; $__agyCode = 0; try { & %s; $__agyOk = $?; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $__agyCode = [int]$LASTEXITCODE } elseif (-not $__agyOk) { $__agyCode = 1 } } catch { [Console]::Error.WriteLine($_.ToString()); $__agyCode = 1 } finally { [Console]::Out.Flush(); [Console]::Error.WriteLine(%s); [Console]::Error.Flush(); [Console]::WriteLine(%s + ':' + $__agyCode); [Console]::Out.Flush() }\n",
-		dirPrefix,
-		quotePSLiteral(tmpPath),
-		quotePSLiteral(errSentinel),
-		quotePSLiteral(outSentinel),
-	)
+	scriptB64 := base64.StdEncoding.EncodeToString([]byte(tmpPath))
+	frame := dirB64 + "\t" + scriptB64 + "\t" + errSentinel + "\t" + outSentinel + "\n"
 
-	if _, wErr := io.WriteString(w.stdin, frame); wErr != nil {
+	if _, wErr := io.WriteString(w.ctrl, frame); wErr != nil {
 		clearSink()
 		w.close()
 		return Result{
@@ -552,17 +718,29 @@ func RunPowerShellPooled(ctx context.Context, opts PowerShellPoolOptions) (Resul
 			gotOut = true
 		case <-sink.errDone:
 			gotErr = true
-		case <-ctx.Done():
-			clearSink()
+		case <-execCtx.Done():
+			// Kill the process tree FIRST while sink is still attached so readStdout/readStderr
+			// flush any buffered tail bytes held back for sentinel framing on pipe EOF.
 			w.close()
-			timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
+			drainTimer := time.NewTimer(250 * time.Millisecond)
+			select {
+			case <-w.outReaderDone:
+			case <-drainTimer.C:
+			}
+			select {
+			case <-w.errReaderDone:
+			case <-drainTimer.C:
+			}
+			drainTimer.Stop()
+			clearSink()
+			timedOut := errors.Is(execCtx.Err(), context.DeadlineExceeded)
 			return Result{
 				ExitCode: 1,
 				TimedOut: timedOut,
 				Stdout:   outCap.snapshot(),
 				Stderr:   errCap.snapshot(),
 				Elapsed:  time.Since(start),
-			}, ctx.Err()
+			}, execCtx.Err()
 		}
 	}
 

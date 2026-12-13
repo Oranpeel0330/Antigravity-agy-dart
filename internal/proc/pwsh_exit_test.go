@@ -30,6 +30,50 @@ func TestResolveWindowsPwshBinaryRejectsUntrustedRoots(t *testing.T) {
 	}
 }
 
+func TestResolveWindowsPwshBinaryFindsAbsolutePathAndSkipsRelativeOrCWD(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows-only path resolution test")
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `D:\Program Files\PowerShell\7\7\pwsh.exe`
+	fakeInfo, err := os.Stat(wd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make a non-dir FileInfo using os.Executable()
+	exePath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileInfo, err := os.Stat(exePath)
+	if err != nil || fakeInfo == nil {
+		t.Fatal(err)
+	}
+	var probed []string
+	stat := func(p string) (os.FileInfo, error) {
+		probed = append(probed, p)
+		if strings.EqualFold(p, want) {
+			return fileInfo, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	got := ResolveWindowsPwshBinary([]string{
+		`ProgramFiles=Z:\NoSuchPF`,
+		`PATH=.;..\rel;\\evil\share;` + wd + `;D:\Program Files\PowerShell\7\7`,
+	}, stat)
+	if !strings.EqualFold(got, want) {
+		t.Fatalf("got %q, want %q (probed=%v)", got, want, probed)
+	}
+	for _, p := range probed {
+		if strings.EqualFold(p, wd+`\pwsh.exe`) || strings.Contains(p, `\\evil`) || strings.Contains(p, `..`) {
+			t.Fatalf("probed disallowed PATH entry: %q", p)
+		}
+	}
+}
+
 func TestStagePowerShellNonTerminatingErrorExitsNonZero(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		if _, err := ResolvePowerShellBinary(true, nil); err != nil {

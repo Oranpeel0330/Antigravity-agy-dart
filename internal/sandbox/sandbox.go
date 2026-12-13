@@ -357,7 +357,7 @@ func tryDirectWindowsExecSpec(command, workdir string, childEnv []string, captur
 	}
 	// Any shell/PowerShell metacharacter, quoting subtlety, pipeline, glob, or env expansion
 	// routes to the persistent PowerShell pool instead.
-	if strings.ContainsAny(trimmed, "|&;><`$(){}*?\r\n%'~\\") {
+	if strings.ContainsAny(trimmed, "|&;><`$(){}*?\r\n%'~\\#@,") {
 		return proc.Spec{}, false
 	}
 	tokens, ok := splitSimpleWindowsTokens(trimmed)
@@ -440,7 +440,7 @@ func finalizeOutput(res proc.Result, runErr error, maxBytes int, archive *LargeO
 	}
 
 	stderrText := errFiltered.head
-	if runErr != nil && !res.TimedOut && stderrText == "" {
+	if runErr != nil && !res.TimedOut && res.ExitCode < 0 && stderrText == "" {
 		redacted, _ := security.Redact(runErr.Error())
 		stderrText = redacted
 	}

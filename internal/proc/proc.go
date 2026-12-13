@@ -376,6 +376,45 @@ func ResolveWindowsPwshBinary(env []string, statFn func(string) (os.FileInfo, er
 			return candidate
 		}
 	}
+
+	// Fall back to scanning absolute, non-CWD PATH entries so PowerShell 7 installed
+	// in a non-default drive/directory (e.g. D:\Program Files\PowerShell\7\7 or Scoop)
+	// is discovered without opening CWD or relative-PATH planting hazards.
+	var pathVal string
+	for _, kv := range env {
+		if eq := strings.IndexByte(kv, '='); eq > 0 && strings.EqualFold(kv[:eq], "PATH") {
+			pathVal = kv[eq+1:]
+			break
+		}
+	}
+	if pathVal == "" && len(env) == 0 {
+		pathVal = os.Getenv("PATH")
+	}
+	if pathVal != "" {
+		var cleanCwd string
+		if wd, wdErr := os.Getwd(); wdErr == nil {
+			cleanCwd = strings.TrimRight(sanitizeWindowsRoot(wd), `\`)
+		}
+		seenDirs := make(map[string]struct{})
+		for _, entry := range filepath.SplitList(pathVal) {
+			clean := strings.TrimRight(sanitizeWindowsRoot(entry), `\`)
+			if clean == "" {
+				continue
+			}
+			if cleanCwd != "" && strings.EqualFold(clean, cleanCwd) {
+				continue
+			}
+			low := strings.ToLower(clean)
+			if _, ok := seenDirs[low]; ok {
+				continue
+			}
+			seenDirs[low] = struct{}{}
+			candidate := clean + `\pwsh.exe`
+			if info, err := statFn(candidate); err == nil && info != nil && !info.IsDir() {
+				return candidate
+			}
+		}
+	}
 	return ""
 }
 
