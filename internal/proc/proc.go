@@ -227,7 +227,10 @@ func Go(l *diag.Log, fn func()) {
 	}()
 }
 
-const psUTF8Prelude = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; $OutputEncoding = [System.Text.Encoding]::UTF8;"
+const (
+	psUTF8Prelude  = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; $OutputEncoding = [System.Text.Encoding]::UTF8;"
+	psExitEpilogue = "$__agyOk = $?; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if (-not $__agyOk) { exit 1 }"
+)
 
 var leadingPsParamRe = regexp.MustCompile(`(?is)^\s*(?:<#[\s\S]*?#>|\s|#[^\r\n]*)*param\s*\(`)
 
@@ -267,7 +270,11 @@ func StagePowerShellScriptWithOptions(code string, args []string, scratchDir str
 	tmpPath := f.Name()
 	cleanup := func() { _ = os.Remove(tmpPath) }
 
-	content := "\uFEFF" + withPsUtf8Prelude(code)
+	staged := withPsUtf8Prelude(code)
+	if strings.TrimSpace(code) != "" {
+		staged += "\n" + psExitEpilogue
+	}
+	content := "\uFEFF" + staged
 	if _, err := f.WriteString(content); err != nil {
 		_ = f.Close()
 		cleanup()
