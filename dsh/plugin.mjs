@@ -239,14 +239,34 @@ export function apply(ctx, config = {}) {
       if (!sessionId || !session) return false;
       const state = getOrCreateSessionState(sessionStates, sessionId);
       const { compacted, watermark } = detectSurfaceCompaction(session, state.watermark);
+      const generation = session.surface?.replaceGeneration;
+      const replaced = Number.isSafeInteger(generation) && generation !== state.generation;
+      const invalidate = compacted || (replaced && state.generation != null);
       if (watermark) {
         state.watermark = watermark;
-        const seq = watermark.lastCheckpointSeq;
-        if (seq !== null && seq >= (session.inheritedEventCount ?? 0) && seq !== state.delivered) {
+        const start = session.inheritedEventCount ?? 0;
+        let seq = watermark.lastCheckpointSeq;
+        // A partial replacement can leave the whole inherited head intact.
+        // Inspect later visible nodes only on load or a host replacement.
+        if (replaced && generation > 0 && typeof session.eventAt === "function") {
+          const nodes = session.surface.nodes;
+          const floor = Math.max(SURFACE_PROBE_LIMIT, nodes.length - 8192);
+          for (let i = nodes.length - 1; i >= floor; i--) {
+            const candidate = nodes[i];
+            if (!Number.isSafeInteger(candidate) || candidate < start || candidate <= (seq ?? -1)) continue;
+            const event = session.eventAt(candidate);
+            if (event?.type === "user/message" && event.data?.source?.kind === "compact-checkpoint") seq = candidate;
+          }
+        }
+        if (replaced) {
+          state.generation = generation;
+          state.pending = null;
+        }
+        if (seq !== null && seq >= start && seq > (state.delivered ?? -1) && seq > (state.pending ?? -1)) {
           state.pending = seq;
         }
       }
-      if (compacted) {
+      if (invalidate) {
         invalidateSessionReadCache(sessionId);
         return true;
       }

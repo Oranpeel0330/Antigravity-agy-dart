@@ -102,6 +102,34 @@ test("DSH restores current human corrections once per checkpoint and skips paren
   assert.match(JSON.stringify((await step(a)).messages), /等我消息/);
 });
 
+test("DSH detects a child checkpoint beyond the inherited surface head once per replacement", async t => {
+  const { agent, step } = bridge(t);
+  const log = [checkpoint(), event("禁止修改 parent.ts"), event("禁止发布"), event("禁止合并")];
+  const child = agent("fork", log, 4);
+  const surface = child.session.surface = { nodes: [0, 1, 2, 3], replaceGeneration: 1 };
+  assert.deepEqual((await step(child)).messages, []);
+  log.push(event("禁止修改 child.ts"), checkpoint(), event("继续检查"));
+  surface.nodes.push(5, 6);
+  surface.replaceGeneration++;
+  const first = await step(child);
+  assert.match(JSON.stringify(first), /child\.ts/);
+  assert.doesNotMatch(JSON.stringify(first), /parent\.ts|禁止发布|禁止合并/);
+  assert.equal(first.messages[0].source.checkpoint, 5);
+  let tailReads = 0;
+  child.session.eventAt = seq => {
+    if (seq >= 4) tailReads++;
+    return log[seq];
+  };
+  assert.deepEqual((await step(child)).messages, []);
+  assert.equal(tailReads, 0);
+  log.push(event("宝宝，先别发版了，等我消息"), checkpoint());
+  surface.nodes.splice(4, 2, 8);
+  surface.replaceGeneration++;
+  const second = await step(child);
+  assert.equal(second.messages[0].source.checkpoint, 8);
+  assert.match(JSON.stringify(second), /先别发版/);
+});
+
 test("DSH binds the actual MCP resume to the editing session even in a shared workspace", async t => {
   const { agent, hooks, cwd, execute } = bridge(t);
   const a = agent("alpha", []), b = agent("beta", []);
