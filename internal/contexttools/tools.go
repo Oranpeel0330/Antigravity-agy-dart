@@ -54,6 +54,16 @@ func (d Deps) snapshot() config.Snapshot {
 	return config.Load(d.env())
 }
 
+func (d Deps) snapshotFor(workspaceDir string) config.Snapshot {
+	if strings.TrimSpace(workspaceDir) == "" {
+		return d.snapshot()
+	}
+	if d.Config != nil {
+		return d.Config.CurrentForWorkspace(workspaceDir)
+	}
+	return config.LoadWithWorkspace(d.env(), workspaceDir)
+}
+
 func (d Deps) now() time.Time {
 	if d.Now != nil {
 		return d.Now()

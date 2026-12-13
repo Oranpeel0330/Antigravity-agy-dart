@@ -135,7 +135,11 @@ func runHandler[V verdict](ev Event, h Handler[V], ioStreams proc.Stdio, env con
 	ctx, cancel := context.WithTimeout(context.Background(), defaultHookCtxTimeout)
 	defer cancel()
 
-	cfg := config.Load(env)
+	baseCfg := config.Load(env)
+	cfg := baseCfg
+	if envCwd := env.Cwd(); envCwd != "" {
+		cfg = config.ApplyWorkspaceLocal(baseCfg, envCwd)
+	}
 	rt := &Runtime{
 		Ctx:    ctx,
 		Config: cfg,
@@ -165,13 +169,19 @@ func runHandler[V verdict](ev Event, h Handler[V], ioStreams proc.Stdio, env con
 		return 0
 	}
 
+	if wsDir := resolveHookWorkspaceDir(c, env); wsDir != "" {
+		rt.Config = config.ApplyWorkspaceLocal(baseCfg, wsDir)
+	} else {
+		rt.Config = baseCfg
+	}
+
 	s := h.Fast(rt, c)
 	if s.done {
 		_ = emitOnce(s.verdict.render(c.Dialect, &c))
 		return 0
 	}
 
-	dbPath, err := pathutil.Resolve("", cfg.DBPath)
+	dbPath, err := pathutil.Resolve("", rt.Config.DBPath)
 	if err != nil {
 		dlog.Err("resolve_db", err)
 		_ = emitOnce(failOpenBytes(ev))
@@ -213,6 +223,23 @@ func runHandler[V verdict](ev Event, h Handler[V], ioStreams proc.Stdio, env con
 type errPanic struct{ val any }
 
 func (e errPanic) Error() string { return "panic in hook" }
+
+func resolveHookWorkspaceDir(c Call, env config.Env) string {
+	if c.Cwd != "" && config.WorkspaceConfigPath(string(c.Cwd)) != "" {
+		return string(c.Cwd)
+	}
+	for _, w := range c.Workspaces {
+		if w != "" && config.WorkspaceConfigPath(string(w)) != "" {
+			return string(w)
+		}
+	}
+	if env != nil {
+		if cwd := env.Cwd(); cwd != "" && config.WorkspaceConfigPath(cwd) != "" {
+			return cwd
+		}
+	}
+	return ""
+}
 
 func readStdinWithDeadline(r io.Reader, d time.Duration) ([]byte, bool) {
 	if r == nil {

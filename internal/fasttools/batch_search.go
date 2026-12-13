@@ -116,12 +116,16 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("Error: 'queries' supports at most 20 queries per call.")
 	}
 
-	root, err := d.resolveWorkspace(ctx, c, args.Cwd, false)
+	root, confirmed, err := d.resolveWorkspace(ctx, c, args.Cwd, false)
 	if err != nil {
 		return mcp.Errorf("Error: %v", err)
 	}
+	cfg := d.currentConfig()
+	if confirmed {
+		cfg = d.currentConfigFor(string(root.Logical()))
+	}
 	maxChars := clampIntPtr(args.MaxChars, 8500, 500, defaultInlineCap)
-	denySensitive := d.denySensitive()
+	denySensitive := denySensitiveFor(cfg)
 	sessID := d.sessionID(c, root)
 
 	bypassCache := false
@@ -164,7 +168,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 	}
 
-	ttl := d.searchCacheTTL()
+	ttl := searchCacheTTLFor(cfg)
 	if bypassCache {
 		ttl = 0
 	}

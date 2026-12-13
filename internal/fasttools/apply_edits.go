@@ -180,7 +180,7 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("%s", err.Error())
 	}
 
-	root, err := d.resolveWorkspace(ctx, c, args.Cwd, true)
+	root, _, err := d.resolveWorkspace(ctx, c, args.Cwd, true)
 	if err != nil {
 		return mcp.Errorf("Validation failed (0 files modified): %v", err)
 	}
@@ -188,7 +188,8 @@ func runApplyEdits(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("Validation failed (0 files modified): writes to protected plugin directory (%s) are forbidden.", root.Real())
 	}
 
-	denySensitive := d.denySensitive()
+	cfg := d.currentConfigFor(string(root.Logical()))
+	denySensitive := denySensitiveFor(cfg)
 	domainEdits := make([]edit.Edit, 0, len(args.Edits))
 	for _, ed := range args.Edits {
 		for hi, h := range ed.Hunks {

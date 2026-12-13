@@ -18,7 +18,7 @@ const (
 	SchemaVersion            = "3"
 
 	MaxChunkBytes          = 4096
-	SnippetMaxBytes        = 800
+	SnippetMaxBytes        = 2048
 	RRFK                   = 60
 	MaxSnapshotBytes       = 256 * 1024
 	MaxSnapshotsPerSession = 64
@@ -181,7 +181,7 @@ func (db *DB) probeFastPath() bool {
 		SELECT COUNT(*) FROM sqlite_master
 		WHERE type = 'table'
 		  AND (
-			name IN ('meta', 'repo_cache', 'session_checkpoints', 'outline_cache', 'chunks', 'chunks_tri')
+			name IN ('meta', 'repo_cache', 'session_checkpoints', 'outline_cache', 'chunk_meta', 'chunks', 'chunks_tri')
 			OR (name = 'events' AND sql LIKE '%execution_receipt%' AND sql LIKE '%source_id%' AND sql LIKE '%claim_fingerprint%' AND sql LIKE '%claimed_conv%')
 			OR (name = 'sources' AND sql LIKE '%content_hash%' AND sql LIKE '%origin_session_id%')
 			OR (name = 'file_reads' AND sql LIKE '%ctime_ms%' AND sql LIKE '%ino%' AND sql LIKE '%read_step%' AND sql LIKE '%read_turn_seq%' AND sql LIKE '%read_context_tokens%')
@@ -189,7 +189,7 @@ func (db *DB) probeFastPath() bool {
 			OR (name = 'ghost_interceptions' AND sql LIKE '%recall_closed%')
 		  )
 	`).Scan(&cnt)
-	return err == nil && cnt == 11
+	return err == nil && cnt == 12
 }
 
 type colUpgrade struct {
@@ -373,6 +373,15 @@ CREATE TABLE IF NOT EXISTS outline_cache (
 );
 
 CREATE INDEX IF NOT EXISTS idx_outline_cache_updated ON outline_cache(updated_ts);
+
+CREATE TABLE IF NOT EXISTS chunk_meta (
+	source_id TEXT NOT NULL,
+	ord INTEGER NOT NULL,
+	start_line INTEGER NOT NULL DEFAULT 1,
+	end_line INTEGER NOT NULL DEFAULT 1,
+	scope TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (source_id, ord)
+);
 `
 
 const ftsTablesDDL = `
