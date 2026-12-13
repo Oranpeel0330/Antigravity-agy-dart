@@ -3,6 +3,7 @@ package clifilter
 import (
 	"bytes"
 	"encoding/base64"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -136,5 +137,83 @@ func TestMainPreservesExitCodeIndexesFTSAndCheckpoints(t *testing.T) {
 	sources, err := db.RecentSources(inv.Session, 5)
 	if err != nil || len(sources) == 0 {
 		t.Fatalf("expected FTS5 source indexed, got len=%d err=%v", len(sources), err)
+	}
+}
+
+func TestGradleVerificationClassificationAndCompactVerdict(t *testing.T) {
+	cases := []struct {
+		cmd      string
+		wantKind string
+	}{
+		{"./gradlew test", "test"},
+		{"./gradlew :app:testDebugUnitTest", "test"},
+		{"./gradlew check", "test"},
+		{"./gradlew :core:integrationTest", "test"},
+		{"./gradlew compileTestKotlin", "build"},
+		{"./gradlew assembleAndroidTest", "build"},
+		{"./gradlew kspTestKotlin", "build"},
+		{"./gradlew build", "build"},
+		{`./gradlew -p test-app build`, "build"},
+		{`./gradlew --project-dir="my test dir" assemble`, "build"},
+		{`Set-Location C:\repo; ./gradlew :mod:test`, "test"},
+	}
+	for _, tc := range cases {
+		kind, ok := isVerificationRule("gradle", tc.cmd)
+		if !ok || kind != tc.wantKind {
+			t.Errorf("isVerificationRule(gradle, %q) = (%q, %v), want (%q, true)", tc.cmd, kind, ok, tc.wantKind)
+		}
+	}
+
+	verdict := compactVerdict("Starting build\nBUILD SUCCESSFUL in 3s\n12 actionable tasks: 2 executed\nsome trailing note\n", 0)
+	if !strings.Contains(verdict, "actionable tasks") {
+		t.Fatalf("expected passPriorityRE to prefer actionable tasks / build successful, got %q", verdict)
+	}
+	verdict2 := compactVerdict("Running...\nBUILD SUCCESSFUL in 2s\nextra footer info\n", 0)
+	if verdict2 != "BUILD SUCCESSFUL in 2s" {
+		t.Fatalf("expected BUILD SUCCESSFUL verdict, got %q", verdict2)
+	}
+}
+
+func TestResolveRuleProjectGlobalAndPatternPrecedence(t *testing.T) {
+	home := t.TempDir()
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".agy-dart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(proj, ".agy-dart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	globalJSON := `{"rules":[{"id":"shared","match":"^tool\\b","keep":"GLOBAL"},{"id":"gonly","match":"^gonly\\b","keep":"GONLY"},{"id":"shadowed","match":"^sh\\b","keep":"GLOBAL_SH"}]}`
+	projJSON := `{"rules":[{"id":"shared","match":"^tool\\b","keep":"PROJ"},{"id":"shadowed","match":"^(a+)+$","keep":"BAD"}]}`
+	if err := os.WriteFile(filepath.Join(home, ".agy-dart", "filters.json"), []byte(globalJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, ".agy-dart", "filters.json"), []byte(projJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := config.MapEnv{
+		HomeDir: home,
+		CwdDir:  proj,
+		Vars: map[string]string{
+			"HOME":        home,
+			"USERPROFILE": home,
+		},
+	}
+
+	// Built-in rule resolves directly.
+	if r := resolveRule("gradle", "./gradlew test", proj, proj, env); r.ID != "gradle" || r.Custom {
+		t.Fatalf("expected built-in gradle rule, got %+v", r)
+	}
+	// Project overrides global.
+	if r := resolveRule("custom:shared", "tool run", proj, proj, env); r.KeepPattern == nil || !r.KeepPattern.MatchString("PROJ") {
+		t.Fatalf("expected project shared rule, got %+v", r)
+	}
+	// Global-only resolves.
+	if r := resolveRule("custom:gonly", "gonly run", proj, proj, env); r.KeepPattern == nil || !r.KeepPattern.MatchString("GONLY") {
+		t.Fatalf("expected global gonly rule, got %+v", r)
+	}
+	// Rejected project rule does not shadow valid global rule.
+	if r := resolveRule("custom:shadowed", "sh run", proj, proj, env); r.KeepPattern == nil || !r.KeepPattern.MatchString("GLOBAL_SH") {
+		t.Fatalf("expected valid global rule not shadowed by rejected project rule, got %+v", r)
 	}
 }

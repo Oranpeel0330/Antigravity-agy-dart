@@ -6,7 +6,9 @@ import (
 	"regexp"
 	"strings"
 
+	"agy-dart/internal/checkid"
 	"agy-dart/internal/edit"
+	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/store"
@@ -27,9 +29,10 @@ func (postToolUseHandler) Fast(rt *Runtime, c Call) Step[PostToolVerdict] {
 	hasClaudePending := c.Dialect == ClaudeCode && c.Tool.Name == "read_file" && c.Tool.ToolUseID != "" && rt.DBExists()
 	invPaths, clearAll := extractInvalidationTargets(c.Tool, c.CwdRaw)
 	needsVerify := toolNeedsVerificationCheck(c.Tool)
+	needsCommitClear := isShellRunCommandTool(c.Tool.Name) && rt.DBExists()
 	needsLease := c.ID.Direct != "" && c.ID.Direct != "default" && rt.Config.StallWatchdog && rt.DBExists()
 
-	if !hasClaudePending && !clearAll && len(invPaths) == 0 && !needsVerify && !needsLease {
+	if !hasClaudePending && !clearAll && len(invPaths) == 0 && !needsVerify && !needsCommitClear && !needsLease {
 		return Done(PostToolVerdict{})
 	}
 	return Continue[PostToolVerdict]()
@@ -99,6 +102,21 @@ func (postToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PostTo
 
 	if toolNeedsVerificationCheck(c.Tool) && c.Result != nil {
 		recordToolVerification(db, c, bare)
+	}
+
+	if isShellRunCommandTool(c.Tool.Name) && c.Result != nil && !c.Result.IsError &&
+		(c.Result.ExitCode == nil || *c.Result.ExitCode == 0) {
+		cmdLine := extractRunCommandLine(c.Tool.Args)
+		if checkid.IsRealGitCommitCommand(cmdLine) && checkid.IsSuccessfulGitCommitOutput(c.Result.Output) {
+			sess := c.ID.Session
+			if !c.ID.Direct.IsDefaultOrEmpty() {
+				sess = identity.SessionID(c.ID.Direct)
+			}
+			_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
+				_, err := tx.ClearFailuresOnCommit(sess, c.CwdRaw)
+				return err
+			})
+		}
 	}
 
 	if c.ID.Direct != "" && c.ID.Direct != "default" && rt.Config.StallWatchdog {
@@ -353,4 +371,25 @@ func cleanHookPath(raw string) string {
 		}
 	}
 	return strings.TrimSpace(p)
+}
+
+func isShellRunCommandTool(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(stripHostNamespace(name)))
+	switch n {
+	case "run_command", "bash", "shell", "pwsh", "powershell", "exec_command", "execute_command":
+		return true
+	}
+	return false
+}
+
+func extractRunCommandLine(args map[string]any) string {
+	if args == nil {
+		return ""
+	}
+	for _, k := range []string{"CommandLine", "commandLine", "command", "cmd"} {
+		if s, ok := args[k].(string); ok && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
 }

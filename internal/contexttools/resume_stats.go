@@ -106,6 +106,7 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	var activeSkills []resumeActiveSkill
 	var hotFiles []resumeHotFile
 	var openTasks []string
+	var openTasksOmitted bool
 	if tPath != "" {
 		wsRoot := string(cr.Logical())
 		if rep, sErr := transcript.ScanActiveSegment(tPath, transcript.SegmentScanOptions{
@@ -115,6 +116,7 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 			MaxHotFiles:     24,
 		}); sErr == nil {
 			openTasks = rep.OpenTasks
+			openTasksOmitted = rep.OpenTasksOmitted
 			probedSkills := transcript.ProbeActiveSkillsOnDisk(rep.ActiveSkills, wsRoot)
 			for i, sk := range probedSkills {
 				if i >= 4 {
@@ -164,7 +166,28 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		{Key: "recentEvents", Value: recentEvents},
 	}
 	if len(brief.UserConstraints) > 0 {
-		fields = append(fields, stablejson.Field{Key: "userConstraints", Value: brief.UserConstraints})
+		preview, previewOmitted := handoff.BuildInstructionPreview(brief.UserConstraints, nil)
+		if len(preview) > 0 {
+			fields = append(fields, stablejson.Field{Key: "userConstraints", Value: preview})
+		} else {
+			fields = append(fields, stablejson.Field{Key: "userConstraints", Value: brief.UserConstraints})
+		}
+		fields = append(fields, stablejson.Field{Key: "userConstraintCount", Value: len(brief.UserConstraints)})
+		src := handoff.BuildInstructionSource(string(sessionID), string(cr.Logical()), brief.UserConstraints, previewOmitted)
+		if d.issuedInstructions != nil {
+			d.issuedInstructions.Put(src, directConvID, d.now())
+		}
+		hint := "Use ctx_search with sourceId and ord to read all recovered user instructions."
+		if previewOmitted {
+			hint += " Some constraints were omitted from the preview; inspect before acting."
+		}
+		lookup := stablejson.Ordered{
+			{Key: "sourceId", Value: src.SourceID},
+			{Key: "ord", Value: 0},
+			{Key: "sessionId", Value: string(sessionID)},
+			{Key: "hint", Value: hint},
+		}
+		fields = append(fields, stablejson.Field{Key: "userConstraintLookup", Value: lookup})
 	}
 	if len(activeSkills) > 0 {
 		fields = append(fields, stablejson.Field{Key: "activeSkills", Value: activeSkills})
@@ -174,6 +197,9 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 	if len(brief.OpenTasks) > 0 {
 		fields = append(fields, stablejson.Field{Key: "openTasks", Value: brief.OpenTasks})
+	}
+	if openTasksOmitted {
+		fields = append(fields, stablejson.Field{Key: "openTasksOmitted", Value: true})
 	}
 	if brief.Summary != "" {
 		fields = append(fields, stablejson.Field{Key: "brief", Value: brief.Summary})

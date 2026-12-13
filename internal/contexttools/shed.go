@@ -87,6 +87,7 @@ func (r *shedReply) Fit(b utf8cap.Budget) mcp.Payload {
 			if !popFieldSlice(&fields, "openTasks") {
 				break
 			}
+			setField(&fields, "openTasksOmitted", true)
 			text = render()
 			if fits(text, nil) {
 				return mcp.Payload{Text: text, IsError: r.isError}

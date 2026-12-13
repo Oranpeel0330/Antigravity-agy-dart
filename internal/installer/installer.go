@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,9 +14,11 @@ import (
 
 	"agy-dart/internal/buildinfo"
 	"agy-dart/internal/config"
+	"agy-dart/internal/filters"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
 	"agy-dart/internal/store"
+	"agy-dart/internal/utf8cap"
 )
 
 type Action string
@@ -80,13 +83,15 @@ type TargetReport struct {
 }
 
 type DoctorReport struct {
-	OK          bool           `json:"ok"`
-	Version     string         `json:"version"`
-	Mode        ReadMode       `json:"mode,omitempty"`
-	ToolLoading ToolLoading    `json:"toolLoading,omitempty"`
-	CutoffBytes int            `json:"cutoffBytes,omitempty"`
-	DBIntegrity string         `json:"dbIntegrity,omitempty"`
-	Targets     []TargetReport `json:"targets"`
+	OK             bool                           `json:"ok"`
+	Version        string                         `json:"version"`
+	Mode           ReadMode                       `json:"mode,omitempty"`
+	ToolLoading    ToolLoading                    `json:"toolLoading,omitempty"`
+	CutoffBytes    int                            `json:"cutoffBytes,omitempty"`
+	DBIntegrity    string                         `json:"dbIntegrity,omitempty"`
+	ProjectFilters *filters.FilterFileDiagnostics `json:"projectFilters,omitempty"`
+	GlobalFilters  *filters.FilterFileDiagnostics `json:"globalFilters,omitempty"`
+	Targets        []TargetReport                 `json:"targets"`
 }
 
 type StatusReport struct {
@@ -721,6 +726,9 @@ func inspectTarget(l Layout, t Target, opts Options) TargetReport {
 }
 
 func Doctor(_ context.Context, env config.Env, opts Options) (DoctorReport, error) {
+	if env == nil {
+		env = config.OSEnv()
+	}
 	if err := validateOptions(&opts); err != nil {
 		return DoctorReport{}, err
 	}
@@ -779,6 +787,24 @@ func Doctor(_ context.Context, env config.Env, opts Options) (DoctorReport, erro
 		}
 		rep.Targets = append(rep.Targets, tr)
 	}
+
+	projDir := string(opts.Project)
+	if projDir == "" {
+		projDir = env.Cwd()
+	}
+	if projDir != "" {
+		if absProj, perr := pathutil.Resolve(env.Cwd(), projDir); perr == nil {
+			pDiag := filters.InspectProject(absProj)
+			if pDiag.Exists {
+				rep.ProjectFilters = &pDiag
+			}
+		}
+	}
+	gDiag := filters.InspectGlobal(env, "")
+	if gDiag.Exists {
+		rep.GlobalFilters = &gDiag
+	}
+
 	return rep, nil
 }
 
@@ -840,6 +866,14 @@ func Main(io proc.Stdio, env config.Env, opts Options) int {
 			for _, t := range r.Targets {
 				_, _ = fmt.Fprintf(io.Out, "  %s: %s\n", t.Target, t.State)
 			}
+			if r.ProjectFilters != nil && r.ProjectFilters.Exists {
+				printDoctorFilterDiagSection(io.Out, "Project filters", r.ProjectFilters)
+			}
+			if r.GlobalFilters != nil && r.GlobalFilters.Exists &&
+				(r.ProjectFilters == nil || !r.ProjectFilters.Exists ||
+					filters.NormalizeFilterPathKey(r.GlobalFilters.Path) != filters.NormalizeFilterPathKey(r.ProjectFilters.Path)) {
+				printDoctorFilterDiagSection(io.Out, "Global filters ", r.GlobalFilters)
+			}
 			if !r.OK {
 				return 1
 			}
@@ -877,4 +911,59 @@ func Main(io proc.Stdio, env config.Env, opts Options) int {
 		return 1
 	}
 	return writeOut(out)
+}
+
+const maxDoctorPrintRejected = 5
+
+func sanitizeDoctorTerminalText(raw string, maxBytes int) string {
+	clean := filters.StripANSIAndProgress(raw)
+	var b strings.Builder
+	b.Grow(len(clean))
+	prevSpace := false
+	for _, r := range clean {
+		if r < 0x20 || r == 0x7f {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		if r == ' ' || r == '\t' {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevSpace = false
+	}
+	out := strings.TrimSpace(b.String())
+	if maxBytes > 0 && len(out) > maxBytes {
+		out = utf8cap.Truncate(out, maxBytes)
+	}
+	return out
+}
+
+func printDoctorFilterDiagSection(out io.Writer, label string, diag *filters.FilterFileDiagnostics) {
+	safePath := sanitizeDoctorTerminalText(diag.Path, 240)
+	if diag.Error != "" {
+		_, _ = fmt.Fprintf(out, "  - %s : ERROR (%s) at %s\n", label, sanitizeDoctorTerminalText(diag.Error, 80), safePath)
+		return
+	}
+	_, _ = fmt.Fprintf(out, "  - %s : %d loaded, %d rejected (%s)\n", label, diag.LoadedCount, diag.RejectedCount, safePath)
+	shown := diag.Rejected
+	if len(shown) > maxDoctorPrintRejected {
+		shown = shown[:maxDoctorPrintRejected]
+	}
+	for _, rej := range shown {
+		_, _ = fmt.Fprintf(out, "      ! rejected [%s] (%s: %s)\n",
+			sanitizeDoctorTerminalText(rej.ID, 48),
+			sanitizeDoctorTerminalText(rej.Field, 24),
+			sanitizeDoctorTerminalText(rej.Reason, 48),
+		)
+	}
+	if extra := len(diag.Rejected) - len(shown); extra > 0 {
+		_, _ = fmt.Fprintf(out, "      ... (+%d more rejected; pass --json for full list)\n", extra)
+	}
 }

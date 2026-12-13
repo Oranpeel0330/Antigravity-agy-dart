@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type Shell uint8
@@ -16,13 +18,15 @@ const (
 )
 
 var (
-	unsafeShellMetaRE = regexp.MustCompile("[\r\n\\x00|;&<>`$()%!{}]")
-	unsafeAtSplatRE   = regexp.MustCompile(`(?:^|\s)@|@[({"']`)
-	leadingSafeCDRE   = regexp.MustCompile(`(?i)^(cd(?:\s+/d)?\s+)("(?:[^"\x60$%()|;&<>!^{}@\x00\r\n]+)"|'(?:[^'\x60$%()|;&<>!^{}@\x00\r\n]+)'|[^\s"'\x60$%()|;&<>!^{}@\x00\r\n]+)(\s+&&\s+)([\s\S]+)$`)
-	trailingStderrRE  = regexp.MustCompile(`^([\s\S]+?)\s+(2>&1)$`)
-	winGluedCDRE      = regexp.MustCompile(`(?i)^/d(?:[A-Za-z]:|\\)`)
-	winGluedCDExtraRE = regexp.MustCompile(`(?i)^/d[^/]`)
-	gitCmdHeadRE      = regexp.MustCompile(`(?i)^git(?:\s+-\S+(?:\s+\S+)?)*\s+(diff|log|show)\b`)
+	unsafeShellMetaRE        = regexp.MustCompile("[\r\n\\x00|;&<>`$()%!{}]")
+	unsafeAtSplatRE          = regexp.MustCompile(`(?:^|\s)@|@[({"']`)
+	leadingSafeCDRE          = regexp.MustCompile(`(?i)^(cd(?:\s+/d)?\s+)("(?:[^"\x60$%()|;&<>!^{}@\x00\r\n]+)"|'(?:[^'\x60$%()|;&<>!^{}@\x00\r\n]+)'|[^\s"'\x60$%()|;&<>!^{}@#\x00\r\n]+)(\s+&&\s+)([\s\S]+)$`)
+	leadingSafeSetLocationRE = regexp.MustCompile(`(?i)^(Set-Location(?:\s+-(?:Literal)?Path)?\s+)("(?:[^"\x60$%()|;&<>!^{}@\x00\r\n]+)"|'(?:[^'\x60$%()|;&<>!^{}@\x00\r\n]+)'|[^\s"'\x60$%()|;&<>!^{}@#,\x00\r\n]+)(\s*;\s*)(\S[\s\S]*)$`)
+	setLocDriveAbsRE         = regexp.MustCompile(`^[A-Za-z]:[\\/][^:]*$`)
+	setLocLiteralPathFlagRE  = regexp.MustCompile(`(?i)\s+-LiteralPath\s+$`)
+	winGluedCDRE             = regexp.MustCompile(`(?i)^/d(?:[A-Za-z]:|\\)`)
+	winGluedCDExtraRE        = regexp.MustCompile(`(?i)^/d[^/]`)
+	gitCmdHeadRE             = regexp.MustCompile(`(?i)^git(?:\s+-\S+(?:\s+\S+)?)*\s+(diff|log|show)\b`)
 )
 
 func hasUnquotedHash(cmd string) bool {
@@ -112,8 +116,19 @@ func UnwrapSafeCompoundCommand(cmd string) (cdDir string, innerCmd string, hasSt
 	}
 
 	rest := trimmed
-	if m := leadingSafeCDRE.FindStringSubmatch(trimmed); m != nil {
-		rawTarget := m[2]
+	cdMatch := leadingSafeCDRE.FindStringSubmatch(trimmed)
+	var setLocMatch []string
+	if cdMatch == nil {
+		setLocMatch = leadingSafeSetLocationRE.FindStringSubmatch(trimmed)
+	}
+	dirMatch := cdMatch
+	isSetLocation := false
+	if dirMatch == nil && setLocMatch != nil {
+		dirMatch = setLocMatch
+		isSetLocation = true
+	}
+	if dirMatch != nil {
+		rawTarget := dirMatch[2]
 		unquoted := rawTarget
 		if len(rawTarget) >= 2 && ((rawTarget[0] == '"' && rawTarget[len(rawTarget)-1] == '"') || (rawTarget[0] == '\'' && rawTarget[len(rawTarget)-1] == '\'')) {
 			unquoted = rawTarget[1 : len(rawTarget)-1]
@@ -124,20 +139,44 @@ func UnwrapSafeCompoundCommand(cmd string) (cdDir string, innerCmd string, hasSt
 		if strings.HasPrefix(unquoted, "-") {
 			return "", "", false, false
 		}
+		if isSetLocation && unquoted == "+" {
+			return "", "", false, false
+		}
 		if strings.HasPrefix(unquoted, "~") && unquoted != "~" && !strings.HasPrefix(unquoted, "~/") && !strings.HasPrefix(unquoted, `~\`) {
 			return "", "", false, false
 		}
-		if strings.EqualFold(unquoted, "/d") || winGluedCDRE.MatchString(unquoted) || (runtime.GOOS == "windows" && winGluedCDExtraRE.MatchString(unquoted)) {
+		if isSetLocation {
+			if strings.ContainsRune(unquoted, ':') && !setLocDriveAbsRE.MatchString(unquoted) {
+				return "", "", false, false
+			}
+			isLiteralPath := setLocLiteralPathFlagRE.MatchString(dirMatch[1])
+			if isLiteralPath {
+				if strings.ContainsAny(unquoted, "*?") {
+					return "", "", false, false
+				}
+			} else if strings.ContainsAny(unquoted, "*?[]") {
+				return "", "", false, false
+			}
+		} else if strings.EqualFold(unquoted, "/d") || winGluedCDRE.MatchString(unquoted) || (runtime.GOOS == "windows" && winGluedCDExtraRE.MatchString(unquoted)) {
 			return "", "", false, false
 		}
 		cdDir = unquoted
-		rest = strings.TrimSpace(m[4])
+		rest = strings.TrimSpace(dirMatch[4])
 	}
 
 	innerCmd = rest
-	if m := trailingStderrRE.FindStringSubmatch(rest); m != nil {
-		innerCmd = strings.TrimSpace(m[1])
-		hasStderrRedirect = true
+	if strings.HasSuffix(rest, "2>&1") {
+		before := rest[:len(rest)-4]
+		if len(before) > 0 {
+			r, _ := utf8.DecodeLastRuneInString(before)
+			if unicode.IsSpace(r) {
+				stripped := strings.TrimSpace(before)
+				if stripped != "" {
+					innerCmd = stripped
+					hasStderrRedirect = true
+				}
+			}
+		}
 	}
 
 	if innerCmd == "" || !ShellSafe(innerCmd, ShellAuto) {

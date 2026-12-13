@@ -1,0 +1,448 @@
+package checkid
+
+import (
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// Identity summarizes the normalized tool/scope identity of a verification command.
+type Identity struct {
+	Kind           string
+	Tool           string
+	Subcommand     string
+	PathTargets    []string
+	ScopeSelectors []string
+	Filters        []string
+	IsBroad        bool
+	CheckKey       string
+}
+
+var (
+	gitCommitStageRE = regexp.MustCompile(
+		`(?i)^git(?:\.exe)?\s+(?:(?:-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+)|--no-pager|--git-dir(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)|--work-tree(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+))\s+)*commit(?:\s|$)`,
+	)
+	gitCommitNonMutatingFlagRE = regexp.MustCompile(`(?:^|\s)(?:--dry-run|--short|--porcelain|--help|-h)(?:\s|$)`)
+	gitCommitNothingRE         = regexp.MustCompile(`(?i)\b(?:nothing to commit|nothing added to commit|no changes added to commit)\b`)
+	nonzeroExitOutputRE        = regexp.MustCompile(`(?i)(?:Command exited with code|exit(?:ed)?(?:\s+with)?\s+code\s*:?)\s*[1-9]\d*\b`)
+	envAssignRE                = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	psAbortClauseRE            = regexp.MustCompile(`(?i)^if\s*\(\s*\$LASTEXITCODE\s*-ne\s*0\s*\)\s*\{\s*exit\b`)
+	verifyCommandRE            = regexp.MustCompile(`(?i)^(?:\.[\\/])?(?:go|npm|pnpm|yarn|bun|npx|pytest|python3?|py|cargo|mvn|mvnw|gradle|gradlew|dotnet|jest|vitest|mocha|tsc|eslint|biome|ruff|mypy|flake8|golangci-lint|make|cmake|ctest|xcodebuild|swift|flutter|dart|playwright|phpunit|rspec|bundle|rake|mix|zig)(?:\.(?:exe|cmd|bat|ps1))?(?:\s|$)`)
+	nodeTestRunnerRE           = regexp.MustCompile(`(?i)\bnode(?:\.exe)?\b[^\r\n]*(?:--test\b|\btest[s]?[\\/][^\s]+|\.(?:test|spec)\.[cm]?[jt]sx?\b|verify|check|audit|smoke)`)
+	runScriptVerifyRE          = regexp.MustCompile(`(?i)\b(?:test|check|lint|typecheck|build|verify|ci|spec|fmt|vet|audit)\b`)
+)
+
+var genericCLIBoolFlags = map[string]bool{
+	"--all": true, "--bail": true, "--check": true, "--ci": true,
+	"--color": true, "--coverage": true, "--debug": true, "--dry-run": true,
+	"--fail-fast": true, "--fix": true, "--force": true, "--full": true,
+	"--help": true, "--json": true, "--list": true, "--no-color": true,
+	"--quiet": true, "--recursive": true, "--run": true, "--short": true,
+	"--silent": true, "--strict": true, "--summary": true, "--verbose": true,
+	"--version": true, "--watch": true, "--yes": true,
+}
+
+var valueTakingFlags = map[string]bool{
+	"-c": true, "-C": true, "-p": true, "-f": true, "-m": true, "-k": true,
+	"-t": true, "-o": true, "--project": true, "--config": true, "--cwd": true,
+	"--reporter": true, "--run": true, "--grep": true, "--filter": true,
+	"--test-name-pattern": true, "--project-dir": true, "--mode": true,
+}
+
+// SplitShellClauses splits a command line on &&, ;, and newlines outside quotes.
+// Returns (clauses, hasOrChain).
+func SplitShellClauses(cmd string) ([]string, bool) {
+	var clauses []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	hasOr := false
+
+	flush := func() {
+		s := strings.TrimSpace(cur.String())
+		if s != "" {
+			clauses = append(clauses, s)
+		}
+		cur.Reset()
+	}
+
+	for i := 0; i < len(cmd); i++ {
+		ch := cmd[i]
+		if escaped {
+			cur.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			cur.WriteByte(ch)
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			cur.WriteByte(ch)
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			cur.WriteByte(ch)
+			continue
+		}
+		if !inSingle && !inDouble {
+			if ch == '|' && i+1 < len(cmd) && cmd[i+1] == '|' {
+				hasOr = true
+				flush()
+				i++
+				continue
+			}
+			if ch == '&' && i+1 < len(cmd) && cmd[i+1] == '&' {
+				flush()
+				i++
+				continue
+			}
+			if ch == ';' || ch == '\n' || ch == '\r' {
+				flush()
+				continue
+			}
+		}
+		cur.WriteByte(ch)
+	}
+	flush()
+	return clauses, hasOr
+}
+
+func firstPipeStage(clause string) string {
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < len(clause); i++ {
+		ch := clause[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if !inSingle && !inDouble && ch == '|' {
+			return strings.TrimSpace(clause[:i])
+		}
+	}
+	return strings.TrimSpace(clause)
+}
+
+func stripEnvPrefix(stage string) string {
+	s := strings.TrimSpace(stage)
+	for {
+		toks := strings.Fields(s)
+		if len(toks) == 0 {
+			return s
+		}
+		first := toks[0]
+		if strings.EqualFold(first, "env") {
+			s = strings.TrimSpace(s[len(first):])
+			continue
+		}
+		if envAssignRE.MatchString(first) {
+			s = strings.TrimSpace(s[len(first):])
+			continue
+		}
+		return s
+	}
+}
+
+func isSetupClause(stage string) bool {
+	low := strings.ToLower(strings.TrimSpace(stage))
+	return strings.HasPrefix(low, "cd ") ||
+		strings.HasPrefix(low, "pushd ") ||
+		strings.HasPrefix(low, "popd") ||
+		strings.HasPrefix(low, "set-location ") ||
+		strings.HasPrefix(low, "push-location ") ||
+		strings.HasPrefix(low, "export ") ||
+		strings.HasPrefix(low, "set ") ||
+		strings.HasPrefix(low, "$env:") ||
+		psAbortClauseRE.MatchString(low)
+}
+
+// IsRealGitCommitCommand reports whether cmd executes a mutating `git commit`.
+func IsRealGitCommitCommand(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+	clauses, hasOr := SplitShellClauses(trimmed)
+	if hasOr {
+		return false
+	}
+	for _, clause := range clauses {
+		stage := stripEnvPrefix(firstPipeStage(clause))
+		if stage == "" || isSetupClause(stage) {
+			continue
+		}
+		if gitCommitStageRE.MatchString(stage) {
+			if gitCommitNonMutatingFlagRE.MatchString(stage) {
+				return false
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// IsSuccessfulGitCommitOutput checks command output for no-op or non-zero exit cues.
+func IsSuccessfulGitCommitOutput(output string) bool {
+	if gitCommitNothingRE.MatchString(output) {
+		return false
+	}
+	if nonzeroExitOutputRE.MatchString(output) {
+		return false
+	}
+	return true
+}
+
+// IsRealVerifyCommand reports whether cmd represents a real test/build/lint
+// verification invocation rather than an ad-hoc shell probe.
+func IsRealVerifyCommand(cmd string) bool {
+	clauses, _ := SplitShellClauses(strings.TrimSpace(cmd))
+	for _, clause := range clauses {
+		stage := stripEnvPrefix(firstPipeStage(clause))
+		if stage == "" || isSetupClause(stage) {
+			continue
+		}
+		if verifyCommandRE.MatchString(stage) {
+			low := strings.ToLower(stage)
+			// Bare `go version` / `node -v` etc. are not verify commands.
+			if strings.Contains(low, " --version") || strings.HasSuffix(low, " -v") {
+				continue
+			}
+			if strings.HasPrefix(low, "npm ") || strings.HasPrefix(low, "pnpm ") || strings.HasPrefix(low, "yarn ") || strings.HasPrefix(low, "bun ") {
+				if !runScriptVerifyRE.MatchString(low) {
+					continue
+				}
+			}
+			if strings.HasPrefix(low, "python") || strings.HasPrefix(low, "py ") {
+				if !strings.Contains(low, "pytest") && !strings.Contains(low, "unittest") && !runScriptVerifyRE.MatchString(low) {
+					continue
+				}
+			}
+			return true
+		}
+		if nodeTestRunnerRE.MatchString(stage) {
+			return true
+		}
+	}
+	return false
+}
+
+func tokenizeArgs(stage string) []string {
+	var out []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	flush := func() {
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(stage); i++ {
+		ch := stage[i]
+		if escaped {
+			cur.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if !inSingle && !inDouble && (ch == ' ' || ch == '\t') {
+			flush()
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	flush()
+	return out
+}
+
+func isPathLikeToken(tok string) bool {
+	return strings.ContainsAny(tok, `/\.`)
+}
+
+func collectArgs(args []string, consumeUnknownLongFlagValues bool) (pathTargets, scopeSelectors, filters []string) {
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if tok == "--" {
+			continue
+		}
+		if strings.HasPrefix(tok, "-") {
+			if eq := strings.IndexByte(tok, '='); eq > 0 {
+				flagName := tok[:eq]
+				val := tok[eq+1:]
+				if flagName == "--run" || flagName == "-run" || flagName == "--grep" || flagName == "--filter" || flagName == "--test-name-pattern" || flagName == "-k" {
+					if val != "" {
+						filters = append(filters, val)
+					}
+				}
+				continue
+			}
+			if tok == "--run" || tok == "-run" || tok == "--grep" || tok == "--filter" || tok == "--test-name-pattern" || tok == "-k" {
+				if i+1 < len(args) {
+					filters = append(filters, args[i+1])
+					i++
+				}
+				continue
+			}
+			if valueTakingFlags[tok] {
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					i++
+				}
+				continue
+			}
+			if consumeUnknownLongFlagValues &&
+				strings.HasPrefix(tok, "--") &&
+				!strings.HasPrefix(tok, "--no-") &&
+				!genericCLIBoolFlags[tok] &&
+				i+1 < len(args) {
+				nextTok := args[i+1]
+				if nextTok != "" && !strings.HasPrefix(nextTok, "-") && !isPathLikeToken(nextTok) {
+					i++
+				}
+			}
+			continue
+		}
+		norm := strings.TrimSpace(tok)
+		if norm == "" {
+			continue
+		}
+		if norm == "./..." || norm == "." || norm == "..." {
+			continue
+		}
+		if isPathLikeToken(norm) {
+			pathTargets = append(pathTargets, norm)
+		} else {
+			filters = append(filters, norm)
+		}
+	}
+	sort.Strings(pathTargets)
+	sort.Strings(scopeSelectors)
+	sort.Strings(filters)
+	return pathTargets, scopeSelectors, filters
+}
+
+// ExtractCheckIdentity extracts a normalized check identity for verification convergence.
+func ExtractCheckIdentity(kind, name, cmd string) Identity {
+	id := Identity{Kind: kind}
+	clauses, _ := SplitShellClauses(strings.TrimSpace(cmd))
+	var chosen string
+	for _, c := range clauses {
+		stage := stripEnvPrefix(firstPipeStage(c))
+		if stage == "" || isSetupClause(stage) {
+			continue
+		}
+		chosen = stage
+	}
+	if chosen == "" {
+		chosen = strings.TrimSpace(name)
+	}
+	toks := tokenizeArgs(chosen)
+	if len(toks) == 0 {
+		id.CheckKey = kind + ":" + strings.ToLower(strings.TrimSpace(name))
+		return id
+	}
+	head := strings.ToLower(toks[0])
+	head = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(head, ".exe"), ".cmd"), ".bat")
+	if idx := strings.LastIndexAny(head, `/\`); idx >= 0 {
+		head = head[idx+1:]
+	}
+	rest := toks[1:]
+
+	switch head {
+	case "go":
+		id.Tool = "go"
+		if len(rest) > 0 {
+			id.Subcommand = rest[0]
+			rest = rest[1:]
+		}
+		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
+	case "npm", "pnpm", "yarn", "bun":
+		id.Tool = head
+		if len(rest) > 0 && rest[0] == "run" && len(rest) > 1 {
+			id.Subcommand = rest[1]
+			rest = rest[2:]
+		} else if len(rest) > 0 {
+			id.Subcommand = rest[0]
+			rest = rest[1:]
+		}
+		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
+	case "node":
+		id.Tool = "node"
+		hasTestFlag := false
+		for _, r := range rest {
+			if r == "--test" {
+				hasTestFlag = true
+				break
+			}
+		}
+		if hasTestFlag {
+			id.Subcommand = "test"
+			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
+		} else {
+			if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+				id.Subcommand = rest[0]
+				rest = rest[1:]
+			}
+			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, true)
+		}
+	case "pytest", "cargo", "gradle", "gradlew", "mvn", "mvnw":
+		id.Tool = head
+		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
+	default:
+		id.Tool = head
+		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, true)
+	}
+
+	id.IsBroad = len(id.PathTargets) == 0 && len(id.ScopeSelectors) == 0 && len(id.Filters) == 0
+	id.CheckKey = strings.Join([]string{
+		id.Kind,
+		id.Tool,
+		id.Subcommand,
+		strings.Join(id.PathTargets, ","),
+		strings.Join(id.Filters, ","),
+	}, "|")
+	return id
+}
+
+// DoesPassResolveFailure reports whether a passing check identity resolves a prior failing identity.
+func DoesPassResolveFailure(pass, fail Identity) bool {
+	if pass.CheckKey != "" && pass.CheckKey == fail.CheckKey {
+		return true
+	}
+	if pass.Kind != "" && fail.Kind != "" && pass.Kind != fail.Kind {
+		return false
+	}
+	if pass.IsBroad && (pass.Tool == "" || fail.Tool == "" || pass.Tool == fail.Tool) {
+		return true
+	}
+	return false
+}

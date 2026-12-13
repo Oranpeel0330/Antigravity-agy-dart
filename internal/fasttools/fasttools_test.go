@@ -430,7 +430,7 @@ func TestEndToEndFastToolsWorkflow(t *testing.T) {
 		"toolSummary": "Run parallel checks",
 		"commands": []any{
 			map[string]any{"name": "ok-check", "command": "echo CHECK_PASS"},
-			map[string]any{"name": "fail-check", "command": "echo Error: boom && exit 1"},
+			map[string]any{"name": "fail-check", "command": "echo Error: boom; exit 1"},
 		},
 	})
 	if isErr {

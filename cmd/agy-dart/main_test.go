@@ -435,3 +435,99 @@ func TestDirectFastCLISliceAndCheckExitCodes(t *testing.T) {
 		t.Fatalf("check passing command: got code=%d err=%q out=%q, want exit 0", code, errStr, out)
 	}
 }
+
+func TestAuditHarnessPromptRetroAndCacheCLI(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	cfgDir := filepath.Join(tmp, ".gemini", "config")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("# Minimal\nRun `go test ./...` before delivery.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmp, ".agents", "skills", "s1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, ".agents", "skills", "s1", "SKILL.md"), []byte("---\nname: s1\ndescription: Short skill.\n---\n# Body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(tmp, ".gemini", "antigravity", "builtin", "skills", "b1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, ".gemini", "antigravity", "builtin", "skills", "b1", "SKILL.md"), []byte("---\nname: b1\ndescription: Builtin skill.\n---\n# Body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		HomeDir: tmp,
+		CwdDir:  ws,
+		Vars:    map[string]string{"AGY_DART_CONFIG_PATH": filepath.Join(tmp, "missing-config.json")},
+	}
+	runCmd := func(args ...string) (int, string, string) {
+		var out, errBuf bytes.Buffer
+		code := runWithEnv(args, proc.Stdio{
+			In:  strings.NewReader(""),
+			Out: &out,
+			Err: &errBuf,
+		}, env)
+		return code, out.String(), errBuf.String()
+	}
+
+	// 1. audit harness and audit prompt alias end-to-end
+	for _, sub := range []string{"harness", "prompt"} {
+		code, out, errStr := runCmd("audit", sub, "--workspace", ws, "--config-dir", cfgDir, "--workspace-only", "--json")
+		if code != 0 || errStr != "" {
+			t.Fatalf("audit %s failed code=%d stderr=%q", sub, code, errStr)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("audit %s invalid JSON: %v\n%s", sub, err, out)
+		}
+		if doc["ok"] != true || doc["score"] != float64(100) {
+			t.Fatalf("audit %s unexpected doc: %+v", sub, doc)
+		}
+	}
+
+	// 2. audit harness --help
+	if code, out, errStr := runCmd("audit", "harness", "--help"); code != 0 || errStr != "" || !strings.Contains(out, "Usage: agy-dart audit harness") {
+		t.Fatalf("audit harness --help unexpected: code=%d err=%q out=%q", code, errStr, out)
+	}
+
+	// 3. audit retro --json --html
+	htmlOut := filepath.Join(tmp, "retro-card.html")
+	code, out, errStr := runCmd("audit", "retro", "--workspace", ws, "--brain-root", filepath.Join(tmp, "brain"), "--json", "--html", htmlOut)
+	if code != 0 || errStr != "" {
+		t.Fatalf("audit retro failed code=%d stderr=%q", code, errStr)
+	}
+	if len(out) > 6144 {
+		t.Fatalf("audit retro --json exceeded 6144 B: %d", len(out))
+	}
+	var retroDoc map[string]any
+	if err := json.Unmarshal([]byte(out), &retroDoc); err != nil {
+		t.Fatalf("audit retro invalid JSON: %v\n%s", err, out)
+	}
+	if retroDoc["ok"] != true {
+		t.Fatalf("audit retro expected ok=true, got %+v", retroDoc)
+	}
+	if _, err := os.Stat(htmlOut); err != nil {
+		t.Fatalf("audit retro did not write HTML report: %v", err)
+	}
+
+	// 4. audit cache --config-dir --skills-only --json (0-byte stderr)
+	code, out, errStr = runCmd("audit", "cache", "--workspace", ws, "--config-dir", cfgDir, "--skills-only", "--json")
+	if code != 0 || errStr != "" {
+		t.Fatalf("audit cache --skills-only failed code=%d stderr=%q", code, errStr)
+	}
+	var cacheDoc map[string]any
+	if err := json.Unmarshal([]byte(out), &cacheDoc); err != nil {
+		t.Fatalf("audit cache invalid JSON: %v\n%s", err, out)
+	}
+	hb, ok := cacheDoc["hostBaseline"].(map[string]any)
+	if !ok || hb["skillCount"] != float64(1) || hb["readOnly"] != true {
+		t.Fatalf("unexpected hostBaseline in audit cache JSON: %+v", cacheDoc["hostBaseline"])
+	}
+}

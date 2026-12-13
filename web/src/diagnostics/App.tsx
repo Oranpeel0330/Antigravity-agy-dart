@@ -228,6 +228,7 @@ function DoctorView({ data, canRefresh, isRefreshing, onRefresh }: DoctorViewPro
   const sm = asRecord(data.safetyMonitor);
   const cfg = asRecord(data.config);
   const pf = asRecord(data.projectFilters);
+  const gf = asRecord(data.globalFilters);
   const rt = asRecord(data.runtimes);
 
   const isHealthy = Boolean(
@@ -291,6 +292,11 @@ function DoctorView({ data, canRefresh, isRefreshing, onRefresh }: DoctorViewPro
     ? `Project filters error: ${pf.error}`
     : `Project filters: ${pf.exists ? `${pf.loadedCount || 0} loaded, ${pf.rejectedCount || 0} rejected` : 'none (.agy-dart/filters.json not present)'}`;
 
+  const showGf = Boolean(gf.error || gf.exists);
+  const gfLine = gf.error
+    ? `Global filters error: ${gf.error}`
+    : `Global filters: ${gf.loadedCount || 0} loaded, ${gf.rejectedCount || 0} rejected${gf.sameAsProject ? ' (same as project)' : ''}`;
+
   const tokPart =
     Number(rd.maxDeltaTokens || 0) > 0 ? ` / ${fmtNum(rd.maxDeltaTokens)} tok` : ' / tok off';
 
@@ -343,6 +349,7 @@ function DoctorView({ data, canRefresh, isRefreshing, onRefresh }: DoctorViewPro
         <div class="sec-title">Config &amp; Project Filters</div>
         <div class="kpi-sub">{cfgLine}</div>
         <div class="kpi-sub">{pfLine}</div>
+        {showGf ? <div class="kpi-sub">{gfLine}</div> : null}
       </div>
     </>
   );

@@ -387,6 +387,7 @@ func resolveApplyEditsVerifyDir(root pathutil.ConfirmedRoot, verifyCwd string) (
 
 type applyEditsVerifyOutput struct {
 	section        string
+	fitSection     func(int) string
 	fullArchive    string
 	rawCombined    string
 	verifyRel      string
@@ -448,12 +449,23 @@ func fitApplyEditsResponse(
 			verifyStr += "\n\n" + hyd
 		}
 		if reserve > 0 && reserve < verifyAvail {
-			if utf8cap.EscapedLen(verifyStr) > verifyAvail-reserve {
-				verifyStr = utf8cap.TruncateEscaped(verifyStr, utf8cap.Budget(verifyAvail-reserve))
+			targetBudget := verifyAvail - reserve
+			if utf8cap.EscapedLen(verifyStr) > targetBudget {
+				if verifyOut.fitSection != nil {
+					verifyStr = verifyOut.fitSection(targetBudget)
+				}
+				if utf8cap.EscapedLen(verifyStr) > targetBudget {
+					verifyStr = utf8cap.TruncateEscaped(verifyStr, utf8cap.Budget(targetBudget))
+				}
 			}
 			verifyStr += archiveFooter
 		} else if utf8cap.EscapedLen(verifyStr) > verifyAvail {
-			verifyStr = utf8cap.TruncateEscaped(verifyStr, utf8cap.Budget(verifyAvail))
+			if verifyOut.fitSection != nil {
+				verifyStr = verifyOut.fitSection(verifyAvail)
+			}
+			if utf8cap.EscapedLen(verifyStr) > verifyAvail {
+				verifyStr = utf8cap.TruncateEscaped(verifyStr, utf8cap.Budget(verifyAvail))
+			}
 		}
 		text += "\n\n" + verifyStr
 	}
@@ -577,20 +589,25 @@ func runApplyEditsVerify(
 	var body string
 	truncated := out.Truncated || partialArchive
 	if out.ExitCode == 0 && !out.TimedOut {
-		if rule, ok := filters.Match(filters.Builtin(), spec.Command, security.ShellAuto); ok {
-			body = filters.Apply(rule, []byte(redactedCombined), out.ExitCode, utf8cap.Budget(maxVerifyChars))
-		} else {
-			body = filters.TruncateHeadTailUTF8(redactedCombined, maxVerifyChars, "\n... [output truncated] ...\n")
+		var passTrunc bool
+		body, passTrunc = formatPassingCheckOutput(spec.Command, redactedCombined, out.ExitCode, maxVerifyChars, maxVerifyChars)
+		if passTrunc {
+			truncated = true
 		}
 	} else {
-		if compacted, compTrunc := filters.CompactFailureWithErrorAnchors(redactedCombined, maxVerifyChars); compacted != "" {
+		if filters.HasTapDirective(redactedCombined) {
+			body = fitCompactFailure(redactedCombined, maxVerifyChars, maxVerifyChars)
+			if body != redactedCombined {
+				truncated = true
+			}
+		} else if compacted, compTrunc := filters.CompactFailureWithErrorAnchors(redactedCombined, maxVerifyChars); compacted != "" {
 			body = compacted
 			if compTrunc {
 				truncated = true
 			}
 		} else if redactedCombined != "" {
-			body = filters.TruncateHeadTailUTF8(redactedCombined, maxVerifyChars, "\n... [output truncated] ...\n")
-			if len(redactedCombined) > maxVerifyChars {
+			body = fitCompactFailure(redactedCombined, maxVerifyChars, maxVerifyChars)
+			if body != redactedCombined {
 				truncated = true
 			}
 		}
@@ -603,13 +620,16 @@ func runApplyEditsVerify(
 	}
 	body, _ = security.Redact(body)
 
+	diagSuffix := ""
 	if out.TimedOut {
 		if watchHint := filters.DetectWatchModeHint(spec.Command); watchHint != "" {
-			body = strings.TrimRight(body, "\n") + "\n" + watchHint
+			diagSuffix = "\n" + watchHint
+			body = strings.TrimRight(body, "\n") + diagSuffix
 		}
 	} else if failed {
 		if crashNote := filters.CrashDiagnosticNote(out.ExitCode, out.Signal); crashNote != "" {
-			body = strings.TrimRight(body, "\n") + "\n" + crashNote
+			diagSuffix = "\n" + crashNote
+			body = strings.TrimRight(body, "\n") + diagSuffix
 		}
 	}
 
@@ -632,10 +652,33 @@ func runApplyEditsVerify(
 	if out.Truncated {
 		truncNotice = "[middle process output omitted]\n"
 	}
-	section := fmt.Sprintf("Verify [%s in %dms] `%s`:\n%s%s", status, out.Elapsed.Milliseconds(), cmdEcho, truncNotice, body)
+	prefix := fmt.Sprintf("Verify [%s in %dms] `%s`:\n%s", status, out.Elapsed.Milliseconds(), cmdEcho, truncNotice)
+	section := prefix + body
 	fullArchive := fmt.Sprintf("Verify [%s in %dms] `%s`:\n%s", status, out.Elapsed.Milliseconds(), cmdEcho, redactedArchive)
+	fitSection := func(alloc int) string {
+		rem := alloc - utf8cap.EscapedLen(prefix) - utf8cap.EscapedLen(diagSuffix)
+		if rem <= 0 {
+			return utf8cap.TruncateEscaped(prefix, utf8cap.Budget(alloc))
+		}
+		charLim := maxVerifyChars
+		if rem < charLim {
+			charLim = rem
+		}
+		var fitted string
+		if out.ExitCode == 0 && !out.TimedOut {
+			fitted, _ = formatPassingCheckOutput(spec.Command, redactedCombined, out.ExitCode, rem, charLim)
+		} else {
+			fitted = fitCompactFailure(redactedCombined, charLim, rem)
+		}
+		fitted, _ = security.Redact(fitted)
+		if strings.TrimSpace(fitted) == "" {
+			fitted = "(no output)"
+		}
+		return prefix + strings.TrimRight(fitted, "\n") + diagSuffix
+	}
 	return &applyEditsVerifyOutput{
 		section:        section,
+		fitSection:     fitSection,
 		fullArchive:    fullArchive,
 		rawCombined:    redactedArchive,
 		verifyRel:      verifyRel,

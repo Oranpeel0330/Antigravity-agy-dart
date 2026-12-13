@@ -163,7 +163,7 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 		_ = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources").Scan(&sourcesCount, &chunksCount)
 		_ = q.qe.QueryRow(`
 			SELECT COALESCE(SUM(bytes_total), 0) FROM sources s
-			WHERE s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory')
+			WHERE s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory', 'execution-snapshot')
 			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.tool = 'ctx_index' AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total))
 		`).Scan(&unrecordedBytes)
 	case isApp:
@@ -171,14 +171,14 @@ func (q Q) Stats(sess identity.SessionID, sinceTs int64) (DBStats, error) {
 		_ = q.qe.QueryRow(`
 			SELECT COALESCE(SUM(bytes_total), 0) FROM sources s
 			WHERE (created_at >= ? OR created_ts >= ?)
-			  AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory')
+			  AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'memory', 'execution-snapshot')
 			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.tool = 'ctx_index' AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total))
 		`, sinceIso, sinceTs).Scan(&unrecordedBytes)
 	default:
 		_ = q.qe.QueryRow("SELECT COUNT(*), COALESCE(SUM(chunk_count), 0) FROM sources WHERE session_id = ?", sid).Scan(&sourcesCount, &chunksCount)
 		_ = q.qe.QueryRow(`
 			SELECT COALESCE(SUM(bytes_total), 0) FROM sources s
-			WHERE s.session_id = ? AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec')
+			WHERE s.session_id = ? AND s.kind NOT IN ('execution', 'batch', 'tool_output', 'exec', 'execution-snapshot')
 			  AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = ? AND e.tool = 'ctx_index' AND (e.source_id = s.id OR e.sandbox_bytes = s.bytes_total))
 		`, sid, sid).Scan(&unrecordedBytes)
 	}
@@ -618,11 +618,12 @@ func (db *DB) EnforceMaxSize(ctx context.Context, maxBytes int64) (int64, error)
 		needToFree := totalSize - targetBytes
 		var passEvicted int64
 		var hasMore bool
+		_, _ = db.PruneExecutionSnapshots(ctx, 32)
 		err = db.Update(ctx, func(tx *Tx) error {
 			rows, qErr := tx.qe.Query(`
 				SELECT id, bytes_total
 				FROM sources
-				WHERE session_id NOT LIKE 'memory:%' AND kind != 'memory'
+				WHERE session_id NOT LIKE 'memory:%' AND kind NOT IN ('memory', 'execution-snapshot')
 				ORDER BY accessed_ts ASC, created_ts ASC, rowid ASC
 			`)
 			if qErr != nil {
@@ -836,4 +837,57 @@ func (db *DB) DoctorSummary() (DoctorInfo, error) {
 		Integrity:     integrity,
 		Health:        health,
 	}, nil
+}
+
+// PruneExecutionSnapshots keeps at most keep (default 32) most-recent
+// execution-snapshot sources so in-flight snapshots never displace durable sources.
+func (db *DB) PruneExecutionSnapshots(ctx context.Context, keep int) (int64, error) {
+	if db == nil || db.raw == nil {
+		return 0, nil
+	}
+	if keep <= 0 {
+		keep = 32
+	}
+	var pruned int64
+	err := db.Update(ctx, func(tx *Tx) error {
+		rows, err := tx.qe.Query(
+			"SELECT id FROM sources WHERE kind = 'execution-snapshot' ORDER BY created_ts DESC, rowid DESC LIMIT -1 OFFSET ?",
+			keep,
+		)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil && id != "" {
+				ids = append(ids, id)
+			}
+		}
+		_ = rows.Close()
+		for _, id := range ids {
+			if err := deleteSourceCascade(tx.Q, id); err == nil {
+				pruned++
+			}
+		}
+		if pruned > 0 {
+			_, _ = tx.qe.Exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('fts_dirty', '1')")
+		}
+		return nil
+	})
+	return pruned, err
+}
+
+// DeleteSourceByID removes a single source and its FTS chunks cleanly.
+func (db *DB) DeleteSourceByID(ctx context.Context, id string) error {
+	if db == nil || db.raw == nil || strings.TrimSpace(id) == "" {
+		return nil
+	}
+	return db.Update(ctx, func(tx *Tx) error {
+		if err := deleteSourceCascade(tx.Q, id); err != nil {
+			return err
+		}
+		_, _ = tx.qe.Exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('fts_dirty', '1')")
+		return nil
+	})
 }

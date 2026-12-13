@@ -158,6 +158,9 @@ function isSystemSurfaceNode(node, ev) {
 }
 
 function isCompactCheckpointNode(node, ev) {
+  // DSH NEXT keeps the producer on the message inside the event, even
+  // when the message itself has role "user".
+  if (ev?.type === "user/message" && ev.data) return ev.data.source?.kind === "compact-checkpoint";
   const candidates = [ev, node];
   for (const obj of candidates) {
     if (!obj || typeof obj !== "object") continue;
@@ -304,10 +307,34 @@ export function apply(ctx, config = {}) {
       if (!sessionId || !session) return false;
       const state = getOrCreateSessionState(sessionStates, sessionId);
       const { compacted, watermark } = detectSurfaceCompaction(session, state.watermark);
+      const generation = session.surface?.replaceGeneration;
+      const replaced = Number.isSafeInteger(generation) && generation !== state.generation;
+      const invalidate = compacted || (replaced && state.generation != null);
       if (watermark) {
         state.watermark = watermark;
+        const start = session.inheritedEventCount ?? 0;
+        let seq = watermark.lastCheckpointSeq;
+        // A partial replacement can leave the whole inherited head intact.
+        // Inspect later visible nodes only on load or a host replacement.
+        if (replaced && generation > 0 && typeof session.eventAt === "function") {
+          const nodes = session.surface.nodes;
+          const floor = Math.max(SURFACE_PROBE_LIMIT, nodes.length - 8192);
+          for (let i = nodes.length - 1; i >= floor; i--) {
+            const candidate = nodes[i];
+            if (!Number.isSafeInteger(candidate) || candidate < start || candidate <= (seq ?? -1)) continue;
+            const event = session.eventAt(candidate);
+            if (event?.type === "user/message" && event.data?.source?.kind === "compact-checkpoint") seq = candidate;
+          }
+        }
+        if (replaced) {
+          state.generation = generation;
+          state.pending = null;
+        }
+        if (seq !== null && seq >= start && seq > (state.delivered ?? -1) && seq > (state.pending ?? -1)) {
+          state.pending = seq;
+        }
       }
-      return compacted;
+      return invalidate;
     } catch {
       return false;
     }
@@ -342,7 +369,28 @@ export function apply(ctx, config = {}) {
     } catch {
       // Fail-open: never interfere with DSH step execution
     }
-    return typeof next === "function" ? next() : undefined;
+    const decision = typeof next === "function" ? await next() : undefined;
+    if (decision?.kind !== "enter" || !Array.isArray(decision.messages) || stepCtx?.signal?.aborted ||
+        (stepCtx?.step === 1 && decision.messages.length === 0)) return decision;
+    try {
+      // Another middleware may have compacted during next(). Observe the
+      // final surface without changing systemPrompt or the live inbox.
+      const session = stepCtx?.agent?.session || stepCtx?.session;
+      const id = resolveSessionId(stepCtx);
+      const state = sessionStates.get(id);
+      if (!session?.id || !state) return decision;
+      checkAndHandleCompaction(id, session);
+      const seq = state.pending;
+      if (seq == null || seq === state.delivered) return decision;
+      const { withRecoveryMessage } = await import("./recovery.mjs");
+      if (stepCtx?.signal?.aborted || state.pending !== seq) return decision;
+      const updated = withRecoveryMessage(session, decision, seq);
+      state.delivered = seq;
+      state.pending = null;
+      return updated;
+    } catch {
+      return decision;
+    }
   });
 
   let pendingPostWork = Promise.resolve();
@@ -390,14 +438,42 @@ export function apply(ctx, config = {}) {
 
   ctx.on("tools/execute", async (exec, next) => {
     const rewrittenCommand = pendingCommandRewrites.get(exec);
-    if (rewrittenCommand === undefined) {
-      return next();
-    }
+    const contextTool = /^mcp__agy_dart_context__(ctx_(?:resume|index|batch|search|execute|stats|purge))$/.exec(exec?.name)?.[1];
+    if (rewrittenCommand === undefined && !contextTool) return next();
     pendingCommandRewrites.delete(exec);
     const originalArgs = exec.arguments;
+    let recovery;
+    const session = exec.agent?.session || exec.session;
+    if (contextTool && !session?.id) return next();
     try {
-      exec.arguments = Object.freeze({ ...originalArgs, command: rewrittenCommand });
-      return await next();
+      if (contextTool) {
+        await pendingPostWork;
+        const args = { ...originalArgs };
+        if (!args.cwd) args.cwd = resolveCwd(ctx, exec);
+        // The bundled MCP client forwards only name and arguments, without
+        // session metadata. Bind reads and writes to the same ID as tools/result.
+        // Keep explicit query/purge targets. Only execution and indexing
+        // always belong to the caller, as in context/server.js.
+        if (!args.sessionId || ["ctx_execute", "ctx_index", "ctx_batch"].includes(contextTool)) {
+          args.sessionId = session.id;
+        }
+        if (contextTool === "ctx_resume" || (contextTool === "ctx_search" &&
+            String(args.sourceId).trim().startsWith("user-instructions:dsh-"))) {
+          recovery = await import("./recovery.mjs");
+        }
+        exec.arguments = Object.freeze(args);
+      } else {
+        exec.arguments = Object.freeze({ ...originalArgs, command: rewrittenCommand });
+      }
+    } catch {
+      return next();
+    }
+    try {
+      if (!recovery) return await next();
+      const cwd = resolveCwd(ctx, exec);
+      if (contextTool === "ctx_search") return recovery.instructionPage(session, exec.arguments, cwd);
+      const result = await next();
+      return recovery.withResumeInstructions(session, exec.arguments, cwd, result);
     } finally {
       exec.arguments = originalArgs;
     }

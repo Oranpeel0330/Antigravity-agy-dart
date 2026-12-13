@@ -17,6 +17,7 @@ import (
 
 	"agy-dart/internal/config"
 	"agy-dart/internal/filters"
+	"agy-dart/internal/handoff"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/ignore"
 	"agy-dart/internal/mcp"
@@ -122,7 +123,9 @@ type searchArgs struct {
 	Depth         *int                  `json:"depth"`
 	SourceID      string                `json:"sourceId"`
 	Ord           *int                  `json:"ord"`
+	ByteOffset    *int                  `json:"byteOffset"`
 	ContextChunks *int                  `json:"contextChunks"`
+	SessionID     string                `json:"sessionId"`
 	Scope         string                `json:"scope"`
 	Limit         *int                  `json:"limit"`
 	Offset        *int                  `json:"offset"`
@@ -628,8 +631,19 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("Tool error (ctx_search): invalid scope %q", scope)
 	}
 
+	sourceID := strings.TrimSpace(args.SourceID)
+	isInstructionSource := strings.HasPrefix(sourceID, "user-instructions:")
+	if args.ByteOffset != nil {
+		if *args.ByteOffset < 0 {
+			return mcp.Errorf("Tool error (ctx_search): Parameter 'byteOffset' must be a non-negative integer")
+		}
+		if *args.ByteOffset > 0 && args.Ord == nil {
+			return mcp.Errorf("Tool error (ctx_search): Parameter 'byteOffset' requires 'ord'")
+		}
+	}
+
 	targetPaths := []string(args.Path)
-	needsConfirmed := scope == "worktree" || hasRelativeLocalPath(targetPaths, d.env().Home())
+	needsConfirmed := !isInstructionSource && (scope == "worktree" || hasRelativeLocalPath(targetPaths, d.env().Home()))
 	cr, confirmed, err := d.resolveCwd(ctx, c, args.Cwd, needsConfirmed)
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_search): %v", err)
@@ -639,7 +653,28 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		snap = d.snapshotFor(string(cr.Logical()))
 	}
 
-	indexSessionID, directConvID := d.resolveSession(c, cr, false, "", "")
+	// Host identity protection for user-instructions:* handles: args.SessionID never overrides host _meta.
+	var indexSessionID identity.SessionID
+	var directConvID identity.ConvID
+	identityMismatch := false
+	if isInstructionSource {
+		indexSessionID, directConvID = d.resolveSession(c, cr, true, args.SessionID, "")
+		hostID := identity.SanitizeConvID(c.Meta.ConversationID)
+		if hostID == "" {
+			hostID = identity.SanitizeConvID(c.Meta.SessionID)
+		}
+		reqID := identity.SanitizeConvID(args.SessionID)
+		if hostID != "" && reqID != "" && hostID != reqID {
+			identityMismatch = true
+			directConvID = ""
+		} else if hostID != "" {
+			directConvID = hostID
+		} else if reqID != "" {
+			directConvID = reqID
+		}
+	} else {
+		indexSessionID, directConvID = d.resolveSession(c, cr, false, args.SessionID, "")
+	}
 	sessionID := indexSessionID
 	if scope == "all" || scope == "worktree" {
 		sessionID = ""
@@ -651,7 +686,6 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	memEnabled := snap.MemoryBank
-	sourceID := strings.TrimSpace(args.SourceID)
 	if memEnabled && cr.Logical() != "" && len(targetPaths) == 0 && (sourceID == "" || strings.HasPrefix(sourceID, "mem:")) {
 		memDir := snap.MemoryDir
 		if memDir == "" {
@@ -680,17 +714,50 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 			}
 		}
 
-		win, wErr := db.ChunkWindow(store.ChunkWindowQuery{
-			SourceID:      sourceID,
-			Ord:           *args.Ord,
-			Around:        around,
-			SessionID:     sessionID,
-			Worktree:      string(cr.Logical()),
-			Scope:         scope,
-			IncludeMemory: &memEnabled,
-		})
-		if wErr != nil {
-			return mcp.Errorf("Tool error (ctx_search): %v", wErr)
+		var win *store.ChunkWindowResult
+		if isInstructionSource {
+			var resolvedSrc *handoff.UserInstructionSource
+			if !identityMismatch && d.issuedInstructions != nil {
+				if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
+					if ent.convID == "" || ent.convID == directConvID {
+						sCopy := ent.src
+						resolvedSrc = &sCopy
+					}
+				}
+			}
+			if !identityMismatch && resolvedSrc == nil && directConvID != "" {
+				if tPath, tErr := transcript.LocateTranscript(directConvID); tErr == nil {
+					if ir, iErr := transcript.RecoverUserInstructions(tPath); iErr == nil && len(ir.Instructions) > 0 {
+						rules := make([]string, 0, len(ir.Instructions))
+						for _, inst := range ir.Instructions {
+							rules = append(rules, inst.Text)
+						}
+						src := handoff.BuildInstructionSource(string(directConvID), string(cr.Logical()), rules, ir.Incomplete)
+						if src.SourceID == sourceID || sourceID == "user-instructions:"+string(directConvID) {
+							resolvedSrc = &src
+						}
+					}
+				}
+			}
+			if resolvedSrc != nil {
+				if w, ok := handoff.InstructionWindow(*resolvedSrc, *args.Ord, around); ok {
+					win = &w
+				}
+			}
+		} else {
+			var wErr error
+			win, wErr = db.ChunkWindow(store.ChunkWindowQuery{
+				SourceID:      sourceID,
+				Ord:           *args.Ord,
+				Around:        around,
+				SessionID:     sessionID,
+				Worktree:      string(cr.Logical()),
+				Scope:         scope,
+				IncludeMemory: &memEnabled,
+			})
+			if wErr != nil {
+				return mcp.Errorf("Tool error (ctx_search): %v", wErr)
+			}
 		}
 		if win == nil || win.ChunkCount == 0 {
 			return newShedReply(stablejson.Ordered{
@@ -704,29 +771,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 			})
 		}
 
-		chunks := make([]store.Chunk, len(win.Chunks))
-		for i, ch := range win.Chunks {
-			if len(ch.Title) > 240 {
-				ch.Title = utf8cap.Truncate(ch.Title, 236) + "..."
-			}
-			chunks[i] = ch
-		}
-
-		return newShedReply(stablejson.Ordered{
-			{Key: "mode", Value: "chunk_window"},
-			{Key: "sourceId", Value: win.SourceID},
-			{Key: "label", Value: win.Label},
-			{Key: "kind", Value: win.Kind},
-			{Key: "found", Value: true},
-			{Key: "ord", Value: win.Ord},
-			{Key: "startOrd", Value: win.StartOrd},
-			{Key: "endOrd", Value: win.EndOrd},
-			{Key: "chunkCount", Value: win.ChunkCount},
-			{Key: "hasPrev", Value: win.HasPrev},
-			{Key: "hasNext", Value: win.HasNext},
-			{Key: "returned", Value: len(chunks)},
-			{Key: "chunks", Value: chunks},
-		})
+		return buildChunkWindowReply(win, *args.Ord, args.ByteOffset)
 	}
 
 	var queries []string
@@ -823,18 +868,27 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 				}
 			}
 			if sourceID == "" || strings.HasPrefix(sourceID, "user-instructions:") {
-				if ir, iErr := transcript.RecoverUserInstructions(tPath); iErr == nil {
-					for idx, inst := range ir.Instructions {
-						if matchesAnyQuery(inst.Text, queries) {
-							res.Hits = append(res.Hits, store.Hit{
-								SourceID: "user-instructions:" + string(directConvID),
-								Ord:      idx,
-								Title:    "user-instruction",
-								Snippet:  inst.Text,
-							})
-							res.TotalMatches++
+				var matched []store.Hit
+				if !identityMismatch && isInstructionSource && d.issuedInstructions != nil {
+					if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
+						if ent.convID == "" || ent.convID == directConvID {
+							matched = handoff.MatchInstructionSource(ent.src, queries, limit)
 						}
 					}
+				}
+				if !identityMismatch && len(matched) == 0 {
+					if ir, iErr := transcript.RecoverUserInstructions(tPath); iErr == nil && len(ir.Instructions) > 0 {
+						rules := make([]string, 0, len(ir.Instructions))
+						for _, inst := range ir.Instructions {
+							rules = append(rules, inst.Text)
+						}
+						src := handoff.BuildInstructionSource(string(directConvID), string(cr.Logical()), rules, ir.Incomplete)
+						matched = handoff.MatchInstructionSource(src, queries, limit)
+					}
+				}
+				for _, mh := range matched {
+					res.Hits = append(res.Hits, mh)
+					res.TotalMatches++
 				}
 			}
 		}
@@ -842,9 +896,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 
 	hits := make([]store.Hit, len(res.Hits))
 	for i, h := range res.Hits {
-		if len(h.Title) > 240 {
-			h.Title = utf8cap.Truncate(h.Title, 236) + "..."
-		}
+		h.Title = searchLabel(h.Title)
 		hits[i] = h
 	}
 

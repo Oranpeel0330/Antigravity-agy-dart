@@ -86,19 +86,24 @@ type captureWriter struct {
 	ringPos int
 	ringLen int
 	total   int64
+	onWrite func([]byte)
 }
 
 func newCaptureWriter(c Capture) *captureWriter {
+	return newCaptureWriterWithHook(c, nil)
+}
+
+func newCaptureWriterWithHook(c Capture, onWrite func([]byte)) *captureWriter {
 	c = c.withDefaults()
 	return &captureWriter{
 		headMax: c.HeadMax,
 		tailMax: c.TailMax,
+		onWrite: onWrite,
 	}
 }
 
 func (w *captureWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 
 	n := len(p)
 	w.total += int64(n)
@@ -130,6 +135,11 @@ func (w *captureWriter) Write(p []byte) (int, error) {
 				}
 			}
 		}
+	}
+	cb := w.onWrite
+	w.mu.Unlock()
+	if cb != nil && n > 0 {
+		cb(bytes.Clone(p))
 	}
 	return n, nil
 }
@@ -167,6 +177,8 @@ type Spec struct {
 	Capture         Capture
 	Timeout         time.Duration
 	WindowsVerbatim bool
+	OnStdout        func([]byte)
+	OnStderr        func([]byte)
 }
 
 type Result struct {
@@ -187,8 +199,8 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 		defer cancel()
 	}
 
-	outCap := newCaptureWriter(s.Capture)
-	errCap := newCaptureWriter(s.Capture)
+	outCap := newCaptureWriterWithHook(s.Capture, s.OnStdout)
+	errCap := newCaptureWriterWithHook(s.Capture, s.OnStderr)
 
 	start := time.Now()
 	exitCode, timedOut, err := runCmd(ctx, s, outCap, errCap)
@@ -215,7 +227,10 @@ func Go(l *diag.Log, fn func()) {
 	}()
 }
 
-const psUTF8Prelude = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; $OutputEncoding = [System.Text.Encoding]::UTF8;"
+const (
+	psUTF8Prelude  = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}; $OutputEncoding = [System.Text.Encoding]::UTF8;"
+	psExitEpilogue = "$__agyOk = $?; if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; if (-not $__agyOk) { exit 1 }"
+)
 
 var leadingPsParamRe = regexp.MustCompile(`(?is)^\s*(?:<#[\s\S]*?#>|\s|#[^\r\n]*)*param\s*\(`)
 
@@ -232,7 +247,11 @@ func withPsUtf8Prelude(code string) string {
 // positional args via __AGY_PS_ARG_N environment variables that immediately
 // Remove-Item themselves before invoking the script.
 func StagePowerShellScript(code string, args []string, scratchDir string) (Spec, func(), error) {
-	psBin, err := resolvePowerShellBinary()
+	return StagePowerShellScriptWithOptions(code, args, scratchDir, false, nil)
+}
+
+func StagePowerShellScriptWithOptions(code string, args []string, scratchDir string, preferPwsh bool, childEnv []string) (Spec, func(), error) {
+	psBin, err := ResolvePowerShellBinary(preferPwsh, childEnv)
 	if err != nil {
 		return Spec{}, nil, err
 	}
@@ -251,7 +270,11 @@ func StagePowerShellScript(code string, args []string, scratchDir string) (Spec,
 	tmpPath := f.Name()
 	cleanup := func() { _ = os.Remove(tmpPath) }
 
-	content := "\uFEFF" + withPsUtf8Prelude(code)
+	staged := withPsUtf8Prelude(code)
+	if strings.TrimSpace(code) != "" {
+		staged += "\n" + psExitEpilogue
+	}
+	content := "\uFEFF" + staged
 	if _, err := f.WriteString(content); err != nil {
 		_ = f.Close()
 		cleanup()
@@ -292,14 +315,78 @@ func StagePowerShellScript(code string, args []string, scratchDir string) (Spec,
 
 	return Spec{
 		Path: psBin,
-		Args: []string{"-NoProfile", "-NonInteractive", "-InputFormat", "None", "-ExecutionPolicy", "Bypass", "-Command", wrapper},
+		Args: []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-ExecutionPolicy", "Bypass", "-Command", wrapper},
 		Env:  env,
 	}, cleanup, nil
 }
 
-func resolvePowerShellBinary() (string, error) {
+func sanitizeWindowsRoot(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, `\\`) || strings.HasPrefix(s, `//`) {
+		return ""
+	}
+	if strings.Contains(s, "..") || strings.ContainsAny(s, ";\"\x00\r\n") {
+		return ""
+	}
+	if len(s) < 3 || !((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) || s[1] != ':' || (s[2] != '\\' && s[2] != '/') {
+		return ""
+	}
+	return strings.ReplaceAll(s, "/", `\`)
+}
+
+// ResolveWindowsPwshBinary resolves PowerShell 7 (pwsh.exe) strictly from
+// sanitized absolute Program Files roots (immune to CWD/PATH planting).
+func ResolveWindowsPwshBinary(env []string, statFn func(string) (os.FileInfo, error)) string {
+	if runtime.GOOS != "windows" && statFn == nil {
+		return ""
+	}
+	if statFn == nil {
+		statFn = os.Stat
+	}
+	envMap := make(map[string]string, len(env))
+	for _, kv := range env {
+		if eq := strings.IndexByte(kv, '='); eq > 0 {
+			envMap[kv[:eq]] = kv[eq+1:]
+		}
+	}
+	var roots []string
+	pushRoot := func(raw string) {
+		clean := sanitizeWindowsRoot(raw)
+		if clean == "" {
+			return
+		}
+		for _, existing := range roots {
+			if strings.EqualFold(existing, clean) {
+				return
+			}
+		}
+		roots = append(roots, clean)
+	}
+	pushRoot(envMap["ProgramW6432"])
+	pushRoot(envMap["PROGRAMW6432"])
+	pushRoot(envMap["ProgramFiles"])
+	pushRoot(envMap["PROGRAMFILES"])
+	pushRoot(os.Getenv("ProgramW6432"))
+	pushRoot(os.Getenv("ProgramFiles"))
+	pushRoot(`C:\Program Files`)
+
+	for _, root := range roots {
+		candidate := strings.TrimRight(root, `\`) + `\PowerShell\7\pwsh.exe`
+		if info, err := statFn(candidate); err == nil && info != nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func ResolvePowerShellBinary(preferPwsh bool, env []string) (string, error) {
 	if runtime.GOOS == "windows" {
-		if p, err := SystemBinary("WindowsPowerShell\\v1.0\\powershell.exe"); err == nil {
+		if preferPwsh {
+			if p := ResolveWindowsPwshBinary(env, nil); p != "" {
+				return p, nil
+			}
+		}
+		if p, err := SystemBinary(`WindowsPowerShell\v1.0\powershell.exe`); err == nil {
 			return p, nil
 		}
 		return exec.LookPath("powershell.exe")

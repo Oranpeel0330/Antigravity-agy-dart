@@ -309,13 +309,15 @@ const (
 )
 
 type CompactionSignal struct {
-	Kind                 CompactionKind
-	StepIndex            int
-	HasExplicitStepIndex bool
-	At                   string
-	PrevCtxTokens        int
-	CurrCtxTokens        int
-	Stamp                string
+	Kind                           CompactionKind
+	StepIndex                      int
+	HasExplicitStepIndex           bool
+	At                             string
+	PrevCtxTokens                  int
+	CurrCtxTokens                  int
+	Stamp                          string
+	CompactionEpisodeStale         bool
+	CtxResumeDeliveredAfterCompact bool
 }
 
 func UnwrapUserRequestText(text string) string {
@@ -562,8 +564,12 @@ func ExtractCompactionSignal(steps []json.RawMessage) (CompactionSignal, bool) {
 			}
 			continue
 		}
+		if found && isCtxResumeSuccessStep(step) {
+			latest.CtxResumeDeliveredAfterCompact = true
+		}
 		if isPrimaryTurnStep(step) {
 			u := extractStepUsageMap(step, "")
+			triggeredNow := false
 			if u.ContextTokens > 0 {
 				if prevCtx > 0 {
 					severe := prevCtx >= MinCacheableContextTokens && float64(u.ContextTokens) < float64(prevCtx)*BustDropRatio
@@ -571,16 +577,86 @@ func ExtractCompactionSignal(steps []json.RawMessage) (CompactionSignal, bool) {
 					if severe {
 						latest = buildCompactionSignal(CompactionBust, step, i, prevCtx, u.ContextTokens, "")
 						found = true
+						triggeredNow = true
 					} else if mild {
 						latest = buildCompactionSignal(CompactionShrink, step, i, prevCtx, u.ContextTokens, "")
 						found = true
+						triggeredNow = true
 					}
 				}
 				prevCtx = u.ContextTokens
 			}
+			if found && !triggeredNow && !isAbortedStepMap(step) && !stepHasToolCalls(step) {
+				latest.CompactionEpisodeStale = true
+			}
 		}
 	}
 	return latest, found
+}
+
+func isAbortedStepMap(step map[string]any) bool {
+	if step == nil {
+		return false
+	}
+	if b, _ := step["aborted"].(bool); b {
+		return true
+	}
+	status := strings.ToUpper(strField(step, "status"))
+	return status == "ABORTED" || status == "CANCELLED" || status == "CANCELED" || status == "ERROR"
+}
+
+func stepHasToolCalls(step map[string]any) bool {
+	if step == nil {
+		return false
+	}
+	for _, k := range []string{"tool_calls", "toolCalls"} {
+		if arr, ok := step[k].([]any); ok && len(arr) > 0 {
+			return true
+		}
+	}
+	if pr := mapField(step, "plannerResponse"); pr != nil {
+		for _, k := range []string{"toolCalls", "tool_calls"} {
+			if arr, ok := pr[k].([]any); ok && len(arr) > 0 {
+				return true
+			}
+		}
+	}
+	if msg := mapField(step, "message"); msg != nil {
+		if arr, ok := msg["tool_calls"].([]any); ok && len(arr) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isCtxResumeSuccessStep(step map[string]any) bool {
+	if step == nil || isSubagentStepMap(step) || isAbortedStepMap(step) {
+		return false
+	}
+	if b, _ := step["is_error"].(bool); b {
+		return false
+	}
+	if b, _ := step["isError"].(bool); b {
+		return false
+	}
+	t := strings.ToUpper(strField(step, "type"))
+	if t != "TOOL_RESULT" && t != "GENERIC" && !strings.Contains(t, "TOOL_RESULT") {
+		return false
+	}
+	name := strings.ToLower(firstNonEmptyStr(
+		strField(step, "tool_name"),
+		strField(step, "toolName"),
+		strField(step, "name"),
+	))
+	if strings.Contains(name, "ctx_resume") {
+		return true
+	}
+	if tr := mapField(step, "tool_result"); tr != nil {
+		if strings.Contains(strings.ToLower(firstNonEmptyStr(strField(tr, "tool_name"), strField(tr, "name"))), "ctx_resume") {
+			return true
+		}
+	}
+	return false
 }
 
 func isPrimaryTurnStep(step map[string]any) bool {

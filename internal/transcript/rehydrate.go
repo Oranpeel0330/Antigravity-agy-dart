@@ -90,6 +90,7 @@ type SegmentReport struct {
 	ActiveSkills         []ActiveSkill
 	HotFiles             []HotFile
 	OpenTasks            []string
+	OpenTasksOmitted     bool
 	ActiveArtifact       string
 	LatestCompactionStep int
 	PrevCompactionStep   int
@@ -172,12 +173,13 @@ type parsedToolOp struct {
 }
 
 type parsedToolCallGroup struct {
-	callID    string
-	ops       []*parsedToolOp
-	openTasks []string
-	hasSteps  bool
-	resolved  bool
-	succeeded bool
+	callID           string
+	ops              []*parsedToolOp
+	openTasks        []string
+	openTasksOmitted bool
+	hasSteps         bool
+	resolved         bool
+	succeeded        bool
 }
 
 type parsedStep struct {
@@ -409,6 +411,7 @@ func ScanActiveSegment(txPath pathutil.Abs, opts SegmentScanOptions) (SegmentRep
 	segStepMin := -1
 	segStepMax := -1
 	var latestOpenTasks []string
+	var latestOpenTasksOmitted bool
 	for i := segStart; i < segEnd; i++ {
 		st := branch[i]
 		if segStepMin < 0 || st.stepIdx < segStepMin {
@@ -426,6 +429,7 @@ func ScanActiveSegment(txPath pathutil.Abs, opts SegmentScanOptions) (SegmentRep
 			}
 			if grp.hasSteps {
 				latestOpenTasks = grp.openTasks
+				latestOpenTasksOmitted = grp.openTasksOmitted
 			}
 			for _, op := range grp.ops {
 				absPath, displayPath, normKey := normalizeCandidatePath(op.absPath, wsRoot, cwdDir)
@@ -481,6 +485,7 @@ func ScanActiveSegment(txPath pathutil.Abs, opts SegmentScanOptions) (SegmentRep
 		}
 	}
 	report.OpenTasks = latestOpenTasks
+	report.OpenTasksOmitted = latestOpenTasksOmitted
 
 	// Rank ActiveSkills independently by LastReadStep descending.
 	activeSkills := make([]ActiveSkill, 0, len(skillsMap))
@@ -1069,10 +1074,11 @@ func extractToolCallGroup(tc rawToolCall, wsRoot, cwdDir string) *parsedToolCall
 				status := strings.ToLower(strings.TrimSpace(firstAnyStr(sm, "status")))
 				title := strings.TrimSpace(firstAnyStr(sm, "title"))
 				if title != "" && (status == "in_progress" || status == "pending") {
-					grp.openTasks = append(grp.openTasks, title)
 					if len(grp.openTasks) >= 4 {
+						grp.openTasksOmitted = true
 						break
 					}
+					grp.openTasks = append(grp.openTasks, title)
 				}
 			}
 		}

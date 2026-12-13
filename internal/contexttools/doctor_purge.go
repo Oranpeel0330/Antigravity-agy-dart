@@ -82,18 +82,37 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		"health":            docSummary.Health,
 	}
 
-	rules, rejected := filters.LoadProject(cr.Logical())
-	filtersPath := filepath.Join(string(cr.Logical()), ".agy-dart", "filters.json")
-	_, fStatErr := os.Stat(filtersPath)
-	projectFilters := map[string]any{
-		"path":          filtersPath,
-		"exists":        fStatErr == nil,
-		"loadedCount":   len(rules),
-		"rejectedCount": len(rejected),
-		"rejected":      rejected,
+	pDiag := filters.InspectProject(cr.Logical())
+	projRej := pDiag.Rejected
+	if projRej == nil {
+		projRej = []filters.Rejection{}
 	}
-	if rejected == nil {
-		projectFilters["rejected"] = []filters.Rejection{}
+	projectFilters := map[string]any{
+		"path":          pDiag.Path,
+		"exists":        pDiag.Exists,
+		"error":         pDiag.Error,
+		"loadedCount":   pDiag.LoadedCount,
+		"rejectedCount": pDiag.RejectedCount,
+		"rejected":      projRej,
+	}
+
+	gDiag := filters.InspectGlobal(d.env(), "")
+	globRej := gDiag.Rejected
+	if globRej == nil {
+		globRej = []filters.Rejection{}
+	}
+	sameAsProject := pDiag.Path != "" && gDiag.Path != "" &&
+		filters.NormalizeFilterPathKey(pDiag.Path) == filters.NormalizeFilterPathKey(gDiag.Path)
+	globalFilters := map[string]any{
+		"path":          gDiag.Path,
+		"exists":        gDiag.Exists,
+		"error":         gDiag.Error,
+		"loadedCount":   gDiag.LoadedCount,
+		"rejectedCount": gDiag.RejectedCount,
+		"rejected":      globRej,
+	}
+	if sameAsProject {
+		globalFilters["sameAsProject"] = true
 	}
 
 	memDir := snap.MemoryDir
@@ -249,6 +268,7 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		{Key: "safetyMonitor", Value: safetyMonitor},
 		{Key: "config", Value: configObj},
 		{Key: "projectFilters", Value: projectFilters},
+		{Key: "globalFilters", Value: globalFilters},
 		{Key: "runtimes", Value: runtimes},
 	}
 
@@ -258,13 +278,17 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	if doctorTooLarge() {
-		trimmedRej := append([]filters.Rejection(nil), rejected...)
-		for len(trimmedRej) > 0 {
-			trimmedRej = trimmedRej[:len(trimmedRej)-1]
-			projectFilters["rejected"] = trimmedRej
-			projectFilters["rejectedTruncated"] = true
-			if !doctorTooLarge() {
-				break
+		trimmedProj := append([]filters.Rejection(nil), projRej...)
+		trimmedGlob := append([]filters.Rejection(nil), globRej...)
+		for (len(trimmedProj) > 0 || len(trimmedGlob) > 0) && doctorTooLarge() {
+			if len(trimmedGlob) >= len(trimmedProj) && len(trimmedGlob) > 0 {
+				trimmedGlob = trimmedGlob[:len(trimmedGlob)-1]
+				globalFilters["rejected"] = trimmedGlob
+				globalFilters["rejectedTruncated"] = true
+			} else if len(trimmedProj) > 0 {
+				trimmedProj = trimmedProj[:len(trimmedProj)-1]
+				projectFilters["rejected"] = trimmedProj
+				projectFilters["rejectedTruncated"] = true
 			}
 		}
 		if doctorTooLarge() && wsConfigObj != nil {
@@ -294,8 +318,10 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 			{Key: "safetyStatus", Value: safetyStatus},
 			{Key: "safetySeverity", Value: safetySeverity},
 			{Key: "configLoaded", Value: snap.FileExists && snap.ConfigError == ""},
-			{Key: "projectFiltersLoaded", Value: len(rules)},
-			{Key: "projectFiltersRejected", Value: len(rejected)},
+			{Key: "projectFiltersLoaded", Value: pDiag.LoadedCount},
+			{Key: "projectFiltersRejected", Value: pDiag.RejectedCount},
+			{Key: "globalFiltersLoaded", Value: gDiag.LoadedCount},
+			{Key: "globalFiltersRejected", Value: gDiag.RejectedCount},
 			{Key: "uiRendered", Value: true},
 		}
 		fullObj := make(map[string]any, len(fields)+1)

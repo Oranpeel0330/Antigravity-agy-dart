@@ -518,34 +518,27 @@ func checkColdBoundarySingleShot(bin, tmp string) error {
 		return err
 	}
 
-	// Mid-turn invocationNum=1 must NEVER inject an anchor (zero mid-turn prefix pollution).
+	// Mid-turn cold-boundary invocationNum=1 (v1.21.17 #30/#31) injects Anchor exactly once with 0 metadata.
 	insMid, rawMid, err := s.preInv(conv, tx, 1, nil)
 	if err != nil {
 		return err
 	}
-	if insMid.isAnchor || insMid.isAlert {
-		return fmt.Errorf("mid-turn pre-invocation (invocationNum=1) injected step: %v", rawMid)
+	if !insMid.isAnchor || !strings.Contains(insMid.text, "[agy-dart post-compact anchor]") {
+		return fmt.Errorf("mid-turn cold-boundary pre-invocation expected Anchor, got %v", rawMid)
+	}
+	if insMid.hasMeta {
+		return fmt.Errorf("Anchor must have 0 metadata key, got %v", rawMid)
 	}
 
-	// Turn-0 invocationNum=0 must inject Anchor exactly once with 0 metadata.
-	ins0, raw0, err := s.preInv(conv, tx, 0, nil)
-	if err != nil {
-		return err
-	}
-	if !ins0.isAnchor || !strings.Contains(ins0.text, "[agy-dart post-compact anchor]") {
-		return fmt.Errorf("turn-0 post-compact pre-invocation expected Anchor, got %v", raw0)
-	}
-	if ins0.hasMeta {
-		return fmt.Errorf("Anchor must have 0 metadata key, got %v", raw0)
-	}
-
-	// Repeat Turn-0 for same episode must be deduplicated to {}.
-	insDup, rawDup, err := s.preInv(conv, tx, 0, nil)
-	if err != nil {
-		return err
-	}
-	if insDup.isAnchor || len(rawDup) != 0 {
-		return fmt.Errorf("duplicate Turn-0 pre-invocation emitted non-empty verdict (violates SingleShotAnchorPerEpisode): %v", rawDup)
+	// Subsequent Turn-0 and mid-turn invocations for same episode must be deduplicated to {}.
+	for _, invNum := range []int{0, 2} {
+		insDup, rawDup, err := s.preInv(conv, tx, invNum, nil)
+		if err != nil {
+			return err
+		}
+		if insDup.isAnchor || len(rawDup) != 0 {
+			return fmt.Errorf("duplicate invocationNum=%d pre-invocation emitted non-empty verdict (violates SingleShotAnchorPerEpisode): %v", invNum, rawDup)
+		}
 	}
 
 	// Post-compact read_file must be ALLOWED (pre-compact file_reads must have been cleared).
@@ -1005,19 +998,28 @@ func checkRandomizedLifecycle(bin, tmp string, seed uint32, steps int) error {
 				return fmt.Errorf("step %d Turn-0 emitted Anchor before any compaction: %v", i, raw)
 			}
 
-		case 3: // PreInvocation mid-turn (invocationNum > 0)
+		case 3: // PreInvocation mid-turn (invocationNum > 0; v1.21.17 allows single-shot cold-boundary injection)
 			invNum := 1 + rng.nextInt(3)
 			ins, raw, err := s.preInv(conv, tx, invNum, nil)
 			if err != nil {
 				return fmt.Errorf("step %d pre-invocation(%d): %w", i, invNum, err)
 			}
-			if ins.isAnchor {
-				return fmt.Errorf("step %d mid-turn pre-invocation(%d) emitted Anchor: %v", i, invNum, raw)
-			}
-			if episode > 0 && invalidatedEp < episode {
-				invalidatedEp = episode
-				readCached = false
-				bypassArmed = false
+			if episode > 0 {
+				if invalidatedEp < episode {
+					invalidatedEp = episode
+					readCached = false
+					bypassArmed = false
+				}
+				if anchoredEp < episode {
+					if !ins.isAnchor {
+						return fmt.Errorf("step %d mid-turn cold-boundary pre-invocation(%d) expected Anchor for ep %d, got %v", i, invNum, episode, raw)
+					}
+					anchoredEp = episode
+				} else if ins.isAnchor {
+					return fmt.Errorf("step %d mid-turn pre-invocation(%d) emitted duplicate Anchor for ep %d: %v", i, invNum, episode, raw)
+				}
+			} else if ins.isAnchor {
+				return fmt.Errorf("step %d mid-turn pre-invocation(%d) emitted Anchor before any compaction: %v", i, invNum, raw)
 			}
 
 		case 4: // ctx_resume + PostToolUse(ctx_resume)
