@@ -76,6 +76,7 @@ func Open(path string, o Options) (*sql.DB, error) {
 			_ = db.Close()
 			return nil, fmt.Errorf("sqlite: query_only: %w", err)
 		}
+		_, _ = db.Exec("PRAGMA temp_store = MEMORY")
 		return db, nil
 	}
 
@@ -109,6 +110,8 @@ func Open(path string, o Options) (*sql.DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlite: wal_autocheckpoint: %w", err)
 	}
+	_, _ = db.Exec("PRAGMA temp_store = MEMORY")
+	_, _ = db.Exec("PRAGMA cache_size = -16000")
 
 	return db, nil
 }

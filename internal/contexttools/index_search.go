@@ -44,14 +44,15 @@ const (
 )
 
 type indexArgs struct {
-	Cwd      string `json:"cwd"`
-	Path     string `json:"path"`
-	Glob     string `json:"glob"`
-	MaxFiles *int   `json:"maxFiles"`
-	Depth    *int   `json:"depth"`
-	URL      string `json:"url"`
-	Content  string `json:"content"`
-	Label    string `json:"label"`
+	Cwd       string `json:"cwd"`
+	Path      string `json:"path"`
+	Glob      string `json:"glob"`
+	MaxFiles  *int   `json:"maxFiles"`
+	Depth     *int   `json:"depth"`
+	URL       string `json:"url"`
+	Content   string `json:"content"`
+	Label     string `json:"label"`
+	SessionID string `json:"sessionId"`
 }
 
 // pathList accepts either a single JSON string or a JSON array of strings (or stringified array).
@@ -160,7 +161,7 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 	if confirmed {
 		snap = d.snapshotFor(string(cr.Logical()))
 	}
-	sessionID, _ := d.resolveSession(c, cr, true, "", "")
+	sessionID, _ := d.resolveSession(c, cr, true, args.SessionID, "")
 	anon := isAnonymousSession(sessionID)
 
 	db, err := d.openStore()

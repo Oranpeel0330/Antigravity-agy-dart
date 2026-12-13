@@ -278,6 +278,53 @@ func assignProcessToJob(job syscall.Handle, pid uint32) error {
 	return nil
 }
 
+func startPersistentProcess(cmd *exec.Cmd) (func(), error) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createSuspended | createNewProcessGroup,
+	}
+	job, err := createKillOnCloseJob()
+	if err != nil {
+		cmd.SysProcAttr.CreationFlags &^= createSuspended
+		if startErr := cmd.Start(); startErr != nil {
+			return nil, startErr
+		}
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+			})
+		}, nil
+	}
+	if err := cmd.Start(); err != nil {
+		_ = syscall.CloseHandle(job)
+		return nil, err
+	}
+	pid := uint32(cmd.Process.Pid)
+	if err := assignProcessToJob(job, pid); err != nil {
+		_ = resumeProcessThreads(pid)
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = syscall.CloseHandle(job)
+		return nil, err
+	}
+	if err := resumeProcessThreads(pid); err != nil {
+		_, _, _ = procTerminateJobObject.Call(uintptr(job), 1)
+		_ = cmd.Wait()
+		_ = syscall.CloseHandle(job)
+		return nil, err
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_, _, _ = procTerminateJobObject.Call(uintptr(job), 1)
+			_ = syscall.CloseHandle(job)
+		})
+	}, nil
+}
+
 func resumeProcessThreads(pid uint32) error {
 	snap, _, err := procCreateToolhelp32Snapshot.Call(th32csSnapThread, 0)
 	if snap == uintptr(syscall.InvalidHandle) || snap == 0 {

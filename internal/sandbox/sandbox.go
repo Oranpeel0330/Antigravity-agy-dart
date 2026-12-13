@@ -222,6 +222,31 @@ func Run(ctx context.Context, j Job) (Output, error) {
 		childEnv = BuildSafeChildEnv(nil, j.EnvAllowlist, nil)
 	}
 
+	// Fast paths for inline Windows shell / PowerShell commands:
+	// 1. Direct native .exe/.com invocation when no shell syntax is present (zero shell startup).
+	// 2. Resident PowerShell worker pool (Microsoft agent-framework-go / go-powershell sentinel framing)
+	//    for commands that require PowerShell without custom stdin/positional args.
+	if runtime.GOOS == "windows" && strings.TrimSpace(j.File) == "" && j.Stdin == nil && len(j.Args) == 0 &&
+		(j.Language == Shell || j.Language == Pwsh || j.Language == PowerShell) {
+		if j.Language == Shell {
+			if directSpec, ok := tryDirectWindowsExecSpec(j.Code, workdir, childEnv, proc.Capture{HeadMax: captureHeadMax, TailMax: tailMax}, timeout); ok {
+				return runSpecWithSnapshot(ctx, directSpec, j, maxBytes)
+			}
+		}
+		preferPwsh := j.Language == Shell || j.Language == Pwsh
+		if !leadingParamOrExitHost(j.Code) {
+			poolOpts := proc.PowerShellPoolOptions{
+				Code:       j.Code,
+				Dir:        workdir,
+				Env:        childEnv,
+				PreferPwsh: preferPwsh,
+				Capture:    proc.Capture{HeadMax: captureHeadMax, TailMax: tailMax},
+				Timeout:    timeout,
+			}
+			return runPooledWithSnapshot(ctx, poolOpts, j, maxBytes)
+		}
+	}
+
 	spec, cleanup, err := buildSpec(j, workdir, childEnv, timeout, captureHeadMax, tailMax)
 	if cleanup != nil {
 		defer cleanup()
@@ -235,6 +260,10 @@ func Run(ctx context.Context, j Job) (Output, error) {
 		}, err
 	}
 
+	return runSpecWithSnapshot(ctx, spec, j, maxBytes)
+}
+
+func runSpecWithSnapshot(ctx context.Context, spec proc.Spec, j Job, maxBytes int) (Output, error) {
 	if j.Snapshot != nil {
 		outPem := security.NewPEMStreamFilter()
 		errPem := security.NewPEMStreamFilter()
@@ -271,6 +300,129 @@ func Run(ctx context.Context, j Job) (Output, error) {
 
 	res, runErr := proc.Run(ctx, spec)
 	return finalizeOutput(res, runErr, maxBytes, j.Archive, j.SourceID)
+}
+
+func runPooledWithSnapshot(ctx context.Context, opts proc.PowerShellPoolOptions, j Job, maxBytes int) (Output, error) {
+	if j.Snapshot != nil {
+		outPem := security.NewPEMStreamFilter()
+		errPem := security.NewPEMStreamFilter()
+		var outMu, errMu sync.Mutex
+		opts.OnStdout = func(chunk []byte) {
+			outMu.Lock()
+			filtered := outPem.Write(chunk)
+			outMu.Unlock()
+			if len(filtered) > 0 {
+				j.Snapshot.Push("stdout", filtered)
+			}
+		}
+		opts.OnStderr = func(chunk []byte) {
+			errMu.Lock()
+			filtered := errPem.Write(chunk)
+			errMu.Unlock()
+			if len(filtered) > 0 {
+				j.Snapshot.Push("stderr", filtered)
+			}
+		}
+		res, runErr := proc.RunPowerShellPooled(ctx, opts)
+		outMu.Lock()
+		if rem := outPem.Flush(); len(rem) > 0 {
+			j.Snapshot.Push("stdout", rem)
+		}
+		outMu.Unlock()
+		errMu.Lock()
+		if rem := errPem.Flush(); len(rem) > 0 {
+			j.Snapshot.Push("stderr", rem)
+		}
+		errMu.Unlock()
+		return finalizeOutput(res, runErr, maxBytes, j.Archive, j.SourceID)
+	}
+
+	res, runErr := proc.RunPowerShellPooled(ctx, opts)
+	return finalizeOutput(res, runErr, maxBytes, j.Archive, j.SourceID)
+}
+
+func leadingParamOrExitHost(code string) bool {
+	trimmed := strings.TrimSpace(code)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(lower, "[environment]::exit")
+}
+
+func tryDirectWindowsExecSpec(command, workdir string, childEnv []string, capture proc.Capture, timeout time.Duration) (proc.Spec, bool) {
+	trimmed := strings.TrimSpace(command)
+	if trimmed == "" {
+		return proc.Spec{}, false
+	}
+	// Any shell/PowerShell metacharacter, quoting subtlety, pipeline, glob, or env expansion
+	// routes to the persistent PowerShell pool instead.
+	if strings.ContainsAny(trimmed, "|&;><`$(){}*?\r\n%'~\\") {
+		return proc.Spec{}, false
+	}
+	tokens, ok := splitSimpleWindowsTokens(trimmed)
+	if !ok || len(tokens) == 0 {
+		return proc.Spec{}, false
+	}
+	bin := tokens[0]
+	// PowerShell cmdlets (Verb-Noun) and common built-ins/aliases must stay in PowerShell.
+	if strings.Contains(bin, "-") {
+		return proc.Spec{}, false
+	}
+	switch strings.ToLower(bin) {
+	case "echo", "cd", "dir", "ls", "cat", "gc", "type", "set", "exit", "cls", "clear",
+		"pwd", "copy", "cp", "move", "mv", "del", "rm", "mkdir", "md", "rmdir", "rd",
+		"sleep", "start", "kill", "ps", "env", "which", "where", "true", "false":
+		return proc.Spec{}, false
+	}
+	resolved, err := exec.LookPath(bin)
+	if err != nil {
+		return proc.Spec{}, false
+	}
+	ext := strings.ToLower(filepath.Ext(resolved))
+	if ext != ".exe" && ext != ".com" {
+		return proc.Spec{}, false
+	}
+	return proc.Spec{
+		Path:    resolved,
+		Args:    tokens[1:],
+		Dir:     workdir,
+		Env:     childEnv,
+		Capture: capture,
+		Timeout: timeout,
+	}, true
+}
+
+func splitSimpleWindowsTokens(s string) ([]string, bool) {
+	var out []string
+	var cur strings.Builder
+	inQuote := false
+	hasToken := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '"' {
+			inQuote = !inQuote
+			hasToken = true
+			continue
+		}
+		if !inQuote && (ch == ' ' || ch == '\t') {
+			if hasToken {
+				out = append(out, cur.String())
+				cur.Reset()
+				hasToken = false
+			}
+			continue
+		}
+		cur.WriteByte(ch)
+		hasToken = true
+	}
+	if inQuote {
+		return nil, false
+	}
+	if hasToken {
+		out = append(out, cur.String())
+	}
+	return out, true
 }
 
 func finalizeOutput(res proc.Result, runErr error, maxBytes int, archive *LargeOutputArchive, sourceID string) (Output, error) {
@@ -1005,9 +1157,43 @@ func IsLikelyESMCode(src string) bool {
 	return false
 }
 
+var (
+	runtimeCacheMu   sync.Mutex
+	runtimeCachePath string
+	runtimeCacheAt   time.Time
+	runtimeCacheVal  map[string]RuntimeInfo
+)
+
+const runtimeCacheTTL = 60 * time.Second
+
+func cloneRuntimeMap(src map[string]RuntimeInfo) map[string]RuntimeInfo {
+	dst := make(map[string]RuntimeInfo, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
 func DetectRuntimes() map[string]RuntimeInfo {
+	pathKey := os.Getenv("PATH")
+	now := time.Now()
+	runtimeCacheMu.Lock()
+	if runtimeCacheVal != nil && runtimeCachePath == pathKey && now.Sub(runtimeCacheAt) < runtimeCacheTTL {
+		cached := cloneRuntimeMap(runtimeCacheVal)
+		runtimeCacheMu.Unlock()
+		return cached
+	}
+	runtimeCacheMu.Unlock()
+
 	out := make(map[string]RuntimeInfo, 6)
-	probe := func(name string, bin string, verArgs ...string) RuntimeInfo {
+	var outMu sync.Mutex
+	set := func(k string, v RuntimeInfo) {
+		outMu.Lock()
+		out[k] = v
+		outMu.Unlock()
+	}
+
+	probe := func(bin string, verArgs ...string) RuntimeInfo {
 		if bin == "" {
 			return RuntimeInfo{}
 		}
@@ -1031,49 +1217,78 @@ func DetectRuntimes() map[string]RuntimeInfo {
 		return RuntimeInfo{Available: true, Path: bin, Version: ver}
 	}
 
-	if p, err := exec.LookPath("node"); err == nil {
-		out["node"] = probe("node", p, "-v")
-	} else {
-		out["node"] = RuntimeInfo{}
+	var wg sync.WaitGroup
+	runProbe := func(key string, fn func() RuntimeInfo) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			set(key, fn())
+		}()
 	}
 
-	if p, err := resolvePythonBinary(); err == nil {
-		out["python"] = probe("python", p, "--version")
-	} else {
-		out["python"] = RuntimeInfo{}
-	}
+	runProbe("node", func() RuntimeInfo {
+		if p, err := exec.LookPath("node"); err == nil {
+			return probe(p, "-v")
+		}
+		return RuntimeInfo{}
+	})
 
-	if p, err := proc.ResolvePowerShellBinary(true, nil); err == nil {
-		out["powershell"] = probe("powershell", p, "-NoLogo", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()")
-	} else {
-		out["powershell"] = RuntimeInfo{}
-	}
+	runProbe("python", func() RuntimeInfo {
+		if p, err := resolvePythonBinary(); err == nil {
+			return probe(p, "--version")
+		}
+		return RuntimeInfo{}
+	})
+
+	runProbe("powershell", func() RuntimeInfo {
+		p, err := proc.ResolvePowerShellBinary(true, nil)
+		if err != nil {
+			return RuntimeInfo{}
+		}
+		base := strings.ToLower(filepath.Base(p))
+		if base == "pwsh" || base == "pwsh.exe" {
+			info := probe(p, "--version")
+			info.Version = strings.TrimPrefix(info.Version, "PowerShell ")
+			return info
+		}
+		return probe(p, "-NoLogo", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()")
+	})
+
+	runProbe("rg", func() RuntimeInfo {
+		if p, err := exec.LookPath("rg"); err == nil {
+			return probe(p, "--version")
+		}
+		return RuntimeInfo{}
+	})
+
+	runProbe("git", func() RuntimeInfo {
+		if p, err := exec.LookPath("git"); err == nil {
+			return probe(p, "--version")
+		}
+		return RuntimeInfo{}
+	})
 
 	if runtime.GOOS == "windows" {
 		if p, err := resolveCmdBinary(); err == nil {
-			out["cmd"] = RuntimeInfo{Available: true, Path: p}
+			set("cmd", RuntimeInfo{Available: true, Path: p})
 		} else {
-			out["cmd"] = RuntimeInfo{}
+			set("cmd", RuntimeInfo{})
 		}
 	} else {
 		if p, err := exec.LookPath("sh"); err == nil {
-			out["shell"] = RuntimeInfo{Available: true, Path: p}
+			set("shell", RuntimeInfo{Available: true, Path: p})
 		} else {
-			out["shell"] = RuntimeInfo{}
+			set("shell", RuntimeInfo{})
 		}
 	}
 
-	if p, err := exec.LookPath("rg"); err == nil {
-		out["rg"] = probe("rg", p, "--version")
-	} else {
-		out["rg"] = RuntimeInfo{}
-	}
+	wg.Wait()
 
-	if p, err := exec.LookPath("git"); err == nil {
-		out["git"] = probe("git", p, "--version")
-	} else {
-		out["git"] = RuntimeInfo{}
-	}
+	runtimeCacheMu.Lock()
+	runtimeCachePath = pathKey
+	runtimeCacheAt = time.Now()
+	runtimeCacheVal = cloneRuntimeMap(out)
+	runtimeCacheMu.Unlock()
 
 	return out
 }

@@ -64,6 +64,7 @@ var snapshotPrunedList = []string{
 	".hg",
 	".svn",
 	"node_modules",
+	".worktrees",
 	"dist",
 	"build",
 	"out",
@@ -89,6 +90,7 @@ var snapshotPrunedList = []string{
 var ripgrepPrunedList = []string{
 	"node_modules",
 	".git",
+	".worktrees",
 	"dist",
 	"build",
 	"target",

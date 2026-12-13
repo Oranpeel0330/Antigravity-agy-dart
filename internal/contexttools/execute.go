@@ -224,7 +224,7 @@ func (d Deps) callExecute(ctx context.Context, c mcp.Call) mcp.Reply {
 			}
 		}
 		if !crushedJSON {
-			returnedText = executionPreview(fullOutput, previewCap)
+			returnedText = executionPreviewForIntent(fullOutput, intent, previewCap)
 			truncated = true
 		}
 	}

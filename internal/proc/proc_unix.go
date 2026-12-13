@@ -105,3 +105,19 @@ func exitSignalFromErr(err error) string {
 		return "SIGNAL"
 	}
 }
+
+func startPersistentProcess(cmd *exec.Cmd) (func(), error) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	pid := cmd.Process.Pid
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if pid > 0 {
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+			}
+		})
+	}, nil
+}
