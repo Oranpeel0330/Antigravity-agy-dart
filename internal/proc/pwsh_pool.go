@@ -20,7 +20,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf16"
 )
 
 const (
@@ -179,6 +178,7 @@ type pwshWorker struct {
 	key           pwshPoolKey
 	cmd           *exec.Cmd
 	ctrl          net.Conn
+	bootstrapFile string
 	killFn        func()
 	waitCh        chan struct{}
 	outReaderDone chan struct{}
@@ -190,33 +190,59 @@ type pwshWorker struct {
 	sink   *pwshRunSink
 }
 
-func encodePSCommandUTF16LE(script string) string {
-	u16 := utf16.Encode([]rune(script))
-	b := make([]byte, len(u16)*2)
-	for i, v := range u16 {
-		b[2*i] = byte(v)
-		b[2*i+1] = byte(v >> 8)
-	}
-	return base64.StdEncoding.EncodeToString(b)
-}
-
 func buildPwshWorkerBootstrap(port int, token string) string {
 	return fmt.Sprintf(`%s
+$ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
-$__agyInitDir = (Get-Location).Path
+$__agyInitDir = [System.Environment]::CurrentDirectory
 $__agyEnvCmp = if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) { [System.StringComparer]::OrdinalIgnoreCase } else { [System.StringComparer]::Ordinal }
 $__agyBaseEnv = New-Object 'System.Collections.Generic.Dictionary[string,string]' ($__agyEnvCmp)
 foreach ($__agyE in [System.Environment]::GetEnvironmentVariables().GetEnumerator()) {
 	$__agyBaseEnv[[string]$__agyE.Key] = [string]$__agyE.Value
 }
-$__agyBaseFuncs = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
-foreach ($__agyF in (Get-ChildItem Function:\ -ErrorAction SilentlyContinue)) { $__agyBaseFuncs[$__agyF.Name] = [string]$__agyF.Definition }
-$__agyBaseAliases = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
-$__agyBaseAliasOpts = New-Object 'System.Collections.Generic.Dictionary[string,object]' ([System.StringComparer]::OrdinalIgnoreCase)
-foreach ($__agyA in (Get-ChildItem Alias:\ -ErrorAction SilentlyContinue)) {
-	$__agyBaseAliases[$__agyA.Name] = [string]$__agyA.Definition
-	$__agyBaseAliasOpts[$__agyA.Name] = $__agyA.Options
+$__agyISS = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
+$__agyWrapper = @'
+param([string]$__p, [string]$__d)
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ProgressPreference = 'SilentlyContinue'
+if ($__d.Length -gt 0) { Set-Location -LiteralPath $__d }
+$global:LASTEXITCODE = $null
+$__rc = 0
+try {
+	& $__p *>&1 | ForEach-Object {
+		if ($_ -is [System.Management.Automation.ErrorRecord]) {
+			if ($_.FullyQualifiedErrorId -eq 'NativeCommandError' -or $_.FullyQualifiedErrorId -eq 'NativeCommandErrorMessage') {
+				[Console]::Error.WriteLine($_.Exception.Message)
+			} else {
+				[Console]::Error.WriteLine(($_ | Out-String -Width 4096).TrimEnd())
+			}
+		} elseif ($_ -is [System.Management.Automation.WarningRecord]) {
+			[Console]::Error.WriteLine('WARNING: ' + $_.Message)
+		} elseif ($_ -is [System.Management.Automation.VerboseRecord]) {
+			[Console]::Out.WriteLine('VERBOSE: ' + $_.Message)
+		} elseif ($_ -is [System.Management.Automation.InformationRecord]) {
+			[Console]::Out.WriteLine($_.ToString())
+		} elseif ($_ -is [string]) {
+			[Console]::Out.WriteLine($_)
+		} elseif ($null -ne $_) {
+			[Console]::Out.WriteLine(($_ | Out-String -Width 4096).TrimEnd())
+		}
+	}
+	$__ok = $?
+	if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+		$__rc = [int]$LASTEXITCODE
+	} elseif (-not $__ok) {
+		$__rc = 1
+	}
+} catch {
+	[Console]::Error.WriteLine(($_ | Out-String -Width 4096).TrimEnd())
+	$__rc = 1
+} finally {
+	try { Get-Job -ErrorAction SilentlyContinue | Remove-Job -Force -ErrorAction SilentlyContinue } catch {}
 }
+$__rc
+'@
 $__agyClient = New-Object System.Net.Sockets.TcpClient('127.0.0.1', %d)
 $__agyClient.NoDelay = $true
 $__agyStream = $__agyClient.GetStream()
@@ -225,9 +251,6 @@ $__agyReader = New-Object System.IO.StreamReader($__agyStream, $__agyUTF8)
 $__agyWriter = New-Object System.IO.StreamWriter($__agyStream, $__agyUTF8)
 $__agyWriter.AutoFlush = $true
 $__agyWriter.WriteLine(%s)
-$__agyBaseVars = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-foreach ($__agyV in (Get-Variable -Scope Global -ErrorAction SilentlyContinue)) { [void]$__agyBaseVars.Add($__agyV.Name) }
-foreach ($__agyOwn in @('__agyInitDir','__agyEnvCmp','__agyBaseEnv','__agyBaseFuncs','__agyBaseAliases','__agyBaseAliasOpts','__agyClient','__agyStream','__agyUTF8','__agyReader','__agyWriter','__agyBaseVars','__agyOwn','__agyLine','__agyParts','__agyDir','__agyScript','__agyErrS','__agyOutS','__agyCode','__agyOk','__agyCurEnv','__agyCurFuncs','__agyCurAliases','__agyK','__agyV','__agyF','__agyA','__agyE','__agyErrPref','__agyVal')) { [void]$__agyBaseVars.Add($__agyOwn) }
 while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 	if ($__agyLine.Length -eq 0) { continue }
 	$__agyParts = $__agyLine.Split([char]9)
@@ -236,34 +259,31 @@ while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 	$__agyScript = $__agyUTF8.GetString([Convert]::FromBase64String($__agyParts[1]))
 	$__agyErrS = $__agyParts[2]
 	$__agyOutS = $__agyParts[3]
-	$global:LASTEXITCODE = $null
 	$__agyCode = 0
+	$__agyRS = $null
+	$__agyPS = $null
 	try {
-		if ($__agyDir.Length -gt 0) { Set-Location -LiteralPath $__agyDir }
-		& $__agyScript
-		$__agyOk = $?
-		if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
-			$__agyCode = [int]$LASTEXITCODE
-		} elseif (-not $__agyOk) {
-			$__agyCode = 1
+		$__agyRS = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace($__agyISS)
+		$__agyRS.Open()
+		$__agyPS = [System.Management.Automation.PowerShell]::Create()
+		$__agyPS.Runspace = $__agyRS
+		[void]$__agyPS.AddScript($__agyWrapper).AddArgument($__agyScript).AddArgument($__agyDir)
+		$__agyRes = $__agyPS.Invoke()
+		if ($__agyRes.Count -gt 0) {
+			$__agyCode = [int]$__agyRes[$__agyRes.Count - 1]
+		}
+		if ($__agyPS.HadErrors) {
+			foreach ($__agyEr in $__agyPS.Streams.Error) {
+				[Console]::Error.WriteLine(($__agyEr | Out-String -Width 4096).TrimEnd())
+			}
+			if ($__agyCode -eq 0) { $__agyCode = 1 }
 		}
 	} catch {
 		[Console]::Error.WriteLine($_.ToString())
 		$__agyCode = 1
 	} finally {
-		Microsoft.PowerShell.Core\Set-StrictMode -Off
-		$global:ErrorActionPreference = 'Continue'
-		$ErrorActionPreference = 'Continue'
-		$global:ProgressPreference = 'SilentlyContinue'
-		$ProgressPreference = 'SilentlyContinue'
-		$global:WarningPreference = 'Continue'
-		$global:VerbosePreference = 'SilentlyContinue'
-		$global:DebugPreference = 'SilentlyContinue'
-		$global:InformationPreference = 'SilentlyContinue'
-		$global:ConfirmPreference = 'High'
-		$global:WhatIfPreference = $false
-		if ($global:PSDefaultParameterValues -is [System.Collections.IDictionary]) { $global:PSDefaultParameterValues.Clear() }
-		if ($null -ne $global:Error) { try { $global:Error.Clear() } catch {} }
+		if ($null -ne $__agyPS) { try { $__agyPS.Dispose() } catch {} }
+		if ($null -ne $__agyRS) { try { $__agyRS.Close(); $__agyRS.Dispose() } catch {} }
 		$__agyCurEnv = [System.Environment]::GetEnvironmentVariables()
 		foreach ($__agyK in @($__agyCurEnv.Keys)) {
 			$__agyVal = $null
@@ -278,46 +298,7 @@ while ($null -ne ($__agyLine = $__agyReader.ReadLine())) {
 				[System.Environment]::SetEnvironmentVariable($__agyE.Key, $__agyE.Value)
 			}
 		}
-		foreach ($__agyV in (Microsoft.PowerShell.Utility\Get-Variable -Scope Global -ErrorAction SilentlyContinue)) {
-			if (-not $__agyBaseVars.Contains($__agyV.Name)) {
-				Microsoft.PowerShell.Utility\Remove-Variable -Name $__agyV.Name -Scope Global -Force -ErrorAction SilentlyContinue
-			}
-		}
-		$__agyCurFuncs = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
-		foreach ($__agyF in (Microsoft.PowerShell.Management\Get-ChildItem Function:\ -ErrorAction SilentlyContinue)) {
-			$__agyCurFuncs[$__agyF.Name] = [string]$__agyF.Definition
-			$__agyVal = $null
-			if (-not $__agyBaseFuncs.TryGetValue($__agyF.Name, [ref]$__agyVal)) {
-				Microsoft.PowerShell.Management\Remove-Item -LiteralPath ('Function:\' + $__agyF.Name) -Force -ErrorAction SilentlyContinue
-			} elseif ([string]$__agyF.Definition -ne $__agyVal) {
-				Microsoft.PowerShell.Management\Set-Item -LiteralPath ('Function:\' + $__agyF.Name) -Value $__agyVal -Force -ErrorAction SilentlyContinue
-			}
-		}
-		foreach ($__agyE in $__agyBaseFuncs.GetEnumerator()) {
-			if (-not $__agyCurFuncs.ContainsKey($__agyE.Key)) {
-				Microsoft.PowerShell.Management\Set-Item -LiteralPath ('Function:\' + $__agyE.Key) -Value $__agyE.Value -Force -ErrorAction SilentlyContinue
-			}
-		}
-		$__agyCurAliases = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
-		foreach ($__agyA in (Microsoft.PowerShell.Management\Get-ChildItem Alias:\ -ErrorAction SilentlyContinue)) {
-			$__agyCurAliases[$__agyA.Name] = [string]$__agyA.Definition
-			$__agyVal = $null
-			if (-not $__agyBaseAliases.TryGetValue($__agyA.Name, [ref]$__agyVal)) {
-				Microsoft.PowerShell.Management\Remove-Item -LiteralPath ('Alias:\' + $__agyA.Name) -Force -ErrorAction SilentlyContinue
-			} elseif ([string]$__agyA.Definition -ne $__agyVal) {
-				Microsoft.PowerShell.Management\Remove-Item -LiteralPath ('Alias:\' + $__agyA.Name) -Force -ErrorAction SilentlyContinue
-				Microsoft.PowerShell.Utility\Set-Alias -Name $__agyA.Name -Value $__agyVal -Scope Global -Force -Option $__agyBaseAliasOpts[$__agyA.Name] -ErrorAction SilentlyContinue
-			}
-		}
-		foreach ($__agyE in $__agyBaseAliases.GetEnumerator()) {
-			if (-not $__agyCurAliases.ContainsKey($__agyE.Key)) {
-				Microsoft.PowerShell.Utility\Set-Alias -Name $__agyE.Key -Value $__agyE.Value -Scope Global -Force -Option $__agyBaseAliasOpts[$__agyE.Key] -ErrorAction SilentlyContinue
-			}
-		}
-		while ((Microsoft.PowerShell.Management\Get-Location -Stack -ErrorAction SilentlyContinue).Count -gt 0) {
-			Microsoft.PowerShell.Management\Pop-Location -ErrorAction SilentlyContinue
-		}
-		try { Microsoft.PowerShell.Management\Set-Location -LiteralPath $__agyInitDir -ErrorAction SilentlyContinue } catch {}
+		try { [System.Environment]::CurrentDirectory = $__agyInitDir } catch {}
 		[Console]::Out.Flush()
 		[Console]::Error.WriteLine($__agyErrS)
 		[Console]::Error.Flush()
@@ -329,6 +310,29 @@ $__agyClient.Close()
 `, psUTF8Prelude, port, quotePSLiteral(token))
 }
 
+func stageBootstrapPs1(script string) (string, error) {
+	f, err := os.CreateTemp("", "agy-dart-worker-*.ps1")
+	if err != nil {
+		return "", fmt.Errorf("proc: create worker bootstrap ps1: %w", err)
+	}
+	tmpPath := f.Name()
+	if _, err := f.WriteString("\uFEFF" + script); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("proc: write worker bootstrap ps1: %w", err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("proc: chmod worker bootstrap ps1: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("proc: close worker bootstrap ps1: %w", err)
+	}
+	return tmpPath, nil
+}
+
 func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshWorker, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -336,15 +340,21 @@ func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshW
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	token := newPoolNonce() + newPoolNonce()
-	bootstrap := buildPwshWorkerBootstrap(port, token)
+	bootstrapPath, err := stageBootstrapPs1(buildPwshWorkerBootstrap(port, token))
+	if err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
 
+	// Use -File instead of -EncodedCommand: -EncodedCommand switches redirected stderr
+	// to buffered CLIXML on both Windows PowerShell 5.1 and pwsh 7 and consumes cmdline budget.
 	cmd := exec.Command(
 		key.bin,
 		"-NoLogo",
 		"-NoProfile",
 		"-NonInteractive",
 		"-ExecutionPolicy", "Bypass",
-		"-EncodedCommand", encodePSCommandUTF16LE(bootstrap),
+		"-File", bootstrapPath,
 	)
 	// Anchor the worker process in OS temp dir and leave Stdin nil (NUL / /dev/null)
 	// so native commands and [Console]::In receive immediate EOF instead of blocking.
@@ -356,23 +366,27 @@ func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshW
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = ln.Close()
+		_ = os.Remove(bootstrapPath)
 		return nil, fmt.Errorf("proc: pwsh stdout pipe: %w", err)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		_ = ln.Close()
+		_ = os.Remove(bootstrapPath)
 		return nil, fmt.Errorf("proc: pwsh stderr pipe: %w", err)
 	}
 
 	killFn, err := startPersistentProcess(cmd)
 	if err != nil {
 		_ = ln.Close()
+		_ = os.Remove(bootstrapPath)
 		return nil, fmt.Errorf("proc: start persistent pwsh: %w", err)
 	}
 
 	w := &pwshWorker{
 		key:           key,
 		cmd:           cmd,
+		bootstrapFile: bootstrapPath,
 		killFn:        killFn,
 		waitCh:        make(chan struct{}),
 		outReaderDone: make(chan struct{}),
@@ -389,11 +403,12 @@ func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshW
 	go w.readStdout(stdout)
 	go w.readStderr(stderr)
 
-	// Accept the single authenticated loopback control connection, then close the listener.
-	var ctrl net.Conn
-	acceptDone := make(chan struct{})
+	// Accept the single authenticated loopback control connection, verifying each peer
+	// concurrently with a short deadline so an unrelated local connection cannot stall startup.
+	ctrlCh := make(chan net.Conn, 1)
+	handshakeDone := make(chan struct{})
 	go func() {
-		defer close(acceptDone)
+		defer close(handshakeDone)
 		if tcpLn, ok := ln.(*net.TCPListener); ok {
 			_ = tcpLn.SetDeadline(time.Now().Add(15 * time.Second))
 		}
@@ -402,31 +417,57 @@ func spawnPwshWorker(ctx context.Context, key pwshPoolKey, env []string) (*pwshW
 			if aErr != nil {
 				return
 			}
-			_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
-			line, rErr := bufio.NewReader(c).ReadString('\n')
-			_ = c.SetReadDeadline(time.Time{})
-			if rErr == nil && strings.TrimSpace(line) == token {
-				ctrl = c
-				return
-			}
-			_ = c.Close()
+			go func(conn net.Conn) {
+				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+				line, rErr := bufio.NewReader(conn).ReadString('\n')
+				_ = conn.SetReadDeadline(time.Time{})
+				if rErr == nil && strings.TrimSpace(line) == token {
+					select {
+					case ctrlCh <- conn:
+						_ = ln.Close()
+					default:
+						_ = conn.Close()
+					}
+					return
+				}
+				_ = conn.Close()
+			}(c)
 		}
 	}()
 
+	var ctrl net.Conn
 	select {
-	case <-acceptDone:
+	case ctrl = <-ctrlCh:
+	case <-handshakeDone:
+		select {
+		case ctrl = <-ctrlCh:
+		default:
+		}
 	case <-w.waitCh:
 		_ = ln.Close()
-		<-acceptDone
 	case <-ctx.Done():
 		_ = ln.Close()
+		<-handshakeDone
+		select {
+		case leaked := <-ctrlCh:
+			_ = leaked.Close()
+		default:
+		}
 		w.close()
-		<-acceptDone
 		return nil, ctx.Err()
 	}
 	_ = ln.Close()
+	<-handshakeDone
+	// Remove the bootstrap file once PowerShell has parsed it and connected.
+	_ = os.Remove(w.bootstrapFile)
+	w.bootstrapFile = ""
 
 	if ctrl == nil {
+		select {
+		case leaked := <-ctrlCh:
+			_ = leaked.Close()
+		default:
+		}
 		w.close()
 		return nil, fmt.Errorf("proc: persistent pwsh failed control handshake")
 	}
@@ -463,6 +504,10 @@ func (w *pwshWorker) close() {
 	select {
 	case <-w.waitCh:
 	case <-time.After(500 * time.Millisecond):
+	}
+	if w.bootstrapFile != "" {
+		_ = os.Remove(w.bootstrapFile)
+		w.bootstrapFile = ""
 	}
 }
 
@@ -773,17 +818,17 @@ func RunPowerShellPooled(ctx context.Context, opts PowerShellPoolOptions) (Resul
 	}
 
 	clearSink()
+	var runErr error
 	if !w.isAlive() || exitCode < 0 {
 		w.close()
 		if exitCode < 0 {
-			exitCode = 1
+			runErr = fmt.Errorf("proc: persistent pwsh worker exited unexpectedly")
 		}
 	} else {
 		defaultPwshPool.release(w)
 	}
 
-	var runErr error
-	if exitCode != 0 {
+	if runErr == nil && exitCode != 0 {
 		runErr = fmt.Errorf("exit status %d", exitCode)
 	}
 	return Result{

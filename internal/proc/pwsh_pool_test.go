@@ -184,3 +184,132 @@ func TestPowerShellPoolStateIsolationStdinEOFAndTimeoutFlush(t *testing.T) {
 		}
 	}
 }
+
+func TestPowerShellPoolRunspaceIsolationErrorsWarningsAndBreak(t *testing.T) {
+	shells := []struct {
+		name       string
+		preferPwsh bool
+	}{
+		{"pwsh7", true},
+	}
+	if runtime.GOOS == "windows" {
+		shells = append(shells, struct {
+			name       string
+			preferPwsh bool
+		}{"ps51", false})
+	} else if _, err := ResolvePowerShellBinary(true, nil); err != nil {
+		t.Skip("pwsh not installed on non-windows")
+	}
+	defer ClosePowerShellPool()
+
+	dir := t.TempDir()
+	for _, sh := range shells {
+		t.Run(sh.name, func(t *testing.T) {
+			ClosePowerShellPool()
+
+			// B1a: Non-terminating error text + stdout must arrive on the same call with zero CLIXML.
+			resErr, _ := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `Get-Item 'C:\agy_nonexistent_zzz_999'; 'done'`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			if !strings.Contains(resErr.Stdout.String(), "done") {
+				t.Fatalf("missing stdout 'done': %q", resErr.Stdout.String())
+			}
+			errStr := resErr.Stderr.String()
+			if strings.Contains(errStr, "#< CLIXML") || !strings.Contains(errStr, "agy_nonexistent_zzz_999") {
+				t.Fatalf("expected plain-text error on same call (no CLIXML), got stderr=%q", errStr)
+			}
+
+			// B1b: Warning text must appear on the call that emitted it.
+			resWarn, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `Write-Warning 'warn-w-check'`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			if err != nil || resWarn.ExitCode != 0 {
+				t.Fatalf("warning call failed: exit=%d err=%v stderr=%q", resWarn.ExitCode, err, resWarn.Stderr.String())
+			}
+			if !strings.Contains(resWarn.Stderr.String(), "WARNING: warn-w-check") {
+				t.Fatalf("expected warning text in stderr, got stdout=%q stderr=%q", resWarn.Stdout.String(), resWarn.Stderr.String())
+			}
+
+			// B1c: Error secret in call A must appear in call A and never leak into call B.
+			resSecA, _ := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `Write-Error 'SECRET-A-token-12345'`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			if !strings.Contains(resSecA.Stderr.String(), "SECRET-A-token-12345") {
+				t.Fatalf("call A missing its own error token: stderr=%q", resSecA.Stderr.String())
+			}
+			resSecB, _ := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `1..20 | ForEach-Object { Write-Error "filler-$_" }`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			if strings.Contains(resSecB.Stdout.String()+resSecB.Stderr.String(), "SECRET-A-token-12345") {
+				t.Fatalf("call A error token leaked into call B: out=%q err=%q", resSecB.Stdout.String(), resSecB.Stderr.String())
+			}
+
+			// B2: Stray break must not kill the warm worker or poison the next call.
+			for _, breakCode := range []string{
+				`1..5 | ForEach-Object { if ($_ -eq 3) { break }; $_ }`,
+				`'before'; break`,
+			} {
+				_, _ = RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+					Code:       breakCode,
+					Dir:        dir,
+					PreferPwsh: sh.preferPwsh,
+					Timeout:    15 * time.Second,
+				})
+				resNext, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+					Code:       `Write-Output 'next-call-ok'`,
+					Dir:        dir,
+					PreferPwsh: sh.preferPwsh,
+					Timeout:    15 * time.Second,
+				})
+				if err != nil || resNext.ExitCode != 0 || strings.TrimSpace(resNext.Stdout.String()) != "next-call-ok" {
+					t.Fatalf("after %q, next call failed: exit=%d err=%v out=%q err=%q", breakCode, resNext.ExitCode, err, resNext.Stdout.String(), resNext.Stderr.String())
+				}
+			}
+
+			// Residual isolation: alias hijack of module-qualified cmdlet, existing globals, drives, tamper attempt.
+			_, _ = RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `Set-Alias 'Microsoft.PowerShell.Management\Remove-Item' Write-Output; $global:ErrorView='CategoryView'; $global:FormatEnumerationLimit=99; New-PSDrive -Name agyd -PSProvider FileSystem -Root $env:TEMP -Scope Global | Out-Null; if ($null -ne $__agyBaseEnv) { $__agyBaseEnv['AGY_TAMPER']='x' }; $env:AGY_TAMPER='x'`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			resIso, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `"ev=[$global:ErrorView] fel=[$global:FormatEnumerationLimit] drive=[$(if (Get-PSDrive -Name agyd -EA SilentlyContinue) {'leaked'} else {'clean'})] env=[$env:AGY_TAMPER] alias=[$(if (Get-Alias 'Microsoft.PowerShell.Management\Remove-Item' -EA SilentlyContinue) {'leaked'} else {'clean'})]"`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			if err != nil || resIso.ExitCode != 0 {
+				t.Fatalf("isolation check call failed: exit=%d err=%v stderr=%q", resIso.ExitCode, err, resIso.Stderr.String())
+			}
+			gotIso := strings.TrimSpace(resIso.Stdout.String())
+			if strings.Contains(gotIso, "CategoryView") || strings.Contains(gotIso, "fel=[99]") || !strings.Contains(gotIso, "drive=[clean] env=[] alias=[clean]") {
+				t.Fatalf("runspace state leaked: %q", gotIso)
+			}
+
+			// Long string (>120 chars) must not wrap at 80 columns.
+			longStr := strings.Repeat("A", 150)
+			resLong, err := RunPowerShellPooled(context.Background(), PowerShellPoolOptions{
+				Code:       `Write-Output ('A' * 150)`,
+				Dir:        dir,
+				PreferPwsh: sh.preferPwsh,
+				Timeout:    15 * time.Second,
+			})
+			if err != nil || strings.TrimSpace(resLong.Stdout.String()) != longStr {
+				t.Fatalf("long line wrapped or truncated: got %q (len=%d)", strings.TrimSpace(resLong.Stdout.String()), len(strings.TrimSpace(resLong.Stdout.String())))
+			}
+		})
+	}
+}

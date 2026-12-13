@@ -682,10 +682,6 @@ func fitBodyWithFooter(body, footer string, b utf8cap.Budget, keepTail bool) str
 	}
 	cur := body
 	marker := "\n... [middle output omitted] ...\n"
-	if keepTail && strings.Contains(cur, "\n... [middle output omitted] ...\n") {
-		// Preserve both ends while shrinking to fit the JSON-escaped wire budget.
-		marker = "\n... [middle output omitted] ...\n"
-	}
 	for iter := 0; iter < 6 && target > 0; iter++ {
 		if keepTail {
 			cur = TruncateHeadTailUTF8(body, target, marker)

@@ -334,8 +334,9 @@ func sanitizeWindowsRoot(raw string) string {
 	return strings.ReplaceAll(s, "/", `\`)
 }
 
-// ResolveWindowsPwshBinary resolves PowerShell 7 (pwsh.exe) strictly from
-// sanitized absolute Program Files roots (immune to CWD/PATH planting).
+// ResolveWindowsPwshBinary resolves PowerShell 7 (pwsh.exe) from sanitized
+// absolute Program Files roots first, then falls back to sanitized absolute,
+// non-CWD PATH directories (immune to CWD and relative-PATH planting).
 func ResolveWindowsPwshBinary(env []string, statFn func(string) (os.FileInfo, error)) string {
 	if runtime.GOOS != "windows" && statFn == nil {
 		return ""
