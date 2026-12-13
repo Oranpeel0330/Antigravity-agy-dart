@@ -149,6 +149,7 @@ describe('MCP App Diagnostics UI', () => {
           safetyMonitor: { status: 'ok', severity: 'none' },
           config: { loaded: true, overrides: { AGY_DART_MODE: 'balanced' } },
           projectFilters: { exists: false },
+          globalFilters: { exists: true, loadedCount: 2, rejectedCount: 1, sameAsProject: true },
           runtimes: { node: 'go1.27.3', platform: 'windows', arch: 'amd64' },
         },
       },
@@ -159,6 +160,23 @@ describe('MCP App Diagnostics UI', () => {
     expect(container.textContent).toContain('Healthy');
     expect(container.textContent).toContain('12 src');
     expect(container.textContent).toContain('Sensitive Guard: strict');
+    expect(container.textContent).toContain('Global filters: 2 loaded, 1 rejected (same as project)');
+
+    // Global filters error state renders cleanly
+    dispatchHostMsg({
+      jsonrpc: '2.0',
+      method: 'ui/notifications/tool-result',
+      params: {
+        structuredContent: {
+          kind: 'ctx_doctor',
+          doctor: { allOk: true, status: 'HEALTHY' },
+          projectFilters: { exists: false },
+          globalFilters: { exists: true, error: 'invalid_json', loadedCount: 0, rejectedCount: 0 },
+        },
+      },
+    });
+    await flushMicrotasks();
+    expect(container.textContent).toContain('Global filters error: invalid_json');
 
     // Click Refresh -> triggers tools/call for ctx_doctor with safe cwd
     const refreshBtn = container.querySelector('button.btn') as HTMLButtonElement | null;

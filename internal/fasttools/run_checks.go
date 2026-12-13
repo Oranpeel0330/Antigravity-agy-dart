@@ -230,6 +230,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 
 	blocks := make([]string, len(outcomes))
+	customFits := make([]func(int) string, len(outcomes))
 	archiveBlocks := make([]string, len(outcomes))
 	var totalRawBytes int64
 	var summaryNames []string
@@ -308,26 +309,25 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			if isSpawnErr {
 				body = fmt.Sprintf("spawn error: %v", o.err)
 			} else if o.passed {
-				if rule, ok := filters.Match(filters.Builtin(), o.spec.command, security.ShellAuto); ok {
-					body = filters.Apply(rule, []byte(redactedCombined), o.output.ExitCode, utf8cap.Budget(maxChars))
-					if len(redactedCombined) > maxChars && len(body) < len(redactedCombined) {
-						anyOutputTruncated = true
-					}
-				} else {
-					body = filters.TruncateHeadTailUTF8(redactedCombined, maxChars, "\n... [output truncated] ...\n")
-					if len(redactedCombined) > maxChars {
-						anyOutputTruncated = true
-					}
+				var passTrunc bool
+				body, passTrunc = formatPassingCheckOutput(o.spec.command, redactedCombined, o.output.ExitCode, maxChars, maxChars)
+				if passTrunc {
+					anyOutputTruncated = true
 				}
 			} else {
-				if compacted, compTrunc := filters.CompactFailureWithErrorAnchors(redactedCombined, maxChars); compacted != "" {
+				if filters.HasTapDirective(redactedCombined) {
+					body = fitCompactFailure(redactedCombined, maxChars, maxChars)
+					if body != redactedCombined {
+						anyOutputTruncated = true
+					}
+				} else if compacted, compTrunc := filters.CompactFailureWithErrorAnchors(redactedCombined, maxChars); compacted != "" {
 					body = compacted
 					if compTrunc {
 						anyOutputTruncated = true
 					}
 				} else if redactedCombined != "" {
-					body = filters.TruncateHeadTailUTF8(redactedCombined, maxChars, "\n... [output truncated] ...\n")
-					if len(redactedCombined) > maxChars {
+					body = fitCompactFailure(redactedCombined, maxChars, maxChars)
+					if body != redactedCombined {
 						anyOutputTruncated = true
 					}
 				}
@@ -338,22 +338,66 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 		body, _ = security.Redact(body)
 
+		diagSuffix := ""
 		if o.output.TimedOut {
 			if watchHint := filters.DetectWatchModeHint(o.spec.command); watchHint != "" {
-				body = strings.TrimRight(body, "\n") + "\n" + watchHint
+				diagSuffix = "\n" + watchHint
+				body = strings.TrimRight(body, "\n") + diagSuffix
 			}
 		} else if !o.passed && !isSpawnErr {
 			if crashNote := filters.CrashDiagnosticNote(o.output.ExitCode, o.output.Signal); crashNote != "" {
-				body = strings.TrimRight(body, "\n") + "\n" + crashNote
+				diagSuffix = "\n" + crashNote
+				body = strings.TrimRight(body, "\n") + diagSuffix
 			}
 		}
 
 		if outputMode == "full" {
 			blocks[i] = fmt.Sprintf("## [%s] %s (%dms)\n$ %s\n%s%s", badge, o.spec.name, o.output.Elapsed.Milliseconds(), o.spec.command, truncNotice, body)
 		} else if o.passed {
-			blocks[i] = fmt.Sprintf("- [PASS %dms] %s (`%s`): %s%s", o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice, body)
+			prefix := fmt.Sprintf("- [PASS %dms] %s (`%s`): %s", o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice)
+			blocks[i] = prefix + body
+			if !isSpawnErr {
+				cmdCopy := o.spec.command
+				rawCopy := redactedCombined
+				exitCopy := o.output.ExitCode
+				customFits[i] = func(alloc int) string {
+					rem := alloc - utf8cap.EscapedLen(prefix)
+					if rem <= 0 {
+						return utf8cap.TruncateEscaped(prefix, utf8cap.Budget(alloc))
+					}
+					fitted, _ := formatPassingCheckOutput(cmdCopy, rawCopy, exitCopy, rem, rem)
+					fitted, _ = security.Redact(fitted)
+					if strings.TrimSpace(fitted) == "" {
+						fitted = "(no output)"
+					}
+					if utf8cap.EscapedLen(fitted) > rem {
+						fitted = fitToolText(fitted, rem, rem, false, false)
+					}
+					return prefix + fitted
+				}
+			}
 		} else {
-			blocks[i] = fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s%s", badge, o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice, body)
+			prefix := fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s", badge, o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice)
+			blocks[i] = prefix + body
+			if !isSpawnErr {
+				rawCopy := redactedCombined
+				suffixCopy := diagSuffix
+				customFits[i] = func(alloc int) string {
+					rem := alloc - utf8cap.EscapedLen(prefix) - utf8cap.EscapedLen(suffixCopy)
+					if rem <= 0 {
+						return utf8cap.TruncateEscaped(prefix, utf8cap.Budget(alloc))
+					}
+					fitted := fitCompactFailure(rawCopy, rem, rem)
+					fitted, _ = security.Redact(fitted)
+					if strings.TrimSpace(fitted) == "" {
+						fitted = "(no output)"
+					}
+					if utf8cap.EscapedLen(fitted) > rem {
+						fitted = fitToolText(fitted, rem, rem, true, false)
+					}
+					return prefix + strings.TrimRight(fitted, "\n") + suffixCopy
+				}
+			}
 		}
 
 		archBody := redactedArchive
@@ -429,7 +473,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		if bodyBudget < 200 {
 			bodyBudget = 200
 		}
-		fittedBody := fitSectionsWaterFill(blocks, bodyBudget, utf8cap.Budget(bodyBudget), "\n\n")
+		fittedBody := fitSectionsWaterFillCustom(blocks, customFits, bodyBudget, utf8cap.Budget(bodyBudget), "\n\n")
 		text := summaryHeader
 		if fittedBody != "" {
 			text = summaryHeader + "\n\n" + fittedBody

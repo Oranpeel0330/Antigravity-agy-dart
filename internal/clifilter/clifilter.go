@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
@@ -176,10 +177,11 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 
 	cfg := config.Load(env)
 
-	execCwd := env.Cwd()
-	if execCwd == "" {
-		execCwd, _ = os.Getwd()
+	callerCwd := env.Cwd()
+	if callerCwd == "" {
+		callerCwd, _ = os.Getwd()
 	}
+	execCwd := callerCwd
 	execCmd := inv.Command
 	mergeStderr := false
 
@@ -246,9 +248,11 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 	}
 	rawBytes := len(rawCombined)
 
-	rule := resolveRule(inv.Rule, execCwd)
+	rule := resolveRule(inv.Rule, inv.Command, execCwd, callerCwd, env)
 	budget := utf8cap.Budget(utf8cap.MaxWireBytes - 1)
-	filtered := filters.Apply(rule, []byte(rawCombined), res.ExitCode, budget)
+	filtered := filters.ApplyWithOptions(rule, []byte(rawCombined), res.ExitCode, budget, filters.FilterOptions{
+		Command: inv.Command,
+	})
 	if redOut+redErr > 0 && filtered != "" {
 		filtered = utf8cap.Truncate(filtered, int(budget))
 	}
@@ -366,33 +370,75 @@ func maxInt64(a, b int64) int64 {
 	return b
 }
 
-func resolveRule(ruleID, cwd string) filters.Rule {
+func resolveRule(ruleID, cmd, execCwd, callerCwd string, env config.Env) filters.Rule {
 	if ruleID == "" {
 		return filters.Rule{}
 	}
-	for _, r := range filters.Builtin() {
-		if r.ID == ruleID {
-			return r
-		}
-	}
-	if cwd != "" {
-		if absCwd, err := pathutil.Resolve("", cwd); err == nil {
-			projRules, _ := filters.LoadProject(absCwd)
-			for _, r := range projRules {
-				if r.ID == ruleID || r.RawID == ruleID {
-					return r
-				}
-			}
-		}
-	}
-	return filters.Rule{ID: ruleID}
+	return filters.ResolveRuleByID(ruleID, cmd, filters.MatchOptions{
+		Cwd:         execCwd,
+		FallbackCwd: callerCwd,
+		Env:         env,
+	})
 }
 
-func isVerificationRule(ruleID string) (kind string, ok bool) {
+var (
+	gradleLeadCmdRE     = regexp.MustCompile(`(?i)^(?:\.[\\/])?(?:gradlew|gradle)(?:\.bat|\.cmd|\.exe)?(?:\s+|$)`)
+	gradleProjectDirRE  = regexp.MustCompile(`(?i)(?:^|\s)(?:-p|--project-dir)(?:=|\s+)(?:"[^"]*"|'[^']*'|\S+)`)
+	gradleTestSegmentRE = regexp.MustCompile(`^[a-z0-9_-]*tests?[a-z0-9_-]*$`)
+	passPriorityRE      = regexp.MustCompile(`(?i)(?:pass|passed|tests\s+\d+|ok\b|built|compiled|0\s+errors|succeeded|build\s+successful|actionable\s+tasks|done)`)
+)
+
+var gradleNonTestTaskPrefixes = []string{
+	"compile", "assemble", "bundle", "package", "process", "generate", "merge", "kapt", "ksp",
+}
+
+func isGradleTestCommand(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+	inner := trimmed
+	if _, unwrappedInner, _, ok := security.UnwrapSafeCompoundCommand(trimmed); ok && unwrappedInner != "" {
+		inner = unwrappedInner
+	}
+	args := gradleLeadCmdRE.ReplaceAllString(inner, "")
+	args = gradleProjectDirRE.ReplaceAllString(args, " ")
+	for _, tok := range strings.Fields(args) {
+		seg := tok
+		if idx := strings.LastIndexByte(tok, ':'); idx >= 0 {
+			seg = tok[idx+1:]
+		}
+		low := strings.ToLower(seg)
+		if low == "check" {
+			return true
+		}
+		if !gradleTestSegmentRE.MatchString(low) {
+			continue
+		}
+		blocked := false
+		for _, pref := range gradleNonTestTaskPrefixes {
+			if strings.HasPrefix(low, pref) {
+				blocked = true
+				break
+			}
+		}
+		if !blocked {
+			return true
+		}
+	}
+	return false
+}
+
+func isVerificationRule(ruleID, cmd string) (kind string, ok bool) {
 	switch ruleID {
 	case "test-runner", "playwright":
 		return "test", true
 	case "build-lint", "docker-build":
+		return "build", true
+	case "gradle":
+		if isGradleTestCommand(cmd) {
+			return "test", true
+		}
 		return "build", true
 	default:
 		return "", false
@@ -411,7 +457,7 @@ func recordTelemetry(
 ) {
 	needFTS := rawBytes >= ftsIndexMinBytes || (res.ExitCode != 0 && rawBytes >= ftsIndexFailBytes)
 	needEvent := rawBytes > 0 || filtered != rawCombined
-	vKind, needVerify := isVerificationRule(inv.Rule)
+	vKind, needVerify := isVerificationRule(inv.Rule, safeOrig)
 	if !needFTS && !needEvent && !needVerify {
 		return
 	}
@@ -517,6 +563,12 @@ func compactVerdict(filtered string, exitCode int) string {
 			if filters.IsFailureAnchorLine(clean[i], true) {
 				return utf8cap.Truncate(clean[i], 200)
 			}
+		}
+		return utf8cap.Truncate(clean[len(clean)-1], 200)
+	}
+	for i := len(clean) - 1; i >= 0; i-- {
+		if passPriorityRE.MatchString(clean[i]) {
+			return utf8cap.Truncate(clean[i], 200)
 		}
 	}
 	return utf8cap.Truncate(clean[len(clean)-1], 200)

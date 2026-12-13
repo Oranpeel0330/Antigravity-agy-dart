@@ -12,10 +12,10 @@ import (
 	"agy-dart/internal/utf8cap"
 )
 
-func TestBuiltin11RulesAndMatch(t *testing.T) {
+func TestBuiltin12RulesAndMatch(t *testing.T) {
 	rules := Builtin()
-	if len(rules) != 11 {
-		t.Fatalf("expected 11 built-in rules, got %d", len(rules))
+	if len(rules) != 12 {
+		t.Fatalf("expected 12 built-in rules, got %d", len(rules))
 	}
 
 	cases := []struct {
@@ -41,6 +41,10 @@ func TestBuiltin11RulesAndMatch(t *testing.T) {
 		{"terraform plan", "terraform", true},
 		{"terraform plan -json", "", false},
 		{"npx playwright test", "playwright", true},
+		{"./gradlew test", "gradle", true},
+		{"./gradlew build -i -s", "gradle", true},
+		{"./gradlew --continuous test", "", false},
+		{"git status -s", "", false},
 		{"echo hello | grep h", "", false},
 	}
 

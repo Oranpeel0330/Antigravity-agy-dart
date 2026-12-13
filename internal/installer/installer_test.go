@@ -533,3 +533,83 @@ func TestOptInBinShimInstallAndUninstall(t *testing.T) {
 		t.Fatalf("uninstall must NEVER remove non-agy-dart file: err=%v content=%q", err, string(gotForeign))
 	}
 }
+
+func TestDoctorFilterDiagnosticsGlobalProjectDedupAndSanitize(t *testing.T) {
+	env, srcBin := testEnvAndSourceBin(t)
+	ctx := context.Background()
+	if _, err := Install(ctx, env, Options{Targets: []TargetName{TargetAgy}, SourceBinary: srcBin}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	projDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(projDir, ".agy-dart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(env.HomeDir, ".agy-dart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Project filters with 7 rejected rules (tests 5-item cap + sanitization).
+	projFilters := `{
+  "rules": [
+    {"id": "good-proj", "match": "^projtool\\b"},
+    {"id": "bad1", "match": "[unclosed"},
+    {"id": "bad2", "match": "[unclosed"},
+    {"id": "bad3", "match": "[unclosed"},
+    {"id": "bad4", "match": "[unclosed"},
+    {"id": "bad5", "match": "[unclosed"},
+    {"id": "bad6", "match": "[unclosed"},
+    {"id": "bad7", "match": "[unclosed"}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(projDir, ".agy-dart", "filters.json"), []byte(projFilters), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	globalFilters := `{"rules":[{"id":"good-global","match":"^gtool\\b"}]}`
+	if err := os.WriteFile(filepath.Join(env.HomeDir, ".agy-dart", "filters.json"), []byte(globalFilters), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	envProj := env
+	envProj.CwdDir = projDir
+	rep, err := Doctor(ctx, envProj, Options{Targets: []TargetName{TargetAgy}})
+	if err != nil {
+		t.Fatalf("Doctor: %v", err)
+	}
+	if rep.ProjectFilters == nil || !rep.ProjectFilters.Exists || rep.ProjectFilters.LoadedCount != 1 || rep.ProjectFilters.RejectedCount != 7 {
+		t.Fatalf("unexpected ProjectFilters: %+v", rep.ProjectFilters)
+	}
+	if rep.GlobalFilters == nil || !rep.GlobalFilters.Exists || rep.GlobalFilters.LoadedCount != 1 {
+		t.Fatalf("unexpected GlobalFilters: %+v", rep.GlobalFilters)
+	}
+
+	// CLI Main text output prints both sections and caps rejected at 5 with "+2 more".
+	var out, errBuf bytes.Buffer
+	code := Main(proc.Stdio{Out: &out, Err: &errBuf}, envProj, Options{Action: ActionDoctor, Targets: []TargetName{TargetAgy}, SourceBinary: srcBin})
+	if code != 0 {
+		t.Fatalf("Main doctor exit=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+	txt := out.String()
+	if !strings.Contains(txt, "Project filters : 1 loaded, 7 rejected") {
+		t.Fatalf("missing Project filters summary:\n%s", txt)
+	}
+	if !strings.Contains(txt, "(+2 more rejected; pass --json for full list)") {
+		t.Fatalf("expected 5-item cap notice:\n%s", txt)
+	}
+	if !strings.Contains(txt, "Global filters  : 1 loaded, 0 rejected") {
+		t.Fatalf("missing Global filters summary:\n%s", txt)
+	}
+
+	// When cwd == HOME, Global filters section is deduped in text output.
+	out.Reset()
+	errBuf.Reset()
+	envHome := env
+	envHome.CwdDir = env.HomeDir
+	code = Main(proc.Stdio{Out: &out, Err: &errBuf}, envHome, Options{Action: ActionDoctor, Targets: []TargetName{TargetAgy}, SourceBinary: srcBin})
+	if code != 0 {
+		t.Fatalf("Main doctor at home exit=%d stdout=%s stderr=%s", code, out.String(), errBuf.String())
+	}
+	if strings.Contains(out.String(), "Global filters") {
+		t.Fatalf("expected Global filters section deduped when cwd == HOME:\n%s", out.String())
+	}
+}

@@ -6,8 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
+	"unicode/utf8"
 
+	"agy-dart/internal/config"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
 	"agy-dart/internal/utf8cap"
@@ -17,6 +22,7 @@ const (
 	MaxFilteredOutputBytes = 7900
 	maxProjectRulesBytes   = 64 * 1024
 	maxProjectRulesCount   = 20
+	maxRulesCacheEntries   = 32
 	maxCustomLineChars     = 4096
 	maxCustomCmdChars      = 2048
 )
@@ -35,6 +41,7 @@ type Rule struct {
 	RawID              string
 	Custom             bool
 	PreserveTailOnFail bool
+	AllowShortIS       bool
 	MatchPattern       *regexp.Regexp
 	KeepPattern        *regexp.Regexp
 	DropPattern        *regexp.Regexp
@@ -51,6 +58,26 @@ type Rejection struct {
 	Pattern string `json:"pattern,omitempty"`
 }
 
+type FilterFileDiagnostics struct {
+	Path          string      `json:"path"`
+	Exists        bool        `json:"exists"`
+	Error         string      `json:"error,omitempty"`
+	LoadedCount   int         `json:"loadedCount"`
+	LoadedIDs     []string    `json:"loadedIds"`
+	RejectedCount int         `json:"rejectedCount"`
+	Rejected      []Rejection `json:"rejected"`
+}
+
+type MatchOptions struct {
+	Cwd               string
+	FallbackCwd       string
+	Env               config.Env
+	GlobalFiltersPath string
+	BuiltinOnly       bool
+	ExcludeGlobal     bool
+	Shell             security.Shell
+}
+
 func IsSelfInvocation(cmd string) bool {
 	if strings.Contains(cmd, "cli-filter.mjs") {
 		return true
@@ -60,18 +87,18 @@ func IsSelfInvocation(cmd string) bool {
 
 var selfAgyDartRE = regexp.MustCompile(`(?:^|[\s"'/\\])agy-dart(?:\.exe)?["']?\s+cli-filter(?:\s|$)`)
 
-var skipFlagTokens = map[string]bool{
+var coreSkipFlagTokens = map[string]bool{
 	"--help": true, "-h": true, "--version": true, "-V": true,
-	"--watch": true, "-w": true, "--ui": true, "--interactive": true, "-i": true,
-	"--json": true, "--short": true, "-s": true, "--stat": true,
+	"--watch": true, "-w": true, "--ui": true, "--interactive": true,
+	"--json": true, "--short": true, "--stat": true,
 	"--numstat": true, "--shortstat": true, "--name-only": true, "--name-status": true,
 	"-ojson": true, "-oyaml": true,
 }
 
-func hasGlobalSkipFlag(cmd string) bool {
+func hasCoreSkipFlag(cmd string) bool {
 	fields := strings.Fields(cmd)
 	for i, tok := range fields {
-		if skipFlagTokens[tok] {
+		if coreSkipFlagTokens[tok] {
 			return true
 		}
 		for _, prefix := range []string{"--porcelain=", "--format=", "--pretty=", "--reporter=json", "--output=json", "--output=yaml", "-o=json", "-o=yaml"} {
@@ -95,6 +122,15 @@ func hasGlobalSkipFlag(cmd string) bool {
 	return false
 }
 
+func hasShortISFlag(cmd string) bool {
+	for _, tok := range strings.Fields(cmd) {
+		if tok == "-i" || tok == "-s" {
+			return true
+		}
+	}
+	return false
+}
+
 func Builtin() []Rule {
 	return append([]Rule(nil), builtinRules...)
 }
@@ -108,13 +144,16 @@ func Match(rules []Rule, cmd string, sh security.Shell) (Rule, bool) {
 	if !ok || !security.ShellSafe(inner, sh) {
 		return Rule{}, false
 	}
-	if hasGlobalSkipFlag(inner) {
+	if hasCoreSkipFlag(inner) {
 		return Rule{}, false
 	}
+	shortIS := hasShortISFlag(inner)
 
 	for _, r := range rules {
-		if r.Custom && len(inner) > maxCustomCmdChars {
-			continue
+		if r.Custom {
+			if shortIS || len(inner) > maxCustomCmdChars {
+				continue
+			}
 		}
 		matched := false
 		skipTarget := inner
@@ -126,6 +165,9 @@ func Match(rules []Rule, cmd string, sh security.Shell) (Rule, bool) {
 		if !matched {
 			continue
 		}
+		if shortIS && !r.AllowShortIS {
+			return Rule{}, false
+		}
 		if r.skipFn != nil && r.skipFn(skipTarget) {
 			return Rule{}, false
 		}
@@ -134,10 +176,264 @@ func Match(rules []Rule, cmd string, sh security.Shell) (Rule, bool) {
 	return Rule{}, false
 }
 
+func resolveSearchDirs(cmd string, opts MatchOptions) []string {
+	var home string
+	if opts.Env != nil {
+		home = resolveGlobalHomeDir(opts.Env)
+	} else {
+		home = resolveGlobalHomeDir(config.OSEnv())
+	}
+
+	baseCwd := strings.TrimSpace(opts.Cwd)
+	if baseCwd == "" {
+		if opts.Env != nil {
+			baseCwd = strings.TrimSpace(opts.Env.Cwd())
+		} else if wd, err := os.Getwd(); err == nil {
+			baseCwd = wd
+		}
+	}
+
+	var dirs []string
+	seen := make(map[string]bool)
+	addDir := func(d string) {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			return
+		}
+		if abs, err := filepath.Abs(d); err == nil {
+			d = abs
+		} else {
+			d = filepath.Clean(d)
+		}
+		key := NormalizeFilterPathKey(d)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		dirs = append(dirs, d)
+	}
+
+	if cdDir, _, _, ok := security.UnwrapSafeCompoundCommand(strings.TrimSpace(cmd)); ok && cdDir != "" {
+		expanded := pathutil.ExpandHome(cdDir, home)
+		if !filepath.IsAbs(expanded) && baseCwd != "" {
+			expanded = filepath.Join(baseCwd, expanded)
+		}
+		addDir(expanded)
+	}
+	addDir(baseCwd)
+	if fb := strings.TrimSpace(opts.FallbackCwd); fb != "" {
+		addDir(fb)
+	}
+	return dirs
+}
+
+// ResolveRulesForCommand returns all candidate rules in strict precedence order:
+// Built-in FIRST, then project `.agy-dart/filters.json` (unwrapped `cd`/`Set-Location`
+// target dir first, then caller cwd / fallback cwd), then user-global `~/.agy-dart/filters.json`
+// (deduped when sharing a path with any project dir, and skipping global rules whose
+// RawID is shadowed by a valid loaded project rule).
+func ResolveRulesForCommand(cmd string, opts MatchOptions) []Rule {
+	out := make([]Rule, 0, len(builtinRules)+8)
+	out = append(out, builtinRules...)
+	if opts.BuiltinOnly {
+		return out
+	}
+
+	searchDirs := resolveSearchDirs(cmd, opts)
+	projectIDs := make(map[string]bool)
+	searchedFiles := make(map[string]bool)
+
+	for _, dir := range searchDirs {
+		absFile := filepath.Join(dir, ".agy-dart", "filters.json")
+		searchedFiles[NormalizeFilterPathKey(absFile)] = true
+		projRules, _, _ := loadFilterRulesCached(absFile)
+		for _, r := range projRules {
+			projectIDs[r.RawID] = true
+			out = append(out, r)
+		}
+	}
+
+	if !opts.ExcludeGlobal {
+		globalPath := GlobalFilterRulesPath(opts.Env, opts.GlobalFiltersPath)
+		if globalPath != "" && !searchedFiles[NormalizeFilterPathKey(globalPath)] {
+			globalRules, _, _ := loadFilterRulesCached(globalPath)
+			for _, r := range globalRules {
+				if projectIDs[r.RawID] {
+					continue
+				}
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
+// MatchWithConfig matches cmd enforcing strict precedence: Built-in FIRST, then
+// Project `.agy-dart/filters.json` (unwrapped `cd`/`Set-Location` target dir first,
+// then caller cwd), then Global `~/.agy-dart/filters.json` (deduped, with valid
+// project rules overriding global rules by RawID).
+func MatchWithConfig(cmd string, opts MatchOptions) (Rule, bool) {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" || IsSelfInvocation(trimmed) {
+		return Rule{}, false
+	}
+	_, inner, _, ok := security.UnwrapSafeCompoundCommand(trimmed)
+	if !ok || !security.ShellSafe(inner, opts.Shell) {
+		return Rule{}, false
+	}
+	if hasCoreSkipFlag(inner) {
+		return Rule{}, false
+	}
+	shortIS := hasShortISFlag(inner)
+
+	for _, r := range builtinRules {
+		matched := false
+		skipTarget := inner
+		if r.matchFn != nil {
+			matched, skipTarget = r.matchFn(inner)
+		} else if r.MatchPattern != nil {
+			matched = r.MatchPattern.MatchString(inner)
+		}
+		if !matched {
+			continue
+		}
+		if shortIS && !r.AllowShortIS {
+			return Rule{}, false
+		}
+		if r.skipFn != nil && r.skipFn(skipTarget) {
+			return Rule{}, false
+		}
+		return r, true
+	}
+
+	if opts.BuiltinOnly || shortIS || len(inner) > maxCustomCmdChars {
+		return Rule{}, false
+	}
+
+	searchDirs := resolveSearchDirs(trimmed, opts)
+	projectIDs := make(map[string]bool)
+	searchedFiles := make(map[string]bool)
+
+	for _, dir := range searchDirs {
+		absFile := filepath.Join(dir, ".agy-dart", "filters.json")
+		searchedFiles[NormalizeFilterPathKey(absFile)] = true
+		projRules, _, _ := loadFilterRulesCached(absFile)
+		for _, r := range projRules {
+			projectIDs[r.RawID] = true
+			if r.MatchPattern != nil && r.MatchPattern.MatchString(inner) {
+				return r, true
+			}
+		}
+	}
+
+	if !opts.ExcludeGlobal {
+		globalPath := GlobalFilterRulesPath(opts.Env, opts.GlobalFiltersPath)
+		if globalPath != "" && !searchedFiles[NormalizeFilterPathKey(globalPath)] {
+			globalRules, _, _ := loadFilterRulesCached(globalPath)
+			for _, r := range globalRules {
+				if projectIDs[r.RawID] {
+					continue
+				}
+				if r.MatchPattern != nil && r.MatchPattern.MatchString(inner) {
+					return r, true
+				}
+			}
+		}
+	}
+
+	return Rule{}, false
+}
+
+// ResolveRuleByID resolves a rule by ID for execution/filtering (`cli-filter`):
+// Built-in FIRST, then Project (checking `execCwd`/`cd` target + `FallbackCwd`),
+// then Global (deduped, skipping valid project RawIDs), preferring rules whose
+// MatchPattern matches the unwrapped command before falling back to ID-only match.
+func ResolveRuleByID(ruleID, cmd string, opts MatchOptions) Rule {
+	if ruleID == "" {
+		return Rule{}
+	}
+	for _, r := range builtinRules {
+		if r.ID == ruleID {
+			return r
+		}
+	}
+
+	innerCmd := strings.TrimSpace(cmd)
+	if _, unwrappedInner, _, ok := security.UnwrapSafeCompoundCommand(innerCmd); ok && unwrappedInner != "" {
+		innerCmd = unwrappedInner
+	}
+	canTestInner := innerCmd != "" && len(innerCmd) <= maxCustomCmdChars
+
+	searchDirs := resolveSearchDirs(cmd, opts)
+	projectIDs := make(map[string]bool)
+	searchedFiles := make(map[string]bool)
+	loadedByDir := make([][]Rule, 0, len(searchDirs))
+
+	for _, dir := range searchDirs {
+		absFile := filepath.Join(dir, ".agy-dart", "filters.json")
+		searchedFiles[NormalizeFilterPathKey(absFile)] = true
+		projRules, _, _ := loadFilterRulesCached(absFile)
+		loadedByDir = append(loadedByDir, projRules)
+		for _, r := range projRules {
+			projectIDs[r.RawID] = true
+		}
+	}
+
+	matchesID := func(r Rule) bool {
+		return r.ID == ruleID || r.RawID == ruleID
+	}
+
+	if canTestInner {
+		for _, projRules := range loadedByDir {
+			for _, r := range projRules {
+				if matchesID(r) && r.MatchPattern != nil && r.MatchPattern.MatchString(innerCmd) {
+					return r
+				}
+			}
+		}
+	}
+	for _, projRules := range loadedByDir {
+		for _, r := range projRules {
+			if matchesID(r) {
+				return r
+			}
+		}
+	}
+
+	if !opts.ExcludeGlobal {
+		globalPath := GlobalFilterRulesPath(opts.Env, opts.GlobalFiltersPath)
+		if globalPath != "" && !searchedFiles[NormalizeFilterPathKey(globalPath)] {
+			globalRules, _, _ := loadFilterRulesCached(globalPath)
+			if canTestInner {
+				for _, r := range globalRules {
+					if !projectIDs[r.RawID] && matchesID(r) && r.MatchPattern != nil && r.MatchPattern.MatchString(innerCmd) {
+						return r
+					}
+				}
+			}
+			for _, r := range globalRules {
+				if !projectIDs[r.RawID] && matchesID(r) {
+					return r
+				}
+			}
+		}
+	}
+
+	return Rule{ID: ruleID}
+}
+
 func Apply(r Rule, out []byte, exitCode int, b utf8cap.Budget) string {
+	return ApplyWithOptions(r, out, exitCode, b, FilterOptions{})
+}
+
+func ApplyWithOptions(r Rule, out []byte, exitCode int, b utf8cap.Budget, inOpts FilterOptions) string {
 	maxBytes := int(b)
 	if maxBytes <= 0 {
-		maxBytes = MaxFilteredOutputBytes
+		if inOpts.MaxBytes > 0 {
+			maxBytes = inOpts.MaxBytes
+		} else {
+			maxBytes = MaxFilteredOutputBytes
+		}
 	}
 	rawCombined := string(out)
 	rawBytes := len(rawCombined)
@@ -166,7 +462,12 @@ func Apply(r Rule, out []byte, exitCode int, b utf8cap.Budget) string {
 		bodyBudget = maxBytes
 	}
 
-	opts := &FilterOptions{MaxBytes: bodyBudget}
+	opts := &FilterOptions{
+		Command:  inOpts.Command,
+		MaxBytes: bodyBudget,
+		SourceID: inOpts.SourceID,
+		Notes:    append([]string(nil), inOpts.Notes...),
+	}
 	filtered := cleaned
 	if r.filterFn != nil {
 		filtered = r.filterFn(cleaned, exitCode, opts)
@@ -198,15 +499,70 @@ func Apply(r Rule, out []byte, exitCode int, b utf8cap.Budget) string {
 
 	if len(filtered) > bodyBudget {
 		if exitCode != 0 {
-			if anchored, ok := CompactFailureWithErrorAnchors(filtered, bodyBudget); ok {
+			var directives []string
+			if (r.ID == "test-runner" || r.ID == "playwright") && HasTapDirective(filtered) {
+				for _, line := range strings.Split(filtered, "\n") {
+					if IsTapDirectiveResultLine(line) {
+						directives = append(directives, line)
+					}
+				}
+			}
+			directiveText := strings.Join(directives, "\n")
+			directiveBytes := len(directiveText)
+			failureBudget := bodyBudget
+			if len(directives) > 0 {
+				filtered = StripTapDirectiveBlocks(filtered)
+				tapReserve := bodyBudget - 450
+				if fifth := bodyBudget / 5; fifth < tapReserve {
+					tapReserve = fifth
+				}
+				if directiveBytes+1 < tapReserve {
+					tapReserve = directiveBytes + 1
+				}
+				if tapReserve < 0 {
+					tapReserve = 0
+				}
+				failureBudget = bodyBudget - tapReserve
+			}
+			if anchored, ok := CompactFailureWithErrorAnchors(filtered, failureBudget); ok {
 				filtered = anchored
 				opts.Notes = append(opts.Notes, "error-anchors")
 			} else if keepTail {
-				filtered = TruncateHeadTailUTF8(filtered, bodyBudget, "")
+				filtered = TruncateHeadTailUTF8(filtered, failureBudget, "")
 			} else {
-				filtered = utf8cap.Truncate(filtered, bodyBudget)
+				filtered = utf8cap.Truncate(filtered, failureBudget)
 			}
-		} else if r.ID == "build-lint" {
+			if len(directives) > 0 {
+				available := bodyBudget - len(filtered) - 1
+				const marker = "... [TAP directives omitted] ..."
+				extra := directiveText
+				if directiveBytes > available {
+					remaining := available - len(marker)
+					var sample []string
+					for _, line := range directives {
+						size := len(line) + 1
+						if size > remaining {
+							continue
+						}
+						sample = append(sample, line)
+						remaining -= size
+					}
+					if available >= len(marker) {
+						sample = append(sample, marker)
+						extra = strings.Join(sample, "\n")
+					} else {
+						extra = ""
+					}
+				}
+				if extra != "" {
+					if filtered != "" {
+						filtered = filtered + "\n" + extra
+					} else {
+						filtered = extra
+					}
+				}
+			}
+		} else if r.ID == "build-lint" || r.ID == "gradle" {
 			filtered = fitBuildOutputEnds(filtered, bodyBudget)
 		} else if !r.Custom {
 			filtered = TruncateHeadTailUTF8(filtered, bodyBudget, "\n... [middle output omitted] ...\n")
@@ -278,40 +634,138 @@ type rawProjectRule struct {
 	PreserveTailOnFail *bool  `json:"preserveTailOnFail"`
 }
 
-func LoadProject(root pathutil.Abs) (rules []Rule, rejected []Rejection) {
-	if root == "" {
-		return nil, nil
+type rulesCacheEntry struct {
+	mtimeNs  int64
+	size     int64
+	rules    []Rule
+	rejected []Rejection
+}
+
+var (
+	rulesCacheMu    sync.Mutex
+	rulesCache      = make(map[string]rulesCacheEntry)
+	rulesCacheOrder []string
+)
+
+// NormalizeFilterPathKey returns a normalized absolute path key (lowercased on Windows).
+func NormalizeFilterPathKey(absPath string) string {
+	trimmed := strings.TrimSpace(absPath)
+	if trimmed == "" {
+		return ""
 	}
-	absPath := filepath.Join(string(root), ".agy-dart", "filters.json")
+	resolved := filepath.Clean(trimmed)
+	if abs, err := filepath.Abs(resolved); err == nil {
+		resolved = abs
+	}
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(resolved)
+	}
+	return resolved
+}
+
+func resolveGlobalHomeDir(env config.Env) string {
+	if env == nil {
+		env = config.OSEnv()
+	}
+	if runtime.GOOS == "windows" {
+		if v, ok := env.Lookup("USERPROFILE"); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		if v, ok := env.Lookup("HOME"); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	} else {
+		if v, ok := env.Lookup("HOME"); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+		if v, ok := env.Lookup("USERPROFILE"); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return strings.TrimSpace(env.Home())
+}
+
+// GlobalFilterRulesPath resolves the user-global filters.json path (`~/.agy-dart/filters.json`),
+// honoring explicitPath or `AGY_DART_FILTERS_PATH` overrides.
+func GlobalFilterRulesPath(env config.Env, explicitPath string) string {
+	if env == nil {
+		env = config.OSEnv()
+	}
+	rawCustom := strings.TrimSpace(explicitPath)
+	if rawCustom == "" {
+		if v, ok := env.Lookup("AGY_DART_FILTERS_PATH"); ok && strings.TrimSpace(v) != "" {
+			rawCustom = strings.TrimSpace(v)
+		}
+	}
+	home := resolveGlobalHomeDir(env)
+	if rawCustom != "" {
+		expanded := pathutil.ExpandHome(rawCustom, home)
+		if !filepath.IsAbs(expanded) {
+			if cwd := strings.TrimSpace(env.Cwd()); cwd != "" {
+				expanded = filepath.Join(cwd, expanded)
+			}
+		}
+		if abs, err := filepath.Abs(expanded); err == nil {
+			return abs
+		}
+		return filepath.Clean(expanded)
+	}
+	if home == "" {
+		return ""
+	}
+	absHome := filepath.Clean(home)
+	if a, err := filepath.Abs(absHome); err == nil {
+		absHome = a
+	}
+	return filepath.Join(absHome, ".agy-dart", "filters.json")
+}
+
+type parsedFilterFile struct {
+	exists   bool
+	fileErr  string
+	stat     os.FileInfo
+	rules    []Rule
+	rejected []Rejection
+}
+
+func parseFilterFile(absPath string) parsedFilterFile {
+	if strings.TrimSpace(absPath) == "" {
+		return parsedFilterFile{}
+	}
 	st, err := os.Stat(absPath)
 	if err != nil {
-		return nil, nil
+		if os.IsNotExist(err) {
+			return parsedFilterFile{exists: false}
+		}
+		return parsedFilterFile{exists: false}
 	}
 	if !st.Mode().IsRegular() {
-		return nil, []Rejection{{ID: "<file>", Field: "file", Reason: "not_a_file"}}
+		return parsedFilterFile{exists: true, stat: st, fileErr: "not_a_file"}
 	}
 	if st.Size() <= 0 {
-		return nil, []Rejection{{ID: "<file>", Field: "file", Reason: "empty_file"}}
+		return parsedFilterFile{exists: true, stat: st, fileErr: "empty_file"}
 	}
 	if st.Size() > maxProjectRulesBytes {
-		return nil, []Rejection{{ID: "<file>", Field: "file", Reason: "file_too_large"}}
+		return parsedFilterFile{exists: true, stat: st, fileErr: "file_too_large"}
 	}
 	data, err := os.ReadFile(absPath)
 	if err != nil {
-		return nil, []Rejection{{ID: "<file>", Field: "file", Reason: "read_error"}}
+		return parsedFilterFile{exists: true, stat: st, fileErr: "read_error"}
 	}
 	raw := strings.TrimPrefix(string(data), "\uFEFF")
 	var doc projectFiltersFile
 	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
-		return nil, []Rejection{{ID: "<file>", Field: "file", Reason: "invalid_json"}}
+		return parsedFilterFile{exists: true, stat: st, fileErr: "invalid_json"}
 	}
 	if doc.Rules == nil {
-		return nil, []Rejection{{ID: "<file>", Field: "rules", Reason: "invalid_schema"}}
+		return parsedFilterFile{exists: true, stat: st, fileErr: "invalid_schema"}
 	}
 	if len(doc.Rules) > maxProjectRulesCount {
-		return nil, []Rejection{{ID: "<file>", Field: "rules", Reason: "too_many_rules"}}
+		return parsedFilterFile{exists: true, stat: st, fileErr: "too_many_rules"}
 	}
 
+	var rules []Rule
+	var rejected []Rejection
 	seen := make(map[string]bool)
 	for idx, entryRaw := range doc.Rules {
 		var item rawProjectRule
@@ -377,6 +831,158 @@ func LoadProject(root pathutil.Abs) (rules []Rule, rejected []Rejection) {
 			MaxLines:           maxLines,
 		})
 	}
+	return parsedFilterFile{
+		exists:   true,
+		stat:     st,
+		rules:    rules,
+		rejected: rejected,
+	}
+}
+
+func deleteCacheKeyLocked(key string) {
+	if _, ok := rulesCache[key]; !ok {
+		return
+	}
+	delete(rulesCache, key)
+	for i, k := range rulesCacheOrder {
+		if k == key {
+			rulesCacheOrder = append(rulesCacheOrder[:i], rulesCacheOrder[i+1:]...)
+			break
+		}
+	}
+}
+
+func loadFilterRulesCached(absPath string) ([]Rule, []Rejection, string) {
+	if strings.TrimSpace(absPath) == "" {
+		return nil, nil, ""
+	}
+	cacheKey := NormalizeFilterPathKey(absPath)
+
+	st, err := os.Stat(absPath)
+	if err != nil {
+		rulesCacheMu.Lock()
+		deleteCacheKeyLocked(cacheKey)
+		rulesCacheMu.Unlock()
+		return nil, nil, ""
+	}
+	if !st.Mode().IsRegular() {
+		rulesCacheMu.Lock()
+		deleteCacheKeyLocked(cacheKey)
+		rulesCacheMu.Unlock()
+		return nil, []Rejection{{ID: "<file>", Field: "file", Reason: "not_a_file"}}, "not_a_file"
+	}
+	if st.Size() <= 0 {
+		rulesCacheMu.Lock()
+		deleteCacheKeyLocked(cacheKey)
+		rulesCacheMu.Unlock()
+		return nil, []Rejection{{ID: "<file>", Field: "file", Reason: "empty_file"}}, "empty_file"
+	}
+	if st.Size() > maxProjectRulesBytes {
+		rulesCacheMu.Lock()
+		deleteCacheKeyLocked(cacheKey)
+		rulesCacheMu.Unlock()
+		return nil, []Rejection{{ID: "<file>", Field: "file", Reason: "file_too_large"}}, "file_too_large"
+	}
+
+	mtimeNs := st.ModTime().UnixNano()
+	size := st.Size()
+	rulesCacheMu.Lock()
+	if ent, ok := rulesCache[cacheKey]; ok && ent.mtimeNs == mtimeNs && ent.size == size {
+		rCopy := append([]Rule(nil), ent.rules...)
+		rejCopy := append([]Rejection(nil), ent.rejected...)
+		rulesCacheMu.Unlock()
+		return rCopy, rejCopy, ""
+	}
+	rulesCacheMu.Unlock()
+
+	parsed := parseFilterFile(absPath)
+	if parsed.fileErr != "" {
+		rulesCacheMu.Lock()
+		deleteCacheKeyLocked(cacheKey)
+		rulesCacheMu.Unlock()
+		field := "file"
+		if parsed.fileErr == "invalid_schema" || parsed.fileErr == "too_many_rules" {
+			field = "rules"
+		}
+		return nil, []Rejection{{ID: "<file>", Field: field, Reason: parsed.fileErr}}, parsed.fileErr
+	}
+
+	rulesCacheMu.Lock()
+	if _, exists := rulesCache[cacheKey]; exists {
+		deleteCacheKeyLocked(cacheKey)
+	}
+	for len(rulesCacheOrder) >= maxRulesCacheEntries {
+		oldest := rulesCacheOrder[0]
+		rulesCacheOrder = rulesCacheOrder[1:]
+		delete(rulesCache, oldest)
+	}
+	rulesCache[cacheKey] = rulesCacheEntry{
+		mtimeNs:  mtimeNs,
+		size:     size,
+		rules:    append([]Rule(nil), parsed.rules...),
+		rejected: append([]Rejection(nil), parsed.rejected...),
+	}
+	rulesCacheOrder = append(rulesCacheOrder, cacheKey)
+	rulesCacheMu.Unlock()
+
+	return parsed.rules, parsed.rejected, ""
+}
+
+func inspectFilterFile(absPath string) FilterFileDiagnostics {
+	if strings.TrimSpace(absPath) == "" {
+		return FilterFileDiagnostics{
+			LoadedIDs: []string{},
+			Rejected:  []Rejection{},
+		}
+	}
+	parsed := parseFilterFile(absPath)
+	ids := make([]string, len(parsed.rules))
+	for i, r := range parsed.rules {
+		ids[i] = r.RawID
+	}
+	rej := parsed.rejected
+	if rej == nil {
+		rej = []Rejection{}
+	}
+	return FilterFileDiagnostics{
+		Path:          absPath,
+		Exists:        parsed.exists,
+		Error:         parsed.fileErr,
+		LoadedCount:   len(parsed.rules),
+		LoadedIDs:     ids,
+		RejectedCount: len(rej),
+		Rejected:      rej,
+	}
+}
+
+func InspectProject(root pathutil.Abs) FilterFileDiagnostics {
+	if root == "" {
+		return inspectFilterFile("")
+	}
+	absPath := filepath.Join(string(root), ".agy-dart", "filters.json")
+	return inspectFilterFile(absPath)
+}
+
+func InspectGlobal(env config.Env, explicitPath string) FilterFileDiagnostics {
+	absPath := GlobalFilterRulesPath(env, explicitPath)
+	return inspectFilterFile(absPath)
+}
+
+func LoadProject(root pathutil.Abs) (rules []Rule, rejected []Rejection) {
+	if root == "" {
+		return nil, nil
+	}
+	absPath := filepath.Join(string(root), ".agy-dart", "filters.json")
+	rules, rejected, _ = loadFilterRulesCached(absPath)
+	return rules, rejected
+}
+
+func LoadGlobal(env config.Env, explicitPath string) (rules []Rule, rejected []Rejection) {
+	absPath := GlobalFilterRulesPath(env, explicitPath)
+	if absPath == "" {
+		return nil, nil
+	}
+	rules, rejected, _ = loadFilterRulesCached(absPath)
 	return rules, rejected
 }
 
@@ -605,6 +1211,14 @@ var builtinRules = []Rule{
 		PreserveTailOnFail: true,
 		MatchPattern:       playwrightRE,
 		filterFn:           filterPlaywright,
+	},
+	{
+		ID:                 "gradle",
+		PreserveTailOnFail: true,
+		AllowShortIS:       true,
+		MatchPattern:       gradleCmdRE,
+		skipFn:             hasGradleSkipToken,
+		filterFn:           filterGradle,
 	},
 }
 
@@ -911,28 +1525,203 @@ func filterGitLog(combined string, exitCode int, opts *FilterOptions) string {
 }
 
 var (
-	passReporterRE = regexp.MustCompile(`^\s*(?:TAP version \d+$|# Subtest: |ok \d+(?:\s+-\s|$)|[✔✓]\s+.*\([\d.]+\s*(?:ms|s)\)\s*$|--- PASS: |PASS\s+\S+\.(?:[cm]?[jt]sx?|py)\b|test \S+ \.\.\. ok$|---$|\.\.\.$|\d+\.\.\d+$)`)
-	passNoiseRE    = regexp.MustCompile(`(?i)^\s*(?:✔|✓|ok\s+\d+|PASS\s+|test\s+\S+\s+\.\.\.\s+ok\s*$|---\s+PASS:|passed\b.*\[100%\]|\.\s*$)`)
-	warnWordRE     = regexp.MustCompile(`(?i)\bwarn(?:ing)?\b`)
+	passReporterRE  = regexp.MustCompile(`^\s*(?:TAP version \d+$|# Subtest: |ok \d+(?:\s+-\s|$)|[✔✓]\s+.*\([\d.]+\s*(?:ms|s)\)\s*$|--- PASS: |PASS\s+\S+\.(?:[cm]?[jt]sx?|py)\b|test \S+ \.\.\. ok$|---$|\.\.\.$|\d+\.\.\d+$)`)
+	tapTestMetaRE   = regexp.MustCompile(`^\s+(?:duration_ms:\s+[\d.]+|type:\s+['"]?(?:test|suite)['"]?)\s*$`)
+	testTotalLineRE = regexp.MustCompile(`(?i)^\s*(?:[#ℹ]\s*)?(?:(?:tests?|suites?|pass|fail|cancelled|skipped|todo|duration_ms)\s+\d|(?:Tests|Test Suites|test result):|\d+ passed\b|Ran \d+ tests?\b)`)
+	passNoiseRE     = regexp.MustCompile(`(?i)^\s*(?:✔|✓|ok\s+\d+|PASS\s+|test\s+\S+\s+\.\.\.\s+ok\s*$|---\s+PASS:|passed\b.*\[100%\]|\.\s*$)`)
+	warnWordRE      = regexp.MustCompile(`(?i)\bwarn(?:ing)?\b`)
 )
+
+func splitAlternatingDigits(s string) []string {
+	var parts []string
+	i := 0
+	n := len(s)
+	for i < n {
+		start := i
+		for i < n && (s[i] < '0' || s[i] > '9') {
+			i++
+		}
+		parts = append(parts, s[start:i])
+		if i < n {
+			dStart := i
+			for i < n && s[i] >= '0' && s[i] <= '9' {
+				i++
+			}
+			parts = append(parts, s[dStart:i])
+		}
+	}
+	if len(parts)%2 == 0 {
+		parts = append(parts, "")
+	}
+	return parts
+}
+
+func repeatedRunEnd(lines []string, start int) int {
+	first := lines[start]
+	end := start + 1
+	if end >= len(lines) {
+		return end
+	}
+	second := lines[end]
+	if first == second {
+		for end < len(lines) && lines[end] == first {
+			end++
+		}
+		return end
+	}
+	left := splitAlternatingDigits(first)
+	right := splitAlternatingDigits(second)
+	if len(left) != len(right) {
+		return end
+	}
+	counter := -1
+	for i := range left {
+		if left[i] != right[i] {
+			counter = i
+			break
+		}
+	}
+	if counter < 0 || counter%2 == 0 {
+		return end
+	}
+	initial, err := strconv.ParseInt(left[counter], 10, 64)
+	if err != nil {
+		return end
+	}
+	prefix := strings.Join(left[:counter], "")
+	suffix := strings.Join(left[counter+1:], "")
+	width := len(left[counter])
+	for end < len(lines) {
+		val := fmt.Sprintf("%0*d", width, initial+int64(end-start))
+		if lines[end] != prefix+val+suffix {
+			break
+		}
+		end++
+	}
+	return end
+}
+
+func truncateHeadTailUTF8Chars(text string, maxBytes, maxChars int, marker string) string {
+	if text == "" || maxBytes <= 0 || maxChars <= 0 {
+		return ""
+	}
+	if len(text) <= maxBytes && utf8.RuneCountInString(text) <= maxChars {
+		return text
+	}
+	if marker == "" {
+		marker = "\n... [middle output omitted] ...\n"
+	}
+	markerRunes := utf8.RuneCountInString(marker)
+	availBytes := maxBytes - len(marker)
+	availRunes := maxChars - markerRunes
+	if availBytes < 200 || availRunes < 200 {
+		return truncateRunesTail(truncateTailUTF8(text, maxBytes), maxChars)
+	}
+	headBytes := (availBytes * 35) / 100
+	tailBytes := availBytes - headBytes
+	headRunes := (availRunes * 35) / 100
+	tailRunes := availRunes - headRunes
+	head := strings.TrimRight(truncateRunesHead(utf8cap.Truncate(text, headBytes), headRunes), " \t\r\n")
+	tail := strings.TrimLeft(truncateRunesTail(truncateTailUTF8(text, tailBytes), tailRunes), " \t\r\n")
+	return head + marker + tail
+}
+
+// CompactPassingTestOutput compacts passing test output while protecting TAP
+// directives (`# SKIP`/`# TODO`), warnings, test totals, and folding runs of
+// >= 4 repeated non-directive lines.
+func CompactPassingTestOutput(text string, maxBytes, maxChars int) string {
+	if maxBytes <= 0 {
+		maxBytes = MaxFilteredOutputBytes
+	}
+	if maxChars <= 0 {
+		maxChars = maxBytes
+	}
+	fits := func(v string) bool {
+		return utf8.RuneCountInString(v) <= maxChars && len(v) <= maxBytes
+	}
+	if fits(text) {
+		return text
+	}
+	lines := nonEmptyLines(text)
+	header := fmt.Sprintf("PASS (exit 0) — %d raw lines compacted:\n", len(lines))
+	if !fits(header) {
+		return utf8cap.Truncate(truncateRunesHead(header, maxChars), maxBytes)
+	}
+
+	var withoutReporter []string
+	for _, l := range lines {
+		if !(passReporterRE.MatchString(l) || tapTestMetaRE.MatchString(l)) ||
+			IsTapDirectiveResultLine(l) || warnWordRE.MatchString(l) || IsFailureAnchorLine(l, false) {
+			withoutReporter = append(withoutReporter, l)
+		}
+	}
+	diagnostics := withoutReporter
+	if len(diagnostics) == 0 {
+		diagnostics = lines
+	}
+	body := strings.Join(diagnostics, "\n")
+	if fits(header + body) {
+		return header + body
+	}
+
+	var kept []string
+	for start := 0; start < len(diagnostics); {
+		end := start + 1
+		if !IsTapDirectiveResultLine(diagnostics[start]) {
+			end = repeatedRunEnd(diagnostics, start)
+		}
+		if end-start >= 4 {
+			kept = append(kept, diagnostics[start], fmt.Sprintf("... [%d repeated lines omitted] ...", end-start-2), diagnostics[end-1])
+		} else {
+			kept = append(kept, diagnostics[start:end]...)
+		}
+		start = end
+	}
+	body = strings.Join(kept, "\n")
+	if fits(header + body) {
+		return header + body
+	}
+
+	var summaries, other []string
+	for _, l := range kept {
+		if testTotalLineRE.MatchString(l) || IsTapDirectiveResultLine(l) || warnWordRE.MatchString(l) || IsFailureAnchorLine(l, false) {
+			summaries = append(summaries, l)
+		} else {
+			other = append(other, l)
+		}
+	}
+	const marker = "\n... [middle output omitted] ...\n"
+	availBytes := maxBytes - len(header)
+	availChars := maxChars - utf8.RuneCountInString(header)
+	otherText := strings.Join(other, "\n")
+	sepCost := 0
+	if len(other) > 0 {
+		sepCost = 1
+	}
+	sumBytes := availBytes - len(otherText) - sepCost
+	if half := availBytes / 2; half > sumBytes {
+		sumBytes = half
+	}
+	sumChars := availChars - utf8.RuneCountInString(otherText) - sepCost
+	if half := availChars / 2; half > sumChars {
+		sumChars = half
+	}
+	summary := truncateHeadTailUTF8Chars(strings.Join(summaries, "\n"), sumBytes, sumChars, marker)
+	tail := summary
+	if summary != "" && len(other) > 0 {
+		tail = "\n" + summary
+	}
+	body = truncateHeadTailUTF8Chars(otherText, availBytes-len(tail), availChars-utf8.RuneCountInString(tail), marker)
+	return header + body + tail
+}
 
 func filterTestRunner(combined string, exitCode int, opts *FilterOptions) string {
 	if exitCode == 0 {
-		if len(combined) <= opts.MaxBytes {
-			return combined
+		maxBytes := MaxFilteredOutputBytes
+		if opts != nil && opts.MaxBytes > 0 {
+			maxBytes = opts.MaxBytes
 		}
-		lines := nonEmptyLines(combined)
-		header := fmt.Sprintf("PASS (exit 0) — %d raw lines compacted:\n", len(lines))
-		var kept []string
-		for _, l := range lines {
-			if !passReporterRE.MatchString(l) || warnWordRE.MatchString(l) || IsFailureAnchorLine(l, false) {
-				kept = append(kept, l)
-			}
-		}
-		if len(kept) == 0 {
-			kept = lines
-		}
-		return header + strings.Join(kept, "\n")
+		return CompactPassingTestOutput(combined, maxBytes, maxBytes)
 	}
 
 	var kept []string
@@ -947,7 +1736,7 @@ func filterTestRunner(combined string, exitCode int, opts *FilterOptions) string
 			}
 			continue
 		}
-		if passNoiseRE.MatchString(line) {
+		if passNoiseRE.MatchString(line) && !IsTapDirectiveResultLine(line) {
 			continue
 		}
 		started = true
@@ -991,25 +1780,43 @@ func fitBuildOutputEnds(text string, maxBytes int) string {
 	return head + marker + tail
 }
 
+func CompactPassingBuildOutput(text string, maxBytes, maxChars int) string {
+	if maxBytes <= 0 {
+		maxBytes = MaxFilteredOutputBytes
+	}
+	if maxChars <= 0 {
+		maxChars = maxBytes
+	}
+	if len(text) <= maxBytes && utf8.RuneCountInString(text) <= maxChars {
+		return text
+	}
+	lines := nonEmptyLines(text)
+	if len(lines) == 0 {
+		return text
+	}
+	lastIdx := len(lines) - 1
+	var highlights []string
+	for i, l := range lines {
+		diagHit := isCommandDiagnostic(l) || (i > 0 && isCommandDiagnostic(lines[i-1]))
+		if diagHit || buildMilestoneRE.MatchString(l) || i == lastIdx {
+			highlights = append(highlights, l)
+		}
+	}
+	header := fmt.Sprintf("OK (exit 0) — %d raw lines compacted:\n", len(lines))
+	joined := strings.Join(highlights, "\n")
+	if len(highlights) > 1 && len(header)+len(joined) <= maxBytes && utf8.RuneCountInString(header)+utf8.RuneCountInString(joined) <= maxChars {
+		return header + joined
+	}
+	return fitBuildOutputEndsWithChars(joined, maxBytes, maxChars)
+}
+
 func filterBuildLint(combined string, exitCode int, opts *FilterOptions) string {
 	if exitCode == 0 {
-		if len(combined) <= opts.MaxBytes {
-			return combined
+		maxBytes := MaxFilteredOutputBytes
+		if opts != nil && opts.MaxBytes > 0 {
+			maxBytes = opts.MaxBytes
 		}
-		lines := nonEmptyLines(combined)
-		lastIdx := len(lines) - 1
-		var highlights []string
-		for i, l := range lines {
-			diagHit := isCommandDiagnostic(l) || (i > 0 && isCommandDiagnostic(lines[i-1]))
-			if diagHit || buildMilestoneRE.MatchString(l) || i == lastIdx {
-				highlights = append(highlights, l)
-			}
-		}
-		header := fmt.Sprintf("OK (exit 0) — %d raw lines compacted:\n", len(lines))
-		if len(highlights) > 1 && len(header)+len(strings.Join(highlights, "\n")) <= opts.MaxBytes {
-			return header + strings.Join(highlights, "\n")
-		}
-		return fitBuildOutputEnds(strings.Join(highlights, "\n"), opts.MaxBytes)
+		return CompactPassingBuildOutput(combined, maxBytes, maxBytes)
 	}
 
 	var kept []string
@@ -1139,7 +1946,7 @@ func filterPlaywright(combined string, exitCode int, opts *FilterOptions) string
 	var kept []string
 	for _, raw := range strings.Split(combined, "\n") {
 		l := strings.TrimRight(raw, " \t\r")
-		if !pwPassLineRE.MatchString(l) {
+		if !pwPassLineRE.MatchString(l) || IsTapDirectiveResultLine(l) {
 			kept = append(kept, l)
 		}
 	}
