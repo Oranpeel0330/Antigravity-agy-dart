@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"agy-dart/internal/ignore"
 	"agy-dart/internal/index"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
+	"agy-dart/internal/utf8cap"
 )
 
 const maxFileBytes = 2 << 20
@@ -38,6 +38,7 @@ type Response struct {
 	TotalLines int       `json:"totalLines"`
 	Segments   []Segment `json:"segments"`
 	FromIndex  bool      `json:"fromIndex"`
+	Encoding   string    `json:"encoding,omitempty"`
 }
 
 func ParseLineRangeSpec(spec string) (string, []Range, error) {
@@ -106,11 +107,15 @@ func ReadSafe(ws *index.Workspace, sp pathutil.SafePath, ranges []Range, denySen
 	}
 
 	var data []byte
+	encoding := "utf-8"
 	fromIndex := false
 	if ws != nil {
 		if fid, ok := ws.LookupByRel(relPosix); ok {
 			if rec, fresh, freshOk := ws.ReadFreshContent(fid); freshOk {
 				data = fresh
+				if rec.Encoding != "" {
+					encoding = rec.Encoding
+				}
 				fromIndex = rec.Content != nil
 			}
 		}
@@ -131,10 +136,12 @@ func ReadSafe(ws *index.Workspace, sp pathutil.SafePath, ranges []Range, denySen
 		if rErr != nil {
 			return Response{}, rErr
 		}
-		if ignore.LikelyBinary(b) {
-			return Response{}, errors.New("binary file refused")
+		dec, decErr := utf8cap.DecodeText(b)
+		if decErr != nil {
+			return Response{}, decErr
 		}
-		data = b
+		data = dec.Data
+		encoding = dec.Encoding
 	}
 
 	lines := strings.Split(string(data), "\n")
@@ -168,5 +175,6 @@ func ReadSafe(ws *index.Workspace, sp pathutil.SafePath, ranges []Range, denySen
 		TotalLines: len(lines),
 		Segments:   segs,
 		FromIndex:  fromIndex,
+		Encoding:   encoding,
 	}, nil
 }

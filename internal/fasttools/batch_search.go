@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"agy-dart/internal/ignore"
 	"agy-dart/internal/index"
@@ -21,6 +22,8 @@ import (
 	"agy-dart/internal/store"
 	"agy-dart/internal/utf8cap"
 )
+
+const defaultBatchSearchTimeout = 60 * time.Second
 
 type batchSearchArgs struct {
 	Cwd      string                        `json:"cwd"`
@@ -36,6 +39,7 @@ type searchQueryArg struct {
 	CaseSensitive bool   `json:"caseSensitive"`
 	FileType      string `json:"fileType"`
 	Multiline     bool   `json:"multiline"`
+	Enclosing     bool   `json:"enclosing"`
 	OutputMode    string `json:"outputMode"`
 	SortBy        string `json:"sortBy"`
 	ContextLines  *int   `json:"contextLines"`
@@ -70,7 +74,7 @@ func (q searchQueryArg) toDomain(denySensitive bool) (search.Query, error) {
 	default:
 		return search.Query{}, fmt.Errorf("invalid sortBy %q", q.SortBy)
 	}
-	ctxLines := clampIntPtr(q.ContextLines, 0, 0, 5)
+	ctxLines := clampIntPtr(q.ContextLines, 0, 0, 20)
 	maxRes := clampIntPtr(q.MaxResults, 40, 1, 200)
 	return search.Query{
 		Kind:          kind,
@@ -129,7 +133,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			t = "text"
 		}
 		typeSet[t] = struct{}{}
-		if t == "git" || t == "fuzzy" || strings.EqualFold(strings.TrimSpace(q.SortBy), "mtime") {
+		if t == "git" || t == "fuzzy" || t == "related" || strings.EqualFold(strings.TrimSpace(q.SortBy), "mtime") {
 			bypassCache = true
 		}
 		if len(summaryParts) < 3 {
@@ -198,7 +202,11 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 	}
 
+	searchCtx, cancel := context.WithTimeout(ctx, defaultBatchSearchTimeout)
+	defer cancel()
+
 	sections := make([]string, len(args.Queries))
+	customFits := make([]func(int) string, len(args.Queries))
 	var hasQueryError atomic.Bool
 
 	var wg sync.WaitGroup
@@ -222,10 +230,79 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				return
 			}
 
-			res, rErr := search.Run(ctx, ws, root.Real(), dq)
+			if dq.Kind == search.KindRelated {
+				sec, rErr := runRelatedQuery(searchCtx, header, dq.Pattern, root, ws, denySensitive)
+				if rErr != nil {
+					hasQueryError.Store(true)
+					sections[idx] = header + "\nERROR: " + rErr.Error()
+					return
+				}
+				sections[idx] = sec.text
+				customFits[idx] = sec.customFit
+				return
+			}
+
+			summaryMode := dq.Output == search.OutputCount || dq.Output == search.OutputFilesWithMatches
+			isSymbol := dq.Kind == search.KindSymbol
+			requestedMax := dq.MaxResults
+			execQuery := dq
+			if isSymbol {
+				symName := strings.TrimSpace(dq.Pattern)
+				if symName == "" {
+					hasQueryError.Store(true)
+					sections[idx] = header + "\nERROR: symbol 'pattern' must be a non-empty identifier"
+					return
+				}
+				execQuery.Kind = search.KindRegex
+				execQuery.Pattern = search.BuildSymbolRegexPattern(symName)
+				execQuery.Multiline = false
+				execQuery.ContextLines = 0
+				if !summaryMode && execQuery.MaxResults < symbolScanCap {
+					execQuery.MaxResults = symbolScanCap
+				}
+			} else if arg.Enclosing && !summaryMode && (dq.Kind == search.KindText || dq.Kind == search.KindRegex) {
+				execQuery.ContextLines = 0
+			}
+
+			res, rErr := search.Run(searchCtx, ws, root.Real(), execQuery)
 			if rErr != nil {
 				hasQueryError.Store(true)
 				sections[idx] = header + "\nERROR: " + rErr.Error()
+				return
+			}
+
+			if summaryMode {
+				sections[idx] = header + "\n" + formatSearchResult(dq, res)
+				return
+			}
+
+			if arg.Enclosing && (isSymbol || dq.Kind == search.KindText || dq.Kind == search.KindRegex) {
+				var symMode *struct {
+					symbol        string
+					caseSensitive bool
+					maxResults    int
+				}
+				if isSymbol {
+					symMode = &struct {
+						symbol        string
+						caseSensitive bool
+						maxResults    int
+					}{
+						symbol:        strings.TrimSpace(dq.Pattern),
+						caseSensitive: dq.CaseSensitive,
+						maxResults:    requestedMax,
+					}
+				}
+				sec := buildEnclosingSection(header, root, ws, res, symMode)
+				sections[idx] = sec.text
+				customFits[idx] = sec.customFit
+				return
+			}
+
+			if isSymbol {
+				sec := buildSymbolSection(header, res, strings.TrimSpace(dq.Pattern), dq.CaseSensitive, requestedMax)
+				sections[idx] = sec.text
+				customFits[idx] = sec.customFit
 				return
 			}
 
@@ -237,7 +314,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	rawBytes := len(strings.Join(sections, "\n\n"))
 
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
-		text := fitSectionsWaterFill(sections, maxChars, b, "\n\n")
+		text := fitSectionsWaterFillCustom(sections, customFits, maxChars, b, "\n\n")
 		if cacheKey != "" && !hasQueryError.Load() && d.Cache != nil {
 			if ws != nil {
 				d.Cache.PutIfEpoch(cacheEpoch, cacheKey, text, rawBytes, nil)
@@ -309,6 +386,58 @@ func trackedStatsUnchanged(tracked []trackedFileStat) bool {
 	return true
 }
 
+func fitSectionsWaterFillCustom(sections []string, customFits []func(int) string, maxChars int, budget utf8cap.Budget, sep string) string {
+	if len(sections) == 0 {
+		return ""
+	}
+	totalLimit := int(budget)
+	if maxChars > 0 && (totalLimit <= 0 || maxChars < totalLimit) {
+		totalLimit = maxChars
+	}
+	if totalLimit <= 0 {
+		return ""
+	}
+	sepCost := utf8cap.EscapedLen(sep) * (len(sections) - 1)
+	avail := totalLimit - sepCost
+	if avail <= 0 {
+		return utf8cap.TruncateEscaped(strings.Join(sections, sep), utf8cap.Budget(totalLimit))
+	}
+	wants := make([]int, len(sections))
+	totalWant := 0
+	for i, s := range sections {
+		w := utf8cap.EscapedLen(s)
+		wants[i] = w
+		totalWant += w
+	}
+	if totalWant <= avail {
+		return strings.Join(sections, sep)
+	}
+	allocs := utf8cap.WaterFill(wants, avail)
+	out := make([]string, len(sections))
+	const truncMarker = "\n... (truncated)"
+	markerCost := utf8cap.EscapedLen(truncMarker)
+	for i, s := range sections {
+		if wants[i] <= allocs[i] {
+			out[i] = s
+			continue
+		}
+		b := allocs[i]
+		if i < len(customFits) && customFits[i] != nil {
+			cand := customFits[i](b)
+			if utf8cap.EscapedLen(cand) <= b {
+				out[i] = cand
+				continue
+			}
+		}
+		if b > markerCost+20 {
+			out[i] = utf8cap.TruncateEscaped(s, utf8cap.Budget(b-markerCost)) + truncMarker
+		} else {
+			out[i] = utf8cap.TruncateEscaped(s, utf8cap.Budget(b))
+		}
+	}
+	return strings.Join(out, sep)
+}
+
 func formatSearchResult(q search.Query, res search.Result) string {
 	if q.Kind == search.KindGit {
 		if strings.TrimSpace(res.GitOutput) == "" {
@@ -317,6 +446,9 @@ func formatSearchResult(q search.Query, res search.Result) string {
 		return strings.TrimRight(res.GitOutput, "\r\n")
 	}
 	if len(res.Files) == 0 {
+		if res.Truncated {
+			return "(no matches before scan budget reached — narrow 'path' or 'glob')"
+		}
 		return "(no matches)"
 	}
 
@@ -327,7 +459,7 @@ func formatSearchResult(q search.Query, res search.Result) string {
 			if i > 0 {
 				b.WriteByte('\n')
 			}
-			b.WriteString(fm.File)
+			b.WriteString(formatSmartFileHeader(fm.File, fm.Encoding))
 		}
 		if res.Truncated {
 			fmt.Fprintf(&b, "\n... [truncated; showing %d files]", len(res.Files))
@@ -336,14 +468,14 @@ func formatSearchResult(q search.Query, res search.Result) string {
 
 	case search.OutputCount:
 		unit := "matching lines"
-		if q.Multiline {
+		if q.Multiline && q.Kind != search.KindSymbol {
 			unit = "matches"
 		}
 		for i, fm := range res.Files {
 			if i > 0 {
 				b.WriteByte('\n')
 			}
-			fmt.Fprintf(&b, "%s: %d %s", fm.File, fm.Count, unit)
+			fmt.Fprintf(&b, "%s: %d %s", formatSmartFileHeader(fm.File, fm.Encoding), fm.Count, unit)
 		}
 		if res.Truncated {
 			fmt.Fprintf(&b, "\n... [truncated; showing %d files]", len(res.Files))
@@ -355,7 +487,7 @@ func formatSearchResult(q search.Query, res search.Result) string {
 			if i > 0 {
 				b.WriteByte('\n')
 			}
-			b.WriteString(fm.File)
+			b.WriteString(formatSmartFileHeader(fm.File, fm.Encoding))
 			for _, lm := range fm.Lines {
 				sep := ":"
 				if !lm.IsMatch {

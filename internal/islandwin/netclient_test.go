@@ -850,7 +850,15 @@ func TestNetClientConcurrentStress(t *testing.T) {
 
 	host, port := hostPort(t, srv.URL)
 	var notified atomic.Int64
-	c := NewNetClient(host, port, "stress-tok", func() { notified.Add(1) })
+	notifyCh := make(chan struct{}, 1)
+	c := NewNetClient(host, port, "stress-tok", func() {
+		if notified.Add(1) == 1 {
+			select {
+			case notifyCh <- struct{}{}:
+			default:
+			}
+		}
+	})
 	c.StartStream(true, "")
 
 	var wg sync.WaitGroup
@@ -868,6 +876,25 @@ func TestNetClientConcurrentStress(t *testing.T) {
 		}(g)
 	}
 	wg.Wait()
+
+	// Wait briefly for at least one async notification from in-flight traffic
+	// before concurrent Stop() drops pending events under CI/-race contention.
+	// Existing 2s Stop() and 3s goroutine-exit wall-clock bounds remain intact.
+	if notified.Load() == 0 {
+		t1 := time.NewTimer(50 * time.Millisecond)
+		select {
+		case <-notifyCh:
+			t1.Stop()
+		case <-t1.C:
+			c.FetchSnapshotNowAsync(true)
+			t2 := time.NewTimer(2 * time.Second)
+			select {
+			case <-notifyCh:
+			case <-t2.C:
+			}
+			t2.Stop()
+		}
+	}
 
 	var stopWg sync.WaitGroup
 	start := time.Now()

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 
-	"agy-dart/internal/ignore"
 	"agy-dart/internal/index"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/outline"
@@ -50,15 +49,17 @@ type outlineCacheItem struct {
 	mtimeNs   int64
 	size      int64
 	lineCount int
+	encoding  string
 	symbols   []outline.Symbol
 }
 
 type sliceCacheItem struct {
-	key     string
-	mtimeNs int64
-	size    int64
-	lines   []string
-	bytes   int
+	key      string
+	mtimeNs  int64
+	size     int64
+	encoding string
+	lines    []string
+	bytes    int
 }
 
 var (
@@ -72,24 +73,24 @@ var (
 	sliceL1Bytes int
 )
 
-func getOutlineL1(key string, mtimeNs, size int64) (int, []outline.Symbol, bool) {
+func getOutlineL1(key string, mtimeNs, size int64) (int, string, []outline.Symbol, bool) {
 	outlineL1Mu.Lock()
 	defer outlineL1Mu.Unlock()
 	el, ok := outlineL1Map[key]
 	if !ok {
-		return 0, nil, false
+		return 0, "", nil, false
 	}
 	it := el.Value.(*outlineCacheItem)
 	if it.mtimeNs != mtimeNs || it.size != size {
 		outlineL1Order.Remove(el)
 		delete(outlineL1Map, key)
-		return 0, nil, false
+		return 0, "", nil, false
 	}
 	outlineL1Order.MoveToBack(el)
-	return it.lineCount, it.symbols, true
+	return it.lineCount, it.encoding, it.symbols, true
 }
 
-func putOutlineL1(key string, mtimeNs, size int64, lineCount int, syms []outline.Symbol) {
+func putOutlineL1(key string, mtimeNs, size int64, lineCount int, encoding string, syms []outline.Symbol) {
 	outlineL1Mu.Lock()
 	defer outlineL1Mu.Unlock()
 	if el, ok := outlineL1Map[key]; ok {
@@ -97,6 +98,7 @@ func putOutlineL1(key string, mtimeNs, size int64, lineCount int, syms []outline
 		it.mtimeNs = mtimeNs
 		it.size = size
 		it.lineCount = lineCount
+		it.encoding = encoding
 		it.symbols = syms
 		outlineL1Order.MoveToBack(el)
 		return
@@ -115,30 +117,31 @@ func putOutlineL1(key string, mtimeNs, size int64, lineCount int, syms []outline
 		mtimeNs:   mtimeNs,
 		size:      size,
 		lineCount: lineCount,
+		encoding:  encoding,
 		symbols:   syms,
 	})
 	outlineL1Map[key] = el
 }
 
-func getSliceL1(key string, mtimeNs, size int64) ([]string, bool) {
+func getSliceL1(key string, mtimeNs, size int64) ([]string, string, bool) {
 	sliceL1Mu.Lock()
 	defer sliceL1Mu.Unlock()
 	el, ok := sliceL1Map[key]
 	if !ok {
-		return nil, false
+		return nil, "", false
 	}
 	it := el.Value.(*sliceCacheItem)
 	if it.mtimeNs != mtimeNs || it.size != size {
 		sliceL1Order.Remove(el)
 		delete(sliceL1Map, key)
 		sliceL1Bytes -= it.bytes
-		return nil, false
+		return nil, "", false
 	}
 	sliceL1Order.MoveToBack(el)
-	return it.lines, true
+	return it.lines, it.encoding, true
 }
 
-func putSliceL1(key string, mtimeNs, size int64, lines []string, rawBytes int) {
+func putSliceL1(key string, mtimeNs, size int64, encoding string, lines []string, rawBytes int) {
 	if rawBytes > maxSliceCacheFileB {
 		return
 	}
@@ -149,17 +152,19 @@ func putSliceL1(key string, mtimeNs, size int64, lines []string, rawBytes int) {
 		sliceL1Bytes -= it.bytes
 		it.mtimeNs = mtimeNs
 		it.size = size
+		it.encoding = encoding
 		it.lines = lines
 		it.bytes = rawBytes
 		sliceL1Bytes += rawBytes
 		sliceL1Order.MoveToBack(el)
 	} else {
 		el := sliceL1Order.PushBack(&sliceCacheItem{
-			key:     key,
-			mtimeNs: mtimeNs,
-			size:    size,
-			lines:   lines,
-			bytes:   rawBytes,
+			key:      key,
+			mtimeNs:  mtimeNs,
+			size:     size,
+			encoding: encoding,
+			lines:    lines,
+			bytes:    rawBytes,
 		})
 		sliceL1Map[key] = el
 		sliceL1Bytes += rawBytes
@@ -262,6 +267,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		type outlineRes struct {
 			ok        bool
 			relPath   string
+			encoding  string
 			lineCount int
 			symbols   []outline.Symbol
 			preview   string
@@ -277,6 +283,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				results[idx] = outlineRes{
 					ok:        res.ok,
 					relPath:   res.relPath,
+					encoding:  res.encoding,
 					lineCount: res.lineCount,
 					symbols:   res.symbols,
 					preview:   res.preview,
@@ -310,7 +317,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			if b < 160 {
 				b = 160
 			}
-			sections = append(sections, outline.Render(r.relPath, r.lineCount, r.symbols, utf8cap.Budget(b)))
+			sections = append(sections, outline.RenderWithEncoding(r.relPath, r.encoding, r.lineCount, r.symbols, utf8cap.Budget(b)))
 		}
 	}
 
@@ -370,6 +377,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 type singleOutlineResult struct {
 	ok        bool
 	relPath   string
+	encoding  string
 	cacheKey  string
 	fileSize  int64
 	lineCount int
@@ -403,15 +411,16 @@ func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, ra
 	mtimeMs := float64(st.ModTime().UnixMilli())
 	fSize := st.Size()
 
-	if lc, syms, ok := getOutlineL1(ck, mtimeNs, fSize); ok {
+	if lc, enc, syms, ok := getOutlineL1(ck, mtimeNs, fSize); ok {
 		return singleOutlineResult{
 			ok:        true,
 			relPath:   rel,
+			encoding:  enc,
 			cacheKey:  ck,
 			fileSize:  fSize,
 			lineCount: lc,
 			symbols:   syms,
-			preview:   outline.Render(rel, lc, syms, utf8cap.Budget(defaultInlineCap)),
+			preview:   outline.RenderWithEncoding(rel, enc, lc, syms, utf8cap.Budget(defaultInlineCap)),
 		}
 	}
 
@@ -422,15 +431,16 @@ func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, ra
 			if rawJSON, lc, ok := db.GetOutline(sp.Real(), store.FileStat{MtimeMs: mtimeMs, FileSize: fSize}, outlineCacheVersion); ok {
 				var syms []outline.Symbol
 				if json.Unmarshal(rawJSON, &syms) == nil {
-					putOutlineL1(ck, mtimeNs, fSize, lc, syms)
+					putOutlineL1(ck, mtimeNs, fSize, lc, "utf-8", syms)
 					return singleOutlineResult{
 						ok:        true,
 						relPath:   rel,
+						encoding:  "utf-8",
 						cacheKey:  ck,
 						fileSize:  fSize,
 						lineCount: lc,
 						symbols:   syms,
-						preview:   outline.Render(rel, lc, syms, utf8cap.Budget(defaultInlineCap)),
+						preview:   outline.RenderWithEncoding(rel, "utf-8", lc, syms, utf8cap.Budget(defaultInlineCap)),
 					}
 				}
 			}
@@ -438,10 +448,14 @@ func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, ra
 	}
 
 	var data []byte
+	encoding := "utf-8"
 	if ws != nil {
 		if fid, ok := ws.LookupByRel(rel); ok {
-			if _, fresh, freshOk := ws.ReadFreshContent(fid); freshOk {
+			if rec, fresh, freshOk := ws.ReadFreshContent(fid); freshOk {
 				data = fresh
+				if rec.Encoding != "" {
+					encoding = rec.Encoding
+				}
 			}
 		}
 	}
@@ -450,17 +464,19 @@ func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, ra
 		if rErr != nil {
 			return singleOutlineResult{relPath: rel, preview: fmt.Sprintf("## Outline: %s\nERROR: %v", rel, rErr)}
 		}
-		if ignore.LikelyBinary(b) {
-			return singleOutlineResult{relPath: rel, preview: fmt.Sprintf("## Outline: %s\nERROR: binary file refused", rel)}
+		dec, decErr := utf8cap.DecodeText(b)
+		if decErr != nil {
+			return singleOutlineResult{relPath: rel, preview: fmt.Sprintf("## Outline: %s\nERROR: %v", rel, decErr)}
 		}
-		data = b
+		data = dec.Data
+		encoding = dec.Encoding
 	}
 
 	syms := outline.Symbols(rel, data, 0)
 	lc := countLinesSlice(data)
-	putOutlineL1(ck, mtimeNs, fSize, lc, syms)
+	putOutlineL1(ck, mtimeNs, fSize, lc, encoding, syms)
 
-	if db != nil {
+	if db != nil && encoding == "utf-8" {
 		if envBytes, mErr := json.Marshal(struct {
 			Version string           `json:"version"`
 			Symbols []outline.Symbol `json:"symbols"`
@@ -472,11 +488,12 @@ func outlineOneFile(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, ra
 	return singleOutlineResult{
 		ok:        true,
 		relPath:   rel,
+		encoding:  encoding,
 		cacheKey:  ck,
 		fileSize:  fSize,
 		lineCount: lc,
 		symbols:   syms,
-		preview:   outline.Render(rel, lc, syms, utf8cap.Budget(defaultInlineCap)),
+		preview:   outline.RenderWithEncoding(rel, encoding, lc, syms, utf8cap.Budget(defaultInlineCap)),
 	}
 }
 
@@ -496,8 +513,8 @@ func readOneSlice(ws *index.Workspace, req slice.Request) ([]string, string, int
 	ck := normalizeCacheKey(string(sp.Real()))
 	st, sErr := os.Stat(string(sp.Real()))
 	if sErr == nil && st.Mode().IsRegular() {
-		if cachedLines, ok := getSliceL1(ck, st.ModTime().UnixNano(), st.Size()); ok {
-			return formatSliceBlocks(rel, cachedLines, req.Ranges), ck, st.Size(), rel
+		if cachedLines, enc, ok := getSliceL1(ck, st.ModTime().UnixNano(), st.Size()); ok {
+			return formatSliceBlocks(rel, enc, cachedLines, req.Ranges), ck, st.Size(), rel
 		}
 	}
 
@@ -510,17 +527,23 @@ func readOneSlice(ws *index.Workspace, req slice.Request) ([]string, string, int
 		sz = st.Size()
 		if sz <= maxSliceCacheFileB {
 			if raw, err := os.ReadFile(string(sp.Real())); err == nil {
-				lines := splitLinesSlice(string(raw))
-				putSliceL1(ck, st.ModTime().UnixNano(), sz, lines, len(raw))
+				if dec, decErr := utf8cap.DecodeText(raw); decErr == nil {
+					lines := splitLinesSlice(dec.Text)
+					putSliceL1(ck, st.ModTime().UnixNano(), sz, dec.Encoding, lines, len(dec.Data))
+				}
 			}
 		}
 	}
 
+	encSuffix := ""
+	if tag := utf8cap.FormatReadOnlyEncodingTag(resp.Encoding); tag != "" {
+		encSuffix = " " + tag
+	}
 	blocks := make([]string, 0, len(resp.Segments))
 	for i, seg := range resp.Segments {
 		var b strings.Builder
 		if i == 0 {
-			fmt.Fprintf(&b, "## Slice: %s (%d lines)\n", resp.File, resp.TotalLines)
+			fmt.Fprintf(&b, "## Slice: %s (%d lines)%s\n", resp.File, resp.TotalLines, encSuffix)
 		}
 		fmt.Fprintf(&b, "--- L%d-L%d (of %d) ---", seg.Start, seg.End, resp.TotalLines)
 		width := len(strconv.Itoa(seg.End))
@@ -532,8 +555,12 @@ func readOneSlice(ws *index.Workspace, req slice.Request) ([]string, string, int
 	return blocks, ck, sz, rel
 }
 
-func formatSliceBlocks(rel string, lines []string, ranges []slice.Range) []string {
+func formatSliceBlocks(rel, encoding string, lines []string, ranges []slice.Range) []string {
 	total := len(lines)
+	encSuffix := ""
+	if tag := utf8cap.FormatReadOnlyEncodingTag(encoding); tag != "" {
+		encSuffix = " " + tag
+	}
 	blocks := make([]string, 0, len(ranges))
 	for i, r := range ranges {
 		s, e := r.Start, r.End
@@ -545,7 +572,7 @@ func formatSliceBlocks(rel string, lines []string, ranges []slice.Range) []strin
 		}
 		var b strings.Builder
 		if i == 0 {
-			fmt.Fprintf(&b, "## Slice: %s (%d lines)\n", rel, total)
+			fmt.Fprintf(&b, "## Slice: %s (%d lines)%s\n", rel, total, encSuffix)
 		}
 		fmt.Fprintf(&b, "--- L%d-L%d (of %d) ---", s, e, total)
 		if s <= e && s <= total {

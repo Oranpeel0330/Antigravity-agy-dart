@@ -42,6 +42,154 @@ func TestRedact(t *testing.T) {
 	}
 }
 
+func TestRedactANSIEscapes(t *testing.T) {
+	ghSecret := "ghp_1234567890abcdef1234567890abcdef1234"
+	awsSecret := "AKIAIOSFODNN7EXAMPLE"
+	openaiSecret := "sk-proj-abcdefghijklmnopqrstuvwxyz1234"
+
+	cases := []struct {
+		name         string
+		in           string
+		wantHits     int
+		wantSubstr   []string
+		forbidSubstr []string
+		wantExact    string
+	}{
+		{
+			name:         "ansi_wrapped_ghp",
+			in:           "\x1b[31m" + ghSecret + "\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"\x1b[31m[REDACTED:GITHUB_TOKEN]\x1b[0m"},
+			forbidSubstr: []string{"ghp_", "1234567890"},
+		},
+		{
+			name:         "ansi_wrapped_akia",
+			in:           "key=\x1b[33m" + awsSecret + "\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"key=\x1b[33m[REDACTED:AWS_ACCESS_KEY]\x1b[0m"},
+			forbidSubstr: []string{"AKIA", "EXAMPLE"},
+		},
+		{
+			name:         "ansi_wrapped_openai",
+			in:           "\x1b[32m" + openaiSecret + "\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"\x1b[32m[REDACTED:OPENAI_KEY]\x1b[0m"},
+			forbidSubstr: []string{"sk-proj-", "abcdefghijklmnopqrstuvwxyz"},
+		},
+		{
+			name:         "ansi_split_mid_token",
+			in:           "ghp_1234\x1b[0m567890abcdef1234567890abcdef1234",
+			wantHits:     1,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]"},
+			forbidSubstr: []string{"ghp_", "567890abcdef"},
+		},
+		{
+			name:         "256_color_split_openai",
+			in:           "\x1b[38;5;196msk-proj-\x1b[38;5;208mabcdefghijklmnopqrstuvwxyz1234\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"\x1b[38;5;196m[REDACTED:OPENAI_KEY]\x1b[0m"},
+			forbidSubstr: []string{"sk-proj-", "abcdefghijklmnopqrstuvwxyz1234"},
+		},
+		{
+			name:         "osc_hyperlink_bel_and_st",
+			in:           "\x1b]8;;https://example.com\x07\x1b[31m" + ghSecret + "\x1b[0m\x1b]8;;\x07 and \x1b]8;;https://example.com\x1b\\" + awsSecret + "\x1b]8;;\x1b\\",
+			wantHits:     2,
+			wantSubstr:   []string{"\x1b]8;;https://example.com\x07\x1b[31m[REDACTED:GITHUB_TOKEN]\x1b[0m\x1b]8;;\x07", "[REDACTED:AWS_ACCESS_KEY]\x1b]8;;\x1b\\"},
+			forbidSubstr: []string{"ghp_", "AKIA"},
+		},
+		{
+			name:         "two_byte_escape_and_multi_rule",
+			in:           "\x1b[36mAPI_KEY=\x1b[31mghp_1234\x1bM567890abcdef1234567890abcdef1234\x1b[0m \x1b[35mAuthorization: Bearer abcdefghij1234567890\x1b[0m",
+			wantHits:     2,
+			wantSubstr:   []string{"\x1b[36mAPI_KEY=\x1b[31m[REDACTED:GITHUB_TOKEN]\x1b[0m", "\x1b[35mAuthorization: Bearer [REDACTED:BEARER_TOKEN]\x1b[0m"},
+			forbidSubstr: []string{"ghp_", "567890abcdef", "abcdefghij1234567890"},
+		},
+		{
+			name:         "ansi_inside_bearer_span",
+			in:           "Authorization: Bearer \x1b[35mabcdefghij1234567890\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"Authorization: Bearer [REDACTED:BEARER_TOKEN]\x1b[0m"},
+			forbidSubstr: []string{"abcdefghij1234567890"},
+		},
+		{
+			name:      "non_secret_colored_text_untouched",
+			in:        "\x1b[32mPASS\x1b[0m \x1b[38;5;39mbuild ok\x1b[0m \x1b]8;;https://example.com\x07docs\x1b]8;;\x07",
+			wantHits:  0,
+			wantExact: "\x1b[32mPASS\x1b[0m \x1b[38;5;39mbuild ok\x1b[0m \x1b]8;;https://example.com\x07docs\x1b]8;;\x07",
+		},
+		{
+			name:      "placeholder_with_ansi_untouched",
+			in:        "\x1b[31mAuthorization: Bearer your_token_here_1234567890\x1b[0m",
+			wantHits:  0,
+			wantExact: "\x1b[31mAuthorization: Bearer your_token_here_1234567890\x1b[0m",
+		},
+		{
+			name:         "csi_colon_256color_and_truecolor",
+			in:           "\x1b[38:5:196mghp_1234567890abcdef1234567890abcdef1234\x1b[0m \x1b[38:2::255:0:0mAKIAIOSFODNN7EXAMPLE\x1b[0m",
+			wantHits:     2,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]", "[REDACTED:AWS_ACCESS_KEY]"},
+			forbidSubstr: []string{"ghp_", "AKIA"},
+		},
+		{
+			name:         "csi_colon_underline_wrapped_and_split",
+			in:           "\x1b[4:3mghp_123456\x1b[4:0m7890abcdef1234567890abcdef1234\x1b[0m",
+			wantHits:     1,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]"},
+			forbidSubstr: []string{"ghp_", "7890abcdef"},
+		},
+		{
+			name:         "tput_sgr0_nf_charset_sequence",
+			in:           "\x1b(B\x1b[mghp_1234567890abcdef1234567890abcdef1234",
+			wantHits:     1,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]"},
+			forbidSubstr: []string{"ghp_"},
+		},
+		{
+			name:         "osc8_hyperlink_url_password_redacted",
+			in:           "\x1b]8;;https://bob:hunter2secret@x.example/p\x07link\x1b]8;;\x07",
+			wantHits:     1,
+			wantSubstr:   []string{"https://bob:[REDACTED:URL_PASS]@x.example/p"},
+			forbidSubstr: []string{"hunter2secret"},
+		},
+		{
+			name:         "osc0_window_title_token_redacted",
+			in:           "\x1b]0;ghp_1234567890abcdef1234567890abcdef1234\x07",
+			wantHits:     1,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]"},
+			forbidSubstr: []string{"ghp_"},
+		},
+		{
+			name:         "bare_esc_before_token_redacted",
+			in:           "\x1bghp_1234567890abcdef1234567890abcdef1234",
+			wantHits:     1,
+			wantSubstr:   []string{"[REDACTED:GITHUB_TOKEN]"},
+			forbidSubstr: []string{"ghp_"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, hits := Redact(tc.in)
+			if hits != tc.wantHits {
+				t.Fatalf("hits = %d, want %d; out=%q", hits, tc.wantHits, out)
+			}
+			if tc.wantExact != "" && out != tc.wantExact {
+				t.Fatalf("out = %q, want exact %q", out, tc.wantExact)
+			}
+			for _, sub := range tc.wantSubstr {
+				if !strings.Contains(out, sub) {
+					t.Errorf("expected %q in out %q", sub, out)
+				}
+			}
+			for _, bad := range tc.forbidSubstr {
+				if strings.Contains(out, bad) {
+					t.Errorf("secret substring %q leaked in out %q", bad, out)
+				}
+			}
+		})
+	}
+}
+
 func TestPEMStreamFilterChunkSplits(t *testing.T) {
 	payload := "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecret\n-----END RSA PRIVATE KEY-----\nafter"
 
@@ -215,10 +363,72 @@ func TestValidateReadOnlyGitArgs(t *testing.T) {
 		{"remote", "add", "x", "https://example.com"},
 		{"status", "-v"},
 		{"blame", "-S", "rev", "file"},
+		{"grep", "-O", "cat", "foo"},
+		{"grep", "--open-files-in-pager=sh", "foo"},
+		{"grep", "--ext-diff", "foo"},
+		{"grep", "--textconv", "foo"},
+		{"grep", "--no-index", "foo", "/etc/passwd"},
+		{"grep", "-m0xf", "foo"},
+		{"grep", "-m", "-0xf", "foo"},
+		{"grep", "--unknown-flag", "foo"},
+		{"cat-file", "--textconv", "HEAD:a"},
+		{"cat-file", "-textconv", "HEAD:a"},
+		{"cat-file", "--batch"},
+		{"rev-list", "--stdin"},
+		{"rev-list", "--filter=blob:none", "HEAD"},
+		{"rev-list", "--unknown-flag", "HEAD"},
+		{"log", "-p", "--decorate-refs", "--", "--output=../victim.txt", "HEAD"},
+		{"show", "--decorate-refs", "--", "--output=PWN2"},
+		{"blame", "--since", "--", "--ignore-revs-file=/etc/passwd", "file"},
+		{"blame", "--encoding", "--", "-S", "rev", "file"},
+		{"status", "--column", "--", "-v"},
+		{"grep", "--config=core.pager=sh", "foo"},
+		{"grep", "-c=core.pager=sh", "foo"},
+		{"log", "-c", "MakeWidget"},
 	} {
 		if _, err := ValidateReadOnlyGitArgs(bad); err == nil {
 			t.Errorf("ValidateReadOnlyGitArgs(%v) unexpectedly succeeded", bad)
 		}
+	}
+
+	for _, good := range [][]string{
+		{"grep", "-c", "MakeWidget"},
+		{"grep", "-c", "foo"},
+		{"grep", "-cn", "foo"},
+		{"grep", "-ci", "foo"},
+		{"grep", "-cl", "foo"},
+		{"grep", "-A3", "foo"},
+		{"grep", "-m", "5", "foo"},
+		{"grep", "--count", "foo"},
+		{"grep", "--context=2", "foo"},
+		{"cat-file", "-p", "HEAD"},
+		{"cat-file", "--allow-unknown-type", "-t", "HEAD"},
+		{"rev-list", "-n", "5", "HEAD"},
+		{"rev-list", "--count", "--first-parent", "HEAD"},
+	} {
+		if _, err := ValidateReadOnlyGitArgs(good); err != nil {
+			t.Errorf("ValidateReadOnlyGitArgs(%v) failed: %v", good, err)
+		}
+	}
+
+	toks, err := TokenizeGitArgs(`log -n 5 --format="%h %s"`)
+	if err != nil || len(toks) != 4 || toks[3] != "--format=%h %s" {
+		t.Fatalf("TokenizeGitArgs unexpected: %+v err=%v", toks, err)
+	}
+	winToks, err := TokenizeGitArgs(`log --oneline -- lib\widget.go`)
+	if err != nil || len(winToks) != 4 || winToks[3] != `lib\widget.go` {
+		t.Fatalf("TokenizeGitArgs Windows path unexpected: %+v err=%v", winToks, err)
+	}
+	quotedToks, err := TokenizeGitArgs(`grep "hello world" C:\repo\lib\widget.go`)
+	if err != nil || len(quotedToks) != 3 || quotedToks[1] != "hello world" || quotedToks[2] != `C:\repo\lib\widget.go` {
+		t.Fatalf("TokenizeGitArgs quoted pattern + Windows path unexpected: %+v err=%v", quotedToks, err)
+	}
+	escapedToks, err := TokenizeGitArgs(`grep "say \"hi\" \\x" 'a\b'`)
+	if err != nil || len(escapedToks) != 3 || escapedToks[1] != `say "hi" \x` || escapedToks[2] != `a\b` {
+		t.Fatalf("TokenizeGitArgs quote escaping unexpected: %+v err=%v", escapedToks, err)
+	}
+	if _, err := TokenizeGitArgs(`grep "unterminated`); err == nil {
+		t.Fatal("expected unterminated quote error")
 	}
 }
 

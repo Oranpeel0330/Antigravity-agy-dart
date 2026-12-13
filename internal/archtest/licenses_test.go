@@ -12,9 +12,10 @@ import (
 )
 
 type goModule struct {
-	Path string `json:"Path"`
-	Dir  string `json:"Dir"`
-	Main bool   `json:"Main"`
+	Path    string `json:"Path"`
+	Version string `json:"Version"`
+	Dir     string `json:"Dir"`
+	Main    bool   `json:"Main"`
 }
 
 func TestThirdPartyLicensesStrictMITBSD(t *testing.T) {
@@ -24,6 +25,7 @@ func TestThirdPartyLicensesStrictMITBSD(t *testing.T) {
 		t.Fatalf("go list -m -json all failed: %v\n%s", err, string(out))
 	}
 
+	dlDir := t.TempDir()
 	dec := json.NewDecoder(bytes.NewReader(out))
 	for {
 		var mod goModule
@@ -38,7 +40,12 @@ func TestThirdPartyLicensesStrictMITBSD(t *testing.T) {
 			continue
 		}
 		if mod.Dir == "" {
-			dl := exec.Command("go", "mod", "download", "-json", mod.Path)
+			spec := mod.Path
+			if mod.Version != "" {
+				spec = mod.Path + "@" + mod.Version
+			}
+			dl := exec.Command("go", "mod", "download", "-json", spec)
+			dl.Dir = dlDir
 			dlOut, dlErr := dl.CombinedOutput()
 			if dlErr != nil {
 				t.Fatalf("module %s has empty Dir and go mod download failed: %v\n%s", mod.Path, dlErr, string(dlOut))
