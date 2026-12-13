@@ -84,13 +84,13 @@ Built as a **100% pure-Go (`CGO_ENABLED=0`) single binary** with an embedded SQL
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.24/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.25/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.24/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.25/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -104,7 +104,7 @@ Clone https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, bu
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.24 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.25 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -186,6 +186,32 @@ By default, `ctx_execute` runs child processes with a credential-stripped enviro
 Repo-local configs (`.agy-dart/config.json` or `.agents/agy-dart.json`) are strictly **tighten-only** and reject `execEnvAllowlist` so an untrusted repository cannot expose extra host environment variables.
 
 ## Changelog
+
+### v1.21.25
+
+DSH now has a dedicated runtime so upgrading or removing it leaves OpenCode files intact. The native plugin scopes lookups to the current session and restores corrections after compaction. Download the [v1.21.25 source](https://github.com/zou172866/Antigravity-agy-dart/archive/refs/tags/v1.21.25.zip), run the install and doctor commands for each DSH profile, then restart DSH. Keep `--mcp-only` for MCP-only installs, which skip native session recovery.
+
+- **DSH 升级不再覆盖 OpenCode 的运行文件。** DeepSeek Harness 现在使用独立目录，卸载 DSH 时也会保留其他工具的共享目录。
+- **同一项目里的会话可以分开检索。** 原生插件会自动关联当前会话，避免默认查询读到另一个会话的记录。
+- **压缩后保留用户更正。** 例如用户先同意发版，后来要求暂停，恢复时会优先提示暂停。过长的指令可以分页读取，历史不完整时会明确提醒。
+
+**升级 DSH** 下载并解压 [v1.21.25 源码](https://github.com/zou172866/Antigravity-agy-dart/archive/refs/tags/v1.21.25.zip)，在解压后的仓库根目录运行以下命令，然后重启 DSH。多个配置请逐个替换 `desktop` 并执行。仅安装 MCP 的用户请保留 `--mcp-only`，该模式不启用原生会话恢复。
+
+```sh
+node bin/agy-dart.mjs install --target dsh --profile desktop
+node bin/agy-dart.mjs doctor --target dsh --profile desktop
+```
+
+**Antigravity 用户** 可在 agy-dart Context 面板点击「检查更新」→「立即更新」。DSH 需要单独执行上面的升级命令。
+
+<details>
+<summary>技术细节与验证 / Technical details and verification</summary>
+
+- DSH 的原生插件和两个 MCP 服务使用 `~/.agy-dart/dsh-runtime`。迁移时会保留旧共享目录。
+- 恢复时只从当前会话的用户消息中提取约束，排除压缩摘要、生成消息和继承的父会话历史。最多回看 8,192 个事件、256 KiB 用户文本。可通过 `ctx_resume` 获取分页提示，再用 `ctx_search` 继续读取。
+- 使用 DSH NEXT 自带的会话、工具管线和 MCP 客户端组件做离线验证。12 个并发会话共 36 次会话内检索均只命中自己的记录，连续压缩及长指令分页测试通过。未调用在线模型。
+
+</details>
 
 ### v1.21.24
 
