@@ -411,7 +411,15 @@ func popFieldSlice(fields *stablejson.Ordered, key string) bool {
 }
 
 func longestSliceField(fields stablejson.Ordered) string {
+	// Shed lower-priority slices first, preserving high-priority recovery slices
+	// (userConstraints > activeSkills > hotFiles) as long as possible.
+	protectedRank := map[string]int{
+		"hotFiles":        1,
+		"activeSkills":    2,
+		"userConstraints": 3,
+	}
 	bestKey := ""
+	bestRank := 999
 	bestBytes := 0
 	for _, f := range fields {
 		if f.Value == nil {
@@ -425,7 +433,9 @@ func longestSliceField(fields stablejson.Ordered) string {
 		if err != nil {
 			continue
 		}
-		if len(b) > bestBytes {
+		rank := protectedRank[f.Key]
+		if rank < bestRank || (rank == bestRank && len(b) > bestBytes) {
+			bestRank = rank
 			bestBytes = len(b)
 			bestKey = f.Key
 		}

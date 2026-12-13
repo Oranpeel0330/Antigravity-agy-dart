@@ -601,6 +601,48 @@ func TestCrushJSONAndShedReplyWireBudget(t *testing.T) {
 	}
 }
 
+func TestShedReplyPreservesRecoveryPriorityUnderWireCap(t *testing.T) {
+	bigEvents := make([]string, 40)
+	for i := range bigEvents {
+		bigEvents[i] = fmt.Sprintf("event-%02d-%s", i, strings.Repeat("e", 180))
+	}
+	bigSources := make([]string, 20)
+	for i := range bigSources {
+		bigSources[i] = fmt.Sprintf("source-%02d-%s", i, strings.Repeat("s", 160))
+	}
+	sr := newShedReply(stablejson.Ordered{
+		{Key: "sessionId", Value: "conv-shed-priority"},
+		{Key: "sessionCheckpoint", Value: &store.SessionCheckpoint{
+			Worktree:          "/tmp/ws",
+			ModifiedFiles:     []string{"a.go", "b.go"},
+			ModifiedFileCount: 2,
+		}},
+		{Key: "recentSources", Value: bigSources},
+		{Key: "recentEvents", Value: bigEvents},
+		{Key: "userConstraints", Value: []string{"Never violate wire budget"}},
+		{Key: "activeSkills", Value: []resumeActiveSkill{{Path: ".agents/skills/foo/SKILL.md", LastReadStep: 12}}},
+		{Key: "hotFiles", Value: []resumeHotFile{{Path: "internal/app.go", Role: "edited", LineRange: "L1-L40", DiskStatus: "OK"}}},
+	})
+
+	payload := sr.Fit(utf8cap.Budget(8800))
+	if utf8cap.EscapedLen(payload.Text) > 8800 {
+		t.Fatalf("wire frame exceeded 8800 B: %d", utf8cap.EscapedLen(payload.Text))
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(payload.Text), &parsed); err != nil {
+		t.Fatalf("shed output invalid JSON: %v", err)
+	}
+	if _, ok := parsed["userConstraints"]; !ok {
+		t.Fatalf("expected userConstraints preserved: %s", payload.Text)
+	}
+	if skills, ok := parsed["activeSkills"].([]any); !ok || len(skills) != 1 {
+		t.Fatalf("expected activeSkills preserved ahead of recentEvents/recentSources: %s", payload.Text)
+	}
+	if hot, ok := parsed["hotFiles"].([]any); !ok || len(hot) != 1 {
+		t.Fatalf("expected hotFiles preserved ahead of recentEvents/recentSources: %s", payload.Text)
+	}
+}
+
 func TestContextToolsFailFastInsidePluginDirAndResolveSQLiteFallback(t *testing.T) {
 	tmpDir := t.TempDir()
 	pluginCwd := filepath.Join(tmpDir, ".gemini", "config", "plugins", "agy-dart")

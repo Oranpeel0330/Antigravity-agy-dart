@@ -1,13 +1,13 @@
 # Sidecar Dashboard UI (`sidecars/dashboard/`)
 
-`agy-dart sidecar` serves an embedded Preact + TypeScript Context Inspector and Dynamic Island web dashboard (`sidecars/dashboard/index.html` and `/ui/*`) in both Standalone HTTP mode and SidecarApp iframe mode, backed by authenticated `/api/*` JSON endpoints and `/api/island-stream` SSE, under a strict CSP (`script-src 'self'`, zero inline `on*=` attributes).
+`agy-dart sidecar` serves an embedded Preact + TypeScript Context Inspector and Dynamic Island web dashboard (`sidecars/dashboard/index.html` and `/ui/*`) in both Standalone HTTP mode (backed by authenticated `/api/*` JSON endpoints and `/api/island-stream` SSE) and SidecarApp iframe mode (backed by authenticated `POST /api/*` endpoints and `/_sidecar/*` host RPCs; `/api/island-stream` SSE is Standalone-only), under a strict CSP (`script-src 'self'`, zero inline `on*=` attributes).
 
 ## Sub-features
 
 - `ui-standalone-load`: Serves `GET /` (`200`), `/preload.js`, and `/ui/*` (`styles.css`, `theme-init.js`, `popout-worker.js`, `favicon.svg`, `app.js`), injects `<meta name="agy-dart-version">` and `<meta name="agy-dart-token">`, and hydrates `#dashboard-version`, `#doctor-status`, and `#last-updated-text` via `/api/stats`, `/api/doctor`, `/api/cache-diag`, `/api/watchdog`, and `/api/resume`.
 - `ui-sidecar-app-auth`: Serves `GET /?token=<uiToken>` in SidecarApp mode (when all four `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN`, `ANTIGRAVITY_SIDECAR_WEB_PORT`, and `ANTIGRAVITY_SIDECAR_UI_TOKEN` are set), passes `X-Sidecar-Token` via `window.apiFetch`, and allows `POST /api/*` without `X-Frame-Options: DENY`.
-- `ui-language-toggle`: Toggles `#lang-zh-btn` (`中文`) and `#lang-en-btn` (`EN`), updating `localStorage['agy-dart-ui-lang']`, `.is-active`, and `[data-i18n="appTitle"]` / reactive labels.
-- `ui-appearance-menu`: Opens `#appearance-menu-btn`, selects palette (`#appearance-palette-sakura`, etc.) and theme (`#appearance-theme-mocha`, etc.), and updates `html[data-palette]` and `html[data-theme]`.
+- `ui-language-toggle`: Toggles `#lang-zh-btn` (`中文`) and `#lang-en-btn` (`EN`), updating `localStorage['agy-dart-ui-lang']`, `.is-active`, `[data-i18n="appTitle"]` / reactive labels, and persisting via `POST /api/watchdog/action`.
+- `ui-appearance-menu`: Opens `#appearance-menu-btn`, selects palette (`#appearance-palette-sakura`, etc.) and theme (`#appearance-theme-mocha`, etc.), updates `html[data-palette]` and `html[data-theme]`, and persists to SQLite via `POST /api/watchdog/action` (injected back as `data-saved-theme-mode` / `data-saved-palette` on reload).
 - `ui-section-jump-nav`: Clicks section chips (`[data-nav-target="gates-health-accordion"]`), sets `aria-current="true"`, expands target `<details>`, and scrolls into view.
 - `ui-lifecycle-gate-toggles`: Clicks `#toggle-cli-filter-btn` / `#toggle-read-dedup-btn`, calling `POST /api/cli-filter` / `POST /api/read-dedup` and flipping `data-enabled`.
 - `ui-handoff-drawer`: Opens `#kv-handoff-btn`, populates `#kv-handoff-preview` via `POST /api/handoff`, and closes via `#kv-handoff-close-btn`.
@@ -42,4 +42,5 @@ Preconditions:
 - Never reuse a running user Chrome/Edge profile; always pass `--user-data-dir=<TMP_DIR>/browser-profile` and kill only the spawned browser PID and sidecar PID on cleanup.
 - On Chinese (`zh-CN`) OS locales, `i18n.ts` defaults to `zh` when `localStorage['agy-dart-ui-lang']` is empty; do not assume the initial UI language is English.
 - The Preact dashboard displays `"Searching SQLite FTS5..."` / `"正在检索 SQLite FTS5..."` while `POST /api/search` is in flight, and `"Loading chunks for source..."` / `"正在加载该来源的分块..."` while `POST /api/source-chunks` is in flight; wait until that placeholder disappears before reading `#search-results`.
+- `/api/island-stream` SSE is Standalone-only (`SidecarAppFront.Serves` disables `KindStream`); SidecarApp mode hydrates via `POST /api/*` polling and `/_sidecar/*` host RPCs.
 - `context/ui/diagnostics.html` is **not** served by `agy-dart sidecar` (any HTTP route for it returns `404`); it is an MCP App resource (`ui://agy-dart/diagnostics.html`).

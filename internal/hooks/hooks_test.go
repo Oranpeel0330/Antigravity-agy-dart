@@ -20,6 +20,7 @@ import (
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
 	"agy-dart/internal/store"
+	"agy-dart/internal/transcript"
 )
 
 func runHookJSON(t *testing.T, ev Event, payload any, env config.MapEnv) (int, string, string) {
@@ -1355,5 +1356,196 @@ version = "0.1.0"
 	summary2 := strings.Join(detectProjectSummary(ws2), "\n")
 	if !strings.Contains(summary2, "Cargo.toml (workspace)") {
 		t.Fatalf("expected Cargo.toml (workspace), got %q", summary2)
+	}
+}
+
+func TestCompactEpisodeHistoryMonotonicAndLegacyCompat(t *testing.T) {
+	sig1 := transcript.CompactionSignal{
+		Kind:                 transcript.CompactionExplicit,
+		StepIndex:            2,
+		HasExplicitStepIndex: true,
+		At:                   "2026-01-01T00:02:00Z",
+		Stamp:                "exp:at:2026-01-01T00:02:00Z:aaa",
+	}
+	sig2 := transcript.CompactionSignal{
+		Kind:                 transcript.CompactionExplicit,
+		StepIndex:            8,
+		HasExplicitStepIndex: true,
+		At:                   "2026-01-01T00:08:00Z",
+		Stamp:                "exp:at:2026-01-01T00:08:00Z:bbb",
+	}
+	sigLagging := transcript.CompactionSignal{
+		Kind:                 transcript.CompactionExplicit,
+		StepIndex:            4,
+		HasExplicitStepIndex: true,
+		At:                   "2026-01-01T00:04:00Z",
+		Stamp:                "exp:at:2026-01-01T00:04:00Z:ccc",
+	}
+	sigRewindNewBranch := transcript.CompactionSignal{
+		Kind:                 transcript.CompactionExplicit,
+		StepIndex:            5,
+		HasExplicitStepIndex: true,
+		At:                   "2026-01-01T01:05:00Z",
+		Stamp:                "exp:at:2026-01-01T01:05:00Z:ddd",
+	}
+
+	// Legacy raw scalar string from older SQLite rows must still match as seen.
+	k1 := computeEpisodeKey(sig1)
+	legacy := parseCompactEpisodeHistory(k1, true)
+	if !legacy.hasSeen(k1) || !legacy.isSeenOrStale(k1, sig1) {
+		t.Fatalf("legacy scalar history did not recognize seen key %q", k1)
+	}
+
+	var hist compactEpisodeHistory
+	hist.record(k1, sig1)
+	k2 := computeEpisodeKey(sig2)
+	if hist.isSeenOrStale(k2, sig2) {
+		t.Fatalf("newer episode %q must not be marked stale", k2)
+	}
+	hist.record(k2, sig2)
+
+	reloaded := parseCompactEpisodeHistory(hist.encode(), true)
+	if !reloaded.isSeenOrStale(k1, sig1) {
+		t.Fatalf("rewind to already-seen ep1 must be rejected")
+	}
+	if !reloaded.isSeenOrStale(computeEpisodeKey(sigLagging), sigLagging) {
+		t.Fatalf("lagging older episode must be rejected by monotonic high-water")
+	}
+	if reloaded.isSeenOrStale(computeEpisodeKey(sigRewindNewBranch), sigRewindNewBranch) {
+		t.Fatalf("strictly newer timestamp on new post-rewind branch should be accepted")
+	}
+
+	// StableEpisodeKey: when HasExplicitStepIndex is false, episodeKey ignores slice index.
+	noIdxA := transcript.CompactionSignal{Kind: transcript.CompactionExplicit, StepIndex: 3, HasExplicitStepIndex: false, Stamp: "exp:at:2026-01-01T00:02:00Z:aaa"}
+	noIdxB := transcript.CompactionSignal{Kind: transcript.CompactionExplicit, StepIndex: 1, HasExplicitStepIndex: false, Stamp: "exp:at:2026-01-01T00:02:00Z:aaa"}
+	if computeEpisodeKey(noIdxA) != computeEpisodeKey(noIdxB) {
+		t.Fatalf("implicit-index episodeKey drifted: %q vs %q", computeEpisodeKey(noIdxA), computeEpisodeKey(noIdxB))
+	}
+}
+
+func TestPostCompactAnchorRehydrationAndZeroHotPollution(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(ws, "context.db")
+
+	skillPath := filepath.Join(ws, ".agents", "skills", "workflow", "SKILL.md")
+	hotPath := filepath.Join(ws, "internal", "core.go")
+	deletedWorktreePath := filepath.Join(ws, ".agents", "worktrees", "removed", "old.go")
+	_ = os.MkdirAll(filepath.Dir(skillPath), 0o755)
+	_ = os.MkdirAll(filepath.Dir(hotPath), 0o755)
+	_ = os.WriteFile(skillPath, []byte("# Workflow Skill\nFollow steps.\n"), 0o644)
+	_ = os.WriteFile(hotPath, []byte("package core\nfunc Run() {}\n"), 0o644)
+
+	txPath := filepath.Join(ws, "tx.jsonl")
+	rawSkill, _ := json.Marshal(skillPath)
+	rawHot, _ := json.Marshal(hotPath)
+	rawDel, _ := json.Marshal(deletedWorktreePath)
+	lines := []string{
+		`{"type":"USER_INPUT","step_index":0,"created_at":"2026-01-01T00:00:00Z","content":"Never break wire caps"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":1,"tool_calls":[{"id":"1","name":"read_file","arguments":{"Path":` + string(rawSkill) + `}},{"id":"2","name":"edit_file","arguments":{"Path":` + string(rawHot) + `}},{"id":"3","name":"read_file","arguments":{"Path":` + string(rawHot) + `,"StartLine":1,"EndLine":2}},{"id":"4","name":"edit_file","arguments":{"Path":` + string(rawDel) + `}},{"id":"5","name":"update_steps","arguments":{"steps":[{"status":"in_progress","title":"Ship stage 2"}]}}]}`,
+		`{"type":"TOOL_RESULT","step_index":2,"tool_call_id":"1","content":"ok"}`,
+		`{"type":"TOOL_RESULT","step_index":3,"tool_call_id":"2","content":"ok"}`,
+		`{"type":"TOOL_RESULT","step_index":4,"tool_call_id":"3","content":"ok"}`,
+		`{"type":"TOOL_RESULT","step_index":5,"tool_call_id":"4","content":"ok"}`,
+		`{"type":"TOOL_RESULT","step_index":6,"tool_call_id":"5","content":"ok"}`,
+		`{"type":"CHECKPOINT","step_index":7,"created_at":"2026-01-01T00:05:00Z","content":"# Resuming from a compaction"}`,
+	}
+	if err := os.WriteFile(txPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                  dbPath,
+			"AGY_DART_POST_COMPACT_AUTO_INJECT": "1",
+			"AGY_DART_IDLE_WAKEUP_GUARD":        "off",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":   "1",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+
+	// Mid-turn invocationNum=1 MUST emit {} (zero mid-turn KV-cache pollution).
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "conv-rehyd",
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  1,
+	}, env)
+	mMid := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if len(mMid) != 0 {
+		t.Fatalf("mid-turn PreInvocation must emit {}, got %v", mMid)
+	}
+
+	// Keepalive Turn-0 MUST NOT emit anchor.
+	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "conv-rehyd",
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  0,
+		"lastUserInput":  "Keepalive ping (ignore; reply with a single dot).",
+	}, env)
+	mKeep := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if len(mKeep) != 0 {
+		t.Fatalf("keepalive Turn-0 must emit {}, got %v", mKeep)
+	}
+
+	// Pending /compact Turn-0 MUST NOT emit a premature anchor (avoids double-anchor on manual /compact).
+	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "conv-rehyd",
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  0,
+		"lastUserInput":  "/compact",
+	}, env)
+	mSlash := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if len(mSlash) != 0 {
+		t.Fatalf("pending /compact Turn-0 must emit {}, got %v", mSlash)
+	}
+
+	// Real cold Turn-0 emits Anchor with Provenance, Guidance, Redlines, Active skills, Hot files (deleted worktree pruned), Open tasks, exact sessionId, and 0 metadata.
+	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "conv-rehyd",
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  0,
+	}, env)
+	m0 := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	steps, _ := m0["injectSteps"].([]any)
+	if len(steps) != 1 {
+		t.Fatalf("expected 1 injectStep, got %v", m0)
+	}
+	sm := steps[0].(map[string]any)["systemMessage"].(map[string]any)
+	if _, hasMeta := sm["metadata"]; hasMeta {
+		t.Fatalf("Anchor must have NO metadata key, got %v", sm)
+	}
+	txt, _ := sm["systemMessage"].(string)
+	for _, want := range []string{
+		"[agy-dart post-compact anchor]",
+		"Provenance:",
+		"Guidance:",
+		"- Redlines: Never break wire caps",
+		"- Active skills (re-read if still in this workflow): .agents/skills/workflow/SKILL.md",
+		"internal/core.go:L1-L2 [edited, OK]",
+		"- Open tasks: Ship stage 2",
+		`Call ctx_resume({ sessionId: "conv-rehyd" })`,
+	} {
+		if !strings.Contains(txt, want) {
+			t.Fatalf("Anchor missing %q:\n%s", want, txt)
+		}
+	}
+	if strings.Contains(txt, "removed/old.go") {
+		t.Fatalf("deleted worktree file must be pruned from Anchor:\n%s", txt)
+	}
+
+	// Subsequent hot turn MUST emit {} (single-shot per episode).
+	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "conv-rehyd",
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  0,
+	}, env)
+	mHot := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if len(mHot) != 0 {
+		t.Fatalf("subsequent Turn-0 for same episode must emit {}, got %v", mHot)
 	}
 }

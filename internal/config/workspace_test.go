@@ -188,3 +188,65 @@ func TestWorkspaceTightenOnlyConfigLayer(t *testing.T) {
 		t.Fatalf("expected fail-open WorkspaceConfigError on malformed JSON, got %+v", sBad)
 	}
 }
+
+func TestPostCompactConfigClampingAndWorkspaceTightenOnly(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(filepath.Join(ws, ".agy-dart"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify env clamping: postCompactAnchorMaxBytes 400..4000, postCompactInlineMaxTokens 0..12000.
+	clampedHigh := Load(MapEnv{
+		HomeDir: tmp,
+		CwdDir:  ws,
+		Vars: map[string]string{
+			"AGY_DART_POST_COMPACT_ANCHOR_MAX_BYTES":  "99999",
+			"AGY_DART_POST_COMPACT_INLINE_MAX_TOKENS": "50000",
+		},
+	})
+	if clampedHigh.PostCompactAnchorMaxBytes != 4000 || clampedHigh.PostCompactInlineMaxTokens != 12000 {
+		t.Fatalf("expected high clamp (4000, 12000), got (%d, %d)", clampedHigh.PostCompactAnchorMaxBytes, clampedHigh.PostCompactInlineMaxTokens)
+	}
+
+	clampedLow := Load(MapEnv{
+		HomeDir: tmp,
+		CwdDir:  ws,
+		Vars: map[string]string{
+			"AGY_DART_POST_COMPACT_ANCHOR_MAX_BYTES":  "100",
+			"AGY_DART_POST_COMPACT_INLINE_MAX_TOKENS": "0",
+		},
+	})
+	if clampedLow.PostCompactAnchorMaxBytes != 400 || clampedLow.PostCompactInlineMaxTokens != 0 {
+		t.Fatalf("expected low clamp (400, 0), got (%d, %d)", clampedLow.PostCompactAnchorMaxBytes, clampedLow.PostCompactInlineMaxTokens)
+	}
+
+	// Workspace config must NOT enable postCompactInlineMaxTokens from default 0.
+	wsCfg := filepath.Join(ws, ".agy-dart", "config.json")
+	if err := os.WriteFile(wsCfg, []byte(`{
+		"postCompactAnchorMaxBytes": 3500,
+		"postCompactInlineMaxTokens": 2000
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sRaise := LoadWithWorkspace(MapEnv{HomeDir: tmp, CwdDir: ws}, ws)
+	if sRaise.PostCompactAnchorMaxBytes != 2600 || sRaise.PostCompactInlineMaxTokens != 0 {
+		t.Fatalf("workspace must not raise anchor/inline caps: got anchor=%d inline=%d", sRaise.PostCompactAnchorMaxBytes, sRaise.PostCompactInlineMaxTokens)
+	}
+
+	// Workspace config CAN tighten postCompactInlineMaxTokens downward (4000 -> 1500) and anchor downward (2600 -> 1200).
+	if err := os.WriteFile(wsCfg, []byte(`{
+		"postCompactAnchorMaxBytes": 1200,
+		"postCompactInlineMaxTokens": 1500
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sTight := LoadWithWorkspace(MapEnv{
+		HomeDir: tmp,
+		CwdDir:  ws,
+		Vars:    map[string]string{"AGY_DART_POST_COMPACT_INLINE_MAX_TOKENS": "4000"},
+	}, ws)
+	if sTight.PostCompactAnchorMaxBytes != 1200 || sTight.PostCompactInlineMaxTokens != 1500 {
+		t.Fatalf("workspace should allow tightening: got anchor=%d inline=%d", sTight.PostCompactAnchorMaxBytes, sTight.PostCompactInlineMaxTokens)
+	}
+}

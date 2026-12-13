@@ -268,6 +268,26 @@ func ApplyWorkspaceLocal(snap Snapshot, workspaceDir string) Snapshot {
 				applyKey(spec, localLvl)
 			}
 
+		case key == "postCompactInlineMaxTokens":
+			if rawVal == nil {
+				recordReject(key, rawVal, "cannot clear numeric cap in workspace config")
+				continue
+			}
+			parsed, valid := spec.parse(rawVal, false)
+			if !valid {
+				recordReject(key, rawVal, "invalid postCompactInlineMaxTokens value")
+				continue
+			}
+			localInt := parsed.(int)
+			effInt, _ := snap.values[key].(int)
+			if localInt > effInt {
+				recordReject(key, rawVal, "cannot raise postCompactInlineMaxTokens above effective config")
+				continue
+			}
+			if localInt < effInt {
+				applyKey(spec, localInt)
+			}
+
 		default:
 			recordReject(key, rawVal, "privileged or non-tightenable key is not allowed in workspace config")
 		}

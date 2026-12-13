@@ -25,7 +25,7 @@ Two checks, both needed:
 
 ## Does your change touch it
 
-Run both checks when a diff touches any of these. Sync commit: `6bb6217`
+Run both checks when a diff touches any of these. Sync commit: `a5323ea`
 
 | Code | Model step or check |
 |---|---|

@@ -130,6 +130,10 @@ type WorkspaceRejection struct {
 	Reason string `json:"reason"`
 }
 
+const (
+	DefaultPostCompactAnchorMaxBytes = 2600
+)
+
 type Snapshot struct {
 	ConfigPath  string
 	FileExists  bool
@@ -176,6 +180,7 @@ type Snapshot struct {
 	ThinkingBurnMinCostSharePct    int
 	PostCompactAutoInject          bool
 	PostCompactAnchorMaxBytes      int
+	PostCompactInlineMaxTokens     int
 	HighReasoningSoftCompactRatio  float64
 	CacheTTLSec                    *float64
 	WindowTokens                   *float64
@@ -823,7 +828,8 @@ var keys = []keySpec{
 	{name: "thinkingBurnMinTokens", envKey: "AGY_DART_THINKING_BURN_MIN_TOKENS", defaultVal: 30000, parse: posInt(1000, 1000000), apply: func(s *Snapshot, v any) { s.ThinkingBurnMinTokens = v.(int) }},
 	{name: "thinkingBurnMinCostSharePct", envKey: "AGY_DART_THINKING_BURN_MIN_COST_SHARE_PCT", defaultVal: 60, parse: posInt(1, 100), apply: func(s *Snapshot, v any) { s.ThinkingBurnMinCostSharePct = v.(int) }},
 	{name: "postCompactAutoInject", envKey: "AGY_DART_POST_COMPACT_AUTO_INJECT", disableKey: "AGY_DART_DISABLE_POST_COMPACT_AUTO_INJECT", defaultVal: true, parse: parseBoolVal, apply: func(s *Snapshot, v any) { s.PostCompactAutoInject = v.(bool) }},
-	{name: "postCompactAnchorMaxBytes", envKey: "AGY_DART_POST_COMPACT_ANCHOR_MAX_BYTES", defaultVal: 1500, parse: posInt(400, 3000), apply: func(s *Snapshot, v any) { s.PostCompactAnchorMaxBytes = v.(int) }},
+	{name: "postCompactAnchorMaxBytes", envKey: "AGY_DART_POST_COMPACT_ANCHOR_MAX_BYTES", defaultVal: DefaultPostCompactAnchorMaxBytes, parse: posInt(400, 4000), apply: func(s *Snapshot, v any) { s.PostCompactAnchorMaxBytes = v.(int) }},
+	{name: "postCompactInlineMaxTokens", envKey: "AGY_DART_POST_COMPACT_INLINE_MAX_TOKENS", defaultVal: 0, parse: nonNegInt(0, 12000), apply: func(s *Snapshot, v any) { s.PostCompactInlineMaxTokens = v.(int) }},
 	{name: "highReasoningSoftCompactRatio", envKey: "AGY_DART_HIGH_REASONING_SOFT_COMPACT_RATIO", defaultVal: 0.50, parse: ratioClamped(0.25, 0.75, true), apply: func(s *Snapshot, v any) { s.HighReasoningSoftCompactRatio = v.(float64) }},
 	{name: "cacheTtlSec", envKey: "AGY_DART_CACHE_TTL_SEC", defaultVal: (*float64)(nil), parse: posFloatPtr, apply: func(s *Snapshot, v any) { s.CacheTTLSec = v.(*float64) }},
 	{name: "windowTokens", envKey: "AGY_DART_WINDOW_TOKENS", defaultVal: (*float64)(nil), parse: posFloatPtr, apply: func(s *Snapshot, v any) { s.WindowTokens = v.(*float64) }},

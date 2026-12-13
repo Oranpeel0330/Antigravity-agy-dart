@@ -143,18 +143,14 @@ func ReadTail(path pathutil.Abs, maxBytes int64) (Tail, error) {
 	for {
 		offset := st.Size() - window
 		start := max(int64(0), offset-1)
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return Tail{}, err
+		}
 		buf := make([]byte, st.Size()-start)
 		n, err := io.ReadFull(f, buf)
 		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			if _, serr := f.Seek(start, io.SeekStart); serr != nil {
-				return Tail{}, err
-			}
-			n, err = io.ReadFull(f, buf)
-			if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-				return Tail{}, err
-			}
+			return Tail{}, err
 		}
-		_, _ = f.Seek(0, io.SeekStart)
 
 		chunk := buf[:n]
 		if offset > 0 {

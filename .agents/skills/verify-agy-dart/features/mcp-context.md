@@ -7,7 +7,7 @@
 - `context-handshake`: Completes MCP `initialize` + `notifications/initialized` + `tools/list` with all 8 sorted `ctx_*` tools (`ctx_batch`..`ctx_stats`) and 0-byte `stderr`.
 - `context-doctor-isolation`: Confirms via `ctx_doctor` that `dbPath` resolves inside `TMP_DIR`, proving zero leakage to `~/.agy-dart/context.db`.
 - `context-index-search`: Indexes a Markdown fixture with `ctx_index` and retrieves ranked FTS5 snippets and `chunk_window` expansions with `ctx_search`.
-- `context-execute-batch-resume-stats-purge`: Runs `ctx_execute`, `ctx_batch`, `ctx_resume`, `ctx_stats`, and `ctx_purge` against the isolated DB and matching workspace session.
+- `context-execute-batch-resume-stats-purge`: Runs `ctx_execute`, `ctx_batch`, `ctx_resume` (clearing stale session read caches and returning wire-budgeted `activeSkills`/`hotFiles` when a transcript is located, preserving recovery fields ahead of `recentEvents`/`recentSources`), `ctx_stats`, and `ctx_purge` against the isolated DB and matching workspace session.
 - `context-mcp-app-resource`: Advertises `io.modelcontextprotocol/ui` (`text/html;profile=mcp-app`) in `initialize` capabilities and reads `ui://agy-dart/diagnostics.html` via `resources/list` + `resources/read`.
 - `context-wire-budget`: Enforces `len(line) <= 8800` UTF-8 bytes on every `tools/call` outbound JSON-RPC line (`encodeBounded`), disables Go HTML escaping, and preserves raw JSON request `id`s.
 
