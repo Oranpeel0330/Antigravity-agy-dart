@@ -8,20 +8,48 @@ import (
 type secretRule struct {
 	kind    string
 	re      *regexp.Regexp
-	replace func(match string, sub []string) string
+	replace func(match string, sub []string, fullText string, matchEnd int) string
 }
 
 var (
 	placeholderValueRE = regexp.MustCompile(`(?i)^(?:your[_-]|example|changeme|placeholder|dummy|fake[_-]|mock[_-]|sample[_-]|redacted|\[redacted|\$\{|\{\{|<[^>]+>|\*{4,}|x{6,}|0{8,}|123456)`)
 	codeExprValueRE    = regexp.MustCompile(`(?i)^(?:process\.env\.|os\.environ|env\.|config\.|opts\.|options\.|args\.|this\.)`)
-	anySecretHintRE    = regexp.MustCompile(`(?i)-----BEGIN |sk-|_live_|gh[pousr]_|github_pat_|AIza|A[KS]IA|xox[baprs]-|hf_|npm_|pypi-|Bearer\s|eyJ|:\/\/|(?:api_?key|secret_?key|access_?key|auth_?token|private_?key|client_?secret|db_?password|api_?secret|signing_?secret|access_?token|refresh_?token)`)
+	anySecretHintRE    = regexp.MustCompile(`(?i)-----BEGIN |sk-|_live_|gh[pousr]_|github_pat_|AIza|A[KS]IA|xox[baprs]-|hf_|npm_|pypi-|Bearer\s|eyJ|:\/\/|(?:(?:api|secret|access|auth|private|encryption|master)[_-]?key|(?:auth|access|refresh|session|bearer|api|secret)[_-]?token|(?:client|api|signing|jwt|webhook|session|cookie|app|token)[_-]?secret|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)`)
+	diagUpperIdentRE   = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)+$`)
+	diagSecretWordRE   = regexp.MustCompile(`(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)`)
+	diagFailWordRE     = regexp.MustCompile(`(?:^|_)(?:FAIL|FAILED|FAILURE|ERROR|FATAL|EXCEPTION|PANIC)(?:_|$)`)
+	diagCheckWordRE    = regexp.MustCompile(`(?:^|_)(?:BUILD|VALIDATION|TEST|CHECK|ASSERT|COMPILE|LINT)(?:_|$)`)
+	diagLocationRE     = regexp.MustCompile(`^[ \t]+(?:in|at)[ \t]+\S{1,280}:\d+(?::\d+)?(?:\s|$)`)
+	diagEndMarkerRE    = regexp.MustCompile(`^\r?\nEND_(?:RESULT|LOG|REPORT)(?:\r?\n|$)`)
+	colonBlankLineRE   = regexp.MustCompile(`:[ \t]*\r?\n$`)
 )
+
+func isSeparateDiagnostic(prefix, value, suffix, text string, end int) bool {
+	if suffix != "" || len(value) > 96 || !colonBlankLineRE.MatchString(prefix) {
+		return false
+	}
+	if !diagUpperIdentRE.MatchString(value) || diagSecretWordRE.MatchString(value) || !diagFailWordRE.MatchString(value) {
+		return false
+	}
+	if end < 0 || end > len(text) {
+		return false
+	}
+	restEnd := end + 360
+	if restEnd > len(text) {
+		restEnd = len(text)
+	}
+	rest := text[end:restEnd]
+	if diagLocationRE.MatchString(rest) {
+		return true
+	}
+	return diagCheckWordRE.MatchString(value) && diagEndMarkerRE.MatchString(rest)
+}
 
 var secretRules = []secretRule{
 	{
 		kind: "PRIVATE_KEY",
 		re:   regexp.MustCompile(`-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----[\s\S]+?-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----`),
-		replace: func(match string, _ []string) string {
+		replace: func(match string, _ []string, _ string, _ int) string {
 			if len(match) > 16512 {
 				return match
 			}
@@ -31,57 +59,57 @@ var secretRules = []secretRule{
 	{
 		kind:    "ANTHROPIC_KEY",
 		re:      regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}\b`),
-		replace: func(string, []string) string { return "[REDACTED:ANTHROPIC_KEY]" },
+		replace: func(string, []string, string, int) string { return "[REDACTED:ANTHROPIC_KEY]" },
 	},
 	{
 		kind:    "OPENAI_KEY",
 		re:      regexp.MustCompile(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b`),
-		replace: func(string, []string) string { return "[REDACTED:OPENAI_KEY]" },
+		replace: func(string, []string, string, int) string { return "[REDACTED:OPENAI_KEY]" },
 	},
 	{
 		kind:    "STRIPE_KEY",
 		re:      regexp.MustCompile(`\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b`),
-		replace: func(string, []string) string { return "[REDACTED:STRIPE_KEY]" },
+		replace: func(string, []string, string, int) string { return "[REDACTED:STRIPE_KEY]" },
 	},
 	{
 		kind:    "GITHUB_TOKEN",
 		re:      regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b`),
-		replace: func(string, []string) string { return "[REDACTED:GITHUB_TOKEN]" },
+		replace: func(string, []string, string, int) string { return "[REDACTED:GITHUB_TOKEN]" },
 	},
 	{
 		kind:    "GOOGLE_API_KEY",
 		re:      regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}\b`),
-		replace: func(string, []string) string { return "[REDACTED:GOOGLE_API_KEY]" },
+		replace: func(string, []string, string, int) string { return "[REDACTED:GOOGLE_API_KEY]" },
 	},
 	{
 		kind:    "AWS_ACCESS_KEY",
 		re:      regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
-		replace: func(string, []string) string { return "[REDACTED:AWS_ACCESS_KEY]" },
+		replace: func(string, []string, string, int) string { return "[REDACTED:AWS_ACCESS_KEY]" },
 	},
 	{
 		kind:    "SLACK_TOKEN",
 		re:      regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`),
-		replace: func(string, []string) string { return "[REDACTED:SLACK_TOKEN]" },
+		replace: func(string, []string, string, int) string { return "[REDACTED:SLACK_TOKEN]" },
 	},
 	{
 		kind:    "HF_TOKEN",
 		re:      regexp.MustCompile(`\bhf_[A-Za-z0-9]{25,}\b`),
-		replace: func(string, []string) string { return "[REDACTED:HF_TOKEN]" },
+		replace: func(string, []string, string, int) string { return "[REDACTED:HF_TOKEN]" },
 	},
 	{
 		kind:    "NPM_TOKEN",
 		re:      regexp.MustCompile(`\bnpm_[A-Za-z0-9]{30,}\b`),
-		replace: func(string, []string) string { return "[REDACTED:NPM_TOKEN]" },
+		replace: func(string, []string, string, int) string { return "[REDACTED:NPM_TOKEN]" },
 	},
 	{
 		kind:    "PYPI_TOKEN",
 		re:      regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{30,}\b`),
-		replace: func(string, []string) string { return "[REDACTED:PYPI_TOKEN]" },
+		replace: func(string, []string, string, int) string { return "[REDACTED:PYPI_TOKEN]" },
 	},
 	{
 		kind: "BEARER_TOKEN",
 		re:   regexp.MustCompile(`(?i)(\bAuthorization\s*:\s*Bearer\s+)([A-Za-z0-9._~+/-]{20,}=*)`),
-		replace: func(match string, sub []string) string {
+		replace: func(match string, sub []string, _ string, _ int) string {
 			if placeholderValueRE.MatchString(sub[2]) {
 				return match
 			}
@@ -91,12 +119,12 @@ var secretRules = []secretRule{
 	{
 		kind:    "JWT",
 		re:      regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`),
-		replace: func(string, []string) string { return "[REDACTED:JWT]" },
+		replace: func(string, []string, string, int) string { return "[REDACTED:JWT]" },
 	},
 	{
 		kind: "DB_URL_PASSWORD",
 		re:   regexp.MustCompile(`(?i)(\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^:\s/@]{1,64}:)([^@\s/]{4,})(@)`),
-		replace: func(match string, sub []string) string {
+		replace: func(match string, sub []string, _ string, _ int) string {
 			if placeholderValueRE.MatchString(sub[2]) {
 				return match
 			}
@@ -106,7 +134,7 @@ var secretRules = []secretRule{
 	{
 		kind: "URL_PASSWORD",
 		re:   regexp.MustCompile(`(?i)(\b(?:https?|socks(?:4a?|5h?)?):\/\/[^:\s/@"'\x60]{0,64}:)([^@\s/"'\x60]+)(@[^\s/"'\x60,;)\]])`),
-		replace: func(match string, sub []string) string {
+		replace: func(match string, sub []string, _ string, _ int) string {
 			if placeholderValueRE.MatchString(sub[2]) {
 				return match
 			}
@@ -115,8 +143,11 @@ var secretRules = []secretRule{
 	},
 	{
 		kind: "ENV_SECRET",
-		re:   regexp.MustCompile(`(?im)((?:^|[\s,{])["']?(?:[A-Za-z][A-Za-z0-9_]{0,40}_)?(?:api_?key|secret_?key|access_?key|auth_?token|private_?key|client_?secret|db_?password|api_?secret|signing_?secret|access_?token|refresh_?token)["']?\s*[:=]\s*["']?)([^\s"',;}\r\n]{12,})(["']?)`),
-		replace: func(match string, sub []string) string {
+		re:   regexp.MustCompile(`(?im)((?:^|[\s,{(])["']?(?:[A-Za-z][A-Za-z0-9_-]{0,40}[_-])?(?:api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|api[_-]?secret|signing[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|session[_-]?secret|cookie[_-]?secret|app[_-]?secret|token[_-]?secret|encryption[_-]?key|master[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?token|secret[_-]?token|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)["']?\s*[:=]\s*["']?)([^\s"'\x60,;}\r\n]{12,})(["']?)`),
+		replace: func(match string, sub []string, fullText string, matchEnd int) string {
+			if isSeparateDiagnostic(sub[1], sub[2], sub[3], fullText, matchEnd) {
+				return match
+			}
 			val := sub[2]
 			if placeholderValueRE.MatchString(val) ||
 				codeExprValueRE.MatchString(val) ||
@@ -215,7 +246,7 @@ func applyRulePlain(out string, rule secretRule) (string, int, bool) {
 				sub[i] = out[idx[2*i]:idx[2*i+1]]
 			}
 		}
-		rep := rule.replace(full, sub)
+		rep := rule.replace(full, sub, out, idx[1])
 		if rep != full {
 			hits++
 		}
@@ -272,7 +303,7 @@ func Redact(s string) (out string, hits int) {
 						sub[i] = plain[idx[2*i]:idx[2*i+1]]
 					}
 				}
-				rep := rule.replace(full, sub)
+				rep := rule.replace(full, sub, plain, idx[1])
 				if rep == full {
 					continue
 				}

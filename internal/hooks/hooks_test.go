@@ -1464,20 +1464,8 @@ func TestPostCompactAnchorRehydrationAndZeroHotPollution(t *testing.T) {
 		CwdDir:  ws,
 	}
 
-	// Mid-turn invocationNum=1 MUST emit {} (zero mid-turn KV-cache pollution).
-	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
-		"conversationId": "conv-rehyd",
-		"cwd":            ws,
-		"transcriptPath": txPath,
-		"invocationNum":  1,
-	}, env)
-	mMid := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-	if len(mMid) != 0 {
-		t.Fatalf("mid-turn PreInvocation must emit {}, got %v", mMid)
-	}
-
 	// Keepalive Turn-0 MUST NOT emit anchor.
-	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
 		"conversationId": "conv-rehyd",
 		"cwd":            ws,
 		"transcriptPath": txPath,
@@ -1502,12 +1490,12 @@ func TestPostCompactAnchorRehydrationAndZeroHotPollution(t *testing.T) {
 		t.Fatalf("pending /compact Turn-0 must emit {}, got %v", mSlash)
 	}
 
-	// Real cold Turn-0 emits Anchor with Provenance, Guidance, Redlines, Active skills, Hot files (deleted worktree pruned), Open tasks, exact sessionId, and 0 metadata.
+	// Mid-turn cold-boundary invocationNum=1 (v1.21.17 #30/#31) emits Anchor once with Provenance, Guidance, Redlines, Active skills, Hot files (deleted worktree pruned), Open tasks, exact sessionId, and 0 metadata.
 	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
 		"conversationId": "conv-rehyd",
 		"cwd":            ws,
 		"transcriptPath": txPath,
-		"invocationNum":  0,
+		"invocationNum":  1,
 	}, env)
 	m0 := assertSingleJSONLineZeroStderr(t, code, out, errStr)
 	steps, _ := m0["injectSteps"].([]any)
@@ -1537,15 +1525,17 @@ func TestPostCompactAnchorRehydrationAndZeroHotPollution(t *testing.T) {
 		t.Fatalf("deleted worktree file must be pruned from Anchor:\n%s", txt)
 	}
 
-	// Subsequent hot turn MUST emit {} (single-shot per episode).
-	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
-		"conversationId": "conv-rehyd",
-		"cwd":            ws,
-		"transcriptPath": txPath,
-		"invocationNum":  0,
-	}, env)
-	mHot := assertSingleJSONLineZeroStderr(t, code, out, errStr)
-	if len(mHot) != 0 {
-		t.Fatalf("subsequent Turn-0 for same episode must emit {}, got %v", mHot)
+	// Subsequent hot invocations (both Turn-0 and invocationNum=2) MUST emit {} (single-shot per episode).
+	for _, invNum := range []int{0, 2} {
+		code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
+			"conversationId": "conv-rehyd",
+			"cwd":            ws,
+			"transcriptPath": txPath,
+			"invocationNum":  invNum,
+		}, env)
+		mHot := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if len(mHot) != 0 {
+			t.Fatalf("subsequent invocationNum=%d for same episode must emit {}, got %v", invNum, mHot)
+		}
 	}
 }

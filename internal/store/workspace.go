@@ -180,6 +180,42 @@ func ResolveRootSessionID(q Q, cid identity.ConvID) identity.ConvID {
 	return cur
 }
 
+// SessionFamilyIDs returns all known session IDs whose watchdog_lease links back to root.
+func SessionFamilyIDs(q Q, root identity.ConvID) []identity.ConvID {
+	cleanRoot := sanitizeSessionWorkspaceConvID(string(root))
+	if cleanRoot == "" {
+		return nil
+	}
+	rows, err := q.qe.Query("SELECT key, value FROM meta WHERE key LIKE 'watchdog_lease:%'")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	seen := map[identity.ConvID]bool{cleanRoot: true}
+	var out []identity.ConvID
+	for rows.Next() {
+		var k, v string
+		if rows.Scan(&k, &v) != nil || !strings.HasPrefix(strings.TrimSpace(v), "{") {
+			continue
+		}
+		cid := sanitizeSessionWorkspaceConvID(strings.TrimPrefix(k, "watchdog_lease:"))
+		if cid == "" || seen[cid] {
+			continue
+		}
+		var wl leaseWorkspaceWire
+		if json.Unmarshal([]byte(v), &wl) != nil {
+			continue
+		}
+		if sanitizeSessionWorkspaceConvID(string(wl.RootSessionID)) == cleanRoot ||
+			sanitizeSessionWorkspaceConvID(string(wl.RootConversationID)) == cleanRoot ||
+			sanitizeSessionWorkspaceConvID(string(wl.ParentConversationID)) == cleanRoot {
+			seen[cid] = true
+			out = append(out, cid)
+		}
+	}
+	return out
+}
+
 // ResolveSessionWorkspace resolves a validated non-plugin workspace directory for one or more explicit
 // conversation/session IDs by checking session_workspace:*, watchdog_lease:*, and session_checkpoints.worktree.
 func ResolveSessionWorkspace(q Q, sessionIDs []string, opts SessionWorkspaceOptions) (pathutil.ConfirmedRoot, bool) {

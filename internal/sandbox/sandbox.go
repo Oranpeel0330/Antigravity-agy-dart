@@ -38,6 +38,7 @@ const (
 	NodeJS
 	Python
 	PowerShell
+	Pwsh
 	Cmd
 )
 
@@ -53,6 +54,8 @@ func (l Language) String() string {
 		return "python"
 	case PowerShell:
 		return "powershell"
+	case Pwsh:
+		return "pwsh"
 	case Cmd:
 		return "cmd"
 	default:
@@ -70,8 +73,10 @@ func ParseLanguage(raw string) (Language, bool) {
 		return NodeJS, true
 	case "python", "python3", "py":
 		return Python, true
-	case "powershell", "pwsh":
+	case "powershell":
 		return PowerShell, true
+	case "pwsh":
+		return Pwsh, true
 	case "cmd", "bat":
 		return Cmd, true
 	default:
@@ -112,6 +117,7 @@ type Job struct {
 	EnvAllowlist []string
 	Stdin        io.Reader
 	Archive      *LargeOutputArchive
+	Snapshot     *ExecutionSnapshot
 	SourceID     string
 }
 
@@ -229,6 +235,40 @@ func Run(ctx context.Context, j Job) (Output, error) {
 		}, err
 	}
 
+	if j.Snapshot != nil {
+		outPem := security.NewPEMStreamFilter()
+		errPem := security.NewPEMStreamFilter()
+		var outMu, errMu sync.Mutex
+		spec.OnStdout = func(chunk []byte) {
+			outMu.Lock()
+			filtered := outPem.Write(chunk)
+			outMu.Unlock()
+			if len(filtered) > 0 {
+				j.Snapshot.Push("stdout", filtered)
+			}
+		}
+		spec.OnStderr = func(chunk []byte) {
+			errMu.Lock()
+			filtered := errPem.Write(chunk)
+			errMu.Unlock()
+			if len(filtered) > 0 {
+				j.Snapshot.Push("stderr", filtered)
+			}
+		}
+		res, runErr := proc.Run(ctx, spec)
+		outMu.Lock()
+		if rem := outPem.Flush(); len(rem) > 0 {
+			j.Snapshot.Push("stdout", rem)
+		}
+		outMu.Unlock()
+		errMu.Lock()
+		if rem := errPem.Flush(); len(rem) > 0 {
+			j.Snapshot.Push("stderr", rem)
+		}
+		errMu.Unlock()
+		return finalizeOutput(res, runErr, maxBytes, j.Archive, j.SourceID)
+	}
+
 	res, runErr := proc.Run(ctx, spec)
 	return finalizeOutput(res, runErr, maxBytes, j.Archive, j.SourceID)
 }
@@ -315,9 +355,14 @@ func filterAndSpill(c proc.Captured, maxBytes int, archive *LargeOutputArchive, 
 		var tb bytes.Buffer
 		tb.Write(tf.Write(c.Tail))
 		tb.Write(tf.Flush())
-		tail = SafeArchiveTail(utf8cap.WellFormed(tb.String()))
+		rawTail := utf8cap.WellFormed(tb.String())
+		tail = SafeArchiveTail(rawTail)
 		if tail == "" {
-			tail = utf8cap.WellFormed(tb.String())
+			if strings.Contains(strings.TrimRight(rawTail, " \t\r\n"), "\n") {
+				tail = ""
+			} else {
+				tail = RetainedOutputEdges("", rawTail, "")
+			}
 		}
 	}
 
@@ -391,14 +436,15 @@ func buildSpec(j Job, workdir string, childEnv []string, timeout time.Duration, 
 			Timeout: timeout,
 		}, nil, nil
 
-	case PowerShell:
+	case PowerShell, Pwsh:
+		preferPwsh := j.Language == Pwsh
 		if trimmedFile != "" {
 			if runtime.GOOS == "windows" && isBatchExt(scriptPath) {
 				return buildCmdBatchSpec(scriptPath, j.Args, workdir, childEnv, j.Stdin, capture, timeout)
 			}
-			return buildPowerShellFileSpec(scriptPath, j.Args, workdir, childEnv, j.Stdin, capture, timeout)
+			return buildPowerShellFileSpec(scriptPath, j.Args, workdir, childEnv, j.Stdin, capture, timeout, preferPwsh)
 		}
-		return buildPowerShellInlineSpec(j.Code, j.Args, workdir, childEnv, j.Stdin, capture, timeout)
+		return buildPowerShellInlineSpec(j.Code, j.Args, workdir, childEnv, j.Stdin, capture, timeout, preferPwsh)
 
 	case Cmd:
 		if trimmedFile != "" {
@@ -412,9 +458,9 @@ func buildSpec(j Job, workdir string, childEnv []string, timeout time.Duration, 
 				if isBatchExt(scriptPath) {
 					return buildCmdBatchSpec(scriptPath, j.Args, workdir, childEnv, j.Stdin, capture, timeout)
 				}
-				return buildPowerShellFileSpec(scriptPath, j.Args, workdir, childEnv, j.Stdin, capture, timeout)
+				return buildPowerShellFileSpec(scriptPath, j.Args, workdir, childEnv, j.Stdin, capture, timeout, true)
 			}
-			return buildPowerShellInlineSpec(j.Code, j.Args, workdir, childEnv, j.Stdin, capture, timeout)
+			return buildPowerShellInlineSpec(j.Code, j.Args, workdir, childEnv, j.Stdin, capture, timeout, true)
 		}
 		sh := "/bin/sh"
 		for _, kv := range childEnv {
@@ -461,8 +507,8 @@ func resolvePythonBinary() (string, error) {
 	return "", errors.New("python runtime not found")
 }
 
-func buildPowerShellInlineSpec(code string, args []string, workdir string, childEnv []string, stdin io.Reader, capture proc.Capture, timeout time.Duration) (proc.Spec, func(), error) {
-	spec, cleanup, err := proc.StagePowerShellScript(code, args, "")
+func buildPowerShellInlineSpec(code string, args []string, workdir string, childEnv []string, stdin io.Reader, capture proc.Capture, timeout time.Duration, preferPwsh bool) (proc.Spec, func(), error) {
+	spec, cleanup, err := proc.StagePowerShellScriptWithOptions(code, args, "", preferPwsh, childEnv)
 	if err != nil {
 		return proc.Spec{}, nil, err
 	}
@@ -493,7 +539,7 @@ func buildPowerShellInlineSpec(code string, args []string, workdir string, child
 	return spec, cleanup, nil
 }
 
-func buildPowerShellFileSpec(scriptPath string, args []string, workdir string, childEnv []string, stdin io.Reader, capture proc.Capture, timeout time.Duration) (proc.Spec, func(), error) {
+func buildPowerShellFileSpec(scriptPath string, args []string, workdir string, childEnv []string, stdin io.Reader, capture proc.Capture, timeout time.Duration, preferPwsh bool) (proc.Spec, func(), error) {
 	raw, err := os.ReadFile(scriptPath)
 	if err == nil && needsUTF8BomStaging(raw) {
 		f, tmpErr := os.CreateTemp("", "agy-dart-psfile-*.ps1")
@@ -504,7 +550,7 @@ func buildPowerShellFileSpec(scriptPath string, args []string, workdir string, c
 			_ = f.Chmod(0o600)
 			_ = f.Close()
 			if wErr == nil {
-				spec, c2, err2 := invokePowerShellFileSpec(tmpPath, args, workdir, childEnv, stdin, capture, timeout)
+				spec, c2, err2 := invokePowerShellFileSpec(tmpPath, args, workdir, childEnv, stdin, capture, timeout, preferPwsh)
 				return spec, func() {
 					cleanup()
 					if c2 != nil {
@@ -515,11 +561,11 @@ func buildPowerShellFileSpec(scriptPath string, args []string, workdir string, c
 			cleanup()
 		}
 	}
-	return invokePowerShellFileSpec(scriptPath, args, workdir, childEnv, stdin, capture, timeout)
+	return invokePowerShellFileSpec(scriptPath, args, workdir, childEnv, stdin, capture, timeout, preferPwsh)
 }
 
-func invokePowerShellFileSpec(targetPath string, args []string, workdir string, childEnv []string, stdin io.Reader, capture proc.Capture, timeout time.Duration) (proc.Spec, func(), error) {
-	psBin, err := resolvePowerShellBinary()
+func invokePowerShellFileSpec(targetPath string, args []string, workdir string, childEnv []string, stdin io.Reader, capture proc.Capture, timeout time.Duration, preferPwsh bool) (proc.Spec, func(), error) {
+	psBin, err := proc.ResolvePowerShellBinary(preferPwsh, childEnv)
 	if err != nil {
 		return proc.Spec{}, nil, err
 	}
@@ -539,7 +585,7 @@ func invokePowerShellFileSpec(targetPath string, args []string, workdir string, 
 		strings.Join(psArgItems, ", "),
 		strings.Join(clearTargets, ", "),
 	)
-	psArgs := []string{"-NoProfile", "-NonInteractive"}
+	psArgs := []string{"-NoLogo", "-NoProfile", "-NonInteractive"}
 	if stdin == nil {
 		psArgs = append(psArgs, "-InputFormat", "None")
 	}
@@ -556,13 +602,7 @@ func invokePowerShellFileSpec(targetPath string, args []string, workdir string, 
 }
 
 func resolvePowerShellBinary() (string, error) {
-	if runtime.GOOS == "windows" {
-		if p, err := proc.SystemBinary(`WindowsPowerShell\v1.0\powershell.exe`); err == nil {
-			return p, nil
-		}
-		return exec.LookPath("powershell.exe")
-	}
-	return exec.LookPath("pwsh")
+	return proc.ResolvePowerShellBinary(true, nil)
 }
 
 func needsUTF8BomStaging(raw []byte) bool {
@@ -1003,8 +1043,8 @@ func DetectRuntimes() map[string]RuntimeInfo {
 		out["python"] = RuntimeInfo{}
 	}
 
-	if p, err := resolvePowerShellBinary(); err == nil {
-		out["powershell"] = probe("powershell", p, "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()")
+	if p, err := proc.ResolvePowerShellBinary(true, nil); err == nil {
+		out["powershell"] = probe("powershell", p, "-NoLogo", "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()")
 	} else {
 		out["powershell"] = RuntimeInfo{}
 	}

@@ -94,7 +94,7 @@ func SanitizeConvID(raw string) ConvID {
 		return ""
 	}
 	switch strings.ToLower(trimmed) {
-	case "default", "all", "lifetime", "app":
+	case "default", "all", "lifetime", "app", "__unbound__":
 		return ""
 	}
 	return ConvID(trimmed)
@@ -213,11 +213,11 @@ func Classify(b Bag) Identity {
 	var sess SessionID
 	var anon bool
 	trimmedSess := strings.TrimSpace(b.SessionID)
-	if strings.HasPrefix(strings.ToLower(trimmedSess), "workspace:") {
+	if direct != "" {
+		sess = SessionID(direct)
+	} else if strings.HasPrefix(strings.ToLower(trimmedSess), "workspace:") {
 		sess = SessionID(trimmedSess)
 		anon = true
-	} else if direct != "" {
-		sess = SessionID(direct)
 	} else {
 		sess = "default"
 	}

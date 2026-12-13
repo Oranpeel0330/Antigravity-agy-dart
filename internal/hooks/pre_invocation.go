@@ -248,30 +248,50 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 				return store.SetMeta(tx.Q, invKey, hist.encode())
 			})
 
-			isTurn0 := !c.Turn.HasInvocationNum || c.Turn.InvocationNum == 0
-			if rt.Config.PostCompactAutoInject && isTurn0 && !isKeepaliveTurn && !isCompactCmd {
+			isMidTurnContinuation := c.Turn.HasInvocationNum && c.Turn.InvocationNum >= 1
+			isValidAnchorInvocation := !c.Turn.HasInvocationNum || c.Turn.InvocationNum >= 0
+			isPendingSlashCompact := !isMidTurnContinuation && isCompactCmd
+			isPrimaryConv := c.ID.Role == identity.Primary &&
+				!convID.IsDefaultOrEmpty() &&
+				!strings.HasPrefix(strings.ToLower(string(convID)), "workspace:")
+			if rt.Config.PostCompactAutoInject && isValidAnchorInvocation && isPrimaryConv && !isKeepaliveTurn && !isPendingSlashCompact {
 				anchorKey := store.KeyCompactAnchorInjected(convID)
 				alreadyDone := false
 				if rawPrev, hasPrev, err := store.GetMeta(db.Q, anchorKey); err == nil && hasPrev {
 					alreadyDone = parseCompactEpisodeHistory(rawPrev, true).isSeenOrStale(episodeKey, sig)
 				}
 				if !alreadyDone {
-					anchorText := buildAnchorForSession(db, c, txPath, rt.Config.PostCompactAnchorMaxBytes, rt.Config.PostCompactInlineMaxTokens, snapshotHashes)
-					if anchorText != "" {
-						return Outcome[PreInvocationVerdict]{
-							Verdict: Anchor(anchorText),
-							Sealed: func(tx *store.Tx) error {
-								rawPrev, ok, err := store.GetMeta(tx.Q, anchorKey)
-								if err != nil {
-									return err
-								}
-								hist := parseCompactEpisodeHistory(rawPrev, ok)
-								if hist.isSeenOrStale(episodeKey, sig) {
-									return errAnchorAlreadyInjected
-								}
-								hist.record(episodeKey, sig)
-								return store.SetMeta(tx.Q, anchorKey, hist.encode())
-							},
+					if sig.CtxResumeDeliveredAfterCompact || sig.CompactionEpisodeStale {
+						_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
+							rawPrev, ok, err := store.GetMeta(tx.Q, anchorKey)
+							if err != nil {
+								return err
+							}
+							hist := parseCompactEpisodeHistory(rawPrev, ok)
+							if hist.isSeenOrStale(episodeKey, sig) {
+								return nil
+							}
+							hist.record(episodeKey, sig)
+							return store.SetMeta(tx.Q, anchorKey, hist.encode())
+						})
+					} else {
+						anchorText := buildAnchorForSession(db, c, txPath, rt.Config.PostCompactAnchorMaxBytes, rt.Config.PostCompactInlineMaxTokens, snapshotHashes)
+						if anchorText != "" {
+							return Outcome[PreInvocationVerdict]{
+								Verdict: Anchor(anchorText),
+								Sealed: func(tx *store.Tx) error {
+									rawPrev, ok, err := store.GetMeta(tx.Q, anchorKey)
+									if err != nil {
+										return err
+									}
+									hist := parseCompactEpisodeHistory(rawPrev, ok)
+									if hist.isSeenOrStale(episodeKey, sig) {
+										return errAnchorAlreadyInjected
+									}
+									hist.record(episodeKey, sig)
+									return store.SetMeta(tx.Q, anchorKey, hist.encode())
+								},
+							}
 						}
 					}
 				}
@@ -313,18 +333,35 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 	}
 	cwdDir := string(c.Cwd)
 
+	resumeCall := "ctx_resume({})"
+	if c.ID.Direct != "" && c.ID.Direct != "default" {
+		if safeID := identity.SanitizeConvID(string(c.ID.Direct)); safeID != "" {
+			if redacted, _ := security.Redact(string(safeID)); redacted == string(safeID) {
+				resumeCall = fmt.Sprintf("ctx_resume({ sessionId: %q })", string(safeID))
+			}
+		}
+	}
+
 	var redlineLine string
+	var omittedConstraintsLine string
 	if txPath != "" {
 		if res, err := transcript.RecoverUserInstructions(txPath); err == nil && len(res.Instructions) > 0 {
 			var parts []string
+			constraintsOmitted := res.Incomplete || len(res.Instructions) > 3
 			for i, inst := range res.Instructions {
 				if i >= 3 {
 					break
 				}
 				flat := strings.Join(strings.Fields(inst.Text), " ")
 				if flat != "" {
+					if len(flat) > 160 {
+						constraintsOmitted = true
+					}
 					parts = append(parts, utf8cap.Truncate(flat, 160))
 				}
+			}
+			if constraintsOmitted {
+				omittedConstraintsLine = fmt.Sprintf("- Some user constraints were omitted from this preview. Call %s for the remaining instructions. Verify permissions before acting. If unclear, ask the user.", resumeCall)
 			}
 			if len(parts) > 0 {
 				redlineLine = "- Redlines: " + strings.Join(parts, " | ")
@@ -356,8 +393,8 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 
 	var cp store.SessionCheckpoint
 	hasCP := false
-	if db != nil {
-		if got, err := db.Checkpoint(c.ID.Session); err == nil {
+	if db != nil && !c.ID.Direct.IsDefaultOrEmpty() && !strings.HasPrefix(strings.ToLower(string(c.ID.Direct)), "workspace:") {
+		if got, err := db.Checkpoint(identity.SessionID(c.ID.Direct)); err == nil {
 			cp = got
 			hasCP = true
 		}
@@ -401,24 +438,32 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 	}
 
 	var openTasksLine string
+	var openTasksOmittedLine string
 	if len(segReport.OpenTasks) > 0 {
 		var parts []string
+		tasksOmitted := segReport.OpenTasksOmitted || len(segReport.OpenTasks) > 4
 		for i, task := range segReport.OpenTasks {
 			if i >= 4 {
 				break
 			}
 			flat := strings.Join(strings.Fields(task), " ")
 			if flat != "" {
+				if len(flat) > 100 || strings.HasSuffix(flat, "...") {
+					tasksOmitted = true
+				}
 				parts = append(parts, utf8cap.Truncate(flat, 100))
 			}
+		}
+		if tasksOmitted {
+			openTasksOmittedLine = "- Partial task list. Check task.md for remaining items."
 		}
 		if len(parts) > 0 {
 			openTasksLine = "- Open tasks: " + strings.Join(parts, " | ")
 		}
 	}
 
-	prioritySections := make([]string, 0, 5)
-	for _, sec := range []string{redlineLine, skillsLine, hotFilesLine, failingLine, openTasksLine} {
+	prioritySections := make([]string, 0, 7)
+	for _, sec := range []string{omittedConstraintsLine, redlineLine, skillsLine, hotFilesLine, failingLine, openTasksOmittedLine, openTasksLine} {
 		if sec != "" {
 			prioritySections = append(prioritySections, sec)
 		}
@@ -433,12 +478,7 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 		"Guidance: re-read active skills if continuing the same workflow; only read_file hot files on demand when your next step needs exact code or edits.",
 	}, "\n")
 
-	footer := "Call ctx_resume({}) if full checkpoint/FTS5 handles are needed."
-	if c.ID.Direct != "" && c.ID.Direct != "default" {
-		if safeID := identity.SanitizeConvID(string(c.ID.Direct)); safeID != "" {
-			footer = fmt.Sprintf("Call ctx_resume({ sessionId: %q }) if full checkpoint/FTS5 handles are needed.", string(safeID))
-		}
-	}
+	footer := fmt.Sprintf("Call %s if full checkpoint/FTS5 handles are needed.", resumeCall)
 
 	bodyBudget := maxBytes - len(header) - len(footer) - 2
 	if bodyBudget < 32 {

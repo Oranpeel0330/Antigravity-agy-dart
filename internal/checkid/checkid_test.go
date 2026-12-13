@@ -1,0 +1,70 @@
+package checkid
+
+import "testing"
+
+func TestIsRealGitCommitCommand(t *testing.T) {
+	pos := []string{
+		`git commit -m "fix bug"`,
+		`git -C /repo commit -m "ok"`,
+		`git --no-pager commit -am "msg"`,
+		`cd repo && git commit -m "ok"`,
+		`Set-Location repo; git commit -m "ok"`,
+		`GIT_AUTHOR_NAME=bot git commit -m "ok"`,
+	}
+	for _, cmd := range pos {
+		if !IsRealGitCommitCommand(cmd) {
+			t.Errorf("expected IsRealGitCommitCommand(%q) == true", cmd)
+		}
+	}
+	neg := []string{
+		``,
+		`git status`,
+		`git commit --dry-run -m "x"`,
+		`git commit --short`,
+		`git commit --porcelain`,
+		`git commit --help`,
+		`git commit -h`,
+		`false || git commit -m "fallback"`,
+		`echo "git commit -m fake"`,
+	}
+	for _, cmd := range neg {
+		if IsRealGitCommitCommand(cmd) {
+			t.Errorf("expected IsRealGitCommitCommand(%q) == false", cmd)
+		}
+	}
+}
+
+func TestIsSuccessfulGitCommitOutput(t *testing.T) {
+	if !IsSuccessfulGitCommitOutput("[main 1234567] feat: add\n 1 file changed") {
+		t.Fatal("expected clean commit output to succeed")
+	}
+	for _, bad := range []string{
+		"nothing to commit, working tree clean",
+		"nothing added to commit but untracked files present",
+		"no changes added to commit",
+		"Command exited with code 1",
+		"exited with code: 128",
+	} {
+		if IsSuccessfulGitCommitOutput(bad) {
+			t.Errorf("expected %q to fail commit output check", bad)
+		}
+	}
+}
+
+func TestExtractCheckIdentityConsumeUnknownLongFlagValues(t *testing.T) {
+	id := ExtractCheckIdentity("test", "verify", "node verify.mjs --mode full")
+	if !id.IsBroad {
+		t.Fatalf("expected node verify.mjs --mode full to stay broad, got %+v", id)
+	}
+	narrow := ExtractCheckIdentity("test", "verify", "go test ./internal/hooks -run TestFoo")
+	if narrow.IsBroad {
+		t.Fatalf("expected targeted go test to be narrow, got %+v", narrow)
+	}
+	broad := ExtractCheckIdentity("test", "all", "go test ./...")
+	if !broad.IsBroad {
+		t.Fatalf("expected go test ./... to be broad, got %+v", broad)
+	}
+	if !DoesPassResolveFailure(broad, narrow) {
+		t.Fatalf("expected broad go test pass to resolve narrow go test failure")
+	}
+}

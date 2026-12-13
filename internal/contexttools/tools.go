@@ -30,14 +30,15 @@ const (
 )
 
 type Deps struct {
-	Config    *config.Provider
-	Workspace *workspace.Resolver
-	Store     func() (*store.DB, error)
-	Host      hostapi.Conversations
-	Profile   mcp.Profile
-	Env       config.Env
-	FetchText func(ctx context.Context, rawURL string, lim security.FetchLimits) (string, error)
-	Now       func() time.Time
+	Config             *config.Provider
+	Workspace          *workspace.Resolver
+	Store              func() (*store.DB, error)
+	Host               hostapi.Conversations
+	Profile            mcp.Profile
+	Env                config.Env
+	FetchText          func(ctx context.Context, rawURL string, lim security.FetchLimits) (string, error)
+	Now                func() time.Time
+	issuedInstructions *issuedInstructionCache
 }
 
 func (d Deps) env() config.Env {
@@ -86,6 +87,9 @@ func (d Deps) openStore() (*store.DB, error) {
 }
 
 func Tools(d Deps) []mcp.Tool {
+	if d.issuedInstructions == nil {
+		d.issuedInstructions = newIssuedInstructionCache()
+	}
 	tools := make([]mcp.Tool, 0, len(toolSpecs))
 	for _, spec := range toolSpecs {
 		s := spec

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"agy-dart/internal/checkid"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/utf8cap"
@@ -25,18 +26,29 @@ type ModifiedFileEntry struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 
-type VerificationSlot struct {
+type UnresolvedFailure struct {
+	Kind           string `json:"kind,omitempty"`
 	Command        string `json:"command"`
-	RuleID         string `json:"ruleId,omitempty"`
 	CheckKey       string `json:"checkKey,omitempty"`
-	OK             bool   `json:"ok"`
-	Outcome        string `json:"outcome"`
-	ExitCode       *int   `json:"exitCode"`
-	Summary        string `json:"summary,omitempty"`
+	ExitCode       *int   `json:"exitCode,omitempty"`
 	FailureExcerpt string `json:"failureExcerpt,omitempty"`
-	SourceID       string `json:"sourceId,omitempty"`
-	TimedOut       bool   `json:"timedOut,omitempty"`
-	At             string `json:"at"`
+	At             string `json:"at,omitempty"`
+}
+
+type VerificationSlot struct {
+	Command            string              `json:"command"`
+	RuleID             string              `json:"ruleId,omitempty"`
+	CheckKey           string              `json:"checkKey,omitempty"`
+	OK                 bool                `json:"ok"`
+	Outcome            string              `json:"outcome"`
+	ExitCode           *int                `json:"exitCode"`
+	Summary            string              `json:"summary,omitempty"`
+	FailureExcerpt     string              `json:"failureExcerpt,omitempty"`
+	SourceID           string              `json:"sourceId,omitempty"`
+	TimedOut           bool                `json:"timedOut,omitempty"`
+	UnresolvedFailures []UnresolvedFailure `json:"unresolvedFailures,omitempty"`
+	PreviousFailure    *UnresolvedFailure  `json:"previousFailure,omitempty"`
+	At                 string              `json:"at"`
 }
 
 type SessionCheckpoint struct {
@@ -263,8 +275,91 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 		TimedOut: isTimeout,
 		At:       nowIso,
 	}
+	kindName := "test"
+	if isBuild {
+		kindName = "build"
+	}
+	newID := checkid.ExtractCheckIdentity(kindName, slot.RuleID, v.Command)
+	if slot.CheckKey == "" {
+		slot.CheckKey = newID.CheckKey
+	}
 	if outcome == "fail" && strings.TrimSpace(v.FailureExcerpt) != "" {
 		slot.FailureExcerpt = utf8cap.Truncate(strings.TrimSpace(v.FailureExcerpt), 500)
+	}
+
+	// Merge / prune prior unresolved failures against this check.
+	var prevJSON sql.NullString
+	col := "last_test_json"
+	if isBuild {
+		col = "last_build_json"
+	}
+	_ = q.qe.QueryRow("SELECT "+col+" FROM session_checkpoints WHERE session_id = ?", sid).Scan(&prevJSON)
+	var existingFailures []UnresolvedFailure
+	if prevJSON.Valid && prevJSON.String != "" {
+		var prev VerificationSlot
+		if json.Unmarshal([]byte(prevJSON.String), &prev) == nil {
+			existingFailures = append(existingFailures, prev.UnresolvedFailures...)
+			if !prev.OK && !prev.TimedOut && prev.Command != "" {
+				found := false
+				for _, f := range existingFailures {
+					if f.CheckKey != "" && f.CheckKey == prev.CheckKey {
+						found = true
+						break
+					}
+				}
+				if !found {
+					existingFailures = append(existingFailures, UnresolvedFailure{
+						Kind:           kindName,
+						Command:        prev.Command,
+						CheckKey:       prev.CheckKey,
+						ExitCode:       prev.ExitCode,
+						FailureExcerpt: prev.FailureExcerpt,
+						At:             prev.At,
+					})
+				}
+			}
+		}
+	}
+	if outcome == "pass" {
+		hasBroadTestPass := newID.IsBroad && kindName == "test"
+		var kept []UnresolvedFailure
+		for _, f := range existingFailures {
+			if hasBroadTestPass && f.Kind != "build" && !checkid.IsRealVerifyCommand(f.Command) {
+				continue
+			}
+			fID := checkid.ExtractCheckIdentity(f.Kind, "", f.Command)
+			if f.CheckKey != "" {
+				fID.CheckKey = f.CheckKey
+			}
+			if checkid.DoesPassResolveFailure(newID, fID) {
+				continue
+			}
+			kept = append(kept, f)
+		}
+		if len(kept) > 8 {
+			kept = kept[len(kept)-8:]
+		}
+		slot.UnresolvedFailures = kept
+	} else if outcome == "fail" {
+		cur := UnresolvedFailure{
+			Kind:           kindName,
+			Command:        slot.Command,
+			CheckKey:       slot.CheckKey,
+			ExitCode:       slot.ExitCode,
+			FailureExcerpt: slot.FailureExcerpt,
+			At:             nowIso,
+		}
+		merged := []UnresolvedFailure{cur}
+		for _, f := range existingFailures {
+			if f.CheckKey != "" && f.CheckKey == cur.CheckKey {
+				continue
+			}
+			merged = append(merged, f)
+			if len(merged) >= 8 {
+				break
+			}
+		}
+		slot.UnresolvedFailures = merged
 	}
 	slotBytes, _ := json.Marshal(slot)
 	slotStr := string(slotBytes)
@@ -290,6 +385,103 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	}
 
 	return q.Checkpoint(sess)
+}
+
+// ClearFailuresOnCommit clears unresolved verification failures across a session
+// family after a clean git commit in the same worktree, preserving timeout slots'
+// timeout status while stripping unresolvedFailures/previousFailure.
+func (q Q) ClearFailuresOnCommit(sess identity.SessionID, worktree string) (int, error) {
+	sid := strings.TrimSpace(string(sess))
+	if sid == "" || strings.EqualFold(sid, "default") || strings.HasPrefix(strings.ToLower(sid), "workspace:") {
+		return 0, nil
+	}
+	now := time.Now().UnixMilli()
+	nowIso := time.UnixMilli(now).UTC().Format(time.RFC3339Nano)
+
+	root := ResolveRootSessionID(q, identity.ConvID(sid))
+	seen := make(map[string]bool)
+	var targets []string
+	push := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" || strings.EqualFold(id, "default") || strings.HasPrefix(strings.ToLower(id), "workspace:") || seen[id] {
+			return
+		}
+		seen[id] = true
+		targets = append(targets, id)
+	}
+	push(sid)
+	if root != "" {
+		push(string(root))
+		for _, fam := range SessionFamilyIDs(q, root) {
+			push(string(fam))
+		}
+	}
+
+	wantWt := normalizeWorktreeForMatch(worktree)
+	clearSlot := func(raw sql.NullString) (sql.NullString, bool) {
+		if !raw.Valid || strings.TrimSpace(raw.String) == "" {
+			return raw, false
+		}
+		var slot VerificationSlot
+		if json.Unmarshal([]byte(raw.String), &slot) != nil {
+			return raw, false
+		}
+		changed := false
+		if len(slot.UnresolvedFailures) > 0 {
+			slot.UnresolvedFailures = nil
+			changed = true
+		}
+		if slot.PreviousFailure != nil {
+			slot.PreviousFailure = nil
+			changed = true
+		}
+		isTimeout := slot.TimedOut || slot.Outcome == "timeout"
+		if !slot.OK && !isTimeout {
+			zero := 0
+			slot.OK = true
+			slot.Outcome = "pass"
+			slot.ExitCode = &zero
+			slot.FailureExcerpt = ""
+			slot.At = nowIso
+			changed = true
+		}
+		if !changed {
+			return raw, false
+		}
+		b, err := json.Marshal(slot)
+		if err != nil {
+			return raw, false
+		}
+		return sql.NullString{String: string(b), Valid: true}, true
+	}
+
+	cleared := 0
+	for _, target := range targets {
+		var rowWt string
+		var testJSON, buildJSON sql.NullString
+		err := q.qe.QueryRow(
+			"SELECT worktree, last_test_json, last_build_json FROM session_checkpoints WHERE session_id = ?",
+			target,
+		).Scan(&rowWt, &testJSON, &buildJSON)
+		if err != nil {
+			continue
+		}
+		if wantWt != "" && strings.TrimSpace(rowWt) != "" && normalizeWorktreeForMatch(rowWt) != wantWt {
+			continue
+		}
+		nextTest, tCh := clearSlot(testJSON)
+		nextBuild, bCh := clearSlot(buildJSON)
+		if !tCh && !bCh {
+			continue
+		}
+		if _, err := q.qe.Exec(
+			"UPDATE session_checkpoints SET last_test_json = ?, last_build_json = ?, updated_ts = ?, updated_at = ? WHERE session_id = ?",
+			nextTest, nextBuild, now, nowIso, target,
+		); err == nil {
+			cleared++
+		}
+	}
+	return cleared, nil
 }
 
 func (q Q) GetOutline(p pathutil.Abs, st FileStat, version string) ([]byte, int, bool) {

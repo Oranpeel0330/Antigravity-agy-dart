@@ -583,6 +583,15 @@ export interface UIAppearancePayload {
   source: string;
 }
 
+export interface UnresolvedFailure {
+  kind?: string;
+  command: string;
+  checkKey?: string;
+  exitCode?: number | null;
+  failureExcerpt?: string;
+  at?: string;
+}
+
 export interface UpdateAppliedResponse {
   ok: boolean;
   updated: boolean;
@@ -633,6 +642,8 @@ export interface VerificationSlot {
   failureExcerpt?: string;
   sourceId?: string;
   timedOut?: boolean;
+  unresolvedFailures?: UnresolvedFailure[];
+  previousFailure?: UnresolvedFailure | null;
   at: string;
 }
 

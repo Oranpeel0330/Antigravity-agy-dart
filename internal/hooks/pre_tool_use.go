@@ -173,14 +173,11 @@ func maybeDaemonRewrite(rt *Runtime, args map[string]any, cmd string) (PreToolVe
 }
 
 func maybeCLIRewrite(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) {
-	rules := filters.Builtin()
-	if c.Cwd != "" {
-		projRules, _ := filters.LoadProject(c.Cwd)
-		if len(projRules) > 0 {
-			rules = append(projRules, rules...)
-		}
-	}
-	rule, matched := filters.Match(rules, cmd, security.ShellAuto)
+	rule, matched := filters.MatchWithConfig(cmd, filters.MatchOptions{
+		Cwd:   string(c.Cwd),
+		Env:   rt.Env,
+		Shell: security.ShellAuto,
+	})
 	if !matched {
 		return PreToolVerdict{}, false
 	}
@@ -412,9 +409,9 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 			if cleanTarget == "" {
 				continue
 			}
+			cands := resolveDumpTargetCandidates(cwdRaw, cleanTarget, verb)
 			if strings.ContainsAny(rawTarget, "*?") {
-				absPat, err := pathutil.Resolve(cwdRaw, cleanTarget)
-				if err == nil {
+				for _, absPat := range cands {
 					if sens, reason := security.DetectSensitiveFile(string(absPat)); sens {
 						return Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", rawTarget, reason)), true
 					}
@@ -428,12 +425,10 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 				}
 				continue
 			}
-			absPath, err := pathutil.Resolve(cwdRaw, cleanTarget)
-			if err != nil {
-				continue
-			}
-			if sens, reason := detectSensitiveResolved(string(absPath)); sens {
-				return Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", cleanTarget, reason)), true
+			for _, absPath := range cands {
+				if sens, reason := detectSensitiveResolved(string(absPath)); sens {
+					return Deny(fmt.Sprintf("[agy-dart sensitive-file] Command attempts to dump sensitive file '%s' (%s), blocked by AGY_DART_SENSITIVE_FILE_GUARD=deny.", cleanTarget, reason)), true
+				}
 			}
 		}
 	}
@@ -458,23 +453,33 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 		}
 		cleanTarget := expandShellDumpPath(rt, rawTarget)
 		checked := false
+		var maxNonExemptSize int64
+		sawNonExempt := false
 		if cleanTarget != "" {
-			if absPath, err := pathutil.Resolve(cwdRaw, cleanTarget); err == nil {
-				if info, sErr := os.Stat(string(absPath)); sErr == nil {
-					checked = true
-					if isAgentInstructionFile(rawTarget, string(absPath)) {
-						if realPath, rErr := filepath.EvalSymlinks(string(absPath)); rErr != nil || isAgentInstructionFile(realPath, realPath) {
-							continue
-						}
-					}
-					if !info.IsDir() {
-						cumulativeNonExemptBytes += info.Size()
-						if maxBytes > 0 && (info.Size() > maxBytes || cumulativeNonExemptBytes > maxBytes) {
-							reportSize := max(info.Size(), cumulativeNonExemptBytes)
-							return Deny(fmt.Sprintf("[agy-dart protection] Command attempts an un-paged dump of '%s' (%d bytes), exceeding the %d-byte shell dump limit. Use ctx_execute or append '| Select-Object -First 50' / '-Head 50'.", cleanTarget, reportSize, maxBytes)), true
-						}
+			for _, absPath := range resolveDumpTargetCandidates(cwdRaw, cleanTarget, verb) {
+				info, sErr := os.Stat(string(absPath))
+				if sErr != nil {
+					continue
+				}
+				checked = true
+				if isAgentInstructionFile(rawTarget, string(absPath)) {
+					if realPath, rErr := filepath.EvalSymlinks(string(absPath)); rErr != nil || isAgentInstructionFile(realPath, realPath) {
+						continue
 					}
 				}
+				if !info.IsDir() {
+					sawNonExempt = true
+					if info.Size() > maxNonExemptSize {
+						maxNonExemptSize = info.Size()
+					}
+				}
+			}
+		}
+		if sawNonExempt {
+			cumulativeNonExemptBytes += maxNonExemptSize
+			if maxBytes > 0 && (maxNonExemptSize > maxBytes || cumulativeNonExemptBytes > maxBytes) {
+				reportSize := max(maxNonExemptSize, cumulativeNonExemptBytes)
+				return Deny(fmt.Sprintf("[agy-dart protection] Command attempts an un-paged dump of '%s' (%d bytes), exceeding the %d-byte shell dump limit. Use ctx_execute or append '| Select-Object -First 50' / '-Head 50'.", cleanTarget, reportSize, maxBytes)), true
 			}
 		}
 		if !checked {
@@ -490,6 +495,25 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 	}
 
 	return PreToolVerdict{}, false
+}
+
+func resolveDumpTargetCandidates(cwdRaw, cleanTarget, verb string) []pathutil.Abs {
+	var out []pathutil.Abs
+	if primary, err := pathutil.Resolve(cwdRaw, cleanTarget); err == nil {
+		out = append(out, primary)
+	}
+	if runtime.GOOS != "windows" && (verb == "get-content" || verb == "gc") && strings.Contains(cleanTarget, `\`) {
+		alt := strings.ReplaceAll(cleanTarget, `\`, "/")
+		for strings.Contains(alt, "//") {
+			alt = strings.ReplaceAll(alt, "//", "/")
+		}
+		if altAbs, err := pathutil.Resolve(cwdRaw, alt); err == nil {
+			if len(out) == 0 || out[0] != altAbs {
+				out = append(out, altAbs)
+			}
+		}
+	}
+	return out
 }
 
 func scanDoubleQuotedEnd(s string, start int) int {

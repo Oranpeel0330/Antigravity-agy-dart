@@ -220,6 +220,10 @@ func splitOversizedLine(line string, maxBytes int) []string {
 				break
 			}
 			part = rem[:size]
+		} else if len(part) < len(rem) {
+			if safe := wordSafeCut([]byte(rem), len(part)); safe > 0 && safe <= len(part) {
+				part = rem[:safe]
+			}
 		}
 		parts = append(parts, part)
 		rem = rem[len(part):]
@@ -568,6 +572,7 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 
 	var rankedStreams []string
 	var bindings []any
+	var triScope *trigramScopeInfo
 
 	type streamSpec struct {
 		table    string
@@ -584,20 +589,19 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 				terms = append(terms, tok)
 			}
 		}
-		if len(terms) == 0 {
+		if len(terms) == 0 && spec.isPorter {
 			continue
 		}
-		termsJSON, _ := json.Marshal(terms)
-		conds := []string{fmt.Sprintf("%s MATCH q.value", spec.table)}
-		bindings = append(bindings, string(termsJSON))
 
+		var scopeConds []string
+		var scopeBindings []any
 		if !allowMemory {
-			conds = append(conds, "c.session_id NOT LIKE 'memory:%'")
+			scopeConds = append(scopeConds, "c.session_id NOT LIKE 'memory:%'")
 		}
-		addSourceCond(&conds, &bindings)
+		addSourceCond(&scopeConds, &scopeBindings)
 		if s.SinceTs > 0 {
-			conds = append(conds, "s.created_ts >= ?")
-			bindings = append(bindings, s.SinceTs)
+			scopeConds = append(scopeConds, "s.created_ts >= ?")
+			scopeBindings = append(scopeBindings, s.SinceTs)
 		}
 
 		joinSources := s.SinceTs > 0
@@ -605,7 +609,7 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 			ph := make([]string, len(ids))
 			for i, id := range ids {
 				ph[i] = "?"
-				bindings = append(bindings, id)
+				scopeBindings = append(scopeBindings, id)
 			}
 			return fmt.Sprintf("c.session_id IN (%s)", strings.Join(ph, ","))
 		}
@@ -615,11 +619,11 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 				joinSources = true
 				ids := append([]string{sid}, memSessions...)
 				sessMatch := addSessionIn(ids)
-				conds = append(conds, fmt.Sprintf("(%s OR (s.origin_session_id = ? AND (? = '' OR %s)))", sessMatch, worktreeMatchSQL("s.worktree")))
-				bindings = append(bindings, sid, wtNorm, wtNorm)
+				scopeConds = append(scopeConds, fmt.Sprintf("(%s OR (s.origin_session_id = ? AND (? = '' OR %s)))", sessMatch, worktreeMatchSQL("s.worktree")))
+				scopeBindings = append(scopeBindings, sid, wtNorm, wtNorm)
 			} else {
 				ids := append([]string{sid}, memSessions...)
-				conds = append(conds, addSessionIn(ids))
+				scopeConds = append(scopeConds, addSessionIn(ids))
 			}
 		} else if scope == "worktree" {
 			if wtNorm != "" {
@@ -632,16 +636,32 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 				} else {
 					matchWS = worktreeMatchSQL("s.worktree")
 				}
-				bindings = append(bindings, wtNorm)
+				scopeBindings = append(scopeBindings, wtNorm)
 				if len(memSessions) > 0 {
-					conds = append(conds, fmt.Sprintf("(%s OR %s)", matchWS, addSessionIn(memSessions)))
+					scopeConds = append(scopeConds, fmt.Sprintf("(%s OR %s)", matchWS, addSessionIn(memSessions)))
 				} else {
-					conds = append(conds, matchWS)
+					scopeConds = append(scopeConds, matchWS)
 				}
 			} else {
-				conds = append(conds, addSessionIn([]string{sid}))
+				scopeConds = append(scopeConds, addSessionIn([]string{sid}))
 			}
 		}
+
+		if !spec.isPorter {
+			triScope = &trigramScopeInfo{
+				filters:      append([]string(nil), scopeConds...),
+				params:       append([]any(nil), scopeBindings...),
+				singleSource: len(targetSourceIDs) == 1,
+			}
+		}
+		if len(terms) == 0 {
+			continue
+		}
+
+		termsJSON, _ := json.Marshal(terms)
+		conds := append([]string{fmt.Sprintf("%s MATCH q.value", spec.table)}, scopeConds...)
+		bindings = append(bindings, string(termsJSON))
+		bindings = append(bindings, scopeBindings...)
 
 		porterCol := "NULL"
 		triCol := "c.rowid"
@@ -754,6 +774,9 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 	}
 
 	if len(rankedStreams) == 0 {
+		if triScope != nil && len(s.Queries) == 1 {
+			return q.splitWordHits(s.Queries[0], triScope, skipHits, maxHits)
+		}
 		return SearchResult{Hits: []Hit{}, Offset: skipHits, Limit: maxHits}, nil
 	}
 
@@ -887,6 +910,10 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 			hit.Context = scopeCtx
 		}
 		hits = append(hits, hit)
+	}
+
+	if totalMatches == 0 && triScope != nil && len(s.Queries) == 1 {
+		return q.splitWordHits(s.Queries[0], triScope, skipHits, maxHits)
 	}
 
 	return SearchResult{
