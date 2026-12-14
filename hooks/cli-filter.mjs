@@ -13,6 +13,7 @@ import { enableVersionedCompileCache, isSameFilePath } from "./compile-cache.mjs
 
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024; // 2 MB cap per stream to prevent OOM
 const MAX_OVERFLOW_TAIL_BYTES = 64 * 1024; // 64 KiB bounded tail ring buffer for >2 MiB streams
+const WINDOWS_STDIO_DRAIN_MS = 500;
 
 function decodePayload(encoded) {
   if (!encoded) return "";
@@ -125,7 +126,7 @@ function createBoundedTailBuffer(maxBytes = MAX_OVERFLOW_TAIL_BYTES) {
       droppedLeadingBytes = true;
       lastDroppedByte = Number.isInteger(prevByte) && prevByte >= 0 && prevByte <= 0xff ? prevByte : -1;
     },
-    decodeUtf8() {
+    decodeUtf8(cut) {
       if (totalBytes === 0) return "";
       let buf = Buffer.concat(chunks, totalBytes);
       if (droppedLeadingBytes && lastDroppedByte !== 0x0a) {
@@ -142,19 +143,36 @@ function createBoundedTailBuffer(maxBytes = MAX_OVERFLOW_TAIL_BYTES) {
       if (start > 0) {
         buf = buf.subarray(start);
       }
-      return buf.toString("utf8");
+      return cut ? decodeUtf8TrimIncomplete([buf], true) : buf.toString("utf8");
     }
   };
 }
 
-function decodeCapturedStream(headChunks, tailBuffer, total) {
-  const overflow = total - MAX_CAPTURE_BYTES;
-  // The head and ring overlap until more than 64 KiB has overflowed. Join raw
-  // bytes at the exact boundary once, before UTF-8 decoding or secret redaction.
-  if (overflow > 0 && overflow <= MAX_OVERFLOW_TAIL_BYTES) {
-    return decodeUtf8TrimIncomplete([...headChunks, tailBuffer.lastBytes(overflow)]);
-  }
-  return decodeUtf8TrimIncomplete(headChunks, overflow > MAX_OVERFLOW_TAIL_BYTES);
+function createStreamCapture() {
+  const head = [];
+  const tail = createBoundedTailBuffer();
+  let total = 0;
+  let lastByte = -1;
+  return {
+    append(chunk) {
+      if (!chunk.length) return;
+      const remaining = MAX_CAPTURE_BYTES - total;
+      if (remaining > 0) head.push(chunk.length <= remaining ? chunk : chunk.subarray(0, remaining));
+      if (chunk.length > remaining - MAX_OVERFLOW_TAIL_BYTES) {
+        if (total && !tail.hasData()) tail.markDroppedLeading(lastByte);
+        tail.push(chunk);
+      }
+      total += chunk.length;
+      lastByte = chunk[chunk.length - 1];
+    },
+    finish(cut) {
+      // Join overlapping windows as raw bytes before decoding or redaction.
+      const overflow = total - MAX_CAPTURE_BYTES;
+      const gap = overflow > MAX_OVERFLOW_TAIL_BYTES;
+      const chunks = overflow > 0 && !gap ? [...head, tail.lastBytes(overflow)] : head;
+      return { text: decodeUtf8TrimIncomplete(chunks, cut || gap), tail: gap ? tail.decodeUtf8(cut) : "", gap, total };
+    }
+  };
 }
 
 export function normalizePowerShellExecCommand(execCmd) {
@@ -274,75 +292,39 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
             stdio: ["ignore", "pipe", "pipe"]
           });
 
-    const outChunks = [];
-    const errChunks = [];
-    const outTailBuf = createBoundedTailBuffer(MAX_OVERFLOW_TAIL_BYTES);
-    const errTailBuf = createBoundedTailBuffer(MAX_OVERFLOW_TAIL_BYTES);
-    const overflowTailArmBytes = Math.max(0, MAX_CAPTURE_BYTES - MAX_OVERFLOW_TAIL_BYTES);
-    let outLen = 0;
-    let errLen = 0;
-    let outTotalBytes = 0;
-    let errTotalBytes = 0;
-    let lastOutByte = -1;
-    let lastErrByte = -1;
-    let outTruncated = false;
-    let errTruncated = false;
-
-    const appendOut = (chunk) => {
-      if (!chunk || chunk.length === 0) return;
-      const prevLen = outLen;
-      const prevByte = lastOutByte;
-      outTotalBytes += chunk.length;
-      if (outLen < MAX_CAPTURE_BYTES) {
-        const take = Math.min(chunk.length, MAX_CAPTURE_BYTES - outLen);
-        outChunks.push(take === chunk.length ? chunk : chunk.subarray(0, take));
-        outLen += take;
-        if (take < chunk.length) {
-          outTruncated = true;
-        }
-      } else {
-        outTruncated = true;
-      }
-      if (outTruncated || prevLen + chunk.length > overflowTailArmBytes) {
-        if (!outTailBuf.hasData() && prevLen > 0) {
-          outTailBuf.markDroppedLeading(prevByte);
-        }
-        outTailBuf.push(chunk);
-      }
-      lastOutByte = chunk[chunk.length - 1];
-    };
-
-    child.stdout.on("data", appendOut);
-
+    const out = createStreamCapture();
+    const err = createStreamCapture();
+    // Keep 2>&1 in event order for display. Verification after a timeout needs
+    // the original streams: a newline on one pipe cannot finish the other.
+    const separateOut = mergeStderrToStdout && process.platform === "win32" ? createStreamCapture() : null;
+    child.stdout.on("data", (chunk) => {
+      out.append(chunk);
+      separateOut?.append(chunk);
+    });
     child.stderr.on("data", (chunk) => {
-      if (!chunk || chunk.length === 0) return;
-      if (mergeStderrToStdout) {
-        appendOut(chunk);
-      }
-      const prevLen = errLen;
-      const prevByte = lastErrByte;
-      errTotalBytes += chunk.length;
-      if (errLen < MAX_CAPTURE_BYTES) {
-        const take = Math.min(chunk.length, MAX_CAPTURE_BYTES - errLen);
-        errChunks.push(take === chunk.length ? chunk : chunk.subarray(0, take));
-        errLen += take;
-        if (take < chunk.length) {
-          errTruncated = true;
-        }
-      } else {
-        errTruncated = true;
-      }
-      if (errTruncated || prevLen + chunk.length > overflowTailArmBytes) {
-        if (!errTailBuf.hasData() && prevLen > 0) {
-          errTailBuf.markDroppedLeading(prevByte);
-        }
-        errTailBuf.push(chunk);
-      }
-      lastErrByte = chunk[chunk.length - 1];
+      if (mergeStderrToStdout) out.append(chunk);
+      err.append(chunk);
     });
 
     let childClosed = false;
     let terminatingSignal = null;
+    let stdoutCut = false;
+    let stderrCut = false;
+    if (process.platform === "win32") {
+      // A daemon may keep either write handle open after the command exits.
+      // Bound only that drain, leaving 'close' as the single completion point.
+      child.once("exit", () => {
+        const timer = setTimeout(() => {
+          if (childClosed || terminatingSignal) return;
+          stdoutCut = child.stdout.readable;
+          stderrCut = child.stderr.readable;
+          if (stdoutCut) child.stdout.destroy();
+          if (stderrCut) child.stderr.destroy();
+        }, WINDOWS_STDIO_DRAIN_MS);
+        timer.unref();
+        child.once("close", () => clearTimeout(timer));
+      });
+    }
     const killChildProcessTree = (sig) => {
       const pid = child.pid;
       const fallback = () => {
@@ -382,7 +364,9 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
       if (terminatingSignal) return;
       terminatingSignal = sig;
       const sigExitCode = sig === "SIGINT" ? 130 : sig === "SIGTERM" ? 143 : 1;
-      killChildProcessTree(sig);
+      if (process.platform !== "win32" || (child.exitCode === null && child.signalCode === null)) {
+        killChildProcessTree(sig);
+      }
       const forceExitTimer = setTimeout(() => {
         if (process.platform !== "win32" && child.pid) {
           try {
@@ -421,25 +405,28 @@ function runCommandCaptured(command, unwrapFn = null, helpers = {}) {
     });
 
     child.on("close", (code, signal) => {
+      if (childClosed) return;
       childClosed = true;
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
-      const outHasGap = outTotalBytes > MAX_CAPTURE_BYTES + MAX_OVERFLOW_TAIL_BYTES;
-      const errHasGap = errTotalBytes > MAX_CAPTURE_BYTES + MAX_OVERFLOW_TAIL_BYTES;
-      const stderrText = decodeCapturedStream(errChunks, errTailBuf, errTotalBytes);
+      const stdout = out.finish(stdoutCut || (mergeStderrToStdout && stderrCut));
+      const stderr = err.finish(stderrCut);
       resolve({
-        stdout: decodeCapturedStream(outChunks, outTailBuf, outTotalBytes),
-        stderr: mergeStderrToStdout ? "" : stderrText,
-        capturedStderr: mergeStderrToStdout ? stderrText : "",
+        stdout: stdout.text,
+        stderr: mergeStderrToStdout ? "" : stderr.text,
+        capturedStderr: mergeStderrToStdout ? stderr.text : "",
         mergedStderr: mergeStderrToStdout,
-        stdoutOverflowTail: outHasGap ? outTailBuf.decodeUtf8() : "",
-        stderrOverflowTail: errHasGap ? errTailBuf.decodeUtf8() : "",
-        outTruncated: outHasGap,
-        errTruncated: errHasGap,
-        outTotalBytes,
-        errTotalBytes,
+        stdoutCut,
+        stderrCut,
+        separateOut: separateOut && (stdoutCut || stderrCut) ? separateOut.finish(stdoutCut) : null,
+        stdoutOverflowTail: stdout.tail,
+        stderrOverflowTail: stderr.tail,
+        outTruncated: stdout.gap,
+        errTruncated: stderr.gap,
+        outTotalBytes: stdout.total,
+        errTotalBytes: stderr.total,
         exitCode: code !== null && code !== undefined ? code : signal ? 1 : 0,
-        truncatedCapture: outHasGap || (!mergeStderrToStdout && errHasGap),
+        truncatedCapture: stdout.gap || (!mergeStderrToStdout && stderr.gap),
         execCwd,
         innerCommand: execCmd
       });
@@ -592,27 +579,24 @@ async function main() {
   const redOut = redactSecrets(res.stdout || "");
   const redErr = redactSecrets(res.stderr || "");
   const safeOriginalCommand = redactSecrets(originalCommand || "").text;
-  const safeStdout = redOut.text;
   const safeStderr = redErr.text;
   const safeCapturedStderr = res.capturedStderr ? redactSecrets(res.capturedStderr).text : "";
   const redOutTail = res.stdoutOverflowTail ? redactSecrets(res.stdoutOverflowTail) : { text: "", redactedCount: 0 };
   const redErrTail = res.stderrOverflowTail ? redactSecrets(res.stderrOverflowTail) : { text: "", redactedCount: 0 };
-  const safeOutTail = redOutTail.text;
-  const safeErrTail = redErrTail.text;
   const effectiveStdout = assembleStreamWithOverflowTail(
-    safeStdout,
-    safeOutTail,
+    redOut.text,
+    redOutTail.text,
     Boolean(res.outTruncated),
     res.outTotalBytes
   );
   const effectiveStderr = res.mergedStderr ? "" : assembleStreamWithOverflowTail(
     safeStderr,
-    safeErrTail,
+    redErrTail.text,
     Boolean(res.errTruncated),
     res.errTotalBytes
   );
   const effectiveCapturedStderr = safeCapturedStderr
-    ? assembleStreamWithOverflowTail(safeCapturedStderr, safeErrTail, Boolean(res.errTruncated), res.errTotalBytes)
+    ? assembleStreamWithOverflowTail(safeCapturedStderr, redErrTail.text, Boolean(res.errTruncated), res.errTotalBytes)
     : "";
 
   const rawCombined =
@@ -648,9 +632,11 @@ async function main() {
   }
 
   const totalRedacted = redOut.redactedCount + redErr.redactedCount + redOutTail.redactedCount + redErrTail.redactedCount;
-  const missingTail = (res.outTruncated && !safeOutTail) || (!res.mergedStderr && res.errTruncated && !safeErrTail);
+  const drainTimedOut = res.stdoutCut || res.stderrCut;
+  const missingTail = (res.outTruncated && !redOutTail.text) || (!res.mergedStderr && res.errTruncated && !redErrTail.text);
   const effectiveNote = [
     note,
+    drainTimedOut ? "output pipe still open after command exit, later output may be missing" : "",
     res.truncatedCapture ? "capture incomplete; rerun with output to a file for the omitted bytes" : "",
     totalRedacted > 0 ? `redacted ${totalRedacted} secret(s)` : ""
   ]
@@ -665,7 +651,7 @@ async function main() {
     maxBytes: MAX_FILTERED_OUTPUT_BYTES,
     note: effectiveNote || null,
     truncatedCapture: Boolean(res.truncatedCapture),
-    missingTail: Boolean(missingTail),
+    missingTail: Boolean(missingTail || drainTimedOut),
     sourceId
   });
 
@@ -701,8 +687,12 @@ async function main() {
       ruleId === "docker-build" ||
       ruleId === "gradle"
     ) {
-      const outTruncated = Boolean(res.outTruncated);
-      const errTruncated = Boolean(res.errTruncated);
+      const outTruncated = Boolean((res.separateOut?.gap ?? res.outTruncated) || res.stdoutCut);
+      const errTruncated = Boolean(res.errTruncated || res.stderrCut);
+      const safeStdout = res.separateOut ? redactSecrets(res.separateOut.text).text : redOut.text;
+      const outTail = res.separateOut ? redactSecrets(res.separateOut.tail).text : redOutTail.text;
+      const safeOutTail = stripTrailingTruncatedLine(outTail, res.stdoutCut);
+      const safeErrTail = stripTrailingTruncatedLine(redErrTail.text, res.stderrCut);
       const anyTruncated = outTruncated || errTruncated;
       const completeStdout = stripTrailingTruncatedLine(safeStdout, outTruncated);
       const completeStderr = stripTrailingTruncatedLine(safeStderr, errTruncated);
