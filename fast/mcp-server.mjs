@@ -1799,6 +1799,9 @@ async function readTextFile(filePath, maxBytes = 10 * 1024 * 1024, { strictUtf8 
   } else {
     content = buf.toString("utf8");
   }
+  return { content, size: stat.size, mtimeMs: stat.mtimeMs, identity: fileIdentity(stat), mode: stat.mode & 4095, rawBuffer: buf };
+}
+function detectLineEndings(content) {
   let crlfCount = 0;
   let lfCount = 0;
   for (let i = 0; i < content.length; i++) {
@@ -1808,7 +1811,7 @@ async function readTextFile(filePath, maxBytes = 10 * 1024 * 1024, { strictUtf8 
     }
   }
   const eol = crlfCount > lfCount ? "\r\n" : "\n";
-  return { content, eol, crlfCount, lfCount, size: stat.size, mtimeMs: stat.mtimeMs, identity: fileIdentity(stat), mode: stat.mode & 4095, rawBuffer: buf };
+  return { eol, crlfCount, lfCount };
 }
 var GLOB_TOK_LIT = 0;
 var GLOB_TOK_ANY = 1;
@@ -3651,7 +3654,8 @@ async function runApplyEdits(input, options = {}) {
         errors.push(...planned.errors);
         continue;
       }
-      const finalContent = fileData.crlfCount > 0 && fileData.lfCount > 0 ? applySpansPreservingEol(fileData.content, planned.spans, fileData.eol) : fileData.eol === "\r\n" ? planned.newNormalized.replace(/\n/g, "\r\n") : planned.newNormalized;
+      const { eol, crlfCount, lfCount } = detectLineEndings(fileData.content);
+      const finalContent = crlfCount > 0 && lfCount > 0 ? applySpansPreservingEol(fileData.content, planned.spans, eol) : eol === "\r\n" ? planned.newNormalized.replace(/\n/g, "\r\n") : planned.newNormalized;
       const lineDelta = countLines(planned.newNormalized) - countLines(normalizedOriginal);
       plans.push({
         inputIndex: item.inputIndex,
@@ -6309,6 +6313,24 @@ function parseFlatLineRangeSpec(rawSpec) {
   });
   return { path: filePath, ranges };
 }
+function renderSliceRange(lines, start, end) {
+  // fitSectionsToByteBudget keeps only the two ends of an oversized range.
+  // Retain just over half the entire reply limit on each side so any shortened
+  // range still exceeds both budgets and gets the usual truncation marker.
+  const edge = Math.floor(DEFAULT_INLINE_MAX_BYTES / 2) + 1;
+  const width = String(end).length;
+  const row = (ln) => {
+    const line = lines[ln - 1];
+    const text = line.length > 2 * edge ? line.slice(0, edge) + line.slice(-edge) : line;
+    return `\n${String(ln).padStart(width, " ")}: ${text}`;
+  };
+  let head = `--- L${start}-L${end} (of ${lines.length}) ---`;
+  let tail = "";
+  let next = start;
+  while (next <= end && head.length < edge) head += row(next++);
+  for (let ln = end; ln >= next && tail.length < edge; ln--) tail = row(ln) + tail;
+  return head + tail;
+}
 async function runReadSlices(input, options = {}) {
   const outlinesCoerced = coerceArrayToolField(input.outlines, "outlines", { allowSingleString: true });
   if (outlinesCoerced.error) return { text: outlinesCoerced.error, isError: true };
@@ -6551,13 +6573,7 @@ ERROR: 'ranges' must be a non-empty array of [startLine, endLine] pairs`;
               );
               continue;
             }
-            const width = String(end).length;
-            const snippet = [`--- L${start}-L${end} (of ${totalLines}) ---`];
-            for (let ln = start; ln <= end; ln++) {
-              const num = String(ln).padStart(width, " ");
-              snippet.push(`${num}: ${lines[ln - 1] ?? ""}`);
-            }
-            blocks.push(snippet.join("\n"));
+            blocks.push(renderSliceRange(lines, start, end));
             validRanges += 1;
           }
           if (validRanges > 0) {

@@ -1206,6 +1206,28 @@ test("fast evidence survives capture and escaped JSON-RPC budgets", async (t) =>
     assert.ok(text.includes("3: MIDDLE_REQUESTED_LINE"));
     assert.ok(text.length <= 1000);
   });
+  await t.test("read_slices keeps both ends of wide ranges and a long line under the wire limit", async () => {
+    const giant = "START_" + '中😀"\\'.repeat(30000) + "_END";
+    fs.writeFileSync(path.join(cwd, "wide.txt"), [
+      "FIRST", ...Array(49998).fill("a row"), "LAST", "SHORT", giant
+    ].join("\r\n"));
+    const text = await call("read_slices", { lineRanges: ["wide.txt:1-50000,50001,50002"], maxChars: 8800 });
+    assert.match(text, /--- L1-L50000 \(of 50002\) ---\n    1: FIRST/);
+    assert.match(text, /50000: LAST\n\n--- L50001-L50001 \(of 50002\) ---\n50001: SHORT/);
+    assert.match(text, /50002: START_中😀/);
+    assert.match(text, /_END\n\[tip:/);
+    assert.equal(text.match(/\[truncated\]/g)?.length, 2);
+    assert.ok(text.isWellFormed());
+  });
+  await t.test("read_slices returns every row once when the range fits across the midpoint", async () => {
+    const rows = Array.from({ length: 600 }, (_, i) => `row ${i + 1}`);
+    fs.writeFileSync(path.join(cwd, "fits.txt"), rows.join("\n"));
+    const text = await call("read_slices", { lineRanges: ["fits.txt:1-600"], maxChars: 8800 });
+    assert.equal(text, [
+      "## Slice: fits.txt (600 lines)", "--- L1-L600 (of 600) ---",
+      ...rows.map((line, i) => `${String(i + 1).padStart(3)}: ${line}`)
+    ].join("\n"));
+  });
   await t.test("batch_search retains the final query after quote-heavy hits", async () => {
     const text = await call("batch_search", { queries: [
       { type: "text", pattern: "row", path: "many.txt", maxResults: 42 },
