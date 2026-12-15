@@ -355,9 +355,10 @@ func tryDirectWindowsExecSpec(command, workdir string, childEnv []string, captur
 	if trimmed == "" {
 		return proc.Spec{}, false
 	}
-	// Any shell/PowerShell metacharacter, quoting subtlety, pipeline, glob, or env expansion
-	// routes to the persistent PowerShell pool instead.
-	if strings.ContainsAny(trimmed, "|&;><`$(){}*?\r\n%'~\\#@,") {
+	// Any shell/PowerShell/cmd metacharacter, quoting subtlety, pipeline, glob, or env expansion
+	// routes to the persistent PowerShell pool instead. Ordinary Windows path backslashes are
+	// allowed, but \" is rejected so CommandLineToArgvW escaping cannot diverge from token splitting.
+	if strings.ContainsAny(trimmed, "|&;><`$(){}*?\r\n%'~^#@,") || strings.Contains(trimmed, `\"`) {
 		return proc.Spec{}, false
 	}
 	tokens, ok := splitSimpleWindowsTokens(trimmed)
@@ -367,6 +368,10 @@ func tryDirectWindowsExecSpec(command, workdir string, childEnv []string, captur
 	bin := tokens[0]
 	// PowerShell cmdlets (Verb-Noun) and common built-ins/aliases must stay in PowerShell.
 	if strings.Contains(bin, "-") {
+		return proc.Spec{}, false
+	}
+	// Relative-path executables must resolve against workdir rather than the server's CWD.
+	if strings.ContainsAny(bin, `\/`) && !filepath.IsAbs(bin) {
 		return proc.Spec{}, false
 	}
 	switch strings.ToLower(bin) {
@@ -401,6 +406,9 @@ func splitSimpleWindowsTokens(s string) ([]string, bool) {
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		if ch == '"' {
+			if i > 0 && s[i-1] == '\\' {
+				return nil, false
+			}
 			inQuote = !inQuote
 			hasToken = true
 			continue
