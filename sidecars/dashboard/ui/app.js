@@ -484,8 +484,20 @@
       const stripDotEl = document.getElementById('island-strip-dot');
       const titleEl = document.getElementById('island-frameless-title');
 
-      const rawPct = Number(cachedKv?.contextPercent);
-      const hasPct = Boolean(cachedKv?.transcriptFound && cachedKv?.turnsWithUsage && Number.isFinite(rawPct));
+      const hasUsage = Boolean(cachedKv?.transcriptFound && cachedKv?.turnsWithUsage);
+      const explicitPct =
+        cachedKv?.contextPercent !== undefined && cachedKv?.contextPercent !== null
+          ? Number(cachedKv.contextPercent)
+          : cachedKv?.contextPct !== undefined && cachedKv?.contextPct !== null
+            ? Number(cachedKv.contextPct)
+            : NaN;
+      const curTok = Number(cachedKv?.currentContextTokens);
+      const rawWinTok = Number(cachedKv?.modelProfile?.windowTokens);
+      const winTok = Number.isFinite(rawWinTok) && rawWinTok > 0 ? rawWinTok : 200000;
+      const derivedPct =
+        Number.isFinite(curTok) && curTok >= 0 && winTok > 0 ? (curTok / winTok) * 100 : NaN;
+      const rawPct = Number.isFinite(explicitPct) ? explicitPct : derivedPct;
+      const hasPct = Boolean(hasUsage && Number.isFinite(rawPct));
       const clampedPct = hasPct ? Math.max(0, Math.min(100, rawPct)) : 0;
       let level = 'ok';
       const wm = String(cachedKv?.watermark || '').toLowerCase();
@@ -7580,6 +7592,7 @@
         if (deltasRowEl) deltasRowEl.classList.add('hidden');
         if (causesEl) causesEl.innerHTML = `<span class="muted-note">${escapeHtml(t('noTranscriptUsage'))}</span>`;
         renderSynthesizedContextSummary();
+        renderFramelessCapsule();
         renderContextComposition(
           kv.transcriptFound ? kv.contextComposition : null,
           kv.transcriptFound ? kv.subagentBreakdown : null
