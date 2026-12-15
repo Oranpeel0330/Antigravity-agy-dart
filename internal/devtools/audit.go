@@ -920,8 +920,8 @@ func AuditQuota(ctx context.Context, env config.Env, opts QuotaAuditOptions) (Qu
 	snapCfg := config.Load(env)
 
 	var cacheStore quota.CacheStore
-	if snapCfg.DBPath != "" {
-		if absDB, err := pathutil.Resolve(env.Cwd(), snapCfg.DBPath); err == nil {
+	if rawDB := snapCfg.EffectiveDBPath(env); rawDB != "" {
+		if absDB, err := pathutil.Resolve(env.Cwd(), rawDB); err == nil {
 			if st, statErr := os.Stat(string(absDB)); statErr == nil && !st.IsDir() {
 				if db, openErr := store.Open(absDB, store.MustExist, store.ServerProfile); openErr == nil {
 					defer func() { _ = db.Close() }()

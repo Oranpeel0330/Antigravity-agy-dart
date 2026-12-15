@@ -62,6 +62,13 @@ func TestDefaults(t *testing.T) {
 	if s.SourceOf("readHook") != SourceDefault {
 		t.Fatalf("expected SourceDefault, got %v", s.SourceOf("readHook"))
 	}
+	wantDB := filepath.Join(tmp, ".agy-dart", "context.db")
+	if got := s.EffectiveDBPath(MapEnv{HomeDir: tmp, CwdDir: tmp}); got != wantDB {
+		t.Fatalf("expected EffectiveDBPath fallback %q, got %q", wantDB, got)
+	}
+	if got := s.EffectiveDBPath(MapEnv{}); got != "" {
+		t.Fatalf("expected empty EffectiveDBPath with empty HomeDir, got %q", got)
+	}
 }
 
 func TestPrecedenceAndDisableAlwaysWins(t *testing.T) {

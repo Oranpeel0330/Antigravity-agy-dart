@@ -250,7 +250,7 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 
 	rule := resolveRule(inv.Rule, inv.Command, execCwd, callerCwd, env)
 
-	db, sourceID := indexRawBeforeFilter(cfg, inv, safeOrig, execCwd, rawCombined, rawBytes, res)
+	db, sourceID := indexRawBeforeFilter(cfg, env, inv, safeOrig, execCwd, rawCombined, rawBytes, res)
 	if db != nil {
 		defer func() { _ = db.Close() }()
 	}
@@ -264,7 +264,7 @@ func Main(args []string, ioStreams proc.Stdio, env config.Env) int {
 		filtered = utf8cap.Truncate(filtered, int(budget))
 	}
 
-	recordTelemetry(db, cfg, inv, safeOrig, execCwd, rawCombined, rawBytes, filtered, res, sourceID)
+	recordTelemetry(db, cfg, env, inv, safeOrig, execCwd, rawCombined, rawBytes, filtered, res, sourceID)
 
 	if filtered != "" {
 		if !strings.HasSuffix(filtered, "\n") {
@@ -454,6 +454,7 @@ func isVerificationRule(ruleID, cmd string) (kind string, ok bool) {
 
 func indexRawBeforeFilter(
 	cfg config.Snapshot,
+	env config.Env,
 	inv Invocation,
 	safeOrig string,
 	cwd string,
@@ -466,10 +467,11 @@ func indexRawBeforeFilter(
 	if !needFTS && rawBytes == 0 && !needVerify {
 		return nil, ""
 	}
-	if cfg.DBPath == "" {
+	rawDB := cfg.EffectiveDBPath(env)
+	if rawDB == "" {
 		return nil, ""
 	}
-	dbPath, err := pathutil.Resolve("", cfg.DBPath)
+	dbPath, err := pathutil.Resolve("", rawDB)
 	if err != nil {
 		return nil, ""
 	}
@@ -498,6 +500,7 @@ func indexRawBeforeFilter(
 func recordTelemetry(
 	db *store.DB,
 	cfg config.Snapshot,
+	env config.Env,
 	inv Invocation,
 	safeOrig string,
 	cwd string,
@@ -513,10 +516,11 @@ func recordTelemetry(
 		return
 	}
 	if db == nil {
-		if cfg.DBPath == "" {
+		rawDB := cfg.EffectiveDBPath(env)
+		if rawDB == "" {
 			return
 		}
-		dbPath, err := pathutil.Resolve("", cfg.DBPath)
+		dbPath, err := pathutil.Resolve("", rawDB)
 		if err != nil {
 			return
 		}

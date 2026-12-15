@@ -303,6 +303,21 @@ func ConfigPath(env Env) string {
 	return filepath.Join(env.Home(), ".agy-dart", "config.json")
 }
 
+// EffectiveDBPath returns the configured DBPath, falling back to
+// ~/.agy-dart/context.db (matching Node store/schema.js getDefaultDbPath).
+func (s Snapshot) EffectiveDBPath(env Env) string {
+	if trimmed := strings.TrimSpace(s.DBPath); trimmed != "" {
+		return trimmed
+	}
+	if env == nil {
+		env = OSEnv()
+	}
+	if home := strings.TrimSpace(env.Home()); home != "" {
+		return filepath.Join(home, ".agy-dart", "context.db")
+	}
+	return ""
+}
+
 type keySpec struct {
 	name       string
 	envKey     string

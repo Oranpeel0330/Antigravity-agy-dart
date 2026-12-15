@@ -541,10 +541,11 @@ func persistGlobalModeCutoff(env config.Env, mode ReadMode) error {
 		return fmt.Errorf("unknown mode %q", mode)
 	}
 	cfg := config.Load(env)
-	if cfg.DBPath == "" {
+	rawDB := cfg.EffectiveDBPath(env)
+	if rawDB == "" {
 		return nil
 	}
-	dbPath, err := pathutil.Resolve("", cfg.DBPath)
+	dbPath, err := pathutil.Resolve("", rawDB)
 	if err != nil {
 		return err
 	}
@@ -760,8 +761,8 @@ func Doctor(_ context.Context, env config.Env, opts Options) (DoctorReport, erro
 	}
 
 	cfg := config.Load(env)
-	if cfg.DBPath != "" {
-		if dbPath, perr := pathutil.Resolve("", cfg.DBPath); perr == nil {
+	if rawDB := cfg.EffectiveDBPath(env); rawDB != "" {
+		if dbPath, perr := pathutil.Resolve("", rawDB); perr == nil {
 			if db, derr := store.Open(dbPath, store.MustExist, store.ServerProfile); derr == nil {
 				defer db.Close()
 				if integ, ierr := db.IntegrityCheck(); ierr == nil {

@@ -85,8 +85,8 @@ func Main(ctx context.Context, stdio proc.Stdio, env config.Env, opts Options) i
 	snap := cfgProv.Current()
 
 	var db *store.DB
-	if snap.DBPath != "" {
-		if absDB, err := pathutil.Resolve("", snap.DBPath); err == nil {
+	if rawDB := snap.EffectiveDBPath(env); rawDB != "" {
+		if absDB, err := pathutil.Resolve("", rawDB); err == nil {
 			if opened, err := store.Open(absDB, store.CreateIfMissing, store.ServerProfile); err == nil {
 				db = opened
 				defer func() { _ = db.Close() }()

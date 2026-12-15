@@ -150,10 +150,11 @@ func newFastRuntime(toolEnv config.Env) *fastRuntime {
 			return db, nil
 		}
 		snap := cfgProv.Current()
-		if snap.DBPath == "" {
+		dbPath := snap.EffectiveDBPath(toolEnv)
+		if dbPath == "" {
 			return nil, fmt.Errorf("store path is not configured")
 		}
-		absDB, err := pathutil.Resolve(toolEnv.Cwd(), snap.DBPath)
+		absDB, err := pathutil.Resolve(toolEnv.Cwd(), dbPath)
 		if err != nil {
 			return nil, err
 		}

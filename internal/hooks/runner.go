@@ -66,10 +66,11 @@ type Runtime struct {
 }
 
 func (rt *Runtime) DBExists() bool {
-	if rt.Config.DBPath == "" {
+	rawDB := rt.Config.EffectiveDBPath(rt.Env)
+	if rawDB == "" {
 		return false
 	}
-	abs, err := pathutil.Resolve("", rt.Config.DBPath)
+	abs, err := pathutil.Resolve("", rawDB)
 	if err != nil {
 		return false
 	}
@@ -181,7 +182,7 @@ func runHandler[V verdict](ev Event, h Handler[V], ioStreams proc.Stdio, env con
 		return 0
 	}
 
-	dbPath, err := pathutil.Resolve("", rt.Config.DBPath)
+	dbPath, err := pathutil.Resolve("", rt.Config.EffectiveDBPath(rt.Env))
 	if err != nil {
 		dlog.Err("resolve_db", err)
 		_ = emitOnce(failOpenBytes(ev))
