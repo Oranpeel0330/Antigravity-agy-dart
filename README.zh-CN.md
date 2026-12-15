@@ -90,13 +90,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.26/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.27/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.26/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.27/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.26 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.27 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.26 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.27 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -228,6 +228,25 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.21.27
+
+- **换号或未登录 CLI 时不再反复弹 Google OAuth 授权码页面。** 后台查 Gemini 剩余额度前会先检查本地登录状态并以非交互模式执行；登录失效时自动静默停查，不会再在启动或每次发消息时弹浏览器，重新登录命令行后自动恢复。
+- **交接文档能更稳定带上 Git 快照。** 即使当前对话还没记录工具文件事件，生成交接简报时也能从会话记录和启动快照补回工作区路径与 Git 状态。
+- **macOS 灵动岛收起态胶囊正确显示上下文百分比。** 收起为顶部小胶囊时，不再漏算上下文占用百分比，并修复了切换窗口或重置后倒计时未清零的问题。
+
+**升级** 在 Antigravity 的 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。
+
+**English** Background Gemini quota checks no longer pop up a Google OAuth login browser when the Antigravity CLI is signed out or after switching accounts. Hand-off briefs now reliably include the Git Snapshot even when a conversation starts without tool events, and the collapsed macOS Dynamic Island capsule now shows the actual context usage percentage. Update from the agy-dart Context panel or rerun the installer and restart Antigravity.
+
+<details>
+<summary>技术细节与验证 / Technical details and verification</summary>
+
+- [#43](https://github.com/zou172866/Antigravity-agy-dart/issues/43) 后台额度探测强制传入 `CI=true` 并关闭子进程 `stdin`（`stdio: ["ignore", "pipe", "pipe"]`）；CLI `>= 1.5.28` 先执行只读 `agy login --status`（缓存 `--version`），未登录直接阻断 `/usage`；识别非 JSON OAuth 提示与超时残片并熔断自动重试，收紧 `app.js` 报错态联动刷新。
+- [#42](https://github.com/zou172866/Antigravity-agy-dart/pull/42)（感谢 @zhouyusd）扩展工作区推断链以回退读取会话元数据与启动快照中的 Workspace 路径，并加固目录存在性校验与边界处理。
+- [#44](https://github.com/zou172866/Antigravity-agy-dart/pull/44)（感谢 @zhouyusd）在 macOS 无边框灵动岛收起态按 `currentContextTokens / windowTokens` 补算上下文占比，并补齐缓存倒计时重置逻辑。
+
+</details>
 
 ### v1.21.26
 
