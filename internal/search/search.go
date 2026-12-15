@@ -560,9 +560,11 @@ func buildRegexMatcher(re *regexp.Regexp, multiline bool) compiledMatcher {
 		lineBytesFn: re.Match,
 		isRegex:     true,
 	}
-	if cre, err := coregex.Compile(re.String()); err == nil {
-		m.cre = cre
-		m.lineBytesFn = cre.Match
+	if isASCIIBytes(re.String()) {
+		if cre, err := coregex.Compile(re.String()); err == nil {
+			m.cre = cre
+			m.lineBytesFn = cre.Match
+		}
 	}
 	parsed, err := syntax.Parse(re.String(), syntax.Perl)
 	if err != nil {

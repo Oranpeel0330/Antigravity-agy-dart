@@ -501,3 +501,29 @@ func TestZeroAllocByteScannerCRLFContextAndUnicodeFoldParity(t *testing.T) {
 		t.Fatalf("expected coregex multiline match in crlf.go, got %+v err=%v", mlRes, err)
 	}
 }
+
+func TestNonASCIICaseInsensitiveAlternationRegression(t *testing.T) {
+	dir := t.TempDir()
+	body := "use of DEPRECATED symbol\n系統警告訊息\n發生错误代碼\n"
+	if err := os.WriteFile(filepath.Join(dir, "sample.txt"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := index.BuildWorkspace(pathutil.Abs(dir), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := Query{
+		Kind:          KindRegex,
+		Pattern:       `\bwarn(?:ing)?\b|\bdeprecated\b|警告|错误`,
+		CaseSensitive: false,
+		Output:        OutputCount,
+	}
+	idxRes, err := RunIndexed(ws, q)
+	if err != nil || len(idxRes.Files) != 1 || idxRes.Files[0].Count != 3 {
+		t.Fatalf("RunIndexed non-ASCII (?i) alternation failed: res=%+v err=%v", idxRes, err)
+	}
+	coldRes, err := ColdSearch(dir, q)
+	if err != nil || len(coldRes.Files) != 1 || coldRes.Files[0].Count != 3 {
+		t.Fatalf("ColdSearch non-ASCII (?i) alternation failed: res=%+v err=%v", coldRes, err)
+	}
+}
