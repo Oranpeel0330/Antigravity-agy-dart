@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"regexp/syntax"
 	"runtime"
 	"sort"
 	"strings"
@@ -497,6 +498,10 @@ func RunIndexed(ws *index.Workspace, q Query) (Result, error) {
 		if cands, ok := ws.LookupCandidates(q.Pattern, q.CaseSensitive); ok {
 			candFids = cands
 		}
+	} else if matcher.re != nil {
+		if cands, ok := lookupRegexCandidates(ws, matcher.re.String()); ok {
+			candFids = cands
+		}
 	}
 	files := ws.FilesSnapshot()
 	if candFids == nil {
@@ -808,4 +813,112 @@ func runPathQuery(files []index.FileRecord, subPrefix string, q Query, maxResult
 	}
 	res.TotalMatches = len(res.Files)
 	return res
+}
+
+func lookupRegexCandidates(ws *index.Workspace, reStr string) ([]uint32, bool) {
+	parsed, err := syntax.Parse(reStr, syntax.Perl)
+	if err != nil {
+		return nil, false
+	}
+	return evalRegexCandidates(ws, parsed)
+}
+
+func evalRegexCandidates(ws *index.Workspace, re *syntax.Regexp) ([]uint32, bool) {
+	if re == nil {
+		return nil, false
+	}
+	switch re.Op {
+	case syntax.OpNoMatch:
+		return []uint32{}, true
+	case syntax.OpLiteral:
+		lit := string(re.Rune)
+		caseSensitive := (re.Flags & syntax.FoldCase) == 0
+		return ws.LookupCandidates(lit, caseSensitive)
+	case syntax.OpCapture, syntax.OpPlus:
+		if len(re.Sub) == 1 {
+			return evalRegexCandidates(ws, re.Sub[0])
+		}
+		return nil, false
+	case syntax.OpRepeat:
+		if re.Min >= 1 && len(re.Sub) == 1 {
+			return evalRegexCandidates(ws, re.Sub[0])
+		}
+		return nil, false
+	case syntax.OpConcat:
+		var acc []uint32
+		hasConstraint := false
+		for _, sub := range re.Sub {
+			cands, ok := evalRegexCandidates(ws, sub)
+			if !ok {
+				continue
+			}
+			if !hasConstraint {
+				acc = cands
+				hasConstraint = true
+			} else {
+				acc = intersectSortedU32(acc, cands)
+			}
+			if len(acc) == 0 {
+				return []uint32{}, true
+			}
+		}
+		return acc, hasConstraint
+	case syntax.OpAlternate:
+		if len(re.Sub) == 0 {
+			return nil, false
+		}
+		var acc []uint32
+		for i, sub := range re.Sub {
+			cands, ok := evalRegexCandidates(ws, sub)
+			if !ok {
+				return nil, false
+			}
+			if i == 0 {
+				acc = cands
+			} else {
+				acc = unionSortedU32(acc, cands)
+			}
+		}
+		return acc, true
+	default:
+		return nil, false
+	}
+}
+
+func intersectSortedU32(a, b []uint32) []uint32 {
+	out := make([]uint32, 0, min(len(a), len(b)))
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		if a[i] == b[j] {
+			out = append(out, a[i])
+			i++
+			j++
+		} else if a[i] < b[j] {
+			i++
+		} else {
+			j++
+		}
+	}
+	return out
+}
+
+func unionSortedU32(a, b []uint32) []uint32 {
+	out := make([]uint32, 0, len(a)+len(b))
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		if a[i] == b[j] {
+			out = append(out, a[i])
+			i++
+			j++
+		} else if a[i] < b[j] {
+			out = append(out, a[i])
+			i++
+		} else {
+			out = append(out, b[j])
+			j++
+		}
+	}
+	out = append(out, a[i:]...)
+	out = append(out, b[j:]...)
+	return out
 }

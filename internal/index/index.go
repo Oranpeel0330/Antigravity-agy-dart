@@ -2,6 +2,7 @@ package index
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -90,6 +91,7 @@ type Workspace struct {
 	skippedBinary  map[string]fileStatKey
 	postings       map[uint32][]uint32
 	nonASCIIFids   []uint32
+	asciiFoldFids  []uint32
 	orderDirty     bool
 	corpusBytes    int64
 	buildMs        float64
@@ -237,6 +239,28 @@ func hasNonASCIIBytes(b []byte) bool {
 	return false
 }
 
+var (
+	// Exhaustive set of non-ASCII UTF-8 runes that case-fold to ASCII under Go's
+	// unicode.SimpleFold / strings.ToLower: U+0130 ('İ'->'i'), U+017F ('ſ'->'s'), U+212A ('K'->'k').
+	utf8DottedCapI = []byte{0xc4, 0xb0}
+	utf8LongS      = []byte{0xc5, 0xbf}
+	utf8KelvinSign = []byte{0xe2, 0x84, 0xaa}
+)
+
+func hasASCIIFoldNonASCIIBytes(b []byte) bool {
+	return bytes.Contains(b, utf8KelvinSign) || bytes.Contains(b, utf8LongS) || bytes.Contains(b, utf8DottedCapI)
+}
+
+func needleHasASCIIFoldTarget(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case 'i', 'I', 'k', 'K', 's', 'S':
+			return true
+		}
+	}
+	return false
+}
+
 func isASCIIString(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
@@ -328,6 +352,7 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 	}
 
 	files := make([]FileRecord, len(validIndices))
+	asciiFoldFlags := make([]bool, len(validIndices))
 	jobs := make(chan int, len(validIndices))
 	for fid := range validIndices {
 		jobs <- fid
@@ -381,6 +406,9 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 					rec.Content = textBytes
 				}
 				files[fid] = rec
+				if rec.HasNonASCII && hasASCIIFoldNonASCIIBytes(textBytes) {
+					asciiFoldFlags[fid] = true
+				}
 				extractFileTrigrams(textBytes, seen, fid+1, lm, uint32(fid))
 			}
 			bytesMu.Lock()
@@ -394,6 +422,7 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 	remap := make([]int32, len(files))
 	byRel := make(map[string]int, len(files))
 	var nonASCIIFids []uint32
+	var asciiFoldFids []uint32
 	for oldIdx, rec := range files {
 		if rec.RelPosix == "" {
 			remap[oldIdx] = -1
@@ -404,6 +433,9 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 		byRel[rec.RelPosix] = newIdx
 		if rec.HasNonASCII {
 			nonASCIIFids = append(nonASCIIFids, uint32(newIdx))
+		}
+		if asciiFoldFlags[oldIdx] {
+			asciiFoldFids = append(asciiFoldFids, uint32(newIdx))
 		}
 		compact = append(compact, rec)
 	}
@@ -445,6 +477,7 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 		skippedBinary:  skippedBinary,
 		postings:       postings,
 		nonASCIIFids:   nonASCIIFids,
+		asciiFoldFids:  asciiFoldFids,
 		corpusBytes:    corpusBytes,
 		buildMs:        float64(time.Since(t0).Microseconds()) / 1000.0,
 		walkMs:         float64(tWalk.Microseconds()) / 1000.0,
@@ -542,6 +575,7 @@ func (ws *Workspace) LookupCandidates(needle string, caseSensitive bool) ([]uint
 	ws.mu.RLock()
 	defer ws.mu.RUnlock()
 
+	needFoldFallback := !caseSensitive && len(ws.asciiFoldFids) > 0 && needleHasASCIIFoldTarget(needle)
 	var lists [][]uint32
 	seenTri := make(map[uint32]bool, len(needle))
 	for i := 0; i+2 < len(needle); i++ {
@@ -552,9 +586,9 @@ func (ws *Workspace) LookupCandidates(needle string, caseSensitive bool) ([]uint
 		seenTri[tri] = true
 		l := ws.postings[tri]
 		if len(l) == 0 {
-			if !caseSensitive && len(ws.nonASCIIFids) > 0 {
-				out := make([]uint32, len(ws.nonASCIIFids))
-				copy(out, ws.nonASCIIFids)
+			if needFoldFallback {
+				out := make([]uint32, len(ws.asciiFoldFids))
+				copy(out, ws.asciiFoldFids)
 				return out, true
 			}
 			return []uint32{}, true
@@ -570,8 +604,8 @@ func (ws *Workspace) LookupCandidates(needle string, caseSensitive bool) ([]uint
 	for i := 1; i < len(lists) && len(cur) > 0; i++ {
 		cur = intersectSorted(cur, lists[i])
 	}
-	if !caseSensitive && len(ws.nonASCIIFids) > 0 {
-		cur = unionSorted(cur, ws.nonASCIIFids)
+	if needFoldFallback {
+		cur = unionSorted(cur, ws.asciiFoldFids)
 	}
 	return cur, true
 }
@@ -705,7 +739,7 @@ func (ws *Workspace) Sync() error {
 		relPosix := filepath.ToSlash(rel)
 		base := d.Name()
 		if d.IsDir() {
-			if _, skip := pruned[base]; skip || strings.HasPrefix(base, ".") || (matcher != nil && matcher.Ignored(relPosix, true)) {
+			if _, skip := pruned[base]; skip || (matcher == nil && strings.HasPrefix(base, ".") && base != ".agents") || (matcher != nil && matcher.Ignored(relPosix, true)) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -778,6 +812,7 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		ws.skippedBinary = rebuilt.skippedBinary
 		ws.postings = rebuilt.postings
 		ws.nonASCIIFids = rebuilt.nonASCIIFids
+		ws.asciiFoldFids = rebuilt.asciiFoldFids
 		ws.orderDirty = false
 		ws.corpusBytes = rebuilt.corpusBytes
 		ws.buildMs = rebuilt.buildMs
@@ -882,6 +917,9 @@ func (ws *Workspace) Invalidate(paths []pathutil.Abs) error {
 		}
 		if nonASCII {
 			ws.nonASCIIFids = insertSortedUnique(ws.nonASCIIFids, uint32(fid))
+			if hasASCIIFoldNonASCIIBytes(textBytes) {
+				ws.asciiFoldFids = insertSortedUnique(ws.asciiFoldFids, uint32(fid))
+			}
 		}
 		if ws.mode == ModeFull {
 			ws.files[fid].Content = textBytes
@@ -1129,6 +1167,7 @@ func LoadSnapshot(filePath string, expectedRoot pathutil.Abs, budgetBytes int64)
 		skippedBinary: make(map[string]fileStatKey),
 		postings:      postings,
 		nonASCIIFids:  nonASCIIFids,
+		asciiFoldFids: nonASCIIFids,
 		corpusBytes:   corpusBytes,
 		generation:    1,
 		matcher:       ignore.Load(string(root), ignore.ProfileWalk),

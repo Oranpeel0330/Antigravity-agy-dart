@@ -487,3 +487,77 @@ func TestWalkWorkspaceFilesCtxBudgets(t *testing.T) {
 		t.Fatalf("expected Truncated=true on canceled context")
 	}
 }
+
+func TestWorkspaceSyncKeepsAgentsDirStableAndNarrowsCJKFoldCandidates(t *testing.T) {
+	dir := t.TempDir()
+	agentsDir := filepath.Join(dir, ".agents", "skills", "demo")
+	if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentsDir, "SKILL.md"), []byte("# 技能說明\nHandleHook rule\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cjk_unrelated.txt"), []byte("這是一份無關的中文檔案\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kelvin.txt"), []byte("temp \u212aelvin_token\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := BuildWorkspace(absPath(t, dir), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ws.LookupByRel(".agents/skills/demo/SKILL.md"); !ok {
+		t.Fatal("expected .agents/skills/demo/SKILL.md to be indexed")
+	}
+
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Generation() != 1 {
+		t.Fatalf("expected no-op Sync to keep generation=1 with .agents/ files, got %d", ws.Generation())
+	}
+	if reads := ws.syncFileReads.Load(); reads != 0 {
+		t.Fatalf("expected 0 file reads on no-op Sync with .agents/ files, got %d", reads)
+	}
+
+	cands, ok := ws.LookupCandidates("HandleHook", false)
+	if !ok {
+		t.Fatal("expected trigram candidates for HandleHook")
+	}
+	files := ws.FilesSnapshot()
+	for _, fid := range cands {
+		if files[fid].RelPosix == "cjk_unrelated.txt" {
+			t.Fatalf("unrelated CJK file should not be dragged into ASCII case-insensitive candidates")
+		}
+	}
+
+	kelvinCands, ok := ws.LookupCandidates("kelvin_token", false)
+	if !ok {
+		t.Fatal("expected trigram candidates for kelvin_token")
+	}
+	foundKelvin := false
+	for _, fid := range kelvinCands {
+		if files[fid].RelPosix == "kelvin.txt" {
+			foundKelvin = true
+		}
+	}
+	if !foundKelvin {
+		t.Fatalf("expected kelvin.txt (U+212A) to remain in case-insensitive candidates")
+	}
+
+	newSkill := filepath.Join(agentsDir, "NEW.md")
+	if err := os.WriteFile(newSkill, []byte("brand new agents skill token NEW_AGENT_TOKEN\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Generation() != 2 {
+		t.Fatalf("expected Sync to discover new file under .agents/ and bump generation to 2, got %d", ws.Generation())
+	}
+	if _, ok := ws.LookupByRel(".agents/skills/demo/NEW.md"); !ok {
+		t.Fatal("expected Sync to index newly created file under .agents/")
+	}
+}

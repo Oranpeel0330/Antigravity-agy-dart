@@ -355,3 +355,70 @@ func TestNoiseExclusionsAndOptInsAndContextLines20(t *testing.T) {
 		})
 	}
 }
+
+func TestRegexTrigramCandidateNarrowingSoundness(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"alpha.go": "package p\nfunc SiblingDataRoot() {}\n",
+		"beta.go":  "package p\nfunc ResolveRepoPath() {}\n",
+		"gamma.go": "package p\n// 中文註解與無關內容\nvar count = 12345\n",
+		"fold.go":  "package p\n// \u212aelvin and \u017fymbol\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ws, err := index.BuildWorkspace(pathutil.Abs(dir), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	candsCI, ok := lookupRegexCandidates(ws, `(?i)SiblingDataRoot|ResolveRepoPath`)
+	if !ok {
+		t.Fatalf("expected case-insensitive alternation regex to narrow candidates")
+	}
+	snap := ws.FilesSnapshot()
+	for _, fid := range candsCI {
+		if snap[fid].RelPosix == "gamma.go" {
+			t.Fatalf("expected unrelated CJK file gamma.go to be excluded from candidates, got %v", candsCI)
+		}
+	}
+	candsCS, ok := lookupRegexCandidates(ws, `SiblingDataRoot|ResolveRepoPath`)
+	if !ok || len(candsCS) != 2 {
+		t.Fatalf("expected case-sensitive alternation regex to narrow to exactly 2 files, got ok=%v cands=%v", ok, candsCS)
+	}
+
+	if _, ok := lookupRegexCandidates(ws, `(?i)a.*b|[0-9]{4}`); ok {
+		t.Fatalf("expected unconstrained alternation to fall back to full scan")
+	}
+
+	cases := []Query{
+		{Kind: KindRegex, Pattern: `SiblingDataRoot|ResolveRepoPath`, Output: OutputFilesWithMatches},
+		{Kind: KindRegex, Pattern: `func\s+SiblingDataRoot\(`, Output: OutputFilesWithMatches},
+		{Kind: KindSymbol, Pattern: `ResolveRepoPath`, Output: OutputFilesWithMatches},
+		{Kind: KindRegex, Pattern: `kelvin`, CaseSensitive: false, Output: OutputFilesWithMatches},
+		{Kind: KindRegex, Pattern: `symbol`, CaseSensitive: false, Output: OutputFilesWithMatches},
+		{Kind: KindRegex, Pattern: `[0-9]{5}`, Output: OutputFilesWithMatches},
+		{Kind: KindRegex, Pattern: `NoSuchIdentifierAnywhere`, Output: OutputFilesWithMatches},
+	}
+	for _, q := range cases {
+		idxRes, err := RunIndexed(ws, q)
+		if err != nil {
+			t.Fatalf("RunIndexed(%+v): %v", q, err)
+		}
+		coldRes, err := ColdSearch(dir, q)
+		if err != nil {
+			t.Fatalf("ColdSearch(%+v): %v", q, err)
+		}
+		if len(idxRes.Files) != len(coldRes.Files) {
+			t.Fatalf("indexed vs cold mismatch for %+v: indexed=%+v cold=%+v", q, idxRes.Files, coldRes.Files)
+		}
+		for i := range idxRes.Files {
+			if idxRes.Files[i].File != coldRes.Files[i].File {
+				t.Fatalf("file mismatch at %d for %+v: %q vs %q", i, q, idxRes.Files[i].File, coldRes.Files[i].File)
+			}
+		}
+	}
+}
