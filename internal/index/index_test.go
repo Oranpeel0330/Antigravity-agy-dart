@@ -561,3 +561,51 @@ func TestWorkspaceSyncKeepsAgentsDirStableAndNarrowsCJKFoldCandidates(t *testing
 		t.Fatal("expected Sync to index newly created file under .agents/")
 	}
 }
+
+func TestPoolSnapshotPersistenceAndWaitBrief(t *testing.T) {
+	dir := t.TempDir()
+	snapDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "alpha.go"), []byte("package p\nconst SnapMarkerOne = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := absPath(t, dir)
+
+	p1 := NewPool(2, DefaultFullBudgetBytes)
+	p1.SetSnapshotDir(snapDir)
+	ws1 := p1.WaitBrief(root, 2*time.Second)
+	if ws1 == nil {
+		t.Fatal("expected WaitBrief to return freshly built workspace")
+	}
+
+	snapFile := snapshotPathForKey(snapDir, NormalizeRoot(root))
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(snapFile); err == nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, err := os.Stat(snapFile); err != nil {
+		t.Fatalf("expected Pool to persist snapshot at %s: %v", snapFile, err)
+	}
+	p1.Close()
+
+	// Offline edit before restarting Pool.
+	if err := os.WriteFile(filepath.Join(dir, "beta.go"), []byte("package p\nconst SnapMarkerTwo = 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p2 := NewPool(2, DefaultFullBudgetBytes)
+	p2.SetSnapshotDir(snapDir)
+	defer p2.Close()
+	ws2 := p2.WaitBrief(root, 2*time.Second)
+	if ws2 == nil {
+		t.Fatal("expected second Pool to load snapshot via WaitBrief")
+	}
+	if _, ok := ws2.LookupByRel("alpha.go"); !ok {
+		t.Fatal("expected reloaded workspace to contain alpha.go")
+	}
+	if _, ok := ws2.LookupByRel("beta.go"); !ok {
+		t.Fatal("expected reloaded workspace Sync to pick up offline beta.go")
+	}
+}

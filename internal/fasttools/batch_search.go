@@ -162,7 +162,7 @@ func runBatchSearch(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		ws = d.Pool.Get(root.Real())
 		if ws == nil {
 			poolRev = d.Pool.Revision(root.Real())
-			d.Pool.EnsureAsync(root.Real())
+			ws = d.Pool.WaitBrief(root.Real(), 350*time.Millisecond)
 		} else {
 			_ = ws.Sync()
 		}

@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
@@ -1328,6 +1330,7 @@ type Pool struct {
 	maxCount     int
 	budgetBytes  int64
 	watchEnabled bool
+	snapshotDir  string
 	closed       bool
 	seq          uint64
 	entries      map[string]*Workspace
@@ -1417,6 +1420,20 @@ func (p *Pool) Close() {
 	}
 }
 
+func (p *Pool) SetSnapshotDir(dir string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.snapshotDir = strings.TrimSpace(dir)
+	p.mu.Unlock()
+}
+
+func snapshotPathForKey(dir, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(dir, hex.EncodeToString(sum[:8])+".agyfst")
+}
+
 func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, bool) {
 	if fl, ok := p.inflight[key]; ok {
 		return fl, false
@@ -1425,8 +1442,34 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 	p.inflight[key] = fl
 	budget := p.budgetBytes
 	watch := p.watchEnabled
+	snapDir := p.snapshotDir
 	go func() {
-		ws, err := buildWorkspaceInternal(root, budget, watch)
+		var (
+			ws       *Workspace
+			err      error
+			fromSnap bool
+			snapPath string
+		)
+		if snapDir != "" {
+			snapPath = snapshotPathForKey(snapDir, key)
+			if loaded, loadErr := LoadSnapshot(snapPath, root, budget); loadErr == nil && loaded != nil {
+				ws = loaded
+				fromSnap = true
+				if watch {
+					ws.StartWatch()
+				} else {
+					_ = ws.syncFullWalk()
+				}
+			}
+		}
+		if ws == nil {
+			ws, err = buildWorkspaceInternal(root, budget, watch)
+		}
+		if err == nil && ws != nil && snapPath != "" && !fromSnap {
+			go func(w *Workspace, sp string) {
+				_ = w.SaveSnapshot(sp)
+			}(ws, snapPath)
+		}
 		for err == nil && ws != nil {
 			p.mu.Lock()
 			if p.closed {
@@ -1538,6 +1581,36 @@ func (p *Pool) EnsureAsync(root pathutil.Abs) {
 	}
 	p.startFlightLocked(key, root)
 	p.mu.Unlock()
+}
+
+func (p *Pool) WaitBrief(root pathutil.Abs, d time.Duration) *Workspace {
+	if p == nil {
+		return nil
+	}
+	key := NormalizeRoot(root)
+	p.mu.Lock()
+	if ws := p.entries[key]; ws != nil {
+		p.seq++
+		ws.lastSeq = p.seq
+		p.mu.Unlock()
+		return ws
+	}
+	fl, _ := p.startFlightLocked(key, root)
+	p.mu.Unlock()
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-fl.done:
+		if fl.err == nil {
+			return fl.ws
+		}
+		return nil
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (p *Pool) GetOrBuild(root pathutil.Abs) (*Workspace, error) {

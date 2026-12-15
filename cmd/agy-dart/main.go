@@ -134,6 +134,9 @@ func newFastRuntime(toolEnv config.Env) *fastRuntime {
 	cfgProv := config.NewProvider(toolEnv)
 	pool := index.NewPool(0, 0)
 	pool.EnableWatch()
+	if home := strings.TrimSpace(toolEnv.Home()); home != "" {
+		pool.SetSnapshotDir(filepath.Join(home, ".agy-dart", "index-snapshots"))
+	}
 	ws := workspace.NewResolver(cfgProv, toolEnv)
 
 	var (
