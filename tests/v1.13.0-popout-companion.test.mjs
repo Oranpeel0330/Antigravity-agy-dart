@@ -1302,47 +1302,50 @@ test("v1.13.0-10: annotations/*.pbtxt incremental observer handles view switches
       fullRescanIntervalMs: 0
     });
 
-    // Baseline: conv-a viewed at sec 1796100010, subagent viewed even newer (must be skipped!)
-    writePb("conv-a", { title: "Window A", sec: 1796100010, mtimeMs: 1796100010100 });
-    writePb("conv-subagent-1", { title: "Subagent View", sec: 1796100020, mtimeMs: 1796100020100 });
-    const p1 = obs.poll({ prevConvId: "", nowMs: 1796100025000, force: true });
+    // The server below uses wall time for the 14-day cache cutoff. Keep the
+    // fixture recent while preserving the original intervals and mtime ties.
+    const baseSec = Math.floor(Date.now() / 1000) - 600;
+    const baseMs = baseSec * 1000;
+    writePb("conv-a", { title: "Window A", sec: baseSec + 10, mtimeMs: baseMs + 10100 });
+    writePb("conv-subagent-1", { title: "Subagent View", sec: baseSec + 20, mtimeMs: baseMs + 20100 });
+    const p1 = obs.poll({ prevConvId: "", nowMs: baseMs + 25000, force: true });
     assert.equal(p1?.conversationId, "conv-a");
     assert.equal(p1?.title, "Window A");
 
     // Normal switch A -> B: departing A & arriving B share identical last_user_view_time (burst <= 250ms)
-    writePb("conv-a", { title: "Window A", sec: 1796100100, nanos: 500_000_000, mtimeMs: 1796100100501 });
-    writePb("conv-b", { title: "Window B", sec: 1796100100, nanos: 500_000_000, mtimeMs: 1796100100502 });
-    const p2 = obs.poll({ prevConvId: "conv-a", nowMs: 1796100101000, force: true });
+    writePb("conv-a", { title: "Window A", sec: baseSec + 100, nanos: 500_000_000, mtimeMs: baseMs + 100501 });
+    writePb("conv-b", { title: "Window B", sec: baseSec + 100, nanos: 500_000_000, mtimeMs: baseMs + 100502 });
+    const p2 = obs.poll({ prevConvId: "conv-a", nowMs: baseMs + 101000, force: true });
     assert.equal(p2?.conversationId, "conv-b");
     assert.equal(p2?.title, "Window B");
 
     // Fast double-hop B -> C -> D inside one poll tick (prevConvId is B, burst is {C, D})
     // Arriving D was written 2ms after departing C -> mtimeMs DESC resolves D!
-    writePb("conv-c", { title: "Window C", sec: 1796100200, nanos: 100_000_000, mtimeMs: 1796100200101 });
-    writePb("conv-d", { title: "Window D", sec: 1796100200, nanos: 100_000_000, mtimeMs: 1796100200103 });
-    const p3 = obs.poll({ prevConvId: "conv-b", nowMs: 1796100201000, force: true });
+    writePb("conv-c", { title: "Window C", sec: baseSec + 200, nanos: 100_000_000, mtimeMs: baseMs + 200101 });
+    writePb("conv-d", { title: "Window D", sec: baseSec + 200, nanos: 100_000_000, mtimeMs: baseMs + 200103 });
+    const p3 = obs.poll({ prevConvId: "conv-b", nowMs: baseMs + 201000, force: true });
     assert.equal(p3?.conversationId, "conv-d");
 
     // Side-question rewrite on conv-d 20s later leaves viewMs unchanged -> stays on conv-d with same viewMs
     writePb("conv-d", {
       title: "Window D",
-      sec: 1796100200,
+      sec: baseSec + 200,
       nanos: 100_000_000,
       extra: 'side_question_cascade_ids:"sq-1"',
-      mtimeMs: 1796100220500
+      mtimeMs: baseMs + 220500
     });
     // Batch-archiving 6 older files with newer mtimes must NOT evict conv-d
     for (let i = 0; i < 6; i += 1) {
       writePb(`conv-arch-${i}`, {
         title: `Archived ${i}`,
-        sec: 1796100001 + i,
+        sec: baseSec + 1 + i,
         archived: true,
-        mtimeMs: 1796100221000 + i * 5
+        mtimeMs: baseMs + 221000 + i * 5
       });
     }
-    const p4 = obs.poll({ prevConvId: "conv-d", nowMs: 1796100222000, force: true });
+    const p4 = obs.poll({ prevConvId: "conv-d", nowMs: baseMs + 222000, force: true });
     assert.equal(p4?.conversationId, "conv-d");
-    assert.equal(p4?.viewMs, 1796100200100);
+    assert.equal(p4?.viewMs, baseMs + 200100);
     obs.reset();
 
     // 3. End-to-end server.mjs wiring via AGY_DART_ANNOTATIONS_DIR (zero sidecar panels open!)
@@ -1374,8 +1377,8 @@ test("v1.13.0-10: annotations/*.pbtxt incremental observer handles view switches
         assert.equal(st0.lastHostFocused?.title, "Window D");
 
         // Simulate user clicking conv-e in Antigravity (NO sidecar open, NO message sent!)
-        writePb("conv-d", { title: "Window D", sec: 1796100300, nanos: 0, mtimeMs: 1796100300001 });
-        writePb("conv-e", { title: "Fresh Clicked E", sec: 1796100300, nanos: 0, mtimeMs: 1796100300003 });
+        writePb("conv-d", { title: "Window D", sec: baseSec + 300, nanos: 0, mtimeMs: baseMs + 300001 });
+        writePb("conv-e", { title: "Fresh Clicked E", sec: baseSec + 300, nanos: 0, mtimeMs: baseMs + 300003 });
         // Bump directory mtime cleanly
         const dirNow = new Date(Date.now() + 2000);
         fs.utimesSync(annDir, dirNow, dirNow);
