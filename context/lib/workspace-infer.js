@@ -171,6 +171,51 @@ export function inferWorkspaceFromStore(store, sessionId = "default", sinceTs = 
         // Ignore missing table/column on partial or mock stores
       }
     }
+
+    // Fallback to hook-persisted meta keys (session_workspace:<sid> / watchdog_lease:<sid>)
+    // when a conversation has not yet recorded checkpoints, sources, or events.
+    try {
+      const metaRows =
+        isAll || isApp
+          ? store.db
+              .prepare("SELECT key, value FROM meta WHERE key LIKE 'session_workspace:%' OR key LIKE 'watchdog_lease:%'")
+              .all()
+          : store.db
+              .prepare("SELECT key, value FROM meta WHERE key IN (?, ?)")
+              .all(`session_workspace:${sid}`, `watchdog_lease:${sid}`);
+      const candidates = [];
+      for (const row of metaRows || []) {
+        if (!row || typeof row.value !== "string" || !row.value.startsWith("{")) continue;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(row.value);
+        } catch {
+          continue;
+        }
+        if (!parsed || typeof parsed !== "object") continue;
+        const rawCwd = typeof parsed.cwd === "string" ? parsed.cwd.trim() : "";
+        if (!rawCwd) continue;
+        const ts = toFiniteNumber(parsed.updatedTs) ?? toFiniteNumber(parsed.ts) ?? 0;
+        if (isApp && ts < sinceNum) continue;
+        const priority = typeof row.key === "string" && row.key.startsWith("session_workspace:") ? 1 : 0;
+        candidates.push({ cwd: rawCwd, ts, priority });
+      }
+      candidates.sort((a, b) => {
+        if (isAll || isApp) {
+          if (b.ts !== a.ts) return b.ts - a.ts;
+          return b.priority - a.priority;
+        }
+        if (b.priority !== a.priority) return b.priority - a.priority;
+        return b.ts - a.ts;
+      });
+      for (const cand of candidates) {
+        if (isSafeWorkspaceDir(cand.cwd)) {
+          return path.resolve(cand.cwd);
+        }
+      }
+    } catch {
+      // Ignore missing meta table on partial or mock stores
+    }
   } catch {
     // Fail-open
   }
