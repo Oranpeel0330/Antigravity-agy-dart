@@ -161,3 +161,32 @@ func TestStripANSIAndFilterGitDiffAndAnchors(t *testing.T) {
 		t.Fatalf("Apply lost error anchor: %s", applied)
 	}
 }
+
+func TestStripANSIFastAndCrusherPrefilterParity(t *testing.T) {
+	raw := "\x1b]0;Window Title\x07\x1b[31mFAIL\x1b[0m \x1b(B\x1bM\nstep1\rstep2\r\nok\n"
+	got := StripANSIAndProgress(raw)
+	want := "FAIL \nstep2\nok\n"
+	if got != want {
+		t.Fatalf("StripANSIAndProgress mismatch: got %q, want %q", got, want)
+	}
+
+	if !IsFailureAnchorLine("e: file:///src/Main.kt:12 error", false) {
+		t.Fatal("expected kotlin error line to match")
+	}
+	if !IsFailureAnchorLine("request timed out after 5s", true) {
+		t.Fatal("expected timeout line to match when includeTimeout=true")
+	}
+	if IsFailureAnchorLine("PASS pkg/a_test.go: 0 errors, 5 passed", false) {
+		t.Fatal("expected benign 0 errors line not to match")
+	}
+
+	if !isCrErrorKey("Error_Message") || !isCrStatusKey("HTTP_STATUS") || !isCrOKBoolKey("Healthy") || !isCrLevelKey("log_level") {
+		t.Fatal("expected case-insensitive crusher key classifiers to match")
+	}
+	if !isCrLevelBadVal("TIMED_OUT") || !isCrBenignVal("N/A") || !isCrThreeDigits("503") || isCrThreeDigits("50x") {
+		t.Fatal("expected crusher value classifiers to match")
+	}
+	if !isCrErrCodeStr("ERR_CONN") || !isCrErrCodeStr("ECONNRESET") || !isCrErrCodeStr("FATAL_IO") || isCrErrCodeStr("OK_1") {
+		t.Fatal("expected error code string classifier to match")
+	}
+}

@@ -1,6 +1,6 @@
 module agy-dart
 
-go 1.26.0
+go 1.27.1
 
 require (
 	github.com/ncruces/go-sqlite3 v0.38.2
@@ -9,6 +9,9 @@ require (
 )
 
 require (
+	github.com/coregx/ahocorasick v0.3.1 // indirect
+	github.com/coregx/coregex v0.12.30 // indirect
+	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/ncruces/go-sqlite3-wasm/v6 v6.7.35401 // indirect
 	github.com/ncruces/julianday v1.0.0 // indirect
 )

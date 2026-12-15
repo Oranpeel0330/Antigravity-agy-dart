@@ -17,11 +17,135 @@ var (
 	zeroErrorCountRE   = regexp.MustCompile(`(?i)\b0\s+(?:errors?|fail(?:ed|ures?)?)\b`)
 	zeroErrorKVRE      = regexp.MustCompile(`(?i)\b(?:errors?|fail(?:ed|ures?)?)\s*[:=]?\s*0(?:\s+(?:pass(?:ed)?|fail(?:ed|ures?)?|errors?|warnings?|skipped?|ignored|todo|total|ok|tests?|suites?|assertions?|duration)\b|[.,;)\]\}|/(]|$)`)
 	failureTimeoutRE   = regexp.MustCompile(`(?i)\btimed\s+out\b`)
-	ansiOSCSequenceRE  = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	ansiCSISequenceRE  = regexp.MustCompile(`\x1b\[[0-9:;<=>?]*[ -/]*[@-~]`)
-	ansiNFSequenceRE   = regexp.MustCompile(`\x1b[ -/]+[0-~]`)
-	ansiShortEscapeRE  = regexp.MustCompile(`\x1b[@-Z\\-_]`)
 )
+
+func stripANSIFast(s string) string {
+	idx := strings.IndexByte(s, '\x1b')
+	if idx < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	n := len(s)
+	start := 0
+	for i := idx; i < n; {
+		if s[i] != '\x1b' {
+			next := strings.IndexByte(s[i:], '\x1b')
+			if next < 0 {
+				break
+			}
+			i += next
+		}
+		if i+1 >= n {
+			break
+		}
+		c := s[i+1]
+		end := -1
+		switch {
+		case c == ']': // OSC: \x1b][^\x07\x1b]*(?:\x07|\x1b\\)
+			j := i + 2
+			for j < n && s[j] != '\x07' && s[j] != '\x1b' {
+				j++
+			}
+			if j < n && s[j] == '\x07' {
+				end = j + 1
+			} else if j+1 < n && s[j] == '\x1b' && s[j+1] == '\\' {
+				end = j + 2
+			}
+		case c == '[': // CSI: \x1b\[[0-9:;<=>?]*[ -/]*[@-~]
+			j := i + 2
+			for j < n && s[j] >= '0' && s[j] <= '?' {
+				j++
+			}
+			for j < n && s[j] >= ' ' && s[j] <= '/' {
+				j++
+			}
+			if j < n && s[j] >= '@' && s[j] <= '~' {
+				end = j + 1
+			}
+		case c >= ' ' && c <= '/': // NF: \x1b[ -/]+[0-~]
+			j := i + 2
+			for j < n && s[j] >= ' ' && s[j] <= '/' {
+				j++
+			}
+			if j < n && s[j] >= '0' && s[j] <= '~' {
+				end = j + 1
+			}
+		case (c >= '@' && c <= 'Z') || (c >= '\\' && c <= '_'): // short escape: \x1b[@-Z\\-_]
+			end = i + 2
+		}
+		if end > i {
+			b.WriteString(s[start:i])
+			start = end
+			i = end
+		} else {
+			i++
+		}
+	}
+	if start == 0 {
+		return s
+	}
+	b.WriteString(s[start:])
+	return b.String()
+}
+
+func containsFoldASCII(s, lowerNeedle string) bool {
+	nl := len(lowerNeedle)
+	if nl == 0 {
+		return true
+	}
+	if len(s) < nl {
+		return false
+	}
+	first := lowerNeedle[0]
+	firstUp := first
+	if first >= 'a' && first <= 'z' {
+		firstUp = first - 32
+	}
+	limit := len(s) - nl
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != first && c != firstUp {
+			continue
+		}
+		ok := true
+		for j := 1; j < nl; j++ {
+			hc := s[i+j]
+			if hc >= 'A' && hc <= 'Z' {
+				hc += 32
+			}
+			if hc != lowerNeedle[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
+func hasFailureLineHint(s string, includeTimeout bool) bool {
+	if containsFoldASCII(s, "err") ||
+		containsFoldASCII(s, "fail") ||
+		containsFoldASCII(s, "fatal") ||
+		containsFoldASCII(s, "panic") ||
+		containsFoldASCII(s, "except") ||
+		containsFoldASCII(s, "trace") ||
+		containsFoldASCII(s, "enoent") ||
+		containsFoldASCII(s, "eacces") ||
+		containsFoldASCII(s, "econnrefused") ||
+		containsFoldASCII(s, "segfault") ||
+		containsFoldASCII(s, "segmentation") ||
+		containsFoldASCII(s, "not") ||
+		strings.Contains(s, "e:") ||
+		strings.Contains(s, "✖") ||
+		strings.Contains(s, "✗") {
+		return true
+	}
+	return includeTimeout && containsFoldASCII(s, "timed")
+}
 
 func StripANSIAndProgress(text string) string {
 	if text == "" {
@@ -30,10 +154,7 @@ func StripANSIAndProgress(text string) string {
 	if !strings.ContainsRune(text, '\x1b') && !strings.ContainsRune(text, '\r') {
 		return text
 	}
-	clean := ansiOSCSequenceRE.ReplaceAllString(text, "")
-	clean = ansiCSISequenceRE.ReplaceAllString(clean, "")
-	clean = ansiNFSequenceRE.ReplaceAllString(clean, "")
-	clean = ansiShortEscapeRE.ReplaceAllString(clean, "")
+	clean := stripANSIFast(text)
 	clean = strings.ReplaceAll(clean, "\r\n", "\n")
 	if strings.ContainsRune(clean, '\r') {
 		lines := strings.Split(clean, "\n")
@@ -59,11 +180,17 @@ func IsFailureAnchorLine(line string, includeTimeout bool) bool {
 	if strings.TrimSpace(line) == "" {
 		return false
 	}
+	if !hasFailureLineHint(line, includeTimeout) {
+		return false
+	}
 	cleaned := line
-	if strings.ContainsRune(cleaned, '0') {
+	if strings.ContainsRune(cleaned, '0') && (containsFoldASCII(cleaned, "err") || containsFoldASCII(cleaned, "fail")) {
 		cleaned = zeroErrorCountRE.ReplaceAllString(cleaned, " ")
 		cleaned = zeroErrorKVRE.ReplaceAllString(cleaned, " ")
 		if strings.TrimSpace(cleaned) == "" {
+			return false
+		}
+		if !hasFailureLineHint(cleaned, includeTimeout) {
 			return false
 		}
 	}

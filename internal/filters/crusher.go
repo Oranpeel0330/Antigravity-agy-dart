@@ -2,13 +2,14 @@ package filters
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+
+	json "github.com/goccy/go-json"
 
 	"agy-dart/internal/utf8cap"
 )
@@ -22,17 +23,123 @@ const (
 )
 
 var (
-	crErrorKeyRE    = regexp.MustCompile(`(?i)^(?:err|error|errors|exception|fatal|fail|failed|failure|failures|err_?msg|error_?msg|error_?message|error_?code|stack|traceback)$`)
-	crStatusKeyRE   = regexp.MustCompile(`(?i)^(?:status|status_?code|http_?status|http_?code)$`)
-	crOKBoolKeyRE   = regexp.MustCompile(`(?i)^(?:ok|success|passed|healthy|valid)$`)
-	crLevelKeyRE    = regexp.MustCompile(`(?i)^(?:level|severity|status|state|result|outcome|kind|type|log_?level)$`)
-	crLevelBadValRE = regexp.MustCompile(`(?i)^(?:err|error|fail|failed|failure|exception|fatal|critical|crit|panic|crash|crashed|unhealthy|timeout|timed_out|aborted|rejected)$`)
-	crErrorValRE    = regexp.MustCompile(`(?i)\b(?:error|err|fail|failed|exception|fatal)\b`)
-	crBenignErrRE   = regexp.MustCompile(`(?i)\b(?:no|zero|0|without)\s+(?:err|error|errors|fail|failed|failures|exceptions?)\b|\berror[-_ ]?free\b`)
-	crBenignValRE   = regexp.MustCompile(`(?i)^(?:none|null|ok|false|0|n/a)$`)
-	crErrCodeStrRE  = regexp.MustCompile(`(?i)^(?:ERR_|E[A-Z]{3,}|FAIL|FATAL)`)
-	crThreeDigitRE  = regexp.MustCompile(`^\d{3}$`)
+	crErrorValRE  = regexp.MustCompile(`(?i)\b(?:error|err|fail|failed|exception|fatal)\b`)
+	crBenignErrRE = regexp.MustCompile(`(?i)\b(?:no|zero|0|without)\s+(?:err|error|errors|fail|failed|failures|exceptions?)\b|\berror[-_ ]?free\b`)
 )
+
+func asciiLowerSmall(s string) string {
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if !hasUpper {
+		return s
+	}
+	return strings.ToLower(s)
+}
+
+func isCrErrorKey(k string) bool {
+	if len(k) < 3 || len(k) > 13 {
+		return false
+	}
+	switch asciiLowerSmall(k) {
+	case "err", "error", "errors", "exception", "fatal", "fail", "failed", "failure", "failures",
+		"errmsg", "err_msg", "errormsg", "error_msg", "errormessage", "error_message",
+		"errorcode", "error_code", "stack", "traceback":
+		return true
+	}
+	return false
+}
+
+func isCrStatusKey(k string) bool {
+	if len(k) < 6 || len(k) > 11 {
+		return false
+	}
+	switch asciiLowerSmall(k) {
+	case "status", "statuscode", "status_code", "httpstatus", "http_status", "httpcode", "http_code":
+		return true
+	}
+	return false
+}
+
+func isCrOKBoolKey(k string) bool {
+	if len(k) < 2 || len(k) > 7 {
+		return false
+	}
+	switch asciiLowerSmall(k) {
+	case "ok", "success", "passed", "healthy", "valid":
+		return true
+	}
+	return false
+}
+
+func isCrLevelKey(k string) bool {
+	if len(k) < 4 || len(k) > 9 {
+		return false
+	}
+	switch asciiLowerSmall(k) {
+	case "level", "severity", "status", "state", "result", "outcome", "kind", "type", "loglevel", "log_level":
+		return true
+	}
+	return false
+}
+
+func isCrLevelBadVal(v string) bool {
+	if len(v) < 3 || len(v) > 9 {
+		return false
+	}
+	switch asciiLowerSmall(v) {
+	case "err", "error", "fail", "failed", "failure", "exception", "fatal",
+		"critical", "crit", "panic", "crash", "crashed", "unhealthy",
+		"timeout", "timed_out", "aborted", "rejected":
+		return true
+	}
+	return false
+}
+
+func isCrBenignVal(v string) bool {
+	if len(v) < 1 || len(v) > 5 {
+		return false
+	}
+	switch asciiLowerSmall(v) {
+	case "none", "null", "ok", "false", "0", "n/a":
+		return true
+	}
+	return false
+}
+
+func isCrThreeDigits(v string) bool {
+	return len(v) == 3 &&
+		v[0] >= '0' && v[0] <= '9' &&
+		v[1] >= '0' && v[1] <= '9' &&
+		v[2] >= '0' && v[2] <= '9'
+}
+
+func isCrErrCodeStr(v string) bool {
+	if len(v) < 4 {
+		return false
+	}
+	c0 := v[0]
+	if c0 == 'e' || c0 == 'E' {
+		c1, c2, c3 := v[1], v[2], v[3]
+		if (c1 == 'r' || c1 == 'R') && (c2 == 'r' || c2 == 'R') && c3 == '_' {
+			return true
+		}
+		isAlpha := func(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+		if isAlpha(c1) && isAlpha(c2) && isAlpha(c3) {
+			return true
+		}
+		return false
+	}
+	if c0 == 'f' || c0 == 'F' {
+		lo := asciiLowerSmall(v[:minInt(len(v), 5)])
+		return strings.HasPrefix(lo, "fail") || strings.HasPrefix(lo, "fatal")
+	}
+	return false
+}
 
 type CrushOptions struct {
 	MaxBytes         int
@@ -399,7 +506,7 @@ func isNonEmptyErrorVal(v any) bool {
 		return x != 0
 	case string:
 		t := strings.TrimSpace(x)
-		if t == "" || crBenignValRE.MatchString(t) || crBenignErrRE.MatchString(t) {
+		if t == "" || isCrBenignVal(t) || ((containsFoldASCII(t, "err") || containsFoldASCII(t, "fail") || containsFoldASCII(t, "except")) && crBenignErrRE.MatchString(t)) {
 			return false
 		}
 		return true
@@ -414,6 +521,9 @@ func isNonEmptyErrorVal(v any) bool {
 
 func mightContainErrorWord(s string) bool {
 	if len(s) < 3 || len(s) > 4000 {
+		return false
+	}
+	if !containsFoldASCII(s, "err") && !containsFoldASCII(s, "fail") && !containsFoldASCII(s, "except") && !containsFoldASCII(s, "fatal") {
 		return false
 	}
 	return crErrorValRE.MatchString(s) && !crBenignErrRE.MatchString(s)
@@ -456,11 +566,11 @@ func scoreItemAnomaly(item any, nonNullableKeys map[string]bool) (int, string, b
 					addReason(fmt.Sprintf("unexpected_null(%s)", k), 5)
 					continue
 				}
-				isStatus := crStatusKeyRE.MatchString(k)
+				isStatus := isCrStatusKey(k)
 				isCode := !isStatus && (k == "code" || k == "errCode" || k == "error_code")
-				isOKBool := crOKBoolKeyRE.MatchString(k)
-				isErrKey := crErrorKeyRE.MatchString(k)
-				isLevel := crLevelKeyRE.MatchString(k)
+				isOKBool := isCrOKBoolKey(k)
+				isErrKey := isCrErrorKey(k)
+				isLevel := isCrLevelKey(k)
 
 				if isStatus {
 					num := math.NaN()
@@ -469,7 +579,7 @@ func scoreItemAnomaly(item any, nonNullableKeys map[string]bool) (int, string, b
 						num = nv
 					case string:
 						vt := strings.TrimSpace(nv)
-						if crThreeDigitRE.MatchString(vt) {
+						if isCrThreeDigits(vt) {
 							if parsed, err := strconv.Atoi(vt); err == nil {
 								num = float64(parsed)
 							}
@@ -486,7 +596,7 @@ func scoreItemAnomaly(item any, nonNullableKeys map[string]bool) (int, string, b
 						}
 					case string:
 						vt := strings.TrimSpace(cv)
-						if len(vt) >= 3 && crErrCodeStrRE.MatchString(vt) {
+						if len(vt) >= 3 && isCrErrCodeStr(vt) {
 							addReason(fmt.Sprintf("%s=%s", k, vt), 8)
 						}
 					}
@@ -503,7 +613,7 @@ func scoreItemAnomaly(item any, nonNullableKeys map[string]bool) (int, string, b
 				if isLevel {
 					if sv, ok := v.(string); ok {
 						vt := strings.TrimSpace(sv)
-						if len(vt) >= 3 && crLevelBadValRE.MatchString(vt) {
+						if len(vt) >= 3 && isCrLevelBadVal(vt) {
 							addReason(fmt.Sprintf("%s=%s", k, vt), 10)
 						}
 					}
@@ -581,7 +691,7 @@ func analyzeArray(arr []any, maxSchemaKeys int) (map[string]any, map[string]bool
 	if objectCount >= 5 {
 		maxRareNulls := maxInt(2, int(float64(objectCount)*0.15))
 		for k, info := range fieldMap {
-			if crErrorKeyRE.MatchString(k) {
+			if isCrErrorKey(k) {
 				continue
 			}
 			nonNull := info.present - info.nulls
@@ -849,8 +959,8 @@ func compactObject(obj map[string]any, ctx *crushContext, depth int) map[string]
 		for i := headCount; i < len(keys)-tailCount && added < anomalySlots; i++ {
 			k := keys[i]
 			v := obj[k]
-			isAnom := (crErrorKeyRE.MatchString(k) && isNonEmptyErrorVal(v)) ||
-				(crOKBoolKeyRE.MatchString(k) && v == false)
+			isAnom := (isCrErrorKey(k) && isNonEmptyErrorVal(v)) ||
+				(isCrOKBoolKey(k) && v == false)
 			if !isAnom {
 				_, _, isAnom = scoreItemAnomaly(v, nil)
 			}

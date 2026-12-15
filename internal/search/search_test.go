@@ -480,4 +480,24 @@ func TestZeroAllocByteScannerCRLFContextAndUnicodeFoldParity(t *testing.T) {
 			t.Fatalf("ColdSearch(%+v) = %+v err=%v", tc.kind, coldR, err)
 		}
 	}
+
+	complexRes, err := RunIndexed(ws, Query{
+		Kind:          KindRegex,
+		Pattern:       `alpha.*hit`,
+		CaseSensitive: false,
+		Output:        OutputCount,
+	})
+	if err != nil || len(complexRes.Files) != 1 || complexRes.Files[0].Count != 1 {
+		t.Fatalf("expected coregex complex regex match count=1, got %+v err=%v", complexRes, err)
+	}
+
+	mlRes, err := RunIndexed(ws, Query{
+		Kind:      KindRegex,
+		Pattern:   `AlphaHit\(\) \{\}\nline3`,
+		Multiline: true,
+		Output:    OutputFilesWithMatches,
+	})
+	if err != nil || len(mlRes.Files) != 1 || mlRes.Files[0].File != "crlf.go" {
+		t.Fatalf("expected coregex multiline match in crlf.go, got %+v err=%v", mlRes, err)
+	}
 }

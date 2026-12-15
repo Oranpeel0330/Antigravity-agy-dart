@@ -15,6 +15,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/coregx/coregex"
+
 	"agy-dart/internal/ignore"
 	"agy-dart/internal/index"
 	"agy-dart/internal/pathutil"
@@ -304,6 +306,7 @@ func matchesPathFilter(relPosix, subPrefix string, q Query) bool {
 
 type compiledMatcher struct {
 	re          *regexp.Regexp
+	cre         *coregex.Regexp
 	lineBytesFn func([]byte) bool
 	mayMatchBuf func([]byte) bool
 	isRegex     bool
@@ -557,6 +560,10 @@ func buildRegexMatcher(re *regexp.Regexp, multiline bool) compiledMatcher {
 		lineBytesFn: re.Match,
 		isRegex:     true,
 	}
+	if cre, err := coregex.Compile(re.String()); err == nil {
+		m.cre = cre
+		m.lineBytesFn = cre.Match
+	}
 	parsed, err := syntax.Parse(re.String(), syntax.Perl)
 	if err != nil {
 		return m
@@ -638,12 +645,23 @@ func matchContentLines(data []byte, q Query, m compiledMatcher, perFileCap int, 
 	if q.Multiline && m.isRegex {
 		content := strings.ReplaceAll(string(data), "\r\n", "\n")
 		if q.Output == OutputFilesWithMatches {
-			if m.re.MatchString(content) {
+			matched := false
+			if m.cre != nil {
+				matched = m.cre.MatchString(content)
+			} else {
+				matched = m.re.MatchString(content)
+			}
+			if matched {
 				return nil, 1, false
 			}
 			return nil, 0, false
 		}
-		locs := m.re.FindAllStringIndex(content, -1)
+		var locs [][]int
+		if m.cre != nil {
+			locs = m.cre.FindAllStringIndex(content, -1)
+		} else {
+			locs = m.re.FindAllStringIndex(content, -1)
+		}
 		if len(locs) == 0 {
 			return nil, 0, false
 		}
@@ -1227,7 +1245,27 @@ func evalRegexCandidates(ws *index.Workspace, re *syntax.Regexp) ([]uint32, bool
 	case syntax.OpLiteral:
 		lit := string(re.Rune)
 		caseSensitive := (re.Flags & syntax.FoldCase) == 0
-		return ws.LookupCandidates(lit, caseSensitive)
+		if !strings.ContainsAny(lit, "\r\n") {
+			return ws.LookupCandidates(lit, caseSensitive)
+		}
+		var acc []uint32
+		hasConstraint := false
+		for _, seg := range strings.FieldsFunc(lit, func(r rune) bool { return r == '\r' || r == '\n' }) {
+			cands, ok := ws.LookupCandidates(seg, caseSensitive)
+			if !ok {
+				continue
+			}
+			if !hasConstraint {
+				acc = cands
+				hasConstraint = true
+			} else {
+				acc = intersectSortedU32(acc, cands)
+			}
+			if len(acc) == 0 {
+				return []uint32{}, true
+			}
+		}
+		return acc, hasConstraint
 	case syntax.OpCapture, syntax.OpPlus:
 		if len(re.Sub) == 1 {
 			return evalRegexCandidates(ws, re.Sub[0])
