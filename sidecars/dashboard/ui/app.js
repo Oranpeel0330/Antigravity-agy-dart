@@ -484,15 +484,19 @@
       const stripDotEl = document.getElementById('island-strip-dot');
       const titleEl = document.getElementById('island-frameless-title');
 
+      const parseStrictNum = (v) => {
+        if (v === null || v === undefined || typeof v === 'boolean') return NaN;
+        if (typeof v === 'string' && v.trim() === '') return NaN;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : NaN;
+      };
       const hasUsage = Boolean(cachedKv?.transcriptFound && cachedKv?.turnsWithUsage);
-      const explicitPct =
-        cachedKv?.contextPercent !== undefined && cachedKv?.contextPercent !== null
-          ? Number(cachedKv.contextPercent)
-          : cachedKv?.contextPct !== undefined && cachedKv?.contextPct !== null
-            ? Number(cachedKv.contextPct)
-            : NaN;
-      const curTok = Number(cachedKv?.currentContextTokens);
-      const rawWinTok = Number(cachedKv?.modelProfile?.windowTokens);
+      const explicitContextPercent = parseStrictNum(cachedKv?.contextPercent);
+      const explicitPct = Number.isFinite(explicitContextPercent)
+        ? explicitContextPercent
+        : parseStrictNum(cachedKv?.contextPct);
+      const curTok = parseStrictNum(cachedKv?.currentContextTokens);
+      const rawWinTok = parseStrictNum(cachedKv?.modelProfile?.windowTokens);
       const winTok = Number.isFinite(rawWinTok) && rawWinTok > 0 ? rawWinTok : 200000;
       const derivedPct =
         Number.isFinite(curTok) && curTok >= 0 && winTok > 0 ? (curTok / winTok) * 100 : NaN;
@@ -5164,6 +5168,7 @@
         if (rowEl) rowEl.classList.add('hidden');
         if (fillEl) fillEl.style.width = '0%';
         renderManualWarmControls(null, false);
+        renderFramelessCapsule();
         return;
       }
       const serverNow = Number(kv.serverNowMs);
@@ -7592,7 +7597,6 @@
         if (deltasRowEl) deltasRowEl.classList.add('hidden');
         if (causesEl) causesEl.innerHTML = `<span class="muted-note">${escapeHtml(t('noTranscriptUsage'))}</span>`;
         renderSynthesizedContextSummary();
-        renderFramelessCapsule();
         renderContextComposition(
           kv.transcriptFound ? kv.contextComposition : null,
           kv.transcriptFound ? kv.subagentBreakdown : null

@@ -1177,46 +1177,90 @@ test("macOS frameless island collapsed capsule computes context percentage from 
     const pctEl = elements.get("island-capsule-pct");
     const fillEl = elements.get("island-capsule-fill");
     const dotEl = elements.get("island-capsule-dot");
+    const ttlEl = elements.get("island-capsule-ttl");
 
     assert.equal(rootEl.getAttribute("data-island-state"), "collapsed");
 
-    // Realistic /api/kv-cache payload without a precomputed contextPercent field
+    // Realistic /api/cache-diag payload without a precomputed contextPercent field + live TTL
     ctx.renderKvCacheCard({
       transcriptFound: true,
       turnsWithUsage: 4,
       currentContextTokens: 74000,
       modelProfile: { windowTokens: 200000 },
-      watermark: "ok"
+      watermark: "ok",
+      lastPlannerAt: new Date(Date.now() - 30_000).toISOString(),
+      cacheTtlSec: 300
     });
     assert.equal(pctEl.textContent, "37%");
     assert.equal(fillEl.style.width, "37.0%");
     assert.equal(fillEl.getAttribute("data-level"), "ok");
     assert.equal(dotEl.getAttribute("data-level"), "ok");
+    assert.notEqual(ttlEl.textContent, "就绪", "active TTL should render countdown on capsule");
 
-    // Warn level + default 200k window fallback when modelProfile.windowTokens is absent
+    // Empty-string explicit contextPercent must not coerce to 0% and shadow derived token percentage
+    ctx.renderKvCacheCard({
+      transcriptFound: true,
+      turnsWithUsage: 4,
+      contextPercent: "",
+      currentContextTokens: 74000,
+      modelProfile: { windowTokens: 200000 },
+      watermark: "ok"
+    });
+    assert.equal(pctEl.textContent, "37%");
+
+    // Null currentContextTokens must not coerce to 0% when no explicit percentage exists
+    ctx.renderKvCacheCard({
+      transcriptFound: true,
+      turnsWithUsage: 4,
+      currentContextTokens: null,
+      modelProfile: { windowTokens: 200000 },
+      watermark: "ok"
+    });
+    assert.equal(pctEl.textContent, "--%");
+    assert.equal(fillEl.style.width, "0.0%");
+
+    // Switching from active TTL to low-token usage (<4000 tok) clears stale TTL countdown
     ctx.renderKvCacheCard({
       transcriptFound: true,
       turnsWithUsage: 8,
       currentContextTokens: 140000,
-      watermark: "warn"
+      watermark: "warn",
+      lastPlannerAt: new Date(Date.now() - 30_000).toISOString(),
+      cacheTtlSec: 300
     });
     assert.equal(pctEl.textContent, "70%");
     assert.equal(fillEl.style.width, "70.0%");
     assert.equal(fillEl.getAttribute("data-level"), "warn");
+    assert.notEqual(ttlEl.textContent, "就绪");
 
-    // Critical level + clamping above 100%
+    ctx.renderKvCacheCard({
+      transcriptFound: true,
+      turnsWithUsage: 1,
+      currentContextTokens: 2000,
+      modelProfile: { windowTokens: 200000 },
+      watermark: "ok",
+      lastPlannerAt: new Date(Date.now() - 30_000).toISOString(),
+      cacheTtlSec: 300
+    });
+    assert.equal(pctEl.textContent, "1%");
+    assert.equal(ttlEl.textContent, "就绪", "low-token switch must clear stale TTL countdown");
+
+    // Critical level + clamping above 100% + active TTL before switching to empty conversation
     ctx.renderKvCacheCard({
       transcriptFound: true,
       turnsWithUsage: 12,
       currentContextTokens: 1200000,
       modelProfile: { windowTokens: 1000000 },
-      watermark: "critical"
+      watermark: "critical",
+      lastPlannerAt: new Date(Date.now() - 30_000).toISOString(),
+      cacheTtlSec: 300
     });
     assert.equal(pctEl.textContent, "100%");
     assert.equal(fillEl.style.width, "100.0%");
     assert.equal(fillEl.getAttribute("data-level"), "critical");
+    assert.notEqual(ttlEl.textContent, "就绪");
 
-    // Missing usage falls back cleanly to --% and 0% fill
+    // Missing usage falls back cleanly to --%, 0% fill, and Ready TTL (no stale countdown)
     ctx.renderKvCacheCard({
       transcriptFound: false,
       turnsWithUsage: 0,
@@ -1227,6 +1271,7 @@ test("macOS frameless island collapsed capsule computes context percentage from 
     assert.equal(pctEl.textContent, "--%");
     assert.equal(fillEl.style.width, "0.0%");
     assert.equal(fillEl.getAttribute("data-level"), "ok");
+    assert.equal(ttlEl.textContent, "就绪", "empty conversation switch must clear stale TTL countdown");
   } finally {
     sandbox.cleanup();
   }

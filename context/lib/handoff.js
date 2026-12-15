@@ -1876,6 +1876,7 @@ const STARTUP_SNAPSHOT_WORKSPACE_PREFIXES = [
   "[agy-dart startup snapshot] Workspace:",
   "[agy-fast startup snapshot] Workspace:"
 ];
+const HOST_DELIVERY_MESSAGE_RE = /(?:^|\n)\s*\[Message\][ \t]+timestamp=\S+[ \t]+sender=\S+/i;
 
 function extractWorkspaceFromTranscriptSteps(steps, conversationId = null) {
   if (!Array.isArray(steps) || steps.length === 0) return "";
@@ -1884,11 +1885,14 @@ function extractWorkspaceFromTranscriptSteps(steps, conversationId = null) {
     if (
       conversationId &&
       [step.conversation_id, step.conversationId, step.session_id, step.sessionId].some(
-        (id) => typeof id === "string" && id.trim() && id !== conversationId
+        (id) => typeof id === "string" && id.trim() && id.trim() !== conversationId
       )
     ) {
       continue;
     }
+    if (isSubagentStep(step)) continue;
+    const status = typeof step.status === "string" ? step.status.trim().toUpperCase() : "";
+    if (status === "ERROR" || status === "FAILED") continue;
     const rawType = typeof step.type === "string" ? step.type.trim().toUpperCase() : "";
     const role = typeof step.role === "string" ? step.role.trim().toLowerCase() : "";
     const isSystemStep =
@@ -1898,6 +1902,9 @@ function extractWorkspaceFromTranscriptSteps(steps, conversationId = null) {
     if (!isSystemStep) continue;
     const rawText = extractStepText(step.content) || extractStepText(step.text);
     if (!rawText) continue;
+    if (HOST_DELIVERY_MESSAGE_RE.test(rawText) || SUBAGENT_MSG_WRAPPER_RE.test(rawText)) {
+      continue;
+    }
     const lines = rawText.replace(/\r\n/g, "\n").split("\n");
     for (const line of lines) {
       const trimmedLine = line.trim();
