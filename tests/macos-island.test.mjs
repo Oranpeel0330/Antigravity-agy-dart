@@ -1165,3 +1165,69 @@ test("server.mjs macOS island early-crash auto-falls back to browser companion w
     assert.equal(isIslandSessionDismissed(), true);
   });
 });
+
+test("macOS frameless island collapsed capsule computes context percentage from currentContextTokens and windowTokens", async () => {
+  const sandbox = createDashboardVmSandbox({
+    search: "?popout=1&frameless=1&lang=zh&theme=dark&palette=obsidian"
+  });
+
+  try {
+    await new Promise((r) => setTimeout(r, 30));
+    const { ctx, rootEl, elements } = sandbox;
+    const pctEl = elements.get("island-capsule-pct");
+    const fillEl = elements.get("island-capsule-fill");
+    const dotEl = elements.get("island-capsule-dot");
+
+    assert.equal(rootEl.getAttribute("data-island-state"), "collapsed");
+
+    // Realistic /api/kv-cache payload without a precomputed contextPercent field
+    ctx.renderKvCacheCard({
+      transcriptFound: true,
+      turnsWithUsage: 4,
+      currentContextTokens: 74000,
+      modelProfile: { windowTokens: 200000 },
+      watermark: "ok"
+    });
+    assert.equal(pctEl.textContent, "37%");
+    assert.equal(fillEl.style.width, "37.0%");
+    assert.equal(fillEl.getAttribute("data-level"), "ok");
+    assert.equal(dotEl.getAttribute("data-level"), "ok");
+
+    // Warn level + default 200k window fallback when modelProfile.windowTokens is absent
+    ctx.renderKvCacheCard({
+      transcriptFound: true,
+      turnsWithUsage: 8,
+      currentContextTokens: 140000,
+      watermark: "warn"
+    });
+    assert.equal(pctEl.textContent, "70%");
+    assert.equal(fillEl.style.width, "70.0%");
+    assert.equal(fillEl.getAttribute("data-level"), "warn");
+
+    // Critical level + clamping above 100%
+    ctx.renderKvCacheCard({
+      transcriptFound: true,
+      turnsWithUsage: 12,
+      currentContextTokens: 1200000,
+      modelProfile: { windowTokens: 1000000 },
+      watermark: "critical"
+    });
+    assert.equal(pctEl.textContent, "100%");
+    assert.equal(fillEl.style.width, "100.0%");
+    assert.equal(fillEl.getAttribute("data-level"), "critical");
+
+    // Missing usage falls back cleanly to --% and 0% fill
+    ctx.renderKvCacheCard({
+      transcriptFound: false,
+      turnsWithUsage: 0,
+      currentContextTokens: 0,
+      modelProfile: { windowTokens: 200000 },
+      watermark: "ok"
+    });
+    assert.equal(pctEl.textContent, "--%");
+    assert.equal(fillEl.style.width, "0.0%");
+    assert.equal(fillEl.getAttribute("data-level"), "ok");
+  } finally {
+    sandbox.cleanup();
+  }
+});
