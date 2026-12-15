@@ -603,6 +603,10 @@ async function main() {
     effectiveStdout +
     (effectiveStderr ? (effectiveStdout && !effectiveStdout.endsWith("\n") ? "\n" : "") + effectiveStderr : "");
   const rawBytes = Buffer.byteLength(rawCombined, "utf8");
+  const drainWarning = res.stdoutCut || res.stderrCut ? "later output may be missing" : "";
+  const drainNote = drainWarning ? `output pipe still open after command exit, ${drainWarning}` : "";
+  // Handoff summaries are byte-limited. Keep the warning next to the start of the verdict.
+  const capturePrefix = drainWarning ? `[${drainWarning}] ` : "";
 
   let sourceId = null;
   let store = null;
@@ -621,8 +625,8 @@ async function main() {
         worktree: effectiveCwd,
         agent: "antigravity",
         kind: "tool_output",
-        label: `cli:${ruleId || "cmd"} ${safeOriginalCommand.slice(0, 60)}`,
-        content: rawCombined,
+        label: `cli:${ruleId || "cmd"} ${capturePrefix}${safeOriginalCommand.slice(0, 60)}`,
+        content: drainNote ? `${rawCombined}\n[agy-dart cli-filter: ${drainNote}]` : rawCombined,
         dedup: true
       });
       sourceId = indexed.sourceId;
@@ -632,11 +636,10 @@ async function main() {
   }
 
   const totalRedacted = redOut.redactedCount + redErr.redactedCount + redOutTail.redactedCount + redErrTail.redactedCount;
-  const drainTimedOut = res.stdoutCut || res.stderrCut;
   const missingTail = (res.outTruncated && !redOutTail.text) || (!res.mergedStderr && res.errTruncated && !redErrTail.text);
   const effectiveNote = [
     note,
-    drainTimedOut ? "output pipe still open after command exit, later output may be missing" : "",
+    drainNote,
     res.truncatedCapture ? "capture incomplete; rerun with output to a file for the omitted bytes" : "",
     totalRedacted > 0 ? `redacted ${totalRedacted} secret(s)` : ""
   ]
@@ -651,7 +654,7 @@ async function main() {
     maxBytes: MAX_FILTERED_OUTPUT_BYTES,
     note: effectiveNote || null,
     truncatedCapture: Boolean(res.truncatedCapture),
-    missingTail: Boolean(missingTail || drainTimedOut),
+    missingTail: Boolean(missingTail || drainNote),
     sourceId
   });
 
@@ -778,7 +781,7 @@ async function main() {
         ruleId,
         exitCode: res.exitCode,
         passed: res.exitCode === 0,
-        summary: extractCompactVerdict(verdictSource, res.exitCode, {
+        summary: capturePrefix + extractCompactVerdict(verdictSource, res.exitCode, {
           stripAnsiFn: stripAnsiAndProgress,
           stripTapDirectivesFn: stripTapDirectiveBlocks,
           isFailureAnchorFn: isFailureAnchorLine,
