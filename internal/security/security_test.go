@@ -504,3 +504,31 @@ func TestSSRFIPsAndFetch(t *testing.T) {
 		t.Errorf("expected MaxBodyBytes error")
 	}
 }
+
+func TestRedactPrefilterLosslessCoverage(t *testing.T) {
+	samples := []string{
+		"API_KEY=AbCdEfGhIjKlMnOpQrSt",
+		"apikey: AbCdEfGhIjKlMnOpQrSt",
+		"MY-PRIVATE-KEY = AbCdEfGhIjKlMnOpQrSt",
+		"refreshToken=AbCdEfGhIjKlMnOpQrSt",
+		"jwt-secret: AbCdEfGhIjKlMnOpQrSt",
+		"postgresql_passwd=AbCdEfGhIjKlMnOpQrSt",
+		"mongodb_pass=AbCdEfGhIjKlMnOpQrSt",
+		"ghp_" + strings.Repeat("a", 36),
+		"gho_" + strings.Repeat("b", 36),
+		"ghu_" + strings.Repeat("c", 36),
+		"ghs_" + strings.Repeat("d", 36),
+		"ghr_" + strings.Repeat("e", 36),
+		"github_pat_" + strings.Repeat("f", 36),
+	}
+	for _, s := range samples {
+		out, hits := Redact(s)
+		if hits == 0 || !strings.Contains(out, "[REDACTED:") {
+			t.Errorf("Redact(%q) missed secret: out=%q hits=%d", s, out, hits)
+		}
+	}
+
+	if hasEnvSecretHint("cacheKey := mapKey + tokenLen") {
+		t.Errorf("normal Go identifiers without secret stems should not trigger ENV_SECRET regex")
+	}
+}

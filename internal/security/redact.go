@@ -49,10 +49,74 @@ func containsASCIIFold(s, lowerNeedle string) bool {
 	return false
 }
 
+func equalASCIIFold(s, lowerNeedle string) bool {
+	if len(s) != len(lowerNeedle) {
+		return false
+	}
+	for i := 0; i < len(lowerNeedle); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 32
+		}
+		if c != lowerNeedle[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasStemBeforeASCIIFold(s, lowerSuffix string, lowerStems []string) bool {
+	n := len(lowerSuffix)
+	if n == 0 || len(s) < n {
+		return false
+	}
+	first := lowerSuffix[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - 32
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		if !equalASCIIFold(s[i:i+n], lowerSuffix) {
+			continue
+		}
+		end := i
+		if end > 0 && (s[end-1] == '_' || s[end-1] == '-') {
+			end--
+		}
+		for _, stem := range lowerStems {
+			if end >= len(stem) && equalASCIIFold(s[end-len(stem):end], stem) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var (
+	envSecretKeyStems    = []string{"api", "secret", "access", "auth", "private", "encryption", "master"}
+	envSecretTokenStems  = []string{"auth", "access", "refresh", "session", "bearer", "api", "secret"}
+	envSecretSecretStems = []string{"client", "api", "signing", "jwt", "webhook", "session", "cookie", "app", "token"}
+	envSecretPassStems   = []string{"db", "database", "redis", "mysql", "postgres", "postgresql", "mongo", "mongodb", "smtp", "admin", "root", "auth", "app", "master"}
+)
+
+func hasEnvSecretHint(s string) bool {
+	if !strings.ContainsAny(s, ":=") {
+		return false
+	}
+	return hasStemBeforeASCIIFold(s, "key", envSecretKeyStems) ||
+		hasStemBeforeASCIIFold(s, "token", envSecretTokenStems) ||
+		hasStemBeforeASCIIFold(s, "secret", envSecretSecretStems) ||
+		hasStemBeforeASCIIFold(s, "pass", envSecretPassStems)
+}
+
 var (
 	placeholderValueRE = regexp.MustCompile(`(?i)^(?:your[_-]|example|changeme|placeholder|dummy|fake[_-]|mock[_-]|sample[_-]|redacted|\[redacted|\$\{|\{\{|<[^>]+>|\*{4,}|x{6,}|0{8,}|123456)`)
 	codeExprValueRE    = regexp.MustCompile(`(?i)^(?:process\.env\.|os\.environ|env\.|config\.|opts\.|options\.|args\.|this\.)`)
-	anySecretHintRE    = regexp.MustCompile(`(?i)-----BEGIN |sk-|_live_|gh[pousr]_|github_pat_|AIza|A[KS]IA|xox[baprs]-|hf_|npm_|pypi-|Bearer\s|eyJ|:\/\/|(?:(?:api|secret|access|auth|private|encryption|master)[_-]?key|(?:auth|access|refresh|session|bearer|api|secret)[_-]?token|(?:client|api|signing|jwt|webhook|session|cookie|app|token)[_-]?secret|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)`)
 	diagUpperIdentRE   = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)+$`)
 	diagSecretWordRE   = regexp.MustCompile(`(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)`)
 	diagFailWordRE     = regexp.MustCompile(`(?:^|_)(?:FAIL|FAILED|FAILURE|ERROR|FATAL|EXCEPTION|PANIC)(?:_|$)`)
@@ -114,10 +178,17 @@ var secretRules = []secretRule{
 		replace:  func(string, []string, string, int) string { return "[REDACTED:STRIPE_KEY]" },
 	},
 	{
-		kind:     "GITHUB_TOKEN",
-		mayMatch: func(s string) bool { return strings.Contains(s, "gh") || strings.Contains(s, "github_pat_") },
-		re:       regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b`),
-		replace:  func(string, []string, string, int) string { return "[REDACTED:GITHUB_TOKEN]" },
+		kind: "GITHUB_TOKEN",
+		mayMatch: func(s string) bool {
+			return strings.Contains(s, "ghp_") ||
+				strings.Contains(s, "gho_") ||
+				strings.Contains(s, "ghu_") ||
+				strings.Contains(s, "ghs_") ||
+				strings.Contains(s, "ghr_") ||
+				strings.Contains(s, "github_pat_")
+		},
+		re:      regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b`),
+		replace: func(string, []string, string, int) string { return "[REDACTED:GITHUB_TOKEN]" },
 	},
 	{
 		kind:     "GOOGLE_API_KEY",
@@ -195,12 +266,9 @@ var secretRules = []secretRule{
 		},
 	},
 	{
-		kind: "ENV_SECRET",
-		mayMatch: func(s string) bool {
-			return strings.ContainsAny(s, ":=") &&
-				(containsASCIIFold(s, "key") || containsASCIIFold(s, "secret") || containsASCIIFold(s, "token") || containsASCIIFold(s, "pass"))
-		},
-		re: regexp.MustCompile(`(?im)((?:^|[\s,{(])["']?(?:[A-Za-z][A-Za-z0-9_-]{0,40}[_-])?(?:api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|api[_-]?secret|signing[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|session[_-]?secret|cookie[_-]?secret|app[_-]?secret|token[_-]?secret|encryption[_-]?key|master[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?token|secret[_-]?token|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)["']?\s*[:=]\s*["']?)([^\s"'\x60,;}\r\n]{12,})(["']?)`),
+		kind:     "ENV_SECRET",
+		mayMatch: hasEnvSecretHint,
+		re:       regexp.MustCompile(`(?im)((?:^|[\s,{(])["']?(?:[A-Za-z][A-Za-z0-9_-]{0,40}[_-])?(?:api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|api[_-]?secret|signing[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|session[_-]?secret|cookie[_-]?secret|app[_-]?secret|token[_-]?secret|encryption[_-]?key|master[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?token|secret[_-]?token|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)["']?\s*[:=]\s*["']?)([^\s"'\x60,;}\r\n]{12,})(["']?)`),
 		replace: func(match string, sub []string, fullText string, matchEnd int) string {
 			if isSeparateDiagnostic(sub[1], sub[2], sub[3], fullText, matchEnd) {
 				return match
@@ -322,9 +390,6 @@ func Redact(s string) (out string, hits int) {
 		return s, 0
 	}
 	if !strings.ContainsRune(s, '\x1b') {
-		if !anySecretHintRE.MatchString(s) {
-			return s, 0
-		}
 		out = s
 		for _, rule := range secretRules {
 			nextOut, ruleHits, _ := applyRulePlain(out, rule)
@@ -336,7 +401,7 @@ func Redact(s string) (out string, hits int) {
 
 	plain, plainToRaw := stripANSIWithMap(s)
 	out = s
-	if len(plain) >= 11 && anySecretHintRE.MatchString(plain) {
+	if len(plain) >= 11 {
 		for _, rule := range secretRules {
 			if !strings.ContainsRune(out, '\x1b') {
 				nextOut, ruleHits, _ := applyRulePlain(out, rule)
@@ -393,12 +458,10 @@ func Redact(s string) (out string, hits int) {
 	}
 	// Second pass directly on raw text catches secrets embedded inside OSC payloads
 	// (e.g. OSC 8 hyperlinks or OSC 0 titles) or immediately following an unrecognized ESC.
-	if anySecretHintRE.MatchString(out) {
-		for _, rule := range secretRules {
-			nextOut, ruleHits, _ := applyRulePlain(out, rule)
-			out = nextOut
-			hits += ruleHits
-		}
+	for _, rule := range secretRules {
+		nextOut, ruleHits, _ := applyRulePlain(out, rule)
+		out = nextOut
+		hits += ruleHits
 	}
 	if hits == 0 {
 		return s, 0
