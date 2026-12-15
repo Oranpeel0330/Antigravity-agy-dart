@@ -1872,6 +1872,48 @@ function selectNewestUserConstraints(
   return results;
 }
 
+const STARTUP_SNAPSHOT_WORKSPACE_PREFIXES = [
+  "[agy-dart startup snapshot] Workspace:",
+  "[agy-fast startup snapshot] Workspace:"
+];
+
+function extractWorkspaceFromTranscriptSteps(steps, conversationId = null) {
+  if (!Array.isArray(steps) || steps.length === 0) return "";
+  for (const step of steps) {
+    if (!step || typeof step !== "object") continue;
+    if (
+      conversationId &&
+      [step.conversation_id, step.conversationId, step.session_id, step.sessionId].some(
+        (id) => typeof id === "string" && id.trim() && id !== conversationId
+      )
+    ) {
+      continue;
+    }
+    const rawType = typeof step.type === "string" ? step.type.trim().toUpperCase() : "";
+    const role = typeof step.role === "string" ? step.role.trim().toLowerCase() : "";
+    const isSystemStep =
+      rawType === "SYSTEM_MESSAGE" ||
+      rawType === "SYSTEM" ||
+      (!rawType && role === "system");
+    if (!isSystemStep) continue;
+    const rawText = extractStepText(step.content) || extractStepText(step.text);
+    if (!rawText) continue;
+    const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+    for (const line of lines) {
+      const trimmedLine = line.trim();
+      for (const prefix of STARTUP_SNAPSHOT_WORKSPACE_PREFIXES) {
+        if (trimmedLine.startsWith(prefix)) {
+          const candidate = trimmedLine.slice(prefix.length).trim();
+          if (candidate && isSafeWorkspaceDir(candidate)) {
+            return path.resolve(candidate);
+          }
+        }
+      }
+    }
+  }
+  return "";
+}
+
 function extractUserIntentForConversation(
   conversationId,
   brainRoots = [],
@@ -1880,6 +1922,7 @@ function extractUserIntentForConversation(
 ) {
   const empty = {
     transcriptPath: null,
+    inferredWorkspace: "",
     initialRequest: null,
     userConstraints: [],
     allUserConstraints: [],
@@ -2009,9 +2052,11 @@ function extractUserIntentForConversation(
   });
   // Unfiltered extraction guarantees constraints stated in Turn 1 or the last 2 turns are never missed
   const allUserConstraints = extractUserConstraintsFromMessages(mergedValid);
+  const inferredWorkspace = extractWorkspaceFromTranscriptSteps(readRes.headSteps, conversationId);
 
   return {
     transcriptPath: txPath,
+    inferredWorkspace,
     initialRequest,
     userConstraints,
     allUserConstraints,
@@ -2782,7 +2827,29 @@ function buildAgentHandoffBrief({
     confirmedConversation && isConfirmedSpecificId(effectiveSid) ? effectiveSid : "";
   const secretRedactionEnabled = isSecretRedactionEnabled();
 
-  const gitInfo = inspectGitWorkspace(rawCwd, {
+  // Strictly gate transcript user intent & brain artifacts to confirmed conversations only;
+  // resolve brain dir ONCE so transcript and artifacts always share the exact same root.
+  // Resolve before git inspection so a confirmed conversation with an empty store-inferred cwd
+  // can fall back to the SessionStart startup snapshot Workspace recorded in its transcript.
+  const sharedConvDirInfo = confirmedConversation
+    ? resolveConversationBrainDir(confirmedConvId, brainRoots, { includeDefaultRoots })
+    : null;
+  const userIntent =
+    confirmedConversation && sharedConvDirInfo
+      ? extractUserIntentForConversation(confirmedConvId, brainRoots, sharedConvDirInfo, { includeDefaultRoots })
+      : {
+          transcriptPath: null,
+          inferredWorkspace: "",
+          initialRequest: null,
+          userConstraints: [],
+          allUserConstraints: [],
+          recentMessages: [],
+          readStats: null
+        };
+  const effectiveCwd =
+    rawCwd || (confirmedConversation && userIntent.inferredWorkspace ? userIntent.inferredWorkspace : "");
+
+  const gitInfo = inspectGitWorkspace(effectiveCwd, {
     includeExtended: true,
     gitBudgetMs,
     gitExecFn,
@@ -2834,22 +2901,6 @@ function buildAgentHandoffBrief({
     confirmedConversation && confirmedCheckpointSessionId && hasPersistedCheckpointRecord(checkpoint)
   );
 
-  // Strictly gate transcript user intent & brain artifacts to confirmed conversations only;
-  // resolve brain dir ONCE so transcript and artifacts always share the exact same root.
-  const sharedConvDirInfo = confirmedConversation
-    ? resolveConversationBrainDir(confirmedConvId, brainRoots, { includeDefaultRoots })
-    : null;
-  const userIntent =
-    confirmedConversation && sharedConvDirInfo
-      ? extractUserIntentForConversation(confirmedConvId, brainRoots, sharedConvDirInfo, { includeDefaultRoots })
-      : {
-          transcriptPath: null,
-          initialRequest: null,
-          userConstraints: [],
-          allUserConstraints: [],
-          recentMessages: [],
-          readStats: null
-        };
   const brainInfo =
     confirmedConversation && sharedConvDirInfo
       ? inspectBrainArtifactsForConversation(confirmedConvId, brainRoots, sharedConvDirInfo, { includeDefaultRoots })
@@ -2863,7 +2914,7 @@ function buildAgentHandoffBrief({
   const recentSources = Array.isArray(resumeState?.recentSources) ? resumeState.recentSources.slice(0, 5) : [];
 
   const summaryParts = [];
-  const safeWorkspace = rawCwd ? redactAndFlatten(rawCwd.replace(/\\/g, "/"), 220) : "";
+  const safeWorkspace = effectiveCwd ? redactAndFlatten(effectiveCwd.replace(/\\/g, "/"), 220) : "";
   const safeBranch = gitInfo.isGit && gitInfo.branch ? redactAndFlatten(gitInfo.branch, 120) : "";
   if (safeBranch) summaryParts.push(`branch=${redactAndFlatten(safeBranch, 48)}`);
 

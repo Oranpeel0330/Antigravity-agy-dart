@@ -4327,6 +4327,41 @@ function collectKnownWorktrees(store, sessionId = "default", sinceTs = null) {
         }
       } catch {}
     }
+
+    try {
+      const metaRows =
+        isAll || isApp
+          ? store.db
+              .prepare("SELECT key, value FROM meta WHERE key LIKE 'session_workspace:%' OR key LIKE 'watchdog_lease:%'")
+              .all()
+          : store.db
+              .prepare("SELECT key, value FROM meta WHERE key IN (?, ?)")
+              .all(`session_workspace:${sid}`, `watchdog_lease:${sid}`);
+      for (const row of metaRows || []) {
+        if (!row || typeof row.value !== "string" || !row.value.startsWith("{")) continue;
+        let parsed = null;
+        try {
+          parsed = JSON.parse(row.value);
+        } catch {
+          continue;
+        }
+        if (!parsed || typeof parsed !== "object") continue;
+        const ts = Number.isFinite(Number(parsed.updatedTs))
+          ? Number(parsed.updatedTs)
+          : Number.isFinite(Number(parsed.ts))
+            ? Number(parsed.ts)
+            : 0;
+        if (isApp && ts < sinceNum) continue;
+        const raw = typeof parsed.cwd === "string" ? parsed.cwd.trim() : "";
+        if (!raw || raw.includes("\0") || isUncPath(raw) || !path.isAbsolute(raw)) {
+          continue;
+        }
+        const resolved = path.resolve(raw);
+        if (!isUncPath(resolved) && !isUnsafeBroadRoot(resolved)) {
+          roots.add(resolved);
+        }
+      }
+    } catch {}
   } catch {}
   return Array.from(roots);
 }
@@ -4869,11 +4904,25 @@ function getHandoffPayload(data = {}, defaultConvId = "default", safetyAuditOpti
 
   const rawCwd = typeof data.cwd === "string" ? data.cwd.trim() : "";
   const skipWorkspaceInference = isIsolatedUnconfirmed || (scope === "conversation" && !confirmed && mode === "agent");
+  const knownWorktrees =
+    skipWorkspaceInference || !rawCwd
+      ? []
+      : confirmed && confirmedConversationId && confirmedConversationId !== effectiveCheckpointSid
+        ? Array.from(
+            new Set([
+              ...collectKnownWorktrees(store, effectiveCheckpointSid, sinceTs),
+              ...collectKnownWorktrees(store, confirmedConversationId, sinceTs)
+            ])
+          )
+        : collectKnownWorktrees(store, effectiveCheckpointSid, sinceTs);
   const cwd = skipWorkspaceInference
     ? ""
     : rawCwd
-      ? resolveAllowedHandoffCwd(rawCwd, collectKnownWorktrees(store, effectiveCheckpointSid, sinceTs))
-      : inferWorkspaceFromStore(store, effectiveCheckpointSid, sinceTs);
+      ? resolveAllowedHandoffCwd(rawCwd, knownWorktrees)
+      : inferWorkspaceFromStore(store, effectiveCheckpointSid, sinceTs) ||
+        (confirmed && confirmedConversationId && confirmedConversationId !== effectiveCheckpointSid
+          ? inferWorkspaceFromStore(store, confirmedConversationId, sinceTs)
+          : "");
   const rawMaxBytes = parseOptionalPositiveNumber(data.maxBytes);
   const maxBytes = rawMaxBytes !== undefined
     ? Math.min(16384, Math.max(256, Math.floor(rawMaxBytes)))
