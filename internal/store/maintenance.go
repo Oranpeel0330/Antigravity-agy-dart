@@ -575,6 +575,18 @@ func (db *DB) EnforceMaxSize(ctx context.Context, maxBytes int64) (int64, error)
 		return 0, nil
 	}
 
+	if db.path != "" && db.path != ":memory:" && !strings.HasPrefix(db.path, "file::memory:") {
+		if st, err := os.Stat(db.path); err == nil {
+			totalSize := st.Size()
+			if wst, wErr := os.Stat(db.path + "-wal"); wErr == nil {
+				totalSize += wst.Size()
+			}
+			if totalSize <= maxBytes {
+				return 0, nil
+			}
+		}
+	}
+
 	targetBytes := (maxBytes * 85) / 100
 	if targetBytes < 1 {
 		targetBytes = maxBytes

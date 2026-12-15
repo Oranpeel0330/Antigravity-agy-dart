@@ -75,6 +75,12 @@ func Open(path pathutil.Abs, p Presence, prof Profile) (*DB, error) {
 		return nil, fmt.Errorf("store: open %q: %w", rawPath, err)
 	}
 
+	if prof == ServerProfile && rawPath != ":memory:" && !strings.HasPrefix(rawPath, "file::memory:") {
+		// SQLite's standard 1000-page (~4 MB) threshold avoids triggering a synchronous
+		// WAL checkpoint + fsync mid-commit on a single large (~500 KB) FTS5 index write.
+		_, _ = sqlDB.Exec("PRAGMA wal_autocheckpoint = 1000")
+	}
+
 	d := &DB{
 		Q: Q{
 			qe:   sqlDB,

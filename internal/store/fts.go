@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -29,9 +31,32 @@ var (
 	shortCJKExtractRE = regexp.MustCompile(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]+`)
 	shortCJKExactRE   = regexp.MustCompile(`^[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2}$`)
 	mdExtRE           = regexp.MustCompile(`(?i)\.(?:md|mdx|markdown|mdown|mkd)$`)
-	mdFenceRE         = regexp.MustCompile("^(\\s*)(`{3,}|~{3,})(.*)$")
 	snippetTokenRE    = regexp.MustCompile(`[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_]+)*|[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}\x{f900}-\x{faff}]{2,}`)
 )
+
+const chunkMetaInsertBatchSize = 32
+
+var (
+	memSessionCacheMu sync.RWMutex
+	memSessionCache   = make(map[string][]string)
+
+	chunkMetaFullBatchSQL = buildChunkMetaInsertSQL(chunkMetaInsertBatchSize)
+)
+
+func buildChunkMetaInsertSQL(rows int) string {
+	const prefix = "INSERT OR REPLACE INTO chunk_meta (source_id, ord, start_line, end_line, scope) VALUES "
+	const tuple = "(?,?,?,?,?)"
+	var b strings.Builder
+	b.Grow(len(prefix) + rows*(len(tuple)+1))
+	b.WriteString(prefix)
+	for i := 0; i < rows; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(tuple)
+	}
+	return b.String()
+}
 
 type Chunk struct {
 	Ord       int    `json:"ord"`
@@ -263,6 +288,13 @@ func computeWorkspaceMemorySessionIDs(worktree string) []string {
 	if trimmed == "" {
 		return nil
 	}
+	memSessionCacheMu.RLock()
+	if cached, ok := memSessionCache[trimmed]; ok {
+		memSessionCacheMu.RUnlock()
+		return cached
+	}
+	memSessionCacheMu.RUnlock()
+
 	seen := make(map[string]bool)
 	var out []string
 	addPath := func(p string) {
@@ -280,15 +312,35 @@ func computeWorkspaceMemorySessionIDs(worktree string) []string {
 			out = append(out, id)
 		}
 	}
+	resolvedSymlink := false
 	if abs, err := filepath.Abs(trimmed); err == nil {
 		addPath(abs)
 		if real, err := filepath.EvalSymlinks(abs); err == nil {
 			addPath(real)
+			resolvedSymlink = true
 		}
 	} else {
 		addPath(trimmed)
 	}
+	if resolvedSymlink {
+		memSessionCacheMu.Lock()
+		if len(memSessionCache) >= 64 {
+			clear(memSessionCache)
+		}
+		memSessionCache[trimmed] = out
+		memSessionCacheMu.Unlock()
+	}
 	return out
+}
+
+func (db *DB) IndexContent(in IndexInput) (SourceRef, error) {
+	var ref SourceRef
+	err := db.Update(context.Background(), func(tx *Tx) error {
+		var iErr error
+		ref, iErr = tx.IndexContent(in)
+		return iErr
+	})
+	return ref, err
 }
 
 func (q Q) IndexContent(in IndexInput) (SourceRef, error) {
@@ -377,40 +429,84 @@ func (q Q) IndexContent(in IndexInput) (SourceRef, error) {
 		return SourceRef{}, err
 	}
 
-	for i, ch := range chunks {
-		title := ch.Title
-		if title == "" {
-			if ch.Scope != "" && ch.Scope != lbl {
-				title = lbl + " :: " + ch.Scope
-			} else {
-				title = lbl
+	if len(chunks) > 0 {
+		// Reuse prepared statements per FTS5 virtual table (multi-row VALUES on FTS5 virtual
+		// tables is slower in WASM due to simultaneous linear-memory copies), and batch-insert
+		// regular B-tree chunk_meta rows in groups of chunkMetaInsertBatchSize (<=160 params).
+		chunksStmt, err := q.qe.Prepare("INSERT INTO chunks (source_id, session_id, worktree, agent, ord, body, title) VALUES (?, ?, ?, ?, ?, ?, ?)")
+		if err != nil {
+			return SourceRef{}, err
+		}
+		for i, ch := range chunks {
+			title := ch.Title
+			if title == "" {
+				if ch.Scope != "" && ch.Scope != lbl {
+					title = lbl + " :: " + ch.Scope
+				} else {
+					title = lbl
+				}
+			}
+			if _, err := chunksStmt.Exec(id, sid, wt, ag, i, ch.Body, title); err != nil {
+				_ = chunksStmt.Close()
+				return SourceRef{}, err
 			}
 		}
-		if _, err := q.qe.Exec(
-			"INSERT INTO chunks (source_id, session_id, worktree, agent, ord, body, title) VALUES (?, ?, ?, ?, ?, ?, ?)",
-			id, sid, wt, ag, i, ch.Body, title,
-		); err != nil {
+		if err := chunksStmt.Close(); err != nil {
 			return SourceRef{}, err
 		}
-		if _, err := q.qe.Exec(
-			"INSERT INTO chunks_tri (source_id, session_id, ord, body) VALUES (?, ?, ?, ?)",
-			id, sid, i, ch.Body,
-		); err != nil {
+
+		triStmt, err := q.qe.Prepare("INSERT INTO chunks_tri (source_id, session_id, ord, body) VALUES (?, ?, ?, ?)")
+		if err != nil {
 			return SourceRef{}, err
 		}
-		startLine := ch.StartLine
-		if startLine <= 0 {
-			startLine = 1
+		for i, ch := range chunks {
+			if _, err := triStmt.Exec(id, sid, i, ch.Body); err != nil {
+				_ = triStmt.Close()
+				return SourceRef{}, err
+			}
 		}
-		endLine := ch.EndLine
-		if endLine < startLine {
-			endLine = startLine
-		}
-		if _, err := q.qe.Exec(
-			"INSERT OR REPLACE INTO chunk_meta (source_id, ord, start_line, end_line, scope) VALUES (?, ?, ?, ?, ?)",
-			id, i, startLine, endLine, ch.Scope,
-		); err != nil {
+		if err := triStmt.Close(); err != nil {
 			return SourceRef{}, err
+		}
+
+		var metaFullStmt *sql.Stmt
+		if len(chunks) >= chunkMetaInsertBatchSize*2 {
+			metaFullStmt, err = q.qe.Prepare(chunkMetaFullBatchSQL)
+			if err != nil {
+				return SourceRef{}, err
+			}
+			defer metaFullStmt.Close()
+		}
+		args := make([]any, 0, min(len(chunks), chunkMetaInsertBatchSize)*5)
+		for start := 0; start < len(chunks); start += chunkMetaInsertBatchSize {
+			end := min(start+chunkMetaInsertBatchSize, len(chunks))
+			n := end - start
+			args = args[:0]
+			for i := start; i < end; i++ {
+				ch := chunks[i]
+				startLine := ch.StartLine
+				if startLine <= 0 {
+					startLine = 1
+				}
+				endLine := ch.EndLine
+				if endLine < startLine {
+					endLine = startLine
+				}
+				args = append(args, id, i, startLine, endLine, ch.Scope)
+			}
+			if n == chunkMetaInsertBatchSize && metaFullStmt != nil {
+				if _, err := metaFullStmt.Exec(args...); err != nil {
+					return SourceRef{}, err
+				}
+			} else {
+				sqlStr := chunkMetaFullBatchSQL
+				if n != chunkMetaInsertBatchSize {
+					sqlStr = buildChunkMetaInsertSQL(n)
+				}
+				if _, err := q.qe.Exec(sqlStr, args...); err != nil {
+					return SourceRef{}, err
+				}
+			}
 		}
 	}
 
@@ -443,10 +539,49 @@ func (q Q) TouchSource(id string, nowMs int64) {
 	_, _ = q.qe.Exec("UPDATE sources SET accessed_ts = ? WHERE id = ?", nowMs, id)
 }
 
+func isPureASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func quoteASCIIWordTokens(s string, minLen int) string {
+	var b strings.Builder
+	i := 0
+	for i < len(s) {
+		for i < len(s) && !isASCIIWordByte(s[i]) {
+			i++
+		}
+		start := i
+		for i < len(s) && isASCIIWordByte(s[i]) {
+			i++
+		}
+		if i-start >= minLen {
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteByte('"')
+			b.WriteString(s[start:i])
+			b.WriteByte('"')
+		}
+	}
+	return b.String()
+}
+
 func sanitizeFtsQuery(query string) string {
 	trimmed := strings.TrimSpace(query)
 	if trimmed == "" {
 		return ""
+	}
+	if isPureASCII(trimmed) {
+		return quoteASCIIWordTokens(trimmed, 1)
 	}
 	var cleaned strings.Builder
 	for _, r := range trimmed {
@@ -468,6 +603,9 @@ func sanitizeFtsQuery(query string) string {
 }
 
 func sanitizeTrigramQuery(query string) string {
+	if isPureASCII(query) {
+		return quoteASCIIWordTokens(query, 3)
+	}
 	tokens := triQueryTokRE.FindAllString(query, -1)
 	if len(tokens) == 0 {
 		return ""
@@ -481,7 +619,7 @@ func sanitizeTrigramQuery(query string) string {
 
 func extractShortCJKQueryTerms(query string) []string {
 	trimmed := strings.TrimSpace(query)
-	if trimmed == "" {
+	if trimmed == "" || isPureASCII(trimmed) {
 		return nil
 	}
 	raw := shortCJKExtractRE.FindAllString(trimmed, -1)
@@ -606,6 +744,10 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 
 		joinSources := s.SinceTs > 0
 		addSessionIn := func(ids []string) string {
+			if len(ids) == 1 {
+				scopeBindings = append(scopeBindings, ids[0])
+				return "c.session_id = ?"
+			}
 			ph := make([]string, len(ids))
 			for i, id := range ids {
 				ph[i] = "?"
@@ -658,11 +800,6 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 			continue
 		}
 
-		termsJSON, _ := json.Marshal(terms)
-		conds := append([]string{fmt.Sprintf("%s MATCH q.value", spec.table)}, scopeConds...)
-		bindings = append(bindings, string(termsJSON))
-		bindings = append(bindings, scopeBindings...)
-
 		porterCol := "NULL"
 		triCol := "c.rowid"
 		if spec.isPorter {
@@ -673,13 +810,30 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 		if joinSources {
 			joinSQL = "LEFT JOIN sources s ON s.id = c.source_id"
 		}
-		rankedStreams = append(rankedStreams, fmt.Sprintf(`
+		if len(terms) == 1 {
+			conds := append([]string{fmt.Sprintf("%s MATCH ?", spec.table)}, scopeConds...)
+			bindings = append(bindings, terms[0])
+			bindings = append(bindings, scopeBindings...)
+			rankedStreams = append(rankedStreams, fmt.Sprintf(`
+			SELECT c.source_id, c.ord, %s AS porter_id, %s AS tri_id,
+			       row_number() OVER (ORDER BY c.rank, c.source_id, c.ord) AS position
+			FROM %s c
+			%s
+			WHERE %s
+		`, porterCol, triCol, spec.table, joinSQL, strings.Join(conds, " AND ")))
+		} else {
+			termsJSON, _ := json.Marshal(terms)
+			conds := append([]string{fmt.Sprintf("%s MATCH q.value", spec.table)}, scopeConds...)
+			bindings = append(bindings, string(termsJSON))
+			bindings = append(bindings, scopeBindings...)
+			rankedStreams = append(rankedStreams, fmt.Sprintf(`
 			SELECT c.source_id, c.ord, %s AS porter_id, %s AS tri_id,
 			       row_number() OVER (PARTITION BY q.key ORDER BY c.rank, c.source_id, c.ord) AS position
 			FROM json_each(?) q CROSS JOIN %s c
 			%s
 			WHERE %s
 		`, porterCol, triCol, spec.table, joinSQL, strings.Join(conds, " AND ")))
+		}
 	}
 
 	seenCJK := make(map[string]bool)
@@ -796,8 +950,14 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 			ORDER BY createdTs DESC, srcRowid DESC, f.ord DESC
 			LIMIT ? OFFSET ?
 		)
-		SELECT totals.totalMatches, page.sourceId, page.ord, page.porterRowid, page.triRowid, page.rrfScore, page.matches
-		FROM (SELECT count(*) AS totalMatches FROM fused) totals LEFT JOIN page ON 1
+		SELECT totals.totalMatches, page.sourceId, page.ord, page.porterRowid, page.triRowid, page.rrfScore, page.matches,
+		       COALESCE(cp.body, ct.body, ''), COALESCE(cp.title, ''),
+		       COALESCE(cm.start_line, 0), COALESCE(cm.end_line, 0), COALESCE(cm.scope, '')
+		FROM (SELECT count(*) AS totalMatches FROM fused) totals
+		LEFT JOIN page ON 1
+		LEFT JOIN chunks cp ON cp.rowid = page.porterRowid
+		LEFT JOIN chunks_tri ct ON ct.rowid = page.triRowid AND page.porterRowid IS NULL
+		LEFT JOIN chunk_meta cm ON cm.source_id = page.sourceId AND cm.ord = page.ord
 		ORDER BY page.createdTs DESC, page.srcRowid DESC, page.ord DESC
 	`, strings.Join(rankedStreams, " UNION ALL "))
 	} else {
@@ -809,8 +969,14 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 			FROM ranked GROUP BY source_id, ord
 		),
 		page AS (SELECT * FROM fused ORDER BY rrfScore DESC, sourceId, ord LIMIT ? OFFSET ?)
-		SELECT totals.totalMatches, page.sourceId, page.ord, page.porterRowid, page.triRowid, page.rrfScore, page.matches
-		FROM (SELECT count(*) AS totalMatches FROM fused) totals LEFT JOIN page ON 1
+		SELECT totals.totalMatches, page.sourceId, page.ord, page.porterRowid, page.triRowid, page.rrfScore, page.matches,
+		       COALESCE(cp.body, ct.body, ''), COALESCE(cp.title, ''),
+		       COALESCE(cm.start_line, 0), COALESCE(cm.end_line, 0), COALESCE(cm.scope, '')
+		FROM (SELECT count(*) AS totalMatches FROM fused) totals
+		LEFT JOIN page ON 1
+		LEFT JOIN chunks cp ON cp.rowid = page.porterRowid
+		LEFT JOIN chunks_tri ct ON ct.rowid = page.triRowid AND page.porterRowid IS NULL
+		LEFT JOIN chunk_meta cm ON cm.source_id = page.sourceId AND cm.ord = page.ord
 		ORDER BY page.rrfScore DESC, page.sourceId, page.ord
 	`, strings.Join(rankedStreams, " UNION ALL "))
 	}
@@ -828,6 +994,11 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 		triRowid    sql.NullInt64
 		rrfScore    float64
 		matches     int
+		body        string
+		title       string
+		startLine   int
+		endLine     int
+		scopeCtx    string
 	}
 	var rawHits []rawHit
 	totalMatches := 0
@@ -838,7 +1009,9 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 		var pRow, tRow sql.NullInt64
 		var score sql.NullFloat64
 		var m sql.NullInt64
-		if err := rows.Scan(&tot, &srcID, &ord, &pRow, &tRow, &score, &m); err != nil {
+		var body, title, scopeCtx string
+		var startLine, endLine int
+		if err := rows.Scan(&tot, &srcID, &ord, &pRow, &tRow, &score, &m, &body, &title, &startLine, &endLine, &scopeCtx); err != nil {
 			return SearchResult{}, err
 		}
 		totalMatches = tot
@@ -850,6 +1023,11 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 				triRowid:    tRow,
 				rrfScore:    score.Float64,
 				matches:     int(m.Int64),
+				body:        body,
+				title:       title,
+				startLine:   startLine,
+				endLine:     endLine,
+				scopeCtx:    scopeCtx,
 			})
 		}
 	}
@@ -865,10 +1043,7 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 	terms := prepareSnippetTerms(s.Queries)
 
 	for _, rh := range rawHits {
-		var body, title string
-		if rh.porterRowid.Valid {
-			_ = q.qe.QueryRow("SELECT body, title FROM chunks WHERE rowid = ? LIMIT 1", rh.porterRowid.Int64).Scan(&body, &title)
-		}
+		body, title := rh.body, rh.title
 		if body == "" && rh.triRowid.Valid {
 			_ = q.qe.QueryRow("SELECT body FROM chunks_tri WHERE rowid = ? LIMIT 1", rh.triRowid.Int64).Scan(&body)
 		}
@@ -882,15 +1057,8 @@ func (q Q) Search(s SearchQuery) (SearchResult, error) {
 			touched[rh.sourceID] = true
 			_, _ = q.qe.Exec("UPDATE sources SET accessed_ts = ? WHERE id = ?", nowTs, rh.sourceID)
 		}
-		var startLine, endLine int
-		var scopeCtx string
-		var hasMeta bool
-		if cmErr := q.qe.QueryRow(
-			"SELECT start_line, end_line, scope FROM chunk_meta WHERE source_id = ? AND ord = ? LIMIT 1",
-			rh.sourceID, rh.ord,
-		).Scan(&startLine, &endLine, &scopeCtx); cmErr == nil && startLine > 0 {
-			hasMeta = true
-		}
+		startLine, endLine, scopeCtx := rh.startLine, rh.endLine, rh.scopeCtx
+		hasMeta := startLine > 0
 		snippet, trunc := extractContextualSnippet(body, terms, startLine, scopeCtx, SnippetMaxBytes)
 		if trunc {
 			anyTruncated = true

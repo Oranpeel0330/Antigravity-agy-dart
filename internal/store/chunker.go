@@ -140,6 +140,33 @@ func extractLabelExtAndBase(label string) (ext string, base string) {
 	return ext, base
 }
 
+func parseMarkdownFence(line string) (marker, rest string, ok bool) {
+	if len(line) == 0 || len(line) > 1024 {
+		return "", "", false
+	}
+	i := 0
+	for i < len(line) {
+		c := line[i]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v' {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(line) || (line[i] != '`' && line[i] != '~') {
+		return "", "", false
+	}
+	ch := line[i]
+	j := i
+	for j < len(line) && line[j] == ch {
+		j++
+	}
+	if j-i < 3 {
+		return "", "", false
+	}
+	return line[i:j], line[j:], true
+}
+
 func isMarkdownContent(text, label string) bool {
 	ext, base := extractLabelExtAndBase(label)
 	if mdExtRE.MatchString(ext) {
@@ -154,18 +181,44 @@ func isMarkdownContent(text, label string) bool {
 	if strings.HasPrefix(base, "dockerfile.") || strings.HasPrefix(base, "makefile.") {
 		return false
 	}
-	if ext != "" && !strings.Contains(label, "://") {
-		// Unknown explicit extension like .xyz? Still check content carefully,
-		// but don't blindly treat # comments as markdown.
-	}
 
 	normalized := strings.TrimPrefix(strings.ReplaceAll(text, "\r\n", "\n"), "\xef\xbb\xbf")
 	lines := strings.Split(normalized, "\n")
+	return isMarkdownLines(lines)
+}
+
+func isMarkdownContentWithLines(lines []string, label string) bool {
+	ext, base := extractLabelExtAndBase(label)
+	if mdExtRE.MatchString(ext) {
+		return true
+	}
+	if _, ok := nonMDExtMap[ext]; ok {
+		return false
+	}
+	if _, ok := nonMDBaseMap[base]; ok {
+		return false
+	}
+	if strings.HasPrefix(base, "dockerfile.") || strings.HasPrefix(base, "makefile.") {
+		return false
+	}
+	return isMarkdownLines(lines)
+}
+
+func isMarkdownLines(lines []string) bool {
+	if len(lines) == 0 {
+		return false
+	}
+	lineAt := func(idx int) string {
+		if idx == 0 {
+			return strings.TrimPrefix(lines[0], "\xef\xbb\xbf")
+		}
+		return lines[idx]
+	}
 
 	// Skip leading empty lines to inspect first non-empty line for shebang.
 	firstNonEmpty := -1
-	for i, l := range lines {
-		if strings.TrimSpace(l) != "" {
+	for i := range lines {
+		if strings.TrimSpace(lineAt(i)) != "" {
 			firstNonEmpty = i
 			break
 		}
@@ -173,15 +226,15 @@ func isMarkdownContent(text, label string) bool {
 	if firstNonEmpty < 0 {
 		return false
 	}
-	if strings.HasPrefix(strings.TrimSpace(lines[firstNonEmpty]), "#!") {
+	if strings.HasPrefix(strings.TrimSpace(lineAt(firstNonEmpty)), "#!") {
 		return false
 	}
 
 	// Allow optional YAML frontmatter at top of markdown document.
 	startIdx := 0
-	if strings.TrimSpace(lines[firstNonEmpty]) == "---" {
+	if strings.TrimSpace(lineAt(firstNonEmpty)) == "---" {
 		for j := firstNonEmpty + 1; j < len(lines) && j < firstNonEmpty+40; j++ {
-			if strings.TrimSpace(lines[j]) == "---" {
+			if strings.TrimSpace(lineAt(j)) == "---" {
 				startIdx = j + 1
 				break
 			}
@@ -194,32 +247,27 @@ func isMarkdownContent(text, label string) bool {
 	fenceLen := 0
 	headings := 0
 	mdSignals := 0
-	codeSignals := 0
 	kvSignals := 0
 	hasTabRecipe := false
 	hasYamlHeader := false
 
 	for i := startIdx; i < len(lines); i++ {
-		line := lines[i]
-		if len(line) <= 1024 {
-			if m := mdFenceRE.FindStringSubmatch(line); len(m) == 4 {
-				marker := m[2]
-				rest := m[3]
-				if !inFence {
-					if marker[0] == '~' || !strings.Contains(rest, "`") {
-						inFence = true
-						fenceChar = marker[0]
-						fenceLen = len(marker)
-						mdSignals++
-						continue
-					}
-				} else if marker[0] == fenceChar && len(marker) >= fenceLen && strings.TrimSpace(rest) == "" {
-					inFence = false
-					hasCompleteFence = true
-					fenceChar = 0
-					fenceLen = 0
+		line := lineAt(i)
+		if marker, rest, ok := parseMarkdownFence(line); ok {
+			if !inFence {
+				if marker[0] == '~' || !strings.Contains(rest, "`") {
+					inFence = true
+					fenceChar = marker[0]
+					fenceLen = len(marker)
+					mdSignals++
 					continue
 				}
+			} else if marker[0] == fenceChar && len(marker) >= fenceLen && strings.TrimSpace(rest) == "" {
+				inFence = false
+				hasCompleteFence = true
+				fenceChar = 0
+				fenceLen = 0
+				continue
 			}
 		}
 		if inFence {
@@ -247,13 +295,13 @@ func isMarkdownContent(text, label string) bool {
 		}
 
 		if codeHintLineRE.MatchString(trimmed) {
-			codeSignals++
+			return false
 		}
 		if tomlIniHeaderRE.MatchString(trimmed) {
-			codeSignals++
+			return false
 		}
 		if envAssignLineRE.MatchString(trimmed) && !strings.Contains(trimmed, "://") {
-			codeSignals++
+			return false
 		}
 		if codeAssignLineRE.MatchString(trimmed) && !strings.Contains(trimmed, "://") {
 			kvSignals++
@@ -266,23 +314,25 @@ func isMarkdownContent(text, label string) bool {
 		}
 		if yamlKVLineRE.MatchString(trimmed) && !strings.HasPrefix(trimmed, "http:") && !strings.HasPrefix(trimmed, "https:") {
 			if strings.HasPrefix(line, "  ") || strings.HasSuffix(trimmed, ":") {
-				codeSignals++
-			} else {
-				kvSignals++
+				return false
 			}
+			kvSignals++
 		}
 		if strings.HasSuffix(trimmed, "{") || strings.HasSuffix(trimmed, ";") {
-			codeSignals++
+			return false
 		}
 		if strings.Contains(trimmed, "<-") && !strings.Contains(trimmed, "-->") {
-			codeSignals++
+			return false
+		}
+		if kvSignals >= 2 || (hasTabRecipe && hasYamlHeader) {
+			return false
 		}
 	}
 
 	if hasTabRecipe && hasYamlHeader {
 		return false
 	}
-	if codeSignals > 0 || kvSignals >= 2 {
+	if kvSignals >= 2 {
 		return false
 	}
 	if headings >= 2 {
@@ -294,12 +344,12 @@ func isMarkdownContent(text, label string) bool {
 	return false
 }
 
-func detectContentFormat(text, label string, isMarkdown *bool) contentFormat {
+func detectContentFormat(text string, lines []string, label string, isMarkdown *bool) contentFormat {
 	if isMarkdown != nil {
 		if *isMarkdown {
 			return fmtMarkdown
 		}
-	} else if isMarkdownContent(text, label) {
+	} else if isMarkdownContentWithLines(lines, label) {
 		return fmtMarkdown
 	}
 
@@ -369,7 +419,7 @@ func chunkSemantic(text string, maxBytes int, label string, isMarkdown *bool) []
 	}
 	normalized := strings.ReplaceAll(text, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
-	format := detectContentFormat(normalized, label, isMarkdown)
+	format := detectContentFormat(normalized, lines, label, isMarkdown)
 
 	var raw []Chunk
 	switch format {
@@ -558,21 +608,17 @@ func chunkMarkdownLines(lines []string, maxBytes int) []Chunk {
 
 	for idx, line := range lines {
 		lineNum := idx + 1
-		if len(line) <= 1024 {
-			if m := mdFenceRE.FindStringSubmatch(line); len(m) == 4 {
-				marker := m[2]
-				rest := m[3]
-				if !inFence {
-					if marker[0] == '~' || !strings.Contains(rest, "`") {
-						inFence = true
-						fenceChar = marker[0]
-						fenceLen = len(marker)
-					}
-				} else if marker[0] == fenceChar && len(marker) >= fenceLen && strings.TrimSpace(rest) == "" {
-					inFence = false
-					fenceChar = 0
-					fenceLen = 0
+		if marker, rest, ok := parseMarkdownFence(line); ok {
+			if !inFence {
+				if marker[0] == '~' || !strings.Contains(rest, "`") {
+					inFence = true
+					fenceChar = marker[0]
+					fenceLen = len(marker)
 				}
+			} else if marker[0] == fenceChar && len(marker) >= fenceLen && strings.TrimSpace(rest) == "" {
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
 			}
 		}
 

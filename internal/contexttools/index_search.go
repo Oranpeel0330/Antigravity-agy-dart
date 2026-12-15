@@ -279,6 +279,7 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	var ref store.SourceRef
+	var fields stablejson.Ordered
 	if err := db.Update(ctx, func(tx *store.Tx) error {
 		var iErr error
 		ref, iErr = tx.IndexContent(store.IndexInput{
@@ -290,47 +291,41 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 			Content:   textToIndex,
 			Dedup:     !anon,
 		})
-		return iErr
-	}); err != nil {
-		return mcp.Errorf("Tool error (ctx_index): %v", err)
-	}
+		if iErr != nil {
+			return iErr
+		}
 
-	if !ref.Deduplicated && snap.MaxDatabaseSizeMB > 0 {
-		_, _ = db.EnforceMaxSize(ctx, int64(snap.MaxDatabaseSizeMB)*1024*1024)
-	}
+		msg := fmt.Sprintf("Indexed %s into %d chunks. Query with ctx_search.", formatBytes(int64(ref.BytesTotal)), ref.ChunkCount)
+		if ref.Deduplicated {
+			msg = fmt.Sprintf("Reused existing indexed source %s (%s, %d chunks, unchanged content). Query with ctx_search.",
+				ref.SourceID, formatBytes(int64(ref.BytesTotal)), ref.ChunkCount)
+		}
 
-	msg := fmt.Sprintf("Indexed %s into %d chunks. Query with ctx_search.", formatBytes(int64(ref.BytesTotal)), ref.ChunkCount)
-	if ref.Deduplicated {
-		msg = fmt.Sprintf("Reused existing indexed source %s (%s, %d chunks, unchanged content). Query with ctx_search.",
-			ref.SourceID, formatBytes(int64(ref.BytesTotal)), ref.ChunkCount)
-	}
+		fields = fields[:0]
+		if executionReceipt != "" {
+			fields = append(fields, stablejson.Field{Key: "executionReceipt", Value: executionReceipt})
+		}
+		fields = append(fields,
+			stablejson.Field{Key: "sourceId", Value: ref.SourceID},
+			stablejson.Field{Key: "label", Value: ref.Label},
+			stablejson.Field{Key: "bytesTotal", Value: ref.BytesTotal},
+			stablejson.Field{Key: "chunkCount", Value: ref.ChunkCount},
+			stablejson.Field{Key: "deduplicated", Value: ref.Deduplicated},
+		)
+		if redactedCount > 0 {
+			fields = append(fields, stablejson.Field{Key: "redactedSecrets", Value: redactedCount})
+		}
+		if sensitiveWarning != "" {
+			fields = append(fields, stablejson.Field{Key: "sensitiveFileWarning", Value: sensitiveWarning})
+		}
+		fields = append(fields, stablejson.Field{Key: "message", Value: msg})
 
-	var fields stablejson.Ordered
-	if executionReceipt != "" {
-		fields = append(fields, stablejson.Field{Key: "executionReceipt", Value: executionReceipt})
-	}
-	fields = append(fields,
-		stablejson.Field{Key: "sourceId", Value: ref.SourceID},
-		stablejson.Field{Key: "label", Value: ref.Label},
-		stablejson.Field{Key: "bytesTotal", Value: ref.BytesTotal},
-		stablejson.Field{Key: "chunkCount", Value: ref.ChunkCount},
-		stablejson.Field{Key: "deduplicated", Value: ref.Deduplicated},
-	)
-	if redactedCount > 0 {
-		fields = append(fields, stablejson.Field{Key: "redactedSecrets", Value: redactedCount})
-	}
-	if sensitiveWarning != "" {
-		fields = append(fields, stablejson.Field{Key: "sensitiveFileWarning", Value: sensitiveWarning})
-	}
-	fields = append(fields, stablejson.Field{Key: "message", Value: msg})
-
-	evBytes := ref.BytesTotal
-	if ref.Deduplicated {
-		evBytes = 0
-	}
-	rawJSON, _ := fields.MarshalJSON()
-	_ = db.Update(ctx, func(tx *store.Tx) error {
-		_, rErr := tx.RecordEvent(store.Event{
+		evBytes := ref.BytesTotal
+		if ref.Deduplicated {
+			evBytes = 0
+		}
+		rawJSON, _ := fields.MarshalJSON()
+		_, _ = tx.RecordEvent(store.Event{
 			SessionID:        sessionID,
 			Worktree:         string(cr.Logical()),
 			Agent:            "antigravity",
@@ -345,8 +340,14 @@ func (d Deps) callIndex(ctx context.Context, c mcp.Call) mcp.Reply {
 			SandboxBytes:     evBytes,
 			ReturnedBytes:    len(rawJSON),
 		})
-		return rErr
-	})
+		return nil
+	}); err != nil {
+		return mcp.Errorf("Tool error (ctx_index): %v", err)
+	}
+
+	if !ref.Deduplicated && snap.MaxDatabaseSizeMB > 0 {
+		_, _ = db.EnforceMaxSize(ctx, int64(snap.MaxDatabaseSizeMB)*1024*1024)
+	}
 
 	return newShedReply(fields)
 }
@@ -521,8 +522,16 @@ func (d Deps) indexDirectory(
 		executionReceipt = randomReceiptHex()
 	}
 
+	nonZeroSkipped := make(map[string]int)
+	for k, v := range skipped {
+		if v > 0 {
+			nonZeroSkipped[k] = v
+		}
+	}
+
 	combined := strings.Join(docs, "\n")
 	var ref store.SourceRef
+	var fields stablejson.Ordered
 	if err := db.Update(ctx, func(tx *store.Tx) error {
 		var iErr error
 		ref, iErr = tx.IndexContent(store.IndexInput{
@@ -534,71 +543,58 @@ func (d Deps) indexDirectory(
 			Content:   combined,
 			Dedup:     !anon,
 		})
-		return iErr
-	}); err != nil {
-		return mcp.Errorf("Tool error (ctx_index): %v", err)
-	}
-
-	if !ref.Deduplicated && cfgSnap.MaxDatabaseSizeMB > 0 {
-		_, _ = db.EnforceMaxSize(ctx, int64(cfgSnap.MaxDatabaseSizeMB)*1024*1024)
-	}
-
-	nonZeroSkipped := make(map[string]int)
-	for k, v := range skipped {
-		if v > 0 {
-			nonZeroSkipped[k] = v
+		if iErr != nil {
+			return iErr
 		}
-	}
 
-	msg := fmt.Sprintf("Indexed directory (%d files, %s, %d chunks) into %s. Query with ctx_search.",
-		filesIndexed, formatBytes(int64(ref.BytesTotal)), ref.ChunkCount, ref.SourceID)
-	if ref.Deduplicated {
-		msg = fmt.Sprintf("Reused existing directory collection %s (%d files, %s, %d chunks, unchanged content). Query with ctx_search.",
-			ref.SourceID, filesIndexed, formatBytes(int64(ref.BytesTotal)), ref.ChunkCount)
-	}
-
-	var fields stablejson.Ordered
-	if executionReceipt != "" {
-		fields = append(fields, stablejson.Field{Key: "executionReceipt", Value: executionReceipt})
-	}
-	fields = append(fields,
-		stablejson.Field{Key: "sourceId", Value: ref.SourceID},
-		stablejson.Field{Key: "kind", Value: "directory"},
-		stablejson.Field{Key: "label", Value: ref.Label},
-		stablejson.Field{Key: "filesIndexed", Value: filesIndexed},
-		stablejson.Field{Key: "bytesTotal", Value: ref.BytesTotal},
-		stablejson.Field{Key: "chunkCount", Value: ref.ChunkCount},
-		stablejson.Field{Key: "deduplicated", Value: ref.Deduplicated},
-	)
-	if globPattern != "" {
-		fields = append(fields, stablejson.Field{Key: "glob", Value: globPattern})
-	}
-	if len(nonZeroSkipped) > 0 {
-		fields = append(fields, stablejson.Field{Key: "skipped", Value: nonZeroSkipped})
-	}
-	if truncatedByMaxFiles {
-		fields = append(fields, stablejson.Field{Key: "truncatedByMaxFiles", Value: true})
-	}
-	if truncatedByBytes {
-		fields = append(fields, stablejson.Field{Key: "truncatedByBytes", Value: true})
-	}
-	if truncatedByMaxFiles || truncatedByBytes {
-		if oversized := topOversizedDirs(dirStats, maxOversizedDirsOut); len(oversized) > 0 {
-			fields = append(fields, stablejson.Field{Key: "oversizedDirs", Value: oversized})
+		msg := fmt.Sprintf("Indexed directory (%d files, %s, %d chunks) into %s. Query with ctx_search.",
+			filesIndexed, formatBytes(int64(ref.BytesTotal)), ref.ChunkCount, ref.SourceID)
+		if ref.Deduplicated {
+			msg = fmt.Sprintf("Reused existing directory collection %s (%d files, %s, %d chunks, unchanged content). Query with ctx_search.",
+				ref.SourceID, filesIndexed, formatBytes(int64(ref.BytesTotal)), ref.ChunkCount)
 		}
-	}
-	if redactedCount > 0 {
-		fields = append(fields, stablejson.Field{Key: "redactedSecrets", Value: redactedCount})
-	}
-	fields = append(fields, stablejson.Field{Key: "message", Value: msg})
 
-	evBytes := ref.BytesTotal
-	if ref.Deduplicated {
-		evBytes = 0
-	}
-	rawJSON, _ := fields.MarshalJSON()
-	_ = db.Update(ctx, func(tx *store.Tx) error {
-		_, rErr := tx.RecordEvent(store.Event{
+		fields = fields[:0]
+		if executionReceipt != "" {
+			fields = append(fields, stablejson.Field{Key: "executionReceipt", Value: executionReceipt})
+		}
+		fields = append(fields,
+			stablejson.Field{Key: "sourceId", Value: ref.SourceID},
+			stablejson.Field{Key: "kind", Value: "directory"},
+			stablejson.Field{Key: "label", Value: ref.Label},
+			stablejson.Field{Key: "filesIndexed", Value: filesIndexed},
+			stablejson.Field{Key: "bytesTotal", Value: ref.BytesTotal},
+			stablejson.Field{Key: "chunkCount", Value: ref.ChunkCount},
+			stablejson.Field{Key: "deduplicated", Value: ref.Deduplicated},
+		)
+		if globPattern != "" {
+			fields = append(fields, stablejson.Field{Key: "glob", Value: globPattern})
+		}
+		if len(nonZeroSkipped) > 0 {
+			fields = append(fields, stablejson.Field{Key: "skipped", Value: nonZeroSkipped})
+		}
+		if truncatedByMaxFiles {
+			fields = append(fields, stablejson.Field{Key: "truncatedByMaxFiles", Value: true})
+		}
+		if truncatedByBytes {
+			fields = append(fields, stablejson.Field{Key: "truncatedByBytes", Value: true})
+		}
+		if truncatedByMaxFiles || truncatedByBytes {
+			if oversized := topOversizedDirs(dirStats, maxOversizedDirsOut); len(oversized) > 0 {
+				fields = append(fields, stablejson.Field{Key: "oversizedDirs", Value: oversized})
+			}
+		}
+		if redactedCount > 0 {
+			fields = append(fields, stablejson.Field{Key: "redactedSecrets", Value: redactedCount})
+		}
+		fields = append(fields, stablejson.Field{Key: "message", Value: msg})
+
+		evBytes := ref.BytesTotal
+		if ref.Deduplicated {
+			evBytes = 0
+		}
+		rawJSON, _ := fields.MarshalJSON()
+		_, _ = tx.RecordEvent(store.Event{
 			SessionID:        sessionID,
 			Worktree:         string(cr.Logical()),
 			Agent:            "antigravity",
@@ -613,8 +609,14 @@ func (d Deps) indexDirectory(
 			SandboxBytes:     evBytes,
 			ReturnedBytes:    len(rawJSON),
 		})
-		return rErr
-	})
+		return nil
+	}); err != nil {
+		return mcp.Errorf("Tool error (ctx_index): %v", err)
+	}
+
+	if !ref.Deduplicated && cfgSnap.MaxDatabaseSizeMB > 0 {
+		_, _ = db.EnforceMaxSize(ctx, int64(cfgSnap.MaxDatabaseSizeMB)*1024*1024)
+	}
 
 	return newShedReply(fields)
 }

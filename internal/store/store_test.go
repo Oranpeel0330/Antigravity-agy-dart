@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -436,5 +437,291 @@ func TestUpdateOnceFailsFastWhenLocked(t *testing.T) {
 	})
 	if err == nil || !isBusyError(err) {
 		t.Fatalf("expected SQLITE_BUSY error from UpdateOnce, got %v", err)
+	}
+}
+
+func makeBoundaryMarkdown(n int, tokenPrefix string) string {
+	if n == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "# Section %03d\n\nContent line for %s_%03d with shared_anchor_phrase.\n\n", i, tokenPrefix, i)
+	}
+	return b.String()
+}
+
+func TestIndexContentBoundaryChunkCountsAndReindex(t *testing.T) {
+	ctx := context.Background()
+	counts := []int{0, 1, 31, 32, 33, 100}
+
+	for _, wantCount := range counts {
+		t.Run(fmt.Sprintf("chunks_%d", wantCount), func(t *testing.T) {
+			db := openTestDB(t)
+			content := makeBoundaryMarkdown(wantCount, "bndrytok")
+			label := fmt.Sprintf("doc-%d.md", wantCount)
+			sess := identity.SessionID(fmt.Sprintf("sess-boundary-%d", wantCount))
+			expectedChunks := ChunkContentDetailed(content, MaxChunkBytes, label, nil)
+			if len(expectedChunks) != wantCount {
+				t.Fatalf("test fixture produced %d chunks, want %d", len(expectedChunks), wantCount)
+			}
+
+			var ref SourceRef
+			err := db.Update(ctx, func(tx *Tx) error {
+				var iErr error
+				ref, iErr = tx.IndexContent(IndexInput{
+					SessionID: sess,
+					Worktree:  "/repo",
+					Kind:      "file",
+					Label:     label,
+					Content:   content,
+				})
+				return iErr
+			})
+			if err != nil {
+				t.Fatalf("IndexContent(%d): %v", wantCount, err)
+			}
+			if ref.ChunkCount != wantCount || ref.BytesTotal != len(content) {
+				t.Fatalf("ref=%+v want ChunkCount=%d BytesTotal=%d", ref, wantCount, len(content))
+			}
+
+			var srcChunks, srcBytes int
+			if err := db.raw.QueryRow("SELECT chunk_count, bytes_total FROM sources WHERE id = ?", ref.SourceID).Scan(&srcChunks, &srcBytes); err != nil {
+				t.Fatalf("select sources: %v", err)
+			}
+			if srcChunks != wantCount || srcBytes != len(content) {
+				t.Fatalf("sources row=(%d,%d), want (%d,%d)", srcChunks, srcBytes, wantCount, len(content))
+			}
+
+			cRows, err := db.raw.Query("SELECT ord, body, title FROM chunks WHERE source_id = ? ORDER BY ord ASC", ref.SourceID)
+			if err != nil {
+				t.Fatalf("query chunks: %v", err)
+			}
+			gotChunks := 0
+			for cRows.Next() {
+				var ord int
+				var body, title string
+				if err := cRows.Scan(&ord, &body, &title); err != nil {
+					t.Fatalf("scan chunks: %v", err)
+				}
+				exp := expectedChunks[gotChunks]
+				if ord != gotChunks || body != exp.Body || title != exp.Title {
+					t.Fatalf("chunks[%d]=(%d,%q,%q), want (%d,%q,%q)", gotChunks, ord, body, title, gotChunks, exp.Body, exp.Title)
+				}
+				gotChunks++
+			}
+			_ = cRows.Close()
+			if gotChunks != wantCount {
+				t.Fatalf("chunks count=%d, want %d", gotChunks, wantCount)
+			}
+
+			tRows, err := db.raw.Query("SELECT ord, body FROM chunks_tri WHERE source_id = ? ORDER BY ord ASC", ref.SourceID)
+			if err != nil {
+				t.Fatalf("query chunks_tri: %v", err)
+			}
+			gotTri := 0
+			for tRows.Next() {
+				var ord int
+				var body string
+				if err := tRows.Scan(&ord, &body); err != nil {
+					t.Fatalf("scan chunks_tri: %v", err)
+				}
+				if ord != gotTri || body != expectedChunks[gotTri].Body {
+					t.Fatalf("chunks_tri[%d]=(%d,len=%d), want (%d,len=%d)", gotTri, ord, len(body), gotTri, len(expectedChunks[gotTri].Body))
+				}
+				gotTri++
+			}
+			_ = tRows.Close()
+			if gotTri != wantCount {
+				t.Fatalf("chunks_tri count=%d, want %d", gotTri, wantCount)
+			}
+
+			mRows, err := db.raw.Query("SELECT ord, start_line, end_line, scope FROM chunk_meta WHERE source_id = ? ORDER BY ord ASC", ref.SourceID)
+			if err != nil {
+				t.Fatalf("query chunk_meta: %v", err)
+			}
+			gotMeta := 0
+			for mRows.Next() {
+				var ord, sl, el int
+				var scope string
+				if err := mRows.Scan(&ord, &sl, &el, &scope); err != nil {
+					t.Fatalf("scan chunk_meta: %v", err)
+				}
+				exp := expectedChunks[gotMeta]
+				if ord != gotMeta || sl != exp.StartLine || el != exp.EndLine || scope != exp.Scope {
+					t.Fatalf("chunk_meta[%d]=(%d,%d,%d,%q), want (%d,%d,%d,%q)", gotMeta, ord, sl, el, scope, gotMeta, exp.StartLine, exp.EndLine, exp.Scope)
+				}
+				gotMeta++
+			}
+			_ = mRows.Close()
+			if gotMeta != wantCount {
+				t.Fatalf("chunk_meta count=%d, want %d", gotMeta, wantCount)
+			}
+
+			if wantCount > 0 {
+				probeOrds := []int{0, wantCount / 2, wantCount - 1}
+				for _, ord := range probeOrds {
+					q := fmt.Sprintf("bndrytok_%03d", ord)
+					res, sErr := db.Search(SearchQuery{
+						Queries:   []string{q},
+						SessionID: sess,
+						Worktree:  "/repo",
+						Scope:     "session",
+						Limit:     5,
+					})
+					if sErr != nil || len(res.Hits) != 1 {
+						t.Fatalf("Search(%q) hits=%d err=%v", q, len(res.Hits), sErr)
+					}
+					hit := res.Hits[0]
+					exp := expectedChunks[ord]
+					if hit.SourceID != ref.SourceID || hit.Ord != ord || hit.Title != exp.Title ||
+						hit.StartLine != exp.StartLine || hit.EndLine != exp.EndLine || hit.Context != exp.Scope ||
+						hit.Matches != 2 || hit.RRFScore <= 0 {
+						t.Fatalf("Search(%q) hit=%+v, want ord=%d title=%q lines=%d-%d scope=%q matches=2",
+							q, hit, ord, exp.Title, exp.StartLine, exp.EndLine, exp.Scope)
+					}
+				}
+
+				// Trigram-only substring query (Porter does not match mid-token substring) must still return title and chunk_meta.
+				triQuery := fmt.Sprintf("drytok_%03d", wantCount-1)
+				triRes, sErr := db.Search(SearchQuery{
+					Queries:   []string{triQuery},
+					SessionID: sess,
+					Worktree:  "/repo",
+					Scope:     "session",
+					Limit:     5,
+				})
+				if sErr != nil || len(triRes.Hits) != 1 {
+					t.Fatalf("trigram Search(%q) hits=%d err=%v", triQuery, len(triRes.Hits), sErr)
+				}
+				lastExp := expectedChunks[wantCount-1]
+				if triRes.Hits[0].Ord != wantCount-1 || triRes.Hits[0].Title != lastExp.Title ||
+					triRes.Hits[0].StartLine != lastExp.StartLine || triRes.Hits[0].Context != lastExp.Scope {
+					t.Fatalf("trigram hit=%+v, want ord=%d title=%q lines=%d scope=%q",
+						triRes.Hits[0], wantCount-1, lastExp.Title, lastExp.StartLine, lastExp.Scope)
+				}
+			}
+		})
+	}
+
+	t.Run("reindex_existing_source_replaces_all_rows", func(t *testing.T) {
+		db := openTestDB(t)
+		sess := identity.SessionID("sess-reindex")
+		const fixedID = "src-fixed-reindex"
+
+		initial := makeBoundaryMarkdown(35, "oldtok")
+		ref1, err := db.IndexContent(IndexInput{
+			SessionID: sess,
+			Worktree:  "/repo",
+			Kind:      "file",
+			Label:     "reindex.md",
+			Content:   initial,
+			SourceID:  fixedID,
+		})
+		if err != nil || ref1.SourceID != fixedID || ref1.ChunkCount != 35 {
+			t.Fatalf("initial IndexContent=%+v err=%v", ref1, err)
+		}
+
+		updated := makeBoundaryMarkdown(5, "newtok")
+		ref2, err := db.IndexContent(IndexInput{
+			SessionID: sess,
+			Worktree:  "/repo",
+			Kind:      "file",
+			Label:     "reindex.md",
+			Content:   updated,
+			SourceID:  fixedID,
+		})
+		if err != nil || ref2.SourceID != fixedID || ref2.ChunkCount != 5 {
+			t.Fatalf("updated IndexContent=%+v err=%v", ref2, err)
+		}
+
+		for _, tbl := range []string{"chunks", "chunks_tri", "chunk_meta"} {
+			var cnt int
+			if err := db.raw.QueryRow("SELECT COUNT(*) FROM "+tbl+" WHERE source_id = ?", fixedID).Scan(&cnt); err != nil {
+				t.Fatalf("count %s: %v", tbl, err)
+			}
+			if cnt != 5 {
+				t.Fatalf("%s count=%d after re-index, want 5", tbl, cnt)
+			}
+		}
+
+		oldRes, err := db.Search(SearchQuery{Queries: []string{"oldtok_034"}, SessionID: sess, Limit: 5})
+		if err != nil || len(oldRes.Hits) != 0 {
+			t.Fatalf("expected 0 hits for replaced content, got %+v err=%v", oldRes, err)
+		}
+		newRes, err := db.Search(SearchQuery{Queries: []string{"newtok_004"}, SessionID: sess, Limit: 5})
+		if err != nil || len(newRes.Hits) != 1 || newRes.Hits[0].Ord != 4 {
+			t.Fatalf("expected 1 hit for new content at ord 4, got %+v err=%v", newRes, err)
+		}
+
+		// Re-indexing to empty content clears all child rows cleanly.
+		ref3, err := db.IndexContent(IndexInput{
+			SessionID: sess,
+			Worktree:  "/repo",
+			Kind:      "file",
+			Label:     "reindex.md",
+			Content:   "",
+			SourceID:  fixedID,
+		})
+		if err != nil || ref3.ChunkCount != 0 {
+			t.Fatalf("empty reindex=%+v err=%v", ref3, err)
+		}
+		for _, tbl := range []string{"chunks", "chunks_tri", "chunk_meta"} {
+			var cnt int
+			if err := db.raw.QueryRow("SELECT COUNT(*) FROM "+tbl+" WHERE source_id = ?", fixedID).Scan(&cnt); err != nil {
+				t.Fatalf("count %s after empty reindex: %v", tbl, err)
+			}
+			if cnt != 0 {
+				t.Fatalf("%s count=%d after empty re-index, want 0", tbl, cnt)
+			}
+		}
+	})
+}
+
+func TestQuerySanitizerASCIIFastPathParity(t *testing.T) {
+	samples := []string{
+		"",
+		"   \t\n ",
+		"a bb ccc dddd_123",
+		"SQLite FTS5: WAL-checkpoint (v3.45) \"quoted\"",
+		"ctrl\x00\x07\x1fchars foo_bar",
+		"中文 測試 abcd",
+		"café naïve résumé",
+	}
+	for _, s := range samples {
+		// Compare sanitizeFtsQuery against regex reference.
+		var cleaned strings.Builder
+		for _, r := range strings.TrimSpace(s) {
+			if r < 0x20 {
+				cleaned.WriteByte(' ')
+			} else {
+				cleaned.WriteRune(r)
+			}
+		}
+		refPorterToks := porterQueryTokRE.FindAllString(cleaned.String(), -1)
+		wantPorter := ""
+		if len(refPorterToks) > 0 {
+			q := make([]string, len(refPorterToks))
+			for i, tok := range refPorterToks {
+				q[i] = `"` + strings.ReplaceAll(tok, `"`, `""`) + `"`
+			}
+			wantPorter = strings.Join(q, " ")
+		}
+		if got := sanitizeFtsQuery(s); got != wantPorter {
+			t.Fatalf("sanitizeFtsQuery(%q) = %q, want %q", s, got, wantPorter)
+		}
+
+		refTriToks := triQueryTokRE.FindAllString(s, -1)
+		wantTri := ""
+		if len(refTriToks) > 0 {
+			q := make([]string, len(refTriToks))
+			for i, tok := range refTriToks {
+				q[i] = `"` + strings.ReplaceAll(tok, `"`, `""`) + `"`
+			}
+			wantTri = strings.Join(q, " ")
+		}
+		if got := sanitizeTrigramQuery(s); got != wantTri {
+			t.Fatalf("sanitizeTrigramQuery(%q) = %q, want %q", s, got, wantTri)
+		}
 	}
 }
