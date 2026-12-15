@@ -422,3 +422,62 @@ func TestRegexTrigramCandidateNarrowingSoundness(t *testing.T) {
 		}
 	}
 }
+
+func TestZeroAllocByteScannerCRLFContextAndUnicodeFoldParity(t *testing.T) {
+	dir := t.TempDir()
+	crlfBody := "line1\r\nfunc AlphaHit() {}\r\nline3\r\nfunc BetaHit() {}\r\nline5\r\n"
+	unicodeBody := "Turkish \u0130stanbul\nKelvin \u212aelvin_mark\nLong \u017fymbol_mark\n"
+	if err := os.WriteFile(filepath.Join(dir, "crlf.go"), []byte(crlfBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "uni.txt"), []byte(unicodeBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := index.BuildWorkspace(pathutil.Abs(dir), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := RunIndexed(ws, Query{
+		Kind:         KindRegex,
+		Pattern:      `AlphaHit|BetaHit`,
+		ContextLines: 1,
+		MaxResults:   1,
+		Output:       OutputContent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Truncated || len(res.Files) != 1 || len(res.Files[0].Lines) != 3 {
+		t.Fatalf("expected truncated 3 lines (ctx=1 around line 2), got %+v", res)
+	}
+	for _, lm := range res.Files[0].Lines {
+		if strings.Contains(lm.Text, "\r") {
+			t.Fatalf("expected CR stripped from line %d: %q", lm.LineNumber, lm.Text)
+		}
+	}
+
+	cntRes, err := RunIndexed(ws, Query{Kind: KindRegex, Pattern: `AlphaHit|BetaHit`, Output: OutputCount})
+	if err != nil || len(cntRes.Files) != 1 || cntRes.Files[0].Count != 2 {
+		t.Fatalf("expected count=2 for alternation, got %+v err=%v", cntRes, err)
+	}
+
+	for _, tc := range []struct {
+		kind Query
+		want string
+	}{
+		{Query{Kind: KindText, Pattern: "istanbul", CaseSensitive: false, Output: OutputFilesWithMatches}, "uni.txt"},
+		{Query{Kind: KindText, Pattern: "kelvin_mark", CaseSensitive: false, Output: OutputFilesWithMatches}, "uni.txt"},
+		{Query{Kind: KindRegex, Pattern: "kelvin_mark|symbol_mark", CaseSensitive: false, Output: OutputFilesWithMatches}, "uni.txt"},
+	} {
+		idxR, err := RunIndexed(ws, tc.kind)
+		if err != nil || len(idxR.Files) != 1 || idxR.Files[0].File != tc.want {
+			t.Fatalf("RunIndexed(%+v) = %+v err=%v", tc.kind, idxR, err)
+		}
+		coldR, err := ColdSearch(dir, tc.kind)
+		if err != nil || len(coldR.Files) != 1 || coldR.Files[0].File != tc.want {
+			t.Fatalf("ColdSearch(%+v) = %+v err=%v", tc.kind, coldR, err)
+		}
+	}
+}
