@@ -100,6 +100,7 @@ type Workspace struct {
 	lastSeq        uint64
 	generation     uint64
 	matcher        *ignore.Matcher
+	watcher        *dirWatcher
 	buildFileReads int64
 	syncFileReads  atomic.Int64
 }
@@ -288,6 +289,10 @@ func extractFileTrigrams(b []byte, seen map[uint32]int, stamp int, dst map[uint3
 }
 
 func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
+	return buildWorkspaceInternal(root, budgetBytes, false)
+}
+
+func buildWorkspaceInternal(root pathutil.Abs, budgetBytes int64, enableWatch bool) (*Workspace, error) {
 	if budgetBytes <= 0 {
 		budgetBytes = DefaultBudgetFromEnv()
 	}
@@ -295,9 +300,16 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
+	var watcher *dirWatcher
+	if enableWatch {
+		watcher = startDirWatcher(absRoot)
+	}
 	t0 := time.Now()
 	rels, matcher, err := WalkWorkspaceFiles(absRoot, false)
 	if err != nil {
+		if watcher != nil {
+			watcher.Close()
+		}
 		return nil, err
 	}
 	tWalk := time.Since(t0)
@@ -483,8 +495,55 @@ func BuildWorkspace(root pathutil.Abs, budgetBytes int64) (*Workspace, error) {
 		walkMs:         float64(tWalk.Microseconds()) / 1000.0,
 		generation:     1,
 		matcher:        matcher,
+		watcher:        watcher,
 		buildFileReads: buildReads.Load(),
 	}, nil
+}
+
+// StartWatch enables OS directory change monitoring on ws when supported so
+// subsequent Sync calls avoid full directory walks. Call Close when done.
+func (ws *Workspace) StartWatch() bool {
+	if ws == nil {
+		return false
+	}
+	ws.mu.Lock()
+	if ws.watcher != nil {
+		ws.mu.Unlock()
+		return true
+	}
+	root := ws.root
+	ws.mu.Unlock()
+
+	w := startDirWatcher(root)
+	if w == nil {
+		return false
+	}
+	ws.mu.Lock()
+	if ws.watcher != nil {
+		ws.mu.Unlock()
+		w.Close()
+		return true
+	}
+	ws.watcher = w
+	ws.mu.Unlock()
+	// Catch any changes that occurred before the watcher was armed.
+	_ = ws.syncFullWalk()
+	_, _ = w.Drain()
+	return true
+}
+
+// Close releases background watcher resources associated with ws.
+func (ws *Workspace) Close() {
+	if ws == nil {
+		return
+	}
+	ws.mu.Lock()
+	w := ws.watcher
+	ws.watcher = nil
+	ws.mu.Unlock()
+	if w != nil {
+		w.Close()
+	}
 }
 
 func (ws *Workspace) ID() uint64 {
@@ -705,6 +764,88 @@ func pathsContainIgnoreFile(paths []pathutil.Abs) bool {
 }
 
 func (ws *Workspace) Sync() error {
+	ws.mu.RLock()
+	w := ws.watcher
+	ws.mu.RUnlock()
+	if w != nil {
+		rels, needFull := w.Drain()
+		if !needFull {
+			if len(rels) == 0 {
+				return nil
+			}
+			if len(rels) <= 64 {
+				if handled, err := ws.syncDirtyRels(rels); handled {
+					return err
+				}
+			}
+		}
+	}
+	return ws.syncFullWalk()
+}
+
+func (ws *Workspace) syncDirtyRels(rels []string) (bool, error) {
+	ws.mu.RLock()
+	root := string(ws.root)
+	matcher := ws.matcher
+	var changed []pathutil.Abs
+	needFull := false
+
+	for _, relPosix := range rels {
+		if ignore.IsIgnoreFile(relPosix) {
+			needFull = true
+			break
+		}
+		absStr := filepath.Join(root, filepath.FromSlash(relPosix))
+		st, statErr := os.Lstat(absStr)
+		if statErr == nil && st.IsDir() {
+			needFull = true
+			break
+		}
+		if statErr != nil {
+			prefix := relPosix + "/"
+			for existingRel, fid := range ws.byRel {
+				if ws.files[fid].Size >= 0 && strings.HasPrefix(existingRel, prefix) {
+					needFull = true
+					break
+				}
+			}
+			if needFull {
+				break
+			}
+		}
+		if matcher != nil && matcher.Ignored(relPosix, false) {
+			if fid, ok := ws.byRel[relPosix]; ok && ws.files[fid].Size >= 0 {
+				changed = append(changed, pathutil.Abs(absStr))
+			}
+			continue
+		}
+		if statErr == nil && st.Mode().IsRegular() {
+			mt := st.ModTime().UnixNano()
+			sz := st.Size()
+			if fid, ok := ws.byRel[relPosix]; ok && ws.files[fid].Size >= 0 {
+				if ws.files[fid].ModTime == mt && ws.files[fid].Size == sz {
+					continue
+				}
+			} else if sk, isBin := ws.skippedBinary[relPosix]; isBin {
+				if sk.modTime == mt && sk.size == sz {
+					continue
+				}
+			}
+		}
+		changed = append(changed, pathutil.Abs(absStr))
+	}
+	ws.mu.RUnlock()
+
+	if needFull {
+		return false, nil
+	}
+	if len(changed) == 0 {
+		return true, nil
+	}
+	return true, ws.Invalidate(changed)
+}
+
+func (ws *Workspace) syncFullWalk() error {
 	ws.mu.RLock()
 	root := string(ws.root)
 	matcher := ws.matcher
@@ -1183,13 +1324,15 @@ type buildFlight struct {
 }
 
 type Pool struct {
-	mu          sync.Mutex
-	maxCount    int
-	budgetBytes int64
-	seq         uint64
-	entries     map[string]*Workspace
-	inflight    map[string]*buildFlight
-	revs        map[string]uint64
+	mu           sync.Mutex
+	maxCount     int
+	budgetBytes  int64
+	watchEnabled bool
+	closed       bool
+	seq          uint64
+	entries      map[string]*Workspace
+	inflight     map[string]*buildFlight
+	revs         map[string]uint64
 }
 
 func NewPool(maxCount int, budgetBytes int64) *Pool {
@@ -1234,8 +1377,44 @@ func (p *Pool) Get(root pathutil.Abs) *Workspace {
 func (p *Pool) Put(ws *Workspace) {
 	key := NormalizeRoot(ws.root)
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.putLocked(key, ws)
+	evicted := p.putLocked(key, ws)
+	p.mu.Unlock()
+	for _, old := range evicted {
+		old.Close()
+	}
+}
+
+func (p *Pool) EnableWatch() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.watchEnabled = true
+	existing := make([]*Workspace, 0, len(p.entries))
+	for _, ws := range p.entries {
+		existing = append(existing, ws)
+	}
+	p.mu.Unlock()
+	for _, ws := range existing {
+		ws.StartWatch()
+	}
+}
+
+func (p *Pool) Close() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.closed = true
+	toClose := make([]*Workspace, 0, len(p.entries))
+	for k, ws := range p.entries {
+		toClose = append(toClose, ws)
+		delete(p.entries, k)
+	}
+	p.mu.Unlock()
+	for _, ws := range toClose {
+		ws.Close()
+	}
 }
 
 func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, bool) {
@@ -1245,19 +1424,32 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 	fl := &buildFlight{done: make(chan struct{})}
 	p.inflight[key] = fl
 	budget := p.budgetBytes
+	watch := p.watchEnabled
 	go func() {
-		ws, err := BuildWorkspace(root, budget)
+		ws, err := buildWorkspaceInternal(root, budget, watch)
 		for err == nil && ws != nil {
 			p.mu.Lock()
+			if p.closed {
+				delete(p.inflight, key)
+				fl.ws = nil
+				fl.err = errors.New("index pool closed")
+				p.mu.Unlock()
+				ws.Close()
+				close(fl.done)
+				return
+			}
 			full := fl.pendingFullRebuild
 			paths := fl.pendingInvalidates
 			fl.pendingFullRebuild = false
 			fl.pendingInvalidates = nil
 			if !full && len(paths) == 0 {
-				p.putLocked(key, ws)
+				evicted := p.putLocked(key, ws)
 				delete(p.inflight, key)
 				fl.ws = ws
 				p.mu.Unlock()
+				for _, old := range evicted {
+					old.Close()
+				}
 				close(fl.done)
 				return
 			}
@@ -1278,8 +1470,11 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 	return fl, true
 }
 
-func (p *Pool) putLocked(key string, ws *Workspace) {
-	if _, exists := p.entries[key]; !exists && len(p.entries) >= p.maxCount {
+func (p *Pool) putLocked(key string, ws *Workspace) []*Workspace {
+	var evicted []*Workspace
+	if prev, exists := p.entries[key]; exists && prev != nil && prev != ws {
+		evicted = append(evicted, prev)
+	} else if !exists && len(p.entries) >= p.maxCount {
 		var oldestKey string
 		var oldestSeq uint64
 		for k, v := range p.entries {
@@ -1289,6 +1484,9 @@ func (p *Pool) putLocked(key string, ws *Workspace) {
 			}
 		}
 		if oldestKey != "" {
+			if old := p.entries[oldestKey]; old != nil {
+				evicted = append(evicted, old)
+			}
 			delete(p.entries, oldestKey)
 			if p.revs == nil {
 				p.revs = make(map[string]uint64)
@@ -1303,6 +1501,7 @@ func (p *Pool) putLocked(key string, ws *Workspace) {
 	}
 	p.revs[key]++
 	p.entries[key] = ws
+	return evicted
 }
 
 func (p *Pool) Invalidate(root pathutil.Abs, paths []pathutil.Abs) error {

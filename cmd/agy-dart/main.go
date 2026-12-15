@@ -133,6 +133,7 @@ func (r *fastRuntime) close() {
 func newFastRuntime(toolEnv config.Env) *fastRuntime {
 	cfgProv := config.NewProvider(toolEnv)
 	pool := index.NewPool(0, 0)
+	pool.EnableWatch()
 	ws := workspace.NewResolver(cfgProv, toolEnv)
 
 	var (
@@ -167,6 +168,7 @@ func newFastRuntime(toolEnv config.Env) *fastRuntime {
 		return storeOpenFn(store.MustExist)
 	})
 	closeFn := func() {
+		pool.Close()
 		dbMu.Lock()
 		opened := db
 		db = nil
