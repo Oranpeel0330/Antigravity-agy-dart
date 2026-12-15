@@ -270,9 +270,16 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		combined := combineCheckInlineOutput(o.output)
 		cleanCombined := filters.StripANSIAndProgress(combined)
 		redactedCombined, _ := security.Redact(cleanCombined)
-		archiveCombined, isPartial := combineCheckFullOutput(o.output)
-		cleanArchive := filters.StripANSIAndProgress(archiveCombined)
-		redactedArchive, _ := security.Redact(cleanArchive)
+		var isPartial bool
+		redactedArchive := redactedCombined
+		if o.output.Truncated || o.output.StdoutTail != "" || o.output.StderrTail != "" {
+			var archiveCombined string
+			archiveCombined, isPartial = combineCheckFullOutput(o.output)
+			if archiveCombined != combined {
+				cleanArchive := filters.StripANSIAndProgress(archiveCombined)
+				redactedArchive, _ = security.Redact(cleanArchive)
+			}
+		}
 		totalRawBytes += int64(len(combined))
 		if o.output.Truncated || isPartial {
 			anyOutputTruncated = true
@@ -360,10 +367,14 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				cmdCopy := o.spec.command
 				rawCopy := redactedCombined
 				exitCopy := o.output.ExitCode
+				bodyCopy := body
 				customFits[i] = func(alloc int) string {
 					rem := alloc - utf8cap.EscapedLen(prefix)
 					if rem <= 0 {
 						return utf8cap.TruncateEscaped(prefix, utf8cap.Budget(alloc))
+					}
+					if fitsToolBudget(bodyCopy, rem, rem) {
+						return prefix + bodyCopy
 					}
 					fitted, _ := formatPassingCheckOutput(cmdCopy, rawCopy, exitCopy, rem, rem)
 					fitted, _ = security.Redact(fitted)
