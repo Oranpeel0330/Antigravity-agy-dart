@@ -3753,7 +3753,7 @@
         manual &&
         !fromStartup &&
         cachedQuotaState &&
-        (cachedQuotaState.available || cachedQuotaState.status === 'error' || cachedQuotaState.status === 'idle')
+        cachedQuotaState.available
       ) {
         void refreshQuotaData(true);
       }

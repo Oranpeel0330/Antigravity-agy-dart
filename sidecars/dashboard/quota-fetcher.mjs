@@ -2,10 +2,12 @@
  * Official read-only Antigravity CLI quota fetcher & single-flight coordinator.
  *
  * Uses `agy -p "/usage" --output-format json` (zero token/quota cost, creates no conversation)
- * via direct `execFile` (never shell, `windowsHide: true`, bounded timeout & stdout buffer).
+ * via direct `spawn` (never shell, `stdio: ["ignore", "pipe", "pipe"]`, `windowsHide: true`,
+ * `CI=true`, bounded timeout & stdout buffer), gated by cached `agy --version` + read-only
+ * `agy login --status` on CLI `>= 1.5.28` so unauthenticated sessions never launch browser OAuth.
  * Strictly zero external dependencies and fail-open.
  */
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,35 +18,68 @@ export const QUOTA_META_KEY = "quota_cache_v1";
 export const DEFAULT_QUOTA_AUTO_COOLDOWN_MS = 3 * 60 * 1000;
 export const DEFAULT_QUOTA_MANUAL_COOLDOWN_MS = 8 * 1000;
 export const DEFAULT_QUOTA_ERROR_BACKOFF_MS = 60 * 1000;
+export const DEFAULT_QUOTA_MAX_ERROR_BACKOFF_MS = 30 * 60 * 1000;
 export const DEFAULT_QUOTA_UNAVAILABLE_BACKOFF_MS = 5 * 60 * 1000;
 export const DEFAULT_QUOTA_TIMEOUT_MS = 15 * 1000;
+export const DEFAULT_QUOTA_PREFLIGHT_TIMEOUT_MS = 5 * 1000;
 export const DEFAULT_QUOTA_MAX_BUFFER_BYTES = 64 * 1024;
 export const DEFAULT_QUOTA_PERSISTED_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
+const MIN_LOGIN_STATUS_VERSION = [1, 5, 28];
 const QUOTA_REQUEST_ALLOWED_KEYS = new Set(["refresh", "reason"]);
 const QUOTA_REQUEST_ALLOWED_REASONS = new Set(["manual", "reset_crossed"]);
 const EPOCH_RESET_FLOOR_MS = 86_400_000; // Treat 1970-01-01 sentinel as unused / no active countdown
+const AUTH_REQUIRED_QUOTA_ERROR_RE =
+  /authentication required|not logged in|not signed in|unauthenticated|invalid_grant|\boauth[^\r\n]{0,40}(?:login|sign[- ]?in|flow|code|token|error|failed|required|expired|revoked|callback|url|prompt|browser)|authorization code|paste[^\r\n]{0,40}code|please (?:sign|log) in|run [`'"]?agy login[`'"]?|re-?authenticat|token[^\r\n]{0,40}(?:expired|revoked|invalid)|accounts\.google\.com/i;
+const LOGIN_STATUS_UNAUTH_RE = /\b(?:not logged in|not signed in|authentication required|unauthenticated)\b/i;
 const UNAVAILABLE_QUOTA_ERROR_RE =
-  /api[_ -]?key|enterprise|no account quota|authentication required|not logged in|eligibility check failed|not eligible|account ineligible|not currently available in your location/i;
+  /api[_ -]?key|enterprise|no account quota|authentication required|not logged in|not signed in|unauthenticated|invalid_grant|\boauth[^\r\n]{0,40}(?:login|sign[- ]?in|flow|code|token|error|failed|required|expired|revoked|callback|url|prompt|browser)|authorization code|paste[^\r\n]{0,40}code|please (?:sign|log) in|run [`'"]?agy login[`'"]?|re-?authenticat|token[^\r\n]{0,40}(?:expired|revoked|invalid)|accounts\.google\.com|eligibility check failed|not eligible|account ineligible|not currently available in your location/i;
 
-function isUnavailableQuotaError(text) {
+export function isAuthRequiredQuotaError(text) {
+  return typeof text === "string" && text.length > 0 && AUTH_REQUIRED_QUOTA_ERROR_RE.test(text);
+}
+
+export function isUnavailableQuotaError(text) {
   return typeof text === "string" && text.length > 0 && UNAVAILABLE_QUOTA_ERROR_RE.test(text);
 }
 
+export function parseAgyVersion(rawText) {
+  if (typeof rawText !== "string" || !rawText) return null;
+  const match = rawText.match(/\bv?(\d{1,4})\.(\d{1,4})\.(\d{1,4})\b/);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+export function supportsAgyLoginStatus(versionTuple) {
+  if (!Array.isArray(versionTuple) || versionTuple.length < 3) return false;
+  for (let i = 0; i < 3; i += 1) {
+    const cur = Number(versionTuple[i]);
+    const min = MIN_LOGIN_STATUS_VERSION[i];
+    if (!Number.isFinite(cur)) return false;
+    if (cur > min) return true;
+    if (cur < min) return false;
+  }
+  return true;
+}
+
 /**
- * Build child env for background `agy -p "/usage"` probes with `AGY_CLI_DISABLE_AUTO_UPDATE=true`
- * so `agy.exe` skips spawning `--bg-updater` -> `--version` (which flashes an unhidden Windows console).
+ * Build child env for background `agy` probes:
+ * - `AGY_CLI_DISABLE_AUTO_UPDATE=true`: skips `--bg-updater` -> `--version` (Issue #17 console flashes).
+ * - `CI=true`: forces Antigravity CLI headless mode to fail fast with `authentication required`
+ *   instead of launching a browser Google OAuth flow and blocking for an authorization code (Issue #43).
  */
-function buildQuotaExecEnv(baseEnv = process.env) {
+export function buildQuotaExecEnv(baseEnv = process.env) {
   const out = {};
   if (baseEnv && typeof baseEnv === "object") {
     for (const [key, value] of Object.entries(baseEnv)) {
-      if (value !== undefined && key.toUpperCase() !== "AGY_CLI_DISABLE_AUTO_UPDATE") {
+      const upper = key.toUpperCase();
+      if (value !== undefined && upper !== "AGY_CLI_DISABLE_AUTO_UPDATE" && upper !== "CI") {
         out[key] = value;
       }
     }
   }
   out.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
+  out.CI = "true";
   return out;
 }
 
@@ -287,17 +322,37 @@ export function parseAgyUsageOutput(rawStdout, { nowMs = Date.now() } = {}) {
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (isAuthRequiredQuotaError(text)) {
+      return {
+        ok: false,
+        status: "unavailable",
+        reason: "auth_required",
+        authRequired: true,
+        error: text.slice(0, 120)
+      };
+    }
+    if (isUnavailableQuotaError(text)) {
+      return {
+        ok: false,
+        status: "unavailable",
+        reason: "no_account_quota",
+        authRequired: false,
+        error: text.slice(0, 120)
+      };
+    }
     return { ok: false, status: "error", reason: "invalid_json" };
   }
 
   if (parsed.status && parsed.status !== "SUCCESS") {
     const rawErrText = typeof parsed.error === "string" ? parsed.error.trim() : "";
     const errText = rawErrText.slice(0, 120);
-    const unavailable = isUnavailableQuotaError(rawErrText);
+    const authRequired = isAuthRequiredQuotaError(rawErrText);
+    const unavailable = authRequired || isUnavailableQuotaError(rawErrText);
     return {
       ok: false,
       status: unavailable ? "unavailable" : "error",
-      reason: unavailable ? "no_account_quota" : "cli_error",
+      reason: authRequired ? "auth_required" : unavailable ? "no_account_quota" : "cli_error",
+      authRequired,
       error: errText || `CLI status: ${String(parsed.status).slice(0, 32)}`
     };
   }
@@ -346,20 +401,223 @@ export function validateQuotaRequest(data) {
   return { ok: true, refresh: data.refresh === true, reason: data.reason || "manual" };
 }
 
-function defaultExecFilePromise(binPath, args, opts) {
+export function runQuotaSubprocess(binPath, args, opts = {}) {
   return new Promise((resolve) => {
+    const timeoutMs = Number.isFinite(Number(opts.timeout)) && Number(opts.timeout) > 0 ? Math.floor(Number(opts.timeout)) : 0;
+    const maxBuffer =
+      Number.isFinite(Number(opts.maxBuffer)) && Number(opts.maxBuffer) > 0
+        ? Math.floor(Number(opts.maxBuffer))
+        : DEFAULT_QUOTA_MAX_BUFFER_BYTES;
+
+    let settled = false;
+    let timedOut = false;
+    let maxBufferHit = false;
+    let timer = null;
+    let forceKillTimer = null;
+    let exitDrainTimer = null;
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+
+    const cleanupTimers = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (forceKillTimer) {
+        clearTimeout(forceKillTimer);
+        forceKillTimer = null;
+      }
+      if (exitDrainTimer) {
+        clearTimeout(exitDrainTimer);
+        exitDrainTimer = null;
+      }
+    };
+
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      resolve({
+        err: err || null,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8")
+      });
+    };
+
+    let child;
     try {
-      execFile(binPath, args, opts, (err, stdout, stderr) => {
-        resolve({
-          err: err || null,
-          stdout: typeof stdout === "string" ? stdout : String(stdout || ""),
-          stderr: typeof stderr === "string" ? stderr : String(stderr || "")
-        });
+      child = spawn(binPath, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: opts.windowsHide !== false,
+        shell: false,
+        env: opts.env
       });
     } catch (err) {
-      resolve({ err, stdout: "", stderr: "" });
+      finish(err);
+      return;
     }
+
+    const terminateChild = (err) => {
+      try {
+        child.kill();
+      } catch {}
+      if (!forceKillTimer) {
+        forceKillTimer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+          finish(err);
+        }, 400);
+        forceKillTimer.unref?.();
+      }
+    };
+
+    const appendChunk = (chunks, chunk, isStdout) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+      const currentBytes = isStdout ? stdoutBytes : stderrBytes;
+      const remaining = Math.max(0, maxBuffer - currentBytes);
+      if (remaining > 0) {
+        chunks.push(buf.length <= remaining ? buf : buf.subarray(0, remaining));
+      }
+      if (isStdout) stdoutBytes += buf.length;
+      else stderrBytes += buf.length;
+      if ((isStdout ? stdoutBytes : stderrBytes) > maxBuffer && !maxBufferHit) {
+        maxBufferHit = true;
+        terminateChild(
+          Object.assign(new Error(`${isStdout ? "stdout" : "stderr"} maxBuffer exceeded`), {
+            code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+          })
+        );
+      }
+    };
+
+    if (child.stdout) {
+      child.stdout.on("data", (chunk) => appendChunk(stdoutChunks, chunk, true));
+    }
+    if (child.stderr) {
+      child.stderr.on("data", (chunk) => appendChunk(stderrChunks, chunk, false));
+    }
+
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        terminateChild(Object.assign(new Error("Command timed out"), { code: "ETIMEDOUT", killed: true }));
+      }, timeoutMs);
+      timer.unref?.();
+    }
+
+    const buildExitError = (code, signal) => {
+      if (timedOut) {
+        return Object.assign(new Error("Command timed out"), { code: "ETIMEDOUT", killed: true });
+      }
+      if (maxBufferHit) {
+        return Object.assign(new Error("maxBuffer exceeded"), {
+          code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+        });
+      }
+      if (code === 0 && !signal) return null;
+      return Object.assign(
+        new Error(signal ? `Command terminated by ${signal}` : `Command failed with exit code ${code}`),
+        {
+          code: code !== null && code !== undefined ? code : signal || 1,
+          status: code,
+          signal: signal || null
+        }
+      );
+    };
+
+    child.once("error", (err) => finish(err));
+    child.once("close", (code, signal) => finish(buildExitError(code, signal)));
+    // Guard against leaked stdio handles in grandchildren preventing "close" after child exit
+    child.once("exit", (code, signal) => {
+      if (settled || exitDrainTimer) return;
+      exitDrainTimer = setTimeout(() => finish(buildExitError(code, signal)), 150);
+      exitDrainTimer.unref?.();
+    });
   });
+}
+
+/**
+ * Create a cached read-only preflight check for `agy` CLI authentication status.
+ * Checks `agy --version` once per binary path; on CLI `>= 1.5.28`, runs `agy login --status`
+ * (exits 0 when signed in, 1 otherwise without launching a browser) before allowing `/usage`.
+ */
+export function createDefaultAuthPreflight({
+  execFileFn = null,
+  preflightTimeoutMs = DEFAULT_QUOTA_PREFLIGHT_TIMEOUT_MS
+} = {}) {
+  const runner = execFileFn || runQuotaSubprocess;
+  let cachedBinPath = "";
+  let cachedVersion = undefined; // undefined = unprobed, null = unknown/unparseable, [maj, min, pat] = parsed
+
+  async function probeVersion(binPath, childEnv, timeoutMs) {
+    if (cachedBinPath === binPath && cachedVersion !== undefined) {
+      return { notInstalled: false, version: cachedVersion };
+    }
+    const verTimeout = Math.min(Math.max(1000, timeoutMs || preflightTimeoutMs), preflightTimeoutMs);
+    const { err, stdout, stderr } = await runner(binPath, ["--version"], {
+      timeout: verTimeout,
+      maxBuffer: 8192,
+      windowsHide: true,
+      encoding: "utf8",
+      env: childEnv
+    });
+    if (err && err.code === "ENOENT") {
+      return { notInstalled: true, version: null };
+    }
+    const parsedVer = parseAgyVersion(`${stdout || ""}\n${stderr || ""}`);
+    const isTimeout = Boolean(err?.killed || err?.code === "ETIMEDOUT");
+    if (parsedVer || (!err && !isTimeout)) {
+      cachedBinPath = binPath;
+      cachedVersion = parsedVer;
+    }
+    return { notInstalled: false, version: parsedVer };
+  }
+
+  async function check({ binPath, env: childEnv, timeoutMs = preflightTimeoutMs } = {}) {
+    const verRes = await probeVersion(binPath, childEnv, timeoutMs);
+    if (verRes.notInstalled) {
+      return { ok: false, status: "not_installed", supportsLoginStatus: false };
+    }
+    if (!supportsAgyLoginStatus(verRes.version)) {
+      return { ok: true, checked: false, supportsLoginStatus: false };
+    }
+
+    const statusTimeout = Math.min(Math.max(1000, timeoutMs || preflightTimeoutMs), preflightTimeoutMs);
+    const { err, stdout, stderr } = await runner(binPath, ["login", "--status"], {
+      timeout: statusTimeout,
+      maxBuffer: 8192,
+      windowsHide: true,
+      encoding: "utf8",
+      env: childEnv
+    });
+    if (err && err.code === "ENOENT") {
+      return { ok: false, status: "not_installed", supportsLoginStatus: true };
+    }
+    const combined = `${stdout || ""}\n${stderr || ""}`.trim();
+    const isTimeout = Boolean(err?.killed || err?.code === "ETIMEDOUT");
+    if (isTimeout) {
+      return { ok: false, status: "error", reason: "auth_status_timeout", isTimeout: true, supportsLoginStatus: true };
+    }
+    if (!err && !LOGIN_STATUS_UNAUTH_RE.test(combined)) {
+      return { ok: true, checked: true, supportsLoginStatus: true };
+    }
+    return {
+      ok: false,
+      status: "auth_required",
+      reason: "not_logged_in",
+      supportsLoginStatus: true
+    };
+  }
+
+  check.reset = () => {
+    cachedBinPath = "";
+    cachedVersion = undefined;
+  };
+
+  return check;
 }
 
 function hasResetBoundaryCrossed(gemini, fetchedAt, nowMs) {
@@ -390,6 +648,7 @@ export function createQuotaCoordinator({
   isEnabled = () => true,
   onUpdated = null,
   execFileFn = null,
+  authCheckFn = null,
   resolveBinaryFn = null,
   nowFn = () => Date.now(),
   env = process.env,
@@ -406,6 +665,14 @@ export function createQuotaCoordinator({
   let inFlight = null;
   let startupAttempted = false;
   const lastActivitySigs = new Map();
+  // Use the real `agy --version` + `agy login --status` preflight in production unless a caller
+  // supplies a custom `authCheckFn` or a single-call unit-test `execFileFn` stub.
+  const activeAuthCheck =
+    typeof authCheckFn === "function"
+      ? authCheckFn
+      : !execFileFn
+        ? createDefaultAuthPreflight()
+        : null;
 
   const state = {
     status: "idle",
@@ -414,9 +681,31 @@ export function createQuotaCoordinator({
     lastManualAttemptAt: 0,
     lastError: "",
     stale: false,
+    authBlocked: false,
+    authCanRecheckSafely: false,
+    consecutiveErrors: 0,
+    consecutiveTimeouts: 0,
     gemini: null,
     thirdParty: null
   };
+
+  function computeAutoRequiredGap() {
+    if (state.status === "not_installed" || state.status === "unavailable") {
+      return unavailableBackoffMs;
+    }
+    if (state.status === "error") {
+      const errExp = Math.max(0, Math.min(5, (state.consecutiveErrors || 1) - 1));
+      const expGap = errorBackoffMs * 2 ** errExp;
+      const timeoutFloor = state.consecutiveTimeouts >= 2 ? Math.max(errorBackoffMs * 8, unavailableBackoffMs) : 0;
+      const cap = Math.max(errorBackoffMs * 16, unavailableBackoffMs, DEFAULT_QUOTA_MAX_ERROR_BACKOFF_MS);
+      return Math.min(cap, Math.max(expGap, timeoutFloor));
+    }
+    return autoCooldownMs;
+  }
+
+  function isAutoProbeLatched() {
+    return state.authBlocked && !state.authCanRecheckSafely;
+  }
 
   function safeEnabled() {
     try {
@@ -550,17 +839,63 @@ export function createQuotaCoordinator({
     if (!binPath) {
       state.status = "not_installed";
       state.lastError = "";
+      state.authBlocked = false;
+      state.authCanRecheckSafely = false;
+      state.consecutiveErrors = 0;
+      state.consecutiveTimeouts = 0;
       state.stale = hasActivePoolBucket(state.gemini);
       return buildSnapshot();
     }
 
-    const runner = execFileFn || defaultExecFilePromise;
+    const childEnv = buildQuotaExecEnv(env);
+    if (typeof activeAuthCheck === "function") {
+      let preflight = null;
+      try {
+        preflight = await activeAuthCheck({ binPath, env: childEnv, timeoutMs });
+      } catch {
+        preflight = { ok: false, status: "error", reason: "auth_preflight_failed" };
+      }
+      if (preflight && preflight.ok === false) {
+        if (preflight.status === "not_installed") {
+          state.status = "not_installed";
+          state.lastError = "";
+          state.authBlocked = false;
+          state.authCanRecheckSafely = false;
+          state.consecutiveErrors = 0;
+          state.consecutiveTimeouts = 0;
+          state.stale = hasActivePoolBucket(state.gemini);
+          return buildSnapshot();
+        }
+        if (preflight.status === "auth_required" || preflight.status === "unavailable") {
+          state.status = "unavailable";
+          state.lastError = "";
+          state.authBlocked = true;
+          state.authCanRecheckSafely = Boolean(preflight.supportsLoginStatus);
+          state.consecutiveErrors = 0;
+          state.consecutiveTimeouts = 0;
+          state.gemini = null;
+          state.thirdParty = null;
+          state.fetchedAt = 0;
+          state.stale = false;
+          clearPersistedStore();
+          return buildSnapshot();
+        }
+        state.status = "error";
+        state.consecutiveErrors += 1;
+        if (preflight.isTimeout) state.consecutiveTimeouts += 1;
+        state.lastError = preflight.isTimeout ? "timeout" : String(preflight.reason || "auth_preflight_failed").slice(0, 100);
+        state.stale = hasActivePoolBucket(state.gemini);
+        return buildSnapshot();
+      }
+    }
+
+    const runner = execFileFn || runQuotaSubprocess;
     const { err, stdout, stderr } = await runner(binPath, ["-p", "/usage", "--output-format", "json"], {
       timeout: timeoutMs,
       maxBuffer: DEFAULT_QUOTA_MAX_BUFFER_BYTES,
       windowsHide: true,
       encoding: "utf8",
-      env: buildQuotaExecEnv(env)
+      env: childEnv
     });
 
     const parsed = parseAgyUsageOutput(stdout, { nowMs: nowFn() });
@@ -571,6 +906,10 @@ export function createQuotaCoordinator({
       state.thirdParty = parsed.thirdParty;
       state.stale = false;
       state.lastError = "";
+      state.authBlocked = false;
+      state.authCanRecheckSafely = false;
+      state.consecutiveErrors = 0;
+      state.consecutiveTimeouts = 0;
       persistToStore();
       return buildSnapshot();
     }
@@ -579,15 +918,38 @@ export function createQuotaCoordinator({
     const isNotFound = errCode === "ENOENT";
     const isExit2 = errCode === 2 || err?.status === 2;
     const isTimeout = Boolean(err?.killed || errCode === "ETIMEDOUT");
+    const rawStdout = typeof stdout === "string" ? stdout.trim() : "";
     const rawStderr = typeof stderr === "string" ? stderr.trim() : "";
+    const isAuthFailure = Boolean(
+      parsed.authRequired ||
+        isAuthRequiredQuotaError(rawStdout) ||
+        isAuthRequiredQuotaError(rawStderr)
+    );
+    const isUnavailable = Boolean(
+      isAuthFailure ||
+        parsed.status === "unavailable" ||
+        isExit2 ||
+        isUnavailableQuotaError(rawStdout) ||
+        isUnavailableQuotaError(rawStderr)
+    );
 
     if (isNotFound) {
       state.status = "not_installed";
       state.lastError = "";
+      state.authBlocked = false;
+      state.authCanRecheckSafely = false;
+      state.consecutiveErrors = 0;
+      state.consecutiveTimeouts = 0;
       state.stale = hasActivePoolBucket(state.gemini);
-    } else if (parsed.status === "unavailable" || isExit2 || isUnavailableQuotaError(rawStderr)) {
+    } else if (isUnavailable) {
       state.status = "unavailable";
       state.lastError = "";
+      state.authBlocked = isAuthFailure;
+      // Auth failure surfaced directly from `/usage` (CLI <1.5.28 or revoked token that slipped past
+      // `login --status`): latch auto-retries off so background polling never triggers OAuth loops.
+      state.authCanRecheckSafely = false;
+      state.consecutiveErrors = 0;
+      state.consecutiveTimeouts = 0;
       state.gemini = null;
       state.thirdParty = null;
       state.fetchedAt = 0;
@@ -595,6 +957,9 @@ export function createQuotaCoordinator({
       clearPersistedStore();
     } else {
       state.status = "error";
+      state.consecutiveErrors += 1;
+      if (isTimeout) state.consecutiveTimeouts += 1;
+      else state.consecutiveTimeouts = 0;
       state.lastError = isTimeout
         ? "timeout"
         : parsed.error || parsed.reason || (err && err.message ? String(err.message).slice(0, 100) : "fetch_failed");
@@ -609,7 +974,7 @@ export function createQuotaCoordinator({
     if (!safeEnabled()) {
       return Promise.resolve(buildSnapshot());
     }
-    if (!allowInTest && !execFileFn && isQuotaTestRuntime(env)) {
+    if (!allowInTest && !execFileFn && !authCheckFn && isQuotaTestRuntime(env)) {
       return Promise.resolve(buildSnapshot());
     }
     if (inFlight) {
@@ -619,21 +984,19 @@ export function createQuotaCoordinator({
     const nowMs = nowFn();
     const isManual = reason === "manual";
     if (isManual) {
-      const canBypassManualCooldown = force || state.status === "error" || state.status === "idle";
+      const canBypassManualCooldown = force || state.status === "idle";
       if (!canBypassManualCooldown && state.lastManualAttemptAt > 0 && nowMs - state.lastManualAttemptAt < manualCooldownMs) {
         return Promise.resolve(buildSnapshot());
       }
       state.lastManualAttemptAt = nowMs;
     } else {
+      if (!force && isAutoProbeLatched()) {
+        return Promise.resolve(buildSnapshot());
+      }
       if (reason === "reset_crossed" && !force && !hasResetBoundaryCrossed(state.gemini, state.fetchedAt, nowMs)) {
         return Promise.resolve(buildSnapshot());
       }
-      let requiredGap = autoCooldownMs;
-      if (state.status === "not_installed" || state.status === "unavailable") {
-        requiredGap = unavailableBackoffMs;
-      } else if (state.status === "error") {
-        requiredGap = errorBackoffMs;
-      }
+      const requiredGap = computeAutoRequiredGap();
       const refTs = Math.max(state.lastAttemptAt, state.fetchedAt);
       if (!force && refTs > 0 && nowMs - refTs < requiredGap) {
         return Promise.resolve(buildSnapshot());
@@ -646,6 +1009,7 @@ export function createQuotaCoordinator({
         await executeFetchOnce();
       } catch {
         state.status = "error";
+        state.consecutiveErrors += 1;
         state.lastError = "fetch_failed";
         state.stale = hasActivePoolBucket(state.gemini);
       } finally {
@@ -666,14 +1030,14 @@ export function createQuotaCoordinator({
     if (startupAttempted) return null;
     startupAttempted = true;
     if (!safeEnabled()) return null;
-    if (!allowInTest && !execFileFn && isQuotaTestRuntime(env)) return null;
+    if (!allowInTest && !execFileFn && !authCheckFn && isQuotaTestRuntime(env)) return null;
     return refresh({ reason: "startup", force: true });
   }
 
   function maybeTriggerOnActivity(activitySig = "", sourceKey = "default") {
     hydrateFromStore();
     if (!safeEnabled() || inFlight) return false;
-    if (!allowInTest && !execFileFn && isQuotaTestRuntime(env)) return false;
+    if (!allowInTest && !execFileFn && !authCheckFn && isQuotaTestRuntime(env)) return false;
 
     const nowMs = nowFn();
     const normalizedSig = typeof activitySig === "string" ? activitySig : "";
@@ -691,17 +1055,16 @@ export function createQuotaCoordinator({
       }
     }
 
+    if (isAutoProbeLatched()) {
+      return false;
+    }
+
     if (!activityChanged && !resetCrossed) {
       return false;
     }
 
     const refTs = Math.max(state.lastAttemptAt, state.fetchedAt);
-    let requiredGap = autoCooldownMs;
-    if (state.status === "not_installed" || state.status === "unavailable") {
-      requiredGap = unavailableBackoffMs;
-    } else if (state.status === "error") {
-      requiredGap = errorBackoffMs;
-    }
+    const requiredGap = computeAutoRequiredGap();
     if (refTs > 0 && nowMs - refTs < requiredGap) {
       return false;
     }
@@ -715,12 +1078,21 @@ export function createQuotaCoordinator({
     inFlight = null;
     startupAttempted = false;
     lastActivitySigs.clear();
+    if (typeof activeAuthCheck?.reset === "function") {
+      try {
+        activeAuthCheck.reset();
+      } catch {}
+    }
     state.status = "idle";
     state.fetchedAt = 0;
     state.lastAttemptAt = 0;
     state.lastManualAttemptAt = 0;
     state.lastError = "";
     state.stale = false;
+    state.authBlocked = false;
+    state.authCanRecheckSafely = false;
+    state.consecutiveErrors = 0;
+    state.consecutiveTimeouts = 0;
     state.gemini = null;
     state.thirdParty = null;
   }
