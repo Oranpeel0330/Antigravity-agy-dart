@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -607,5 +608,354 @@ func TestPoolSnapshotPersistenceAndWaitBrief(t *testing.T) {
 	}
 	if _, ok := ws2.LookupByRel("beta.go"); !ok {
 		t.Fatal("expected reloaded workspace Sync to pick up offline beta.go")
+	}
+}
+
+func buildTestV2Snapshot(root string, files []struct {
+	rel     string
+	size    int64
+	modTime int64
+	flags   uint8
+}, postings map[uint32][]uint32) []byte {
+	var b []byte
+	b = append(b, "AGYFST02"...)
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(root)))
+	b = append(b, root...)
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(files)))
+	for _, f := range files {
+		b = binary.LittleEndian.AppendUint32(b, uint32(len(f.rel)))
+		b = append(b, f.rel...)
+		b = binary.LittleEndian.AppendUint64(b, uint64(f.size))
+		b = binary.LittleEndian.AppendUint64(b, uint64(f.modTime))
+		b = append(b, f.flags)
+	}
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(postings)))
+	for tri, fids := range postings {
+		b = binary.LittleEndian.AppendUint32(b, tri)
+		b = binary.LittleEndian.AppendUint32(b, uint32(len(fids)))
+		for _, fid := range fids {
+			b = binary.LittleEndian.AppendUint32(b, fid)
+		}
+	}
+	return b
+}
+
+func TestSnapshotCorruptAndTruncatedRejectedCleanly(t *testing.T) {
+	dir := t.TempDir()
+	aPath := filepath.Join(dir, "a.go")
+	if err := os.WriteFile(aPath, []byte("package p\nconst ValidSnapTok = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	binPath := filepath.Join(dir, "img.bin")
+	if err := os.WriteFile(binPath, []byte{0x00, 0x01, 0x02, 0xff, 0x00, 0xfe}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := absPath(t, dir)
+	ws, err := BuildWorkspace(root, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodSnap := filepath.Join(t.TempDir(), "good.agyfst")
+	if err := ws.SaveSnapshot(goodSnap); err != nil {
+		t.Fatal(err)
+	}
+	goodBytes, err := os.ReadFile(goodSnap)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeAndExpectErr := func(name string, payload []byte) {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), name+".agyfst")
+		if err := os.WriteFile(p, payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadSnapshot(p, root, DefaultFullBudgetBytes); err == nil {
+			t.Fatalf("case %s: expected error, got nil", name)
+		}
+	}
+
+	writeAndExpectErr("empty", nil)
+	writeAndExpectErr("short_magic", []byte("AGY"))
+	writeAndExpectErr("bad_magic", []byte("AGYFST9900000000"))
+
+	// Every prefix truncation of a valid snapshot must return an error without panicking.
+	for _, cut := range []int{8, 10, 12, len(goodBytes) / 4, len(goodBytes) / 2, len(goodBytes) - 1} {
+		if cut > 0 && cut < len(goodBytes) {
+			writeAndExpectErr(fmt.Sprintf("trunc_%d", cut), goodBytes[:cut])
+		}
+	}
+
+	// Excessive fileCount.
+	var badFileCount []byte
+	badFileCount = append(badFileCount, "AGYFST02"...)
+	badFileCount = binary.LittleEndian.AppendUint32(badFileCount, uint32(len(root)))
+	badFileCount = append(badFileCount, string(root)...)
+	badFileCount = binary.LittleEndian.AppendUint32(badFileCount, 500001)
+	writeAndExpectErr("excessive_file_count", badFileCount)
+
+	// Excessive triCount.
+	var badTriCount []byte
+	badTriCount = append(badTriCount, "AGYFST02"...)
+	badTriCount = binary.LittleEndian.AppendUint32(badTriCount, uint32(len(root)))
+	badTriCount = append(badTriCount, string(root)...)
+	badTriCount = binary.LittleEndian.AppendUint32(badTriCount, 0)
+	badTriCount = binary.LittleEndian.AppendUint32(badTriCount, 2000001)
+	writeAndExpectErr("excessive_tri_count", badTriCount)
+
+	// fid out of range.
+	outOfRange := buildTestV2Snapshot(string(root), []struct {
+		rel     string
+		size    int64
+		modTime int64
+		flags   uint8
+	}{{rel: "a.go", size: 32, modTime: 1}}, map[uint32][]uint32{
+		uint32('v')<<16 | uint32('a')<<8 | uint32('l'): {1},
+	})
+	writeAndExpectErr("fid_out_of_range", outOfRange)
+
+	// Posting list length exceeds fileCount.
+	tooManyPostings := buildTestV2Snapshot(string(root), []struct {
+		rel     string
+		size    int64
+		modTime int64
+		flags   uint8
+	}{{rel: "a.go", size: 32, modTime: 1}}, map[uint32][]uint32{
+		uint32('v')<<16 | uint32('a')<<8 | uint32('l'): {0, 0},
+	})
+	writeAndExpectErr("posting_len_gt_filecount", tooManyPostings)
+
+	// Path traversal in relative path.
+	traversal := buildTestV2Snapshot(string(root), []struct {
+		rel     string
+		size    int64
+		modTime int64
+		flags   uint8
+	}{{rel: "../escape.go", size: 10, modTime: 1}}, nil)
+	writeAndExpectErr("path_traversal", traversal)
+
+	// V3 totalPostings mismatch (header declares 2 postings but only 1 exists).
+	var badV3Total []byte
+	badV3Total = append(badV3Total, snapshotMagic...)
+	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, uint32(len(root)))
+	badV3Total = append(badV3Total, string(root)...)
+	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, 1)
+	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, uint32(len("a.go")))
+	badV3Total = append(badV3Total, "a.go"...)
+	badV3Total = binary.LittleEndian.AppendUint64(badV3Total, 10)
+	badV3Total = binary.LittleEndian.AppendUint64(badV3Total, 1)
+	badV3Total = append(badV3Total, 0)
+	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, 1)
+	badV3Total = binary.LittleEndian.AppendUint64(badV3Total, 2)
+	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, uint32('v')<<16|uint32('a')<<8|uint32('l'))
+	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, 1)
+	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, 0)
+	badV3Total = binary.LittleEndian.AppendUint32(badV3Total, 0)
+	writeAndExpectErr("v3_total_postings_mismatch", badV3Total)
+
+	// V3 excessive skippedBinary count.
+	var badV3Skipped []byte
+	badV3Skipped = append(badV3Skipped, snapshotMagic...)
+	badV3Skipped = binary.LittleEndian.AppendUint32(badV3Skipped, uint32(len(root)))
+	badV3Skipped = append(badV3Skipped, string(root)...)
+	badV3Skipped = binary.LittleEndian.AppendUint32(badV3Skipped, 0)
+	badV3Skipped = binary.LittleEndian.AppendUint32(badV3Skipped, 0)
+	badV3Skipped = binary.LittleEndian.AppendUint64(badV3Skipped, 0)
+	badV3Skipped = binary.LittleEndian.AppendUint32(badV3Skipped, 500001)
+	writeAndExpectErr("v3_excessive_skipped_count", badV3Skipped)
+
+	// Valid legacy AGYFST02 snapshot remains readable.
+	st, err := os.Stat(aPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Payload := buildTestV2Snapshot(string(root), []struct {
+		rel     string
+		size    int64
+		modTime int64
+		flags   uint8
+	}{{rel: "a.go", size: st.Size(), modTime: st.ModTime().UnixNano()}}, map[uint32][]uint32{
+		uint32('v')<<16 | uint32('a')<<8 | uint32('l'): {0},
+		uint32('a')<<16 | uint32('l')<<8 | uint32('i'): {0},
+		uint32('l')<<16 | uint32('i')<<8 | uint32('d'): {0},
+	})
+	v2Path := filepath.Join(t.TempDir(), "legacy_v2.agyfst")
+	if err := os.WriteFile(v2Path, v2Payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	v2WS, err := LoadSnapshot(v2Path, root, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatalf("expected legacy AGYFST02 snapshot to load, got error: %v", err)
+	}
+	if cands, ok := v2WS.LookupCandidates("valid", true); !ok || len(cands) != 1 || cands[0] != 0 {
+		t.Fatalf("unexpected candidates from legacy AGYFST02 snapshot: ok=%v cands=%v", ok, cands)
+	}
+}
+
+func TestSnapshotArenaThreeIndexSliceCapSafety(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 20; i++ {
+		name := fmt.Sprintf("f_%02d.go", i)
+		body := fmt.Sprintf("package p\nconst SharedPrefix = %d\nconst UniqueTok_%02d = %d\n", i, i, i)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := absPath(t, dir)
+	ws, err := BuildWorkspace(root, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapPath := filepath.Join(t.TempDir(), "arena.agyfst")
+	if err := ws.SaveSnapshot(snapPath); err != nil {
+		t.Fatal(err)
+	}
+
+	restored, err := LoadSnapshot(snapPath, root, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Copy every posting list before mutating restored so we can verify no sibling list is corrupted.
+	before := make(map[uint32][]uint32, len(restored.postings))
+	for tri, fids := range restored.postings {
+		if cap(fids) != len(fids) {
+			t.Fatalf("expected 3-index capped posting slice for tri=%x: len=%d cap=%d", tri, len(fids), cap(fids))
+		}
+		cp := make([]uint32, len(fids))
+		copy(cp, fids)
+		before[tri] = cp
+	}
+
+	// Add a new file sharing trigrams with many existing posting lists to force append reallocation.
+	extraPath := filepath.Join(dir, "extra.go")
+	if err := os.WriteFile(extraPath, []byte("package p\nconst SharedPrefix = 999\nconst BrandNewExtra = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.Invalidate([]pathutil.Abs{absPath(t, extraPath)}); err != nil {
+		t.Fatal(err)
+	}
+
+	extraFid, ok := restored.LookupByRel("extra.go")
+	if !ok {
+		t.Fatal("expected extra.go to be indexed after Invalidate")
+	}
+
+	// Verify every original unique token still maps to its exact single original file without corruption.
+	for i := 0; i < 20; i++ {
+		tok := fmt.Sprintf("UniqueTok_%02d", i)
+		cands, ok := restored.LookupCandidates(tok, true)
+		if !ok || len(cands) != 1 {
+			t.Fatalf("token %s corrupted after arena append: ok=%v cands=%v", tok, ok, cands)
+		}
+		expectedFid, _ := restored.LookupByRel(fmt.Sprintf("f_%02d.go", i))
+		if int(cands[0]) != expectedFid {
+			t.Fatalf("token %s mapped to fid=%d, want %d", tok, cands[0], expectedFid)
+		}
+	}
+
+	// Verify every previously existing posting list kept all prior fids intact (and at most gained extraFid).
+	for tri, prevFids := range before {
+		got := restored.postings[tri]
+		if len(got) != len(prevFids) && len(got) != len(prevFids)+1 {
+			t.Fatalf("tri=%x unexpected length after Invalidate: got=%v prev=%v", tri, got, prevFids)
+		}
+		for idx, want := range prevFids {
+			if got[idx] != want {
+				t.Fatalf("tri=%x sibling posting corrupted at idx=%d: got=%v prev=%v", tri, idx, got, prevFids)
+			}
+		}
+		if len(got) == len(prevFids)+1 && int(got[len(prevFids)]) != extraFid {
+			t.Fatalf("tri=%x appended unexpected fid=%d, want %d", tri, got[len(prevFids)], extraFid)
+		}
+	}
+}
+
+func TestSyncFullWalkAfterLoadSnapshotZeroReadsOnUnchangedAndDetectsDiffs(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{"pkg/a", "pkg/b", ".agents/skills/demo"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "root.txt"), []byte("root unchanged token ROOT_KEEP\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	modPath := filepath.Join(dir, "pkg", "a", "mod.go")
+	if err := os.WriteFile(modPath, []byte("package a\nconst BeforeMod = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	delPath := filepath.Join(dir, "pkg", "b", "del.go")
+	if err := os.WriteFile(delPath, []byte("package b\nconst WillDelete = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".agents", "skills", "demo", "SKILL.md"), []byte("# Demo\nAGENTS_KEEP_TOK\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	binPayload := []byte{0x00, 0x01, 0x02, 0x7f, 0x45, 0x4c, 0x46, 0x00, 0xff, 0xfe}
+	for i := 0; i < 12; i++ {
+		if err := os.WriteFile(filepath.Join(dir, "pkg", "b", fmt.Sprintf("asset_%02d.bin", i)), binPayload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := absPath(t, dir)
+	ws1, err := BuildWorkspace(root, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapPath := filepath.Join(t.TempDir(), "reconcile.agyfst")
+	if err := ws1.SaveSnapshot(snapPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Clean reload with no filesystem mutations must perform 0 file reads (text and binary).
+	wsClean, err := LoadSnapshot(snapPath, root, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wsClean.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if wsClean.Generation() != 1 {
+		t.Fatalf("expected generation=1 on clean snapshot reload Sync, got %d", wsClean.Generation())
+	}
+	if reads := wsClean.syncFileReads.Load(); reads != 0 {
+		t.Fatalf("expected 0 file reads on clean snapshot reload Sync (including binaries), got %d", reads)
+	}
+
+	// Offline mutations: modify 1 file, create 1 file, delete 1 file; leave all other text & binary files untouched.
+	if err := os.WriteFile(modPath, []byte("package a\nconst AfterModTokenXYZ = 22222\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newPath := filepath.Join(dir, "pkg", "a", "created.go")
+	if err := os.WriteFile(newPath, []byte("package a\nconst CreatedOfflineTok = 3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(delPath); err != nil {
+		t.Fatal(err)
+	}
+
+	wsDiff, err := LoadSnapshot(snapPath, root, DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wsDiff.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if reads := wsDiff.syncFileReads.Load(); reads != 2 {
+		t.Fatalf("expected exactly 2 file reads (1 modified + 1 created), got %d", reads)
+	}
+	if cands, ok := wsDiff.LookupCandidates("AfterModTokenXYZ", true); !ok || len(cands) != 1 {
+		t.Fatalf("expected modified file token to be indexed, got ok=%v cands=%v", ok, cands)
+	}
+	if cands, ok := wsDiff.LookupCandidates("CreatedOfflineTok", true); !ok || len(cands) != 1 {
+		t.Fatalf("expected created file token to be indexed, got ok=%v cands=%v", ok, cands)
+	}
+	if delFid, ok := wsDiff.LookupByRel("pkg/b/del.go"); ok && wsDiff.FilesSnapshot()[delFid].Size >= 0 {
+		t.Fatalf("expected deleted file pkg/b/del.go to be tombstoned, got size=%d", wsDiff.FilesSnapshot()[delFid].Size)
+	}
+	if _, ok := wsDiff.LookupByRel(".agents/skills/demo/SKILL.md"); !ok {
+		t.Fatal("expected .agents/skills/demo/SKILL.md to remain indexed")
 	}
 }
