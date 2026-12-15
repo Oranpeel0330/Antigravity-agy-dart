@@ -90,13 +90,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.25/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.26/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.25/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.26/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.21.25 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.21.26 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.25 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.26 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -130,6 +130,10 @@ node scripts/install.mjs uninstall                      # Uninstall
 ```
 
 Restart or reload Antigravity after installing and open a new chat. Your own `rules/*.local.md` files are preserved across upgrades. If you previously installed standalone `agy-fast` or `antigravity-plugin-context-mode`, disable the old ones in your plugin list.
+
+**If the dashboard is hidden** in Antigravity 2.40+, expand the right Aux Pane and select **agy-dart Context**. In a chat that supports Sidecar links, you can also open `sidecar://agy-dart/dashboard/`. To open the floating island when the dashboard service starts, set `"islandAutoLaunch": true` in `~/.agy-dart/config.json`.
+
+**Using other plugins?** agy-dart includes the agy-fast batch tools. Enabling standalone agy-fast as well duplicates tools and rules. If you use Tokless for audits, try the same task with agy-dart alone and then with Tokless enabled. Compare elapsed time, input tokens and cache hit rate.
 
 Saved document indexes and usage history live locally in `~/.agy-dart/context.db` and stay intact on uninstall. To clear the current chat's index before uninstalling, call `ctx_purge` (when the host omits a session ID, this clears unattributed data for the current workspace); pass `scope: "all"` to wipe all projects. Global uninstall also removes installer-tracked Gemini/T3 copies and lists any older untracked copies with a dedicated removal command instead of deleting blindly.
 
@@ -224,6 +228,23 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.21.26
+
+On Windows, builds now return the foreground command’s exit code even if a background process keeps an output pipe open. Previews, indexed output and handoff records flag potentially incomplete output. Reading large or overlapping ranges now avoids formatting lines that cannot fit in the response. Update from the agy-dart Context panel or rerun the installer and restart Antigravity.
+
+- **Windows 构建结束后能及时看到结果。** 即使 Gradle 等工具的后台进程仍占着输出管道，前台命令退出后也能返回结果和原始退出码。若仍有输出可能晚到，命令预览、索引和交接记录都会注明。
+- **大文件分段读取减少重复工作。** 读取很长的文本或多个重叠区间时，只为能显示的首尾内容生成行号，继续标明省略位置。
+
+**升级** 在 Antigravity 的 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。
+
+<details>
+<summary>技术细节与验证 / Technical details and verification</summary>
+
+- [#34](https://github.com/zou172866/Antigravity-agy-dart/issues/34) 仅在 Windows 前台进程退出后才开始计时，最多再等 500 毫秒接收末尾输出。后台进程继续运行。
+- [#35](https://github.com/zou172866/Antigravity-agy-dart/pull/35) 保留原有的文件读取方式、Unicode 边界和 8,800 字节响应上限，减少 `read_slices` 格式化开销。
+
+</details>
 
 ### v1.21.25
 

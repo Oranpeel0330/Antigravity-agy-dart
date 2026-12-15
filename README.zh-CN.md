@@ -90,13 +90,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.25/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.26/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.25/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.26/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.25 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.26 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.25 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.21.26 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -130,6 +130,10 @@ node scripts/install.mjs uninstall                   # 卸载
 ```
 
 装完重启或刷新一下 Antigravity 窗口，新开对话即生效。升级重装会自动保留你自建的 `rules/*.local.md`；以前单独装过旧版 `agy-fast` 或 `antigravity-plugin-context-mode` 的话，去插件列表把旧的关掉即可。
+
+**找不到右侧面板时**，在 Antigravity 2.40+ 展开右侧辅助面板（Aux Pane），选择 **agy-dart Context**。也可以在支持 Sidecar 链接的 Antigravity 对话里打开 `sidecar://agy-dart/dashboard/`。如果希望面板服务启动时自动打开灵动岛，在 `~/.agy-dart/config.json` 中设置 `"islandAutoLaunch": true`。
+
+**搭配其他插件使用时**，agy-dart 已包含 agy-fast 的批量工具。同时启用独立的 agy-fast 会重复加载工具和规则。若还用 Tokless 做审计，可先单独运行 agy-dart，再加上 Tokless，用相同的任务对比耗时、输入量和缓存命中率。
 
 本机存下来的文档索引和用量记录保存在 `~/.agy-dart/context.db`，卸载插件时不会误删。想清掉当前对话的索引，卸载前让 AI 跑一次 `ctx_purge`（软件没传会话 ID 时会清理当前项目的未归属记录）；想把所有项目的记录一并清干净，带上 `scope: "all"` 即可。全局卸载也会清理安装器记录过的 Gemini / T3 同步副本；遇到早年手动装过、无法确认归属的旧副本时，会列出路径和单独清理命令，不会乱删。
 
@@ -224,6 +228,23 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.21.26
+
+- **Windows 构建结束后能及时看到结果。** 即使 Gradle 等工具的后台进程仍占着输出管道，前台命令退出后也能返回结果和原始退出码。若仍有输出可能晚到，命令预览、索引和交接记录都会注明。
+- **大文件分段读取减少重复工作。** 读取很长的文本或多个重叠区间时，只为能显示的首尾内容生成行号，继续标明省略位置。
+
+**升级** 在 Antigravity 的 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。
+
+**English** On Windows, builds now return the foreground command’s exit code even if a background process keeps an output pipe open. Previews, indexed output and handoff records flag potentially incomplete output. Reading large or overlapping ranges now avoids formatting lines that cannot fit in the response. Update from the agy-dart Context panel or rerun the installer and restart Antigravity.
+
+<details>
+<summary>技术细节与验证 / Technical details and verification</summary>
+
+- [#34](https://github.com/zou172866/Antigravity-agy-dart/issues/34) 仅在 Windows 前台进程退出后才开始计时，最多再等 500 毫秒接收末尾输出。后台进程继续运行。
+- [#35](https://github.com/zou172866/Antigravity-agy-dart/pull/35) 保留原有的文件读取方式、Unicode 边界和 8,800 字节响应上限，减少 `read_slices` 格式化开销。
+
+</details>
 
 ### v1.21.25
 
