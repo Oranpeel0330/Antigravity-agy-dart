@@ -95,15 +95,17 @@ func binaryName() string {
 // USERPROFILE, AGY_DART_DB_PATH, and AGY_DART_CONFIG_PATH into the temp dir.
 func isolatedEnv(homeDir, dbPath, cfgPath string, extra ...string) []string {
 	exactSkip := map[string]bool{
-		"HOME":        true,
-		"USERPROFILE": true,
-		"HOMEDRIVE":   true,
-		"HOMEPATH":    true,
-		"PORT":        true,
+		"HOME":            true,
+		"USERPROFILE":     true,
+		"HOMEDRIVE":       true,
+		"HOMEPATH":        true,
+		"PORT":            true,
+		"CONVERSATION_ID": true,
 	}
 	prefixSkip := []string{
 		"ANTIGRAVITY_",
 		"AGY_DART_",
+		"AGY_FAST_",
 		"SIDECAR_",
 	}
 	var out []string
@@ -1072,7 +1074,7 @@ func driveLifecycleHooks(binPath, tmpDir, fixtureDir string) (map[string]any, er
 	results["fail_open"] = map[string]any{"exitCode": 0, "stderrByteLength": foErrBuf.Len(), "stdout": strings.TrimSpace(foOutBuf.String())}
 
 	cfEnv, _ := hookEnv("cli_filter")
-	b64Cmd := base64.RawURLEncoding.EncodeToString([]byte("echo cli-filter-verify-ok"))
+	b64Cmd := "b:" + base64.RawURLEncoding.EncodeToString([]byte("echo cli-filter-verify-ok"))
 	cfCmd := exec.Command(binPath, "cli-filter", "--rule", "generic", "--b64", b64Cmd)
 	cfCmd.Dir = fixtureDir
 	cfCmd.Env = cfEnv
@@ -1210,20 +1212,36 @@ func driveSidecarMode(binPath string, env []string, dir, mode string, tokenHeade
 		return nil, err
 	}
 
+	respFav, err := client.Get(baseURL + "/ui/favicon.svg")
+	if err != nil {
+		return nil, fmt.Errorf("sidecar (%s) GET /ui/favicon.svg: %w", mode, err)
+	}
+	_ = respFav.Body.Close()
+	wantInstPrefix := "standalone/"
+	if mode == "sidecar-app" {
+		wantInstPrefix = "hosted/"
+	}
+	instHeader := respFav.Header.Get("X-Agy-Dart-Instance")
+	if err := assert(respFav.StatusCode == 200 && strings.HasPrefix(instHeader, wantInstPrefix), fmt.Sprintf("sidecar (%s) GET /ui/favicon.svg status=%d X-Agy-Dart-Instance=%q, want prefix %q", mode, respFav.StatusCode, instHeader, wantInstPrefix)); err != nil {
+		return nil, err
+	}
+
 	if err := assert(errBuf.Len() == 0, fmt.Sprintf("sidecar (%s) stderr non-zero (%d B): %q", mode, errBuf.Len(), errBuf.String())); err != nil {
 		return nil, err
 	}
 
 	return map[string]any{
-		"status":           "PASS",
-		"mode":             mode,
-		"baseUrl":          baseURL,
-		"rootStatus":       respRoot.StatusCode,
-		"noTokenStatus":    rNoTok.StatusCode,
-		"authedStatus":     rOK.StatusCode,
-		"badHostStatus":    rBadHost.StatusCode,
-		"badOriginStatus":  rBadOrigin.StatusCode,
-		"stderrByteLength": errBuf.Len(),
+		"status":                "PASS",
+		"mode":                  mode,
+		"baseUrl":               baseURL,
+		"rootStatus":            respRoot.StatusCode,
+		"noTokenStatus":         rNoTok.StatusCode,
+		"authedStatus":          rOK.StatusCode,
+		"badHostStatus":         rBadHost.StatusCode,
+		"badOriginStatus":       rBadOrigin.StatusCode,
+		"faviconStatus":         respFav.StatusCode,
+		"faviconInstanceHeader": instHeader,
+		"stderrByteLength":      errBuf.Len(),
 	}, nil
 }
 
@@ -1248,6 +1266,7 @@ func driveSidecars(binPath, tmpDir string) (map[string]any, error) {
 	stdEnv := isolatedEnv(stdHome, filepath.Join(tmpDir, "sidecar-std.db"), filepath.Join(tmpDir, "sidecar-std-cfg.json"),
 		"PORT=0",
 		"AGY_DART_DISABLE_LIVENESS_GUARD=1",
+		"AGY_DART_DISABLE_POPOUT_SPAWN=1",
 	)
 	stdRes, err := driveSidecarMode(binPath, stdEnv, stdHome, "standalone", "X-Agy-Dart-Token", "", 403)
 	if err != nil {
@@ -1291,6 +1310,32 @@ func driveAuditAndInstaller(binPath, workspace, tmpDir string) (map[string]any, 
 	if err != nil {
 		return nil, err
 	}
+	harnessAudit, err := runCLIJSON(binPath, env, workspace, "audit", "harness", "--workspace", workspace, "--workspace-only", "--json")
+	if err != nil {
+		return nil, err
+	}
+	brainDir := filepath.Join(tmpDir, "brain")
+	_ = os.MkdirAll(brainDir, 0o755)
+	retroAudit, err := runCLIJSON(binPath, env, workspace, "audit", "retro", "--days", "14", "--brain-root", brainDir, "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	mcpCfg, err := runCLIJSON(binPath, env, instHome, "mcp-config", "--host", "generic", "--profile", "readonly", "--schema-compat", "minimal")
+	if err != nil {
+		return nil, err
+	}
+	swarmCmd := exec.Command(binPath, "swarm-brief")
+	swarmCmd.Dir = instHome
+	swarmCmd.Env = env
+	var swarmOut, swarmErr bytes.Buffer
+	swarmCmd.Stdout = &swarmOut
+	swarmCmd.Stderr = &swarmErr
+	if err := swarmCmd.Run(); err != nil {
+		return nil, fmt.Errorf("agy-dart swarm-brief failed: %w (stderr=%q)", err, swarmErr.String())
+	}
+	if err := assert(swarmErr.Len() == 0 && len(strings.TrimSpace(swarmOut.String())) > 0, fmt.Sprintf("swarm-brief unexpected output len=%d stderr=%q", swarmOut.Len(), swarmErr.String())); err != nil {
+		return nil, err
+	}
 	installRes, err := runCLIJSON(binPath, env, instHome, "install", "--target", "agy", "--json")
 	if err != nil {
 		return nil, err
@@ -1308,12 +1353,16 @@ func driveAuditAndInstaller(binPath, workspace, tmpDir string) (map[string]any, 
 	}
 
 	return map[string]any{
-		"status":       "PASS",
-		"prefixBudget": prefixBudget,
-		"cacheAudit":   cacheAudit,
-		"install":      installRes,
-		"doctor":       doctorRes,
-		"uninstall":    uninstallRes,
+		"status":         "PASS",
+		"prefixBudget":   prefixBudget,
+		"cacheAudit":     cacheAudit,
+		"harnessAudit":   harnessAudit,
+		"retroAudit":     retroAudit,
+		"mcpConfig":      mcpCfg,
+		"swarmBriefSize": swarmOut.Len(),
+		"install":        installRes,
+		"doctor":         doctorRes,
+		"uninstall":      uninstallRes,
 	}, nil
 }
 

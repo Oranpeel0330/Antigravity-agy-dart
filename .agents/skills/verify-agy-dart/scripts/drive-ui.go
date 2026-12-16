@@ -103,13 +103,14 @@ func uiBinaryName() string {
 
 func isolatedUIEnv(homeDir, dbPath, cfgPath string, extra ...string) []string {
 	exactSkip := map[string]bool{
-		"HOME":        true,
-		"USERPROFILE": true,
-		"HOMEDRIVE":   true,
-		"HOMEPATH":    true,
-		"PORT":        true,
+		"HOME":            true,
+		"USERPROFILE":     true,
+		"HOMEDRIVE":       true,
+		"HOMEPATH":        true,
+		"PORT":            true,
+		"CONVERSATION_ID": true,
 	}
-	prefixSkip := []string{"ANTIGRAVITY_", "AGY_DART_", "SIDECAR_"}
+	prefixSkip := []string{"ANTIGRAVITY_", "AGY_DART_", "AGY_FAST_", "SIDECAR_"}
 	var out []string
 	for _, kv := range os.Environ() {
 		k, _, ok := strings.Cut(kv, "=")
@@ -1124,8 +1125,8 @@ func driveBrowserSidecarApp(browserBin, tmpDir, baseURL, token string) (map[stri
 			Boolean(document.querySelector('.shell')) &&
 			ver.startsWith('v') &&
 			typeof window.apiFetch === 'function' &&
-			last !== '' && last !== 'Updating...' &&
-			doc !== '';
+			last !== '' && last !== 'Updating...' && last !== '更新中...' &&
+			doc !== '' && doc !== '--';
 	})()`, uiWaitTimeout); err != nil {
 		return nil, err
 	}
@@ -1332,8 +1333,8 @@ func runUI() (retErr error) {
 			ver.startsWith('v') &&
 			typeof window.apiFetch === 'function' &&
 			document.styleSheets.length >= 1 &&
-			last !== '' && last !== 'Updating...' &&
-			doc !== '';
+			last !== '' && last !== 'Updating...' && last !== '更新中...' &&
+			doc !== '' && doc !== '--';
 	})()`, uiWaitTimeout); err != nil {
 		return err
 	}

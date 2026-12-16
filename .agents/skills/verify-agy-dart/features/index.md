@@ -6,7 +6,7 @@
 ## Baseline Preconditions
 
 - Create a disposable temporary directory `TMP_DIR` per run and compile `<TMP_DIR>/agy-dart(.exe)` with `CGO_ENABLED=0 go build -ldflags="-s -w" -o <TMP_DIR>/agy-dart(.exe) ./cmd/agy-dart`.
-- Strip inherited `ANTIGRAVITY_*`, `AGY_DART_*`, `SIDECAR_*`, and `PORT` variables and export for every child process:
+- Strip inherited `ANTIGRAVITY_*`, `AGY_DART_*`, `AGY_FAST_*`, `SIDECAR_*`, `CONVERSATION_ID`, and `PORT` variables and export for every child process:
   - `HOME=<TMP_DIR>/home`
   - `USERPROFILE=<TMP_DIR>/home`
   - `AGY_DART_DB_PATH=<TMP_DIR>/context.db`

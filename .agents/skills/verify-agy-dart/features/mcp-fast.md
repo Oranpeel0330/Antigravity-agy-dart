@@ -5,11 +5,11 @@
 ## Sub-features
 
 - `fast-handshake`: Completes MCP `initialize` + `notifications/initialized` + `tools/list` with all 4 sorted canonical tool definitions under default `--profile full` (or filtered subset under `--profile readonly|minimal` / `--tools` / `AGY_DART_TOOLS`) and 0-byte `stderr`.
-- `fast-batch-search`: Executes concurrent `text`, `regex`, `glob`, `fuzzy`, `git`, `symbol`, and `related` queries (plus `enclosing: true`) via `batch_search` with `.worktrees` pruned across all ignore profiles (`ProfileWalk`/`ProfileSnapshot`/`ProfileRipgrep`) and 15s stat-validated search caching.
-- `fast-read-slices`: Returns symbol outlines (`outlines`), skeleton views (`mode: "skeleton"`), symbol bodies (`symbols`), and exact line ranges (`lineRanges`/`slices`) via `read_slices`.
+- `fast-batch-search`: Executes concurrent `text`, `regex` (ASCII-only `coregex` SIMD guard, non-ASCII standard fallback), `glob`, `fuzzy`, `git`, `symbol`, and `related` queries (plus `enclosing: true`) via `batch_search` with `.worktrees` pruned across all ignore profiles (`ProfileWalk`/`ProfileSnapshot`/`ProfileRipgrep`), `350ms` cold-index `WaitBrief`, Windows IOCP incremental watching, disk `index-snapshots` (`AGYFST03` under `<HOME>/.agy-dart/index-snapshots`, pruned to `<=32 MiB`/file, `<=128 MiB`/16 files/7 days/orphan-root LRU), and 15s stat-validated search caching (bypassed for `git`/`fuzzy`/`related`/`sortBy: "mtime"`).
+- `fast-read-slices`: Returns symbol outlines (`outlines`), skeleton views (`mode: "skeleton"`), symbol bodies (`symbols`), and exact line ranges (`lineRanges`/`slices`) via `read_slices`, bounding huge lines/ranges to head+tail slices (`defaultInlineCap/2 + 1`) and caching recent outlines/slices in L1 + `outlineDB`.
 - `fast-apply-edits`: Applies deterministic hunk edits (`create`/`overwrite`, `dryRun`, `bestEffort`, `diff`, `verify`) via `apply_edits` inside the isolated fixture directory.
 - `fast-run-checks`: Executes shell checks via `run_checks` (Windows direct `.exe`/`.com` fast-path + resident PowerShell worker pool, `failFast`, built-in `gradle`/test-runner filters, TAP `# SKIP`/`# TODO` handling, generic decision-line preservation, and error hydration/archiving).
-- `fast-wire-budget`: Enforces `len(wire) + 1 <= 8800` UTF-8 bytes (`<= 8800` B including trailing `\n`) on every `tools/call` outbound JSON-RPC line (`encodeBounded`), applies secret redaction, disables Go HTML escaping (`<>&` stay unescaped), and preserves raw JSON request `id`s.
+- `fast-wire-budget`: Enforces `len(wire) + 1 <= 8800` UTF-8 bytes (`<= 8800` B including trailing `\n`) on every `tools/call` outbound JSON-RPC line (`encodeBounded`), applies secret/PEM redaction, disables Go HTML escaping (`<>&` stay unescaped), preserves raw JSON request `id`s, and queues fast telemetry events asynchronously (`evCh`, drained on close to `EffectiveDBPath` defaulting to `<HOME>/.agy-dart/context.db`).
 
 ## How to get to it (user POV)
 

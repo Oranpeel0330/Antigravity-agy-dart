@@ -9,7 +9,7 @@ Use this skill to verify `agy-dart` end-to-end against real compiled `agy-dart` 
 
 ## Never
 
-- **Never** run verification without simultaneously isolating `HOME`, `USERPROFILE`, `AGY_DART_DB_PATH`, and `AGY_DART_CONFIG_PATH` inside a fresh temporary directory (and stripping inherited `ANTIGRAVITY_*`, `AGY_DART_*`, `SIDECAR_*`, and `PORT`). Without full isolation, `agy-dart` reads and mutates `~/.agy-dart/` (including cache and `context.db`), `~/.agy-dart/config.json`, or `~/.gemini/`.
+- **Never** run verification without simultaneously isolating `HOME`, `USERPROFILE`, `AGY_DART_DB_PATH`, and `AGY_DART_CONFIG_PATH` inside a fresh temporary directory (and stripping inherited `ANTIGRAVITY_*`, `AGY_DART_*`, `AGY_FAST_*`, `SIDECAR_*`, `CONVERSATION_ID`, and `PORT`). Without full isolation, `agy-dart` reads and mutates `~/.agy-dart/` (including cache and `context.db`), `~/.agy-dart/config.json`, or `~/.gemini/`.
 - **Never** launch Chromium/Chrome/Edge against a user profile; always pass `--user-data-dir=<TMP_DIR>/browser-profile`.
 - **Never** mutate `~/.agy-dart/` (including cache), `~/.gemini/`, or the main repository checkout during verification.
 - **Never** write evidence files inside a git-tracked directory; always pass an explicit `--evidence-dir` outside the repo (or in an untracked evidence folder).
@@ -24,7 +24,7 @@ Use this skill to verify `agy-dart` end-to-end against real compiled `agy-dart` 
 
 1. Create an isolated temporary directory `TMP_DIR` (for example via `os.MkdirTemp("", "agy-verify-*")`).
 2. Build the binary into `TMP_DIR`: `CGO_ENABLED=0 go build -ldflags="-s -w" -o <TMP_DIR>/agy-dart(.exe) ./cmd/agy-dart`.
-3. Set isolated environment variables for every child process (after stripping `ANTIGRAVITY_*`, `AGY_DART_*`, `SIDECAR_*`, `PORT`):
+3. Set isolated environment variables for every child process (after stripping `ANTIGRAVITY_*`, `AGY_DART_*`, `AGY_FAST_*`, `SIDECAR_*`, `CONVERSATION_ID`, and `PORT`):
    - `HOME=<TMP_DIR>/home`
    - `USERPROFILE=<TMP_DIR>/home`
    - `AGY_DART_DB_PATH=<TMP_DIR>/context.db`
