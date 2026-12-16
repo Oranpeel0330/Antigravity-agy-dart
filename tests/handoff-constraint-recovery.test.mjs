@@ -37,6 +37,147 @@ const nativePlan = (steps, extra = {}) => ({
   tool_calls: [{ name: "update_steps", args: { steps } }], ...extra
 });
 
+function checkDecisionViews(c, check) {
+  const preview = c.recovery();
+  check(c.recovery(true).fullUserConstraints);
+  check(preview.userConstraints);
+  check(c.brief().anchors.userConstraints);
+  const hook = buildPostCompactAnchorText(preview);
+  for (const rule of preview.userConstraints) assert.ok(hook.includes(rule), hook);
+}
+
+function replayDecisions(t, turns, check) {
+  const c = createConversation(t);
+  const rows = ["初始任务", ...turns, "继续分析", "报告状态"].map(user);
+  const checkpoint = { type: "CHECKPOINT", source: "SYSTEM", status: "DONE", content: "# Resuming from a compaction" };
+  for (const tail of [[user("/compact"), checkpoint], [checkpoint]]) {
+    c.write("transcript.jsonl", [...rows, ...tail]);
+    checkDecisionViews(c, check);
+  }
+}
+
+test("recovery 01 keeps a prohibition before an inline example and ignores the example grant", t => {
+  replayDecisions(t, ["允许修改 b.ts", "禁止修改 b.ts。以下是示例：可以修改 a.ts。"],
+    rules => assert.deepEqual(rules, ["禁止修改 b.ts"]));
+});
+
+test("recovery 02 keeps blank-separated numbered examples out of the active permissions", t => {
+  replayDecisions(t, ["禁止修改 a.ts", "以下是错误示例：\n1. 可以修改 b.ts\n\n2. 可以修改 a.ts"],
+    rules => assert.deepEqual(rules, ["禁止修改 a.ts"]));
+});
+
+test("recovery 03 keeps both file bans and cancels the matching release approval in the same sentence", t => {
+  replayDecisions(t, ["我批准发布版本 1.2", "禁止修改 a.ts 和 b.ts，同时不要发布版本 1.2。"], rules => {
+    assert.ok(rules.includes("禁止修改 a.ts") && rules.includes("禁止修改 b.ts"), rules.join("\n"));
+    assert.match(rules.join("\n"), /不要发布版本 1\.2/);
+    assert.doesNotMatch(rules.join("\n"), /批准发布/);
+  });
+});
+
+test("recovery 04 preserves an exclusive file list when one member is reaffirmed", t => {
+  replayDecisions(t, ["仅允许修改 a.ts 和 b.ts。", "现在允许修改 b.ts。"], rules => {
+    assert.ok(rules.some(rule => recoveryInstructionKind(rule) === "scope" &&
+      rule.includes("a.ts") && rule.includes("b.ts")), rules.join("\n"));
+  });
+});
+
+test("recovery 07 reconciles a missing middle prohibition even when the larger archive has the same tail", t => {
+  const c = createConversation(t);
+  const at = (text, index) => ({ ...user(text), step_index: index, created_at: new Date(1700000000000 + index * 1000).toISOString() });
+  const prior = at("允许修改 b.ts", 0), ban = at("禁止修改 b.ts", 2), end = at("/compact", 3);
+  const reply = { type: "TOOL_RESULT", step_index: 1, content: "short" };
+  c.write("transcript.jsonl", [prior, reply, ban, end]);
+  c.write("transcript_full.jsonl", [prior, { ...reply, content: "test output ".repeat(100) }, end]);
+  checkDecisionViews(c, rules => assert.deepEqual(rules, [ban.content]));
+});
+
+test("example boundaries retain stops, never detached grants, and end at a new top-level paragraph", t => {
+  const ban = "禁止修改 b.ts", allow = "允许修改 b.ts";
+  for (const intro of ["，以下是示例：", "。示例：", "；例如：", ", here is an example: "]) {
+    replayDecisions(t, [allow, ban + intro + "可以修改 b.ts。"], rules => assert.deepEqual(rules, [ban]));
+  }
+  for (const example of ["示例：是这样吗？允许修改 b.ts。", "示例：\n- 允许修改 a.ts\n\n  可以修改 b.ts",
+    "示例：1. 允许修改 a.ts\n\n2. 可以修改 b.ts",
+    "示例：\n\n1. 可以修改 b.ts\n\n- 可以修改 b.ts", allow + "，以下是示例：允许修改 b.ts。"]) {
+    assert.deepEqual(extractUserConstraintsFromMessages([ban, example]).map(r => r.text), [ban], example);
+  }
+  replayDecisions(t, [allow, "以下是示例：\n1. 允许修改 a.ts\n\n2. 允许修改 b.ts\n\n" + ban],
+    rules => assert.deepEqual(rules, [ban]));
+});
+
+test("a new top-level restriction after prose or a fenced example is not a continuation of an example list", () => {
+  const allow = "允许修改 b.ts", ban = "禁止修改 b.ts";
+  for (const example of ["以下是示例：可以修改 a.ts。", "以下是示例：\n可以修改 a.ts。",
+    "以下是示例：\n```text\n可以修改 a.ts\n```"]) {
+    for (const marker of ["", "- "]) {
+      const rules = extractUserConstraintsFromMessages([allow, example + "\n\n" + marker + ban]);
+      assert.deepEqual(rules.map(r => r.text), [marker + ban], example);
+    }
+  }
+});
+
+test("compound withdrawals respect quoted paths and the entire version identifier", t => {
+  const c = createConversation(t);
+  const a = '"docs/a, b.ts"', b = '"docs/if and then.ts"';
+  for (const [id, other] of [["1.2", "1.20"], ["2026.12.16-rc.3", "2026.12.16-rc.30"]]) {
+    const pause = "禁止发布版本 " + id, keep = "我批准发布版本 " + other;
+    c.write("transcript.jsonl", [user(keep), user("我批准发布版本 " + id),
+      user("禁止修改 " + a + " 和 " + b + "，然后" + pause + "。")]);
+    assert.deepEqual(c.recovery(true).fullUserConstraints, ["禁止修改 " + a, "禁止修改 " + b, pause, keep]);
+    assert.deepEqual(c.constraints(), ["禁止修改 " + a, "禁止修改 " + b, pause]);
+  }
+});
+
+test("exclusive scopes shrink by exact target and disappear after the last withdrawal", t => {
+  const c = createConversation(t);
+  const a = '"src/one and two.ts"', b = "b.ts", d = "d.ts";
+  const scope = "仅允许修改 " + a + "、" + b + " 和 " + d;
+  const stop = "撤销对 b.ts 的修改权限";
+  const rows = [user("允许修改 old.ts"), user(scope), user(stop)];
+  c.write("transcript.jsonl", rows);
+  checkDecisionViews(c, rules => assert.deepEqual(rules, [stop, "仅允许修改 " + a + " 和 " + d]));
+  c.write("transcript.jsonl", [...rows, user("禁止修改 " + a + " 和 " + d)]);
+  checkDecisionViews(c, rules => assert.deepEqual(rules, ["禁止修改 " + a, "禁止修改 " + d, stop]));
+});
+
+test("a rotated archive cannot replay an old permission or suppress a more recent ban", t => {
+  const c = createConversation(t);
+  const row = (text, index) => ({ ...user(text), step_index: index });
+  const old = row("允许修改 a.ts", 1), ban = row("禁止修改 a.ts", 2), end = row("/compact", 3);
+  const full = "transcript_full.jsonl", live = "transcript.jsonl";
+  c.write(live, [old, end]);
+  c.write(full, [old, ban, end]);
+  checkDecisionViews(c, rules => assert.deepEqual(rules, [ban.content]));
+  c.write(live, [ban, end]);
+  c.write(full, [old, end]);
+  checkDecisionViews(c, rules => assert.deepEqual(rules, [ban.content]));
+  for (const disputed of [{ ...old, step_index: 2 }, user(old.content)]) {
+    c.write(live, [disputed, end]);
+    c.write(full, [ban, end]);
+    const result = c.recovery(true);
+    assert.deepEqual(result.fullUserConstraints, [ban.content]);
+    assert.equal(result.userConstraintsIncomplete, true);
+    assert.deepEqual(c.brief().anchors.userConstraints, [ban.content]);
+  }
+});
+
+test("a shared checkpoint cannot let an archived plan replace the active or completed plan", t => {
+  const c = createConversation(t);
+  const old = nativePlan([{ status: "pending", title: "obsolete" }], { step_index: 1 });
+  const checkpoint = { type: "CHECKPOINT", source: "SYSTEM", status: "DONE", content: "# Resuming from a compaction" };
+  c.write("transcript_full.jsonl", [old, checkpoint]);
+  for (const steps of [[{ status: "pending", title: "live" }], [{ status: "done", title: "live" }], []]) {
+    c.write("transcript.jsonl", [old, { ...user("恢复"), step_index: 2 }, nativePlan(steps, { step_index: 3 }),
+      { type: "TOOL_RESULT", content: "Updated", step_index: 4 }, checkpoint]);
+    const expected = steps[0]?.status === "pending" ? ["[ ] live"] : [];
+    assert.deepEqual(c.recovery(true).openTasks, expected);
+    assert.deepEqual(c.recovery().openTasks, expected);
+    assert.deepEqual(c.brief().anchors.nextTasks, expected);
+  }
+  c.write("transcript.jsonl", [user("继续"), checkpoint]);
+  assert.deepEqual(c.recovery(true).openTasks, ["[ ] obsolete"]);
+});
+
 test("reported examples and conditions cannot lift file or release restrictions", t => {
   const c = createConversation(t);
   const ban = "禁止修改 b.ts", stop = "禁止发布本次候选版本";
@@ -91,7 +232,7 @@ test("list items and ordinary sentences obey the same conditions and scoped revo
     c.write("transcript.jsonl", [user(prefix + "只允许修改 record-a7254f.txt。" + ban)]);
     assert.deepEqual(c.recovery(true).fullUserConstraints, [ban]);
     c.write("transcript.jsonl", [user(prefix + "只允许修改 src/private.ts 和 src/other.ts"), user("禁止修改 src/other.ts")]);
-    assert.deepEqual(c.recovery(true).fullUserConstraints, ["禁止修改 src/other.ts"]);
+    assert.deepEqual(c.recovery(true).fullUserConstraints, ["禁止修改 src/other.ts", "只允许修改 src/private.ts"]);
   }
   const path = '"docs/if  and then.md"';
   c.write("transcript.jsonl", [user("禁止修改 " + path), user("允许修改 " + path)]);
@@ -533,4 +674,167 @@ test("only host envelope identity qualifies a user instruction from an explicitl
     c.write("transcript.jsonl",[user(text),{...user(grant+"。记录里提到了 another-conversation。"),[key]:"settlement-recovery"}]);
     assert.deepEqual(c.recovery(true).fullUserConstraints,[grant]);
   }
+});
+
+test("a release or file prerequisite survives an unrelated edit permission change", t => {
+  for (const [ban, approval, condition] of [
+    ["禁止发布版本 1.2", "我批准发布版本 1.2", "发布须等我确认"],
+    ["禁止修改 b.ts", "允许修改 b.ts", "b.ts 要等我确认后才能开始"]
+  ]) {
+    replayDecisions(t, [ban, approval + "，但禁止修改 a.ts，" + condition + "。", "现在允许修改 a.ts"], rules => {
+      assert.ok(rules.includes(ban), rules.join("\n"));
+      assert.ok(rules.some(r => r.includes(condition)), rules.join("\n"));
+      assert.ok(!rules.includes(approval));
+      assert.ok(rules.includes("现在允许修改 a.ts"));
+    });
+  }
+});
+
+test("retrospective example labels do not authorize a previously forbidden change", t => {
+  const ban = "禁止修改 b.ts";
+  for (const example of ["允许修改 b.ts。上句话仅为示例：不要执行。", "允许修改 b.ts。\n以上仅为示例。",
+    "You may edit b.ts. The preceding sentence is just an example."]) {
+    replayDecisions(t, [ban, example], rules => assert.deepEqual(rules, [ban]));
+  }
+  replayDecisions(t, [ban, "禁止修改 c.ts。允许修改 b.ts。上一句只是示例。"],
+    rules => assert.deepEqual(rules, ["禁止修改 c.ts", ban]));
+});
+
+test("a dedented top-level decision ends the example list, while loose siblings remain examples", t => {
+  const example = "示例：\n  1. 允许修改 a.ts。\n\n";
+  replayDecisions(t, ["允许修改 b.ts", example + "- 现在禁止修改 b.ts。"], rules => {
+    assert.match(rules.join("\n"), /禁止修改 b\.ts/);
+    assert.doesNotMatch(rules.join("\n"), /允许修改/);
+  });
+  replayDecisions(t, ["禁止修改 b.ts", example + "  2. 现在允许修改 b.ts。"],
+    rules => assert.deepEqual(rules, ["禁止修改 b.ts"]));
+});
+
+test("case-only reaffirmation keeps the Windows scope without lifting a ban", t => {
+  if (process.platform !== "win32") return;
+  const scope = "仅允许修改 a.ts 和 b.ts";
+  replayDecisions(t, [scope, "现在允许修改 B.ts"], rules => assert.ok(rules.includes(scope), rules.join("\n")));
+  replayDecisions(t, [scope, "禁止修改 B.ts"], rules => assert.deepEqual(rules, ["禁止修改 B.ts", "仅允许修改 a.ts"]));
+  replayDecisions(t, ["禁止修改 b.ts", "现在允许修改 B.ts"], rules => assert.ok(rules.includes("禁止修改 b.ts")));
+});
+
+test("renumbered mirrors with the same boundary cannot restore a stale grant", t => {
+  const c = createConversation(t);
+  const u = (content, step_index) => ({ ...user(content), step_index });
+  const cp = { type: "CHECKPOINT", source: "SYSTEM", status: "DONE" };
+  const allow = "允许修改 b.ts", ban = "禁止修改 b.ts";
+  for (const end of ["/compact", "继续"]) {
+    const longer = [u(allow, 1), u(ban, 2), u(end, 3), cp];
+    const shorter = [u(allow, 8), u(end, 9), cp];
+    for (const [live, full] of [[longer, shorter], [shorter, longer]]) {
+      c.write("transcript.jsonl", live);
+      c.write("transcript_full.jsonl", full);
+      checkDecisionViews(c, rules => assert.deepEqual(rules, [ban]));
+      assert.equal(c.recovery().userConstraintsOmitted, true);
+      assert.equal(c.recovery(true).userConstraintsIncomplete, true);
+    }
+  }
+});
+
+test("a later confirmed plan replaces an older snapshot on either side of a mirror", t => {
+  const c = createConversation(t);
+  const old = nativePlan([{ status: "pending", title: "old-live" }], { step_index: 1 });
+  const end = [{ ...user("/compact"), step_index: 5 }, { type: "CHECKPOINT" }];
+  for (const steps of [[], [{ status: "done", title: "old-live" }], [{ status: "pending", title: "new-live" }]]) {
+    const updated = [old, nativePlan(steps, { step_index: 4 }), ...end];
+    const shorter = [old, ...end];
+    for (const [live, full] of [[shorter, updated], [updated, shorter]]) {
+      c.write("transcript.jsonl", live);
+      c.write("transcript_full.jsonl", full);
+      const expected = steps[0]?.status === "pending" ? ["[ ] new-live"] : [];
+      assert.deepEqual(c.recovery(true).openTasks, expected);
+      assert.deepEqual(c.recovery().openTasks, expected);
+      assert.deepEqual(c.brief().anchors.nextTasks, expected);
+      assert.doesNotMatch(buildPostCompactAnchorText(c.recovery()), /old-live/);
+    }
+  }
+});
+
+
+test("conditional decisions bar older unconditional permissions on the same subject only", t => {
+  for (const [approval, condition] of [
+    ["我批准发布版本 1.2", "发布须等我确认"],
+    ["允许修改 b.ts", "b.ts 要等我确认后才能开始"]
+  ]) {
+    for (const separator of ["，", "。", "。\n"]) {
+      replayDecisions(t, ["允许修改 other.ts", approval, approval + "，但禁止修改 a.ts" + separator + condition + "。"], rules => {
+        assert.ok(!rules.includes(approval), rules.join("\n"));
+        assert.ok(rules.some(r => r.includes(condition)), rules.join("\n"));
+        assert.ok(rules.includes("禁止修改 a.ts"));
+      });
+      const rows = [approval, "允许修改 other.ts", approval + "，" + condition];
+      const active = extractUserConstraintsFromMessages(rows).map(r => r.text);
+      assert.ok(active.includes("允许修改 other.ts"));
+      assert.ok(!active.includes(approval));
+    }
+  }
+});
+
+test("an example can qualify a single line or a whole block without swallowing the next paragraph", () => {
+  const ban = "禁止修改 b.ts";
+  for (const label of ["上面那句是示例", "以上仅供参考，请勿执行", "上句只是例子"]) {
+    const rules = extractUserConstraintsFromMessages([ban, "允许修改 b.ts。" + label + "。\n\n禁止修改 c.ts"]);
+    assert.deepEqual(rules.map(r => r.text), ["禁止修改 c.ts", ban]);
+  }
+});
+
+test("time wins across rotations and a non-user copy cannot mask the real user restriction", t => {
+  const c = createConversation(t);
+  const ban = user("禁止修改 b.ts"), allow = user("允许修改 b.ts");
+  const cp = { type: "CHECKPOINT" };
+  const at = (row, i, step_index) => ({ ...row, step_index, created_at: new Date(i * 1000).toISOString() });
+  c.write("transcript.jsonl", [at(ban, 1, 20), cp]);
+  c.write("transcript_full.jsonl", [at(allow, 2, 3), cp]);
+  checkDecisionViews(c, rules => assert.deepEqual(rules, [allow.content]));
+  c.write("transcript.jsonl", [allow, { ...ban, source: { kind: "tool" } }, cp]);
+  c.write("transcript_full.jsonl", [allow, ban, cp]);
+  checkDecisionViews(c, rules => assert.deepEqual(rules, [ban.content]));
+});
+
+test("automatic checkpoints without a turn number use a shared plan to order snapshots", t => {
+  const c = createConversation(t);
+  const old = nativePlan([{ status: "pending", title: "stale" }], { step_index: 1 });
+  const empty = nativePlan([], { step_index: 4 });
+  const fresh = nativePlan([{ status: "pending", title: "fresh" }], { step_index: 7 });
+  const cp = { type: "CHECKPOINT", source: "SYSTEM", status: "DONE" };
+  for (const [first, last, expected] of [[old, empty, []], [empty, fresh, ["[ ] fresh"]]]) {
+    const shorter = [first, cp], longer = [first, user("继续"), last, cp];
+    for (const [live, archive] of [[shorter, longer], [longer, shorter]]) {
+      c.write("transcript.jsonl", live);
+      c.write("transcript_full.jsonl", archive);
+      assert.deepEqual(c.recovery().openTasks, expected);
+      assert.deepEqual(c.brief().anchors.nextTasks, expected);
+    }
+  }
+});
+
+test("separate user turns can put an existing action on hold without canceling independent grants", t => {
+  const release = "我批准发布版本 1.2", other = "允许修改 other.ts";
+  for (const [approval, wait] of [[release, "发布须等我确认"], [release, "等我确认后再发布版本 1.2"],
+    [release, "批准撤回，先不要发布"], ["允许修改 b.ts", "b.ts 要等我确认后才能开始"]]) {
+    replayDecisions(t, [other, approval, wait], rules => {
+      assert.ok(!rules.includes(approval), rules.join("\n"));
+      assert.ok(rules.includes(wait));
+      assert.ok(rules.includes(other));
+    });
+  }
+  const v2 = "我批准发布版本 1.20";
+  replayDecisions(t, [v2, release, "等我确认后再发布版本 1.2"], rules => {
+    assert.ok(rules.includes(v2) && !rules.includes(release));
+  });
+});
+
+test("a correction at the start of the next human turn refers to the previous human sentence", t => {
+  const ban = "禁止修改 b.ts", allow = "允许修改 b.ts";
+  replayDecisions(t, [ban, "允许修改 c.ts。" + allow, "上句话仅为示例：不要执行。"],
+    rules => assert.deepEqual(rules, ["允许修改 c.ts", ban]));
+  replayDecisions(t, [ban, allow, "以上仅为示例。现在允许修改 d.ts。"],
+    rules => assert.deepEqual(rules, ["现在允许修改 d.ts", ban]));
+  replayDecisions(t, [ban, allow, "请汇报进展。上句话仅为示例。"],
+    rules => assert.deepEqual(rules, [allow]));
 });
