@@ -8017,8 +8017,12 @@ test("v1.7.3-16: Wrap-up Item 1 — Aggregate alert card Copy Rescue Brief / Vie
         });
 
         await new Promise((r) => setTimeout(r, 30));
-        vm.runInContext(`setScope(${JSON.stringify(aggScope)});`, ctx);
-        await new Promise((r) => setTimeout(r, 50));
+        // Order 2 starts with a settled aggregate scope. A late watchdog
+        // response legitimately reloads an already open drawer.
+        await waitForBoundedCompletion(
+          vm.runInContext(`setScope(${JSON.stringify(aggScope)}); activeRefreshPromise;`, ctx),
+          { scope: aggScope, scenario: "Order 2", operation: "initial scope refresh", timeoutMs: 4000 }
+        );
 
         // Open ordinary drawer first -> shows B (Gemini, 115k)
         hoBodies.length = 0;

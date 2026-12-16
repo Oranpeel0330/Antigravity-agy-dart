@@ -9,7 +9,7 @@ import {
   extractCheckIdentity,
   extractCompoundPassIdentities,
   formatCheckDisplayName,
-  isRealVerifyCommand,
+  checkResolution,
   stripCheckDurationSuffix
 } from "../check-identity.js";
 import {
@@ -104,26 +104,6 @@ function pruneWorkspaceUnresolvedFailures(items = [], nowMs = Date.now(), fallba
   });
 }
 
-function expandPassIdentitiesFromList(entries = [], fallbackIds = []) {
-  const byKey = new Map();
-  for (const id of fallbackIds) {
-    if (id && !id.isMissingSummary) byKey.set(id.checkKey, id);
-  }
-  for (const entry of entries) {
-    if (!entry) continue;
-    const name = stripCheckDurationSuffix(entry.name || "");
-    const cmd = String(entry.command || entry.cmd || "").trim();
-    if (!name && !cmd) continue;
-    const kind = classifyCheckKind(name, cmd);
-    for (const pid of extractCompoundPassIdentities(kind, name, cmd)) {
-      if (pid && !pid.isMissingSummary && !byKey.has(pid.checkKey)) {
-        byKey.set(pid.checkKey, pid);
-      }
-    }
-  }
-  return Array.from(byKey.values());
-}
-
 function extractPriorUnresolvedFailures(prev, fallbackKind = "test", { isWorkspaceAnon = false, nowMs = Date.now() } = {}) {
   if (!prev || typeof prev !== "object") return [];
   let out = [];
@@ -154,22 +134,6 @@ function mergeCheckpointFailures(newItems = [], existingItems = [], limit = MAX_
     if (out.length >= limit) break;
   }
   return out;
-}
-
-function removeVerifiedFailures(failures, passIds, kind, { batch = false, total = 0 } = {}) {
-  const hasBroadTestPass = passIds.some((pass) => Boolean(pass && pass.isBroad && pass.kind === "test"));
-  return failures.filter((failure) => {
-    if (failure.missingDetails) {
-      return !batch || !doesBatchPassResolveMissingFailure(passIds, failure, { passTotalCount: total });
-    }
-    if (hasBroadTestPass && failure.kind !== "build" && !isRealVerifyCommand(failure.command || "")) {
-      return false;
-    }
-    const identity = extractCheckIdentity(failure.kind || kind, failure.name || "", failure.command || "");
-    return !passIds.some((pass) =>
-      pass.checkKey === failure.checkKey || doesPassResolveFailure(pass, identity)
-    );
-  });
 }
 
 function normalizeFailureExcerpt(rawExcerpt) {
@@ -473,8 +437,15 @@ export class CheckpointMethods {
 
         let writePrimary = true;
         let updatedOtherSlotObj = null;
-        let passIds = [];
-        const passEvidence = { batch: isRunChecks && ok, total: effectiveBatchTotal };
+        // Only individually successful commands count in a mixed batch.
+        // A missing-details failure needs a complete, successful batch.
+        const explicitPasses = isRunChecks && Array.isArray(passedCommands) && passedCommands.length > 0;
+        const commands = explicitPasses ? passedCommands : (ok && isRunChecks ? batchCommands : null);
+        const passIds = commands?.length && !isTimeout
+          ? extractBatchCheckIdentities(commands, [], { passing: true }).identities
+          : ok ? extractCompoundPassIdentities(slotKind, "", fullCommand) : [];
+        const resolves = checkResolution(passIds, { batch: isRunChecks && ok });
+        const unresolved = failures => failures.filter(failure => !resolves(failure));
 
         if (isTimeout) {
           if (priorUnresolved.length > 0) {
@@ -482,18 +453,8 @@ export class CheckpointMethods {
             payloadObj.previousFailure = priorUnresolved[0];
           }
         } else if (effectiveOutcome === "fail") {
-          let remainingPrior = priorUnresolved;
-          let remainingOtherPrior = otherPriorUnresolved;
-          if (isRunChecks && Array.isArray(passedCommands) && passedCommands.length > 0) {
-            passIds = expandPassIdentitiesFromList(
-              passedCommands,
-              extractBatchCheckIdentities([], passedCommands).identities
-            );
-            if (passIds.length > 0) {
-              remainingPrior = removeVerifiedFailures(remainingPrior, passIds, slotKind);
-              remainingOtherPrior = removeVerifiedFailures(remainingOtherPrior, passIds, otherSlotKind);
-            }
-          }
+          const remainingPrior = unresolved(priorUnresolved);
+          const remainingOtherPrior = unresolved(otherPriorUnresolved);
           const primaryNewFailures = [];
           const otherNewFailures = [];
           if (missingDetails) {
@@ -628,27 +589,12 @@ export class CheckpointMethods {
           }
         } else {
           // effectiveOutcome === "pass"
-          const hasExplicitPassed = Array.isArray(passedCommands) && passedCommands.length > 0;
-          passIds = isRunChecks
-            ? expandPassIdentitiesFromList(
-                hasExplicitPassed
-                  ? passedCommands
-                  : Array.isArray(batchCommands)
-                    ? batchCommands
-                    : [],
-                hasExplicitPassed
-                  ? []
-                  : batchMeta.identities.length > 0
-                    ? batchMeta.identities
-                    : extractCompoundPassIdentities(slotKind, "", fullCommand || cleanCommand)
-              )
-            : extractCompoundPassIdentities(slotKind, "", fullCommand || cleanCommand);
-          const remaining = removeVerifiedFailures(priorUnresolved, passIds, slotKind, passEvidence);
+          const remaining = unresolved(priorUnresolved);
           if (remaining.length > 0) {
             payloadObj.unresolvedFailures = remaining.slice(0, MAX_CHECKPOINT_UNRESOLVED);
           }
           if (otherPriorUnresolved.length > 0 && passIds.length > 0) {
-            const remainingOther = removeVerifiedFailures(otherPriorUnresolved, passIds, otherSlotKind, passEvidence);
+            const remainingOther = unresolved(otherPriorUnresolved);
             updatedOtherSlotObj = applySlotResolution(prevOtherObj, otherPriorUnresolved, remainingOther);
           }
         }
@@ -687,7 +633,7 @@ export class CheckpointMethods {
                 try { previous = JSON.parse(row[field]); } catch { continue; }
                 const failures = extractPriorUnresolvedFailures(previous, kind);
                 if (!failures.length) continue;
-                const remaining = removeVerifiedFailures(failures, passIds, kind, passEvidence);
+                const remaining = unresolved(failures);
                 const resolved = applySlotResolution(previous, failures, remaining);
                 if (!resolved) continue;
                 if (!remaining.length && resolved.ok && !previous.ok) {
@@ -960,8 +906,8 @@ export class CheckpointMethods {
           // The stored display command may have been shortened and lost a target.
           previous = previous.filter((failure) => failure.checkKey !== newer.slot.checkKey);
         } else {
-          const passed = extractCompoundPassIdentities(kind, "", newer.slot.command);
-          previous = removeVerifiedFailures(previous, passed, kind);
+          const resolves = checkResolution(extractCompoundPassIdentities(kind, "", newer.slot.command));
+          previous = previous.filter(failure => !resolves(failure));
         }
       }
       if (!previous.length) return newer.slot;

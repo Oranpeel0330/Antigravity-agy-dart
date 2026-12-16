@@ -11,6 +11,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { VERSION_ROUTE, readLocalVersion } from "./version-check.mjs";
 import "./ui/handoff-prompt.js";
 import { UPDATE_MARKER_NAME, UPDATE_ROUTE, hasActiveUpdateMarker } from "./version-update.mjs";
+import { dashboardInstance } from "./runtime-discovery.mjs";
 import { createHostLivenessGuard } from "./host-liveness.mjs";
 import {
   ensureNativeIslandBinary,
@@ -135,6 +136,7 @@ const __selfPath = path.resolve(fileURLToPath(import.meta.url));
 const __dirname = path.dirname(__selfPath);
 const HTML_FILE = path.join(__dirname, "index.html");
 const UI_DIR = path.join(__dirname, "ui");
+const DASHBOARD_ROOT = path.resolve(__dirname, "../..");
 const { formatSemanticHandoffPrompt } = globalThis.__AGY_DART_HANDOFF_PROMPT__;
 export { formatSemanticHandoffPrompt };
 export const UI_STATIC_ASSETS = Object.freeze({
@@ -2397,7 +2399,7 @@ export function getStaticUiAsset(pathname) {
   }
 }
 
-export function registerSidecarUiAssets(app, ResponseCtor = null) {
+export function registerSidecarUiAssets(app, ResponseCtor = null, instance = null) {
   if (!app || typeof app.page !== "function") return;
   for (const [routePath, spec] of Object.entries(UI_STATIC_ASSETS)) {
     app.page(routePath, () => {
@@ -2416,6 +2418,7 @@ export function registerSidecarUiAssets(app, ResponseCtor = null) {
           contentType: spec.contentType,
           status: 200,
           headers: {
+            ...instance?.headers(routePath),
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff"
           }
@@ -6657,6 +6660,7 @@ export function createStandaloneServer({
     }
     stopIslandStreamTimersIfEmpty();
   }
+  const instance = isDirectRun ? dashboardInstance("standalone") : null;
   const srv = http.createServer(async (req, res) => {
     try {
       // 1. Anti-DNS-rebinding Host validation & anti-CSRF Origin/Sec-Fetch-Site validation
@@ -6703,6 +6707,7 @@ export function createStandaloneServer({
           return;
         }
         res.writeHead(200, {
+          ...instance?.headers(url.pathname),
           "Content-Type": asset.contentType,
           "X-Content-Type-Options": "nosniff",
           "Cache-Control": "no-store"
@@ -7142,6 +7147,10 @@ export function createStandaloneServer({
       }
     }
   });
+  if (instance) srv.on("listening", () => {
+    const release = instance.register(DASHBOARD_ROOT, srv.address()?.port);
+    if (release) srv.once("close", release);
+  });
   const origClose = srv.close.bind(srv);
   srv.close = (...args) => {
     closeAllIslandSseClients();
@@ -7433,7 +7442,8 @@ if (isDirectRun) {
     }
 
     app.page("/", () => buildSidecarRootPageResponse(SidecarResponse, SIDECAR_CSRF_TOKEN));
-    registerSidecarUiAssets(app, SidecarResponse);
+    const instance = dashboardInstance("hosted");
+    registerSidecarUiAssets(app, SidecarResponse, instance);
 
     const scheduleUpdatedRestart = () => {
       const scheduleExit = (waitedMs = 0) => {
@@ -7462,6 +7472,7 @@ if (isDirectRun) {
     });
 
     await app.run();
+    instance.register(DASHBOARD_ROOT, Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT));
     // Replace sidecar_sdk's blocking execFileSync /_sidecar/get-conversation-metadata handler
     // with an async HTTP-first + LRU-cached handler so iframe reloads never freeze the event loop.
     installFastSidecarMetadataRoute(app, { ResponseCtor: SidecarResponse });

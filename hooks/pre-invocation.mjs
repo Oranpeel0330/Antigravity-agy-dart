@@ -153,9 +153,10 @@ export function buildPostCompactAnchorText({
   truncateUtf8Fn = (s, cap) => sliceUtf8BytesSafe(s, cap)
 } = {}) {
   const safeMax = Number.isFinite(Number(maxBytes)) ? Math.min(3000, Math.max(400, Math.floor(Number(maxBytes)))) : 1500;
-  const flatten = (raw, capChars = 180) => {
+  const flatten = (raw, capChars = 180, literal = false) => {
     if (typeof raw !== "string" || !raw) return "";
-    const flat = raw.replace(/[\r\n\t\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
+    const line = raw.replace(/[\x00-\x08\x0a-\x1f\x7f-\x9f]+/g, " ").trim();
+    const flat = literal ? line : line.replace(/\s+/g, " ");
     if (!flat) return "";
     if (flat.length <= capChars) return flat;
     if (capChars <= 1) return "…";
@@ -163,14 +164,12 @@ export function buildPostCompactAnchorText({
   };
 
   const bodyLines = [];
-  const constraints = Array.isArray(userConstraints)
-    ? userConstraints.map((c) => flatten(typeof c === "string" ? c : String(c?.text || ""), 160)).filter(Boolean).slice(0, 3)
-    : [];
-  if (constraints.length > 0) {
-    const label = hasUserDecision || constraints.some(line => /^(?:(?:[-*+•]|\d+[.)])\s+)?(?:(?:现在|现已)?(?:允许|可以)|you (?:may|can|are (?:now )?(?:allowed|authorized) to)\b)/i.test(line))
-      ? "User instructions" : "Redlines";
-    bodyLines.push(`- ${label}: ${constraints.join(" | ")}`);
-  }
+  const rules = Array.isArray(userConstraints) ? userConstraints : [];
+  const constraints = rules.slice(0, 3)
+    .map(c => flatten(typeof c === "string" ? c : String(c?.text || ""), Infinity, true))
+    .filter(line => line && line.length <= 160);
+  const label = hasUserDecision || constraints.some(line => /^(?:(?:[-*+•]|\d+[.)])\s+)?(?:(?:现在|现已)?(?:允许|可以)|you (?:may|can|are (?:now )?(?:allowed|authorized) to)\b)/i.test(line))
+    ? "User instructions" : "Redlines";
 
   const modFiles = Array.isArray(checkpoint?.modifiedFiles)
     ? checkpoint.modifiedFiles.map((f) => flatten(String(f || ""), 96)).filter(Boolean)
@@ -230,34 +229,38 @@ export function buildPostCompactAnchorText({
   }
   const partialTasks = openTasksOmitted || (Array.isArray(openTasks) && openTasks.length > tasks.length)
     || tasks.some(t => t.endsWith("…"));
-  if (partialTasks) bodyLines.unshift("- Partial task list. Check task.md for remaining items.");
+  if (partialTasks) bodyLines.unshift("- Partial task list. Check task.md or the current conversation plan for remaining items.");
 
   const safeResumeSessionId = resolveSafeAnchorResumeSessionId(sessionId, redactFn);
   const resumeCall = safeResumeSessionId
     ? `ctx_resume({ sessionId: ${JSON.stringify(safeResumeSessionId)} })`
     : "ctx_resume({})";
 
-  if (userConstraintsOmitted) {
-    bodyLines.unshift(
-      `- Some user constraints were omitted from this preview. Call ${resumeCall} for the remaining instructions. Verify permissions before acting. If unclear, ask the user.`
-    );
-  }
-  if (bodyLines.length === 0) return "";
-
   const header = "[agy-dart post-compact anchor]";
   const footer = `Call ${resumeCall} if full checkpoint/FTS5 handles are needed.`;
-  const redactedBody = String(redactFn(bodyLines.join("\n")) || "").trim();
-  if (!redactedBody) return "";
-
-  const full = `${header}\n${redactedBody}\n${footer}`;
-  if (Buffer.byteLength(full, "utf8") <= safeMax) return full;
-
-  const overhead = Buffer.byteLength(`${header}\n\n${footer}`, "utf8");
-  const bodyBudget = Math.max(32, safeMax - overhead - 4);
-  const clippedBody = String(truncateUtf8Fn(redactedBody, bodyBudget) || "").trimEnd();
-  if (!clippedBody) return "";
-  const bounded = `${header}\n${clippedBody}…\n${footer}`;
-  return Buffer.byteLength(bounded, "utf8") <= safeMax ? bounded : String(truncateUtf8Fn(bounded, safeMax));
+  const budget = safeMax - Buffer.byteLength(`${header}\n\n${footer}`);
+  const redact = text => String(redactFn(text) || "").trim();
+  // A filename, condition or revocation is indivisible. Reserve space for
+  // the actual resume handle before selecting any instructions.
+  const warning = `- Some user constraints were omitted from this preview. Call ${resumeCall} for the remaining instructions. Verify permissions before acting. If unclear, ask the user.`;
+  const shortWarning = "- Some user constraints were omitted. Call ctx_resume before acting.";
+  let instructions = "";
+  for (let count = constraints.length; count >= 0; count--) {
+    const omitted = userConstraintsOmitted || count < rules.length;
+    const line = count ? `- ${label}: ${constraints.slice(0, count).join(" | ")}` : "";
+    instructions = redact([omitted && warning, line].filter(Boolean).join("\n"));
+    if (omitted && Buffer.byteLength(instructions) > budget) {
+      instructions = redact([shortWarning, line].filter(Boolean).join("\n"));
+    }
+    if (Buffer.byteLength(instructions) <= budget) break;
+  }
+  const remaining = budget - Buffer.byteLength(instructions) - (instructions ? 1 : 0);
+  let details = redact(bodyLines.join("\n"));
+  if (Buffer.byteLength(details) > remaining) {
+    details = remaining > 3 ? String(truncateUtf8Fn(details, remaining - 3) || "").trimEnd() + "…" : "";
+  }
+  const body = [instructions, details].filter(Boolean).join("\n");
+  return body ? `${header}\n${body}\n${footer}` : "";
 }
 
 function formatDuration(sec) {
@@ -1786,21 +1789,16 @@ async function main() {
           if (ctxResumeDeliveredAfterCompact || compactionEpisodeStale) {
             if (store && (dbExists || store.db)) pendingAnchor = { key: anchorDedupKey, text: "" };
           } else {
-            const [{ extractSessionRecoveryAnchors, recoveryInstructionKind }, { redactSecrets }, { truncateUtf8Safe }] = await Promise.all([
-              import("../context/lib/handoff.js"),
+            const [{ recoverSession }, { redactSecrets }, { truncateUtf8Safe }] = await Promise.all([
+              import("../context/lib/session-recovery.js"),
               import("../context/lib/security.js"),
               import("../context/lib/stable-json.js")
             ]);
             const inferredRoots = inferBrainRootsFromTranscriptPath(transcriptPath, targetConvId);
             const includeDefaultRoots =
               process.env.AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS !== "1" && !process.env.NODE_TEST_CONTEXT;
-            const recovery = extractSessionRecoveryAnchors(targetConvId, {
-              brainRoots: inferredRoots,
-              includeDefaultRoots
-            });
-
             // Never fall back to shared `workspace:<hash>` buckets when targetConvId is known (multi-window isolation)
-            let cp = null;
+            let cp = null, checkpointSessionId;
             if (
               store &&
               (dbExists || store.db) &&
@@ -1821,20 +1819,21 @@ async function main() {
                       (cand.lastBuild && (cand.lastBuild.ok === false || (Array.isArray(cand.lastBuild.unresolvedFailures) && cand.lastBuild.unresolvedFailures.length > 0))))
                   ) {
                     cp = cand;
+                    checkpointSessionId = sid;
                     break;
                   }
                 } catch {}
               }
             }
 
+            const { userConstraints, userConstraintsOmitted, hasUserDecision, openTasks, openTasksOmitted, checkpoint } =
+              recoverSession(targetConvId, {
+                store, checkpoint: cp, checkpointSessionId, transcriptPath,
+                brainRoots: inferredRoots, includeDefaultRoots
+              });
             const anchorText = buildPostCompactAnchorText({
-              sessionId: targetConvId,
-              userConstraints: recovery?.userConstraints || [],
-              userConstraintsOmitted: Boolean(recovery?.userConstraintsOmitted),
-              hasUserDecision: recovery?.userConstraints?.some(text => ["grant", "scope", "revocation", "test-status", "phase-status"].includes(recoveryInstructionKind(text))),
-              openTasks: recovery?.openTasks || [],
-              openTasksOmitted: Boolean(recovery?.openTasksOmitted),
-              checkpoint: cp,
+              sessionId: targetConvId, userConstraints, userConstraintsOmitted,
+              hasUserDecision, openTasks, openTasksOmitted, checkpoint,
               maxBytes: effectiveCfg.postCompactAnchorMaxBytes ?? 1500,
               redactFn: (s) => redactSecrets(s).text,
               truncateUtf8Fn: truncateUtf8Safe

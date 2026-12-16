@@ -9,7 +9,10 @@ import { fileURLToPath } from "node:url";
 
 import { analyzeTranscriptCache } from "../context/lib/cache-analyzer.js";
 import {
+  checkResolution,
+  doesBatchPassResolveMissingFailure,
   doesPassResolveFailure,
+  extractBatchCheckIdentities,
   extractCheckIdentity,
   isRealGitCommitCommand,
   isSuccessfulGitCommitOutput
@@ -101,11 +104,12 @@ test("Issue #30-1 & #30-2: buildPostCompactAnchorText renders explicit sessionId
   const validId = "conv-uuid-30-a1b2c3d4";
   const withValidId = buildPostCompactAnchorText({
     sessionId: validId,
-    userConstraints: ["禁止修改 config/prod.json"],
+    userConstraints: ["禁止修改 config/prod.json", "允许修改\tconfig/a  b.json\u0000一次"],
     userConstraintsOmitted: true,
     openTasks: ["Ship issue 30 fix"]
   });
   const expectedCall = `ctx_resume({ sessionId: ${JSON.stringify(validId)} })`;
+  assert.ok(withValidId.includes("允许修改\tconfig/a  b.json 一次"));
   assert.ok(
     withValidId.includes(`Some user constraints were omitted from this preview. Call ${expectedCall} for the remaining instructions.`),
     `omitted hint must include explicit sessionId: ${withValidId}`
@@ -667,6 +671,306 @@ test("Issue #31-B2: Flag-changed CLI pass, broad suite after ad-hoc negative tes
   cp = storeAfterCommit.getSessionCheckpoint(convId);
   assert.equal(cp.lastTest?.ok, true, "real git commit must mark prior failure resolved in SQLite checkpoint");
   assert.equal(cp.lastTest?.unresolvedFailures, undefined);
+});
+
+// A real check result lands in SQLite after the planner launches the command,
+// before the next user turn. Anchor both clocks to the same synthetic session.
+function recoveryFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-issue31-recovery-"));
+  const brainRoot = path.join(root, "brain");
+  const dbPath = path.join(root, "test.db");
+  const convId = "conv-aged-probe";
+  const store = new ContextModeStore({ dbPath });
+  t.after(() => {
+    // Windows keeps the database locked until the connection is closed.
+    store.close();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+  });
+  store.open();
+  const cmd = "cli-validate-name test-a";
+  const record = (offset, fields = {}) => {
+    const clock = t.mock.method(Date, "now", () => T0_MS + offset * 1000);
+    try {
+      store.recordVerificationResult(convId, {
+        kind: "test", command: "neg-probe", ruleId: "run_checks", passed: false, exitCode: 1,
+        summary: "Checks: 0/1 passed, 1 failed", failedCommands: [{ name: "neg-probe", command: cmd }],
+        ...fields
+      });
+    } finally { clock.mock.restore(); }
+  };
+  const steps = [
+    { type: "USER_INPUT", step_index: 0, created_at: iso(0), content: "禁止修改 prod.yml。" },
+    hotPlannerTurn(1, 5, [{ id: "n", name: "mcp_agy-dart_fast_run_checks", args: { commands: [{ name: "neg-probe", command: cmd }] } }]),
+    toolResult(2, "n", "Checks: 0/1 passed, 1 failed (wall: 30ms)\n\n## [FAIL (exit 1)] neg-probe (28ms)\n$ " + cmd + "\nRejected"),
+    hotPlannerTurn(3, 10),
+    { type: "USER_INPUT", step_index: 4, created_at: iso(15), content: "second turn" },
+    hotPlannerTurn(5, 20),
+    { type: "USER_INPUT", step_index: 6, created_at: iso(25), content: "third turn" },
+    hotPlannerTurn(7, 30)
+  ];
+  const tools = createTools({
+    store, getCwd: () => root, getSessionId: () => convId, getDirectConversationId: () => "",
+    recoveryBrainRoots: [brainRoot], includeDefaultBrainRoots: false
+  });
+  const write = (rows) => writeConvBrain(brainRoot, convId, { steps: rows, taskMd: "- [/] Keep an open task\n" }).txPath;
+  const anchor = (rows, auto, full = false) => {
+    let transcriptPath = write(rows);
+    if (full) {
+      const copy = path.join(path.dirname(transcriptPath), "transcript_full.jsonl");
+      fs.copyFileSync(transcriptPath, copy);
+      transcriptPath = copy;
+    }
+    const out = runHook(PRE_INVOCATION_HOOK, {
+      conversationId: convId, cwd: root, transcriptPath, invocationNum: auto ? 1 : 0, lastUserInput: "continue"
+    }, { AGY_DART_DB_PATH: dbPath, AGY_DART_CONFIG_PATH: path.join(root, "test.json"), AGY_DART_TEST_BRAIN_ROOTS: brainRoot });
+    assert.equal(out.injectSteps?.length, 1);
+    return out.injectSteps[0].systemMessage.systemMessage;
+  };
+  return { store, convId, cmd, steps, record, write, anchor, resume: () => tools.ctx_resume({ sessionId: convId }) };
+}
+
+test("Issue #31: manual and automatic compaction plus ctx_resume agree on aged probes without erasing evidence", async (t) => {
+  for (const auto of [false, true]) {
+    const { store, convId, steps, record, anchor, resume } = recoveryFixture(t);
+    store.recordModifiedFiles(convId, ["keep.ts"]);
+    record(6);
+    const before = store.getSessionCheckpoint(convId);
+    assert.equal(before.lastTest.unresolvedFailures.length, 1);
+    const episode = auto ? [
+      { type: "USER_INPUT", step_index: 8, created_at: iso(35), content: "continue" },
+      hotPlannerTurn(9, 40, [{ id: "r", name: "read_file", args: { Path: "keep.ts" } }]),
+      toolResult(10, "r", "OK"),
+      { type: "CHECKPOINT", step_index: 11, source: "SYSTEM", status: "DONE", created_at: iso(45),
+        input_tokens: 3000, cache_read_tokens: 180000, output_tokens: 6000, content: "# Resuming from a compaction\n\nAuto mid-turn compaction" }
+    ] : [{ type: "USER_INPUT", step_index: 8, created_at: iso(35), content: "/compact" }];
+    const msg = anchor([...steps, ...episode], auto, auto);
+    assert.doesNotMatch(msg, /Failing checks|neg-probe|cli-validate-name/);
+    for (const term of ["prod.yml", "keep.ts", "Keep an open task", convId]) assert.ok(msg.includes(term), term);
+    const result = await resume();
+    assert.equal(result.sessionCheckpoint.lastTest, null);
+    assert.ok(result.userConstraints.some(x => x.includes("prod.yml")));
+    assert.ok(result.openTasks.some(x => x.includes("Keep an open task")));
+    assert.deepEqual(store.getSessionCheckpoint(convId), before);
+  }
+});
+
+test("Issue #31: both transcript copies must confirm the same expired probe before resume hides it", async (t) => {
+  const { steps, record, write, resume, store, convId } = recoveryFixture(t);
+  record(6);
+  const original = store.getSessionCheckpoint(convId);
+  const compact = write(steps);
+  const full = path.join(path.dirname(compact), "transcript_full.jsonl");
+  const body = fs.readFileSync(compact, "utf8");
+  for (const other of [body.replaceAll("test-a", "test-b"), body + '{"type":"TOOL_RESULT",']) {
+    fs.writeFileSync(full, other);
+    assert.equal((await resume()).sessionCheckpoint.lastTest.ok, false);
+  }
+  fs.writeFileSync(full, body);
+  assert.equal((await resume()).sessionCheckpoint.lastTest, null);
+  assert.deepEqual(store.getSessionCheckpoint(convId), original);
+});
+
+test("Issue #31: retain genuine failures when a newer probe expires and keep accurate unresolved counts", async (t) => {
+  const { steps, record, write, resume, anchor } = recoveryFixture(t);
+  const cmd = "npx vitest run tests/payment.test.ts";
+  record(1, { command: "gradle build", kind: "build", ruleId: "gradle" });
+  record(2, { command: cmd, ruleId: "test-runner", summary: "payment failure" });
+  record(6);
+  const msg = anchor([...steps, { type: "USER_INPUT", step_index: 8, created_at: iso(35), content: "/compact" }], false);
+  assert.match(msg, /payment\.test\.ts/);
+  assert.match(msg, /gradle build/);
+  assert.doesNotMatch(msg, /neg-probe|cli-validate-name/);
+  write(steps);
+  const cp = (await resume()).sessionCheckpoint;
+  assert.equal(cp.lastTest.ok, false);
+  assert.equal(cp.lastTest.command, cmd);
+  assert.equal(cp.lastTest.unresolvedCount, 1);
+  assert.equal(cp.lastBuild.ok, false);
+  record(37, { ruleId: "test-runner", command: "node --test other.test.js", passed: true, exitCode: 0, summary: "OK" });
+  const next = (await resume()).sessionCheckpoint.lastTest;
+  assert.equal(next.ok, true);
+  assert.equal(next.unresolvedCount, 1);
+  assert.equal(next.unresolvedFailures[0].command, cmd);
+});
+
+test("Issue #31: missing evidence, incomplete turns, newer retries, timeouts and missing details are never silently dropped", async (t) => {
+  const { steps, record, write, resume, cmd } = recoveryFixture(t);
+  record(6);
+  const read = async () => (await resume()).sessionCheckpoint.lastTest;
+  const original = await read();
+  assert.equal(original.ok, false);
+  for (const rows of [steps.slice(3), steps.slice(0, 7), steps.map((s, i) => i === 4 ? { ...s, created_at: undefined } : s)]) {
+    write(rows);
+    assert.deepEqual(await read(), original);
+  }
+  const tx = write(steps);
+  fs.appendFileSync(tx, '{"type":"TOOL_RESULT",');
+  assert.deepEqual(await read(), original);
+  write(steps);
+  record(36);
+  assert.equal((await read()).unresolvedFailures[0].command, cmd);
+  record(37, { timedOut: true, outcome: "timeout" });
+  assert.equal((await read()).timedOut, true);
+  record(38, { missingDetails: true, missingFailureCount: 1 });
+  assert.equal((await read()).missingDetails, true);
+});
+
+test("Issue #31: unfamiliar suites, changed arguments and incomplete batches are not expired as probes", async (t) => {
+  const { steps, record, write, resume, cmd } = recoveryFixture(t);
+  for (const command of ["flutter test", "dart test", "node tests/payment.test.mjs", "company-ci run"]) {
+    const rows = JSON.parse(JSON.stringify(steps).replaceAll(cmd, command).replaceAll("neg-probe", "unit-test"));
+    assert.equal(analyzeTranscriptCache(rows).checkStatus.unresolvedFailures.length, 1, command);
+  }
+  assert.equal(analyzeTranscriptCache(steps.slice(0, 7)).checkStatus.unresolvedFailures.length, 1);
+  write(steps);
+  record(6, { failedCommands: [{ name: "neg-probe", command: cmd + " --flag new" }] });
+  assert.equal((await resume()).sessionCheckpoint.lastTest.ok, false);
+  record(7, { summary: "Checks: 0/2 passed, 2 failed" });
+  assert.equal((await resume()).sessionCheckpoint.lastTest.ok, false);
+});
+
+test("Issue #31: passing an unrelated suite does not erase a failed language suite or standalone script", async (t) => {
+  for (const command of ["dart test", "flutter test", "node tests/payment.test.mjs"]) {
+    const { record, resume, steps, write, cmd } = recoveryFixture(t);
+    const rows = JSON.parse(JSON.stringify(steps).replaceAll(cmd, command));
+    rows.push(
+      hotPlannerTurn(8, 35, [{ id: "v", name: "run_checks", args: { commands: [{ name: "suite", command: "npx vitest run" }] } }]),
+      toolResult(9, "v", "Checks: 1/1 passed (wall: 30ms)\n\n## [PASS] suite (28ms)\n$ npx vitest run\nOK")
+    );
+    write(rows);
+    assert.equal(analyzeTranscriptCache(rows).checkStatus.unresolvedFailures[0]?.command, command);
+    record(6, { command, ruleId: "test-runner", summary: "true failure" });
+    for (const pass of ["npx vitest run", "npm test"]) {
+      record(36, { command: pass, passed: true, ruleId: "test-runner", exitCode: 0, summary: "OK" });
+      assert.equal((await resume()).sessionCheckpoint.lastTest.unresolvedFailures?.[0].command, command);
+    }
+    record(38, { command, ruleId: "test-runner", passed: true, exitCode: 0, summary: "OK" });
+    assert.equal((await resume()).sessionCheckpoint.lastTest.unresolvedFailures, undefined);
+  }
+});
+
+test("Issue #31: a filtered Dart or Flutter pass cannot resolve an unrelated test", () => {
+  for (const tool of ["dart", "flutter"]) {
+    const id = args => extractCheckIdentity("test", "", tool + " test " + args);
+    const failure = id("integration_test/payment_test.dart");
+    const legacy = { kind: "test", command: tool + " test --name=old", checkKey: "test:" + tool + ":test" };
+    assert.equal(checkResolution([id("")])(legacy), false);
+    assert.equal(checkResolution([id("--name=old")])(legacy), true);
+    assert.equal(doesPassResolveFailure(id("test/a.dart"), id("test/b.dart")), false);
+    assert.equal(doesPassResolveFailure(id("test/a.dart"), id("integration_test/test/a.dart")), false);
+    assert.equal(doesPassResolveFailure(id("test/a.dart"), id("a.dart")), false);
+    assert.equal(doesPassResolveFailure(id("test/a.dart"), id("")), false);
+    assert.equal(doesPassResolveFailure(id(""), id("test/b.dart")), true);
+    assert.equal(doesPassResolveFailure(id(""), failure), false);
+    for (const args of ["--name=smoke", "-N smoke", "--exclude-tags=slow", "--shard-index=1", "--new-filter=one"]) {
+      assert.equal(doesPassResolveFailure(id(args), failure), false);
+      assert.equal(doesPassResolveFailure(id(args), id("--name=other")), false);
+      assert.equal(doesPassResolveFailure(id(args), id(args)), true);
+    }
+    for (const flag of ["-N", "--name", "--new-filter"]) {
+      const selected = id(flag + ' "CaseSensitiveSelector" test/example.dart');
+      assert.doesNotMatch(JSON.stringify(selected), /CaseSensitiveSelector/i);
+      assert.equal(doesPassResolveFailure(id(flag + " casesensitiveselector test/example.dart"), selected), false);
+    }
+  }
+});
+
+test("Issue #31: a batch needs the original selection, not a command prefix or a count", (t) => {
+  const { record, store, convId } = recoveryFixture(t);
+  const full = "flutter test --name=" + "x".repeat(550) + "private";
+  const pass = command => extractCheckIdentity("test", "", command);
+  const { batchKeys, batchCommands } = extractBatchCheckIdentities([full]);
+  const missing = { batchKeys, batchCommands, batchTotalCount: 1 };
+  assert.equal(doesBatchPassResolveMissingFailure([pass(full.slice(0, 120))], missing), false);
+  assert.equal(doesBatchPassResolveMissingFailure([pass(full)], missing), true);
+  assert.equal(doesBatchPassResolveMissingFailure([pass("npm test")], { batchTotalCount: 1 }), false);
+  const pair = extractBatchCheckIdentities(['dart test -N "x y"', 'dart test -N "x  y"']);
+  assert.equal(pair.identities.length, 2);
+  record(6, { command: full, ruleId: "test-runner", summary: "failed" });
+  for (const command of [full.slice(0, 512), full]) {
+    record(36, { command, ruleId: "test-runner", passed: true, exitCode: 0, summary: "OK" });
+    const left = store.getSessionCheckpoint(convId).lastTest.unresolvedFailures;
+    assert.equal(left?.length ?? 0, command === full ? 0 : 1);
+  }
+});
+
+test("Issue #31: transcript and SQLite match the full target, not a plausible clipped command", (t) => {
+  const { record, store, convId } = recoveryFixture(t);
+  const rows = [];
+  const full = "node --test tests/" + "p".repeat(520) + "/payment.test.mjs";
+  const check = (command, passed, remaining) => {
+    const n = rows.length + 1;
+    const commands = [{ name: "unit", command }];
+    const summary = passed ? "Checks: 1/1 passed" : "Checks: 0/1 passed, 1 failed";
+    rows.push(hotPlannerTurn(n, n, [{ id: "r" + n, name: "run_checks", args: { commands } }]),
+      toolResult(n + 1, "r" + n, summary + "\n\n## [" + (passed ? "PASS" : "FAIL (exit 1)") + "] unit\n$ " + command + "\nresult"));
+    record(n + 1, { command, summary, passed, exitCode: passed ? 0 : 1, batchCommands: commands,
+      passedCommands: passed ? commands : [], failedCommands: passed ? [] : commands });
+    const keys = list => (list || []).map(x => x.checkKey);
+    const persisted = keys(store.getSessionCheckpoint(convId).lastTest.unresolvedFailures);
+    const live = keys(analyzeTranscriptCache(rows).checkStatus.unresolvedFailures);
+    assert.equal(live.length, remaining);
+    assert.deepEqual(persisted, live);
+  };
+  check(full, false, 1);
+  check(full.slice(0, 512), true, 1);
+  check(full, true, 0);
+});
+
+test("Issue #31: an equal-size batch cannot substitute a different target for an unknown failed member", (t) => {
+  const { record, store, convId } = recoveryFixture(t);
+  const known = [{ name: "payments", command: "node --test tests/payment.test.mjs" }];
+  const different = [...known, { name: "orders", command: "node --test tests/orders.test.mjs" }];
+  const summary = "Checks: 0/2 passed, 2 failed";
+  const replay = [
+    hotPlannerTurn(1, 1, [{ id: "a", name: "run_checks", args: { commands: known } }]),
+    toolResult(2, "a", summary),
+    hotPlannerTurn(3, 3, [{ id: "b", name: "run_checks", args: { commands: different } }]),
+    toolResult(4, "b", "Checks: 2/2 passed")
+  ];
+  record(2, { summary, missingDetails: true, missingFailureCount: 2, batchTotalCount: 2, batchCommands: known, failedCommands: [] });
+  record(4, { passed: true, exitCode: 0, failedCommands: [], summary: "Checks: 2/2 passed", batchCommands: different });
+  assert.equal(analyzeTranscriptCache(replay).checkStatus.unresolvedFailures[0]?.missingDetails, true);
+  assert.equal(store.getSessionCheckpoint(convId).lastTest.unresolvedFailures?.[0]?.missingDetails, true);
+});
+
+test("Issue #31: only two distinct completed human turns can retire an explicit probe", (t) => {
+  const { steps } = recoveryFixture(t);
+  for (const [index, override] of [
+    [4, { content: "[agy-dart TTL Keepalive] idle" }],
+    [4, { content: "/compact" }],
+    [4, { created_at: undefined }],
+    [4, { created_at: iso(5) }],
+    [5, { status: "ERROR" }],
+    [5, { status: "CANCELED" }],
+    [6, { created_at: iso(15) }],
+    [6, hotPlannerTurn(6, 25)]
+  ]) {
+    const agedChecks = new Map();
+    const rows = steps.map((step, i) => i === index ? { ...step, ...override } : step);
+    const diag = analyzeTranscriptCache(rows, { agedChecks });
+    assert.equal(diag.checkStatus.unresolvedFailures.length, 1, JSON.stringify(override));
+    assert.equal(agedChecks.size, 0);
+  }
+  const agedChecks = new Map();
+  const result = analyzeTranscriptCache(steps, { agedChecks });
+  assert.equal(result.checkStatus.unresolvedFailures.length, 0);
+  assert.equal(agedChecks.size, 1);
+  assert.ok(!Object.hasOwn(result, "agedChecks"));
+});
+
+test("Issue #31: an unfamiliar check survives unrelated passes in the transcript and checkpoint", (t) => {
+  const { steps, cmd, store, convId, record } = recoveryFixture(t);
+  const command = "company-ci run";
+  const rows = JSON.parse(JSON.stringify(steps).replaceAll(cmd, command).replaceAll("neg-probe", "unit-test"));
+  rows.push(
+    hotPlannerTurn(8, 35, [{ id: "v", name: "run_command", args: { CommandLine: "npm test" } }]),
+    toolResult(9, "v", "Command exited with code 0.\n42 passed", { exit_code: 0 })
+  );
+  assert.equal(analyzeTranscriptCache(rows).checkStatus.unresolvedFailures[0]?.command, command);
+  record(6, { failedCommands: [{ name: "unit-test", command }] });
+  record(36, { command: "npm test", passed: true, ruleId: "test-runner", exitCode: 0, summary: "OK" });
+  assert.equal(store.getSessionCheckpoint(convId).lastTest.unresolvedFailures?.[0]?.command, command);
 });
 
 test("Structural cache-audit gate: hooks/pre-invocation.mjs remains cold-boundary safe with zero mid-session dynamic systemMessage", () => {

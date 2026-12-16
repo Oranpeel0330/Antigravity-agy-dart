@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { extractMatchCenteredSnippetWithMeta } from "./store/fts.js";
+import { recoveryWindow, recoveryMatcher } from "./recovery-chunks.js";
 
 // The digest binds ordinals to this set of resolved human statements, session and
 // workspace. An old handle cannot turn into a different edit grant after a new turn.
@@ -55,35 +55,22 @@ export function instructionPreview(rules, kindOf) {
 }
 
 export function instructionWindow(source, ord, contextChunks) {
-  if (!source || ord >= source.chunks.length) return null;
-  const radius = Math.min(3, Math.max(0, Math.trunc(Number(contextChunks)) || 0));
-  const startOrd = Math.max(0, ord - radius), endOrd = Math.min(source.chunks.length - 1, ord + radius);
-  return { sourceId: source.sourceId, label: source.incomplete ? "User instructions (partial evidence)" : "User instructions",
-    kind: "user_instructions", ord, startOrd, endOrd, chunkCount: source.chunks.length, hasPrev: startOrd > 0,
-    hasNext: endOrd + 1 < source.chunks.length, chunks: source.chunks.slice(startOrd, endOrd + 1) };
+  if (!source) return null;
+  return recoveryWindow({ sourceId: source.sourceId, chunks: source.chunks, kind: "user_instructions",
+    label: source.incomplete ? "User instructions (partial evidence)" : "User instructions" }, ord, contextChunks);
 }
 
 export function appendInstructionMatches(result, source, queries) {
   if (!source) return;
   result.truncatedHits ??= [];
-  const terms = [...new Set(queries.map(q => q.trim().toLowerCase()).filter(Boolean))];
+  const matcher = recoveryMatcher(queries);
   const skip = Math.max(0, result.offset - result.totalMatches);
   let seen = 0;
-  const longest = terms.reduce((max, term) => Math.max(max, term.length), 1);
   for (const { ord, title, body, rule, startChar } of source.chunks) {
-    const lower = body.toLowerCase();
-    // Look beyond a split so a path or other literal crossing it still has
-    // a definite first ordinal. Matches beginning in the next chunk belong there.
-    const suffix = source.rules[rule].slice(startChar + body.length, startChar + body.length + longest - 1);
-    const searchable = lower + suffix.toLowerCase();
-    let matches = 0, end = body.length;
-    for (const term of terms) {
-      const at = searchable.indexOf(term);
-      if (at >= 0 && at < lower.length) { matches++; end = Math.max(end, at + term.length); }
-    }
-    if (!matches) continue;
-    if (++seen <= skip || result.hits.length >= result.limit) continue;
-    const { snippet, truncated } = extractMatchCenteredSnippetWithMeta((body + suffix).slice(0, end), terms);
+    const hit = matcher.match(body, source.rules[rule], startChar);
+    if (!hit || ++seen <= skip || result.hits.length >= result.limit) continue;
+    const { matches } = hit;
+    const { snippet, truncated } = hit.preview();
     result.hits.push({ sourceId: source.sourceId, ord, title, rrfScore: 0, matches, snippet });
     result.truncatedHits.push(truncated);
   }

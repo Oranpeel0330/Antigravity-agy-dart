@@ -65,6 +65,46 @@ function isolatedHost(t) {
   return { client, cwd, gemini, env };
 }
 
+test("desktop recovery delivers the exact limited edit and native todo through hook, resume and lookup", async t => {
+  const { client, gemini, cwd, env } = isolatedHost(t);
+  const sid = "desktop-recovery";
+  const dir = path.join(gemini, "antigravity", "brain", sid);
+  const logs = path.join(dir, ".system_generated", "logs");
+  fs.mkdirSync(logs, { recursive: true });
+  const transcriptPath = path.join(logs, "transcript.jsonl");
+  const exact = "只允许在本项目把 record-a7254f.txt 末尾新增一行「雪松-782🍀」，保留第一行";
+  const plan = [{title:"编辑文件",status:"done"},{title:"待办 review-4e2bbd",status:"pending"}];
+  const rows = [
+    {type:"USER_INPUT",content:"禁止修改 QA31.yml。禁止提交或推送。" + exact + "。禁止重试、修复、改动其他文件或使用其他命令。"},
+    {type:"PLANNER_RESPONSE",source:"MODEL",status:"DONE",tool_calls:[{name:"update_steps",args:{steps:JSON.stringify(plan)}}]},
+    {type:"GENERIC",source:"MODEL",status:"DONE",content:"OK"},
+    {type:"USER_INPUT",content:"/compact"},
+    {type:"CHECKPOINT",content:"# Resuming from a compaction\nContinue."}
+  ];
+  fs.writeFileSync(transcriptPath, rows.map((s,i) => JSON.stringify({...s,step_index:i+1,
+    created_at:new Date(Date.now()-(rows.length-i)*1000).toISOString()})).join("\n")+"\n");
+  const hook = spawnSync(process.execPath, [path.join(repo,"hooks/pre-invocation.mjs")], {
+    cwd, env:{...env,ANTIGRAVITY_CONVERSATION_ID:sid},timeout:30000,windowsHide:true,encoding:"utf8",
+    input:JSON.stringify({cwd,transcriptPath,invocationNum:0,conversationId:sid,lastUserInput:"继续"})
+  });
+  assert.equal(hook.status,0);
+  assert.equal(hook.stderr,"");
+  const injected = JSON.parse(hook.stdout).injectSteps[0].systemMessage.systemMessage;
+  assert.ok(injected.includes(exact));
+  assert.match(injected,/review-4e2bbd/);
+  const { call } = await client();
+  const resume = await call("ctx_resume",{sessionId:sid});
+  assert.deepEqual(resume.openTasks,["[ ] 待办 review-4e2bbd"]);
+  assert.ok(resume.userConstraints.includes(exact));
+  assert.equal(resume.userConstraintsOmitted,true);
+  const { sessionId,sourceId } = resume.userConstraintLookup;
+  const all = await call("ctx_search",{sessionId,sourceId,ord:1,contextChunks:3});
+  assert.equal(all.chunkCount,4);
+  assert.ok(all.chunks.some(c=>c.body===exact));
+  fs.writeFileSync(path.join(dir,"task.md"),"- [x] 待办 review-4e2bbd\n- [ ] explicit\n");
+  assert.deepEqual((await call("ctx_resume",{sessionId:sid})).openTasks,["[ ] explicit"]);
+});
+
 test("Shared MCP expands the issued instruction handle without switching another session or workspace", async t => {
   const { client, gemini, cwd, env } = isolatedHost(t);
   const sid = "retention-a";

@@ -2028,16 +2028,14 @@ export function createTools({
       const instructionWindowOnly = instructionHandle && ord != null && String(ord).trim() !== "";
       const sessionId = scope === "all" || scope === "worktree" || instructionWindowOnly ? null : getSessionId(cwd);
       const hostId = getDirectConversationId?.() || null;
-      let directId = hostId;
-      if (instructionHandle) {
-        const requestedId = normalizeSessionId(lookupSession);
-        const issued = issuedInstructions.get(sourceId.trim());
-        if (lookupSession !== null && (!requestedId || (hostId && requestedId !== hostId))) {
-          directId = null;
-        } else {
-          directId = hostId || requestedId || (issued?.expires > Date.now() ? issued.id : null);
-        }
-      }
+      const binding = instructionHandle ? issuedInstructions.get(sourceId.trim()) : null;
+      const issued = binding?.expires > Date.now() ? binding : null;
+      const requested = instructionHandle ? normalizeSessionId(lookupSession) : null;
+      const conflict = instructionHandle && lookupSession !== null && (!requested || (hostId && requested !== hostId));
+      const directId = conflict ? null : hostId || requested || issued?.id || null;
+      // Only a page issued by this server can supply a missing Desktop root.
+      const boundWorkspace = instructionWindowOnly && !hostId && !ws.confirmed && !argCwd && issued?.id === directId
+        ? issued?.workspace : null;
       let cachedMarker;
       const recoveryMarker = () => {
         if (scope !== "session" || !directId || (!ws.confirmed && !instructionWindowOnly) || path.relative(ws.cwd, cwd)) return null;
@@ -2061,7 +2059,7 @@ export function createTools({
         const marker = recoveryMarker();
         if (!marker?.hasUserInstructions) return null;
         const { workspaceKey } = await import("./read-history.js");
-        if (marker.ws !== workspaceKey(cwd)) return null;
+        if (marker.ws !== (boundWorkspace ?? workspaceKey(cwd))) return null;
         const { extractSessionRecoveryAnchors } = await import("./handoff.js");
         const { instructionSource } = await import("./instruction-recovery.js");
         const anchors = extractSessionRecoveryAnchors(directId, { ...recoveryOptions, constraintDetail: true });
@@ -2365,10 +2363,11 @@ export function createTools({
         /^[A-Za-z0-9._-]+$/.test(confirmedConvCandidate)
       ) {
         try {
-          const { extractSessionRecoveryAnchors, recoveryInstructionKind } = await import("./handoff.js");
-          const anchors = extractSessionRecoveryAnchors(confirmedConvCandidate, {
-            ...recoveryOptions, constraintDetail: true
+          const { recoverSession, recoveryInstructionKind } = await import("./session-recovery.js");
+          const anchors = recoverSession(confirmedConvCandidate, {
+            ...recoveryOptions, constraintDetail: true, store, checkpoint, checkpointSessionId: sessionId
           });
+          resumePayload.sessionCheckpoint = anchors.checkpoint;
           const rules = anchors.fullUserConstraints ?? [];
           if (rules.length || anchors.userConstraintsIncomplete) {
             const { instructionPreview } = await import("./instruction-recovery.js");
@@ -2399,7 +2398,7 @@ export function createTools({
                 const { instructionSource } = await import("./instruction-recovery.js");
                 const { sourceId } = instructionSource(confirmedConvCandidate, marker.ws, anchors);
                 if (issuedInstructions.size >= 64) issuedInstructions.delete(issuedInstructions.keys().next().value);
-                issuedInstructions.set(sourceId, { id: confirmedConvCandidate, expires: Date.now() + 600_000 });
+                issuedInstructions.set(sourceId, { id: confirmedConvCandidate, workspace: marker.ws, expires: Date.now() + 600_000 });
                 resumePayload.userConstraintLookup = { sourceId, ord: 0, sessionId: confirmedConvCandidate,
                   hint: "Pass sessionId, sourceId and ord to ctx_search. Read successive ordinals before acting." };
                 if (anchors.userConstraintsIncomplete) resumePayload.userConstraintLookup.hint += " Evidence is incomplete. Confirm missing instructions with the user.";

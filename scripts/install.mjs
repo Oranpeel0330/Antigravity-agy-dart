@@ -15,6 +15,7 @@ import {
   inspectManagedIslandBinary,
   MANAGED_ISLAND_BIN_FILES
 } from "../sidecars/dashboard/island-binary.mjs";
+import { inspectDashboardRuntime, PANEL_ENTRY } from "../sidecars/dashboard/runtime-discovery.mjs";
 import { readLocalVersion } from "../sidecars/dashboard/version-check.mjs";
 
 const __selfPath = path.resolve(fileURLToPath(import.meta.url));
@@ -981,14 +982,28 @@ async function verifySessionStart(hookScript, sampleDir, dbPath, { hooksJsonPath
   return { durationMs: Date.now() - t0, bytes: Buffer.byteLength(msg, "utf8") };
 }
 
-export async function runDoctor(targetDir, { json = false, showStarHint = true } = {}) {
+function printDashboardRuntime({ status, instances, truncated }) {
+  if (!instances.length) {
+    const label = status === "unverified" ? "could not verify" : "not detected";
+    console.log(`  - Sidecar live  : ${label} (open via ${PANEL_ENTRY})`);
+  }
+  for (const { source, mode, port, url } of instances) {
+    const label = source === "cli" ? "CLI standalone" : mode;
+    console.log(`  - Sidecar live  : running (${label}, port ${port}) ${url}`);
+  }
+  if (truncated) console.log("    More dashboard instances registered than checked.");
+}
+
+export async function runDoctor(targetDir, { json = false, showStarHint = true, includeCli = false } = {}) {
+  const sidecarRuntime = await inspectDashboardRuntime(targetDir, getHomeDir(), includeCli ? REPO_ROOT : null);
   const nodeVer = await checkNodeAndSqlite();
   const exists = await pathExists(targetDir);
   if (!exists) {
     if (json) {
-      console.log(JSON.stringify({ ok: false, installed: false, targetDir }, null, 2));
+      console.log(JSON.stringify({ ok: false, installed: false, targetDir, sidecarRuntime }, null, 2));
     } else {
-      console.log(`agy-dart is not installed at: ${targetDir}`);
+      console.log("agy-dart is not installed at: " + targetDir);
+      if (sidecarRuntime.instances.length) printDashboardRuntime(sidecarRuntime);
     }
     return false;
   }
@@ -1168,6 +1183,7 @@ export async function runDoctor(targetDir, { json = false, showStarHint = true }
               stop: hasStopHook && hasStopCfg && hasWatchdog
             },
             sidecar: hasSidecar,
+            sidecarRuntime,
             islandBinary,
             manifests: hasPluginJson && hasMcpConfig,
             config: configSnapshotSummary,
@@ -1197,6 +1213,7 @@ export async function runDoctor(targetDir, { json = false, showStarHint = true }
     console.log(`  - PreInvocation : ${hasPreInvHook && hasPreInvCfg ? "OK (UI-only KV-cache watermark/TTL & watchdog lease)" : "MISSING"}`);
     console.log(`  - Stop          : ${hasStopHook && hasStopCfg && hasWatchdog ? "OK (Sidecar Stall Watchdog IDLE lease transition)" : "MISSING"}`);
     console.log(`  - Sidecar UI    : ${hasSidecar ? "OK (sidecars/dashboard present)" : "MISSING"}`);
+    printDashboardRuntime(sidecarRuntime);
     if (islandBinary.supported) {
       const islandStatusText =
         islandBinary.status === "verified"
@@ -1872,6 +1889,8 @@ async function runInstall(opts) {
   if (!ok) throw new Error("Post-install health check failed.");
 
   console.log("\nDone! Restart Antigravity (or reload window) and open a new conversation to activate agy-dart.");
+  console.log("Antigravity 2.40+ panel: expand the right Aux Pane and select agy-dart Context, or open " + PANEL_ENTRY);
+  console.log('To start the floating island with the dashboard, set "islandAutoLaunch": true in ~/.agy-dart/config.json.');
   printStarFollowupHint({ mode: "install" });
 }
 
@@ -2108,7 +2127,9 @@ async function main() {
     }
     case "doctor":
     case "status": {
-      const ok = await runDoctor(opts.targetDir, { json: opts.json, showStarHint: !opts.json });
+      const ok = await runDoctor(opts.targetDir, {
+        json: opts.json, showStarHint: !opts.json, includeCli: !opts.isProject && !opts.isCustomTarget
+      });
       if (!ok) process.exitCode = 1;
       break;
     }

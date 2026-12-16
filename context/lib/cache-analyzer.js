@@ -1,6 +1,7 @@
 import { emptyHostIdleWakeups, idleWakeupMinutes } from "./idle-wakeup-guard.js";
 import { computeStepCostUsd } from "./cache/profiles.js";
 import {
+  checkResolution,
   classifyCheckKind,
   clauseHasFilterStage,
   doesBatchPassResolveMissingFailure,
@@ -11,6 +12,7 @@ import {
   formatCheckDisplayName,
   getFailFastTrailingClauses,
   isAdhocInspectionRunCheckBlock,
+  isAdhocProbe,
   isConvergingVerifyCommand,
   isFilterTerminalCommand,
   isNonConvergingPassCommand,
@@ -3678,8 +3680,8 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let prevCompactSubCtx = 0;
   let prevCompactModel = "";
   let seenPrimaryCompactTurn = false;
-  let primaryUserTurnIdx = 0;
-  let primaryCompletedTurnCount = 0;
+  let pendingTurn = null;
+  const completedTurns = [];
 
   const seenReadSignatures = new Set();
 
@@ -3696,7 +3698,6 @@ export function analyzeTranscriptCache(steps, options = {}) {
   const deferredBgPasses = new Map(); // launchEditEpoch -> max launchStep of passed checks waiting for same-epoch siblings
   const epochBgFailedStep = new Map(); // launchEditEpoch -> max settlement step index of a real check failure in that epoch
   let checkSeq = 0;
-  let latestBroadPassSeq = 0;
   let latestCheck = null;
   const checkSlots = new Map(); // checkKey -> latest confirmed pass/fail record for that specific check identity
   const checkHistory = []; // bounded chronological check settlements (including stale late background notices)
@@ -3710,18 +3711,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
     }
   };
 
-  const resolveMissingRunChecksFailures = (passEpoch, passStepIndex, passBatchIds = [], passTotalCount = 0) => {
-    for (const [k, slot] of Array.from(checkSlots.entries())) {
-      if (slot && slot.outcome === "fail" && slot.missingDetails) {
-        if ((slot.editEpoch ?? 0) > passEpoch) continue;
-        if (slot.editEpoch === passEpoch && (slot.stepIndex ?? -1) >= passStepIndex && passStepIndex >= 0) {
-          continue;
-        }
-        if (!doesBatchPassResolveMissingFailure(passBatchIds, slot, { passTotalCount })) {
-          continue;
-        }
-        checkSlots.delete(k);
-      }
+  const canSupersede = (slot, epoch, step) =>
+    (slot.editEpoch ?? 0) < epoch || ((slot.editEpoch ?? 0) === epoch && (step < 0 || (slot.stepIndex ?? -1) < step));
+
+  const resolveChecks = (passes, epoch, step, batch = false) => {
+    const resolves = checkResolution(passes, { batch });
+    for (const [key, slot] of checkSlots) {
+      if (slot.outcome !== "fail" || slot.missingDetails !== batch || !canSupersede(slot, epoch, step)) continue;
+      if (resolves(slot)) checkSlots.delete(key);
     }
   };
 
@@ -3826,8 +3823,6 @@ export function analyzeTranscriptCache(steps, options = {}) {
         launchStep: effectiveLaunchStep,
         stepIndex,
         seq: checkSeq,
-        _userTurnIdx: primaryUserTurnIdx,
-        _completedTurnsAtRecord: primaryCompletedTurnCount,
         at: at || null
       };
       checkSlots.set(identity.checkKey, rec);
@@ -3838,27 +3833,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
     // outcome === "pass"
     const passIdentities = extractCompoundPassIdentities(safeKind, name, command || cleanCmd);
     if (passIdentities.length === 0) return;
-    const effectivePassIds = passIdentities;
     const prevSameSlot = checkSlots.get(identity.checkKey);
-    if (prevSameSlot && prevSameSlot.outcome === "fail") {
-      if ((prevSameSlot.editEpoch ?? 0) > recEpoch) return;
-      if (prevSameSlot.editEpoch === recEpoch && (prevSameSlot.stepIndex ?? -1) >= stepIndex && stepIndex >= 0) {
-        return;
-      }
-    }
-    for (const [slotKey, slot] of Array.from(checkSlots.entries())) {
-      if (!slot || slot.outcome !== "fail") continue;
-      const failId = slot._identity || extractCheckIdentity(slot.kind, slot.name, slot.command, { missingDetails: slot.missingDetails });
-      if (!effectivePassIds.some((pid) => doesPassResolveFailure(pid, failId))) continue;
-      if ((slot.editEpoch ?? 0) > recEpoch) continue;
-      if (slot.editEpoch === recEpoch && (slot.stepIndex ?? -1) >= stepIndex && stepIndex >= 0) {
-        continue;
-      }
-      checkSlots.delete(slotKey);
-    }
-    if (effectivePassIds.some((pid) => pid && pid.isBroad)) {
-      latestBroadPassSeq = checkSeq;
-    }
+    if (prevSameSlot?.outcome === "fail" && !canSupersede(prevSameSlot, recEpoch, stepIndex)) return;
+    resolveChecks(passIdentities, recEpoch, stepIndex);
     const rec = {
       outcome: "pass",
       kind: safeKind,
@@ -4383,9 +4360,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
       // New user turn starts: clear previous turn's tool attribution so user prompt growth isn't misattributed
       if (!stepIsSubagent) {
         inToolLoop = false;
-        if (!isSlashCompactText(userText)) {
-          primaryUserTurnIdx += 1;
-        }
+        const start = parseTimeMs(step.created_at);
+        pendingTurn = start != null && userText.trim() && !isSlashCompactText(userText) && !TTL_KEEPALIVE_STEP_RE.test(userText)
+          ? { index: i, start } : null;
       }
       if (turnMeta.length > 0 && isSlashCompactText(userText)) {
         compactionSincePrevUsage = true;
@@ -5116,7 +5093,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
                 ? info.runChecksEval
                 : evaluateRunChecksResult(rText, staticCandidateFiles);
             if (rc.recognized) {
-              const batchMeta = extractBatchCheckIdentities(info.args?.commands, rc.blockResults || []);
+              const batchMeta = extractBatchCheckIdentities(info.args?.commands, rc.blockResults, { passing: rc.outcome === "pass" });
               const batchTotalCount = Number(rc.headerTotalCount || batchMeta.identities.length || 0);
               const passedBatchNames =
                 rc.outcome === "pass" && Array.isArray(rc.blockResults)
@@ -5162,7 +5139,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
               } else if (rc.outcome === "pass") {
                 turnHasConvergingPass = true;
                 if ((rc.headerFailedCount ?? 0) === 0) {
-                  resolveMissingRunChecksFailures(editEpoch, i, batchMeta.identities, batchTotalCount);
+                  resolveChecks(batchMeta.identities, editEpoch, i, true);
                 }
               }
               continue;
@@ -5879,7 +5856,13 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
     const hasStepToolCalls = Array.isArray(step.tool_calls) && step.tool_calls.length > 0;
     if (!stepIsSubagent && !isTurnAborted && !isExplicitCompactStep && !hasStepToolCalls) {
-      primaryCompletedTurnCount += 1;
+      // Count a user request once, even if its reply spans multiple planner messages.
+      if (pendingTurn && tMs != null && tMs >= pendingTurn.start &&
+          !/^(?:error|failed|pending|running|in_progress)$/i.test(step.status || "")) {
+        completedTurns.push(pendingTurn);
+        if (completedTurns.length > 2) completedTurns.shift();
+        pendingTurn = null;
+      }
       if (compactionEpisodeKey && i > episodeOpenedAtStepIndex) {
         postCompactHasCompletedTurn = true;
       }
@@ -6260,29 +6243,24 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
   const stripInternalCheckFields = (rec) => {
     if (!rec || typeof rec !== "object") return null;
-    const { _identity, _batchIdentities, _userTurnIdx, _completedTurnsAtRecord, ...clean } = rec;
+    const { _identity, _batchIdentities, ...clean } = rec;
     return clean;
   };
-  const isAgedZombieFailure = (rec) => {
-    if (!rec || rec.outcome !== "fail") return false;
-    const isAdhocCheck =
-      rec.kind !== "build" && !rec.missingDetails && !isRealVerifyCommand(rec.command || "");
-    if (!isAdhocCheck) return false;
-    if (latestBroadPassSeq > (rec.seq || 0)) {
-      return true;
-    }
-    const turnsElapsed = primaryUserTurnIdx - (rec._userTurnIdx ?? 0);
-    const completedElapsed = primaryCompletedTurnCount - (rec._completedTurnsAtRecord ?? 0);
-    return turnsElapsed >= 2 && completedElapsed >= 2;
-  };
-  const unresolvedFailures = Array.from(checkSlots.values())
-    .filter((r) => r && r.outcome === "fail" && !isAgedZombieFailure(r))
-    .sort((a, b) => (b.seq || 0) - (a.seq || 0))
-    .map((r) => stripInternalCheckFields(r));
-  const latestRealFailure = unresolvedFailures[0] || null;
+  // Expiration is a projection, never proof that a failed command passed.
+  const [first, second] = completedTurns;
+  const unresolvedFailures = [];
   const checksByKind = {};
   for (const rec of checkSlots.values()) {
-    if (!rec || isAgedZombieFailure(rec)) continue;
+    if (rec.outcome === "fail") {
+      const launched = parseTimeMs(rec.at);
+      if (second && rec.stepIndex < first.index && launched != null && launched < first.start &&
+          first.start < second.start && isAdhocProbe(rec)) {
+        options.agedChecks?.set(rec.checkKey, { command: rec.command, name: rec.name, launched, before: first.start });
+        if (rec === latestCheck) latestCheck = null;
+        continue;
+      }
+      unresolvedFailures.push(stripInternalCheckFields(rec));
+    }
     const k = rec.kind || "check";
     const cur = checksByKind[k];
     if (!cur) {
@@ -6293,8 +6271,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
       checksByKind[k] = stripInternalCheckFields(rec);
     }
   }
-  const effectiveLatestCheck =
-    latestCheck && isAgedZombieFailure(latestCheck) ? null : stripInternalCheckFields(latestCheck);
+  unresolvedFailures.sort((a, b) => b.seq - a.seq);
+  const latestRealFailure = unresolvedFailures[0] || null;
+  const effectiveLatestCheck = stripInternalCheckFields(latestCheck);
   const checkStatus = {
     latestCheck: effectiveLatestCheck,
     latestRealFailure: latestRealFailure ? { ...latestRealFailure } : null,

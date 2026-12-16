@@ -173,3 +173,202 @@ test("a native single read without IDs needs a completed numbered host receipt",
   assert.ok(window.found);
   assert.equal(window.chunks[0].body, receipt.content);
 });
+
+const nativeCall = Path => ({name:"read_file",args:{Path}});
+const nativeReply = (step_index, value, range="Showing lines 1-1 of 1") => ({
+  type:"GENERIC", source:"MODEL", status:"DONE", step_index, created_at:"2026-12-15T19:52:03Z",
+  content:"Created At: 2026-12-15T11:52:03-08:00\nCompleted At: 2026-12-15T11:52:04-08:00\n"+range+"\n1: "+value
+});
+
+test("parallel Desktop read receipts retain delivered text without guessing a filename, including tail fragments", async t => {
+  const {api,write,cwd,store,sid}=fixture(t);
+  const calls=planner([nativeCall("east.md"),nativeCall("west.md"),nativeCall("south.md")]);
+  const original=nativeReply(2,"rotation-policy 西港  6.40%🍀");
+  const partial=nativeReply(3,"rotation-policy visible","Partial read (lines 1-366 of 366). Showing bytes 0-46080 of 46384 in this line range, truncated at the 46080-byte limit.");
+  const rows=[calls,original,partial,{...original,step_index:4},checkpoint];
+  write("transcript.jsonl",rows);
+  write("transcript_full.jsonl",rows.map(r=>({...r,extra:"full"})));
+  fs.writeFileSync(path.join(cwd,"east.md"),"rotation-policy later overwrite");
+  await api.ctx_resume();
+  const result=await api.ctx_search(query);
+  assert.equal(result.totalMatches,3);
+  assert.equal(new Set(result.hits.map(h=>h.sourceId)).size,3);
+  for(const [i,hit] of result.hits.entries()) {
+    assert.match(hit.title,/parallel.*file unconfirmed/i);
+    assert.doesNotMatch(hit.title,/east\.md|west\.md|south\.md/);
+    const exact=await api.ctx_search({sourceId:hit.sourceId,ord:hit.ord});
+    assert.equal(exact.chunks[0].body,rows[i+1].content);
+  }
+  assert.doesNotMatch(store.getTimedMeta("read_history:"+sid),/rotation-policy|east\.md|西港/);
+  fs.writeFileSync(path.join(cwd,".antigravityignore"),"west.md\n");
+  assert.equal((await api.ctx_search(query)).totalMatches,0);
+  assert.equal((await api.ctx_search({sourceId:result.hits[0].sourceId,ord:0})).found,false);
+});
+
+test("parallel native reads require a complete, visible, unambiguous tool group",async t=>{
+  const {api,write,cwd}=fixture(t);
+  const a=nativeCall("east.md"), b=nativeCall("west.md");
+  const r=nativeReply(1,"rotation-policy unsafe"), s={...r,step_index:2};
+  const invalid=[
+    [a,{name:"run_command"}],[a,slice("west.md")],[a,nativeCall(".env")],[a,nativeCall("../outside")],
+    [a,{...b,id:"unpaired"}],[a,{...b,args:{...b.args,cwd:path.dirname(cwd)}}]
+  ];
+  const rows=invalid.flatMap(calls=>[planner(calls),r,s]);
+  for (const bad of [{content:"unframed"},{source:"USER"},{status:"CANCELLED"},{tool_call_id:"unknown"},
+    {file_path:"third.md"},{tool_name:"run_command"},{conversation_id:"different"},{type:"SYSTEM_MESSAGE"}]) {
+    rows.push(planner([a,b]),r,{...s,...bad});
+  }
+  rows.push(planner([a,b]),{...r,content:"unframed"},r,s,
+    planner([a,b]),r,{...s,step_index:r.step_index},planner([a,b]),r,checkpoint,s);
+  write("transcript.jsonl",rows);
+  await api.ctx_resume();
+  assert.equal((await api.ctx_search(query)).totalMatches,0);
+});
+
+test("a clipped Desktop mirror yields to its verified full receipt, retaining short handles and rotation fallback",async t=>{
+  const {api,write,cwd}=fixture(t);
+  const files=["east.md","west.md"].map(f=>path.join(cwd,f));
+  const calls=planner(files.map(nativeCall)), encoded=planner(files.map(f=>nativeCall(JSON.stringify(f))));
+  const gap="完整  detail 🍀",clip="\n<truncated "+Buffer.byteLength(gap)+" bytes>\n";
+  const value="rotation-policy header ";
+  const brief=nativeReply(9,value+clip+" suffix"),other=nativeReply(10,"other reply");
+  const full=nativeReply(9,value+gap+" suffix");
+  write("transcript.jsonl",[encoded,brief,other,checkpoint]);
+  await api.ctx_resume();
+  const original=(await api.ctx_search(query)).hits[0];
+  assert.ok(original);
+  write("transcript_full.jsonl",[calls,full,other,checkpoint]);
+  await api.ctx_resume();
+  const found=await api.ctx_search(query);
+  assert.equal(found.totalMatches,1);
+  assert.ok(found.hits[0].snippet.includes(gap));
+  const short=await api.ctx_search({sourceId:original.sourceId,ord:0});
+  assert.equal(short.chunks[0].body,brief.content);
+  assert.equal((await api.ctx_search({...query,offset:1})).totalMatches,1);
+  write("transcript_full.jsonl",[]);
+  assert.equal((await api.ctx_search(query)).hits[0].sourceId,original.sourceId);
+  for (const changed of [value+gap+" longer suffix",value+gap+" SUFFIX"]) {
+    write("transcript_full.jsonl",[calls,nativeReply(9,changed),other,checkpoint]);
+    await api.ctx_resume();
+    assert.equal((await api.ctx_search(query)).totalMatches,2);
+  }
+  fs.writeFileSync(path.join(cwd,".antigravityignore"),"west.md\n");
+  assert.equal((await api.ctx_search(query)).totalMatches,0);
+});
+
+test("a term spanning a full-history UTF-8 split is searchable without inventing matches across lines", async t => {
+  const {api,write,cwd}=fixture(t);
+  const file=path.join(cwd,"one.txt");
+  const receipt=nativeReply(2,"a".repeat(3192)+"MIDDENXX"+"b".repeat(880));
+  const bytes=Buffer.byteLength(receipt.content);
+  const short={ ...receipt, content:receipt.content.slice(0,2048)+"\n<truncated "+(bytes-4096)+" bytes>\n"+receipt.content.slice(-2048) };
+  write("transcript.jsonl",[planner([nativeCall(JSON.stringify(file))]),short,checkpoint]);
+  write("transcript_full.jsonl",[planner([nativeCall(file)]),receipt,
+    planner([nativeCall("wide.txt")]),nativeReply(4,"甲".repeat(1064)+"甲乙🍀新章"+"乙".repeat(100)),
+    planner([nativeCall("lines.txt")]),nativeReply(6,"a".repeat(3190)+"END\nNEXT"),checkpoint]);
+  await api.ctx_resume();
+  for(const term of ["MIDDENXX","甲乙🍀新章"]) {
+    const result=await api.ctx_search({queries:[term]});
+    assert.equal(result.totalMatches,1);
+    const {sourceId,ord,snippet}=result.hits[0];
+    assert.ok(snippet.includes(term));
+    const win=await api.ctx_search({sourceId,ord,contextChunks:1});
+    assert.ok(win.chunks.map(c=>c.body).join("").includes(term));
+    assert.equal((await api.ctx_search({queries:[term],offset:1})).returned,0);
+  }
+  assert.equal((await api.ctx_search({queries:["ENDNEXT"]})).totalMatches,0);
+});
+
+test("complete same-time parallel mirrors survive full-log rotation without losing repeated reads",async t=>{
+  const {api,write,cwd}=fixture(t);
+  const paths=["one.txt","two.txt"].map(f=>path.join(cwd,f));
+  const replies=[2,3].map(step=>nativeReply(step,"rotation-policy repeated"));
+  write("transcript.jsonl",[planner(paths.map(p=>nativeCall(JSON.stringify(p)))),...replies,checkpoint]);
+  write("transcript_full.jsonl",[planner(paths.map(nativeCall)),...replies,checkpoint]);
+  await api.ctx_resume();
+  const before=(await api.ctx_search(query)).hits;
+  assert.equal(before.length,2);
+  write("transcript_full.jsonl",[]);
+  assert.deepEqual((await api.ctx_search(query)).hits.map(h=>h.sourceId),before.map(h=>h.sourceId));
+  for(const h of before)assert.equal((await api.ctx_search({sourceId:h.sourceId,ord:h.ord})).found,true);
+});
+
+test("identical anonymous deliveries without step numbers retain multiplicity across pages and rotation", async t => {
+  const { api, write } = fixture(t);
+  const plan = planner(["one.txt", "two.txt"].map(nativeCall));
+  const receipt = nativeReply(undefined, "rotation-policy duplicate");
+  const rows = [plan, receipt, receipt, checkpoint];
+  write("transcript.jsonl", rows);
+  write("transcript_full.jsonl", rows);
+  await api.ctx_resume();
+  const first = await api.ctx_search({ ...query, limit: 1 });
+  assert.equal(first.totalMatches, 2);
+  const second = await api.ctx_search({ ...query, offset: 1, limit: 1 });
+  const ids = [first.hits[0].sourceId, second.hits[0].sourceId];
+  assert.notEqual(ids[0], ids[1]);
+  write("transcript_full.jsonl", []);
+  assert.deepEqual((await api.ctx_search(query)).hits.map(hit => hit.sourceId), ids);
+  for (const sourceId of ids) {
+    const expanded = await api.ctx_search({ sourceId, ord: 0 });
+    assert.match(expanded.label, /file unconfirmed/);
+    assert.equal(expanded.chunks[0].body, receipt.content);
+  }
+});
+
+test("an unnumbered exact Desktop mirror retains the old encoded handle", async t => {
+  const { api, write } = fixture(t);
+  const receipt = nativeReply(undefined, "rotation-policy identical");
+  write("transcript.jsonl", [planner([nativeCall(JSON.stringify("ledger.md"))]), receipt, checkpoint]);
+  await api.ctx_resume();
+  const old = (await api.ctx_search(query)).hits[0].sourceId;
+  write("transcript_full.jsonl", [planner([nativeCall("ledger.md")]), receipt, checkpoint]);
+  await api.ctx_resume();
+  assert.equal((await api.ctx_search(query)).totalMatches, 1);
+  assert.equal((await api.ctx_search({ sourceId: old, ord: 0 })).chunks[0].body, receipt.content);
+});
+
+test("an encoded native path keeps pre-upgrade handles but never bypasses current path visibility", async t=>{
+  const {api,write,cwd,sid,store}=fixture(t);
+  const arg=JSON.stringify(path.join(cwd,"local.txt"));
+  const receipt=nativeReply(2,"rotation-policy before upgrade");
+  const encoded=[path.relative(cwd,path.resolve(cwd,arg))];
+  const hash=x=>createHash("sha256").update(JSON.stringify(x)).digest("hex");
+  const legacy="read-history:"+hash([sid,workspaceKey(cwd),encoded,receipt.content]);
+  const group=hash(["read_file",encoded,receipt.content,["time",Date.parse(receipt.created_at)]]);
+  const handle="read-history:"+hash([legacy,group]);
+  write("transcript.jsonl",[planner([nativeCall(arg)]),receipt,checkpoint]);
+  await api.ctx_resume();
+  const old=JSON.parse(store.getTimedMeta("read_history:"+sid));
+  old.logs[0].handles=[[legacy,handle,handle]];
+  old.logs[0].occurrences=[group];
+  store.setTimedMeta("read_history:"+sid,JSON.stringify(old));
+  const hit=(await api.ctx_search(query)).hits[0];
+  assert.equal(hit.sourceId,handle);
+  assert.equal((await api.ctx_search({sourceId:hit.sourceId,ord:hit.ord})).found,true);
+  await api.ctx_resume();
+  assert.equal((await api.ctx_search({sourceId:handle,ord:0})).found,true);
+  fs.writeFileSync(path.join(cwd,".antigravityignore"),"local.txt\n");
+  assert.equal((await api.ctx_search({sourceId:handle,ord:0})).found,false);
+});
+
+test("a parallel receipt checks its whole group once per query and rechecks before using a cached page", async t => {
+  const { api, cwd, write } = fixture(t);
+  const files = Array.from({ length: 8 }, (_, i) => path.join(cwd, "ledger-" + i + ".txt"));
+  const replies = files.map((_, i) => nativeReply(i + 1, "rotation-policy " + i));
+  write("transcript.jsonl", [planner(files.map(nativeCall)), ...replies, checkpoint]);
+  await api.ctx_resume();
+  const stat = fs.lstatSync;
+  let checks = 0;
+  t.mock.method(fs, "lstatSync", (file, ...args) => {
+    if (files.includes(file)) checks++;
+    return stat(file, ...args);
+  });
+  const page = await api.ctx_search({ ...query, limit: 1 });
+  assert.equal(page.totalMatches, files.length);
+  assert.equal(checks, files.length);
+  const next = await api.ctx_search({ ...query, offset: 7, limit: 1 });
+  assert.equal(next.hits.length, 1);
+  assert.notEqual(next.hits[0].sourceId, page.hits[0].sourceId);
+  fs.writeFileSync(path.join(cwd, ".antigravityignore"), "ledger-3.txt\n");
+  assert.equal((await api.ctx_search({ ...query, offset: 7, limit: 1 })).totalMatches, 0);
+});

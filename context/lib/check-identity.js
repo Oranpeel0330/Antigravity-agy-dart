@@ -1,4 +1,4 @@
-import { truncateUtf8Safe } from "./stable-json.js";
+import { sha256Hex, truncateUtf8Safe } from "./stable-json.js";
 
 const CHECK_DURATION_SUFFIX_RE = /\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$/i;
 
@@ -62,6 +62,11 @@ const VERIFY_SCRIPT_INTERPRETER_RE =
 
 const VERIFY_SCRIPT_PATH_RE =
   /(?:^|[\\/])scripts[\\/][a-z0-9_.-]*(?:check|verify|lint|test|validate|build|audit|doctor)[a-z0-9_.-]*$/i;
+
+const JS_TEST_TOOLS = new Set(["vitest", "jest", "mocha", "ava", "playwright", "cypress", "node-test"]);
+const TEST_SUITES = new Set([...JS_TEST_TOOLS, "pkg-test", "pytest", "rspec", "phpunit", "ctest",
+  "cargo-test", "go-test", "deno-test", "dotnet-test"]);
+const DART_TOOLS = new Set(["dart", "flutter"]);
 
 const GENERIC_CHECK_NAMES = new Set([
   "test",
@@ -695,6 +700,7 @@ export function isZeroMatchFilterCommand(commandText) {
 function matchesVerifyScriptStage(boundedStage) {
   const tokens = splitShellArgsSimple(boundedStage);
   if (tokens.length === 0) return false;
+  if (DART_TOOLS.has(tokens[0].replace(/\.(?:exe|bat|cmd)$/i, "").toLowerCase())) return tokens.includes("test");
   let idx = 0;
   if (VERIFY_SCRIPT_INTERPRETER_RE.test(tokens[0])) {
     idx = 1;
@@ -710,7 +716,8 @@ function matchesVerifyScriptStage(boundedStage) {
     }
   }
   if (idx >= tokens.length) return false;
-  return VERIFY_SCRIPT_PATH_RE.test(tokens[idx]);
+  return VERIFY_SCRIPT_PATH_RE.test(tokens[idx]) ||
+    (idx > 0 && /(?:^|[\\/])(?:[^\\/]+\.(?:test|spec)|(?:tests?|specs?)[\\/].+)\.[cm]?[jt]sx?$/i.test(tokens[idx]));
 }
 
 export function matchesRealVerifyStage(strippedStage) {
@@ -1175,6 +1182,16 @@ export function extractCheckIdentity(
         filters = parsed.filters;
         isBroad = pathTargets.length === 0 && scopeSelectors.length === 0 && filters.length === 0;
       }
+    } else if (DART_TOOLS.has(head) && rest.includes("test")) {
+      tool = head;
+      // Dart's default suite is test/, not the whole workspace. Keep unknown
+      // selectors opaque and exact, including case and spaces inside quotes.
+      if (rest[0] === "test" && !rest.some(arg => arg.startsWith("-") || arg.includes("|"))) {
+        pathTargets = rest.length === 1 ? ["test"] :
+          rest.slice(1).map(p => p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, ""));
+      } else {
+        filters = ["filter:selection-" + sha256Hex(JSON.stringify(rest)).slice(0, 24)];
+      }
     } else if (head === "cargo") {
       const sub = (rest[0] || "").toLowerCase();
       tool = sub ? `cargo-${sub}` : "cargo";
@@ -1280,7 +1297,10 @@ export function extractCheckIdentity(
   }
 
   const targets = Array.from(new Set([...scopeSelectors, ...pathTargets, ...filters])).sort();
-  const checkKey = `${safeKind}:${tool}:${targets.length > 0 ? targets.join("|") : "*"}`;
+  // Legacy Dart keys treated "test" itself as a target, losing selectors.
+  // Distinguish the new scope even when its only directory is named "test".
+  const scope = DART_TOOLS.has(tool) ? "suite:" : "";
+  const checkKey = `${safeKind}:${tool}:${scope}${targets.length > 0 ? targets.join("|") : "*"}`;
   return {
     kind: safeKind,
     tool,
@@ -1328,7 +1348,7 @@ function checkTargetCovers(passTarget, failTarget) {
 function areCheckToolsCompatibleForBroadPass(passId, failId) {
   if (!passId || !failId) return false;
   if (passId.tool === failId.tool) return true;
-  if (passId.kind === "test" && passId.tool === "pkg-test") return true;
+  if (passId.kind === "test" && passId.tool === "pkg-test") return JS_TEST_TOOLS.has(failId.tool);
   if (
     passId.kind === "build" &&
     passId.tool === "pkg-build" &&
@@ -1349,6 +1369,11 @@ export function doesPassResolveFailure(passId, failId) {
   if (failId.isMissingSummary) return false;
   if (passId.kind !== failId.kind) return false;
   if (passId.checkKey === failId.checkKey) return true;
+  if (DART_TOOLS.has(failId.tool)) {
+    // A suffix or basename can point to a different Dart package.
+    return passId.tool === failId.tool && failId.pathTargets.length > 0 &&
+      failId.pathTargets.every(file => passId.pathTargets.some(p => p && (p === file || file.startsWith(p + "/"))));
+  }
   if (passId.isBroad) {
     return areCheckToolsCompatibleForBroadPass(passId, failId);
   }
@@ -1434,22 +1459,24 @@ export function extractCompoundPassIdentities(kind = "check", name = "", command
   return primary && !primary.isMissingSummary ? [primary] : [];
 }
 
-export function extractBatchCheckIdentities(commands = [], blockResults = []) {
+export function extractBatchCheckIdentities(commands = [], blockResults = [], { passing = false } = {}) {
   const byKey = new Map();
   const batchCommands = [];
-  const seenCmdKey = new Set();
   const addEntry = (rawName, rawCmd) => {
     const name = stripCheckDurationSuffix(rawName);
-    const command = String(rawCmd || "").replace(/\s+/g, " ").trim();
+    const command = String(rawCmd || "").trim();
     if (!name && !command) return;
     const kind = classifyCheckKind(name, command);
-    const id = extractCheckIdentity(kind, name, command);
-    if (!id || id.isMissingSummary) return;
-    if (!byKey.has(id.checkKey)) {
-      byKey.set(id.checkKey, id);
+    // A command listed in a successful batch may itself mask a failure
+    // (filters, || true). Apply the same proof rule as a standalone check.
+    if (passing) {
+      for (const id of extractCompoundPassIdentities(kind, name, command)) byKey.set(id.checkKey, id);
+      return;
     }
-    if (!seenCmdKey.has(id.checkKey) && batchCommands.length < 12) {
-      seenCmdKey.add(id.checkKey);
+    const id = extractCheckIdentity(kind, name, command);
+    if (byKey.has(id.checkKey)) return;
+    byKey.set(id.checkKey, id);
+    if (batchCommands.length < 12) {
       batchCommands.push({
         name: truncateUtf8Safe(name, 60),
         command: truncateUtf8Safe(command, 120)
@@ -1482,38 +1509,48 @@ export function extractBatchCheckIdentities(commands = [], blockResults = []) {
   return { identities, batchKeys, batchCommands };
 }
 
-export function doesBatchPassResolveMissingFailure(passBatchIds = [], failSlot = null, { passTotalCount = 0 } = {}) {
-  if (!failSlot || typeof failSlot !== "object") return false;
-  const passIds = Array.isArray(passBatchIds) ? passBatchIds.filter(Boolean) : [];
-  let failIds =
-    Array.isArray(failSlot._batchIdentities) && failSlot._batchIdentities.length > 0
-      ? failSlot._batchIdentities
-      : [];
-  if (failIds.length === 0 && Array.isArray(failSlot.batchCommands) && failSlot.batchCommands.length > 0) {
-    failIds = extractBatchCheckIdentities(failSlot.batchCommands, []).identities;
+// A diagnostic display is deliberately shorter than its command. Use the
+// stored key when the displayed command no longer reproduces its scope.
+function coversIdentity(passes, key, identity) {
+  if (!identity || (key && identity.checkKey !== key)) {
+    return !!key && passes.some(p => p.checkKey === key);
   }
-  const failTotal = Math.max(0, Number(failSlot.batchTotalCount || 0));
-  const failKeys = Array.isArray(failSlot.batchKeys) ? failSlot.batchKeys.filter(Boolean) : [];
-  const effPassTotal = Math.max(passIds.length, Number(passTotalCount || 0));
+  return passes.some(p => doesPassResolveFailure(p, identity));
+}
 
-  if (failIds.length > 0 && (failTotal === 0 || failIds.length >= failTotal)) {
-    if (passIds.length === 0) return false;
-    return failIds.every((req) => passIds.some((p) => doesPassResolveFailure(p, req)));
-  }
-  if (failKeys.length > 0 && (failTotal === 0 || failKeys.length >= failTotal)) {
-    if (passIds.length === 0) return false;
-    const passKeySet = new Set(passIds.map((p) => p.checkKey));
-    return failKeys.every((fk) => passKeySet.has(fk));
-  }
-  if (failTotal > 0 && effPassTotal < failTotal) {
-    return false;
-  }
-  if (failIds.length > 0) {
-    return failIds.every((req) => passIds.some((p) => doesPassResolveFailure(p, req)));
-  }
-  if (failKeys.length > 0) {
-    const passKeySet = new Set(passIds.map((p) => p.checkKey));
-    return failKeys.every((fk) => passKeySet.has(fk));
-  }
-  return effPassTotal > 0;
+export function doesBatchPassResolveMissingFailure(passBatchIds = [], failSlot = null) {
+  if (!failSlot || !Array.isArray(passBatchIds)) return false;
+  const passes = passBatchIds.filter(Boolean);
+  const ids = failSlot._batchIdentities?.length ? failSlot._batchIdentities :
+    extractBatchCheckIdentities(failSlot.batchCommands).identities;
+  const byKey = new Map(ids.map(id => [id.checkKey, id]));
+  const keys = failSlot._batchIdentities?.length || !failSlot.batchKeys?.length ?
+    [...byKey.keys()] : failSlot.batchKeys;
+  // A count or a subset of an unknown batch cannot prove that every
+  // potentially failing target was rechecked.
+  return keys.length > 0 && keys.length >= (failSlot.batchTotalCount || 0) &&
+    keys.every(key => coversIdentity(passes, key, byKey.get(key)));
+}
+
+export function isAdhocProbe(failure, afterSuite = false) {
+  const { name, command, kind, missingDetails } = failure;
+  if (!name || !command || name === command || missingDetails || kind === "build" || command.length >= 140) return false;
+  const explicit = /(?:^|[\s_.-])(?:probe|negative|expected[-_ ]fail(?:ure)?)(?:$|[\s_.-])|反例|负向|预期失败/i.test(name);
+  const validation = afterSuite && /^(?:validate|reject)[-_ ](?:name|arg(?:ument)?s?|input|id)$/i.test(name);
+  return (explicit || validation) && !isRealVerifyCommand(command);
+}
+
+// Both the SQLite ledger and transcript consume this predicate. The caller
+// owns chronology. The identity layer owns the evidence required to resolve.
+export function checkResolution(passes, { batch = false } = {}) {
+  const suite = passes.some(p => p.kind === "test" && p.isBroad && TEST_SUITES.has(p.tool));
+  return failure => {
+    if (failure.missingDetails) return batch && doesBatchPassResolveMissingFailure(passes, failure);
+    if (suite && isAdhocProbe(failure, true)) return true;
+    const identity = failure._identity || extractCheckIdentity(failure.kind, failure.name, failure.command);
+    // Only a complete pre-upgrade command can migrate its old scope.
+    const legacy = DART_TOOLS.has(identity.tool) && !failure.checkKey?.includes(":suite:") &&
+      Buffer.byteLength(failure.command || "") < 512 - 3;
+    return coversIdentity(passes, legacy ? null : failure.checkKey, identity);
+  };
 }

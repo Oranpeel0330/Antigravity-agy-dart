@@ -74,7 +74,7 @@ const CONTROL_COMMAND_RE =
   /^\/(?:compact|clear|reset|help|status|model|exit|quit|new|undo|redo|branch|effort|resume|stop|cancel|continue|keepalive|grill-me|plan|goal|boost|run-workflow|swarm|browser|generative_ui)(?:\s|$)/i;
 const BARE_SLASH_CMD_RE = /^\/[a-z][a-z0-9_-]*$/i;
 const CONSTRAINT_PROHIBITION_ZH_RE =
-  /(?:不要动|不要(?!紧)|(?<![特分区识级类性告个差辨判甄鉴离永临送辞作])别(?![人的处家样名称字号墅针致扭具开离])|禁止|严禁|切勿|不得(?!不)|不可(?![思或避用])|保留原)/;
+  /(?:不要动|不要(?!紧)|(?<![特分区识级类性告个差辨判甄鉴离永临送辞作])别(?![人的处家样名称字号墅针致扭具开离])|禁止|严禁|切勿|请勿|不得(?!不)|不可(?![思或避用])|保留原)/;
 const CONSTRAINT_PROHIBITION_EN_RE =
   /\b(?:must\s+not|mustn't|(?:do\s+not|don't)(?!\s+(?:know|think|see|remember|understand|worry|mind|care|believe|mean)\b)|never|forbid(?:s|ding)?|prohibit(?:s|ed|ing)?|without\s+modifying|keep\s+\S+(?:\s+\S+){0,4}\s+untouched)\b/i;
 const CONSTRAINT_OBJECT_CLUE_RE =
@@ -190,6 +190,14 @@ function redactAndFlatten(val, maxBytes = 240) {
   return flattenPreRedacted(redacted, maxBytes);
 }
 
+// User instructions may contain significant spaces, tabs and punctuation.
+// Redact before measuring or rendering, and never fold whitespace in a literal.
+function instructionLine(raw, budget = Infinity) {
+  const text = redactSecrets(raw, { force: true }).text.toWellFormed()
+    .replace(/[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]+/g, " ").trim();
+  return Buffer.byteLength(text) <= budget ? text : truncateUtf8Safe(text, budget - 3) + "...";
+}
+
 function wrapInlineCode(text) {
   const s = String(text ?? "");
   const runs = s.match(/`+/g) || [];
@@ -296,7 +304,7 @@ function isReservedOrAggregateId(id) {
   return RESERVED_CONVERSATION_IDS.has(id.trim().toLowerCase());
 }
 
-function isConfirmedSpecificId(id) {
+export function isConfirmedSpecificId(id) {
   if (typeof id !== "string") return false;
   const trimmed = id.trim();
   return Boolean(trimmed && !isReservedOrAggregateId(trimmed) && isSafeConversationId(trimmed));
@@ -868,10 +876,14 @@ function isNonHumanSourceStep(step) {
   return false;
 }
 
+function belongsToConversation(step, conversationId) {
+  return step && typeof step === "object" && !isSubagentStep(step) &&
+    (!conversationId || ![step.conversation_id, step.conversationId, step.session_id, step.sessionId]
+      .some(id => typeof id === "string" && id.trim() && id !== conversationId));
+}
+
 export function extractValidUserMessage(step, windowTag, orderIdx, conversationId = null, recoveryScan = null) {
-  if (!step || typeof step !== "object") return null;
-  if (conversationId && [step.conversation_id, step.conversationId, step.session_id, step.sessionId]
-    .some(id => typeof id === "string" && id.trim() && id !== conversationId)) return null;
+  if (!belongsToConversation(step, conversationId)) return null;
   if (isNonHumanSourceStep(step)) return null;
   const rawType = typeof step.type === "string" ? step.type.trim().toUpperCase() : "";
   if (
@@ -891,7 +903,6 @@ export function extractValidUserMessage(step, windowTag, orderIdx, conversationI
     const role = typeof step.role === "string" ? step.role.trim().toLowerCase() : "";
     if (role !== "user") return null;
   }
-  if (isSubagentStep(step)) return null;
 
   const rawText =
     extractStepText(step.user_input) ||
@@ -908,7 +919,7 @@ export function extractValidUserMessage(step, windowTag, orderIdx, conversationI
       const newline = rawText.indexOf("\n", start);
       const end = newline < 0 ? rawText.length : newline;
       if (Buffer.byteLength(rawText.slice(start, end)) > MAX_RECOVERY_LINE_BYTES) {
-        recoveryScan.gap();
+        recoveryScan.gap("user");
         return null;
       }
       start = end + 1;
@@ -949,7 +960,7 @@ export function extractValidUserMessage(step, windowTag, orderIdx, conversationI
   }
 
   const redactedFull = redactSecrets(trimmed).text;
-  const normKey = redactedFull.replace(/\s+/g, " ").trim();
+  const normKey = redactedFull.trim();
   if (!normKey) return null;
 
   return {
@@ -1152,8 +1163,22 @@ function isConstraintListHeader(trimmedLine, precomputedMask = null) {
   );
 }
 
+// Command restrictions may have no filename. Match the complete masked
+// command so a question, example or explanation is not a new authorization.
+function commandLimit(sentence) {
+  const s = restrictionBody(normalizeConstraintDedupKey(sentence));
+  const stop = /^(?:请)?(?:先|暂时)?(?:禁止|严禁|不得|不要|别|请勿|切勿|不可)\s*/u;
+  if (stop.test(s)) {
+    const list = s.replace(/[，,]\s*(?:请)?等我(?:确认|批准|同意|点头|通知|消息)$/u, "");
+    return list.split(/[、，,]|或者?|以及|及|和/u).every(part =>
+      /^(?:再)?(?:重试|修复|(?:运行|执行|使用)(?:任何|其他|其它)?命令)$/u.test(part.trim().replace(stop, "")));
+  }
+  return /^(?:请)?(?:只|仅)(?:允许|能|可)?(?:(?:使用|用|通过)\s*(?:[\w.-]+\s*的\s*)?[\w.-]+)?\s*(?:执行|运行)(?:一|1)次\s*(?:命令|检查|测试|commands\s*=\s*\[[^\]]+\](?:[，,].+)?)?$/u.test(s);
+}
+
 function hasExplicitProhibition(triggerText, originalText) {
   if (!triggerText || !originalText) return false;
+  if (commandLimit(triggerText)) return true;
   if (!CONSTRAINT_PROHIBITION_ZH_RE.test(triggerText) && !CONSTRAINT_PROHIBITION_EN_RE.test(triggerText)) {
     return false;
   }
@@ -1185,24 +1210,6 @@ function splitMaskedLineSentences(maskedLine) {
   return out;
 }
 
-function expandFileDecision(sentence, { allowGrants = true } = {}) {
-  const scopePrefix = "(?:(?:这次交接|这次|此次|本次|本轮|这一轮|这轮)(?:先)?[，,：:\\s]*|(?:for|in) (?:this|the current) (?:round|turn|task)[,:]?\\s+)?";
-  const banRe = new RegExp(
-    `^(${scopePrefix}(?:(?:现在|请)?(?:禁止|严禁|不要|不得|切勿|不能|不再允许|不允许|不可以|不可)(?:再)?(?:编辑|修改|改动|改|动|读取|查看)\\s*|(?:(?:please|now)\\s+)?(?:you )?(?:do not|don't|never|must not|may no longer|are no longer (?:allowed|authorized) to|are not allowed to) (?:edit|modify|touch|read|view)\\s+|(?:I (?:now )?)?(?:revoke|withdraw|rescind) (?:your |the )?(?:permission|authorization) to (?:edit|modify|read|view)\\s+))(.+)$`,
-    "i"
-  );
-  const grantRe = new RegExp(
-    `^(${scopePrefix}(?:(?:现在|现已)?(?:允许|可以)(?:编辑|修改|改动|改|读取|查看)\\s*|(?:you (?:may|can) (?:now )?|you are (?:now )?(?:allowed|authorized) to )(?:edit|modify|read|view)\\s+))(.+)$`,
-    "i"
-  );
-  const parts = sentence.match(banRe) || (allowGrants ? sentence.match(grantRe) : null);
-  if (!parts) return [sentence];
-  const rest = normalizeConstraintDedupKey(parts[2]);
-  const targets = rest.split(/(?:\s*,\s*(?:and|or)\s+|\s+(?:and|or|和|与|及)\s+|\s*[、,]\s*)/i).map(t => t.trim()).filter(Boolean);
-  const isTargetToken = p => /^`[^`\r\n]+`$|^"[^"\r\n]+"$|^'[^'\r\n]+'$|^[\p{L}\p{M}\p{N}_.+@/\\\[\]-]+$/u.test(p);
-  if (targets.length < 2 || targets.some(p => !isTargetToken(p) || !explicitFileDecision(parts[1] + p)?.file)) return [sentence];
-  return targets.map(p => parts[1] + p);
-}
 
 function normalizeDecisionFilePath(rawFile) {
   let p = process.platform === "win32" ? rawFile.replace(/\\/g, "/") : rawFile;
@@ -1213,140 +1220,74 @@ function normalizeDecisionFilePath(rawFile) {
 }
 
 function isReportedStatementHeader(trimmed) {
+  // A heading may include introductory prose, e.g. "Here is an example:".
+  if (/(?:示例|举例|原文|引用|转述|例如|比如)(?:如下)?\s*[:：]|\b(?:examples?|quotations?|quotes?)\s*[:：]/i.test(trimmed)) return true;
   if (/^(?:(?:正如|就像|如|按|照)?我(?:们)?(?:刚才|刚刚|之前|此前|前面|先前|上面|已经|曾)?(?:所)?(?:说过|曾说|说道|写道|说)|(?:(?:as|like)\s+)?(?:i|we)(?:\s+(?:already|previously|earlier|just|have|had))?\s+(?:said|say|wrote|stated|state))\s*[:：]/i.test(trimmed)) {
     return false;
   }
-  return /^(?:(?:示例|举例|原文|引用|转述|会议纪要|文档(?:记载|写道)|[^。！？：:\n]{1,40}(?:曾说|说道|写道|说))|(?:example|quotation|quote|meeting notes|[^.!?:\n]{1,60}\b(?:said|says?|wrote)|(?:the\s+|this\s+|that\s+|a\s+|an\s+|our\s+|their\s+|his\s+|her\s+)?(?:doc(?:ument)?s?|spec(?:ification)?s?|polic(?:y|ies)|reports?|notes?|memos?|emails?|mail|messages?|comments?|tickets?|issues?|prs?|rfcs?|manuals?|guides?|readmes?|wikis?|articles?|posts?|minutes|guidelines?|logs?|records?|contracts?|teammates?|colleagues?|managers?|reviewers?|clients?|customers?|authors?|he|she|it|they|someone|somebody)\s+states?))\s*[:：]/i.test(trimmed);
+  return /^(?:(?:例如|比如|示例|举例|原文|引用|转述|会议纪要|文档(?:记载|写道)|[^。！？：:\n]{1,40}(?:曾说|说道|写道|说))|(?:example|quotation|quote|meeting notes|[^.!?:\n]{1,60}\b(?:said|says?|wrote)|(?:the\s+|this\s+|that\s+|a\s+|an\s+|our\s+|their\s+|his\s+|her\s+)?(?:doc(?:ument)?s?|spec(?:ification)?s?|polic(?:y|ies)|reports?|notes?|memos?|emails?|mail|messages?|comments?|tickets?|issues?|prs?|rfcs?|manuals?|guides?|readmes?|wikis?|articles?|posts?|minutes|guidelines?|logs?|records?|contracts?|teammates?|colleagues?|managers?|reviewers?|clients?|customers?|authors?|he|she|it|they|someone|somebody)\s+states?))\s*[:：]/i.test(trimmed);
 }
 
-function extractCandidatesFromRawText(rawText) {
-  const tier1Prohibitions = [];
-  const tier2ListItems = [];
-  if (!rawText || typeof rawText !== "string") {
-    return { tier1Prohibitions, tier2ListItems };
-  }
-
-  const lines = rawText.split(/\r?\n/);
-  // Do not turn a quoted example, a conditional offer or a question into a standing grant.
-  const conditionalOnly = rawText.includes("只有") && rawText.split(/[。！？；;\r\n]/).some(sentence =>
-    sentence.includes("只有") && !/^(?:现在|目前|本轮|这次)?只有[^，,；;]{1,4096}(?:是|为)[^，,；;才]{0,120}(?:例外|唯一目标|可编辑文件|可修改文件)\s*$/.test(sentence.trim()));
-  const allowEditGrants = !conditionalOnly && !/(?:如果|假如|前提|仅当|除非|须先|(?:示例|举例|原文|引用)(?:如下)?[：:]|\b(?:if|unless|provided|conditional)\b|\b(?:example|quotation):)/i.test(rawText);
-  let openFence = null;
-  let inConstraintList = false;
-  let inReportedBlock = false;
-  let conditionalScopeStart = Infinity;
-
-  const shouldCollectDecision = (decision, triggerText) => {
-    if (!decision) return false;
-    if (decision.kind === "grant") return allowEditGrants;
-    if (decision.kind === "release-condition") {
-      return allowEditGrants || /禁止|不得|不能|must not|do not|don't|until/i.test(triggerText);
-    }
-    return true;
-  };
-
-  const collectProhibitionSentences = (lineText, precomputedMask = null) => {
-    const q = precomputedMask || maskQuotedSpansForLine(lineText);
-    const maskedSentences = splitMaskedLineSentences(q.masked);
-    for (const maskedSeg of maskedSentences) {
-      const triggerSeg = q.toTriggerText(maskedSeg).trim();
-      if (!triggerSeg || isPureQuestionText(triggerSeg)) continue;
-      const originalSeg = q.toOriginalText(maskedSeg).trim();
-      if (!originalSeg) continue;
-      const expanded = expandFileDecision(originalSeg, { allowGrants: allowEditGrants });
-      if (expanded.length > 1) { tier1Prohibitions.push(...expanded); continue; }
-      const decision = classifyRecoveryInstruction(originalSeg);
-      if (hasExplicitProhibition(triggerSeg, originalSeg) || shouldCollectDecision(decision, triggerSeg)) {
-        tier1Prohibitions.push(originalSeg);
-      }
-    }
-  };
-
-  for (const rawLine of lines) {
-    const fenceStep = stepFenceState(openFence, rawLine);
-    if (fenceStep.isFenceBoundary) {
-      openFence = fenceStep.open;
-      inConstraintList = false;
+// Turn a human message into ordered decisions exactly once. Syntax is read
+// from the quote mask. Display and paths always come from the original span.
+function parseInstructions(rawText) {
+  const rules = [], listItems = [];
+  let fence = null, inList = false, reported = false;
+  let conditional = false, prerequisite = false, qualifiedGrant = false;
+  for (const line of rawText.split(/\r?\n/)) {
+    const boundary = stepFenceState(fence, line);
+    if (boundary.isFenceBoundary) {
+      fence = boundary.open;
+      inList = false;
       continue;
     }
-    if (openFence) continue;
-    const trimmed = rawLine.trim();
+    if (fence) continue;
+    const trimmed = line.trim();
     if (!trimmed) {
-      inConstraintList = false;
-      inReportedBlock = false;
+      // A Markdown heading and its first example may be a paragraph apart.
+      if (reported !== "heading") reported = false;
+      inList = false;
       continue;
     }
-    // A quoted policy or another person's statement may itself contain perfectly
-    // formed commands. Attribute the paragraph to its speaker, not to the user.
-    const reportHeader = isReportedStatementHeader(trimmed);
-    if (reportHeader) {
-      inReportedBlock = true;
-      inConstraintList = false;
-    }
-    if (inReportedBlock) continue;
+    const item = trimmed.match(CONSTRAINT_LIST_ITEM_RE)?.[1]?.trim();
+    const list = Boolean(inList && item);
+    const q = maskQuotedSpansForLine(list ? item : trimmed);
+    const triggerLine = q.toTriggerText(q.masked).trim();
+    const header = (triggerLine.match(CONSTRAINT_LIST_ITEM_RE)?.[1] || triggerLine)
+      .replace(/^#{1,6}\s+/, "").replace(/^\*\*(.*)\*\*$/, "$1").trim();
+    if (isReportedStatementHeader(header)) reported = /[:：]$/.test(header) ? "heading" : "body";
+    else if (reported) reported = "body";
+    if (reported) { inList = false; continue; }
 
-    // A prerequisite may introduce the next line or a list. It must not
-    // qualify an earlier scope ("Only edit X. If it fails, tell me.").
-    const header = trimmed.match(CONSTRAINT_LIST_ITEM_RE)?.[1] || trimmed;
-    if (/^(?:如果|假如|若是|倘若|if\b)/i.test(restrictionBody(header)) && !/[。！？.!?]$/.test(header)) {
-      conditionalScopeStart = Math.min(conditionalScopeStart, tier1Prohibitions.length);
-    }
+    inList = list || isConstraintListHeader(trimmed, q);
+    if (/(?:如果|假如|倘若|(?:^|[\s，,])if\b|^(?:若|(?:等到?|待)(?:我|审批|审核|验收|批准|测试|确认)|(?:审批|审核|验收|测试)通过后|once\b|after\b))/i.test(restrictionBody(header)) &&
+        !/[。！？.!?]$/.test(header)) conditional = true;
 
-    if (inConstraintList) {
-      const itemMatch = trimmed.match(CONSTRAINT_LIST_ITEM_RE);
-      if (itemMatch) {
-        const itemBody = itemMatch[1].trim();
-        if (!itemBody || isEmptyConstraintShell(itemBody)) {
-          continue;
-        }
-        const q = maskQuotedSpansForLine(itemBody);
-        const triggerBody = q.toTriggerText(q.masked).trim();
-        if (!triggerBody) {
-          continue;
-        }
-        if (isPureQuestionText(triggerBody)) {
-          const maskedSentences = splitMaskedLineSentences(q.masked);
-          for (const maskedSeg of maskedSentences) {
-            const triggerSeg = q.toTriggerText(maskedSeg).trim();
-            if (!triggerSeg || isPureQuestionText(triggerSeg)) continue;
-            const origSeg = q.toOriginalText(maskedSeg).trim();
-            if (!origSeg || isEmptyConstraintShell(origSeg)) continue;
-            if (hasExplicitProhibition(triggerSeg, origSeg)) {
-              tier1Prohibitions.push(origSeg);
-            } else {
-              tier2ListItems.push(origSeg);
-            }
-          }
-          continue;
-        }
-        const expanded = expandFileDecision(itemBody, { allowGrants: allowEditGrants });
-        if (expanded.length > 1) {
-          tier1Prohibitions.push(...expanded);
-        } else if (hasExplicitProhibition(triggerBody, itemBody) || shouldCollectDecision(classifyRecoveryInstruction(itemBody), triggerBody)) {
-          tier1Prohibitions.push(itemBody);
-        } else {
-          tier2ListItems.push(itemBody);
-        }
-        continue;
+    for (const part of splitMaskedLineSentences(q.masked)) {
+      const trigger = q.toTriggerText(part).trim();
+      const seg = q.toOriginalText(part).trim();
+      if (!trigger || !seg || (list && isEmptyConstraintShell(seg))) continue;
+      // A trailing prerequisite can qualify an earlier permission in this
+      // message. A literal containing 'if' or '只有' cannot impose one.
+      const clause = restrictionBody(trigger);
+      qualifiedGrant ||= /(?:如果|假如|倘若|^若|(?:^|[\s，,])if\b)/i.test(clause);
+      if (/前提|仅当|除非|须先|\b(?:only if|unless|provided|conditional)\b/i.test(trigger) ||
+          /^(?:如果|假如|若|倘若|(?:必须|需要)?(?:等待?|待)|if\b|once\b|after\b)[^，,]{0,120}(?:通过|批准|确认|才有效|才生效|\b(?:pass(?:es|ed)?|approved|approval|confirmed)\b)/i.test(clause) ||
+          (trigger.includes("只有") && !/^(?:现在|目前|本轮|这次)?只有[^，,；;]{1,4096}(?:是|为)[^，,；;才]{0,120}(?:例外|唯一目标|可编辑文件|可修改文件)\s*$/.test(trigger)))
+        prerequisite = true;
+      const decision = classifyRecoveryInstruction(seg);
+      if (decision?.targets) {
+        const { targets, ...common } = decision;
+        for (const { text, file } of targets)
+          rules.push({ seg: text, decision: { ...common, file }, conditional });
+      } else if (decision || hasExplicitProhibition(trigger, seg)) {
+        rules.push({ seg, decision, conditional });
+      } else if (list && !conditional) {
+        listItems.push(seg);
       }
-      inConstraintList = false;
     }
-
-    const lineMask = maskQuotedSpansForLine(trimmed);
-    if (isConstraintListHeader(trimmed, lineMask)) {
-      inConstraintList = true;
-      collectProhibitionSentences(trimmed, lineMask);
-      continue;
-    }
-
-    collectProhibitionSentences(trimmed, lineMask);
   }
-
-  // "If anything fails, tell me" does not qualify an editing scope. Explicit
-  // prerequisites, however, must never be stripped from a permission.
-  if (conditionalOnly || /前提|仅当|除非|须先|\b(?:only if|unless|provided that|conditional on)\b/i.test(rawText))
-    conditionalScopeStart = 0;
-  return { tier1Prohibitions, tier2ListItems, conditionalScopeStart };
+  return { rules, listItems, prerequisite, qualifiedGrant };
 }
 
 const CONSTRAINT_TRAILING_PUNCT_CHARS = new Set(["。", "！", "？", "；", ";", ".", "!", "?"]);
@@ -1370,17 +1311,49 @@ function restrictionBody(text) {
 
 const CODE_PAUSE_RE = /^(?:(?:源码|源代码|代码)也?(?:先|暂时)?(?:别|不要)(?:再)?(?:改动|修改|改|动)|(?:请)?(?:先|暂时)?(?:别|不要)(?:再)?(?:改动|修改|改|动)(?:源码|源代码|代码))了?(?=$|[，,])/u;
 
+function decisionPath(target) {
+  const pair = QUOTE_CLOSE_MAP.get(target[0]);
+  const quoted = pair && target.endsWith(pair.close);
+  const file = quoted ? target.slice(1, -1) : target;
+  if (!file || file.length > 4096 || (!quoted && /\s/.test(file)) ||
+      !/^(?:[A-Za-z]:[\\/]|~[\\/])?[\p{L}\p{M}\p{N}_.+@ /\\\[\]-]+$/u.test(file)) return null;
+  const p = normalizeDecisionFilePath(file);
+  const name = p.split(/[\\/]/).at(-1);
+  if (!name || name === "." || name === ".." ||
+      (!name.includes(".") && !/[\\/]/.test(p) && !/^(?:Dockerfile|Makefile|LICENSE|README|Gemfile|Rakefile|Procfile)$/i.test(name))) return null;
+  return p;
+}
+
+// An append grants only this literal on the specified file. An incomplete
+// command narrows the previous scope, but cannot lift a restriction.
+function appendScope(body) {
+  const head = body.match(/^(?:现在|目前)?(?:只|仅)(?:允许|可以|能|可)\s*(?:在(?:本|当前)(?:项目|工作区|仓库)(?:中|里|内)?\s*)?(?:把|向|往|给|在)?/u);
+  if (!head) return null;
+  const q = maskQuotedSpansForLine(body.slice(head[0].length));
+  const i = q.masked.search(/(?:追加|新增|添加)(?=一行|一条|以下内容|内容|文本|文字|\ue000Q)/u);
+  if (i <= 0) return null;
+  const target = q.toOriginalText(q.masked.slice(0, i).trim().replace(/的?(?:末尾|尾部|最后)$/u, "")).trim();
+  const file = decisionPath(target);
+  const operation = q.toTriggerText(q.masked.slice(i));
+  const complete = /^(?:追加|新增|添加)(?:一行|一条|以下内容|内容|文本|文字)?\s*(?:「」|『』|“”|""|''|\x60\x60)(?:[，,]\s*保留(?:原有|原来(?:的)?)?(?:第一行|首行|其他行|其余内容|内容)(?:不变)?)?$/u;
+  return { kind: "scope", action: "edit", file, grant: true, exclusive: true, append: true,
+    uncertain: !file || !complete.test(operation) };
+}
+
 // Keep decisions scoped to their operation and path unless the user explicitly
 // withdraws all access to that file or puts editing on hold altogether.
 function explicitFileDecision(text) {
   const trimmed = normalizeConstraintDedupKey(text);
   const clean = (trimmed.match(CONSTRAINT_LIST_ITEM_RE)?.[1]?.trim() || trimmed)
     .replace(/^(?:(?:这次交接|这次|此次|本次|本轮|这一轮|这轮)(?:先)?[，,：:\s]*|(?:for|in) (?:this|the current) (?:round|turn|task)[,:]?\s+)/i, "");
-  if (!clean || clean.length > 4608 || /[\r\n?？]/u.test(text) || /(?:吗|么|呢)$/u.test(clean)) return null;
+  if (!clean || /[\r\n]|[?？]\s*$/u.test(text) || /(?:吗|么|呢)$/u.test(clean)) return null;
+  const body = restrictionBody(clean);
+  const append = appendScope(body);
+  if (append) return append;
+  if (clean.length > 4608 || /[?？]/u.test(text)) return null;
   const grant = /^(?:现在|现已)?(?:允许|可以)(?:编辑|修改|改动|改|读取|查看)\s*|^(?:you (?:may|can) (?:now )?|you are (?:now )?(?:allowed|authorized) to )(?:edit|modify|read|view)\s+/i;
   const only = /^(?:(?:现在|目前)?(?:只|仅)(?:允许|可以|能|可)?(?:编辑|修改|改动|改)\s*|(?:you (?:may|can) )?(?:only (?:edit|modify)|(?:edit|modify) only)\s+)/i;
-  const ban = /^(?:现在|请)?(?:禁止|严禁|不要|不得|切勿|不能|不再允许|不允许|不可以|不可)(?:再)?(?:编辑|修改|改动|改|动|读取|查看)\s*|^(?:(?:please|now)\s+)?(?:you )?(?:do not|don't|never|must not|may no longer|are no longer (?:allowed|authorized) to|are not allowed to) (?:edit|modify|touch|read|view)\s+/i;
-  const body = restrictionBody(clean);
+  const ban = /^(?:现在|请)?(?:禁止|严禁|不要|不得|切勿|请勿|不能|不再允许|不允许|不可以|不可)(?:再)?(?:编辑|修改|改动|改|动|追加|新增|添加|读取|查看)\s*|^(?:(?:please|now)\s+)?(?:you )?(?:do not|don't|never|must not|may no longer|are no longer (?:allowed|authorized) to|are not allowed to) (?:edit|modify|touch|append to|read|view)\s+/i;
   const codePause = body.match(CODE_PAUSE_RE);
   const scope = codePause ? body.slice(codePause[0].length).replace(/^[，,]\s*/u, "") : body;
   const exclusive = only.test(scope);
@@ -1389,13 +1362,14 @@ function explicitFileDecision(text) {
   const permitted = exclusive || grant.test(clean);
   const directive = exclusive ? scope : permitted ? clean : body;
   const prefix = directive.match(exclusive ? only : permitted ? grant : ban);
-  const zhWithdraw = body.match(/^(?:请)?(?:我(?:现在|已)?|现在)?(?:撤销|撤回|收回|取消)(?:刚才|刚刚|之前|此前|先前)?(?:你)?(?:对)?\s*(\S(?:.*\S)?)\s*的(编辑|修改|读取|查看|读|写)?(?:权限|许可|授权)$/u) ||
-    body.match(/^(\S(?:.*\S)?)\s*的(编辑|修改|读取|查看|读|写)?(?:权限|许可|授权)(?:现已|已|已经)(?:撤销|撤回|收回|取消)$/u);
+  const zhWithdraw = body.match(/^(?:请)?(?:我(?:现在|已)?|现在)?(?:撤销|撤回|收回|取消)(?:刚才|刚刚|之前|此前|先前)?(?:你)?(?:对)?\s*(\S(?:.*\S)?)\s*的(编辑|修改|追加|新增|添加|读取|查看|读|写)?(?:权限|许可|授权)$/u) ||
+    body.match(/^(\S(?:.*\S)?)\s*的(编辑|修改|追加|新增|添加|读取|查看|读|写)?(?:权限|许可|授权)(?:现已|已|已经)(?:撤销|撤回|收回|取消)$/u);
   const enWithdraw = clean.match(/^(?:I (?:now )?|please )?(?:revoke|withdraw|rescind) (?:your |the )?(?:permission|authorization) to (edit|modify|read|view) (.+)$/i) ||
     clean.match(/^(edit|read|view) (?:access|permission|authorization) (?:to|for) (.+?) (?:is|has been) (?:revoked|withdrawn)$/i);
   const pausedFile = !permitted && !codePause && (
-    body.match(/^(.+?)(?:[，,]\s*)?也?(?:先|暂时)?(?:别|不要)(?:再)?(?:修改|改动|改|动|碰)了?$/u) ||
-    body.match(/^(?:请)?(?:先|暂时)?(?:别|不要)(?:再)?(?:修改|改动|改|动|碰)\s*(.+?)了?$/u)
+    body.match(/^(?:请)?(?:先|暂时)?(?:别|不要|请勿|禁止)(?:再|继续)?(?:给|向|往)\s*(.+?)\s*(?:追加|新增|添加)了?$/u) ||
+    body.match(/^(.+?)(?:[，,]\s*)?也?(?:先|暂时)?(?:别|不要|请勿)(?:再)?(?:修改|改动|改|动|碰|追加|新增|添加)了?$/u) ||
+    body.match(/^(?:请)?(?:先|暂时)?(?:别|不要|请勿)(?:再)?(?:修改|改动|改|动|碰|追加|新增|添加)\s*(.+?)了?$/u)
   );
   if (!prefix && !zhWithdraw && !enWithdraw && !pausedFile) return null;
   const operation = zhWithdraw ? zhWithdraw[2] : enWithdraw?.[1] ?? (pausedFile ? "edit" : prefix[0]);
@@ -1404,30 +1378,30 @@ function explicitFileDecision(text) {
   // A follow-up test request does not qualify the grant; an arbitrary trailing condition might.
   const target = (zhWithdraw?.[1] ?? enWithdraw?.[2] ?? pausedFile?.[1] ?? directive.slice(prefix[0].length)).trim()
     .replace(/(?:，|,)\s*(?:(?:改完|完成后|然后|再)\s*(?:请)?(?:跑|运行)(?:一下)?测试|then run (?:the )?tests)$/i, "");
-  const wrapper = QUOTE_CLOSE_MAP.get(target[0]);
-  const quoted = Boolean(wrapper && target.endsWith(wrapper.close));
-  const file = quoted ? target.slice(1, -1) : target;
-  if ((zhWithdraw || pausedFile) && !quoted && /^(?:[这那][个份些]|该|此)(?:文件|路径)$/.test(file)) {
+  if ((zhWithdraw || pausedFile) && /^(?:[这那][个份些]|该|此)(?:文件|路径)$/.test(target))
     return { kind, action, unresolved: true };
-  }
-  // Multiple files comprise one exclusive scope. Splitting them into
-  // independent exclusive decisions would make the last cancel the first.
-  if (exclusive && !quoted) {
-    const files = target.split(/\s*[、,，]\s*|\s+(?:和|与|及|and|or)\s+/i);
-    if (files.length > 1 && files.every(p => p && explicitFileDecision("允许修改 " + p)?.file)) {
-      return { kind, action, file: null, grant: true, exclusive };
-    }
-  }
-  if (exclusive && /^(?:测试(?:文件|代码)?|(?:the )?tests?|test files?)$/i.test(file)) {
-    return { kind, action, file: null, grant: true, exclusive };
-  }
-  if (!file || file.length > 4096 || (!quoted && /\s/.test(file)) ||
-      !/^(?:[A-Za-z]:[\\/]|~[\\/])?[\p{L}\p{M}\p{N}_.+@ /\\\[\]-]+$/u.test(file)) return null;
-  const normalizedFile = normalizeDecisionFilePath(file);
-  const name = normalizedFile.split(/[\\/]/).at(-1);
-  if (!normalizedFile || !name || name === "." || name === ".." ||
-      (!/[.]/.test(name) && !/[\\/]/.test(normalizedFile) && !/^(?:Dockerfile|Makefile|LICENSE|README|Gemfile|Rakefile|Procfile)$/i.test(name))) return null;
-  return { kind, action, file: normalizedFile, grant: permitted, exclusive };
+  const decision = { kind, action, grant: permitted, exclusive };
+  const file = decisionPath(target);
+  if (file) return { ...decision, file };
+  if (exclusive && /^(?:测试(?:文件|代码)?|(?:the )?tests?|test files?)$/i.test(target))
+    return { ...decision, file: null };
+
+  // One verb can name several targets. Quoted paths are single tokens even
+  // when they contain "and". An exclusive scope stays atomic.
+  const q = maskQuotedSpansForLine(target);
+  const parts = q.masked.split(/\s*[,，、]\s*(?:(?:and|or)\s+)?|\s+(?:和|与|及|and|or)\s+/i);
+  if (parts.length < 2) return null;
+  // Preserve both sides of a named withdrawal, including the operation
+  // ("撤销 A 和 B 的读权限" or "edit access to A and B is revoked").
+  const at = trimmed.indexOf(target);
+  if (at < 0 || (permitted && !trimmed.endsWith(target))) return null;
+  const lead = trimmed.slice(0, at), suffix = trimmed.slice(at + target.length);
+  const targets = parts.map(part => {
+    const name = q.toOriginalText(part);
+    return { text: lead + name + suffix, file: decisionPath(name) };
+  });
+  if (!targets.every(p => p.file)) return null;
+  return exclusive ? { ...decision, file: null, files: targets.map(t => t.file) } : { ...decision, targets };
 }
 
 // Match a withdrawal against the permission it refers to. Never replay the
@@ -1439,7 +1413,7 @@ function spokenWithdrawal(clause) {
   const wrapper = QUOTE_CLOSE_MAP.get(phrase[0]);
   const subject = wrapper && phrase.endsWith(wrapper.close) ? phrase.slice(1, -1).trim() : phrase;
   const grant = explicitFileDecision(subject);
-  if (grant?.kind === "grant" && grant.file)
+  if (grant?.grant && grant.file)
     return { kind: "revocation", action: grant.action, file: grant.file };
   const release = subject.match(/^(?:我)?(?:允许|同意|批准|可以)?(?:发布|发版)(?:版本)?(?:\s*([\w.+-]{1,128}))?$/u);
   if (release) return { kind: "revocation", action: "release", target: release[1] ? "named:" + release[1] : "" };
@@ -1459,6 +1433,8 @@ function classifyRecoveryInstruction(text) {
   // from just its first clause.
   const comma = body.search(/[，,]/u);
   const lead = comma < 0 ? body : body.slice(0, comma).trimEnd();
+  if (/^(?:请)?(?:先|暂时)?(?:别|不要|请勿|禁止)(?:再|继续)?追加了?$|^(?:请)?(?:撤销|撤回|收回|取消)(?:(?:刚才|之前)的)?追加(?:权限|许可|授权)$/u.test(lead))
+    return { kind: "revocation", action: "append" };
   if (comma >= 0) {
     const stop = explicitFileDecision(lead);
     if (stop && !stop.grant) return stop;
@@ -1637,7 +1613,8 @@ function selectNewestUserConstraints(
     stopAtCount = false,
     previewCap = null,
     onIncomplete = null
-  } = {}
+  } = {},
+  parse = parseInstructions
 ) {
   const itemLimit = Math.max(0, Math.floor(Number(maxItems) || 0));
   const perItemCap = Math.max(16, Math.floor(Number(maxItemBytes) || MAX_USER_CONSTRAINT_ITEM_BYTES));
@@ -1656,10 +1633,16 @@ function selectNewestUserConstraints(
     }
   }
   const displayedEntries = Array.isArray(displayedTexts) ? displayedTexts : [];
-  const latestFiles = new Set();
-  const latestFilesLower = process.platform === "win32" ? new Set() : null;
-  const latestNegativeFilesLower = process.platform === "win32" ? new Set() : null;
-  const latestReleases = new Map();
+  // Resolve from the newest turn backwards. A permission can replace a
+  // restriction only if it is actually displayed in this view.
+  const latestFiles = new Map(), latestReleases = new Map();
+  const windowsFiles = process.platform === "win32" ? new Map() : null;
+  const claim = (index, key, rule) => {
+    const newer = index.get(key);
+    if (!newer) index.set(key, rule);
+    else if (rule.permission || !newer.permission) rule.skip = true;
+    else rule.replacedBy = newer;
+  };
   const phaseStates = new Map();
   const conditionalPhases = new Set();
   const maxSubjects = Math.max(32, itemLimit * 2);
@@ -1676,22 +1659,21 @@ function selectNewestUserConstraints(
   let usedBytes = 0;
   let previewCount = 0;
   let previewBytes = 0;
-  const acceptCandidate = ({ seg, stepIndex, tsMs }) => {
+  const acceptCandidate = ({ seg, stepIndex, tsMs, permission = false }) => {
     const remaining = totalCap - usedBytes;
     const capForItem = Math.min(perItemCap, remaining);
     if (!preserveWhole && (results.length >= itemLimit || (capForItem < 24 && results.length > 0))) return;
-    const flattened = preserveWhole
-      ? flattenPreRedacted(redactSecrets(seg, { force: true }).text, Infinity)
-      : redactAndFlatten(seg, capForItem);
+    const whole = preserveWhole || permission;
+    const flattened = instructionLine(seg, whole ? Infinity : capForItem);
     if (!flattened) return;
     const segDedupKey = normalizeConstraintDedupKey(flattened) || flattened;
-    if (seen.has(segDedupKey)) return;
-    if (excludeDedupKeys.has(flattened) || excludeDedupKeys.has(segDedupKey)) return;
-    if (isConstraintAlreadyDisplayed(flattened, segDedupKey, displayedEntries)) return;
+    if (seen.has(segDedupKey)) return true;
+    if (excludeDedupKeys.has(flattened) || excludeDedupKeys.has(segDedupKey)) return true;
+    if (isConstraintAlreadyDisplayed(flattened, segDedupKey, displayedEntries)) return true;
 
     const bytes = Buffer.byteLength(flattened, "utf8");
     if (results.length >= itemLimit) { overflow = true; onIncomplete?.(); return; }
-    if (preserveWhole && bytes > capForItem) { onIncomplete?.(); return; }
+    if (whole && bytes > capForItem) { onIncomplete?.(); return; }
     if (usedBytes + bytes > totalCap) return;
 
     seen.add(segDedupKey);
@@ -1712,6 +1694,7 @@ function selectNewestUserConstraints(
       tsMs,
       source: "transcript:constraint"
     });
+    return true;
   };
 
   for (const entry of messages) {
@@ -1723,121 +1706,86 @@ function selectNewestUserConstraints(
     seenHumanTurn = true;
     const stepIndex = typeof entry === "object" ? toFiniteNumber(entry.stepIndex ?? entry.step_index) : null;
     const tsMs = entry.tsMs ?? null;
-    const msgKey = entry.normKey || redactSecrets(rawText.trim()).text.replace(/\s+/g, " ").trim();
+    const msgKey = entry.normKey || redactSecrets(rawText.trim()).text.trim();
     const excluded = excludeStepIndices?.has(stepIndex) || excludeDedupKeys.has(msgKey) ||
       excludeDedupKeys.has(normalizeConstraintDedupKey(msgKey));
-    const { tier1Prohibitions, tier2ListItems, conditionalScopeStart } = extractCandidatesFromRawText(rawText);
-    // Keep the order of independent constraints, but resolve repeated decisions right-to-left,
-    // including two opposite instructions in the same user turn.
+    const { rules, listItems: extras, prerequisite, qualifiedGrant } = parse(rawText);
     let revokedSourceInThisTurn = false;
-    for (let i = tier1Prohibitions.length - 1; i >= 0; i--) {
-      const seg = tier1Prohibitions[i];
-      if (historical && replyOnlyInstruction(seg)) { tier1Prohibitions[i] = null; continue; }
-      const decision = classifyRecoveryInstruction(seg);
+    for (let i = rules.length - 1; i >= 0; i--) {
+      const rule = rules[i];
+      const { seg, decision } = rule;
+      if (historical && replyOnlyInstruction(seg)) { rule.skip = true; continue; }
       if (!decision) continue;
+      const { kind, action, file, target } = decision;
+      rule.permission = kind === "grant" || kind === "scope";
       if (decision.unresolved) {
-        // Walk newest first: this only invalidates older permissions. An
-        // ambiguous withdrawal cannot lift a ban or cancel a newer decision.
-        unresolvedWithdrawals.add(decision.action);
+        unresolvedWithdrawals.add(action);
         onIncomplete?.();
         continue;
       }
-      if ((decision.kind === "grant" || decision.kind === "scope") &&
-          (unresolvedWithdrawals.has("all") || unresolvedWithdrawals.has(decision.action) ||
-            (unresolvedWithdrawals.has("file") && (decision.action === "edit" || decision.action === "read")))) {
-        tier1Prohibitions[i] = null;
-        continue;
-      }
-      if (decision.kind === "scope" && i >= conditionalScopeStart) {
-        // Retire obsolete grants without overriding bans on the target file.
-        newerExclusiveScope = true;
-        tier1Prohibitions[i] = null;
+      if (rule.permission && (entry.authorityUnverified || decision.uncertain || prerequisite ||
+          rule.conditional || (kind === "grant" && qualifiedGrant))) {
+        if (decision.exclusive) newerExclusiveScope = true;
+        rule.skip = true;
         onIncomplete?.();
         continue;
       }
-      if (decision.action === "phase") {
-        if (decision.kind === "scope-condition") {
-          conditionalPhases.add(decision.target);
-          const state = phaseStates.get(decision.target);
+      if (rule.permission && (unresolvedWithdrawals.has("all") || unresolvedWithdrawals.has(action) ||
+          (unresolvedWithdrawals.has("file") && (action === "edit" || action === "read")))) {
+        rule.skip = true;
+        continue;
+      }
+      if (action === "phase") {
+        if (kind === "scope-condition") {
+          conditionalPhases.add(target);
+          const state = phaseStates.get(target);
           if (state) acceptCandidate(state);
         } else {
-          if (entry.authorityUnverified || phaseStates.has(decision.target)) {
-            tier1Prohibitions[i] = null;
-            continue;
-          }
-          if (phaseStates.size < maxSubjects) phaseStates.set(decision.target, excluded ? null : {seg, stepIndex, tsMs});
+          if (entry.authorityUnverified || phaseStates.has(target)) { rule.skip = true; continue; }
+          if (phaseStates.size < maxSubjects) phaseStates.set(target, excluded ? null : { seg, stepIndex, tsMs });
           else onIncomplete?.();
-          if (!conditionalPhases.has(decision.target)) tier1Prohibitions[i] = null;
+          rule.skip = !conditionalPhases.has(target);
         }
-        continue;
-      }
-      if (decision.kind === "test-status") {
-        if (newerTestStatus) tier1Prohibitions[i] = null;
+      } else if (kind === "test-status") {
+        rule.skip = newerTestStatus || entry.authorityUnverified;
         newerTestStatus = true;
-      }
-      if (decision.action === "previous-source-edit") {
-        previousSourceAuthorityRevoked = true;
-        revokedSourceInThisTurn = true;
-      }
-      if (decision.action === "release" && (decision.kind === "grant" || decision.kind === "revocation")) {
-        const supersededByTypeRevocation =
-          decision.kind === "grant" &&
-          Boolean(decision.releaseType) &&
-          latestReleases.get(decision.releaseType) === "revocation";
-        if (
-          latestReleases.has(decision.target) ||
-          (decision.kind === "grant" && latestReleases.get("") === "revocation") ||
-          supersededByTypeRevocation
-        ) {
-          tier1Prohibitions[i] = null;
+      } else if (action === "previous-source-edit") {
+        previousSourceAuthorityRevoked = revokedSourceInThisTurn = true;
+      } else if (action === "append") {
+        unresolvedWithdrawals.add("append");
+      } else if (action === "release" && (rule.permission || kind === "revocation")) {
+        if (rule.permission && [decision.releaseType, ""].some(k => latestReleases.get(k)?.decision.kind === "revocation"))
+          rule.skip = true;
+        claim(latestReleases, target, rule);
+      } else if (action === "edit" || action === "read" || action === "file") {
+        const edit = action === "edit";
+        if (decision.append && unresolvedWithdrawals.has("append")) rule.skip = true;
+        if (edit && decision.grant && newerExclusiveScope) rule.skip = true;
+        for (const path of decision.files || (file ? [file] : [])) {
+          const key = action + "\0" + path;
+          const lower = key.toLowerCase();
+          const doc = /^(?:docs?|documentation)[/\\]|\.(?:md|mdx|txt|rst|adoc)$/i.test(path);
+          if (edit && decision.grant && !doc &&
+              (decision.exclusive ? previousSourceAuthorityRevokedPriorTurns : previousSourceAuthorityRevoked))
+            rule.skip = true;
+          if (decision.grant && (latestFiles.has("file\0" + path) || windowsFiles?.has("file\0" + path.toLowerCase())))
+            rule.skip = true;
+          // A case-only path variant on Windows may suppress a grant, never lift a ban.
+          if (windowsFiles && windowsFiles.has(lower) && (decision.grant || !windowsFiles.get(lower))) rule.skip = true;
+          if (!decision.grant || !windowsFiles?.has(lower)) windowsFiles?.set(lower, decision.grant);
+          claim(latestFiles, key, rule);
         }
-        if (!latestReleases.has(decision.target)) latestReleases.set(decision.target, decision.kind);
+        if (decision.exclusive) newerExclusiveScope = true;
       }
-      if (entry.authorityUnverified && (decision.kind === "grant" || decision.kind === "scope" || decision.kind === "test-status")) {
-        tier1Prohibitions[i] = null;
-        continue;
-      }
-      if (decision.action !== "edit" && decision.action !== "read" && decision.action !== "file") continue;
-      const edit = decision.action === "edit";
-      const subject = decision.action + "\0" + decision.file;
-      const lowerSubject = latestFilesLower && decision.file ? subject.toLowerCase() : null;
-      const isDocFile = Boolean(decision.file) && (/^(?:docs?|documentation)[/\\]/i.test(decision.file) || /\.(?:md|mdx|txt|rst|adoc)$/i.test(decision.file));
-      const revokedBySourceWithdrawal =
-        edit &&
-        Boolean(decision.file) &&
-        !isDocFile &&
-        ((decision.kind === "grant" && previousSourceAuthorityRevoked) ||
-          (decision.kind === "scope" && previousSourceAuthorityRevokedPriorTurns));
-      const supersededByExact = Boolean(decision.file && latestFiles.has(subject));
-      const supersededByWinCase = Boolean(
-        lowerSubject &&
-        (decision.grant
-          ? latestFilesLower.has(lowerSubject)
-          : latestNegativeFilesLower.has(lowerSubject))
-      );
-      // An unqualified withdrawal invalidates both older read and edit grants.
-      // It cannot lift an independent prohibition on either operation.
-      const revokedFile = decision.grant && decision.file && (latestFiles.has("file\0" + decision.file) ||
-        latestFilesLower?.has("file\0" + decision.file.toLowerCase()));
-      if (supersededByExact || supersededByWinCase || revokedFile || (edit && newerExclusiveScope && decision.grant) || revokedBySourceWithdrawal) {
-        tier1Prohibitions[i] = null;
-      }
-      if (decision.file) {
-        latestFiles.add(subject);
-        if (lowerSubject) {
-          latestFilesLower.add(lowerSubject);
-          if (!decision.grant) latestNegativeFilesLower.add(lowerSubject);
-        }
-      }
-      if (decision.exclusive) newerExclusiveScope = true;
-      if (!preserveWhole && decision.grant && Buffer.byteLength(seg) > Math.min(perItemCap, totalCap - usedBytes)) tier1Prohibitions[i] = null;
     }
     if (revokedSourceInThisTurn) previousSourceAuthorityRevokedPriorTurns = true;
-    for (const seg of tier1Prohibitions) {
-      if (!seg) continue;
-      if (!preserveWhole && explicitFileDecision(seg)?.grant && Buffer.byteLength(seg) > totalCap - usedBytes) continue;
-      if (!excluded) acceptCandidate({ seg, stepIndex, tsMs });
-    }
+    const render = rule => {
+      rule.visible = !rule.skip && (excluded || acceptCandidate({ ...rule, stepIndex, tsMs }));
+    };
+    // Independent instructions retain their order. Defer only a restriction
+    // superseded in this turn until its replacement's byte budget is known.
+    for (const rule of rules) if (!rule.replacedBy) render(rule);
+    for (const rule of rules) if (rule.replacedBy && !rule.replacedBy.visible) render(rule);
     // If many unrenderable or already displayed decisions consume the working set, stop before
     // older conflicting instructions instead of retaining arbitrarily many path strings.
     if (latestFiles.size + latestReleases.size + conditionalPhases.size >= maxSubjects) { onIncomplete?.(); break; }
@@ -1849,9 +1797,9 @@ function selectNewestUserConstraints(
     if (overflow || previewSatisfied || ((stopAtCount || !preserveWhole) && results.length >= itemLimit) ||
         (!preserveWhole && results.length > 0 && totalCap - usedBytes < 24)) break;
     if (excluded) continue;
-    for (const seg of tier2ListItems) {
+    for (const seg of extras) {
       if (entry.authorityUnverified || (historical && replyOnlyInstruction(seg))) continue;
-      const flat = preserveWhole ? flattenPreRedacted(redactSecrets(seg, { force: true }).text, Infinity) : redactAndFlatten(seg, perItemCap);
+      const flat = instructionLine(seg, preserveWhole ? Infinity : perItemCap);
       const key = normalizeConstraintDedupKey(flat);
       if (!key || listItems.has(key) || excludeDedupKeys.has(flat) || excludeDedupKeys.has(key) ||
           isConstraintAlreadyDisplayed(flat, key, displayedEntries)) continue;
@@ -1965,8 +1913,8 @@ function extractUserIntentForConversation(
   const initialRaw = headValid.length > 0 ? headValid[0] : null;
 
   const formatDisplayedIntent = (rawMsg, maxBytes, source) => {
-    const fullFlat = redactAndFlatten(rawMsg.rawRedacted, Number.MAX_SAFE_INTEGER);
-    const text = redactAndFlatten(rawMsg.rawRedacted, maxBytes);
+    const fullFlat = instructionLine(rawMsg.rawRedacted, Number.MAX_SAFE_INTEGER);
+    const text = instructionLine(rawMsg.rawRedacted, maxBytes);
     const truncated = text !== fullFlat;
     return {
       text,
@@ -2052,13 +2000,22 @@ function extractUserIntentForConversation(
   for (const r of recentMessages) {
     registerDisplayed(r);
   }
-  const userConstraints = extractUserConstraintsFromMessages(mergedValid, {
+  // The brief omits intent already displayed in its head/tail sections,
+  // whereas the compact command needs all constraints. Share the parse,
+  // keeping each view's budget and visibility decisions independent.
+  const newest = mergedValid.toReversed();
+  const parsed = new Map();
+  const parse = text => {
+    if (!parsed.has(text)) parsed.set(text, parseInstructions(text));
+    const message = parsed.get(text);
+    return { ...message, rules: message.rules.map(rule => ({ ...rule })) };
+  };
+  const userConstraints = selectNewestUserConstraints(newest, {
     excludeNormKeys,
     excludeStepIndices,
     displayedTexts
-  });
-  // Unfiltered extraction guarantees constraints stated in Turn 1 or the last 2 turns are never missed
-  const allUserConstraints = extractUserConstraintsFromMessages(mergedValid);
+  }, parse);
+  const allUserConstraints = selectNewestUserConstraints(newest, {}, parse);
   const inferredWorkspace = extractWorkspaceFromTranscriptSteps(readRes.headSteps, conversationId);
 
   return {
@@ -2066,6 +2023,7 @@ function extractUserIntentForConversation(
     inferredWorkspace,
     initialRequest,
     userConstraints,
+    tasks: lastNativePlan(readRes.tailSteps, conversationId),
     allUserConstraints,
     recentMessages,
     readStats
@@ -2253,9 +2211,50 @@ function inspectBrainArtifactsForConversation(
   return { artifacts, tasks };
 }
 
-// Only cold recovery scans beyond the normal handoff's head/tail I/O budget. Walk JSONL backward
-// so that changed instructions win and the selector can close the file as soon as its output is full.
-function* readRecoveryUserMessages(filePath, scan, conversationId) {
+// update_steps replaces the whole plan, including an empty plan. Only
+// absence of a snapshot permits falling back to an older one.
+function nativePlan(step, conversationId) {
+  if (step?.type !== "PLANNER_RESPONSE" || (step.source && step.source !== "MODEL") ||
+      !Array.isArray(step.tool_calls) || !belongsToConversation(step, conversationId)) return null;
+  const call = step.tool_calls.findLast(c => c?.name === "update_steps");
+  if (!call) return null;
+  const unavailable = { partial: true };
+  if (step.status !== "DONE" || call.error) return unavailable;
+  let rows = call.args?.steps;
+  if (typeof rows === "string") {
+    if (Buffer.byteLength(rows) > MAX_RECOVERY_LINE_BYTES) return unavailable;
+    try { rows = JSON.parse(rows); } catch { return unavailable; }
+  }
+  if (!Array.isArray(rows)) return unavailable;
+  const plan = { source: "transcript:update_steps", openItems: [], partial: false,
+    inProgressCount: 0, pendingCount: 0, doneCount: 0 };
+  for (const row of rows) {
+    if (row?.status === "done" || row?.status === "completed") { plan.doneCount++; continue; }
+    if (!["pending", "in_progress"].includes(row?.status) || typeof row.title !== "string" || !row.title.trim()) {
+      plan.partial = true;
+      continue;
+    }
+    const active = row.status === "in_progress";
+    if (active) plan.inProgressCount++;
+    else plan.pendingCount++;
+    if (plan.openItems.length < MAX_TASK_ITEMS)
+      plan.openItems.push({ marker: active ? "/" : " ", text: instructionLine(row.title, MAX_TASK_ITEM_BYTES) });
+    else plan.partial = true;
+  }
+  plan.totalOpenInSample = plan.inProgressCount + plan.pendingCount;
+  return plan;
+}
+
+function lastNativePlan(steps, conversationId) {
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const plan = nativePlan(steps[i], conversationId);
+    if (plan) return plan;
+  }
+  return null;
+}
+
+// Only cold recovery scans beyond the normal handoff head/tail I/O budget.
+function* readRecoverySteps(filePath, scan) {
   let fd;
   try {
     fd = fs.openSync(filePath, "r");
@@ -2285,11 +2284,7 @@ function* readRecoveryUserMessages(filePath, scan, conversationId) {
             try {
               step = JSON.parse(decoder.decode(parts.length === 1 ? parts[0] : Buffer.concat(parts.reverse(), length)));
             } catch { scan.gap(); }
-            const msg = extractValidUserMessage(step, "recovery", start + left, conversationId, scan);
-            if (msg) {
-              if (scan.authorityUnverified) msg.authorityUnverified = true;
-              yield msg;
-            }
+            if (step) yield { step, offset: start + left };
           }
           parts = [];
           length = 0;
@@ -2350,7 +2345,7 @@ function transcriptFullCoversActiveTail(activePath, fullPath) {
   return false;
 }
 
-function* confirmedRecoveryMessages(conversationId, brainRoots, convDirInfo, includeDefaultRoots, scan) {
+function* confirmedRecoverySteps(conversationId, brainRoots, convDirInfo, includeDefaultRoots, scan) {
   const active = findPreferredTranscriptForConversation(conversationId, { extraRoots: brainRoots, convDirInfo, includeDefaultRoots });
   if (!active) return;
   if (path.basename(active) === "transcript.jsonl") {
@@ -2360,20 +2355,20 @@ function* confirmedRecoveryMessages(conversationId, brainRoots, convDirInfo, inc
     if (full && transcriptFullCoversActiveTail(active, full.path)) {
       // When transcript_full.jsonl already covers the active tail, scan it directly
       // so the 16 MiB cold scan budget is not wasted re-reading the overlapping tail.
-      yield* readRecoveryUserMessages(full.path, scan, conversationId);
+      yield* readRecoverySteps(full.path, scan);
       return;
     }
-    yield* readRecoveryUserMessages(active, scan, conversationId);
+    yield* readRecoverySteps(active, scan);
     // A compact transcript can keep only the checkpoint and current turns. Its verified sibling
     // may still contain older user evidence; never let that older copy override the active file.
-    if (full) yield* readRecoveryUserMessages(full.path, scan, conversationId);
+    if (full) yield* readRecoverySteps(full.path, scan);
     return;
   }
-  yield* readRecoveryUserMessages(active, scan, conversationId);
+  yield* readRecoverySteps(active, scan);
 }
 
 /**
- * Extract bounded, redacted recovery anchors (`userConstraints` + open `task.md` items)
+ * Extract bounded, redacted recovery anchors (instructions and open tasks)
  * for a single confirmed conversation. Fail-open on invalid/reserved IDs or missing files.
  */
 export function extractSessionRecoveryAnchors(
@@ -2389,27 +2384,58 @@ export function extractSessionRecoveryAnchors(
     // The Hook only needs to know whether its preview omits anything. The explicit cold
     // lookup can collect more original instructions, subject to a separate memory bound.
     let incomplete = false;
-    const scan = { remaining: 16 * 1024 * 1024, authorityUnverified: false,
-      gap() { this.authorityUnverified = true; incomplete = true; } };
-    const recovered = selectNewestUserConstraints(confirmedRecoveryMessages(conversationId, brainRoots, convDirInfo, includeDefaultRoots, scan), {
-      maxItems: 256,
-      // Explicit lookup can page a whole instruction within the existing
-      // recovery budget. The automatic preview keeps its small working set.
-      maxItemBytes: constraintDetail ? MAX_RECOVERY_LINE_BYTES : 8192,
-      maxTotalBytes: constraintDetail ? 256 * 1024 : 40 * 1024,
-      preserveWhole: true, stopAtCount: false,
-      previewCap: constraintDetail
-        ? null
-        : {
-            maxItems: MAX_USER_CONSTRAINTS,
-            maxItemBytes: MAX_USER_CONSTRAINT_ITEM_BYTES,
-            maxTotalBytes: MAX_USER_CONSTRAINT_TOTAL_BYTES
-          },
-      onIncomplete: () => { incomplete = true; }
-    });
-    const brainInfo = inspectBrainArtifactsForConversation(conversationId, brainRoots, convDirInfo, {
-      includeDefaultRoots
-    });
+    const scan = {
+      remaining: 16 * 1024 * 1024, authorityUnverified: false, planOnly: false,
+      tasks: inspectBrainArtifactsForConversation(conversationId, brainRoots, convDirInfo, { includeDefaultRoots }).tasks,
+      gap(kind) {
+        if (kind !== "user") this.tasks ??= { partial: true };
+        if (!this.planOnly) this.authorityUnverified = incomplete = true;
+      }
+    };
+    // Consume one reverse stream independently for user decisions and for
+    // the latest plan. Reaching the preview cap only closes the first view.
+    const steps = confirmedRecoverySteps(conversationId, brainRoots, convDirInfo, includeDefaultRoots, scan);
+    function* messages() {
+      for (;;) {
+        const { done, value } = steps.next();
+        if (done) return;
+        scan.tasks ??= nativePlan(value.step, conversationId);
+        const msg = extractValidUserMessage(value.step, "recovery", value.offset, conversationId, scan);
+        if (msg) {
+          msg.authorityUnverified = scan.authorityUnverified;
+          yield msg;
+        }
+      }
+    }
+    let recovered;
+    try {
+      recovered = selectNewestUserConstraints(messages(), {
+        maxItems: 256,
+        // Explicit lookup can page a whole instruction within the existing
+        // recovery budget. The automatic preview keeps its small working set.
+        maxItemBytes: constraintDetail ? MAX_RECOVERY_LINE_BYTES : 8192,
+        maxTotalBytes: constraintDetail ? 256 * 1024 : 40 * 1024,
+        preserveWhole: true, stopAtCount: false,
+        previewCap: constraintDetail
+          ? null
+          : {
+              maxItems: MAX_USER_CONSTRAINTS,
+              maxItemBytes: MAX_USER_CONSTRAINT_ITEM_BYTES,
+              maxTotalBytes: MAX_USER_CONSTRAINT_TOTAL_BYTES
+            },
+        onIncomplete: () => { incomplete = true; }
+      });
+      if (!scan.tasks) {
+        scan.planOnly = true;
+        if (!constraintDetail) scan.remaining = Math.min(scan.remaining, 1024 * 1024);
+        for (const { step } of steps) {
+          scan.tasks ??= nativePlan(step, conversationId);
+          if (scan.tasks) break;
+        }
+      }
+    } finally {
+      steps.return();
+    }
 
     const userConstraints = [];
     let cBytes = 0;
@@ -2426,9 +2452,9 @@ export function extractSessionRecoveryAnchors(
     let tBytes = 0;
     const MAX_OPEN_TASKS_COUNT = 5;
     const MAX_OPEN_TASKS_TOTAL_BYTES = 400;
-    const rawTasks = Array.isArray(brainInfo.tasks?.openItems) ? brainInfo.tasks.openItems : [];
-    const sampledTasks = brainInfo.tasks?.totalOpenInSample ?? rawTasks.length;
-    let tasksClipped = Boolean(brainInfo.tasks?.partial);
+    const rawTasks = Array.isArray(scan.tasks?.openItems) ? scan.tasks.openItems : [];
+    const sampledTasks = scan.tasks?.totalOpenInSample ?? rawTasks.length;
+    let tasksClipped = Boolean(scan.tasks?.partial);
     for (const item of rawTasks) {
       if (openTasks.length >= MAX_OPEN_TASKS_COUNT) break;
       if (!item || typeof item !== "object" || !item.text) continue;
@@ -2513,10 +2539,19 @@ export function buildCompactCommand(anchors, { lang = "zh", maxChars = 600 } = {
   const segments = [];
 
   const rawConstraints = Array.isArray(a.userConstraints) ? a.userConstraints : [];
-  const cleanConstraints = rawConstraints
-    .map((c) => flattenSingleLineChars(typeof c === "string" ? c : String(c?.text || ""), 88))
-    .filter(Boolean)
-    .slice(0, 3);
+  const cleanConstraints = [];
+  let available = bodyBudget - (isEn ? "Constraints: " : "硬约束：").length;
+  for (const c of rawConstraints) {
+    const text = instructionLine(typeof c === "string" ? c : String(c?.text || ""));
+    if (!text) continue;
+    const room = Math.min(88, available);
+    if (room < 8) break;
+    if (text.length > room && ["scope", "grant"].includes(recoveryInstructionKind(text))) continue;
+    const shown = text.length > room ? sliceUtf16Safe(text, room - 1) + "…" : text;
+    cleanConstraints.push(shown);
+    available -= shown.length + itemSep.length;
+    if (cleanConstraints.length === 3) break;
+  }
   if (cleanConstraints.length > 0) {
     segments.push(
       isEn
@@ -2604,7 +2639,7 @@ export function buildCompactCommand(anchors, { lang = "zh", maxChars = 600 } = {
     return flattenSingleLineChars(genericFallback, cap);
   }
   const combined = `${prefix}${kept.join(sep)}${suffix}`;
-  return flattenSingleLineChars(combined, cap);
+  return instructionLine(combined);
 }
 
 function normalizeFailureExcerptForBrief(rawExcerpt) {
@@ -2912,6 +2947,7 @@ function buildAgentHandoffBrief({
     confirmedConversation && sharedConvDirInfo
       ? inspectBrainArtifactsForConversation(confirmedConvId, brainRoots, sharedConvDirInfo, { includeDefaultRoots })
       : { artifacts: [], tasks: null };
+  if (!brainInfo.tasks && userIntent.tasks?.openItems) brainInfo.tasks = userIntent.tasks;
 
   const modifiedFiles = Array.isArray(checkpoint?.modifiedFiles) ? checkpoint.modifiedFiles.filter(Boolean) : [];
   const cpModCount = toFiniteNumber(checkpoint?.modifiedFileCount);
@@ -3100,16 +3136,17 @@ function buildAgentHandoffBrief({
   if (confirmedConversation && (brainInfo.artifacts.length > 0 || brainInfo.tasks)) {
     if (brainInfo.tasks) {
       const tInfo = brainInfo.tasks;
-      const partialTag = tInfo.partial ? "partial read / 已读部分 (first 24 KB)" : "full read";
+      const taskSource = tInfo.source ?? "brain:task.md";
+      const partialTag = tInfo.source ? (tInfo.partial ? "partial snapshot" : "snapshot") : tInfo.partial ? "partial read / 已读部分 (first 24 KB)" : "full read";
       pushItem(
         "plan",
         24,
-        `- **Tasks** (${partialTag}; in-progress: ${tInfo.inProgressCount}, pending: ${tInfo.pendingCount}, done: ${tInfo.doneCount}) *(source: \`brain:task.md\`)*`
+        `- **Tasks** (${partialTag}; in-progress: ${tInfo.inProgressCount}, pending: ${tInfo.pendingCount}, done: ${tInfo.doneCount}) *(source: \`${taskSource}\`)*`
       );
       for (let i = 0; i < openTasks.length; i++) {
         const item = openTasks[i];
         const prio = i === 0 ? 15 : 38 + i;
-        pushItem("plan", prio, `> [brain:task.md] - [${item.marker}] ${item.text}`);
+        pushItem("plan", prio, `> [${taskSource}] - [${item.marker}] ${item.text}`);
       }
       if (openTasks.length > 0) {
         summaryParts.push(`${tInfo.inProgressCount + tInfo.pendingCount} open tasks${tInfo.partial ? " (partial)" : ""}`);

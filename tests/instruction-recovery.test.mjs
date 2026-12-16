@@ -73,6 +73,42 @@ test("bounded preview and public search preserve independent user decisions acro
   assert.equal((await api.ctx_search({ sourceId: updated.hits[0].sourceId, ord: 0 })).found, false);
 });
 
+test("desktop instruction paging keeps an issued workspace when the shared server has no root", async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(),"dart-shared-desktop-"));
+  const sid = "desktop-constraints", cwd = path.join(base,"project"), brain = path.join(base,"brain");
+  const logs = path.join(brain,sid,".system_generated","logs");
+  fs.mkdirSync(logs,{recursive:true});
+  fs.mkdirSync(cwd);
+  const rows = ["禁止重试、修复或执行其他命令", "禁止修改 guard.yml", "禁止提交或推送",
+    "只允许把 log.txt 末尾新增一行「银杏🍀」，保留第一行", "禁止运行命令"];
+  const transcript = path.join(logs,"transcript.jsonl");
+  fs.writeFileSync(transcript,rows.map(content=>JSON.stringify({type:"USER_INPUT",content})).join("\n")+"\n");
+  const store = new ContextModeStore({dbPath:path.join(base,"state.sqlite")});
+  t.after(()=>{store.close();fs.rmSync(base,{recursive:true,maxRetries:3});});
+  let direct = sid, ws = {cwd,confirmed:true};
+  const build = () => createTools({store,getWorkspaceState:()=>ws,getDirectConversationId:()=>direct,
+    getSessionId:()=>direct,recoveryBrainRoots:[brain],includeDefaultBrainRoots:false});
+  const api = build();
+  const { userConstraintLookup: { sourceId, sessionId } } = await api.ctx_resume({sessionId:sid});
+  const request = {sessionId,sourceId,ord:1,contextChunks:3};
+  direct = null;
+  ws = {cwd:base,confirmed:false};
+  const result = await api.ctx_search(request);
+  assert.equal(result.returned, rows.length);
+  assert.deepEqual(result.chunks.map(c => c.body), rows.toReversed());
+  assert.equal((await build().ctx_search(request)).found,false);
+  assert.equal((await api.ctx_search({...request,cwd:base})).found,false);
+  assert.equal((await api.ctx_search({...request,sessionId:"different-session"})).found,false);
+  ws = {cwd:base,confirmed:true};
+  assert.equal((await api.ctx_search(request)).found,false);
+  direct = "other";
+  ws = {cwd:base,confirmed:false};
+  assert.equal((await api.ctx_search(request)).found,false);
+  direct = null;
+  fs.appendFileSync(transcript,JSON.stringify({type:"USER_INPUT",content:"禁止修改 log.txt"})+"\n");
+  assert.equal((await api.ctx_search(request)).found,false);
+});
+
 test("long Unicode instructions preserve adjoining characters and matches across public window boundaries", () => {
   const rule = "禁止修改 " + "文".repeat(395) + "abcdef名字.ts";
   const source = instructionSource("test", "work", { fullUserConstraints: [rule], userConstraintsIncomplete: true });
@@ -87,4 +123,27 @@ test("long Unicode instructions preserve adjoining characters and matches across
   assert.equal(result.hits[0].ord, 0);
   assert.ok(result.hits[0].snippet.includes(query));
   assert.match(result.hits[0].title, /partial evidence/);
+});
+
+test("instruction previews extend only through matching original code points", () => {
+  const run = (rule, terms) => {
+    const source = instructionSource("test", "work", { fullUserConstraints: [rule] });
+    const result = { hits: [], offset: 0, limit: 5, totalMatches: 0 };
+    appendInstructionMatches(result, source, terms);
+    assert.equal(result.totalMatches, 1);
+    assert.equal(result.hits[0].ord, 0);
+    const { snippet } = result.hits[0];
+    assert.ok(snippet.isWellFormed());
+    assert.ok(!snippet.includes("\uFFFD"));
+    return snippet;
+  };
+  const prefix = "中".repeat(399) + "ab";
+  const rule = prefix + "🍀注意";
+  assert.ok(run(rule, ["ab"]).endsWith("中ab"));
+  assert.ok(run(rule, ["ab", "nonexistent"]).endsWith("中ab"));
+  assert.ok(run(rule, ["b🍀"]).endsWith("中ab🍀"));
+  // U+0130 folds to two UTF-16 units. Both the start and end of the
+  // extended match have to be mapped back to their original characters.
+  const expanded = "İ".repeat(599) + "xy";
+  assert.ok(run(expanded + "İ🍀注意", ["yİ🍀"]).endsWith("İxyİ🍀"));
 });
