@@ -3,6 +3,7 @@ package index
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -957,5 +958,79 @@ func TestSyncFullWalkAfterLoadSnapshotZeroReadsOnUnchangedAndDetectsDiffs(t *tes
 	}
 	if _, ok := wsDiff.LookupByRel(".agents/skills/demo/SKILL.md"); !ok {
 		t.Fatal("expected .agents/skills/demo/SKILL.md to remain indexed")
+	}
+}
+
+func TestSaveSnapshotSkipsOversized(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\nconst TokenHelloWorld = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := BuildWorkspace(absPath(t, dir), DefaultFullBudgetBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapPath := filepath.Join(t.TempDir(), "oversized.agyfst")
+	if err := os.WriteFile(snapPath, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.saveSnapshotWithLimit(snapPath, 16); !errors.Is(err, ErrSnapshotTooLarge) {
+		t.Fatalf("expected ErrSnapshotTooLarge, got %v", err)
+	}
+	if _, err := os.Stat(snapPath); !os.IsNotExist(err) {
+		t.Fatalf("expected stale oversized snapshot to be removed, stat err=%v", err)
+	}
+}
+
+func TestPruneSnapshotsOrphanAgeAndLRU(t *testing.T) {
+	snapDir := t.TempDir()
+	makeSnap := func(name string, wsDir string, modTime time.Time) string {
+		if err := os.WriteFile(filepath.Join(wsDir, "f.go"), []byte("package p\nconst SnapTok = 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ws, err := BuildWorkspace(absPath(t, wsDir), DefaultFullBudgetBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sp := filepath.Join(snapDir, name+".agyfst")
+		if err := ws.SaveSnapshot(sp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(sp, modTime, modTime); err != nil {
+			t.Fatal(err)
+		}
+		return sp
+	}
+
+	now := time.Now()
+	orphanWS := filepath.Join(t.TempDir(), "deleted-wt")
+	if err := os.MkdirAll(orphanWS, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	orphanSnap := makeSnap("orphan", orphanWS, now)
+	if err := os.RemoveAll(orphanWS); err != nil {
+		t.Fatal(err)
+	}
+
+	wsOld := t.TempDir()
+	oldSnap := makeSnap("old", wsOld, now.Add(-10*24*time.Hour))
+	wsA := t.TempDir()
+	snapA := makeSnap("a", wsA, now.Add(-2*time.Hour))
+	wsB := t.TempDir()
+	snapB := makeSnap("b", wsB, now.Add(-1*time.Hour))
+	wsKeep := t.TempDir()
+	snapKeep := makeSnap("keep", wsKeep, now)
+
+	PruneSnapshots(snapDir, snapKeep, 1024*1024, 2, 7*24*time.Hour)
+
+	for _, gone := range []string{orphanSnap, oldSnap, snapA} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be pruned, stat err=%v", filepath.Base(gone), err)
+		}
+	}
+	for _, alive := range []string{snapB, snapKeep} {
+		if _, err := os.Stat(alive); err != nil {
+			t.Fatalf("expected %s to remain after prune: %v", filepath.Base(alive), err)
+		}
 	}
 }

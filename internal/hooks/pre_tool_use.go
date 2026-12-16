@@ -116,7 +116,7 @@ func (preToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreTool
 	case "read_file", "view_file":
 		v = handleReadSlow(rt, c, db)
 	case "run_command":
-		v = handleCommandSlow(rt, c)
+		v = handleCommandSlow(rt, c, db)
 	default:
 		v = Allow()
 	}
@@ -138,7 +138,7 @@ func (preToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreTool
 	return Emit(v)
 }
 
-func handleCommandSlow(rt *Runtime, c Call) PreToolVerdict {
+func handleCommandSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 	cmd := firstNonEmptyStr(c.Tool.Args, "CommandLine", "command", "cmd")
 	if cmd == "" || clifilter.IsSelfInvocation(cmd) {
 		return Allow()
@@ -147,6 +147,7 @@ func handleCommandSlow(rt *Runtime, c Call) PreToolVerdict {
 		return v
 	}
 	if v, ok := maybeShellDumpDeny(rt, c, cmd); ok {
+		recordHookEvent(db, c, "interception", "run_command", "shell_dump_guard", "", false, int64(rt.Config.ShellDumpMaxBytes), int64(len(v.reason)))
 		return v
 	}
 	if rt.Config.CLIFilter {
@@ -155,6 +156,32 @@ func handleCommandSlow(rt *Runtime, c Call) PreToolVerdict {
 		}
 	}
 	return Allow()
+}
+
+func hookAgentName(d Dialect) string {
+	if d == ClaudeCode {
+		return "claude-code"
+	}
+	return "antigravity"
+}
+
+func recordHookEvent(db *store.DB, c Call, kind, tool, key, filePath string, ok bool, rawBytes, retBytes int64) {
+	if db == nil {
+		return
+	}
+	_, _ = db.RecordEvent(store.Event{
+		SessionID:     c.ID.Session,
+		Worktree:      string(c.Cwd),
+		Agent:         hookAgentName(c.Dialect),
+		Kind:          kind,
+		Tool:          tool,
+		Key:           key,
+		Path:          filePath,
+		OK:            ok,
+		Bytes:         int(rawBytes),
+		SandboxBytes:  int(rawBytes),
+		ReturnedBytes: int(retBytes),
+	})
 }
 
 func maybeDaemonRewrite(rt *Runtime, args map[string]any, cmd string) (PreToolVerdict, bool) {
@@ -1361,7 +1388,9 @@ func checkReadDedup(rc readCtx) (PreToolVerdict, bool) {
 		return PreToolVerdict{}, false
 	}
 	_ = rc.db.ArmReadBypass(rk)
-	return Deny(fmt.Sprintf("Duplicate read blocked for %s (lines %d..%d unchanged in context). Re-run the exact same read to bypass.", rc.relPosix, rc.startLine, rc.endLine)), true
+	reason := fmt.Sprintf("Duplicate read blocked for %s (lines %d..%d unchanged in context). Re-run the exact same read to bypass.", rc.relPosix, rc.startLine, rc.endLine)
+	recordHookEvent(rc.db, rc.call, "dedup", rc.call.Tool.Name, "read_dedup", string(rc.abs), true, rc.info.Size(), int64(len(reason)))
+	return Deny(reason), true
 }
 
 func checkDiffRead(rc readCtx) (PreToolVerdict, bool) {
@@ -1418,7 +1447,9 @@ func checkDiffRead(rc readCtx) (PreToolVerdict, bool) {
 		Content:   curr,
 		UpdatedTs: rc.nowMs,
 	})
-	return Deny(fmt.Sprintf("File %s changed since last read (compact unified diff):\n%s", rc.relPosix, diff)), true
+	reason := fmt.Sprintf("File %s changed since last read (compact unified diff):\n%s", rc.relPosix, diff)
+	recordHookEvent(rc.db, rc.call, "dedup", rc.call.Tool.Name, "diff_read", string(rc.abs), true, rc.info.Size(), int64(len(reason)))
+	return Deny(reason), true
 }
 
 func checkReadSizeGuard(rc readCtx) (PreToolVerdict, bool) {
@@ -1458,6 +1489,14 @@ func checkReadSizeGuard(rc readCtx) (PreToolVerdict, bool) {
 		"Read size guard: %s is %d bytes (%d lines), exceeding %d byte tier limit. Read a bounded range (e.g. StartLine=1, EndLine=%d) or use read_slices.\n%s",
 		rc.relPosix, rc.info.Size(), lineCount, limit, headEnd, rendered,
 	)
+	recordHookEvent(rc.db, rc.call, "interception", rc.call.Tool.Name, "read_size_guard", string(rc.abs), false, rc.info.Size(), int64(len(msg)))
+	_ = rc.db.RecordGhostInterception(store.GhostInterception{
+		SessionID:   rc.call.ID.Session,
+		FilePath:    rc.abs,
+		FileSize:    rc.info.Size(),
+		CutoffBytes: int64(limit),
+		NowMs:       rc.nowMs,
+	})
 	return Deny(msg), true
 }
 
@@ -1548,6 +1587,14 @@ func recordAllowedRead(rc readCtx) {
 	} else if ct, ok, err := store.GetMeta(rc.db.Q, store.KeyCtxTokens(convID)); err == nil && ok && ct.V > 0 {
 		v := ct.V
 		readCtxTokens = &v
+	}
+
+	if rc.hasRange && rc.endLine > 0 {
+		estBytes := rc.info.Size()
+		if rc.rt.Config.MaxReadBytes > 0 && estBytes > int64(rc.rt.Config.MaxReadBytes) {
+			estBytes = int64(rc.rt.Config.MaxReadBytes)
+		}
+		_, _ = rc.db.UpdateGhostRecall(rc.call.ID.Session, rc.abs, estBytes, rc.nowMs)
 	}
 
 	if rc.isClaude && rc.call.Tool.ToolUseID != "" {

@@ -1251,7 +1251,20 @@ func isValidSnapshotRel(rel string) bool {
 	return rel != "" && rel != ".." && !strings.HasPrefix(rel, "../") && !strings.Contains(rel, "/../") && !filepath.IsAbs(rel)
 }
 
+const (
+	defaultMaxSnapshotBytes    = 32 * 1024 * 1024
+	defaultMaxSnapshotDirBytes = 128 * 1024 * 1024
+	defaultMaxSnapshotFiles    = 16
+	defaultMaxSnapshotAge      = 7 * 24 * time.Hour
+)
+
+var ErrSnapshotTooLarge = errors.New("index snapshot exceeds max size")
+
 func (ws *Workspace) SaveSnapshot(filePath string) error {
+	return ws.saveSnapshotWithLimit(filePath, defaultMaxSnapshotBytes)
+}
+
+func (ws *Workspace) saveSnapshotWithLimit(filePath string, maxBytes int) error {
 	ws.mu.RLock()
 	rootStr := string(ws.root)
 	var totalPostings uint64
@@ -1267,6 +1280,11 @@ func (ws *Workspace) SaveSnapshot(filePath string) error {
 	totalBytes += 4
 	for rel := range ws.skippedBinary {
 		totalBytes += 4 + len(rel) + 16
+	}
+	if maxBytes > 0 && totalBytes > maxBytes {
+		ws.mu.RUnlock()
+		_ = os.Remove(filePath)
+		return ErrSnapshotTooLarge
 	}
 
 	buf := make([]byte, totalBytes)
@@ -1329,6 +1347,121 @@ func (ws *Workspace) SaveSnapshot(filePath string) error {
 		return err
 	}
 	return nil
+}
+
+func readSnapshotRootHeader(filePath string) (string, bool) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+
+	var hdr [12]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return "", false
+	}
+	magic := string(hdr[:len(snapshotMagic)])
+	if magic != snapshotMagic && magic != snapshotMagicV2 {
+		return "", false
+	}
+	rootLen := binary.LittleEndian.Uint32(hdr[len(snapshotMagic):])
+	if rootLen == 0 || rootLen > 16*1024 {
+		return "", false
+	}
+	rootBuf := make([]byte, rootLen)
+	if _, err := io.ReadFull(f, rootBuf); err != nil {
+		return "", false
+	}
+	return string(rootBuf), true
+}
+
+// PruneSnapshots removes stale temp files, corrupt/oversized/expired snapshots,
+// snapshots whose source workspace directory no longer exists, and oldest LRU
+// entries exceeding maxFiles or maxTotalBytes.
+func PruneSnapshots(dir, keepPath string, maxTotalBytes int64, maxFiles int, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	cleanKeep := ""
+	if keepPath != "" {
+		cleanKeep = filepath.Clean(keepPath)
+	}
+
+	type snapItem struct {
+		path    string
+		size    int64
+		modTime time.Time
+		keep    bool
+	}
+	var kept []snapItem
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		full := filepath.Join(dir, name)
+		info, iErr := e.Info()
+		if iErr != nil {
+			continue
+		}
+		if strings.HasSuffix(name, ".agyfst.tmp") {
+			if now.Sub(info.ModTime()) > 5*time.Minute {
+				_ = os.Remove(full)
+			}
+			continue
+		}
+		if !strings.HasSuffix(name, ".agyfst") {
+			continue
+		}
+		isKeep := cleanKeep != "" && strings.EqualFold(filepath.Clean(full), cleanKeep)
+		if !isKeep {
+			if defaultMaxSnapshotBytes > 0 && info.Size() > defaultMaxSnapshotBytes {
+				_ = os.Remove(full)
+				continue
+			}
+			if maxAge > 0 && now.Sub(info.ModTime()) > maxAge {
+				_ = os.Remove(full)
+				continue
+			}
+			root, ok := readSnapshotRootHeader(full)
+			if !ok {
+				_ = os.Remove(full)
+				continue
+			}
+			if st, sErr := os.Stat(root); sErr != nil || !st.IsDir() {
+				_ = os.Remove(full)
+				continue
+			}
+		}
+		kept = append(kept, snapItem{
+			path:    full,
+			size:    info.Size(),
+			modTime: info.ModTime(),
+			keep:    isKeep,
+		})
+	}
+
+	sort.Slice(kept, func(i, j int) bool {
+		if kept[i].keep != kept[j].keep {
+			return kept[i].keep
+		}
+		return kept[i].modTime.After(kept[j].modTime)
+	})
+
+	var totalBytes int64
+	keptCount := 0
+	for _, it := range kept {
+		overCount := maxFiles > 0 && keptCount >= maxFiles
+		overBytes := maxTotalBytes > 0 && totalBytes+it.size > maxTotalBytes
+		if !it.keep && (overCount || overBytes) {
+			_ = os.Remove(it.path)
+			continue
+		}
+		totalBytes += it.size
+		keptCount++
+	}
 }
 
 func LoadSnapshot(filePath string, expectedRoot pathutil.Abs, budgetBytes int64) (*Workspace, error) {
@@ -1730,6 +1863,8 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 			if loaded, loadErr := LoadSnapshot(snapPath, root, budget); loadErr == nil && loaded != nil {
 				ws = loaded
 				fromSnap = true
+				now := time.Now()
+				_ = os.Chtimes(snapPath, now, now)
 				if watch {
 					ws.StartWatch()
 				} else {
@@ -1741,9 +1876,10 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 			ws, err = buildWorkspaceInternal(root, budget, watch)
 		}
 		if err == nil && ws != nil && snapPath != "" && !fromSnap {
-			go func(w *Workspace, sp string) {
+			go func(w *Workspace, sd, sp string) {
 				_ = w.SaveSnapshot(sp)
-			}(ws, snapPath)
+				PruneSnapshots(sd, sp, defaultMaxSnapshotDirBytes, defaultMaxSnapshotFiles, defaultMaxSnapshotAge)
+			}(ws, snapDir, snapPath)
 		}
 		for err == nil && ws != nil {
 			p.mu.Lock()

@@ -171,7 +171,41 @@ func newFastRuntime(toolEnv config.Env) *fastRuntime {
 	ws.SetExistingStore(func() (*store.DB, error) {
 		return storeOpenFn(store.MustExist)
 	})
+
+	var (
+		evMu     sync.Mutex
+		evClosed bool
+		evCh     = make(chan store.Event, 64)
+		evWG     sync.WaitGroup
+	)
+	evWG.Add(1)
+	go func() {
+		defer evWG.Done()
+		for ev := range evCh {
+			if opened, err := storeFn(); err == nil && opened != nil {
+				_, _ = opened.RecordEvent(ev)
+			}
+		}
+	}()
+	recordEventAsync := func(ev store.Event) {
+		evMu.Lock()
+		if !evClosed {
+			select {
+			case evCh <- ev:
+			default:
+			}
+		}
+		evMu.Unlock()
+	}
+
 	closeFn := func() {
+		evMu.Lock()
+		if !evClosed {
+			evClosed = true
+			close(evCh)
+		}
+		evMu.Unlock()
+		evWG.Wait()
 		pool.Close()
 		dbMu.Lock()
 		opened := db
@@ -184,10 +218,11 @@ func newFastRuntime(toolEnv config.Env) *fastRuntime {
 	return &fastRuntime{
 		cfgProv: cfgProv,
 		fastDeps: fasttools.Deps{
-			Config:    cfgProv,
-			Pool:      pool,
-			Workspace: ws,
-			Store:     storeFn,
+			Config:        cfgProv,
+			Pool:          pool,
+			Workspace:     ws,
+			Store:         storeFn,
+			RecordEventFn: recordEventAsync,
 		},
 		closeFn: closeFn,
 	}

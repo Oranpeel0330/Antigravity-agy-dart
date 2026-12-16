@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"agy-dart/internal/clifilter"
 	"agy-dart/internal/config"
 	"agy-dart/internal/diag"
 	"agy-dart/internal/edit"
+	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/notify"
 	"agy-dart/internal/pathutil"
@@ -1537,5 +1539,146 @@ func TestPostCompactAnchorRehydrationAndZeroHotPollution(t *testing.T) {
 		if len(mHot) != 0 {
 			t.Fatalf("subsequent invocationNum=%d for same episode must emit {}, got %v", invNum, mHot)
 		}
+	}
+}
+
+func TestQuoteArgvForShellAndSelfInvocation(t *testing.T) {
+	inv := clifilter.Invocation{
+		Rule:     "git-status",
+		Command:  "git status",
+		Original: "git status",
+		Session:  identity.SessionID("s1"),
+	}
+
+	// Unspaced path must stay unquoted so Windows pwsh does not throw ParserError.
+	psNoSpace := quoteArgvForShell(inv.Argv(`D:\bin\agy-dart.exe`), true)
+	if !strings.HasPrefix(psNoSpace, `D:\bin\agy-dart.exe cli-filter `) {
+		t.Fatalf("expected unquoted argv[0] for unspaced Windows path, got %q", psNoSpace)
+	}
+	if !clifilter.IsSelfInvocation(psNoSpace) {
+		t.Fatalf("expected IsSelfInvocation=true for %q", psNoSpace)
+	}
+
+	// Spaced path in PowerShell must use call operator '&' before quoted path.
+	psSpaced := quoteArgvForShell(inv.Argv(`C:\Program Files\agy-dart\agy-dart.exe`), true)
+	if !strings.HasPrefix(psSpaced, `& "C:\Program Files\agy-dart\agy-dart.exe" cli-filter `) {
+		t.Fatalf("expected PowerShell '&' call operator for spaced path, got %q", psSpaced)
+	}
+	if !clifilter.IsSelfInvocation(psSpaced) {
+		t.Fatalf("expected IsSelfInvocation=true for %q", psSpaced)
+	}
+
+	// Spaced path in POSIX/bash must use double quotes without '&'.
+	shSpaced := quoteArgvForShell(inv.Argv(`/opt/my apps/agy-dart`), false)
+	if !strings.HasPrefix(shSpaced, `"/opt/my apps/agy-dart" cli-filter `) {
+		t.Fatalf("expected quoted argv[0] for spaced POSIX path, got %q", shSpaced)
+	}
+	if !clifilter.IsSelfInvocation(shSpaced) {
+		t.Fatalf("expected IsSelfInvocation=true for %q", shSpaced)
+	}
+}
+
+func TestHookCtxTimeoutUnderExternalBudget(t *testing.T) {
+	if hookCtxTimeout(Stop) >= 5*time.Second ||
+		hookCtxTimeout(PreInvocation) >= 5*time.Second ||
+		hookCtxTimeout(PostToolUse) >= 5*time.Second {
+		t.Fatalf("fast lifecycle hooks must finish before 5s external budget")
+	}
+	if hookCtxTimeout(SessionStart) >= 8*time.Second {
+		t.Fatalf("SessionStart timeout must be < 8s external budget")
+	}
+	if hookCtxTimeout(PreToolUse) >= 10*time.Second {
+		t.Fatalf("PreToolUse timeout must be < 10s external budget")
+	}
+}
+
+func TestPreToolUseRecordsInterceptionDedupAndGhostTelemetry(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "context.db")
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                dbPath,
+			"AGY_DART_READ_DEDUP":             "1",
+			"AGY_DART_READ_DEDUP_MIN_BYTES":   "10",
+			"AGY_DART_MAX_READ_BYTES":         "300",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	smallPath := filepath.Join(tmp, "small.go")
+	if err := os.WriteFile(smallPath, []byte("package p\nfunc Small() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bigPath := filepath.Join(tmp, "big.go")
+	var big strings.Builder
+	big.WriteString("package p\n")
+	for i := 0; i < 30; i++ {
+		big.WriteString("func BigHelper() int { return 42 }\n")
+	}
+	if err := os.WriteFile(bigPath, []byte(big.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Trigger read dedup (2nd read denied) -> records kind='dedup'.
+	for i := 0; i < 2; i++ {
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c-tel",
+			"cwd":            tmp,
+			"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": smallPath}},
+		}, env)
+		assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	}
+
+	// 2. Trigger large file read guard -> records kind='interception' + ghost_interceptions row.
+	code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "c-tel",
+		"cwd":            tmp,
+		"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": bigPath}},
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if m["decision"] != "deny" {
+		t.Fatalf("expected large file deny, got %v", m)
+	}
+
+	// 3. Follow-up bounded read on bigPath updates ghost recall.
+	code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "c-tel",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "read_file",
+			"args": map[string]any{"Path": bigPath, "StartLine": 1, "EndLine": 10},
+		},
+	}, env)
+	assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+	// 4. Verify telemetry in SQLite.
+	absDB, err := pathutil.Resolve("", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(absDB, store.MustExist, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	stats, err := db.Stats(identity.SessionID("c-tel"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Breakdown.Dedups < 1 {
+		t.Fatalf("expected Dedups >= 1, got %+v", stats.Breakdown)
+	}
+	if stats.Breakdown.Interceptions < 1 {
+		t.Fatalf("expected Interceptions >= 1, got %+v", stats.Breakdown)
+	}
+	ghost, err := db.GhostStats(identity.SessionID("c-tel"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ghost.TotalBlocked != 1 {
+		t.Fatalf("expected ghost TotalBlocked=1, got %+v", ghost)
 	}
 }

@@ -15,10 +15,23 @@ import (
 )
 
 const (
-	defaultStdinDeadline  = 1500 * time.Millisecond
-	fastStdinDeadline     = 1000 * time.Millisecond
-	defaultHookCtxTimeout = 8 * time.Second
+	defaultStdinDeadline      = 1500 * time.Millisecond
+	fastStdinDeadline         = 1000 * time.Millisecond
+	defaultHookCtxTimeout     = 8 * time.Second
+	fastHookCtxTimeout        = 3500 * time.Millisecond
+	sessionStartHookCtxTimout = 6 * time.Second
 )
+
+func hookCtxTimeout(ev Event) time.Duration {
+	switch ev {
+	case PostToolUse, PreInvocation, Stop:
+		return fastHookCtxTimeout
+	case SessionStart:
+		return sessionStartHookCtxTimout
+	default:
+		return defaultHookCtxTimeout
+	}
+}
 
 type Step[V verdict] struct {
 	done      bool
@@ -133,7 +146,7 @@ func runHandler[V verdict](ev Event, h Handler[V], ioStreams proc.Stdio, env con
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), defaultHookCtxTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), hookCtxTimeout(ev))
 	defer cancel()
 
 	baseCfg := config.Load(env)
@@ -200,6 +213,11 @@ func runHandler[V verdict](ev Event, h Handler[V], ioStreams proc.Stdio, env con
 	}
 	defer func() { _ = db.Close() }()
 
+	if rt.Ctx.Err() != nil {
+		dlog.Err("ctx_expired", rt.Ctx.Err())
+		_ = emitOnce(failOpenBytes(ev))
+		return 0
+	}
 	out := h.Slow(rt, c, db)
 	if out.Sealed != nil {
 		txErr := db.UpdateOnce(rt.Ctx, out.Sealed)

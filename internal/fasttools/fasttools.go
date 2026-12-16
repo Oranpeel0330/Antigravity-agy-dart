@@ -29,12 +29,13 @@ const (
 )
 
 type Deps struct {
-	Config    *config.Provider
-	Pool      *index.Pool
-	Workspace *workspace.Resolver
-	Store     func() (*store.DB, error)
-	Cache     *SearchCache
-	Budget    time.Duration
+	Config        *config.Provider
+	Pool          *index.Pool
+	Workspace     *workspace.Resolver
+	Store         func() (*store.DB, error)
+	RecordEventFn func(store.Event)
+	Cache         *SearchCache
+	Budget        time.Duration
 }
 
 func Tools(d Deps) []mcp.Tool {
@@ -292,6 +293,10 @@ func (d Deps) sessionID(c mcp.Call, root pathutil.ConfirmedRoot) identity.Sessio
 }
 
 func (d Deps) recordEvent(ev store.Event) {
+	if d.RecordEventFn != nil {
+		d.RecordEventFn(ev)
+		return
+	}
 	if d.Store == nil {
 		return
 	}
