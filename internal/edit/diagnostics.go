@@ -4,15 +4,18 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"agy-dart/internal/textdiff"
 	"agy-dart/internal/utf8cap"
 )
 
 const (
-	maxAutoShiftLines = 50
-	maxDiffLinesNew   = 40
-	tabMarkerLegend   = " (→ = \\t tab; use real \\t in target, not →)"
+	maxAutoShiftLines      = 50
+	maxDiffLinesNew        = 40
+	maxClosestSnippetLines = 10
+	minClosestMatchScore   = 2.5
+	tabMarkerLegend        = " (→ = \\t tab; use real \\t in target, not →)"
 )
 
 func formatLineSpanLabel(start, end int) string {
@@ -161,6 +164,7 @@ func buildTargetNotFoundDiagnostic(norm, normTarget string, lineStarts []int, st
 		notes = append(notes, "Target contains literal '→' marker — in diffs/diagnostics, → stands for '\\t' (tab); use real '\\t' characters in target.")
 	}
 
+	hasExactOutsideHint := false
 	if startLine > 0 || endLine > 0 {
 		var matches []int
 		pos := 0
@@ -182,13 +186,16 @@ func buildTargetNotFoundDiagnostic(norm, normTarget string, lineStarts []int, st
 				hitLines = append(hitLines, strconv.Itoa(offsetToLine(lineStarts, off)))
 			}
 			notes = append(notes, fmt.Sprintf("Target matched %d times outside range (lines: %s); auto-shift skipped because match is not unique — adjust startLine/endLine or omit them.", len(matches), strings.Join(hitLines, ", ")))
+			hasExactOutsideHint = true
 		} else if len(matches) == 1 {
 			gIdx := matches[0]
 			mLine := offsetToLine(lineStarts, gIdx)
 			if replaceAll {
 				notes = append(notes, fmt.Sprintf("Exact match found outside range at L%d (auto-shift disabled for replaceAll: true) — adjust startLine/endLine or omit them.", mLine))
+				hasExactOutsideHint = true
 			} else if len(normTarget) > 1 && gIdx+1 <= len(norm)-len(normTarget) && strings.Index(norm[gIdx+1:], normTarget) >= 0 {
 				notes = append(notes, fmt.Sprintf("Match found outside range at L%d, but auto-shift skipped due to overlapping match — adjust startLine/endLine or provide more context.", mLine))
+				hasExactOutsideHint = true
 			} else {
 				reqStart := max(1, startLine)
 				reqEnd := endLine
@@ -199,6 +206,7 @@ func buildTargetNotFoundDiagnostic(norm, normTarget string, lineStarts []int, st
 				drift := computeDriftDistance(reqStart, reqEnd, mLine, mEnd)
 				if drift > maxAutoShiftLines {
 					notes = append(notes, fmt.Sprintf("Exact match found outside range at L%d (drift %d lines > %d auto-shift limit) — adjust startLine/endLine or omit them.", mLine, drift, maxAutoShiftLines))
+					hasExactOutsideHint = true
 				}
 			}
 		}
@@ -243,6 +251,13 @@ func buildTargetNotFoundDiagnostic(norm, normTarget string, lineStarts []int, st
 		}
 	}
 
+	if !hasExactOutsideHint && len(fileLines) > 0 && len(targetLines) > 0 {
+		if closest := findClosestRegionSnippet(fileLines, targetLines, startLine, endLine); closest != "" {
+			notes = append(notes, closest)
+			return " " + strings.Join(notes, " ")
+		}
+	}
+
 	// Fallback: show a compact nearby slice when startLine/endLine was given or target is missing.
 	if len(fileLines) > 0 && (startLine > 0 || endLine > 0) {
 		s := max(1, startLine)
@@ -264,6 +279,234 @@ func buildTargetNotFoundDiagnostic(norm, normTarget string, lineStarts []int, st
 		return ""
 	}
 	return " " + strings.Join(notes, " ")
+}
+
+func isASCIIWordTokenByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
+func isCJKUnifiedRune(r rune) bool {
+	return r >= 0x4E00 && r <= 0x9FFF
+}
+
+func extractLineTokens(trimmedLine string) map[string]struct{} {
+	tokens := make(map[string]struct{})
+	n := len(trimmedLine)
+	i := 0
+	for i < n {
+		b := trimmedLine[i]
+		if isASCIIWordTokenByte(b) {
+			start := i
+			for i < n && isASCIIWordTokenByte(trimmedLine[i]) {
+				i++
+			}
+			if i-start >= 3 {
+				tokens[trimmedLine[start:i]] = struct{}{}
+			}
+			continue
+		}
+		if b >= 0x80 {
+			start := i
+			cjkCount := 0
+			for i < n && trimmedLine[i] >= 0x80 {
+				r, width := utf8.DecodeRuneInString(trimmedLine[i:])
+				if width == 0 || !isCJKUnifiedRune(r) {
+					if cjkCount == 0 {
+						i += max(1, width)
+					}
+					break
+				}
+				cjkCount++
+				i += width
+			}
+			if cjkCount >= 2 {
+				tokens[trimmedLine[start:i]] = struct{}{}
+			}
+			continue
+		}
+		i++
+	}
+	if len(tokens) > 0 {
+		return tokens
+	}
+	for _, field := range strings.Fields(trimmedLine) {
+		if len(field) >= 2 {
+			tokens[field] = struct{}{}
+		}
+	}
+	return tokens
+}
+
+func tokenWeight(tok string) int {
+	if len(tok) >= 12 && tok[0] >= 0x80 {
+		// A 4+ rune CJK phrase carries multiple words of signal.
+		if utf8.RuneCountInString(tok) >= 4 {
+			return 3
+		}
+	}
+	return 1
+}
+
+func tokenOverlapRatio(lineTokens, anchorTokens map[string]struct{}) (hits int, ratio float64) {
+	if len(anchorTokens) == 0 || len(lineTokens) == 0 {
+		return 0, 0
+	}
+	totalWeight := 0
+	hitWeight := 0
+	for tok := range anchorTokens {
+		w := tokenWeight(tok)
+		totalWeight += w
+		if _, ok := lineTokens[tok]; ok {
+			hits++
+			hitWeight += w
+		}
+	}
+	if totalWeight == 0 {
+		return 0, 0
+	}
+	return hits, float64(hitWeight) / float64(totalWeight)
+}
+
+func findClosestRegionSnippet(fileLines, targetLines []string, startLine, endLine int) string {
+	var trimmedTargets []string
+	for _, tl := range targetLines {
+		if t := strings.TrimSpace(tl); t != "" {
+			trimmedTargets = append(trimmedTargets, t)
+		}
+	}
+	if len(trimmedTargets) == 0 {
+		return ""
+	}
+
+	firstAnchor := trimmedTargets[0]
+	for _, tl := range trimmedTargets {
+		if len(tl) >= 6 {
+			firstAnchor = tl
+			break
+		}
+	}
+	longestAnchor := trimmedTargets[0]
+	for _, tl := range trimmedTargets {
+		if len(tl) > len(longestAnchor) {
+			longestAnchor = tl
+		}
+	}
+
+	primaryTokens := extractLineTokens(firstAnchor)
+	longestTokens := extractLineTokens(longestAnchor)
+	var lookaheadTokens []map[string]struct{}
+	if len(trimmedTargets) > 1 {
+		lookahead := min(len(trimmedTargets), 6)
+		lookaheadTokens = make([]map[string]struct{}, lookahead)
+		for k := 1; k < lookahead; k++ {
+			lookaheadTokens[k] = extractLineTokens(trimmedTargets[k])
+		}
+	}
+
+	trimmedFileLines := make([]string, len(fileLines))
+	for i, fl := range fileLines {
+		trimmedFileLines[i] = strings.TrimSpace(fl)
+	}
+
+	scoreWindow := func(scanStart, scanEnd int) (int, float64) {
+		bestIdx := -1
+		bestScore := 0.0
+		for i := scanStart; i <= scanEnd; i++ {
+			line := trimmedFileLines[i]
+			if line == "" {
+				continue
+			}
+			score := 0.0
+			var lineTokens map[string]struct{}
+			getLineTokens := func() map[string]struct{} {
+				if lineTokens == nil {
+					lineTokens = extractLineTokens(line)
+				}
+				return lineTokens
+			}
+
+			if line == firstAnchor {
+				score += 10
+			} else if len(firstAnchor) >= 8 && (strings.Contains(line, firstAnchor) || strings.Contains(firstAnchor, line)) {
+				score += 6
+			} else if len(primaryTokens) > 0 {
+				hits, ratio := tokenOverlapRatio(getLineTokens(), primaryTokens)
+				if hits >= 2 || (hits >= 1 && len(primaryTokens) <= 2 && hits == len(primaryTokens)) {
+					score += 4.0 * ratio
+				}
+			}
+
+			if longestAnchor != firstAnchor {
+				if line == longestAnchor {
+					score += 8
+				} else if len(longestAnchor) >= 10 && strings.Contains(line, longestAnchor) {
+					score += 5
+				} else if len(longestTokens) >= 2 {
+					hits, ratio := tokenOverlapRatio(getLineTokens(), longestTokens)
+					if hits >= 2 {
+						score += 3.0 * ratio
+					}
+				}
+			}
+
+			if score >= 2 && len(trimmedTargets) > 1 {
+				lookahead := min(len(trimmedTargets), 6)
+				for k := 1; k < lookahead && i+k < len(trimmedFileLines); k++ {
+					nextLine := trimmedFileLines[i+k]
+					tgtLine := trimmedTargets[k]
+					if nextLine == "" || tgtLine == "" {
+						continue
+					}
+					if nextLine == tgtLine || (len(tgtLine) >= 8 && strings.Contains(nextLine, tgtLine)) {
+						score += 3
+					} else if len(lookaheadTokens[k]) > 0 {
+						hits, ratio := tokenOverlapRatio(extractLineTokens(nextLine), lookaheadTokens[k])
+						if hits >= 2 || (hits >= 1 && ratio >= 0.5) {
+							score += 1.5
+						}
+					}
+				}
+			}
+
+			if score > bestScore {
+				bestScore = score
+				bestIdx = i
+			}
+		}
+		return bestIdx, bestScore
+	}
+
+	bestIdx := -1
+	bestScore := 0.0
+	if startLine > 0 || endLine > 0 {
+		s := max(0, startLine-1)
+		e := len(trimmedFileLines) - 1
+		if endLine > 0 && endLine-1 < e {
+			e = endLine - 1
+		}
+		if s <= e {
+			bestIdx, bestScore = scoreWindow(s, e)
+		}
+	}
+	if bestScore < minClosestMatchScore {
+		bestIdx, bestScore = scoreWindow(0, len(trimmedFileLines)-1)
+	}
+	if bestIdx < 0 || bestScore < minClosestMatchScore {
+		return ""
+	}
+
+	span := min(max(len(targetLines), 4), 8)
+	from := max(1, bestIdx+1-2)
+	to := min(len(fileLines), min(from+maxClosestSnippetLines-1, bestIdx+1+span+1))
+	snippet, hasTabs := renderNumberedSnippet(fileLines, from, to, maxClosestSnippetLines)
+	if snippet == "" {
+		return ""
+	}
+	legend := ""
+	if hasTabs {
+		legend = tabMarkerLegend
+	}
+	return fmt.Sprintf("Closest match near L%d (L%d-%d)%s:\n%s", bestIdx+1, from, to, legend, snippet)
 }
 
 func linesMatchNormalizedWS(fileSlice, targetLines []string) bool {

@@ -165,3 +165,125 @@ func TestWhitespaceAndTabMismatchDiagnosticsAndDiff(t *testing.T) {
 		t.Fatalf("unexpected BuildUnifiedDiff for new file:\n%s", diff1)
 	}
 }
+
+func TestClosestMatchRecoveryDiagnostics(t *testing.T) {
+	ws := t.TempDir()
+	root, err := pathutil.ConfirmRoot(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	goSrc := strings.Join([]string{
+		"package svc",
+		"",
+		"func alpha() int { return 1 }",
+		"func beta() int { return 2 }",
+		"",
+		"func collectDecisionLogs(rep *Report, repoDir string) bool {",
+		"\trep.DecisionAnomalies = []DecisionRow{}",
+		"\tevRel := \"docs/evidence\"",
+		"\tif evRel == \"\" {",
+		"\t\treturn false",
+		"\t}",
+		"\treturn true",
+		"}",
+		"",
+		"func omega() int { return 9 }",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(ws, "collect.go"), []byte(goSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unranged content drift (one line changed) -> returns closest match with visible → tabs + legend.
+	_, errs := Prepare(root, []Edit{{
+		Path: "collect.go",
+		Hunks: []Hunk{{
+			Target:      "func collectDecisionLogs(rep *Report, repoDir string) bool {\n\trep.DecisionAnomalies = []DecisionRow{}\n\tevRel := \"stale/path\"",
+			Replacement: "x",
+		}},
+	}})
+	if len(errs) == 0 {
+		t.Fatal("expected mismatch error for stale target")
+	}
+	msg := errs[0].Message
+	if !strings.Contains(msg, "Closest match near L6") || !strings.Contains(msg, `L8: →evRel := "docs/evidence"`) || !strings.Contains(msg, "→ = \\t tab") {
+		t.Fatalf("expected closest match snippet with tab legend near L6, got:\n%s", msg)
+	}
+
+	// 2. Unrelated nonexistent target -> no false-positive closest match snippet.
+	_, errs = Prepare(root, []Edit{{
+		Path: "collect.go",
+		Hunks: []Hunk{{
+			Target:      "completelyUnrelatedSymbolXYZ(999)",
+			Replacement: "x",
+		}},
+	}})
+	if len(errs) == 0 {
+		t.Fatal("expected mismatch error for nonexistent target")
+	}
+	if strings.Contains(errs[0].Message, "Closest match") {
+		t.Fatalf("did not expect closest match for unrelated target, got:\n%s", errs[0].Message)
+	}
+
+	// 3. CJK markdown content drift without startLine/endLine -> matches CJK tokens.
+	mdSrc := strings.Join([]string{
+		"# 爬坡紀錄",
+		"",
+		"- 每次嘗試一行，保留與還原的都記，不納入 git。",
+		"- 用做到完成的決策日誌 `agent-choices.tsv`。",
+		"  - 怎麼寫、怎麼稽核：見技能說明。",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(ws, "notes.md"), []byte(mdSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, errs = Prepare(root, []Edit{{
+		Path: "notes.md",
+		Hunks: []Hunk{{
+			Target:      "- 用做到完成的決策日誌 `old-name.tsv`。\n  - 怎麼寫、怎麼稽核：見舊檔。",
+			Replacement: "x",
+		}},
+	}})
+	if len(errs) == 0 {
+		t.Fatal("expected mismatch error for drifted CJK markdown")
+	}
+	if !strings.Contains(errs[0].Message, "Closest match near L4") || !strings.Contains(errs[0].Message, "agent-choices.tsv") {
+		t.Fatalf("expected CJK closest match near L4, got:\n%s", errs[0].Message)
+	}
+
+	// 4. Ranged mismatch prefers in-range closest match when similar blocks exist in two places.
+	dupSrc := strings.Join([]string{
+		"package dup",
+		"func handleAlpha(ctx string) int {",
+		"\treturn 101",
+		"}",
+		"// spacer 1",
+		"// spacer 2",
+		"// spacer 3",
+		"// spacer 4",
+		"// spacer 5",
+		"func handleAlpha(ctx string) int {",
+		"\treturn 202",
+		"}",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(ws, "dup.go"), []byte(dupSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, errs = Prepare(root, []Edit{{
+		Path: "dup.go",
+		Hunks: []Hunk{{
+			Target:      "func handleAlpha(ctx string) int {\n\treturn 999\n}",
+			Replacement: "x",
+			StartLine:   9,
+			EndLine:     12,
+		}},
+	}})
+	if len(errs) == 0 {
+		t.Fatal("expected ranged mismatch error")
+	}
+	if !strings.Contains(errs[0].Message, "Closest match near L10") || !strings.Contains(errs[0].Message, "return 202") {
+		t.Fatalf("expected in-range closest match near L10, got:\n%s", errs[0].Message)
+	}
+}
