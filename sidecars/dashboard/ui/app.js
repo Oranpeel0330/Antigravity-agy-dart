@@ -484,8 +484,24 @@
       const stripDotEl = document.getElementById('island-strip-dot');
       const titleEl = document.getElementById('island-frameless-title');
 
-      const rawPct = Number(cachedKv?.contextPercent);
-      const hasPct = Boolean(cachedKv?.transcriptFound && cachedKv?.turnsWithUsage && Number.isFinite(rawPct));
+      const parseStrictNum = (v) => {
+        if (v === null || v === undefined || typeof v === 'boolean') return NaN;
+        if (typeof v === 'string' && v.trim() === '') return NaN;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : NaN;
+      };
+      const hasUsage = Boolean(cachedKv?.transcriptFound && cachedKv?.turnsWithUsage);
+      const explicitContextPercent = parseStrictNum(cachedKv?.contextPercent);
+      const explicitPct = Number.isFinite(explicitContextPercent)
+        ? explicitContextPercent
+        : parseStrictNum(cachedKv?.contextPct);
+      const curTok = parseStrictNum(cachedKv?.currentContextTokens);
+      const rawWinTok = parseStrictNum(cachedKv?.modelProfile?.windowTokens);
+      const winTok = Number.isFinite(rawWinTok) && rawWinTok > 0 ? rawWinTok : 200000;
+      const derivedPct =
+        Number.isFinite(curTok) && curTok >= 0 && winTok > 0 ? (curTok / winTok) * 100 : NaN;
+      const rawPct = Number.isFinite(explicitPct) ? explicitPct : derivedPct;
+      const hasPct = Boolean(hasUsage && Number.isFinite(rawPct));
       const clampedPct = hasPct ? Math.max(0, Math.min(100, rawPct)) : 0;
       let level = 'ok';
       const wm = String(cachedKv?.watermark || '').toLowerCase();
@@ -3737,7 +3753,7 @@
         manual &&
         !fromStartup &&
         cachedQuotaState &&
-        (cachedQuotaState.available || cachedQuotaState.status === 'error' || cachedQuotaState.status === 'idle')
+        cachedQuotaState.available
       ) {
         void refreshQuotaData(true);
       }
@@ -5152,6 +5168,7 @@
         if (rowEl) rowEl.classList.add('hidden');
         if (fillEl) fillEl.style.width = '0%';
         renderManualWarmControls(null, false);
+        renderFramelessCapsule();
         return;
       }
       const serverNow = Number(kv.serverNowMs);

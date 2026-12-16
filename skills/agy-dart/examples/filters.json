@@ -1,10 +1,10 @@
 {
   "rules": [
     {
-      "id": "jvm-gradle-maven-build",
-      "match": "^(?:\\.[\\\\/])?(?:gradlew|gradle|mvnw|mvn)(?:\\.bat|\\.cmd)?\\b",
-      "keep": "(?:^w:\\s|error|failure|failed|warning|build success|build fail|tests run:|actionable tasks:)",
-      "drop": "^(?:downloading from|downloaded from|progress \\(|> task [a-z0-9:._-]+ (?:up-to-date|from-cache|no-source|skipped)$)",
+      "id": "jvm-maven-build",
+      "match": "^(?:\\.[\\\\/])?(?:mvnw|mvn)(?:\\.bat|\\.cmd)?\\b",
+      "keep": "(?:^\\[ERROR\\]|^\\[WARNING\\]|error|failure|failed|warning|build success|build failure|tests run:)",
+      "drop": "^(?:\\[INFO\\]\\s+(?:downloading from|downloaded from|progress \\(|building |--- |skipping |copying )|downloading from|downloaded from|progress \\()",
       "maxLines": 80,
       "preserveTailOnFail": true
     },
