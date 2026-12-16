@@ -2387,11 +2387,16 @@ export function createTools({
           const ws = resolveWs();
           const cwd = resolveCallCwd(argCwd, ws.cwd);
           if (ws.confirmed && !path.relative(ws.cwd, cwd) && getDirectConversationId?.() === confirmedConvCandidate) {
-            const { prepareReadHistory, workspaceKey } = await import("./read-history.js");
-            const available = await prepareReadHistory(store, {
+            const { indexReadHistory, workspaceKey } = await import("./read-history.js");
+            const { available, incomplete } = await indexReadHistory(store, {
               conversationId: confirmedConvCandidate, cwd: path.resolve(cwd), ...recoveryOptions, hasUserInstructions: rules.length > 0
             });
-            if (available) resumePayload.hint = "Use ctx_search with a known term to recover pre-compaction file excerpts or delivered subagent reports from this session.";
+            if (available || incomplete) {
+              resumePayload.hint = [
+                incomplete && "Pre-compaction read history is incomplete. Check the original conversation for missing excerpts.",
+                available && "Use ctx_search with a known term to recover pre-compaction file excerpts or delivered subagent reports from this session."
+              ].filter(Boolean).join(" ");
+            }
             if (rules.length && resumePayload.userConstraintsOmitted) {
               const marker = JSON.parse(store.getTimedMeta("read_history:" + confirmedConvCandidate, null));
               if (marker?.hasUserInstructions && marker.ws === workspaceKey(cwd)) {

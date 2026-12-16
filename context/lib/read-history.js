@@ -141,8 +141,14 @@ function responseText(value) {
     value.filter((item) => item?.type === "text" && typeof item.text === "string").map((item) => item.text).join("\n") : value?.text;
 }
 
-function deliveredBody(step, target, cwd) {
-  if ([step, step.result, step.content, step.toolResult, step.tool_result, step.toolResponse, step.tool_response].some(failed)) return "";
+function failedDelivery(step) {
+  return [step, step.result, step.content, step.toolResult, step.tool_result, step.toolResponse, step.tool_response].some(failed);
+}
+
+// Both foreign cwd evidence and local indexing require an actual delivery.
+// Fast reports per-file errors in text even when the MCP call succeeded.
+function deliveredText(step, target, cwd) {
+  if (failedDelivery(step)) return "";
   let text = responseText(target.child ? target.summary : step.content ?? step.result?.content ?? step.text);
   if (typeof text !== "string" || !text.trim()) return "";
   const namedPaths = [step.file_path, step.filePath, step.absolutePath].filter((p) => typeof p === "string");
@@ -151,10 +157,14 @@ function deliveredBody(step, target, cwd) {
     const successful = [];
     const paths = [];
     for (const section of sections) {
-      if (/^## (?:Slice|Outline): [^\n]+\r?\nERROR:/i.test(section)) continue;
       const head = /^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)\r?$/m.exec(section);
       if (!head) continue;
-      const expected = target.paths.find(p => !path.relative(path.resolve(cwd, p), path.resolve(cwd, head[1])));
+      // Fast renders one header per file. A later range can still deliver
+      // numbered lines when the first range failed validation.
+      if (/^## (?:Slice|Outline): [^\n]+\r?\nERROR:/i.test(section) &&
+          !/^--- L(\d+)-L\d+ \(of \d+\) ---\r?\n[ \t]*\1: /m.test(section)) continue;
+      const shown = path.resolve(cwd, head[1]);
+      const expected = target.paths.find(p => typeof p === "string" && p && !path.relative(path.resolve(cwd, p), shown));
       if (!expected) return "";
       paths.push(expected);
       successful.push(section.trimEnd());
@@ -164,7 +174,7 @@ function deliveredBody(step, target, cwd) {
     if (successful.length !== sections.length) text = successful.join("\n\n");
   } else if (/^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|(?:tool|read|operation) (?:was )?(?:failed|cancelled|canceled|denied)\b)/i.test(text)) return "";
   if (namedPaths.some((p) => !target.paths.some((expected) => !path.relative(path.resolve(cwd, expected), path.resolve(cwd, p))))) return "";
-  return redactSecrets(createOutputPemFilter().push(text, true), { force: true }).text;
+  return text;
 }
 
 function isNativeReadReply(step) {
@@ -434,7 +444,9 @@ function readReceipt(record, index, result, message, options) {
     : visibleCall(planner, call, result, options, message);
   if (!target) return null;
   const paths = target.paths;
-  const body = deliveredBody(step, target, options.cwd);
+  const text = deliveredText(step, target, options.cwd);
+  if (!text) return null;
+  const body = redactSecrets(createOutputPemFilter().push(text, true), { force: true }).text;
   if (!body) return null;
   const time = Date.parse(step.created_at);
   const position = parseExplicitStepIndex(step);
@@ -556,9 +568,19 @@ function reconcileOccurrences(files) {
   }
 }
 
+// A planner proposal is not a workspace transition. Only matched replies can
+// corroborate a per-call cwd. A group reply cannot identify a single member.
+function confirmsOtherWorkspace(planner, call, result, cwd) {
+  const target = declaredTargets(call);
+  if (typeof target?.cwd !== "string" || !path.isAbsolute(target.cwd) || !path.relative(cwd, target.cwd)) return false;
+  if (failed(planner) || failed(call)) return false;
+  if (result.tool_name && ![normalizeToolCallName(call), target.name].includes(stripDefaultApiPrefix(result.tool_name))) return false;
+  return Boolean(deliveredText(result, target, target.cwd));
+}
+
 // ctx_resume creates an offset index. It stores no path, tool arguments, returned text or query.
 // A checkpoint in a compact sibling bounds the full log only when both supply host timestamps.
-export async function prepareReadHistory(store, { conversationId, cwd, brainRoots, includeDefaultRoots, hasUserInstructions = false, maxScanBytes = DEFAULT_MAX_SCAN_BYTES }) {
+export async function indexReadHistory(store, { conversationId, cwd, brainRoots, includeDefaultRoots, hasUserInstructions = false, maxScanBytes = DEFAULT_MAX_SCAN_BYTES }) {
   const dir = resolveConversationBrainDir(conversationId, brainRoots, { includeDefaultRoots });
   const markerKey = key(conversationId);
   const previous = store.getTimedMeta(markerKey, null);
@@ -567,6 +589,7 @@ export async function prepareReadHistory(store, { conversationId, cwd, brainRoot
   try { old = previous ? JSON.parse(previous) : null; } catch {}
   let ambiguousWorkspace = Boolean(old?.ambiguousWorkspace || (old && old.ws !== ws));
   const files = [];
+  let incomplete = false;
   let latestCheckpointTime = 0;
   const ignore = loadAntigravityIgnore(cwd);
   const scope = { conversationId, cwd, ignore, ws };
@@ -577,15 +600,17 @@ export async function prepareReadHistory(store, { conversationId, cwd, brainRoot
       ? Math.floor(Number(maxScanBytes))
       : DEFAULT_MAX_SCAN_BYTES;
   for await (const { entry: { location }, handle, stat } of openedLogs(dir, entries)) {
-    if (remainingScanBytes <= 0) break;
+    if (remainingScanBytes <= 0) { incomplete = true; break; }
     const { dev, ino, birthtimeMs, size, mtimeMs } = stat;
     const scanStartOffset = size > remainingScanBytes ? size - remainingScanBytes : 0;
+    if (scanStartOffset > 0) incomplete = true;
     const bytesToScan = Math.max(0, size - scanStartOffset);
     remainingScanBytes = Math.max(0, remainingScanBytes - bytesToScan);
     const log = { location, dev, ino, birthtimeMs, size, mtimeMs, boundary: -1, boundaryTime: 0, pairs: [] };
     const turns = [];
     const launches = new Map();
     let batch = null;
+    let unfinishedGroups = 0;
     let fileCheckpointTime = 0;
     for await (const record of transcriptSteps(handle, size, { startOffset: scanStartOffset })) {
       const step = record?.step;
@@ -611,12 +636,6 @@ export async function prepareReadHistory(store, { conversationId, cwd, brainRoot
         const turn = measuredTurn(step, record.offset);
         if (turn) turns.push(turn);
         batch = newBatch(record);
-        if (batch && !ambiguousWorkspace) {
-          for (const call of batch.calls) {
-            const dir = declaredTargets(call)?.cwd;
-            if (typeof dir === "string" && path.isAbsolute(dir) && path.relative(cwd, dir)) ambiguousWorkspace = true;
-          }
-        }
         continue;
       }
       if (!batch || !["GENERIC", "TOOL_RESULT"].includes(step.type)) { batch = null; continue; }
@@ -624,6 +643,11 @@ export async function prepareReadHistory(store, { conversationId, cwd, brainRoot
       const i = matchReply(batch, step, cwd);
       if (i === undefined) continue; // Unrelated or ambiguous Fast response.
       if (i === null) { batch = null; continue; }
+      if (i === GROUP) {
+        if (!batch.receipts.length) unfinishedGroups++;
+      } else if (!ambiguousWorkspace) {
+        ambiguousWorkspace = confirmsOtherWorkspace(planner.step, calls[i], step, cwd);
+      }
       const ref = [planner.offset, planner.raw.length, record.offset, record.raw.length, i, digest(planner.raw, record.raw)];
       const child = launchedChild(calls[i], step, conversationId);
       if (child && !failed(planner.step) && [planner.step.cwd, step.cwd].every(p =>
@@ -644,6 +668,7 @@ export async function prepareReadHistory(store, { conversationId, cwd, brainRoot
       if (i === GROUP) {
         if (!receipt) { batch = null; continue; }
         if (batch.receipts.length < calls.length) continue;
+        unfinishedGroups--;
         log.pairs.push(...batch.receipts);
       } else {
         pending.delete(i);
@@ -657,17 +682,18 @@ export async function prepareReadHistory(store, { conversationId, cwd, brainRoot
       log.boundaryTime = Date.parse(measured.created_at) || 0;
       fileCheckpointTime = Math.max(fileCheckpointTime, log.boundaryTime);
     }
-    if (!matchesSnapshot(log, await handle.stat())) continue;
+    if (!matchesSnapshot(log, await handle.stat())) { incomplete = true; continue; }
+    if (unfinishedGroups && (log.boundary >= 0 || latestCheckpointTime)) incomplete = true;
     latestCheckpointTime = Math.max(latestCheckpointTime, fileCheckpointTime);
     files.push(log);
   }
   for (const log of files) {
     const { boundary, boundaryTime } = log;
     log.pairs = log.pairs.filter(({ ref, time, relative }) => {
-      if (ambiguousWorkspace && relative) return false;
-      if ((ref[6] ?? ref[2]) < boundary) return true;
-      return time > 0 && time < latestCheckpointTime &&
-        (boundary < 0 || (boundaryTime > 0 && boundaryTime < latestCheckpointTime && time >= boundaryTime));
+      const historical = (ref[6] ?? ref[2]) < boundary || (time > 0 && time < latestCheckpointTime &&
+        (boundary < 0 || (boundaryTime > 0 && boundaryTime < latestCheckpointTime && time >= boundaryTime)));
+      if (historical && ambiguousWorkspace && relative) { incomplete = true; return false; }
+      return historical;
     });
   }
   reconcileOccurrences(files);
@@ -679,9 +705,14 @@ export async function prepareReadHistory(store, { conversationId, cwd, brainRoot
       p?.occurrence ? sourceIdOf([p.base, p.occurrence]) : null) }),
     refs: pairs.map(p => p.ref), occurrences: pairs.map(p => p.occurrence ?? null)
   }));
-  if (!logs.length && !old && !hasUserInstructions) return false;
-  store.setTimedMeta(markerKey, JSON.stringify({ ws, ambiguousWorkspace, fileIdentity: "fstat", logs, hasUserInstructions }));
-  return logs.length > 0;
+  if (logs.length || old || hasUserInstructions || ambiguousWorkspace) {
+    store.setTimedMeta(markerKey, JSON.stringify({ ws, ambiguousWorkspace, fileIdentity: "fstat", logs, hasUserInstructions }));
+  }
+  return { available: logs.length > 0, incomplete };
+}
+
+export async function prepareReadHistory(store, options) {
+  return (await indexReadHistory(store, options)).available;
 }
 
 function readRecord(fd, offset, length) {

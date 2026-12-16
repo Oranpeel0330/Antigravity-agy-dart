@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { ContextModeStore } from "../context/lib/store.js";
 import { createTools } from "../context/lib/tools.js";
 import { workspaceKey } from "../context/lib/read-history.js";
+import { runReadSlices } from "../fast/mcp-server.mjs";
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-occurrences-"));
@@ -30,6 +31,127 @@ const checkpoint = { type:"CHECKPOINT", content:"# Resuming from a compaction" }
 const slice = (file, suffix=":1-1") => ({name:"read_slices",args:{lineRanges:[file+suffix]}});
 const header = (file, value) => "## Slice: "+file+" (2 lines)\n--- L1-L1 (of 2) ---\n1: "+value;
 const query = { queries:["rotation-policy"], limit:20 };
+
+test("an unanswered per-call cwd cannot invalidate earlier relative read receipts or their handles", async t => {
+  const { api, cwd, write } = fixture(t);
+  const read = (id, file) => [
+    planner([{ id, name: "read_file", args: { Path: file } }]),
+    reply("rotation-policy " + id, { tool_call_id: id })
+  ];
+  const original = [...read("relative", "manual.txt"), ...read("absolute", path.join(cwd, "guide.txt")), checkpoint];
+  write("transcript.jsonl", original);
+  await api.ctx_resume();
+  const before = (await api.ctx_search(query)).hits;
+  assert.deepEqual(before.map(h => h.snippet), ["rotation-policy relative", "rotation-policy absolute"]);
+  const cancelled = planner([{ id: "aborted", name: "read_slices",
+    args: { cwd: path.join(cwd, "tmp"), lineRanges: ["other.txt:1-1"] } }]);
+  const parallel = planner([nativeCall("east.md"), { name: "read_file", args: { Path: "other.txt", cwd: path.dirname(cwd) } }]);
+  for (const rows of [
+    [...original, cancelled, { type: "USER_INPUT", content: "cancel" }, checkpoint],
+    [...original, cancelled, reply("rotation-policy cancelled", { tool_call_id: "aborted", cancelled: true }), checkpoint],
+    [...original, parallel, nativeReply(8, "rotation-policy unassigned"), checkpoint],
+    original
+  ]) {
+    write("transcript.jsonl", rows);
+    await api.ctx_resume();
+    assert.deepEqual((await api.ctx_search(query)).hits, before);
+    for (const { sourceId, ord, snippet } of before) {
+      const exact = await api.ctx_search({ sourceId, ord });
+      assert.equal(exact.found, true);
+      assert.equal(exact.chunks[0].body, snippet);
+    }
+  }
+});
+
+test("a failed Fast read in another cwd preserves earlier receipts until a confirmed delivery", async t => {
+  const { api, cwd, write } = fixture(t);
+  const original = [
+    planner([{ id: "manual", name: "read_file", args: { Path: "manual.txt" } }]),
+    reply("rotation-policy manual", { tool_call_id: "manual" }), checkpoint
+  ];
+  write("transcript.jsonl", original);
+  await api.ctx_resume();
+  const before = (await api.ctx_search(query)).hits;
+  assert.equal(before.length, 1);
+  const { sourceId, ord } = before[0];
+
+  const other = path.join(cwd, "other");
+  fs.mkdirSync(other);
+  const args = { cwd: other, lineRanges: ["missing.txt:1-1", "note.txt:1-1"] };
+  const batch = planner([{ id: "batch", name: "read_slices", args }]);
+  const failed = await runReadSlices(args);
+  assert.equal(failed.isError, false);
+  assert.match(failed.text, /## Slice: missing\.txt\r?\nERROR:/);
+  const native = planner([{ id: "native", name: "read_file", args: { cwd: other, Path: "missing.txt" } }]);
+  const failureRows = [
+    ...[failed.text, [{ type: "text", text: failed.text }], "", "No result available"]
+      .flatMap(content => [batch, reply(content, { tool_call_id: "batch" })]),
+    native, reply("ENOENT: missing.txt", { tool_call_id: "native" }),
+    native, reply("Error: file not found", { tool_call_id: "native" }),
+    batch, reply(header("note.txt", "rotation-policy cancelled"), { tool_call_id: "batch", cancelled: true })
+  ];
+  for (const rows of [[...original, ...failureRows, checkpoint], original]) {
+    write("transcript.jsonl", rows);
+    const resumed = await api.ctx_resume();
+    assert.doesNotMatch(resumed.hint, /incomplete/i);
+    assert.deepEqual((await api.ctx_search(query)).hits, before);
+    assert.equal((await api.ctx_search({ sourceId, ord })).chunks[0].body, before[0].snippet);
+  }
+
+  fs.writeFileSync(path.join(other, "note.txt"), "rotation-policy foreign");
+  const partial = await runReadSlices(args);
+  assert.match(partial.text, /ERROR:/);
+  assert.match(partial.text, /rotation-policy foreign/);
+  write("transcript.jsonl", [...original, batch, reply(partial.text, { tool_call_id: "batch" }), checkpoint]);
+  assert.match((await api.ctx_resume()).hint, /incomplete/i);
+  assert.equal((await api.ctx_search(query)).totalMatches, 0);
+  assert.equal((await api.ctx_search({ sourceId, ord })).found, false);
+});
+
+test("Fast preserves a delivered range after an invalid first range, including workspace attribution", async t => {
+  const { api, cwd, write } = fixture(t);
+  const file = "manual.txt";
+  const other = path.join(cwd, "other");
+  fs.mkdirSync(other);
+  const mixed = async (dir, id) => {
+    fs.writeFileSync(path.join(dir, file), "first\nrotation-policy " + id);
+    const args = { cwd: dir, slices: [{ path: file, ranges: [[2, 1], [2, 2]] }] };
+    const result = await runReadSlices(args);
+    assert.match(result.text, /ERROR:[\s\S]*rotation-policy/);
+    return [planner([{ id, name: "read_slices", args }]), reply(result.text, { tool_call_id: id })];
+  };
+  const own = await mixed(cwd, "verified");
+  const relative = [planner([slice(file)]), reply(header(file, "rotation-policy relative"))];
+  write("transcript.jsonl", [...own, ...relative, checkpoint]);
+  await api.ctx_resume();
+  assert.equal((await api.ctx_search(query)).totalMatches, 2);
+  write("transcript.jsonl", [...own, ...relative, ...await mixed(other, "foreign"), checkpoint]);
+  assert.match((await api.ctx_resume()).hint, /incomplete/i);
+  const { hits } = await api.ctx_search(query);
+  assert.equal(hits.length, 1);
+  assert.match(hits[0].snippet, /rotation-policy verified/);
+});
+
+test("confirmed foreign reads keep unattributed history isolated and report the gap after rotation", async t => {
+  const { api, cwd, write } = fixture(t);
+  const original = [
+    planner([{ id: "old", name: "read_file", args: { Path: "manual.txt" } }]),
+    reply("rotation-policy relative", { tool_call_id: "old" }),
+    planner([{ id: "own", name: "read_file", args: { Path: "manual.txt", cwd } }]),
+    reply("rotation-policy verified", { tool_call_id: "own" }), checkpoint
+  ];
+  const foreign = [
+    planner([{ id: "elsewhere", name: "read_file", args: { Path: "manual.txt", cwd: path.dirname(cwd) } }]),
+    reply("rotation-policy foreign", { tool_call_id: "elsewhere" }), checkpoint
+  ];
+  for (const rows of [[...original, ...foreign], original]) {
+    write("transcript.jsonl", rows);
+    const result = await api.ctx_resume();
+    assert.match(result.hint, /ctx_search/);
+    assert.match(result.hint, /incomplete/i);
+    assert.deepEqual((await api.ctx_search(query)).hits.map(h => h.snippet), ["rotation-policy verified"]);
+  }
+});
 
 test("A/B/A reads retain chronological occurrence sources across duplicate and rotated transcripts", async t => {
   const { api, write, cwd, sid, store } = fixture(t);
@@ -221,7 +343,7 @@ test("parallel native reads require a complete, visible, unambiguous tool group"
   rows.push(planner([a,b]),{...r,content:"unframed"},r,s,
     planner([a,b]),r,{...s,step_index:r.step_index},planner([a,b]),r,checkpoint,s);
   write("transcript.jsonl",rows);
-  await api.ctx_resume();
+  assert.match((await api.ctx_resume()).hint, /incomplete/i);
   assert.equal((await api.ctx_search(query)).totalMatches,0);
 });
 
