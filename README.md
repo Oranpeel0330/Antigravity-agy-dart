@@ -90,13 +90,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.2/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.1/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.2/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.22.1 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.22.2 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.22.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -230,6 +230,21 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.22.2
+
+Long commands without pipes need fewer parsing passes. Quoted paths, literal pipes, pipelines and follow-up checks keep their existing behavior. Update from the agy-dart Context panel or rerun the installer and restart Antigravity.
+
+- **长命令的检查结果识别更快。** 没有管道符的命令不再反复逐字扫描。带引号的路径、引号内的管道符、真正的管道和后续测试命令仍按原有规则识别。
+
+**升级** 在 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。
+
+<details>
+<summary>技术细节 / Technical details</summary>
+
+- 保留原有 10 KB 命令性能测试和时间上限，补充长参数、引号及多命令场景的回归测试。
+
+</details>
 
 ### v1.22.1
 
