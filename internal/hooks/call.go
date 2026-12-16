@@ -436,3 +436,24 @@ func firstInt64Val(m map[string]any, keys ...string) (int64, bool) {
 	}
 	return 0, false
 }
+
+func firstBoolVal(m map[string]any, keys ...string) (bool, bool) {
+	for _, k := range keys {
+		raw, exists := m[k]
+		if !exists || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case bool:
+			return v, true
+		case string:
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "true":
+				return true, true
+			case "false":
+				return false, true
+			}
+		}
+	}
+	return false, false
+}

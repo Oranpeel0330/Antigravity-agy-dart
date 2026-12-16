@@ -23,12 +23,13 @@ import (
 )
 
 const (
-	defaultNoiseMaxBytes     = 16 * 1024
-	defaultSourceMaxBytes    = 45 * 1024
-	defaultPatchMaxBytes     = 128 * 1024
-	defaultShellDumpMaxBytes = 16 * 1024
-	defaultConfirmTTLMs      = 5 * 60 * 1000
-	defaultDiffReadMaxAgeMs  = 30 * 60 * 1000
+	defaultNoiseMaxBytes               = 16 * 1024
+	defaultSourceMaxBytes              = 45 * 1024
+	defaultPatchMaxBytes               = 128 * 1024
+	defaultShellDumpMaxBytes           = 16 * 1024
+	defaultConfirmTTLMs                = 5 * 60 * 1000
+	defaultDiffReadMaxAgeMs            = 30 * 60 * 1000
+	defaultLongCmdAutoAsyncMinNotifSec = 180
 )
 
 var daemonCmdRE = regexp.MustCompile(`(?i)\b(?:npm\s+run\s+(?:dev|start|serve)|vite|next\s+dev|webpack\s+serve|nodemon|air|uvicorn|flask\s+run|rails\s+server|cargo\s+watch)\b`)
@@ -78,13 +79,13 @@ func (preToolUseHandler) Fast(rt *Runtime, c Call) Step[PreToolVerdict] {
 			}
 			return Continue[PreToolVerdict]()
 		}
-		if v, ok := maybeDaemonRewrite(rt, c.Tool.Args, cmd); ok {
+		if v, ok := maybeShellDumpDeny(rt, c, cmd); ok {
 			if !rt.Config.StallWatchdog || !rt.DBExists() {
 				return Done(v)
 			}
 			return Continue[PreToolVerdict]()
 		}
-		if v, ok := maybeShellDumpDeny(rt, c, cmd); ok {
+		if v, ok := maybeRunCommandAsyncRewrite(rt, c, cmd); ok {
 			if !rt.Config.StallWatchdog || !rt.DBExists() {
 				return Done(v)
 			}
@@ -122,10 +123,21 @@ func (preToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreTool
 	}
 
 	if rt.Config.StallWatchdog && c.ID.Direct != "" && c.ID.Direct != "default" {
+		effectiveArgs := c.Tool.Args
+		if len(v.overwrite) > 0 {
+			merged := make(map[string]any, len(c.Tool.Args)+len(v.overwrite))
+			for k, val := range c.Tool.Args {
+				merged[k] = val
+			}
+			for k, val := range v.overwrite {
+				merged[k] = val
+			}
+			effectiveArgs = merged
+		}
 		nowMs := rt.Now()
 		_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
 			return store.UpdateLease(tx, c.ID.Direct, func(old lease.Lease) (lease.Lease, bool) {
-				tc := lease.ClassifyToolWithBypass(c.Tool.RawName, lease.ToolArgs(c.Tool.Args), rt.Config.CLIFilterAsyncBypassMs)
+				tc := lease.ClassifyToolWithBypass(c.Tool.RawName, lease.ToolArgs(effectiveArgs), rt.Config.CLIFilterAsyncBypassMs)
 				return lease.Transition(old, lease.PreToolUse{
 					Allowed:    v.decision != "deny",
 					ToolCallID: c.Tool.ToolUseID,
@@ -143,11 +155,11 @@ func handleCommandSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 	if cmd == "" || clifilter.IsSelfInvocation(cmd) {
 		return Allow()
 	}
-	if v, ok := maybeDaemonRewrite(rt, c.Tool.Args, cmd); ok {
-		return v
-	}
 	if v, ok := maybeShellDumpDeny(rt, c, cmd); ok {
 		recordHookEvent(db, c, "interception", "run_command", "shell_dump_guard", "", false, int64(rt.Config.ShellDumpMaxBytes), int64(len(v.reason)))
+		return v
+	}
+	if v, ok := maybeRunCommandAsyncRewrite(rt, c, cmd); ok {
 		return v
 	}
 	if rt.Config.CLIFilter {
@@ -184,22 +196,70 @@ func recordHookEvent(db *store.DB, c Call, kind, tool, key, filePath string, ok 
 	})
 }
 
-func maybeDaemonRewrite(rt *Runtime, args map[string]any, cmd string) (PreToolVerdict, bool) {
-	minSec := rt.Config.DaemonAutoPromoteMinTimeoutSec
-	if minSec <= 0 {
+func hasHelpOrVersionFlag(cmd string) bool {
+	for _, tok := range strings.Fields(cmd) {
+		switch tok {
+		case "--help", "-h", "--version", "-V", "-v":
+			return true
+		}
+	}
+	return false
+}
+
+func shouldBypassCLIFilter(rt *Runtime, args map[string]any) bool {
+	if isDaemon, ok := firstBoolVal(args, "IsDaemon", "isDaemon", "run_in_background", "runInBackground"); ok && isDaemon {
+		return true
+	}
+	bypassMs := rt.Config.CLIFilterAsyncBypassMs
+	if bypassMs > 0 {
+		if waitMs, hasWait := firstIntVal(args, "WaitMsBeforeAsync", "waitMsBeforeAsync"); hasWait && waitMs >= 0 && waitMs <= bypassMs {
+			return true
+		}
+	}
+	return false
+}
+
+func maybeRunCommandAsyncRewrite(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) {
+	if c.Dialect != Antigravity {
 		return PreToolVerdict{}, false
 	}
+	args := c.Tool.Args
+	isDaemon, explicitDaemon := firstBoolVal(args, "IsDaemon", "isDaemon", "run_in_background", "runInBackground")
 	waitMs, hasWait := firstIntVal(args, "WaitMsBeforeAsync", "waitMsBeforeAsync")
-	if !hasWait || waitMs < minSec*1000 {
+	notifSec, hasNotif := firstIntVal(args, "NotificationTimeoutSeconds", "notificationTimeoutSeconds")
+
+	if isDaemon {
+		if hasWait && waitMs > 500 {
+			return RewriteDaemon(), true
+		}
 		return PreToolVerdict{}, false
 	}
-	if !daemonCmdRE.MatchString(cmd) {
-		return PreToolVerdict{}, false
+
+	minSec := rt.Config.DaemonAutoPromoteMinTimeoutSec
+	if !explicitDaemon && minSec > 0 && hasNotif && notifSec >= minSec {
+		fields := map[string]any{"IsDaemon": true}
+		if hasWait && waitMs > 500 {
+			fields["WaitMsBeforeAsync"] = 500
+		}
+		return RewriteRunCommandFields(fields), true
 	}
-	return RewriteDaemon(), true
+
+	if !explicitDaemon && minSec > 0 && hasWait && waitMs > 500 && daemonCmdRE.MatchString(cmd) && !hasHelpOrVersionFlag(cmd) {
+		return RewriteDaemon(), true
+	}
+
+	asyncBypassMs := rt.Config.CLIFilterAsyncBypassMs
+	if asyncBypassMs > 0 && hasNotif && notifSec >= defaultLongCmdAutoAsyncMinNotifSec && hasWait && waitMs > asyncBypassMs {
+		return RewriteRunCommandFields(map[string]any{"WaitMsBeforeAsync": asyncBypassMs}), true
+	}
+
+	return PreToolVerdict{}, false
 }
 
 func maybeCLIRewrite(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) {
+	if shouldBypassCLIFilter(rt, c.Tool.Args) {
+		return PreToolVerdict{}, false
+	}
 	rule, matched := filters.MatchWithConfig(cmd, filters.MatchOptions{
 		Cwd:   string(c.Cwd),
 		Env:   rt.Env,

@@ -1682,3 +1682,208 @@ func TestPreToolUseRecordsInterceptionDedupAndGhostTelemetry(t *testing.T) {
 		t.Fatalf("expected ghost TotalBlocked=1, got %+v", ghost)
 	}
 }
+
+func TestPreToolUseRunCommandAsyncClampDaemonAndCLIBypass(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "context.db")
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH": dbPath,
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	// 1. Long-running command (NotificationTimeoutSeconds >= 180) with WaitMsBeforeAsync=10000 -> clamped to 2000 on 0-SQLite fast path.
+	code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "c-async-clamp",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_command",
+			"args": map[string]any{
+				"CommandLine":                "go test -count=1 ./...",
+				"WaitMsBeforeAsync":          10000,
+				"NotificationTimeoutSeconds": 300,
+			},
+		},
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	ow, _ := m["overwrite"].(map[string]any)
+	if ow == nil || ow["WaitMsBeforeAsync"] != float64(2000) {
+		t.Fatalf("expected WaitMsBeforeAsync=2000 clamp for long NotificationTimeoutSeconds, got %v", m)
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("expected 0-SQLite fast path when DB does not exist")
+	}
+
+	// 2. Short NotificationTimeoutSeconds (< 180) is NOT clamped, and cli-filter still wraps matching commands.
+	code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "c-short-sync",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_command",
+			"args": map[string]any{
+				"CommandLine":                "git status",
+				"WaitMsBeforeAsync":          10000,
+				"NotificationTimeoutSeconds": 60,
+			},
+		},
+	}, env)
+	m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	ow, _ = m["overwrite"].(map[string]any)
+	cmdStr, _ := ow["CommandLine"].(string)
+	if ow == nil || !strings.Contains(cmdStr, "cli-filter") {
+		t.Fatalf("expected git status with short timeout to keep cli-filter rewrite, got %v", m)
+	}
+	if _, hasWait := ow["WaitMsBeforeAsync"]; hasWait {
+		t.Fatalf("did not expect WaitMsBeforeAsync clamp for NotificationTimeoutSeconds=60, got %v", m)
+	}
+
+	// 3. Real Antigravity daemon command with WaitMsBeforeAsync=10000 under default minSec=1800 -> clamped to 500; vite --version is NOT clamped.
+	code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "c-dev-daemon",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_command",
+			"args": map[string]any{
+				"CommandLine":       "npm run dev",
+				"WaitMsBeforeAsync": 10000,
+			},
+		},
+	}, env)
+	m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	ow, _ = m["overwrite"].(map[string]any)
+	if ow == nil || ow["WaitMsBeforeAsync"] != float64(500) {
+		t.Fatalf("expected WaitMsBeforeAsync=500 for npm run dev, got %v", m)
+	}
+
+	code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "c-vite-ver",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_command",
+			"args": map[string]any{
+				"CommandLine":       "vite --version",
+				"WaitMsBeforeAsync": 10000,
+			},
+		},
+	}, env)
+	m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if m["overwrite"] != nil {
+		t.Fatalf("did not expect vite --version to be rewritten as daemon, got %v", m)
+	}
+
+	// 4. Explicit IsDaemon: true with WaitMsBeforeAsync=10000 -> clamped to 500.
+	code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "c-explicit-daemon",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_command",
+			"args": map[string]any{
+				"CommandLine":       "go run ./cmd/server",
+				"IsDaemon":          true,
+				"WaitMsBeforeAsync": 10000,
+			},
+		},
+	}, env)
+	m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	ow, _ = m["overwrite"].(map[string]any)
+	if ow == nil || ow["WaitMsBeforeAsync"] != float64(500) {
+		t.Fatalf("expected WaitMsBeforeAsync=500 for explicit IsDaemon=true, got %v", m)
+	}
+
+	// 5. NotificationTimeoutSeconds >= 1800 auto-promotes IsDaemon=true (and clamps WaitMsBeforeAsync=500), unless IsDaemon=false is explicit.
+	code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "c-promote",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_command",
+			"args": map[string]any{
+				"CommandLine":                "python train.py",
+				"NotificationTimeoutSeconds": 1800,
+				"WaitMsBeforeAsync":          10000,
+			},
+		},
+	}, env)
+	m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	ow, _ = m["overwrite"].(map[string]any)
+	if ow == nil || ow["IsDaemon"] != true || ow["WaitMsBeforeAsync"] != float64(500) {
+		t.Fatalf("expected IsDaemon=true and WaitMsBeforeAsync=500 promotion, got %v", m)
+	}
+
+	code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "c-explicit-false",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_command",
+			"args": map[string]any{
+				"CommandLine":                "python train.py",
+				"IsDaemon":                   false,
+				"NotificationTimeoutSeconds": 1800,
+				"WaitMsBeforeAsync":          10000,
+			},
+		},
+	}, env)
+	m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	ow, _ = m["overwrite"].(map[string]any)
+	if ow == nil || ow["WaitMsBeforeAsync"] != float64(2000) || ow["IsDaemon"] != nil {
+		t.Fatalf("expected explicit IsDaemon=false to skip daemon promotion while still clamping wait to 2000, got %v", m)
+	}
+
+	// 6. Shell dump guard runs BEFORE daemon promotion / async clamp.
+	hugeLog := filepath.Join(tmp, "huge.log")
+	_ = os.WriteFile(hugeLog, []byte(strings.Repeat("x\n", 20000)), 0o644)
+	code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+		"conversationId": "c-dump-first",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_command",
+			"args": map[string]any{
+				"CommandLine":                "cat huge.log",
+				"NotificationTimeoutSeconds": 1800,
+				"WaitMsBeforeAsync":          10000,
+			},
+		},
+	}, env)
+	m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if m["decision"] != "deny" {
+		t.Fatalf("expected shell dump guard to deny before daemon promotion, got %v", m)
+	}
+
+	// 7. cliFilterAsyncBypassMs: commands with WaitMsBeforeAsync <= 2000 or IsDaemon=true bypass cli-filter.
+	for _, tcArgs := range []map[string]any{
+		{"CommandLine": "git status", "WaitMsBeforeAsync": 500},
+		{"CommandLine": "git status", "WaitMsBeforeAsync": 2000},
+		{"CommandLine": "git status", "IsDaemon": true},
+	} {
+		code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c-bypass-cli",
+			"cwd":            tmp,
+			"toolCall": map[string]any{
+				"name": "run_command",
+				"args": tcArgs,
+			},
+		}, env)
+		m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["overwrite"] != nil {
+			t.Fatalf("expected async/daemon git status %v to bypass cli-filter, got %v", tcArgs, m)
+		}
+	}
+
+	// 8. ClaudeCode dialect never receives Antigravity-only WaitMsBeforeAsync/IsDaemon overwrites.
+	code, out, errStr = runHookJSON(t, PreToolUse, map[string]any{
+		"hook_event_name": "PreToolUse",
+		"session_id":      "claude-async",
+		"cwd":             tmp,
+		"tool_name":       "Bash",
+		"tool_input": map[string]any{
+			"command":                    "npm run dev",
+			"NotificationTimeoutSeconds": 1800,
+			"WaitMsBeforeAsync":          10000,
+		},
+	}, env)
+	m = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if _, hasHSO := m["hookSpecificOutput"]; hasHSO {
+		t.Fatalf("did not expect ClaudeCode Bash to receive Antigravity WaitMsBeforeAsync/IsDaemon overwrite, got %v", m)
+	}
+}

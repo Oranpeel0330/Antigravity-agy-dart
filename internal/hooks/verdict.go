@@ -147,6 +147,13 @@ func RewriteDaemon() PreToolVerdict {
 	}
 }
 
+func RewriteRunCommandFields(fields map[string]any) PreToolVerdict {
+	return PreToolVerdict{
+		decision:  "allow",
+		overwrite: fields,
+	}
+}
+
 func (v PreToolVerdict) neutral() bool {
 	return (v.decision == "" || v.decision == "allow") && len(v.overwrite) == 0 && len(v.permissionOverrides) == 0
 }
