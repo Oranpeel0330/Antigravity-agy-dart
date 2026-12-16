@@ -90,13 +90,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.27/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.0/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.27/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.0/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.21.27 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.21.27 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -132,6 +132,8 @@ node scripts/install.mjs uninstall                   # 卸载
 装完重启或刷新一下 Antigravity 窗口，新开对话即生效。升级重装会自动保留你自建的 `rules/*.local.md`；以前单独装过旧版 `agy-fast` 或 `antigravity-plugin-context-mode` 的话，去插件列表把旧的关掉即可。
 
 **找不到右侧面板时**，在 Antigravity 2.40+ 展开右侧辅助面板（Aux Pane），选择 **agy-dart Context**。也可以在支持 Sidecar 链接的 Antigravity 对话里打开 `sidecar://agy-dart/dashboard/`。如果希望面板服务启动时自动打开灵动岛，在 `~/.agy-dart/config.json` 中设置 `"islandAutoLaunch": true`。
+
+运行 `agy-dart doctor`，查看 **Sidecar live**。独立面板验证通过后会显示本机直达网址。由反重力托管的面板显示端口和在反重力内打开的 Sidecar 链接。如果升级前面板已经在运行，请重启面板一次，让它登记运行状态。JSON 报告保留表示安装状态的 `sidecar` 字段，新增 `sidecarRuntime` 列出运行中的实例。
 
 **搭配其他插件使用时**，agy-dart 已包含 agy-fast 的批量工具。同时启用独立的 agy-fast 会重复加载工具和规则。若还用 Tokless 做审计，可先单独运行 agy-dart，再加上 Tokless，用相同的任务对比耗时、输入量和缓存命中率。
 
@@ -228,6 +230,25 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.22.0
+
+- **压缩后更准确地恢复操作限制和待办。** 示例中的许可不会解除原有禁令。撤销多个文件的权限时会逐项生效。预览放不下完整指令时会提示继续查看，避免显示半截路径。
+- **历史记录更容易找回。** 支持检索跨分块的关键词，保留并行读取的重复次数。无法确认文件归属时会标明来源未确认。
+- **失败记录只在有足够证据时清除。** 无关测试通过、命令前缀相同或批次数量一致，都不能证明原来失败的目标已通过。压缩提示和手动恢复共用判定规则。
+- **可以查看运行中的面板。** 运行 `agy-dart doctor`，在 `Sidecar live` 查看独立面板的本机网址，或使用反重力托管面板的入口。
+
+**升级** 在 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。升级前已启动的面板需要重启一次，才能登记运行地址。
+
+**English** Compaction and handoff preserve file restrictions, scoped withdrawals and open tasks. History search finds terms split across chunks and keeps repeated parallel reads. Unrelated passing tests no longer clear unresolved failures. Run `agy-dart doctor` to see verified local dashboard URLs and hosted panel links. Update from the agy-dart Context panel or rerun the installer and restart Antigravity. Restart any dashboard that was already running.
+
+<details>
+<summary>技术细节 / Technical details</summary>
+
+- [#31](https://github.com/zou172866/Antigravity-agy-dart/issues/31) 压缩恢复时保留原始检查证据。若短日志和完整日志冲突，继续显示未解决的失败。历史检索仅使用宿主已保存、当前仍允许访问的回执。
+- [#40](https://github.com/zou172866/Antigravity-agy-dart/issues/40) `doctor --json` 保留安装状态字段 `sidecar`，另用 `sidecarRuntime` 报告通过本机验证的运行实例。
+
+</details>
 
 ### v1.21.27
 

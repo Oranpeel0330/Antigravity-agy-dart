@@ -90,13 +90,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.27/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.0/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.27/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.0/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.21.27 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.22.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.27 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -132,6 +132,8 @@ node scripts/install.mjs uninstall                      # Uninstall
 Restart or reload Antigravity after installing and open a new chat. Your own `rules/*.local.md` files are preserved across upgrades. If you previously installed standalone `agy-fast` or `antigravity-plugin-context-mode`, disable the old ones in your plugin list.
 
 **If the dashboard is hidden** in Antigravity 2.40+, expand the right Aux Pane and select **agy-dart Context**. In a chat that supports Sidecar links, you can also open `sidecar://agy-dart/dashboard/`. To open the floating island when the dashboard service starts, set `"islandAutoLaunch": true` in `~/.agy-dart/config.json`.
+
+Run `agy-dart doctor` to check **Sidecar live**. A verified standalone dashboard has a direct loopback URL. A hosted dashboard shows its port and the Sidecar link which opens inside Antigravity. If a dashboard was already running when you updated, restart it once so it can register. The JSON report keeps the `sidecar` installation flag and adds `sidecarRuntime` for live instances.
 
 **Using other plugins?** agy-dart includes the agy-fast batch tools. Enabling standalone agy-fast as well duplicates tools and rules. If you use Tokless for audits, try the same task with agy-dart alone and then with Tokless enabled. Compare elapsed time, input tokens and cache hit rate.
 
@@ -228,6 +230,25 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.22.0
+
+Compaction and handoff preserve file restrictions, scoped withdrawals and open tasks. History search finds terms split across chunks and keeps repeated parallel reads. Unrelated passing tests no longer clear unresolved failures. Run `agy-dart doctor` to see verified local dashboard URLs and hosted panel links. Update from the agy-dart Context panel or rerun the installer and restart Antigravity. Restart any dashboard that was already running.
+
+- **压缩后更准确地恢复操作限制和待办。** 示例中的许可不会解除原有禁令。撤销多个文件的权限时会逐项生效。预览放不下完整指令时会提示继续查看，避免显示半截路径。
+- **历史记录更容易找回。** 支持检索跨分块的关键词，保留并行读取的重复次数。无法确认文件归属时会标明来源未确认。
+- **失败记录只在有足够证据时清除。** 无关测试通过、命令前缀相同或批次数量一致，都不能证明原来失败的目标已通过。压缩提示和手动恢复共用判定规则。
+- **可以查看运行中的面板。** 运行 `agy-dart doctor`，在 `Sidecar live` 查看独立面板的本机网址，或使用反重力托管面板的入口。
+
+**升级** 在 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。升级前已启动的面板需要重启一次，才能登记运行地址。
+
+<details>
+<summary>技术细节 / Technical details</summary>
+
+- [#31](https://github.com/zou172866/Antigravity-agy-dart/issues/31) 压缩恢复时保留原始检查证据。若短日志和完整日志冲突，继续显示未解决的失败。历史检索仅使用宿主已保存、当前仍允许访问的回执。
+- [#40](https://github.com/zou172866/Antigravity-agy-dart/issues/40) `doctor --json` 保留安装状态字段 `sidecar`，另用 `sidecarRuntime` 报告通过本机验证的运行实例。
+
+</details>
 
 ### v1.21.27
 
