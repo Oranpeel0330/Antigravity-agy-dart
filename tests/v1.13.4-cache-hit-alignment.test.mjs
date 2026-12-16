@@ -24,6 +24,44 @@ import { fetchDashboardHtml } from "./helpers/dashboard-html.mjs";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 
+function startDashboard(home, dbPath) {
+  const child = spawn(process.execPath, [path.join(ROOT, "sidecars", "dashboard", "server.mjs")], {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    env: {
+      ...process.env, USERPROFILE: home, HOME: home, AGY_DART_DB_PATH: dbPath,
+      AGY_DART_DISABLE_COMPILE_CACHE: "1", SIDECAR_FORCE_HTTP: "1", PORT: "0"
+    }
+  });
+  const closed = new Promise(resolve => child.once("close", resolve));
+  const port = new Promise((resolve, reject) => {
+    let output = "", error = "";
+    const timer = setTimeout(() => reject(new Error("Sidecar startup timed out")), 5000);
+    child.stderr.on("data", chunk => { error = (error + chunk).slice(-4096); });
+    child.stdout.on("data", chunk => {
+      output = (output + chunk).slice(-4096);
+      const match = output.match(/standalone server listening at http:\/\/127\.0\.0\.1:(\d+)\r?\n/);
+      if (match) {
+        clearTimeout(timer);
+        resolve(Number(match[1]));
+      }
+    });
+    child.once("error", reject);
+    closed.then(code => {
+      clearTimeout(timer);
+      const reason = error.match(/\bE[A-Z_]{3,}\b/)?.[0] ?? "unknown";
+      reject(new Error(`Sidecar exited prematurely: ${code} (${reason})`));
+    });
+  });
+  return {
+    port,
+    async close() {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await closed;
+    }
+  };
+}
+
 const BASE_MS = Date.parse("2026-12-03T10:00:00.000Z");
 const isoAt = (sec) => new Date(BASE_MS + sec * 1000).toISOString();
 
@@ -428,36 +466,9 @@ test("v1.13.4-5: Sidecar /api/cache-diag eliminates >2 MiB tail distortion via c
   );
   assert.ok(expectedFullDiag.weightedHitRate > 0.85, `Expected high full-session hit rate, got ${expectedFullDiag.weightedHitRate}`);
 
-  const port = 41100 + Math.floor(Math.random() * 400);
-  const serverProc = spawn(process.execPath, [path.join(ROOT, "sidecars", "dashboard", "server.mjs")], {
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-    env: {
-      ...process.env,
-      USERPROFILE: fakeHome,
-      HOME: fakeHome,
-      AGY_DART_DB_PATH: tmpDb,
-      AGY_DART_DISABLE_COMPILE_CACHE: "1",
-      SIDECAR_FORCE_HTTP: "1",
-      PORT: String(port)
-    }
-  });
-
+  const dashboard = startDashboard(fakeHome, tmpDb);
   try {
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Sidecar startup timed out")), 5000);
-      serverProc.stdout.on("data", (d) => {
-        if (d.toString("utf8").includes("listening")) {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-      serverProc.on("exit", (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Sidecar exited prematurely: ${code}`));
-      });
-    });
-
+    const port = await dashboard.port;
     const html = await fetchDashboardHtml(`http://127.0.0.1:${port}`);
     const token = html.match(/<meta name="agy-dart-token" content="([a-f0-9]+)">/i)?.[1];
     assert.ok(token);
@@ -518,8 +529,7 @@ test("v1.13.4-5: Sidecar /api/cache-diag eliminates >2 MiB tail distortion via c
     );
     assert.ok(mockElements.get("kv-bust-causes").innerHTML.includes("未上报 <strong>2</strong>"));
   } finally {
-    try { serverProc.kill(); } catch {}
-    await new Promise((resolve) => serverProc.once("close", resolve));
+    await dashboard.close();
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
   }
 });
@@ -690,34 +700,9 @@ test("v1.13.4-6: Hardening regressions (zeroed-usage dedup, falsy metadata, comp
   );
   fs.writeFileSync(path.join(dirCheck, "transcript_full.jsonl"), chkLines.join("\n") + "\n", "utf8");
 
-  const port = 41500 + Math.floor(Math.random() * 400);
-  const serverProc = spawn(process.execPath, [path.join(ROOT, "sidecars", "dashboard", "server.mjs")], {
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-    env: {
-      ...process.env,
-      USERPROFILE: fakeHome,
-      HOME: fakeHome,
-      AGY_DART_DB_PATH: tmpDb,
-      AGY_DART_DISABLE_COMPILE_CACHE: "1",
-      SIDECAR_FORCE_HTTP: "1",
-      PORT: String(port)
-    }
-  });
+  const dashboard = startDashboard(fakeHome, tmpDb);
   try {
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Sidecar startup timed out")), 5000);
-      serverProc.stdout.on("data", (d) => {
-        if (d.toString("utf8").includes("listening")) {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-      serverProc.on("exit", (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Sidecar exited prematurely: ${code}`));
-      });
-    });
+    const port = await dashboard.port;
     const html = await fetchDashboardHtml(`http://127.0.0.1:${port}`);
     const token = html.match(/<meta name="agy-dart-token" content="([a-f0-9]+)">/i)?.[1];
     assert.ok(token);
@@ -741,8 +726,7 @@ test("v1.13.4-6: Hardening regressions (zeroed-usage dedup, falsy metadata, comp
     assert.equal(kvChk.checkStatus?.checksByKind?.build?.outcome, "pass");
     assert.equal(kvChk.checkStatus?.latestCheck?.outcome, "pass");
   } finally {
-    try { serverProc.kill(); } catch {}
-    await new Promise((resolve) => serverProc.once("close", resolve));
+    await dashboard.close();
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
   }
 });
@@ -1020,34 +1004,9 @@ test("v1.13.4-7: review regressions (compacted byte attribution, boundary stitch
   ];
   fs.writeFileSync(path.join(dirFailPrec, "transcript_full.jsonl"), [...fpLines, ...fpNarrowTail].join("\n") + "\n", "utf8");
 
-  const port = 41900 + Math.floor(Math.random() * 400);
-  const serverProc = spawn(process.execPath, [path.join(ROOT, "sidecars", "dashboard", "server.mjs")], {
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-    env: {
-      ...process.env,
-      USERPROFILE: fakeHome,
-      HOME: fakeHome,
-      AGY_DART_DB_PATH: tmpDb,
-      AGY_DART_DISABLE_COMPILE_CACHE: "1",
-      SIDECAR_FORCE_HTTP: "1",
-      PORT: String(port)
-    }
-  });
+  const dashboard = startDashboard(fakeHome, tmpDb);
   try {
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Sidecar startup timed out")), 5000);
-      serverProc.stdout.on("data", (d) => {
-        if (d.toString("utf8").includes("listening")) {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-      serverProc.on("exit", (code) => {
-        clearTimeout(timer);
-        reject(new Error(`Sidecar exited prematurely: ${code}`));
-      });
-    });
+    const port = await dashboard.port;
     const html = await fetchDashboardHtml(`http://127.0.0.1:${port}`);
     const token = html.match(/<meta name="agy-dart-token" content="([a-f0-9]+)">/i)?.[1];
     assert.ok(token);
@@ -1078,8 +1037,7 @@ test("v1.13.4-7: review regressions (compacted byte attribution, boundary stitch
     assert.equal(kvFp.checkStatus?.unresolvedFailures?.length, 1);
     assert.equal(kvFp.checkStatus?.checksByKind?.test?.outcome, "fail", "Narrower tail pass must not mask unresolved pre-tail test failure in checksByKind");
   } finally {
-    try { serverProc.kill(); } catch {}
-    await new Promise((resolve) => serverProc.once("close", resolve));
+    await dashboard.close();
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
   }
 });
