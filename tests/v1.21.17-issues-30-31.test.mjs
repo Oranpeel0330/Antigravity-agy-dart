@@ -18,6 +18,7 @@ import {
   isSuccessfulGitCommitOutput
 } from "../context/lib/check-identity.js";
 import { ContextModeStore } from "../context/lib/store.js";
+import { recoverSession } from "../context/lib/session-recovery.js";
 import { createTools } from "../context/lib/tools.js";
 import { buildPostCompactAnchorText } from "../hooks/pre-invocation.mjs";
 import { inspectHookSource } from "../scripts/cache-audit.mjs";
@@ -726,7 +727,7 @@ function recoveryFixture(t) {
     assert.equal(out.injectSteps?.length, 1);
     return out.injectSteps[0].systemMessage.systemMessage;
   };
-  return { store, convId, cmd, steps, record, write, anchor, resume: () => tools.ctx_resume({ sessionId: convId }) };
+  return { store, convId, brainRoot, cmd, steps, record, write, anchor, resume: () => tools.ctx_resume({ sessionId: convId }) };
 }
 
 test("Issue #31: manual and automatic compaction plus ctx_resume agree on aged probes without erasing evidence", async (t) => {
@@ -752,6 +753,25 @@ test("Issue #31: manual and automatic compaction plus ctx_resume agree on aged p
     assert.ok(result.openTasks.some(x => x.includes("Keep an open task")));
     assert.deepEqual(store.getSessionCheckpoint(convId), before);
   }
+});
+
+test("Issue #31: recognize the verified brain root alias but never another conversation or root", (t) => {
+  const { store, convId, brainRoot, steps, record, write } = recoveryFixture(t);
+  record(6);
+  const original = store.getSessionCheckpoint(convId);
+  const compact = write(steps);
+  const alias = path.join(path.dirname(brainRoot), "brain-alias");
+  fs.symlinkSync(brainRoot, alias, process.platform === "win32" ? "junction" : "dir");
+  const view = transcriptPath => recoverSession(convId, {
+    store, checkpoint: original, checkpointSessionId: convId, transcriptPath,
+    brainRoots: [alias], includeDefaultRoots: false
+  }).checkpoint.lastTest;
+  assert.equal(view(path.join(alias, path.relative(brainRoot, compact))), null);
+  assert.equal(view(fs.realpathSync.native(compact)), null);
+  const other = writeConvBrain(alias, "conv-unrelated", { steps }).txPath;
+  const foreign = writeConvBrain(path.join(path.dirname(brainRoot), "another-brain"), convId, { steps }).txPath;
+  for (const pathToReject of [other, foreign]) assert.deepEqual(view(pathToReject), original.lastTest);
+  assert.deepEqual(store.getSessionCheckpoint(convId), original);
 });
 
 test("Issue #31: both transcript copies must confirm the same expired probe before resume hides it", async (t) => {

@@ -5,7 +5,7 @@
 <!-- AUTO:INTRO:END -->
 
 <!-- AUTO:META:START -->
-> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.22.0` · 核心追踪文件 106 个（合计 156,365 行） · 测试套件 150 个 / 1070 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
+> **同步快照（由 `scripts/gen-review-brief.mjs` 自动维护）**：版本 `v1.22.0` · 核心追踪文件 106 个（合计 156,370 行） · 测试套件 150 个 / 1071 个用例 · 可运行 `node scripts/gen-review-brief.mjs --check` 检验零漂移。
 <!-- AUTO:META:END -->
 
 ---
@@ -114,7 +114,7 @@ flowchart TB
 | `context/lib/code-outline.js` | 2,358 | 共享语言符号提取、紧凑签名和按字节预算的大纲 |
 | `context/lib/execution-receipts.js` | 165 | 从当前对话的 ctx_execute 工具回执识别执行记录，用于归属节省统计 |
 | `context/lib/recovery-chunks.js` | 64 | 历史回执与用户指令的分块窗口和跨界检索 |
-| `context/lib/session-recovery.js` | 88 | 自动压缩与手动恢复共用的会话视图，保留原始检查证据 |
+| `context/lib/session-recovery.js` | 93 | 自动压缩与手动恢复共用的会话视图，保留原始检查证据 |
 | `context/lib/read-history.js` | 819 | 检索当前会话压缩前的逐次读取及已交付的子会话回包，核对历史证据的归属和顺序 |
 | `context/lib/instruction-recovery.js` | 79 | 按当前会话分页恢复仍然有效的用户指令与完整路径 |
 | `context/lib/large-output-archive.js` | 194 | 分段暂存超出内存窗口的执行输出，供同一来源的全文检索 |
@@ -300,7 +300,7 @@ WAL 模式 + `busy_timeout = 5000` + `synchronous = NORMAL` + `_withBusyRetry` �
 ```bash
 # 1. 全量 150 个测试套件（覆盖全部生命周期钩子、双 MCP、缓存诊断、看门狗、多宿主安装/自更新、性能优化与安全回归）
 npm test
-# 预期基线：1070/1070 PASS, 0 fail
+# 预期基线：1071/1071 PASS, 0 fail
 
 # 2. 静态 Import 图打包完整性与 runtime/devtools 隔离校验
 npm run verify:pkg

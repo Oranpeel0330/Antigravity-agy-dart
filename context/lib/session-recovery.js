@@ -27,7 +27,12 @@ function evidenceFor(id, { brainRoots = [], includeDefaultRoots = true, transcri
     const full = resolveConversationOwnedFile(dir, [...parent.split(path.sep).filter(Boolean), "transcript_full.jsonl"]);
     if (full) files.push(full.path);
   }
-  if (transcriptPath && !files.some(file => !path.relative(file, transcriptPath))) return [];
+  // A host may use a short Windows path or a junction above the conversation.
+  // Accept only the verified root's two spellings, with the entire suffix intact.
+  if (transcriptPath && !files.some(file => {
+    const viaRoot = path.join(dir.root, path.relative(dir.realRoot, file));
+    return !path.relative(file, transcriptPath) || !path.relative(viaRoot, transcriptPath);
+  })) return [];
   return files.map(file => probeEvidence(file, id));
 }
 
