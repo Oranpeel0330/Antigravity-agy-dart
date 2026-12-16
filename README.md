@@ -233,9 +233,10 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 
 ### v1.22.2
 
-Long commands without pipes need fewer parsing passes. Quoted paths, literal pipes, pipelines and follow-up checks keep their existing behavior. Update from the agy-dart Context panel or rerun the installer and restart Antigravity.
+Long commands without pipes need fewer parsing passes. Quoted paths, literal pipes, pipelines and follow-up checks keep their existing behavior. Log redaction now avoids repeated scans of incomplete PEM headers and masks adjacent private key blocks with overlapping delimiters. Update from the agy-dart Context panel or rerun the installer and restart Antigravity.
 
 - **长命令的检查结果识别更快。** 没有管道符的命令不再反复逐字扫描。带引号的路径、引号内的管道符、真正的管道和后续测试命令仍按原有规则识别。
+- **改进日志脱敏。** 日志中多次出现不完整的 PEM 开头标记时，减少重复扫描。相邻的私钥片段即使分隔线有重叠也会分别遮盖。
 
 **升级** 在 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。
 
