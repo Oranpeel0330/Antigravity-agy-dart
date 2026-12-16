@@ -469,18 +469,18 @@ function redactPrivateKeyBlocks(text) {
     const label = match[1];
     const exactEndMarker = `-----END ${label}-----`;
 
-    // 1. Complete PEM block of arbitrary length (>16 KB supported in linear time)
-    const exactEndIdx = text.indexOf(exactEndMarker, afterBegin);
-    if (exactEndIdx !== -1) {
-      const nextBeginIdx = text.indexOf("-----BEGIN ", afterBegin);
-      if (nextBeginIdx === -1 || nextBeginIdx > exactEndIdx) {
-        const blockEnd = exactEndIdx + exactEndMarker.length;
-        out += text.slice(cursor, beginStart) + "[REDACTED:PRIVATE_KEY]";
-        cursor = blockEnd;
-        count += 1;
-        PEM_BEGIN_RE.lastIndex = blockEnd;
-        continue;
-      }
+    // 1. Only an END starting before the next BEGIN can close this block.
+    // Bound the search so repeated bare headers do not rescan the entire suffix.
+    const nextBegin = text.indexOf("-----BEGIN ", afterBegin);
+    const limit = nextBegin < 0 ? text.length : nextBegin + exactEndMarker.length - 1;
+    const endOffset = text.slice(afterBegin, limit).indexOf(exactEndMarker);
+    if (endOffset >= 0) {
+      out += text.slice(cursor, beginStart) + "[REDACTED:PRIVATE_KEY]";
+      cursor = afterBegin + endOffset + exactEndMarker.length;
+      count += 1;
+      // Malformed adjacent blocks can share delimiter hyphens.
+      PEM_BEGIN_RE.lastIndex = nextBegin < 0 ? cursor : Math.min(cursor, nextBegin);
+      continue;
     }
 
     // 2. Truncated PEM block inside a JSON-escaped single-line string (`\\n` / `\\r\\n`)

@@ -542,6 +542,18 @@ test("v1.21.14-5b: pruneByTtl preserves intervalSec keepalive overrides (both st
 // =============================================================================
 // 6. context/server.js error redaction + 0B stderr & security.js bypass closures
 // =============================================================================
+test("PEM redaction keeps intervening text and handles adjacent blocks with shared delimiters", () => {
+  const begin = "-----BEGIN PRIVATE KEY-----";
+  const block = begin + "\nSYNTHETICBODY\n-----END PRIVATE KEY-----";
+  const mask = "[REDACTED:PRIVATE_KEY]";
+  const clean = input => redactSecrets(input, { force: true }).text;
+  const prefix = begin + "\nordinary log.\n";
+  assert.equal(clean(prefix + block + "\ntail"), prefix + mask + "\ntail");
+  for (let overlap = 0; overlap <= 5; overlap++) {
+    assert.equal(clean(block + block.slice(overlap) + "\ntail"), mask + mask + "\ntail");
+  }
+});
+
 test("v1.21.14-6a: redactSecrets closes truncated/>16KB PEM, JSON Bearer, parenthesized password, and hyphenated header/JWT_SECRET bypasses without code false positives", () => {
   // (a) Truncated PEM blocks (multi-line, truncation suffix, JSON-escaped) & >16 KB PEM blocks (complete + truncated)
   const truncatedMulti = [
