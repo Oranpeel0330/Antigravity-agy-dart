@@ -90,13 +90,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.1/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.1/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.0 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.1 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.22.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -230,6 +230,21 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.22.1
+
+- **修复 Windows 压缩后重复显示过期检查的问题。** 反重力通过短路径或目录联接访问同一份会话记录时，自动压缩、手动压缩和 `ctx_resume` 现在能一致识别已经过期的临时反例测试。真实失败仍然显示，原始检查记录完整保留。
+
+**升级** 在 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。
+
+**English** On Windows, compaction now recognizes the same conversation through a short path or directory junction. Expired probes no longer reappear in the recovery message. Unresolved failures and the original verification records are preserved. Update from the agy-dart Context panel or rerun the installer and restart Antigravity.
+
+<details>
+<summary>技术细节 / Technical details</summary>
+
+- [#31](https://github.com/zou172866/Antigravity-agy-dart/issues/31) 仅接受已核验根目录下的同一份记录。其他会话、其他根目录中的同名文件都不能用来隐藏失败。
+
+</details>
 
 ### v1.22.0
 

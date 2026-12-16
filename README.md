@@ -90,13 +90,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.0/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.1/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.0/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.1/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.22.0 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.22.1 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.22.0 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.1 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -230,6 +230,21 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.22.1
+
+On Windows, compaction now recognizes the same conversation through a short path or directory junction. Expired probes no longer reappear in the recovery message. Unresolved failures and the original verification records are preserved. Update from the agy-dart Context panel or rerun the installer and restart Antigravity.
+
+- **修复 Windows 压缩后重复显示过期检查的问题。** 反重力通过短路径或目录联接访问同一份会话记录时，自动压缩、手动压缩和 `ctx_resume` 现在能一致识别已经过期的临时反例测试。真实失败仍然显示，原始检查记录完整保留。
+
+**升级** 在 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。
+
+<details>
+<summary>技术细节 / Technical details</summary>
+
+- [#31](https://github.com/zou172866/Antigravity-agy-dart/issues/31) 仅接受已核验根目录下的同一份记录。其他会话、其他根目录中的同名文件都不能用来隐藏失败。
+
+</details>
 
 ### v1.22.0
 
