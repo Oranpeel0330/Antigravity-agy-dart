@@ -924,6 +924,7 @@ function extractToolResponseText(payload = {}) {
     if (typeof c === "string" && c.trim()) return c;
     if (c && typeof c === "object") {
       if (typeof c.text === "string" && c.text.trim()) return c.text;
+      if (typeof c.content === "string" && c.content.trim()) return c.content;
       if (Array.isArray(c.content)) {
         const joined = c.content
           .map((item) => (typeof item?.text === "string" ? item.text : ""))
@@ -934,6 +935,7 @@ function extractToolResponseText(payload = {}) {
       if (typeof c.output === "string" && c.output.trim()) return c.output;
       if (c.result && typeof c.result === "object") {
         if (typeof c.result.text === "string" && c.result.text.trim()) return c.result.text;
+        if (typeof c.result.content === "string" && c.result.content.trim()) return c.result.content;
         if (Array.isArray(c.result.content)) {
           const joined = c.result.content
             .map((item) => (typeof item?.text === "string" ? item.text : ""))
@@ -986,108 +988,38 @@ function hasRealCodeErrorInBlock(text = "") {
   return false;
 }
 
-function parseRunChecksBlocks(responseText, checkIdentity = ensureCheckIdentitySync()) {
-  if (!responseText || typeof responseText !== "string") {
-    return {
-      failureSection: "",
-      realFailBlocks: 0,
-      timeoutBlocks: 0,
-      skippedBlocks: 0,
-      benignZeroMatchBlocks: 0,
-      passCmds: [],
-      passedEntries: [],
-      failedEntries: []
-    };
-  }
-  const normalized = responseText.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const lines = normalized.split("\n");
-  const failingLines = [];
+function parseRunChecksBlocks(responseText, checkIdentity, commands, total) {
+  const blocks = checkIdentity.parseRunCheckBlocks(responseText.replace(/\r\n?/g, "\n"), commands);
+  const ordered = blocks.length === total && total === commands.length && new Set(commands.map(c => c.cwdKey)).size > 1;
+  const failureSections = [];
   const passCmds = [];
   const passedEntries = [];
   const failedEntries = [];
-  let realFailBlocks = 0;
   let timeoutBlocks = 0;
   let skippedBlocks = 0;
   let benignZeroMatchBlocks = 0;
   let benignAdhocBlocks = 0;
-  let current = null;
-
-  const flush = () => {
-    if (!current) return;
-    if (current.tag === "PASS") {
-      passCmds.push(current.cmd || "");
-      if (!current.cmd || !checkIdentity.isNonConvergingPassCommand(current.cmd)) {
-        passedEntries.push({ name: current.name || "", command: current.cmd || "" });
-      }
-    } else if (current.tag === "TIMEOUT") {
-      const bodyStr = current.bodyLines.join("\n");
-      if (hasRealCodeErrorInBlock(bodyStr)) {
-        realFailBlocks += 1;
-        failedEntries.push({ name: current.name || "", command: current.cmd || "" });
-        for (const l of current.bodyLines) failingLines.push(l);
-      } else {
-        timeoutBlocks += 1;
-      }
-    } else if (current.tag === "SKIPPED") {
-      skippedBlocks += 1;
-    } else if (
-      isZeroMatchFilterRunCheckBlock(current.tag, current.exitCode, current.cmd, current.bodyLines, checkIdentity)
-    ) {
-      benignZeroMatchBlocks += 1;
-    } else if (current.tag === "FAIL" && checkIdentity.isAdhocInspectionRunCheckBlock(current.name, current.cmd)) {
-      benignAdhocBlocks += 1;
+  for (const [index, { kind, name, cmd, exitCode, body }] of blocks.entries()) {
+    const entry = { name, command: cmd, ...(ordered ? { batchIndex: index } : {}) };
+    if (kind === "pass") {
+      passCmds.push(cmd);
+      if (!cmd || !checkIdentity.isNonConvergingPassCommand(cmd)) passedEntries.push(entry);
+    } else if (kind === "timeout" && !hasRealCodeErrorInBlock(body)) {
+      timeoutBlocks++;
+    } else if (kind === "skipped") {
+      skippedBlocks++;
+    } else if (isZeroMatchFilterRunCheckBlock(kind.toUpperCase(), exitCode, cmd, body.split("\n"), checkIdentity)) {
+      benignZeroMatchBlocks++;
+    } else if (kind === "fail" && checkIdentity.isAdhocInspectionRunCheckBlock(name, cmd)) {
+      benignAdhocBlocks++;
     } else {
-      realFailBlocks += 1;
-      failedEntries.push({ name: current.name || "", command: current.cmd || "" });
-      for (const l of current.bodyLines) failingLines.push(l);
-    }
-    current = null;
-  };
-
-  for (const line of lines) {
-    const compactPass = line.match(/^- \[PASS[^\]]*\]\s+(.+?)(?:\s+\(`(.+?)`\))?:\s*(.*)$/);
-    if (compactPass) {
-      flush();
-      const cName = checkIdentity.stripCheckDurationSuffix(compactPass[1] || "");
-      const cCmd = (compactPass[2] || "").trim();
-      passCmds.push(cCmd);
-      if (!cCmd || !checkIdentity.isNonConvergingPassCommand(cCmd)) {
-        passedEntries.push({ name: cName, command: cCmd });
-      }
-      continue;
-    }
-    const heading = line.match(/^## \[(PASS|FAIL|TIMEOUT|ERROR|SKIPPED)([^\]]*)\]\s*(.*)$/i);
-    if (heading) {
-      flush();
-      const tag = heading[1].toUpperCase();
-      const exitMatch = (heading[2] || "").match(/exit\s+(\d+)/i);
-      current = {
-        tag,
-        name: checkIdentity.stripCheckDurationSuffix(heading[3] || ""),
-        exitCode: exitMatch ? Number(exitMatch[1]) : tag === "PASS" ? 0 : null,
-        cmd: "",
-        justEntered: true,
-        bodyLines: []
-      };
-      continue;
-    }
-    if (!current) continue;
-    // Skip echoed `$ <command>` line immediately under a check heading so command args never create false error anchors
-    if (current.justEntered && /^\$\s+/.test(line.trim())) {
-      current.cmd = line.trim().replace(/^\$\s+/, "").trim();
-      current.justEntered = false;
-      continue;
-    }
-    current.justEntered = false;
-    if (current.tag !== "PASS") {
-      current.bodyLines.push(line);
+      failedEntries.push(entry);
+      if (body) failureSections.push(body);
     }
   }
-  flush();
-
   return {
-    failureSection: failingLines.join("\n").trim(),
-    realFailBlocks,
+    failureSection: failureSections.join("\n"),
+    realFailBlocks: failedEntries.length,
     timeoutBlocks,
     skippedBlocks,
     benignZeroMatchBlocks,
@@ -1098,54 +1030,17 @@ function parseRunChecksBlocks(responseText, checkIdentity = ensureCheckIdentityS
   };
 }
 
-export function extractVerificationSignal(toolName, args = {}, responseText = "") {
+export function extractVerificationSignal(toolName, args = {}, responseText = "", workspaceCwd = "") {
   if (!responseText || typeof responseText !== "string") return null;
 
-  // Case 1: apply_edits with inline verify command
-  let verifyCmd = "";
-  let isRunChecks = false;
-  let runChecksCmd = "";
-  let runChecksBatchCommands = [];
-  const normalizeRunChecksCmds = (rawList) => {
-    const cmds = Array.isArray(rawList) ? rawList : [];
-    const batch = cmds
-      .map((c) =>
-        typeof c === "string"
-          ? { name: "", command: c.trim() }
-          : { name: String(c?.name || "").trim(), command: String(c?.command || "").trim() }
-      )
-      .filter((c) => c.name || c.command)
-      .slice(0, 12);
-    const label = cmds
-      .map((c) => (typeof c === "string" ? c : c?.name || c?.command || ""))
-      .filter(Boolean)
-      .slice(0, 3)
-      .join(", ");
-    return { batch, label };
-  };
-  const bareTool = stripHostNamespace(toolName);
-  if (bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(bareTool)) {
-    verifyCmd = typeof args.verify === "string" ? args.verify : args.verify?.command || "";
-  } else if (bareTool === "run_checks" || /(?:^|_)run_checks$/.test(bareTool)) {
-    isRunChecks = true;
-    const parsedCmds = Array.isArray(args.commands) ? args.commands : parseMaybeJson(args.commands);
-    const norm = normalizeRunChecksCmds(parsedCmds);
-    runChecksBatchCommands = norm.batch;
-    runChecksCmd = norm.label;
-  } else if (bareTool === "call_mcp_tool") {
-    const mcpTool = stripHostNamespace(cleanPath(args.ToolName || args.toolName || ""));
-    const mcpArgs = parseMaybeJson(args.Arguments ?? args.arguments) || {};
-    if (mcpTool === "apply_edits" || /(?:^|_)apply_edits$/.test(mcpTool)) {
-      verifyCmd = typeof mcpArgs.verify === "string" ? mcpArgs.verify : mcpArgs.verify?.command || "";
-    } else if (mcpTool === "run_checks" || /(?:^|_)run_checks$/.test(mcpTool)) {
-      isRunChecks = true;
-      const parsedCmds = Array.isArray(mcpArgs.commands) ? mcpArgs.commands : parseMaybeJson(mcpArgs.commands);
-      const norm = normalizeRunChecksCmds(parsedCmds);
-      runChecksBatchCommands = norm.batch;
-      runChecksCmd = norm.label;
-    }
+  let bareTool = stripHostNamespace(toolName);
+  if (bareTool === "call_mcp_tool") {
+    bareTool = stripHostNamespace(cleanPath(args.ToolName || args.toolName || ""));
+    args = parseMaybeJson(args.Arguments ?? args.arguments) || {};
   }
 
+  const isInline = bareTool === "apply_edits" || /_apply_edits$/.test(bareTool);
+  const verifyCmd = isInline && (typeof args.verify === "string" ? args.verify : args.verify?.command);
   if (verifyCmd) {
     const m = responseText.match(/Verify \[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:/i);
     if (m) {
@@ -1164,6 +1059,7 @@ export function extractVerificationSignal(toolName, args = {}, responseText = ""
       return {
         kind: isBuild ? "build" : "test",
         command: verifyCmd,
+        cwdKey: checkIdentity.runCheckCommands([args.verify], args.cwd, workspaceCwd)[0]?.cwdKey,
         ruleId: "apply_edits_verify",
         exitCode: passed ? 0 : 1,
         passed,
@@ -1175,14 +1071,16 @@ export function extractVerificationSignal(toolName, args = {}, responseText = ""
     }
   }
 
-  if (isRunChecks) {
+  if (bareTool === "run_checks" || /_run_checks$/.test(bareTool)) {
     const m = responseText.match(/^Checks:\s*(\d+)\/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?/m);
     if (m) {
       const checkIdentity = ensureCheckIdentitySync();
+      const runChecksBatchCommands = checkIdentity.runCheckCommands(args.commands, args.cwd, workspaceCwd);
+      const runChecksCmd = runChecksBatchCommands.slice(0, 3).map(c => c.name || c.command).join(", ");
       const passedCnt = Number(m[1]);
       const totalCnt = Number(m[2]);
       const failedCnt = m[3] ? Number(m[3]) : Math.max(0, totalCnt - passedCnt);
-      const parsed = parseRunChecksBlocks(responseText, checkIdentity);
+      const parsed = parseRunChecksBlocks(responseText, checkIdentity, runChecksBatchCommands, totalCnt);
       const totalBenignBlocks = parsed.benignZeroMatchBlocks + (parsed.benignAdhocBlocks || 0);
       const allFailedBenign =
         failedCnt > 0 &&
@@ -1194,13 +1092,14 @@ export function extractVerificationSignal(toolName, args = {}, responseText = ""
         return null;
       }
       const onlyBenignZeroMatch = passedCnt > 0 && allFailedBenign && parsed.benignZeroMatchBlocks > 0 && (parsed.benignAdhocBlocks || 0) === 0;
-      const passed = (failedCnt === 0 && totalCnt > 0) || (passedCnt > 0 && allFailedBenign);
+      // A summary can cover omitted rows, never contradict a visible failure.
+      const passed = parsed.realFailBlocks === 0 && parsed.timeoutBlocks === 0 && parsed.skippedBlocks === 0 &&
+        ((failedCnt === 0 && totalCnt > 0) || (passedCnt > 0 && allFailedBenign));
       if (passed && parsed.passCmds.length > 0 && parsed.passCmds.every((c) => c && checkIdentity.isNonConvergingPassCommand(c))) {
         return null;
       }
       const isPureTimeout =
         !passed &&
-        failedCnt > 0 &&
         parsed.realFailBlocks === 0 &&
         parsed.timeoutBlocks > 0 &&
         parsed.timeoutBlocks + parsed.skippedBlocks + totalBenignBlocks >= failedCnt;
@@ -1210,16 +1109,18 @@ export function extractVerificationSignal(toolName, args = {}, responseText = ""
         !passed && !isPureTimeout && failedCnt > accountedFailed
           ? failedCnt - accountedFailed
           : 0;
-      const missingDetails = missingFailureCount > 0 && parsed.realFailBlocks === 0;
+      const missingDetails = missingFailureCount > 0;
       const isBuild =
         /\b(?:build|tsc|typecheck|lint|eslint|biome|check)\b/i.test(runChecksCmd) &&
         !/\btest\b/i.test(runChecksCmd);
       const failureSection = !passed && !isPureTimeout ? (parsed.failureSection || "") : "";
-      const summary = onlyBenignZeroMatch
-        ? `${m[0]} (${parsed.benignZeroMatchBlocks} benign 0-match filter)`
-        : isPureTimeout
-          ? `${m[0]} (timed out)`
-          : m[0];
+      const summary = parsed.realFailBlocks > failedCnt
+        ? `Conflicting receipt (${parsed.realFailBlocks} failed): ${m[0]}`
+        : onlyBenignZeroMatch
+          ? `${m[0]} (${parsed.benignZeroMatchBlocks} benign 0-match filter)`
+          : isPureTimeout
+            ? `${m[0]} (timed out)`
+            : m[0];
       return {
         kind: isBuild ? "build" : "test",
         command: runChecksCmd || "run_checks",
@@ -1232,7 +1133,7 @@ export function extractVerificationSignal(toolName, args = {}, responseText = ""
         ...(runChecksBatchCommands.length > 0 ? { batchCommands: runChecksBatchCommands } : {}),
         batchTotalCount: totalCnt,
         ...(!passed && !isPureTimeout && parsed.failedEntries.length > 0
-          ? { failedCommands: parsed.failedEntries.slice(0, 8) }
+          ? { failedCommands: parsed.failedEntries.slice(0, 12) }
           : {}),
         ...(parsed.passedEntries.length > 0 ? { passedCommands: parsed.passedEntries.slice(0, 12) } : {}),
         summary,
@@ -1242,6 +1143,29 @@ export function extractVerificationSignal(toolName, args = {}, responseText = ""
   }
 
   return null;
+}
+
+// Fast may write before the host hook, or without any hook. Keep both
+// records identical, including the scoped key and ordered receipt position.
+export function verificationCheckpoint(signal, worktree, redactSecrets, filterRules) {
+  const { failureSection, ...result } = signal;
+  const redact = value => redactSecrets(String(value || "")).text;
+  result.command = redact(signal.command);
+  result.summary = redact(signal.summary);
+  for (const key of ["batchCommands", "passedCommands", "failedCommands"]) {
+    if (!Array.isArray(signal[key])) continue;
+    result[key] = signal[key].map(item => ({
+      name: redact(item.name),
+      command: redact(item.command),
+      ...(item.cwdKey ? { cwdKey: item.cwdKey } : {}),
+      ...(Number.isInteger(item.batchIndex) ? { batchIndex: item.batchIndex } : {})
+    }));
+  }
+  result.failureExcerpt = !signal.passed && failureSection && typeof filterRules?.extractFailureExcerpt === "function"
+    ? filterRules.extractFailureExcerpt(redact(failureSection))
+    : "";
+  result.worktree = worktree;
+  return result;
 }
 
 export async function processPostToolPayload(rawPayload) {
@@ -1324,7 +1248,7 @@ export async function processPostToolPayload(rawPayload) {
   let verifySignal = null;
   if (responseText && toolNeedsVerificationCheck(toolName, args)) {
     await ensureCheckIdentityAsync();
-    verifySignal = extractVerificationSignal(toolName, args, responseText);
+    verifySignal = extractVerificationSignal(toolName, args, responseText, cwd);
   }
 
   // Benign successful read_file / view_file stays strictly 0-SQLite:
@@ -1563,37 +1487,8 @@ export async function processPostToolPayload(rawPayload) {
         }
       }
       if (verifySignal) {
-        const safeCommand = redactSecrets(verifySignal.command || "").text;
-        const safeSummary = redactSecrets(verifySignal.summary || "").text;
-        const redactCmdEntries = (list) =>
-          Array.isArray(list)
-            ? list.map((item) => ({
-                name: redactSecrets(String(item?.name || "")).text,
-                command: redactSecrets(String(item?.command || "")).text
-              }))
-            : undefined;
-        const rawFailureSection = !verifySignal.passed ? verifySignal.failureSection || "" : "";
-        const safeFailureExcerpt =
-          rawFailureSection && typeof filterRulesMod?.extractFailureExcerpt === "function"
-            ? filterRulesMod.extractFailureExcerpt(redactSecrets(rawFailureSection).text)
-            : "";
-        const { failureSection: _ignoredSection, ...cleanVerifySignal } = verifySignal;
-        store.recordVerificationResult(effectiveRootSessionId, {
-          ...cleanVerifySignal,
-          command: safeCommand,
-          summary: safeSummary,
-          ...(Array.isArray(cleanVerifySignal.batchCommands)
-            ? { batchCommands: redactCmdEntries(cleanVerifySignal.batchCommands) }
-            : {}),
-          ...(Array.isArray(cleanVerifySignal.failedCommands)
-            ? { failedCommands: redactCmdEntries(cleanVerifySignal.failedCommands) }
-            : {}),
-          ...(Array.isArray(cleanVerifySignal.passedCommands)
-            ? { passedCommands: redactCmdEntries(cleanVerifySignal.passedCommands) }
-            : {}),
-          failureExcerpt: safeFailureExcerpt,
-          worktree: cwd
-        });
+        store.recordVerificationResult(effectiveRootSessionId,
+          verificationCheckpoint(verifySignal, cwd, redactSecrets, filterRulesMod));
       }
       if (succeededGitCommit && typeof store.clearFailuresOnCommit === "function") {
         try {

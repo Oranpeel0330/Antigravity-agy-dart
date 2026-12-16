@@ -1,8 +1,11 @@
 import { emptyHostIdleWakeups, idleWakeupMinutes } from "./idle-wakeup-guard.js";
 import { computeStepCostUsd } from "./cache/profiles.js";
 import {
+  bindCheckResults,
+  checkDirectoryKey,
   checkResolution,
   classifyCheckKind,
+  completeRunChecksPass,
   clauseHasFilterStage,
   doesBatchPassResolveMissingFailure,
   doesPassResolveFailure,
@@ -23,6 +26,8 @@ import {
   isSuccessfulGitCommitOutput,
   isZeroMatchFilterCommand,
   normalizeStageCommandHead,
+  parseRunCheckBlocks,
+  runCheckCommands,
   splitOutsideQuotes,
   splitShellClauses,
   stripCheckDurationSuffix,
@@ -1929,14 +1934,12 @@ function isStrongVerifyPassBlock(block) {
   return false;
 }
 
-function evaluateRunChecksResult(text, activeCandidateFiles = null) {
+function evaluateRunChecksResult(text, activeCandidateFiles = null, commands = []) {
   if (!text || typeof text !== "string") {
     return { recognized: false, outcome: "pass", profileContent: "" };
   }
   const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const lines = normalized.split("\n");
-  const blocks = [];
-  let current = null;
+  const blocks = parseRunCheckBlocks(normalized, commands);
   const headerMatch = normalized.match(/^Checks:\s*(\d+)\/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?/m);
   const sawHeader = Boolean(headerMatch);
   const headerPassedCount = headerMatch ? Number(headerMatch[1]) : 0;
@@ -1947,70 +1950,19 @@ function evaluateRunChecksResult(text, activeCandidateFiles = null) {
       : Math.max(0, headerTotalCount - headerPassedCount)
     : 0;
 
-  const flush = () => {
-    if (!current) return;
-    current.body = current.bodyLines.join("\n").trim();
-    delete current.bodyLines;
-    blocks.push(current);
-    current = null;
-  };
-
-  for (const line of lines) {
-    const compactPass = line.match(/^- \[PASS[^\]]*\]\s+(.+?)(?:\s+\(`(.+?)`\))?:\s*(.*)$/);
-    if (compactPass) {
-      flush();
-      blocks.push({
-        kind: "pass",
-        name: stripCheckDurationSuffix(compactPass[1] || ""),
-        cmd: (compactPass[2] || "").trim(),
-        body: (compactPass[3] || "").trim(),
-        exitCode: 0,
-        rawLine: line
-      });
-      continue;
-    }
-    const heading = line.match(/^## \[(PASS|FAIL|TIMEOUT|ERROR|SKIPPED)([^\]]*)\]\s*(.*)$/i);
-    if (heading) {
-      flush();
-      const tag = heading[1].toUpperCase();
-      const meta = heading[2] || "";
-      const name = stripCheckDurationSuffix(heading[3] || "");
-      const exitMatch = meta.match(/exit\s+(\d+)/i);
-      const exitCode = exitMatch ? Number(exitMatch[1]) : tag === "PASS" ? 0 : null;
-      current = {
-        kind: tag.toLowerCase(),
-        name,
-        cmd: "",
-        exitCode,
-        bodyLines: [],
-        sawCmdLine: false,
-        rawLine: line
-      };
-      continue;
-    }
-    if (current) {
-      if (!current.sawCmdLine && /^\$\s+/.test(line.trim())) {
-        current.cmd = line.trim().replace(/^\$\s+/, "").trim();
-        current.sawCmdLine = true;
-      } else {
-        current.bodyLines.push(line);
-      }
-    }
-  }
-  flush();
-
   if (!sawHeader && blocks.length === 0) {
     return { recognized: false, outcome: "pass", profileContent: "" };
   }
 
-  const passBlocks = blocks.filter((b) => b.kind === "pass");
+  const bound = bindCheckResults(commands, blocks, blocks.length === headerTotalCount && headerTotalCount === commands.length);
+  const passBlocks = bound.filter((b) => b.kind === "pass" && b.cwdKey !== null);
   const convergingPassBlocks = passBlocks.filter((b) => !b.cmd || !isNonConvergingPassCommand(b.cmd));
   const timeoutOrSkippedBlocks = [];
   const hasStrongPass = convergingPassBlocks.some((b) => isStrongVerifyPassBlock(b));
 
   const realFailBlocks = [];
   const benignBlocks = [];
-  for (const b of blocks) {
+  for (const b of bound) {
     if (b.kind === "error") {
       realFailBlocks.push(b);
       continue;
@@ -2055,6 +2007,7 @@ function evaluateRunChecksResult(text, activeCandidateFiles = null) {
 
   const blockResults = [
     ...convergingPassBlocks.map((b) => ({
+      cwdKey: b.cwdKey,
       name: b.name || formatCheckDisplayName("", b.cmd),
       cmd: b.cmd || "",
       kind: classifyCheckKind(b.name, b.cmd),
@@ -2065,6 +2018,7 @@ function evaluateRunChecksResult(text, activeCandidateFiles = null) {
     ...timeoutOrSkippedBlocks
       .filter((b) => b.kind === "timeout")
       .map((b) => ({
+        cwdKey: b.cwdKey,
         name: b.name || formatCheckDisplayName("", b.cmd),
         cmd: b.cmd || "",
         kind: classifyCheckKind(b.name, b.cmd),
@@ -2072,7 +2026,8 @@ function evaluateRunChecksResult(text, activeCandidateFiles = null) {
         exitCode: b.exitCode === 124 ? 124 : null,
         body: b.body || ""
       })),
-    ...realFailBlocks.map((b) => ({
+    ...realFailBlocks.filter(b => b.cwdKey !== null).map((b) => ({
+      cwdKey: b.cwdKey,
       name: b.name || formatCheckDisplayName("", b.cmd),
       cmd: b.cmd || "",
       kind: classifyCheckKind(b.name, b.cmd),
@@ -2083,10 +2038,8 @@ function evaluateRunChecksResult(text, activeCandidateFiles = null) {
   ];
 
   const accountedNonPass = realFailBlocks.length + timeoutOrSkippedBlocks.length + benignBlocks.length;
-  const missingFailureCount =
-    headerFailedCount > 0 && accountedNonPass < headerFailedCount
-      ? headerFailedCount - accountedNonPass
-      : 0;
+  const missingFailureCount = Math.max(0, headerFailedCount - accountedNonPass) +
+    realFailBlocks.filter(b => b.cwdKey === null).length;
   if (missingFailureCount > 0) {
     blockResults.push({
       name: "",
@@ -2122,7 +2075,8 @@ function evaluateRunChecksResult(text, activeCandidateFiles = null) {
     convergingPassBlocks.length > 0 ||
     (passBlocks.length === 0 && sawHeader && headerFailedCount === 0 && headerPassedCount > 0)
   ) {
-    return { recognized: true, outcome: "pass", profileContent: "", blockResults, headerTotalCount, headerFailedCount, missingFailureCount: 0 };
+    return { recognized: true, outcome: "pass", profileContent: "", blockResults, headerTotalCount, headerFailedCount,
+      complete: completeRunChecksPass(commands, headerMatch?.[0]), missingFailureCount: 0 };
   }
   if (benignBlocks.length > 0) {
     return { recognized: true, outcome: "neutral", profileContent: "", blockResults, headerTotalCount, headerFailedCount, missingFailureCount: 0 };
@@ -3700,6 +3654,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
   let checkSeq = 0;
   let latestCheck = null;
   const checkSlots = new Map(); // checkKey -> latest confirmed pass/fail record for that specific check identity
+  const defaultCheckDirectory = checkDirectoryKey(options.workspaceCwd);
   const checkHistory = []; // bounded chronological check settlements (including stale late background notices)
   const MAX_CHECK_HISTORY = 20;
 
@@ -3717,13 +3672,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
   const resolveChecks = (passes, epoch, step, batch = false) => {
     const resolves = checkResolution(passes, { batch });
     for (const [key, slot] of checkSlots) {
-      if (slot.outcome !== "fail" || slot.missingDetails !== batch || !canSupersede(slot, epoch, step)) continue;
+      if (slot.outcome !== "fail" || !canSupersede(slot, epoch, step)) continue;
       if (resolves(slot)) checkSlots.delete(key);
     }
   };
 
   const recordCheckOutcome = ({
     outcome,
+    cwdKey = defaultCheckDirectory,
     kind = "",
     name = "",
     command = "",
@@ -3756,7 +3712,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       .slice(0, 3);
     const effectiveLaunchStep = launchStep >= 0 ? launchStep : stepIndex;
     const fullCmdForId = String(command || "").trim() || cleanCmd;
-    const identity = extractCheckIdentity(safeKind, name, fullCmdForId, { missingDetails, batchKeys });
+    const identity = extractCheckIdentity(safeKind, name, fullCmdForId, { missingDetails, batchKeys, cwdKey });
     const cleanBatchNames = Array.isArray(batchNames)
       ? Array.from(new Set(batchNames.map((n) => stripCheckDurationSuffix(n)).filter(Boolean))).slice(0, 4)
       : [];
@@ -3812,7 +3768,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           ? { batchKeys: identity.batchKeys.slice(0, 12) }
           : {}),
         ...(missingDetails && Array.isArray(batchCommands) && batchCommands.length > 0
-          ? { batchCommands: batchCommands.slice(0, 10) }
+          ? { batchCommands: batchCommands.slice(0, 12) }
           : {}),
         ...(missingDetails && Number(batchTotalCount || 0) > 0
           ? { batchTotalCount: Number(batchTotalCount) }
@@ -3831,7 +3787,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       return;
     }
     // outcome === "pass"
-    const passIdentities = extractCompoundPassIdentities(safeKind, name, command || cleanCmd);
+    const passIdentities = extractCompoundPassIdentities(safeKind, name, command || cleanCmd, cwdKey);
     if (passIdentities.length === 0) return;
     const prevSameSlot = checkSlots.get(identity.checkKey);
     if (prevSameSlot?.outcome === "fail" && !canSupersede(prevSameSlot, recEpoch, stepIndex)) return;
@@ -3977,7 +3933,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     pendingBgChecks.delete(taskId);
     const taskKind = classifyCheckKind("", task.cmdStr);
     const taskName = formatCheckDisplayName("", task.cmdStr);
-    const taskIdentity = extractCheckIdentity(taskKind, taskName, task.cmdStr);
+    const taskIdentity = extractCheckIdentity(taskKind, taskName, task.cmdStr, { cwdKey: defaultCheckDirectory });
     const cleanTaskFiles = Array.from(new Set(task.filesAtLaunch || []))
       .filter(Boolean)
       .map((f) => shortTargetLabel(f, 48))
@@ -4888,11 +4844,12 @@ export function analyzeTranscriptCache(steps, options = {}) {
           consumed: false
         };
         pendingToolCalls.push(callMeta);
+        const commands = isRunChecks ? runCheckCommands(eff.args?.commands, eff.args?.cwd, step.cwd || options.workspaceCwd) : [];
         const runChecksEval =
           isRunChecks && matchedResult && !callCanceled && !callIsBgLaunch
             ? evaluateRunChecksResult(
                 typeof matchedResult.content === "string" ? matchedResult.content : "",
-                staticCandidateFiles
+                staticCandidateFiles, commands
               )
             : null;
         const callInfo = {
@@ -4907,6 +4864,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           applyEditsEval,
           isManageTask,
           matchedResult,
+          commands,
           runChecksEval,
           callIsZeroMatchFilter
         };
@@ -5091,9 +5049,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
             const rc =
               info.runChecksEval && info.matchedResult === r
                 ? info.runChecksEval
-                : evaluateRunChecksResult(rText, staticCandidateFiles);
+                : evaluateRunChecksResult(rText, staticCandidateFiles, info.commands);
             if (rc.recognized) {
-              const batchMeta = extractBatchCheckIdentities(info.args?.commands, rc.blockResults, { passing: rc.outcome === "pass" });
+              const batchMeta = extractBatchCheckIdentities(info.commands, rc.blockResults, { passing: rc.outcome === "pass" });
               const batchTotalCount = Number(rc.headerTotalCount || batchMeta.identities.length || 0);
               const passedBatchNames =
                 rc.outcome === "pass" && Array.isArray(rc.blockResults)
@@ -5112,6 +5070,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
                     bIdx === rc.blockResults.length - 1;
                   turnCheckEvents.push({
                     outcome: blk.outcome,
+                    cwdKey: blk.cwdKey,
                     kind: blk.kind,
                     name: blk.name,
                     command: blk.cmd,
@@ -5138,7 +5097,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
                 turnCheckTimedOutOnly = true;
               } else if (rc.outcome === "pass") {
                 turnHasConvergingPass = true;
-                if ((rc.headerFailedCount ?? 0) === 0) {
+                if (rc.complete) {
                   resolveChecks(batchMeta.identities, editEpoch, i, true);
                 }
               }
@@ -5178,6 +5137,12 @@ export function analyzeTranscriptCache(steps, options = {}) {
               continue;
             }
             const verifyCmd = info.verifyCmdStr || "";
+            const check = {
+              cwdKey: runCheckCommands([info.args.verify], info.args.cwd, step.cwd || options.workspaceCwd)[0]?.cwdKey,
+              kind: classifyCheckKind("", verifyCmd),
+              name: formatCheckDisplayName("", verifyCmd),
+              command: verifyCmd
+            };
             const effectiveVerifyBody = ae.verifyBody !== null && ae.verifyBody !== undefined ? ae.verifyBody : rText;
             if (ae.verifyStatus === "fail") {
               checkFailedResults.push(
@@ -5185,9 +5150,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
               );
               turnCheckEvents.push({
                 outcome: "fail",
-                kind: classifyCheckKind("", verifyCmd),
-                name: formatCheckDisplayName("", verifyCmd),
-                command: verifyCmd,
+                ...check,
                 exitCode: typeof ae.verifyExitCode === "number" && ae.verifyExitCode > 0 ? ae.verifyExitCode : 1,
                 body: effectiveVerifyBody
               });
@@ -5195,9 +5158,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
               turnCheckTimedOutOnly = true;
               turnCheckEvents.push({
                 outcome: "timeout",
-                kind: classifyCheckKind("", verifyCmd),
-                name: formatCheckDisplayName("", verifyCmd),
-                command: verifyCmd,
+                ...check,
                 exitCode: ae.verifyExitCode === 124 ? 124 : null,
                 body: effectiveVerifyBody
               });
@@ -5207,9 +5168,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
                 if (verifyCmd) {
                   turnCheckEvents.push({
                     outcome: "pass",
-                    kind: classifyCheckKind("", verifyCmd),
-                    name: formatCheckDisplayName("", verifyCmd),
-                    command: verifyCmd,
+                    ...check,
                     exitCode: 0,
                     body: effectiveVerifyBody
                   });
@@ -5285,6 +5244,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           for (const ev of turnCheckEvents) {
             recordCheckOutcome({
               outcome: ev.outcome,
+              cwdKey: ev.cwdKey,
               kind: ev.kind,
               name: ev.name,
               command: ev.command,

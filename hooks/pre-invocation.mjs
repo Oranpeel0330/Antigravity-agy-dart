@@ -185,11 +185,12 @@ export function buildPostCompactAnchorText({
   }
 
   const failingLines = [];
+  let unresolved = 0;
   const seenFailLineKeys = new Set();
   const pushFailingRec = (label, item) => {
     if (!item || typeof item !== "object") return;
     const cmd = flatten(String(item.command || item.name || label), 80);
-    const dedupeKey = `${label}:${cmd}`;
+    const dedupeKey = `${label}:${item.checkKey || cmd}`;
     if (seenFailLineKeys.has(dedupeKey)) return;
     seenFailLineKeys.add(dedupeKey);
     const rawErr =
@@ -208,6 +209,8 @@ export function buildPostCompactAnchorText({
     ["build", checkpoint?.lastBuild]
   ]) {
     if (!rec || typeof rec !== "object") continue;
+    unresolved += Math.max(rec.ok === false ? 1 : 0, Number(rec.unresolvedCount) || 0,
+      Array.isArray(rec.unresolvedFailures) ? rec.unresolvedFailures.length : 0);
     if (rec.ok === false) {
       pushFailingRec(label, rec);
     }
@@ -217,10 +220,6 @@ export function buildPostCompactAnchorText({
       }
     }
   }
-  if (failingLines.length > 0) {
-    bodyLines.push(`- Failing checks: ${failingLines.join(" | ")}`);
-  }
-
   const tasks = Array.isArray(openTasks)
     ? openTasks.map((t) => flatten(typeof t === "string" ? t : String(t?.text || ""), 120)).filter(Boolean).slice(0, 3)
     : [];
@@ -238,7 +237,12 @@ export function buildPostCompactAnchorText({
 
   const header = "[agy-dart post-compact anchor]";
   const footer = `Call ${resumeCall} if full checkpoint/FTS5 handles are needed.`;
-  const budget = safeMax - Buffer.byteLength(`${header}\n\n${footer}`);
+  // Reserve the unresolved total ahead of optional excerpts. Neither a long
+  // filename nor a passing partial retry should hide a pending failure.
+  const failureNotice = unresolved ? `- Failing checks: ${unresolved} unresolved.` : "";
+  if (failureNotice) bodyLines.unshift([failureNotice, failingLines.join(" | ")].join(" ").trimEnd());
+  const bodyBudget = safeMax - Buffer.byteLength(`${header}\n\n${footer}`);
+  const budget = bodyBudget - (failureNotice ? Buffer.byteLength(failureNotice) + 5 : 0);
   const redact = text => String(redactFn(text) || "").trim();
   // A filename, condition or revocation is indivisible. Reserve space for
   // the actual resume handle before selecting any instructions.
@@ -254,7 +258,7 @@ export function buildPostCompactAnchorText({
     }
     if (Buffer.byteLength(instructions) <= budget) break;
   }
-  const remaining = budget - Buffer.byteLength(instructions) - (instructions ? 1 : 0);
+  const remaining = bodyBudget - Buffer.byteLength(instructions) - (instructions ? 1 : 0);
   let details = redact(bodyLines.join("\n"));
   if (Buffer.byteLength(details) > remaining) {
     details = remaining > 3 ? String(truncateUtf8Fn(details, remaining - 3) || "").trimEnd() + "…" : "";

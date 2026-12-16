@@ -22,6 +22,7 @@ import {
 import { ContextModeStore } from "../context/lib/store.js";
 import { recoverSession } from "../context/lib/session-recovery.js";
 import { createTools } from "../context/lib/tools.js";
+import { extractVerificationSignal } from "../hooks/post-tool-use.mjs";
 import { buildPostCompactAnchorText } from "../hooks/pre-invocation.mjs";
 import { inspectHookSource } from "../scripts/cache-audit.mjs";
 
@@ -882,6 +883,262 @@ test("Issue #31: passing an unrelated suite does not erase a failed language sui
     }
     record(38, { command, ruleId: "test-runner", passed: true, exitCode: 0, summary: "OK" });
     assert.equal((await resume()).sessionCheckpoint.lastTest.unresolvedFailures, undefined);
+  }
+});
+
+test("Recovery 05: negative-payment is a real failing test after two turns, including unknown runners", async (t) => {
+  for (const command of ["python tests/payment_negative.py", "bundle exec rspec spec/payment_spec.rb"]) {
+    const { steps, cmd, record, anchor, resume } = recoveryFixture(t);
+    const rows = JSON.parse(JSON.stringify(steps).replaceAll(cmd, command).replaceAll("neg-probe", "negative-payment"));
+    rows[2].content = rows[2].content.replace("Rejected", "AssertionError: payment");
+    const signal = extractVerificationSignal("run_checks", rows[1].tool_calls[0].args, rows[2].content);
+    assert.equal(signal?.passed, false);
+    record(6, signal);
+    rows.push({ type: "USER_INPUT", step_index: 8, created_at: iso(35), content: "/compact" });
+    const text = anchor(rows, false);
+    const slot = (await resume()).sessionCheckpoint.lastTest;
+    assert.equal(slot?.unresolvedFailures?.[0]?.command, command);
+    assert.match(text, /Failing checks:.*negative-payment/);
+    assert.equal(analyzeTranscriptCache(rows).checkStatus.unresolvedFailures[0]?.command, command);
+  }
+});
+
+// Feed identical receipts into the live transcript and the post-tool SQLite path.
+function verificationReplay(t) {
+  const { store, convId, write, resume, anchor, brainRoot } = recoveryFixture(t);
+  const cwd = path.dirname(brainRoot);
+  const rows = [{ type: "USER_INPUT", step_index: 0, created_at: iso(0), content: "Run tests" }];
+  const run = (commands, passed, shown = commands.length, count = commands.length) => {
+    const n = rows.length, id = "run-" + n, args = { commands, cwd };
+    const header = passed ? `Checks: ${count}/${count} passed` : `Checks: 0/${count} passed, ${count} failed`;
+    const content = [header + " (wall: 30ms)", ...commands.slice(0, shown).map(c =>
+      `## [${passed ? "PASS" : "FAIL (exit 1)"}] ${c.name} (28ms)\n$ ${c.command}\n${passed ? "OK" : "AssertionError"}`
+    )].join("\n\n");
+    const signal = extractVerificationSignal("run_checks", args, content);
+    assert.equal(signal?.passed, passed);
+    store.recordVerificationResult(convId, signal);
+    rows.push(hotPlannerTurn(n, n, [{ id, name: "run_checks", args }]), toolResult(n + 1, id, content));
+    write(rows);
+  };
+  return {
+    cwd, run,
+    checkpoint: async () => (await resume()).sessionCheckpoint.lastTest,
+    live: () => analyzeTranscriptCache(rows).checkStatus.unresolvedFailures,
+    compact: () => anchor([...rows, { type: "USER_INPUT", step_index: rows.length, created_at: iso(rows.length), content: "/compact" }], false)
+  };
+}
+
+const suites = Array.from({ length: 6 }, (_, i) => ({ name: "suite" + (i + 1), command: `node --test tests/t${i + 1}.test.js` }));
+
+test("Recovery 08: a five-item preview never discards the sixth failure from the checkpoint", async (t) => {
+  const { run, checkpoint, live, compact } = verificationReplay(t);
+  run(suites, false);
+  const first = await checkpoint();
+  run(suites.slice(0, 5), true);
+  const retry = await checkpoint();
+  assert.equal(first.unresolvedCount, 6);
+  assert.equal(retry.ok, true);
+  assert.equal(retry.unresolvedCount, 1);
+  assert.equal(retry.unresolvedFailures[0].command, suites[5].command);
+  assert.deepEqual(live().map(f => f.command), [suites[5].command]);
+  assert.match(compact(), /Failing checks:.*t6\.test\.js/);
+  run([suites[5]], true);
+  assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+});
+
+test("Recovery 09: missing details and known failures coexist until the original batch passes", async (t) => {
+  const { run, checkpoint, live, compact } = verificationReplay(t);
+  const pair = suites.slice(0, 2);
+  run(pair, false, 1);
+  const first = await checkpoint();
+  run([pair[0]], true);
+  const retry = await checkpoint();
+  assert.equal(first.unresolvedCount, 2);
+  assert.ok(first.unresolvedFailures.some(f => f.command === pair[0].command));
+  assert.equal(retry.unresolvedCount, 1);
+  for (const open of [retry.unresolvedFailures, live()]) {
+    assert.equal(open[0]?.missingDetails, true);
+    assert.equal(open[0]?.missingFailureCount, 1);
+  }
+  assert.match(compact(), /Failing checks:/);
+  run(pair, true);
+  assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+  assert.deepEqual(live(), []);
+});
+
+test("Recovery 10: matching commands in different run_checks directories are independent", async (t) => {
+  const { run, checkpoint, live, compact, cwd } = verificationReplay(t);
+  const [a, b] = ["packages/A", "packages/B"].map(dir => {
+    fs.mkdirSync(path.join(cwd, dir), { recursive: true });
+    return { ...suites[0], cwd: dir };
+  });
+  run([a], false);
+  run([b], true);
+  assert.equal((await checkpoint()).unresolvedCount, 1);
+  assert.equal(live().length, 1);
+  assert.match(compact(), /Failing checks:.*t1\.test\.js/);
+  run([{ ...a, cwd: "./packages/A/." }], true);
+  assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+  assert.deepEqual(live(), []);
+});
+
+test("Recovery: a full twelve-check batch survives another batch and partial retries", async (t) => {
+  const { run, checkpoint, live } = verificationReplay(t);
+  const full = [...suites, ...suites.map(c => ({ ...c, cwd: "packages/sub" }))];
+  const extra = [{ name: "extra", command: "node --test tests/extra.test.js" }];
+  run(full, false);
+  run(extra, false);
+  assert.equal((await checkpoint()).unresolvedCount, 13);
+  assert.equal(live().length, 13);
+  run(full.slice(0, 11), true);
+  const pending = await checkpoint();
+  assert.equal(pending.unresolvedCount, 2);
+  const keys = failures => failures.map(x => x.checkKey).sort();
+  assert.deepEqual(keys(pending.unresolvedFailures), keys(live()));
+  run(extra, true);
+  run([full[11]], true);
+  assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+  assert.deepEqual(live(), []);
+});
+
+test("Recovery: multiple missing members count independently and require their own scoped batch", async (t) => {
+  const { run, checkpoint, live } = verificationReplay(t);
+  const batch = cwd => suites.slice(0, 3).map(c => ({ ...c, cwd }));
+  const a = batch("packages/A"), b = batch("packages/B");
+  run(a, false, 1);
+  run(b, false, 0);
+  assert.equal((await checkpoint()).unresolvedCount, 6);
+  run([a[0]], true);
+  assert.equal((await checkpoint()).unresolvedCount, 5);
+  run(b, true);
+  const pending = await checkpoint();
+  assert.equal(pending.unresolvedCount, 2);
+  assert.equal(pending.unresolvedFailures[0].missingFailureCount, 2);
+  assert.equal(live()[0].missingFailureCount, 2);
+  run(a, true);
+  assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+  assert.deepEqual(live(), []);
+});
+
+test("Recovery: a partial receipt with duplicate labels and commands cannot identify its directory", async (t) => {
+  const { run, checkpoint, live } = verificationReplay(t);
+  const pair = ["packages/A", "packages/B"].map(cwd => ({ ...suites[0], cwd }));
+  run(pair, false, 1);
+  run([pair[0]], true);
+  const pending = await checkpoint();
+  assert.equal(pending.unresolvedCount, 2);
+  for (const open of [pending.unresolvedFailures, live()]) {
+    assert.equal(open.length, 1);
+    assert.equal(open[0].missingDetails, true);
+    assert.equal(open[0].missingFailureCount, 2);
+  }
+  run(pair, true);
+  assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+  assert.deepEqual(live(), []);
+});
+
+test("Recovery: only a successful header covering every requested check can substitute for omitted pass blocks", async (t) => {
+  for (const [duplicate, shown] of [[true, 2], [true, 1], [false, 1]]) {
+    const { run, checkpoint, live } = verificationReplay(t);
+    const pair = ["packages/A", "packages/B"].map((cwd, i) => ({ ...suites[duplicate ? 0 : i], cwd }));
+    run(pair, false, shown);
+    run(pair, true, 1, 1);
+    const expected = duplicate ? 2 : 1;
+    const count = () => live().reduce((n, f) => n + (f.missingFailureCount || 1), 0);
+    assert.equal((await checkpoint()).unresolvedCount, expected);
+    assert.equal(count(), expected);
+    run(pair, true, 1, 2);
+    assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+    assert.equal(count(), 0);
+  }
+});
+
+test("Recovery: Fast single strings and JSON arrays keep their original directory", (t) => {
+  const { store, convId, brainRoot } = recoveryFixture(t);
+  const ws = path.dirname(brainRoot);
+  const command = suites[0].command;
+  const rows = [];
+  for (const [dir, commands, passed, expected] of [
+    ["A", command, false, 1], ["B", command, true, 1], ["A", JSON.stringify([command]), true, 0],
+    ["B", [command], false, 1], ["A", [command], true, 1], ["B", command, true, 0]
+  ]) {
+    const n = rows.length + 1;
+    const args = { cwd: path.join(ws, dir), commands };
+    const header = passed ? "Checks: 1/1 passed" : "Checks: 0/1 passed, 1 failed";
+    const content = header + "\n\n## [" + (passed ? "PASS" : "FAIL (exit 1)") + "] check-1\n$ " + command + "\nresult";
+    store.recordVerificationResult(convId, { ...extractVerificationSignal("run_checks", args, content, ws), worktree: ws });
+    rows.push(hotPlannerTurn(n, n, [{ id: String(n), name: "run_checks", args }]), toolResult(n + 1, String(n), content));
+    assert.equal(store.getSessionCheckpoint(convId).lastTest.unresolvedCount ?? 0, expected);
+    assert.equal(analyzeTranscriptCache(rows, { workspaceCwd: ws }).checkStatus.unresolvedFailures.length, expected);
+  }
+});
+
+test("Recovery: switching the host workspace preserves failures until the original root passes", (t) => {
+  const { store, convId, brainRoot } = recoveryFixture(t);
+  const root = path.dirname(brainRoot);
+  const [a, b] = ["A", "B"].map(d => path.join(root, d));
+  const rows = [];
+  const execute = (cwd, passed, remaining) => {
+    fs.mkdirSync(cwd, { recursive: true });
+    const args = { cwd, commands: [suites[0]] };
+    const header = passed ? "Checks: 1/1 passed" : "Checks: 0/1 passed, 1 failed";
+    const content = header + "\n\n## [" + (passed ? "PASS" : "FAIL (exit 1)") + "] suite1\n$ " + suites[0].command + "\nresult";
+    runHook(POST_TOOL_USE_HOOK, {
+      conversationId: convId, cwd, toolCall: { name: "run_checks", args }, toolResponse: { content: [{ text: content }] }
+    }, { AGY_DART_DB_PATH: path.join(root, "test.db"), AGY_DART_CONFIG_PATH: path.join(root, "test.json") });
+    const n = rows.length + 1;
+    rows.push(hotPlannerTurn(n, n, [{ id: String(n), name: "run_checks", args }]), toolResult(n + 1, String(n), content));
+    const persisted = store.getSessionCheckpoint(convId).lastTest;
+    const live = analyzeTranscriptCache(rows, { workspaceCwd: cwd }).checkStatus.unresolvedFailures;
+    assert.equal(persisted.unresolvedCount ?? 0, remaining);
+    assert.equal(live.length, remaining);
+    const keys = failures => (failures || []).map(x => x.checkKey).sort();
+    assert.deepEqual(keys(persisted.unresolvedFailures), keys(live));
+  };
+  execute(a, false, 1);
+  execute(b, true, 1);
+  execute(a, true, 0);
+  execute(b, false, 1);
+  execute(a, false, 2);
+  execute(b, true, 1);
+  execute(a, true, 0);
+});
+
+test("Recovery: the post-tool process retains scoped identities when redacting a mixed receipt", (t) => {
+  const { store, convId, brainRoot } = recoveryFixture(t);
+  const cwd = path.dirname(brainRoot);
+  const env = { AGY_DART_DB_PATH: path.join(cwd, "test.db"), AGY_DART_CONFIG_PATH: path.join(cwd, "test.json") };
+  const [a, b] = ["packages/A", "packages/B"].map(dir => ({ ...suites[0], cwd: dir }));
+  const fail = "## [FAIL (exit 1)] suite1\n$ " + a.command + "\nAssertionError";
+  const pass = "## [PASS] suite1\n$ " + b.command + "\nOK";
+  const execute = (commands, content) => runHook(POST_TOOL_USE_HOOK, {
+    conversationId: convId, cwd,
+    toolCall: { name: "run_checks", args: { cwd, commands } },
+    toolResponse: { content }
+  }, env);
+  const status = () => store.getSessionCheckpoint(convId).lastTest;
+  execute([a, b], "Checks: 1/2 passed, 1 failed\n\n" + fail + "\n\n" + pass);
+  assert.equal(status().unresolvedCount, 1);
+  execute([b], "Checks: 1/1 passed\n\n" + pass);
+  assert.equal(status().unresolvedCount, 1);
+  assert.ok(!JSON.stringify(status()).includes("packages"));
+  execute([{ ...a, cwd: path.join(cwd, a.cwd) }], "Checks: 1/1 passed\n\n" + pass);
+  assert.equal(status().unresolvedCount ?? 0, 0);
+
+  // Simulate a pre-upgrade row that only carries a top-level workspace.
+  const legacy = { ...suites[0], kind: "test", checkKey: extractCheckIdentity("test", a.name, a.command).checkKey };
+  const seed = ws => store.db.prepare("UPDATE session_checkpoints SET last_test_json=?, worktree=? WHERE session_id=?")
+    .run(JSON.stringify({ ok: false, ruleId: "run_checks", unresolvedFailures: [legacy] }), ws, convId);
+  seed(cwd);
+  store.recordModifiedFiles(convId, ["other.ts"], { worktree: path.join(cwd, a.cwd) });
+  execute([a], "Checks: 1/1 passed\n\n" + pass);
+  assert.equal(status().unresolvedCount, 1);
+  execute([suites[0]], "Checks: 1/1 passed\n\n" + pass);
+  assert.equal(status().unresolvedCount ?? 0, 0);
+  seed("");
+  for (let i = 0; i < 2; i++) {
+    execute([suites[0]], "Checks: 1/1 passed\n\n" + pass);
+    assert.equal(status().unresolvedCount, 1, "an unknown old directory cannot acquire a later workspace");
   }
 });
 

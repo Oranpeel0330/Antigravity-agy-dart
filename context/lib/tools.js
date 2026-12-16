@@ -841,6 +841,21 @@ function compactSessionCheckpointForBudget(cp, isOverBudget) {
   }
   if (!isOverBudget()) return;
 
+  // Bound the preview only after reconciliation. Keep the full count and a
+  // missing-detail group even when newer failures fill the preview.
+  for (const slot of slots()) {
+    const failures = slot.unresolvedFailures;
+    if (!Array.isArray(failures) || failures.length <= 5) continue;
+    const preview = failures.slice(0, 5);
+    const unknown = failures.find(f => f?.missingDetails);
+    if (unknown && !preview.includes(unknown)) {
+      preview.pop();
+      preview.unshift(unknown);
+    }
+    slot.unresolvedFailures = preview;
+  }
+  if (!isOverBudget()) return;
+
   // Stage 2a: Strip heavy auxiliary batch/previousFailure metadata on slots and unresolvedFailures items
   for (const slot of slots()) {
     delete slot.batchCommands;
@@ -2456,12 +2471,12 @@ export function createTools({
 
       // Stage 3: Priority-ordered checkpoint compaction (preserves modifiedFiles + status/unresolvedCount)
       if (overBudget() && resumePayload.sessionCheckpoint) {
+        resumePayload.wireTruncated = true;
         compactSessionCheckpointForBudget(resumePayload.sessionCheckpoint, overBudget);
         // Legacy checkpoint metadata (including long worktree names) can still
         // exceed the wire budget after file paths and failure details are gone.
         if (overBudget()) {
           resumePayload.sessionCheckpoint = buildCompactCheckpointSummary(resumePayload.sessionCheckpoint, { minimalSlots: true });
-          resumePayload.wireTruncated = true;
         }
       }
       if (overBudget() && "hint" in resumePayload) {

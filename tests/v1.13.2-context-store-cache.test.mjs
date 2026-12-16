@@ -10,6 +10,7 @@ import { executeCode } from "../context/lib/executor.js";
 import { smartCrushJson } from "../context/lib/json-crusher.js";
 import { buildHandoffBrief } from "../context/lib/handoff.js";
 import { analyzeTranscriptCache } from "../context/lib/cache-analyzer.js";
+import { buildPostCompactAnchorText } from "../hooks/pre-invocation.mjs";
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -22,6 +23,43 @@ function wireBytesForToolResult(id, payload) {
   };
   return Buffer.byteLength(JSON.stringify({ jsonrpc: "2.0", id, result: response }) + "\n", "utf8");
 }
+
+test("post-compact previews disclose outstanding checks even when the latest retry passed and details exceed the budget", async t => {
+  const tmp = makeTempDir("agy-failure-preview-");
+  const store = new ContextModeStore({ dbPath: path.join(tmp, "ctx.db") });
+  t.after(() => { store.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+  const sid = "preview-coverage";
+  const failures = Array.from({ length: 40 }, (_, i) => ({
+    kind: "test", command: "node --test suite-" + i, summary: "未通过🍀".repeat(50)
+  }));
+  failures.push({ kind: "test", missingDetails: true, missingFailureCount: 3, summary: "Missing details" });
+  const checkpoint = {
+    lastTest: { ok: true, unresolvedCount: 43, unresolvedFailures: failures },
+    modifiedFiles: Array.from({ length: 8 }, (_, i) => i + "文件".repeat(42))
+  };
+  const api = createTools({ store, getSessionId: () => sid, getCwd: () => tmp, includeDefaultBrainRoots: false });
+  t.mock.method(store, "getResumeState", () => ({ sessionCheckpoint: checkpoint }));
+  const preview = await api.ctx_resume();
+  assert.ok(wireBytesForToolResult(1, preview) <= 8800);
+  assert.equal(preview.sessionCheckpoint.lastTest.ok, true);
+  assert.equal(preview.sessionCheckpoint.lastTest.unresolvedCount, 43);
+  assert.equal(preview.wireTruncated, true);
+  assert.ok(preview.sessionCheckpoint.lastTest.unresolvedFailures.some(f => f.missingDetails && f.missingFailureCount === 3));
+  assert.equal(checkpoint.lastTest.unresolvedFailures.length, 41);
+  for (const mode of ["agent", "full"]) {
+    const brief = buildHandoffBrief({ store: { getSessionCheckpoint: () => checkpoint }, mode, sessionId: sid,
+      conversationId: sid, conversationConfirmed: true, cwd: tmp, includeDefaultRoots: false });
+    assert.match(brief.markdown, /Last Test\*\*: PASS[^\n]*43 unresolved/);
+    assert.match(brief.summary, /test-unresolved=43\b/);
+  }
+  for (const maxBytes of [400, 1500]) {
+    const text = buildPostCompactAnchorText({ sessionId: sid, checkpoint, maxBytes,
+      userConstraints: ["禁止修改 " + "界".repeat(70) + ".txt"] });
+    assert.ok(Buffer.byteLength(text) <= maxBytes);
+    assert.match(text, /Failing checks: 43 unresolved/);
+    assert.match(text, /ctx_resume/);
+  }
+});
 
 test("v1.13.2 New P1 #4: ctx_resume & enforceToolCallWireBudget stay <= 8800 B with 5 test + 5 build failures without collapsing to bare wireTruncated", async () => {
   const tmpDir = makeTempDir("agy-v1132-resume-wire-");

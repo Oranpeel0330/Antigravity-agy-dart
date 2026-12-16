@@ -6,17 +6,17 @@ import { analyzeTranscriptCache, findPreferredTranscriptForConversation, readTra
   resolveConversationBrainDir, resolveConversationOwnedFile } from "./cache-analyzer.js";
 import { isAdhocProbe } from "./check-identity.js";
 
-function probeEvidence(file, conversationId) {
+function probeEvidence(file, conversationId, workspaceCwd) {
   const steps = readTranscriptTail(file, 131072, { minUsageSteps: 2, preserveMalformed: true });
   if (!steps.length || steps.some(s => s.type === "INCOMPLETE_TRANSCRIPT_STEP")) return null;
   const agedChecks = new Map();
-  analyzeTranscriptCache(steps, { conversationId, agedChecks });
+  analyzeTranscriptCache(steps, { conversationId, agedChecks, workspaceCwd });
   return agedChecks;
 }
 
 // Resolve the sources from the confirmed conversation, not from the caller's
 // choice of transcript. Never let a stale compact copy hide a newer retry.
-function evidenceFor(id, { brainRoots = [], includeDefaultRoots = true, transcriptPath }) {
+function evidenceFor(id, { brainRoots = [], includeDefaultRoots = true, transcriptPath, checkpoint }) {
   const dir = resolveConversationBrainDir(id, brainRoots, { includeDefaultRoots });
   if (!dir) return [];
   const primary = findPreferredTranscriptForConversation(id, { convDirInfo: dir });
@@ -33,7 +33,7 @@ function evidenceFor(id, { brainRoots = [], includeDefaultRoots = true, transcri
     const viaRoot = path.join(dir.root, path.relative(dir.realRoot, file));
     return !path.relative(file, transcriptPath) || !path.relative(viaRoot, transcriptPath);
   })) return [];
-  return files.map(file => probeEvidence(file, id));
+  return files.map(file => probeEvidence(file, id, checkpoint?.worktree));
 }
 
 function visibleCheckpoint(checkpoint, id, options) {

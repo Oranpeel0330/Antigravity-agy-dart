@@ -6123,12 +6123,13 @@ async function recordFastVerificationCheckpoint({
 }) {
   const signalSourceText =
     verifyResult && typeof verifyResult === "object" && typeof verifyResult.summaryLine === "string"
-      ? `${verifyResult.summaryLine}\n${String(verifyResult.output || "")}`
+      ? `${verifyResult.summaryLine.replace(/[\r\n]+/g, " ")}\n${String(verifyResult.output || "")}`
       : finalText;
   if (!signalSourceText || typeof signalSourceText !== "string") return;
   const postMod = await loadFastPostToolVerifyMod();
   if (typeof postMod?.extractVerificationSignal !== "function") return;
-  const verifySignal = postMod.extractVerificationSignal(toolName, args, signalSourceText);
+  // worktree is the resolved tool base. Resolve each child directory once.
+  const verifySignal = postMod.extractVerificationSignal(toolName, { ...args, cwd: worktree }, signalSourceText, worktree);
   if (!verifySignal) return;
   const store = await getFastTelemetryStore();
   if (!store || typeof store.recordVerificationResult !== "function") return;
@@ -6156,41 +6157,9 @@ async function recordFastVerificationCheckpoint({
     }
   }
 
-  const safeCommand = redactSecrets(verifySignal.command || "").text;
-  const safeSummary = redactSecrets(verifySignal.summary || "").text;
-  const redactCmdEntries = (list) =>
-    Array.isArray(list)
-      ? list.map((item) => ({
-          name: redactSecrets(String(item?.name || "")).text,
-          command: redactSecrets(String(item?.command || "")).text
-        }))
-      : undefined;
-  let safeFailureExcerpt = "";
-  if (!verifySignal.passed && verifySignal.failureSection) {
-    const filterRulesMod = await loadFastFilterRulesMod();
-    if (typeof filterRulesMod?.extractFailureExcerpt === "function") {
-      safeFailureExcerpt = filterRulesMod.extractFailureExcerpt(
-        redactSecrets(verifySignal.failureSection).text
-      );
-    }
-  }
-  const { failureSection: _ignoredSection, ...cleanVerifySignal } = verifySignal;
-  store.recordVerificationResult(targetSessionId, {
-    ...cleanVerifySignal,
-    command: safeCommand,
-    summary: safeSummary,
-    ...(Array.isArray(cleanVerifySignal.batchCommands)
-      ? { batchCommands: redactCmdEntries(cleanVerifySignal.batchCommands) }
-      : {}),
-    ...(Array.isArray(cleanVerifySignal.failedCommands)
-      ? { failedCommands: redactCmdEntries(cleanVerifySignal.failedCommands) }
-      : {}),
-    ...(Array.isArray(cleanVerifySignal.passedCommands)
-      ? { passedCommands: redactCmdEntries(cleanVerifySignal.passedCommands) }
-      : {}),
-    failureExcerpt: safeFailureExcerpt,
-    worktree
-  });
+  const filters = !verifySignal.passed && verifySignal.failureSection ? await loadFastFilterRulesMod() : null;
+  store.recordVerificationResult(targetSessionId,
+    postMod.verificationCheckpoint(verifySignal, worktree, redactSecrets, filters));
 }
 function closeOutlineDbStore() {
   if (outlineDbStore) {
