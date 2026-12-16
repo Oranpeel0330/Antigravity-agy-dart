@@ -273,16 +273,73 @@ func isASCIIString(s string) bool {
 	return true
 }
 
-func asciiLower(b byte) byte {
-	if b >= 'A' && b <= 'Z' {
-		return b + 32
+var asciiLowerTab = func() [256]byte {
+	var t [256]byte
+	for i := 0; i < 256; i++ {
+		if i >= 'A' && i <= 'Z' {
+			t[i] = byte(i + 32)
+		} else {
+			t[i] = byte(i)
+		}
 	}
-	return b
+	return t
+}()
+
+func asciiLower(b byte) byte {
+	return asciiLowerTab[b]
+}
+
+// trigramBitset accelerates per-file trigram deduplication for 7-bit ASCII trigrams
+// (128^3 = 2,097,152 bits = 256 KiB, resident in L2 cache) while tracking dirty words
+// so reset is O(unique trigrams in file) instead of clearing 256 KiB.
+type trigramBitset struct {
+	words [1 << 15]uint64
+	dirty []uint32
+}
+
+func (tb *trigramBitset) reset() {
+	for _, idx := range tb.dirty {
+		tb.words[idx] = 0
+	}
+	tb.dirty = tb.dirty[:0]
+}
+
+func extractFileTrigramsFast(b []byte, tb *trigramBitset, seen map[uint32]int, stamp int, dst map[uint32][]uint32, fid uint32) {
+	if len(b) < 3 {
+		return
+	}
+	tb.reset()
+	b0 := asciiLowerTab[b[0]]
+	b1 := asciiLowerTab[b[1]]
+	for i := 2; i < len(b); i++ {
+		b2 := asciiLowerTab[b[i]]
+		if (b0 | b1 | b2) < 0x80 {
+			code := uint32(b0)<<14 | uint32(b1)<<7 | uint32(b2)
+			wIdx := code >> 6
+			mask := uint64(1) << (code & 63)
+			w := tb.words[wIdx]
+			if w&mask == 0 {
+				if w == 0 {
+					tb.dirty = append(tb.dirty, wIdx)
+				}
+				tb.words[wIdx] = w | mask
+				tri := uint32(b0)<<16 | uint32(b1)<<8 | uint32(b2)
+				dst[tri] = append(dst[tri], fid)
+			}
+		} else {
+			tri := uint32(b0)<<16 | uint32(b1)<<8 | uint32(b2)
+			if seen[tri] != stamp {
+				seen[tri] = stamp
+				dst[tri] = append(dst[tri], fid)
+			}
+		}
+		b0, b1 = b1, b2
+	}
 }
 
 func extractFileTrigrams(b []byte, seen map[uint32]int, stamp int, dst map[uint32][]uint32, fid uint32) {
 	for i := 0; i+2 < len(b); i++ {
-		tri := uint32(asciiLower(b[i]))<<16 | uint32(asciiLower(b[i+1]))<<8 | uint32(asciiLower(b[i+2]))
+		tri := uint32(asciiLowerTab[b[i]])<<16 | uint32(asciiLowerTab[b[i+1]])<<8 | uint32(asciiLowerTab[b[i+2]])
 		if seen[tri] != stamp {
 			seen[tri] = stamp
 			dst[tri] = append(dst[tri], fid)
@@ -386,7 +443,8 @@ func buildWorkspaceInternal(root pathutil.Abs, budgetBytes int64, enableWatch bo
 		go func(wid int) {
 			defer wg.Done()
 			lm := localMaps[wid]
-			seen := make(map[uint32]int, 512)
+			tb := &trigramBitset{dirty: make([]uint32, 0, 512)}
+			seen := make(map[uint32]int, 64)
 			var localBytes int64
 			for fid := range jobs {
 				m := metas[validIndices[fid]]
@@ -423,7 +481,7 @@ func buildWorkspaceInternal(root pathutil.Abs, budgetBytes int64, enableWatch bo
 				if rec.HasNonASCII && hasASCIIFoldNonASCIIBytes(textBytes) {
 					asciiFoldFlags[fid] = true
 				}
-				extractFileTrigrams(textBytes, seen, fid+1, lm, uint32(fid))
+				extractFileTrigramsFast(textBytes, tb, seen, fid+1, lm, uint32(fid))
 			}
 			bytesMu.Lock()
 			corpusBytes += localBytes
@@ -692,8 +750,48 @@ func unionSorted(a, b []uint32) []uint32 {
 	return out
 }
 
+// intersectSorted computes the sorted intersection of a and b in-place into a[:0],
+// using 1976 Bentley-Yao galloping (exponential) search when len(b) >> len(a).
 func intersectSorted(a, b []uint32) []uint32 {
+	if len(a) == 0 || len(b) == 0 {
+		return a[:0]
+	}
 	out := a[:0]
+	if len(b) >= len(a)*4 {
+		j := 0
+		nb := len(b)
+		for _, target := range a {
+			if j >= nb {
+				break
+			}
+			if b[j] < target {
+				step := 1
+				for j+step < nb && b[j+step] < target {
+					j += step
+					step <<= 1
+				}
+				hi := j + step
+				if hi >= nb {
+					hi = nb - 1
+				}
+				lo := j + 1
+				for lo < hi {
+					mid := lo + (hi-lo)>>1
+					if b[mid] < target {
+						lo = mid + 1
+					} else {
+						hi = mid
+					}
+				}
+				j = lo
+			}
+			if j < nb && b[j] == target {
+				out = append(out, target)
+				j++
+			}
+		}
+		return out
+	}
 	i, j := 0, 0
 	for i < len(a) && j < len(b) {
 		if a[i] == b[j] {
@@ -1261,10 +1359,14 @@ const (
 var ErrSnapshotTooLarge = errors.New("index snapshot exceeds max size")
 
 func (ws *Workspace) SaveSnapshot(filePath string) error {
-	return ws.saveSnapshotWithLimit(filePath, defaultMaxSnapshotBytes)
+	return ws.saveSnapshotV4WithLimit(filePath, defaultMaxSnapshotBytes)
 }
 
 func (ws *Workspace) saveSnapshotWithLimit(filePath string, maxBytes int) error {
+	return ws.saveSnapshotV4WithLimit(filePath, maxBytes)
+}
+
+func (ws *Workspace) saveSnapshotV3WithLimit(filePath string, maxBytes int) error {
 	ws.mu.RLock()
 	rootStr := string(ws.root)
 	var totalPostings uint64
@@ -1361,7 +1463,7 @@ func readSnapshotRootHeader(filePath string) (string, bool) {
 		return "", false
 	}
 	magic := string(hdr[:len(snapshotMagic)])
-	if magic != snapshotMagic && magic != snapshotMagicV2 {
+	if magic != snapshotMagicV4 && magic != snapshotMagic && magic != snapshotMagicV2 {
 		return "", false
 	}
 	rootLen := binary.LittleEndian.Uint32(hdr[len(snapshotMagic):])
@@ -1474,6 +1576,8 @@ func LoadSnapshot(filePath string, expectedRoot pathutil.Abs, budgetBytes int64)
 	}
 	var isV3 bool
 	switch string(data[:len(snapshotMagic)]) {
+	case snapshotMagicV4:
+		return loadSnapshotV4(data, expectedRoot, budgetBytes)
 	case snapshotMagic:
 		isV3 = true
 	case snapshotMagicV2:
@@ -1869,6 +1973,13 @@ func (p *Pool) startFlightLocked(key string, root pathutil.Abs) (*buildFlight, b
 					ws.StartWatch()
 				} else {
 					_ = ws.syncFullWalk()
+				}
+				// Upgrade legacy AGYFST02/AGYFST03 snapshots in the background to compact AGYFST04.
+				if isLegacySnapshotFile(snapPath) {
+					go func(w *Workspace, sd, sp string) {
+						_ = w.SaveSnapshot(sp)
+						PruneSnapshots(sd, sp, defaultMaxSnapshotDirBytes, defaultMaxSnapshotFiles, defaultMaxSnapshotAge)
+					}(ws, snapDir, snapPath)
 				}
 			}
 		}

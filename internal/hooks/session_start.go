@@ -24,7 +24,7 @@ import (
 
 const (
 	staticCoopNote     = "agy-dart active: workspace context"
-	maintenanceTTLMs   = 14 * 24 * 60 * 60 * 1000
+	maintenanceTTLMs   = 24 * 60 * 60 * 1000
 	startupMaxChars    = 800
 	startupGitTimeout  = 800 * time.Millisecond
 	ruleFileMaxBytes   = 24000
@@ -60,6 +60,13 @@ func (sessionStartHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[Sessi
 			}
 			lastMaint, ok, _ := store.GetMeta(tx.Q, store.KeyLastMaintenanceTs())
 			if !ok || nowMs-lastMaint > maintenanceTTLMs {
+				if ok {
+					_, _ = tx.Purge(store.PurgeSpec{
+						Scope:         store.PurgeStale,
+						OlderThanDays: 14,
+						NowMs:         nowMs,
+					})
+				}
 				_ = store.SetMeta(tx.Q, store.KeyLastMaintenanceTs(), nowMs)
 			}
 		}

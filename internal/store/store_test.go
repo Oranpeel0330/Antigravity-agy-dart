@@ -725,3 +725,118 @@ func TestQuerySanitizerASCIIFastPathParity(t *testing.T) {
 		}
 	}
 }
+
+func TestPurgeStalePrunesCachesCheckpointsAndOrphanedMeta(t *testing.T) {
+	db := openTestDB(t)
+	nowMs := int64(1_800_000_000_000)
+	staleMs := nowMs - 20*24*60*60*1000
+	freshMs := nowMs - 1*24*60*60*1000
+	staleIso := time.UnixMilli(staleMs).UTC().Format(time.RFC3339Nano)
+	freshIso := time.UnixMilli(freshMs).UTC().Format(time.RFC3339Nano)
+
+	// Seed stale & fresh session_checkpoints, outline_cache, repo_cache.
+	if _, err := db.raw.Exec(
+		"INSERT INTO session_checkpoints(session_id, worktree, updated_ts, updated_at) VALUES (?, '/wt', ?, ?), (?, '/wt', ?, ?)",
+		"sess-old", staleMs, staleIso, "sess-new", freshMs, freshIso,
+	); err != nil {
+		t.Fatalf("seed checkpoints: %v", err)
+	}
+	if _, err := db.raw.Exec(
+		"INSERT INTO outline_cache(file_path, mtime_ms, file_size, line_count, symbols_json, updated_ts) VALUES ('/old.go', 1, 10, 5, '[]', ?), ('/new.go', 1, 10, 5, '[]', ?)",
+		staleMs, freshMs,
+	); err != nil {
+		t.Fatalf("seed outline_cache: %v", err)
+	}
+	if _, err := db.raw.Exec(
+		"INSERT INTO repo_cache(workspace_dir, head_sha, kind, payload, updated_ts) VALUES ('/old', 'a', 'hubs', 'x', ?), ('/new', 'b', 'hubs', 'y', ?)",
+		staleMs, freshMs,
+	); err != nil {
+		t.Fatalf("seed repo_cache: %v", err)
+	}
+
+	// Seed live source + live & orphaned jit_idx pointers.
+	ref, err := db.IndexContent(IndexInput{
+		SessionID: "sess-new",
+		Worktree:  "/wt",
+		Kind:      "doc",
+		Label:     "live.md",
+		Content:   "fresh indexed content",
+	})
+	if err != nil {
+		t.Fatalf("IndexContent: %v", err)
+	}
+	_, _ = db.raw.Exec("UPDATE sources SET accessed_ts = ? WHERE id = ?", freshMs, ref.SourceID)
+
+	oldConv := identity.ConvID("conv-orphan-old")
+	freshConv := identity.ConvID("conv-live-meta")
+	if err := SetMeta(db.Q, KeyTurnSeq(oldConv), Timed[int64]{V: 5, Ts: staleMs}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMeta(db.Q, KeyCompactInvalidated(oldConv), "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMeta(db.Q, KeyCompactAnchorInjected(oldConv), "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMeta(db.Q, KeyTurnSeq(freshConv), Timed[int64]{V: 2, Ts: freshMs}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMeta(db.Q, KeyCompactInvalidated(freshConv), "1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMeta(db.Q, KeyJITSource("dead-hash"), JITSourceMeta{SourceID: "nonexistent-source"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMeta(db.Q, KeyJITSource("live-hash"), JITSourceMeta{SourceID: ref.SourceID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMeta(db.Q, KeyUIAppearance(), UIAppearance{Theme: "mocha", Palette: "macaron"}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := db.Purge(PurgeSpec{Scope: PurgeStale, OlderThanDays: 14, NowMs: nowMs})
+	if err != nil || !res.OK {
+		t.Fatalf("Purge(stale): res=%+v err=%v", res, err)
+	}
+
+	count := func(q string) int {
+		var n int
+		if err := db.raw.QueryRow(q).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		return n
+	}
+	if got := count("SELECT COUNT(*) FROM session_checkpoints"); got != 1 {
+		t.Fatalf("session_checkpoints count=%d want 1", got)
+	}
+	if got := count("SELECT COUNT(*) FROM outline_cache"); got != 1 {
+		t.Fatalf("outline_cache count=%d want 1", got)
+	}
+	if got := count("SELECT COUNT(*) FROM repo_cache"); got != 1 {
+		t.Fatalf("repo_cache count=%d want 1", got)
+	}
+	if _, ok, _ := GetMeta(db.Q, KeyTurnSeq(oldConv)); ok {
+		t.Fatal("expected stale conv_turn_seq to be pruned")
+	}
+	if _, ok, _ := GetMeta(db.Q, KeyCompactInvalidated(oldConv)); ok {
+		t.Fatal("expected orphaned compact_invalidated to be pruned")
+	}
+	if _, ok, _ := GetMeta(db.Q, KeyCompactAnchorInjected(oldConv)); ok {
+		t.Fatal("expected orphaned compact_anchor_injected to be pruned")
+	}
+	if _, ok, _ := GetMeta(db.Q, KeyJITSource("dead-hash")); ok {
+		t.Fatal("expected orphaned jit_idx to be pruned")
+	}
+	if _, ok, _ := GetMeta(db.Q, KeyTurnSeq(freshConv)); !ok {
+		t.Fatal("expected fresh conv_turn_seq to survive")
+	}
+	if _, ok, _ := GetMeta(db.Q, KeyCompactInvalidated(freshConv)); !ok {
+		t.Fatal("expected compact_invalidated of fresh conversation to survive")
+	}
+	if _, ok, _ := GetMeta(db.Q, KeyJITSource("live-hash")); !ok {
+		t.Fatal("expected live jit_idx to survive")
+	}
+	if ui, ok, _ := GetMeta(db.Q, KeyUIAppearance()); !ok || ui.Theme != "mocha" {
+		t.Fatalf("expected global ui:appearance to survive, got ok=%v ui=%+v", ok, ui)
+	}
+}

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -70,6 +71,7 @@ type PurgeSpec struct {
 	SessionID     identity.SessionID
 	Worktree      string
 	OlderThanDays int
+	NowMs         int64
 }
 
 type PurgeResult struct {
@@ -471,7 +473,11 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 		if days <= 0 {
 			days = 14
 		}
-		cutoffMs := time.Now().UnixMilli() - int64(days)*24*60*60*1000
+		nowMs := p.NowMs
+		if nowMs <= 0 {
+			nowMs = time.Now().UnixMilli()
+		}
+		cutoffMs := nowMs - int64(days)*24*60*60*1000
 		cutoffIso := time.UnixMilli(cutoffMs).UTC().Format(time.RFC3339Nano)
 		for _, item := range []struct {
 			sql string
@@ -485,16 +491,225 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 			{"DELETE FROM file_reads WHERE read_ts < ?", cutoffMs},
 			{"DELETE FROM file_snapshots WHERE updated_ts < ?", cutoffMs},
 			{"DELETE FROM ghost_interceptions WHERE blocked_ts < ?", cutoffMs},
+			{"DELETE FROM session_checkpoints WHERE updated_ts < ?", cutoffMs},
+			{"DELETE FROM outline_cache WHERE updated_ts < ?", cutoffMs},
+			{"DELETE FROM repo_cache WHERE updated_ts < ?", cutoffMs},
 		} {
 			if err := execCount(item.sql, item.arg); err != nil {
 				return PurgeResult{}, err
 			}
 		}
+		metaDeleted, err := q.pruneStaleMeta(cutoffMs)
+		if err != nil {
+			return PurgeResult{}, err
+		}
+		deleted += metaDeleted
 		return PurgeResult{OK: true, Purged: PurgeStale, DeletedRows: deleted}, nil
 
 	default:
 		return PurgeResult{}, fmt.Errorf("store: invalid purge scope %q", p.Scope)
 	}
+}
+
+func (q Q) pruneStaleMeta(cutoffMs int64) (int64, error) {
+	activeConvs := make(map[string]struct{})
+	for _, tbl := range []string{"sources", "events", "file_reads", "file_snapshots", "ghost_interceptions", "session_checkpoints"} {
+		rows, err := q.qe.Query("SELECT DISTINCT session_id FROM " + tbl)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var sid string
+			if rows.Scan(&sid) == nil && sid != "" {
+				activeConvs[sid] = struct{}{}
+			}
+		}
+		_ = rows.Close()
+	}
+	if lpt, ok, err := GetMeta(q, KeyLastPrimaryTurn()); err == nil && ok && lpt.ConversationID != "" {
+		activeConvs[lpt.ConversationID] = struct{}{}
+	}
+
+	liveSources := make(map[string]struct{})
+	if sRows, err := q.qe.Query("SELECT id FROM sources"); err == nil {
+		for sRows.Next() {
+			var id string
+			if sRows.Scan(&id) == nil && id != "" {
+				liveSources[id] = struct{}{}
+			}
+		}
+		_ = sRows.Close()
+	}
+
+	rows, err := q.qe.Query(`
+		SELECT key, value FROM meta
+		WHERE key LIKE 'conv_turn_seq:%'
+		   OR key LIKE 'conv_ctx_tokens:%'
+		   OR key LIKE 'watchdog_lease:%'
+		   OR key LIKE 'session_workspace:%'
+		   OR key LIKE 'compact_invalidated:%'
+		   OR key LIKE 'compact_anchor_injected:%'
+		   OR key LIKE 'idle_wakeup:%'
+		   OR key LIKE 'idle_wakeup_guard:%'
+		   OR key LIKE 'read_history:%'
+		   OR key LIKE 'ctx_tx_stat:%'
+		   OR key LIKE 'cache_alert:%'
+		   OR key LIKE 'large_read_confirm:%'
+		   OR key LIKE 'sensitive_read_confirm:%'
+		   OR key LIKE 'claude_read_pending:%'
+		   OR key LIKE 'cache:ttl_keepalive_state:%'
+		   OR key LIKE 'cutoff:session:%'
+		   OR key LIKE 'memory_distill_fp:%'
+		   OR key LIKE 'memory_archived:%'
+		   OR key LIKE 'jit_idx:%'
+	`)
+	if err != nil {
+		return 0, err
+	}
+	type kv struct{ k, v string }
+	var candidates []kv
+	for rows.Next() {
+		var k, v string
+		if sErr := rows.Scan(&k, &v); sErr != nil {
+			_ = rows.Close()
+			return 0, sErr
+		}
+		candidates = append(candidates, kv{k: k, v: v})
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return 0, rErr
+	}
+	_ = rows.Close()
+
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+
+	// Pass 1: evaluate timestamped keys and promote fresh conversations into activeConvs.
+	var toDelete []string
+	var deferred []kv
+	for _, c := range candidates {
+		switch {
+		case strings.HasPrefix(c.k, "jit_idx:"):
+			var jm JITSourceMeta
+			if err := json.Unmarshal([]byte(c.v), &jm); err != nil || jm.SourceID == "" {
+				toDelete = append(toDelete, c.k)
+			} else if _, alive := liveSources[jm.SourceID]; !alive {
+				toDelete = append(toDelete, c.k)
+			}
+		case strings.HasPrefix(c.k, "large_read_confirm:"),
+			strings.HasPrefix(c.k, "sensitive_read_confirm:"),
+			strings.HasPrefix(c.k, "claude_read_pending:"):
+			ts := extractMetaJSONTimestamp(c.v)
+			if ts <= 0 || ts < cutoffMs {
+				toDelete = append(toDelete, c.k)
+			}
+		case strings.HasPrefix(c.k, "conv_turn_seq:"),
+			strings.HasPrefix(c.k, "conv_ctx_tokens:"),
+			strings.HasPrefix(c.k, "watchdog_lease:"),
+			strings.HasPrefix(c.k, "session_workspace:"),
+			strings.HasPrefix(c.k, "cache:ttl_keepalive_state:"),
+			(strings.HasPrefix(c.k, "idle_wakeup_guard:") && strings.HasSuffix(c.k, ":last_block_ts")):
+			cid := extractConvIDFromMetaKey(c.k)
+			ts := extractMetaJSONTimestamp(c.v)
+			if ts >= cutoffMs {
+				if cid != "" {
+					activeConvs[cid] = struct{}{}
+				}
+			} else if ts > 0 {
+				toDelete = append(toDelete, c.k)
+			} else if _, alive := activeConvs[cid]; !alive {
+				toDelete = append(toDelete, c.k)
+			}
+		default:
+			deferred = append(deferred, c)
+		}
+	}
+
+	// Pass 2: prune non-timestamped per-conversation keys whose conversation is no longer active.
+	for _, c := range deferred {
+		cid := extractConvIDFromMetaKey(c.k)
+		if cid == "" {
+			continue
+		}
+		if _, alive := activeConvs[cid]; !alive {
+			toDelete = append(toDelete, c.k)
+		}
+	}
+
+	var deleted int64
+	for _, k := range toDelete {
+		res, err := q.qe.Exec("DELETE FROM meta WHERE key = ?", k)
+		if err != nil {
+			return deleted, err
+		}
+		n, _ := res.RowsAffected()
+		deleted += n
+	}
+	return deleted, nil
+}
+
+func extractMetaJSONTimestamp(raw string) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") {
+		return 0
+	}
+	var probe struct {
+		Ts        int64 `json:"ts"`
+		UpdatedTs int64 `json:"updatedTs"`
+		UpdatedAt int64 `json:"updated_ts"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &probe); err != nil {
+		return 0
+	}
+	if probe.UpdatedTs > 0 {
+		return probe.UpdatedTs
+	}
+	if probe.Ts > 0 {
+		return probe.Ts
+	}
+	return probe.UpdatedAt
+}
+
+func extractConvIDFromMetaKey(k string) string {
+	for _, prefix := range []string{
+		"compact_invalidated:steps:",
+		"compact_invalidated:tx_stat:",
+		"compact_invalidated:cmd:",
+		"compact_invalidated:",
+		"compact_anchor_injected:",
+		"conv_turn_seq:",
+		"conv_ctx_tokens:",
+		"watchdog_lease:",
+		"session_workspace:",
+		"cache:ttl_keepalive_state:",
+		"idle_wakeup:session:",
+		"read_history:",
+		"ctx_tx_stat:",
+		"memory_distill_fp:",
+		"memory_archived:",
+		"cutoff:session:",
+	} {
+		if strings.HasPrefix(k, prefix) {
+			return strings.TrimPrefix(k, prefix)
+		}
+	}
+	if strings.HasPrefix(k, "idle_wakeup_guard:") {
+		rest := strings.TrimPrefix(k, "idle_wakeup_guard:")
+		if idx := strings.LastIndex(rest, ":"); idx > 0 {
+			return rest[:idx]
+		}
+		return rest
+	}
+	if strings.HasPrefix(k, "cache_alert:") {
+		rest := strings.TrimPrefix(k, "cache_alert:")
+		if idx := strings.Index(rest, ":"); idx > 0 {
+			return rest[:idx]
+		}
+		return rest
+	}
+	return ""
 }
 
 func (db *DB) PruneDeletedFiles(ctx context.Context) (int64, error) {
