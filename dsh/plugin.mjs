@@ -1,13 +1,16 @@
 /**
  * agy-dart native DeepSeek Harness (DSH) Cordis plugin.
- * Thin Go-backed Cordis adapter with zero local JS module dependencies —
- * uses only Node built-ins to bridge DSH `tools/pre-execute`, `tools/execute`,
- * `tools/result`, and `ctx.systemPrompt` to the `agy-dart` Go binary.
+ * Zero external dependencies — loaded directly from cordis.patch.yml by absolute path.
+ * Bridges DSH native `tools/pre-execute`, `tools/execute`, `tools/result`, and
+ * `ctx.systemPrompt` directly to agy-dart's in-process read guard, CLI filter,
+ * and file_reads cache invalidation with zero child-process spawn overhead.
  */
-import { execFile } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import {
+  bumpSessionTurnSeq,
+  evaluatePreToolPayload,
+  invalidateSessionReadCache
+} from "../hooks/pre-tool-use.mjs";
+import { processPostToolPayload } from "../hooks/post-tool-use.mjs";
 
 export const name = "agy-dart";
 export const inject = ["tools"];
@@ -26,77 +29,6 @@ const MAX_SESSION_WATERMARKS = 256;
 const SURFACE_PROBE_LIMIT = 4;
 const COMPACT_KIND_RE = /compact[-_]?checkpoint/i;
 const COMPACT_MARKER_RE = /<compacted-by-mbsf>|<compacted-summary>/i;
-const HOOK_TIMEOUT_MS = 5000;
-
-const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
-
-function resolveGoBinary() {
-  const envBin = typeof process.env.AGY_DART_BIN === "string" ? process.env.AGY_DART_BIN.trim() : "";
-  if (envBin) {
-    if (fs.existsSync(envBin)) return envBin;
-    if (!envBin.includes("/") && !envBin.includes("\\")) return envBin;
-  }
-
-  const exeName = process.platform === "win32" ? "agy-dart.exe" : "agy-dart";
-  const localBin = path.resolve(PLUGIN_DIR, "..", "bin", exeName);
-  if (fs.existsSync(localBin)) return localBin;
-
-  const pathEnv = typeof process.env.PATH === "string" ? process.env.PATH : "";
-  const candidates = process.platform === "win32" ? ["agy-dart.exe", "agy-dart"] : ["agy-dart"];
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue;
-    for (const candidate of candidates) {
-      const full = path.join(dir, candidate);
-      try {
-        if (fs.statSync(full).isFile()) return full;
-      } catch {}
-    }
-  }
-
-  return null;
-}
-
-function runGoHook(subcommand, payload) {
-  const bin = resolveGoBinary();
-  if (!bin) return Promise.resolve(null);
-
-  return new Promise((resolve) => {
-    try {
-      const child = execFile(
-        bin,
-        ["hook", subcommand],
-        {
-          timeout: HOOK_TIMEOUT_MS,
-          windowsHide: true,
-          maxBuffer: 1024 * 1024
-        },
-        (err, stdout) => {
-          if (err) {
-            resolve(null);
-            return;
-          }
-          const raw = String(stdout || "").trim();
-          if (!raw) {
-            resolve(null);
-            return;
-          }
-          try {
-            resolve(JSON.parse(raw));
-          } catch {
-            resolve(null);
-          }
-        }
-      );
-      child.on("error", () => resolve(null));
-      if (child.stdin) {
-        child.stdin.on("error", () => {});
-        child.stdin.end(JSON.stringify(payload ?? {}));
-      }
-    } catch {
-      resolve(null);
-    }
-  });
-}
 
 function resolveSessionId(exec) {
   return (
@@ -334,7 +266,11 @@ export function apply(ctx, config = {}) {
           state.pending = seq;
         }
       }
-      return invalidate;
+      if (invalidate) {
+        invalidateSessionReadCache(sessionId);
+        return true;
+      }
+      return false;
     } catch {
       return false;
     }
@@ -361,9 +297,15 @@ export function apply(ctx, config = {}) {
       const turn = parseOptionalInt(
         stepCtx?.turn ?? stepCtx?.turnIndex ?? stepCtx?.turnNumber ?? stepCtx?.agent?.turn
       );
+      const shouldBumpTurn =
+        (step === 1 && (turn === null || state.lastTurn === null || turn > state.lastTurn)) ||
+        (turn !== null && (state.lastTurn === null || turn > state.lastTurn));
 
       checkAndHandleCompaction(sessionId, session);
 
+      if (shouldBumpTurn) {
+        bumpSessionTurnSeq(sessionId, { requireExistingDb: true });
+      }
       if (turn !== null) state.lastTurn = turn;
       if (step !== null) state.lastStep = step;
     } catch {
@@ -406,29 +348,21 @@ export function apply(ctx, config = {}) {
     try {
       const sessionId = resolveSessionId(exec);
       checkAndHandleCompaction(sessionId, exec?.agent?.session || exec?.session || null);
-      const verdict = await runGoHook("pre-tool-use", {
+      const { verdict } = await evaluatePreToolPayload({
         hook_event_name: "PreToolUse",
         session_id: sessionId,
         cwd: resolveCwd(ctx, exec),
         tool_name: toolName,
         tool_input: exec.arguments || {}
       });
-      const hookOut = verdict?.hookSpecificOutput;
-      if (hookOut?.permissionDecision === "deny" || verdict?.decision === "deny") {
+      if (verdict?.decision === "deny") {
         return {
           kind: "deny",
-          reason: hookOut?.permissionDecisionReason || verdict?.reason || "[agy-dart] tool call denied"
+          reason: verdict.reason || "[agy-dart] tool call denied"
         };
       }
-      const updated = hookOut?.updatedInput || verdict?.overwrite;
-      const rewritten =
-        typeof updated?.command === "string"
-          ? updated.command
-          : typeof updated?.CommandLine === "string"
-            ? updated.CommandLine
-            : null;
-      if (rewritten !== null) {
-        pendingCommandRewrites.set(exec, rewritten);
+      if (verdict?.overwrite && typeof verdict.overwrite.command === "string") {
+        pendingCommandRewrites.set(exec, verdict.overwrite.command);
       }
     } catch {
       // Fail-open: never block DSH tools on internal guard error
@@ -494,7 +428,7 @@ export function apply(ctx, config = {}) {
     const cancelled = Boolean(result?.cancelled || result?.aborted);
     pendingPostWork = pendingPostWork
       .then(() =>
-        runGoHook("post-tool-use", {
+        processPostToolPayload({
           hook_event_name: "PostToolUse",
           session_id: sessionId,
           cwd,
