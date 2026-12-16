@@ -14,6 +14,8 @@ import {
   doesPassResolveFailure,
   extractBatchCheckIdentities,
   extractCheckIdentity,
+  extractFinalPipelineStage,
+  isRealVerifyCommand,
   isRealGitCommitCommand,
   isSuccessfulGitCommitOutput
 } from "../context/lib/check-identity.js";
@@ -676,6 +678,20 @@ test("Issue #31-B2: Flag-changed CLI pass, broad suite after ad-hoc negative tes
 
 // A real check result lands in SQLite after the planner launches the command,
 // before the next user turn. Anchor both clocks to the same synthetic session.
+test("Command stage detection preserves long arguments, quoted pipes and trailing verification", () => {
+  const arg = "路径😀".repeat(1800);
+  const plain = `echo "${arg}"`;
+  const quoted = `echo "${arg}|npm test"`;
+  for (const cmd of [plain, quoted]) {
+    assert.equal(extractFinalPipelineStage("  " + cmd + "  "), cmd);
+    assert.equal(isRealVerifyCommand(cmd), false);
+    assert.equal(extractFinalPipelineStage(cmd + " | rg ok"), "rg ok");
+    assert.equal(isRealVerifyCommand(cmd + " && npm test"), true);
+  }
+  assert.equal(extractFinalPipelineStage(" \t "), "");
+  assert.equal(extractFinalPipelineStage("npm test || echo fallback"), "echo fallback");
+});
+
 function recoveryFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-issue31-recovery-"));
   const brainRoot = path.join(root, "brain");

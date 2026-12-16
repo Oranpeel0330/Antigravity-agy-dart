@@ -371,6 +371,11 @@ export function splitOutsideQuotesWithOps(str, isSepFn) {
 }
 
 export function splitOutsideQuotes(str, isSepFn) {
+  // A stage without a pipe needs no quote-aware pipeline scan.
+  if (isSepFn === isSinglePipe && !str.includes("|")) {
+    const part = str.trim();
+    return part ? [part] : [];
+  }
   return splitOutsideQuotesWithOps(str, isSepFn).parts;
 }
 
