@@ -1,13 +1,18 @@
 package store
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,17 +31,29 @@ type ModifiedFileEntry struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 
+// BatchCheckItem represents a named check command inside a run_checks batch.
+type BatchCheckItem struct {
+	Name    string `json:"name,omitempty"`
+	Command string `json:"command"`
+}
+
 type UnresolvedFailure struct {
-	Kind           string `json:"kind,omitempty"`
-	Command        string `json:"command"`
-	CheckKey       string `json:"checkKey,omitempty"`
-	ExitCode       *int   `json:"exitCode,omitempty"`
-	FailureExcerpt string `json:"failureExcerpt,omitempty"`
-	At             string `json:"at,omitempty"`
+	Kind            string           `json:"kind,omitempty"`
+	Name            string           `json:"name,omitempty"`
+	Command         string           `json:"command"`
+	CheckKey        string           `json:"checkKey,omitempty"`
+	ExitCode        *int             `json:"exitCode,omitempty"`
+	FailureExcerpt  string           `json:"failureExcerpt,omitempty"`
+	MissingDetails  bool             `json:"missingDetails,omitempty"`
+	BatchTotalCount int              `json:"batchTotalCount,omitempty"`
+	BatchKeys       []string         `json:"batchKeys,omitempty"`
+	BatchCommands   []BatchCheckItem `json:"batchCommands,omitempty"`
+	At              string           `json:"at,omitempty"`
 }
 
 type VerificationSlot struct {
 	Command            string              `json:"command"`
+	Name               string              `json:"name,omitempty"`
 	RuleID             string              `json:"ruleId,omitempty"`
 	CheckKey           string              `json:"checkKey,omitempty"`
 	OK                 bool                `json:"ok"`
@@ -46,6 +63,11 @@ type VerificationSlot struct {
 	FailureExcerpt     string              `json:"failureExcerpt,omitempty"`
 	SourceID           string              `json:"sourceId,omitempty"`
 	TimedOut           bool                `json:"timedOut,omitempty"`
+	MissingDetails     bool                `json:"missingDetails,omitempty"`
+	BatchTotalCount    int                 `json:"batchTotalCount,omitempty"`
+	BatchKeys          []string            `json:"batchKeys,omitempty"`
+	BatchCommands      []BatchCheckItem    `json:"batchCommands,omitempty"`
+	UnresolvedCount    int                 `json:"unresolvedCount,omitempty"`
 	UnresolvedFailures []UnresolvedFailure `json:"unresolvedFailures,omitempty"`
 	PreviousFailure    *UnresolvedFailure  `json:"previousFailure,omitempty"`
 	At                 string              `json:"at"`
@@ -61,18 +83,25 @@ type SessionCheckpoint struct {
 }
 
 type Verification struct {
-	Kind           string
-	Command        string
-	RuleID         string
-	CheckKey       string
-	ExitCode       *int
-	Passed         *bool
-	Outcome        string
-	TimedOut       bool
-	Summary        string
-	FailureExcerpt string
-	SourceID       string
-	Worktree       string
+	Kind                string
+	Name                string
+	Command             string
+	RuleID              string
+	CheckKey            string
+	ExitCode            *int
+	Passed              *bool
+	Outcome             string
+	TimedOut            bool
+	Summary             string
+	FailureExcerpt      string
+	SourceID            string
+	Worktree            string
+	BatchCommands       []BatchCheckItem
+	PassedCommands      []BatchCheckItem
+	FailedCommands      []BatchCheckItem
+	BatchTotalCount     int
+	MissingDetails      bool
+	MissingFailureCount int
 }
 
 type FileStat struct {
@@ -264,27 +293,37 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	}
 
 	slot := VerificationSlot{
-		Command:  utf8cap.Truncate(strings.TrimSpace(v.Command), 140),
-		RuleID:   v.RuleID,
-		CheckKey: v.CheckKey,
-		OK:       ok,
-		Outcome:  outcome,
-		ExitCode: v.ExitCode,
-		Summary:  utf8cap.Truncate(strings.TrimSpace(v.Summary), 220),
-		SourceID: v.SourceID,
-		TimedOut: isTimeout,
-		At:       nowIso,
+		Command:         utf8cap.Truncate(strings.TrimSpace(v.Command), 140),
+		Name:            utf8cap.Truncate(strings.TrimSpace(v.Name), 60),
+		RuleID:          v.RuleID,
+		CheckKey:        v.CheckKey,
+		OK:              ok,
+		Outcome:         outcome,
+		ExitCode:        v.ExitCode,
+		Summary:         utf8cap.Truncate(strings.TrimSpace(v.Summary), 220),
+		SourceID:        v.SourceID,
+		TimedOut:        isTimeout,
+		MissingDetails:  v.MissingDetails,
+		BatchTotalCount: v.BatchTotalCount,
+		At:              nowIso,
 	}
 	kindName := "test"
 	if isBuild {
 		kindName = "build"
 	}
-	newID := checkid.ExtractCheckIdentity(kindName, slot.RuleID, v.Command)
+	newID := ExtractCheckIdentity(kindName, slot.RuleID, v.Command)
 	if slot.CheckKey == "" {
 		slot.CheckKey = newID.CheckKey
 	}
 	if outcome == "fail" && strings.TrimSpace(v.FailureExcerpt) != "" {
 		slot.FailureExcerpt = utf8cap.Truncate(strings.TrimSpace(v.FailureExcerpt), 500)
+	}
+
+	isBatch := v.RuleID == "run_checks" || len(v.BatchCommands) > 0 || len(v.PassedCommands) > 0 || len(v.FailedCommands) > 0 || v.BatchTotalCount > 0 || v.MissingDetails
+	batchIds, batchKeys, storedBatchCmds := extractBatchCheckIdentities(v.BatchCommands, false)
+	if len(storedBatchCmds) > 0 {
+		slot.BatchCommands = storedBatchCmds
+		slot.BatchKeys = batchKeys
 	}
 
 	// Merge / prune prior unresolved failures against this check.
@@ -299,67 +338,147 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 		var prev VerificationSlot
 		if json.Unmarshal([]byte(prevJSON.String), &prev) == nil {
 			existingFailures = append(existingFailures, prev.UnresolvedFailures...)
-			if !prev.OK && !prev.TimedOut && prev.Command != "" {
+			if !prev.OK && !prev.TimedOut && (prev.Command != "" || prev.MissingDetails) {
 				found := false
 				for _, f := range existingFailures {
-					if f.CheckKey != "" && f.CheckKey == prev.CheckKey {
+					if (prev.MissingDetails && f.MissingDetails && f.At == prev.At) || (f.CheckKey != "" && f.CheckKey == prev.CheckKey) {
 						found = true
 						break
 					}
 				}
 				if !found {
 					existingFailures = append(existingFailures, UnresolvedFailure{
-						Kind:           kindName,
-						Command:        prev.Command,
-						CheckKey:       prev.CheckKey,
-						ExitCode:       prev.ExitCode,
-						FailureExcerpt: prev.FailureExcerpt,
-						At:             prev.At,
+						Kind:            kindName,
+						Name:            prev.Name,
+						Command:         prev.Command,
+						CheckKey:        prev.CheckKey,
+						ExitCode:        prev.ExitCode,
+						FailureExcerpt:  prev.FailureExcerpt,
+						MissingDetails:  prev.MissingDetails,
+						BatchTotalCount: prev.BatchTotalCount,
+						BatchKeys:       prev.BatchKeys,
+						BatchCommands:   prev.BatchCommands,
+						At:              prev.At,
 					})
 				}
 			}
 		}
 	}
-	if outcome == "pass" {
-		hasBroadTestPass := newID.IsBroad && kindName == "test"
-		var kept []UnresolvedFailure
-		for _, f := range existingFailures {
-			if hasBroadTestPass && f.Kind != "build" && !checkid.IsRealVerifyCommand(f.Command) {
-				continue
-			}
-			fID := checkid.ExtractCheckIdentity(f.Kind, "", f.Command)
-			if f.CheckKey != "" {
-				fID.CheckKey = f.CheckKey
-			}
-			if checkid.DoesPassResolveFailure(newID, fID) {
-				continue
-			}
-			kept = append(kept, f)
+
+	var passIds []checkid.Identity
+	if !isTimeout {
+		if isBatch && len(v.PassedCommands) > 0 {
+			passIds, _, _ = extractBatchCheckIdentities(v.PassedCommands, true)
+		} else if isBatch && ok && len(v.BatchCommands) > 0 {
+			passIds, _, _ = extractBatchCheckIdentities(v.BatchCommands, true)
+		} else if ok {
+			passIds = extractCompoundPassIdentities(kindName, slot.RuleID, v.Command)
 		}
+	}
+	resolves := checkResolution(passIds, isBatch && ok)
+	filterUnresolved := func(items []UnresolvedFailure) []UnresolvedFailure {
+		var kept []UnresolvedFailure
+		for _, f := range items {
+			if !resolves(f) {
+				kept = append(kept, f)
+			}
+		}
+		return kept
+	}
+
+	if isTimeout {
+		if len(existingFailures) > 0 {
+			if len(existingFailures) > 8 {
+				existingFailures = existingFailures[len(existingFailures)-8:]
+			}
+			slot.UnresolvedFailures = existingFailures
+			prevCopy := existingFailures[0]
+			slot.PreviousFailure = &prevCopy
+		}
+	} else if outcome == "pass" {
+		kept := filterUnresolved(existingFailures)
 		if len(kept) > 8 {
 			kept = kept[len(kept)-8:]
 		}
 		slot.UnresolvedFailures = kept
 	} else if outcome == "fail" {
-		cur := UnresolvedFailure{
-			Kind:           kindName,
-			Command:        slot.Command,
-			CheckKey:       slot.CheckKey,
-			ExitCode:       slot.ExitCode,
-			FailureExcerpt: slot.FailureExcerpt,
-			At:             nowIso,
-		}
-		merged := []UnresolvedFailure{cur}
-		for _, f := range existingFailures {
-			if f.CheckKey != "" && f.CheckKey == cur.CheckKey {
-				continue
+		remainingPrior := filterUnresolved(existingFailures)
+		var newFailures []UnresolvedFailure
+		if v.MissingDetails {
+			if len(batchKeys) == 0 && len(batchIds) > 0 {
+				for _, bid := range batchIds {
+					batchKeys = append(batchKeys, bid.CheckKey)
+				}
 			}
-			merged = append(merged, f)
+			newFailures = append(newFailures, UnresolvedFailure{
+				Kind:            kindName,
+				Name:            slot.Name,
+				Command:         slot.Command,
+				CheckKey:        slot.CheckKey,
+				ExitCode:        slot.ExitCode,
+				FailureExcerpt:  slot.FailureExcerpt,
+				MissingDetails:  true,
+				BatchTotalCount: v.BatchTotalCount,
+				BatchKeys:       batchKeys,
+				BatchCommands:   storedBatchCmds,
+				At:              nowIso,
+			})
+		} else if len(v.FailedCommands) > 0 {
+			for _, fc := range v.FailedCommands {
+				fCmd := strings.TrimSpace(fc.Command)
+				fName := strings.TrimSpace(fc.Name)
+				fKind := classifyBatchKind(kindName, fName, fCmd)
+				fID := ExtractCheckIdentity(fKind, fName, fCmd)
+				newFailures = append(newFailures, UnresolvedFailure{
+					Kind:           fKind,
+					Name:           utf8cap.Truncate(fName, 60),
+					Command:        utf8cap.Truncate(fCmd, 140),
+					CheckKey:       fID.CheckKey,
+					ExitCode:       slot.ExitCode,
+					FailureExcerpt: slot.FailureExcerpt,
+					At:             nowIso,
+				})
+			}
+		} else {
+			newFailures = append(newFailures, UnresolvedFailure{
+				Kind:           kindName,
+				Name:           slot.Name,
+				Command:        slot.Command,
+				CheckKey:       slot.CheckKey,
+				ExitCode:       slot.ExitCode,
+				FailureExcerpt: slot.FailureExcerpt,
+				At:             nowIso,
+			})
+		}
+		merged := make([]UnresolvedFailure, 0, min(8, len(newFailures)+len(remainingPrior)))
+		seenKey := make(map[string]bool)
+		for _, nf := range newFailures {
+			if nf.CheckKey != "" && !nf.MissingDetails {
+				if seenKey[nf.CheckKey] {
+					continue
+				}
+				seenKey[nf.CheckKey] = true
+			}
+			merged = append(merged, nf)
 			if len(merged) >= 8 {
 				break
 			}
 		}
+		if len(merged) < 8 {
+			for _, f := range remainingPrior {
+				if f.CheckKey != "" && !f.MissingDetails && seenKey[f.CheckKey] {
+					continue
+				}
+				merged = append(merged, f)
+				if len(merged) >= 8 {
+					break
+				}
+			}
+		}
 		slot.UnresolvedFailures = merged
+	}
+	if len(slot.UnresolvedFailures) > 0 {
+		slot.UnresolvedCount = len(slot.UnresolvedFailures)
 	}
 	slotBytes, _ := json.Marshal(slot)
 	slotStr := string(slotBytes)
@@ -633,5 +752,613 @@ func (q Q) PutRepoCache(workspaceDir pathutil.Abs, headSHA, kind, payload string
 			payload = excluded.payload,
 			updated_ts = excluded.updated_ts
 	`, normDir, headSHA, kind, payload, now)
+	return err
+}
+
+// MetaWorkspaceRow holds a raw key/value pair from SQLite meta for workspace inference.
+type MetaWorkspaceRow struct {
+	Key   string
+	Value string
+}
+
+// QueryMetaWorkspaceRows returns hook-persisted session_workspace:* and watchdog_lease:*
+// meta rows scoped by sessionID ("all", "lifetime", "app", or a specific session/conversation ID).
+// Strictly fail-open: returns nil on query errors.
+func (q Q) QueryMetaWorkspaceRows(sessionID string) []MetaWorkspaceRow {
+	if q.qe == nil {
+		return nil
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = "default"
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if sid == "all" || sid == "lifetime" || sid == "app" {
+		rows, err = q.qe.Query("SELECT key, value FROM meta WHERE key LIKE 'session_workspace:%' OR key LIKE 'watchdog_lease:%'")
+	} else {
+		rows, err = q.qe.Query("SELECT key, value FROM meta WHERE key IN (?, ?)", "session_workspace:"+sid, "watchdog_lease:"+sid)
+	}
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []MetaWorkspaceRow
+	for rows.Next() {
+		var r MetaWorkspaceRow
+		if rows.Scan(&r.Key, &r.Value) == nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// QueryWorkspaceWorktrees returns candidate worktree strings from session_checkpoints,
+// sources, and events in precedence order, scoped by sessionID and optional sinceTs (ms).
+func (q Q) QueryWorkspaceWorktrees(sessionID string, sinceTs *int64, limit int) []string {
+	if q.qe == nil {
+		return nil
+	}
+	if limit <= 0 {
+		limit = 3
+	}
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		sid = "default"
+	}
+	isAll := sid == "all" || sid == "lifetime"
+	isApp := sid == "app" && sinceTs != nil
+	var sinceNum int64
+	var sinceIso string
+	if isApp {
+		sinceNum = *sinceTs
+		sinceIso = time.UnixMilli(sinceNum).UTC().Format(time.RFC3339Nano)
+	}
+
+	type querySpec struct {
+		sql  string
+		args []any
+	}
+	var specs []querySpec
+	switch {
+	case isAll:
+		specs = []querySpec{
+			{sql: "SELECT DISTINCT worktree FROM session_checkpoints WHERE worktree != '' ORDER BY updated_ts DESC LIMIT ?", args: []any{limit}},
+			{sql: "SELECT DISTINCT worktree FROM sources WHERE worktree != '' ORDER BY created_ts DESC LIMIT ?", args: []any{limit}},
+			{sql: "SELECT DISTINCT worktree FROM events WHERE worktree != '' ORDER BY seq DESC LIMIT ?", args: []any{limit}},
+		}
+	case isApp:
+		specs = []querySpec{
+			{sql: "SELECT DISTINCT worktree FROM session_checkpoints WHERE worktree != '' AND updated_ts >= ? ORDER BY updated_ts DESC LIMIT ?", args: []any{sinceNum, limit}},
+			{sql: "SELECT DISTINCT worktree FROM sources WHERE worktree != '' AND (created_ts >= ? OR created_at >= ?) ORDER BY created_ts DESC LIMIT ?", args: []any{sinceNum, sinceIso, limit}},
+			{sql: "SELECT DISTINCT worktree FROM events WHERE worktree != '' AND created_at >= ? ORDER BY seq DESC LIMIT ?", args: []any{sinceIso, limit}},
+		}
+	default:
+		specs = []querySpec{
+			{sql: "SELECT worktree FROM session_checkpoints WHERE session_id = ? AND worktree != '' LIMIT ?", args: []any{sid, limit}},
+			{sql: "SELECT DISTINCT worktree FROM sources WHERE session_id = ? AND worktree != '' ORDER BY created_ts DESC LIMIT ?", args: []any{sid, limit}},
+			{sql: "SELECT DISTINCT worktree FROM events WHERE session_id = ? AND worktree != '' ORDER BY seq DESC LIMIT ?", args: []any{sid, limit}},
+		}
+	}
+
+	var out []string
+	for _, sp := range specs {
+		rows, err := q.qe.Query(sp.sql, sp.args...)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var wt string
+			if rows.Scan(&wt) == nil && strings.TrimSpace(wt) != "" {
+				out = append(out, wt)
+			}
+		}
+		_ = rows.Close()
+	}
+	return out
+}
+
+var (
+	reAdhocProbeName      = regexp.MustCompile(`(?i)(?:^|[\s_.-])(?:probe|negative|expected[-_ ]fail(?:ure)?)(?:$|[\s_.-])|反例|负向|预期失败`)
+	reAdhocValidationName = regexp.MustCompile(`(?i)^(?:validate|reject)[-_ ](?:name|arg(?:ument)?s?|input|id)$`)
+	reBuildBatchCmd       = regexp.MustCompile(`(?i)\b(?:build|compile|tsc|typecheck|check-types|vite\s+build|next\s+build|go\s+build|cargo\s+build|mvn\s+(?:compile|package))\b`)
+	reTestPathScript      = regexp.MustCompile(`(?i)(?:^|[\\/])(?:[^\\/]+\.(?:test|spec)|(?:tests?|specs?)[\\/].+)\.[cm]?[jt]sx?$`)
+)
+
+func firstPipeStageFast(clause string) string {
+	// Fast path (a3a6360): a stage without a pipe needs no quote-aware pipeline scan.
+	if !strings.ContainsRune(clause, '|') {
+		return strings.TrimSpace(clause)
+	}
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < len(clause); i++ {
+		ch := clause[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if !inSingle && !inDouble && ch == '|' {
+			return strings.TrimSpace(clause[:i])
+		}
+	}
+	return strings.TrimSpace(clause)
+}
+
+func tokenizeStageSimple(stage string) []string {
+	var out []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	escaped := false
+	flush := func() {
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(stage); i++ {
+		ch := stage[i]
+		if escaped {
+			cur.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if !inSingle && !inDouble && (ch == ' ' || ch == '\t') {
+			flush()
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	flush()
+	return out
+}
+
+func stripEnvPrefixSimple(stage string) string {
+	s := strings.TrimSpace(stage)
+	for {
+		toks := strings.Fields(s)
+		if len(toks) == 0 {
+			return s
+		}
+		first := toks[0]
+		if strings.EqualFold(first, "env") {
+			s = strings.TrimSpace(s[len(first):])
+			continue
+		}
+		if eq := strings.IndexByte(first, '='); eq > 0 && isSimpleIdent(first[:eq]) {
+			s = strings.TrimSpace(s[len(first):])
+			continue
+		}
+		return s
+	}
+}
+
+func isSimpleIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func isSetupStageSimple(stage string) bool {
+	low := strings.ToLower(strings.TrimSpace(stage))
+	return strings.HasPrefix(low, "cd ") ||
+		strings.HasPrefix(low, "pushd ") ||
+		strings.HasPrefix(low, "popd") ||
+		strings.HasPrefix(low, "set-location ") ||
+		strings.HasPrefix(low, "push-location ") ||
+		strings.HasPrefix(low, "export ") ||
+		strings.HasPrefix(low, "set ") ||
+		strings.HasPrefix(low, "$env:")
+}
+
+func normalizeExeHead(raw string) string {
+	h := strings.ToLower(strings.TrimSpace(raw))
+	if idx := strings.LastIndexAny(h, `/\`); idx >= 0 {
+		h = h[idx+1:]
+	}
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".ps1"} {
+		h = strings.TrimSuffix(h, ext)
+	}
+	return h
+}
+
+func isDartTool(tool string) bool {
+	return tool == "dart" || tool == "flutter"
+}
+
+func isJSTestTool(id checkid.Identity) bool {
+	switch id.Tool {
+	case "vitest", "jest", "mocha", "ava", "playwright", "cypress", "node-test":
+		return true
+	case "node":
+		return id.Subcommand == "test" || (len(id.PathTargets) > 0 && reTestPathScript.MatchString(id.PathTargets[0]))
+	}
+	return false
+}
+
+func isPkgTestTool(id checkid.Identity) bool {
+	switch id.Tool {
+	case "pkg-test":
+		return true
+	case "npm", "pnpm", "yarn", "bun":
+		return id.Subcommand == "test"
+	}
+	return false
+}
+
+func isTestSuiteTool(id checkid.Identity) bool {
+	if isJSTestTool(id) || isPkgTestTool(id) {
+		return true
+	}
+	switch id.Tool {
+	case "pytest", "rspec", "phpunit", "ctest", "deno-test", "dotnet-test", "cargo-test":
+		return true
+	case "go", "cargo", "deno", "dotnet":
+		return id.Subcommand == "test"
+	}
+	return false
+}
+
+func classifyBatchKind(fallback, name, cmd string) string {
+	combined := name + " " + cmd
+	if reBuildBatchCmd.MatchString(combined) {
+		return "build"
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "test"
+}
+
+// ExtractCheckIdentity extracts a normalized check identity including Dart/Flutter suite
+// targets and the no-pipe fast path before delegating other tools to checkid.
+func ExtractCheckIdentity(kind, name, cmd string) checkid.Identity {
+	if kind == "" {
+		kind = "test"
+	}
+	trimmed := strings.TrimSpace(cmd)
+	clauses, _ := checkid.SplitShellClauses(trimmed)
+	var chosen string
+	for _, c := range clauses {
+		stage := stripEnvPrefixSimple(firstPipeStageFast(c))
+		if stage == "" || isSetupStageSimple(stage) {
+			continue
+		}
+		chosen = stage
+	}
+	if chosen == "" {
+		chosen = strings.TrimSpace(name)
+	}
+	toks := tokenizeStageSimple(chosen)
+	if len(toks) > 0 {
+		head := normalizeExeHead(toks[0])
+		rest := toks[1:]
+		if isDartTool(head) && slices.Contains(rest, "test") {
+			id := checkid.Identity{
+				Kind:       kind,
+				Tool:       head,
+				Subcommand: "test",
+			}
+			hasFlagOrPipe := false
+			for _, arg := range rest {
+				if strings.HasPrefix(arg, "-") || strings.ContainsRune(arg, '|') {
+					hasFlagOrPipe = true
+					break
+				}
+			}
+			if len(rest) > 0 && rest[0] == "test" && !hasFlagOrPipe {
+				if len(rest) == 1 {
+					id.PathTargets = []string{"test"}
+				} else {
+					seen := make(map[string]bool)
+					for _, p := range rest[1:] {
+						np := strings.ReplaceAll(p, "\\", "/")
+						np = strings.TrimPrefix(np, "./")
+						np = strings.TrimRight(np, "/")
+						if np != "" && !seen[np] {
+							seen[np] = true
+							id.PathTargets = append(id.PathTargets, np)
+						}
+					}
+					sort.Strings(id.PathTargets)
+				}
+			} else {
+				rawRest, _ := json.Marshal(rest)
+				sum := sha256.Sum256(rawRest)
+				id.Filters = []string{"filter:selection-" + hex.EncodeToString(sum[:])[:24]}
+			}
+			targets := append([]string(nil), id.PathTargets...)
+			targets = append(targets, id.Filters...)
+			sort.Strings(targets)
+			targetStr := "*"
+			if len(targets) > 0 {
+				targetStr = strings.Join(targets, "|")
+			}
+			id.IsBroad = len(id.PathTargets) == 0 && len(id.ScopeSelectors) == 0 && len(id.Filters) == 0
+			id.CheckKey = fmt.Sprintf("%s:%s:suite:%s", kind, id.Tool, targetStr)
+			return id
+		}
+	}
+	return checkid.ExtractCheckIdentity(kind, name, cmd)
+}
+
+func isRealVerifyStageOrCommand(cmd string) bool {
+	if checkid.IsRealVerifyCommand(cmd) {
+		return true
+	}
+	clauses, _ := checkid.SplitShellClauses(strings.TrimSpace(cmd))
+	for _, c := range clauses {
+		stage := stripEnvPrefixSimple(firstPipeStageFast(c))
+		toks := tokenizeStageSimple(stage)
+		if len(toks) > 0 {
+			head := normalizeExeHead(toks[0])
+			if isDartTool(head) && slices.Contains(toks[1:], "test") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractCompoundPassIdentities(kind, name, cmd string) []checkid.Identity {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		if name == "" {
+			return nil
+		}
+		return []checkid.Identity{ExtractCheckIdentity(kind, name, "")}
+	}
+	clauses, hasOr := checkid.SplitShellClauses(trimmed)
+	if hasOr || len(clauses) <= 1 {
+		id := ExtractCheckIdentity(kind, name, trimmed)
+		if hasOr && !isRealVerifyStageOrCommand(firstPipeStageFast(clauses[len(clauses)-1])) {
+			return nil
+		}
+		return []checkid.Identity{id}
+	}
+	var out []checkid.Identity
+	seen := make(map[string]bool)
+	for _, c := range clauses {
+		stage := stripEnvPrefixSimple(firstPipeStageFast(c))
+		if stage == "" || isSetupStageSimple(stage) {
+			continue
+		}
+		if !isRealVerifyStageOrCommand(stage) {
+			continue
+		}
+		id := ExtractCheckIdentity(kind, name, stage)
+		if id.CheckKey != "" && !seen[id.CheckKey] {
+			seen[id.CheckKey] = true
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return []checkid.Identity{ExtractCheckIdentity(kind, name, trimmed)}
+	}
+	return out
+}
+
+func extractBatchCheckIdentities(commands []BatchCheckItem, passing bool) (identities []checkid.Identity, batchKeys []string, stored []BatchCheckItem) {
+	seenKey := make(map[string]bool)
+	for _, item := range commands {
+		name := strings.TrimSpace(item.Name)
+		cmd := strings.TrimSpace(item.Command)
+		if name == "" && cmd == "" {
+			continue
+		}
+		kind := classifyBatchKind("test", name, cmd)
+		if passing {
+			for _, id := range extractCompoundPassIdentities(kind, name, cmd) {
+				if !seenKey[id.CheckKey] {
+					seenKey[id.CheckKey] = true
+					identities = append(identities, id)
+					batchKeys = append(batchKeys, id.CheckKey)
+				}
+			}
+			continue
+		}
+		id := ExtractCheckIdentity(kind, name, cmd)
+		if seenKey[id.CheckKey] {
+			continue
+		}
+		seenKey[id.CheckKey] = true
+		identities = append(identities, id)
+		batchKeys = append(batchKeys, id.CheckKey)
+		if len(stored) < 12 {
+			stored = append(stored, BatchCheckItem{
+				Name:    utf8cap.Truncate(name, 60),
+				Command: utf8cap.Truncate(cmd, 120),
+			})
+		}
+	}
+	return identities, batchKeys, stored
+}
+
+// IsAdhocProbe reports whether failure is a non-verification ad-hoc probe rather than a real check suite.
+func IsAdhocProbe(failure UnresolvedFailure, afterSuite bool) bool {
+	if failure.Name == "" || failure.Command == "" || failure.Name == failure.Command || failure.MissingDetails || failure.Kind == "build" || len(failure.Command) >= 140 {
+		return false
+	}
+	explicit := reAdhocProbeName.MatchString(failure.Name)
+	validation := afterSuite && reAdhocValidationName.MatchString(failure.Name)
+	return (explicit || validation) && !isRealVerifyStageOrCommand(failure.Command)
+}
+
+func doesPassResolveFailureEnhanced(pass, fail checkid.Identity) bool {
+	if pass.Kind != "" && fail.Kind != "" && pass.Kind != fail.Kind {
+		return false
+	}
+	if pass.CheckKey != "" && pass.CheckKey == fail.CheckKey {
+		return true
+	}
+	if isDartTool(fail.Tool) {
+		if pass.Tool != fail.Tool || len(fail.PathTargets) == 0 {
+			return false
+		}
+		for _, file := range fail.PathTargets {
+			covered := false
+			for _, p := range pass.PathTargets {
+				if p != "" && (p == file || strings.HasPrefix(file, p+"/")) {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				return false
+			}
+		}
+		return true
+	}
+	if pass.IsBroad {
+		if pass.Tool == fail.Tool {
+			if pass.Subcommand == "" || fail.Subcommand == "" || pass.Subcommand == fail.Subcommand {
+				return true
+			}
+			return false
+		}
+		if pass.Kind == "test" && isPkgTestTool(pass) {
+			return isJSTestTool(fail)
+		}
+		return false
+	}
+	return checkid.DoesPassResolveFailure(pass, fail)
+}
+
+func coversIdentity(passes []checkid.Identity, storedKey string, identity checkid.Identity) bool {
+	if storedKey != "" && identity.CheckKey != storedKey {
+		for _, p := range passes {
+			if p.CheckKey == storedKey {
+				return true
+			}
+		}
+		return false
+	}
+	for _, p := range passes {
+		if doesPassResolveFailureEnhanced(p, identity) {
+			return true
+		}
+	}
+	return false
+}
+
+func doesBatchPassResolveMissingFailure(passes []checkid.Identity, fail UnresolvedFailure) bool {
+	if len(passes) == 0 {
+		return false
+	}
+	ids, _, _ := extractBatchCheckIdentities(fail.BatchCommands, false)
+	byKey := make(map[string]checkid.Identity, len(ids))
+	for _, id := range ids {
+		byKey[id.CheckKey] = id
+	}
+	keys := fail.BatchKeys
+	if len(keys) == 0 {
+		for _, id := range ids {
+			keys = append(keys, id.CheckKey)
+		}
+	}
+	if len(keys) == 0 || len(keys) < fail.BatchTotalCount {
+		return false
+	}
+	for _, key := range keys {
+		id, ok := byKey[key]
+		if !ok {
+			// Command list didn't include this key; require exact key match in passes.
+			if !coversIdentity(passes, key, checkid.Identity{}) {
+				return false
+			}
+			continue
+		}
+		if !coversIdentity(passes, key, id) {
+			return false
+		}
+	}
+	return true
+}
+
+func checkResolution(passes []checkid.Identity, batch bool) func(UnresolvedFailure) bool {
+	suite := false
+	for _, p := range passes {
+		if (p.Kind == "" || p.Kind == "test") && p.IsBroad && isTestSuiteTool(p) {
+			suite = true
+			break
+		}
+	}
+	return func(failure UnresolvedFailure) bool {
+		if failure.MissingDetails {
+			return batch && doesBatchPassResolveMissingFailure(passes, failure)
+		}
+		if suite && IsAdhocProbe(failure, true) {
+			return true
+		}
+		kind := failure.Kind
+		if kind == "" {
+			kind = "test"
+		}
+		id := ExtractCheckIdentity(kind, failure.Name, failure.Command)
+		storedKey := failure.CheckKey
+		if isDartTool(id.Tool) && !strings.Contains(storedKey, ":suite:") && len(failure.Command) < 137 {
+			storedKey = ""
+		}
+		return coversIdentity(passes, storedKey, id)
+	}
+}
+
+// GetReadHistoryMeta reads the persisted read_history:<convID> metadata index from SQLite meta.
+func (q Q) GetReadHistoryMeta(convID string) (string, bool) {
+	if q.qe == nil || strings.TrimSpace(convID) == "" {
+		return "", false
+	}
+	var val string
+	err := q.qe.QueryRow("SELECT value FROM meta WHERE key = ?", "read_history:"+strings.TrimSpace(convID)).Scan(&val)
+	if err != nil || strings.TrimSpace(val) == "" {
+		return "", false
+	}
+	return val, true
+}
+
+// SetReadHistoryMeta persists the read_history:<convID> metadata index (pointers/hashes only, never content).
+func (q Q) SetReadHistoryMeta(convID, val string) error {
+	if q.qe == nil || strings.TrimSpace(convID) == "" {
+		return nil
+	}
+	_, err := q.qe.Exec(`
+		INSERT INTO meta(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`, "read_history:"+strings.TrimSpace(convID), val)
 	return err
 }

@@ -1962,3 +1962,57 @@ func TestSetGlobalKeepalivePersistsAcrossRestartAndHydratesWatchdog(t *testing.T
 		t.Fatalf("expected persisted global max 0, got saved=%d ok=%v err=%v", saved, ok, err)
 	}
 }
+
+func TestHandleHandoffInfersMetaWorkspaceAndValidatesCwd(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef0123456789abcdef"
+	h, _, _, db := newTestSetup(t, ModeStandalone, tok)
+
+	wsDir := t.TempDir()
+	outsideDir := t.TempDir()
+	convID := identity.ConvID("conv-handoff-infer-1")
+	if err := store.SetMeta(db.Q, store.KeySessionWorkspace(convID), store.SessionWorkspace{
+		Cwd:       wsDir,
+		UpdatedTs: 5000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	postHandoff := func(body string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/handoff", strings.NewReader(body))
+		req.Host = "127.0.0.1:8765"
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/handoff (%s): got %d (%s)", body, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// Empty cwd falls back to store meta workspace
+	resp := postHandoff(`{"conversationId":"conv-handoff-infer-1","mode":"agent"}`)
+	brief := resp["brief"].(map[string]any)
+	if gotWs, _ := brief["workspace"].(string); gotWs == "" {
+		t.Fatalf("expected inferred workspace in brief, got %v", brief)
+	}
+
+	// External cwd not in known worktrees is rejected (empty workspace)
+	respOut := postHandoff(fmt.Sprintf(`{"conversationId":"conv-handoff-infer-1","mode":"agent","cwd":%q}`, outsideDir))
+	briefOut := respOut["brief"].(map[string]any)
+	if gotWs, _ := briefOut["workspace"].(string); gotWs != "" {
+		t.Fatalf("expected unallowed external cwd rejected, got %q", gotWs)
+	}
+
+	// Unconfirmed conversation in agent mode skips workspace inference
+	respUnconf := postHandoff(`{"scope":"conversation","conversationId":"default","mode":"agent"}`)
+	briefUnconf := respUnconf["brief"].(map[string]any)
+	if gotWs, _ := briefUnconf["workspace"].(string); gotWs != "" {
+		t.Fatalf("expected unconfirmed conversation to skip workspace inference, got %q", gotWs)
+	}
+}

@@ -115,7 +115,13 @@ func hasEnvSecretHint(s string) bool {
 }
 
 var (
-	placeholderValueRE = regexp.MustCompile(`(?i)^(?:your[_-]|example|changeme|placeholder|dummy|fake[_-]|mock[_-]|sample[_-]|redacted|\[redacted|\$\{|\{\{|<[^>]+>|\*{4,}|x{6,}|0{8,}|123456)`)
+	pemBeginRE           = regexp.MustCompile(`-----BEGIN ((?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?)-----`)
+	pemArmorHeaderRE     = regexp.MustCompile(`(?i)^[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|MessageID|Hash|Charset):[ \t]*[^\r\n]*$`)
+	pemBase64LineRE      = regexp.MustCompile(`^[ \t]*[A-Za-z0-9+/=_-]+[ \t]*$`)
+	pemTruncatedBase64RE = regexp.MustCompile(`(?i)^([ \t]*[A-Za-z0-9+/=]{16,})(?:\.\.\.|…|[ \t]*\[trunc)`)
+	pemPartialEndRE      = regexp.MustCompile(`^[ \t]*-{1,5}END(?:[ A-Z0-9-]{0,48})?[ \t]*$`)
+	pemFullEndLineRE     = regexp.MustCompile(`^[ \t]*-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----[ \t]*$`)
+	placeholderValueRE   = regexp.MustCompile(`(?i)^(?:your[_-]|example|changeme|placeholder|dummy|fake[_-]|mock[_-]|sample[_-]|redacted|\[redacted|\$\{|\{\{|<[^>]+>|\*{4,}|x{6,}|0{8,}|123456)`)
 	codeExprValueRE    = regexp.MustCompile(`(?i)^(?:process\.env\.|os\.environ|env\.|config\.|opts\.|options\.|args\.|this\.)`)
 	diagUpperIdentRE   = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)+$`)
 	diagSecretWordRE   = regexp.MustCompile(`(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)`)
@@ -147,18 +153,196 @@ func isSeparateDiagnostic(prefix, value, suffix, text string, end int) bool {
 	return diagCheckWordRE.MatchString(value) && diagEndMarkerRE.MatchString(rest)
 }
 
-var secretRules = []secretRule{
-	{
-		kind:     "PRIVATE_KEY",
-		mayMatch: func(s string) bool { return strings.Contains(s, "-----BEGIN ") },
-		re:       regexp.MustCompile(`-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----[\s\S]+?-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----`),
-		replace: func(match string, _ []string, _ string, _ int) string {
-			if len(match) > 16512 {
-				return match
+func isPEMBase64Byte(ch byte) bool {
+	return (ch >= 'A' && ch <= 'Z') ||
+		(ch >= 'a' && ch <= 'z') ||
+		(ch >= '0' && ch <= '9') ||
+		ch == '+' || ch == '/' || ch == '='
+}
+
+// findPrivateKeySpans locates complete, >16KB, truncated, and JSON-escaped PEM
+// private-key blocks in linear O(N) time while bounding footer scans so repeated
+// bare BEGIN markers never rescan to EOF.
+func findPrivateKeySpans(text string) [][2]int {
+	if !strings.Contains(text, "-----BEGIN ") {
+		return nil
+	}
+	var spans [][2]int
+	pos := 0
+	for pos < len(text) {
+		loc := pemBeginRE.FindStringSubmatchIndex(text[pos:])
+		if loc == nil {
+			break
+		}
+		beginStart := pos + loc[0]
+		afterBegin := pos + loc[1]
+		label := text[pos+loc[2] : pos+loc[3]]
+		exactEndMarker := "-----END " + label + "-----"
+
+		// 1. Only an END starting before the next BEGIN can close this block.
+		// Bound the search so repeated bare headers do not rescan the entire suffix.
+		nextBeginRel := strings.Index(text[afterBegin:], "-----BEGIN ")
+		nextBegin := -1
+		limit := len(text)
+		if nextBeginRel >= 0 {
+			nextBegin = afterBegin + nextBeginRel
+			if candLimit := nextBegin + len(exactEndMarker) - 1; candLimit < limit {
+				limit = candLimit
 			}
-			return "[REDACTED:PRIVATE_KEY]"
-		},
-	},
+		}
+		if endOffset := strings.Index(text[afterBegin:limit], exactEndMarker); endOffset >= 0 {
+			blockEnd := afterBegin + endOffset + len(exactEndMarker)
+			spans = append(spans, [2]int{beginStart, blockEnd})
+			// Malformed adjacent blocks can share delimiter hyphens.
+			if nextBegin >= 0 && nextBegin < blockEnd {
+				pos = nextBegin
+			} else {
+				pos = blockEnd
+			}
+			continue
+		}
+
+		// 2. Truncated PEM block inside a JSON-escaped single-line string (`\n` / `\r\n`).
+		if strings.HasPrefix(text[afterBegin:], `\n`) || strings.HasPrefix(text[afterBegin:], `\r\n`) {
+			idx := afterBegin
+			hasBody := false
+			for idx < len(text) {
+				ch := text[idx]
+				if ch == '"' || ch == '\'' || ch == '\r' || ch == '\n' || ch == '}' {
+					break
+				}
+				if ch == '\\' {
+					if idx+1 < len(text) && (text[idx+1] == 'n' || text[idx+1] == 'r' || text[idx+1] == 't') {
+						idx += 2
+						continue
+					}
+					break
+				}
+				if isPEMBase64Byte(ch) {
+					hasBody = true
+					idx++
+				} else if ch == ' ' || ch == '_' || ch == ':' || ch == '\t' || ch == '-' {
+					idx++
+				} else {
+					break
+				}
+			}
+			if hasBody && idx > afterBegin {
+				spans = append(spans, [2]int{beginStart, idx})
+				pos = idx
+				continue
+			}
+		}
+
+		// 3. Truncated multi-line PEM block (missing `-----END ...-----` footer).
+		p := afterBegin
+		for p < len(text) && (text[p] == ' ' || text[p] == '\t') {
+			p++
+		}
+		if p+1 < len(text) && text[p] == '\r' && text[p+1] == '\n' {
+			p += 2
+		} else if p < len(text) && text[p] == '\n' {
+			p++
+		}
+		if p > afterBegin && (text[p-1] == '\n' || text[p-1] == '\r') {
+			lineStart := p
+			consumedEnd := afterBegin
+			hasBody := false
+			seenBase64 := false
+			for lineStart < len(text) {
+				nlRel := strings.IndexByte(text[lineStart:], '\n')
+				lineEnd := len(text)
+				if nlRel >= 0 {
+					lineEnd = lineStart + nlRel
+				}
+				rawLine := text[lineStart:lineEnd]
+				if len(rawLine) > 0 && rawLine[len(rawLine)-1] == '\r' {
+					rawLine = rawLine[:len(rawLine)-1]
+				}
+				if strings.TrimSpace(rawLine) == "" {
+					if nlRel < 0 {
+						break
+					}
+					lineStart = lineEnd + 1
+					continue
+				}
+				if pemFullEndLineRE.MatchString(rawLine) {
+					consumedEnd = lineEnd
+					hasBody = true
+					break
+				}
+				if !seenBase64 && pemArmorHeaderRE.MatchString(rawLine) {
+					consumedEnd = lineEnd
+					hasBody = true
+				} else if pemBase64LineRE.MatchString(rawLine) {
+					seenBase64 = true
+					consumedEnd = lineEnd
+					hasBody = true
+				} else if pemPartialEndRE.MatchString(rawLine) {
+					consumedEnd = lineEnd
+					hasBody = true
+					break
+				} else {
+					if m := pemTruncatedBase64RE.FindStringSubmatchIndex(rawLine); m != nil {
+						consumedEnd = lineStart + m[3]
+						hasBody = true
+					}
+					break
+				}
+				if nlRel < 0 {
+					break
+				}
+				lineStart = lineEnd + 1
+			}
+			if hasBody && consumedEnd > afterBegin {
+				spans = append(spans, [2]int{beginStart, consumedEnd})
+				pos = consumedEnd
+				continue
+			}
+		} else {
+			// 4. Inline single-line truncated PEM with base64 body right after header.
+			idx := afterBegin
+			for idx < len(text) && (text[idx] == ' ' || text[idx] == '\t') {
+				idx++
+			}
+			bodyStart := idx
+			for idx < len(text) && isPEMBase64Byte(text[idx]) {
+				idx++
+			}
+			if idx-bodyStart >= 8 {
+				spans = append(spans, [2]int{beginStart, idx})
+				pos = idx
+				continue
+			}
+		}
+
+		pos = afterBegin
+	}
+	return spans
+}
+
+func redactPrivateKeyBlocks(text string) (string, int) {
+	spans := findPrivateKeySpans(text)
+	if len(spans) == 0 {
+		return text, 0
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	cursor := 0
+	for _, sp := range spans {
+		if sp[0] > cursor {
+			b.WriteString(text[cursor:sp[0]])
+		}
+		b.WriteString("[REDACTED:PRIVATE_KEY]")
+		if sp[1] > cursor {
+			cursor = sp[1]
+		}
+	}
+	b.WriteString(text[cursor:])
+	return b.String(), len(spans)
+}
+
+var secretRules = []secretRule{
 	{
 		kind:     "ANTHROPIC_KEY",
 		mayMatch: func(s string) bool { return strings.Contains(s, "sk-ant-") },
@@ -390,7 +574,7 @@ func Redact(s string) (out string, hits int) {
 		return s, 0
 	}
 	if !strings.ContainsRune(s, '\x1b') {
-		out = s
+		out, hits = redactPrivateKeyBlocks(s)
 		for _, rule := range secretRules {
 			nextOut, ruleHits, _ := applyRulePlain(out, rule)
 			out = nextOut
@@ -402,6 +586,40 @@ func Redact(s string) (out string, hits int) {
 	plain, plainToRaw := stripANSIWithMap(s)
 	out = s
 	if len(plain) >= 11 {
+		if pemSpans := findPrivateKeySpans(plain); len(pemSpans) > 0 {
+			var b strings.Builder
+			b.Grow(len(out))
+			last := 0
+			changed := false
+			for _, sp := range pemSpans {
+				if sp[0] < 0 || sp[1] <= sp[0] {
+					continue
+				}
+				rawStart := plainToRaw[sp[0]]
+				rawEnd := plainToRaw[sp[1]-1] + 1
+				if rawEnd > len(out) || rawEnd <= rawStart {
+					continue
+				}
+				if rawStart < last {
+					rawStart = last
+				}
+				if rawEnd <= rawStart {
+					continue
+				}
+				b.WriteString(out[last:rawStart])
+				b.WriteString("[REDACTED:PRIVATE_KEY]")
+				last = rawEnd
+				hits++
+				changed = true
+			}
+			if changed {
+				b.WriteString(out[last:])
+				out = b.String()
+				if strings.ContainsRune(out, '\x1b') {
+					plain, plainToRaw = stripANSIWithMap(out)
+				}
+			}
+		}
 		for _, rule := range secretRules {
 			if !strings.ContainsRune(out, '\x1b') {
 				nextOut, ruleHits, _ := applyRulePlain(out, rule)
@@ -458,6 +676,9 @@ func Redact(s string) (out string, hits int) {
 	}
 	// Second pass directly on raw text catches secrets embedded inside OSC payloads
 	// (e.g. OSC 8 hyperlinks or OSC 0 titles) or immediately following an unrecognized ESC.
+	nextOut, pemHits := redactPrivateKeyBlocks(out)
+	out = nextOut
+	hits += pemHits
 	for _, rule := range secretRules {
 		nextOut, ruleHits, _ := applyRulePlain(out, rule)
 		out = nextOut

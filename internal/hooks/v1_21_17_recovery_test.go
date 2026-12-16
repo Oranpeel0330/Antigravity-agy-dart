@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agy-dart/internal/config"
 	"agy-dart/internal/identity"
@@ -191,5 +192,90 @@ func TestPreToolUseBuiltinPrecedenceOverProjectFilter(t *testing.T) {
 	}
 	if !strings.Contains(out, "git-status") {
 		t.Fatalf("expected built-in git-status rewrite, got: %s", out)
+	}
+}
+
+func TestPreInvocationAnchorPreservesDecisionsLiteralsAndAgedProbes(t *testing.T) {
+	ws := t.TempDir()
+	brainRoot := filepath.Join(ws, "brain")
+	convID := "conv-v1222-anchor"
+	logsDir := filepath.Join(brainRoot, convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(ws, "ctx.db")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failCode := 1
+	passedFalse := false
+	probeCmd := "cli-validate-name test-a"
+	_, err = db.RecordVerification(identity.SessionID(convID), store.Verification{
+		Kind:           "test",
+		Name:           "neg-probe",
+		RuleID:         "run_checks",
+		Command:        probeCmd,
+		ExitCode:       &failCode,
+		Passed:         &passedFalse,
+		Summary:        "Checks: 0/1 passed, 1 failed",
+		FailedCommands: []store.BatchCheckItem{{Name: "neg-probe", Command: probeCmd}},
+	})
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	iso := func(sec int) string { return now.Add(time.Duration(sec) * time.Second).Format("2006-01-02T15:04:05.000Z") }
+	exact := "只允许在本项目把 record-a7254f.txt 末尾新增一行「雪松  782\t🍀」，保留第一行"
+	longRule := "禁止修改 " + strings.Repeat("a", 87) + ".txt"
+	txPath := filepath.Join(logsDir, "transcript.jsonl")
+	lines := []string{
+		`{"type":"USER_INPUT","step_index":0,"created_at":"` + iso(-40) + `","content":"` + longRule + `。` + strings.ReplaceAll(exact, "\t", `\t`) + `"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":1,"status":"DONE","created_at":"` + iso(-30) + `","tool_calls":[{"id":"p1","name":"run_checks","args":{"commands":[{"name":"neg-probe","command":"` + probeCmd + `"}]}}]}`,
+		`{"type":"TOOL_RESULT","step_index":2,"tool_call_id":"p1","created_at":"` + iso(-20) + `","content":"failed"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","created_at":"` + iso(-15) + `","content":"ok"}`,
+		`{"type":"USER_INPUT","step_index":4,"created_at":"` + iso(5) + `","content":"second turn"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":5,"status":"DONE","created_at":"` + iso(10) + `","content":"ok"}`,
+		`{"type":"USER_INPUT","step_index":6,"created_at":"` + iso(15) + `","content":"third turn"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":7,"status":"DONE","created_at":"` + iso(20) + `","content":"ok"}`,
+		`{"type":"CHECKPOINT","step_index":8,"compacted":true,"created_at":"` + iso(25) + `"}`,
+	}
+	if err := os.WriteFile(txPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                       dbPath,
+			"AGY_DART_POST_COMPACT_AUTO_INJECT":      "1",
+			"AGY_DART_IDLE_WAKEUP_GUARD":             "off",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":        "1",
+			"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": convID,
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  0,
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	steps, _ := m["injectSteps"].([]any)
+	if len(steps) != 1 {
+		t.Fatalf("expected 1 injectStep, got %v", m)
+	}
+	txt := steps[0].(map[string]any)["systemMessage"].(map[string]any)["systemMessage"].(string)
+	if !strings.Contains(txt, "- User instructions:") {
+		t.Fatalf("expected User instructions label for decision, got:\n%s", txt)
+	}
+	if !strings.Contains(txt, exact) {
+		t.Fatalf("expected exact literal whitespace preserved, got:\n%s", txt)
+	}
+	if strings.Contains(txt, "Failing checks:") {
+		t.Fatalf("aged ad-hoc probe should not appear in Failing checks after 2 turns:\n%s", txt)
 	}
 }

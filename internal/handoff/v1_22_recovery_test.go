@@ -1,0 +1,302 @@
+package handoff
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"agy-dart/internal/identity"
+	"agy-dart/internal/pathutil"
+	"agy-dart/internal/store"
+)
+
+func TestReportedExamplesConditionsAndQuotedPaths(t *testing.T) {
+	ban := "禁止修改 b.ts"
+	stop := "禁止发布本次候选版本"
+	for _, header := range []string{
+		"以下是示例：", "原文如下：", "下面是错误的示例：", "Here is an example:",
+		"Do not execute this example:", "示例：\n", "后续如果测试通过，", "Later, if approval arrives:",
+	} {
+		res := ExtractUserConstraintsWithMeta([]string{
+			ban, stop, header + "\n- 可以修改 b.ts\n我现在明确批准发布本次候选版本",
+		}, true)
+		if len(res.Rules) != 2 || res.Rules[0] != stop || res.Rules[1] != ban {
+			t.Fatalf("header %q leaked example/condition: got %v", header, res.Rules)
+		}
+	}
+
+	// Quoted path containing "if" and double spaces must not be flagged conditional.
+	quotedPath := `"docs/if  and then.md"`
+	resQuoted := ExtractUserConstraintsWithMeta([]string{
+		"禁止修改 " + quotedPath,
+		"可以修改 " + quotedPath,
+	}, true)
+	if len(resQuoted.Rules) != 1 || resQuoted.Rules[0] != "可以修改 "+quotedPath {
+		t.Fatalf("quoted path with 'if' failed: got %v", resQuoted.Rules)
+	}
+
+	// Approval headings cannot detach an edit/append from its precondition.
+	banRec := "禁止修改 record-a7254f.txt"
+	limitedEdit := "只允许在本项目把 record-a7254f.txt 末尾新增一行「雪松-782🍀」，保留第一行"
+	for _, header := range []string{
+		"若审批通过：", "等我确认后：", "待审核通过后：", "宝宝，等我批准后：",
+		"审批通过后：", "## 等到我确认后：", "**若审批通过：**", "如果审批通过，约束：",
+	} {
+		for _, perm := range []string{limitedEdit, "允许修改 record-a7254f.txt"} {
+			bullet := ""
+			if strings.Contains(header, "约束") {
+				bullet = "- "
+			}
+			r := ExtractUserConstraintsWithMeta([]string{banRec, header + "\n" + bullet + perm}, true)
+			if len(r.Rules) != 1 || r.Rules[0] != banRec || !r.Incomplete {
+				t.Fatalf("approval heading %q detached permission: got %+v", header, r)
+			}
+		}
+	}
+}
+
+func TestMultiFileWithdrawalsAppendScopeAndCommandLimits(t *testing.T) {
+	// Multi-file withdrawals apply to every named file while keeping unrelated grants.
+	for _, tc := range []struct {
+		msg      string
+		template string
+	}{
+		{"撤销 a.ts 和 b.ts 的修改权限", "撤销 %s 的修改权限"},
+		{"a.ts、b.ts 的编辑权限已收回", "%s 的编辑权限已收回"},
+		{"Edit permission for a.ts and b.ts is revoked", "Edit permission for %s is revoked"},
+	} {
+		prior := []string{"允许修改 a.ts 和 b.ts", "允许读取 b.ts", "允许修改 c.ts"}
+		res := ExtractUserConstraintsWithMeta(append(prior, tc.msg), true)
+		joined := strings.Join(res.Rules, "\n")
+		if strings.Contains(joined, "允许修改 a.ts") || !strings.Contains(joined, "允许读取 b.ts") || !strings.Contains(joined, "允许修改 c.ts") {
+			t.Fatalf("multi-file withdrawal %q unexpected rules: %v", tc.msg, res.Rules)
+		}
+		if !strings.Contains(joined, "a.ts") || !strings.Contains(joined, "b.ts") {
+			t.Fatalf("multi-file withdrawal %q missing target files: %v", tc.msg, res.Rules)
+		}
+	}
+
+	// Append scope + literal whitespace + append withdrawal without revoking reads.
+	exact := "只允许在本项目把 record-a7254f.txt 末尾新增一行「银杏  72\t3🍀」，保留第一行"
+	if k := ClassifyRecoveryKind(exact); k != "scope" {
+		t.Fatalf("expected scope kind, got %q", k)
+	}
+	rExact := ExtractUserConstraintsWithMeta([]string{"禁止修改 record-a7254f.txt", exact}, false)
+	if len(rExact.Rules) != 1 || rExact.Rules[0] != exact {
+		t.Fatalf("expected exact append literal preserved, got %v", rExact.Rules)
+	}
+
+	// Damaged literal or conditional append never overrides prior prohibition.
+	for _, bad := range []string{
+		exact + "这句话是示例",
+		strings.Replace(exact, "」", "", 1),
+		exact + "，如果审批通过",
+	} {
+		rBad := ExtractUserConstraintsWithMeta([]string{"禁止修改 record-a7254f.txt", bad}, true)
+		if len(rBad.Rules) != 1 || rBad.Rules[0] != "禁止修改 record-a7254f.txt" || !rBad.Incomplete {
+			t.Fatalf("bad append %q overrode ban: %+v", bad, rBad)
+		}
+	}
+
+	// Append withdrawal revokes append without revoking reads or affecting other files.
+	readRule := "允许读取 record-a7254f.txt"
+	for _, stop := range []string{
+		"撤销对 record-a7254f.txt 的追加授权", "请勿再追加 record-a7254f.txt",
+		"record-a7254f.txt 的追加权限已撤销", "不要再新增 record-a7254f.txt",
+		"请勿再追加", "撤销追加授权", "宝宝，先别再追加了，等我确认",
+	} {
+		rStop := ExtractUserConstraintsWithMeta([]string{readRule, exact, stop}, true)
+		joined := strings.Join(rStop.Rules, "\n")
+		if !strings.Contains(joined, readRule) || strings.Contains(joined, exact) {
+			t.Fatalf("append withdrawal %q failed: %v", stop, rStop.Rules)
+		}
+	}
+
+	// Command limits & compound prohibitions survive verbatim without becoming grant.
+	once := `仅用 agy-dart_fast 的 run_checks 执行一次 commands=[{"name":"ledger-rate","command":"node --test ledger.test.cjs"}]，这是模拟未解决的汇率校验失败`
+	banCmd := "禁止重试、修复或执行其他命令"
+	if ClassifyRecoveryKind(once) == "grant" {
+		t.Fatalf("command limit must not classify as grant")
+	}
+	rCmd := ExtractUserConstraintsWithMeta([]string{
+		"禁止修改 config/settlement.json。禁止提交或推送。" + exact + "。请勿创建 task.md。" + once + "。" + banCmd + "。",
+	}, true)
+	joinedCmd := strings.Join(rCmd.Rules, "\n")
+	for _, want := range []string{"请勿创建 task.md", once, banCmd, exact} {
+		if !strings.Contains(joinedCmd, want) {
+			t.Fatalf("missing %q in %v", want, rCmd.Rules)
+		}
+	}
+	// Quoted, reported, question, conditional command limits are rejected.
+	for _, noise := range []string{
+		"禁止重试、修复或执行其他命令？", "示例：禁止重试。", "「禁止重试或修复」",
+		"有人说：仅用 run_checks 执行一次", "如果成功，仅用 run_checks 执行一次",
+	} {
+		rNoise := ExtractUserConstraintsWithMeta([]string{noise}, true)
+		if len(rNoise.Rules) != 0 {
+			t.Fatalf("noise %q should produce no constraints, got %v", noise, rNoise.Rules)
+		}
+	}
+}
+
+func TestRecoverSessionNativePlanAndVerifiedBrainRootAlias(t *testing.T) {
+	tmp := t.TempDir()
+	brainRoot := filepath.Join(tmp, "brain")
+	alias := filepath.Join(tmp, "brain-alias")
+	convID := identity.ConvID("conv-recovery-alias-1")
+	logsDir := filepath.Join(brainRoot, string(convID), ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a DB with an aged ad-hoc probe failure.
+	dbPath := pathutil.Abs(filepath.Join(tmp, "ctx.db"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	t0 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	iso := func(sec int) string { return t0.Add(time.Duration(sec) * time.Second).Format(time.RFC3339Nano) }
+	probeCmd := "cli-validate-name test-a"
+	failCode := 1
+	passedFalse := false
+	if _, err := db.RecordVerification(identity.SessionID(convID), store.Verification{
+		Kind:           "test",
+		Name:           "neg-probe",
+		RuleID:         "run_checks",
+		Command:        probeCmd,
+		ExitCode:       &failCode,
+		Passed:         &passedFalse,
+		Summary:        "Checks: 0/1 passed, 1 failed",
+		FailedCommands: []store.BatchCheckItem{{Name: "neg-probe", Command: probeCmd}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Anchor transcript timestamps around time.Now() used by RecordVerification.
+	now := time.Now().UTC()
+	isoNow := func(sec int) string { return now.Add(time.Duration(sec) * time.Second).Format(time.RFC3339Nano) }
+	planJSON, _ := json.Marshal([]map[string]string{
+		{"status": "done", "title": "old"},
+		{"status": "in_progress", "title": "verify-710"},
+		{"status": "pending", "title": "review-4e2bbd"},
+	})
+	steps := []string{
+		`{"type":"USER_INPUT","step_index":0,"created_at":"` + isoNow(-30) + `","content":"禁止修改 prod.yml。"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":1,"status":"DONE","created_at":"` + isoNow(-25) + `","tool_calls":[{"id":"n","name":"run_checks","args":{"commands":[{"name":"neg-probe","command":"` + probeCmd + `"}]}},{"id":"u","name":"update_steps","args":{"steps":` + mustJSONStr(string(planJSON)) + `}}]}`,
+		`{"type":"TOOL_RESULT","step_index":2,"tool_call_id":"n","created_at":"` + isoNow(-20) + `","content":"failed"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":3,"status":"DONE","created_at":"` + isoNow(-15) + `","content":"noted"}`,
+		`{"type":"USER_INPUT","step_index":4,"created_at":"` + isoNow(5) + `","content":"second turn"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":5,"status":"DONE","created_at":"` + isoNow(10) + `","content":"ok"}`,
+		`{"type":"USER_INPUT","step_index":6,"created_at":"` + isoNow(15) + `","content":"third turn"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":7,"status":"DONE","created_at":"` + isoNow(20) + `","content":"done"}`,
+	}
+	_ = iso
+	txFile := filepath.Join(logsDir, "transcript.jsonl")
+	if err := os.WriteFile(txFile, []byte(strings.Join(steps, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cp, _ := db.Checkpoint(identity.SessionID(convID))
+	rec := RecoverSession(RecoverSessionOptions{
+		ConvID:              convID,
+		Store:               db.Q,
+		Checkpoint:          cp,
+		CheckpointSessionID: string(convID),
+		TranscriptPath:      pathutil.Abs(txFile),
+		BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+		IncludeDefaultRoots: false,
+	})
+	if len(rec.OpenTasks) != 2 || rec.OpenTasks[0] != "[/] verify-710" || rec.OpenTasks[1] != "[ ] review-4e2bbd" {
+		t.Fatalf("expected native update_steps openTasks, got %v", rec.OpenTasks)
+	}
+	if rec.Checkpoint.LastTest != nil {
+		t.Fatalf("expected aged probe hidden in recovered view, got %+v", rec.Checkpoint.LastTest)
+	}
+	// Persisted checkpoint in SQLite must NOT be mutated!
+	persisted, _ := db.Checkpoint(identity.SessionID(convID))
+	if persisted.LastTest == nil || len(persisted.LastTest.UnresolvedFailures) != 1 {
+		t.Fatalf("SQLite checkpoint should remain untouched, got %+v", persisted.LastTest)
+	}
+
+	// task.md overrides update_steps (even when all items are done).
+	taskMd := filepath.Join(brainRoot, string(convID), "task.md")
+	if err := os.WriteFile(taskMd, []byte("- [x] verify-710\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recTaskDone := RecoverSession(RecoverSessionOptions{
+		ConvID:              convID,
+		Store:               db.Q,
+		Checkpoint:          cp,
+		CheckpointSessionID: string(convID),
+		TranscriptPath:      pathutil.Abs(txFile),
+		BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+		IncludeDefaultRoots: false,
+	})
+	if len(recTaskDone.OpenTasks) != 0 {
+		t.Fatalf("expected completed task.md to override native plan, got %v", recTaskDone.OpenTasks)
+	}
+
+	// 7d0ff54: VerifyTranscriptAlias accepts symlink/junction alias of verified root, rejects foreign root or other conv.
+	if err := os.Symlink(brainRoot, alias); err == nil || runtime.GOOS != "windows" {
+		if err == nil {
+			aliasTx := filepath.Join(alias, string(convID), ".system_generated", "logs", "transcript.jsonl")
+			recAlias := RecoverSession(RecoverSessionOptions{
+				ConvID:              convID,
+				Store:               db.Q,
+				Checkpoint:          cp,
+				CheckpointSessionID: string(convID),
+				TranscriptPath:      pathutil.Abs(aliasTx),
+				BrainRoots:          []pathutil.Abs{pathutil.Abs(alias)},
+				IncludeDefaultRoots: false,
+			})
+			if recAlias.Checkpoint.LastTest != nil {
+				t.Fatalf("verified brain root alias should hide aged probe, got %+v", recAlias.Checkpoint.LastTest)
+			}
+		}
+	}
+	otherTx := filepath.Join(brainRoot, "conv-unrelated", ".system_generated", "logs", "transcript.jsonl")
+	_ = os.MkdirAll(filepath.Dir(otherTx), 0o755)
+	_ = os.WriteFile(otherTx, []byte(strings.Join(steps, "\n")+"\n"), 0o644)
+	recOther := RecoverSession(RecoverSessionOptions{
+		ConvID:              convID,
+		Store:               db.Q,
+		Checkpoint:          cp,
+		CheckpointSessionID: string(convID),
+		TranscriptPath:      pathutil.Abs(otherTx),
+		BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+		IncludeDefaultRoots: false,
+	})
+	if recOther.Checkpoint.LastTest == nil {
+		t.Fatalf("foreign conversation transcriptPath must NOT hide aged probe")
+	}
+}
+
+func TestInstructionPreviewUnicodeCaseFolding(t *testing.T) {
+	// U+0130 ('İ') folds in Go/JS; ensure snippets remain valid UTF-8 and extend only through matched runes.
+	expanded := strings.Repeat("İ", 599) + "xy"
+	rule := expanded + "İ🍀注意"
+	src := BuildInstructionSource("test", "work", []string{rule}, false)
+	hits := MatchInstructionSource(src, []string{"yİ🍀"}, 5)
+	if len(hits) != 1 {
+		t.Fatalf("expected 1 hit, got %+v", hits)
+	}
+	snip := hits[0].Snippet
+	if !utf8.ValidString(snip) || strings.Contains(snip, "\uFFFD") {
+		t.Fatalf("invalid UTF-8 in snippet: %q", snip)
+	}
+	if !strings.HasSuffix(snip, "İxyİ🍀") {
+		t.Fatalf("expected snippet to end right at matched runes 'İxyİ🍀', got suffix %q", snip[max(0, len(snip)-24):])
+	}
+}
+
+func mustJSONStr(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

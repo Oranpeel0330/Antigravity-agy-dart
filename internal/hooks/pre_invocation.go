@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"agy-dart/internal/config"
+	"agy-dart/internal/handoff"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/pathutil"
@@ -342,31 +343,76 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 		}
 	}
 
-	var redlineLine string
-	var omittedConstraintsLine string
-	if txPath != "" {
-		if res, err := transcript.RecoverUserInstructions(txPath); err == nil && len(res.Instructions) > 0 {
-			var parts []string
-			constraintsOmitted := res.Incomplete || len(res.Instructions) > 3
-			for i, inst := range res.Instructions {
-				if i >= 3 {
-					break
-				}
-				flat := strings.Join(strings.Fields(inst.Text), " ")
-				if flat != "" {
-					if len(flat) > 160 {
-						constraintsOmitted = true
-					}
-					parts = append(parts, utf8cap.Truncate(flat, 160))
-				}
-			}
-			if constraintsOmitted {
-				omittedConstraintsLine = fmt.Sprintf("- Some user constraints were omitted from this preview. Call %s for the remaining instructions. Verify permissions before acting. If unclear, ask the user.", resumeCall)
-			}
-			if len(parts) > 0 {
-				redlineLine = "- Redlines: " + strings.Join(parts, " | ")
-			}
+	var cp store.SessionCheckpoint
+	var checkpointSessionID string
+	hasCP := false
+	if db != nil && !c.ID.Direct.IsDefaultOrEmpty() && !strings.HasPrefix(strings.ToLower(string(c.ID.Direct)), "workspace:") {
+		if got, err := db.Checkpoint(identity.SessionID(c.ID.Direct)); err == nil {
+			cp = got
+			checkpointSessionID = string(c.ID.Direct)
+			hasCP = true
 		}
+	}
+
+	var dbQ store.Q
+	if db != nil {
+		dbQ = db.Q
+	}
+	inferredRoots := inferBrainRootsFromTranscriptPath(txPath, c.ID.Direct)
+	rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+		ConvID:              c.ID.Direct,
+		Store:               dbQ,
+		Checkpoint:          cp,
+		CheckpointSessionID: checkpointSessionID,
+		TranscriptPath:      txPath,
+		BrainRoots:          inferredRoots,
+		IncludeDefaultRoots: os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1",
+	})
+	if hasCP {
+		cp = rec.Checkpoint
+	}
+
+	// Preserve literal spaces/tabs inside instructions; drop any rule > 160B from preview rather than truncating it.
+	var wholeConstraints []string
+	constraintsOmitted := rec.UserConstraintsOmitted
+	rawSource := rec.UserConstraints
+	if len(rawSource) == 0 && txPath != "" {
+		if res, err := transcript.RecoverUserInstructions(txPath); err == nil && len(res.Instructions) > 0 {
+			texts := make([]string, 0, len(res.Instructions))
+			for _, ins := range res.Instructions {
+				texts = append(texts, ins.Text)
+			}
+			cMeta := handoff.ExtractUserConstraintsWithMeta(texts, false)
+			rawSource = cMeta.Rules
+			rec.HasUserDecision = cMeta.HasUserDecision
+			constraintsOmitted = cMeta.Incomplete
+		}
+	}
+	totalRuleCount := len(rec.FullUserConstraints)
+	if len(rawSource) > totalRuleCount {
+		totalRuleCount = len(rawSource)
+	}
+	for _, rawInst := range rawSource {
+		if len(wholeConstraints) >= 3 {
+			constraintsOmitted = true
+			break
+		}
+		flat := handoff.InstructionLine(rawInst, 0)
+		if flat == "" {
+			continue
+		}
+		if len(flat) > 160 {
+			constraintsOmitted = true
+			continue
+		}
+		wholeConstraints = append(wholeConstraints, flat)
+	}
+	if len(wholeConstraints) < totalRuleCount {
+		constraintsOmitted = true
+	}
+	constraintLabel := "Redlines"
+	if rec.HasUserDecision {
+		constraintLabel = "User instructions"
 	}
 
 	var segReport transcript.SegmentReport
@@ -388,15 +434,6 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 			if len(hotFiles) > maxAnchorHotFiles {
 				hotFiles = hotFiles[:maxAnchorHotFiles]
 			}
-		}
-	}
-
-	var cp store.SessionCheckpoint
-	hasCP := false
-	if db != nil && !c.ID.Direct.IsDefaultOrEmpty() && !strings.HasPrefix(strings.ToLower(string(c.ID.Direct)), "workspace:") {
-		if got, err := db.Checkpoint(identity.SessionID(c.ID.Direct)); err == nil {
-			cp = got
-			hasCP = true
 		}
 	}
 
@@ -439,14 +476,28 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 
 	var openTasksLine string
 	var openTasksOmittedLine string
-	if len(segReport.OpenTasks) > 0 {
+	rawOpenTasks := segReport.OpenTasks
+	rawOpenOmitted := segReport.OpenTasksOmitted
+	if dir, ok := handoff.ResolveConversationBrainDir(c.ID.Direct, inferredRoots, os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"); ok {
+		if _, statErr := os.Stat(filepath.Join(string(dir.RealConvDir), "task.md")); statErr == nil {
+			rawOpenTasks = rec.OpenTasks
+			rawOpenOmitted = rec.OpenTasksOmitted
+		} else if len(rawOpenTasks) == 0 && len(rec.OpenTasks) > 0 {
+			rawOpenTasks = rec.OpenTasks
+			rawOpenOmitted = rec.OpenTasksOmitted
+		}
+	} else if len(rawOpenTasks) == 0 && len(rec.OpenTasks) > 0 {
+		rawOpenTasks = rec.OpenTasks
+		rawOpenOmitted = rec.OpenTasksOmitted
+	}
+	if len(rawOpenTasks) > 0 {
 		var parts []string
-		tasksOmitted := segReport.OpenTasksOmitted || len(segReport.OpenTasks) > 4
-		for i, task := range segReport.OpenTasks {
+		tasksOmitted := rawOpenOmitted || len(rawOpenTasks) > 4
+		for i, task := range rawOpenTasks {
 			if i >= 4 {
 				break
 			}
-			flat := strings.Join(strings.Fields(task), " ")
+			flat := handoff.InstructionLine(task, 0)
 			if flat != "" {
 				if len(flat) > 100 || strings.HasSuffix(flat, "...") {
 					tasksOmitted = true
@@ -455,21 +506,11 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 			}
 		}
 		if tasksOmitted {
-			openTasksOmittedLine = "- Partial task list. Check task.md for remaining items."
+			openTasksOmittedLine = "- Partial task list. Check task.md or the current conversation plan for remaining items."
 		}
 		if len(parts) > 0 {
 			openTasksLine = "- Open tasks: " + strings.Join(parts, " | ")
 		}
-	}
-
-	prioritySections := make([]string, 0, 7)
-	for _, sec := range []string{omittedConstraintsLine, redlineLine, skillsLine, hotFilesLine, failingLine, openTasksOmittedLine, openTasksLine} {
-		if sec != "" {
-			prioritySections = append(prioritySections, sec)
-		}
-	}
-	if len(prioritySections) == 0 {
-		return ""
 	}
 
 	header := strings.Join([]string{
@@ -484,8 +525,62 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 	if bodyBudget < 32 {
 		bodyBudget = 32
 	}
-	assembledBody := assemblePrioritySections(prioritySections, bodyBudget)
-	anchor := header + "\n" + assembledBody + "\n" + footer
+
+	// Select whole constraints that fit without ever cutting an authorization mid-rule.
+	fullWarning := fmt.Sprintf("- Some user constraints were omitted from this preview. Call %s for the remaining instructions. Verify permissions before acting. If unclear, ask the user.", resumeCall)
+	shortWarning := "- Some user constraints were omitted. Call ctx_resume before acting."
+	instructionsBlock := ""
+	for count := len(wholeConstraints); count >= 0; count-- {
+		omitted := constraintsOmitted || count < totalRuleCount
+		var blockLines []string
+		if omitted {
+			blockLines = append(blockLines, fullWarning)
+		}
+		if count > 0 {
+			blockLines = append(blockLines, fmt.Sprintf("- %s: %s", constraintLabel, strings.Join(wholeConstraints[:count], " | ")))
+		}
+		cand, _ := security.Redact(strings.Join(blockLines, "\n"))
+		cand = strings.TrimSpace(cand)
+		if omitted && len(cand) > bodyBudget {
+			var shortLines []string
+			shortLines = append(shortLines, shortWarning)
+			if count > 0 {
+				shortLines = append(shortLines, fmt.Sprintf("- %s: %s", constraintLabel, strings.Join(wholeConstraints[:count], " | ")))
+			}
+			cand, _ = security.Redact(strings.Join(shortLines, "\n"))
+			cand = strings.TrimSpace(cand)
+		}
+		if len(cand) <= bodyBudget {
+			instructionsBlock = cand
+			break
+		}
+	}
+
+	remainingBudget := bodyBudget - len(instructionsBlock)
+	if instructionsBlock != "" {
+		remainingBudget--
+	}
+	var detailSections []string
+	for _, sec := range []string{skillsLine, hotFilesLine, failingLine, openTasksOmittedLine, openTasksLine} {
+		if sec != "" {
+			detailSections = append(detailSections, sec)
+		}
+	}
+	detailsBlock := ""
+	if remainingBudget > 0 && len(detailSections) > 0 {
+		detailsBlock = assemblePrioritySections(detailSections, remainingBudget)
+	}
+	var bodyParts []string
+	if instructionsBlock != "" {
+		bodyParts = append(bodyParts, instructionsBlock)
+	}
+	if detailsBlock != "" {
+		bodyParts = append(bodyParts, detailsBlock)
+	}
+	if len(bodyParts) == 0 {
+		return ""
+	}
+	anchor := header + "\n" + strings.Join(bodyParts, "\n") + "\n" + footer
 	if len(anchor) > maxBytes {
 		anchor = utf8cap.Truncate(anchor, maxBytes)
 	}
@@ -496,6 +591,29 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 		}
 	}
 	return anchor
+}
+
+func inferBrainRootsFromTranscriptPath(txPath pathutil.Abs, convID identity.ConvID) []pathutil.Abs {
+	if txPath == "" || convID == "" {
+		return nil
+	}
+	cid := string(convID)
+	cur := filepath.Dir(string(txPath))
+	for i := 0; i < 6; i++ {
+		if filepath.Base(cur) == cid {
+			parent := filepath.Dir(cur)
+			if parent != "" && parent != cur {
+				return []pathutil.Abs{pathutil.Abs(parent)}
+			}
+			break
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	return nil
 }
 
 func formatHotFileAnchorItem(hf transcript.HotFile) string {

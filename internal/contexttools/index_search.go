@@ -636,6 +636,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 
 	sourceID := strings.TrimSpace(args.SourceID)
 	isInstructionSource := strings.HasPrefix(sourceID, "user-instructions:")
+	isReadHistorySource := strings.HasPrefix(sourceID, "read-history:")
 	if args.ByteOffset != nil {
 		if *args.ByteOffset < 0 {
 			return mcp.Errorf("Tool error (ctx_search): Parameter 'byteOffset' must be a non-negative integer")
@@ -657,29 +658,39 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	// Host identity protection for user-instructions:* handles: args.SessionID never overrides host _meta.
+	instructionWindowOnly := isInstructionSource && args.Ord != nil
 	var indexSessionID identity.SessionID
 	var directConvID identity.ConvID
 	identityMismatch := false
+	var hostID identity.ConvID
 	if isInstructionSource {
 		indexSessionID, directConvID = d.resolveSession(c, cr, true, args.SessionID, "")
-		hostID := identity.SanitizeConvID(c.Meta.ConversationID)
+		hostID = identity.SanitizeConvID(c.Meta.ConversationID)
 		if hostID == "" {
 			hostID = identity.SanitizeConvID(c.Meta.SessionID)
 		}
 		reqID := identity.SanitizeConvID(args.SessionID)
-		if hostID != "" && reqID != "" && hostID != reqID {
+		var issuedEnt *issuedInstructionEntry
+		if d.issuedInstructions != nil {
+			if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
+				issuedEnt = &ent
+			}
+		}
+		if args.SessionID != "" && (reqID == "" || (hostID != "" && hostID != reqID)) {
 			identityMismatch = true
 			directConvID = ""
 		} else if hostID != "" {
 			directConvID = hostID
 		} else if reqID != "" {
 			directConvID = reqID
+		} else if issuedEnt != nil {
+			directConvID = issuedEnt.convID
 		}
 	} else {
 		indexSessionID, directConvID = d.resolveSession(c, cr, false, args.SessionID, "")
 	}
 	sessionID := indexSessionID
-	if scope == "all" || scope == "worktree" {
+	if scope == "all" || scope == "worktree" || instructionWindowOnly {
 		sessionID = ""
 	}
 
@@ -718,29 +729,58 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 
 		var win *store.ChunkWindowResult
-		if isInstructionSource {
+		includeDefault := !d.DisableDefaultBrainRoots && os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"
+		if isReadHistorySource && confirmed && directConvID != "" {
+			if w, ok := expandReadHistoryWindow(db, directConvID, string(cr.Logical()), sourceID, *args.Ord, around, d.BrainRoots, includeDefault); ok {
+				win = w
+			}
+		} else if isInstructionSource {
 			var resolvedSrc *handoff.UserInstructionSource
+			var ent *issuedInstructionEntry
 			if !identityMismatch && d.issuedInstructions != nil {
-				if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
-					if ent.convID == "" || ent.convID == directConvID {
-						sCopy := ent.src
-						resolvedSrc = &sCopy
+				if e, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
+					if e.convID == "" || e.convID == directConvID {
+						ent = &e
 					}
 				}
 			}
-			if !identityMismatch && resolvedSrc == nil && directConvID != "" {
-				if tPath, tErr := transcript.LocateTranscript(directConvID); tErr == nil {
-					if ir, iErr := transcript.RecoverUserInstructions(tPath); iErr == nil && len(ir.Instructions) > 0 {
-						rules := make([]string, 0, len(ir.Instructions))
-						for _, inst := range ir.Instructions {
-							rules = append(rules, inst.Text)
-						}
-						src := handoff.BuildInstructionSource(string(directConvID), string(cr.Logical()), rules, ir.Incomplete)
+			// Only a handle issued by this server can supply a missing Desktop root.
+			boundWorkspace := string(cr.Logical())
+			canUseBoundWorkspace := instructionWindowOnly && hostID == "" && !confirmed && strings.TrimSpace(args.Cwd) == "" && ent != nil && ent.convID == directConvID
+			if canUseBoundWorkspace {
+				boundWorkspace = ent.src.CwdKey
+			}
+			wsMatches := ent != nil && ent.src.CwdKey == boundWorkspace
+
+			if !identityMismatch && directConvID != "" {
+				var tPath pathutil.Abs
+				if dir, ok := handoff.ResolveConversationBrainDir(directConvID, d.BrainRoots, includeDefault); ok {
+					tPath, _ = handoff.FindConversationTranscripts(dir)
+				} else if p, tErr := transcript.LocateTranscript(directConvID, d.BrainRoots...); tErr == nil {
+					tPath = p
+				}
+				if tPath != "" {
+					rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+						ConvID:              directConvID,
+						TranscriptPath:      tPath,
+						BrainRoots:          d.BrainRoots,
+						IncludeDefaultRoots: includeDefault,
+						ConstraintDetail:    true,
+					})
+					if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
+						_, prevOmitted := handoff.BuildInstructionPreview(rec.FullUserConstraints, nil)
+						src := handoff.BuildInstructionSource(string(directConvID), boundWorkspace, rec.FullUserConstraints, prevOmitted || rec.UserConstraintsOmitted)
 						if src.SourceID == sourceID || sourceID == "user-instructions:"+string(directConvID) {
 							resolvedSrc = &src
 						}
 					}
+				} else if wsMatches {
+					sCopy := ent.src
+					resolvedSrc = &sCopy
 				}
+			} else if wsMatches {
+				sCopy := ent.src
+				resolvedSrc = &sCopy
 			}
 			if resolvedSrc != nil {
 				if w, ok := handoff.InstructionWindow(*resolvedSrc, *args.Ord, around); ok {
@@ -853,9 +893,26 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		_, _ = db.EnforceMaxSize(ctx, int64(snap.MaxDatabaseSizeMB)*1024*1024)
 	}
 
-	if len(targetPaths) == 0 && scope == "session" && confirmed && directConvID != "" && (sourceID == "" || strings.HasPrefix(sourceID, "read-history:") || strings.HasPrefix(sourceID, "user-instructions:")) {
-		if tPath, tErr := transcript.LocateTranscript(directConvID); tErr == nil {
-			if sourceID == "" || strings.HasPrefix(sourceID, "read-history:") {
+	if len(targetPaths) == 0 && scope == "session" && confirmed && directConvID != "" && (sourceID == "" || isReadHistorySource || isInstructionSource) {
+		includeDefault := !d.DisableDefaultBrainRoots && os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"
+		var tPath pathutil.Abs
+		if dir, ok := handoff.ResolveConversationBrainDir(directConvID, d.BrainRoots, includeDefault); ok {
+			tPath, _ = handoff.FindConversationTranscripts(dir)
+		} else if p, tErr := transcript.LocateTranscript(directConvID, d.BrainRoots...); tErr == nil {
+			tPath = p
+		}
+		if sourceID == "" || isReadHistorySource {
+			rhHits, rhMatches := searchReadHistory(db, directConvID, string(cr.Logical()), sourceID, queries, offset, limit, res.TotalMatches, d.BrainRoots, includeDefault)
+			if rhMatches > 0 {
+				rem := limit - len(res.Hits)
+				if rem > 0 {
+					if len(rhHits) > rem {
+						rhHits = rhHits[:rem]
+					}
+					res.Hits = append(res.Hits, rhHits...)
+				}
+				res.TotalMatches += rhMatches
+			} else if tPath != "" && len(res.Hits) == 0 {
 				if rh, rErr := transcript.RecoverReadHistory(tPath, cr.Logical()); rErr == nil {
 					for _, rec := range rh.Records {
 						if matchesAnyQuery(rec.Path+" "+rec.Summary, queries) {
@@ -870,29 +927,33 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 					}
 				}
 			}
-			if sourceID == "" || strings.HasPrefix(sourceID, "user-instructions:") {
-				var matched []store.Hit
-				if !identityMismatch && isInstructionSource && d.issuedInstructions != nil {
-					if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
-						if ent.convID == "" || ent.convID == directConvID {
-							matched = handoff.MatchInstructionSource(ent.src, queries, limit)
-						}
+		}
+		if (sourceID == "" || isInstructionSource) && tPath != "" {
+			var matched []store.Hit
+			if !identityMismatch && isInstructionSource && d.issuedInstructions != nil {
+				if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
+					if ent.convID == "" || ent.convID == directConvID {
+						matched = handoff.MatchInstructionSource(ent.src, queries, limit)
 					}
 				}
-				if !identityMismatch && len(matched) == 0 {
-					if ir, iErr := transcript.RecoverUserInstructions(tPath); iErr == nil && len(ir.Instructions) > 0 {
-						rules := make([]string, 0, len(ir.Instructions))
-						for _, inst := range ir.Instructions {
-							rules = append(rules, inst.Text)
-						}
-						src := handoff.BuildInstructionSource(string(directConvID), string(cr.Logical()), rules, ir.Incomplete)
-						matched = handoff.MatchInstructionSource(src, queries, limit)
-					}
+			}
+			if !identityMismatch && len(matched) == 0 {
+				rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+					ConvID:              directConvID,
+					TranscriptPath:      tPath,
+					BrainRoots:          d.BrainRoots,
+					IncludeDefaultRoots: includeDefault,
+					ConstraintDetail:    true,
+				})
+				if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
+					_, prevOmitted := handoff.BuildInstructionPreview(rec.FullUserConstraints, nil)
+					src := handoff.BuildInstructionSource(string(directConvID), string(cr.Logical()), rec.FullUserConstraints, prevOmitted || rec.UserConstraintsOmitted)
+					matched = handoff.MatchInstructionSource(src, queries, limit)
 				}
-				for _, mh := range matched {
-					res.Hits = append(res.Hits, mh)
-					res.TotalMatches++
-				}
+			}
+			for _, mh := range matched {
+				res.Hits = append(res.Hits, mh)
+				res.TotalMatches++
 			}
 		}
 	}

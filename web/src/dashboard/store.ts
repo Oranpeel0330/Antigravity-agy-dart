@@ -1023,7 +1023,11 @@ export function createDashboardStore(deps: DashboardStoreDeps = {}): DashboardSt
     const sessionId = currentSessionId();
     const scope = state.scope;
 
-    void refreshQuotaInBackground();
+    const curQuotaSnap =
+      state.quota && 'quota' in state.quota ? state.quota.quota : state.island?.quota ?? null;
+    if (!manual || !curQuotaSnap || curQuotaSnap.available) {
+      void refreshQuotaInBackground();
+    }
 
     const statsReq = api.request('/api/stats', {
       scope,

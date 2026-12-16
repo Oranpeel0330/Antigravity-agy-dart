@@ -77,7 +77,9 @@ func (c Captured) String() string {
 	return string(c.Bytes())
 }
 
-type captureWriter struct {
+type captureWriter = CaptureBuffer
+
+type CaptureBuffer struct {
 	mu      sync.Mutex
 	headMax int
 	tailMax int
@@ -89,20 +91,24 @@ type captureWriter struct {
 	onWrite func([]byte)
 }
 
-func newCaptureWriter(c Capture) *captureWriter {
+func NewCaptureBuffer(c Capture) *CaptureBuffer {
 	return newCaptureWriterWithHook(c, nil)
 }
 
-func newCaptureWriterWithHook(c Capture, onWrite func([]byte)) *captureWriter {
+func newCaptureWriter(c Capture) *CaptureBuffer {
+	return newCaptureWriterWithHook(c, nil)
+}
+
+func newCaptureWriterWithHook(c Capture, onWrite func([]byte)) *CaptureBuffer {
 	c = c.withDefaults()
-	return &captureWriter{
+	return &CaptureBuffer{
 		headMax: c.HeadMax,
 		tailMax: c.TailMax,
 		onWrite: onWrite,
 	}
 }
 
-func (w *captureWriter) Write(p []byte) (int, error) {
+func (w *CaptureBuffer) Write(p []byte) (int, error) {
 	w.mu.Lock()
 
 	n := len(p)
@@ -144,7 +150,11 @@ func (w *captureWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (w *captureWriter) snapshot() Captured {
+func (w *CaptureBuffer) snapshot() Captured {
+	return w.Snapshot()
+}
+
+func (w *CaptureBuffer) Snapshot() Captured {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -176,18 +186,21 @@ type Spec struct {
 	Stdin           io.Reader
 	Capture         Capture
 	Timeout         time.Duration
+	DrainAfterExit  time.Duration
 	WindowsVerbatim bool
 	OnStdout        func([]byte)
 	OnStderr        func([]byte)
 }
 
 type Result struct {
-	ExitCode int
-	Signal   string
-	TimedOut bool
-	Stdout   Captured
-	Stderr   Captured
-	Elapsed  time.Duration
+	ExitCode  int
+	Signal    string
+	TimedOut  bool
+	StdoutCut bool
+	StderrCut bool
+	Stdout    Captured
+	Stderr    Captured
+	Elapsed   time.Duration
 }
 
 // Run executes the command described by s, enforcing Timeout / ctx cancellation
@@ -203,16 +216,18 @@ func Run(ctx context.Context, s Spec) (Result, error) {
 	errCap := newCaptureWriterWithHook(s.Capture, s.OnStderr)
 
 	start := time.Now()
-	exitCode, timedOut, err := runCmd(ctx, s, outCap, errCap)
+	exitCode, timedOut, stdoutCut, stderrCut, err := runCmd(ctx, s, outCap, errCap)
 	elapsed := time.Since(start)
 
 	return Result{
-		ExitCode: exitCode,
-		Signal:   exitSignalFromErr(err),
-		TimedOut: timedOut,
-		Stdout:   outCap.snapshot(),
-		Stderr:   errCap.snapshot(),
-		Elapsed:  elapsed,
+		ExitCode:  exitCode,
+		Signal:    exitSignalFromErr(err),
+		TimedOut:  timedOut,
+		StdoutCut: stdoutCut,
+		StderrCut: stderrCut,
+		Stdout:    outCap.Snapshot(),
+		Stderr:    errCap.Snapshot(),
+		Elapsed:   elapsed,
 	}, err
 }
 

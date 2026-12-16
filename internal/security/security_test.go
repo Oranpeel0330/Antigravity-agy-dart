@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRedact(t *testing.T) {
@@ -530,5 +531,91 @@ func TestRedactPrefilterLosslessCoverage(t *testing.T) {
 
 	if hasEnvSecretHint("cacheKey := mapKey + tokenLen") {
 		t.Errorf("normal Go identifiers without secret stems should not trigger ENV_SECRET regex")
+	}
+}
+
+func TestRedactPEMBoundedFooterAndOverlappingDelimiters(t *testing.T) {
+	begin := "-----BEGIN PRIVATE KEY-----"
+	block := begin + "\nSYNTHETICBODY\n-----END PRIVATE KEY-----"
+	mask := "[REDACTED:PRIVATE_KEY]"
+
+	// Bare header before ordinary log text must keep intervening text intact and only redact the real block.
+	prefix := begin + "\nordinary log.\n"
+	out, hits := Redact(prefix + block + "\ntail")
+	if hits != 1 || out != prefix+mask+"\ntail" {
+		t.Fatalf("intervening text mismatch: hits=%d out=%q", hits, out)
+	}
+
+	// Adjacent blocks sharing delimiter hyphens (0..5 char overlap).
+	for overlap := 0; overlap <= 5; overlap++ {
+		in := block + block[overlap:] + "\ntail"
+		got, gHits := Redact(in)
+		want := mask + mask + "\ntail"
+		if gHits != 2 || got != want {
+			t.Fatalf("overlap=%d: got=(%q, %d), want=(%q, 2)", overlap, got, gHits, want)
+		}
+	}
+
+	// Truncated multi-line, trailing log, ellipsis, JSON-escaped, and >16KB PEM blocks.
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "truncated_multiline",
+			in:   "before-line\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1234567890abcdef\nMIIEowIBAAKCAQEA9876543210fedcba",
+			want: "before-line\n[REDACTED:PRIVATE_KEY]",
+		},
+		{
+			name: "truncated_with_log_after",
+			in:   "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAE\n2026-12-09 [INFO] normal trailing log",
+			want: "[REDACTED:PRIVATE_KEY]\n2026-12-09 [INFO] normal trailing log",
+		},
+		{
+			name: "truncated_ellipsis",
+			in:   "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBK... [truncated]",
+			want: "[REDACTED:PRIVATE_KEY]... [truncated]",
+		},
+		{
+			name: "truncated_json_escaped",
+			in:   `{"key":"-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPsecretBase64BodyHere"}`,
+			want: `{"key":"[REDACTED:PRIVATE_KEY]"}`,
+		},
+		{
+			name: "large_complete_pem",
+			in:   "prefix\n-----BEGIN RSA PRIVATE KEY-----\n" + strings.Repeat(strings.Repeat("A", 64)+"\n", 380) + "-----END RSA PRIVATE KEY-----\nsuffix",
+			want: "prefix\n[REDACTED:PRIVATE_KEY]\nsuffix",
+		},
+		{
+			name: "large_truncated_pem",
+			in:   "prefix\n-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("B", 22000),
+			want: "prefix\n[REDACTED:PRIVATE_KEY]",
+		},
+		{
+			name: "code_literal_untouched",
+			in:   `if (line.includes("-----BEGIN PRIVATE KEY-----")) return true;`,
+			want: `if (line.includes("-----BEGIN PRIVATE KEY-----")) return true;`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := Redact(tc.in)
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Adversarial repeated bare BEGIN markers stay linear-time.
+	adv := strings.Repeat("-----BEGIN PRIVATE KEY-----\n", 3000)
+	start := time.Now()
+	gotAdv, advHits := Redact(adv)
+	elapsed := time.Since(start)
+	if advHits != 0 || gotAdv != adv {
+		t.Fatalf("adversarial bare headers should stay untouched, hits=%d", advHits)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("adversarial PEM scan took %v (expected linear time)", elapsed)
 	}
 }

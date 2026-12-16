@@ -110,6 +110,7 @@ type Front struct {
 	Guards           []Guard
 	PageCSP          string
 	ExtraPageHeaders map[string]string
+	AssetHeaders     func(routePath string) map[string]string
 	Preload          func() []byte
 	NotFoundBody     string
 }
@@ -550,6 +551,11 @@ func NewHandler(
 			w.Header().Set("Content-Type", assetContentType(cleanRel))
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			if f.AssetHeaders != nil {
+				for k, v := range f.AssetHeaders(reqPath) {
+					w.Header().Set(k, v)
+				}
+			}
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(data)
 			return

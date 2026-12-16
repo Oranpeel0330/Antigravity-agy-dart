@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 
 	"agy-dart/internal/handoff"
@@ -97,10 +98,18 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	var tPath pathutil.Abs
+	includeDefault := !d.DisableDefaultBrainRoots && os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"
 	if directConvID != "" {
-		if located, lErr := transcript.LocateTranscript(directConvID); lErr == nil {
+		if dir, ok := handoff.ResolveConversationBrainDir(directConvID, d.BrainRoots, includeDefault); ok {
+			if p, _ := handoff.FindConversationTranscripts(dir); p != "" {
+				tPath = p
+			}
+		} else if located, lErr := transcript.LocateTranscript(directConvID, d.BrainRoots...); lErr == nil {
 			tPath = located
 		}
+	}
+	if directConvID != "" && cr.Logical() != "" {
+		_ = prepareReadHistory(db, directConvID, string(cr.Logical()), d.BrainRoots, includeDefault)
 	}
 
 	var activeSkills []resumeActiveSkill
@@ -151,6 +160,28 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		RecentSourcesLimit: 5,
 	})
 
+	rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+		ConvID:              directConvID,
+		Store:               db.Q,
+		Checkpoint:          cp,
+		CheckpointSessionID: string(sessionID),
+		TranscriptPath:      tPath,
+		BrainRoots:          d.BrainRoots,
+		IncludeDefaultRoots: includeDefault,
+		ConstraintDetail:    true,
+	})
+	cp = rec.Checkpoint
+	fullRules := rec.FullUserConstraints
+	if len(fullRules) == 0 {
+		fullRules = brief.UserConstraints
+	}
+	effOpenTasks := rec.OpenTasks
+	effOpenTasksOmitted := rec.OpenTasksOmitted
+	if len(effOpenTasks) == 0 && !effOpenTasksOmitted && len(brief.OpenTasks) > 0 {
+		effOpenTasks = brief.OpenTasks
+		effOpenTasksOmitted = openTasksOmitted
+	}
+
 	statsSummary := map[string]any{
 		"calls":          dbStats.Calls,
 		"savedBytes":     formatBytes(dbStats.KeptOutBytes),
@@ -165,21 +196,25 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		{Key: "recentSources", Value: recentSources},
 		{Key: "recentEvents", Value: recentEvents},
 	}
-	if len(brief.UserConstraints) > 0 {
-		preview, previewOmitted := handoff.BuildInstructionPreview(brief.UserConstraints, nil)
+	if len(fullRules) > 0 || rec.UserConstraintsOmitted {
+		preview, previewOmitted := handoff.BuildInstructionPreview(fullRules, nil)
+		omitted := previewOmitted || rec.UserConstraintsOmitted
 		if len(preview) > 0 {
 			fields = append(fields, stablejson.Field{Key: "userConstraints", Value: preview})
 		} else {
-			fields = append(fields, stablejson.Field{Key: "userConstraints", Value: brief.UserConstraints})
+			fields = append(fields, stablejson.Field{Key: "userConstraints", Value: fullRules})
 		}
-		fields = append(fields, stablejson.Field{Key: "userConstraintCount", Value: len(brief.UserConstraints)})
-		src := handoff.BuildInstructionSource(string(sessionID), string(cr.Logical()), brief.UserConstraints, previewOmitted)
+		fields = append(fields, stablejson.Field{Key: "userConstraintCount", Value: len(fullRules)})
+		if omitted {
+			fields = append(fields, stablejson.Field{Key: "userConstraintsOmitted", Value: true})
+		}
+		src := handoff.BuildInstructionSource(string(sessionID), string(cr.Logical()), fullRules, omitted)
 		if d.issuedInstructions != nil {
 			d.issuedInstructions.Put(src, directConvID, d.now())
 		}
-		hint := "Use ctx_search with sourceId and ord to read all recovered user instructions."
-		if previewOmitted {
-			hint += " Some constraints were omitted from the preview; inspect before acting."
+		hint := "Pass sessionId, sourceId and ord to ctx_search. Read successive ordinals before acting."
+		if omitted {
+			hint += " Evidence is incomplete. Confirm missing instructions with the user."
 		}
 		lookup := stablejson.Ordered{
 			{Key: "sourceId", Value: src.SourceID},
@@ -195,10 +230,10 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	if len(hotFiles) > 0 {
 		fields = append(fields, stablejson.Field{Key: "hotFiles", Value: hotFiles})
 	}
-	if len(brief.OpenTasks) > 0 {
-		fields = append(fields, stablejson.Field{Key: "openTasks", Value: brief.OpenTasks})
+	if len(effOpenTasks) > 0 {
+		fields = append(fields, stablejson.Field{Key: "openTasks", Value: effOpenTasks})
 	}
-	if openTasksOmitted {
+	if effOpenTasksOmitted {
 		fields = append(fields, stablejson.Field{Key: "openTasksOmitted", Value: true})
 	}
 	if brief.Summary != "" {

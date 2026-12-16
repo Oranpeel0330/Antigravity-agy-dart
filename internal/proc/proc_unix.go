@@ -22,9 +22,9 @@ func SystemBinary(name string) (string, error) {
 	return exec.LookPath(name)
 }
 
-func runCmd(ctx context.Context, s Spec, stdout, stderr io.Writer) (int, bool, error) {
+func runCmd(ctx context.Context, s Spec, stdout, stderr io.Writer) (int, bool, bool, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return -1, errors.Is(err, context.DeadlineExceeded), err
+		return -1, errors.Is(err, context.DeadlineExceeded), false, false, err
 	}
 
 	cmd := exec.Command(s.Path, s.Args...)
@@ -38,7 +38,7 @@ func runCmd(ctx context.Context, s Spec, stdout, stderr io.Writer) (int, bool, e
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := cmd.Start(); err != nil {
-		return -1, false, err
+		return -1, false, false, false, err
 	}
 
 	done := make(chan error, 1)
@@ -48,7 +48,7 @@ func runCmd(ctx context.Context, s Spec, stdout, stderr io.Writer) (int, bool, e
 
 	select {
 	case err := <-done:
-		return exitCodeFromErr(err), false, err
+		return exitCodeFromErr(err), false, false, false, err
 	case <-ctx.Done():
 		if cmd.Process != nil {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -58,7 +58,7 @@ func runCmd(ctx context.Context, s Spec, stdout, stderr io.Writer) (int, bool, e
 		if code == 0 {
 			code = 1
 		}
-		return code, errors.Is(ctx.Err(), context.DeadlineExceeded), ctx.Err()
+		return code, errors.Is(ctx.Err(), context.DeadlineExceeded), false, false, ctx.Err()
 	}
 }
 

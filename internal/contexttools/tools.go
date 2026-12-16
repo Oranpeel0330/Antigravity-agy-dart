@@ -31,15 +31,17 @@ const (
 )
 
 type Deps struct {
-	Config             *config.Provider
-	Workspace          *workspace.Resolver
-	Store              func() (*store.DB, error)
-	Host               hostapi.Conversations
-	Profile            mcp.Profile
-	Env                config.Env
-	FetchText          func(ctx context.Context, rawURL string, lim security.FetchLimits) (string, error)
-	Now                func() time.Time
-	issuedInstructions *issuedInstructionCache
+	Config                   *config.Provider
+	Workspace                *workspace.Resolver
+	Store                    func() (*store.DB, error)
+	Host                     hostapi.Conversations
+	Profile                  mcp.Profile
+	Env                      config.Env
+	FetchText                func(ctx context.Context, rawURL string, lim security.FetchLimits) (string, error)
+	Now                      func() time.Time
+	BrainRoots               []pathutil.Abs
+	DisableDefaultBrainRoots bool
+	issuedInstructions       *issuedInstructionCache
 }
 
 func (d Deps) env() config.Env {

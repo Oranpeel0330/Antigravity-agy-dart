@@ -27,6 +27,7 @@ import (
 	"agy-dart/internal/transcript"
 	"agy-dart/internal/update"
 	"agy-dart/internal/watchdog"
+	"agy-dart/internal/workspace"
 )
 
 const (
@@ -209,6 +210,33 @@ func validateStringFields(data map[string]any, fields ...string) error {
 func strField(data map[string]any, key string) string {
 	v, _ := data[key].(string)
 	return strings.TrimSpace(v)
+}
+
+func parseOptionalInt64(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, false
+		}
+		return int64(v), true
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return n, true
+		}
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0, false
+		}
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
 }
 
 func boolField(data map[string]any, key string) (bool, bool, error) {
@@ -507,14 +535,53 @@ func (s *Service) handleHandoff(ctx context.Context, r *http.Request, data map[s
 	if mode == "agent" && r.Method != http.MethodPost {
 		return nil, badRequest("mode=agent requires POST")
 	}
-	_, sess := resolveSessionScope(data)
+	scope, sess := resolveSessionScope(data)
+	confirmed := scope != "conversation" || (!isReservedIslandConvID(string(sess)) && isSafeConvIDValue(string(sess)))
+	if rawConfirmed, ok, err := boolField(data, "conversationConfirmed"); err == nil && ok {
+		confirmed = rawConfirmed
+	} else if rawConfirmed, ok, err := boolField(data, "confirmed"); err == nil && ok {
+		confirmed = rawConfirmed
+	}
+
+	rawCwd := strField(data, "cwd")
+	skipWorkspaceInference := scope == "conversation" && !confirmed && mode == "agent"
+	var sinceTs *int64
+	if scope == "app" {
+		if v, ok := parseOptionalInt64(data["sinceTs"]); ok {
+			sinceTs = &v
+		}
+	}
+
 	var q store.Q
+	var effectiveCwd string
+	var home string
+	if s.deps.Env != nil {
+		home = s.deps.Env.Home()
+	}
 	if s.deps.DB != nil {
 		q = s.deps.DB.Q
+		if !skipWorkspaceInference {
+			if rawCwd != "" {
+				known := workspace.CollectKnownWorktrees(q, string(sess), sinceTs, home)
+				effectiveCwd = workspace.ResolveAllowedHandoffCwd(rawCwd, known, home)
+			} else {
+				effectiveCwd = workspace.InferWorkspaceFromStore(q, string(sess), sinceTs, home)
+			}
+		}
 	}
+
+	var txPath pathutil.Abs
+	if confirmed && scope == "conversation" && !isReservedIslandConvID(string(sess)) && isSafeConvIDValue(string(sess)) {
+		if p, err := transcript.LocateTranscript(identity.ConvID(sess)); err == nil {
+			txPath = p
+		}
+	}
+
 	brief := handoff.BuildBrief(ctx, q, handoff.BriefOptions{
-		SessionID: sess,
-		Workspace: strField(data, "cwd"),
+		SessionID:             sess,
+		Workspace:             effectiveCwd,
+		TranscriptPath:        txPath,
+		ConversationConfirmed: &confirmed,
 	})
 	return HandoffResponse{
 		OK:        true,

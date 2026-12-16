@@ -31,6 +31,11 @@ export interface AutoUpdateRequest {
   enabled?: boolean | null;
 }
 
+export interface BatchCheckItem {
+  name?: string;
+  command: string;
+}
+
 export interface CacheDiagModelProfile {
   windowTokens: number;
 }
@@ -585,10 +590,15 @@ export interface UIAppearancePayload {
 
 export interface UnresolvedFailure {
   kind?: string;
+  name?: string;
   command: string;
   checkKey?: string;
   exitCode?: number | null;
   failureExcerpt?: string;
+  missingDetails?: boolean;
+  batchTotalCount?: number;
+  batchKeys?: string[];
+  batchCommands?: BatchCheckItem[];
   at?: string;
 }
 
@@ -633,6 +643,7 @@ export interface UpdateUnavailableResponse {
 
 export interface VerificationSlot {
   command: string;
+  name?: string;
   ruleId?: string;
   checkKey?: string;
   ok: boolean;
@@ -642,6 +653,11 @@ export interface VerificationSlot {
   failureExcerpt?: string;
   sourceId?: string;
   timedOut?: boolean;
+  missingDetails?: boolean;
+  batchTotalCount?: number;
+  batchKeys?: string[];
+  batchCommands?: BatchCheckItem[];
+  unresolvedCount?: number;
   unresolvedFailures?: UnresolvedFailure[];
   previousFailure?: UnresolvedFailure | null;
   at: string;

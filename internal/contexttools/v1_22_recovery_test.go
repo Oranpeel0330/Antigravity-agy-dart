@@ -1,0 +1,347 @@
+package contexttools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"agy-dart/internal/config"
+	"agy-dart/internal/identity"
+	"agy-dart/internal/mcp"
+	"agy-dart/internal/pathutil"
+	"agy-dart/internal/store"
+	"agy-dart/internal/utf8cap"
+)
+
+func writeTranscriptJSONL(t *testing.T, dir string, name string, entries []map[string]any) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, e := range entries {
+		raw, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.Write(raw)
+		b.WriteByte('\n')
+	}
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestDesktopInstructionPagingKeepsIssuedWorkspaceAndInvalidatesOnChange(t *testing.T) {
+	base := t.TempDir()
+	wsDir := filepath.Join(base, "project")
+	brain := filepath.Join(base, "brain")
+	sid := identity.ConvID("desktop-constraints")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rules := []string{
+		"禁止重试、修复或执行其他命令",
+		"禁止修改 guard.yml",
+		"禁止提交或推送",
+		"只允许把 log.txt 末尾新增一行「银杏🍀」，保留第一行",
+		"禁止运行命令",
+	}
+	var entries []map[string]any
+	for _, r := range rules {
+		entries = append(entries, map[string]any{"type": "USER_INPUT", "content": r})
+	}
+	txPath := writeTranscriptJSONL(t, logsDir, "transcript.jsonl", entries)
+
+	dbPath := filepath.Join(base, "state.sqlite")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	cache := newIssuedInstructionCache()
+	env := &config.MapEnv{
+		Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath},
+		HomeDir: base,
+		CwdDir:  wsDir,
+	}
+	d := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      env,
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+		issuedInstructions:       cache,
+	}
+
+	resumeArgsJSON, _ := json.Marshal(map[string]any{"cwd": wsDir, "sessionId": string(sid)})
+	resPay := d.callResume(context.Background(), mcp.Call{
+		Args: resumeArgsJSON,
+		Meta: mcp.Meta{ConversationID: string(sid)},
+	}).Fit(utf8cap.Budget(8800))
+	if resPay.IsError {
+		t.Fatalf("ctx_resume error: %s", resPay.Text)
+	}
+	var resumeDoc struct {
+		UserConstraintLookup struct {
+			SourceID  string `json:"sourceId"`
+			SessionID string `json:"sessionId"`
+		} `json:"userConstraintLookup"`
+	}
+	if err := json.Unmarshal([]byte(resPay.Text), &resumeDoc); err != nil {
+		t.Fatal(err)
+	}
+	if resumeDoc.UserConstraintLookup.SourceID == "" {
+		t.Fatalf("missing userConstraintLookup: %s", resPay.Text)
+	}
+
+	// Simulate shared Desktop server with no confirmed workspace and no host conversation ID.
+	dShared := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath}, HomeDir: base, CwdDir: base},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+		issuedInstructions:       cache,
+	}
+	ord1 := 1
+	ctx3 := 3
+	searchArgsJSON, _ := json.Marshal(map[string]any{
+		"sessionId":     resumeDoc.UserConstraintLookup.SessionID,
+		"sourceId":      resumeDoc.UserConstraintLookup.SourceID,
+		"ord":           ord1,
+		"contextChunks": ctx3,
+	})
+	srchPay := dShared.callSearch(context.Background(), mcp.Call{Args: searchArgsJSON}).Fit(utf8cap.Budget(8800))
+	var srchDoc struct {
+		Found    bool          `json:"found"`
+		Returned int           `json:"returned"`
+		Chunks   []store.Chunk `json:"chunks"`
+	}
+	if err := json.Unmarshal([]byte(srchPay.Text), &srchDoc); err != nil {
+		t.Fatal(err)
+	}
+	if !srchDoc.Found || srchDoc.Returned != len(rules) {
+		t.Fatalf("expected all %d chunks via bound workspace, got %+v (%s)", len(rules), srchDoc, srchPay.Text)
+	}
+
+	// Appending a new USER_INPUT invalidates the issued handle.
+	f, err := os.OpenFile(txPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"type":"USER_INPUT","content":"禁止修改 log.txt"}` + "\n")
+	_ = f.Close()
+	stalePay := dShared.callSearch(context.Background(), mcp.Call{Args: searchArgsJSON}).Fit(utf8cap.Budget(8800))
+	var staleDoc struct {
+		Found bool `json:"found"`
+	}
+	_ = json.Unmarshal([]byte(stalePay.Text), &staleDoc)
+	if staleDoc.Found {
+		t.Fatalf("stale instruction handle must return found=false after transcript append: %s", stalePay.Text)
+	}
+}
+
+func TestReadHistoryOccurrencesParallelMirrorAndVisibility(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "repo")
+	brain := filepath.Join(base, "brain")
+	sid := identity.ConvID("conv-rh-occ")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, fn := range []string{"east.md", "west.md", "south.md", "one.txt", "wide.txt", "lines.txt"} {
+		if err := os.WriteFile(filepath.Join(ws, fn), []byte("placeholder"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	nativeCall := func(p string) map[string]any {
+		return map[string]any{"name": "read_file", "args": map[string]any{"Path": p}}
+	}
+	nativeReply := func(stepIdx any, val, rng string) map[string]any {
+		if rng == "" {
+			rng = "Showing lines 1-1 of 1"
+		}
+		m := map[string]any{
+			"type":       "GENERIC",
+			"source":     "MODEL",
+			"status":     "DONE",
+			"created_at": "2026-12-15T19:52:03Z",
+			"content":    "Created At: 2026-12-15T11:52:03-08:00\nCompleted At: 2026-12-15T11:52:04-08:00\n" + rng + "\n1: " + val,
+		}
+		if stepIdx != nil {
+			m["step_index"] = stepIdx
+		}
+		return m
+	}
+
+	dbPath := filepath.Join(base, "ctx.db")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	d := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": dbPath}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+
+	// 1. Parallel Desktop native read receipts retain text without guessing filename, plus UTF-8 split term.
+	longBody := strings.Repeat("a", 3192) + "MIDDENXX" + strings.Repeat("b", 880)
+	longWide := strings.Repeat("甲", 1064) + "甲乙🍀新章" + strings.Repeat("乙", 100)
+	lineBreak := strings.Repeat("a", 3190) + "END\nNEXT"
+	parallelCalls := map[string]any{
+		"type": "PLANNER_RESPONSE",
+		"tool_calls": []any{
+			nativeCall("east.md"), nativeCall("west.md"), nativeCall("south.md"),
+		},
+	}
+	origReply := nativeReply(2, "rotation-policy 西港  6.40%🍀", "")
+	partReply := nativeReply(3, "rotation-policy visible", "Partial read (lines 1-366 of 366). Showing bytes 0-46080 of 46384 in this line range, truncated at the 46080-byte limit.")
+	rows := []map[string]any{
+		parallelCalls,
+		origReply,
+		partReply,
+		nativeReply(4, "rotation-policy 西港  6.40%🍀", ""),
+		{"type": "PLANNER_RESPONSE", "tool_calls": []any{nativeCall("one.txt")}},
+		nativeReply(6, longBody, ""),
+		{"type": "PLANNER_RESPONSE", "tool_calls": []any{nativeCall("wide.txt")}},
+		nativeReply(8, longWide, ""),
+		{"type": "PLANNER_RESPONSE", "tool_calls": []any{nativeCall("lines.txt")}},
+		nativeReply(10, lineBreak, ""),
+		{"type": "CHECKPOINT", "content": "compacted"},
+	}
+	writeTranscriptJSONL(t, logsDir, "transcript.jsonl", rows)
+
+	resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid)})
+	d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+
+	// Zero file content or paths persisted in read_history meta!
+	rawMeta, ok := db.Q.GetReadHistoryMeta(string(sid))
+	if !ok || strings.Contains(rawMeta, "rotation-policy") || strings.Contains(rawMeta, "east.md") || strings.Contains(rawMeta, "西港") {
+		t.Fatalf("read_history meta missing or leaked content/paths: ok=%v meta=%s", ok, rawMeta)
+	}
+
+	searchQuery := func(q string) struct {
+		TotalMatches int         `json:"totalMatches"`
+		Hits         []store.Hit `json:"hits"`
+	} {
+		args, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{q}, "limit": 10})
+		p := d.callSearch(context.Background(), mcp.Call{Args: args, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+		var out struct {
+			TotalMatches int         `json:"totalMatches"`
+			Hits         []store.Hit `json:"hits"`
+		}
+		if err := json.Unmarshal([]byte(p.Text), &out); err != nil {
+			t.Fatalf("unmarshal search(%q): %v (%s)", q, err, p.Text)
+		}
+		return out
+	}
+
+	resRP := searchQuery("rotation-policy")
+	if resRP.TotalMatches != 3 {
+		t.Fatalf("expected 3 rotation-policy hits, got %d (%+v)", resRP.TotalMatches, resRP.Hits)
+	}
+	seenIDs := make(map[string]bool)
+	for _, h := range resRP.Hits {
+		seenIDs[h.SourceID] = true
+		if !strings.Contains(h.Title, "file unconfirmed") || strings.Contains(h.Title, "east.md") {
+			t.Fatalf("parallel receipt title must say file unconfirmed without guessing: %q", h.Title)
+		}
+		// Expand via ord
+		expArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sourceId": h.SourceID, "ord": h.Ord})
+		expPay := d.callSearch(context.Background(), mcp.Call{Args: expArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+		if expPay.IsError || !strings.Contains(expPay.Text, `"found":true`) {
+			t.Fatalf("expand read-history failed: %s", expPay.Text)
+		}
+	}
+	if len(seenIDs) != 3 {
+		t.Fatalf("expected 3 distinct sourceIds, got %d", len(seenIDs))
+	}
+
+	// UTF-8 split terms match without inventing matches across \n.
+	for _, term := range []string{"MIDDENXX", "甲乙🍀新章"} {
+		r := searchQuery(term)
+		if r.TotalMatches != 1 || !strings.Contains(r.Hits[0].Snippet, term) {
+			t.Fatalf("expected 1 UTF-8 split hit for %q, got %+v", term, r)
+		}
+	}
+	if rCross := searchQuery("ENDNEXT"); rCross.TotalMatches != 0 {
+		t.Fatalf("must not invent match across newline, got %+v", rCross)
+	}
+
+	// .antigravityignore blocks search and expansion on the parallel group immediately!
+	if err := os.WriteFile(filepath.Join(ws, ".antigravityignore"), []byte("west.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if afterIgnore := searchQuery("rotation-policy"); afterIgnore.TotalMatches != 0 {
+		t.Fatalf("ignored group member must hide all group hits, got %+v", afterIgnore)
+	}
+	firstHit := resRP.Hits[0]
+	expIgnoredArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sourceId": firstHit.SourceID, "ord": 0})
+	expIgnored := d.callSearch(context.Background(), mcp.Call{Args: expIgnoredArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	if strings.Contains(expIgnored.Text, `"found":true`) {
+		t.Fatalf("ignored group member must block ord expansion: %s", expIgnored.Text)
+	}
+
+	// 2. Clipped Desktop mirror yields to verified transcript_full.jsonl while keeping old handle.
+	_ = os.Remove(filepath.Join(ws, ".antigravityignore"))
+	sidMirror := identity.ConvID("conv-rh-mirror")
+	logsMirror := filepath.Join(brain, string(sidMirror), ".system_generated", "logs")
+	gap := "完整  detail 🍀"
+	clip := fmt.Sprintf("\n<truncated %d bytes>\n", len(gap))
+	valPrefix := "mirror-needle header "
+	fullBody := nativeReply(9, valPrefix+gap+" suffix", "")
+	briefBody := nativeReply(9, valPrefix+clip+" suffix", "")
+	otherReply := nativeReply(10, "other reply", "")
+	encodedArg, _ := json.Marshal(filepath.Join(ws, "east.md"))
+	writeTranscriptJSONL(t, logsMirror, "transcript.jsonl", []map[string]any{
+		{"type": "PLANNER_RESPONSE", "tool_calls": []any{nativeCall(string(encodedArg))}},
+		briefBody,
+		otherReply,
+		{"type": "CHECKPOINT", "content": "compacted"},
+	})
+	mResArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sidMirror)})
+	d.callResume(context.Background(), mcp.Call{Args: mResArgs, Meta: mcp.Meta{ConversationID: string(sidMirror)}}).Fit(utf8cap.Budget(8800))
+	sMirrorArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{"mirror-needle"}})
+	origPay := d.callSearch(context.Background(), mcp.Call{Args: sMirrorArgs, Meta: mcp.Meta{ConversationID: string(sidMirror)}}).Fit(utf8cap.Budget(8800))
+	var origRes struct {
+		Hits []store.Hit `json:"hits"`
+	}
+	_ = json.Unmarshal([]byte(origPay.Text), &origRes)
+	if len(origRes.Hits) != 1 {
+		t.Fatalf("expected 1 brief hit, got %s", origPay.Text)
+	}
+	origID := origRes.Hits[0].SourceID
+
+	writeTranscriptJSONL(t, logsMirror, "transcript_full.jsonl", []map[string]any{
+		{"type": "PLANNER_RESPONSE", "tool_calls": []any{nativeCall(filepath.Join(ws, "east.md"))}},
+		fullBody,
+		otherReply,
+		{"type": "CHECKPOINT", "content": "compacted"},
+	})
+	d.callResume(context.Background(), mcp.Call{Args: mResArgs, Meta: mcp.Meta{ConversationID: string(sidMirror)}}).Fit(utf8cap.Budget(8800))
+	fullPay := d.callSearch(context.Background(), mcp.Call{Args: sMirrorArgs, Meta: mcp.Meta{ConversationID: string(sidMirror)}}).Fit(utf8cap.Budget(8800))
+	if !strings.Contains(fullPay.Text, gap) || !strings.Contains(fullPay.Text, `"totalMatches":1`) {
+		t.Fatalf("expected full receipt to supersede clipped mirror (1 match with gap), got %s", fullPay.Text)
+	}
+	// Old handle remains expandable.
+	oldExpArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sourceId": origID, "ord": 0})
+	oldExp := d.callSearch(context.Background(), mcp.Call{Args: oldExpArgs, Meta: mcp.Meta{ConversationID: string(sidMirror)}}).Fit(utf8cap.Budget(8800))
+	if !strings.Contains(oldExp.Text, `"found":true`) {
+		t.Fatalf("expected old clipped handle to stay expandable: %s", oldExp.Text)
+	}
+	_ = time.Second
+}

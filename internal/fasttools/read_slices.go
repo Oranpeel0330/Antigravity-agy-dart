@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"agy-dart/internal/index"
 	"agy-dart/internal/mcp"
@@ -353,6 +354,8 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 	}
 
+	sliceSectionStart := len(sections)
+
 	if len(parsedSlices) > 0 {
 		sliceBlocks := make([][]string, len(parsedSlices))
 		var wg sync.WaitGroup
@@ -420,8 +423,16 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		modeKey = "slice"
 	}
 
+	customFits := make([]func(int) string, len(sections))
+	for i := sliceSectionStart; i < len(sections); i++ {
+		sec := sections[i]
+		customFits[i] = func(alloc int) string {
+			return fitToolText(sec, alloc, alloc, true, false)
+		}
+	}
+
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
-		text := fitSectionsWaterFill(sections, maxChars, b, "\n\n")
+		text := fitSectionsWaterFillCustom(sections, customFits, maxChars, b, "\n\n")
 		d.recordEvent(store.Event{
 			SessionID:     sessID,
 			Worktree:      string(root.Real()),
@@ -658,16 +669,17 @@ func readOneSlice(ws *index.Workspace, req slice.Request) ([]string, string, int
 	}
 	blocks := make([]string, 0, len(resp.Segments))
 	for i, seg := range resp.Segments {
-		var b strings.Builder
+		fileHeader := ""
 		if i == 0 {
-			fmt.Fprintf(&b, "## Slice: %s (%d lines)%s\n", resp.File, resp.TotalLines, encSuffix)
+			fileHeader = fmt.Sprintf("## Slice: %s (%d lines)%s\n", resp.File, resp.TotalLines, encSuffix)
 		}
-		fmt.Fprintf(&b, "--- L%d-L%d (of %d) ---", seg.Start, seg.End, resp.TotalLines)
-		width := len(strconv.Itoa(seg.End))
-		for j, line := range seg.Lines {
-			fmt.Fprintf(&b, "\n%*d: %s", width, seg.Start+j, line)
-		}
-		blocks = append(blocks, b.String())
+		blocks = append(blocks, renderSliceRange(fileHeader, resp.TotalLines, seg.Start, seg.End, func(ln int) string {
+			idx := ln - seg.Start
+			if idx >= 0 && idx < len(seg.Lines) {
+				return seg.Lines[idx]
+			}
+			return ""
+		}))
 	}
 	return blocks, ck, sz, rel
 }
@@ -687,20 +699,77 @@ func formatSliceBlocks(rel, encoding string, lines []string, ranges []slice.Rang
 		if e <= 0 || e > total {
 			e = total
 		}
-		var b strings.Builder
+		fileHeader := ""
 		if i == 0 {
-			fmt.Fprintf(&b, "## Slice: %s (%d lines)%s\n", rel, total, encSuffix)
+			fileHeader = fmt.Sprintf("## Slice: %s (%d lines)%s\n", rel, total, encSuffix)
 		}
-		fmt.Fprintf(&b, "--- L%d-L%d (of %d) ---", s, e, total)
-		if s <= e && s <= total {
-			width := len(strconv.Itoa(e))
-			for ln := s; ln <= e; ln++ {
-				fmt.Fprintf(&b, "\n%*d: %s", width, ln, lines[ln-1])
+		blocks = append(blocks, renderSliceRange(fileHeader, total, s, e, func(ln int) string {
+			if ln >= 1 && ln <= total {
+				return lines[ln-1]
 			}
-		}
-		blocks = append(blocks, b.String())
+			return ""
+		}))
 	}
 	return blocks
+}
+
+func boundSliceLine(line string, edge int) string {
+	if len(line) <= 2*edge {
+		return line
+	}
+	headEnd := edge
+	for headEnd < len(line) && !utf8.RuneStart(line[headEnd]) {
+		headEnd++
+	}
+	tailStart := len(line) - edge
+	for tailStart > headEnd && !utf8.RuneStart(line[tailStart]) {
+		tailStart--
+	}
+	if tailStart <= headEnd {
+		return line
+	}
+	return line[:headEnd] + line[tailStart:]
+}
+
+func renderSliceRange(fileHeader string, totalLines, start, end int, getLine func(ln int) string) string {
+	// Downstream budget fitting keeps only both ends of an oversized section.
+	// Retain just over half the inline limit per side so oversized ranges still
+	// trigger the standard middle truncation marker without formatting megabytes.
+	const edge = defaultInlineCap/2 + 1
+	var head strings.Builder
+	head.WriteString(fileHeader)
+	fmt.Fprintf(&head, "--- L%d-L%d (of %d) ---", start, end, totalLines)
+	if start > end || start > totalLines {
+		return head.String()
+	}
+	width := len(strconv.Itoa(end))
+	formatRow := func(ln int) string {
+		text := boundSliceLine(getLine(ln), edge)
+		return fmt.Sprintf("\n%*d: %s", width, ln, text)
+	}
+	next := start
+	for next <= end && head.Len() < edge {
+		head.WriteString(formatRow(next))
+		next++
+	}
+	if next > end {
+		return head.String()
+	}
+	var tailRows []string
+	tailLen := 0
+	for ln := end; ln >= next && tailLen < edge; ln-- {
+		row := formatRow(ln)
+		tailRows = append(tailRows, row)
+		tailLen += len(row)
+	}
+	if len(tailRows) == 0 {
+		return head.String()
+	}
+	head.Grow(tailLen)
+	for i := len(tailRows) - 1; i >= 0; i-- {
+		head.WriteString(tailRows[i])
+	}
+	return head.String()
 }
 
 func splitLinesSlice(s string) []string {

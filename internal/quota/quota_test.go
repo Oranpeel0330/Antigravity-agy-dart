@@ -2,6 +2,11 @@ package quota
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,18 +74,24 @@ warning: telemetry disabled
 }`
 
 func TestParseUsageOutputAndBuildEnv(t *testing.T) {
-	env := BuildQuotaEnv([]string{"PATH=/usr/bin", "agy_cli_disable_auto_update=false"})
-	var count int
+	env := BuildQuotaEnv([]string{"PATH=/usr/bin", "ci=false", "CI=0", "agy_cli_disable_auto_update=false", "AGY_CLI_DISABLE_AUTO_UPDATE=0"})
+	var updCount, ciCount int
 	for _, kv := range env {
 		if strings.HasPrefix(strings.ToUpper(kv), "AGY_CLI_DISABLE_AUTO_UPDATE=") {
-			count++
+			updCount++
 			if kv != "AGY_CLI_DISABLE_AUTO_UPDATE=true" {
 				t.Fatalf("expected AGY_CLI_DISABLE_AUTO_UPDATE=true, got %q", kv)
 			}
 		}
+		if strings.HasPrefix(strings.ToUpper(kv), "CI=") {
+			ciCount++
+			if kv != "CI=true" {
+				t.Fatalf("expected CI=true, got %q", kv)
+			}
+		}
 	}
-	if count != 1 {
-		t.Fatalf("expected 1 AGY_CLI_DISABLE_AUTO_UPDATE entry, got %d", count)
+	if updCount != 1 || ciCount != 1 {
+		t.Fatalf("expected 1 AGY_CLI_DISABLE_AUTO_UPDATE and 1 CI entry, got upd=%d ci=%d", updCount, ciCount)
 	}
 
 	now := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
@@ -200,4 +211,325 @@ func TestFetcherIneligibleAccountClearsStaleCache(t *testing.T) {
 	if cs.clears != 1 || cs.data != nil {
 		t.Fatalf("expected persisted cache to be cleared, clears=%d data=%+v", cs.clears, cs.data)
 	}
+}
+
+func TestVersionParsingAndAuthPreflight(t *testing.T) {
+	if v, ok := ParseAgyVersion("1.5.30\n"); !ok || v != [3]int{1, 5, 30} {
+		t.Fatalf("ParseAgyVersion(1.5.30) = (%v, %v)", v, ok)
+	}
+	if v, ok := ParseAgyVersion("agy version v1.5.28-beta"); !ok || v != [3]int{1, 5, 28} {
+		t.Fatalf("ParseAgyVersion(v1.5.28-beta) = (%v, %v)", v, ok)
+	}
+	if _, ok := ParseAgyVersion("unknown"); ok {
+		t.Fatal("expected ParseAgyVersion(unknown) = false")
+	}
+	if SupportsAgyLoginStatus([3]int{1, 5, 27}, true) {
+		t.Fatal("1.5.27 should not support login --status")
+	}
+	if !SupportsAgyLoginStatus([3]int{1, 5, 28}, true) || !SupportsAgyLoginStatus([3]int{2, 0, 0}, true) {
+		t.Fatal("1.5.28+ should support login --status")
+	}
+
+	// Older CLI (< 1.5.28) probes --version once (cached) and skips login --status.
+	var oldCalls [][]string
+	oldPreflight := NewAuthPreflight(func(_ context.Context, _ string, args []string, _ []string) (string, string, int, error) {
+		oldCalls = append(oldCalls, args)
+		return "1.5.27\n", "", 0, nil
+	})
+	r1, _ := oldPreflight.Check(context.Background(), "/bin/agy", []string{"CI=true"})
+	r2, _ := oldPreflight.Check(context.Background(), "/bin/agy", []string{"CI=true"})
+	if !r1.OK || r1.Checked || r1.SupportsLoginStatus || !r2.OK || len(oldCalls) != 1 {
+		t.Fatalf("unexpected old CLI preflight: r1=%+v r2=%+v calls=%v", r1, r2, oldCalls)
+	}
+
+	// Modern CLI (>= 1.5.28): signed-in "(Google OAuth)" passes; logged-out and timeout fail closed.
+	var verCalls, loginCalls int
+	signedIn := true
+	simTimeout := false
+	modern := NewAuthPreflight(func(_ context.Context, _ string, args []string, _ []string) (string, string, int, error) {
+		if len(args) > 0 && args[0] == "--version" {
+			verCalls++
+			return "1.5.30\n", "", 0, nil
+		}
+		if len(args) >= 2 && args[0] == "login" && args[1] == "--status" {
+			loginCalls++
+			if simTimeout {
+				return "", "", -1, context.DeadlineExceeded
+			}
+			if signedIn {
+				return "Signed in as user@gmail.com (Google OAuth).\n", "", 0, nil
+			}
+			return "", "Not logged in. Run `agy login` to sign in.\n", 1, &exec.ExitError{}
+		}
+		t.Fatalf("unexpected args: %v", args)
+		return "", "", 1, nil
+	})
+
+	okRes, _ := modern.Check(context.Background(), `C:\agy.exe`, []string{"CI=true"})
+	if !okRes.OK || !okRes.Checked || !okRes.SupportsLoginStatus {
+		t.Fatalf("expected signed-in Google OAuth output to pass, got %+v", okRes)
+	}
+
+	signedIn = false
+	outRes, _ := modern.Check(context.Background(), `C:\agy.exe`, []string{"CI=true"})
+	if outRes.OK || outRes.Status != "auth_required" || !outRes.SupportsLoginStatus {
+		t.Fatalf("expected auth_required, got %+v", outRes)
+	}
+
+	simTimeout = true
+	toRes, _ := modern.Check(context.Background(), `C:\agy.exe`, []string{"CI=true"})
+	if toRes.OK || toRes.Status != "error" || !toRes.IsTimeout {
+		t.Fatalf("expected timeout error, got %+v", toRes)
+	}
+	if verCalls != 1 || loginCalls != 3 {
+		t.Fatalf("expected verCalls=1 loginCalls=3, got %d, %d", verCalls, loginCalls)
+	}
+
+	modern.Reset()
+	simTimeout = false
+	signedIn = true
+	_, _ = modern.Check(context.Background(), `C:\agy.exe`, []string{"CI=true"})
+	if verCalls != 2 {
+		t.Fatalf("expected Reset() to re-probe --version, verCalls=%d", verCalls)
+	}
+
+	missing := NewAuthPreflight(func(_ context.Context, _ string, _ []string, _ []string) (string, string, int, error) {
+		return "", "", -1, os.ErrNotExist
+	})
+	missRes, _ := missing.Check(context.Background(), `C:\missing\agy.exe`, nil)
+	if missRes.OK || missRes.Status != "not_installed" {
+		t.Fatalf("expected not_installed, got %+v", missRes)
+	}
+}
+
+func TestLoggedOutModernCLISkipsUsageAndAutoRecovers(t *testing.T) {
+	now := time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
+	signedIn := false
+	var usageCalls, loginCalls int
+	cs := &memoryCacheStore{
+		data: &PersistedCache{
+			FetchedAt: now.Add(-5 * time.Second).UnixMilli(),
+			Gemini:    &Pool{FiveHour: &Bucket{ID: "gemini-5h", Window: "5h", RemainingPct: 70}},
+		},
+	}
+
+	shared := func(_ context.Context, _ string, args []string, env []string) (string, string, int, error) {
+		hasCI := false
+		for _, kv := range env {
+			if kv == "CI=true" {
+				hasCI = true
+			}
+		}
+		if !hasCI {
+			t.Fatalf("expected CI=true in quota env: %v", env)
+		}
+		if len(args) > 0 && args[0] == "--version" {
+			return "1.5.30\n", "", 0, nil
+		}
+		if len(args) >= 2 && args[0] == "login" && args[1] == "--status" {
+			loginCalls++
+			if signedIn {
+				return "Signed in as user@gmail.com (Google OAuth).\n", "", 0, nil
+			}
+			return "Not signed in.\n", "", 1, errors.New("exit 1")
+		}
+		if len(args) >= 2 && args[0] == "-p" && args[1] == "/usage" {
+			usageCalls++
+			return sampleUsageJSON, "", 0, nil
+		}
+		t.Fatalf("unexpected args: %v", args)
+		return "", "", 1, nil
+	}
+	pf := NewAuthPreflight(shared)
+	f := NewFetcher(
+		WithBinaryPath(`C:\fake\agy.exe`),
+		WithCacheStore(cs),
+		WithClock(func() time.Time { return now }),
+		WithUnavailableBackoff(300*time.Second),
+		WithAuthCheck(pf.Check),
+		WithRunner(shared),
+	)
+
+	s1, err := f.Fetch(context.Background(), true)
+	if err != nil || s1.Available || s1.Status != "unavailable" {
+		t.Fatalf("expected unavailable on logged-out preflight, got %+v err=%v", s1, err)
+	}
+	if usageCalls != 0 || cs.clears != 1 || cs.data != nil {
+		t.Fatalf("must never invoke /usage and must clear stale cache: usage=%d clears=%d", usageCalls, cs.clears)
+	}
+
+	// Within 5m backoff -> silent.
+	now = now.Add(60 * time.Second)
+	_, _ = f.Fetch(context.Background(), false)
+	if loginCalls != 1 {
+		t.Fatalf("expected no re-probe during unavailable backoff, loginCalls=%d", loginCalls)
+	}
+
+	// Past 5m backoff while still logged out -> re-checks login --status only, never /usage.
+	now = now.Add(250 * time.Second)
+	_, _ = f.Fetch(context.Background(), false)
+	if loginCalls != 2 || usageCalls != 0 {
+		t.Fatalf("expected safe recheck via login --status only, loginCalls=%d usageCalls=%d", loginCalls, usageCalls)
+	}
+
+	// User signs in -> next check after backoff auto-recovers.
+	signedIn = true
+	now = now.Add(305 * time.Second)
+	sRec, err := f.Fetch(context.Background(), false)
+	if err != nil || !sRec.Available || sRec.Status != "ok" || usageCalls != 1 {
+		t.Fatalf("expected auto-recovery after login, got %+v err=%v usageCalls=%d", sRec, err, usageCalls)
+	}
+}
+
+func TestOAuthErrorsLatchAutoRetriesOffUntilManualRecovery(t *testing.T) {
+	oauthPrompt := "Open this URL in your browser: https://accounts.google.com/o/oauth2/v2/auth?client_id=abc\nPaste the authorization code here:"
+	parsed := ParseUsageOutput(oauthPrompt, time.Now())
+	if parsed.OK || parsed.Status != "unavailable" || !parsed.AuthRequired {
+		t.Fatalf("expected plain-text OAuth prompt classified auth_required+unavailable, got %+v", parsed)
+	}
+	if !IsAuthRequiredQuotaError("invalid_grant: refresh token expired") {
+		t.Fatal("expected invalid_grant detected as auth required")
+	}
+	if IsAuthRequiredQuotaError("Signed in as test@gmail.com (Google OAuth).") {
+		t.Fatal("signed-in Google OAuth banner must not false-positive")
+	}
+
+	now := time.Date(2026, 12, 15, 16, 10, 0, 0, time.UTC)
+	mode := "oauth_timeout"
+	var usageCalls int
+	f := NewFetcher(
+		WithBinaryPath(`C:\fake\agy.exe`),
+		WithClock(func() time.Time { return now }),
+		WithErrorBackoff(60*time.Second),
+		WithUnavailableBackoff(300*time.Second),
+		WithManualCooldown(8*time.Second),
+		WithRunner(func(_ context.Context, _ string, _ []string, env []string) (string, string, int, error) {
+			usageCalls++
+			if mode == "oauth_timeout" {
+				return "", oauthPrompt, -1, context.DeadlineExceeded
+			}
+			return sampleUsageJSON, "", 0, nil
+		}),
+	)
+
+	s1, _ := f.Fetch(context.Background(), true)
+	if s1.Available || s1.Status != "unavailable" || usageCalls != 1 {
+		t.Fatalf("expected unavailable latched state, got %+v calls=%d", s1, usageCalls)
+	}
+
+	// Even 24h later, auto probes must remain latched OFF.
+	now = now.Add(24 * time.Hour)
+	_, _ = f.Fetch(context.Background(), false)
+	if usageCalls != 1 {
+		t.Fatalf("auth-latched fetcher must never auto-retry /usage, usageCalls=%d", usageCalls)
+	}
+
+	// Explicit manual refresh recovers and unlatches.
+	mode = "ok"
+	s2, _ := f.Fetch(context.Background(), true)
+	if !s2.Available || s2.Status != "ok" || usageCalls != 2 {
+		t.Fatalf("expected manual recovery, got %+v calls=%d", s2, usageCalls)
+	}
+
+	now = now.Add(4 * time.Minute)
+	_, _ = f.Fetch(context.Background(), false)
+	if usageCalls != 3 {
+		t.Fatalf("expected auto refresh to resume after recovery, usageCalls=%d", usageCalls)
+	}
+}
+
+func TestConsecutiveTimeoutsBackoffAndManualCooldownOnError(t *testing.T) {
+	now := time.Date(2026, 12, 15, 16, 20, 0, 0, time.UTC)
+	var calls int
+	f := NewFetcher(
+		WithBinaryPath(`C:\fake\agy.exe`),
+		WithClock(func() time.Time { return now }),
+		WithErrorBackoff(60*time.Second),
+		WithUnavailableBackoff(300*time.Second),
+		WithManualCooldown(8*time.Second),
+		WithRunner(func(_ context.Context, _ string, _ []string, _ []string) (string, string, int, error) {
+			calls++
+			return "", "", -1, context.DeadlineExceeded
+		}),
+	)
+
+	r1, _ := f.Fetch(context.Background(), true)
+	if r1.Status != "error" || r1.Error != "timeout" || calls != 1 {
+		t.Fatalf("expected first timeout error, got %+v calls=%d", r1, calls)
+	}
+
+	// Manual call within 8s must honor manualCooldown even on error state.
+	now = now.Add(2 * time.Second)
+	_, _ = f.Fetch(context.Background(), true)
+	if calls != 1 {
+		t.Fatalf("error state must honor manualCooldown, calls=%d", calls)
+	}
+
+	// First error backoff is 60s -> triggers 2nd timeout at +65s.
+	now = now.Add(65 * time.Second)
+	_, _ = f.Fetch(context.Background(), false)
+	if calls != 2 {
+		t.Fatalf("expected 2nd probe after 60s error backoff, calls=%d", calls)
+	}
+
+	// After 2 consecutive timeouts, backoff jumps to >= 480s -> silent at +180s and +400s.
+	now = now.Add(180 * time.Second)
+	_, _ = f.Fetch(context.Background(), false)
+	now = now.Add(220 * time.Second)
+	_, _ = f.Fetch(context.Background(), false)
+	if calls != 2 {
+		t.Fatalf("repeated timeouts must back off exponentially, got calls=%d", calls)
+	}
+}
+
+func TestDefaultCommandRunnerClosesStdinPassesCIAndTimesOut(t *testing.T) {
+	if os.Getenv("AGY_DART_TEST_QUOTA_HELPER") == "eof" {
+		buf := make([]byte, 16)
+		n, _ := os.Stdin.Read(buf)
+		out, _ := json.Marshal(map[string]any{
+			"ci":       os.Getenv("CI"),
+			"upd":      os.Getenv("AGY_CLI_DISABLE_AUTO_UPDATE"),
+			"stdinLen": n,
+		})
+		_, _ = os.Stdout.Write(out)
+		os.Exit(0)
+	}
+	if os.Getenv("AGY_DART_TEST_QUOTA_HELPER") == "hang" {
+		_, _ = os.Stderr.WriteString("Paste authorization code:")
+		time.Sleep(10 * time.Second)
+		os.Exit(0)
+	}
+
+	eofEnv := BuildQuotaEnv(append(os.Environ(), "AGY_DART_TEST_QUOTA_HELPER=eof"))
+	stdout, stderr, code, err := defaultCommandRunner(context.Background(), os.Args[0], []string{"-test.run=^TestDefaultCommandRunnerClosesStdinPassesCIAndTimesOut$"}, eofEnv)
+	if err != nil || code != 0 {
+		t.Fatalf("eof helper failed: code=%d err=%v stderr=%q", code, err, stderr)
+	}
+	var payload struct {
+		CI       string `json:"ci"`
+		Upd      string `json:"upd"`
+		StdinLen int    `json:"stdinLen"`
+	}
+	if uErr := json.Unmarshal([]byte(stdout), &payload); uErr != nil {
+		t.Fatalf("unmarshal eof output %q: %v", stdout, uErr)
+	}
+	if payload.CI != "true" || payload.Upd != "true" || payload.StdinLen != 0 {
+		t.Fatalf("unexpected helper env/stdin payload: %+v", payload)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	hangEnv := BuildQuotaEnv(append(os.Environ(), "AGY_DART_TEST_QUOTA_HELPER=hang"))
+	t0 := time.Now()
+	_, hangErrOut, _, hangErr := defaultCommandRunner(ctx, os.Args[0], []string{"-test.run=^TestDefaultCommandRunnerClosesStdinPassesCIAndTimesOut$"}, hangEnv)
+	if !errors.Is(hangErr, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", hangErr)
+	}
+	if !strings.Contains(hangErrOut, "Paste authorization code:") {
+		t.Fatalf("expected partial stderr preserved on timeout, got %q", hangErrOut)
+	}
+	if elapsed := time.Since(t0); elapsed > 3*time.Second {
+		t.Fatalf("timeout settlement took too long: %v", elapsed)
+	}
+	_ = fmt.Sprintf("ok")
 }
