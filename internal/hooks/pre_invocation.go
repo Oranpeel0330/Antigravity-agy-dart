@@ -557,11 +557,11 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 		if _, statErr := os.Stat(filepath.Join(string(dir.RealConvDir), "task.md")); statErr == nil {
 			rawOpenTasks = rec.OpenTasks
 			rawOpenOmitted = rec.OpenTasksOmitted
-		} else if len(rawOpenTasks) == 0 && len(rec.OpenTasks) > 0 {
+		} else if (rec.OpenTasksResolved && len(rec.OpenTasks) == 0) || (len(rawOpenTasks) == 0 && len(rec.OpenTasks) > 0) {
 			rawOpenTasks = rec.OpenTasks
 			rawOpenOmitted = rec.OpenTasksOmitted
 		}
-	} else if len(rawOpenTasks) == 0 && len(rec.OpenTasks) > 0 {
+	} else if (rec.OpenTasksResolved && len(rec.OpenTasks) == 0) || (len(rawOpenTasks) == 0 && len(rec.OpenTasks) > 0) {
 		rawOpenTasks = rec.OpenTasks
 		rawOpenOmitted = rec.OpenTasksOmitted
 	}

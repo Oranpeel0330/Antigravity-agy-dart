@@ -535,3 +535,61 @@ func TestPreInvocationAnchorTightBudgetPrioritizesFailingUnresolved(t *testing.T
 		t.Fatalf("expected Failing checks ahead of Active skills, got:\n%s", txt)
 	}
 }
+
+func TestPreInvocationReconciledClearedPlanDoesNotFallBackToStaleSegmentTasks(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(ws, "ctx.db")
+	convID := "conv-cleared-plan"
+	logsDir := filepath.Join(ws, "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	txPrimary := filepath.Join(logsDir, "transcript.jsonl")
+	primaryLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":1,"content":"禁止修改 go.mod"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"pending"}]}}]}`,
+		`{"type":"CHECKPOINT","step_index":3,"compacted":true,"created_at":"2026-12-12T00:05:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPrimary, []byte(primaryLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	txFull := filepath.Join(logsDir, "transcript_full.jsonl")
+	fullLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":1,"content":"禁止修改 go.mod"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"pending"}]}}]}`,
+		`{"type":"CHECKPOINT","step_index":3,"compacted":true,"created_at":"2026-12-12T00:05:00Z"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":4,"tool_calls":[{"name":"update_steps","args":{"steps":[{"title":"old-live","status":"done"}]}}]}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txFull, []byte(fullLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                          dbPath,
+			"AGY_DART_POST_COMPACT_AUTO_INJECT":         "1",
+			"AGY_DART_IDLE_WAKEUP_GUARD":                "off",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":           "1",
+			"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": convID,
+		"cwd":            ws,
+		"transcriptPath": txPrimary,
+		"invocationNum":  1,
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	steps, _ := m["injectSteps"].([]any)
+	if len(steps) != 1 {
+		t.Fatalf("expected 1 injectStep, got %v", m)
+	}
+	txt := steps[0].(map[string]any)["systemMessage"].(map[string]any)["systemMessage"].(string)
+	if strings.Contains(txt, "- Open tasks:") || strings.Contains(txt, "old-live") {
+		t.Fatalf("stale pending plan task must not reappear after transcript_full.jsonl cleared it, got:\n%s", txt)
+	}
+}

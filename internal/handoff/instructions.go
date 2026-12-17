@@ -965,7 +965,7 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 		}
 	}
 	initial := checkpoint()
-	previous := initial
+	var previous *parseCheckpoint
 
 	lines := strings.Split(strings.ReplaceAll(rawText, "\r\n", "\n"), "\n")
 	for _, rawLine := range lines {
@@ -1033,12 +1033,12 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 
 				if !sent.question {
 					if scope := exampleScope(header); scope != "" {
-						if previous == initial {
+						if previous == nil {
 							msg.previousTurnExample = scope
 						}
 						before := initial
-						if scope == "sentence" {
-							before = previous
+						if scope == "sentence" && previous != nil {
+							before = *previous
 						}
 						msg.rules = msg.rules[:before.rulesLen]
 						msg.listItems = msg.listItems[:before.itemsLen]
@@ -1046,12 +1046,13 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 						msg.prerequisite = before.prerequisite
 						msg.qualifiedGrant = before.qualifiedGrant
 						hasPermission = before.hasPermission
-						previous = before
+						previous = &before
 						inList = false
 						continue
 					}
 				}
-				previous = checkpoint()
+				snap := checkpoint()
+				previous = &snap
 
 				if isReportedStatementHeader(header) {
 					intro := reReportedProse.FindStringIndex(q.masked)
@@ -1155,7 +1156,11 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 			}
 		}
 	}
-	msg.lastSentence = previous
+	if previous != nil {
+		msg.lastSentence = *previous
+	} else {
+		msg.lastSentence = initial
+	}
 	return msg
 }
 

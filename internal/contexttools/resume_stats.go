@@ -188,7 +188,7 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 	effOpenTasks := rec.OpenTasks
 	effOpenTasksOmitted := rec.OpenTasksOmitted
-	if len(effOpenTasks) == 0 && !effOpenTasksOmitted && len(brief.OpenTasks) > 0 {
+	if !rec.OpenTasksResolved && len(effOpenTasks) == 0 && !effOpenTasksOmitted && len(brief.OpenTasks) > 0 {
 		effOpenTasks = brief.OpenTasks
 		effOpenTasksOmitted = openTasksOmitted
 	}

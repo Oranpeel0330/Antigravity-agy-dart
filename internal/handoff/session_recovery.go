@@ -1065,6 +1065,7 @@ type RecoverSessionResult struct {
 	HasUserDecision        bool
 	OpenTasks              []string
 	OpenTasksOmitted       bool
+	OpenTasksResolved      bool
 	Checkpoint             store.SessionCheckpoint
 	AuthorityUnverified    bool
 }
@@ -1127,13 +1128,16 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 			tm := ReadTaskMdPartial(taskFile, 5)
 			res.OpenTasks = tm.Tasks
 			res.OpenTasksOmitted = tm.OpenTasksOmitted
+			res.OpenTasksResolved = true
 		} else if reconciled.plan.found {
 			res.OpenTasks = reconciled.plan.tasks
 			res.OpenTasksOmitted = reconciled.plan.partial
+			res.OpenTasksResolved = true
 		}
 	} else if opts.TranscriptPath != "" && reconciled.plan.found {
 		res.OpenTasks = reconciled.plan.tasks
 		res.OpenTasksOmitted = reconciled.plan.partial
+		res.OpenTasksResolved = true
 	}
 
 	if len(verifiedFiles) > 0 {

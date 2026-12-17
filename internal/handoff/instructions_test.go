@@ -112,6 +112,20 @@ func TestInstructions47f05d7Parity(t *testing.T) {
 	if !reflect.DeepEqual(crossTurn.Rules, []string{"允许修改 c.ts", "禁止修改 b.ts"}) {
 		t.Fatalf("unexpected cross-turn retrospective example result: %+v", crossTurn.Rules)
 	}
+	zhSameTurnAfterPriorTurn := ExtractUserConstraintsWithMeta([]string{
+		"禁止修改 b.ts",
+		"允许修改 b.ts。上句话仅为示例：不要执行。",
+	}, false)
+	if !reflect.DeepEqual(zhSameTurnAfterPriorTurn.Rules, []string{"禁止修改 b.ts"}) {
+		t.Fatalf("expected ZH same-turn example to preserve prior turn ban and drop inline grant, got %+v", zhSameTurnAfterPriorTurn.Rules)
+	}
+	enSameTurnAfterPriorTurn := ExtractUserConstraintsWithMeta([]string{
+		"do not edit b.ts",
+		"You may edit b.ts. The preceding sentence is just an example.",
+	}, false)
+	if !reflect.DeepEqual(enSameTurnAfterPriorTurn.Rules, []string{"do not edit b.ts"}) {
+		t.Fatalf("expected EN same-turn example to preserve prior turn ban and drop inline grant, got %+v", enSameTurnAfterPriorTurn.Rules)
+	}
 
 	// 2. Blank-separated numbered examples stay ignored.
 	blankNum := ExtractUserConstraintsWithMeta([]string{
