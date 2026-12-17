@@ -2325,6 +2325,12 @@ func TestPreToolUseShellDumpLimiterAndPrefixHardening(t *testing.T) {
 		`cat big.txt | head --lines -0`,
 		`cat big.txt | head --lines=-1`,
 		`cat big.txt | head -n-1`,
+		`cat big.txt | head -qn -0`,
+		`cat big.txt | head -qn 999999`,
+		`cat big.txt | head -qc 10M`,
+		`cat big.txt | tail -qn +1`,
+		`cat big.txt | head -vn 999999`,
+		`cat big.txt | head -qzn 999999`,
 		`cat big.txt | Select-Object -Skip 0`,
 		`cat big.txt | Select-Object -Property *`,
 		`\cat real_secret_dir/.env`,
@@ -2339,6 +2345,10 @@ func TestPreToolUseShellDumpLimiterAndPrefixHardening(t *testing.T) {
 		`cat big.txt | head -50`,
 		`cat big.txt | head --lines=50`,
 		`cat big.txt | head -c 4K`,
+		`cat big.txt | head -q`,
+		`cat big.txt | head -qn 50`,
+		`cat big.txt | head -qc 4K`,
+		`cat big.txt | tail -qn 20`,
 		`cat big.txt | Select-Object -First 50`,
 	}
 

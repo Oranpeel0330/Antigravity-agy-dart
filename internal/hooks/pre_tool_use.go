@@ -293,8 +293,8 @@ var (
 	filteredLoopPipeRE      = regexp.MustCompile(`(?i)\|\s*(?:Select-String|sls)\b`)
 	scalarOutputAfterRE     = regexp.MustCompile(`(?i)^\s*\.(?:Count|Length|Lines|LongLength)\b`)
 	outerLimitedPipeAfterRE = regexp.MustCompile(`(?i)^\s*\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|Out-Null|Set-Content|Add-Content|Out-File)\b`)
-	headTailCountRE         = regexp.MustCompile(`(?i)(?:^|\s)(?:(-[nc]|--(?:lines|bytes))(?:\s*|=)?([+-]?\d+[A-Za-z]*)|(-)([+]?\d+[A-Za-z]*))\b`)
-	headTailExplicitFlagRE  = regexp.MustCompile(`(?i)(?:^|\s)(?:-[nc](?:$|\s|=|\S)|--(?:lines|bytes)(?:$|\s|=)|-[+]?\d)`)
+	headTailCountRE         = regexp.MustCompile(`(?i)(?:^|\s)(?:(-[qvfzr]*[nc]|--(?:lines|bytes))(?:\s*|=)?([+-]?\d+[A-Za-z]*)|(-)([+]?\d+[A-Za-z]*))\b`)
+	headTailExplicitFlagRE  = regexp.MustCompile(`(?i)(?:^|\s)(?:-[qvfzr]*[nc](?:$|\s|=|\S)|--(?:lines|bytes)(?:$|\s|=)|-[+]?\d)`)
 	selectCountRE           = regexp.MustCompile(`(?i)(?:^|\s)-(?:First|Last)(?:\s+|:)(\d+)\b`)
 	posixEnvAssignPrefixRE  = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"';|&<>]*)\s+)`)
 	quotedDumpVerbRE        = regexp.MustCompile(`(?i)^(?:"((?:cat|type|Get-Content|gc)(?:\.exe)?)"|'((?:cat|type|Get-Content|gc)(?:\.exe)?)')(?:$|\s|[<>|;&])`)
@@ -979,7 +979,7 @@ func isBoundedHeadTailStage(stage string) bool {
 			return false
 		}
 		limit := int64(maxBoundedLimiterLines)
-		if strings.EqualFold(flag, "-c") || strings.EqualFold(flag, "--bytes") {
+		if strings.HasSuffix(strings.ToLower(flag), "c") || strings.EqualFold(flag, "--bytes") {
 			limit = int64(defaultShellDumpMaxBytes)
 		}
 		if total > limit {
