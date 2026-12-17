@@ -320,6 +320,11 @@ func isPathLikeToken(tok string) bool {
 }
 
 func collectArgs(args []string, consumeUnknownLongFlagValues bool) (pathTargets, scopeSelectors, filters []string) {
+	pathTargets, scopeSelectors, filters, _ = collectArgsWithPositional(args, consumeUnknownLongFlagValues, true)
+	return pathTargets, scopeSelectors, filters
+}
+
+func collectArgsWithPositional(args []string, consumeUnknownLongFlagValues, sortAll bool) (pathTargets, scopeSelectors, filters, positional []string) {
 	for i := 0; i < len(args); i++ {
 		tok := args[i]
 		if tok == "--" {
@@ -374,15 +379,19 @@ func collectArgs(args []string, consumeUnknownLongFlagValues bool) (pathTargets,
 			norm = strings.TrimRight(norm, "/")
 			if norm != "" {
 				pathTargets = append(pathTargets, norm)
+				positional = append(positional, norm)
 			}
 		} else {
 			filters = append(filters, norm)
+			positional = append(positional, norm)
 		}
 	}
-	sort.Strings(pathTargets)
-	sort.Strings(scopeSelectors)
-	sort.Strings(filters)
-	return pathTargets, scopeSelectors, filters
+	if sortAll {
+		sort.Strings(pathTargets)
+		sort.Strings(scopeSelectors)
+		sort.Strings(filters)
+	}
+	return pathTargets, scopeSelectors, filters, positional
 }
 
 // ExtractCheckIdentity extracts a normalized check identity for verification convergence.
@@ -409,6 +418,8 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 	}
 	rest := toks[1:]
 
+	preserveTargetOrder := false
+	var orderedPositional []string
 	switch head {
 	case "go":
 		sub := ""
@@ -422,7 +433,12 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 		} else {
 			id.Tool = "go"
 		}
-		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
+		if sub == "run" {
+			preserveTargetOrder = true
+			id.PathTargets, id.ScopeSelectors, id.Filters, orderedPositional = collectArgsWithPositional(rest, false, false)
+		} else {
+			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
+		}
 	case "npm", "pnpm", "yarn", "bun":
 		sub := ""
 		if len(rest) > 0 && (rest[0] == "run" || rest[0] == "run-script") && len(rest) > 1 {
@@ -462,6 +478,7 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
 		} else {
 			id.Tool = "node"
+			preserveTargetOrder = true
 			remaining, evalTargets := splitNodeEvalArgs(rest)
 			if len(remaining) > 0 && !strings.HasPrefix(remaining[0], "-") {
 				sub := remaining[0]
@@ -470,10 +487,10 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 				}
 				id.Subcommand = sub
 			}
-			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(remaining, true)
+			id.PathTargets, id.ScopeSelectors, id.Filters, orderedPositional = collectArgsWithPositional(remaining, true, false)
 			if len(evalTargets) > 0 {
 				id.Filters = append(id.Filters, evalTargets...)
-				sort.Strings(id.Filters)
+				orderedPositional = append(orderedPositional, evalTargets...)
 			}
 		}
 	case "cargo", "dotnet", "deno":
@@ -488,10 +505,19 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 		} else {
 			id.Tool = head
 		}
-		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
+		if head == "deno" && sub == "run" {
+			preserveTargetOrder = true
+			id.PathTargets, id.ScopeSelectors, id.Filters, orderedPositional = collectArgsWithPositional(rest, false, false)
+		} else {
+			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
+		}
 	case "pytest", "gradle", "gradlew", "mvn", "mvnw":
 		id.Tool = head
 		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
+	case "python", "python3", "py", "tsx", "ts-node", "ruby", "perl", "bash", "sh", "pwsh", "powershell":
+		id.Tool = head
+		preserveTargetOrder = true
+		id.PathTargets, id.ScopeSelectors, id.Filters, orderedPositional = collectArgsWithPositional(rest, true, false)
 	default:
 		id.Tool = head
 		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, true)
@@ -500,15 +526,39 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 	id.IsBroad = len(id.PathTargets) == 0 && len(id.ScopeSelectors) == 0 && len(id.Filters) == 0
 	targetSet := make(map[string]bool, len(id.ScopeSelectors)+len(id.PathTargets)+len(id.Filters))
 	var targets []string
-	for _, list := range [][]string{id.ScopeSelectors, id.PathTargets, id.Filters} {
-		for _, item := range list {
+	if preserveTargetOrder {
+		var scopeSorted []string
+		for _, item := range id.ScopeSelectors {
+			if item != "" && !targetSet[item] {
+				targetSet[item] = true
+				scopeSorted = append(scopeSorted, item)
+			}
+		}
+		sort.Strings(scopeSorted)
+		targets = append(targets, scopeSorted...)
+		for _, item := range orderedPositional {
 			if item != "" && !targetSet[item] {
 				targetSet[item] = true
 				targets = append(targets, item)
 			}
 		}
+		for _, item := range id.Filters {
+			if item != "" && !targetSet[item] {
+				targetSet[item] = true
+				targets = append(targets, item)
+			}
+		}
+	} else {
+		for _, list := range [][]string{id.ScopeSelectors, id.PathTargets, id.Filters} {
+			for _, item := range list {
+				if item != "" && !targetSet[item] {
+					targetSet[item] = true
+					targets = append(targets, item)
+				}
+			}
+		}
+		sort.Strings(targets)
 	}
-	sort.Strings(targets)
 	targetStr := "*"
 	if len(targets) > 0 {
 		targetStr = strings.Join(targets, "|")

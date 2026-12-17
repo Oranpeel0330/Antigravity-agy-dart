@@ -55,25 +55,26 @@ type UnresolvedFailure struct {
 }
 
 type VerificationSlot struct {
-	Command            string              `json:"command"`
-	Name               string              `json:"name,omitempty"`
-	RuleID             string              `json:"ruleId,omitempty"`
-	CheckKey           string              `json:"checkKey,omitempty"`
-	OK                 bool                `json:"ok"`
-	Outcome            string              `json:"outcome"`
-	ExitCode           *int                `json:"exitCode"`
-	Summary            string              `json:"summary,omitempty"`
-	FailureExcerpt     string              `json:"failureExcerpt,omitempty"`
-	SourceID           string              `json:"sourceId,omitempty"`
-	TimedOut           bool                `json:"timedOut,omitempty"`
-	MissingDetails     bool                `json:"missingDetails,omitempty"`
-	BatchTotalCount    int                 `json:"batchTotalCount,omitempty"`
-	BatchKeys          []string            `json:"batchKeys,omitempty"`
-	BatchCommands      []BatchCheckItem    `json:"batchCommands,omitempty"`
-	UnresolvedCount    int                 `json:"unresolvedCount,omitempty"`
-	UnresolvedFailures []UnresolvedFailure `json:"unresolvedFailures,omitempty"`
-	PreviousFailure    *UnresolvedFailure  `json:"previousFailure,omitempty"`
-	At                 string              `json:"at"`
+	Command                   string              `json:"command"`
+	Name                      string              `json:"name,omitempty"`
+	RuleID                    string              `json:"ruleId,omitempty"`
+	CheckKey                  string              `json:"checkKey,omitempty"`
+	OK                        bool                `json:"ok"`
+	Outcome                   string              `json:"outcome"`
+	ExitCode                  *int                `json:"exitCode"`
+	Summary                   string              `json:"summary,omitempty"`
+	FailureExcerpt            string              `json:"failureExcerpt,omitempty"`
+	SourceID                  string              `json:"sourceId,omitempty"`
+	TimedOut                  bool                `json:"timedOut,omitempty"`
+	MissingDetails            bool                `json:"missingDetails,omitempty"`
+	BatchTotalCount           int                 `json:"batchTotalCount,omitempty"`
+	BatchKeys                 []string            `json:"batchKeys,omitempty"`
+	BatchCommands             []BatchCheckItem    `json:"batchCommands,omitempty"`
+	UnresolvedCount           int                 `json:"unresolvedCount,omitempty"`
+	UnresolvedFailures        []UnresolvedFailure `json:"unresolvedFailures,omitempty"`
+	UnresolvedFailuresOmitted int                 `json:"unresolvedFailuresOmitted,omitempty"`
+	PreviousFailure           *UnresolvedFailure  `json:"previousFailure,omitempty"`
+	At                        string              `json:"at"`
 }
 
 type SessionCheckpoint struct {
@@ -441,14 +442,18 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				fEffCwd := checkid.ResolveCommandCwd(fCmd, fCwd, v.Worktree)
 				fCwdKey := checkid.CheckDirectoryKey(fEffCwd, v.Worktree)
 				fID := ExtractCheckIdentityWithCwd(fKind, fName, fCmd, fCwdKey)
-				fcExit := slot.ExitCode
+				var fcExit *int
 				if fc.ExitCode != nil {
 					exitVal := *fc.ExitCode
 					fcExit = &exitVal
+				} else if len(v.FailedCommands) == 1 {
+					fcExit = slot.ExitCode
 				}
-				fcExcerpt := slot.FailureExcerpt
+				fcExcerpt := ""
 				if trimmedExcerpt := strings.TrimSpace(fc.FailureExcerpt); trimmedExcerpt != "" {
 					fcExcerpt = utf8cap.Truncate(trimmedExcerpt, 500)
+				} else if len(v.FailedCommands) == 1 {
+					fcExcerpt = slot.FailureExcerpt
 				}
 				newFailures = append(newFailures, UnresolvedFailure{
 					Kind:           fKind,
@@ -460,6 +465,8 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 					At:             nowIso,
 				})
 			}
+		} else if compoundFails := extractCompoundFailUnresolved(kindName, slot, v.Command, v.Cwd, v.Worktree, nowIso); len(compoundFails) > 1 {
+			newFailures = append(newFailures, compoundFails...)
 		} else {
 			newFailures = append(newFailures, UnresolvedFailure{
 				Kind:           kindName,
@@ -1248,6 +1255,38 @@ func extractCompoundPassIdentitiesWithCwd(kind, name, cmd, cwdKey string) []chec
 		}
 	}
 	return ids
+}
+
+func extractCompoundFailUnresolved(kind string, slot VerificationSlot, cmd, cwd, baseWorktree, nowIso string) []UnresolvedFailure {
+	trimmed := strings.TrimSpace(cmd)
+	clauses, hasOr := checkid.SplitShellClauses(trimmed)
+	if hasOr || len(clauses) <= 1 {
+		return nil
+	}
+	var out []UnresolvedFailure
+	seen := make(map[string]bool)
+	for _, item := range checkid.ResolveClauseCwds(trimmed, cwd, baseWorktree) {
+		stage := item.Stage
+		if stage == "" || isSetupStageSimple(stage) || !isRealVerifyStageOrCommand(stage) {
+			continue
+		}
+		fKind := classifyBatchKind(kind, "", stage)
+		cwdKey := checkid.CheckDirectoryKey(item.Cwd, baseWorktree)
+		id := ExtractCheckIdentityWithCwd(fKind, "", stage, cwdKey)
+		if id.CheckKey == "" || seen[id.CheckKey] {
+			continue
+		}
+		seen[id.CheckKey] = true
+		out = append(out, UnresolvedFailure{
+			Kind:           fKind,
+			Command:        utf8cap.Truncate(stage, 140),
+			CheckKey:       id.CheckKey,
+			ExitCode:       slot.ExitCode,
+			FailureExcerpt: slot.FailureExcerpt,
+			At:             nowIso,
+		})
+	}
+	return out
 }
 
 func extractCompoundPassIdentitiesWithRawCwd(kind, name, cmd, cwd, baseWorktree string) []checkid.Identity {

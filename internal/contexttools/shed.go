@@ -216,10 +216,35 @@ func (r *shedReply) Fit(b utf8cap.Budget) mcp.Payload {
 		if rawMin, _ = minimal.MarshalJSON(); fits(string(rawMin), nil) {
 			return mcp.Payload{Text: string(rawMin), IsError: r.isError}
 		}
-		setField(&minimal, "sessionCheckpoint", buildCompactCheckpointSummary(origCheckpoint, 0, 0, true))
+		minCP := buildCompactCheckpointSummary(origCheckpoint, 0, 0, true)
+		setField(&minimal, "sessionCheckpoint", minCP)
 		if rawMin, _ = minimal.MarshalJSON(); fits(string(rawMin), nil) {
 			return mcp.Payload{Text: string(rawMin), IsError: r.isError}
 		}
+		if minCP != nil && minCP.Worktree != "" {
+			minCP.Worktree = ""
+			setField(&minimal, "sessionCheckpoint", minCP)
+			if rawMin, _ = minimal.MarshalJSON(); fits(string(rawMin), nil) {
+				return mcp.Payload{Text: string(rawMin), IsError: r.isError}
+			}
+		}
+		delField(&minimal, "userConstraintLookup")
+		if rawMin, _ = minimal.MarshalJSON(); fits(string(rawMin), nil) {
+			return mcp.Payload{Text: string(rawMin), IsError: r.isError}
+		}
+		delField(&minimal, "sessionCheckpoint")
+		if rawMin, _ = minimal.MarshalJSON(); fits(string(rawMin), nil) {
+			return mcp.Payload{Text: string(rawMin), IsError: r.isError}
+		}
+	}
+
+	if len(fields) > 0 {
+		for _, fallback := range []string{`{"wireTruncated":true}`, `{}`} {
+			if fits(fallback, nil) {
+				return mcp.Payload{Text: fallback, IsError: r.isError}
+			}
+		}
+		return mcp.Payload{Text: "{}", IsError: r.isError}
 	}
 
 	finalText := utf8cap.TruncateEscaped(string(rawMin), utf8cap.Budget(budget))
@@ -459,6 +484,45 @@ func getFieldCheckpoint(fields stablejson.Ordered) *store.SessionCheckpoint {
 	return nil
 }
 
+func cloneVerificationSlot(slot *store.VerificationSlot) *store.VerificationSlot {
+	if slot == nil {
+		return nil
+	}
+	s := *slot
+	if slot.ExitCode != nil {
+		v := *slot.ExitCode
+		s.ExitCode = &v
+	}
+	if slot.BatchKeys != nil {
+		s.BatchKeys = append([]string(nil), slot.BatchKeys...)
+	}
+	if slot.BatchCommands != nil {
+		s.BatchCommands = append([]store.BatchCheckItem(nil), slot.BatchCommands...)
+	}
+	if slot.UnresolvedFailures != nil {
+		s.UnresolvedFailures = make([]store.UnresolvedFailure, len(slot.UnresolvedFailures))
+		for i, f := range slot.UnresolvedFailures {
+			fc := f
+			if f.ExitCode != nil {
+				ev := *f.ExitCode
+				fc.ExitCode = &ev
+			}
+			if f.BatchKeys != nil {
+				fc.BatchKeys = append([]string(nil), f.BatchKeys...)
+			}
+			if f.BatchCommands != nil {
+				fc.BatchCommands = append([]store.BatchCheckItem(nil), f.BatchCommands...)
+			}
+			s.UnresolvedFailures[i] = fc
+		}
+	}
+	if slot.PreviousFailure != nil {
+		pf := *slot.PreviousFailure
+		s.PreviousFailure = &pf
+	}
+	return &s
+}
+
 func cloneCheckpoint(cp *store.SessionCheckpoint) *store.SessionCheckpoint {
 	if cp == nil {
 		return nil
@@ -467,14 +531,8 @@ func cloneCheckpoint(cp *store.SessionCheckpoint) *store.SessionCheckpoint {
 	if cp.ModifiedFiles != nil {
 		out.ModifiedFiles = append([]string(nil), cp.ModifiedFiles...)
 	}
-	if cp.LastTest != nil {
-		t := *cp.LastTest
-		out.LastTest = &t
-	}
-	if cp.LastBuild != nil {
-		b := *cp.LastBuild
-		out.LastBuild = &b
-	}
+	out.LastTest = cloneVerificationSlot(cp.LastTest)
+	out.LastBuild = cloneVerificationSlot(cp.LastBuild)
 	return &out
 }
 
@@ -509,14 +567,41 @@ func compactSlot(slot *store.VerificationSlot, minimal bool) *store.Verification
 	if slot == nil {
 		return nil
 	}
-	s := *slot
+	s := *cloneVerificationSlot(slot)
+	total := s.UnresolvedCount
+	if len(s.UnresolvedFailures) > total {
+		total = len(s.UnresolvedFailures)
+	}
+	if total > 0 {
+		s.UnresolvedCount = total
+	}
+	s.BatchCommands = nil
+	s.BatchKeys = nil
+	s.PreviousFailure = nil
 	if minimal {
 		s.FailureExcerpt = ""
 		s.Summary = ""
 		s.Command = utf8cap.Truncate(s.Command, 64)
+		if len(s.UnresolvedFailures) > 0 {
+			s.UnresolvedFailures = nil
+		}
+		if total > 0 {
+			s.UnresolvedFailuresOmitted = total
+		}
 	} else {
 		s.FailureExcerpt = utf8cap.Truncate(s.FailureExcerpt, 160)
 		s.Summary = utf8cap.Truncate(s.Summary, 160)
+		if len(s.UnresolvedFailures) > 5 {
+			s.UnresolvedFailures = s.UnresolvedFailures[:5]
+		}
+		for i := range s.UnresolvedFailures {
+			s.UnresolvedFailures[i].BatchCommands = nil
+			s.UnresolvedFailures[i].BatchKeys = nil
+			s.UnresolvedFailures[i].FailureExcerpt = utf8cap.Truncate(s.UnresolvedFailures[i].FailureExcerpt, 80)
+		}
+		if total > len(s.UnresolvedFailures) {
+			s.UnresolvedFailuresOmitted = total - len(s.UnresolvedFailures)
+		}
 	}
 	return &s
 }
@@ -525,7 +610,45 @@ func compactCheckpointForBudget(cp *store.SessionCheckpoint, isOver func() bool)
 	if cp == nil || !isOver() {
 		return
 	}
-	for _, slot := range []*store.VerificationSlot{cp.LastTest, cp.LastBuild} {
+	slots := []*store.VerificationSlot{cp.LastTest, cp.LastBuild}
+	for _, slot := range slots {
+		if slot != nil && len(slot.UnresolvedFailures) > slot.UnresolvedCount {
+			slot.UnresolvedCount = len(slot.UnresolvedFailures)
+		}
+	}
+	for _, slot := range slots {
+		if slot == nil {
+			continue
+		}
+		slot.BatchCommands = nil
+		slot.BatchKeys = nil
+		slot.PreviousFailure = nil
+		for i := range slot.UnresolvedFailures {
+			slot.UnresolvedFailures[i].BatchCommands = nil
+			slot.UnresolvedFailures[i].BatchKeys = nil
+		}
+		if !isOver() {
+			return
+		}
+	}
+	for _, capBytes := range []int{200, 80, 0} {
+		for _, slot := range slots {
+			if slot == nil {
+				continue
+			}
+			for i := range slot.UnresolvedFailures {
+				if capBytes == 0 {
+					slot.UnresolvedFailures[i].FailureExcerpt = ""
+				} else {
+					slot.UnresolvedFailures[i].FailureExcerpt = utf8cap.Truncate(slot.UnresolvedFailures[i].FailureExcerpt, capBytes)
+				}
+			}
+			if !isOver() {
+				return
+			}
+		}
+	}
+	for _, slot := range slots {
 		if slot != nil {
 			slot.FailureExcerpt = ""
 			slot.Summary = ""
@@ -533,6 +656,26 @@ func compactCheckpointForBudget(cp *store.SessionCheckpoint, isOver func() bool)
 				return
 			}
 		}
+	}
+	for isOver() {
+		var pick *store.VerificationSlot
+		for _, slot := range slots {
+			if slot != nil && len(slot.UnresolvedFailures) > 0 {
+				if pick == nil || len(slot.UnresolvedFailures) > len(pick.UnresolvedFailures) {
+					pick = slot
+				}
+			}
+		}
+		if pick == nil {
+			break
+		}
+		pick.UnresolvedFailures = pick.UnresolvedFailures[:len(pick.UnresolvedFailures)-1]
+		if pick.UnresolvedCount > len(pick.UnresolvedFailures) {
+			pick.UnresolvedFailuresOmitted = pick.UnresolvedCount - len(pick.UnresolvedFailures)
+		}
+	}
+	if !isOver() {
+		return
 	}
 	for len(cp.ModifiedFiles) > 5 && isOver() {
 		cp.ModifiedFiles = cp.ModifiedFiles[:len(cp.ModifiedFiles)-1]

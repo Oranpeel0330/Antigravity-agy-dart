@@ -256,19 +256,11 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 	}
 	if line := formatVerificationLine("Last Test", cp.LastTest); line != "" {
 		cpLines = append(cpLines, line)
-		if cp.LastTest.OK {
-			summaryParts = append(summaryParts, "test=PASS")
-		} else {
-			summaryParts = append(summaryParts, "test=FAIL")
-		}
+		summaryParts = append(summaryParts, formatVerificationSummaryPart("test", cp.LastTest))
 	}
 	if line := formatVerificationLine("Last Build", cp.LastBuild); line != "" {
 		cpLines = append(cpLines, line)
-		if cp.LastBuild.OK {
-			summaryParts = append(summaryParts, "build=PASS")
-		} else {
-			summaryParts = append(summaryParts, "build=FAIL")
-		}
+		summaryParts = append(summaryParts, formatVerificationSummaryPart("build", cp.LastBuild))
 	}
 	if len(cpLines) > 0 {
 		sections = append(sections, "## Session Checkpoint\n"+strings.Join(cpLines, "\n"))
@@ -443,12 +435,58 @@ func boundDiffStat(raw string) string {
 	return trimmed
 }
 
+func unresolvedSlotCount(slot *store.VerificationSlot) int {
+	if slot == nil {
+		return 0
+	}
+	n := slot.UnresolvedCount
+	if len(slot.UnresolvedFailures) > n {
+		n = len(slot.UnresolvedFailures)
+	}
+	return n
+}
+
+func unresolvedSlotLabels(slot *store.VerificationSlot, limit int) string {
+	if slot == nil || len(slot.UnresolvedFailures) == 0 {
+		return ""
+	}
+	var labels []string
+	for _, f := range slot.UnresolvedFailures {
+		lbl := strings.TrimSpace(f.Name)
+		if lbl == "" {
+			lbl = strings.TrimSpace(f.Command)
+		} else if cmd := strings.TrimSpace(f.Command); cmd != "" && cmd != lbl {
+			lbl = fmt.Sprintf("%s (%s)", lbl, sanitizeInline(cmd, 60))
+		}
+		if lbl != "" {
+			labels = append(labels, sanitizeInline(lbl, 80))
+		}
+		if limit > 0 && len(labels) >= limit {
+			break
+		}
+	}
+	return strings.Join(labels, ", ")
+}
+
+func formatVerificationSummaryPart(prefix string, slot *store.VerificationSlot) string {
+	if n := unresolvedSlotCount(slot); n > 0 {
+		if lbls := unresolvedSlotLabels(slot, 3); lbls != "" {
+			return fmt.Sprintf("%s=FAIL (%d unresolved: %s)", prefix, n, lbls)
+		}
+		return fmt.Sprintf("%s=FAIL (%d unresolved)", prefix, n)
+	}
+	if slot.OK {
+		return prefix + "=PASS"
+	}
+	return prefix + "=FAIL"
+}
+
 func formatVerificationLine(label string, slot *store.VerificationSlot) string {
 	if slot == nil {
 		return ""
 	}
 	status := "FAIL"
-	if slot.OK {
+	if slot.OK && unresolvedSlotCount(slot) == 0 {
 		status = "PASS"
 	}
 	exitPart := ""
@@ -463,11 +501,19 @@ func formatVerificationLine(label string, slot *store.VerificationSlot) string {
 	if slot.Summary != "" {
 		summaryPart = " — " + sanitizeInline(slot.Summary, 180)
 	}
+	unresolvedPart := ""
+	if n := unresolvedSlotCount(slot); n > 0 {
+		if lbls := unresolvedSlotLabels(slot, 3); lbls != "" {
+			unresolvedPart = fmt.Sprintf(" [%d unresolved: %s]", n, lbls)
+		} else {
+			unresolvedPart = fmt.Sprintf(" [%d unresolved]", n)
+		}
+	}
 	srcPart := ""
 	if slot.SourceID != "" {
 		srcPart = fmt.Sprintf(" [sourceId: `%s`]", sanitizeInline(slot.SourceID, 64))
 	}
-	return fmt.Sprintf("- **%s**: %s%s%s%s%s", label, status, exitPart, cmdPart, summaryPart, srcPart)
+	return fmt.Sprintf("- **%s**: %s%s%s%s%s%s", label, status, exitPart, cmdPart, summaryPart, unresolvedPart, srcPart)
 }
 
 func formatBytesCompact(b int) string {

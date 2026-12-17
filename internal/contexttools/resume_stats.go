@@ -182,6 +182,9 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		ConstraintDetail:    true,
 	})
 	cp = rec.Checkpoint
+	if db != nil {
+		ensureUnresolvedFailuresSourceID(ctx, db, sessionID, string(cr.Logical()), &cp)
+	}
 	fullRules := rec.FullUserConstraints
 	if len(fullRules) == 0 {
 		fullRules = brief.UserConstraints
@@ -378,4 +381,44 @@ func renderBar(ratio float64, width int) string {
 		filled = width
 	}
 	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
+}
+
+func ensureUnresolvedFailuresSourceID(ctx context.Context, db *store.DB, sessionID identity.SessionID, worktree string, cp *store.SessionCheckpoint) {
+	if db == nil || cp == nil {
+		return
+	}
+	for _, pair := range []struct {
+		label string
+		slot  *store.VerificationSlot
+	}{
+		{label: "lastTest:unresolvedFailures", slot: cp.LastTest},
+		{label: "lastBuild:unresolvedFailures", slot: cp.LastBuild},
+	} {
+		slot := pair.slot
+		if slot == nil || slot.SourceID != "" || len(slot.UnresolvedFailures) == 0 {
+			continue
+		}
+		raw, err := json.Marshal(slot.UnresolvedFailures)
+		if err != nil {
+			continue
+		}
+		if len(slot.UnresolvedFailures) <= 5 && len(raw) <= 1500 {
+			continue
+		}
+		_ = db.Update(ctx, func(tx *store.Tx) error {
+			ref, iErr := tx.IndexContent(store.IndexInput{
+				SessionID: sessionID,
+				Worktree:  worktree,
+				Agent:     "antigravity",
+				Kind:      "checkpoint",
+				Label:     pair.label,
+				Content:   string(raw),
+				Dedup:     true,
+			})
+			if iErr == nil && ref.SourceID != "" {
+				slot.SourceID = ref.SourceID
+			}
+			return iErr
+		})
+	}
 }

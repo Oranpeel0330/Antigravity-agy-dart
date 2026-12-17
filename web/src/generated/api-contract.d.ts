@@ -661,6 +661,7 @@ export interface VerificationSlot {
   batchCommands?: BatchCheckItem[];
   unresolvedCount?: number;
   unresolvedFailures?: UnresolvedFailure[];
+  unresolvedFailuresOmitted?: number;
   previousFailure?: UnresolvedFailure | null;
   at: string;
 }

@@ -231,3 +231,20 @@ func TestNodeEvalAndPrintNarrowIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeEntrypointArgumentOrderDistinct(t *testing.T) {
+	idAB := ExtractCheckIdentity("test", "", "node a.mjs b.mjs")
+	idBA := ExtractCheckIdentity("test", "", "node b.mjs a.mjs")
+	if idAB.CheckKey == idBA.CheckKey {
+		t.Fatalf("node a.mjs b.mjs and node b.mjs a.mjs must have distinct CheckKeys, both got %q", idAB.CheckKey)
+	}
+	if DoesPassResolveFailure(idAB, idBA) {
+		t.Fatalf("node a.mjs b.mjs must NOT resolve node b.mjs a.mjs")
+	}
+	if DoesPassResolveFailure(idBA, idAB) {
+		t.Fatalf("node b.mjs a.mjs must NOT resolve node a.mjs b.mjs")
+	}
+	if !DoesPassResolveFailure(idAB, idAB) {
+		t.Fatalf("node a.mjs b.mjs must resolve itself")
+	}
+}

@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -213,10 +214,12 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				}
 			}
 			byName := make(map[string][]store.BatchCheckItem, len(batchCmds))
-			for _, bc := range batchCmds {
-				if bc.Name != "" {
-					byName[bc.Name] = append(byName[bc.Name], bc)
+			for i, bc := range batchCmds {
+				name := strings.TrimSpace(bc.Name)
+				if name == "" {
+					name = fmt.Sprintf("check-%d", i+1)
 				}
+				byName[name] = append(byName[name], bc)
 			}
 			blockMatches := runChecksBlockRE.FindAllStringSubmatchIndex(c.Result.Output, -1)
 			for idx, loc := range blockMatches {
@@ -364,11 +367,11 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 		ruleID = "apply_edits_verify"
 	}
 	exitCode := c.Result.ExitCode
-	if exitCode == nil && len(failedCmds) > 0 && failedCmds[0].ExitCode != nil {
+	if exitCode == nil && len(failedCmds) == 1 && failedCmds[0].ExitCode != nil {
 		exitVal := *failedCmds[0].ExitCode
 		exitCode = &exitVal
 	}
-	if failureExcerpt == "" && len(failedCmds) > 0 && failedCmds[0].FailureExcerpt != "" {
+	if failureExcerpt == "" && len(failedCmds) == 1 && failedCmds[0].FailureExcerpt != "" {
 		failureExcerpt = failedCmds[0].FailureExcerpt
 	}
 	_, _ = db.RecordVerification(c.ID.Session, store.Verification{
@@ -404,16 +407,23 @@ func extractRunChecksCommands(args map[string]any) []store.BatchCheckItem {
 		_ = json.Unmarshal([]byte(raw), &arr)
 	}
 	var out []store.BatchCheckItem
-	for _, it := range arr {
-		m, ok := it.(map[string]any)
-		if !ok {
+	for i, it := range arr {
+		var name, cmd, cwd string
+		switch v := it.(type) {
+		case string:
+			cmd = strings.TrimSpace(v)
+		case map[string]any:
+			name, _ = strVal(v["name"])
+			cmd, _ = strVal(v["command"])
+			cwd, _ = strVal(v["cwd"])
+		default:
 			continue
 		}
-		name, _ := strVal(m["name"])
-		cmd, _ := strVal(m["command"])
-		cwd, _ := strVal(m["cwd"])
 		if name == "" && cmd == "" {
 			continue
+		}
+		if name == "" {
+			name = fmt.Sprintf("check-%d", i+1)
 		}
 		out = append(out, store.BatchCheckItem{
 			Name:    name,
