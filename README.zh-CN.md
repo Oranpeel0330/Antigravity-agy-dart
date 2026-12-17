@@ -90,13 +90,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.6/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.7/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.6/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.7/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.6 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.7 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.22.6 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.7 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -232,6 +232,18 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.22.7
+
+- **压缩后保留最近的用户指令。** 如果先允许修改某个文件，后来又撤回授权，恢复时会保留后来的限制。现在也能识别分段记录的用户消息。
+- **恢复文件正文时核对每次读取。** 支持以文件地址传入的切片。子任务通知穿插返回或调用标识重复时，只恢复能确认归属的内容，避免把一个文件的正文挂到另一个文件上。
+- **面板保留未解决的失败。** 即使大日志的末尾只有通过记录，仍能看到之前的失败。重试时会核对目录、脚本名大小写和测试配置。
+
+升级后，若旧会话缺少完整的检查记录，请在原目录按原配置重新运行整批检查。无法确认的失败会保留，已删除的日志无法补回。
+
+**升级** 在 agy-dart Context 面板点击「检查更新」，再点「立即更新」。也可以重新运行安装命令，然后重启 Antigravity。
+
+After compaction, agy-dart keeps the latest user restrictions and checks which file each read belongs to. The panel keeps unresolved failures visible even when it reads only the end of a large log. If an older session lacks the original check results, rerun the full batch in the original directories with the same test configuration.
 
 ### v1.22.6
 
