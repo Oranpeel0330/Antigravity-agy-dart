@@ -108,8 +108,19 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 			tPath = located
 		}
 	}
+	var rhHint string
 	if directConvID != "" && cr.Logical() != "" {
-		_ = prepareReadHistory(db, directConvID, string(cr.Logical()), d.BrainRoots, includeDefault)
+		rhAvail, rhIncomplete := indexReadHistory(db, directConvID, string(cr.Logical()), d.BrainRoots, includeDefault)
+		if rhAvail || rhIncomplete {
+			var parts []string
+			if rhIncomplete {
+				parts = append(parts, "Pre-compaction read history is incomplete. Check the original conversation for missing excerpts.")
+			}
+			if rhAvail {
+				parts = append(parts, "Use ctx_search with a known term to recover pre-compaction file excerpts or delivered subagent reports from this session.")
+			}
+			rhHint = strings.Join(parts, " ")
+		}
 	}
 
 	var activeSkills []resumeActiveSkill
@@ -238,6 +249,9 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 	if brief.Summary != "" {
 		fields = append(fields, stablejson.Field{Key: "brief", Value: brief.Summary})
+	}
+	if rhHint != "" {
+		fields = append(fields, stablejson.Field{Key: "hint", Value: rhHint})
 	}
 
 	return newShedReply(fields)

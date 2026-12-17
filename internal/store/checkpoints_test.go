@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"agy-dart/internal/checkid"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/pathutil"
 )
@@ -441,4 +442,69 @@ func TestCrossSlotBuildClearingAndCommitUnresolvedCount(t *testing.T) {
 	if cpAfterCommit.LastTest == nil || !cpAfterCommit.LastTest.OK || cpAfterCommit.LastTest.UnresolvedCount != 0 || len(cpAfterCommit.LastTest.UnresolvedFailures) != 0 {
 		t.Fatalf("expected ClearFailuresOnCommit to zero UnresolvedCount, got %+v", cpAfterCommit.LastTest)
 	}
+}
+
+func TestNodeCheckKeyBidirectionalInterop(t *testing.T) {
+	db := openTestDB(t)
+	ws := t.TempDir()
+	sess := identity.SessionID("sess-node-checkkey-interop")
+
+	idNode := ExtractCheckIdentityWithCwd("test", "", "node --test tests/a.test.js", checkidDirKey(ws))
+	wantSuffix := ":test:node-test:tests/a.test.js"
+	if !strings.HasSuffix(idNode.CheckKey, wantSuffix) {
+		t.Fatalf("expected Go checkKey to end with %q, got %q", wantSuffix, idNode.CheckKey)
+	}
+
+	// Simulate Node be62a66 recording a failure with canonical checkKey, then Go passing.
+	one := 1
+	zero := 0
+	passedFalse := false
+	passedTrue := true
+	if _, err := db.RecordVerification(sess, Verification{
+		Kind:           "test",
+		Command:        "node --test tests/a.test.js",
+		ExitCode:       &one,
+		Passed:         &passedFalse,
+		Outcome:        "fail",
+		FailureExcerpt: "not ok 1",
+		Worktree:       ws,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cpCleared, err := db.RecordVerification(sess, Verification{
+		Kind:     "test",
+		Command:  "node --test tests/a.test.js",
+		ExitCode: &zero,
+		Passed:   &passedTrue,
+		Outcome:  "pass",
+		Worktree: ws,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpCleared.LastTest == nil || !cpCleared.LastTest.OK || cpCleared.LastTest.UnresolvedCount != 0 {
+		t.Fatalf("expected Go pass to clear Node-compatible failure, got %+v", cpCleared.LastTest)
+	}
+
+	// Verify Go failure stores Node-compatible checkKey.
+	cpFail, err := db.RecordVerification(sess, Verification{
+		Kind:           "test",
+		Command:        "node --test tests/b.test.js",
+		ExitCode:       &one,
+		Passed:         &passedFalse,
+		Outcome:        "fail",
+		FailureExcerpt: "not ok 2",
+		Worktree:       ws,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpFail.LastTest == nil || len(cpFail.LastTest.UnresolvedFailures) != 1 ||
+		!strings.HasSuffix(cpFail.LastTest.UnresolvedFailures[0].CheckKey, ":test:node-test:tests/b.test.js") {
+		t.Fatalf("expected stored failure CheckKey to match Node format, got %+v", cpFail.LastTest)
+	}
+}
+
+func checkidDirKey(ws string) string {
+	return checkid.CheckDirectoryKey(ws, "")
 }

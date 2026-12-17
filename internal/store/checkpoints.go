@@ -1069,7 +1069,7 @@ func isTestSuiteTool(id checkid.Identity) bool {
 		return true
 	}
 	switch id.Tool {
-	case "pytest", "rspec", "phpunit", "ctest", "deno-test", "dotnet-test", "cargo-test":
+	case "pytest", "rspec", "phpunit", "ctest", "deno-test", "dotnet-test", "cargo-test", "go-test":
 		return true
 	case "go", "cargo", "deno", "dotnet":
 		return id.Subcommand == "test"

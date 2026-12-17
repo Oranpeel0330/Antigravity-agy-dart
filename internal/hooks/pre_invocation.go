@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -273,7 +274,7 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 								return nil
 							}
 							hist.record(episodeKey, sig)
-							return store.SetMeta(tx.Q, anchorKey, hist.encode())
+							return store.SetMeta(tx.Q, anchorKey, encodeAnchorTimedMeta(canonicalEpisodeSig(sig, episodeKey), nowMs))
 						})
 					} else {
 						anchorText := buildAnchorForSession(db, c, txPath, rt.Config.PostCompactAnchorMaxBytes, rt.Config.PostCompactInlineMaxTokens, snapshotHashes)
@@ -290,7 +291,7 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 										return errAnchorAlreadyInjected
 									}
 									hist.record(episodeKey, sig)
-									return store.SetMeta(tx.Q, anchorKey, hist.encode())
+									return store.SetMeta(tx.Q, anchorKey, encodeAnchorTimedMeta(canonicalEpisodeSig(sig, episodeKey), nowMs))
 								},
 							}
 						}
@@ -705,6 +706,27 @@ type compactEpisodeHistory struct {
 	MaxAt      string   `json:"maxAt,omitempty"`
 }
 
+func canonicalEpisodeSig(sig transcript.CompactionSignal, fallback string) string {
+	if sig.Stamp != "" {
+		return sig.Stamp
+	}
+	return fallback
+}
+
+func encodeAnchorTimedMeta(sig string, tsMs int64) string {
+	b, err := json.Marshal(struct {
+		V  string `json:"v"`
+		Ts int64  `json:"ts"`
+	}{
+		V:  sig,
+		Ts: tsMs,
+	})
+	if err != nil {
+		return sig
+	}
+	return string(b)
+}
+
 func parseCompactEpisodeHistory(raw string, exists bool) compactEpisodeHistory {
 	h := compactEpisodeHistory{V: 1}
 	if !exists {
@@ -715,6 +737,14 @@ func parseCompactEpisodeHistory(raw string, exists bool) compactEpisodeHistory {
 		return h
 	}
 	if strings.HasPrefix(trimmed, "{") {
+		var timed struct {
+			V  string `json:"v"`
+			Ts int64  `json:"ts"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &timed); err == nil && timed.V != "" {
+			h.Seen = []string{timed.V}
+			return h
+		}
 		var parsed compactEpisodeHistory
 		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
 			if parsed.V == 0 {
@@ -729,6 +759,38 @@ func parseCompactEpisodeHistory(raw string, exists bool) compactEpisodeHistory {
 
 func (h compactEpisodeHistory) hasSeen(key string) bool {
 	return slices.Contains(h.Seen, key)
+}
+
+func matchesEquivalentEpisode(seen string, key string, sig transcript.CompactionSignal) bool {
+	if seen == key || (sig.Stamp != "" && seen == sig.Stamp) {
+		return true
+	}
+	if sig.HasExplicitStepIndex {
+		stepStr := strconv.Itoa(sig.StepIndex)
+		for _, exact := range []string{"exp:at:" + stepStr, "cmd:at:" + stepStr, "exp:step:" + stepStr, "cmd:step:" + stepStr} {
+			if seen == exact {
+				return true
+			}
+		}
+		for _, pref := range []string{"exp:step:" + stepStr + ":", "cmd:step:" + stepStr + ":", "step:" + stepStr + ":"} {
+			if strings.HasPrefix(seen, pref) {
+				return true
+			}
+		}
+	}
+	if sig.At != "" {
+		for _, exact := range []string{"exp:at:" + sig.At, "cmd:at:" + sig.At} {
+			if seen == exact {
+				return true
+			}
+		}
+		for _, pref := range []string{"exp:at:" + sig.At + ":", "cmd:at:" + sig.At + ":", "at:" + sig.At + ":"} {
+			if strings.HasPrefix(seen, pref) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func compareEpisodeTimestamps(a, b string) (int, bool) {
@@ -759,8 +821,10 @@ func compareEpisodeTimestamps(a, b string) (int, bool) {
 }
 
 func (h compactEpisodeHistory) isSeenOrStale(key string, sig transcript.CompactionSignal) bool {
-	if h.hasSeen(key) {
-		return true
+	for _, s := range h.Seen {
+		if matchesEquivalentEpisode(s, key, sig) {
+			return true
+		}
 	}
 	if cmp, ok := compareEpisodeTimestamps(sig.At, h.MaxAt); ok {
 		if cmp < 0 {

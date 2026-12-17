@@ -455,3 +455,105 @@ func TestReadHistorySourceIdOrdAcrossDBReopenAndWrongWorkspaceRejection(t *testi
 		t.Fatalf("cross-workspace ctx_search with foreign cwd MUST reject/refuse to leak text, got %s", expPayB.Text)
 	}
 }
+
+func TestReadHistorySecurityBoundariesAndNodeEnvelope(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	outside := filepath.Join(base, "outside")
+	brain := filepath.Join(base, "brain")
+	sid := identity.ConvID("conv-rh-sec-61ade75")
+	convDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	for _, d := range []string{ws, outside, convDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".gitignore"), []byte("ignored.txt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".env"), []byte("DOTENV_SECRET_TOKEN=xyz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "ignored.txt"), []byte("GITIGNORED_NEEDLE\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "safe.go"), []byte("package main\n// SAFE_PRECOMPACT_NEEDLE\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "post_compact.go"), []byte("package main\n// POST_COMPACT_NEEDLE\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "outside.txt"), []byte("OUTSIDE_WS_NEEDLE\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	txPath := filepath.Join(convDir, "transcript.jsonl")
+	lines := []string{
+		`{"type":"PLANNER_RESPONSE","step_index":0,"tool_calls":[{"id":"c_env","name":"read_file","arguments":{"Path":".env"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":1,"tool_call_id":"c_env","content":"DOTENV_SECRET_TOKEN=xyz"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"id":"c_ign","name":"read_file","arguments":{"Path":"ignored.txt"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":3,"tool_call_id":"c_ign","content":"GITIGNORED_NEEDLE"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":4,"tool_calls":[{"id":"c_out","name":"read_file","arguments":{"Path":"` + filepath.ToSlash(filepath.Join(outside, "outside.txt")) + `"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":5,"tool_call_id":"c_out","content":"OUTSIDE_WS_NEEDLE"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":6,"tool_calls":[{"id":"c_err","name":"read_file","arguments":{"Path":"missing.go"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":7,"tool_call_id":"c_err","is_error":true,"content":"ENOENT: no such file MISSING_ERR_NEEDLE"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":8,"tool_calls":[{"id":"c_safe","name":"read_file","arguments":{"Path":"safe.go"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":9,"tool_call_id":"c_safe","content":"package main\n// SAFE_PRECOMPACT_NEEDLE\n"}`,
+		`{"type":"CHECKPOINT","step_index":10,"compacted":true,"created_at":"2026-01-01T00:05:00Z","content":"compacted"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":11,"tool_calls":[{"id":"c_post","name":"read_file","arguments":{"Path":"post_compact.go"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":12,"tool_call_id":"c_post","content":"package main\n// POST_COMPACT_NEEDLE\n"}`,
+	}
+	if err := os.WriteFile(txPath, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := pathutil.Abs(filepath.Join(base, "context.db"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	d := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+
+	// Safe pre-compaction read is indexed and searchable.
+	safeArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{"SAFE_PRECOMPACT_NEEDLE"}})
+	safePay := d.callSearch(context.Background(), mcp.Call{Args: safeArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	if !strings.Contains(safePay.Text, "SAFE_PRECOMPACT_NEEDLE") {
+		t.Fatalf("expected SAFE_PRECOMPACT_NEEDLE to be searchable, got %s", safePay.Text)
+	}
+
+	// Verify read_history:<convID> is stored in Node timed-meta envelope {"v":"<json>","ts":...}.
+	rawMeta, ok := db.Q.GetReadHistoryMeta(string(sid))
+	if !ok {
+		t.Fatal("expected read_history meta to be persisted")
+	}
+	var rhEnv struct {
+		V  string `json:"v"`
+		Ts int64  `json:"ts"`
+	}
+	if err := json.Unmarshal([]byte(rawMeta), &rhEnv); err != nil || rhEnv.V == "" || rhEnv.Ts <= 0 {
+		t.Fatalf("expected Node-compatible timed-meta envelope for read_history, got %q", rawMeta)
+	}
+
+	// All forbidden/error/post-compaction needles MUST be blocked (no RecoverReadHistory fallback leak).
+	for _, needle := range []string{"DOTENV_SECRET_TOKEN", "GITIGNORED_NEEDLE", "OUTSIDE_WS_NEEDLE", "MISSING_ERR_NEEDLE", "POST_COMPACT_NEEDLE"} {
+		args, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{needle}})
+		pay := d.callSearch(context.Background(), mcp.Call{Args: args, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+		var searchRes struct {
+			TotalMatches int         `json:"totalMatches"`
+			Hits         []store.Hit `json:"hits"`
+		}
+		if err := json.Unmarshal([]byte(pay.Text), &searchRes); err != nil {
+			t.Fatalf("unmarshal search result for %q: %v (%s)", needle, err, pay.Text)
+		}
+		if searchRes.TotalMatches != 0 || len(searchRes.Hits) != 0 {
+			t.Fatalf("forbidden/post-compaction needle %q leaked via ctx_search: %s", needle, pay.Text)
+		}
+	}
+}

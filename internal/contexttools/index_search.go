@@ -912,20 +912,6 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 					res.Hits = append(res.Hits, rhHits...)
 				}
 				res.TotalMatches += rhMatches
-			} else if tPath != "" && len(res.Hits) == 0 {
-				if rh, rErr := transcript.RecoverReadHistory(tPath, cr.Logical()); rErr == nil {
-					for _, rec := range rh.Records {
-						if matchesAnyQuery(rec.Path+" "+rec.Summary, queries) {
-							res.Hits = append(res.Hits, store.Hit{
-								SourceID: "read-history:" + string(directConvID),
-								Ord:      rec.StepIndex,
-								Title:    rec.Path,
-								Snippet:  rec.Summary,
-							})
-							res.TotalMatches++
-						}
-					}
-				}
 			}
 		}
 		if (sourceID == "" || isInstructionSource) && tPath != "" {

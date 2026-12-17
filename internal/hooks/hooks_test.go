@@ -2179,3 +2179,80 @@ func TestPostToolUseAntigravityToolResponseApplyEditsVerifyAndRunChecksParity(t 
 		t.Fatalf("expected pure timeout with MissingDetails=false, got %+v", cpTimeout.LastTest)
 	}
 }
+
+func TestPreInvocationCompactAnchorNodeEnvelopeInterop(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(ws, "context.db")
+	txPath := filepath.Join(ws, "transcript.jsonl")
+
+	if err := os.WriteFile(filepath.Join(ws, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	txLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":0,"content":"<USER_REQUEST>Do not touch go.mod</USER_REQUEST>"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":1,"tool_calls":[{"id":"r1","name":"read_file","arguments":{"Path":"main.go"}}]}`,
+		`{"type":"CHECKPOINT","step_index":2,"compacted":true,"created_at":"2026-01-01T00:05:00Z","content":"compacted"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPath, []byte(txLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	convID := "conv-node-anchor-interop"
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.HookProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Update(t.Context(), func(tx *store.Tx) error {
+		return store.SetMeta(tx.Q, store.KeyCompactAnchorInjected(identity.ConvID(convID)), `{"v":"exp:at:2","ts":1734400000000}`)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH": dbPath,
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": convID,
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  0,
+	}, env)
+	assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if strings.TrimSpace(out) != "{}" {
+		t.Fatalf("expected Node compact_anchor_injected envelope to suppress double injection, got %s", out)
+	}
+
+	// Fresh conversation without prior marker writes Node-compatible {"v":"<sig>","ts":...} envelope.
+	convFresh := "conv-node-anchor-fresh"
+	code, out, errStr = runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": convFresh,
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  0,
+	}, env)
+	assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	if !strings.Contains(out, "[agy-dart post-compact anchor]") {
+		t.Fatalf("expected post-compact anchor injection for fresh conv, got %s", out)
+	}
+	db, err = store.Open(pathutil.Abs(dbPath), store.MustExist, store.HookProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rawMeta, ok, err := store.GetMeta(db.Q, store.KeyCompactAnchorInjected(identity.ConvID(convFresh)))
+	if err != nil || !ok {
+		t.Fatalf("expected compact_anchor_injected meta to be written, ok=%v err=%v", ok, err)
+	}
+	var envCheck struct {
+		V  string `json:"v"`
+		Ts int64  `json:"ts"`
+	}
+	if err := json.Unmarshal([]byte(rawMeta), &envCheck); err != nil || envCheck.V == "" || envCheck.Ts <= 0 {
+		t.Fatalf("expected Node-compatible {\"v\":string,\"ts\":int64} envelope, got %q (err=%v)", rawMeta, err)
+	}
+}

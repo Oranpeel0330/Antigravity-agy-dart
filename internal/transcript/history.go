@@ -11,7 +11,9 @@ import (
 	"regexp"
 	"strings"
 
+	"agy-dart/internal/ignore"
 	"agy-dart/internal/pathutil"
+	"agy-dart/internal/security"
 )
 
 type ReadRecord struct {
@@ -67,6 +69,11 @@ func RecoverReadHistory(transcriptPath pathutil.Abs, workspaceRoot pathutil.Abs)
 		return ReadHistoryResult{}, err
 	}
 
+	var ig *ignore.Matcher
+	if workspaceRoot != "" {
+		ig = ignore.Load(string(workspaceRoot), ignore.ProfileWalk)
+	}
+
 	type pendingRead struct {
 		paths     []string
 		ranges    []string
@@ -96,11 +103,14 @@ func RecoverReadHistory(transcriptPath pathutil.Abs, workspaceRoot pathutil.Abs)
 		typeUpper := strings.ToUpper(strField(m, "type"))
 		if typeUpper == "SYSTEM_MESSAGE" && strField(m, "source") == "SYSTEM" && !isFailedStepMap(m) {
 			if body, ok := extractSubagentDelivery(extractStepText(m["content"])); ok {
-				records = append(records, ReadRecord{
-					Summary:   body,
-					StepIndex: stepIdx,
-					Subagent:  true,
-				})
+				redacted, _ := security.Redact(body)
+				if strings.TrimSpace(redacted) != "" {
+					records = append(records, ReadRecord{
+						Summary:   redacted,
+						StepIndex: stepIdx,
+						Subagent:  true,
+					})
+				}
 			}
 			continue
 		}
@@ -115,7 +125,7 @@ func RecoverReadHistory(transcriptPath pathutil.Abs, workspaceRoot pathutil.Abs)
 				if cid == "" {
 					continue
 				}
-				paths, ranges := extractReadTargets(cm, workspaceRoot)
+				paths, ranges := extractReadTargets(cm, workspaceRoot, ig)
 				if len(paths) > 0 {
 					pending[cid] = pendingRead{paths: paths, ranges: ranges, stepIndex: stepIdx}
 				}
@@ -128,14 +138,17 @@ func RecoverReadHistory(transcriptPath pathutil.Abs, workspaceRoot pathutil.Abs)
 				delete(pending, cid)
 				if !isFailedStepMap(m) {
 					txt := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["text"]))
-					if txt != "" {
-						for _, p := range pr.paths {
-							records = append(records, ReadRecord{
-								Path:      p,
-								Ranges:    pr.ranges,
-								Summary:   txt,
-								StepIndex: pr.stepIndex,
-							})
+					if txt != "" && !isFailedReadDeliveryText(txt) {
+						redacted, _ := security.Redact(txt)
+						if strings.TrimSpace(redacted) != "" {
+							for _, p := range pr.paths {
+								records = append(records, ReadRecord{
+									Path:      p,
+									Ranges:    pr.ranges,
+									Summary:   redacted,
+									StepIndex: pr.stepIndex,
+								})
+							}
 						}
 					}
 				}
@@ -177,7 +190,38 @@ func extractSubagentDelivery(raw string) (string, bool) {
 	return strings.TrimSpace(m[3]), true
 }
 
-func extractReadTargets(cm map[string]any, workspaceRoot pathutil.Abs) ([]string, []string) {
+var reFailedReadDelivery = regexp.MustCompile(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|no such file\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
+
+func isFailedReadDeliveryText(txt string) bool {
+	trimmed := strings.TrimSpace(txt)
+	if trimmed == "" {
+		return true
+	}
+	if reFailedReadDelivery.MatchString(trimmed) {
+		return true
+	}
+	low := strings.ToLower(trimmed)
+	return strings.HasPrefix(low, "enoent:") || strings.HasPrefix(low, "eacces:")
+}
+
+func hasUnsafePathSegment(raw string) bool {
+	if raw == "" || strings.HasPrefix(raw, "~") || strings.HasPrefix(raw, "//") || strings.HasPrefix(raw, `\\`) {
+		return true
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 {
+			return true
+		}
+	}
+	for _, seg := range strings.FieldsFunc(raw, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func extractReadTargets(cm map[string]any, workspaceRoot pathutil.Abs, ig *ignore.Matcher) ([]string, []string) {
 	name := firstNonEmptyStr(strField(cm, "name"), strField(mapField(cm, "function"), "name"))
 	args := mapField(cm, "arguments")
 	if args == nil {
@@ -237,17 +281,37 @@ func extractReadTargets(cm map[string]any, workspaceRoot pathutil.Abs) ([]string
 
 	var out []string
 	for _, raw := range rawPaths {
-		if raw == "" || strings.Contains(raw, "..") {
+		raw = strings.TrimSpace(raw)
+		if hasUnsafePathSegment(raw) {
+			continue
+		}
+		if sens, _ := security.DetectSensitiveFile(raw); sens {
 			continue
 		}
 		if workspaceRoot != "" {
 			abs, err := pathutil.Resolve(string(workspaceRoot), raw)
-			if err == nil && pathutil.Contains(workspaceRoot, abs) {
-				if rel, err := filepath.Rel(string(workspaceRoot), string(abs)); err == nil {
-					out = append(out, filepath.ToSlash(rel))
-					continue
-				}
+			if err != nil || !pathutil.Contains(workspaceRoot, abs) {
+				continue
 			}
+			if realP, err := pathutil.Real(abs); err == nil && !pathutil.Contains(workspaceRoot, realP) {
+				continue
+			}
+			if sens, _ := security.DetectSensitiveFile(string(abs)); sens {
+				continue
+			}
+			rel, err := filepath.Rel(string(workspaceRoot), string(abs))
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, "../") {
+				continue
+			}
+			relPosix := filepath.ToSlash(rel)
+			if relPosix == "" || relPosix == "." {
+				continue
+			}
+			if ig != nil && ig.Ignored(relPosix, false) {
+				continue
+			}
+			out = append(out, relPosix)
+			continue
 		}
 		out = append(out, filepath.ToSlash(raw))
 	}

@@ -120,3 +120,21 @@ func TestLeadingCdDirectoryScoping(t *testing.T) {
 		t.Fatalf("expected Set-Location pkgA to match cd pkgA: %q vs %q", idPsA.CheckKey, idA.CheckKey)
 	}
 }
+
+func TestCheckKeyNodeParity(t *testing.T) {
+	ws := t.TempDir()
+	cwdKey := CheckDirectoryKey(ws, "")
+	if len(cwdKey) != 4+32+1 {
+		t.Fatalf("expected cwd:<32hex>: prefix, got %q", cwdKey)
+	}
+	id := ExtractCheckIdentityWithCwd("test", "", "node --test tests/a.test.js", ws)
+	want := cwdKey + "test:node-test:tests/a.test.js"
+	if id.CheckKey != want {
+		t.Fatalf("checkKey mismatch: got %q, want %q", id.CheckKey, want)
+	}
+	broad := ExtractCheckIdentityWithCwd("test", "", "node --test", ws)
+	wantBroad := cwdKey + "test:node-test:*"
+	if broad.CheckKey != wantBroad {
+		t.Fatalf("broad checkKey mismatch: got %q, want %q", broad.CheckKey, wantBroad)
+	}
+}

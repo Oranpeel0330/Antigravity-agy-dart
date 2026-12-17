@@ -36,12 +36,65 @@ var (
 	reTruncatedGap     = regexp.MustCompile(`\r?\n<truncated ([1-9]\d*) bytes>\r?\n`)
 	reRHDeliveryHeader = regexp.MustCompile(`^\[Message\][ \t]+timestamp=(\S+)[ \t]+sender=([A-Za-z0-9._-]+)[ \t]+(?:priority=\S+[ \t]+)?content=([\s\S]+)$`)
 	reCompactionStep   = regexp.MustCompile(`^(?:CHECKPOINT|CONTEXT_(?:COMPACTION|RESET|SUMMARY)|CONVERSATION_SUMMARY)$`)
+	reRHFailedStatus   = regexp.MustCompile(`(?i)^(?:error|failed|failure|cancelled|canceled|aborted|denied|rejected|interrupted)$`)
+	reRHFailedNative   = regexp.MustCompile(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|no such file\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
+	reRHSliceSection   = regexp.MustCompile(`(?m)^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)\r?$`)
+	reRHSliceError     = regexp.MustCompile(`(?im)^## (?:Slice|Outline): [^\n]+\r?\nERROR:`)
+	reRHSliceNumbered  = regexp.MustCompile(`(?m)^--- L(\d+)-L\d+ \(of \d+\) ---\r?\n[ \t]*\d+: `)
+	reRHDotSecretDir   = regexp.MustCompile(`(?i)(?:^|/)\.(?:git|gemini|ssh|gnupg|aws)(?:/|$)`)
 )
 
 type readHistoryMeta struct {
-	V    int                  `json:"v"`
-	Ws   string               `json:"ws"`
-	Logs []readHistoryLogMeta `json:"logs"`
+	V                   int                  `json:"v,omitempty"`
+	Ws                  string               `json:"ws"`
+	AmbiguousWorkspace  bool                 `json:"ambiguousWorkspace,omitempty"`
+	FileIdentity        string               `json:"fileIdentity,omitempty"`
+	HasUserInstructions bool                 `json:"hasUserInstructions,omitempty"`
+	Logs                []readHistoryLogMeta `json:"logs"`
+}
+
+func decodeReadHistoryMeta(raw string) (readHistoryMeta, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return readHistoryMeta{}, false
+	}
+	var env struct {
+		V  json.RawMessage `json:"v"`
+		Ts int64           `json:"ts"`
+	}
+	if json.Unmarshal([]byte(trimmed), &env) == nil && len(env.V) > 0 && env.V[0] == '"' {
+		var inner string
+		if json.Unmarshal(env.V, &inner) == nil {
+			var meta readHistoryMeta
+			if json.Unmarshal([]byte(inner), &meta) == nil && meta.Ws != "" {
+				return meta, true
+			}
+		}
+	}
+	var meta readHistoryMeta
+	if json.Unmarshal([]byte(trimmed), &meta) == nil && meta.Ws != "" {
+		return meta, true
+	}
+	return readHistoryMeta{}, false
+}
+
+func encodeReadHistoryMeta(meta readHistoryMeta, nowMs int64) (string, error) {
+	inner, err := json.Marshal(meta)
+	if err != nil {
+		return "", err
+	}
+	env := struct {
+		V  string `json:"v"`
+		Ts int64  `json:"ts"`
+	}{
+		V:  string(inner),
+		Ts: nowMs,
+	}
+	b, err := json.Marshal(env)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 type readHistoryLogMeta struct {
@@ -408,27 +461,51 @@ func rhOwnedStep(step map[string]any, convID string) bool {
 }
 
 func rhFailedStep(step map[string]any) bool {
-	if b, ok := step["isError"].(bool); ok && b {
-		return true
+	if step == nil {
+		return false
 	}
-	if b, ok := step["is_error"].(bool); ok && b {
-		return true
-	}
-	if b, ok := step["failed"].(bool); ok && b {
-		return true
+	for _, k := range []string{
+		"error", "isError", "is_error", "failed", "aborted", "cancelled", "canceled",
+		"is_interrupt", "isCancelled", "isCanceled", "is_cancelled", "is_canceled",
+		"rejected", "denied", "interrupted",
+	} {
+		if b, ok := step[k].(bool); ok && b {
+			return true
+		}
+		if k == "error" {
+			if s, ok := step[k].(string); ok && strings.TrimSpace(s) != "" {
+				return true
+			}
+			if m, ok := step[k].(map[string]any); ok && len(m) > 0 {
+				return true
+			}
+		}
 	}
 	if b, ok := step["success"].(bool); ok && !b {
 		return true
 	}
-	st := strings.ToUpper(strMapStr(step, "status"))
-	if st == "ERROR" || st == "FAILED" || st == "CANCELED" || st == "CANCELLED" {
-		return true
+	for _, k := range []string{"status", "stop_reason", "state", "outcome", "reason", "code"} {
+		if st := strMapStr(step, k); st != "" && reRHFailedStatus.MatchString(st) {
+			return true
+		}
 	}
 	if ec, ok := step["exit_code"].(float64); ok && ec != 0 {
 		return true
 	}
 	if ec, ok := step["exitCode"].(float64); ok && ec != 0 {
 		return true
+	}
+	return false
+}
+
+func rhFailedDelivery(step map[string]any) bool {
+	if rhFailedStep(step) {
+		return true
+	}
+	for _, k := range []string{"result", "content", "toolResult", "tool_result", "toolResponse", "tool_response"} {
+		if m, ok := step[k].(map[string]any); ok && rhFailedStep(m) {
+			return true
+		}
 	}
 	return false
 }
@@ -461,6 +538,43 @@ func rhIsNativeReadReply(step map[string]any) bool {
 	return e1 == nil && e2 == nil && e3 == nil && start > 0 && start <= end && end <= total
 }
 
+func rhHasUnsafeRawPath(raw string) bool {
+	if raw == "" || strings.HasPrefix(raw, "~") || strings.HasPrefix(raw, "//") || strings.HasPrefix(raw, `\\`) {
+		return true
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 {
+			return true
+		}
+	}
+	for _, seg := range strings.FieldsFunc(raw, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func rhHasSymlinkAncestor(cwd string, abs pathutil.Abs) bool {
+	cur := string(abs)
+	cleanCwd := filepath.Clean(cwd)
+	for {
+		rel, err := filepath.Rel(cleanCwd, cur)
+		if err != nil || rel == "." || rel == "" {
+			break
+		}
+		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return false
+}
+
 func rhVisibleTargets(paths []string, cwd string, ig *ignore.Matcher) []string {
 	if len(paths) == 0 || cwd == "" {
 		return nil
@@ -469,7 +583,10 @@ func rhVisibleTargets(paths []string, cwd string, ig *ignore.Matcher) []string {
 	var out []string
 	for _, raw := range paths {
 		tr := strings.TrimSpace(raw)
-		if tr == "" {
+		if rhHasUnsafeRawPath(tr) {
+			return nil
+		}
+		if sens, _ := security.DetectSensitiveFile(tr); sens {
 			return nil
 		}
 		abs, err := pathutil.Resolve(cwd, tr)
@@ -484,12 +601,18 @@ func rhVisibleTargets(paths []string, cwd string, ig *ignore.Matcher) []string {
 				return nil
 			}
 		}
+		if rhHasSymlinkAncestor(cwd, abs) {
+			return nil
+		}
 		rel, err := filepath.Rel(cwd, string(abs))
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, "../") {
 			return nil
 		}
 		relPosix := filepath.ToSlash(rel)
 		if relPosix == "." || relPosix == "" {
+			return nil
+		}
+		if reRHDotSecretDir.MatchString(relPosix) {
 			return nil
 		}
 		if sens, _ := security.DetectSensitiveFile(string(abs)); sens {
@@ -613,10 +736,106 @@ func rhGroupTarget(planner, result map[string]any, cwd string, ig *ignore.Matche
 	}
 }
 
-func rhDeliveredBody(step map[string]any) string {
+func rhSplitSliceSections(text string) []string {
+	var sections []string
+	lines := strings.Split(text, "\n")
+	var cur []string
+	for _, line := range lines {
+		if strings.HasPrefix(line, "## Slice: ") || strings.HasPrefix(line, "## Outline: ") {
+			if len(cur) > 0 {
+				sections = append(sections, strings.Join(cur, "\n"))
+				cur = nil
+			}
+		}
+		cur = append(cur, line)
+	}
+	if len(cur) > 0 {
+		sections = append(sections, strings.Join(cur, "\n"))
+	}
+	return sections
+}
+
+func rhDeliveredBody(step map[string]any, target *rhTarget, cwd string) string {
+	if rhFailedDelivery(step) {
+		return ""
+	}
 	txt := firstNonEmptyRH(rhExtractText(step["content"]), rhExtractText(step["text"]))
+	if txt == "" {
+		if resMap, ok := step["result"].(map[string]any); ok {
+			txt = rhExtractText(resMap["content"])
+		}
+	}
 	if strings.TrimSpace(txt) == "" {
 		return ""
+	}
+	if target != nil {
+		for _, k := range []string{"file_path", "filePath", "absolutePath"} {
+			if named := strMapStr(step, k); named != "" {
+				absNamed, err := pathutil.Resolve(cwd, named)
+				if err != nil {
+					return ""
+				}
+				matched := false
+				for _, exp := range target.paths {
+					if absExp, eErr := pathutil.Resolve(cwd, exp); eErr == nil && pathutil.Key(absExp) == pathutil.Key(absNamed) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					return ""
+				}
+			}
+		}
+		if target.name == "read_slices" {
+			sections := rhSplitSliceSections(strings.ReplaceAll(txt, "\r\n", "\n"))
+			var successful []string
+			var okPaths []string
+			seenPath := make(map[string]bool)
+			for _, sec := range sections {
+				head := reRHSliceSection.FindStringSubmatch(sec)
+				if len(head) < 2 {
+					continue
+				}
+				if reRHSliceError.MatchString(sec) && !reRHSliceNumbered.MatchString(sec) {
+					continue
+				}
+				shownAbs, err := pathutil.Resolve(cwd, head[1])
+				if err != nil {
+					return ""
+				}
+				var matchedExp string
+				for _, exp := range target.paths {
+					if expAbs, eErr := pathutil.Resolve(cwd, exp); eErr == nil && pathutil.Key(expAbs) == pathutil.Key(shownAbs) {
+						matchedExp = exp
+						break
+					}
+				}
+				if matchedExp == "" {
+					return ""
+				}
+				if !seenPath[matchedExp] {
+					seenPath[matchedExp] = true
+					okPaths = append(okPaths, matchedExp)
+				}
+				successful = append(successful, strings.TrimRight(sec, "\r\n\t "))
+			}
+			if len(successful) == 0 {
+				return ""
+			}
+			target.paths = okPaths
+			if len(successful) != len(sections) {
+				txt = strings.Join(successful, "\n\n")
+			}
+		} else {
+			if reRHFailedNative.MatchString(txt) {
+				return ""
+			}
+			low := strings.ToLower(txt)
+			if strings.Contains(low, "enoent:") || strings.Contains(low, "eacces:") || strings.Contains(low, "no such file") {
+				return ""
+			}
+		}
 	}
 	pf := security.NewPEMStreamFilter()
 	cleaned := string(pf.Write([]byte(txt))) + string(pf.Flush())
@@ -718,7 +937,7 @@ func buildReadReceipt(planner map[string]any, callIdx int, result map[string]any
 	if target == nil {
 		return nil
 	}
-	body := rhDeliveredBody(result)
+	body := rhDeliveredBody(result, target, cwd)
 	if body == "" {
 		return nil
 	}
@@ -802,7 +1021,7 @@ func registerRHMirror(mirrors map[string]*rhMirrorEntry, location int, pair *rhP
 	if pair.step != nil {
 		stepVal = *pair.step
 	}
-	key := rhDigestJSON([]any{location % 3, pair.timeMs, stepVal, rec.name, rec.paths, ridVal})
+	key := rhDigestJSON([]any{location / 2, pair.timeMs, stepVal, rec.name, rec.paths, ridVal})
 	if isCompact {
 		gapMatch := reTruncatedGap.FindStringSubmatchIndex(content)
 		if pair.step == nil && gapMatch != nil {
@@ -983,19 +1202,48 @@ func reconcileRHOccurrences(files [][]*rhPair) {
 	}
 }
 
-func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, convID, wsKey, cwd string, ig *ignore.Matcher, mirrors map[string]*rhMirrorEntry) (readHistoryLogMeta, []*rhPair, bool) {
+func rhConfirmsOtherWorkspace(planner, call, result map[string]any, cwd string) bool {
+	dt := rhDeclaredTargets(call)
+	if dt == nil || dt.cwd == "" || !filepath.IsAbs(dt.cwd) || rhSameCwd(cwd, dt.cwd) {
+		return false
+	}
+	if rhFailedStep(planner) || rhFailedStep(call) {
+		return false
+	}
+	if tn := rhStripDefaultAPI(strMapStr(result, "tool_name")); tn != "" && tn != rhNormalizeCallName(call) && tn != dt.name {
+		return false
+	}
+	t := &rhTarget{name: dt.name, paths: dt.paths}
+	return rhDeliveredBody(result, t, dt.cwd) != ""
+}
+
+func rhStepIsCompactionBoundary(step map[string]any, tUpper string) bool {
+	if reCompactionStep.MatchString(tUpper) {
+		return true
+	}
+	if b, ok := step["compacted"].(bool); ok && b {
+		return true
+	}
+	return false
+}
+
+func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, convID, wsKey, cwd string, ig *ignore.Matcher, mirrors map[string]*rhMirrorEntry) (readHistoryLogMeta, []*rhPair, int64, int64, int64, bool, bool) {
 	f, err := os.Open(string(txPath))
 	if err != nil {
-		return readHistoryLogMeta{}, nil, false
+		return readHistoryLogMeta{}, nil, -1, 0, 0, false, false
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
-		return readHistoryLogMeta{}, nil, false
+		return readHistoryLogMeta{}, nil, -1, 0, 0, false, false
 	}
 
 	var pairs []*rhPair
 	var batch *rhBatch
+	var boundary int64 = -1
+	var boundaryTime int64
+	var fileCheckpointTime int64
+	ambiguousWS := false
 	reader := bufio.NewReaderSize(f, 64*1024)
 	var offset int64
 	for {
@@ -1010,10 +1258,20 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 					if !rhOwnedStep(step, convID) {
 						batch = nil
 					} else {
+						if stepCwd := strMapStr(step, "cwd"); stepCwd != "" && filepath.IsAbs(stepCwd) && !rhSameCwd(cwd, stepCwd) {
+							ambiguousWS = true
+						}
 						tUpper := strings.TrimPrefix(strings.ToUpper(strMapStr(step, "type")), "CORTEX_STEP_TYPE_")
 						switch {
-						case reCompactionStep.MatchString(tUpper):
+						case rhStepIsCompactionBoundary(step, tUpper):
 							batch = nil
+							boundary = offset
+							if tMs, ok := rhStepTimeMs(step); ok {
+								boundaryTime = tMs
+								if tMs > fileCheckpointTime {
+									fileCheckpointTime = tMs
+								}
+							}
 						case tUpper == "PLANNER_RESPONSE":
 							batch = newRHBatch(offset, rawTrim, step)
 						case batch != nil && (tUpper == "GENERIC" || tUpper == "TOOL_RESULT"):
@@ -1021,6 +1279,9 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 							if clear {
 								batch = nil
 							} else if matched {
+								if !ambiguousWS && idx >= 0 && idx < len(batch.calls) {
+									ambiguousWS = rhConfirmsOtherWorkspace(batch.planner, batch.calls[idx], step, cwd)
+								}
 								proof := rhSha256Hex(batch.plannerRaw, rawTrim)
 								ref := []any{batch.plannerOffset, batch.plannerLen, offset, len(rawTrim), idx, proof}
 								rec := buildReadReceipt(batch.planner, idx, step, convID, wsKey, cwd, ig)
@@ -1082,15 +1343,15 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 		Size:     st.Size(),
 		MtimeMs:  st.ModTime().UnixMilli(),
 	}
-	return logMeta, pairs, true
+	return logMeta, pairs, boundary, boundaryTime, fileCheckpointTime, ambiguousWS, true
 }
 
 var rhTranscriptCandidates = [][]string{
 	{".system_generated", "logs", "transcript.jsonl"},
-	{".system_generated", "transcript.jsonl"},
-	{"transcript.jsonl"},
 	{".system_generated", "logs", "transcript_full.jsonl"},
+	{".system_generated", "transcript.jsonl"},
 	{".system_generated", "transcript_full.jsonl"},
+	{"transcript.jsonl"},
 	{"transcript_full.jsonl"},
 }
 
@@ -1134,32 +1395,97 @@ func resolveTranscriptLocations(convID identity.ConvID, extraRoots []pathutil.Ab
 // prepareReadHistory scans conversation transcripts and stores pointer/occurrence metadata
 // (never file contents or paths) in SQLite meta `read_history:<convID>`.
 func prepareReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoots []pathutil.Abs, includeDefault bool) bool {
+	avail, _ := indexReadHistory(db, convID, cwd, extraRoots, includeDefault)
+	return avail
+}
+
+func indexReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoots []pathutil.Abs, includeDefault bool) (available bool, incomplete bool) {
 	if db == nil || convID.IsDefaultOrEmpty() || cwd == "" {
-		return false
+		return false, false
 	}
 	locs := resolveTranscriptLocations(convID, extraRoots, includeDefault)
 	if len(locs) == 0 {
-		return false
+		return false, false
 	}
 	wsKey := rhWorkspaceKey(cwd)
+	ambiguousWorkspace := false
+	hasOld := false
+	if rawOld, ok := db.Q.GetReadHistoryMeta(string(convID)); ok {
+		if oldMeta, decOK := decodeReadHistoryMeta(rawOld); decOK {
+			hasOld = true
+			if oldMeta.AmbiguousWorkspace || (oldMeta.Ws != "" && oldMeta.Ws != wsKey) {
+				ambiguousWorkspace = true
+			}
+		}
+	}
+
 	ig := ignore.Load(cwd, ignore.ProfileWalk)
 	mirrors := make(map[string]*rhMirrorEntry)
 
-	var fileLogs []readHistoryLogMeta
-	var filePairs [][]*rhPair
+	type scannedFile struct {
+		lm           readHistoryLogMeta
+		pairs        []*rhPair
+		boundary     int64
+		boundaryTime int64
+	}
+	var scanned []scannedFile
+	var latestCheckpointTime int64
 	for _, loc := range locs {
-		lm, pairs, ok := scanTranscriptFileForRH(loc.path, loc.location, loc.isCompact, string(convID), wsKey, cwd, ig, mirrors)
-		if !ok || len(pairs) == 0 {
+		lm, pairs, boundary, boundaryTime, fileCpTime, fileAmb, ok := scanTranscriptFileForRH(loc.path, loc.location, loc.isCompact, string(convID), wsKey, cwd, ig, mirrors)
+		if !ok {
 			continue
 		}
-		fileLogs = append(fileLogs, lm)
-		filePairs = append(filePairs, pairs)
-	}
-	if len(filePairs) == 0 {
-		return false
+		if fileAmb {
+			ambiguousWorkspace = true
+		}
+		if fileCpTime > latestCheckpointTime {
+			latestCheckpointTime = fileCpTime
+		}
+		scanned = append(scanned, scannedFile{
+			lm:           lm,
+			pairs:        pairs,
+			boundary:     boundary,
+			boundaryTime: boundaryTime,
+		})
 	}
 
-	reconcileRHOccurrences(filePairs)
+	var fileLogs []readHistoryLogMeta
+	var filePairs [][]*rhPair
+	for _, sf := range scanned {
+		var kept []*rhPair
+		for _, p := range sf.pairs {
+			var replyOffset int64 = -1
+			if len(p.ref) > 6 {
+				if v, ok := refInt64(p.ref[6]); ok {
+					replyOffset = v
+				}
+			}
+			if replyOffset < 0 && len(p.ref) > 2 {
+				if v, ok := refInt64(p.ref[2]); ok {
+					replyOffset = v
+				}
+			}
+			historical := (sf.boundary >= 0 && replyOffset >= 0 && replyOffset < sf.boundary) ||
+				(p.timeMs > 0 && p.timeMs < latestCheckpointTime &&
+					(sf.boundary < 0 || (sf.boundaryTime > 0 && sf.boundaryTime < latestCheckpointTime && p.timeMs >= sf.boundaryTime)))
+			if historical && ambiguousWorkspace && p.relative {
+				incomplete = true
+				continue
+			}
+			if historical {
+				kept = append(kept, p)
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		fileLogs = append(fileLogs, sf.lm)
+		filePairs = append(filePairs, kept)
+	}
+
+	if len(filePairs) > 0 {
+		reconcileRHOccurrences(filePairs)
+	}
 
 	var finalLogs []readHistoryLogMeta
 	for i, lm := range fileLogs {
@@ -1200,17 +1526,18 @@ func prepareReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraR
 		finalLogs = append(finalLogs, lm)
 	}
 
-	meta := readHistoryMeta{
-		V:    1,
-		Ws:   wsKey,
-		Logs: finalLogs,
+	if len(finalLogs) > 0 || hasOld || ambiguousWorkspace {
+		meta := readHistoryMeta{
+			Ws:                 wsKey,
+			AmbiguousWorkspace: ambiguousWorkspace,
+			FileIdentity:       "fstat",
+			Logs:               finalLogs,
+		}
+		if encoded, err := encodeReadHistoryMeta(meta, time.Now().UnixMilli()); err == nil {
+			_ = db.Q.SetReadHistoryMeta(string(convID), encoded)
+		}
 	}
-	encoded, err := json.Marshal(meta)
-	if err != nil {
-		return false
-	}
-	_ = db.Q.SetReadHistoryMeta(string(convID), string(encoded))
-	return true
+	return len(finalLogs) > 0, incomplete
 }
 
 func readFileSlice(f *os.File, offset int64, length int) ([]byte, bool) {
@@ -1248,7 +1575,12 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 		return nil
 	}
 	rawMeta, ok := db.Q.GetReadHistoryMeta(string(convID))
-	if !ok {
+	var meta readHistoryMeta
+	metaOK := false
+	if ok {
+		meta, metaOK = decodeReadHistoryMeta(rawMeta)
+	}
+	if !metaOK {
 		if !prepareReadHistory(db, convID, cwd, extraRoots, includeDefault) {
 			return nil
 		}
@@ -1256,15 +1588,36 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 		if !ok {
 			return nil
 		}
+		meta, metaOK = decodeReadHistoryMeta(rawMeta)
 	}
-	var meta readHistoryMeta
-	if json.Unmarshal([]byte(rawMeta), &meta) != nil || meta.Ws != rhWorkspaceKey(cwd) {
+	if !metaOK || meta.Ws != rhWorkspaceKey(cwd) {
 		return nil
 	}
 
 	dir, hasDir := handoff.ResolveConversationBrainDir(convID, extraRoots, includeDefault)
 	if !hasDir {
 		return nil
+	}
+	// Re-index if any tracked transcript file changed size on disk (e.g. new CHECKPOINT appended).
+	for _, lm := range meta.Logs {
+		if lm.Location < 0 || lm.Location >= len(rhTranscriptCandidates) {
+			continue
+		}
+		segs := rhTranscriptCandidates[lm.Location]
+		cand, err := pathutil.Resolve(string(dir.RealConvDir), filepath.Join(segs...))
+		if err != nil || !pathutil.Contains(dir.RealConvDir, cand) {
+			continue
+		}
+		if st, err := os.Stat(string(cand)); err == nil && st.Size() != lm.Size {
+			if prepareReadHistory(db, convID, cwd, extraRoots, includeDefault) {
+				if raw2, ok2 := db.Q.GetReadHistoryMeta(string(convID)); ok2 {
+					if m2, dec2 := decodeReadHistoryMeta(raw2); dec2 && m2.Ws == rhWorkspaceKey(cwd) {
+						meta = m2
+					}
+				}
+			}
+			break
+		}
 	}
 	ig := ignore.Load(cwd, ignore.ProfileWalk)
 

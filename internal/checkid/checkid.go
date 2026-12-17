@@ -3,6 +3,8 @@ package checkid
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -367,7 +369,11 @@ func collectArgs(args []string, consumeUnknownLongFlagValues bool) (pathTargets,
 		}
 		if isPathLikeToken(norm) {
 			norm = strings.ReplaceAll(norm, "\\", "/")
-			pathTargets = append(pathTargets, norm)
+			norm = strings.TrimPrefix(norm, "./")
+			norm = strings.TrimRight(norm, "/")
+			if norm != "" {
+				pathTargets = append(pathTargets, norm)
+			}
 		} else {
 			filters = append(filters, norm)
 		}
@@ -407,24 +413,41 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 
 	switch head {
 	case "go":
-		id.Tool = "go"
+		sub := ""
 		if len(rest) > 0 {
-			id.Subcommand = rest[0]
+			sub = strings.ToLower(rest[0])
 			rest = rest[1:]
+		}
+		if sub != "" {
+			id.Tool = "go-" + sub
+			id.Subcommand = sub
+		} else {
+			id.Tool = "go"
 		}
 		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
 	case "npm", "pnpm", "yarn", "bun":
-		id.Tool = head
-		if len(rest) > 0 && rest[0] == "run" && len(rest) > 1 {
-			id.Subcommand = rest[1]
+		sub := ""
+		if len(rest) > 0 && (rest[0] == "run" || rest[0] == "run-script") && len(rest) > 1 {
+			sub = strings.ToLower(rest[1])
 			rest = rest[2:]
 		} else if len(rest) > 0 {
-			id.Subcommand = rest[0]
+			sub = strings.ToLower(rest[0])
 			rest = rest[1:]
 		}
+		id.Subcommand = sub
 		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
+		switch {
+		case sub == "t" || sub == "test":
+			id.Tool = "pkg-test"
+		case sub == "build":
+			id.Tool = "pkg-build"
+		case sub != "":
+			id.Tool = "pkg-script"
+			id.ScopeSelectors = append(id.ScopeSelectors, "script:"+sub)
+		default:
+			id.Tool = head
+		}
 	case "node":
-		id.Tool = "node"
 		hasTestFlag := false
 		for _, r := range rest {
 			if r == "--test" {
@@ -433,9 +456,11 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 			}
 		}
 		if hasTestFlag {
+			id.Tool = "node-test"
 			id.Subcommand = "test"
 			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
 		} else {
+			id.Tool = "node"
 			if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
 				sub := rest[0]
 				if isPathLikeToken(sub) {
@@ -446,7 +471,20 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 			}
 			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, true)
 		}
-	case "pytest", "cargo", "gradle", "gradlew", "mvn", "mvnw":
+	case "cargo", "dotnet", "deno":
+		sub := ""
+		if len(rest) > 0 {
+			sub = strings.ToLower(rest[0])
+			rest = rest[1:]
+		}
+		if sub != "" {
+			id.Tool = head + "-" + sub
+			id.Subcommand = sub
+		} else {
+			id.Tool = head
+		}
+		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
+	case "pytest", "gradle", "gradlew", "mvn", "mvnw":
 		id.Tool = head
 		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
 	default:
@@ -455,13 +493,22 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 	}
 
 	id.IsBroad = len(id.PathTargets) == 0 && len(id.ScopeSelectors) == 0 && len(id.Filters) == 0
-	id.CheckKey = strings.Join([]string{
-		id.Kind,
-		id.Tool,
-		id.Subcommand,
-		strings.Join(id.PathTargets, ","),
-		strings.Join(id.Filters, ","),
-	}, "|")
+	targetSet := make(map[string]bool, len(id.ScopeSelectors)+len(id.PathTargets)+len(id.Filters))
+	var targets []string
+	for _, list := range [][]string{id.ScopeSelectors, id.PathTargets, id.Filters} {
+		for _, item := range list {
+			if item != "" && !targetSet[item] {
+				targetSet[item] = true
+				targets = append(targets, item)
+			}
+		}
+	}
+	sort.Strings(targets)
+	targetStr := "*"
+	if len(targets) > 0 {
+		targetStr = strings.Join(targets, "|")
+	}
+	id.CheckKey = id.Kind + ":" + id.Tool + ":" + targetStr
 	return id
 }
 
@@ -473,14 +520,36 @@ func CheckDirectory(checkKey string) string {
 	return checkDirPrefixRE.FindString(checkKey)
 }
 
+func normalizeCheckPath(raw string) string {
+	text := strings.TrimSpace(raw)
+	if len(text) >= 7 && strings.EqualFold(text[:7], "file://") {
+		if u, err := url.Parse(text); err == nil && u.Path != "" {
+			p := u.Path
+			if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+				p = p[1:]
+			}
+			text = filepath.FromSlash(p)
+		}
+	}
+	if strings.HasPrefix(text, "~/") || strings.HasPrefix(text, `~\`) || text == "~" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if text == "~" {
+				return home
+			}
+			return filepath.Join(home, text[2:])
+		}
+	}
+	return text
+}
+
 // CheckDirectoryKey normalizes raw (optionally relative to base) into a privacy-preserving
 // "cwd:<32hex>:" prefix so identical commands in different directories never collide.
 func CheckDirectoryKey(raw, base string) string {
-	child := strings.TrimSpace(raw)
+	child := normalizeCheckPath(raw)
 	if checkDirPrefixRE.MatchString(child) && len(child) == len(checkDirPrefixRE.FindString(child)) {
 		return child
 	}
-	baseTrim := strings.TrimSpace(base)
+	baseTrim := normalizeCheckPath(base)
 	if child == "" && baseTrim == "" {
 		return ""
 	}
