@@ -1,20 +1,20 @@
 {
-  "version": "1.22.4",
-  "tag": "v1.22.4",
-  "publishedAt": "2026-12-17T06:09:10Z",
-  "assetName": "agy-dart-1.22.4.tgz",
-  "assetUrl": "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v1.22.4/agy-dart-1.22.4.tgz",
-  "assetSha256": "9b75ee67e58a73d79927753da55c7ca37fce1090d4d4075c2094994f51061f37",
+  "version": "1.22.5",
+  "tag": "v1.22.5",
+  "publishedAt": "2026-12-17T07:58:22Z",
+  "assetName": "agy-dart-1.22.5.tgz",
+  "assetUrl": "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v1.22.5/agy-dart-1.22.5.tgz",
+  "assetSha256": "833edef7bb53417afbaa1ea1a488a9fe9abdeb576f36dc4b3d9da43ee37ebfe9",
   "assetFormat": "tgz",
   "signatureAlg": "ed25519",
   "signatureKeyId": "v1",
-  "signature": "adxg+G65B6Mgv1SoswyyhYSKv3LWuq2CnfQfJNLKpxM00lUIBnrAphqen/+rgwbQJ7xCqNmBRSapABDKDZ35Cw==",
+  "signature": "M596vVxmsVfdd4iCjmD4vY82nFxYyNhDD7iJnFtkcmMLzfL14anwVaD5Lhq7TBFQAvhTsTuuDMQOH3ybUzU7CA==",
   "islandWinX64": {
     "assetName": "agy-dart-island-win-x64.exe",
-    "assetUrl": "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v1.22.4/agy-dart-island-win-x64.exe",
-    "assetSha256": "dc0c1e598b095b923cca759bbbb8aa6f0b4f70babf855f1a3984331fd5347715",
+    "assetUrl": "https://github.com/zou172866/Antigravity-agy-dart/releases/download/v1.22.5/agy-dart-island-win-x64.exe",
+    "assetSha256": "4c26329a69c31f6794ebbfb8b57a3743c57229e168bfb9ff2d027aee952ee376",
     "signatureAlg": "ed25519",
     "signatureKeyId": "v1",
-    "signature": "IT3x0ZWYfazTzQqz73iUsmVkRZdPSEV7vzp7sdAWZY8C5qW1AK38fQqSRVTmS4CX4WyOzL5LoO5KzakzXq7IDQ=="
+    "signature": "T8O8f2zt93DzMQ2QCoVDdWgi7G4Zf4OO6BlU5deoPyh+KlA3c8TV1gOxeVufGJK6aMu8PIPeRPDiHYmuOlh1BA=="
   }
 }
