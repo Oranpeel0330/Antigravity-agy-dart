@@ -17,7 +17,7 @@ import (
 var (
 	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
 	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)\s*$`)
+	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|ERROR|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)\s*$`)
 	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
 	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
 	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
@@ -205,7 +205,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 					item.Command = bCmd
 				}
 				switch status {
-				case "FAIL":
+				case "FAIL", "ERROR":
 					headerLine := c.Result.Output[loc[0]:loc[4]]
 					if em := runChecksExitRE.FindStringSubmatch(headerLine); len(em) == 2 {
 						if code, err := strconv.Atoi(em[1]); err == nil {

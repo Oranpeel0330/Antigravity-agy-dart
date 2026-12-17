@@ -1252,3 +1252,90 @@ func TestPostToolUse_RunChecksFailurePreserved(t *testing.T) {
 		t.Fatalf("expected TESTFAILK21 in failureExcerpt, got %q", cp.LastTest.FailureExcerpt)
 	}
 }
+
+func TestPostToolUseRunChecksErrorBlocks(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "state.sqlite")
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                dbPath,
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	cases := []struct {
+		name        string
+		cid         string
+		commands    []any
+		output      string
+		wantCmd     string
+		wantExcerpt string
+	}{
+		{
+			name: "single_error",
+			cid:  "conv-run-checks-single-error",
+			commands: []any{
+				map[string]any{"name": "err-check", "command": "nonexistent-tool --check"},
+			},
+			output:      "Checks: 0/1 passed, 1 failed (wall: 12ms)\n\n## [ERROR] err-check (10ms)\n$ nonexistent-tool --check\nspawn nonexistent-tool ENOENT\n",
+			wantCmd:     "nonexistent-tool --check",
+			wantExcerpt: "spawn nonexistent-tool ENOENT",
+		},
+		{
+			name: "mixed_pass_and_error",
+			cid:  "conv-run-checks-mixed-error",
+			commands: []any{
+				map[string]any{"name": "ok-check", "command": "echo ok"},
+				map[string]any{"name": "err-check", "command": "broken-runner --flag"},
+			},
+			output:      "Checks: 1/2 passed, 1 failed (wall: 45ms)\n\n## [PASS] ok-check (15ms)\n$ echo ok\nok\n\n## [ERROR] err-check (20ms)\n$ broken-runner --flag\nfatal error: permission denied\n",
+			wantCmd:     "broken-runner --flag",
+			wantExcerpt: "fatal error: permission denied",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, errStr := runHookJSON(t, PostToolUse, map[string]any{
+				"conversationId": tc.cid,
+				"cwd":            tmp,
+				"tool_name":      "run_checks",
+				"tool_input": map[string]any{
+					"commands": tc.commands,
+					"cwd":      tmp,
+				},
+				"tool_response": map[string]any{
+					"output": tc.output,
+				},
+			}, env)
+			if code != 0 || errStr != "" {
+				t.Fatalf("post-tool-use failed rc=%d err=%q", code, errStr)
+			}
+
+			db2, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db2.Close()
+
+			cp, err := db2.Checkpoint(identity.SessionID(tc.cid))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cp.LastTest == nil {
+				t.Fatalf("expected LastTest recorded in checkpoint")
+			}
+			if cp.LastTest.OK || cp.LastTest.Outcome != "fail" {
+				t.Fatalf("expected failed LastTest, got %+v", cp.LastTest)
+			}
+			if cp.LastTest.Command != tc.wantCmd {
+				t.Fatalf("expected command %q, got %q", tc.wantCmd, cp.LastTest.Command)
+			}
+			if !strings.Contains(cp.LastTest.FailureExcerpt, tc.wantExcerpt) {
+				t.Fatalf("expected %q in failureExcerpt, got %q", tc.wantExcerpt, cp.LastTest.FailureExcerpt)
+			}
+		})
+	}
+}

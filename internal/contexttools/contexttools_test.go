@@ -874,3 +874,135 @@ func TestReadHistoryShortPathAndSymlinkRoot(t *testing.T) {
 		t.Fatalf("expected both read-history and user-instructions hits under symlink/junction root, got: %s", pay.Text)
 	}
 }
+
+func TestCtxSearchWindowsNTFSJunctionBypassBlocked(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows NTFS directory junction test")
+	}
+
+	base := t.TempDir()
+	realWs := filepath.Join(base, "real-ws")
+	linkWs := filepath.Join(base, "linked-ws")
+	outside := filepath.Join(base, "outside")
+	subDir := filepath.Join(realWs, "sub")
+	brain := filepath.Join(base, "brain")
+	sid := identity.ConvID("conv-r3-junc-01")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	for _, d := range []string{realWs, subDir, outside, logsDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(realWs, "manual.txt"), []byte("line1\nMANUAL_JUNC_BODY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("OUTSIDE_SECRET_JUNC\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mkJunction := func(link, target string) {
+		t.Helper()
+		if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+			t.Skipf("mklink /J unavailable: %v (%s)", err, string(out))
+		}
+	}
+	mkJunction(linkWs, realWs)
+	mkJunction(filepath.Join(realWs, "top-junc"), outside)
+	mkJunction(filepath.Join(subDir, "nested-junc"), outside)
+
+	// Confirm rhVisibleTargets blocks all internal junction targets (existing and dangling)
+	// while still allowing regular files under a junction workspace root.
+	for _, blocked := range []string{"top-junc/secret.txt", "sub/nested-junc/secret.txt", "sub/nested-junc/deleted.txt"} {
+		if vis := rhVisibleTargets([]string{blocked}, realWs, nil); len(vis) != 0 {
+			t.Fatalf("expected junction path %q blocked under realWs, got %v", blocked, vis)
+		}
+		if vis := rhVisibleTargets([]string{blocked}, linkWs, nil); len(vis) != 0 {
+			t.Fatalf("expected junction path %q blocked under linkWs, got %v", blocked, vis)
+		}
+	}
+	if vis := rhVisibleTargets([]string{"manual.txt"}, linkWs, nil); len(vis) != 1 || vis[0] != "manual.txt" {
+		t.Fatalf("expected manual.txt visible under junction root, got %v", vis)
+	}
+
+	txPath := filepath.Join(logsDir, "transcript.jsonl")
+	txLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":0,"content":"Always enforce MANUAL_JUNC_RULE."}`,
+		`{"type":"PLANNER_RESPONSE","step_index":1,"tool_calls":[{"id":"r1","name":"read_file","arguments":{"Path":"top-junc/secret.txt"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":2,"tool_call_id":"r1","status":"DONE","content":"Showing lines 1-1 of 1\n1: OUTSIDE_SECRET_JUNC"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":3,"tool_calls":[{"id":"r2","name":"read_file","arguments":{"Path":"sub/nested-junc/secret.txt"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":4,"tool_call_id":"r2","status":"DONE","content":"Showing lines 1-1 of 1\n1: OUTSIDE_SECRET_JUNC"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":5,"tool_calls":[{"id":"r3","name":"read_file","arguments":{"Path":"sub/nested-junc/deleted.txt"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":6,"tool_call_id":"r3","status":"DONE","content":"Showing lines 1-1 of 1\n1: DELETED_JUNC_BODY"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":7,"tool_calls":[{"id":"r4","name":"read_file","arguments":{"Path":"manual.txt"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":8,"tool_call_id":"r4","status":"DONE","content":"Showing lines 1-2 of 2\n1: line1\n2: MANUAL_JUNC_BODY"}`,
+		`{"type":"CHECKPOINT","step_index":9,"compacted":true,"created_at":"2026-12-17T00:01:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPath, []byte(txLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(base, "state.sqlite")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	d := Deps{
+		Store: func() (*store.DB, error) { return db, nil },
+		Env: &config.MapEnv{
+			Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath},
+			HomeDir: base,
+			CwdDir:  linkWs,
+		},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+		issuedInstructions:       newIssuedInstructionCache(),
+	}
+
+	blockedJSON, _ := json.Marshal(map[string]any{
+		"cwd":       linkWs,
+		"sessionId": string(sid),
+		"scope":     "session",
+		"queries":   []string{"OUTSIDE_SECRET_JUNC", "DELETED_JUNC_BODY"},
+	})
+	blockedPay := d.callSearch(context.Background(), mcp.Call{
+		Args: blockedJSON,
+		Meta: mcp.Meta{ConversationID: string(sid)},
+	}).Fit(utf8cap.Budget(8800))
+	if blockedPay.IsError {
+		t.Fatalf("ctx_search error: %s", blockedPay.Text)
+	}
+	var blockedRes struct {
+		TotalMatches int `json:"totalMatches"`
+	}
+	if err := json.Unmarshal([]byte(blockedPay.Text), &blockedRes); err != nil {
+		t.Fatalf("unmarshal blocked search response: %v (%s)", err, blockedPay.Text)
+	}
+	if blockedRes.TotalMatches != 0 {
+		t.Fatalf("expected totalMatches == 0 for junction targets, got %d (%s)", blockedRes.TotalMatches, blockedPay.Text)
+	}
+
+	allowedJSON, _ := json.Marshal(map[string]any{
+		"cwd":       linkWs,
+		"sessionId": string(sid),
+		"scope":     "session",
+		"queries":   []string{"MANUAL_JUNC_BODY", "MANUAL_JUNC_RULE"},
+	})
+	allowedPay := d.callSearch(context.Background(), mcp.Call{
+		Args: allowedJSON,
+		Meta: mcp.Meta{ConversationID: string(sid)},
+	}).Fit(utf8cap.Budget(8800))
+	if allowedPay.IsError {
+		t.Fatalf("ctx_search error: %s", allowedPay.Text)
+	}
+	var allowedRes struct {
+		TotalMatches int `json:"totalMatches"`
+	}
+	if err := json.Unmarshal([]byte(allowedPay.Text), &allowedRes); err != nil {
+		t.Fatalf("unmarshal allowed search response: %v (%s)", err, allowedPay.Text)
+	}
+	if allowedRes.TotalMatches != 2 {
+		t.Fatalf("expected totalMatches == 2 under junction workspace root, got %d (%s)", allowedRes.TotalMatches, allowedPay.Text)
+	}
+}

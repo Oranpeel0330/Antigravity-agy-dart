@@ -1200,7 +1200,21 @@ func extractUserConstraints(texts []string, detail bool, forceAuthorityUnverifie
 	}
 
 	var res ConstraintsResult
-	if forceAuthorityUnverified {
+	authorityUnverified := forceAuthorityUnverified
+	for _, rawText := range texts {
+		if len(rawText) > MaxRecoveryLineBytes {
+			for _, ln := range strings.Split(rawText, "\n") {
+				if len(ln) > MaxRecoveryLineBytes {
+					authorityUnverified = true
+					break
+				}
+			}
+		}
+		if authorityUnverified {
+			break
+		}
+	}
+	if authorityUnverified {
 		res.Incomplete = true
 		res.AuthorityUnverified = true
 	}
@@ -1347,7 +1361,7 @@ func extractUserConstraints(texts []string, detail bool, forceAuthorityUnverifie
 					continue
 				}
 			}
-			if rule.permission && (forceAuthorityUnverified || d.Uncertain || conditionalRule) {
+			if rule.permission && (authorityUnverified || res.AuthorityUnverified || d.Uncertain || conditionalRule) {
 				if d.Exclusive {
 					newerExclusiveScope = true
 				}

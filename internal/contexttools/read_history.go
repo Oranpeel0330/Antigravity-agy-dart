@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -558,6 +559,19 @@ func rhHasUnsafeRawPath(raw string) bool {
 	return false
 }
 
+func rhIsSymlinkOrJunction(p string) bool {
+	if fi, err := os.Lstat(p); err == nil {
+		if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || rhIsReparsePoint(p) {
+			return true
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return true
+	} else if rhIsReparsePoint(p) {
+		return true
+	}
+	return false
+}
+
 func rhHasSymlinkAncestor(root pathutil.Abs, abs pathutil.Abs) bool {
 	cur := string(abs)
 	cleanRoot := filepath.Clean(string(root))
@@ -566,7 +580,7 @@ func rhHasSymlinkAncestor(root pathutil.Abs, abs pathutil.Abs) bool {
 		if err != nil || rel == "." || rel == "" {
 			break
 		}
-		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if rhIsSymlinkOrJunction(cur) {
 			return true
 		}
 		parent := filepath.Dir(cur)
@@ -604,13 +618,20 @@ func rhVisibleTargets(paths []string, cwd string, ig *ignore.Matcher) []string {
 		if !pathutil.Contains(logicalRoot, abs) {
 			return nil
 		}
+		if rhHasSymlinkAncestor(logicalRoot, abs) {
+			return nil
+		}
 		if realP, err := pathutil.Real(abs); err == nil {
 			if realRootErr != nil || !pathutil.Contains(realRoot, realP) {
 				return nil
 			}
-		}
-		if rhHasSymlinkAncestor(logicalRoot, abs) {
-			return nil
+		} else if realRootErr == nil && !rhIsSymlinkOrJunction(string(logicalRoot)) {
+			if !errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if _, lerr := os.Lstat(string(abs)); lerr == nil || !errors.Is(lerr, os.ErrNotExist) {
+				return nil
+			}
 		}
 		rel, err := filepath.Rel(string(logicalRoot), string(abs))
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, "../") {

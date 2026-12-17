@@ -271,3 +271,52 @@ func TestRecoverSession_LongRowMixedShapesAndConvFilter(t *testing.T) {
 		t.Fatalf("expected foreign conversation_id B excluded from A, got %v", recForeign.FullUserConstraints)
 	}
 }
+
+func TestOversizedUserInputRevokesEarlierPermissionGrants(t *testing.T) {
+	dir := t.TempDir()
+	big300K := strings.Repeat("X", 307200)
+
+	cases := []struct {
+		name      string
+		oversized string
+	}{
+		{name: "pure_oversized", oversized: big300K},
+		{name: "oversized_with_trailing_ban", oversized: big300K + " Do not edit a.ts"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			txPath := filepath.Join(dir, tc.name+".jsonl")
+			body := strings.Join([]string{
+				`{"step_index":0,"type":"USER_INPUT","content":"You may edit a.ts","created_at":"2026-12-17T00:00:00Z"}`,
+				`{"step_index":1,"type":"USER_INPUT","content":"` + tc.oversized + `","created_at":"2026-12-17T00:01:00Z"}`,
+				`{"step_index":2,"type":"CHECKPOINT","compacted":true,"created_at":"2026-12-17T00:02:00Z"}`,
+			}, "\n") + "\n"
+			if err := os.WriteFile(txPath, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			rec := RecoverSession(RecoverSessionOptions{
+				ConvID:           identity.ConvID("conv-" + tc.name),
+				TranscriptPath:   pathutil.Abs(txPath),
+				ConstraintDetail: true,
+			})
+			if !rec.AuthorityUnverified || !rec.UserConstraintsOmitted {
+				t.Fatalf("expected AuthorityUnverified and UserConstraintsOmitted, got %+v", rec)
+			}
+			if strings.Contains(strings.Join(rec.UserConstraints, "\n"), "You may edit a.ts") {
+				t.Fatalf("permission grant leaked into UserConstraints: %v", rec.UserConstraints)
+			}
+			if strings.Contains(strings.Join(rec.FullUserConstraints, "\n"), "You may edit a.ts") {
+				t.Fatalf("permission grant leaked into FullUserConstraints: %v", rec.FullUserConstraints)
+			}
+
+			src := BuildInstructionSource("conv-"+tc.name, dir, rec.FullUserConstraints, rec.UserConstraintsOmitted || rec.AuthorityUnverified)
+			for _, ch := range src.Chunks {
+				if strings.Contains(ch.Body, "You may edit a.ts") {
+					t.Fatalf("permission grant leaked into expanded user-instructions source: %s", ch.Body)
+				}
+			}
+		})
+	}
+}
