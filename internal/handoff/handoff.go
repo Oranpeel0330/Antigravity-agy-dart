@@ -1081,12 +1081,31 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
+type maskedSentence struct {
+	text     string
+	question bool
+}
+
 func splitMaskedLineSentences(masked string) []string {
+	parts := splitMaskedLineSentencesWithMeta(masked)
+	if len(parts) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if !p.question {
+			out = append(out, p.text)
+		}
+	}
+	return out
+}
+
+func splitMaskedLineSentencesWithMeta(masked string) []maskedSentence {
 	trimmed := strings.TrimSpace(masked)
 	if trimmed == "" {
 		return nil
 	}
-	var out []string
+	var out []maskedSentence
 	start := 0
 	n := len(trimmed)
 	for i := 0; i < n; {
@@ -1111,8 +1130,8 @@ func splitMaskedLineSentences(masked string) []string {
 					break
 				}
 			}
-			if seg != "" && !isQuestion {
-				splitASCIISentences(seg, &out)
+			if seg != "" {
+				splitASCIISentencesWithMeta(seg, isQuestion, &out)
 			}
 			start = j
 			i = j
@@ -1122,13 +1141,13 @@ func splitMaskedLineSentences(masked string) []string {
 	}
 	if start < n {
 		if seg := strings.TrimSpace(trimmed[start:]); seg != "" {
-			splitASCIISentences(seg, &out)
+			splitASCIISentencesWithMeta(seg, false, &out)
 		}
 	}
 	return out
 }
 
-func splitASCIISentences(chunk string, out *[]string) {
+func splitASCIISentencesWithMeta(chunk string, chunkQuestion bool, out *[]maskedSentence) {
 	start := 0
 	n := len(chunk)
 	for i := 0; i < n; i++ {
@@ -1149,16 +1168,18 @@ func splitASCIISentences(chunk string, out *[]string) {
 			continue
 		}
 		seg := strings.TrimSpace(chunk[start:i])
-		if seg != "" && ch != '?' && !strings.HasSuffix(seg, "?") && !strings.HasSuffix(seg, "？") {
-			*out = append(*out, seg)
+		if seg != "" {
+			q := chunkQuestion || ch == '?' || strings.HasSuffix(seg, "?") || strings.HasSuffix(seg, "？")
+			*out = append(*out, maskedSentence{text: seg, question: q})
 		}
 		start = j
 		i = j - 1
 	}
 	if start < n {
 		seg := strings.TrimSpace(chunk[start:])
-		if seg != "" && !strings.HasSuffix(seg, "?") && !strings.HasSuffix(seg, "？") {
-			*out = append(*out, seg)
+		if seg != "" {
+			q := chunkQuestion || strings.HasSuffix(seg, "?") || strings.HasSuffix(seg, "？")
+			*out = append(*out, maskedSentence{text: seg, question: q})
 		}
 	}
 }

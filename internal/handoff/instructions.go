@@ -27,6 +27,21 @@ type RecoveryTarget struct {
 	File string
 }
 
+// RecoveryScopeMember represents one member of an exclusive scope with its original separator.
+type RecoveryScopeMember struct {
+	File      string
+	Name      string
+	Separator string
+}
+
+// RecoveryScope preserves the original lead, members, and suffix of an exclusive multi-file scope
+// so revoking one member shrinks the scope rather than discarding the entire list.
+type RecoveryScope struct {
+	Members []RecoveryScopeMember
+	Lead    string
+	Suffix  string
+}
+
 // RecoveryDecision classifies an actionable user constraint or spoken correction.
 type RecoveryDecision struct {
 	Kind        transcript.InstructionKind
@@ -34,11 +49,13 @@ type RecoveryDecision struct {
 	File        string
 	Files       []string
 	Targets     []RecoveryTarget
+	Scope       *RecoveryScope
 	Exclusive   bool
 	Grant       bool
 	Append      bool
 	Uncertain   bool
 	Unresolved  bool
+	Hold        bool
 	Target      string
 	ReleaseType string
 }
@@ -132,6 +149,16 @@ var (
 	reReplyOnlyWord    = regexp.MustCompile(`(?i)(?:只|仅)(?:需|要)?(?:回复|回答|做判断)|\b(?:just|only) (?:reply|answer|acknowledge)\b|\b(?:reply|answer) only\b`)
 	reReplyOnlyForever = regexp.MustCompile(`(?i)(?:每次|每轮|始终|后续|以后|今后|直到|除非|一直|一直到|所有回复)|\b(?:always|every|whenever|unless|until|from now on|all (?:future )?(?:responses|replies))\b`)
 	reReplyOnlyClause  = regexp.MustCompile(`(?i)^(?:(?:此时|这次|本次|本轮|现在|暂时|先|请)\s*){0,3}(?:只|仅)(?:需|要)?(?:回复|回答|做判断)(?:即可|就好|为)?(?:\s*(?:[“「『"'‘` + "`" + `].{1,80}[”」』"'’` + "`" + `]|已记录|收到|确认|好的|明白))?(?:即可|就好)?$|^(?:(?:please|for now)\s+)?(?:(?:just|only) (?:reply|answer|acknowledge)|(?:reply|answer) only)(?:\s+(?:with\s+)?(?:[“"'` + "`" + `].{1,80}[”"'` + "`" + `]|acknowledged|noted|receipt|ok))?$`)
+
+	reNeedsConfirmation            = regexp.MustCompile(`(?i)(?:等待?|等到|须经|需经|待)(?:我|本人|用户|人工|审批人|负责人|再次|明确|最终|的|\s){0,8}(?:确认|批准|审批|同意|授权)|(?:确认|批准|审批|同意|授权)(?:后|之后)(?:才|方)|\b(?:wait for|pending|subject to|until|requires?) (?:my |your |explicit |final )?(?:confirmation|approval|authorization|consent)\b`)
+	reExampleScopeZh               = regexp.MustCompile(`^(?:((?:上|前)(?:一)?句(?:话)?|(?:上面|前面)那句(?:话)?)|以上|上面|上述|前面)(?:的?(?:内容|文字|指令|命令))?\s*(?:仅仅?|只|都只)?(?:(?:是|为|作(?:为)?)(?:一[个条])?(?:错误)?(?:示例|例子|举例|引用|原文)|供参考)`)
+	reExampleScopeEn               = regexp.MustCompile(`(?i)^(?:the )?(?:(previous|preceding|last) (?:sentence|line|instruction)|above(?: text)?) (?:is|was) (?:(?:just|only|merely) )?(?:an? )?(?:example|illustration|quotation)\b`)
+	reClauseSep                    = regexp.MustCompile(`(?i)[,，]\s*(?:同时|然后|另外|并且|并|但是|但|(?:and(?: then)?|but|then|also)\s+)?`)
+	reHoldWait                     = regexp.MustCompile(`^(.*?)(?:必须|需要|还要|须|要|需|请)?(?:先)?(?:等待?|等到|待)(?:我|本人|用户)?(?:明确|再次)?(?:确认|批准|同意)(?:后|之后)?(?:才能开始|才能执行|方可执行)?$`)
+	reHoldAfter                    = regexp.MustCompile(`^(?:请)?(?:等待?|等到|待)(?:我|用户)?(?:明确|再次)?(?:确认|批准|同意)后(?:才|再|才能)(.+)$`)
+	reHoldRelease                  = regexp.MustCompile(`^(?:发布|发版)(?:候选版本|版本)?(?:\s+([\w.+-]{1,128}))?$`)
+	reHoldEditLead                 = regexp.MustCompile(`^(?:修改|编辑)\s*`)
+	reReleaseApprovalWithdrawnLead = regexp.MustCompile(`^(?:发布)?(?:批准|授权)(?:已)?(?:撤回|撤销|取消)$`)
 )
 
 // InstructionLine redacts secrets and strips control characters without folding internal spaces or tabs.
@@ -262,7 +289,7 @@ func decisionPath(target string) (string, bool) {
 	if !quoted {
 		file = strings.TrimRight(file, "了的。；;,.，")
 	}
-	if file == "" || len(file) > 4096 || (!quoted && strings.ContainsAny(file, " \t\r\n")) {
+	if file == "" || len(file) > 4096 || (!quoted && strings.ContainsAny(file, " \t\r\n,，、")) {
 		return "", false
 	}
 	// Allow optional drive/tilde prefix and Unicode letters/marks/digits plus path punctuation.
@@ -280,7 +307,7 @@ func decisionPath(target string) (string, bool) {
 			continue
 		}
 		switch r {
-		case '_', '.', '+', '@', ' ', '/', '\\', '[', ']', '-':
+		case '_', '.', '+', '@', ' ', '/', '\\', '[', ']', ',', '，', '、', '-':
 		default:
 			return "", false
 		}
@@ -452,9 +479,10 @@ func explicitFileDecision(clause string, allowOrdinaryGrant bool) (RecoveryDecis
 	}
 
 	// Multi-file split on unquoted separators while preserving quoted paths with spaces/"and".
+	// Keep original separators for an exclusive scope so revoking one member shrinks rather than discards it.
 	q := maskQuotedSpansForLine(target)
-	parts := reMultiFileSplit.Split(q.masked, -1)
-	if len(parts) < 2 {
+	sepLocs := reMultiFileSplit.FindAllStringIndex(q.masked, -1)
+	if len(sepLocs) == 0 {
 		return RecoveryDecision{}, false
 	}
 	at := strings.Index(trimmed, target)
@@ -464,9 +492,18 @@ func explicitFileDecision(clause string, allowOrdinaryGrant bool) (RecoveryDecis
 	lead := trimmed[:at]
 	suffix := trimmed[at+len(target):]
 	var targets []RecoveryTarget
+	var members []RecoveryScopeMember
 	var files []string
-	for _, part := range parts {
-		name := strings.TrimSpace(q.toOriginalText(part))
+	pos := 0
+	prevSep := ""
+	for idx := 0; idx <= len(sepLocs); idx++ {
+		end := len(q.masked)
+		nextSep := ""
+		if idx < len(sepLocs) {
+			end = sepLocs[idx][0]
+			nextSep = q.masked[sepLocs[idx][0]:sepLocs[idx][1]]
+		}
+		name := strings.TrimSpace(q.toOriginalText(q.masked[pos:end]))
 		f, ok := decisionPath(name)
 		if !ok {
 			return RecoveryDecision{}, false
@@ -475,10 +512,24 @@ func explicitFileDecision(clause string, allowOrdinaryGrant bool) (RecoveryDecis
 			Text: lead + name + suffix,
 			File: f,
 		})
+		members = append(members, RecoveryScopeMember{
+			File:      f,
+			Name:      name,
+			Separator: prevSep,
+		})
 		files = append(files, f)
+		if idx < len(sepLocs) {
+			pos = sepLocs[idx][1]
+			prevSep = nextSep
+		}
 	}
 	if exclusive {
 		base.Files = files
+		base.Scope = &RecoveryScope{
+			Members: members,
+			Lead:    lead,
+			Suffix:  suffix,
+		}
 		return base, true
 	}
 	base.Targets = targets
@@ -531,6 +582,109 @@ func commandLimit(sentence string) bool {
 	return reCmdLimitOnce.MatchString(s)
 }
 
+func needsConfirmation(text string) bool {
+	return reNeedsConfirmation.MatchString(text)
+}
+
+func exampleScope(text string) string {
+	if m := reExampleScopeZh.FindStringSubmatch(text); len(m) == 2 {
+		if m[1] != "" {
+			return "sentence"
+		}
+		return "block"
+	}
+	if m := reExampleScopeEn.FindStringSubmatch(text); len(m) == 2 {
+		if m[1] != "" {
+			return "sentence"
+		}
+		return "block"
+	}
+	return ""
+}
+
+func decisionClauses(masked string, q maskedLine) []string {
+	if !strings.ContainsAny(masked, ",，") {
+		return []string{masked}
+	}
+	seps := reClauseSep.FindAllStringIndex(masked, -1)
+	if len(seps) == 0 {
+		return []string{masked}
+	}
+	var clauses []string
+	start := 0
+	hasPermission := false
+	for i, sep := range seps {
+		after := sep[1]
+		end := len(masked)
+		if i+1 < len(seps) {
+			end = seps[i+1][0]
+		}
+		tail := strings.TrimSpace(masked[after:end])
+		stop, stopOK := ClassifyRecoveryInstruction(q.toOriginalText(tail))
+		condition := needsConfirmation(q.toTriggerText(tail))
+		if !condition && (!stopOK || (stop.Kind != transcript.InstructionRevocation && stop.Kind != transcript.InstructionRestriction)) {
+			continue
+		}
+		lead := strings.TrimSpace(masked[start:sep[0]])
+		if len(lead) > 4608 {
+			break
+		}
+		earlier, earlierOK := ClassifyRecoveryInstruction(q.toOriginalText(lead))
+		if !earlierOK ||
+			(earlier.Action != "edit" && earlier.Action != "read" && earlier.Action != "file" && earlier.Action != "release" && earlier.Action != "append") ||
+			earlier.Kind == transcript.InstructionReleaseCondition || earlier.Uncertain ||
+			(earlier.Exclusive && !earlier.Grant && stopOK && stop.Exclusive) {
+			continue
+		}
+		if earlier.Kind == transcript.InstructionGrant || earlier.Kind == transcript.InstructionScope {
+			hasPermission = true
+		}
+		if condition && !hasPermission {
+			continue
+		}
+		clauses = append(clauses, lead)
+		start = after
+	}
+	clauses = append(clauses, masked[start:])
+	return clauses
+}
+
+func approvalHold(body string) (RecoveryDecision, bool) {
+	if len(body) > 4608 || !needsConfirmation(body) {
+		return RecoveryDecision{}, false
+	}
+	var subject string
+	if m := reHoldAfter.FindStringSubmatch(body); len(m) == 2 {
+		subject = strings.TrimSpace(m[1])
+	} else if m := reHoldWait.FindStringSubmatch(body); len(m) == 2 {
+		subject = strings.TrimSpace(m[1])
+	}
+	if subject == "" {
+		return RecoveryDecision{}, false
+	}
+	if m := reHoldRelease.FindStringSubmatch(subject); len(m) == 2 {
+		target := ""
+		if m[1] != "" {
+			target = "named:" + m[1]
+		}
+		return RecoveryDecision{
+			Kind:   transcript.InstructionReleaseCondition,
+			Action: "release",
+			Hold:   true,
+			Target: target,
+		}, true
+	}
+	if file, ok := decisionPath(reHoldEditLead.ReplaceAllString(subject, "")); ok {
+		return RecoveryDecision{
+			Kind:   transcript.InstructionRestriction,
+			Action: "edit",
+			Hold:   true,
+			File:   file,
+		}, true
+	}
+	return RecoveryDecision{}, false
+}
+
 // ClassifyRecoveryInstruction classifies a user instruction/correction into a
 // structured decision for newest-wins superseding resolution.
 func ClassifyRecoveryInstruction(text string) (RecoveryDecision, bool) {
@@ -546,6 +700,9 @@ func ClassifyRecoveryInstruction(text string) (RecoveryDecision, bool) {
 	if s == "" {
 		return RecoveryDecision{}, false
 	}
+	if hold, ok := approvalHold(s); ok {
+		return hold, true
+	}
 
 	commaIdx := strings.IndexAny(body, ",，")
 	lead := body
@@ -559,6 +716,12 @@ func ClassifyRecoveryInstruction(text string) (RecoveryDecision, bool) {
 
 	if commaIdx >= 0 {
 		if d, ok := explicitFileDecision(lead, false); ok && !d.Grant {
+			if len(d.Targets) > 0 {
+				qualifier := body[commaIdx:]
+				for idx := range d.Targets {
+					d.Targets[idx].Text += qualifier
+				}
+			}
 			return d, true
 		}
 		restAfterFirst := body[commaIdx+1:]
@@ -576,7 +739,11 @@ func ClassifyRecoveryInstruction(text string) (RecoveryDecision, bool) {
 		}
 	}
 
-	if m := rePauseRelease.FindStringSubmatch(lead); len(m) == 5 {
+	releaseClause := lead
+	if commaIdx > 0 && reReleaseApprovalWithdrawnLead.MatchString(lead) {
+		releaseClause = strings.TrimSpace(body[commaIdx+1:])
+	}
+	if m := rePauseRelease.FindStringSubmatch(releaseClause); len(m) == 5 {
 		id := strings.TrimSpace(m[2])
 		if id == "" {
 			id = strings.TrimSpace(m[3])
@@ -753,25 +920,61 @@ type parsedRule struct {
 	visible     bool
 }
 
-type parsedInstructionMessage struct {
-	rules          []*parsedRule
-	listItems      []string
+type parseCheckpoint struct {
+	rulesLen       int
+	itemsLen       int
+	conditional    bool
 	prerequisite   bool
 	qualifiedGrant bool
+	hasPermission  bool
+}
+
+type reportState struct {
+	indent     int
+	heading    bool
+	blank      bool
+	hasListInd bool
+	listIndent int
+}
+
+type parsedInstructionMessage struct {
+	rules               []*parsedRule
+	listItems           []string
+	prerequisite        bool
+	qualifiedGrant      bool
+	previousTurnExample string
+	lastSentence        parseCheckpoint
 }
 
 func parseInstructions(rawText string) parsedInstructionMessage {
 	var msg parsedInstructionMessage
 	var fence *fenceState
 	inList := false
-	reported := "" // "", "heading", "body"
+	var report *reportState
 	conditional := false
+	hasPermission := false
+
+	checkpoint := func() parseCheckpoint {
+		return parseCheckpoint{
+			rulesLen:       len(msg.rules),
+			itemsLen:       len(msg.listItems),
+			conditional:    conditional,
+			prerequisite:   msg.prerequisite,
+			qualifiedGrant: msg.qualifiedGrant,
+			hasPermission:  hasPermission,
+		}
+	}
+	initial := checkpoint()
+	previous := initial
 
 	lines := strings.Split(strings.ReplaceAll(rawText, "\r\n", "\n"), "\n")
 	for _, rawLine := range lines {
 		nextFence, isBoundary := stepFenceState(fence, rawLine)
 		if isBoundary {
 			fence = nextFence
+			if report != nil && fence == nil {
+				report.heading = false
+			}
 			inList = false
 			continue
 		}
@@ -780,14 +983,31 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 		}
 		trimmed := strings.TrimSpace(rawLine)
 		if trimmed == "" {
-			if reported != "heading" {
-				reported = ""
+			if report != nil {
+				report.blank = true
 			}
 			inList = false
 			continue
 		}
 
 		itemBody, isBullet := stripBulletPrefix(trimmed)
+		indent := len(rawLine) - len(strings.TrimLeft(rawLine, " \t"))
+		if report != nil {
+			// Loose Markdown lists keep their scope across paragraph breaks.
+			// A heading can also be followed by a blank before its first example.
+			sibling := isBullet && report.hasListInd && indent >= report.listIndent
+			if !report.blank || report.heading || sibling || indent > report.indent {
+				if isBullet && !report.hasListInd {
+					report.hasListInd = true
+					report.listIndent = indent
+				}
+				report.blank = false
+				report.heading = false
+				continue
+			}
+			report = nil
+		}
+
 		list := inList && isBullet && itemBody != ""
 		lineTarget := trimmed
 		if list {
@@ -795,56 +1015,95 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 		}
 		q := maskQuotedSpansForLine(lineTarget)
 		triggerLine := strings.TrimSpace(q.toTriggerText(q.masked))
-		header := triggerLine
-		if hb, ok := stripBulletPrefix(triggerLine); ok && hb != "" {
-			header = hb
-		}
-		header = strings.TrimSpace(strings.TrimLeft(header, "#"))
-		if strings.HasPrefix(header, "**") && strings.HasSuffix(header, "**") && len(header) >= 4 {
-			header = strings.TrimSpace(header[2 : len(header)-2])
-		}
-
-		if reReportedSubject.MatchString(header) && !reSelfSaid.MatchString(header) {
-			if strings.HasSuffix(header, ":") || strings.HasSuffix(header, "：") {
-				reported = "heading"
-			} else {
-				reported = "body"
-			}
-		} else if reported != "" {
-			reported = "body"
-		}
-		if reported != "" {
-			inList = false
-			continue
-		}
-
 		inList = list || isConstraintListHeader(triggerLine)
-		hBody := restrictionBody(header)
-		if reConditionalHead.MatchString(hBody) &&
-			!strings.HasSuffix(header, "。") && !strings.HasSuffix(header, "！") &&
-			!strings.HasSuffix(header, "？") && !strings.HasSuffix(header, ".") &&
-			!strings.HasSuffix(header, "!") && !strings.HasSuffix(header, "?") {
-			conditional = true
-		}
 
 		for _, sub := range splitInlineMixedBullets(q.masked) {
 			subClean, _ := stripBulletPrefix(sub)
-			for _, part := range splitMaskedLineSentences(subClean) {
+			for _, sent := range splitMaskedLineSentencesWithMeta(subClean) {
+				part := sent.text
+				sentence := strings.TrimSpace(q.toTriggerText(part))
+				header := sentence
+				if hb, ok := stripBulletPrefix(sentence); ok && hb != "" {
+					header = hb
+				}
+				header = strings.TrimSpace(strings.TrimLeft(header, "#"))
+				if strings.HasPrefix(header, "**") && strings.HasSuffix(header, "**") && len(header) >= 4 {
+					header = strings.TrimSpace(header[2 : len(header)-2])
+				}
+
+				if !sent.question {
+					if scope := exampleScope(header); scope != "" {
+						if previous == initial {
+							msg.previousTurnExample = scope
+						}
+						before := initial
+						if scope == "sentence" {
+							before = previous
+						}
+						msg.rules = msg.rules[:before.rulesLen]
+						msg.listItems = msg.listItems[:before.itemsLen]
+						conditional = before.conditional
+						msg.prerequisite = before.prerequisite
+						msg.qualifiedGrant = before.qualifiedGrant
+						hasPermission = before.hasPermission
+						previous = before
+						inList = false
+						continue
+					}
+				}
+				previous = checkpoint()
+
+				if isReportedStatementHeader(header) {
+					intro := reReportedProse.FindStringIndex(q.masked)
+					bodyAfter := ""
+					if intro != nil {
+						bodyAfter = strings.TrimLeft(q.masked[intro[1]:], " \t")
+					}
+					_, bodyHasBullet := stripBulletPrefix(bodyAfter)
+					report = &reportState{
+						indent:     indent,
+						heading:    strings.HasSuffix(header, ":") || strings.HasSuffix(header, "："),
+						blank:      false,
+						hasListInd: bodyHasBullet,
+						listIndent: indent,
+					}
+					inList = false
+
+					labelIdx := -1
+					if loc := reReportedProse.FindStringIndex(part); loc != nil {
+						labelIdx = loc[0]
+					}
+					comma := -1
+					if labelIdx > 0 {
+						comma = max(strings.LastIndex(part[:labelIdx], "，"), strings.LastIndex(part[:labelIdx], ","))
+					}
+					if sent.question || comma <= 0 {
+						break
+					}
+					part = strings.TrimSpace(part[:comma])
+					prior, priorOK := ClassifyRecoveryInstruction(q.toOriginalText(part))
+					if !priorOK || (prior.Kind != transcript.InstructionRestriction && prior.Kind != transcript.InstructionRevocation) {
+						break
+					}
+				}
+
 				trigger := strings.TrimSpace(q.toTriggerText(part))
-				matchTrig := strings.TrimSpace(q.toMatchText(part))
 				seg := strings.TrimSpace(q.toOriginalText(part))
-				if trigger == "" || seg == "" {
+				if sent.question || trigger == "" || seg == "" {
 					continue
 				}
-				if reReportedProse.MatchString(trigger) || reReportedSubject.MatchString(trigger) && !reSelfSaid.MatchString(trigger) {
-					if strings.HasSuffix(trigger, ":") || strings.HasSuffix(trigger, "：") {
-						reported = "heading"
-					} else {
-						reported = "body"
-					}
-					break
+
+				hBody := restrictionBody(header)
+				if reConditionalHead.MatchString(hBody) &&
+					!strings.HasSuffix(trimmed, "。") && !strings.HasSuffix(trimmed, "！") &&
+					!strings.HasSuffix(trimmed, "？") && !strings.HasSuffix(trimmed, ".") &&
+					!strings.HasSuffix(trimmed, "!") && !strings.HasSuffix(trimmed, "?") {
+					conditional = true
 				}
 				clause := restrictionBody(trigger)
+				if needsConfirmation(clause) {
+					msg.prerequisite = true
+				}
 				if reQualifiedIf.MatchString(clause) {
 					msg.qualifiedGrant = true
 				}
@@ -853,32 +1112,50 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 					(strings.Contains(trigger, "只有") && !reOnlyException.MatchString(trigger)) {
 					msg.prerequisite = true
 				}
-				dec, hasDec := ClassifyRecoveryInstruction(seg)
-				if hasDec && len(dec.Targets) > 0 {
-					for _, t := range dec.Targets {
-						dCopy := dec
-						dCopy.Targets = nil
-						dCopy.File = t.File
+
+				for _, span := range decisionClauses(part, q) {
+					spanTrig := strings.TrimSpace(q.toTriggerText(span))
+					spanMatchTrig := strings.TrimSpace(q.toMatchText(span))
+					text := strings.TrimSpace(q.toOriginalText(span))
+					if text == "" {
+						continue
+					}
+					dec, hasDec := ClassifyRecoveryInstruction(text)
+					if hasDec && (dec.Kind == transcript.InstructionGrant || dec.Kind == transcript.InstructionScope) {
+						hasPermission = true
+					}
+					if hasDec && len(dec.Targets) > 0 {
+						for _, t := range dec.Targets {
+							dCopy := dec
+							dCopy.Targets = nil
+							dCopy.File = t.File
+							msg.rules = append(msg.rules, &parsedRule{
+								seg:         t.Text,
+								decision:    dCopy,
+								hasDecision: true,
+								conditional: conditional,
+							})
+						}
+					} else if hasDec || commandLimit(spanMatchTrig) || hasExplicitProhibition(spanMatchTrig, text) ||
+						(hasPermission && needsConfirmation(spanTrig)) ||
+						(reWaitApproval.MatchString(clause) && !strings.HasSuffix(clause, ":") && !strings.HasSuffix(clause, "：")) {
 						msg.rules = append(msg.rules, &parsedRule{
-							seg:         t.Text,
-							decision:    dCopy,
-							hasDecision: true,
+							seg:         text,
+							decision:    dec,
+							hasDecision: hasDec,
 							conditional: conditional,
 						})
+					} else if list && !conditional {
+						msg.listItems = append(msg.listItems, text)
 					}
-				} else if hasDec || commandLimit(matchTrig) || hasExplicitProhibition(matchTrig, seg) || (reWaitApproval.MatchString(clause) && !strings.HasSuffix(clause, ":") && !strings.HasSuffix(clause, "：")) {
-					msg.rules = append(msg.rules, &parsedRule{
-						seg:         seg,
-						decision:    dec,
-						hasDecision: hasDec,
-						conditional: conditional,
-					})
-				} else if list && !conditional {
-					msg.listItems = append(msg.listItems, seg)
+				}
+				if report != nil {
+					break
 				}
 			}
 		}
 	}
+	msg.lastSentence = previous
 	return msg
 }
 
@@ -902,6 +1179,10 @@ func isUserDecisionKind(k transcript.InstructionKind) bool {
 // ExtractUserConstraintsWithMeta runs superseding user-constraint extraction
 // with conditional-scope tracking, literal whitespace preservation, and long-instruction byte budgets.
 func ExtractUserConstraintsWithMeta(texts []string, detail bool) ConstraintsResult {
+	return extractUserConstraints(texts, detail, false)
+}
+
+func extractUserConstraints(texts []string, detail bool, forceAuthorityUnverified bool) ConstraintsResult {
 	maxItemBytes := previewItemByteLimit
 	maxTotalBytes := previewTotalByteLimit
 	itemLimit := maxConstraints
@@ -912,8 +1193,12 @@ func ExtractUserConstraintsWithMeta(texts []string, detail bool) ConstraintsResu
 	}
 
 	var res ConstraintsResult
+	if forceAuthorityUnverified {
+		res.Incomplete = true
+		res.AuthorityUnverified = true
+	}
 	latestFiles := make(map[string]*parsedRule)
-	windowsFiles := make(map[string]bool)
+	windowsFiles := make(map[string]*parsedRule)
 	latestReleases := make(map[string]*parsedRule)
 	phaseStates := make(map[string]string)
 	conditionalPhases := make(map[string]bool)
@@ -922,6 +1207,7 @@ func ExtractUserConstraintsWithMeta(texts []string, detail bool) ConstraintsResu
 	newerTestStatus := false
 	prevSrcRevoked := false
 	prevSrcRevokedPriorTurns := false
+	reported := "" // "", "sentence", "block"
 
 	claim := func(idx map[string]*parsedRule, key string, rule *parsedRule) {
 		newer, exists := idx[key]
@@ -999,10 +1285,25 @@ func ExtractUserConstraintsWithMeta(texts []string, detail bool) ConstraintsResu
 		}
 
 		msg := parseInstructions(rawText)
+		turnRules := msg.rules
+		turnListItems := msg.listItems
+		turnPrereq := msg.prerequisite
+		turnQualGrant := msg.qualifiedGrant
+		if reported == "block" {
+			turnRules = nil
+			turnListItems = nil
+		} else if reported == "sentence" {
+			turnRules = msg.rules[:msg.lastSentence.rulesLen]
+			turnListItems = msg.listItems[:msg.lastSentence.itemsLen]
+			turnPrereq = msg.lastSentence.prerequisite
+			turnQualGrant = msg.lastSentence.qualifiedGrant
+		}
+		reported = msg.previousTurnExample
+
 		revokedSourceInThisTurn := false
 
-		for i := len(msg.rules) - 1; i >= 0; i-- {
-			rule := msg.rules[i]
+		for i := len(turnRules) - 1; i >= 0; i-- {
+			rule := turnRules[i]
 			if !rule.hasDecision {
 				continue
 			}
@@ -1015,8 +1316,31 @@ func ExtractUserConstraintsWithMeta(texts []string, detail bool) ConstraintsResu
 				res.AuthorityUnverified = true
 				continue
 			}
-			if rule.permission && (d.Uncertain || msg.prerequisite || rule.conditional ||
-				(d.Kind == transcript.InstructionGrant && msg.qualifiedGrant)) {
+			conditionalRule := turnPrereq || rule.conditional || (d.Kind == transcript.InstructionGrant && turnQualGrant)
+			if d.Hold || (rule.permission && conditionalRule) {
+				barrier := &parsedRule{decision: d, permission: true, skip: true}
+				if d.Action == "release" {
+					if d.Target != "" {
+						claim(latestReleases, d.Target, barrier)
+					} else {
+						unresolvedWithdrawals["release"] = true
+					}
+				}
+				if d.File != "" {
+					key := d.Action + "\x00" + d.File
+					claim(latestFiles, key, barrier)
+					if runtime.GOOS == "windows" {
+						lower := strings.ToLower(key)
+						if _, exists := windowsFiles[lower]; !exists {
+							windowsFiles[lower] = barrier
+						}
+					}
+				}
+				if d.Hold {
+					continue
+				}
+			}
+			if rule.permission && (forceAuthorityUnverified || d.Uncertain || conditionalRule) {
 				if d.Exclusive {
 					newerExclusiveScope = true
 				}
@@ -1059,6 +1383,9 @@ func ExtractUserConstraintsWithMeta(texts []string, detail bool) ConstraintsResu
 				unresolvedWithdrawals["append"] = true
 			case d.Action == "release" && (rule.permission || d.Kind == transcript.InstructionRevocation):
 				if rule.permission {
+					if unresolvedWithdrawals["release"] {
+						rule.skip = true
+					}
 					if r1 := latestReleases[d.ReleaseType]; r1 != nil && r1.decision.Kind == transcript.InstructionRevocation {
 						rule.skip = true
 					}
@@ -1075,37 +1402,72 @@ func ExtractUserConstraintsWithMeta(texts []string, detail bool) ConstraintsResu
 				if edit && d.Grant && newerExclusiveScope {
 					rule.skip = true
 				}
-				paths := d.Files
-				if len(paths) == 0 && d.File != "" {
-					paths = []string{d.File}
+				var members []RecoveryScopeMember
+				if d.Scope != nil && len(d.Scope.Members) > 0 {
+					members = d.Scope.Members
+				} else if len(d.Files) > 0 {
+					for _, p := range d.Files {
+						members = append(members, RecoveryScopeMember{File: p})
+					}
+				} else if d.File != "" {
+					members = []RecoveryScopeMember{{File: d.File}}
 				}
-				for _, p := range paths {
+				var kept []RecoveryScopeMember
+				for _, member := range members {
+					p := member.File
 					key := d.Action + "\x00" + p
 					lower := strings.ToLower(key)
 					isDoc := reDocPath.MatchString(p)
 					if edit && d.Grant && !isDoc {
 						if (d.Exclusive && prevSrcRevokedPriorTurns) || (!d.Exclusive && prevSrcRevoked) {
-							rule.skip = true
+							continue
 						}
 					}
 					if d.Grant {
 						if _, ok := latestFiles["file\x00"+p]; ok {
-							rule.skip = true
+							continue
 						} else if runtime.GOOS == "windows" {
 							if _, ok := windowsFiles["file\x00"+strings.ToLower(p)]; ok {
-								rule.skip = true
+								continue
 							}
 						}
 					}
+					newer := latestFiles[key]
+					reaffirmed := newer
+					if reaffirmed == nil && runtime.GOOS == "windows" {
+						reaffirmed = windowsFiles[lower]
+					}
+					if d.Exclusive && !d.Append && reaffirmed != nil && reaffirmed.permission && !reaffirmed.skip {
+						kept = append(kept, member)
+						continue
+					}
 					if runtime.GOOS == "windows" {
-						if prevWinGrant, exists := windowsFiles[lower]; exists && (d.Grant || !prevWinGrant) {
-							rule.skip = true
+						if prevWinRule, exists := windowsFiles[lower]; exists && (d.Grant || !prevWinRule.permission) {
+							continue
 						}
-						if !d.Grant || !func() bool { _, ok := windowsFiles[lower]; return ok }() {
-							windowsFiles[lower] = d.Grant
+						if !d.Grant || func() bool { _, ok := windowsFiles[lower]; return !ok }() {
+							windowsFiles[lower] = rule
 						}
 					}
+					if d.Grant && newer != nil {
+						continue
+					}
 					claim(latestFiles, key, rule)
+					kept = append(kept, member)
+				}
+				if len(members) > 0 && len(kept) == 0 {
+					rule.skip = true
+				} else if d.Scope != nil && len(kept) < len(members) {
+					var b strings.Builder
+					b.WriteString(d.Scope.Lead)
+					for idx, m := range kept {
+						if idx > 0 {
+							b.WriteString(m.Separator)
+						}
+						b.WriteString(m.Name)
+					}
+					b.WriteString(d.Scope.Suffix)
+					rule.seg = b.String()
 				}
 				if d.Exclusive {
 					newerExclusiveScope = true
@@ -1123,12 +1485,12 @@ func ExtractUserConstraintsWithMeta(texts []string, detail bool) ConstraintsResu
 				res.HasUserDecision = true
 			}
 		}
-		for _, rule := range msg.rules {
+		for _, rule := range turnRules {
 			if rule.replacedBy == nil {
 				render(rule)
 			}
 		}
-		for _, rule := range msg.rules {
+		for _, rule := range turnRules {
 			if rule.replacedBy != nil && !rule.replacedBy.visible {
 				render(rule)
 			}
@@ -1142,7 +1504,7 @@ func ExtractUserConstraintsWithMeta(texts []string, detail bool) ConstraintsResu
 			break
 		}
 
-		for _, seg := range msg.listItems {
+		for _, seg := range turnListItems {
 			flat := InstructionLine(seg, func() int {
 				if detail {
 					return 0

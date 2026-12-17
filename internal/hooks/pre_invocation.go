@@ -462,30 +462,89 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 	}
 
 	var failingLine string
+	var failureNotice string
 	if hasCP {
 		var failing []string
-		appendSlotFailure := func(label string, slot *store.VerificationSlot) {
-			if slot == nil {
+		unresolved := 0
+		seenFailKeys := make(map[string]bool)
+		pushFailingItem := func(label, checkKey, cmd, name, rawErr string) {
+			c := handoff.InstructionLine(cmd, 80)
+			if c == "" {
+				c = handoff.InstructionLine(name, 80)
+			}
+			if c == "" {
+				c = label
+			}
+			dedupeKey := label + ":" + checkKey
+			if checkKey == "" {
+				dedupeKey = label + ":" + c
+			}
+			if seenFailKeys[dedupeKey] {
 				return
 			}
-			if !slot.OK {
-				failing = append(failing, fmt.Sprintf("%s (%s): %s", label, slot.Command, slot.Summary))
-				return
-			}
-			if len(slot.UnresolvedFailures) > 0 {
-				f := slot.UnresolvedFailures[0]
-				sum := f.FailureExcerpt
-				if sum == "" {
-					sum = fmt.Sprintf("%d unresolved", max(1, slot.UnresolvedCount))
+			seenFailKeys[dedupeKey] = true
+			firstLine := ""
+			for _, ln := range strings.Split(strings.ReplaceAll(rawErr, "\r\n", "\n"), "\n") {
+				if tr := strings.TrimSpace(ln); tr != "" {
+					firstLine = handoff.InstructionLine(tr, 140)
+					break
 				}
-				failing = append(failing, fmt.Sprintf("%s (%s): %s", label, f.Command, sum))
-			} else if slot.UnresolvedCount > 0 {
-				failing = append(failing, fmt.Sprintf("%s (%s): %d unresolved", label, slot.Command, slot.UnresolvedCount))
+			}
+			if firstLine != "" {
+				failing = append(failing, fmt.Sprintf("%s (%s): %s", label, c, firstLine))
+			} else {
+				failing = append(failing, fmt.Sprintf("%s (%s)", label, c))
 			}
 		}
-		appendSlotFailure("test", cp.LastTest)
-		appendSlotFailure("build", cp.LastBuild)
-		if len(failing) > 0 {
+		for _, pair := range []struct {
+			label string
+			slot  *store.VerificationSlot
+		}{
+			{"test", cp.LastTest},
+			{"build", cp.LastBuild},
+		} {
+			slot := pair.slot
+			if slot == nil {
+				continue
+			}
+			u := 0
+			if !slot.OK {
+				u = 1
+			}
+			if slot.UnresolvedCount > u {
+				u = slot.UnresolvedCount
+			}
+			if len(slot.UnresolvedFailures) > u {
+				u = len(slot.UnresolvedFailures)
+			}
+			unresolved += u
+			if !slot.OK {
+				rawErr := slot.Summary
+				if rawErr == "" {
+					rawErr = slot.FailureExcerpt
+				}
+				pushFailingItem(pair.label, slot.CheckKey, slot.Command, slot.Name, rawErr)
+			}
+			for i, uf := range slot.UnresolvedFailures {
+				if i >= 2 {
+					break
+				}
+				ufLabel := pair.label
+				if uf.Kind == "build" {
+					ufLabel = "build"
+				}
+				rawErr := uf.FailureExcerpt
+				pushFailingItem(ufLabel, uf.CheckKey, uf.Command, uf.Name, rawErr)
+			}
+		}
+		if unresolved > 0 {
+			failureNotice = fmt.Sprintf("- Failing checks: %d unresolved.", unresolved)
+			if len(failing) > 0 {
+				failingLine = failureNotice + " " + strings.Join(failing, " | ")
+			} else {
+				failingLine = failureNotice
+			}
+		} else if len(failing) > 0 {
 			failingLine = "- Failing checks: " + strings.Join(failing, " | ")
 		}
 	}
@@ -542,6 +601,14 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 		bodyBudget = 32
 	}
 
+	instructionBudget := bodyBudget
+	if failureNotice != "" {
+		instructionBudget -= len(failureNotice) + 5
+		if instructionBudget < 0 {
+			instructionBudget = 0
+		}
+	}
+
 	// Select whole constraints that fit without ever cutting an authorization mid-rule.
 	fullWarning := fmt.Sprintf("- Some user constraints were omitted from this preview. Call %s for the remaining instructions. Verify permissions before acting. If unclear, ask the user.", resumeCall)
 	shortWarning := "- Some user constraints were omitted. Call ctx_resume before acting."
@@ -557,7 +624,7 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 		}
 		cand, _ := security.Redact(strings.Join(blockLines, "\n"))
 		cand = strings.TrimSpace(cand)
-		if omitted && len(cand) > bodyBudget {
+		if omitted && len(cand) > instructionBudget {
 			var shortLines []string
 			shortLines = append(shortLines, shortWarning)
 			if count > 0 {
@@ -566,7 +633,7 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 			cand, _ = security.Redact(strings.Join(shortLines, "\n"))
 			cand = strings.TrimSpace(cand)
 		}
-		if len(cand) <= bodyBudget {
+		if len(cand) <= instructionBudget {
 			instructionsBlock = cand
 			break
 		}
@@ -577,7 +644,7 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 		remainingBudget--
 	}
 	var detailSections []string
-	for _, sec := range []string{skillsLine, hotFilesLine, failingLine, openTasksOmittedLine, openTasksLine} {
+	for _, sec := range []string{failingLine, openTasksOmittedLine, skillsLine, hotFilesLine, openTasksLine} {
 		if sec != "" {
 			detailSections = append(detailSections, sec)
 		}

@@ -438,3 +438,100 @@ func TestPreInvocationCompactionInvocation3SingleShotClearedStepsAndQuotedExampl
 		t.Fatalf("expected invocationNum=4 to be silent ({}), got %v", m4)
 	}
 }
+
+func TestPreInvocationAnchorTightBudgetPrioritizesFailingUnresolved(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(ws, "ctx.db")
+	convID := "conv-tight-budget"
+	skillPath := filepath.Join(ws, ".agents", "skills", "workflow", "SKILL.md")
+	hotPath := filepath.Join(ws, "internal", "very_long_module_name_for_tight_budget_testing.go")
+	if err := os.MkdirAll(filepath.Dir(skillPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(hotPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillPath, []byte("# Workflow\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hotPath, []byte("package internal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	txPath := filepath.Join(ws, "transcript.jsonl")
+	txLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":1,"content":"禁止修改 go.mod"}`,
+		fmt.Sprintf(`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"name":"read_file","args":{"Path":%q}},{"name":"read_file","args":{"Path":%q}}]}`, skillPath, hotPath),
+		`{"type":"CHECKPOINT","step_index":3,"compacted":true,"created_at":"2026-12-12T00:05:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPath, []byte(txLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failCode := 1
+	passedFalse := false
+	batch := []store.BatchCheckItem{
+		{Name: "c1", Command: "go test ./pkg/a"},
+		{Name: "c2", Command: "go test ./pkg/b"},
+		{Name: "c3", Command: "go test ./pkg/c"},
+	}
+	if err := db.Update(context.Background(), func(tx *store.Tx) error {
+		_, rErr := tx.RecordVerification(identity.SessionID(convID), store.Verification{
+			Kind:            "test",
+			RuleID:          "run_checks",
+			Command:         "Checks: 0/3 passed, 3 failed",
+			ExitCode:        &failCode,
+			Passed:          &passedFalse,
+			Summary:         "Checks: 0/3 passed, 3 failed",
+			FailureExcerpt:  "FAIL pkg/a: assertion failed",
+			Worktree:        ws,
+			BatchTotalCount: 3,
+			BatchCommands:   batch,
+			FailedCommands:  batch,
+		})
+		return rErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                          dbPath,
+			"AGY_DART_POST_COMPACT_AUTO_INJECT":         "1",
+			"AGY_DART_POST_COMPACT_ANCHOR_MAX_BYTES":    "520",
+			"AGY_DART_IDLE_WAKEUP_GUARD":                "off",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":           "1",
+			"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": convID,
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  1,
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	steps, _ := m["injectSteps"].([]any)
+	if len(steps) != 1 {
+		t.Fatalf("expected 1 injectStep, got %v", m)
+	}
+	txt := steps[0].(map[string]any)["systemMessage"].(map[string]any)["systemMessage"].(string)
+	if len(txt) > 520 {
+		t.Fatalf("anchor exceeded maxBytes 520: len=%d\n%s", len(txt), txt)
+	}
+	if !strings.Contains(txt, "3 unresolved.") {
+		t.Fatalf("expected '3 unresolved.' to be preserved under tight budget, got:\n%s", txt)
+	}
+	failIdx := strings.Index(txt, "- Failing checks:")
+	skillIdx := strings.Index(txt, "- Active skills")
+	if failIdx < 0 || (skillIdx >= 0 && failIdx > skillIdx) {
+		t.Fatalf("expected Failing checks ahead of Active skills, got:\n%s", txt)
+	}
+}

@@ -1,11 +1,13 @@
 package handoff
 
 import (
+	"bufio"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -596,78 +598,451 @@ func ExtractNativePlan(txPath pathutil.Abs, convID string) (tasks []string, part
 		if !stepBelongsToConv(m, convID) {
 			continue
 		}
-		tUpper := strings.TrimPrefix(strings.ToUpper(strAny(m["type"])), "CORTEX_STEP_TYPE_")
-		src := strings.ToUpper(strAny(m["source"]))
-		if tUpper != "PLANNER_RESPONSE" || (src != "" && src != "MODEL") {
-			continue
-		}
-		calls, ok := m["tool_calls"].([]any)
-		if !ok {
-			continue
-		}
-		for cIdx := len(calls) - 1; cIdx >= 0; cIdx-- {
-			cm, _ := calls[cIdx].(map[string]any)
-			if cm == nil {
-				continue
-			}
-			cName := strings.TrimPrefix(strAny(cm["name"]), "default_api:")
-			if cName != "update_steps" {
-				continue
-			}
-			status := strings.ToUpper(strAny(m["status"]))
-			if (status != "" && status != "DONE") || cm["error"] != nil {
-				return nil, true, true
-			}
-			args := mapAny(cm["args"])
-			if args == nil {
-				args = mapAny(cm["arguments"])
-			}
-			if args == nil {
-				return nil, true, true
-			}
-			var stepsArr []any
-			switch sv := args["steps"].(type) {
-			case []any:
-				stepsArr = sv
-			case string:
-				if len(sv) > MaxRecoveryLineBytes || json.Unmarshal([]byte(sv), &stepsArr) != nil {
-					return nil, true, true
-				}
-			default:
-				return nil, true, true
-			}
-			const maxOpenTasks = 5
-			var openTasks []string
-			isPartial := false
-			for _, rowRaw := range stepsArr {
-				rm, _ := rowRaw.(map[string]any)
-				if rm == nil {
-					isPartial = true
-					continue
-				}
-				st := strAny(rm["status"])
-				if st == "done" || st == "completed" {
-					continue
-				}
-				title := InstructionLine(strAny(rm["title"]), 140)
-				if (st != "pending" && st != "in_progress") || title == "" {
-					isPartial = true
-					continue
-				}
-				marker := " "
-				if st == "in_progress" {
-					marker = "/"
-				}
-				if len(openTasks) < maxOpenTasks {
-					openTasks = append(openTasks, "["+marker+"] "+title)
-				} else {
-					isPartial = true
-				}
-			}
-			return openTasks, isPartial, true
+		if tasks, partial, isPlan := parseUpdateStepsFromStepMap(m); isPlan {
+			return tasks, partial, true
 		}
 	}
 	return nil, false, false
+}
+
+func parseUpdateStepsFromStepMap(m map[string]any) (tasks []string, partial bool, isPlan bool) {
+	tUpper := strings.TrimPrefix(strings.ToUpper(strAny(m["type"])), "CORTEX_STEP_TYPE_")
+	src := strings.ToUpper(strAny(m["source"]))
+	if tUpper != "PLANNER_RESPONSE" || (src != "" && src != "MODEL") {
+		return nil, false, false
+	}
+	calls, ok := m["tool_calls"].([]any)
+	if !ok {
+		return nil, false, false
+	}
+	for cIdx := len(calls) - 1; cIdx >= 0; cIdx-- {
+		cm, _ := calls[cIdx].(map[string]any)
+		if cm == nil {
+			continue
+		}
+		cName := strings.TrimPrefix(strAny(cm["name"]), "default_api:")
+		if cName != "update_steps" {
+			continue
+		}
+		status := strings.ToUpper(strAny(m["status"]))
+		if (status != "" && status != "DONE") || cm["error"] != nil {
+			return nil, true, true
+		}
+		args := mapAny(cm["args"])
+		if args == nil {
+			args = mapAny(cm["arguments"])
+		}
+		if args == nil {
+			return nil, true, true
+		}
+		var stepsArr []any
+		switch sv := args["steps"].(type) {
+		case []any:
+			stepsArr = sv
+		case string:
+			if len(sv) > MaxRecoveryLineBytes || json.Unmarshal([]byte(sv), &stepsArr) != nil {
+				return nil, true, true
+			}
+		default:
+			return nil, true, true
+		}
+		const maxOpenTasks = 5
+		var openTasks []string
+		isPartial := false
+		for _, rowRaw := range stepsArr {
+			rm, _ := rowRaw.(map[string]any)
+			if rm == nil {
+				isPartial = true
+				continue
+			}
+			st := strAny(rm["status"])
+			if st == "done" || st == "completed" {
+				continue
+			}
+			title := InstructionLine(strAny(rm["title"]), 140)
+			if (st != "pending" && st != "in_progress") || title == "" {
+				isPartial = true
+				continue
+			}
+			marker := " "
+			if st == "in_progress" {
+				marker = "/"
+			}
+			if len(openTasks) < maxOpenTasks {
+				openTasks = append(openTasks, "["+marker+"] "+title)
+			} else {
+				isPartial = true
+			}
+		}
+		return openTasks, isPartial, true
+	}
+	return nil, false, false
+}
+
+type nativePlanSnapshot struct {
+	tasks   []string
+	partial bool
+	found   bool
+}
+
+type recoveryStep struct {
+	raw       string
+	stepType  string
+	tsMs      int64
+	hasTs     bool
+	stepIdx   int
+	hasIdx    bool
+	normKey   string
+	userText  string
+	hasUser   bool
+	isCompact bool
+	plan      *nativePlanSnapshot
+}
+
+func parseStepIndexAny(m map[string]any) (int, bool) {
+	for _, k := range []string{"step_index", "stepIndex", "step_idx", "stepIdx"} {
+		if v, ok := m[k].(float64); ok {
+			return int(v), true
+		}
+	}
+	return 0, false
+}
+
+func detectExplicitCompactionMap(m map[string]any) bool {
+	for _, k := range []string{"compacted", "isCompaction", "is_compaction"} {
+		if b, ok := m[k].(bool); ok && b {
+			return true
+		}
+	}
+	tUpper := strings.TrimPrefix(strings.ToUpper(strAny(m["type"])), "CORTEX_STEP_TYPE_")
+	return tUpper == "CHECKPOINT" || tUpper == "COMPACTION" || tUpper == "COMPACT"
+}
+
+func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []recoveryStep, incomplete bool) {
+	if txPath == "" {
+		return nil, false
+	}
+	f, err := os.Open(string(txPath))
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		tr := strings.TrimSpace(scanner.Text())
+		if tr == "" {
+			continue
+		}
+		if tr[0] != '{' {
+			incomplete = true
+			continue
+		}
+		var m map[string]any
+		if json.Unmarshal([]byte(tr), &m) != nil || m == nil {
+			incomplete = true
+			continue
+		}
+		if !stepBelongsToConv(m, convID) {
+			continue
+		}
+		tUpper := strings.TrimPrefix(strings.ToUpper(strAny(m["type"])), "CORTEX_STEP_TYPE_")
+		role := strings.ToLower(strAny(m["role"]))
+		tsMs, hasTs := parseStepTimeMs(m)
+		stepIdx, hasIdx := parseStepIndexAny(m)
+		isCompact := detectExplicitCompactionMap(m)
+
+		var hasUser bool
+		var userText, normKey string
+		if !transcript.IsNonHumanSourceStep(m) &&
+			(tUpper == "USER_INPUT" || tUpper == "USER" || tUpper == "USER_MESSAGE" || (tUpper == "" && role == "user")) {
+			rawTxt := extractStepAnyText(m["content"])
+			if rawTxt == "" {
+				rawTxt = extractStepAnyText(m["user_input"])
+			}
+			if rawTxt == "" {
+				rawTxt = extractStepAnyText(m["userInput"])
+			}
+			if rawTxt == "" {
+				rawTxt = extractStepAnyText(m["text"])
+			}
+			unwrapped := strings.TrimSpace(transcript.UnwrapUserRequestText(rawTxt))
+			if transcript.IsSlashCompactText(unwrapped) {
+				isCompact = true
+			} else if unwrapped != "" && !reKeepaliveBody.MatchString(unwrapped) {
+				hasUser = true
+				userText = unwrapped
+				normKey = normalizeConstraintDedupKey(unwrapped)
+			}
+		}
+
+		var plan *nativePlanSnapshot
+		if tasks, partial, isPlan := parseUpdateStepsFromStepMap(m); isPlan {
+			plan = &nativePlanSnapshot{tasks: tasks, partial: partial, found: true}
+		}
+
+		steps = append(steps, recoveryStep{
+			raw:       tr,
+			stepType:  tUpper,
+			tsMs:      tsMs,
+			hasTs:     hasTs,
+			stepIdx:   stepIdx,
+			hasIdx:    hasIdx,
+			normKey:   normKey,
+			userText:  userText,
+			hasUser:   hasUser,
+			isCompact: isCompact,
+			plan:      plan,
+		})
+	}
+	if scanner.Err() != nil {
+		incomplete = true
+	}
+	return steps, incomplete
+}
+
+func planSnapshotsEqual(a, b *recoveryStep) bool {
+	if a == nil || b == nil || a.plan == nil || b.plan == nil {
+		return false
+	}
+	if a.plan.partial != b.plan.partial || len(a.plan.tasks) != len(b.plan.tasks) {
+		return false
+	}
+	for i := range a.plan.tasks {
+		if a.plan.tasks[i] != b.plan.tasks[i] {
+			return false
+		}
+	}
+	if a.hasTs != b.hasTs || (a.hasTs && a.tsMs != b.tsMs) {
+		return false
+	}
+	if a.hasIdx != b.hasIdx || (a.hasIdx && a.stepIdx != b.stepIdx) {
+		return false
+	}
+	return true
+}
+
+type reconciledRecoveryData struct {
+	texts      []string
+	incomplete bool
+	disputed   bool
+	plan       nativePlanSnapshot
+}
+
+// reconcileMirroredTranscripts merges primary (transcript.jsonl) and optional archive
+// (transcript_full.jsonl) chronologically by timestamp / aligned step_index, matching
+// Node be62a66's reconcileRecoverySteps semantics for both user instructions and update_steps.
+func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) reconciledRecoveryData {
+	live, incLive := readRecoveryStepsFromFile(primary, convID)
+	var archive []recoveryStep
+	var incArchive bool
+	if full != "" && full != primary {
+		archive, incArchive = readRecoveryStepsFromFile(full, convID)
+	}
+
+	out := reconciledRecoveryData{
+		incomplete: incLive || incArchive,
+	}
+
+	if full == "" || full == primary {
+		for _, st := range live {
+			if st.isCompact {
+				out.incomplete = true
+			}
+			if st.hasUser {
+				out.texts = append(out.texts, st.userText)
+			}
+		}
+		for i := len(live) - 1; i >= 0; i-- {
+			if live[i].plan != nil {
+				out.plan = *live[i].plan
+				break
+			}
+		}
+		return out
+	}
+
+	sharedTail := false
+	aligned := false
+	compare := func(left, right recoveryStep) (cmp int, ok bool) {
+		if left.hasTs && right.hasTs && left.tsMs != right.tsMs {
+			if left.tsMs < right.tsMs {
+				return -1, true
+			}
+			return 1, true
+		}
+		if aligned && left.hasIdx && right.hasIdx && left.stepIdx != right.stepIdx {
+			if left.stepIdx < right.stepIdx {
+				return -1, true
+			}
+			return 1, true
+		}
+		return 0, false
+	}
+
+	var liveLatestPlan, archiveLatestPlan *recoveryStep
+	var resolvedPlan *nativePlanSnapshot
+
+	trackPlan := func(st recoveryStep, isLive bool) {
+		if resolvedPlan != nil || st.plan == nil {
+			return
+		}
+		if isLive {
+			if liveLatestPlan == nil {
+				cp := st
+				liveLatestPlan = &cp
+			} else if archiveLatestPlan != nil && (st.hasIdx || st.hasTs) && planSnapshotsEqual(&st, archiveLatestPlan) {
+				resolvedPlan = liveLatestPlan.plan
+				return
+			}
+		} else {
+			if archiveLatestPlan == nil {
+				cp := st
+				archiveLatestPlan = &cp
+			} else if liveLatestPlan != nil && (st.hasIdx || st.hasTs) && planSnapshotsEqual(&st, liveLatestPlan) {
+				resolvedPlan = archiveLatestPlan.plan
+				return
+			}
+		}
+		if liveLatestPlan != nil && archiveLatestPlan != nil {
+			if cmp, ok := compare(*liveLatestPlan, *archiveLatestPlan); ok {
+				if cmp < 0 {
+					resolvedPlan = archiveLatestPlan.plan
+				} else {
+					resolvedPlan = liveLatestPlan.plan
+				}
+			} else if liveLatestPlan.hasIdx && archiveLatestPlan.hasIdx && !sharedTail && liveLatestPlan.stepIdx != archiveLatestPlan.stepIdx {
+				if liveLatestPlan.stepIdx < archiveLatestPlan.stepIdx {
+					resolvedPlan = archiveLatestPlan.plan
+				} else {
+					resolvedPlan = liveLatestPlan.plan
+				}
+			} else if planSnapshotsEqual(liveLatestPlan, archiveLatestPlan) {
+				resolvedPlan = liveLatestPlan.plan
+			}
+		}
+	}
+
+	var revTexts []string
+	emitStep := func(st recoveryStep) {
+		if st.isCompact {
+			out.incomplete = true
+		}
+		if st.hasUser {
+			revTexts = append(revTexts, st.userText)
+		}
+	}
+
+	i := len(live) - 1
+	j := len(archive) - 1
+	if i >= 0 {
+		trackPlan(live[i], true)
+	}
+	if j >= 0 {
+		trackPlan(archive[j], false)
+	}
+
+	stepLive := func() {
+		i--
+		if i >= 0 {
+			trackPlan(live[i], true)
+		}
+	}
+	stepArchive := func() {
+		j--
+		if j >= 0 {
+			trackPlan(archive[j], false)
+		}
+	}
+
+	for i >= 0 && j >= 0 {
+		a := live[i]
+		b := archive[j]
+		identical := a.raw == b.raw
+		sameTurn := a.hasUser && b.hasUser && a.normKey == b.normKey
+		sameBoundary := !a.hasUser && !b.hasUser && a.stepType != "" && a.stepType == b.stepType &&
+			(a.stepType == "CHECKPOINT" || (a.stepType == "USER_INPUT" && a.isCompact && b.isCompact))
+		if identical || sameTurn || sameBoundary {
+			sameTime := !a.hasTs || !b.hasTs || a.tsMs == b.tsMs
+			if identical || sameTime {
+				if (sameTurn || sameBoundary) && a.hasIdx && b.hasIdx {
+					aligned = a.stepIdx == b.stepIdx
+				}
+				sharedTail = true
+				chosen := a
+				if len(b.raw) > len(a.raw) {
+					chosen = b
+				}
+				emitStep(chosen)
+				stepLive()
+				stepArchive()
+				continue
+			}
+		}
+		if !a.hasUser || !b.hasUser {
+			if !a.hasUser {
+				emitStep(a)
+				stepLive()
+			}
+			if !b.hasUser {
+				emitStep(b)
+				stepArchive()
+			}
+			continue
+		}
+		cmp, ok := compare(a, b)
+		if !ok && (sharedTail || (a.hasTs && b.hasTs) || (a.hasIdx && b.hasIdx)) {
+			out.disputed = true
+			out.incomplete = true
+		}
+		if ok && cmp < 0 {
+			emitStep(b)
+			stepArchive()
+		} else {
+			emitStep(a)
+			stepLive()
+		}
+	}
+	for i >= 0 {
+		emitStep(live[i])
+		stepLive()
+	}
+	for j >= 0 {
+		emitStep(archive[j])
+		stepArchive()
+	}
+
+	if resolvedPlan == nil {
+		if liveLatestPlan != nil && archiveLatestPlan != nil {
+			if cmp, ok := compare(*liveLatestPlan, *archiveLatestPlan); ok {
+				if cmp < 0 {
+					resolvedPlan = archiveLatestPlan.plan
+				} else {
+					resolvedPlan = liveLatestPlan.plan
+				}
+			} else if liveLatestPlan.hasIdx && archiveLatestPlan.hasIdx && !out.disputed && liveLatestPlan.stepIdx != archiveLatestPlan.stepIdx {
+				if liveLatestPlan.stepIdx < archiveLatestPlan.stepIdx {
+					resolvedPlan = archiveLatestPlan.plan
+				} else {
+					resolvedPlan = liveLatestPlan.plan
+				}
+			} else {
+				resolvedPlan = &nativePlanSnapshot{partial: true, found: true}
+			}
+		} else if liveLatestPlan != nil {
+			resolvedPlan = liveLatestPlan.plan
+		} else if archiveLatestPlan != nil {
+			resolvedPlan = archiveLatestPlan.plan
+		}
+	}
+	if resolvedPlan != nil {
+		out.plan = *resolvedPlan
+	}
+
+	slices.Reverse(revTexts)
+	out.texts = revTexts
+	return out
 }
 
 // RecoverSessionOptions configures cold-path session recovery across PostCompact and ctx_resume.
@@ -720,35 +1095,16 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 		}
 	}
 
-	var txForInstructions []pathutil.Abs
+	var reconciled reconciledRecoveryData
 	if len(verifiedFiles) > 0 {
-		// Read older full copy first, then active primary so newest turns win.
-		if full != "" {
-			txForInstructions = append(txForInstructions, full)
-		}
-		if primary != "" {
-			txForInstructions = append(txForInstructions, primary)
-		}
+		reconciled = reconcileMirroredTranscripts(primary, full, string(safeID))
 	} else if opts.TranscriptPath != "" {
-		txForInstructions = append(txForInstructions, opts.TranscriptPath)
+		reconciled = reconcileMirroredTranscripts(opts.TranscriptPath, "", string(safeID))
 	}
 
-	var texts []string
-	incompleteFromTranscript := false
-	for _, tx := range txForInstructions {
-		if rec, err := transcript.RecoverUserInstructions(tx); err == nil {
-			if rec.Incomplete {
-				incompleteFromTranscript = true
-			}
-			for _, ins := range rec.Instructions {
-				texts = append(texts, ins.Text)
-			}
-		}
-	}
-
-	cRes := ExtractUserConstraintsWithMeta(texts, opts.ConstraintDetail)
+	cRes := extractUserConstraints(reconciled.texts, opts.ConstraintDetail, reconciled.disputed)
 	if !opts.ConstraintDetail {
-		cFull := ExtractUserConstraintsWithMeta(texts, true)
+		cFull := extractUserConstraints(reconciled.texts, true, reconciled.disputed)
 		res.FullUserConstraints = cFull.Rules
 	} else {
 		res.FullUserConstraints = cRes.Rules
@@ -761,10 +1117,9 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 			res.UserConstraints = cRes.Rules
 		}
 	}
-	res.UserConstraintsOmitted = cRes.Incomplete || previewOmitted || len(res.FullUserConstraints) > len(res.UserConstraints)
+	res.UserConstraintsOmitted = reconciled.incomplete || cRes.Incomplete || previewOmitted || len(res.FullUserConstraints) > len(res.UserConstraints)
 	res.HasUserDecision = cRes.HasUserDecision
-	res.AuthorityUnverified = cRes.AuthorityUnverified
-	_ = incompleteFromTranscript
+	res.AuthorityUnverified = reconciled.disputed || cRes.AuthorityUnverified
 
 	if hasDir {
 		taskFile := filepath.Join(string(dir.RealConvDir), "task.md")
@@ -772,27 +1127,13 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 			tm := ReadTaskMdPartial(taskFile, 5)
 			res.OpenTasks = tm.Tasks
 			res.OpenTasksOmitted = tm.OpenTasksOmitted
-		} else {
-			var planFiles []pathutil.Abs
-			if primary != "" {
-				planFiles = append(planFiles, primary)
-			}
-			if full != "" {
-				planFiles = append(planFiles, full)
-			}
-			for _, pf := range planFiles {
-				if tasks, partial, found := ExtractNativePlan(pf, string(safeID)); found {
-					res.OpenTasks = tasks
-					res.OpenTasksOmitted = partial
-					break
-				}
-			}
+		} else if reconciled.plan.found {
+			res.OpenTasks = reconciled.plan.tasks
+			res.OpenTasksOmitted = reconciled.plan.partial
 		}
-	} else if opts.TranscriptPath != "" {
-		if tasks, partial, found := ExtractNativePlan(opts.TranscriptPath, string(safeID)); found {
-			res.OpenTasks = tasks
-			res.OpenTasksOmitted = partial
-		}
+	} else if opts.TranscriptPath != "" && reconciled.plan.found {
+		res.OpenTasks = reconciled.plan.tasks
+		res.OpenTasksOmitted = reconciled.plan.partial
 	}
 
 	if len(verifiedFiles) > 0 {

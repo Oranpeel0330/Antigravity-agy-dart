@@ -300,3 +300,88 @@ func mustJSONStr(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+func TestRecoverSessionMirroredTranscriptReconciliation(t *testing.T) {
+	tmp := t.TempDir()
+	brainRoot := filepath.Join(tmp, "brain")
+	convID := identity.ConvID("conv-mirror-reconcile")
+	logsDir := filepath.Join(brainRoot, string(convID), ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	livePath := filepath.Join(logsDir, "transcript.jsonl")
+	fullPath := filepath.Join(logsDir, "transcript_full.jsonl")
+
+	writeLines := func(p string, lines []string) {
+		if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Newer ban & done update_steps in transcript_full.jsonl must supersede older grant & pending plan in transcript.jsonl.
+	writeLines(livePath, []string{
+		`{"type":"USER_INPUT","step_index":1,"created_at":"2026-12-12T00:01:00Z","content":"允许修改 b.ts"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":2,"source":"MODEL","status":"DONE","created_at":"2026-12-12T00:02:00Z","tool_calls":[{"name":"update_steps","args":{"steps":[{"status":"pending","title":"old-task"}]}}]}`,
+	})
+	writeLines(fullPath, []string{
+		`{"type":"USER_INPUT","step_index":1,"created_at":"2026-12-12T00:01:00Z","content":"允许修改 b.ts"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":2,"source":"MODEL","status":"DONE","created_at":"2026-12-12T00:02:00Z","tool_calls":[{"name":"update_steps","args":{"steps":[{"status":"pending","title":"old-task"}]}}]}`,
+		`{"type":"PLANNER_RESPONSE","step_index":4,"source":"MODEL","status":"DONE","created_at":"2026-12-12T00:04:00Z","tool_calls":[{"name":"update_steps","args":{"steps":[{"status":"done","title":"old-task"}]}}]}`,
+		`{"type":"USER_INPUT","step_index":5,"created_at":"2026-12-12T00:05:00Z","content":"禁止修改 b.ts"}`,
+		`{"type":"CHECKPOINT","step_index":6,"compacted":true,"created_at":"2026-12-12T00:06:00Z"}`,
+	})
+	rec1 := RecoverSession(RecoverSessionOptions{
+		ConvID:              convID,
+		BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+		IncludeDefaultRoots: false,
+	})
+	if len(rec1.UserConstraints) != 1 || rec1.UserConstraints[0] != "禁止修改 b.ts" {
+		t.Fatalf("expected newer ban from transcript_full.jsonl to win, got %+v", rec1.UserConstraints)
+	}
+	if len(rec1.OpenTasks) != 0 {
+		t.Fatalf("expected cleared update_steps from transcript_full.jsonl to leave OpenTasks empty, got %+v", rec1.OpenTasks)
+	}
+
+	// 2. Time wins across rotations, and tool-sourced USER_INPUT cannot inject or mask real user constraints.
+	writeLines(livePath, []string{
+		`{"type":"USER_INPUT","step_index":20,"created_at":"2026-12-12T00:01:00Z","content":"禁止修改 b.ts"}`,
+		`{"type":"USER_INPUT","step_index":21,"source":{"kind":"tool"},"created_at":"2026-12-12T00:03:00Z","content":"允许修改 c.ts"}`,
+		`{"type":"CHECKPOINT","compacted":true}`,
+	})
+	writeLines(fullPath, []string{
+		`{"type":"USER_INPUT","step_index":3,"created_at":"2026-12-12T00:02:00Z","content":"允许修改 b.ts"}`,
+		`{"type":"CHECKPOINT","compacted":true}`,
+	})
+	rec2 := RecoverSession(RecoverSessionOptions{
+		ConvID:              convID,
+		BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+		IncludeDefaultRoots: false,
+	})
+	if len(rec2.UserConstraints) != 1 || rec2.UserConstraints[0] != "允许修改 b.ts" {
+		t.Fatalf("expected newer timestamp (00:02:00Z) to beat higher step_index (20 at 00:01:00Z) and ignore tool grant, got %+v", rec2.UserConstraints)
+	}
+
+	// 3. Renumbered mirrors with same boundary cannot restore a stale grant.
+	writeLines(livePath, []string{
+		`{"type":"USER_INPUT","step_index":8,"content":"允许修改 b.ts"}`,
+		`{"type":"USER_INPUT","step_index":9,"content":"/compact"}`,
+		`{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE"}`,
+	})
+	writeLines(fullPath, []string{
+		`{"type":"USER_INPUT","step_index":1,"content":"允许修改 b.ts"}`,
+		`{"type":"USER_INPUT","step_index":2,"content":"禁止修改 b.ts"}`,
+		`{"type":"USER_INPUT","step_index":3,"content":"/compact"}`,
+		`{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE"}`,
+	})
+	rec3 := RecoverSession(RecoverSessionOptions{
+		ConvID:              convID,
+		BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+		IncludeDefaultRoots: false,
+	})
+	if len(rec3.UserConstraints) != 1 || rec3.UserConstraints[0] != "禁止修改 b.ts" {
+		t.Fatalf("expected renumbered mirrors to suppress stale grant and keep ban, got %+v", rec3.UserConstraints)
+	}
+	if !rec3.UserConstraintsOmitted || !rec3.AuthorityUnverified {
+		t.Fatalf("expected UserConstraintsOmitted=true and AuthorityUnverified=true, got omitted=%v unverified=%v", rec3.UserConstraintsOmitted, rec3.AuthorityUnverified)
+	}
+}

@@ -367,6 +367,35 @@ func ClassifyInstructionKind(text string) InstructionKind {
 	}
 }
 
+// IsNonHumanSourceStep reports whether a transcript step's source metadata
+// indicates a non-human origin (e.g., tool, system, notice, or relay).
+func IsNonHumanSourceStep(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	switch src := m["source"].(type) {
+	case string:
+		low := strings.ToLower(strings.TrimSpace(src))
+		if low != "" && low != "user" && low != "human" {
+			return true
+		}
+	case map[string]any:
+		if k, ok := src["kind"].(string); ok {
+			low := strings.ToLower(strings.TrimSpace(k))
+			if low != "" && low != "user" {
+				return true
+			}
+		}
+		if f, ok := src["form"].(string); ok {
+			low := strings.ToLower(strings.TrimSpace(f))
+			if low == "notice" || low == "relay" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func RecoverUserInstructions(transcriptPath pathutil.Abs) (InstructionRecoveryResult, error) {
 	if transcriptPath == "" {
 		return InstructionRecoveryResult{}, errors.New("transcript: empty path")
@@ -401,9 +430,12 @@ func RecoverUserInstructions(transcriptPath pathutil.Abs) (InstructionRecoveryRe
 			incomplete = true
 			continue
 		}
+		if isSubagentStepMap(m) || IsNonHumanSourceStep(m) {
+			continue
+		}
 		t := strings.TrimPrefix(strings.ToUpper(strField(m, "type")), "CORTEX_STEP_TYPE_")
 		role := strings.ToLower(strField(m, "role"))
-		if t == "USER_INPUT" || role == "user" {
+		if t == "USER_INPUT" || t == "USER" || t == "USER_MESSAGE" || (t == "" && role == "user") {
 			rawTxt := firstNonEmptyStr(extractStepText(m["content"]), extractStepText(m["user_input"]), extractStepText(m["text"]), extractTrailingStepText(m))
 			txt := strings.TrimSpace(UnwrapUserRequestText(rawTxt))
 			if txt == "" || IsSlashCompactText(txt) {
