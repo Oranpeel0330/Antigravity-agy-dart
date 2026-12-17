@@ -90,13 +90,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.4/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.5/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.4/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.5/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.4 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.5 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.22.4 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.5 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -230,6 +230,17 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.22.5
+
+- **压缩后能找回带编码标记的切片正文。** `read_slices` 返回的 UTF-16LE、UTF-16BE 和 GB18030 切片，现在可以通过 `ctx_search` 搜索并展开当时读到的内容。
+- **保留旧引用。** 同一次读取包含普通切片和带编码标记的切片时，升级前保存的普通切片引用仍可展开。精简日志和完整日志中的同一条记录只显示一次。
+
+恢复旧会话时，请重新运行 `ctx_resume`。恢复依赖原始会话记录，已删除或被截断的部分无法补回。
+
+**升级** 在 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。
+
+**English** After compaction, you can search and reopen previously delivered `read_slices` text with UTF-16LE, UTF-16BE or GB18030 encoding labels. Existing references still work in mixed batches, and matching entries in short and full logs appear only once. Run `ctx_resume` again for an older session. Recovery requires the original transcript and cannot restore missing text. Update from the agy-dart Context panel or rerun the installer and restart Antigravity.
 
 ### v1.22.4
 
