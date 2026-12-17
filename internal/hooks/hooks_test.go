@@ -2180,6 +2180,103 @@ func TestPostToolUseAntigravityToolResponseApplyEditsVerifyAndRunChecksParity(t 
 	}
 }
 
+func TestPostToolUseRunChecksFailFastSkippedAndCancelled(t *testing.T) {
+	tmp := t.TempDir()
+	dbAbs := pathutil.Abs(filepath.Join(tmp, "context.db"))
+	db, err := store.Open(dbAbs, store.CreateIfMissing, store.HookProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	env := config.MapEnv{
+		Vars:    map[string]string{"AGY_DART_DB_PATH": string(dbAbs)},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	cases := []struct {
+		name     string
+		sessID   string
+		tailLine string
+	}{
+		{
+			name:     "skipped",
+			sessID:   "sess-rc-ff-skipped",
+			tailLine: "- [SKIPPED] second (`node second.mjs`): skipped (failFast)",
+		},
+		{
+			name:     "cancelled",
+			sessID:   "sess-rc-ff-cancelled",
+			tailLine: "- [CANCELLED 12ms] second (`node second.mjs`): cancelled (failFast)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			text := "Checks: 0/2 passed, 2 failed (wall: 15ms)\n\n" +
+				"## [FAIL (exit 4) 10ms] first\n" +
+				"$ node first.mjs\n" +
+				"FF_FIRST_4\n\n" +
+				tc.tailLine
+			code, out, errStr := runHookJSON(t, PostToolUse, map[string]any{
+				"conversationId": tc.sessID,
+				"cwd":            tmp,
+				"toolCall": map[string]any{
+					"name": "run_checks",
+					"args": map[string]any{
+						"cwd":      tmp,
+						"failFast": true,
+						"commands": []any{
+							map[string]any{"name": "first", "command": "node first.mjs"},
+							map[string]any{"name": "second", "command": "node second.mjs"},
+						},
+					},
+				},
+				"toolResponse": map[string]any{
+					"isError": false,
+					"content": []any{
+						map[string]any{"type": "text", "text": text},
+					},
+				},
+			}, env)
+			assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+			db, err := store.Open(dbAbs, store.MustExist, store.HookProfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cp, err := db.Checkpoint(identity.SessionID(tc.sessID))
+			_ = db.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cp.LastTest == nil || cp.LastTest.Outcome != "fail" || cp.LastTest.MissingDetails {
+				t.Fatalf("expected LastTest outcome=fail with MissingDetails=false, got %+v", cp.LastTest)
+			}
+			if cp.LastTest.ExitCode == nil || *cp.LastTest.ExitCode != 4 {
+				t.Fatalf("expected LastTest.ExitCode=4, got %v", cp.LastTest.ExitCode)
+			}
+			if !strings.Contains(cp.LastTest.FailureExcerpt, "FF_FIRST_4") {
+				t.Fatalf("expected LastTest.FailureExcerpt to contain FF_FIRST_4, got %q", cp.LastTest.FailureExcerpt)
+			}
+			if cp.LastTest.UnresolvedCount != 1 || len(cp.LastTest.UnresolvedFailures) != 1 {
+				t.Fatalf("expected ONLY 1 unresolved failure (first), got %+v", cp.LastTest)
+			}
+			uf := cp.LastTest.UnresolvedFailures[0]
+			if uf.Name != "first" || uf.Command != "node first.mjs" || uf.MissingDetails {
+				t.Fatalf("unexpected unresolved failure: %+v", uf)
+			}
+			if uf.ExitCode == nil || *uf.ExitCode != 4 {
+				t.Fatalf("expected unresolved exitCode=4, got %v", uf.ExitCode)
+			}
+			if !strings.Contains(uf.FailureExcerpt, "FF_FIRST_4") || strings.Contains(uf.FailureExcerpt, "second") {
+				t.Fatalf("expected unresolved FailureExcerpt to contain ONLY FF_FIRST_4, got %q", uf.FailureExcerpt)
+			}
+		})
+	}
+}
+
 func TestPreInvocationCompactAnchorNodeEnvelopeInterop(t *testing.T) {
 	ws := t.TempDir()
 	dbPath := filepath.Join(ws, "context.db")

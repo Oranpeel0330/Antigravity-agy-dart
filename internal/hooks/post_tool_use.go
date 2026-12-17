@@ -18,7 +18,7 @@ import (
 var (
 	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
 	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|TIMEOUT|SKIPPED)\b[^\]]*\][ \t]+(.+?)\s*$`)
+	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)\s*$`)
 	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
 	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
 	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
@@ -268,7 +268,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 					failedCmds = append(failedCmds, item)
 				case "TIMEOUT":
 					timeoutCount++
-				case "SKIPPED":
+				case "SKIPPED", "CANCELLED":
 					skippedCount++
 				}
 			}
@@ -363,11 +363,19 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	} else if isApplyEdits {
 		ruleID = "apply_edits_verify"
 	}
+	exitCode := c.Result.ExitCode
+	if exitCode == nil && len(failedCmds) > 0 && failedCmds[0].ExitCode != nil {
+		exitVal := *failedCmds[0].ExitCode
+		exitCode = &exitVal
+	}
+	if failureExcerpt == "" && len(failedCmds) > 0 && failedCmds[0].FailureExcerpt != "" {
+		failureExcerpt = failedCmds[0].FailureExcerpt
+	}
 	_, _ = db.RecordVerification(c.ID.Session, store.Verification{
 		Kind:                kind,
 		Command:             cmdStr,
 		RuleID:              ruleID,
-		ExitCode:            c.Result.ExitCode,
+		ExitCode:            exitCode,
 		Passed:              &passed,
 		Outcome:             outcome,
 		TimedOut:            timedOut,

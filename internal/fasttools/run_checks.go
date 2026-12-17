@@ -90,7 +90,11 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		cfg = d.currentConfigFor(string(root.Logical()))
 	}
 
-	concurrency := clampIntPtr(args.Concurrency, 4, 1, 8)
+	defaultConcurrency := 4
+	if args.FailFast {
+		defaultConcurrency = 1
+	}
+	concurrency := clampIntPtr(args.Concurrency, defaultConcurrency, 1, 8)
 	defaultTimeoutSec := clampIntPtr(args.TimeoutSec, 60, 1, defaultCallBudgetS)
 	outputMode := "compact"
 	if strings.EqualFold(strings.TrimSpace(args.OutputMode), "full") {

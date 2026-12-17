@@ -1872,3 +1872,85 @@ func TestRunChecksPerCheckErrorPersistence(t *testing.T) {
 		t.Fatalf("expected remaining excerpt to contain ONLY FAIL_B (no FAIL_A), got %q", rem.FailureExcerpt)
 	}
 }
+
+func TestRunChecksFailFastDefaultSequentialAndCheckpoint(t *testing.T) {
+	wsDir := t.TempDir()
+	dbDir := t.TempDir()
+	dbPath := pathutil.Abs(filepath.Join(dbDir, "failfast.db"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeFn := func() (*store.DB, error) { return db, nil }
+
+	firstPath := filepath.Join(wsDir, "first.mjs")
+	secondPath := filepath.Join(wsDir, "second.mjs")
+	markerPath := filepath.Join(wsDir, "second-ran.marker")
+	if err := os.WriteFile(firstPath, []byte("console.error('FF_FIRST_4'); process.exit(4);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secondPath, []byte("import fs from 'node:fs'; fs.writeFileSync('second-ran.marker', 'ran'); console.error('FF_SECOND_5'); process.exit(5);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Pool:  index.NewPool(2, index.DefaultFullBudgetBytes),
+		Store: storeFn,
+		Cache: fasttools.NewSearchCache(),
+	})
+
+	rcTxt, isErr, _ := pc.callTool("run_checks", map[string]any{
+		"cwd":         wsDir,
+		"failFast":    true,
+		"toolSummary": "Run failFast checks",
+		"commands": []any{
+			map[string]any{"name": "first", "command": "node first.mjs"},
+			map[string]any{"name": "second", "command": "node second.mjs"},
+		},
+	})
+	if isErr {
+		t.Fatalf("run_checks returned protocol error: %s", rcTxt)
+	}
+	if _, statErr := os.Stat(markerPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected second command to be skipped (never executed), but marker exists (stat err=%v)", statErr)
+	}
+	if !strings.Contains(rcTxt, "FF_FIRST_4") || !strings.Contains(rcTxt, "[SKIPPED] second") || strings.Contains(rcTxt, "FF_SECOND_5") {
+		t.Fatalf("unexpected failFast output:\n%s", rcTxt)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(dbPath, store.MustExist, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db2.Close() }()
+
+	cp, err := db2.Checkpoint(identity.SessionID("all"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.LastTest == nil || cp.LastTest.Outcome != "fail" || cp.LastTest.MissingDetails {
+		t.Fatalf("expected LastTest outcome=fail with MissingDetails=false, got %+v", cp.LastTest)
+	}
+	if cp.LastTest.ExitCode == nil || *cp.LastTest.ExitCode != 4 {
+		t.Fatalf("expected LastTest.ExitCode=4, got %v", cp.LastTest.ExitCode)
+	}
+	if !strings.Contains(cp.LastTest.FailureExcerpt, "FF_FIRST_4") {
+		t.Fatalf("expected LastTest.FailureExcerpt to contain FF_FIRST_4, got %q", cp.LastTest.FailureExcerpt)
+	}
+	if cp.LastTest.UnresolvedCount != 1 || len(cp.LastTest.UnresolvedFailures) != 1 {
+		t.Fatalf("expected ONLY 1 unresolved failure (first), got %+v", cp.LastTest)
+	}
+	uf := cp.LastTest.UnresolvedFailures[0]
+	if uf.Name != "first" || uf.Command != "node first.mjs" || uf.MissingDetails {
+		t.Fatalf("unexpected unresolved failure: %+v", uf)
+	}
+	if uf.ExitCode == nil || *uf.ExitCode != 4 {
+		t.Fatalf("expected unresolved exitCode=4, got %v", uf.ExitCode)
+	}
+	if !strings.Contains(uf.FailureExcerpt, "FF_FIRST_4") || strings.Contains(uf.FailureExcerpt, "FF_SECOND_5") {
+		t.Fatalf("expected unresolved FailureExcerpt to contain ONLY FF_FIRST_4, got %q", uf.FailureExcerpt)
+	}
+}
