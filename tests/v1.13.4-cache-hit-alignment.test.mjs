@@ -30,6 +30,7 @@ function startDashboard(home, dbPath) {
     windowsHide: true,
     env: {
       ...process.env, USERPROFILE: home, HOME: home, AGY_DART_DB_PATH: dbPath,
+      ANTIGRAVITY_GEMINI_DIR: path.join(home, ".gemini"), AGY_DART_HOME: path.join(home, ".agy-dart"),
       AGY_DART_DISABLE_COMPILE_CACHE: "1", SIDECAR_FORCE_HTTP: "1", PORT: "0"
     }
   });
@@ -1039,5 +1040,413 @@ test("v1.13.4-7: review regressions (compacted byte attribution, boundary stitch
   } finally {
     await dashboard.close();
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
+  }
+});
+
+test("#31: sync and background checks only resolve failures in the same directory", () => {
+  const cwd = os.tmpdir();
+  const run = (id, dir, background, code) => {
+    const args = { CommandLine: "npm test", [code ? "Cwd" : "cwd"]: dir };
+    if (background) args.WaitMsBeforeAsync = 150;
+    const planner = makeTurn(code ? 1 : 4, code ? 0 : 3, 100000, 96000, {
+      cwd, tool_calls: [{ id, name: "run_command", args }]
+    });
+    const output = code ? "AssertionError: broken test" : "OK";
+    if (!background) return [planner, { type: "TOOL_RESULT", tool_call_id: id, exit_code: code, content: output }];
+    const task = "proj/task-" + id;
+    return [planner, {
+      type: "GENERIC", status: "RUNNING", tool_call_id: id,
+      content: "Tool is running as a background task with task id: " + task
+    }, {
+      type: "SYSTEM_MESSAGE", source: "SYSTEM",
+      content: `<SYSTEM_MESSAGE>\n[Message] sender=${task} content=Task id "${task}" finished with result:\n` +
+        `Command exited with code ${code}.\n\nCommand output:\n${output}\n</SYSTEM_MESSAGE>`
+    }];
+  };
+  for (const first of [false, true]) for (const second of [false, true]) {
+    const check = (a, b) => analyzeTranscriptCache([
+      ...run("first", a, first, 1), ...run("retry", b, second, 0)
+    ], { workspaceCwd: cwd }).checkStatus;
+    const separate = check(path.join(cwd, "a"), "b");
+    assert.equal(separate.latestCheck.outcome, "pass");
+    assert.equal(separate.unresolvedFailures.length, 1);
+    assert.match(separate.latestRealFailure.errorExcerpt, /broken test/);
+    assert.equal(check(path.join(cwd, "a"), "./a").unresolvedFailures.length, 0);
+    assert.equal(check(undefined, cwd).unresolvedFailures.length, 0);
+  }
+  // A failure can arrive after a newer synchronous check has already passed.
+  for (const dir of ["a", "b"]) {
+    const [planner, launch, failure] = run("delayed", "a", true, 1);
+    const { checkStatus } = analyzeTranscriptCache([
+      planner, launch, ...run("other", dir, false, 0), failure
+    ], { workspaceCwd: cwd });
+    assert.equal(checkStatus.unresolvedFailures.length, dir === "a" ? 0 : 1);
+  }
+});
+
+test("#31: only a matching completed retry can clear a check failure", () => {
+  const run = (i, id) => makeTurn(i, i, 100000, 96000, {
+    tool_calls: [{ id, name: "run_command", args: { CommandLine: "npm test" } }]
+  });
+  const remaining = (result, id = "retry") => analyzeTranscriptCache([
+    run(1, "fail"), { type: "TOOL_RESULT", tool_call_id: "fail", exit_code: 1, content: "Error: broken" },
+    run(3, id), { type: "TOOL_RESULT", ...result }
+  ]).checkStatus.unresolvedFailures.length;
+  assert.equal(remaining({ tool_call_id: "foreign", exit_code: 0, content: "OK" }), 1);
+  assert.equal(remaining({ tool_call_id: "retry", status: "RUNNING", content: "Installing tests..." }), 1);
+  assert.equal(remaining({ tool_call_id: "retry", content: "" }), 1);
+  assert.equal(remaining({ tool_call_id: "retry", status: "FAILED", content: "stopped" }), 1);
+  assert.equal(remaining({ content: "OK" }), 0);
+  assert.equal(remaining({ tool_call_id: "retry", exit_code: 0 }, null), 0);
+});
+
+test("#31: reordered named results belong to their own call, including beside a legacy positional call", () => {
+  const planner = makeTurn(1, 0, 100000, 96000, {
+    tool_calls: [
+      { name: "run_command", args: { CommandLine: "npm test" } },
+      { id: "build", name: "run_command", args: { CommandLine: "npm run build" } }
+    ]
+  });
+  const result = { type: "TOOL_RESULT", tool_call_id: "build", exit_code: 1, content: "Error: build failed" };
+  const diag = rows => analyzeTranscriptCache([planner, ...rows]).checkStatus;
+  assert.equal(diag([result]).latestCheck.command, "npm run build");
+  planner.tool_calls[0].id = "test";
+  const status = diag([result, { type: "TOOL_RESULT", tool_call_id: "test", exit_code: 0 }]);
+  assert.equal(status.unresolvedFailures.length, 1);
+  assert.equal(status.checksByKind.test.outcome, "pass");
+  assert.equal(status.latestRealFailure.command, "npm run build");
+});
+
+for (const tool of ["run_command", "run_checks"]) {
+  test(`#31: reordered ${tool} failure without an ID survives a sibling pass and compaction`, () => {
+    const command = "npm test";
+    const args = tool === "run_command" ? { CommandLine: command } : { commands: [{ name: "check", command }] };
+    const calls = [
+      { id: "t", name: tool, args },
+      { id: "b", name: "run_command", args: { CommandLine: "npm run build" } }
+    ];
+    const pass = { type: "TOOL_RESULT", tool_call_id: "b", exit_code: 0, content: "OK" };
+    const fail = { type: "TOOL_RESULT", tool_name: tool, status: "ERROR", exit_code: 1,
+      content: (tool === "run_checks" ? "Checks: 0/1 passed, 1 failed\n\n## [FAIL (exit 1)] check\n$ npm test\n" : "") +
+        "Error: checkout failed" };
+    const anonymous = { type: "GENERIC", content: tool === "run_command"
+      ? "Command exited with code 1.\n" + fail.content : fail.content };
+    for (const rows of [[fail, pass], [pass, { ...fail, tool_call_id: "t" }], [pass, fail],
+      [pass, { ...fail, tool_name: undefined }], [pass, anonymous]]) {
+      const { checkStatus: status } = analyzeTranscriptCache([
+        makeTurn(1, 0, 100000, 96000, { tool_calls: calls }), ...rows,
+        { type: "CHECKPOINT", compacted: true }, makeTurn(5, 5, 5000, 0)
+      ]);
+      assert.equal(status.checksByKind.build.outcome, "pass");
+      assert.equal(status.latestCheck.outcome, "fail");
+      assert.deepEqual(status.unresolvedFailures.map(f => f.command), [command]);
+      assert.match(status.latestRealFailure.errorExcerpt, /checkout failed/);
+    }
+  });
+}
+
+test("#31: other identified siblings can surround a displaced MCP check", () => {
+  const calls = [
+    { id: "t", name: "call_mcp_tool", args: { ToolName: "run_checks",
+      Arguments: { commands: [{ name: "test", command: "npm test" }] } } },
+    { id: "r", name: "read_file", args: { AbsolutePath: "a.js" } },
+    { id: "b", name: "run_command", args: { CommandLine: "npm run build" } }
+  ];
+  const failed = { type: "TOOL_RESULT", toolName: "mcp_agy-dart_fast_run_checks",
+    content: "Checks: 0/1 passed, 1 failed\n\n## [FAIL (exit 1)] test\n$ npm test\nError: checkout failed" };
+  const status = analyzeTranscriptCache([
+    makeTurn(1, 0, 100000, 96000, { tool_calls: calls }),
+    { type: "TOOL_RESULT", call_id: "b", exit_code: 0, content: "OK" }, failed,
+    { type: "TOOL_RESULT", toolCallId: "r", content: "file body" }
+  ]).checkStatus;
+  assert.deepEqual(status.unresolvedFailures.map(f => f.command), ["npm test"]);
+  assert.equal(status.checksByKind.build.outcome, "pass");
+});
+
+test("#31: displaced results cannot lend unrelated successes to a failed check", () => {
+  const check = { id: "retry", name: "run_command", args: { CommandLine: "npm test" } };
+  const build = { id: "b", name: "run_command", args: { CommandLine: "npm run build" } };
+  const passed = { type: "TOOL_RESULT", tool_call_id: "b", exit_code: 0, content: "OK" };
+  const remaining = (...rows) => analyzeTranscriptCache([
+    makeTurn(1, 0, 100000, 96000, { tool_calls: [{ ...check, id: "original" }] }),
+    { type: "TOOL_RESULT", tool_call_id: "original", exit_code: 1, content: "Error: checkout failed" },
+    makeTurn(3, 2, 100000, 96000, { tool_calls: [check, build] }), passed, ...rows
+  ]).checkStatus.unresolvedFailures.length;
+  const ok = { type: "TOOL_RESULT", exit_code: 0, content: "OK" };
+  assert.equal(remaining({ ...ok, tool_call_id: "foreign" }), 1);
+  assert.equal(remaining({ ...ok, tool_name: "read_file" }), 1);
+  assert.equal(remaining({ type: "GENERIC", content: "note" }), 1);
+  assert.equal(remaining(passed, ok), 1);
+  assert.equal(remaining({ ...ok, status: "CANCELED" }), 1);
+  assert.equal(remaining(ok), 0);
+});
+
+test("#31: displaced background launch retains its command through completion", () => {
+  const task = "proj/task-check";
+  const status = analyzeTranscriptCache([
+    makeTurn(1, 0, 100000, 96000, { tool_calls: [
+      { id: "t", name: "run_command", args: { CommandLine: "npm test", WaitMsBeforeAsync: 150 } },
+      { id: "b", name: "run_command", args: { CommandLine: "npm run build" } }
+    ] }),
+    { type: "TOOL_RESULT", tool_call_id: "b", exit_code: 0, content: "OK" },
+    { type: "GENERIC", tool_name: "run_command", status: "RUNNING",
+      content: "Tool is running as a background task with task id: " + task },
+    { type: "SYSTEM_MESSAGE", source: "SYSTEM", content:
+      `<SYSTEM_MESSAGE>\n[Message] sender=${task} content=Task id "${task}" finished with result:\n` +
+      "Command exited with code 1.\n\nCommand output:\nError: checkout failed\n</SYSTEM_MESSAGE>" }
+  ]).checkStatus;
+  assert.deepEqual(status.unresolvedFailures.map(f => f.command), ["npm test"]);
+  assert.match(status.latestRealFailure.errorExcerpt, /checkout failed/);
+});
+
+test("#31: inline verification retains its receipt time and next turn boundary", () => {
+  const receipts = [];
+  analyzeTranscriptCache([
+    makeTurn(1, 0, 100000, 96000, { tool_calls: [
+      { name: "apply_edits", args: { edits: [{ path: "a.js" }], verify: "npm test" } }
+    ] }),
+    { type: "GENERIC", created_at: isoAt(1), content: "Verify [FAIL exit 1] `npm test`: AssertionError" },
+    makeTurn(3, 2, 100000, 96000)
+  ], { onCheckFailure: (_, receipt) => receipts.push(receipt) });
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0]?.at, isoAt(1));
+  assert.equal(receipts[0]?.nextTurnAt, isoAt(2));
+});
+
+test("#31: full, streamed and compact diagnostics agree on positional results and long failures", async t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dashboard-results-"));
+  const dashboard = startDashboard(home, path.join(home, "context.db"));
+  try {
+    const url = `http://127.0.0.1:${await dashboard.port}`;
+    const token = (await fetchDashboardHtml(url)).match(/<meta name="agy-dart-token" content="([a-f0-9]+)">/i)?.[1];
+    assert.ok(token);
+    const pay = "node --test tests/pay.js";
+    const check = { id: "pay", name: "run_command", args: { CommandLine: pay, Cwd: home } };
+    const read = id => ({ id, name: "read_file", args: { AbsolutePath: path.join(home, id + ".js") } });
+    const cases = ["pair", "explicit-exit", "few-lines", "pass", "stub",
+      "middle", "middle-reordered", "middle-exit", "middle-success", "middle-body-zero", "middle-fake-header", "middle-header-error", "middle-header-zero",
+      "generic-missing", "generic-truncated", "generic-parallel", "generic-conflict"];
+    for (const name of cases) {
+      const rows = [];
+      const add = row => rows.push({ ...row, step_index: rows.length + 1, created_at: isoAt(rows.length) });
+      const turn = (...tool_calls) => add(makeTurn(1, 0, 100000, 96000, { cwd: home, tool_calls }));
+      const generic = name.startsWith("generic");
+      const middle = name.startsWith("middle");
+      const ok = name === "pass" || name === "middle-success" || name === "middle-header-zero";
+      if (!generic) {
+        const reordered = name === "middle-reordered";
+        if (reordered) {
+          turn(check, { id: "build", name: "run_command", args: { CommandLine: "npm run build" } });
+          add({ type: "TOOL_RESULT", tool_call_id: "build", exit_code: 0, content: "OK" });
+        } else turn(check);
+        const header = name === "middle-body-zero" ? "Command output:\nCommand exited with code 0.\n" :
+          name === "middle-fake-header" ? "log begins\nCommand exited with code 0.\n\nCommand output:\n" :
+          name.startsWith("middle-header") ? `Command exited with code ${ok ? 0 : 1}.\n\nCommand output:\n` : "";
+        // Cover both the stream preview gap and the middle of the raw command log.
+        add({
+          type: "TOOL_RESULT", tool_call_id: reordered ? undefined : check.id, status: name === "middle-header-error" ? "SUCCESS" : "DONE",
+          ...(name.endsWith("-exit") ? { exit_code: 1 } : name === "middle-success" ? { exit_code: 0 } : {}),
+          content: header + "x".repeat(middle ? 18000 : 3300) + "\n" +
+            (name === "pass" ? "0 failures" : ok ? "AssertionError: caught expected exception" : "AssertionError: payment failed") +
+            "\n" + (middle ? "y".repeat(18000) : name === "few-lines" ? "y".repeat(33000) : "ok other test 2\n".repeat(2020))
+        });
+        if (name === "stub") {
+          // A retry above the single-line limit cannot prove the original failure was fixed.
+          turn({ ...check, id: "retry" });
+          add({ type: "TOOL_RESULT", tool_call_id: "retry", content: "AssertionError: retry failed\n" + "z".repeat(2 ** 21) });
+        }
+      }
+      for (let i = 0; i < 20; i++) {
+        turn();
+        add({ type: "GENERIC", content: "p".repeat(120 * 1024) });
+      }
+      add({ type: "CHECKPOINT", compacted: true, content: "# Resuming from a compaction" });
+      if (generic) {
+        turn({ ...check, id: "other", args: { CommandLine: "node --test tests/other.js", Cwd: home } });
+        add({ type: "TOOL_RESULT", tool_call_id: "other", status: "DONE", exit_code: 0, content: "OK" });
+        if (name === "generic-parallel") {
+          turn(read("a"), check);
+          add({ type: "TOOL_RESULT", status: "DONE", content: "source text" });
+        } else {
+          turn(check);
+        }
+        add({ type: "GENERIC", status: "DONE", exit_code: 1, content: "Error: payment failed" });
+      } else {
+        turn(read("a"), read("b"));
+        add({ type: "TOOL_RESULT", status: "DONE", content: "read a" });
+        add({ type: "TOOL_RESULT", status: "DONE", content: "read b" });
+      }
+      turn();
+      const full = analyzeTranscriptCache(rows);
+      assert.equal(full.checkStatus.latestCheck.outcome, ok ? "pass" : "fail");
+      assert.equal(full.checkStatus.latestCheck.command, pay);
+      if (!ok) assert.match(full.checkStatus.latestCheck.firstErrorLine, /failed/);
+      for (const mode of name === "stub" ? ["stream_full"] : ["compact_full", "stream_full"]) {
+        await t.test(name + " " + mode, async () => {
+          const conversationId = `dashboard-results-${name}-${mode}`;
+          const logs = path.join(home, ".gemini", "antigravity", "brain", conversationId, ".system_generated", "logs");
+          fs.mkdirSync(logs, { recursive: true });
+          const write = (file, steps) =>
+            fs.writeFileSync(path.join(logs, file), steps.map(row => JSON.stringify(row)).join("\n") + "\n");
+          write("transcript_full.jsonl", rows);
+          if (mode === "compact_full") {
+            const compact = rows.map(row => row.type === "GENERIC" ? { ...row, content: "" } : row);
+            if (name === "generic-truncated") {
+              compact[compact.length - 2] = { type: "GENERIC", status: "DONE", content: "truncated" };
+            } else if (name === "generic-conflict") {
+              // No positional match across an intervening, unrelated turn.
+              compact[compact.length - 2] = makeTurn(999, 999, 100000, 96000, { tool_calls: [read("other")] });
+            } else {
+              const count = generic && name !== "generic-parallel" ? 1 : 2;
+              compact.splice(-1 - count, count);
+            }
+            write("transcript.jsonl", compact);
+          }
+          const response = await fetch(url + "/api/cache-diag", {
+            method: "POST", headers: { "Content-Type": "application/json", "X-Agy-Dart-Token": token },
+            body: JSON.stringify({ scope: "conversation", conversationId })
+          });
+          const diag = await response.json();
+          assert.equal(diag.turnsWithUsage, full.turnsWithUsage);
+          const { latestCheck, unresolvedFailures } = diag.checkStatus;
+          assert.equal(latestCheck.command, pay);
+          assert.equal(latestCheck.outcome, full.checkStatus.latestCheck.outcome);
+          assert.deepEqual(unresolvedFailures.map(f => f.checkKey), full.checkStatus.unresolvedFailures.map(f => f.checkKey));
+          if (!ok && name !== "stub") {
+            assert.equal(latestCheck.firstErrorLine, full.checkStatus.latestCheck.firstErrorLine);
+            assert.match(latestCheck.errorExcerpt, /payment failed/);
+          }
+          assert.equal(diag.transcriptSampling.mode, name === "generic-conflict" ? "stream_full" : mode);
+        });
+      }
+    }
+  } finally {
+    await dashboard.close();
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
+  }
+});
+
+test("#31: large dashboard transcripts preserve settled scopes through repeated compaction", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "agy-dashboard-scopes-"));
+  const dashboard = startDashboard(home, path.join(home, "context.db"));
+  try {
+    const url = `http://127.0.0.1:${await dashboard.port}`;
+    const token = (await fetchDashboardHtml(url)).match(/<meta name="agy-dart-token" content="([a-f0-9]+)">/i)?.[1];
+    assert.ok(token);
+    const pay = "node --test tests/pay.js";
+    const byName = name => `node --test --test-name-pattern=${"q".repeat(145)}${name} tests/pay.js`;
+    const cases = [
+      ["cwd", [["a", pay]], ["b", pay], 1],
+      ["filter", [["a", byName("ADMIN")]], ["a", byName("admin")], 1],
+      ["mixed", [["a", pay], ["b", pay]], ["b", pay], 1],
+      ["retry", [["a", byName("ADMIN")]], ["a", byName("ADMIN")], 0],
+      ["sparse", [["a", pay]], ["a", pay], 0],
+      ["unindexed", [], ["a", pay], 1],
+      ["unindexed-kept", [], ["a", pay], 1],
+      ["time-only", [], ["a", pay], 1],
+      ["raw-time-only", [], ["a", pay], 1],
+      ["iso-format", [], ["a", pay], 1],
+      ["unindexed-sparse", [], ["a", pay], 1],
+      ["idless-sparse", [], ["a", pay], 1],
+      ["idless-truncated", [], ["a", pay], 1],
+      ["idless-parallel-sparse", [], ["a", pay], 1],
+      ["idless-same-step", [], ["a", pay], 1],
+      ["idless-conflict", [], ["a", pay], 1],
+      ["file", [["a", byName("ADMIN")], ["a", byName("admin")]], ["a", pay], 0]
+    ];
+    for (const [name, failures, retry, expected] of cases) {
+      await t.test(name, async () => {
+        const rows = [];
+        const add = row => rows.push({ ...row, step_index: rows.length + 1, created_at: isoAt(rows.length) });
+        const run = ([dir, command], ok) => {
+          const id = "call-" + rows.length;
+          const commands = [{ name: "pay", command, cwd: path.join(home, dir) }];
+          add(makeTurn(1, 0, 100000, 96000, {
+            tool_calls: [{ id, name: "run_checks", args: { cwd: home, commands } }]
+          }));
+          add({
+            type: "TOOL_RESULT", tool_call_id: id,
+            content: (ok ? "Checks: 1/1 passed" : "Checks: 0/1 passed, 1 failed") +
+              `\n\n## [${ok ? "PASS" : "FAIL (exit 1)"}] pay\n$ ${command}\n${ok ? "OK" : "Error: payment failed"}`
+          });
+        };
+        for (const failure of failures) run(failure, false);
+        for (let i = 0; i < 2; i++) {
+          for (let j = 0; j < 10; j++) {
+            add(makeTurn(1, 0, 100000, 96000));
+            add({ type: "GENERIC", content: "p".repeat(120 * 1024) });
+          }
+          add({ type: "CHECKPOINT", compacted: true, content: "# Resuming from a compaction" });
+        }
+        const lastFails = failures.length === 0;
+        if (lastFails) run(["a", "node --test tests/other.js"], true);
+        run(retry, !lastFails);
+        if (name.startsWith("idless-")) delete rows.at(-1).tool_call_id;
+        if (name === "idless-parallel-sparse") {
+          const [planner, result] = rows.splice(-2);
+          rows.at(-2).tool_calls.push(planner.tool_calls[0]);
+          add(result);
+        }
+        if (name === "iso-format" || name === "raw-time-only") delete rows.at(-2).step_index;
+        if (name === "iso-format") rows.at(-2).created_at = "2026-10-25T10:00:00.000Z";
+        if (name.startsWith("unindexed")) {
+          delete rows.at(-2).step_index;
+          delete rows.at(-2).created_at;
+        }
+        add(makeTurn(1, 0, 100000, 96000));
+        const keys = status => status.unresolvedFailures.map(rec => rec.checkKey).sort();
+        const fullDiag = analyzeTranscriptCache(rows, { workspaceCwd: home });
+        const full = fullDiag.checkStatus;
+        assert.equal(keys(full).length, expected);
+        for (const mode of ["stream_full", "compact_full"]) {
+          const conversationId = `dashboard-scopes-${name}-${mode}`;
+          const logs = path.join(home, ".gemini", "antigravity", "brain", conversationId, ".system_generated", "logs");
+          fs.mkdirSync(logs, { recursive: true });
+          const write = (file, steps) =>
+            fs.writeFileSync(path.join(logs, file), steps.map(row => JSON.stringify(row)).join("\n") + "\n");
+          write("transcript_full.jsonl", rows);
+          if (mode === "compact_full") {
+            const compact = rows.map(row => row.type === "GENERIC" ? { ...row, content: "" } : row);
+            // A compact sibling can lack the command arguments and outcome of
+            // a recent check, even when its last usage turn is current.
+            if (name !== "idless-parallel-sparse" && name !== "unindexed-kept") {
+              compact[compact.length - 3] = { ...compact.at(-3), tool_calls: [] };
+            }
+            if (name === "time-only") delete compact.at(-3).step_index;
+            if (name === "raw-time-only") compact.at(-3).step_index = compact.length - 2;
+            if (name === "iso-format") compact.at(-3).created_at = rows.at(-3).created_at.replace(".000Z", "Z");
+            if (name.endsWith("sparse")) compact.splice(-2, 1);
+            else compact[compact.length - 2] = { ...compact.at(-2), content: "truncated" };
+            if (name === "idless-truncated") delete compact.at(-2).step_index;
+            if (name === "idless-same-step" || name === "idless-conflict") compact.at(-2).tool_call_id = "unrelated";
+            if (name === "idless-conflict") delete compact.at(-2).step_index;
+            write("transcript.jsonl", compact);
+          }
+          const response = await fetch(url + "/api/cache-diag", {
+            method: "POST", headers: { "Content-Type": "application/json", "X-Agy-Dart-Token": token },
+            body: JSON.stringify({ scope: "conversation", conversationId })
+          });
+          const diag = await response.json();
+          assert.equal(diag.transcriptSampling?.mode, name === "idless-conflict" ? "stream_full" : mode);
+          assert.equal(diag.turnsWithUsage, rows.filter(row => row.type === "PLANNER_RESPONSE").length);
+          assert.equal(diag.reportedInputTokensTotal, fullDiag.reportedInputTokensTotal);
+          assert.deepEqual(keys(diag.checkStatus), keys(full), mode);
+          assert.equal(diag.checkStatus.checksByKind.test.outcome, expected ? "fail" : "pass");
+          assert.equal(diag.checkStatus.latestCheck.outcome, lastFails ? "fail" : "pass");
+          if (name.startsWith("idless-")) {
+            assert.equal(diag.checkStatus.latestCheck.command, pay);
+            assert.match(diag.checkStatus.latestCheck.errorExcerpt, /payment failed/);
+          }
+          if (name === "filter") {
+            assert.match(diag.checkStatus.latestRealFailure.command, /ADMIN tests\/pay\.js$/);
+            assert.match(diag.checkStatus.latestCheck.command, /admin tests\/pay\.js$/);
+            assert.ok(Buffer.byteLength(diag.checkStatus.latestRealFailure.command) <= 140);
+          }
+        }
+      });
+    }
+  } finally {
+    await dashboard.close();
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 80 });
   }
 });

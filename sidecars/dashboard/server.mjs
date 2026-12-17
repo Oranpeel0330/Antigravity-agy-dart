@@ -110,8 +110,6 @@ import {
   createEmptySubagentBreakdown,
   deduplicateTranscriptSteps,
   DEFAULT_CACHE_TTL_SEC,
-  doesPassResolveFailure,
-  extractCheckIdentity,
   findTranscriptForConversation,
   isHighReasoningModel,
   isSafeConversationId,
@@ -3116,118 +3114,123 @@ function stitchNewerTailSteps(baseSteps, tailSteps) {
   return out;
 }
 
-function parseCheckRecTsMs(rec) {
-  if (!rec || typeof rec.at !== "string") return NaN;
-  const ms = Date.parse(rec.at);
-  return Number.isFinite(ms) ? ms : NaN;
-}
-
-function mergeCheckStatusWithTail(fullStatus, tailStatus, tailMinTsMs = 0) {
-  if (!tailStatus || !tailStatus.hasConfirmedResult) return fullStatus;
-  if (!fullStatus || !fullStatus.hasConfirmedResult) return tailStatus;
-
-  const mergedByKind = { ...(fullStatus.checksByKind || {}) };
-  for (const [k, tailRec] of Object.entries(tailStatus.checksByKind || {})) {
-    if (!tailRec) continue;
-    const fullRec = mergedByKind[k];
-    if (!fullRec) {
-      mergedByKind[k] = tailRec;
-      continue;
-    }
-    const tailTs = parseCheckRecTsMs(tailRec);
-    const fullTs = parseCheckRecTsMs(fullRec);
-    if (!Number.isFinite(fullTs) || !Number.isFinite(tailTs) || tailTs >= fullTs) {
-      mergedByKind[k] = tailRec;
-    }
-  }
-
-  const tailPassKeys = new Set();
-  const tailPassKinds = new Set();
-  const tailPassEntries = [];
-  for (const rec of [...Object.values(tailStatus.checksByKind || {}), ...(tailStatus.history || [])]) {
-    if (!rec || rec.outcome !== "pass" || rec.stale) continue;
-    if (rec.checkKey) tailPassKeys.add(rec.checkKey);
-    if (rec.kind) tailPassKinds.add(rec.kind);
-    tailPassEntries.push({
-      id: extractCheckIdentity(rec.kind, rec.name, rec.command),
-      tsMs: parseCheckRecTsMs(rec)
-    });
-  }
-  const tailFailKeys = new Set(
-    (tailStatus.unresolvedFailures || []).map((r) => r && r.checkKey).filter(Boolean)
-  );
-  const tailUnresolved = Array.isArray(tailStatus.unresolvedFailures) ? tailStatus.unresolvedFailures : [];
-  const carriedPreTailFailures = [];
-  for (const fullFail of fullStatus.unresolvedFailures || []) {
-    if (!fullFail) continue;
-    if (fullFail.checkKey && (tailFailKeys.has(fullFail.checkKey) || tailPassKeys.has(fullFail.checkKey))) {
-      continue;
-    }
-    const failTs = parseCheckRecTsMs(fullFail);
-    const isInsideTailWindow =
-      tailMinTsMs > 0 && Number.isFinite(failTs) && failTs >= tailMinTsMs;
-    if (isInsideTailWindow) {
-      // Tail ran on untruncated transcript_full.jsonl and is authoritative inside the tail window.
-      continue;
-    }
-    if (fullFail.missingDetails && fullFail.kind && tailPassKinds.has(fullFail.kind)) {
-      continue;
-    }
-    if (tailPassEntries.length > 0) {
-      const failId = extractCheckIdentity(fullFail.kind, fullFail.name, fullFail.command, {
-        missingDetails: fullFail.missingDetails
-      });
-      const resolvedByBroadTailPass = tailPassEntries.some(
-        (p) =>
-          doesPassResolveFailure(p.id, failId) &&
-          (!Number.isFinite(failTs) || !Number.isFinite(p.tsMs) || p.tsMs >= failTs)
-      );
-      if (resolvedByBroadTailPass) {
-        continue;
-      }
-    }
-    carriedPreTailFailures.push(fullFail);
-  }
-
-  const unresolvedFailures = [...tailUnresolved, ...carriedPreTailFailures];
-  // Enforce fail-precedence in checksByKind consistent with analyzeTranscriptCache:
-  // an active unresolved failure of kind `k` must not be masked by a narrower passing check of kind `k`.
-  for (const failRec of unresolvedFailures) {
-    if (!failRec) continue;
-    const k = failRec.kind || "check";
-    const cur = mergedByKind[k];
-    if (!cur || cur.outcome !== "fail") {
-      mergedByKind[k] = failRec;
-    } else {
-      const curTs = parseCheckRecTsMs(cur);
-      const failTs = parseCheckRecTsMs(failRec);
-      if (Number.isFinite(failTs) && (!Number.isFinite(curTs) || failTs > curTs)) {
-        mergedByKind[k] = failRec;
-      }
-    }
-  }
-
-  const fullLatestTs = parseCheckRecTsMs(fullStatus.latestCheck);
-  const tailLatestTs = parseCheckRecTsMs(tailStatus.latestCheck);
-  const latestCheck =
-    tailStatus.latestCheck &&
-    (!fullStatus.latestCheck || !Number.isFinite(fullLatestTs) || !Number.isFinite(tailLatestTs) || tailLatestTs >= fullLatestTs)
-      ? tailStatus.latestCheck
-      : fullStatus.latestCheck;
-  const preTailHistory = (fullStatus.history || []).filter((h) => {
-    const ts = parseCheckRecTsMs(h);
-    return tailMinTsMs > 0 && Number.isFinite(ts) && ts < tailMinTsMs;
-  });
-  const history = [...preTailHistory, ...(tailStatus.history || [])].slice(-20);
-
-  return {
-    latestCheck,
-    latestRealFailure: unresolvedFailures[0] ? { ...unresolvedFailures[0] } : null,
-    unresolvedFailures,
-    checksByKind: mergedByKind,
-    history,
-    hasConfirmedResult: Boolean(latestCheck)
+// Rehydrate raw calls and results before computing check status. Replaying only
+// the tail cannot see a launch before the cut, and display commands lose cwd,
+// filters, and batch information. The analyzer must settle each receipt once.
+function restoreTailReceipts(steps, tailSteps, compactSourceBytes = 0) {
+  const resultId = row => row?.tool_call_id ?? row?.call_id ?? row?.toolCallId ?? null;
+  const hasCalls = row => Array.isArray(row?.tool_calls) && row.tool_calls.length > 0;
+  const owns = (row, id) => row.tool_calls.some(call =>
+    String(call?.id ?? call?.tool_call_id ?? call?.call_id ?? call?.toolCallId ?? "") === String(id));
+  const keyOf = step => {
+    if (!step || isSubagentStep(step)) return null;
+    const type = String(step.type || "").trim().toUpperCase();
+    const index = parseExplicitStepIndex(step) ?? step.created_at ?? null;
+    const id = resultId(step);
+    return index === null && id === null ? null : JSON.stringify([type, index, id]);
   };
+  // Match duplicates from the end. Index only the bounded tail, and never
+  // modify the row objects shared with the incremental transcript cache.
+  const originals = new Map();
+  for (const raw of tailSteps) {
+    const key = keyOf(raw);
+    if (!key) continue;
+    if (!originals.has(key)) originals.set(key, []);
+    originals.get(key).push(raw);
+  }
+  const matched = new Map();
+  for (let i = steps.length - 1; i >= 0 && originals.size; i--) {
+    const step = steps[i];
+    const key = keyOf(step);
+    const candidates = originals.get(key);
+    if (!candidates) continue;
+    const raw = candidates.pop();
+    if (!candidates.length) originals.delete(key);
+    matched.set(raw, i);
+    if (raw === step) continue;
+    if (hasCalls(raw)) {
+      steps[i] = { ...step, tool_calls: raw.tool_calls, cwd: raw.cwd ?? step.cwd };
+    } else if (/^(?:TOOL_RESULT|GENERIC)$/i.test(raw.type)) {
+      steps[i] = raw;
+    }
+  }
+  if (!compactSourceBytes) return steps;
+  // Track positional results only within the issuing turn. Adjacent missing
+  // results share the last anchor in the compact copy, even in a parallel call.
+  const positionalLeft = new Map();
+  let remaining = 0, anchor;
+  for (const raw of tailSteps) {
+    if (raw?.type === "PLANNER_RESPONSE" && hasCalls(raw) && !isSubagentStep(raw)) {
+      remaining = raw.tool_calls.length;
+      anchor = matched.get(raw);
+    } else if (remaining && (raw?.type === "TOOL_RESULT" || raw?.type === "GENERIC") && !isSubagentStep(raw)) {
+      remaining--;
+      if (matched.has(raw)) anchor = matched.get(raw);
+      else if (!resultId(raw)) positionalLeft.set(raw, anchor);
+    } else {
+      remaining = 0;
+      // A tool result without a visible owner requires the full log. A
+      // generic row without a call may simply be unrelated conversation.
+      if (raw?.type === "TOOL_RESULT" && !resultId(raw)) positionalLeft.set(raw, undefined);
+    }
+  }
+  // A compact sibling may omit a receipt altogether. Insert missing calls
+  // and results before the next shared row, preserving raw event order.
+  const missing = new Map();
+  const claimed = new Set(matched.values());
+  let before = steps.length;
+  for (let i = tailSteps.length - 1; i >= 0; i--) {
+    const raw = tailSteps[i];
+    if (matched.has(raw)) {
+      before = matched.get(raw);
+    } else if (raw && !isSubagentStep(raw) && (hasCalls(raw) || resultId(raw) || positionalLeft.has(raw))) {
+      const prior = steps[before - 1];
+      if (positionalLeft.has(raw)) {
+        const left = positionalLeft.get(raw);
+        const index = parseExplicitStepIndex(raw);
+        const priorIndex = parseExplicitStepIndex(prior);
+        // Even above the streaming limit the original result is authoritative
+        // when the surrounding call, step number and timestamp all agree.
+        const sameStep = index !== null && index === priorIndex && raw.created_at &&
+          Date.parse(raw.created_at) === Date.parse(prior?.created_at);
+        if (left === before - 2 && prior?.type === raw.type && !isSubagentStep(prior) &&
+            !claimed.has(before - 1) && (sameStep || (!resultId(prior) && (priorIndex === null || index === null)))) {
+          steps[--before] = raw;
+          continue;
+        }
+        if (left !== before - 1) {
+          // Prefer the full sequence on conflict. Above the stream cap keep
+          // the verified compact history rather than downgrading to tail only.
+          if (compactSourceBytes <= CACHE_DIAG_STREAM_FULL_MAX_BYTES) return null;
+          continue;
+        }
+      }
+      // The compact planner can lose its index or even all metadata. Use
+      // the shared timestamp or the matching next result to restore the
+      // call in place, without counting its model usage a second time.
+      if (hasCalls(raw) && prior?.type === raw.type && !claimed.has(before - 1) &&
+          !isSubagentStep(prior) && (parseExplicitStepIndex(raw) === null || parseExplicitStepIndex(prior) === null)) {
+        const next = tailSteps[i + 1];
+        const adjacent = matched.get(next) === before || missing.get(before)?.at(-1) === next;
+        const sameTime = raw.created_at && prior.created_at && Date.parse(raw.created_at) === Date.parse(prior.created_at);
+        const id = resultId(next);
+        const paired = adjacent && id != null && String(id).trim() && owns(raw, id) &&
+          (!hasCalls(prior) || (owns(prior, id) && (!raw.created_at || !prior.created_at)));
+        if (prior === raw || sameTime || paired) {
+          steps[--before] = raw;
+          continue;
+        }
+      }
+      if (!missing.has(before)) missing.set(before, []);
+      missing.get(before).push(raw);
+    }
+  }
+  const restored = [];
+  for (let i = 0; i <= steps.length; i++) {
+    if (missing.has(i)) for (const row of missing.get(i).reverse()) restored.push(row);
+    if (i < steps.length) restored.push(steps[i]);
+  }
+  return restored;
 }
 
 function loadTranscriptStepsForCacheDiag(transcriptPath, st, siblingCompact) {
@@ -3243,8 +3246,6 @@ function loadTranscriptStepsForCacheDiag(transcriptPath, st, siblingCompact) {
       steps,
       claimsSteps: steps,
       claimsIsFull: true,
-      tailStepsForOverlay: null,
-      tailMinTsMs: 0,
       keepaliveTailSteps: steps,
       sampling: {
         mode: "full",
@@ -3278,13 +3279,11 @@ function loadTranscriptStepsForCacheDiag(transcriptPath, st, siblingCompact) {
             ? compactBounds.maxTsMs < tailBounds.minTsMs
             : true;
         if (!hasStepGapBeforeTail) {
-          const mergedSteps = stitchNewerTailSteps(compactSteps, tailSteps);
-          return {
-            steps: mergedSteps,
+          const steps = restoreTailReceipts(stitchNewerTailSteps(compactSteps, tailSteps), tailSteps, fileSize);
+          if (steps) return {
+            steps,
             claimsSteps: tailSteps,
             claimsIsFull: false,
-            tailStepsForOverlay: tailSteps,
-            tailMinTsMs: tailBounds.minTsMs,
             keepaliveTailSteps: tailSteps,
             sampling: {
               mode: "compact_full",
@@ -3312,11 +3311,9 @@ function loadTranscriptStepsForCacheDiag(transcriptPath, st, siblingCompact) {
       });
   if (streamRes.ok && (streamRes.steps.length > 0 || tailSteps.length === 0)) {
     return {
-      steps: streamRes.steps,
+      steps: restoreTailReceipts(streamRes.steps.slice(), tailSteps),
       claimsSteps: tailSteps,
       claimsIsFull: false,
-      tailStepsForOverlay: tailSteps,
-      tailMinTsMs: tailBounds.minTsMs,
       keepaliveTailSteps: tailSteps,
       sampling: {
         mode: "stream_full",
@@ -3331,8 +3328,6 @@ function loadTranscriptStepsForCacheDiag(transcriptPath, st, siblingCompact) {
     steps: tailSteps,
     claimsSteps: tailSteps,
     claimsIsFull: false,
-    tailStepsForOverlay: null,
-    tailMinTsMs: 0,
     keepaliveTailSteps: tailSteps,
     sampling: {
       mode: "tail",
@@ -4022,36 +4017,6 @@ function getCacheDiagPayload(data, defaultConvId = "default", { leasesSnapshot =
           ...diagOpts,
           ...(loaded.sampling.isTailSampled ? { isTailSlice: true } : {})
         });
-        // Preserve full-fidelity checkStatus excerpts from transcript_full.jsonl tail without
-        // wiping earlier unresolved failures or checksByKind entries recorded before the tail.
-        if (Array.isArray(loaded.tailStepsForOverlay) && loaded.tailStepsForOverlay.length > 0) {
-          try {
-            const tailDiag = analyzeTranscriptCache(loaded.tailStepsForOverlay, {
-              ...diagOpts,
-              isTailSlice: true
-            });
-            if (tailDiag?.checkStatus?.hasConfirmedResult) {
-              const mergedCheckStatus = mergeCheckStatusWithTail(
-                diag.checkStatus,
-                tailDiag.checkStatus,
-                loaded.tailMinTsMs || 0
-              );
-              const mergedHasActiveIssue = Boolean(
-                mergedCheckStatus?.latestCheck?.outcome === "timeout" ||
-                  mergedCheckStatus?.latestCheck?.outcome === "fail" ||
-                  (Array.isArray(mergedCheckStatus?.unresolvedFailures) &&
-                    mergedCheckStatus.unresolvedFailures.length > 0) ||
-                  (diag?.loopWatch?.editFailOscillations || 0) >= 2
-              );
-              diag = {
-                ...diag,
-                checkStatus: mergedCheckStatus,
-                compactAdvice:
-                  diag.compactAdvice === "delay_hot_cache" && mergedHasActiveIssue ? "none" : diag.compactAdvice
-              };
-            }
-          } catch {}
-        }
         diag = {
           ...diag,
           transcriptSampling: loaded.sampling

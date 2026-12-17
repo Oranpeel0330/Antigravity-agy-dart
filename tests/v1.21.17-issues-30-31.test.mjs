@@ -15,11 +15,10 @@ import {
   extractBatchCheckIdentities,
   extractCheckIdentity,
   extractFinalPipelineStage,
-  isRealVerifyCommand,
-  isRealGitCommitCommand,
-  isSuccessfulGitCommitOutput
+  isRealVerifyCommand
 } from "../context/lib/check-identity.js";
 import { ContextModeStore } from "../context/lib/store.js";
+import { distillSessionToMemory } from "../context/lib/memory-bank.js";
 import { recoverSession } from "../context/lib/session-recovery.js";
 import { createTools } from "../context/lib/tools.js";
 import { extractVerificationSignal } from "../hooks/post-tool-use.mjs";
@@ -521,7 +520,7 @@ test("Issue #31-B1: Window A post-compact anchor never leaks Window B workspace:
 // Issue #31-B2: Zombie unresolvedFailures decay & unblocking delay_hot_cache
 // =============================================================================
 
-test("Issue #31-B2: Flag-changed CLI pass, broad suite after ad-hoc negative test, git commit, and multi-turn aging unblock delay_hot_cache without weakening real test isolation", (t) => {
+test("Issue #31-B2: corrected checks and aged probes unblock delay_hot_cache without treating a commit as a passing test", (t) => {
   // 1. Check-identity parity: `cli-check --flag old` -> `cli-check --flag new` resolves, while distinct file targets stay isolated
   const idOld = extractCheckIdentity("check", "cli-check", "cli-check --flag old");
   const idNew = extractCheckIdentity("check", "cli-check", "cli-check --flag new");
@@ -534,13 +533,6 @@ test("Issue #31-B2: Flag-changed CLI pass, broad suite after ad-hoc negative tes
   const idNodeOld = extractCheckIdentity("check", "", "node scripts/check.mjs --flag old");
   const idNodeNew = extractCheckIdentity("check", "", "node scripts/check.mjs --flag new");
   assert.equal(doesPassResolveFailure(idNodeNew, idNodeOld), true);
-
-  assert.equal(isRealGitCommitCommand('git commit -m "fix bug"'), true);
-  assert.equal(isRealGitCommitCommand('git add -A && git commit -m "fix"'), true);
-  assert.equal(isRealGitCommitCommand('git commit --dry-run -m "test"'), false);
-  assert.equal(isRealGitCommitCommand('git commit -m "fix" || true'), false);
-  assert.equal(isSuccessfulGitCommitOutput("[main 1a2b3c4] fix bug\n 1 file changed"), true);
-  assert.equal(isSuccessfulGitCommitOutput("On branch main\nnothing to commit, working tree clean"), false);
 
   // 2. Transcript: failing `cli-check --flag old` -> passing `cli-check --flag new` clears unresolvedFailures & allows delay_hot_cache
   const flagSteps = [
@@ -570,16 +562,18 @@ test("Issue #31-B2: Flag-changed CLI pass, broad suite after ad-hoc negative tes
   assert.equal(diagNegSuite.checkStatus.unresolvedFailures.length, 0);
   assert.equal(diagNegSuite.compactAdvice, "delay_hot_cache", "broad test suite pass must clear ad-hoc negative test zombie");
 
-  // 4. Transcript: clean `git commit` clears pre-commit failures & restores delay_hot_cache
+  // 4. A commit is not evidence that a failed test ran again.
   const commitSteps = [
     hotPlannerTurn(1, 0, [{ id: "f1", name: "run_command", args: { CommandLine: "npx vitest run tests/payment.test.ts" } }]),
     toolResult(2, "f1", "Command exited with code 1.\nAssertionError: boom", { status: "ERROR", exit_code: 1 }),
-    hotPlannerTurn(3, 10, [{ id: "g1", name: "run_command", args: { CommandLine: 'git commit -m "fix payment"' } }]),
-    toolResult(4, "g1", "Command exited with code 0.\n[main abc1234] fix payment\n 1 file changed", { exit_code: 0 })
+    hotPlannerTurn(3, 10, [{ id: "g1", name: "run_command", args: { CommandLine: 'git commit -m "docs" -- README.md' } }]),
+    toolResult(4, "g1", "Command exited with code 0.\n[main abc1234] docs\n 1 file changed", { exit_code: 0 })
   ];
   const diagCommit = analyzeTranscriptCache(commitSteps, { ttlSec: 300, nowMs: T0_MS + 20_000 });
-  assert.equal(diagCommit.checkStatus.unresolvedFailures.length, 0);
-  assert.equal(diagCommit.compactAdvice, "delay_hot_cache", "successful git commit must clear pre-commit failure");
+  assert.equal(diagCommit.checkStatus.unresolvedFailures.length, 1);
+  assert.equal(diagCommit.checkStatus.latestRealFailure.command, "npx vitest run tests/payment.test.ts");
+  assert.equal(diagCommit.checkStatus.latestCheck.outcome, "fail");
+  assert.notEqual(diagCommit.compactAdvice, "delay_hot_cache");
 
   // 5. Transcript: multi-turn natural aging without recurrence unblocks delay_hot_cache
   const agedSteps = [
@@ -598,15 +592,9 @@ test("Issue #31-B2: Flag-changed CLI pass, broad suite after ad-hoc negative tes
   assert.equal(diagAged.checkStatus.unresolvedFailures.length, 0);
   assert.equal(diagAged.compactAdvice, "delay_hot_cache", "aged ad-hoc failure across >=2 completed turns must not freeze delay_hot_cache");
 
-  // 6. SQLite checkpoint parity: broad test pass & PostToolUse git commit clear zombie failures cleanly
-  const root = makeTmpDir(t, "agy-issue31-b2-db-");
-  const wsDir = path.join(root, "repo");
-  fs.mkdirSync(wsDir, { recursive: true });
-  const dbPath = path.join(root, "context.db");
-  const convId = "conv-issue31-b2";
-
-  const store = new ContextModeStore({ dbPath });
-  store.open();
+  // 6. SQLite uses the same resolution rule for a broad test pass.
+  const { store, convId, brainRoot } = recoveryFixture(t);
+  const wsDir = path.dirname(brainRoot);
   store.recordVerificationResult(convId, {
     kind: "test",
     ruleId: "run_checks",
@@ -626,55 +614,53 @@ test("Issue #31-B2: Flag-changed CLI pass, broad suite after ad-hoc negative tes
     summary: "42 passed",
     worktree: wsDir
   });
-  let cp = store.getSessionCheckpoint(convId);
+  const cp = store.getSessionCheckpoint(convId);
   assert.equal(cp.lastTest?.unresolvedFailures, undefined, "broad test pass must clear ad-hoc CLI failure in SQLite checkpoint");
+});
 
-  // Seed a real failure, then trigger PostToolUse for dry-run commit (must NOT clear) vs real commit (MUST clear)
+test("Issue #31: commits preserve the original failure and a timed-out build's prior failure across restart", async t => {
+  const { store, convId, brainRoot, resume } = recoveryFixture(t);
+  const wsDir = path.dirname(brainRoot);
+  const dbPath = path.join(wsDir, "test.db");
   store.recordVerificationResult(convId, {
     kind: "test",
     command: "npx vitest run tests/payment.test.ts",
     passed: false,
     exitCode: 1,
     summary: "payment failed",
+    failureExcerpt: "PAYMENT_FAILED",
     worktree: wsDir
   });
-  store.close();
+  const build = { kind: "build", command: "npm run build", passed: false, worktree: wsDir };
+  store.recordVerificationResult(convId, { ...build, exitCode: 2, failureExcerpt: "BUILD_FAILED" });
+  store.recordVerificationResult(convId, { ...build, timedOut: true, outcome: "timeout" });
+  const before = store.getSessionCheckpoint(convId);
+  assert.equal(before.lastTest.ok, false);
+  assert.equal(before.lastBuild.previousFailure.exitCode, 2);
 
   const postEnv = {
     AGY_DART_DB_PATH: dbPath,
-    AGY_DART_CONFIG_PATH: path.join(root, "nonexistent.json")
+    AGY_DART_CONFIG_PATH: path.join(wsDir, "nonexistent.json")
   };
-  runHook(
-    POST_TOOL_USE_HOOK,
-    {
-      conversationId: convId,
-      cwd: wsDir,
-      toolCall: { name: "run_command", args: { CommandLine: 'git commit --dry-run -m "dry"' } },
-      toolResponse: { content: "Command exited with code 0.\nChanges to be committed:" }
-    },
-    postEnv
-  );
-  const storeAfterDry = new ContextModeStore({ dbPath });
-  storeAfterDry.open();
-  assert.equal(storeAfterDry.getSessionCheckpoint(convId).lastTest?.ok, false, "dry-run commit must not clear failure");
-  storeAfterDry.close();
-
-  runHook(
-    POST_TOOL_USE_HOOK,
-    {
-      conversationId: convId,
-      cwd: wsDir,
-      toolCall: { name: "run_command", args: { CommandLine: 'git commit -m "fix payment"' } },
-      toolResponse: { content: "Command exited with code 0.\n[main deadbee] fix payment\n 1 file changed" }
-    },
-    postEnv
-  );
-  const storeAfterCommit = new ContextModeStore({ dbPath });
-  t.after(() => storeAfterCommit.close());
-  storeAfterCommit.open();
-  cp = storeAfterCommit.getSessionCheckpoint(convId);
-  assert.equal(cp.lastTest?.ok, true, "real git commit must mark prior failure resolved in SQLite checkpoint");
-  assert.equal(cp.lastTest?.unresolvedFailures, undefined);
+  for (const [command, content] of [
+    ['git commit --dry-run -m "dry"', "Command exited with code 0.\nChanges to be committed:"],
+    ['git commit -m "failed"', "Command exited with code 1.\nnothing to commit"],
+    ['git commit -m "docs" -- README.md', "Command exited with code 0.\n[main deadbee] docs\n 1 file changed"]
+  ]) {
+    store.close();
+    runHook(POST_TOOL_USE_HOOK, {
+      conversationId: convId, cwd: wsDir,
+      toolCall: { name: "run_command", args: { CommandLine: command } },
+      toolResponse: { content }
+    }, postEnv);
+    store.open();
+    const after = store.getSessionCheckpoint(convId);
+    assert.deepEqual(after.lastTest, before.lastTest, command);
+    assert.deepEqual(after.lastBuild, before.lastBuild, command);
+  }
+  const recovered = (await resume()).sessionCheckpoint;
+  assert.equal(recovered.lastTest.exitCode, 1);
+  assert.equal(recovered.lastBuild.previousFailure.exitCode, 2);
 });
 
 // A real check result lands in SQLite after the planner launches the command,
@@ -929,6 +915,634 @@ function verificationReplay(t) {
 }
 
 const suites = Array.from({ length: 6 }, (_, i) => ({ name: "suite" + (i + 1), command: `node --test tests/t${i + 1}.test.js` }));
+
+test("Issue #31: a partial retry followed by a commit keeps the other failure in both compaction paths", async t => {
+  for (const auto of [false, true]) {
+    const { store, convId, brainRoot, anchor, resume } = recoveryFixture(t);
+    const cwd = path.dirname(brainRoot);
+    const env = { AGY_DART_DB_PATH: path.join(cwd, "test.db"), AGY_DART_CONFIG_PATH: path.join(cwd, "test.json") };
+    const rows = [{ type: "USER_INPUT", step_index: 0, created_at: iso(0), content: "Run tests" }];
+    const deliver = (name, args, content) => {
+      const n = rows.length, id = "c" + n;
+      runHook(POST_TOOL_USE_HOOK, {
+        conversationId: convId, cwd, toolCall: { id, name, args }, toolResponse: { content }
+      }, env);
+      rows.push(hotPlannerTurn(n, n, [{ id, name, args }]), toolResult(n + 1, id, content));
+    };
+    const [a, b] = suites;
+    const retry = c => deliver("run_checks", { cwd, commands: [c] },
+      `Checks: 1/1 passed\n\n## [PASS] ${c.name}\n$ ${c.command}\nOK`);
+    deliver("run_checks", { cwd, commands: [a, b] },
+      `Checks: 0/2 passed, 2 failed\n\n## [FAIL (exit 1)] ${a.name}\n$ ${a.command}\nError: A_FAILED\n\n` +
+      `## [FAIL (exit 2)] ${b.name}\n$ ${b.command}\nError: B_FAILED`);
+    retry(a);
+    const before = store.getSessionCheckpoint(convId).lastTest;
+    assert.equal(before.ok, true);
+    assert.equal(before.unresolvedCount, 1);
+    assert.equal(before.unresolvedFailures[0].exitCode, 2);
+    assert.match(before.unresolvedFailures[0].failureExcerpt, /B_FAILED/);
+    deliver("run_command", { CommandLine: 'git add README.md && git commit -m "docs"' },
+      "Command exited with code 0.\n[main abcdef0] docs\n 1 file changed");
+    const boundary = auto
+      ? { type: "CHECKPOINT", source: "SYSTEM", status: "DONE", input_tokens: 3000, cache_read_tokens: 180000,
+          output_tokens: 6000, content: "# Resuming from a compaction\n\nAuto mid-turn compaction" }
+      : { type: "USER_INPUT", content: "/compact" };
+    rows.push({ ...boundary, step_index: rows.length, created_at: iso(12) });
+    const msg = anchor(rows, auto);
+    assert.match(msg, /Failing checks:.*t2\.test\.js/);
+    assert.doesNotMatch(msg, /Failing checks:.*t1\.test\.js/);
+    assert.deepEqual(store.getSessionCheckpoint(convId).lastTest, before);
+    const recovered = (await resume()).sessionCheckpoint.lastTest;
+    assert.equal(recovered.unresolvedCount, 1);
+    assert.equal(recovered.unresolvedFailures[0].command, b.command);
+    assert.equal(recovered.unresolvedFailures[0].exitCode, 2);
+    assert.match(recovered.unresolvedFailures[0].failureExcerpt, /B_FAILED/);
+    const pending = () => analyzeTranscriptCache(rows, { workspaceCwd: cwd }).checkStatus.unresolvedFailures;
+    assert.deepEqual(pending().map(f => f.command), [b.command]);
+    retry(b);
+    assert.equal(pending().length, 0);
+    assert.equal((await resume()).sessionCheckpoint.lastTest.unresolvedCount ?? 0, 0);
+  }
+});
+
+async function verifyIndependentSelections(t, failed, other) {
+  const { run, checkpoint, live, compact } = verificationReplay(t);
+  const item = command => ({ name: "payment", command });
+  run([item(failed)], false);
+  const original = (await checkpoint()).unresolvedFailures[0];
+  assert.equal(original.command, failed);
+  run([item(other)], true);
+  assert.deepEqual(live().map(f => f.command), [failed], other);
+  assert.match(compact(), /Failing checks:/);
+  const resumed = await checkpoint();
+  assert.equal(resumed.unresolvedCount, 1);
+  assert.deepEqual(resumed.unresolvedFailures, [original]);
+  run([item(failed)], true);
+  assert.deepEqual(live(), []);
+  assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+}
+
+test("#31 distinct paths with a common suffix survive compaction and resolve independently", async t => {
+  const local = "node --test tests/pay.test.js";
+  const nested = "node --test packages/app/tests/pay.test.js";
+  await verifyIndependentSelections(t, nested, local);
+  await verifyIndependentSelections(t, local, nested);
+  await verifyIndependentSelections(t, nested, "node --test pay.test.js");
+  await verifyIndependentSelections(t, "pytest app/tests/pay.py::test_user", "pytest tests/pay.py::test_user");
+});
+
+test("#31 case-sensitive test filters identify different tests even in the same file", async t => {
+  const cmd = pattern => `node --test --test-name-pattern=${pattern} tests/payment.js`;
+  await verifyIndependentSelections(t, cmd("ADMIN"), cmd("admin"));
+  await verifyIndependentSelections(t, cmd("admin"), cmd("ADMIN"));
+  await verifyIndependentSelections(t, "pytest tests/pay.py::test_ADMIN", "pytest tests/pay.py::test_admin");
+});
+
+test("#31 Node shards and Vitest discovery options preserve independent failures after compaction", async t => {
+  for (const option of ["--test-shard", "--dir", "--root", "--config"]) {
+    const pair = option === "--test-shard"
+      ? ["1/2", "2/2"].map(v => `node --test --test-shard=${v} a.test.js b.test.js`)
+      : ["a", "b"].map(v => `npx vitest run ${option} packages/${v}${option === "--config" ? "/vitest.config.ts" : ""}`);
+    await verifyIndependentSelections(t, ...pair);
+  }
+});
+
+test("#31 Vitest aliases retry the same case-sensitive name in either direction", async t => {
+  const { run, checkpoint, live } = verificationReplay(t);
+  const item = arg => ({ name: "payment", command: "npx vitest run " + arg + " tests/pay.test.js" });
+  for (const [a, b] of [["-t ADMIN", "--testNamePattern=ADMIN"], ["--testNamePattern ADMIN", "-t ADMIN"]]) {
+    run([item(a)], false);
+    run([item("-t admin")], true);
+    assert.equal((await checkpoint()).unresolvedCount, 1);
+    run([item(b)], true);
+    assert.deepEqual(live(), []);
+    assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+  }
+});
+
+test("#31 package wrappers keep forwarded test scopes and the selected package directory", () => {
+  for (const args of ["npm test -- --test-shard=@/2 a.js b.js", "pnpm test --config packages/@/vitest.config.ts",
+    "npm test -- --dir packages/@", "npm --prefix packages/@ test", "pnpm --dir=packages/@ test"]) {
+    const id = value => extractCheckIdentity("test", "pay", args.replace("@", value));
+    assert.equal(doesPassResolveFailure(id(2), id(1)), false, args);
+    assert.equal(doesPassResolveFailure(id(1), id(1)), true, args);
+  }
+});
+
+const paymentCases = ["checkout_alpha", "checkout_bravo"];
+function paymentChecks(prefix) {
+  return paymentCases.map(id => ({ name: "payment", command:
+    `node --test --test-name-pattern="common|${prefix}|${id}" tests/pay.js` }));
+}
+
+test("#31 compacted long selectors remain distinguishable and only exact retries resolve them", async t => {
+  const { run, checkpoint, live, compact } = verificationReplay(t);
+  const checks = paymentChecks("支付🚀".repeat(90));
+  for (const c of checks) run([c], false);
+  run([suites[0]], true);
+  assert.match(compact(), /Failing checks:/);
+  const failures = (await checkpoint()).unresolvedFailures;
+  assert.equal(failures.length, 2);
+  assert.equal(new Set(failures.map(f => f.command)).size, 2);
+  for (const id of paymentCases) {
+    const entry = failures.find(f => f.command.includes(id));
+    assert.ok(entry, id);
+    assert.doesNotMatch(entry.command, /\uFFFD/);
+    assert.ok(Buffer.byteLength(entry.command) <= 512);
+    assert.match(entry.command, /…/);
+    assert.doesNotMatch(entry.checkKey, /checkout_/);
+  }
+  run([checks[0]], true);
+  assert.equal(live().length, 1);
+  assert.match((await checkpoint()).unresolvedFailures[0].command, /checkout_bravo/);
+  run([checks[1]], true);
+  assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+});
+
+test("#31 memory uses failure identity before abbreviating two equal-error commands", async t => {
+  const { run, checkpoint, cwd } = verificationReplay(t);
+  for (const c of paymentChecks("suite".repeat(18))) run([c], false);
+  run([suites[0]], true);
+  const lastTest = await checkpoint();
+  assert.equal(lastTest.unresolvedCount, 2);
+  const cfg = { memoryBank: true, memoryAutoDistill: true, memoryDir: path.join(cwd, "mem") };
+  for (let i = 0; i < 2; i++) {
+    const result = distillSessionToMemory({ workspaceDir: cwd, cfg, checkpoint: { lastTest },
+      conversationId: "long-name", syncFts: false });
+    assert.ok(result.ok);
+    const body = fs.readFileSync(path.join(cfg.memoryDir, "topics", "pitfalls.md"), "utf8");
+    assert.equal(body.match(/^### /gm)?.length, 2);
+    for (const id of paymentCases) assert.ok(body.includes(id), id);
+  }
+});
+
+test("#31 a suite or partial retry must cover the failed workspaces and projects", async t => {
+  const { run, checkpoint, live } = verificationReplay(t);
+  const job = command => [{ name: "check", command }];
+  for (const [failed, partial, complete = failed] of [
+    ["npm -w packages/api test", "npm test"],
+    ["pnpm --filter api test", "pnpm test"],
+    ["npm -w api -w web test", "npm -w api test", "npm -w web -w api test"],
+    ["npx vitest run --project api --project web", "npx vitest run --project api"],
+    ["cargo test -p api", "cargo test"]
+  ]) {
+    run(job(failed), false);
+    run(job(partial), true);
+    assert.equal((await checkpoint()).unresolvedCount, 1, partial);
+    assert.deepEqual(live().map(f => f.command), [failed]);
+    run(job(complete), true);
+    assert.equal((await checkpoint()).unresolvedCount ?? 0, 0, complete);
+    assert.deepEqual(live(), []);
+  }
+});
+
+test("#31 file-wide retries cover abbreviated test names only in the same file and scope", async t => {
+  const { run, checkpoint, live } = verificationReplay(t);
+  const command = cmd => [{ name: "payment", command: cmd }];
+  for (const [suite, filter] of [
+    ["node --test", "--test-name-pattern="],
+    ["npx vitest run --config child.ts", "-t "]
+  ]) {
+    const selected = suite + " " + filter + "x".repeat(560) + " tests/pay.js";
+    run(command(selected), false);
+    for (const other of [suite + " tests/other.js", suite + " " + filter + "other tests/pay.js",
+      "npx vitest run --config other.ts tests/pay.js"]) {
+      run(command(other), true);
+      const slot = await checkpoint();
+      assert.equal(slot.unresolvedCount, 1, other);
+      assert.doesNotMatch(JSON.stringify(slot), /_fileScope|_identity|x{500}/);
+      assert.equal(live().length, 1);
+    }
+    run(command(suite + " tests/pay.js"), true);
+    assert.deepEqual(live(), []);
+    assert.equal((await checkpoint()).unresolvedCount ?? 0, 0, selected);
+  }
+});
+
+test("#31 compact notices keep short Unicode selectors and the total byte budget", async t => {
+  const { run, compact } = verificationReplay(t);
+  for (const id of ["支付已完成", "支付已取消"]) {
+    run([{ name: "pay", command: `node --test --test-name-pattern=${id} tests/订单结算/付款流程.test.js` }], false);
+  }
+  const notice = compact();
+  assert.match(notice, /支付已完成/);
+  assert.match(notice, /支付已取消/);
+  assert.ok(Buffer.byteLength(notice) <= 1500);
+});
+
+test("#31 a verified inline legacy retry consumes the original receipt just like run_checks", async t => {
+  const prefix = "suite".repeat(105);
+  const [item] = paymentChecks(prefix);
+  const verify = item.command;
+  const { convId, brainRoot, cwd, write, resume } = seedOldFailure(t, {
+    name: verify.slice(0, 80), command: verify.slice(0, 512), exitCode: 1, ruleId: "apply_edits_verify",
+    checkKey: `test:node-test:filter:common|${prefix}|checkout_alpha|tests/pay.js`
+  });
+  const call = verify => ({ id: "edit", name: "apply_edits", args: { cwd, verify } });
+  write([hotPlannerTurn(1, 19, [call(verify)]),
+    toolResult(2, "edit", "Verify [FAIL]: Error: payment", { created_at: iso(20.1) }),
+    { type: "CHECKPOINT", step_index: 3, compacted: true, created_at: iso(21) }]);
+  const pass = cmd => runHook(POST_TOOL_USE_HOOK, {
+    conversationId: convId, cwd, toolCall: call(cmd), toolResponse: { content: "Verify [PASS]: OK" }
+  }, { AGY_DART_DB_PATH: path.join(cwd, "test.db"), AGY_DART_CONFIG_PATH: path.join(cwd, "test.json"),
+    AGY_DART_TEST_BRAIN_ROOTS: brainRoot });
+  const pending = async () => (await resume()).sessionCheckpoint.lastTest;
+  assert.match((await pending()).unresolvedFailures[0].command, /checkout_alpha/);
+  pass(verify.replace("alpha", "ALPHA"));
+  assert.equal((await pending()).unresolvedCount, 1);
+  pass(verify);
+  assert.equal((await pending()).unresolvedCount ?? 0, 0);
+});
+
+test("#31 a short file retry resolves an old clipped selector only with a matching receipt", async t => {
+  const prefix = "suite".repeat(105);
+  const [item] = paymentChecks(prefix);
+  const { cwd, write, retry, resume } = seedOldFailure(t, {
+    name: item.name, command: item.command.slice(0, 512), exitCode: 1,
+    checkKey: `test:node-test:filter:common|${prefix}|checkout_alpha|tests/pay.js`
+  });
+  const file = [{ name: item.name, command: "node --test tests/pay.js" }];
+  const pending = async () => (await resume()).sessionCheckpoint.lastTest.unresolvedCount ?? 0;
+  retry(file);
+  assert.equal(await pending(), 1);
+  write([hotPlannerTurn(1, 19, [{ id: "orig", name: "run_checks", args: { cwd, commands: [item] } }]),
+    toolResult(2, "orig", "Checks: 0/1 passed, 1 failed\n\n## [FAIL (exit 1)] payment\n$ " +
+      item.command + "\nError: checkout_alpha", { created_at: iso(20.1) })]);
+  retry(file);
+  assert.equal(await pending(), 0);
+});
+
+test("#31 a clipped old single check cannot be replaced by a default-scope retry", async t => {
+  const files = Array.from({ length: 25 }, (_, i) => `tests/checkout/part-${i}.test.js`);
+  const root = { name: "check", command: "npm test -- " + files.join(" ") };
+  const child = { name: "check", command: "npm --prefix child test -- " + files.join(" ") };
+  const { cwd, write, retry, resume } = seedOldFailure(t, {
+    name: child.name, command: child.command.slice(0, 512), exitCode: 1,
+    checkKey: "test:pkg-test:" + files.slice().sort().join("|")
+  });
+  const pending = async () => (await resume()).sessionCheckpoint.lastTest.unresolvedCount ?? 0;
+  retry([root], "Checks: 0/1 passed, 1 failed\n\n## [FAIL (exit 1)] check\n$ " + root.command + "\nError: root");
+  assert.equal(await pending(), 2);
+  retry([root]);
+  assert.equal(await pending(), 1);
+  write([hotPlannerTurn(1, 19, [{ id: "orig", name: "run_checks", args: { cwd, commands: [child] } }]),
+    toolResult(2, "orig", "Checks: 0/1 passed, 1 failed\n\n## [FAIL (exit 1)] check\n$ " + child.command +
+      "\nError: child", { created_at: iso(20.1) })]);
+  retry([child]);
+  assert.equal(await pending(), 0);
+});
+
+test("#31 a clipped v1.22.5 selector needs its original receipt before a retry can resolve it", async t => {
+  const { store, convId, brainRoot, write, resume } = recoveryFixture(t);
+  const cwd = path.dirname(brainRoot);
+  const prefix = "suite".repeat(105);
+  const checks = paymentChecks(prefix);
+  const rows = [];
+  const args = item => ({ cwd, commands: [item] });
+  const receipt = (item, ok) => (ok ? "Checks: 1/1 passed" : "Checks: 0/1 passed, 1 failed") +
+    "\n\n## [" + (ok ? "PASS" : "FAIL (exit 1)") + "] payment\n$ " + item.command + "\n" + (ok ? "OK" : "Error: payment");
+  const legacy = checks.map((item, index) => {
+    const n = rows.length + 1, id = String(n);
+    rows.push(hotPlannerTurn(n, n, [{ id, name: "run_checks", args: args(item) }]), toolResult(n + 1, id, receipt(item, false)));
+    return { kind: "test", name: "payment", command: item.command.slice(0, 512), exitCode: 1,
+      checkKey: `test:node-test:filter:common|${prefix}|${paymentCases[index]}|tests/pay.js`, at: iso(n + 1) };
+  });
+  store.recordModifiedFiles(convId, ["a.js"], { worktree: cwd });
+  store.db.prepare("UPDATE session_checkpoints SET last_test_json=? WHERE session_id=?").run(JSON.stringify({
+    ruleId: "run_checks", ok: false, ...legacy[1], unresolvedFailures: legacy
+  }), convId);
+  const retry = (item) => runHook(POST_TOOL_USE_HOOK, {
+    conversationId: convId, cwd, toolCall: { name: "run_checks", args: args(item) }, toolResponse: { content: receipt(item, true) }
+  }, { AGY_DART_DB_PATH: path.join(cwd, "test.db"), AGY_DART_CONFIG_PATH: path.join(cwd, "test.json"),
+    AGY_DART_TEST_BRAIN_ROOTS: brainRoot });
+  const count = () => store.getSessionCheckpoint(convId).lastTest.unresolvedCount ?? 0;
+  retry(checks[0]);
+  assert.equal(count(), 2, "missing original receipt");
+  const conflict = { ...checks[0], command: checks[0].command.replace("alpha", "ALPHA") };
+  write([...rows, hotPlannerTurn(5, 5, [{ id: "other", name: "run_checks", args: args(conflict) }]),
+    toolResult(6, "other", receipt(conflict, false))]);
+  retry(checks[0]);
+  assert.equal(count(), 2, "contradictory originals");
+  write(rows);
+  const recovered = (await resume()).sessionCheckpoint.lastTest.unresolvedFailures;
+  for (const id of paymentCases) assert.ok(recovered.some(f => f.command.includes(id)), id);
+  const cfg = { memoryBank: true, memoryAutoDistill: true, memoryDir: path.join(cwd, "old-memory") };
+  const distilled = distillSessionToMemory({ store, workspaceDir: cwd, cfg, conversationId: convId,
+    sessionId: convId, brainRoots: [brainRoot], syncFts: false });
+  assert.ok(distilled.ok);
+  const body = fs.readFileSync(path.join(cfg.memoryDir, "topics", "pitfalls.md"), "utf8");
+  for (const id of paymentCases) assert.ok(body.includes(id), "memory needs " + id);
+  assert.equal(count(), 2, "reading recovered evidence must not change the ledger");
+  retry(conflict);
+  assert.equal(count(), 2, "lossy legacy key is insufficient");
+  retry(checks[0]);
+  assert.equal(count(), 1);
+  retry(checks[1]);
+  assert.equal(count(), 0);
+  assert.equal((await resume()).sessionCheckpoint.lastTest.unresolvedCount ?? 0, 0);
+});
+
+function seedOldFailure(t, fields) {
+  const fixture = recoveryFixture(t);
+  const { store, convId, brainRoot } = fixture;
+  const cwd = path.dirname(brainRoot);
+  store.recordModifiedFiles(convId, ["a.js"], { worktree: cwd });
+  const failure = { kind: "test", at: iso(20), ...fields };
+  store.db.prepare("UPDATE session_checkpoints SET last_test_json=? WHERE session_id=?")
+    .run(JSON.stringify({ ruleId: "run_checks", ok: false, ...failure, unresolvedFailures: [failure] }), convId);
+  const retry = (commands, content = `Checks: ${commands.length}/${commands.length} passed`) => runHook(POST_TOOL_USE_HOOK, {
+    conversationId: convId, cwd, toolCall: { name: "run_checks", args: { cwd, commands } },
+    toolResponse: { content }
+  }, { AGY_DART_DB_PATH: path.join(cwd, "test.db"), AGY_DART_CONFIG_PATH: path.join(cwd, "test.json"),
+    AGY_DART_TEST_BRAIN_ROOTS: brainRoot });
+  return { ...fixture, cwd, retry };
+}
+
+test("#31 an earlier receipt cannot supply a missing v1.22.5 selector after compaction", async t => {
+  const prefix = "suite".repeat(105);
+  const [earlier] = paymentChecks(prefix);
+  const { store, convId, brainRoot, cwd, write, resume, retry } = seedOldFailure(t, {
+    name: "payment", command: earlier.command.slice(0, 512), exitCode: 1, failureExcerpt: "Error: checkout_ALPHA",
+    checkKey: `test:node-test:filter:common|${prefix}|checkout_alpha|tests/pay.js`
+  });
+  const call = id => ({ id, name: "run_checks", args: { cwd, commands: [earlier] } });
+  const rows = [hotPlannerTurn(1, 1, [call("old")]), toolResult(2, "old",
+    "Checks: 0/1 passed, 1 failed\n\n## [FAIL (exit 1)] payment\n$ " + earlier.command + "\nError: checkout_alpha",
+    { created_at: iso(2) }), hotPlannerTurn(3, 4, [call("fixed")]), toolResult(4, "fixed", "Checks: 1/1 passed")];
+  const compact = { type: "CHECKPOINT", step_index: 5, compacted: true, created_at: iso(21) };
+  const untimed = [rows[0], { ...rows[1], created_at: undefined }];
+  for (const history of [rows, rows.slice(0, 2), [...rows.slice(0, 2), hotPlannerTurn(3, 20.5)],
+    [...untimed, hotPlannerTurn(3, 4)], [...untimed, ...rows.slice(2)]]) {
+    const file = write([...history, compact]);
+    if (history[1].created_at === undefined) {
+      fs.writeFileSync(path.join(path.dirname(file), "transcript_full.jsonl"), untimed.map(r => JSON.stringify(r)).join("\n") + "\n");
+    }
+    const pending = (await resume()).sessionCheckpoint.lastTest.unresolvedFailures;
+    assert.doesNotMatch(pending[0].command, /checkout_alpha/);
+    assert.match(pending[0].failureExcerpt, /checkout_ALPHA/);
+  }
+  const cfg = { memoryBank: true, memoryAutoDistill: true, memoryDir: path.join(cwd, "mem") };
+  distillSessionToMemory({ store, workspaceDir: cwd, cfg, conversationId: convId, sessionId: convId,
+    brainRoots: [brainRoot], syncFts: false });
+  const memory = fs.readFileSync(path.join(cfg.memoryDir, "topics", "pitfalls.md"), "utf8");
+  assert.doesNotMatch(memory, /checkout_alpha/);
+  assert.match(memory, /checkout_ALPHA/);
+  retry([earlier]);
+  assert.equal((await resume()).sessionCheckpoint.lastTest.unresolvedCount, 1);
+});
+
+for (const [reason, resultAt, stored, resolves] of [
+  ["conflicting cause", 19.76, "Error: checkout_ALPHA", false],
+  ["untimed conflict", null, "Error: checkout_ALPHA", false],
+  ["overlapping conflict", 20.005, "Error: checkout_ALPHA", false],
+  ["generic setup failure", 19.76, "Error: failed during setup", false],
+  ["untimed setup failure", null, "Error: failed during setup", false],
+  ["corroborated delayed hook", 19.96, "Error: checkout_alpha", true]
+]) {
+  test("#31 rapid legacy failures, " + reason, async t => {
+    const prefix = "suite".repeat(105);
+    const [earlier] = paymentChecks(prefix);
+    const prior = stored.replace("ALPHA", "alpha");
+    const { store, convId, brainRoot, cwd, write, resume, retry } = seedOldFailure(t, {
+      name: "payment", command: earlier.command.slice(0, 512), exitCode: 1, failureExcerpt: stored,
+      checkKey: `test:node-test:filter:common|${prefix}|checkout_alpha|tests/pay.js`
+    });
+    write([hotPlannerTurn(1, 19, [{ id: "prev", name: "run_checks", args: { cwd, commands: [earlier] } }]),
+      toolResult(2, "prev", "Checks: 0/1 passed, 1 failed\n\n## [FAIL (exit 1)] payment\n$ " +
+        earlier.command + "\n" + prior, { created_at: resultAt === null ? undefined : iso(resultAt) }),
+      { type: "CHECKPOINT", step_index: 3, compacted: true, created_at: iso(21) }]);
+    const cfg = { memoryBank: true, memoryAutoDistill: true, memoryDir: path.join(cwd, "mem") };
+    distillSessionToMemory({ store, workspaceDir: cwd, cfg, conversationId: convId, sessionId: convId,
+      brainRoots: [brainRoot], syncFts: false });
+    const memory = fs.readFileSync(path.join(cfg.memoryDir, "topics", "pitfalls.md"), "utf8");
+    if (!resolves) assert.doesNotMatch(memory, /checkout_alpha/);
+    assert.ok(memory.includes(stored));
+    retry([earlier]);
+    assert.equal(store.getSessionCheckpoint(convId).lastTest.unresolvedCount ?? 0, resolves ? 0 : 1);
+    for (let i = 0; i < 2; i++) {
+      const pending = (await resume()).sessionCheckpoint.lastTest.unresolvedFailures ?? [];
+      assert.equal(pending.length, resolves ? 0 : 1);
+      if (resolves) continue;
+      assert.equal(pending[0].failureExcerpt, stored);
+      assert.doesNotMatch(pending[0].command, /checkout_alpha/);
+    }
+  });
+}
+
+function oldBatch(t, commands, batchKeys) {
+  const fixture = seedOldFailure(t, {
+    missingDetails: true, missingFailureCount: 2, batchTotalCount: 2, batchKeys,
+    command: "alpha, bravo", checkKey: "run_checks:missing:" + batchKeys.join(","),
+    batchCommands: commands.map(c => ({ ...c, command: c.command.slice(0, 120).trim() }))
+  });
+  const { cwd, write } = fixture;
+  write([hotPlannerTurn(1, 19, [{ id: "first", name: "run_checks", args: { cwd, commands } }]),
+    toolResult(2, "first", "Checks: 0/2 passed, 2 failed", { created_at: iso(19.95) }),
+    { type: "CHECKPOINT", step_index: 3, compacted: true, created_at: iso(21) }]);
+  return fixture;
+}
+
+for (const length of [0, 147]) test(`#31 a default failure must not overwrite a v1.22.5 child batch (padding ${length})`, async t => {
+  const files = ["alpha", "bravo"].map(name => ({ name, file: "tests/" + "q".repeat(length) + name + ".js" }));
+  const suite = flags => files.map(({ name, file }) => ({ name, command: "npm " + flags + "test -- " + file }));
+  const child = suite("--prefix child "), root = suite("");
+  const { store, convId, resume, retry } = oldBatch(t, child, files.map(f => "test:pkg-test:" + f.file));
+  const count = async expected => {
+    assert.equal(store.getSessionCheckpoint(convId).lastTest.unresolvedCount ?? 0, expected);
+    for (let i = 0; i < 2; i++) {
+      const slot = (await resume()).sessionCheckpoint.lastTest;
+      assert.equal(slot.unresolvedCount ?? 0, expected);
+      assert.doesNotMatch(JSON.stringify(slot), /_scopedBatch|_batchIdentities/);
+      if (expected) assert.match(JSON.stringify(slot.unresolvedFailures), /--prefix child/);
+    }
+  };
+  await count(2);
+  for (let i = 0; i < 2; i++) {
+    retry(root, "Checks: 0/2 passed, 2 failed");
+    await count(4);
+  }
+  retry(root);
+  await count(2);
+  retry(child);
+  await count(0);
+});
+
+test("#31 a repeated long default batch with a proven v1.22.5 receipt is only counted once", async t => {
+  const commands = ["alpha", "bravo"].map(name => ({ name, command: "npm test -- tests/" + "q".repeat(147) + name + ".js" }));
+  const { retry, resume } = oldBatch(t, commands, commands.map(c => c.command.replace("npm test -- ", "test:pkg-test:")));
+  retry(commands, "Checks: 0/2 passed, 2 failed");
+  assert.equal((await resume()).sessionCheckpoint.lastTest.unresolvedCount, 2);
+  retry(commands);
+  assert.equal((await resume()).sessionCheckpoint.lastTest.unresolvedCount ?? 0, 0);
+});
+
+test("#31 root and child ledgers keep uncertain and scoped batches separate before hiding private markers", t => {
+  const { store, convId, brainRoot } = recoveryFixture(t);
+  const cwd = path.dirname(brainRoot), child = "child-31";
+  const commands = ["alpha", "bravo"].map(name => ({ name, command: "npm test -- tests/" + "q".repeat(147) + name + ".js" }));
+  const signal = extractVerificationSignal("run_checks", { commands, cwd }, "Checks: 0/2 passed, 2 failed");
+  store.recordVerificationResult(convId, { ...signal, worktree: cwd });
+  const old = store.getSessionCheckpoint(convId).lastTest;
+  for (const item of old.unresolvedFailures) {
+    for (const c of item.batchCommands) c.command = c.command.replace("npm ", "npm --prefix child ").slice(0, 120);
+  }
+  store.recordModifiedFiles(child, ["a.js"], { worktree: cwd });
+  store.db.prepare("UPDATE session_checkpoints SET last_test_json=? WHERE session_id=?").run(JSON.stringify(old), child);
+  store.setMeta("watchdog_lease:" + child, JSON.stringify({ v: 1, conversationId: child, rootSessionId: convId,
+    parentConversationId: convId, isSubagent: true, updatedTs: Date.now() }));
+  assert.equal(store.resolveRootSessionId(child), convId);
+  const merged = store.getSessionCheckpoint(child).lastTest;
+  assert.equal(merged.unresolvedCount, 4);
+  assert.doesNotMatch(JSON.stringify(merged), /_scopedBatch|_batchIdentities/);
+});
+
+test("#31 old batch preview trimmed at byte 120 still resolves on a proven exact retry", async t => {
+  const start = "npx vitest run --config packages/".padEnd(109, "x") + "/config.ts";
+  assert.equal(start.length, 119);
+  const commands = ["alpha", "bravo"].map(name => ({ name, command: start + " tests/" + name + ".js" }));
+  const { retry, resume } = oldBatch(t, commands, commands.map(c => "test:vitest:tests/" + c.name + ".js"));
+  retry(commands);
+  assert.equal((await resume()).sessionCheckpoint.lastTest.unresolvedCount ?? 0, 0);
+});
+
+test("#31 a delayed old batch cannot borrow a hidden directory flag from a prior result", async t => {
+  const start = "npx vitest run --config packages/".padEnd(109, "x") + "/config.ts";
+  const commands = ["alpha", "bravo"].map(name => ({ name, command: start + " --dir a tests/" + name + ".js" }));
+  const { retry, resume } = oldBatch(t, commands, commands.map(c => "test:vitest:tests/" + c.name + ".js"));
+  retry(commands);
+  assert.equal((await resume()).sessionCheckpoint.lastTest.unresolvedCount, 2);
+});
+
+test("#31 v1.22.5 missing batch details require the original configuration, even past byte 120", async t => {
+  const files = ["alpha", "bravo"];
+  const suite = flag => files.map(name => ({ name, command: `npx vitest run ${flag}tests/${name}.js` }));
+  const commands = suite(`--config packages/${"x".repeat(180)}/a/config.ts `);
+  const batchKeys = files.map(name => "test:vitest:tests/" + name + ".js");
+  const { cwd, write, retry, resume } = seedOldFailure(t, {
+    missingDetails: true, missingFailureCount: 2, batchTotalCount: 2, batchKeys,
+    command: "alpha, bravo", checkKey: "run_checks:missing:" + batchKeys.join(","),
+    batchCommands: commands.map(c => ({ ...c, command: c.command.slice(0, 120) }))
+  });
+  const remaining = async () => (await resume()).sessionCheckpoint.lastTest.unresolvedCount ?? 0;
+  retry(suite(""));
+  assert.equal(await remaining(), 2, "no transcript must not allow the default config to pass");
+  const call = id => ({ id, name: "run_checks", args: { cwd, commands } });
+  const original = [hotPlannerTurn(1, 19, [call("batch")]),
+    toolResult(2, "batch", "Checks: 0/2 passed, 2 failed", { created_at: iso(19.95) }),
+    { type: "CHECKPOINT", step_index: 3, compacted: true, created_at: iso(21) }];
+  write(original);
+  retry(suite(""));
+  assert.equal(await remaining(), 2);
+  write([hotPlannerTurn(0, 1, [call("first")]),
+    toolResult(1, "first", "Checks: 0/2 passed, 2 failed", { created_at: iso(2) }),
+    ...original, hotPlannerTurn(4, 24, [call("retry")]), toolResult(5, "retry", "Checks: 2/2 passed")]
+    .map((row, i) => ({ ...row, step_index: i + 1 })));
+  retry(commands);
+  assert.equal(await remaining(), 0, "proven original scope can resolve after restart");
+});
+
+test("#31 current missing batches accept exact retries offline, including mixed short and long commands", async t => {
+  const { run, checkpoint } = verificationReplay(t);
+  const long = "packages/" + "x".repeat(180);
+  for (const commands of [
+    ["npm test", "npx vitest run --config " + long + "/config.ts tests/pay.js"],
+    ["npx vitest run " + long + "/pay.js"]
+  ]) {
+    const checks = commands.map((command, n) => ({ name: "job" + n, command }));
+    run(checks, false, 0);
+    const snapshot = await checkpoint();
+    assert.equal(snapshot.unresolvedCount, checks.length);
+    assert.doesNotMatch(JSON.stringify(snapshot), /_scopedBatch|_batchIdentities/);
+    run(checks, true);
+    assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+  }
+});
+
+test("#31 same prefix and suffix cannot collapse different middle selectors", async t => {
+  const { run, compact, checkpoint } = verificationReplay(t);
+  const pair = ["ADMIN", "admin"].map(id => paymentChecks("a".repeat(550) + id + "b".repeat(550))[0]);
+  run(pair, false);
+  const entries = (await checkpoint()).unresolvedFailures;
+  assert.equal(entries.length, 2);
+  assert.notEqual(entries[0].command, entries[1].command);
+  assert.match(compact(), /2 unresolved/);
+  run([pair[0]], true);
+  assert.equal((await checkpoint()).unresolvedCount, 1);
+  run([pair[1]], true);
+  assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+});
+
+test("#31 a full legacy command proves its original selector, a lossy key alone does not", () => {
+  const command = "node --test --test-name-pattern=ADMIN tests/payment.js";
+  const key = "test:node-test:filter:admin|tests/payment.js";
+  const entry = { kind: "test", name: "payment", command, checkKey: key };
+  const batch = { batchKeys: [key], batchCommands: [entry], batchTotalCount: 1 };
+  for (const [cmd, expected] of [
+    [command.replace("ADMIN", "admin"), false],
+    [command.replace("name-pattern", "skip-pattern"), false],
+    [command.replace("=ADMIN", " ADMIN"), true],
+    ["node --test tests/payment.js", true]
+  ]) {
+    const passes = [extractCheckIdentity("test", "payment", cmd)];
+    assert.equal(checkResolution(passes)(entry), expected, cmd);
+    assert.equal(doesBatchPassResolveMissingFailure(passes, batch), expected, cmd);
+  }
+  const passes = [extractCheckIdentity("test", "payment", command)];
+  assert.equal(doesBatchPassResolveMissingFailure(passes, { ...batch, batchCommands: [] }), false);
+  assert.equal(checkResolution(passes)({ ...entry, command: command + " ".repeat(512) }), false);
+});
+
+test("#31 repeating a v1.22.5 failure after upgrade replaces its evidence only once", t => {
+  const { store, convId } = recoveryFixture(t);
+  const command = "node --test --test-name-pattern=ADMIN tests/payment.js";
+  const record = exitCode => store.recordVerificationResult(convId, {
+    kind: "test", command, passed: false, exitCode, failureExcerpt: "Error: failed " + exitCode
+  });
+  record(1);
+  const prior = store.getSessionCheckpoint(convId).lastTest;
+  prior.checkKey = prior.unresolvedFailures[0].checkKey = "test:node-test:filter:admin|tests/payment.js";
+  store.db.prepare("UPDATE session_checkpoints SET last_test_json=? WHERE session_id=?")
+    .run(JSON.stringify(prior), convId);
+  record(2);
+  const latest = store.getSessionCheckpoint(convId).lastTest;
+  assert.equal(latest.unresolvedCount, 1);
+  assert.equal(latest.unresolvedFailures[0].exitCode, 2);
+});
+
+test("#31 two simultaneous failures keep independent evidence through partial retries", async t => {
+  const { run, live, checkpoint } = verificationReplay(t);
+  const checks = ["ADMIN", "admin"].map(pattern => ({
+    name: "payment", command: `node --test --test-name-pattern=${pattern} tests/payment.js`
+  }));
+  run(checks, false);
+  assert.equal((await checkpoint()).unresolvedCount, 2);
+  assert.equal(live().length, 2);
+  run([checks[1]], true);
+  assert.deepEqual((await checkpoint()).unresolvedFailures.map(f => f.command), [checks[0].command]);
+  assert.deepEqual(live().map(f => f.command), [checks[0].command]);
+  run([checks[0]], true);
+  assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
+});
+
+test("#31 stored pitfalls distinguish case-sensitive selections even with the same error", t => {
+  const root = makeTmpDir(t, "agy-pitfall-selection-");
+  const workspaceDir = path.join(root, "app");
+  fs.mkdirSync(workspaceDir);
+  const failures = ["ADMIN", "admin"].map(pattern => {
+    const command = `node --test --test-name-pattern=${pattern} tests/payment.js`;
+    return { command, checkKey: extractCheckIdentity("test", "", command).checkKey,
+      exitCode: 1, failureExcerpt: "Error: payment" };
+  });
+  for (const ok of [false, true]) {
+    const cfg = { memoryBank: true, memoryAutoDistill: true, memoryDir: path.join(root, "mem-" + ok) };
+    const lastTest = { ok, ...(ok ? { command: "lint" } : failures[0]), unresolvedFailures: failures };
+    const result = distillSessionToMemory({ workspaceDir, cfg, checkpoint: { lastTest },
+      conversationId: "case-sensitive", syncFts: false });
+    assert.ok(result.ok);
+    const body = fs.readFileSync(path.join(cfg.memoryDir, "topics", "pitfalls.md"), "utf8");
+    for (const f of failures) assert.ok(body.includes(f.command), f.command);
+  }
+});
 
 test("Recovery 08: a five-item preview never discards the sixth failure from the checkpoint", async (t) => {
   const { run, checkpoint, live, compact } = verificationReplay(t);

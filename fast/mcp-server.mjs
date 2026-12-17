@@ -6158,8 +6158,7 @@ async function recordFastVerificationCheckpoint({
   }
 
   const filters = !verifySignal.passed && verifySignal.failureSection ? await loadFastFilterRulesMod() : null;
-  store.recordVerificationResult(targetSessionId,
-    postMod.verificationCheckpoint(verifySignal, worktree, redactSecrets, filters));
+  await postMod.recordVerification(store, targetSessionId, verifySignal, worktree, redactSecrets, filters);
 }
 function closeOutlineDbStore() {
   if (outlineDbStore) {

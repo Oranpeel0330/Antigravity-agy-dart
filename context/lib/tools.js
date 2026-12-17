@@ -6,7 +6,7 @@ import http from "node:http";
 import https from "node:https";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { compactFailureWithErrorAnchors, isFailureAnchorLine, truncateTailUtf8Safe } from "./failure-anchors.js";
+import { checkCommandPreview, compactFailureWithErrorAnchors, isFailureAnchorLine, truncateTailUtf8Safe } from "./failure-anchors.js";
 import { truncateUtf8Safe as truncateUtf8 } from "./stable-json.js";
 import { getConfigSnapshot } from "./config.js";
 import { executeCode, inferLanguageFromFile, resolveExecTimeoutMs, runProcess, OUTPUT_CAP } from "./executor.js";
@@ -802,7 +802,7 @@ function buildCompactCheckSlot(slot, { minimal = false } = {}) {
     ...(slot.exitCode !== undefined ? { exitCode: slot.exitCode } : {}),
     ...(slot.timedOut ? { timedOut: true } : {}),
     ...(!minimal && typeof slot.command === "string" && slot.command
-      ? { command: truncateUtf8ForWire(slot.command, 64) }
+      ? { command: checkCommandPreview(slot.command, 64, slot.checkKey) }
       : {}),
     ...(count > 0 ? { unresolvedCount: count } : {}),
     ...(!minimal && slot.at ? { at: slot.at } : {})
@@ -887,7 +887,8 @@ function compactSessionCheckpointForBudget(cp, isOverBudget) {
         if (!Array.isArray(slot.unresolvedFailures)) continue;
         for (const item of slot.unresolvedFailures) {
           if (!item || typeof item !== "object" || typeof item[field] !== "string") continue;
-          const nextVal = truncateUtf8ForWire(item[field], cap);
+          const nextVal = field === "command"
+            ? checkCommandPreview(item.command, cap, item.checkKey) : truncateUtf8ForWire(item[field], cap);
           if (nextVal !== item[field]) {
             item[field] = nextVal;
             changed = true;

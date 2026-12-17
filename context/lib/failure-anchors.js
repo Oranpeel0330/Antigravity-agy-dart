@@ -3,7 +3,7 @@
  * failure log compaction. Extracted from hooks/filter-rules.mjs so MCP servers
  * do not eagerly load full CLI filter rules or json-crusher.js at startup.
  */
-import { truncateUtf8Safe } from "./stable-json.js";
+import { sha256Hex, truncateUtf8Safe } from "./stable-json.js";
 
 export const FAIL_ERROR_LINE_RE =
   /(?:(?:^|\b)(?:error|err!|fail(?:ed|ure)?|fatal|panic|exception|traceback|assertionerror|syntaxerror|typeerror|referenceerror|rangeerror|enoent|eacces|econnrefused|not\s+ok|segmentation fault|segfault)(?:\b|:|$)|(?:^|\s)[✖✗](?:\s|$)|\bERR_[A-Z0-9_]{3,}\b)/i;
@@ -46,6 +46,16 @@ export function truncateTailUtf8Safe(text, maxBytes) {
     }
   }
   return out;
+}
+
+// Display only. Never parse this abbreviation to decide what a retry covered.
+// A short discriminator also separates commands differing only in the middle.
+export function checkCommandPreview(command, budget, key = "") {
+  if (!command || Buffer.byteLength(command) <= budget) return command || "";
+  const gap = "…" + sha256Hex(key || command).slice(0, 8) + "…";
+  const available = budget - Buffer.byteLength(gap);
+  const head = Math.floor(available / 2);
+  return truncateUtf8Safe(command, head) + gap + truncateTailUtf8Safe(command, available - head);
 }
 
 /**

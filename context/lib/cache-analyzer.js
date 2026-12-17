@@ -1,4 +1,5 @@
 import { emptyHostIdleWakeups, idleWakeupMinutes } from "./idle-wakeup-guard.js";
+import { checkCommandPreview } from "./failure-anchors.js";
 import { computeStepCostUsd } from "./cache/profiles.js";
 import {
   bindCheckResults,
@@ -21,9 +22,7 @@ import {
   isNonConvergingPassCommand,
   isPureSetupClause,
   isReadOnlyClause,
-  isRealGitCommitCommand,
   isRealVerifyCommand,
-  isSuccessfulGitCommitOutput,
   isZeroMatchFilterCommand,
   normalizeStageCommandHead,
   parseRunCheckBlocks,
@@ -298,6 +297,10 @@ function compactFieldPayloadForCache(val, maxFieldChars) {
   return { changed: false, value: val };
 }
 
+// The display preview is shorter than the command error scan. Keep only
+// bounded diagnostic facts, privately keyed by the in-memory preview.
+const compactCommandEvidence = new WeakMap();
+
 function compactOversizedStepForCache(step, maxFieldChars = 4096) {
   if (!step || typeof step !== "object") return step;
   const typeUpper = String(step.type || "").trim().toUpperCase();
@@ -330,6 +333,17 @@ function compactOversizedStepForCache(step, maxFieldChars = 4096) {
       dst._origPayloadBytes = origMeasure.bytes;
       dst._origPayloadEstTokens = origMeasure.estTokens;
       dst._origContentBytes = origContentBytes;
+      if (typeof step.content === "string" && step.content !== dst.content) {
+        const ctx = createStepScanContext(step);
+        const canceled = isStepCanceledResult(step, "run_command", ctx);
+        const bgLaunch = isStepBackgroundLaunchResult(step, "run_command", ctx);
+        const timeoutOnly = isStepTimeoutOnlyResult(step, "run_command", ctx, bgLaunch);
+        const failed = isStepFailureResult(step, "run_command", ctx, { canceled, bgLaunch, timeoutOnly });
+        compactCommandEvidence.set(dst, {
+          canceled, bgLaunch, timeoutOnly, failed, exitCode: ctx.getCommandExitCode(),
+          errorDetails: failed ? ctx.getCommandErrorDetails() : null
+        });
+      }
     }
   }
   if (Array.isArray(step.media) && step.media.length > 0) {
@@ -1545,6 +1559,10 @@ const DIAG_UNATTRIBUTED_TOP_ERROR_RE =
   /^(?:error\s+TS\d{4}\s*:|[^\s].*?(?:\(\d+,\d+\)|:\d+(?::\d+)?)\s*[-:]?\s*error\b)/i;
 
 const ERROR_SCAN_MAX_CHARS = 8192;
+// Only the line-start test runs over a full command. Do not let whitespace
+// cross line boundaries or feed an unbounded body to the diagnostic regexes.
+const COMMAND_FAILURE_LINE_RE =
+  /^[^\S\r\n\u2028\u2029]*(?:AssertionError|TypeError|SyntaxError|ReferenceError|ImportError|ModuleNotFoundError|ValueError|NameError|AttributeError|KeyError|IndexError|FileNotFoundError|RuntimeError|IndentationError|ZeroDivisionError|ZodError|✖\s+|not ok\s+\d+|FAIL\s+\S)/m;
 
 function getStepErrorScanText(step, maxChars = ERROR_SCAN_MAX_CHARS) {
   if (!step || typeof step !== "object") return "";
@@ -1572,6 +1590,7 @@ function extractHarnessExitCodeFromHeader(headerPart) {
 }
 
 function createStepScanContext(step) {
+  let commandErrorIndex;
   let scanTextComputed = false;
   let scanText = "";
   let splitHeaderBody = null;
@@ -1580,8 +1599,23 @@ function createStepScanContext(step) {
   let headerHasRealError = null;
   let headerExitCode = undefined;
   let trustedHeaderExitCode = undefined;
+  let commandExitCode;
 
   return {
+    getCommandErrorIndex() {
+      if (commandErrorIndex === undefined) {
+        commandErrorIndex = typeof step.content === "string" ? step.content.search(COMMAND_FAILURE_LINE_RE) : -1;
+      }
+      return commandErrorIndex;
+    },
+    getCommandErrorDetails() {
+      const i = this.getCommandErrorIndex();
+      const body = step.content;
+      if (i < ERROR_SCAN_MAX_CHARS || i >= body.length - ERROR_SCAN_MAX_CHARS) return extractCheckErrorDetails(body);
+      // Detach a middle excerpt so a cached diagnostic cannot pin the original log.
+      const window = Buffer.from(body.slice(i, i + ERROR_SCAN_MAX_CHARS)).toString("utf8");
+      return extractCheckErrorDetails(window);
+    },
     getScanText() {
       if (!scanTextComputed) {
         scanText = getStepErrorScanText(step);
@@ -1618,6 +1652,19 @@ function createStepScanContext(step) {
         trustedHeaderExitCode = extractHarnessExitCodeFromHeader(this.getTrustedSplit().trustedHeader);
       }
       return trustedHeaderExitCode;
+    },
+    getCommandExitCode() {
+      const code = step.exit_code ?? step.exitCode;
+      if (Number.isFinite(code)) return code;
+      // A quoted "Command output:" in stdout cannot turn arbitrary preceding
+      // text into a host header. Only accept the leading metadata lines.
+      if (commandExitCode === undefined) {
+        const { hasOutputSection, headerPart } = this.getSplitHeaderBody();
+        commandExitCode = hasOutputSection
+          ? extractHarnessExitCodeFromHeader(splitTrustedHarnessMetadataAndBody(headerPart, false).trustedHeader)
+          : this.getTrustedHeaderExitCode();
+      }
+      return commandExitCode;
     },
     getBodyHasRealError() {
       if (bodyHasRealError === null) {
@@ -1673,10 +1720,15 @@ function splitHarnessHeaderAndOutput(text) {
   };
 }
 
+function hasExplicitToolError(step, bareTool) {
+  return step.status === "ERROR" || step.is_error === true || step.isError === true ||
+    (bareTool === "run_command" && /^(?:error|failed|failure)$/i.test(step.status));
+}
+
 function isStepBackgroundLaunchResult(step, bareTool = "", scanCtx = null) {
   if (!step || typeof step !== "object") return false;
   if (bareTool !== "run_command") return false;
-  if (step.status === "ERROR" || step.is_error === true || step.isError === true) return false;
+  if (hasExplicitToolError(step, bareTool)) return false;
   const code = step.exit_code ?? step.exitCode;
   if (typeof code === "number") return false;
   const ctx = scanCtx || createStepScanContext(step);
@@ -2453,8 +2505,8 @@ function isStepFailureResult(step, bareTool = "", scanCtx = null, precomputed = 
       ? precomputed.timeoutOnly
       : isStepTimeoutOnlyResult(step, bareTool, ctx, bgLaunch);
   if (timeoutOnly) return false;
-  if (step.status === "ERROR" || step.is_error === true || step.isError === true) return true;
-  const code = step.exit_code ?? step.exitCode;
+  if (hasExplicitToolError(step, bareTool)) return true;
+  const code = bareTool === "run_command" ? ctx.getCommandExitCode() : step.exit_code ?? step.exitCode;
   if (typeof code === "number" && code !== 0) return true;
   const text = ctx.getScanText();
   if (!text) return false;
@@ -2476,13 +2528,7 @@ function isStepFailureResult(step, bareTool = "", scanCtx = null, precomputed = 
   if (/(?:exit(?:ed)?(?:\s+with)?\s+code|FAIL\s*\(exit)\s*:?\s*[1-9]\d*/i.test(text)) {
     return true;
   }
-  if (
-    /(?:^|\n)\s*(?:AssertionError|TypeError|SyntaxError|ReferenceError|ImportError|ModuleNotFoundError|ValueError|NameError|AttributeError|KeyError|IndexError|FileNotFoundError|RuntimeError|IndentationError|ZeroDivisionError|ZodError|✖\s+|not ok\s+\d+|FAIL\s+\S)/m.test(
-      text
-    )
-  ) {
-    return true;
-  }
+  if (bareTool === "run_command" ? ctx.getCommandErrorIndex() >= 0 : COMMAND_FAILURE_LINE_RE.test(text)) return true;
   const failCountMatch = text.match(/\b(\d+)\s+failed\b/i);
   if (failCountMatch && Number(failCountMatch[1]) > 0) {
     return true;
@@ -3468,6 +3514,65 @@ export function inspectTranscriptCompaction(transcriptPath, options = {}) {
   return inspectTranscriptReadState(transcriptPath, options).compactionEvent;
 }
 
+function matchesDisplacedCheck(call, row, isFailure) {
+  if (!isCheckOrVerifyCall(call)) return false;
+  const { rawName, bareTool } = unwrapEffectiveTool(call);
+  const tool = String(row.tool_name ?? row.toolName ?? row.tool ?? row.name ?? "").trim();
+  if (tool) {
+    const unprefix = name => name.replace(/^mcp_{1,2}agy[-_]dart_fast_{1,2}(?=run_checks$|apply_edits$)/, "");
+    return tool === rawName || unprefix(tool) === unprefix(bareTool);
+  }
+  // A plain GENERIC note is not evidence of a successful retry.
+  return row.type === "TOOL_RESULT" || Number.isFinite(row.exit_code ?? row.exitCode) || isFailure(row, bareTool);
+}
+
+// Use the same ownership in both directions. Explicit IDs take precedence,
+// and a legacy positional receipt must not claim a call with a named result.
+function indexTurnResults(calls, results, isFailure) {
+  const byId = new Map();
+  const byCall = [];
+  let ambiguous;
+  const key = value => value != null && String(value).trim() ? String(value) : null;
+  const ids = calls.map((call, index) => {
+    const id = key(call?.id ?? call?.tool_call_id ?? call?.call_id ?? call?.toolCallId);
+    if (id) {
+      if (byId.has(id)) (ambiguous ??= new Set()).add(id);
+      byId.set(id, index);
+    }
+    return id;
+  });
+  const owners = results.map((row, i) => {
+    const id = key(row.tool_call_id ?? row.call_id ?? row.toolCallId);
+    const index = byId.get(id);
+    if (index === undefined) return id && ids[i] ? -1 : undefined;
+    if (byCall[index]) (ambiguous ??= new Set()).add(id);
+    byCall[index] = row;
+    return index;
+  });
+  // An identified sibling can occupy the position of an ID-less check.
+  // Move only the one receipt left after all other IDs matched one-to-one.
+  if (!ambiguous && calls.length > 1 && calls.length === results.length) {
+    const i = owners.indexOf(undefined);
+    if (i >= 0 && byCall[i] && owners.every((owner, j) => j === i || owner >= 0)) {
+      const index = calls.findIndex((_, j) => !byCall[j]);
+      if (matchesDisplacedCheck(calls[index], results[i], isFailure)) {
+        owners[i] = index;
+        byCall[index] = results[i];
+      }
+    }
+  }
+  for (let i = 0; i < results.length && i < calls.length; i++) {
+    if (owners[i] !== undefined || byCall[i]) continue;
+    owners[i] = i;
+    byCall[i] = results[i];
+  }
+  return { ids, owners, byCall, ambiguous };
+}
+
+function commandCheck(command, cwdKey) {
+  return { command, cwdKey, kind: classifyCheckKind("", command), name: formatCheckDisplayName("", command) };
+}
+
 /**
  * Analyze a single transcript session's steps for server-side KV-cache / Prompt Cache
  * hit rates, model-aware dynamic watermarks & TTL, cache-bust attribution, wasted re-prefill
@@ -3685,11 +3790,13 @@ export function analyzeTranscriptCache(steps, options = {}) {
     command = "",
     exitCode = null,
     body = "",
+    errorDetails = null,
     files = [],
     editEpoch: recEpoch = editEpoch,
     stepIndex = -1,
     launchStep = -1,
     at = null,
+    receipt = null,
     missingDetails = false,
     missingFailureCount = 0,
     summaryHeader = "",
@@ -3705,14 +3812,13 @@ export function analyzeTranscriptCache(steps, options = {}) {
     const safeName = missingDetails && !name && !command
       ? (summaryHeader || "run_checks")
       : formatCheckDisplayName(name, command);
-    const cleanCmd = String(command || "").trim().slice(0, 140);
+    const cleanCmd = String(command || "").trim();
     const cleanFiles = Array.from(new Set(files || []))
       .filter(Boolean)
       .map((f) => shortTargetLabel(f, 48))
       .slice(0, 3);
     const effectiveLaunchStep = launchStep >= 0 ? launchStep : stepIndex;
-    const fullCmdForId = String(command || "").trim() || cleanCmd;
-    const identity = extractCheckIdentity(safeKind, name, fullCmdForId, { missingDetails, batchKeys, cwdKey });
+    const identity = extractCheckIdentity(safeKind, name, cleanCmd, { missingDetails, batchKeys, cwdKey });
     const cleanBatchNames = Array.isArray(batchNames)
       ? Array.from(new Set(batchNames.map((n) => stripCheckDurationSuffix(n)).filter(Boolean))).slice(0, 4)
       : [];
@@ -3744,7 +3850,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     if (outcome === "fail") {
       const { firstErrorLine, errorExcerpt } = missingDetails
         ? { firstErrorLine: "", errorExcerpt: "" }
-        : extractCheckErrorDetails(body);
+        : errorDetails ?? extractCheckErrorDetails(body);
       const rec = {
         outcome: "fail",
         kind: safeKind,
@@ -3781,13 +3887,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
         seq: checkSeq,
         at: at || null
       };
+      options.onCheckFailure?.(rec, receipt);
       checkSlots.set(identity.checkKey, rec);
       latestCheck = rec;
       pushCheckHistory({ ...rec, _identity: undefined, _batchIdentities: undefined, stale: false, staleReason: null });
       return;
     }
     // outcome === "pass"
-    const passIdentities = extractCompoundPassIdentities(safeKind, name, command || cleanCmd, cwdKey);
+    const passIdentities = extractCompoundPassIdentities(safeKind, name, cleanCmd, cwdKey);
     if (passIdentities.length === 0) return;
     const prevSameSlot = checkSlots.get(identity.checkKey);
     if (prevSameSlot?.outcome === "fail" && !canSupersede(prevSameSlot, recEpoch, stepIndex)) return;
@@ -3931,9 +4038,9 @@ export function analyzeTranscriptCache(steps, options = {}) {
     if (!taskId || !pendingBgChecks.has(taskId)) return;
     const task = pendingBgChecks.get(taskId);
     pendingBgChecks.delete(taskId);
-    const taskKind = classifyCheckKind("", task.cmdStr);
-    const taskName = formatCheckDisplayName("", task.cmdStr);
-    const taskIdentity = extractCheckIdentity(taskKind, taskName, task.cmdStr, { cwdKey: defaultCheckDirectory });
+    const check = commandCheck(task.cmdStr, task.cwdKey);
+    const { kind: taskKind, name: taskName } = check;
+    const taskIdentity = extractCheckIdentity(taskKind, taskName, task.cmdStr, { cwdKey: check.cwdKey });
     const cleanTaskFiles = Array.from(new Set(task.filesAtLaunch || []))
       .filter(Boolean)
       .map((f) => shortTargetLabel(f, 48))
@@ -3962,7 +4069,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           kind: taskKind,
           checkKey: taskIdentity.checkKey,
           name: taskName,
-          command: String(task.cmdStr || "").trim().slice(0, 140),
+          command: String(task.cmdStr || "").trim(),
           exitCode: exitCode === 124 ? 124 : null,
           firstErrorLine: "",
           errorExcerpt: "",
@@ -3985,9 +4092,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       }
       recordCheckOutcome({
         outcome: "timeout",
-        kind: taskKind,
-        name: taskName,
-        command: task.cmdStr,
+        ...check,
         exitCode,
         body: bodyText,
         files: task.filesAtLaunch,
@@ -4007,7 +4112,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           kind: taskKind,
           checkKey: taskIdentity.checkKey,
           name: taskName,
-          command: String(task.cmdStr || "").trim().slice(0, 140),
+          command: String(task.cmdStr || "").trim(),
           exitCode: 0,
           firstErrorLine: "",
           errorExcerpt: "",
@@ -4028,9 +4133,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       }
       recordCheckOutcome({
         outcome: "pass",
-        kind: taskKind,
-        name: taskName,
-        command: task.cmdStr,
+        ...check,
         exitCode: 0,
         body: bodyText,
         files: task.filesAtLaunch,
@@ -4070,7 +4173,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           kind: taskKind,
           checkKey: taskIdentity.checkKey,
           name: taskName,
-          command: String(task.cmdStr || "").trim().slice(0, 140),
+          command: String(task.cmdStr || "").trim(),
           exitCode: typeof exitCode === "number" && exitCode > 0 ? exitCode : 1,
           firstErrorLine,
           errorExcerpt,
@@ -4093,9 +4196,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       }
       recordCheckOutcome({
         outcome: "fail",
-        kind: taskKind,
-        name: taskName,
-        command: task.cmdStr,
+        ...check,
         exitCode,
         body: bodyText,
         files: task.filesAtLaunch,
@@ -4174,7 +4275,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
     }
     let slot = byTool.get(key);
     if (!slot) {
-      slot = { bareTool: key, ctx, canceled: undefined, bgLaunch: undefined, timeoutOnly: undefined, failed: undefined };
+      slot = { bareTool: key, ctx, ...(key === "run_command" && compactCommandEvidence.get(stepObj)) };
       byTool.set(key, slot);
     }
     return slot;
@@ -4594,10 +4695,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
 
     // Collect immediately following tool result steps (GENERIC / TOOL_RESULT) before next PLANNER_RESPONSE / USER_INPUT
     const followingResults = [];
+    let nextTurnAt;
     for (let j = i + 1; j < normalizedSteps.length; j++) {
       const nxt = normalizedSteps[j];
       if (!nxt || typeof nxt !== "object") continue;
-      if (nxt.type === "PLANNER_RESPONSE" || nxt.type === "USER_INPUT") break;
+      if (nxt.type === "PLANNER_RESPONSE" || nxt.type === "USER_INPUT") {
+        nextTurnAt = nxt.created_at;
+        break;
+      }
       if (nxt.type === "GENERIC" || nxt.type === "TOOL_RESULT") {
         followingResults.push(nxt);
       }
@@ -4606,33 +4711,11 @@ export function analyzeTranscriptCache(steps, options = {}) {
     const currTurnTools = [];
     const turnEditedFiles = [];
     let turnRanSyncCheck = false;
-    const callBareTools = [];
     const callInfoList = [];
-    const callInfoById = new Map();
     const turnLaunchedBgChecks = [];
-    const resultByCallId = new Map();
-    const bareToolByCallId = new Map();
-    let ambiguousCallIds;
-    const precomputedBareTools = [];
-    for (const r of followingResults) {
-      const rid = r?.tool_call_id ?? r?.call_id ?? r?.toolCallId ?? null;
-      if (rid !== null && rid !== undefined && String(rid).trim() !== "") {
-        if (resultByCallId.has(String(rid))) (ambiguousCallIds ??= new Set()).add(String(rid));
-        resultByCallId.set(String(rid), r);
-      }
-    }
-    if (Array.isArray(step.tool_calls)) {
-      for (let callIdx = 0; callIdx < step.tool_calls.length; callIdx++) {
-        const call = step.tool_calls[callIdx];
-        const desc = getCallDesc(call);
-        precomputedBareTools.push(desc.bareTool);
-        const callId = call?.id ?? call?.tool_call_id ?? call?.call_id ?? null;
-        if (callId !== null && callId !== undefined && String(callId).trim() !== "") {
-          if (bareToolByCallId.has(String(callId))) (ambiguousCallIds ??= new Set()).add(String(callId));
-          bareToolByCallId.set(String(callId), desc.bareTool);
-        }
-      }
-    }
+    const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
+    const callBareTools = calls.map(call => getCallDesc(call).bareTool);
+    const pairs = indexTurnResults(calls, followingResults, memoIsStepFailure);
     const isStepLevelAborted =
       step.aborted === true ||
       step.cancelled === true ||
@@ -4642,14 +4725,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
       );
     const allFollowingCanceled =
       followingResults.length > 0 &&
-      followingResults.every((r, rIdx) => {
-        const rid = r?.tool_call_id ?? r?.call_id ?? r?.toolCallId ?? null;
-        const rBareTool =
-          (rid !== null && rid !== undefined && bareToolByCallId.get(String(rid))) ||
-          precomputedBareTools[rIdx] ||
-          "";
-        return memoIsStepCanceled(r, rBareTool);
-      });
+      followingResults.every((r, rIdx) => memoIsStepCanceled(r, callBareTools[pairs.owners[rIdx]]));
     const isTurnAborted = isStepLevelAborted || allFollowingCanceled;
 
     // Pre-collect non-canceled edited project paths & metadata for this turn so parallel tool_calls
@@ -4664,8 +4740,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         const args = getCallArgs(call);
         const eff = unwrapEffectiveTool(call);
         const desc = getCallDesc(call);
-        const callId = call?.id ?? call?.tool_call_id ?? call?.call_id ?? null;
-        const callIdKey = callId !== null && callId !== undefined && String(callId).trim() !== "" ? String(callId) : null;
+        const callIdKey = pairs.ids[callIdx];
         const isCheckCall = isCheckOrVerifyCall(call);
         const isRunChecks = desc.bareTool === "run_checks" || /(?:^|_)run_checks$/.test(desc.bareTool);
         const isManageTask = desc.bareTool === "manage_task" || /(?:^|_)manage_task$/.test(desc.bareTool);
@@ -4677,7 +4752,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           desc.bareTool === "apply_edits" || /(?:^|_)apply_edits$/.test(desc.bareTool);
         const verifyCmdStr = isApplyEditsCall ? extractApplyEditsVerifyCommand(eff.args) : "";
         const isDaemon = isTruthyBooleanArg(eff.args?.IsDaemon ?? eff.args?.isDaemon);
-        const matchedResult = (callIdKey && resultByCallId.get(callIdKey)) || followingResults[callIdx];
+        const matchedResult = pairs.byCall[callIdx];
         const callCanceled = matchedResult ? memoIsStepCanceled(matchedResult, desc.bareTool) : false;
         if (
           !stepIsSubagent &&
@@ -4687,7 +4762,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
         ) {
           turnCalledCtxResume = true;
           const resultId = matchedResult?.tool_call_id ?? matchedResult?.call_id ?? matchedResult?.toolCallId;
-          const paired = callIdKey ? !ambiguousCallIds?.has(callIdKey) && resultId != null && String(resultId) === callIdKey :
+          const paired = callIdKey ? !pairs.ambiguous?.has(callIdKey) && resultId != null && String(resultId) === callIdKey :
             resultId == null && step.tool_calls.length === 1 && followingResults.length === 1 &&
               (matchedResult?.type === "TOOL_RESULT" || matchedResult?.tool_name || matchedResult?.toolName);
           if (paired && deliveredResume(step, call, eff.args, matchedResult, optionConvId)) turnDeliveredCtxResume = true;
@@ -4820,7 +4895,6 @@ export function analyzeTranscriptCache(steps, options = {}) {
           callIsBgLaunch,
           callIsZeroMatchFilter
         } = preparedCalls[callIdx];
-        callBareTools.push(desc.bareTool);
 
         const callMeasure = estimateTextTokens(serializeToolCallPayload(call));
         compRaw.toolCalls.bytes += callMeasure.bytes;
@@ -4844,7 +4918,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
           consumed: false
         };
         pendingToolCalls.push(callMeta);
-        const commands = isRunChecks ? runCheckCommands(eff.args?.commands, eff.args?.cwd, step.cwd || options.workspaceCwd) : [];
+        // Resolve all check directories once, while the launching workspace
+        // and unabridged arguments are still available.
+        const commands = isCheckCall ? runCheckCommands(
+          isRunChecks ? eff.args?.commands : [isApplyEditsCall ? eff.args?.verify : cmdStr],
+          cmdStr ? eff.args?.Cwd ?? eff.args?.cwd : eff.args?.cwd,
+          step.cwd || options.workspaceCwd
+        ) : [];
+        const cwdKey = commands[0]?.cwdKey ?? defaultCheckDirectory;
         const runChecksEval =
           isRunChecks && matchedResult && !callCanceled && !callIsBgLaunch
             ? evaluateRunChecksResult(
@@ -4856,6 +4937,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           bareTool: desc.bareTool,
           args: eff.args,
           cmdStr,
+          cwdKey,
           verifyCmdStr,
           isDaemon,
           isCheckCall,
@@ -4869,11 +4951,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           callIsZeroMatchFilter
         };
         callInfoList.push(callInfo);
-        if (callIdKey) {
-          pendingCallsById.set(callIdKey, callMeta);
-          bareToolByCallId.set(callIdKey, desc.bareTool);
-          callInfoById.set(callIdKey, callInfo);
-        }
+        if (callIdKey) pendingCallsById.set(callIdKey, callMeta);
         const callFailed =
           !matchedResult || callCanceled || callIsBgLaunch || callIsZeroMatchFilter
             ? false
@@ -4906,7 +4984,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
               if (!isDaemon) {
                 const bgTaskId = extractBackgroundTaskIdFromLaunch(matchedResult);
                 if (bgTaskId) {
-                  turnLaunchedBgChecks.push({ taskId: bgTaskId, cmdStr });
+                  turnLaunchedBgChecks.push({ taskId: bgTaskId, cmdStr, cwdKey });
                 }
               }
             } else if (
@@ -5033,19 +5111,17 @@ export function analyzeTranscriptCache(steps, options = {}) {
         let turnHasConvergingPass = false;
         for (let rIdx = 0; rIdx < followingResults.length; rIdx++) {
           const r = followingResults[rIdx];
-          const rid = r?.tool_call_id ?? r?.call_id ?? r?.toolCallId ?? null;
-          const info =
-            (rid !== null && rid !== undefined && callInfoById.get(String(rid))) || callInfoList[rIdx] || null;
-          const bareTool =
-            (rid !== null && rid !== undefined && bareToolByCallId.get(String(rid))) ||
-            info?.bareTool ||
-            callBareTools[rIdx] ||
-            "";
-          if (memoIsStepCanceled(r, bareTool) || memoIsStepBgLaunch(r, bareTool)) {
+          const info = callInfoList[pairs.owners[rIdx]];
+          if (!info) continue;
+          const { bareTool } = info;
+          // A line above the parser limit has no outcome. Its empty stub
+          // must not count as a successful retry of a previous failure.
+          if (r._oversizedStub || memoIsStepCanceled(r, bareTool) || memoIsStepBgLaunch(r, bareTool)) {
             continue;
           }
           const rText = typeof r?.content === "string" ? r.content : "";
-          if (info?.isRunChecks) {
+          const receipt = options.onCheckFailure && { commands: info.commands, at: r.created_at, nextTurnAt };
+          if (info.isRunChecks) {
             const rc =
               info.runChecksEval && info.matchedResult === r
                 ? info.runChecksEval
@@ -5076,6 +5152,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
                     command: blk.cmd,
                     exitCode: blk.exitCode,
                     body: blk.body,
+                    receipt,
                     missingDetails: Boolean(blk.missingDetails),
                     missingFailureCount: Number(blk.missingFailureCount || 0),
                     summaryHeader: blk.summaryHeader || "",
@@ -5137,12 +5214,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
               continue;
             }
             const verifyCmd = info.verifyCmdStr || "";
-            const check = {
-              cwdKey: runCheckCommands([info.args.verify], info.args.cwd, step.cwd || options.workspaceCwd)[0]?.cwdKey,
-              kind: classifyCheckKind("", verifyCmd),
-              name: formatCheckDisplayName("", verifyCmd),
-              command: verifyCmd
-            };
+            const check = commandCheck(verifyCmd, info.cwdKey);
             const effectiveVerifyBody = ae.verifyBody !== null && ae.verifyBody !== undefined ? ae.verifyBody : rText;
             if (ae.verifyStatus === "fail") {
               checkFailedResults.push(
@@ -5151,6 +5223,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
               turnCheckEvents.push({
                 outcome: "fail",
                 ...check,
+                receipt,
                 exitCode: typeof ae.verifyExitCode === "number" && ae.verifyExitCode > 0 ? ae.verifyExitCode : 1,
                 body: effectiveVerifyBody
               });
@@ -5177,58 +5250,40 @@ export function analyzeTranscriptCache(steps, options = {}) {
             }
             continue;
           }
-          if (
-            bareTool === "run_command" &&
-            isRealGitCommitCommand(info?.cmdStr || "") &&
-            !memoIsStepFailure(r, bareTool) &&
-            !memoIsStepTimeoutOnly(r, bareTool) &&
-            isSuccessfulGitCommitOutput(rText)
-          ) {
-            for (const [slotKey, slot] of Array.from(checkSlots.entries())) {
-              if (slot && slot.outcome === "fail" && (slot.stepIndex ?? -1) < i) {
-                checkSlots.delete(slotKey);
-              }
-            }
-            if (latestCheck && latestCheck.outcome === "fail" && (latestCheck.stepIndex ?? -1) < i) {
-              latestCheck = null;
-            }
-          }
           if (!info?.isCheckCall) {
             continue;
           }
-          const checkCmdForEvent = bareTool === "run_command" ? info?.cmdStr || "" : "";
-          const checkCode =
-            typeof (r?.exit_code ?? r?.exitCode) === "number"
-              ? (r?.exit_code ?? r?.exitCode)
-              : getStepScanCtx(r).getHeaderExitCode();
+          const check = commandCheck(info.cmdStr, info.cwdKey);
+          const evidence = bareTool === "run_command" && compactCommandEvidence.get(r);
+          const checkCode = bareTool === "run_command"
+            ? evidence ? evidence.exitCode : getStepScanCtx(r).getCommandExitCode()
+            : r.exit_code ?? r.exitCode ?? getStepScanCtx(r).getHeaderExitCode();
           if (memoIsStepFailure(r, bareTool)) {
             checkFailedResults.push(r);
             turnCheckEvents.push({
               outcome: "fail",
-              kind: classifyCheckKind("", checkCmdForEvent),
-              name: formatCheckDisplayName("", checkCmdForEvent),
-              command: checkCmdForEvent,
+              ...check,
               exitCode: typeof checkCode === "number" && checkCode > 0 ? checkCode : 1,
+              errorDetails: bareTool === "run_command"
+                ? evidence?.errorDetails ?? getStepScanCtx(r).getCommandErrorDetails() : null,
               body: rText
             });
           } else if (memoIsStepTimeoutOnly(r, bareTool)) {
             turnCheckTimedOutOnly = true;
             turnCheckEvents.push({
               outcome: "timeout",
-              kind: classifyCheckKind("", checkCmdForEvent),
-              name: formatCheckDisplayName("", checkCmdForEvent),
-              command: checkCmdForEvent,
+              ...check,
               exitCode: checkCode === 124 ? 124 : null,
               body: rText
             });
           } else if (bareTool === "run_command") {
-            if (isConvergingVerifyCommand(info.cmdStr)) {
+            const pending = /^(?:RUNNING|PENDING|QUEUED|IN_PROGRESS)$/i.test(r.status);
+            const completed = checkCode === 0 || r.status === "SUCCESS" || rText.trim();
+            if (!pending && completed && isConvergingVerifyCommand(info.cmdStr)) {
               turnHasConvergingPass = true;
               turnCheckEvents.push({
                 outcome: "pass",
-                kind: classifyCheckKind("", info.cmdStr),
-                name: formatCheckDisplayName("", info.cmdStr),
-                command: info.cmdStr,
+                ...check,
                 exitCode: 0,
                 body: rText
               });
@@ -5249,12 +5304,14 @@ export function analyzeTranscriptCache(steps, options = {}) {
               name: ev.name,
               command: ev.command,
               exitCode: ev.exitCode,
+              errorDetails: ev.errorDetails,
               body: ev.body,
               files: eventFiles,
               editEpoch,
               launchStep: i,
               stepIndex: i,
               at: step.created_at || null,
+              receipt: ev.receipt,
               missingDetails: Boolean(ev.missingDetails),
               missingFailureCount: Number(ev.missingFailureCount || 0),
               summaryHeader: ev.summaryHeader || "",
@@ -5293,6 +5350,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           for (const bg of turnLaunchedBgChecks) {
             pendingBgChecks.set(bg.taskId, {
               cmdStr: bg.cmdStr,
+              cwdKey: bg.cwdKey,
               launchEditEpoch: editEpoch,
               launchStep: i,
               canConverge: isConvergingVerifyCommand(bg.cmdStr),
@@ -6204,6 +6262,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
   const stripInternalCheckFields = (rec) => {
     if (!rec || typeof rec !== "object") return null;
     const { _identity, _batchIdentities, ...clean } = rec;
+    if (clean.command) clean.command = checkCommandPreview(redactSecrets(clean.command).text, 140, clean.checkKey);
     return clean;
   };
   // Expiration is a projection, never proof that a failed command passed.

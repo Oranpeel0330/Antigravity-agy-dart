@@ -21,6 +21,7 @@
  * modified files, failing checks, and open tasks.
  */
 import { hasLegacyBattleRoot } from "../context/lib/conversation-identity.js";
+import { checkCommandPreview } from "../context/lib/failure-anchors.js";
 import { executionReceiptsFromSteps, fastToolClaimsFromSteps } from "../context/lib/execution-receipts.js";
 import { matchesIdleWakeupAtEntry, recheckTranscriptAfterFlushGap } from "../context/lib/idle-wakeup-guard.js";
 import fs from "node:fs";
@@ -193,8 +194,11 @@ export function buildPostCompactAnchorText({
       item.unresolvedFailures.find(f => f?.checkKey && f.checkKey === item.checkKey);
     if (detail?.failureExcerpt && !detail.summary) item = detail;
     const name = item.name || detail?.name;
-    const cmd = flatten(name && item.command && name !== item.command
-      ? `${name}: ${item.command}` : String(item.command || name || label), 80);
+    const command = detail?.command || item.command;
+    const text = flatten(name && command && name !== command
+      ? `${name}: ${command}` : String(command || name || label), Infinity);
+    // Preserve the original character allowance. The final anchor has its own byte budget.
+    const cmd = text.length <= 80 ? text : checkCommandPreview(text, 80, item.checkKey);
     const dedupeKey = `${label}:${item.checkKey || cmd}`;
     if (seenFailLineKeys.has(dedupeKey)) return;
     seenFailLineKeys.add(dedupeKey);

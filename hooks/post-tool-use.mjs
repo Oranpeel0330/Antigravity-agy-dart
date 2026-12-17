@@ -1176,6 +1176,20 @@ export function verificationCheckpoint(signal, worktree, redactSecrets, filterRu
   return result;
 }
 
+// The stored failure determines whether evidence is needed. A short file
+// command can cover a long selector. Read receipts outside the write lock.
+export async function recordVerification(store, id, signal, worktree, redactSecrets, filters) {
+  const result = verificationCheckpoint(signal, worktree, redactSecrets, filters);
+  try {
+    const checkpoint = !result.timedOut && store.getSessionCheckpoint(id);
+    if (checkpoint && ensureCheckIdentitySync().hasLegacyChecks(checkpoint, true)) {
+      const { legacyCheckEvidence } = await import("../context/lib/session-recovery.js");
+      result.restoreLegacy = legacyCheckEvidence(id, checkpoint);
+    }
+  } catch { /* Missing historical evidence cannot invalidate the current receipt. */ }
+  store.recordVerificationResult(id, result);
+}
+
 export async function processPostToolPayload(rawPayload) {
   if (!rawPayload || typeof rawPayload !== "object") return;
   const payload = { ...rawPayload };
@@ -1276,30 +1290,7 @@ export async function processPostToolPayload(rawPayload) {
     (clearAllSession || paths.length > 0 || Boolean(failedReadTarget) || Boolean(verifySignal) || fs.existsSync(resolvedDbPath));
 
   const finishClaudeRead = claudeReadResult && payload.tool_use_id && fs.existsSync(resolvedDbPath);
-  let succeededGitCommit = false;
-  if (
-    bareToolLower === "run_command" &&
-    !responseIsError &&
-    !hasCancelledOrFailedSignal(payload) &&
-    payload.hook_event_name !== "PostToolUseFailure" &&
-    payload.is_interrupt !== true &&
-    resolvedDbPath &&
-    fs.existsSync(resolvedDbPath)
-  ) {
-    const rawRunCmd = String(args.CommandLine ?? args.commandLine ?? args.command ?? "");
-    if (/\bgit(?:\.exe)?\b[\s\S]*\bcommit\b/i.test(rawRunCmd)) {
-      await ensureCheckIdentityAsync();
-      if (
-        typeof checkIdentityMod?.isRealGitCommitCommand === "function" &&
-        checkIdentityMod.isRealGitCommitCommand(rawRunCmd) &&
-        (typeof checkIdentityMod?.isSuccessfulGitCommitOutput !== "function" ||
-          checkIdentityMod.isSuccessfulGitCommitOutput(responseText))
-      ) {
-        succeededGitCommit = true;
-      }
-    }
-  }
-  if (clearAllSession || paths.length > 0 || failedReadTarget || finishClaudeRead || verifySignal || succeededGitCommit || shouldTouchWatchdog || receipt || fastFingerprint) {
+  if (clearAllSession || paths.length > 0 || failedReadTarget || finishClaudeRead || verifySignal || shouldTouchWatchdog || receipt || fastFingerprint) {
     let store = null;
     try {
       const [{ ContextModeStore }, { redactSecrets }, watchdogLeaseMod, filterRulesMod] = await Promise.all([
@@ -1495,13 +1486,7 @@ export async function processPostToolPayload(rawPayload) {
         }
       }
       if (verifySignal) {
-        store.recordVerificationResult(effectiveRootSessionId,
-          verificationCheckpoint(verifySignal, cwd, redactSecrets, filterRulesMod));
-      }
-      if (succeededGitCommit && typeof store.clearFailuresOnCommit === "function") {
-        try {
-          store.clearFailuresOnCommit(effectiveRootSessionId, { worktree: cwd });
-        } catch {}
+        await recordVerification(store, effectiveRootSessionId, verifySignal, cwd, redactSecrets, filterRulesMod);
       }
       if (
         shouldTouchWatchdog &&
