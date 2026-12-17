@@ -23,6 +23,7 @@ import (
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
 	"agy-dart/internal/store"
+	"agy-dart/internal/transcript"
 	"agy-dart/internal/utf8cap"
 )
 
@@ -445,7 +446,7 @@ func rhStepTimeMs(step map[string]any) (int64, bool) {
 }
 
 func rhOwnedStep(step map[string]any, convID string) bool {
-	if step == nil {
+	if step == nil || transcript.IsSubagentStepMap(step) {
 		return false
 	}
 	for _, k := range []string{"subagent", "is_subagent", "isSubagent", "isSidechain"} {
@@ -1371,6 +1372,90 @@ func rhStepIsCompactionBoundary(step map[string]any, tUpper string) bool {
 	return false
 }
 
+type rhMeasuredTurn struct {
+	offset        int64
+	stepIndex     int
+	hasStepIndex  bool
+	timeMs        int64
+	hasTime       bool
+	model         string
+	contextTokens int
+}
+
+func rhMeasuredTurnFromStep(step map[string]any, offset int64) *rhMeasuredTurn {
+	if step == nil || rhFailedStep(step) {
+		return nil
+	}
+	u := transcript.ExtractStepUsageMap(step)
+	if u.ContextTokens <= 0 {
+		return nil
+	}
+	stepIdx, hasIdx := transcript.ParseExplicitStepIndex(step)
+	tMs, hasT := rhStepTimeMs(step)
+	var msgModel string
+	if msg, ok := step["message"].(map[string]any); ok {
+		msgModel = strMapStr(msg, "model")
+	}
+	model := firstNonEmptyRH(strMapStr(step, "model"), strMapStr(step, "model_name"), msgModel)
+	return &rhMeasuredTurn{
+		offset:        offset,
+		stepIndex:     stepIdx,
+		hasStepIndex:  hasIdx,
+		timeMs:        tMs,
+		hasTime:       hasT,
+		model:         model,
+		contextTokens: u.ContextTokens,
+	}
+}
+
+func rhLatestMeasuredBoundary(turns []*rhMeasuredTurn) *rhMeasuredTurn {
+	if len(turns) < 2 {
+		return nil
+	}
+	first := make(map[int]*rhMeasuredTurn, len(turns))
+	normalized := make([]*rhMeasuredTurn, 0, len(turns))
+	seen := make(map[int]int, len(turns))
+	for _, turn := range turns {
+		if !turn.hasStepIndex {
+			normalized = append(normalized, turn)
+			continue
+		}
+		if _, ok := first[turn.stepIndex]; !ok {
+			first[turn.stepIndex] = turn
+		}
+		if pos, exists := seen[turn.stepIndex]; exists {
+			normalized[pos] = turn
+		} else {
+			seen[turn.stepIndex] = len(normalized)
+			normalized = append(normalized, turn)
+		}
+	}
+
+	var prev *rhMeasuredTurn
+	activeModel := ""
+	var boundary *rhMeasuredTurn
+	for _, turn := range normalized {
+		if prev != nil && !(activeModel != "" && turn.model != "" && turn.model != activeModel) {
+			if shrunk, _ := transcript.DetectContextShrink(prev.contextTokens, turn.contextTokens); shrunk {
+				if turn.hasStepIndex {
+					if f, ok := first[turn.stepIndex]; ok {
+						boundary = f
+					} else {
+						boundary = turn
+					}
+				} else {
+					boundary = turn
+				}
+			}
+		}
+		if turn.model != "" {
+			activeModel = turn.model
+		}
+		prev = turn
+	}
+	return boundary
+}
+
 func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, convID, wsKey, cwd string, ig *ignore.Matcher, mirrors map[string]*rhMirrorEntry) (readHistoryLogMeta, []*rhPair, int64, int64, int64, bool, bool) {
 	f, err := os.Open(string(txPath))
 	if err != nil {
@@ -1396,6 +1481,7 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 	pendingLaunches := make(map[string]rhPendingLaunch)
 
 	var pairs []*rhPair
+	var turns []*rhMeasuredTurn
 	var batch *rhBatch
 	var boundary int64 = -1
 	var boundaryTime int64
@@ -1422,6 +1508,7 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 						switch {
 						case rhStepIsCompactionBoundary(step, tUpper):
 							batch = nil
+							turns = turns[:0]
 							boundary = offset
 							if tMs, ok := rhStepTimeMs(step); ok {
 								boundaryTime = tMs
@@ -1430,6 +1517,9 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 								}
 							}
 						case tUpper == "PLANNER_RESPONSE":
+							if turn := rhMeasuredTurnFromStep(step, offset); turn != nil {
+								turns = append(turns, turn)
+							}
 							batch = newRHBatch(offset, rawTrim, step)
 						case tUpper == "SYSTEM_MESSAGE":
 							batch = nil
@@ -1544,6 +1634,18 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 				break
 			}
 			break
+		}
+	}
+
+	if measured := rhLatestMeasuredBoundary(turns); measured != nil {
+		boundary = measured.offset
+		if measured.hasTime {
+			boundaryTime = measured.timeMs
+			if measured.timeMs > fileCheckpointTime {
+				fileCheckpointTime = measured.timeMs
+			}
+		} else {
+			boundaryTime = 0
 		}
 	}
 

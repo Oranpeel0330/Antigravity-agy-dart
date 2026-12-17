@@ -777,3 +777,293 @@ func TestDeliveredSubagentReportsRecoveryAndIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoCompactionTokenDropRecoveryAndControls(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "work")
+	brain := filepath.Join(base, "brain")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, fn := range []string{"alpha.txt", "beta.txt", "post.txt"} {
+		if err := os.WriteFile(filepath.Join(ws, fn), []byte("placeholder"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	buildPreBoundaryRows := func(prefix string) []map[string]any {
+		return []map[string]any{
+			{
+				"type":       "PLANNER_RESPONSE",
+				"step_index": 0,
+				"tool_calls": []any{map[string]any{"id": "read-1", "name": "read_file", "args": map[string]any{"Path": "alpha.txt"}}},
+			},
+			{
+				"type":         "TOOL_RESULT",
+				"step_index":   1,
+				"tool_call_id": "read-1",
+				"content":      prefix + " FILE_ALPHA_NEEDLE",
+			},
+			{
+				"type":       "PLANNER_RESPONSE",
+				"step_index": 2,
+				"tool_calls": []any{map[string]any{"id": "read-2", "name": "read_file", "args": map[string]any{"Path": "beta.txt"}}},
+			},
+			{
+				"type":         "TOOL_RESULT",
+				"step_index":   3,
+				"tool_call_id": "read-2",
+				"content":      prefix + " FILE_BETA_NEEDLE",
+			},
+			{
+				"type":       "PLANNER_RESPONSE",
+				"step_index": 4,
+				"tool_calls": []any{map[string]any{"id": "sub-direct", "name": "invoke_subagent", "args": map[string]any{"TypeName": "research"}}},
+			},
+			{
+				"type":         "TOOL_RESULT",
+				"step_index":   5,
+				"tool_call_id": "sub-direct",
+				"tool_name":    "invoke_subagent",
+				"content":      prefix + " DIRECT_REPORT_NEEDLE",
+				"tool_result":  map[string]any{"conversationId": "child-direct", "summary": prefix + " DIRECT_REPORT_NEEDLE"},
+			},
+			{
+				"type":       "PLANNER_RESPONSE",
+				"step_index": 6,
+				"tool_calls": []any{map[string]any{"id": "sub-async", "name": "default_api:invoke_subagent", "args": map[string]any{"TypeName": "research"}}},
+			},
+			{
+				"type":         "TOOL_RESULT",
+				"step_index":   7,
+				"tool_call_id": "sub-async",
+				"tool_name":    "invoke_subagent",
+				"content":      "Child started.",
+				"tool_result":  map[string]any{"conversationId": "child-host"},
+			},
+			{
+				"type":       "SYSTEM_MESSAGE",
+				"step_index": 8,
+				"source":     "SYSTEM",
+				"content":    "[Message] timestamp=2026-12-10T01:00:00Z sender=child-host priority=MESSAGE_PRIORITY_HIGH content=" + prefix + " HOST_REPORT_NEEDLE",
+			},
+		}
+	}
+
+	postBoundaryRows := func(prefix string, startStep int) []map[string]any {
+		return []map[string]any{
+			{
+				"type":       "PLANNER_RESPONSE",
+				"step_index": startStep,
+				"tool_calls": []any{map[string]any{"id": "read-post", "name": "read_file", "args": map[string]any{"Path": "post.txt"}}},
+			},
+			{
+				"type":         "TOOL_RESULT",
+				"step_index":   startStep + 1,
+				"tool_call_id": "read-post",
+				"content":      prefix + " POST_DROP_EXCLUDED",
+			},
+		}
+	}
+
+	// Verify both explicit CHECKPOINT and measured token-drop without CHECKPOINT.
+	cases := []struct {
+		name         string
+		sid          identity.ConvID
+		prefix       string
+		boundaryRows []map[string]any
+	}{
+		{
+			name:   "explicit_checkpoint",
+			sid:    identity.ConvID("conv-explicit-cp"),
+			prefix: "explicit-route",
+			boundaryRows: []map[string]any{
+				{"type": "CHECKPOINT", "step_index": 20, "compacted": true, "content": "compacted"},
+			},
+		},
+		{
+			name:   "measured_token_drop_no_checkpoint",
+			sid:    identity.ConvID("conv-token-drop"),
+			prefix: "tokendrop-route",
+			boundaryRows: []map[string]any{
+				{"type": "PLANNER_RESPONSE", "step_index": 20, "model": "same", "input_tokens": 155000, "cache_read_tokens": 70000, "output_tokens": 90},
+				{"type": "PLANNER_RESPONSE", "step_index": 21, "model": "same", "input_tokens": 4500, "cache_read_tokens": 80, "output_tokens": 90},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			logsDir := filepath.Join(brain, string(tc.sid), ".system_generated", "logs")
+			rows := append(buildPreBoundaryRows(tc.prefix), tc.boundaryRows...)
+			rows = append(rows, postBoundaryRows(tc.prefix, 22)...)
+			writeTranscriptJSONL(t, logsDir, "transcript.jsonl", rows)
+
+			dbPath := pathutil.Abs(filepath.Join(base, tc.name+".sqlite"))
+			db1, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d1 := Deps{
+				Store:                    func() (*store.DB, error) { return db1, nil },
+				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+				BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+				DisableDefaultBrainRoots: true,
+			}
+
+			resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(tc.sid)})
+			resPay := d1.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(tc.sid)}}).Fit(utf8cap.Budget(8800))
+			if resPay.IsError {
+				_ = db1.Close()
+				t.Fatalf("ctx_resume error: %s", resPay.Text)
+			}
+
+			allArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{tc.prefix}, "limit": 20})
+			allPay := d1.callSearch(context.Background(), mcp.Call{Args: allArgs, Meta: mcp.Meta{ConversationID: string(tc.sid)}}).Fit(utf8cap.Budget(8800))
+			var allRes struct {
+				TotalMatches int         `json:"totalMatches"`
+				Hits         []store.Hit `json:"hits"`
+			}
+			if err := json.Unmarshal([]byte(allPay.Text), &allRes); err != nil {
+				_ = db1.Close()
+				t.Fatalf("unmarshal all search: %v (%s)", err, allPay.Text)
+			}
+			if allRes.TotalMatches != 4 || len(allRes.Hits) != 4 {
+				_ = db1.Close()
+				t.Fatalf("expected 4 historical hits (2 reads + 2 reports), got %d (%s)", allRes.TotalMatches, allPay.Text)
+			}
+			if strings.Contains(allPay.Text, "POST_DROP_EXCLUDED") {
+				_ = db1.Close()
+				t.Fatalf("post-drop read must be excluded from pre-compaction history: %s", allPay.Text)
+			}
+
+			needles := []string{"FILE_ALPHA_NEEDLE", "FILE_BETA_NEEDLE", "DIRECT_REPORT_NEEDLE", "HOST_REPORT_NEEDLE"}
+			hitsByNeedle := make(map[string]store.Hit, len(needles))
+			for _, needle := range needles {
+				sArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{needle}})
+				sPay := d1.callSearch(context.Background(), mcp.Call{Args: sArgs, Meta: mcp.Meta{ConversationID: string(tc.sid)}}).Fit(utf8cap.Budget(8800))
+				var sr struct {
+					TotalMatches int         `json:"totalMatches"`
+					Hits         []store.Hit `json:"hits"`
+				}
+				if err := json.Unmarshal([]byte(sPay.Text), &sr); err != nil {
+					_ = db1.Close()
+					t.Fatal(err)
+				}
+				if sr.TotalMatches != 1 || len(sr.Hits) != 1 {
+					_ = db1.Close()
+					t.Fatalf("expected 1 hit for %s, got %s", needle, sPay.Text)
+				}
+				hitsByNeedle[needle] = sr.Hits[0]
+			}
+			if err := db1.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Reopen DB and verify every handle expands via sourceId + ord.
+			db2, err := store.Open(dbPath, store.MustExist, store.ServerProfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db2.Close()
+			d2 := Deps{
+				Store:                    func() (*store.DB, error) { return db2, nil },
+				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+				BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+				DisableDefaultBrainRoots: true,
+			}
+			for _, needle := range needles {
+				hit := hitsByNeedle[needle]
+				eArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sourceId": hit.SourceID, "ord": hit.Ord})
+				ePay := d2.callSearch(context.Background(), mcp.Call{Args: eArgs, Meta: mcp.Meta{ConversationID: string(tc.sid)}}).Fit(utf8cap.Budget(8800))
+				var win store.ChunkWindowResult
+				if err := json.Unmarshal([]byte(ePay.Text), &win); err != nil {
+					t.Fatalf("unmarshal expand for %s: %v (%s)", needle, err, ePay.Text)
+				}
+				if !strings.Contains(ePay.Text, `"found":true`) || len(win.Chunks) == 0 || !strings.Contains(win.Chunks[0].Body, needle) {
+					t.Fatalf("expected expanded chunk containing %s after DB reopen, got %s", needle, ePay.Text)
+				}
+			}
+		})
+	}
+
+	// Negative controls: no CHECKPOINT and no valid same-model token drop => 0 historical matches.
+	controls := []struct {
+		name string
+		rows []map[string]any
+	}{
+		{
+			name: "model_changed",
+			rows: []map[string]any{
+				{"type": "PLANNER_RESPONSE", "step_index": 20, "model": "same", "input_tokens": 155000, "cache_read_tokens": 70000, "output_tokens": 90},
+				{"type": "PLANNER_RESPONSE", "step_index": 21, "model": "other", "input_tokens": 4500, "cache_read_tokens": 80, "output_tokens": 90},
+			},
+		},
+		{
+			name: "flat_usage",
+			rows: []map[string]any{
+				{"type": "PLANNER_RESPONSE", "step_index": 20, "model": "same", "input_tokens": 155000, "cache_read_tokens": 70000, "output_tokens": 90},
+				{"type": "PLANNER_RESPONSE", "step_index": 21, "model": "same", "input_tokens": 152000, "cache_read_tokens": 69000, "output_tokens": 90},
+			},
+		},
+		{
+			name: "subagent_step",
+			rows: []map[string]any{
+				{"type": "PLANNER_RESPONSE", "step_index": 20, "model": "same", "input_tokens": 155000, "cache_read_tokens": 70000, "output_tokens": 90},
+				{"type": "PLANNER_RESPONSE", "step_index": 21, "model": "same", "subagent": true, "input_tokens": 4500, "cache_read_tokens": 80, "output_tokens": 90},
+			},
+		},
+		{
+			name: "failed_step",
+			rows: []map[string]any{
+				{"type": "PLANNER_RESPONSE", "step_index": 20, "model": "same", "input_tokens": 155000, "cache_read_tokens": 70000, "output_tokens": 90},
+				{"type": "PLANNER_RESPONSE", "step_index": 21, "model": "same", "status": "FAILED", "input_tokens": 4500, "cache_read_tokens": 80, "output_tokens": 90},
+			},
+		},
+		{
+			name: "same_step_index_coalesced",
+			rows: []map[string]any{
+				{"type": "PLANNER_RESPONSE", "step_index": 9, "model": "same", "input_tokens": 155000, "cache_read_tokens": 70000, "output_tokens": 90},
+				{"type": "PLANNER_RESPONSE", "step_index": 9, "model": "same", "input_tokens": 4500, "cache_read_tokens": 80, "output_tokens": 90},
+			},
+		},
+	}
+
+	for _, ctrl := range controls {
+		t.Run("control_"+ctrl.name, func(t *testing.T) {
+			sid := identity.ConvID("conv-ctrl-" + ctrl.name)
+			logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+			prefix := "ctrl-" + ctrl.name
+			rows := append(buildPreBoundaryRows(prefix), ctrl.rows...)
+			writeTranscriptJSONL(t, logsDir, "transcript.jsonl", rows)
+
+			dbPath := pathutil.Abs(filepath.Join(base, "ctrl-"+ctrl.name+".sqlite"))
+			db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			d := Deps{
+				Store:                    func() (*store.DB, error) { return db, nil },
+				Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+				BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+				DisableDefaultBrainRoots: true,
+			}
+
+			resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid)})
+			d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+
+			sArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{prefix}})
+			sPay := d.callSearch(context.Background(), mcp.Call{Args: sArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+			var sr struct {
+				TotalMatches int `json:"totalMatches"`
+			}
+			if err := json.Unmarshal([]byte(sPay.Text), &sr); err != nil {
+				t.Fatalf("unmarshal control search: %v (%s)", err, sPay.Text)
+			}
+			if sr.TotalMatches != 0 {
+				t.Fatalf("negative control %s expected 0 matches, got %d (%s)", ctrl.name, sr.TotalMatches, sPay.Text)
+			}
+		})
+	}
+}

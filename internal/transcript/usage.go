@@ -115,6 +115,15 @@ func ExtractStepUsage(raw json.RawMessage, modelHint ...string) StepUsage {
 	return extractStepUsageMap(step, hint)
 }
 
+// ExtractStepUsageMap extracts normalized token usage from a parsed transcript step map.
+func ExtractStepUsageMap(step map[string]any, modelHint ...string) StepUsage {
+	hint := ""
+	if len(modelHint) > 0 {
+		hint = modelHint[0]
+	}
+	return extractStepUsageMap(step, hint)
+}
+
 func extractStepUsageMap(step map[string]any, modelHint string) StepUsage {
 	if step == nil {
 		return StepUsage{}
@@ -445,6 +454,30 @@ func detectExplicitCompactionStep(step map[string]any) bool {
 	return false
 }
 
+const (
+	MildPruneMinPrevTokens = 12000
+	MildPruneKeepRatio     = 0.85
+	MildPruneMinDropTokens = 8000
+)
+
+// DetectContextShrink reports whether context tokens dropped sharply enough to indicate
+// automatic compaction (severe) or mild pruning (shrunk without severe).
+func DetectContextShrink(prevTokens, currTokens int) (shrunk bool, severe bool) {
+	if prevTokens <= 0 || currTokens <= 0 {
+		return false, false
+	}
+	severe = prevTokens >= MinCacheableContextTokens && float64(currTokens) < float64(prevTokens)*BustDropRatio
+	mild := prevTokens >= MildPruneMinPrevTokens &&
+		float64(currTokens) < float64(prevTokens)*MildPruneKeepRatio &&
+		(prevTokens-currTokens) >= MildPruneMinDropTokens
+	return severe || mild, severe
+}
+
+// ParseExplicitStepIndex extracts a non-negative explicit step index from a parsed step map.
+func ParseExplicitStepIndex(step map[string]any) (int, bool) {
+	return parseExplicitStepIndex(step)
+}
+
 func parseExplicitStepIndex(step map[string]any) (int, bool) {
 	if step == nil {
 		return 0, false
@@ -572,13 +605,12 @@ func ExtractCompactionSignal(steps []json.RawMessage) (CompactionSignal, bool) {
 			triggeredNow := false
 			if u.ContextTokens > 0 {
 				if prevCtx > 0 {
-					severe := prevCtx >= MinCacheableContextTokens && float64(u.ContextTokens) < float64(prevCtx)*BustDropRatio
-					mild := prevCtx >= 12000 && float64(u.ContextTokens) < float64(prevCtx)*0.85 && (prevCtx-u.ContextTokens) >= 8000
+					shrunk, severe := DetectContextShrink(prevCtx, u.ContextTokens)
 					if severe {
 						latest = buildCompactionSignal(CompactionBust, step, i, prevCtx, u.ContextTokens, "")
 						found = true
 						triggeredNow = true
-					} else if mild {
+					} else if shrunk {
 						latest = buildCompactionSignal(CompactionShrink, step, i, prevCtx, u.ContextTokens, "")
 						found = true
 						triggeredNow = true
@@ -671,6 +703,11 @@ func isPrimaryTurnStep(step map[string]any) bool {
 		return true
 	}
 	return false
+}
+
+// IsSubagentStepMap reports whether a parsed transcript step belongs to a subagent.
+func IsSubagentStepMap(step map[string]any) bool {
+	return isSubagentStepMap(step)
 }
 
 func isSubagentStepMap(step map[string]any) bool {
