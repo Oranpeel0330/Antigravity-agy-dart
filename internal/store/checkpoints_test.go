@@ -669,3 +669,168 @@ func TestChainedCdFailureDoesNotResolveFromFirstDir(t *testing.T) {
 		t.Fatalf("expected B to resolve after passing in b, got %+v", cpB.LastTest)
 	}
 }
+
+func TestPassFailDirectoryParityCdDashPushdPopdSubshell(t *testing.T) {
+	failCode := 1
+	zero := 0
+	passedFalse := false
+	passedTrue := true
+
+	t.Run("cd-dash", func(t *testing.T) {
+		dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "cd-dash.db"))
+		db, err := Open(dbPath, CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		sess := identity.SessionID("sess-cd-dash")
+		ws := t.TempDir()
+
+		if _, err := db.RecordVerification(sess, Verification{
+			Kind:           "test",
+			Command:        "cd a && cd ../b && cd - && npm test",
+			ExitCode:       &failCode,
+			Passed:         &passedFalse,
+			Outcome:        "fail",
+			FailureExcerpt: "FAIL_A",
+			Worktree:       ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.RecordVerification(sess, Verification{
+			Kind:           "test",
+			Command:        "npm test",
+			Cwd:            filepath.Join(ws, "b"),
+			ExitCode:       &failCode,
+			Passed:         &passedFalse,
+			Outcome:        "fail",
+			FailureExcerpt: "FAIL_B",
+			Worktree:       ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			Command:  "cd a && cd ../b && cd - && npm test",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			Worktree: ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 1 || len(cp.LastTest.UnresolvedFailures) != 1 {
+			t.Fatalf("expected only FAIL_B to remain unresolved, got %+v", cp.LastTest)
+		}
+		if cp.LastTest.UnresolvedFailures[0].FailureExcerpt != "FAIL_B" {
+			t.Fatalf("expected remaining failure FAIL_B, got %q", cp.LastTest.UnresolvedFailures[0].FailureExcerpt)
+		}
+	})
+
+	t.Run("pushd-popd", func(t *testing.T) {
+		dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "pushd-popd.db"))
+		db, err := Open(dbPath, CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		sess := identity.SessionID("sess-pushd-popd")
+		ws := t.TempDir()
+
+		if _, err := db.RecordVerification(sess, Verification{
+			Kind:           "test",
+			Command:        "npm test",
+			ExitCode:       &failCode,
+			Passed:         &passedFalse,
+			Outcome:        "fail",
+			FailureExcerpt: "FAIL_ROOT",
+			Worktree:       ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.RecordVerification(sess, Verification{
+			Kind:           "test",
+			Command:        "npm test",
+			Cwd:            filepath.Join(ws, "a"),
+			ExitCode:       &failCode,
+			Passed:         &passedFalse,
+			Outcome:        "fail",
+			FailureExcerpt: "FAIL_A",
+			Worktree:       ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			Command:  "pushd a && echo ok && popd && npm test",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			Worktree: ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 1 || len(cp.LastTest.UnresolvedFailures) != 1 {
+			t.Fatalf("expected only FAIL_A to remain unresolved, got %+v", cp.LastTest)
+		}
+		if cp.LastTest.UnresolvedFailures[0].FailureExcerpt != "FAIL_A" {
+			t.Fatalf("expected remaining failure FAIL_A, got %q", cp.LastTest.UnresolvedFailures[0].FailureExcerpt)
+		}
+	})
+
+	t.Run("subshell", func(t *testing.T) {
+		dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "subshell.db"))
+		db, err := Open(dbPath, CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		sess := identity.SessionID("sess-subshell")
+		ws := t.TempDir()
+
+		if _, err := db.RecordVerification(sess, Verification{
+			Kind:           "test",
+			Command:        "npm test",
+			ExitCode:       &failCode,
+			Passed:         &passedFalse,
+			Outcome:        "fail",
+			FailureExcerpt: "FAIL_ROOT",
+			Worktree:       ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.RecordVerification(sess, Verification{
+			Kind:           "test",
+			Command:        "(cd a && npm test)",
+			ExitCode:       &failCode,
+			Passed:         &passedFalse,
+			Outcome:        "fail",
+			FailureExcerpt: "FAIL_A",
+			Worktree:       ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		cp, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			Command:  "(cd a && npm test)",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			Worktree: ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 1 || len(cp.LastTest.UnresolvedFailures) != 1 {
+			t.Fatalf("expected only FAIL_ROOT to remain unresolved, got %+v", cp.LastTest)
+		}
+		if cp.LastTest.UnresolvedFailures[0].FailureExcerpt != "FAIL_ROOT" {
+			t.Fatalf("expected remaining failure FAIL_ROOT, got %q", cp.LastTest.UnresolvedFailures[0].FailureExcerpt)
+		}
+	})
+}

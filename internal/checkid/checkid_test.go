@@ -206,4 +206,28 @@ func TestChainedDirectoryTransitions(t *testing.T) {
 	if idSubshell.CheckKey != idRoot.CheckKey {
 		t.Fatalf("expected subshell cd to stay scoped inside parens (%q), got %q", idRoot.CheckKey, idSubshell.CheckKey)
 	}
+	idPushPopLoc := ExtractCheckIdentityWithCwd("test", "", `Push-Location "pkg a"; npm test; Pop-Location; npm test`, "/repo")
+	if idPushPopLoc.CheckKey != idRoot.CheckKey {
+		t.Fatalf("expected Push-Location/Pop-Location to return to root (%q), got %q", idRoot.CheckKey, idPushPopLoc.CheckKey)
+	}
+}
+
+func TestNodeEvalAndPrintNarrowIdentity(t *testing.T) {
+	checkScript := ExtractCheckIdentity("test", "", "node scripts/check1.mjs")
+	for _, cmd := range []string{
+		`node --eval "1+1"`,
+		`node --print "42"`,
+		`node --eval="1+1"`,
+		`node --print="42"`,
+		`node -e "1+1"`,
+		`node -p "42"`,
+	} {
+		id := ExtractCheckIdentity("test", "", cmd)
+		if id.IsBroad {
+			t.Errorf("%q: expected IsBroad == false, got true (CheckKey=%q)", cmd, id.CheckKey)
+		}
+		if DoesPassResolveFailure(id, checkScript) {
+			t.Errorf("%q (key=%q) must NOT resolve %q (key=%q)", cmd, id.CheckKey, "node scripts/check1.mjs", checkScript.CheckKey)
+		}
+	}
 }

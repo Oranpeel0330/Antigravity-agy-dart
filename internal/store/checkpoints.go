@@ -1035,6 +1035,7 @@ func isSetupStageSimple(stage string) bool {
 		strings.HasPrefix(low, "popd") ||
 		strings.HasPrefix(low, "set-location ") ||
 		strings.HasPrefix(low, "push-location ") ||
+		strings.HasPrefix(low, "pop-location") ||
 		strings.HasPrefix(low, "export ") ||
 		strings.HasPrefix(low, "set ") ||
 		strings.HasPrefix(low, "$env:")
@@ -1251,14 +1252,6 @@ func extractCompoundPassIdentitiesWithCwd(kind, name, cmd, cwdKey string) []chec
 
 func extractCompoundPassIdentitiesWithRawCwd(kind, name, cmd, cwd, baseWorktree string) []checkid.Identity {
 	trimmed := strings.TrimSpace(cmd)
-	eff := strings.TrimSpace(cwd)
-	baseTrim := strings.TrimSpace(baseWorktree)
-	switch {
-	case eff == "":
-		eff = baseTrim
-	case !filepath.IsAbs(eff) && baseTrim != "":
-		eff = filepath.Join(baseTrim, eff)
-	}
 	clauses, hasOr := checkid.SplitShellClauses(trimmed)
 	if hasOr || len(clauses) <= 1 {
 		effDir := checkid.ResolveCommandCwd(trimmed, cwd, baseWorktree)
@@ -1267,27 +1260,12 @@ func extractCompoundPassIdentitiesWithRawCwd(kind, name, cmd, cwd, baseWorktree 
 	}
 	var out []checkid.Identity
 	seen := make(map[string]bool)
-	curDir := eff
-	for _, c := range clauses {
-		stage := stripEnvPrefixSimple(firstPipeStageFast(c))
-		if stage == "" {
+	for _, item := range checkid.ResolveClauseCwds(trimmed, cwd, baseWorktree) {
+		stage := item.Stage
+		if stage == "" || isSetupStageSimple(stage) || !isRealVerifyStageOrCommand(stage) {
 			continue
 		}
-		if dir, ok := checkid.ExtractCdTarget(stage); ok {
-			dir = strings.ReplaceAll(dir, "\\", string(filepath.Separator))
-			if filepath.IsAbs(dir) {
-				curDir = filepath.Clean(dir)
-			} else if curDir != "" {
-				curDir = filepath.Clean(filepath.Join(curDir, dir))
-			} else {
-				curDir = filepath.Clean(dir)
-			}
-			continue
-		}
-		if isSetupStageSimple(stage) || !isRealVerifyStageOrCommand(stage) {
-			continue
-		}
-		cwdKey := checkid.CheckDirectoryKey(curDir, baseWorktree)
+		cwdKey := checkid.CheckDirectoryKey(item.Cwd, baseWorktree)
 		id := ExtractCheckIdentityWithCwd(kind, name, stage, cwdKey)
 		if id.CheckKey != "" && !seen[id.CheckKey] {
 			seen[id.CheckKey] = true

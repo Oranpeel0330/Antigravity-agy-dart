@@ -190,6 +190,7 @@ func isSetupClause(stage string) bool {
 		strings.HasPrefix(low, "popd") ||
 		strings.HasPrefix(low, "set-location ") ||
 		strings.HasPrefix(low, "push-location ") ||
+		strings.HasPrefix(low, "pop-location") ||
 		strings.HasPrefix(low, "export ") ||
 		strings.HasPrefix(low, "set ") ||
 		strings.HasPrefix(low, "$env:") ||
@@ -461,14 +462,19 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
 		} else {
 			id.Tool = "node"
-			if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
-				sub := rest[0]
+			remaining, evalTargets := splitNodeEvalArgs(rest)
+			if len(remaining) > 0 && !strings.HasPrefix(remaining[0], "-") {
+				sub := remaining[0]
 				if isPathLikeToken(sub) {
 					sub = strings.ReplaceAll(sub, "\\", "/")
 				}
 				id.Subcommand = sub
 			}
-			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, true)
+			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(remaining, true)
+			if len(evalTargets) > 0 {
+				id.Filters = append(id.Filters, evalTargets...)
+				sort.Strings(id.Filters)
+			}
 		}
 	case "cargo", "dotnet", "deno":
 		sub := ""
@@ -653,9 +659,53 @@ func selectCheckClauseIndex(clauses []string) int {
 	return chosenIdx
 }
 
-// ResolveCommandCwd resolves cd/pushd/popd/Set-Location transitions across chained clauses
-// up to the selected check command, relative to cwd/base.
-func ResolveCommandCwd(cmd, cwd, base string) string {
+// ClauseWithCwd pairs a shell clause with its normalized stage and the effective
+// working directory in which that clause executes.
+type ClauseWithCwd struct {
+	Clause string
+	Stage  string
+	Cwd    string
+}
+
+func splitNodeEvalArgs(args []string) (remaining, evalTargets []string) {
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if tok == "--" {
+			remaining = append(remaining, args[i:]...)
+			break
+		}
+		if tok == "-e" || tok == "-p" || tok == "--eval" || tok == "--print" {
+			if i+1 < len(args) {
+				if val := strings.TrimSpace(args[i+1]); val != "" {
+					evalTargets = append(evalTargets, val)
+				}
+				i++
+			}
+			continue
+		}
+		if eq := strings.IndexByte(tok, '='); eq > 0 {
+			flagName := tok[:eq]
+			if flagName == "-e" || flagName == "-p" || flagName == "--eval" || flagName == "--print" {
+				if val := strings.TrimSpace(tok[eq+1:]); val != "" {
+					evalTargets = append(evalTargets, val)
+				}
+				continue
+			}
+		}
+		remaining = append(remaining, tok)
+	}
+	return remaining, evalTargets
+}
+
+// ResolveClauseCwds walks chained shell clauses (&&, ;, subshell (...)) tracking
+// cd, cd -, pushd/popd, Set-Location, and Push-Location/Pop-Location, returning each
+// clause with its normalized stage and effective working directory.
+func ResolveClauseCwds(cmd, cwd, base string) []ClauseWithCwd {
+	resolved, _ := resolveClauseCwds(cmd, cwd, base)
+	return resolved
+}
+
+func resolveClauseCwds(cmd, cwd, base string) ([]ClauseWithCwd, string) {
 	eff := strings.TrimSpace(cwd)
 	baseTrim := strings.TrimSpace(base)
 	switch {
@@ -674,8 +724,8 @@ func ResolveCommandCwd(cmd, cwd, base string) string {
 	var subshells []subshellState
 
 	clauses, _ := SplitShellClauses(strings.TrimSpace(cmd))
-	chosenIdx := selectCheckClauseIndex(clauses)
-	for i, c := range clauses {
+	out := make([]ClauseWithCwd, 0, len(clauses))
+	for _, c := range clauses {
 		openParens, closeParens := countOuterParens(c)
 		for p := 0; p < openParens; p++ {
 			subshells = append(subshells, subshellState{
@@ -685,15 +735,17 @@ func ResolveCommandCwd(cmd, cwd, base string) string {
 			})
 		}
 		stage := stripSubshellParens(stripEnvPrefix(firstPipeStage(c)))
-		if chosenIdx >= 0 && i == chosenIdx {
-			return eff
-		}
+		out = append(out, ClauseWithCwd{
+			Clause: c,
+			Stage:  stage,
+			Cwd:    eff,
+		})
 		if stage != "" {
 			toks := tokenizeArgs(stage)
 			if len(toks) > 0 {
 				head := strings.ToLower(toks[0])
 				switch {
-				case head == "popd":
+				case head == "popd" || head == "pop-location":
 					if len(dirStack) > 0 {
 						prevEff = eff
 						eff = dirStack[len(dirStack)-1]
@@ -732,7 +784,24 @@ func ResolveCommandCwd(cmd, cwd, base string) string {
 			}
 		}
 	}
-	return eff
+	return out, eff
+}
+
+// ResolveCommandCwd resolves cd/pushd/popd/Set-Location/Push-Location/Pop-Location
+// transitions across chained clauses up to the selected check command, relative to cwd/base.
+func ResolveCommandCwd(cmd, cwd, base string) string {
+	resolved, finalEff := resolveClauseCwds(cmd, cwd, base)
+	chosenIdx := -1
+	for i, item := range resolved {
+		if item.Stage == "" || isSetupClause(item.Stage) {
+			continue
+		}
+		chosenIdx = i
+	}
+	if chosenIdx >= 0 && chosenIdx < len(resolved) {
+		return resolved[chosenIdx].Cwd
+	}
+	return finalEff
 }
 
 // ExtractCheckIdentityWithCwd extracts a normalized check identity scoped by cwdKey or raw cwd path.
