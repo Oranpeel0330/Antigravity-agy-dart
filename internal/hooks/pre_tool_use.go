@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"agy-dart/internal/clifilter"
@@ -285,12 +286,16 @@ func maybeCLIRewrite(rt *Runtime, c Call, cmd string) (PreToolVerdict, bool) {
 var (
 	stderrRedirRE           = regexp.MustCompile(`(?:^|\s)2>>?\s*(?:&\d+|"[^"]*"|'[^']*'|[^\s;|&]+)`)
 	fileDumpVerbRE          = regexp.MustCompile(`(?i)^\s*(cat|type|Get-Content|gc)(?:\.exe)?(?:\s|$|[<>|;&"'])`)
-	psFlagLimiterRE         = regexp.MustCompile(`(?i)(?:^|\s)(?:-Head|-TotalCount|-First|-Tail|-Last)(?:\s+|:)\d+\b`)
-	pipeLimiterRE           = regexp.MustCompile(`(?i)\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b`)
+	psFlagLimiterRE         = regexp.MustCompile(`(?i)(?:^|\s)(?:-Head|-TotalCount|-First|-Tail|-Last)(?:\s+|:)(\d+)\b`)
+	pipeLimiterRE           = regexp.MustCompile(`(?i)\|\s*(head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|Out-Null|Set-Content|Add-Content|Out-File)\b`)
 	outerSummaryLimiterRE   = regexp.MustCompile(`(?i)\|\s*(?:Measure-Object|measure|Group-Object|group|Select-Object\s+[^|;\r\n]*-(?:First|Last|Index)|select\s+[^|;\r\n]*-(?:First|Last|Index)|Out-Null|Set-Content|Out-File)\b`)
 	filteredLoopPipeRE      = regexp.MustCompile(`(?i)\|\s*(?:Select-String|sls)\b`)
 	scalarOutputAfterRE     = regexp.MustCompile(`(?i)^\s*\.(?:Count|Length|Lines|LongLength)\b`)
-	outerLimitedPipeAfterRE = regexp.MustCompile(`(?i)^\s*\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|more|Out-Null|Set-Content|Add-Content|Out-File)\b`)
+	outerLimitedPipeAfterRE = regexp.MustCompile(`(?i)^\s*\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|Out-Null|Set-Content|Add-Content|Out-File)\b`)
+	headTailCountRE         = regexp.MustCompile(`(?i)(?:^|\s)(?:-(?:n|c)\s*|-(?:lines|bytes)(?:\s+|=)|-)([+]?\d+)\b`)
+	selectCountRE           = regexp.MustCompile(`(?i)(?:^|\s)-(?:First|Last)(?:\s+|:)(\d+)\b`)
+	posixEnvAssignPrefixRE  = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"';|&<>]*)\s+)`)
+	quotedDumpVerbRE        = regexp.MustCompile(`(?i)^(?:"((?:cat|type|Get-Content|gc)(?:\.exe)?)"|'((?:cat|type|Get-Content|gc)(?:\.exe)?)')(?:$|\s|[<>|;&])`)
 	psBraceCaptureRE        = regexp.MustCompile(`(?i)(?:^|[;{])\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:\[[^\]]+\])?\s*@?\s*$`)
 	psParenCaptureRE        = regexp.MustCompile(`(?:^|[;{])\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*@?\s*$`)
 	psMethodCallBeforeRE    = regexp.MustCompile(`(?:::[A-Za-z_][A-Za-z0-9_]*|\.[A-Za-z_][A-Za-z0-9_]*)\s*\([^()]*$`)
@@ -314,7 +319,10 @@ var (
 	legacyAgentInstRE       = regexp.MustCompile(`(?:^|/)\.agent/(?:skills|rules|agents)/`)
 )
 
-const maxShellDumpInspectDepth = 6
+const (
+	maxShellDumpInspectDepth = 6
+	maxBoundedLimiterLines   = 200
+)
 
 type shellDumpContext struct {
 	isScalarOutput         bool
@@ -342,7 +350,7 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 	}
 
 	unquotedFull := stripQuotedLiterals(cleanCmd)
-	hasOuterSummaryLimiter := outerSummaryLimiterRE.MatchString(unquotedFull)
+	hasOuterSummaryLimiter := hasBoundedOuterSummaryLimiter(unquotedFull)
 
 	segments := splitTopLevelCommandSegments(cleanCmd)
 	if len(segments) == 0 {
@@ -367,8 +375,12 @@ func inspectShellDumpRecursive(rt *Runtime, cwdRaw, cmd string, depth int, paren
 		segCtx := parentCtx
 		segCtx.hasOuterSummaryLimiter = parentCtx.hasOuterSummaryLimiter || hasOuterSummaryLimiter
 
-		if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, seg, segCtx); deny {
-			return v, true
+		pipeStages := splitTopLevelPipeStages(seg)
+		for idx := range pipeStages {
+			stageAndRest := strings.Join(pipeStages[idx:], " | ")
+			if v, deny := inspectSingleShellDumpSegment(rt, activeCwd, stageAndRest, segCtx); deny {
+				return v, true
+			}
 		}
 
 		if depth+1 < maxShellDumpInspectDepth {
@@ -471,20 +483,21 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 	}
 
 	cmdNoStderr := stderrRedirRE.ReplaceAllString(cleanCmd, " ")
-	m := fileDumpVerbRE.FindStringSubmatchIndex(cmdNoStderr)
+	cmdNormalized := normalizeShellDumpCommandPrefix(cmdNoStderr)
+	m := fileDumpVerbRE.FindStringSubmatchIndex(cmdNormalized)
 	if m == nil {
 		return PreToolVerdict{}, false
 	}
-	verb := strings.ToLower(cmdNoStderr[m[2]:m[3]])
+	verb := strings.ToLower(cmdNormalized[m[2]:m[3]])
 	if verb == "type" && runtime.GOOS != "windows" {
 		return PreToolVerdict{}, false
 	}
 
 	verbEnd := m[3]
-	if verbEnd+4 <= len(cmdNoStderr) && strings.EqualFold(cmdNoStderr[verbEnd:verbEnd+4], ".exe") {
+	if verbEnd+4 <= len(cmdNormalized) && strings.EqualFold(cmdNormalized[verbEnd:verbEnd+4], ".exe") {
 		verbEnd += 4
 	}
-	restAfterVerb := cmdNoStderr[verbEnd:]
+	restAfterVerb := cmdNormalized[verbEnd:]
 	rawTargets := extractFileDumpTargets(restAfterVerb, verb)
 	if len(rawTargets) == 0 {
 		return PreToolVerdict{}, false
@@ -520,11 +533,11 @@ func inspectSingleShellDumpSegment(rt *Runtime, cwdRaw, seg string, parentCtx sh
 		}
 	}
 
-	unquotedNoStderr := stripQuotedLiterals(cmdNoStderr)
+	unquotedNoStderr := stripQuotedLiterals(cmdNormalized)
 	hasLimiter := parentCtx.isScalarOutput ||
 		parentCtx.isOuterLimitedPipe ||
-		psFlagLimiterRE.MatchString(unquotedNoStderr) ||
-		pipeLimiterRE.MatchString(unquotedNoStderr) ||
+		hasBoundedPSFlagLimiter(unquotedNoStderr) ||
+		hasBoundedPipeLimiter(unquotedNoStderr) ||
 		stdoutRedirectRE.MatchString(unquotedNoStderr)
 	if hasLimiter {
 		return PreToolVerdict{}, false
@@ -737,6 +750,184 @@ func splitTopLevelCommandSegments(cmd string) []string {
 		segments = append(segments, tail)
 	}
 	return segments
+}
+
+func splitTopLevelPipeStages(cmd string) []string {
+	var stages []string
+	start := 0
+	n := len(cmd)
+	for i := 0; i < n; {
+		ch := cmd[i]
+		if ch == '"' {
+			i = scanDoubleQuotedEnd(cmd, i)
+			continue
+		}
+		if ch == '\'' {
+			i = scanSingleQuotedEnd(cmd, i)
+			continue
+		}
+		if ch == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		if ch == '`' {
+			end := i + 1
+			for end < n && cmd[end] != '`' {
+				if cmd[end] == '\\' && end+1 < n {
+					end += 2
+					continue
+				}
+				end++
+			}
+			if end < n {
+				i = end + 1
+				continue
+			}
+		}
+		if ch == '(' {
+			if closeEnd := findBalancedDelimiterEnd(cmd, i, '(', ')'); closeEnd != -1 {
+				i = closeEnd
+				continue
+			}
+			i++
+			continue
+		}
+		if ch == '{' {
+			if closeEnd := findBalancedDelimiterEnd(cmd, i, '{', '}'); closeEnd != -1 {
+				i = closeEnd
+				continue
+			}
+			i++
+			continue
+		}
+		if ch == '|' {
+			if i+1 < n && cmd[i+1] == '|' {
+				i += 2
+				continue
+			}
+			if stage := strings.TrimSpace(cmd[start:i]); stage != "" {
+				stages = append(stages, stage)
+			}
+			i++
+			start = i
+			continue
+		}
+		i++
+	}
+	if tail := strings.TrimSpace(cmd[start:]); tail != "" {
+		stages = append(stages, tail)
+	}
+	return stages
+}
+
+func normalizeShellDumpCommandPrefix(cmd string) string {
+	s := strings.TrimSpace(cmd)
+	for s != "" {
+		prev := s
+		if s[0] == '&' && len(s) > 1 && s[1] != '&' {
+			s = strings.TrimLeft(s[1:], " \t\r\n")
+		}
+		if loc := posixEnvAssignPrefixRE.FindStringIndex(s); loc != nil {
+			s = strings.TrimLeft(s[loc[1]:], " \t\r\n")
+		}
+		if m := quotedDumpVerbRE.FindStringSubmatchIndex(s); m != nil {
+			verbStart, verbEnd := m[2], m[3]
+			quoteEnd := m[3] + 1
+			if verbStart < 0 {
+				verbStart, verbEnd = m[4], m[5]
+				quoteEnd = m[5] + 1
+			}
+			s = s[verbStart:verbEnd] + s[quoteEnd:]
+		}
+		if s == prev {
+			break
+		}
+	}
+	return s
+}
+
+func hasBoundedPSFlagLimiter(cmd string) bool {
+	for _, m := range psFlagLimiterRE.FindAllStringSubmatch(cmd, -1) {
+		if len(m) < 2 {
+			continue
+		}
+		n, err := strconv.Atoi(m[1])
+		if err == nil && n >= 0 && n <= maxBoundedLimiterLines {
+			return true
+		}
+	}
+	return false
+}
+
+func isBoundedHeadTailStage(stage string) bool {
+	matches := headTailCountRE.FindAllStringSubmatch(stage, -1)
+	if len(matches) == 0 {
+		return true
+	}
+	for _, m := range matches {
+		raw := m[1]
+		if strings.HasPrefix(raw, "+") {
+			return false
+		}
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > maxBoundedLimiterLines {
+			return false
+		}
+	}
+	return true
+}
+
+func isBoundedSelectStage(stage string) bool {
+	matches := selectCountRE.FindAllStringSubmatch(stage, -1)
+	if len(matches) == 0 {
+		return true
+	}
+	for _, m := range matches {
+		n, err := strconv.Atoi(m[1])
+		if err != nil || n < 0 || n > maxBoundedLimiterLines {
+			return false
+		}
+	}
+	return true
+}
+
+func hasBoundedPipeLimiter(cmd string) bool {
+	locs := pipeLimiterRE.FindAllStringSubmatchIndex(cmd, -1)
+	for _, loc := range locs {
+		if len(loc) < 4 {
+			continue
+		}
+		stageStart := loc[2]
+		stageEnd := len(cmd)
+		for i := stageStart; i < len(cmd); i++ {
+			if cmd[i] == '|' || cmd[i] == ';' || cmd[i] == '\r' || cmd[i] == '\n' {
+				stageEnd = i
+				break
+			}
+		}
+		stage := cmd[stageStart:stageEnd]
+		verbLower := strings.ToLower(cmd[loc[2]:loc[3]])
+		switch {
+		case verbLower == "head" || verbLower == "tail":
+			if isBoundedHeadTailStage(stage) {
+				return true
+			}
+		case verbLower == "select-object" || strings.HasPrefix(verbLower, "select"):
+			if isBoundedSelectStage(stage) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func hasBoundedOuterSummaryLimiter(cmd string) bool {
+	if !outerSummaryLimiterRE.MatchString(cmd) {
+		return false
+	}
+	return hasBoundedPipeLimiter(cmd)
 }
 
 func unquoteShellScriptArg(raw string) string {
@@ -1023,7 +1214,7 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 						}
 						afterBrace := seg[closeBrace:]
 						isScalarOutput := scalarOutputAfterRE.MatchString(afterBrace)
-						isOuterLimitedPipe := outerLimitedPipeAfterRE.MatchString(afterBrace)
+						isOuterLimitedPipe := outerLimitedPipeAfterRE.MatchString(afterBrace) && hasBoundedPipeLimiter(afterBrace)
 						isCapturedExpr := isScalarOutput || isOuterLimitedPipe || psBraceCaptureRE.MatchString(beforeBrace)
 						braceCtx := shellDumpContext{
 							isScalarOutput:     isScalarOutput,
@@ -1054,7 +1245,7 @@ func extractNestedShellCommands(seg string) []nestedShellCmd {
 					beforeParen := seg[:i]
 					afterParen := seg[closeParen:]
 					isScalarOutput := scalarOutputAfterRE.MatchString(afterParen)
-					isOuterLimitedPipe := outerLimitedPipeAfterRE.MatchString(afterParen)
+					isOuterLimitedPipe := outerLimitedPipeAfterRE.MatchString(afterParen) && hasBoundedPipeLimiter(afterParen)
 					isCapturedExpr := isScalarOutput ||
 						isOuterLimitedPipe ||
 						psParenCaptureRE.MatchString(beforeParen) ||

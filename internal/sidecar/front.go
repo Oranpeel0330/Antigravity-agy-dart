@@ -338,8 +338,22 @@ func guardSidecarMethod(r *http.Request, route Route) *Refusal {
 	return nil
 }
 
+func isValidPort(portStr string) bool {
+	p, err := strconv.Atoi(portStr)
+	return err == nil && p >= 1 && p <= 65535
+}
+
 func IsAllowedHostHeader(hostHeader string) bool {
-	return localHostRe.MatchString(strings.TrimSpace(hostHeader))
+	trimmed := strings.TrimSpace(hostHeader)
+	if !localHostRe.MatchString(trimmed) {
+		return false
+	}
+	if idx := strings.LastIndex(trimmed, ":"); idx != -1 && !strings.HasSuffix(trimmed, "]") {
+		if !isValidPort(trimmed[idx+1:]) {
+			return false
+		}
+	}
+	return true
 }
 
 func IsAllowedOriginHeader(originHeader, hostHeader string) bool {
@@ -352,6 +366,9 @@ func IsAllowedOriginHeader(originHeader, hostHeader string) bool {
 	}
 	originURL, err := url.Parse(trimmed)
 	if err != nil || !strings.EqualFold(originURL.Scheme, "http") {
+		return false
+	}
+	if p := originURL.Port(); p != "" && !isValidPort(p) {
 		return false
 	}
 	trimmedHost := strings.TrimSpace(hostHeader)
@@ -384,7 +401,7 @@ func IsAllowedRefererHeader(refererHeader, hostHeader string) bool {
 		return true
 	}
 	refURL, err := url.Parse(trimmed)
-	if err != nil || refURL.Scheme == "" || refURL.Host == "" {
+	if err != nil || refURL.Scheme == "" || refURL.Host == "" || refURL.User != nil {
 		return false
 	}
 	return IsAllowedOriginHeader(refURL.Scheme+"://"+refURL.Host, hostHeader)
@@ -539,7 +556,7 @@ func NewHandler(
 				return
 			}
 			cleanRel := strings.TrimPrefix(path.Clean(reqPath), "/")
-			if cleanRel == "" || strings.Contains(cleanRel, "..") || assets == nil {
+			if !strings.HasPrefix(cleanRel, "ui/") || strings.Contains(cleanRel, "..") || assets == nil {
 				http.Error(w, f.NotFoundBody, http.StatusNotFound)
 				return
 			}

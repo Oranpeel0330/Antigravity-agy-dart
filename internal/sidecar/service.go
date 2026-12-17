@@ -1293,16 +1293,30 @@ func (s *Service) handleMaintenance(ctx context.Context, _ *http.Request, data m
 		return nil, err
 	}
 	action := strField(data, "action")
-	if action == "uiAppearance" && s.deps.DB != nil {
-		app := store.UIAppearance{
-			Theme:   strField(data, "theme"),
-			Palette: strField(data, "palette"),
-			Lang:    strField(data, "lang"),
+	if action == "uiAppearance" {
+		theme := strings.ToLower(strField(data, "theme"))
+		if data["theme"] != nil && !validUIThemeModes[theme] {
+			return nil, badRequest("Invalid 'theme' value: expected one of auto, light, mocha")
 		}
-		if err := store.SetMeta(s.deps.DB.Q, store.KeyUIAppearance(), app); err != nil {
-			return nil, err
+		palette := strings.ToLower(strField(data, "palette"))
+		if data["palette"] != nil && !validUIPalettes[palette] {
+			return nil, badRequest("Invalid 'palette' value: expected a supported palette")
 		}
-		return MaintenanceUIAppearanceResponse{OK: true, Appearance: app}, nil
+		lang := strings.ToLower(strField(data, "lang"))
+		if data["lang"] != nil && !validUILocales[lang] {
+			return nil, badRequest("Invalid 'lang' value: expected 'zh' or 'en'")
+		}
+		if s.deps.DB != nil {
+			app := store.UIAppearance{
+				Theme:   theme,
+				Palette: palette,
+				Lang:    lang,
+			}
+			if err := store.SetMeta(s.deps.DB.Q, store.KeyUIAppearance(), app); err != nil {
+				return nil, err
+			}
+			return MaintenanceUIAppearanceResponse{OK: true, Appearance: app}, nil
+		}
 	}
 	if s.deps.DB == nil {
 		return store.MaintenanceResult{OK: true}, nil

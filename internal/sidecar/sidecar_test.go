@@ -2016,3 +2016,61 @@ func TestHandleHandoffInfersMetaWorkspaceAndValidatesCwd(t *testing.T) {
 		t.Fatalf("expected unconfirmed conversation to skip workspace inference, got %q", gotWs)
 	}
 }
+
+func TestSidecarSecurityContainmentAndHeaderValidation(t *testing.T) {
+	const tok = "sec-hardening-token-123"
+	h, _, _, _ := newTestSetup(t, ModeStandalone, tok)
+
+	// 1. /ui/ route containment: traversal out of ui/ must return 404
+	for _, path := range []string{"/ui/../index.html", "/ui/../popout-island-mac.js"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "127.0.0.1:8765"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s: got %d, want 404", path, rec.Code)
+		}
+	}
+
+	// 2. Host header port range validation: out-of-range ports must return 403
+	for _, badHost := range []string{"127.0.0.1:99999", "127.0.0.1:0", "localhost:65536", "[::1]:0"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/maintenance", strings.NewReader(`{}`))
+		req.Host = badHost
+		req.Header.Set("X-Agy-Dart-Token", tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("Host %q: got %d, want 403", badHost, rec.Code)
+		}
+	}
+
+	// 3. Referer userinfo smuggling must return 403
+	reqRef := httptest.NewRequest(http.MethodPost, "/api/maintenance", strings.NewReader(`{}`))
+	reqRef.Host = "127.0.0.1:8765"
+	reqRef.Header.Set("X-Agy-Dart-Token", tok)
+	reqRef.Header.Set("Content-Type", "application/json")
+	reqRef.Header.Set("Referer", "http://evil.com@127.0.0.1:8765/p")
+	recRef := httptest.NewRecorder()
+	h.ServeHTTP(recRef, reqRef)
+	if recRef.Code != http.StatusForbidden {
+		t.Fatalf("Referer with userinfo: got %d, want 403", recRef.Code)
+	}
+
+	// 4. Maintenance uiAppearance must validate theme/palette/lang allowlists
+	for _, badBody := range []string{
+		`{"action":"uiAppearance","theme":"evil-theme"}`,
+		`{"action":"uiAppearance","palette":"evil-palette"}`,
+		`{"action":"uiAppearance","lang":"xx"}`,
+	} {
+		reqM := httptest.NewRequest(http.MethodPost, "/api/maintenance", strings.NewReader(badBody))
+		reqM.Host = "127.0.0.1:8765"
+		reqM.Header.Set("X-Agy-Dart-Token", tok)
+		reqM.Header.Set("Content-Type", "application/json")
+		recM := httptest.NewRecorder()
+		h.ServeHTTP(recM, reqM)
+		if recM.Code != http.StatusBadRequest {
+			t.Fatalf("POST /api/maintenance %s: got %d, want 400 (%s)", badBody, recM.Code, recM.Body.String())
+		}
+	}
+}

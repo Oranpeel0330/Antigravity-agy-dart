@@ -1928,3 +1928,87 @@ func TestPreToolUseReadFileDeniesSymlinkToEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestPreToolUseShellDumpGuardBypassHardening(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "context.db")
+	bigBytes := bytes.Repeat([]byte("line of big output\n"), 1200) // >16KB
+	_ = os.WriteFile(filepath.Join(tmp, "big.txt"), bigBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(tmp, ".env"), []byte("SECRET_KEY=super_secret_123\n"), 0o600)
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                    dbPath,
+			"AGY_DART_SENSITIVE_FILE_GUARD":       "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":     "1",
+			"AGY_DART_DISABLE_CLI_FILTER":         "1",
+			"AGY_DART_DISABLE_TTL_DESKTOP_NOTIFY": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	runDialect := func(dialect, cmdLine string) (map[string]any, string) {
+		t.Helper()
+		var payload map[string]any
+		if dialect == "agy" {
+			payload = map[string]any{
+				"conversationId": "c-bypass",
+				"cwd":            tmp,
+				"toolCall": map[string]any{
+					"name": "run_command",
+					"args": map[string]any{"CommandLine": cmdLine},
+				},
+			}
+		} else {
+			payload = map[string]any{
+				"hook_event_name": "PreToolUse",
+				"session_id":      "s-bypass",
+				"cwd":             tmp,
+				"tool_name":       "Bash",
+				"tool_input":      map[string]any{"command": cmdLine},
+			}
+		}
+		code, out, errStr := runHookJSON(t, PreToolUse, payload, env)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dialect == "agy" {
+			dec, _ := m["decision"].(string)
+			return m, dec
+		}
+		if hso, ok := m["hookSpecificOutput"].(map[string]any); ok {
+			dec, _ := hso["permissionDecision"].(string)
+			return m, dec
+		}
+		return m, "allow"
+	}
+
+	denyCases := []string{
+		`echo ok | cat .env`,
+		`FOO=1 cat .env`,
+		`"cat" .env`,
+		`& gc .env`,
+		`Get-Content big.txt -Head 999999`,
+		`cat big.txt | head -n 999999`,
+		`cat big.txt | more`,
+	}
+	allowCases := []string{
+		`cat big.txt | head -n 50`,
+		`Get-Content big.txt -Head 50`,
+		`cat big.txt | head`,
+	}
+
+	for _, dialect := range []string{"agy", "cc"} {
+		for _, cmd := range denyCases {
+			m, dec := runDialect(dialect, cmd)
+			if dec != "deny" {
+				t.Fatalf("[%s] %q expected deny, got dec=%q full=%v", dialect, cmd, dec, m)
+			}
+		}
+		for _, cmd := range allowCases {
+			m, dec := runDialect(dialect, cmd)
+			if dec != "allow" {
+				t.Fatalf("[%s] %q expected allow, got dec=%q full=%v", dialect, cmd, dec, m)
+			}
+		}
+	}
+}
