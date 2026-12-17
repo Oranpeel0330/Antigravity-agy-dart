@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -529,5 +531,30 @@ func TestAuditHarnessPromptRetroAndCacheCLI(t *testing.T) {
 	hb, ok := cacheDoc["hostBaseline"].(map[string]any)
 	if !ok || hb["skillCount"] != float64(1) || hb["readOnly"] != true {
 		t.Fatalf("unexpected hostBaseline in audit cache JSON: %+v", cacheDoc["hostBaseline"])
+	}
+}
+
+func TestMCPSilentStderrOnParseError(t *testing.T) {
+	if os.Getenv("AGY_DART_TEST_MCP_STDERR_CHILD") == "1" {
+		os.Args = []string{"agy-dart", "mcp", "fast", "--nonexistent-flag"}
+		main()
+		return
+	}
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestMCPSilentStderrOnParseError$")
+	cmd.Env = append(os.Environ(), "AGY_DART_TEST_MCP_STDERR_CHILD=1")
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	if err == nil {
+		t.Fatalf("expected non-zero exit code for invalid mcp flag, got 0")
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() == 0 {
+		t.Fatalf("expected non-zero ExitError, got %v", err)
+	}
+	if errBuf.Len() != 0 {
+		t.Fatalf("expected 0 bytes on stderr for mcp parse error, got %d bytes: %q", errBuf.Len(), errBuf.String())
 	}
 }

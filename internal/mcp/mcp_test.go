@@ -543,3 +543,72 @@ func TestDispatchBatchControlItemsRunSynchronouslyAndPreserveOrder(t *testing.T)
 		t.Fatalf("ServeStream exit code = %d, want 0", code)
 	}
 }
+
+func TestWireCapOnErrorAndResultFrames(t *testing.T) {
+	srv := NewServer(Options{Name: "wirecap-test", Version: "1.0.0"})
+
+	longTool := strings.Repeat("a", 12000)
+	longID := strings.Repeat("b", 10000)
+
+	var inBuf, outBuf bytes.Buffer
+	inBuf.WriteString(fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":{}}}`+"\n", longTool))
+	inBuf.WriteString(fmt.Sprintf(`{"jsonrpc":"2.0","id":%q,"method":"ping"}`+"\n", longID))
+
+	if code := srv.ServeStream(context.Background(), &inBuf, &outBuf); code != 0 {
+		t.Fatalf("ServeStream exit=%d", code)
+	}
+
+	lines := strings.Split(strings.TrimSuffix(outBuf.String(), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 response lines, got %d", len(lines))
+	}
+
+	for i, line := range lines {
+		if len(line)+1 > DefaultWireCap {
+			t.Fatalf("line %d exceeded DefaultWireCap (%d): got %d bytes", i, DefaultWireCap, len(line)+1)
+		}
+		if !json.Valid([]byte(line)) {
+			t.Fatalf("line %d is not valid JSON: %s", i, line)
+		}
+	}
+
+	var errLine, pingLine string
+	for _, line := range lines {
+		var probe map[string]any
+		if err := json.Unmarshal([]byte(line), &probe); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if _, hasErr := probe["error"]; hasErr {
+			errLine = line
+		} else if _, hasRes := probe["result"]; hasRes {
+			pingLine = line
+		}
+	}
+	if errLine == "" || pingLine == "" {
+		t.Fatalf("expected both error and result lines, got: %v", lines)
+	}
+
+	var errResp struct {
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(errLine), &errResp); err != nil || errResp.Error == nil {
+		t.Fatalf("expected error response, got %s (err=%v)", errLine, err)
+	}
+	if !strings.HasSuffix(errResp.Error.Message, "...") {
+		t.Fatalf("expected truncated error message with '...' suffix, got %q", errResp.Error.Message)
+	}
+
+	var pingResp map[string]any
+	if err := json.Unmarshal([]byte(pingLine), &pingResp); err != nil {
+		t.Fatalf("unmarshal ping response: %v", err)
+	}
+	if pingResp["id"] != nil {
+		t.Fatalf("expected null id fallback for oversized ping id, got %v", pingResp["id"])
+	}
+	if _, ok := pingResp["result"]; !ok {
+		t.Fatalf("expected result field in ping response, got %s", pingLine)
+	}
+}

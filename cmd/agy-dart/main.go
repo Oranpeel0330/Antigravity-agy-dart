@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	stdlibio "io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -35,6 +36,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "mcp" || os.Args[1] == "hook") {
+		proc.SilenceStderr()
+	}
 	os.Exit(run(os.Args[1:], proc.Std()))
 }
 
@@ -43,9 +47,20 @@ func run(args []string, io proc.Stdio) int {
 }
 
 func runWithEnv(args []string, io proc.Stdio, env config.Env) int {
+	if len(args) > 0 && (args[0] == "mcp" || args[0] == "hook") {
+		isOSSerr := io.Err == os.Stderr
+		proc.SilenceStderr()
+		if isOSSerr {
+			io.Err = stdlibio.Discard
+		}
+	}
 	cmd, err := cli.Parse(args)
 	if cmd.Role.SilentStderr() {
+		isOSSerr := io.Err == os.Stderr
 		proc.SilenceStderr()
+		if isOSSerr {
+			io.Err = stdlibio.Discard
+		}
 	}
 	if err != nil {
 		if cmd.Role == cli.RoleHook {

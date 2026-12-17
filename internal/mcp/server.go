@@ -18,6 +18,7 @@ import (
 
 	"agy-dart/internal/proc"
 	"agy-dart/internal/stablejson"
+	"agy-dart/internal/utf8cap"
 )
 
 const (
@@ -622,7 +623,7 @@ func (s *Server) handleMessage(ctx context.Context, sess *Session, raw []byte) f
 	case "tools/call":
 		return s.handleToolsCall(ctx, sess, msg.ID, msg.Params)
 	default:
-		return s.makeErrorFrame(msg.ID, -32601, "Method not found: "+msg.Method)
+		return s.makeErrorFrame(msg.ID, -32601, "Method not found: "+truncateReflected(msg.Method, 128))
 	}
 }
 
@@ -744,6 +745,9 @@ func (s *Server) handleToolsList(sess *Session, id json.RawMessage) frame {
 		defs = append(defs, def)
 	}
 
+	if len(id) == 0 || len(id)+1 > s.wireCap() {
+		id = json.RawMessage("null")
+	}
 	payload := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      json.RawMessage(id),
@@ -841,7 +845,7 @@ func (s *Server) handleResourcesRead(id json.RawMessage, paramsRaw json.RawMessa
 	}
 	r, ok := s.resources[uri]
 	if !ok || r.Read == nil {
-		return s.makeErrorFrame(id, -32002, "Resource not found: "+uri)
+		return s.makeErrorFrame(id, -32002, "Resource not found: "+truncateReflected(uri, 128))
 	}
 	data, err := r.Read()
 	if err != nil {
@@ -855,7 +859,7 @@ func (s *Server) handleResourcesRead(id json.RawMessage, paramsRaw json.RawMessa
 	if len(r.Meta) > 0 {
 		item["_meta"] = r.Meta
 	}
-	return s.makeResultFrame(id, map[string]any{"contents": []any{item}})
+	return s.makeUncappedResultFrame(id, map[string]any{"contents": []any{item}})
 }
 
 func (s *Server) handleToolsCall(ctx context.Context, sess *Session, id json.RawMessage, paramsRaw json.RawMessage) frame {
@@ -877,7 +881,7 @@ func (s *Server) handleToolsCall(ctx context.Context, sess *Session, id json.Raw
 	}
 	tool, ok := s.tools[params.Name]
 	if !ok {
-		return s.makeErrorFrame(id, -32602, "Unknown tool: "+params.Name)
+		return s.makeErrorFrame(id, -32602, "Unknown tool: "+truncateReflected(params.Name, 128))
 	}
 
 	args, err := normalizeToolArgs(params.Arguments)
@@ -936,8 +940,26 @@ func normalizeToolArgs(raw json.RawMessage) (json.RawMessage, error) {
 	return nil, errors.New("Invalid params: 'arguments' must be a JSON object")
 }
 
-func (s *Server) makeResultFrame(id json.RawMessage, result any) frame {
-	if len(id) == 0 {
+func (s *Server) wireCap() int {
+	if s != nil && s.opts.WireCap > 0 {
+		return s.opts.WireCap
+	}
+	return DefaultWireCap
+}
+
+func truncateReflected(s string, maxBytes int) string {
+	s = utf8cap.WellFormed(s)
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 3 {
+		return utf8cap.Truncate(s, maxBytes)
+	}
+	return utf8cap.Truncate(s, maxBytes-3) + "..."
+}
+
+func (s *Server) makeUncappedResultFrame(id json.RawMessage, result any) frame {
+	if len(id) == 0 || len(id)+1 > s.wireCap() {
 		id = json.RawMessage("null")
 	}
 	b, err := encodeControl(map[string]any{
@@ -951,17 +973,71 @@ func (s *Server) makeResultFrame(id json.RawMessage, result any) frame {
 	return b
 }
 
+func (s *Server) makeResultFrame(id json.RawMessage, result any) frame {
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	capBytes := s.wireCap()
+	b, err := encodeControl(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      json.RawMessage(id),
+		"result":  result,
+	})
+	if err != nil {
+		return s.makeErrorFrame(id, -32603, err.Error())
+	}
+	if len(b)+1 <= capBytes {
+		return b
+	}
+	b, err = encodeControl(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      json.RawMessage("null"),
+		"result":  result,
+	})
+	if err == nil && len(b)+1 <= capBytes {
+		return b
+	}
+	return s.makeErrorFrame(json.RawMessage("null"), -32603, "response exceeds wire cap")
+}
+
 func (s *Server) makeErrorFrame(id json.RawMessage, code int, message string) frame {
 	if len(id) == 0 {
 		id = json.RawMessage("null")
 	}
-	b, _ := encodeControl(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      json.RawMessage(id),
-		"error": map[string]any{
-			"code":    code,
-			"message": message,
-		},
-	})
-	return b
+	capBytes := s.wireCap()
+	message = utf8cap.WellFormed(message)
+
+	marshalErr := func(useID json.RawMessage, msg string) (frame, error) {
+		return encodeControl(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      json.RawMessage(useID),
+			"error": map[string]any{
+				"code":    code,
+				"message": msg,
+			},
+		})
+	}
+
+	if b, err := marshalErr(id, message); err == nil && len(b)+1 <= capBytes {
+		return b
+	}
+
+	useID := json.RawMessage("null")
+	msgBudget := 0
+	if emptyWithID, err := marshalErr(id, ""); err == nil && len(emptyWithID)+1 <= capBytes {
+		useID = id
+		msgBudget = capBytes - len(emptyWithID) - 1
+	} else if emptyWithNull, err := marshalErr(useID, ""); err == nil && len(emptyWithNull)+1 <= capBytes {
+		msgBudget = capBytes - len(emptyWithNull) - 1
+	}
+	if msgBudget < 0 {
+		msgBudget = 0
+	}
+
+	truncated := utf8cap.TruncateEscaped(message, utf8cap.Budget(msgBudget))
+	if b, err := marshalErr(useID, truncated); err == nil && len(b)+1 <= capBytes {
+		return b
+	}
+	fallback, _ := marshalErr(json.RawMessage("null"), "")
+	return fallback
 }
