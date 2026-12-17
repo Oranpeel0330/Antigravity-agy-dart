@@ -874,6 +874,8 @@ function parseIsoTimeMs(val) {
 
 function isNonHumanSourceStep(step) {
   const src = step?.source;
+  if (typeof step?.role === "string" && /^(?:assistant|model|system|tool)$/i.test(step.role.trim())) return true;
+  if (typeof src === "string") return /^(?:assistant|model|system|tool|relay|notice)$/i.test(src.trim());
   if (!src || typeof src !== "object" || Array.isArray(src)) return false;
   if (typeof src.kind === "string" && src.kind.trim()) {
     if (src.kind.trim().toLowerCase() !== "user") {
@@ -895,31 +897,31 @@ function belongsToConversation(step, conversationId) {
       .some(id => typeof id === "string" && id.trim() && id !== conversationId));
 }
 
+// Keep all text parts in one turn so examples and corrections retain their
+// context. Serializing the envelope would also turn attachment metadata into text.
+function userInputText(input, conversationId) {
+  if (!Array.isArray(input?.items)) return extractStepText(input);
+  if (!belongsToConversation(input, conversationId) || isNonHumanSourceStep(input)) return "";
+  if (typeof input.text === "string" && input.text.trim()) return input.text;
+  const parts = [];
+  for (const item of input.items) {
+    if (typeof item === "string") parts.push(item);
+    else if (typeof item?.text === "string" && (!item.type || /^(?:text|input_text)$/i.test(item.type)) &&
+      belongsToConversation(item, conversationId) && !isNonHumanSourceStep(item)) parts.push(item.text);
+  }
+  return parts.join("\n");
+}
+
 export function extractValidUserMessage(step, windowTag, orderIdx, conversationId = null, recoveryScan = null) {
-  if (!belongsToConversation(step, conversationId)) return null;
-  if (isNonHumanSourceStep(step)) return null;
-  const rawType = typeof step.type === "string" ? step.type.trim().toUpperCase() : "";
-  if (
-    rawType === "PLANNER_RESPONSE" ||
-    rawType === "SYSTEM_MESSAGE" ||
-    rawType === "TOOL_RESULT" ||
-    rawType === "TOOL_CALL" ||
-    rawType === "ERROR_MESSAGE" ||
-    rawType.startsWith("SUBAGENT")
-  ) {
-    return null;
-  }
-  if (rawType && rawType !== "USER_INPUT" && rawType !== "USER" && rawType !== "USER_MESSAGE") {
-    return null;
-  }
-  if (!rawType) {
-    const role = typeof step.role === "string" ? step.role.trim().toLowerCase() : "";
-    if (role !== "user") return null;
-  }
+  if (!belongsToConversation(step, conversationId) || isNonHumanSourceStep(step)) return null;
+  const type = typeof step.type === "string" ? step.type.trim().toUpperCase() : "";
+  if (type) {
+    if (!["USER_INPUT", "CORTEX_STEP_TYPE_USER_INPUT", "USER", "USER_MESSAGE"].includes(type)) return null;
+  } else if (typeof step.role !== "string" || step.role.trim().toLowerCase() !== "user") return null;
 
   const rawText =
-    extractStepText(step.user_input) ||
-    extractStepText(step.userInput) ||
+    userInputText(step.user_input, conversationId) ||
+    userInputText(step.userInput, conversationId) ||
     extractStepText(step.content) ||
     extractStepText(step.text);
   if (!rawText || !rawText.trim()) return null;

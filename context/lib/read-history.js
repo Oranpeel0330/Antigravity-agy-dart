@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { deduplicateTranscriptSteps, extractLatestCompactionEvent, extractStepTokenUsage, isSubagentStep, parseExplicitStepIndex } from "./cache-analyzer.js";
 import { isSafeConversationId, resolveConversationBrainDir, resolveConversationOwnedFile } from "./cache/transcript-locator.js";
@@ -68,6 +69,15 @@ function normalizeToolCallName(call) {
 
 const nativeRead = call => ["read_file", "view_file"].includes(normalizeToolCallName(call));
 
+// Match Fast's path spelling before checking workspace ownership, ignore rules
+// and receipt headers. An unreadable file URL cannot identify a local target.
+function fastPath(raw) {
+  if (typeof raw !== "string") return raw;
+  const value = raw.trim();
+  if (!/^file:\/\//i.test(value)) return value;
+  try { return fileURLToPath(value); } catch { return null; }
+}
+
 function declaredTargets(call) {
   let name = normalizeToolCallName(call);
   let args = objectArgs(call?.args ?? call?.arguments ?? call?.input ?? call?.function?.arguments);
@@ -96,7 +106,9 @@ function declaredTargets(call) {
       else paths.push(field === "slices" ? item?.path : item);
     }
   }
-  return { name: "read_slices", cwd: args.cwd, paths };
+  const cwd = fastPath(args.cwd);
+  if (args.cwd && !cwd) return null;
+  return { name: "read_slices", cwd, paths: paths.map(fastPath) };
 }
 
 function visibleTargets(targets, cwd, ignore) {
@@ -398,9 +410,20 @@ function newBatch(planner) {
   return { planner, calls, pending: new Set(calls.keys()), grouped, receipts: [], steps: new Set() };
 }
 
+// An anonymous reply may consume a call, but it cannot make a reused ID unique.
+// Check the original declarations both when indexing and reopening old offsets.
+function uniqueCallIndex(calls, id) {
+  const matches = call => callId(call) === id;
+  const first = calls.findIndex(matches);
+  if (first < 0) return null;
+  return calls.findLastIndex(matches) === first ? first : undefined;
+}
+
 function matchReply(batch, step, cwd) {
   const { calls, pending } = batch;
   const id = resultId(step);
+  // Only a unique call ID can span an intervening child notification.
+  if (batch.requireId && !(typeof id === "string" ? id.trim() : Number.isSafeInteger(id))) return undefined;
   if (batch.grouped) {
     const index = parseExplicitStepIndex(step);
     if (index != null && batch.steps.has(index)) return null;
@@ -408,8 +431,8 @@ function matchReply(batch, step, cwd) {
     return GROUP;
   }
   if (id != null) {
-    const matches = [...pending].filter(i => callId(calls[i]) === id);
-    return matches.length === 1 ? matches[0] : null;
+    const i = uniqueCallIndex(calls, id);
+    return i === null || pending.has(i) ? i : undefined;
   }
   if (calls.length > 1) {
     const i = anonymousFastCall(step, calls, cwd);
@@ -626,11 +649,13 @@ export async function indexReadHistory(store, { conversationId, cwd, brainRoots,
       const delivery = hostDelivery(step, conversationId);
       if (delivery) {
         const launch = launches.get(delivery.child);
-        if (launch && (!step.cwd || (typeof step.cwd === "string" && !path.relative(cwd, step.cwd)))) {
+        const verified = launch && (!step.cwd || (typeof step.cwd === "string" && !path.relative(cwd, step.cwd)));
+        if (verified) {
           log.pairs.push({ time: Date.parse(step.created_at) || 0, relative: launch.relative && !step.cwd,
             ref: [...launch.ref, record.offset, record.raw.length, digest(record.raw)] });
         }
-        batch = null;
+        if (verified && batch && !batch.grouped) batch.requireId = true;
+        else batch = null;
         continue;
       }
       if (/^(?:CHECKPOINT|CONTEXT_(?:COMPACTION|RESET|SUMMARY)|CONVERSATION_SUMMARY)$/i.test(step.type)) {
@@ -648,7 +673,7 @@ export async function indexReadHistory(store, { conversationId, cwd, brainRoots,
       if (!batch || !["GENERIC", "TOOL_RESULT"].includes(step.type)) { batch = null; continue; }
       const { planner, calls, pending } = batch;
       const i = matchReply(batch, step, cwd);
-      if (i === undefined) continue; // Unrelated or ambiguous Fast response.
+      if (i === undefined) continue; // Unrelated, repeated or ambiguous response.
       if (i === null) { batch = null; continue; }
       if (i === GROUP) {
         if (!batch.receipts.length) unfinishedGroups++;
@@ -802,6 +827,8 @@ async function* deliveredReads({ conversationId, cwd, brainRoots, includeDefault
         if (!a || !b || digest(a, b) !== proof) continue;
         const planner = JSON.parse(a.toString("utf8"));
         const result = JSON.parse(b.toString("utf8"));
+        const id = resultId(result);
+        if (id != null && uniqueCallIndex(planner.tool_calls, id) !== i) continue;
         let delivery = result;
         if (atMessage !== undefined) {
           const msg = readRecord(fd, atMessage, lenMessage);

@@ -1178,13 +1178,13 @@ export function verificationCheckpoint(signal, worktree, redactSecrets, filterRu
 
 // The stored failure determines whether evidence is needed. A short file
 // command can cover a long selector. Read receipts outside the write lock.
-export async function recordVerification(store, id, signal, worktree, redactSecrets, filters) {
+export async function recordVerification(store, id, signal, worktree, redactSecrets, filters, retryCallId) {
   const result = verificationCheckpoint(signal, worktree, redactSecrets, filters);
   try {
     const checkpoint = !result.timedOut && store.getSessionCheckpoint(id);
     if (checkpoint && ensureCheckIdentitySync().hasLegacyChecks(checkpoint, true)) {
       const { legacyCheckEvidence } = await import("../context/lib/session-recovery.js");
-      result.restoreLegacy = legacyCheckEvidence(id, checkpoint);
+      result.restoreLegacy = legacyCheckEvidence(id, checkpoint, { forRetry: true, retryCallId });
     }
   } catch { /* Missing historical evidence cannot invalidate the current receipt. */ }
   store.recordVerificationResult(id, result);
@@ -1486,7 +1486,8 @@ export async function processPostToolPayload(rawPayload) {
         }
       }
       if (verifySignal) {
-        await recordVerification(store, effectiveRootSessionId, verifySignal, cwd, redactSecrets, filterRulesMod);
+        await recordVerification(store, effectiveRootSessionId, verifySignal, cwd, redactSecrets, filterRulesMod,
+          toolCall.id ?? toolCall.tool_call_id ?? toolCall.call_id ?? toolCall.toolCallId ?? payload.tool_use_id);
       }
       if (
         shouldTouchWatchdog &&

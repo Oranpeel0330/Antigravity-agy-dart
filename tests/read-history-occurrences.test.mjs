@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { ContextModeStore } from "../context/lib/store.js";
 import { createTools } from "../context/lib/tools.js";
@@ -39,6 +40,125 @@ const query = { queries:["rotation-policy"], limit:20 };
 
 const encodedSlice = (file, value, encoding) =>
   header(file, value).replace("(2 lines)", "(2 lines) [encoding: " + encoding + ", read-only]");
+
+const drop = [155000, 4500].map((input_tokens, i) => ({
+  type: "PLANNER_RESPONSE", model: "same", input_tokens, cache_read_tokens: i ? 80 : 70000, output_tokens: 90
+}));
+const launched = [
+  planner([{ id: "spawn", name: "invoke_subagent" }]),
+  reply("Started", { tool_call_id: "spawn", tool_result: { conversationId: "worker" } })
+];
+const delivery = { type: "SYSTEM_MESSAGE", source: "SYSTEM",
+  content: "[Message] timestamp=2026-12-10T01:00:00Z sender=worker content=WORKER_REPORT" };
+
+for (const [mode, boundary] of [["checkpoint", [checkpoint]], ["measured drop", drop]]) {
+  test(`a delivered child report preserves pending identified reads across ${mode}`, async t => {
+    const { api, write, reopen } = fixture(t);
+    const read = id => ({ id, name: "read_file", args: { Path: id + ".txt" } });
+    write("transcript.jsonl", [
+      ...launched, planner([read("a"), read("b")]), delivery,
+      reply("BODY_B", { tool_call_id: "b" }), reply("BODY_A", { tool_call_id: "a" }), ...boundary
+    ]);
+    await api.ctx_resume();
+    const next = reopen();
+    for (const [term, file] of [["WORKER_REPORT"], ["BODY_A", "a.txt"], ["BODY_B", "b.txt"]]) {
+      const { hits } = await next.ctx_search({ queries: [term] });
+      assert.equal(hits.length, 1, term);
+      const [{ sourceId, ord, title }] = hits;
+      if (file) assert.ok(title.includes(file));
+      assert.equal((await next.ctx_search({ sourceId, ord })).chunks[0].body, term);
+    }
+  });
+
+  test(`an anonymous Fast reply cannot make a duplicate call ID unique across ${mode}`, async t => {
+    const { api, write, reopen } = fixture(t);
+    const manual = header("manual.txt", "ONLY_MANUAL");
+    write("transcript.jsonl", [
+      ...launched, planner([
+        { ...slice("manual.txt"), id: "same" },
+        { name: "read_file", id: "same", args: { Path: "other.txt" } },
+        { name: "read_file", id: "unique", args: { Path: "third.txt" } }
+      ]),
+      reply(manual, { tool_name: "read_slices" }), delivery,
+      reply(manual, { tool_call_id: "same" }), reply("ONLY_THIRD", { tool_call_id: "unique" }),
+      ...boundary
+    ]);
+    await api.ctx_resume();
+    const next = reopen();
+    for (const [term, file, body] of [["ONLY_MANUAL", "manual.txt", manual], ["ONLY_THIRD", "third.txt", "ONLY_THIRD"]]) {
+      const { hits } = await next.ctx_search({ queries: [term] });
+      assert.deepEqual(hits.map(h => h.title.includes(file)), [true], term);
+      const [{ sourceId, ord }] = hits;
+      assert.equal((await next.ctx_search({ sourceId, ord })).chunks[0].body, body);
+    }
+  });
+
+  test(`Fast path aliases preserve all delivered sections across ${mode}`, async t => {
+    const { api, cwd, write, reopen } = fixture(t);
+    const files = ["图 #1.txt", "spaced.txt", "plain.txt"];
+    const names = [pathToFileURL(path.join(cwd, files[0])).href, " spaced.txt ", files[2]];
+    const args = { cwd: mode === "checkpoint" ? cwd : pathToFileURL(cwd).href, lineRanges: names.map(name => name + ":1-1") };
+    files.forEach((file, i) => fs.writeFileSync(path.join(cwd, file), "READ_BEFORE_" + i));
+    const { text } = await runReadSlices(args);
+    files.forEach((file, i) => {
+      assert.ok(text.includes("READ_BEFORE_" + i));
+      fs.writeFileSync(path.join(cwd, file), "CURRENT");
+    });
+    write("transcript.jsonl", [
+      planner([{ name: "read_slices", id: "s", args }]), reply(text, { tool_call_id: "s" }), ...boundary
+    ]);
+    await api.ctx_resume();
+    const next = reopen();
+    const handles = [];
+    for (let i = 0; i < files.length; i++) {
+      const { hits } = await next.ctx_search({ queries: ["READ_BEFORE_" + i] });
+      assert.equal(hits.length, 1, files[i]);
+      const [{ sourceId, ord }] = hits;
+      handles.push({ sourceId, ord });
+      assert.ok((await next.ctx_search({ sourceId, ord })).chunks.some(c => c.body.includes("READ_BEFORE_" + i)));
+    }
+    fs.writeFileSync(path.join(cwd, ".antigravityignore"), files[0] + "\n");
+    for (const handle of handles) assert.equal((await next.ctx_search(handle)).found, false);
+  });
+}
+
+test("reopening an old offset index rejects a previously misattributed duplicate ID", async t => {
+  const { api, write, reopen, store, sid } = fixture(t);
+  const calls = planner([{ ...slice("manual.txt"), id: "same" },
+    { name: "read_file", id: "same", args: { Path: "other.txt" } }]);
+  const body = header("manual.txt", "rotation-policy");
+  const first = reply(body, { tool_name: "read_slices" });
+  const repeated = reply(body, { tool_call_id: "same" });
+  write("transcript.jsonl", [calls, first, repeated, checkpoint]);
+  await api.ctx_resume();
+  const marker = JSON.parse(store.getTimedMeta("read_history:" + sid));
+  const [a, b, c] = [calls, first, repeated].map(row => JSON.stringify(row));
+  const proof = createHash("sha256").update(a).update(c).digest("hex");
+  const { handles, occurrences, ...log } = marker.logs[0];
+  log.refs = [[0, a.length, a.length + b.length + 2, c.length, 1, proof]];
+  marker.logs = [log];
+  store.setTimedMeta("read_history:" + sid, JSON.stringify(marker));
+  assert.equal((await reopen().ctx_search(query)).totalMatches, 0);
+});
+
+test("an intervening report cannot bridge anonymous, mismatched or foreign read replies", async t => {
+  const { api, write, cwd } = fixture(t);
+  const read = { name: "read_file", args: { Path: "manual.txt", cwd } };
+  const request = planner([{ ...read, id: "read" }]);
+  const result = reply("rotation-policy unsafe", { tool_call_id: "read" });
+  write("transcript.jsonl", [
+    ...launched,
+    planner([read]), delivery, reply("rotation-policy anonymous"),
+    request, delivery, { ...result, tool_call_id: "wrong" },
+    planner([...request.tool_calls, ...request.tool_calls]), delivery, result,
+    request, { ...delivery, content: delivery.content.replace("sender=worker", "sender=unknown") }, result,
+    request, { ...delivery, conversation_id: "elsewhere" }, result,
+    request, { ...delivery, cwd: path.dirname(cwd) }, result,
+    request, delivery, checkpoint, result, checkpoint
+  ]);
+  await api.ctx_resume();
+  assert.equal((await api.ctx_search(query)).totalMatches, 0);
+});
 
 test("encoded Fast slices survive measured compaction and reopen with exact text and no error sections", async t => {
   const { api, cwd, sid, store, write, reopen } = fixture(t);
@@ -374,12 +494,14 @@ test("equal-time repeat in a sparse mirror cannot take another occurrence's step
 });
 
 test("anonymous parallel Fast replies require a unique declared path and a genuine output header", async t => {
-  const { api, write } = fixture(t);
+  const { api, write, cwd } = fixture(t);
   const a=slice("east.txt"), b=slice("west.txt"), data="rotation-policy ";
   const mix={name:"read_file",args:{Path:"mem.txt"}};
   write("transcript.jsonl",[
     planner([a,b]),reply(header("west.txt",data+"WEST")),reply(header("east.txt",data+"EAST")),
     planner([a,slice("east.txt",":2-2"),b]),reply(header("east.txt",data+"AMBIGUOUS")),reply(header("west.txt",data+"UNRELATED-OK")),
+    planner([a,slice(pathToFileURL(path.join(cwd,"east.txt")).href)]),reply(header("east.txt",data+"SAME-PATH")),
+    planner([slice(pathToFileURL(path.join(cwd,".env")).href),b]),reply(header(".env",data+"SECRET-URI")),
     planner([a,mix]),reply(header("east.txt",data+"MIXED-TOOL-SPOOF")),
     planner([a,b]),reply("1: sample file content\n"+header("east.txt",data+"QUOTED")),
     planner([a,b]),reply(header("inner/../east.txt",data+"NOT-RENDERED")),

@@ -6,7 +6,7 @@ import { analyzeTranscriptCache, findPreferredTranscriptForConversation, readTra
   resolveConversationBrainDir, resolveConversationOwnedFile } from "./cache-analyzer.js";
 import {
   checkDirectory, checkDirectoryKey, checkFileScope, extractBatchCheckIdentities, extractCheckIdentity,
-  hasLegacyChecks, isAdhocProbe, legacyBatchSignature, needsBatchEvidence, needsSingleEvidence
+  hasLegacyChecks, isAdhocProbe, legacyBatchSignature, needsBatchEvidence, needsDirectoryEvidence, needsSingleEvidence
 } from "./check-identity.js";
 import { checkCommandPreview } from "./failure-anchors.js";
 import { redactSecrets } from "./security.js";
@@ -47,8 +47,10 @@ function legacyCandidate(rec, receipt, forRetry) {
     if (!forRetry || !receipt?.commands?.length || receipt.commands.length !== rec.batchTotalCount) return;
     const commands = receipt.commands.map(c => ({ ...c,
       name: redactSecrets(c.name).text, command: redactSecrets(c.command).text }));
-    const old = extractBatchCheckIdentities(commands, [], { legacySelection: true });
-    if (old.batchCommands.length !== rec.batchTotalCount || !needsBatchEvidence(old)) return;
+    const scoped = extractBatchCheckIdentities(commands, [], { legacyScope: true });
+    const directoryOnly = needsDirectoryEvidence(scoped);
+    const old = directoryOnly ? scoped : extractBatchCheckIdentities(commands, [], { legacySelection: true });
+    if (old.batchCommands.length !== rec.batchTotalCount || (!directoryOnly && !needsBatchEvidence(old))) return;
     const batch = extractBatchCheckIdentities(commands);
     // A flag entirely beyond the old preview can change the target while
     // leaving every old key, count and visible command unchanged.
@@ -78,17 +80,32 @@ function confirmsSelector(identity, line, preview) {
 // Never reuse an older, already settled attempt to fill in a missing suffix.
 export function legacyCheckEvidence(id, checkpoint, options) {
   if (!isConfirmedSpecificId(id) || !checkpoint) return;
-  const forRetry = options === undefined;
+  const forRetry = options === undefined || options.forRetry === true;
   const workspaceCwd = checkpoint.worktree;
   const workspaceKey = checkDirectoryKey(workspaceCwd);
-  const files = evidenceFiles(id, options || {
+  const files = evidenceFiles(id, forRetry ? {
     brainRoots: (process.env.AGY_DART_TEST_BRAIN_ROOTS || "").split(path.delimiter).filter(Boolean),
     includeDefaultRoots: process.env.AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS !== "1" && !process.env.NODE_TEST_CONTEXT
-  });
+  } : options);
+  const callId = options?.retryCallId;
+  const excludeRetry = forRetry && callId != null && String(callId).trim() &&
+    [checkpoint.lastTest, checkpoint.lastBuild].some(slot =>
+      slot?.unresolvedFailures?.some(f => f?.missingDetails && needsDirectoryEvidence(f)));
   const evidence = new Map();
   for (const file of files) {
     const steps = readTranscriptTail(file, 2 * 1024 * 1024, { preserveMalformed: true });
     if (steps.some(s => s.type === "INCOMPLETE_TRANSCRIPT_STEP")) return;
+    // PostToolUse may run after its own result was appended. Reconstruct
+    // pending failures before this result, never using it as historical proof.
+    if (excludeRetry) {
+      const current = s => (s.type === "TOOL_RESULT" || s.type === "GENERIC") &&
+        (s.tool_call_id ?? s.call_id ?? s.toolCallId) === callId;
+      const index = steps.findIndex(current);
+      if (index >= 0) {
+        if (steps.findLastIndex(current) !== index) return;
+        steps.splice(index, 1);
+      }
+    }
     const latest = new Map();
     const { checkStatus } = analyzeTranscriptCache(steps, {
       conversationId: id, workspaceCwd,

@@ -863,6 +863,36 @@ test("Dashboard binds missing error details to the same check, independent of ch
   assert.equal(resolve([{ ...b, checkKey: "" }], { ...live, checkKey: "" }).errorExcerpt, "");
 });
 
+test("tail-sampled guidance keeps earlier checkpoint failures without masking newer results", () => {
+  const { ctx } = createDashboardVm(readDashboardHtml(), { nativeConvId: "conv-tail" });
+  const command = "node --test b.test.js";
+  const diag = analyzeTranscriptCache([
+    plannerTurn(80, 0, [{ id: "b", name: "run_command", args: { CommandLine: command } }]),
+    toolResult(81, "b", "Command exited with code 0.\n\nCommand output:\nok", { status: "DONE", exit_code: 0 })
+  ], { isTailSlice: true });
+  assert.equal(diag.checkStatus.latestCheck.outcome, "pass");
+  const a = { command: "node --test a.test.js", exitCode: 1, failureExcerpt: "Error: FAILED_A" };
+  const saved = { sessionCheckpoint: { lastTest: { ok: true, command, unresolvedFailures: [a] } } };
+  const resolve = (resume, status = diag.checkStatus, mode = "tail") => {
+    ctx.resumeData = resume;
+    ctx.kvData = { transcriptFound: true, turnsWithUsage: 1, checkStatus: status,
+      transcriptSampling: { mode, isTailSampled: mode === "tail" } };
+    return vm.runInContext("resolvePanelGuidanceState(kvData, resumeData)", ctx);
+  };
+  assert.equal(resolve(saved).kind, "fail");
+  assert.equal(resolve(saved).errorDetail.errorExcerpt, "Error: FAILED_A");
+  assert.equal(resolve(saved, diag.checkStatus, "stream_full").kind, "pass");
+  assert.equal(resolve({ sessionCheckpoint: { lastTest: { ok: true, command } } }).kind, "pass");
+  const current = { outcome: "fail", command, errorExcerpt: "Error: FAILED_B" };
+  assert.equal(resolve(saved, { hasConfirmedResult: true, latestCheck: current,
+    latestRealFailure: current, unresolvedFailures: [current] }).errorDetail.errorExcerpt, "Error: FAILED_B");
+  const timeout = resolve(saved, { hasConfirmedResult: true, latestCheck: { outcome: "timeout", command } });
+  assert.equal(timeout.kind, "timeout");
+  assert.equal(timeout.errorDetail.errorExcerpt, "Error: FAILED_A");
+  vm.runInContext("currentScope = 'app'", ctx);
+  assert.equal(resolve(saved).errorDetail, null);
+});
+
 test("Dashboard keeps an unknown exit code unknown after a batch retry", () => {
   const { ctx } = createDashboardVm(readDashboardHtml(), { nativeConvId: "conv-failures" });
   const failure = { command: "npm test", exitCode: null, failureExcerpt: "spawn error" };

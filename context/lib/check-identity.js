@@ -885,7 +885,8 @@ export function extractCheckIdentity(
   kind = "check",
   name = "",
   command = "",
-  { missingDetails = false, batchKeys = null, primaryStage: precomputedStage = "", cwdKey = "", legacySelection = false } = {}
+  { missingDetails = false, batchKeys = null, primaryStage: precomputedStage = "", cwdKey = "",
+    legacySelection = false, legacyScope = legacySelection } = {}
 ) {
   const safeKind = kind || classifyCheckKind(name, command);
   if (missingDetails) {
@@ -948,7 +949,9 @@ export function extractCheckIdentity(
     const target = value => normalizeCheckTargetToken(value, legacySelection);
     const jestLike = head === "vitest" || head === "jest";
     const packageRunner = ["npm", "pnpm", "yarn", "bun"].includes(head);
-    const discovery = (flag, value) => "discovery:" + JSON.stringify([flag, target(value) || value]);
+    const configRunner = head === "playwright" || head === "pytest";
+    // A custom environment is a module name. Only discovery paths use filesystem casing.
+    const discovery = (flag, value) => "discovery:" + JSON.stringify([flag, flag === "--environment" ? value : target(value) || value]);
     const collectArgs = (
       argsList,
       {
@@ -1013,9 +1016,12 @@ export function extractCheckIdentity(
               continue;
             }
           }
-          if (!legacySelection && (jestLike || packageRunner) && DISCOVERY_FLAGS.has(flagName)) {
+          const config = configRunner && (flagName === "-c" || flagName === "--config");
+          const environment = flagName === "--environment" && (head === "vitest" || (packageRunner && safeKind === "test"));
+          if ((!legacySelection && (jestLike || packageRunner) && DISCOVERY_FLAGS.has(flagName)) ||
+              (!legacyScope && (config || environment))) {
             const value = inlineVal ?? argsList[++idx] ?? "";
-            selectors.push(discovery(jestLike && flagName === "-c" ? "--config" : flagName, value));
+            selectors.push(discovery((jestLike || configRunner) && flagName === "-c" ? "--config" : flagName, value));
             continue;
           }
           if (flagName === "--shard" || (!legacySelection && flagName === "--test-shard")) {
@@ -1098,12 +1104,13 @@ export function extractCheckIdentity(
         }
         idx += 1;
       }
-      let sub = (rest[idx] || "").toLowerCase();
+      let sub = rest[idx] || "";
       let afterSub = rest.slice(idx + 1);
-      if (sub === "run" || sub === "run-script") {
-        sub = (afterSub[0] || "").toLowerCase();
+      if (/^run(?:-script)?$/i.test(sub)) {
+        sub = afterSub[0] || "";
         afterSub = afterSub.slice(1);
       }
+      if (legacyScope) sub = sub.toLowerCase();
       const parsed = collectArgs(afterSub, {
         parseFlagsAfterDoubleDash: true,
         narrowingBoolFlags: new Set([...DEFAULT_NARROWING_BOOL_FLAGS, "-o"]),
@@ -1585,7 +1592,9 @@ export function bindCheckResults(commands, blocks, ordered = false) {
   });
 }
 
-export function extractBatchCheckIdentities(commands = [], blockResults = [], { passing = false, legacySelection = false } = {}) {
+export function extractBatchCheckIdentities(commands = [], blockResults = [], {
+  passing = false, legacySelection = false, legacyScope = legacySelection
+} = {}) {
   const byKey = new Map();
   const batchCommands = [];
   const addEntry = (rawName, rawCmd, cwdKey = "") => {
@@ -1600,7 +1609,7 @@ export function extractBatchCheckIdentities(commands = [], blockResults = [], { 
       for (const id of extractCompoundPassIdentities(kind, name, command, cwdKey)) byKey.set(id.checkKey, id);
       return;
     }
-    const id = extractCheckIdentity(kind, name, command, { cwdKey, legacySelection });
+    const id = extractCheckIdentity(kind, name, command, { cwdKey, legacySelection, legacyScope });
     if (byKey.has(id.checkKey)) return;
     byKey.set(id.checkKey, id);
     if (batchCommands.length < 12) {
@@ -1655,17 +1664,19 @@ export function needsSingleEvidence(failure) {
   return size >= 509 && size <= 512 && !command.includes("…" + sha256Hex(key).slice(0, 8) + "…");
 }
 
-// v1.22.5 folded case and merged include/exclude flags. Only re-key a
-// complete command that actually reproduces its stored key, never a prefix.
+// v1.22.6 still folded script names and omitted some configuration selectors.
+// Re-key only a complete command that reproduces a known stored identity.
 function legacyIdentity(key, entry, limit) {
   const { command, name } = entry;
-  if (!command || isSelectionKey(key) || Buffer.byteLength(command) >= limit - 3) return null;
+  if (!command || Buffer.byteLength(command) >= limit - 3) return null;
   const kind = entry.kind || classifyCheckKind(name, command);
   const cwdKey = checkDirectory({ checkKey: key });
   const current = extractCheckIdentity(kind, name, command, { cwdKey });
   const isOldDart = DART_TOOLS.has(current.tool) && !key.includes(":suite:") &&
     key.startsWith(cwdKey + kind + ":" + current.tool + ":");
-  if (isOldDart || extractCheckIdentity(kind, name, command, { cwdKey, legacySelection: true }).checkKey === key) {
+  if (isOldDart || current.checkKey === key ||
+      extractCheckIdentity(kind, name, command, { cwdKey, legacyScope: true }).checkKey === key ||
+      (!isSelectionKey(key) && extractCheckIdentity(kind, name, command, { cwdKey, legacySelection: true }).checkKey === key)) {
     return current;
   }
   return null;
@@ -1684,9 +1695,11 @@ function legacyBatchMembers(key, commands) {
 export function storedFailureKey(failure, identity) {
   const key = failure.checkKey;
   if (needsSingleEvidence(failure)) return JSON.stringify([key, failure.command]);
-  if (!key || key === identity?.checkKey || isSelectionKey(key)) return key;
+  if (!key || key === identity?.checkKey) return key;
   if (failure.missingDetails) {
-    if (failure._scopedBatch || !failure.batchKeys?.length) return key;
+    // v1.22.6 marked batches scoped before it distinguished script case and
+    // configurations. Authenticate each complete member before deduplication.
+    if (!failure.batchKeys?.length) return key;
     const proven = failure._batchIdentities;
     if (!proven?.length && needsBatchEvidence(failure)) return legacyBatchSignature(failure);
     const batchKeys = proven?.length ? proven.map(id => id.checkKey) : failure.batchKeys.map(k => {
@@ -1698,9 +1711,35 @@ export function storedFailureKey(failure, identity) {
   return legacyIdentity(key, failure, 512)?.checkKey || key;
 }
 
+// v1.22.6 sorted keys separately from command previews. If two directories
+// shared a key suffix, one default command cannot account for both copies.
+export function needsDirectoryEvidence({ batchKeys, batchCommands }) {
+  if (!Array.isArray(batchKeys) || !Array.isArray(batchCommands) || batchKeys.length < 2) return false;
+  const suffixes = batchKeys.map(checkKey => checkKey.slice(checkDirectory({ checkKey }).length));
+  const repeated = new Set(suffixes.filter((key, i) => suffixes.indexOf(key) !== i));
+  if (!repeated.size) return false;
+  const unmatched = [];
+  for (const c of batchCommands) {
+    if (!c?.command) continue;
+    const kind = classifyCheckKind(c.name, c.command);
+    const key = extractCheckIdentity(kind, c.name, c.command).checkKey;
+    const i = suffixes.indexOf(key);
+    if (i >= 0) suffixes.splice(i, 1);
+    else {
+      const prior = extractCheckIdentity(kind, c.name, c.command, { legacyScope: true }).checkKey;
+      if (prior !== key) unmatched.push({ prior, clipped: Buffer.byteLength(c.command) >= 117 });
+    }
+  }
+  // A clipped path can only suggest ambiguity. Never use a prefix as proof
+  // of a pass: require the complete batch signature from the original receipt.
+  return suffixes.some(key => repeated.has(key) &&
+    unmatched.some(({ prior, clipped }) => clipped ? key.startsWith(prior) : key === prior));
+}
+
 // Older batches omitted discovery flags from their keys. A 120-byte display
 // can also end before the flag, so even an exact default key is not proof.
 export function needsBatchEvidence(slot) {
+  if (slot && needsDirectoryEvidence(slot)) return true;
   if (slot?._scopedBatch || !Array.isArray(slot?.batchKeys) || !Array.isArray(slot.batchCommands) ||
       !slot.batchCommands.some(c => Buffer.byteLength(c?.command || "") >= 117)) return false;
   return slot.batchKeys.some(key => lossyLegacyKey(key) && !key.includes(":suite:") &&
@@ -1729,7 +1768,7 @@ export function doesBatchPassResolveMissingFailure(passBatchIds = [], failSlot =
       const dir = checkDirectory({ checkKey: key });
       const display = dir && byKey.get(key.slice(dir.length));
       const id = display ? { ...display, checkKey: key } : byKey.get(key);
-      if (id || failSlot._batchIdentities?.length || isSelectionKey(key)) return coversIdentity(passes, key, id);
+      if (id || failSlot._batchIdentities?.length) return coversIdentity(passes, key, id);
       const prior = legacyBatchMembers(key, failSlot.batchCommands);
       if (prior.length) return prior.length === 1 && coversIdentity(passes, null, prior[0]);
       return coversIdentity(passes, key, null);

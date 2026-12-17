@@ -7127,6 +7127,12 @@
       let unresolvedFailures = Array.isArray(checkStatus?.unresolvedFailures)
         ? checkStatus.unresolvedFailures.filter(Boolean)
         : [];
+      // A sampled tail can confirm the latest result but cannot establish that
+      // earlier failures were resolved. Preserve the current pass/timeout itself.
+      if (kv?.transcriptSampling?.isTailSampled && cpFallback && !unresolvedFailures.length &&
+          !checkStatus?.latestRealFailure && latestCheck?.outcome !== 'fail') {
+        unresolvedFailures = cpFallback.unresolvedFailures;
+      }
       let latestRealFailure = checkStatus?.latestRealFailure || unresolvedFailures[0] || null;
 
       // Transcript order and checkpoint order can differ within the same batch.

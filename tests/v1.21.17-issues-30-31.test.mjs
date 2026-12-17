@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { analyzeTranscriptCache } from "../context/lib/cache-analyzer.js";
 import {
+  checkDirectoryKey,
   checkResolution,
   doesBatchPassResolveMissingFailure,
   doesPassResolveFailure,
@@ -908,6 +909,7 @@ function verificationReplay(t) {
   };
   return {
     cwd, run,
+    reopen: () => { store.close(); store.open(); },
     checkpoint: async () => (await resume()).sessionCheckpoint.lastTest,
     live: () => analyzeTranscriptCache(rows).checkStatus.unresolvedFailures,
     compact: () => anchor([...rows, { type: "USER_INPUT", step_index: rows.length, created_at: iso(rows.length), content: "/compact" }], false)
@@ -966,11 +968,12 @@ test("Issue #31: a partial retry followed by a commit keeps the other failure in
 });
 
 async function verifyIndependentSelections(t, failed, other) {
-  const { run, checkpoint, live, compact } = verificationReplay(t);
+  const { run, checkpoint, live, compact, reopen } = verificationReplay(t);
   const item = command => ({ name: "payment", command });
   run([item(failed)], false);
   const original = (await checkpoint()).unresolvedFailures[0];
   assert.equal(original.command, failed);
+  reopen();
   run([item(other)], true);
   assert.deepEqual(live().map(f => f.command), [failed], other);
   assert.match(compact(), /Failing checks:/);
@@ -981,6 +984,41 @@ async function verifyIndependentSelections(t, failed, other) {
   assert.deepEqual(live(), []);
   assert.equal((await checkpoint()).unresolvedCount ?? 0, 0);
 }
+
+for (const [failed, other] of [
+  ["npm run test:API", "npm run test:api"],
+  ["npx playwright test --config=mobile.ts e2e/pay.spec.ts", "npx playwright test --config desktop.ts e2e/pay.spec.ts"],
+  ["pytest -c staging.ini tests/pay.py", "pytest -c prod.ini tests/pay.py"],
+  ["npx vitest run --environment jsdom tests/pay.js", "npx vitest run --environment=node tests/pay.js"],
+  ["npm test -- --environment jsdom", "npm test"]
+]) {
+  test("#31 only the original script or configuration clears " + failed, async t => {
+    await verifyIndependentSelections(t, failed, other);
+  });
+}
+
+test("#31 a stored pre-upgrade key cannot erase the script case or test configuration", () => {
+  const id = command => extractCheckIdentity("test", "payment", command);
+  for (const [command, checkKey, other, retry] of [
+    ["npm run test:API", "test:pkg-script:script:test:api", "npm run test:api", "npm run-script test:API"],
+    ["npx playwright test -c mobile.ts e2e/pay.spec.ts", "test:playwright:e2e/pay.spec.ts",
+      "npx playwright test e2e/pay.spec.ts", "npx playwright test --config=mobile.ts e2e/pay.spec.ts"],
+    ["pytest -c staging.ini tests/pay.py", "test:pytest:tests/pay.py", "pytest tests/pay.py", "pytest -c=staging.ini tests/pay.py"],
+    // v1.22.6 hashed the case-sensitive filter but still omitted the configuration.
+    ["pytest -c staging.ini tests/pay.py -k premium",
+      "test:pytest:selection:9148f31262db87c1e71bf935e5e339a5c67f11bd17d1473499efaf20b21aaeb9",
+      "pytest tests/pay.py -k premium", "pytest -c staging.ini tests/pay.py -k premium"],
+    ["npx vitest run --environment Custom tests/pay.js", "test:vitest:tests/pay.js",
+      "npx vitest run --environment custom tests/pay.js", "npx vitest run --environment=Custom tests/pay.js"]
+  ]) {
+    const old = { kind: "test", name: "payment", command, checkKey };
+    assert.equal(checkResolution([id(other)])(old), false, other);
+    assert.equal(checkResolution([id(retry)])(old), true, retry);
+    const batch = { batchKeys: [checkKey], batchCommands: [old], batchTotalCount: 1, _scopedBatch: true };
+    assert.equal(doesBatchPassResolveMissingFailure([id(other)], batch), false, other);
+    assert.equal(doesBatchPassResolveMissingFailure([id(retry)], batch), true, retry);
+  }
+});
 
 test("#31 distinct paths with a common suffix survive compaction and resolve independently", async t => {
   const local = "node --test tests/pay.test.js";
@@ -1247,11 +1285,11 @@ function seedOldFailure(t, fields) {
   const { store, convId, brainRoot } = fixture;
   const cwd = path.dirname(brainRoot);
   store.recordModifiedFiles(convId, ["a.js"], { worktree: cwd });
-  const failure = { kind: "test", at: iso(20), ...fields };
+  const failure = { kind: "test", at: iso(20), ...(typeof fields === "function" ? fields(cwd) : fields) };
   store.db.prepare("UPDATE session_checkpoints SET last_test_json=? WHERE session_id=?")
     .run(JSON.stringify({ ruleId: "run_checks", ok: false, ...failure, unresolvedFailures: [failure] }), convId);
-  const retry = (commands, content = `Checks: ${commands.length}/${commands.length} passed`) => runHook(POST_TOOL_USE_HOOK, {
-    conversationId: convId, cwd, toolCall: { name: "run_checks", args: { cwd, commands } },
+  const retry = (commands, content = `Checks: ${commands.length}/${commands.length} passed`, id) => runHook(POST_TOOL_USE_HOOK, {
+    conversationId: convId, cwd, toolCall: { id, name: "run_checks", args: { cwd, commands } },
     toolResponse: { content }
   }, { AGY_DART_DB_PATH: path.join(cwd, "test.db"), AGY_DART_CONFIG_PATH: path.join(cwd, "test.json"),
     AGY_DART_TEST_BRAIN_ROOTS: brainRoot });
@@ -1365,6 +1403,112 @@ for (const length of [0, 147]) test(`#31 a default failure must not overwrite a 
   await count(2);
   retry(child);
   await count(0);
+});
+
+test("#31 a default failure must not overwrite a v1.22.6 batch with a different configuration", async t => {
+  const names = ["alpha", "bravo"];
+  const suite = flags => names.map(name => ({ name, command: "pytest " + flags + "tests/" + name + ".py" }));
+  const batchKeys = names.map(name => "test:pytest:tests/" + name + ".py");
+  const staging = suite("-c staging.ini "), defaults = suite("");
+  const { retry, resume } = seedOldFailure(t, {
+    missingDetails: true, missingFailureCount: 2, batchTotalCount: 2, _scopedBatch: true,
+    command: "alpha, bravo", checkKey: "run_checks:missing:" + batchKeys.join(","), batchKeys, batchCommands: staging
+  });
+  const pending = async () => (await resume()).sessionCheckpoint.lastTest.unresolvedCount ?? 0;
+  assert.equal(await pending(), 2);
+  retry(defaults, "Checks: 0/2 passed, 2 failed");
+  assert.equal(await pending(), 4);
+  retry(defaults);
+  assert.equal(await pending(), 2);
+  retry(staging);
+  assert.equal(await pending(), 0);
+});
+
+// v1.22.6 sorted the directory keys, but kept command previews in call order
+// without their directories. Two old keys can share a suffix after an upgrade.
+function mixedDirectoryBatch(t, selected, plain, suffix) {
+  const commands = [{ name: "alpha", command: selected, cwd: "foo" },
+    { name: "bravo", command: plain, cwd: "bar" }];
+  const fixture = seedOldFailure(t, cwd => {
+    const batchKeys = commands.map(c => checkDirectoryKey(c.cwd, cwd) + suffix).sort();
+    return { command: "alpha, bravo", missingDetails: true, missingFailureCount: 2,
+      batchTotalCount: 2, _scopedBatch: true, checkKey: "run_checks:missing:" + batchKeys.join(","),
+      batchKeys, batchCommands: commands.map(({ name, command }) => ({ name, command: command.slice(0, 120) })) };
+  });
+  const turn = (list, id, at) => [
+    hotPlannerTurn(id, 19, [{ id, name: "run_checks", args: { cwd: fixture.cwd, commands: list } }], { created_at: at }),
+    toolResult(id + 1, id, "Checks: 0/2 passed, 2 failed", { created_at: at })
+  ];
+  const count = async () => (await fixture.resume()).sessionCheckpoint.lastTest.unresolvedCount ?? 0;
+  return { ...fixture, count, commands, turn, defaults: commands.map(c => ({ ...c, command: plain })) };
+}
+
+for (const [selected, plain, suffix] of [
+  ["pytest -c a.ini x.py", "pytest x.py", "test:pytest:x.py"],
+  // The selected command is 117, 121 or 148 ASCII bytes. The old display
+  // truncates neither command, just the selected one, or both respectively.
+  ...[92, 96, 123].map(n => {
+    const target = "tests/" + "x".repeat(n) + ".py";
+    return ["pytest -c a.ini " + target, "pytest " + target, "test:pytest:" + target];
+  }),
+  ["npm run test:API", "npm run test:api", "test:pkg-script:script:test:api"]
+]) {
+  test("#31 mixed directory upgrade preserves the selected failure until the original batch passes: " + selected, async t => {
+    const { commands, defaults, write, turn, retry, count, store } = mixedDirectoryBatch(t, selected, plain, suffix);
+    write([...turn(commands, 1, iso(19)), { type: "CHECKPOINT", step_index: 3, compacted: true }]);
+    retry(defaults);
+    store.close(); store.open();
+    assert.equal(await count(), 2);
+    retry(commands.toReversed());
+    assert.equal(await count(), 0);
+  });
+}
+
+test("#31 mixed directory upgrade recognizes an exact retry recorded without timestamps", async t => {
+  const { commands, write, turn, cwd, retry, count } =
+    mixedDirectoryBatch(t, "pytest -c a.ini x.py", "pytest x.py", "test:pytest:x.py");
+  write([...turn(commands, 1), { type: "CHECKPOINT", step_index: 3, compacted: true },
+    hotPlannerTurn(4, 21, [{ id: 4, name: "run_checks", args: { cwd, commands } }], { created_at: undefined }),
+    toolResult(5, 4, "Checks: 2/2 passed")]);
+  retry(commands, undefined, 4);
+  assert.equal(await count(), 0);
+});
+
+test("#31 mixed directory upgrade ignores a settled older attempt and the current retry itself", async t => {
+  const { commands, write, turn, cwd, retry, count } =
+    mixedDirectoryBatch(t, "pytest -c a.ini x.py", "pytest x.py", "test:pytest:x.py");
+  const swapped = commands.map((c, i) => ({ ...c, cwd: commands[1 - i].cwd }));
+  const pass = id => [
+    hotPlannerTurn(id, 21, [{ id, name: "run_checks", args: { cwd, commands: swapped } }], { created_at: undefined }),
+    toolResult(id + 1, id, "Checks: 2/2 passed")
+  ];
+  write([...turn(swapped, 1), ...pass(3), ...pass(5)]);
+  retry(swapped, undefined, 5);
+  assert.equal(await count(), 2);
+});
+
+test("#31 mixed directory upgrade cannot use the incoming failure to identify a missing earlier receipt", async t => {
+  const { commands, write, turn, retry, count } =
+    mixedDirectoryBatch(t, "pytest -c a.ini x.py", "pytest x.py", "test:pytest:x.py");
+  const swapped = commands.map((c, i) => ({ ...c, cwd: commands[1 - i].cwd }));
+  write(turn(swapped, 1));
+  retry(swapped, "Checks: 0/2 passed, 2 failed", 1);
+  assert.equal(await count(), 4);
+});
+
+test("#31 mixed directory upgrade does not borrow another folder's command without a unique receipt", async t => {
+  const { commands, defaults, write, turn, retry, count } =
+    mixedDirectoryBatch(t, "pytest -c a.ini x.py", "pytest x.py", "test:pytest:x.py");
+  retry(defaults);
+  assert.equal(await count(), 2);
+  const swapped = commands.map((c, i) => ({ ...c, cwd: commands[1 - i].cwd }));
+  write([...turn(commands, 1), ...turn(swapped, 3)]);
+  retry(commands);
+  assert.equal(await count(), 2);
+  retry(defaults, "Checks: 0/2 passed, 2 failed");
+  assert.equal(await count(), 4);
+  retry(defaults);
+  assert.equal(await count(), 2);
 });
 
 test("#31 a repeated long default batch with a proven v1.22.5 receipt is only counted once", async t => {
