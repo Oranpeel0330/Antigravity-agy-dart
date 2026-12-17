@@ -455,6 +455,15 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				} else if len(v.FailedCommands) == 1 {
 					fcExcerpt = slot.FailureExcerpt
 				}
+				itemSlot := VerificationSlot{
+					Name:           utf8cap.Truncate(fName, 60),
+					ExitCode:       fcExit,
+					FailureExcerpt: fcExcerpt,
+				}
+				if compoundFails := extractCompoundFailUnresolved(fKind, itemSlot, fCmd, fCwd, v.Worktree, nowIso); len(compoundFails) > 1 {
+					newFailures = append(newFailures, compoundFails...)
+					continue
+				}
 				newFailures = append(newFailures, UnresolvedFailure{
 					Kind:           fKind,
 					Name:           utf8cap.Truncate(fName, 60),

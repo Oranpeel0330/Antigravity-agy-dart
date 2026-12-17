@@ -961,4 +961,150 @@ func TestChainedCdAFailsPassBOnlyLeavesAUnresolved(t *testing.T) {
 			t.Fatalf("expected all failures resolved after passing B, got %+v", cpAfterB.LastTest)
 		}
 	})
+
+	t.Run("failed_commands_pass_b_only_leaves_a_unresolved", func(t *testing.T) {
+		dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "chained-fc-ab.db"))
+		db, err := Open(dbPath, CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+
+		sess := identity.SessionID("sess-chained-fc-pass-b")
+		ws := t.TempDir()
+		failCode := 1
+		zero := 0
+		passedFalse := false
+		passedTrue := true
+
+		if _, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			ExitCode: &failCode,
+			Passed:   &passedFalse,
+			Outcome:  "fail",
+			FailedCommands: []BatchCheckItem{
+				{
+					Name:           "ab",
+					Command:        "cd a && npm test && cd ../b && npm test",
+					ExitCode:       &failCode,
+					FailureExcerpt: "FAIL in a",
+				},
+			},
+			Worktree: ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Passing only B must leave A unresolved.
+		cpAfterB, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			PassedCommands: []BatchCheckItem{
+				{Name: "b", Command: "cd b && npm test"},
+			},
+			Worktree: ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cpAfterB.LastTest == nil || cpAfterB.LastTest.UnresolvedCount != 1 || len(cpAfterB.LastTest.UnresolvedFailures) != 1 {
+			t.Fatalf("expected A to remain unresolved after passing only B, got %+v", cpAfterB.LastTest)
+		}
+		wantDirA := checkid.CheckDirectoryKey(filepath.Join(ws, "a"), ws)
+		if !strings.HasPrefix(cpAfterB.LastTest.UnresolvedFailures[0].CheckKey, wantDirA) {
+			t.Fatalf("expected remaining unresolved failure in dir a (%q), got %+v", wantDirA, cpAfterB.LastTest.UnresolvedFailures[0])
+		}
+
+		// Now passing A resolves everything.
+		cpAfterA, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			PassedCommands: []BatchCheckItem{
+				{Name: "a", Command: "cd a && npm test"},
+			},
+			Worktree: ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cpAfterA.LastTest == nil || cpAfterA.LastTest.UnresolvedCount != 0 || len(cpAfterA.LastTest.UnresolvedFailures) != 0 {
+			t.Fatalf("expected all failures resolved after passing A, got %+v", cpAfterA.LastTest)
+		}
+	})
+
+	t.Run("failed_commands_pass_a_only_leaves_b_unresolved", func(t *testing.T) {
+		dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "chained-fc-ba.db"))
+		db, err := Open(dbPath, CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+
+		sess := identity.SessionID("sess-chained-fc-pass-a")
+		ws := t.TempDir()
+		failCode := 1
+		zero := 0
+		passedFalse := false
+		passedTrue := true
+
+		if _, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			ExitCode: &failCode,
+			Passed:   &passedFalse,
+			Outcome:  "fail",
+			FailedCommands: []BatchCheckItem{
+				{
+					Name:           "ab",
+					Command:        "cd a && npm test && cd ../b && npm test",
+					ExitCode:       &failCode,
+					FailureExcerpt: "FAIL in b",
+				},
+			},
+			Worktree: ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		cpAfterA, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			PassedCommands: []BatchCheckItem{
+				{Name: "a", Command: "cd a && npm test"},
+			},
+			Worktree: ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cpAfterA.LastTest == nil || cpAfterA.LastTest.UnresolvedCount != 1 || len(cpAfterA.LastTest.UnresolvedFailures) != 1 {
+			t.Fatalf("expected B to remain unresolved after passing only A, got %+v", cpAfterA.LastTest)
+		}
+		wantDirB := checkid.CheckDirectoryKey(filepath.Join(ws, "b"), ws)
+		if !strings.HasPrefix(cpAfterA.LastTest.UnresolvedFailures[0].CheckKey, wantDirB) {
+			t.Fatalf("expected remaining unresolved failure in dir b (%q), got %+v", wantDirB, cpAfterA.LastTest.UnresolvedFailures[0])
+		}
+
+		cpAfterB, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			PassedCommands: []BatchCheckItem{
+				{Name: "b", Command: "cd b && npm test"},
+			},
+			Worktree: ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cpAfterB.LastTest == nil || cpAfterB.LastTest.UnresolvedCount != 0 || len(cpAfterB.LastTest.UnresolvedFailures) != 0 {
+			t.Fatalf("expected all failures resolved after passing B, got %+v", cpAfterB.LastTest)
+		}
+	})
 }
