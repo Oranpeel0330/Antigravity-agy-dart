@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"agy-dart/internal/config"
+	"agy-dart/internal/handoff"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/pathutil"
@@ -392,4 +395,147 @@ func TestReview3ContextToolsRegressions(t *testing.T) {
 			t.Fatalf("expected escaping symlink to be blocked, got %v", got)
 		}
 	})
+}
+
+func TestWindowsJunctionBlocksEscapeAndAllowsJunctionRoot(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows NTFS junction test")
+	}
+	tmp := t.TempDir()
+	wsReal := filepath.Join(tmp, "ws-real")
+	outside := filepath.Join(tmp, "outside")
+	if err := os.MkdirAll(filepath.Join(wsReal, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsReal, "manual.txt"), []byte("inside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mkJunction := func(link, target string) {
+		t.Helper()
+		cmd := exec.Command("cmd", "/c", "mklink", "/J", link, target)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("mklink /J %s -> %s failed: %v (%s)", link, target, err, strings.TrimSpace(string(out)))
+		}
+	}
+	wsJunc := filepath.Join(tmp, "ws-junc")
+	mkJunction(wsJunc, wsReal)
+	mkJunction(filepath.Join(wsReal, "top-junc"), outside)
+	mkJunction(filepath.Join(wsReal, "sub", "nested-junc"), outside)
+
+	if got := rhVisibleTargets([]string{filepath.Join(wsJunc, "manual.txt")}, wsJunc, nil); len(got) != 1 || got[0] != "manual.txt" {
+		t.Fatalf("expected junction workspace root to recover [manual.txt], got %v", got)
+	}
+	for _, escaped := range []string{
+		filepath.Join(wsJunc, "top-junc", "secret.txt"),
+		filepath.Join(wsJunc, "sub", "nested-junc", "secret.txt"),
+		filepath.Join(wsJunc, "sub", "nested-junc", "deleted.txt"),
+	} {
+		if got := rhVisibleTargets([]string{escaped}, wsJunc, nil); len(got) != 0 {
+			t.Fatalf("expected junction escape %q to return 0 hits, got %v", escaped, got)
+		}
+	}
+}
+
+func TestOversizedUserInputSuppressesEarlierPermissionGrantAcrossAllSurfaces(t *testing.T) {
+	huge := strings.Repeat("X", 307200)
+	cases := []struct {
+		name      string
+		step1Text string
+	}{
+		{name: "pure_300kib", step1Text: huge},
+		{name: "300kib_plus_ban", step1Text: huge + " Do not edit a.ts"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			cwd := filepath.Join(tmp, "work")
+			brain := filepath.Join(tmp, "brain")
+			sid := identity.ConvID("oversized-" + tc.name)
+			logs := filepath.Join(brain, string(sid), ".system_generated", "logs")
+			if err := os.MkdirAll(cwd, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(logs, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			step1JSON, _ := json.Marshal(map[string]any{
+				"step_index": 1,
+				"type":       "USER_INPUT",
+				"content":    tc.step1Text,
+			})
+			lines := []string{
+				`{"step_index":0,"type":"USER_INPUT","content":"You may edit a.ts"}`,
+				string(step1JSON),
+				`{"step_index":2,"type":"CHECKPOINT","compacted":true}`,
+			}
+			if err := os.WriteFile(filepath.Join(logs, "transcript.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+				ConvID:              sid,
+				BrainRoots:          []pathutil.Abs{pathutil.Abs(brain)},
+				IncludeDefaultRoots: false,
+			})
+			if !rec.AuthorityUnverified {
+				t.Fatalf("expected AuthorityUnverified=true, got false")
+			}
+			if strings.Contains(strings.Join(rec.UserConstraints, "\n"), "You may edit a.ts") {
+				t.Fatalf("anchor/recovery UserConstraints must not include earlier grant: %+v", rec.UserConstraints)
+			}
+			if strings.Contains(strings.Join(rec.FullUserConstraints, "\n"), "You may edit a.ts") {
+				t.Fatalf("FullUserConstraints must not include earlier grant: %+v", rec.FullUserConstraints)
+			}
+
+			dbPath := filepath.Join(tmp, "store.sqlite")
+			db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+			d := Deps{
+				Store: func() (*store.DB, error) { return db, nil },
+				Env: &config.MapEnv{
+					Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath},
+					HomeDir: tmp,
+					CwdDir:  cwd,
+				},
+				BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+				DisableDefaultBrainRoots: true,
+			}
+
+			resArgs, _ := json.Marshal(map[string]any{"cwd": cwd, "sessionId": string(sid)})
+			resPay := d.callResume(context.Background(), mcp.Call{
+				Args: resArgs,
+				Meta: mcp.Meta{ConversationID: string(sid)},
+			}).Fit(utf8cap.Budget(8800))
+			if resPay.IsError {
+				t.Fatalf("ctx_resume error: %s", resPay.Text)
+			}
+			if strings.Contains(resPay.Text, "You may edit a.ts") {
+				t.Fatalf("ctx_resume must not include earlier grant: %s", resPay.Text)
+			}
+
+			srchArgs, _ := json.Marshal(map[string]any{
+				"cwd":       cwd,
+				"sessionId": string(sid),
+				"sourceId":  "user-instructions:" + string(sid),
+				"queries":   []string{"edit"},
+			})
+			srchPay := d.callSearch(context.Background(), mcp.Call{
+				Args: srchArgs,
+				Meta: mcp.Meta{ConversationID: string(sid)},
+			}).Fit(utf8cap.Budget(8800))
+			if strings.Contains(srchPay.Text, "You may edit a.ts") {
+				t.Fatalf("expanded user-instructions lookup must not include earlier grant: %s", srchPay.Text)
+			}
+		})
+	}
 }

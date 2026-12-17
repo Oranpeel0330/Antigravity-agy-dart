@@ -1234,5 +1234,49 @@ func TestSingleLineCompoundRunChecksAndPartialMissingDetails(t *testing.T) {
 		if cpRetryA.LastTest == nil || cpRetryA.LastTest.UnresolvedCount != 2 || len(cpRetryA.LastTest.UnresolvedFailures) != 2 {
 			t.Fatalf("expected unresolvedCount=2 after A passes, got %+v", cpRetryA.LastTest)
 		}
+
+		cpRetryB, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			RuleID:   "run_checks",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			BatchCommands: []BatchCheckItem{
+				{Name: "B", Command: "node --test b.test.js"},
+			},
+			PassedCommands: []BatchCheckItem{
+				{Name: "B", Command: "node --test b.test.js"},
+			},
+			BatchTotalCount: 1,
+			Worktree:        ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cpRetryB.LastTest == nil || cpRetryB.LastTest.UnresolvedCount != 1 || len(cpRetryB.LastTest.UnresolvedFailures) != 1 {
+			t.Fatalf("expected unresolvedCount=1 after B passes, got %+v", cpRetryB.LastTest)
+		}
+
+		cpRetryC, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			RuleID:   "run_checks",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			BatchCommands: []BatchCheckItem{
+				{Name: "C", Command: "node --test c.test.js"},
+			},
+			PassedCommands: []BatchCheckItem{
+				{Name: "C", Command: "node --test c.test.js"},
+			},
+			BatchTotalCount: 1,
+			Worktree:        ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cpRetryC.LastTest == nil || cpRetryC.LastTest.UnresolvedCount != 0 || len(cpRetryC.LastTest.UnresolvedFailures) != 0 || !cpRetryC.LastTest.OK {
+			t.Fatalf("expected unresolvedCount=0 and OK=true after C passes, got %+v", cpRetryC.LastTest)
+		}
 	})
 }

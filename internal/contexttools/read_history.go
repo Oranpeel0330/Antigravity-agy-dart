@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -645,7 +646,7 @@ func rhHasSymlinkAncestor(cwd string, abs pathutil.Abs) bool {
 		if err != nil || rel == "." || rel == "" {
 			break
 		}
-		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		if fi, err := os.Lstat(cur); err == nil && (fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 || isReparsePointInfo(fi)) {
 			return true
 		}
 		parent := filepath.Dir(cur)
@@ -692,6 +693,10 @@ func rhVisibleTargets(paths []string, cwd string, ig *ignore.Matcher) []string {
 			if !pathutil.Contains(realRoot, realP) {
 				return nil
 			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if _, lstatErr := os.Lstat(string(abs)); lstatErr == nil {
+			return nil
 		}
 		baseRoot := logicalRoot
 		if !inLogical && inReal {

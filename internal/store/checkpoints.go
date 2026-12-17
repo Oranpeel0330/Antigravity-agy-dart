@@ -563,15 +563,12 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 						continue
 					}
 					unaccounted = append(unaccounted, UnresolvedFailure{
-						Kind:            bKind,
-						Name:            utf8cap.Truncate(bName, 60),
-						Command:         utf8cap.Truncate(bCmd, 140),
-						CheckKey:        bID.CheckKey,
-						MissingDetails:  true,
-						BatchTotalCount: v.BatchTotalCount,
-						BatchKeys:       batchKeys,
-						BatchCommands:   storedBatchCmds,
-						At:              nowIso,
+						Kind:           bKind,
+						Name:           utf8cap.Truncate(bName, 60),
+						Command:        utf8cap.Truncate(bCmd, 140),
+						CheckKey:       bID.CheckKey,
+						MissingDetails: true,
+						At:             nowIso,
 					})
 				}
 			}
@@ -1657,7 +1654,7 @@ func checkResolution(passes []checkid.Identity, batch bool) func(UnresolvedFailu
 		}
 	}
 	return func(failure UnresolvedFailure) bool {
-		if failure.MissingDetails {
+		if failure.MissingDetails && (len(failure.BatchKeys) > 0 || len(failure.BatchCommands) > 0 || failure.BatchTotalCount > 0 || failure.CheckKey == "") {
 			return batch && doesBatchPassResolveMissingFailure(passes, failure)
 		}
 		cwdKey := checkid.CheckDirectory(failure.CheckKey)

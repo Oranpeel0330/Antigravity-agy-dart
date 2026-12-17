@@ -49,3 +49,7 @@ func pathStatIdentity(p string) (rhFileIdentity, bool) {
 	}
 	return statToIdentity(st)
 }
+
+func isReparsePointInfo(os.FileInfo) bool {
+	return false
+}

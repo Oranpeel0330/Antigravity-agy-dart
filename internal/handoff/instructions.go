@@ -1206,6 +1206,23 @@ func extractUserConstraints(texts []string, detail bool, forceAuthorityUnverifie
 		res.Incomplete = true
 		res.AuthorityUnverified = true
 	}
+	if !res.AuthorityUnverified {
+		for _, rawText := range texts {
+			if len(rawText) <= MaxRecoveryLineBytes {
+				continue
+			}
+			for _, ln := range strings.Split(rawText, "\n") {
+				if len(ln) > MaxRecoveryLineBytes {
+					res.Incomplete = true
+					res.AuthorityUnverified = true
+					break
+				}
+			}
+			if res.AuthorityUnverified {
+				break
+			}
+		}
+	}
 	latestFiles := make(map[string]*parsedRule)
 	windowsFiles := make(map[string]*parsedRule)
 	latestReleases := make(map[string]*parsedRule)
@@ -1349,7 +1366,7 @@ func extractUserConstraints(texts []string, detail bool, forceAuthorityUnverifie
 					continue
 				}
 			}
-			if rule.permission && (forceAuthorityUnverified || d.Uncertain || conditionalRule) {
+			if rule.permission && (forceAuthorityUnverified || res.AuthorityUnverified || d.Uncertain || conditionalRule) {
 				if d.Exclusive {
 					newerExclusiveScope = true
 				}

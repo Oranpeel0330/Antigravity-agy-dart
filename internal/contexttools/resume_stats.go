@@ -399,10 +399,7 @@ func ensureUnresolvedFailuresSourceID(ctx context.Context, db *store.DB, session
 		if err != nil {
 			continue
 		}
-		if !slot.OK && slot.SourceID != "" && len(slot.UnresolvedFailures) <= 5 && len(raw) <= 1500 {
-			continue
-		}
-		if !slot.OK && slot.SourceID == "" && len(slot.UnresolvedFailures) <= 5 && len(raw) <= 1500 {
+		if !slot.OK && len(slot.UnresolvedFailures) <= 5 && len(raw) <= 1500 {
 			continue
 		}
 		_ = db.Update(ctx, func(tx *store.Tx) error {

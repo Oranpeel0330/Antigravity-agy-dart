@@ -49,3 +49,13 @@ func pathStatIdentity(p string) (rhFileIdentity, bool) {
 		MtimeMs:     float64(st.ModTime().UnixNano()) / 1e6,
 	}, true
 }
+
+func isReparsePointInfo(fi os.FileInfo) bool {
+	if fi == nil {
+		return false
+	}
+	if attr, ok := fi.Sys().(*syscall.Win32FileAttributeData); ok && attr != nil {
+		return attr.FileAttributes&syscall.FILE_ATTRIBUTE_REPARSE_POINT != 0
+	}
+	return false
+}
