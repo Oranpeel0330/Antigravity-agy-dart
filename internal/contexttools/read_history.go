@@ -109,7 +109,7 @@ func encodeReadHistoryMeta(meta readHistoryMeta, nowMs int64) (string, error) {
 type readHistoryLogMeta struct {
 	Location    int        `json:"location"`
 	Size        int64      `json:"size"`
-	MtimeMs     int64      `json:"mtimeMs"`
+	MtimeMs     float64    `json:"mtimeMs"`
 	Order       [][]any    `json:"order,omitempty"`
 	Handles     [][]string `json:"handles,omitempty"`
 	Preferred   []string   `json:"preferred,omitempty"`
@@ -1258,46 +1258,50 @@ func buildReadReceipt(planner map[string]any, callIdx int, result map[string]any
 	}
 	base := rhSourceID([]any{convID, wsKey, origin, body})
 
-	var anchor []any
-	var callIDStr string
-	if callIdx >= 0 {
-		calls, _ := planner["tool_calls"].([]any)
-		if callIdx < len(calls) {
-			if cm, _ := calls[callIdx].(map[string]any); cm != nil {
-				if cid, ok := rhCallID(cm); ok {
-					callIDStr = cid
+	var read *rhReadAnchor
+	if target.child == "" {
+		var anchor []any
+		var callIDStr string
+		if callIdx >= 0 {
+			calls, _ := planner["tool_calls"].([]any)
+			if callIdx < len(calls) {
+				if cm, _ := calls[callIdx].(map[string]any); cm != nil {
+					if cid, ok := rhCallID(cm); ok {
+						callIDStr = cid
+					}
 				}
 			}
 		}
-	}
-	if callIDStr == "" {
-		if rid, ok := rhResultID(result); ok {
-			callIDStr = rid
+		if callIDStr == "" {
+			if rid, ok := rhResultID(result); ok {
+				callIDStr = rid
+			}
+		}
+		switch {
+		case callIDStr != "":
+			anchor = []any{"call", callIDStr}
+		case timePtr != nil:
+			anchor = []any{"time", *timePtr}
+		case stepPtr != nil:
+			anchor = []any{"step", *stepPtr}
+		default:
+			anchor = []any{"step", nil}
+		}
+
+		group := rhDigestJSON([]any{target.name, origin, body, anchor})
+		read = &rhReadAnchor{
+			group: group,
+			time:  timePtr,
+			step:  stepPtr,
 		}
 	}
-	switch {
-	case callIDStr != "":
-		anchor = []any{"call", callIDStr}
-	case timePtr != nil:
-		anchor = []any{"time", *timePtr}
-	case stepPtr != nil:
-		anchor = []any{"step", *stepPtr}
-	default:
-		anchor = []any{"step", nil}
-	}
-
-	group := rhDigestJSON([]any{target.name, origin, body, anchor})
 	return &rhReceipt{
 		body:  body,
 		paths: target.paths,
 		base:  base,
 		time:  timePtr,
 		step:  stepPtr,
-		read: &rhReadAnchor{
-			group: group,
-			time:  timePtr,
-			step:  stepPtr,
-		},
+		read:  read,
 		name:  target.name,
 		child: target.child,
 		rel:   target.relative,
@@ -1721,30 +1725,7 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 								}
 								proof := rhSha256Hex(batch.plannerRaw, rawTrim)
 								ref := []any{batch.plannerOffset, batch.plannerLen, offset, len(rawTrim), idx, proof}
-								rec := buildReadReceipt(batch.planner, idx, step, convID, wsKey, cwd, ig, nil)
-								if rec != nil {
-									var tMs int64
-									var hasT bool
-									if rec.time != nil {
-										tMs = *rec.time
-										hasT = true
-									}
-									pair := &rhPair{
-										base:     rec.base,
-										read:     rec.read,
-										timeMs:   tMs,
-										hasTime:  hasT,
-										step:     rec.step,
-										relative: rec.rel,
-										ref:      ref,
-									}
-									registerRHMirror(mirrors, location, pair, rec, step, isCompact)
-									if idx == groupBatchIndex {
-										batch.receipts = append(batch.receipts, pair)
-									} else {
-										pairs = append(pairs, pair)
-									}
-								} else if idx >= 0 && idx < len(batch.calls) {
+								if idx >= 0 && idx < len(batch.calls) {
 									if child, _, ok := rhLaunchedChild(batch.calls[idx], step, convID); ok &&
 										!rhFailedStep(batch.planner) && rhSameCwd(cwd, strMapStr(batch.planner, "cwd")) && rhSameCwd(cwd, strMapStr(step, "cwd")) {
 										prev, hasPrev := pendingLaunches[child]
@@ -1767,6 +1748,30 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 												result:        step,
 											}
 										}
+									}
+								}
+								rec := buildReadReceipt(batch.planner, idx, step, convID, wsKey, cwd, ig, nil)
+								if rec != nil {
+									var tMs int64
+									var hasT bool
+									if rec.time != nil {
+										tMs = *rec.time
+										hasT = true
+									}
+									pair := &rhPair{
+										base:     rec.base,
+										read:     rec.read,
+										timeMs:   tMs,
+										hasTime:  hasT,
+										step:     rec.step,
+										relative: rec.rel,
+										ref:      ref,
+									}
+									registerRHMirror(mirrors, location, pair, rec, step, isCompact)
+									if idx == groupBatchIndex {
+										batch.receipts = append(batch.receipts, pair)
+									} else {
+										pairs = append(pairs, pair)
 									}
 								}
 								if idx == groupBatchIndex {
@@ -1814,7 +1819,7 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 	logMeta := readHistoryLogMeta{
 		Location: location,
 		Size:     st.Size(),
-		MtimeMs:  st.ModTime().UnixMilli(),
+		MtimeMs:  float64(st.ModTime().UnixMilli()),
 	}
 	return logMeta, pairs, boundary, boundaryTime, fileCheckpointTime, ambiguousWS, true
 }
