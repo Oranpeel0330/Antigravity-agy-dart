@@ -388,13 +388,10 @@ func collectArgs(args []string, consumeUnknownLongFlagValues bool) (pathTargets,
 func ExtractCheckIdentity(kind, name, cmd string) Identity {
 	id := Identity{Kind: kind}
 	clauses, _ := SplitShellClauses(strings.TrimSpace(cmd))
-	var chosen string
-	for _, c := range clauses {
-		stage := stripEnvPrefix(firstPipeStage(c))
-		if stage == "" || isSetupClause(stage) {
-			continue
-		}
-		chosen = stage
+	chosenIdx := selectCheckClauseIndex(clauses)
+	chosen := ""
+	if chosenIdx >= 0 {
+		chosen = stripSubshellParens(stripEnvPrefix(firstPipeStage(clauses[chosenIdx])))
 	}
 	if chosen == "" {
 		chosen = strings.TrimSpace(name)
@@ -434,6 +431,9 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 			sub = strings.ToLower(rest[0])
 			rest = rest[1:]
 		}
+		if isPathLikeToken(sub) {
+			sub = strings.TrimPrefix(strings.ReplaceAll(sub, "\\", "/"), "./")
+		}
 		id.Subcommand = sub
 		id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
 		switch {
@@ -467,7 +467,6 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 					sub = strings.ReplaceAll(sub, "\\", "/")
 				}
 				id.Subcommand = sub
-				rest = rest[1:]
 			}
 			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, true)
 		}
@@ -618,7 +617,44 @@ func ExtractCdTarget(stage string) (string, bool) {
 	return "", false
 }
 
-// ResolveCommandCwd resolves any leading cd/pushd/Set-Location clauses in cmd relative to cwd/base.
+func countOuterParens(clause string) (openCount, closeCount int) {
+	s := strings.TrimSpace(clause)
+	for strings.HasPrefix(s, "(") {
+		openCount++
+		s = strings.TrimSpace(s[1:])
+	}
+	for strings.HasSuffix(s, ")") {
+		closeCount++
+		s = strings.TrimSpace(s[:len(s)-1])
+	}
+	return openCount, closeCount
+}
+
+func stripSubshellParens(stage string) string {
+	s := strings.TrimSpace(stage)
+	for strings.HasPrefix(s, "(") {
+		s = strings.TrimSpace(s[1:])
+	}
+	for strings.HasSuffix(s, ")") {
+		s = strings.TrimSpace(s[:len(s)-1])
+	}
+	return s
+}
+
+func selectCheckClauseIndex(clauses []string) int {
+	chosenIdx := -1
+	for i, c := range clauses {
+		stage := stripSubshellParens(stripEnvPrefix(firstPipeStage(c)))
+		if stage == "" || isSetupClause(stage) {
+			continue
+		}
+		chosenIdx = i
+	}
+	return chosenIdx
+}
+
+// ResolveCommandCwd resolves cd/pushd/popd/Set-Location transitions across chained clauses
+// up to the selected check command, relative to cwd/base.
 func ResolveCommandCwd(cmd, cwd, base string) string {
 	eff := strings.TrimSpace(cwd)
 	baseTrim := strings.TrimSpace(base)
@@ -628,25 +664,72 @@ func ResolveCommandCwd(cmd, cwd, base string) string {
 	case !filepath.IsAbs(eff) && baseTrim != "":
 		eff = filepath.Join(baseTrim, eff)
 	}
+	prevEff := eff
+	var dirStack []string
+	type subshellState struct {
+		eff      string
+		prevEff  string
+		stackLen int
+	}
+	var subshells []subshellState
+
 	clauses, _ := SplitShellClauses(strings.TrimSpace(cmd))
-	for _, c := range clauses {
-		stage := stripEnvPrefix(firstPipeStage(c))
-		if stage == "" {
-			continue
+	chosenIdx := selectCheckClauseIndex(clauses)
+	for i, c := range clauses {
+		openParens, closeParens := countOuterParens(c)
+		for p := 0; p < openParens; p++ {
+			subshells = append(subshells, subshellState{
+				eff:      eff,
+				prevEff:  prevEff,
+				stackLen: len(dirStack),
+			})
 		}
-		if dir, ok := ExtractCdTarget(stage); ok {
-			dir = strings.ReplaceAll(dir, "\\", string(filepath.Separator))
-			if filepath.IsAbs(dir) {
-				eff = filepath.Clean(dir)
-			} else if eff != "" {
-				eff = filepath.Clean(filepath.Join(eff, dir))
-			} else {
-				eff = filepath.Clean(dir)
+		stage := stripSubshellParens(stripEnvPrefix(firstPipeStage(c)))
+		if chosenIdx >= 0 && i == chosenIdx {
+			return eff
+		}
+		if stage != "" {
+			toks := tokenizeArgs(stage)
+			if len(toks) > 0 {
+				head := strings.ToLower(toks[0])
+				switch {
+				case head == "popd":
+					if len(dirStack) > 0 {
+						prevEff = eff
+						eff = dirStack[len(dirStack)-1]
+						dirStack = dirStack[:len(dirStack)-1]
+					}
+				case (head == "cd" || head == "chdir" || head == "set-location" || head == "sl") && len(toks) >= 2 && toks[1] == "-":
+					if prevEff != "" {
+						eff, prevEff = prevEff, eff
+					}
+				default:
+					if dir, ok := ExtractCdTarget(stage); ok {
+						if head == "pushd" || head == "push-location" {
+							dirStack = append(dirStack, eff)
+						}
+						prevEff = eff
+						dir = normalizeCheckPath(dir)
+						dir = strings.ReplaceAll(dir, "\\", string(filepath.Separator))
+						if filepath.IsAbs(dir) {
+							eff = filepath.Clean(dir)
+						} else if eff != "" {
+							eff = filepath.Clean(filepath.Join(eff, dir))
+						} else {
+							eff = filepath.Clean(dir)
+						}
+					}
+				}
 			}
-			continue
 		}
-		if !isSetupClause(stage) {
-			break
+		for p := 0; p < closeParens && len(subshells) > 0; p++ {
+			st := subshells[len(subshells)-1]
+			subshells = subshells[:len(subshells)-1]
+			eff = st.eff
+			prevEff = st.prevEff
+			if st.stackLen <= len(dirStack) {
+				dirStack = dirStack[:st.stackLen]
+			}
 		}
 	}
 	return eff

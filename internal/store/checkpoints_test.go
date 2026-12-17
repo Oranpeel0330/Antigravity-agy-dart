@@ -508,3 +508,164 @@ func TestNodeCheckKeyBidirectionalInterop(t *testing.T) {
 func checkidDirKey(ws string) string {
 	return checkid.CheckDirectoryKey(ws, "")
 }
+
+func TestNineNodeScriptsFailurePersistenceAcrossRestart(t *testing.T) {
+	dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "nine-scripts.db"))
+	db, err := Open(dbPath, CreateIfMissing, ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := identity.SessionID("sess-nine-node-scripts")
+	ws := t.TempDir()
+	failCode := 1
+	zero := 0
+	passedFalse := false
+	passedTrue := true
+
+	batch := make([]BatchCheckItem, 0, 9)
+	for i := 1; i <= 9; i++ {
+		batch = append(batch, BatchCheckItem{
+			Name:    fmt.Sprintf("check%d", i),
+			Command: fmt.Sprintf("node scripts/check%d.mjs", i),
+			Cwd:     ws,
+		})
+	}
+	if _, err := db.RecordVerification(sess, Verification{
+		Kind:            "test",
+		RuleID:          "run_checks",
+		Command:         batch[0].Command,
+		ExitCode:        &failCode,
+		Passed:          &passedFalse,
+		Summary:         "Checks: 0/9 passed, 9 failed",
+		FailureExcerpt:  "AssertionError",
+		Worktree:        ws,
+		BatchTotalCount: 9,
+		BatchCommands:   batch,
+		FailedCommands:  batch,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pass ONLY the first eight scripts (1..8).
+	for i := 0; i < 8; i++ {
+		if _, err := db.RecordVerification(sess, Verification{
+			Kind:            "test",
+			RuleID:          "run_checks",
+			Command:         batch[i].Command,
+			ExitCode:        &zero,
+			Passed:          &passedTrue,
+			Summary:         "Checks: 1/1 passed",
+			Worktree:        ws,
+			BatchTotalCount: 1,
+			BatchCommands:   []BatchCheckItem{batch[i]},
+			PassedCommands:  []BatchCheckItem{batch[i]},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen DB from disk and assert ONLY #9 remains unresolved.
+	db2, err := Open(dbPath, MustExist, ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db2.Close() }()
+
+	cp, err := db2.Checkpoint(sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 1 || len(cp.LastTest.UnresolvedFailures) != 1 {
+		t.Fatalf("expected ONLY #9 unresolved after passing 1..8, got %+v", cp.LastTest)
+	}
+	if got := cp.LastTest.UnresolvedFailures[0].Command; got != "node scripts/check9.mjs" {
+		t.Fatalf("expected remaining failure node scripts/check9.mjs, got %q", got)
+	}
+}
+
+func TestChainedCdFailureDoesNotResolveFromFirstDir(t *testing.T) {
+	dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "chained-cd.db"))
+	db, err := Open(dbPath, CreateIfMissing, ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := identity.SessionID("sess-chained-cd")
+	ws := t.TempDir()
+	failCode := 1
+	zero := 0
+	passedFalse := false
+	passedTrue := true
+
+	if _, err := db.RecordVerification(sess, Verification{
+		Kind:           "test",
+		Command:        "cd a && npm test && cd ../b && npm test",
+		ExitCode:       &failCode,
+		Passed:         &passedFalse,
+		Outcome:        "fail",
+		FailureExcerpt: "FAIL in b",
+		Worktree:       ws,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rerun only A via both `cd a && npm test` and `npm test` with cwd `a`.
+	if _, err := db.RecordVerification(sess, Verification{
+		Kind:     "test",
+		Command:  "cd a && npm test",
+		ExitCode: &zero,
+		Passed:   &passedTrue,
+		Outcome:  "pass",
+		Worktree: ws,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RecordVerification(sess, Verification{
+		Kind:     "test",
+		Command:  "npm test",
+		ExitCode: &zero,
+		Passed:   &passedTrue,
+		Outcome:  "pass",
+		Worktree: ws,
+		Cwd:      filepath.Join(ws, "a"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen DB and assert B remains unresolved.
+	db2, err := Open(dbPath, MustExist, ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db2.Close() }()
+
+	cp, err := db2.Checkpoint(sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 1 || len(cp.LastTest.UnresolvedFailures) != 1 {
+		t.Fatalf("expected B to remain unresolved after passing only A, got %+v", cp.LastTest)
+	}
+
+	// Now rerun B successfully and assert B resolves.
+	cpB, err := db2.RecordVerification(sess, Verification{
+		Kind:     "test",
+		Command:  "npm test",
+		ExitCode: &zero,
+		Passed:   &passedTrue,
+		Outcome:  "pass",
+		Worktree: ws,
+		Cwd:      filepath.Join(ws, "b"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpB.LastTest == nil || cpB.LastTest.UnresolvedCount != 0 || len(cpB.LastTest.UnresolvedFailures) != 0 {
+		t.Fatalf("expected B to resolve after passing in b, got %+v", cpB.LastTest)
+	}
+}

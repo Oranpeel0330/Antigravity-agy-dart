@@ -32,16 +32,19 @@ const (
 )
 
 var (
-	reNativeReadHeader = regexp.MustCompile(`^Created At: ([^\r\n]+)\r?\nCompleted At: ([^\r\n]+)\r?\n(?:Showing lines (\d+)-(\d+) of (\d+)|Partial read \(lines (\d+)-(\d+) of (\d+)\)\. Showing bytes [^\r\n]*)\r?\n\s*(\d+): `)
-	reTruncatedGap     = regexp.MustCompile(`\r?\n<truncated ([1-9]\d*) bytes>\r?\n`)
-	reRHDeliveryHeader = regexp.MustCompile(`^\[Message\][ \t]+timestamp=(\S+)[ \t]+sender=([A-Za-z0-9._-]+)[ \t]+(?:priority=\S+[ \t]+)?content=([\s\S]+)$`)
-	reCompactionStep   = regexp.MustCompile(`^(?:CHECKPOINT|CONTEXT_(?:COMPACTION|RESET|SUMMARY)|CONVERSATION_SUMMARY)$`)
-	reRHFailedStatus   = regexp.MustCompile(`(?i)^(?:error|failed|failure|cancelled|canceled|aborted|denied|rejected|interrupted)$`)
-	reRHFailedNative   = regexp.MustCompile(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|no such file\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
-	reRHSliceSection   = regexp.MustCompile(`(?m)^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)\r?$`)
-	reRHSliceError     = regexp.MustCompile(`(?im)^## (?:Slice|Outline): [^\n]+\r?\nERROR:`)
-	reRHSliceNumbered  = regexp.MustCompile(`(?m)^--- L(\d+)-L\d+ \(of \d+\) ---\r?\n[ \t]*\d+: `)
-	reRHDotSecretDir   = regexp.MustCompile(`(?i)(?:^|/)\.(?:git|gemini|ssh|gnupg|aws)(?:/|$)`)
+	reNativeReadHeader  = regexp.MustCompile(`^Created At: ([^\r\n]+)\r?\nCompleted At: ([^\r\n]+)\r?\n(?:Showing lines (\d+)-(\d+) of (\d+)|Partial read \(lines (\d+)-(\d+) of (\d+)\)\. Showing bytes [^\r\n]*)\r?\n\s*(\d+): `)
+	reTruncatedGap      = regexp.MustCompile(`\r?\n<truncated ([1-9]\d*) bytes>\r?\n`)
+	reRHDeliveryHeader  = regexp.MustCompile(`^\[Message\][ \t]+timestamp=(\S+)[ \t]+sender=([A-Za-z0-9._-]+)[ \t]+(?:priority=\S+[ \t]+)?content=([\s\S]+)$`)
+	reCompactionStep    = regexp.MustCompile(`^(?:CHECKPOINT|CONTEXT_(?:COMPACTION|RESET|SUMMARY)|CONVERSATION_SUMMARY)$`)
+	reRHFailedStatus    = regexp.MustCompile(`(?i)^(?:error|failed|failure|cancelled|canceled|aborted|denied|rejected|interrupted)$`)
+	reRHFailedNative    = regexp.MustCompile(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|no such file\b|file not found\b|cannot (?:read|open)\b|failed to (?:read|open)\b|open\s+[^:\r\n]+:\s*(?:no such file|permission denied)\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
+	reRHSliceSection    = regexp.MustCompile(`(?m)^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)\r?$`)
+	reRHSliceError      = regexp.MustCompile(`(?im)^## (?:Slice|Outline): [^\n]+\r?\nERROR:`)
+	reRHSliceNumbered   = regexp.MustCompile(`(?m)^--- L(\d+)-L\d+ \(of \d+\) ---\r?\n[ \t]*\d+: `)
+	reRHDotSecretDir    = regexp.MustCompile(`(?i)(?:^|/)\.(?:git|gemini|ssh|gnupg|aws)(?:/|$)`)
+	reRHSubagentChildID = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	reRHReservedChildID = regexp.MustCompile(`(?i)^(?:system|user|default|all|none|null|unknown|__unbound__)$`)
+	reRHCatEnvelope     = regexp.MustCompile(`\n[ \t]*\[Message\][ \t]+timestamp=`)
 )
 
 type readHistoryMeta struct {
@@ -644,20 +647,147 @@ func rhSameCwd(cwd, candidate string) bool {
 	return pathutil.Key(absCand) == pathutil.Key(absCwd)
 }
 
-func rhVisibleCall(planner, call, result map[string]any, cwd string, ig *ignore.Matcher) *rhTarget {
-	if rhFailedStep(planner) || rhFailedStep(result) {
-		return nil
+func rhResultEnvelope(step map[string]any) map[string]any {
+	for _, k := range []string{"tool_result", "toolResult", "result"} {
+		if m, ok := step[k].(map[string]any); ok {
+			return m
+		}
+	}
+	return nil
+}
+
+func rhLaunchedChild(call, result map[string]any, convID string) (string, map[string]any, bool) {
+	name := rhNormalizeCallName(call)
+	if name != "invoke_subagent" {
+		return "", nil, false
+	}
+	cid, hasCID := rhCallID(call)
+	rid, hasRID := rhResultID(result)
+	if !hasCID || !hasRID || cid != rid {
+		return "", nil, false
+	}
+	if resToolName := strMapStr(result, "tool_name"); resToolName != "" {
+		stripped := rhStripDefaultAPI(resToolName)
+		if resToolName != strMapStr(call, "name") && stripped != "invoke_subagent" {
+			return "", nil, false
+		}
+	}
+	env := rhResultEnvelope(result)
+	if env == nil {
+		return "", nil, false
+	}
+	child := firstNonEmptyRH(strMapStr(env, "conversationId"), strMapStr(env, "conversation_id"))
+	if child == "" || child != strings.TrimSpace(child) || !reRHSubagentChildID.MatchString(child) ||
+		reRHReservedChildID.MatchString(child) || child == convID {
+		return "", nil, false
+	}
+	if rhFailedStep(call) || rhFailedStep(result) || rhFailedStep(env) {
+		return "", nil, false
+	}
+	if parent := firstNonEmptyRH(strMapStr(env, "parentConversationId"), strMapStr(env, "parent_conversation_id")); parent != "" && parent != convID {
+		return "", nil, false
+	}
+	return child, env, true
+}
+
+func rhHostDelivery(step map[string]any, convID string) (child, summary string, ok bool) {
+	if step == nil {
+		return "", "", false
+	}
+	tUpper := strings.TrimPrefix(strings.ToUpper(strMapStr(step, "type")), "CORTEX_STEP_TYPE_")
+	if tUpper != "SYSTEM_MESSAGE" || strings.ToUpper(strMapStr(step, "source")) != "SYSTEM" ||
+		rhFailedStep(step) || !rhOwnedStep(step, convID) {
+		return "", "", false
+	}
+	raw, isStr := step["content"].(string)
+	if !isStr {
+		return "", "", false
+	}
+	text := strings.TrimSpace(raw)
+	if strings.HasPrefix(text, "The following is a <SYSTEM_MESSAGE> not actually sent by the user.") {
+		nl := strings.IndexByte(text, '\n')
+		if nl < 0 {
+			return "", "", false
+		}
+		text = strings.TrimSpace(text[nl+1:])
+	}
+	if strings.HasPrefix(text, "<SYSTEM_MESSAGE>") {
+		if !strings.HasSuffix(text, "</SYSTEM_MESSAGE>") {
+			return "", "", false
+		}
+		text = strings.TrimSpace(text[len("<SYSTEM_MESSAGE>") : len(text)-len("</SYSTEM_MESSAGE>")])
+	}
+	m := reRHDeliveryHeader.FindStringSubmatch(text)
+	if len(m) != 4 {
+		return "", "", false
+	}
+	if _, err := time.Parse(time.RFC3339Nano, m[1]); err != nil {
+		return "", "", false
+	}
+	if reRHCatEnvelope.MatchString(m[3]) {
+		return "", "", false
+	}
+	return m[2], m[3], true
+}
+
+func rhDeliveredReport(call, result map[string]any, convID string, message map[string]any) (*rhTarget, string, bool) {
+	child, env, ok := rhLaunchedChild(call, result, convID)
+	if !ok {
+		return nil, "", false
+	}
+	cid, _ := rhCallID(call)
+	if message != nil {
+		dChild, dSummary, dOk := rhHostDelivery(message, convID)
+		if !dOk || dChild != child {
+			return nil, "", false
+		}
+		return &rhTarget{name: "subagent report", child: child, call: cid}, dSummary, true
+	}
+	summary := strMapStr(env, "summary")
+	if strings.TrimSpace(summary) == "" {
+		return nil, "", false
+	}
+	shown, hasShown := result["content"]
+	if !hasShown || shown == nil {
+		shown, hasShown = result["text"]
+	}
+	tUpper := strings.TrimPrefix(strings.ToUpper(strMapStr(result, "type")), "CORTEX_STEP_TYPE_")
+	if (!hasShown || shown == nil) && tUpper != "TOOL_RESULT" {
+		return nil, "", false
+	}
+	if hasShown && shown != nil {
+		if !strings.Contains(rhExtractText(shown), summary) {
+			return nil, "", false
+		}
+	}
+	return &rhTarget{name: "subagent report", child: child, call: cid}, summary, true
+}
+
+func rhVisibleCall(planner, call, result map[string]any, cwd string, ig *ignore.Matcher, convID string, message map[string]any) (*rhTarget, string) {
+	if rhFailedStep(planner) || rhFailedStep(call) || rhFailedStep(result) {
+		return nil, ""
+	}
+	if !rhSameCwd(cwd, strMapStr(planner, "cwd")) || !rhSameCwd(cwd, strMapStr(result, "cwd")) ||
+		(message != nil && !rhSameCwd(cwd, strMapStr(message, "cwd"))) {
+		return nil, ""
+	}
+	if report, summary, ok := rhDeliveredReport(call, result, convID, message); ok {
+		report.relative = strMapStr(planner, "cwd") == "" && strMapStr(result, "cwd") == "" && (message == nil || strMapStr(message, "cwd") == "")
+		return report, summary
+	}
+	if message != nil {
+		return nil, ""
 	}
 	dt := rhDeclaredTargets(call)
 	if dt == nil {
-		return nil
+		return nil, ""
 	}
-	if !rhSameCwd(cwd, strMapStr(planner, "cwd")) || !rhSameCwd(cwd, strMapStr(result, "cwd")) || !rhSameCwd(cwd, dt.cwd) {
-		return nil
+	if !rhSameCwd(cwd, dt.cwd) {
+		return nil, ""
 	}
 	paths := rhVisibleTargets(dt.paths, cwd, ig)
 	if len(paths) == 0 {
-		return nil
+		return nil, ""
 	}
 	var encID []string
 	if dt.encoded != "" {
@@ -683,7 +813,7 @@ func rhVisibleCall(planner, call, result map[string]any, cwd string, ig *ignore.
 		paths:    paths,
 		identity: encID,
 		relative: isRel,
-	}
+	}, ""
 }
 
 func rhGroupTarget(planner, result map[string]any, cwd string, ig *ignore.Matcher) *rhTarget {
@@ -719,7 +849,7 @@ func rhGroupTarget(planner, result map[string]any, cwd string, ig *ignore.Matche
 		if _, hasID := rhCallID(cm); hasID {
 			return nil
 		}
-		t := rhVisibleCall(planner, cm, map[string]any{}, cwd, ig)
+		t, _ := rhVisibleCall(planner, cm, map[string]any{}, cwd, ig, "", nil)
 		if t == nil {
 			return nil
 		}
@@ -831,10 +961,6 @@ func rhDeliveredBody(step map[string]any, target *rhTarget, cwd string) string {
 			if reRHFailedNative.MatchString(txt) {
 				return ""
 			}
-			low := strings.ToLower(txt)
-			if strings.Contains(low, "enoent:") || strings.Contains(low, "eacces:") || strings.Contains(low, "no such file") {
-				return ""
-			}
 		}
 	}
 	pf := security.NewPEMStreamFilter()
@@ -922,37 +1048,54 @@ func rhMatchReply(b *rhBatch, step map[string]any) (idx int, matched bool, clear
 	return 0, false, true
 }
 
-func buildReadReceipt(planner map[string]any, callIdx int, result map[string]any, convID, wsKey, cwd string, ig *ignore.Matcher) *rhReceipt {
+func buildReadReceipt(planner map[string]any, callIdx int, result map[string]any, convID, wsKey, cwd string, ig *ignore.Matcher, message map[string]any) *rhReceipt {
 	var target *rhTarget
+	var reportSummary string
 	if callIdx == groupBatchIndex {
 		target = rhGroupTarget(planner, result, cwd, ig)
 	} else if callIdx >= 0 {
 		calls, _ := planner["tool_calls"].([]any)
 		if callIdx < len(calls) {
 			if cm, _ := calls[callIdx].(map[string]any); cm != nil {
-				target = rhVisibleCall(planner, cm, result, cwd, ig)
+				target, reportSummary = rhVisibleCall(planner, cm, result, cwd, ig, convID, message)
 			}
 		}
 	}
 	if target == nil {
 		return nil
 	}
-	body := rhDeliveredBody(result, target, cwd)
-	if body == "" {
-		return nil
+	var body string
+	if target.child != "" {
+		pf := security.NewPEMStreamFilter()
+		cleaned := string(pf.Write([]byte(reportSummary))) + string(pf.Flush())
+		body, _ = security.Redact(cleaned)
+		if strings.TrimSpace(body) == "" {
+			return nil
+		}
+	} else {
+		body = rhDeliveredBody(result, target, cwd)
+		if body == "" {
+			return nil
+		}
+	}
+	anchorStep := result
+	if message != nil {
+		anchorStep = message
 	}
 	var timePtr *int64
-	if t, ok := rhStepTimeMs(result); ok {
+	if t, ok := rhStepTimeMs(anchorStep); ok {
 		timePtr = &t
 	}
 	var stepPtr *int
-	if s, ok := rhStepIndex(result); ok {
+	if s, ok := rhStepIndex(anchorStep); ok {
 		stepPtr = &s
 	}
 
 	origin := any(target.paths)
 	if len(target.identity) > 0 {
 		origin = target.identity
+	} else if target.child != "" {
+		origin = []string{"subagent", target.child}
 	}
 	base := rhSourceID([]any{convID, wsKey, origin, body})
 
@@ -997,6 +1140,7 @@ func buildReadReceipt(planner map[string]any, callIdx int, result map[string]any
 			step:  stepPtr,
 		},
 		name:  target.name,
+		child: target.child,
 		rel:   target.relative,
 		group: target.grouped,
 	}
@@ -1238,6 +1382,19 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 		return readHistoryLogMeta{}, nil, -1, 0, 0, false, false
 	}
 
+	type rhPendingLaunch struct {
+		plannerOffset int64
+		plannerLen    int
+		plannerRaw    []byte
+		planner       map[string]any
+		callIdx       int
+		resultOffset  int64
+		resultLen     int
+		resultRaw     []byte
+		result        map[string]any
+	}
+	pendingLaunches := make(map[string]rhPendingLaunch)
+
 	var pairs []*rhPair
 	var batch *rhBatch
 	var boundary int64 = -1
@@ -1274,6 +1431,39 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 							}
 						case tUpper == "PLANNER_RESPONSE":
 							batch = newRHBatch(offset, rawTrim, step)
+						case tUpper == "SYSTEM_MESSAGE":
+							batch = nil
+							if dChild, _, dOk := rhHostDelivery(step, convID); dOk {
+								if launch, found := pendingLaunches[dChild]; found {
+									delete(pendingLaunches, dChild)
+									rec := buildReadReceipt(launch.planner, launch.callIdx, launch.result, convID, wsKey, cwd, ig, step)
+									if rec != nil {
+										proof := rhSha256Hex(launch.plannerRaw, launch.resultRaw)
+										msgProof := rhSha256Hex(rawTrim)
+										ref := []any{
+											launch.plannerOffset, launch.plannerLen,
+											launch.resultOffset, launch.resultLen,
+											launch.callIdx, proof,
+											offset, len(rawTrim), msgProof,
+										}
+										var tMs int64
+										var hasT bool
+										if rec.time != nil {
+											tMs = *rec.time
+											hasT = true
+										}
+										pairs = append(pairs, &rhPair{
+											base:     rec.base,
+											read:     rec.read,
+											timeMs:   tMs,
+											hasTime:  hasT,
+											step:     rec.step,
+											relative: rec.rel,
+											ref:      ref,
+										})
+									}
+								}
+							}
 						case batch != nil && (tUpper == "GENERIC" || tUpper == "TOOL_RESULT"):
 							idx, matched, clear := rhMatchReply(batch, step)
 							if clear {
@@ -1284,7 +1474,7 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 								}
 								proof := rhSha256Hex(batch.plannerRaw, rawTrim)
 								ref := []any{batch.plannerOffset, batch.plannerLen, offset, len(rawTrim), idx, proof}
-								rec := buildReadReceipt(batch.planner, idx, step, convID, wsKey, cwd, ig)
+								rec := buildReadReceipt(batch.planner, idx, step, convID, wsKey, cwd, ig, nil)
 								if rec != nil {
 									var tMs int64
 									var hasT bool
@@ -1306,6 +1496,25 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 										batch.receipts = append(batch.receipts, pair)
 									} else {
 										pairs = append(pairs, pair)
+									}
+								} else if idx >= 0 && idx < len(batch.calls) {
+									if child, _, ok := rhLaunchedChild(batch.calls[idx], step, convID); ok &&
+										!rhFailedStep(batch.planner) && rhSameCwd(cwd, strMapStr(batch.planner, "cwd")) && rhSameCwd(cwd, strMapStr(step, "cwd")) {
+										pRawCopy := make([]byte, len(batch.plannerRaw))
+										copy(pRawCopy, batch.plannerRaw)
+										rRawCopy := make([]byte, len(rawTrim))
+										copy(rRawCopy, rawTrim)
+										pendingLaunches[child] = rhPendingLaunch{
+											plannerOffset: batch.plannerOffset,
+											plannerLen:    batch.plannerLen,
+											plannerRaw:    pRawCopy,
+											planner:       batch.planner,
+											callIdx:       idx,
+											resultOffset:  offset,
+											resultLen:     len(rawTrim),
+											resultRaw:     rRawCopy,
+											result:        step,
+										}
 									}
 								}
 								if idx == groupBatchIndex {
@@ -1763,11 +1972,26 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 		if rhSha256Hex(rawCall, rawReply) != proof {
 			continue
 		}
-		var planner, result map[string]any
+		var planner, result, message map[string]any
 		if json.Unmarshal(rawCall, &planner) != nil || json.Unmarshal(rawReply, &result) != nil {
 			continue
 		}
-		rec := buildReadReceipt(planner, int(callIdx64), result, string(convID), meta.Ws, cwd, ig)
+		if len(it.ref) >= 9 {
+			startMsg, okM1 := refInt64(it.ref[6])
+			lenMsg, okM2 := refInt64(it.ref[7])
+			msgProof, _ := it.ref[8].(string)
+			if !okM1 || !okM2 || msgProof == "" {
+				continue
+			}
+			rawMsg, ok := readFileSlice(it.f, startMsg, int(lenMsg))
+			if !ok || rhSha256Hex(rawMsg) != msgProof {
+				continue
+			}
+			if json.Unmarshal(rawMsg, &message) != nil {
+				continue
+			}
+		}
+		rec := buildReadReceipt(planner, int(callIdx64), result, string(convID), meta.Ws, cwd, ig, message)
 		if rec == nil {
 			continue
 		}
@@ -1795,7 +2019,11 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 		seen[sourceID] = true
 
 		srcName := strings.Join(rec.paths, ", ")
-		if rec.group {
+		itemKind := "read_history"
+		if rec.child != "" {
+			srcName = rec.child
+			itemKind = "subagent_report"
+		} else if rec.group {
 			srcName = "file unconfirmed"
 		} else {
 			srcName, _ = security.Redact(srcName)
@@ -1828,10 +2056,10 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 			groupId:      groupSourceID,
 			label:        label,
 			contentLabel: contentLabel,
-			kind:         "read_history",
+			kind:         itemKind,
 			body:         rec.body,
 			paths:        rec.paths,
-			noOccurrence: it.n >= len(it.log.Occurrences) || (when == "" && pos == ""),
+			noOccurrence: rec.child == "" && (it.n >= len(it.log.Occurrences) || (when == "" && pos == "")),
 		})
 	}
 	return out

@@ -53,8 +53,19 @@ func TestIsSuccessfulGitCommitOutput(t *testing.T) {
 
 func TestExtractCheckIdentityConsumeUnknownLongFlagValues(t *testing.T) {
 	id := ExtractCheckIdentity("test", "verify", "node verify.mjs --mode full")
-	if !id.IsBroad {
-		t.Fatalf("expected node verify.mjs --mode full to stay broad, got %+v", id)
+	if id.IsBroad {
+		t.Fatalf("expected node verify.mjs --mode full to preserve script identity, got %+v", id)
+	}
+	if id.CheckKey != "test:node:verify.mjs" {
+		t.Fatalf("expected CheckKey test:node:verify.mjs, got %q", id.CheckKey)
+	}
+	idQuick := ExtractCheckIdentity("test", "verify", "node verify.mjs --mode quick")
+	if !DoesPassResolveFailure(idQuick, id) {
+		t.Fatalf("expected node verify.mjs --mode quick to resolve --mode full")
+	}
+	idOther := ExtractCheckIdentity("test", "verify", "node other.mjs --mode full")
+	if DoesPassResolveFailure(idOther, id) {
+		t.Fatalf("node other.mjs must NOT resolve node verify.mjs")
 	}
 	narrow := ExtractCheckIdentity("test", "verify", "go test ./internal/hooks -run TestFoo")
 	if narrow.IsBroad {
@@ -136,5 +147,63 @@ func TestCheckKeyNodeParity(t *testing.T) {
 	wantBroad := cwdKey + "test:node-test:*"
 	if broad.CheckKey != wantBroad {
 		t.Fatalf("broad checkKey mismatch: got %q, want %q", broad.CheckKey, wantBroad)
+	}
+}
+
+func TestScriptIdentitySeparation(t *testing.T) {
+	cases := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{"node", "node scripts/check1.mjs", "node scripts/check2.mjs"},
+		{"node-flags", "node --no-warnings scripts/check1.mjs", "node --no-warnings scripts/check2.mjs"},
+		{"python", "python scripts/check1.py", "python scripts/check2.py"},
+		{"python3", "python3 -u scripts/check1.py", "python3 -u scripts/check2.py"},
+		{"tsx", "tsx scripts/check1.ts", "tsx scripts/check2.ts"},
+		{"ts-node", "ts-node scripts/check1.ts", "ts-node scripts/check2.ts"},
+		{"bun", "bun scripts/check1.ts", "bun scripts/check2.ts"},
+		{"deno", "deno run scripts/check1.ts", "deno run scripts/check2.ts"},
+		{"go-run", "go run scripts/check1.go", "go run scripts/check2.go"},
+	}
+	for _, tc := range cases {
+		idA := ExtractCheckIdentity("test", "", tc.a)
+		idB := ExtractCheckIdentity("test", "", tc.b)
+		if idA.CheckKey == idB.CheckKey {
+			t.Errorf("%s: expected distinct CheckKey for %q vs %q, both got %q", tc.name, tc.a, tc.b, idA.CheckKey)
+		}
+		if DoesPassResolveFailure(idA, idB) {
+			t.Errorf("%s: %q must NOT resolve %q", tc.name, tc.a, tc.b)
+		}
+	}
+}
+
+func TestChainedDirectoryTransitions(t *testing.T) {
+	idChained := ExtractCheckIdentityWithCwd("test", "", "cd a && npm test && cd ../b && npm test", "/repo")
+	idOnlyA := ExtractCheckIdentityWithCwd("test", "", "cd a && npm test", "/repo")
+	idDirectA := ExtractCheckIdentityWithCwd("test", "", "npm test", "/repo/a")
+	idOnlyB := ExtractCheckIdentityWithCwd("test", "", "cd b && npm test", "/repo")
+	idDirectB := ExtractCheckIdentityWithCwd("test", "", "npm test", "/repo/b")
+
+	if idChained.CheckKey != idOnlyB.CheckKey || idChained.CheckKey != idDirectB.CheckKey {
+		t.Fatalf("expected chained command to resolve to dir b (%q), got %q", idDirectB.CheckKey, idChained.CheckKey)
+	}
+	if DoesPassResolveFailure(idOnlyA, idChained) || DoesPassResolveFailure(idDirectA, idChained) {
+		t.Fatalf("passing in dir a must NOT resolve chained failure in dir b")
+	}
+
+	// cd -, pushd/popd, and subshell isolation
+	idCdDash := ExtractCheckIdentityWithCwd("test", "", "cd a && cd ../b && cd - && npm test", "/repo")
+	if idCdDash.CheckKey != idDirectA.CheckKey {
+		t.Fatalf("expected cd - to return to dir a (%q), got %q", idDirectA.CheckKey, idCdDash.CheckKey)
+	}
+	idPopd := ExtractCheckIdentityWithCwd("test", "", "pushd a && npm test && popd && npm test", "/repo")
+	idRoot := ExtractCheckIdentityWithCwd("test", "", "npm test", "/repo")
+	if idPopd.CheckKey != idRoot.CheckKey {
+		t.Fatalf("expected pushd/popd to return to root (%q), got %q", idRoot.CheckKey, idPopd.CheckKey)
+	}
+	idSubshell := ExtractCheckIdentityWithCwd("test", "", "(cd a && npm test) && npm test", "/repo")
+	if idSubshell.CheckKey != idRoot.CheckKey {
+		t.Fatalf("expected subshell cd to stay scoped inside parens (%q), got %q", idRoot.CheckKey, idSubshell.CheckKey)
 	}
 }

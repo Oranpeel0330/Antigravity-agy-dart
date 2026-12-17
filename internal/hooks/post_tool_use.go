@@ -19,6 +19,7 @@ var (
 	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
 	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
 	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|TIMEOUT|SKIPPED)\b[^\]]*\][ \t]+(.+?)\s*$`)
+	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
 	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
 	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
 	applyEditsVerifyBannerRE  = regexp.MustCompile(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:`)
@@ -217,9 +218,10 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 					byName[bc.Name] = append(byName[bc.Name], bc)
 				}
 			}
-			for _, bm := range runChecksBlockRE.FindAllStringSubmatch(c.Result.Output, -1) {
-				status := strings.ToUpper(bm[1])
-				rawTail := strings.TrimSpace(bm[2])
+			blockMatches := runChecksBlockRE.FindAllStringSubmatchIndex(c.Result.Output, -1)
+			for idx, loc := range blockMatches {
+				status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
+				rawTail := strings.TrimSpace(c.Result.Output[loc[4]:loc[5]])
 				bName := rawTail
 				bCmd := ""
 				if cm := runChecksCompactTailRE.FindStringSubmatch(rawTail); len(cm) == 3 {
@@ -242,6 +244,27 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				case "PASS":
 					passedCmds = append(passedCmds, item)
 				case "FAIL":
+					headerLine := c.Result.Output[loc[0]:loc[4]]
+					if em := runChecksExitRE.FindStringSubmatch(headerLine); len(em) == 2 {
+						if code, err := strconv.Atoi(em[1]); err == nil {
+							item.ExitCode = &code
+						}
+					}
+					blockEnd := len(c.Result.Output)
+					if idx+1 < len(blockMatches) {
+						blockEnd = blockMatches[idx+1][0]
+					}
+					if blockEnd > loc[1] {
+						body := strings.TrimSpace(c.Result.Output[loc[1]:blockEnd])
+						if strings.HasPrefix(body, "$ ") {
+							if nl := strings.IndexByte(body, '\n'); nl >= 0 {
+								body = strings.TrimSpace(body[nl+1:])
+							} else {
+								body = ""
+							}
+						}
+						item.FailureExcerpt = body
+					}
 					failedCmds = append(failedCmds, item)
 				case "TIMEOUT":
 					timeoutCount++

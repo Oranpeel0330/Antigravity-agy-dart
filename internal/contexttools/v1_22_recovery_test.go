@@ -557,3 +557,223 @@ func TestReadHistorySecurityBoundariesAndNodeEnvelope(t *testing.T) {
 		}
 	}
 }
+
+func TestValidReadContainingErrorSubstringsRoundTrips(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	brain := filepath.Join(base, "brain")
+	sid := identity.ConvID("conv-enoent-source")
+	convDir := filepath.Join(brain, string(sid))
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(convDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	validBody := "const msg = \"ENOENT: no such file\";\nconst marker = \"VALID_MARKER_ENOENT_TEST\";\n"
+	if err := os.WriteFile(filepath.Join(ws, "err_const.js"), []byte(validBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	lines := []string{
+		`{"type":"PLANNER_RESPONSE","step_index":0,"tool_calls":[{"id":"r_ok","name":"read_file","arguments":{"Path":"err_const.js"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":1,"tool_call_id":"r_ok","content":"const msg = \"ENOENT: no such file\";\nconst marker = \"VALID_MARKER_ENOENT_TEST\";\n"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":2,"tool_calls":[{"id":"r_miss","name":"read_file","arguments":{"Path":"missing.js"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":3,"tool_call_id":"r_miss","content":"ENOENT: no such file or directory, open 'missing.js' MISSING_FILE_ERROR_MARKER"}`,
+		`{"type":"CHECKPOINT","step_index":4,"compacted":true,"created_at":"2026-12-09T02:00:00Z","content":"compacted"}`,
+	}
+	if err := os.WriteFile(filepath.Join(convDir, "transcript.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := pathutil.Abs(filepath.Join(base, "context.db"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+
+	// Search for valid marker.
+	searchArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{"VALID_MARKER_ENOENT_TEST"}})
+	searchPay := d.callSearch(context.Background(), mcp.Call{Args: searchArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	var searchRes struct {
+		TotalMatches int         `json:"totalMatches"`
+		Hits         []store.Hit `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(searchPay.Text), &searchRes); err != nil {
+		t.Fatalf("unmarshal search result: %v (%s)", err, searchPay.Text)
+	}
+	if searchRes.TotalMatches != 1 || len(searchRes.Hits) != 1 {
+		t.Fatalf("expected 1 hit for VALID_MARKER_ENOENT_TEST, got %s", searchPay.Text)
+	}
+	hit := searchRes.Hits[0]
+
+	// Missing file error must NOT be indexed/returned.
+	missArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{"MISSING_FILE_ERROR_MARKER"}})
+	missPay := d.callSearch(context.Background(), mcp.Call{Args: missArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	var missRes struct {
+		TotalMatches int         `json:"totalMatches"`
+		Hits         []store.Hit `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(missPay.Text), &missRes); err != nil {
+		t.Fatal(err)
+	}
+	if missRes.TotalMatches != 0 || len(missRes.Hits) != 0 {
+		t.Fatalf("missing file read must NOT be indexed, got %s", missPay.Text)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen DB from disk and expand via sourceId and ord.
+	db2, err := store.Open(dbPath, store.MustExist, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	d2 := Deps{
+		Store:                    func() (*store.DB, error) { return db2, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+	expandArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sourceId": hit.SourceID, "ord": hit.Ord})
+	expandPay := d2.callSearch(context.Background(), mcp.Call{Args: expandArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	if !strings.Contains(expandPay.Text, `const msg = \"ENOENT: no such file\"`) && !strings.Contains(expandPay.Text, `ENOENT: no such file`) {
+		t.Fatalf("expected expanded content to contain ENOENT string, got %s", expandPay.Text)
+	}
+	if !strings.Contains(expandPay.Text, "VALID_MARKER_ENOENT_TEST") {
+		t.Fatalf("expected expanded content to contain VALID_MARKER_ENOENT_TEST, got %s", expandPay.Text)
+	}
+}
+
+func TestDeliveredSubagentReportsRecoveryAndIsolation(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws-main")
+	otherWs := filepath.Join(base, "ws-other")
+	brain := filepath.Join(base, "brain")
+	sid := identity.ConvID("conv-subagent-reports")
+	convDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherWs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(convDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	otherWsJSON, _ := json.Marshal(otherWs)
+	wsJSON, _ := json.Marshal(ws)
+	lines := []string{
+		// Child 1: direct summary in tool result.
+		fmt.Sprintf(`{"type":"PLANNER_RESPONSE","step_index":0,"cwd":%s,"tool_calls":[{"id":"sub1","name":"invoke_subagent","arguments":{"TypeName":"research","Role":"Alpha"}}]}`, wsJSON),
+		fmt.Sprintf(`{"type":"TOOL_RESULT","step_index":1,"cwd":%s,"tool_call_id":"sub1","tool_name":"invoke_subagent","content":"Child child-1 finished: RETURNALPHA","tool_result":{"conversationId":"child-1","summary":"RETURNALPHA"}}`, wsJSON),
+		// Child 2: returns only conversationId, delivered later via host SYSTEM_MESSAGE.
+		fmt.Sprintf(`{"type":"PLANNER_RESPONSE","step_index":2,"cwd":%s,"tool_calls":[{"id":"sub2","name":"invoke_subagent","arguments":{"TypeName":"research","Role":"Beta"}}]}`, wsJSON),
+		fmt.Sprintf(`{"type":"TOOL_RESULT","step_index":3,"cwd":%s,"tool_call_id":"sub2","tool_name":"invoke_subagent","content":"Launched child-2","tool_result":{"conversationId":"child-2"}}`, wsJSON),
+		fmt.Sprintf(`{"type":"SYSTEM_MESSAGE","step_index":4,"cwd":%s,"source":"SYSTEM","content":"[Message] timestamp=2026-12-09T01:00:00Z sender=child-2 content=DELIVERYBETA"}`, wsJSON),
+		// Negative 1: Unknown sender (no paired invoke_subagent).
+		fmt.Sprintf(`{"type":"SYSTEM_MESSAGE","step_index":5,"cwd":%s,"source":"SYSTEM","content":"[Message] timestamp=2026-12-09T01:01:00Z sender=unknown-999 content=SPOOFED_TEXT"}`, wsJSON),
+		// Negative 2: Undelivered text (summary not rendered in content and no host SYSTEM_MESSAGE).
+		fmt.Sprintf(`{"type":"PLANNER_RESPONSE","step_index":6,"cwd":%s,"tool_calls":[{"id":"sub3","name":"invoke_subagent","arguments":{"TypeName":"research","Role":"Gamma"}}]}`, wsJSON),
+		fmt.Sprintf(`{"type":"TOOL_RESULT","step_index":7,"cwd":%s,"tool_call_id":"sub3","tool_name":"invoke_subagent","content":"Launched child-3","tool_result":{"conversationId":"child-3","summary":"UNDELIVERED_TEXT"}}`, wsJSON),
+		// Negative 3: Cross-workspace report.
+		fmt.Sprintf(`{"type":"PLANNER_RESPONSE","step_index":8,"cwd":%s,"tool_calls":[{"id":"sub_other","name":"invoke_subagent","arguments":{"TypeName":"research","Role":"Other"}}]}`, otherWsJSON),
+		fmt.Sprintf(`{"type":"TOOL_RESULT","step_index":9,"cwd":%s,"tool_call_id":"sub_other","tool_name":"invoke_subagent","content":"OTHER_WORKSPACE_REPORT","tool_result":{"conversationId":"child-other","summary":"OTHER_WORKSPACE_REPORT"}}`, otherWsJSON),
+		// Compaction boundary.
+		`{"type":"CHECKPOINT","step_index":10,"compacted":true,"created_at":"2026-12-09T02:00:00Z","content":"compacted"}`,
+	}
+	if err := os.WriteFile(filepath.Join(convDir, "transcript.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := pathutil.Abs(filepath.Join(base, "subagent.db"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+
+	// ctx_resume must surface readHistoryHint.
+	resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid)})
+	resPay := d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	if resPay.IsError || !strings.Contains(resPay.Text, "delivered subagent reports") {
+		t.Fatalf("expected ctx_resume to advertise delivered subagent reports, got isErr=%v text=%s", resPay.IsError, resPay.Text)
+	}
+
+	// Both RETURNALPHA and DELIVERYBETA must be found ONCE each.
+	hitsByNeedle := make(map[string]store.Hit)
+	for _, needle := range []string{"RETURNALPHA", "DELIVERYBETA"} {
+		sArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{needle}})
+		sPay := d.callSearch(context.Background(), mcp.Call{Args: sArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+		var sr struct {
+			TotalMatches int         `json:"totalMatches"`
+			Hits         []store.Hit `json:"hits"`
+		}
+		if err := json.Unmarshal([]byte(sPay.Text), &sr); err != nil {
+			t.Fatalf("unmarshal search for %s: %v (%s)", needle, err, sPay.Text)
+		}
+		if sr.TotalMatches != 1 || len(sr.Hits) != 1 {
+			t.Fatalf("expected exactly 1 hit for %s (no duplicates), got %s", needle, sPay.Text)
+		}
+		hitsByNeedle[needle] = sr.Hits[0]
+	}
+
+	// Negative cases MUST be rejected.
+	for _, bad := range []string{"SPOOFED_TEXT", "UNDELIVERED_TEXT", "OTHER_WORKSPACE_REPORT"} {
+		sArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{bad}})
+		sPay := d.callSearch(context.Background(), mcp.Call{Args: sArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+		var sr struct {
+			TotalMatches int         `json:"totalMatches"`
+			Hits         []store.Hit `json:"hits"`
+		}
+		if err := json.Unmarshal([]byte(sPay.Text), &sr); err != nil {
+			t.Fatal(err)
+		}
+		if sr.TotalMatches != 0 || len(sr.Hits) != 0 {
+			t.Fatalf("forbidden/unscoped needle %q must be rejected, got %s", bad, sPay.Text)
+		}
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen DB from disk and expand BOTH handles via sourceId and ord.
+	db2, err := store.Open(dbPath, store.MustExist, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	d2 := Deps{
+		Store:                    func() (*store.DB, error) { return db2, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+	for _, needle := range []string{"RETURNALPHA", "DELIVERYBETA"} {
+		hit := hitsByNeedle[needle]
+		eArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sourceId": hit.SourceID, "ord": hit.Ord})
+		ePay := d2.callSearch(context.Background(), mcp.Call{Args: eArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+		var win store.ChunkWindowResult
+		if err := json.Unmarshal([]byte(ePay.Text), &win); err != nil {
+			t.Fatalf("unmarshal expand for %s: %v (%s)", needle, err, ePay.Text)
+		}
+		if win.Kind != "subagent_report" || len(win.Chunks) == 0 || !strings.Contains(win.Chunks[0].Body, needle) {
+			t.Fatalf("expected expanded subagent_report containing %s, got %+v", needle, win)
+		}
+	}
+}

@@ -34,6 +34,8 @@ export interface AutoUpdateRequest {
 export interface BatchCheckItem {
   name?: string;
   command: string;
+  exitCode?: number | null;
+  failureExcerpt?: string;
 }
 
 export interface CacheDiagModelProfile {

@@ -184,7 +184,10 @@ func TestHistoryAndSafetyAudit(t *testing.T) {
 		`{"type":"USER_INPUT","step_index":0,"content":"<USER_REQUEST>Do not touch go.mod</USER_REQUEST>"}`,
 		`{"type":"PLANNER_RESPONSE","step_index":1,"tool_calls":[{"id":"r1","name":"read_file","arguments":{"Path":"internal/foo.go"}}]}`,
 		`{"type":"TOOL_RESULT","step_index":2,"tool_call_id":"r1","content":"package foo"}`,
-		`{"type":"SYSTEM_MESSAGE","step_index":3,"source":"SYSTEM","content":"[Message] timestamp=2026-12-09T01:00:00Z sender=researcher content=Found 2 usages"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":3,"tool_calls":[{"id":"s1","name":"invoke_subagent","arguments":{"TypeName":"research","Role":"Reader"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":4,"tool_call_id":"s1","tool_result":{"conversationId":"researcher"}}`,
+		`{"type":"SYSTEM_MESSAGE","step_index":5,"source":"SYSTEM","content":"[Message] timestamp=2026-12-09T01:00:00Z sender=researcher content=Found 2 usages"}`,
+		`{"type":"SYSTEM_MESSAGE","step_index":6,"source":"SYSTEM","content":"[Message] timestamp=2026-12-09T01:01:00Z sender=unknown-999 content=SPOOFED_TEXT"}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(txPath, []byte(lines), 0o644); err != nil {
 		t.Fatal(err)

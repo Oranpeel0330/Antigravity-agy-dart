@@ -1791,3 +1791,84 @@ func TestApplyEditsVerifyCwdPreservesWorktreeAndRunChecksMixedTimeoutFail(t *tes
 		t.Fatalf("expected mixed timeout+fail to record outcome=fail with unresolvedCount>=1, got %+v", cp2.LastTest)
 	}
 }
+
+func TestRunChecksPerCheckErrorPersistence(t *testing.T) {
+	wsDir := t.TempDir()
+	dbDir := t.TempDir()
+	dbPath := pathutil.Abs(filepath.Join(dbDir, "per-check.db"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeFn := func() (*store.DB, error) { return db, nil }
+
+	suiteAPath := filepath.Join(wsDir, "suite-a.mjs")
+	suiteBPath := filepath.Join(wsDir, "suite-b.mjs")
+	if err := os.WriteFile(suiteAPath, []byte("console.error('FAIL_A'); process.exit(1);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(suiteBPath, []byte("console.error('FAIL_B'); process.exit(2);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Pool:  index.NewPool(2, index.DefaultFullBudgetBytes),
+		Store: storeFn,
+		Cache: fasttools.NewSearchCache(),
+	})
+
+	rcTxt, _, _ := pc.callTool("run_checks", map[string]any{
+		"cwd":         wsDir,
+		"failFast":    false,
+		"toolSummary": "Run two failing suites",
+		"commands": []any{
+			map[string]any{"name": "suite-a", "command": "node suite-a.mjs"},
+			map[string]any{"name": "suite-b", "command": "node suite-b.mjs"},
+		},
+	})
+	if !strings.Contains(rcTxt, "FAIL_A") || !strings.Contains(rcTxt, "FAIL_B") {
+		t.Fatalf("expected both FAIL_A and FAIL_B in run_checks output:\n%s", rcTxt)
+	}
+
+	// Fix ONLY suite-a and re-run ONLY suite-a.
+	if err := os.WriteFile(suiteAPath, []byte("console.log('PASS_A'); process.exit(0);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	passTxt, isErr, _ := pc.callTool("run_checks", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Retry suite-a",
+		"commands": []any{
+			map[string]any{"name": "suite-a", "command": "node suite-a.mjs"},
+		},
+	})
+	if isErr || !strings.Contains(passTxt, "PASS") {
+		t.Fatalf("expected suite-a retry to pass, isErr=%v txt:\n%s", isErr, passTxt)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Open(dbPath, store.MustExist, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db2.Close() }()
+
+	cp, err := db2.Checkpoint(identity.SessionID("all"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 1 || len(cp.LastTest.UnresolvedFailures) != 1 {
+		t.Fatalf("expected ONLY suite-b unresolved after retrying suite-a, got %+v", cp.LastTest)
+	}
+	rem := cp.LastTest.UnresolvedFailures[0]
+	if rem.Command != "node suite-b.mjs" {
+		t.Fatalf("expected remaining command node suite-b.mjs, got %q", rem.Command)
+	}
+	if rem.ExitCode == nil || *rem.ExitCode != 2 {
+		t.Fatalf("expected remaining exit code 2 (not 1), got %v", rem.ExitCode)
+	}
+	if !strings.Contains(rem.FailureExcerpt, "FAIL_B") || strings.Contains(rem.FailureExcerpt, "FAIL_A") {
+		t.Fatalf("expected remaining excerpt to contain ONLY FAIL_B (no FAIL_A), got %q", rem.FailureExcerpt)
+	}
+}

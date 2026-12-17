@@ -33,9 +33,11 @@ type ModifiedFileEntry struct {
 
 // BatchCheckItem represents a named check command inside a run_checks batch.
 type BatchCheckItem struct {
-	Name    string `json:"name,omitempty"`
-	Command string `json:"command"`
-	Cwd     string `json:"-"`
+	Name           string `json:"name,omitempty"`
+	Command        string `json:"command"`
+	Cwd            string `json:"-"`
+	ExitCode       *int   `json:"exitCode,omitempty"`
+	FailureExcerpt string `json:"failureExcerpt,omitempty"`
 }
 
 type UnresolvedFailure struct {
@@ -439,13 +441,22 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				fEffCwd := checkid.ResolveCommandCwd(fCmd, fCwd, v.Worktree)
 				fCwdKey := checkid.CheckDirectoryKey(fEffCwd, v.Worktree)
 				fID := ExtractCheckIdentityWithCwd(fKind, fName, fCmd, fCwdKey)
+				fcExit := slot.ExitCode
+				if fc.ExitCode != nil {
+					exitVal := *fc.ExitCode
+					fcExit = &exitVal
+				}
+				fcExcerpt := slot.FailureExcerpt
+				if trimmedExcerpt := strings.TrimSpace(fc.FailureExcerpt); trimmedExcerpt != "" {
+					fcExcerpt = utf8cap.Truncate(trimmedExcerpt, 500)
+				}
 				newFailures = append(newFailures, UnresolvedFailure{
 					Kind:           fKind,
 					Name:           utf8cap.Truncate(fName, 60),
 					Command:        utf8cap.Truncate(fCmd, 140),
 					CheckKey:       fID.CheckKey,
-					ExitCode:       slot.ExitCode,
-					FailureExcerpt: slot.FailureExcerpt,
+					ExitCode:       fcExit,
+					FailureExcerpt: fcExcerpt,
 					At:             nowIso,
 				})
 			}

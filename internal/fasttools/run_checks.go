@@ -232,6 +232,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	blocks := make([]string, len(outcomes))
 	customFits := make([]func(int) string, len(outcomes))
 	archiveBlocks := make([]string, len(outcomes))
+	perCheckBodies := make([]string, len(outcomes))
 	var totalRawBytes int64
 	var summaryNames []string
 	var firstFailExcerpt string
@@ -357,6 +358,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				body = strings.TrimRight(body, "\n") + diagSuffix
 			}
 		}
+		perCheckBodies[i] = body
 
 		if outputMode == "full" {
 			blocks[i] = fmt.Sprintf("## [%s] %s (%dms)\n$ %s\n%s%s", badge, o.spec.name, o.output.Elapsed.Milliseconds(), o.spec.command, truncNotice, body)
@@ -451,7 +453,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 	var passedCmds, failedCmds []store.BatchCheckItem
 	anyTimedOut := false
-	for _, o := range outcomes {
+	for i, o := range outcomes {
 		if o.output.TimedOut {
 			anyTimedOut = true
 		}
@@ -463,6 +465,9 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		if o.passed {
 			passedCmds = append(passedCmds, item)
 		} else if !o.output.TimedOut && !o.skippedForBudget && !o.skippedByFailFast && !o.cancelledByFailFast {
+			exitVal := o.output.ExitCode
+			item.ExitCode = &exitVal
+			item.FailureExcerpt = perCheckBodies[i]
 			failedCmds = append(failedCmds, item)
 		}
 	}
