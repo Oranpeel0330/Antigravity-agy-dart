@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"agy-dart/internal/handoff"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/ignore"
 	"agy-dart/internal/mcp"
@@ -47,6 +48,8 @@ type searchArgs struct {
 	SourceID      string                `json:"sourceId"`
 	Ord           *int                  `json:"ord"`
 	ContextChunks *int                  `json:"contextChunks"`
+	ByteOffset    *int                  `json:"byteOffset"`
+	SessionID     string                `json:"sessionId"`
 	Scope         string                `json:"scope"`
 	Limit         *int                  `json:"limit"`
 	Offset        *int                  `json:"offset"`
@@ -500,10 +503,16 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_search): %v", err)
 	}
-	sessionID, directConvID := d.resolveSession(c, cr, false, "", "")
+	sessionID, directConvID := d.resolveSession(c, cr, false, args.SessionID, "")
 	if scope == "all" || scope == "worktree" {
 		sessionID = ""
 	}
+	hostConvID := identity.SanitizeConvID(c.Meta.ConversationID)
+	if hostConvID == "" {
+		hostConvID = identity.SanitizeConvID(c.Meta.SessionID)
+	}
+	argConvID := identity.SanitizeConvID(args.SessionID)
+	identityMismatch := hostConvID != "" && argConvID != "" && hostConvID != argConvID
 
 	db, err := d.openStore()
 	if err != nil {
@@ -513,6 +522,9 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 	snap := d.snapshot()
 	memEnabled := snap.MemoryBank
 	sourceID := strings.TrimSpace(args.SourceID)
+	isReadHistorySource := strings.HasPrefix(sourceID, "read-history:")
+	isInstructionSource := strings.HasPrefix(sourceID, "user-instructions:")
+	includeDefault := !d.DisableDefaultBrainRoots && os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"
 	if memEnabled && cr.Logical() != "" && (sourceID == "" || strings.HasPrefix(sourceID, "mem:")) {
 		memDir := snap.MemoryDir
 		if memDir == "" {
@@ -541,17 +553,77 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 			}
 		}
 
-		win, wErr := db.ChunkWindow(store.ChunkWindowQuery{
-			SourceID:      sourceID,
-			Ord:           *args.Ord,
-			Around:        around,
-			SessionID:     sessionID,
-			Worktree:      string(cr.Logical()),
-			Scope:         scope,
-			IncludeMemory: &memEnabled,
-		})
-		if wErr != nil {
-			return mcp.Errorf("Tool error (ctx_search): %v", wErr)
+		var win *store.ChunkWindowResult
+		if isReadHistorySource && confirmed && directConvID != "" {
+			if w, ok := expandReadHistoryWindow(db, directConvID, string(cr.Logical()), sourceID, *args.Ord, around, d.BrainRoots, includeDefault); ok {
+				win = w
+			}
+		} else if isInstructionSource {
+			var resolvedSrc *handoff.UserInstructionSource
+			var ent *issuedInstructionEntry
+			if !identityMismatch && d.issuedInstructions != nil {
+				if e, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
+					if e.convID == "" || e.convID == directConvID {
+						ent = &e
+					}
+				}
+			}
+			boundWorkspace := string(cr.Logical())
+			canUseBoundWorkspace := hostConvID == "" && !confirmed && strings.TrimSpace(args.Cwd) == "" && ent != nil && ent.convID == directConvID
+			if canUseBoundWorkspace {
+				boundWorkspace = ent.src.CwdKey
+			}
+			wsMatches := ent != nil && ent.src.CwdKey == boundWorkspace
+
+			if !identityMismatch && directConvID != "" {
+				var tPath pathutil.Abs
+				if dir, ok := handoff.ResolveConversationBrainDir(directConvID, d.BrainRoots, includeDefault); ok {
+					tPath, _ = handoff.FindConversationTranscripts(dir)
+				} else if p, tErr := transcript.LocateTranscript(directConvID, d.BrainRoots...); tErr == nil {
+					tPath = p
+				}
+				if tPath != "" {
+					rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+						ConvID:              directConvID,
+						TranscriptPath:      tPath,
+						BrainRoots:          d.BrainRoots,
+						IncludeDefaultRoots: includeDefault,
+						ConstraintDetail:    true,
+					})
+					if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
+						_, prevOmitted := handoff.BuildInstructionPreview(rec.FullUserConstraints, nil)
+						src := handoff.BuildInstructionSource(string(directConvID), boundWorkspace, rec.FullUserConstraints, prevOmitted || rec.UserConstraintsOmitted)
+						if src.SourceID == sourceID || sourceID == "user-instructions:"+string(directConvID) {
+							resolvedSrc = &src
+						}
+					}
+				} else if wsMatches {
+					sCopy := ent.src
+					resolvedSrc = &sCopy
+				}
+			} else if wsMatches {
+				sCopy := ent.src
+				resolvedSrc = &sCopy
+			}
+			if resolvedSrc != nil {
+				if w, ok := handoff.InstructionWindow(*resolvedSrc, *args.Ord, around); ok {
+					win = &w
+				}
+			}
+		} else {
+			var wErr error
+			win, wErr = db.ChunkWindow(store.ChunkWindowQuery{
+				SourceID:      sourceID,
+				Ord:           *args.Ord,
+				Around:        around,
+				SessionID:     sessionID,
+				Worktree:      string(cr.Logical()),
+				Scope:         scope,
+				IncludeMemory: &memEnabled,
+			})
+			if wErr != nil {
+				return mcp.Errorf("Tool error (ctx_search): %v", wErr)
+			}
 		}
 		if win == nil || win.ChunkCount == 0 {
 			return newShedReply(stablejson.Ordered{
@@ -565,29 +637,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 			})
 		}
 
-		chunks := make([]store.Chunk, len(win.Chunks))
-		for i, ch := range win.Chunks {
-			if len(ch.Title) > 240 {
-				ch.Title = utf8cap.Truncate(ch.Title, 236) + "..."
-			}
-			chunks[i] = ch
-		}
-
-		return newShedReply(stablejson.Ordered{
-			{Key: "mode", Value: "chunk_window"},
-			{Key: "sourceId", Value: win.SourceID},
-			{Key: "label", Value: win.Label},
-			{Key: "kind", Value: win.Kind},
-			{Key: "found", Value: true},
-			{Key: "ord", Value: win.Ord},
-			{Key: "startOrd", Value: win.StartOrd},
-			{Key: "endOrd", Value: win.EndOrd},
-			{Key: "chunkCount", Value: win.ChunkCount},
-			{Key: "hasPrev", Value: win.HasPrev},
-			{Key: "hasNext", Value: win.HasNext},
-			{Key: "returned", Value: len(chunks)},
-			{Key: "chunks", Value: chunks},
-		})
+		return buildChunkWindowReply(win, *args.Ord, args.ByteOffset)
 	}
 
 	var queries []string
@@ -623,37 +673,59 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		return mcp.Errorf("Tool error (ctx_search): %v", sErr)
 	}
 
-	if scope == "session" && confirmed && directConvID != "" && (sourceID == "" || strings.HasPrefix(sourceID, "read-history:") || strings.HasPrefix(sourceID, "user-instructions:")) {
-		if tPath, tErr := transcript.LocateTranscript(directConvID); tErr == nil {
-			if sourceID == "" || strings.HasPrefix(sourceID, "read-history:") {
-				if rh, rErr := transcript.RecoverReadHistory(tPath, cr.Logical()); rErr == nil {
-					for _, rec := range rh.Records {
-						if matchesAnyQuery(rec.Path+" "+rec.Summary, queries) {
-							res.Hits = append(res.Hits, store.Hit{
-								SourceID: "read-history:" + string(directConvID),
-								Ord:      rec.StepIndex,
-								Title:    rec.Path,
-								Snippet:  rec.Summary,
-							})
-							res.TotalMatches++
-						}
+	if scope == "session" && confirmed && directConvID != "" && (sourceID == "" || isReadHistorySource || isInstructionSource) {
+		var tPath pathutil.Abs
+		if dir, ok := handoff.ResolveConversationBrainDir(directConvID, d.BrainRoots, includeDefault); ok {
+			tPath, _ = handoff.FindConversationTranscripts(dir)
+		} else if p, tErr := transcript.LocateTranscript(directConvID, d.BrainRoots...); tErr == nil {
+			tPath = p
+		}
+		if sourceID == "" || isReadHistorySource {
+			rhHits, rhMatches := searchReadHistory(db, directConvID, string(cr.Logical()), sourceID, queries, offset, limit, res.TotalMatches, d.BrainRoots, includeDefault)
+			if rhMatches > 0 {
+				rem := limit - len(res.Hits)
+				if rem > 0 {
+					if len(rhHits) > rem {
+						rhHits = rhHits[:rem]
+					}
+					res.Hits = append(res.Hits, rhHits...)
+				}
+				res.TotalMatches += rhMatches
+			}
+		}
+		if (sourceID == "" || isInstructionSource) && tPath != "" {
+			var matched []store.Hit
+			maxInstHits := offset + limit
+			if maxInstHits < 10 {
+				maxInstHits = 10
+			}
+			if !identityMismatch && isInstructionSource && d.issuedInstructions != nil {
+				if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
+					if ent.convID == "" || ent.convID == directConvID {
+						matched = handoff.MatchInstructionSource(ent.src, queries, maxInstHits)
 					}
 				}
 			}
-			if sourceID == "" || strings.HasPrefix(sourceID, "user-instructions:") {
-				if ir, iErr := transcript.RecoverUserInstructions(tPath); iErr == nil {
-					for idx, inst := range ir.Instructions {
-						if matchesAnyQuery(inst.Text, queries) {
-							res.Hits = append(res.Hits, store.Hit{
-								SourceID: "user-instructions:" + string(directConvID),
-								Ord:      idx,
-								Title:    "user-instruction",
-								Snippet:  inst.Text,
-							})
-							res.TotalMatches++
-						}
-					}
+			if !identityMismatch && len(matched) == 0 {
+				rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+					ConvID:              directConvID,
+					TranscriptPath:      tPath,
+					BrainRoots:          d.BrainRoots,
+					IncludeDefaultRoots: includeDefault,
+					ConstraintDetail:    true,
+				})
+				if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
+					_, prevOmitted := handoff.BuildInstructionPreview(rec.FullUserConstraints, nil)
+					src := handoff.BuildInstructionSource(string(directConvID), string(cr.Logical()), rec.FullUserConstraints, prevOmitted || rec.UserConstraintsOmitted)
+					matched = handoff.MatchInstructionSource(src, queries, maxInstHits)
 				}
+			}
+			baseTotal := res.TotalMatches
+			for idx, mh := range matched {
+				if baseTotal+idx >= offset && len(res.Hits) < limit {
+					res.Hits = append(res.Hits, mh)
+				}
+				res.TotalMatches++
 			}
 		}
 	}
@@ -686,16 +758,6 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		fields = append(fields, stablejson.Field{Key: "expandHint", Value: "Use ctx_search(sourceId, ord, contextChunks) to expand truncated snippets."})
 	}
 	return newShedReply(fields)
-}
-
-func matchesAnyQuery(text string, queries []string) bool {
-	lower := strings.ToLower(text)
-	for _, q := range queries {
-		if strings.Contains(lower, strings.ToLower(q)) {
-			return true
-		}
-	}
-	return false
 }
 
 func isUnsafeBroadDir(realDir pathutil.Abs, home string) bool {

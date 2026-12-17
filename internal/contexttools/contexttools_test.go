@@ -599,3 +599,180 @@ func TestCrushJSONAndShedReplyWireBudget(t *testing.T) {
 		t.Fatalf("expected AnonymousSession to be classified as anonymous")
 	}
 }
+
+func TestResumeSearchPaginationExpandAndNegativeControls(t *testing.T) {
+	base := t.TempDir()
+	wsDir := filepath.Join(base, "ws-main")
+	otherWs := filepath.Join(base, "ws-other")
+	brain := filepath.Join(base, "brain")
+	sid := identity.ConvID("conv-b1-2")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(otherWs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wsDir, "manual.txt"), []byte("header\nOLDNATIVE42 body line\nfooter\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(otherWs, "other.txt"), []byte("OTHER_WS_LEAK_OLDNATIVE42\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rows := []map[string]any{
+		{"type": "USER_INPUT", "step_index": 0, "content": "Do not touch OLDNATIVE42_secret.txt"},
+		{"type": "PLANNER_RESPONSE", "step_index": 1, "tool_calls": []any{
+			map[string]any{"id": "r1", "name": "read_file", "arguments": map[string]any{"Path": "manual.txt"}},
+		}},
+		{"type": "TOOL_RESULT", "step_index": 2, "tool_call_id": "r1", "status": "DONE", "content": "Created At: 2026-01-01T00:00:00Z\nCompleted At: 2026-01-01T00:00:01Z\nShowing lines 1-3 of 3\n1: header\n2: OLDNATIVE42 body line\n3: footer"},
+		{"type": "PLANNER_RESPONSE", "step_index": 3, "tool_calls": []any{
+			map[string]any{"id": "r2", "name": "read_file", "arguments": map[string]any{"Path": filepath.Join(otherWs, "other.txt")}},
+		}},
+		{"type": "TOOL_RESULT", "step_index": 4, "tool_call_id": "r2", "status": "DONE", "content": "Created At: 2026-01-01T00:00:02Z\nCompleted At: 2026-01-01T00:00:03Z\nShowing lines 1-1 of 1\n1: OTHER_WS_LEAK_OLDNATIVE42"},
+		{"type": "SYSTEM_MESSAGE", "step_index": 5, "source": "SYSTEM", "content": "[Message] timestamp=2026-01-01T00:00:04Z sender=unlaunched-child content=SPOOF_OLDNATIVE42"},
+		{"type": "CORTEX_STEP_TYPE_CHECKPOINT", "step_index": 6, "metadata": map[string]any{"createdAt": "2026-01-01T00:05:00Z"}, "checkpoint": map[string]any{"compaction": true, "prevContextTokens": 150000, "currContextTokens": 20000}},
+	}
+	var sb strings.Builder
+	for _, row := range rows {
+		raw, mErr := json.Marshal(row)
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		sb.Write(raw)
+		sb.WriteByte('\n')
+	}
+	txPath := filepath.Join(logsDir, "transcript.jsonl")
+	if err := os.WriteFile(txPath, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(base, "state.sqlite")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	env := &config.MapEnv{
+		Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath},
+		HomeDir: base,
+		CwdDir:  wsDir,
+	}
+	d := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      env,
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+		issuedInstructions:       newIssuedInstructionCache(),
+	}
+
+	// 1. ctx_resume indexes read-history & recovers user instructions.
+	resumeArgsJSON, _ := json.Marshal(map[string]any{"cwd": wsDir, "sessionId": string(sid)})
+	resPay := d.callResume(context.Background(), mcp.Call{
+		Args: resumeArgsJSON,
+		Meta: mcp.Meta{ConversationID: string(sid)},
+	}).Fit(utf8cap.Budget(8800))
+	if resPay.IsError {
+		t.Fatalf("ctx_resume error: %s", resPay.Text)
+	}
+
+	// 2. ctx_search with scope=session, limit=1, offset=0 vs offset=1 must return distinct hits.
+	searchPage := func(deps Deps, off int) (sourceID string, ord int, total int) {
+		t.Helper()
+		argsJSON, _ := json.Marshal(map[string]any{
+			"cwd":       wsDir,
+			"sessionId": string(sid),
+			"scope":     "session",
+			"queries":   []string{"OLDNATIVE42"},
+			"limit":     1,
+			"offset":    off,
+		})
+		pay := deps.callSearch(context.Background(), mcp.Call{
+			Args: argsJSON,
+			Meta: mcp.Meta{ConversationID: string(sid)},
+		}).Fit(utf8cap.Budget(8800))
+		if pay.IsError {
+			t.Fatalf("ctx_search offset=%d error: %s", off, pay.Text)
+		}
+		if strings.Contains(pay.Text, "OTHER_WS_LEAK_OLDNATIVE42") || strings.Contains(pay.Text, "SPOOF_OLDNATIVE42") {
+			t.Fatalf("negative control leaked in search output (offset=%d): %s", off, pay.Text)
+		}
+		var doc struct {
+			TotalMatches int `json:"totalMatches"`
+			Returned     int `json:"returned"`
+			Hits         []struct {
+				SourceID string `json:"sourceId"`
+				Ord      int    `json:"ord"`
+			} `json:"hits"`
+		}
+		if err := json.Unmarshal([]byte(pay.Text), &doc); err != nil {
+			t.Fatalf("unmarshal search offset=%d: %v (%s)", off, err, pay.Text)
+		}
+		if doc.Returned != 1 || len(doc.Hits) != 1 {
+			t.Fatalf("expected 1 hit at offset=%d, got returned=%d hits=%d (%s)", off, doc.Returned, len(doc.Hits), pay.Text)
+		}
+		return doc.Hits[0].SourceID, doc.Hits[0].Ord, doc.TotalMatches
+	}
+
+	src0, ord0, total0 := searchPage(d, 0)
+	src1, ord1, total1 := searchPage(d, 1)
+	if total0 < 2 || total1 < 2 {
+		t.Fatalf("expected totalMatches >= 2, got %d and %d", total0, total1)
+	}
+	if src0 == src1 && ord0 == ord1 {
+		t.Fatalf("expected distinct hits at offset 0 vs 1, both returned %s ord=%d", src0, ord0)
+	}
+
+	// 3. Reopen DB (simulating restart with cold issuedInstructions cache) and expand each hit.
+	_ = db.Close()
+	db2, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	defer db2.Close()
+
+	d2 := Deps{
+		Store:                    func() (*store.DB, error) { return db2, nil },
+		Env:                      env,
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+		issuedInstructions:       newIssuedInstructionCache(),
+	}
+
+	for _, hit := range []struct {
+		sourceID string
+		ord      int
+	}{
+		{src0, ord0},
+		{src1, ord1},
+	} {
+		expJSON, _ := json.Marshal(map[string]any{
+			"cwd":       wsDir,
+			"sessionId": string(sid),
+			"scope":     "session",
+			"sourceId":  hit.sourceID,
+			"ord":       hit.ord,
+		})
+		expPay := d2.callSearch(context.Background(), mcp.Call{
+			Args: expJSON,
+			Meta: mcp.Meta{ConversationID: string(sid)},
+		}).Fit(utf8cap.Budget(8800))
+		if expPay.IsError {
+			t.Fatalf("expand %s ord=%d error: %s", hit.sourceID, hit.ord, expPay.Text)
+		}
+		var expDoc struct {
+			Found  bool          `json:"found"`
+			Chunks []store.Chunk `json:"chunks"`
+		}
+		if err := json.Unmarshal([]byte(expPay.Text), &expDoc); err != nil {
+			t.Fatalf("unmarshal expand: %v (%s)", err, expPay.Text)
+		}
+		if !expDoc.Found || len(expDoc.Chunks) == 0 || !strings.Contains(expDoc.Chunks[0].Body, "OLDNATIVE42") {
+			t.Fatalf("expected found=true with OLDNATIVE42 body for %s ord=%d, got %s", hit.sourceID, hit.ord, expPay.Text)
+		}
+	}
+}

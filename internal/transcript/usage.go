@@ -486,6 +486,19 @@ func buildCompactionSignal(kind CompactionKind, step map[string]any, idx int, pr
 	}
 }
 
+func extractStepCreatedAt(step map[string]any) string {
+	if step == nil {
+		return ""
+	}
+	if at := firstNonEmptyStr(strField(step, "created_at"), strField(step, "createdAt"), strField(step, "timestamp")); at != "" {
+		return at
+	}
+	if meta := mapField(step, "metadata"); meta != nil {
+		return firstNonEmptyStr(strField(meta, "createdAt"), strField(meta, "created_at"), strField(meta, "timestamp"))
+	}
+	return ""
+}
+
 func ExtractCompactionSignal(steps []json.RawMessage) (CompactionSignal, bool) {
 	if len(steps) == 0 {
 		return CompactionSignal{}, false

@@ -332,6 +332,22 @@ type IdleWakeupResult struct {
 	PendingUndelivered bool
 }
 
+func extractTrailingStepText(st map[string]any) string {
+	for _, key := range []string{"user_input", "content", "text"} {
+		if s := strings.TrimSpace(extractStepText(st[key])); s != "" {
+			return s
+		}
+	}
+	if ui := mapField(st, "userInput"); ui != nil {
+		if items, ok := ui["items"]; ok {
+			if s := strings.TrimSpace(extractStepText(items)); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
 func DetectIdleWakeup(steps []json.RawMessage, initialNumSteps int, transcriptPath pathutil.Abs, convID identity.ConvID) IdleWakeupResult {
 	if len(steps) == 0 {
 		return IdleWakeupResult{}

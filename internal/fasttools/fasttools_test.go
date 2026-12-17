@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"agy-dart/internal/config"
 	"agy-dart/internal/fasttools"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/index"
@@ -26,13 +27,19 @@ import (
 	"agy-dart/internal/workspace"
 )
 
+type rootsHandlerResult struct {
+	roots []string
+}
+
 type pipeClient struct {
-	t      *testing.T
-	inW    *io.PipeWriter
-	outR   *bufio.Reader
-	outRC  io.Closer
-	doneCh chan int
-	nextID int
+	t          *testing.T
+	inW        *io.PipeWriter
+	outR       *bufio.Reader
+	outRC      io.Closer
+	doneCh     chan int
+	nextID     int
+	rootsCalls int
+	onRoots    func(callIdx int) rootsHandlerResult
 }
 
 func startTestMCP(t *testing.T, profile mcp.Profile, deps fasttools.Deps) *pipeClient {
@@ -99,10 +106,22 @@ func (c *pipeClient) call(method string, params any) (json.RawMessage, int) {
 			Method string          `json:"method"`
 		}
 		if json.Unmarshal(trimmed, &peek) == nil && peek.Method == "roots/list" {
+			c.rootsCalls++
+			var roots []string
+			if c.onRoots != nil {
+				roots = c.onRoots(c.rootsCalls).roots
+			}
+			if roots == nil {
+				roots = []string{}
+			}
+			rootObjs := make([]map[string]any, 0, len(roots))
+			for _, u := range roots {
+				rootObjs = append(rootObjs, map[string]any{"uri": u})
+			}
 			reply, _ := json.Marshal(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      peek.ID,
-				"result":  map[string]any{"roots": []any{}},
+				"result":  map[string]any{"roots": rootObjs},
 			})
 			_, _ = c.inW.Write(append(reply, '\n'))
 			continue
@@ -566,5 +585,246 @@ func TestBatchSearchCacheAfterPoolLRUEvictionAndRebuild(t *testing.T) {
 	})
 	if isErr || !strings.Contains(txt3, "beta_evict_tok updated") {
 		t.Fatalf("expected updated content after rebuild: isErr=%v txt=%s", isErr, txt3)
+	}
+}
+
+func toFileURI(dir string) string {
+	slash := filepath.ToSlash(dir)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	return "file://" + slash
+}
+
+func (c *pipeClient) readToolResponseExpectOK(name string) string {
+	c.t.Helper()
+	for {
+		line, err := c.outR.ReadBytes('\n')
+		if err != nil {
+			c.t.Fatalf("read response for %s: %v", name, err)
+		}
+		trimmed := bytes.TrimSpace(line)
+		var peek struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(trimmed, &peek) == nil && peek.Method == "roots/list" {
+			c.rootsCalls++
+			var roots []string
+			if c.onRoots != nil {
+				roots = c.onRoots(c.rootsCalls).roots
+			}
+			if roots == nil {
+				roots = []string{}
+			}
+			rootObjs := make([]map[string]any, 0, len(roots))
+			for _, u := range roots {
+				rootObjs = append(rootObjs, map[string]any{"uri": u})
+			}
+			reply, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      peek.ID,
+				"result":  map[string]any{"roots": rootObjs},
+			})
+			_, _ = c.inW.Write(append(reply, '\n'))
+			continue
+		}
+		var resp struct {
+			Error *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+			Result struct {
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+				IsError bool `json:"isError"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(trimmed, &resp); err != nil {
+			c.t.Fatalf("unmarshal response for %s: %v\nraw: %s", name, err, string(trimmed))
+		}
+		if resp.Error != nil {
+			c.t.Fatalf("unexpected JSON-RPC error for %s: %d %s", name, resp.Error.Code, resp.Error.Message)
+		}
+		if resp.Result.IsError {
+			txt := ""
+			if len(resp.Result.Content) > 0 {
+				txt = resp.Result.Content[0].Text
+			}
+			c.t.Fatalf("unexpected tool error for %s: %s", name, txt)
+		}
+		if len(resp.Result.Content) > 0 {
+			return resp.Result.Content[0].Text
+		}
+		return ""
+	}
+}
+
+func TestMCPApplyEditsBatchArrayListChangedSameWriteZeroStaleWrites(t *testing.T) {
+	pluginBase := t.TempDir()
+	pluginCwd := filepath.Join(pluginBase, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(pluginCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectA := t.TempDir()
+	projectB := t.TempDir()
+
+	env := config.MapEnv{
+		Vars:    map[string]string{},
+		HomeDir: t.TempDir(),
+		CwdDir:  pluginCwd,
+	}
+	res := workspace.NewResolver(config.NewProvider(env), env)
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: res,
+	})
+
+	currentRoot := projectB
+	pc.onRoots = func(_ int) rootsHandlerResult {
+		return rootsHandlerResult{roots: []string{toFileURI(currentRoot)}}
+	}
+
+	pc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{"roots": map[string]any{"listChanged": true}},
+	})
+
+	_, isErr, _ := pc.callTool("apply_edits", map[string]any{
+		"toolSummary": "Prime cache with projectB",
+		"edits":       []map[string]any{{"path": "prime.txt", "create": "b\n"}},
+	})
+	if isErr {
+		t.Fatalf("priming apply_edits failed")
+	}
+
+	for i := 0; i < 100; i++ {
+		var prevRoot string
+		if i%2 == 0 {
+			currentRoot = projectA
+			prevRoot = projectB
+		} else {
+			currentRoot = projectB
+			prevRoot = projectA
+		}
+		fileName := fmt.Sprintf("batch_iter_%03d.txt", i)
+
+		batchNotifBytes, _ := json.Marshal([]map[string]any{{
+			"jsonrpc": "2.0",
+			"method":  "notifications/roots/list_changed",
+		}})
+		pc.nextID++
+		callBytes, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      pc.nextID,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": "apply_edits",
+				"arguments": map[string]any{
+					"toolSummary": "Batch array pipelined list_changed edit",
+					"edits":       []map[string]any{{"path": fileName, "create": "ok\n"}},
+				},
+			},
+		})
+		var combined bytes.Buffer
+		combined.Write(batchNotifBytes)
+		combined.WriteByte('\n')
+		combined.Write(callBytes)
+		combined.WriteByte('\n')
+		if _, err := pc.inW.Write(combined.Bytes()); err != nil {
+			t.Fatalf("write batch pipelined frame iter %d: %v", i, err)
+		}
+
+		_ = pc.readToolResponseExpectOK("apply_edits")
+
+		if _, err := os.Stat(filepath.Join(prevRoot, fileName)); err == nil {
+			t.Fatalf("iter %d: stale write occurred to old root %s/%s after batch-array list_changed", i, prevRoot, fileName)
+		}
+		if data, err := os.ReadFile(filepath.Join(currentRoot, fileName)); err != nil || string(data) != "ok\n" {
+			t.Fatalf("iter %d: expected write to %s/%s, err=%v data=%q", i, currentRoot, fileName, err, string(data))
+		}
+	}
+}
+
+func TestMCPProjectSwitchReadsAndEditsNewRootWithoutTouchingOldRoot(t *testing.T) {
+	pluginBase := t.TempDir()
+	pluginCwd := filepath.Join(pluginBase, ".gemini", "config", "plugins", "agy-dart")
+	if err := os.MkdirAll(pluginCwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	projectA := t.TempDir()
+	projectB := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(projectA, "marker.txt"), []byte("FROM_A\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectB, "marker.txt"), []byte("FROM_B\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		Vars:    map[string]string{},
+		HomeDir: t.TempDir(),
+		CwdDir:  pluginCwd,
+	}
+	res := workspace.NewResolver(config.NewProvider(env), env)
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Workspace: res,
+	})
+
+	currentRoot := projectA
+	pc.onRoots = func(_ int) rootsHandlerResult {
+		return rootsHandlerResult{roots: []string{toFileURI(currentRoot)}}
+	}
+
+	pc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{"roots": map[string]any{"listChanged": true}},
+	})
+
+	// 1. Read marker.txt in project A (no explicit cwd, no ANTIGRAVITY_WORKSPACE_ROOT).
+	txtA, isErr, _ := pc.callTool("read_slices", map[string]any{
+		"toolSummary": "Read marker in project A",
+		"lineRanges":  []string{"marker.txt:1-5"},
+	})
+	if isErr || !strings.Contains(txtA, "FROM_A") {
+		t.Fatalf("expected FROM_A from project A, isErr=%v txt=%s", isErr, txtA)
+	}
+
+	// 2. Switch project to B via notifications/roots/list_changed.
+	currentRoot = projectB
+	notif, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "notifications/roots/list_changed",
+	})
+	if _, err := pc.inW.Write(append(notif, '\n')); err != nil {
+		t.Fatalf("write roots/list_changed: %v", err)
+	}
+
+	// 3. Read marker.txt in project B (must return FROM_B, not FROM_A).
+	txtB, isErr, _ := pc.callTool("read_slices", map[string]any{
+		"toolSummary": "Read marker in project B",
+		"lineRanges":  []string{"marker.txt:1-5"},
+	})
+	if isErr || !strings.Contains(txtB, "FROM_B") || strings.Contains(txtB, "FROM_A") {
+		t.Fatalf("expected FROM_B from project B after switch, isErr=%v txt=%s", isErr, txtB)
+	}
+
+	// 4. Edit disposable file in project B and confirm project A stays completely untouched.
+	_, isErr, _ = pc.callTool("apply_edits", map[string]any{
+		"toolSummary": "Create disposable file in B",
+		"edits":       []map[string]any{{"path": "disposable_b.txt", "create": "only_in_b\n"}},
+	})
+	if isErr {
+		t.Fatalf("apply_edits in B failed")
+	}
+	if _, err := os.Stat(filepath.Join(projectA, "disposable_b.txt")); err == nil {
+		t.Fatalf("stale write leaked into project A")
+	}
+	if dataA, err := os.ReadFile(filepath.Join(projectA, "marker.txt")); err != nil || string(dataA) != "FROM_A\n" {
+		t.Fatalf("project A marker.txt was altered: err=%v data=%q", err, string(dataA))
+	}
+	if dataB, err := os.ReadFile(filepath.Join(projectB, "disposable_b.txt")); err != nil || string(dataB) != "only_in_b\n" {
+		t.Fatalf("expected disposable_b.txt in project B, err=%v data=%q", err, string(dataB))
 	}
 }

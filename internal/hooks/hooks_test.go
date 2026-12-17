@@ -1067,3 +1067,52 @@ func TestStopRemoteNotifyAllowPrivateURLs(t *testing.T) {
 	_ = ln.Close()
 	<-done
 }
+
+func TestPostCompactAnchorDropsRevokedPermission(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "state.db")
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                  dbPath,
+			"AGY_DART_CONFIG_DIR":               filepath.Join(tmp, "cfg"),
+			"AGY_DART_LOG_DIR":                  filepath.Join(tmp, "logs"),
+			"AGY_DART_POST_COMPACT_AUTO_INJECT": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	txPath := filepath.Join(tmp, "revoked.jsonl")
+	steps := strings.Join([]string{
+		`{"type":"CORTEX_STEP_TYPE_USER_INPUT","metadata":{"createdAt":"2026-01-01T00:00:00Z"},"userInput":{"items":[{"text":"You may edit a.ts"}]}}`,
+		`{"type":"CORTEX_STEP_TYPE_USER_INPUT","metadata":{"createdAt":"2026-01-01T00:01:00Z"},"userInput":{"items":[{"text":"Inspect tests"}]}}`,
+		`{"type":"CORTEX_STEP_TYPE_USER_INPUT","metadata":{"createdAt":"2026-01-01T00:02:00Z"},"userInput":{"items":[{"text":"Summarize"}]}}`,
+		`{"type":"CORTEX_STEP_TYPE_USER_INPUT","metadata":{"createdAt":"2026-01-01T00:03:00Z"},"userInput":{"items":[{"text":"Do not edit a.ts"}]}}`,
+		`{"type":"CORTEX_STEP_TYPE_CHECKPOINT","metadata":{"createdAt":"2026-01-01T00:04:00Z"},"checkpoint":{"compaction":true,"prevContextTokens":150000,"currContextTokens":20000}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPath, []byte(steps), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "c-revoke",
+		"transcriptPath": txPath,
+		"invocationNum":  0,
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	injectSteps, _ := m["injectSteps"].([]any)
+	if len(injectSteps) != 1 {
+		t.Fatalf("expected 1 injectStep for Anchor, got %v", m)
+	}
+	sm := injectSteps[0].(map[string]any)["systemMessage"].(map[string]any)
+	msg, _ := sm["systemMessage"].(string)
+	if !strings.Contains(msg, "[agy-dart post-compact anchor]") {
+		t.Fatalf("expected post-compact anchor, got %q", msg)
+	}
+	if strings.Contains(msg, "You may edit a.ts") {
+		t.Fatalf("revoked permission must NOT appear in post-compact anchor: %q", msg)
+	}
+	if !strings.Contains(msg, "Do not edit a.ts") {
+		t.Fatalf("expected current restriction Do not edit a.ts in post-compact anchor: %q", msg)
+	}
+}

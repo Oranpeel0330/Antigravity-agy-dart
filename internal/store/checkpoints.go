@@ -443,3 +443,28 @@ func (q Q) PutRepoCache(workspaceDir pathutil.Abs, headSHA, kind, payload string
 	`, normDir, headSHA, kind, payload, now)
 	return err
 }
+
+// GetReadHistoryMeta reads the persisted read_history:<convID> metadata index from SQLite meta.
+func (q Q) GetReadHistoryMeta(convID string) (string, bool) {
+	if q.qe == nil || strings.TrimSpace(convID) == "" {
+		return "", false
+	}
+	var val string
+	err := q.qe.QueryRow("SELECT value FROM meta WHERE key = ?", "read_history:"+strings.TrimSpace(convID)).Scan(&val)
+	if err != nil || strings.TrimSpace(val) == "" {
+		return "", false
+	}
+	return val, true
+}
+
+// SetReadHistoryMeta persists the read_history:<convID> metadata index (pointers/hashes only, never content).
+func (q Q) SetReadHistoryMeta(convID, val string) error {
+	if q.qe == nil || strings.TrimSpace(convID) == "" {
+		return nil
+	}
+	_, err := q.qe.Exec(`
+		INSERT INTO meta(key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value
+	`, "read_history:"+strings.TrimSpace(convID), val)
+	return err
+}

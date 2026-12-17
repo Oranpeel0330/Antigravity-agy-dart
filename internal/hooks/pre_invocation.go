@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"agy-dart/internal/handoff"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
@@ -232,18 +233,44 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes i
 	var lines []string
 	if txPath != "" {
 		if res, err := transcript.RecoverUserInstructions(txPath); err == nil && len(res.Instructions) > 0 {
+			texts := make([]string, 0, len(res.Instructions))
+			for _, ins := range res.Instructions {
+				texts = append(texts, ins.Text)
+			}
+			cMeta := handoff.ExtractUserConstraintsWithMeta(texts, false)
+			rawSource, previewOmitted := handoff.BuildInstructionPreview(cMeta.Rules, nil)
+			if len(rawSource) == 0 {
+				rawSource = cMeta.Rules
+			}
+			constraintsOmitted := res.Incomplete || cMeta.Incomplete || previewOmitted
 			var parts []string
-			for i, inst := range res.Instructions {
-				if i >= 3 {
+			for _, rawInst := range rawSource {
+				if len(parts) >= 3 {
+					constraintsOmitted = true
 					break
 				}
-				flat := strings.Join(strings.Fields(inst.Text), " ")
-				if flat != "" {
-					parts = append(parts, utf8cap.Truncate(flat, 160))
+				flat := handoff.InstructionLine(rawInst, 0)
+				if flat == "" {
+					continue
 				}
+				if len(flat) > 160 {
+					constraintsOmitted = true
+					continue
+				}
+				parts = append(parts, flat)
+			}
+			if len(parts) < len(cMeta.Rules) {
+				constraintsOmitted = true
+			}
+			if constraintsOmitted {
+				lines = append(lines, "- Some user constraints were omitted from this preview. Call ctx_resume({}) for the remaining instructions. Verify permissions before acting. If unclear, ask the user.")
 			}
 			if len(parts) > 0 {
-				lines = append(lines, "- Redlines: "+strings.Join(parts, " | "))
+				label := "Redlines"
+				if cMeta.HasUserDecision {
+					label = "User instructions"
+				}
+				lines = append(lines, fmt.Sprintf("- %s: %s", label, strings.Join(parts, " | ")))
 			}
 		}
 	}

@@ -407,17 +407,17 @@ func tryDeliverPendingResponse(sess *Session, obj map[string]json.RawMessage) bo
 	return true
 }
 
-func extractMethod(obj map[string]json.RawMessage) (method string, hasID bool) {
+func extractMethod(obj map[string]json.RawMessage) (method string, hasID bool, validMethod bool) {
 	idRaw, ok := obj["id"]
 	hasID = ok && len(bytes.TrimSpace(idRaw)) > 0
 	methodRaw, hasMethod := obj["method"]
 	if !hasMethod {
-		return "", hasID
+		return "", hasID, false
 	}
-	if err := json.Unmarshal(methodRaw, &method); err != nil {
-		return "", hasID
+	if err := json.Unmarshal(methodRaw, &method); err != nil || method == "" {
+		return "", hasID, false
 	}
-	return method, hasID
+	return method, hasID, true
 }
 
 func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, useCL bool, send func(outboundMsg) bool, inFlight *sync.WaitGroup, sem chan struct{}) {
@@ -437,8 +437,8 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 		}
 		// Process notifications and initialize synchronously on the read loop
 		// so subsequent requests cannot outrun them.
-		method, hasID := extractMethod(obj)
-		if !hasID {
+		method, hasID, validMethod := extractMethod(obj)
+		if !hasID && validMethod {
 			if method == "notifications/roots/list_changed" {
 				sess.handleRootsListChanged()
 			}
@@ -496,8 +496,8 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 						slots[i].done = true
 						continue
 					}
-					method, hasID := extractMethod(obj)
-					if !hasID {
+					method, hasID, validMethod := extractMethod(obj)
+					if !hasID && validMethod {
 						if method == "notifications/roots/list_changed" {
 							sess.handleRootsListChanged()
 						}
@@ -570,14 +570,18 @@ func (s *Server) handleMessage(ctx context.Context, sess *Session, raw []byte) f
 	}
 
 	hasID := len(bytes.TrimSpace(msg.ID)) > 0
+	if msg.Method == "" {
+		errID := msg.ID
+		if !hasID {
+			errID = json.RawMessage("null")
+		}
+		return s.makeErrorFrame(errID, -32600, "Invalid Request: missing method")
+	}
 	if !hasID {
 		if msg.Method == "notifications/roots/list_changed" {
 			sess.handleRootsListChanged()
 		}
 		return nil
-	}
-	if msg.Method == "" {
-		return s.makeErrorFrame(msg.ID, -32600, "Invalid Request: missing method")
 	}
 
 	switch msg.Method {

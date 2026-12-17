@@ -10,6 +10,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -521,5 +522,71 @@ func TestEncodeBoundedSpecialCharsAndFallbackID(t *testing.T) {
 	tightFr := encodeBounded(json.RawMessage("77"), Text("cannot-fit"), tightCap)
 	if !strings.Contains(string(tightFr), `"id":77`) {
 		t.Fatalf("expected id=77 to be preserved at tight cap, got %s", string(tightFr))
+	}
+}
+
+func TestDispatchInvalidMethodWithoutIDReturns32600AndPreservesNotificationSilence(t *testing.T) {
+	srv := NewServer(Options{Name: "test", Version: "1.0.0"})
+
+	runDispatch := func(raw string) []outboundMsg {
+		var mu sync.Mutex
+		var out []outboundMsg
+		sess := newSession(func(msg outboundMsg) bool { return true })
+		var inFlight sync.WaitGroup
+		sem := make(chan struct{}, 4)
+		srv.dispatchRaw(context.Background(), sess, []byte(raw), false, func(msg outboundMsg) bool {
+			mu.Lock()
+			out = append(out, msg)
+			mu.Unlock()
+			return true
+		}, &inFlight, sem)
+		inFlight.Wait()
+		return out
+	}
+
+	// 1. Standalone invalid request without id (non-string method) must return -32600 with id: null.
+	out := runDispatch(`{"jsonrpc":"2.0","method":7}`)
+	if len(out) != 1 {
+		t.Fatalf("expected 1 error frame for non-string method without id, got %d", len(out))
+	}
+	var errResp struct {
+		ID    any `json:"id"`
+		Error struct {
+			Code int `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(out[0].payload, &errResp); err != nil {
+		t.Fatalf("unmarshal standalone error: %v (%s)", err, string(out[0].payload))
+	}
+	if errResp.ID != nil || errResp.Error.Code != -32600 {
+		t.Fatalf("expected id:null and code:-32600, got id=%v code=%d (%s)", errResp.ID, errResp.Error.Code, string(out[0].payload))
+	}
+
+	// 2. Batch with invalid request without id + valid ping must return both -32600 and ping result.
+	batchOut := runDispatch(`[{"jsonrpc":"2.0","method":7},{"jsonrpc":"2.0","id":2,"method":"ping"}]`)
+	if len(batchOut) != 1 {
+		t.Fatalf("expected 1 batch response frame, got %d", len(batchOut))
+	}
+	var batchItems []map[string]any
+	if err := json.Unmarshal(batchOut[0].payload, &batchItems); err != nil {
+		t.Fatalf("unmarshal batch response: %v (%s)", err, string(batchOut[0].payload))
+	}
+	if len(batchItems) != 2 {
+		t.Fatalf("expected 2 batch items, got %d (%s)", len(batchItems), string(batchOut[0].payload))
+	}
+	errObj, ok := batchItems[0]["error"].(map[string]any)
+	if !ok || batchItems[0]["id"] != nil || errObj["code"] != float64(-32600) {
+		t.Fatalf("expected batch[0] id:null and -32600 error, got %#v", batchItems[0])
+	}
+	if batchItems[1]["id"] != float64(2) || batchItems[1]["result"] == nil {
+		t.Fatalf("expected batch[1] id:2 ping result, got %#v", batchItems[1])
+	}
+
+	// 3. Valid notifications must remain silent (standalone and in batch).
+	if notifOut := runDispatch(`{"jsonrpc":"2.0","method":"notifications/initialized"}`); len(notifOut) != 0 {
+		t.Fatalf("expected no response for notifications/initialized, got %d", len(notifOut))
+	}
+	if notifOut := runDispatch(`{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}`); len(notifOut) != 0 {
+		t.Fatalf("expected no response for notifications/roots/list_changed, got %d", len(notifOut))
 	}
 }
