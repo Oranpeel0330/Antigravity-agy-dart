@@ -730,7 +730,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 
 		var win *store.ChunkWindowResult
 		includeDefault := !d.DisableDefaultBrainRoots && os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"
-		if isReadHistorySource && confirmed && directConvID != "" {
+		if isReadHistorySource && scope == "session" && confirmed && directConvID != "" {
 			if w, ok := expandReadHistoryWindow(db, directConvID, string(cr.Logical()), sourceID, *args.Ord, around, d.BrainRoots, includeDefault); ok {
 				win = w
 			}

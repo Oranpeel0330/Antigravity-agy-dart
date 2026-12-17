@@ -46,7 +46,9 @@ type UnresolvedFailure struct {
 	Command         string           `json:"command"`
 	CheckKey        string           `json:"checkKey,omitempty"`
 	ExitCode        *int             `json:"exitCode,omitempty"`
+	Summary         string           `json:"summary,omitempty"`
 	FailureExcerpt  string           `json:"failureExcerpt,omitempty"`
+	SourceID        string           `json:"sourceId,omitempty"`
 	MissingDetails  bool             `json:"missingDetails,omitempty"`
 	BatchTotalCount int              `json:"batchTotalCount,omitempty"`
 	BatchKeys       []string         `json:"batchKeys,omitempty"`
@@ -152,16 +154,10 @@ func (q Q) Checkpoint(sess identity.SessionID) (SessionCheckpoint, error) {
 
 	var lastTest, lastBuild *VerificationSlot
 	if testJSON.Valid && testJSON.String != "" {
-		var slot VerificationSlot
-		if json.Unmarshal([]byte(testJSON.String), &slot) == nil {
-			lastTest = &slot
-		}
+		lastTest = unmarshalVerificationSlot(testJSON.String)
 	}
 	if buildJSON.Valid && buildJSON.String != "" {
-		var slot VerificationSlot
-		if json.Unmarshal([]byte(buildJSON.String), &slot) == nil {
-			lastBuild = &slot
-		}
+		lastBuild = unmarshalVerificationSlot(buildJSON.String)
 	}
 
 	return SessionCheckpoint{
@@ -276,6 +272,62 @@ func (q Q) RecordModifiedFile(sess identity.SessionID, filePaths []string, workt
 }
 
 func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionCheckpoint, error) {
+	if v.RuleID == "run_checks" && (len(v.FailedCommands) > 0 || len(v.PassedCommands) > 0) {
+		var testFails, buildFails []BatchCheckItem
+		for _, fc := range v.FailedCommands {
+			if classifyBatchKind("test", fc.Name, fc.Command) == "build" {
+				buildFails = append(buildFails, fc)
+			} else {
+				testFails = append(testFails, fc)
+			}
+		}
+		var testPasses, buildPasses []BatchCheckItem
+		for _, pc := range v.PassedCommands {
+			if classifyBatchKind("test", pc.Name, pc.Command) == "build" {
+				buildPasses = append(buildPasses, pc)
+			} else {
+				testPasses = append(testPasses, pc)
+			}
+		}
+		if len(buildFails) > 0 {
+			if len(testFails) > 0 || len(testPasses) > 0 || v.MissingDetails {
+				tv := v
+				tv.Kind = "test"
+				tv.FailedCommands = testFails
+				tv.PassedCommands = testPasses
+				if len(testFails) == 0 && !v.MissingDetails {
+					okTrue := true
+					zero := 0
+					tv.Passed = &okTrue
+					tv.Outcome = "pass"
+					tv.ExitCode = &zero
+					tv.FailureExcerpt = ""
+				} else if len(testFails) > 0 {
+					tv.Command = testFails[0].Command
+					tv.Name = testFails[0].Name
+					tv.ExitCode = testFails[0].ExitCode
+					tv.FailureExcerpt = testFails[0].FailureExcerpt
+				}
+				if _, err := q.recordVerificationSlot(sess, tv); err != nil {
+					return SessionCheckpoint{}, err
+				}
+			}
+			bv := v
+			bv.Kind = "build"
+			bv.FailedCommands = buildFails
+			bv.PassedCommands = buildPasses
+			bv.MissingDetails = false
+			bv.Command = buildFails[0].Command
+			bv.Name = buildFails[0].Name
+			bv.ExitCode = buildFails[0].ExitCode
+			bv.FailureExcerpt = buildFails[0].FailureExcerpt
+			return q.recordVerificationSlot(sess, bv)
+		}
+	}
+	return q.recordVerificationSlot(sess, v)
+}
+
+func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (SessionCheckpoint, error) {
 	sid := normSessionID(sess)
 	now := time.Now().UnixMilli()
 	nowIso := time.UnixMilli(now).UTC().Format(time.RFC3339Nano)
@@ -367,7 +419,9 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				Command:         s.Command,
 				CheckKey:        s.CheckKey,
 				ExitCode:        s.ExitCode,
+				Summary:         s.Summary,
 				FailureExcerpt:  s.FailureExcerpt,
+				SourceID:        s.SourceID,
 				MissingDetails:  s.MissingDetails,
 				BatchTotalCount: s.BatchTotalCount,
 				BatchKeys:       s.BatchKeys,
@@ -411,26 +465,7 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	} else if outcome == "fail" {
 		remainingPrior := filterUnresolved(existingFailures)
 		var newFailures []UnresolvedFailure
-		if v.MissingDetails {
-			if len(batchKeys) == 0 && len(batchIds) > 0 {
-				for _, bid := range batchIds {
-					batchKeys = append(batchKeys, bid.CheckKey)
-				}
-			}
-			newFailures = append(newFailures, UnresolvedFailure{
-				Kind:            kindName,
-				Name:            slot.Name,
-				Command:         slot.Command,
-				CheckKey:        slot.CheckKey,
-				ExitCode:        slot.ExitCode,
-				FailureExcerpt:  slot.FailureExcerpt,
-				MissingDetails:  true,
-				BatchTotalCount: v.BatchTotalCount,
-				BatchKeys:       batchKeys,
-				BatchCommands:   storedBatchCmds,
-				At:              nowIso,
-			})
-		} else if len(v.FailedCommands) > 0 {
+		if len(v.FailedCommands) > 0 {
 			for _, fc := range v.FailedCommands {
 				fCmd := strings.TrimSpace(fc.Command)
 				fName := strings.TrimSpace(fc.Name)
@@ -446,13 +481,13 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				if fc.ExitCode != nil {
 					exitVal := *fc.ExitCode
 					fcExit = &exitVal
-				} else if len(v.FailedCommands) == 1 {
+				} else if !isBatch && len(v.FailedCommands) == 1 {
 					fcExit = slot.ExitCode
 				}
 				fcExcerpt := ""
 				if trimmedExcerpt := strings.TrimSpace(fc.FailureExcerpt); trimmedExcerpt != "" {
 					fcExcerpt = utf8cap.Truncate(trimmedExcerpt, 500)
-				} else if len(v.FailedCommands) == 1 {
+				} else if !isBatch && len(v.FailedCommands) == 1 {
 					fcExcerpt = slot.FailureExcerpt
 				}
 				itemSlot := VerificationSlot{
@@ -460,9 +495,11 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 					ExitCode:       fcExit,
 					FailureExcerpt: fcExcerpt,
 				}
-				if compoundFails := extractCompoundFailUnresolved(fKind, itemSlot, fCmd, fCwd, v.Worktree, nowIso); len(compoundFails) > 1 {
-					newFailures = append(newFailures, compoundFails...)
-					continue
+				if v.RuleID != "run_checks" {
+					if compoundFails := extractCompoundFailUnresolved(fKind, itemSlot, fCmd, fCwd, v.Worktree, nowIso); len(compoundFails) > 1 {
+						newFailures = append(newFailures, compoundFails...)
+						continue
+					}
 				}
 				newFailures = append(newFailures, UnresolvedFailure{
 					Kind:           fKind,
@@ -474,18 +511,54 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 					At:             nowIso,
 				})
 			}
-		} else if compoundFails := extractCompoundFailUnresolved(kindName, slot, v.Command, v.Cwd, v.Worktree, nowIso); len(compoundFails) > 1 {
-			newFailures = append(newFailures, compoundFails...)
-		} else {
+		}
+		if v.MissingDetails {
+			if len(batchKeys) == 0 && len(batchIds) > 0 {
+				for _, bid := range batchIds {
+					batchKeys = append(batchKeys, bid.CheckKey)
+				}
+			}
+			missingName := slot.Name
+			missingCmd := slot.Command
+			missingKey := slot.CheckKey
+			missingExit := slot.ExitCode
+			missingExcerpt := slot.FailureExcerpt
+			if len(v.FailedCommands) > 0 {
+				missingName = ""
+				missingCmd = "run_checks"
+				missingKey = ""
+				missingExit = nil
+				missingExcerpt = ""
+			}
 			newFailures = append(newFailures, UnresolvedFailure{
-				Kind:           kindName,
-				Name:           slot.Name,
-				Command:        slot.Command,
-				CheckKey:       slot.CheckKey,
-				ExitCode:       slot.ExitCode,
-				FailureExcerpt: slot.FailureExcerpt,
-				At:             nowIso,
+				Kind:            kindName,
+				Name:            missingName,
+				Command:         missingCmd,
+				CheckKey:        missingKey,
+				ExitCode:        missingExit,
+				FailureExcerpt:  missingExcerpt,
+				MissingDetails:  true,
+				BatchTotalCount: v.BatchTotalCount,
+				BatchKeys:       batchKeys,
+				BatchCommands:   storedBatchCmds,
+				At:              nowIso,
 			})
+		} else if len(v.FailedCommands) == 0 {
+			if compoundFails := extractCompoundFailUnresolved(kindName, slot, v.Command, v.Cwd, v.Worktree, nowIso); len(compoundFails) > 1 {
+				newFailures = append(newFailures, compoundFails...)
+			} else {
+				newFailures = append(newFailures, UnresolvedFailure{
+					Kind:           kindName,
+					Name:           slot.Name,
+					Command:        slot.Command,
+					CheckKey:       slot.CheckKey,
+					ExitCode:       slot.ExitCode,
+					Summary:        slot.Summary,
+					FailureExcerpt: slot.FailureExcerpt,
+					SourceID:       slot.SourceID,
+					At:             nowIso,
+				})
+			}
 		}
 		merged := make([]UnresolvedFailure, 0, len(newFailures)+len(remainingPrior))
 		seenKey := make(map[string]bool)
@@ -526,7 +599,19 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 			if len(remainingOther) < len(otherFailures) {
 				otherSlot.UnresolvedFailures = remainingOther
 				otherSlot.UnresolvedCount = len(remainingOther)
-				if len(remainingOther) == 0 && !otherSlot.OK && !otherSlot.TimedOut {
+				if len(remainingOther) > 0 {
+					top := remainingOther[0]
+					otherSlot.Command = top.Command
+					otherSlot.Name = top.Name
+					otherSlot.CheckKey = top.CheckKey
+					otherSlot.ExitCode = top.ExitCode
+					otherSlot.FailureExcerpt = top.FailureExcerpt
+					otherSlot.Summary = top.Summary
+					otherSlot.SourceID = top.SourceID
+					if top.At != "" {
+						otherSlot.At = top.At
+					}
+				} else if !otherSlot.OK && !otherSlot.TimedOut {
 					zero := 0
 					otherSlot.OK = true
 					otherSlot.Outcome = "pass"
@@ -920,7 +1005,7 @@ func (q Q) QueryWorkspaceWorktrees(sessionID string, sinceTs *int64, limit int) 
 var (
 	reAdhocProbeName      = regexp.MustCompile(`(?i)(?:^|[\s_.-])(?:probe|negative|expected[-_ ]fail(?:ure)?)(?:$|[\s_.-])|反例|负向|预期失败`)
 	reAdhocValidationName = regexp.MustCompile(`(?i)^(?:validate|reject)[-_ ](?:name|arg(?:ument)?s?|input|id)$`)
-	reBuildBatchCmd       = regexp.MustCompile(`(?i)\b(?:build|compile|tsc|typecheck|check-types|vite\s+build|next\s+build|go\s+build|cargo\s+build|mvn\s+(?:compile|package))\b`)
+	reBuildBatchCmd       = regexp.MustCompile(`(?i)\b(?:build|compile|tsc|typecheck|check-types|lint|eslint|oxlint|biome|ruff|flake8|mypy|clippy|vite\s+build|next\s+build|go\s+build|cargo\s+build|mvn\s+(?:compile|package))\b`)
 	reTestPathScript      = regexp.MustCompile(`(?i)(?:^|[\\/])(?:[^\\/]+\.(?:test|spec)|(?:tests?|specs?)[\\/].+)\.[cm]?[jt]sx?$`)
 )
 
@@ -1103,6 +1188,37 @@ func isTestSuiteTool(id checkid.Identity) bool {
 		return id.Subcommand == "test"
 	}
 	return false
+}
+
+func unmarshalVerificationSlot(raw string) *VerificationSlot {
+	var slot VerificationSlot
+	if json.Unmarshal([]byte(raw), &slot) != nil {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal([]byte(raw), &obj) != nil || obj == nil {
+			return nil
+		}
+		if ufRaw, ok := obj["unresolvedFailures"]; ok {
+			trimmed := strings.TrimSpace(string(ufRaw))
+			if !strings.HasPrefix(trimmed, "[") {
+				delete(obj, "unresolvedFailures")
+			}
+		}
+		cleaned, err := json.Marshal(obj)
+		if err != nil || json.Unmarshal(cleaned, &slot) != nil {
+			return nil
+		}
+	}
+	if len(slot.UnresolvedFailures) > 0 {
+		filtered := slot.UnresolvedFailures[:0]
+		for _, uf := range slot.UnresolvedFailures {
+			if uf.Command == "" && uf.Name == "" && uf.CheckKey == "" && !uf.MissingDetails {
+				continue
+			}
+			filtered = append(filtered, uf)
+		}
+		slot.UnresolvedFailures = filtered
+	}
+	return &slot
 }
 
 func classifyBatchKind(fallback, name, cmd string) string {

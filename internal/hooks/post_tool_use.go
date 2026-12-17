@@ -13,17 +13,14 @@ import (
 	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/pathutil"
+	"agy-dart/internal/security"
 	"agy-dart/internal/store"
 )
 
 var (
-	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
-	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|TIMEOUT|SKIPPED|CANCELLED)\b[^\]]*\][ \t]+(.+?)\s*$`)
-	runChecksExitRE           = regexp.MustCompile(`(?i)\bexit\s+(\d+)\b`)
-	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
-	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
-	applyEditsVerifyBannerRE  = regexp.MustCompile(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:`)
+	applyPatchPathRE         = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
+	runChecksHeaderRE        = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
+	applyEditsVerifyBannerRE = regexp.MustCompile(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:`)
 )
 
 type postToolUseHandler struct{}
@@ -213,6 +210,20 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 					}
 				}
 			}
+			specs := make([]checkid.RunCheckCommandSpec, len(batchCmds))
+			distinctDirs := make(map[string]bool)
+			for i, bc := range batchCmds {
+				ck := checkid.CheckDirectoryKey(bc.Cwd, worktree)
+				distinctDirs[ck] = true
+				specs[i] = checkid.RunCheckCommandSpec{
+					Name:    bc.Name,
+					Command: bc.Command,
+					CwdKey:  ck,
+				}
+			}
+			blocks := checkid.ParseRunCheckBlocks(c.Result.Output, specs)
+			ordered := len(blocks) == batchTotalCount && batchTotalCount == len(specs) && len(distinctDirs) > 1
+			bound := checkid.BindCheckResults(specs, blocks, ordered)
 			byName := make(map[string][]store.BatchCheckItem, len(batchCmds))
 			for i, bc := range batchCmds {
 				name := strings.TrimSpace(bc.Name)
@@ -221,66 +232,60 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				}
 				byName[name] = append(byName[name], bc)
 			}
-			blockMatches := runChecksBlockRE.FindAllStringSubmatchIndex(c.Result.Output, -1)
-			for idx, loc := range blockMatches {
-				status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
-				rawTail := strings.TrimSpace(c.Result.Output[loc[4]:loc[5]])
-				bName := rawTail
-				bCmd := ""
-				if cm := runChecksCompactTailRE.FindStringSubmatch(rawTail); len(cm) == 3 {
-					bName = strings.TrimSpace(cm[1])
-					bCmd = strings.TrimSpace(cm[2])
-				} else {
-					bName = strings.TrimSpace(runChecksDurationSuffixRE.ReplaceAllString(rawTail, ""))
-				}
+			for _, b := range bound {
 				var item store.BatchCheckItem
-				if q := byName[bName]; len(q) > 0 {
-					item = q[0]
-					byName[bName] = q[1:]
-				} else {
-					item = store.BatchCheckItem{Name: bName, Cwd: verifyCwd}
-				}
-				if item.Command == "" && bCmd != "" {
-					item.Command = bCmd
-				}
-				switch status {
-				case "PASS":
-					passedCmds = append(passedCmds, item)
-				case "FAIL":
-					headerLine := c.Result.Output[loc[0]:loc[4]]
-					if em := runChecksExitRE.FindStringSubmatch(headerLine); len(em) == 2 {
-						if code, err := strconv.Atoi(em[1]); err == nil {
-							item.ExitCode = &code
+				matchedByName := false
+				if q := byName[b.Name]; len(q) > 0 {
+					for qi, cand := range q {
+						candKey := checkid.CheckDirectoryKey(cand.Cwd, worktree)
+						if (b.Command == "" || cand.Command == b.Command) && (!b.CwdBound || candKey == b.CwdKey) {
+							item = cand
+							byName[b.Name] = append(q[:qi], q[qi+1:]...)
+							matchedByName = true
+							break
 						}
 					}
-					blockEnd := len(c.Result.Output)
-					if idx+1 < len(blockMatches) {
-						blockEnd = blockMatches[idx+1][0]
-					}
-					if blockEnd > loc[1] {
-						body := strings.TrimSpace(c.Result.Output[loc[1]:blockEnd])
-						if strings.HasPrefix(body, "$ ") {
-							if nl := strings.IndexByte(body, '\n'); nl >= 0 {
-								body = strings.TrimSpace(body[nl+1:])
-							} else {
-								body = ""
+				}
+				if !matchedByName {
+					item = store.BatchCheckItem{Name: b.Name, Command: b.Command, Cwd: verifyCwd}
+					if b.CwdBound {
+						for _, bc := range batchCmds {
+							if (b.Command == "" || bc.Command == b.Command) && checkid.CheckDirectoryKey(bc.Cwd, worktree) == b.CwdKey {
+								item.Cwd = bc.Cwd
+								if item.Command == "" {
+									item.Command = bc.Command
+								}
+								break
 							}
 						}
-						item.FailureExcerpt = body
 					}
+				}
+				switch b.Kind {
+				case "pass":
+					if b.CwdBound {
+						passedCmds = append(passedCmds, item)
+					}
+				case "fail", "error":
+					if !b.CwdBound {
+						missingDetails = true
+						continue
+					}
+					item.ExitCode = b.ExitCode
+					redactedBody, _ := security.Redact(b.Body)
+					item.FailureExcerpt = redactedBody
 					failedCmds = append(failedCmds, item)
-				case "TIMEOUT":
+				case "timeout":
 					timeoutCount++
-				case "SKIPPED", "CANCELLED":
+				case "skipped", "cancelled":
 					skippedCount++
 				}
 			}
-			if len(failedCmds) == 0 && timeoutCount > 0 {
+			if len(failedCmds) == 0 && !missingDetails && timeoutCount > 0 {
 				passed = false
 				outcome = "timeout"
 				timedOut = true
 				missingFailureCount = 0
-			} else if len(failedCmds) > 0 {
+			} else if len(failedCmds) > 0 || missingDetails {
 				passed = false
 				outcome = "fail"
 				timedOut = false
@@ -288,7 +293,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				if missingFailureCount > accounted {
 					missingDetails = true
 					missingFailureCount -= accounted
-				} else {
+				} else if !missingDetails {
 					missingFailureCount = 0
 				}
 			} else if !passed && (missingFailureCount > 0 || batchTotalCount > 0) {
@@ -374,6 +379,8 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	if failureExcerpt == "" && len(failedCmds) == 1 && failedCmds[0].FailureExcerpt != "" {
 		failureExcerpt = failedCmds[0].FailureExcerpt
 	}
+	summary, _ = security.Redact(summary)
+	failureExcerpt, _ = security.Redact(failureExcerpt)
 	_, _ = db.RecordVerification(c.ID.Session, store.Verification{
 		Kind:                kind,
 		Command:             cmdStr,

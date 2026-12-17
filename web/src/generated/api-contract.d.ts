@@ -596,7 +596,9 @@ export interface UnresolvedFailure {
   command: string;
   checkKey?: string;
   exitCode?: number | null;
+  summary?: string;
   failureExcerpt?: string;
+  sourceId?: string;
   missingDetails?: boolean;
   batchTotalCount?: number;
   batchKeys?: string[];

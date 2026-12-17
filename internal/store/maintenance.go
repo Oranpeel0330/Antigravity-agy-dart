@@ -2,12 +2,16 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -420,6 +424,9 @@ func (q Q) Purge(p PurgeSpec) (PurgeResult, error) {
 		normWt := normalizeWorktreeForMatch(p.Worktree)
 		if normWt == "" {
 			return PurgeResult{}, errors.New("store: purge(worktree) requires non-empty worktree")
+		}
+		if err := purgeWorktreeReadHistoryMeta(q, p.Worktree, normWt); err != nil {
+			return PurgeResult{}, err
 		}
 		wtExpr := worktreeMatchSQL("worktree")
 		repoExpr := worktreeMatchSQL("workspace_dir")
@@ -1117,4 +1124,72 @@ func (db *DB) DeleteSourceByID(ctx context.Context, id string) error {
 		_, _ = tx.qe.Exec("INSERT OR REPLACE INTO meta(key, value) VALUES ('fts_dirty', '1')")
 		return nil
 	})
+}
+
+func purgeWorktreeReadHistoryMeta(q Q, rawWorktree, normWt string) error {
+	candidates := map[string]bool{}
+	addHash := func(s string) {
+		if s == "" {
+			return
+		}
+		sum := sha256.Sum256([]byte(s))
+		candidates[hex.EncodeToString(sum[:])] = true
+	}
+	addHash(normWt)
+	if resolved, err := filepath.Abs(rawWorktree); err == nil {
+		if realP, err := filepath.EvalSymlinks(resolved); err == nil {
+			resolved = realP
+		}
+		slash := filepath.ToSlash(filepath.Clean(resolved))
+		if runtime.GOOS == "windows" {
+			slash = strings.ToLower(slash)
+		}
+		addHash(slash)
+	}
+	rows, err := q.qe.Query("SELECT key, value FROM meta WHERE key LIKE 'read_history:%'")
+	if err != nil {
+		return err
+	}
+	var toDelete []string
+	for rows.Next() {
+		var k, v string
+		if scanErr := rows.Scan(&k, &v); scanErr != nil {
+			continue
+		}
+		ws := extractReadHistoryWs(v)
+		if ws != "" && candidates[ws] {
+			toDelete = append(toDelete, k)
+		}
+	}
+	_ = rows.Close()
+	for _, k := range toDelete {
+		if _, delErr := q.qe.Exec("DELETE FROM meta WHERE key = ?", k); delErr != nil {
+			return delErr
+		}
+	}
+	return nil
+}
+
+func extractReadHistoryWs(raw string) string {
+	var env struct {
+		V json.RawMessage `json:"v"`
+	}
+	if json.Unmarshal([]byte(raw), &env) == nil && len(env.V) > 0 && env.V[0] == '"' {
+		var inner string
+		if json.Unmarshal(env.V, &inner) == nil {
+			var doc struct {
+				Ws string `json:"ws"`
+			}
+			if json.Unmarshal([]byte(inner), &doc) == nil {
+				return doc.Ws
+			}
+		}
+	}
+	var doc struct {
+		Ws string `json:"ws"`
+	}
+	if json.Unmarshal([]byte(raw), &doc) == nil {
+		return doc.Ws
+	}
+	return ""
 }

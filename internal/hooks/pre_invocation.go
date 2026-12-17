@@ -520,6 +520,14 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 			unresolved += u
 			if !slot.OK {
 				rawErr := slot.Summary
+				if slot.CheckKey != "" {
+					for _, uf := range slot.UnresolvedFailures {
+						if uf.CheckKey == slot.CheckKey && uf.FailureExcerpt != "" && uf.Summary == "" {
+							rawErr = uf.FailureExcerpt
+							break
+						}
+					}
+				}
 				if rawErr == "" {
 					rawErr = slot.FailureExcerpt
 				}
@@ -533,7 +541,10 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 				if uf.Kind == "build" {
 					ufLabel = "build"
 				}
-				rawErr := uf.FailureExcerpt
+				rawErr := uf.Summary
+				if strings.TrimSpace(rawErr) == "" {
+					rawErr = uf.FailureExcerpt
+				}
 				pushFailingItem(ufLabel, uf.CheckKey, uf.Command, uf.Name, rawErr)
 			}
 		}

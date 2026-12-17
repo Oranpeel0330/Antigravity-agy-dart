@@ -524,7 +524,9 @@ func TestReadHistorySecurityBoundariesAndNodeEnvelope(t *testing.T) {
 		DisableDefaultBrainRoots: true,
 	}
 
-	// Safe pre-compaction read is indexed and searchable.
+	// Safe pre-compaction read is indexed by ctx_resume and searchable.
+	resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid)})
+	d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
 	safeArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{"SAFE_PRECOMPACT_NEEDLE"}})
 	safePay := d.callSearch(context.Background(), mcp.Call{Args: safeArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
 	if !strings.Contains(safePay.Text, "SAFE_PRECOMPACT_NEEDLE") {
@@ -602,7 +604,9 @@ func TestValidReadContainingErrorSubstringsRoundTrips(t *testing.T) {
 		DisableDefaultBrainRoots: true,
 	}
 
-	// Search for valid marker.
+	// Index pre-compaction reads via ctx_resume, then search for valid marker.
+	resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid)})
+	d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
 	searchArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{"VALID_MARKER_ENOENT_TEST"}})
 	searchPay := d.callSearch(context.Background(), mcp.Call{Args: searchArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
 	var searchRes struct {

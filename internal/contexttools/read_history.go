@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -108,6 +109,9 @@ func encodeReadHistoryMeta(meta readHistoryMeta, nowMs int64) (string, error) {
 
 type readHistoryLogMeta struct {
 	Location    int        `json:"location"`
+	Dev         *uint64    `json:"dev,omitempty"`
+	Ino         *uint64    `json:"ino,omitempty"`
+	BirthtimeMs float64    `json:"birthtimeMs,omitempty"`
 	Size        int64      `json:"size"`
 	MtimeMs     float64    `json:"mtimeMs"`
 	Order       [][]any    `json:"order,omitempty"`
@@ -115,6 +119,43 @@ type readHistoryLogMeta struct {
 	Preferred   []string   `json:"preferred,omitempty"`
 	Refs        [][]any    `json:"refs"`
 	Occurrences []string   `json:"occurrences,omitempty"`
+}
+
+func matchesRHSnapshot(lm readHistoryLogMeta, st rhFileIdentity, hasFileIdentity bool) bool {
+	if lm.Dev != nil && *lm.Dev != st.Dev {
+		return false
+	}
+	if lm.Ino != nil && *lm.Ino != st.Ino {
+		return false
+	}
+	if lm.BirthtimeMs > 0 && st.BirthtimeMs > 0 && math.Abs(st.BirthtimeMs-lm.BirthtimeMs) > 1.0 {
+		return false
+	}
+	if hasFileIdentity && lm.Dev == nil && lm.Ino == nil {
+		return false
+	}
+	return st.Size > lm.Size || (st.Size == lm.Size && math.Abs(st.MtimeMs-lm.MtimeMs) <= 1.0)
+}
+
+func matchesRHOpenedLog(meta readHistoryMeta, lm readHistoryLogMeta, fstat rhFileIdentity, pathStat rhFileIdentity, hasPathStat bool) bool {
+	hasFileIdentity := meta.FileIdentity != ""
+	if matchesRHSnapshot(lm, fstat, hasFileIdentity) {
+		return true
+	}
+	// Legacy Windows markers recorded dev=0 from path stat while fstat reports the volume serial.
+	if runtime.GOOS == "windows" && !hasFileIdentity && lm.Dev != nil && *lm.Dev == 0 && hasPathStat && pathStat.Dev == 0 {
+		if lm.Ino != nil && *lm.Ino != fstat.Ino {
+			return false
+		}
+		if lm.BirthtimeMs > 0 && fstat.BirthtimeMs > 0 && math.Abs(fstat.BirthtimeMs-lm.BirthtimeMs) > 1.0 {
+			return false
+		}
+		if !(fstat.Size > lm.Size || (fstat.Size == lm.Size && math.Abs(fstat.MtimeMs-lm.MtimeMs) <= 1.0)) {
+			return false
+		}
+		return fstat.Size == pathStat.Size && math.Abs(fstat.MtimeMs-pathStat.MtimeMs) <= 1.0
+	}
+	return false
 }
 
 type rhTarget struct {
@@ -1816,10 +1857,22 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 		}
 	}
 
+	fstat, hasFstat := fstatIdentity(f)
+	if !hasFstat {
+		return readHistoryLogMeta{}, nil, -1, 0, 0, false, false
+	}
+	devCopy := fstat.Dev
+	inoCopy := fstat.Ino
 	logMeta := readHistoryLogMeta{
-		Location: location,
-		Size:     st.Size(),
-		MtimeMs:  float64(st.ModTime().UnixMilli()),
+		Location:    location,
+		Dev:         &devCopy,
+		Ino:         &inoCopy,
+		BirthtimeMs: fstat.BirthtimeMs,
+		Size:        fstat.Size,
+		MtimeMs:     fstat.MtimeMs,
+	}
+	if afterStat, okAfter := fstatIdentity(f); !okAfter || !matchesRHSnapshot(logMeta, afterStat, true) {
+		return readHistoryLogMeta{}, nil, -1, 0, 0, false, false
 	}
 	return logMeta, pairs, boundary, boundaryTime, fileCheckpointTime, ambiguousWS, true
 }
@@ -2058,16 +2111,6 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 	if ok {
 		meta, metaOK = decodeReadHistoryMeta(rawMeta)
 	}
-	if !metaOK {
-		if !prepareReadHistory(db, convID, cwd, extraRoots, includeDefault) {
-			return nil
-		}
-		rawMeta, ok = db.Q.GetReadHistoryMeta(string(convID))
-		if !ok {
-			return nil
-		}
-		meta, metaOK = decodeReadHistoryMeta(rawMeta)
-	}
 	if !metaOK || meta.Ws != rhWorkspaceKey(cwd) {
 		return nil
 	}
@@ -2075,27 +2118,6 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 	dir, hasDir := handoff.ResolveConversationBrainDir(convID, extraRoots, includeDefault)
 	if !hasDir {
 		return nil
-	}
-	// Re-index if any tracked transcript file changed size on disk (e.g. new CHECKPOINT appended).
-	for _, lm := range meta.Logs {
-		if lm.Location < 0 || lm.Location >= len(rhTranscriptCandidates) {
-			continue
-		}
-		segs := rhTranscriptCandidates[lm.Location]
-		cand, err := pathutil.Resolve(string(dir.RealConvDir), filepath.Join(segs...))
-		if err != nil || !pathutil.Contains(dir.RealConvDir, cand) {
-			continue
-		}
-		if st, err := os.Stat(string(cand)); err == nil && st.Size() != lm.Size {
-			if prepareReadHistory(db, convID, cwd, extraRoots, includeDefault) {
-				if raw2, ok2 := db.Q.GetReadHistoryMeta(string(convID)); ok2 {
-					if m2, dec2 := decodeReadHistoryMeta(raw2); dec2 && m2.Ws == rhWorkspaceKey(cwd) {
-						meta = m2
-					}
-				}
-			}
-			break
-		}
 	}
 	ig := ignore.Load(cwd, ignore.ProfileWalk)
 
@@ -2136,6 +2158,11 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 			continue
 		}
 		openLogs = append(openLogs, &openLog{log: lm, f: f})
+		fstat, okFstat := fstatIdentity(f)
+		pathStat, okPathStat := pathStatIdentity(string(cand))
+		if !okFstat || !matchesRHOpenedLog(meta, lm, fstat, pathStat, okPathStat) {
+			continue
+		}
 
 		for n, ref := range lm.Refs {
 			if requestedSourceID != "" && requestedSourceID != "read-history:"+string(convID) && n < len(lm.Handles) && len(lm.Handles[n]) > 0 {
