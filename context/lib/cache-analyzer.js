@@ -2032,7 +2032,7 @@ function evaluateRunChecksResult(text, activeCandidateFiles = null, commands = [
       cmd: b.cmd || "",
       kind: classifyCheckKind(b.name, b.cmd),
       outcome: "fail",
-      exitCode: typeof b.exitCode === "number" && b.exitCode > 0 ? b.exitCode : 1,
+      exitCode: b.exitCode,
       body: b.body || ""
     }))
   ];
@@ -3755,7 +3755,7 @@ export function analyzeTranscriptCache(steps, options = {}) {
           : {}),
         name: safeName,
         command: cleanCmd,
-        exitCode: missingDetails
+        exitCode: missingDetails || exitCode === null
           ? null
           : typeof exitCode === "number" && exitCode > 0
             ? exitCode

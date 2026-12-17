@@ -991,7 +991,7 @@ function hasRealCodeErrorInBlock(text = "") {
 function parseRunChecksBlocks(responseText, checkIdentity, commands, total) {
   const blocks = checkIdentity.parseRunCheckBlocks(responseText.replace(/\r\n?/g, "\n"), commands);
   const ordered = blocks.length === total && total === commands.length && new Set(commands.map(c => c.cwdKey)).size > 1;
-  const failureSections = [];
+  const failureDetails = [];
   const passCmds = [];
   const passedEntries = [];
   const failedEntries = [];
@@ -1014,11 +1014,12 @@ function parseRunChecksBlocks(responseText, checkIdentity, commands, total) {
       benignAdhocBlocks++;
     } else {
       failedEntries.push(entry);
-      if (body) failureSections.push(body);
+      failureDetails.push({ exitCode, body });
     }
   }
   return {
-    failureSection: failureSections.join("\n"),
+    failureDetails,
+    failureSection: failureDetails.map(f => f.body).filter(Boolean).join("\n"),
     realFailBlocks: failedEntries.length,
     timeoutBlocks,
     skippedBlocks,
@@ -1133,7 +1134,7 @@ export function extractVerificationSignal(toolName, args = {}, responseText = ""
         ...(runChecksBatchCommands.length > 0 ? { batchCommands: runChecksBatchCommands } : {}),
         batchTotalCount: totalCnt,
         ...(!passed && !isPureTimeout && parsed.failedEntries.length > 0
-          ? { failedCommands: parsed.failedEntries.slice(0, 12) }
+          ? { failedCommands: parsed.failedEntries.slice(0, 12), failureDetails: parsed.failureDetails.slice(0, 12) }
           : {}),
         ...(parsed.passedEntries.length > 0 ? { passedCommands: parsed.passedEntries.slice(0, 12) } : {}),
         summary,
@@ -1148,22 +1149,29 @@ export function extractVerificationSignal(toolName, args = {}, responseText = ""
 // Fast may write before the host hook, or without any hook. Keep both
 // records identical, including the scoped key and ordered receipt position.
 export function verificationCheckpoint(signal, worktree, redactSecrets, filterRules) {
-  const { failureSection, ...result } = signal;
+  const { failureSection, failureDetails, ...result } = signal;
   const redact = value => redactSecrets(String(value || "")).text;
+  const excerpt = body => body && typeof filterRules?.extractFailureExcerpt === "function"
+    ? filterRules.extractFailureExcerpt(redact(body)) : "";
   result.command = redact(signal.command);
   result.summary = redact(signal.summary);
   for (const key of ["batchCommands", "passedCommands", "failedCommands"]) {
     if (!Array.isArray(signal[key])) continue;
-    result[key] = signal[key].map(item => ({
-      name: redact(item.name),
-      command: redact(item.command),
-      ...(item.cwdKey ? { cwdKey: item.cwdKey } : {}),
-      ...(Number.isInteger(item.batchIndex) ? { batchIndex: item.batchIndex } : {})
-    }));
+    result[key] = signal[key].map((item, index) => {
+      // Attach evidence before directory binding can filter or reorder entries.
+      const detail = key === "failedCommands" && failureDetails?.[index];
+      return {
+        name: redact(item.name),
+        command: redact(item.command),
+        ...(item.cwdKey ? { cwdKey: item.cwdKey } : {}),
+        ...(Number.isInteger(item.batchIndex) ? { batchIndex: item.batchIndex } : {}),
+        ...(detail ? { exitCode: detail.exitCode, failureExcerpt: excerpt(detail.body) } : {})
+      };
+    });
   }
-  result.failureExcerpt = !signal.passed && failureSection && typeof filterRules?.extractFailureExcerpt === "function"
-    ? filterRules.extractFailureExcerpt(redact(failureSection))
-    : "";
+  // Batch evidence is projected from the first attributable failure in each
+  // slot by the store. Never attach an unbound block to a missing receipt.
+  result.failureExcerpt = signal.passed || failureDetails ? "" : excerpt(failureSection);
   result.worktree = worktree;
   return result;
 }

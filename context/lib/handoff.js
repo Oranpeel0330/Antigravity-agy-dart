@@ -2974,6 +2974,9 @@ function additionalFailures(rec, kind) {
 
 function pickVerificationErrorLine(rec) {
   if (!rec || typeof rec !== "object") return "";
+  const detail = Array.isArray(rec.unresolvedFailures) &&
+    rec.unresolvedFailures.find(f => f?.checkKey && f.checkKey === rec.checkKey);
+  if (detail?.failureExcerpt && !detail.summary) rec = detail;
   const rawSummary = typeof rec.summary === "string" ? rec.summary.trim() : "";
   if (rawSummary) return rawSummary;
   const rawExcerpt =

@@ -7026,7 +7026,7 @@
           checkKey: pf.checkKey || '',
           name: pfMissing && !pf.command ? (pfSummary || 'run_checks') : (stripCheckDurationSuffixClient(pf.name || '') || pf.command || (pfKind === 'build' ? 'build' : 'test')),
           command: pf.command || '',
-          exitCode: pfMissing ? null : (pf.exitCode ?? 1),
+          exitCode: pfMissing ? null : (pf.exitCode ?? null),
           firstErrorLine: pf.firstErrorLine || '',
           errorExcerpt: pfExcerpt || (pfMissing ? '' : pfSummary),
           missingDetails: pfMissing,
@@ -7067,7 +7067,7 @@
           name: missingDetails && !slot.command ? (summaryStr || 'run_checks') : (slot.command || (kind === 'build' ? 'build' : 'test')),
           command: slot.command || '',
           ...(Array.isArray(slot.batchNames) && slot.batchNames.length > 0 ? { batchNames: slot.batchNames.slice(0, 4) } : {}),
-          exitCode: outcome === 'timeout' ? (slot.exitCode === 124 ? 124 : null) : (slot.exitCode ?? (slot.ok ? 0 : 1)),
+          exitCode: outcome === 'timeout' ? (slot.exitCode === 124 ? 124 : null) : (slot.exitCode ?? (slot.ok ? 0 : null)),
           firstErrorLine: outcome === 'fail' ? (slot.firstErrorLine || '') : '',
           errorExcerpt: outcome === 'fail' ? (excerptStr || (missingDetails ? '' : summaryStr)) : '',
           missingDetails: outcome === 'fail' ? missingDetails : false,
@@ -7129,12 +7129,17 @@
         : [];
       let latestRealFailure = checkStatus?.latestRealFailure || unresolvedFailures[0] || null;
 
-      if (latestRealFailure && !latestRealFailure.errorExcerpt && cpFallback?.latestRealFailure?.errorExcerpt) {
-        latestRealFailure = {
-          ...latestRealFailure,
-          errorExcerpt: cpFallback.latestRealFailure.errorExcerpt,
-          firstErrorLine: latestRealFailure.firstErrorLine || cpFallback.latestRealFailure.firstErrorLine || ''
-        };
+      // Transcript order and checkpoint order can differ within the same batch.
+      if (cpFallback && checkStatus !== cpFallback && latestRealFailure?.checkKey && latestRealFailure.command &&
+          !latestRealFailure.missingDetails && !latestRealFailure.errorExcerpt && !latestRealFailure.firstErrorLine) {
+        const match = cpFallback.unresolvedFailures.find(f =>
+          !f.missingDetails && f.checkKey === latestRealFailure.checkKey && f.command === latestRealFailure.command &&
+          f.exitCode === latestRealFailure.exitCode &&
+          (!f.at || !latestRealFailure.at || Date.parse(f.at) >= Date.parse(latestRealFailure.at))
+        );
+        if (match?.errorExcerpt) {
+          latestRealFailure = { ...latestRealFailure, errorExcerpt: match.errorExcerpt, firstErrorLine: match.firstErrorLine };
+        }
       }
 
       const lw = kv?.loopWatch || null;

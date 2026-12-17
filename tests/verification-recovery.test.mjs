@@ -7,7 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { ContextModeStore } from "../context/lib/store.js";
 import { analyzeTranscriptCache } from "../context/lib/cache-analyzer.js";
-import { extractVerificationSignal } from "../hooks/post-tool-use.mjs";
+import { createTools } from "../context/lib/tools.js";
+import { redactSecrets } from "../context/lib/security.js";
+import * as filterRules from "../hooks/filter-rules.mjs";
+import { extractVerificationSignal, verificationCheckpoint } from "../hooks/post-tool-use.mjs";
 import { buildPostCompactAnchorText } from "../hooks/pre-invocation.mjs";
 
 const command = "node --test tests/payments.test.js";
@@ -102,19 +105,12 @@ test("a first-line lookalike in another directory cannot replace a multiline che
   assert.equal(open.command, multi);
 });
 
-test("Fast MCP alone preserves scoped verification keys and redacts its checkpoint across restarts", t => {
+function fastFixture(t) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-fast-ledger-"));
   const dbPath = path.join(cwd, "db.sqlite");
   const sid = "fast-verification-isolation";
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const entry = fileURLToPath(new URL("../fast/mcp-server.mjs", import.meta.url));
-  const file = "tests/payments.test.js";
-  const packages = ["package-private-a", "package-private-b"];
-  const commands = packages.map(dir => ({ name: "same", command, cwd: dir }));
-  for (const [index, dir] of packages.entries()) {
-    fs.mkdirSync(path.join(cwd, dir, "tests"), { recursive: true });
-    fs.writeFileSync(path.join(cwd, dir, file), index ? "process.exit(0)" : "process.exit(1)");
-  }
   function call(name, args) {
     const input = [
       { method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } } },
@@ -139,6 +135,18 @@ test("Fast MCP alone preserves scoped verification keys and redacts its checkpoi
       store.close();
     }
   }
+  return { cwd, call };
+}
+
+test("Fast MCP alone preserves scoped verification keys and redacts its checkpoint across restarts", t => {
+  const { cwd, call } = fastFixture(t);
+  const file = "tests/payments.test.js";
+  const packages = ["package-private-a", "package-private-b"];
+  const commands = packages.map(dir => ({ name: "same", command, cwd: dir }));
+  for (const [index, dir] of packages.entries()) {
+    fs.mkdirSync(path.join(cwd, dir, "tests"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, dir, file), index ? "process.exit(0)" : "process.exit(1)");
+  }
   const first = call("run_checks", { commands });
   assert.equal(first.unresolvedCount, 1);
   assert.equal(first.unresolvedFailures[0].command, command);
@@ -157,4 +165,176 @@ test("a green summary cannot hide a failed block", t => {
   const conflict = run([suite, other], other, "Checks: 2/2 passed");
   const [open] = replay(t, [run([other], other), conflict], 1);
   assert.equal(open.command, other.command);
+});
+
+test("real Fast MCP compact and full receipts preserve separate errors through process restarts", t => {
+  const { cwd, call } = fastFixture(t);
+  const commands = ["a", "b"].map(name => ({ name, command: "node " + name + ".mjs" }));
+  for (const outputMode of ["compact", "full"]) {
+    for (const [i, { name }] of commands.entries()) {
+      fs.writeFileSync(path.join(cwd, name + ".mjs"),
+        `console.error("Error: ${outputMode}_${name}"); process.exitCode = ${i + 2};`);
+    }
+    const failed = call("run_checks", { commands, outputMode });
+    assert.deepEqual(failed.unresolvedFailures.map(f => [f.exitCode, f.failureExcerpt]),
+      [[2, "Error: " + outputMode + "_a"], [3, "Error: " + outputMode + "_b"]]);
+    fs.writeFileSync(path.join(cwd, "a.mjs"), "");
+    const remaining = call("run_checks", { commands: commands.slice(0, 1), outputMode });
+    assert.equal(remaining.unresolvedCount, 1);
+    assert.equal(remaining.unresolvedFailures[0].failureExcerpt, "Error: " + outputMode + "_b");
+    assert.equal(remaining.unresolvedFailures[0].exitCode, 3);
+  }
+});
+
+function failureReplay(t) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "agy-failure-replay-"));
+  const sid = "failure-replay";
+  const dbPath = path.join(cwd, "state.sqlite");
+  let store = new ContextModeStore({ dbPath });
+  t.after(() => {
+    store.close();
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+  function record(commands, results) {
+    const passed = results.filter(([badge]) => badge === "PASS").length;
+    const content = [
+      `Checks: ${passed}/${commands.length} passed, ${commands.length - passed} failed (wall: 67ms)`,
+      ...results.map(([badge, body], i) =>
+        `## [${badge}] ${commands[i].name} (31ms)\n$ ${commands[i].command}\n${body}`)
+    ].join("\n\n");
+    const signal = extractVerificationSignal("run_checks", { commands, cwd }, content, cwd);
+    assert.ok(signal);
+    const receipt = verificationCheckpoint(signal, cwd, redactSecrets, filterRules);
+    return store.recordVerificationResult(sid, receipt);
+  }
+  async function resume() {
+    store.close();
+    store = new ContextModeStore({ dbPath });
+    const api = createTools({ store, getCwd: () => cwd, getSessionId: () => sid,
+      getDirectConversationId: () => sid, recoveryBrainRoots: [], includeDefaultBrainRoots: false });
+    return (await api.ctx_resume()).sessionCheckpoint;
+  }
+  return { record, resume };
+}
+
+const failA = ["FAIL (exit 1)", "Error: FAIL_A"];
+const failB = ["FAIL (exit 2)", "Error: FAIL_B"];
+const ok = ["PASS", "ok"];
+
+test("same command in two directories retains only the surviving error after retry and restart", async t => {
+  const { record, resume } = failureReplay(t);
+  const checks = [a, { ...b, name: a.name }];
+  const first = record(checks, [failA, failB]);
+  assert.deepEqual(first.lastTest.unresolvedFailures.map(f => [f.exitCode, f.failureExcerpt]),
+    [[1, failA[1]], [2, failB[1]]]);
+  record([a], [ok]);
+  const checkpoint = await resume();
+  assert.equal(checkpoint.lastTest.ok, true);
+  assert.equal(checkpoint.lastTest.unresolvedCount, 1);
+  const [remaining] = checkpoint.lastTest.unresolvedFailures;
+  assert.equal(remaining.exitCode, 2);
+  assert.equal(remaining.failureExcerpt, failB[1]);
+  assert.doesNotMatch(JSON.stringify(checkpoint), /FAIL_A/);
+  assert.match(buildPostCompactAnchorText({ sessionId: "failure-replay", checkpoint }), /FAIL_B/);
+});
+
+test("mixed test and build failures keep independent reasons across slots", async t => {
+  const { record, resume } = failureReplay(t);
+  const lint = { name: "lint", command: "npm run lint" };
+  const unit = { name: "test", command: "npm test" };
+  const first = record([unit, lint], [failA, failB]);
+  assert.doesNotMatch(JSON.stringify(first.lastTest), /FAIL_B/);
+  assert.doesNotMatch(JSON.stringify(first.lastBuild), /FAIL_A/);
+  assert.equal(first.lastBuild.exitCode, 2);
+  assert.equal(first.lastBuild.failureExcerpt, failB[1]);
+  record([unit], [ok]);
+  const checkpoint = await resume();
+  assert.equal(checkpoint.lastBuild.unresolvedCount, 1);
+  assert.doesNotMatch(JSON.stringify(checkpoint), /FAIL_A/);
+  assert.match(buildPostCompactAnchorText({ sessionId: "failure-replay", checkpoint }), /FAIL_B/);
+});
+
+test("missing output, unreported exit codes and omitted checks cannot borrow another error", async t => {
+  const { record, resume } = failureReplay(t);
+  const checks = Array.from({ length: 5 }, (_, i) => ({ name: "unit" + i, command: "node --test t" + i + ".js" }));
+  record(checks, [
+    ["PASS", "ok"], ["ERROR", "spawn error: unavailable"], ["FAIL (exit 4)", ""],
+    ["FAIL (exit 7)", "Error: visible_B\nAPI_KEY=shouldNotEscape123456789"]
+  ]);
+  const { lastTest } = await resume();
+  assert.equal(lastTest.unresolvedCount, 4);
+  assert.doesNotMatch(JSON.stringify(lastTest), /shouldNotEscape/);
+  const byName = name => lastTest.unresolvedFailures.find(f => f.name === name);
+  assert.equal(byName("unit1").exitCode, null);
+  assert.doesNotMatch(JSON.stringify(byName("unit1")), /visible_B/);
+  assert.equal(byName("unit2").exitCode, 4);
+  assert.equal(byName("unit2").failureExcerpt, "");
+  assert.equal(byName("unit3").exitCode, 7);
+  assert.match(byName("unit3").failureExcerpt, /visible_B/);
+  assert.ok(lastTest.unresolvedFailures.some(f => f.missingDetails && !f.failureExcerpt));
+});
+
+test("a timed out check does not shift failure details, and later retries keep the correct build at the top", async t => {
+  const { record, resume } = failureReplay(t);
+  const build = { name: "build", command: "npm run build" };
+  const lint = { name: "lint", command: "npm run lint" };
+  const unit = { name: "test", command: "npm test" };
+  record([unit, build, lint], [["TIMEOUT", "timed out"], failA, failB]);
+  record([unit, build], [ok, ok]);
+  const { lastBuild } = await resume();
+  assert.equal(lastBuild.unresolvedCount, 1);
+  assert.equal(lastBuild.command, lint.command);
+  assert.equal(lastBuild.exitCode, 2);
+  assert.equal(lastBuild.failureExcerpt, failB[1]);
+  assert.doesNotMatch(JSON.stringify(lastBuild), /FAIL_A/);
+});
+
+test("live transcript distinguishes a spawn failure without a code from an explicit exit", () => {
+  const args = { commands: [a, other] };
+  const content = [
+    "Checks: 0/2 passed, 2 failed",
+    "## [ERROR 2ms] suite-a\n$ " + a.command + "\nspawn error: unavailable",
+    "## [FAIL (exit 7) 5ms] other\n$ " + other.command + "\nError: FAIL_B"
+  ].join("\n\n");
+  const rows = [
+    { type: "PLANNER_RESPONSE", step_index: 1, tool_calls: [{ id: "batch", name: "run_checks", args }] },
+    { type: "TOOL_RESULT", step_index: 2, tool_call_id: "batch", content }
+  ];
+  const { unresolvedFailures } = analyzeTranscriptCache(rows, { workspaceCwd: os.tmpdir() }).checkStatus;
+  assert.equal(unresolvedFailures.find(f => f.command === a.command).exitCode, null);
+  assert.equal(unresolvedFailures.find(f => f.command === other.command).exitCode, 7);
+});
+
+test("an old batch excerpt is not promoted to the cause of an individual failure", () => {
+  const old = { command: "node b.mjs", checkKey: "test:node:b", summary: "Checks: 0/2 passed, 2 failed",
+    failureExcerpt: "Error: FAIL_A\nError: FAIL_B", exitCode: 1 };
+  for (const lastTest of [
+    { ok: true, unresolvedFailures: [old] },
+    { ...old, ok: false, unresolvedFailures: [null, old] },
+    { ...old, ok: false, unresolvedFailures: {} }
+  ]) {
+    const anchor = buildPostCompactAnchorText({ sessionId: "legacy", checkpoint: { lastTest } });
+    assert.match(anchor, /node b\.mjs/);
+    assert.doesNotMatch(anchor, /FAIL_A/);
+  }
+});
+
+test("cross-slot retries never move a resolved command's summary or source onto an earlier failure", t => {
+  const store = new ContextModeStore({ dbPath: ":memory:" });
+  t.after(() => store.close());
+  const sid = "previous-build";
+  const build = { name: "build", command: "npm run build" };
+  const lint = { name: "lint", command: "npm run lint" };
+  for (const [check, marker] of [[lint, "FAIL_B"], [build, "FAIL_A"]]) {
+    store.recordVerificationResult(sid, { ...check, kind: "build", passed: false, exitCode: 2,
+      sourceId: marker, summary: "Error: " + marker, failureExcerpt: "Error: " + marker });
+  }
+  const { lastBuild } = store.recordVerificationResult(sid, {
+    kind: "test", ruleId: "run_checks", summary: "Checks: 1/1 passed",
+    passed: true, command: build.command, passedCommands: [build], batchCommands: [build]
+  });
+  assert.equal(lastBuild.command, lint.command);
+  assert.equal(lastBuild.summary, "Error: FAIL_B");
+  assert.equal(lastBuild.sourceId, "FAIL_B");
+  assert.doesNotMatch(JSON.stringify(lastBuild), /FAIL_A/);
 });

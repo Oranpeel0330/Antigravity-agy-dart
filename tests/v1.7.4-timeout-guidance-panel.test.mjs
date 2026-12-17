@@ -840,6 +840,40 @@ test("v1.7.4-tp-4: Dashboard single-sentence panel guidance covers all 5 states,
   assert.equal(getEl("kv-guidance-text").textContent, "The latest check passed — you can keep going.");
 });
 
+test("Dashboard binds missing error details to the same check, independent of checkpoint order", () => {
+  const { ctx } = createDashboardVm(readDashboardHtml(), { nativeConvId: "conv-failures" });
+  const command = "npm test";
+  const a = { command, checkKey: `cwd:${"a".repeat(32)}:test:pkg-test:*`, exitCode: 2, failureExcerpt: "Error: FAIL_A" };
+  const b = { ...a, checkKey: `cwd:${"b".repeat(32)}:test:pkg-test:*`, failureExcerpt: "Error: FAIL_B" };
+  const live = { outcome: "fail", command, checkKey: b.checkKey, exitCode: 2, errorExcerpt: "" };
+  const resolve = (failures, current = live) => {
+    ctx.checkData = { checkStatus: { hasConfirmedResult: true, latestCheck: current, latestRealFailure: current } };
+    ctx.resumeData = { sessionCheckpoint: { lastTest: { ok: true, unresolvedFailures: failures } } };
+    return vm.runInContext("resolvePanelGuidanceState(checkData, resumeData).errorDetail", ctx);
+  };
+  assert.equal(resolve([a, b]).errorExcerpt, "Error: FAIL_B");
+  assert.equal(resolve([a]).errorExcerpt, "");
+  assert.equal(resolve([b], { ...live, command: "npm run other" }).errorExcerpt, "");
+  assert.equal(resolve([b], { ...live, exitCode: 3 }).errorExcerpt, "");
+  assert.equal(resolve([b], { ...live, exitCode: null }).errorExcerpt, "");
+  assert.equal(resolve([{ ...b, at: "2026-12-10T00:00:00Z" }],
+    { ...live, at: "2026-12-11T00:00:00Z" }).errorExcerpt, "");
+  assert.equal(resolve([b], { ...live, missingDetails: true }).errorExcerpt, "");
+  assert.equal(resolve([b], { ...live, firstErrorLine: "Error: current" }).errorExcerpt, "");
+  assert.equal(resolve([{ ...b, checkKey: "" }], { ...live, checkKey: "" }).errorExcerpt, "");
+});
+
+test("Dashboard keeps an unknown exit code unknown after a batch retry", () => {
+  const { ctx } = createDashboardVm(readDashboardHtml(), { nativeConvId: "conv-failures" });
+  const failure = { command: "npm test", exitCode: null, failureExcerpt: "spawn error" };
+  for (const lastTest of [{ ...failure, ok: false }, { ok: true, unresolvedFailures: [failure] }]) {
+    ctx.resumeData = { sessionCheckpoint: { lastTest } };
+    const detail = vm.runInContext("resolvePanelGuidanceState(null, resumeData).errorDetail", ctx);
+    assert.equal(detail.exitCode, null);
+    assert.equal(detail.errorExcerpt, "spawn error");
+  }
+});
+
 test("v1.7.4-tp-5: Server /api/cache-diag exposes redacted checkStatus for confirmed conversation and strips excerpts on unconfirmed/overview scopes", () => {
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tp-srv-"));
   const prevDb = process.env.AGY_DART_DB_PATH;

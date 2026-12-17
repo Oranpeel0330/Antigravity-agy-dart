@@ -77,8 +77,9 @@ function toCompactCheckpointFailure(entry, fallbackKind = "test") {
     name,
     kind,
     checkKey,
-    exitCode: missingDetails ? null : (entry.exitCode ?? 1),
+    exitCode: missingDetails || entry.exitCode === null ? null : (entry.exitCode ?? 1),
     summary: truncateUtf8Safe(String(entry.summary || "").trim(), 220),
+    ...(entry.sourceId ? { sourceId: entry.sourceId } : {}),
     failureExcerpt:
       typeof entry.failureExcerpt === "string"
         ? truncateUtf8Safe(entry.failureExcerpt, MAX_FAILURE_EXCERPT_BYTES)
@@ -90,6 +91,16 @@ function toCompactCheckpointFailure(entry, fallbackKind = "test") {
     ...(batchTotalCount > 0 ? { batchTotalCount } : {}),
     at: entry.at || null
   };
+}
+
+// Keep the displayed command and its evidence together, even when a retry
+// removes the first failure in the other slot. Keep the batch summary intact.
+function setFailureHead(slot, failure) {
+  slot.command = truncateUtf8Safe(failure.command || failure.name, 140);
+  slot.checkKey = failure.checkKey;
+  slot.exitCode = failure.exitCode;
+  if (failure.failureExcerpt) slot.failureExcerpt = failure.failureExcerpt;
+  else delete slot.failureExcerpt;
 }
 
 function isWorkspaceTimestampExpired(rawAt, nowMs = Date.now(), fallbackAt = null) {
@@ -429,6 +440,13 @@ export class CheckpointMethods {
       const wasTimeout = copy.outcome === "timeout" || copy.timedOut === true;
       if (remainingList.length > 0) {
         copy.unresolvedFailures = remainingList;
+        const first = remainingList[0];
+        if (!copy.ok && !wasTimeout && !copy.missingDetails && copy.checkKey !== first.checkKey) {
+          setFailureHead(copy, first);
+          copy.summary = first.summary;
+          copy.at = first.at;
+          copy.sourceId = first.sourceId || null;
+        }
         if (copy.previousFailure && typeof copy.previousFailure === "object") {
           copy.previousFailure = remainingList[0];
         }
@@ -539,6 +557,9 @@ export class CheckpointMethods {
             if (missItem) primaryNewFailures.push(missItem);
           }
           if (isRunChecks && Array.isArray(failedCommands) && failedCommands.length > 0) {
+            // An older caller's batch excerpt is attributable only when
+            // exactly one failure is accounted for.
+            const single = failedCommands.length === 1 && !missingDetails;
             for (const fc of failedCommands) {
               const fcName = stripCheckDurationSuffix(fc?.name || "");
               const fcCmd = String(fc?.command || "").trim();
@@ -551,9 +572,12 @@ export class CheckpointMethods {
                   name: fcName || fcCmd || cleanCommand,
                   kind: fcKind,
                   checkKey: fcId.checkKey,
-                  exitCode: parsedExitCode ?? 1,
-                  summary: cleanSummary,
-                  failureExcerpt: normalizedExcerpt,
+                  exitCode: fc.exitCode === undefined ? (single ? parsedExitCode : null) : fc.exitCode,
+                  // The batch count describes the whole run, not this error.
+                  summary: fc.failureExcerpt ? "" : cleanSummary,
+                  sourceId,
+                  failureExcerpt: fc.failureExcerpt === undefined
+                    ? (single ? normalizedExcerpt : "") : normalizeFailureExcerpt(fc.failureExcerpt),
                   missingDetails: false,
                   at: nowIso
                 },
@@ -575,6 +599,7 @@ export class CheckpointMethods {
                 checkKey: incomingIdentity.checkKey,
                 exitCode: parsedExitCode ?? 1,
                 summary: cleanSummary,
+                  sourceId,
                 failureExcerpt: normalizedExcerpt,
                 missingDetails: false,
                 at: nowIso
@@ -588,23 +613,23 @@ export class CheckpointMethods {
             const otherMergedFailures = mergeCheckpointFailures(otherNewFailures, remainingOtherPrior);
             const firstOther = otherNewFailures[0];
             updatedOtherSlotObj = {
-              command: truncateUtf8Safe(firstOther.command || cleanCommand, 140),
               ruleId: String(ruleId || ""),
-              checkKey: firstOther.checkKey,
               ok: false,
               outcome: "fail",
-              exitCode: parsedExitCode ?? 1,
               summary: cleanSummary,
               sourceId: sourceId || null,
               at: nowIso,
-              ...(normalizedExcerpt ? { failureExcerpt: normalizedExcerpt } : {}),
-              ...(otherMergedFailures.length > 0 ? { unresolvedFailures: otherMergedFailures } : {})
+              unresolvedFailures: otherMergedFailures
             };
+            setFailureHead(updatedOtherSlotObj, firstOther);
           } else if (remainingOtherPrior.length < otherPriorUnresolved.length) {
             updatedOtherSlotObj = applySlotResolution(prevOtherObj, otherPriorUnresolved, remainingOtherPrior);
           }
 
           if (primaryNewFailures.length > 0) {
+            if (isRunChecks && !missingDetails && failedCommands.some(fc => fc.failureExcerpt !== undefined)) {
+              setFailureHead(payloadObj, primaryNewFailures[0]);
+            }
             const mergedFailures = mergeCheckpointFailures(primaryNewFailures, remainingPrior);
             if (mergedFailures.length > 0) {
               payloadObj.unresolvedFailures = mergedFailures;

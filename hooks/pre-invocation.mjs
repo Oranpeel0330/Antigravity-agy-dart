@@ -189,7 +189,12 @@ export function buildPostCompactAnchorText({
   const seenFailLineKeys = new Set();
   const pushFailingRec = (label, item) => {
     if (!item || typeof item !== "object") return;
-    const cmd = flatten(String(item.command || item.name || label), 80);
+    const detail = Array.isArray(item.unresolvedFailures) &&
+      item.unresolvedFailures.find(f => f?.checkKey && f.checkKey === item.checkKey);
+    if (detail?.failureExcerpt && !detail.summary) item = detail;
+    const name = item.name || detail?.name;
+    const cmd = flatten(name && item.command && name !== item.command
+      ? `${name}: ${item.command}` : String(item.command || name || label), 80);
     const dedupeKey = `${label}:${item.checkKey || cmd}`;
     if (seenFailLineKeys.has(dedupeKey)) return;
     seenFailLineKeys.add(dedupeKey);
