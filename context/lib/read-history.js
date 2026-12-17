@@ -145,9 +145,12 @@ function failedDelivery(step) {
   return [step, step.result, step.content, step.toolResult, step.tool_result, step.toolResponse, step.tool_response].some(failed);
 }
 
+// Match only the header. Keep the encoding tag in the delivered text, never in the path.
+const fastHeader = /^## (Slice|Outline): ([^\r\n]+?) \((\d+) lines\)( \[encoding: (?:utf-16le|utf-16be|gb18030), read-only\])?(?=\r?\n|$)/;
+
 // Both foreign cwd evidence and local indexing require an actual delivery.
 // Fast reports per-file errors in text even when the MCP call succeeded.
-function deliveredText(step, target, cwd) {
+function deliveredText(step, target, cwd, plainOnly = false) {
   if (failedDelivery(step)) return "";
   let text = responseText(target.child ? target.summary : step.content ?? step.result?.content ?? step.text);
   if (typeof text !== "string" || !text.trim()) return "";
@@ -156,20 +159,23 @@ function deliveredText(step, target, cwd) {
     const sections = text.split(/(?=^## (?:Slice|Outline): )/m);
     const successful = [];
     const paths = [];
+    let tagged = 0;
     for (const section of sections) {
-      const head = /^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)\r?$/m.exec(section);
-      if (!head) continue;
+      const head = fastHeader.exec(section);
+      if (!head || (plainOnly && head[4])) continue;
       // Fast renders one header per file. A later range can still deliver
       // numbered lines when the first range failed validation.
       if (/^## (?:Slice|Outline): [^\n]+\r?\nERROR:/i.test(section) &&
           !/^--- L(\d+)-L\d+ \(of \d+\) ---\r?\n[ \t]*\1: /m.test(section)) continue;
-      const shown = path.resolve(cwd, head[1]);
+      const shown = path.resolve(cwd, head[2]);
       const expected = target.paths.find(p => typeof p === "string" && p && !path.relative(path.resolve(cwd, p), shown));
       if (!expected) return "";
+      if (head[4]) tagged++;
       paths.push(expected);
       successful.push(section.trimEnd());
     }
     if (!successful.length) return "";
+    target.mixedEncoding = tagged > 0 && tagged < successful.length;
     target.paths = [...new Set(paths)];
     if (successful.length !== sections.length) text = successful.join("\n\n");
   } else if (/^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|(?:tool|read|operation) (?:was )?(?:failed|cancelled|canceled|denied)\b)/i.test(text)) return "";
@@ -207,7 +213,7 @@ function anonymousFastCall(step, calls, cwd) {
     if (i && !/^## (?:Slice|Outline):/.test(lines[i])) continue;
     const errorHead = /^## (Slice|Outline): (.+)$/.exec(lines[i]);
     const errorSection = errorHead && /^ERROR:/.test(lines[i + 1] || "");
-    const head = errorSection ? errorHead : /^## (Slice|Outline): (.+) \((\d+) lines\)$/.exec(lines[i]);
+    const head = errorSection ? errorHead : fastHeader.exec(lines[i]);
     if (!head) return -1;
     const shown = head[2];
     if (/[\x00-\x1f\\]/.test(shown) || path.isAbsolute(shown) || path.win32.isAbsolute(shown) ||
@@ -435,7 +441,7 @@ const sourceIdOf = data => "read-history:" + digest(JSON.stringify(data));
 // Both indexing and expansion reconstruct the same receipt from the original
 // records. A path is never opened for content. Its current visibility is checked
 // even when expanding an old handle or replaying a compact copy.
-function readReceipt(record, index, result, message, options) {
+function readReceipt(record, index, result, message, options, plainOnly = false) {
   const planner = record.step;
   const call = planner.tool_calls[index];
   const step = message ?? result;
@@ -444,7 +450,7 @@ function readReceipt(record, index, result, message, options) {
     : visibleCall(planner, call, result, options, message);
   if (!target) return null;
   const paths = target.paths;
-  const text = deliveredText(step, target, options.cwd);
+  const text = deliveredText(step, target, options.cwd, plainOnly);
   if (!text) return null;
   const body = redactSecrets(createOutputPemFilter().push(text, true), { force: true }).text;
   if (!body) return null;
@@ -594,6 +600,7 @@ export async function indexReadHistory(store, { conversationId, cwd, brainRoots,
   const ignore = loadAntigravityIgnore(cwd);
   const scope = { conversationId, cwd, ignore, ws };
   const mirrors = new Map();
+  const plainSlices = [];
   const entries = locations.map((_, location) => ({ location }));
   let remainingScanBytes =
     Number.isFinite(Number(maxScanBytes)) && Number(maxScanBytes) > 0
@@ -664,6 +671,16 @@ export async function indexReadHistory(store, { conversationId, cwd, brainRoots,
         registerMirror(mirrors, location, pair, target, step);
         if (i === GROUP) batch.receipts.push(pair);
         else log.pairs.push(pair);
+        // An older index saw only the untagged sections. Keep that view for
+        // exact handles and occurrence numbering, but prefer the whole reply.
+        if (target.mixedEncoding) {
+          const plain = readReceipt(planner, i, step, null, scope, true);
+          if (plain) {
+            const oldView = { ...pair, base: plain.base, read: plain.read, preferred: pair };
+            log.pairs.push(oldView);
+            plainSlices.push(oldView);
+          }
+        }
       }
       if (i === GROUP) {
         if (!receipt) { batch = null; continue; }
@@ -697,6 +714,16 @@ export async function indexReadHistory(store, { conversationId, cwd, brainRoots,
     });
   }
   reconcileOccurrences(files);
+  // A shorter transcript may contain that same plain view. Suppress it only
+  // while the complete reply at the same step is available and verified.
+  if (files.length > 1 && plainSlices.length) {
+    const complete = new Map();
+    for (const p of plainSlices) if (p.occurrence && p.preferred.occurrence) complete.set(p.occurrence, p.preferred);
+    for (const { pairs } of files) for (const p of pairs) {
+      const full = complete.get(p.occurrence);
+      if (full && !p.preferred && p.time === full.time && p.step === full.step) p.preferred = full;
+    }
+  }
   const logs = files.filter(f => f.pairs.length).map(({ boundary, boundaryTime, pairs, ...identity }) => ({
     ...identity,
     order: pairs.map(p => [p.time, p.step ?? null]),
@@ -781,8 +808,15 @@ async function* deliveredReads({ conversationId, cwd, brainRoots, includeDefault
           if (!msg || digest(msg) !== messageProof) continue;
           delivery = JSON.parse(msg.toString("utf8"));
         }
-        const receipt = readReceipt({ step: planner, raw: a }, i, result, delivery === result ? null : delivery, scope);
+        const record = { step: planner, raw: a };
+        let receipt = readReceipt(record, i, result, delivery === result ? null : delivery, scope);
         if (!receipt) continue;
+        // Match the verified bytes to the indexed view before applying ord.
+        const indexedBase = log.handles?.[n]?.[0];
+        if (receipt.target.mixedEncoding && indexedBase !== receipt.base) {
+          receipt = readReceipt(record, i, result, null, scope, true);
+          if (!receipt || (indexedBase && indexedBase !== receipt.base)) continue;
+        }
         const { paths, body, base: legacySourceId, target, time: at, step: stepIndex, read } = receipt;
         if (read && log.occurrences && !log.occurrences[n]) continue;
         const sourceId = read && log.occurrences ? sourceIdOf([legacySourceId, log.occurrences[n]]) : legacySourceId;

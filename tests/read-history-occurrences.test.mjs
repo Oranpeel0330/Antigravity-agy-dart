@@ -15,15 +15,20 @@ function fixture(t) {
   const logs = path.join(brain, sid, ".system_generated", "logs");
   fs.mkdirSync(logs, { recursive: true });
   fs.mkdirSync(cwd);
-  const store = new ContextModeStore({ dbPath: path.join(dir, "store.sqlite") });
+  let store;
+  const reopen = () => {
+    store?.close();
+    store = new ContextModeStore({ dbPath: path.join(dir, "store.sqlite") });
+    return createTools({ store, getCwd: () => cwd, getSessionId: () => sid, getDirectConversationId: () => sid,
+      recoveryBrainRoots: [brain], includeDefaultBrainRoots: false });
+  };
   t.after(() => {
     store.close();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   });
-  const api = createTools({ store, getCwd: () => cwd, getSessionId: () => sid, getDirectConversationId: () => sid,
-    recoveryBrainRoots: [brain], includeDefaultBrainRoots: false });
+  const api = reopen();
   const write = (name, rows) => fs.writeFileSync(path.join(logs, name), rows.map(x => JSON.stringify(x)).join("\n") + "\n");
-  return { api, cwd, sid, store, write };
+  return { api, cwd, sid, store, write, reopen };
 }
 const planner = tool_calls => ({ type: "PLANNER_RESPONSE", tool_calls });
 const reply = (content, extra={}) => ({ type:"TOOL_RESULT", content, ...extra });
@@ -31,6 +36,156 @@ const checkpoint = { type:"CHECKPOINT", content:"# Resuming from a compaction" }
 const slice = (file, suffix=":1-1") => ({name:"read_slices",args:{lineRanges:[file+suffix]}});
 const header = (file, value) => "## Slice: "+file+" (2 lines)\n--- L1-L1 (of 2) ---\n1: "+value;
 const query = { queries:["rotation-policy"], limit:20 };
+
+const encodedSlice = (file, value, encoding) =>
+  header(file, value).replace("(2 lines)", "(2 lines) [encoding: " + encoding + ", read-only]");
+
+test("encoded Fast slices survive measured compaction and reopen with exact text and no error sections", async t => {
+  const { api, cwd, sid, store, write, reopen } = fixture(t);
+  const file = "图纸 (1 lines) 副本.txt";
+  const text = encodedSlice(file, "rotation-policy 中文📘", "utf-16le") +
+    "\n... [truncated] ...\n--- L2-L2 (of 2) ---\n2: SECOND_RANGE";
+  const batch = { id: "read", name: "read_slices", args: { lineRanges: [file + ":1-2", "missing.txt:1"] } };
+  const turn = (step_index, input_tokens, cache_read_tokens) =>
+    ({ type: "PLANNER_RESPONSE", step_index, model: "same", input_tokens, cache_read_tokens, output_tokens: 90 });
+  write("transcript.jsonl", [
+    planner([batch]), reply([{ type: "text", text: (text + "\n\n## Slice: missing.txt\nERROR: ENOENT").replaceAll("\n", "\r\n") }],
+      { tool_call_id: "read" }),
+    turn(2, 155000, 70000), turn(3, 4500, 80)
+  ]);
+  fs.writeFileSync(path.join(cwd, file), "CURRENT DISK CONTENT");
+  await api.ctx_resume();
+  const { hits } = await api.ctx_search(query);
+  assert.equal(hits.length, 1);
+  const { sourceId, ord, title } = hits[0];
+  assert.ok(title.includes(file));
+  assert.doesNotMatch(title, /encoding:|missing\.txt/);
+  assert.doesNotMatch(store.getTimedMeta("read_history:" + sid), /rotation-policy|图纸|SECOND_RANGE/);
+  const next = reopen();
+  const expand = () => next.ctx_search({ sourceId, ord });
+  assert.equal((await expand()).chunks[0].body, text);
+  assert.equal((await next.ctx_search({ queries: ["SECOND_RANGE"] })).totalMatches, 1);
+  fs.writeFileSync(path.join(cwd, ".antigravityignore"), file + "\n");
+  assert.equal((await expand()).found, false);
+});
+
+test("anonymous encoded Fast replies pair by exact paths and keep range and visibility guards", async t => {
+  const { api, write } = fixture(t);
+  const a = slice("one.txt"), b = slice("two.txt");
+  const east = encodedSlice("one.txt", "rotation-policy east", "utf-16be");
+  const west = encodedSlice("two.txt", "rotation-policy west", "gb18030");
+  write("transcript.jsonl", [
+    planner([a, b]), reply(west.replaceAll("\n", "\r\n")), reply(east),
+    planner([a, slice("one.txt", ":2-2")]), reply(east.replace("east", "ambiguous")),
+    planner([a, b]), reply(east.replace("(of 2)", "(of 9)").replace("east", "mismatched")),
+    planner([a, b]), reply(west.replace("two.txt", "other.txt").replace("west", "undeclared")),
+    planner([a, b]), reply(west.replace("west", "cancelled"), { cancelled: true }),
+    planner([slice(".env")]), reply(east.replace("one.txt", ".env")),
+    planner([a]), reply(east.replace("read-only]", "read-only")),
+    planner([a]), reply(east.replace("utf-16be", "unknown")),
+    planner([a]), reply(east.replace("read-only]", "read-only] trailing")),
+    planner([a]), reply(east.split("\n")[0] + "\nERROR: rotation-policy unavailable"),
+    checkpoint
+  ]);
+  await api.ctx_resume();
+  const { hits, totalMatches } = await api.ctx_search(query);
+  assert.equal(totalMatches, 2);
+  for (const [file, text] of [["one.txt", east], ["two.txt", west]]) {
+    const hit = hits.find(h => h.title.includes(file));
+    assert.ok(hit);
+    assert.equal((await api.ctx_search({ sourceId: hit.sourceId, ord: hit.ord })).chunks[0].body, text);
+  }
+});
+
+test("a mixed Fast batch keeps its old plain-only handle after encoding support is enabled", async t => {
+  const { api, write, cwd, sid, store } = fixture(t);
+  const batch = { id: "mixed", name: "read_slices", args: { lineRanges: ["enc.txt:1", "plain.txt:1"] } };
+  const plain = header("plain.txt", "rotation-policy original");
+  const tagged = encodedSlice("enc.txt", "ENCODED_FIRST", "gb18030");
+  const mixed = tagged + "\n\n" + plain;
+  write("transcript.jsonl", [planner([batch]), reply(mixed, { tool_call_id: batch.id }), checkpoint]);
+  await api.ctx_resume();
+  const hash = x => createHash("sha256").update(JSON.stringify(x)).digest("hex");
+  const base = "read-history:" + hash([sid, workspaceKey(cwd), ["plain.txt"], plain]);
+  const group = hash(["read_slices", ["plain.txt"], plain, ["call", batch.id]]);
+  const old = "read-history:" + hash([base, group]);
+  const marker = JSON.parse(store.getTimedMeta("read_history:" + sid));
+  marker.logs[0].handles = [[base, old, old]];
+  marker.logs[0].occurrences = [group];
+  store.setTimedMeta("read_history:" + sid, JSON.stringify(marker));
+  const previous = () => api.ctx_search({ sourceId: old, ord: 0 });
+  assert.equal((await previous()).chunks[0].body, plain);
+  assert.equal((await api.ctx_search(query)).hits[0].sourceId, old);
+  await api.ctx_resume();
+  assert.equal((await previous()).chunks[0].body, plain);
+  assert.match((await api.ctx_search({ sourceId: base, ord: 0 })).label, /occurrence unspecified/);
+  const { hits } = await api.ctx_search(query);
+  assert.equal(hits.length, 1);
+  assert.notEqual(hits[0].sourceId, old);
+  const [first] = (await api.ctx_search({ queries: ["ENCODED_FIRST"] })).hits;
+  assert.equal(first.sourceId, hits[0].sourceId);
+  assert.deepEqual([first.ord, hits[0].ord], [0, 1]);
+  const restored = await api.ctx_search({ sourceId: first.sourceId, ord: first.ord, contextChunks: 1 });
+  assert.deepEqual(restored.chunks.map(chunk => chunk.body), [tagged, plain]);
+  fs.writeFileSync(path.join(cwd, ".antigravityignore"), "enc.txt\n");
+  assert.equal((await previous()).found, false);
+});
+
+test("an error path ending in a line count cannot hide its successful sibling", async t => {
+  const { api, write } = fixture(t);
+  const batch = { name: "read_slices", args: { lineRanges: ["ok.txt:1", "missing.txt (2 lines):1"] } };
+  const text = header("ok.txt", "rotation-policy success");
+  write("transcript.jsonl", [
+    planner([batch, slice("other.txt")]), reply(text + "\n\n## Slice: missing.txt (2 lines)\nERROR: ENOENT"), checkpoint
+  ]);
+  await api.ctx_resume();
+  assert.deepEqual((await api.ctx_search(query)).hits.map(h => h.snippet), [text]);
+});
+
+test("old repeated batch handles keep their step when only one reply gains an encoded section", async t => {
+  const { api, write, cwd, sid } = fixture(t);
+  const batch = { id: "same", name: "read_slices", args: { lineRanges: ["plain.txt:1", "extra.txt:1"] } };
+  const plain = header("plain.txt", "rotation-policy duplicate");
+  const rows = [
+    planner([batch]), reply(plain + "\n\n" + encodedSlice("extra.txt", "NEWPART", "utf-16be"), { tool_call_id: "same", step_index: 1 }),
+    planner([batch]), reply(plain + "\n\n## Slice: extra.txt\nERROR: ENOENT", { tool_call_id: "same", step_index: 3 }),
+    checkpoint
+  ];
+  write("transcript.jsonl", rows);
+  await api.ctx_resume();
+  const hash = x => createHash("sha256").update(JSON.stringify(x)).digest("hex");
+  const base = "read-history:" + hash([sid, workspaceKey(cwd), ["plain.txt"], plain]);
+  const group = hash(["read_slices", ["plain.txt"], plain, ["call", "same"]]);
+  for (const step of [1, 3]) {
+    const sourceId = "read-history:" + hash([base, hash([group, null, step])]);
+    const old = await api.ctx_search({ sourceId, ord: 0 });
+    assert.ok(old.found, "old step " + step);
+    assert.equal(old.chunks[0].body, plain);
+    assert.ok(old.label.includes("step " + step));
+  }
+  assert.equal((await api.ctx_search(query)).totalMatches, 2);
+});
+
+test("a shortened plain mirror neither duplicates an encoded batch nor disappears if the full log rotates", async t => {
+  const { api, write } = fixture(t);
+  const batch = { id: "one", name: "read_slices", args: { lineRanges: ["plain.txt:1", "extra.txt:1"] } };
+  const plain = header("plain.txt", "rotation-policy same");
+  const extra = encodedSlice("extra.txt", "ONLYFULL", "gb18030");
+  const rows = text => [planner([batch]), reply(text, { tool_call_id: "one", step_index: 8 }), checkpoint];
+  write("transcript.jsonl", rows(plain));
+  await api.ctx_resume();
+  const [old] = (await api.ctx_search(query)).hits;
+  write("transcript_full.jsonl", rows(plain + "\n\n" + extra));
+  await api.ctx_resume();
+  const full = await api.ctx_search({ queries: ["ONLYFULL"] });
+  assert.equal(full.totalMatches, 1);
+  const plainSources = async () => (await api.ctx_search(query)).hits.map(h => h.sourceId);
+  assert.deepEqual(await plainSources(), [full.hits[0].sourceId]);
+  assert.equal((await api.ctx_search({ sourceId: old.sourceId, ord: old.ord })).chunks[0].body, plain);
+  write("transcript_full.jsonl", []);
+  assert.deepEqual(await plainSources(), [old.sourceId]);
+  assert.equal((await api.ctx_search({ queries: ["ONLYFULL"] })).totalMatches, 0);
+});
 
 test("an unanswered per-call cwd cannot invalidate earlier relative read receipts or their handles", async t => {
   const { api, cwd, write } = fixture(t);
