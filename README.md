@@ -90,13 +90,13 @@ Requires **Node.js 22.16+ (22.x) or Node.js 24+**. Zero third-party packages —
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.2/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.3/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.3/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 Send this to Antigravity:
 
 ```text
-Clone tag v1.22.2 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
+Clone tag v1.22.3 of https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, run `node scripts/install.mjs install` (add `--install-rg` on Windows if `rg` is missing), and confirm `doctor` passes.
 ```
 
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.22.2 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.3 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell (optional -InstallRg auto-installs ripgrep)
@@ -230,6 +230,16 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## Changelog
+
+### v1.22.3
+
+After compaction, agy-dart keeps the latest restrictions and confirmation requirements, ignores quoted examples, and respects cleared task lists. Partial retries and successful checks in other directories leave unrelated failures visible. A failed file read no longer prevents you from retrieving earlier successful reads in the same workspace. Update from the agy-dart Context panel or rerun the installer and restart Antigravity.
+
+- **压缩后保留操作限制。** 恢复最近的有效指令和需要先确认的条件。引用的示例不会被当作新授权，清空的任务列表也不会重新出现。
+- **保留尚未通过的检查。** 只重跑部分检查时，其余失败项仍可追踪。在另一个目录执行同名命令成功，也不会清除原目录的失败记录。
+- **改进历史原文回查。** 后续读取文件失败时，仍可在原工作区找回先前成功读取的内容。
+
+**升级** 在 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。
 
 ### v1.22.2
 
