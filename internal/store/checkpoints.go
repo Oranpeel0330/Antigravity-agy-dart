@@ -495,7 +495,7 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 					ExitCode:       fcExit,
 					FailureExcerpt: fcExcerpt,
 				}
-				if v.RuleID != "run_checks" {
+				if v.RuleID != "run_checks" || !strings.ContainsAny(fCmd, "\r\n") {
 					if compoundFails := extractCompoundFailUnresolved(fKind, itemSlot, fCmd, fCwd, v.Worktree, nowIso); len(compoundFails) > 1 {
 						newFailures = append(newFailures, compoundFails...)
 						continue
@@ -518,6 +518,10 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 					batchKeys = append(batchKeys, bid.CheckKey)
 				}
 			}
+			missingCount := 1
+			if len(v.FailedCommands) > 0 && v.MissingFailureCount > 1 {
+				missingCount = v.MissingFailureCount
+			}
 			missingName := slot.Name
 			missingCmd := slot.Command
 			missingKey := slot.CheckKey
@@ -530,19 +534,66 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 				missingExit = nil
 				missingExcerpt = ""
 			}
-			newFailures = append(newFailures, UnresolvedFailure{
-				Kind:            kindName,
-				Name:            missingName,
-				Command:         missingCmd,
-				CheckKey:        missingKey,
-				ExitCode:        missingExit,
-				FailureExcerpt:  missingExcerpt,
-				MissingDetails:  true,
-				BatchTotalCount: v.BatchTotalCount,
-				BatchKeys:       batchKeys,
-				BatchCommands:   storedBatchCmds,
-				At:              nowIso,
-			})
+			var unaccounted []UnresolvedFailure
+			if len(v.FailedCommands) > 0 && len(v.BatchCommands) > 0 && missingCount > 0 {
+				accountedKeys := make(map[string]int)
+				for _, nf := range newFailures {
+					if nf.CheckKey != "" {
+						accountedKeys[nf.CheckKey]++
+					}
+				}
+				for _, pid := range passIds {
+					if pid.CheckKey != "" {
+						accountedKeys[pid.CheckKey]++
+					}
+				}
+				for _, bc := range v.BatchCommands {
+					bCmd := strings.TrimSpace(bc.Command)
+					bName := strings.TrimSpace(bc.Name)
+					bKind := classifyBatchKind(kindName, bName, bCmd)
+					bCwd := bc.Cwd
+					if bCwd == "" {
+						bCwd = effBase
+					}
+					bEffCwd := checkid.ResolveCommandCwd(bCmd, bCwd, v.Worktree)
+					bCwdKey := checkid.CheckDirectoryKey(bEffCwd, v.Worktree)
+					bID := ExtractCheckIdentityWithCwd(bKind, bName, bCmd, bCwdKey)
+					if accountedKeys[bID.CheckKey] > 0 {
+						accountedKeys[bID.CheckKey]--
+						continue
+					}
+					unaccounted = append(unaccounted, UnresolvedFailure{
+						Kind:            bKind,
+						Name:            utf8cap.Truncate(bName, 60),
+						Command:         utf8cap.Truncate(bCmd, 140),
+						CheckKey:        bID.CheckKey,
+						MissingDetails:  true,
+						BatchTotalCount: v.BatchTotalCount,
+						BatchKeys:       batchKeys,
+						BatchCommands:   storedBatchCmds,
+						At:              nowIso,
+					})
+				}
+			}
+			if len(unaccounted) == missingCount {
+				newFailures = append(newFailures, unaccounted...)
+			} else {
+				for mi := 0; mi < missingCount; mi++ {
+					newFailures = append(newFailures, UnresolvedFailure{
+						Kind:            kindName,
+						Name:            missingName,
+						Command:         missingCmd,
+						CheckKey:        missingKey,
+						ExitCode:        missingExit,
+						FailureExcerpt:  missingExcerpt,
+						MissingDetails:  true,
+						BatchTotalCount: v.BatchTotalCount,
+						BatchKeys:       batchKeys,
+						BatchCommands:   storedBatchCmds,
+						At:              nowIso,
+					})
+				}
+			}
 		} else if len(v.FailedCommands) == 0 {
 			if compoundFails := extractCompoundFailUnresolved(kindName, slot, v.Command, v.Cwd, v.Worktree, nowIso); len(compoundFails) > 1 {
 				newFailures = append(newFailures, compoundFails...)

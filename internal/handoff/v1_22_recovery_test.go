@@ -385,3 +385,111 @@ func TestRecoverSessionMirroredTranscriptReconciliation(t *testing.T) {
 		t.Fatalf("expected UserConstraintsOmitted=true and AuthorityUnverified=true, got omitted=%v unverified=%v", rec3.UserConstraintsOmitted, rec3.AuthorityUnverified)
 	}
 }
+
+func TestReview3SessionRecoveryRegressions(t *testing.T) {
+	t.Run("4mib_tool_result_does_not_abort_later_revocation", func(t *testing.T) {
+		tmp := t.TempDir()
+		brainRoot := filepath.Join(tmp, "brain")
+		cid := identity.ConvID("r3-4mib")
+		txPath := filepath.Join(brainRoot, string(cid), ".system_generated", "logs", "transcript.jsonl")
+		if err := os.MkdirAll(filepath.Dir(txPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		huge := strings.Repeat("X", 4*1024*1024+4096)
+		lines := []string{
+			`{"step_index":1,"type":"USER_INPUT","content":"You may edit a.ts"}`,
+			`{"step_index":2,"type":"TOOL_RESULT","tool_call_id":"t1","content":"` + huge + `"}`,
+			`{"step_index":3,"type":"USER_INPUT","content":"Do not edit a.ts"}`,
+			`{"step_index":4,"type":"CHECKPOINT","compacted":true}`,
+		}
+		if err := os.WriteFile(txPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := RecoverSession(RecoverSessionOptions{
+			ConvID:              cid,
+			BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+			IncludeDefaultRoots: false,
+		})
+		joined := strings.Join(rec.FullUserConstraints, "\n")
+		if strings.Contains(joined, "You may edit a.ts") || !strings.Contains(joined, "Do not edit a.ts") {
+			t.Fatalf("expected revoked grant absent and ban present after 4MiB row, got %+v", rec.FullUserConstraints)
+		}
+	})
+
+	t.Run("truncated_transcript_never_establishes_permissions", func(t *testing.T) {
+		tmp := t.TempDir()
+		brainRoot := filepath.Join(tmp, "brain")
+		cid := identity.ConvID("r3-trunc")
+		txPath := filepath.Join(brainRoot, string(cid), ".system_generated", "logs", "transcript.jsonl")
+		if err := os.MkdirAll(filepath.Dir(txPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lines := []string{
+			`{"step_index":1,"type":"USER_INPUT","content":"You may edit a.ts"}`,
+			`{"step_index":2,"type":"USER_INPUT","content":"TRUNCATED_LINE`,
+		}
+		if err := os.WriteFile(txPath, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := RecoverSession(RecoverSessionOptions{
+			ConvID:              cid,
+			BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+			IncludeDefaultRoots: false,
+		})
+		if len(rec.UserConstraints) != 0 || len(rec.FullUserConstraints) != 0 || !rec.UserConstraintsOmitted {
+			t.Fatalf("truncated transcript must never establish permissions, got rules=%+v omitted=%v", rec.FullUserConstraints, rec.UserConstraintsOmitted)
+		}
+	})
+
+	t.Run("mixed_user_input_and_cortex_items_revocation", func(t *testing.T) {
+		tmp := t.TempDir()
+		brainRoot := filepath.Join(tmp, "brain")
+		cid := identity.ConvID("r3-mixed")
+		txPath := filepath.Join(brainRoot, string(cid), ".system_generated", "logs", "transcript.jsonl")
+		if err := os.MkdirAll(filepath.Dir(txPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lines := []string{
+			`{"step_index":1,"type":"USER_INPUT","content":"You may edit a.ts"}`,
+			`{"step_index":2,"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"items":[{"text":"Do not edit a.ts"}]}}`,
+			`{"step_index":3,"type":"CHECKPOINT","compacted":true}`,
+		}
+		if err := os.WriteFile(txPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := RecoverSession(RecoverSessionOptions{
+			ConvID:              cid,
+			BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+			IncludeDefaultRoots: false,
+		})
+		joined := strings.Join(rec.FullUserConstraints, "\n")
+		if strings.Contains(joined, "You may edit a.ts") || !strings.Contains(joined, "Do not edit a.ts") {
+			t.Fatalf("expected CORTEX_STEP_TYPE_USER_INPUT ban to revoke earlier grant, got %+v", rec.FullUserConstraints)
+		}
+	})
+
+	t.Run("misattributed_conversation_id_excluded", func(t *testing.T) {
+		tmp := t.TempDir()
+		brainRoot := filepath.Join(tmp, "brain")
+		cidA := identity.ConvID("r3-conv-a")
+		txPath := filepath.Join(brainRoot, string(cidA), ".system_generated", "logs", "transcript.jsonl")
+		if err := os.MkdirAll(filepath.Dir(txPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		lines := []string{
+			`{"step_index":1,"type":"USER_INPUT","conversation_id":"r3-conv-b","content":"You may edit secret.ts"}`,
+			`{"step_index":2,"type":"CHECKPOINT","compacted":true}`,
+		}
+		if err := os.WriteFile(txPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := RecoverSession(RecoverSessionOptions{
+			ConvID:              cidA,
+			BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+			IncludeDefaultRoots: false,
+		})
+		if len(rec.FullUserConstraints) != 0 || len(rec.UserConstraints) != 0 {
+			t.Fatalf("misattributed conversation_id leaked into convA: %+v", rec.FullUserConstraints)
+		}
+	})
+}

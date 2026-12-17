@@ -10,7 +10,6 @@ import (
 
 	"agy-dart/internal/checkid"
 	"agy-dart/internal/edit"
-	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/security"
@@ -20,7 +19,7 @@ import (
 var (
 	applyPatchPathRE         = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
 	runChecksHeaderRE        = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	applyEditsVerifyBannerRE = regexp.MustCompile(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:`)
+	applyEditsVerifyBannerRE = regexp.MustCompile(`(?i)Verify\s+\[?(PASS|FAIL|TIMEOUT)(?:\b|[^\]\n]*)\]?[^\n]*:`)
 )
 
 type postToolUseHandler struct{}
@@ -109,21 +108,6 @@ func (postToolUseHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PostTo
 
 	if toolNeedsVerificationCheck(c.Tool) && c.Result != nil {
 		recordToolVerification(db, c, bare)
-	}
-
-	if isShellRunCommandTool(c.Tool.Name) && c.Result != nil && !c.Result.IsError &&
-		(c.Result.ExitCode == nil || *c.Result.ExitCode == 0) {
-		cmdLine := extractRunCommandLine(c.Tool.Args)
-		if checkid.IsRealGitCommitCommand(cmdLine) && checkid.IsSuccessfulGitCommitOutput(c.Result.Output) {
-			sess := c.ID.Session
-			if !c.ID.Direct.IsDefaultOrEmpty() {
-				sess = identity.SessionID(c.ID.Direct)
-			}
-			_ = db.Update(rt.Ctx, func(tx *store.Tx) error {
-				_, err := tx.ClearFailuresOnCommit(sess, c.CwdRaw)
-				return err
-			})
-		}
 	}
 
 	if c.ID.Direct != "" && c.ID.Direct != "default" && rt.Config.StallWatchdog {
@@ -304,6 +288,9 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 
 	cmdStr := ""
 	if isApplyEdits {
+		if dry, _ := toolArgs["dryRun"].(bool); dry {
+			return
+		}
 		var vSubCwd string
 		cmdStr, vSubCwd = extractApplyEditsVerify(toolArgs)
 		if vSubCwd != "" {
@@ -318,25 +305,28 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 		} else {
 			kind = "build"
 		}
-		if c.Result.Output != "" {
-			if loc := applyEditsVerifyBannerRE.FindStringSubmatchIndex(c.Result.Output); len(loc) >= 4 {
-				status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
-				switch status {
-				case "PASS":
-					passed = true
-					outcome = "pass"
-					timedOut = false
-				case "TIMEOUT":
-					passed = false
-					outcome = "timeout"
-					timedOut = true
-				case "FAIL":
-					passed = false
-					outcome = "fail"
-					timedOut = false
-					failureExcerpt = strings.TrimSpace(c.Result.Output[loc[1]:])
-				}
-			}
+		if c.Result.Output == "" {
+			return
+		}
+		loc := applyEditsVerifyBannerRE.FindStringSubmatchIndex(c.Result.Output)
+		if len(loc) < 4 {
+			return
+		}
+		status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
+		switch status {
+		case "PASS":
+			passed = true
+			outcome = "pass"
+			timedOut = false
+		case "TIMEOUT":
+			passed = false
+			outcome = "timeout"
+			timedOut = true
+		case "FAIL":
+			passed = false
+			outcome = "fail"
+			timedOut = false
+			failureExcerpt = strings.TrimSpace(c.Result.Output[loc[1]:])
 		}
 	}
 	if cmdStr == "" && len(failedCmds) > 0 && failedCmds[0].Command != "" {

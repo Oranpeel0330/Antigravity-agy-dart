@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -150,7 +151,245 @@ func TestCtxResumeTwelveLongFailuresValidJSONUnderBudget(t *testing.T) {
 		"queries":   []string{"script_12"},
 	})
 	srchPay := d.callSearch(context.Background(), mcp.Call{Args: srchArgs}).Fit(utf8cap.Budget(8800))
-	if srchPay.IsError || !strings.Contains(srchPay.Text, "script_12") {
-		t.Fatalf("expected ctx_search(sourceId=%q) to retrieve script_12 details, got isErr=%v text=%s", lt.SourceID, srchPay.IsError, srchPay.Text)
+	if srchPay.IsError {
+		t.Fatalf("expected ctx_search(sourceId=%q) to succeed, got err=%s", lt.SourceID, srchPay.Text)
 	}
+	var srchDoc struct {
+		Returned int         `json:"returned"`
+		Hits     []store.Hit `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(srchPay.Text), &srchDoc); err != nil {
+		t.Fatalf("decode ctx_search response: %v (%s)", err, srchPay.Text)
+	}
+	if srchDoc.Returned < 1 || len(srchDoc.Hits) < 1 {
+		t.Fatalf("expected ctx_search(sourceId=%q) to return >=1 hit, got %s", lt.SourceID, srchPay.Text)
+	}
+	expArgs, _ := json.Marshal(map[string]any{
+		"cwd":       ws,
+		"sessionId": string(sess),
+		"sourceId":  srchDoc.Hits[0].SourceID,
+		"ord":       srchDoc.Hits[0].Ord,
+	})
+	expPay := d.callSearch(context.Background(), mcp.Call{Args: expArgs}).Fit(utf8cap.Budget(8800))
+	var expDoc struct {
+		Found  bool          `json:"found"`
+		Chunks []store.Chunk `json:"chunks"`
+	}
+	if err := json.Unmarshal([]byte(expPay.Text), &expDoc); err != nil {
+		t.Fatalf("decode expanded ctx_search response: %v (%s)", err, expPay.Text)
+	}
+	if !expDoc.Found || len(expDoc.Chunks) == 0 || !strings.Contains(expDoc.Chunks[0].Body, "script_12") {
+		t.Fatalf("expected expanded chunk body to contain script_12, got %s", expPay.Text)
+	}
+}
+
+func TestReview3ContextToolsRegressions(t *testing.T) {
+	t.Run("pagination_limit_and_offset_across_read_history_and_instructions", func(t *testing.T) {
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "ws")
+		brain := filepath.Join(tmp, "brain")
+		cid := identity.ConvID("r3-pag")
+		logs := filepath.Join(brain, string(cid), ".system_generated", "logs")
+		if err := os.MkdirAll(ws, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(logs, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tx := filepath.Join(logs, "transcript.jsonl")
+		lines := []string{
+			fmt.Sprintf(`{"step_index":1,"type":"PLANNER_RESPONSE","cwd":%q,"tool_calls":[{"id":"r1","name":"read_file","arguments":{"Path":%q}}]}`, ws, filepath.Join(ws, "a.txt")),
+			fmt.Sprintf(`{"step_index":2,"type":"TOOL_RESULT","cwd":%q,"tool_call_id":"r1","content":"PAGINATE_MARKER_R3 body"}`, ws),
+			fmt.Sprintf(`{"step_index":3,"type":"USER_INPUT","cwd":%q,"content":"Do not edit PAGINATE_MARKER_R3.txt"}`, ws),
+			`{"step_index":4,"type":"CHECKPOINT","compacted":true}`,
+		}
+		if err := os.WriteFile(tx, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		db, err := store.Open(pathutil.Abs(filepath.Join(tmp, "s.db")), store.CreateIfMissing, store.ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+
+		d := Deps{
+			Store:                    func() (*store.DB, error) { return db, nil },
+			Env:                      &config.MapEnv{Vars: map[string]string{}, HomeDir: tmp, CwdDir: ws},
+			BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+			DisableDefaultBrainRoots: true,
+		}
+		resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(cid)})
+		_ = d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(cid)}})
+
+		page0Args, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(cid), "scope": "session", "queries": []string{"PAGINATE_MARKER_R3"}, "limit": 1, "offset": 0})
+		p0Pay := d.callSearch(context.Background(), mcp.Call{Args: page0Args, Meta: mcp.Meta{ConversationID: string(cid)}}).Fit(utf8cap.Budget(8800))
+		var p0 struct {
+			TotalMatches int         `json:"totalMatches"`
+			Returned     int         `json:"returned"`
+			Hits         []store.Hit `json:"hits"`
+		}
+		if err := json.Unmarshal([]byte(p0Pay.Text), &p0); err != nil {
+			t.Fatal(err)
+		}
+		if p0.TotalMatches != 2 || p0.Returned != 1 || len(p0.Hits) != 1 {
+			t.Fatalf("page 0 expected totalMatches=2 returned=1 len=1, got %s", p0Pay.Text)
+		}
+
+		page1Args, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(cid), "scope": "session", "queries": []string{"PAGINATE_MARKER_R3"}, "limit": 1, "offset": 1})
+		p1Pay := d.callSearch(context.Background(), mcp.Call{Args: page1Args, Meta: mcp.Meta{ConversationID: string(cid)}}).Fit(utf8cap.Budget(8800))
+		var p1 struct {
+			TotalMatches int         `json:"totalMatches"`
+			Returned     int         `json:"returned"`
+			Hits         []store.Hit `json:"hits"`
+		}
+		if err := json.Unmarshal([]byte(p1Pay.Text), &p1); err != nil {
+			t.Fatal(err)
+		}
+		if p1.TotalMatches != 2 || p1.Returned != 1 || len(p1.Hits) != 1 || p1.Hits[0].SourceID == p0.Hits[0].SourceID {
+			t.Fatalf("page 1 expected distinct 2nd hit, got %s (p0=%s)", p1Pay.Text, p0.Hits[0].SourceID)
+		}
+	})
+
+	t.Run("omitted_failure_retrievable_after_unrelated_pass", func(t *testing.T) {
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "ws")
+		if err := os.MkdirAll(ws, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		db, err := store.Open(pathutil.Abs(filepath.Join(tmp, "s.db")), store.CreateIfMissing, store.ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+
+		sess := identity.SessionID("r3-faildetail")
+		one := 1
+		zero := 0
+		passedFalse := false
+		passedTrue := true
+
+		var failed []store.BatchCheckItem
+		for i := 1; i <= 36; i++ {
+			failed = append(failed, store.BatchCheckItem{
+				Name:           fmt.Sprintf("suite_%02d", i),
+				Command:        fmt.Sprintf("node --test suite_%02d.test.js", i),
+				ExitCode:       &one,
+				FailureExcerpt: fmt.Sprintf("FAILDETAIL%02d_%s", i, strings.Repeat("Z", 120)),
+			})
+		}
+		if _, err := db.RecordVerification(sess, store.Verification{
+			Kind:           "test",
+			RuleID:         "run_checks",
+			ExitCode:       &one,
+			Passed:         &passedFalse,
+			Outcome:        "fail",
+			FailedCommands: failed,
+			Worktree:       ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var passSrcID string
+		if err := db.Update(context.Background(), func(tx *store.Tx) error {
+			ref, iErr := tx.IndexContent(store.IndexInput{
+				SessionID: sess,
+				Worktree:  ws,
+				Agent:     "antigravity",
+				Kind:      "test",
+				Label:     "unrelated pass",
+				Content:   "1..1\nok 1 - unrelated pass\n",
+				Dedup:     true,
+			})
+			passSrcID = ref.SourceID
+			return iErr
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.RecordVerification(sess, store.Verification{
+			Kind:     "test",
+			Command:  "node --test unrelated.test.js",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			SourceID: passSrcID,
+			Worktree: ws,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		d := Deps{
+			Store:                    func() (*store.DB, error) { return db, nil },
+			Env:                      &config.MapEnv{Vars: map[string]string{}, HomeDir: tmp, CwdDir: ws},
+			BrainRoots:               []pathutil.Abs{pathutil.Abs(filepath.Join(tmp, "brain"))},
+			DisableDefaultBrainRoots: true,
+		}
+		resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sess)})
+		resPay := d.callResume(context.Background(), mcp.Call{Args: resArgs}).Fit(utf8cap.Budget(8800))
+		var resDoc struct {
+			SessionCheckpoint struct {
+				LastTest struct {
+					SourceID string `json:"sourceId"`
+				} `json:"lastTest"`
+			} `json:"sessionCheckpoint"`
+		}
+		if err := json.Unmarshal([]byte(resPay.Text), &resDoc); err != nil {
+			t.Fatal(err)
+		}
+		sid := resDoc.SessionCheckpoint.LastTest.SourceID
+		if sid == "" || sid == passSrcID {
+			t.Fatalf("expected lastTest.sourceId to point to unresolved failures snapshot, got %q (passSrcID=%q)", sid, passSrcID)
+		}
+		srchArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sess), "sourceId": sid, "queries": []string{"FAILDETAIL36"}})
+		srchPay := d.callSearch(context.Background(), mcp.Call{Args: srchArgs}).Fit(utf8cap.Budget(8800))
+		var srchDoc struct {
+			Returned int         `json:"returned"`
+			Hits     []store.Hit `json:"hits"`
+		}
+		if err := json.Unmarshal([]byte(srchPay.Text), &srchDoc); err != nil {
+			t.Fatal(err)
+		}
+		if srchDoc.Returned < 1 || len(srchDoc.Hits) < 1 {
+			t.Fatalf("expected >=1 hit for FAILDETAIL36 via sourceId=%q, got %s", sid, srchPay.Text)
+		}
+		expArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sess), "sourceId": srchDoc.Hits[0].SourceID, "ord": srchDoc.Hits[0].Ord})
+		expPay := d.callSearch(context.Background(), mcp.Call{Args: expArgs}).Fit(utf8cap.Budget(8800))
+		if !strings.Contains(expPay.Text, "FAILDETAIL36") {
+			t.Fatalf("expected expanded chunk to contain FAILDETAIL36, got %s", expPay.Text)
+		}
+	})
+
+	t.Run("symlinked_workspace_root_recovers_inside_and_blocks_escape", func(t *testing.T) {
+		tmp := t.TempDir()
+		wsReal := filepath.Join(tmp, "Real Workspace LongName")
+		outside := filepath.Join(tmp, "outside")
+		if err := os.MkdirAll(wsReal, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(outside, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsReal, "manual.txt"), []byte("inside\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("outside\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		wsLink := filepath.Join(tmp, "ws_link")
+		if err := os.Symlink(wsReal, wsLink); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		escapeLink := filepath.Join(wsReal, "escape_dir")
+		if err := os.Symlink(outside, escapeLink); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		if got := rhVisibleTargets([]string{filepath.Join(wsLink, "manual.txt")}, wsLink, nil); len(got) != 1 || got[0] != "manual.txt" {
+			t.Fatalf("expected [manual.txt] via symlinked root, got %v", got)
+		}
+		if got := rhVisibleTargets([]string{filepath.Join(wsLink, "escape_dir", "secret.txt")}, wsLink, nil); len(got) != 0 {
+			t.Fatalf("expected escaping symlink to be blocked, got %v", got)
+		}
+	})
 }

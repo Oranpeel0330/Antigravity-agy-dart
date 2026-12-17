@@ -118,7 +118,29 @@ type Session struct {
 	stdinEnded     bool
 	nextReqSeq     uint64
 	pendingRoots   map[string]*pendingRootsReq
+	resumeBarrier  chan struct{}
 	sendFn         func(outboundMsg) bool
+}
+
+func (s *Session) swapResumeBarrier(next chan struct{}) chan struct{} {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	prev := s.resumeBarrier
+	s.resumeBarrier = next
+	s.mu.Unlock()
+	return prev
+}
+
+func (s *Session) currentResumeBarrier() chan struct{} {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	cur := s.resumeBarrier
+	s.mu.Unlock()
+	return cur
 }
 
 func newSession(sendFn func(outboundMsg) bool) *Session {
@@ -445,6 +467,20 @@ func extractMethod(obj map[string]json.RawMessage) (method string, hasID bool) {
 	return method, hasID
 }
 
+func extractToolCallName(obj map[string]json.RawMessage) string {
+	paramsRaw, ok := obj["params"]
+	if !ok {
+		return ""
+	}
+	var params struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(paramsRaw, &params) != nil {
+		return ""
+	}
+	return params.Name
+}
+
 func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, useCL bool, send func(outboundMsg) bool, inFlight *sync.WaitGroup, sem chan struct{}) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -472,17 +508,41 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 			return
 		}
 
+		var waitBarrier, deferBarrier chan struct{}
+		if hasID && method == "tools/call" {
+			switch extractToolCallName(obj) {
+			case "ctx_resume":
+				deferBarrier = make(chan struct{})
+				waitBarrier = sess.swapResumeBarrier(deferBarrier)
+			case "ctx_search", "ctx_batch", "ctx_stats":
+				waitBarrier = sess.currentResumeBarrier()
+			}
+		}
+
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
+			if deferBarrier != nil {
+				close(deferBarrier)
+			}
 			return
 		}
 		inFlight.Add(1)
 		go func() {
 			defer func() {
+				if deferBarrier != nil {
+					close(deferBarrier)
+				}
 				<-sem
 				inFlight.Done()
 			}()
+			if waitBarrier != nil {
+				select {
+				case <-waitBarrier:
+				case <-ctx.Done():
+					return
+				}
+			}
 			if resp := s.handleMessage(ctx, sess, trimmed); resp != nil {
 				send(outboundMsg{payload: resp, useContentLength: useCL})
 			}
@@ -509,6 +569,7 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 		}
 		slots := make([]batchSlot, len(batch))
 		hasAsync := false
+		var batchHasResume, batchNeedsBarrier bool
 		for i, item := range batch {
 			slots[i].item = item
 			itemTrim := bytes.TrimSpace(item)
@@ -529,6 +590,14 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 						slots[i].resp = s.handleMessage(ctx, sess, itemTrim)
 						slots[i].done = true
 						continue
+					}
+					if hasID && method == "tools/call" {
+						switch extractToolCallName(obj) {
+						case "ctx_resume":
+							batchHasResume = true
+						case "ctx_search", "ctx_batch", "ctx_stats":
+							batchNeedsBarrier = true
+						}
 					}
 				}
 			}
@@ -551,17 +620,37 @@ func (s *Server) dispatchRaw(ctx context.Context, sess *Session, raw []byte, use
 			emitBatchResps()
 			return
 		}
+		var waitBarrier, deferBarrier chan struct{}
+		if batchHasResume {
+			deferBarrier = make(chan struct{})
+			waitBarrier = sess.swapResumeBarrier(deferBarrier)
+		} else if batchNeedsBarrier {
+			waitBarrier = sess.currentResumeBarrier()
+		}
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
+			if deferBarrier != nil {
+				close(deferBarrier)
+			}
 			return
 		}
 		inFlight.Add(1)
 		go func() {
 			defer func() {
+				if deferBarrier != nil {
+					close(deferBarrier)
+				}
 				<-sem
 				inFlight.Done()
 			}()
+			if waitBarrier != nil {
+				select {
+				case <-waitBarrier:
+				case <-ctx.Done():
+					return
+				}
+			}
 			for i := range slots {
 				if slots[i].done {
 					continue

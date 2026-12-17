@@ -661,6 +661,14 @@ func rhVisibleTargets(paths []string, cwd string, ig *ignore.Matcher) []string {
 	if len(paths) == 0 || cwd == "" {
 		return nil
 	}
+	logicalRoot, err := pathutil.Resolve("", cwd)
+	if err != nil {
+		logicalRoot = pathutil.Abs(filepath.Clean(cwd))
+	}
+	realRoot, err := pathutil.Real(logicalRoot)
+	if err != nil {
+		realRoot = logicalRoot
+	}
 	seen := make(map[string]bool, len(paths))
 	var out []string
 	for _, raw := range paths {
@@ -675,18 +683,24 @@ func rhVisibleTargets(paths []string, cwd string, ig *ignore.Matcher) []string {
 		if err != nil {
 			return nil
 		}
-		if !pathutil.Contains(pathutil.Abs(cwd), abs) {
+		inLogical := pathutil.Contains(logicalRoot, abs)
+		inReal := pathutil.Contains(realRoot, abs)
+		if !inLogical && !inReal {
 			return nil
 		}
 		if realP, err := pathutil.Real(abs); err == nil {
-			if !pathutil.Contains(pathutil.Abs(cwd), realP) {
+			if !pathutil.Contains(realRoot, realP) {
 				return nil
 			}
 		}
-		if rhHasSymlinkAncestor(cwd, abs) {
+		baseRoot := logicalRoot
+		if !inLogical && inReal {
+			baseRoot = realRoot
+		}
+		if rhHasSymlinkAncestor(string(baseRoot), abs) {
 			return nil
 		}
-		rel, err := filepath.Rel(cwd, string(abs))
+		rel, err := filepath.Rel(string(baseRoot), string(abs))
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, "../") {
 			return nil
 		}
@@ -723,7 +737,12 @@ func rhSameCwd(cwd, candidate string) bool {
 	if err != nil {
 		return false
 	}
-	return pathutil.Key(absCand) == pathutil.Key(absCwd)
+	if pathutil.Key(absCand) == pathutil.Key(absCwd) {
+		return true
+	}
+	realCand, e1 := pathutil.Real(absCand)
+	realCwd, e2 := pathutil.Real(absCwd)
+	return e1 == nil && e2 == nil && pathutil.Key(realCand) == pathutil.Key(realCwd)
 }
 
 func rhResultEnvelope(step map[string]any) map[string]any {

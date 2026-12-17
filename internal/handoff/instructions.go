@@ -126,12 +126,13 @@ var (
 	reReleaseMention    = regexp.MustCompile(`(?i)(?:发布|上线|部署|\b(?:release|publish|deploy|ship)\b)`)
 	reReleaseCondWords  = regexp.MustCompile(`(?i)(?:前不得|不得|禁止|不能|必须|才能|方可|才可|仅当|只有|除非|未经|等待|\b(?:must not|do not|don't|unless|until|only (?:if|after)|requires?|wait for)\b)`)
 
-	reTestStatus  = regexp.MustCompile(`(?i)^(?:(?:我(?:已|已经)?)?确认(?:验收)?测试(?:已|已经)?(?:通过|失败)|(?:i confirm(?: that)? |confirmed[: ,]+)?(?:the )?(?:acceptance )?tests? (?:have |has )?(?:passed|failed))$`)
-	reZhPhase     = regexp.MustCompile(`^(批次|阶段)\s+([\w.+-]{1,100})\s*(?:仍在进行(?:中)?|进行中|尚未开始|已经?开始|已经?结束|已经?完成|已经?暂停|已经?关闭)$`)
-	reEnPhase     = regexp.MustCompile(`(?i)^(?:the )?(batch|phase)\s+([\w.+-]{1,100})\s+(?:is (?:still |not )?(?:in progress|active|open|closed|complete)|has (?:begun|started|ended|finished|closed))$`)
-	reZhPhaseCond = regexp.MustCompile(`^(?:只有在|仅在|只在|仅当|在)(批次|阶段)\s+([\w.+-]{1,100})\s*(?:进行|有效|开放|开始|结束|完成)`)
-	reEnPhaseCond = regexp.MustCompile(`(?i)^(?:only (?:while|after|before)|while|until|after|before) (?:the )?(batch|phase)\s+([\w.+-]{1,100})(?:\s|,|$)`)
-	rePhasePermit = regexp.MustCompile(`(?i)(?:允许|可以|禁止|不得|授权|\b(?:may|authorized|allowed|must not|do not)\b)`)
+	reTestStatus     = regexp.MustCompile(`(?i)^(?:(?:我(?:已|已经)?)?确认(?:验收)?测试(?:已|已经)?(?:通过|失败)|(?:i confirm(?: that)? |confirmed[: ,]+)?(?:the )?(?:acceptance )?tests? (?:have |has )?(?:passed|failed))$`)
+	reKeepTestsGreen = regexp.MustCompile(`(?i)(?:^|:\s*)keep\s+(?:all\s+)?tests?\s+green$`)
+	reZhPhase        = regexp.MustCompile(`^(批次|阶段)\s+([\w.+-]{1,100})\s*(?:仍在进行(?:中)?|进行中|尚未开始|已经?开始|已经?结束|已经?完成|已经?暂停|已经?关闭)$`)
+	reEnPhase        = regexp.MustCompile(`(?i)^(?:the )?(batch|phase)\s+([\w.+-]{1,100})\s+(?:is (?:still |not )?(?:in progress|active|open|closed|complete)|has (?:begun|started|ended|finished|closed))$`)
+	reZhPhaseCond    = regexp.MustCompile(`^(?:只有在|仅在|只在|仅当|在)(批次|阶段)\s+([\w.+-]{1,100})\s*(?:进行|有效|开放|开始|结束|完成)`)
+	reEnPhaseCond    = regexp.MustCompile(`(?i)^(?:only (?:while|after|before)|while|until|after|before) (?:the )?(batch|phase)\s+([\w.+-]{1,100})(?:\s|,|$)`)
+	rePhasePermit    = regexp.MustCompile(`(?i)(?:允许|可以|禁止|不得|授权|\b(?:may|authorized|allowed|must not|do not)\b)`)
 
 	reQuoteExample   = regexp.MustCompile(`(?i)^(?:[「『“"'‘` + "`" + `]|(?:示例|例子|举例|引用|原文)[：:]|(?:example|e\.g\.|quote):)`)
 	reExtensionless  = regexp.MustCompile(`(?i)^(?:Dockerfile|Makefile|LICENSE|README|Gemfile|Rakefile|Procfile)$`)
@@ -786,6 +787,9 @@ func ClassifyRecoveryInstruction(text string) (RecoveryDecision, bool) {
 	}
 	if reTestStatus.MatchString(s) {
 		return RecoveryDecision{Kind: "test-status", Action: "tests"}, true
+	}
+	if reKeepTestsGreen.MatchString(s) {
+		return RecoveryDecision{Kind: transcript.InstructionRestriction, Action: "tests"}, true
 	}
 	if m := reZhPhase.FindStringSubmatch(s); len(m) == 3 {
 		return RecoveryDecision{Kind: "phase-status", Action: "phase", Target: "phase:" + m[2]}, true

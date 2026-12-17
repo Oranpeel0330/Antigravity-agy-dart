@@ -248,3 +248,23 @@ func TestNodeEntrypointArgumentOrderDistinct(t *testing.T) {
 		t.Fatalf("node a.mjs b.mjs must resolve itself")
 	}
 }
+
+func TestShardIdentityPreserved(t *testing.T) {
+	s1 := ExtractCheckIdentity("test", "shard1", "node --test --test-shard=1/2 a.test.js b.test.js")
+	s2 := ExtractCheckIdentity("test", "shard2", "node --test --test-shard=2/2 a.test.js b.test.js")
+	if s1.CheckKey == s2.CheckKey {
+		t.Fatalf("expected distinct CheckKeys for --test-shard=1/2 vs 2/2, both got %q", s1.CheckKey)
+	}
+	if DoesPassResolveFailure(s2, s1) {
+		t.Fatalf("passing shard 2/2 must NOT resolve failing shard 1/2")
+	}
+	if !DoesPassResolveFailure(s1, s1) {
+		t.Fatalf("passing shard 1/2 must resolve failing shard 1/2")
+	}
+
+	g1 := ExtractCheckIdentity("test", "", "vitest run --shard 1/2 a.test.ts")
+	g2 := ExtractCheckIdentity("test", "", "vitest run --shard 2/2 a.test.ts")
+	if g1.CheckKey == g2.CheckKey || DoesPassResolveFailure(g2, g1) {
+		t.Fatalf("expected --shard 1/2 and 2/2 to be distinct, got %q vs %q", g1.CheckKey, g2.CheckKey)
+	}
+}

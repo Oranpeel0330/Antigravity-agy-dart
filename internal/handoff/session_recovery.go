@@ -2,7 +2,9 @@ package handoff
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -302,6 +304,9 @@ func probeStepTail(txPath pathutil.Abs, convID string) (map[string]agedProbeProo
 			txt := extractStepAnyText(m["content"])
 			if txt == "" {
 				txt = extractStepAnyText(m["user_input"])
+			}
+			if txt == "" {
+				txt = extractStepAnyText(m["userInput"])
 			}
 			if txt == "" {
 				txt = extractStepAnyText(m["text"])
@@ -718,88 +723,96 @@ func detectExplicitCompactionMap(m map[string]any) bool {
 	return tUpper == "CHECKPOINT" || tUpper == "COMPACTION" || tUpper == "COMPACT"
 }
 
-func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []recoveryStep, incomplete bool) {
+func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []recoveryStep, incomplete bool, scanTruncated bool) {
 	if txPath == "" {
-		return nil, false
+		return nil, false, false
 	}
 	f, err := os.Open(string(txPath))
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		tr := strings.TrimSpace(scanner.Text())
-		if tr == "" {
-			continue
-		}
-		if tr[0] != '{' {
-			incomplete = true
-			continue
-		}
-		var m map[string]any
-		if json.Unmarshal([]byte(tr), &m) != nil || m == nil {
-			incomplete = true
-			continue
-		}
-		if !stepBelongsToConv(m, convID) {
-			continue
-		}
-		tUpper := strings.TrimPrefix(strings.ToUpper(strAny(m["type"])), "CORTEX_STEP_TYPE_")
-		role := strings.ToLower(strAny(m["role"]))
-		tsMs, hasTs := parseStepTimeMs(m)
-		stepIdx, hasIdx := parseStepIndexAny(m)
-		isCompact := detectExplicitCompactionMap(m)
+	reader := bufio.NewReaderSize(f, 64*1024)
+	for {
+		lineBytes, readErr := reader.ReadBytes('\n')
+		if len(lineBytes) > 0 {
+			trimmed := bytes.TrimSpace(lineBytes)
+			if len(trimmed) > 0 {
+				if trimmed[0] != '{' {
+					incomplete = true
+					scanTruncated = true
+				} else {
+					var m map[string]any
+					if json.Unmarshal(trimmed, &m) != nil || m == nil {
+						incomplete = true
+						scanTruncated = true
+					} else if stepBelongsToConv(m, convID) {
+						tUpper := strings.TrimPrefix(strings.ToUpper(strAny(m["type"])), "CORTEX_STEP_TYPE_")
+						role := strings.ToLower(strAny(m["role"]))
+						tsMs, hasTs := parseStepTimeMs(m)
+						stepIdx, hasIdx := parseStepIndexAny(m)
+						isCompact := detectExplicitCompactionMap(m)
 
-		var hasUser bool
-		var userText, normKey string
-		if !transcript.IsNonHumanSourceStep(m) &&
-			(tUpper == "USER_INPUT" || tUpper == "USER" || tUpper == "USER_MESSAGE" || (tUpper == "" && role == "user")) {
-			rawTxt := extractStepAnyText(m["content"])
-			if rawTxt == "" {
-				rawTxt = extractStepAnyText(m["user_input"])
-			}
-			if rawTxt == "" {
-				rawTxt = extractStepAnyText(m["userInput"])
-			}
-			if rawTxt == "" {
-				rawTxt = extractStepAnyText(m["text"])
-			}
-			unwrapped := strings.TrimSpace(transcript.UnwrapUserRequestText(rawTxt))
-			if transcript.IsSlashCompactText(unwrapped) {
-				isCompact = true
-			} else if unwrapped != "" && !reKeepaliveBody.MatchString(unwrapped) {
-				hasUser = true
-				userText = unwrapped
-				normKey = normalizeConstraintDedupKey(unwrapped)
+						var hasUser bool
+						var userText, normKey string
+						if !transcript.IsNonHumanSourceStep(m) &&
+							(tUpper == "USER_INPUT" || tUpper == "USER" || tUpper == "USER_MESSAGE" || (tUpper == "" && role == "user")) {
+							rawTxt := extractStepAnyText(m["content"])
+							if rawTxt == "" {
+								rawTxt = extractStepAnyText(m["user_input"])
+							}
+							if rawTxt == "" {
+								rawTxt = extractStepAnyText(m["userInput"])
+							}
+							if rawTxt == "" {
+								rawTxt = extractStepAnyText(m["text"])
+							}
+							unwrapped := strings.TrimSpace(transcript.UnwrapUserRequestText(rawTxt))
+							if transcript.IsSlashCompactText(unwrapped) {
+								isCompact = true
+							} else if unwrapped != "" && !reKeepaliveBody.MatchString(unwrapped) {
+								hasUser = true
+								userText = unwrapped
+								normKey = normalizeConstraintDedupKey(unwrapped)
+							}
+						}
+
+						var plan *nativePlanSnapshot
+						if tasks, partial, isPlan := parseUpdateStepsFromStepMap(m); isPlan {
+							plan = &nativePlanSnapshot{tasks: tasks, partial: partial, found: true}
+						}
+
+						rawStr := ""
+						if hasUser || isCompact || plan != nil || len(trimmed) <= 64*1024 {
+							rawStr = string(trimmed)
+						}
+						steps = append(steps, recoveryStep{
+							raw:       rawStr,
+							stepType:  tUpper,
+							tsMs:      tsMs,
+							hasTs:     hasTs,
+							stepIdx:   stepIdx,
+							hasIdx:    hasIdx,
+							normKey:   normKey,
+							userText:  userText,
+							hasUser:   hasUser,
+							isCompact: isCompact,
+							plan:      plan,
+						})
+					}
+				}
 			}
 		}
-
-		var plan *nativePlanSnapshot
-		if tasks, partial, isPlan := parseUpdateStepsFromStepMap(m); isPlan {
-			plan = &nativePlanSnapshot{tasks: tasks, partial: partial, found: true}
+		if readErr != nil {
+			if readErr != io.EOF {
+				incomplete = true
+				scanTruncated = true
+			}
+			break
 		}
-
-		steps = append(steps, recoveryStep{
-			raw:       tr,
-			stepType:  tUpper,
-			tsMs:      tsMs,
-			hasTs:     hasTs,
-			stepIdx:   stepIdx,
-			hasIdx:    hasIdx,
-			normKey:   normKey,
-			userText:  userText,
-			hasUser:   hasUser,
-			isCompact: isCompact,
-			plan:      plan,
-		})
 	}
-	if scanner.Err() != nil {
-		incomplete = true
-	}
-	return steps, incomplete
+	return steps, incomplete, scanTruncated
 }
 
 func planSnapshotsEqual(a, b *recoveryStep) bool {
@@ -824,25 +837,27 @@ func planSnapshotsEqual(a, b *recoveryStep) bool {
 }
 
 type reconciledRecoveryData struct {
-	texts      []string
-	incomplete bool
-	disputed   bool
-	plan       nativePlanSnapshot
+	texts         []string
+	incomplete    bool
+	scanTruncated bool
+	disputed      bool
+	plan          nativePlanSnapshot
 }
 
 // reconcileMirroredTranscripts merges primary (transcript.jsonl) and optional archive
 // (transcript_full.jsonl) chronologically by timestamp / aligned step_index, matching
 // Node be62a66's reconcileRecoverySteps semantics for both user instructions and update_steps.
 func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) reconciledRecoveryData {
-	live, incLive := readRecoveryStepsFromFile(primary, convID)
+	live, incLive, truncLive := readRecoveryStepsFromFile(primary, convID)
 	var archive []recoveryStep
-	var incArchive bool
+	var incArchive, truncArchive bool
 	if full != "" && full != primary {
-		archive, incArchive = readRecoveryStepsFromFile(full, convID)
+		archive, incArchive, truncArchive = readRecoveryStepsFromFile(full, convID)
 	}
 
 	out := reconciledRecoveryData{
-		incomplete: incLive || incArchive,
+		incomplete:    incLive || incArchive,
+		scanTruncated: truncLive || truncArchive,
 	}
 
 	if full == "" || full == primary {
@@ -1103,9 +1118,12 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 		reconciled = reconcileMirroredTranscripts(opts.TranscriptPath, "", string(safeID))
 	}
 
-	cRes := extractUserConstraints(reconciled.texts, opts.ConstraintDetail, reconciled.disputed)
+	if reconciled.scanTruncated {
+		reconciled.texts = nil
+	}
+	cRes := extractUserConstraints(reconciled.texts, opts.ConstraintDetail, reconciled.disputed || reconciled.scanTruncated)
 	if !opts.ConstraintDetail {
-		cFull := extractUserConstraints(reconciled.texts, true, reconciled.disputed)
+		cFull := extractUserConstraints(reconciled.texts, true, reconciled.disputed || reconciled.scanTruncated)
 		res.FullUserConstraints = cFull.Rules
 	} else {
 		res.FullUserConstraints = cRes.Rules

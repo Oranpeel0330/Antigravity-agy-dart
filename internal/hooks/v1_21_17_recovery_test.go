@@ -142,7 +142,7 @@ func TestPostToolUseGitCommitClearsVerificationFailures(t *testing.T) {
 		t.Fatalf("dry-run commit should not clear failure: %+v", cp.LastTest)
 	}
 
-	// Clean commit MUST clear failure.
+	// Clean commit MUST NOT clear failure (git commit does not verify tests).
 	code, out, errStr = runHookJSON(t, PostToolUse, map[string]any{
 		"conversationId": "conv-commit",
 		"cwd":            ws,
@@ -155,8 +155,8 @@ func TestPostToolUseGitCommitClearsVerificationFailures(t *testing.T) {
 	db, _ = store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
 	cp, _ = db.Checkpoint(identity.SessionID("conv-commit"))
 	_ = db.Close()
-	if cp.LastTest == nil || !cp.LastTest.OK || cp.LastTest.Outcome != "pass" {
-		t.Fatalf("clean git commit should clear failing checkpoint, got %+v", cp.LastTest)
+	if cp.LastTest == nil || cp.LastTest.OK || cp.LastTest.Outcome != "fail" {
+		t.Fatalf("clean git commit must NOT clear failing checkpoint, got %+v", cp.LastTest)
 	}
 }
 
@@ -591,5 +591,80 @@ func TestPreInvocationReconciledClearedPlanDoesNotFallBackToStaleSegmentTasks(t 
 	txt := steps[0].(map[string]any)["systemMessage"].(map[string]any)["systemMessage"].(string)
 	if strings.Contains(txt, "- Open tasks:") || strings.Contains(txt, "old-live") {
 		t.Fatalf("stale pending plan task must not reappear after transcript_full.jsonl cleared it, got:\n%s", txt)
+	}
+}
+
+func TestApplyEditsDryRunAndMissingVerifyOutputDoNotClear(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(ws, "ctx.db")
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                dbPath,
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+	sess := "conv-apply-verify"
+
+	// Record failing run_checks.
+	code, out, errStr := runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": sess,
+		"cwd":            ws,
+		"tool_name":      "mcp_agy-dart_fast_run_checks",
+		"tool_input":     map[string]any{"cwd": ws, "commands": []any{map[string]any{"name": "A", "command": "node --test a.test.js"}}},
+		"tool_response":  map[string]any{"output": "Checks: 0/1 passed, 1 failed\n## [FAIL (exit 1)] A\n$ node --test a.test.js\nERR_FAIL", "isError": false},
+	}, env)
+	_ = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+	// dryRun: true must NOT clear.
+	code, out, errStr = runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": sess,
+		"cwd":            ws,
+		"tool_name":      "mcp_agy-dart_fast_apply_edits",
+		"tool_input":     map[string]any{"cwd": ws, "dryRun": true, "verify": "node --test a.test.js"},
+		"tool_response":  map[string]any{"output": "Dry-run: 1 file would be modified.", "isError": false},
+	}, env)
+	_ = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+	db, _ := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	cp, _ := db.Checkpoint(identity.SessionID(sess))
+	_ = db.Close()
+	if cp.LastTest == nil || cp.LastTest.OK {
+		t.Fatalf("dryRun apply_edits must NOT clear failing test, got %+v", cp.LastTest)
+	}
+
+	// Non-dryRun without Verify PASS output must NOT clear.
+	code, out, errStr = runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": sess,
+		"cwd":            ws,
+		"tool_name":      "mcp_agy-dart_fast_apply_edits",
+		"tool_input":     map[string]any{"cwd": ws, "dryRun": false, "verify": "node --test a.test.js"},
+		"tool_response":  map[string]any{"output": "Applied 1 edit to a.js", "isError": false},
+	}, env)
+	_ = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+	db, _ = store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	cp, _ = db.Checkpoint(identity.SessionID(sess))
+	_ = db.Close()
+	if cp.LastTest == nil || cp.LastTest.OK {
+		t.Fatalf("apply_edits without verify output must NOT clear failing test, got %+v", cp.LastTest)
+	}
+
+	// Explicit Verify PASS: output MUST clear.
+	code, out, errStr = runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": sess,
+		"cwd":            ws,
+		"tool_name":      "mcp_agy-dart_fast_apply_edits",
+		"tool_input":     map[string]any{"cwd": ws, "dryRun": false, "verify": "node --test a.test.js"},
+		"tool_response":  map[string]any{"output": "Applied 1 edit to a.js\nVerify PASS: node --test a.test.js", "isError": false},
+	}, env)
+	_ = assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+	db, _ = store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	cp, _ = db.Checkpoint(identity.SessionID(sess))
+	_ = db.Close()
+	if cp.LastTest == nil || !cp.LastTest.OK || cp.LastTest.UnresolvedCount != 0 {
+		t.Fatalf("explicit Verify PASS must clear failing test, got %+v", cp.LastTest)
 	}
 }

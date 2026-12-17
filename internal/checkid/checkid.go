@@ -338,12 +338,25 @@ func collectArgsWithPositional(args []string, consumeUnknownLongFlagValues, sort
 					if val != "" {
 						filters = append(filters, val)
 					}
+				} else if flagName == "--shard" || flagName == "--test-shard" {
+					if tr := strings.TrimSpace(val); tr != "" {
+						filters = append(filters, "shard:"+tr)
+					}
 				}
 				continue
 			}
 			if tok == "--run" || tok == "-run" || tok == "--grep" || tok == "--filter" || tok == "--test-name-pattern" || tok == "-k" {
 				if i+1 < len(args) {
 					filters = append(filters, args[i+1])
+					i++
+				}
+				continue
+			}
+			if tok == "--shard" || tok == "--test-shard" {
+				if i+1 < len(args) {
+					if tr := strings.TrimSpace(args[i+1]); tr != "" {
+						filters = append(filters, "shard:"+tr)
+					}
 					i++
 				}
 				continue

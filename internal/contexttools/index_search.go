@@ -919,7 +919,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 			if !identityMismatch && isInstructionSource && d.issuedInstructions != nil {
 				if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
 					if ent.convID == "" || ent.convID == directConvID {
-						matched = handoff.MatchInstructionSource(ent.src, queries, limit)
+						matched = handoff.MatchInstructionSource(ent.src, queries, len(ent.src.Chunks))
 					}
 				}
 			}
@@ -934,12 +934,15 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 				if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
 					_, prevOmitted := handoff.BuildInstructionPreview(rec.FullUserConstraints, nil)
 					src := handoff.BuildInstructionSource(string(directConvID), string(cr.Logical()), rec.FullUserConstraints, prevOmitted || rec.UserConstraintsOmitted)
-					matched = handoff.MatchInstructionSource(src, queries, limit)
+					matched = handoff.MatchInstructionSource(src, queries, len(src.Chunks))
 				}
 			}
-			for _, mh := range matched {
-				res.Hits = append(res.Hits, mh)
-				res.TotalMatches++
+			priorMatches := res.TotalMatches
+			res.TotalMatches += len(matched)
+			for i, mh := range matched {
+				if priorMatches+i >= offset && len(res.Hits) < limit {
+					res.Hits = append(res.Hits, mh)
+				}
 			}
 		}
 	}

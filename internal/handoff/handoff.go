@@ -127,13 +127,12 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 
 	var constraints []string
 	if confirmedConv && opts.TranscriptPath != "" {
-		if rec, err := transcript.RecoverUserInstructions(opts.TranscriptPath); err == nil && len(rec.Instructions) > 0 {
-			texts := make([]string, 0, len(rec.Instructions))
-			for _, ins := range rec.Instructions {
-				texts = append(texts, ins.Text)
-			}
-			constraints = ExtractUserConstraintsWithMeta(texts, false).Rules
-		}
+		rec := RecoverSession(RecoverSessionOptions{
+			ConvID:           identity.ConvID(sid),
+			TranscriptPath:   opts.TranscriptPath,
+			ConstraintDetail: false,
+		})
+		constraints = rec.UserConstraints
 	}
 
 	openTasks := cleanStringList(opts.OpenTasks, 8)
@@ -1590,6 +1589,12 @@ func extractStepAnyText(v any) string {
 		}
 		if c, ok := x["content"]; ok {
 			return extractStepAnyText(c)
+		}
+		if items, ok := x["items"]; ok {
+			return extractStepAnyText(items)
+		}
+		if parts, ok := x["parts"]; ok {
+			return extractStepAnyText(parts)
 		}
 	}
 	return ""

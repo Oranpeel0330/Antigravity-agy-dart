@@ -186,9 +186,6 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		ensureUnresolvedFailuresSourceID(ctx, db, sessionID, string(cr.Logical()), &cp)
 	}
 	fullRules := rec.FullUserConstraints
-	if len(fullRules) == 0 {
-		fullRules = brief.UserConstraints
-	}
 	effOpenTasks := rec.OpenTasks
 	effOpenTasksOmitted := rec.OpenTasksOmitted
 	if !rec.OpenTasksResolved && len(effOpenTasks) == 0 && !effOpenTasksOmitted && len(brief.OpenTasks) > 0 {
@@ -395,14 +392,17 @@ func ensureUnresolvedFailuresSourceID(ctx context.Context, db *store.DB, session
 		{label: "lastBuild:unresolvedFailures", slot: cp.LastBuild},
 	} {
 		slot := pair.slot
-		if slot == nil || slot.SourceID != "" || len(slot.UnresolvedFailures) == 0 {
+		if slot == nil || len(slot.UnresolvedFailures) == 0 {
 			continue
 		}
 		raw, err := json.Marshal(slot.UnresolvedFailures)
 		if err != nil {
 			continue
 		}
-		if len(slot.UnresolvedFailures) <= 5 && len(raw) <= 1500 {
+		if !slot.OK && slot.SourceID != "" && len(slot.UnresolvedFailures) <= 5 && len(raw) <= 1500 {
+			continue
+		}
+		if !slot.OK && slot.SourceID == "" && len(slot.UnresolvedFailures) <= 5 && len(raw) <= 1500 {
 			continue
 		}
 		_ = db.Update(ctx, func(tx *store.Tx) error {

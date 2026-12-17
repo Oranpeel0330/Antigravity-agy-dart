@@ -377,18 +377,6 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 	var wholeConstraints []string
 	constraintsOmitted := rec.UserConstraintsOmitted
 	rawSource := rec.UserConstraints
-	if len(rawSource) == 0 && txPath != "" {
-		if res, err := transcript.RecoverUserInstructions(txPath); err == nil && len(res.Instructions) > 0 {
-			texts := make([]string, 0, len(res.Instructions))
-			for _, ins := range res.Instructions {
-				texts = append(texts, ins.Text)
-			}
-			cMeta := handoff.ExtractUserConstraintsWithMeta(texts, false)
-			rawSource = cMeta.Rules
-			rec.HasUserDecision = cMeta.HasUserDecision
-			constraintsOmitted = cMeta.Incomplete
-		}
-	}
 	totalRuleCount := len(rec.FullUserConstraints)
 	if len(rawSource) > totalRuleCount {
 		totalRuleCount = len(rawSource)

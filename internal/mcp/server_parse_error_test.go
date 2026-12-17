@@ -82,3 +82,61 @@ func TestServerShortNDJSONFrameDoesNotBlockWaitingFor16Bytes(t *testing.T) {
 	_ = inW.Close()
 	<-done
 }
+
+func TestPipelinedResumeBeforeSearchOrdering(t *testing.T) {
+	resumeEntered := make(chan struct{})
+	releaseResume := make(chan struct{})
+	var eventsMu bytes.Buffer
+	resumedDone := false
+
+	srv := NewServer(Options{
+		Name:    "test",
+		Version: "1.0.0",
+		Tools: []Tool{
+			{
+				Name: "ctx_resume",
+				Call: func(ctx context.Context, c Call) Reply {
+					close(resumeEntered)
+					<-releaseResume
+					resumedDone = true
+					eventsMu.WriteString("resume;")
+					return Text("ok-resume")
+				},
+			},
+			{
+				Name: "ctx_search",
+				Call: func(ctx context.Context, c Call) Reply {
+					if !resumedDone {
+						eventsMu.WriteString("search-before-resume;")
+					} else {
+						eventsMu.WriteString("search;")
+					}
+					return Text("ok-search")
+				},
+			},
+		},
+	})
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan int, 1)
+	go func() {
+		done <- srv.ServeStream(context.Background(), inR, outW)
+		_ = outW.Close()
+	}()
+
+	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`+"\n")
+	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ctx_resume","arguments":{}}}`+"\n")
+	<-resumeEntered
+	_, _ = io.WriteString(inW, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ctx_search","arguments":{}}}`+"\n")
+	// Give the read loop a moment to dispatch ctx_search; it must block on ctx_resume's barrier.
+	time.Sleep(50 * time.Millisecond)
+	close(releaseResume)
+	_ = inW.Close()
+
+	_, _ = io.ReadAll(outR)
+	<-done
+	if eventsMu.String() != "resume;search;" {
+		t.Fatalf("expected resume;search;, got %q", eventsMu.String())
+	}
+}

@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -1105,6 +1106,133 @@ func TestChainedCdAFailsPassBOnlyLeavesAUnresolved(t *testing.T) {
 		}
 		if cpAfterB.LastTest == nil || cpAfterB.LastTest.UnresolvedCount != 0 || len(cpAfterB.LastTest.UnresolvedFailures) != 0 {
 			t.Fatalf("expected all failures resolved after passing B, got %+v", cpAfterB.LastTest)
+		}
+	})
+}
+
+func TestSingleLineCompoundRunChecksAndPartialMissingDetails(t *testing.T) {
+	t.Run("single_line_compound_run_checks", func(t *testing.T) {
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "ws")
+		if err := os.MkdirAll(filepath.Join(ws, "a"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(ws, "b"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		db, err := Open(pathutil.Abs(filepath.Join(tmp, "s.db")), CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+
+		sess := identity.SessionID("s-compound-rc")
+		one := 1
+		zero := 0
+		passedFalse := false
+		passedTrue := true
+
+		cpFail, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			RuleID:   "run_checks",
+			ExitCode: &one,
+			Passed:   &passedFalse,
+			Outcome:  "fail",
+			FailedCommands: []BatchCheckItem{
+				{Name: "ab", Command: "cd a && npm test && cd ../b && npm test", ExitCode: &one, FailureExcerpt: "ERR_A"},
+			},
+			Worktree: ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cpFail.LastTest == nil || cpFail.LastTest.UnresolvedCount != 2 {
+			t.Fatalf("expected single-line compound run_checks to expand to 2 unresolved items, got %+v", cpFail.LastTest)
+		}
+
+		cpAfterB, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			RuleID:   "run_checks",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			PassedCommands: []BatchCheckItem{
+				{Name: "only-b", Command: "cd b && npm test"},
+			},
+			Worktree: ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cpAfterB.LastTest == nil || cpAfterB.LastTest.UnresolvedCount != 1 {
+			t.Fatalf("passing only B must leave A unresolved, got %+v", cpAfterB.LastTest)
+		}
+	})
+
+	t.Run("partial_missing_details_3_to_2", func(t *testing.T) {
+		tmp := t.TempDir()
+		ws := filepath.Join(tmp, "ws")
+		if err := os.MkdirAll(ws, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		db, err := Open(pathutil.Abs(filepath.Join(tmp, "s.db")), CreateIfMissing, ServerProfile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+
+		sess := identity.SessionID("s-partial-3-2")
+		one := 1
+		zero := 0
+		passedFalse := false
+		passedTrue := true
+
+		cpFail, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			RuleID:   "run_checks",
+			ExitCode: &one,
+			Passed:   &passedFalse,
+			Outcome:  "fail",
+			BatchCommands: []BatchCheckItem{
+				{Name: "A", Command: "node --test a.test.js"},
+				{Name: "B", Command: "node --test b.test.js"},
+				{Name: "C", Command: "node --test c.test.js"},
+			},
+			FailedCommands: []BatchCheckItem{
+				{Name: "A", Command: "node --test a.test.js", ExitCode: &one, FailureExcerpt: "ERR_PARTIAL_A"},
+			},
+			BatchTotalCount:     3,
+			MissingDetails:      true,
+			MissingFailureCount: 2,
+			Worktree:            ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cpFail.LastTest == nil || cpFail.LastTest.UnresolvedCount != 3 || len(cpFail.LastTest.UnresolvedFailures) != 3 {
+			t.Fatalf("expected unresolvedCount=3 (A + 2 missing-detail items), got %+v", cpFail.LastTest)
+		}
+
+		cpRetryA, err := db.RecordVerification(sess, Verification{
+			Kind:     "test",
+			RuleID:   "run_checks",
+			ExitCode: &zero,
+			Passed:   &passedTrue,
+			Outcome:  "pass",
+			BatchCommands: []BatchCheckItem{
+				{Name: "A", Command: "node --test a.test.js"},
+			},
+			PassedCommands: []BatchCheckItem{
+				{Name: "A", Command: "node --test a.test.js"},
+			},
+			BatchTotalCount: 1,
+			Worktree:        ws,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cpRetryA.LastTest == nil || cpRetryA.LastTest.UnresolvedCount != 2 || len(cpRetryA.LastTest.UnresolvedFailures) != 2 {
+			t.Fatalf("expected unresolvedCount=2 after A passes, got %+v", cpRetryA.LastTest)
 		}
 	})
 }
