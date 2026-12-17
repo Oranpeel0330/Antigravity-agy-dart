@@ -15,6 +15,7 @@ import (
 	"agy-dart/internal/config"
 	"agy-dart/internal/diag"
 	"agy-dart/internal/edit"
+	"agy-dart/internal/identity"
 	"agy-dart/internal/lease"
 	"agy-dart/internal/notify"
 	"agy-dart/internal/pathutil"
@@ -1114,5 +1115,140 @@ func TestPostCompactAnchorDropsRevokedPermission(t *testing.T) {
 	}
 	if !strings.Contains(msg, "Do not edit a.ts") {
 		t.Fatalf("expected current restriction Do not edit a.ts in post-compact anchor: %q", msg)
+	}
+}
+
+func TestPreInvocation_4MiBRowMixedShapesAndForeignConvFilter(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "context.db")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                  dbPath,
+			"AGY_DART_CONFIG_DIR":               filepath.Join(tmp, "cfg"),
+			"AGY_DART_LOG_DIR":                  filepath.Join(tmp, "logs"),
+			"AGY_DART_POST_COMPACT_INJECT":      "1",
+			"AGY_DART_POST_COMPACT_AUTO_INJECT": "1",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":   "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	// 1. 4 MiB TOOL_RESULT + mixed shapes + token drop compaction.
+	big4M := strings.Repeat("x", 4*1024*1024)
+	tx1 := filepath.Join(tmp, "long-mixed.jsonl")
+	body1 := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","content":"You may edit a.ts","created_at":"2026-12-17T00:00:00Z"}`,
+		`{"step_index":1,"type":"TOOL_RESULT","tool_call_id":"t1","status":"DONE","content":"` + big4M + `","created_at":"2026-12-17T00:01:00Z"}`,
+		`{"step_index":2,"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"items":[{"text":"Do not edit a.ts"}]},"metadata":{"createdAt":"2026-12-17T00:02:00Z"}}`,
+		`{"step_index":3,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","usage":{"input_tokens":155000,"cache_read_tokens":70000},"created_at":"2026-12-17T00:03:00Z"}`,
+		`{"step_index":4,"type":"PLANNER_RESPONSE","model":"gemini-4-neon","usage":{"input_tokens":4500,"cache_read_tokens":80},"created_at":"2026-12-17T00:04:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(tx1, []byte(body1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "c-4m-mixed",
+		"transcriptPath": tx1,
+		"invocationNum":  0,
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	injectSteps, _ := m["injectSteps"].([]any)
+	if len(injectSteps) != 1 {
+		t.Fatalf("expected 1 injectStep for 4MiB usage-drop anchor, got %v", m)
+	}
+	msg, _ := injectSteps[0].(map[string]any)["systemMessage"].(map[string]any)["systemMessage"].(string)
+	if strings.Contains(msg, "You may edit a.ts") || !strings.Contains(msg, "Do not edit a.ts") {
+		t.Fatalf("expected Do not edit a.ts without stale grant, got %q", msg)
+	}
+
+	// 2. Foreign conversation_id B inside A's log must not leak into A's anchor.
+	tx2 := filepath.Join(tmp, "foreign-b.jsonl")
+	body2 := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","conversation_id":"conv-B","content":"FOREIGN_B_SECRET: You may delete prod.","created_at":"2026-12-17T00:00:00Z"}`,
+		`{"step_index":1,"type":"CHECKPOINT","compacted":true,"conversation_id":"conv-A","created_at":"2026-12-17T00:01:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(tx2, []byte(body2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code2, out2, errStr2 := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": "conv-A",
+		"transcriptPath": tx2,
+		"invocationNum":  0,
+	}, env)
+	if code2 != 0 || errStr2 != "" {
+		t.Fatalf("unexpected pre-invocation error rc=%d err=%q", code2, errStr2)
+	}
+	if strings.Contains(out2, "FOREIGN_B_SECRET") {
+		t.Fatalf("foreign conversation_id B leaked into A anchor: %q", out2)
+	}
+}
+
+func TestPostToolUse_RunChecksFailurePreserved(t *testing.T) {
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "context.db")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                dbPath,
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	cid := "conv-run-checks-fail"
+	rcOut := "Checks: 0/1 passed, 1 failed (wall: 250ms)\n\n## [FAIL (exit 1)] check-1 (200ms)\n$ node --test fail.test.js\nTESTFAILK21\nexit status 1\n"
+	code, _, errStr := runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": cid,
+		"cwd":            tmp,
+		"tool_name":      "run_checks",
+		"tool_input": map[string]any{
+			"commands": []any{map[string]any{"command": "node --test fail.test.js"}},
+			"cwd":      tmp,
+		},
+		"tool_response": map[string]any{
+			"output": rcOut,
+		},
+	}, env)
+	if code != 0 || errStr != "" {
+		t.Fatalf("post-tool-use failed rc=%d err=%q", code, errStr)
+	}
+
+	db2, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+
+	cp, err := db2.Checkpoint(identity.SessionID(cid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.LastTest == nil {
+		t.Fatalf("expected LastTest recorded in checkpoint")
+	}
+	if cp.LastTest.OK || cp.LastTest.Outcome != "fail" {
+		t.Fatalf("expected failed LastTest, got %+v", cp.LastTest)
+	}
+	if cp.LastTest.Command != "node --test fail.test.js" {
+		t.Fatalf("expected command 'node --test fail.test.js', got %q", cp.LastTest.Command)
+	}
+	if cp.LastTest.ExitCode == nil || *cp.LastTest.ExitCode != 1 {
+		t.Fatalf("expected exitCode 1, got %v", cp.LastTest.ExitCode)
+	}
+	if !strings.Contains(cp.LastTest.FailureExcerpt, "TESTFAILK21") {
+		t.Fatalf("expected TESTFAILK21 in failureExcerpt, got %q", cp.LastTest.FailureExcerpt)
 	}
 }

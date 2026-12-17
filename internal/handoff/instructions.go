@@ -153,6 +153,7 @@ var (
 	reNeedsConfirmation            = regexp.MustCompile(`(?i)(?:等待?|等到|须经|需经|待)(?:我|本人|用户|人工|审批人|负责人|再次|明确|最终|的|\s){0,8}(?:确认|批准|审批|同意|授权)|(?:确认|批准|审批|同意|授权)(?:后|之后)(?:才|方)|\b(?:wait for|pending|subject to|until|requires?) (?:my |your |explicit |final )?(?:confirmation|approval|authorization|consent)\b`)
 	reExampleScopeZh               = regexp.MustCompile(`^(?:((?:上|前)(?:一)?句(?:话)?|(?:上面|前面)那句(?:话)?)|以上|上面|上述|前面)(?:的?(?:内容|文字|指令|命令))?\s*(?:仅仅?|只|都只)?(?:(?:是|为|作(?:为)?)(?:一[个条])?(?:错误)?(?:示例|例子|举例|引用|原文)|供参考)`)
 	reExampleScopeEn               = regexp.MustCompile(`(?i)^(?:the )?(?:(previous|preceding|last) (?:sentence|line|instruction)|above(?: text)?) (?:is|was) (?:(?:just|only|merely) )?(?:an? )?(?:example|illustration|quotation)\b`)
+	reStandingDirectiveEN          = regexp.MustCompile(`(?i)^(?:please\s+)?always\s+(?:enforce|keep|require|follow|maintain|preserve|apply|check|verify)\b`)
 	reClauseSep                    = regexp.MustCompile(`(?i)[,，]\s*(?:同时|然后|另外|并且|并|但是|但|(?:and(?: then)?|but|then|also)\s+)?`)
 	reHoldWait                     = regexp.MustCompile(`^(.*?)(?:必须|需要|还要|须|要|需|请)?(?:先)?(?:等待?|等到|待)(?:我|本人|用户)?(?:明确|再次)?(?:确认|批准|同意)(?:后|之后)?(?:才能开始|才能执行|方可执行)?$`)
 	reHoldAfter                    = regexp.MustCompile(`^(?:请)?(?:等待?|等到|待)(?:我|用户)?(?:明确|再次)?(?:确认|批准|同意)后(?:才|再|才能)(.+)$`)
@@ -1138,6 +1139,7 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 							})
 						}
 					} else if hasDec || commandLimit(spanMatchTrig) || hasExplicitProhibition(spanMatchTrig, text) ||
+						reStandingDirectiveEN.MatchString(spanMatchTrig) ||
 						(hasPermission && needsConfirmation(spanTrig)) ||
 						(reWaitApproval.MatchString(clause) && !strings.HasSuffix(clause, ":") && !strings.HasSuffix(clause, "：")) {
 						msg.rules = append(msg.rules, &parsedRule{

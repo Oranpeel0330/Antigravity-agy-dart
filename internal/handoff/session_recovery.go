@@ -2,7 +2,9 @@ package handoff
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -191,27 +193,55 @@ func stepBelongsToConv(m map[string]any, convID string) bool {
 	if convID == "" {
 		return true
 	}
-	for _, k := range []string{"conversation_id", "conversationId", "session_id", "sessionId"} {
-		if s, ok := m[k].(string); ok {
-			if tr := strings.TrimSpace(s); tr != "" && tr != convID {
-				return false
+	checkMap := func(obj map[string]any) bool {
+		if obj == nil {
+			return true
+		}
+		for _, k := range []string{"conversation_id", "conversationId", "session_id", "sessionId"} {
+			if s, ok := obj[k].(string); ok {
+				if tr := strings.TrimSpace(s); tr != "" && tr != convID {
+					return false
+				}
 			}
+		}
+		return true
+	}
+	if !checkMap(m) {
+		return false
+	}
+	if meta, ok := m["metadata"].(map[string]any); ok {
+		if !checkMap(meta) {
+			return false
 		}
 	}
 	return true
 }
 
 func parseStepTimeMs(m map[string]any) (int64, bool) {
-	for _, k := range []string{"created_at", "createdAt", "timestamp", "at"} {
-		if s, ok := m[k].(string); ok {
-			if tr := strings.TrimSpace(s); tr != "" {
-				if t, err := time.Parse(time.RFC3339Nano, tr); err == nil {
-					return t.UnixMilli(), true
-				}
-				if t, err := time.Parse(time.RFC3339, tr); err == nil {
-					return t.UnixMilli(), true
+	checkMap := func(obj map[string]any) (int64, bool) {
+		if obj == nil {
+			return 0, false
+		}
+		for _, k := range []string{"created_at", "createdAt", "timestamp", "at"} {
+			if s, ok := obj[k].(string); ok {
+				if tr := strings.TrimSpace(s); tr != "" {
+					if t, err := time.Parse(time.RFC3339Nano, tr); err == nil {
+						return t.UnixMilli(), true
+					}
+					if t, err := time.Parse(time.RFC3339, tr); err == nil {
+						return t.UnixMilli(), true
+					}
 				}
 			}
+		}
+		return 0, false
+	}
+	if ms, ok := checkMap(m); ok {
+		return ms, true
+	}
+	if meta, ok := m["metadata"].(map[string]any); ok {
+		if ms, ok := checkMap(meta); ok {
+			return ms, true
 		}
 	}
 	return 0, false
@@ -378,33 +408,109 @@ func detectExplicitCompactionMap(m map[string]any) bool {
 	return tUpper == "CHECKPOINT" || tUpper == "COMPACTION" || tUpper == "COMPACT"
 }
 
-func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []recoveryStep, incomplete bool) {
+const maxRecoveryStreamLineBytes = 32 * 1024 * 1024
+
+// readRecoveryLine reads one '\n'-delimited line using bufio.Reader without a 4 MiB scanner cap.
+// If a line exceeds maxBytes, the remainder of that line is drained so subsequent rows stay aligned.
+func readRecoveryLine(r *bufio.Reader, maxBytes int) (line string, tooLong bool, eof bool, err error) {
+	var buf []byte
+	for {
+		frag, rErr := r.ReadSlice('\n')
+		if rErr == nil {
+			if !tooLong {
+				if len(buf)+len(frag) > maxBytes {
+					tooLong = true
+					buf = nil
+				} else {
+					buf = append(buf, frag...)
+				}
+			}
+			break
+		}
+		if rErr == bufio.ErrBufferFull {
+			if !tooLong {
+				if len(buf)+len(frag) > maxBytes {
+					tooLong = true
+					buf = nil
+				} else {
+					buf = append(buf, frag...)
+				}
+			}
+			continue
+		}
+		if rErr == io.EOF {
+			eof = true
+			if !tooLong && len(frag) > 0 {
+				if len(buf)+len(frag) > maxBytes {
+					tooLong = true
+					buf = nil
+				} else {
+					buf = append(buf, frag...)
+				}
+			}
+			break
+		}
+		return "", false, false, rErr
+	}
+	if tooLong {
+		return "", true, eof, nil
+	}
+	return string(bytes.TrimSpace(buf)), false, eof, nil
+}
+
+func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []recoveryStep, incomplete bool, corrupt bool) {
 	if txPath == "" {
-		return nil, false
+		return nil, false, false
 	}
 	f, err := os.Open(string(txPath))
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	defer f.Close()
 
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for scanner.Scan() {
-		tr := strings.TrimSpace(scanner.Text())
+	reader := bufio.NewReaderSize(f, 64*1024)
+	for {
+		tr, tooLong, eof, rErr := readRecoveryLine(reader, maxRecoveryStreamLineBytes)
+		if rErr != nil {
+			incomplete = true
+			corrupt = true
+			break
+		}
+		if tooLong {
+			incomplete = true
+			corrupt = true
+			if eof {
+				break
+			}
+			continue
+		}
 		if tr == "" {
+			if eof {
+				break
+			}
 			continue
 		}
 		if tr[0] != '{' {
 			incomplete = true
+			corrupt = true
+			if eof {
+				break
+			}
 			continue
 		}
 		var m map[string]any
 		if json.Unmarshal([]byte(tr), &m) != nil || m == nil {
 			incomplete = true
+			corrupt = true
+			if eof {
+				break
+			}
 			continue
 		}
 		if !stepBelongsToConv(m, convID) {
+			if eof {
+				break
+			}
 			continue
 		}
 		tUpper := strings.TrimPrefix(strings.ToUpper(strAny(m["type"])), "CORTEX_STEP_TYPE_")
@@ -455,11 +561,11 @@ func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []reco
 			isCompact: isCompact,
 			plan:      plan,
 		})
+		if eof {
+			break
+		}
 	}
-	if scanner.Err() != nil {
-		incomplete = true
-	}
-	return steps, incomplete
+	return steps, incomplete, corrupt
 }
 
 func planSnapshotsEqual(a, b *recoveryStep) bool {
@@ -486,6 +592,7 @@ func planSnapshotsEqual(a, b *recoveryStep) bool {
 type reconciledRecoveryData struct {
 	texts      []string
 	incomplete bool
+	corrupt    bool
 	disputed   bool
 	plan       nativePlanSnapshot
 }
@@ -494,15 +601,16 @@ type reconciledRecoveryData struct {
 // (transcript_full.jsonl) chronologically by timestamp / aligned step_index, matching
 // Node be62a66's reconcileRecoverySteps semantics for both user instructions and update_steps.
 func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) reconciledRecoveryData {
-	live, incLive := readRecoveryStepsFromFile(primary, convID)
+	live, incLive, corruptLive := readRecoveryStepsFromFile(primary, convID)
 	var archive []recoveryStep
-	var incArchive bool
+	var incArchive, corruptArchive bool
 	if full != "" && full != primary {
-		archive, incArchive = readRecoveryStepsFromFile(full, convID)
+		archive, incArchive, corruptArchive = readRecoveryStepsFromFile(full, convID)
 	}
 
 	out := reconciledRecoveryData{
 		incomplete: incLive || incArchive,
+		corrupt:    corruptLive || corruptArchive,
 	}
 
 	if full == "" || full == primary {
@@ -763,9 +871,9 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 		reconciled = reconcileMirroredTranscripts(opts.TranscriptPath, "", string(safeID))
 	}
 
-	cRes := extractUserConstraints(reconciled.texts, opts.ConstraintDetail, reconciled.disputed)
+	cRes := extractUserConstraints(reconciled.texts, opts.ConstraintDetail, reconciled.disputed || reconciled.corrupt)
 	if !opts.ConstraintDetail {
-		cFull := extractUserConstraints(reconciled.texts, true, reconciled.disputed)
+		cFull := extractUserConstraints(reconciled.texts, true, reconciled.disputed || reconciled.corrupt)
 		res.FullUserConstraints = cFull.Rules
 	} else {
 		res.FullUserConstraints = cRes.Rules
@@ -780,7 +888,7 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 	}
 	res.UserConstraintsOmitted = reconciled.incomplete || cRes.Incomplete || previewOmitted || len(res.FullUserConstraints) > len(res.UserConstraints)
 	res.HasUserDecision = cRes.HasUserDecision
-	res.AuthorityUnverified = reconciled.disputed || cRes.AuthorityUnverified
+	res.AuthorityUnverified = reconciled.disputed || reconciled.corrupt || cRes.AuthorityUnverified
 
 	if hasDir {
 		taskFile := filepath.Join(string(dir.RealConvDir), "task.md")

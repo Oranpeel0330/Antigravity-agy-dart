@@ -120,7 +120,7 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		ConstraintDetail:    true,
 	})
 	fullRules := rec.FullUserConstraints
-	if len(fullRules) == 0 {
+	if len(fullRules) == 0 && directConvID == "" {
 		fullRules = brief.UserConstraints
 	}
 

@@ -558,11 +558,11 @@ func rhHasUnsafeRawPath(raw string) bool {
 	return false
 }
 
-func rhHasSymlinkAncestor(cwd string, abs pathutil.Abs) bool {
+func rhHasSymlinkAncestor(root pathutil.Abs, abs pathutil.Abs) bool {
 	cur := string(abs)
-	cleanCwd := filepath.Clean(cwd)
+	cleanRoot := filepath.Clean(string(root))
 	for {
-		rel, err := filepath.Rel(cleanCwd, cur)
+		rel, err := filepath.Rel(cleanRoot, cur)
 		if err != nil || rel == "." || rel == "" {
 			break
 		}
@@ -582,6 +582,11 @@ func rhVisibleTargets(paths []string, cwd string, ig *ignore.Matcher) []string {
 	if len(paths) == 0 || cwd == "" {
 		return nil
 	}
+	logicalRoot, err := pathutil.Resolve("", cwd)
+	if err != nil {
+		return nil
+	}
+	realRoot, realRootErr := pathutil.Real(logicalRoot)
 	seen := make(map[string]bool, len(paths))
 	var out []string
 	for _, raw := range paths {
@@ -592,22 +597,22 @@ func rhVisibleTargets(paths []string, cwd string, ig *ignore.Matcher) []string {
 		if sens, _ := security.DetectSensitiveFile(tr); sens {
 			return nil
 		}
-		abs, err := pathutil.Resolve(cwd, tr)
+		abs, err := pathutil.Resolve(string(logicalRoot), tr)
 		if err != nil {
 			return nil
 		}
-		if !pathutil.Contains(pathutil.Abs(cwd), abs) {
+		if !pathutil.Contains(logicalRoot, abs) {
 			return nil
 		}
 		if realP, err := pathutil.Real(abs); err == nil {
-			if !pathutil.Contains(pathutil.Abs(cwd), realP) {
+			if realRootErr != nil || !pathutil.Contains(realRoot, realP) {
 				return nil
 			}
 		}
-		if rhHasSymlinkAncestor(cwd, abs) {
+		if rhHasSymlinkAncestor(logicalRoot, abs) {
 			return nil
 		}
-		rel, err := filepath.Rel(cwd, string(abs))
+		rel, err := filepath.Rel(string(logicalRoot), string(abs))
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.HasPrefix(rel, "../") {
 			return nil
 		}

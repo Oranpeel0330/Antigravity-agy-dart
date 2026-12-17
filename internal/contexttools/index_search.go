@@ -573,7 +573,7 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 			if canUseBoundWorkspace {
 				boundWorkspace = ent.src.CwdKey
 			}
-			wsMatches := ent != nil && ent.src.CwdKey == boundWorkspace
+			wsMatches := ent != nil && (ent.src.CwdKey == boundWorkspace || (ent.src.CwdKey != "" && boundWorkspace != "" && rhWorkspaceKey(ent.src.CwdKey) == rhWorkspaceKey(boundWorkspace)))
 
 			if !identityMismatch && directConvID != "" {
 				var tPath pathutil.Abs

@@ -232,17 +232,18 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes i
 
 	var lines []string
 	if txPath != "" {
-		if res, err := transcript.RecoverUserInstructions(txPath); err == nil && len(res.Instructions) > 0 {
-			texts := make([]string, 0, len(res.Instructions))
-			for _, ins := range res.Instructions {
-				texts = append(texts, ins.Text)
-			}
-			cMeta := handoff.ExtractUserConstraintsWithMeta(texts, false)
-			rawSource, previewOmitted := handoff.BuildInstructionPreview(cMeta.Rules, nil)
+		rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+			ConvID:              c.ID.Direct,
+			TranscriptPath:      txPath,
+			IncludeDefaultRoots: true,
+			ConstraintDetail:    false,
+		})
+		if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
+			rawSource := rec.UserConstraints
 			if len(rawSource) == 0 {
-				rawSource = cMeta.Rules
+				rawSource = rec.FullUserConstraints
 			}
-			constraintsOmitted := res.Incomplete || cMeta.Incomplete || previewOmitted
+			constraintsOmitted := rec.UserConstraintsOmitted
 			var parts []string
 			for _, rawInst := range rawSource {
 				if len(parts) >= 3 {
@@ -259,7 +260,7 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes i
 				}
 				parts = append(parts, flat)
 			}
-			if len(parts) < len(cMeta.Rules) {
+			if len(parts) < len(rec.FullUserConstraints) {
 				constraintsOmitted = true
 			}
 			if constraintsOmitted {
@@ -267,7 +268,7 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes i
 			}
 			if len(parts) > 0 {
 				label := "Redlines"
-				if cMeta.HasUserDecision {
+				if rec.HasUserDecision {
 					label = "User instructions"
 				}
 				lines = append(lines, fmt.Sprintf("- %s: %s", label, strings.Join(parts, " | ")))

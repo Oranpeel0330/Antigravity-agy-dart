@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"agy-dart/internal/identity"
+	"agy-dart/internal/pathutil"
 	"agy-dart/internal/transcript"
 )
 
@@ -185,5 +187,87 @@ func TestInstructions47f05d7Parity(t *testing.T) {
 	reaffirmedJoined := strings.Join(reaffirmed.Rules, " | ")
 	if !strings.Contains(reaffirmedJoined, "仅允许修改 a.ts 和 b.ts") {
 		t.Fatalf("expected exclusive scope to be preserved on member reaffirmation, got %+v", reaffirmed.Rules)
+	}
+}
+
+func TestRecoverSession_LongRowMixedShapesAndConvFilter(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. >4 MiB TOOL_RESULT row must not truncate subsequent USER_INPUT revocation.
+	big4M := strings.Repeat("x", 4*1024*1024)
+	longTx := filepath.Join(dir, "long4m.jsonl")
+	longBody := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","content":"You may edit a.ts","created_at":"2026-12-17T00:00:00Z"}`,
+		`{"step_index":1,"type":"TOOL_RESULT","tool_call_id":"t1","status":"DONE","content":"` + big4M + `","created_at":"2026-12-17T00:01:00Z"}`,
+		`{"step_index":2,"type":"USER_INPUT","content":"Do not edit a.ts","created_at":"2026-12-17T00:02:00Z"}`,
+		`{"step_index":3,"type":"CHECKPOINT","compacted":true,"created_at":"2026-12-17T00:03:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(longTx, []byte(longBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recLong := RecoverSession(RecoverSessionOptions{
+		ConvID:           identity.ConvID("conv-long"),
+		TranscriptPath:   pathutil.Abs(longTx),
+		ConstraintDetail: true,
+	})
+	joinedLong := strings.Join(recLong.FullUserConstraints, "\n")
+	if strings.Contains(joinedLong, "You may edit a.ts") || !strings.Contains(joinedLong, "Do not edit a.ts") {
+		t.Fatalf("expected revocation after 4 MiB row without stale grant, got %v", recLong.FullUserConstraints)
+	}
+
+	// 2. Incomplete/corrupt prefix must never establish permission.
+	corruptTx := filepath.Join(dir, "corrupt.jsonl")
+	corruptBody := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","content":"You may edit a.ts","created_at":"2026-12-17T00:00:00Z"}`,
+		`{not-valid-json`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(corruptTx, []byte(corruptBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recCorrupt := RecoverSession(RecoverSessionOptions{
+		ConvID:           identity.ConvID("conv-corrupt"),
+		TranscriptPath:   pathutil.Abs(corruptTx),
+		ConstraintDetail: true,
+	})
+	if !recCorrupt.AuthorityUnverified || strings.Contains(strings.Join(recCorrupt.FullUserConstraints, "\n"), "You may edit a.ts") {
+		t.Fatalf("corrupt prefix must not establish permission, got %+v", recCorrupt)
+	}
+
+	// 3. Mixed input shapes (USER_INPUT.content + CORTEX_STEP_TYPE_USER_INPUT.userInput.items[0].text).
+	mixedTx := filepath.Join(dir, "mixed.jsonl")
+	mixedBody := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","content":"You may edit a.ts","created_at":"2026-12-17T00:00:00Z"}`,
+		`{"step_index":1,"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"items":[{"text":"Do not edit a.ts"}]},"metadata":{"createdAt":"2026-12-17T00:01:00Z"}}`,
+		`{"step_index":2,"type":"CHECKPOINT","compacted":true,"created_at":"2026-12-17T00:02:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(mixedTx, []byte(mixedBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recMixed := RecoverSession(RecoverSessionOptions{
+		ConvID:           identity.ConvID("conv-mixed"),
+		TranscriptPath:   pathutil.Abs(mixedTx),
+		ConstraintDetail: true,
+	})
+	joinedMixed := strings.Join(recMixed.FullUserConstraints, "\n")
+	if strings.Contains(joinedMixed, "You may edit a.ts") || !strings.Contains(joinedMixed, "Do not edit a.ts") {
+		t.Fatalf("expected mixed-shape ban to supersede grant, got %v", recMixed.FullUserConstraints)
+	}
+
+	// 4. Foreign conversation_id B inside A's log must be excluded.
+	convTx := filepath.Join(dir, "foreign.jsonl")
+	convBody := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","conversation_id":"conv-B","content":"Do not touch foreign_secret.go","created_at":"2026-12-17T00:00:00Z"}`,
+		`{"step_index":1,"type":"CHECKPOINT","compacted":true,"conversation_id":"conv-A","created_at":"2026-12-17T00:01:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(convTx, []byte(convBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recForeign := RecoverSession(RecoverSessionOptions{
+		ConvID:           identity.ConvID("conv-A"),
+		TranscriptPath:   pathutil.Abs(convTx),
+		ConstraintDetail: true,
+	})
+	if len(recForeign.FullUserConstraints) != 0 {
+		t.Fatalf("expected foreign conversation_id B excluded from A, got %v", recForeign.FullUserConstraints)
 	}
 }

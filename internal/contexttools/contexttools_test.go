@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -603,6 +605,8 @@ func TestCrushJSONAndShedReplyWireBudget(t *testing.T) {
 func TestResumeSearchPaginationExpandAndNegativeControls(t *testing.T) {
 	base := t.TempDir()
 	wsDir := filepath.Join(base, "ws-main")
+	realBase, _ := pathutil.Real(pathutil.Abs(base))
+	t.Logf("logicalTempRoot=%q realTempRoot=%q", base, realBase)
 	otherWs := filepath.Join(base, "ws-other")
 	brain := filepath.Join(base, "brain")
 	sid := identity.ConvID("conv-b1-2")
@@ -774,5 +778,99 @@ func TestResumeSearchPaginationExpandAndNegativeControls(t *testing.T) {
 		if !expDoc.Found || len(expDoc.Chunks) == 0 || !strings.Contains(expDoc.Chunks[0].Body, "OLDNATIVE42") {
 			t.Fatalf("expected found=true with OLDNATIVE42 body for %s ord=%d, got %s", hit.sourceID, hit.ord, expPay.Text)
 		}
+	}
+}
+
+func TestReadHistoryShortPathAndSymlinkRoot(t *testing.T) {
+	base := t.TempDir()
+	realWs := filepath.Join(base, "real-ws")
+	linkWs := filepath.Join(base, "linked-ws")
+	outside := filepath.Join(base, "outside")
+	brain := filepath.Join(base, "brain")
+	sid := identity.ConvID("conv-r3-b1-01")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	for _, d := range []string{realWs, outside, logsDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(realWs, "manual.txt"), []byte("line1\nSHORTPATH_BODY_TEST\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("OUTSIDE_SECRET_TEST\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	makeLink := func(link, target string) {
+		t.Helper()
+		if err := os.Symlink(target, link); err == nil {
+			return
+		}
+		if runtime.GOOS == "windows" {
+			if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err == nil {
+				return
+			} else {
+				t.Skipf("symlink and junction unavailable: %v (%s)", err, string(out))
+			}
+		}
+		t.Skip("symlink unavailable")
+	}
+	makeLink(linkWs, realWs)
+	makeLink(filepath.Join(realWs, "escape-link"), outside)
+	t.Logf("logicalRoot=%q realRoot=%q", linkWs, realWs)
+
+	// Verify internal symlink/junction pointing outside is still blocked.
+	if vis := rhVisibleTargets([]string{"escape-link/secret.txt"}, linkWs, nil); len(vis) != 0 {
+		t.Fatalf("expected internal escape link to be blocked, got %v", vis)
+	}
+	if vis := rhVisibleTargets([]string{"manual.txt"}, linkWs, nil); len(vis) != 1 || vis[0] != "manual.txt" {
+		t.Fatalf("expected manual.txt visible under linked workspace root, got %v", vis)
+	}
+
+	txPath := filepath.Join(logsDir, "transcript.jsonl")
+	txLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":0,"content":"Always enforce SHORTPATH_RULE_TEST."}`,
+		`{"type":"PLANNER_RESPONSE","step_index":1,"tool_calls":[{"id":"r1","name":"read_file","arguments":{"Path":"manual.txt"}}]}`,
+		`{"type":"TOOL_RESULT","step_index":2,"tool_call_id":"r1","status":"DONE","content":"Showing lines 1-2 of 2\n1: line1\n2: SHORTPATH_BODY_TEST"}`,
+		`{"type":"CHECKPOINT","step_index":3,"compacted":true,"created_at":"2026-12-17T00:01:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPath, []byte(txLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(base, "state.sqlite")
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	d := Deps{
+		Store: func() (*store.DB, error) { return db, nil },
+		Env: &config.MapEnv{
+			Vars:    map[string]string{"AGY_DART_DB_PATH": dbPath},
+			HomeDir: base,
+			CwdDir:  linkWs,
+		},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+		issuedInstructions:       newIssuedInstructionCache(),
+	}
+
+	searchJSON, _ := json.Marshal(map[string]any{
+		"cwd":       linkWs,
+		"sessionId": string(sid),
+		"scope":     "session",
+		"queries":   []string{"SHORTPATH_BODY_TEST", "SHORTPATH_RULE_TEST"},
+	})
+	pay := d.callSearch(context.Background(), mcp.Call{
+		Args: searchJSON,
+		Meta: mcp.Meta{ConversationID: string(sid)},
+	}).Fit(utf8cap.Budget(8800))
+	if pay.IsError {
+		t.Fatalf("ctx_search error: %s", pay.Text)
+	}
+	if !strings.Contains(pay.Text, "read-history:") || !strings.Contains(pay.Text, "user-instructions:") {
+		t.Fatalf("expected both read-history and user-instructions hits under symlink/junction root, got: %s", pay.Text)
 	}
 }
