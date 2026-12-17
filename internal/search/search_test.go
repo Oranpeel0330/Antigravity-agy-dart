@@ -527,3 +527,100 @@ func TestNonASCIICaseInsensitiveAlternationRegression(t *testing.T) {
 		t.Fatalf("ColdSearch non-ASCII (?i) alternation failed: res=%+v err=%v", coldRes, err)
 	}
 }
+
+func TestKindGitSensitiveGuardAndSubPathContainment(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "leak.txt"), []byte("OUTSIDE_MARKER\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".env\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("SHARED_TOKEN=sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sub", "app.txt"), []byte("SHARED_TOKEN=ghp_1234567890abcdefghijklmnopqrstuvwxyz\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".gitignore", "sub/app.txt")
+	runGit("commit", "-m", "initial")
+
+	// 1. DenySensitive=true rejects --no-exclude-standard on git grep.
+	if _, err := Run(context.Background(), nil, pathutil.Abs(dir), Query{
+		Kind:          KindGit,
+		Pattern:       "grep --untracked --no-exclude-standard SHARED_TOKEN",
+		DenySensitive: true,
+	}); err == nil {
+		t.Fatal("expected --no-exclude-standard to be rejected when DenySensitive=true")
+	}
+
+	// 2. DenySensitive=true filters out .env matches (even with --untracked) and redacts secrets in non-sensitive files.
+	// Force-add .env so git grep would see it if not filtered.
+	runGit("add", "-f", ".env")
+	runGit("commit", "-m", "add env")
+
+	res, err := Run(context.Background(), nil, pathutil.Abs(dir), Query{
+		Kind:          KindGit,
+		Pattern:       "grep -n SHARED_TOKEN",
+		DenySensitive: true,
+	})
+	if err != nil {
+		t.Fatalf("KindGit grep failed: %v", err)
+	}
+	if strings.Contains(res.GitOutput, ".env:") || strings.Contains(res.GitOutput, "sk-ant-") {
+		t.Fatalf("expected .env match to be filtered out, got %q", res.GitOutput)
+	}
+	if !strings.Contains(res.GitOutput, "sub/app.txt:1:SHARED_TOKEN=[REDACTED:GITHUB_TOKEN]") {
+		t.Fatalf("expected non-sensitive file output to be present and redacted, got %q", res.GitOutput)
+	}
+
+	// Also verify file:text format (without -n) filters .env.
+	resNoLine, err := Run(context.Background(), nil, pathutil.Abs(dir), Query{
+		Kind:          KindGit,
+		Pattern:       "grep SHARED_TOKEN",
+		DenySensitive: true,
+	})
+	if err != nil {
+		t.Fatalf("KindGit grep without -n failed: %v", err)
+	}
+	if strings.Contains(resNoLine.GitOutput, ".env:") {
+		t.Fatalf("expected .env: match without -n to be filtered out, got %q", resNoLine.GitOutput)
+	}
+
+	// 3. Out-of-workspace SubPath returns an error instead of widening to workspace root.
+	ws, err := index.BuildWorkspace(pathutil.Abs(dir), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, badSub := range []string{"../outside", outside} {
+		if _, err := Run(context.Background(), ws, pathutil.Abs(dir), Query{Kind: KindText, Pattern: "SHARED_TOKEN", SubPath: badSub}); err == nil {
+			t.Fatalf("RunIndexed expected error for escaping SubPath %q", badSub)
+		}
+		if _, err := ColdSearch(dir, Query{Kind: KindText, Pattern: "SHARED_TOKEN", SubPath: badSub}); err == nil {
+			t.Fatalf("ColdSearch expected error for escaping SubPath %q", badSub)
+		}
+		if _, err := Run(context.Background(), ws, pathutil.Abs(dir), Query{Kind: KindGit, Pattern: "grep SHARED_TOKEN", SubPath: badSub}); err == nil {
+			t.Fatalf("KindGit expected error for escaping SubPath %q", badSub)
+		}
+	}
+	// Valid SubPaths ("", ".", "sub") still succeed.
+	for _, okSub := range []string{"", ".", "sub"} {
+		if r, err := Run(context.Background(), ws, pathutil.Abs(dir), Query{Kind: KindText, Pattern: "SHARED_TOKEN", SubPath: okSub, DenySensitive: true}); err != nil || len(r.Files) == 0 {
+			t.Fatalf("expected valid SubPath %q to succeed, got files=%+v err=%v", okSub, r.Files, err)
+		}
+	}
+}

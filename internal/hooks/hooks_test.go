@@ -1887,3 +1887,44 @@ func TestPreToolUseRunCommandAsyncClampDaemonAndCLIBypass(t *testing.T) {
 		t.Fatalf("did not expect ClaudeCode Bash to receive Antigravity WaitMsBeforeAsync/IsDaemon overwrite, got %v", m)
 	}
 }
+
+func TestPreToolUseReadFileDeniesSymlinkToEnv(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "repo")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	envFile := filepath.Join(ws, ".env")
+	if err := os.WriteFile(envFile, []byte("API_KEY=super_secret_token_123456\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(ws, "readme.txt")
+	if err := os.Symlink(envFile, linkPath); err != nil {
+		t.Skipf("symlinks not supported in this test environment: %v", err)
+	}
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                filepath.Join(tmp, "context.db"),
+			"AGY_DART_SENSITIVE_FILE_GUARD":   "deny",
+			"AGY_DART_DISABLE_STALL_WATCHDOG": "1",
+		},
+		HomeDir: tmp,
+		CwdDir:  ws,
+	}
+
+	for _, toolName := range []string{"read_file", "view_file"} {
+		code, out, errStr := runHookJSON(t, PreToolUse, map[string]any{
+			"conversationId": "c-symlink-env-" + toolName,
+			"cwd":            ws,
+			"toolCall": map[string]any{
+				"name": toolName,
+				"args": map[string]any{"Path": linkPath},
+			},
+		}, env)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if m["decision"] != "deny" {
+			t.Fatalf("%s on symlink to .env: expected deny, got %v", toolName, m)
+		}
+	}
+}

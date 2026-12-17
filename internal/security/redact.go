@@ -6,10 +6,11 @@ import (
 )
 
 type secretRule struct {
-	kind     string
-	mayMatch func(string) bool
-	re       *regexp.Regexp
-	replace  func(match string, sub []string, fullText string, matchEnd int) string
+	kind       string
+	mayMatch   func(string) bool
+	re         *regexp.Regexp
+	matchGroup int
+	replace    func(match string, sub []string, fullText string, matchEnd int) string
 }
 
 func containsASCIIFold(s, lowerNeedle string) bool {
@@ -115,14 +116,15 @@ func hasEnvSecretHint(s string) bool {
 }
 
 var (
-	pemBeginRE           = regexp.MustCompile(`-----BEGIN ((?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?)-----`)
+	pemBeginRE           = regexp.MustCompile(`-----BEGIN ((?:[A-Z0-9 -]{1,40} )?PRIVATE KEY(?: BLOCK)?)-----`)
 	pemArmorHeaderRE     = regexp.MustCompile(`(?i)^[ \t]*(?:Proc-Type|DEK-Info|Version|Comment|MessageID|Hash|Charset):[ \t]*[^\r\n]*$`)
 	pemBase64LineRE      = regexp.MustCompile(`^[ \t]*[A-Za-z0-9+/=_-]+[ \t]*$`)
 	pemTruncatedBase64RE = regexp.MustCompile(`(?i)^([ \t]*[A-Za-z0-9+/=]{16,})(?:\.\.\.|…|[ \t]*\[trunc)`)
-	pemPartialEndRE      = regexp.MustCompile(`^[ \t]*-{1,5}END(?:[ A-Z0-9-]{0,48})?[ \t]*$`)
-	pemFullEndLineRE     = regexp.MustCompile(`^[ \t]*-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----[ \t]*$`)
+	pemPartialEndRE      = regexp.MustCompile(`^[ \t]*-{1,5}END(?:[ A-Z0-9-]{0,64})?[ \t]*$`)
+	pemFullEndLineRE     = regexp.MustCompile(`^[ \t]*-----END (?:[A-Z0-9 -]{1,40} )?PRIVATE KEY(?: BLOCK)?-----[ \t]*$`)
 	placeholderValueRE   = regexp.MustCompile(`(?i)^(?:your[_-]|example|changeme|placeholder|dummy|fake[_-]|mock[_-]|sample[_-]|redacted|\[redacted|\$\{|\{\{|<[^>]+>|\*{4,}|x{6,}|0{8,}|123456)`)
 	codeExprValueRE      = regexp.MustCompile(`(?i)^(?:process\.env\.|os\.environ|env\.|config\.|opts\.|options\.|args\.|this\.)`)
+	codeCallValueRE      = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_.]*\((?:.*\))?$`)
 	diagUpperIdentRE     = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)+$`)
 	diagSecretWordRE     = regexp.MustCompile(`(?:^|_)(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)`)
 	diagFailWordRE       = regexp.MustCompile(`(?:^|_)(?:FAIL|FAILED|FAILURE|ERROR|FATAL|EXCEPTION|PANIC)(?:_|$)`)
@@ -344,22 +346,25 @@ func redactPrivateKeyBlocks(text string) (string, int) {
 
 var secretRules = []secretRule{
 	{
-		kind:     "ANTHROPIC_KEY",
-		mayMatch: func(s string) bool { return strings.Contains(s, "sk-ant-") },
-		re:       regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}\b`),
-		replace:  func(string, []string, string, int) string { return "[REDACTED:ANTHROPIC_KEY]" },
+		kind:       "ANTHROPIC_KEY",
+		mayMatch:   func(s string) bool { return strings.Contains(s, "sk-ant-") },
+		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(sk-ant-[A-Za-z0-9_-]{20,})\b`),
+		matchGroup: 1,
+		replace:    func(string, []string, string, int) string { return "[REDACTED:ANTHROPIC_KEY]" },
 	},
 	{
-		kind:     "OPENAI_KEY",
-		mayMatch: func(s string) bool { return strings.Contains(s, "sk-") },
-		re:       regexp.MustCompile(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}\b`),
-		replace:  func(string, []string, string, int) string { return "[REDACTED:OPENAI_KEY]" },
+		kind:       "OPENAI_KEY",
+		mayMatch:   func(s string) bool { return strings.Contains(s, "sk-") },
+		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(sk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,})\b`),
+		matchGroup: 1,
+		replace:    func(string, []string, string, int) string { return "[REDACTED:OPENAI_KEY]" },
 	},
 	{
-		kind:     "STRIPE_KEY",
-		mayMatch: func(s string) bool { return strings.Contains(s, "_live_") },
-		re:       regexp.MustCompile(`\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b`),
-		replace:  func(string, []string, string, int) string { return "[REDACTED:STRIPE_KEY]" },
+		kind:       "STRIPE_KEY",
+		mayMatch:   func(s string) bool { return strings.Contains(s, "_live_") },
+		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:sk|rk)_live_[A-Za-z0-9]{16,})\b`),
+		matchGroup: 1,
+		replace:    func(string, []string, string, int) string { return "[REDACTED:STRIPE_KEY]" },
 	},
 	{
 		kind: "GITHUB_TOKEN",
@@ -371,44 +376,51 @@ var secretRules = []secretRule{
 				strings.Contains(s, "ghr_") ||
 				strings.Contains(s, "github_pat_")
 		},
-		re:      regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b`),
-		replace: func(string, []string, string, int) string { return "[REDACTED:GITHUB_TOKEN]" },
+		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}))\b`),
+		matchGroup: 1,
+		replace:    func(string, []string, string, int) string { return "[REDACTED:GITHUB_TOKEN]" },
 	},
 	{
-		kind:     "GOOGLE_API_KEY",
-		mayMatch: func(s string) bool { return strings.Contains(s, "AIza") },
-		re:       regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{30,}\b`),
-		replace:  func(string, []string, string, int) string { return "[REDACTED:GOOGLE_API_KEY]" },
+		kind:       "GOOGLE_API_KEY",
+		mayMatch:   func(s string) bool { return strings.Contains(s, "AIza") },
+		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(AIza[0-9A-Za-z_-]{30,})\b`),
+		matchGroup: 1,
+		replace:    func(string, []string, string, int) string { return "[REDACTED:GOOGLE_API_KEY]" },
 	},
 	{
-		kind:     "AWS_ACCESS_KEY",
-		mayMatch: func(s string) bool { return strings.Contains(s, "AKIA") || strings.Contains(s, "ASIA") },
-		re:       regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
-		replace:  func(string, []string, string, int) string { return "[REDACTED:AWS_ACCESS_KEY]" },
+		kind:       "AWS_ACCESS_KEY",
+		mayMatch:   func(s string) bool { return strings.Contains(s, "AKIA") || strings.Contains(s, "ASIA") },
+		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16})\b`),
+		matchGroup: 1,
+		replace:    func(string, []string, string, int) string { return "[REDACTED:AWS_ACCESS_KEY]" },
 	},
 	{
-		kind:     "SLACK_TOKEN",
-		mayMatch: func(s string) bool { return strings.Contains(s, "xox") },
-		re:       regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{10,}\b`),
-		replace:  func(string, []string, string, int) string { return "[REDACTED:SLACK_TOKEN]" },
+		kind:       "SLACK_TOKEN",
+		mayMatch:   func(s string) bool { return strings.Contains(s, "xox") },
+		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(xox[baprs]-[0-9A-Za-z-]{10,})\b`),
+		matchGroup: 1,
+		replace:    func(string, []string, string, int) string { return "[REDACTED:SLACK_TOKEN]" },
 	},
 	{
-		kind:     "HF_TOKEN",
-		mayMatch: func(s string) bool { return strings.Contains(s, "hf_") },
-		re:       regexp.MustCompile(`\bhf_[A-Za-z0-9]{25,}\b`),
-		replace:  func(string, []string, string, int) string { return "[REDACTED:HF_TOKEN]" },
+		kind:       "HF_TOKEN",
+		mayMatch:   func(s string) bool { return strings.Contains(s, "hf_") },
+		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(hf_[A-Za-z0-9]{25,})\b`),
+		matchGroup: 1,
+		replace:    func(string, []string, string, int) string { return "[REDACTED:HF_TOKEN]" },
 	},
 	{
-		kind:     "NPM_TOKEN",
-		mayMatch: func(s string) bool { return strings.Contains(s, "npm_") },
-		re:       regexp.MustCompile(`\bnpm_[A-Za-z0-9]{30,}\b`),
-		replace:  func(string, []string, string, int) string { return "[REDACTED:NPM_TOKEN]" },
+		kind:       "NPM_TOKEN",
+		mayMatch:   func(s string) bool { return strings.Contains(s, "npm_") },
+		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(npm_[A-Za-z0-9]{30,})\b`),
+		matchGroup: 1,
+		replace:    func(string, []string, string, int) string { return "[REDACTED:NPM_TOKEN]" },
 	},
 	{
-		kind:     "PYPI_TOKEN",
-		mayMatch: func(s string) bool { return strings.Contains(s, "pypi-") },
-		re:       regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{30,}\b`),
-		replace:  func(string, []string, string, int) string { return "[REDACTED:PYPI_TOKEN]" },
+		kind:       "PYPI_TOKEN",
+		mayMatch:   func(s string) bool { return strings.Contains(s, "pypi-") },
+		re:         regexp.MustCompile(`(?:^|[^A-Za-z0-9])(pypi-[A-Za-z0-9_-]{30,})\b`),
+		matchGroup: 1,
+		replace:    func(string, []string, string, int) string { return "[REDACTED:PYPI_TOKEN]" },
 	},
 	{
 		kind:     "BEARER_TOKEN",
@@ -424,7 +436,7 @@ var secretRules = []secretRule{
 	{
 		kind:     "JWT",
 		mayMatch: func(s string) bool { return strings.Contains(s, "eyJ") },
-		re:       regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`),
+		re:       regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,}\b`),
 		replace:  func(string, []string, string, int) string { return "[REDACTED:JWT]" },
 	},
 	{
@@ -452,7 +464,7 @@ var secretRules = []secretRule{
 	{
 		kind:     "ENV_SECRET",
 		mayMatch: hasEnvSecretHint,
-		re:       regexp.MustCompile(`(?im)((?:^|[\s,{(])["']?(?:[A-Za-z][A-Za-z0-9_-]{0,40}[_-])?(?:api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|api[_-]?secret|signing[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|session[_-]?secret|cookie[_-]?secret|app[_-]?secret|token[_-]?secret|encryption[_-]?key|master[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?token|secret[_-]?token|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)["']?\s*[:=]\s*["']?)([^\s"'\x60,;}\r\n]{12,})(["']?)`),
+		re:       regexp.MustCompile(`(?im)((?:^|[\s,{(:])["']?(?:[A-Za-z][A-Za-z0-9_-]{0,40}[_-])?(?:api[_-]?key|secret[_-]?key|access[_-]?key|auth[_-]?key|auth[_-]?token|private[_-]?key|client[_-]?secret|api[_-]?secret|signing[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|session[_-]?secret|cookie[_-]?secret|app[_-]?secret|token[_-]?secret|encryption[_-]?key|master[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?token|secret[_-]?token|(?:db|database|redis|mysql|postgres(?:ql)?|mongo(?:db)?|smtp|admin|root|auth|app|master)[_-]?pass(?:word|wd)?)["']?\s*[:=]\s*["']?)([^\s"'\x60,;}\r\n]{12,})(["']?)`),
 		replace: func(match string, sub []string, fullText string, matchEnd int) string {
 			if isSeparateDiagnostic(sub[1], sub[2], sub[3], fullText, matchEnd) {
 				return match
@@ -460,7 +472,7 @@ var secretRules = []secretRule{
 			val := sub[2]
 			if placeholderValueRE.MatchString(val) ||
 				codeExprValueRE.MatchString(val) ||
-				strings.ContainsAny(val, "()") ||
+				codeCallValueRE.MatchString(val) ||
 				strings.HasPrefix(val, "[REDACTED:") {
 				return match
 			}
@@ -550,20 +562,25 @@ func applyRulePlain(out string, rule secretRule) (string, int, bool) {
 	last := 0
 	hits := 0
 	for _, idx := range matches {
-		b.WriteString(out[last:idx[0]])
-		full := out[idx[0]:idx[1]]
+		g := rule.matchGroup
+		startIdx, endIdx := idx[2*g], idx[2*g+1]
+		if startIdx < 0 || endIdx <= startIdx {
+			continue
+		}
+		b.WriteString(out[last:startIdx])
+		full := out[startIdx:endIdx]
 		sub := make([]string, len(idx)/2)
 		for i := 0; i < len(idx)/2; i++ {
 			if idx[2*i] >= 0 {
 				sub[i] = out[idx[2*i]:idx[2*i+1]]
 			}
 		}
-		rep := rule.replace(full, sub, out, idx[1])
+		rep := rule.replace(full, sub, out, endIdx)
 		if rep != full {
 			hits++
 		}
 		b.WriteString(rep)
-		last = idx[1]
+		last = endIdx
 	}
 	b.WriteString(out[last:])
 	return b.String(), hits, hits > 0
@@ -639,22 +656,24 @@ func Redact(s string) (out string, hits int) {
 			last := 0
 			changed := false
 			for _, idx := range matches {
-				if idx[0] < 0 || idx[1] <= idx[0] {
+				g := rule.matchGroup
+				startIdx, endIdx := idx[2*g], idx[2*g+1]
+				if startIdx < 0 || endIdx <= startIdx {
 					continue
 				}
-				full := plain[idx[0]:idx[1]]
+				full := plain[startIdx:endIdx]
 				sub := make([]string, len(idx)/2)
 				for i := 0; i < len(idx)/2; i++ {
 					if idx[2*i] >= 0 {
 						sub[i] = plain[idx[2*i]:idx[2*i+1]]
 					}
 				}
-				rep := rule.replace(full, sub, plain, idx[1])
+				rep := rule.replace(full, sub, plain, endIdx)
 				if rep == full {
 					continue
 				}
-				rawStart := plainToRaw[idx[0]]
-				rawEnd := plainToRaw[idx[1]-1] + 1
+				rawStart := plainToRaw[startIdx]
+				rawEnd := plainToRaw[endIdx-1] + 1
 				if rawStart < last || rawEnd > len(out) || rawEnd <= rawStart {
 					continue
 				}

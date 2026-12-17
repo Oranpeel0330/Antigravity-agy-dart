@@ -619,3 +619,98 @@ func TestRedactPEMBoundedFooterAndOverlappingDelimiters(t *testing.T) {
 		t.Fatalf("adversarial PEM scan took %v (expected linear time)", elapsed)
 	}
 }
+
+func TestRedactRedteamBypassesAndLinearTime(t *testing.T) {
+	cases := []struct {
+		name         string
+		in           string
+		wantHits     int
+		wantSubstr   []string
+		forbidSubstr []string
+	}{
+		{
+			name:         "colon_env",
+			in:           ".env:SECRET_API_KEY=real_secret_token_abcdefghijk\nfoo:API_KEY=real_secret_token_1234567890",
+			wantHits:     2,
+			wantSubstr:   []string{".env:SECRET_API_KEY=[REDACTED:SECRET]", "foo:API_KEY=[REDACTED:SECRET]"},
+			forbidSubstr: []string{"real_secret_token_abcdefghijk", "real_secret_token_1234567890"},
+		},
+		{
+			name:         "paren_pw",
+			in:           "DB_PASSWORD=MyStrong(Pass)2026!",
+			wantHits:     1,
+			wantSubstr:   []string{"DB_PASSWORD=[REDACTED:SECRET]"},
+			forbidSubstr: []string{"MyStrong(Pass)2026!"},
+		},
+		{
+			name:         "paren_code_calls_untouched",
+			in:           "API_KEY=os.Getenv(MY_SECRET_KEY_NAME)\nAPI_TOKEN=getSecret()\nDB_PASSWORD=vault.readSecret(db_pass_key)",
+			wantHits:     0,
+			wantSubstr:   []string{"os.Getenv(MY_SECRET_KEY_NAME)", "getSecret()", "vault.readSecret(db_pass_key)"},
+			forbidSubstr: []string{"[REDACTED:"},
+		},
+		{
+			name:         "under_ant",
+			in:           "key_sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456\nprefix_ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+			wantHits:     2,
+			wantSubstr:   []string{"key_[REDACTED:ANTHROPIC_KEY]", "prefix_[REDACTED:GITHUB_TOKEN]"},
+			forbidSubstr: []string{"sk-ant-", "ghp_"},
+		},
+		{
+			name:         "short_jwt",
+			in:           "token=eyJhbGciOiJIUzI1NiJ9.eyJhIjoxfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+			wantHits:     1,
+			wantSubstr:   []string{"token=[REDACTED:JWT]"},
+			forbidSubstr: []string{"eyJhbGciOiJIUzI1NiJ9"},
+		},
+		{
+			name:         "hyphen_pem",
+			in:           "-----BEGIN PKCS8-ENCRYPTED PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecretBody123456\n-----END PKCS8-ENCRYPTED PRIVATE KEY-----",
+			wantHits:     1,
+			wantSubstr:   []string{"[REDACTED:PRIVATE_KEY]"},
+			forbidSubstr: []string{"MIIEowIBAAKCAQEAsecretBody123456"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, hits := Redact(tc.in)
+			if hits != tc.wantHits {
+				t.Fatalf("hits = %d, want %d; out=%q", hits, tc.wantHits, out)
+			}
+			for _, want := range tc.wantSubstr {
+				if !strings.Contains(out, want) {
+					t.Errorf("expected %q in out %q", want, out)
+				}
+			}
+			for _, bad := range tc.forbidSubstr {
+				if strings.Contains(out, bad) {
+					t.Errorf("secret substring %q leaked in out %q", bad, out)
+				}
+			}
+		})
+	}
+
+	// Verify PEMStreamFilter also handles hyphenated PEM headers across chunk splits.
+	pemPayload := "before\n-----BEGIN PKCS8-ENCRYPTED PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecret\n-----END PKCS8-ENCRYPTED PRIVATE KEY-----\nafter"
+	pf := NewPEMStreamFilter()
+	var gotPEM strings.Builder
+	for i := 0; i < len(pemPayload); i++ {
+		gotPEM.Write(pf.Write([]byte{pemPayload[i]}))
+	}
+	gotPEM.Write(pf.Flush())
+	if pf.RedactedCount() != 1 || gotPEM.String() != "before\n[REDACTED:PRIVATE_KEY]\nafter" {
+		t.Fatalf("PEMStreamFilter hyphenated PEM mismatch: count=%d out=%q", pf.RedactedCount(), gotPEM.String())
+	}
+
+	// Linear-time ReDoS guard on large adversarial inputs.
+	advInput := strings.Repeat("DB_PASSWORD=os.Getenv(SOME_KEY_NAME) ", 2000) +
+		strings.Repeat("key_sk-ant-short ", 2000) +
+		strings.Repeat("eyJhbGciOiJIUzI1NiJ9.eyJhIjoxfQ.short ", 2000) +
+		strings.Repeat("-----BEGIN PKCS8-ENCRYPTED PRIVATE KEY-----\n", 2000)
+	start := time.Now()
+	_, _ = Redact(advInput)
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("adversarial redaction took %v (expected linear time)", elapsed)
+	}
+}

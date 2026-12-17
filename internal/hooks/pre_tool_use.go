@@ -1341,7 +1341,7 @@ func handleReadSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 
 	guard := strings.ToLower(strings.TrimSpace(rt.Config.SensitiveFileGuard))
 	if guard == "warn" || guard == "deny" {
-		if sens, reason := security.DetectSensitiveFile(string(abs)); sens {
+		if sens, reason := detectSensitiveResolved(string(abs)); sens {
 			if guard == "deny" {
 				return Deny(fmt.Sprintf("Sensitive file guard blocked read of %s (%s).", filepath.Base(string(abs)), reason))
 			}

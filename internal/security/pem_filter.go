@@ -7,11 +7,11 @@ import (
 
 const (
 	pemBeginPrefix   = "-----BEGIN "
-	pemMaxBeginLen   = len(pemBeginPrefix) + 33 + len("PRIVATE KEY BLOCK-----")
+	pemMaxBeginLen   = len(pemBeginPrefix) + 41 + len("PRIVATE KEY BLOCK-----")
 	pemRedactedLabel = "[REDACTED:PRIVATE_KEY]"
 )
 
-var pemOpeningRE = regexp.MustCompile(`-----BEGIN ((?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?)-----`)
+var pemOpeningRE = regexp.MustCompile(`-----BEGIN ((?:[A-Z0-9 -]{1,40} )?PRIVATE KEY(?: BLOCK)?)-----`)
 
 type PEMStreamFilter struct {
 	closing    string

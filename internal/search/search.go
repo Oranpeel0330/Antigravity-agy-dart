@@ -179,19 +179,29 @@ func clampContext(v int) int {
 	return v
 }
 
-func normalizeSubPath(root, sub string) string {
-	if strings.TrimSpace(sub) == "" {
-		return ""
+func normalizeSubPath(root, sub string) (string, error) {
+	trimmed := strings.TrimSpace(sub)
+	if trimmed == "" {
+		return "", nil
 	}
-	abs := sub
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	abs := trimmed
 	if !filepath.IsAbs(abs) {
-		abs = filepath.Join(root, sub)
+		abs = filepath.Join(absRoot, trimmed)
+	} else {
+		abs = filepath.Clean(abs)
 	}
-	rel, err := filepath.Rel(root, abs)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return ""
+	rel, err := filepath.Rel(absRoot, abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("search path %q escapes workspace root", sub)
 	}
-	return strings.TrimSuffix(filepath.ToSlash(rel), "/")
+	if rel == "." {
+		return "", nil
+	}
+	return strings.TrimSuffix(filepath.ToSlash(rel), "/"), nil
 }
 
 var (
@@ -867,7 +877,12 @@ func Run(ctx context.Context, ws *index.Workspace, root pathutil.Abs, q Query) (
 		if r == "" && ws != nil {
 			r = ws.Root()
 		}
-		return RunGit(ctx, r, args, q.MaxResults)
+		if q.SubPath != "" && r != "" {
+			if _, err := normalizeSubPath(string(r), q.SubPath); err != nil {
+				return Result{}, err
+			}
+		}
+		return RunGit(ctx, r, args, q.MaxResults, q.DenySensitive)
 	}
 	if q.Kind == KindRelated {
 		return Result{}, fmt.Errorf("related query is handled at the fasttools layer")
@@ -886,7 +901,10 @@ func RunIndexed(ws *index.Workspace, q Query) (Result, error) {
 	if perFileCap > 50 {
 		perFileCap = 50
 	}
-	subPrefix := normalizeSubPath(string(ws.Root()), q.SubPath)
+	subPrefix, err := normalizeSubPath(string(ws.Root()), q.SubPath)
+	if err != nil {
+		return Result{}, err
+	}
 	targetsFile := false
 	if subPrefix != "" {
 		if _, ok := ws.LookupByRel(subPrefix); ok {
@@ -1014,7 +1032,10 @@ func ColdSearchCtx(ctx context.Context, root string, q Query) (Result, error) {
 	if perFileCap > 50 {
 		perFileCap = 50
 	}
-	subPrefix := normalizeSubPath(absRoot, q.SubPath)
+	subPrefix, err := normalizeSubPath(absRoot, q.SubPath)
+	if err != nil {
+		return Result{}, err
+	}
 	targetsFile := false
 	if subPrefix != "" {
 		if st, sErr := os.Stat(filepath.Join(absRoot, filepath.FromSlash(subPrefix))); sErr == nil && st.Mode().IsRegular() {
