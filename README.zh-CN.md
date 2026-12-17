@@ -90,13 +90,13 @@ Antigravity 偶尔会在后台反复重审长对话，悄悄把 5 小时额度�
 **Windows（PowerShell）：**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.5/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.6/install.ps1 | iex
 ```
 
 **macOS / Linux：**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.5/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.22.6/install.sh | sh
 ```
 
 ### 方法二：直接发给 Antigravity 帮你装
@@ -104,13 +104,13 @@ curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.2
 复制下面这句发给 Antigravity 就行：
 
 ```text
-请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.5 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
+请将 https://github.com/zou172866/Antigravity-agy-dart.git 的 v1.22.6 标签克隆到临时目录，运行其中的 scripts/install.mjs install 完成全局安装并跑 doctor 自检（Windows 如未安装 rg 请同时传 --install-rg）。
 ```
 
 ### 方法三：克隆仓库自定义安装
 
 ```powershell
-git clone --branch v1.22.5 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --branch v1.22.6 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell（加 -InstallRg 可顺手自动安装快速搜索工具 rg）
@@ -232,6 +232,17 @@ node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
 ---
 
 ## 更新日志
+
+### v1.22.6
+
+- **并行检查乱序返回时，面板能区分通过和失败。** 例如同时检查两个文件，其中一个失败，另一个稍后通过，面板仍会保留失败项和对应的错误原因。
+- **压缩后可以继续核对未解决的失败。** 在其他目录跑通同名命令或提交代码，都不会清掉原来的失败。旧记录如果已截断且无法核实，会保留待确认的失败项。
+
+恢复旧会话时，请运行 `ctx_resume` 查看 `unresolvedFailures`。旧版曾误报通过的检查，请在原目录用完整命令重新运行。已被删除的日志内容无法补回。
+
+**升级** 在 agy-dart Context 面板点击「检查更新」和「立即更新」，或重新运行安装命令后重启 Antigravity。
+
+The panel keeps the failed check and its error when parallel results arrive out of order. Committing code or passing a check in another directory no longer clears that failure. After compaction, review unresolved failures and rerun any check that an older version incorrectly marked as passed. Update from the Context panel or rerun the installer and restart Antigravity.
 
 ### v1.22.5
 
