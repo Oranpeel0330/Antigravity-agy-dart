@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -292,10 +293,12 @@ var (
 	filteredLoopPipeRE      = regexp.MustCompile(`(?i)\|\s*(?:Select-String|sls)\b`)
 	scalarOutputAfterRE     = regexp.MustCompile(`(?i)^\s*\.(?:Count|Length|Lines|LongLength)\b`)
 	outerLimitedPipeAfterRE = regexp.MustCompile(`(?i)^\s*\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|Out-Null|Set-Content|Add-Content|Out-File)\b`)
-	headTailCountRE         = regexp.MustCompile(`(?i)(?:^|\s)(?:-(?:n|c)\s*|-(?:lines|bytes)(?:\s+|=)|-)([+]?\d+)\b`)
+	headTailCountRE         = regexp.MustCompile(`(?i)(?:^|\s)(-[nc]|--(?:lines|bytes)|-)(?:\s*|=)?([+]?\d+[A-Za-z]*)\b`)
+	headTailExplicitFlagRE  = regexp.MustCompile(`(?i)(?:^|\s)(?:-[nc](?:$|\s|=|\S)|--(?:lines|bytes)(?:$|\s|=)|-[+]?\d)`)
 	selectCountRE           = regexp.MustCompile(`(?i)(?:^|\s)-(?:First|Last)(?:\s+|:)(\d+)\b`)
 	posixEnvAssignPrefixRE  = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"';|&<>]*)\s+)`)
 	quotedDumpVerbRE        = regexp.MustCompile(`(?i)^(?:"((?:cat|type|Get-Content|gc)(?:\.exe)?)"|'((?:cat|type|Get-Content|gc)(?:\.exe)?)')(?:$|\s|[<>|;&])`)
+	bareDumpVerbTokenRE     = regexp.MustCompile(`(?i)^(?:cat|type|Get-Content|gc)(?:\.exe)?$`)
 	psBraceCaptureRE        = regexp.MustCompile(`(?i)(?:^|[;{])\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:\[[^\]]+\])?\s*@?\s*$`)
 	psParenCaptureRE        = regexp.MustCompile(`(?:^|[;{])\s*\$[A-Za-z_][A-Za-z0-9_]*\s*=\s*@?\s*$`)
 	psMethodCallBeforeRE    = regexp.MustCompile(`(?:::[A-Za-z_][A-Za-z0-9_]*|\.[A-Za-z_][A-Za-z0-9_]*)\s*\([^()]*$`)
@@ -820,6 +823,62 @@ func splitTopLevelPipeStages(cmd string) []string {
 	return stages
 }
 
+func deobfuscateLeadingDumpVerb(s string) string {
+	if s == "" {
+		return s
+	}
+	n := len(s)
+	i := 0
+	var quote byte
+	for i < n {
+		ch := s[i]
+		if quote != 0 {
+			if quote == '"' && ch == '\\' && i+1 < n {
+				i += 2
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			i++
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+			i++
+			continue
+		}
+		if ch == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '<' || ch == '>' || ch == '|' || ch == ';' || ch == '&' {
+			break
+		}
+		i++
+	}
+	if i == 0 || quote != 0 {
+		return s
+	}
+	tok := s[:i]
+	if !strings.ContainsAny(tok, `"'`+"\\") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(tok))
+	for j := 0; j < len(tok); j++ {
+		if tok[j] == '"' || tok[j] == '\'' || tok[j] == '\\' {
+			continue
+		}
+		b.WriteByte(tok[j])
+	}
+	deobf := b.String()
+	if bareDumpVerbTokenRE.MatchString(deobf) {
+		return deobf + s[i:]
+	}
+	return s
+}
+
 func normalizeShellDumpCommandPrefix(cmd string) string {
 	s := strings.TrimSpace(cmd)
 	for s != "" {
@@ -839,6 +898,7 @@ func normalizeShellDumpCommandPrefix(cmd string) string {
 			}
 			s = s[verbStart:verbEnd] + s[quoteEnd:]
 		}
+		s = deobfuscateLeadingDumpVerb(s)
 		if s == prev {
 			break
 		}
@@ -859,18 +919,66 @@ func hasBoundedPSFlagLimiter(cmd string) bool {
 	return false
 }
 
+func parseHeadTailCount(raw string) (int64, error) {
+	if raw == "" || strings.HasPrefix(raw, "+") {
+		return 0, fmt.Errorf("unbounded head/tail count %q", raw)
+	}
+	digitEnd := 0
+	for digitEnd < len(raw) && raw[digitEnd] >= '0' && raw[digitEnd] <= '9' {
+		digitEnd++
+	}
+	if digitEnd == 0 {
+		return 0, fmt.Errorf("invalid head/tail count %q", raw)
+	}
+	n, err := strconv.ParseInt(raw[:digitEnd], 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("invalid head/tail integer %q", raw)
+	}
+	suffix := raw[digitEnd:]
+	var mult int64 = 1
+	switch suffix {
+	case "", "c":
+		mult = 1
+	case "b":
+		mult = 512
+	case "kB", "KB":
+		mult = 1000
+	case "k", "K", "KiB":
+		mult = 1024
+	case "MB":
+		mult = 1000 * 1000
+	case "m", "M", "MiB":
+		mult = 1024 * 1024
+	case "GB":
+		mult = 1000 * 1000 * 1000
+	case "g", "G", "GiB":
+		mult = 1024 * 1024 * 1024
+	default:
+		return 0, fmt.Errorf("unsupported head/tail suffix %q", suffix)
+	}
+	if mult > 1 && n > math.MaxInt64/mult {
+		return 0, fmt.Errorf("head/tail count overflow %q", raw)
+	}
+	return n * mult, nil
+}
+
 func isBoundedHeadTailStage(stage string) bool {
 	matches := headTailCountRE.FindAllStringSubmatch(stage, -1)
 	if len(matches) == 0 {
-		return true
+		return !headTailExplicitFlagRE.MatchString(stage)
 	}
 	for _, m := range matches {
-		raw := m[1]
-		if strings.HasPrefix(raw, "+") {
+		flag := m[1]
+		raw := m[2]
+		total, err := parseHeadTailCount(raw)
+		if err != nil || total < 0 {
 			return false
 		}
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 0 || n > maxBoundedLimiterLines {
+		limit := int64(maxBoundedLimiterLines)
+		if strings.EqualFold(flag, "-c") || strings.EqualFold(flag, "--bytes") {
+			limit = int64(defaultShellDumpMaxBytes)
+		}
+		if total > limit {
 			return false
 		}
 	}
@@ -880,7 +988,7 @@ func isBoundedHeadTailStage(stage string) bool {
 func isBoundedSelectStage(stage string) bool {
 	matches := selectCountRE.FindAllStringSubmatch(stage, -1)
 	if len(matches) == 0 {
-		return true
+		return false
 	}
 	for _, m := range matches {
 		n, err := strconv.Atoi(m[1])

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,26 +26,321 @@ func isGitGrepCommand(safeArgs []string) bool {
 	return false
 }
 
-func hasGitGrepFlag(safeArgs []string, target string) bool {
-	inGrep := false
+func extractGitSubcommandAndArgs(safeArgs []string) (string, []string) {
 	for i, a := range safeArgs {
-		if !inGrep {
-			if a == "--no-pager" && i+1 < len(safeArgs) && safeArgs[i+1] == "grep" {
-				inGrep = true
+		if a == "--no-pager" && i+1 < len(safeArgs) {
+			return safeArgs[i+1], safeArgs[i+2:]
+		}
+	}
+	return "", nil
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isSensitivePathAny(p string) (bool, string) {
+	if p == "" {
+		return false, ""
+	}
+	if sens, reason := security.DetectSensitiveFile(p); sens {
+		return true, reason
+	}
+	norm := strings.ReplaceAll(p, "\\", "/")
+	cleaned := path.Clean(norm)
+	if cleaned != p {
+		if sens, reason := security.DetectSensitiveFile(cleaned); sens {
+			return true, reason
+		}
+	}
+	return false, ""
+}
+
+func checkSensitiveGitPath(p string) error {
+	if sens, reason := isSensitivePathAny(p); sens {
+		return fmt.Errorf("git query references sensitive file %q (%s), blocked while sensitiveFileGuard is deny", p, reason)
+	}
+	return nil
+}
+
+func checkSensitiveGitArgSpec(arg string) error {
+	if err := checkSensitiveGitPath(arg); err != nil {
+		return err
+	}
+	if strings.HasPrefix(arg, ":(") {
+		if closeIdx := strings.IndexByte(arg, ')'); closeIdx != -1 && closeIdx+1 < len(arg) {
+			if err := checkSensitiveGitPath(arg[closeIdx+1:]); err != nil {
+				return err
 			}
-			continue
 		}
-		if a == "grep" {
-			continue
+	}
+	if idx := strings.IndexByte(arg, ':'); idx != -1 {
+		if idx == 0 {
+			rest := arg[1:]
+			if len(rest) >= 2 && rest[0] >= '0' && rest[0] <= '3' && rest[1] == ':' {
+				if err := checkSensitiveGitPath(rest[2:]); err != nil {
+					return err
+				}
+			} else if err := checkSensitiveGitPath(rest); err != nil {
+				return err
+			}
+		} else if idx != 1 || !isASCIIAlpha(arg[0]) {
+			if err := checkSensitiveGitPath(arg[idx+1:]); err != nil {
+				return err
+			}
 		}
-		if a == "--" {
-			break
+	}
+	return nil
+}
+
+func checkGitSensitiveArgs(subcmd string, subArgs []string) error {
+	if subcmd == "grep" {
+		afterDoubleDash := false
+		sawPatternFlag := false
+		expectPatternVal := false
+		expectFileVal := false
+		expectNumVal := false
+		sawPositionalPattern := false
+
+		for _, arg := range subArgs {
+			if expectPatternVal {
+				expectPatternVal = false
+				continue
+			}
+			if expectFileVal {
+				expectFileVal = false
+				if err := checkSensitiveGitPath(arg); err != nil {
+					return err
+				}
+				continue
+			}
+			if expectNumVal {
+				expectNumVal = false
+				continue
+			}
+			if !afterDoubleDash {
+				if arg == "--" {
+					afterDoubleDash = true
+					continue
+				}
+				if strings.HasPrefix(arg, "--") {
+					flagName := arg
+					val := ""
+					hasEq := false
+					if eq := strings.IndexByte(arg, '='); eq != -1 {
+						flagName = arg[:eq]
+						val = arg[eq+1:]
+						hasEq = true
+					}
+					switch flagName {
+					case "--no-exclude-standard":
+						return fmt.Errorf("flag %q is not allowed when sensitive file guard is enabled", "--no-exclude-standard")
+					case "--no-filename", "--heading":
+						return fmt.Errorf("flag %q is not allowed when sensitive file guard is enabled (filename-omitting grep flags are blocked)", flagName)
+					case "--regexp":
+						sawPatternFlag = true
+						if !hasEq {
+							expectPatternVal = true
+						}
+					case "--file":
+						sawPatternFlag = true
+						if hasEq {
+							if err := checkSensitiveGitPath(val); err != nil {
+								return err
+							}
+						} else {
+							expectFileVal = true
+						}
+					case "--parent-basename":
+						if !hasEq {
+							expectPatternVal = true
+						}
+					case "--context", "--before-context", "--after-context", "--max-count", "--max-depth", "--threads":
+						if !hasEq {
+							expectNumVal = true
+						}
+					}
+					continue
+				}
+				if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+					chars := arg[1:]
+					for j := 0; j < len(chars); j++ {
+						ch := chars[j]
+						if ch == 'h' {
+							return fmt.Errorf("flag %q is not allowed when sensitive file guard is enabled (filename-omitting grep flags are blocked)", "-h")
+						}
+						if ch == 'e' {
+							sawPatternFlag = true
+							if j == len(chars)-1 {
+								expectPatternVal = true
+							}
+							break
+						}
+						if ch == 'f' {
+							sawPatternFlag = true
+							if j == len(chars)-1 {
+								expectFileVal = true
+							} else if err := checkSensitiveGitPath(chars[j+1:]); err != nil {
+								return err
+							}
+							break
+						}
+						if ch == 'A' || ch == 'B' || ch == 'C' || ch == 'm' {
+							if j == len(chars)-1 {
+								expectNumVal = true
+							}
+							break
+						}
+					}
+					continue
+				}
+			}
+
+			if !afterDoubleDash && !sawPatternFlag && !sawPositionalPattern {
+				sawPositionalPattern = true
+				continue
+			}
+			if err := checkSensitiveGitArgSpec(arg); err != nil {
+				return err
+			}
 		}
-		if a == target {
+		return nil
+	}
+
+	afterDoubleDash := false
+	for _, arg := range subArgs {
+		if !afterDoubleDash {
+			if arg == "--" {
+				afterDoubleDash = true
+				continue
+			}
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+		}
+		if err := checkSensitiveGitArgSpec(arg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isGitCommitHeaderLine(ln string) bool {
+	if !strings.HasPrefix(ln, "commit ") {
+		return false
+	}
+	rest := strings.TrimSpace(strings.TrimPrefix(ln, "commit "))
+	hex := rest
+	if sp := strings.IndexByte(rest, ' '); sp != -1 {
+		hex = rest[:sp]
+	}
+	if len(hex) < 7 {
+		return false
+	}
+	for i := 0; i < len(hex); i++ {
+		c := hex[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func unquoteGitDiffPath(raw string) string {
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		if u, err := strconv.Unquote(raw); err == nil {
+			return u
+		}
+		return raw[1 : len(raw)-1]
+	}
+	return raw
+}
+
+func diffGitHeaderIsSensitive(ln string) bool {
+	rest := strings.TrimPrefix(ln, "diff --git ")
+	if strings.HasPrefix(rest, `"`) {
+		inEscape := false
+		splitIdx := -1
+		for i := 1; i < len(rest); i++ {
+			if inEscape {
+				inEscape = false
+				continue
+			}
+			if rest[i] == '\\' {
+				inEscape = true
+				continue
+			}
+			if rest[i] == '"' {
+				splitIdx = i + 1
+				break
+			}
+		}
+		if splitIdx > 0 && splitIdx <= len(rest) {
+			aTok := unquoteGitDiffPath(rest[:splitIdx])
+			bTok := unquoteGitDiffPath(strings.TrimSpace(rest[splitIdx:]))
+			aPath := strings.TrimPrefix(aTok, "a/")
+			bPath := strings.TrimPrefix(bTok, "b/")
+			if sens, _ := isSensitivePathAny(aPath); sens {
+				return true
+			}
+			if sens, _ := isSensitivePathAny(bPath); sens {
+				return true
+			}
+			return false
+		}
+	}
+	if idx := strings.Index(rest, " b/"); idx != -1 {
+		aPath := strings.TrimPrefix(rest[:idx], "a/")
+		bPath := rest[idx+3:]
+		if sens, _ := isSensitivePathAny(aPath); sens {
+			return true
+		}
+		if sens, _ := isSensitivePathAny(bPath); sens {
+			return true
+		}
+		return false
+	}
+	for _, field := range strings.Fields(rest) {
+		p := strings.TrimPrefix(strings.TrimPrefix(unquoteGitDiffPath(field), "a/"), "b/")
+		if sens, _ := isSensitivePathAny(p); sens {
 			return true
 		}
 	}
 	return false
+}
+
+func filterSensitiveDiffSections(lines []string) []string {
+	filtered := make([]string, 0, len(lines))
+	skipSection := false
+	for _, ln := range lines {
+		switch {
+		case strings.HasPrefix(ln, "diff --git "):
+			skipSection = diffGitHeaderIsSensitive(ln)
+			if skipSection {
+				continue
+			}
+		case strings.HasPrefix(ln, "diff --cc "):
+			p := unquoteGitDiffPath(strings.TrimPrefix(ln, "diff --cc "))
+			skipSection, _ = isSensitivePathAny(p)
+			if skipSection {
+				continue
+			}
+		case strings.HasPrefix(ln, "diff --combined "):
+			p := unquoteGitDiffPath(strings.TrimPrefix(ln, "diff --combined "))
+			skipSection, _ = isSensitivePathAny(p)
+			if skipSection {
+				continue
+			}
+		case skipSection:
+			if isGitCommitHeaderLine(ln) {
+				skipSection = false
+			} else {
+				continue
+			}
+		}
+		filtered = append(filtered, ln)
+	}
+	return filtered
 }
 
 func gitGrepLineIsSensitive(line string) bool {
@@ -93,9 +390,12 @@ func RunGit(ctx context.Context, root pathutil.Abs, rawArgs []string, maxResults
 	if err != nil {
 		return Result{}, err
 	}
-	isGrep := isGitGrepCommand(safeArgs)
-	if denySensitive && isGrep && hasGitGrepFlag(safeArgs, "--no-exclude-standard") {
-		return Result{}, fmt.Errorf("flag %q is not allowed when sensitive file guard is enabled", "--no-exclude-standard")
+	subcmd, subArgs := extractGitSubcommandAndArgs(safeArgs)
+	isGrep := subcmd == "grep"
+	if denySensitive {
+		if err := checkGitSensitiveArgs(subcmd, subArgs); err != nil {
+			return Result{}, err
+		}
 	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
@@ -135,15 +435,19 @@ func RunGit(ctx context.Context, root pathutil.Abs, rawArgs []string, maxResults
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
 	}
-	if denySensitive && isGrep {
-		filtered := make([]string, 0, len(lines))
-		for _, ln := range lines {
-			if gitGrepLineIsSensitive(ln) {
-				continue
+	if denySensitive {
+		if isGrep {
+			filtered := make([]string, 0, len(lines))
+			for _, ln := range lines {
+				if gitGrepLineIsSensitive(ln) {
+					continue
+				}
+				filtered = append(filtered, ln)
 			}
-			filtered = append(filtered, ln)
+			lines = filtered
+		} else if subcmd == "diff" || subcmd == "show" || subcmd == "log" {
+			lines = filterSensitiveDiffSections(lines)
 		}
-		lines = filtered
 	}
 	truncated := false
 	if len(lines) > limit*10 {

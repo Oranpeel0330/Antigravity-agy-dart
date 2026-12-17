@@ -2256,3 +2256,96 @@ func TestPreInvocationCompactAnchorNodeEnvelopeInterop(t *testing.T) {
 		t.Fatalf("expected Node-compatible {\"v\":string,\"ts\":int64} envelope, got %q (err=%v)", rawMeta, err)
 	}
 }
+
+func TestPreToolUseShellDumpLimiterAndPrefixHardening(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "big.txt"), bytes.Repeat([]byte("A"), 20000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	secretDir := filepath.Join(ws, "real_secret_dir")
+	if err := os.MkdirAll(secretDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(secretDir, ".env"), []byte("SECRET=123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_SENSITIVE_FILE_GUARD": "deny",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+
+	runDialect := func(dialect, cmd string) (map[string]any, string) {
+		t.Helper()
+		var payload map[string]any
+		if dialect == "agy" {
+			payload = map[string]any{
+				"conversationId": "c-hardening",
+				"cwd":            ws,
+				"toolCall": map[string]any{
+					"name": "run_command",
+					"args": map[string]any{"CommandLine": cmd},
+				},
+			}
+		} else {
+			payload = map[string]any{
+				"hook_event_name": "PreToolUse",
+				"session_id":      "sess-hardening",
+				"cwd":             ws,
+				"tool_name":       "Bash",
+				"tool_input": map[string]any{
+					"command": cmd,
+				},
+			}
+		}
+		code, out, errStr := runHookJSON(t, PreToolUse, payload, env)
+		m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+		if dialect == "agy" {
+			dec, _ := m["decision"].(string)
+			return m, dec
+		}
+		if hso, ok := m["hookSpecificOutput"].(map[string]any); ok {
+			dec, _ := hso["permissionDecision"].(string)
+			return m, dec
+		}
+		return m, "allow"
+	}
+
+	denyCases := []string{
+		`cat big.txt | head --lines=999999`,
+		`cat big.txt | tail --lines=+1`,
+		`cat big.txt | head -n 500K`,
+		`cat big.txt | head -c 10M`,
+		`cat big.txt | Select-Object -Skip 0`,
+		`cat big.txt | Select-Object -Property *`,
+		`\cat real_secret_dir/.env`,
+		`c"a"t real_secret_dir/.env`,
+		`'c'at real_secret_dir/.env`,
+		`c\at real_secret_dir/.env`,
+		`g"c" real_secret_dir/.env`,
+	}
+
+	allowCases := []string{
+		`cat big.txt | head --lines=50`,
+		`cat big.txt | head -c 4K`,
+		`cat big.txt | Select-Object -First 50`,
+	}
+
+	for _, dialect := range []string{"agy", "cc"} {
+		for _, cmd := range denyCases {
+			m, dec := runDialect(dialect, cmd)
+			if dec != "deny" {
+				t.Fatalf("[%s] %q expected deny, got dec=%q full=%v", dialect, cmd, dec, m)
+			}
+		}
+		for _, cmd := range allowCases {
+			m, dec := runDialect(dialect, cmd)
+			if dec != "allow" {
+				t.Fatalf("[%s] %q expected allow, got dec=%q full=%v", dialect, cmd, dec, m)
+			}
+		}
+	}
+}
