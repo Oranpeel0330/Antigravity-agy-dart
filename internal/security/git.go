@@ -17,6 +17,9 @@ var SafeGitConfigArgs = []string{
 	"-c", "gpg.openpgp.program=false",
 	"-c", "gpg.ssh.program=false",
 	"-c", "gpg.x509.program=false",
+	"-c", "color.ui=never",
+	"-c", "color.grep=never",
+	"-c", "color.diff=never",
 }
 
 var readOnlyGitSubcommands = map[string]bool{

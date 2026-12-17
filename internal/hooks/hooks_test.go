@@ -2319,6 +2319,12 @@ func TestPreToolUseShellDumpLimiterAndPrefixHardening(t *testing.T) {
 		`cat big.txt | tail --lines=+1`,
 		`cat big.txt | head -n 500K`,
 		`cat big.txt | head -c 10M`,
+		`cat big.txt | head -n -0`,
+		`cat big.txt | head -n -1`,
+		`cat big.txt | head -c -1`,
+		`cat big.txt | head --lines -0`,
+		`cat big.txt | head --lines=-1`,
+		`cat big.txt | head -n-1`,
 		`cat big.txt | Select-Object -Skip 0`,
 		`cat big.txt | Select-Object -Property *`,
 		`\cat real_secret_dir/.env`,
@@ -2329,6 +2335,8 @@ func TestPreToolUseShellDumpLimiterAndPrefixHardening(t *testing.T) {
 	}
 
 	allowCases := []string{
+		`cat big.txt | head -n 50`,
+		`cat big.txt | head -50`,
 		`cat big.txt | head --lines=50`,
 		`cat big.txt | head -c 4K`,
 		`cat big.txt | Select-Object -First 50`,

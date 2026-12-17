@@ -481,6 +481,15 @@ var secretRules = []secretRule{
 	},
 }
 
+// StripANSI removes ANSI CSI, OSC, and escape sequences from s.
+func StripANSI(s string) string {
+	if !strings.ContainsRune(s, '\x1b') {
+		return s
+	}
+	plain, _ := stripANSIWithMap(s)
+	return plain
+}
+
 func stripANSIWithMap(s string) (plain string, plainToRaw []int) {
 	var b strings.Builder
 	b.Grow(len(s))

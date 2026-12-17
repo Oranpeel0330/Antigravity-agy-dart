@@ -93,6 +93,21 @@ func checkSensitiveGitArgSpec(arg string) error {
 	return nil
 }
 
+func checkDisallowedColorFlag(arg string) error {
+	flagName := arg
+	val := ""
+	hasEq := false
+	if eq := strings.IndexByte(arg, '='); eq != -1 {
+		flagName = arg[:eq]
+		val = arg[eq+1:]
+		hasEq = true
+	}
+	if flagName == "--color" && (!hasEq || !strings.EqualFold(val, "never")) {
+		return fmt.Errorf("flag %q is not allowed when sensitive file guard is enabled (only --color=never and --no-color are allowed)", arg)
+	}
+	return nil
+}
+
 func checkGitSensitiveArgs(subcmd string, subArgs []string) error {
 	if subcmd == "grep" {
 		afterDoubleDash := false
@@ -124,6 +139,9 @@ func checkGitSensitiveArgs(subcmd string, subArgs []string) error {
 					continue
 				}
 				if strings.HasPrefix(arg, "--") {
+					if err := checkDisallowedColorFlag(arg); err != nil {
+						return err
+					}
 					flagName := arg
 					val := ""
 					hasEq := false
@@ -215,6 +233,9 @@ func checkGitSensitiveArgs(subcmd string, subArgs []string) error {
 				continue
 			}
 			if strings.HasPrefix(arg, "-") {
+				if err := checkDisallowedColorFlag(arg); err != nil {
+					return err
+				}
 				continue
 			}
 		}
@@ -226,6 +247,7 @@ func checkGitSensitiveArgs(subcmd string, subArgs []string) error {
 }
 
 func isGitCommitHeaderLine(ln string) bool {
+	ln = security.StripANSI(ln)
 	if !strings.HasPrefix(ln, "commit ") {
 		return false
 	}
@@ -257,6 +279,7 @@ func unquoteGitDiffPath(raw string) string {
 }
 
 func diffGitHeaderIsSensitive(ln string) bool {
+	ln = security.StripANSI(ln)
 	rest := strings.TrimPrefix(ln, "diff --git ")
 	if strings.HasPrefix(rest, `"`) {
 		inEscape := false
@@ -313,26 +336,27 @@ func filterSensitiveDiffSections(lines []string) []string {
 	filtered := make([]string, 0, len(lines))
 	skipSection := false
 	for _, ln := range lines {
+		clean := security.StripANSI(ln)
 		switch {
-		case strings.HasPrefix(ln, "diff --git "):
-			skipSection = diffGitHeaderIsSensitive(ln)
+		case strings.HasPrefix(clean, "diff --git "):
+			skipSection = diffGitHeaderIsSensitive(clean)
 			if skipSection {
 				continue
 			}
-		case strings.HasPrefix(ln, "diff --cc "):
-			p := unquoteGitDiffPath(strings.TrimPrefix(ln, "diff --cc "))
+		case strings.HasPrefix(clean, "diff --cc "):
+			p := unquoteGitDiffPath(strings.TrimPrefix(clean, "diff --cc "))
 			skipSection, _ = isSensitivePathAny(p)
 			if skipSection {
 				continue
 			}
-		case strings.HasPrefix(ln, "diff --combined "):
-			p := unquoteGitDiffPath(strings.TrimPrefix(ln, "diff --combined "))
+		case strings.HasPrefix(clean, "diff --combined "):
+			p := unquoteGitDiffPath(strings.TrimPrefix(clean, "diff --combined "))
 			skipSection, _ = isSensitivePathAny(p)
 			if skipSection {
 				continue
 			}
 		case skipSection:
-			if isGitCommitHeaderLine(ln) {
+			if isGitCommitHeaderLine(clean) {
 				skipSection = false
 			} else {
 				continue
@@ -343,22 +367,46 @@ func filterSensitiveDiffSections(lines []string) []string {
 	return filtered
 }
 
+func gitGrepPrefixHasSensitive(s string) bool {
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			break
+		}
+		if ch == ':' || ch == '\x00' || ch == '-' || ch == '=' {
+			if i > 0 {
+				if sens, _ := isSensitivePathAny(s[:i]); sens {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func gitGrepLineIsSensitive(line string) bool {
+	line = security.StripANSI(line)
 	if line == "" || line == "--" {
 		return false
 	}
+	if gitGrepPrefixHasSensitive(line) {
+		return true
+	}
 	sep := strings.IndexAny(line, ":\x00")
 	if sep >= 0 {
-		if sens, _ := security.DetectSensitiveFile(line[:sep]); sens {
+		if sens, _ := isSensitivePathAny(line[:sep]); sens {
 			return true
 		}
 		rest := line[sep+1:]
+		if gitGrepPrefixHasSensitive(rest) {
+			return true
+		}
 		if sep2 := strings.IndexAny(rest, ":\x00"); sep2 > 0 {
-			if sens, _ := security.DetectSensitiveFile(rest[:sep2]); sens {
+			if sens, _ := isSensitivePathAny(rest[:sep2]); sens {
 				return true
 			}
 		}
-	} else if sens, _ := security.DetectSensitiveFile(line); sens {
+	} else if sens, _ := isSensitivePathAny(line); sens {
 		return true
 	}
 	limit := len(line)
@@ -374,7 +422,7 @@ func gitGrepLineIsSensitive(line string) bool {
 			j++
 		}
 		if j > i+1 && j < len(line) && line[j] == '-' {
-			if sens, _ := security.DetectSensitiveFile(line[:i]); sens {
+			if sens, _ := isSensitivePathAny(line[:i]); sens {
 				return true
 			}
 		}

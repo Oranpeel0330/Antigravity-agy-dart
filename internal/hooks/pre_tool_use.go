@@ -293,7 +293,7 @@ var (
 	filteredLoopPipeRE      = regexp.MustCompile(`(?i)\|\s*(?:Select-String|sls)\b`)
 	scalarOutputAfterRE     = regexp.MustCompile(`(?i)^\s*\.(?:Count|Length|Lines|LongLength)\b`)
 	outerLimitedPipeAfterRE = regexp.MustCompile(`(?i)^\s*\|\s*(?:head|tail|Select-Object|select\b[^|;\r\n]*-(?:First|Last|Index)|Measure-Object|measure|Group-Object|group|Out-Null|Set-Content|Add-Content|Out-File)\b`)
-	headTailCountRE         = regexp.MustCompile(`(?i)(?:^|\s)(-[nc]|--(?:lines|bytes)|-)(?:\s*|=)?([+]?\d+[A-Za-z]*)\b`)
+	headTailCountRE         = regexp.MustCompile(`(?i)(?:^|\s)(?:(-[nc]|--(?:lines|bytes))(?:\s*|=)?([+-]?\d+[A-Za-z]*)|(-)([+]?\d+[A-Za-z]*))\b`)
 	headTailExplicitFlagRE  = regexp.MustCompile(`(?i)(?:^|\s)(?:-[nc](?:$|\s|=|\S)|--(?:lines|bytes)(?:$|\s|=)|-[+]?\d)`)
 	selectCountRE           = regexp.MustCompile(`(?i)(?:^|\s)-(?:First|Last)(?:\s+|:)(\d+)\b`)
 	posixEnvAssignPrefixRE  = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"';|&<>]*)\s+)`)
@@ -920,7 +920,7 @@ func hasBoundedPSFlagLimiter(cmd string) bool {
 }
 
 func parseHeadTailCount(raw string) (int64, error) {
-	if raw == "" || strings.HasPrefix(raw, "+") {
+	if raw == "" || strings.HasPrefix(raw, "+") || strings.HasPrefix(raw, "-") {
 		return 0, fmt.Errorf("unbounded head/tail count %q", raw)
 	}
 	digitEnd := 0
@@ -970,6 +970,10 @@ func isBoundedHeadTailStage(stage string) bool {
 	for _, m := range matches {
 		flag := m[1]
 		raw := m[2]
+		if flag == "" {
+			flag = m[3]
+			raw = m[4]
+		}
 		total, err := parseHeadTailCount(raw)
 		if err != nil || total < 0 {
 			return false
