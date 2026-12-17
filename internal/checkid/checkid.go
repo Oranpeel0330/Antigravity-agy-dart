@@ -34,7 +34,17 @@ var (
 	verifyCommandRE            = regexp.MustCompile(`(?i)^(?:\.[\\/])?(?:go|npm|pnpm|yarn|bun|npx|pytest|python3?|py|cargo|mvn|mvnw|gradle|gradlew|dotnet|jest|vitest|mocha|tsc|eslint|biome|ruff|mypy|flake8|golangci-lint|make|cmake|ctest|xcodebuild|swift|flutter|dart|playwright|phpunit|rspec|bundle|rake|mix|zig)(?:\.(?:exe|cmd|bat|ps1))?(?:\s|$)`)
 	nodeTestRunnerRE           = regexp.MustCompile(`(?i)\bnode(?:\.exe)?\b[^\r\n]*(?:--test\b|\btest[s]?[\\/][^\s]+|\.(?:test|spec)\.[cm]?[jt]sx?\b|verify|check|audit|smoke)`)
 	runScriptVerifyRE          = regexp.MustCompile(`(?i)\b(?:test|check|lint|typecheck|build|verify|ci|spec|fmt|vet|audit)\b`)
+	buildVerifyKindRE          = regexp.MustCompile(`(?i)\b(?:build|compile|tsc|vue-tsc|svelte-check|typecheck|type-check|check-types|lint|eslint|oxlint|biome|ruff|flake8|mypy|pyright|basedpyright|pylint|stylelint|shellcheck|clippy|webpack|rollup|tsup|esbuild|vite\s+build|next\s+build|go\s+(?:build|vet)|cargo\s+(?:build|check|clippy)|dotnet\s+build|gradle\s+build|mvn\s+(?:compile|package))\b`)
+	testRunnerVerifyKindRE     = regexp.MustCompile(`(?i)\b(?:vitest|jest|pytest|mocha|ava|playwright|cypress|unittest|rspec|phpunit|ctest|node\s+--test|go\s+test|cargo\s+test|dotnet\s+test|bun\s+test)\b`)
 )
+
+// ClassifyVerificationKind classifies a verification command as "build" or "test".
+func ClassifyVerificationKind(cmd string) string {
+	if buildVerifyKindRE.MatchString(cmd) && !testRunnerVerifyKindRE.MatchString(cmd) {
+		return "build"
+	}
+	return "test"
+}
 
 var genericCLIBoolFlags = map[string]bool{
 	"--all": true, "--bail": true, "--check": true, "--ci": true,
@@ -127,7 +137,13 @@ func firstPipeStage(clause string) string {
 			continue
 		}
 		if ch == '\\' && !inSingle {
-			escaped = true
+			if i+1 < len(clause) {
+				next := clause[i+1]
+				if next == '"' || next == '\'' || (!inDouble && (next == ' ' || next == '\t')) {
+					escaped = true
+					continue
+				}
+			}
 			continue
 		}
 		if ch == '\'' && !inDouble {
@@ -268,7 +284,14 @@ func tokenizeArgs(stage string) []string {
 			continue
 		}
 		if ch == '\\' && !inSingle {
-			escaped = true
+			if i+1 < len(stage) {
+				next := stage[i+1]
+				if next == '"' || next == '\'' || (!inDouble && (next == ' ' || next == '\t')) {
+					escaped = true
+					continue
+				}
+			}
+			cur.WriteByte(ch)
 			continue
 		}
 		if ch == '\'' && !inDouble {
@@ -343,6 +366,7 @@ func collectArgs(args []string, consumeUnknownLongFlagValues bool) (pathTargets,
 			continue
 		}
 		if isPathLikeToken(norm) {
+			norm = strings.ReplaceAll(norm, "\\", "/")
 			pathTargets = append(pathTargets, norm)
 		} else {
 			filters = append(filters, norm)
@@ -413,7 +437,11 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, false)
 		} else {
 			if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
-				id.Subcommand = rest[0]
+				sub := rest[0]
+				if isPathLikeToken(sub) {
+					sub = strings.ReplaceAll(sub, "\\", "/")
+				}
+				id.Subcommand = sub
 				rest = rest[1:]
 			}
 			id.PathTargets, id.ScopeSelectors, id.Filters = collectArgs(rest, true)
@@ -481,10 +509,95 @@ func CheckDirectoryKey(raw, base string) string {
 	return "cwd:" + hex.EncodeToString(sum[:])[:32] + ":"
 }
 
-// ExtractCheckIdentityWithCwd extracts a normalized check identity scoped by cwdKey.
-func ExtractCheckIdentityWithCwd(kind, name, cmd, cwdKey string) Identity {
+// ExtractCdTarget extracts the target directory from a leading cd/pushd/Set-Location clause.
+func ExtractCdTarget(stage string) (string, bool) {
+	toks := tokenizeArgs(strings.TrimSpace(stage))
+	if len(toks) < 2 {
+		return "", false
+	}
+	head := strings.ToLower(toks[0])
+	switch head {
+	case "cd", "chdir", "pushd":
+		for _, tok := range toks[1:] {
+			low := strings.ToLower(tok)
+			if low == "/d" || low == "-p" || low == "-l" || low == "--" {
+				continue
+			}
+			if strings.HasPrefix(tok, "-") && len(tok) > 1 {
+				continue
+			}
+			if tok == "~" || tok == "-" {
+				return "", false
+			}
+			return tok, true
+		}
+	case "set-location", "push-location", "sl":
+		for i := 1; i < len(toks); i++ {
+			low := strings.ToLower(toks[i])
+			if low == "-path" || low == "-literalpath" {
+				continue
+			}
+			if strings.HasPrefix(toks[i], "-") {
+				continue
+			}
+			if toks[i] == "~" || toks[i] == "-" {
+				return "", false
+			}
+			return toks[i], true
+		}
+	}
+	return "", false
+}
+
+// ResolveCommandCwd resolves any leading cd/pushd/Set-Location clauses in cmd relative to cwd/base.
+func ResolveCommandCwd(cmd, cwd, base string) string {
+	eff := strings.TrimSpace(cwd)
+	baseTrim := strings.TrimSpace(base)
+	switch {
+	case eff == "":
+		eff = baseTrim
+	case !filepath.IsAbs(eff) && baseTrim != "":
+		eff = filepath.Join(baseTrim, eff)
+	}
+	clauses, _ := SplitShellClauses(strings.TrimSpace(cmd))
+	for _, c := range clauses {
+		stage := stripEnvPrefix(firstPipeStage(c))
+		if stage == "" {
+			continue
+		}
+		if dir, ok := ExtractCdTarget(stage); ok {
+			dir = strings.ReplaceAll(dir, "\\", string(filepath.Separator))
+			if filepath.IsAbs(dir) {
+				eff = filepath.Clean(dir)
+			} else if eff != "" {
+				eff = filepath.Clean(filepath.Join(eff, dir))
+			} else {
+				eff = filepath.Clean(dir)
+			}
+			continue
+		}
+		if !isSetupClause(stage) {
+			break
+		}
+	}
+	return eff
+}
+
+// ExtractCheckIdentityWithCwd extracts a normalized check identity scoped by cwdKey or raw cwd path.
+func ExtractCheckIdentityWithCwd(kind, name, cmd, cwdOrKey string) Identity {
 	id := ExtractCheckIdentity(kind, name, cmd)
-	if cwdKey != "" && id.CheckKey != "" && CheckDirectory(id.CheckKey) == "" {
+	if id.CheckKey == "" || CheckDirectory(id.CheckKey) != "" {
+		return id
+	}
+	cwdKey := ""
+	trimmed := strings.TrimSpace(cwdOrKey)
+	if checkDirPrefixRE.MatchString(trimmed) && len(trimmed) == len(checkDirPrefixRE.FindString(trimmed)) {
+		cwdKey = trimmed
+	} else {
+		eff := ResolveCommandCwd(cmd, trimmed, "")
+		cwdKey = CheckDirectoryKey(eff, "")
+	}
+	if cwdKey != "" {
 		id.CheckKey = cwdKey + id.CheckKey
 	}
 	return id

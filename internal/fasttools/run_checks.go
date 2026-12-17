@@ -419,7 +419,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 		archiveBlocks[i] = fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s", badge, o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, archBody)
 
-		if !o.passed && firstFailCmd == "" {
+		if !o.passed && (firstFailCmd == "" || (firstFailTimedOut && !o.output.TimedOut)) {
 			firstFailCmd = o.spec.command
 			firstFailExcerpt = body
 			firstFailExit = o.output.ExitCode
@@ -441,12 +441,6 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	} else if firstFailCmd != "" {
 		verCmd = firstFailCmd
 	}
-	outcomeStr := "pass"
-	if firstFailTimedOut {
-		outcomeStr = "timeout"
-	} else if !allPassed {
-		outcomeStr = "fail"
-	}
 	batchCmds := make([]store.BatchCheckItem, 0, len(specs))
 	for _, s := range specs {
 		batchCmds = append(batchCmds, store.BatchCheckItem{
@@ -456,7 +450,11 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		})
 	}
 	var passedCmds, failedCmds []store.BatchCheckItem
+	anyTimedOut := false
 	for _, o := range outcomes {
+		if o.output.TimedOut {
+			anyTimedOut = true
+		}
 		item := store.BatchCheckItem{
 			Name:    o.spec.name,
 			Command: o.spec.command,
@@ -468,6 +466,13 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			failedCmds = append(failedCmds, item)
 		}
 	}
+	isPureTimeout := len(failedCmds) == 0 && anyTimedOut
+	outcomeStr := "pass"
+	if isPureTimeout {
+		outcomeStr = "timeout"
+	} else if !allPassed {
+		outcomeStr = "fail"
+	}
 	d.recordVerification(sessID, store.Verification{
 		Kind:            "test",
 		Command:         verCmd,
@@ -475,7 +480,7 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		ExitCode:        &firstFailExit,
 		Passed:          &allPassed,
 		Outcome:         outcomeStr,
-		TimedOut:        firstFailTimedOut,
+		TimedOut:        isPureTimeout,
 		Summary:         summaryHeader,
 		FailureExcerpt:  firstFailExcerpt,
 		Worktree:        string(root.Real()),

@@ -1713,3 +1713,81 @@ func TestBatchSearchAndReadSlicesRedactANSISecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyEditsVerifyCwdPreservesWorktreeAndRunChecksMixedTimeoutFail(t *testing.T) {
+	wsDir := t.TempDir()
+	subDir := filepath.Join(wsDir, "subpkg")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "target.txt"), []byte("before\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "context.db"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-fasttools-verify")
+	pc := startTestMCP(t, mcp.Compact, fasttools.Deps{
+		Store: func() (*store.DB, error) { return db, nil },
+	})
+
+	// 1. apply_edits with object verify: {command, cwd: "subpkg"} must keep Worktree == wsDir.
+	txt, isErr, _ := pc.callTool("apply_edits", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Edit with subpkg verify",
+		"edits": []any{
+			map[string]any{
+				"path": "subpkg/target.txt",
+				"hunks": []any{
+					map[string]any{"target": "before", "replacement": "after"},
+				},
+			},
+		},
+		"verify": map[string]any{
+			"command": "node -e \"process.exit(0)\"",
+			"cwd":     "subpkg",
+		},
+	})
+	if isErr || !strings.Contains(txt, "Verify [PASS") {
+		t.Fatalf("expected apply_edits verify pass, isErr=%v txt:\n%s", isErr, txt)
+	}
+	cp, err := db.Checkpoint(identity.SessionID("all"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(filepath.Clean(cp.Worktree), filepath.Clean(wsDir)) {
+		t.Fatalf("expected checkpoint Worktree %q, got %q", wsDir, cp.Worktree)
+	}
+
+	// 2. run_checks with 1 timed-out check AND 1 non-timeout failed check must record outcome="fail"
+	//    with unresolvedCount >= 1.
+	rcTxt, _, _ := pc.callTool("run_checks", map[string]any{
+		"cwd":         wsDir,
+		"toolSummary": "Mixed timeout and fail",
+		"commands": []any{
+			map[string]any{
+				"name":       "slow-timeout",
+				"command":    "node -e \"setTimeout(()=>{}, 5000)\"",
+				"timeoutSec": 1,
+			},
+			map[string]any{
+				"name":    "fast-fail",
+				"command": "node -e \"console.error('boom'); process.exit(1)\"",
+			},
+		},
+	})
+	if !strings.Contains(rcTxt, "TIMEOUT") || !strings.Contains(rcTxt, "FAIL") {
+		t.Fatalf("expected both TIMEOUT and FAIL in output:\n%s", rcTxt)
+	}
+	cp2, err := db.Checkpoint(identity.SessionID("all"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp2.LastTest == nil || cp2.LastTest.Outcome != "fail" || cp2.LastTest.TimedOut || cp2.LastTest.UnresolvedCount < 1 {
+		t.Fatalf("expected mixed timeout+fail to record outcome=fail with unresolvedCount>=1, got %+v", cp2.LastTest)
+	}
+}

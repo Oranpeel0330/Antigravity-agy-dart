@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"agy-dart/internal/checkid"
 	"agy-dart/internal/edit"
 	"agy-dart/internal/filters"
 	"agy-dart/internal/identity"
@@ -644,7 +645,8 @@ func runApplyEditsVerify(
 		TimedOut:       out.TimedOut,
 		Summary:        fmt.Sprintf("Verify [%s in %dms]", status, out.Elapsed.Milliseconds()),
 		FailureExcerpt: body,
-		Worktree:       string(verifyDir),
+		Worktree:       string(root.Real()),
+		Cwd:            string(verifyDir),
 	})
 
 	cmdEcho := strings.ReplaceAll(strings.ReplaceAll(spec.Command, "\r", " "), "\n", " ")
@@ -690,9 +692,5 @@ func runApplyEditsVerify(
 }
 
 func inferVerifyKind(cmd string) string {
-	lower := strings.ToLower(cmd)
-	if strings.Contains(lower, "build") || strings.Contains(lower, "tsc") || strings.Contains(lower, "compile") {
-		return "build"
-	}
-	return "test"
+	return checkid.ClassifyVerificationKind(cmd)
 }

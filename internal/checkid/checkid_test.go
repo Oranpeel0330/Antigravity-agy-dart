@@ -90,3 +90,33 @@ func TestDoesPassResolveFailureDirectoryScoping(t *testing.T) {
 		t.Fatalf("identical command in packages/A must resolve failure in packages/A")
 	}
 }
+
+func TestWindowsBackslashPathNormalization(t *testing.T) {
+	idBack := ExtractCheckIdentity("test", "suite", `node --test tests\a.test.js`)
+	idFwd := ExtractCheckIdentity("test", "suite", `node --test tests/a.test.js`)
+	if idBack.CheckKey != idFwd.CheckKey {
+		t.Fatalf("expected identical CheckKey for backslash vs forward-slash: %q vs %q", idBack.CheckKey, idFwd.CheckKey)
+	}
+	if len(idBack.PathTargets) != 1 || idBack.PathTargets[0] != "tests/a.test.js" {
+		t.Fatalf("expected normalized PathTargets [tests/a.test.js], got %+v", idBack.PathTargets)
+	}
+}
+
+func TestLeadingCdDirectoryScoping(t *testing.T) {
+	idA := ExtractCheckIdentityWithCwd("test", "suite", `cd pkgA && node --test tests/a.test.js`, "/repo")
+	idB := ExtractCheckIdentityWithCwd("test", "suite", `cd pkgB && node --test tests/a.test.js`, "/repo")
+	if idA.CheckKey == idB.CheckKey {
+		t.Fatalf("expected distinct CheckKey for cd pkgA vs cd pkgB, both got %q", idA.CheckKey)
+	}
+	if DoesPassResolveFailure(idB, idA) {
+		t.Fatalf("cd pkgB pass must NOT resolve cd pkgA failure")
+	}
+	idPushdA := ExtractCheckIdentityWithCwd("test", "suite", `pushd pkgA && node --test tests/a.test.js`, "/repo")
+	if idPushdA.CheckKey != idA.CheckKey {
+		t.Fatalf("expected pushd pkgA to match cd pkgA: %q vs %q", idPushdA.CheckKey, idA.CheckKey)
+	}
+	idPsA := ExtractCheckIdentityWithCwd("test", "suite", `Set-Location pkgA; node --test tests/a.test.js`, "/repo")
+	if idPsA.CheckKey != idA.CheckKey {
+		t.Fatalf("expected Set-Location pkgA to match cd pkgA: %q vs %q", idPsA.CheckKey, idA.CheckKey)
+	}
+}

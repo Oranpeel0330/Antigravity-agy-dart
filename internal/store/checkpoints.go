@@ -97,6 +97,7 @@ type Verification struct {
 	FailureExcerpt      string
 	SourceID            string
 	Worktree            string
+	Cwd                 string
 	BatchCommands       []BatchCheckItem
 	PassedCommands      []BatchCheckItem
 	FailedCommands      []BatchCheckItem
@@ -312,7 +313,12 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	if isBuild {
 		kindName = "build"
 	}
-	baseCwdKey := checkid.CheckDirectoryKey(v.Worktree, "")
+	effBase := v.Cwd
+	if effBase == "" {
+		effBase = v.Worktree
+	}
+	effCwd := checkid.ResolveCommandCwd(v.Command, v.Cwd, v.Worktree)
+	baseCwdKey := checkid.CheckDirectoryKey(effCwd, v.Worktree)
 	newID := ExtractCheckIdentityWithCwd(kindName, slot.RuleID, v.Command, baseCwdKey)
 	if slot.CheckKey == "" {
 		slot.CheckKey = newID.CheckKey
@@ -322,7 +328,7 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	}
 
 	isBatch := v.RuleID == "run_checks" || len(v.BatchCommands) > 0 || len(v.PassedCommands) > 0 || len(v.FailedCommands) > 0 || v.BatchTotalCount > 0 || v.MissingDetails
-	batchIds, batchKeys, storedBatchCmds := extractBatchCheckIdentities(v.BatchCommands, false, v.Worktree)
+	batchIds, batchKeys, storedBatchCmds := extractBatchCheckIdentities(v.BatchCommands, false, effBase)
 	if len(storedBatchCmds) > 0 {
 		slot.BatchCommands = storedBatchCmds
 		slot.BatchKeys = batchKeys
@@ -331,42 +337,53 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	// Merge / prune prior unresolved failures against this check.
 	var prevJSON sql.NullString
 	col := "last_test_json"
+	otherCol := "last_build_json"
+	otherKind := "build"
 	if isBuild {
 		col = "last_build_json"
+		otherCol = "last_test_json"
+		otherKind = "test"
 	}
-	_ = q.qe.QueryRow("SELECT "+col+" FROM session_checkpoints WHERE session_id = ?", sid).Scan(&prevJSON)
-	var existingFailures []UnresolvedFailure
-	if prevJSON.Valid && prevJSON.String != "" {
-		var prev VerificationSlot
-		if json.Unmarshal([]byte(prevJSON.String), &prev) == nil {
-			if len(prev.UnresolvedFailures) > 0 {
-				existingFailures = append(existingFailures, prev.UnresolvedFailures...)
-			} else if !prev.OK && !prev.TimedOut && (prev.Command != "" || prev.MissingDetails) {
-				existingFailures = append(existingFailures, UnresolvedFailure{
-					Kind:            kindName,
-					Name:            prev.Name,
-					Command:         prev.Command,
-					CheckKey:        prev.CheckKey,
-					ExitCode:        prev.ExitCode,
-					FailureExcerpt:  prev.FailureExcerpt,
-					MissingDetails:  prev.MissingDetails,
-					BatchTotalCount: prev.BatchTotalCount,
-					BatchKeys:       prev.BatchKeys,
-					BatchCommands:   prev.BatchCommands,
-					At:              prev.At,
-				})
-			}
+	var otherJSON sql.NullString
+	_ = q.qe.QueryRow("SELECT "+col+", "+otherCol+" FROM session_checkpoints WHERE session_id = ?", sid).Scan(&prevJSON, &otherJSON)
+	extractSlotFailures := func(raw sql.NullString, fallbackKind string) (VerificationSlot, []UnresolvedFailure, bool) {
+		if !raw.Valid || raw.String == "" {
+			return VerificationSlot{}, nil, false
 		}
+		var s VerificationSlot
+		if json.Unmarshal([]byte(raw.String), &s) != nil {
+			return VerificationSlot{}, nil, false
+		}
+		var failures []UnresolvedFailure
+		if len(s.UnresolvedFailures) > 0 {
+			failures = append(failures, s.UnresolvedFailures...)
+		} else if !s.OK && !s.TimedOut && (s.Command != "" || s.MissingDetails) {
+			failures = append(failures, UnresolvedFailure{
+				Kind:            fallbackKind,
+				Name:            s.Name,
+				Command:         s.Command,
+				CheckKey:        s.CheckKey,
+				ExitCode:        s.ExitCode,
+				FailureExcerpt:  s.FailureExcerpt,
+				MissingDetails:  s.MissingDetails,
+				BatchTotalCount: s.BatchTotalCount,
+				BatchKeys:       s.BatchKeys,
+				BatchCommands:   s.BatchCommands,
+				At:              s.At,
+			})
+		}
+		return s, failures, true
 	}
+	_, existingFailures, _ := extractSlotFailures(prevJSON, kindName)
 
 	var passIds []checkid.Identity
 	if !isTimeout {
 		if isBatch && len(v.PassedCommands) > 0 {
-			passIds, _, _ = extractBatchCheckIdentities(v.PassedCommands, true, v.Worktree)
+			passIds, _, _ = extractBatchCheckIdentities(v.PassedCommands, true, effBase)
 		} else if isBatch && ok && len(v.BatchCommands) > 0 {
-			passIds, _, _ = extractBatchCheckIdentities(v.BatchCommands, true, v.Worktree)
+			passIds, _, _ = extractBatchCheckIdentities(v.BatchCommands, true, effBase)
 		} else if ok {
-			passIds = extractCompoundPassIdentitiesWithCwd(kindName, slot.RuleID, v.Command, baseCwdKey)
+			passIds = extractCompoundPassIdentitiesWithRawCwd(kindName, slot.RuleID, v.Command, v.Cwd, v.Worktree)
 		}
 	}
 	resolves := checkResolution(passIds, isBatch && ok)
@@ -415,7 +432,12 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				fCmd := strings.TrimSpace(fc.Command)
 				fName := strings.TrimSpace(fc.Name)
 				fKind := classifyBatchKind(kindName, fName, fCmd)
-				fCwdKey := checkid.CheckDirectoryKey(fc.Cwd, v.Worktree)
+				fCwd := fc.Cwd
+				if fCwd == "" {
+					fCwd = effBase
+				}
+				fEffCwd := checkid.ResolveCommandCwd(fCmd, fCwd, v.Worktree)
+				fCwdKey := checkid.CheckDirectoryKey(fEffCwd, v.Worktree)
 				fID := ExtractCheckIdentityWithCwd(fKind, fName, fCmd, fCwdKey)
 				newFailures = append(newFailures, UnresolvedFailure{
 					Kind:           fKind,
@@ -468,6 +490,33 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 		buildVal = sql.NullString{String: slotStr, Valid: true}
 	} else {
 		testVal = sql.NullString{String: slotStr, Valid: true}
+	}
+
+	// Cross-slot clearing: if passing checks resolve open failures in the other slot, clear them too.
+	if !isTimeout && len(passIds) > 0 {
+		if otherSlot, otherFailures, okOther := extractSlotFailures(otherJSON, otherKind); okOther && len(otherFailures) > 0 {
+			remainingOther := filterUnresolved(otherFailures)
+			if len(remainingOther) < len(otherFailures) {
+				otherSlot.UnresolvedFailures = remainingOther
+				otherSlot.UnresolvedCount = len(remainingOther)
+				if len(remainingOther) == 0 && !otherSlot.OK && !otherSlot.TimedOut {
+					zero := 0
+					otherSlot.OK = true
+					otherSlot.Outcome = "pass"
+					otherSlot.ExitCode = &zero
+					otherSlot.FailureExcerpt = ""
+					otherSlot.PreviousFailure = nil
+					otherSlot.At = nowIso
+				}
+				if ob, oErr := json.Marshal(otherSlot); oErr == nil {
+					if isBuild {
+						testVal = sql.NullString{String: string(ob), Valid: true}
+					} else {
+						buildVal = sql.NullString{String: string(ob), Valid: true}
+					}
+				}
+			}
+		}
 	}
 
 	if _, err := q.qe.Exec(`
@@ -526,8 +575,9 @@ func (q Q) ClearFailuresOnCommit(sess identity.SessionID, worktree string) (int,
 			return raw, false
 		}
 		changed := false
-		if len(slot.UnresolvedFailures) > 0 {
+		if len(slot.UnresolvedFailures) > 0 || slot.UnresolvedCount != 0 {
 			slot.UnresolvedFailures = nil
+			slot.UnresolvedCount = 0
 			changed = true
 		}
 		if slot.PreviousFailure != nil {
@@ -862,7 +912,13 @@ func firstPipeStageFast(clause string) string {
 			continue
 		}
 		if ch == '\\' && !inSingle {
-			escaped = true
+			if i+1 < len(clause) {
+				next := clause[i+1]
+				if next == '"' || next == '\'' || (!inDouble && (next == ' ' || next == '\t')) {
+					escaped = true
+					continue
+				}
+			}
 			continue
 		}
 		if ch == '\'' && !inDouble {
@@ -900,7 +956,14 @@ func tokenizeStageSimple(stage string) []string {
 			continue
 		}
 		if ch == '\\' && !inSingle {
-			escaped = true
+			if i+1 < len(stage) {
+				next := stage[i+1]
+				if next == '"' || next == '\'' || (!inDouble && (next == ' ' || next == '\t')) {
+					escaped = true
+					continue
+				}
+			}
+			cur.WriteByte(ch)
 			continue
 		}
 		if ch == '\'' && !inDouble {
@@ -1175,6 +1238,59 @@ func extractCompoundPassIdentitiesWithCwd(kind, name, cmd, cwdKey string) []chec
 	return ids
 }
 
+func extractCompoundPassIdentitiesWithRawCwd(kind, name, cmd, cwd, baseWorktree string) []checkid.Identity {
+	trimmed := strings.TrimSpace(cmd)
+	eff := strings.TrimSpace(cwd)
+	baseTrim := strings.TrimSpace(baseWorktree)
+	switch {
+	case eff == "":
+		eff = baseTrim
+	case !filepath.IsAbs(eff) && baseTrim != "":
+		eff = filepath.Join(baseTrim, eff)
+	}
+	clauses, hasOr := checkid.SplitShellClauses(trimmed)
+	if hasOr || len(clauses) <= 1 {
+		effDir := checkid.ResolveCommandCwd(trimmed, cwd, baseWorktree)
+		cwdKey := checkid.CheckDirectoryKey(effDir, baseWorktree)
+		return extractCompoundPassIdentitiesWithCwd(kind, name, cmd, cwdKey)
+	}
+	var out []checkid.Identity
+	seen := make(map[string]bool)
+	curDir := eff
+	for _, c := range clauses {
+		stage := stripEnvPrefixSimple(firstPipeStageFast(c))
+		if stage == "" {
+			continue
+		}
+		if dir, ok := checkid.ExtractCdTarget(stage); ok {
+			dir = strings.ReplaceAll(dir, "\\", string(filepath.Separator))
+			if filepath.IsAbs(dir) {
+				curDir = filepath.Clean(dir)
+			} else if curDir != "" {
+				curDir = filepath.Clean(filepath.Join(curDir, dir))
+			} else {
+				curDir = filepath.Clean(dir)
+			}
+			continue
+		}
+		if isSetupStageSimple(stage) || !isRealVerifyStageOrCommand(stage) {
+			continue
+		}
+		cwdKey := checkid.CheckDirectoryKey(curDir, baseWorktree)
+		id := ExtractCheckIdentityWithCwd(kind, name, stage, cwdKey)
+		if id.CheckKey != "" && !seen[id.CheckKey] {
+			seen[id.CheckKey] = true
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		effDir := checkid.ResolveCommandCwd(trimmed, cwd, baseWorktree)
+		cwdKey := checkid.CheckDirectoryKey(effDir, baseWorktree)
+		return extractCompoundPassIdentitiesWithCwd(kind, name, trimmed, cwdKey)
+	}
+	return out
+}
+
 func extractBatchCheckIdentities(commands []BatchCheckItem, passing bool, baseWorktree string) (identities []checkid.Identity, batchKeys []string, stored []BatchCheckItem) {
 	seenKey := make(map[string]bool)
 	for _, item := range commands {
@@ -1183,10 +1299,9 @@ func extractBatchCheckIdentities(commands []BatchCheckItem, passing bool, baseWo
 		if name == "" && cmd == "" {
 			continue
 		}
-		cwdKey := checkid.CheckDirectoryKey(item.Cwd, baseWorktree)
 		kind := classifyBatchKind("test", name, cmd)
 		if passing {
-			for _, id := range extractCompoundPassIdentitiesWithCwd(kind, name, cmd, cwdKey) {
+			for _, id := range extractCompoundPassIdentitiesWithRawCwd(kind, name, cmd, item.Cwd, baseWorktree) {
 				if !seenKey[id.CheckKey] {
 					seenKey[id.CheckKey] = true
 					identities = append(identities, id)
@@ -1195,6 +1310,8 @@ func extractBatchCheckIdentities(commands []BatchCheckItem, passing bool, baseWo
 			}
 			continue
 		}
+		effDir := checkid.ResolveCommandCwd(cmd, item.Cwd, baseWorktree)
+		cwdKey := checkid.CheckDirectoryKey(effDir, baseWorktree)
 		id := ExtractCheckIdentityWithCwd(kind, name, cmd, cwdKey)
 		if seenKey[id.CheckKey] {
 			continue

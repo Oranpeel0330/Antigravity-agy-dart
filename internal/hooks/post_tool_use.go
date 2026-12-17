@@ -16,9 +16,12 @@ import (
 )
 
 var (
-	applyPatchPathRE  = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
-	runChecksHeaderRE = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
-	runChecksBlockRE  = regexp.MustCompile(`(?m)^## \[(PASS|FAIL|SKIPPED)\b[^\]]*\]\s+(.+?)\s*$`)
+	applyPatchPathRE          = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
+	runChecksHeaderRE         = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
+	runChecksBlockRE          = regexp.MustCompile(`(?m)^(?:##|-)[ \t]+\[(PASS|FAIL|TIMEOUT|SKIPPED)\b[^\]]*\][ \t]+(.+?)\s*$`)
+	runChecksCompactTailRE    = regexp.MustCompile("^(.+?)\\s+\\(`([^`]+)`\\):(?:\\s|$)")
+	runChecksDurationSuffixRE = regexp.MustCompile(`(?i)\s+\(\d+(?:\.\d+)?\s*(?:ms|s)\)$`)
+	applyEditsVerifyBannerRE  = regexp.MustCompile(`(?i)Verify\s+\[(PASS|FAIL|TIMEOUT)[^\]]*\]\s*[^\n]*:`)
 )
 
 type postToolUseHandler struct{}
@@ -150,14 +153,12 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	if c.Result.ExitCode != nil {
 		passed = *c.Result.ExitCode == 0
 	}
-	outcome := "passed"
+	outcome := "pass"
 	if !passed {
-		outcome = "failed"
+		outcome = "fail"
 	}
+	timedOut := false
 	kind := "test"
-	if bare == "apply_edits" || strings.HasSuffix(bare, "_apply_edits") || isWrappedMCPTool(c.Tool, "apply_edits") {
-		kind = "build"
-	}
 
 	toolArgs := c.Tool.Args
 	if stripHostNamespace(c.Tool.Name) == "call_mcp_tool" {
@@ -168,12 +169,13 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 		}
 	}
 
-	callWorktree := c.CwdRaw
+	worktree := c.CwdRaw
+	verifyCwd := c.CwdRaw
 	if callCwd, ok := strVal(toolArgs["cwd"]); ok && callCwd != "" {
-		if filepath.IsAbs(callCwd) || callWorktree == "" {
-			callWorktree = callCwd
+		if filepath.IsAbs(callCwd) || verifyCwd == "" {
+			verifyCwd = callCwd
 		} else {
-			callWorktree = filepath.Join(callWorktree, callCwd)
+			verifyCwd = filepath.Join(verifyCwd, callCwd)
 		}
 	}
 
@@ -181,10 +183,21 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	var batchTotalCount int
 	var missingDetails bool
 	var missingFailureCount int
+	var failureExcerpt string
 	isRunChecks := bare == "run_checks" || strings.HasSuffix(bare, "_run_checks") || isWrappedMCPTool(c.Tool, "run_checks")
+	isApplyEdits := bare == "apply_edits" || strings.HasSuffix(bare, "_apply_edits") || isWrappedMCPTool(c.Tool, "apply_edits")
 	if isRunChecks {
 		batchCmds = extractRunChecksCommands(toolArgs)
+		for i := range batchCmds {
+			if batchCmds[i].Cwd == "" {
+				batchCmds[i].Cwd = verifyCwd
+			} else if !filepath.IsAbs(batchCmds[i].Cwd) && verifyCwd != "" {
+				batchCmds[i].Cwd = filepath.Join(verifyCwd, batchCmds[i].Cwd)
+			}
+		}
 		batchTotalCount = len(batchCmds)
+		timeoutCount := 0
+		skippedCount := 0
 		if c.Result.Output != "" {
 			if m := runChecksHeaderRE.FindStringSubmatch(strings.TrimSpace(c.Result.Output)); len(m) == 4 {
 				if tot, err := strconv.Atoi(m[2]); err == nil && tot > batchTotalCount {
@@ -193,7 +206,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				if m[3] != "" {
 					if fc, err := strconv.Atoi(m[3]); err == nil && fc > 0 {
 						passed = false
-						outcome = "failed"
+						outcome = "fail"
 						missingFailureCount = fc
 					}
 				}
@@ -205,37 +218,92 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 				}
 			}
 			for _, bm := range runChecksBlockRE.FindAllStringSubmatch(c.Result.Output, -1) {
-				status := bm[1]
-				bName := strings.TrimSpace(bm[2])
+				status := strings.ToUpper(bm[1])
+				rawTail := strings.TrimSpace(bm[2])
+				bName := rawTail
+				bCmd := ""
+				if cm := runChecksCompactTailRE.FindStringSubmatch(rawTail); len(cm) == 3 {
+					bName = strings.TrimSpace(cm[1])
+					bCmd = strings.TrimSpace(cm[2])
+				} else {
+					bName = strings.TrimSpace(runChecksDurationSuffixRE.ReplaceAllString(rawTail, ""))
+				}
 				var item store.BatchCheckItem
 				if q := byName[bName]; len(q) > 0 {
 					item = q[0]
 					byName[bName] = q[1:]
 				} else {
-					item = store.BatchCheckItem{Name: bName}
+					item = store.BatchCheckItem{Name: bName, Cwd: verifyCwd}
+				}
+				if item.Command == "" && bCmd != "" {
+					item.Command = bCmd
 				}
 				switch status {
 				case "PASS":
 					passedCmds = append(passedCmds, item)
 				case "FAIL":
 					failedCmds = append(failedCmds, item)
+				case "TIMEOUT":
+					timeoutCount++
+				case "SKIPPED":
+					skippedCount++
 				}
 			}
-			if !passed && len(failedCmds) == 0 && (missingFailureCount > 0 || batchTotalCount > 0) {
+			if len(failedCmds) == 0 && timeoutCount > 0 {
+				passed = false
+				outcome = "timeout"
+				timedOut = true
+				missingFailureCount = 0
+			} else if len(failedCmds) > 0 {
+				passed = false
+				outcome = "fail"
+				timedOut = false
+				accounted := len(failedCmds) + timeoutCount + skippedCount
+				if missingFailureCount > accounted {
+					missingDetails = true
+					missingFailureCount -= accounted
+				} else {
+					missingFailureCount = 0
+				}
+			} else if !passed && (missingFailureCount > 0 || batchTotalCount > 0) {
 				missingDetails = true
 			}
 		}
 	}
 
-	cmdStr, _ := strVal(toolArgs["verify"])
-	if cmdStr == "" {
-		if vm, ok := toolArgs["verify"].(map[string]any); ok {
-			cmdStr, _ = strVal(vm["command"])
-			if vCwd, ok := strVal(vm["cwd"]); ok && vCwd != "" {
-				if filepath.IsAbs(vCwd) || callWorktree == "" {
-					callWorktree = vCwd
-				} else {
-					callWorktree = filepath.Join(callWorktree, vCwd)
+	cmdStr := ""
+	if isApplyEdits {
+		var vSubCwd string
+		cmdStr, vSubCwd = extractApplyEditsVerify(toolArgs)
+		if vSubCwd != "" {
+			if filepath.IsAbs(vSubCwd) || verifyCwd == "" {
+				verifyCwd = vSubCwd
+			} else {
+				verifyCwd = filepath.Join(verifyCwd, vSubCwd)
+			}
+		}
+		if cmdStr != "" {
+			kind = checkid.ClassifyVerificationKind(cmdStr)
+		} else {
+			kind = "build"
+		}
+		if c.Result.Output != "" {
+			if loc := applyEditsVerifyBannerRE.FindStringSubmatchIndex(c.Result.Output); len(loc) >= 4 {
+				status := strings.ToUpper(c.Result.Output[loc[2]:loc[3]])
+				switch status {
+				case "PASS":
+					passed = true
+					outcome = "pass"
+					timedOut = false
+				case "TIMEOUT":
+					passed = false
+					outcome = "timeout"
+					timedOut = true
+				case "FAIL":
+					passed = false
+					outcome = "fail"
+					timedOut = false
+					failureExcerpt = strings.TrimSpace(c.Result.Output[loc[1]:])
 				}
 			}
 		}
@@ -269,6 +337,8 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	ruleID := ""
 	if isRunChecks {
 		ruleID = "run_checks"
+	} else if isApplyEdits {
+		ruleID = "apply_edits_verify"
 	}
 	_, _ = db.RecordVerification(c.ID.Session, store.Verification{
 		Kind:                kind,
@@ -277,8 +347,11 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 		ExitCode:            c.Result.ExitCode,
 		Passed:              &passed,
 		Outcome:             outcome,
+		TimedOut:            timedOut,
 		Summary:             summary,
-		Worktree:            callWorktree,
+		FailureExcerpt:      failureExcerpt,
+		Worktree:            worktree,
+		Cwd:                 verifyCwd,
 		BatchCommands:       batchCmds,
 		PassedCommands:      passedCmds,
 		FailedCommands:      failedCmds,
@@ -336,6 +409,21 @@ func isWrappedMCPTool(tc *ToolCall, target string) bool {
 	return mcpTool == target || strings.HasSuffix(mcpTool, "_"+target)
 }
 
+func extractApplyEditsVerify(args map[string]any) (string, string) {
+	if args == nil {
+		return "", ""
+	}
+	if v, ok := strVal(args["verify"]); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v), ""
+	}
+	if vm, ok := args["verify"].(map[string]any); ok {
+		cmd, _ := strVal(vm["command"])
+		vCwd, _ := strVal(vm["cwd"])
+		return strings.TrimSpace(cmd), strings.TrimSpace(vCwd)
+	}
+	return "", ""
+}
+
 func toolNeedsVerificationCheck(tc *ToolCall) bool {
 	if tc == nil {
 		return false
@@ -345,10 +433,8 @@ func toolNeedsVerificationCheck(tc *ToolCall) bool {
 		return true
 	}
 	if bare == "apply_edits" || strings.HasSuffix(bare, "_apply_edits") {
-		if v, ok := strVal(tc.Args["verify"]); ok && v != "" {
-			return true
-		}
-		return false
+		cmd, _ := extractApplyEditsVerify(tc.Args)
+		return cmd != ""
 	}
 	if bare == "call_mcp_tool" {
 		mcpTool := stripHostNamespace(firstNonEmptyStr(tc.Args, "ToolName", "toolName"))
@@ -360,9 +446,8 @@ func toolNeedsVerificationCheck(tc *ToolCall) bool {
 			if mcpArgs == nil {
 				mcpArgs = parseMaybeJSONMap(tc.Args["arguments"])
 			}
-			if v, ok := strVal(mcpArgs["verify"]); ok && v != "" {
-				return true
-			}
+			cmd, _ := extractApplyEditsVerify(mcpArgs)
+			return cmd != ""
 		}
 	}
 	return false

@@ -354,3 +354,91 @@ func TestVerificationDirectoryScopedResolution(t *testing.T) {
 		t.Fatalf("pass in packages/a must resolve failure, got %+v", cpPassA.LastTest)
 	}
 }
+
+func TestCrossSlotBuildClearingAndCommitUnresolvedCount(t *testing.T) {
+	dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "test.db"))
+	db, err := Open(dbPath, CreateIfMissing, HookProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	sess := identity.SessionID("sess-cross")
+	ws := t.TempDir()
+	one := 1
+	zero := 0
+	passedFalse := false
+	passedTrue := true
+
+	// 1. Failing apply_edits build verification lands in last_build_json.
+	cpFail, err := db.RecordVerification(sess, Verification{
+		Kind:           "build",
+		Command:        "npx tsc --noEmit",
+		RuleID:         "apply_edits_verify",
+		ExitCode:       &one,
+		Passed:         &passedFalse,
+		Outcome:        "fail",
+		FailureExcerpt: "error TS2322",
+		Worktree:       ws,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpFail.LastBuild == nil || cpFail.LastBuild.OK || cpFail.LastBuild.UnresolvedCount != 1 {
+		t.Fatalf("expected failing LastBuild with UnresolvedCount=1, got %+v", cpFail.LastBuild)
+	}
+
+	// 2. Passing run_checks with the same tsc command (recorded with Kind: "test")
+	// MUST cross-clear the open failure from last_build_json.
+	item := BatchCheckItem{Name: "typecheck", Command: "npx tsc --noEmit", Cwd: ws}
+	cpCleared, err := db.RecordVerification(sess, Verification{
+		Kind:            "test",
+		RuleID:          "run_checks",
+		Command:         "npx tsc --noEmit",
+		ExitCode:        &zero,
+		Passed:          &passedTrue,
+		Outcome:         "pass",
+		Summary:         "Checks: 1/1 passed",
+		Worktree:        ws,
+		BatchTotalCount: 1,
+		BatchCommands:   []BatchCheckItem{item},
+		PassedCommands:  []BatchCheckItem{item},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpCleared.LastBuild == nil || !cpCleared.LastBuild.OK || cpCleared.LastBuild.UnresolvedCount != 0 || len(cpCleared.LastBuild.UnresolvedFailures) != 0 {
+		t.Fatalf("expected run_checks pass to cross-clear LastBuild, got %+v", cpCleared.LastBuild)
+	}
+
+	// 3. Record a test failure and verify ClearFailuresOnCommit zeroes UnresolvedCount.
+	cpTestFail, err := db.RecordVerification(sess, Verification{
+		Kind:           "test",
+		Command:        "go test ./...",
+		ExitCode:       &one,
+		Passed:         &passedFalse,
+		Outcome:        "fail",
+		FailureExcerpt: "FAIL",
+		Worktree:       ws,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpTestFail.LastTest == nil || cpTestFail.LastTest.UnresolvedCount != 1 {
+		t.Fatalf("expected LastTest UnresolvedCount=1, got %+v", cpTestFail.LastTest)
+	}
+	cleared, err := db.ClearFailuresOnCommit(sess, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared == 0 {
+		t.Fatalf("expected ClearFailuresOnCommit to clear at least 1 session")
+	}
+	cpAfterCommit, err := db.Checkpoint(sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpAfterCommit.LastTest == nil || !cpAfterCommit.LastTest.OK || cpAfterCommit.LastTest.UnresolvedCount != 0 || len(cpAfterCommit.LastTest.UnresolvedFailures) != 0 {
+		t.Fatalf("expected ClearFailuresOnCommit to zero UnresolvedCount, got %+v", cpAfterCommit.LastTest)
+	}
+}

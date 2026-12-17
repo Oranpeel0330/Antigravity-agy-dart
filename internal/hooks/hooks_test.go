@@ -518,8 +518,8 @@ func TestPostToolUseReceiptInvalidationAndVerification(t *testing.T) {
 	if cp.ModifiedFileCount == 0 {
 		t.Fatalf("expected modified file recorded in checkpoint, got %+v", cp)
 	}
-	if cp.LastBuild == nil || !cp.LastBuild.OK {
-		t.Fatalf("expected passing LastBuild verification, got %+v", cp.LastBuild)
+	if cp.LastTest == nil || !cp.LastTest.OK {
+		t.Fatalf("expected passing LastTest verification, got %+v", cp.LastTest)
 	}
 }
 
@@ -2010,5 +2010,172 @@ func TestPreToolUseShellDumpGuardBypassHardening(t *testing.T) {
 				t.Fatalf("[%s] %q expected allow, got dec=%q full=%v", dialect, cmd, dec, m)
 			}
 		}
+	}
+}
+
+func TestPostToolUseAntigravityToolResponseApplyEditsVerifyAndRunChecksParity(t *testing.T) {
+	tmp := t.TempDir()
+	dbAbs := pathutil.Abs(filepath.Join(tmp, "context.db"))
+	db, err := store.Open(dbAbs, store.CreateIfMissing, store.HookProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	env := config.MapEnv{
+		Vars:    map[string]string{"AGY_DART_DB_PATH": string(dbAbs)},
+		HomeDir: tmp,
+		CwdDir:  tmp,
+	}
+
+	// 1. Antigravity camelCase toolResponse + MCP content[] + apply_edits object verify
+	//    where the edits succeeded (isError: false) but Verify [FAIL ...] failed.
+	code, out, errStr := runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": "sess-agy-parity",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "mcp_agy-dart_fast_apply_edits",
+			"args": map[string]any{
+				"cwd":    tmp,
+				"edits":  []any{map[string]any{"path": "subpkg/a.go"}},
+				"verify": map[string]any{"command": "go test ./...", "cwd": "subpkg"},
+			},
+		},
+		"toolResponse": map[string]any{
+			"isError": false,
+			"content": []any{
+				map[string]any{"type": "text", "text": "Applied:\n- subpkg/a.go: updated\n\nVerify [FAIL (exit 1) in 28ms] `go test ./...`:\nFAIL subpkg"},
+			},
+		},
+	}, env)
+	assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+	db, _ = store.Open(dbAbs, store.MustExist, store.HookProfile)
+	cp, err := db.Checkpoint("sess-agy-parity")
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.Worktree != tmp {
+		t.Fatalf("expected checkpoint worktree to stay %q, got %q", tmp, cp.Worktree)
+	}
+	if cp.LastTest == nil || cp.LastTest.OK || cp.LastTest.Outcome != "fail" {
+		t.Fatalf("expected failing LastTest from Verify [FAIL] banner, got %+v", cp.LastTest)
+	}
+
+	// 2. run_checks full-mode FAIL with (28ms) duration suffix in header, then compact PASS clearing it.
+	code, out, errStr = runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": "sess-rc-parity",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_checks",
+			"args": map[string]any{
+				"cwd": tmp,
+				"commands": []any{
+					map[string]any{"name": "suite1", "command": "cd pkgA && node --test tests/a.test.js"},
+				},
+			},
+		},
+		"toolResponse": map[string]any{
+			"isError": false,
+			"content": []any{
+				map[string]any{"type": "text", "text": "Checks: 0/1 passed, 1 failed\n\n## [FAIL (exit 1)] suite1 (28ms)\n$ cd pkgA && node --test tests/a.test.js\nAssertionError"},
+			},
+		},
+	}, env)
+	assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+	db, _ = store.Open(dbAbs, store.MustExist, store.HookProfile)
+	cpFail, _ := db.Checkpoint("sess-rc-parity")
+	_ = db.Close()
+	if cpFail.LastTest == nil || cpFail.LastTest.UnresolvedCount != 1 || cpFail.LastTest.MissingDetails {
+		t.Fatalf("expected UnresolvedCount=1 and MissingDetails=false, got %+v", cpFail.LastTest)
+	}
+
+	// Passing in pkgB must NOT clear pkgA failure!
+	code, out, errStr = runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": "sess-rc-parity",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_checks",
+			"args": map[string]any{
+				"cwd": tmp,
+				"commands": []any{
+					map[string]any{"name": "suite1", "command": "cd pkgB && node --test tests/a.test.js"},
+				},
+			},
+		},
+		"toolResponse": map[string]any{
+			"isError": false,
+			"content": []any{
+				map[string]any{"type": "text", "text": "Checks: 1/1 passed\n\n- [PASS 10ms] suite1 (`cd pkgB && node --test tests/a.test.js`): ok"},
+			},
+		},
+	}, env)
+	assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+	db, _ = store.Open(dbAbs, store.MustExist, store.HookProfile)
+	cpStillFail, _ := db.Checkpoint("sess-rc-parity")
+	_ = db.Close()
+	if cpStillFail.LastTest == nil || cpStillFail.LastTest.UnresolvedCount != 1 {
+		t.Fatalf("pass in pkgB must NOT clear failure in pkgA, got %+v", cpStillFail.LastTest)
+	}
+
+	// Compact PASS in pkgA MUST clear the (28ms) failure!
+	code, out, errStr = runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": "sess-rc-parity",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_checks",
+			"args": map[string]any{
+				"cwd": tmp,
+				"commands": []any{
+					map[string]any{"name": "suite1", "command": "cd pkgA && node --test tests/a.test.js"},
+				},
+			},
+		},
+		"toolResponse": map[string]any{
+			"isError": false,
+			"content": []any{
+				map[string]any{"type": "text", "text": "Checks: 1/1 passed\n\n- [PASS 12ms] suite1 (`cd pkgA && node --test tests/a.test.js`): ok"},
+			},
+		},
+	}, env)
+	assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+	db, _ = store.Open(dbAbs, store.MustExist, store.HookProfile)
+	cpCleared, _ := db.Checkpoint("sess-rc-parity")
+	_ = db.Close()
+	if cpCleared.LastTest == nil || !cpCleared.LastTest.OK || cpCleared.LastTest.UnresolvedCount != 0 {
+		t.Fatalf("compact PASS in pkgA must clear failure, got %+v", cpCleared.LastTest)
+	}
+
+	// 3. Pure TIMEOUT header records outcome: "timeout" (NOT missingDetails: true).
+	code, out, errStr = runHookJSON(t, PostToolUse, map[string]any{
+		"conversationId": "sess-rc-timeout",
+		"cwd":            tmp,
+		"toolCall": map[string]any{
+			"name": "run_checks",
+			"args": map[string]any{
+				"cwd": tmp,
+				"commands": []any{
+					map[string]any{"name": "slow", "command": "node slow.js"},
+				},
+			},
+		},
+		"toolResponse": map[string]any{
+			"isError": false,
+			"content": []any{
+				map[string]any{"type": "text", "text": "Checks: 0/1 passed, 1 failed\n\n## [TIMEOUT 1000ms] slow\n$ node slow.js\nCommand timed out"},
+			},
+		},
+	}, env)
+	assertSingleJSONLineZeroStderr(t, code, out, errStr)
+
+	db, _ = store.Open(dbAbs, store.MustExist, store.HookProfile)
+	cpTimeout, _ := db.Checkpoint("sess-rc-timeout")
+	_ = db.Close()
+	if cpTimeout.LastTest == nil || cpTimeout.LastTest.Outcome != "timeout" || !cpTimeout.LastTest.TimedOut || cpTimeout.LastTest.MissingDetails {
+		t.Fatalf("expected pure timeout with MissingDetails=false, got %+v", cpTimeout.LastTest)
 	}
 }
