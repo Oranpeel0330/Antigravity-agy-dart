@@ -2,6 +2,8 @@ package contexttools
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"agy-dart/internal/config"
+	"agy-dart/internal/fasttools"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/pathutil"
@@ -1065,5 +1068,533 @@ func TestAutoCompactionTokenDropRecoveryAndControls(t *testing.T) {
 				t.Fatalf("negative control %s expected 0 matches, got %d (%s)", ctrl.name, sr.TotalMatches, sPay.Text)
 			}
 		})
+	}
+}
+
+func TestSubagentMultipleDeliveriesAndMetadataRejection(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	brain := filepath.Join(base, "brain")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sid := identity.ConvID("conv-subagent-multi")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+
+	rows := []map[string]any{
+		{
+			"type":       "PLANNER_RESPONSE",
+			"step_index": 1,
+			"created_at": "2026-06-01T10:00:00Z",
+			"tool_calls": []any{
+				map[string]any{"id": "call-2", "name": "invoke_subagent", "args": map[string]any{"Prompt": "do work"}},
+				map[string]any{"id": "call-3", "name": "invoke_subagent", "args": map[string]any{"Prompt": "do meta"}},
+			},
+		},
+		{
+			"type":         "TOOL_RESULT",
+			"step_index":   2,
+			"tool_call_id": "call-2",
+			"created_at":   "2026-06-01T10:00:01Z",
+			"content":      "Launched child-2",
+			"tool_result":  map[string]any{"conversationId": "child-2"},
+		},
+		{
+			"type":         "TOOL_RESULT",
+			"step_index":   3,
+			"tool_call_id": "call-3",
+			"created_at":   "2026-06-01T10:00:02Z",
+			"content": []any{
+				map[string]any{"type": "text", "text": "Launched child-3"},
+				map[string]any{"type": "metadata", "text": "UNDELIVERED_TEXT"},
+				map[string]any{"type": "thought", "text": "SECRET_THOUGHT"},
+			},
+			"tool_result": map[string]any{"conversationId": "child-3", "summary": "UNDELIVERED_TEXT"},
+		},
+		{
+			"type":       "SYSTEM_MESSAGE",
+			"source":     "SYSTEM",
+			"step_index": 4,
+			"created_at": "2026-06-01T10:00:03Z",
+			"content":    "[Message] timestamp=2026-06-01T10:00:03Z sender=child-2 priority=HIGH content=PROGRESSBETA",
+		},
+		{
+			"type":       "SYSTEM_MESSAGE",
+			"source":     "SYSTEM",
+			"step_index": 5,
+			"created_at": "2026-06-01T10:00:04Z",
+			"content":    "[Message] timestamp=2026-06-01T10:00:04Z sender=child-2 priority=HIGH content=FINALBETA",
+		},
+		{
+			"type":       "SYSTEM_MESSAGE",
+			"source":     "SYSTEM",
+			"step_index": 6,
+			"created_at": "2026-06-01T10:00:05Z",
+			"content":    "[Message] timestamp=2026-06-01T10:00:05Z sender=child-unknown priority=HIGH content=UNKNOWN_SENDER_PAYLOAD",
+		},
+		{
+			"type":       "CHECKPOINT",
+			"step_index": 7,
+			"created_at": "2026-06-01T10:01:00Z",
+		},
+	}
+	writeTranscriptJSONL(t, logsDir, "transcript.jsonl", rows)
+
+	dbPath := pathutil.Abs(filepath.Join(base, "state.sqlite"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	d := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+
+	resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid)})
+	d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+
+	for _, needle := range []string{"PROGRESSBETA", "FINALBETA"} {
+		sArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{needle}})
+		sPay := d.callSearch(context.Background(), mcp.Call{Args: sArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+		var sr struct {
+			TotalMatches int `json:"totalMatches"`
+		}
+		if err := json.Unmarshal([]byte(sPay.Text), &sr); err != nil {
+			t.Fatalf("unmarshal search %s: %v (%s)", needle, err, sPay.Text)
+		}
+		if sr.TotalMatches != 1 {
+			t.Fatalf("expected 1 match for %s, got %d (%s)", needle, sr.TotalMatches, sPay.Text)
+		}
+	}
+
+	for _, bad := range []string{"UNDELIVERED_TEXT", "SECRET_THOUGHT", "UNKNOWN_SENDER_PAYLOAD"} {
+		sArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{bad}})
+		sPay := d.callSearch(context.Background(), mcp.Call{Args: sArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+		var sr struct {
+			TotalMatches int `json:"totalMatches"`
+		}
+		if err := json.Unmarshal([]byte(sPay.Text), &sr); err != nil {
+			t.Fatalf("unmarshal search %s: %v (%s)", bad, err, sPay.Text)
+		}
+		if sr.TotalMatches != 0 {
+			t.Fatalf("expected 0 matches for rejected %s, got %d (%s)", bad, sr.TotalMatches, sPay.Text)
+		}
+	}
+}
+
+func TestValidFileNotFoundPrefixWithSuccessTrue(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	brain := filepath.Join(base, "brain")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sid := identity.ConvID("conv-fnf-prefix")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+
+	rows := []map[string]any{
+		{
+			"type":       "PLANNER_RESPONSE",
+			"step_index": 1,
+			"created_at": "2026-06-01T10:00:00Z",
+			"tool_calls": []any{
+				map[string]any{"id": "c_ok", "name": "read_file", "args": map[string]any{"Path": "notes.txt"}},
+				map[string]any{"id": "c_err1", "name": "read_file", "args": map[string]any{"Path": "missing1.txt"}},
+				map[string]any{"id": "c_err2", "name": "read_file", "args": map[string]any{"Path": "missing2.txt"}},
+			},
+		},
+		{
+			"type":         "TOOL_RESULT",
+			"step_index":   2,
+			"tool_call_id": "c_ok",
+			"success":      true,
+			"created_at":   "2026-06-01T10:00:01Z",
+			"content":      "File not found examples\nFILEBRAVO24",
+		},
+		{
+			"type":         "TOOL_RESULT",
+			"step_index":   3,
+			"tool_call_id": "c_err1",
+			"is_error":     true,
+			"created_at":   "2026-06-01T10:00:02Z",
+			"content":      "FAILED_READ_CONTROL_1",
+		},
+		{
+			"type":         "TOOL_RESULT",
+			"step_index":   4,
+			"tool_call_id": "c_err2",
+			"created_at":   "2026-06-01T10:00:03Z",
+			"content":      "File not found: missing2.txt FAILED_READ_CONTROL_2",
+		},
+		{
+			"type":       "CHECKPOINT",
+			"step_index": 5,
+			"created_at": "2026-06-01T10:01:00Z",
+		},
+	}
+	writeTranscriptJSONL(t, logsDir, "transcript.jsonl", rows)
+
+	dbPath := pathutil.Abs(filepath.Join(base, "state.sqlite"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	d := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+
+	resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid)})
+	d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+
+	sArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{"FILEBRAVO24"}})
+	sPay := d.callSearch(context.Background(), mcp.Call{Args: sArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	var sr struct {
+		TotalMatches int `json:"totalMatches"`
+	}
+	if err := json.Unmarshal([]byte(sPay.Text), &sr); err != nil {
+		t.Fatalf("unmarshal search: %v (%s)", err, sPay.Text)
+	}
+	if sr.TotalMatches != 1 {
+		t.Fatalf("expected 1 match for FILEBRAVO24, got %d (%s)", sr.TotalMatches, sPay.Text)
+	}
+
+	for _, ctrl := range []string{"FAILED_READ_CONTROL_1", "FAILED_READ_CONTROL_2"} {
+		cArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{ctrl}})
+		cPay := d.callSearch(context.Background(), mcp.Call{Args: cArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+		var csr struct {
+			TotalMatches int `json:"totalMatches"`
+		}
+		if err := json.Unmarshal([]byte(cPay.Text), &csr); err != nil {
+			t.Fatalf("unmarshal search %s: %v", ctrl, err)
+		}
+		if csr.TotalMatches != 0 {
+			t.Fatalf("expected 0 matches for %s, got %d (%s)", ctrl, csr.TotalMatches, cPay.Text)
+		}
+	}
+}
+
+func TestParallelIDLessReadSlicesReverseOrderAndStringifiedRanges(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	brain := filepath.Join(base, "brain")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sid := identity.ConvID("conv-idless-reverse")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+
+	rows := []map[string]any{
+		{
+			"type":       "PLANNER_RESPONSE",
+			"step_index": 1,
+			"created_at": "2026-06-01T10:00:00Z",
+			"tool_calls": []any{
+				map[string]any{"name": "read_slices", "args": map[string]any{"lineRanges": []any{"a.txt:1-1"}}},
+				map[string]any{"name": "read_slices", "args": map[string]any{"lineRanges": []any{"b.txt:1-1"}}},
+			},
+		},
+		{
+			"type":       "TOOL_RESULT",
+			"step_index": 2,
+			"created_at": "2026-06-01T10:00:01Z",
+			"content":    "## Slice: b.txt (1 lines)\n--- L1-L1 (of 1) ---\n1: NEEDLE_B_REVERSE",
+		},
+		{
+			"type":       "TOOL_RESULT",
+			"step_index": 3,
+			"created_at": "2026-06-01T10:00:02Z",
+			"content":    "## Slice: a.txt (1 lines)\n--- L1-L1 (of 1) ---\n1: NEEDLE_A_REVERSE",
+		},
+		{
+			"type":       "PLANNER_RESPONSE",
+			"step_index": 4,
+			"created_at": "2026-06-01T10:00:03Z",
+			"tool_calls": []any{
+				map[string]any{"name": "read_slices", "args": map[string]any{"lineRanges": []any{"dup.txt:1-1"}}},
+				map[string]any{"name": "read_slices", "args": map[string]any{"lineRanges": []any{"dup.txt:1-1"}}},
+			},
+		},
+		{
+			"type":       "TOOL_RESULT",
+			"step_index": 5,
+			"created_at": "2026-06-01T10:00:04Z",
+			"content":    "## Slice: dup.txt (1 lines)\n--- L1-L1 (of 1) ---\n1: AMBIGUOUS_DUP_NEEDLE",
+		},
+		{
+			"type":       "PLANNER_RESPONSE",
+			"step_index": 6,
+			"created_at": "2026-06-01T10:00:05Z",
+			"tool_calls": []any{
+				map[string]any{"name": "read_slices", "args": map[string]any{"lineRanges": `["c.txt:1-1"]`}},
+			},
+		},
+		{
+			"type":       "TOOL_RESULT",
+			"step_index": 7,
+			"created_at": "2026-06-01T10:00:06Z",
+			"content":    "## Slice: c.txt (1 lines)\n--- L1-L1 (of 1) ---\n1: STRINGIFIED_RANGE_NEEDLE",
+		},
+		{
+			"type":       "CHECKPOINT",
+			"step_index": 8,
+			"created_at": "2026-06-01T10:01:00Z",
+		},
+	}
+	writeTranscriptJSONL(t, logsDir, "transcript.jsonl", rows)
+
+	dbPath := pathutil.Abs(filepath.Join(base, "state.sqlite"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	d := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+
+	resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid)})
+	d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+
+	for _, needle := range []string{"NEEDLE_A_REVERSE", "NEEDLE_B_REVERSE", "STRINGIFIED_RANGE_NEEDLE"} {
+		sArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{needle}})
+		sPay := d.callSearch(context.Background(), mcp.Call{Args: sArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+		var sr struct {
+			TotalMatches int `json:"totalMatches"`
+		}
+		if err := json.Unmarshal([]byte(sPay.Text), &sr); err != nil {
+			t.Fatalf("unmarshal search %s: %v", needle, err)
+		}
+		if sr.TotalMatches != 1 {
+			t.Fatalf("expected 1 match for %s, got %d (%s)", needle, sr.TotalMatches, sPay.Text)
+		}
+	}
+
+	ambArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{"AMBIGUOUS_DUP_NEEDLE"}})
+	ambPay := d.callSearch(context.Background(), mcp.Call{Args: ambArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	var ambSR struct {
+		TotalMatches int `json:"totalMatches"`
+	}
+	if err := json.Unmarshal([]byte(ambPay.Text), &ambSR); err != nil {
+		t.Fatalf("unmarshal search ambiguous: %v", err)
+	}
+	if ambSR.TotalMatches != 0 {
+		t.Fatalf("expected 0 matches for ambiguous duplicate, got %d (%s)", ambSR.TotalMatches, ambPay.Text)
+	}
+}
+
+func TestUTF16ReadSlicesEncodingSuffixRecovery(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	brain := filepath.Join(base, "brain")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write a real UTF-16LE BOM file and render it through fasttools read_slices.
+	text := "line one\nUTF16_RECOVERY_TOKEN\n"
+	var u16 []byte
+	u16 = append(u16, 0xFF, 0xFE)
+	for _, r := range text {
+		u16 = append(u16, byte(r), byte(r>>8))
+	}
+	if err := os.WriteFile(filepath.Join(ws, "utf16.txt"), u16, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var readSlicesTool mcp.Tool
+	for _, tl := range fasttools.Tools(fasttools.Deps{}) {
+		if tl.Name == "read_slices" {
+			readSlicesTool = tl
+			break
+		}
+	}
+	if readSlicesTool.Call == nil {
+		t.Fatal("read_slices tool not found")
+	}
+	rsArgs, _ := json.Marshal(map[string]any{"cwd": ws, "lineRanges": []string{"utf16.txt:1-2"}})
+	rsRes := readSlicesTool.Call(context.Background(), mcp.Call{Args: rsArgs}).Fit(utf8cap.Budget(8800))
+	if rsRes.IsError || !strings.Contains(rsRes.Text, "[encoding: utf-16le, read-only]") {
+		t.Fatalf("unexpected fasttools read_slices output: isErr=%v text=%s", rsRes.IsError, rsRes.Text)
+	}
+
+	sid := identity.ConvID("conv-utf16-recover")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	rows := []map[string]any{
+		{
+			"type":       "PLANNER_RESPONSE",
+			"step_index": 1,
+			"created_at": "2026-06-01T10:00:00Z",
+			"tool_calls": []any{
+				map[string]any{"id": "c_u16", "name": "read_slices", "args": map[string]any{"lineRanges": []any{"utf16.txt:1-2"}}},
+			},
+		},
+		{
+			"type":         "TOOL_RESULT",
+			"step_index":   2,
+			"tool_call_id": "c_u16",
+			"created_at":   "2026-06-01T10:00:01Z",
+			"content":      rsRes.Text,
+		},
+		{
+			"type":       "CHECKPOINT",
+			"step_index": 3,
+			"created_at": "2026-06-01T10:01:00Z",
+		},
+	}
+	writeTranscriptJSONL(t, logsDir, "transcript.jsonl", rows)
+
+	dbPath := pathutil.Abs(filepath.Join(base, "state.sqlite"))
+	db1, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1 := Deps{
+		Store:                    func() (*store.DB, error) { return db1, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+	resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid)})
+	d1.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+
+	sArgs, _ := json.Marshal(map[string]any{"cwd": ws, "queries": []string{"UTF16_RECOVERY_TOKEN"}})
+	sPay := d1.callSearch(context.Background(), mcp.Call{Args: sArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	var sr struct {
+		TotalMatches int `json:"totalMatches"`
+		Hits         []struct {
+			SourceID string `json:"sourceId"`
+			Ord      int    `json:"ord"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(sPay.Text), &sr); err != nil {
+		t.Fatalf("unmarshal search: %v (%s)", err, sPay.Text)
+	}
+	if sr.TotalMatches != 1 || len(sr.Hits) != 1 {
+		t.Fatalf("expected 1 hit for UTF16_RECOVERY_TOKEN, got %s", sPay.Text)
+	}
+	_ = db1.Close()
+
+	// Reopen DB and expand handle.
+	db2, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	d2 := Deps{
+		Store:                    func() (*store.DB, error) { return db2, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+	expArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sourceId": sr.Hits[0].SourceID, "ord": sr.Hits[0].Ord})
+	expPay := d2.callSearch(context.Background(), mcp.Call{Args: expArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	var er struct {
+		Found  bool `json:"found"`
+		Chunks []struct {
+			Body string `json:"body"`
+		} `json:"chunks"`
+	}
+	if err := json.Unmarshal([]byte(expPay.Text), &er); err != nil {
+		t.Fatalf("unmarshal expand: %v (%s)", err, expPay.Text)
+	}
+	if !er.Found || len(er.Chunks) == 0 || !strings.Contains(er.Chunks[0].Body, "UTF16_RECOVERY_TOKEN") {
+		t.Fatalf("expected expanded UTF-16LE chunk, got %s", expPay.Text)
+	}
+}
+
+func TestNodeV1224ReportHandleUpgradeCompat(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "ws")
+	brain := filepath.Join(base, "brain")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sid := identity.ConvID("conv-node-upgrade")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	reportBody := "Report <alpha> & omega NODE_COMPAT_BODY"
+
+	rows := []map[string]any{
+		{
+			"type":       "PLANNER_RESPONSE",
+			"step_index": 1,
+			"created_at": "2026-06-01T10:00:00Z",
+			"tool_calls": []any{
+				map[string]any{"id": "call-node-1", "name": "invoke_subagent", "args": map[string]any{"Prompt": "run"}},
+			},
+		},
+		{
+			"type":         "TOOL_RESULT",
+			"step_index":   2,
+			"tool_call_id": "call-node-1",
+			"created_at":   "2026-06-01T10:00:01Z",
+			"content":      "Launched child-node",
+			"tool_result":  map[string]any{"conversationId": "child-node"},
+		},
+		{
+			"type":       "SYSTEM_MESSAGE",
+			"source":     "SYSTEM",
+			"step_index": 3,
+			"created_at": "2026-06-01T10:00:02Z",
+			"content":    "[Message] timestamp=2026-06-01T10:00:02Z sender=child-node priority=HIGH content=" + reportBody,
+		},
+		{
+			"type":       "CHECKPOINT",
+			"step_index": 4,
+			"created_at": "2026-06-01T10:01:00Z",
+		},
+	}
+	writeTranscriptJSONL(t, logsDir, "transcript.jsonl", rows)
+
+	// Compute the exact Node e78b37d2 sourceId:
+	// sourceIdOf([conversationId, wsKey, { child, call }, body])
+	wsKey := rhWorkspaceKey(ws)
+	rawNodeJSON := fmt.Sprintf(`[%q,%q,{"child":%q,"call":%q},%q]`, string(sid), wsKey, "child-node", "call-node-1", reportBody)
+	sum := sha256.Sum256([]byte(rawNodeJSON))
+	nodeSourceID := "read-history:" + hex.EncodeToString(sum[:])
+
+	dbPath := pathutil.Abs(filepath.Join(base, "state.sqlite"))
+	db, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	d := Deps{
+		Store:                    func() (*store.DB, error) { return db, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: ws},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+
+	// Rebuild index in Go, then expand the pre-computed Node v1.22.4 handle.
+	resArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sessionId": string(sid)})
+	d.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+
+	expArgs, _ := json.Marshal(map[string]any{"cwd": ws, "sourceId": nodeSourceID, "ord": 0})
+	expPay := d.callSearch(context.Background(), mcp.Call{Args: expArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	var er struct {
+		Found  bool `json:"found"`
+		Chunks []struct {
+			Body string `json:"body"`
+		} `json:"chunks"`
+	}
+	if err := json.Unmarshal([]byte(expPay.Text), &er); err != nil {
+		t.Fatalf("unmarshal expand: %v (%s)", err, expPay.Text)
+	}
+	if !er.Found || len(er.Chunks) == 0 || er.Chunks[0].Body != reportBody {
+		t.Fatalf("expected Node v1.22.4 handle %s to expand to %q, got %s", nodeSourceID, reportBody, expPay.Text)
 	}
 }

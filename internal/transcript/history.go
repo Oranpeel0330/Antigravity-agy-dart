@@ -33,7 +33,7 @@ type ReadHistoryResult struct {
 
 var (
 	reDeliveryHeader = regexp.MustCompile(`^\[Message\][ \t]+timestamp=(\S+)[ \t]+sender=([A-Za-z0-9._-]+)[ \t]+(?:priority=\S+[ \t]+)?content=([\s\S]+)$`)
-	reSliceHeader    = regexp.MustCompile(`(?m)^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)\r?$`)
+	reSliceHeader    = regexp.MustCompile(`(?m)^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)(?: \[[^\r\n]+\])?\r?$`)
 )
 
 func verifyHandleMatchesPath(f *os.File, realPath pathutil.Abs) (os.FileInfo, error) {
@@ -111,7 +111,6 @@ func RecoverReadHistory(transcriptPath pathutil.Abs, workspaceRoot pathutil.Abs)
 		}
 		if typeUpper == "SYSTEM_MESSAGE" && strings.ToUpper(strField(m, "source")) == "SYSTEM" && !isFailedStepMap(m) {
 			if sender, body, ok := extractSubagentDelivery(extractStepText(m["content"])); ok && pendingSubagentDeliveries[sender] {
-				delete(pendingSubagentDeliveries, sender)
 				redacted, _ := security.Redact(body)
 				if strings.TrimSpace(redacted) != "" {
 					records = append(records, ReadRecord{
