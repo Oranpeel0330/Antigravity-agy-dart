@@ -1,7 +1,11 @@
 package checkid
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -433,13 +437,69 @@ func ExtractCheckIdentity(kind, name, cmd string) Identity {
 	return id
 }
 
+var checkDirPrefixRE = regexp.MustCompile(`^cwd:(?:[0-9a-f]{32}|unknown):`)
+
+// CheckDirectory extracts the normalized directory digest prefix (e.g. "cwd:<32hex>:")
+// from a checkKey, or returns "" if the checkKey is unscoped.
+func CheckDirectory(checkKey string) string {
+	return checkDirPrefixRE.FindString(checkKey)
+}
+
+// CheckDirectoryKey normalizes raw (optionally relative to base) into a privacy-preserving
+// "cwd:<32hex>:" prefix so identical commands in different directories never collide.
+func CheckDirectoryKey(raw, base string) string {
+	child := strings.TrimSpace(raw)
+	if checkDirPrefixRE.MatchString(child) && len(child) == len(checkDirPrefixRE.FindString(child)) {
+		return child
+	}
+	baseTrim := strings.TrimSpace(base)
+	if child == "" && baseTrim == "" {
+		return ""
+	}
+	var dir string
+	switch {
+	case child == "":
+		dir = filepath.Clean(baseTrim)
+	case filepath.IsAbs(child):
+		dir = filepath.Clean(child)
+	case baseTrim != "":
+		dir = filepath.Clean(filepath.Join(baseTrim, child))
+	default:
+		dir = filepath.Clean(child)
+	}
+	volRootLen := len(filepath.VolumeName(dir)) + 1
+	if len(dir) > volRootLen {
+		dir = strings.TrimRight(dir, `/\`)
+	}
+	if runtime.GOOS == "windows" {
+		dir = strings.ToLower(dir)
+	}
+	if dir == "." || dir == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(dir))
+	return "cwd:" + hex.EncodeToString(sum[:])[:32] + ":"
+}
+
+// ExtractCheckIdentityWithCwd extracts a normalized check identity scoped by cwdKey.
+func ExtractCheckIdentityWithCwd(kind, name, cmd, cwdKey string) Identity {
+	id := ExtractCheckIdentity(kind, name, cmd)
+	if cwdKey != "" && id.CheckKey != "" && CheckDirectory(id.CheckKey) == "" {
+		id.CheckKey = cwdKey + id.CheckKey
+	}
+	return id
+}
+
 // DoesPassResolveFailure reports whether a passing check identity resolves a prior failing identity.
 func DoesPassResolveFailure(pass, fail Identity) bool {
-	if pass.CheckKey != "" && pass.CheckKey == fail.CheckKey {
-		return true
-	}
 	if pass.Kind != "" && fail.Kind != "" && pass.Kind != fail.Kind {
 		return false
+	}
+	if CheckDirectory(pass.CheckKey) != CheckDirectory(fail.CheckKey) {
+		return false
+	}
+	if pass.CheckKey != "" && pass.CheckKey == fail.CheckKey {
+		return true
 	}
 	if pass.IsBroad && (pass.Tool == "" || fail.Tool == "" || pass.Tool == fail.Tool) {
 		return true

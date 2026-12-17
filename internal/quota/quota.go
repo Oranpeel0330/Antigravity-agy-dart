@@ -234,13 +234,15 @@ type CommandRunner func(ctx context.Context, binPath string, args []string, env 
 
 type Option func(*Fetcher)
 
-func WithRunner(fn CommandRunner) Option   { return func(f *Fetcher) { f.runner = fn; f.customRunner = fn != nil } }
+func WithRunner(fn CommandRunner) Option {
+	return func(f *Fetcher) { f.runner = fn; f.customRunner = fn != nil }
+}
 func WithAuthCheck(fn AuthCheckFunc) Option { return func(f *Fetcher) { f.authCheck = fn } }
-func WithBinaryPath(p string) Option       { return func(f *Fetcher) { f.binPath = p } }
-func WithCacheStore(cs CacheStore) Option  { return func(f *Fetcher) { f.cacheStore = cs } }
-func WithClock(fn func() time.Time) Option { return func(f *Fetcher) { f.nowFn = fn } }
-func WithEnv(env []string) Option          { return func(f *Fetcher) { f.baseEnv = env } }
-func WithEnabled(enabled bool) Option      { return func(f *Fetcher) { f.enabled = enabled } }
+func WithBinaryPath(p string) Option        { return func(f *Fetcher) { f.binPath = p } }
+func WithCacheStore(cs CacheStore) Option   { return func(f *Fetcher) { f.cacheStore = cs } }
+func WithClock(fn func() time.Time) Option  { return func(f *Fetcher) { f.nowFn = fn } }
+func WithEnv(env []string) Option           { return func(f *Fetcher) { f.baseEnv = env } }
+func WithEnabled(enabled bool) Option       { return func(f *Fetcher) { f.enabled = enabled } }
 func WithAutoCooldown(d time.Duration) Option {
 	return func(f *Fetcher) { f.autoCooldown = d }
 }

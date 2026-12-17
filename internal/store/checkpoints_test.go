@@ -1,6 +1,8 @@
 package store
 
 import (
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -192,4 +194,163 @@ func TestCheckIdentityDartSuiteNoPipeAndBatchResolution(t *testing.T) {
 	}
 	_ = filepath.Base(t.TempDir())
 	_ = pathutil.Abs("")
+}
+
+func TestUnresolvedFailuresNinePlusPartialRetryAcrossRestart(t *testing.T) {
+	dbPath := pathutil.Abs(filepath.Join(t.TempDir(), "state.sqlite"))
+	db, err := Open(dbPath, CreateIfMissing, ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess := identity.SessionID("sess-nine-failures")
+	ws := t.TempDir()
+	failCode := 1
+	zero := 0
+	passedFalse := false
+	passedTrue := true
+
+	var batch []BatchCheckItem
+	for i := 1; i <= 9; i++ {
+		batch = append(batch, BatchCheckItem{
+			Name:    fmt.Sprintf("check-%d", i),
+			Command: fmt.Sprintf("node --test tests/c%d.test.js", i),
+		})
+	}
+	cpFail, err := db.RecordVerification(sess, Verification{
+		Kind:            "test",
+		RuleID:          "run_checks",
+		Command:         "Checks: 0/9 passed, 9 failed",
+		ExitCode:        &failCode,
+		Passed:          &passedFalse,
+		Summary:         "Checks: 0/9 passed, 9 failed",
+		FailureExcerpt:  "AssertionError",
+		Worktree:        ws,
+		BatchTotalCount: 9,
+		BatchCommands:   batch,
+		FailedCommands:  batch,
+	})
+	if err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if cpFail.LastTest == nil || cpFail.LastTest.UnresolvedCount != 9 || len(cpFail.LastTest.UnresolvedFailures) != 9 {
+		_ = db.Close()
+		t.Fatalf("expected all 9 unresolved failures preserved, got count=%d len=%d", cpFail.LastTest.UnresolvedCount, len(cpFail.LastTest.UnresolvedFailures))
+	}
+
+	// Rerun first 8 checks successfully.
+	if _, err := db.RecordVerification(sess, Verification{
+		Kind:            "test",
+		RuleID:          "run_checks",
+		Command:         "Checks: 8/8 passed",
+		ExitCode:        &zero,
+		Passed:          &passedTrue,
+		Summary:         "Checks: 8/8 passed",
+		Worktree:        ws,
+		BatchTotalCount: 8,
+		BatchCommands:   batch[:8],
+		PassedCommands:  batch[:8],
+	}); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen SQLite store (simulating restart) and verify the 9th failure remains visible.
+	db2, err := Open(dbPath, MustExist, ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db2.Close() }()
+
+	cpRestart, err := db2.Checkpoint(sess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpRestart.LastTest == nil || cpRestart.LastTest.UnresolvedCount != 1 || len(cpRestart.LastTest.UnresolvedFailures) != 1 {
+		t.Fatalf("expected 9th failure to remain visible after restart, got %+v", cpRestart.LastTest)
+	}
+	if got := cpRestart.LastTest.UnresolvedFailures[0].Command; got != batch[8].Command {
+		t.Fatalf("expected remaining failure %q, got %q", batch[8].Command, got)
+	}
+}
+
+func TestVerificationDirectoryScopedResolution(t *testing.T) {
+	db := openTestDB(t)
+	sess := identity.SessionID("sess-dir-scope")
+	ws := t.TempDir()
+	cmd := "node --test tests/payments.test.js"
+	failCode := 1
+	zero := 0
+	passedFalse := false
+	passedTrue := true
+
+	itemA := BatchCheckItem{Name: "same", Command: cmd, Cwd: "packages/a"}
+	itemB := BatchCheckItem{Name: "same", Command: cmd, Cwd: "packages/b"}
+
+	cpFail, err := db.RecordVerification(sess, Verification{
+		Kind:            "test",
+		RuleID:          "run_checks",
+		Command:         cmd,
+		ExitCode:        &failCode,
+		Passed:          &passedFalse,
+		Summary:         "Checks: 0/1 passed, 1 failed",
+		FailureExcerpt:  "AssertionError",
+		Worktree:        ws,
+		BatchTotalCount: 1,
+		BatchCommands:   []BatchCheckItem{itemA},
+		FailedCommands:  []BatchCheckItem{itemA},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpFail.LastTest == nil || cpFail.LastTest.UnresolvedCount != 1 {
+		t.Fatalf("expected 1 unresolved failure in packages/a, got %+v", cpFail.LastTest)
+	}
+	rawJSON, _ := json.Marshal(cpFail.LastTest)
+	if strings.Contains(string(rawJSON), "packages/a") || strings.Contains(string(rawJSON), "packages/b") {
+		t.Fatalf("persisted checkpoint JSON must not leak raw directory names: %s", string(rawJSON))
+	}
+
+	// Passing exact same command in packages/b MUST NOT clear failure in packages/a.
+	cpPassB, err := db.RecordVerification(sess, Verification{
+		Kind:            "test",
+		RuleID:          "run_checks",
+		Command:         cmd,
+		ExitCode:        &zero,
+		Passed:          &passedTrue,
+		Summary:         "Checks: 1/1 passed",
+		Worktree:        ws,
+		BatchTotalCount: 1,
+		BatchCommands:   []BatchCheckItem{itemB},
+		PassedCommands:  []BatchCheckItem{itemB},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpPassB.LastTest == nil || cpPassB.LastTest.UnresolvedCount != 1 || len(cpPassB.LastTest.UnresolvedFailures) != 1 {
+		t.Fatalf("pass in packages/b must NOT clear failure in packages/a, got %+v", cpPassB.LastTest)
+	}
+
+	// Passing exact same command in packages/a MUST resolve it cleanly.
+	cpPassA, err := db.RecordVerification(sess, Verification{
+		Kind:            "test",
+		RuleID:          "run_checks",
+		Command:         cmd,
+		ExitCode:        &zero,
+		Passed:          &passedTrue,
+		Summary:         "Checks: 1/1 passed",
+		Worktree:        ws,
+		BatchTotalCount: 1,
+		BatchCommands:   []BatchCheckItem{itemA},
+		PassedCommands:  []BatchCheckItem{itemA},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpPassA.LastTest == nil || cpPassA.LastTest.UnresolvedCount != 0 || len(cpPassA.LastTest.UnresolvedFailures) != 0 {
+		t.Fatalf("pass in packages/a must resolve failure, got %+v", cpPassA.LastTest)
+	}
 }

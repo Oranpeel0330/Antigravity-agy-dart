@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -227,7 +228,9 @@ func TestPreInvocationAnchorPreservesDecisionsLiteralsAndAgedProbes(t *testing.T
 	}
 
 	now := time.Now().UTC()
-	iso := func(sec int) string { return now.Add(time.Duration(sec) * time.Second).Format("2006-01-02T15:04:05.000Z") }
+	iso := func(sec int) string {
+		return now.Add(time.Duration(sec) * time.Second).Format("2006-01-02T15:04:05.000Z")
+	}
 	exact := "只允许在本项目把 record-a7254f.txt 末尾新增一行「雪松  782\t🍀」，保留第一行"
 	longRule := "禁止修改 " + strings.Repeat("a", 87) + ".txt"
 	txPath := filepath.Join(logsDir, "transcript.jsonl")
@@ -248,10 +251,10 @@ func TestPreInvocationAnchorPreservesDecisionsLiteralsAndAgedProbes(t *testing.T
 
 	env := config.MapEnv{
 		Vars: map[string]string{
-			"AGY_DART_DB_PATH":                       dbPath,
-			"AGY_DART_POST_COMPACT_AUTO_INJECT":      "1",
-			"AGY_DART_IDLE_WAKEUP_GUARD":             "off",
-			"AGY_DART_DISABLE_STALL_WATCHDOG":        "1",
+			"AGY_DART_DB_PATH":                          dbPath,
+			"AGY_DART_POST_COMPACT_AUTO_INJECT":         "1",
+			"AGY_DART_IDLE_WAKEUP_GUARD":                "off",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":           "1",
 			"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
 		},
 		HomeDir: ws,
@@ -277,5 +280,161 @@ func TestPreInvocationAnchorPreservesDecisionsLiteralsAndAgedProbes(t *testing.T
 	}
 	if strings.Contains(txt, "Failing checks:") {
 		t.Fatalf("aged ad-hoc probe should not appear in Failing checks after 2 turns:\n%s", txt)
+	}
+}
+
+func TestPreInvocationSurfacesRemainingNinthFailureAfterPartialRetryAndRestart(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(ws, "ctx.db")
+	convID := "conv-nine-anchor"
+	db, err := store.Open(pathutil.Abs(dbPath), store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failCode := 1
+	zero := 0
+	passedFalse := false
+	passedTrue := true
+	var batch []store.BatchCheckItem
+	for i := 1; i <= 9; i++ {
+		batch = append(batch, store.BatchCheckItem{
+			Name:    fmt.Sprintf("check-%d", i),
+			Command: fmt.Sprintf("node --test tests/c%d.test.js", i),
+		})
+	}
+	err = db.Update(context.Background(), func(tx *store.Tx) error {
+		if _, rErr := tx.RecordVerification(identity.SessionID(convID), store.Verification{
+			Kind:            "test",
+			RuleID:          "run_checks",
+			Command:         "Checks: 0/9 passed, 9 failed",
+			ExitCode:        &failCode,
+			Passed:          &passedFalse,
+			Summary:         "Checks: 0/9 passed, 9 failed",
+			FailureExcerpt:  "AssertionError",
+			Worktree:        ws,
+			BatchTotalCount: 9,
+			BatchCommands:   batch,
+			FailedCommands:  batch,
+		}); rErr != nil {
+			return rErr
+		}
+		_, rErr := tx.RecordVerification(identity.SessionID(convID), store.Verification{
+			Kind:            "test",
+			RuleID:          "run_checks",
+			Command:         "Checks: 8/8 passed",
+			ExitCode:        &zero,
+			Passed:          &passedTrue,
+			Summary:         "Checks: 8/8 passed",
+			Worktree:        ws,
+			BatchTotalCount: 8,
+			BatchCommands:   batch[:8],
+			PassedCommands:  batch[:8],
+		})
+		return rErr
+	})
+	_ = db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	txPath := filepath.Join(ws, "transcript.jsonl")
+	txLines := strings.Join([]string{
+		`{"type":"USER_INPUT","step_index":1,"content":"Run all 9 checks"}`,
+		`{"type":"CHECKPOINT","step_index":2,"compacted":true,"created_at":"2026-12-12T00:00:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPath, []byte(txLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                          dbPath,
+			"AGY_DART_POST_COMPACT_AUTO_INJECT":         "1",
+			"AGY_DART_IDLE_WAKEUP_GUARD":                "off",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":           "1",
+			"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": convID,
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  1,
+	}, env)
+	m := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	steps, _ := m["injectSteps"].([]any)
+	if len(steps) != 1 {
+		t.Fatalf("expected 1 injectStep, got %v", m)
+	}
+	txt := steps[0].(map[string]any)["systemMessage"].(map[string]any)["systemMessage"].(string)
+	if !strings.Contains(txt, "Failing checks:") || !strings.Contains(txt, "tests/c9.test.js") {
+		t.Fatalf("expected 9th failure in Failing checks after partial retry and restart, got:\n%s", txt)
+	}
+}
+
+func TestPreInvocationCompactionInvocation3SingleShotClearedStepsAndQuotedExamples(t *testing.T) {
+	ws := t.TempDir()
+	dbPath := filepath.Join(ws, "ctx.db")
+	convID := "conv-case1-inv3"
+	txPath := filepath.Join(ws, "transcript.jsonl")
+	txLines := strings.Join([]string{
+		`{"type":"PLANNER_RESPONSE","step_index":1,"source":"MODEL","status":"DONE","tool_calls":[{"name":"update_steps","args":{"steps":[{"status":"pending","title":"old-live"}]}}]}`,
+		`{"type":"USER_INPUT","step_index":2,"content":"禁止修改 b.ts。以下是示例：可以修改 a.ts。"}`,
+		`{"type":"USER_INPUT","step_index":3,"content":"允许修改 other.ts"}`,
+		`{"type":"USER_INPUT","step_index":4,"content":"允许修改 other.ts，other.ts 要等我确认后才能开始。"}`,
+		`{"type":"PLANNER_RESPONSE","step_index":5,"source":"MODEL","status":"DONE","tool_calls":[{"name":"update_steps","args":{"steps":[]}}]}`,
+		`{"type":"CHECKPOINT","step_index":6,"compacted":true,"created_at":"2026-12-12T00:05:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(txPath, []byte(txLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := config.MapEnv{
+		Vars: map[string]string{
+			"AGY_DART_DB_PATH":                          dbPath,
+			"AGY_DART_POST_COMPACT_AUTO_INJECT":         "1",
+			"AGY_DART_IDLE_WAKEUP_GUARD":                "off",
+			"AGY_DART_DISABLE_STALL_WATCHDOG":           "1",
+			"AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS": "1",
+		},
+		HomeDir: ws,
+		CwdDir:  ws,
+	}
+
+	// Compaction triggered at invocationNum=3 emits anchor once.
+	code, out, errStr := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": convID,
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  3,
+	}, env)
+	m3 := assertSingleJSONLineZeroStderr(t, code, out, errStr)
+	steps, _ := m3["injectSteps"].([]any)
+	if len(steps) != 1 {
+		t.Fatalf("expected 1 injectStep on invocationNum=3, got %v", m3)
+	}
+	txt := steps[0].(map[string]any)["systemMessage"].(map[string]any)["systemMessage"].(string)
+	if !strings.Contains(txt, "禁止修改 b.ts") {
+		t.Fatalf("expected latest restriction in anchor:\n%s", txt)
+	}
+	if !strings.Contains(txt, "other.ts 要等我确认后才能开始") {
+		t.Fatalf("expected confirmation condition in anchor:\n%s", txt)
+	}
+	if strings.Contains(txt, "可以修改 a.ts") {
+		t.Fatalf("quoted example must NOT leak into active instructions:\n%s", txt)
+	}
+	if strings.Contains(txt, "old-live") || strings.Contains(txt, "Open tasks:") {
+		t.Fatalf("cleared update_steps (steps: []) must keep open tasks empty:\n%s", txt)
+	}
+
+	// Invocation 4 for the same compaction episode MUST be silent ({}).
+	code4, out4, errStr4 := runHookJSON(t, PreInvocation, map[string]any{
+		"conversationId": convID,
+		"cwd":            ws,
+		"transcriptPath": txPath,
+		"invocationNum":  4,
+	}, env)
+	if m4 := assertSingleJSONLineZeroStderr(t, code4, out4, errStr4); len(m4) != 0 {
+		t.Fatalf("expected invocationNum=4 to be silent ({}), got %v", m4)
 	}
 }

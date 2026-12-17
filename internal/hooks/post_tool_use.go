@@ -168,6 +168,15 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 		}
 	}
 
+	callWorktree := c.CwdRaw
+	if callCwd, ok := strVal(toolArgs["cwd"]); ok && callCwd != "" {
+		if filepath.IsAbs(callCwd) || callWorktree == "" {
+			callWorktree = callCwd
+		} else {
+			callWorktree = filepath.Join(callWorktree, callCwd)
+		}
+	}
+
 	var batchCmds, passedCmds, failedCmds []store.BatchCheckItem
 	var batchTotalCount int
 	var missingDetails bool
@@ -189,17 +198,20 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 					}
 				}
 			}
-			byName := make(map[string]store.BatchCheckItem, len(batchCmds))
+			byName := make(map[string][]store.BatchCheckItem, len(batchCmds))
 			for _, bc := range batchCmds {
 				if bc.Name != "" {
-					byName[bc.Name] = bc
+					byName[bc.Name] = append(byName[bc.Name], bc)
 				}
 			}
 			for _, bm := range runChecksBlockRE.FindAllStringSubmatch(c.Result.Output, -1) {
 				status := bm[1]
 				bName := strings.TrimSpace(bm[2])
-				item, ok := byName[bName]
-				if !ok {
+				var item store.BatchCheckItem
+				if q := byName[bName]; len(q) > 0 {
+					item = q[0]
+					byName[bName] = q[1:]
+				} else {
 					item = store.BatchCheckItem{Name: bName}
 				}
 				switch status {
@@ -216,6 +228,18 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 	}
 
 	cmdStr, _ := strVal(toolArgs["verify"])
+	if cmdStr == "" {
+		if vm, ok := toolArgs["verify"].(map[string]any); ok {
+			cmdStr, _ = strVal(vm["command"])
+			if vCwd, ok := strVal(vm["cwd"]); ok && vCwd != "" {
+				if filepath.IsAbs(vCwd) || callWorktree == "" {
+					callWorktree = vCwd
+				} else {
+					callWorktree = filepath.Join(callWorktree, vCwd)
+				}
+			}
+		}
+	}
 	if cmdStr == "" && len(failedCmds) > 0 && failedCmds[0].Command != "" {
 		cmdStr = failedCmds[0].Command
 	} else if cmdStr == "" && len(batchCmds) == 1 && batchCmds[0].Command != "" {
@@ -254,7 +278,7 @@ func recordToolVerification(db *store.DB, c Call, bare string) {
 		Passed:              &passed,
 		Outcome:             outcome,
 		Summary:             summary,
-		Worktree:            c.CwdRaw,
+		Worktree:            callWorktree,
 		BatchCommands:       batchCmds,
 		PassedCommands:      passedCmds,
 		FailedCommands:      failedCmds,
@@ -283,12 +307,14 @@ func extractRunChecksCommands(args map[string]any) []store.BatchCheckItem {
 		}
 		name, _ := strVal(m["name"])
 		cmd, _ := strVal(m["command"])
+		cwd, _ := strVal(m["cwd"])
 		if name == "" && cmd == "" {
 			continue
 		}
 		out = append(out, store.BatchCheckItem{
 			Name:    name,
 			Command: cmd,
+			Cwd:     cwd,
 		})
 	}
 	return out

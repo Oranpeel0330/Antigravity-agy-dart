@@ -345,3 +345,113 @@ func TestReadHistoryOccurrencesParallelMirrorAndVisibility(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func TestReadHistorySourceIdOrdAcrossDBReopenAndWrongWorkspaceRejection(t *testing.T) {
+	base := t.TempDir()
+	wsA := filepath.Join(base, "wsA")
+	wsB := filepath.Join(base, "wsB")
+	brain := filepath.Join(base, "brain")
+	sid := identity.ConvID("read-history-case3")
+	logsDir := filepath.Join(brain, string(sid), ".system_generated", "logs")
+	if err := os.MkdirAll(wsA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wsB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secretLine := "rotation-policy-case3-secret token=alpha-991"
+	writeTranscriptJSONL(t, logsDir, "transcript.jsonl", []map[string]any{
+		{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []any{
+				map[string]any{"id": "call-1", "name": "read_file", "args": map[string]any{"Path": "manual.txt"}},
+			},
+		},
+		{
+			"type":         "TOOL_RESULT",
+			"tool_call_id": "call-1",
+			"content":      secretLine,
+		},
+		{"type": "CHECKPOINT", "content": "# Resuming from a compaction"},
+	})
+
+	dbPath := pathutil.Abs(filepath.Join(base, "state.sqlite"))
+	db1, err := store.Open(dbPath, store.CreateIfMissing, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d1 := Deps{
+		Store:                    func() (*store.DB, error) { return db1, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: wsA},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+	resArgs, _ := json.Marshal(map[string]any{"cwd": wsA, "sessionId": string(sid)})
+	resPay := d1.callResume(context.Background(), mcp.Call{Args: resArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	if resPay.IsError {
+		_ = db1.Close()
+		t.Fatalf("ctx_resume error: %s", resPay.Text)
+	}
+	srchArgs, _ := json.Marshal(map[string]any{"cwd": wsA, "queries": []string{"rotation-policy-case3-secret"}})
+	srchPay := d1.callSearch(context.Background(), mcp.Call{Args: srchArgs, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	var srchDoc struct {
+		Hits []store.Hit `json:"hits"`
+	}
+	if err := json.Unmarshal([]byte(srchPay.Text), &srchDoc); err != nil {
+		_ = db1.Close()
+		t.Fatal(err)
+	}
+	if len(srchDoc.Hits) != 1 || srchDoc.Hits[0].SourceID == "" {
+		_ = db1.Close()
+		t.Fatalf("expected 1 read-history hit, got %s", srchPay.Text)
+	}
+	hit := srchDoc.Hits[0]
+	if err := db1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reopen SQLite DB (simulating restart).
+	db2, err := store.Open(dbPath, store.MustExist, store.ServerProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db2.Close() }()
+
+	// 1. Expand in original workspace wsA -> recovers original text.
+	dA := Deps{
+		Store:                    func() (*store.DB, error) { return db2, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: wsA},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+	expArgsA, _ := json.Marshal(map[string]any{"cwd": wsA, "sourceId": hit.SourceID, "ord": hit.Ord})
+	expPayA := dA.callSearch(context.Background(), mcp.Call{Args: expArgsA, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	var expDocA struct {
+		Found  bool          `json:"found"`
+		Chunks []store.Chunk `json:"chunks"`
+	}
+	if err := json.Unmarshal([]byte(expPayA.Text), &expDocA); err != nil {
+		t.Fatal(err)
+	}
+	if !expDocA.Found || len(expDocA.Chunks) == 0 || !strings.Contains(expDocA.Chunks[0].Body, secretLine) {
+		t.Fatalf("expected sourceId+ord expansion in original workspace wsA after DB reopen, got %s", expPayA.Text)
+	}
+
+	// 2. Call ctx_search with the same sourceId+ord from a DIFFERENT workspace wsB -> refuses to leak text.
+	dB := Deps{
+		Store:                    func() (*store.DB, error) { return db2, nil },
+		Env:                      &config.MapEnv{Vars: map[string]string{"AGY_DART_DB_PATH": string(dbPath)}, HomeDir: base, CwdDir: wsB},
+		BrainRoots:               []pathutil.Abs{pathutil.Abs(brain)},
+		DisableDefaultBrainRoots: true,
+	}
+	expArgsB, _ := json.Marshal(map[string]any{"cwd": wsB, "sourceId": hit.SourceID, "ord": hit.Ord})
+	expPayB := dB.callSearch(context.Background(), mcp.Call{Args: expArgsB, Meta: mcp.Meta{ConversationID: string(sid)}}).Fit(utf8cap.Budget(8800))
+	var expDocB struct {
+		Found  bool          `json:"found"`
+		Chunks []store.Chunk `json:"chunks"`
+	}
+	_ = json.Unmarshal([]byte(expPayB.Text), &expDocB)
+	if expDocB.Found || len(expDocB.Chunks) > 0 || strings.Contains(expPayB.Text, secretLine) {
+		t.Fatalf("cross-workspace ctx_search with foreign cwd MUST reject/refuse to leak text, got %s", expPayB.Text)
+	}
+}

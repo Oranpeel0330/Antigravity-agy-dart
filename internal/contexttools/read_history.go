@@ -105,18 +105,18 @@ type rhMirrorEntry struct {
 }
 
 type rhDeliveredItem struct {
-	sourceId      string
-	legacyId      string
-	groupId       string
-	label         string
-	contentLabel  string
-	kind          string
-	body          string
-	paths         []string
-	noOccurrence  bool
-	timeMs        int64
-	step          int
-	hasStep       bool
+	sourceId     string
+	legacyId     string
+	groupId      string
+	label        string
+	contentLabel string
+	kind         string
+	body         string
+	paths        []string
+	noOccurrence bool
+	timeMs       int64
+	step         int
+	hasStep      bool
 }
 
 func rhSha256Hex(parts ...[]byte) string {

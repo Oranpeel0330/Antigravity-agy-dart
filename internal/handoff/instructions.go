@@ -65,7 +65,7 @@ var (
 	reConditionalHead  = regexp.MustCompile(`(?i)(?:如果|假如|倘若|(?:^|[\s，,])if\b|^(?:若|(?:等到?|待)(?:我|审批|审核|验收|批准|测试|确认)|(?:审批|审核|验收|测试)通过后|once\b|after\b))`)
 	reQualifiedIf      = regexp.MustCompile(`(?i)(?:如果|假如|倘若|^若|(?:^|[\s，,])if\b)`)
 	rePrerequisite     = regexp.MustCompile(`(?i)前提|仅当|除非|须先|\b(?:only if|unless|provided|conditional)\b`)
-	reWaitApproval     = regexp.MustCompile(`(?i)^(?:如果|假如|若|倘若|(?:必须|需要)?(?:等待?|待)|if\b|once\b|after\b)[^，,]{0,120}(?:通过|批准|确认|才有效|才生效|\b(?:pass(?:es|ed)?|approved|approval|confirmed)\b)`)
+	reWaitApproval     = regexp.MustCompile(`(?i)(?:^(?:如果|假如|若|倘若|(?:必须|需要)?(?:等待?|待)|if\b|once\b|after\b)|(?:^|[\s，,])(?:[要须需]?(?:等待?|待)我))(?:[^，,]{0,120})(?:通过|批准|确认|才有效|才生效|才能开始|才能继续|\b(?:pass(?:es|ed)?|approved|approval|confirmed)\b)`)
 	reOnlyException    = regexp.MustCompile(`^(?:现在|目前|本轮|这次)?只有[^，,；;]+(?:是|为)[^，,；;才]{0,120}(?:例外|唯一目标|可编辑文件|可修改文件)\s*$`)
 
 	reReportedProse   = regexp.MustCompile(`(?i)(?:示例|举例|原文|引用|转述|例如|比如)(?:如下)?\s*[:：]|\b(?:examples?|quotations?|quotes?)\s*[:：]`)
@@ -804,7 +804,7 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 			header = strings.TrimSpace(header[2 : len(header)-2])
 		}
 
-		if isReportedStatementHeader(header) {
+		if reReportedSubject.MatchString(header) && !reSelfSaid.MatchString(header) {
 			if strings.HasSuffix(header, ":") || strings.HasSuffix(header, "：") {
 				reported = "heading"
 			} else {
@@ -836,6 +836,14 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 				if trigger == "" || seg == "" {
 					continue
 				}
+				if reReportedProse.MatchString(trigger) || reReportedSubject.MatchString(trigger) && !reSelfSaid.MatchString(trigger) {
+					if strings.HasSuffix(trigger, ":") || strings.HasSuffix(trigger, "：") {
+						reported = "heading"
+					} else {
+						reported = "body"
+					}
+					break
+				}
 				clause := restrictionBody(trigger)
 				if reQualifiedIf.MatchString(clause) {
 					msg.qualifiedGrant = true
@@ -858,7 +866,7 @@ func parseInstructions(rawText string) parsedInstructionMessage {
 							conditional: conditional,
 						})
 					}
-				} else if hasDec || commandLimit(matchTrig) || hasExplicitProhibition(matchTrig, seg) {
+				} else if hasDec || commandLimit(matchTrig) || hasExplicitProhibition(matchTrig, seg) || (reWaitApproval.MatchString(clause) && !strings.HasSuffix(clause, ":") && !strings.HasSuffix(clause, "：")) {
 					msg.rules = append(msg.rules, &parsedRule{
 						seg:         seg,
 						decision:    dec,

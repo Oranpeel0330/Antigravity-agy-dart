@@ -68,3 +68,25 @@ func TestExtractCheckIdentityConsumeUnknownLongFlagValues(t *testing.T) {
 		t.Fatalf("expected broad go test pass to resolve narrow go test failure")
 	}
 }
+
+func TestDoesPassResolveFailureDirectoryScoping(t *testing.T) {
+	cwdA := CheckDirectoryKey("packages/A", "/repo")
+	cwdB := CheckDirectoryKey("packages/B", "/repo")
+	if cwdA == "" || cwdB == "" || cwdA == cwdB {
+		t.Fatalf("expected distinct non-empty directory keys, got %q and %q", cwdA, cwdB)
+	}
+	failA := ExtractCheckIdentityWithCwd("test", "suite", "node --test tests/payments.test.js", cwdA)
+	passB := ExtractCheckIdentityWithCwd("test", "suite", "node --test tests/payments.test.js", cwdB)
+	broadB := ExtractCheckIdentityWithCwd("test", "all", "node --test", cwdB)
+	passA := ExtractCheckIdentityWithCwd("test", "suite", "node --test tests/payments.test.js", cwdA)
+
+	if DoesPassResolveFailure(passB, failA) {
+		t.Fatalf("identical command in packages/B must NOT resolve failure in packages/A")
+	}
+	if DoesPassResolveFailure(broadB, failA) {
+		t.Fatalf("broad pass in packages/B must NOT resolve failure in packages/A")
+	}
+	if !DoesPassResolveFailure(passA, failA) {
+		t.Fatalf("identical command in packages/A must resolve failure in packages/A")
+	}
+}

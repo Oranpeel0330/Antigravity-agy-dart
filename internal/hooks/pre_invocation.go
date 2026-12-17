@@ -463,12 +463,27 @@ func buildAnchorForSession(db *store.DB, c Call, txPath pathutil.Abs, maxBytes, 
 	var failingLine string
 	if hasCP {
 		var failing []string
-		if cp.LastTest != nil && !cp.LastTest.OK {
-			failing = append(failing, fmt.Sprintf("test (%s): %s", cp.LastTest.Command, cp.LastTest.Summary))
+		appendSlotFailure := func(label string, slot *store.VerificationSlot) {
+			if slot == nil {
+				return
+			}
+			if !slot.OK {
+				failing = append(failing, fmt.Sprintf("%s (%s): %s", label, slot.Command, slot.Summary))
+				return
+			}
+			if len(slot.UnresolvedFailures) > 0 {
+				f := slot.UnresolvedFailures[0]
+				sum := f.FailureExcerpt
+				if sum == "" {
+					sum = fmt.Sprintf("%d unresolved", max(1, slot.UnresolvedCount))
+				}
+				failing = append(failing, fmt.Sprintf("%s (%s): %s", label, f.Command, sum))
+			} else if slot.UnresolvedCount > 0 {
+				failing = append(failing, fmt.Sprintf("%s (%s): %d unresolved", label, slot.Command, slot.UnresolvedCount))
+			}
 		}
-		if cp.LastBuild != nil && !cp.LastBuild.OK {
-			failing = append(failing, fmt.Sprintf("build (%s): %s", cp.LastBuild.Command, cp.LastBuild.Summary))
-		}
+		appendSlotFailure("test", cp.LastTest)
+		appendSlotFailure("build", cp.LastBuild)
 		if len(failing) > 0 {
 			failingLine = "- Failing checks: " + strings.Join(failing, " | ")
 		}

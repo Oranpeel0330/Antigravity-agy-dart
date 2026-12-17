@@ -35,6 +35,7 @@ type ModifiedFileEntry struct {
 type BatchCheckItem struct {
 	Name    string `json:"name,omitempty"`
 	Command string `json:"command"`
+	Cwd     string `json:"-"`
 }
 
 type UnresolvedFailure struct {
@@ -311,7 +312,8 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	if isBuild {
 		kindName = "build"
 	}
-	newID := ExtractCheckIdentity(kindName, slot.RuleID, v.Command)
+	baseCwdKey := checkid.CheckDirectoryKey(v.Worktree, "")
+	newID := ExtractCheckIdentityWithCwd(kindName, slot.RuleID, v.Command, baseCwdKey)
 	if slot.CheckKey == "" {
 		slot.CheckKey = newID.CheckKey
 	}
@@ -320,7 +322,7 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	}
 
 	isBatch := v.RuleID == "run_checks" || len(v.BatchCommands) > 0 || len(v.PassedCommands) > 0 || len(v.FailedCommands) > 0 || v.BatchTotalCount > 0 || v.MissingDetails
-	batchIds, batchKeys, storedBatchCmds := extractBatchCheckIdentities(v.BatchCommands, false)
+	batchIds, batchKeys, storedBatchCmds := extractBatchCheckIdentities(v.BatchCommands, false, v.Worktree)
 	if len(storedBatchCmds) > 0 {
 		slot.BatchCommands = storedBatchCmds
 		slot.BatchKeys = batchKeys
@@ -337,30 +339,22 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	if prevJSON.Valid && prevJSON.String != "" {
 		var prev VerificationSlot
 		if json.Unmarshal([]byte(prevJSON.String), &prev) == nil {
-			existingFailures = append(existingFailures, prev.UnresolvedFailures...)
-			if !prev.OK && !prev.TimedOut && (prev.Command != "" || prev.MissingDetails) {
-				found := false
-				for _, f := range existingFailures {
-					if (prev.MissingDetails && f.MissingDetails && f.At == prev.At) || (f.CheckKey != "" && f.CheckKey == prev.CheckKey) {
-						found = true
-						break
-					}
-				}
-				if !found {
-					existingFailures = append(existingFailures, UnresolvedFailure{
-						Kind:            kindName,
-						Name:            prev.Name,
-						Command:         prev.Command,
-						CheckKey:        prev.CheckKey,
-						ExitCode:        prev.ExitCode,
-						FailureExcerpt:  prev.FailureExcerpt,
-						MissingDetails:  prev.MissingDetails,
-						BatchTotalCount: prev.BatchTotalCount,
-						BatchKeys:       prev.BatchKeys,
-						BatchCommands:   prev.BatchCommands,
-						At:              prev.At,
-					})
-				}
+			if len(prev.UnresolvedFailures) > 0 {
+				existingFailures = append(existingFailures, prev.UnresolvedFailures...)
+			} else if !prev.OK && !prev.TimedOut && (prev.Command != "" || prev.MissingDetails) {
+				existingFailures = append(existingFailures, UnresolvedFailure{
+					Kind:            kindName,
+					Name:            prev.Name,
+					Command:         prev.Command,
+					CheckKey:        prev.CheckKey,
+					ExitCode:        prev.ExitCode,
+					FailureExcerpt:  prev.FailureExcerpt,
+					MissingDetails:  prev.MissingDetails,
+					BatchTotalCount: prev.BatchTotalCount,
+					BatchKeys:       prev.BatchKeys,
+					BatchCommands:   prev.BatchCommands,
+					At:              prev.At,
+				})
 			}
 		}
 	}
@@ -368,11 +362,11 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 	var passIds []checkid.Identity
 	if !isTimeout {
 		if isBatch && len(v.PassedCommands) > 0 {
-			passIds, _, _ = extractBatchCheckIdentities(v.PassedCommands, true)
+			passIds, _, _ = extractBatchCheckIdentities(v.PassedCommands, true, v.Worktree)
 		} else if isBatch && ok && len(v.BatchCommands) > 0 {
-			passIds, _, _ = extractBatchCheckIdentities(v.BatchCommands, true)
+			passIds, _, _ = extractBatchCheckIdentities(v.BatchCommands, true, v.Worktree)
 		} else if ok {
-			passIds = extractCompoundPassIdentities(kindName, slot.RuleID, v.Command)
+			passIds = extractCompoundPassIdentitiesWithCwd(kindName, slot.RuleID, v.Command, baseCwdKey)
 		}
 	}
 	resolves := checkResolution(passIds, isBatch && ok)
@@ -388,19 +382,12 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 
 	if isTimeout {
 		if len(existingFailures) > 0 {
-			if len(existingFailures) > 8 {
-				existingFailures = existingFailures[len(existingFailures)-8:]
-			}
 			slot.UnresolvedFailures = existingFailures
 			prevCopy := existingFailures[0]
 			slot.PreviousFailure = &prevCopy
 		}
 	} else if outcome == "pass" {
-		kept := filterUnresolved(existingFailures)
-		if len(kept) > 8 {
-			kept = kept[len(kept)-8:]
-		}
-		slot.UnresolvedFailures = kept
+		slot.UnresolvedFailures = filterUnresolved(existingFailures)
 	} else if outcome == "fail" {
 		remainingPrior := filterUnresolved(existingFailures)
 		var newFailures []UnresolvedFailure
@@ -428,7 +415,8 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				fCmd := strings.TrimSpace(fc.Command)
 				fName := strings.TrimSpace(fc.Name)
 				fKind := classifyBatchKind(kindName, fName, fCmd)
-				fID := ExtractCheckIdentity(fKind, fName, fCmd)
+				fCwdKey := checkid.CheckDirectoryKey(fc.Cwd, v.Worktree)
+				fID := ExtractCheckIdentityWithCwd(fKind, fName, fCmd, fCwdKey)
 				newFailures = append(newFailures, UnresolvedFailure{
 					Kind:           fKind,
 					Name:           utf8cap.Truncate(fName, 60),
@@ -450,7 +438,7 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				At:             nowIso,
 			})
 		}
-		merged := make([]UnresolvedFailure, 0, min(8, len(newFailures)+len(remainingPrior)))
+		merged := make([]UnresolvedFailure, 0, len(newFailures)+len(remainingPrior))
 		seenKey := make(map[string]bool)
 		for _, nf := range newFailures {
 			if nf.CheckKey != "" && !nf.MissingDetails {
@@ -460,20 +448,12 @@ func (q Q) RecordVerification(sess identity.SessionID, v Verification) (SessionC
 				seenKey[nf.CheckKey] = true
 			}
 			merged = append(merged, nf)
-			if len(merged) >= 8 {
-				break
-			}
 		}
-		if len(merged) < 8 {
-			for _, f := range remainingPrior {
-				if f.CheckKey != "" && !f.MissingDetails && seenKey[f.CheckKey] {
-					continue
-				}
-				merged = append(merged, f)
-				if len(merged) >= 8 {
-					break
-				}
+		for _, f := range remainingPrior {
+			if f.CheckKey != "" && !f.MissingDetails && seenKey[f.CheckKey] {
+				continue
 			}
+			merged = append(merged, f)
 		}
 		slot.UnresolvedFailures = merged
 	}
@@ -1117,6 +1097,15 @@ func ExtractCheckIdentity(kind, name, cmd string) checkid.Identity {
 	return checkid.ExtractCheckIdentity(kind, name, cmd)
 }
 
+// ExtractCheckIdentityWithCwd extracts a normalized check identity scoped by cwdKey.
+func ExtractCheckIdentityWithCwd(kind, name, cmd, cwdKey string) checkid.Identity {
+	id := ExtractCheckIdentity(kind, name, cmd)
+	if cwdKey != "" && id.CheckKey != "" && checkid.CheckDirectory(id.CheckKey) == "" {
+		id.CheckKey = cwdKey + id.CheckKey
+	}
+	return id
+}
+
 func isRealVerifyStageOrCommand(cmd string) bool {
 	if checkid.IsRealVerifyCommand(cmd) {
 		return true
@@ -1173,7 +1162,20 @@ func extractCompoundPassIdentities(kind, name, cmd string) []checkid.Identity {
 	return out
 }
 
-func extractBatchCheckIdentities(commands []BatchCheckItem, passing bool) (identities []checkid.Identity, batchKeys []string, stored []BatchCheckItem) {
+func extractCompoundPassIdentitiesWithCwd(kind, name, cmd, cwdKey string) []checkid.Identity {
+	ids := extractCompoundPassIdentities(kind, name, cmd)
+	if cwdKey == "" {
+		return ids
+	}
+	for i := range ids {
+		if ids[i].CheckKey != "" && checkid.CheckDirectory(ids[i].CheckKey) == "" {
+			ids[i].CheckKey = cwdKey + ids[i].CheckKey
+		}
+	}
+	return ids
+}
+
+func extractBatchCheckIdentities(commands []BatchCheckItem, passing bool, baseWorktree string) (identities []checkid.Identity, batchKeys []string, stored []BatchCheckItem) {
 	seenKey := make(map[string]bool)
 	for _, item := range commands {
 		name := strings.TrimSpace(item.Name)
@@ -1181,9 +1183,10 @@ func extractBatchCheckIdentities(commands []BatchCheckItem, passing bool) (ident
 		if name == "" && cmd == "" {
 			continue
 		}
+		cwdKey := checkid.CheckDirectoryKey(item.Cwd, baseWorktree)
 		kind := classifyBatchKind("test", name, cmd)
 		if passing {
-			for _, id := range extractCompoundPassIdentities(kind, name, cmd) {
+			for _, id := range extractCompoundPassIdentitiesWithCwd(kind, name, cmd, cwdKey) {
 				if !seenKey[id.CheckKey] {
 					seenKey[id.CheckKey] = true
 					identities = append(identities, id)
@@ -1192,7 +1195,7 @@ func extractBatchCheckIdentities(commands []BatchCheckItem, passing bool) (ident
 			}
 			continue
 		}
-		id := ExtractCheckIdentity(kind, name, cmd)
+		id := ExtractCheckIdentityWithCwd(kind, name, cmd, cwdKey)
 		if seenKey[id.CheckKey] {
 			continue
 		}
@@ -1221,6 +1224,9 @@ func IsAdhocProbe(failure UnresolvedFailure, afterSuite bool) bool {
 
 func doesPassResolveFailureEnhanced(pass, fail checkid.Identity) bool {
 	if pass.Kind != "" && fail.Kind != "" && pass.Kind != fail.Kind {
+		return false
+	}
+	if checkid.CheckDirectory(pass.CheckKey) != checkid.CheckDirectory(fail.CheckKey) {
 		return false
 	}
 	if pass.CheckKey != "" && pass.CheckKey == fail.CheckKey {
@@ -1280,7 +1286,7 @@ func doesBatchPassResolveMissingFailure(passes []checkid.Identity, fail Unresolv
 	if len(passes) == 0 {
 		return false
 	}
-	ids, _, _ := extractBatchCheckIdentities(fail.BatchCommands, false)
+	ids, _, _ := extractBatchCheckIdentities(fail.BatchCommands, false, "")
 	byKey := make(map[string]checkid.Identity, len(ids))
 	for _, id := range ids {
 		byKey[id.CheckKey] = id
@@ -1295,7 +1301,19 @@ func doesBatchPassResolveMissingFailure(passes []checkid.Identity, fail Unresolv
 		return false
 	}
 	for _, key := range keys {
+		dir := checkid.CheckDirectory(key)
+		lookupKey := key
+		if dir != "" {
+			lookupKey = key[len(dir):]
+		}
 		id, ok := byKey[key]
+		if !ok && dir != "" {
+			if baseID, bOk := byKey[lookupKey]; bOk {
+				baseID.CheckKey = key
+				id = baseID
+				ok = true
+			}
+		}
 		if !ok {
 			// Command list didn't include this key; require exact key match in passes.
 			if !coversIdentity(passes, key, checkid.Identity{}) {
@@ -1311,25 +1329,29 @@ func doesBatchPassResolveMissingFailure(passes []checkid.Identity, fail Unresolv
 }
 
 func checkResolution(passes []checkid.Identity, batch bool) func(UnresolvedFailure) bool {
-	suite := false
+	var suites []checkid.Identity
 	for _, p := range passes {
 		if (p.Kind == "" || p.Kind == "test") && p.IsBroad && isTestSuiteTool(p) {
-			suite = true
-			break
+			suites = append(suites, p)
 		}
 	}
 	return func(failure UnresolvedFailure) bool {
 		if failure.MissingDetails {
 			return batch && doesBatchPassResolveMissingFailure(passes, failure)
 		}
-		if suite && IsAdhocProbe(failure, true) {
-			return true
+		cwdKey := checkid.CheckDirectory(failure.CheckKey)
+		if len(suites) > 0 && IsAdhocProbe(failure, true) {
+			for _, s := range suites {
+				if checkid.CheckDirectory(s.CheckKey) == cwdKey {
+					return true
+				}
+			}
 		}
 		kind := failure.Kind
 		if kind == "" {
 			kind = "test"
 		}
-		id := ExtractCheckIdentity(kind, failure.Name, failure.Command)
+		id := ExtractCheckIdentityWithCwd(kind, failure.Name, failure.Command, cwdKey)
 		storedKey := failure.CheckKey
 		if isDartTool(id.Tool) && !strings.Contains(storedKey, ":suite:") && len(failure.Command) < 137 {
 			storedKey = ""

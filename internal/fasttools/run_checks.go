@@ -447,16 +447,42 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	} else if !allPassed {
 		outcomeStr = "fail"
 	}
+	batchCmds := make([]store.BatchCheckItem, 0, len(specs))
+	for _, s := range specs {
+		batchCmds = append(batchCmds, store.BatchCheckItem{
+			Name:    s.name,
+			Command: s.command,
+			Cwd:     string(s.dir),
+		})
+	}
+	var passedCmds, failedCmds []store.BatchCheckItem
+	for _, o := range outcomes {
+		item := store.BatchCheckItem{
+			Name:    o.spec.name,
+			Command: o.spec.command,
+			Cwd:     string(o.spec.dir),
+		}
+		if o.passed {
+			passedCmds = append(passedCmds, item)
+		} else if !o.output.TimedOut && !o.skippedForBudget && !o.skippedByFailFast && !o.cancelledByFailFast {
+			failedCmds = append(failedCmds, item)
+		}
+	}
 	d.recordVerification(sessID, store.Verification{
-		Kind:           "test",
-		Command:        verCmd,
-		ExitCode:       &firstFailExit,
-		Passed:         &allPassed,
-		Outcome:        outcomeStr,
-		TimedOut:       firstFailTimedOut,
-		Summary:        summaryHeader,
-		FailureExcerpt: firstFailExcerpt,
-		Worktree:       string(root.Real()),
+		Kind:            "test",
+		Command:         verCmd,
+		RuleID:          "run_checks",
+		ExitCode:        &firstFailExit,
+		Passed:          &allPassed,
+		Outcome:         outcomeStr,
+		TimedOut:        firstFailTimedOut,
+		Summary:         summaryHeader,
+		FailureExcerpt:  firstFailExcerpt,
+		Worktree:        string(root.Real()),
+		BatchCommands:   batchCmds,
+		PassedCommands:  passedCmds,
+		FailedCommands:  failedCmds,
+		BatchTotalCount: len(specs),
 	})
 
 	fullJoinedInline := summaryHeader + "\n\n" + strings.Join(blocks, "\n\n")
