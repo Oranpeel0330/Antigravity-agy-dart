@@ -1372,9 +1372,7 @@ func (s *Service) handlePurge(_ context.Context, _ *http.Request, data map[strin
 			return nil, err
 		}
 		sess = resolvedSess
-	case "app", "session":
-		return nil, badRequest(fmt.Sprintf("Unsupported purge scope %q: expected conversation, stale, worktree, lifetime, or all", rawScope))
-	default:
+	case "", "conversation", "lifetime", "all":
 		scope, resolvedSess, err := resolveSessionScope(data)
 		if err != nil {
 			return nil, err
@@ -1384,6 +1382,8 @@ func (s *Service) handlePurge(_ context.Context, _ *http.Request, data map[strin
 		if scope == "lifetime" {
 			pScope = store.PurgeAll
 		}
+	default:
+		return nil, badRequest(fmt.Sprintf("Invalid 'scope' value %q: expected conversation, stale, worktree, lifetime, or all", rawScope))
 	}
 	if s.deps.DB == nil {
 		return nil, &apiError{status: http.StatusServiceUnavailable, message: "Database unavailable; purge was not executed"}

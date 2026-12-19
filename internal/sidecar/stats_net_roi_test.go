@@ -3,6 +3,7 @@ package sidecar
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -243,14 +244,13 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 			t.Fatalf("expected 503 apiError on nil DB optimize, got %T (%v)", err, err)
 		}
 
-		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "bogus"}); err == nil {
-			t.Fatal("handlePurge must reject bogus scope even when DB is nil")
-		}
-		for _, unsupported := range []string{"app", "session"} {
-			if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": unsupported}); err == nil {
-				t.Fatalf("handlePurge must reject unsupported scope %q", unsupported)
+		for _, invalid := range []string{"bogus", "app", "session"} {
+			if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": invalid}); err == nil {
+				t.Fatalf("handlePurge must reject invalid scope %q even when DB is nil", invalid)
 			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
-				t.Fatalf("expected 400 apiError for unsupported scope %q, got %T (%v)", unsupported, err, err)
+				t.Fatalf("expected 400 apiError for invalid scope %q, got %T (%v)", invalid, err, err)
+			} else if _, expected, found := strings.Cut(apiErr.message, "expected "); !found || strings.Contains(expected, "app") || strings.Contains(expected, "session") {
+				t.Fatalf("handlePurge error for scope %q must not advertise app or session, got %q", invalid, apiErr.message)
 			}
 		}
 		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "worktree"}); err == nil {
