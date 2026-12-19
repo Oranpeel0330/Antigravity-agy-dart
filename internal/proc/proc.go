@@ -177,8 +177,6 @@ type Result struct {
 	Elapsed  time.Duration
 }
 
-// Run executes the command described by s, enforcing Timeout / ctx cancellation
-// by terminating the entire process tree atomically.
 func Run(ctx context.Context, s Spec) (Result, error) {
 	if s.Timeout > 0 {
 		var cancel context.CancelFunc
@@ -225,10 +223,6 @@ func withPsUtf8Prelude(code string) string {
 	return psUTF8Prelude + "\n" + code
 }
 
-// StagePowerShellScript writes code to a UTF-8 BOM .ps1 file in scratchDir,
-// preserving any leading param(...) prelude, and returns a Spec that passes
-// positional args via __AGY_PS_ARG_N environment variables that immediately
-// Remove-Item themselves before invoking the script.
 func StagePowerShellScript(code string, args []string, scratchDir string) (Spec, func(), error) {
 	psBin, err := resolvePowerShellBinary()
 	if err != nil {

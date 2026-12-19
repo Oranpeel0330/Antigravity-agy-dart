@@ -275,6 +275,24 @@ func extractToolCall(m map[string]any, cwd string, dialect Dialect) *ToolCall {
 	}
 }
 
+func extractMCPContentText(v any) string {
+	arr, ok := v.([]any)
+	if !ok {
+		return ""
+	}
+	var parts []string
+	for _, item := range arr {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if t, ok := m["text"].(string); ok && t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 func extractToolResult(m map[string]any) *ToolResult {
 	var tr ToolResult
 	found := false
@@ -282,34 +300,40 @@ func extractToolResult(m map[string]any) *ToolResult {
 	if s := firstNonEmptyStr(m, "tool_response", "toolResponse", "output", "result"); s != "" {
 		tr.Output = s
 		found = true
-	} else if resp, ok := mapVal(m["tool_response"]); ok {
-		if s := firstNonEmptyStr(resp, "output", "stdout", "text", "content", "markdown"); s != "" {
-			tr.Output = s
-			found = true
+	} else {
+		var resp map[string]any
+		var hasResp bool
+		for _, k := range []string{"tool_response", "toolResponse", "toolResult"} {
+			if obj, ok := mapVal(m[k]); ok {
+				resp = obj
+				hasResp = true
+				break
+			}
 		}
-		if b, ok := resp["is_error"].(bool); ok {
-			tr.IsError = b
-			found = true
-		}
-		if ec, ok := intVal(resp["exit_code"]); ok {
-			tr.ExitCode = &ec
-			found = true
-		} else if ec, ok := intVal(resp["exitCode"]); ok {
-			tr.ExitCode = &ec
-			found = true
-		}
-	} else if resObj, ok := mapVal(m["toolResult"]); ok {
-		if s := firstNonEmptyStr(resObj, "output", "stdout", "text", "content", "markdown"); s != "" {
-			tr.Output = s
-			found = true
-		}
-		if b, ok := resObj["isError"].(bool); ok {
-			tr.IsError = b
-			found = true
-		}
-		if ec, ok := intVal(resObj["exitCode"]); ok {
-			tr.ExitCode = &ec
-			found = true
+		if hasResp {
+			if s := firstNonEmptyStr(resp, "output", "stdout", "text", "content", "markdown"); s != "" {
+				tr.Output = s
+				found = true
+			} else if s := extractMCPContentText(resp["content"]); s != "" {
+				tr.Output = s
+				found = true
+			} else if nested, ok := mapVal(resp["result"]); ok {
+				if s := firstNonEmptyStr(nested, "output", "stdout", "text", "content", "markdown"); s != "" {
+					tr.Output = s
+					found = true
+				} else if s := extractMCPContentText(nested["content"]); s != "" {
+					tr.Output = s
+					found = true
+				}
+			}
+			if b, ok := firstBoolVal(resp, "is_error", "isError"); ok {
+				tr.IsError = b
+				found = true
+			}
+			if ec, ok := firstIntVal(resp, "exit_code", "exitCode"); ok {
+				tr.ExitCode = &ec
+				found = true
+			}
 		}
 	}
 
@@ -435,4 +459,25 @@ func firstInt64Val(m map[string]any, keys ...string) (int64, bool) {
 		}
 	}
 	return 0, false
+}
+
+func firstBoolVal(m map[string]any, keys ...string) (bool, bool) {
+	for _, k := range keys {
+		raw, exists := m[k]
+		if !exists || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case bool:
+			return v, true
+		case string:
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "true":
+				return true, true
+			case "false":
+				return false, true
+			}
+		}
+	}
+	return false, false
 }

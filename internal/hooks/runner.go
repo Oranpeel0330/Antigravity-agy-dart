@@ -48,15 +48,12 @@ func Emit[V verdict](v V) Outcome[V] {
 	return Outcome[V]{Verdict: v}
 }
 
-// Handler defines the 3-stage lifecycle hook pipeline.
-// Gate and Fast only receive *Runtime, which has no DB opener.
 type Handler[V verdict] interface {
 	Gate(rt *Runtime) Step[V]
 	Fast(rt *Runtime, c Call) Step[V]
 	Slow(rt *Runtime, c Call, db *store.DB) Outcome[V]
 }
 
-// Runtime carries non-DB state for hook handlers. It intentionally has no method to open a DB.
 type Runtime struct {
 	Ctx    context.Context
 	Config config.Snapshot
@@ -77,7 +74,6 @@ func (rt *Runtime) DBExists() bool {
 	return err == nil
 }
 
-// Run executes the lifecycle hook for ev, always failing open with exit 0 and 0-byte stderr.
 func Run(ev Event, ioStreams proc.Stdio, env config.Env) int {
 	switch ev {
 	case SessionStart:

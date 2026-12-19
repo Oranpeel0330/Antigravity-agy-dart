@@ -1,10 +1,15 @@
 package handoff
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,14 +53,15 @@ type StallContext struct {
 }
 
 type BriefOptions struct {
-	SessionID          identity.SessionID
-	Workspace          string
-	TranscriptPath     pathutil.Abs
-	StallContext       *StallContext
-	OpenTasks          []string
-	MaxBytes           int
-	RecentSourcesLimit int
-	GitTimeout         time.Duration
+	SessionID             identity.SessionID
+	Workspace             string
+	TranscriptPath        pathutil.Abs
+	ConversationConfirmed *bool
+	StallContext          *StallContext
+	OpenTasks             []string
+	MaxBytes              int
+	RecentSourcesLimit    int
+	GitTimeout            time.Duration
 }
 
 type Brief struct {
@@ -99,6 +105,10 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 	}
 
 	workspace := strings.TrimSpace(opts.Workspace)
+	confirmedConv := opts.ConversationConfirmed == nil || *opts.ConversationConfirmed
+	if workspace == "" && confirmedConv && opts.TranscriptPath != "" {
+		workspace = ExtractWorkspaceFromTranscript(opts.TranscriptPath, string(opts.SessionID))
+	}
 	branch, diffStat := inspectGit(ctx, workspace, gitTimeout)
 
 	var cp store.SessionCheckpoint
@@ -116,14 +126,14 @@ func BuildBrief(ctx context.Context, q store.Q, opts BriefOptions) Brief {
 	}
 
 	var constraints []string
-	if opts.TranscriptPath != "" {
-		if rec, err := transcript.RecoverUserInstructions(opts.TranscriptPath); err == nil && len(rec.Instructions) > 0 {
-			texts := make([]string, 0, len(rec.Instructions))
-			for _, ins := range rec.Instructions {
-				texts = append(texts, ins.Text)
-			}
-			constraints = ExtractUserConstraints(texts)
-		}
+	if confirmedConv && opts.TranscriptPath != "" {
+		rec := RecoverSession(RecoverSessionOptions{
+			ConvID:              identity.ConvID(sid),
+			TranscriptPath:      opts.TranscriptPath,
+			IncludeDefaultRoots: true,
+			ConstraintDetail:    false,
+		})
+		constraints = rec.UserConstraints
 	}
 
 	openTasks := cleanStringList(opts.OpenTasks, 8)
@@ -949,10 +959,6 @@ func (m maskedLine) toOriginalText(seg string) string {
 	return m.replaceTokens(seg, true)
 }
 
-// toMatchText replaces masked-span tokens with a single non-word separator ';'
-// and collapses consecutive token/whitespace runs into one ';', preserving exact
-// word-boundary and phrase-separation semantics for prohibition/classification regexes
-// while shrinking backtick/quote-heavy inputs to O(non-quoted text).
 func (m maskedLine) toMatchText(seg string) string {
 	if len(m.saved) == 0 || m.tokenPrefix == "" {
 		return seg
@@ -1027,9 +1033,6 @@ func isObjectClueASCII(b byte) bool {
 		b == '_' || b == '.' || b == '/' || b == '\\' || b == '-'
 }
 
-// hasObjectClue checks for at least two consecutive ASCII object-clue characters
-// ([A-Za-z0-9_./\\-]{2,}) or two consecutive CJK ideographs ([\u4e00-\u9fff]{2,}),
-// without Unicode case-folding extras (e.g. U+017F ſ, U+212A K).
 func hasObjectClue(s string) bool {
 	asciiRun := 0
 	cjkRun := 0
@@ -1071,12 +1074,31 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
+type maskedSentence struct {
+	text     string
+	question bool
+}
+
 func splitMaskedLineSentences(masked string) []string {
+	parts := splitMaskedLineSentencesWithMeta(masked)
+	if len(parts) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if !p.question {
+			out = append(out, p.text)
+		}
+	}
+	return out
+}
+
+func splitMaskedLineSentencesWithMeta(masked string) []maskedSentence {
 	trimmed := strings.TrimSpace(masked)
 	if trimmed == "" {
 		return nil
 	}
-	var out []string
+	var out []maskedSentence
 	start := 0
 	n := len(trimmed)
 	for i := 0; i < n; {
@@ -1101,8 +1123,8 @@ func splitMaskedLineSentences(masked string) []string {
 					break
 				}
 			}
-			if seg != "" && !isQuestion {
-				splitASCIISentences(seg, &out)
+			if seg != "" {
+				splitASCIISentencesWithMeta(seg, isQuestion, &out)
 			}
 			start = j
 			i = j
@@ -1112,13 +1134,13 @@ func splitMaskedLineSentences(masked string) []string {
 	}
 	if start < n {
 		if seg := strings.TrimSpace(trimmed[start:]); seg != "" {
-			splitASCIISentences(seg, &out)
+			splitASCIISentencesWithMeta(seg, false, &out)
 		}
 	}
 	return out
 }
 
-func splitASCIISentences(chunk string, out *[]string) {
+func splitASCIISentencesWithMeta(chunk string, chunkQuestion bool, out *[]maskedSentence) {
 	start := 0
 	n := len(chunk)
 	for i := 0; i < n; i++ {
@@ -1139,16 +1161,18 @@ func splitASCIISentences(chunk string, out *[]string) {
 			continue
 		}
 		seg := strings.TrimSpace(chunk[start:i])
-		if seg != "" && ch != '?' && !strings.HasSuffix(seg, "?") && !strings.HasSuffix(seg, "？") {
-			*out = append(*out, seg)
+		if seg != "" {
+			q := chunkQuestion || ch == '?' || strings.HasSuffix(seg, "?") || strings.HasSuffix(seg, "？")
+			*out = append(*out, maskedSentence{text: seg, question: q})
 		}
 		start = j
 		i = j - 1
 	}
 	if start < n {
 		seg := strings.TrimSpace(chunk[start:])
-		if seg != "" && !strings.HasSuffix(seg, "?") && !strings.HasSuffix(seg, "？") {
-			*out = append(*out, seg)
+		if seg != "" {
+			q := chunkQuestion || strings.HasSuffix(seg, "?") || strings.HasSuffix(seg, "？")
+			*out = append(*out, maskedSentence{text: seg, question: q})
 		}
 	}
 }
@@ -1377,4 +1401,213 @@ func ExtractUserConstraints(texts []string) []string {
 	out := cleanStringList(combined, maxConstraints)
 	slices.Reverse(out)
 	return out
+}
+
+var (
+	startupSnapshotWorkspacePrefixes = []string{
+		"[agy-dart startup snapshot] Workspace:",
+		"[agy-fast startup snapshot] Workspace:",
+	}
+	reHostDeliveryMessage = regexp.MustCompile(`(?im)(?:^|\n)\s*\[Message\][ \t]+timestamp=\S+[ \t]+sender=\S+`)
+	reSubagentMsgWrapper  = regexp.MustCompile(`(?i)\[Message\]\s+timestamp=\S+\s+sender=[0-9a-f-]{8,}|<original_task>|<subagent_reminder>|\brunning as a subagent,\s*invoked by a caller agent\b`)
+)
+
+func ExtractWorkspaceFromTranscript(txPath pathutil.Abs, conversationID string) string {
+	if txPath == "" {
+		return ""
+	}
+	f, err := os.Open(string(txPath))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+
+	convID := strings.TrimSpace(conversationID)
+	home, _ := os.UserHomeDir()
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+	stepCount := 0
+	for scanner.Scan() && stepCount < 128 {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || line[0] != '{' {
+			continue
+		}
+		stepCount++
+		var step map[string]any
+		if json.Unmarshal([]byte(line), &step) != nil || step == nil {
+			continue
+		}
+		if ws := extractWorkspaceFromStepMap(step, convID, home); ws != "" {
+			return ws
+		}
+	}
+	return ""
+}
+
+func extractWorkspaceFromStepMap(step map[string]any, convID, home string) string {
+	if convID != "" {
+		for _, k := range []string{"conversation_id", "conversationId", "session_id", "sessionId"} {
+			if id, ok := step[k].(string); ok {
+				if trimmed := strings.TrimSpace(id); trimmed != "" && trimmed != convID {
+					return ""
+				}
+			}
+		}
+	}
+	if isSubagentStepMap(step) {
+		return ""
+	}
+	if st, ok := step["status"].(string); ok {
+		su := strings.ToUpper(strings.TrimSpace(st))
+		if su == "ERROR" || su == "FAILED" {
+			return ""
+		}
+	}
+	rawType := ""
+	if t, ok := step["type"].(string); ok {
+		rawType = strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(t)), "CORTEX_STEP_TYPE_")
+	}
+	role := ""
+	if r, ok := step["role"].(string); ok {
+		role = strings.ToLower(strings.TrimSpace(r))
+	}
+	isSystemStep := rawType == "SYSTEM_MESSAGE" || rawType == "SYSTEM" || (rawType == "" && role == "system")
+	if !isSystemStep {
+		return ""
+	}
+	rawText := extractStepAnyText(step["content"])
+	if rawText == "" {
+		rawText = extractStepAnyText(step["text"])
+	}
+	if rawText == "" {
+		return ""
+	}
+	if reHostDeliveryMessage.MatchString(rawText) || reSubagentMsgWrapper.MatchString(rawText) {
+		return ""
+	}
+	norm := strings.ReplaceAll(rawText, "\r\n", "\n")
+	for _, line := range strings.Split(norm, "\n") {
+		trimmedLine := strings.TrimSpace(line)
+		for _, prefix := range startupSnapshotWorkspacePrefixes {
+			if strings.HasPrefix(trimmedLine, prefix) {
+				cand := strings.TrimSpace(trimmedLine[len(prefix):])
+				if cand != "" && isSafeWorkspaceDirHandoff(cand, home) {
+					if abs, err := filepath.Abs(cand); err == nil {
+						return abs
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func isSubagentStepMap(step map[string]any) bool {
+	for _, k := range []string{"subagent", "is_subagent", "isSubagent", "isSidechain"} {
+		if b, ok := step[k].(bool); ok && b {
+			return true
+		}
+	}
+	for _, k := range []string{"subagent_id", "subagentId"} {
+		if s, ok := step[k].(string); ok && strings.TrimSpace(s) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func extractStepAnyText(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []any:
+		var parts []string
+		for _, item := range x {
+			if s := extractStepAnyText(item); strings.TrimSpace(s) != "" {
+				parts = append(parts, s)
+			}
+		}
+		return joinUserInputFragments(parts)
+	case map[string]any:
+		topText := ""
+		if s, ok := x["text"].(string); ok && strings.TrimSpace(s) != "" {
+			topText = s
+		}
+		itemsText := ""
+		if items, ok := x["items"]; ok {
+			if s := extractStepAnyText(items); strings.TrimSpace(s) != "" {
+				itemsText = s
+			}
+		}
+		if merged := transcript.MergeUserInputText(topText, itemsText); merged != "" {
+			return merged
+		}
+		if parts, ok := x["parts"]; ok {
+			if s := extractStepAnyText(parts); strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+		if c, ok := x["content"]; ok {
+			if s := extractStepAnyText(c); strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func isSafeWorkspaceDirHandoff(dirPath, home string) bool {
+	trimmed := strings.TrimSpace(dirPath)
+	if trimmed == "" || strings.ContainsRune(trimmed, 0) || !filepath.IsAbs(trimmed) {
+		return false
+	}
+	if len(trimmed) >= 2 && (trimmed[0] == '\\' || trimmed[0] == '/') && (trimmed[1] == '\\' || trimmed[1] == '/') {
+		return false
+	}
+	abs, err := filepath.Abs(trimmed)
+	if err != nil {
+		return false
+	}
+	if len(abs) >= 2 && (abs[0] == '\\' || abs[0] == '/') && (abs[1] == '\\' || abs[1] == '/') {
+		return false
+	}
+	st, err := os.Stat(abs)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	realPath, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return false
+	}
+	if len(realPath) >= 2 && (realPath[0] == '\\' || realPath[0] == '/') && (realPath[1] == '\\' || realPath[1] == '/') {
+		return false
+	}
+	isRoot := func(p string) bool {
+		c := filepath.Clean(p)
+		if runtime.GOOS == "windows" {
+			vol := filepath.VolumeName(c)
+			if vol != "" {
+				return strings.EqualFold(c, vol+string(filepath.Separator))
+			}
+		}
+		return filepath.Dir(c) == c
+	}
+	if isRoot(abs) || isRoot(realPath) {
+		return false
+	}
+	if home == "" {
+		return true
+	}
+	homeAbs, err := filepath.Abs(home)
+	if err != nil {
+		return true
+	}
+	realHome := homeAbs
+	if eval, err := filepath.EvalSymlinks(homeAbs); err == nil {
+		realHome = eval
+	}
+	return !pathutil.Contains(pathutil.Abs(abs), pathutil.Abs(homeAbs)) &&
+		!pathutil.Contains(pathutil.Abs(abs), pathutil.Abs(realHome)) &&
+		!pathutil.Contains(pathutil.Abs(realPath), pathutil.Abs(homeAbs)) &&
+		!pathutil.Contains(pathutil.Abs(realPath), pathutil.Abs(realHome))
 }

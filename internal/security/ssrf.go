@@ -210,8 +210,6 @@ func validateFetchTargetWithLookup(ctx context.Context, rawURL string, allowPriv
 	return u, ips, nil
 }
 
-// Dial returns a DialContext function that resolves once, validates all returned
-// IPs against SSRF rules, and connects directly to the pinned IP.
 func Dial(policy NetPolicy) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	timeout := policy.Timeout
 	if timeout <= 0 {

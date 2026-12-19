@@ -1308,9 +1308,6 @@ func (p *yamlParser) parseBlockNode(minIndent int, allowIndentlessSeq bool, seqM
 	return p.parseScalarOrFlowInline(indent)
 }
 
-// ParseYAMLBlock parses a strict YAML 1.2 subset used to verify DSH managed blocks.
-// Returns (nil, false) on empty input, comments, tabs, duplicate keys, anchors/tags,
-// document markers, or any unsupported YAML construct.
 func ParseYAMLBlock(source string) (val any, ok bool) {
 	norm := strings.ReplaceAll(strings.ReplaceAll(source, "\r\n", "\n"), "\r", "\n")
 	p := &yamlParser{text: norm, len: len(norm)}
@@ -1336,8 +1333,6 @@ func ParseYAMLBlock(source string) (val any, ok bool) {
 	return val, true
 }
 
-// DeepEqualYAML compares two parsed YAML values with strict type equality
-// (e.g., string "180000" != int64 180000).
 func DeepEqualYAML(a, b any) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil

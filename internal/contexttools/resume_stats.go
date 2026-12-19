@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 
 	"agy-dart/internal/handoff"
@@ -77,8 +78,13 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	var tPath pathutil.Abs
+	includeDefault := !d.DisableDefaultBrainRoots && os.Getenv("AGY_DART_TEST_DISABLE_DEFAULT_BRAIN_ROOTS") != "1"
 	if directConvID != "" {
-		if located, lErr := transcript.LocateTranscript(directConvID); lErr == nil {
+		if dir, ok := handoff.ResolveConversationBrainDir(directConvID, d.BrainRoots, includeDefault); ok {
+			if p, _ := handoff.FindConversationTranscripts(dir); p != "" {
+				tPath = p
+			}
+		} else if located, lErr := transcript.LocateTranscript(directConvID, d.BrainRoots...); lErr == nil {
 			tPath = located
 		}
 	}
@@ -89,6 +95,39 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		MaxBytes:           4096,
 		RecentSourcesLimit: 5,
 	})
+	rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
+		ConvID:              directConvID,
+		Store:               db.Q,
+		Checkpoint:          cp,
+		CheckpointSessionID: string(sessionID),
+		TranscriptPath:      tPath,
+		BrainRoots:          d.BrainRoots,
+		IncludeDefaultRoots: includeDefault,
+		ConstraintDetail:    true,
+	})
+	fullRules := rec.FullUserConstraints
+	if len(fullRules) == 0 && directConvID == "" {
+		fullRules = brief.UserConstraints
+	}
+	var rhHint string
+	if directConvID != "" && cr.Logical() != "" {
+		rhAvail, rhIncomplete := indexReadHistory(db, directConvID, string(cr.Logical()), d.BrainRoots, includeDefault, len(rec.FullUserConstraints) > 0)
+		if rhAvail || rhIncomplete {
+			var parts []string
+			if rhIncomplete {
+				parts = append(parts, "Pre-compaction read history is incomplete. Check the original conversation for missing excerpts.")
+			}
+			if rhAvail {
+				parts = append(parts, "Use ctx_search with a known term to recover pre-compaction file excerpts or delivered subagent reports from this session.")
+			}
+			rhHint = strings.Join(parts, " ")
+		}
+	}
+	effOpenTasks := rec.OpenTasks
+	effOpenTasksOmitted := rec.OpenTasksOmitted
+	if !rec.OpenTasksResolved && len(effOpenTasks) == 0 && !effOpenTasksOmitted && len(brief.OpenTasks) > 0 {
+		effOpenTasks = brief.OpenTasks
+	}
 
 	statsSummary := map[string]any{
 		"calls":          dbStats.Calls,
@@ -104,14 +143,47 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		{Key: "recentSources", Value: recentSources},
 		{Key: "recentEvents", Value: recentEvents},
 	}
-	if len(brief.UserConstraints) > 0 {
-		fields = append(fields, stablejson.Field{Key: "userConstraints", Value: brief.UserConstraints})
+	if len(fullRules) > 0 || rec.UserConstraintsOmitted {
+		preview, previewOmitted := handoff.BuildInstructionPreview(fullRules, nil)
+		omitted := previewOmitted || rec.UserConstraintsOmitted
+		if len(preview) > 0 {
+			fields = append(fields, stablejson.Field{Key: "userConstraints", Value: preview})
+		} else {
+			fields = append(fields, stablejson.Field{Key: "userConstraints", Value: fullRules})
+		}
+		fields = append(fields, stablejson.Field{Key: "userConstraintCount", Value: len(fullRules)})
+		if omitted {
+			fields = append(fields, stablejson.Field{Key: "userConstraintsOmitted", Value: true})
+		}
+		incomplete := rec.UserConstraintsIncomplete
+		wsKey := rhWorkspaceKey(string(cr.Logical()))
+		src := handoff.BuildInstructionSource(string(sessionID), wsKey, fullRules, incomplete)
+		if d.issuedInstructions != nil {
+			d.issuedInstructions.Put(src, directConvID, d.now())
+		}
+		hint := "Pass sessionId, sourceId and ord to ctx_search. Read successive ordinals before acting."
+		if incomplete {
+			hint += " Evidence is incomplete. Confirm missing instructions with the user."
+		}
+		lookup := stablejson.Ordered{
+			{Key: "sourceId", Value: src.SourceID},
+			{Key: "ord", Value: 0},
+			{Key: "sessionId", Value: string(sessionID)},
+			{Key: "hint", Value: hint},
+		}
+		fields = append(fields, stablejson.Field{Key: "userConstraintLookup", Value: lookup})
 	}
-	if len(brief.OpenTasks) > 0 {
-		fields = append(fields, stablejson.Field{Key: "openTasks", Value: brief.OpenTasks})
+	if len(effOpenTasks) > 0 {
+		fields = append(fields, stablejson.Field{Key: "openTasks", Value: effOpenTasks})
+	}
+	if effOpenTasksOmitted {
+		fields = append(fields, stablejson.Field{Key: "openTasksOmitted", Value: true})
 	}
 	if brief.Summary != "" {
 		fields = append(fields, stablejson.Field{Key: "brief", Value: brief.Summary})
+	}
+	if rhHint != "" {
+		fields = append(fields, stablejson.Field{Key: "hint", Value: rhHint})
 	}
 
 	return newShedReply(fields)

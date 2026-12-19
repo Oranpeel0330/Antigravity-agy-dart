@@ -152,7 +152,6 @@ func TestBatchSearchColdCachePostReadStatRace(t *testing.T) {
 		}
 		searchCall := mcp.Call{Args: searchArgs}
 
-		// Prime and evict once so no EnsureAsync flight is active before V1 search.
 		if _, err := pool.GetOrBuild(root1.Real()); err != nil {
 			t.Fatal(err)
 		}
@@ -160,11 +159,9 @@ func TestBatchSearchColdCachePostReadStatRace(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// ColdSearch reads V1 while ws == nil (rev=2).
 		reply1 := runBatchSearch(context.Background(), deps, searchCall)
 		_ = reply1.Fit(utf8cap.Budget(8500))
 
-		// Settle any EnsureAsync triggered by reply1 and evict again before writing V2.
 		if _, err := pool.GetOrBuild(root1.Real()); err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +169,6 @@ func TestBatchSearchColdCachePostReadStatRace(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Stealth external write, then build into Pool (which sees V2) and evict via sibling.
 		if err := os.WriteFile(filePath, []byte("COLD_POOL_V2\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}

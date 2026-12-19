@@ -1,4 +1,3 @@
-# Pure Go multi-stage build for MCP directory introspection & execution (Glama / HOL Registry)
 FROM golang:1.26-alpine AS builder
 
 WORKDIR /src

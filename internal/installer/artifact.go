@@ -390,8 +390,6 @@ func flattenArtifacts(desired []Artifact) ([]File, []Binary, map[string][]JSONEn
 	return files, bins, jsonByPath, blocks, jsonOrder, nil
 }
 
-// Diff computes the minimal changes needed to bring disk state to desired.
-// Pass desired == nil to compute uninstall changes for owned artifacts.
 func Diff(desired []Artifact, owned *Journal, readFile func(pathutil.Abs) ([]byte, error)) ([]Change, error) {
 	if readFile == nil {
 		readFile = readFileSafe

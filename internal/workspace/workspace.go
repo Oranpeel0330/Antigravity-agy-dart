@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -27,14 +28,20 @@ type RootsLister interface {
 	ListRoots(ctx context.Context) ([]string, error)
 }
 
+type rootsEpochProvider interface {
+	RootsEpoch() uint64
+}
+
 type Resolver struct {
 	cfg *config.Provider
 	env config.Env
 
-	mu          sync.Mutex
-	cachedRoot  pathutil.ConfirmedRoot
-	hasCached   bool
-	rootsFailed bool
+	mu               sync.Mutex
+	cachedRoot       pathutil.ConfirmedRoot
+	hasCached        bool
+	lastRootsEpoch   uint64
+	rootsInvalidated bool
+	rootsFailed      bool
 }
 
 func NewResolver(cfg *config.Provider, env config.Env) *Resolver {
@@ -48,12 +55,32 @@ func (r *Resolver) Invalidate() {
 	r.mu.Lock()
 	r.cachedRoot = pathutil.ConfirmedRoot{}
 	r.hasCached = false
+	r.rootsInvalidated = false
 	r.rootsFailed = false
 	r.mu.Unlock()
 }
 
-// Root resolves the active workspace root in precedence order:
-// explicit cwdArg -> ANTIGRAVITY_WORKSPACE_ROOT -> client roots/list -> VSCODE_CWD -> config.DefaultCwd -> process cwd (unconfirmed).
+func (r *Resolver) resetRootsStateLocked(epoch uint64) {
+	r.cachedRoot = pathutil.ConfirmedRoot{}
+	r.hasCached = false
+	r.rootsInvalidated = true
+	r.rootsFailed = false
+	r.lastRootsEpoch = epoch
+}
+
+func isNilRootsLister(rl RootsLister) bool {
+	if rl == nil {
+		return true
+	}
+	v := reflect.ValueOf(rl)
+	switch v.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
 func (r *Resolver) Root(ctx context.Context, cwdArg string, rl RootsLister) (pathutil.ConfirmedRoot, bool, error) {
 	home := r.env.Home()
 	procCwd := r.env.Cwd()
@@ -79,13 +106,33 @@ func (r *Resolver) Root(ctx context.Context, cwdArg string, rl RootsLister) (pat
 		}
 	}
 
-	r.mu.Lock()
-	if r.hasCached {
-		cr := r.cachedRoot
-		r.mu.Unlock()
-		return cr, true, nil
+	if isNilRootsLister(rl) {
+		rl = nil
 	}
+
+	var ep rootsEpochProvider
+	var hasEpoch bool
+	var curEpoch uint64
+	if rl != nil {
+		if p, ok := rl.(rootsEpochProvider); ok {
+			ep = p
+			hasEpoch = true
+			curEpoch = p.RootsEpoch()
+		}
+	}
+
+	r.mu.Lock()
+	if hasEpoch && curEpoch != r.lastRootsEpoch {
+		r.resetRootsStateLocked(curEpoch)
+	}
+	hasCached := r.hasCached
+	cached := r.cachedRoot
+	rootsInvalidated := r.rootsInvalidated
 	r.mu.Unlock()
+
+	if hasCached {
+		return cached, true, nil
+	}
 
 	insidePlugin := false
 	if procCwd != "" {
@@ -95,22 +142,62 @@ func (r *Resolver) Root(ctx context.Context, cwdArg string, rl RootsLister) (pat
 	}
 
 	if rl != nil {
-		timeout := r.rootsTimeout(insidePlugin)
-		probeCtx, cancel := context.WithTimeout(ctx, timeout)
-		rawRoots, err := rl.ListRoots(probeCtx)
-		cancel()
-		if err == nil && len(rawRoots) > 0 {
-			valid := collectValidRoots(rawRoots, home)
-			if len(valid) == 1 {
-				r.mu.Lock()
-				r.cachedRoot = valid[0]
-				r.hasCached = true
-				r.mu.Unlock()
-				return valid[0], true, nil
+		for attempt := 0; attempt < 2; attempt++ {
+			var attemptEpoch uint64
+			if hasEpoch {
+				attemptEpoch = ep.RootsEpoch()
 			}
-			if len(valid) > 1 {
-				return pathutil.ConfirmedRoot{}, false, errors.New("ambiguous workspace roots returned by client")
+			timeout := r.rootsTimeout(insidePlugin && !rootsInvalidated)
+			probeCtx, cancel := context.WithTimeout(ctx, timeout)
+			rawRoots, err := rl.ListRoots(probeCtx)
+			cancel()
+
+			if hasEpoch {
+				newEpoch := ep.RootsEpoch()
+				if newEpoch != attemptEpoch {
+					r.mu.Lock()
+					r.resetRootsStateLocked(newEpoch)
+					r.mu.Unlock()
+					rootsInvalidated = true
+					if attempt == 0 && ctx.Err() == nil {
+						continue
+					}
+					return pathutil.ConfirmedRoot{}, false, errors.New("workspace roots changed while resolving")
+				}
 			}
+
+			if err == nil && len(rawRoots) > 0 {
+				valid := collectValidRoots(rawRoots, home)
+				if len(valid) == 1 {
+					r.mu.Lock()
+					if hasEpoch && (ep.RootsEpoch() != attemptEpoch || r.lastRootsEpoch != attemptEpoch) {
+						latestEpoch := ep.RootsEpoch()
+						if latestEpoch == attemptEpoch {
+							latestEpoch = r.lastRootsEpoch
+						}
+						r.resetRootsStateLocked(latestEpoch)
+						r.mu.Unlock()
+						rootsInvalidated = true
+						if attempt == 0 && ctx.Err() == nil {
+							continue
+						}
+						return pathutil.ConfirmedRoot{}, false, errors.New("workspace roots changed while resolving")
+					}
+					r.cachedRoot = valid[0]
+					r.hasCached = true
+					r.rootsInvalidated = false
+					r.rootsFailed = false
+					r.mu.Unlock()
+					return valid[0], true, nil
+				}
+				if len(valid) > 1 {
+					return pathutil.ConfirmedRoot{}, false, errors.New("ambiguous workspace roots returned by client")
+				}
+			}
+			break
+		}
+		if rootsInvalidated {
+			return pathutil.ConfirmedRoot{}, false, errors.New("workspace root was invalidated after roots/list_changed and could not be re-confirmed")
 		}
 	}
 

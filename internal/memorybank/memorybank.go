@@ -986,16 +986,16 @@ func writeFileAtomic(filePath string, content []byte) error {
 
 	var lastErr error
 	for attempt := 0; attempt <= 6; attempt++ {
-		if err := os.Rename(tmpPath, filePath); err == nil {
+		err := os.Rename(tmpPath, filePath)
+		if err == nil {
 			cleanup = false
 			return nil
-		} else {
-			lastErr = err
-			if !isTransientWinLockErr(err) || attempt == 6 {
-				return err
-			}
-			time.Sleep(time.Duration(12*(attempt+1)) * time.Millisecond)
 		}
+		lastErr = err
+		if !isTransientWinLockErr(err) || attempt == 6 {
+			return err
+		}
+		time.Sleep(time.Duration(12*(attempt+1)) * time.Millisecond)
 	}
 	return lastErr
 }

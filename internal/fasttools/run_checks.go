@@ -200,11 +200,14 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 
 	blocks := make([]string, len(outcomes))
+	perCheckBodies := make([]string, len(outcomes))
 	var totalRawBytes int64
 	var summaryNames []string
+	var firstFailName string
 	var firstFailExcerpt string
 	var firstFailCmd string
 	var firstFailExit int
+	hasFirstFailExit := false
 	firstFailTimedOut := false
 
 	for i, o := range outcomes {
@@ -266,11 +269,14 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				blocks[i] = fmt.Sprintf("## [%s %dms] %s\n$ %s\n%s%s", badge, o.output.Elapsed.Milliseconds(), o.spec.name, o.spec.command, truncNotice, body)
 			}
 		}
+		perCheckBodies[i] = body
 
-		if !o.passed && firstFailCmd == "" {
+		if !o.passed && (firstFailCmd == "" || (firstFailTimedOut && !o.output.TimedOut)) {
+			firstFailName = o.spec.name
 			firstFailCmd = o.spec.command
 			firstFailExcerpt = body
 			firstFailExit = o.output.ExitCode
+			hasFirstFailExit = !isSpawnErr || o.output.ExitCode != 0
 			firstFailTimedOut = o.output.TimedOut
 		}
 	}
@@ -283,22 +289,68 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	} else if firstFailCmd != "" {
 		verCmd = firstFailCmd
 	}
+	batchCmds := make([]store.BatchCheckItem, 0, len(specs))
+	for _, s := range specs {
+		batchCmds = append(batchCmds, store.BatchCheckItem{
+			Name:    s.name,
+			Command: s.command,
+			Cwd:     string(s.dir),
+		})
+	}
+	var passedCmds, failedCmds []store.BatchCheckItem
+	anyTimedOut := false
+	for i, o := range outcomes {
+		if o.output.TimedOut {
+			anyTimedOut = true
+		}
+		item := store.BatchCheckItem{
+			Name:    o.spec.name,
+			Command: o.spec.command,
+			Cwd:     string(o.spec.dir),
+		}
+		if o.passed {
+			passedCmds = append(passedCmds, item)
+		} else if !o.output.TimedOut && !o.skippedForBudget {
+			isSpawnErr := o.err != nil && o.output.ExitCode == 0 && !o.output.TimedOut
+			if !isSpawnErr || o.output.ExitCode != 0 {
+				exitVal := o.output.ExitCode
+				item.ExitCode = &exitVal
+			}
+			item.FailureExcerpt = perCheckBodies[i]
+			failedCmds = append(failedCmds, item)
+		}
+	}
+	isPureTimeout := len(failedCmds) == 0 && anyTimedOut
 	outcomeStr := "pass"
-	if firstFailTimedOut {
+	if isPureTimeout {
 		outcomeStr = "timeout"
 	} else if !allPassed {
 		outcomeStr = "fail"
 	}
+	var topExit *int
+	if allPassed {
+		zero := 0
+		topExit = &zero
+	} else if hasFirstFailExit {
+		topExit = &firstFailExit
+	}
 	d.recordVerification(sessID, store.Verification{
-		Kind:           "test",
-		Command:        verCmd,
-		ExitCode:       &firstFailExit,
-		Passed:         &allPassed,
-		Outcome:        outcomeStr,
-		TimedOut:       firstFailTimedOut,
-		Summary:        summaryHeader,
-		FailureExcerpt: firstFailExcerpt,
-		Worktree:       string(root.Real()),
+		Kind:            "test",
+		Name:            firstFailName,
+		Command:         verCmd,
+		RuleID:          "run_checks",
+		ExitCode:        topExit,
+		Passed:          &allPassed,
+		Outcome:         outcomeStr,
+		TimedOut:        isPureTimeout,
+		Summary:         summaryHeader,
+		FailureExcerpt:  firstFailExcerpt,
+		Worktree:        string(root.Real()),
+		Cwd:             string(root.Real()),
+		BatchCommands:   batchCmds,
+		PassedCommands:  passedCmds,
+		FailedCommands:  failedCmds,
+		BatchTotalCount: len(specs),
 	})
 
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
