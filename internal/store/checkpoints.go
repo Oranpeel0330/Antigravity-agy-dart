@@ -476,10 +476,8 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 
 	var passIds []checkid.Identity
 	if !isTimeout {
-		if isBatch && len(v.PassedCommands) > 0 {
+		if isBatch {
 			passIds, _, _ = extractBatchCheckIdentities(v.PassedCommands, true, effBase)
-		} else if isBatch && ok && len(v.BatchCommands) > 0 {
-			passIds, _, _ = extractBatchCheckIdentities(v.BatchCommands, true, effBase)
 		} else if ok {
 			passIds = extractCompoundPassIdentitiesWithRawCwd(kindName, slot.RuleID, v.Command, v.Cwd, v.Worktree)
 		}

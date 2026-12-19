@@ -21,7 +21,7 @@ import (
 
 var (
 	applyPatchPathRE         = regexp.MustCompile(`(?im)^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move\s+to):\s*(.+)$`)
-	runChecksHeaderRE        = regexp.MustCompile(`^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
+	runChecksHeaderRE        = regexp.MustCompile(`(?m)^Checks:\s*(\d+)/(\d+)\s+passed(?:,\s*(\d+)\s+failed)?`)
 	applyEditsVerifyBannerRE = regexp.MustCompile(`(?i)Verify\s+\[?(PASS|FAIL|TIMEOUT)(?:\b|[^\]\n]*)\]?[^\n]*:`)
 )
 
@@ -187,17 +187,34 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 		batchTotalCount = len(batchCmds)
 		timeoutCount := 0
 		skippedCount := 0
+		hasChecksHeader := false
+		headerPassedCnt := 0
+		headerTotalCnt := 0
+		headerFailedCnt := 0
 		if c.Result.Output != "" {
 			if m := runChecksHeaderRE.FindStringSubmatch(strings.TrimSpace(c.Result.Output)); len(m) == 4 {
-				if tot, err := strconv.Atoi(m[2]); err == nil && tot > batchTotalCount {
-					batchTotalCount = tot
+				hasChecksHeader = true
+				if pc, err := strconv.Atoi(m[1]); err == nil {
+					headerPassedCnt = pc
+				}
+				if tot, err := strconv.Atoi(m[2]); err == nil {
+					headerTotalCnt = tot
+					if tot > batchTotalCount {
+						batchTotalCount = tot
+					}
 				}
 				if m[3] != "" {
-					if fc, err := strconv.Atoi(m[3]); err == nil && fc > 0 {
-						passed = false
-						outcome = "fail"
-						missingFailureCount = fc
+					if fc, err := strconv.Atoi(m[3]); err == nil {
+						headerFailedCnt = fc
 					}
+				}
+				if diff := headerTotalCnt - headerPassedCnt; diff > headerFailedCnt {
+					headerFailedCnt = diff
+				}
+				if headerFailedCnt > 0 {
+					passed = false
+					outcome = "fail"
+					missingFailureCount = headerFailedCnt
 				}
 			}
 			specs := make([]checkid.RunCheckCommandSpec, len(batchCmds))
@@ -275,7 +292,7 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 				outcome = "timeout"
 				timedOut = true
 				missingFailureCount = 0
-			} else if len(failedCmds) > 0 || missingDetails {
+			} else if len(failedCmds) > 0 || missingDetails || skippedCount > 0 {
 				passed = false
 				outcome = "fail"
 				timedOut = false
@@ -289,6 +306,27 @@ func recordToolVerificationWithRuntime(rt *Runtime, db *store.DB, c Call, bare s
 			} else if !passed && (missingFailureCount > 0 || batchTotalCount > 0) {
 				missingDetails = true
 			}
+		}
+		hasBlockEvidence := len(passedCmds) > 0 || len(failedCmds) > 0 || timeoutCount > 0 || skippedCount > 0 || missingDetails
+		isFullHeaderPass := hasChecksHeader &&
+			headerTotalCnt > 0 &&
+			headerPassedCnt == headerTotalCnt &&
+			headerFailedCnt == 0 &&
+			len(failedCmds) == 0 &&
+			timeoutCount == 0 &&
+			skippedCount == 0 &&
+			!missingDetails &&
+			!c.Result.IsError &&
+			(c.Result.ExitCode == nil || *c.Result.ExitCode == 0)
+		// Transport acks (including outer exitCode=0 without a receipt) or all-skipped
+		// non-error receipts carry no completion evidence and must not overwrite stored failures.
+		if !c.Result.IsError && (c.Result.ExitCode == nil || *c.Result.ExitCode == 0) {
+			if (!isFullHeaderPass && !hasBlockEvidence) || (len(passedCmds) == 0 && len(failedCmds) == 0 && timeoutCount == 0 && !missingDetails && skippedCount > 0) {
+				return
+			}
+		}
+		if isFullHeaderPass && len(passedCmds) == 0 && len(batchCmds) == headerTotalCnt {
+			passedCmds = batchCmds
 		}
 	}
 

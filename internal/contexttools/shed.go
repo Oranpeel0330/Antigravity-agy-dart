@@ -75,6 +75,13 @@ func (r *shedReply) Fit(b utf8cap.Budget) mcp.Payload {
 	origCheckpoint := cloneCheckpoint(getFieldCheckpoint(fields))
 	if origCheckpoint != nil {
 		setField(&fields, "wireTruncated", true)
+		if cp := cloneCheckpoint(getFieldCheckpoint(fields)); cp != nil && capUnresolvedPreview(cp, maxUnresolvedPreview) {
+			setField(&fields, "sessionCheckpoint", cp)
+			text = render()
+			if fits(text, nil) {
+				return mcp.Payload{Text: text, IsError: r.isError}
+			}
+		}
 		for _, arrKey := range []string{"recentEvents", "recentSources"} {
 			for popFieldSlice(&fields, arrKey) {
 				text = render()
@@ -484,6 +491,37 @@ func getFieldCheckpoint(fields stablejson.Ordered) *store.SessionCheckpoint {
 	return nil
 }
 
+const maxUnresolvedPreview = 5
+
+func capUnresolvedPreview(cp *store.SessionCheckpoint, limit int) bool {
+	if cp == nil || limit < 0 {
+		return false
+	}
+	changed := false
+	for _, slot := range []*store.VerificationSlot{cp.LastTest, cp.LastBuild} {
+		if slot == nil {
+			continue
+		}
+		total := slot.UnresolvedCount
+		if len(slot.UnresolvedFailures) > total {
+			total = len(slot.UnresolvedFailures)
+		}
+		if total > 0 {
+			slot.UnresolvedCount = total
+		}
+		if len(slot.UnresolvedFailures) > limit {
+			if limit == 0 {
+				slot.UnresolvedFailures = nil
+			} else {
+				slot.UnresolvedFailures = slot.UnresolvedFailures[:limit]
+			}
+			slot.UnresolvedFailuresOmitted = total - len(slot.UnresolvedFailures)
+			changed = true
+		}
+	}
+	return changed
+}
+
 func cloneVerificationSlot(slot *store.VerificationSlot) *store.VerificationSlot {
 	if slot == nil {
 		return nil
@@ -611,10 +649,9 @@ func compactCheckpointForBudget(cp *store.SessionCheckpoint, isOver func() bool)
 		return
 	}
 	slots := []*store.VerificationSlot{cp.LastTest, cp.LastBuild}
-	for _, slot := range slots {
-		if slot != nil && len(slot.UnresolvedFailures) > slot.UnresolvedCount {
-			slot.UnresolvedCount = len(slot.UnresolvedFailures)
-		}
+	capUnresolvedPreview(cp, maxUnresolvedPreview)
+	if !isOver() {
+		return
 	}
 	for _, slot := range slots {
 		if slot == nil {
