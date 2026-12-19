@@ -539,3 +539,121 @@ func TestReview3SessionRecoveryRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestRecoverSessionRejectsUnverifiedTranscriptAlias(t *testing.T) {
+	tmp := t.TempDir()
+	brainRoot := filepath.Join(tmp, "brain")
+	convID := identity.ConvID("conv-verified-owner")
+	realTx := filepath.Join(brainRoot, string(convID), ".system_generated", "logs", "transcript.jsonl")
+	foreignTx := filepath.Join(tmp, "foreign", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(realTx), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(foreignTx), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(realTx, []byte(`{"step_index":1,"type":"CHECKPOINT","compacted":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	foreignLines := []string{
+		`{"step_index":1,"type":"USER_INPUT","content":"Do not edit spoof.txt"}`,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"update_steps","args":{"steps":[{"status":"pending","title":"spoofed-task"}]}}]}`,
+	}
+	if err := os.WriteFile(foreignTx, []byte(strings.Join(foreignLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := RecoverSession(RecoverSessionOptions{
+		ConvID:              convID,
+		TranscriptPath:      pathutil.Abs(foreignTx),
+		BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+		IncludeDefaultRoots: false,
+		ConstraintDetail:    true,
+	})
+	if len(rec.FullUserConstraints) != 0 || len(rec.UserConstraints) != 0 {
+		t.Fatalf("unverified TranscriptPath leaked constraints when brain dir exists: %+v", rec.FullUserConstraints)
+	}
+	if len(rec.OpenTasks) != 0 {
+		t.Fatalf("unverified TranscriptPath leaked open tasks when brain dir exists: %+v", rec.OpenTasks)
+	}
+
+	emptyConv := identity.ConvID("conv-empty-dir")
+	if err := os.MkdirAll(filepath.Join(brainRoot, string(emptyConv)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recEmpty := RecoverSession(RecoverSessionOptions{
+		ConvID:              emptyConv,
+		TranscriptPath:      pathutil.Abs(foreignTx),
+		BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+		IncludeDefaultRoots: false,
+		ConstraintDetail:    true,
+	})
+	if len(recEmpty.FullUserConstraints) != 0 || len(recEmpty.OpenTasks) != 0 {
+		t.Fatalf("unverified TranscriptPath leaked into empty brain dir: constraints=%+v tasks=%+v", recEmpty.FullUserConstraints, recEmpty.OpenTasks)
+	}
+}
+
+func TestProbeStepTailReadsOnlyTailWindow(t *testing.T) {
+	txPath := filepath.Join(t.TempDir(), "huge.jsonl")
+	filler := `{"type":"SYSTEM_MESSAGE","content":"` + strings.Repeat("a", 4000) + `"}` + "\n"
+	var b strings.Builder
+	for i := 0; i < 1100; i++ {
+		b.WriteString(filler)
+	}
+	b.WriteString(`{"type":"USER_INPUT","created_at":"2026-12-12T00:00:00Z","content":"hello"}` + "\n")
+	if err := os.WriteFile(txPath, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, _ = probeStepTail(pathutil.Abs(txPath), "conv-tail")
+	runtime.ReadMemStats(&after)
+	allocated := after.TotalAlloc - before.TotalAlloc
+	if allocated >= 2*1024*1024 {
+		t.Fatalf("probeStepTail allocated %d bytes on a ~4.4 MiB file; expected bounded 128 KiB tail read", allocated)
+	}
+}
+
+func TestReconcileMirroredTranscriptsRejectsUnalignedPlanStepIdx(t *testing.T) {
+	tmp := t.TempDir()
+	brainRoot := filepath.Join(tmp, "brain")
+	convID := identity.ConvID("conv-unaligned-plan")
+	logsDir := filepath.Join(brainRoot, string(convID), ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	live := []string{
+		`{"type":"PLANNER_RESPONSE","step_index":20,"source":"MODEL","status":"DONE","tool_calls":[{"name":"update_steps","args":{"steps":[{"status":"pending","title":"stale-task"}]}}]}`,
+	}
+	full := []string{
+		`{"type":"PLANNER_RESPONSE","step_index":2,"source":"MODEL","status":"DONE","tool_calls":[{"name":"update_steps","args":{"steps":[{"status":"pending","title":"other-task"}]}}]}`,
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "transcript.jsonl"), []byte(strings.Join(live, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logsDir, "transcript_full.jsonl"), []byte(strings.Join(full, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := RecoverSession(RecoverSessionOptions{
+		ConvID:              convID,
+		BrainRoots:          []pathutil.Abs{pathutil.Abs(brainRoot)},
+		IncludeDefaultRoots: false,
+	})
+	if len(rec.OpenTasks) != 0 || !rec.OpenTasksOmitted {
+		t.Fatalf("expected unaligned step_index plans without timestamps to return empty/partial, got tasks=%+v omitted=%v", rec.OpenTasks, rec.OpenTasksOmitted)
+	}
+}
+
+func TestMatchesWindowsAliasSuffix(t *testing.T) {
+	rel := "conv-a/.system_generated/logs/transcript.jsonl"
+	if !matchesWindowsAliasSuffix(`C:\SHORT~1\CONV-A\.system_generated\logs\transcript.jsonl`, rel) {
+		t.Fatalf("expected 8.3 root alias with matching suffix to pass")
+	}
+	if matchesWindowsAliasSuffix(`C:\brain\conv-b\.system_generated\logs\transcript.jsonl`, rel) {
+		t.Fatalf("expected mismatched conversation suffix to fail")
+	}
+	if matchesWindowsAliasSuffix(`C:\brain\xconv-a\.system_generated\logs\transcript.jsonl`, rel) {
+		t.Fatalf("expected non-boundary suffix match to fail")
+	}
+}

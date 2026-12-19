@@ -177,7 +177,7 @@ func VerifyTranscriptAlias(dir BrainDirInfo, primary, full, candidate pathutil.A
 					// Handle 8.3 short paths on the same root when suffix matches.
 					if stA, e1 := os.Stat(string(candAbs)); e1 == nil {
 						if stB, e2 := os.Stat(string(viaRoot)); e2 == nil && os.SameFile(stA, stB) {
-							return strings.EqualFold(filepath.ToSlash(filepath.Clean(rel)), filepath.ToSlash(filepath.Clean(rel)))
+							return matchesWindowsAliasSuffix(string(candAbs), rel)
 						}
 					}
 				}
@@ -186,6 +186,19 @@ func VerifyTranscriptAlias(dir BrainDirInfo, primary, full, candidate pathutil.A
 		return false
 	}
 	return matchesFile(primary) || matchesFile(full)
+}
+
+func matchesWindowsAliasSuffix(candAbs, rel string) bool {
+	relSlash := strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "/")
+	candSlash := strings.ReplaceAll(candAbs, "\\", "/")
+	for strings.HasSuffix(candSlash, "/") && len(candSlash) > 1 {
+		candSlash = candSlash[:len(candSlash)-1]
+	}
+	if relSlash == "" || len(candSlash) <= len(relSlash) {
+		return false
+	}
+	idx := len(candSlash) - len(relSlash)
+	return candSlash[idx-1] == '/' && strings.EqualFold(candSlash[idx:], relSlash)
 }
 
 type agedProbeProof struct {
@@ -254,14 +267,12 @@ func probeStepTail(txPath pathutil.Abs, convID string) (map[string]agedProbeProo
 	if _, err := f.Seek(start, 0); err != nil {
 		return nil, false
 	}
-	raw, err := os.ReadFile(string(txPath))
+	chunk, err := io.ReadAll(io.LimitReader(f, tailMax))
 	if err != nil {
 		return nil, false
 	}
-	chunk := raw
 	if start > 0 {
-		chunk = raw[start:]
-		if nl := strings.IndexByte(string(chunk), '\n'); nl >= 0 {
+		if nl := bytes.IndexByte(chunk, '\n'); nl >= 0 {
 			chunk = chunk[nl+1:]
 		} else {
 			return nil, false
@@ -964,6 +975,25 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 	var liveLatestPlan, archiveLatestPlan *recoveryStep
 	var resolvedPlan *nativePlanSnapshot
 
+	resolvePlans := func(final bool) *nativePlanSnapshot {
+		if liveLatestPlan == nil || archiveLatestPlan == nil {
+			return nil
+		}
+		if cmp, ok := compare(*liveLatestPlan, *archiveLatestPlan); ok {
+			if cmp < 0 {
+				return archiveLatestPlan.plan
+			}
+			return liveLatestPlan.plan
+		}
+		if planSnapshotsEqual(liveLatestPlan, archiveLatestPlan) {
+			return liveLatestPlan.plan
+		}
+		if final {
+			return &nativePlanSnapshot{partial: true, found: true}
+		}
+		return nil
+	}
+
 	trackPlan := func(st recoveryStep, isLive bool) {
 		if resolvedPlan != nil || st.plan == nil {
 			return
@@ -985,22 +1015,8 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 				return
 			}
 		}
-		if liveLatestPlan != nil && archiveLatestPlan != nil {
-			if cmp, ok := compare(*liveLatestPlan, *archiveLatestPlan); ok {
-				if cmp < 0 {
-					resolvedPlan = archiveLatestPlan.plan
-				} else {
-					resolvedPlan = liveLatestPlan.plan
-				}
-			} else if liveLatestPlan.hasIdx && archiveLatestPlan.hasIdx && !sharedTail && liveLatestPlan.stepIdx != archiveLatestPlan.stepIdx {
-				if liveLatestPlan.stepIdx < archiveLatestPlan.stepIdx {
-					resolvedPlan = archiveLatestPlan.plan
-				} else {
-					resolvedPlan = liveLatestPlan.plan
-				}
-			} else if planSnapshotsEqual(liveLatestPlan, archiveLatestPlan) {
-				resolvedPlan = liveLatestPlan.plan
-			}
+		if p := resolvePlans(false); p != nil {
+			resolvedPlan = p
 		}
 	}
 
@@ -1092,21 +1108,7 @@ func reconcileMirroredTranscripts(primary, full pathutil.Abs, convID string) rec
 
 	if resolvedPlan == nil {
 		if liveLatestPlan != nil && archiveLatestPlan != nil {
-			if cmp, ok := compare(*liveLatestPlan, *archiveLatestPlan); ok {
-				if cmp < 0 {
-					resolvedPlan = archiveLatestPlan.plan
-				} else {
-					resolvedPlan = liveLatestPlan.plan
-				}
-			} else if liveLatestPlan.hasIdx && archiveLatestPlan.hasIdx && !out.disputed && liveLatestPlan.stepIdx != archiveLatestPlan.stepIdx {
-				if liveLatestPlan.stepIdx < archiveLatestPlan.stepIdx {
-					resolvedPlan = archiveLatestPlan.plan
-				} else {
-					resolvedPlan = liveLatestPlan.plan
-				}
-			} else {
-				resolvedPlan = &nativePlanSnapshot{partial: true, found: true}
-			}
+			resolvedPlan = resolvePlans(true)
 		} else if liveLatestPlan != nil {
 			resolvedPlan = liveLatestPlan.plan
 		} else if archiveLatestPlan != nil {
@@ -1177,7 +1179,7 @@ func RecoverSession(opts RecoverSessionOptions) RecoverSessionResult {
 	var reconciled reconciledRecoveryData
 	if len(verifiedFiles) > 0 {
 		reconciled = reconcileMirroredTranscripts(primary, full, string(safeID))
-	} else if opts.TranscriptPath != "" {
+	} else if !hasDir && opts.TranscriptPath != "" {
 		reconciled = reconcileMirroredTranscripts(opts.TranscriptPath, "", string(safeID))
 	}
 
