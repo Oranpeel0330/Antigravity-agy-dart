@@ -83,3 +83,73 @@ func TestReview5NodeCompatibleCheckKeysAndResolution(t *testing.T) {
 		t.Fatalf("expected only BETA unresolved, got %+v", cp.LastTest)
 	}
 }
+
+func TestReview5DegradedMissingDetailsDedupCheckKind(t *testing.T) {
+	ws := filepath.Join(t.TempDir(), "ws")
+	cwdKey := checkid.CheckDirectoryKey(ws, "")
+	failKey := cwdKey + "check:node:fail1.cjs"
+	db := openTestDB(t)
+	sess := identity.SessionID("conv-r5-degraded-b4")
+	failFalse := false
+	exit7 := 7
+
+	_, err := db.RecordVerification(sess, Verification{
+		Kind:           "test",
+		RuleID:         "run_checks",
+		Command:        "run_checks",
+		Passed:         &failFalse,
+		ExitCode:       &exit7,
+		Cwd:            ws,
+		Worktree:       ws,
+		BatchCommands:  []BatchCheckItem{{Name: "FAIL1", Command: "node fail1.cjs", Cwd: ws}},
+		FailedCommands: []BatchCheckItem{{Name: "FAIL1", Command: "node fail1.cjs", Cwd: ws, ExitCode: &exit7}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cp, err := db.RecordVerification(sess, Verification{
+		Kind:                "test",
+		RuleID:              "run_checks",
+		Command:             "node fail1.cjs",
+		Passed:              &failFalse,
+		ExitCode:            &exit7,
+		Cwd:                 ws,
+		Worktree:            ws,
+		MissingDetails:      true,
+		MissingFailureCount: 1,
+		BatchTotalCount:     1,
+		BatchCommands:       []BatchCheckItem{{Name: "FAIL1", Command: "node fail1.cjs", Cwd: ws}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.LastTest == nil || len(cp.LastTest.UnresolvedFailures) == 0 {
+		t.Fatalf("expected unresolved failures, got %+v", cp.LastTest)
+	}
+	for i, uf := range cp.LastTest.UnresolvedFailures {
+		if uf.Kind != "check" || uf.CheckKey != failKey {
+			t.Fatalf("unresolved[%d] used mismatched kind/key: got kind=%q key=%q, want check/%q", i, uf.Kind, uf.CheckKey, failKey)
+		}
+	}
+
+	passTrue := true
+	exit0 := 0
+	cp, err = db.RecordVerification(sess, Verification{
+		Kind:           "test",
+		RuleID:         "run_checks",
+		Command:        "run_checks",
+		Passed:         &passTrue,
+		ExitCode:       &exit0,
+		Cwd:            ws,
+		Worktree:       ws,
+		BatchCommands:  []BatchCheckItem{{Name: "FAIL1", Command: "node fail1.cjs", Cwd: ws}},
+		PassedCommands: []BatchCheckItem{{Name: "FAIL1", Command: "node fail1.cjs", Cwd: ws}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.LastTest == nil || cp.LastTest.UnresolvedCount != 0 || len(cp.LastTest.UnresolvedFailures) != 0 {
+		t.Fatalf("expected retry pass to clear degraded failure, got %+v", cp.LastTest)
+	}
+}
