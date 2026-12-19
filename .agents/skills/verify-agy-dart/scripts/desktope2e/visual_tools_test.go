@@ -435,3 +435,154 @@ func TestCheckFeaturesPlaybookAndLeakGuards(t *testing.T) {
 		t.Fatal("expected error when DESKTOP-PLAYBOOK.md exceeds byte cap")
 	}
 }
+
+func TestEstimateSheetHeightMatchesCSSUpscaleAndMultiRow(t *testing.T) {
+	const (
+		expectedChromeMin = 28*2 + 66 + 18 + 84 + 48
+		maxTileH          = 540
+	)
+	for _, tc := range []struct {
+		name string
+		w    int
+		h    int
+		cols int
+	}{
+		{"tiny-16x16-1col", 16, 16, 1},
+		{"badge-93x49-1col", 93, 49, 1},
+		{"playbook-245x123-1col", 245, 123, 1},
+		{"wide-491x120-1col", 491, 120, 1},
+		{"badge-93x49-2col", 93, 49, 2},
+		{"playbook-245x123-2col", 245, 123, 2},
+	} {
+		req := renderSheetRequest{
+			Title: "ROI",
+			Cols:  tc.cols,
+			Width: 1920,
+			Tiles: []renderTile{{ImgW: tc.w, ImgH: tc.h}},
+		}
+		got := estimateSheetHeight(req)
+		cellW := (1920-28*2-(tc.cols-1)*18)/tc.cols - 44
+		rawH := int((float64(tc.h) * float64(cellW)) / float64(tc.w))
+		if float64(rawH) < (float64(tc.h)*float64(cellW))/float64(tc.w) {
+			rawH++
+		}
+		wantTileH := rawH
+		if wantTileH > maxTileH {
+			wantTileH = maxTileH
+		}
+		if wantTileH < 180 {
+			wantTileH = 180
+		}
+		minBudget := expectedChromeMin + wantTileH
+		if got < minBudget {
+			t.Fatalf("%s: estimateSheetHeight=%d < required minBudget=%d (tileH=%d, cellW=%d)", tc.name, got, minBudget, wantTileH, cellW)
+		}
+	}
+
+	twoRow := renderSheetRequest{
+		Title:    "Two Row ROI",
+		Subtitle: "small crops",
+		Cols:     1,
+		Width:    1920,
+		Tiles: []renderTile{
+			{ImgW: 93, ImgH: 49},
+			{ImgW: 245, ImgH: 123},
+		},
+	}
+	gotTwo := estimateSheetHeight(twoRow)
+	minTwo := 28*2 + 66 + 24 + 18 + 2*(84+maxTileH) + 18 + 48
+	if gotTwo < minTwo {
+		t.Fatalf("two-row ROI height=%d < required minBudget=%d", gotTwo, minTwo)
+	}
+
+	twoRowCompare := renderSheetRequest{
+		Title:    "Two Row Compare",
+		Subtitle: "tall pairs",
+		Cols:     2,
+		Width:    1920,
+		Compare: []renderCompareRow{
+			{BeforeW: 900, BeforeH: 700, AfterW: 900, AfterH: 700},
+			{BeforeW: 900, BeforeH: 700, AfterW: 900, AfterH: 700},
+		},
+	}
+	gotCmp := estimateSheetHeight(twoRowCompare)
+	minCmp := 28*2 + 66 + 24 + 18 + 2*(102+640) + 18 + 48
+	if gotCmp < minCmp {
+		t.Fatalf("two-row compare height=%d < required minBudget=%d", gotCmp, minCmp)
+	}
+}
+
+func TestPNGDiffRatioMismatchedDimensions(t *testing.T) {
+	dir := t.TempDir()
+	shortPath := filepath.Join(dir, "short.png")
+	tallPath := filepath.Join(dir, "tall.png")
+
+	shortImg := image.NewRGBA(image.Rect(0, 0, 120, 40))
+	tallImg := image.NewRGBA(image.Rect(0, 0, 120, 100))
+	for y := 0; y < 100; y++ {
+		for x := 0; x < 120; x++ {
+			c := color.RGBA{uint8(x * 2), uint8(y * 2), 180, 255}
+			if y < 40 {
+				shortImg.SetRGBA(x, y, c)
+			}
+			tallImg.SetRGBA(x, y, c)
+		}
+	}
+	if err := writePNG(shortPath, shortImg); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePNG(tallPath, tallImg); err != nil {
+		t.Fatal(err)
+	}
+
+	ratio, diffPx, totalPx, err := pngDiffRatio(shortPath, tallPath)
+	if err != nil {
+		t.Fatalf("pngDiffRatio failed: %v", err)
+	}
+	wantTotal := 120 * 100
+	wantDiff := 120 * 60
+	if totalPx != wantTotal || diffPx != wantDiff || ratio <= 0 {
+		t.Fatalf("got ratio=%v diff=%d total=%d; want diff=%d total=%d", ratio, diffPx, totalPx, wantDiff, wantTotal)
+	}
+
+	widePath := filepath.Join(dir, "wide.png")
+	wideImg := image.NewRGBA(image.Rect(0, 0, 150, 40))
+	for y := 0; y < 40; y++ {
+		for x := 0; x < 150; x++ {
+			if x < 120 {
+				wideImg.SetRGBA(x, y, shortImg.RGBAAt(x, y))
+			} else {
+				wideImg.SetRGBA(x, y, color.RGBA{10, 200, 30, 255})
+			}
+		}
+	}
+	if err := writePNG(widePath, wideImg); err != nil {
+		t.Fatal(err)
+	}
+	ratio2, diffPx2, totalPx2, err := pngDiffRatio(widePath, tallPath)
+	if err != nil {
+		t.Fatalf("pngDiffRatio wide/tall failed: %v", err)
+	}
+	wantTotal2 := 150 * 100
+	wantDiff2 := wantTotal2 - 120*40
+	if totalPx2 != wantTotal2 || diffPx2 != wantDiff2 || ratio2 <= 0 {
+		t.Fatalf("wide/tall got ratio=%v diff=%d total=%d; want diff=%d total=%d", ratio2, diffPx2, totalPx2, wantDiff2, wantTotal2)
+	}
+}
+
+func TestRunGridSpecModeRejectsInvalidTone(t *testing.T) {
+	dir := t.TempDir()
+	imgPath := filepath.Join(dir, "cell.png")
+	makeSharpPNG(t, imgPath, 100, 80, 1)
+
+	specPath := filepath.Join(dir, "bad-tone.json")
+	spec := `{"title":"Bad Tone","cells":[{"caption":"Oops","path":"cell.png","badge":"x","tone":"urgent"}]}`
+	if err := os.WriteFile(specPath, []byte(spec), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outFile := filepath.Join(dir, "out.png")
+	err := runGridSpecMode(options{gridSpec: specPath, outPath: outFile, noBrowser: true})
+	if err == nil || !strings.Contains(err.Error(), "invalid tone") {
+		t.Fatalf("expected invalid tone error, got %v", err)
+	}
+}

@@ -162,21 +162,29 @@ func pngDiffRatio(pathA, pathB string) (float64, int, int, error) {
 		return 0, 0, 0, fmt.Errorf("decode %s: %w", pathB, err)
 	}
 	bA, bB := imgA.Bounds(), imgB.Bounds()
-	w := bA.Dx()
-	if bB.Dx() < w {
-		w = bB.Dx()
-	}
-	h := bA.Dy()
-	if bB.Dy() < h {
-		h = bB.Dy()
-	}
-	if w <= 0 || h <= 0 {
+	wA, hA := bA.Dx(), bA.Dy()
+	wB, hB := bB.Dx(), bB.Dy()
+	if wA <= 0 || hA <= 0 || wB <= 0 || hB <= 0 {
 		return 0, 0, 0, fmt.Errorf("empty image bounds")
 	}
+	maxW := wA
+	if wB > maxW {
+		maxW = wB
+	}
+	maxH := hA
+	if hB > maxH {
+		maxH = hB
+	}
 	diffCount := 0
-	total := w * h
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
+	total := maxW * maxH
+	for y := 0; y < maxH; y++ {
+		inYA := y < hA
+		inYB := y < hB
+		for x := 0; x < maxW; x++ {
+			if !inYA || !inYB || x >= wA || x >= wB {
+				diffCount++
+				continue
+			}
 			r1, g1, b1, a1 := imgA.At(bA.Min.X+x, bA.Min.Y+y).RGBA()
 			r2, g2, b2, a2 := imgB.At(bB.Min.X+x, bB.Min.Y+y).RGBA()
 			if absDiffU8(r1, r2) > 6 || absDiffU8(g1, g2) > 6 || absDiffU8(b1, b2) > 6 || absDiffU8(a1, a2) > 6 {

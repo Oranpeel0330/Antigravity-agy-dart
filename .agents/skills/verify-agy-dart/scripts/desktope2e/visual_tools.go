@@ -857,6 +857,16 @@ func runGridSpecMode(o options) error {
 		doc.Scale = 2
 	}
 
+	for i := range doc.Cells {
+		tone := strings.ToLower(strings.TrimSpace(doc.Cells[i].Tone))
+		switch tone {
+		case "", "bad", "good", "info":
+			doc.Cells[i].Tone = tone
+		default:
+			return fmt.Errorf("grid cell %d invalid tone %q (want bad|good|info)", i, doc.Cells[i].Tone)
+		}
+	}
+
 	tiles := make([]renderTile, 0, len(doc.Cells))
 	for i, c := range doc.Cells {
 		p := resolveSpecPath(baseDir, c.Path)
@@ -872,7 +882,7 @@ func runGridSpecMode(o options) error {
 		if capText == "" {
 			capText = filepath.Base(absP)
 		}
-		tone := strings.ToLower(strings.TrimSpace(c.Tone))
+		tone := c.Tone
 		if c.Badge != "" && tone == "" {
 			tone = "info"
 		}
@@ -980,25 +990,33 @@ func pathToFileURL(p string) string {
 
 func estimateSheetHeight(req renderSheetRequest) int {
 	const (
-		pad       = 28
-		headerH   = 66
-		gap       = 18
-		cardHead  = 46
-		colGap    = 14
-		maxTileH  = 540
-		minTileH  = 180
-		maxPairH  = 640
-		minPairH  = 180
-		extraSafe = 24
+		pad             = 28
+		headerH         = 66
+		subH            = 28
+		gap             = 18
+		cardChromeTile  = 90
+		cardChromePair  = 110
+		cardHorizChrome = 44
+		pairCardHoriz   = 30
+		pairBoxHoriz    = 14
+		colGap          = 14
+		maxTileH        = 540
+		minTileH        = 180
+		maxPairH        = 640
+		minPairH        = 180
+		extraSafe       = 48
 	)
-	subH := 0
+	hdrBlock := headerH
 	if strings.TrimSpace(req.Subtitle) != "" {
-		subH = 24
+		hdrBlock += subH
 	}
 	innerW := req.Width - pad*2
 	if len(req.Compare) > 0 {
-		colW := (innerW - 28 - colGap) / 2
-		h := pad*2 + headerH + subH
+		colW := (innerW-pairCardHoriz-colGap)/2 - pairBoxHoriz
+		if colW < 1 {
+			colW = 1
+		}
+		h := pad*2 + hdrBlock + gap
 		for i, r := range req.Compare {
 			if i > 0 {
 				h += gap
@@ -1022,7 +1040,7 @@ func estimateSheetHeight(req renderSheetRequest) int {
 			if ah > rowImgH {
 				rowImgH = ah
 			}
-			h += cardHead + 28 + 24 + rowImgH
+			h += cardChromePair + rowImgH
 		}
 		return h + extraSafe
 	}
@@ -1031,9 +1049,15 @@ func estimateSheetHeight(req renderSheetRequest) int {
 	if cols <= 0 {
 		cols = 1
 	}
-	cellW := (innerW - (cols-1)*gap - cols*24) / cols
-	h := pad*2 + headerH + subH
+	cellW := (innerW-(cols-1)*gap)/cols - cardHorizChrome
+	if cellW < 1 {
+		cellW = 1
+	}
+	h := pad*2 + hdrBlock
 	rows := (len(req.Tiles) + cols - 1) / cols
+	if rows > 0 {
+		h += gap
+	}
 	for r := 0; r < rows; r++ {
 		if r > 0 {
 			h += gap
@@ -1048,9 +1072,6 @@ func estimateSheetHeight(req renderSheetRequest) int {
 			th := minTileH
 			if t.ImgW > 0 && t.ImgH > 0 {
 				scale := float64(cellW) / float64(t.ImgW)
-				if scale > 3.0 {
-					scale = 3.0
-				}
 				th = int(math.Ceil(float64(t.ImgH) * scale))
 				if th > maxTileH {
 					th = maxTileH
@@ -1063,7 +1084,7 @@ func estimateSheetHeight(req renderSheetRequest) int {
 				rowMax = th
 			}
 		}
-		h += cardHead + 22 + rowMax
+		h += cardChromeTile + rowMax
 	}
 	return h + extraSafe
 }
