@@ -1348,17 +1348,22 @@ func (s *Service) handleToggleActive(_ context.Context, _ *http.Request, data ma
 }
 
 func (s *Service) handlePurge(_ context.Context, _ *http.Request, data map[string]any) (any, error) {
-	if err := validateStringFields(data, "scope", "conversationId", "sessionId"); err != nil {
+	if err := validateStringFields(data, "scope", "conversationId", "sessionId", "worktree"); err != nil {
 		return nil, err
 	}
 	rawScope := strings.ToLower(strings.TrimSpace(strField(data, "scope")))
 	var pScope store.PurgeScope
 	var sess identity.SessionID
+	var worktree string
 	switch rawScope {
 	case "stale":
 		pScope = store.PurgeStale
 	case "worktree":
 		pScope = store.PurgeWorktree
+		worktree = strings.TrimSpace(strField(data, "worktree"))
+		if worktree == "" {
+			return nil, badRequest("Field 'worktree' is required for purge scope 'worktree'")
+		}
 		_, resolvedSess, err := resolveSessionScope(map[string]any{
 			"conversationId": data["conversationId"],
 			"sessionId":      data["sessionId"],
@@ -1367,6 +1372,8 @@ func (s *Service) handlePurge(_ context.Context, _ *http.Request, data map[strin
 			return nil, err
 		}
 		sess = resolvedSess
+	case "app", "session":
+		return nil, badRequest(fmt.Sprintf("Unsupported purge scope %q: expected conversation, stale, worktree, lifetime, or all", rawScope))
 	default:
 		scope, resolvedSess, err := resolveSessionScope(data)
 		if err != nil {
@@ -1384,6 +1391,7 @@ func (s *Service) handlePurge(_ context.Context, _ *http.Request, data map[strin
 	return s.deps.DB.Q.Purge(store.PurgeSpec{
 		Scope:         pScope,
 		SessionID:     sess,
+		Worktree:      worktree,
 		OlderThanDays: 14,
 	})
 }
@@ -1411,15 +1419,16 @@ func (s *Service) handleMaintenance(ctx context.Context, _ *http.Request, data m
 			Palette: palette,
 			Lang:    lang,
 		}
-		if s.deps.DB != nil {
-			if err := store.SetMeta(s.deps.DB.Q, store.KeyUIAppearance(), app); err != nil {
-				return nil, err
-			}
+		if s.deps.DB == nil {
+			return nil, &apiError{status: http.StatusServiceUnavailable, message: "Database unavailable; UI appearance changes were not persisted"}
+		}
+		if err := store.SetMeta(s.deps.DB.Q, store.KeyUIAppearance(), app); err != nil {
+			return nil, err
 		}
 		return MaintenanceUIAppearanceResponse{OK: true, Appearance: app}, nil
 	}
 	if s.deps.DB == nil {
-		return store.MaintenanceResult{OK: true}, nil
+		return nil, &apiError{status: http.StatusServiceUnavailable, message: "Database unavailable; maintenance changes were not persisted"}
 	}
 	return s.deps.DB.Maintain(ctx, store.Maintenance{
 		OptimizeFTS:   action == "optimize" || action == "",

@@ -232,17 +232,34 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 			t.Fatalf("nil DB NetROI missing defaults: %+v", nilResp.NetROI)
 		}
 
-		uiAny, err := nilSvc.handleMaintenance(t.Context(), nil, map[string]any{"action": "uiAppearance", "theme": "mocha", "palette": "sakura", "lang": "en"})
-		if err != nil {
-			t.Fatalf("handleMaintenance(uiAppearance) with nil DB: %v", err)
+		if _, err := nilSvc.handleMaintenance(t.Context(), nil, map[string]any{"action": "uiAppearance", "theme": "mocha", "palette": "sakura", "lang": "en"}); err == nil {
+			t.Fatal("handleMaintenance(uiAppearance) with nil DB must return 503 error")
+		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 503 {
+			t.Fatalf("expected 503 apiError on nil DB uiAppearance, got %T (%v)", err, err)
 		}
-		uiResp, ok := uiAny.(MaintenanceUIAppearanceResponse)
-		if !ok || !uiResp.OK || uiResp.Appearance.Theme != "mocha" || uiResp.Appearance.Palette != "sakura" || uiResp.Appearance.Lang != "en" {
-			t.Fatalf("expected MaintenanceUIAppearanceResponse on nil DB, got %T (%+v)", uiAny, uiAny)
+		if _, err := nilSvc.handleMaintenance(t.Context(), nil, map[string]any{"action": "optimize"}); err == nil {
+			t.Fatal("handleMaintenance(optimize) with nil DB must return 503 error")
+		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 503 {
+			t.Fatalf("expected 503 apiError on nil DB optimize, got %T (%v)", err, err)
 		}
 
 		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "bogus"}); err == nil {
 			t.Fatal("handlePurge must reject bogus scope even when DB is nil")
+		}
+		for _, unsupported := range []string{"app", "session"} {
+			if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": unsupported}); err == nil {
+				t.Fatalf("handlePurge must reject unsupported scope %q", unsupported)
+			} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
+				t.Fatalf("expected 400 apiError for unsupported scope %q, got %T (%v)", unsupported, err, err)
+			}
+		}
+		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "worktree"}); err == nil {
+			t.Fatal("handlePurge(worktree) must reject missing worktree with 400")
+		} else if apiErr, ok := err.(*apiError); !ok || apiErr.status != 400 {
+			t.Fatalf("expected 400 apiError for missing worktree, got %T (%v)", err, err)
+		}
+		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "worktree", "worktree": "/tmp/ws"}); err != nil {
+			t.Fatalf("handlePurge(worktree) with non-empty worktree unexpected err: %v", err)
 		}
 		if _, err := nilSvc.handlePurge(t.Context(), nil, map[string]any{"scope": "stale"}); err != nil {
 			t.Fatalf("handlePurge(stale) unexpected err: %v", err)

@@ -382,7 +382,7 @@ func TestAPIContractCharacterizationAllRoutes(t *testing.T) {
 
 	checkRoute("POST", "/api/toggle-active", `{"paused":true}`, []string{"ok", "paused"})
 	checkRoute("POST", "/api/paused", `{"paused":false}`, []string{"ok", "paused"})
-	checkRoute("POST", "/api/purge", `{"scope":"session","conversationId":"conv-contract-1"}`, []string{"ok", "purged", "deletedRows"})
+	checkRoute("POST", "/api/purge", `{"scope":"conversation","conversationId":"conv-contract-purge"}`, []string{"ok", "purged", "deletedRows"})
 	checkRoute("POST", "/api/maintenance", `{"action":"optimize"}`, []string{"ok", "ftsOptimized", "vacuumed", "checkpointStatus", "storageHealth"})
 	checkRoute("POST", "/api/maintenance", `{"action":"uiAppearance","theme":"mocha","palette":"sakura","lang":"en"}`, []string{"ok", "appearance"})
 	checkRoute("POST", "/api/cli-filter", `{"enabled":true}`, []string{"ok", "enabled"})

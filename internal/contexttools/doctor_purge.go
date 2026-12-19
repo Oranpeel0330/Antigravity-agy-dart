@@ -483,7 +483,11 @@ func (d Deps) callPurge(ctx context.Context, c mcp.Call) mcp.Reply {
 	if evictedSources > 0 {
 		fields = append(fields, stablejson.Field{Key: "evictedSources", Value: evictedSources})
 	}
-	return newShedReply(fields)
+	reply := newShedReply(fields)
+	if !okVal {
+		reply.isError = true
+	}
+	return reply
 }
 
 func truncateDoctorStr(s string, maxLen int) string {

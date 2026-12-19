@@ -258,6 +258,7 @@ type PurgeRequest struct {
 	Scope          string `json:"scope,omitempty"`
 	ConversationID string `json:"conversationId,omitempty"`
 	SessionID      string `json:"sessionId,omitempty"`
+	Worktree       string `json:"worktree,omitempty"`
 }
 
 type MaintenanceRequest struct {

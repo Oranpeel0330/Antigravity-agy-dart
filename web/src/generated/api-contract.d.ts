@@ -434,6 +434,7 @@ export interface PurgeRequest {
   scope?: string;
   conversationId?: string;
   sessionId?: string;
+  worktree?: string;
 }
 
 export interface PurgeResult {
