@@ -303,8 +303,9 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 	ghost, _ := db.GhostStats(sessionID, 0)
 	featureROI, _ := db.FeatureROI(sessionID, 0)
+	netROI, _ := db.NetROI(sessionID, 0, 0)
 
-	report := buildStatsReport(sessionID, s, ghost)
+	report := buildStatsReport(sessionID, s, ghost, netROI)
 
 	if uiSupported(c) {
 		summary := stablejson.Ordered{
@@ -328,11 +329,22 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 			}
 			summary = append(summary, stablejson.Field{Key: "ghost", Value: gMap})
 		}
+		netMap := map[string]any{
+			"trackedSessions":        netROI.TrackedSessions,
+			"zeroTriggerPct":         netROI.ZeroTriggerPct,
+			"netTokensSingleTurn":    netROI.NetTokensSingleTurn,
+			"recommendedToolLoading": netROI.RecommendedToolLoading,
+		}
+		if netROI.Recommendation != "" {
+			netMap["recommendation"] = netROI.Recommendation
+		}
+		summary = append(summary, stablejson.Field{Key: "netRoi", Value: netMap})
 		structured, _ := json.Marshal(map[string]any{
 			"kind":       "ctx_stats",
 			"stats":      s,
 			"ghost":      ghost,
 			"featureRoi": featureROI,
+			"netRoi":     netROI,
 		})
 		sr := newShedReply(summary)
 		sr.structured = structured
@@ -344,11 +356,12 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 		{Key: "stats", Value: s},
 		{Key: "ghost", Value: ghost},
 		{Key: "featureRoi", Value: featureROI},
+		{Key: "netRoi", Value: netROI},
 		{Key: "report", Value: report},
 	})
 }
 
-func buildStatsReport(sessionID identity.SessionID, s store.DBStats, ghost store.GhostStatsResult) string {
+func buildStatsReport(sessionID identity.SessionID, s store.DBStats, ghost store.GhostStatsResult, netROI store.NetROIReport) string {
 	bd := s.Breakdown
 	lines := []string{
 		strings.Repeat("─", 80),
@@ -364,6 +377,13 @@ func buildStatsReport(sessionID identity.SessionID, s store.DBStats, ghost store
 	if ghost.TotalBlocked > 0 {
 		lines = append(lines, fmt.Sprintf("  Ghost Efficiency:      %d%% (ghost recalls: %d/%d)",
 			int(math.Round(ghost.EvictionEfficiency*100)), ghost.GhostRecalls, ghost.TotalBlocked))
+	}
+	if netROI.TrackedSessions > 0 {
+		lines = append(lines, fmt.Sprintf("  Net ROI (%d sess):      %.1f%% zero-trigger, net %+d tok (1-turn), rec: %s",
+			netROI.TrackedSessions, netROI.ZeroTriggerPct, netROI.NetTokensSingleTurn, netROI.RecommendedToolLoading))
+		if netROI.RecommendedToolLoading == "lazy" && netROI.Recommendation != "" {
+			lines = append(lines, fmt.Sprintf("  Recommendation:        %s", netROI.Recommendation))
+		}
 	}
 	ratio := 0.0
 	if s.TotalRawBytes > 0 {

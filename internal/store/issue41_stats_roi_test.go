@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 
 	"agy-dart/internal/identity"
@@ -106,5 +107,152 @@ func TestIssue41FastReadAndFastEditCountedInFastTools(t *testing.T) {
 	ft := roi.Features["fast_tools"]
 	if ft.Calls != 5 || ft.SavedBytes != wantSaved {
 		t.Fatalf("ROI fast_tools=%+v, want calls=5 saved=%d", ft, wantSaved)
+	}
+}
+
+func TestIssue41NetROIEmptyDatabaseZeroSafe(t *testing.T) {
+	db := openTestDB(t)
+	for _, target := range []identity.SessionID{"all", "lifetime", "sess-missing"} {
+		rep, err := db.NetROI(target, 0, 0)
+		if err != nil {
+			t.Fatalf("NetROI(%q): %v", target, err)
+		}
+		if rep.TrackedSessions != 0 || rep.ActiveSessions != 0 || rep.ZeroTriggerSessions != 0 {
+			t.Fatalf("NetROI(%q) unexpected counts: %+v", target, rep)
+		}
+		if rep.ZeroTriggerPct != 0 || rep.BreakEvenSessions != 0 {
+			t.Fatalf("NetROI(%q) unexpected pct/breakeven: %+v", target, rep)
+		}
+		if rep.StandingTaxTokensPerSession != DefaultStandingTaxTokens || rep.LazyStandingTaxTokensPerSession != DefaultLazyStandingTaxTokens {
+			t.Fatalf("NetROI(%q) unexpected defaults: %+v", target, rep)
+		}
+		if rep.TotalStandingTaxTokens != 0 || rep.HonestTokensSaved != 0 || rep.NetTokensSingleTurn != 0 {
+			t.Fatalf("NetROI(%q) unexpected totals: %+v", target, rep)
+		}
+		if rep.RecommendedToolLoading != "fast-eager" || rep.Recommendation != "" {
+			t.Fatalf("NetROI(%q) unexpected rec: %+v", target, rep)
+		}
+	}
+}
+
+func TestIssue41NetROIHighZeroTriggerRecommendsLazy(t *testing.T) {
+	db := openTestDB(t)
+	// 20 tracked sessions: 6 in conv_turn_seq, 6 in watchdog_lease, 6 in session_workspace, 2 active in events.
+	// Also insert empty/default entries and duplicate keys to verify deduplication & filtering.
+	insertMeta := func(k, v string) {
+		t.Helper()
+		if _, err := db.Q.qe.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 6; i++ {
+		id := string(rune('a' + i))
+		insertMeta("conv_turn_seq:z-turn-"+id, `{"v":1,"ts":1000}`)
+		insertMeta("watchdog_lease:z-lease-"+id, `{"conversationId":"z-lease-`+id+`","phase":"IDLE"}`)
+		insertMeta("session_workspace:z-ws-"+id, `{"cwd":"/tmp/ws","active":true}`)
+	}
+	// Duplicate key for an already-tracked session & excluded default/empty entries.
+	insertMeta("session_workspace:z-turn-a", `{"cwd":"/tmp/ws"}`)
+	insertMeta("conv_turn_seq:default", `{"v":1,"ts":1000}`)
+	insertMeta("watchdog_lease:", `{"phase":"IDLE"}`)
+	// Active session 1: small saving (1000 bytes = 250 tokens, below break-even 1265).
+	if _, err := db.RecordEvent(Event{
+		SessionID: "act-1", Kind: "cli_filter", Tool: "run_command",
+		Bytes: 1200, SandboxBytes: 1200, ReturnedBytes: 200,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Active session 2: inflated read_file capped at 46080 (saved 45580 bytes = 11395 tokens, above break-even).
+	if _, err := db.RecordEvent(Event{
+		SessionID: "act-2", Kind: "interception", Tool: "read_file",
+		Bytes: 200000, SandboxBytes: 200000, ReturnedBytes: 500,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// dedup_bypass on zero-trigger session should NOT count as active saving.
+	if _, err := db.RecordEvent(Event{
+		SessionID: "z-turn-a", Kind: "dedup", Tool: "read_file", Key: "dedup_bypass",
+		Bytes: 50000, SandboxBytes: 50000, ReturnedBytes: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// default event should be excluded from aggregate.
+	if _, err := db.RecordEvent(Event{
+		SessionID: "default", Kind: "cli_filter", Tool: "run_command",
+		Bytes: 90000, SandboxBytes: 90000, ReturnedBytes: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := db.NetROI("all", 0, 0)
+	if err != nil {
+		t.Fatalf("NetROI(all): %v", err)
+	}
+	const (
+		wantSavedBytes = 1000 + (DefaultCutoffBytes - 500)
+		wantSavedTok   = 11645 // round(46580 / 4.0)
+		wantTax        = 20 * DefaultStandingTaxTokens
+		wantNet        = wantSavedTok - wantTax
+	)
+	if rep.TrackedSessions != 20 || rep.ActiveSessions != 2 || rep.ZeroTriggerSessions != 18 {
+		t.Fatalf("unexpected counts: %+v", rep)
+	}
+	if rep.ZeroTriggerPct != 90.0 {
+		t.Fatalf("ZeroTriggerPct=%v, want 90.0", rep.ZeroTriggerPct)
+	}
+	if rep.BreakEvenSessions != 1 {
+		t.Fatalf("BreakEvenSessions=%d, want 1", rep.BreakEvenSessions)
+	}
+	if rep.HonestTokensSaved != wantSavedTok || rep.TotalStandingTaxTokens != wantTax || rep.NetTokensSingleTurn != wantNet {
+		t.Fatalf("unexpected tokens: got saved=%d tax=%d net=%d, want %d %d %d",
+			rep.HonestTokensSaved, rep.TotalStandingTaxTokens, rep.NetTokensSingleTurn,
+			wantSavedTok, wantTax, wantNet)
+	}
+	if rep.RecommendedToolLoading != "lazy" {
+		t.Fatalf("RecommendedToolLoading=%q, want lazy", rep.RecommendedToolLoading)
+	}
+	if rep.Recommendation == "" || !strings.Contains(rep.Recommendation, "90.0%") || !strings.Contains(rep.Recommendation, "tool-loading lazy") || !strings.Contains(rep.Recommendation, "844") {
+		t.Fatalf("unexpected recommendation: %q", rep.Recommendation)
+	}
+
+	// Single-session check for meta-only session -> tracked=1, active=0, fast-eager (since <5).
+	single, err := db.NetROI("z-ws-a", 0, 300)
+	if err != nil {
+		t.Fatalf("NetROI(z-ws-a): %v", err)
+	}
+	if single.TrackedSessions != 1 || single.ActiveSessions != 0 || single.ZeroTriggerSessions != 1 || single.ZeroTriggerPct != 100.0 {
+		t.Fatalf("unexpected single-session counts: %+v", single)
+	}
+	if single.LazyStandingTaxTokensPerSession != 300 || single.TotalStandingTaxTokens != 300 || single.NetTokensSingleTurn != -300 {
+		t.Fatalf("expected custom lazyTax clamp to 300, got %+v", single)
+	}
+	if single.RecommendedToolLoading != "fast-eager" {
+		t.Fatalf("single session (<5) should recommend fast-eager, got %+v", single)
+	}
+}
+
+func TestIssue41NetROIHighActiveRecommendsFastEager(t *testing.T) {
+	db := openTestDB(t)
+	for i := 0; i < 6; i++ {
+		sid := identity.SessionID("hot-" + string(rune('a'+i)))
+		if _, err := db.RecordEvent(Event{
+			SessionID: sid, Kind: "cli_filter", Tool: "run_command",
+			Bytes: 20000, SandboxBytes: 20000, ReturnedBytes: 400,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rep, err := db.NetROI("lifetime", 0, 0)
+	if err != nil {
+		t.Fatalf("NetROI(lifetime): %v", err)
+	}
+	if rep.TrackedSessions != 6 || rep.ActiveSessions != 6 || rep.ZeroTriggerSessions != 0 || rep.ZeroTriggerPct != 0 {
+		t.Fatalf("unexpected counts: %+v", rep)
+	}
+	if rep.BreakEvenSessions != 6 || rep.NetTokensSingleTurn <= 0 {
+		t.Fatalf("expected all 6 break-even and net positive, got %+v", rep)
+	}
+	if rep.RecommendedToolLoading != "fast-eager" || rep.Recommendation == "" {
+		t.Fatalf("expected fast-eager recommendation, got %+v", rep)
 	}
 }
