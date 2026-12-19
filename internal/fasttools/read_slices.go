@@ -218,15 +218,20 @@ func newReadSlicesTool(d Deps) mcp.Tool {
 }
 
 func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
+	reply, _ := runReadSlicesOutcome(ctx, d, c)
+	return reply
+}
+
+func runReadSlicesOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool) {
 	var args readSlicesArgs
 	if err := json.Unmarshal(c.Args, &args); err != nil {
-		return mcp.Errorf("Error: invalid read_slices arguments (%v).", err)
+		return mcp.Errorf("Error: invalid read_slices arguments (%v).", err), true
 	}
 	if len(args.LineRanges) > maxSliceFiles {
-		return mcp.Errorf("Error: limits exceeded (max %d lineRanges entries per call).", maxSliceFiles)
+		return mcp.Errorf("Error: limits exceeded (max %d lineRanges entries per call).", maxSliceFiles), true
 	}
 	if len(args.Symbols) > maxSliceFiles {
-		return mcp.Errorf("Error: limits exceeded (max %d symbols entries per call).", maxSliceFiles)
+		return mcp.Errorf("Error: limits exceeded (max %d symbols entries per call).", maxSliceFiles), true
 	}
 
 	outlineMode := strings.ToLower(strings.TrimSpace(args.Mode))
@@ -234,14 +239,14 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		outlineMode = "outline"
 	}
 	if outlineMode != "outline" && outlineMode != "skeleton" {
-		return mcp.Errorf("Error: invalid mode %q (expected 'outline' or 'skeleton').", args.Mode)
+		return mcp.Errorf("Error: invalid mode %q (expected 'outline' or 'skeleton').", args.Mode), true
 	}
 
 	parsedSymbols := make([]symbolSpec, 0, len(args.Symbols))
 	for i, spec := range args.Symbols {
 		parsed, err := parseSymbolSpec(spec)
 		if err != nil {
-			return mcp.Errorf("Error in symbols[%d]: %v", i, err)
+			return mcp.Errorf("Error in symbols[%d]: %v", i, err), true
 		}
 		parsedSymbols = append(parsedSymbols, parsed)
 	}
@@ -260,7 +265,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	for i, spec := range args.LineRanges {
 		p, ranges, err := slice.ParseLineRangeSpec(spec)
 		if err != nil {
-			return mcp.Errorf("Error in lineRanges[%d]: %v", i, err)
+			return mcp.Errorf("Error in lineRanges[%d]: %v", i, err), true
 		}
 		parsedSlices = append(parsedSlices, slice.Request{
 			Path:   p,
@@ -269,15 +274,15 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 
 	if len(args.Outlines) == 0 && len(parsedSlices) == 0 && len(parsedSymbols) == 0 {
-		return mcp.Errorf("Error: provide at least one entry in 'outlines', 'slices', 'lineRanges', or 'symbols'.")
+		return mcp.Errorf("Error: provide at least one entry in 'outlines', 'slices', 'lineRanges', or 'symbols'."), true
 	}
 	if len(args.Outlines) > maxOutlines || len(parsedSlices) > maxSliceFiles {
-		return mcp.Errorf("Error: limits exceeded (max %d outlines and %d slice files per call).", maxOutlines, maxSliceFiles)
+		return mcp.Errorf("Error: limits exceeded (max %d outlines and %d slice files per call).", maxOutlines, maxSliceFiles), true
 	}
 
 	root, confirmed, err := d.resolveWorkspace(ctx, c, args.Cwd, false)
 	if err != nil {
-		return mcp.Errorf("Error: %v", err)
+		return mcp.Errorf("Error: %v", err), true
 	}
 	cfg := d.currentConfig()
 	if confirmed {
@@ -310,6 +315,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 	}
 
 	var sections []string
+	var successCount, failCount int
 
 	if len(args.Outlines) > 0 {
 		type outlineRes struct {
@@ -360,9 +366,11 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		allocs := utf8cap.WaterFill(wants, poolBudget)
 		for i, r := range results {
 			if !r.ok {
+				failCount++
 				sections = append(sections, r.preview)
 				continue
 			}
+			successCount++
 			b := allocs[i]
 			if b < 160 {
 				b = 160
@@ -389,11 +397,16 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 				r.DenySensitive = denySensitive
 				blocks, ck, sz, rel := readOneSlice(ws, r)
 				sliceBlocks[idx] = blocks
-				if sz > 0 {
-					mu.Lock()
-					recordMeasured(ck, sz, rel)
-					mu.Unlock()
+				mu.Lock()
+				if ck != "" {
+					successCount++
+				} else {
+					failCount++
 				}
+				if sz > 0 {
+					recordMeasured(ck, sz, rel)
+				}
+				mu.Unlock()
 			}(i, req)
 		}
 		wg.Wait()
@@ -410,13 +423,15 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			wg.Add(1)
 			go func(idx int, s symbolSpec) {
 				defer wg.Done()
-				blocks, ck, sz, rel := readOneSymbolSpec(d, root, ws, s, denySensitive, useOutlineDB)
+				blocks, ck, sz, rel, okC, failC := readOneSymbolSpec(d, root, ws, s, denySensitive, useOutlineDB)
 				symBlocks[idx] = blocks
+				mu.Lock()
+				successCount += okC
+				failCount += failC
 				if sz > 0 {
-					mu.Lock()
 					recordMeasured(ck, sz, rel)
-					mu.Unlock()
 				}
+				mu.Unlock()
 			}(i, spec)
 		}
 		wg.Wait()
@@ -452,6 +467,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		}
 	}
 
+	allFailed := failCount > 0 && successCount == 0
 	return mcp.Fitted(func(b utf8cap.Budget) mcp.Payload {
 		text := fitSectionsWaterFillCustom(sections, customFits, maxChars, b, "\n\n")
 		d.recordEvent(store.Event{
@@ -466,7 +482,7 @@ func runReadSlices(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			ReturnedBytes: len(text),
 		})
 		return mcp.Payload{Text: text}
-	})
+	}), allFailed
 }
 
 type singleOutlineResult struct {

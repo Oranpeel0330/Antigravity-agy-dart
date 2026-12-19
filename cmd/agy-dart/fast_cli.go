@@ -10,14 +10,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"agy-dart/internal/cli"
 	"agy-dart/internal/config"
 	"agy-dart/internal/fasttools"
-	"agy-dart/internal/mcp"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
 	"agy-dart/internal/security"
@@ -87,24 +85,11 @@ func runFastToolCLI(cmd cli.Command, stdio proc.Stdio, env config.Env) int {
 	rt := newFastRuntime(toolEnv)
 	defer rt.close()
 
-	var targetTool *mcp.Tool
-	for _, t := range fasttools.Tools(rt.fastDeps) {
-		if t.Name == toolName {
-			tc := t
-			targetTool = &tc
-			break
-		}
-	}
-	if targetTool == nil {
+	res, exitCode, found := fasttools.CallForCLI(context.Background(), rt.fastDeps, toolName, rawArgs, utf8cap.Budget(utf8cap.MaxWireBytes))
+	if !found {
 		_, _ = fmt.Fprintf(stdio.Err, "agy-dart %s: tool %q not registered\n", cmd.Role, toolName)
 		return 2
 	}
-
-	reply := targetTool.Call(context.Background(), mcp.Call{Args: rawArgs})
-	if reply == nil {
-		reply = mcp.Text("")
-	}
-	res := reply.Fit(utf8cap.Budget(utf8cap.MaxWireBytes))
 	text := utf8cap.WellFormed(res.Text)
 	if rt.cfgProv.CurrentForWorkspace(effectiveCwd).SecretRedaction {
 		redacted, _ := security.Redact(text)
@@ -115,102 +100,7 @@ func runFastToolCLI(cmd cli.Command, stdio proc.Stdio, env config.Env) int {
 	}
 
 	_, _ = fmt.Fprintln(stdio.Out, strings.TrimRight(text, "\n"))
-	if res.IsError {
-		return 1
-	}
-	switch cmd.Role {
-	case cli.RoleSlice:
-		if sliceResponseAllFailed(text) {
-			return 1
-		}
-	case cli.RoleCheck:
-		if !checkSummaryAllPassed(text) {
-			return 1
-		}
-	}
-	return 0
-}
-
-func sliceResponseAllFailed(text string) bool {
-	norm := strings.ReplaceAll(text, "\r\n", "\n")
-	lines := strings.Split(norm, "\n")
-	successes := 0
-	failures := 0
-	for i, line := range lines {
-		if i > 0 && lines[i-1] != "" {
-			continue
-		}
-		next := ""
-		if i+1 < len(lines) {
-			next = lines[i+1]
-		}
-		switch {
-		case strings.HasPrefix(line, "## Slice: "),
-			strings.HasPrefix(line, "## Outline: "),
-			strings.HasPrefix(line, "## Skeleton: "):
-			if strings.HasPrefix(next, "ERROR: ") {
-				failures++
-			} else {
-				successes++
-			}
-		case strings.HasPrefix(line, "## Symbol Slice: "):
-			if strings.HasPrefix(next, "ERROR: ") || strings.HasPrefix(next, "--- [not found]") {
-				failures++
-			} else {
-				successes++
-			}
-		case strings.HasPrefix(line, "--- [not found]"):
-			failures++
-		case isOutlineSuccessHeader(line):
-			successes++
-		}
-	}
-	return failures > 0 && successes == 0
-}
-
-func isOutlineSuccessHeader(line string) bool {
-	if strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "... ") {
-		return false
-	}
-	idx := strings.Index(line, " lines)")
-	if idx <= 0 {
-		return false
-	}
-	openParen := strings.LastIndexByte(line[:idx], '(')
-	if openParen <= 0 {
-		return false
-	}
-	digits := line[openParen+1 : idx]
-	if digits == "" {
-		return false
-	}
-	for i := 0; i < len(digits); i++ {
-		if digits[i] < '0' || digits[i] > '9' {
-			return false
-		}
-	}
-	tail := line[idx+len(" lines)"):]
-	return tail == ":" || tail == ": (no symbols)" ||
-		(strings.HasPrefix(tail, " [") && (strings.HasSuffix(tail, "]:") || strings.HasSuffix(tail, "]: (no symbols)")))
-}
-
-func checkSummaryAllPassed(text string) bool {
-	firstLine, _, _ := strings.Cut(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	if !strings.HasPrefix(firstLine, "Checks: ") {
-		return false
-	}
-	rest := strings.TrimPrefix(firstLine, "Checks: ")
-	slash := strings.IndexByte(rest, '/')
-	passedIdx := strings.Index(rest, " passed")
-	if slash <= 0 || passedIdx <= slash {
-		return false
-	}
-	passed, err1 := strconv.Atoi(rest[:slash])
-	total, err2 := strconv.Atoi(rest[slash+1 : passedIdx])
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return total > 0 && passed == total
+	return exitCode
 }
 
 func canonicalFastToolName(role cli.Role) string {
@@ -560,11 +450,11 @@ func buildInlineToolPayload(cmd cli.Command, effectiveCwd string) map[string]any
 
 const swarmBriefText = `## agy-dart Worker CLI
 Batch ops via agy-dart (<=8.8KB UTF-8, redacted):
-- search: agy-dart search <pattern> [--type text|regex|glob|symbol|git] [--path <dir>] [--glob <g>]
-- slice: agy-dart slice <file:start-end> [--outline <file>]
+- search: agy-dart search <pat> [--type text|regex|glob|fuzzy|symbol|related|git] [--path <d>] [--glob <g>]
+- slice: agy-dart slice <file:start-end> [--outline <f>] [--symbol <f::s>] [--mode outline|skeleton]
 - outline: agy-dart outline <file> [--map]
-- edit: agy-dart edit --path <file> --old <target> --new <repl> [--replace-all] [--start-line N] [--end-line N] [--diff] [--dry-run] [--verify <cmd>]
-- check: agy-dart check "<cmd1>" ["<cmd2>"] [--fail-fast]
+- edit: agy-dart edit --path <f> --old <t> --new <r> [--replace-all] [--start-line N] [--end-line N] [--diff] [--dry-run] [--best-effort] [--verify <cmd>]
+- check: agy-dart check "<c1>" ["<c2>"] [--fail-fast] [--output-mode compact|full] [--concurrency N] [--timeout S]
 JSON input (search/slice/edit/check): --json '<json>' | --json-b64 <b64> | --from-file <path> | --stdin [--cwd <dir>] [--sandbox-tmp]`
 
 func runSwarmBrief(_ cli.Command, stdio proc.Stdio) int {

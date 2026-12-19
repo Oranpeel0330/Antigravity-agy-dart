@@ -70,22 +70,27 @@ func newRunChecksTool(d Deps) mcp.Tool {
 }
 
 func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
+	reply, _ := runChecksOutcome(ctx, d, c)
+	return reply
+}
+
+func runChecksOutcome(ctx context.Context, d Deps, c mcp.Call) (mcp.Reply, bool) {
 	callDeadline := time.Now().Add(d.Budget)
 
 	var args runChecksArgs
 	if err := json.Unmarshal(c.Args, &args); err != nil {
-		return mcp.Errorf("Error: invalid run_checks arguments (%v).", err)
+		return mcp.Errorf("Error: invalid run_checks arguments (%v).", err), false
 	}
 	if len(args.Commands) == 0 {
-		return mcp.Errorf("Error: 'commands' must be a non-empty array of check commands.")
+		return mcp.Errorf("Error: 'commands' must be a non-empty array of check commands."), false
 	}
 	if len(args.Commands) > 12 {
-		return mcp.Errorf("Error: 'commands' supports at most 12 commands per call.")
+		return mcp.Errorf("Error: 'commands' supports at most 12 commands per call."), false
 	}
 
 	root, confirmed, err := d.resolveWorkspace(ctx, c, args.Cwd, false)
 	if err != nil {
-		return mcp.Errorf("Error: %v", err)
+		return mcp.Errorf("Error: %v", err), false
 	}
 	cfg := d.currentConfig()
 	if confirmed {
@@ -110,26 +115,26 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 		var item checkCommandArg
 		if len(trimmed) > 0 && trimmed[0] == '"' {
 			if uErr := json.Unmarshal(raw, &item.Command); uErr != nil {
-				return mcp.Errorf("Error: commands[%d] must contain a non-empty 'command' string.", i)
+				return mcp.Errorf("Error: commands[%d] must contain a non-empty 'command' string.", i), false
 			}
 		} else {
 			if uErr := json.Unmarshal(raw, &item); uErr != nil {
-				return mcp.Errorf("Error: commands[%d] must be a command string or object.", i)
+				return mcp.Errorf("Error: commands[%d] must be a command string or object.", i), false
 			}
 		}
 		cmd := strings.TrimSpace(item.Command)
 		if cmd == "" {
-			return mcp.Errorf("Error: commands[%d] must contain a non-empty 'command' string.", i)
+			return mcp.Errorf("Error: commands[%d] must contain a non-empty 'command' string.", i), false
 		}
 		dir := root.Real()
 		if strings.TrimSpace(item.Cwd) != "" {
 			resolved, rErr := pathutil.Resolve(string(root.Real()), item.Cwd)
 			if rErr != nil {
-				return mcp.Errorf("Error: commands[%d].cwd invalid: %v", i, rErr)
+				return mcp.Errorf("Error: commands[%d].cwd invalid: %v", i, rErr), false
 			}
 			st, sErr := os.Stat(string(resolved))
 			if sErr != nil || !st.IsDir() {
-				return mcp.Errorf("Error: commands[%d].cwd is not an existing directory: %s", i, resolved)
+				return mcp.Errorf("Error: commands[%d].cwd is not an existing directory: %s", i, resolved), false
 			}
 			dir = resolved
 		}
@@ -597,5 +602,5 @@ func runChecks(ctx context.Context, d Deps, c mcp.Call) mcp.Reply {
 			ReturnedBytes: len(text),
 		})
 		return mcp.Payload{Text: text}
-	})
+	}), allPassed
 }

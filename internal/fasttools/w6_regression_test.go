@@ -212,3 +212,20 @@ func TestBoundSliceLineAndRenderSliceRangeMarkers(t *testing.T) {
 		t.Fatalf("expected middle line omission marker in renderSliceRange")
 	}
 }
+
+func TestFastToolsAnnotationsAndCompactSchemaDerived(t *testing.T) {
+	sc := applyEditsSchema()
+	var ann struct {
+		OpenWorldHint bool `json:"openWorldHint"`
+	}
+	if err := json.Unmarshal(sc.Annotations, &ann); err != nil || !ann.OpenWorldHint {
+		t.Fatalf("expected apply_edits openWorldHint=true, got err=%v ann=%s", err, sc.Annotations)
+	}
+	for _, tl := range Tools(Deps{}) {
+		if strings.Contains(string(tl.Schema.Compact), `"description"`) ||
+			strings.Contains(string(tl.Schema.Compact), `"toolSummary"`) ||
+			strings.Contains(string(tl.Schema.Compact), `"minItems"`) {
+			t.Fatalf("tool %s compact schema leaked stripped metadata: %s", tl.Name, tl.Schema.Compact)
+		}
+	}
+}

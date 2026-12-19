@@ -148,11 +148,11 @@ func matchSymbolQuery(all []indexedSymbol, rawQuery string) []indexedSymbol {
 	return picked
 }
 
-func readOneSymbolSpec(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, spec symbolSpec, denySensitive, useOutlineDB bool) ([]string, string, int64, string) {
+func readOneSymbolSpec(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace, spec symbolSpec, denySensitive, useOutlineDB bool) ([]string, string, int64, string, int, int) {
 	res := outlineOneFile(d, root, ws, spec.Path, denySensitive, useOutlineDB, "outline")
 	if !res.ok {
 		msg := strings.Replace(res.preview, "## Outline:", "## Symbol Slice:", 1)
-		return []string{msg}, "", 0, ""
+		return []string{msg}, "", 0, "", 0, 1
 	}
 
 	var all []indexedSymbol
@@ -195,7 +195,7 @@ func readOneSymbolSpec(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace,
 		}
 		resp, err := slice.ReadSafe(ws, res.safePath, ranges, denySensitive)
 		if err != nil {
-			return []string{fmt.Sprintf("## Symbol Slice: %s\nERROR: %v", res.relPath, err)}, "", 0, ""
+			return []string{fmt.Sprintf("## Symbol Slice: %s\nERROR: %v", res.relPath, err)}, "", 0, "", 0, 1
 		}
 		encSuffix := ""
 		if tag := utf8cap.FormatReadOnlyEncodingTag(resp.Encoding); tag != "" {
@@ -238,5 +238,5 @@ func readOneSymbolSpec(d Deps, root pathutil.ConfirmedRoot, ws *index.Workspace,
 		blocks = append(blocks, b.String())
 	}
 
-	return blocks, res.cacheKey, res.fileSize, res.relPath
+	return blocks, res.cacheKey, res.fileSize, res.relPath, len(spans), len(notFound)
 }

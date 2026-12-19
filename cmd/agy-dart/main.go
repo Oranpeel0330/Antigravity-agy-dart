@@ -29,6 +29,7 @@ import (
 	"agy-dart/internal/outline"
 	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
+	"agy-dart/internal/security"
 	"agy-dart/internal/sidecar"
 	"agy-dart/internal/store"
 	"agy-dart/internal/utf8cap"
@@ -408,26 +409,81 @@ func runOutline(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	if !filepath.IsAbs(absPath) && cwd != "" {
 		absPath = filepath.Join(cwd, absPath)
 	}
-	src, err := os.ReadFile(absPath)
+	cfg := config.LoadWithWorkspace(env, cwd)
+	guard := strings.ToLower(strings.TrimSpace(cfg.SensitiveFileGuard))
+	denySensitive := guard != "off" && guard != "allow" && guard != "ignore"
+	realAbs := absPath
+	if resolved, rErr := filepath.EvalSymlinks(absPath); rErr == nil {
+		realAbs = resolved
+	}
+	if denySensitive && (security.IsSensitivePath(absPath) || security.IsSensitivePath(realAbs)) {
+		_, _ = fmt.Fprintf(io.Err, "agy-dart outline: blocked sensitive file %q because sensitiveFileGuard is set to 'deny'\n", filepath.Base(absPath))
+		return 1
+	}
+	const maxOutlineFileBytes = 10 * 1024 * 1024
+	st, err := os.Stat(absPath)
 	if err != nil {
 		_, _ = fmt.Fprintf(io.Err, "agy-dart outline: %v\n", err)
 		return 1
 	}
+	if !st.Mode().IsRegular() {
+		_, _ = fmt.Fprintf(io.Err, "agy-dart outline: not a regular file: %s\n", cmd.OutlinePath)
+		return 1
+	}
+	if st.Size() > maxOutlineFileBytes {
+		_, _ = fmt.Fprintf(io.Err, "agy-dart outline: file exceeds 10 MiB outline limit: %s\n", cmd.OutlinePath)
+		return 1
+	}
+	rawBytes, err := os.ReadFile(absPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(io.Err, "agy-dart outline: %v\n", err)
+		return 1
+	}
+	dec, err := utf8cap.DecodeText(rawBytes)
+	if err != nil {
+		_, _ = fmt.Fprintf(io.Err, "agy-dart outline: %v\n", err)
+		return 1
+	}
+	src := dec.Data
 
 	lineCount := countLines(src)
 	syms := outline.Symbols(cmd.OutlinePath, src, cmd.Depth)
 	if cmd.JSON {
-		enc := json.NewEncoder(io.Out)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(struct {
-			Path    string           `json:"path"`
-			Lines   int              `json:"lines"`
-			Symbols []outline.Symbol `json:"symbols"`
-		}{
-			Path:    cmd.OutlinePath,
-			Lines:   lineCount,
-			Symbols: syms,
-		})
+		type outlineJSONDoc struct {
+			Path      string           `json:"path"`
+			Lines     int              `json:"lines"`
+			Symbols   []outline.Symbol `json:"symbols"`
+			Truncated bool             `json:"truncated,omitempty"`
+		}
+		encode := func(items []outline.Symbol, truncated bool) ([]byte, error) {
+			return json.MarshalIndent(outlineJSONDoc{
+				Path:      cmd.OutlinePath,
+				Lines:     lineCount,
+				Symbols:   items,
+				Truncated: truncated,
+			}, "", "  ")
+		}
+		outBytes, mErr := encode(syms, false)
+		if mErr != nil {
+			_, _ = fmt.Fprintf(io.Err, "agy-dart outline: %v\n", mErr)
+			return 1
+		}
+		if len(outBytes)+1 > utf8cap.MaxWireBytes {
+			lo, hi := 0, len(syms)
+			best, _ := encode(nil, true)
+			for lo <= hi {
+				mid := (lo + hi) / 2
+				cand, cErr := encode(syms[:mid], true)
+				if cErr == nil && len(cand)+1 <= utf8cap.MaxWireBytes {
+					best = cand
+					lo = mid + 1
+				} else {
+					hi = mid - 1
+				}
+			}
+			outBytes = best
+		}
+		_, _ = fmt.Fprintf(io.Out, "%s\n", outBytes)
 		return 0
 	}
 
@@ -506,6 +562,7 @@ func runAudit(cmd cli.Command, io proc.Stdio, env config.Env) int {
 	case "prefix-budget":
 		cfgProv := config.NewProvider(env)
 		pool := index.NewPool(0, 0)
+		defer pool.Close()
 		ws := workspace.NewResolver(cfgProv, env)
 		host := hostapi.New(hostapi.Options{})
 		fastTools := fasttools.Tools(fasttools.Deps{
