@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -29,6 +30,7 @@ const (
 	maxOutlineL1Entries = 128
 	maxSliceCacheBytes  = 4 * 1024 * 1024
 	maxSliceCacheFileB  = 256 * 1024
+	maxSliceFileBytes   = 2 << 20
 	maxOutlineReadBytes = 10 * 1024 * 1024
 )
 
@@ -182,6 +184,25 @@ func putSliceL1(key string, mtimeNs, size int64, encoding string, lines []string
 		delete(sliceL1Map, old.key)
 		sliceL1Bytes -= old.bytes
 	}
+}
+
+func invalidateFileL1(absPath string) {
+	key := normalizeCacheKey(absPath)
+	outlineL1Mu.Lock()
+	if el, ok := outlineL1Map[key]; ok {
+		outlineL1Order.Remove(el)
+		delete(outlineL1Map, key)
+	}
+	outlineL1Mu.Unlock()
+
+	sliceL1Mu.Lock()
+	if el, ok := sliceL1Map[key]; ok {
+		it := el.Value.(*sliceCacheItem)
+		sliceL1Bytes -= it.bytes
+		sliceL1Order.Remove(el)
+		delete(sliceL1Map, key)
+	}
+	sliceL1Mu.Unlock()
 }
 
 func newReadSlicesTool(d Deps) mcp.Tool {
@@ -646,42 +667,50 @@ func readOneSlice(ws *index.Workspace, req slice.Request) ([]string, string, int
 		}
 	}
 
-	resp, rErr := slice.ReadSafe(ws, sp, req.Ranges, req.DenySensitive)
-	if rErr != nil {
-		return []string{fmt.Sprintf("## Slice: %s\nERROR: %v", rel, rErr)}, "", 0, ""
-	}
-	var sz int64
-	if sErr == nil {
-		sz = st.Size()
-		if sz <= maxSliceCacheFileB {
-			if raw, err := os.ReadFile(string(sp.Real())); err == nil {
-				if dec, decErr := utf8cap.DecodeText(raw); decErr == nil {
-					lines := splitLinesSlice(dec.Text)
-					putSliceL1(ck, st.ModTime().UnixNano(), sz, dec.Encoding, lines, len(dec.Data))
+	if ws != nil {
+		if fid, ok := ws.LookupByRel(rel); ok {
+			if rec, fresh, freshOk := ws.ReadFreshContent(fid); freshOk {
+				enc := rec.Encoding
+				if enc == "" {
+					enc = "utf-8"
 				}
+				lines := splitLinesSlice(string(fresh))
+				return formatSliceBlocks(rel, enc, lines, req.Ranges), ck, int64(len(fresh)), rel
 			}
 		}
 	}
 
-	encSuffix := ""
-	if tag := utf8cap.FormatReadOnlyEncodingTag(resp.Encoding); tag != "" {
-		encSuffix = " " + tag
+	f, oErr := os.Open(string(sp.Real()))
+	if oErr != nil {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: %v", rel, oErr)}, "", 0, ""
 	}
-	blocks := make([]string, 0, len(resp.Segments))
-	for i, seg := range resp.Segments {
-		fileHeader := ""
-		if i == 0 {
-			fileHeader = fmt.Sprintf("## Slice: %s (%d lines)%s\n", resp.File, resp.TotalLines, encSuffix)
-		}
-		blocks = append(blocks, renderSliceRange(fileHeader, resp.TotalLines, seg.Start, seg.End, func(ln int) string {
-			idx := ln - seg.Start
-			if idx >= 0 && idx < len(seg.Lines) {
-				return seg.Lines[idx]
-			}
-			return ""
-		}))
+	defer func() { _ = f.Close() }()
+
+	fst, fErr := f.Stat()
+	if fErr != nil {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: %v", rel, fErr)}, "", 0, ""
 	}
-	return blocks, ck, sz, rel
+	if !fst.Mode().IsRegular() {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: target is not a regular file", rel)}, "", 0, ""
+	}
+	if fst.Size() > maxSliceFileBytes {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: file exceeds 2 MiB slice limit", rel)}, "", 0, ""
+	}
+	raw, rErr := io.ReadAll(io.LimitReader(f, maxSliceFileBytes+1))
+	if rErr != nil {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: %v", rel, rErr)}, "", 0, ""
+	}
+	if len(raw) > maxSliceFileBytes {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: file exceeds 2 MiB slice limit", rel)}, "", 0, ""
+	}
+	dec, decErr := utf8cap.DecodeText(raw)
+	if decErr != nil {
+		return []string{fmt.Sprintf("## Slice: %s\nERROR: %v", rel, decErr)}, "", 0, ""
+	}
+	lines := splitLinesSlice(dec.Text)
+	sz := fst.Size()
+	putSliceL1(ck, fst.ModTime().UnixNano(), sz, dec.Encoding, lines, len(dec.Data))
+	return formatSliceBlocks(rel, dec.Encoding, lines, req.Ranges), ck, sz, rel
 }
 
 func formatSliceBlocks(rel, encoding string, lines []string, ranges []slice.Range) []string {
@@ -728,7 +757,7 @@ func boundSliceLine(line string, edge int) string {
 	if tailStart <= headEnd {
 		return line
 	}
-	return line[:headEnd] + line[tailStart:]
+	return line[:headEnd] + " ...[omitted]... " + line[tailStart:]
 }
 
 func renderSliceRange(fileHeader string, totalLines, start, end int, getLine func(ln int) string) string {
@@ -757,13 +786,18 @@ func renderSliceRange(fileHeader string, totalLines, start, end int, getLine fun
 	}
 	var tailRows []string
 	tailLen := 0
+	lastTailLine := end + 1
 	for ln := end; ln >= next && tailLen < edge; ln-- {
 		row := formatRow(ln)
 		tailRows = append(tailRows, row)
 		tailLen += len(row)
+		lastTailLine = ln
 	}
 	if len(tailRows) == 0 {
 		return head.String()
+	}
+	if lastTailLine > next {
+		fmt.Fprintf(&head, "\n... [%d lines omitted]", lastTailLine-next)
 	}
 	head.Grow(tailLen)
 	for i := len(tailRows) - 1; i >= 0; i-- {
