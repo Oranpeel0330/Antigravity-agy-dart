@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	agydart "agy-dart"
+	"agy-dart/internal/coexist"
 	"agy-dart/internal/config"
 	"agy-dart/internal/memorybank"
 	"agy-dart/internal/pathutil"
@@ -93,6 +94,8 @@ type CacheAuditLiveSummary struct {
 	Compactions        int     `json:"compactions"`
 }
 
+type CoexistenceWarning = coexist.Warning
+
 type CacheAuditReport struct {
 	ConfigPath                   string                        `json:"configPath"`
 	ConfigExists                 bool                          `json:"configExists"`
@@ -109,6 +112,7 @@ type CacheAuditReport struct {
 	HostBaseline                 *HostBuiltinBaseline          `json:"hostBaseline,omitempty"`
 	HostBuiltinSkillTokens       int                           `json:"hostBuiltinSkillTokens"`
 	EstimatedCombinedTurn0Tokens int                           `json:"estimatedCombinedTurn0Tokens"`
+	CoexistenceWarnings          []CoexistenceWarning          `json:"coexistenceWarnings,omitempty"`
 	Live                         *CacheAuditLiveSummary        `json:"live,omitempty"`
 	SafetyAuditResult            *transcript.SafetyAuditResult `json:"safetyAudit,omitempty"`
 }
@@ -180,6 +184,15 @@ func AuditCache(_ context.Context, env config.Env, opts CacheAuditOptions) (Cach
 
 	hostBaseline := scanHostBuiltinBaseline(cfgDir, opts.WorkspaceOnly)
 
+	var pluginDirs []string
+	if cfgDir != "" {
+		pluginDirs = append(pluginDirs, filepath.Join(cfgDir, "plugins"))
+	}
+	if home := strings.TrimSpace(env.Home()); home != "" {
+		pluginDirs = append(pluginDirs, filepath.Join(home, ".gemini", "config", "plugins"))
+	}
+	coexistenceWarnings := coexist.ScanDirs(pluginDirs...)
+
 	rep := CacheAuditReport{
 		ConfigPath:                   snap.ConfigPath,
 		ConfigExists:                 snap.FileExists,
@@ -196,6 +209,7 @@ func AuditCache(_ context.Context, env config.Env, opts CacheAuditOptions) (Cach
 		HostBaseline:                 hostBaseline,
 		HostBuiltinSkillTokens:       hostBaseline.FrontmatterTokens,
 		EstimatedCombinedTurn0Tokens: localTurn0Tokens + hostBaseline.FrontmatterTokens,
+		CoexistenceWarnings:          coexistenceWarnings,
 	}
 
 	if !opts.NoLive && !opts.SkillsOnly {
@@ -349,8 +363,26 @@ func formatCacheAuditMarkdown(rep CacheAuditReport) string {
 		fmt.Fprintf(&b, "- **Safety Audit**: status=%s | 429=%d | heavyCalls=%d | fallbackEscalations=%d\n",
 			rep.SafetyAuditResult.Status, rep.SafetyAuditResult.RateLimit429Count, rep.SafetyAuditResult.HeavyCalls, rep.SafetyAuditResult.FallbackEscalationCount)
 	}
+	appendCoexistenceWarningsMarkdown(&b, rep.CoexistenceWarnings)
 	appendHostBuiltinBaselineMarkdown(&b, hb)
 	return b.String()
+}
+
+func appendCoexistenceWarningsMarkdown(b *strings.Builder, warnings []CoexistenceWarning) {
+	if len(warnings) == 0 {
+		return
+	}
+	b.WriteString("\n### Plugin Coexistence Warnings\n\n")
+	for _, w := range warnings {
+		fmt.Fprintf(b, "- **[%s] `%s`** (`%s`): %s — _%s_ (`%s`)\n",
+			mdCell(strings.ToUpper(w.Severity)),
+			mdCell(w.Plugin),
+			mdCell(w.Kind),
+			mdCell(w.Reason),
+			mdCell(w.Recommendation),
+			mdCell(filepath.ToSlash(w.Path)),
+		)
+	}
 }
 
 type hostBuiltinSurface struct {

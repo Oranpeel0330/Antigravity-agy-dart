@@ -1,0 +1,194 @@
+package devtools
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"agy-dart/internal/coexist"
+	"agy-dart/internal/config"
+)
+
+func writeAuditPluginFixture(t *testing.T, pluginsRoot, dirName string, files map[string]string) string {
+	t.Helper()
+	dir := filepath.Join(pluginsRoot, dirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for rel, content := range files {
+		full := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestAuditCacheCoexistenceWarningsAndDedup(t *testing.T) {
+	home := t.TempDir()
+	ws := t.TempDir()
+	homeCfg := filepath.Join(home, ".gemini", "config")
+	homePlugins := filepath.Join(homeCfg, "plugins")
+
+	writeAuditPluginFixture(t, homePlugins, "agy-dart", map[string]string{
+		"plugin.json": `{"name":"agy-dart"}`,
+	})
+	writeAuditPluginFixture(t, homePlugins, "agy-fast", map[string]string{
+		"plugin.json":     `{"name":"agy-fast"}`,
+		"mcp_config.json": `{"mcpServers":{}}`,
+	})
+	writeAuditPluginFixture(t, homePlugins, "context-mode", map[string]string{
+		"plugin.json": `{"name":"context-mode"}`,
+	})
+	toklessDir := writeAuditPluginFixture(t, homePlugins, "tokless", map[string]string{
+		"plugin.json": `{"name":"tokless"}`,
+		"hooks.json":  `{"hooks":{"PreToolUse":[{"matcher":"read_file"}]}}`,
+	})
+	writeAuditPluginFixture(t, homePlugins, "agy-market", map[string]string{
+		"plugin.json": `{"name":"agy-market"}`,
+	})
+	writeAuditPluginFixture(t, homePlugins, "obsidian-prism", map[string]string{
+		"plugin.json": `{"name":"obsidian-prism"}`,
+	})
+
+	env := config.MapEnv{
+		HomeDir: home,
+		CwdDir:  ws,
+		Vars:    map[string]string{"AGY_DART_CONFIG_PATH": filepath.Join(home, "missing.json")},
+	}
+
+	rep, err := AuditCache(context.Background(), env, CacheAuditOptions{
+		WorkspaceDir: ws,
+		ConfigDir:    homeCfg,
+		NoLive:       true,
+	})
+	if err != nil {
+		t.Fatalf("AuditCache: %v", err)
+	}
+	if len(rep.CoexistenceWarnings) != 3 {
+		t.Fatalf("expected 3 deduplicated coexistence warnings, got %+v", rep.CoexistenceWarnings)
+	}
+	if rep.CoexistenceWarnings[0].Plugin != "agy-fast" ||
+		rep.CoexistenceWarnings[1].Plugin != "context-mode" ||
+		rep.CoexistenceWarnings[2].Plugin != "tokless" {
+		t.Fatalf("unexpected sorted warning order: %+v", rep.CoexistenceWarnings)
+	}
+	if rep.CoexistenceWarnings[0].Kind != coexist.KindDuplicateFastMCPAndSessionStart ||
+		rep.CoexistenceWarnings[1].Kind != coexist.KindDuplicateContextGuard ||
+		rep.CoexistenceWarnings[2].Kind != coexist.KindDuplicateReadGuardHook {
+		t.Fatalf("unexpected warning kinds: %+v", rep.CoexistenceWarnings)
+	}
+
+	md := formatCacheAuditMarkdown(rep)
+	for _, want := range []string{
+		"### Plugin Coexistence Warnings",
+		"`agy-fast`",
+		"`context-mode`",
+		"`tokless`",
+		"`duplicate_fast_mcp_and_session_start`",
+		"`duplicate_context_guard`",
+		"`duplicate_read_guard_hook`",
+	} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("audit markdown missing %q:\n%s", want, md)
+		}
+	}
+
+	rawJSON, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawJSON), `"coexistenceWarnings"`) {
+		t.Fatalf("expected coexistenceWarnings JSON key: %s", string(rawJSON))
+	}
+
+	if err := os.WriteFile(filepath.Join(toklessDir, "hooks.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repNoTokless, err := AuditCache(context.Background(), env, CacheAuditOptions{
+		WorkspaceDir: ws,
+		ConfigDir:    homeCfg,
+		NoLive:       true,
+	})
+	if err != nil {
+		t.Fatalf("AuditCache(empty tokless hooks): %v", err)
+	}
+	if len(repNoTokless.CoexistenceWarnings) != 2 {
+		t.Fatalf("expected 2 warnings after emptying tokless hooks.json, got %+v", repNoTokless.CoexistenceWarnings)
+	}
+	if repNoTokless.CoexistenceWarnings[0].Plugin != "agy-fast" || repNoTokless.CoexistenceWarnings[1].Plugin != "context-mode" {
+		t.Fatalf("unexpected remaining warnings: %+v", repNoTokless.CoexistenceWarnings)
+	}
+
+	// Distinct ConfigDir merges with HOME/.gemini/config/plugins without losing either.
+	customCfg := filepath.Join(home, "alt-config")
+	writeAuditPluginFixture(t, filepath.Join(customCfg, "plugins"), "tokless", map[string]string{
+		"plugin.json": `{"name":"tokless"}`,
+		"hooks.json":  `{"PreToolUse":[{"matcher":"read_file"}]}`,
+	})
+	repMerged, err := AuditCache(context.Background(), env, CacheAuditOptions{
+		WorkspaceDir: ws,
+		ConfigDir:    customCfg,
+		NoLive:       true,
+	})
+	if err != nil {
+		t.Fatalf("AuditCache(merged): %v", err)
+	}
+	if len(repMerged.CoexistenceWarnings) != 3 {
+		t.Fatalf("expected 3 merged warnings across customCfg and homeCfg, got %+v", repMerged.CoexistenceWarnings)
+	}
+}
+
+func TestAuditCacheOmitsCoexistenceSectionWhenClean(t *testing.T) {
+	home := t.TempDir()
+	ws := t.TempDir()
+	homeCfg := filepath.Join(home, ".gemini", "config")
+	homePlugins := filepath.Join(homeCfg, "plugins")
+
+	writeAuditPluginFixture(t, homePlugins, "agy-dart", map[string]string{
+		"plugin.json": `{"name":"agy-dart"}`,
+	})
+	writeAuditPluginFixture(t, homePlugins, "agy-market", map[string]string{
+		"plugin.json": `{"name":"agy-market"}`,
+	})
+	writeAuditPluginFixture(t, homePlugins, "obsidian-prism", map[string]string{
+		"plugin.json": `{"name":"obsidian-prism"}`,
+	})
+	writeAuditPluginFixture(t, homePlugins, "tokless", map[string]string{
+		"plugin.json": `{"name":"tokless"}`,
+	})
+
+	env := config.MapEnv{
+		HomeDir: home,
+		CwdDir:  ws,
+		Vars:    map[string]string{"AGY_DART_CONFIG_PATH": filepath.Join(home, "missing.json")},
+	}
+	rep, err := AuditCache(context.Background(), env, CacheAuditOptions{
+		WorkspaceDir: ws,
+		ConfigDir:    homeCfg,
+		NoLive:       true,
+	})
+	if err != nil {
+		t.Fatalf("AuditCache: %v", err)
+	}
+	if len(rep.CoexistenceWarnings) != 0 {
+		t.Fatalf("expected 0 warnings, got %+v", rep.CoexistenceWarnings)
+	}
+	md := formatCacheAuditMarkdown(rep)
+	if strings.Contains(md, "### Plugin Coexistence Warnings") {
+		t.Fatalf("expected no Plugin Coexistence Warnings section when clean:\n%s", md)
+	}
+	rawJSON, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawJSON), "coexistenceWarnings") {
+		t.Fatalf("expected coexistenceWarnings omitted when empty: %s", string(rawJSON))
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"agy-dart/internal/buildinfo"
+	"agy-dart/internal/coexist"
 	"agy-dart/internal/config"
 	"agy-dart/internal/filters"
 	"agy-dart/internal/pathutil"
@@ -82,16 +83,19 @@ type TargetReport struct {
 	Error    string     `json:"error,omitempty"`
 }
 
+type CoexistenceWarning = coexist.Warning
+
 type DoctorReport struct {
-	OK             bool                           `json:"ok"`
-	Version        string                         `json:"version"`
-	Mode           ReadMode                       `json:"mode,omitempty"`
-	ToolLoading    ToolLoading                    `json:"toolLoading,omitempty"`
-	CutoffBytes    int                            `json:"cutoffBytes,omitempty"`
-	DBIntegrity    string                         `json:"dbIntegrity,omitempty"`
-	ProjectFilters *filters.FilterFileDiagnostics `json:"projectFilters,omitempty"`
-	GlobalFilters  *filters.FilterFileDiagnostics `json:"globalFilters,omitempty"`
-	Targets        []TargetReport                 `json:"targets"`
+	OK                  bool                           `json:"ok"`
+	Version             string                         `json:"version"`
+	Mode                ReadMode                       `json:"mode,omitempty"`
+	ToolLoading         ToolLoading                    `json:"toolLoading,omitempty"`
+	CutoffBytes         int                            `json:"cutoffBytes,omitempty"`
+	DBIntegrity         string                         `json:"dbIntegrity,omitempty"`
+	ProjectFilters      *filters.FilterFileDiagnostics `json:"projectFilters,omitempty"`
+	GlobalFilters       *filters.FilterFileDiagnostics `json:"globalFilters,omitempty"`
+	CoexistenceWarnings []CoexistenceWarning           `json:"coexistenceWarnings,omitempty"`
+	Targets             []TargetReport                 `json:"targets"`
 }
 
 type StatusReport struct {
@@ -805,6 +809,9 @@ func Doctor(_ context.Context, env config.Env, opts Options) (DoctorReport, erro
 	if gDiag.Exists {
 		rep.GlobalFilters = &gDiag
 	}
+	if warnings := coexist.ScanDirs(filepath.Dir(string(l.PluginRoot))); len(warnings) > 0 {
+		rep.CoexistenceWarnings = warnings
+	}
 
 	return rep, nil
 }
@@ -874,6 +881,18 @@ func Main(io proc.Stdio, env config.Env, opts Options) int {
 				(r.ProjectFilters == nil || !r.ProjectFilters.Exists ||
 					filters.NormalizeFilterPathKey(r.GlobalFilters.Path) != filters.NormalizeFilterPathKey(r.ProjectFilters.Path)) {
 				printDoctorFilterDiagSection(io.Out, "Global filters ", r.GlobalFilters)
+			}
+			if len(r.CoexistenceWarnings) > 0 {
+				_, _ = fmt.Fprintf(io.Out, "  Coexistence warnings (%d):\n", len(r.CoexistenceWarnings))
+				for _, w := range r.CoexistenceWarnings {
+					_, _ = fmt.Fprintf(io.Out, "    ! [%s] %s (%s): %s\n",
+						sanitizeDoctorTerminalText(w.Severity, 16),
+						sanitizeDoctorTerminalText(w.Plugin, 64),
+						sanitizeDoctorTerminalText(w.Kind, 48),
+						sanitizeDoctorTerminalText(w.Reason, 200),
+					)
+					_, _ = fmt.Fprintf(io.Out, "      -> %s\n", sanitizeDoctorTerminalText(w.Recommendation, 160))
+				}
 			}
 			if !r.OK {
 				return 1

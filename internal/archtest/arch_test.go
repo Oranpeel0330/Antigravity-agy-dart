@@ -29,6 +29,7 @@ var pkgLayer = map[string]int{
 	"agy-dart/internal/textdiff":     0,
 	"agy-dart/internal/cli":          0,
 	"agy-dart/internal/checkid":      0,
+	"agy-dart/internal/coexist":      0,
 	"agy-dart/internal/lease":        1,
 	"agy-dart/internal/keepalive":    1,
 	"agy-dart/internal/sqlite":       2,
