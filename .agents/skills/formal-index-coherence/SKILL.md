@@ -37,7 +37,7 @@ Run both checks when a diff touches any of these. Sync commit: `641dce9`
 
 ## Run the checks
 
-From the repo root. Needs Go 1.22+, Java 11+, git, and `tla2tools.jar`
+From the repo root. Needs Go 1.27.1+, Java 11+, git, and `tla2tools.jar`
 (TLC 2.19, TLA+ release v1.7.4 at https://github.com/tlaplus/tlaplus/releases; the first output line must read `TLC2 Version 2.19`). `run-tlc.go` checks `--jar`, then `TLA2TOOLS_JAR`, then `TLA2TOOLS`.
 
 ```powershell

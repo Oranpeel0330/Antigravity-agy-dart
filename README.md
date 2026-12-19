@@ -11,7 +11,7 @@
 Zero extra dependencies · Works automatically in the background · Built-in right-sidebar dashboard
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
-[![Go 1.26+ Pure Go](https://img.shields.io/badge/Go-1.26%2B_Pure_Go-00ADD8.svg)](go.mod)
+[![Go 1.27.1+ Pure Go](https://img.shields.io/badge/Go-1.27.1%2B_Pure_Go-00ADD8.svg)](go.mod)
 [![Security Policy](https://img.shields.io/badge/Security-Policy-818cf8.svg)](SECURITY.md)
 [![Glama MCP](https://glama.ai/mcp/servers/zou172866/Antigravity-agy-dart/badges/score.svg)](https://glama.ai/mcp/servers/zou172866/Antigravity-agy-dart)
 [![Clones](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/zou172866/repo-traffic-archive/main/badges/Antigravity-agy-dart.json)](https://github.com/zou172866/repo-traffic-archive)
@@ -75,20 +75,22 @@ Antigravity can occasionally re-review long chats in the background and quietly 
 
 ## How to Install
 
-Built as a **100% pure-Go (`CGO_ENABLED=0`) single binary** with an embedded SQLite FTS5 (Porter + Trigram) engine — zero Node.js runtime required. Requires **Go 1.26+** to build from source (or download a prebuilt binary from GitHub Releases).
+Built as a **100% pure-Go (`CGO_ENABLED=0`) single binary** with an embedded SQLite FTS5 (Porter + Trigram) engine — zero Node.js runtime required. Requires **Go 1.27.1+** to build from source (or download a prebuilt binary from GitHub Releases).
+
+> **Beta note**: `2.0.0-beta.1` is not tagged yet. Until the pure-Go rewrite merges into `main`, clone or build from a checkout of the Go v2 branch.
 
 ### Option 1: One-line terminal install (no clone needed)
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.ps1 | iex
+irm https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/main/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/v1.21.16/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zou172866/Antigravity-agy-dart/main/install.sh | sh
 ```
 
 ### Option 2: Let Antigravity install it
@@ -102,7 +104,7 @@ Clone https://github.com/zou172866/Antigravity-agy-dart.git to a temp folder, bu
 ### Option 3: Clone & install with custom flags
 
 ```powershell
-git clone --branch v1.21.16 --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
+git clone --depth 1 https://github.com/zou172866/Antigravity-agy-dart.git
 cd Antigravity-agy-dart
 
 # Windows PowerShell
@@ -162,7 +164,7 @@ agy-dart tool-loading eager         # All 12 tools eager-loaded
 If Antigravity fails during toolbox initialization with `building toolbox: tool "mcp_ide-tools_mcp_agy-dart_fast_apply_edits" advertises an invalid parameter schema ... at '/required': items at 1 and 2 are equal`, the host's `ide-tools` bridge is duplicating `toolSummary` in `/required`. Switch to lazy loading and restart Antigravity:
 
 ```bash
-node ~/.gemini/config/plugins/agy-dart/scripts/install.mjs tool-loading lazy
+agy-dart tool-loading lazy
 ```
 
 (Or remove `"tools"` / `"eager": true` under `mcpServers.fast` in `~/.gemini/config/plugins/agy-dart/mcp_config.json` and restart. See [skills/agy-dart/references/error-playbook.md](skills/agy-dart/references/error-playbook.md) for diagnostics.)
