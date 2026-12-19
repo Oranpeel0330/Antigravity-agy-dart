@@ -2,7 +2,6 @@ package sidecar
 
 import (
 	"agy-dart/internal/buildinfo"
-	"agy-dart/internal/coexist"
 	"agy-dart/internal/config"
 	"agy-dart/internal/handoff"
 	"agy-dart/internal/hostapi"
@@ -22,7 +21,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,6 +46,7 @@ type ServiceDeps struct {
 	OnRestart  func()
 	StreamPing time.Duration
 	StreamPoll time.Duration
+	StartedTs  int64
 }
 
 type Service struct {
@@ -72,11 +71,18 @@ func NewService(deps ServiceDeps) *Service {
 	if deps.StreamPoll <= 0 {
 		deps.StreamPoll = 1 * time.Second
 	}
+	startedTs := deps.StartedTs
+	if startedTs <= 0 {
+		startedTs = time.Now().UnixMilli()
+	}
 	s := &Service{
 		deps:      deps,
-		startedTs: time.Now().UnixMilli(),
+		startedTs: startedTs,
 		cliFilter: true,
 		readDedup: true,
+	}
+	if deps.DB != nil {
+		_ = store.SetMeta(deps.DB.Q, store.KeyAppStartTs(), s.startedTs)
 	}
 	if deps.Config != nil {
 		snap := deps.Config.Current()
@@ -289,32 +295,6 @@ func parseAutoFollowFlag(raw any) bool {
 	}
 }
 
-func resolveSessionScope(data map[string]any) (scope string, sess identity.SessionID) {
-	rawScope := strField(data, "scope")
-	convID := strField(data, "conversationId")
-	sessID := strField(data, "sessionId")
-	switch rawScope {
-	case "all", "lifetime":
-		return "lifetime", identity.SessionID("all")
-	case "app", "session":
-		return "app", identity.SessionID("app")
-	case "":
-		if sessID == "all" {
-			return "lifetime", identity.SessionID("all")
-		}
-		if sessID == "app" {
-			return "app", identity.SessionID("app")
-		}
-	}
-	if convID != "" {
-		return "conversation", identity.SessionID(convID)
-	}
-	if sessID != "" {
-		return "conversation", identity.SessionID(sessID)
-	}
-	return "conversation", identity.SessionID("default")
-}
-
 func (s *Service) handleHostSendMessage(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {
 	if s.deps.Host == nil {
 		return nil, errors.New("hostapi unavailable")
@@ -366,95 +346,6 @@ func (s *Service) handleHostGetMetadata(ctx context.Context, _ *http.Request, da
 		return nil, err
 	}
 	return hostConversationMetaFromDomain(meta), nil
-}
-
-func (s *Service) resolveToolLoading() string {
-	var snap config.Snapshot
-	if s.deps.Config != nil {
-		snap = s.deps.Config.Current()
-	} else {
-		snap = config.Load(s.deps.Env)
-	}
-	if snap.SourceOf("toolLoading") != config.SourceDefault && strings.TrimSpace(snap.ToolLoading) != "" {
-		return snap.ToolLoading
-	}
-	cfgDir := ""
-	if v, ok := s.deps.Env.Lookup("ANTIGRAVITY_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
-		cfgDir = strings.TrimSpace(v)
-	} else if v, ok := s.deps.Env.Lookup("GEMINI_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
-		cfgDir = strings.TrimSpace(v)
-	}
-	execPath, _ := os.Executable()
-	pluginDirs := coexist.DiscoverPluginDirs(coexist.DiscoverOptions{
-		HomeDir:   strings.TrimSpace(s.deps.Env.Home()),
-		ConfigDir: cfgDir,
-		ExecPath:  execPath,
-	})
-	if detected, ok := coexist.DetectToolLoadingFromMCPConfigs(pluginDirs); ok {
-		return detected
-	}
-	if strings.TrimSpace(snap.ToolLoading) != "" {
-		return snap.ToolLoading
-	}
-	return "fast-eager"
-}
-
-func (s *Service) handleStats(ctx context.Context, _ *http.Request, data map[string]any) (any, error) {
-	if err := validateStringFields(data, "scope", "conversationId", "sessionId", "cwd"); err != nil {
-		return nil, err
-	}
-	scope, sess := resolveSessionScope(data)
-	var sinceTs int64
-	if scope == "app" {
-		sinceTs = s.startedTs
-	}
-	toolLoading := s.resolveToolLoading()
-	var stats store.DBStats
-	var roi store.ROIReport
-	var netROI store.NetROIReport
-	if s.deps.DB != nil {
-		if st, err := s.deps.DB.Q.Stats(sess, sinceTs); err == nil {
-			stats = st
-		}
-		if r, err := s.deps.DB.Q.FeatureROI(sess, sinceTs); err == nil {
-			roi = r
-		}
-		if nr, err := s.deps.DB.Q.NetROIWithOptions(sess, sinceTs, store.NetROIOptions{
-			CurrentToolLoading: toolLoading,
-		}); err == nil {
-			netROI = nr
-		}
-	} else {
-		netROI = store.NetROIReport{
-			SessionID:          sess,
-			CurrentToolLoading: toolLoading,
-		}
-	}
-	if roi.Features == nil {
-		roi.Features = map[string]store.FeatureROIMetric{}
-	}
-	var qSnap quota.Snapshot
-	if s.deps.Quota != nil {
-		qSnap = s.deps.Quota.Snapshot(ctx)
-	}
-	s.mu.Lock()
-	paused := s.paused
-	cliFilter := s.cliFilter
-	readDedup := s.readDedup
-	s.mu.Unlock()
-	return StatsResponse{
-		OK:         true,
-		Scope:      scope,
-		SessionID:  string(sess),
-		Version:    buildinfo.Version,
-		Stats:      stats,
-		FeatureROI: roi,
-		NetROI:     netROI,
-		Quota:      qSnap,
-		Paused:     paused,
-		CLIFilter:  cliFilter,
-		ReadDedup:  readDedup,
-	}, nil
 }
 
 func (s *Service) handleDoctor(_ context.Context, _ *http.Request, _ map[string]any) (any, error) {

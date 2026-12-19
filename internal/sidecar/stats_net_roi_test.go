@@ -136,4 +136,93 @@ func TestSidecarStatsIncludesNetROIAndAppScope(t *testing.T) {
 			t.Fatalf("expected explicit eager override, got %+v", resp.NetROI)
 		}
 	})
+
+	t.Run("project_scoped_workspace_mcp_config", func(t *testing.T) {
+		home := t.TempDir()
+		ws := filepath.Join(t.TempDir(), "proj")
+		mcpPath := filepath.Join(ws, ".agents", "plugins", "agy-dart", "mcp_config.json")
+		if err := os.MkdirAll(filepath.Dir(mcpPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(mcpPath, []byte(`{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		svc, db := makeSvc(t, home, nil)
+		if err := store.SetMeta(db.Q, store.KeyTurnSeq(identity.ConvID("proj-1")), store.Timed[int64]{V: 1, Ts: time.Now().UnixMilli()}); err != nil {
+			t.Fatal(err)
+		}
+		resAny, err := svc.handleStats(t.Context(), nil, map[string]any{"scope": "all", "cwd": ws})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := resAny.(StatsResponse)
+		if resp.NetROI.CurrentToolLoading != "lazy" {
+			t.Fatalf("project-scoped mcp_config.json: CurrentToolLoading=%q, want lazy", resp.NetROI.CurrentToolLoading)
+		}
+		if resp.NetROI.StandingTaxTokensPerSession != store.DefaultLazyStandingTaxTokens {
+			t.Fatalf("StandingTaxTokensPerSession=%d, want %d", resp.NetROI.StandingTaxTokensPerSession, store.DefaultLazyStandingTaxTokens)
+		}
+	})
+
+	t.Run("scope_normalization_and_nil_db_defaults", func(t *testing.T) {
+		home := t.TempDir()
+		svc, db := makeSvc(t, home, nil)
+		if _, err := db.RecordEvent(store.Event{
+			SessionID:     identity.SessionID("sess-case"),
+			Kind:          "cli_filter",
+			Tool:          "run_command",
+			OK:            true,
+			Bytes:         4000,
+			SandboxBytes:  4000,
+			ReturnedBytes: 500,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		cases := []struct {
+			name      string
+			data      map[string]any
+			wantScope string
+			wantSess  string
+		}{
+			{"scope_APP", map[string]any{"scope": "APP"}, "app", "app"},
+			{"sessionId_APP", map[string]any{"sessionId": "APP"}, "app", "app"},
+			{"sessionId_lifetime", map[string]any{"sessionId": "lifetime"}, "lifetime", "all"},
+			{"scope_conversation_sessionId_all", map[string]any{"scope": "conversation", "sessionId": "all"}, "conversation", "default"},
+			{"preserve_non_reserved_case", map[string]any{"conversationId": "Conv-MixedCase"}, "conversation", "Conv-MixedCase"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				scope, sess := resolveSessionScope(tc.data)
+				if scope != tc.wantScope || string(sess) != tc.wantSess {
+					t.Fatalf("resolveSessionScope(%v) = (%q, %q), want (%q, %q)", tc.data, scope, sess, tc.wantScope, tc.wantSess)
+				}
+			})
+		}
+
+		resAny, err := svc.handleStats(t.Context(), nil, map[string]any{"scope": "conversation", "sessionId": "all"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := resAny.(StatsResponse)
+		if resp.Scope != "conversation" || resp.SessionID != "default" || resp.Stats.Calls != 0 {
+			t.Fatalf("scope=conversation sessionId=all must not return lifetime aggregate, got %+v", resp)
+		}
+
+		env := config.MapEnv{
+			HomeDir: home,
+			Vars:    map[string]string{"AGY_DART_CONFIG_PATH": filepath.Join(home, "missing.json")},
+		}
+		nilSvc := NewService(ServiceDeps{Config: config.NewProvider(env), Env: env})
+		nilAny, err := nilSvc.handleStats(t.Context(), nil, map[string]any{"scope": "all"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nilResp := nilAny.(StatsResponse)
+		if nilResp.NetROI.StandingTaxTokensPerSession != store.DefaultStandingTaxTokens ||
+			nilResp.NetROI.LazyStandingTaxTokensPerSession != store.DefaultLazyStandingTaxTokens ||
+			nilResp.NetROI.RecommendedToolLoading != "fast-eager" {
+			t.Fatalf("nil DB NetROI missing defaults: %+v", nilResp.NetROI)
+		}
+	})
 }

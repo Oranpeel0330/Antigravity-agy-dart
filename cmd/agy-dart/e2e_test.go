@@ -2,6 +2,9 @@ package main
 
 import (
 	"agy-dart/internal/buildinfo"
+	"agy-dart/internal/identity"
+	"agy-dart/internal/pathutil"
+	"agy-dart/internal/store"
 	"agy-dart/internal/utf8cap"
 	"bufio"
 	"bytes"
@@ -1139,6 +1142,128 @@ func TestE2EBinary(t *testing.T) {
 		measure10("hook stop (0-SQLite fast path)", false)
 		measure10("hook stop (with existing DB)", true)
 	})
+}
+
+func TestE2ECtxStatsAppMatchesSidecarPreSpawnEvents(t *testing.T) {
+	bin, _ := buildE2EBinary(t)
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "context.db")
+	cfgPath := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := isolatedEnv(tmp, dbPath, cfgPath,
+		"ANTIGRAVITY_LS_ADDRESS=127.0.0.1:19999",
+		"ANTIGRAVITY_CSRF_TOKEN=test-csrf",
+		"ANTIGRAVITY_SIDECAR_WEB_PORT=0",
+		"ANTIGRAVITY_SIDECAR_UI_TOKEN=test-ui-tok",
+		"AGY_DART_DISABLE_POPOUT_SPAWN=1",
+		"AGY_DART_DISABLE_LIVENESS_GUARD=1",
+	)
+	cmd := exec.Command(bin, "sidecar")
+	cmd.Dir = tmp
+	cmd.Env = env
+	listenRE := regexp.MustCompile(`\[sidecar\] listening on (127\.0\.0\.1:\d+)`)
+	outW := newLineMatchWriter(listenRE, 1, "http://")
+	cmd.Stdout = outW
+	var errBuf syncBuffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sidecar: %v", err)
+	}
+	waitDone := make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		outW.Flush()
+		waitDone <- err
+	}()
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		<-waitDone
+	})
+
+	var baseURL string
+	select {
+	case baseURL = <-outW.ch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out waiting for sidecar (stderr=%q)", errBuf.String())
+	}
+
+	db, err := store.Open(pathutil.Abs(dbPath), store.MustExist, store.ServerProfile)
+	if err != nil {
+		t.Fatalf("open sidecar db: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if _, err := db.RecordEvent(store.Event{
+		SessionID:     identity.SessionID("pre-spawn-sess"),
+		Kind:          "cli_filter",
+		Tool:          "run_command",
+		OK:            true,
+		Bytes:         4000,
+		SandboxBytes:  4000,
+		ReturnedBytes: 500,
+	}); err != nil {
+		_ = db.Close()
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	time.Sleep(50 * time.Millisecond)
+
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/stats", bytes.NewReader([]byte(`{"scope":"app"}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Sidecar-Token", "test-ui-tok")
+	client := &http.Client{Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/stats: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("POST /api/stats status %d: %s", resp.StatusCode, string(body))
+	}
+	var scResp struct {
+		Stats struct {
+			Calls        int64 `json:"calls"`
+			KeptOutBytes int64 `json:"keptOutBytes"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal(body, &scResp); err != nil {
+		t.Fatalf("decode sidecar stats: %v", err)
+	}
+	if scResp.Stats.Calls != 1 || scResp.Stats.KeptOutBytes != 3500 {
+		t.Fatalf("sidecar /api/stats(app) = %+v, want calls=1 keptOutBytes=3500", scResp.Stats)
+	}
+
+	mcpProc := startMCPBinary(t, bin, env, tmp, false, "mcp", "context")
+	defer mcpProc.closeAndAssertZeroStderr()
+	mcpProc.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "e2e", "version": "1.0"},
+	})
+	txt, _, isErr, _ := mcpProc.callToolFull("ctx_stats", map[string]any{"cwd": tmp, "sessionId": "app"})
+	if isErr {
+		t.Fatalf("ctx_stats(app) error: %s", txt)
+	}
+	var mcpResp struct {
+		Stats struct {
+			Calls        int64 `json:"calls"`
+			KeptOutBytes int64 `json:"keptOutBytes"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal([]byte(txt), &mcpResp); err != nil {
+		t.Fatalf("decode ctx_stats: %v (txt=%s)", err, txt)
+	}
+	if mcpResp.Stats.Calls != scResp.Stats.Calls || mcpResp.Stats.KeptOutBytes != scResp.Stats.KeptOutBytes {
+		t.Fatalf("ctx_stats(app)=%+v does not match sidecar /api/stats(app)=%+v", mcpResp.Stats, scResp.Stats)
+	}
 }
 
 func buildE2EBinary(t *testing.T) (bin string, repoRoot string) {

@@ -368,6 +368,10 @@ func KeySchemaVersion() MetaKey[string] {
 	return raw("schema_version")
 }
 
+func KeyAppStartTs() MetaKey[int64] {
+	return int64Str("app_start_ts")
+}
+
 func KeyWatchdogLease(c identity.ConvID) MetaKey[lease.Lease] {
 	return jsonOf[lease.Lease]("watchdog_lease:" + string(c))
 }

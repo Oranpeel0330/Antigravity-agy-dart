@@ -279,20 +279,20 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 	if confirmed {
 		snap = d.snapshotFor(string(cr.Logical()))
 	}
+	db, err := d.openStore()
+	if err != nil {
+		return mcp.Errorf("Tool error (ctx_stats): %v", err)
+	}
+
 	var sessionID identity.SessionID
 	var sinceTs int64
 	if isAggregate {
 		sessionID = identity.SessionID(rawSess)
 		if rawSess == "app" {
-			sinceTs = d.appStartTs()
+			sinceTs = d.appStartTs(db)
 		}
 	} else {
 		sessionID, _ = d.resolveSession(c, cr, false, args.SessionID, "")
-	}
-
-	db, err := d.openStore()
-	if err != nil {
-		return mcp.Errorf("Tool error (ctx_stats): %v", err)
 	}
 
 	if args.Reset {

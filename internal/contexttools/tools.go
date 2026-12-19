@@ -77,9 +77,14 @@ func (d Deps) now() time.Time {
 	return time.Now()
 }
 
-func (d Deps) appStartTs() int64 {
+func (d Deps) appStartTs(db *store.DB) int64 {
 	if d.AppStartTs > 0 {
 		return d.AppStartTs
+	}
+	if db != nil {
+		if ts, ok, err := store.GetMeta(db.Q, store.KeyAppStartTs()); err == nil && ok && ts > 0 {
+			return ts
+		}
 	}
 	if d.startedTs > 0 {
 		return d.startedTs
