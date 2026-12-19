@@ -581,7 +581,7 @@ func compactSlot(slot *store.VerificationSlot, minimal bool) *store.Verification
 	if minimal {
 		s.FailureExcerpt = ""
 		s.Summary = ""
-		s.Command = utf8cap.Truncate(s.Command, 64)
+		s.Command = utf8cap.CheckCommandPreview(s.Command, 64, s.CheckKey)
 		if len(s.UnresolvedFailures) > 0 {
 			s.UnresolvedFailures = nil
 		}
@@ -648,6 +648,42 @@ func compactCheckpointForBudget(cp *store.SessionCheckpoint, isOver func() bool)
 			}
 		}
 	}
+	for _, capBytes := range []int{120, 60, 0} {
+		for _, slot := range slots {
+			if slot == nil {
+				continue
+			}
+			for i := range slot.UnresolvedFailures {
+				if capBytes == 0 {
+					slot.UnresolvedFailures[i].Summary = ""
+				} else {
+					slot.UnresolvedFailures[i].Summary = utf8cap.Truncate(slot.UnresolvedFailures[i].Summary, capBytes)
+				}
+			}
+			if !isOver() {
+				return
+			}
+		}
+	}
+	for _, capBytes := range []int{96, 48} {
+		for _, slot := range slots {
+			if slot == nil {
+				continue
+			}
+			for i := range slot.UnresolvedFailures {
+				if slot.UnresolvedFailures[i].Command != "" {
+					slot.UnresolvedFailures[i].Command = utf8cap.CheckCommandPreview(
+						slot.UnresolvedFailures[i].Command,
+						capBytes,
+						slot.UnresolvedFailures[i].CheckKey,
+					)
+				}
+			}
+			if !isOver() {
+				return
+			}
+		}
+	}
 	for _, slot := range slots {
 		if slot != nil {
 			slot.FailureExcerpt = ""
@@ -655,6 +691,28 @@ func compactCheckpointForBudget(cp *store.SessionCheckpoint, isOver func() bool)
 			if !isOver() {
 				return
 			}
+		}
+	}
+	for _, capBytes := range []int{96, 64, 48} {
+		for _, slot := range slots {
+			if slot == nil || slot.Command == "" {
+				continue
+			}
+			slot.Command = utf8cap.CheckCommandPreview(slot.Command, capBytes, slot.CheckKey)
+			if !isOver() {
+				return
+			}
+		}
+	}
+	for _, slot := range slots {
+		if slot == nil {
+			continue
+		}
+		for i := range slot.UnresolvedFailures {
+			slot.UnresolvedFailures[i].Command = ""
+		}
+		if !isOver() {
+			return
 		}
 	}
 	for isOver() {

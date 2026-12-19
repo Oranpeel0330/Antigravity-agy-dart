@@ -43,8 +43,8 @@ var (
 	reRHFailedStatus        = regexp.MustCompile(`(?i)^(?:error|failed|failure|cancelled|canceled|aborted|denied|rejected|interrupted)$`)
 	reRHFailedNative        = regexp.MustCompile(`(?i)^\s*(?:error(?:\s+in\b|:)|ENOENT\b|EACCES\b|permission denied\b|(?:tool|read|operation)\s+(?:was\s+)?(?:failed|cancelled|canceled|denied)\b)`)
 	reRHUnconfirmedNotFound = regexp.MustCompile(`(?i)^\s*(?:no such file:|file not found:|open\s+[^:\r\n]+:\s*(?:no such file|permission denied)\b)`)
-	reRHSliceSection        = regexp.MustCompile(`(?m)^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)(?: \[[^\r\n]+\])?\r?$`)
-	reRHSliceLineHead       = regexp.MustCompile(`^## (Slice|Outline): (.+?) \((\d+) lines\)(?: \[[^\r\n]+\])?$`)
+	reRHSliceSection        = regexp.MustCompile(`^## (?:Slice|Outline): ([^\r\n]+?) \(\d+ lines\)( \[encoding: (?:utf-16le|utf-16be|gb18030), read-only\])?(?:\r?\n|$)`)
+	reRHSliceLineHead       = regexp.MustCompile(`^## (Slice|Outline): ([^\r\n]+?) \((\d+) lines\)( \[encoding: (?:utf-16le|utf-16be|gb18030), read-only\])?\r?$`)
 	reRHErrorLineHead       = regexp.MustCompile(`^## (Slice|Outline): (.+)$`)
 	reRHRangeHeader         = regexp.MustCompile(`^--- L(\d+)-L(\d+) \(of (\d+)\) ---$`)
 	reRHNumberedFirst       = regexp.MustCompile(`^\s*(\d+): `)
@@ -170,13 +170,14 @@ func matchesRHOpenedLog(meta readHistoryMeta, lm readHistoryLogMeta, fstat rhFil
 }
 
 type rhTarget struct {
-	name     string
-	paths    []string
-	identity []string
-	relative bool
-	grouped  bool
-	child    string
-	call     string
+	name          string
+	paths         []string
+	identity      []string
+	relative      bool
+	grouped       bool
+	child         string
+	call          string
+	mixedEncoding bool
 }
 
 type rhReadAnchor struct {
@@ -186,16 +187,17 @@ type rhReadAnchor struct {
 }
 
 type rhReceipt struct {
-	body  string
-	paths []string
-	base  string
-	time  *int64
-	step  *int
-	read  *rhReadAnchor
-	name  string
-	child string
-	rel   bool
-	group bool
+	body          string
+	paths         []string
+	base          string
+	time          *int64
+	step          *int
+	read          *rhReadAnchor
+	name          string
+	child         string
+	rel           bool
+	group         bool
+	mixedEncoding bool
 }
 
 type rhPair struct {
@@ -1039,7 +1041,7 @@ func rhSplitSliceSections(text string) []string {
 	return sections
 }
 
-func rhDeliveredBody(step map[string]any, target *rhTarget, cwd string) string {
+func rhDeliveredBody(step map[string]any, target *rhTarget, cwd string, plainOnly bool) string {
 	if rhFailedDelivery(step) {
 		return ""
 	}
@@ -1076,9 +1078,10 @@ func rhDeliveredBody(step map[string]any, target *rhTarget, cwd string) string {
 			var successful []string
 			var okPaths []string
 			seenPath := make(map[string]bool)
+			tagged := 0
 			for _, sec := range sections {
 				head := reRHSliceSection.FindStringSubmatch(sec)
-				if len(head) < 2 {
+				if len(head) < 3 || (plainOnly && head[2] != "") {
 					continue
 				}
 				if reRHSliceError.MatchString(sec) && !reRHSliceNumbered.MatchString(sec) {
@@ -1098,6 +1101,9 @@ func rhDeliveredBody(step map[string]any, target *rhTarget, cwd string) string {
 				if matchedExp == "" {
 					return ""
 				}
+				if head[2] != "" {
+					tagged++
+				}
 				if !seenPath[matchedExp] {
 					seenPath[matchedExp] = true
 					okPaths = append(okPaths, matchedExp)
@@ -1107,6 +1113,7 @@ func rhDeliveredBody(step map[string]any, target *rhTarget, cwd string) string {
 			if len(successful) == 0 {
 				return ""
 			}
+			target.mixedEncoding = tagged > 0 && tagged < len(successful)
 			target.paths = okPaths
 			if len(successful) != len(sections) {
 				txt = strings.Join(successful, "\n\n")
@@ -1351,7 +1358,7 @@ func rhMatchReply(b *rhBatch, step map[string]any, cwd string) (idx int, matched
 	return 0, false, true
 }
 
-func buildReadReceipt(planner map[string]any, callIdx int, result map[string]any, convID, wsKey, cwd string, ig *ignore.Matcher, message map[string]any) *rhReceipt {
+func buildReadReceipt(planner map[string]any, callIdx int, result map[string]any, convID, wsKey, cwd string, ig *ignore.Matcher, message map[string]any, plainOnly bool) *rhReceipt {
 	var target *rhTarget
 	var reportSummary string
 	if callIdx == groupBatchIndex {
@@ -1376,7 +1383,7 @@ func buildReadReceipt(planner map[string]any, callIdx int, result map[string]any
 			return nil
 		}
 	} else {
-		body = rhDeliveredBody(result, target, cwd)
+		body = rhDeliveredBody(result, target, cwd, plainOnly)
 		if body == "" {
 			return nil
 		}
@@ -1444,16 +1451,17 @@ func buildReadReceipt(planner map[string]any, callIdx int, result map[string]any
 		}
 	}
 	return &rhReceipt{
-		body:  body,
-		paths: target.paths,
-		base:  base,
-		time:  timePtr,
-		step:  stepPtr,
-		read:  read,
-		name:  target.name,
-		child: target.child,
-		rel:   target.relative,
-		group: target.grouped,
+		body:          body,
+		paths:         target.paths,
+		base:          base,
+		time:          timePtr,
+		step:          stepPtr,
+		read:          read,
+		name:          target.name,
+		child:         target.child,
+		rel:           target.relative,
+		group:         target.grouped,
+		mixedEncoding: target.mixedEncoding,
 	}
 }
 
@@ -1669,7 +1677,7 @@ func rhConfirmsOtherWorkspace(planner, call, result map[string]any, cwd string) 
 		return false
 	}
 	t := &rhTarget{name: dt.name, paths: dt.paths}
-	return rhDeliveredBody(result, t, dt.cwd) != ""
+	return rhDeliveredBody(result, t, dt.cwd, false) != ""
 }
 
 func rhStepIsCompactionBoundary(step map[string]any, tUpper string) bool {
@@ -1766,7 +1774,7 @@ func rhLatestMeasuredBoundary(turns []*rhMeasuredTurn) *rhMeasuredTurn {
 	return boundary
 }
 
-func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, convID, wsKey, cwd string, ig *ignore.Matcher, mirrors map[string]*rhMirrorEntry) (readHistoryLogMeta, []*rhPair, int64, int64, int64, bool, bool) {
+func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, convID, wsKey, cwd string, ig *ignore.Matcher, mirrors map[string]*rhMirrorEntry, plainSlices *[]*rhPair) (readHistoryLogMeta, []*rhPair, int64, int64, int64, bool, bool) {
 	f, err := os.Open(string(txPath))
 	if err != nil {
 		return readHistoryLogMeta{}, nil, -1, 0, 0, false, false
@@ -1836,7 +1844,7 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 							if dChild, _, dOk := rhHostDelivery(step, convID); dOk {
 								if launch := pendingLaunches[dChild]; launch != nil && rhSameCwd(cwd, strMapStr(step, "cwd")) {
 									verified = true
-									rec := buildReadReceipt(launch.planner, launch.callIdx, launch.result, convID, wsKey, cwd, ig, step)
+									rec := buildReadReceipt(launch.planner, launch.callIdx, launch.result, convID, wsKey, cwd, ig, step, false)
 									if rec != nil {
 										proof := rhSha256Hex(launch.plannerRaw, launch.resultRaw)
 										msgProof := rhSha256Hex(rawTrim)
@@ -1904,7 +1912,7 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 										}
 									}
 								}
-								rec := buildReadReceipt(batch.planner, idx, step, convID, wsKey, cwd, ig, nil)
+								rec := buildReadReceipt(batch.planner, idx, step, convID, wsKey, cwd, ig, nil, false)
 								if rec != nil {
 									var tMs int64
 									var hasT bool
@@ -1926,6 +1934,22 @@ func scanTranscriptFileForRH(txPath pathutil.Abs, location int, isCompact bool, 
 										batch.receipts = append(batch.receipts, pair)
 									} else {
 										pairs = append(pairs, pair)
+									}
+									if rec.mixedEncoding && plainSlices != nil {
+										if plain := buildReadReceipt(batch.planner, idx, step, convID, wsKey, cwd, ig, nil, true); plain != nil {
+											oldView := &rhPair{
+												base:      plain.base,
+												read:      plain.read,
+												preferred: pair,
+												timeMs:    tMs,
+												hasTime:   hasT,
+												step:      rec.step,
+												relative:  rec.rel,
+												ref:       ref,
+											}
+											pairs = append(pairs, oldView)
+											*plainSlices = append(*plainSlices, oldView)
+										}
 									}
 								}
 								if idx == groupBatchIndex {
@@ -2065,6 +2089,7 @@ func indexReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoo
 
 	ig := ignore.Load(cwd, ignore.ProfileWalk)
 	mirrors := make(map[string]*rhMirrorEntry)
+	var plainSlices []*rhPair
 
 	type scannedFile struct {
 		lm           readHistoryLogMeta
@@ -2075,7 +2100,7 @@ func indexReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoo
 	var scanned []scannedFile
 	var latestCheckpointTime int64
 	for _, loc := range locs {
-		lm, pairs, boundary, boundaryTime, fileCpTime, fileAmb, ok := scanTranscriptFileForRH(loc.path, loc.location, loc.isCompact, string(convID), wsKey, cwd, ig, mirrors)
+		lm, pairs, boundary, boundaryTime, fileCpTime, fileAmb, ok := scanTranscriptFileForRH(loc.path, loc.location, loc.isCompact, string(convID), wsKey, cwd, ig, mirrors, &plainSlices)
 		if !ok {
 			continue
 		}
@@ -2129,6 +2154,26 @@ func indexReadHistory(db *store.DB, convID identity.ConvID, cwd string, extraRoo
 
 	if len(filePairs) > 0 {
 		reconcileRHOccurrences(filePairs)
+		if len(filePairs) > 1 && len(plainSlices) > 0 {
+			complete := make(map[string]*rhPair)
+			for _, p := range plainSlices {
+				if p.occurrence != "" && p.preferred != nil && p.preferred.occurrence != "" {
+					complete[p.occurrence] = p.preferred
+				}
+			}
+			for _, pairs := range filePairs {
+				for _, p := range pairs {
+					full := complete[p.occurrence]
+					if full == nil || p.preferred != nil {
+						continue
+					}
+					sameStep := (p.step == nil && full.step == nil) || (p.step != nil && full.step != nil && *p.step == *full.step)
+					if p.hasTime == full.hasTime && p.timeMs == full.timeMs && sameStep {
+						p.preferred = full
+					}
+				}
+			}
+		}
 	}
 
 	var finalLogs []readHistoryLogMeta
@@ -2411,9 +2456,19 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 				continue
 			}
 		}
-		rec := buildReadReceipt(planner, int(callIdx64), result, string(convID), meta.Ws, cwd, ig, message)
+		rec := buildReadReceipt(planner, int(callIdx64), result, string(convID), meta.Ws, cwd, ig, message, false)
 		if rec == nil {
 			continue
+		}
+		var indexedBase string
+		if it.n < len(it.log.Handles) && len(it.log.Handles[it.n]) > 0 {
+			indexedBase = it.log.Handles[it.n][0]
+		}
+		if rec.mixedEncoding && indexedBase != rec.base {
+			rec = buildReadReceipt(planner, int(callIdx64), result, string(convID), meta.Ws, cwd, ig, nil, true)
+			if rec == nil || (indexedBase != "" && indexedBase != rec.base) {
+				continue
+			}
 		}
 		pathKey := strings.Join(rec.paths, "\x00")
 		if len(rec.paths) > 0 && !checkedPaths[pathKey] {
@@ -2485,6 +2540,39 @@ func loadDeliveredReads(db *store.DB, convID identity.ConvID, cwd, requestedSour
 	return out
 }
 
+func rhChunkReceipt(text string) []store.Chunk {
+	if strings.HasPrefix(text, "## Slice: ") || strings.HasPrefix(text, "## Outline: ") {
+		secs := rhSplitSliceSections(text)
+		if len(secs) >= 2 {
+			allSlice := true
+			for _, sec := range secs {
+				if !reRHSliceSection.MatchString(sec) {
+					allSlice = false
+					break
+				}
+			}
+			if allSlice {
+				var out []store.Chunk
+				for _, sec := range secs {
+					trimmed := strings.TrimRight(sec, "\r\n")
+					if trimmed == "" {
+						continue
+					}
+					part := store.ChunkContentDetailed(trimmed, readHistoryChunkBytes, "", nil)
+					for _, ch := range part {
+						ch.Ord = len(out)
+						out = append(out, ch)
+					}
+				}
+				if len(out) > 0 {
+					return out
+				}
+			}
+		}
+	}
+	return store.ChunkContentDetailed(text, readHistoryChunkBytes, "", nil)
+}
+
 // searchReadHistory searches delivered pre-compaction read receipts using UTF-8-safe chunking
 // and occurrence-scoped sourceIds, respecting offset/limit pagination and current path visibility.
 func searchReadHistory(db *store.DB, convID identity.ConvID, cwd, sourceID string, queries []string, offset, limit int, existingMatches int, extraRoots []pathutil.Abs, includeDefault bool) (hits []store.Hit, totalAdded int) {
@@ -2527,7 +2615,7 @@ func searchReadHistory(db *store.DB, convID identity.ConvID, cwd, sourceID strin
 			label = item.contentLabel
 		}
 		text := strings.ReplaceAll(item.body, "\r\n", "\n")
-		chunks := store.ChunkContentDetailed(text, readHistoryChunkBytes, "", nil)
+		chunks := rhChunkReceipt(text)
 		searchPos := 0
 		for i, ch := range chunks {
 			start := -1
@@ -2576,7 +2664,7 @@ func expandReadHistoryWindow(db *store.DB, convID identity.ConvID, cwd, sourceID
 			label = item.contentLabel
 		}
 		text := strings.ReplaceAll(item.body, "\r\n", "\n")
-		rawChunks := store.ChunkContentDetailed(text, readHistoryChunkBytes, "", nil)
+		rawChunks := rhChunkReceipt(text)
 		if ord < 0 || ord >= len(rawChunks) {
 			return nil, false
 		}
