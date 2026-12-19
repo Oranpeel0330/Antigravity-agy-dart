@@ -235,19 +235,22 @@ func extractFileDumpTargets(cmdAfterVerb, verb string) []string {
 	return targets
 }
 
+const antigravityMaxReadLines = 800
+
 type readCtx struct {
-	rt         *Runtime
-	call       Call
-	db         *store.DB
-	abs        pathutil.Abs
-	relPosix   string
-	info       os.FileInfo
-	startLine  int
-	endLine    int
-	hasRange   bool
-	isViewFile bool
-	isClaude   bool
-	nowMs      int64
+	rt           *Runtime
+	call         Call
+	db           *store.DB
+	abs          pathutil.Abs
+	relPosix     string
+	info         os.FileInfo
+	startLine    int
+	endLine      int
+	dedupEndLine int
+	hasRange     bool
+	isViewFile   bool
+	isClaude     bool
+	nowMs        int64
 }
 
 func handleReadSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
@@ -295,23 +298,37 @@ func handleReadSlow(rt *Runtime, c Call, db *store.DB) PreToolVerdict {
 	if startLine < 1 {
 		startLine = 1
 	}
+	if hasEnd && endLine > 0 && endLine < startLine {
+		return Allow()
+	}
 	if !hasEnd || endLine <= 0 {
 		endLine = -1
 	}
 
+	isViewFile := c.Tool.Name == "view_file"
+	isClaude := c.Dialect == ClaudeCode
+	dedupEndLine := endLine
+	if !isClaude && !isViewFile && endLine == -1 {
+		maxLine := startLine + antigravityMaxReadLines - 1
+		if fileHasMoreThanLines(string(abs), maxLine) {
+			dedupEndLine = maxLine
+		}
+	}
+
 	rc := readCtx{
-		rt:         rt,
-		call:       c,
-		db:         db,
-		abs:        abs,
-		relPosix:   relPosix,
-		info:       info,
-		startLine:  startLine,
-		endLine:    endLine,
-		hasRange:   hasStart || hasEnd,
-		isViewFile: c.Tool.Name == "view_file",
-		isClaude:   c.Dialect == ClaudeCode,
-		nowMs:      rt.Now(),
+		rt:           rt,
+		call:         c,
+		db:           db,
+		abs:          abs,
+		relPosix:     relPosix,
+		info:         info,
+		startLine:    startLine,
+		endLine:      endLine,
+		dedupEndLine: dedupEndLine,
+		hasRange:     hasStart || hasEnd,
+		isViewFile:   isViewFile,
+		isClaude:     isClaude,
+		nowMs:        rt.Now(),
 	}
 
 	checks := []func(readCtx) (PreToolVerdict, bool){
@@ -340,7 +357,7 @@ func checkReadDedup(rc readCtx) (PreToolVerdict, bool) {
 		SessionID: rc.call.ID.Session,
 		FilePath:  rc.abs,
 		StartLine: rc.startLine,
-		EndLine:   rc.endLine,
+		EndLine:   rc.dedupEndLine,
 		MtimeMs:   float64(rc.info.ModTime().UnixMilli()),
 		FileSize:  rc.info.Size(),
 	}
@@ -378,7 +395,7 @@ func checkReadDedup(rc readCtx) (PreToolVerdict, bool) {
 		return PreToolVerdict{}, false
 	}
 	_ = rc.db.ArmReadBypass(rk)
-	reason := fmt.Sprintf("Duplicate read blocked for %s (lines %d..%d unchanged in context). Re-run the exact same read to bypass.", rc.relPosix, rc.startLine, rc.endLine)
+	reason := fmt.Sprintf("Duplicate read blocked for %s (lines %d..%d unchanged in context). Re-run the exact same read to bypass.", rc.relPosix, rc.startLine, rc.dedupEndLine)
 	recordHookEvent(rc.db, rc.call, "dedup", rc.call.Tool.Name, "read_dedup", string(rc.abs), true, nativeReadRawBytes(rc, nil), int64(len(reason)))
 	return Deny(reason), true
 }
@@ -391,7 +408,7 @@ func checkDiffRead(rc readCtx) (PreToolVerdict, bool) {
 		SessionID: rc.call.ID.Session,
 		FilePath:  rc.abs,
 		StartLine: rc.startLine,
-		EndLine:   rc.endLine,
+		EndLine:   rc.dedupEndLine,
 	}
 	maxAge := int64(rc.rt.Config.DiffReadMaxAgeMs)
 	if maxAge <= 0 {
@@ -429,7 +446,7 @@ func checkDiffRead(rc readCtx) (PreToolVerdict, bool) {
 		SessionID: rc.call.ID.Session,
 		FilePath:  rc.abs,
 		StartLine: rc.startLine,
-		EndLine:   rc.endLine,
+		EndLine:   rc.dedupEndLine,
 		SHA256:    currSHA,
 		MtimeMs:   float64(rc.info.ModTime().UnixMilli()),
 		FileSize:  rc.info.Size(),
@@ -716,7 +733,7 @@ func recordAllowedRead(rc readCtx) {
 			SessionID:         rc.call.ID.Session,
 			FilePath:          string(rc.abs),
 			StartLine:         rc.startLine,
-			EndLine:           rc.endLine,
+			EndLine:           rc.dedupEndLine,
 			MtimeMs:           mtimeMs,
 			FileSize:          rc.info.Size(),
 			ByteEst:           rc.info.Size(),
@@ -733,7 +750,7 @@ func recordAllowedRead(rc readCtx) {
 				SessionID: rc.call.ID.Session,
 				FilePath:  rc.abs,
 				StartLine: rc.startLine,
-				EndLine:   rc.endLine,
+				EndLine:   rc.dedupEndLine,
 				SHA256:    hex.EncodeToString(sum[:]),
 				MtimeMs:   mtimeMs,
 				FileSize:  rc.info.Size(),
@@ -742,6 +759,34 @@ func recordAllowedRead(rc readCtx) {
 				UpdatedTs: rc.nowMs,
 				ReadStep:  readStep,
 			})
+		}
+	}
+}
+
+func fileHasMoreThanLines(path string, maxLines int) bool {
+	if maxLines <= 0 {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+
+	var buf [32 * 1024]byte
+	newlines := 0
+	for {
+		n, rErr := f.Read(buf[:])
+		for i := 0; i < n; i++ {
+			if newlines >= maxLines {
+				return true
+			}
+			if buf[i] == '\n' {
+				newlines++
+			}
+		}
+		if rErr != nil {
+			return false
 		}
 	}
 }
