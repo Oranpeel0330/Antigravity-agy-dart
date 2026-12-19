@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"agy-dart/internal/identity"
 	"agy-dart/internal/proc"
@@ -336,5 +337,26 @@ func TestRemoteCooldownBurstAndCircuitBreaker(t *testing.T) {
 	}
 	if r.State() != BreakerClosed {
 		t.Fatalf("expected BreakerClosed after recovery, got %s", r.State())
+	}
+}
+
+func TestCooldownKeyUTF8BoundaryAndCollisionSafety(t *testing.T) {
+	lim := NewLimiter()
+	prefix := strings.Repeat("中", 21) // 63 bytes
+	longA := prefix + "甲-suffix-1"
+	longB := prefix + "甲-suffix-2"
+	keyA := lim.cooldownKey(EventStall, longA)
+	keyB := lim.cooldownKey(EventStall, longB)
+	if !strings.Contains(keyA, "中") || !strings.HasPrefix(keyA, "stall:") {
+		t.Fatalf("unexpected keyA: %q", keyA)
+	}
+	if convPart := strings.TrimPrefix(keyA, "stall:"); len(convPart) > 64 {
+		t.Fatalf("cooldown conv key exceeded 64 bytes: %d (%q)", len(convPart), convPart)
+	}
+	if keyA == keyB {
+		t.Fatalf("distinct long conv IDs collided on cooldown key: %q", keyA)
+	}
+	if !utf8.ValidString(keyA) || !utf8.ValidString(keyB) {
+		t.Fatalf("cooldown key contains invalid UTF-8: %q / %q", keyA, keyB)
 	}
 }
