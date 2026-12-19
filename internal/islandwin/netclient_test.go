@@ -426,6 +426,109 @@ func TestSseCapAndCancel(t *testing.T) {
 		}
 	})
 
+	t.Run("ShortStreamBackoffEscalates", func(t *testing.T) {
+		var mu sync.Mutex
+		var hits []time.Time
+		done := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/island-stream" {
+				http.NotFound(w, r)
+				return
+			}
+			mu.Lock()
+			hits = append(hits, time.Now())
+			n := len(hits)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if n == 4 {
+				close(done)
+			}
+		}))
+		defer srv.Close()
+
+		host, port := hostPort(t, srv.URL)
+		c := NewNetClient(host, port, "", nil)
+		c.StartStream(true, "")
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for 4 short-lived stream attempts")
+		}
+		c.Stop()
+
+		mu.Lock()
+		defer mu.Unlock()
+		gap1 := hits[1].Sub(hits[0])
+		gap2 := hits[2].Sub(hits[1])
+		gap3 := hits[3].Sub(hits[2])
+		// Immediate 200+EOF must escalate (base 350ms -> 750ms -> 1150ms, ±20% jitter)
+		// instead of dropping the first wait or resetting to 350ms on every attempt.
+		if gap1 < 250*time.Millisecond || gap2 < 550*time.Millisecond || gap3 < 850*time.Millisecond {
+			t.Fatalf("short-lived stream did not escalate backoff: gap1=%v gap2=%v gap3=%v", gap1, gap2, gap3)
+		}
+	})
+
+	t.Run("JitterBoundedAndHealthyStreamResetsBackoff", func(t *testing.T) {
+		const base = 1000 * time.Millisecond
+		seen := make(map[time.Duration]bool)
+		for i := 0; i < 32; i++ {
+			d := jitterDuration(base)
+			if d < 800*time.Millisecond || d > 1200*time.Millisecond {
+				t.Fatalf("jitterDuration(%v) = %v, want [800ms, 1200ms]", base, d)
+			}
+			seen[d] = true
+		}
+		if len(seen) < 2 {
+			t.Fatalf("jitterDuration produced only %d distinct value(s) across 32 draws", len(seen))
+		}
+
+		var mu sync.Mutex
+		var hits []time.Time
+		done := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/island-stream" {
+				http.NotFound(w, r)
+				return
+			}
+			mu.Lock()
+			hits = append(hits, time.Now())
+			n := len(hits)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			switch n {
+			case 3:
+				// Hold the 3rd stream open past streamHealthyWindow so backoff resets.
+				time.Sleep(80 * time.Millisecond)
+			case 4:
+				close(done)
+			}
+		}))
+		defer srv.Close()
+
+		host, port := hostPort(t, srv.URL)
+		c := NewNetClient(host, port, "", nil)
+		c.streamHealthyWindow = 50 * time.Millisecond
+		c.StartStream(true, "")
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for healthy-reset stream attempts")
+		}
+		c.Stop()
+
+		mu.Lock()
+		defer mu.Unlock()
+		gapAfterHealthy := hits[3].Sub(hits[2]) - 80*time.Millisecond
+		if gapAfterHealthy > 500*time.Millisecond {
+			t.Fatalf("backoff did not reset after healthy stream: wait=%v (want <= 500ms)", gapAfterHealthy)
+		}
+	})
+
 	t.Run("IPv6Host", func(t *testing.T) {
 		c := NewNetClient("::1", 8765, "", nil)
 		defer c.Stop()

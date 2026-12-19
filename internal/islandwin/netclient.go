@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"strconv"
@@ -26,15 +27,16 @@ const (
 )
 
 const (
-	streamBackoffStart   = 350 * time.Millisecond
-	streamBackoffStep    = 400 * time.Millisecond
-	streamBackoffMax     = 5000 * time.Millisecond
-	legacyPollInterval   = 1500 * time.Millisecond
-	snapshotFetchTimeout = 2500 * time.Millisecond
-	defaultPostTimeout   = 2500 * time.Millisecond
-	minPostTimeoutMs     = 500
-	streamConnectTimeout = 5 * time.Second
-	streamIdleTimeout    = 35 * time.Second
+	streamBackoffStart    = 350 * time.Millisecond
+	streamBackoffStep     = 400 * time.Millisecond
+	streamBackoffMax      = 5000 * time.Millisecond
+	streamHealthyDuration = 5 * time.Second
+	legacyPollInterval    = 1500 * time.Millisecond
+	snapshotFetchTimeout  = 2500 * time.Millisecond
+	defaultPostTimeout    = 2500 * time.Millisecond
+	minPostTimeoutMs      = 500
+	streamConnectTimeout  = 5 * time.Second
+	streamIdleTimeout     = 35 * time.Second
 	streamReadChunkBytes  = 4096
 	maxPendingPostResults = 64
 )
@@ -286,9 +288,10 @@ type NetClient struct {
 
 	dedupe SnapshotDeduplicator
 
-	streamMu      sync.Mutex
-	streamCancel  context.CancelFunc
-	streamStarted bool
+	streamMu            sync.Mutex
+	streamCancel        context.CancelFunc
+	streamStarted       bool
+	streamHealthyWindow time.Duration
 
 	eventMu sync.Mutex
 	events  []NetEvent
@@ -322,10 +325,11 @@ func NewNetClient(host string, port uint16, token string, onNotify func()) *NetC
 				return http.ErrUseLastResponse
 			},
 		},
-		rootCtx:    ctx,
-		rootCancel: cancel,
-		wake:       make(chan struct{}, 1),
-		autoFollow: true,
+		rootCtx:             ctx,
+		rootCancel:          cancel,
+		wake:                make(chan struct{}, 1),
+		autoFollow:          true,
+		streamHealthyWindow: streamHealthyDuration,
 	}
 	if c.enabled {
 		c.baseURL = "http://" + net.JoinHostPort(host, strconv.Itoa(int(port)))
@@ -459,14 +463,17 @@ func (c *NetClient) retarget() {
 	c.dedupe.Reset()
 	c.streamGen.Add(1)
 	c.abortActiveStream()
-	c.signalWake()
 	c.streamMu.Lock()
 	start := !c.streamStarted
 	if start {
 		c.streamStarted = true
 	}
 	c.streamMu.Unlock()
-	if start && !c.spawn(c.streamLoop) {
+	if !start {
+		c.signalWake()
+		return
+	}
+	if !c.spawn(c.streamLoop) {
 		c.streamMu.Lock()
 		c.streamStarted = false
 		c.streamMu.Unlock()
@@ -599,6 +606,24 @@ func (c *NetClient) PostJSONTaggedAsync(reqID int, route string, jsonBody string
 	})
 }
 
+func (c *NetClient) healthyWindow() time.Duration {
+	if c.streamHealthyWindow > 0 {
+		return c.streamHealthyWindow
+	}
+	return streamHealthyDuration
+}
+
+func jitterDuration(base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	spread := base / 5
+	if spread <= 0 {
+		return base
+	}
+	return base - spread + time.Duration(rand.Int64N(int64(2*spread+1)))
+}
+
 func (c *NetClient) streamLoop() {
 	backoff := streamBackoffStart
 	for !c.stopped.Load() {
@@ -612,10 +637,14 @@ func (c *NetClient) streamLoop() {
 			cancel()
 			continue
 		}
+		select {
+		case <-c.wake:
+		default:
+		}
 		c.streamCancel = cancel
 		c.streamMu.Unlock()
 
-		supported, connected, hadError := c.runStream(ctx, cancel, myGen, buildStatePath("/api/island-stream", af, locked))
+		supported, connected, hadError, openFor := c.runStream(ctx, cancel, myGen, buildStatePath("/api/island-stream", af, locked))
 
 		c.streamMu.Lock()
 		c.streamCancel = nil
@@ -629,7 +658,7 @@ func (c *NetClient) streamLoop() {
 			backoff = streamBackoffStart
 			continue
 		}
-		if connected {
+		if connected && openFor >= c.healthyWindow() {
 			backoff = streamBackoffStart
 		}
 
@@ -651,7 +680,7 @@ func (c *NetClient) streamLoop() {
 			c.pushEvent(NetEvent{Kind: NetEventError})
 		}
 
-		c.waitWake(backoff)
+		c.waitWake(jitterDuration(backoff))
 		if c.streamGen.Load() == myGen {
 			backoff += streamBackoffStep
 			if backoff > streamBackoffMax {
@@ -666,14 +695,14 @@ func (c *NetClient) streamLoop() {
 // runStream holds one SSE connection open until EOF, error, idle timeout or
 // cancellation. supported is false on 404/405; connected is true once a 2xx
 // response arrived; hadError is true for failures not caused by Stop or a
-// target change.
-func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, myGen int64, path string) (supported, connected, hadError bool) {
+// target change; openFor is how long a connected stream remained open.
+func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, myGen int64, path string) (supported, connected, hadError bool, openFor time.Duration) {
 	supported = true
 	live := func() bool { return !c.stopped.Load() && c.streamGen.Load() == myGen }
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
-		return supported, false, live()
+		return supported, false, live(), 0
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	if c.token != "" {
@@ -687,18 +716,19 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return supported, false, live()
+		return supported, false, live(), 0
 	}
 	defer resp.Body.Close()
 
 	switch {
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed:
-		return false, false, false
+		return false, false, false, 0
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
-		return supported, false, live()
+		return supported, false, live(), 0
 	}
 
 	connected = true
+	openedAt := time.Now()
 	var parser SseParser
 	buf := make([]byte, streamReadChunkBytes)
 	for live() {
@@ -715,13 +745,13 @@ func (c *NetClient) runStream(ctx context.Context, cancel context.CancelFunc, my
 			}
 		}
 		if rerr == io.EOF {
-			return supported, connected, false
+			return supported, connected, false, time.Since(openedAt)
 		}
 		if rerr != nil {
-			return supported, connected, live()
+			return supported, connected, live(), time.Since(openedAt)
 		}
 	}
-	return supported, connected, false
+	return supported, connected, false, time.Since(openedAt)
 }
 
 // Stop cancels every request, waits for all background goroutines and closes
