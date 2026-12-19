@@ -138,7 +138,11 @@ func AuditCache(_ context.Context, env config.Env, opts CacheAuditOptions) (Cach
 
 	cfgDir := strings.TrimSpace(opts.ConfigDir)
 	if cfgDir == "" {
-		if home := strings.TrimSpace(env.Home()); home != "" {
+		if v, ok := env.Lookup("ANTIGRAVITY_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
+			cfgDir = strings.TrimSpace(v)
+		} else if v, ok := env.Lookup("GEMINI_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
+			cfgDir = strings.TrimSpace(v)
+		} else if home := strings.TrimSpace(env.Home()); home != "" {
 			cfgDir = filepath.Join(home, ".gemini", "config")
 		}
 	}

@@ -304,3 +304,61 @@ func TestAuditCacheDetectsToolLoadingFromMCPConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestAuditCacheConfigDirEnvAutoDetection(t *testing.T) {
+	cases := []struct {
+		name      string
+		envKey    string
+		wantMode  string
+		writeHome bool
+	}{
+		{
+			name:      "ANTIGRAVITY_CONFIG_DIR",
+			envKey:    "ANTIGRAVITY_CONFIG_DIR",
+			wantMode:  "lazy",
+			writeHome: true,
+		},
+		{
+			name:      "GEMINI_CONFIG_DIR",
+			envKey:    "GEMINI_CONFIG_DIR",
+			wantMode:  "lazy",
+			writeHome: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			ws := t.TempDir()
+			customCfg := filepath.Join(t.TempDir(), "custom-cfg")
+			if tc.writeHome {
+				writeAuditPluginFixture(t, filepath.Join(home, ".gemini", "config", "plugins"), "agy-dart", map[string]string{
+					"plugin.json":     `{"name":"agy-dart"}`,
+					"mcp_config.json": `{"mcpServers":{"fast":{"tools":{"batch_search":{"eager":true}}},"context":{"tools":{"ctx_search":{"eager":true}}}}}`,
+				})
+			}
+			writeAuditPluginFixture(t, filepath.Join(customCfg, "plugins"), "agy-dart", map[string]string{
+				"plugin.json":     `{"name":"agy-dart"}`,
+				"mcp_config.json": `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`,
+			})
+			env := config.MapEnv{
+				HomeDir: home,
+				CwdDir:  ws,
+				Vars: map[string]string{
+					"AGY_DART_CONFIG_PATH": filepath.Join(home, "missing.json"),
+					tc.envKey:              customCfg,
+				},
+			}
+			rep, err := AuditCache(context.Background(), env, CacheAuditOptions{
+				WorkspaceDir: ws,
+				NoLive:       true,
+			})
+			if err != nil {
+				t.Fatalf("AuditCache: %v", err)
+			}
+			if rep.ToolLoading != tc.wantMode {
+				t.Fatalf("%s: ToolLoading=%q, want %q", tc.envKey, rep.ToolLoading, tc.wantMode)
+			}
+		})
+	}
+}
