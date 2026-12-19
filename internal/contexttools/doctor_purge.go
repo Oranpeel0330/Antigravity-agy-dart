@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"agy-dart/internal/coexist"
 	"agy-dart/internal/config"
 	"agy-dart/internal/filters"
 	"agy-dart/internal/mcp"
@@ -257,6 +258,8 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		"tools":    sandbox.DetectRuntimes(),
 	}
 
+	coexistWarnings := coexist.ScanDirs(coexist.DiscoverPluginDirs(discoverOptionsFromDeps(d, string(cr.Logical())))...)
+
 	fields := stablejson.Ordered{
 		{Key: "doctor", Value: doctorObj},
 		{Key: "features", Value: features},
@@ -270,6 +273,11 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 		{Key: "projectFilters", Value: projectFilters},
 		{Key: "globalFilters", Value: globalFilters},
 		{Key: "runtimes", Value: runtimes},
+	}
+	coexistIdx := -1
+	if len(coexistWarnings) > 0 {
+		coexistIdx = len(fields)
+		fields = append(fields, stablejson.Field{Key: "coexistenceWarnings", Value: coexistWarnings})
 	}
 
 	doctorTooLarge := func() bool {
@@ -302,6 +310,19 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 				}
 			}
 		}
+		if doctorTooLarge() && coexistIdx >= 0 {
+			trimmedCW := append([]coexist.Warning(nil), coexistWarnings...)
+			for i := range trimmedCW {
+				trimmedCW[i].Reason = truncateDoctorStr(trimmedCW[i].Reason, 96)
+				trimmedCW[i].Recommendation = truncateDoctorStr(trimmedCW[i].Recommendation, 96)
+				trimmedCW[i].Path = truncateDoctorStr(trimmedCW[i].Path, 96)
+			}
+			fields[coexistIdx].Value = trimmedCW
+			for len(trimmedCW) > 0 && doctorTooLarge() {
+				trimmedCW = trimmedCW[:len(trimmedCW)-1]
+				fields[coexistIdx].Value = trimmedCW
+			}
+		}
 		if doctorTooLarge() {
 			memObj["dir"] = utf8cap.Truncate(memDir, 64)
 		}
@@ -324,6 +345,9 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 			{Key: "globalFiltersRejected", Value: gDiag.RejectedCount},
 			{Key: "uiRendered", Value: true},
 		}
+		if len(coexistWarnings) > 0 {
+			summary = append(summary, stablejson.Field{Key: "coexistenceWarningsCount", Value: len(coexistWarnings)})
+		}
 		fullObj := make(map[string]any, len(fields)+1)
 		fullObj["kind"] = "ctx_doctor"
 		for _, f := range fields {
@@ -337,6 +361,23 @@ func (d Deps) callDoctor(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 
 	return newShedReply(fields)
+}
+
+func discoverOptionsFromDeps(d Deps, wsDir string) coexist.DiscoverOptions {
+	env := d.env()
+	cfgDir := ""
+	if v, ok := env.Lookup("ANTIGRAVITY_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
+		cfgDir = strings.TrimSpace(v)
+	} else if v, ok := env.Lookup("GEMINI_CONFIG_DIR"); ok && strings.TrimSpace(v) != "" {
+		cfgDir = strings.TrimSpace(v)
+	}
+	execPath, _ := os.Executable()
+	return coexist.DiscoverOptions{
+		HomeDir:      strings.TrimSpace(env.Home()),
+		ConfigDir:    cfgDir,
+		WorkspaceDir: strings.TrimSpace(wsDir),
+		ExecPath:     execPath,
+	}
 }
 
 func (d Deps) callPurge(ctx context.Context, c mcp.Call) mcp.Reply {

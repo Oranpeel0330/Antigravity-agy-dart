@@ -403,15 +403,6 @@ func TestSessionStartNonCodeWorkspaceNoOpAndSignals(t *testing.T) {
 			wantText: "[agy-dart startup snapshot]",
 		},
 		{
-			name: "git_pointer_file_restores_snapshot",
-			setup: func(t *testing.T, ws string) {
-				if err := os.WriteFile(filepath.Join(ws, ".git"), []byte("gitdir: /nowhere\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantText: "[agy-dart startup snapshot]",
-		},
-		{
 			name: "oversized_rule_restores_warning",
 			setup: func(t *testing.T, ws string) {
 				if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), bytes.Repeat([]byte("r"), 24001), 0o644); err != nil {
@@ -438,6 +429,55 @@ func TestSessionStartNonCodeWorkspaceNoOpAndSignals(t *testing.T) {
 			},
 			wantText: "[agy-dart startup snapshot]",
 		},
+		{
+			name: "java_pom_without_git_restores_snapshot",
+			setup: func(t *testing.T, ws string) {
+				if err := os.WriteFile(filepath.Join(ws, "pom.xml"), []byte("<project/>"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantText: "[agy-dart startup snapshot]",
+		},
+		{
+			name: "dotnet_csproj_without_git_restores_snapshot",
+			setup: func(t *testing.T, ws string) {
+				if err := os.WriteFile(filepath.Join(ws, "App.csproj"), []byte("<Project/>"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantText: "[agy-dart startup snapshot]",
+		},
+		{
+			name: "ruby_gemfile_without_git_restores_snapshot",
+			setup: func(t *testing.T, ws string) {
+				if err := os.WriteFile(filepath.Join(ws, "Gemfile"), []byte("source 'https://rubygems.org'\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantText: "[agy-dart startup snapshot]",
+		},
+		{
+			name: "xcodeproj_dir_without_git_restores_snapshot",
+			setup: func(t *testing.T, ws string) {
+				if err := os.MkdirAll(filepath.Join(ws, "MyApp.xcodeproj"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantText: "[agy-dart startup snapshot]",
+		},
+		{
+			name: "monorepo_depth2_go_without_git_restores_snapshot",
+			setup: func(t *testing.T, ws string) {
+				p := filepath.Join(ws, "domain", "billing", "invoice.go")
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte("package billing\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantText: "[agy-dart startup snapshot]",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ws := t.TempDir()
@@ -455,6 +495,51 @@ func TestSessionStartNonCodeWorkspaceNoOpAndSignals(t *testing.T) {
 			}
 			if strings.Contains(msg, "agy-dart active: workspace context") {
 				t.Fatalf("redundant coop header should be removed, got %q", msg)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, ws string)
+	}{
+		{
+			name: "git_only_writing_vault_stays_noop",
+			setup: func(t *testing.T, ws string) {
+				if err := os.WriteFile(filepath.Join(ws, ".git"), []byte("gitdir: /nowhere\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "obsidian_vault_with_git_and_hidden_plugin_js_stays_noop",
+			setup: func(t *testing.T, ws string) {
+				for rel, body := range map[string]string{
+					".git":                          "gitdir: /nowhere\n",
+					".obsidian/plugins/foo/main.js": "module.exports = {}\n",
+					"2026/12/note.md":               "# daily note\n",
+					"assets/helper.js":              "// skipped media dir\n",
+				} {
+					full := filepath.Join(ws, filepath.FromSlash(rel))
+					if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			populateNotes(t, ws)
+			tc.setup(t, ws)
+			dbPath := filepath.Join(t.TempDir(), "context.db")
+			m := runStart(t, ws, dbPath, "conv-"+tc.name)
+			if len(m) != 0 {
+				raw, _ := json.Marshal(m)
+				t.Fatalf("expected {} (0B injection) for %s, got %dB: %s", tc.name, len(raw), raw)
 			}
 		})
 	}

@@ -19,8 +19,17 @@ const (
 	KindDuplicateContextGuard           = "duplicate_context_guard"
 	KindDuplicateReadGuardHook          = "duplicate_read_guard_hook"
 
-	maxMetadataBytes = 256 * 1024
+	maxMetadataBytes   = 256 * 1024
+	maxSyncedHostFiles = 64
+	maxSyncedHostBytes = 64 * 1024
 )
+
+type DiscoverOptions struct {
+	HomeDir      string
+	ConfigDir    string
+	WorkspaceDir string
+	ExecPath     string
+}
 
 type Warning struct {
 	Plugin         string `json:"plugin"`
@@ -31,15 +40,229 @@ type Warning struct {
 	Recommendation string `json:"recommendation"`
 }
 
+type pathDeduper struct {
+	seenKeys  map[string]struct{}
+	seenInfos []os.FileInfo
+}
+
+func newPathDeduper() *pathDeduper {
+	return &pathDeduper{seenKeys: make(map[string]struct{})}
+}
+
+// add records p and returns false if it resolves to an already seen path or
+// shares the same underlying filesystem identity (folds Windows junctions/symlinks).
+func (d *pathDeduper) add(p string, st os.FileInfo) bool {
+	key := canonicalPathKey(p)
+	if _, dup := d.seenKeys[key]; dup {
+		return false
+	}
+	if st != nil {
+		for _, prev := range d.seenInfos {
+			if os.SameFile(prev, st) {
+				d.seenKeys[key] = struct{}{}
+				return false
+			}
+		}
+		d.seenInfos = append(d.seenInfos, st)
+	}
+	d.seenKeys[key] = struct{}{}
+	return true
+}
+
+// DiscoverPluginDirs builds a deduplicated, host-agnostic list of candidate
+// plugin root directories from explicit options, standard paths, agy-dart's
+// own synced-hosts registry, and the running executable's parent directory.
+func DiscoverPluginDirs(opts DiscoverOptions) []string {
+	dedup := newPathDeduper()
+	var dirs []string
+
+	addDir := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		cleaned := filepath.Clean(trimmed)
+		if abs, err := filepath.Abs(cleaned); err == nil {
+			cleaned = abs
+		}
+		var st os.FileInfo
+		if info, err := os.Stat(cleaned); err == nil && info.IsDir() {
+			st = info
+		}
+		if !dedup.add(cleaned, st) {
+			return
+		}
+		dirs = append(dirs, cleaned)
+	}
+
+	if cfgDir := strings.TrimSpace(opts.ConfigDir); cfgDir != "" {
+		addDir(filepath.Join(cfgDir, "plugins"))
+	}
+	if homeDir := strings.TrimSpace(opts.HomeDir); homeDir != "" {
+		addDir(filepath.Join(homeDir, ".gemini", "config", "plugins"))
+	}
+	if wsDir := strings.TrimSpace(opts.WorkspaceDir); wsDir != "" {
+		addDir(filepath.Join(wsDir, ".agents", "plugins"))
+	}
+	if homeDir := strings.TrimSpace(opts.HomeDir); homeDir != "" {
+		for _, p := range discoverSyncedHostPluginDirs(homeDir) {
+			addDir(p)
+		}
+	}
+	if execPath := strings.TrimSpace(opts.ExecPath); execPath != "" {
+		if p, ok := discoverPluginDirFromExec(execPath); ok {
+			addDir(p)
+		}
+	}
+	return dirs
+}
+
+func discoverSyncedHostPluginDirs(homeDir string) []string {
+	regDir := filepath.Join(homeDir, ".agy-dart", "synced-hosts")
+	entries, err := os.ReadDir(regDir)
+	if err != nil {
+		return nil
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		return entries[i].Name() < entries[j].Name()
+	})
+	var out []string
+	scanned := 0
+	for _, ent := range entries {
+		if scanned >= maxSyncedHostFiles {
+			break
+		}
+		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".json") {
+			continue
+		}
+		scanned++
+		data, ok := readBoundedFile(filepath.Join(regDir, ent.Name()), maxSyncedHostBytes)
+		if !ok {
+			continue
+		}
+		var doc struct {
+			Target  string `json:"target"`
+			Primary string `json:"primary"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			continue
+		}
+		for _, raw := range []string{doc.Target, doc.Primary} {
+			p := strings.TrimSpace(raw)
+			if p == "" {
+				continue
+			}
+			parent := filepath.Dir(p)
+			if parent != "" && parent != "." {
+				out = append(out, parent)
+			}
+		}
+	}
+	return out
+}
+
+func discoverPluginDirFromExec(execPath string) (string, bool) {
+	cur := filepath.Clean(execPath)
+	if abs, err := filepath.Abs(cur); err == nil {
+		cur = abs
+	}
+	for depth := 0; depth < 2; depth++ {
+		parent := filepath.Dir(cur)
+		if parent == "" || parent == cur {
+			break
+		}
+		cur = parent
+		if isAgyDartPluginRoot(cur) {
+			pluginsDir := filepath.Dir(cur)
+			if pluginsDir != "" && pluginsDir != cur {
+				return pluginsDir, true
+			}
+		}
+	}
+	return "", false
+}
+
+func isAgyDartPluginRoot(dir string) bool {
+	manifest := filepath.Join(dir, "plugin.json")
+	st, err := os.Stat(manifest)
+	if err != nil || st.IsDir() {
+		return false
+	}
+	meta := readPluginMetaName(manifest)
+	return meta == "agy-dart" || strings.EqualFold(filepath.Base(dir), "agy-dart")
+}
+
+// DetectToolLoadingFromMCPConfigs inspects agy-dart/mcp_config.json under each
+// candidate plugin directory in order and infers the active tool-loading mode.
+func DetectToolLoadingFromMCPConfigs(pluginDirs []string) (mode string, ok bool) {
+	for _, rawDir := range pluginDirs {
+		dir := strings.TrimSpace(rawDir)
+		if dir == "" {
+			continue
+		}
+		cfgPath := filepath.Join(dir, "agy-dart", "mcp_config.json")
+		data, readOK := readBoundedFile(cfgPath, maxMetadataBytes)
+		if !readOK {
+			continue
+		}
+		var doc struct {
+			MCPServers map[string]struct {
+				Tools map[string]struct {
+					Eager bool `json:"eager"`
+				} `json:"tools"`
+			} `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil || len(doc.MCPServers) == 0 {
+			continue
+		}
+		fastSrv, hasFast := doc.MCPServers["fast"]
+		ctxSrv, hasCtx := doc.MCPServers["context"]
+		if !hasFast && !hasCtx {
+			continue
+		}
+		fastEager := false
+		for _, t := range fastSrv.Tools {
+			if t.Eager {
+				fastEager = true
+				break
+			}
+		}
+		ctxEager := false
+		for _, t := range ctxSrv.Tools {
+			if t.Eager {
+				ctxEager = true
+				break
+			}
+		}
+		switch {
+		case ctxEager:
+			return "eager", true
+		case fastEager:
+			return "fast-eager", true
+		default:
+			return "lazy", true
+		}
+	}
+	return "", false
+}
+
 // ScanDirs inspects one or more Antigravity plugin root directories (read-only)
 // and returns deduplicated coexistence warnings sorted by plugin name.
 func ScanDirs(pluginsDirs ...string) []Warning {
-	seenPaths := make(map[string]struct{})
+	seenRoots := newPathDeduper()
+	seenPlugins := newPathDeduper()
 	var warnings []Warning
 
 	for _, rawDir := range pluginsDirs {
 		dir := strings.TrimSpace(rawDir)
 		if dir == "" {
+			continue
+		}
+		dirSt, dErr := os.Stat(dir)
+		if dErr != nil || !dirSt.IsDir() {
+			continue
+		}
+		if !seenRoots.add(dir, dirSt) {
 			continue
 		}
 		entries, err := os.ReadDir(dir)
@@ -56,11 +279,9 @@ func ScanDirs(pluginsDirs ...string) []Warning {
 			if sErr != nil || !st.IsDir() {
 				continue
 			}
-			key := canonicalPathKey(subDir)
-			if _, dup := seenPaths[key]; dup {
+			if !seenPlugins.add(subDir, st) {
 				continue
 			}
-			seenPaths[key] = struct{}{}
 
 			if w, ok := inspectPluginDir(subDir, name); ok {
 				warnings = append(warnings, w)

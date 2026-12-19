@@ -809,7 +809,20 @@ func Doctor(_ context.Context, env config.Env, opts Options) (DoctorReport, erro
 	if gDiag.Exists {
 		rep.GlobalFilters = &gDiag
 	}
-	if warnings := coexist.ScanDirs(filepath.Dir(string(l.PluginRoot))); len(warnings) > 0 {
+	pluginsParent := filepath.Dir(string(l.PluginRoot))
+	cfgDir := ""
+	if strings.EqualFold(filepath.Base(pluginsParent), "plugins") {
+		cfgDir = filepath.Dir(pluginsParent)
+	}
+	execPath, _ := os.Executable()
+	discovered := coexist.DiscoverPluginDirs(coexist.DiscoverOptions{
+		HomeDir:      string(l.Home),
+		ConfigDir:    cfgDir,
+		WorkspaceDir: projDir,
+		ExecPath:     execPath,
+	})
+	pluginDirs := append([]string{pluginsParent}, discovered...)
+	if warnings := coexist.ScanDirs(pluginDirs...); len(warnings) > 0 {
 		rep.CoexistenceWarnings = warnings
 	}
 

@@ -191,3 +191,41 @@ func TestAuditCacheOmitsCoexistenceSectionWhenClean(t *testing.T) {
 		t.Fatalf("expected coexistenceWarnings omitted when empty: %s", string(rawJSON))
 	}
 }
+
+func TestAuditCacheDiscoversSyncedHostsAndWorkspacePlugins(t *testing.T) {
+	home := t.TempDir()
+	ws := t.TempDir()
+	homeCfg := filepath.Join(home, ".gemini", "config")
+	writeAuditPluginFixture(t, filepath.Join(ws, ".agents", "plugins"), "context-mode", map[string]string{
+		"plugin.json": `{"name":"context-mode"}`,
+	})
+	altPlugins := filepath.Join(home, "alt-host", "plugins")
+	writeAuditPluginFixture(t, altPlugins, "agy-fast", map[string]string{
+		"plugin.json": `{"name":"agy-fast"}`,
+	})
+	regPath := filepath.Join(home, ".agy-dart", "synced-hosts", "alt.json")
+	if err := os.MkdirAll(filepath.Dir(regPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	regBody, _ := json.Marshal(map[string]string{"target": filepath.Join(altPlugins, "agy-dart")})
+	if err := os.WriteFile(regPath, regBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := config.MapEnv{
+		HomeDir: home,
+		CwdDir:  ws,
+		Vars:    map[string]string{"AGY_DART_CONFIG_PATH": filepath.Join(home, "missing.json")},
+	}
+	rep, err := AuditCache(context.Background(), env, CacheAuditOptions{
+		WorkspaceDir: ws,
+		ConfigDir:    homeCfg,
+		NoLive:       true,
+	})
+	if err != nil {
+		t.Fatalf("AuditCache: %v", err)
+	}
+	if len(rep.CoexistenceWarnings) != 2 || rep.CoexistenceWarnings[0].Plugin != "agy-fast" || rep.CoexistenceWarnings[1].Plugin != "context-mode" {
+		t.Fatalf("expected 2 discovered coexistence warnings, got %+v", rep.CoexistenceWarnings)
+	}
+}

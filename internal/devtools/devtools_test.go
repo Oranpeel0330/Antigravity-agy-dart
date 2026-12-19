@@ -581,6 +581,10 @@ func TestBuildPrefixBudgetRealToolsMatchesCompactWireAndStandingTax(t *testing.T
 		t.Fatalf("store.DefaultLazyStandingTaxTokens = %d, want configuredStartup.lazyTokens = %d",
 			store.DefaultLazyStandingTaxTokens, cs.LazyTokens)
 	}
+	if store.DefaultEagerStandingTaxTokens != cs.EagerTokens {
+		t.Fatalf("store.DefaultEagerStandingTaxTokens = %d, want configuredStartup.eagerTokens = %d",
+			store.DefaultEagerStandingTaxTokens, cs.EagerTokens)
+	}
 	if rep.TotalBytes != cs.EagerBytes || rep.TotalTokens != cs.EagerTokens {
 		t.Fatalf("expected total (%d B / %d tok) to match eager (%d B / %d tok)",
 			rep.TotalBytes, rep.TotalTokens, cs.EagerBytes, cs.EagerTokens)

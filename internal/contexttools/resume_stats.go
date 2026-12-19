@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 
+	"agy-dart/internal/coexist"
+	"agy-dart/internal/config"
 	"agy-dart/internal/handoff"
 	"agy-dart/internal/identity"
 	"agy-dart/internal/mcp"
@@ -269,9 +271,13 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 	if isAggregate && args.Reset {
 		return mcp.Errorf("Tool error (ctx_stats): cannot reset aggregate sessionId %q; use ctx_purge(scope: \"all\") instead", rawSess)
 	}
-	cr, _, err := d.resolveCwd(ctx, c, args.Cwd, false)
+	cr, confirmed, err := d.resolveCwd(ctx, c, args.Cwd, false)
 	if err != nil {
 		return mcp.Errorf("Tool error (ctx_stats): %v", err)
+	}
+	snap := d.snapshot()
+	if confirmed {
+		snap = d.snapshotFor(string(cr.Logical()))
 	}
 	var sessionID identity.SessionID
 	if isAggregate {
@@ -303,7 +309,18 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 	}
 	ghost, _ := db.GhostStats(sessionID, 0)
 	featureROI, _ := db.FeatureROI(sessionID, 0)
-	netROI, _ := db.NetROI(sessionID, 0, 0)
+	toolLoading := "fast-eager"
+	if snap.SourceOf("toolLoading") != config.SourceDefault && strings.TrimSpace(snap.ToolLoading) != "" {
+		toolLoading = snap.ToolLoading
+	} else {
+		pluginDirs := coexist.DiscoverPluginDirs(discoverOptionsFromDeps(d, string(cr.Logical())))
+		if detected, ok := coexist.DetectToolLoadingFromMCPConfigs(pluginDirs); ok {
+			toolLoading = detected
+		}
+	}
+	netROI, _ := db.NetROIWithOptions(sessionID, 0, store.NetROIOptions{
+		CurrentToolLoading: toolLoading,
+	})
 
 	report := buildStatsReport(sessionID, s, ghost, netROI)
 
@@ -330,6 +347,7 @@ func (d Deps) callStats(ctx context.Context, c mcp.Call) mcp.Reply {
 			summary = append(summary, stablejson.Field{Key: "ghost", Value: gMap})
 		}
 		netMap := map[string]any{
+			"currentToolLoading":     netROI.CurrentToolLoading,
 			"trackedSessions":        netROI.TrackedSessions,
 			"zeroTriggerPct":         netROI.ZeroTriggerPct,
 			"netTokensSingleTurn":    netROI.NetTokensSingleTurn,
@@ -381,7 +399,7 @@ func buildStatsReport(sessionID identity.SessionID, s store.DBStats, ghost store
 	if netROI.TrackedSessions > 0 {
 		lines = append(lines, fmt.Sprintf("  Net ROI (%d sess):      %.1f%% zero-trigger, net %+d tok (1-turn), rec: %s",
 			netROI.TrackedSessions, netROI.ZeroTriggerPct, netROI.NetTokensSingleTurn, netROI.RecommendedToolLoading))
-		if netROI.RecommendedToolLoading == "lazy" && netROI.Recommendation != "" {
+		if netROI.RecommendedToolLoading == "lazy" && netROI.CurrentToolLoading != "lazy" && netROI.Recommendation != "" {
 			lines = append(lines, fmt.Sprintf("  Recommendation:        %s", netROI.Recommendation))
 		}
 	}

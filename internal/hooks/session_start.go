@@ -88,14 +88,67 @@ var (
 		".tf":      {},
 	}
 	codeBuildFiles = map[string]struct{}{
-		"Makefile":       {},
-		"Dockerfile":     {},
-		"Containerfile":  {},
-		"CMakeLists.txt": {},
-		"justfile":       {},
-		"Taskfile.yml":   {},
-		"meson.build":    {},
+		"Makefile":            {},
+		"Dockerfile":          {},
+		"Containerfile":       {},
+		"CMakeLists.txt":      {},
+		"justfile":            {},
+		"Taskfile.yml":        {},
+		"meson.build":         {},
+		"pom.xml":             {},
+		"build.gradle":        {},
+		"build.gradle.kts":    {},
+		"settings.gradle":     {},
+		"settings.gradle.kts": {},
+		"composer.json":       {},
+		"Gemfile":             {},
+		"mix.exs":             {},
+		"Package.swift":       {},
+		"pubspec.yaml":        {},
+		"build.zig":           {},
+		"build.sbt":           {},
+		"stack.yaml":          {},
+		"flake.nix":           {},
+		"tsconfig.json":       {},
+		"deno.json":           {},
+		"deno.jsonc":          {},
+		"bun.lock":            {},
+		"bun.lockb":           {},
+		"package.json":        {},
+		"go.mod":              {},
+		"pyproject.toml":      {},
+		"Cargo.toml":          {},
 	}
+	codeProjExts = map[string]struct{}{
+		".sln":         {},
+		".csproj":      {},
+		".fsproj":      {},
+		".vbproj":      {},
+		".cabal":       {},
+		".xcodeproj":   {},
+		".xcworkspace": {},
+	}
+	skipNonCodeSubdirs = map[string]struct{}{
+		"node_modules": {},
+		"vendor":       {},
+		"dist":         {},
+		"build":        {},
+		"target":       {},
+		"assets":       {},
+		"images":       {},
+		"img":          {},
+		"media":        {},
+		"attachments":  {},
+		"static":       {},
+		"public":       {},
+		"uploads":      {},
+	}
+)
+
+const (
+	maxNonCodeScanDepth   = 2
+	maxNonCodeScanDirs    = 16
+	maxNonCodeScanEntries = 128
 )
 
 type sessionStartHandler struct{}
@@ -532,26 +585,64 @@ func isNonCodeWorkspace(dir string, proj []string, oversized []oversizedRuleFile
 	if err != nil || !info.IsDir() {
 		return true
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-		return false
+
+	type scanItem struct {
+		path  string
+		depth int
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return true
-	}
-	for _, e := range entries {
-		name := e.Name()
-		if e.IsDir() {
-			if _, ok := codeSubdirs[name]; ok {
-				return false
-			}
+	queue := []scanItem{{path: dir, depth: 0}}
+	queuedDirs := 0
+
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+
+		f, openErr := os.Open(cur.path)
+		if openErr != nil {
 			continue
 		}
-		if _, ok := codeBuildFiles[name]; ok {
-			return false
+		entries, readErr := f.ReadDir(maxNonCodeScanEntries)
+		_ = f.Close()
+		if readErr != nil && len(entries) == 0 {
+			continue
 		}
-		if _, ok := codeFileExts[strings.ToLower(filepath.Ext(name))]; ok {
-			return false
+
+		for _, e := range entries {
+			name := e.Name()
+			ext := strings.ToLower(filepath.Ext(name))
+			if e.IsDir() {
+				if strings.HasPrefix(name, ".") {
+					continue
+				}
+				if _, ok := codeProjExts[ext]; ok {
+					return false
+				}
+				if _, skip := skipNonCodeSubdirs[strings.ToLower(name)]; skip {
+					continue
+				}
+				if cur.depth == 0 {
+					if _, ok := codeSubdirs[name]; ok {
+						return false
+					}
+				}
+				if cur.depth < maxNonCodeScanDepth && queuedDirs < maxNonCodeScanDirs {
+					queue = append(queue, scanItem{
+						path:  filepath.Join(cur.path, name),
+						depth: cur.depth + 1,
+					})
+					queuedDirs++
+				}
+				continue
+			}
+			if _, ok := codeBuildFiles[name]; ok {
+				return false
+			}
+			if _, ok := codeProjExts[ext]; ok {
+				return false
+			}
+			if _, ok := codeFileExts[ext]; ok {
+				return false
+			}
 		}
 	}
 	return true

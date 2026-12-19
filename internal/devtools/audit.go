@@ -184,13 +184,13 @@ func AuditCache(_ context.Context, env config.Env, opts CacheAuditOptions) (Cach
 
 	hostBaseline := scanHostBuiltinBaseline(cfgDir, opts.WorkspaceOnly)
 
-	var pluginDirs []string
-	if cfgDir != "" {
-		pluginDirs = append(pluginDirs, filepath.Join(cfgDir, "plugins"))
-	}
-	if home := strings.TrimSpace(env.Home()); home != "" {
-		pluginDirs = append(pluginDirs, filepath.Join(home, ".gemini", "config", "plugins"))
-	}
+	execPath, _ := os.Executable()
+	pluginDirs := coexist.DiscoverPluginDirs(coexist.DiscoverOptions{
+		HomeDir:      strings.TrimSpace(env.Home()),
+		ConfigDir:    cfgDir,
+		WorkspaceDir: wsDir,
+		ExecPath:     execPath,
+	})
 	coexistenceWarnings := coexist.ScanDirs(pluginDirs...)
 
 	rep := CacheAuditReport{

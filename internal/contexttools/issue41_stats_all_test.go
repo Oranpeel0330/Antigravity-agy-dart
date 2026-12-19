@@ -1,12 +1,15 @@
 package contexttools
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"agy-dart/internal/identity"
 	"agy-dart/internal/mcp"
 	"agy-dart/internal/store"
+	"agy-dart/internal/utf8cap"
 )
 
 func TestIssue41CtxStatsAllAndLifetimeAggregate(t *testing.T) {
@@ -208,5 +211,163 @@ func TestIssue41CtxStatsNetROIStandardAndUIMode(t *testing.T) {
 	scNet, ok := sc["netRoi"].(map[string]any)
 	if !ok || int64(scNet["trackedSessions"].(float64)) != 7 || scNet["recommendedToolLoading"] != "lazy" {
 		t.Fatalf("UI structuredContent.netRoi unexpected: %v", sc["netRoi"])
+	}
+}
+
+func TestIssue41CtxStatsUsesMCPConfigAndExplicitToolLoading(t *testing.T) {
+	writeMCPCfg := func(t *testing.T, homeDir, content string) {
+		t.Helper()
+		p := filepath.Join(homeDir, ".gemini", "config", "plugins", "agy-dart", "mcp_config.json")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedIdle := func(t *testing.T, h *testHarness) {
+		t.Helper()
+		db, err := h.deps.openStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 6; i++ {
+			cid := identity.ConvID("tl-idle-" + string(rune('a'+i)))
+			if err := store.SetMeta(db.Q, store.KeyTurnSeq(cid), store.Timed[int64]{V: 1, Ts: 1000}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// 1. Auto-detected lazy from mcp_config.json: no duplicate switch-to-lazy recommendation.
+	hLazy := newTestHarness(t, mcp.Compact, nil)
+	seedIdle(t, hLazy)
+	writeMCPCfg(t, hLazy.tmpDir, `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`)
+	pcLazy := startPipeServer(t, hLazy, "9.9.9-test")
+	pcLazy.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities": map[string]any{
+			"extensions": map[string]any{
+				mcp.MCPAppExtensionID: map[string]any{"mimeTypes": []string{mcp.MCPAppMIMEType}},
+			},
+		},
+	})
+	uiLazy, uiLazyRes, _ := pcLazy.callTool("ctx_stats", map[string]any{"cwd": hLazy.wsDir, "sessionId": "all"}, nil)
+	uiNet := uiLazy["netRoi"].(map[string]any)
+	if uiNet["currentToolLoading"] != "lazy" {
+		t.Fatalf("UI netRoi.currentToolLoading=%v, want lazy", uiNet["currentToolLoading"])
+	}
+	rec, _ := uiNet["recommendation"].(string)
+	if !strings.Contains(rec, "Already running lazy") || strings.Contains(rec, "run agy-dart tool-loading lazy") {
+		t.Fatalf("lazy UI recommendation must not repeat switch command, got %q", rec)
+	}
+	scLazy := uiLazyRes["structuredContent"].(map[string]any)["netRoi"].(map[string]any)
+	if int64(scLazy["standingTaxTokensPerSession"].(float64)) != store.DefaultLazyStandingTaxTokens {
+		t.Fatalf("expected lazy tax %d, got %v", store.DefaultLazyStandingTaxTokens, scLazy["standingTaxTokensPerSession"])
+	}
+
+	// Non-UI report also omits "Recommendation: ... tool-loading lazy".
+	pcLazyStd := startPipeServer(t, hLazy, "9.9.9-test")
+	stdLazy, _, _ := pcLazyStd.callTool("ctx_stats", map[string]any{"cwd": hLazy.wsDir, "sessionId": "all"}, nil)
+	if repStr, _ := stdLazy["report"].(string); strings.Contains(repStr, "Recommendation:") {
+		t.Fatalf("lazy text report must not emit duplicate Recommendation line:\n%s", repStr)
+	}
+
+	// 2. Auto-detected eager from mcp_config.json: uses 1788 tax and reports 1788 -> 421.
+	hEager := newTestHarness(t, mcp.Compact, nil)
+	seedIdle(t, hEager)
+	writeMCPCfg(t, hEager.tmpDir, `{"mcpServers":{"fast":{"tools":{"batch_search":{"eager":true}}},"context":{"tools":{"ctx_search":{"eager":true}}}}}`)
+	pcEager := startPipeServer(t, hEager, "9.9.9-test")
+	parsedEager, _, _ := pcEager.callTool("ctx_stats", map[string]any{"cwd": hEager.wsDir, "sessionId": "all"}, nil)
+	netEager := parsedEager["netRoi"].(map[string]any)
+	if netEager["currentToolLoading"] != "eager" || int64(netEager["standingTaxTokensPerSession"].(float64)) != store.DefaultEagerStandingTaxTokens {
+		t.Fatalf("expected eager mode and tax 1788, got %+v", netEager)
+	}
+	if eRec, _ := netEager["recommendation"].(string); !strings.Contains(eRec, "1788 -> 421") {
+		t.Fatalf("expected eager savings hint 1788 -> 421, got %q", eRec)
+	}
+
+	// 3. Explicit config env overrides mcp_config.json.
+	hOverride := newTestHarness(t, mcp.Compact, map[string]string{
+		"AGY_DART_TOOL_LOADING": "eager",
+	})
+	seedIdle(t, hOverride)
+	writeMCPCfg(t, hOverride.tmpDir, `{"mcpServers":{"fast":{"command":"agy-dart"},"context":{"command":"agy-dart"}}}`)
+	pcOv := startPipeServer(t, hOverride, "9.9.9-test")
+	parsedOv, _, _ := pcOv.callTool("ctx_stats", map[string]any{"cwd": hOverride.wsDir, "sessionId": "all"}, nil)
+	netOv := parsedOv["netRoi"].(map[string]any)
+	if netOv["currentToolLoading"] != "eager" {
+		t.Fatalf("expected explicit AGY_DART_TOOL_LOADING=eager to override mcp_config.json, got %+v", netOv)
+	}
+}
+
+func TestDoctorCoexistenceWarningsAndWireCap(t *testing.T) {
+	h := newTestHarness(t, mcp.Compact, nil)
+	pcClean := startPipeServer(t, h, "1.0.0")
+	cleanParsed, _, _ := pcClean.callTool("ctx_doctor", map[string]any{"cwd": h.wsDir}, nil)
+	if _, has := cleanParsed["coexistenceWarnings"]; has {
+		t.Fatalf("expected coexistenceWarnings omitted when clean, got %v", cleanParsed["coexistenceWarnings"])
+	}
+
+	writePlugin := func(dir, name, manifest, hooks string) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "plugin.json"), []byte(manifest), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if hooks != "" {
+			if err := os.WriteFile(filepath.Join(p, "hooks.json"), []byte(hooks), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	homePlugins := filepath.Join(h.tmpDir, ".gemini", "config", "plugins")
+	wsPlugins := filepath.Join(h.wsDir, ".agents", "plugins")
+	syncedPlugins := filepath.Join(h.tmpDir, "alt-host", "plugins")
+	writePlugin(homePlugins, "agy-fast", `{"name":"agy-fast"}`, "")
+	writePlugin(wsPlugins, "context-mode", `{"name":"context-mode"}`, "")
+	writePlugin(syncedPlugins, "tokless", `{"name":"tokless"}`, `{"PreToolUse":[{"matcher":"read_file"}]}`)
+	regFile := filepath.Join(h.tmpDir, ".agy-dart", "synced-hosts", "alt.json")
+	if err := os.MkdirAll(filepath.Dir(regFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	regJSON := `{"target":"` + filepath.ToSlash(filepath.Join(syncedPlugins, "agy-dart")) + `"}`
+	if err := os.WriteFile(regFile, []byte(regJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	pcStd := startPipeServer(t, h, "1.0.0")
+	stdParsed, _, stdRaw := pcStd.callTool("ctx_doctor", map[string]any{"cwd": h.wsDir}, nil)
+	if utf8cap.EscapedLen(stdRaw) > utf8cap.MaxWireBytes {
+		t.Fatalf("ctx_doctor exceeded 8.8 KB wire cap: %d", utf8cap.EscapedLen(stdRaw))
+	}
+	cw, ok := stdParsed["coexistenceWarnings"].([]any)
+	if !ok || len(cw) != 3 {
+		t.Fatalf("expected 3 coexistenceWarnings in ctx_doctor, got %v", stdParsed["coexistenceWarnings"])
+	}
+
+	pcUI := startPipeServer(t, h, "1.0.0")
+	pcUI.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities": map[string]any{
+			"extensions": map[string]any{
+				mcp.MCPAppExtensionID: map[string]any{"mimeTypes": []string{mcp.MCPAppMIMEType}},
+			},
+		},
+	})
+	uiParsed, uiRawRes, uiRaw := pcUI.callTool("ctx_doctor", map[string]any{"cwd": h.wsDir}, nil)
+	if utf8cap.EscapedLen(uiRaw) > utf8cap.MaxWireBytes {
+		t.Fatalf("UI ctx_doctor summary exceeded 8.8 KB wire cap: %d", utf8cap.EscapedLen(uiRaw))
+	}
+	if int(uiParsed["coexistenceWarningsCount"].(float64)) != 3 {
+		t.Fatalf("expected coexistenceWarningsCount=3 in UI summary, got %v", uiParsed)
+	}
+	scCW, ok := uiRawRes["structuredContent"].(map[string]any)["coexistenceWarnings"].([]any)
+	if !ok || len(scCW) != 3 {
+		t.Fatalf("expected 3 coexistenceWarnings in UI structuredContent, got %v", uiRawRes["structuredContent"])
 	}
 }

@@ -242,3 +242,108 @@ func TestIssue41NetROIHighActiveRecommendsFastEager(t *testing.T) {
 		t.Fatalf("expected fast-eager recommendation, got %+v", rep)
 	}
 }
+
+func TestIssue41NetROIWithOptionsToolLoadingRates(t *testing.T) {
+	db := openTestDB(t)
+	insertMeta := func(k, v string) {
+		t.Helper()
+		if _, err := db.Q.qe.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 6; i++ {
+		insertMeta("conv_turn_seq:idle-"+string(rune('a'+i)), `{"v":1,"ts":1000}`)
+	}
+	if _, err := db.RecordEvent(Event{
+		SessionID: "act-1", Kind: "cli_filter", Tool: "run_command",
+		Bytes: 2000, SandboxBytes: 2000, ReturnedBytes: 400,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	lazyRep, err := db.NetROIWithOptions("all", 0, NetROIOptions{CurrentToolLoading: "lazy"})
+	if err != nil {
+		t.Fatalf("NetROIWithOptions(lazy): %v", err)
+	}
+	if lazyRep.CurrentToolLoading != "lazy" || lazyRep.StandingTaxTokensPerSession != DefaultLazyStandingTaxTokens {
+		t.Fatalf("unexpected lazy standing tax: %+v", lazyRep)
+	}
+	if lazyRep.RecommendedToolLoading != "lazy" {
+		t.Fatalf("expected RecommendedToolLoading=lazy, got %+v", lazyRep)
+	}
+	if !strings.Contains(lazyRep.Recommendation, "Already running lazy tool-loading") || strings.Contains(lazyRep.Recommendation, "run agy-dart tool-loading lazy") {
+		t.Fatalf("lazy mode must not tell user to re-run tool-loading lazy, got %q", lazyRep.Recommendation)
+	}
+
+	eagerRep, err := db.NetROIWithOptions("all", 0, NetROIOptions{CurrentToolLoading: "eager"})
+	if err != nil {
+		t.Fatalf("NetROIWithOptions(eager): %v", err)
+	}
+	if eagerRep.CurrentToolLoading != "eager" || eagerRep.StandingTaxTokensPerSession != DefaultEagerStandingTaxTokens {
+		t.Fatalf("unexpected eager standing tax: %+v", eagerRep)
+	}
+	if eagerRep.RecommendedToolLoading != "lazy" {
+		t.Fatalf("expected eager high zero-trigger to recommend lazy, got %+v", eagerRep)
+	}
+	if !strings.Contains(eagerRep.Recommendation, "1367") || !strings.Contains(eagerRep.Recommendation, "1788 -> 421") {
+		t.Fatalf("expected eager recommendation to reflect 1788 -> 421 savings (1367), got %q", eagerRep.Recommendation)
+	}
+
+	hotDB := openTestDB(t)
+	for i := 0; i < 6; i++ {
+		if _, err := hotDB.RecordEvent(Event{
+			SessionID: identity.SessionID("ehot-" + string(rune('a'+i))),
+			Kind:      "cli_filter", Tool: "run_command",
+			Bytes: 30000, SandboxBytes: 30000, ReturnedBytes: 400,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eagerHot, err := hotDB.NetROIWithOptions("all", 0, NetROIOptions{CurrentToolLoading: "eager"})
+	if err != nil {
+		t.Fatalf("NetROIWithOptions(eager hot): %v", err)
+	}
+	if eagerHot.RecommendedToolLoading != "eager" || !strings.Contains(eagerHot.Recommendation, "supports eager loading") {
+		t.Fatalf("expected active eager workload to support eager, got %+v", eagerHot)
+	}
+}
+
+func TestIssue41NetROIAppWindowIncludesZeroTriggerMeta(t *testing.T) {
+	db := openTestDB(t)
+	insertMeta := func(k, v string) {
+		t.Helper()
+		if _, err := db.Q.qe.Exec(`INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)`, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const sinceTs int64 = 1700000000000
+	insertMeta("conv_turn_seq:old-turn", `{"v":1,"ts":1699999999999}`)
+	insertMeta("watchdog_lease:old-lease", `{"updatedTs":1699999999000}`)
+	insertMeta("session_workspace:old-ws", `{"updatedTs":1699999998000}`)
+	insertMeta("conv_turn_seq:new-turn", `{"v":2,"ts":1700000000000}`)
+	insertMeta("watchdog_lease:new-lease", `{"updatedTs":1700000005000}`)
+	insertMeta("session_workspace:new-ws", `{"updatedTs":1700000010000}`)
+	insertMeta("session_workspace:new-turn", `{"updatedTs":1700000010000}`)
+	insertMeta("conv_turn_seq:default", `{"v":1,"ts":1700000010000}`)
+	insertMeta("watchdog_lease:", `{"updatedTs":1700000010000}`)
+	insertMeta("session_workspace:bad-json", `{oops`)
+
+	if _, err := db.RecordEvent(Event{
+		SessionID: "in-window-act", Kind: "cli_filter", Tool: "run_command",
+		Bytes: 4000, SandboxBytes: 4000, ReturnedBytes: 400,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := db.NetROIWithOptions("app", sinceTs, NetROIOptions{CurrentToolLoading: "fast-eager"})
+	if err != nil {
+		t.Fatalf("NetROIWithOptions(app): %v", err)
+	}
+	if rep.TrackedSessions != 4 || rep.ActiveSessions != 1 || rep.ZeroTriggerSessions != 3 {
+		t.Fatalf("expected 4 tracked (3 meta + 1 event), 1 active, 3 zero-trigger; got %+v", rep)
+	}
+	if rep.ZeroTriggerPct != 75.0 {
+		t.Fatalf("ZeroTriggerPct=%v, want 75.0", rep.ZeroTriggerPct)
+	}
+}

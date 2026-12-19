@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"agy-dart/internal/coexist"
+	"agy-dart/internal/pathutil"
 	"agy-dart/internal/proc"
 )
 
@@ -244,5 +245,43 @@ func TestDoctorNoCoexistenceWarningsWhenOnlyBenignAndMetaOverride(t *testing.T) 
 	}
 	if len(rep2.CoexistenceWarnings) != 1 || rep2.CoexistenceWarnings[0].Plugin != "agy-fast" {
 		t.Fatalf("expected plugin.json name override to detect agy-fast, got %+v", rep2.CoexistenceWarnings)
+	}
+}
+
+func TestDoctorCoexistenceDiscoversSyncedHostsAndWorkspacePlugins(t *testing.T) {
+	env, srcBin := testEnvAndSourceBin(t)
+	ctx := context.Background()
+	if _, err := Install(ctx, env, Options{Targets: []TargetName{TargetAgy}, SourceBinary: srcBin}); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	wsDir := filepath.Join(env.HomeDir, "project-ws")
+	writePluginFixture(t, filepath.Join(wsDir, ".agents", "plugins"), "context-mode", map[string]string{
+		"plugin.json": `{"name":"context-mode"}`,
+	})
+	syncedPlugins := filepath.Join(env.HomeDir, "alt-host", "plugins")
+	writePluginFixture(t, syncedPlugins, "agy-fast", map[string]string{
+		"plugin.json": `{"name":"agy-fast"}`,
+	})
+	regPath := filepath.Join(env.HomeDir, ".agy-dart", "synced-hosts", "alt.json")
+	if err := os.MkdirAll(filepath.Dir(regPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	regBody, _ := json.Marshal(map[string]string{
+		"target": filepath.Join(syncedPlugins, "agy-dart"),
+	})
+	if err := os.WriteFile(regPath, regBody, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := Doctor(ctx, env, Options{Targets: []TargetName{TargetAgy}, SourceBinary: srcBin, Project: pathutil.Abs(wsDir)})
+	if err != nil {
+		t.Fatalf("Doctor: %v", err)
+	}
+	if len(rep.CoexistenceWarnings) != 2 {
+		t.Fatalf("expected 2 discovered coexistence warnings, got %+v", rep.CoexistenceWarnings)
+	}
+	if rep.CoexistenceWarnings[0].Plugin != "agy-fast" || rep.CoexistenceWarnings[1].Plugin != "context-mode" {
+		t.Fatalf("unexpected warnings: %+v", rep.CoexistenceWarnings)
 	}
 }
