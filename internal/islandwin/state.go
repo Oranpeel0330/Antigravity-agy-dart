@@ -22,6 +22,15 @@ const (
 	FlashButtonCopyCompact
 )
 
+// ViewMode names the island's three mutually exclusive card modes.
+type ViewMode int
+
+const (
+	ViewModeDynamic ViewMode = iota
+	ViewModePinned
+	ViewModePillOnly
+)
+
 // SingleFlightBoolPersist serializes writes of one boolean preference: at
 // most one request is in flight and only the latest queued value survives.
 type SingleFlightBoolPersist struct {
@@ -135,8 +144,7 @@ type IslandState struct {
 	Lang       string
 	Expanded   bool
 	Peeking    bool
-	LockedOpen bool
-	PillOnly   bool
+	ViewMode   ViewMode
 	Topmost    bool
 
 	AutoFollow      bool
