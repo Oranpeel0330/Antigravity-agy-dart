@@ -274,7 +274,7 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 								return nil
 							}
 							hist.record(episodeKey, sig)
-							return store.SetMeta(tx.Q, anchorKey, encodeAnchorTimedMeta(canonicalEpisodeSig(sig, episodeKey), nowMs))
+							return store.SetMeta(tx.Q, anchorKey, encodeAnchorTimedMeta(hist, canonicalEpisodeSig(sig, episodeKey), nowMs))
 						})
 					} else {
 						anchorText := buildAnchorForSession(db, c, txPath, rt.Config.PostCompactAnchorMaxBytes, rt.Config.PostCompactInlineMaxTokens, snapshotHashes)
@@ -291,7 +291,7 @@ func (preInvocationHandler) Slow(rt *Runtime, c Call, db *store.DB) Outcome[PreI
 										return errAnchorAlreadyInjected
 									}
 									hist.record(episodeKey, sig)
-									return store.SetMeta(tx.Q, anchorKey, encodeAnchorTimedMeta(canonicalEpisodeSig(sig, episodeKey), nowMs))
+									return store.SetMeta(tx.Q, anchorKey, encodeAnchorTimedMeta(hist, canonicalEpisodeSig(sig, episodeKey), nowMs))
 								},
 							}
 						}
@@ -801,13 +801,21 @@ func canonicalEpisodeSig(sig transcript.CompactionSignal, fallback string) strin
 	return fallback
 }
 
-func encodeAnchorTimedMeta(sig string, tsMs int64) string {
+func encodeAnchorTimedMeta(hist compactEpisodeHistory, sig string, tsMs int64) string {
 	b, err := json.Marshal(struct {
-		V  string `json:"v"`
-		Ts int64  `json:"ts"`
+		V          string   `json:"v"`
+		Ts         int64    `json:"ts"`
+		Seen       []string `json:"seen,omitempty"`
+		MaxStep    int      `json:"maxStep,omitempty"`
+		HasMaxStep bool     `json:"hasMaxStep,omitempty"`
+		MaxAt      string   `json:"maxAt,omitempty"`
 	}{
-		V:  sig,
-		Ts: tsMs,
+		V:          sig,
+		Ts:         tsMs,
+		Seen:       hist.Seen,
+		MaxStep:    hist.MaxStep,
+		HasMaxStep: hist.HasMaxStep,
+		MaxAt:      hist.MaxAt,
 	})
 	if err != nil {
 		return sig
@@ -826,12 +834,30 @@ func parseCompactEpisodeHistory(raw string, exists bool) compactEpisodeHistory {
 	}
 	if strings.HasPrefix(trimmed, "{") {
 		var timed struct {
-			V  string `json:"v"`
-			Ts int64  `json:"ts"`
+			V          json.RawMessage `json:"v"`
+			Ts         int64           `json:"ts"`
+			Seen       []string        `json:"seen"`
+			MaxStep    int             `json:"maxStep"`
+			HasMaxStep bool            `json:"hasMaxStep"`
+			MaxAt      string          `json:"maxAt"`
 		}
-		if err := json.Unmarshal([]byte(trimmed), &timed); err == nil && timed.V != "" {
-			h.Seen = []string{timed.V}
-			return h
+		if err := json.Unmarshal([]byte(trimmed), &timed); err == nil {
+			var vStr string
+			if len(timed.V) > 0 && json.Unmarshal(timed.V, &vStr) == nil && vStr != "" {
+				h.Seen = slices.Clone(timed.Seen)
+				if !slices.ContainsFunc(h.Seen, func(s string) bool {
+					return s == vStr || strings.HasSuffix(s, ":"+vStr)
+				}) {
+					h.Seen = append(h.Seen, vStr)
+					if len(h.Seen) > maxCompactEpisodeHistory {
+						h.Seen = h.Seen[len(h.Seen)-maxCompactEpisodeHistory:]
+					}
+				}
+				h.MaxStep = timed.MaxStep
+				h.HasMaxStep = timed.HasMaxStep
+				h.MaxAt = timed.MaxAt
+				return h
+			}
 		}
 		var parsed compactEpisodeHistory
 		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
