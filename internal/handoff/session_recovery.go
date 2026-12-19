@@ -458,6 +458,57 @@ func readRecoveryLine(r *bufio.Reader, maxBytes int) (line string, tooLong bool,
 	return string(bytes.TrimSpace(buf)), false, eof, nil
 }
 
+func isNonHumanSourceMap(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(strAny(m["role"]))) {
+	case "assistant", "model", "system", "tool":
+		return true
+	}
+	return transcript.IsNonHumanSourceStep(m)
+}
+
+func extractUserInputText(input any, convID string) string {
+	m, ok := input.(map[string]any)
+	if !ok {
+		return extractStepAnyText(input)
+	}
+	items, hasItems := m["items"].([]any)
+	if !hasItems {
+		return extractStepAnyText(m)
+	}
+	if !stepBelongsToConv(m, convID) || isNonHumanSourceMap(m) {
+		return ""
+	}
+	if t, ok := m["text"].(string); ok && strings.TrimSpace(t) != "" {
+		return t
+	}
+	var parts []string
+	for _, item := range items {
+		switch it := item.(type) {
+		case string:
+			if strings.TrimSpace(it) != "" {
+				parts = append(parts, it)
+			}
+		case map[string]any:
+			t, ok := it["text"].(string)
+			if !ok || strings.TrimSpace(t) == "" {
+				continue
+			}
+			itemType := strings.TrimSpace(strAny(it["type"]))
+			if itemType != "" && !strings.EqualFold(itemType, "text") && !strings.EqualFold(itemType, "input_text") {
+				continue
+			}
+			if !stepBelongsToConv(it, convID) || isNonHumanSourceMap(it) {
+				continue
+			}
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []recoveryStep, incomplete bool, corrupt bool) {
 	if txPath == "" {
 		return nil, false, false
@@ -513,25 +564,27 @@ func readRecoveryStepsFromFile(txPath pathutil.Abs, convID string) (steps []reco
 			}
 			continue
 		}
-		tUpper := strings.TrimPrefix(strings.ToUpper(strAny(m["type"])), "CORTEX_STEP_TYPE_")
-		role := strings.ToLower(strAny(m["role"]))
+		tUpper := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(strAny(m["type"]))), "CORTEX_STEP_TYPE_")
+		role := strings.ToLower(strings.TrimSpace(strAny(m["role"])))
 		tsMs, hasTs := parseStepTimeMs(m)
 		stepIdx, hasIdx := parseStepIndexAny(m)
 		isCompact := detectExplicitCompactionMap(m)
 
 		var hasUser bool
 		var userText, normKey string
-		if !transcript.IsNonHumanSourceStep(m) &&
+		if !isNonHumanSourceMap(m) &&
 			(tUpper == "USER_INPUT" || tUpper == "USER" || tUpper == "USER_MESSAGE" || (tUpper == "" && role == "user")) {
-			rawTxt := extractStepAnyText(m["content"])
-			if rawTxt == "" {
-				rawTxt = extractStepAnyText(m["user_input"])
-			}
-			if rawTxt == "" {
-				rawTxt = extractStepAnyText(m["userInput"])
-			}
-			if rawTxt == "" {
-				rawTxt = extractStepAnyText(m["text"])
+			rawTxt := ""
+			for _, cand := range []string{
+				extractUserInputText(m["user_input"], convID),
+				extractUserInputText(m["userInput"], convID),
+				extractStepAnyText(m["content"]),
+				extractStepAnyText(m["text"]),
+			} {
+				if strings.TrimSpace(cand) != "" {
+					rawTxt = cand
+					break
+				}
 			}
 			unwrapped := strings.TrimSpace(transcript.UnwrapUserRequestText(rawTxt))
 			if transcript.IsSlashCompactText(unwrapped) {

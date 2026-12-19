@@ -327,12 +327,10 @@ func centerRecoverySnippet(body string, anchor, limit int) string {
 // MatchInstructionSource performs literal substring matching across a
 // UserInstructionSource including cross-chunk suffix lookahead so terms split
 // across a 1200-byte boundary resolve to their starting chunk ordinal.
+// A non-positive maxHits returns all matching chunks without capping.
 func MatchInstructionSource(src UserInstructionSource, queries []string, maxHits int) []store.Hit {
 	if len(src.Chunks) == 0 || len(queries) == 0 {
 		return nil
-	}
-	if maxHits <= 0 {
-		maxHits = 10
 	}
 	var lowTerms []string
 	maxTermLen := 0
@@ -370,7 +368,7 @@ func MatchInstructionSource(src UserInstructionSource, queries []string, maxHits
 			Matches:  cnt,
 			Snippet:  snip,
 		})
-		if len(hits) >= maxHits {
+		if maxHits > 0 && len(hits) >= maxHits {
 			break
 		}
 	}

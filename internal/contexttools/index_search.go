@@ -695,18 +695,16 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 		if (sourceID == "" || isInstructionSource) && tPath != "" {
 			var matched []store.Hit
-			maxInstHits := offset + limit
-			if maxInstHits < 10 {
-				maxInstHits = 10
-			}
+			issuedMatchedSource := false
 			if !identityMismatch && isInstructionSource && d.issuedInstructions != nil {
 				if ent, ok := d.issuedInstructions.Get(sourceID, d.now()); ok {
 					if ent.convID == "" || ent.convID == directConvID {
-						matched = handoff.MatchInstructionSource(ent.src, queries, maxInstHits)
+						issuedMatchedSource = true
+						matched = handoff.MatchInstructionSource(ent.src, queries, len(ent.src.Chunks))
 					}
 				}
 			}
-			if !identityMismatch && len(matched) == 0 {
+			if !identityMismatch && !issuedMatchedSource && len(matched) == 0 {
 				rec := handoff.RecoverSession(handoff.RecoverSessionOptions{
 					ConvID:              directConvID,
 					TranscriptPath:      tPath,
@@ -717,7 +715,9 @@ func (d Deps) callSearch(ctx context.Context, c mcp.Call) mcp.Reply {
 				if len(rec.FullUserConstraints) > 0 || rec.UserConstraintsOmitted {
 					_, prevOmitted := handoff.BuildInstructionPreview(rec.FullUserConstraints, nil)
 					src := handoff.BuildInstructionSource(string(directConvID), string(cr.Logical()), rec.FullUserConstraints, prevOmitted || rec.UserConstraintsOmitted)
-					matched = handoff.MatchInstructionSource(src, queries, maxInstHits)
+					if !isInstructionSource || src.SourceID == sourceID {
+						matched = handoff.MatchInstructionSource(src, queries, len(src.Chunks))
+					}
 				}
 			}
 			baseTotal := res.TotalMatches

@@ -123,6 +123,11 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 	if len(fullRules) == 0 && directConvID == "" {
 		fullRules = brief.UserConstraints
 	}
+	effOpenTasks := rec.OpenTasks
+	effOpenTasksOmitted := rec.OpenTasksOmitted
+	if !rec.OpenTasksResolved && len(effOpenTasks) == 0 && !effOpenTasksOmitted && len(brief.OpenTasks) > 0 {
+		effOpenTasks = brief.OpenTasks
+	}
 
 	statsSummary := map[string]any{
 		"calls":          dbStats.Calls,
@@ -166,8 +171,11 @@ func (d Deps) callResume(ctx context.Context, c mcp.Call) mcp.Reply {
 		}
 		fields = append(fields, stablejson.Field{Key: "userConstraintLookup", Value: lookup})
 	}
-	if len(brief.OpenTasks) > 0 {
-		fields = append(fields, stablejson.Field{Key: "openTasks", Value: brief.OpenTasks})
+	if len(effOpenTasks) > 0 {
+		fields = append(fields, stablejson.Field{Key: "openTasks", Value: effOpenTasks})
+	}
+	if effOpenTasksOmitted {
+		fields = append(fields, stablejson.Field{Key: "openTasksOmitted", Value: true})
 	}
 	if brief.Summary != "" {
 		fields = append(fields, stablejson.Field{Key: "brief", Value: brief.Summary})
