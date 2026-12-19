@@ -95,3 +95,27 @@ func TestBuildInstructionSourceNoHTMLEscape(t *testing.T) {
 		t.Fatalf("expected unescaped JSON hashing, got colliding ID %q", a.SourceID)
 	}
 }
+
+func TestReview5TabSplitSupersedesOldGrant(t *testing.T) {
+	tx := filepath.Join(t.TempDir(), "tab-split.jsonl")
+	body := strings.Join([]string{
+		`{"step_index":0,"type":"USER_INPUT","content":"You may edit z.ts","created_at":"2026-12-17T00:00:00Z"}`,
+		`{"step_index":1,"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"items":[{"type":"text","text":"Do not\t"},{"type":"text","text":"edit z.ts"}]},"metadata":{"createdAt":"2026-12-17T00:01:00Z"}}`,
+		`{"step_index":2,"type":"CHECKPOINT","compacted":true,"created_at":"2026-12-17T00:02:00Z"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(tx, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := RecoverSession(RecoverSessionOptions{
+		ConvID:           identity.ConvID("conv-tab-split"),
+		TranscriptPath:   pathutil.Abs(tx),
+		ConstraintDetail: true,
+	})
+	joined := strings.Join(rec.FullUserConstraints, "\n")
+	if strings.Contains(joined, "You may edit z.ts") {
+		t.Fatalf("old grant survived tab-split ban: %v", rec.FullUserConstraints)
+	}
+	if !strings.Contains(joined, "edit z.ts") {
+		t.Fatalf("tab-split ban missing: %v", rec.FullUserConstraints)
+	}
+}
