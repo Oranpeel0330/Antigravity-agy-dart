@@ -2,6 +2,8 @@ package hostapi
 
 import (
 	"database/sql"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -53,8 +55,11 @@ func (c *client) Summary(convID identity.ConvID) (Summary, bool) {
 		if err != nil {
 			continue
 		}
-		sum, ok := querySummaryRow(db, safeID, annArchived)
+		sum, ok, qerr := querySummaryRow(db, safeID, annArchived)
 		_ = db.Close()
+		if qerr != nil {
+			return Summary{Archived: fallbackArchived}, false
+		}
 		if ok {
 			return sum, true
 		}
@@ -95,7 +100,15 @@ func (c *client) candidateSummaryDBPaths() []string {
 	return out
 }
 
-func querySummaryRow(db *sql.DB, safeID identity.ConvID, annArchived *bool) (Summary, bool) {
+func isSchemaProbeError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such column") || strings.Contains(msg, "no such table")
+}
+
+func querySummaryRow(db *sql.DB, safeID identity.ConvID, annArchived *bool) (Summary, bool, error) {
 	queries := []string{
 		"SELECT title, workspace_uris, parent_conversation_id, nesting_depth, agent_name, killed, archived, last_user_input_time FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
 		"SELECT title, workspace_uris, parent_conversation_id, nesting_depth, agent_name, killed, last_user_input_time FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
@@ -126,10 +139,13 @@ func querySummaryRow(db *sql.DB, safeID identity.ConvID, annArchived *bool) (Sum
 			err = db.QueryRow(q, string(safeID)).Scan(&title, &wsURIs)
 		}
 		if err != nil {
-			if err == sql.ErrNoRows {
-				return Summary{}, false
+			if errors.Is(err, sql.ErrNoRows) {
+				return Summary{}, false, nil
 			}
-			continue
+			if isSchemaProbeError(err) {
+				continue
+			}
+			return Summary{}, false, err
 		}
 
 		isArch := archived.Bool
@@ -151,9 +167,9 @@ func querySummaryRow(db *sql.DB, safeID identity.ConvID, annArchived *bool) (Sum
 			NestingDepth:         d,
 			AgentName:            strings.TrimSpace(agentName.String),
 			LastUserInputMs:      parseSummaryTimestampMs(lastInput.String),
-		}, true
+		}, true, nil
 	}
-	return Summary{}, false
+	return Summary{}, false, nil
 }
 
 func parseSummaryTimestampMs(raw string) int64 {
@@ -179,19 +195,22 @@ func parseSummaryTimestampMs(raw string) int64 {
 	return 0
 }
 
-func readAnnotationArchived(agRoot string, safeID identity.ConvID) *bool {
-	annPath := filepath.Join(agRoot, "annotations", string(safeID)+".pbtxt")
-	f, err := os.Open(annPath)
+func readBoundedAnnotationFile(p string) ([]byte, error) {
+	f, err := os.Open(p)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer f.Close()
-	buf := make([]byte, maxAnnotationFileBytes)
-	n, err := f.Read(buf)
-	if err != nil && n == 0 {
+	return io.ReadAll(io.LimitReader(f, maxAnnotationFileBytes))
+}
+
+func readAnnotationArchived(agRoot string, safeID identity.ConvID) *bool {
+	annPath := filepath.Join(agRoot, "annotations", string(safeID)+".pbtxt")
+	data, err := readBoundedAnnotationFile(annPath)
+	if err != nil || len(data) == 0 {
 		return nil
 	}
-	arch, _, _ := ParseAnnotationViewMetadata(string(buf[:n]))
+	arch, _, _ := ParseAnnotationViewMetadata(string(data))
 	return arch
 }
 
@@ -527,7 +546,7 @@ func ActiveConversation(annotationsDir pathutil.Abs, tracker *BurstTracker, prev
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(string(annotationsDir), de.Name()))
+		data, err := readBoundedAnnotationFile(filepath.Join(string(annotationsDir), de.Name()))
 		if err != nil {
 			continue
 		}
