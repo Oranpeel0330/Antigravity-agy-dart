@@ -84,7 +84,7 @@ It redirects `HOME`, `USERPROFILE`, `AGY_DART_DB_PATH`, and `AGY_DART_CONFIG_PAT
 
 Guards are constants in `CompactionRecovery.cfg`, all `TRUE` in the target design. Each is a rule the implementation must keep.
 
-| Guard | Rule for the code | What happens without it | Status at `010c338` |
+| Guard | Rule for the code | What happens without it | Status at `6165b31` |
 |---|---|---|---|
 | `StaleEpisodeGate` | When `sig.CompactionEpisodeStale` is `TRUE`, seal `KeyCompactAnchorInjected` and emit `NoOp` without injecting an anchor. | Hot post-compaction turns inject a stale anchor and bust KV-cache. | Enforced (`pre_invocation.go:265-277`, `usage.go:ExtractCompactionSignal`) |
 | `ResumeSuppressesAnchor` | When `sig.CtxResumeDeliveredAfterCompact` is `TRUE`, seal `KeyCompactAnchorInjected` and emit `NoOp` without emitting a duplicate anchor. | Both `ctx_resume` and `PreInvocation` deliver recovery for the same compaction. | Enforced (`pre_invocation.go:265-277`, `usage.go:isCtxResumeSuccessStep`) |

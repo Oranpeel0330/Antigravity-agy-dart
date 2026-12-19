@@ -119,7 +119,7 @@ func TestReview5DegradedMissingDetailsDedupCheckKind(t *testing.T) {
 		MissingDetails:      true,
 		MissingFailureCount: 1,
 		BatchTotalCount:     1,
-		BatchCommands:       []BatchCheckItem{{Name: "FAIL1", Command: "node fail1.cjs", Cwd: ws}},
+		BatchCommands:       []BatchCheckItem{{Name: "", Command: ""}, {Name: "FAIL1", Command: "node fail1.cjs", Cwd: ws}},
 	})
 	if err != nil {
 		t.Fatal(err)

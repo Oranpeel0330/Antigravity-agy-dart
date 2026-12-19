@@ -573,7 +573,14 @@ func (q Q) recordVerificationSlot(sess identity.SessionID, v Verification) (Sess
 			missingKey := slot.CheckKey
 			if len(v.FailedCommands) == 0 && len(batchIds) == 1 && batchIds[0].CheckKey != "" {
 				missingKey = batchIds[0].CheckKey
-				missingKind = checkid.ClassifyCheckKind(v.BatchCommands[0].Name, v.BatchCommands[0].Command)
+				for _, bc := range v.BatchCommands {
+					bn := strings.TrimSpace(bc.Name)
+					bcmd := strings.TrimSpace(bc.Command)
+					if bn != "" || bcmd != "" {
+						missingKind = checkid.ClassifyCheckKind(bn, bcmd)
+						break
+					}
+				}
 			} else if len(v.FailedCommands) == 0 && isBatch && strings.TrimSpace(v.Command) != "" && strings.TrimSpace(v.Command) != "run_checks" {
 				missingKind = checkid.ClassifyCheckKind(slot.Name, v.Command)
 				missingKey = ExtractCheckIdentityWithCwd(missingKind, slot.RuleID, v.Command, baseCwdKey).CheckKey
